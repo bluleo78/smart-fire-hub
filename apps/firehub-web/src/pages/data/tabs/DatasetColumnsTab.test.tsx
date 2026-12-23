@@ -10,7 +10,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import { COMPOSING_ESCAPES } from '@/test/ime';
+import { COMPOSING_ENTER, COMPOSING_ESCAPES, PLAIN_ENTER, pressEnterWhileComposing } from '@/test/ime';
 import { renderScreen } from '@/test/renderScreen';
 import type { DatasetDetailResponse } from '@/types/dataset';
 
@@ -914,5 +914,65 @@ describe('필드 설명 칸 — 한글 조합 중 Esc (WD-1751)', () => {
     expect(input).not.toBeInTheDocument();
     expect(screen.getByText('처음 설명')).toBeInTheDocument();
     await expectNoRequest(put.calls);
+  });
+});
+
+describe('필드 설명 칸 — 한글 조합 중 Enter (WD-1755)', () => {
+  const dataset = createDatasetDetail({
+    id: 5,
+    columns: [createColumn({ id: 1, columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '처음 설명', columnOrder: 0 })],
+  });
+  /** 설명 칸을 편집 상태로 연다 — 「화재 출」까지 친 상태 */
+  async function openDescription() {
+    const put = captureRequests('put', '/datasets/5/columns/1');
+    const { user } = renderColumnsTab(dataset, { handlers: [put.handler] });
+    await findColumnsHeading();
+    await user.click(screen.getByText('처음 설명'));
+    const input = screen.getByDisplayValue<HTMLInputElement>('처음 설명');
+    fireEvent.change(input, { target: { value: '화재 출' } });
+    return { user, input, put };
+  }
+
+  it('조합 중 Enter 한 번이 마지막 글자까지 한 번만 저장한다 (WD-1755)', async () => {
+    const { input, put } = await openDescription();
+
+    pressEnterWhileComposing(input, '화재 출동');
+
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    await expectNoRequest(() => put.calls.slice(1));
+    expect(put.calls[0].body).toEqual({ description: '화재 출동' });
+  });
+
+  it('조합이 아닌 Enter 는 그대로 한 번 저장한다 (WD-1755)', async () => {
+    const { input, put } = await openDescription();
+
+    // fireEvent 는 preventDefault 가 불리면 false 를 돌려준다
+    expect(fireEvent.keyDown(input, PLAIN_ENTER)).toBe(false);
+
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    await expectNoRequest(() => put.calls.slice(1));
+    expect(put.calls[0].body).toEqual({ description: '화재 출' });
+  });
+
+  it('조합 중 Enter 는 기본 동작을 막지 않고 IME 에 맡긴다 (WD-1755)', async () => {
+    const { input } = await openDescription();
+
+    fireEvent.compositionStart(input);
+    expect(fireEvent.keyDown(input, COMPOSING_ENTER)).toBe(true);
+  });
+
+  it('저장한 뒤 같은 칸을 다시 열어 바로 누른 Enter 도 저장한다 (WD-1755)', async () => {
+    const { user, input, put } = await openDescription();
+
+    // 저장 중 입력이 꺼지면 뒤따르는 Enter·keyup 이 오지 않는다 — 거르기 표시가 남는 순서
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, COMPOSING_ENTER);
+    fireEvent.compositionEnd(input);
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+
+    await user.click(screen.getByText('처음 설명'));
+    fireEvent.keyDown(screen.getByDisplayValue('처음 설명'), PLAIN_ENTER);
+
+    await waitFor(() => expect(put.calls).toHaveLength(2));
   });
 });

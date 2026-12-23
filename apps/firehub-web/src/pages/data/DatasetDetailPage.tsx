@@ -59,8 +59,10 @@ import {
 import { useDataStoreFeatures } from '../../hooks/queries/useDataStoreCapabilities';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useHorizontalOverflow } from '../../hooks/useHorizontalOverflow';
+import { useImeSafeEnter } from '../../hooks/useImeSafeEnter';
 import { isImeComposing } from '../../hooks/useOverlayEscape';
 import { useRecentDatasets } from '../../hooks/useRecentDatasets';
+import { useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { parseRouteId } from '../../lib/route-id';
@@ -211,6 +213,10 @@ export default function DatasetDetailPage() {
 
   const [tagInputOpen, setTagInputOpen] = useState(false);
   const [tagInput, setTagInput] = useState('');
+  // 태그 추가의 중복 요청 잠금 — isPending 은 렌더 뒤에야 바뀌어 같은 순간의 두 번째 누름을 못 막는다 (WD-1755)
+  const guardAddTag = useSubmitGuard();
+  // 추가가 끝난 시점에 입력칸의 지금 글자를 읽는다 — 기다리는 동안 친 다음 태그를 지우지 않게 (WD-1755)
+  const tagInputRef = useRef<HTMLInputElement>(null);
   // 입력 중인 태그가 규칙을 어기면 그 사유 — 입력창 아래에 보이고 「추가」를 막는다 (WD-145)
   const tagInputError = tagInput.trim() ? tagNameError(tagInput.trim()) : null;
   const [statusEditOpen, setStatusEditOpen] = useState(false);
@@ -294,26 +300,43 @@ export default function DatasetDetailPage() {
     }
   };
 
-  const handleAddTag = async () => {
-    const tag = tagInput.trim();
-    if (!tag) return;
+  // 태그 하나를 추가한다 — 입력칸의 Enter 와 추천 클릭이 함께 쓴다. 앞선 추가가 끝나기 전의 Enter·클릭은 잠금이 버린다 (WD-1755)
+  const submitTag = (tag: string) =>
+    guardAddTag(async () => {
+      // 이 잠금을 거치지 않는 「되돌리기」 추가가 도는 동안에도 버린다
+      if (addTag.isPending) return;
+      // 태그 중복 검사는 대소문자를 구분하지 않는다 — "Test"와 "test"는 동일 태그로 취급 (#671)
+      if (dataset?.tags?.some((t) => t.toLowerCase() === tag.toLowerCase())) {
+        toast.error('이미 추가된 태그입니다.');
+        return;
+      }
+      const typed = tagInputRef.current?.value;
+      try {
+        await addTag.mutateAsync(tag);
+        // 기다리는 동안 다음 태그를 쳤으면 그 글자와 팝오버를 남긴다 — 위에서 Enter 를 버렸으므로 지우면 말없이 사라진다 (WD-1755)
+        if (!tagInputRef.current || tagInputRef.current.value === typed) {
+          setTagInput('');
+          setTagInputOpen(false);
+        }
+        toast.success(`태그 "${tag}" 추가`);
+      } catch (error) {
+        // 백엔드 검증 오류(예: 길이 초과) 메시지를 우선 노출한다
+        handleApiError(error, '태그 추가에 실패했습니다.');
+      }
+    })();
+
+  // raw 는 상태가 아니라 호출부가 넘긴 값이다 — 조합이 끝나는 순간에는 상태가 아직 옛 값일 수 있다 (WD-1755)
+  const handleAddTag = async (raw: string) => {
+    // 상태를 보낼 값에 맞춘다 — 실패해 팝오버가 남을 때 옛 상태가 마지막 글자를 되돌리지 않게 (WD-1755)
+    setTagInput(raw);
+    const tag = raw.trim();
     // 허용 문자·길이를 먼저 알려 준다 — 서버에 보내 일반 실패 문구를 받는 일이 없게 (WD-145)
-    if (tagInputError) return;
-    // 태그 중복 검사는 대소문자를 구분하지 않는다 — "Test"와 "test"는 동일 태그로 취급 (#671)
-    if (dataset?.tags?.some((t) => t.toLowerCase() === tag.toLowerCase())) {
-      toast.error('이미 추가된 태그입니다.');
-      return;
-    }
-    try {
-      await addTag.mutateAsync(tag);
-      setTagInput('');
-      setTagInputOpen(false);
-      toast.success(`태그 "${tag}" 추가`);
-    } catch (error) {
-      // 백엔드 검증 오류(예: 길이 초과) 메시지를 우선 노출한다
-      handleApiError(error, '태그 추가에 실패했습니다.');
-    }
+    if (!tag || tagNameError(tag)) return;
+    await submitTag(tag);
   };
+
+  // 태그 입력의 한글 조합 중 Enter 한 번이 확정된 값으로 한 번만 추가되게 한다 (WD-1755)
+  const tagIme = useImeSafeEnter(handleAddTag);
 
   const handleRemoveTag = async (tag: string) => {
     try {
@@ -639,7 +662,14 @@ export default function DatasetDetailPage() {
 
               {/* Add tag popover — 태그 추가는 dataset:write 보유자만 (WD-139) */}
               {canWriteDataset && (
-              <Popover open={tagInputOpen} onOpenChange={setTagInputOpen}>
+              // 조합·거르기 표시는 닫을 때가 아니라 열 때 비운다 — 추가 성공의 setTagInputOpen(false) 직접 호출은 onOpenChange 를 거치지 않는다 (WD-1755)
+              <Popover
+                open={tagInputOpen}
+                onOpenChange={(open) => {
+                  if (open) tagIme.reset();
+                  setTagInputOpen(open);
+                }}
+              >
                 <PopoverTrigger asChild>
                   <Button variant="ghost" size="sm" className="w-8 p-0 rounded-full" title="태그 추가">
                     <Plus className="h-3 w-3" />
@@ -655,12 +685,15 @@ export default function DatasetDetailPage() {
                 >
                   <p className="text-xs font-medium text-muted-foreground px-1">태그 추가</p>
                   <Input
+                    ref={tagInputRef}
                     placeholder="태그 입력..."
                     value={tagInput}
                     onChange={(e) => setTagInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleAddTag();
-                    }}
+                    onKeyDown={tagIme.onKeyDown}
+                    onCompositionStart={tagIme.onCompositionStart}
+                    onCompositionEnd={tagIme.onCompositionEnd}
+                    onKeyUp={tagIme.onKeyUp}
+                    onBlur={tagIme.onBlur}
                     className="h-8 text-sm"
                     maxLength={TAG_NAME_MAX_LENGTH}
                     aria-invalid={tagInputError ? true : undefined}
@@ -680,29 +713,14 @@ export default function DatasetDetailPage() {
                         <button
                           key={suggestion}
                           className="w-full text-left text-sm px-2 py-1 rounded hover:bg-muted transition-colors"
-                          onClick={async () => {
-                            // 대소문자 무시 중복 검사 (#671) — filteredTagSuggestions에서 이미 걸러지지만 방어적으로 재확인
-                            if (dataset?.tags?.some((t) => t.toLowerCase() === suggestion.toLowerCase())) {
-                              toast.error('이미 추가된 태그입니다.');
-                              return;
-                            }
-                            try {
-                              await addTag.mutateAsync(suggestion);
-                              setTagInput('');
-                              setTagInputOpen(false);
-                              toast.success(`태그 "${suggestion}" 추가`);
-                            } catch (error) {
-                              // 백엔드 검증 오류(예: 길이 초과) 메시지를 우선 노출한다
-                              handleApiError(error, '태그 추가에 실패했습니다.');
-                            }
-                          }}
+                          onClick={() => submitTag(suggestion)}
                         >
                           {suggestion}
                         </button>
                       ))}
                     </div>
                   )}
-                  <Button size="sm" onClick={handleAddTag} disabled={!tagInput.trim() || !!tagInputError || addTag.isPending} className="w-full">
+                  <Button size="sm" onClick={() => handleAddTag(tagInput)} disabled={!tagInput.trim() || !!tagInputError || addTag.isPending} className="w-full">
                     추가
                   </Button>
                 </PopoverContent>

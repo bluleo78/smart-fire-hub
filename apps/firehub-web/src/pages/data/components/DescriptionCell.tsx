@@ -1,9 +1,10 @@
 import { Loader2,Pencil } from 'lucide-react';
-import React, { useCallback } from 'react';
+import React from 'react';
 import { toast } from 'sonner';
 
 import { Input } from '../../../components/ui/input';
 import { useUpdateColumn } from '../../../hooks/queries/useDatasets';
+import { useImeSafeEnter } from '../../../hooks/useImeSafeEnter';
 import { isImeComposing } from '../../../hooks/useOverlayEscape';
 import { handleApiError } from '../../../lib/api-error';
 import type { DatasetColumnResponse } from '../../../types/dataset';
@@ -31,16 +32,11 @@ export function DescriptionCell({
   const [saving, setSaving] = React.useState(false);
   const updateColumn = useUpdateColumn(datasetId, col.id);
 
-  React.useEffect(() => {
-    if (!isEditing) {
-      setValue(col.description ?? '');
-    }
-  }, [col.description, isEditing]);
-
-  const handleSave = useCallback(async () => {
+  // next 는 상태가 아니라 DOM 값이다 — 조합이 끝나는 순간에는 상태가 아직 옛 값일 수 있다(WD-1755).
+  const handleSave = async (next: string) => {
     setSaving(true);
     try {
-      await updateColumn.mutateAsync({ description: value });
+      await updateColumn.mutateAsync({ description: next });
       toast.success('설명이 저장되었습니다.');
       onEndEdit();
     } catch (error) {
@@ -50,22 +46,30 @@ export function DescriptionCell({
     } finally {
       setSaving(false);
     }
-  }, [value, col.description, updateColumn, onEndEdit]);
+  };
 
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        handleSave();
-      } else if (e.key === 'Escape') {
-        // 한글 조합 중 Esc 는 조합 취소용 — 편집을 닫거나 값을 되돌리지 않는다 (WD-1751)
-        if (isImeComposing(e.nativeEvent)) return;
-        setValue(col.description ?? '');
-        onEndEdit();
-      }
-    },
-    [handleSave, col.description, onEndEdit]
-  );
+  // 한글 조합 중 Enter 한 번이 확정된 값으로 한 번만 저장되게 한다(WD-1755).
+  const ime = useImeSafeEnter(handleSave);
+  const { reset } = ime;
+
+  React.useEffect(() => {
+    if (!isEditing) {
+      setValue(col.description ?? '');
+      // 저장 중 입력이 꺼지면 확정 Enter 의 keyup 이 오지 않는다 — 남은 거르기 표시가 다음 편집의 Enter 를 먹지 않게 비운다(WD-1755)
+      reset();
+    }
+  }, [col.description, isEditing, reset]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      // 한글 조합 중 Esc 는 조합 취소용 — 편집을 닫거나 값을 되돌리지 않는다 (WD-1751)
+      if (isImeComposing(e.nativeEvent)) return;
+      setValue(col.description ?? '');
+      onEndEdit();
+      return;
+    }
+    ime.onKeyDown(e);
+  };
 
   // 조회 전용 — 연필만 숨기면 클릭 편집이 그대로 살아 있으므로 클릭 핸들러째 없는 표시 전용으로 그린다.
   if (!onStartEdit) {
@@ -85,6 +89,10 @@ export function DescriptionCell({
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
+          onCompositionStart={ime.onCompositionStart}
+          onCompositionEnd={ime.onCompositionEnd}
+          onKeyUp={ime.onKeyUp}
+          onBlur={ime.onBlur}
           disabled={saving}
           autoFocus
         />

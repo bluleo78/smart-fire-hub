@@ -13,7 +13,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
-import { COMPOSING_ESCAPES } from '@/test/ime';
+import { COMPOSING_ESCAPES, PLAIN_ENTER, pressEnterWhileComposing } from '@/test/ime';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 
 import { createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
@@ -295,6 +295,160 @@ describe('데이터셋 상세 — 태그', () => {
     await user.type(input, 'test{Enter}');
     expect(await screen.findByText(/이미 추가된 태그/)).toBeInTheDocument();
     await expectNoRequest(post.calls, 300);
+  });
+
+  describe('태그 입력 — 한글 조합 중 Enter 와 겹친 요청 (WD-1755)', () => {
+    const added = () => HttpResponse.json({ id: 1, tags: ['테스트', '샘플', '화재출동'] });
+
+    /** 태그 입력 칸을 열고 text 를 친다 */
+    async function typeTag(respond: Parameters<typeof captureRequests>[2], text: string) {
+      const post = captureRequests('post', '/datasets/1/tags', respond);
+      const { user } = renderDetail({ handlers: [post.handler] });
+      await waitForHeading();
+      const input = (await openTagInput(user)) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: text } });
+      return { input, post };
+    }
+
+    it('조합 중 Enter 한 번이 태그를 한 번만 추가한다 (WD-1755)', async () => {
+      const { input, post } = await typeTag(added, '화재출');
+
+      pressEnterWhileComposing(input, '화재출동');
+
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+      await expectNoRequest(() => post.calls.slice(1));
+      expect(post.calls[0].body).toEqual({ tagName: '화재출동' });
+    });
+
+    it('추가 요청이 도는 동안 다시 누른 Enter 는 요청을 더 보내지 않는다 (WD-1755)', async () => {
+      const gate = createGate();
+      const { input, post } = await typeTag(async () => {
+        await gate.promise;
+        return added();
+      }, '화재출동');
+
+      fireEvent.keyDown(input, PLAIN_ENTER);
+      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toBeDisabled());
+      fireEvent.keyUp(input, PLAIN_ENTER);
+      fireEvent.keyDown(input, PLAIN_ENTER);
+
+      await expectNoRequest(() => post.calls.slice(1));
+      gate.release();
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+    });
+
+    it('같은 순간에 잇달아 두 번 누른 Enter 도 요청을 한 번만 보낸다 (WD-1755)', async () => {
+      const { input, post } = await typeTag(added, '화재출동');
+
+      // 바깥 act 로 묶어 두 누름 사이에 렌더(isPending 갱신)가 끼지 않게 한다
+      act(() => {
+        fireEvent.keyDown(input, PLAIN_ENTER);
+        fireEvent.keyUp(input, PLAIN_ENTER);
+        fireEvent.keyDown(input, PLAIN_ENTER);
+      });
+
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+      await expectNoRequest(() => post.calls.slice(1));
+    });
+
+    it('추가가 실패하면 다시 누른 Enter 가 요청을 보낸다 (WD-1755)', async () => {
+      const { input, post } = await typeTag(() => HttpResponse.json({ message: '서버 오류' }, { status: 500 }), '화재출');
+
+      pressEnterWhileComposing(input, '화재출동');
+      expect(await screen.findByText('서버 오류')).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toBeEnabled());
+      fireEvent.keyUp(input, PLAIN_ENTER);
+      fireEvent.keyDown(input, PLAIN_ENTER);
+
+      await waitFor(() => expect(post.calls).toHaveLength(2));
+      // 다시 보낸 값에 조합으로 확정한 마지막 글자가 남아 있어야 한다
+      expect(post.calls[1].body).toEqual({ tagName: '화재출동' });
+    });
+
+    it('조합 중에 팝오버가 닫혔어도 다시 열어 누른 Enter 는 태그를 추가한다 (WD-1755)', async () => {
+      const gate = createGate();
+      const post = captureRequests('post', '/datasets/1/tags', async () => {
+        await gate.promise;
+        return added();
+      });
+      const { user } = renderDetail({ handlers: [post.handler] });
+      await waitForHeading();
+      const input = await openTagInput(user);
+      fireEvent.change(input, { target: { value: '화재출동' } });
+      fireEvent.keyDown(input, PLAIN_ENTER);
+      await waitFor(() => expect(post.calls).toHaveLength(1));
+
+      // 요청 중에 시작한 조합은 입력칸이 사라지면 compositionend 를 받지 못한다
+      fireEvent.compositionStart(input);
+      gate.release();
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+
+      const reopened = await openTagInput(user);
+      fireEvent.change(reopened, { target: { value: '구조' } });
+      fireEvent.keyDown(reopened, PLAIN_ENTER);
+
+      await waitFor(() => expect(post.calls).toHaveLength(2));
+      expect(post.calls[1].body).toEqual({ tagName: '구조' });
+    });
+
+    it('추천 태그 추가가 도는 동안 누른 Enter 는 요청을 더 보내지 않고 친 글자를 남긴다 (WD-1755)', async () => {
+      const gate = createGate();
+      const post = captureRequests('post', '/datasets/1/tags', async () => {
+        await gate.promise;
+        return added();
+      });
+      const { user } = renderDetail({
+        handlers: [post.handler, http.get(API + '/datasets/tags', () => HttpResponse.json(['화재']))],
+      });
+      await waitForHeading();
+      const input = await openTagInput(user);
+      await user.click(await screen.findByRole('button', { name: '화재' }));
+      await waitFor(() => expect(post.calls).toHaveLength(1));
+
+      fireEvent.change(input, { target: { value: '구조' } });
+      // 「추가」가 잠긴 것으로 isPending 이 렌더에 반영됐음을 확인한다
+      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toBeDisabled());
+      fireEvent.keyDown(input, PLAIN_ENTER);
+
+      await expectNoRequest(() => post.calls.slice(1));
+      gate.release();
+      expect(await screen.findByText('태그 "화재" 추가')).toBeInTheDocument();
+      expect(input).toHaveValue('구조');
+
+      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toBeEnabled());
+      fireEvent.keyUp(input, PLAIN_ENTER);
+      fireEvent.keyDown(input, PLAIN_ENTER);
+      await waitFor(() => expect(post.calls).toHaveLength(2));
+      expect(post.calls[1].body).toEqual({ tagName: '구조' });
+    });
+
+    it('추천 태그를 잇달아 두 번 눌러도 요청을 한 번만 보낸다 (WD-1755)', async () => {
+      const post = captureRequests('post', '/datasets/1/tags', added);
+      const { user } = renderDetail({
+        handlers: [post.handler, http.get(API + '/datasets/tags', () => HttpResponse.json(['화재']))],
+      });
+      await waitForHeading();
+      const input = await openTagInput(user);
+      const suggestion = await screen.findByRole('button', { name: '화재' });
+
+      // 두 클릭 사이에 렌더가 끼지 않게 묶는다
+      act(() => {
+        fireEvent.click(suggestion);
+        fireEvent.click(suggestion);
+      });
+
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+      await expectNoRequest(() => post.calls.slice(1));
+    });
+
+    it('조합이 끝난 값이 이미 있는 태그면 요청하지 않고 알린다 (WD-1755)', async () => {
+      const { input, post } = await typeTag(added, '테스');
+
+      pressEnterWhileComposing(input, '테스트');
+
+      expect(await screen.findByText('이미 추가된 태그입니다.')).toBeInTheDocument();
+      await expectNoRequest(post.calls);
+    });
   });
 
   it('자동완성 제안을 누르면 그 이름으로 POST 한다', async () => {

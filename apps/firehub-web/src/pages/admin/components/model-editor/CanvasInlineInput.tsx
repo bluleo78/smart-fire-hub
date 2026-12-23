@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useId, useRef, useState } from 'react';
 
 import { Input } from '@/components/ui/input';
+import { useImeSafeEnter } from '@/hooks/useImeSafeEnter';
 import { isImeComposing } from '@/hooks/useOverlayEscape';
 
 /**
@@ -65,24 +66,12 @@ export default function CanvasInlineInput({
     inputRef.current?.select();
   }, [inputRef]);
 
-  // disabled가 true→false로 내려오면(커밋 실패로 호출부가 재활성화한 경우) committingRef를
-  // 되돌린다(리뷰 C-1) — pendingConnection/pendingRename/pendingCreate 중 무엇이 살아있든(S3 Task 3
-  // 이후 세 흐름 모두 같은 계약을 쓴다) 이 컴포넌트는 remount되지 않으므로(호출부가 사용자가 친
-  // 값을 지키려고 같은 인스턴스를 유지한다), committingRef가 true로 남으면 onBlur의 "취소" 분기가
-  // 영구히 죽는다. 재활성화 시 포커스도 되돌려 Esc로도 즉시 취소할 수 있게 한다 — disabled 구간에
-  // 브라우저가 포커스를 이미 밀어냈을 수 있어서다.
-  const prevDisabledRef = useRef(disabled);
-  useEffect(() => {
-    if (prevDisabledRef.current && !disabled) {
-      committingRef.current = false;
-      if (!held) inputRef.current?.focus();
-    }
-    prevDisabledRef.current = disabled;
-  }, [disabled, held, inputRef]);
-
-  const commit = () => {
+  // raw 는 상태가 아니라 DOM 값이다 — 조합이 끝나는 순간에는 상태가 아직 옛 값일 수 있다(WD-1755).
+  const commit = (raw: string) => {
     if (disabled) return;
-    const trimmed = value.trim();
+    // 상태를 보낼 값에 맞춘다 — 검증·저장이 실패해 입력이 남을 때 옛 상태가 마지막 글자를 되돌리지 않게(WD-1755).
+    setValue(raw);
+    const trimmed = raw.trim();
     // 빈 값 커밋은 취소로 간주한다(스펙 §상호작용) — 아무것도 남기지 않는다.
     if (!trimmed) {
       onCancel();
@@ -96,6 +85,27 @@ export default function CanvasInlineInput({
     committingRef.current = true;
     onCommit(trimmed);
   };
+
+  // 한글 조합 중 Enter 한 번이 확정된 값으로 한 번만 커밋되게 한다(WD-1755).
+  const ime = useImeSafeEnter(commit);
+  const { reset } = ime;
+
+  // disabled가 true→false로 내려오면(커밋 실패로 호출부가 재활성화한 경우) committingRef를
+  // 되돌린다(리뷰 C-1) — pendingConnection/pendingRename/pendingCreate 중 무엇이 살아있든(S3 Task 3
+  // 이후 세 흐름 모두 같은 계약을 쓴다) 이 컴포넌트는 remount되지 않으므로(호출부가 사용자가 친
+  // 값을 지키려고 같은 인스턴스를 유지한다), committingRef가 true로 남으면 onBlur의 "취소" 분기가
+  // 영구히 죽는다. 재활성화 시 포커스도 되돌려 Esc로도 즉시 취소할 수 있게 한다 — disabled 구간에
+  // 브라우저가 포커스를 이미 밀어냈을 수 있어서다.
+  const prevDisabledRef = useRef(disabled);
+  useEffect(() => {
+    if (prevDisabledRef.current && !disabled) {
+      committingRef.current = false;
+      // 잠긴 동안에는 확정 Enter 의 keyup 이 오지 않는다 — 남은 거르기 표시가 다음 Enter 를 먹지 않게 비운다(WD-1755)
+      reset();
+      if (!held) inputRef.current?.focus();
+    }
+    prevDisabledRef.current = disabled;
+  }, [disabled, held, inputRef, reset]);
 
   return (
     <div className="absolute z-10 -translate-x-1/2" style={{ left: x, top: y }}>
@@ -116,17 +126,21 @@ export default function CanvasInlineInput({
         }}
         onKeyDown={(e) => {
           if (disabled) return;
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            commit();
-          } else if (e.key === 'Escape') {
+          if (e.key === 'Escape') {
             // 한글 조합 중 Esc 는 조합 취소용 — 입력을 닫지 않고 preventDefault 도 하지 않아 IME 에 맡긴다 (WD-1751)
             if (isImeComposing(e.nativeEvent)) return;
             e.preventDefault();
             onCancel();
+            return;
           }
+          ime.onKeyDown(e);
         }}
+        onCompositionStart={ime.onCompositionStart}
+        onCompositionEnd={ime.onCompositionEnd}
+        onKeyUp={ime.onKeyUp}
         onBlur={(e) => {
+          // 조합 중 초점을 잃으면 대기하던 Enter 를 버린다 — 아래 판정보다 먼저 비운다(WD-1755)
+          ime.onBlur();
           // 다른 앱·탭으로 간 것이다 — 이때는 document.activeElement 가 입력 그대로고, 돌아오면 이어 친다(WD-1734)
           if (document.activeElement === e.currentTarget) return;
           // disabled 상태에서 blur가 나는 경우(제출 잠금 자체가 포커스를 밀어내는 브라우저가 있다)는
