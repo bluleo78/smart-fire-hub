@@ -59,7 +59,10 @@ export interface AIMessage {
 }
 
 export interface AIToolCall {
+  /** 화면이 붙이는 호출 id — 캔버스가 중복 위젯을 가리는 데 쓴다. 이력에는 없을 수 있다 (WD-1809) */
   id?: string;
+  /** 서버가 준 호출 id — 결과를 이 호출에 짝짓는 데 쓴다. 이력 등 없는 경우 undefined (WD-1793) */
+  toolUseId?: string;
   name: string;
   input: Record<string, unknown>;
   result?: string;
@@ -72,6 +75,8 @@ export interface AIStreamEvent {
   sessionId?: string;
   content?: string;
   toolName?: string;
+  /** tool_use·tool_result 가 짝을 짓는 호출 id (WD-1793) */
+  toolUseId?: string;
   input?: Record<string, unknown>;
   result?: string;
   /** tool_result 이벤트에서 MCP 도구 호출 실패 여부 */

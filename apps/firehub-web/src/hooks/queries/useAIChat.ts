@@ -12,7 +12,7 @@ import { getInvalidationKeys } from '../../components/ai/widgets/invalidationMap
 import { buildNavigationContext } from '../../components/ai/widgets/routes';
 import { extractApiError, isClientError, isForbiddenError, isNotFoundError } from '../../lib/api-error';
 import { isLeaveActionRunning, type LeaveAction, registerLeaveBlocker } from '../../lib/unsaved-changes-guard-registry';
-import type { AIAttachment, AIMessage, AISession, AIStreamEvent, CanvasLayout } from '../../types/ai';
+import type { AIAttachment, AIMessage, AISession, AIStreamEvent, AIToolCall, CanvasLayout } from '../../types/ai';
 import { dashboardDetailKey } from './useAnalytics';
 import { datasetDetailKey } from './useDatasets';
 import { pipelineDetailKey } from './usePipelines';
@@ -62,6 +62,11 @@ function toReplyMessage(current: Partial<AIMessage> | null): AIMessage | null {
     contentBlocks: current.contentBlocks,
     timestamp: current.timestamp || new Date().toISOString(),
   };
+}
+
+/** toolUseId 가 같은 도구 호출의 자리 (WD-1793). 공급자가 id 를 다시 쓰면 나중 호출의 결과이므로 뒤에서부터 찾는다. */
+function findCallById(calls: AIToolCall[], toolUseId: string | undefined): number {
+  return toolUseId ? calls.map(call => call.toolUseId).lastIndexOf(toolUseId) : -1;
 }
 
 export function useAISessions(page = 0, size = 20) {
@@ -415,10 +420,56 @@ export function useAIChat(options?: {
     };
     setStreamingMessage(streamingContentRef.current);
 
+    // WD-1793: 이번 답변에서 확정된 도구 호출 — 턴이 끝난 뒤 온 결과를 짝짓는다. 답변마다 새로 만들어 앞 답변에는 붙지 않는다.
+    const committedCalls = new Map<string, AIToolCall>();
+
+    /**
+     * 결과를 담은 새 toolCall 을 만들고 캔버스 배치·화면 갱신을 실행한다 (WD-1793).
+     * 받는 중 메시지와 확정된 메시지 두 경로가 함께 쓴다.
+     */
+    const applyToolResult = (
+      target: AIToolCall,
+      event: Pick<AIStreamEvent, 'result' | 'isError'>,
+    ): AIToolCall => {
+      // 상태에 들어간 객체는 제자리에서 고치지 않고 새 객체로 바꾼다(input 은 같은 객체 유지 — WD-1788)
+      const call: AIToolCall = {
+        ...target,
+        result: event.result,
+        // isError 전달: MCP 도구 실패 시 UI에서 실패 상태를 표시하기 위해 보존
+        ...(event.isError !== undefined && { isError: event.isError }),
+      };
+
+      // Canvas widget placement: fire callback at tool_result time (idempotent, no useEffect)
+      // Fires for ALL tool results — AIProvider decides whether to place on canvas based on mode
+      // onCanvasWidgetRef.current 사용: 최신 콜백을 참조 (stale closure 방지)
+      if (onCanvasWidgetRef.current) {
+        const canvasLayout = call.input?.canvas as CanvasLayout | undefined;
+        onCanvasWidgetRef.current({
+          id: call.id!, // WD-1809: 여기의 호출은 모두 tool_use 에서 id 를 받았다
+          toolName: call.name,
+          input: call.input || {},
+          canvas: canvasLayout,
+        });
+      }
+
+      // Auto-invalidate TanStack Query cache
+      // 도구 입력도 넘긴다 — 입력의 작업 id 로 그 작업의 캐시만 고르는 항목이 있다(WD-667)
+      const keys = getInvalidationKeys(call.name, call.input);
+      for (const key of keys) {
+        queryClient.invalidateQueries({ queryKey: key });
+      }
+      return call;
+    };
+
     const commitTurn = () => {
       if (messagesCommittedRef.current) return;
       const turnMsg = toReplyMessage(streamingContentRef.current);
       if (!turnMsg) return;
+
+      // WD-1793: 이 턴의 도구 결과가 아직 안 왔을 수 있어 호출을 기억해 둔다
+      for (const call of turnMsg.toolCalls || []) {
+        if (call.toolUseId) committedCalls.set(call.toolUseId, call);
+      }
 
       if (!userMessageCommitted) {
         userMessageCommitted = true;
@@ -545,7 +596,13 @@ export function useAIChat(options?: {
               const newToolCalls = [
                 ...(streamingContentRef.current.toolCalls || []),
                 // WD-1809: 받는 자리에서 겹치지 않는 id 를 붙인다(답변 안 순번은 답변마다 되풀이된다)
-                { id: `live-tool-${++toolCallSeqRef.current}`, name: event.toolName || '', input },
+                // WD-1793: 결과를 짝지을 서버의 호출 id 는 따로 담는다 — 공급자가 다시 쓸 수 있어 위 id 로 쓰지 않는다
+                {
+                  id: `live-tool-${++toolCallSeqRef.current}`,
+                  toolUseId: event.toolUseId,
+                  name: event.toolName || '',
+                  input,
+                },
               ];
               streamingContentRef.current = {
                 ...streamingContentRef.current,
@@ -561,41 +618,30 @@ export function useAIChat(options?: {
           }
           case 'tool_result':
             if (streamingContentRef.current) {
-              // 이 clone이 undefined를 []로 바꾸는 유일한 지점이다.
-              // 선행 tool_use 없이 tool_result가 오면 []가 상태에 남고,
-              // 렌더 조건에서 length(0)가 그대로 화면에 찍히므로 비어 있으면 상태를 건드리지 않는다.
-              const toolCalls = [...(streamingContentRef.current.toolCalls || [])];
-              if (toolCalls.length > 0) {
-                const lastTool = toolCalls[toolCalls.length - 1];
-                lastTool.result = event.result;
-                // isError 전달: MCP 도구 실패 시 UI에서 실패 상태를 표시하기 위해 보존
-                if (event.isError !== undefined) {
-                  lastTool.isError = event.isError;
-                }
-
-                // Canvas widget placement: fire callback at tool_result time (idempotent, no useEffect)
-                // Fires for ALL tool results — AIProvider decides whether to place on canvas based on mode
-                // onCanvasWidgetRef.current 사용: 최신 콜백을 참조 (stale closure 방지)
-                if (onCanvasWidgetRef.current) {
-                  const canvasLayout = lastTool.input?.canvas as CanvasLayout | undefined;
-                  onCanvasWidgetRef.current({
-                    id: lastTool.id!, // WD-1809: 여기의 호출은 모두 tool_use 에서 id 를 받았다
-                    toolName: lastTool.name,
-                    input: lastTool.input || {},
-                    canvas: canvasLayout,
-                  });
-                }
-
-                // Auto-invalidate TanStack Query cache
-                // 도구 입력도 넘긴다 — 입력의 작업 id 로 그 작업의 캐시만 고르는 항목이 있다(WD-667)
-                const keys = getInvalidationKeys(lastTool.name, lastTool.input);
-                for (const key of keys) {
-                  queryClient.invalidateQueries({ queryKey: key });
-                }
-
-                streamingContentRef.current = { ...streamingContentRef.current, toolCalls };
-                setStreamingMessage({ ...streamingContentRef.current });
+              const { toolUseId } = event;
+              const current = streamingContentRef.current.toolCalls || [];
+              // WD-1793: 결과를 부른 도구에 id 로 붙인다. 받는 중 메시지에 없으면 이미 확정된 메시지에서 찾는다.
+              let index = findCallById(current, toolUseId);
+              const committed = index < 0 && toolUseId ? committedCalls.get(toolUseId) : undefined;
+              if (toolUseId && committed) {
+                const call = applyToolResult(committed, event);
+                committedCalls.set(toolUseId, call);
+                setMessages(prev => prev.map(message =>
+                  message.toolCalls?.includes(committed)
+                    ? { ...message, toolCalls: message.toolCalls.map(c => (c === committed ? call : c)) }
+                    : message,
+                ));
+                break;
               }
+              // 결과나 마지막 호출에 id 가 없으면 종전대로 마지막 도구에 붙인다. 그 밖의 모르는 id 는 다른 도구를 덮지 않게 버린다.
+              if (index < 0 && (!toolUseId || !current.at(-1)?.toolUseId)) index = current.length - 1;
+              // 짝이 없으면 상태를 건드리지 않는다 — 빈 배열이 상태에 남으면 렌더 조건의 length(0)가 화면에 찍힌다.
+              if (index < 0) break;
+              const target = current[index];
+              const toolCalls = [...current];
+              toolCalls[index] = applyToolResult(target, event);
+              streamingContentRef.current = { ...streamingContentRef.current, toolCalls };
+              setStreamingMessage({ ...streamingContentRef.current });
             }
             break;
           case 'turn':
