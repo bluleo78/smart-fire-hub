@@ -24,6 +24,7 @@ import { handleApiError } from '../../../lib/api-error';
 import { toCsvCell } from '../../../lib/csv';
 import { MAX_DELETE_ROWS } from '../../../lib/dataset-row-limits';
 import { formatCellValue, getRawCellValue,isNullValue } from '../../../lib/formatters';
+import { hiddenSafeVirtualOptions } from '../../../lib/virtual-row-measure';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import { DataTableToolbar } from '../components/DataTableToolbar';
 import { SelectionActionBar } from '../components/SelectionActionBar';
@@ -208,6 +209,7 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
     getScrollElement: () => parentRef.current,
     estimateSize: () => 40,
     overscan: 10,
+    ...hiddenSafeVirtualOptions, // 본문이 숨은 동안의 0 크기를 재지 않는다(WD-1786)
   });
 
   const handleSortClick = useCallback((colName: string) => {

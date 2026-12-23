@@ -46,7 +46,10 @@ function focusHeading(h1: HTMLElement): boolean {
  * 첫 진입 리다이렉트: 마운트 뒤 사용자 입력이 한 번도 없는데 일어난 replace 이동(<Navigate replace>·없는 id 의 목록 되돌림 등)은
  *     사용자가 화면을 옮긴 게 아니라 첫 진입의 일부라 건너뛴다. 새로고침 뒤에도 같다(location.key 는 history.state 에서 되살아나 쓸 수 없다).
  *
- * @param mainRef 앱 셸 본문(main) 참조 — 없으면(AI 전체 화면 등) 아무것도 하지 않는다
+ * 숨은 본문(AI 전체 화면·네이티브, WD-1786)에서 일어난 이동은 건너뛴다 — 보이지 않는 제목으로 초점을 옮기면 AI 입력창에서 빼앗게 된다.
+ * 다시 보일 때 뒤늦게 옮기지도 않는다.
+ *
+ * @param mainRef 앱 셸 본문(main) 참조
  */
 export function useRouteChangeFocus(mainRef: React.RefObject<HTMLElement | null>): void {
   const { pathname } = useLocation();
@@ -76,7 +79,8 @@ export function useRouteChangeFocus(mainRef: React.RefObject<HTMLElement | null>
     prevPathRef.current = pathname;
     if (navType === 'REPLACE' && lastInputAtRef.current === 0) return;
     const main = mainRef.current;
-    if (!main) return;
+    // 숨은 본문이면 그만둔다 — 경로는 위에서 이미 갱신했으므로 다시 보여도 뒤늦게 옮기지 않는다(WD-1786)
+    if (!main || main.hidden) return;
 
     const startedAt = performance.now();
     const deadline = startedAt + ROUTE_FOCUS_DEADLINE_MS;

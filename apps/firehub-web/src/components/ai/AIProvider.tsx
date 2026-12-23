@@ -27,6 +27,11 @@ interface AIContextValue {
    * ChatInput 의 포커스 가드와 AISidePanel 의 닫힘 시 포커스 복귀(#333)가 함께 쓴다.
    */
   openFocusOriginRef: RefObject<Element | null>;
+  /**
+   * 사용자가 바꾼 사이드 패널 폭(px, 바꾼 적 없으면 null — WD-1786).
+   * 전체 화면에서는 패널이 언마운트되므로 여기 두고, 돌아올 때 같은 폭으로 연다. 폭이 달라지면 본문 폭도 달라져 그래프를 다시 맞추게 된다.
+   */
+  sidePanelWidthRef: RefObject<number | null>;
   /** 빠른 입력에서 보내지 못한 글(WD-1029) — 패널 입력창이 비어 있으면 채우고 비운다 */
   restoreDraft: string | null;
   setRestoreDraft: (draft: string | null) => void;
@@ -76,6 +81,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
   // 열림 순간의 포커스 위치를 기억한다(WD-579). layout effect 라 입력창 포커스(ChatInput 의 passive effect)보다 먼저,
   // 또 lazy 패널의 Suspense 바깥이라 청크 도착 전 열림 커밋에서 바로 실행된다.
   const openFocusOriginRef = useRef<Element | null>(null);
+  const sidePanelWidthRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (isOpen) openFocusOriginRef.current = document.activeElement;
   }, [isOpen]);
@@ -240,6 +246,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       isCompacting,
       compactionStartedAt,
       openFocusOriginRef,
+      sidePanelWidthRef,
       restoreDraft,
       setRestoreDraft,
       openAI,

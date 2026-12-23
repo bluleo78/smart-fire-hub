@@ -20,11 +20,14 @@ import type { EulerLayoutRequest } from './eulerLayoutCompute';
 import { EULER_LAYOUT_OPTIONS } from './eulerLayoutOptions';
 import GraphKeyboardList from './GraphKeyboardList';
 import {
+  createHideAwareResize,
   fitAboveSheet,
   fitVisible,
+  hasMissedFit,
   panAboveSheet,
   panByFraction,
   sheetCoveredHeight,
+  snapshotResize,
   viewportKeyAction,
   zoomByStep,
 } from './graphViewport';
@@ -1128,13 +1131,20 @@ export default function InstanceGraph(props: Props) {
     // 컨테이너 크기 변화(상세 드로어 도킹·창 리사이즈·사이드바 토글) 대응.
     // cytoscape는 최초 레이아웃에서만 fit하므로, 리사이즈 후 재측정·재맞춤하지 않으면 내용이 잘린다.
     let fitTimer: ReturnType<typeof setTimeout> | undefined;
+    const judgeResize = createHideAwareResize();
     const ro = new ResizeObserver(() => {
       const c = cyRef.current;
       if (!c) return;
-      c.resize(); // 캔버스 픽셀 크기를 컨테이너에 즉시 재동기화
+      // 본문이 숨어 크기가 0 이 되면 맞추지 않고, 그대로 돌아오면 보던 배율·위치를 둔다(WD-1786).
+      const action = judgeResize(snapshotResize(container, c, fitTimer !== undefined));
+      if (action !== 'hidden') c.resize(); // 캔버스 픽셀 크기를 컨테이너에 즉시 재동기화
       clearTimeout(fitTimer);
+      fitTimer = undefined;
+      // 크기가 그대로여도 숨은 동안 데이터가 바뀌어 맞춤이 헛돌았으면 다시 맞춘다(WD-1786). 배치 좌표는 캔버스 크기를 쓰지 않아 그대로 둔다.
+      if (action === 'hidden' || (action === 'unchanged' && !hasMissedFit(c))) return;
       // 잦은 리사이즈 이벤트를 디바운스한 뒤 여백을 포함해 다시 맞춘다.
       fitTimer = setTimeout(() => {
+        fitTimer = undefined;
         // 고른 노드로 옮기는 중이면 그 이동에 맡긴다 — 여기서 맞추면 이동이 끊겨 노드가 가운데로 오지 않는다(WD-1763).
         if (c.animated()) return;
         // (WD-1282) 숨은 요소는 빼고 보이는 요소에만 맞춘다. 보이는 게 없으면 맞추지 않는다.

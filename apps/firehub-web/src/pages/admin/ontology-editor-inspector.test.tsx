@@ -606,6 +606,28 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
 });
 
 describe('온톨로지 편집기 — 타입 삭제', () => {
+  it('화면이 inert 로 가려져 있으면 Delete·Backspace 를 무시하고, 풀리면 Delete 에 확인 창이 뜬다 (WD-1786)', async () => {
+    const del = captureOntologyWrite('delete', `${ET}/2`, { body: { schemaVersion: 2, deletedRelationIds: [] } });
+    const { container } = await openEntity(2, [del.handler]);
+    // 캔버스를 누른 상태처럼 초점을 body 에 두고, AI 전체 화면이 본문을 가린 상태를 흉내 낸다
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+    container.setAttribute('inert', '');
+    const press = (key: string) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      act(() => void document.body.dispatchEvent(event));
+      return event;
+    };
+    expect(press('Delete').defaultPrevented).toBe(false);
+    expect(press('Backspace').defaultPrevented).toBe(false);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await expectNoRequest(del.requests);
+
+    container.removeAttribute('inert');
+    expect(press('Delete').defaultPrevented).toBe(true);
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+  });
+
   it('타입 삭제 확인 후 DELETE 가 나가고 그 타입과 참조 관계가 아웃라인에서 함께 사라진다(초점 복귀는 E2E)', async () => {
     // Building(id=2)은 OCCURRED_AT(id=1)·HAS_EQUIPMENT(id=4)의 끝점이다
     const del = captureOntologyWrite('delete', `${ET}/2`, { body: { schemaVersion: 2, deletedRelationIds: [1, 4] } });

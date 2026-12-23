@@ -335,7 +335,8 @@ function MarkdownLink({ href, children }: { href?: string; children?: React.Reac
   if (isInternal) {
     const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
       e.preventDefault();
-      // fullscreen 모드에서는 이동 대상 화면을 보이게 side 모드로 축소 (RenderToolCall의 handleNavigate와 동일 규약)
+      // fullscreen 모드에서는 이동 대상 화면을 보이게 side 모드로 축소 (RenderToolCall의 handleNavigate와 동일 규약).
+      // 작성 중(dirty)이면 가드의 캡처 단계가 클릭을 먼저 막아 여기는 돌지 않고, 「이탈」하면 AppLayout 이 줄인다(WD-1786).
       if (mode === 'fullscreen') setMode('side');
       navigate(internalPath);
     };
@@ -409,9 +410,9 @@ function RenderToolCall({ tc, isStreaming }: { tc: AIToolCall; isStreaming?: boo
   const { mode, setMode } = useAI();
 
   const handleNavigate = (path: string, state?: Record<string, unknown>) => {
-    if (mode === 'fullscreen') setMode('side');
-    // state가 있으면 React Router location.state로 전달 — 위젯이 대상 페이지에 데이터 프리필 가능
-    guardedNavigate(path, state);
+    // state가 있으면 React Router location.state로 전달 — 위젯이 대상 페이지에 데이터 프리필 가능.
+    // 전체 화면은 바로 이동한 때만 side 로 줄인다 — 확인 창이 뜨면 그대로 두고, 「이탈」하면 AppLayout 이 줄인다(WD-1786).
+    if (guardedNavigate(path, state) && mode === 'fullscreen') setMode('side');
   };
 
   if (widget && tc.input) {

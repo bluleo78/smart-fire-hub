@@ -37,7 +37,8 @@ export function useColumnResize({ columns, container, reservedWidth = 40 }: UseC
   // 그때마다 이 효과가 앞 관찰을 풀고 새 요소를 관찰한다 — StrictMode 의 정리·재실행도 같은 길로 다시 건다(WD-977 리뷰).
   useEffect(() => {
     if (!container) return;
-    const update = () => setContainerWidth(container.clientWidth);
+    // 본문이 숨으면(AI 전체 화면) 폭이 0 으로 온다 — 받으면 자동 폭 열이 줄어 돌아온 순간 가로 스크롤이 당겨지므로 마지막 폭을 둔다(WD-1786)
+    const update = () => setContainerWidth((prev) => container.clientWidth || (prev ?? 0));
     update();
     const observer = new ResizeObserver(update);
     observer.observe(container);

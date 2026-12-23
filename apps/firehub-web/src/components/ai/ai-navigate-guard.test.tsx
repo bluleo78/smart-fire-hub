@@ -100,11 +100,20 @@ describe('채팅 도구 위젯(MessageBubble)의 navigate_to (WD-1776)', () => {
     expect(view.location()).toBe(TARGET);
   });
 
-  it('전체 화면에서는 side 로 줄인 뒤 확인 창을 띄운다', async () => {
+  it('전체 화면에서는 묻는 동안 모드를 바꾸지 않는다 (WD-1786)', async () => {
     ai.mode = 'fullscreen';
-    renderScreen(withDirtyPage(<MessageBubble message={navigateMessage()} isStreaming />), { path: '/form' });
+    const view = renderScreen(withDirtyPage(<MessageBubble message={navigateMessage()} isStreaming />), { path: '/form' });
 
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(view.location()).toBe('/form');
+  });
+
+  it('전체 화면에서 막을 변경이 없으면 side 로 바꾸고 이동한다 (WD-1786)', async () => {
+    ai.mode = 'fullscreen';
+    const view = renderScreen(<MessageBubble message={navigateMessage()} isStreaming />, { path: '/form' });
+
+    await waitFor(() => expect(view.location()).toBe(TARGET));
     expect(ai.setMode).toHaveBeenCalledWith('side');
   });
 
@@ -131,6 +140,34 @@ describe('채팅 도구 위젯(MessageBubble)의 navigate_to (WD-1776)', () => {
 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(view.location()).toBe('/form');
+  });
+});
+
+/** AI 답변 본문의 내부 링크 — 가드가 클릭을 먼저 막으므로 묻는 동안에는 모드가 바뀌지 않는다 (WD-1786) */
+describe('AI 답변의 내부 링크(MarkdownLink)', () => {
+  const linkMessage = () => createAIMessage({ role: 'assistant', content: '[목록 열기](/data/datasets)' });
+
+  beforeEach(() => {
+    ai.mode = 'fullscreen';
+  });
+
+  it('dirty 인 전체 화면에서는 확인 창이 뜨고 모드를 바꾸지 않는다', async () => {
+    const view = renderScreen(withDirtyPage(<MessageBubble message={linkMessage()} />), { path: '/form' });
+
+    await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
+
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(view.location()).toBe('/form');
+  });
+
+  it('변경이 없으면 side 로 바꾸고 이동한다', async () => {
+    const view = renderScreen(<MessageBubble message={linkMessage()} />, { path: '/form' });
+
+    await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
+
+    await waitFor(() => expect(view.location()).toBe(TARGET));
+    expect(ai.setMode).toHaveBeenCalledWith('side');
   });
 });
 

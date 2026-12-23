@@ -10,6 +10,7 @@ import {
   ROW_ESTIMATE_PX,
   WIDTH_SCAN_LIMIT,
 } from '../../lib/table-cell-width';
+import { hiddenSafeVirtualOptions } from '../../lib/virtual-row-measure';
 
 interface TableViewProps {
   columns: string[];
@@ -61,6 +62,7 @@ export function TableView({ columns, data, height }: TableViewProps) {
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_ESTIMATE_PX,
     overscan: 10,
+    ...hiddenSafeVirtualOptions, // 본문이 숨은 동안의 0 크기를 재지 않는다(WD-1786)
   });
 
   // 위·아래 여백: 그려진 행 바깥의 전체 높이를 여백 행 하나로 채워 스크롤바 길이를 유지한다

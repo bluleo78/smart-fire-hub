@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   canZoom,
+  createHideAwareResize,
   fitVisible,
+  hasMissedFit,
   panAboveSheet,
   panByFraction,
   sheetCoveredHeight,
@@ -187,5 +189,67 @@ describe('viewportKeyAction', () => {
     expect(k('0', { metaKey: true })).toBeNull();
     expect(k('ArrowLeft', { altKey: true })).toBeNull();
     expect(k('a')).toBeNull();
+  });
+});
+
+// 본문이 숨으면(AI 전체 화면) 컨테이너가 0×0 이 된다 — 그때 맞추지 않고, 돌아왔을 때 다시 맞출지를 가른다(WD-1786).
+describe('createHideAwareResize (WD-1786)', () => {
+  const shown = { width: 800, height: 600, zoom: 1.5, pan: { x: 10, y: 20 }, fitPending: false };
+  const hidden = { ...shown, width: 0, height: 0 };
+  /** 한 번 보인 뒤 숨은 상태의 판정기 */
+  const hiddenOnce = (atHide: Partial<typeof shown> = {}) => {
+    const judge = createHideAwareResize();
+    judge(shown);
+    judge({ ...hidden, ...atHide });
+    return judge;
+  };
+
+  it('보이는 동안의 크기 변화는 늘 다시 맞춘다', () => {
+    const judge = createHideAwareResize();
+    expect(judge(shown)).toBe('refit');
+    expect(judge(shown)).toBe('refit');
+    expect(judge({ ...shown, width: 700 })).toBe('refit');
+  });
+  it('폭이나 높이가 0 이면 hidden', () => {
+    const judge = createHideAwareResize();
+    expect(judge({ ...shown, width: 0 })).toBe('hidden');
+    expect(judge({ ...shown, height: 0 })).toBe('hidden');
+  });
+  it('숨었다가 같은 크기·배율·위치로 돌아오면 unchanged, 그 뒤의 크기 변화는 다시 refit', () => {
+    const judge = hiddenOnce();
+    expect(judge(shown)).toBe('unchanged');
+    expect(judge({ ...shown, height: 500 })).toBe('refit');
+  });
+  it('숨었다가 크기가 다르면 refit', () => {
+    expect(hiddenOnce()({ ...shown, width: 1000 })).toBe('refit');
+    expect(hiddenOnce()({ ...shown, height: 400 })).toBe('refit');
+  });
+  it('숨은 동안 배율이나 위치가 바뀌었으면 refit', () => {
+    expect(hiddenOnce()({ ...shown, zoom: 0.2 })).toBe('refit');
+    expect(hiddenOnce()({ ...shown, pan: { x: 11, y: 20 } })).toBe('refit');
+    expect(hiddenOnce()({ ...shown, pan: { x: 10, y: 21 } })).toBe('refit');
+  });
+  it('숨는 순간 맞춤이 대기 중이었으면, 숨은 알림이 또 와도 돌아올 때 refit', () => {
+    const judge = hiddenOnce({ fitPending: true });
+    judge(hidden);
+    expect(judge(shown)).toBe('refit');
+  });
+  it('처음부터 숨어 있다가 처음 보이면 refit', () => {
+    const judge = createHideAwareResize();
+    expect(judge(hidden)).toBe('hidden');
+    expect(judge(shown)).toBe('refit');
+  });
+});
+
+// 캔버스 크기가 0 이면 cytoscape 의 fit 은 아무 일도 하지 않는다 — 돌아온 쪽이 다시 맞추도록 기록한다(WD-1786).
+describe('hasMissedFit (WD-1786)', () => {
+  it('크기 0 에서 요청한 맞춤을 기록하고, 보이는 채 맞추면 지운다', () => {
+    expect(hasMissedFit(cy)).toBe(false);
+    vi.mocked(cy.width).mockReturnValue(0);
+    fitVisible(cy, 10, 'hidden');
+    expect(hasMissedFit(cy)).toBe(true);
+    vi.mocked(cy.width).mockReturnValue(800);
+    fitVisible(cy, 10, 'hidden');
+    expect(hasMissedFit(cy)).toBe(false);
   });
 });

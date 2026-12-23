@@ -84,6 +84,7 @@ import { CELL_MAX_PX, CELL_PAD_PX, cellText, cellWidth, ROW_ESTIMATE_PX, WIDTH_S
 import { hasVisibleText } from '../../lib/text-rules';
 import { cn } from '../../lib/utils';
 import { MAX_DESCRIPTION_LENGTH } from '../../lib/validations/description';
+import { hiddenSafeVirtualOptions } from '../../lib/virtual-row-measure';
 import type { AnalyticsQueryResult, SavedQuery, SchemaInfo } from '../../types/analytics';
 import type { ExportFormat } from '../../types/export';
 import { FolderCombobox } from './components/FolderCombobox';
@@ -251,6 +252,7 @@ function VirtualResultTable({ result }: { result: AnalyticsQueryResult }) {
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_ESTIMATE_PX,
     overscan: 10,
+    ...hiddenSafeVirtualOptions, // 본문이 숨은 동안의 0 크기를 재지 않는다(WD-1786)
   });
 
   // 열 폭 고정: 전체 행의 칸 문자열 길이로 열마다 min-width 를 잡아, 보이는 행이 바뀌어도(아래쪽 긴 값이 나타나도) 열이 흔들리지 않게 한다.

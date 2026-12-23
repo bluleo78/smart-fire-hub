@@ -35,6 +35,7 @@ import { useRouteChangeFocus } from '../../hooks/useRouteChangeFocus';
 import { useScrollRestoration } from '../../hooks/useScrollRestoration';
 import { focusMainContent, MAIN_CONTENT_ID } from '../../lib/focus-lost';
 import { FOCUS_RING, FOCUS_RING_INSET } from '../../lib/focus-ring';
+import { subscribeLeaveConfirmed } from '../../lib/unsaved-changes-guard-registry';
 import { cn } from '../../lib/utils';
 import { AIProvider, useAI } from '../ai/AIProvider';
 import { AIStatusChip } from '../ai/AIStatusChip';
@@ -271,7 +272,20 @@ function AppLayoutInner() {
   // 실제 스크롤 컨테이너는 window가 아니라 이 <main>이라 라우터/브라우저의 기본 스크롤 복원이
   // 전혀 걸리지 않는다 — 직접 리셋·복원해야 이전 페이지의 스크롤 위치가 이월되지 않는다.
   const mainRef = useRef<HTMLElement>(null);
-  useScrollRestoration(mainRef);
+  const { isOpen: aiOpen, mode: aiMode, setMode: setAIMode, openFocusOriginRef: aiOpenFocusOriginRef } = useAI();
+  const showFullscreen = aiOpen && aiMode === 'fullscreen';
+  const showNative = aiOpen && aiMode === 'native';
+  // 본문(main)이 보이는지 — AI native·전체 화면 모드에서는 그 화면이 본문 자리를 대신하고, 본문은 지우지 않고 숨긴다(WD-1786).
+  // 숨긴 채 남겨야 저장하지 않은 편집·스크롤·그림이 돌아왔을 때 그대로다.
+  const showMain = !showNative && !showFullscreen;
+  // 숨은 동안에는 스크롤 위치를 기록·복원하지 않는다(WD-1786)
+  useScrollRestoration(mainRef, !showMain);
+  // 본문이 숨은 동안 이탈 확인에서 「이탈」을 확정하면 사이드로 바꿔 새 화면을 보인다(WD-1786) — 확인 창을 띄운 때·「취소」에는 그대로다.
+  // 확정 알림은 확인 창의 이동(setTimeout 0)보다 먼저 와서, 새 화면은 보이는 본문에서 맨 위로 시작한다.
+  useEffect(() => {
+    if (showMain) return;
+    return subscribeLeaveConfirmed(() => setAIMode('side'));
+  }, [showMain, setAIMode]);
   // 화면 이동 뒤 포커스가 body 로 떨어지지 않게 새 화면 제목으로 옮긴다(WD-1542)
   useRouteChangeFocus(mainRef);
   // 사이드바 nav는 항목 18개가 856px인데 가시 영역은 614px이라 242px가 항상 잘려 있다.
@@ -296,7 +310,6 @@ function AppLayoutInner() {
   const isDesktop = useMediaQuery('(min-width: 1024px)', true);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const asideRef = useRef<HTMLElement>(null);
-  const { isOpen: aiOpen, mode: aiMode, setMode: setAIMode, openFocusOriginRef: aiOpenFocusOriginRef } = useAI();
   // 모바일(lg 미만) AI 사이드 패널은 화면 전체를 덮는 모달 대화상자다(WD-606). 열려 있는 동안 그 뒤의 사이드바·메뉴 버튼·
   // AI 상태 칩·본문을 inert 로 막아 Tab 이 가려진 페이지 링크로 새지 않게 한다. 패널은 이 본문 열 안에 있어 열 전체를 막을 수 없다.
   const aiOverlayOpen = !isDesktop && aiOpen && aiMode === 'side';
@@ -405,12 +418,7 @@ function AppLayoutInner() {
     if (opener && asideRef.current?.contains(opener)) aiOpenFocusOriginRef.current = menuButtonRef.current;
   }, [aiOverlayOpen, aiOpenFocusOriginRef]);
 
-  const showFullscreen = aiOpen && aiMode === 'fullscreen';
-  const showNative = aiOpen && aiMode === 'native';
-
-  // 본문(main)을 그리는지 — AI native·전체 화면 모드에서는 그 화면이 본문 자리를 대신한다.
-  const showMain = !showNative && !showFullscreen;
-  // 건너뛰기 링크(WD-530)는 본문이 있고 보일 때만 그린다 — 모바일(lg 미만) AI 사이드 패널은 fixed inset-0 덮개라 본문을 가리고,
+  // 건너뛰기 링크(WD-530)는 본문이 보일 때만 그린다 — 모바일(lg 미만) AI 사이드 패널은 fixed inset-0 덮개라 본문을 가리고,
   // 열린 모바일 서랍(WD-508)에서는 포커스 가둠을 깨지 않게 뺀다.
   const showSkipLink = showMain && !aiOverlayOpen && !drawerOpen;
 
@@ -707,26 +715,28 @@ function AppLayoutInner() {
             </div>
           </div>
 
-          {showMain ? (
-            // 모바일은 위에 상단 줄(h-12)이 따로 자리를 차지하므로 위 여백을 줄인다(lg 이상은 고정 칩 자리 pt-10 그대로).
-            // 인쇄(WD-424): 칩 자리 여백·스크롤 상자를 없애 본문이 종이 왼쪽 위에서 시작하고 스크롤 밖 내용까지 모두 찍히게 한다.
-            // 건너뛰기 링크의 대상(WD-530) — 프로그램 포커스 때 윤곽선은 끈다(handleSkipToContent 참고).
-            <main
-              ref={mainRef}
-              id={MAIN_CONTENT_ID}
-              inert={aiOverlayOpen}
-              onPointerDownCapture={releaseMainFocusTarget}
-              className="flex-1 p-6 pt-10 max-lg:pt-2 overflow-auto min-w-0 focus:outline-none print:p-0 print:overflow-visible"
-            >
-              <Suspense fallback={<PageSkeleton />}>
-                <Outlet />
-              </Suspense>
-            </main>
-          ) : showNative ? (
+          {/* 모바일은 위에 상단 줄(h-12)이 따로 자리를 차지하므로 위 여백을 줄인다(lg 이상은 고정 칩 자리 pt-10 그대로).
+              인쇄(WD-424): 칩 자리 여백·스크롤 상자를 없애 본문이 종이 왼쪽 위에서 시작하고 스크롤 밖 내용까지 모두 찍히게 한다.
+              건너뛰기 링크의 대상(WD-530) — 프로그램 포커스 때 윤곽선은 끈다(handleSkipToContent 참고).
+              AI 전체 화면·네이티브에서도 늘 그리고 hidden·inert 로 숨긴다(WD-1786) — 언마운트하면 저장하지 않은 편집이 사라진다. */}
+          <main
+            ref={mainRef}
+            id={MAIN_CONTENT_ID}
+            hidden={!showMain}
+            inert={!showMain || aiOverlayOpen}
+            onPointerDownCapture={releaseMainFocusTarget}
+            className="flex-1 p-6 pt-10 max-lg:pt-2 overflow-auto min-w-0 focus:outline-none print:p-0 print:overflow-visible"
+          >
+            <Suspense fallback={<PageSkeleton />}>
+              <Outlet />
+            </Suspense>
+          </main>
+          {showNative && (
             <Suspense fallback={<div className="flex-1 bg-background" />}>
               <AINativeMode />
             </Suspense>
-          ) : (
+          )}
+          {showFullscreen && (
             <Suspense fallback={<div className="flex-1 bg-background" />}>
               <AIFullScreen />
             </Suspense>

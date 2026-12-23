@@ -229,7 +229,7 @@ test.describe('본문으로 건너뛰기 링크 (WD-530)', { tag: '@input' }, ()
     await expect(skipLink(page)).toBeFocused();
   });
 
-  test('AI 전체 화면 모드에서는 본문(main)이 없으므로 건너뛰기 링크도 그리지 않는다', async ({
+  test('AI 전체 화면 모드에서는 본문(main)이 숨으므로 건너뛰기 링크도 그리지 않는다', async ({
     authenticatedPage: page,
   }) => {
     // 전체 화면 판별에 쓰는 「대화 이력」 목록은 세션이 있을 때만 그려진다(WD-61 spec 과 같은 방식)
@@ -243,7 +243,9 @@ test.describe('본문으로 건너뛰기 링크 (WD-530)', { tag: '@input' }, ()
     await page.getByRole('button', { name: /AI 상태/ }).click(); // 사이드 패널 → 전체 화면
     await expect(page.getByRole('list', { name: '대화 이력' })).toBeVisible();
 
-    await expect(page.locator('main#main-content')).toHaveCount(0);
+    // 본문은 언마운트하지 않고 숨긴다(WD-1786)
+    await expect(page.locator('main#main-content')).toBeHidden();
+    await expect(page.locator('main#main-content')).toHaveCount(1);
     await expect(skipLink(page)).toHaveCount(0);
   });
 

@@ -34,10 +34,15 @@ const MOBILE_DIALOG_PROPS = { role: 'dialog', 'aria-modal': true, 'aria-label': 
  *   → flex row 레이아웃에서 벗어나 메인 콘텐츠 너비를 잠식하지 않는다.
  */
 export function AISidePanel() {
-  const { isOpen, openFocusOriginRef, closeAI } = useAI();
+  const { isOpen, openFocusOriginRef, sidePanelWidthRef, closeAI } = useAI();
   // 뷰포트가 모바일 너비인지 — 공용 미디어 쿼리 훅으로 리사이즈 시 자동 갱신(WD-372)
   const isMobile = useMediaQuery(MOBILE_MQ);
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
+  // 전체 화면을 다녀오면 이 컴포넌트가 새로 마운트된다 — 바꿔 둔 폭에서 시작한다(WD-1786)
+  // eslint-disable-next-line react-hooks/refs -- 마운트 때 시작값으로 한 번만 읽는다. 상태로 올리면 끄는 동안 useAI 를 쓰는 화면이 모두 다시 그려진다
+  const [width, setWidth] = useState(() => sidePanelWidthRef.current ?? DEFAULT_WIDTH);
+  useEffect(() => {
+    sidePanelWidthRef.current = width;
+  }, [width, sidePanelWidthRef]);
   const isDragging = useRef(false);
   const startX = useRef(0);
   const startWidth = useRef(0);

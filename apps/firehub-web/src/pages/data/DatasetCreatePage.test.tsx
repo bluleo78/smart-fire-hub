@@ -10,7 +10,7 @@
  * 맨 아래 「칼럼명 중복」·「데이터 타입 라벨」 묶음(WD-99·WD-398)은 e2e/pages/data/dataset-column-name-duplicate.spec.ts 의 생성 화면 2건을 옮긴 것이다.
  * (같은 spec 의 필드 탭 5건은 tabs/DatasetColumnsTab.test.tsx 로 갔고, spec 은 비어 삭제했다.)
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse, type RequestHandler } from 'msw';
 import { Link } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -869,6 +869,25 @@ describe('데이터셋 만들기 — 요청 중 이탈·확인창과 응답 (WD-
     await waitFor(() => expect(location()).toBe('/data/datasets/99'));
     expect(hold.calls).toHaveLength(1);
     expect(hold.calls[0].body).toMatchObject({ name: '단축키 데이터셋', tableName: 'shortcut_dataset' });
+  });
+
+  it('화면이 inert 로 가려져 있으면 Ctrl+S 로 저장하지 않고(브라우저 저장 창도 막고), 풀리면 다시 저장한다 (WD-1786)', async () => {
+    const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 99 }));
+    const { user, container } = renderCreate({ handlers: [create.handler] });
+    await fillRequired(user, '가려진 데이터셋', 'covered_dataset');
+    // AI 전체 화면이 본문을 가린 상태를 흉내 낸다
+    container.setAttribute('inert', '');
+    const covered = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => void window.dispatchEvent(covered));
+    // 저장은 하지 않되 키는 가로챈다 — 화면 위에 모달이 뜬 때 브라우저의 「페이지 저장」 창이 뜨면 안 된다
+    expect(covered.defaultPrevented).toBe(true);
+    await expectNoRequest(create.calls);
+
+    container.removeAttribute('inert');
+    const shown = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => void window.dispatchEvent(shown));
+    expect(shown.defaultPrevented).toBe(true);
+    await waitFor(() => expect(create.calls).toHaveLength(1));
   });
 
   it('생성 요청 중 이탈한 뒤 요청이 실패하면 어느 데이터셋이 저장되지 않았는지와 서버 사유를 함께 알린다', async () => {

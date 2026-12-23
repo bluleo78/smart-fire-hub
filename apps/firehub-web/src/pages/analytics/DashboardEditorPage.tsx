@@ -124,10 +124,15 @@ function GridArea({
 }: GridAreaProps) {
   // measureBeforeMount: mounted 를 false 로 시작해 실제 폭을 처음 잰 때 true 로 바꾼다 — 주지 않으면 첫 렌더부터 true 라
   // data-grid-measured 가 측정 전에도 붙는다(WD-1396 리뷰). 격자 그리기는 mounted 를 보지 않아 그대로다.
-  const { width, mounted: gridMeasured, containerRef: gridRef } = useContainerWidth({
+  const { width: measuredWidth, mounted: gridMeasured, containerRef: gridRef } = useContainerWidth({
     initialWidth: 1280,
     measureBeforeMount: true,
   });
+  // 본문이 숨으면(AI 전체 화면) 폭이 0 으로 온다 — 그대로 쓰면 쌓기로 바뀌며 위젯이 모두 다시 만들어져 지도 위치·표 스크롤을 잃는다.
+  // 한 번 잰 뒤의 0 은 버리고 마지막으로 보인 폭을 둔다(WD-1786).
+  const [shownWidth, setShownWidth] = useState(0);
+  if (gridMeasured && measuredWidth > 0 && measuredWidth !== shownWidth) setShownWidth(measuredWidth);
+  const width = measuredWidth || shownWidth;
   // 마우스 끌기·크기 조절을 받을지 — 편집 중이고 저장 중이 아닐 때만(WD-823)
   const pointerLayoutEnabled = isEditing && !locked;
 

@@ -1,6 +1,8 @@
 import { defaultRangeExtractor, type Range, useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
+import { hiddenSafeVirtualOptions } from '@/lib/virtual-row-measure';
+
 /**
  * 행 가상화를 켜는 행 수 기준(WD-1415).
  * 이 수 이하(기본 10·20·25행 화면)는 지금과 똑같이 모든 행을 그린다 — 요소 수가 적어 이득이 없고 기존 동작·E2E 를 그대로 지킨다.
@@ -179,6 +181,7 @@ export function useWindowedRows(
     scrollMargin,
     rangeExtractor,
     getItemKey,
+    ...hiddenSafeVirtualOptions, // 본문이 숨은 동안의 0 크기를 재지 않는다(WD-1786)
   });
 
   const measureRow = useCallback(
