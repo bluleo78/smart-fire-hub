@@ -142,7 +142,7 @@ describe('상세 시트가 떠 있을 때 (WD-1763)', () => {
     zoomByStep(cy, 1);
     expect(y('b')).toBeCloseTo(FREE / 2);
   });
-  it('시트에 가린 노드만 보이는 영역의 가운데로 올린다', () => {
+  it('시트에 가리거나 위로 벗어난 노드만 보이는 영역의 가운데로 옮긴다', () => {
     const animate = vi.spyOn(cy, 'animate').mockReturnValue(cy);
     cy.zoom(1);
     cy.pan({ x: 0, y: 0 });
@@ -150,13 +150,19 @@ describe('상세 시트가 떠 있을 때 (WD-1763)', () => {
     const node = cy.getElementById('b');
     const box = vi.spyOn(node, 'renderedBoundingBox');
     box.mockReturnValue({ x1: 90, x2: 110, y1: 90, y2: 110, w: 20, h: 20 });
-    panAboveSheet(cy, node);
+    expect(panAboveSheet(cy, node)).toBeNull();
     expect(animate).not.toHaveBeenCalled();
 
-    cy.pan({ x: 0, y: 300 });
+    cy.pan({ x: 5, y: 300 });
     box.mockReturnValue({ x1: 90, x2: 110, y1: 390, y2: 410, w: 20, h: 20 });
-    panAboveSheet(cy, node);
+    // 이동이 끝났을 때의 pan 을 돌려준다(WD-1781)
+    expect(panAboveSheet(cy, node)).toEqual({ x: 5, y: 300 + FREE / 2 - 400 });
     expect(animate).toHaveBeenCalledWith({ panBy: { x: 0, y: FREE / 2 - 400 } }, { duration: 300 });
+
+    // 캔버스 위로 벗어난 노드도 내려온다(WD-1781)
+    cy.pan({ x: 5, y: -150 });
+    box.mockReturnValue({ x1: 90, x2: 110, y1: -60, y2: -40, w: 20, h: 20 });
+    expect(panAboveSheet(cy, node)).toEqual({ x: 5, y: -150 + FREE / 2 + 50 });
   });
 });
 
