@@ -153,6 +153,14 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
     await expectNoToast(200);
   });
 
+  // WD-1760: 두 글 사이 간격이 CSS 여백뿐이면 낭독기가 「매핑온톨로지」로 붙여 읽는다.
+  // 접근성 이름으로는 잴 수 없다 — happy-dom 은 CSS 가 없어 span 을 inline 으로 보지 않아 공백을 스스로 넣는다(거짓 통과). DOM 글자 그대로를 본다.
+  it('제목 글에서 「지식그래프 매핑」과 「온톨로지」가 띄어진다', async () => {
+    renderMapping();
+    await screen.findByText(/온톨로지: 화재조사 보고서/);
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(/^지식그래프 매핑 온톨로지: 화재조사 보고서/);
+  });
+
   it('저장된 매핑이 있으면 상태 배지와 요약을 보여준다', async () => {
     renderMapping({ mapping: createMappingResponse({ status: 'active' }) });
     expect(await screen.findByTestId('mapping-tab')).toBeInTheDocument();

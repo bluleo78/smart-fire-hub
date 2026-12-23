@@ -252,9 +252,10 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
       */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="text-xl leading-7 font-semibold">
-          지식그래프 매핑
+          지식그래프 매핑{' '}
+          {/* WD-1760: CSS 간격만으로는 낭독기가 두 말을 붙여 읽으므로 위에 실제 공백 글자를 둔다. 한 줄일 때는 그 폭만큼 여백을 줄인다(sm:ml-1). */}
           {/* break-keep으로 한국어 단어 단위 줄바꿈을 유지해 단어 중간 절단을 방지한다. */}
-          <span className="ml-2 block text-sm font-normal break-keep text-muted-foreground sm:inline">
+          <span className="ml-2 block text-sm font-normal break-keep text-muted-foreground sm:ml-1 sm:inline">
             온톨로지: {ontology?.domain ?? `#${ontologyId}`}
             {/*
               WD-1694: 연결된 온톨로지를 다른 활성 온톨로지로 바꾼다. 바꾸면 서버가 이전 모델 기준 매핑을 지우는데,
