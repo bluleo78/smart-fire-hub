@@ -10,6 +10,7 @@ import { buildCanonicalMap, applyCanonicalMap, EmbedFn, LookupFn, RecordFn } fro
 import { LinkFn } from './semantic-link.js';
 import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
 import { collectWrittenEdge, type WrittenEdge } from './relation-reconcile.js';
+import { createLongNameSkips, dropLongNames, skippedLongNamesPart, warnLongNameSkips, type SkippedLongNames } from './long-names.js';
 
 // 추출 신뢰도 임계값 — 집계(max) confidence가 이 미만이면 Neo4j 미적재·검수 보류(승인 시 적재).
 export const CONFIDENCE_THRESHOLD = 0.6;
@@ -80,6 +81,8 @@ export interface IngestSummary {
   entities: number;
   relations: number;
   extractionFailures?: number;
+  // 이름이 500자를 넘어 적재하지 않은 엔티티·관계 수(WD-1726) — 없으면 키가 없다.
+  skippedLongNames?: SkippedLongNames;
   // 마무리 맞추기로 지운·이름 바꾼 노드 수(온톨로지가 적재 도중 안 바뀌었으면 0).
   reconciled: ReconcileCounts;
 }
@@ -94,15 +97,19 @@ export async function ingestDataset(
   const allEntities: ResolvedEntity[] = [];
   const allRelations: (ResolvedRelation & { sourceChunkIds: number[] })[] = [];
   let extractionFailures = 0;
+  // 이름이 너무 길어 건너뛴 것(WD-1726).
+  const longNameSkips = createLongNameSkips();
   for (const chunk of chunks) {
     const extraction = await deps.extract(chunk.content);
     if (extraction.entities.length === 0 && extraction.relations.length === 0) extractionFailures += 1;
-    const graph = resolveExtraction(extraction, ontology);
+    // 긴 이름은 전역 해소 전에 거른다(WD-1726) — 대표 이름 선정·임베딩·검수 큐에 끼지 않게.
+    const graph = dropLongNames(resolveExtraction(extraction, ontology), longNameSkips);
     perChunk.push({ chunkId: chunk.chunkId, graph, candidates: extraction.propertyReviewCandidates ?? [] });
     // 출처 chunkId 스탬프(confidence/속성은 그대로 유지) → 2단계 전역 해소·집계까지 운반.
     allEntities.push(...graph.entities.map((e) => ({ ...e, sourceChunkIds: [chunk.chunkId] })));
     allRelations.push(...graph.relations.map((r) => ({ ...r, sourceChunkIds: [chunk.chunkId] })));
   }
+  warnLongNameSkips(longNameSkips, 'ingest');
 
   // 2단계(전역 해소): canonical map.
   const canonicalMap = await buildCanonicalMap(
@@ -232,6 +239,8 @@ export async function ingestDataset(
       if (deps.recordPropertyReview) {
         for (const c of candidates) {
           const localKey = entityKey(entityTypeId(ontology, c.entityType), c.entityName);
+          // 긴 이름으로 건너뛴 엔티티는 노드가 없으므로 속성 검수도 등록하지 않는다(WD-1726).
+          if (longNameSkips.entityKeys.has(localKey)) continue;
           const finalKey = canonicalMap.get(localKey)?.key ?? localKey;
           try {
             // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
@@ -291,6 +300,7 @@ export async function ingestDataset(
     datasetId, chunks: chunks.length,
     entities: distinctEntityKeys.size, relations: writtenEdges.size,
     ...(extractionFailures > 0 ? { extractionFailures } : {}),
+    ...skippedLongNamesPart(longNameSkips),
     reconciled,
   };
 }

@@ -1,6 +1,6 @@
 // rowToGraph / projectTableDataset 단위 테스트(Neo4j·API mock).
 import { VerifiedOntologyId } from './verified-ontology-id.js';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { rowToGraph, projectTableDataset } from './table-projection.js';
 import type { MappingSpec } from './table-projection.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
@@ -156,5 +156,63 @@ describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {
     // WD-1672: load 가 실패한 페이지가 쓰려던 간선도 load 전에 모아 맞춘다.
     expect(reconcileEdges).toHaveBeenCalledTimes(1);
     expect(reconcileEdges.mock.calls[0][0]).toHaveLength(1);
+  });
+});
+
+describe('projectTableDataset 긴 이름 건너뛰기(WD-1726)', () => {
+  // 단언이 실패해도 console spy 가 다음 테스트로 새지 않게 되돌린다.
+  afterEach(() => vi.restoreAllMocks());
+
+  const long = '가'.repeat(501);
+
+  it('긴 이름 엔티티와 그 관계만 건너뛰고 수를 요약에 싣는다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const load = vi.fn().mockResolvedValue({ nodes: 0, relations: 0 });
+    const rows = [{ inc: 'A', bld: long }, { inc: 'A', bld: long }, { inc: 'B', bld: 'X' }];
+    const deps = { fetchRows: vi.fn(async () => ({ rows, totalPages: 1 })), load };
+    const summary = await projectTableDataset(deps, 906, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
+
+    const graph = load.mock.calls[0][0];
+    expect(graph.entities.map((e: { name: string }) => e.name)).not.toContain(long);
+    expect(graph.relations).toHaveLength(1);
+    expect(summary).toMatchObject({
+      rowCount: 3, nodeCount: 3, edgeCount: 1, skippedLongNames: { entities: 1, relations: 1 },
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('건너뛴 것이 없으면 요약에 skippedLongNames 키가 없다', async () => {
+    const deps = { fetchRows: vi.fn(async () => ({ rows: [{ inc: 'A', bld: 'X' }], totalPages: 1 })), load: vi.fn() };
+    const summary = await projectTableDataset(deps, 907, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
+    expect('skippedLongNames' in summary).toBe(false);
+  });
+
+  it('한 쪽의 엔티티가 모두 긴 이름이면 load 를 부르지 않고 그 쪽 행 수는 알린다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const load = vi.fn().mockResolvedValue({ nodes: 0, relations: 0 });
+    const pages: Record<number, { rows: Record<string, unknown>[]; totalPages: number }> = {
+      0: { rows: [{ inc: long, bld: `${long}나` }, { inc: long, bld: `${long}나` }], totalPages: 2 }, // 전부 긴 이름
+      1: { rows: [{ inc: 'A', bld: 'X' }], totalPages: 2 },
+    };
+    const onPageProjected = vi.fn();
+    const deps = { fetchRows: vi.fn(async (_id: number, page: number) => pages[page]), load, onPageProjected };
+    const summary = await projectTableDataset(deps, 909, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
+
+    expect(load).toHaveBeenCalledTimes(1); // 둘째 쪽만
+    expect(onPageProjected.mock.calls).toEqual([[2], [1]]);
+    expect(summary).toMatchObject({
+      rowCount: 3, nodeCount: 2, edgeCount: 1, skippedLongNames: { entities: 2, relations: 1 },
+    });
+  });
+
+  it('load 가 실패해도 건너뛴 수는 경고로 남긴다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const boom = new Error('neo4j write failed');
+    const deps = {
+      fetchRows: vi.fn(async () => ({ rows: [{ inc: 'A', bld: long }], totalPages: 1 })),
+      load: vi.fn().mockRejectedValue(boom),
+    };
+    await expect(projectTableDataset(deps, 908, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping)).rejects.toBe(boom);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
