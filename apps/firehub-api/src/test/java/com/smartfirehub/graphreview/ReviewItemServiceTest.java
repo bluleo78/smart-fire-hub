@@ -1769,6 +1769,119 @@ class ReviewItemServiceTest {
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
   }
 
+  // ── WD-1759 근거를 잃은 대기 항목의 재등록 교체 ──────────────────────────
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "synonym_merge",
+        "property_normalization",
+        "entity_extraction",
+        "relation_extraction"
+      })
+  void recordPending_allEvidenceGone_replacesExistingContent(String itemType) {
+    existingPending(itemType, "{\"sourceChunkIds\":[10]}");
+    aliveChunks(20L);
+
+    register(itemType, List.of(20L));
+
+    assertReplacedWithChunk20();
+  }
+
+  @Test
+  void recordPending_existingHasNoEvidenceKey_replaces() {
+    existingPending("synonym_merge", "{}");
+    aliveChunks(20L);
+
+    register("synonym_merge", List.of(20L));
+
+    assertReplacedWithChunk20();
+  }
+
+  @Test
+  void recordPending_someEvidenceGone_replaces() {
+    // 문서 두 개에서 나온 근거 중 하나만 사라져도 새 등록(지금 데이터셋 기준 전체 근거)으로 바꾼다.
+    existingPending("synonym_merge", "{\"sourceChunkIds\":[10,11]}");
+    aliveChunks(11L, 20L);
+
+    register("synonym_merge", List.of(20L));
+
+    assertReplacedWithChunk20();
+  }
+
+  @Test
+  void recordPending_allEvidenceAlive_keepsExisting() {
+    existingPending("synonym_merge", "{\"sourceChunkIds\":[10,11]}");
+    aliveChunks(10L, 11L, 20L);
+
+    register("synonym_merge", List.of(20L));
+
+    verify(repo, never()).deletePending(anyLong());
+  }
+
+  @Test
+  void recordPending_newWithoutEvidence_doesNotTouchExisting() {
+    register("synonym_merge", null);
+    register("entity_extraction", List.of());
+    register("relation_extraction", null);
+    register("property_normalization", null);
+
+    verify(repo, never()).findPendingByKey(any(), any(), any());
+    verify(repo, never()).deletePending(anyLong());
+  }
+
+  /** 데이터셋 99 에 남아 있는 청크를 정한다 — 그 밖의 id 는 지워진 청크다. */
+  private void aliveChunks(Long... ids) {
+    var alive = java.util.Set.of(ids);
+    // 이미 걸어 둔 스텁을 다시 부르지 않게 doAnswer 로 덮는다.
+    Mockito.doAnswer(
+            inv ->
+                ((java.util.Collection<?>) inv.getArgument(1))
+                    .stream().filter(alive::contains).count())
+        .when(chunkRepository)
+        .countChunksInDataset(eq(99L), any());
+  }
+
+  /** 같은 키의 대기 항목(id 5)이 이미 있다고 둔다. */
+  private void existingPending(String itemType, String payloadJson) {
+    when(repo.findPendingByKey(eq(itemType), any(), eq(99L)))
+        .thenReturn(Optional.of(item(5L, itemType, payloadJson)));
+  }
+
+  /** 타입별 등록을 데이터셋 99 로 부른다. 속성 등록은 청크가 하나라 첫 id 만 쓴다. */
+  private void register(String itemType, List<Long> chunks) {
+    switch (itemType) {
+      case "synonym_merge" ->
+          service.recordPendingSynonym("Cause", "누전", "합선", 0.9, "새 사유", 99L, chunks);
+      case "property_normalization" ->
+          service.recordPendingProperty(
+              99L,
+              chunks == null || chunks.isEmpty() ? null : chunks.get(0),
+              "1:a",
+              "Cause",
+              "amount",
+              "number",
+              "약 3천만원",
+              null);
+      case "entity_extraction" ->
+          service.recordPendingEntity(99L, "Cause", "누전", null, chunks, 0.9, "새 사유", null, null);
+      default ->
+          service.recordPendingRelation(
+              99L, "1:a", "NEAR", "2:b", "a", "b", chunks, 0.9, "새 사유", null);
+    }
+  }
+
+  /** 기존 행(id 5)을 먼저 지우고 청크 20 을 가진 새 항목을 등록했는지 본다. */
+  private void assertReplacedWithChunk20() {
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    var order = Mockito.inOrder(repo);
+    order.verify(repo).deletePending(5L);
+    order.verify(repo).upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
+    var ids = JsonMapper.shared().readTree(payload.getValue()).path("sourceChunkIds");
+    assertThat(ids.size()).isEqualTo(1);
+    assertThat(ids.get(0).asLong()).isEqualTo(20L);
+  }
+
   // --- helpers ---
   private static ReviewItemRecord record(String itemType, String payloadJson) {
     return new ReviewItemRecord(

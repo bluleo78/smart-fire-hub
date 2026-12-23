@@ -29,6 +29,15 @@ public interface ReviewItemRepository {
       String payloadJson);
 
   /**
+   * 한 데이터셋의 (item_type, dedupe_key) 대기 항목(WD-1759). pending 이 아니거나 없으면 empty. 재등록 때 근거를 잃은 항목인지
+   * 판정하려고 읽는다. 등록 경로 전용이라 가시성 필터가 없다 — 사용자에게 보여 주는 조회에 쓰지 않는다. datasetId 는 등록이 필수로 받으므로 null 이 아니다.
+   */
+  Optional<ReviewItemRecord> findPendingByKey(String itemType, String dedupeKey, Long datasetId);
+
+  /** 대기 항목을 지운다(WD-1759) — 근거를 잃은 항목을 새 등록으로 바꾸기 전에 쓴다. pending 일 때만 지우므로 그사이 승인·거부된 항목은 남는다. */
+  void deletePending(long id);
+
+  /**
    * (item_type, dedupe_key)의 기존 결정 상태. 없으면 empty(ingest는 이를 LLM 재호출 신호로 해석).
    *
    * <p>보안 등급(후속 F2): 출처 데이터셋을 볼 수 없는 항목은 <b>없는 항목과 똑같이</b> empty 로 돌려준다 — 이름만 넣어 상태를 물을 수 있는 조회라,

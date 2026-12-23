@@ -118,6 +118,26 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   }
 
   @Override
+  public Optional<ReviewItemRecord> findPendingByKey(
+      String itemType, String dedupeKey, Long datasetId) {
+    // uq_graph_review_item 이 데이터셋 단위라 많아야 1건이다(WD-1759).
+    return selectRecords()
+        .where(
+            ITEM_TYPE
+                .eq(itemType)
+                .and(DEDUPE_KEY.eq(dedupeKey))
+                .and(DATASET_ID.eq(datasetId))
+                .and(STATUS.eq("pending")))
+        .fetchOptional(this::toRecord);
+  }
+
+  @Override
+  public void deletePending(long id) {
+    // updateStatus 와 같이 pending 조건을 건다 — 그사이 승인·거부된 항목은 판정 기록으로 남아야 한다(WD-1759).
+    dsl.deleteFrom(T).where(ID.eq(id)).and(STATUS.eq("pending")).execute();
+  }
+
+  @Override
   public Optional<String> findDecisionStatus(
       String itemType, String dedupeKey, DatasetVisibility visibility) {
     return dsl.select(STATUS)
@@ -184,6 +204,11 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   /** 목록 두 조회가 함께 쓰는 SELECT·정렬(created_at, id). */
   private org.jooq.SelectSeekStep2<? extends org.jooq.Record, LocalDateTime, Long> selectList(
       Condition where) {
+    return selectRecords().where(where).orderBy(CREATED_AT, ID);
+  }
+
+  /** 검수 항목을 읽는 조회들이 함께 쓰는 SELECT … FROM — 열 목록은 {@link #toRecord} 와 짝이다. */
+  private org.jooq.SelectJoinStep<? extends org.jooq.Record> selectRecords() {
     return dsl.select(
             ID,
             ITEM_TYPE,
@@ -197,29 +222,12 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
             DECIDED_AT,
             CREATED_AT,
             DATASET_NAME)
-        .from(T)
-        .where(where)
-        .orderBy(CREATED_AT, ID);
+        .from(T);
   }
 
   @Override
   public Optional<ReviewItemRecord> findById(long id) {
-    return dsl.select(
-            ID,
-            ITEM_TYPE,
-            STATUS,
-            DATASET_ID,
-            SIGNAL_TYPE,
-            SIGNAL_SCORE,
-            REASON,
-            PAYLOAD,
-            DECIDED_BY,
-            DECIDED_AT,
-            CREATED_AT,
-            DATASET_NAME)
-        .from(T)
-        .where(ID.eq(id))
-        .fetchOptional(this::toRecord);
+    return selectRecords().where(ID.eq(id)).fetchOptional(this::toRecord);
   }
 
   @Override

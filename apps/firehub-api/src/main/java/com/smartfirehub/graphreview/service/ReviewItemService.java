@@ -116,7 +116,8 @@ public class ReviewItemService {
 
   /**
    * 동의어 근접쌍 등록 — 이름쌍을 정규화 비교로 정렬(순서 무관 dedupe) 후 payload/dedupe_key 구성. datasetId/sourceChunkIds가
-   * 오면 원문 근거(evidence)용으로 함께 기록한다(신규-only, first-writer-wins).
+   * 오면 원문 근거(evidence)용으로 함께 기록한다. 같은 키가 이미 있으면 처음 등록한 내용을 유지하되, 대기 항목의 근거 청크가 사라졌으면 새 항목으로
+   * 바꾼다({@link #registerPending}, WD-1759).
    */
   @SneakyThrows
   public void recordPendingSynonym(
@@ -145,14 +146,52 @@ public class ReviewItemService {
       for (Long c : sourceChunkIds) if (c != null) arr.add(c.longValue());
     }
     String dedupe = entityType + "|" + a + "|" + b;
-    repo.upsertPending(
-        SYNONYM,
-        dedupe,
-        datasetId,
-        "similarity",
-        similarity,
-        rationale,
-        objectMapper.writeValueAsString(payload));
+    registerPending(SYNONYM, dedupe, datasetId, "similarity", similarity, rationale, payload);
+  }
+
+  /**
+   * 네 타입이 함께 쓰는 대기 등록(WD-1759). 같은 키의 재등록은 처음 내용을 유지(first-writer-wins)하지만, 문서를 바꿔 다시 적재하면 청크 id 가
+   * 새로 매겨져 대기 항목이 지워진 청크를 쥔 채 남는다. 그래서 새 등록에 근거가 있고 대기 항목의 근거가 하나라도 사라졌으면 옛 항목을 지우고 새로 등록한다.
+   *
+   * <p>제자리에서 고치지 않고 새 id 로 바꾸는 이유: 승인·거부는 id 만 받으므로, 같은 id 의 내용이 바뀌면 검수자가 화면에서 보지 않은 내용을 승인하게 된다. 옛
+   * id 의 결정은 404 가 된다. 동시에 재등록되면 늦은 쪽은 지울 행이 없고 등록도 중복으로 무시돼 먼저 등록한 근거가 남는다.
+   *
+   * <p>한 트랜잭션으로 묶는다 — RLS 때문에 트랜잭션 밖 조회는 조용히 0행이 될 수 있고, 청크 수가 거짓 0 이면 살아 있는 근거를 버린다.
+   */
+  private void registerPending(
+      String itemType,
+      String dedupeKey,
+      Long datasetId,
+      String signalType,
+      Double signalScore,
+      String reason,
+      ObjectNode payload) {
+    String payloadJson = objectMapper.writeValueAsString(payload);
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          // 새 근거가 없으면 바꿔 봐야 얻는 것이 없다.
+          if (!sourceChunkIds(payload).isEmpty()) {
+            repo.findPendingByKey(itemType, dedupeKey, datasetId)
+                .filter(existing -> hasLostEvidence(datasetId, existing))
+                .ifPresent(existing -> repo.deletePending(existing.id()));
+          }
+          repo.upsertPending(
+              itemType, dedupeKey, datasetId, signalType, signalScore, reason, payloadJson);
+        });
+  }
+
+  /** 항목의 근거 청크가 하나라도 데이터셋에서 사라졌는지(처음부터 근거가 없던 항목 포함, WD-1759). */
+  private boolean hasLostEvidence(long datasetId, ReviewItemRecord item) {
+    Set<Long> ids = sourceChunkIds(parse(item.payloadJson()));
+    return ids.isEmpty() || chunkRepository.countChunksInDataset(datasetId, ids) < ids.size();
+  }
+
+  /** payload 의 근거 청크 id(payload.sourceChunkIds) — 키가 없거나 배열이 아니면 빈 집합. */
+  private static Set<Long> sourceChunkIds(JsonNode payload) {
+    JsonNode ids = payload.path("sourceChunkIds");
+    Set<Long> out = new HashSet<>();
+    if (ids.isArray()) ids.forEach(n -> out.add(n.asLong(0L)));
+    return out;
   }
 
   /** 동의어 근접쌍 기존 결정 조회 — 없으면 "none". */
@@ -202,14 +241,7 @@ public class ReviewItemService {
     if (chunkId != null) payload.putArray("sourceChunkIds").add(chunkId);
     String dedupe = entityKey + "|" + propertyName;
     String reason = "'" + rawText + "' 값을 " + dataType + " 타입으로 정규화하지 못했습니다.";
-    repo.upsertPending(
-        PROPERTY,
-        dedupe,
-        datasetId,
-        "normalization_failure",
-        null,
-        reason,
-        objectMapper.writeValueAsString(payload));
+    registerPending(PROPERTY, dedupe, datasetId, "normalization_failure", null, reason, payload);
   }
 
   /**
@@ -249,14 +281,7 @@ public class ReviewItemService {
     }
     String dedupe = entityType + "|" + normalize(name);
     String reasonMsg = (reason != null && !reason.isBlank()) ? reason : "추출 신뢰도가 낮은 엔티티입니다.";
-    repo.upsertPending(
-        ENTITY,
-        dedupe,
-        datasetId,
-        "low_confidence",
-        confidence,
-        reasonMsg,
-        objectMapper.writeValueAsString(payload));
+    registerPending(ENTITY, dedupe, datasetId, "low_confidence", confidence, reasonMsg, payload);
   }
 
   /** 저신뢰 엔티티 기존 결정 조회 — 없으면 "none". dedupe_key는 recordPendingEntity와 동일 규칙. */
@@ -296,14 +321,7 @@ public class ReviewItemService {
     }
     String dedupe = subjectKey + "|" + relType + "|" + objectKey;
     String reasonMsg = (reason != null && !reason.isBlank()) ? reason : "추출 신뢰도가 낮은 관계입니다.";
-    repo.upsertPending(
-        RELATION,
-        dedupe,
-        datasetId,
-        "low_confidence",
-        confidence,
-        reasonMsg,
-        objectMapper.writeValueAsString(payload));
+    registerPending(RELATION, dedupe, datasetId, "low_confidence", confidence, reasonMsg, payload);
   }
 
   /** 저신뢰 관계 기존 결정 조회 — 없으면 "none". dedupe_key는 ai-agent 계산 opaque 값 그대로. */
@@ -877,10 +895,8 @@ public class ReviewItemService {
   public List<EvidenceChunk> evidence(long id) {
     ReviewItemRecord row = findVisibleOrThrow(id);
     if (row.datasetId() == null) return List.of();
-    JsonNode ids = parse(row.payloadJson()).path("sourceChunkIds");
-    if (!ids.isArray() || ids.isEmpty()) return List.of();
-    Set<Long> want = new java.util.HashSet<>();
-    ids.forEach(n -> want.add(n.asLong(0L)));
+    Set<Long> want = sourceChunkIds(parse(row.payloadJson()));
+    if (want.isEmpty()) return List.of();
     List<EvidenceChunk> out = new ArrayList<>();
     for (var c : chunkRepository.findChunkContentsByDataset(row.datasetId())) {
       if (want.contains(c.chunkId())) out.add(new EvidenceChunk(c.chunkId(), c.content()));

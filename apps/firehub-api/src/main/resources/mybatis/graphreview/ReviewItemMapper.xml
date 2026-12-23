@@ -84,6 +84,23 @@
        #{signalScore}, #{reason}, #{payloadJson}, s.dedupe_key)
   </insert>
 
+  <!-- 재등록 판정용(WD-1759) — 등록 경로 전용이라 가시성 조건이 없다. 유일 인덱스가 데이터셋 단위라 많아야 1건. -->
+  <select id="findPendingByKey" resultMap="reviewItemRecord">
+    SELECT <include refid="recordColumns"/>
+      FROM graph_review_item
+     WHERE graph_review_item.item_type = #{itemType}
+       AND graph_review_item.dedupe_key = #{dedupeKey}
+       AND graph_review_item.dataset_id = #{datasetId}
+       AND graph_review_item.status = 'pending'
+  </select>
+
+  <!-- 근거를 잃은 대기 항목을 새 등록으로 바꾸기 전에 지운다(WD-1759). 그사이 승인·거부된 항목은 지우지 않는다. -->
+  <delete id="deletePending">
+    DELETE FROM graph_review_item
+     WHERE id = #{id}
+       AND status = 'pending'
+  </delete>
+
   <!-- 결정(approved/rejected)을 pending 보다 우선하고, 결정끼리는 가장 최근 결정 → id 역순. -->
   <select id="findDecisionStatus" resultType="string">
     SELECT graph_review_item.status

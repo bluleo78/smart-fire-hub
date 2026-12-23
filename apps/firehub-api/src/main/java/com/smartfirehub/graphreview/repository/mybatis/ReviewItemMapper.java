@@ -28,6 +28,15 @@ public interface ReviewItemMapper {
       @Param("reason") String reason,
       @Param("payloadJson") String payloadJson);
 
+  /** 한 데이터셋의 같은 키 pending 행. 없으면 null(WD-1759). */
+  ReviewItemRecord findPendingByKey(
+      @Param("itemType") String itemType,
+      @Param("dedupeKey") String dedupeKey,
+      @Param("datasetId") Long datasetId);
+
+  /** pending 일 때만 지운다(WD-1759). */
+  void deletePending(@Param("id") Long id);
+
   /** 볼 수 있는 행 중 결정 상태 하나(결정 우선·최근 결정 우선). 없으면 null. */
   String findDecisionStatus(
       @Param("itemType") String itemType,
