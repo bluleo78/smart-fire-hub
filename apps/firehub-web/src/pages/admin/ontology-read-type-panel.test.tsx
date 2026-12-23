@@ -5,15 +5,20 @@ vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscap
 vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
 vi.mock('cytoscape-expand-collapse', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
 vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
-vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
+// 앱 셸과 함께 올리는 시험(WD-1762)이 ThemeProvider 를 쓰므로 원본은 두고 useTheme 만 바꾼다.
+vi.mock('next-themes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next-themes')>()),
+  useTheme: () => ({ resolvedTheme: 'light' }),
+}));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
 import { ontologyHandlers } from '@/test/msw/ontologyHandlers';
+import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
 
-import { createArchivedOntologySummary } from '../../../e2e/factories/mapping.factory';
+import { createArchivedOntologySummary, createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
-import { chooseOption } from './adminShared.test-helpers';
+import { ADMIN_PERMISSION_CODES, chooseOption } from './adminShared.test-helpers';
 import { expectNodeCount, renderOntology } from './ontologyTest.test-helpers';
 
 type User = ReturnType<typeof renderOntology>['user'];
@@ -25,8 +30,8 @@ const listItem = (name: string) =>
   );
 
 /** 읽기 모드 대체 타입 목록(키보드 접근 경로)에서 이름이 맞는 항목을 Enter 로 연다 */
-async function openType(user: User, name: string) {
-  await expectNodeCount('schema-graph', 6);
+async function openType(user: User, name: string, nodeCount = 6) {
+  await expectNodeCount('schema-graph', nodeCount);
   const item = listItem(name);
   expect(item).toBeDefined();
   item!.focus();
@@ -36,6 +41,19 @@ async function openType(user: User, name: string) {
 const panel = () => screen.getByTestId('type-detail-panel');
 const modelTab = () => screen.getByRole('tab', { name: /지식 모델/ });
 const typeChip = (name: RegExp) => within(screen.getByTestId('type-filter-list')).getByRole('button', { name });
+
+/** 다른 세션이 타입(과 그 관계)을 지운 스키마로 서버 쪽을 바꾸고 60초 폴링을 앞당겨 화면에 반영한다 — fakeIntervals() 를 먼저 켜 둔다 */
+async function dropType(schemas: Record<number, ReturnType<typeof createOntologySchema>>, name: string) {
+  const current = schemas[1];
+  const next = createOntologySchema({
+    schemaVersion: current.schemaVersion + 1,
+    entities: current.entities.filter((e) => e.type !== name),
+    relations: current.relations.filter((r) => r.subject !== name && r.object !== name),
+  });
+  schemas[1] = next;
+  await advance(60_000);
+  await vi.waitFor(() => expect(screen.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(next.entities.length)));
+}
 
 describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
   afterEach(() => {
@@ -129,24 +147,107 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     await openType(user, 'Incident');
     await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), '건축물 대장');
     await waitFor(() => expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument());
+    // 사용자가 온톨로지를 바꿔 닫힌 것은 「저절로 사라짐」이 아니다 — 초점은 고른 상자에 남는다(WD-1762).
+    expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveFocus();
   });
 
   it('스키마를 다시 받았을 때 열린 타입이 빠져 있으면 오류 없이 패널이 닫힌다', async () => {
     // 60초 폴링을 가짜 시계로 앞당겨 재조회를 만든다(화면을 올리기 전에 켠다)
     fakeIntervals();
-    const base = createOntologySchema();
-    const schemas = { 1: base };
+    const schemas = { 1: createOntologySchema() };
     const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
     await openType(user, 'Incident');
-    // 다른 세션이 Incident 를 삭제한 스키마로 서버 쪽을 바꾼다
-    schemas[1] = createOntologySchema({
-      schemaVersion: 2,
-      entities: base.entities.filter((e) => e.type !== 'Incident'),
-      relations: base.relations.filter((r) => r.subject !== 'Incident' && r.object !== 'Incident'),
-    });
-    await advance(60_000);
-    await vi.waitFor(() => expect(screen.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '5'));
+    await dropType(schemas, 'Incident');
     expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+  });
+
+  // 유지 확인용 — 드릴다운 뒤의 초점은 앱 셸의 라우트 이동 처리(WD-1542)가 새 화면 제목에 둔다. 앱 셸이 있어야 해 renderPage 로 올린다.
+  it('「그래프 탐색에서 보기」를 Enter 로 누르면 초점이 새 화면 제목에 있다(WD-1762)', async () => {
+    const { user, location } = renderPage('/knowledge-graph/model?ontology=1', {
+      permissions: ADMIN_PERMISSION_CODES,
+      handlers: ontologyHandlers(),
+    });
+    await screen.findByTestId('schema-graph-type-list', undefined, { timeout: PAGE_LOAD_TIMEOUT });
+    await openType(user, 'Incident');
+    within(panel()).getByRole('button', { name: '그래프 탐색에서 보기' }).focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    const pageTitle = () => screen.getByRole('heading', { level: 1, name: '지식그래프' });
+    await waitFor(() => expect(pageTitle()).toHaveFocus());
+
+    // 패널에 초점을 둔 채 브라우저 이동으로 떠났다가 초점 없이(body) 돌아와도, 앞서 닫힌 패널의 기록으로 「지식 모델」 탭이 초점을 가져가지 않는다.
+    // 빈 곳을 눌러 초점을 body 로 — 입력이 있어야 이동 뒤의 제목 초점 처리가 끝나 초점을 되잡지 않는다.
+    const dropFocus = async () => {
+      await user.click(document.body);
+      expect(document.body).toHaveFocus();
+    };
+    const go = async (move: () => void, path: string) => {
+      move();
+      await waitFor(() => expect(location()).toBe(path));
+      await waitFor(() => expect(pageTitle()).toHaveFocus());
+    };
+    await dropFocus();
+    await go(() => window.history.back(), '/knowledge-graph/model?ontology=1');
+    // 드릴다운이 건 필터(Incident 만)는 돌아와도 남아 있다.
+    await openType(user, 'Incident', 1);
+    await go(() => window.history.forward(), '/knowledge-graph/explore?ontology=1');
+    await dropFocus();
+    await go(() => window.history.back(), '/knowledge-graph/model?ontology=1');
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+  }, 30_000);
+
+  // WD-1762: 패널이 저절로 사라지면 패널 안의 초점이 body 로 떨어지므로 「지식 모델」 탭이 받는다. 두 번째 사라짐도 같다.
+  it('패널 안에 초점이 있을 때 보던 타입이 사라지면 초점이 「지식 모델」 탭에 있다(WD-1762)', async () => {
+    fakeIntervals();
+    const schemas = { 1: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await openType(user, 'Incident');
+    expect(within(panel()).getByRole('heading', { name: 'Incident' })).toHaveFocus();
+    await dropType(schemas, 'Incident');
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(modelTab()).toHaveFocus());
+    await openType(user, 'Building', 5);
+    expect(within(panel()).getByRole('heading', { name: 'Building' })).toHaveFocus();
+    await dropType(schemas, 'Building');
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(modelTab()).toHaveFocus());
+  });
+
+  // WD-1762: 타입이 아니라 온톨로지가 통째로 지워져 다른 온톨로지로 넘어가도 패널은 저절로 닫힌 것이다.
+  it('패널 안에 초점이 있을 때 보던 온톨로지가 삭제되면 초점이 「지식 모델」 탭에 있다(WD-1762)', async () => {
+    fakeIntervals();
+    let summaries = createOntologySummaries();
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ summaries: () => summaries }) });
+    await openType(user, 'Incident');
+    summaries = summaries.filter((o) => o.id !== 1);
+    await advance(60_000);
+    await vi.waitFor(() => expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument());
+    await vi.waitFor(() => expect(modelTab()).toHaveFocus());
+  });
+
+  // 유지 확인용 — 패널 밖 컨트롤에 둔 초점은 빼앗지 않는다.
+  it('패널 밖 칩에 초점이 있으면 타입이 사라져도 초점이 그대로다(WD-1762)', async () => {
+    fakeIntervals();
+    const schemas = { 1: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await openType(user, 'Incident');
+    const chip = typeChip(/^Building/);
+    chip.focus();
+    await dropType(schemas, 'Incident');
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    expect(chip).toHaveFocus();
+  });
+
+  // 유지 확인용 — 캔버스 빈 곳을 누른 것처럼 초점이 body 면 옮기지 않는다.
+  it('초점이 body 에 있으면 타입이 사라져도 옮기지 않는다(WD-1762)', async () => {
+    fakeIntervals();
+    const schemas = { 1: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await openType(user, 'Incident');
+    (document.activeElement as HTMLElement).blur();
+    await dropType(schemas, 'Incident');
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    expect(document.body).toHaveFocus();
   });
 
   it('그래프 탐색 탭에 갔다 돌아와도 패널이 다시 열리지 않는다', async () => {
