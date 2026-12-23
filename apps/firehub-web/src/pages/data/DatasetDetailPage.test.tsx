@@ -422,6 +422,35 @@ describe('데이터셋 상세 — 태그', () => {
       expect(post.calls[1].body).toEqual({ tagName: '구조' });
     });
 
+    it('추천 태그 추가가 도는 동안 추천 버튼은 disabled 없이 잠긴 것으로 보이고, 끝나면 풀린다 (WD-1755)', async () => {
+      const gate = createGate();
+      // 실패로 끝내 팝오버를 남긴다 — 성공하면 닫혀 잠금이 풀린 것을 볼 수 없다
+      const post = captureRequests('post', '/datasets/1/tags', async () => {
+        await gate.promise;
+        return HttpResponse.json({ message: '서버 오류' }, { status: 500 });
+      });
+      const { user } = renderDetail({
+        handlers: [post.handler, http.get(API + '/datasets/tags', () => HttpResponse.json(['화재', '구조']))],
+      });
+      await waitForHeading();
+      await openTagInput(user);
+      const pressed = await screen.findByRole('button', { name: '화재' });
+      const other = screen.getByRole('button', { name: '구조' });
+      expect(other).not.toHaveAttribute('aria-disabled');
+
+      await user.click(pressed);
+      await waitFor(() => expect(other).toHaveAttribute('aria-disabled', 'true'));
+      expect(pressed).toHaveAttribute('aria-disabled', 'true');
+      // disabled 면 브라우저가 누른 버튼의 초점을 떨어뜨린다(happy-dom 은 재지 못해 속성으로 본다)
+      expect(pressed).not.toBeDisabled();
+      await user.click(other);
+      await expectNoRequest(() => post.calls.slice(1));
+
+      gate.release();
+      expect(await screen.findByText('서버 오류')).toBeInTheDocument();
+      await waitFor(() => expect(other).not.toHaveAttribute('aria-disabled'));
+    });
+
     it('추천 태그를 잇달아 두 번 눌러도 요청을 한 번만 보낸다 (WD-1755)', async () => {
       const post = captureRequests('post', '/datasets/1/tags', added);
       const { user } = renderDetail({

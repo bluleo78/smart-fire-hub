@@ -65,7 +65,6 @@ describe('CanvasInlineInput — 한글 조합 중 Enter (WD-1755)', () => {
     return { input, onCommit, onCancel, setDisabled: (disabled: boolean) => rerender(ui(disabled)) };
   }
 
-  /** 조합 확정용 Enter — isComposing 이 켜진 keydown */
   it('조합 중 Enter 한 번이 마지막 글자까지 한 번만 저장한다 (WD-1755)', () => {
     const { input, onCommit } = renderInput();
 

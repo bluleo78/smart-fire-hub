@@ -706,7 +706,10 @@ export default function DatasetDetailPage() {
                       {filteredTagSuggestions.slice(0, 6).map((suggestion) => (
                         <button
                           key={suggestion}
-                          className="w-full text-left text-sm px-2 py-1 rounded hover:bg-muted transition-colors"
+                          // 추가가 도는 동안의 클릭은 submitTag 가 버리므로 「추가」처럼 잠겼음을 보인다. disabled 는 누른 버튼의 초점을 떨어뜨려 쓰지 않는다 (WD-1755)
+                          aria-disabled={addTag.isPending || undefined}
+                          // 공용 ARIA_DISABLED_CLASS 는 클릭을 뒤의 팝오버로 흘려 두 번 누를 때 초점이 옮겨 가므로 모양만 맞춘다
+                          className="w-full text-left text-sm px-2 py-1 rounded hover:bg-muted transition-colors aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
                           onClick={() => submitTag(suggestion)}
                         >
                           {suggestion}
