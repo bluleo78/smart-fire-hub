@@ -6,10 +6,11 @@
  * SQL 은 저장 쿼리의 sqlText 나 ?sql= 로 채운다. 편집은 CodeMirror 변경(transaction)을 직접 보내는 editEditorSql 로 흉내 낸다 —
  * 실제 키 입력·키맵은 happy-dom 에서 믿을 수 없어 E2E(@input)에 남겼다.
  */
+import { undo } from '@codemirror/commands';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect } from 'react';
-import { Navigate, type NavigateFunction, Route, Routes, useNavigate } from 'react-router-dom';
+import { Link, Navigate, type NavigateFunction, Route, Routes, useNavigate } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
@@ -25,6 +26,7 @@ import {
   editEditorSql,
   expectNoRequest,
   expectNoToast,
+  findEditorView,
   findToast,
   queryEditorHandlers,
   queryEditorRoutes,
@@ -425,10 +427,12 @@ function versionedQueryServer() {
   return { handlers, puts, otherTabSaves, version: () => version, description: () => description };
 }
 
+/** 편집 충돌 안내 창 */
+const conflictDialog = () => screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+
 describe('동시 편집 충돌 (WD-364)', () => {
   // 충돌 창이 떠 있으면 저장 창은 aria-hidden 이라 role 조회에 안 잡힌다 — 마크업으로 직접 찾는다
   const saveDialog = () => document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement;
-  const conflictDialog = () => screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
 
   async function open(server: ReturnType<typeof versionedQueryServer>) {
     const view = renderAnalytics(queryEditorRoutes(QueryEditorPage), {
@@ -938,6 +942,17 @@ describe('저장 대화상자 — 설명 길이 상한 (WD-520)', () => {
   });
 });
 
+/** 창이 바깥 클릭을 막으므로 앱 안 이동은 navigate 를 직접 부른다 */
+let navigateRef: NavigateFunction | null = null;
+function Navigator() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    navigateRef = navigate;
+  }, [navigate]);
+  return null;
+}
+const goTo = (path: string) => act(async () => void (await navigateRef!(path)));
+
 describe('다른 쿼리로 옮기기 (WD-1746)', () => {
   const V1 = '2026-11-01T09:00:00.111111';
   const V2 = '2026-11-02T09:00:00.222222';
@@ -946,17 +961,6 @@ describe('다른 쿼리로 옮기기 (WD-1746)', () => {
   const queryOf = (id: number) =>
     createSavedQuery({ id, name: `query-${id}`, sqlText: `SELECT ${id} AS q${id}`, updatedAt: id === 1 ? V1 : V2 });
   const detail = (id: number) => http.get(`${API}/analytics/queries/${id}`, () => HttpResponse.json(queryOf(id)));
-
-  /** 창이 바깥 클릭을 막으므로 앱 안 이동은 navigate 를 직접 부른다 */
-  let navigateRef: NavigateFunction | null = null;
-  function Navigator() {
-    const navigate = useNavigate();
-    useEffect(() => {
-      navigateRef = navigate;
-    }, [navigate]);
-    return null;
-  }
-  const goTo = (path: string) => act(async () => void (await navigateRef!(path)));
 
   const renderRoutes = (handlers: Parameters<typeof renderAnalytics>[1]['handlers'] = [], path = '/analytics/queries/1') =>
     renderAnalytics(
@@ -1125,5 +1129,333 @@ describe('다른 쿼리로 옮기기 (WD-1746)', () => {
 
     await findToast('쿼리 "query-3" 저장 완료');
     expect(location()).toBe('/analytics/queries/2');
+  });
+});
+
+describe('저장하지 않은 편집 보호 (WD-1761)', () => {
+  const DETAIL_KEY = ['analytics', 'queries', 1];
+  type View = ReturnType<typeof renderAnalytics>;
+  /** 편집기 변경이 일으키는 상태 갱신을 act 로 감싼다 */
+  const edit = (change: Parameters<typeof editEditorSql>[0]) => act(() => editEditorSql(change));
+
+  async function open(handlers: Parameters<typeof renderAnalytics>[1]['handlers'], title = '테스트 쿼리') {
+    const view = renderAnalytics(queryEditorRoutes(QueryEditorPage), {
+      path: '/analytics/queries/1',
+      handlers: [...(handlers ?? []), ...queryEditorHandlers()],
+    });
+    await findTitle(title);
+    await waitFor(async () => expect(await readEditorSql()).toContain('base_col'));
+    return view;
+  }
+
+  /** 재조회를 일으키고 새 값이 캐시에 들어와 화면에 반영될 틈까지 준다 — 그 전에 단언하면 거짓 통과한다 */
+  async function refetch(view: View, sqlText: string) {
+    await act(async () => view.queryClient.invalidateQueries({ queryKey: DETAIL_KEY, exact: true }));
+    expect(view.queryClient.getQueryData(DETAIL_KEY)).toMatchObject({ sqlText });
+    await act(() => sleep(20));
+  }
+
+  async function openSaveDialog(user: View['user']) {
+    await user.click(toolbarSave());
+    return screen.findByRole('dialog', { name: '쿼리 수정' });
+  }
+  async function typeDescription(user: View['user'], value: string) {
+    const desc = within(await openSaveDialog(user)).getByLabelText('설명');
+    await user.clear(desc);
+    await user.type(desc, value);
+    return desc;
+  }
+  /** 열려 있는 저장 창의 버튼을 누른다 */
+  const clickInDialog = (user: View['user'], name: string) =>
+    user.click(within(screen.getByRole('dialog')).getByRole('button', { name }));
+  /** 저장 요청을 붙들었다가 release 하면 가짜 서버로 넘긴다 — 응답을 주지 않는 핸들러는 다음 핸들러로 넘어간다 */
+  function holdPut() {
+    const gate = createGate();
+    let requested = false;
+    const handler = http.put(`${API}/analytics/queries/1`, async () => {
+      requested = true;
+      await gate.promise;
+    });
+    return { handler, requested: () => requested, release: gate.release };
+  }
+  const unsaved = () => screen.queryByText('미저장 변경사항');
+
+  it('SQL 을 고친 뒤 재조회가 와도 편집이 남고, 저장하면 편집 충돌로 알린다', async () => {
+    const server = versionedQueryServer();
+    const view = await open(server.handlers);
+    await edit({ append: ' -- mine' });
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await refetch(view, 'SELECT 2 AS other_col');
+
+    expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- mine');
+    expect(unsaved()).toBeInTheDocument();
+    const dialog = await openSaveDialog(view.user);
+    expect(within(dialog).getByLabelText('설명')).toHaveValue('base-desc');
+    await clickInDialog(view.user, '저장');
+    expect(await conflictDialog()).toBeVisible();
+    expect(server.puts[0].expectedUpdatedAt).toBe(V1);
+    expect(server.description()).toBe('other-tab');
+  });
+
+  it('저장 창에서 설명만 고치는 중 재조회가 와도 입력이 남고, 저장하면 편집 충돌로 알린다', async () => {
+    const server = versionedQueryServer();
+    const view = await open(server.handlers);
+    const desc = await typeDescription(view.user, 'mine');
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await refetch(view, 'SELECT 2 AS other_col');
+
+    expect(desc).toHaveValue('mine');
+    await clickInDialog(view.user, '저장');
+    expect(await conflictDialog()).toBeVisible();
+    expect(server.puts[0].expectedUpdatedAt).toBe(V1);
+  });
+
+  it('저장 창 입력을 취소하면 그사이 온 새 값으로 바뀌고, 다음 저장은 최신 버전으로 나간다', async () => {
+    const server = versionedQueryServer();
+    const view = await open(server.handlers);
+    await typeDescription(view.user, 'mine');
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await refetch(view, 'SELECT 2 AS other_col');
+    await clickInDialog(view.user, '취소');
+
+    await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 2 AS other_col'));
+    expect(unsaved()).not.toBeInTheDocument();
+    const latest = server.version();
+    const dialog = await openSaveDialog(view.user);
+    expect(within(dialog).getByLabelText('설명')).toHaveValue('other-tab');
+    await clickInDialog(view.user, '저장');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(server.puts[0].expectedUpdatedAt).toBe(latest);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('편집이 없으면 재조회한 새 값으로 바뀌고 그 버전으로 저장한다 — 유지 확인용', async () => {
+    const server = versionedQueryServer();
+    const view = await open(server.handlers);
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await refetch(view, 'SELECT 2 AS other_col');
+
+    await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 2 AS other_col'));
+    expect(unsaved()).not.toBeInTheDocument();
+    const latest = server.version();
+    await openSaveDialog(view.user);
+    await clickInDialog(view.user, '저장');
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0].expectedUpdatedAt).toBe(latest);
+  });
+
+  it('재조회로 바뀐 SQL 은 실행 취소로 옛 SQL 로 돌아가지 않는다', async () => {
+    const server = versionedQueryServer();
+    const view = await open(server.handlers);
+    // 글을 지우는 편집을 저장까지 해 둔다 — 기록이 남아 있으면 지운 글이 새 SQL 앞뒤에 섞여 되살아난다
+    await edit({ replace: 'SELECT mine' });
+    await openSaveDialog(view.user);
+    await clickInDialog(view.user, '저장');
+    await findToast('쿼리가 수정되었습니다.');
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await refetch(view, 'SELECT 2 AS other_col');
+    await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 2 AS other_col'));
+    const editor = await findEditorView();
+    act(() => {
+      undo(editor);
+    });
+
+    expect(await readEditorSql()).toBe('SELECT 2 AS other_col');
+    expect(unsaved()).not.toBeInTheDocument();
+  });
+
+  /** 첫 편집이 미저장으로 세어지고 나가려 하면 확인 창이 뜬다 */
+  async function expectFirstEditGuarded(user: View['user']) {
+    await edit({ append: ' -- again' });
+    expect(await screen.findByText('미저장 변경사항')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    expect(await screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' })).toBeVisible();
+  }
+
+  it('저장 직후의 첫 편집도 미저장으로 세고 이탈 확인을 띄운다', async () => {
+    const server = versionedQueryServer();
+    const { user } = await open(server.handlers);
+    await edit({ append: ' -- mine' });
+    await openSaveDialog(user);
+    await clickInDialog(user, '저장');
+    await findToast('쿼리가 수정되었습니다.');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(unsaved()).not.toBeInTheDocument();
+
+    await expectFirstEditGuarded(user);
+  });
+
+  it('새 쿼리를 만든 직후의 첫 편집도 미저장으로 센다', async () => {
+    const created = createSavedQuery({ id: 2, name: 'query-2', sqlText: 'SELECT 1' });
+    const { user } = renderNew({
+      sql: 'SELECT 1',
+      handlers: [
+        http.post(`${API}/analytics/queries`, () => HttpResponse.json(created)),
+        http.get(`${API}/analytics/queries/2`, () => HttpResponse.json(created)),
+      ],
+    });
+    await screen.findByRole('heading', { level: 1, name: '새 쿼리' });
+    await user.click(toolbarSave());
+    await clickInDialog(user, '만들기');
+    await findTitle('query-2');
+
+    await expectFirstEditGuarded(user);
+  });
+
+  it('남의 쿼리를 복제한 직후의 첫 편집도 미저장으로 센다', async () => {
+    const shared = createSavedQuery({ id: 3, name: '공유 쿼리', isShared: true, createdBy: 999, createdByName: '작성자B' });
+    const cloned = createSavedQuery({ id: 2, name: 'query-2' });
+    const { user } = renderSaved(shared, [
+      http.post(`${API}/analytics/queries/3/clone`, () => HttpResponse.json(cloned)),
+      http.get(`${API}/analytics/queries/2`, () => HttpResponse.json(cloned)),
+    ]);
+    await findTitle('공유 쿼리');
+    await user.click(screen.getByRole('button', { name: '복제' }));
+    await findTitle('query-2');
+
+    await expectFirstEditGuarded(user);
+  });
+
+  it('남의 공유 쿼리를 고쳐 보는 중 재조회가 와도 고친 SQL 이 남는다(미저장 표시는 없다)', async () => {
+    let sqlText = 'SELECT 1 AS base_col';
+    const view = await open(
+      [
+        http.get(`${API}/analytics/queries/1`, () =>
+          HttpResponse.json(createSavedQuery({ id: 1, sqlText, isShared: true, createdBy: 999 })),
+        ),
+      ],
+    );
+    await edit({ append: ' -- mine' });
+    sqlText = 'SELECT 2 AS other_col';
+    await refetch(view, sqlText);
+
+    expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- mine');
+    expect(unsaved()).not.toBeInTheDocument();
+  });
+
+  it('저장 요청 중 창을 닫고 SQL 을 더 고치면 저장이 끝난 뒤에도 편집과 미저장 표시가 남는다', async () => {
+    const server = versionedQueryServer();
+    const put = holdPut();
+    const { user } = await open([put.handler, ...server.handlers]);
+    await openSaveDialog(user);
+    await clickInDialog(user, '저장');
+    await waitFor(() => expect(put.requested()).toBe(true));
+    await clickInDialog(user, '취소');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await edit({ append: ' -- more' });
+    put.release();
+    await findToast('쿼리가 수정되었습니다.');
+    await act(() => sleep(20));
+
+    expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- more');
+    expect(unsaved()).toBeInTheDocument();
+  });
+
+  it('건너뛴 새 값이 있을 때 저장 요청 중 창을 닫아도, 충돌 뒤 「내 변경으로 덮어쓰기」는 내 입력을 보낸다', async () => {
+    const server = versionedQueryServer();
+    const put = holdPut();
+    const view = await open([put.handler, ...server.handlers]);
+    await typeDescription(view.user, 'mine');
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await refetch(view, 'SELECT 2 AS other_col');
+    await clickInDialog(view.user, '저장');
+    await waitFor(() => expect(put.requested()).toBe(true));
+    await clickInDialog(view.user, '취소');
+    put.release();
+
+    await view.user.click(within(await conflictDialog()).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1]).toMatchObject({ description: 'mine', sqlText: 'SELECT 1 AS base_col' });
+  });
+});
+
+describe('새 쿼리 화면의 ?sql= 이동 (WD-1761)', () => {
+  const newPath = (sql: string) => `/analytics/queries/new?sql=${encodeURIComponent(sql)}`;
+  const queryOf = (id: number) => createSavedQuery({ id, name: `query-${id}`, sqlText: `SELECT ${id} AS q${id}` });
+  const detail = (id: number) => http.get(`${API}/analytics/queries/${id}`, () => HttpResponse.json(queryOf(id)));
+
+  /** 앱 안 이동(Navigator)과 화면의 링크를 함께 둔 새 쿼리 화면 */
+  const renderRoutes = (path: string, handlers: Parameters<typeof renderAnalytics>[1]['handlers'] = []) =>
+    renderAnalytics(
+      <>
+        {queryEditorRoutes(QueryEditorPage)}
+        <Navigator />
+        <Link to={newPath('SELECT 2')}>다른 SQL 열기</Link>
+      </>,
+      { path, handlers: [...(handlers ?? []), detail(1), detail(2), ...queryEditorHandlers()] },
+    );
+
+  it('?sql= 이 바뀌면 새 SQL 이 보이고 미저장 표시가 없다', async () => {
+    renderRoutes(newPath('SELECT 1'));
+    await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 1'));
+    await goTo(newPath('SELECT 2'));
+    await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 2'));
+    expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
+  });
+
+  it('?sql= 이 없어지면 편집기가 빈다', async () => {
+    renderRoutes(newPath('SELECT 1'));
+    await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 1'));
+    await goTo('/analytics/queries/new');
+    await waitFor(async () => expect(await readEditorSql()).toBe(''));
+  });
+
+  it('편집한 뒤 다른 ?sql= 링크를 누르면 확인을 묻고, 「이탈」해야 새 SQL 로 바뀐다', async () => {
+    const { user, location } = renderRoutes(newPath('SELECT 1'));
+    await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 1'));
+    await act(() => editEditorSql({ append: ' -- mine' }));
+    await user.click(screen.getByRole('link', { name: '다른 SQL 열기' }));
+    const confirm = await screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' });
+    expect(await readEditorSql()).toBe('SELECT 1 -- mine');
+    expect(location()).toBe(newPath('SELECT 1'));
+
+    await user.click(within(confirm).getByRole('button', { name: '이탈' }));
+    await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 2'));
+    expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
+  });
+
+  /** 실행 응답을 붙든 채 to 로 옮긴 뒤 response 로 끝낸다 */
+  async function runThenLeave(from: string, to: string, response: () => Response) {
+    const gate = createGate();
+    let requested = false;
+    const { user } = renderRoutes(from, [
+      http.post(`${API}/analytics/queries/execute`, async () => {
+        requested = true;
+        await gate.promise;
+        return response();
+      }),
+    ]);
+    const run = await screen.findByRole('button', { name: '실행' });
+    await waitFor(() => expect(run).toBeEnabled());
+    await user.click(run);
+    await waitFor(() => expect(requested).toBe(true));
+    await goTo(to);
+    await releaseAndProcess(gate.release, 'POST', '/analytics/queries/execute');
+  }
+
+  const rows2 = () => HttpResponse.json(createQueryResult());
+
+  it('떠난 뒤 온 실행 성공은 토스트에 그 쿼리 이름을 붙인다', async () => {
+    await runThenLeave('/analytics/queries/1', '/analytics/queries/2', rows2);
+    await findToast(/쿼리 "query-1" — 2행 반환 \(42ms\)/);
+  });
+
+  it('떠난 뒤 온 실행 실패는 토스트에 그 쿼리 이름과 서버 문구를 함께 보인다', async () => {
+    await runThenLeave('/analytics/queries/1', '/analytics/queries/2', () =>
+      HttpResponse.json({ status: 500, message: '늦은 실행 실패' }, { status: 500 }),
+    );
+    await findToast(/쿼리 "query-1" — 늦은 실행 실패/);
+  });
+
+  it('떠난 뒤 온 SQL 오류(200 + error)는 토스트에 그 쿼리 이름과 이유를 함께 보인다', async () => {
+    await runThenLeave('/analytics/queries/1', '/analytics/queries/2', () =>
+      HttpResponse.json(createQueryResult({ error: 'column x does not exist' })),
+    );
+    await findToast(/쿼리 "query-1" — 쿼리 실행 오류\. column x does not exist/);
+  });
+
+  it('저장 전 새 쿼리의 늦은 결과는 「새 쿼리」로 알린다', async () => {
+    await runThenLeave(newPath('SELECT 1'), newPath('SELECT 2'), rows2);
+    await findToast(/쿼리 "새 쿼리" — 2행 반환/);
   });
 });
