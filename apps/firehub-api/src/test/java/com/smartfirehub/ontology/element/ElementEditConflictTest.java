@@ -49,7 +49,7 @@ class ElementEditConflictTest extends OntologyElementTestSupport {
                         null,
                         new UpdateEntityTypeRequest.Expected(null, "낡은 설명", null, null))))
         .isInstanceOf(EditConflictException.class)
-        .hasMessage("다른 사용자가 이 엔티티 타입을(를) 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
+        .hasMessage("다른 사용자가 이 엔티티 타입을 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
     assertThat(sensorDescription()).isEqualTo("센서");
   }
 
@@ -131,7 +131,7 @@ class ElementEditConflictTest extends OntologyElementTestSupport {
                         null,
                         new UpdatePropertyRequest.Expected(null, "낡은 설명", null, null))))
         .isInstanceOf(EditConflictException.class)
-        .hasMessage("다른 사용자가 이 속성을(를) 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
+        .hasMessage("다른 사용자가 이 속성을 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
     // 409 면 저장되지 않아 DB 의 속성 설명은 그대로다.
     assertThat(sensor().properties())
         .filteredOn(p -> p.name().equals("model"))
@@ -151,7 +151,7 @@ class ElementEditConflictTest extends OntologyElementTestSupport {
                     new UpdateRelationRequest(
                         null, "내 설명", new UpdateRelationRequest.Expected(null, "낡은 설명"))))
         .isInstanceOf(EditConflictException.class)
-        .hasMessage("다른 사용자가 이 관계을(를) 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
+        .hasMessage("다른 사용자가 이 관계를 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
     assertThat(ontologyRepository.findById(ontologyId).relations().get(0).description())
         .isEqualTo("설치 위치");
   }
@@ -212,7 +212,7 @@ class ElementEditConflictTest extends OntologyElementTestSupport {
                     ontologyId,
                     new PatchOntologyRequest("A값", new PatchOntologyRequest.Expected("낡은 도메인"))))
         .isInstanceOf(EditConflictException.class)
-        .hasMessage("다른 사용자가 이 도메인을(를) 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
+        .hasMessage("다른 사용자가 이 도메인을 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
     assertThat(currentDomain()).isEqualTo(before);
   }
 
