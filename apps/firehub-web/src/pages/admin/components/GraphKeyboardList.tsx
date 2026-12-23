@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
 import { scrollIntoViewNearest } from '@/lib/scroll-into-view-nearest';
 
 export interface GraphKeyboardItem {
@@ -27,6 +28,10 @@ interface Props {
    * (WD-1796) 그 패널 요소의 DOM id. 닫혀 있으면 패널이 DOM 에 없어 무효 참조가 되므로 열린 항목에만 aria-controls 로 단다.
    */
   controlsId?: string;
+  /** (WD-1785) 초점 항목이 사라지고 남은 항목도 없을 때 초점을 둘 자리. */
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
+  /** (WD-1785) 목록이 통째로 사라지는 순간 초점이 목록 안이었는지를 적어 주는 자리 — 옮길지는 호출부가 정한다. */
+  heldFocusRef?: RefObject<boolean>;
   'data-testid'?: string;
 }
 
@@ -46,11 +51,23 @@ export default function GraphKeyboardList({
   onActivate,
   expandedId,
   controlsId,
+  fallbackFocusRef,
+  heldFocusRef,
   'data-testid': testId,
 }: Props) {
   const [activeIndex, setActiveIndex] = useState(0); // roving tabIndex 대상
   const [focused, setFocused] = useState(false); // 포커스 진입 시 오버레이로 시각 노출
   const listRef = useRef<HTMLUListElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // (WD-1785) 목록 자체가 언마운트되면 아래 이웃 이동 훅이 돌지 않는다. layout effect 의 정리는 DOM 이 빠지기 전에
+  // 돌아 초점이 아직 목록 안이므로 여기서 적는다(TypeDetailPanel 과 같은 방식, WD-1762).
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    return () => {
+      if (heldFocusRef) heldFocusRef.current = !!root?.contains(document.activeElement);
+    };
+  }, [heldFocusRef]);
 
   // 필터·검색으로 항목 수가 줄면 저장된 인덱스가 범위를 벗어나므로 렌더 시점에 보정한다
   // (effect에서 setState하면 연쇄 렌더가 되므로 파생값으로 계산).
@@ -70,6 +87,14 @@ export default function GraphKeyboardList({
     observer.observe(list);
     return () => observer.disconnect();
   }, [focused, isEmpty]);
+
+  // (WD-1785) 초점 항목이 필터·삭제로 사라지면 이웃 항목으로 옮긴다. 목록 밖으로 나가게 되면 오버레이도 닫는다
+  // (노드 제거로는 blur 가 오지 않아 onBlur 만으로는 닫히지 않는다).
+  const removedItemFocus = useRemovedItemFocus({
+    selector: '[data-graph-item]',
+    fallbackFocusRef,
+    onLeave: () => setFocused(false),
+  });
 
   // 지정 인덱스로 roving 포커스 이동 — 상태와 실제 DOM 포커스를 함께 옮긴다.
   const focusItem = (index: number) => {
@@ -97,13 +122,20 @@ export default function GraphKeyboardList({
 
   return (
     <div
+      ref={rootRef}
       role="group"
       aria-label={label}
       data-testid={testId}
       // focusin/focusout(버블링)으로 컨테이너 내부 포커스 유무를 추적한다.
       // Tailwind focus-within 변이는 sr-only의 position:absolute를 되돌리는 순서가 불안정해 state로 제어.
-      onFocus={() => setFocused(true)}
+      onFocus={(e) => {
+        removedItemFocus.onFocus(e);
+        setFocused(true);
+      }}
       onBlur={(e) => {
+        removedItemFocus.onBlur(e);
+        // 사라지는 요소에서 온 blur 는 무시한다 — 이웃으로 옮길지는 위 훅이 정한다.
+        if (!e.target.isConnected) return;
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
       }}
       className={

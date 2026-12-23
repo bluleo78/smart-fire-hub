@@ -1712,6 +1712,19 @@ export default function OntologyPage() {
     readPanelLeavingRef.current = false;
     if (closedByItself && onReadView && isFocusDropped()) schemaTabRef.current?.focus();
   }, [readPanelOpen, onReadView]);
+  // (WD-1785) 마지막 타입이 삭제돼 캔버스가 빈 상태 화면으로 바뀌면 타입 목록도 함께 사라져, 목록에 있던 초점이 body 로
+  // 떨어진다 — 「지식 모델」 탭으로 보낸다. 온톨로지·탭 전환으로 목록이 사라진 때는 옮기지 않는다.
+  const typeListHeldFocusRef = useRef(false);
+  const committedOntologyIdRef = useRef(effectiveOntologyId);
+  const schemaEmptied = tab === 'schema' && selectedSchema?.entities.length === 0;
+  // 의존성 없이 매 커밋 돈다 — 다른 까닭(로딩·탭 이동)으로 사라진 때의 기록도 그때 비워야 나중에 잘못 쓰이지 않는다.
+  useEffect(() => {
+    const sameOntology = committedOntologyIdRef.current === effectiveOntologyId;
+    committedOntologyIdRef.current = effectiveOntologyId;
+    if (!typeListHeldFocusRef.current) return;
+    typeListHeldFocusRef.current = false;
+    if (sameOntology && schemaEmptied && isFocusDropped()) schemaTabRef.current?.focus();
+  });
   // 그 타입이 주어이거나 목적어인 관계만 — 타입 id 가 있으면 id 로, 없으면 이름으로 맞춘다.
   const readRelations = readEntity
     ? (selectedSchema?.relations.filter(
@@ -2136,6 +2149,8 @@ export default function OntologyPage() {
             // WD-1722: 온톨로지가 바뀌면 캐시된 목록이라도 앞쪽 행부터 그린다.
             listKey={effectiveOntologyId}
             searchInputRef={typeFilterInputRef}
+            // (WD-1785) 남은 칩이 없으면 「지식 모델」 탭으로. 그래프 탐색 탭에서는 그 탭으로 보내지 않는다.
+            fallbackFocusRef={tab === 'instance' ? undefined : schemaTabRef}
             // WD-1697: 지식 모델 탭에서만 검색어를 받는다 — 그래프 탐색 탭에는 SchemaGraph 가 없어 쓸 데가 없고,
             // 입력마다 페이지 전체를 다시 그릴 이유도 없다. 탭을 떠나면 콜백이 사라지며 패널이 ''로 정리하고,
             // 돌아오면 새 콜백으로 지금 검색어를 다시 알린다.
@@ -2276,6 +2291,10 @@ export default function OntologyPage() {
                         // WD-1722: 온톨로지가 바뀌면 큰 스키마의 첫 채우기를 다시 프레임마다 나눈다.
                         ontologyId={effectiveOntologyId}
                         resetFocusRef={modelResetFocusRef}
+                        // (WD-1785) 칩·검색으로 타입 목록이 비면(캔버스는 남음) 「지식 모델」 탭으로 초점을 보낸다.
+                        fallbackFocusRef={schemaTabRef}
+                        // 타입이 0개가 되면 캔버스째 사라지므로 위 effect 가 이 기록을 보고 옮긴다.
+                        listHeldFocusRef={typeListHeldFocusRef}
                         editing={showEditor}
                         selected={modelSelected}
                         onSelectEntity={(id) => selectModelElement({ kind: 'entity', id })}
