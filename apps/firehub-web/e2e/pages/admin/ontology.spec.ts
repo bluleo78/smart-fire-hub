@@ -56,6 +56,49 @@ async function expectTypeFilterControls(page: Page, count: 0 | 1) {
   await expect(page.getByRole('button', { name: /^타입 필터 (접기|펼치기)$/ })).toHaveCount(count);
 }
 
+/**
+ * 그래프 탐색 캔버스(__ontologyCy)에 id 요소가 올라오고 배치가 끝날 때까지 기다린다(WD-1830).
+ * data-node-count 는 React 렌더 값이고 캔버스 요소는 두 프레임 뒤부터 들어간다 — 그 사이에 cy 로 누르면
+ * 빈 집합의 emit 이 오류 없이 사라져 서랍이 열리지 않는다.
+ * 요소가 생긴 때에는 「배치 중」 표시가 이미 떠 있다. 사용자는 그 덮개를 뚫고 누를 수 없고, 배치가 끝나기 전에
+ * 조작하면 남은 배치·화면 맞춤이 그 결과를 되돌리거나 대기 중인 중앙 이동을 버린다.
+ * 먼저 프레임을 흘린다 — 필터·온톨로지를 막 바꾼 뒤에는 옛 요소가 남은 채 다시 그리기만 예약돼 있고,
+ * 「배치 중」 표시는 다음 프레임에야 떠서 옛 요소로 대기가 끝날 수 있다.
+ */
+async function waitForInstanceElement(page: Page, id: string): Promise<void> {
+  await waitFrames(page, 3);
+  try {
+    await page.waitForFunction(
+      (k) => {
+        const cy = (window as unknown as { __ontologyCy?: { getElementById(id: string): { empty(): boolean } } })
+          .__ontologyCy;
+        return (
+          !!cy && !cy.getElementById(k).empty() && !document.querySelector('[data-testid="instance-graph-laying-out"]')
+        );
+      },
+      id,
+      { timeout: 10_000 },
+    );
+  } catch (cause) {
+    throw new Error(`그래프 탐색 캔버스에 요소가 없거나 배치가 끝나지 않았다: ${id}`, { cause });
+  }
+}
+
+/**
+ * 캔버스 노드에 프로그래매틱 tap 을 한 번 보낸다 — 캔버스 좌표 클릭은 레이아웃이 비결정적이라 쓰지 않는다.
+ * 요소가 올라온 뒤에 누르고, 누르는 순간 비어 있으면(다시 그리는 중) 조용히 넘기지 않고 실패시킨다.
+ */
+async function tapNode(page: Page, key: string): Promise<void> {
+  await waitForInstanceElement(page, key);
+  await page.evaluate((k) => {
+    const node = (window as unknown as {
+      __ontologyCy?: { getElementById(id: string): { empty(): boolean; emit(e: string): void } };
+    }).__ontologyCy?.getElementById(k);
+    if (!node || node.empty()) throw new Error(`그래프 탐색 캔버스에 요소가 없다: ${k}`);
+    node.emit('tap');
+  }, key);
+}
+
 test.describe('지식그래프 시각화 페이지', () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
@@ -71,15 +114,18 @@ test.describe('지식그래프 시각화 페이지', () => {
   // (WD-1398 지적 6) 노드 찾기는 `cy.$(`#${k}`)` 대신 `getElementById` — 셀렉터 파싱이 없어 콜론(:) 등
   // 특수문자가 든 키도 이스케이프 없이 안전하다(InstanceGraph 의 동기화와 같은 방식).
   const clickNode = async (page: Page, key: string) => {
+    await waitForInstanceElement(page, key);
     await page.evaluate((k) => {
       const cy = (window as unknown as {
         __ontologyCy: {
           $: (s: string) => { select(): void; unselect(): void };
-          getElementById: (id: string) => { select(): void; unselect(): void; emit(e: string): void };
+          getElementById: (id: string) => { empty(): boolean; select(): void; unselect(): void; emit(e: string): void };
         };
       }).__ontologyCy;
-      cy.$(':selected').unselect(); // ① 기존 선택 해제 — 실제 단일 선택 탭이 하는 일
       const node = cy.getElementById(k);
+      // 누르는 순간 비어 있으면(다시 그리는 중) 선택을 풀기 전에 실패시킨다 — 조용히 사라진 탭이 통과로 보이지 않게.
+      if (node.empty()) throw new Error(`그래프 탐색 캔버스에 요소가 없다: ${k}`);
+      cy.$(':selected').unselect(); // ① 기존 선택 해제 — 실제 단일 선택 탭이 하는 일
       node.select(); // ② 캔버스 선택
       node.emit('tap'); // ③ tap → 캔버스 핸들러 → 서랍 열기
     }, key);
@@ -87,18 +133,22 @@ test.describe('지식그래프 시각화 페이지', () => {
 
   // 간선 탭 대용 — 노드 탭(clickNode)과 같은 세 단서(선택 해제 → select → tap).
   const clickEdge = async (page: Page, index: number) => {
-    await page.evaluate((i) => {
+    const id = `e${index}`; // 간선 id 는 `e<순번>`
+    await waitForInstanceElement(page, id);
+    await page.evaluate((k) => {
       const cy = (window as unknown as {
         __ontologyCy: {
           $: (s: string) => { select(): void; unselect(): void };
-          edges: () => { eq: (n: number) => { select(): void; emit(e: string): void } };
+          getElementById: (id: string) => { empty(): boolean; select(): void; emit(e: string): void };
         };
       }).__ontologyCy;
+      const edge = cy.getElementById(k);
+      // 호출부가 「선택 없음」을 단언하므로 빈 간선의 탭은 조용히 통과한다 — 선택을 풀기 전에 실패시킨다.
+      if (edge.empty()) throw new Error(`그래프 탐색 캔버스에 요소가 없다: ${k}`);
       cy.$(':selected').unselect();
-      const edge = cy.edges().eq(i);
       edge.select();
       edge.emit('tap');
-    }, index);
+    }, id);
   };
 
   // 캔버스에서 선택된 요소(노드·간선 모두)의 id — 간선 잔존을 확인하는 데 쓴다.
@@ -239,11 +289,7 @@ test.describe('지식그래프 시각화 페이지', () => {
 
     // Building 노드(강남타워)를 tap — canvas라 좌표 클릭 대신 cy에서 프로그래매틱 tap을 발생시킨다.
     // outgoing(HAS_EQUIPMENT)·incoming(OCCURRED_AT x2) 관계를 모두 가진다.
-    await page.evaluate((key) => {
-      (window as unknown as { __ontologyCy: { $(sel: string): { emit(e: string): void } } }).__ontologyCy
-        .$(`#${key}`)
-        .emit('tap');
-    }, building.key);
+    await tapNode(page, building.key);
 
     const drawer = page.getByTestId('node-detail-drawer');
     await expect(drawer).toBeVisible();
@@ -277,11 +323,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expectNodeCount(page, graph.nodes.length);
 
     // 강남타워(Building) tap → 인스펙터 오픈(HAS_EQUIPMENT → 스프링클러설비 보유).
-    await page.evaluate((key) => {
-      (window as unknown as { __ontologyCy: { $(sel: string): { emit(e: string): void } } }).__ontologyCy
-        .$(`#${key}`)
-        .emit('tap');
-    }, building.key);
+    await tapNode(page, building.key);
     const drawer = page.getByTestId('node-detail-drawer');
     await expect(drawer).toContainText(building.name);
 
@@ -320,14 +362,8 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expectNodeCount(page, graph.nodes.length - equipmentCount);
 
     // 강남타워(Building) tap → 인스펙터 오픈(관계 목록에는 숨은 스프링클러설비도 남아 있다).
-    // 프로그래매틱 tap 은 캔버스 선택을 만들지 않으므로 실제 클릭처럼 select() 도 함께 한다.
-    await page.evaluate((key) => {
-      const node = (window as unknown as {
-        __ontologyCy: { $(sel: string): { emit(e: string): void; select(): void } };
-      }).__ontologyCy.$(`#${key}`);
-      node.emit('tap');
-      node.select();
-    }, building.key);
+    // 프로그래매틱 tap 은 캔버스 선택을 만들지 않으므로 select() 도 함께 하는 clickNode 를 쓴다.
+    await clickNode(page, building.key);
     const drawer = page.getByTestId('node-detail-drawer');
     await expect(drawer).toContainText(building.name);
     // 캔버스에서 선택된 노드 수 — 서랍 이동 전후로 같은 방식으로 읽는다.
@@ -501,7 +537,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await drawer.getByRole('button', { name: '스프링클러설비' }).click();
     await expect(drawer.getByRole('heading')).toContainText('Equipment');
     expect(await isNodeHidden(page, equipment.key)).toBe(true);
-    expect(await selectedNodeIds(page)).toEqual([]);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([]);
 
     // 다시 켜면 빠른 경로로 다시 보인다 — 캔버스에 같은 그래프의 평탄 화면이 남아 있어(재마운트 없음)
     // 요소는 지우지 않고 숨김 클래스만 토글하고, 왕복 때 캐시에서 빠진 Equipment 만 부분 배치를 받는다.
@@ -684,11 +720,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await page.getByRole('tab', { name: '그래프 탐색' }).click();
     await expectNodeCount(page, graph.nodes.length);
 
-    await page.evaluate((key) => {
-      (window as unknown as { __ontologyCy: { $(sel: string): { emit(e: string): void } } }).__ontologyCy
-        .$(`#${key}`)
-        .emit('tap');
-    }, building.key);
+    await tapNode(page, building.key);
     const drawer = page.getByTestId('node-detail-drawer');
     await expect(drawer).toBeVisible();
 
@@ -715,6 +747,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expectNodeCount(page, graph.nodes.length);
 
     // canvas라 좌표 hover 대신 cy에서 mouseover를 프로그래매틱 발생.
+    await waitForInstanceElement(page, building.key);
     await page.evaluate((key) => {
       (window as unknown as { __ontologyCy: { $(s: string): { emit(e: string): void } } }).__ontologyCy
         .$(`#${key}`)
@@ -2045,14 +2078,6 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     await setupAdminAuth(page);
   });
 
-  // cy 인스턴스에 프로그래매틱 tap을 보내 노드를 선택한다(캔버스 좌표 클릭은 레이아웃이 비결정적이라 쓰지 않는다).
-  const tapNode = (page: Page, key: string) =>
-    page.evaluate((k) => {
-      (window as unknown as { __ontologyCy: { $(sel: string): { emit(e: string): void } } }).__ontologyCy
-        .$(`#${k}`)
-        .emit('tap');
-    }, key);
-
   // 그래프 탐색 화면을 주어진 폭으로 열고 노드 렌더까지 기다린다.
   async function openExplore(page: Page, viewport: { width: number; height: number }, graph = createOntologyGraph()) {
     await page.setViewportSize(viewport);
@@ -2402,6 +2427,7 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
         const cy = (window as unknown as { __ontologyCy: SheetCy }).__ontologyCy;
         cy.panBy({ x: 0, y: cy.height() * 0.8 - cy.getElementById(id).renderedPosition().y });
       }, key);
+    await waitForInstanceElement(page, key);
     await pushBehindSheet();
     await page.getByTestId('instance-graph-node-list').locator('[data-graph-item]').first().focus();
     await page.keyboard.press('Enter');
