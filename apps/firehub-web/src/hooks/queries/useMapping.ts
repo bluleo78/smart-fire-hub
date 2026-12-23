@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 
 import { mappingApi } from '@/api/mapping';
@@ -64,13 +64,26 @@ export function useBindOntology(datasetId: number) {
   });
 }
 
+/**
+ * 저장·활성화 응답을 매핑 캐시에 넣는다.
+ * 요청 전에 떠난 매핑 조회가 늦게 도착하면 옛 값이 응답을 덮어 거짓 충돌 배너가 뜨므로, 진행 중인 조회를 먼저 끊는다(WD-1792 리뷰 후속).
+ */
+async function applyMappingResponse(queryClient: QueryClient, datasetId: number, data: MappingResponse) {
+  const queryKey = ['datasets', datasetId, 'mapping'];
+  const wasFetching = queryClient.isFetching({ queryKey }) > 0;
+  await queryClient.cancelQueries({ queryKey });
+  queryClient.setQueryData(queryKey, data);
+  // 끊은 조회가 이 요청보다 새 값(그사이 밖에서 바뀐 매핑)을 가져오던 것일 수도 있다 — 버리기만 하지 않고 다시 읽는다.
+  if (wasFetching) void queryClient.invalidateQueries({ queryKey });
+}
+
 /** 초안 저장. 응답을 캐시에 직접 반영해 재조회 없이 상태 배지를 갱신한다. */
 export function useSaveMapping(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (spec: MappingSpec) => mappingApi.saveMapping(datasetId, spec).then((r) => r.data),
-    onSuccess: (data) => {
-      queryClient.setQueryData(['datasets', datasetId, 'mapping'], data);
+    onSuccess: async (data) => {
+      await applyMappingResponse(queryClient, datasetId, data);
       // WD-129: 지식 모델 삭제 확인 창의 매핑 사용처가 이 저장으로 바뀐다(요소를 넣거나 뺌). "매핑에서 먼저 빼 주세요" 안내를
       // 따라 뺀 뒤 편집기로 돌아왔을 때 낡은 "사용 중" 이 확인 버튼을 계속 막지 않게 모든 온톨로지의 사용처를 무효화한다
       // (바인딩된 온톨로지 id 를 여기서는 모른다).
@@ -84,8 +97,6 @@ export function useActivateMapping(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => mappingApi.activateMapping(datasetId).then((r) => r.data),
-    onSuccess: (data) => {
-      queryClient.setQueryData(['datasets', datasetId, 'mapping'], data);
-    },
+    onSuccess: (data) => applyMappingResponse(queryClient, datasetId, data),
   });
 }
