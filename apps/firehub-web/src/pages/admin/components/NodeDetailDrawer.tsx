@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,8 @@ interface Props {
   onNavigate?: (key: string) => void;
   // 패널 밖(목록·캔버스)에서 노드를 열 때마다 오르는 순번 — 같은 노드를 다시 연 것도 알아챈다(WD-1732).
   openSeq?: number;
+  // 닫을 때 돌아갈 항목이 없으면(사라짐·캔버스로 다른 노드를 엶) 초점을 받을 대체 자리(WD-1745).
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   // 온톨로지 id → 현재 schema_version. node.ontologyId로 찾은 값과 node.schemaVersion을 비교해
   // 구버전 적재 여부를 표시한다(#678 — 노드마다 실제로 속한 온톨로지가 다를 수 있어, 하나의
   // "기본" 버전과 비교하던 이전 방식은 다른 온톨로지 소속 노드를 잘못 판정했다).
@@ -76,6 +78,7 @@ export default function NodeDetailDrawer({
   onClose,
   onNavigate,
   openSeq = 0,
+  fallbackFocusRef,
   schemaVersionByOntologyId,
   palette,
 }: Props) {
@@ -112,41 +115,67 @@ export default function NodeDetailDrawer({
 
   // (WD-1725) 도킹 패널 자신 — Esc 때 가려졌는지·초점이 안에 있는지 판정하는 데 쓴다.
   const asideRef = useRef<HTMLElement>(null);
+  // (WD-1745) 좁은 화면 모달의 스크롤 상자 — 노드가 바뀔 때 맨 위로 올리는 데 쓴다.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // (WD-1745) 좁은 화면에서 관계로 옮기면 「닫기」가 초점을 받는다 — 모달 자체에 두면 Shift+Tab 이 움직이지 않는다.
+  // 모달 이름은 타입이라, 설명으로 노드 이름을 이어 스크린리더가 옮겨 간 노드를 읽게 한다.
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const nameId = useId();
 
   // (WD-1732) 이번 노드 바뀜이 패널 안 관계 버튼에서 비롯했는지 표식 — 아래 effect 가 한 번 읽고 지운다.
   const navigatedInsideRef = useRef(false);
 
   const nodeKey = node?.key;
+  // (WD-1745) 직전 노드·여는 순번 — 「밖에서 다른 노드를 열었다」를 가려낸다. 마운트 시의 값으로 시작해야
+  // 탭 전환 remount 가 새로 연 것으로 읽히지 않는다.
+  const prevOpenRef = useRef({ nodeKey, openSeq });
   // (WD-1732) 노드 바뀜 — 인스펙터를 연 채 목록에서 다른 노드를 열면, 닫을 때 돌아갈 자리도 그 항목으로 갱신한다.
   // 열려 있는 동안은 위의 focusin 기록이 떼어져 있어 노드가 바뀌는 순간의 초점을 여기서 읽는다.
-  // 잃은 초점(캔버스 클릭 — body·본문 main)이나 패널 안 요소(「닫기」 등)는 돌아갈 자리가 아니므로 앞 기록을 지킨다.
+  // 잃은 초점(캔버스 클릭 — body·본문 main)이나 패널 안 요소(「닫기」 등)는 돌아갈 자리가 아니다. 그런 채로 밖에서
+  // 다른 노드를 열었으면(여는 순번과 노드가 함께 바뀜) 앞 항목은 옛 노드의 것이라 비운다(WD-1745).
+  // 같은 노드 다시 열기·폭 변경·관계 버튼 이동에서는 앞 기록을 지킨다.
   // 관계 버튼으로 옮겨 이미 보이는 노드를 목록에서 다시 열면 nodeKey 는 그대로라 openSeq 로 알아챈다.
-  // 관계 버튼 이동으로 누른 버튼이 사라져 초점이 body 로 떨어졌으면 패널이 받는다(복원 자리는 그대로).
-  // 버튼이 남아 있거나 관계 버튼을 거치지 않은 바뀜(캔버스 클릭 등)에서는 초점을 빼앗지 않는다.
+  // 관계 버튼 이동이면 초점이 어디에 있든 패널(좁은 화면은 모달의 「닫기」)이 받아 옮겨 간 노드를 알린다(복원 자리는 그대로, WD-1745).
+  // 관계 버튼을 거치지 않은 바뀜(캔버스 클릭 등)에서는 초점을 빼앗지 않는다.
   useEffect(() => {
     const navigatedInside = navigatedInsideRef.current;
     navigatedInsideRef.current = false;
-    if (nodeKey === undefined || !docked) return;
-    const active = document.activeElement;
-    if (navigatedInside && isFocusDropped(active)) {
-      asideRef.current?.focus({ preventScroll: true });
+    const prev = prevOpenRef.current;
+    // 좁은 화면·닫힘에서도 직전 값은 따라가야 하므로 아래 return 보다 먼저 갱신한다.
+    prevOpenRef.current = { nodeKey, openSeq };
+    if (nodeKey === undefined) return;
+    if (navigatedInside) {
+      (docked ? asideRef : closeButtonRef).current?.focus({ preventScroll: true });
       return;
     }
+    // 좁은 화면의 복원은 Radix 몫이라 모달 안 요소를 복원 자리로 기록하지 않는다.
+    if (!docked) return;
+    const active = document.activeElement;
     if (active instanceof HTMLElement && !isFocusLost(active) && !asideRef.current?.contains(active)) {
       triggerRef.current = active;
+    } else if (openSeq !== prev.openSeq && nodeKey !== prev.nodeKey) {
+      triggerRef.current = null;
     }
   }, [nodeKey, openSeq, docked]);
+
+  // (WD-1745) 노드가 바뀌면 앞 노드에서 내려 둔 스크롤을 맨 위로 — 새 노드의 이름이 화면 밖에 남지 않게, 그리기 전에 맞춘다.
+  useLayoutEffect(() => {
+    if (asideRef.current) asideRef.current.scrollTop = 0;
+    if (dialogRef.current) dialogRef.current.scrollTop = 0;
+  }, [nodeKey]);
 
   // (WD-1681) 닫기 경로(닫기 버튼·모달 닫힘·Esc)를 한 곳으로 모은 핸들 — docked(≥768px)일 때만
   // onClose() 뒤에 초점을 트리거로 되돌린다. onClose()를 먼저 불러야 부모 상태(예: setSelected(null))
   // 변경과 초점 복원의 순서가 정해지고, React 이벤트 배치 덕분에 그 뒤의 렌더링(인스펙터 제거)은
   // 핸들이 끝난 뒤에 와 초점이 흔들리지 않는다. 좁은 화면 모달은 Radix가 자체 복원을 하므로
-  // docked 판정으로 겹치지 않는다. 기억한 트리거가 이미 DOM에서 빠졌으면 조용히 건너뛴다.
+  // docked 판정으로 겹치지 않는다. 기억한 트리거가 없거나 이미 DOM에서 빠졌으면 대체 자리로 보낸다(WD-1745).
   const handleClose = useCallback(() => {
     const trigger = triggerRef.current;
     onClose();
-    if (docked && trigger && document.contains(trigger)) trigger.focus();
-  }, [docked, onClose]);
+    if (!docked) return;
+    const target = trigger?.isConnected ? trigger : fallbackFocusRef?.current;
+    target?.focus();
+  }, [docked, onClose, fallbackFocusRef]);
 
   // (WD-1725) 도킹 패널을 Esc 로 닫는다(도움말의 「Esc — 다이얼로그/패널 닫기」). Esc 가 다른 곳의 몫인 경우는 공용 훅이 거른다.
   // 좁은 화면 모달은 Radix Dialog 가 Esc 를 처리하므로 걸지 않는다.
@@ -247,12 +276,21 @@ export default function NodeDetailDrawer({
           <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: palette.color(node.type) }} />
           <Heading className="text-sm font-semibold wrap-anywhere">{node.type}</Heading>
         </div>
-        <Button variant="ghost" size="icon-sm" onClick={handleClose} aria-label="닫기">
+        <Button
+          ref={closeButtonRef}
+          variant="ghost"
+          size="icon-sm"
+          onClick={handleClose}
+          aria-label="닫기"
+          aria-describedby={nameId}
+        >
           <X className="h-4 w-4" />
         </Button>
       </div>
       {/* (WD-1724) 공백 없는 긴 값이 패널을 가로로 넘치게 하지 않도록, 긴 값을 담는 요소에만 임의 위치 줄바꿈을 준다(말줄임 없이 전체 표시). */}
-      <div className="mb-2 text-sm wrap-anywhere">{node.name}</div>
+      <div id={nameId} className="mb-2 text-sm wrap-anywhere">
+        {node.name}
+      </div>
       {/* (WD-1668) 같은 key 로 합쳐진 다른 표기 — 하나 이상일 때만 이름 바로 아래에 보인다. */}
       {node.aliases && node.aliases.length > 0 && (
         <div className="mb-2 text-xs wrap-anywhere text-muted-foreground">다른 표기 {node.aliases.join(', ')}</div>
@@ -293,7 +331,8 @@ export default function NodeDetailDrawer({
         </>
       )}
       <div className="mb-1 text-xs font-medium uppercase text-muted-foreground">관계</div>
-      <ul className="space-y-1 text-xs">
+      {/* (WD-1745) key 에 노드를 넣어, 노드가 바뀌면 같은 자리의 버튼을 다른 대상에 재사용하지 않고 새로 만든다. */}
+      <ul key={node.key} className="space-y-1 text-xs">
         {/* (WD-1724) 긴 상대 이름은 라벨을 누르지 않고 다음 줄로 내려간다(flex-wrap). 라벨은 행 전체 폭을 넘을 때만 줄바꿈한다. */}
         {outgoing.map((e, i) => (
           <li key={`o${i}`} className="flex flex-wrap items-center gap-x-1">
@@ -316,6 +355,7 @@ export default function NodeDetailDrawer({
     return (
       <Dialog open onOpenChange={(open) => !open && handleClose()}>
         <DialogContent
+          ref={dialogRef}
           showCloseButton={false}
           className="max-h-[85dvh] gap-0 overflow-y-auto p-0"
           data-testid="node-detail-drawer"
@@ -331,7 +371,7 @@ export default function NodeDetailDrawer({
   return (
     <aside
       ref={asideRef}
-      // (WD-1732) 관계 버튼이 사라질 때 초점을 받는 자리 — 탭 순서에는 넣지 않는다.
+      // (WD-1732) 관계 버튼으로 옮길 때 초점을 받는 자리 — 탭 순서에는 넣지 않는다.
       // 초점이 오면 스크린리더가 어느 노드인지 읽도록 이름을 붙인다.
       tabIndex={-1}
       aria-label={`${node.name} 상세`}

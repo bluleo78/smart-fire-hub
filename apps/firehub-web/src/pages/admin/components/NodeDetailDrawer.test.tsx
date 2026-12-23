@@ -497,7 +497,7 @@ describe('NodeDetailDrawer', () => {
       expect(document.activeElement).toBe(trigger);
     });
 
-    it('초점이 사라진 채(캔버스 클릭) 노드가 바뀌면 처음 항목을 지킨다', () => {
+    it('초점이 사라진 채 여는 순번 없이 노드가 바뀌면 처음 항목을 지킨다', () => {
       const { trigger, showOtherNode } = openFirst();
       trigger.blur();
       showOtherNode();
@@ -508,11 +508,120 @@ describe('NodeDetailDrawer', () => {
       expect(document.activeElement).toBe(trigger);
     });
 
-    it('초점이 패널 안인 채 노드가 바뀌면 처음 항목을 지킨다', () => {
+    it('초점이 패널 안인 채 여는 순번 없이 노드가 바뀌면 처음 항목을 지킨다', () => {
       const { trigger, showOtherNode } = openFirst();
       closeButtonOf().focus();
       showOtherNode();
 
+      clickClose();
+
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  // (WD-1745) 돌아갈 항목이 사라졌거나 캔버스로 다른 노드를 열었으면, 사라진·옛 항목 대신 대체 자리(탭)로 보낸다.
+  describe('대체 복귀 자리 (WD-1745)', () => {
+    afterEach(() => {
+      media.wide = true;
+      // 직접 문서에 붙인 버튼은 RTL cleanup 대상 밖이라 여기서 치운다.
+      document.querySelectorAll('#trigger, #fallback').forEach((el) => el.remove());
+    });
+
+    const otherNode = { ...inspectorNode, key: 'other-node', name: '다른 노드' };
+
+    // 대체 자리 버튼을 만들어 두고 닫힌 상태에서 시작한다. show 는 부모처럼 노드·여는 순번을 바꿔 다시 렌더한다.
+    const setup = (wide = true) => {
+      const onClose = vi.fn();
+      const fallback = document.createElement('button');
+      fallback.id = 'fallback';
+      document.body.appendChild(fallback);
+      const fallbackFocusRef = { current: fallback };
+      const ui = (node: typeof inspectorNode | null, openSeq: number) => (
+        <NodeDetailDrawer {...drawerProps(node, onClose)} openSeq={openSeq} fallbackFocusRef={fallbackFocusRef} />
+      );
+      media.wide = wide;
+      const { rerender } = render(ui(null, 0));
+      const trigger = focusTrigger();
+      const show = (node: typeof inspectorNode | null, openSeq: number) => rerender(ui(node, openSeq));
+      return { onClose, fallback, trigger, show };
+    };
+
+    // 첫 항목에서 인스펙터를 연 상태.
+    const openFirst = () => {
+      const ctx = setup();
+      ctx.show(inspectorNode, 1);
+      return ctx;
+    };
+
+    it('돌아갈 항목이 사라졌으면 「닫기」로 닫을 때 대체 자리로 간다', () => {
+      const { fallback, trigger } = openFirst();
+      trigger.remove();
+
+      clickClose();
+
+      expect(document.activeElement).toBe(fallback);
+    });
+
+    it('돌아갈 항목이 사라졌으면 초점이 body 인 채 Esc 로 닫아도 대체 자리로 간다', () => {
+      const { onClose, fallback, trigger } = openFirst();
+      trigger.remove();
+      expect(document.activeElement).toBe(document.body);
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(fallback);
+    });
+
+    it('캔버스로 다른 노드를 연 뒤(초점 body) 닫으면 옛 항목이 아니라 대체 자리로 간다', () => {
+      const { fallback, trigger, show } = openFirst();
+      trigger.blur();
+      show(otherNode, 2);
+
+      clickClose();
+
+      expect(document.activeElement).toBe(fallback);
+    });
+
+    it('캔버스로 다른 노드를 열 때 초점이 패널 안이어도 대체 자리로 간다', () => {
+      const { fallback, show } = openFirst();
+      closeButtonOf().focus();
+      show(otherNode, 2);
+
+      clickClose();
+
+      expect(document.activeElement).toBe(fallback);
+    });
+
+    it('닫힌 상태에서 캔버스로 열면(초점 body) 닫을 때 대체 자리로 간다', () => {
+      const { fallback, trigger, show } = setup();
+      trigger.blur();
+      show(inspectorNode, 1);
+
+      clickClose();
+
+      expect(document.activeElement).toBe(fallback);
+    });
+
+    it('같은 노드를 캔버스로 다시 열면(초점 body) 처음 항목을 지킨다', () => {
+      const { trigger, show } = openFirst();
+      trigger.blur();
+      show(inspectorNode, 2);
+
+      clickClose();
+
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('여는 순번·노드가 그대로인 채 화면 폭만 넓어지면 처음 항목을 지킨다', () => {
+      const { trigger, show } = setup(false);
+      show(inspectorNode, 1);
+      // 모달 안에서 초점이 사라진 상황을 만든 뒤 넓힌다.
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      media.wide = true;
+      show(inspectorNode, 1);
+      expect(document.activeElement).toBe(document.body);
       clickClose();
 
       expect(document.activeElement).toBe(trigger);
@@ -580,17 +689,47 @@ describe('NodeDetailDrawer', () => {
       expect(document.activeElement).toBe(trigger);
     });
 
-    it('누른 버튼이 새 노드에도 남아 있으면 초점을 빼앗지 않는다', () => {
-      // 양방향 관계라 A·B 모두 첫 줄이 나가는 관계 — 같은 자리의 버튼이 재사용된다.
-      openA([...oneWay, { subjectKey: nodeB.key, type: 'REL', objectKey: nodeA.key }]);
+    // 양방향 관계라 A·B 모두 첫 줄이 나가는 관계 — 버튼을 재사용하면 초점이 다른 대상의 버튼에 남는다(WD-1745).
+    const bothWays = [...oneWay, { subjectKey: nodeB.key, type: 'REL', objectKey: nodeA.key }];
+
+    it('양방향 관계를 눌러도 초점은 패널', () => {
+      openA(bothWays);
+
+      // 첫 줄(나가는 관계)의 버튼.
       const [first] = screen.getAllByRole('button', { name: '노드 B' });
       first.focus();
-
       fireEvent.click(first);
 
-      expect(first).toHaveTextContent('노드 A');
-      expect(document.activeElement).toBe(first);
+      expect(document.activeElement).toBe(screen.getByTestId('node-detail-drawer'));
+      expect(document.activeElement).toHaveAccessibleName('노드 B 상세');
     });
+
+    it('좁은 화면에서 관계를 누르면 초점은 「닫기」', () => {
+      openA(bothWays, false);
+
+      const [first] = screen.getAllByRole('button', { name: '노드 B' });
+      first.focus();
+      fireEvent.click(first);
+
+      // 모달 자체가 아니라 「닫기」 — Shift+Tab 이 멈추지 않고, 설명으로 옮겨 간 노드 이름이 읽힌다.
+      const closeButton = screen.getByRole('button', { name: '닫기' });
+      expect(document.activeElement).toBe(closeButton);
+      expect(closeButton).toHaveAccessibleDescription('노드 B');
+    });
+
+    for (const [label, wide] of [
+      ['도킹 패널', true],
+      ['모달', false],
+    ] as const) {
+      it(`${label}은 노드가 바뀌면 맨 위부터 보인다`, () => {
+        openA(oneWay, wide);
+        screen.getByTestId('node-detail-drawer').scrollTop = 100;
+
+        pressRelation('노드 B');
+
+        expect(screen.getByTestId('node-detail-drawer').scrollTop).toBe(0);
+      });
+    }
 
     it('관계 버튼 없이 노드가 바뀌어 초점이 body 면 옮기지 않는다', () => {
       // 앞서 관계 버튼으로 옮긴 표식이 남아 있으면 안 되므로, 한 번 옮긴 뒤에 본다.
@@ -616,8 +755,8 @@ describe('NodeDetailDrawer', () => {
       expect(document.activeElement).toBe(document.body);
     });
 
-    // 좁은 화면은 모달에 서랍의 ref 가 없고 초점은 Radix 몫이라, 화면이 넓어진 뒤의 복원 자리로 본다 —
-    // 모달 안 요소를 복원 자리로 기록했다면(Task 1 의 !docked 가드 누락) 처음 항목으로 돌아가지 못한다.
+    // 좁은 화면의 복원은 Radix 몫이라, 화면이 넓어진 뒤의 복원 자리로 본다 — 좁은 화면에서는 노드가 바뀌어도
+    // 그 순간의 초점(모달 안 요소)을 복원 자리로 기록하지 않아야 처음 항목으로 돌아간다.
     it('좁은 화면 모달에서 옮긴 뒤 화면이 넓어져 닫아도 처음 연 항목으로 돌아간다', () => {
       const { trigger, show, rerender } = openA(oneWay, false);
       pressRelation('노드 B');
