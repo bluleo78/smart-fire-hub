@@ -133,6 +133,11 @@ interface CellRequest extends EditedCell {
   kind: 'edit' | 'action';
   /** WD-1734: 실패했던 추가를 다시 보내는 중에 새 추가가 나왔다 — 또 실패해도 장부에 적지 않는다 */
   superseded?: boolean;
+  /** 이미 있는 대상을 고치거나 지우는 요청이면 그 대상의 칸 접두사 — 404 면 그 아래 칸을 모두 버린다. 추가는 대상이 아직 없어 비운다 */
+  target?: string;
+  /** 호출부가 넘긴 저장됨·거부됨 알림(UpdateOptions) */
+  onSaved?: () => void;
+  onRejected?: () => void;
 }
 
 /** WD-1734: 실패 장부의 한 줄 — 칸(동작)마다 가장 새 요청의 실패 하나만 둔다 */
@@ -214,11 +219,18 @@ export type ReleaseCell = (why: 'reverted' | 'unmounted') => void;
 
 /**
  * 수정 훅 호출부가 넘기는 선택 인자. onReload 는 충돌 창의 「다시 불러오기」가 그 칸 입력값을 되돌리는 데 쓰고,
- * onClaim 은 값을 들고 있는 입력 칸만 넘긴다(선택 상자·캔버스는 없다) — 받은 함수로 그 칸을 놓는다(WD-1734).
+ * onClaim 은 값을 들고 있는 입력 칸(글 칸·선택 상자·캔버스 이름 입력)이 넘긴다 — 받은 함수로 그 칸을 놓는다(WD-1734).
  */
 export interface UpdateOptions {
   onReload?: () => void;
   onClaim?: (release: ReleaseCell) => void;
+  /** 이 값이 저장됐다 — 「덮어쓰기」·「재시도」로 나중에 저장된 때도 부른다(처음 요청의 결과로는 알 수 없다, WD-1734) */
+  onSaved?: () => void;
+  /**
+   * 저장이 거부돼 「재시도」가 없을 때(400·404·매핑 자료형 409, 충돌 창을 고르지 않고 닫음) — 선택 상자가 고른 값을 서버 값으로 되돌린다.
+   * 보이는 값을 다시 골라도 이벤트가 나지 않아, 되돌리지 않으면 같은 값을 다시 저장할 길이 없다. 글 칸은 blur 로 다시 보내므로 넘기지 않는다(WD-1734).
+   */
+  onRejected?: () => void;
 }
 
 /**
@@ -371,12 +383,15 @@ export function useOntologyElementMutations(ontologyId: number) {
   const failuresRef = useRef(new Map<string, FailedRequest>());
   // 지금 돌고 있는 「재시도」 묶음에서 차례를 기다리는 실패 — 묶음이 끝나기 전에 오류로 세거나 또 보내지 않는다.
   const queuedFailuresRef = useRef(new Set<FailedRequest>());
-  // 삭제에 성공한 대상의 칸 접두사 — 그 아래 요청이 뒤늦게 실패해도 알리지 않는다(id 는 다시 쓰이지 않는다).
-  const deletedTargetsRef = useRef(new Set<string>());
+  // 사라진 대상의 칸 접두사 → 이 순번 전에 낸 요청은 뒤늦게 실패해도 알리지 않는다. 내가 지운 대상은 끝이 없고(id 는 다시 쓰이지 않는다),
+  // 404 로 알게 된 대상은 그때까지만이다 — 일시적인 404 였다면 다시 받은 화면에서 새로 낸 저장의 실패는 알려야 한다.
+  const deletedTargetsRef = useRef(new Map<string, number>());
   // 404·400 처럼 다시 보내도 같은 답인 실패는 'error'지만 재시도가 없다 — 즉 "saveState==='error' ⟺ 재시도 가능"은
   // **성립하지 않는다**(Task 4 리뷰 I-2). SaveStatusChip은 saveState만으로 재시도 버튼 노출 여부를 판단할 수 없고,
   // 장부는 ref라 값이 바뀌어도 리렌더를 유발하지 않으므로 렌더에 참여하는 state로 별도로 노출한다.
   const [canRetry, setCanRetry] = useState(false);
+  // 「재시도」·「덮어쓰기」 묶음(runBatch)이 도는 수 — 캔버스 이름 입력이 그동안 잠긴다(WD-1734)
+  const [resendCount, setResendCount] = useState(0);
   const [saveState, setSaveState] = useState<SaveState>('idle');
   // WD-1671: 열려 있는 편집 충돌 창 정보. 한 번에 하나만 둔다 — 같은 칸의 재시도나 다른 칸의 409 가 와도 창이 겹치지 않게 합친다.
   const [editConflict, setEditConflict] = useState<EditConflictInfo | null>(null);
@@ -421,11 +436,22 @@ export function useOntologyElementMutations(ontologyId: number) {
     (c: Pick<EditedCell, 'key' | 'seq'>) => (revertedRef.current.get(c.key) ?? 0) > c.seq,
     [],
   );
-  // WD-1734: 삭제에 성공한 대상 아래의 요청인가
+  // WD-1734: 사라진 대상 아래로 나간 요청인가. 칸의 순번이 아니라 보낸 때(sentAt)로 가른다 — 덮어쓰기·재시도는 옛 칸으로 새로 보낸다
   const isDeletedTarget = useCallback(
-    (cell: CellRequest) => [...deletedTargetsRef.current].some((prefix) => cell.key.startsWith(prefix)),
+    (cell: CellRequest, sentAt: number) =>
+      [...deletedTargetsRef.current].some(([prefix, until]) => sentAt < until && cell.key.startsWith(prefix)),
     [],
   );
+  // 입력 칸이 이 요청의 값을 더는 들고 있지 않다고 적는다 — 그사이 새 요청이 맡았으면 둔다
+  const unhold = useCallback((cell: CellRequest) => {
+    if (heldRef.current.get(cell.key) === cell) heldRef.current.delete(cell.key);
+  }, []);
+  // 거부된 칸의 고른 값을 되돌린다(onRejected). 그사이 새 요청이 맡은 칸은 두고, 더는 값을 들고 있지 않으니 표시도 지운다
+  const rejectCell = useCallback((cell: CellRequest | undefined) => {
+    if (!cell?.onRejected || latestCellRef.current.get(cell.key) !== cell) return;
+    unhold(cell);
+    cell.onRejected();
+  }, [unhold]);
   // WD-1730: 성공으로 끝날 때 쓸 상태. 요청을 시작할 때마다 덮어써, 겹치면 가장 나중에 시작한 요청의 종류가 남는다.
   // WD-1734: 어느 칸이 정했는지도 적는다 — 그 대상이 삭제되면 「저장됨」이 아니라 「삭제됨」이다.
   const doneRef = useRef<{ state: DoneState; key: string }>({ state: 'saved', key: '' });
@@ -446,7 +472,15 @@ export function useOntologyElementMutations(ontologyId: number) {
       for (const failedKey of failuresRef.current.keys()) {
         if (failedKey.startsWith(prefix)) failuresRef.current.delete(failedKey);
       }
-      const cell: CellRequest = { ontologyId, seq, key, value: '', state: 'pending', kind: 'action' };
+      const cell: CellRequest = {
+        ontologyId,
+        seq,
+        key,
+        value: '',
+        state: 'pending',
+        kind: 'action',
+        target: name === 'delete' ? cellPrefix(ontologyId, target) : undefined,
+      };
       latestCellRef.current.set(key, cell);
       return cell;
     },
@@ -552,6 +586,9 @@ export function useOntologyElementMutations(ontologyId: number) {
         seq: ++requestSeqRef.current,
         state: 'pending',
         kind: 'edit',
+        target: cellPrefix(ontologyId, target),
+        onSaved: opts?.onSaved,
+        onRejected: opts?.onRejected,
         ...editedCellOf(ontologyId, target, req),
       };
       latestCellRef.current.set(cell.key, cell);
@@ -565,7 +602,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       opts.onClaim((why) => {
         // 그사이 새 요청이 맡은 칸은 건드리지 않는다. 표시(heldRef)가 아니라 마지막 요청으로 가른다 —
         // 칸이 사라져 표시를 지운 뒤에도 남은 디바운스가 되돌리기를 알릴 수 있다
-        if (heldRef.current.get(cell.key) === cell) heldRef.current.delete(cell.key);
+        unhold(cell);
         if (why === 'unmounted' || latestCellRef.current.get(cell.key) !== cell) return;
         // 버린 값이 「재시도」로 나가지 않게 — 나가 있는 요청이 실패해도 적지 않고(isReverted), 덮어쓰는 중인 칸도
         // 빼서 칩 「재시도」로 넘기지 않는다
@@ -574,25 +611,29 @@ export function useOntologyElementMutations(ontologyId: number) {
       });
       return cell;
     },
-    [ontologyId, refreshChip, revertCell],
+    [ontologyId, refreshChip, revertCell, unhold],
   );
 
-  // WD-1720 리뷰 후속: 삭제된 요소의 칸을 버린다 — 남기면 삭제가 성공했는데도 칩이 「저장 실패」이고 재시도는 404 만 받는다.
+  // 사라진 대상(칸 접두사) 아래의 실패·충돌 칸을 버린다 — 남기면 칩 「재시도」가 404 만 받는다. until 은 deletedTargetsRef 를 보라.
+  const discardTarget = useCallback((prefix: string, until: number) => {
+    for (const part of unsavedPartsRef.current.keys()) {
+      if (part.key.startsWith(prefix)) unsavedPartsRef.current.delete(part);
+    }
+    // WD-1734: 장부도 비우고, 뒤늦게 올 실패도 넘기도록 접두사를 적어 둔다
+    for (const key of failuresRef.current.keys()) {
+      if (key.startsWith(prefix)) failuresRef.current.delete(key);
+    }
+    deletedTargetsRef.current.set(prefix, Math.max(until, deletedTargetsRef.current.get(prefix) ?? 0));
+  }, []);
+  // WD-1720 리뷰 후속: 내가 삭제한 요소의 칸을 버린다 — 남기면 삭제가 성공했는데도 칩이 「저장 실패」다.
   const discardDeleted = useCallback(
     (target: string) => {
       const prefix = cellPrefix(ontologyId, target);
-      for (const part of unsavedPartsRef.current.keys()) {
-        if (part.key.startsWith(prefix)) unsavedPartsRef.current.delete(part);
-      }
-      // WD-1734: 장부도 비우고, 뒤늦게 올 실패도 넘기도록 접두사를 적어 둔다
-      for (const key of failuresRef.current.keys()) {
-        if (key.startsWith(prefix)) failuresRef.current.delete(key);
-      }
-      deletedTargetsRef.current.add(prefix);
+      discardTarget(prefix, Infinity);
       // 지운 대상의 저장이 완료 상태를 정해 둔 채면 「삭제됨」으로 바꾼다. 다른 칸이 정한 것은 둔다
       if (doneRef.current.key.startsWith(prefix)) doneRef.current.state = 'deleted';
     },
-    [ontologyId],
+    [discardTarget, ontologyId],
   );
 
   // 진행 중인 요청도, 다시 보낼 실패도 없으면 남은 오류 표시(까닭은 토스트가 이미 알림)를 거둔다 — 화면을 새로 맞춘 때(다시 불러오기)에 쓴다.
@@ -675,9 +716,9 @@ export function useOntologyElementMutations(ontologyId: number) {
     }
     setCanRetry(false);
   }, []);
-  const begin = useCallback((doneState: DoneState, cell: CellRequest) => {
+  const begin = useCallback((doneState: DoneState, cell: CellRequest, sentAt: number) => {
     // WD-1734: 지운 대상에 나가는 요청(열려 있던 충돌 창의 덮어쓰기)은 아무것도 저장하지 못하니 완료 상태를 바꾸지 않는다
-    if (!isDeletedTarget(cell)) doneRef.current = { state: doneState, key: cell.key };
+    if (!isDeletedTarget(cell, sentAt)) doneRef.current = { state: doneState, key: cell.key };
     if (pendingRef.current === 0) resetErrors();
     pendingRef.current += 1;
     setSaveState('saving');
@@ -700,6 +741,7 @@ export function useOntologyElementMutations(ontologyId: number) {
   const runBatch = useCallback(
     async (parts: readonly ConflictPart[], send: () => Promise<void>, failures: readonly FailedRequest[] = []) => {
       pendingRef.current += 1;
+      setResendCount((n) => n + 1);
       setSaveState('saving');
       lastCleanStateRef.current = 'saved';
       parts.forEach((part) => queuedPartsRef.current.add(part));
@@ -707,6 +749,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       try {
         await send();
       } finally {
+        setResendCount((n) => n - 1);
         parts.forEach((part) => queuedPartsRef.current.delete(part));
         failures.forEach((failed) => queuedFailuresRef.current.delete(failed));
         // 묶음 안의 요청이 저장하지 않고 버려졌거나(WD-1723 앞 온톨로지의 늦은 409) 삭제였으면(WD-1730) 「저장됨」으로 덮지 않는다
@@ -732,8 +775,8 @@ export function useOntologyElementMutations(ontologyId: number) {
       conflict?: EditConflictInfo,
       resend?: ResendOutcome,
     ): Promise<T | undefined> => {
-      begin(feedback?.doneState ?? 'saved', cell);
       const sentAt = ++requestSeqRef.current;
+      begin(feedback?.doneState ?? 'saved', cell, sentAt);
       try {
         const { data } = await trackCell(cell, fn);
         onSuccess(data);
@@ -747,6 +790,7 @@ export function useOntologyElementMutations(ontologyId: number) {
           savedRef.current.set(cell.key, { value: cell.value, at: ++requestSeqRef.current, sentAt, data });
           // WD-1734: 같은 값이 저장됐으면 그 실패는 끝났다. 더 새 다른 값의 실패는 남긴다
           if (failuresRef.current.get(cell.key)?.cell.value === cell.value) failuresRef.current.delete(cell.key);
+          cell.onSaved?.();
           // WD-1734: 같은 값의 충돌 칸도 끝났다 — 창에서도 빼고, 남은 칸이 없으면 닫는다. 나가 있는 칸은 자기 응답이 정한다
           const isDone = (part: ConflictPart) => !part.busy() && isSameEdit(part, cell);
           for (const part of unsavedPartsRef.current.keys()) {
@@ -764,7 +808,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         // WD-1734: 지금 보는 온톨로지의 요청이 아니면 늦은 실패가 이 화면의 칩을 「저장됨」·오류로 만들지 않는다
         const elsewhere = !isShown(cell);
         // WD-1734: 그사이 삭제에 성공한 대상의 실패는 알릴 것도 다시 보낼 것도 없다
-        if (isDeletedTarget(cell)) {
+        if (isDeletedTarget(cell, sentAt)) {
           resend?.settle('failedFinal');
           finish(elsewhere ? 'idle' : undefined);
           return undefined;
@@ -799,10 +843,6 @@ export function useOntologyElementMutations(ontologyId: number) {
             if (!resend || latest.value !== cell.value || latest.state === 'pending') return;
           }
           failuresRef.current.set(cell.key, { cell, run });
-        };
-        // WD-1734: 404·매핑 409 는 입력 칸이 값을 들고 있어도 다음 저장이 거두는 실패다
-        const unhold = () => {
-          if (heldRef.current.get(cell.key) === cell) heldRef.current.delete(cell.key);
         };
         // WD-1734: 앞 온톨로지의 폼은 화면에서 사라졌으므로 인라인 대신 토스트로 알린다
         const onFailed = elsewhere ? undefined : feedback?.onFailed;
@@ -840,23 +880,28 @@ export function useOntologyElementMutations(ontologyId: number) {
           // 목록 entityCount 가 높게 남는다(WD-1710 리뷰 후속). 이 분기는 모든 요소 뮤테이션이 함께 써서 속성·관계의 404 도
           // 목록을 다시 받지만, 404 는 드문 낡은 화면 신호라 요청 하나를 더 내는 편이 분기를 늘리는 것보다 단순하다
           queryClient.invalidateQueries({ queryKey: ['ontologies'] });
-          unhold();
+          // WD-1734: 404·매핑 409 는 입력 칸이 값을 들고 있어도 다음 저장이 거두는 실패다
+          unhold(cell);
+          // 대상이 사라졌으니 그 아래 다른 칸의 실패도 버린다
+          if (cell.target) discardTarget(cell.target, ++requestSeqRef.current);
           record();
+          rejectCell(cell);
         } else if (isMappingInUseError(error)) {
           // WD-129: 데이터셋 매핑이 쓰는 요소의 삭제 거부(409). 서버 문구(어느 데이터셋인지)를 그대로 보이고, 매핑에서 빼기
           // 전에는 다시 해도 같은 409 라 재시도를 주지 않는다(404 와 같은 이유). 확인 창이 낡은 사용처로 열렸던 것이므로
           // 사용처를 다시 받아 다음 확인 창부터 미리 막는다.
           handleApiError(error, '매핑에서 사용 중이라 삭제할 수 없습니다.');
           queryClient.invalidateQueries({ queryKey: mappingUsageQueryKey(cell.ontologyId) });
-          unhold();
+          unhold(cell);
           record();
         } else if (isMappingTypeConflictError(error)) {
           // WD-185: 매핑이 연결한 컬럼과 맞지 않는 자료형으로의 변경 거부(409). 서버 문구(어느 데이터셋의 어느 컬럼인지)를 그대로
-          // 보이고, 매핑에서 연결을 바꾸기 전엔 다시 해도 같은 409 라 재시도를 주지 않는다. 캐시는 성공 때만 갱신되므로(commitMutation)
-          // 자료형 선택 칸은 서버에 있는 원래 값으로 되돌아가 보인다.
+          // 보이고, 매핑에서 연결을 바꾸기 전엔 다시 해도 같은 409 라 재시도를 주지 않는다. 자료형 선택 칸은 고른 값을 들고 있으므로
+          // 서버에 있는 원래 값으로 되돌린다(rejectCell).
           handleApiError(error, '매핑에 연결된 컬럼과 맞지 않아 자료형을 바꿀 수 없습니다.');
-          unhold();
+          unhold(cell);
           record();
+          rejectCell(cell);
         } else {
           // 인라인 경로만 사유를 한 번 계산해 쓴다 — 토스트 경로는 handleApiError 가 내부에서 같은
           // extractApiError 로 문구를 뽑으므로 둘의 문구는 어긋나지 않는다(WD-1693).
@@ -871,6 +916,7 @@ export function useOntologyElementMutations(ontologyId: number) {
             // 동작(추가·삭제)은 400 에도 다시 보내기를 주고(WD-1693), 칸은 다시 보내면 될 실패에만 준다
             const retryable = cell.kind === 'action' || resendable;
             record(retryable ? async () => runMutationRef.current?.(fn, onSuccess, cell, feedback, conflict) : undefined);
+            if (!retryable) rejectCell(cell);
           }
         }
         resend?.settle(failure);
@@ -878,7 +924,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         return undefined;
       }
     },
-    [begin, finish, flyingOverwrite, isDeletedTarget, isReverted, isShown, queryClient, updateEditConflict],
+    [begin, discardTarget, finish, flyingOverwrite, isDeletedTarget, isReverted, isShown, queryClient, rejectCell, unhold, updateEditConflict],
   );
   // 렌더 중 ref를 직접 대입하면 안 되므로(react-hooks 규칙) 커밋 이후 effect에서 동기화한다 —
   // runMutation은 통상 안정적이라 재시도 시점에는 이미 최신 값으로 갱신돼 있다.
@@ -1276,6 +1322,10 @@ export function useOntologyElementMutations(ontologyId: number) {
   const dismissConflict = useCallback(() => {
     const info = editConflictRef.current;
     updateEditConflict(() => null);
+    // WD-1734: 덮어쓰기를 고르지 않은 선택 상자는 되돌린다 — 글 칸처럼 다시 보낼 길이 없다
+    for (const part of info?.parts ?? []) {
+      if (!part.busy() && part.result() === 'none') rejectCell(latestCellRef.current.get(part.key));
+    }
     // WD-1734: 이미 빠진 칸(요소 삭제·새 요청이 맡음)은 되살리지 않는다
     const failed =
       info?.parts.filter(
@@ -1284,7 +1334,7 @@ export function useOntologyElementMutations(ontologyId: number) {
     if (failed.length === 0) return;
     failed.forEach((part) => unsavedPartsRef.current.set(part, 'handedOff'));
     refreshChip();
-  }, [refreshChip, updateEditConflict]);
+  }, [refreshChip, rejectCell, updateEditConflict]);
 
   const deleteRelation = useCallback(
     (relId: number) =>
@@ -1326,6 +1376,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       saveState,
       retry,
       canRetry,
+      resending: resendCount > 0,
       editConflict,
       reloadConflict,
       overwriteConflict,
@@ -1346,6 +1397,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       saveState,
       retry,
       canRetry,
+      resendCount,
       editConflict,
       reloadConflict,
       overwriteConflict,

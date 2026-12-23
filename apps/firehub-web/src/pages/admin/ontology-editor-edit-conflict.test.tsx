@@ -2204,3 +2204,178 @@ describe('온톨로지 편집기 — 재시도 중 다시 뜬 충돌 창(WD-1734
     expect(log.resends).toHaveLength(1);
   });
 });
+
+describe('온톨로지 편집기 — 사라진 요소와 선택 상자의 실패(WD-1734 리뷰 후속)', () => {
+  it('다른 사람이 지운 타입의 저장이 404 면 같은 타입의 다른 칸 실패도 「재시도」에서 빠진다', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      bodies.push(body);
+      return HttpResponse.json({ message: '실패' }, { status: body.type === undefined ? 404 : 503 });
+    });
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    await screen.findByRole('button', { name: '재시도' });
+    await fill(user, field('설명'), '새 설명');
+    await user.tab();
+    await screen.findByText(/이미 삭제된 요소입니다/);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument());
+    expect(saveChip()).toHaveAttribute('data-state', 'error');
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('404 보다 먼저 나간 다른 칸의 저장이 뒤늦게 503 이어도 「재시도」가 생기지 않는다', async () => {
+    let release: (() => void) | undefined;
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      if (body.type === undefined) return HttpResponse.json({ message: '실패' }, { status: 404 });
+      await new Promise<void>((resolve) => (release = resolve));
+      return HttpResponse.json({ message: '늦은 실패' }, { status: 503 });
+    });
+    const seen = countFailures();
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    await waitFor(() => expect(release).toBeDefined());
+    await fill(user, field('설명'), '새 설명');
+    await user.tab();
+    await screen.findByText(/이미 삭제된 요소입니다/);
+    release!();
+    await waitFor(() => expect(seen.count).toBe(2));
+    await chipIs('error');
+    noRetry();
+    expect(screen.queryByText('늦은 실패')).not.toBeInTheDocument();
+  });
+
+  it('해상도 정책 저장이 503 이면 고른 값이 남고, 원래 값을 다시 고르면 오류·재시도가 사라진다', async () => {
+    const bodies: unknown[] = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      bodies.push(await request.json());
+      return HttpResponse.json({ message: '실패' }, { status: 503 });
+    });
+    const { user } = await openEntity(2, [patch]);
+    const select = () => screen.getByRole('combobox', { name: '해상도 정책' });
+    expect(select()).toHaveTextContent('임베딩 해소');
+    await chooseOption(user, select(), '정확 매칭');
+    await screen.findByRole('button', { name: '재시도' });
+    expect(select()).toHaveTextContent('정확 매칭');
+    expect(bodies).toEqual([{ resolution: 'exact', expected: { resolution: 'embedding' } }]);
+    await chooseOption(user, select(), '임베딩 해소');
+    await noChip();
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('속성 자료형 저장이 503 이면 고른 값이 남고, 원래 값을 다시 고르면 오류·재시도가 사라진다', async () => {
+    const bodies: unknown[] = [];
+    const patch = http.patch('/api/v1/ontology/1/entity-types/4/properties/1', async ({ request }) => {
+      bodies.push(await request.json());
+      return HttpResponse.json({ message: '실패' }, { status: 503 });
+    });
+    const { user } = await openEntity(4, [patch]);
+    const select = () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 타입');
+    await chooseOption(user, select(), 'date');
+    await screen.findByRole('button', { name: '재시도' });
+    expect(select()).toHaveTextContent('date');
+    await chooseOption(user, select(), 'number');
+    await noChip();
+    expect(bodies).toEqual([{ dataType: 'date', expected: { dataType: 'number' } }]);
+  });
+
+  /** 해상도 정책을 「정확 매칭」으로 바꾼다. 응답은 scriptedType 과 같게 정한다 */
+  async function pickExact(...script: Parameters<typeof scriptedType>) {
+    const { log, patch } = scriptedType(...script);
+    const { user } = await openEntity(2, [patch]);
+    const select = () => screen.getByRole('combobox', { name: '해상도 정책' });
+    await chooseOption(user, select(), '정확 매칭');
+    await waitFor(() => expect(log.saves).toHaveLength(1));
+    return { user, log, select };
+  }
+  const conflict409 = () => HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+
+  it('선택 상자 저장이 400 이면 원래 값으로 돌아가 같은 값을 바로 다시 고를 수 있다', async () => {
+    const { user, log, select } = await pickExact([400], []);
+    await waitFor(() => expect(select()).toHaveTextContent('임베딩 해소'));
+    await chipIs('error');
+    noRetry();
+    await chooseOption(user, select(), '정확 매칭');
+    await waitFor(() => expect(log.saves).toHaveLength(2));
+  });
+
+  it('선택 상자의 충돌 창을 「계속 편집」으로 닫으면 원래 값으로 돌아가 다시 고를 수 있다', async () => {
+    const { user, log, select } = await pickExact([409], []);
+    await clickInDialog(user, '계속 편집');
+    await noDialog();
+    await waitFor(() => expect(select()).toHaveTextContent('임베딩 해소'));
+    await chipIs('error');
+    await chooseOption(user, select(), '정확 매칭');
+    await waitFor(() => expect(log.saves).toHaveLength(2));
+  });
+
+  it('선택 상자 충돌을 덮어쓰다 503 인 채 닫으면 고른 값과 「재시도」가 남는다', async () => {
+    const { user, select } = await pickExact([409], [503]);
+    await clickInDialog(user, '내 변경으로 덮어쓰기');
+    await screen.findByText('실패');
+    await clickInDialog(user, '계속 편집');
+    await screen.findByRole('button', { name: '재시도' });
+    expect(select()).toHaveTextContent('정확 매칭');
+  });
+
+  const typeRejected = () =>
+    HttpResponse.json({ code: 'ONTOLOGY_PROPERTY_TYPE_CONFLICTS_WITH_MAPPING', message: '매핑과 맞지 않음' }, { status: 409 });
+  const PROP1 = '/api/v1/ontology/1/entity-types/4/properties/1';
+  const dataType = () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 타입');
+
+  it('충돌 창의 덮어쓰기가 매핑 자료형 409 면 선택 상자가 원래 자료형으로 돌아간다', async () => {
+    const patch = http.patch(PROP1, async ({ request }) =>
+      ((await request.json()) as { expected?: unknown }).expected ? conflict409() : typeRejected(),
+    );
+    const { user } = await openEntity(4, [patch]);
+    await chooseOption(user, dataType(), 'date');
+    await clickInDialog(user, '내 변경으로 덮어쓰기');
+    await screen.findByText('매핑과 맞지 않음');
+    await noDialog();
+    await waitFor(() => expect(dataType()).toHaveTextContent('number'));
+  });
+
+  it('앞서 고른 자료형의 늦은 매핑 409 는 그 뒤에 고른 값을 되돌리지 않는다', async () => {
+    const gates: Array<() => void> = [];
+    const patch = http.patch(PROP1, async ({ request }) => {
+      const body = (await request.json()) as { dataType: string };
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return body.dataType === 'date' ? typeRejected() : HttpResponse.json({ message: '실패' }, { status: 503 });
+    });
+    const { user } = await openEntity(4, [patch]);
+    await chooseOption(user, dataType(), 'date');
+    await waitFor(() => expect(gates).toHaveLength(1));
+    await chooseOption(user, dataType(), 'text');
+    await waitFor(() => expect(gates).toHaveLength(2));
+    gates[0]();
+    await screen.findByText('매핑과 맞지 않음');
+    await sleep(100);
+    expect(dataType()).toHaveTextContent('text');
+    gates[1]();
+    await screen.findByRole('button', { name: '재시도' });
+    expect(dataType()).toHaveTextContent('text');
+  });
+
+  it('404 뒤에 나간 덮어쓰기의 503 은 조용히 사라지지 않고 창에 남는다', async () => {
+    let release: (() => void) | undefined;
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      if (body.type !== undefined) return body.expected ? conflict409() : HttpResponse.json({ message: '덮어쓰기 실패' }, { status: 503 });
+      await new Promise<void>((resolve) => (release = resolve));
+      return HttpResponse.json({ message: '없음' }, { status: 404 });
+    });
+    const { user } = await openEntity(2, [patch]);
+    await fill(user, field('설명'), '새 설명');
+    await user.tab();
+    await waitFor(() => expect(release).toBeDefined());
+    await saveName(user, '복제타입-A2');
+    await screen.findByRole('alertdialog');
+    release!();
+    await screen.findByText(/이미 삭제된 요소입니다/);
+    await clickInDialog(user, '내 변경으로 덮어쓰기');
+    await screen.findByText('덮어쓰기 실패');
+    await sleep(100);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+});

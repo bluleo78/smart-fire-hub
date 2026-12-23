@@ -1,4 +1,5 @@
 import { AlertCircle, Check, Loader2 } from 'lucide-react';
+import type { MouseEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
 import type { SaveState } from '@/hooks/queries/useOntologyElement';
@@ -8,6 +9,8 @@ interface Props {
   /** 다시 보내면 될 실패를 모두 다시 보낸다(WD-1734). 보낼 것이 없는 오류(404·고르지 않은 충돌 등)면 넘어오지 않고,
    * state==='error' 가 아니면 넘어와도 버튼을 그리지 않는다. */
   onRetry?: () => void;
+  /** 「재시도」를 마우스로 누르기 시작할 때 — 화면이 초점 이동을 막아야 할 때 쓴다(WD-1734 캔버스 이름 입력) */
+  onRetryMouseDown?: (event: MouseEvent) => void;
 }
 
 // 상태별 스크린리더 낭독 문구 — 시각 칩 문구와 동일하게 맞춘다.
@@ -26,7 +29,7 @@ const STATUS_MESSAGE: Record<SaveState, string> = {
 // 바뀔 때마다 "이미 마운트된 리전의 내용 변경"이 되어 안정적으로 낭독된다.
 // (리뷰 IMP-5 → Task 4) onRetry를 되살렸다 — 이제 훅이 실제 뮤테이션과 retry()를 노출하므로
 // 더 이상 배선할 곳 없는 죽은 prop이 아니다.
-export default function SaveStatusChip({ state, onRetry }: Props) {
+export default function SaveStatusChip({ state, onRetry, onRetryMouseDown }: Props) {
   return (
     <>
       <div role="status" aria-live="polite" className="sr-only" data-testid="save-status-live-region">
@@ -49,6 +52,7 @@ export default function SaveStatusChip({ state, onRetry }: Props) {
               variant="ghost"
               size="sm"
               className="px-1.5 text-xs text-destructive underline-offset-2 hover:underline"
+              onMouseDown={onRetryMouseDown}
               onClick={onRetry}
               data-testid="save-status-retry"
             >

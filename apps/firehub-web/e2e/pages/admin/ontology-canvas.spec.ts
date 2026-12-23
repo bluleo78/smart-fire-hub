@@ -727,6 +727,116 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
     expect(label).toBe('Incident');
   });
 
+  /** Incident 이름을 캔버스에서 바꿔 보낸다. PATCH 는 statuses 순서대로 답하고(남은 것은 200) 본문을 모은다 */
+  async function renameOnCanvas(page: Page, statuses: number[]) {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    await enterEditMode(page);
+    const incident = await nodeScreenPosition(page, 'Incident');
+    const bodies: Array<{ type?: string; expected?: unknown }> = [];
+    await page.route(
+      (url) => url.pathname === `/api/v1/ontology/1/entity-types/${incident.id}`,
+      (route) => {
+        if (route.request().method() !== 'PATCH') return route.fallback();
+        const body = route.request().postDataJSON() as { type?: string };
+        bodies.push(body);
+        const status = statuses[bodies.length - 1] ?? 200;
+        return route.fulfill({
+          status,
+          json:
+            status === 200
+              ? createEntityTypeMutation({ id: Number(incident.id), type: body.type!, description: '', naming: '', resolution: 'exact', properties: [] })
+              : { code: status === 409 ? 'EDIT_CONFLICT' : undefined, message: '실패' },
+        });
+      },
+    );
+    await dblclickAt(page, incident.x, incident.y);
+    const input = page.getByTestId('canvas-rename-input');
+    await input.fill('사건유형');
+    await input.press('Enter');
+    return { bodies, input, path: `/api/v1/ontology/1/entity-types/${incident.id}`, chip: page.getByTestId('save-status-chip'), retry: page.getByTestId('save-status-retry') };
+  }
+
+  for (const [how, cancel] of [
+    ['Esc', (page: Page) => page.keyboard.press('Escape')],
+    ['바깥 클릭', (page: Page) => page.getByRole('heading', { name: '지식그래프' }).click()],
+  ] as const) {
+    test(`리네임 503 뒤 ${how}로 취소하면 오류와 재시도가 사라진다(WD-1734)`, async ({ authenticatedPage: page }) => {
+      const { bodies, input, chip, retry } = await renameOnCanvas(page, [503]);
+      await expect(retry).toBeVisible();
+      await expect(input).toBeFocused();
+      await cancel(page);
+      await expect(input).toHaveCount(0);
+      await expect(chip).toHaveCount(0);
+      expect(bodies).toHaveLength(1);
+    });
+  }
+
+  test('리네임 503 뒤 칩 「재시도」를 누르면 다시 보내고 성공하면 입력이 닫힌다(WD-1734)', async ({ authenticatedPage: page }) => {
+    const { bodies, input, chip, retry } = await renameOnCanvas(page, [503]);
+    await retry.click();
+    await expect(chip).toHaveAttribute('data-state', 'saved');
+    await expect(input).toHaveCount(0);
+    expect(bodies).toHaveLength(2);
+  });
+
+  test('리네임 503 뒤 브라우저 창이 초점을 잃었다 돌아와도 입력과 재시도가 남는다(WD-1734)', async ({ authenticatedPage: page }) => {
+    const { input, retry } = await renameOnCanvas(page, [503]);
+    await expect(retry).toBeVisible();
+    // 다른 앱으로 가면 focusout 이 나지만 document.activeElement 는 입력 그대로다 — headless 에서는 창 초점을 옮길 수 없어 그 상태만 만든다
+    await input.evaluate((el) => el.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    await expect(input).toBeFocused();
+    await expect(retry).toBeVisible();
+  });
+
+  test('리네임 「재시도」가 나가 있는 동안 입력이 잠겨 같은 이름을 두고 내 저장끼리 충돌하지 않는다(WD-1734)', async ({
+    authenticatedPage: page,
+  }) => {
+    const { bodies, input, path, retry } = await renameOnCanvas(page, [503, 503]);
+    await expect(retry).toBeVisible();
+    const held = await holdRequests(page, path, 'PATCH');
+    await retry.click();
+    await expect(input).toBeDisabled();
+    held.release();
+    await expect(input).toBeEnabled();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('사건유형');
+    expect(bodies).toHaveLength(2);
+  });
+
+  test('리네임 409 충돌 창에서 「계속 편집」을 고르면 친 이름과 초점이 입력에 남고 다시 저장하면 다시 묻는다(WD-1734)', async ({
+    authenticatedPage: page,
+  }) => {
+    const { bodies, input } = await renameOnCanvas(page, [409, 409]);
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: '계속 편집' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(input).toHaveValue('사건유형');
+    await expect(input).toBeFocused();
+    await input.press('Enter');
+    await expect(dialog).toBeVisible();
+    expect(bodies).toEqual([
+      { type: '사건유형', expected: { type: 'Incident' } },
+      { type: '사건유형', expected: { type: 'Incident' } },
+    ]);
+  });
+
+  for (const button of ['다시 불러오기', '내 변경으로 덮어쓰기']) {
+    test(`리네임 409 충돌 창에서 「${button}」를 고르면 입력이 닫힌다(WD-1734)`, async ({ authenticatedPage: page }) => {
+      const { bodies, input } = await renameOnCanvas(page, [409]);
+      const dialog = page.getByRole('alertdialog');
+      // 창이 떠 있는 동안 입력은 남는다 — 「계속 편집」으로 돌아올 수 있게
+      await expect(dialog).toBeVisible();
+      await expect(input).toHaveCount(1);
+      await dialog.getByRole('button', { name: button }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(input).toHaveCount(0);
+      expect(bodies).toHaveLength(button === '다시 불러오기' ? 1 : 2);
+    });
+  }
+
   test('이름을 바꾸지 않고 커밋하면 요청이 나가지 않는다', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);

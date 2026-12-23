@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { type RefObject, useEffect, useId, useRef, useState } from 'react';
 
 import { Input } from '@/components/ui/input';
 
@@ -27,6 +27,10 @@ export interface CanvasInlineInputProps {
   disabled?: boolean;
   // 입력 글자 수 상한 — 범용 입력이라 호출부가 정한다(지식 모델 이름은 ONTOLOGY_NAME_MAX_LENGTH, WD-1187).
   maxLength?: number;
+  // 이 입력을 다시 묻는 창이 위에 떠 있다(WD-1734) — 창이 초점을 가져가도 취소로 보지 않고, 초점도 되찾지 않는다.
+  // 창이 닫힌 뒤의 초점은 창 쪽이 inputRef 로 돌려준다.
+  held?: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>;
   'data-testid'?: string;
 }
 
@@ -41,12 +45,15 @@ export default function CanvasInlineInput({
   validate,
   disabled,
   maxLength,
+  held = false,
+  inputRef: outerRef,
   'data-testid': dataTestId,
 }: CanvasInlineInputProps) {
   const [value, setValue] = useState(initialValue);
   const [error, setError] = useState<string | null>(null);
   const errorId = useId();
-  const inputRef = useRef<HTMLInputElement>(null);
+  const ownRef = useRef<HTMLInputElement>(null);
+  const inputRef = outerRef ?? ownRef;
   // onCommit 호출 직후 발생할 수 있는 blur(포커스 이동)가 onCancel까지 잇달아 부르는 것을 막는다 —
   // 커밋과 취소가 같은 제스처에서 동시에 나가면 호출부가 "커밋했는데 곧바로 취소됨"을 함께 받는다.
   const committingRef = useRef(false);
@@ -55,7 +62,7 @@ export default function CanvasInlineInput({
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
-  }, []);
+  }, [inputRef]);
 
   // disabled가 true→false로 내려오면(커밋 실패로 호출부가 재활성화한 경우) committingRef를
   // 되돌린다(리뷰 C-1) — pendingConnection/pendingRename/pendingCreate 중 무엇이 살아있든(S3 Task 3
@@ -67,10 +74,10 @@ export default function CanvasInlineInput({
   useEffect(() => {
     if (prevDisabledRef.current && !disabled) {
       committingRef.current = false;
-      inputRef.current?.focus();
+      if (!held) inputRef.current?.focus();
     }
     prevDisabledRef.current = disabled;
-  }, [disabled]);
+  }, [disabled, held, inputRef]);
 
   const commit = () => {
     if (disabled) return;
@@ -116,10 +123,12 @@ export default function CanvasInlineInput({
             onCancel();
           }
         }}
-        onBlur={() => {
+        onBlur={(e) => {
+          // 다른 앱·탭으로 간 것이다 — 이때는 document.activeElement 가 입력 그대로고, 돌아오면 이어 친다(WD-1734)
+          if (document.activeElement === e.currentTarget) return;
           // disabled 상태에서 blur가 나는 경우(제출 잠금 자체가 포커스를 밀어내는 브라우저가 있다)는
           // 사용자가 바깥을 클릭한 게 아니라 우리가 스스로 잠근 결과이므로 취소로 취급하지 않는다.
-          if (!committingRef.current && !disabled) onCancel();
+          if (!committingRef.current && !disabled && !held) onCancel();
         }}
       />
       {/* role="alert"만 남긴다(리뷰 N-3) — 암묵적으로 assertive라 aria-live="polite"와 같이 걸면

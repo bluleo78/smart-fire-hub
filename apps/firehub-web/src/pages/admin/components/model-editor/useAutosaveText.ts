@@ -9,11 +9,11 @@ export const AUTOSAVE_DEBOUNCE_MS = 400;
 /**
  * onCommit 에 함께 넘기는 맥락(WD-1671) — baseline 은 이 칸에서 마지막으로 본 서버 값(요청의 기준값 expected 로 싣는다),
  * options 는 그대로 수정 훅에 넘긴다: onReload 는 충돌 창의 「다시 불러오기」 뒤 입력값을 서버 값으로 맞추고(내 입력 버림),
- * onClaim 은 「이 칸이 값을 들고 있다」를 알려 놓아 주는 함수를 받는다(WD-1734).
+ * onClaim 은 「이 칸이 값을 들고 있다」를 알려 놓아 주는 함수를 받는다(WD-1734). 고른 값(commitValue)이면 거부됐을 때 되돌리는 onRejected 도 싣는다.
  */
 export interface AutosaveCommitContext {
   baseline: string;
-  options: Required<UpdateOptions>;
+  options: Required<Pick<UpdateOptions, 'onReload' | 'onClaim'>> & Pick<UpdateOptions, 'onRejected'>;
 }
 
 /**
@@ -126,20 +126,23 @@ export function useAutosaveText(
   }
 
   // draft를 deps에 넣어 항상 최신값을 커밋한다 — 클로저 캡처 문제를 ref 없이 deps로 해결한다.
-  const commit = useCallback(() => {
+  // picked 는 고르는 즉시 저장하는 칸(선택 상자)이 넘기는 값이다 — draft 가 화면에 닿기를 기다리지 않고 그 값을 보낸다(WD-1734).
+  const commit = useCallback((picked?: string) => {
+    const next = picked ?? draft;
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     // 검증·비교·전송 모두 같은 정규화된 값을 기준으로 한다(M-1) — 입력창에 보이는 draft 자체는
     // 타이핑 중 트리밍하지 않는다(커서가 튀는 걸 막기 위해), 커밋 시점에만 trim한다.
-    const value = trim ? draft.trim() : draft;
+    const value = trim ? next.trim() : next;
     // trim 필드는 draft 자체도 정규화된 값으로 맞춘다(Task 4 리뷰 N-1) — 그렇지 않으면 "committed는
     // trim된 값인데 draft는 공백이 붙은 채"로 남아, 이후 어떤 blur도 draft(trim 전)!==committed(trim
     // 후)라 다시 커밋을 시도하지만 매번 같은 trim된 값을 보내는 무한 dirty 상태가 된다. 서버 갱신
     // 재동기화(위 prevServerValue 분기)도 draft===committed가 아니게 되어 더는 draft를 갱신하지
     // 않으므로, 필드가 사실상 영구히 "저장은 됐지만 화면은 낡은" 상태로 고착된다.
-    if (trim && value !== draft) setDraft(value);
+    // 고른 값(picked)도 여기서 화면에 보인다.
+    if (value !== draft) setDraft(value);
     if (value === committed) {
       // WD-1734: 저장에 실패한 입력을 서버 값으로 되돌렸다(보낼 것이 없다) — 그 칸의 실패·충돌을 거둔다.
       // 마지막 저장이 나가 있으면 거두지 않는다(서버가 그 값을 가질 수 있어 실패를 알려야 한다)
@@ -166,7 +169,8 @@ export function useAutosaveText(
     latestSaveRef.current = save;
     void (async () => {
       try {
-        const result = await onCommit(value, { baseline: sentBaseline, options: { onReload: reset, onClaim } });
+        const onRejected = picked === undefined ? undefined : reset;
+        const result = await onCommit(value, { baseline: sentBaseline, options: { onReload: reset, onClaim, onRejected } });
         if (result === undefined) {
           // 실패 — 이 값을 dirty로 되돌려 다음 blur/디바운스가 재시도하게 한다. 함수형 업데이트로
           // 감싸는 이유: 그 사이 사용자가 또 편집해 committed가 이미 더 앞으로 갔다면(current !== value)
@@ -215,7 +219,9 @@ export function useAutosaveText(
   return {
     value: draft,
     onChange,
-    onBlur: commit,
+    onBlur: () => commit(),
+    /** 고른 값을 바로 저장한다 — 선택 상자용(디바운스·blur 를 기다리지 않는다) */
+    commitValue: commit as (value: string) => void,
     error: validate?.(trim ? draft.trim() : draft) ?? null,
     isDirty: draft !== committed || pendingCount > 0,
   };
