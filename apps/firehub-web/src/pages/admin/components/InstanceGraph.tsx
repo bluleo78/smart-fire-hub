@@ -32,6 +32,7 @@ import GraphViewportControls from './GraphViewportControls';
 import type { GroupedLayoutResult } from './groupedLayoutCompute';
 import { FCOSE_GROUPED_LAYOUT_OPTIONS } from './groupedLayoutOptions';
 import { readLastJudgement, rememberJudgement } from './instance-graph-announce';
+import { createNameMatcher } from './instance-graph-filter';
 import { buildStylesheet, FILTERED_OUT, LAYOUT_PENDING } from './instance-graph-stylesheet';
 
 // 레이아웃 2종(euler/fcose) + expand-collapse(타입 묶기) 확장을 모듈 로드 시 1회 등록
@@ -57,6 +58,9 @@ type Props = SearchResetProps & {
   selectedKey?: string | null;
   // 관계 클릭 이동 순번 — 값이 오른 변경만 "이동"으로 보고 화면 중앙으로 옮긴다(같은 키 재이동 포함).
   focusSeq?: number;
+  // (WD-1748) focusSeq 가 오를 때 가운데로 옮길 노드 — 선택과 따로 받는다(좁은 화면은 모달을 닫아 선택이 비어도
+  // 옮겨야 한다). 없으면 selectedKey 를 옮긴다.
+  focusKey?: string | null;
   // 타입 묶기 — true면 타입별 compound 부모로 묶고 접어(bundle) hairball을 줄인다.
   grouped?: boolean;
   // (#396) 타입 색 팔레트 — OntologyPage가 현재 온톨로지 타입 목록으로 한 번 만들어 내려준다.
@@ -653,7 +657,7 @@ const FIT_PADDING = 40;
 // activeTypes(null이면 전체, 빈 Set이면 0개 선택)·search(이름 부분일치, 대소문자 무시)로 필터링하며, 노드 tap 시 상세 드로어 오픈을 위임한다.
 // 캔버스는 DOM 노드가 없으므로 테스트/디버그를 위해 컨테이너에 data-node-count를 노출하고, dev에서 cy 인스턴스를 window에 싣는다.
 export default function InstanceGraph(props: Props) {
-  const { graph, activeTypes, search, onNodeSelect, selectedKey, focusSeq = 0, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
+  const { graph, activeTypes, search, onNodeSelect, selectedKey, focusKey, focusSeq = 0, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
   // (WD-1282) 캔버스 갱신은 입력 커밋 뒤로 미룬다. discrete 입력(키 입력·칩 클릭)이 일으킨 커밋의 effect 는 paint 전에
   // 동기로 비워져 입력 직후 프레임을 cytoscape 필터 작업이 막는다. 지연값의 커밋은 non-discrete lane 이라 paint 뒤에 돈다.
   // 검색 입력값·칩 pressed 상태는 부모가 props 원본으로 즉시 그리므로 여기서는 캔버스·0건 안내만 지연값을 쓴다.
@@ -717,11 +721,12 @@ export default function InstanceGraph(props: Props) {
   // 읽어야 하므로 ref 로 두고, 확정된 커밋의 값으로 갱신한다(아래 useLayoutEffect — 지적 5).
   const selectedKeyRef = useRef(selectedKey);
   const focusSeqRef = useRef(focusSeq);
+  const focusKeyRef = useRef(focusKey);
   // (WD-1398 지적 4) syncCanvasSelection 이 만드는 select/unselect 이벤트인지 가려낸다 — 캔버스 자체
   // 선택 리스너가 자기가 만든 이벤트에 다시 반응하면 재귀로 되풀이된다.
   const syncingSelectionRef = useRef(false);
   // 중앙 이동을 아직 못한 이동의 focusSeq — 요소가 아직 안 그려져 대기를 유지한 이동이면 그 순번,
-  // 대기 중인 이동이 없으면 -1. 중앙으로 옮겼거나 서랍이 닫히면 -1로 되돌린다.
+  // 대기 중인 이동이 없으면 -1. 중앙으로 옮겼거나, 순번 없이 선택만 바뀌면(서랍 닫힘·캔버스 탭) -1로 되돌린다.
   const pendingCenterSeqRef = useRef(-1);
   // 직전에 "이동"으로 본 focusSeq — 캔버스 탭·서랍 닫기는 순번을 바꾸지 않으므로 이 값 비교로 가른다.
   // (WD-1398 지적 3) 마운트 시점의 focusSeq 로 시작한다 — 0으로 시작하면 그래프 탭을 떠났다가
@@ -745,7 +750,8 @@ export default function InstanceGraph(props: Props) {
   useLayoutEffect(() => {
     selectedKeyRef.current = selectedKey;
     focusSeqRef.current = focusSeq;
-  }, [selectedKey, focusSeq]);
+    focusKeyRef.current = focusKey;
+  }, [selectedKey, focusKey, focusSeq]);
 
   // 서랍이 보여 주는 노드(selectedKey)를 캔버스 선택의 단일 원본으로 맞춘다.
   // 1) 대상이 없으면 선택을 모두 푼다(서랍 닫힘) 2) 아직 안 그려졌으면 선택만 미루고(중앙 이동은
@@ -759,8 +765,9 @@ export default function InstanceGraph(props: Props) {
     try {
       const key = selectedKeyRef.current;
       if (!key) {
+        // (WD-1748) 중앙 이동 대기는 여기서 비우지 않는다 — focusKey 이동은 선택이 빈 채로 기다린다.
+        // 서랍 닫힘은 순번 없이 선택만 바뀐 것이라 선택 effect 가 이미 비운다.
         cy.$(':selected').unselect();
-        pendingCenterSeqRef.current = -1;
         return;
       }
       const node = cy.getElementById(key);
@@ -789,7 +796,8 @@ export default function InstanceGraph(props: Props) {
   const consumePendingCenter = (dropIfEmpty: boolean) => {
     if (pendingCenterSeqRef.current !== focusSeqRef.current) return; // 대기 중인 이동 없음
     const cy = cyRef.current;
-    const key = selectedKeyRef.current;
+    // (WD-1748) 이동 순번이 가리키는 노드 — focusKey 가 없으면 서랍 노드를 옮긴다(선택 맞추기는 늘 selectedKey).
+    const key = focusKeyRef.current ?? selectedKeyRef.current;
     const node = cy && key ? cy.getElementById(key) : null;
     // 필터로 숨은 노드는 화면에 없으므로 중앙으로 옮길 수 없다 — 이 경로의 재그리기가 "첫 재그리기"다.
     if (!cy || !node || node.empty() || node.hasClass(FILTERED_OUT)) {
@@ -817,12 +825,12 @@ export default function InstanceGraph(props: Props) {
   // 같은 부분일치 판정을 한 번만 돌려 얻는다: 검색어가 맞는 노드가 있는데 타입 필터가 숨겨 0건이 된 경우
   // 검색어를 탓하면 안 되므로(오해 유발) 0건 안내 갈래를 이걸로 가른다.
   const { filteredNodes, filteredEdges, searchHasMatch } = useMemo(() => {
-    const lower = q.toLowerCase();
-    let hasMatch = lower === '';
+    const matchesName = createNameMatcher(q); // (WD-1748) 「숨겨진 노드」 안내와 같은 판정
+    let hasMatch = q === '';
     // 노드 필터 → 양끝 생존 엣지만 유지하는 공용 규칙은 filterGraphByNode에 있다(OntologyPage의
     // 온톨로지 스코프 필터와 동일한 패턴을 여기서도 재사용).
     const { nodes, edges } = filterGraphByNode(graph, (n) => {
-      const nameMatches = lower === '' || n.name.toLowerCase().includes(lower);
+      const nameMatches = matchesName(n.name);
       if (nameMatches) hasMatch = true;
       return (deferredActiveTypes === null || deferredActiveTypes.has(n.type)) && nameMatches;
     });
@@ -1823,6 +1831,7 @@ export default function InstanceGraph(props: Props) {
     } else {
       // 순번 없이 선택만 바뀐 것은 캔버스 탭이다 — 아직 안 그려진 곳으로의 남은 이동 대기를
       // 이 탭에 소비되지 않게 버린다(숨은 대상 이동은 순번이 오른 지점에 남아 재그리기를 기다린다).
+      // (WD-1748) 서랍 닫힘(selectedKey=null)으로 남은 이동 대기를 푸는 것도 이 분기가 맡는다.
       pendingCenterSeqRef.current = -1;
     }
     syncCanvasSelection();
@@ -1834,7 +1843,9 @@ export default function InstanceGraph(props: Props) {
     // 지금 그릴 계획이 없으므로 대기를 버린다. 필터로 숨긴 요소(평탄 모드 FILTERED_OUT)는
     // "다시 보일 때 옮긴다"를 위해 첫 재그리기를 기다리므로 여기서 버리지 않는다(WD-1398 지적 2).
     const cyNow = cyRef.current;
-    const targetNode = selectedKeyRef.current ? cyNow?.getElementById(selectedKeyRef.current) : null;
+    // (WD-1748) 이동이면 이동 대상(focusKey 우선)이 캔버스에 있는지 본다. 이동이 아닌 변경은 서랍 노드만 본다.
+    const targetKey = centering ? (focusKeyRef.current ?? selectedKeyRef.current) : selectedKeyRef.current;
+    const targetNode = targetKey ? cyNow?.getElementById(targetKey) : null;
     if (!targetNode || targetNode.empty()) {
       pendingCenterSeqRef.current = -1;
       return;

@@ -66,6 +66,7 @@ import type {
 } from '@/types/ontology';
 
 import { GRAPH_FRESHNESS_SLOT_CLASS, GraphFreshnessControl } from './components/GraphFreshnessControl';
+import { createNameMatcher } from './components/instance-graph-filter';
 import InstanceGraph from './components/InstanceGraph';
 import DeleteTypeConfirm from './components/model-editor/DeleteTypeConfirm';
 import EntityInspector from './components/model-editor/EntityInspector';
@@ -638,7 +639,10 @@ export default function OntologyPage() {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<GraphNode | null>(null);
   // 관계 클릭으로 옮길 때마다 오르는 이동 순번 — 같은 키 재이동도 effect 가 다시 돌게 한다(WD-1398).
-  const [focusSeq, setFocusSeq] = useState(0);
+  // 옮길 노드 키(WD-1748)는 선택과 따로 둔다: 좁은 화면은 모달을 닫아 선택이 비어도 그 노드로 옮겨야 한다.
+  // 둘을 한 상태로 묶어, 순번만 오르고 옛 키가 남아 엉뚱한 노드로 가는 일이 없게 한다.
+  const [focus, setFocus] = useState<{ key: string | null; seq: number }>({ key: null, seq: 0 });
+  const requestFocus = (key: string) => setFocus((f) => ({ key, seq: f.seq + 1 }));
   // 목록·캔버스에서 노드를 열 때마다 오르는 순번 — 이미 보이는 노드를 다시 열어도 인스펙터가 닫을 때 돌아갈 자리를 갱신하게 한다(WD-1732).
   const [openSeq, setOpenSeq] = useState(0);
   const openNode = useCallback((n: GraphNode) => {
@@ -1609,8 +1613,20 @@ export default function OntologyPage() {
     const target = nodesByKey.get(key);
     if (!target) return;
     setSelected(target);
-    setFocusSeq((n) => n + 1);
+    requestFocus(key);
   };
+
+  // 상세에 보일 노드 — 재조회 뒤 옛 타입 이름이 남지 않게 최신 그래프의 노드를 쓰고,
+  // 그래프를 숨기는 상태(읽기 제한·조회 실패)에서는 캐시에 남은 노드 상세도 함께 숨긴다(WD-1700).
+  const detailNode = selected && !graphFailed ? (nodesByKey.get(selected.key) ?? null) : null;
+
+  // (WD-1748) 상세의 노드가 이름 검색·타입 필터로 그래프에 숨었는지와 그 까닭. 「타입 묶기」로 접힌 것은 숨김으로 보지 않는다.
+  const hiddenByName = detailNode !== null && !createNameMatcher(search)(detailNode.name);
+  const hiddenByType = detailNode !== null && activeTypes !== null && !activeTypes.has(detailNode.type);
+  const hiddenReason =
+    [hiddenByName && `이름 검색 「${search.trim()}」`, hiddenByType && `타입 필터 「${detailNode.type}」 꺼짐`]
+      .filter(Boolean)
+      .join(' · ') || null;
 
   // 읽기 상세 패널 닫기 — TypeDetailPanel 의 Esc 훅이 리스너를 다시 걸지 않도록 안정 참조로 둔다.
   const closeReadPanel = useCallback(() => setReadSelectedTypeId(null), []);
@@ -1643,6 +1659,14 @@ export default function OntologyPage() {
       }),
     [],
   );
+
+  // (WD-1748) 「그래프에서 보기」 — 걸린 조건만 풀고(다른 꺼진 타입·검색어는 그대로) 캔버스를 그 노드로 옮긴다.
+  const showInGraph = () => {
+    if (!detailNode) return;
+    if (hiddenByName) setSearch('');
+    if (hiddenByType) toggleType(detailNode.type, currentTypeNames); // 꺼져 있을 때만 부르므로 늘 켜기다
+    requestFocus(detailNode.key);
+  };
 
   // 읽기 상세 패널이 닫힌 뒤 초점을 되살릴지 정하는 기록(WD-1762) — 패널이 초점을 쥔 채 사라졌는지, 사용자가 다른 화면으로 옮겨 가는 중인지.
   const readPanelHeldFocusRef = useRef(false);
@@ -1819,7 +1843,8 @@ export default function OntologyPage() {
         onNodeSelect={openNode}
         // (WD-1398) 서랍이 보여 주는 노드(selected)가 캔버스 선택의 단일 원본 — 서랍 닫힘은 null 로 표현된다.
         selectedKey={selected?.key ?? null}
-        focusSeq={focusSeq}
+        focusKey={focus.key}
+        focusSeq={focus.seq}
         grouped={grouped}
         palette={typePalette}
         onResetSearch={() => setSearch('')}
@@ -2342,13 +2367,13 @@ export default function OntologyPage() {
           {/* 인스펙터는 인스턴스 탭에서만 도킹(스키마 탭은 노드 선택 개념 없음). */}
           {tab === 'instance' && (
             <NodeDetailDrawer
-              // 재조회 뒤 옛 타입 이름이 남지 않게 최신 그래프의 노드를 보인다.
-              // 그래프를 숨기는 상태(읽기 제한·조회 실패)에서는 캐시에 남은 노드 상세도 함께 숨긴다(WD-1700).
-              node={selected && !graphFailed ? (nodesByKey.get(selected.key) ?? null) : null}
+              node={detailNode}
               edges={graph?.edges ?? []}
               nodesByKey={nodesByKey}
               onClose={closeNodeDetail}
               onNavigate={navigateTo}
+              hiddenReason={hiddenReason}
+              onShowInGraph={showInGraph}
               openSeq={openSeq}
               // 돌아갈 노드 항목이 없으면 지금 탭(「그래프 탐색」)으로 보낸다(WD-1745).
               fallbackFocusRef={instanceTabRef}
