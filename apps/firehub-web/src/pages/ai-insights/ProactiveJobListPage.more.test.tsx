@@ -13,7 +13,7 @@ import { captureRequests, expectNoRequest, expectQueriesSettled, findToast } fro
 import { createAdminJobRow, createJob, createJobExecution, createJobs } from '../../../e2e/factories/ai-insight.factory';
 import { createGate } from '../admin/adminShared.test-helpers';
 import AiInsightJobsPage from './AiInsightJobsPage';
-import { jobsList, jobsListHandler, PROACTIVE, PROACTIVE_ADMIN, PROACTIVE_READ_ONLY, renderAiInsight } from './aiInsightsTest.test-helpers';
+import { expectTabSelected, goBack, jobsList, jobsListHandler, pressTabInOneRender, PROACTIVE, PROACTIVE_ADMIN, PROACTIVE_READ_ONLY, renderAiInsight } from './aiInsightsTest.test-helpers';
 
 const LIST_URL = '/ai-insights/jobs';
 const TABLE = '스마트 작업 목록';
@@ -1310,5 +1310,63 @@ describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
 
     expect(await screen.findByTestId('workspace-jobs-error')).toHaveTextContent('워크스페이스 작업 목록을 불러오지 못했습니다');
     expect(screen.queryByText('워크스페이스에 스마트 작업이 없습니다.')).not.toBeInTheDocument();
+  });
+});
+
+// 탭을 한 번 누르면 이력이 한 칸만 쌓여야 뒤로 가기 한 번에 앞 보기로 돌아간다 (WD-1768)
+describe('탭 이력 (WD-1768)', () => {
+  const WORKSPACE_URL = LIST_URL + '?view=workspace';
+  const tab = (name: string) => screen.getByRole('tab', { name });
+
+  /** 관리자로 목록을 열고 탭이 뜰 때까지 기다린다 */
+  async function openAsAdmin(path: string = LIST_URL) {
+    const view = renderJobs([jobsList([]), http.get(PROACTIVE + '/admin/jobs', () => HttpResponse.json([]))], {
+      path,
+      permissions: PROACTIVE_ADMIN,
+    });
+    await screen.findByRole('tab', { name: '워크스페이스 전체' });
+    return view;
+  }
+
+  it('탭을 한 번 누르면 뒤로 한 번에 앞 보기로 돌아간다', async () => {
+    const { location } = await openAsAdmin();
+
+    pressTabInOneRender(tab('워크스페이스 전체'));
+    await expectTabSelected('워크스페이스 전체');
+    expect(location()).toBe(WORKSPACE_URL);
+
+    await goBack();
+    await waitFor(() => expect(location()).toBe(LIST_URL));
+    await expectTabSelected('내 작업');
+
+    // 뒤로 간 뒤 같은 탭을 다시 눌러도 이동한다
+    pressTabInOneRender(tab('워크스페이스 전체'));
+    await expectTabSelected('워크스페이스 전체');
+    expect(location()).toBe(WORKSPACE_URL);
+  });
+
+  it('기본 보기로 돌아가는 누름도 한 칸만 쌓인다', async () => {
+    const { location } = await openAsAdmin(WORKSPACE_URL);
+
+    pressTabInOneRender(tab('내 작업'));
+    await expectTabSelected('내 작업');
+    expect(location()).toBe(LIST_URL);
+
+    await goBack();
+    await waitFor(() => expect(location()).toBe(WORKSPACE_URL));
+    await expectTabSelected('워크스페이스 전체');
+  });
+
+  it('화살표 키로 옮긴 탭도 뒤로 한 번에 돌아간다', async () => {
+    const { user, location } = await openAsAdmin();
+
+    act(() => tab('내 작업').focus());
+    await user.keyboard('{ArrowRight}');
+    await expectTabSelected('워크스페이스 전체');
+    expect(location()).toBe(WORKSPACE_URL);
+
+    await goBack();
+    await waitFor(() => expect(location()).toBe(LIST_URL));
+    await expectTabSelected('내 작업');
   });
 });

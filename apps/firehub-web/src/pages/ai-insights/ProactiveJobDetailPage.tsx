@@ -77,7 +77,8 @@ export default function ProactiveJobDetailPage() {
   const prefill = isNew ? (location.state as ReportPrefillState | null) : null;
 
   // 새 작업엔 「실행 이력」 탭이 없으므로 허용 목록을 isNew 로 정한다 — 그 밖의 값은 「개요」로 보정 (WD-871)
-  const activeTab = resolveTabParam(searchParams.get('tab'), isNew ? NEW_JOB_TABS : JOB_TABS, 'overview');
+  const validTabs = isNew ? NEW_JOB_TABS : JOB_TABS;
+  const activeTab = resolveTabParam(searchParams.get('tab'), validTabs, 'overview');
 
   const { data: job, isLoading, isError, error, refetch: refetchJob } = useProactiveJob(jobId);
   const {
@@ -311,6 +312,10 @@ export default function ProactiveJobDetailPage() {
   const cloneMutation = useCloneProactiveJob();
 
   const handleTabChange = (tab: string) => {
+    // Radix 탭은 마우스로 한 번 누를 때 mousedown 과 focus 에서 두 번 알린다. 둘 사이에 다시 그리지 않아 activeTab 은 옛 값이므로,
+    // 지금 브라우저 주소의 탭과 견줘 이미 옮겼으면 넘긴다 — 이력이 두 칸 쌓여 뒤로 가기가 먹지 않던 문제 (WD-1768).
+    const current = resolveTabParam(new URLSearchParams(window.location.search).get('tab'), validTabs, 'overview');
+    if (current === tab) return;
     setSearchParams({ tab });
   };
 
@@ -634,7 +639,8 @@ export default function ProactiveJobDetailPage() {
             // 주기 칸은 개요 탭에 있으므로 다른 탭(실행 이력 등)에서 눌렀어도 개요로 옮기고, 첫 칸 포커스를 요청한다
             pendingEditFocusRef.current = true;
             setEditFocusRequest((n) => n + 1);
-            if (activeTab !== 'overview') handleTabChange('overview');
+            // 토스트는 화면을 떠난 뒤에도 눌리므로 지금 주소와 견주는 handleTabChange 를 쓰지 않는다 (WD-1768)
+            if (activeTab !== 'overview') setSearchParams({ tab: 'overview' });
             setIsEditing(true);
           },
         },
