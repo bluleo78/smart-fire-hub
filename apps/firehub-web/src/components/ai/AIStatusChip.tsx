@@ -55,7 +55,7 @@ class NotificationPanelLoadBoundary extends Component<
 /**
  * 알림 패널 청크를 받는 동안 보이는 자리 (WD-1279 리뷰 후속).
  * 벨은 이미 aria-expanded=true 라, 빈 화면 대신 패널 자리에 로딩 상태를 알리고(role=status)
- * 패널처럼 Esc(벨로 포커스 복귀)·바깥 클릭으로 닫힌다 — 청크가 늦게 와도 열린 것처럼 보이는데 아무것도 안 듣는 틈을 없앤다.
+ * 패널처럼 Esc(벨로 포커스 복귀)·바깥 클릭으로 닫히고 안을 누르면 남는다 — 청크가 늦게 와도 열린 것처럼 보이는데 아무것도 안 듣는 틈을 없앤다.
  * 남긴 차이: 화면 가장자리 위치 보정·자기 포커스는 하지 않는다(청크를 받는 잠깐 동안의 자리라).
  */
 function NotificationPanelLoading({
@@ -65,6 +65,8 @@ function NotificationPanelLoading({
   onClose: (options?: { restoreFocus?: boolean }) => void;
   bellButtonRef: React.RefObject<HTMLButtonElement | null>;
 }) {
+  /** 자리 안 누름을 바깥 클릭과 가르는 루트(WD-1765) */
+  const rootRef = useRef<HTMLDivElement>(null);
   // 그린 직후 누른 Esc 가 전체화면 Esc(useOverlayEscape)로 새지 않게 그리기 전에 붙인다 — 드롭다운과 같은 까닭(WD-257)
   useLayoutEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -78,6 +80,8 @@ function NotificationPanelLoading({
     // 패널처럼 바깥 mousedown 으로 닫는다 — 벨 클릭은 벨의 열고 닫기에 맡긴다(여기서 닫으면 클릭이 다시 연다)
     const onMouseDown = (e: MouseEvent) => {
       if (bellButtonRef.current?.contains(e.target as Node)) return;
+      // 자리 안 누름은 바깥이 아니다 — 포털이 없어 contains 로 충분하다(WD-1765)
+      if (rootRef.current?.contains(e.target as Node)) return;
       onClose();
     };
     document.addEventListener('keydown', onKeyDown);
@@ -89,6 +93,7 @@ function NotificationPanelLoading({
   }, [onClose, bellButtonRef]);
   return (
     <div
+      ref={rootRef}
       role="status"
       // 패널(AINotificationPanel)과 같은 자리·크기의 틀 — 청크가 오면 그대로 패널로 바뀐다
       className="absolute w-80 max-w-[calc(100vw-1rem)] h-[480px] rounded-xl border border-primary/30 bg-popover shadow-2xl flex items-center justify-center text-sm text-muted-foreground"
@@ -597,7 +602,7 @@ export function AIStatusChip() {
                 anchorRef={bellButtonRef}
                 onClose={handleCloseNotificationPanel}
                 onAskAI={(content) => {
-                  setShowNotificationPanel(false);
+                  // 패널은 스스로 닫히며(onClose) 벨로 초점을 돌린다 (WD-1765)
                   if (!isOpen) {
                     setMode('side');
                     openAI();

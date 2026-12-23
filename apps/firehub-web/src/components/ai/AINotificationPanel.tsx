@@ -15,8 +15,10 @@ import {
 } from '../../hooks/queries/useProactiveMessages';
 import { isCoveredByInert, isImeComposing } from '../../hooks/useOverlayEscape';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
+import { isFocusDropped } from '../../lib/focus-lost';
 import { relativeOrShortDate } from '../../lib/formatters';
 import { getSections, REPORT_OWNER_ONLY_NOTICE } from '../../lib/proactive-utils';
+import { scrollIntoViewNearest } from '../../lib/scroll-into-view-nearest';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -84,6 +86,8 @@ function NotificationItem({
         background: isUnread ? 'color-mix(in oklch, var(--primary) 4%, transparent)' : 'transparent',
       }}
       onClick={handleClick}
+      // 상세에서 돌아올 때 연 알림을 다시 찾는 표시 (WD-1765)
+      data-message-id={message.id}
       aria-label={`AI 인사이트: ${message.title}${isUnread ? ' (안 읽음)' : ''}`}
     >
       <div className="flex items-start gap-2.5 px-3 py-2.5">
@@ -379,7 +383,56 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     panelRef.current?.focus({ preventScroll: true });
   }, []);
 
-  /** 상세에서 목록으로 — 상세의 버튼이 사라져 포커스가 body 로 떨어지지 않게 패널로 옮긴다(WD-422) */
+  // 상세를 열면 목록이 언마운트돼 스크롤·초점 자리를 잃으므로 연 알림과 스크롤 위치를 적어 둔다 (WD-1765)
+  const listRef = useRef<HTMLDivElement>(null);
+  const returnToRef = useRef<{ id: number; scrollTop: number } | null>(null);
+  /** 돌아와 초점을 준 목록 항목과 그때의 스크롤 자리 — 뒤이은 재조회로 사라지거나 밀려나는지 지켜본다 */
+  const returnedRef = useRef<{ item: HTMLElement; scrollTop: number } | null>(null);
+
+  /** 알림 상세를 연다 — 돌아올 자리를 적어 둔다 (WD-1765) */
+  const openMessage = (message: ProactiveMessage) => {
+    returnToRef.current = { id: message.id, scrollTop: listRef.current?.scrollTop ?? 0 };
+    returnedRef.current = null;
+    setSelectedMessage(message);
+  };
+
+  // 목록이 다시 그려지면 보던 자리로 되돌리고 연 알림에 초점을 준다 (WD-1765)
+  useLayoutEffect(() => {
+    const returnTo = returnToRef.current;
+    if (selectedMessage || !returnTo) return;
+    returnToRef.current = null;
+    const list = listRef.current;
+    if (!list) return;
+    list.scrollTop = returnTo.scrollTop;
+    // 알림이 목록에 없으면(「안 읽음」 필터 등) backToList 가 준 패널 초점이 그대로 남는다
+    const item = list.querySelector<HTMLElement>(`[data-message-id="${returnTo.id}"]`);
+    if (!item) return;
+    // 스크롤은 아래에서 목록만 옮긴다 — 이 패널의 다른 초점 이동처럼 바깥 조상은 건드리지 않는다
+    item.focus({ preventScroll: true });
+    // 그 사이 새 알림이 끼어 목록이 밀렸어도 연 알림이 보이게
+    scrollIntoViewNearest(list, item, 'y');
+    returnedRef.current = { item, scrollTop: list.scrollTop };
+  }, [selectedMessage]);
+
+  // 돌아온 직후의 재조회로 그 알림이 새 알림에 밀려나면 다시 보이게 하고, 사라지면 초점이 body 로 떨어지므로 패널이 받는다.
+  // 사용자가 이미 스크롤하거나 다른 곳으로 초점을 옮겼으면 건드리지 않는다 (WD-1765)
+  useLayoutEffect(() => {
+    const returned = returnedRef.current;
+    if (!returned) return;
+    const { item, scrollTop } = returned;
+    if (item.isConnected) {
+      const list = listRef.current;
+      if (list && document.activeElement === item && list.scrollTop === scrollTop) {
+        scrollIntoViewNearest(list, item, 'y');
+        returned.scrollTop = list.scrollTop;
+      }
+      return;
+    }
+    returnedRef.current = null;
+    if (isFocusDropped()) panelRef.current?.focus({ preventScroll: true });
+  }, [messages]);
+
+  /** 상세에서 목록으로 — 상세의 버튼이 사라져 포커스가 body 로 떨어지지 않게 패널로 옮긴다(WD-422). 연 알림이 목록에 있으면 위 effect 가 그리로 다시 옮긴다(WD-1765) */
   const backToList = useCallback(() => {
     setSelectedMessage(null);
     panelRef.current?.focus({ preventScroll: true });
@@ -429,7 +482,9 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     onAskAI(
       `"${message.title}" 분석 결과에 대해 자세히 설명해 주세요.\n\n${contextText.slice(0, 500)}`,
     );
-    onClose();
+    // 누른 버튼이 패널과 함께 사라지므로 벨로 돌린다 — body 로 떨어지지 않게(WD-1765). 챗이 새로 열리면 벨이 「연 자리」로
+    // 기록돼 ChatInput 이 이어 초점을 가져가고, 챗을 닫을 때 벨로 돌아온다
+    onClose({ restoreFocus: true });
   };
 
   return (
@@ -548,6 +603,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
 
           {/* Notification list */}
           <div
+            ref={listRef}
             className="flex-1 overflow-y-auto"
             style={{ minHeight: 0 }}
             role="list"
@@ -565,7 +621,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
                   <div key={msg.id} role="listitem">
                     <NotificationItem
                       message={msg}
-                      onSelect={setSelectedMessage}
+                      onSelect={openMessage}
                       onMarkRead={(id) => markAsRead.mutate(id)}
                     />
                   </div>

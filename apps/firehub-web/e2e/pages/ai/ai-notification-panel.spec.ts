@@ -1,5 +1,6 @@
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { holdRequests } from '../../fixtures/hold-api';
 import { readFocusStyle } from '../../fixtures/keyboard-focus';
 
 /**
@@ -339,7 +340,7 @@ test.describe('AI 인사이트 알림 패널', () => {
       await expect(bell).toBeFocused();
     });
 
-    test('상세에서 Esc 로 목록에 돌아오면 포커스가 패널에 남고, 한 번 더 Esc 로 닫으면 벨로 돌아온다', async ({
+    test('상세에서 Esc 로 목록에 돌아오면 연 알림이 포커스를 받고, 한 번 더 Esc 로 닫으면 벨로 돌아온다', { tag: '@input' }, async ({
       authenticatedPage: page,
     }) => {
       await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
@@ -352,8 +353,7 @@ test.describe('AI 인사이트 알림 패널', () => {
       await expect(panel.getByRole('button', { name: '목록으로 돌아가기' })).toBeVisible();
 
       await page.keyboard.press('Escape');
-      await expect(panel.getByRole('button', { name: /데이터 품질 이상 감지/ })).toBeVisible();
-      await expect(panel).toBeFocused();
+      await expect(panel.getByRole('button', { name: /데이터 품질 이상 감지/ })).toBeFocused();
 
       await page.keyboard.press('Escape');
       await expect(panel).toBeHidden();
@@ -396,6 +396,129 @@ test.describe('AI 인사이트 알림 패널', () => {
       await expect(bell).not.toBeFocused();
     });
   });
+
+  // WD-1765: 상세를 열면 목록이 사라져, 돌아오면 맨 위로 가고 연 알림을 다시 찾아야 했다.
+  test('목록 아래쪽 알림을 열었다가 돌아오면 보던 스크롤 자리에서 그 알림이 포커스를 받는다', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ ...messages[1], id: i + 1, title: `알림 ${i + 1}번` }));
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', many);
+    await page.getByRole('button', { name: bellSelector }).first().click();
+
+    const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+    const list = panel.getByRole('list', { name: 'AI 인사이트 알림 목록' });
+    const item = panel.getByRole('button', { name: 'AI 인사이트: 알림 20번' });
+    await item.scrollIntoViewIfNeeded();
+    // 키보드로 연다 — focus 가 스크롤을 더 옮길 수 있어 자리는 초점을 준 뒤에 잰다
+    await item.focus();
+    const before = await list.evaluate((el) => el.scrollTop);
+    expect(before, '스크롤해야 보이는 알림이어야 복원을 시험한다').toBeGreaterThan(0);
+    await page.keyboard.press('Enter');
+
+    await panel.getByRole('button', { name: '목록으로 돌아가기' }).click();
+
+    await expect(item).toBeInViewport();
+    await expect(item).toBeFocused();
+    expect(await list.evaluate((el) => el.scrollTop)).toBe(before);
+  });
+
+  // WD-1765: 스크롤 자리만 되돌리면, 상세를 보는 사이 위에 쌓인 새 알림에 연 알림이 밀려나 보이지 않는다.
+  test('상세를 보는 사이 새 알림이 위에 쌓여도, 돌아오면 연 알림이 보이고 포커스를 받는다', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const opened = { ...messages[0], id: 1, title: '연 알림' };
+    const newer = Array.from({ length: 15 }, (_, i) => ({ ...messages[1], id: 100 + i, title: `새 알림 ${i + 1}번` }));
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', [opened]);
+    await mockApi(page, 'PUT', '/api/v1/proactive/messages/1/read', {});
+    await page.getByRole('button', { name: bellSelector }).first().click();
+
+    const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+    const item = panel.getByRole('button', { name: /AI 인사이트: 연 알림/ });
+    await expect(item).toBeVisible();
+    // 열면 읽음 처리 뒤 목록을 다시 받는다 — 그 응답에 새 알림이 끼어 있다
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', [...newer, { ...opened, read: true }]);
+    const refetched = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/v1/proactive/messages');
+    await item.click();
+    await refetched;
+
+    await panel.getByRole('button', { name: '목록으로 돌아가기' }).click();
+
+    await expect(panel.getByRole('button', { name: /AI 인사이트: 새 알림/ })).toHaveCount(15);
+    await expect(item).toBeInViewport();
+    await expect(item).toBeFocused();
+  });
+
+  // WD-1765: 재조회 응답보다 먼저 돌아오면 초점을 준 뒤에 목록이 밀린다. 사용자가 스크롤했으면 그 자리를 지킨다.
+  for (const { name, scrolls } of [
+    { name: '연 알림을 다시 보이게 한다', scrolls: false },
+    { name: '사용자가 그사이 스크롤했으면 끌어오지 않는다', scrolls: true },
+  ]) {
+    test(`돌아온 뒤에 새 알림이 위에 쌓이면 ${name}`, { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+      const old = Array.from({ length: 25 }, (_, i) => ({ ...messages[0], id: i + 1, title: `알림 ${i + 1}번` }));
+      const newer = Array.from({ length: 15 }, (_, i) => ({ ...messages[1], id: 100 + i, title: `새 알림 ${i + 1}번` }));
+      await mockApi(page, 'GET', '/api/v1/proactive/messages', old);
+      await mockApi(page, 'PUT', '/api/v1/proactive/messages/1/read', {});
+      await page.getByRole('button', { name: bellSelector }).first().click();
+
+      const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+      const list = panel.getByRole('list', { name: 'AI 인사이트 알림 목록' });
+      const item = panel.getByRole('button', { name: /AI 인사이트: 알림 1번/ });
+      await expect(item).toBeVisible();
+      // 읽음 처리 뒤의 재조회 응답을 붙잡아 둔다
+      await mockApi(page, 'GET', '/api/v1/proactive/messages', [...newer, { ...old[0], read: true }, ...old.slice(1)]);
+      const { release } = await holdRequests(page, '/api/v1/proactive/messages', 'GET');
+      await item.click();
+      await panel.getByRole('button', { name: '목록으로 돌아가기' }).click();
+      await expect(item).toBeFocused();
+      if (scrolls) await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+
+      release();
+
+      await expect(panel.getByRole('button', { name: /AI 인사이트: 새 알림/ })).toHaveCount(15);
+      await expect(item).toBeFocused();
+      if (scrolls) await expect(item).not.toBeInViewport();
+      // 목록 높이가 소수 픽셀이라 1px 미만은 잘릴 수 있다
+      else await expect(item).toBeInViewport({ ratio: 0.99 });
+    });
+  }
+
+  // WD-1765: 누른 버튼이 패널과 함께 사라져 초점이 body 로 떨어졌다. 챗이 닫혀 있었으면 입력창이 이어받고, 챗을 닫을 때 벨로 돌아온다.
+  for (const chatOpen of [true, false]) {
+    test(`챗이 ${chatOpen ? '열린' : '닫힌'} 채 「AI에게 물어보기」를 눌러도 포커스를 잃지 않는다`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
+      await mockApi(page, 'PUT', '/api/v1/proactive/messages/1/read', {});
+      await mockApi(page, 'GET', '/api/v1/ai/sessions', []);
+      await page.route(
+        (url) => url.pathname === '/api/v1/ai/chat',
+        (route) =>
+          route.fulfill({
+            headers: { 'content-type': 'text/event-stream' },
+            body: 'data: {"type":"done","inputTokens":1,"outputTokens":1}\n\n',
+          }),
+      );
+      const input = page.getByPlaceholder('메시지를 입력하세요...');
+      if (chatOpen) {
+        await page.getByRole('button', { name: /AI 상태/ }).click();
+        await expect(input).toBeFocused();
+      }
+      const bell = page.getByRole('button', { name: bellSelector }).first();
+      await bell.click();
+      const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+      await panel.getByRole('button', { name: /데이터 품질 이상 감지/ }).click();
+
+      await panel.getByRole('button', { name: 'AI에게 물어보기' }).click();
+
+      await expect(panel).toBeHidden();
+      if (chatOpen) {
+        await expect(bell).toBeFocused();
+      } else {
+        await expect(input).toBeFocused();
+        await page.getByRole('button', { name: 'AI 어시스턴트 닫기' }).click();
+        await expect(bell).toBeFocused();
+      }
+    });
+  }
+
   // WD-1279: 패널을 lazy 로 읽게 되면서, 청크를 못 받으면(배포로 옛 청크 삭제·네트워크 끊김) 화면 전체가 오류 화면이 되지 않고
   // 패널만 닫히며 안내 토스트가 뜨는지 확인한다.
   // dev(src/components/ai/AINotificationPanel.tsx)·preview(assets/AINotificationPanel-<hash>.js) 모두 막도록 경로 이름으로 가른다.
@@ -444,6 +567,10 @@ test.describe('AI 인사이트 알림 패널', () => {
       // 2) 바깥 클릭 — 닫히고, 청크가 나중에 와도 패널이 혼자 열리지 않는다
       await bell.click();
       await expect(loading).toBeVisible();
+      // 로딩 자리 안을 누르면 남는다 (WD-1765)
+      await loading.click();
+      await expect(loading).toBeVisible();
+      await expect(bell).toHaveAttribute('aria-expanded', 'true');
       await page.mouse.click(5, 300);
       await expect(loading).toHaveCount(0);
       await expect(bell).toHaveAttribute('aria-expanded', 'false');

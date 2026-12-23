@@ -527,7 +527,7 @@ describe('AINotificationPanel 알림을 열 때의 초점 (WD-1756)', () => {
     expect(screen.getByRole('button', { name: '목록으로 돌아가기' })).toHaveFocus();
   });
 
-  it('연 직후 Escape 를 누르면 목록으로 돌아가고 초점은 패널에 있다', async () => {
+  it('연 직후 Escape 를 누르면 목록으로 돌아가고 초점은 연 알림에 있다', async () => {
     const { view, item } = await renderOneItem();
 
     item.focus();
@@ -537,7 +537,8 @@ describe('AINotificationPanel 알림을 열 때의 초점 (WD-1756)', () => {
     await view.user.keyboard('{Escape}');
 
     expect(screen.queryByRole('group', { name: '채널 설정 안내' })).not.toBeInTheDocument();
-    expect(screen.getByRole('dialog', { name: 'AI 인사이트 알림' })).toHaveFocus();
+    // 돌아온 목록에서는 연 알림이 초점을 받는다 (WD-1765)
+    expect(screen.getByRole('button', { name: /채널 설정 안내/ })).toHaveFocus();
   });
 
   it('마우스로 열어도 초점이 상세에 있다', async () => {
@@ -585,5 +586,118 @@ describe('AINotificationPanel 뜬 직후의 바깥 클릭 (WD-1756)', () => {
 
     // 벨 누름은 바깥 클릭이 아니다 — 닫기는 벨의 click 토글이 맡는다(WD-1308)
     expect(queryPanel()).toBeInTheDocument();
+  });
+});
+
+// WD-1765: 상세를 열면 목록이 사라지므로, 돌아올 때 보던 자리(스크롤)와 연 알림(초점)으로 되돌린다
+describe('AINotificationPanel 목록으로 돌아올 때의 자리 (WD-1765)', () => {
+  const twoMessages = [
+    createMessage({ id: 1, jobId: null, executionId: null, title: '채널 설정 안내', read: false }),
+    createMessage({ id: 2, jobId: null, executionId: null, title: '주간 점검', read: false }),
+  ];
+  const queryItem = () => screen.queryByRole('button', { name: /주간 점검/ });
+  const getList = () => screen.getByRole('list', { name: 'AI 인사이트 알림 목록' });
+  const getPanel = () => screen.getByRole('dialog', { name: 'AI 인사이트 알림' });
+
+  /** 두 번째 알림을 키보드로 열고 상세가 뜬 것까지 확인한다 */
+  async function openSecond(user: ReturnType<typeof renderPanel>['user']) {
+    (await screen.findByRole('button', { name: /주간 점검/ })).focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('group', { name: '주간 점검' })).toHaveFocus();
+  }
+
+  const backByButton = (user: ReturnType<typeof renderPanel>['user']) =>
+    user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+
+  it.each([
+    ['「목록으로 돌아가기」', backByButton],
+    ['Esc', (user: ReturnType<typeof renderPanel>['user']) => user.keyboard('{Escape}')],
+  ])('%s 로 돌아오면 초점이 연 알림에 있다', async (_, back) => {
+    const view = renderPanel(twoMessages);
+    await openSecond(view.user);
+
+    await back(view.user);
+
+    expect(queryItem()).toHaveFocus();
+  });
+
+  it('돌아오면 목록의 스크롤 자리가 그대로다', async () => {
+    const view = renderPanel(twoMessages);
+    await screen.findByRole('button', { name: /주간 점검/ });
+    getList().scrollTop = 120;
+    await openSecond(view.user);
+
+    await backByButton(view.user);
+
+    expect(getList().scrollTop).toBe(120);
+  });
+
+  it('「안 읽음」에서 연 알림이 목록에서 빠졌으면 초점은 패널에 남는다', async () => {
+    let read = false;
+    const view = renderPanel(twoMessages, [
+      http.get('/api/v1/proactive/messages', ({ request }) => {
+        const unreadOnly = new URL(request.url).searchParams.get('unreadOnly') === 'true';
+        return HttpResponse.json(unreadOnly && read ? [twoMessages[0]] : twoMessages);
+      }),
+      http.put('/api/v1/proactive/messages/:id/read', () => {
+        read = true;
+        return HttpResponse.json({});
+      }),
+    ]);
+    await screen.findByRole('button', { name: /주간 점검/ });
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await openSecond(view.user);
+    // 상세를 보는 동안 읽음 처리 뒤의 재조회가 끝나게 한다
+    await waitFor(() =>
+      expect(view.queryClient.getQueryData(['proactive', 'messages', { limit: 50, unreadOnly: true }])).toHaveLength(1),
+    );
+
+    await backByButton(view.user);
+
+    expect(queryItem()).not.toBeInTheDocument();
+    expect(getPanel()).toHaveFocus();
+  });
+
+  /** 읽음 처리 뒤의 재조회를 붙잡았다가, release 로 연 알림이 빠진 목록을 돌려주는 패널 */
+  function renderWithHeldRefetch() {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const view = renderPanel(twoMessages, [
+      http.get('/api/v1/proactive/messages', async () => {
+        calls += 1;
+        if (calls === 1) return HttpResponse.json(twoMessages);
+        await released;
+        return HttpResponse.json([twoMessages[0]]);
+      }),
+    ]);
+    return { view, release };
+  }
+
+  it('돌아온 직후 재조회로 그 알림이 사라지면 초점은 패널에 남는다', async () => {
+    const { view, release } = renderWithHeldRefetch();
+    await openSecond(view.user);
+    await backByButton(view.user);
+    expect(queryItem()).toHaveFocus();
+
+    release();
+
+    await waitFor(() => expect(queryItem()).not.toBeInTheDocument());
+    expect(getPanel()).toHaveFocus();
+  });
+
+  it('돌아온 뒤 초점을 다른 곳으로 옮겼으면 알림이 사라져도 빼앗지 않는다', async () => {
+    const { view, release } = renderWithHeldRefetch();
+    await openSecond(view.user);
+    await backByButton(view.user);
+    const close = screen.getByRole('button', { name: '알림 패널 닫기' });
+    close.focus();
+
+    release();
+
+    await waitFor(() => expect(queryItem()).not.toBeInTheDocument());
+    expect(close).toHaveFocus();
   });
 });
