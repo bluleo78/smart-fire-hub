@@ -168,10 +168,15 @@ export default function DatasetDetailPage() {
   // "기본 정보" 카드 인라인 편집 폼의 미저장 변경 여부. DatasetInfoTab도 매핑 탭과 동일하게
   // 탭 전환 시 unmount되므로 자체적으론 이탈을 막을 수 없어 부모가 값을 받아 가드에 합류시킨다(#635).
   const [infoDirty, setInfoDirty] = useState(false);
+  // 필드 탭 설명 칸의 저장하지 않은 글(저장 실패로 남은 것 포함) — 필드 탭도 전환 시 unmount 되어 부모가 지킨다 (WD-1789)
+  const [columnsDirty, setColumnsDirty] = useState(false);
+  // 필드 설명 이탈 확인을 방금 「취소」했는가 — Radix 탭은 한 번 눌러도 mousedown·focus 로 두 번 바꾸려 해서,
+  // 같은 누름의 두 번째 시도는 다시 묻지 않고 막는다 (WD-1789)
+  const columnsLeaveDeclinedRef = useRef(false);
   // 사이드바 링크 클릭 등 SPA 라우트 이탈·브라우저 뒤로가기·새로고침/탭 닫기를 가드한다.
-  // 매핑 탭과 기본 정보 탭 중 하나라도 dirty면 가드를 발동한다(#635).
+  // 매핑 탭·기본 정보 탭·필드 설명 중 하나라도 dirty면 가드를 발동한다(#635, WD-1789).
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(
-    mappingDirty || infoDirty,
+    mappingDirty || infoDirty || columnsDirty,
   );
   // 자체 스크롤러를 가진 탭 — 페이지가 뷰포트 높이에 정확히 맞아야 이중 스크롤이 생기지 않는다.
   // 현재는 데이터 탭(가상 스크롤 테이블)뿐이다.
@@ -466,7 +471,7 @@ export default function DatasetDetailPage() {
         <div className="flex items-start gap-3">
           {/* 데이터셋 목록으로 돌아가는 뒤로가기 버튼 — 스크린리더/마우스 사용자 모두를 위해 aria-label·title 명시 (#102)
               (#634) navigate() 직접 호출은 이탈 가드(<a> 클릭 캡처)를 우회하므로 requestNavigate로 대체 —
-              매핑 탭(mappingDirty) 또는 기본 정보 인라인 편집(infoDirty)이 dirty면 이탈 확인 다이얼로그를 띄운다 (#635) */}
+              매핑 탭(mappingDirty)·기본 정보 인라인 편집(infoDirty)·필드 설명(columnsDirty)이 dirty면 이탈 확인 다이얼로그를 띄운다 (#635, WD-1789) */}
           <Button
             variant="ghost"
             size="icon"
@@ -751,6 +756,22 @@ export default function DatasetDetailPage() {
             if (!confirmed) return;
             setInfoDirty(false);
           }
+          // 필드 설명 칸의 저장하지 않은 글도 필드 탭이 unmount 되면 사라진다 (WD-1789)
+          if (activeTab === 'columns' && tab !== 'columns' && columnsDirty) {
+            if (columnsLeaveDeclinedRef.current) return;
+            const confirmed = window.confirm(
+              '저장하지 않은 필드 설명 변경사항이 있습니다. 이동하면 편집 내용이 사라집니다. 이동하시겠습니까?',
+            );
+            if (!confirmed) {
+              // 두 시도는 같은 태스크에서 이어지므로 다음 태스크에 풀면 새로 누른 것은 다시 묻는다
+              columnsLeaveDeclinedRef.current = true;
+              window.setTimeout(() => {
+                columnsLeaveDeclinedRef.current = false;
+              }, 0);
+              return;
+            }
+            setColumnsDirty(false);
+          }
           // 탭 전환 시 URL ?tab= 파라미터도 동기화 (뒤로 가기·북마크·링크 공유 지원)
           setActiveTab(tab);
           setSearchParams((prev) => {
@@ -821,7 +842,7 @@ export default function DatasetDetailPage() {
           <DatasetSecurityTab dataset={dataset} />
         </TabsContent>
         <TabsContent value="columns" className="mt-6">
-          <DatasetColumnsTab dataset={dataset} datasetId={datasetId} />
+          <DatasetColumnsTab dataset={dataset} datasetId={datasetId} onDirtyChange={setColumnsDirty} />
         </TabsContent>
         <TabsContent value="data" className="mt-6 flex min-h-0 flex-1 flex-col">
           <DatasetDataTab dataset={dataset} datasetId={datasetId} />
@@ -869,7 +890,7 @@ export default function DatasetDetailPage() {
         />
       )}
 
-      {/* 매핑 탭·기본 정보 인라인 편집 미저장 변경 이탈 가드 — 사이드바 링크 클릭/뒤로가기 등 라우트 이탈 시 확인 (#502, #635) */}
+      {/* 매핑 탭·기본 정보 인라인 편집·필드 설명 미저장 변경 이탈 가드 — 사이드바 링크 클릭/뒤로가기 등 라우트 이탈 시 확인 (#502, #635, WD-1789) */}
       {unsavedChangesDialog}
     </div>
   );

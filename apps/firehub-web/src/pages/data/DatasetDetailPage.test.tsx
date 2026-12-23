@@ -12,6 +12,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { datasetDetailKey } from '@/hooks/queries/useDatasets';
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
 import { COMPOSING_ESCAPES, expectKeptOnComposingEscape, PLAIN_ENTER, pressEnterWhileComposing } from '@/test/ime';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
@@ -1467,5 +1468,234 @@ describe('데이터셋 상세 — 탭 aria-controls (WD-514)', () => {
     renderDetail({ path: '/data/datasets/1?tab=columns' });
     await waitForHeading();
     expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '필드' }));
+  });
+});
+
+/**
+ * 설명을 저장하면 상세 재조회가 돌아오기 전·실패한 뒤에도 다시 연 칸에는 저장한 값이 있어야 한다 (WD-1789).
+ * 옛 값이 보이면 그대로 Enter 를 눌러 방금 저장한 설명을 덮어쓰게 된다.
+ */
+describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-1789)', () => {
+  const detail = createDatasetDetail({
+    id: 1,
+    columns: [createColumn({ columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '옛 설명' })],
+  });
+
+  /** 설명을 '새 설명' 으로 저장해 입력칸이 닫힌 상태까지 만든다. 상세 조회는 첫 번째만 바로 답하고 재조회는 refetch 가 정한다. */
+  async function saveDescription(refetch: () => Response | Promise<Response>) {
+    let gets = 0;
+    const get = http.get(`${API}/datasets/1`, () => {
+      gets += 1;
+      return gets === 1 ? HttpResponse.json(detail) : refetch();
+    });
+    const put = captureRequests('put', '/datasets/1/columns/1');
+    const { user, queryClient, location } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [get, put.handler] });
+    await user.click(await screen.findByText('옛 설명'));
+    const input = screen.getByRole('textbox', { name: 'title 설명' });
+    await user.clear(input);
+    await user.type(input, '새 설명{Enter}');
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    await waitFor(() => expect(gets).toBe(2));
+    return { user, queryClient, location };
+  }
+
+  it('재조회가 끝나기 전에 같은 칸을 다시 열어도 저장한 설명이 들어 있다', async () => {
+    const gate = createGate();
+    const { user } = await saveDescription(async () => {
+      await gate.promise;
+      return HttpResponse.json(detail);
+    });
+
+    await user.click(await screen.findByText('새 설명'));
+    expect(screen.getByRole('textbox', { name: 'title 설명' })).toHaveValue('새 설명');
+    gate.release();
+  });
+
+  it('재조회가 실패해도 상세 캐시에는 저장한 설명이 남는다', async () => {
+    // 지킬 편집이 없으면 화면은 재조회 실패를 알리고 목록으로 간다(WD-1174) — 칸을 눌러 다시 열 수 없으므로,
+    // 이 화면에 남거나 돌아왔을 때 설명 칸이 읽는 상세 캐시를 본다.
+    const { queryClient, location } = await saveDescription(() => HttpResponse.json({ message: '조회 실패' }, { status: 500 }));
+    await expectQueriesSettled(queryClient);
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+
+    const cached = queryClient.getQueryData<typeof detail>(datasetDetailKey(1));
+    expect(cached?.columns[0].description).toBe('새 설명');
+  });
+});
+
+/**
+ * 저장에 실패해 칸에 남은 설명은 탭·화면을 옮기면 사라진다 — 매핑·기본 정보 탭과 같이 떠나기 전에 확인한다 (WD-1789).
+ */
+describe('데이터셋 상세 — 저장하지 못한 필드 설명 이탈 가드 (WD-1789)', () => {
+  const detail = createDatasetDetail({
+    id: 1,
+    columns: [
+      createColumn({ columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '제목 설명' }),
+      createColumn({ id: 2, columnName: 'body', displayName: '본문', dataType: 'TEXT', description: '본문 설명', isPrimaryKey: false, columnOrder: 1 }),
+    ],
+  });
+
+  // happy-dom 에는 window.confirm 이 없어 spyOn 대신 전역을 바꿔 끼운다
+  const confirm = vi.fn<(message?: string) => boolean>();
+  beforeEach(() => {
+    confirm.mockReset().mockReturnValue(false);
+    vi.stubGlobal('confirm', confirm);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** 필드 탭으로 상세를 연다 — title 설명 저장(PUT)은 늘 500 이다 */
+  async function openColumns(handlers: NonNullable<Parameters<typeof renderDetail>[0]>['handlers'] = []) {
+    const put = captureRequests('put', '/datasets/1/columns/1', () => HttpResponse.json({ message: '저장 실패' }, { status: 500 }));
+    const view = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [put.handler, ...handlers] });
+    await screen.findByText('제목 설명');
+    return view;
+  }
+  type User = Awaited<ReturnType<typeof openColumns>>['user'];
+  const cell = (column: 'title' | 'body') => screen.getByRole('textbox', { name: `${column} 설명` });
+  const tab = (name: '정보' | '필드') => screen.getByRole('tab', { name });
+
+  /** 칸을 열어 글을 바꾼다(저장은 하지 않는다) */
+  async function typeDescription(user: User, column: 'title' | 'body', text: string) {
+    await user.click(screen.getByText(column === 'title' ? '제목 설명' : '본문 설명'));
+    await user.clear(cell(column));
+    await user.type(cell(column), text);
+  }
+
+  /** title 설명 저장이 실패해 친 글이 칸에 남은 상태 */
+  async function failToSaveTitle(user: User) {
+    await typeDescription(user, 'title', '새 설명{Enter}');
+    expect(await screen.findByText('저장 실패')).toBeInTheDocument();
+    await waitFor(() => expect(cell('title')).toBeEnabled());
+  }
+
+  it('저장에 실패해 남은 설명이 있으면 탭을 옮길 때 확인하고, 취소하면 글이 남는다', async () => {
+    const { user } = await openColumns();
+    await failToSaveTitle(user);
+
+    await user.click(tab('정보'));
+    // Radix 탭은 한 번 눌러도 mousedown·focus 로 두 번 바꾸려 한다 — 취소한 사용자에게 같은 것을 다시 묻지 않는다
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0][0]).toContain('저장하지 않은 필드 설명 변경사항이 있습니다');
+    expect(tab('필드')).toHaveAttribute('data-state', 'active');
+    expect(cell('title')).toHaveValue('새 설명');
+
+    // 다시 누르면 새로 묻는다
+    await user.click(tab('정보'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('Enter 를 누르지 않은 글도 탭을 옮길 때 확인하고, 취소하면 글이 남는다', async () => {
+    const { user } = await openColumns();
+    await typeDescription(user, 'title', '새 설명');
+
+    await user.click(tab('정보'));
+    expect(confirm).toHaveBeenCalled();
+    expect(tab('필드')).toHaveAttribute('data-state', 'active');
+    expect(cell('title')).toHaveValue('새 설명');
+  });
+
+  it('확인에서 이동을 고르면 탭이 바뀌고, 돌아와 다시 나갈 때는 묻지 않는다', async () => {
+    confirm.mockReturnValue(true);
+    const { user } = await openColumns();
+    await failToSaveTitle(user);
+
+    await user.click(tab('정보'));
+    expect(confirm).toHaveBeenCalled();
+    expect(tab('정보')).toHaveAttribute('data-state', 'active');
+
+    confirm.mockClear();
+    await user.click(tab('필드'));
+    await user.click(tab('정보'));
+    expect(tab('정보')).toHaveAttribute('data-state', 'active');
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('저장에 실패해 남은 설명이 있으면 화면을 옮길 때 확인 창이 뜨고, 취소하면 글이 남는다', async () => {
+    const { user, location } = await openColumns();
+    await failToSaveTitle(user);
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(location()).toBe('/data/datasets/1?tab=columns');
+    expect(cell('title')).toHaveValue('새 설명');
+  });
+
+  it('글을 원래대로 돌리거나 Esc 로 버리면 묻지 않는다', async () => {
+    const { user } = await openColumns();
+    await typeDescription(user, 'title', '새 설명');
+    await user.clear(cell('title'));
+    await user.type(cell('title'), '제목 설명');
+    await user.click(tab('정보'));
+    expect(tab('정보')).toHaveAttribute('data-state', 'active');
+
+    await user.click(tab('필드'));
+    await typeDescription(user, 'title', '버릴 설명{Escape}');
+    await user.click(tab('정보'));
+    expect(tab('정보')).toHaveAttribute('data-state', 'active');
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('남은 칸이 둘일 때 하나만 버리면 여전히 확인한다', async () => {
+    const { user } = await openColumns();
+    await failToSaveTitle(user);
+    await typeDescription(user, 'body', '본문 새 설명{Escape}');
+
+    await user.click(tab('정보'));
+    expect(confirm).toHaveBeenCalled();
+    expect(tab('필드')).toHaveAttribute('data-state', 'active');
+    expect(cell('title')).toHaveValue('새 설명');
+  });
+
+  /** title 에 저장 못 한 글이 남은 채 body 를 저장했는데 재조회가 실패해, 확인 창에서 「취소」로 화면에 남은 상태 */
+  async function stayAfterRefetchFailure() {
+    let gets = 0;
+    // 첫 조회만 성공하고 body 저장 뒤의 재조회는 모두 실패한다 — 곧바로 답하면 「다시 받는 중」이 그려지지 않아 조금 늦춘다
+    const get = http.get(`${API}/datasets/1`, async () => {
+      gets += 1;
+      if (gets === 1) return HttpResponse.json(detail);
+      await sleep(50);
+      return HttpResponse.json({ message: '조회 실패' }, { status: 500 });
+    });
+    const bodyPut = captureRequests('put', '/datasets/1/columns/2');
+    const view = await openColumns([get, bodyPut.handler]);
+    await failToSaveTitle(view.user);
+    await typeDescription(view.user, 'body', '본문 새 설명{Enter}');
+
+    // 재조회 실패로 떠나려 하지만(WD-1174) 남은 글이 있어 확인 창이 막는다
+    const dialog = await screen.findByRole('alertdialog');
+    await view.user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    return { ...view, getCount: () => gets };
+  }
+
+  it('남은 글이 있어 화면에 머물면 재조회가 실패해도 다시 연 칸에는 저장한 설명이 들어 있다', async () => {
+    const { user, location } = await stayAfterRefetchFailure();
+    expect(location()).toBe('/data/datasets/1?tab=columns');
+
+    await user.click(screen.getByText('본문 새 설명'));
+    expect(cell('body')).toHaveValue('본문 새 설명');
+    expect(cell('title')).toHaveValue('새 설명');
+  });
+
+  it('낡은 화면에 남아 설명을 또 저장해도 같은 실패를 다시 묻지 않고 안내가 남는다', async () => {
+    const { user, location, queryClient, getCount } = await stayAfterRefetchFailure();
+    const before = getCount();
+
+    await user.click(screen.getByText('본문 새 설명'));
+    await user.clear(cell('body'));
+    await user.type(cell('body'), '본문 더 새 설명{Enter}');
+    expect(await screen.findByText('본문 더 새 설명')).toBeInTheDocument();
+    await waitFor(() => expect(getCount()).toBeGreaterThan(before));
+    await expectQueriesSettled(queryClient);
+
+    // 캐시를 고치며 조회의 실패 상태까지 지우면 새 실패로 보고 확인 창을 다시 띄운다
+    await sleep(300);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(location()).toBe('/data/datasets/1?tab=columns');
+    expect(screen.getByText(/최신 데이터셋 정보를 불러오지 못했습니다/)).toBeInTheDocument();
   });
 });
