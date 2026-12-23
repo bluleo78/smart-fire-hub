@@ -5,6 +5,7 @@ import { useTheme } from 'next-themes';
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { DelayedStatus, ResetButton } from '@/components/ui/table-empty';
+import type { ReleaseCell, UpdateOptions } from '@/hooks/queries/useOntologyElement';
 import { useCanvasBackground } from '@/hooks/useCanvasBackground';
 import type { TypePalette } from '@/lib/ontology-colors';
 import {
@@ -53,7 +54,15 @@ interface Props {
   // (`onCreateEntityAt?: (position) => void`)는 낡았다 — 이름 없이는 addEntityType을 부를 수 없다
   // (Task 2가 onConnect를 같은 이유로 이미 이 형태로 고쳤다).
   // currentName 은 입력을 열 때 보인 이름 — 그사이 남이 바꿨는지 가르는 기준값이다(WD-1734).
-  onRenameEntity?: (entityTypeId: number, nextName: string, currentName: string) => Promise<boolean>;
+  // options 는 저장 훅에 그대로 넘긴다 — 입력을 취소하면 그 칸의 실패를 거두고, 「다시 불러오기」면 입력을 닫게(WD-1734).
+  onRenameEntity?: (entityTypeId: number, nextName: string, currentName: string, options: UpdateOptions) => Promise<boolean>;
+  // 편집 충돌 창이 떠 있는가 — 떠 있는 동안 이름 입력을 닫지 않고 둔다(「계속 편집」으로 돌아올 수 있게, WD-1734).
+  conflictOpen?: boolean;
+  // 충돌 창의 「덮어쓰기」·칩 「재시도」가 나가 있는가 — 그동안 이름 입력을 잠근다. 그사이 또 보내면 옛 기준값이 실려 내 저장끼리
+  // 충돌한다(WD-1734).
+  resending?: boolean;
+  // 열려 있는 이름 입력의 DOM — 충돌 창이 닫힐 때 초점을 돌려주고, 「재시도」 누름이 입력을 취소시키지 않게 하는 데 쓴다(WD-1734).
+  renameInputRef?: RefObject<HTMLInputElement | null>;
   onCreateEntityAt?: (name: string) => Promise<boolean>;
   // Delete 키 삭제(S3 Task 4) — 확인 여부(타입은 확인 다이얼로그, 관계는 즉시)가 OntologyPage마다
   // 다르고 그 다이얼로그(DeleteTypeConfirm)도 API 계층 안에 있으므로, 이 컴포넌트는 "삭제해 달라"는
@@ -226,6 +235,9 @@ export default function SchemaGraph({
   onSelectRelation,
   onConnect,
   onRenameEntity,
+  conflictOpen = false,
+  resending = false,
+  renameInputRef,
   onCreateEntityAt,
   onRequestDeleteEntity,
   onRequestDeleteRelation,
@@ -306,6 +318,16 @@ export default function SchemaGraph({
   // 핸들러들은 아래 pendingAnyRef로 셋을 한꺼번에 확인한다.
   const [pendingRename, setPendingRename] = useState<PendingRename | null>(null);
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
+  // WD-1734: 이름 입력이 낸 저장을 놓는 함수. 'reverted'(취소)는 그 칸의 실패·충돌을 거두고, 'unmounted' 는 실패를 칩 「재시도」에 남긴다.
+  const renameReleaseRef = useRef<ReleaseCell | null>(null);
+  const ownRenameInputRef = useRef<HTMLInputElement>(null);
+  const renameInput = renameInputRef ?? ownRenameInputRef;
+  const closeRename = useCallback((why: Parameters<ReleaseCell>[0]) => {
+    renameReleaseRef.current?.(why);
+    renameReleaseRef.current = null;
+    setPendingRename(null);
+  }, []);
+  useEffect(() => () => renameReleaseRef.current?.('unmounted'), []);
   // submitting은 세 흐름(connect/rename/create)이 공유한다 — hasAnyPendingInput() 가드(세 dbltap/tap/
   // ehcomplete 핸들러 전부에 적용, 리뷰 I-1)가 상호 배타를 보장하므로 동시에 두 CanvasInlineInput이 뜨는
   // 경우가 없다. 흐름별로 나눌 이유가 없고, 나누면 "이중 제출 가드가 흐름마다 따로 있다 = 하나만 고치고
@@ -963,7 +985,7 @@ export default function SchemaGraph({
     if (!editing) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- 캔버스 제스처(외부 시스템) 정리와 함께 닫는다. 렌더 조건도 editing 을 함께 본다.
       setPendingConnection(null);
-      setPendingRename(null);
+      closeRename('unmounted');
       setPendingCreate(null);
     }
     const eh = ehRef.current;
@@ -973,7 +995,7 @@ export default function SchemaGraph({
     } else {
       eh.disableDrawMode();
     }
-  }, [editing]);
+  }, [editing, closeRename]);
 
   // 선택 동기화(편집 모드) — 아웃라인 클릭으로 selected가 바뀌면 캔버스도 같은 요소를 :selected로 표시한다.
   // read 모드는 selected를 넘기지 않으므로(undefined) 매번 unselect만 하고 끝난다 — 위 autounselectify(true)와
@@ -1040,11 +1062,26 @@ export default function SchemaGraph({
     const rename = onRenameEntityRef.current;
     if (!pendingRename || !rename) return;
     if (value === pendingRename.currentName) {
-      setPendingRename(null);
+      // 실패한 이름을 원래대로 되돌린 것이기도 하다 — 그 실패를 거둔다(WD-1734)
+      closeRename('reverted');
       return;
     }
+    const { entityTypeId } = pendingRename;
     setSubmitting(true);
-    void rename(pendingRename.entityTypeId, value, pendingRename.currentName)
+    const options: UpdateOptions = {
+      // 「덮어쓰기」·「재시도」로 저장돼도 입력을 닫는다. 그사이 더 고친 글자가 있으면 닫지 않고 기준값만 저장된 이름으로 맞춘다
+      onSaved: () => {
+        if (pendingRenameRef.current?.entityTypeId !== entityTypeId) return;
+        if (renameInput.current?.value.trim() === value) closeRename('unmounted');
+        else setPendingRename((cur) => cur && { ...cur, currentName: value });
+      },
+      // 그사이 다른 노드의 이름 입력이 열렸으면 건드리지 않는다
+      onReload: () => setPendingRename((cur) => (cur?.entityTypeId === entityTypeId ? null : cur)),
+      onClaim: (release) => {
+        renameReleaseRef.current = release;
+      },
+    };
+    void rename(entityTypeId, value, pendingRename.currentName, options)
       .then((ok) => {
         // 실패 시 pendingRename을 유지한다 — handleConnectCommit과 동일한 이유(사용자가 친 이름을
         // 잃지 않고 재시도할 수 있어야 한다). 서버 중복 검사 실패(#302류 동시 편집 레이스)가 여기
@@ -1052,7 +1089,8 @@ export default function SchemaGraph({
         // 보므로 "마운트 시점 목록으로 고정된다"는 뜻은 아니다. 그래도 서버가 최종 방어선인 이유는
         // 레이스의 창이 다르다: 로컬 검증을 통과한 "순간"과 서버가 그 PATCH를 실제로 처리하는
         // "순간" 사이에 다른 세션이 같은 이름으로 타입을 만들 수 있다.
-        if (ok) setPendingRename(null);
+        // 그사이 편집 모드를 껐다 켜 다른 노드의 입력이 열렸으면 닫지 않는다
+        if (ok && pendingRenameRef.current?.entityTypeId === entityTypeId) closeRename('unmounted');
       })
       .catch(() => {
         // handleConnectCommit과 동일한 이유 — unhandled rejection만 막는다.
@@ -1157,10 +1195,12 @@ export default function SchemaGraph({
           initialValue={pendingRename.currentName}
           label="타입 이름"
           placeholder="타입 이름"
-          disabled={submitting}
+          disabled={submitting || resending}
           data-testid="canvas-rename-input"
           onCommit={handleRenameCommit}
-          onCancel={() => setPendingRename(null)}
+          onCancel={() => closeRename('reverted')}
+          held={conflictOpen}
+          inputRef={renameInput}
           validate={(value) =>
             validateEntityTypeName(
               value,

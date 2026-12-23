@@ -973,6 +973,8 @@ export default function OntologyPage() {
   // 실행되어야 하므로 더미 id(-1)를 넣는다 — canEdit이 selectedOntology 존재를 전제하므로 실제
   // 저장 버튼/인스펙터는 그 시점엔 어차피 렌더되지 않아 무해하다.
   const elementMutations = useOntologyElementMutations(effectiveOntologyId ?? -1);
+  // 캔버스 이름 입력 — 열려 있을 때만 값이 있다(WD-1734).
+  const renameInputRef = useRef<HTMLInputElement>(null);
   const { saveState, retry, canRetry } = elementMutations;
   // WD-1671: 충돌 창의 대상 이름. 창이 닫히는 애니메이션 동안 editConflict 가 이미 null 이라 라벨이 비면 문구가 깜빡이므로
   // 마지막으로 열린 충돌의 라벨을 렌더 중 파생 state 로 들고 있는다(React 공식 「이전 렌더 정보」 패턴).
@@ -1842,7 +1844,14 @@ export default function OntologyPage() {
               그리지 않으므로 편집 모드 밖에서 툴바에 잡음이 늘지 않는다. */}
           {/* 404 실패는 saveState를 'error'로 만들지만 재시도 대상이 아니다(대상이 이미 삭제됨) —
               canRetry로 그 경우만 걸러 dead 버튼을 그리지 않는다(Task 4 리뷰 I-2). */}
-          <SaveStatusChip state={saveState} onRetry={canRetry ? retry : undefined} />
+          <SaveStatusChip
+            state={saveState}
+            onRetry={canRetry ? retry : undefined}
+            // 캔버스 이름 입력은 초점을 잃으면 취소돼 그 실패가 거둬진다 — 「재시도」를 누르는 동안에는 초점을 입력에 둔다(WD-1734)
+            onRetryMouseDown={(e) => {
+              if (renameInputRef.current) e.preventDefault();
+            }}
+          />
           {/* search-first: 검색을 캔버스 위 별도 줄이 아닌 툴바로 승격(인스턴스 탭에서만 의미 있음, WD-28). */}
           {showGraphTools && (
             <>
@@ -2172,18 +2181,22 @@ export default function OntologyPage() {
                           selectModelElement({ kind: 'relation', id: result.relation.id });
                           return true;
                         }}
+                        conflictOpen={elementMutations.editConflict != null}
+                        resending={elementMutations.resending}
+                        renameInputRef={renameInputRef}
                         // 캔버스 인라인 리네임(S3 Task 3) — EntityInspector의 이름 필드(useAutosaveText)와
                         // 정확히 같은 API 호출을 쓴다. 값이 안 바뀐 경우·중복 이름은 SchemaGraph가 이미
                         // 걸러(validateEntityTypeName) 여기 도달하지 않으므로, 이 콜백은 호출·응답 처리만
                         // 담당한다. 선택 상태는 건드리지 않는다 — 리네임은 이미 선택돼 있던(또는 아무것도
                         // 선택 안 된) 노드의 이름만 바꾸는 조작이라, 관계 생성·타입 생성과 달리 "결과를
                         // 이어서 편집하러 인스펙터를 열어야 한다"는 요구가 없다.
-                        onRenameEntity={async (entityTypeId, nextName, currentName) => {
+                        onRenameEntity={async (entityTypeId, nextName, currentName, options) => {
                           // 기준값을 싣는다 — 실패가 칩에 남아 나중에 「재시도」해도 남이 바꾼 이름을 경고 없이 덮지 않게(WD-1734)
-                          const result = await elementMutations.updateEntityType(entityTypeId, {
-                            type: nextName,
-                            expected: { type: currentName },
-                          });
+                          const result = await elementMutations.updateEntityType(
+                            entityTypeId,
+                            { type: nextName, expected: { type: currentName } },
+                            options,
+                          );
                           return result != null;
                         }}
                         // 빈 캔버스 더블클릭 생성(S3 Task 3) — description/naming 빈 문자열 + resolution
@@ -2350,6 +2363,12 @@ export default function OntologyPage() {
         resourceLabel={conflictLabel}
         onReload={elementMutations.reloadConflict}
         onOverwrite={elementMutations.overwriteConflict}
+        // 캔버스 이름 저장의 충돌이면 창이 뜰 때 입력이 잠겨 있어 돌아갈 초점이 없다 — 남아 있는 입력으로 옮긴다(WD-1734)
+        onCloseAutoFocus={(e) => {
+          if (!renameInputRef.current) return;
+          e.preventDefault();
+          renameInputRef.current.focus();
+        }}
       />
 
       {/* 캔버스 Delete 키로 요청된 엔티티 타입 삭제 확인(S3 Task 4) — EntityInspector의 트리거 기반

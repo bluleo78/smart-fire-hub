@@ -229,10 +229,15 @@ const PropertyRow = memo(function PropertyRow({
   const descriptionField = useAutosaveText(property.description, (description, { baseline, options }) =>
     onUpdate(property.id, { description, expected: { description: baseline } }, options),
   );
+  // WD-1734: 선택 상자도 고른 값을 들고 있는다 — 「재시도」할 수 있는 실패면 고른 값이 남아 보이고, 원래 값을 다시 고르면 그 실패가
+  // 거둬진다. 거부된 값은 되돌아간다(commitValue).
+  const dataTypeField = useAutosaveText(property.dataType ?? 'text', (dataType, { baseline, options }) =>
+    onUpdate(property.id, { dataType: dataType as NonNullable<Property['dataType']>, expected: { dataType: baseline } }, options),
+  );
 
-  // (#484) 이 행의 세 필드 중 하나라도 dirty면 부모에 OR로 보고한다. property.id가 key라
+  // (#484) 이 행의 네 필드 중 하나라도 dirty면 부모에 OR로 보고한다. property.id가 key라
   // 행이 삭제/재정렬돼도 makeReporter가 안정적으로 같은 슬롯을 갱신한다.
-  const rowIsDirty = nameField.isDirty || unitField.isDirty || descriptionField.isDirty;
+  const rowIsDirty = nameField.isDirty || unitField.isDirty || descriptionField.isDirty || dataTypeField.isDirty;
   useEffect(() => {
     onDirtyChange(rowIsDirty);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -275,9 +280,8 @@ const PropertyRow = memo(function PropertyRow({
       <div className="grid grid-cols-2 gap-1.5">
         <PropertyTypeSelect
           label={`${entityType} 속성 타입`}
-          dataType={property.dataType ?? 'text'}
-          // WD-1671: Select 는 즉시 저장이라 입력 중 상태가 없다 — 기준값은 지금 화면(=서버 현재 값)의 자료형이다.
-          onChange={(v) => onUpdate(property.id, { dataType: v, expected: { dataType: property.dataType ?? 'text' } })}
+          dataType={dataTypeField.value as NonNullable<Property['dataType']>}
+          onChange={dataTypeField.commitValue}
         />
         <Input
           aria-label={`${entityType} 속성 단위`}
@@ -547,12 +551,21 @@ function EditEntityForm({
   const namingField = useAutosaveText(entity.naming, (naming, { baseline, options }) =>
     mutations.updateEntityType(entity.id, { naming, expected: { naming: baseline } }, options),
   );
+  // 선택 상자 — PropertyRow 의 자료형과 같은 이유로 고른 값을 들고 있는다(WD-1734).
+  const resolutionField = useAutosaveText(entity.resolution, (resolution, { baseline, options }) =>
+    mutations.updateEntityType(
+      entity.id,
+      { resolution: resolution as EntityTypeDef['resolution'], expected: { resolution: baseline } },
+      options,
+    ),
+  );
 
-  // (#484) 타입명/설명/명명규칙 3필드 + 속성 행들(가변 개수)의 dirty를 한데 OR-합산한다.
+  // (#484) 타입명/설명/명명규칙/해상도 4필드 + 속성 행들(가변 개수)의 dirty를 한데 OR-합산한다.
   // 속성 행은 key(property.id)로 makeReporter를 받아 독립 슬롯을 유지하므로, 행이 추가/삭제돼도
   // 다른 행의 보고와 충돌하지 않는다.
   const { isAnyDirty: isAnyRowDirty, makeReporter: makePropertyReporter } = useDirtyAggregator();
-  const isAnyDirty = typeField.isDirty || descriptionField.isDirty || namingField.isDirty || isAnyRowDirty;
+  const isAnyDirty =
+    typeField.isDirty || descriptionField.isDirty || namingField.isDirty || resolutionField.isDirty || isAnyRowDirty;
   useEffect(() => {
     onDirtyChange?.(isAnyDirty);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -737,13 +750,7 @@ function EditEntityForm({
         <Label id={`entity-resolution-label-${entity.id}`} htmlFor={`entity-resolution-${entity.id}`}>
           해상도 정책
         </Label>
-        <Select
-          value={entity.resolution}
-          // WD-1671: 즉시 저장 Select — 기준값은 지금 화면(=서버 현재 값)의 해상도 정책이다.
-          onValueChange={(v: 'embedding' | 'exact') =>
-            mutations.updateEntityType(entity.id, { resolution: v, expected: { resolution: entity.resolution } })
-          }
-        >
+        <Select value={resolutionField.value} onValueChange={resolutionField.commitValue}>
           <SelectTrigger id={`entity-resolution-${entity.id}`} aria-labelledby={`entity-resolution-label-${entity.id}`}>
             <SelectValue />
           </SelectTrigger>
