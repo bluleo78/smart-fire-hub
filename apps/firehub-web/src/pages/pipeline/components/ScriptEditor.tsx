@@ -234,10 +234,8 @@ export default function ScriptEditor({
     });
     // 방어적 동기화(#751): 읽기 전용 동안 프로그램적 경로로 뷰 문서가 편집 상태와 어긋났다면,
     // 모드가 바뀌는 시점에 편집 상태(value) 기준으로 되돌려 유령 텍스트가 저장으로 이어지지 않게 한다.
-    const current = view.state.doc.toString();
-    if (current !== valueRef.current) {
-      view.dispatch({ changes: { from: 0, to: current.length, insert: valueRef.current } });
-    }
+    // 줄바꿈만 CRLF 인 값은 같은 내용으로 본다 — 수정 모드를 여는 것만으로 편집으로 세지 않게(WD-1761)
+    replaceDocFromOutside(view, valueRef.current);
   }, [readOnly]);
 
   // 검증 오류 상태가 바뀌면 입력 요소의 aria-invalid·aria-describedby 를 맞춘다(WD-560)
