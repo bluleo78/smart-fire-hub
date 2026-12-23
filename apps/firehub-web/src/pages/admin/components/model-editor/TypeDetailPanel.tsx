@@ -34,10 +34,16 @@ const orDash = (v: string | null | undefined) => (v && v.trim() ? v : '—');
 export default function TypeDetailPanel({ entity, relations, onClose, onDrillDown }: Props) {
   const asideRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  // 패널이 열리기 전 포커스 위치(캔버스 노드·타입 목록 항목) — 닫힐 때 되돌려 키보드 사용자가 길을 잃지 않게 한다.
+  // 마지막으로 연 순간의 패널 바깥 포커스 위치(타입 목록 항목) — 닫힐 때 되돌려 키보드 사용자가 길을 잃지 않게 한다.
+  // 캔버스 노드는 DOM 요소가 아니라 눌러서 열면 body 가 기억되고, 닫을 때 포커스를 옮기지 않는다.
+  // 패널은 타입이 바뀌어도 다시 마운트되지 않으므로, 아래 effect 가 다른 타입을 열 때마다 갱신한다(WD-1737).
   const openerRef = useRef<Element | null>(document.activeElement);
 
-  // 사용자가 X·Esc 로 직접 닫을 때만 열기 전 요소로 포커스를 돌려준다. 수정 모드 토글·드릴다운·온톨로지 전환처럼
+  // 지금 열려 있는 타입 id — 값이 실제로 바뀐 때만 복귀 자리를 갱신한다. 첫 마운트와 StrictMode 의 effect 재실행은
+  // 이미 초점이 제목에 가 있을 수 있어, 비교 없이 갱신하면 복귀 자리를 잃는다(WD-1737).
+  const openedIdRef = useRef(entity.id);
+
+  // 사용자가 X·Esc 로 직접 닫을 때만 마지막으로 연 순간의 바깥 요소로 포커스를 돌려준다. 수정 모드 토글·드릴다운·온톨로지 전환처럼
   // 다른 컨트롤이 패널을 닫는 경우는 그 컨트롤이 포커스를 쥐고 있으니 언마운트에서 빼앗지 않는다.
   const close = useCallback(() => {
     const opener = openerRef.current;
@@ -45,8 +51,14 @@ export default function TypeDetailPanel({ entity, relations, onClose, onDrillDow
     onClose();
   }, [onClose]);
 
-  // 다른 타입으로 바뀔 때마다 제목에 포커스를 옮긴다.
+  // 다른 타입으로 바뀔 때마다 복귀 자리를 새로 기억하고 제목에 포커스를 옮긴다(순서가 바뀌면 제목이 기억된다).
   useEffect(() => {
+    if (openedIdRef.current !== entity.id) {
+      openedIdRef.current = entity.id;
+      const active = document.activeElement;
+      // 초점이 패널 안에 남은 채 바뀌었으면 돌아갈 곳을 비운다 — 옛 타입의 항목으로 보내지 않는다(WD-1737).
+      openerRef.current = asideRef.current?.contains(active) ? null : active;
+    }
     headingRef.current?.focus();
   }, [entity.id]);
 

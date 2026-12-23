@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { EntityTypeDef, Triple } from '@/types/ontology';
 
@@ -149,5 +150,63 @@ describe('TypeDetailPanel', () => {
     expect(document.activeElement).toBe(toggle);
     opener.remove();
     toggle.remove();
+  });
+
+  // 복귀 자리는 「마지막으로 연 순간」 기준(WD-1737) — 패널은 타입이 바뀌어도 다시 마운트되지 않는다.
+  const panel = (e: EntityTypeDef & { id: number }) => (
+    <TypeDetailPanel entity={e} relations={[]} onClose={vi.fn()} onDrillDown={vi.fn()} />
+  );
+  // 패널 바깥의 목록 항목 흉내 — 단언이 실패해도 다음 테스트에 남지 않게 afterEach 에서 지운다.
+  let buttons: HTMLButtonElement[] = [];
+  const outsideButtons = () => {
+    buttons = [0, 1, 2].map(() => document.createElement('button'));
+    document.body.append(...buttons);
+    return buttons;
+  };
+  afterEach(() => {
+    buttons.forEach((el) => el.remove());
+    buttons = [];
+  });
+  const closeByX = () => userEvent.click(screen.getByRole('button', { name: '상세 패널 닫기' }));
+
+  it.each(['X', 'Esc'])('다른 타입으로 옮겨 연 뒤 %s 로 닫으면 마지막에 연 항목으로 돌아간다(WD-1737)', async (how) => {
+    const [a, b, c] = outsideButtons();
+    a.focus();
+    const { rerender } = render(panel(entity));
+    b.focus();
+    rerender(panel({ ...entity, id: 3, type: 'Room' }));
+    c.focus();
+    rerender(panel({ ...entity, id: 4, type: 'Incident' }));
+    if (how === 'X') await closeByX();
+    else fireEvent.keyDown(document, { key: 'Escape' });
+    expect(c).toHaveFocus();
+  });
+
+  // cytoscape 는 캔버스를 누르면 activeElement 를 blur 한다 — 실제 캔버스 경로는 초점이 body 인 쪽이다.
+  it.each(['패널 안에 남은', '캔버스를 눌러 body 로 간'])('초점이 %s 채 타입이 바뀌면 옛 항목으로 돌려보내지 않는다(WD-1737)', async (where) => {
+    const [a] = outsideButtons();
+    a.focus();
+    const { rerender } = render(panel(entity));
+    if (where !== '패널 안에 남은') (document.activeElement as HTMLElement).blur();
+    rerender(panel({ ...entity, id: 3, type: 'Room' }));
+    await closeByX();
+    expect(a).not.toHaveFocus();
+  });
+
+  it('같은 타입이 다시 조회돼도 돌아갈 자리는 그대로다(WD-1737)', async () => {
+    const [a] = outsideButtons();
+    a.focus();
+    const { rerender } = render(panel(entity));
+    rerender(panel({ ...entity }));
+    await closeByX();
+    expect(a).toHaveFocus();
+  });
+
+  it('StrictMode 의 effect 이중 실행에도 돌아갈 자리를 잃지 않는다(WD-1737)', async () => {
+    const [a] = outsideButtons();
+    a.focus();
+    render(panel(entity), { wrapper: StrictMode });
+    await closeByX();
+    expect(a).toHaveFocus();
   });
 });
