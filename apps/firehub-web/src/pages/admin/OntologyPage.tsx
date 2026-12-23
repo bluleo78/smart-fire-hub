@@ -597,6 +597,12 @@ export default function OntologyPage() {
   const [selected, setSelected] = useState<GraphNode | null>(null);
   // 관계 클릭으로 옮길 때마다 오르는 이동 순번 — 같은 키 재이동도 effect 가 다시 돌게 한다(WD-1398).
   const [focusSeq, setFocusSeq] = useState(0);
+  // 목록·캔버스에서 노드를 열 때마다 오르는 순번 — 이미 보이는 노드를 다시 열어도 인스펙터가 닫을 때 돌아갈 자리를 갱신하게 한다(WD-1732).
+  const [openSeq, setOpenSeq] = useState(0);
+  const openNode = useCallback((n: GraphNode) => {
+    setSelected(n);
+    setOpenSeq((seq) => seq + 1);
+  }, []);
   const [filterCollapsed, setFilterCollapsed] = useState(false); // 좌측 타입 필터 패널 접기
   // WD-1697: 지식 모델 캔버스(SchemaGraph)에 내려 줄 검색어 — 읽기 모드는 타입 필터 패널의 「타입 검색」, 편집 모드는
   // 아웃라인의 「타입 검색」·「관계 검색」이 채운다. 입력을 가진 컴포넌트가 사라지면 그쪽 cleanup 이 ''로 되돌린다.
@@ -1715,7 +1721,7 @@ export default function OntologyPage() {
         graph={graph}
         activeTypes={activeTypes}
         search={search}
-        onNodeSelect={setSelected}
+        onNodeSelect={openNode}
         // (WD-1398) 서랍이 보여 주는 노드(selected)가 캔버스 선택의 단일 원본 — 서랍 닫힘은 null 로 표현된다.
         selectedKey={selected?.key ?? null}
         focusSeq={focusSeq}
@@ -2229,6 +2235,7 @@ export default function OntologyPage() {
               nodesByKey={nodesByKey}
               onClose={closeNodeDetail}
               onNavigate={navigateTo}
+              openSeq={openSeq}
               schemaVersionByOntologyId={schemaVersionByOntologyId}
               palette={typePalette}
             />
