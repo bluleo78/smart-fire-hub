@@ -21,7 +21,7 @@ import {
   createDatasetDetail,
   createDatasetReferences,
 } from '../../../../e2e/factories/dataset.factory';
-import { sleep } from '../../admin/adminShared.test-helpers';
+import { createGate, sleep } from '../../admin/adminShared.test-helpers';
 import { API,captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, renderDatasetDetail, renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
 import { DatasetColumnsTab } from './DatasetColumnsTab';
 
@@ -1009,5 +1009,170 @@ describe('필드 설명 칸 — 한글 조합 중 Enter (WD-1755)', () => {
     fireEvent.keyDown(screen.getByDisplayValue('처음 설명'), PLAIN_ENTER);
 
     await waitFor(() => expect(put.calls).toHaveLength(2));
+  });
+});
+
+describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
+  const dataset = createDatasetDetail({
+    id: 5,
+    columns: [
+      createColumn({ id: 1, columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '제목 설명', columnOrder: 0 }),
+      createColumn({ id: 2, columnName: 'body', displayName: '본문', dataType: 'TEXT', description: '본문 설명', columnOrder: 1 }),
+    ],
+  });
+
+  /** 제목 설명 칸을 편집 상태로 연다. 첫 저장만 gate 가 풀린 뒤 status(기본 500 실패)로 답하고 그 뒤는 200 이다. */
+  async function openTitle(status = 500, gate?: Promise<void>) {
+    let count = 0;
+    const put = captureRequests('put', '/datasets/5/columns/1', async () => {
+      count += 1;
+      if (count > 1) return HttpResponse.json({});
+      await gate;
+      return HttpResponse.json({ message: '저장 실패' }, { status });
+    });
+    const { user } = renderColumnsTab(dataset, { handlers: [put.handler] });
+    await findColumnsHeading();
+    await user.click(screen.getByText('제목 설명'));
+    const input = screen.getByDisplayValue<HTMLInputElement>('제목 설명');
+    return { input, put };
+  }
+
+  /** 실패 응답이 처리돼 입력칸이 다시 켜질 때까지 기다린다 */
+  async function waitForFailure(input: HTMLInputElement, put: Awaited<ReturnType<typeof openTitle>>['put']) {
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await waitFor(() => expect(input).toBeEnabled());
+  }
+
+  it('저장에 실패하면 입력칸과 친 글이 남고 다시 Enter 로 저장된다 (WD-1771)', async () => {
+    const { input, put } = await openTitle();
+
+    fireEvent.change(input, { target: { value: '새 설명' } });
+    fireEvent.keyDown(input, PLAIN_ENTER);
+    await waitForFailure(input, put);
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveValue('새 설명');
+
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(put.calls).toHaveLength(2);
+    expect(put.calls[1].body).toEqual({ description: '새 설명' });
+  });
+
+  it('조합 확정 Enter 저장이 실패해도 마지막 글자가 남고 다음 Enter 한 번이 저장한다 (WD-1771)', async () => {
+    const { input, put } = await openTitle();
+
+    pressEnterWhileComposing(input, '화재 출동');
+    await waitForFailure(input, put);
+    expect(input).toHaveValue('화재 출동');
+
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({ description: '화재 출동' });
+  });
+
+  it('저장 중 뒤따르는 Enter·keyup 이 오지 않고 실패해도 다음 Enter 한 번이 저장한다 (WD-1771)', async () => {
+    const { input, put } = await openTitle();
+
+    // 저장 중 입력이 꺼지면 뒤따르는 Enter·keyup 이 오지 않는다 — 거르기 표시가 남는 순서
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, COMPOSING_ENTER);
+    fireEvent.compositionEnd(input);
+    await waitForFailure(input, put);
+
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+  });
+
+  it('실패로 남은 칸에서 Esc 는 옛 설명으로 되돌린다 (WD-1771)', async () => {
+    const { input, put } = await openTitle();
+
+    fireEvent.change(input, { target: { value: '새 설명' } });
+    fireEvent.keyDown(input, PLAIN_ENTER);
+    await waitForFailure(input, put);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(input).not.toBeInTheDocument();
+    expect(screen.getByText('제목 설명')).toBeInTheDocument();
+    expect(put.calls).toHaveLength(1);
+  });
+
+  /**
+   * 제목(A)에 「A 새 설명」을 보내 응답을 붙잡아 둔 채, 본문(B)을 열어 「B 새 설명」까지 친다.
+   * release() 가 A 의 첫 응답을 status 로 푼다. 그 뒤의 A 저장은 200.
+   */
+  async function saveTitleThenOpenBody(status: number) {
+    const gate = createGate();
+    const { input: title, put } = await openTitle(status, gate.promise);
+    fireEvent.change(title, { target: { value: 'A 새 설명' } });
+    fireEvent.keyDown(title, PLAIN_ENTER);
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+
+    fireEvent.click(screen.getByText('본문 설명'));
+    const body = screen.getByDisplayValue<HTMLInputElement>('본문 설명');
+    fireEvent.change(body, { target: { value: 'B 새 설명' } });
+    return { title, body, put, release: gate.release };
+  }
+
+  it('A 를 저장하는 동안 연 B 의 글은 A 저장이 끝나도 남는다 (WD-1771)', async () => {
+    const { title, body, release } = await saveTitleThenOpenBody(200);
+
+    release();
+
+    await waitFor(() => expect(title).not.toBeInTheDocument());
+    expect(body).toBeInTheDocument();
+    expect(body).toHaveValue('B 새 설명');
+  });
+
+  it('A 를 저장하는 동안 B 를 열었는데 A 가 실패하면 두 글이 모두 남고 초점은 B 에 있다 (WD-1771)', async () => {
+    const { title, body, put, release } = await saveTitleThenOpenBody(500);
+
+    release();
+
+    await waitFor(() => expect(title).toBeEnabled());
+    expect(title).toBeInTheDocument();
+    expect(title).toHaveValue('A 새 설명');
+    expect(body).toHaveValue('B 새 설명');
+    expect(body).toHaveFocus();
+    // 함께 열린 두 칸을 스크린리더가 필드 이름으로 구분한다
+    expect(title).toHaveAccessibleName('title 설명');
+    expect(body).toHaveAccessibleName('body 설명');
+
+    // 남은 A 를 다시 저장하면 A 만 닫힌다
+    fireEvent.keyDown(title, PLAIN_ENTER);
+
+    await waitFor(() => expect(title).not.toBeInTheDocument());
+    expect(put.calls).toHaveLength(2);
+    expect(body).toBeInTheDocument();
+    expect(body).toHaveValue('B 새 설명');
+  });
+
+  it('실패로 남은 A 에서 Esc 를 누르면 A 만 닫히고 B 의 글은 남는다 (WD-1771)', async () => {
+    const { title, body, put, release } = await saveTitleThenOpenBody(500);
+    release();
+    await waitFor(() => expect(title).toBeEnabled());
+
+    fireEvent.keyDown(title, { key: 'Escape' });
+
+    expect(title).not.toBeInTheDocument();
+    expect(screen.getByText('제목 설명')).toBeInTheDocument();
+    expect(body).toHaveValue('B 새 설명');
+    expect(put.calls).toHaveLength(1);
+  });
+
+  it('Enter 를 누르지 않은 칸은 다른 칸을 열면 지금처럼 취소된다 (WD-1771)', async () => {
+    const { input, put } = await openTitle();
+    fireEvent.change(input, { target: { value: '버릴 글' } });
+
+    fireEvent.click(screen.getByText('본문 설명'));
+
+    expect(input).not.toBeInTheDocument();
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(screen.getByRole('textbox')).toHaveValue('본문 설명');
+    expect(screen.getByText('제목 설명')).toBeInTheDocument();
+    await expectNoRequest(put.calls);
   });
 });

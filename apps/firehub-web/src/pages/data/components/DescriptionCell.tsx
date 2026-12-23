@@ -7,6 +7,7 @@ import { useUpdateColumn } from '../../../hooks/queries/useDatasets';
 import { useImeSafeEnter } from '../../../hooks/useImeSafeEnter';
 import { isImeComposing } from '../../../hooks/useOverlayEscape';
 import { handleApiError } from '../../../lib/api-error';
+import { isFocusDropped } from '../../../lib/focus-lost';
 import type { DatasetColumnResponse } from '../../../types/dataset';
 
 interface DescriptionCellProps {
@@ -30,19 +31,26 @@ export function DescriptionCell({
 }: DescriptionCellProps) {
   const [value, setValue] = React.useState(col.description ?? '');
   const [saving, setSaving] = React.useState(false);
+  // 저장을 보낸 칸은 성공·Esc 까지 스스로 열려 있다 — 그 사이 다른 칸을 열어 isEditing 이 꺼져도 친 글이 남게 (WD-1771)
+  const [held, setHeld] = React.useState(false);
+  const open = isEditing || held;
+  const inputRef = React.useRef<HTMLInputElement>(null);
   const updateColumn = useUpdateColumn(datasetId, col.id);
 
   // next 는 상태가 아니라 DOM 값이다 — 조합이 끝나는 순간에는 상태가 아직 옛 값일 수 있다(WD-1755).
   const handleSave = async (next: string) => {
+    // 상태를 보낼 값에 맞춘다 — 실패해 입력이 남을 때 옛 상태가 마지막 글자를 되돌리지 않게 (WD-1771)
+    setValue(next);
     setSaving(true);
+    setHeld(true);
     try {
       await updateColumn.mutateAsync({ description: next });
       toast.success('설명이 저장되었습니다.');
+      setHeld(false);
       onEndEdit();
     } catch (error) {
+      // 실패해도 편집을 닫지 않는다 — 친 글을 남겨 바로 다시 저장하거나 Esc 로 버릴 수 있게 (WD-1771)
       handleApiError(error, '설명 저장에 실패했습니다.');
-      setValue(col.description ?? '');
-      onEndEdit();
     } finally {
       setSaving(false);
     }
@@ -53,12 +61,21 @@ export function DescriptionCell({
   const { reset } = ime;
 
   React.useEffect(() => {
-    if (!isEditing) {
+    if (!open) {
       setValue(col.description ?? '');
       // 저장 중 입력이 꺼지면 확정 Enter 의 keyup 이 오지 않는다 — 남은 거르기 표시가 다음 편집의 Enter 를 먹지 않게 비운다(WD-1755)
       reset();
     }
-  }, [col.description, isEditing, reset]);
+  }, [col.description, open, reset]);
+
+  // 저장이 끝났는데 입력이 남아 있으면(실패) 다시 칠 수 있게 되돌린다 (WD-1771)
+  React.useEffect(() => {
+    if (saving || !inputRef.current) return;
+    // 잠긴 동안에는 확정 Enter 의 keyup 이 오지 않는다 — 남은 거르기 표시가 다음 Enter 를 먹지 않게 비운다
+    reset();
+    // 저장 중 사용자가 다른 곳으로 옮긴 초점은 빼앗지 않고, 스크롤해 둔 화면도 끌고 돌아오지 않는다
+    if (isFocusDropped(document.activeElement)) inputRef.current.focus({ preventScroll: true });
+  }, [saving, reset]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
@@ -67,6 +84,7 @@ export function DescriptionCell({
       // 이 Escape 는 편집 취소에 썼다고 표시한다 — AI 알림 패널 등 바깥 겹이 다시 써서 함께 닫히지 않게 (WD-1754)
       e.preventDefault();
       setValue(col.description ?? '');
+      setHeld(false);
       onEndEdit();
       return;
     }
@@ -83,10 +101,13 @@ export function DescriptionCell({
     );
   }
 
-  if (isEditing) {
+  if (open) {
     return (
       <div className="flex items-center gap-1">
         <Input
+          ref={inputRef}
+          // 실패로 남은 칸과 편집 중인 칸이 함께 열릴 수 있어, 어느 필드의 설명인지 이름으로 구분한다 (WD-1771)
+          aria-label={`${col.columnName} 설명`}
           className="h-7 text-sm py-0 px-2"
           value={value}
           onChange={(e) => setValue(e.target.value)}
