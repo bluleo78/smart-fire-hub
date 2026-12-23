@@ -157,6 +157,17 @@ describe('useConflictReload', () => {
     await firstLatest;
   });
 
+  it('언마운트 뒤 실패는 던지지 않고 undefined (WD-1746)', async () => {
+    const { result, unmount } = setup();
+    const request = deferred<string>();
+    const latest = result.current.fetchLatest(KEY, () => request.promise);
+
+    unmount();
+    request.reject(new Error('조회 실패'));
+
+    await expect(latest).resolves.toBeUndefined();
+  });
+
   /** 화면처럼 실제 키를 구독한다 — 조회할 때마다 server.value 를 돌려준다 */
   function observe(client: QueryClient) {
     const server = { value: '옛 값' };
@@ -216,5 +227,30 @@ describe('useConflictReload', () => {
     expect(queryFn).toHaveBeenCalledTimes(calls);
     expect(client.getQueryData(KEY)).toBe('최신 값');
     unsubscribe();
+  });
+
+  it('화면을 떠난 뒤 온 응답은 캐시에 쓰지 않고, 다음에 열 때 다시 받도록 낡음 표시만 한다(WD-1746)', async () => {
+    const { client, result, unmount } = setup();
+    const request = deferred<string>();
+    const { isDismissed } = result.current.capture();
+    const latest = result.current.fetchLatest(KEY, () => request.promise);
+    unmount();
+    request.resolve('최신 값');
+
+    await expect(latest).resolves.toBeUndefined();
+    expect(client.getQueryData(KEY)).toBe('옛 값');
+    expect(client.getQueryState(KEY)?.isInvalidated).toBe(true);
+    expect(isDismissed()).toBe(true);
+  });
+
+  it('창만 닫고 머물면 낡음 표시도 하지 않는다 — 폼이 새 값으로 바뀌지 않게(WD-1746)', async () => {
+    const { client, result, rerender } = setup();
+    const request = deferred<string>();
+    const latest = result.current.fetchLatest(KEY, () => request.promise);
+    rerender({ open: false });
+    request.resolve('최신 값');
+
+    await expect(latest).resolves.toBeUndefined();
+    expect(client.getQueryState(KEY)?.isInvalidated).toBe(false);
   });
 });

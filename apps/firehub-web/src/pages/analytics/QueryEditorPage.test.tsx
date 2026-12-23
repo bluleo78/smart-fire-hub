@@ -6,13 +6,14 @@
  * SQL 은 저장 쿼리의 sqlText 나 ?sql= 로 채운다. 편집은 CodeMirror 변경(transaction)을 직접 보내는 editEditorSql 로 흉내 낸다 —
  * 실제 키 입력·키맵은 happy-dom 에서 믿을 수 없어 E2E(@input)에 남겼다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Navigate, type NavigateFunction, Route, Routes, useNavigate } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
-import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { holdNextGet, releaseAndProcess, releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { expectCappedAt } from '@/test/screenAssertions';
 import type { SavedQuery, UpdateSavedQueryRequest } from '@/types/analytics';
 
@@ -915,5 +916,195 @@ describe('저장 대화상자 — 설명 길이 상한 (WD-520)', () => {
     await user.click(within(dialog).getByRole('button', { name: '만들기' }));
     await waitFor(() => expect(post.calls).toHaveLength(1));
     expect((post.calls[0].body as { description: string }).description).toHaveLength(MAX_DESCRIPTION_LENGTH);
+  });
+});
+
+describe('다른 쿼리로 옮기기 (WD-1746)', () => {
+  const V1 = '2026-11-01T09:00:00.111111';
+  const V2 = '2026-11-02T09:00:00.222222';
+  const conflictBody = { status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' };
+  /** 쿼리마다 이름·SQL·버전이 달라야 어느 것이 화면·요청에 실렸는지 가려진다 */
+  const queryOf = (id: number) =>
+    createSavedQuery({ id, name: `query-${id}`, sqlText: `SELECT ${id} AS q${id}`, updatedAt: id === 1 ? V1 : V2 });
+  const detail = (id: number) => http.get(`${API}/analytics/queries/${id}`, () => HttpResponse.json(queryOf(id)));
+
+  /** 창이 바깥 클릭을 막으므로 앱 안 이동은 navigate 를 직접 부른다 */
+  let navigateRef: NavigateFunction | null = null;
+  function Navigator() {
+    const navigate = useNavigate();
+    useEffect(() => {
+      navigateRef = navigate;
+    }, [navigate]);
+    return null;
+  }
+  const goTo = (path: string) => act(async () => void (await navigateRef!(path)));
+
+  const renderRoutes = (handlers: Parameters<typeof renderAnalytics>[1]['handlers'] = [], path = '/analytics/queries/1') =>
+    renderAnalytics(
+      <>
+        {queryEditorRoutes(QueryEditorPage)}
+        <Navigator />
+      </>,
+      { path, handlers: [...(handlers ?? []), detail(1), detail(2), ...queryEditorHandlers()] },
+    );
+
+  type User = ReturnType<typeof renderRoutes>['user'];
+  /** 저장 창을 열고 제출한다 */
+  async function submitSave(user: User, button = '저장') {
+    await user.click(toolbarSave());
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: button }));
+  }
+
+  /** 2번을 먼저 열어 캐시에 두고 → 1번에서 충돌 → 「다시 불러오기」를 붙든 채 → 2번으로 이동한다 */
+  async function conflictReloadThenLeave(response?: () => Response) {
+    const puts: { url: string; body: UpdateSavedQueryRequest }[] = [];
+    const view = renderRoutes(
+      [
+        http.put(`${API}/analytics/queries/:id`, async ({ request, params }) => {
+          puts.push({ url: request.url, body: (await request.json()) as UpdateSavedQueryRequest });
+          return params.id === '1' ? HttpResponse.json(conflictBody, { status: 409 }) : HttpResponse.json(queryOf(2));
+        }),
+      ],
+      '/analytics/queries/2',
+    );
+    const { user } = view;
+    await findTitle('query-2');
+    await goTo('/analytics/queries/1');
+    await findTitle('query-1');
+    await submitSave(user);
+    const conflict = await screen.findByRole('alertdialog');
+    const held = holdNextGet(`${API}/analytics/queries/1`, response);
+    await user.click(within(conflict).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(held.requested()).toBe(true));
+    await goTo('/analytics/queries/2');
+    await findTitle('query-2');
+    return { ...view, held, puts };
+  }
+
+  it('붙든 「다시 불러오기」가 옮긴 뒤 끝나도 2번에는 창이 없고, 2번 SQL·버전으로 저장한다', async () => {
+    const { user, held, puts } = await conflictReloadThenLeave();
+    await releaseAndProcess(held.release, 'GET', '/analytics/queries/1');
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await readEditorSql()).toBe('SELECT 2 AS q2');
+    await submitSave(user);
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1].url).toMatch(/\/analytics\/queries\/2$/);
+    expect(puts[1].body.sqlText).toBe('SELECT 2 AS q2');
+    expect(puts[1].body.expectedUpdatedAt).toBe(V2);
+  });
+
+  it('붙든 「다시 불러오기」가 옮긴 뒤 500 으로 끝나도 오류 토스트를 띄우지 않는다', async () => {
+    const { held } = await conflictReloadThenLeave(() =>
+      HttpResponse.json({ status: 500, message: '늦은 조회 실패' }, { status: 500 }),
+    );
+    await releaseAndProcess(held.release, 'GET', '/analytics/queries/1');
+    await expectNoToast(0);
+  });
+
+  it('1번 저장을 붙든 채 옮긴 뒤 온 편집 충돌은 창이 아니라 서버 문구 토스트로 알린다', async () => {
+    const gate = createGate();
+    let requested = false;
+    const { user } = renderRoutes([
+      http.put(`${API}/analytics/queries/1`, async () => {
+        requested = true;
+        await gate.promise;
+        return HttpResponse.json(conflictBody, { status: 409 });
+      }),
+    ]);
+    await findTitle('query-1');
+    await submitSave(user);
+    await waitFor(() => expect(requested).toBe(true));
+    await goTo('/analytics/queries/2');
+    await findTitle('query-2');
+    await releaseAndProcess(gate.release, 'PUT', '/analytics/queries/1');
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await findToast(conflictBody.message);
+  });
+
+  it('새 쿼리를 실행하고 저장하면 주소가 /:id 로 바뀌어도 실행 결과가 남는다 — 유지 확인용', async () => {
+    const { user, location } = renderRoutes(
+      [http.post(`${API}/analytics/queries`, () => HttpResponse.json(queryOf(2)))],
+      '/analytics/queries/new?sql=SELECT%201',
+    );
+    await user.click(await screen.findByRole('button', { name: '실행' }));
+    await screen.findByRole('region', { name: '결과 표' });
+    await submitSave(user, '만들기');
+    await findTitle('query-2');
+    expect(location()).toBe('/analytics/queries/2');
+    expect(screen.getByRole('region', { name: '결과 표' })).toBeInTheDocument();
+  });
+
+  it('남의 쿼리를 실행한 뒤 복제하면 복제본 주소에서도 실행 결과가 남는다 — 유지 확인용', async () => {
+    const shared = createSavedQuery({ id: 3, name: '공유 쿼리', isShared: true, createdBy: 999, createdByName: '작성자B' });
+    const { user, location } = renderRoutes(
+      [
+        http.get(`${API}/analytics/queries/3`, () => HttpResponse.json(shared)),
+        http.post(`${API}/analytics/queries/3/clone`, () => HttpResponse.json(queryOf(2))),
+      ],
+      '/analytics/queries/3',
+    );
+    await findTitle('공유 쿼리');
+    await user.click(screen.getByRole('button', { name: '실행' }));
+    await screen.findByRole('region', { name: '결과 표' });
+    await user.click(screen.getByRole('button', { name: '복제' }));
+    await findTitle('query-2');
+    expect(location()).toBe('/analytics/queries/2');
+    expect(screen.getByRole('region', { name: '결과 표' })).toBeInTheDocument();
+  });
+
+  it('복제 응답을 붙든 채 옮기면 토스트만 띄우고 복제본으로 끌고 가지 않는다', async () => {
+    const shared = createSavedQuery({ id: 3, name: '공유 쿼리', isShared: true, createdBy: 999, createdByName: '작성자B' });
+    const gate = createGate();
+    let requested = false;
+    const { user, location } = renderRoutes(
+      [
+        http.get(`${API}/analytics/queries/3`, () => HttpResponse.json(shared)),
+        http.post(`${API}/analytics/queries/3/clone`, async () => {
+          requested = true;
+          await gate.promise;
+          return HttpResponse.json(queryOf(4));
+        }),
+        detail(4),
+      ],
+      '/analytics/queries/3',
+    );
+    await findTitle('공유 쿼리');
+    await user.click(screen.getByRole('button', { name: '복제' }));
+    await waitFor(() => expect(requested).toBe(true));
+    await goTo('/analytics/queries/2');
+    await findTitle('query-2');
+    await releaseAndProcess(gate.release, 'POST', '/analytics/queries/3/clone');
+
+    await findToast('복사본을 만들었습니다: query-4');
+    expect(location()).toBe('/analytics/queries/2');
+  });
+
+  it('새 쿼리 저장 응답을 붙든 채 옮기면 토스트만 띄우고 주소를 바꾸지 않는다', async () => {
+    const gate = createGate();
+    let requested = false;
+    const { user, location } = renderRoutes(
+      [
+        http.post(`${API}/analytics/queries`, async () => {
+          requested = true;
+          await gate.promise;
+          return HttpResponse.json(queryOf(3));
+        }),
+        detail(3),
+      ],
+      '/analytics/queries/new?sql=SELECT%201',
+    );
+    await screen.findByRole('heading', { level: 1, name: '새 쿼리' });
+    await submitSave(user, '만들기');
+    await waitFor(() => expect(requested).toBe(true));
+    await goTo('/analytics/queries/2');
+    await findTitle('query-2');
+    await releaseAndProcess(gate.release, 'POST', '/analytics/queries');
+
+    await findToast('쿼리 "query-3" 저장 완료');
+    expect(location()).toBe('/analytics/queries/2');
   });
 });

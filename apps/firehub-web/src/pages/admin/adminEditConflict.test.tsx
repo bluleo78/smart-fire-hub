@@ -31,6 +31,7 @@ import {
   securityLevelHandlers,
   settingsHandlers,
 } from './adminTest.test-helpers';
+import { roleNotFoundBody } from './role.test-helpers';
 
 /** 여러 id 가 같은 집합인가(순서 무관) — 서버 모킹이 편집 기준과 지금 값을 견줄 때 쓴다 */
 const sameIds = (a: number[], b: number[]) => [...a].sort().join(',') === [...b].sort().join(',');
@@ -254,6 +255,40 @@ describe('관리 화면 — 동시 편집 충돌 (WD-440)', () => {
     expect(box('DATASET_READ')).not.toBeChecked();
     expect(box('PIPELINE_READ')).toBeChecked();
     expect(box('DATASET_WRITE')).toBeChecked();
+  });
+
+  /** 권한 저장 충돌 창까지 만든 뒤 역할 조회가 status 로 실패하게 하고 「다시 불러오기」를 누른다(WD-1746) */
+  async function reloadRolePermissionsFailing(status: number, body: object) {
+    const server = mockRolePermissionsServer();
+    const view = renderAsAdmin('/admin/roles/3', [...server.handlers, http.get('/api/v1/roles', () => HttpResponse.json(ROLES_WITH_EDITOR))]);
+    const { user } = view;
+    expect(await screen.findByRole('checkbox', { name: 'DATASET_WRITE' }, LOAD)).toBeChecked();
+    server.otherAdminRevokesDatasetWrite();
+    await user.click(screen.getByRole('checkbox', { name: 'PIPELINE_READ' }));
+    await user.click(screen.getByRole('button', { name: '권한 저장' }));
+    const dialog = await conflictDialog();
+    // 화면을 연 뒤의 역할 조회만 실패한다(재시도 포함)
+    mswServer.use(http.get('/api/v1/roles/3', () => HttpResponse.json(body, { status })));
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    return view;
+  }
+
+  it('역할 권한 — 「다시 불러오기」가 404 면 「역할 없음」을 알리고 목록으로 간다 (WD-1746)', async () => {
+    const { location } = await reloadRolePermissionsFailing(404, roleNotFoundBody);
+
+    await waitFor(() => expect(location()).toBe('/admin/roles'));
+    await waitFor(() =>
+      expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent('역할을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'),
+    );
+    expect(screen.queryByText('역할 정보를 불러오는 데 실패했습니다.')).toBeNull();
+  });
+
+  it('역할 권한 — 「다시 불러오기」가 500 이면 창이 남고 실패 토스트를 띄운다 — 유지 확인용', async () => {
+    const { location } = await reloadRolePermissionsFailing(500, adminErrorBody(500, '서버 오류'));
+
+    expect(await screen.findByText('역할 정보를 불러오는 데 실패했습니다.', undefined, LOAD)).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(location()).toBe('/admin/roles/3');
   });
 
   it('역할 권한 — 저장이 처음 읽은 권한을 기준으로 싣고, 그사이 회수됐으면 충돌 안내 후 다시 불러오면 최신 권한으로 돌아간다', async () => {

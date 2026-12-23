@@ -422,14 +422,14 @@ function RoleDetailView() {
     try {
       const { data: latest } = await rolesApi.getRoleById(role.id);
       // 떠났거나 그사이 창을 닫았으면 입력·기준·새 창을 건드리지 않는다(WD-1740)
-      if (!isMounted() || isDismissed()) return;
+      if (isDismissed()) return;
       setRole(latest);
       setRoleInfoBaselineUpdatedAt(latest.updatedAt ?? null);
       form.reset({ name: latest.name, description: latest.description ?? '' });
       setRoleError('');
       setRoleInfoConflictOpen(false);
     } catch (error) {
-      if (!isMounted() || isDismissed()) return;
+      if (isDismissed()) return;
       if (isNotFoundError(error)) {
         handleRoleNotFound(error);
         return;
@@ -649,9 +649,15 @@ function RoleDetailView() {
             .then(applied => {
               if (applied) setIsPermissionsConflictOpen(false);
             })
-            .catch(() => {
+            .catch(error => {
               // 닫은 뒤의 실패는 알리지 않는다(WD-1740)
-              if (isMounted() && !isDismissed()) toast.error('역할 정보를 불러오는 데 실패했습니다.');
+              if (isDismissed()) return;
+              // 그새 삭제된 역할이면 「역할 없음」으로 알리고 목록으로 돌아간다(WD-1746)
+              if (isNotFoundError(error)) {
+                handleRoleNotFound(error);
+                return;
+              }
+              toast.error('역할 정보를 불러오는 데 실패했습니다.');
             });
         }}
         onOverwrite={() => handleSavePermissions(true)}
