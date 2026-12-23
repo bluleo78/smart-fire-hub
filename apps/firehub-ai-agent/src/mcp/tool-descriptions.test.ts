@@ -48,6 +48,16 @@ describe('PG 도구 설명 고정', () => {
   });
 });
 
+// 적재 도구는 메인(문서)·dataset-manager(표)·opencode(둘 다)가 부르고 프롬프트가 서로 다르다 — 모두 읽는 도구 설명에 안내가 있어야 한다(WD-1726).
+describe('긴 이름을 건너뛴 수 안내 (WD-1726)', () => {
+  it.each(['POSTGRESQL', 'TIBERO', 'MYSQL'] as const)('%s 적재 도구 설명은 skippedLongNames 를 사용자에게 알리라고 한다', (dialect) => {
+    const tools = dump(dialect);
+    for (const name of ['graphrag_ingest', 'graphrag_project_table']) {
+      expect(tools[name].description, name).toMatch(/skippedLongNames.*500자.*사용자에게 알린다/);
+    }
+  });
+});
+
 describe('Tibero 도구 설명', () => {
   const t = dump('TIBERO');
   const text = (n: string) => JSON.stringify(t[n]);

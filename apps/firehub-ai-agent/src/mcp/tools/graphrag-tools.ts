@@ -8,6 +8,7 @@ import { ingestDataset } from '../../graphrag/ingest.js';
 import { extractGraph } from '../../graphrag/extractor.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
 import { loadGraph, loadTableGraph } from '../../graphrag/loader.js';
+import { SKIPPED_LONG_NAMES_NOTICE } from '../../graphrag/long-names.js';
 import type { ResolvedGraph } from '../../graphrag/resolver.js';
 import { bootstrapConstraints } from '../../graphrag/neo4j-client.js';
 import { retrieve } from '../../graphrag/retriever.js';
@@ -328,7 +329,7 @@ export function registerGraphragTools(
   return [
     safeTool(
       'graphrag_ingest',
-      'DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용.',
+      `DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE}`,
       { datasetId: z.number().describe('그래프로 적재할 DOCUMENT 데이터셋 ID') },
       async (args: { datasetId: number }) => {
         // Neo4j 제약조건(유니크 키 등)을 먼저 보장한 뒤 적재를 수행한다.
@@ -391,7 +392,7 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_project_table',
-      'TABLE 데이터셋의 행을 승인된(active) 매핑에 따라 지식 그래프(Neo4j)에 결정적으로 투영한다. 관리/구축 목적으로만 사용.',
+      `TABLE 데이터셋의 행을 승인된(active) 매핑에 따라 지식 그래프(Neo4j)에 결정적으로 투영한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE}`,
       { datasetId: z.number().describe('투영할 TABLE 데이터셋 ID') },
       async (args: { datasetId: number }) => {
         // Neo4j 제약 보장 → 매핑 조회(active 게이트) → 바인딩 온톨로지 로드 → 투영.
