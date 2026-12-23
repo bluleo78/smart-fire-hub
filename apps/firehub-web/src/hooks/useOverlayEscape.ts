@@ -10,6 +10,11 @@ export function isImeComposing(e: KeyboardEvent): boolean {
   return e.isComposing || e.keyCode === 229;
 }
 
+/** 요소가 inert 영역에 가려졌는지 — 가려진 겹은 Escape 를 쓰지 않고 위 겹에 남긴다(WD-1725·WD-1736). */
+export function isCoveredByInert(el: Element | null | undefined): boolean {
+  return !!el?.closest('[inert]');
+}
+
 /**
  * 화면을 덮는 오버레이(AI 전체 화면 WD-61, 모바일 AI 오버레이 WD-649)를 Escape 로 닫는 공용 훅.
  * 본문 옆에 붙는 도킹 패널은 아래 useDockedPanelEscape 를 쓴다.
@@ -54,7 +59,7 @@ export function useOverlayEscape(enabled: boolean, onEscape: () => void, shouldS
  */
 export function useDockedPanelEscape(panelRef: RefObject<HTMLElement | null>, enabled: boolean, onEscape: () => void) {
   const shouldSkip = useCallback(
-    () => isEditableTarget(document.activeElement) || !!panelRef.current?.closest('[inert]'),
+    () => isEditableTarget(document.activeElement) || isCoveredByInert(panelRef.current),
     [panelRef],
   );
   useOverlayEscape(enabled, onEscape, shouldSkip);

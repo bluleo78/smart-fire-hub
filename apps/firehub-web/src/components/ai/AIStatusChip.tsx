@@ -4,7 +4,7 @@ import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, use
 import { toast } from 'sonner';
 
 import { useUnreadCount } from '../../hooks/queries/useProactiveMessages';
-import { isImeComposing } from '../../hooks/useOverlayEscape';
+import { isCoveredByInert, isImeComposing } from '../../hooks/useOverlayEscape';
 import { isChunkLoadError } from '../../lib/chunk-load-error';
 import { FOCUS_RING } from '../../lib/focus-ring';
 import { cn } from '../../lib/utils';
@@ -70,6 +70,8 @@ function NotificationPanelLoading({
     const onKeyDown = (e: KeyboardEvent) => {
       // 한글 조합 취소용 Escape·이미 위 레이어(드롭다운 등)가 처리한 Escape 로는 닫지 않는다
       if (e.key !== 'Escape' || isImeComposing(e) || e.defaultPrevented) return;
+      // 가려진(inert) 동안에는 위 겹의 몫(WD-1736)
+      if (isCoveredByInert(bellButtonRef.current)) return;
       e.preventDefault();
       onClose({ restoreFocus: true });
     };
@@ -344,6 +346,10 @@ export function AIStatusChip() {
       if (e.key !== 'Escape') return;
       // 빠른 질문 입력창의 한글 조합 취소용 Escape 로는 닫지 않는다 (오버레이 Escape 와 같은 공용 판정)
       if (isImeComposing(e)) return;
+      // 위 겹(Radix 대화상자 등)이 이미 쓴 Escape 로는 드롭다운을 닫지 않는다 — 한 번 누름은 한 겹만(WD-1736)
+      if (e.defaultPrevented) return;
+      // 모바일 서랍 등에 가려져(inert) 있으면 Escape 는 위 겹의 몫 — 소비하지 않아야 서랍이 닫힌다(WD-1736)
+      if (isCoveredByInert(chipAreaRef.current)) return;
       e.preventDefault();
       // 포커스가 칩·드롭다운 안에 있었으면 칩으로 돌린다 — 드롭다운 안 요소가 사라지며 body 로 떨어지지 않게(WD-427).
       // 호버로 열고 포커스는 본문에 있던 경우는 그 자리를 빼앗지 않는다.

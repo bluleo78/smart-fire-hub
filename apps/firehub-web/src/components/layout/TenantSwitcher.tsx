@@ -24,7 +24,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { Tooltip, TooltipTrigger } from '../ui/tooltip';
+import { SidebarTooltipContent } from './SidebarTooltipContent';
 
 interface TenantSwitcherProps {
   collapsed?: boolean;
@@ -87,9 +88,9 @@ export function TenantSwitcher({ collapsed = false }: TenantSwitcherProps) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>{displayOnly}</TooltipTrigger>
-        <TooltipContent side="right" sideOffset={8}>
+        <SidebarTooltipContent>
           현재 워크스페이스: {active.tenantName}
-        </TooltipContent>
+        </SidebarTooltipContent>
       </Tooltip>
     );
   }
@@ -115,9 +116,9 @@ export function TenantSwitcher({ collapsed = false }: TenantSwitcherProps) {
       {collapsed ? (
         <Tooltip>
           <TooltipTrigger asChild>{trigger}</TooltipTrigger>
-          <TooltipContent side="right" sideOffset={8}>
+          <SidebarTooltipContent>
             워크스페이스: {active.tenantName}
-          </TooltipContent>
+          </SidebarTooltipContent>
         </Tooltip>
       ) : (
         trigger

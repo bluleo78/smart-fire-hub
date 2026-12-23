@@ -39,6 +39,8 @@ interface ReportModalProps {
   open: boolean;
   /** 모달 닫기 핸들러 */
   onClose: () => void;
+  /** Escape 로 닫을 때만 onClose 대신 부른다 — 창을 연 겹(알림 패널)은 남겨야 하는 호출처용(WD-1736) */
+  onEscapeClose?: () => void;
   /** 프로액티브 작업 ID */
   jobId: number;
   /** 실행 ID */
@@ -51,7 +53,7 @@ interface ReportModalProps {
  * HTML 리포트가 있으면 iframe으로, 없으면 마크다운 폴백으로 렌더링한다.
  * 인쇄, PDF 다운로드, 새 탭 열기, 상세 페이지 이동 액션을 제공한다.
  */
-export default function ReportModal({ open, onClose, jobId, executionId }: ReportModalProps) {
+export default function ReportModal({ open, onClose, onEscapeClose, jobId, executionId }: ReportModalProps) {
   const navigate = useNavigate();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   /** 마크다운 폴백 본문 — HTML 리포트가 없을 때 이 영역만 인쇄한다(WD-343) */
@@ -124,7 +126,18 @@ export default function ReportModal({ open, onClose, jobId, executionId }: Repor
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       {/* WD-1123: dvh 고정 높이. WD-1140: overflow-hidden 을 빼 아주 낮은 화면에서는 바깥 스크롤이 마지막 수단이 된다. */}
-      <DialogContent className="sm:max-w-5xl h-[85dvh] flex flex-col p-0 gap-0" showCloseButton={false}>
+      <DialogContent
+        className="sm:max-w-5xl h-[85dvh] flex flex-col p-0 gap-0"
+        showCloseButton={false}
+        onEscapeKeyDown={
+          onEscapeClose &&
+          ((e) => {
+            // preventDefault 로 Radix 의 onOpenChange(→ onClose)를 막고, 아래 겹도 이 Escape 를 건너뛰게 한다(WD-1736)
+            e.preventDefault();
+            onEscapeClose();
+          })
+        }
+      >
         {/* 헤더 — 제목, 상태 뱃지, 시간, 액션 버튼 */}
         {/* WD-351: 좁은 폭(390·375)에서 버튼 묶음은 줄지 않고 제목 쪽만 줄어 「리포트 / #2」「1시간 / 전」처럼 단어 중간에서
             쪼개졌다. 왼쪽 묶음에 min-w-0 을 두고 제목·배지는 줄지 않게(제목은 아주 긴 번호만 9rem 에서 말줄임), 덜 중요한

@@ -11,6 +11,7 @@ import { createRoot } from 'react-dom/client'
 import { toast } from 'sonner'
 
 import App from './App.tsx'
+import { installEscapeRepeatGuard } from './lib/escape-repeat-guard'
 import { shouldRetryQuery } from './lib/query-retry'
 import { installScrollbarAutoHide } from './lib/scrollbar-autohide'
 import { installPopstateGuardInterceptor } from './lib/unsaved-changes-guard-registry'
@@ -18,6 +19,10 @@ import { installPopstateGuardInterceptor } from './lib/unsaved-changes-guard-reg
 // 스크롤 중 스크롤바 강조. React 트리와 무관한 document 레벨 부수효과이므로 부트 시 1회만 설치한다
 // (AppLayout 안에 두면 로그인/회원가입 등 레이아웃 밖 화면이 빠지고, StrictMode 이중 마운트도 겪는다).
 installScrollbarAutoHide();
+
+// WD-1736: 길게 누른 Escape 의 반복 입력이 다음 겹까지 닫지 않게 window 캡처에서 삼킨다.
+// Radix 의 document 캡처 리스너보다 먼저 실행돼야 해서 window 캡처이고, 문서당 1회만 설치한다.
+installEscapeRepeatGuard();
 
 // 이슈 #562: useUnsavedChangesGuard의 popstate(브라우저 뒤로/앞으로) 가로채기는 반드시
 // BrowserRouter가 자신의 popstate 리스너를 등록하기 전에 먼저 설치돼야 한다(등록 순서가
@@ -52,7 +57,7 @@ root.render(appTree)
 // 테스트마다 page.goto 로 문서를 새로 열면 번들 해석·첫 렌더 비용이 드니, 같은 워커의 다음 테스트는 문서를 두고 트리만 내렸다 올린다.
 // `__E2E__` 로 막아 운영 번들에서는 이 블록과 리셋 모듈 청크가 통째로 빠진다(import.meta.env.PROD 는 preview E2E 번들도 true 라 쓸 수 없다).
 // E2E fixture 가 init script 로 __E2E_REUSE_APP__ 를 켤 때만 생긴다.
-// installScrollbarAutoHide·installPopstateGuardInterceptor 는 문서당 한 번(BrowserRouter 보다 먼저)이라 다시 부르지 않는다.
+// installScrollbarAutoHide·installEscapeRepeatGuard·installPopstateGuardInterceptor 는 문서당 한 번(BrowserRouter 보다 먼저)이라 다시 부르지 않는다.
 if (__E2E__ && window.__E2E_REUSE_APP__) {
   // 시트·뷰어는 닫힐 때 자기 히스토리 항목을 history.go(-1)(비동기)로 걷는다 — 언마운트 정리나 그 뒤 타이머가 부르면
   // 다시 띄우기의 replaceState 뒤에 popstate 가 도착해 새 테스트를 앞 테스트의 주소로 되돌린다. 주소를 통째로 바꾸므로

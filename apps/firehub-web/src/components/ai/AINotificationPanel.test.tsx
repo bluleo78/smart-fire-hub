@@ -4,7 +4,7 @@
  * 리포트 등급이 내 보안 등급보다 높으면 서버가 AI 가 지은 제목 대신 작업 이름을 title 로 내려준다.
  * 화면이 제목을 가공하지 않고 그대로 그리는지(목록 항목 글자·접근성 이름) 실제 요청(MSW)으로 확인한다.
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -283,6 +283,25 @@ describe('AINotificationPanel 에서 연 리포트 창 — 마우스 조작 (WD-
     await view.user.click(within(modal).getByRole('button', { name: /실행 상세 보기/ }));
 
     await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1/executions/3'));
+    // 화면을 옮기므로 알림 패널도 함께 닫힌다
+    expect(await screen.findByText('패널 닫힘')).toBeInTheDocument();
+  });
+
+  // WD-1736 리뷰: 창의 Escape 가 패널의 onClose 까지 불러 한 번에 두 겹이 닫혔다
+  it('Escape 는 리포트 창만 닫고, 다음 Escape 부터 상세 → 목록 → 패널 닫힘 순서다', async () => {
+    const { view } = await openReportModal();
+
+    await view.user.keyboard('{Escape}');
+
+    expect(screen.queryByRole('dialog', { name: /리포트 #3/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('패널 닫힘')).not.toBeInTheDocument();
+    // 초점은 창을 연 버튼으로 돌아온다
+    await waitFor(() => expect(screen.getByRole('button', { name: '리포트 보기' })).toHaveFocus());
+
+    await view.user.keyboard('{Escape}');
+    expect(screen.queryByRole('button', { name: 'AI에게 물어보기' })).not.toBeInTheDocument();
+    await view.user.keyboard('{Escape}');
+    expect(await screen.findByText('패널 닫힘')).toBeInTheDocument();
   });
 });
 
@@ -333,5 +352,59 @@ describe('AINotificationPanel 미읽음 수 일관성·더 보기 (#351)', () =>
     await view.user.click(within(dialog).getByRole('button', { name: '더 보기' }));
     await waitFor(() => expect(item(140)).not.toBeNull());
     expect(within(dialog).queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+  });
+});
+
+// WD-1736: 위 겹(Radix 대화상자 등)이 document 캡처에서 preventDefault 로 쓴 Escape 는 패널이 다시 쓰지 않는다
+describe('AINotificationPanel 위 겹이 쓴 Escape (WD-1736)', () => {
+  /** Radix 처럼 document 캡처에서 Escape 를 먼저 쓰는 위 겹을 흉내 낸다. 반환값으로 해제 */
+  function installUpperLayer() {
+    const consume = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') e.preventDefault();
+    };
+    document.addEventListener('keydown', consume, true);
+    return () => document.removeEventListener('keydown', consume, true);
+  }
+
+  it('목록에서는 패널이 남고, 상세에서는 목록으로 돌아가지 않는다 — 위 겹이 없으면 차례로 닫힌다', async () => {
+    const view = renderPanel([createMessage({ jobId: null, executionId: null, title: '채널 설정 안내', read: false })]);
+    const item = await screen.findByRole('button', { name: /채널 설정 안내/ });
+
+    let remove = installUpperLayer();
+    try {
+      await view.user.keyboard('{Escape}');
+      expect(screen.getByRole('dialog', { name: 'AI 인사이트 알림' })).toBeInTheDocument();
+    } finally {
+      remove();
+    }
+
+    await view.user.click(item);
+    await screen.findByRole('button', { name: 'AI에게 물어보기' });
+    remove = installUpperLayer();
+    try {
+      await view.user.keyboard('{Escape}');
+      expect(screen.getByRole('button', { name: 'AI에게 물어보기' })).toBeInTheDocument();
+    } finally {
+      remove();
+    }
+
+    // 위 겹이 없으면 Escape 는 상세 → 목록 → 닫힘 순서로 그대로 동작한다
+    await view.user.keyboard('{Escape}');
+    expect(screen.queryByRole('button', { name: 'AI에게 물어보기' })).not.toBeInTheDocument();
+    await view.user.keyboard('{Escape}');
+    expect(await screen.findByText('패널 닫힘')).toBeInTheDocument();
+  });
+
+  it('서랍 등에 가려진(inert) 동안에는 Escape 를 소비하지 않는다', async () => {
+    renderPanel([createMessage({ jobId: null, executionId: null, title: '채널 설정 안내', read: false })]);
+    const dialog = await screen.findByRole('dialog', { name: 'AI 인사이트 알림' });
+    document.body.setAttribute('inert', '');
+    try {
+      // true = preventDefault 되지 않음 → 위 겹이 그대로 받는다
+      expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true);
+      expect(dialog).toBeInTheDocument();
+    } finally {
+      document.body.removeAttribute('inert');
+    }
   });
 });
