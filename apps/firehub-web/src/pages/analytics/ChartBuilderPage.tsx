@@ -69,7 +69,9 @@ import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvali
 import { useRefetchErrorToast } from '../../hooks/queries/useRefetchErrorToast';
 import { useAuth } from '../../hooks/useAuth';
 import { useConflictReload } from '../../hooks/useConflictReload';
+import { useIsMounted } from '../../hooks/useIsMounted';
 import { useIsOwner } from '../../hooks/useIsOwner';
+import { useRouteRemount } from '../../hooks/useRouteRemount';
 import { useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, isClientError, isDuplicateName, isEditConflict, isUserSwitchedError } from '../../lib/api-error';
@@ -890,32 +892,15 @@ const chartSnapshot = (
  * 행·열, 표 보기 토글, 잘림 표시, 내보내기 권한)이 섞여 있어, 인스턴스를 재사용하면 앞 화면 값이 다음 화면에 남는다 —
  * 새 차트 → 기존 차트(저장 없이), 기존 차트 → 다른 기존 차트, /new?queryId 변경이 대표적이다(WD-1377).
  *
- * 그래서 **차트 조각(id)이나 검색 문자열이 바뀌는 전환마다** key 를 올려 빌더 본문을 다시 마운트해 모든 state 를
- * 처음 값으로 되돌린다.
- *
- * 예외는 하나뿐이다 — 새 차트를 저장하면 주소가 /new → /:id 로 바뀌는데 같은 화면이라 방금 실행한 미리보기·고른
- * 쿼리가 유지되어야 한다(WD-1239). Content 는 저장 직후 래퍼에 방금 만든 id 를 알리므로, 래퍼는 그 id 로의 전환일
- * 때만 key 를 올리지 않는다(알림은 state 로 들고 렌더에서 읽는다 — ref 는 렌더에서 읽지 않는다).
- * 렌더 중 이전 값과 비교해 key 를 올리므로(useEffect 가 아님) 앞 차트 값이 한 프레임도 비치지 않는다.
+ * 그래서 **차트 조각(id)이나 검색 문자열이 바뀌는 전환마다** 빌더 본문을 다시 마운트해 모든 state 를 처음 값으로
+ * 되돌린다. 예외(새 차트 저장 직후 /new → /:id 는 미리보기·고른 쿼리 유지, WD-1239)와 판정 방식은 useRouteRemount 참고.
  */
 export default function ChartBuilderPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   // 같은 차트 조각 + 같은 검색 문자열 = 같은 화면의 같은 입력. 하나라도 다르면 다시 마운트할 이유가 생긴다
-  const routeKey = `${id ?? 'new'}|${searchParams.toString()}`;
-  const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
-  const [epoch, setEpoch] = useState(0);
-  // 방금 저장한 새 차트 id — Content 가 저장 직후 적어 두고, 래퍼는 그 전환에서만 다시 마운트를 건너뛴다(WD-1239)
-  const [justCreatedId, setJustCreatedId] = useState<number | null>(null);
-  if (routeKey !== prevRouteKey) {
-    setPrevRouteKey(routeKey);
-    // 새 차트 저장 직후(/new → 그 차트 id)만 다시 마운트하지 않는다. 길이 바뀔 때마다 표식을 비운다 —
-    // 표식은 바로 그 전환 한 번만 유효하다(id 가 없으면 String(justCreatedId) 와 같지 않으므로 별도 검사가 필요 없다).
-    const savedFromNew = justCreatedId !== null && id === String(justCreatedId);
-    setJustCreatedId(null);
-    if (!savedFromNew) setEpoch((e) => e + 1);
-  }
-  return <ChartBuilderPageContent key={epoch} onJustCreated={setJustCreatedId} />;
+  const { key, keepFor } = useRouteRemount(`${id ?? 'new'}|${searchParams.toString()}`, id);
+  return <ChartBuilderPageContent key={key} onJustCreated={keepFor} />;
 }
 
 function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number) => void }) {
@@ -930,13 +915,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
 
   // 저장 응답이 늦게 온 사이 사용자가 다른 화면으로 떠나면 이 인스턴스는 이미 언마운트됐다 —
   // 이 뒤의 onJustCreated·navigate 는 살아 있는 래퍼에 섞여 들어가 저장 직후 예외를 오인시킨다(WD-1377 리뷰 2).
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const isMounted = useIsMounted();
 
   // 접근성: 라벨↔컨트롤 연결용 id 접두사 (#432). 하드코딩 대신 useId 로 충돌을 원천 차단한다.
   const baseId = useId();
@@ -1615,7 +1594,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
         toast.success(`차트 "${created.name}" 저장 완료`);
         saveDialogRef.current?.close();
         // 이미 떠난 인스턴스 — 저장은 서버에 성공했으므로 안내(위 toast)까지만 하고 이동·표식은 하지 않는다.
-        if (!mountedRef.current) return;
+        if (!isMounted()) return;
         // 저장 성공 → dirty 해제 후 신규 차트 상세로 replace
         // (WD-1191) 방금 보낸 내용을 기준으로 다시 잡는다 — 다음 미저장 판정은 여기서 시작한다.
         baselineRef.current = chartSnapshot(chartType, config, selectedQueryId);
@@ -1659,12 +1638,13 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
       }
     } catch (error) {
       // 편집 충돌은 토스트 대신 안내 창으로 — 사용자가 다시 불러올지 덮어쓸지 고른다(WD-364)
-      if (isEditConflict(error)) {
+      // 떠난 뒤(WD-1746)에는 띄울 창·이름 칸이 없으므로 아래 두 409 도 서버 문구 토스트로 알린다
+      if (isMounted() && isEditConflict(error)) {
         setEditConflict(true);
         return;
       }
       // 이름 중복(409 DUPLICATE_NAME, WD-824)은 서버 문구를 이름 칸 아래에 보이고 토스트는 생략한다
-      if (isDuplicateName(error)) {
+      if (isMounted() && isDuplicateName(error)) {
         saveDialogRef.current?.setNameError(extractApiError(error, '이미 있는 차트 이름입니다. 다른 이름을 입력하세요.'));
         return;
       }

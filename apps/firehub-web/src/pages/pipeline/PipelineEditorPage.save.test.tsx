@@ -10,21 +10,23 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
+import { useEffect } from 'react';
+import { type NavigateFunction, useNavigate } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
-import { server as mswServer } from '@/test/msw/server';
-import { sleep } from '@/test/screenAssertions';
+import { holdNextGet, releaseAndProcess, releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { expectNoToast, findToast } from '@/test/screenAssertions';
 import type { PipelineDetailResponse, PipelineStepResponse, UpdatePipelineRequest } from '@/types/pipeline';
 
 import { createDataset, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
-import { createExecution, createPipelineDetail, createStep } from '../../../e2e/factories/pipeline.factory';
+import { createExecution, createExecutionDetail, createPipelineDetail, createStep } from '../../../e2e/factories/pipeline.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import PipelineEditorPage from './PipelineEditorPage';
 import {
   advance,
   API,
   captureRequests,
+  clickAddStep,
   createGate,
   errorResponse,
   expectNoNewRequests,
@@ -34,6 +36,7 @@ import {
   findStepNode,
   nodeButton,
   pipelineEditorReadHandlers,
+  renderEditorRoutes,
   renderPipeline,
   selectStepNode,
   settled,
@@ -448,15 +451,7 @@ describe('편집기 저장 — 동시 편집 충돌 (pipeline-editor-edit-confli
     await fill(user, await openBatchSize(), '1e');
 
     // 무효 원문이 있으면 저장이 막혀 새 충돌 창을 띄울 수 없다 — 붙든 응답이 나간 것을 보고 처리할 틈을 준다
-    let answered = false;
-    const onResponse = ({ request }: { request: Request }) => {
-      if (request.method === 'GET' && request.url.endsWith('/pipelines/1')) answered = true;
-    };
-    mswServer.events.on('response:mocked', onResponse);
-    held.release();
-    await waitFor(() => expect(answered).toBe(true));
-    await act(() => sleep(100));
-    mswServer.events.removeListener('response:mocked', onResponse);
+    await releaseAndProcess(held.release, 'GET', '/pipelines/1');
 
     // 칸을 다시 그려(다른 스텝에 갔다 오기) 맡겨 둔 원문이 남았는지 본다
     await openStep('sql1');
@@ -783,5 +778,204 @@ describe('편집기 저장 — 저장 중 패널 삭제 창 (pipeline-editor-pan
     // 다시 수정 모드로 들어가도 닫힌 창이 되살아나지 않는다
     await startEdit(user);
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+});
+
+describe('다른 파이프라인으로 옮기기 (WD-1746)', () => {
+  const V2 = '2026-11-01T09:00:00.654321';
+  const conflictBody = { status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' };
+  const conflict = () => HttpResponse.json(conflictBody, { status: 409 });
+
+  /** 파이프라인마다 이름·스텝·버전이 달라야 어느 것이 화면·요청에 실렸는지 가려진다 */
+  const detailOf = (id: number) =>
+    createPipelineDetail({
+      id,
+      name: `pipe-${id}`,
+      updatedAt: id === 1 ? V1 : V2,
+      steps: [createStep({ id: id * 10 + 1, name: `step-of-${id}`, description: `desc-${id}`, scriptContent: 'SELECT 1' })],
+    });
+
+  /** 상세 핸들러(이름이 다른 것)를 기본 조회보다 앞에 둔다 */
+  const handlersFor = (...ids: number[]) =>
+    ids.flatMap((id) => [
+      http.get(`${API}/pipelines/${id}`, () => HttpResponse.json(detailOf(id))),
+      ...pipelineEditorReadHandlers(id),
+    ]);
+
+  /** 모달이 바깥 링크 클릭을 막으므로 앱 안 이동은 navigate 를 직접 부른다 */
+  let navigateRef: NavigateFunction | null = null;
+  function Navigator() {
+    const navigate = useNavigate();
+    useEffect(() => {
+      navigateRef = navigate;
+    }, [navigate]);
+    return null;
+  }
+  const goTo = (path: string) => act(async () => void (await navigateRef!(path)));
+
+  const renderRoutes = (handlers: RequestHandler[], path = '/pipelines/1') =>
+    renderEditorRoutes(PipelineEditorPage, { path, handlers, outside: <Navigator /> });
+
+  const nameBox = () => screen.getByRole('textbox', { name: '파이프라인 이름' });
+  const heading = () => screen.getByRole('heading', { level: 1 });
+  const waitForHeading = (name: string) => waitFor(() => expect(heading()).toHaveTextContent(name));
+  /** 2번을 먼저 열어 캐시에 두고 → 1번에서 충돌 → 「다시 불러오기」를 붙든 채 → 2번으로 이동한다 */
+  async function conflictReloadThenLeave(response?: () => Response) {
+    const puts: { url: string; body: UpdatePipelineRequest }[] = [];
+    const view = renderRoutes(
+      [
+        http.put(`${API}/pipelines/:id`, async ({ request, params }) => {
+          puts.push({ url: request.url, body: (await request.json()) as UpdatePipelineRequest });
+          return params.id === '1' ? conflict() : HttpResponse.json({ updatedAt: V2 });
+        }),
+        ...handlersFor(1, 2),
+      ],
+      '/pipelines/2',
+    );
+    await waitForHeading('pipe-2');
+    await goTo('/pipelines/1');
+    await waitForHeading('pipe-1');
+    await startEdit(view.user);
+    await fill(view.user, nameBox(), 'mine-1');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const held = holdNextGet(`${API}/pipelines/1`, response);
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(held.requested()).toBe(true));
+    await goTo('/pipelines/2');
+    return { ...view, puts, held };
+  }
+
+  it('「다시 불러오기」를 붙든 채 옮기면 늦은 응답이 새 파이프라인을 덮지 않고, 저장은 새 파이프라인 것으로 나간다', async () => {
+    const { user, puts, held } = await conflictReloadThenLeave();
+    await releaseAndProcess(held.release, 'GET', '/pipelines/1');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(heading()).toHaveTextContent('pipe-2');
+    await startEdit(user);
+    await fill(user, nameBox(), 'mine-2');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1].url).toMatch(/\/pipelines\/2$/);
+    expect(puts[1].body.expectedUpdatedAt).toBe(V2);
+    expect(puts[1].body.steps.map((s) => s.name)).toEqual(['step-of-2']);
+  });
+
+  it('붙든 「다시 불러오기」가 옮긴 뒤 500 으로 끝나도 오류 토스트를 띄우지 않는다', async () => {
+    const { held } = await conflictReloadThenLeave(() => errorResponse(500, '늦은 조회 실패'));
+    await releaseAndProcess(held.release, 'GET', '/pipelines/1');
+    await expectNoToast(0);
+  });
+
+  it('1번의 미저장 편집은 2번에 이어지지 않고 읽기 모드로 연다', async () => {
+    const { user } = renderRoutes(handlersFor(1, 2));
+    await waitForHeading('pipe-1');
+    await startEdit(user);
+    await fill(user, nameBox(), 'mine-1');
+    await goTo('/pipelines/2');
+    await waitForHeading('pipe-2');
+    await screen.findByRole('button', { name: '수정' });
+    expect(screen.queryByRole('button', { name: '저장' })).toBeNull();
+    expect(await findStepNode('step-of-2')).toBeDefined();
+    expect(stepNodes()).toHaveLength(1);
+  });
+
+  it('1번 저장을 붙든 채 옮긴 뒤 온 편집 충돌은 창이 아니라 서버 문구 토스트로 알린다', async () => {
+    const gate = createGate();
+    let requested = false;
+    const { user } = renderRoutes([
+      http.put(`${API}/pipelines/1`, async () => {
+        requested = true;
+        await gate.promise;
+        return conflict();
+      }),
+      ...handlersFor(1, 2),
+    ]);
+    await waitForHeading('pipe-1');
+    await startEdit(user);
+    await fill(user, nameBox(), 'mine-1');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(requested).toBe(true));
+    await goTo('/pipelines/2');
+    await waitForHeading('pipe-2');
+    await releaseAndProcess(gate.release, 'PUT', '/pipelines/1');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await findToast(conflictBody.message);
+  });
+
+  it('새 파이프라인 생성 응답을 붙든 채 옮기면 토스트만 띄우고 주소를 바꾸지 않는다', async () => {
+    const gate = createGate();
+    let requested = false;
+    const { user } = renderRoutes(
+      [
+        http.post(`${API}/pipelines`, async () => {
+          requested = true;
+          await gate.promise;
+          return HttpResponse.json(detailOf(3));
+        }),
+        ...handlersFor(2, 3),
+      ],
+      '/pipelines/new',
+    );
+    await fill(user, await screen.findByRole('textbox', { name: '파이프라인 이름' }), 'brand-new');
+    await clickAddStep(user);
+    await fill(user, await waitFor(() => {
+      expect(stepNameField()).not.toBeNull();
+      return stepNameField() as HTMLElement;
+    }), 'n1');
+    await fill(user, screen.getByLabelText(/SQL/, { selector: '.cm-content' }), 'SELECT 1');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(requested).toBe(true));
+    await goTo('/pipelines/2');
+    await waitForHeading('pipe-2');
+    await releaseAndProcess(gate.release, 'POST', '/pipelines');
+    await findToast('파이프라인이 생성되었습니다.');
+    expect(window.location.pathname).toBe('/pipelines/2');
+  });
+
+  it.each([
+    ['다른 파이프라인', '/pipelines/2'],
+    ['같은 파이프라인의 개요', '/pipelines/1'],
+  ])('재실행 응답을 붙든 채 %s로 옮기면 토스트만 띄우고 실행 상세로 끌고 가지 않는다', async (_label, path) => {
+    const gate = createGate();
+    let requested = false;
+    const { user } = renderRoutes(
+      [
+        // 실행이 파이프라인 수정보다 뒤라 확인 창 없이 바로 재실행한다
+        http.get(`${API}/pipelines/1/executions/5`, () =>
+          HttpResponse.json(createExecutionDetail({ id: 5, pipelineId: 1, createdAt: '2027-01-01T00:00:00Z' })),
+        ),
+        http.post(`${API}/pipelines/1/execute`, async () => {
+          requested = true;
+          await gate.promise;
+          return HttpResponse.json(createExecution({ id: 99, pipelineId: 1 }));
+        }),
+        ...handlersFor(1, 2),
+      ],
+      '/pipelines/1/executions/5',
+    );
+    await user.click(await screen.findByRole('button', { name: '현재 설정으로 다시 실행' }));
+    await waitFor(() => expect(requested).toBe(true));
+    await goTo(path);
+    await waitForHeading(path.replace('/pipelines/', 'pipe-'));
+    await releaseAndProcess(gate.release, 'POST', '/pipelines/1/execute');
+
+    await findToast('현재 설정으로 파이프라인을 다시 실행했습니다.');
+    expect(window.location.pathname).toBe(path);
+  });
+
+  it('같은 파이프라인의 실행 상세를 다녀와도 수정 중 입력이 남는다 — 유지 확인용', async () => {
+    const { user } = renderRoutes([
+      http.get(`${API}/pipelines/1/executions/5`, () =>
+        HttpResponse.json(createExecutionDetail({ id: 5, pipelineId: 1 })),
+      ),
+      ...handlersFor(1),
+    ]);
+    await waitForHeading('pipe-1');
+    await startEdit(user);
+    await fill(user, await openStep('step-of-1'), 'kept');
+    await goTo('/pipelines/1/executions/5');
+    await goTo('/pipelines/1');
+    await user.click(await screen.findByRole('tab', { name: '개요' }));
+    expect(await openStep('step-of-1')).toHaveValue('kept');
   });
 });

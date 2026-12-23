@@ -15,7 +15,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { releaseHeldReload, reloadThenDismiss, reloadWithNewerFetch } from '@/test/heldReload';
+import { holdNextGet, releaseHeldReload, reloadThenDismiss, reloadWithNewerFetch } from '@/test/heldReload';
 import { renderScreen } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
 
@@ -35,6 +35,7 @@ import {
   chooseOption,
   createGate,
   expectNoRequest,
+  expectNoToast,
   expectQueriesSettled,
   fill,
   findToast,
@@ -994,6 +995,61 @@ describe('차트 편집 — 동시 편집 충돌 (WD-364)', () => {
     await fill(user, within(reopened).getByLabelText('설명'), 'after-reload');
     await sleep(50);
     expect(within(reopened).getByLabelText('설명')).toHaveValue('after-reload');
+  });
+
+  it('「다시 불러오기」 조회 중 다른 차트로 옮기면 늦은 실패가 옮겨 간 화면에 안내되지 않는다 (WD-1746)', async () => {
+    const server = versionedServer();
+    const other = createChart({ id: 2, name: '다른 차트' });
+    const { user, queryClient } = renderBuilder('/analytics/charts/1', [...server.handlers, chartDetail(other)]);
+    await screen.findByRole('heading', { name: '테스트 차트' });
+
+    const dialog = await openSaveAndEdit(user, 'mine');
+    server.otherTabSaves('other-tab');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    const conflict = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+    // 본문에 message 가 없어야 화면의 기본 문구가 토스트로 뜬다
+    const held = holdNextGet(API + '/analytics/charts/1', () => HttpResponse.json({ status: 500 }, { status: 500 }));
+    await user.click(within(conflict).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(held.requested()).toBe(true));
+
+    navigateInApp('/analytics/charts/2');
+    await screen.findByRole('heading', { name: '다른 차트' });
+    held.release();
+
+    await expectQueriesSettled(queryClient);
+    await expectNoToast();
+    expect(conflictDialog()).toBeNull();
+    expect(screen.getByRole('heading', { name: '다른 차트' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['EDIT_CONFLICT', '이 차트는 다른 곳에서 변경되었습니다.'],
+    ['DUPLICATE_NAME', '이미 있는 차트 이름입니다.'],
+  ])('저장 응답 전에 다른 차트로 옮기면 늦은 409 %s 는 서버 문구 토스트로 알린다 (WD-1746)', async (code, message) => {
+    const gate = createGate();
+    let requested = false;
+    const server = versionedServer();
+    const other = createChart({ id: 2, name: '다른 차트' });
+    const { user } = renderBuilder('/analytics/charts/1', [
+      http.put(API + '/analytics/charts/1', async () => {
+        requested = true;
+        await gate.promise;
+        return HttpResponse.json({ status: 409, code, message }, { status: 409 });
+      }),
+      ...server.handlers,
+      chartDetail(other),
+    ]);
+    await screen.findByRole('heading', { name: '테스트 차트' });
+    const dialog = await openSaveAndEdit(user, 'mine');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(requested).toBe(true));
+
+    navigateInApp('/analytics/charts/2');
+    await screen.findByRole('heading', { name: '다른 차트' });
+    gate.release();
+
+    expect(await findToast(message)).toBeInTheDocument();
+    expect(conflictDialog()).toBeNull();
   });
 
   it('코드 없는 409 는 충돌 창이 아니라 서버 문구 토스트로 안내한다', async () => {

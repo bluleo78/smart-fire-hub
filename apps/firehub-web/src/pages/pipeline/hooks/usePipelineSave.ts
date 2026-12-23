@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { useCreatePipeline, useUpdatePipeline } from '@/hooks/queries/usePipelines';
+import { useIsMounted } from '@/hooks/useIsMounted';
 import { extractApiError, handleApiError, isEditConflict } from '@/lib/api-error';
 import type { PipelineStepRequest } from '@/types/pipeline';
 
@@ -60,6 +61,8 @@ export function usePipelineSave({
   saveError: string | null;
 } {
   const navigate = useNavigate();
+  // 응답을 기다리는 사이 다른 파이프라인으로 옮겼으면 이 인스턴스는 언마운트됐다 — 이동·충돌 창을 일으키지 않는다(WD-1746)
+  const isMounted = useIsMounted();
   const createMutation = useCreatePipeline();
   const updateMutation = useUpdatePipeline(pipelineId ?? 0);
   const [editConflict, setEditConflict] = useState(false);
@@ -113,7 +116,8 @@ export function usePipelineSave({
         dispatch({ type: 'MARK_SAVED', payload: { pipelineId: result.data.id } });
         onSaved?.({ ...state, pipelineId: result.data.id, isDirty: false, validationErrors: [] });
         toast.success('파이프라인이 생성되었습니다.');
-        navigate(`/pipelines/${result.data.id}`, { replace: true });
+        // 떠난 뒤 온 생성 응답은 위 토스트만 남긴다 — 지금 보는 화면을 만든 파이프라인으로 끌고 가지 않는다(WD-1746)
+        if (isMounted()) navigate(`/pipelines/${result.data.id}`, { replace: true });
       } else {
         const res = await updateMutation.mutateAsync({
           name: state.name.trim(),
@@ -134,7 +138,8 @@ export function usePipelineSave({
       return true;
     } catch (error) {
       // 편집 충돌은 토스트 대신 안내 창으로 — 사용자가 다시 불러올지 덮어쓸지 고른다(WD-353)
-      if (isEditConflict(error)) {
+      // 이미 떠났으면 띄울 창이 없으므로 아래 토스트(서버 문구)로 알린다(WD-1746)
+      if (isEditConflict(error) && isMounted()) {
         setEditConflict(true);
         return false;
       }
@@ -145,7 +150,7 @@ export function usePipelineSave({
       setSaveError(extractApiError(error, ''));
       return false;
     }
-  }, [state, validate, createMutation, updateMutation, navigate, dispatch, onSaved]);
+  }, [state, validate, createMutation, updateMutation, navigate, dispatch, onSaved, isMounted]);
 
   /** 저장 시도 전체를 한 번에 하나로 묶는다 — overwrite 도 같은 경로라 같은 보호를 받는다 */
   const persist = useCallback(async (force: boolean): Promise<boolean> => {

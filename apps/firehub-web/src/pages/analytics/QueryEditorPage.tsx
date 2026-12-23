@@ -67,8 +67,10 @@ import {
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useRefetchErrorToast } from '../../hooks/queries/useRefetchErrorToast';
 import { useConflictReload } from '../../hooks/useConflictReload';
+import { useIsMounted } from '../../hooks/useIsMounted';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { useRouteRemount } from '../../hooks/useRouteRemount';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, handleApiErrorAsync, isDuplicateName, isEditConflict } from '../../lib/api-error';
 import { readableOneDark } from '../../lib/codemirror-contrast';
@@ -551,7 +553,19 @@ function executionFailureResult(error: unknown, fallback: string): AnalyticsQuer
   };
 }
 
+/**
+ * 쿼리 편집 화면 — 다른 쿼리로 옮기면 본문을 다시 마운트해 앞 쿼리의 편집·충돌 창·늦은 응답을 이어받지 않는다(WD-1746).
+ * 새 쿼리 저장·복제 직후의 이동은 같은 작업의 연속이라 keepFor 로 예외를 둔다(실행 결과 유지, useRouteRemount 참고).
+ */
 export default function QueryEditorPage() {
+  const { id } = useParams<{ id: string }>();
+  const { key, keepFor } = useRouteRemount(id ?? 'new', id);
+  return <QueryEditorContent key={key} onCreated={keepFor} />;
+}
+
+function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) {
+  // 응답을 기다린 뒤 화면을 떠났는지 판정한다(WD-1746)
+  const isMounted = useIsMounted();
   const navigate = useNavigate();
   const location = useLocation();
   const { id } = useParams<{ id: string }>();
@@ -842,9 +856,12 @@ export default function QueryEditorPage() {
           isShared: saveForm.isShared,
         });
         toast.success(`쿼리 "${created.name}" 저장 완료`);
+        // 그사이 다른 쿼리로 옮겼으면 알리기만 하고 화면을 끌고 오지 않는다(WD-1746)
+        if (!isMounted()) return;
         setSaveDialogOpen(false);
         // 저장 성공 → dirty 해제 후 신규 쿼리 상세로 replace (이슈 #57)
         setIsDirty(false);
+        onCreated(created.id);
         navigate(`/analytics/queries/${created.id}`, { replace: true });
       } else {
         const saved = await updateSavedQuery.mutateAsync({
@@ -871,6 +888,11 @@ export default function QueryEditorPage() {
         setIsDirty(false);
       }
     } catch (error) {
+      // 떠난 뒤의 실패(충돌·이름 중복 포함)는 보여 줄 창이 없으므로 서버 문구를 토스트로만 알린다(WD-1746)
+      if (!isMounted()) {
+        handleApiError(error, '쿼리 저장에 실패했습니다.');
+        return;
+      }
       // 편집 충돌은 인라인 오류·토스트 대신 안내 창으로 — 사용자가 다시 불러올지 덮어쓸지 고른다(WD-364)
       if (isEditConflict(error)) {
         setEditConflict(true);
@@ -927,6 +949,9 @@ export default function QueryEditorPage() {
     try {
       const cloned = await cloneSavedQuery.mutateAsync(queryId);
       toast.success(`복사본을 만들었습니다: ${cloned.name}`);
+      // 떠났으면 이동하지 않는다. 남아 있으면 방금 실행한 결과를 복제본에도 둔다(WD-1746)
+      if (!isMounted()) return;
+      onCreated(cloned.id);
       navigate(`/analytics/queries/${cloned.id}`);
     } catch (error) {
       handleApiError(error, '쿼리 복제에 실패했습니다.');

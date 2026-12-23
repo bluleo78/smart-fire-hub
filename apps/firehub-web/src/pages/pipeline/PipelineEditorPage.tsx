@@ -58,7 +58,24 @@ import TriggerTab from './components/TriggerTab';
 import { type EditorAction, usePipelineEditor } from './hooks/usePipelineEditor';
 import { getExecutionCancelState } from './utils/execution-cancel';
 
+/**
+ * 다른 파이프라인으로 옮기면 본문을 다시 마운트해 앞 파이프라인의 편집 상태·늦은 응답을 이어받지 않는다(WD-1746).
+ * 키는 파이프라인 조각(id)만 본다 — 같은 파이프라인의 실행 상세(execId)를 오갈 때는 입력이 남아야 한다.
+ */
 export default function PipelineEditorPage() {
+  const { id } = useParams<{ id: string }>();
+  // 보던 탭은 편집 내용이 아니라 보기 위치라 다시 마운트해도 이어 간다 — 실행 이력을 보다 옮기면 새 파이프라인의 실행 이력(WD-884)
+  const [lastTab, setLastTab] = useState('overview');
+  return <PipelineEditorPageContent key={id ?? 'new'} initialTab={lastTab} onTabChange={setLastTab} />;
+}
+
+function PipelineEditorPageContent({
+  initialTab,
+  onTabChange,
+}: {
+  initialTab: string;
+  onTabChange: (tab: string) => void;
+}) {
   const { id, execId } = useParams<{ id: string; execId: string }>();
   // id가 'abc'처럼 숫자로 변환 불가능한 경우 — Number()가 NaN을 반환하면
   // NaN은 falsy라서 pipelineId가 있는 것으로 쓰이는 모든 조건(isEditing, headingText,
@@ -86,8 +103,11 @@ export default function PipelineEditorPage() {
   // 미저장 변경사항 취소 확인 다이얼로그 표시 여부 (#132)
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
 
-  // 실행 상세 진입 시 실행 이력 탭, 그 외 개요 탭
-  const [activeTab, setActiveTab] = useState(executionId ? 'executions' : 'overview');
+  // 실행 상세 진입 시 실행 이력 탭, 그 외에는 앞에서 보던 탭(새 파이프라인은 탭이 없으므로 개요)
+  const [activeTab, setActiveTab] = useState(executionId ? 'executions' : pipelineId ? initialTab : 'overview');
+  useEffect(() => {
+    onTabChange(activeTab);
+  }, [activeTab, onTabChange]);
 
   // 실행 상세 진입 시 수정 모드 해제 (render-time state adjustment)
   const [prevExecutionId, setPrevExecutionId] = useState(executionId);
@@ -227,11 +247,8 @@ export default function PipelineEditorPage() {
   // 서버 목록 상한(100)을 넘어도 전부 보이도록 전 페이지를 모은다 (#732)
   const { data: allDatasets } = useAllDatasets();
   // 실행 이력 탭의 현재 페이지(WD-532) — 이력을 한 번에 다 받지 않고 페이지로 나눠 받는다.
-  // WD-884 리뷰 후속: 앱 안 이동으로 다른 파이프라인을 열어도 이 컴포넌트는 유지돼 페이지 번호가 남는다 — 새 파이프라인에
-  // 없는 페이지를 요청하지 않도록 페이지를 파이프라인 id 와 함께 보관하고, id 가 다르면 첫 페이지로 본다(effect 없이 파생 — 깜빡임 없음).
-  const [execPageState, setExecPageState] = useState({ pipelineId, page: 0 });
-  const executionPage = execPageState.pipelineId === pipelineId ? execPageState.page : 0;
-  const setExecutionPage = useCallback((page: number) => setExecPageState({ pipelineId, page }), [pipelineId]);
+  // 다른 파이프라인으로 옮기면 본문이 다시 마운트돼 첫 페이지부터 본다(WD-884 리뷰 후속, WD-1746).
+  const [executionPage, setExecutionPage] = useState(0);
   // 실행 목록이 화면에 보이는지(WD-1194) — 실행 이력 탭이고 실행 상세(DAG·스텝 패널)가 아닐 때만 다시 읽는다.
   const isExecutionListVisible = activeTab === 'executions' && !executionId;
   const {
@@ -699,10 +716,13 @@ export default function PipelineEditorPage() {
     // 「실행」과 같은 플래그로 진행 중 재클릭을 무시한다 — 더블클릭하면 새 실행이 2건 생기던 결함(WD-208).
     if (executeInFlightRef.current) return;
     executeInFlightRef.current = true;
+    const startedAt = window.location.pathname;
     try {
       const res = await executeMutation.mutateAsync();
       const newExecId = res.data.id;
       toast.success('현재 설정으로 파이프라인을 다시 실행했습니다.');
+      // 떠난 뒤 온 응답은 토스트만 남긴다 — 지금 보는 화면(다른 파이프라인, 같은 파이프라인의 개요·다른 실행)을 끌고 가지 않는다(WD-1746)
+      if (window.location.pathname !== startedAt) return;
       navigate(`/pipelines/${pipelineId}/executions/${newExecId}`);
     } catch (error) {
       // 실행 버튼과 같은 이유로 서버 사유를 보여 준다(WD-110).

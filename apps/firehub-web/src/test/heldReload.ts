@@ -1,7 +1,7 @@
 /**
  * 「다시 불러오기」 조회 중 창을 닫는 시험의 공용 도구(WD-1740) — 관리 화면·AI 인사이트·분석 화면 시험이 같이 쓴다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http } from 'msw';
 import { expect } from 'vitest';
@@ -72,4 +72,23 @@ export async function reloadWithNewerFetch(user: UserEvent, dialog: HTMLElement,
   expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   second.release();
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+}
+
+/**
+ * 붙든 응답을 풀고, 그 응답이 나가 앱이 처리할 틈까지 기다린다(WD-1746) — 떠난 뒤의 「없음」 단언이 헛통과하지 않게.
+ * path 는 요청 주소의 끝부분이다.
+ */
+export async function releaseAndProcess(release: () => void, method: string, path: string) {
+  let answered = false;
+  const onResponse = ({ request }: { request: Request }) => {
+    if (request.method === method && request.url.endsWith(path)) answered = true;
+  };
+  server.events.on('response:mocked', onResponse);
+  try {
+    release();
+    await waitFor(() => expect(answered).toBe(true));
+    await act(() => sleep(100));
+  } finally {
+    server.events.removeListener('response:mocked', onResponse);
+  }
 }
