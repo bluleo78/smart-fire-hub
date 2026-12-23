@@ -508,6 +508,9 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
     // 응답 본문이 없으니 호출부 폴백 문구가 그대로 인라인으로 노출된다
     await waitFor(() => expect(document.getElementById('new-property-error')).toHaveTextContent('저장에 실패했습니다.'));
+    // 이름 탓이 아닐 수 있는 서버 실패는 이름 칸 아래가 아니라 폼 맨 아래에 보인다(WD-1780)
+    expect(screen.getByTestId('add-property-form').lastElementChild).toBe(document.getElementById('new-property-error'));
+    expect(screen.getByLabelText('새 속성 이름')).not.toHaveAttribute('aria-invalid');
     expect(screen.getByLabelText('새 속성 이름')).toHaveValue('끊긴요청속성');
   });
 
@@ -1082,8 +1085,8 @@ describe('온톨로지 편집기 — 속성 칸의 보이는 라벨(WD-1780)', (
     const form = screen.getByTestId('add-property-form');
     expectLabelled(form, '이름', 'new-property-name', '새 속성 이름');
     expectLabelled(form, '타입', 'new-property-type', '새 속성 타입');
-    expectLabelled(form, '단위(선택)', 'new-property-unit', '새 속성 단위');
-    expectLabelled(form, '설명(선택)', 'new-property-description', '새 속성 설명');
+    expectLabelled(form, '단위', 'new-property-unit', '새 속성 단위');
+    expectLabelled(form, '설명', 'new-property-description', '새 속성 설명');
     roots.push(form);
 
     for (const root of roots) {
@@ -1091,5 +1094,33 @@ describe('온톨로지 편집기 — 속성 칸의 보이는 라벨(WD-1780)', (
       expect(within(root).getByLabelText(/속성 이름$/)).toHaveAttribute('aria-required', 'true');
       for (const input of root.querySelectorAll('input')) expect(input).not.toHaveAttribute('placeholder');
     }
+  });
+
+  it('이름 오류는 이름 입력 바로 아래에 나오고 삭제 버튼은 이름 입력 옆에 남는다', async () => {
+    const properties = [{ id: 11, name: '피해액', description: '', dataType: 'number' as const, unit: null }];
+    const base = createOntologySchema();
+    const schema = { ...base, entities: base.entities.map((e) => (e.id === 4 ? { ...e, properties } : e)) };
+    const { user } = await openEntity(4, [], { schemas: { 1: schema } });
+
+    const row = screen.getByTestId('property-row-11');
+    const form = screen.getByTestId('add-property-form');
+    await user.clear(within(row).getByLabelText('Damage 속성 이름'));
+    await user.tab();
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+
+    for (const [root, name] of [
+      [row, 'Damage 속성 이름'],
+      [form, '새 속성 이름'],
+    ] as const) {
+      const input = within(root).getByLabelText(name);
+      const alert = await within(root).findByRole('alert');
+      // 입력(행은 입력+삭제 줄)의 바로 다음 형제가 오류 문구다
+      const line = root === row ? input.parentElement! : input;
+      expect(line.nextElementSibling).toBe(alert);
+      expect(input).toHaveAttribute('aria-describedby', alert.id);
+    }
+    expect(within(row).getByRole('button', { name: 'Damage 속성 삭제' }).parentElement).toBe(
+      within(row).getByLabelText('Damage 속성 이름').parentElement,
+    );
   });
 });
