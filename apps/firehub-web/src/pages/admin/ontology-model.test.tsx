@@ -840,6 +840,71 @@ describe('온톨로지 — 빈 상태 CTA', () => {
   });
 });
 
+// WD-1722: 대형 목록 시험용 타입 n 개 — 이름은 `${prefix}1`…`${prefix}n`.
+function makeEntities(n: number, prefix = 'Type') {
+  return Array.from({ length: n }, (_, i) => ({
+    id: i + 1,
+    type: `${prefix}${i + 1}`,
+    description: '',
+    naming: '',
+    resolution: 'embedding' as const,
+    properties: [],
+  }));
+}
+
+describe('온톨로지 — 타입 필터 대형 목록(WD-1722)', () => {
+  it('타입 150개 온톨로지에서 타입 필터 목록은 끝내 150개 칩을 모두 보이고, 검색은 41번째 이후 타입도 찾는다', async () => {
+    const entities = makeEntities(150);
+    const { user } = renderOntology('model', {
+      handlers: ontologyHandlers({ schemas: { 1: createOntologySchema({ entities, relations: [] }) } }),
+    });
+    // 첫 커밋이 앞 40행인지는 act 없이 그리는 TypeFilterPanel.test.tsx 가 본다 — 여기서는 화면의 끝 상태만 단언한다.
+    await waitFor(() => expect(typeButtons()).toHaveLength(150));
+    await user.type(within(screen.getByTestId('type-filter-panel')).getByLabelText('타입 검색'), 'Type150');
+    await waitFor(() => expect(typeButtons()).toHaveLength(1));
+    expect(typeButton(/^Type150/)).toBeInTheDocument();
+  });
+
+  it('150개가 다 뜬 뒤 재조회로 151개 목록이 와도 행이 유지된다(처음 채울 때만 앞쪽 행으로 줄인다)', async () => {
+    const schemas = { 1: createOntologySchema({ entities: makeEntities(150), relations: [] }) };
+    const created = http.post('/api/v1/ontology/1/entity-types', () => {
+      schemas[1] = createOntologySchema({ schemaVersion: 2, entities: makeEntities(151), relations: [] });
+      return HttpResponse.json(createEntityTypeMutation({ id: 151, type: 'Type151', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    });
+    const { user } = renderOntology('model', { handlers: [created, ...ontologyHandlers({ schemas })] });
+    await waitFor(() => expect(typeButtons()).toHaveLength(150));
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await user.click(await screen.findByRole('button', { name: '타입 추가' }));
+    await user.type(await screen.findByLabelText(/타입 이름/), 'Type151');
+    await user.click(screen.getByRole('button', { name: '타입 만들기' }));
+    expect(await screen.findByTestId('outline-entity-151')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    // 중간 렌더가 40행으로 줄지 않는지는 TypeFilterPanel.test.tsx 가 본다 — 여기서는 끝 상태만 단언한다.
+    await waitFor(() => expect(typeButtons()).toHaveLength(151));
+    expect(typeButton(/^Type150/)).toBeInTheDocument();
+  });
+});
+
+describe('온톨로지 — 타입 필터 목록 식별자 전환(WD-1722)', () => {
+  // 바뀐 커밋이 앞 40행인지는 TypeFilterPanel.test.tsx 가 본다 — 여기서는 화면의 끝 상태(B 의 칩 전부, A 의 칩 없음)만 단언한다.
+  it('큰 온톨로지에서 다른 큰 온톨로지로 바꾸면 타입 필터는 끝내 새 온톨로지의 칩을 모두 보인다', async () => {
+    const { user } = renderOntology('model', {
+      handlers: ontologyHandlers({
+        schemas: {
+          1: createOntologySchema({ entities: makeEntities(150, 'Aaa'), relations: [] }),
+          2: createOntologySchema({ domain: '건축물 대장', entities: makeEntities(120, 'Bbb'), relations: [] }),
+        },
+      }),
+    });
+    await waitFor(() => expect(typeButtons()).toHaveLength(150));
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(typeButtons()).toHaveLength(120));
+    expect(typeButton(/^Bbb120/)).toBeInTheDocument();
+    expect(within(typeList()).queryByText('Aaa1')).not.toBeInTheDocument();
+  });
+});
+
 describe('온톨로지 — 타입 필터 검색 0건(WD-1128)', () => {
   const searchInput = () => within(screen.getByTestId('type-filter-panel')).getByLabelText('타입 검색');
 

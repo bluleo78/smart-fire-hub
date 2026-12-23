@@ -16,8 +16,10 @@ import {
 import type { OntologySchema } from '@/types/ontology';
 
 import GraphKeyboardList from './GraphKeyboardList';
+import { fitVisible } from './graphViewport';
 import CanvasInlineInput from './model-editor/CanvasInlineInput';
-import { buildStylesheet } from './schema-graph-stylesheet';
+import { buildStylesheet, FILTERED_OUT, SCHEMA_FILLING } from './schema-graph-stylesheet';
+import { computeSchemaBreadthfirst, LAYOUT_PADDING, LAYOUT_SPACING } from './schemaBreadthfirst';
 
 // cytoscape.use는 확장을 cytoscape 모듈 자체에 등록한다(인스턴스가 아니라 라이브러리 전역) —
 // 컴포넌트 effect 안에서 부르면 마운트할 때마다 같은 확장을 중복 등록해 "already registered" 류
@@ -78,6 +80,9 @@ interface Props {
   // 캔버스 노드 자체는 거르지 않는다 — 패널·아웃라인의 목록 검색이지 그래프 필터가 아니기 때문이다(기존 동작 유지).
   typeSearch?: string;
   relationSearch?: string;
+  // WD-1722: 지금 보여 주는 온톨로지 식별자 — 바뀌면 «처음 채우기»로 다시 센다(큰 온톨로지로 전환할 때도 점진 채우기를 쓰도록).
+  // 같은 온톨로지의 편집·재조회로 요소만 바뀌는 경우는 이 값이 그대로라 깜박임 없는 한 작업 경로를 유지한다. 생략하면 전환을 구분하지 않는다.
+  ontologyId?: number | null;
 }
 
 // 드래그로 막 이어진 두 타입 — 관계명을 아직 입력하지 않은 상태. CanvasInlineInput을 이 좌표에 띄운다.
@@ -109,17 +114,57 @@ interface PendingCreate {
   y: number;
 }
 
-// 계층형(하향) 배치 — 소규모 타입 DAG이므로 내장 breadthfirst로 충분(신규 의존성 없음).
-const BREADTHFIRST_LAYOUT = {
-  name: 'breadthfirst',
-  directed: true,
-  spacingFactor: 1.3,
-  padding: 40,
-  fit: true,
-} as unknown as cytoscape.LayoutOptions;
+// WD-1722: 첫 채우기를 작업마다 나누는 기준 노드 수.
+const PROGRESSIVE_MIN_NODES = 40;
+// 한 작업에서 채우는 노드의 상한과, 상한 전이라도 끊는 시간(ms). 노드 하나의 스타일·라벨 크기 계산 비용은 기기마다 몇 배씩 달라
+// 개수만으로는 저사양에서 긴 작업(50ms)을 막지 못한다 — FILL_STEP 개씩 넣어 보며 시간을 넘기면 다음 작업으로 넘긴다.
+const FILL_CHUNK = 30;
+const FILL_STEP = 5;
+const FILL_BUDGET_MS = 16;
+// 한 프레임에 드러내는 노드 수의 시작값·상한 — 비용이 이어지는 cytoscape 그리기(라벨 텍스처 만들기)에서 나와 미리 잴 수 없다.
+// 적게 시작해, 직전 프레임이 REVEAL_FAST_MS 안에 끝난 기기에서만 두 배씩 늘린다.
+const REVEAL_START = 10;
+const REVEAL_CHUNK = 40;
+const REVEAL_FAST_MS = 34;
 
-// 리사이즈 후 재맞춤 시 노드가 경계에 붙지 않도록 주는 여백(px).
-const FIT_PADDING = 40;
+// WD-1722: 채우는 중 노드가 아직 없을 때의 센티널 — 어떤 ontologyId(숫자·null·undefined)와도 같지 않다.
+const NOT_FILLED = Symbol('not-filled');
+
+// 요소 정의에 「채우는 중」 클래스를 미리 붙인다 — 추가와 동시에 가려져, 추가 뒤 따로 클래스를 붙이는 사이에 그려질 틈이 없다.
+function asFilling<T extends object>(defs: T[]) {
+  return defs.map((d) => ({ ...d, classes: SCHEMA_FILLING }));
+}
+
+/**
+ * 보이는(필터로 꺼지지 않은) 요소에 계층형(하향) 배치를 적용한다. 좌표는 computeSchemaBreadthfirst 가 내고(왜 내장 breadthfirst 가
+ * 아닌지는 그 파일 참고), 적용은 cytoscape 의 preset 배치에 맡겨 spacingFactor·fit·layoutstart/layoutstop 이벤트가 그대로다.
+ * fit=false 는 첫 채우기(WD-1722)가 화면 맞춤을 다음 작업으로 나눌 때 쓴다.
+ */
+function layoutUnfiltered(cy: cytoscape.Core, fit: boolean) {
+  // ':visible' 로 고르지 않는다 — 점진 채우기(WD-1722) 도중의 노드는 아직 가려져 있어(visibility:hidden) 빠진다.
+  const eles = cy.elements().not(`.${FILTERED_OUT}`);
+  const nodes = eles.nodes();
+  if (nodes.length === 0) return;
+  const roots = nodes.roots();
+  const positions = computeSchemaBreadthfirst(
+    nodes.map((n) => {
+      const { w, h } = n.layoutDimensions({ nodeDimensionsIncludeLabels: false });
+      const box = n.boundingBox({ includeLabels: false });
+      return { id: n.id(), w, h, boxW: box.w, boxH: box.h, isRoot: roots.has(n) };
+    }),
+    eles.edges().map((e) => ({ source: e.source().id(), target: e.target().id() })),
+    cy.extent(),
+  );
+  eles
+    .layout({
+      name: 'preset',
+      positions: (n: cytoscape.NodeSingular) => positions.get(n.id()),
+      spacingFactor: LAYOUT_SPACING,
+      padding: LAYOUT_PADDING,
+      fit,
+    } as unknown as cytoscape.LayoutOptions)
+    .run();
+}
 
 /**
  * 다음 페인트가 끝난 뒤(rAF → setTimeout 0)에 fn 을 실행하고, 호출하면 예약을 취소하는 함수를 돌려준다.
@@ -189,6 +234,7 @@ export default function SchemaGraph({
   palette,
   typeSearch = '',
   relationSearch = '',
+  ontologyId,
 }: Props) {
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
@@ -201,6 +247,9 @@ export default function SchemaGraph({
   // WD-1699: 요소 effect 가 요소 반영(추가·필터·배치·선택)을 예약했고 아직 안 돌았으면 true.
   // 그 사이 캔버스는 비어 있거나(첫 진입) 직전 스키마라서, 필터·선택 effect 와 리사이즈 재맞춤(fit)은 건너뛴다 — 예약된 콜백이 대신 한다.
   const layoutPendingRef = useRef(false);
+  // WD-1722: 온톨로지가 바뀌었는데 캔버스에는 아직 «이전 온톨로지» 그래프가 보이는 중이면 true — 그 노드를 누르면
+  // 새 온톨로지에 없는 타입으로 드릴다운·선택되므로 캔버스 제스처를 받지 않는다.
+  const staleCanvasRef = useRef(false);
   // WD-1699: 지연 콜백(타이머)에서 난 요소 반영·필터 재배치 예외 — 렌더 중에 다시 던져 PageErrorBoundary 가 오류 화면을 띄우게 한다.
   // 객체로 감싸는 이유: undefined·0 같은 falsy 값이 던져져도 「오류 있음」으로 판별하기 위해.
   // elements 는 오류를 낸 요소 묶음 — 요소가 바뀌면 옛 오류로 보고 무시한다(새 요소로 다시 그려 본다).
@@ -398,7 +447,8 @@ export default function SchemaGraph({
     const edges = schema.relations
       .map((r, i) => ({
         data: {
-          id: `t${i}`,
+          // 관계 id 로 이름 짓는다(WD-1722) — 순번(t0…)은 온톨로지마다 겹쳐, 온톨로지를 바꿀 때 이전 그래프를 남긴 채 새 엣지를 넣을 수 없다.
+          id: r.id != null ? `r${r.id}` : `t${i}`,
           // subjectTypeId/objectTypeId가 있어도 그 id가 실제 노드 집합에 없으면(entities[].id가 비어
           // `name:` 폴백 노드로 렌더된 상황과 relations[]는 id가 채워진 상황이 섞이는 경우 — 실제
           // 발생 경로는 확인되지 않았지만 이관 전에는 양쪽 다 이름 기반이라 생기지 않던 조합이다) 이름
@@ -424,7 +474,7 @@ export default function SchemaGraph({
         `[SchemaGraph] 존재하지 않는 노드를 가리키는 관계 ${orphaned.length}건을 캔버스에서 제외했습니다: ${orphaned.join(', ')}`,
       );
     }
-    return [...nodes, ...edges];
+    return { nodes, edges };
   }, [schema.entities, schema.relations, isDark, palette]);
 
   // cy 인스턴스 생성(mount 시 1회) — tap 핸들러 바인딩 + dev용 window 노출. unmount 시 파기.
@@ -433,7 +483,6 @@ export default function SchemaGraph({
     if (!container) return;
     const cy = cytoscape({
       container,
-      style: buildStylesheet(isDark, canvasBackground),
       minZoom: 0.2,
       maxZoom: 2.5,
       wheelSensitivity: 0.2,
@@ -449,7 +498,7 @@ export default function SchemaGraph({
     // 취소를 발동시키지 않으므로 pendingRename이 살아 있고, 그 상태에서 다른 노드를 tap하면 이 가드가
     // 없으면 리네임 응답을 기다리는 도중에 선택이 갈아치워진다.
     cy.on('tap', 'node', (evt) => {
-      if (hasAnyPendingInput()) return;
+      if (hasAnyPendingInput() || staleCanvasRef.current) return;
       if (editingRef.current) {
         const entityId = evt.target.data('entityId') as number | undefined;
         if (entityId != null) onSelectEntityRef.current?.(entityId);
@@ -461,7 +510,7 @@ export default function SchemaGraph({
     });
     // 관계 엣지 tap — 편집 모드에서만 의미가 있다(read 모드는 엣지에 상호작용이 없었다).
     cy.on('tap', 'edge', (evt) => {
-      if (!editingRef.current) return;
+      if (!editingRef.current || staleCanvasRef.current) return;
       const relationId = evt.target.data('relationId') as number | undefined;
       if (relationId != null) onSelectRelationRef.current?.(relationId);
     });
@@ -475,7 +524,7 @@ export default function SchemaGraph({
     // (첫 tap이 이미 선택을 끝낸 뒤 dbltap이 리네임 입력을 연다 — 부수효과로 선택도 함께 이뤄질 뿐
     // 막을 이유가 없다).
     cy.on('dbltap', 'node', (evt) => {
-      if (!editingRef.current) return;
+      if (!editingRef.current || staleCanvasRef.current) return;
       if (hasAnyPendingInput()) return;
       // onRenameEntity가 없는 소비자에서는 애초에 pendingRename을 세우지 않는다(리뷰 M-6) —
       // ehcomplete가 끝점 이름을 못 찾으면 pendingConnection을 세우지 않는 것과 같은 방침. 콜백이
@@ -526,7 +575,7 @@ export default function SchemaGraph({
       // 다른 인라인 입력(리네임/생성)이 이미 열려 있으면 세 번째를 겹쳐 띄우지 않는다(리뷰 I-1) —
       // 특히 disabled(제출 중) 구간은 CanvasInlineInput의 onBlur 핸들러가 취소를 꺼 둬(committingRef
       // 조건) 사용자가 그 사이 드래그로 관계를 그어도 임시 엣지 제거만으로는 이 경로를 막지 못한다.
-      if (hasAnyPendingInput()) return;
+      if (hasAnyPendingInput() || staleCanvasRef.current) return;
       const subjectTypeId = Number(sourceNode.id());
       const objectTypeId = Number(targetNode.id());
       // canConnect가 이미 걸렀어야 하지만(폴백 노드 배제), 그 규칙이 나중에 느슨해지더라도 이
@@ -573,8 +622,7 @@ export default function SchemaGraph({
           // 요소 반영이 대기 중이면 캔버스가 비었거나 직전 스키마다 — 곧 도는 배치가 fit 하므로 건너뛴다(WD-1699).
           if (c.destroyed() || layoutPendingRef.current) return;
           // 필터로 숨은 요소는 제외하고 보이는 요소만 맞춘다(WD-1281)
-          const visible = c.elements(':visible');
-          if (visible.length > 0) c.fit(visible, FIT_PADDING); // 디바운스 후 여백 포함 재맞춤
+          fitVisible(c, LAYOUT_PADDING, FILTERED_OUT); // 디바운스 후 여백 포함 재맞춤
         }, 150);
       });
     });
@@ -591,7 +639,6 @@ export default function SchemaGraph({
       cyRef.current = null;
     };
     // 생성은 1회만 — 요소/스타일은 별도 effect에서 갱신한다.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Delete 키 삭제(S3 Task 4) — 캔버스는 aria-hidden canvas라 포커스 대상이 아니므로(cytoscape
@@ -672,31 +719,25 @@ export default function SchemaGraph({
   // 엣지는 양 끝 노드 중 하나라도 숨었으면 숨긴다(cytoscape 는 숨은 노드의 엣지를 자동으로 숨기지 않는다).
   // 적용할 필터는 인자로 받는다 — 지연 작업이 잡아 둔 값과 실제 적용 값이 어긋나지 않게 한다.
   const applyFilter = useCallback((cy: cytoscape.Core, isActive: (type: string) => boolean) => {
+    // 숨김 여부가 실제로 바뀌는 요소만 건드린다(WD-1722) — cytoscape 의 toggleClass(name, false) 는 그 클래스가 원래 없던 요소의
+    // 스타일까지 무효로 만들어, 첫 채우기에서 미리 계산해 둔 스타일을 배치 작업에서 전부 다시 계산하게 했다.
+    const setHidden = (el: cytoscape.NodeSingular | cytoscape.EdgeSingular, hidden: boolean) => {
+      if (el.hasClass(FILTERED_OUT) !== hidden) el.toggleClass(FILTERED_OUT, hidden);
+    };
     runBatch(cy, () => {
       cy.nodes().forEach((n) => {
-        n.toggleClass('filtered-out', !isActive(String(n.data('label'))));
+        setHidden(n, !isActive(String(n.data('label'))));
       });
       cy.edges().forEach((e) => {
-        e.toggleClass('filtered-out', e.source().hasClass('filtered-out') || e.target().hasClass('filtered-out'));
+        setHidden(e, e.source().hasClass(FILTERED_OUT) || e.target().hasClass(FILTERED_OUT));
       });
     });
-  }, []);
-
-  // 보이는 요소만 대상으로 레이아웃을 다시 돈다 — 숨은 노드가 배치 공간을 차지하지 않게 한다.
-  const layoutVisible = useCallback((cy: cytoscape.Core) => {
-    // breadthfirst 는 노드 scratch 에 직전 배치의 depth/index 를 남기고, 다음 배치에서 BFS 가 닿지 않은 이웃의
-    // 그 값을 그대로 읽는다 — 요소를 다시 만들지 않으니 숨겼다 보였다 하면 낡은 값 때문에
-    // "Cannot read properties of undefined (reading 'length')" 로 터진다(WD-1281). 배치 전에 비운다.
-    cy.nodes().forEach((n) => {
-      n.scratch('breadthfirst', null); // 타입 정의에 removeScratch 가 없고 undefined 는 getter 라 null 로 비운다(breadthfirst 는 null 을 건너뛴다)
-    });
-    const visible = cy.elements(':visible');
-    if (visible.length > 0) visible.layout(BREADTHFIRST_LAYOUT).run();
   }, []);
 
   // 테마 변경 → 스타일시트를 다시 적용한다. 단 elements 가 isDark·palette 에 의존하므로 테마가 바뀌면
   // 아래 요소 effect 도 요소를 다시 만들고 재배치한다. 필터 변경만으로는 스타일을 다시 적용하지 않는다
   // (WD-1281: 예전엔 필터가 바뀔 때마다 스타일까지 다시 적용해 cytoscape 경고와 비용이 컸다).
+  // 첫 스타일시트도 여기서 넣는다(WD-1722) — 인스턴스를 만들 때도 넣으면 마운트 직후 같은 스타일시트를 두 번 해석한다.
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
@@ -724,24 +765,147 @@ export default function SchemaGraph({
   // cytoscape 작업 전체를 다음 페인트 뒤의 한 작업으로 미뤄 React 커밋(머리글·칩)을 먼저 그린다. 추가와 배치 사이를
   // 나누지 않는 이유: 배치만 뒤로 미루면 렌더러가 겹쳐 쌓인 노드를 한 번 더 그려 진입 정지가 줄지 않았다(측정).
   // 옛 요소 제거도 콜백 안에서 새 요소 추가와 함께 해, 스키마가 바뀔 때 빈 캔버스가 비치지 않는다.
+  // WD-1722: 그래도 150유형 규모에서는 그 한 작업이 250~350ms 라 로드 직후 클릭이 밀렸다. 그래서 「한 번도 다 채운 적 없는」 첫 채우기이고
+  // 노드가 PROGRESSIVE_MIN_NODES 이상이면 단계마다 다음 페인트 뒤의 작업으로 나눈다:
+  //   ① 채우기: 노드·엣지를 조금씩 「채우는 중」(visibility:hidden — 크기는 유지돼 배치에 영향 없음) 클래스로 추가하고, 그 스타일·라벨
+  //      크기를 그 작업에서 계산한다 — 안 그러면 첫 계산이 배치 작업에 몰린다. 다른 온톨로지에서 넘어왔으면 이전 그래프는 배치 직전까지
+  //      남겨, 채우는 동안 빈 캔버스가 비치지 않게 한다. 그 뒤 첫 드러내기까지 몇 프레임만 빈다.
+  //   ② 배치: 이전 그래프 제거, 필터 적용·좌표 계산·적용. 배치 전에 보이는 새 노드는 0.
+  //   ③ 화면 맞춤: 배치와 나눠 fit 의 경계 계산이 따로 돈다. 여기까지 오면 「다 채움」이고 선택·필터 effect 가 다시 일한다.
+  //   ④ 드러내기: 페인트마다 조금씩 클래스를 벗긴다.
+  // cy.batch 를 여러 작업에 걸쳐 열어 두는 대안은 기각했다 — batch 안에서는 스타일 계산이 미뤄져 첫 그리기가 396ms 로 커졌다(측정).
+  // 편집으로 요소가 바뀌는 경우(이미 한 번 다 채움)와 작은 스키마는 깜박임 없이 지금처럼 한 작업으로 돈다.
+  // 지금 캔버스에 배치·맞춤까지 마친 그래프가 올라와 있는 온톨로지(없으면 NOT_FILLED) — 현재 ontologyId 와 같으면 「이미 다 채움」이다.
+  // 그 그래프를 지우는 자리에서만 NOT_FILLED 로 되돌린다 — 채우다 말고 원래 온톨로지로 돌아오면, 아직 보이는 그 그래프를 비우지 않고 한 작업으로 바꾼다.
+  // 온톨로지가 바뀌면 값이 달라져 자동으로 다른 온톨로지의 첫 채우기가 되므로 점진 경로를 다시 쓴다(WD-1722).
+  // 드러내기를 마칠 때가 아니라 맞춤을 마칠 때 표시하는 이유: 드러내는 도중 테마·재조회로 요소가 바뀌면 이미 보이던 그래프가
+  // 사라졌다 처음부터 다시 채워지지 않고 한 작업으로 바뀌게 한다.
+  const filledOntologyRef = useRef<number | null | undefined | typeof NOT_FILLED>(NOT_FILLED);
   useEffect(() => {
     layoutPendingRef.current = true;
-    const cancel = deferCanvasWork((cy) => {
-      layoutPendingRef.current = false;
-      runBatch(cy, () => {
-        cy.elements().remove();
-        cy.add(elements);
-      });
-      // 필터는 예약 시점이 아니라 지금 값을 읽는다 — 대기 중에 바뀐 필터는 필터 effect 가 건너뛰고 여기에 맡긴다.
-      applyFilter(cy, isTypeActiveRef.current);
-      layoutVisible(cy);
-      applySelection(cy, selectedRef.current);
-    });
-    return () => {
-      cancel();
+    const filled = filledOntologyRef.current === ontologyId;
+    const { nodes: nodeDefs, edges: edgeDefs } = elements;
+    // 이전 온톨로지의 그래프가 보이는 동안(지울 때까지) 캔버스 제스처를 막는다 — 첫 작업이 돌기 전의 클릭도 막도록 예약 전에 정한다.
+    staleCanvasRef.current = !filled && filledOntologyRef.current !== NOT_FILLED;
+    // 캔버스에 보이던 그래프(채우는 중이 아닌 요소)를 지운다.
+    const removeShown = (cy: cytoscape.Core) => {
+      cy.elements().not(`.${SCHEMA_FILLING}`).remove();
+      filledOntologyRef.current = NOT_FILLED;
+      staleCanvasRef.current = false;
+    };
+    // 요소 반영이 끝났거나 끊겼다 — 필터·선택·리사이즈 effect 가 다시 일할 수 있다.
+    const release = () => {
       layoutPendingRef.current = false;
     };
-  }, [elements, applyFilter, layoutVisible, deferCanvasWork]);
+    // 지연 작업이 던지면 «배치 대기 중» 표시가 영영 남아 필터·선택·리사이즈 effect 가 건너뛰므로, 이 effect 의 작업에서만 푼 뒤
+    // 다시 던져 deferCanvasWork 의 오류 처리(setElementError)로 넘긴다(WD-1722). 다른 지연 작업이 이 표시를 건드리지 않게 여기에 둔다.
+    const guarded = (work: (cy: cytoscape.Core) => void) => (cy: cytoscape.Core) => {
+      try {
+        work(cy);
+      } catch (error) {
+        release();
+        throw error;
+      }
+    };
+    if (filled || nodeDefs.length < PROGRESSIVE_MIN_NODES) {
+      const cancel = deferCanvasWork(
+        guarded((cy) => {
+          runBatch(cy, () => {
+            cy.elements().remove();
+            cy.add([...nodeDefs, ...edgeDefs]);
+          });
+          staleCanvasRef.current = false;
+          // 이 시점부터 필터 effect 가 다시 일할 수 있다. 필터는 예약 시점이 아니라 지금 값을 읽는다 —
+          // 대기 중에 바뀐 필터는 필터 effect 가 건너뛰고 여기에 맡긴다.
+          release();
+          applyFilter(cy, isTypeActiveRef.current);
+          layoutUnfiltered(cy, true);
+          applySelection(cy, selectedRef.current);
+          filledOntologyRef.current = ontologyId;
+        }),
+      );
+      return () => {
+        cancel();
+        release();
+      };
+    }
+
+    // 점진 경로 — 단계마다 다음 페인트 뒤로 예약하고, cleanup 은 지금 걸린 예약 하나만 취소하면 된다(한 번에 하나만 걸린다).
+    let cancelStep: (() => void) | undefined;
+    // deferCanvasWork 가 destroyed 가드와 오류 → setElementError 경로를 이미 갖고 있어 그대로 쓴다.
+    const schedule = (step: (cy: cytoscape.Core) => void) => {
+      cancelStep = deferCanvasWork(guarded(step));
+    };
+
+    // ④ 드러내기 — 아직 「채우는 중」인 노드 count 개의 클래스를 벗기고, 양 끝이 드러난 엣지도 벗긴다. 칩으로 끈 요소는
+    // filtered-out(다른 클래스)이라 여기서 건드리지 않는다. 직전 드러내기부터 지금까지(그 사이 그리기 포함)가 짧았을 때만 개수를 늘린다.
+    const reveal = (cy: cytoscape.Core, count: number, previousAt?: number) => {
+      const now = performance.now();
+      const next = previousAt !== undefined && now - previousAt < REVEAL_FAST_MS ? Math.min(count * 2, REVEAL_CHUNK) : count;
+      const filling = cy.nodes(`.${SCHEMA_FILLING}`);
+      runBatch(cy, () => {
+        filling.slice(0, next).removeClass(SCHEMA_FILLING);
+        cy.edges(`.${SCHEMA_FILLING}`)
+          .filter((e) => !e.source().hasClass(SCHEMA_FILLING) && !e.target().hasClass(SCHEMA_FILLING))
+          .removeClass(SCHEMA_FILLING);
+      });
+      if (filling.length > next) schedule((c) => reveal(c, next, now));
+    };
+
+    // ③ 화면 맞춤 — 배치에 쓴 필터가 그 사이 바뀌었으면(필터 effect 는 대기 중이라 건너뛰었다) 새 필터로 배치부터 다시 한다.
+    const fit = (cy: cytoscape.Core, placedWith: (type: string) => boolean) => {
+      if (isTypeActiveRef.current !== placedWith) {
+        place(cy);
+        return;
+      }
+      fitVisible(cy, LAYOUT_PADDING, FILTERED_OUT);
+      release();
+      applySelection(cy, selectedRef.current);
+      filledOntologyRef.current = ontologyId;
+      schedule((c) => reveal(c, REVEAL_START));
+    };
+
+    // ② 배치 — 보이던 이전 그래프를 지우고, 지금 필터를 적용해 좌표를 계산·적용한다.
+    const place = (cy: cytoscape.Core) => {
+      removeShown(cy);
+      const isActive = isTypeActiveRef.current;
+      applyFilter(cy, isActive);
+      layoutUnfiltered(cy, false);
+      schedule((c) => fit(c, isActive));
+    };
+
+    // ① 채우기 — defs 를 FILL_STEP 개씩, 시간(FILL_BUDGET_MS)이나 개수(FILL_CHUNK)를 채울 때까지 숨긴 채 넣고 다음 작업으로 넘긴다.
+    const fill = (cy: cytoscape.Core, defs: cytoscape.ElementDefinition[], from: number, done: (cy: cytoscape.Core) => void) => {
+      const startedAt = performance.now();
+      let next = from;
+      while (next < defs.length && next - from < FILL_CHUNK && performance.now() - startedAt < FILL_BUDGET_MS) {
+        const step = defs.slice(next, next + FILL_STEP);
+        let added: cytoscape.CollectionReturnValue | undefined;
+        runBatch(cy, () => {
+          added = cy.add(asFilling(step));
+        });
+        // batch 밖에서 크기를 읽어 이 묶음의 스타일·라벨 크기 계산을 이 작업에서 끝낸다(좌표가 바뀌어도 라벨 크기는 캐시로 남는다).
+        added?.forEach((el) => {
+          el.boundingBox();
+        });
+        next += step.length;
+      }
+      schedule((c) => (next < defs.length ? fill(c, defs, next, done) : done(c)));
+    };
+
+    schedule((cy) => {
+      // 도중에 끊긴 채우기가 남긴 숨은 요소부터 지운다. 남은 것은 «보이던 이전 그래프»다.
+      cy.elements(`.${SCHEMA_FILLING}`).remove();
+      // 타입·관계 id 는 온톨로지끼리 겹치지 않는다. id 가 없는 요소(name:…, t0…)만 겹칠 수 있고, cytoscape 는 같은 id 를 두 번 넣지 못하니 미리 비운다.
+      if ([...nodeDefs, ...edgeDefs].some((d) => cy.getElementById(String(d.data.id)).nonempty())) removeShown(cy);
+      fill(cy, nodeDefs, 0, (c) => fill(c, edgeDefs, 0, place));
+    });
+
+    return () => {
+      cancelStep?.();
+      release();
+    };
+  }, [elements, applyFilter, deferCanvasWork, ontologyId]);
 
   // 필터 변경 → 숨김 클래스만 바꾸고 재배치. 첫 렌더·요소 변경과 같은 렌더에서는 요소 effect 의 예약이
   // 최신 필터를 읽어 적용하므로(layoutPendingRef) 여기서는 아무것도 하지 않는다(레이아웃 중복 방지).
@@ -755,9 +919,9 @@ export default function SchemaGraph({
       // 예약한 뒤 요소가 다시 바뀌었으면 요소 콜백에 맡긴다 — 여기서 돌면 곧 지울 옛 그래프를 배치해 두 번 돌게 된다.
       if (layoutPendingRef.current) return;
       applyFilter(cy, isTypeActive);
-      layoutVisible(cy);
+      layoutUnfiltered(cy, true);
     });
-  }, [isTypeActive, applyFilter, layoutVisible, deferCanvasWork]);
+  }, [isTypeActive, applyFilter, deferCanvasWork]);
 
   // read 모드에서는 cy의 tap-자체선택을 꺼 둔다(리뷰 MIN-3) — cytoscape는 autounselectify가 꺼져
   // 있으면(기본값) tap만으로도 스스로 :selected를 건다. 노드는 read 모드에서 드릴다운으로 TabsContent가
@@ -791,6 +955,7 @@ export default function SchemaGraph({
     // 생성이 조건부가 되거나 실패하면 이 순서가 "읽기 모드 캔버스 위에 인라인 입력이 남는" 결함을
     // 조용히 되살릴 수 있다.
     if (!editing) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 캔버스 제스처(외부 시스템) 정리와 함께 닫는다. 렌더 조건도 editing 을 함께 본다.
       setPendingConnection(null);
       setPendingRename(null);
       setPendingCreate(null);

@@ -45,12 +45,33 @@ interface LayoutProbe {
   stops: number[];
   /** cy.destroy() 가 불린 순간의 starts(아직 안 불렸으면 null) */
   startsAtDestroy: number | null;
-  /** 첫 layoutstart 전에 일어난 render 시점의 노드 수 목록 — 0 이 아니면 배치 안 된(겹친) 노드를 그린 것이다. */
+  /** 첫 layoutstart 전에 일어난 render 시점의 «그려진»(:visible) 노드 수 목록 — 0 이 아니면 배치 안 된(겹친) 노드를 그린 것이다. 숨긴 채 넣은 노드(WD-1722)는 그려지지 않는다. */
   nodesAtRender: number[];
+  /** 노드 추가를 같은 작업(마이크로태스크 전)끼리 묶은 크기 목록 — 첫 채우기가 여러 작업에 나뉘었는지 본다(WD-1722). */
+  addChunks: number[];
+  /** 'reveal' 조작이 칩을 누른 순간의 기록(아직 안 눌렸으면 null) — fillingAtClick 은 그때 아직 가려진 노드 수(0 보다 커야 드러내기 도중), chipMissing 은 칩이 아직 없었는지. */
+  reveal: { fillingAtClick: number; chipMissing: boolean } | null;
+  /** 시험이 같은 cy 기록이 이어지는지(다시 마운트되지 않았는지) 표시하려고 직접 넣는 값. */
+  sameCy?: boolean;
 }
 
-/** 첫 배치가 돌기 전에 끼어드는 조작 — 'filter': Type50 칩 누르기, 'leave': 「그래프 탐색」 탭으로 떠나기. */
-type EarlyAction = 'filter' | 'leave';
+/** 실제 서버처럼 다른 온톨로지와 타입·관계 id 가 겹치지 않는 대형 스키마 — 팩토리는 늘 1부터 매겨 그대로 두 개를 쓰면 겹친다. */
+function schemaWithDistinctIds(typeCount: number, offset: number) {
+  const schema = createLargeOntologySchema(typeCount, 1);
+  return {
+    ...schema,
+    entities: schema.entities.map((e) => ({ ...e, id: e.id! + offset })),
+    relations: schema.relations.map((r) => ({
+      ...r,
+      id: r.id! + offset,
+      subjectTypeId: r.subjectTypeId! + offset,
+      objectTypeId: r.objectTypeId! + offset,
+    })),
+  };
+}
+
+/** 끼어드는 조작 — 'filter': 첫 배치 전에 Type31 칩 누르기, 'leave': 첫 배치 전에 「그래프 탐색」 탭으로 떠나기, 'reveal': 첫 드러내기 청크에서 동기로 Type31 칩 누르기. */
+type EarlyAction = 'filter' | 'leave' | 'reveal';
 
 /**
  * cy 가 만들어지는 순간(window.__ontologySchemaCy 대입)에 리스너를 단다 — 페이지 스크립트보다 먼저 깔아 첫 배치까지 놓치지 않는다.
@@ -62,11 +83,17 @@ type EarlyAction = 'filter' | 'leave';
 async function installLayoutProbe(page: Page, action?: EarlyAction) {
   await page.addInitScript((early) => {
     type Cy = {
-      on: (evt: string, fn: () => void) => void;
+      on: ((evt: string, fn: () => void) => void) & ((evt: string, sel: string, fn: () => void) => void);
       nodes: (sel?: string) => { length: number };
       destroy: () => void;
     };
     const w = window as unknown as Record<string, unknown>;
+    // 칩 텍스트는 「타입명」 뒤에 개수 배지가 공백 없이 붙어 textContent 로는 Type3 와 Type31 이 갈리지 않는다 — 이름 span 을 본다.
+    // WD-1722: 타입 필터는 첫 렌더에 앞 40행만 그리고 나머지는 미뤄진 렌더에서 채운다 — 끼어드는 조작은 첫 40행 안의 칩(Type31 — 첫 그룹 exact 의 홀수 id)을 쓴다.
+    const findChip = () =>
+      Array.from(document.querySelectorAll('[data-testid="type-filter-list"] button')).find((b) =>
+        Array.from(b.querySelectorAll('span')).some((sp) => sp.textContent === 'Type31'),
+      ) as HTMLButtonElement | undefined;
     let current: Cy | undefined;
     const nativeRaf = window.requestAnimationFrame.bind(window);
     const nativeCancel = window.cancelAnimationFrame.bind(window);
@@ -93,16 +120,40 @@ async function installLayoutProbe(page: Page, action?: EarlyAction) {
         // cy 생성은 요소 effect 보다 먼저라, 여기서 붙잡으면 배치 예약이 확실히 대기한다.
         if (early === 'leave') held ??= new Map();
         const myHold = (hold += 1);
-        const probe: LayoutProbe = { starts: 0, stops: [], startsAtDestroy: null, nodesAtRender: [] };
+        const probe: LayoutProbe = { starts: 0, stops: [], startsAtDestroy: null, nodesAtRender: [], addChunks: [], reveal: null };
+        let pendingAdds = 0;
+        cy.on('add', 'node', () => {
+          if (pendingAdds === 0) {
+            queueMicrotask(() => {
+              probe.addChunks.push(pendingAdds);
+              pendingAdds = 0;
+            });
+          }
+          pendingAdds += 1;
+        });
         w.__wd1699Probe = probe;
         cy.on('render', () => {
-          if (probe.starts === 0) probe.nodesAtRender.push(cy.nodes().length);
+          if (probe.starts === 0) probe.nodesAtRender.push(cy.nodes(':visible').length);
         });
         cy.on('layoutstart', () => {
           probe.starts += 1;
         });
         cy.on('layoutstop', () => {
           probe.stops.push(cy.nodes('.filtered-out').length);
+        });
+        cy.on('class', 'node', () => {
+          if (early !== 'reveal' || probe.reveal || probe.stops.length === 0) return; // 배치 전의 class 변화는 빼고, 한 번만 누른다
+          // 'reveal': 첫 드러내기 청크(배치 뒤 첫 class 변화)에서 동기로 칩을 누른다 — 프레임을 기다리면 드러내기가 이미 끝날 수 있다.
+          // 첫 40행 안의 칩(Type31)을 쓴다 — 나머지 행은 미뤄진 렌더에서 채워져 늦게 생긴다.
+          // 칩은 이 시점에 이미 있어야 한다(앞쪽 행 먼저 그리기) — 없으면 다음 프레임을 기다리지 않고 기록해 테스트가 실패하게 한다.
+          const chip = findChip();
+          if (!chip) {
+            probe.reveal = { fillingAtClick: -1, chipMissing: true };
+            return;
+          }
+          // 누르는 순간 아직 가려진(채우는 중) 노드 수 — 0 보다 커야 «드러내기 도중»이다.
+          probe.reveal = { fillingAtClick: cy.nodes('.schema-filling').length, chipMissing: false };
+          chip.click();
         });
         const destroy = cy.destroy;
         cy.destroy = function (this: Cy) {
@@ -118,12 +169,9 @@ async function installLayoutProbe(page: Page, action?: EarlyAction) {
         };
       },
     });
-    if (!early) return;
+    if (!early || early === 'reveal') return;
     const tick = () => {
-      // 칩 텍스트는 「타입명」 뒤에 개수 배지가 공백 없이 붙어 textContent 로는 Type5 와 Type50 이 갈리지 않는다 — 이름 span 을 본다.
-      const chip = Array.from(document.querySelectorAll('[data-testid="type-filter-list"] button')).find((b) =>
-        Array.from(b.querySelectorAll('span')).some((sp) => sp.textContent === 'Type50'),
-      ) as HTMLButtonElement | undefined;
+      const chip = findChip();
       // 탭을 바꾸면 SchemaGraph 가 곧바로 언마운트된다(온톨로지 전환은 새 스키마를 받은 뒤라 첫 배치보다 늦다).
       const tab = Array.from(document.querySelectorAll('[role="tab"]')).find((t) => t.textContent === '그래프 탐색');
       if (!current || !chip || !tab) {
@@ -243,6 +291,7 @@ test.describe('지식 모델 대형 스키마 — 리사이즈 재그리기는 �
   });
 });
 
+// 판정 근거(WD-1722 추가): 첫 채우기를 프레임마다 나누는 순서와 드러내기 도중 칩 조작도 같은 rAF·타이머 순서에 달린다.
 // 판정 근거(WD-1699): 요소 반영이 페인트 뒤 작업으로 미뤄지는 순서와 그 사이 필터·언마운트가 끼어드는 경합은 실제 브라우저의 rAF·타이머 순서에 달렸다 — happy-dom 으로 재현·측정할 수 없다. E2E 유지.
 test.describe('지식 모델 대형 스키마 — 요소 반영과 배치는 페인트 뒤의 한 작업에서 돈다 (WD-1699)', { tag: '@layout' }, () => {
   test('마운트 뒤 배치가 정확히 1회 돌아 노드가 쌓이지 않고, 수정 모드로 바꿔도 다시 돌지 않는다', async ({ authenticatedPage: page }) => {
@@ -273,11 +322,214 @@ test.describe('지식 모델 대형 스키마 — 요소 반영과 배치는 페
     expect(nodesAtRender.length).toBeGreaterThanOrEqual(1);
     expect(Math.max(...nodesAtRender)).toBe(0);
 
-    expect(await evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
+    // 드러내기는 배치 뒤 프레임마다 이어지므로(WD-1722) 끝날 때까지 기다린다.
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
     await waitForMountRefit(page);
     const target = await pickClickableNode(page);
     await page.mouse.click(target.x, target.y);
     await expect(page.getByTestId('type-detail-panel').getByRole('heading', { level: 2, name: target.label })).toBeVisible();
+  });
+
+  // WD-1722: 첫 채우기는 프레임마다 나눠 한 작업에 노드 30개 넘게 넣지 않는다.
+  test('첫 채우기는 노드를 30개 이하씩 여러 작업에 나눠 넣는다 (WD-1722)', async ({ authenticatedPage: page }) => {
+    await installLayoutProbe(page);
+    await openLargeSchema(page);
+    await expect.poll(async () => (await readProbe(page)).stops.length).toBe(1);
+    const { addChunks } = await readProbe(page);
+    expect(addChunks.length).toBeGreaterThanOrEqual(2);
+    expect(Math.max(...addChunks)).toBeLessThanOrEqual(30);
+    expect(addChunks.reduce((a, b) => a + b, 0)).toBe(LARGE_TYPE_COUNT);
+  });
+
+  // WD-1722: 드러내기가 끝난 뒤 재맞춤(수정 모드로 컨테이너가 줄어듦)이 모든 노드에 맞춘다. 드러내기 도중 재맞춤이 일부에만 맞추는 경합은 프레임 타이밍에 달려 결정적으로 재현할 수 없어 끝난 뒤 결과만 고정한다.
+  test('드러내기가 끝난 뒤 재맞춤은 필터로 꺼지지 않은 모든 노드에 맞춘다 (WD-1722)', async ({ authenticatedPage: page }) => {
+    await installLayoutProbe(page);
+    await openLargeSchema(page);
+    await expect.poll(async () => (await readProbe(page)).stops.length).toBe(1);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
+    await waitForMountRefit(page);
+    await expectRefitOnEditMode(page);
+    await waitForMountRefit(page);
+    // 타입 200개는 최소 배율(0.2)에 걸려 일부가 캔버스 밖일 수 있어 «모두 안에 있다» 대신 «전체에 맞춘 카메라와 같다»로 본다.
+    const { before, fitted } = await evalCy(page, (cy) => {
+      const before = { zoom: cy.zoom(), x: cy.pan().x, y: cy.pan().y };
+      cy.fit(cy.elements().not('.filtered-out'), 40);
+      return { before, fitted: { zoom: cy.zoom(), x: cy.pan().x, y: cy.pan().y } };
+    });
+    expect(before.zoom).toBeCloseTo(fitted.zoom, 3);
+    expect(Math.abs(before.x - fitted.x)).toBeLessThan(2);
+    expect(Math.abs(before.y - fitted.y)).toBeLessThan(2);
+  });
+
+  // WD-1722: 드러내기 도중 끈 칩은 드러내기가 filtered-out 을 덮지 않는다(클래스가 다르다).
+  test('드러내기 도중 칩을 눌러 끈 타입은 다 드러난 뒤에도 숨어 있다 (WD-1722)', async ({ authenticatedPage: page }) => {
+    await installLayoutProbe(page, 'reveal');
+    // 칩을 화면이 뜨자마자 끄므로 data-node-count(필터 반영 값)가 전체 수인 순간을 기다리는 openLargeSchema 대신 직접 연다.
+    await mockLargeSchema(page);
+    await page.goto('/knowledge-graph/model');
+    // 클릭이 드러내기 도중에 일어났는지(아직 채우는 중인 노드가 남아 있었는지) 확인한다.
+    await expect.poll(async () => (await readProbe(page))?.reveal ?? null).not.toBeNull();
+    const click = (await readProbe(page)).reveal;
+    expect(click?.chipMissing).toBe(false);
+    expect(click?.fillingAtClick).toBeGreaterThan(0);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes('.schema-filling').length)).toBe(0);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT - 1);
+    await page.waitForTimeout(500);
+    expect(await evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT - 1);
+    expect(await evalCy(page, (cy) => cy.getElementById('31').hasClass('filtered-out'))).toBe(true);
+  });
+
+  // WD-1722: 같은 화면에서 다른 큰 온톨로지로 바꿔도 그 온톨로지의 첫 채우기는 다시 나뉜다(한 번 채운 뒤 filledRef 가 남아 한 작업으로 돌던 결함).
+  test('큰 온톨로지에서 다른 큰 온톨로지로 바꿔도 두 번째 채우기가 30개 이하씩 나뉜다 (WD-1722)', async ({ authenticatedPage: page }) => {
+    const SECOND_COUNT = 150;
+    await installLayoutProbe(page);
+    await openLargeSchema(page);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
+    // 두 번째 온톨로지(id=2, 목록 모킹은 기본)를 다른 크기의 대형 스키마로 덮는다.
+    await mockApi(page, 'GET', '/api/v1/ontology/2', createLargeOntologySchema(SECOND_COUNT, 1));
+    const select = async (name: RegExp) => {
+      await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+      await page.getByRole('option', { name }).click();
+    };
+
+    // 2 로 갔다가 캐시된 1 로 돌아온다 — 로딩 없이 바로 바뀌어 캔버스(cy)가 그대로 남는 전환이라, 한 번 채운 뒤의 재진입 경로를 정확히 겨눈다.
+    await select(/건축물 대장/);
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(SECOND_COUNT));
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(SECOND_COUNT);
+    const chunksBefore = (await readProbe(page)).addChunks.length;
+    await page.evaluate(() => {
+      (window as unknown as { __wd1699Probe: LayoutProbe }).__wd1699Probe.sameCy = true;
+    });
+    await select(/화재조사 보고서/);
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(LARGE_TYPE_COUNT));
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
+
+    // 전환 뒤에 쌓인 청크만 본다. 같은 cy 기록이 이어졌는지(sameCy)도 확인해 시험이 «다시 마운트» 경로로 새지 않게 한다.
+    const probe = await readProbe(page);
+    expect(probe.sameCy).toBe(true);
+    const chunks = probe.addChunks.slice(chunksBefore);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    expect(Math.max(...chunks)).toBeLessThanOrEqual(30);
+    expect(chunks.reduce((a, b) => a + b, 0)).toBe(LARGE_TYPE_COUNT);
+  });
+
+  // WD-1722: 채우는 동안 빈 캔버스 대신 이전 그래프를 배치 직전까지 남긴다 — 다만 새 온톨로지에 없는 타입이라 눌러도 반응하지 않는다.
+  test('큰 온톨로지끼리 바꾸면 새 노드를 다 채울 때까지 이전 그래프가 보이고, 그동안은 눌리지 않는다 (WD-1722)', async ({ authenticatedPage: page }) => {
+    const SECOND_COUNT = 150;
+    const ID_OFFSET = 1000;
+    await installLayoutProbe(page);
+    await openLargeSchema(page);
+    await waitForSchemaCanvas(page);
+    await mockApi(page, 'GET', '/api/v1/ontology/2', schemaWithDistinctIds(SECOND_COUNT, ID_OFFSET));
+    const select = async (name: RegExp) => {
+      await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+      await page.getByRole('option', { name }).click();
+    };
+    // 두 번째를 한 번 열어 캐시해 두고 첫 번째로 돌아온다 — 다음 전환은 로딩 없이 같은 캔버스에서 일어난다.
+    await select(/건축물 대장/);
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(SECOND_COUNT));
+    await waitForSchemaCanvas(page);
+    await select(/화재조사 보고서/);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
+
+    // 새 노드·엣지가 들어올 때마다 그 순간 보이는 이전 그래프(id 1000 미만)의 노드 수를 적고, 이전 그래프의 노드 하나를 누른다.
+    await evalCy(page, (cy, win) => {
+      win.__wd1722Visible = [];
+      cy.on('add', 'node, edge', () => {
+        win.__wd1722Visible.push(cy.nodes('[entityId < 1000]:visible').length);
+        cy.getElementById('7').emit('tap');
+      });
+    });
+    await select(/건축물 대장/);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(SECOND_COUNT);
+
+    const visible = await evalCy<number[]>(page, (_cy, win) => win.__wd1722Visible);
+    expect(visible.length).toBeGreaterThan(SECOND_COUNT); // 노드에 더해 엣지를 넣는 동안까지
+    expect(new Set(visible)).toEqual(new Set([LARGE_TYPE_COUNT]));
+    await expect(page.getByTestId('type-detail-panel')).toHaveCount(0);
+    // 다 바뀐 뒤에는 다시 눌린다.
+    await evalCy(page, (cy) => cy.getElementById('1007').emit('tap'));
+    await expect(page.getByTestId('type-detail-panel').getByRole('heading', { level: 2, name: 'Type7' })).toBeVisible();
+  });
+
+  // WD-1722: 채우다 말고 돌아오면 캔버스에는 원래 그래프가 아직 보인다 — 비우고 처음부터 채우지 않는다.
+  test('다른 큰 온톨로지를 채우는 도중 원래 온톨로지로 돌아와도 캔버스가 비지 않는다 (WD-1722)', async ({ authenticatedPage: page }) => {
+    const ID_OFFSET = 1000;
+    await installLayoutProbe(page);
+    await openLargeSchema(page);
+    await waitForSchemaCanvas(page);
+    await mockApi(page, 'GET', '/api/v1/ontology/2', schemaWithDistinctIds(150, ID_OFFSET));
+    const select = async (name: RegExp) => {
+      await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+      await page.getByRole('option', { name }).click();
+    };
+    // 둘 다 캐시해 두고 첫 번째에서 시작한다.
+    await select(/건축물 대장/);
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '150');
+    await waitForSchemaCanvas(page);
+    await select(/화재조사 보고서/);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
+
+    await evalCy(page, (cy, win) => {
+      // 채우기 한 단계(한 프레임)를 늦춰, 사람이 고르는 속도로도 채우는 도중에 돌아올 수 있게 한다.
+      const nativeRaf = win.requestAnimationFrame.bind(win);
+      const nativeCancel = win.cancelAnimationFrame.bind(win);
+      const real = new Map<number, number>(); // 돌려준 음수 id → 지금 걸려 있는 진짜 id(타이머 → rAF). 취소가 그대로 먹게 한다.
+      let id = -1;
+      win.requestAnimationFrame = (cb: FrameRequestCallback) => {
+        const own = id--;
+        real.set(own, win.setTimeout(() => real.has(own) && real.set(own, nativeRaf((t: number) => real.delete(own) && cb(t))), 200));
+        return own;
+      };
+      win.cancelAnimationFrame = (handle: number) => {
+        // 타이머 단계면 위의 has 검사로 걸러지고, rAF 단계면 진짜 rAF 를 취소한다.
+        const inner = real.get(handle);
+        if (real.delete(handle)) nativeCancel(inner);
+        else nativeCancel(handle);
+      };
+      win.__wd1722Drawn = [];
+      cy.on('render', () => win.__wd1722Drawn.push(cy.nodes(':visible').length));
+    });
+    await select(/건축물 대장/);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes('.schema-filling').length)).toBeGreaterThan(0);
+    await select(/화재조사 보고서/);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes().length)).toBe(LARGE_TYPE_COUNT);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
+
+    const probe = await readProbe(page);
+    expect(probe.addChunks.at(-1)).toBe(LARGE_TYPE_COUNT); // 조금씩이 아니라 한 작업으로 바꿨다
+    const drawn = await evalCy<number[]>(page, (_cy, win) => win.__wd1722Drawn);
+    expect(Math.min(...drawn)).toBeGreaterThan(0);
+  });
+
+  // WD-1722: 배치·맞춤을 마친 뒤에는 「다 채움」이다 — 드러내는 도중 요소가 다시 만들어져도 처음부터 조금씩 채우지 않는다.
+  test('드러내는 도중 테마가 바뀌어도 그래프를 처음부터 다시 채우지 않고 한 번에 바꾼다 (WD-1722)', async ({ authenticatedPage: page }) => {
+    await installLayoutProbe(page);
+    await mockLargeSchema(page);
+    // 첫 드러내기(배치 뒤 첫 class 변화)에서 테마를 바꾼다(next-themes 의 storage 동기화). 그 순간 아직 가려진 노드 수를 적는다.
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const tick = () => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const cy = w.__ontologySchemaCy as any;
+        const probe = w.__wd1699Probe as { stops: number[] } | undefined;
+        if (!cy || !probe) return void requestAnimationFrame(tick);
+        cy.on('class', 'node', () => {
+          if (probe.stops.length === 0 || w.__wd1722Filling !== undefined) return;
+          w.__wd1722Filling = cy.nodes('.schema-filling').length;
+          window.dispatchEvent(new StorageEvent('storage', { key: 'theme', newValue: 'dark' }));
+        });
+      };
+      requestAnimationFrame(tick);
+    });
+    await page.goto('/knowledge-graph/model');
+
+    await expect(page.locator('html')).toHaveClass(/dark/);
+    // 배치 이벤트는 처음 1회 + 다시 만든 1회.
+    await expect.poll(async () => (await readProbe(page)).stops.length).toBe(2);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT);
+    expect(await evalCy<number>(page, (_cy, win) => win.__wd1722Filling)).toBeGreaterThan(0); // 선행 조건: 드러내는 도중이었다
+    expect((await readProbe(page)).addChunks.at(-1)).toBe(LARGE_TYPE_COUNT);
   });
 
   test('선택한 타입의 이름이 바뀌어 요소를 다시 만들어도 끝난 뒤 그 노드가 선택돼 있다', async ({ authenticatedPage: page }) => {
@@ -341,7 +593,7 @@ test.describe('지식 모델 대형 스키마 — 요소 반영과 배치는 페
     const probe = await readProbe(page);
     expect(probe.starts).toBe(2);
     expect(probe.stops).toEqual([0, 1]);
-    expect(await evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT - 1);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT - 1);
   });
 
   test('배치가 끝나기 전에 타입 필터 칩을 눌러도 배치는 필터를 반영해 1회만 돈다', async ({ authenticatedPage: page }) => {
@@ -355,11 +607,11 @@ test.describe('지식 모델 대형 스키마 — 요소 반영과 배치는 페
     await expect.poll(async () => (await readProbe(page)).stops.length).toBeGreaterThanOrEqual(1);
     await page.waitForTimeout(500); // 늦게 도는 중복 배치가 없는지 확인하는 부재 확인
     const probe = await readProbe(page);
-    // 필터 effect 가 따로 배치하지 않고 예약된 요소 콜백에 맡기면 배치는 1회뿐이고, 그 배치는 이미 Type50 이 숨은 상태에서 돈다.
+    // 필터 effect 가 따로 배치하지 않고 예약된 요소 콜백에 맡기면 배치는 1회뿐이고, 그 배치는 이미 Type31 이 숨은 상태에서 돈다.
     expect(probe.starts).toBe(1);
     expect(probe.stops).toEqual([1]);
     await expectNodesPlaced(page);
-    expect(await evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT - 1);
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(LARGE_TYPE_COUNT - 1);
 
     // 필터가 대기 중에 바뀐 뒤에도 재맞춤은 살아 있다.
     await expectRefitOnEditMode(page);

@@ -2,6 +2,12 @@ import type cytoscape from 'cytoscape';
 
 import { graphChrome, nodeTintAlpha } from '@/lib/ontology-colors';
 
+/** WD-1722: 첫 채우기 중 아직 드러내지 않은 요소 클래스 — 숨긴 채 넣어 배치 전 겹친 노드가 비치지 않게 한다. */
+export const SCHEMA_FILLING = 'schema-filling';
+
+/** WD-1281: 타입 필터로 꺼진 요소 클래스 — 스타일시트(display:none)와 필터 적용·배치·재맞춤이 같은 이름을 쓴다. */
+export const FILTERED_OUT = 'filtered-out';
+
 // 스키마 그래프 스타일시트 — 타입 노드는 data(bg)=불투명 base 색(옅기는 background-opacity = nodeTintAlpha),
 // data(border)=윤곽선, data(text)=대비 텍스트. bg 에 rgba 를 넣지 않는다 — cytoscape 가 알파를 버린다(WD-1070). 엣지는 크롬 색.
 // 크롬 색은 InstanceGraph와 공유하는 단일 소스(ontology-colors.ts)에서 가져온다 (#377).
@@ -69,6 +75,8 @@ export function buildStylesheet(isDark: boolean, background?: string): cytoscape
     { selector: 'edge:selected', style: { 'line-color': c.ring, 'target-arrow-color': c.ring, width: 2.5 } },
     // WD-1281: 타입 필터로 꺼진 노드·엣지 — 요소를 지우지 않고 숨김 클래스만 붙여 칩 토글 비용을 줄인다.
     // 반드시 마지막에 둔다(다른 규칙의 display 보다 우선해야 한다).
-    { selector: '.filtered-out', style: { display: 'none' } },
+    { selector: `.${FILTERED_OUT}`, style: { display: 'none' } },
+    // WD-1722: 채우는 중 — visibility:hidden 은 크기를 유지해 배치는 맞고 그려지지 않는다. filtered-out 과 클래스가 달라 서로 덮지 않는다.
+    { selector: `.${SCHEMA_FILLING}`, style: { visibility: 'hidden' } },
   ];
 }

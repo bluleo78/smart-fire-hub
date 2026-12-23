@@ -1983,6 +1983,8 @@ export default function OntologyPage() {
             // 스키마 탭은 검색어 입력 자체가 불가능하니 항상 빈 문자열(=전체 개수)로 둔다.
             search={tab === 'instance' ? search : ''}
             palette={typePalette}
+            // WD-1722: 온톨로지가 바뀌면 캐시된 목록이라도 앞쪽 행부터 그린다.
+            listKey={effectiveOntologyId}
             searchInputRef={typeFilterInputRef}
             // WD-1697: 지식 모델 탭에서만 검색어를 받는다 — 그래프 탐색 탭에는 SchemaGraph 가 없어 쓸 데가 없고,
             // 입력마다 페이지 전체를 다시 그릴 이유도 없다. 탭을 떠나면 콜백이 사라지며 패널이 ''로 정리하고,
@@ -2116,6 +2118,8 @@ export default function OntologyPage() {
                         // WD-1697: 패널·아웃라인의 검색어 — 검색 결과 개수 낭독과 sr-only 요약에 반영한다.
                         typeSearch={modelTypeSearch}
                         relationSearch={modelRelationSearch}
+                        // WD-1722: 온톨로지가 바뀌면 큰 스키마의 첫 채우기를 다시 프레임마다 나눈다.
+                        ontologyId={effectiveOntologyId}
                         resetFocusRef={modelResetFocusRef}
                         editing={showEditor}
                         selected={modelSelected}

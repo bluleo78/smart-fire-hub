@@ -29,6 +29,14 @@ describe('SchemaGraph buildStylesheet', () => {
     expect(edgeRule?.style['min-zoomed-font-size']).toBe(4);
   });
 
+  // WD-1722: 채우는 중 클래스는 크기를 유지한 채 숨기고(visibility), 맨 끝 — filtered-out 바로 뒤 — 에 둔다.
+  it('채우는 중 클래스는 visibility:hidden 이고 filtered-out 규칙 바로 뒤 맨 끝에 있다', () => {
+    const stylesheet = buildStylesheet(false) as Array<{ selector: string; style: Record<string, unknown> }>;
+    const last = stylesheet[stylesheet.length - 1];
+    expect(last).toEqual({ selector: '.schema-filling', style: { visibility: 'hidden' } });
+    expect(stylesheet[stylesheet.length - 2].selector).toBe('.filtered-out');
+  });
+
   // #507: 엣지 라벨 배경(text-background-color)이 리터럴 고정값이 아니라 실제 페이지 배경
   // (--background 계산값)을 따라가는지 확인 — 테마 컬러(indigo/ocean/sunset)마다 달라지는 값이다.
   it('background 인자를 넘기면 엣지 라벨 배경이 그 값을 따른다', () => {
