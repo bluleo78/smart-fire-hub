@@ -1606,6 +1606,47 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '1');
   });
 
+  // WD-1737: 패널을 연 채 다른 타입을 열면 닫을 때 돌아갈 자리도 마지막으로 연 항목으로 바뀐다.
+  // 숨은(sr-only) 목록이 초점을 다시 받아 펼쳐지는지는 실제 브라우저에서만 잴 수 있어 E2E(@input)로 지킨다.
+  test('패널을 연 채 다른 타입을 연 뒤 닫으면 초점이 마지막으로 연 타입 항목으로 간다 (WD-1737) @input', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    const schema = createOntologySchema();
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(schema.entities.length));
+
+    const list = page.getByTestId('schema-graph-type-list');
+    const items = list.locator('[data-graph-item]');
+    const panel = page.getByTestId('type-detail-panel');
+    const title = panel.getByRole('heading', { level: 2 });
+    // 목록 항목에 초점을 두고 Enter 로 그 타입의 패널을 연다.
+    const openByKeyboard = async (index: number) => {
+      await items.nth(index).focus();
+      await page.keyboard.press('Enter');
+      // 제목이 실제로 바뀐 것을 먼저 확인해야 뒤의 초점 단언이 옛 패널을 보고 통과하지 않는다.
+      await expect(title).toHaveText(schema.entities[index].type);
+      await expect(title).toBeFocused();
+    };
+
+    await openByKeyboard(0);
+    await openByKeyboard(1);
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(items.nth(1)).toBeFocused();
+    await expect(items.nth(1)).toBeVisible();
+    // sr-only(1px)도 toBeVisible 은 통과하므로, 목록이 실제로 펼쳐졌는지는 폭으로 잰다.
+    await expect.poll(async () => (await list.boundingBox())?.width ?? 0).toBeGreaterThan(200);
+
+    // X 버튼으로 닫아도 같다.
+    await openByKeyboard(0);
+    await openByKeyboard(1);
+    await panel.getByRole('button', { name: '상세 패널 닫기' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(panel).toHaveCount(0);
+    await expect(items.nth(1)).toBeFocused();
+  });
+
   // WD-1680: 좁은 폭(390px)에서는 읽기 상세 패널이 옆이 아니라 아래 시트(높이 65%)로 뜨고 X 로 닫힌다.
   // 컨테이너 쿼리 기하라 happy-dom 으로는 재지 못해 @layout 으로 남긴다.
   test('모바일에서 타입을 누르면 읽기 상세 패널이 아래 시트로 뜨고 X 로 닫힌다 (WD-1680) @layout', async ({
