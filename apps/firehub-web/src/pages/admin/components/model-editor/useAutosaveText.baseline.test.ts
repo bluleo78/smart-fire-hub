@@ -87,4 +87,88 @@ describe('useAutosaveText 기준값', () => {
     await act(async () => result.current.onBlur());
     expect(onCommit).toHaveBeenCalledWith('A3', expect.objectContaining({ baseline }));
   });
+
+  /** 저장마다 결과를 시험이 정하는 입력 칸. fail(n)·succeed(n) 은 n 번째 저장을 실패·성공시킨다 */
+  function renderPending() {
+    const finishes: ((result: string | undefined) => void)[] = [];
+    const onCommit = vi.fn(() => new Promise<string | undefined>((resolve) => finishes.push(resolve)));
+    const { result } = renderHook(() => useAutosaveText('A', onCommit));
+    const save = async (value: string) => {
+      act(() => result.current.onChange(value));
+      await act(async () => result.current.onBlur());
+    };
+    const fail = (n: number) => act(async () => finishes[n](undefined));
+    const succeed = (n: number) => act(async () => finishes[n]('ok'));
+    return { onCommit, save, fail, succeed };
+  }
+
+  // WD-1750: 뒤 저장의 기준값은 앞 저장의 값이다 — 둘 다 실패하면 서버에 있는 것은 처음 본 값이다.
+  it.each([
+    ['앞 저장이 먼저', [0, 1]],
+    ['뒤 저장이 먼저', [1, 0]],
+  ])('겹친 두 저장이 차례로 실패하면 기준값은 처음 본 서버 값이다(%s 실패)', async (_name, order) => {
+    const { onCommit, save, fail } = renderPending();
+    await save('B');
+    await save('C');
+    for (const n of order) await fail(n);
+    await save('D');
+    expect(onCommit).toHaveBeenLastCalledWith('D', expect.objectContaining({ baseline: 'A' }));
+  });
+
+  // WD-1750: 마지막 저장이 실패한 뒤, 앞 저장이 아직 나가 있는 동안 낸 저장도 그 값을 기준으로 한 것이다.
+  it('마지막 저장이 먼저 실패한 뒤 낸 저장까지 모두 실패해도 기준값은 처음 본 서버 값이다', async () => {
+    const { onCommit, save, fail } = renderPending();
+    await save('B');
+    await save('C');
+    await fail(1);
+    await save('D');
+    await fail(0);
+    await fail(2);
+    await save('E');
+    expect(onCommit).toHaveBeenLastCalledWith('E', expect.objectContaining({ baseline: 'A' }));
+  });
+
+  // WD-1750: 같은 값이 두 번 나가 있을 수 있다(B → C → B) — 뒤의 B 가 끝나도 앞의 B 는 아직 나가 있다.
+  it('같은 값의 뒤 저장이 먼저 실패해도 남아 있는 앞 저장에 기댄 것으로 본다', async () => {
+    const { onCommit, save, fail } = renderPending();
+    await save('B');
+    await save('C');
+    await save('B');
+    await fail(2);
+    await fail(1);
+    await save('E');
+    await fail(0);
+    await fail(3);
+    await save('F');
+    expect(onCommit).toHaveBeenLastCalledWith('F', expect.objectContaining({ baseline: 'A' }));
+  });
+
+  // WD-1750: 같은 값이 저장됐으면 서버에 그 값이 있다 — 그 값의 앞 저장이 실패해도 기준값을 내리지 않는다.
+  it('같은 값의 뒤 저장이 성공했으면 앞 저장이 실패해도 기준값은 그 값이다', async () => {
+    const { onCommit, save, fail, succeed } = renderPending();
+    await save('B');
+    await save('C');
+    await save('B');
+    await succeed(2);
+    await save('E');
+    await fail(0);
+    await fail(3);
+    await save('F');
+    expect(onCommit).toHaveBeenLastCalledWith('F', expect.objectContaining({ baseline: 'B' }));
+  });
+
+  // WD-1750: 성공한 저장보다 나중에 낸 같은 값의 저장은 아직 성패를 모른다 — 그것에 기댄 저장이 실패하면 거슬러 올라가야 한다.
+  it('앞 저장의 성공이 나중에 낸 같은 값의 저장까지 빼지 않는다', async () => {
+    const { onCommit, save, fail, succeed } = renderPending();
+    await save('B');
+    await save('C');
+    await save('B');
+    await succeed(0);
+    await save('E');
+    await succeed(1);
+    await fail(2);
+    await fail(3);
+    await save('F');
+    expect(onCommit).toHaveBeenLastCalledWith('F', expect.objectContaining({ baseline: 'C' }));
+  });
 });

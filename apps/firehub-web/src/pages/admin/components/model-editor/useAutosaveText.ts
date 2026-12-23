@@ -3,17 +3,28 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReleaseCell, UpdateOptions } from '@/hooks/queries/useOntologyElement';
 import { useIsMounted } from '@/hooks/useIsMounted';
 
+/**
+ * WD-1750: 보낸 저장 하나. 겹친 저장은 앞 저장의 값을 기준값으로 삼으므로, 그 앞 저장(basedOn)이 실패하면
+ * 서버에 있는 값은 앞 저장의 기준값(baseline)이다.
+ */
+interface SentSave {
+  value: string;
+  baseline: string;
+  basedOn?: SentSave;
+  failed?: boolean;
+}
+
 // 자동 저장 디바운스 간격 — 매 키 입력마다 PATCH를 보내지 않기 위한 유예 시간(브리프 Step 2~4).
 export const AUTOSAVE_DEBOUNCE_MS = 400;
 
 /**
  * onCommit 에 함께 넘기는 맥락(WD-1671) — baseline 은 이 칸에서 마지막으로 본 서버 값(요청의 기준값 expected 로 싣는다),
  * options 는 그대로 수정 훅에 넘긴다: onReload 는 충돌 창의 「다시 불러오기」 뒤 입력값을 서버 값으로 맞추고(내 입력 버림),
- * onClaim 은 「이 칸이 값을 들고 있다」를 알려 놓아 주는 함수를 받는다(WD-1734). 고른 값(commitValue)이면 거부됐을 때 되돌리는 onRejected 도 싣는다.
+ * onClaim 은 「이 칸이 값을 들고 있다」를 알려 놓아 주는 함수를 받는다(WD-1734). onSaved 는 뒤늦게 저장된 값으로 기준값을 올린다(WD-1750). 고른 값(commitValue)이면 거부됐을 때 되돌리는 onRejected 도 싣는다.
  */
 export interface AutosaveCommitContext {
   baseline: string;
-  options: Required<Pick<UpdateOptions, 'onReload' | 'onClaim'>> & Pick<UpdateOptions, 'onRejected'>;
+  options: Required<Pick<UpdateOptions, 'onReload' | 'onClaim' | 'onSaved'>> & Pick<UpdateOptions, 'onRejected'>;
 }
 
 /**
@@ -94,10 +105,15 @@ export function useAutosaveText(
     setBaseline(serverValueRef.current);
   }, []);
 
-  // WD-1734: 이 칸이 마지막으로 낸 저장이 아직 안 끝났으면 그 표식. 앞선 저장이 남아 있는 것(pendingCount)과 가른다
-  const latestSaveRef = useRef<object | null>(null);
   // WD-1734: 마지막 저장을 놓는 함수. 언마운트 뒤에 발화한 디바운스 저장은 들고 있을 칸이 없으니 받자마자 놓는다.
   const releaseRef = useRef<ReleaseCell | null>(null);
+  // WD-1750: 아직 응답이 없는 저장(보낸 순서) — 새 저장의 기준값이 그중 하나의 값이면 가장 나중 것에 기댄 것이다.
+  // 마지막 저장만 보면 마지막 저장이 먼저 끝난 뒤 낸 저장이, 아직 나가 있는 앞 저장에 기댄 것을 놓친다.
+  // 같은 값이 두 번 나가 있을 수 있어(B → C → B) 값별 하나가 아니라 모두 담는다
+  const inflightSavesRef = useRef(new Set<SentSave>());
+  // 이 칸이 마지막으로 낸 저장(끝나도 남는다). 아직 나가 있는지는 inflightSavesRef 로 본다 — 앞선 저장이 남아 있는 것(pendingCount)과
+  // 가른다(WD-1734). 또 뒤늦게 「재시도」·「덮어쓰기」로 저장된 것이 이 칸의 마지막 값인지 가른다(WD-1750)
+  const lastSentRef = useRef<SentSave | null>(null);
   const isMounted = useIsMounted();
   const onClaim = useCallback((release: ReleaseCell) => {
     releaseRef.current = release;
@@ -125,6 +141,66 @@ export function useAutosaveText(
     }
   }
 
+  // 값을 실제로 보내고 결과를 입력 칸 상태에 반영한다 — commit 과 되돌린 값의 다시 저장(restore, WD-1750)이 함께 쓴다.
+  // serverHas 는 실패했을 때 서버에 있다고 볼 값이다. 보통은 마지막으로 관측한 서버 값(prevServerValue)이다. serverValue
+  // 파라미터를 직접 쓰지 않는 이유는 exhaustive-deps 가 deps 에 요구해 서버 값이 바뀔 때마다 재생성되기 때문이다.
+  // WD-1750: 되돌린 값의 다시 저장은 앞 요청이 성공한 직후라 관측한 값이 아직 낡았다 — 성공한 요청의 값을 넘긴다. 안 그러면
+  // 실패한 입력이 편집 없음으로 보여, 뒤늦게 캐시에 들어온 버린 값이 되돌린 입력을 덮는다.
+  const send = useCallback((value: string, sentBaseline: string, picked: boolean, serverHas: string) => {
+    // 요청이 나가는 동안 겹친 다음 저장은 보낸 값을 기준으로 삼는다(실패하면 되돌린다).
+    setCommitted(value);
+    setBaseline(value);
+    // (#484) 요청을 던지는 시점에 카운트를 올리고, 응답(성공/실패 불문)이 오면 내린다 — try/finally로
+    // 감싸 onCommit이 예외를 던져도(네트워크 단절 등) 카운트가 영원히 걸려 있지 않게 한다.
+    setPendingCount((n) => n + 1);
+    const inflight = inflightSavesRef.current;
+    const basedOn = [...inflight].reverse().find((earlier) => earlier.value === sentBaseline);
+    const save: SentSave = { value, baseline: sentBaseline, basedOn };
+    inflight.add(save);
+    lastSentRef.current = save;
+    // WD-1750: 실패해 기준값을 내린 뒤 저장됐으면 다시 올린다 — 그사이 이어 친 값이 낡은 기준값을 실어 거짓 409 를 받지 않게.
+    // 더 새 저장을 냈으면 기준값은 그 저장의 것이다
+    const onSaved = () => {
+      if (lastSentRef.current === save) setBaseline(value);
+    };
+    void (async () => {
+      try {
+        const onRejected = picked ? reset : undefined;
+        const result = await onCommit(value, { baseline: sentBaseline, options: { onReload: reset, onClaim, onSaved, onRejected } });
+        if (result !== undefined) {
+          // WD-1750: 이 값은 서버에 있다 — 같은 값의 앞 저장이 실패해도 새 저장의 기준값을 내리지 않게 함께 뺀다.
+          // 이번 저장보다 나중에 낸 같은 값의 저장은 성패를 아직 모르므로 남긴다(Set 은 보낸 순서라 자기에서 멈춘다).
+          // 이미 빠졌으면(나중 저장이 먼저 성공) 앞의 것도 그때 함께 빠졌다.
+          if (inflight.has(save)) {
+            for (const other of inflight) {
+              if (other.value === value) inflight.delete(other);
+              if (other === save) break;
+            }
+          }
+          // 저장된 값은 거슬러 볼 일이 없다 — 이어진 앞 저장들을 붙들지 않게 끊는다
+          save.basedOn = undefined;
+        } else {
+          // 실패 — 이 값을 dirty로 되돌려 다음 blur/디바운스가 재시도하게 한다. 함수형 업데이트로
+          // 감싸는 이유: 그 사이 사용자가 또 편집해 committed가 이미 더 앞으로 갔다면(current !== value)
+          // 그 최신 상태를 덮어쓰지 않기 위해서다.
+          // 되돌릴 값은 "직전 committed"가 아니라 "마지막으로 관측한 서버 값"(serverHas)이어야 한다
+          // (Task 4 리뷰 N-2). 겹친 실패 시퀀스(커밋 X 진행 중 → 커밋 Y 시작 → X 실패 → Y도 실패)에서
+          // Y의 되돌림이 직전 committed를 쓰면 X(서버에 없는 값)로 되돌아가 버린다 — committed===X가
+          // 되면 사용자가 나중에 X를 다시 입력해도 "값이 같다"며 재전송이 조용히 스킵된다.
+          setCommitted((current) => (current === value ? serverHas : current));
+          // WD-1750: 기준값은 실패한 앞 저장들을 거슬러 올라간 값이다 — 보낸 기준값(sentBaseline)이 서버에 없는 값일 수 있다
+          save.failed = true;
+          let base: SentSave = save;
+          while (base.basedOn?.failed) base = base.basedOn;
+          setBaseline((current) => (current === value ? base.baseline : current));
+        }
+      } finally {
+        inflight.delete(save);
+        setPendingCount((n) => n - 1);
+      }
+    })();
+  }, [onCommit, reset, onClaim]);
+
   // draft를 deps에 넣어 항상 최신값을 커밋한다 — 클로저 캡처 문제를 ref 없이 deps로 해결한다.
   // picked 는 고르는 즉시 저장하는 칸(선택 상자)이 넘기는 값이다 — draft 가 화면에 닿기를 기다리지 않고 그 값을 보낸다(WD-1734).
   const commit = useCallback((picked?: string) => {
@@ -146,44 +222,18 @@ export function useAutosaveText(
     if (value === committed) {
       // WD-1734: 저장에 실패한 입력을 서버 값으로 되돌렸다(보낼 것이 없다) — 그 칸의 실패·충돌을 거둔다.
       // 마지막 저장이 나가 있으면 거두지 않는다(서버가 그 값을 가질 수 있어 실패를 알려야 한다)
-      if (value === prevServerValue && latestSaveRef.current === null) releaseRef.current?.('reverted');
+      // WD-1750: 「재시도」처럼 이 칸 밖에서 나가 있는 요청이 성공할 수 있어, 그때 되돌린 값을 다시 저장할 일을 함께 넘긴다
+      const isLastPending = lastSentRef.current !== null && inflightSavesRef.current.has(lastSentRef.current);
+      if (value === prevServerValue && !isLastPending) {
+        // 기준값은 성공한 요청의 값(savedValue)이다 — 여럿이 나가 있으면 무엇이 성공할지 지금은 모른다
+        releaseRef.current?.('reverted', (savedValue) => send(value, savedValue, picked !== undefined, savedValue));
+      }
       return;
     }
     if (validate?.(value)) return;
-    // 실패 시 되돌릴 기준값은 "직전 committed"가 아니라 "마지막으로 관측한 서버 값"이어야 한다
-    // (Task 4 리뷰 N-2). 겹친 실패 시퀀스(커밋 X 진행 중 → 커밋 Y 시작 → X 실패 → Y도 실패)에서
-    // Y의 되돌림이 prevCommitted를 쓰면 X(서버에 없는 값)로 되돌아가 버린다 — committed===X가
-    // 되면 사용자가 나중에 X를 다시 입력해도 "값이 같다"며 재전송이 조용히 스킵된다.
-    // prevServerValue(이 훅이 마지막으로 실제 관측한 서버 상태)로 되돌리면 이 상태 자체가 생기지
-    // 않는다. serverValue 파라미터를 직접 쓰지 않는 이유는 exhaustive-deps가 그 값을 deps에
-    // 요구해 매 서버값 변경마다 commit이 재생성되기 때문이다 — prevServerValue는 이미 이 훅의
-    // state라 deps에 자연스럽게 넣을 수 있다.
-    // 이 요청의 기준값은 지금까지 본 값이고, 요청이 나가는 동안 겹친 다음 저장은 보낸 값을 기준으로 삼는다(실패하면 되돌린다).
-    const sentBaseline = baseline;
-    setCommitted(value);
-    setBaseline(value);
-    // (#484) 요청을 던지는 시점에 카운트를 올리고, 응답(성공/실패 불문)이 오면 내린다 — try/finally로
-    // 감싸 onCommit이 예외를 던져도(네트워크 단절 등) 카운트가 영원히 걸려 있지 않게 한다.
-    setPendingCount((n) => n + 1);
-    const save = {};
-    latestSaveRef.current = save;
-    void (async () => {
-      try {
-        const onRejected = picked === undefined ? undefined : reset;
-        const result = await onCommit(value, { baseline: sentBaseline, options: { onReload: reset, onClaim, onRejected } });
-        if (result === undefined) {
-          // 실패 — 이 값을 dirty로 되돌려 다음 blur/디바운스가 재시도하게 한다. 함수형 업데이트로
-          // 감싸는 이유: 그 사이 사용자가 또 편집해 committed가 이미 더 앞으로 갔다면(current !== value)
-          // 그 최신 상태를 덮어쓰지 않기 위해서다.
-          setCommitted((current) => (current === value ? prevServerValue : current));
-          setBaseline((current) => (current === value ? sentBaseline : current));
-        }
-      } finally {
-        if (latestSaveRef.current === save) latestSaveRef.current = null;
-        setPendingCount((n) => n - 1);
-      }
-    })();
-  }, [draft, committed, baseline, onCommit, validate, trim, prevServerValue, reset, onClaim]);
+    // 이 요청의 기준값은 지금까지 본 값이다.
+    send(value, baseline, picked !== undefined, prevServerValue);
+  }, [draft, committed, baseline, validate, trim, prevServerValue, send]);
 
   // commit은 draft가 바뀔 때마다 새로 생성되는데, 이미 예약된 setTimeout 콜백은 예약 시점의
   // commit을 캡처하고 있어 그 사이 draft가 더 바뀌면 낡은 값을 커밋할 수 있다 — commitRef로
