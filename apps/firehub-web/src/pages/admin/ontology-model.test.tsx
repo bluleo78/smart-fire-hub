@@ -108,8 +108,8 @@ describe('온톨로지 — 지식 모델 타입 0개 선택 안내(WD-1641)', ()
     expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
     await turnAllChipsOff(user);
 
-    // DelayedStatus 는 낭독 지연 뒤에 문구를 그리므로 find 로 기다린다
-    expect(await screen.findByText('선택한 타입이 없습니다.')).toBeInTheDocument();
+    // DelayedStatus 는 낭독 지연 뒤 문구 노드를 갈아 끼운다 — find 로 잡은 노드는 단언 전에 떨어질 수 있어 단언까지 함께 기다린다
+    await waitFor(() => expect(screen.getByText('선택한 타입이 없습니다.')).toBeInTheDocument());
     for (const chip of typeButtons()) expect(chip).toHaveAttribute('aria-pressed', 'false');
     await expectNodeCount('schema-graph', 0);
 
@@ -184,7 +184,7 @@ describe('온톨로지 — 지식 모델 타입 0개 선택 안내(WD-1641)', ()
 
     // 스키마에는 타입이 5개 남아 있으나 필터가 가리키는 타입은 없다 — 캔버스가 말없이 비지 않고 안내와 초기화 수단이 보인다
     await expectNodeCount('schema-graph', 0);
-    expect(await screen.findByText('선택한 타입이 없습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('선택한 타입이 없습니다.')).toBeInTheDocument());
     await user.click(within(screen.getByTestId('schema-graph-no-types')).getByRole('button', { name: '타입 필터 초기화' }));
     await expectNodeCount('schema-graph', 5);
     expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
