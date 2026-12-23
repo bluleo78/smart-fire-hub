@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test';
+
 import { expect, test } from '../fixtures/auth.fixture';
 
 /**
@@ -66,6 +68,91 @@ test.describe('모바일 메뉴 서랍 (WD-508)', { tag: '@input' }, () => {
     // 서랍(폭 240px) 오른쪽의 배경을 누른다
     await page.mouse.click(350, 400);
     await expect(page.getByRole('dialog', { name: '메뉴' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '메뉴 열기' })).toBeFocused();
+  });
+
+  /** 접힌 사이드바 상태로 다시 연다 — 접힘은 모바일 서랍에도 적용된다 */
+  async function collapseSidebar(page: Page) {
+    await page.evaluate(() => localStorage.setItem('sidebar-collapsed', 'true'));
+    await page.reload();
+  }
+
+  /** 서랍을 열고 그 위에 「키보드 단축키」 대화상자를 겹친다(WD-1736) */
+  async function openHelpOverDrawer(page: Page) {
+    await page.getByRole('button', { name: '메뉴 열기' }).click();
+    const drawer = page.getByRole('dialog', { name: '메뉴' });
+    await expect(drawer).toBeVisible();
+    // 포커스가 서랍 안(링크·버튼)에 들어온 뒤에 「?」를 눌러야 단축키가 확실히 먹는다
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('aside'))).toBe(true);
+    await page.keyboard.press('?');
+    const help = page.getByRole('dialog', { name: '키보드 단축키' });
+    await expect(help).toBeVisible();
+    return { help, drawerLocator: page.locator('aside[role="dialog"]') };
+  }
+
+  test('대화상자가 위에 있으면 Esc 는 대화상자만 닫고, 다음 Esc 가 서랍을 닫는다', async ({ authenticatedPage: page }) => {
+    const { help, drawerLocator } = await openHelpOverDrawer(page);
+
+    await page.keyboard.press('Escape');
+    await expect(help).toHaveCount(0);
+    await expect(drawerLocator).toHaveCount(1);
+
+    await page.keyboard.press('Escape');
+    await expect(drawerLocator).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '메뉴 열기' })).toBeFocused();
+  });
+
+  test('Esc 를 길게 눌러도 한 겹만 닫힌다', async ({ authenticatedPage: page }) => {
+    const { help, drawerLocator } = await openHelpOverDrawer(page);
+
+    // 같은 키를 떼지 않고 다시 down 하면 Playwright 가 repeat=true 로 보낸다
+    await page.keyboard.down('Escape');
+    await expect(help).toHaveCount(0);
+    await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+    await expect(drawerLocator).toHaveCount(1);
+  });
+
+  test('접힌 서랍은 툴팁이 떠 있어도 Esc 한 번에 닫힌다', async ({ authenticatedPage: page }) => {
+    // 접힘 상태는 모바일 서랍에도 적용되고, 서랍을 열면 첫 버튼이 포커스를 받아 툴팁이 뜬다
+    await collapseSidebar(page);
+    await page.getByRole('button', { name: '메뉴 열기' }).click();
+    await expect(page.getByRole('tooltip', { name: '메뉴 펼치기' })).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(page.locator('aside[role="dialog"]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '메뉴 열기' })).toBeFocused();
+  });
+
+  test('접힌 서랍 위의 대화상자도 Esc 는 대화상자만 닫는다', async ({ authenticatedPage: page }) => {
+    await collapseSidebar(page);
+    const { help, drawerLocator } = await openHelpOverDrawer(page);
+
+    await page.keyboard.press('Escape');
+    await expect(help).toHaveCount(0);
+    await expect(drawerLocator).toHaveCount(1);
+  });
+
+  test('호버로 뜬 툴팁이 대화상자 밑에 남아 있어도 Esc 는 대화상자만 닫는다', async ({ authenticatedPage: page }) => {
+    await collapseSidebar(page);
+    await page.getByRole('button', { name: '메뉴 열기' }).click();
+    const drawer = page.locator('aside[role="dialog"]');
+    // 서랍이 다 밀려 나온 뒤에 올려야 포인터가 항목 위에 머문다
+    await expect.poll(async () => (await drawer.boundingBox())?.x).toBe(0);
+    await drawer.getByRole('link', { name: '홈' }).hover();
+    await expect(page.getByRole('tooltip', { name: '홈' })).toBeVisible();
+
+    // 마우스를 움직이지 않고 대화상자를 연다 — 툴팁은 pointerleave 가 없어 열린 채 남는다
+    await page.keyboard.press('?');
+    const help = page.getByRole('dialog', { name: '키보드 단축키' });
+    await expect(help).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(help).toHaveCount(0);
+    await expect(drawer).toHaveCount(1);
+
+    await page.keyboard.press('Escape');
+    await expect(drawer).toHaveCount(0);
     await expect(page.getByRole('button', { name: '메뉴 열기' })).toBeFocused();
   });
 

@@ -13,6 +13,7 @@ import {
   useProactiveMessages,
   useUnreadCount,
 } from '../../hooks/queries/useProactiveMessages';
+import { isCoveredByInert } from '../../hooks/useOverlayEscape';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { relativeOrShortDate } from '../../lib/formatters';
 import { getSections, REPORT_OWNER_ONLY_NOTICE } from '../../lib/proactive-utils';
@@ -242,6 +243,8 @@ function DetailView({
                 setReportModalOpen(false);
                 onClose();
               }}
+              // Escape 는 리포트 창만 닫는다 — 패널까지 닫으면 한 번에 두 겹이 닫힌다(WD-1736)
+              onEscapeClose={() => setReportModalOpen(false)}
               jobId={jobId}
               executionId={executionId}
             />
@@ -369,13 +372,15 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // Close on Escape
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (selectedMessage) {
-          backToList();
-        } else {
-          onClose({ restoreFocus: true });
-        }
+      // 위 겹(리포트 창 등 Radix 레이어)이 이미 쓴 Escape 로는 목록으로 가거나 패널을 닫지 않는다 — 한 번 누름은 한 겹만(WD-1736)
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      // 모바일 서랍 등에 가려져(inert) 있으면 서랍의 몫 — 소비하지 않아야 서랍이 닫힌다
+      if (isCoveredByInert(panelRef.current)) return;
+      e.preventDefault();
+      if (selectedMessage) {
+        backToList();
+      } else {
+        onClose({ restoreFocus: true });
       }
     }
     document.addEventListener('keydown', handleKeyDown);
@@ -433,7 +438,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
           message={selectedMessage}
           onBack={backToList}
           onAskAI={handleAskAI}
-          // 리포트 창을 닫으며 패널도 닫는다 — 창 안 버튼이 사라져 포커스가 body 로 떨어지지 않게 벨로 돌린다(WD-422)
+          // 리포트 창을 「닫기」·「실행 상세 보기」 등으로 닫으면(Escape 제외) 패널도 닫는다 — 창 안 버튼이 사라져 포커스가 body 로 떨어지지 않게 벨로 돌린다(WD-422)
           onClose={() => onClose({ restoreFocus: true })}
         />
       ) : (

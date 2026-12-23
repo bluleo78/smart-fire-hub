@@ -49,11 +49,12 @@ import { Separator } from '../ui/separator';
 import { Skeleton } from '../ui/skeleton';
 import {
   Tooltip,
-  TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from '../ui/tooltip';
 import { KeyboardShortcutsHelp } from './KeyboardShortcutsHelp';
+import { isSidebarTooltipEscape } from './sidebar-tooltip-escape';
+import { SidebarTooltipContent } from './SidebarTooltipContent';
 import { TenantSwitcher } from './TenantSwitcher';
 import { UserNav } from './UserNav';
 
@@ -184,9 +185,9 @@ function NavItemLink({
     return (
       <Tooltip>
         <TooltipTrigger asChild>{link}</TooltipTrigger>
-        <TooltipContent side="right" sideOffset={8}>
+        <SidebarTooltipContent>
           {item.label}
-        </TooltipContent>
+        </SidebarTooltipContent>
       </Tooltip>
     );
   }
@@ -375,6 +376,8 @@ function AppLayoutInner() {
     asideRef.current?.querySelector<HTMLElement>('a[href], button:not([disabled])')?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // 위 겹(Radix 대화상자 등)이 이미 쓴 Escape 로는 서랍을 닫지 않는다 — 한 번 누름은 한 겹만(WD-1736). 툴팁이 쓴 것은 예외
+      if (e.defaultPrevented && !isSidebarTooltipEscape(e)) return;
       e.preventDefault();
       restoreFocusRef.current = true;
       setSidebarOpen(false);
@@ -525,9 +528,9 @@ function AppLayoutInner() {
                       <BrandLogo className="h-5 w-5" />
                     </Button>
                   </TooltipTrigger>
-                  <TooltipContent side="right" sideOffset={8}>
+                  <SidebarTooltipContent>
                     메뉴 펼치기
-                  </TooltipContent>
+                  </SidebarTooltipContent>
                 </Tooltip>
               ) : (
                 <>
