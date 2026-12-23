@@ -1872,7 +1872,7 @@
     }
   },
   "graphrag_ingest": {
-    "description": "DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용.",
+    "description": "DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용. 결과에 skippedLongNames 가 있으면 이름이 500자를 넘어 적재하지 않은 엔티티(entities)·관계(relations) 수를 이유와 함께 사용자에게 알린다.",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1958,7 +1958,7 @@
     }
   },
   "graphrag_project_table": {
-    "description": "TABLE 데이터셋의 행을 승인된(active) 매핑에 따라 지식 그래프(Neo4j)에 결정적으로 투영한다. 관리/구축 목적으로만 사용.",
+    "description": "TABLE 데이터셋의 행을 승인된(active) 매핑에 따라 지식 그래프(Neo4j)에 결정적으로 투영한다. 관리/구축 목적으로만 사용. 결과에 skippedLongNames 가 있으면 이름이 500자를 넘어 적재하지 않은 엔티티(entities)·관계(relations) 수를 이유와 함께 사용자에게 알린다.",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",

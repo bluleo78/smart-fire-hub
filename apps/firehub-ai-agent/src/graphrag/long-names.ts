@@ -39,6 +39,13 @@ export interface SkippedLongNames {
   relations: number;
 }
 
+/**
+ * 적재 도구 설명에 붙이는 안내 — 건너뛴 수를 사용자에게 알리게 한다.
+ * 프롬프트가 아니라 도구 설명에 두는 이유: 메인·subagent·opencode 는 프롬프트가 서로 달라도 도구 설명은 모두 읽는다.
+ */
+export const SKIPPED_LONG_NAMES_NOTICE =
+  `결과에 skippedLongNames 가 있으면 이름이 ${MAX_ENTITY_NAME_LENGTH}자를 넘어 적재하지 않은 엔티티(entities)·관계(relations) 수를 이유와 함께 사용자에게 알린다.`;
+
 /** 요약에 펼쳐 넣을 조각 — 건너뛴 엔티티가 없으면 {}(키 자체를 만들지 않는다). */
 export function skippedLongNamesPart(skips: LongNameSkips): { skippedLongNames?: SkippedLongNames } {
   if (skips.entityKeys.size === 0) return {};
