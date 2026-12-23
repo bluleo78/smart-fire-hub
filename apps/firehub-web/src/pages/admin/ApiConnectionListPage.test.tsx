@@ -1635,7 +1635,8 @@ describe('API 연결 목록 — 체류 중 동기화 (WD-1607)', () => {
 
     await waitFor(() => expect(location()).toBe('/admin/api-connections'));
     expect(requests[1].searchParams.get('page')).toBe('1');
-    expect(requests[requests.length - 1].searchParams.get('page')).toBe('0');
+    // 첫 쪽 조회는 주소가 바뀐 뒤에 나간다 — 바로 읽으면 부하가 높을 때 아직 앞 요청(page=1)이 마지막이라 기다린다
+    await waitFor(() => expect(requests[requests.length - 1].searchParams.get('page')).toBe('0'));
     expect(await screen.findByText('연결 1', { exact: true })).toBeInTheDocument();
   });
 });
