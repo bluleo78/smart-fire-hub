@@ -2625,6 +2625,8 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
   // 타입 목록에서 그 타입을 골라 상세를 연다(이미 열려 있으면 다시 고른다).
   const pickType = (page: Page, type: string) =>
     openType(page, typeList(page).getByRole('button', { name: `${type} — ` }));
+  // WD-1825: 노드가 시트를 벗어난 순간은 아직 이동 도중일 수 있어, 이동이 끝난 뒤에 다음 조작·측정을 한다.
+  const settleMove = (page: Page) => expect.poll(() => evalCy<boolean>(page, (cy) => cy.animated())).toBe(false);
   // 그 타입의 노드가 캔버스 위 끝이나 시트 위 끝을 넘은 길이(px) — 0 이하면 다 보인다.
   const nodeOverflow = async (page: Page, type: string) => {
     const boxes = await evalCy<Record<string, { y1: number; y2: number }>>(page, (cy) => {
@@ -2650,6 +2652,7 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
 
     await pickType(page, type);
     await expect.poll(() => nodeOverflow(page, type)).toBeLessThanOrEqual(0.5);
+    await settleMove(page);
     expect((await schemaView(page)).zoom).toBe(before.zoom);
 
     // 열린 채로 화면을 밀어 다시 가려졌을 때, 같은 타입을 다시 골라도 올라온다.
@@ -2659,6 +2662,7 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     });
     await pickType(page, type);
     await expect.poll(() => nodeOverflow(page, type)).toBeLessThanOrEqual(0.5);
+    await settleMove(page);
 
     // 아래쪽 타입을 올린 뒤 캔버스 위로 밀려난 위쪽 타입을 골라도 보이는 곳으로 온다.
     const top = await highestType(page);
@@ -2709,7 +2713,7 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     await expect.poll(() => nodeOverflow(page, top)).toBeLessThan(0);
     expect(await evalCy<boolean>(page, (cy) => cy.animated())).toBe(true);
     await pickType(page, top);
-    await expect.poll(() => evalCy<boolean>(page, (cy) => cy.animated())).toBe(false);
+    await settleMove(page);
     await closeTypeSheet(page);
     await expect.poll(async () => Math.abs((await schemaView(page)).y - fresh.y)).toBeLessThanOrEqual(0.5);
   });
