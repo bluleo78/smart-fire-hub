@@ -5,10 +5,10 @@
  * 페이지 모듈은 import 하지 않는다 — 화면은 호출한 시험이 넘긴다(영역이 묶이고 모듈 로딩이 무거워지는 것을 막는다).
  * 요청 붙잡기·「요청 없음」·토스트 단언 같은 범용 도구는 src/test/screenAssertions 에 있다.
  */
-import { screen } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import type { ReactElement } from 'react';
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterEach, beforeEach, expect, vi } from 'vitest';
 
 import type { AuthContextValue } from '@/hooks/auth-context-value';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
@@ -58,6 +58,29 @@ export function renderAiInsight(
     route,
     auth,
     handlers: [...handlers, ...aiInsightBaseHandlers({ permissions })],
+  });
+}
+
+/**
+ * 탭을 마우스로 한 번 누른 것처럼 보낸다(WD-1768).
+ * 브라우저는 mousedown 과 focus 를 다시 그리기 전에 이어 보낸다. user.click 은 사이에 화면을 다시 그려 「두 번 이동」 결함을 놓치므로
+ * 두 이벤트를 act 하나에 묶는다.
+ */
+export function pressTabInOneRender(tab: HTMLElement): void {
+  act(() => {
+    fireEvent.mouseDown(tab);
+    tab.focus();
+  });
+}
+
+/** 이름으로 찾은 탭이 선택될 때까지 기다린다 */
+export const expectTabSelected = (name: string) =>
+  waitFor(() => expect(screen.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true'));
+
+/** 브라우저 뒤로 — popstate 로 라우터가 이동한다 */
+export async function goBack(): Promise<void> {
+  await act(async () => {
+    window.history.back();
   });
 }
 

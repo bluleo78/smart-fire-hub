@@ -14,12 +14,15 @@ import ProactiveJobListPage from './ProactiveJobListPage';
 /** 「워크스페이스 전체」 보기의 주소 값 — 새로고침·링크 공유 시에도 같은 보기로 열리게 URL 에 둔다. */
 const WORKSPACE_VIEW = 'workspace';
 
+/** 주소의 보기 값을 푼다 — 렌더 값과 지금 브라우저 주소를 같은 규칙으로 견주려고 한 곳에 둔다 (WD-1768). */
+const viewOf = (params: URLSearchParams) => (params.get('view') === WORKSPACE_VIEW ? WORKSPACE_VIEW : 'mine');
+
 export default function AiInsightJobsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   // 관리자(proactive:admin)에게만 「워크스페이스 전체」 보기를 둔다 (WD-192).
   // 작성자가 정지·제거되거나 권한을 잃어 아무도 정리할 수 없던 작업을 관리자가 끄거나 지울 수 있게 한다.
   const { canAdmin } = useCanAdminProactive();
-  const view = canAdmin && searchParams.get('view') === WORKSPACE_VIEW ? WORKSPACE_VIEW : 'mine';
+  const view = canAdmin ? viewOf(searchParams) : 'mine';
 
   // 한 번 연 탭의 값 집합 (WD-1401).
   // 탭을 오갈 때마다 목록 표(수십~수백 행)를 처음부터 다시 그리면 전환이 느리다. 한 번 연 탭은 마운트를 유지하고
@@ -57,6 +60,9 @@ export default function AiInsightJobsPage() {
   }, [view, queryClient]);
 
   const handleViewChange = (next: string) => {
+    // Radix 탭은 마우스로 한 번 누를 때 mousedown 과 focus 에서 두 번 알린다. 둘 사이에 다시 그리지 않아 view 는 옛 값이므로,
+    // 지금 브라우저 주소의 보기와 견줘 이미 옮겼으면 넘긴다 — 이력이 두 칸 쌓여 뒤로 가기가 먹지 않던 문제 (WD-1768).
+    if (viewOf(new URLSearchParams(window.location.search)) === next) return;
     setSearchParams(next === WORKSPACE_VIEW ? { view: WORKSPACE_VIEW } : {});
   };
 

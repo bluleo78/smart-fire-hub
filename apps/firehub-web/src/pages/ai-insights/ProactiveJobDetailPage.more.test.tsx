@@ -28,11 +28,14 @@ import { createGate } from '../admin/adminShared.test-helpers';
 import {
   API,
   createButton,
+  expectTabSelected,
   generateFailsHandler,
+  goBack,
   jobDetailHandlers,
   modeRadio,
   nameBox,
   newJobHandlers,
+  pressTabInOneRender,
   PROACTIVE,
   promptBox,
   renderAiInsight,
@@ -622,6 +625,24 @@ describe('작업 상세 — 주기 없는 작업 복제 안내 (WD-1026)', () =>
 
     await waitFor(() => expect(location()).toMatch(/tab=overview/));
     expect(await screen.findByRole('button', { name: '저장' })).toBeInTheDocument();
+  });
+
+  // 화면을 떠나면 주소에 tab 이 없어, 지금 주소와 견주는 탭 처리기를 거치면 「이미 개요」로 보고 아무 일도 하지 않는다 (WD-1768)
+  it('실행 이력 탭에서 토스트를 띄우고 화면을 떠난 뒤 「편집」을 누르면 원본 작업의 개요로 돌아간다', async () => {
+    const { user, location } = renderSource({ cronExpression: null, triggerType: 'BOTH' }, '/ai-insights/jobs/1?tab=executions');
+    await user.click(await screen.findByRole('button', { name: '복제' }));
+    await findToast(BLOCKED_MESSAGE);
+
+    // 상세 경로 밖(목록)으로 이동 — 페이지는 내려가고 토스트는 남는다
+    await act(async () => {
+      window.history.pushState({}, '', '/ai-insights/jobs');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '매일 현황 리포트' })).not.toBeInTheDocument());
+
+    await user.click(within(await findToast(/.+/)).getByRole('button', { name: '편집' }));
+
+    await waitFor(() => expect(location()).toBe('/ai-insights/jobs/1?tab=overview'));
   });
 
   it('토스트가 떠 있는 동안 다른 작업으로 옮긴 뒤 「편집」을 누르면 원본 작업이 편집 모드로 열린다', async () => {
@@ -1306,8 +1327,7 @@ describe('작업 상세 ↔ 새 작업 화면 재사용 (WD-996·WD-1042)', () =
       },
     );
   }
-  /** 브라우저 뒤로 — popstate 로 라우터가 이동한다 */
-  const goBack = () => act(async () => { window.history.back(); });
+  /** 브라우저 앞으로 — popstate 로 라우터가 이동한다(뒤로는 공용 goBack) */
   const goForward = () => act(async () => { window.history.forward(); });
 
   /** 새 작업 폼에서 필수 칸을 채워 「만들기」 → 상세(id=1) 읽기 모드까지 간다 */
@@ -1891,5 +1911,50 @@ describe('실행 이력 「더 보기」 — 작업 바꾸기', () => {
     gate.release();
     await waitFor(() => expect(linksOf(2)).toHaveLength(3));
     expect(linksOf(1)).toHaveLength(0);
+  });
+});
+
+// 탭을 한 번 누르면 이력이 한 칸만 쌓여야 뒤로 가기 한 번에 앞 탭으로 돌아간다 (WD-1768)
+describe('탭 이력 (WD-1768)', () => {
+  const DETAIL_URL = '/ai-insights/jobs/1';
+  const tab = (name: string) => screen.getByRole('tab', { name });
+
+  /** 작업 1 상세를 열고 본문이 뜰 때까지 기다린다 */
+  async function openDetail() {
+    const view = renderDetail();
+    await screen.findByRole('heading', { name: '매일 현황 리포트' });
+    return view;
+  }
+
+  it('탭을 차례로 누르면 뒤로 한 번마다 한 탭씩 돌아간다', async () => {
+    const { location } = await openDetail();
+
+    pressTabInOneRender(tab('실행 이력'));
+    await expectTabSelected('실행 이력');
+    expect(location()).toBe(DETAIL_URL + '?tab=executions');
+    pressTabInOneRender(tab('개요'));
+    await expectTabSelected('개요');
+    expect(location()).toBe(DETAIL_URL + '?tab=overview');
+
+    await goBack();
+    await waitFor(() => expect(location()).toBe(DETAIL_URL + '?tab=executions'));
+    await expectTabSelected('실행 이력');
+
+    await goBack();
+    await waitFor(() => expect(location()).toBe(DETAIL_URL));
+    await expectTabSelected('개요');
+  });
+
+  it('화살표 키로 옮긴 탭도 뒤로 한 번에 돌아간다', async () => {
+    const { user, location } = await openDetail();
+
+    act(() => tab('개요').focus());
+    await user.keyboard('{ArrowRight}');
+    await expectTabSelected('모니터링');
+    expect(location()).toBe(DETAIL_URL + '?tab=monitoring');
+
+    await goBack();
+    await waitFor(() => expect(location()).toBe(DETAIL_URL));
+    await expectTabSelected('개요');
   });
 });
