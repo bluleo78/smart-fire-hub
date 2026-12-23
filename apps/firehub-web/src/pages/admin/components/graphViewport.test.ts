@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   canZoom,
   fitVisible,
+  panAboveSheet,
   panByFraction,
   viewportKeyAction,
   zoomByStep,
@@ -17,6 +18,7 @@ beforeEach(() => {
     headless: true,
     minZoom: 0.2,
     maxZoom: 2.5,
+    layout: { name: 'preset' }, // 기본(grid) 배치는 크기 0 인 headless 에서 모든 노드를 (0, 0) 에 모은다
     elements: [
       { data: { id: 'a' }, position: { x: 0, y: 0 } },
       { data: { id: 'b' }, position: { x: 100, y: 100 } },
@@ -88,6 +90,53 @@ describe('fitVisible', () => {
     fitVisible(cy, 40, 'hidden');
     expect(cy.zoom()).toBeCloseTo(1.5);
     expect(cy.pan()).toEqual({ x: 7, y: 9 });
+  });
+});
+
+// 상세 시트가 캔버스(800×600) 아래 390px 을 덮은 상태 — 보이는 영역은 위쪽 210px 이다.
+describe('상세 시트가 떠 있을 때 (WD-1763)', () => {
+  const FREE = 210;
+  beforeEach(() => {
+    const area = document.createElement('div');
+    area.className = 'group/kg-canvas';
+    const container = area.appendChild(document.createElement('div'));
+    const sheet = area.appendChild(document.createElement('aside'));
+    sheet.style.position = 'absolute';
+    document.body.replaceChildren(area);
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
+    vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, FREE, 800, 390));
+    vi.spyOn(cy, 'container').mockReturnValue(container);
+  });
+  const y = (id: string) => cy.getElementById(id).renderedPosition().y;
+
+  it('전체 보기는 시트 위쪽 영역 안에 맞춘다', () => {
+    fitVisible(cy, 40, 'hidden');
+    expect(y('a')).toBeGreaterThan(0);
+    expect(y('b')).toBeLessThan(FREE);
+    // 두 노드의 가운데가 보이는 영역의 가운데다
+    expect((y('a') + y('b')) / 2).toBeCloseTo(FREE / 2);
+  });
+  it('확대는 보이는 영역의 가운데를 고정한다', () => {
+    cy.zoom(1);
+    cy.pan({ x: 0, y: FREE / 2 - 100 });
+    zoomByStep(cy, 1);
+    expect(y('b')).toBeCloseTo(FREE / 2);
+  });
+  it('시트에 가린 노드만 보이는 영역의 가운데로 올린다', () => {
+    const animate = vi.spyOn(cy, 'animate').mockReturnValue(cy);
+    cy.zoom(1);
+    cy.pan({ x: 0, y: 0 });
+    // headless 는 경계 상자가 0 이라 노드 위치로 대신한다
+    const node = cy.getElementById('b');
+    const box = vi.spyOn(node, 'renderedBoundingBox');
+    box.mockReturnValue({ x1: 90, x2: 110, y1: 90, y2: 110, w: 20, h: 20 });
+    panAboveSheet(cy, node);
+    expect(animate).not.toHaveBeenCalled();
+
+    cy.pan({ x: 0, y: 300 });
+    box.mockReturnValue({ x1: 90, x2: 110, y1: 390, y2: 410, w: 20, h: 20 });
+    panAboveSheet(cy, node);
+    expect(animate).toHaveBeenCalledWith({ panBy: { x: 0, y: FREE / 2 - 400 } }, { duration: 300 });
   });
 });
 

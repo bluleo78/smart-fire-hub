@@ -27,6 +27,8 @@ const fake: unknown = new Proxy(function () {}, {
     if (prop === 'toString') return toEmpty;
     // 살아 있는 인스턴스로 보이게 한다 — 가짜(참 같은 값)를 돌려주면 미뤄 둔 캔버스 작업이 모두 건너뛰어진다.
     if (prop === 'destroyed') return () => false;
+    // 컨테이너 없는(headless) 인스턴스로 답한다 — 가짜를 돌려주면 DOM 요소로 알고 스타일·자리를 읽다가 던진다.
+    if (prop === 'container') return () => null;
     if (prop === 'add')
       return (eles: unknown) => {
         if (cytoscapeFakeState.throwOnAdd) throw new Error('add boom');

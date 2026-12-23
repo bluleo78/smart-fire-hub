@@ -2094,9 +2094,12 @@ export default function OntologyPage() {
             들어갈 수 없어, 목록이 이 영역 자리를 대신 차지한다(WD-130 — 겹치는 서랍 대신 같은 줄의 패널). */}
         <div
           className={cn(
-            // @container/kg-canvas: 읽기 상세 패널의 시트 전환을 본문 폭이 아니라 이 영역 자체 폭으로 판단한다(WD-1680)
+            // kg-canvas 컨테이너: 읽기 상세 패널의 시트 전환을 본문 폭이 아니라 이 영역 자체 폭으로 판단한다(WD-1680)
             // group/kg-canvas: 노드 상세 시트가 있을 때 키보드 목록이 그 위로 줄어들게 한다(WD-1763)
-            '@container/kg-canvas group/kg-canvas relative flex min-w-0 flex-1 overflow-hidden',
+            // container 를 size 로 두는 까닭: 시트와 그 위로 비키는 목록·버튼이 부모 높이가 달라도 같은 값(cqh)을 쓰게 한다.
+            // --kg-sheet-height: 기본 65%. 낮은 영역에서는 화면 조절 버튼 자리(7.5rem)를 남기되 절반보다 낮아지지 않는다.
+            '[container:kg-canvas/size] [--kg-sheet-height:clamp(50cqh,calc(100cqh-7.5rem),65cqh)]',
+            'group/kg-canvas relative flex min-w-0 flex-1 overflow-hidden',
             showEditor && outlineExpanded && '@max-[536px]/kg-body:hidden',
           )}
           data-testid="instance-graph-panel"
@@ -2345,7 +2348,7 @@ export default function OntologyPage() {
               - 본문 < 640px(접기 막대 40 + 캔버스 280 + 편집 320): 캔버스 옆에 붙일 폭이 없어 캔버스 자리를
                 대신 차지한다(겹치는 서랍이 아니라 같은 줄의 패널 — AI 챗과 나란히 보는 배치를 유지한다). */}
           {/* 읽기 전용 타입 상세 패널(WD-1680). 데스크톱은 캔버스 옆 w-80 칸, 캔버스 영역 폭 600px 미만은 캔버스 위에 겹치는
-              아래 시트(65%)다(전환 기준은 캔버스 영역 폭 600px 미만) — 시트 높이·테두리는 패널이 갖고, 여기서는 부모(relative) 기준 자리만 잡는다.
+              아래 시트다(높이는 --kg-sheet-height, 전환 기준은 캔버스 영역 폭 600px 미만) — 시트 높이·테두리는 패널이 갖고, 여기서는 부모(relative) 기준 자리만 잡는다.
               빈 곳 클릭이 캔버스로 통하도록 래퍼는 pointer-events-none, 패널만 받는다. */}
           {readEntity && (
             <div

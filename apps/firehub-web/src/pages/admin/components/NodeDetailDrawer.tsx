@@ -91,8 +91,8 @@ export default function NodeDetailDrawer({
   const [dockMax, setDockMax] = useState(MAX_WIDTH);
   // (WD-372) 도킹 가능 폭인지 — matchMedia가 없는 단위 테스트 환경은 기존 도킹 배치를 기본값으로 한다.
   const docked = useMediaQuery(DOCKED_MQ, true);
-  // 드래그 시작점(clientX)과 시작 폭을 보관 — null이면 드래그 중 아님.
-  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  // 드래그 시작점(clientX)과 시작 폭·그때의 상한을 보관 — null이면 드래그 중 아님.
+  const dragRef = useRef<{ startX: number; startWidth: number; max: number } | null>(null);
   // (WD-1681) 지금 노드를 연 자리의 요소(트리거) — 닫을 때 초점을 여기로 되돌린다. 연 채 다른 노드를 열면 갱신한다(WD-1732).
   // 도킹 패널에서 닫으면 focus가 body로 떨어져 키보드 사용자가 자리를 잃었으므로 기억해 둔다. 좁은 화면 모달의 복원도 이 기록을 쓴다(WD-1749).
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -133,6 +133,7 @@ export default function NodeDetailDrawer({
 
   // (WD-1725) 도킹 패널 자신 — Esc 때 가려졌는지·초점이 안에 있는지 판정하는 데 쓴다.
   const asideRef = useRef<HTMLElement>(null);
+  const handleRef = useRef<HTMLDivElement>(null);
   // (WD-1745) 좁은 화면 모달의 스크롤 상자 — 노드가 바뀔 때 맨 위로 올리는 데 쓴다.
   const dialogRef = useRef<HTMLDivElement>(null);
   // (WD-1745) 좁은 화면에서 관계로 옮기면 「닫기」가 초점을 받는다 — 모달 자체에 두면 Shift+Tab 이 움직이지 않는다.
@@ -217,18 +218,28 @@ export default function NodeDetailDrawer({
   }, [handleClose, onClose]);
   useDockedPanelEscape(asideRef, docked && node !== null, handleEscape);
 
+  // (WD-1763) 시트로 바뀌며 폭 조절 핸들이 숨으면 핸들에 있던 초점을 패널이 받는다.
+  // Chrome 은 숨은 요소의 초점을 먼저 떨어뜨려 blur 로 알리고, 그러지 않는 브라우저는 아래 크기 관찰에서 잡는다.
+  const keepFocusFromHiddenHandle = useCallback(() => {
+    const handle = handleRef.current;
+    if (handle && getComputedStyle(handle).display === 'none') asideRef.current?.focus({ preventScroll: true });
+  }, []);
+
   // (WD-1763) 도킹 폭 상한을 캔버스 영역 폭에서 구한다.
   // 레이아웃이 없는 단위 테스트(폭 0)에서는 원래 상한을 쓴다.
   const isOpen = node !== null;
   useLayoutEffect(() => {
     const area = asideRef.current?.parentElement;
     if (!docked || !isOpen || !area || typeof ResizeObserver === 'undefined') return undefined;
-    const measure = () => setDockMax(area.clientWidth ? clampWidth(area.clientWidth - CANVAS_MIN_WIDTH) : MAX_WIDTH);
+    const measure = () => {
+      setDockMax(area.clientWidth ? clampWidth(area.clientWidth - CANVAS_MIN_WIDTH) : MAX_WIDTH);
+      if (document.activeElement === handleRef.current) keepFocusFromHiddenHandle();
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(area);
     return () => observer.disconnect();
-  }, [docked, isOpen]);
+  }, [docked, isOpen, keepFocusFromHiddenHandle]);
 
   // window 리스너로 캔버스 밖 드래그까지 추적한다(핸들은 mount 시 1회만 바인딩).
   useEffect(() => {
@@ -236,7 +247,8 @@ export default function NodeDetailDrawer({
       const d = dragRef.current;
       if (!d) return;
       // 오른쪽 패널이므로 왼쪽으로 끌수록(clientX 감소) 넓어진다.
-      setWidth(clampWidth(d.startWidth + (d.startX - e.clientX)));
+      // 상한까지만 저장한다 — 보이지 않던 폭이 남으면 창을 넓혔을 때 패널이 갑자기 넓어진다(WD-1763).
+      setWidth(Math.min(clampWidth(d.startWidth + (d.startX - e.clientX)), d.max));
     };
     const onUp = () => {
       if (!dragRef.current) return;
@@ -257,7 +269,7 @@ export default function NodeDetailDrawer({
   const shownWidth = Math.min(width, dockMax);
 
   const startDrag = (e: React.MouseEvent) => {
-    dragRef.current = { startX: e.clientX, startWidth: shownWidth };
+    dragRef.current = { startX: e.clientX, startWidth: shownWidth, max: dockMax };
     // 드래그 중 텍스트 선택/커서 깜빡임 방지.
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
@@ -424,12 +436,12 @@ export default function NodeDetailDrawer({
       // 초점이 오면 스크린리더가 어느 노드인지 읽도록 이름을 붙인다.
       tabIndex={-1}
       aria-label={`${node.name} 상세`}
-      // (WD-1763) 도킹은 캔버스 280px 을 남기는 폭까지만, 캔버스 영역 폭 600px 미만이면 영역 아래의 시트(65%)가 된다.
+      // (WD-1763) 도킹은 캔버스 280px 을 남기는 폭까지만, 캔버스 영역 폭 600px 미만이면 영역 아래의 시트(높이는 OntologyPage 의 --kg-sheet-height)가 된다.
       // 같은 aside 를 CSS 로만 옮기므로 폭이 기준을 넘나들어도 열림·초점이 유지된다. 시트 폭의 `!` 는 인라인 width 를 이긴다.
       className={cn(
         'relative shrink-0 overflow-y-auto border-l bg-background',
         '@max-[600px]/kg-canvas:absolute @max-[600px]/kg-canvas:inset-x-0 @max-[600px]/kg-canvas:bottom-0 @max-[600px]/kg-canvas:z-10',
-        '@max-[600px]/kg-canvas:h-[65%] @max-[600px]/kg-canvas:w-full!',
+        '@max-[600px]/kg-canvas:h-(--kg-sheet-height) @max-[600px]/kg-canvas:w-full!',
         '@max-[600px]/kg-canvas:border-l-0 @max-[600px]/kg-canvas:border-t',
         FOCUS_RING_INSET,
       )}
@@ -439,9 +451,11 @@ export default function NodeDetailDrawer({
       {/* 좌측 리사이즈 핸들 — 마우스 드래그 + 키보드(←/→/Home/End) 양쪽 지원(#332).
           폭 1px이라 기본 포커스 링이 보이지 않으므로 ring을 안쪽으로 명시한다. */}
       <div
+        ref={handleRef}
         className="absolute bottom-0 left-0 top-0 z-10 w-1 cursor-col-resize hover:bg-primary/20 active:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary @max-[600px]/kg-canvas:hidden"
         onMouseDown={startDrag}
         onKeyDown={onHandleKeyDown}
+        onBlur={keepFocusFromHiddenHandle}
         tabIndex={0}
         role="separator"
         aria-orientation="vertical"

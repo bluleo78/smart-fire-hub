@@ -19,7 +19,15 @@ import { createEulerLayoutClient, type EulerLayoutClient } from './eulerLayoutCl
 import type { EulerLayoutRequest } from './eulerLayoutCompute';
 import { EULER_LAYOUT_OPTIONS } from './eulerLayoutOptions';
 import GraphKeyboardList from './GraphKeyboardList';
-import { fitVisible, panByFraction, viewportKeyAction, zoomByStep } from './graphViewport';
+import {
+  fitAboveSheet,
+  fitVisible,
+  panAboveSheet,
+  panByFraction,
+  sheetCoveredHeight,
+  viewportKeyAction,
+  zoomByStep,
+} from './graphViewport';
 import GraphViewportControls from './GraphViewportControls';
 import type { GroupedLayoutResult } from './groupedLayoutCompute';
 import { FCOSE_GROUPED_LAYOUT_OPTIONS } from './groupedLayoutOptions';
@@ -310,8 +318,7 @@ function revealPendingInChunks(
           bb.y2 = Math.max(bb.y2, p.y);
         });
         if (bb.x2 > bb.x1 && bb.y2 > bb.y1) {
-          // cytoscape 는 fit 에 경계 상자 객체도 받지만 공식 타입에 없어 단언한다.
-          cy.fit({ ...bb, w: bb.x2 - bb.x1, h: bb.y2 - bb.y1 } as unknown as cytoscape.CollectionArgument, FLAT_LAYOUT_FIT_PADDING);
+          fitAboveSheet(cy, { ...bb, w: bb.x2 - bb.x1, h: bb.y2 - bb.y1 }, FLAT_LAYOUT_FIT_PADDING);
         }
       }
       const end = (i + 1) * REVEAL_CHUNK;
@@ -329,8 +336,7 @@ function revealPendingInChunks(
       // 마지막 청크 — 남은 대기 요소(끝점이 대기였던 적 없는 엣지 등)를 벗기고, 보일 요소 전체에 맞춘 뒤 마감한다.
       // 마감(onDone)이 「배치 중…」·비동기 재그리기 표시를 내리고 중앙 이동을 하므로 반드시 이 fit 뒤에 부른다.
       cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
-      const visible = cy.elements().not(`.${FILTERED_OUT}`);
-      if (visible.nonempty()) cy.fit(visible, FLAT_LAYOUT_FIT_PADDING);
+      fitVisible(cy, FLAT_LAYOUT_FIT_PADDING, FILTERED_OUT);
       return false;
     },
     onDone,
@@ -381,8 +387,11 @@ function layoutVisiblePartially(
     cy.nodes().forEach((n) => {
       if (cache.has(n.id())) n.lock();
     });
-    const layout = cy.elements().not(`.${FILTERED_OUT}`).layout(EULER_LAYOUT);
-    layout.one('layoutstop', finishLayout);
+    const layout = cy.elements().not(`.${FILTERED_OUT}`).layout({ ...EULER_LAYOUT, fit: false } as cytoscape.LayoutOptions);
+    layout.one('layoutstop', () => {
+      fitVisible(cy, FLAT_LAYOUT_FIT_PADDING, FILTERED_OUT);
+      finishLayout();
+    });
     layout.run();
   };
   if (!client) {
@@ -432,10 +441,10 @@ function layoutVisiblePartially(
       finished = true;
       // 취소(필터 재변경·언마운트)된 요청의 결과는 버린다 — 낡은 좌표가 새 화면에 섞이지 않게 한다.
       if (cancelled) return;
-      // preset 으로 좌표 적용과 화면 맞춤을 한 번에 하고, 동기 경로와 똑같이 layoutstop 이 한 번 발생하게 한다.
+      // preset 으로 좌표를 적용하고(화면 맞춤은 layoutstop 뒤 fitVisible), 동기 경로와 똑같이 layoutstop 이 한 번 발생하게 한다.
       // 적용 도중 예외가 나면 「배치 중…」이 남지 않도록 동기 배치로 대체한다(layoutstop 이 오기 전에 던진 경우만 해당).
       let stopped = false;
-      // (WD-1687) 숨긴 채 들어온 「배치 대기」 노드 — 있으면 preset 뒤 청크로 드러낸다(없으면 지금처럼 preset 이 fit 까지 한다).
+      // (WD-1687) 숨긴 채 들어온 「배치 대기」 노드 — 있으면 preset 뒤 청크로 드러낸다(없으면 layoutstop 에서 바로 맞춘다).
       const revealIds: string[] = [];
       cy.nodes(`.${LAYOUT_PENDING}`).forEach((n) => {
         revealIds.push(n.id());
@@ -453,13 +462,13 @@ function layoutVisiblePartially(
                 y: n.position('y'),
               },
             animate: false,
-            // (WD-1687) 숨은 요소는 경계 상자가 없어 fit 이 보이는 일부에만 맞춰진다 — 드러내기가 있으면 마지막에 따로 맞춘다.
-            fit: !reveal,
-            padding: FLAT_LAYOUT_FIT_PADDING,
+            // 화면 맞춤은 layoutstop 뒤에 따로 한다 — 숨은 요소는 경계 상자가 없고(WD-1687), 레이아웃의 fit 은 상세 시트가 가린 높이를 모른다(WD-1763).
+            fit: false,
           } as cytoscape.LayoutOptions);
         layout.one('layoutstop', () => {
           stopped = true;
           if (!reveal) {
+            fitVisible(cy, FLAT_LAYOUT_FIT_PADDING, FILTERED_OUT);
             finishLayout();
             return;
           }
@@ -638,18 +647,6 @@ function randomScatterPosition(nodeCount: number): { x: number; y: number } {
 // 리사이즈 후 재맞춤 시 노드가 경계에 붙지 않도록 주는 여백(px).
 const FIT_PADDING = 40;
 
-/**
- * 상세 시트(aside)가 캔버스 아래쪽을 가린 높이(px) — 시트가 없거나 옆에 도킹돼 있으면 0(WD-1763).
- * 시트 전환은 CSS 컨테이너 쿼리가 정하므로, 같은 기준을 여기서 다시 계산하지 않고 적용된 스타일로 판단한다.
- */
-function sheetCoveredHeight(container: HTMLElement | null): number {
-  // 상세는 탭 패널 밖의 형제라, 시트 배치의 기준인 캔버스 영역(OntologyPage 의 group/kg-canvas)에서 찾는다.
-  const sheet = container?.closest('[class~="group/kg-canvas"]')?.querySelector('aside');
-  // 시트일 때만 캔버스 위에 떠 있다(absolute) — 옆에 도킹된 패널은 캔버스와 겹치지 않는다.
-  if (!container || !sheet || getComputedStyle(sheet).position !== 'absolute') return 0;
-  return Math.max(0, container.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top);
-}
-
 // 인스턴스 그래프 캔버스 — 개체·관계를 Cytoscape.js(Canvas)로 렌더링하며, 레이아웃은 모드에 따라
 // 평탄 모드는 euler·묶기 모드는 fcose를 쓴다(선택 근거는 groupedLayoutOptions.ts 의 FCOSE_GROUPED_LAYOUT_OPTIONS 주석 참고). 단 (WD-378) 묶기 모드에서
 // 노드가 GROUPED_FULL_LAYOUT_MAX_NODES를 넘으면 자식 없이 타입별 요약 노드만 원 위에 그린다.
@@ -799,6 +796,7 @@ export default function InstanceGraph(props: Props) {
       if (dropIfEmpty) pendingCenterSeqRef.current = -1;
       return;
     }
+    cy.stop(true); // 앞선 이동이 남아 있으면 두 애니메이션이 화면 위치를 다툰다
     const zoom = Math.max(cy.zoom(), 1);
     const covered = sheetCoveredHeight(containerRef.current);
     if (covered > 0) {
@@ -915,6 +913,11 @@ export default function InstanceGraph(props: Props) {
   const selectByKey = (key: string) => {
     const raw = nodeMap.get(key);
     if (raw) onNodeSelect(raw);
+    // 이미 열린 노드를 다시 고르면 선택이 그대로라 아래 선택 effect 가 돌지 않는다 — 시트에 가렸으면 여기서 올린다(WD-1763).
+    const cy = cyRef.current;
+    if (!cy || key !== selectedKey) return;
+    const node = cy.getElementById(key);
+    if (node.nonempty()) panAboveSheet(cy, node);
   };
 
   useEffect(() => {
@@ -1118,9 +1121,10 @@ export default function InstanceGraph(props: Props) {
       clearTimeout(fitTimer);
       // 잦은 리사이즈 이벤트를 디바운스한 뒤 여백을 포함해 다시 맞춘다.
       fitTimer = setTimeout(() => {
+        // 고른 노드로 옮기는 중이면 그 이동에 맡긴다 — 여기서 맞추면 이동이 끊겨 노드가 가운데로 오지 않는다(WD-1763).
+        if (c.animated()) return;
         // (WD-1282) 숨은 요소는 빼고 보이는 요소에만 맞춘다. 보이는 게 없으면 맞추지 않는다.
-        const visible = c.elements().not(`.${FILTERED_OUT}`);
-        if (visible.length > 0) c.fit(visible, FIT_PADDING);
+        fitVisible(c, FIT_PADDING, FILTERED_OUT);
       }, 150);
     });
     ro.observe(container);
@@ -1610,8 +1614,7 @@ export default function InstanceGraph(props: Props) {
           name: 'preset',
           positions: (n: cytoscape.NodeSingular) => ring.get(n.id()) ?? { x: 0, y: 0 },
           animate: false,
-          fit: true,
-          padding: FIT_PADDING,
+          fit: false, // layoutstop 에서 상세 시트가 가린 높이를 빼고 맞춘다(WD-1763)
         } as cytoscape.LayoutOptions);
         layout.one('layoutstop', () => {
           bundlePositionsRef.current.clear();
@@ -1621,6 +1624,7 @@ export default function InstanceGraph(props: Props) {
               y: n.position('y'),
             });
           });
+          fitVisible(cy, FIT_PADDING, FILTERED_OUT);
           // (WD-1398 지적 1) 원 배치·화면 맞춤이 끝난 뒤에 중앙 이동을 마감한다.
           consumePendingCenter(true);
         });
@@ -1680,7 +1684,7 @@ export default function InstanceGraph(props: Props) {
             // (WD-1398 지적 4) 접기 뒤에 서랍 선택을 맞춘다 — 접기 전에 자식을 선택하면 접힌 뒤에도
             // selected 로 남아 번들을 펼쳤을 때 어긋난 선택이 드러난다(평탄 화면과 선택이 달라진다).
             syncCanvasSelection();
-            cy.fit(undefined, FIT_PADDING);
+            fitAboveSheet(cy, cy.elements(), FIT_PADDING);
             // (WD-1398 지적 1) 접기·화면 맞춤 뒤에 중앙 이동을 마감한다 — 배치 전에 옮겼다면 이 fit 이 덮어버린다.
             consumePendingCenter(true);
             return false;
@@ -1812,7 +1816,8 @@ export default function InstanceGraph(props: Props) {
   // 별도 대기 기록(pendingFocusRef)이 필요 없는 이유다. 숨은 노드로의 "다시 보일 때 이동"도 같은 경로를 쓴다.
   useEffect(() => {
     // 이동 순번이 오른 이번 변경만 "이동"으로 본다 — 캔버스 탭·닫기는 순번을 바꾸지 않는다.
-    if (focusSeq !== prevFocusSeqRef.current) {
+    const centering = focusSeq !== prevFocusSeqRef.current;
+    if (centering) {
       prevFocusSeqRef.current = focusSeq;
       pendingCenterSeqRef.current = focusSeq;
     } else {
@@ -1838,6 +1843,8 @@ export default function InstanceGraph(props: Props) {
     // 필터로 아직 숨어 있으면(요소는 있는데 안 보임) 첫 재그리기까지 대기를 유지한다. 캔버스에 없는
     // 대상(요약 화면에서의 실제 노드·접힌 번들 안 자식)의 대기는 위 단락에서 이미 버렸다.
     consumePendingCenter(false);
+    // (WD-1763) 캔버스 탭·노드 목록으로 연 노드는 가운데로 옮기지 않지만, 아래 시트에 가리면 보이는 자리로 올린다.
+    if (cyNow && !centering && !targetNode.hasClass(FILTERED_OUT)) panAboveSheet(cyNow, targetNode);
   }, [selectedKey, focusSeq]);
 
   return (
