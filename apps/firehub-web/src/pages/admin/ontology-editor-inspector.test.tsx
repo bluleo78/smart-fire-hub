@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
 vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
@@ -221,6 +221,64 @@ describe('온톨로지 편집기 — 타입 필드 자동 저장', () => {
       expect(document.querySelector(`label[for="${id}"]`)).not.toHaveTextContent('*');
     }
     expect(document.querySelector('#entity-resolution-label-1')).not.toHaveTextContent('*');
+  });
+});
+
+describe('온톨로지 편집기 — 탭 왕복 때 편집 패널은 다음 페인트 뒤에 붙는다(WD-1741)', () => {
+  // 단언이 중간에 실패해도 가짜 rAF 가 다음 시험으로 새지 않게 한다
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** 타입을 고른 채 그래프 탐색으로 나간 뒤, 프레임을 붙잡고 지식 모델 탭으로 돌아온다 */
+  async function returnWithHeldFrames() {
+    const { user } = await openEntity(2);
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(screen.queryByTestId('entity-inspector')).not.toBeInTheDocument());
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextId = 0;
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.set(++nextId, cb);
+      return nextId;
+    });
+    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      frames.delete(id);
+    });
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    /** 붙잡은 프레임을 돌리고 뒤따르는 타이머까지 흘린 뒤 원래 rAF 로 되돌린다 */
+    const release = async () => {
+      const pending = [...frames.values()];
+      frames.clear();
+      raf.mockRestore();
+      caf.mockRestore();
+      await act(async () => {
+        pending.forEach((cb) => cb(performance.now()));
+        await sleep(20);
+      });
+    };
+    return { user, release };
+  }
+
+  it('탭은 곧바로 바뀌고 자리 표시를 보인 뒤 고른 타입의 편집 패널이 붙는다', async () => {
+    const { release } = await returnWithHeldFrames();
+    expect(screen.getByRole('tab', { name: '지식 모델' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('model-inspector-restoring')).toBeInTheDocument();
+    expect(screen.queryByTestId('entity-inspector')).not.toBeInTheDocument();
+    // 이미 고른 상태이므로 「선택하세요」 안내는 보이지 않는다
+    expect(screen.queryByText('왼쪽에서 타입 또는 관계를 선택하세요.')).not.toBeInTheDocument();
+    await release();
+    expect(await screen.findByTestId('entity-inspector')).toBeInTheDocument();
+    expect(field('타입 이름')).toHaveValue('Building');
+    expect(screen.queryByTestId('model-inspector-restoring')).not.toBeInTheDocument();
+  });
+
+  it('붙기 전에 다시 그래프 탐색으로 나가면 늦은 예약이 편집 패널을 붙이지 않는다', async () => {
+    const { user, release } = await returnWithHeldFrames();
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await release();
+    expect(screen.getByRole('tab', { name: '그래프 탐색' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByTestId('entity-inspector')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('model-inspector-restoring')).not.toBeInTheDocument();
   });
 });
 
@@ -619,6 +677,20 @@ describe('온톨로지 편집기 — 관계 편집·삭제', () => {
     await waitFor(() => expect(record.graphPaths).toHaveLength(2));
   });
 
+  it('관계를 지운 직후 받은 그래프는 방금 받았어도 그래프 탐색으로 바꿀 때 다시 받는다(WD-1741)', async () => {
+    // 서버는 간선 삭제를 대기열로 반영하므로 삭제 직후 재조회에는 옛 간선이 남아 있을 수 있다
+    const del = captureOntologyWrite('delete', `${REL}/4`, { body: createVersionOnly() });
+    const record: OntologyRecord = { graphPaths: [] };
+    const { user, queryClient } = await openRelation(4, [del.handler], { record });
+    await waitFor(() => expect(record.graphPaths).toHaveLength(1));
+    await user.click(screen.getByTestId('relation-delete-trigger'));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(record.graphPaths).toHaveLength(2));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(record.graphPaths).toHaveLength(3));
+  });
+
   it('관계 이름을 바꾼 뒤 지우면 확인 창의 간선 수를 새 이름 기준의 새 그래프로 센다(WD-1674)', async () => {
     // 서버는 이름 변경 때 적재 간선의 type 도 고친다 — 첫 조회는 옛 이름, 이름 변경 뒤 재조회는 새 이름 간선을 돌려준다.
     let graphCalls = 0;
@@ -760,6 +832,70 @@ describe('온톨로지 편집기 — 데이터셋 매핑 사용처 삭제 차단
     await waitFor(() => expect(typeSelect).toHaveTextContent('number'));
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
     expect(screen.queryByTestId('save-status-retry')).not.toBeInTheDocument();
+  });
+});
+
+// WD-1741: 인스펙터는 사용처를 5분 캐시해 탭 왕복 때 다시 받지 않고, 삭제 확인 창을 열 때만 다시 묻는다
+describe('온톨로지 편집기 — 매핑 사용처는 캐시하고 삭제 확인 창을 열 때 다시 묻는다(WD-1741)', () => {
+  const FIRE = { datasetId: 7, datasetName: '화재사건표' };
+  /** 사용처 요청 수를 세는 핸들러 — n 번째 요청(1부터)의 응답을 respond 로 바꿀 수 있다 */
+  type Usage = ReturnType<typeof createMappingUsage>;
+  function countingUsage(respond: (call: number) => Usage | Promise<Usage> = () => createMappingUsage()) {
+    const counter = { calls: 0 };
+    const handler = http.get('/api/v1/ontology/1/mapping-usage', async () => HttpResponse.json(await respond(++counter.calls)));
+    return { counter, handler };
+  }
+  const settled = (view: Awaited<ReturnType<typeof openEntity>>) => waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+  it('타입을 고른 채 그래프 탐색에 다녀와도 사용처를 다시 받지 않는다', async () => {
+    const usage = countingUsage();
+    const view = await openEntity(2, [usage.handler]);
+    await settled(view);
+    expect(usage.counter.calls).toBe(1);
+    await view.user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(screen.queryByTestId('entity-inspector')).not.toBeInTheDocument());
+    await view.user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    expect(await screen.findByTestId('entity-inspector')).toBeInTheDocument();
+    await settled(view);
+    expect(usage.counter.calls).toBe(1);
+  });
+
+  it.each([
+    ['타입', openEntity, 2, () => screen.getByTestId('entity-delete-trigger')],
+    ['속성', openEntity, 4, () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 삭제')],
+    ['관계', openRelation, 4, () => screen.getByTestId('relation-delete-trigger')],
+  ])('%s 삭제 확인 창을 열면 사용처를 다시 묻는다', async (_kind, opener, id, trigger) => {
+    const usage = countingUsage();
+    const view = await opener(id, [usage.handler]);
+    await settled(view);
+    expect(usage.counter.calls).toBe(1);
+    await view.user.click(trigger());
+    await screen.findByRole('alertdialog');
+    await waitFor(() => expect(usage.counter.calls).toBe(2));
+    // 닫을 때는 묻지 않는다
+    await view.user.click(screen.getByRole('button', { name: '취소' }));
+    await settled(view);
+    expect(usage.counter.calls).toBe(2);
+  });
+
+  it('그사이 매핑에서 빠졌으면 확인 창을 열 때 낡은 「사용 중」이 풀린다', async () => {
+    const gate = createGate();
+    const usage = countingUsage((call) =>
+      call === 1
+        ? createMappingUsage({ entityTypes: { '2': { datasets: [FIRE], hiddenCount: 0 } } })
+        : gate.promise.then(() => createMappingUsage()),
+    );
+    const view = await openEntity(2, [usage.handler]);
+    await settled(view);
+    await view.user.click(screen.getByTestId('entity-delete-trigger'));
+    await screen.findByRole('alertdialog');
+    // 다시 묻는 동안에는 캐시의 「사용 중」이 보이고 확인이 막혀 있다
+    expect(screen.getByTestId('delete-mapping-usage')).toBeInTheDocument();
+    expect(screen.getByTestId('entity-delete-confirm')).toBeDisabled();
+    act(() => gate.release());
+    await waitFor(() => expect(screen.queryByTestId('delete-mapping-usage')).not.toBeInTheDocument());
+    expect(screen.getByTestId('entity-delete-confirm')).toBeEnabled();
+    expect(usage.counter.calls).toBe(2);
   });
 });
 

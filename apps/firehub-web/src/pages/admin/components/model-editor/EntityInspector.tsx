@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { type OntologyElementMutations, useOntologyMappingUsage } from '@/hooks/queries/useOntologyElement';
+import { type OntologyElementMutations, useInspectorMappingUsage } from '@/hooks/queries/useOntologyElement';
 import { type ReportDirty,useDirtyAggregator } from '@/hooks/useUnsavedChangesGuard';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countTypeNodes } from '@/lib/ontology-type-nodes';
@@ -97,6 +97,8 @@ interface PropertyRowProps {
   onDelete: (propertyId: number) => void;
   // WD-129: 이 속성을 쓰는 데이터셋 매핑 — 있으면 삭제 확인 창이 안내하고 삭제를 막는다(서버도 409 로 거부).
   mappingUsage: ElementMappingUsage | null;
+  // WD-1741: 삭제 확인 창의 열림·닫힘 — 열 때 사용처를 다시 묻는다. 행이 memo 라 안정적인 콜백을 넘긴다.
+  onDeleteOpenChange: (open: boolean) => void;
   // (#484) 이 행(이름/단위/설명 3필드 OR)의 dirty 상태를 부모(EditEntityForm)의 useDirtyAggregator에
   // 보고한다 — 행마다 key(property.id)로 makeReporter를 받아 독립적으로 보고한다.
   onDirtyChange: ReportDirty;
@@ -114,6 +116,7 @@ const PropertyRow = memo(function PropertyRow({
   onUpdate,
   onDelete,
   mappingUsage,
+  onDeleteOpenChange,
   onDirtyChange,
 }: PropertyRowProps) {
   const nameField = useAutosaveText(
@@ -172,6 +175,7 @@ const PropertyRow = memo(function PropertyRow({
           entityName="속성"
           itemName={`${entityType}.${property.name}`}
           onConfirm={() => onDelete(property.id)}
+          onOpenChange={onDeleteOpenChange}
           details={<MappingUsageWarning subject="이 속성은" usage={mappingUsage} />}
           confirmDisabled={mappingUsage != null}
           trigger={
@@ -593,7 +597,8 @@ function EditEntityForm({
   // OntologyPage(캔버스 Delete 키 삭제)와 계산이 완전히 같아 ontology-validation.ts로 옮겼다(리뷰 M-3).
   const affectedRelations = affectedRelationsFor(schema, entity.id);
   // WD-129: 이 타입·속성을 쓰는 데이터셋 매핑 — 삭제 확인 창이 확정 전에 보여 주고 막는다. 요소 id 키라 리네임으로 낡지 않는다.
-  const { data: mappingUsage } = useOntologyMappingUsage(mutations.ontologyId);
+  // WD-1741: 캐시를 쓰는 대신 삭제 확인 창을 열 때 다시 묻는다.
+  const { mappingUsage, refetchOnOpen } = useInspectorMappingUsage(mutations.ontologyId);
 
   const typeErrorId = `entity-type-name-error-${entity.id}`;
   // active 온톨로지의 마지막 엔티티 타입인지(M-4.2, S2 최종 리뷰) — 서버가 이 조합을 400으로
@@ -705,6 +710,7 @@ function EditEntityForm({
               onDirtyChange={makePropertyReporter(String(prop.id))}
               mappingUsage={mappingUsageFor(mappingUsage, 'property', prop.id)}
               onDelete={handleDeleteProperty}
+              onDeleteOpenChange={refetchOnOpen}
             />
           ))}
 
@@ -770,6 +776,7 @@ function EditEntityForm({
         mappingUsage={mappingUsageFor(mappingUsage, 'entityType', entity.id)}
         loadedNodeCount={countTypeNodes(graph, entity.id)}
         restoreFocusRef={restoreFocusRef}
+        onOpenChange={refetchOnOpen}
         onConfirm={() => {
           void mutations.deleteEntityType(entity.id).then((result) => {
             if (!result) return;

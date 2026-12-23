@@ -45,7 +45,8 @@ interface CommonProps {
 // 곧 열림)로 동작하므로 기존 사용처는 변경 없이 그대로 동작한다. 판별 유니온(리뷰 M-5)으로 두
 // 방식 중 하나를 반드시 고르게 강제한다 — 평범한 optional 두 개였다면 "trigger도 open도 안 넘긴"
 // 채로 컴파일이 통과해 영영 열 수 없는 다이얼로그가 조용히 렌더될 수 있었다.
-type Props = CommonProps & ({ trigger: ReactNode; open?: never; onOpenChange?: never } | { trigger?: never; open: boolean; onOpenChange: (open: boolean) => void });
+// (WD-1741) trigger 형도 onOpenChange 로 열림·닫힘만 알릴 수 있다(DeleteConfirmDialog 의 WD-1334 와 같은 모양) — 열 때 사용처를 다시 묻는 용도.
+type Props = CommonProps & ({ trigger: ReactNode; open?: never; onOpenChange?: (open: boolean) => void } | { trigger?: never; open: boolean; onOpenChange: (open: boolean) => void });
 
 // 엔티티 타입 삭제 확인 — src/components/ui/delete-confirm-dialog.tsx(범용)는 고정 문구만 지원해
 // "함께 지워질 관계 목록"처럼 항목별 커스텀 본문을 넣을 수 없다. 범용화는 후속 백로그

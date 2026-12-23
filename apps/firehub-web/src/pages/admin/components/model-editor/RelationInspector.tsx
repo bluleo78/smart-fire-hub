@@ -7,7 +7,7 @@ import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { type OntologyElementMutations, useOntologyMappingUsage } from '@/hooks/queries/useOntologyElement';
+import { type OntologyElementMutations, useInspectorMappingUsage } from '@/hooks/queries/useOntologyElement';
 import type { ReportDirty } from '@/hooks/useUnsavedChangesGuard';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countRelationEdges } from '@/lib/ontology-type-nodes';
@@ -439,7 +439,8 @@ function EditRelationForm({
     mutations.updateRelation(relation.id, { description: value, expected: { description: baseline } }, { onReload: reset }),
   );
   // WD-129: 이 관계(트리플)를 쓰는 데이터셋 매핑 — 있으면 삭제 확인 창이 안내하고 삭제를 막는다(서버도 409 로 거부).
-  const { data: ontologyMappingUsage } = useOntologyMappingUsage(mutations.ontologyId);
+  // WD-1741: 캐시를 쓰는 대신 삭제 확인 창을 열 때 다시 묻는다(아래 onOpenChange).
+  const { mappingUsage: ontologyMappingUsage, refetchOnOpen } = useInspectorMappingUsage(mutations.ontologyId);
   const mappingUsage = mappingUsageFor(ontologyMappingUsage, 'relation', relation.id);
   // WD-1674: 삭제 확인 창에 알릴 적재 간선 수. 간선 전체를 훑는 계산이라 이름 입력 키마다 다시 돌지 않게 메모한다
   // (그래프·관계·타입 목록이 바뀔 때만 다시 센다).
@@ -540,6 +541,8 @@ function EditRelationForm({
           </>
         }
         confirmDisabled={mappingUsage != null}
+        // WD-1741: 창을 열 때 사용처를 다시 묻는다 — 낡은 「사용 중」이 스스로 풀리게.
+        onOpenChange={refetchOnOpen}
         // 닫힘 시 자동 복귀의 폴백 대상(use-dialog-focus-restore — 트리거가 닫힘과 함께 사라진 경우) —
         // 성공 핸들러의 무조건 focus() 는 부모의 조건부 복귀로 옮겼어도(WD-1376) 이 안전망은 그대로 쓴다
         // (EntityInspector의 DeleteTypeConfirm이 이미 이 ref 를 대화상자에 넘기는 것과 동일하다).
