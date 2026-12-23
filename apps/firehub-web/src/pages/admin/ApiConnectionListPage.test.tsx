@@ -1138,6 +1138,224 @@ function renderRouted(path: string, handlers: Handlers = []) {
 const makeList = (n: number) =>
   Array.from({ length: n }, (_, k) => createApiConnection({ id: k + 1, name: `연결 ${k + 1}`, baseUrl: `https://api${k + 1}.example.com` }));
 
+/**
+ * 늦은 응답·옛 테스트 결과 (WD-1784) — 「새 연결」 창은 지금 입력과 상관없는 응답·테스트 결과를 화면에 반영하지 않는다.
+ * 응답은 관문(createGate)으로 붙잡아 두고 시험이 원하는 순간에 푼다.
+ */
+describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 결과 (WD-1784)', () => {
+  const TEST_PATH = `${API_CONNECTIONS_PATH}/test`;
+  const CREATED_TOAST = 'API 연결이 생성되었습니다.';
+
+  /** 연결 테스트 성공 응답 — latencyMs 로 어느 요청의 응답인지 가른다 */
+  const testOk = (latencyMs: number) =>
+    HttpResponse.json({
+      ok: true,
+      status: 200,
+      latencyMs,
+      errorMessage: null,
+      requestUrl: 'https://api.example.com',
+      responseBodyPreview: null,
+      responseHeaders: {},
+      responseContentType: null,
+    });
+
+  const testButton = () => screen.getByRole('button', { name: '연결 테스트' });
+  const successResult = () => screen.queryByText(/연결 성공/);
+
+  /** 「새 연결」 창을 열어 검증을 통과하는 값으로 채운다 */
+  async function openAndFill(user: ReturnType<typeof renderList>['user']) {
+    await openCreateDialog(user);
+    await fillValidApiKeyForm(user);
+  }
+
+  /** Escape 로 창을 닫고 사라질 때까지 기다린다 */
+  async function closeDialog(user: ReturnType<typeof renderList>['user']) {
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  }
+
+  /** 만들기 응답을 관문 뒤에 붙잡은 화면 — listRequests 로 성공 뒤 목록 재조회를 센다 */
+  function renderHeldCreate() {
+    const gate = createGate();
+    const listRequests: URL[] = [];
+    const rendered = renderList([
+      listHandler(createApiConnections(), { requests: listRequests }),
+      http.post(API_CONNECTIONS_PATH, async () => {
+        await gate.promise;
+        return HttpResponse.json({ id: 10, name: '새 API 연결', authType: 'API_KEY' }, { status: 201 });
+      }),
+    ]);
+    return { ...rendered, gate, listRequests };
+  }
+
+  it('만드는 중에 닫고 다시 열어 입력하면 앞 요청이 성공해도 창과 입력이 남고 성공 알림·목록 재조회는 그대로다', async () => {
+    const { user, gate, listRequests } = renderHeldCreate();
+    await openAndFill(user);
+    await user.click(screen.getByRole('button', { name: '만들기' }));
+    await closeDialog(user);
+    await openCreateDialog(user);
+    await fill(user, nameInput(), '두 번째 연결');
+    const before = listRequests.length;
+
+    gate.release();
+
+    expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
+    await waitFor(() => expect(listRequests.length).toBeGreaterThan(before));
+    await settleRender();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(nameInput()).toHaveValue('두 번째 연결');
+  });
+
+  it('만드는 중에 닫고 두면 성공 알림이 뜨고 나중에 연 창은 비어 있다', async () => {
+    const { user, gate } = renderHeldCreate();
+    await openAndFill(user);
+    await user.click(screen.getByRole('button', { name: '만들기' }));
+    await closeDialog(user);
+
+    gate.release();
+
+    expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
+    await openCreateDialog(user);
+    expect(nameInput()).toHaveValue('');
+  });
+
+  it('테스트 중에 닫고 다시 연 창에 옛 결과가 나오지 않고 새 테스트의 진행 표시·결과를 옛 응답이 건드리지 않는다', async () => {
+    const first = createGate();
+    const second = createGate();
+    let count = 0;
+    const { user } = renderList([
+      http.post(TEST_PATH, async () => {
+        count += 1;
+        const nth = count;
+        await (nth === 1 ? first : second).promise;
+        return testOk(nth === 1 ? 11 : 22);
+      }),
+    ]);
+    await openAndFill(user);
+    await user.click(testButton());
+    await closeDialog(user);
+    await openAndFill(user);
+    // 두 요청의 값이 같아도 옛 응답은 새 테스트를 건드리지 않아야 한다
+    await user.click(testButton());
+    await waitFor(() => expect(count).toBe(2));
+
+    first.release();
+    await settleRender();
+
+    expect(successResult()).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '테스트 중...' })).toBeDisabled();
+    second.release();
+    expect(await screen.findByText(/22ms/)).toBeInTheDocument();
+    expect(screen.queryByText(/11ms/)).not.toBeInTheDocument();
+  });
+
+  /** 테스트에 쓰는 값을 고치는 조작들 — 하나라도 고치면 앞 결과는 지금 입력의 것이 아니다 */
+  const edits: [string, (user: ReturnType<typeof renderList>['user']) => Promise<void>][] = [
+    ['API 키', (user) => fill(user, apiKeyInput(), 'another-key')],
+    ['Base URL', (user) => fill(user, baseUrlInput(), 'https://api.example.org')],
+    ['헬스체크 경로', (user) => fill(user, screen.getByPlaceholderText('/health'), '/status')],
+    [
+      '추가 헤더',
+      async (user) => {
+        await user.click(screen.getByRole('button', { name: '헤더 추가' }));
+        await fill(user, screen.getByLabelText('추가 헤더 이름 1'), 'X-Extra');
+        await fill(user, screen.getByLabelText('추가 헤더 값 1'), 'extra-value');
+      },
+    ],
+    ['인증 유형', (user) => chooseOption(user, screen.getAllByRole('combobox')[0], 'Bearer Token')],
+  ];
+
+  it.each(edits)('테스트 뒤 %s 을(를) 고치면 결과가 사라지고, 이름·설명만 고치면 남는다', async (_label, edit) => {
+    const { user } = renderList([http.post(TEST_PATH, () => testOk(11))]);
+    await openAndFill(user);
+    await user.click(testButton());
+    expect(await screen.findByText(/연결 성공/)).toBeInTheDocument();
+
+    await fill(user, nameInput(), '이름만 고침');
+    await fill(user, screen.getByLabelText('설명 (선택)'), '설명만 고침');
+    expect(successResult()).toBeInTheDocument();
+
+    await edit(user);
+    expect(successResult()).not.toBeInTheDocument();
+  });
+
+  it('도는 중에 값을 고치면 버튼이 바로 풀리고 옛 값의 결과는 나오지 않는다', async () => {
+    const gate = createGate();
+    let answered = false;
+    const { user } = renderList([
+      http.post(TEST_PATH, async () => {
+        await gate.promise;
+        answered = true;
+        return testOk(11);
+      }),
+    ]);
+    await openAndFill(user);
+    await user.click(testButton());
+    expect(screen.getByRole('button', { name: '테스트 중...' })).toBeDisabled();
+
+    await fill(user, apiKeyInput(), 'another-key');
+
+    expect(testButton()).toBeEnabled();
+    gate.release();
+    await waitFor(() => expect(answered).toBe(true));
+    await settleRender();
+    expect(successResult()).not.toBeInTheDocument();
+    expect(testButton()).toBeEnabled();
+  });
+
+  it('테스트 중에 Base URL 을 고친 뒤 옛 요청이 errors.baseUrl 400 으로 실패하면 칸 오류 대신 토스트로 알린다', async () => {
+    const message = '호스트 이름을 찾을 수 없습니다: api.example.com';
+    const gate = createGate();
+    const { user } = renderList([
+      http.post(TEST_PATH, async () => {
+        await gate.promise;
+        return HttpResponse.json(
+          apiConnectionErrorBody(400, message, { error: 'Bad Request', errors: { baseUrl: message } }),
+          { status: 400 },
+        );
+      }),
+    ]);
+    await openAndFill(user);
+    await user.click(testButton());
+    await fill(user, baseUrlInput(), 'https://api.example.org');
+
+    gate.release();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(baseUrlInput()).not.toHaveAttribute('aria-invalid', 'true');
+    expect(document.querySelectorAll('p[id$="-error"]')).toHaveLength(0);
+  });
+
+  it('값을 고쳐 새로 테스트한 뒤 옛 테스트가 실패하면 실패 알림 없이 새 결과만 남는다', async () => {
+    const message = '호스트 이름을 찾을 수 없습니다: api.example.com';
+    const gate = createGate();
+    let count = 0;
+    let oldAnswered = false;
+    const { user } = renderList([
+      http.post(TEST_PATH, async () => {
+        count += 1;
+        if (count > 1) return testOk(22);
+        await gate.promise;
+        oldAnswered = true;
+        return HttpResponse.json(apiConnectionErrorBody(400, message, { error: 'Bad Request' }), { status: 400 });
+      }),
+    ]);
+    await openAndFill(user);
+    await user.click(testButton());
+    await waitFor(() => expect(count).toBe(1));
+    await fill(user, baseUrlInput(), 'https://api.example.org');
+    await user.click(testButton());
+    expect(await screen.findByText(/22ms/)).toBeInTheDocument();
+
+    gate.release();
+    await waitFor(() => expect(oldAnswered).toBe(true));
+    await settleRender();
+
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(screen.getByText(/22ms/)).toBeInTheDocument();
+  });
+});
+
 describe('API 연결 목록 — 쪽 나눔·이름 검색·주소 쿼리 (WD-1557)', () => {
   it('45건이면 한 쪽에 20행만 그리고 「총 45건」 문구와 쪽 이동을 보인다', async () => {
     const requests: URL[] = [];
