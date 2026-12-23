@@ -638,6 +638,18 @@ function randomScatterPosition(nodeCount: number): { x: number; y: number } {
 // 리사이즈 후 재맞춤 시 노드가 경계에 붙지 않도록 주는 여백(px).
 const FIT_PADDING = 40;
 
+/**
+ * 상세 시트(aside)가 캔버스 아래쪽을 가린 높이(px) — 시트가 없거나 옆에 도킹돼 있으면 0(WD-1763).
+ * 시트 전환은 CSS 컨테이너 쿼리가 정하므로, 같은 기준을 여기서 다시 계산하지 않고 적용된 스타일로 판단한다.
+ */
+function sheetCoveredHeight(container: HTMLElement | null): number {
+  // 상세는 탭 패널 밖의 형제라, 시트 배치의 기준인 캔버스 영역(OntologyPage 의 group/kg-canvas)에서 찾는다.
+  const sheet = container?.closest('[class~="group/kg-canvas"]')?.querySelector('aside');
+  // 시트일 때만 캔버스 위에 떠 있다(absolute) — 옆에 도킹된 패널은 캔버스와 겹치지 않는다.
+  if (!container || !sheet || getComputedStyle(sheet).position !== 'absolute') return 0;
+  return Math.max(0, container.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top);
+}
+
 // 인스턴스 그래프 캔버스 — 개체·관계를 Cytoscape.js(Canvas)로 렌더링하며, 레이아웃은 모드에 따라
 // 평탄 모드는 euler·묶기 모드는 fcose를 쓴다(선택 근거는 groupedLayoutOptions.ts 의 FCOSE_GROUPED_LAYOUT_OPTIONS 주석 참고). 단 (WD-378) 묶기 모드에서
 // 노드가 GROUPED_FULL_LAYOUT_MAX_NODES를 넘으면 자식 없이 타입별 요약 노드만 원 위에 그린다.
@@ -787,7 +799,16 @@ export default function InstanceGraph(props: Props) {
       if (dropIfEmpty) pendingCenterSeqRef.current = -1;
       return;
     }
-    cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1) }, { duration: 300 });
+    const zoom = Math.max(cy.zoom(), 1);
+    const covered = sheetCoveredHeight(containerRef.current);
+    if (covered > 0) {
+      // (WD-1763) 상세가 아래 시트면 시트에 가리지 않은 위쪽의 가운데로 옮긴다 — 캔버스 한가운데는 시트 뒤다.
+      const { x, y } = node.position();
+      const pan = { x: cy.width() / 2 - x * zoom, y: (cy.height() - covered) / 2 - y * zoom };
+      cy.animate({ zoom, pan }, { duration: 300 });
+    } else {
+      cy.animate({ center: { eles: node }, zoom }, { duration: 300 });
+    }
     pendingCenterSeqRef.current = -1;
   };
   // 이 함수는 ref 만 읽으므로 값이 늘 최신이다 — effect 와 renderElements() 는 자신이 만든 닫힘으로

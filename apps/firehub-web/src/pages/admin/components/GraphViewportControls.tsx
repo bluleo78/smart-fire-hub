@@ -73,7 +73,8 @@ export default function GraphViewportControls({ cy, disabled, fitPadding, hidden
       ref={groupRef}
       role="group"
       aria-label="그래프 화면 조절"
-      className="absolute bottom-3 left-3 z-10 flex flex-col -space-y-px rounded-md shadow-sm"
+      // (WD-1763) 캔버스 영역이 좁아 상세 시트(aside, 높이 65%)가 아래에 떠 있으면 그 위 0.75rem 로 올린다 — 시트가 버튼을 덮어 누를 수 없었다.
+      className="absolute bottom-3 left-3 z-10 flex flex-col -space-y-px rounded-md shadow-sm @max-[600px]/kg-canvas:group-has-[aside]/kg-canvas:bottom-[calc(65%+0.75rem)]"
       data-testid="instance-graph-viewport-controls"
     >
       <Button

@@ -10,6 +10,7 @@ import { useDockedPanelEscape } from '@/hooks/useOverlayEscape';
 import { isFocusDropped, isFocusLost } from '@/lib/focus-lost';
 import { FOCUS_RING_INSET } from '@/lib/focus-ring';
 import type { TypePalette } from '@/lib/ontology-colors';
+import { cn } from '@/lib/utils';
 import type { GraphEdge, GraphNode } from '@/types/ontology';
 
 interface Props {
@@ -36,11 +37,14 @@ interface Props {
 const MIN_WIDTH = 260;
 const MAX_WIDTH = 560;
 const DEFAULT_WIDTH = 320;
+// 도킹 패널이 남겨 두는 캔버스 폭(px)(WD-1763).
+const CANVAS_MIN_WIDTH = 280;
 // 키보드(화살표) 1회 조작당 변화량(px) — 드래그와 달리 이산 조작이므로 체감 가능한 단위로 잡는다(#332).
 const KEY_STEP = 16;
 
 // (WD-372) Tailwind md(768px) 이상만 그래프 옆 도킹 패널로 둔다. 그보다 좁으면 320px 고정 패널이
 // 화면 밖으로 밀려나 「닫기」·관계 버튼에 닿을 수 없었으므로, 화면 폭에 맞춘 모달(Dialog)로 띄운다.
+// 창 폭은 모달 여부만 정하고, 도킹 안에서 옆/아래 시트는 캔버스 영역 폭이 정한다(WD-1763).
 const DOCKED_MQ = '(min-width: 768px)';
 
 /**
@@ -83,6 +87,8 @@ export default function NodeDetailDrawer({
   palette,
 }: Props) {
   const [width, setWidth] = useState(DEFAULT_WIDTH);
+  // 지금 캔버스 영역에서 도킹 패널이 가질 수 있는 최대 폭(WD-1763)
+  const [dockMax, setDockMax] = useState(MAX_WIDTH);
   // (WD-372) 도킹 가능 폭인지 — matchMedia가 없는 단위 테스트 환경은 기존 도킹 배치를 기본값으로 한다.
   const docked = useMediaQuery(DOCKED_MQ, true);
   // 드래그 시작점(clientX)과 시작 폭을 보관 — null이면 드래그 중 아님.
@@ -188,6 +194,19 @@ export default function NodeDetailDrawer({
   }, [handleClose, onClose]);
   useDockedPanelEscape(asideRef, docked && node !== null, handleEscape);
 
+  // (WD-1763) 도킹 폭 상한을 캔버스 영역 폭에서 구한다.
+  // 레이아웃이 없는 단위 테스트(폭 0)에서는 원래 상한을 쓴다.
+  const isOpen = node !== null;
+  useLayoutEffect(() => {
+    const area = asideRef.current?.parentElement;
+    if (!docked || !isOpen || !area || typeof ResizeObserver === 'undefined') return undefined;
+    const measure = () => setDockMax(area.clientWidth ? clampWidth(area.clientWidth - CANVAS_MIN_WIDTH) : MAX_WIDTH);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [docked, isOpen]);
+
   // window 리스너로 캔버스 밖 드래그까지 추적한다(핸들은 mount 시 1회만 바인딩).
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -210,8 +229,12 @@ export default function NodeDetailDrawer({
     };
   }, []);
 
+  // (WD-1763) 상한에 묶인 실제 폭 — 화면 폭이자 드래그·키보드의 시작점이고 스크린리더에 알리는 값이다. 조작을 state 폭에서
+  // 시작하면 상한에 묶인 동안 한동안 먹지 않는다.
+  const shownWidth = Math.min(width, dockMax);
+
   const startDrag = (e: React.MouseEvent) => {
-    dragRef.current = { startX: e.clientX, startWidth: width };
+    dragRef.current = { startX: e.clientX, startWidth: shownWidth };
     // 드래그 중 텍스트 선택/커서 깜빡임 방지.
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
@@ -223,15 +246,15 @@ export default function NodeDetailDrawer({
   // 사용자가 보는 것은 "핸들이 움직이는 방향"이므로 마우스와 일치시키는 편이 혼란이 적다.
   const onHandleKeyDown = (e: React.KeyboardEvent) => {
     let next: number | null = null;
-    if (e.key === 'ArrowLeft') next = width + KEY_STEP;
-    else if (e.key === 'ArrowRight') next = width - KEY_STEP;
+    if (e.key === 'ArrowLeft') next = shownWidth + KEY_STEP;
+    else if (e.key === 'ArrowRight') next = shownWidth - KEY_STEP;
     // Home/End는 노출한 aria-valuemin/max에 맞춘다 — Home=최소 폭, End=최대 폭.
     else if (e.key === 'Home') next = MIN_WIDTH;
-    else if (e.key === 'End') next = MAX_WIDTH;
+    else if (e.key === 'End') next = dockMax;
     if (next === null) return;
     // aside가 overflow-y-auto라 화살표/Home/End가 스크롤로 새는 것을 막는다.
     e.preventDefault();
-    setWidth(clampWidth(next));
+    setWidth(Math.min(clampWidth(next), dockMax));
   };
 
   if (!node) return null;
@@ -375,23 +398,31 @@ export default function NodeDetailDrawer({
       // 초점이 오면 스크린리더가 어느 노드인지 읽도록 이름을 붙인다.
       tabIndex={-1}
       aria-label={`${node.name} 상세`}
-      className={`relative shrink-0 overflow-y-auto border-l bg-background ${FOCUS_RING_INSET}`}
-      style={{ width }}
+      // (WD-1763) 도킹은 캔버스 280px 을 남기는 폭까지만, 캔버스 영역 폭 600px 미만이면 영역 아래의 시트(65%)가 된다.
+      // 같은 aside 를 CSS 로만 옮기므로 폭이 기준을 넘나들어도 열림·초점이 유지된다. 시트 폭의 `!` 는 인라인 width 를 이긴다.
+      className={cn(
+        'relative shrink-0 overflow-y-auto border-l bg-background',
+        '@max-[600px]/kg-canvas:absolute @max-[600px]/kg-canvas:inset-x-0 @max-[600px]/kg-canvas:bottom-0 @max-[600px]/kg-canvas:z-10',
+        '@max-[600px]/kg-canvas:h-[65%] @max-[600px]/kg-canvas:w-full!',
+        '@max-[600px]/kg-canvas:border-l-0 @max-[600px]/kg-canvas:border-t',
+        FOCUS_RING_INSET,
+      )}
+      style={{ width: shownWidth }}
       data-testid="node-detail-drawer"
     >
       {/* 좌측 리사이즈 핸들 — 마우스 드래그 + 키보드(←/→/Home/End) 양쪽 지원(#332).
           폭 1px이라 기본 포커스 링이 보이지 않으므로 ring을 안쪽으로 명시한다. */}
       <div
-        className="absolute bottom-0 left-0 top-0 z-10 w-1 cursor-col-resize hover:bg-primary/20 active:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+        className="absolute bottom-0 left-0 top-0 z-10 w-1 cursor-col-resize hover:bg-primary/20 active:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary @max-[600px]/kg-canvas:hidden"
         onMouseDown={startDrag}
         onKeyDown={onHandleKeyDown}
         tabIndex={0}
         role="separator"
         aria-orientation="vertical"
         aria-label="인스펙터 폭 조절"
-        aria-valuenow={width}
+        aria-valuenow={shownWidth}
         aria-valuemin={MIN_WIDTH}
-        aria-valuemax={MAX_WIDTH}
+        aria-valuemax={dockMax}
         data-testid="node-detail-resize-handle"
       />
       {renderBody('h3')}
