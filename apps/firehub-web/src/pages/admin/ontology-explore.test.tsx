@@ -33,6 +33,17 @@ const GRAPH = createOntologyGraph();
 const instanceGraph = () => screen.getByTestId('instance-graph');
 const typeButton = (name: RegExp) => within(screen.getByTestId('type-filter-list')).getByRole('button', { name });
 
+/** 타입 칩 전부 */
+const chips = () => within(screen.getByTestId('type-filter-list')).getAllByRole('button');
+
+/** 칩을 하나씩 눌러 모두 끈다 — 매 클릭 뒤 눌림 해제를 확인해 다음 클릭이 갱신된 화면을 누르게 한다 */
+async function turnAllChipsOff(user: ReturnType<typeof renderOntology>['user']) {
+  for (const chip of chips()) {
+    await user.click(chip);
+    expect(chip).toHaveAttribute('aria-pressed', 'false');
+  }
+}
+
 /** 서버의 그래프 읽기 제한 응답(WD-28) */
 const RESTRICTED = {
   status: 403,
@@ -371,18 +382,152 @@ describe('온톨로지 — 타입 필터와 이름 검색', () => {
   });
 });
 
-describe('타입 필터 0개 허용 (WD-1641)', () => {
-  /** 타입 칩 전부 */
-  const chips = () => within(screen.getByTestId('type-filter-list')).getAllByRole('button');
+// (WD-1748) 상세에 열린 노드가 이름 검색·타입 필터로 그래프에 숨으면 까닭과 「그래프에서 보기」를 보인다.
+describe('숨은 노드 안내 (WD-1748)', () => {
+  const TITLE = '그래프에 숨겨진 노드';
+  const searchBox = () => screen.getByPlaceholderText('이름 검색');
+  const showButton = () => screen.getByRole('button', { name: '그래프에서 보기' });
+  const allOn = () => {
+    for (const chip of chips()) expect(chip).toHaveAttribute('aria-pressed', 'true');
+  };
 
-  /** 칩을 하나씩 눌러 모두 끈다 — 매 클릭 뒤 눌림 해제를 확인해 다음 클릭이 갱신된 화면을 누르게 한다 */
-  async function turnAllChipsOff(user: ReturnType<typeof renderOntology>['user']) {
-    for (const chip of chips()) {
-      await user.click(chip);
-      expect(chip).toHaveAttribute('aria-pressed', 'false');
-    }
+  async function open() {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    return user;
+  }
+  type User = Awaited<ReturnType<typeof open>>;
+
+  /** 노드 `from` 을 열고 관계 버튼으로 `to` 로 옮긴 서랍 */
+  async function follow(user: User, from: string, to: string) {
+    const drawer = await openDrawerOf(user, from);
+    await user.click(within(drawer).getByRole('button', { name: to }));
+    return drawer;
   }
 
+  it('검색에 걸린 노드로 옮기면 까닭을 보이되 검색은 그대로이고, 버튼을 누르면 검색만 푼다', async () => {
+    const user = await open();
+    await user.type(searchBox(), '강남');
+    await expectNodeCount('instance-graph', 2);
+    const drawer = await follow(user, '강남타워', '스프링클러설비');
+
+    expect(within(drawer).getByText(TITLE)).toBeInTheDocument();
+    expect(within(drawer).getByText('이름 검색 「강남」')).toBeInTheDocument();
+    expect(searchBox()).toHaveValue('강남');
+    await expectNodeCount('instance-graph', 2);
+
+    await user.click(showButton());
+
+    expect(searchBox()).toHaveValue('');
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(screen.queryByText(TITLE)).toBeNull();
+    expect(screen.getByTestId('node-detail-drawer')).toHaveTextContent('스프링클러설비');
+  });
+
+  it('타입 필터에 걸리면 그 타입만 켜고 다른 꺼진 타입은 그대로 둔다', async () => {
+    const user = await open();
+    await user.click(typeButton(/^Equipment/));
+    await user.click(typeButton(/^Cause/));
+    await follow(user, '강남타워', '스프링클러설비');
+    expect(screen.getByText('타입 필터 「Equipment」 꺼짐')).toBeInTheDocument();
+
+    await user.click(showButton());
+
+    expect(typeButton(/^Equipment/)).toHaveAttribute('aria-pressed', 'true');
+    expect(typeButton(/^Cause/)).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByText(TITLE)).toBeNull();
+  });
+
+  it('꺼진 타입이 그것뿐이면 버튼으로 전체가 되어 「전체」 버튼이 사라진다', async () => {
+    const user = await open();
+    await user.click(typeButton(/^Equipment/));
+    await follow(user, '강남타워', '스프링클러설비');
+
+    await user.click(showButton());
+
+    allOn();
+    expect(within(screen.getByTestId('type-filter-panel')).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+  });
+
+  it('검색과 타입 필터에 모두 걸리면 까닭 둘을 보이고 한 번에 푼다', async () => {
+    const user = await open();
+    await user.type(searchBox(), '강남');
+    await user.click(typeButton(/^Equipment/));
+    await follow(user, '강남타워', '스프링클러설비');
+    expect(screen.getByText('이름 검색 「강남」 · 타입 필터 「Equipment」 꺼짐')).toBeInTheDocument();
+
+    await user.click(showButton());
+
+    expect(searchBox()).toHaveValue('');
+    allOn();
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(screen.queryByText(TITLE)).toBeNull();
+  });
+
+  it('검색에만 걸렸으면 버튼이 꺼 둔 타입을 켜지 않는다', async () => {
+    const user = await open();
+    await user.type(searchBox(), '강남');
+    await user.click(typeButton(/^Cause/));
+    await follow(user, '강남타워', '스프링클러설비');
+
+    await user.click(showButton());
+
+    expect(searchBox()).toHaveValue('');
+    expect(typeButton(/^Cause/)).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('타입에만 걸렸으면 버튼이 검색어를 지우지 않는다', async () => {
+    const user = await open();
+    await user.type(searchBox(), '강남');
+    await user.click(typeButton(/^Building/));
+    await follow(user, '강남구 오피스텔 화재(2026-03-02)', '강남타워');
+    expect(screen.getByText('타입 필터 「Building」 꺼짐')).toBeInTheDocument();
+
+    await user.click(showButton());
+
+    expect(searchBox()).toHaveValue('강남');
+    await expectNodeCount('instance-graph', 2);
+    expect(screen.queryByText(TITLE)).toBeNull();
+  });
+
+  it('검색에 맞는 노드로 옮기면 안내가 없다', async () => {
+    const user = await open();
+    await user.type(searchBox(), '강남');
+    const drawer = await follow(user, '강남구 오피스텔 화재(2026-03-02)', '강남타워');
+    expect(within(drawer).getByRole('heading')).toHaveTextContent('Building');
+    expect(screen.queryByText(TITLE)).toBeNull();
+  });
+
+  it('노드를 연 채 검색어를 바꾸면 안내가 따라 나타나고 사라지며, 앞뒤 공백은 무시한다', async () => {
+    const user = await open();
+    await openDrawerOf(user, '강남타워');
+
+    await user.type(searchBox(), '  강남 ');
+    expect(screen.queryByText(TITLE)).toBeNull();
+
+    await user.clear(searchBox());
+    await user.type(searchBox(), ' 누전 ');
+    expect(screen.getByText('이름 검색 「누전」')).toBeInTheDocument();
+
+    await user.clear(searchBox());
+    expect(screen.queryByText(TITLE)).toBeNull();
+  });
+
+  it('모든 타입을 끈 때 버튼을 누르면 그 노드의 타입만 켜진다', async () => {
+    const user = await open();
+    await openDrawerOf(user, '강남타워');
+    await turnAllChipsOff(user);
+    await expectNodeCount('instance-graph', 0);
+
+    await user.click(showButton());
+
+    for (const chip of chips())
+      expect(chip).toHaveAttribute('aria-pressed', /^Building/.test(chip.textContent ?? '') ? 'true' : 'false');
+    await expectNodeCount('instance-graph', 1);
+  });
+});
+
+describe('타입 필터 0개 허용 (WD-1641)', () => {
   it('칩을 모두 끄면 모두 꺼진 채 0건 안내와 「타입 필터 초기화」가 보인다', async () => {
     const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);

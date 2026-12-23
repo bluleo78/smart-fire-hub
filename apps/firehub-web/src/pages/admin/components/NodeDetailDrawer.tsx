@@ -1,9 +1,10 @@
-import { X } from 'lucide-react';
+import { EyeOff, X } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { InlineBanner } from '@/components/ui/inline-banner';
 import { useDataset } from '@/hooks/queries/useDatasets';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useDockedPanelEscape } from '@/hooks/useOverlayEscape';
@@ -22,6 +23,10 @@ interface Props {
   onClose: () => void;
   // 관계 항목 클릭 시 인접 노드로 이동(대상 노드가 그래프에 있을 때만 활성).
   onNavigate?: (key: string) => void;
+  // (WD-1748) 이 노드가 이름 검색·타입 필터로 그래프에 숨은 까닭 — 있으면 안내를 그린다.
+  hiddenReason?: string | null;
+  // (WD-1748) 「그래프에서 보기」 — 걸린 조건을 풀고 캔버스를 이 노드로 옮기는 일은 부모가 한다.
+  onShowInGraph?: () => void;
   // 패널 밖(목록·캔버스)에서 노드를 열 때마다 오르는 순번 — 같은 노드를 다시 연 것도 알아챈다(WD-1732).
   openSeq?: number;
   // 닫을 때 돌아갈 항목이 없으면(사라짐·캔버스로 다른 노드를 엶) 초점을 받을 대체 자리(WD-1745).
@@ -84,6 +89,8 @@ export default function NodeDetailDrawer({
   nodesByKey,
   onClose,
   onNavigate,
+  hiddenReason,
+  onShowInGraph,
   openSeq = 0,
   fallbackFocusRef,
   schemaVersionByOntologyId,
@@ -190,14 +197,26 @@ export default function NodeDetailDrawer({
     if (dialogRef.current) dialogRef.current.scrollTop = 0;
   }, [nodeKey]);
 
+  // (WD-1748) 이번 모달 닫힘이 「그래프에서 보기」에서 비롯했는지 표식 — 아래 닫힘 핸들러가 한 번 읽고 지운다.
+  const closedByShowInGraphRef = useRef(false);
+
   // (WD-1749) 모달이 사라진 뒤의 초점. 노드가 제자리에서 닫힌 때(직전 노드가 비어 있음)만 공용 복원에 맡긴다.
   // 노드가 남은 채 모달만 사라지는 경우는 둘이다 — 탭·페이지가 바뀜(뒤로 가기): 「그래프 탐색」 탭은 초점만 받아도 선택돼
   // 이동이 되돌려질 수 있으므로 복원하지 않는다. 화면이 넓어짐: 이어서 보이는 도킹 패널이 초점을 받는다.
+  // (WD-1748) 「그래프에서 보기」로 닫으면 연 자리로 돌아가지 않고 대체 자리(「그래프 탐색」 탭)로 보낸다 — 연 자리가 노드 목록
+  // 항목이면 초점을 받아 펼쳐진 목록이 가운데로 옮겨 온 노드를 덮는다. triggerRef 를 비우는 것만으로는 안 된다:
+  // 공용 복원은 모달을 열 때 따로 잡아 둔 트리거를 restoreFocusRef 보다 먼저 쓰므로, 여기서 preventDefault 로 막아야 한다.
   const handleModalCloseAutoFocus = useCallback((event: Event) => {
+    if (closedByShowInGraphRef.current) {
+      closedByShowInGraphRef.current = false;
+      event.preventDefault();
+      fallbackFocusRef?.current?.focus();
+      return;
+    }
     if (prevOpenRef.current.nodeKey === undefined) return;
     event.preventDefault();
     if (isFocusLost()) asideRef.current?.focus({ preventScroll: true });
-  }, []);
+  }, [fallbackFocusRef]);
 
   // (WD-1681) 닫기 경로(닫기 버튼·모달 닫힘·Esc)를 한 곳으로 모은 핸들 — docked(≥768px)일 때만
   // onClose() 뒤에 초점을 트리거로 되돌린다. onClose()를 먼저 불러야 부모 상태(예: setSelected(null))
@@ -295,6 +314,18 @@ export default function NodeDetailDrawer({
     setWidth(Math.min(clampWidth(next), dockMax));
   };
 
+  // (WD-1748) 안내는 버튼을 누르면 사라지므로 초점을 먼저 옮긴다 — 도킹 패널은 자신이 받고,
+  // 좁은 화면 모달은 캔버스를 가리므로 닫는다. 이 경로의 초점은 연 자리가 아니라 대체 자리로 간다(handleModalCloseAutoFocus).
+  const showInGraph = () => {
+    onShowInGraph?.();
+    if (docked) {
+      asideRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    closedByShowInGraphRef.current = true;
+    handleClose();
+  };
+
   if (!node) return null;
 
   // 이 노드가 실제로 적재된 온톨로지의 현재 schema_version. ontologyId가 없는 레거시 노드는
@@ -348,6 +379,23 @@ export default function NodeDetailDrawer({
           <X className="h-4 w-4" />
         </Button>
       </div>
+      {/* (WD-1748) 그래프에 숨은 노드 — 이름보다 먼저 알려야 「캔버스에 왜 없지」를 바로 푼다. */}
+      {hiddenReason && (
+        <InlineBanner
+          variant="info"
+          icon={<EyeOff />}
+          title="그래프에 숨겨진 노드"
+          className="mb-3"
+          data-testid="node-hidden-notice"
+        >
+          {/* 공백 없는 긴 검색어가 패널을 가로로 넘치게 하지 않도록 임의 위치에서 줄바꿈한다.
+              까닭은 검색어를 칠 때마다 바뀌므로 배너(polite)의 낭독에서 뺀다 — 한 글자마다 되풀이해 읽지 않게. */}
+          <div aria-live="off" className="text-xs wrap-anywhere text-muted-foreground">{hiddenReason}</div>
+          <Button variant="outline" size="sm" className="mt-2" onClick={showInGraph}>
+            그래프에서 보기
+          </Button>
+        </InlineBanner>
+      )}
       {/* (WD-1724) 공백 없는 긴 값이 패널을 가로로 넘치게 하지 않도록, 긴 값을 담는 요소에만 임의 위치 줄바꿈을 준다(말줄임 없이 전체 표시). */}
       <div id={nameId} className="mb-2 text-sm wrap-anywhere">
         {node.name}

@@ -6,6 +6,7 @@ import type { TypePalette } from '@/lib/ontology-colors';
 import { cn } from '@/lib/utils';
 import type { EntityTypeDef, GraphData } from '@/types/ontology';
 
+import { createNameMatcher } from './instance-graph-filter';
 import { typeFilterPanelRootClass } from './type-filter-panel-root';
 
 // 목록 식별자의 useDeferredValue 초기값 — 어떤 실제 식별자(숫자·null·undefined)와도 다른 고정 값이라 첫 렌더가 «아직 안 따라온 상태»가 된다.
@@ -151,15 +152,15 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
   // 사용자가 데이터가 존재한다고 오인한다.
   // WD-1281: 타입마다 노드 전체를 다시 훑던(타입 수 × 노드 수) 계산을 그래프·검색어가 바뀔 때 한 번만 세는
   // Map 으로 바꾼다 — 칩 토글(activeTypes 변경)마다 다시 세지 않는다.
-  const searchQuery = search.trim().toLowerCase();
   const countsByType = useMemo(() => {
+    const matchesName = createNameMatcher(search); // (WD-1748) 캔버스 필터와 같은 판정
     const counts = new Map<string, number>();
     for (const n of graph?.nodes ?? []) {
-      if (searchQuery !== '' && !n.name.toLowerCase().includes(searchQuery)) continue;
+      if (!matchesName(n.name)) continue;
       counts.set(n.type, (counts.get(n.type) ?? 0) + 1);
     }
     return counts;
-  }, [graph, searchQuery]);
+  }, [graph, search]);
   // 칩에 넘길 토글 콜백 — 칩 행이 memo 로 렌더를 건너뛸 수 있도록 onToggle·allTypes 가 같으면 같은 함수를 준다.
   const handleToggle = useCallback((t: string) => onToggle(t, allTypes), [onToggle, allTypes]);
   // 필터 활성 여부 — activeTypes 가 null 이면 전체 활성, 빈 Set 이면 모두 꺼짐(WD-1641).

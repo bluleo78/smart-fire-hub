@@ -522,7 +522,7 @@ describe('InstanceGraph 평탄 배치 청크 추가·드러내기 (WD-1687)', ()
   const ui = (
     g: GraphData,
     types: string[] | Set<string>,
-    extra: { selectedKey?: string; focusSeq?: number } = {},
+    extra: { selectedKey?: string | null; focusKey?: string; focusSeq?: number } = {},
   ) => (
     <InstanceGraph
       graph={g}
@@ -648,6 +648,54 @@ describe('InstanceGraph 평탄 배치 청크 추가·드러내기 (WD-1687)', ()
     expect(ops[ops.length - 1]).toBe('animate');
     expect(ops[ops.length - 2]).toBe('fit');
     expect(cy().getElementById('b-59').selected()).toBe(true);
+  });
+
+  /** A 만 보이는 배치를 끝낸 화면에서 숨은 b-59 를 연 상태 — 좁은 화면의 「그래프에서 보기」 직전(WD-1748). */
+  async function openHiddenNode() {
+    const g = makeGraph(60, 60, 130);
+    const view = render(ui(g, ['A']));
+    advance(600);
+    await resolveRequest(0);
+    advance(200);
+    view.rerender(ui(g, ['A'], { selectedKey: 'b-59' }));
+    realCy.log = [];
+    return { g, rerender: view.rerender };
+  }
+  const animateCount = () => realCy.log.filter((l) => l.op === 'animate').length;
+
+  /** 한 번의 rerender 로 B 를 켜고 선택을 비운 채 b-59 로 이동을 걸고, 배치·드러내기를 끝낸다. */
+  async function focusAfterClosing() {
+    const { g, rerender } = await openHiddenNode();
+    rerender(ui(g, ['A', 'B'], { selectedKey: null, focusKey: 'b-59', focusSeq: 1 }));
+    await resolveRequest(1);
+    advance(200);
+    return { g, rerender };
+  }
+
+  it('선택이 비어도 focusKey 노드를 가운데로 옮기고 선택은 만들지 않는다 (WD-1748)', async () => {
+    await focusAfterClosing();
+    expect(animateCount()).toBe(1);
+    expect(cy().nodes(':selected')).toHaveLength(0);
+  });
+
+  it('옮긴 뒤 필터를 바꿔 다시 그려도 다시 옮기지 않는다 (WD-1748)', async () => {
+    const { g, rerender } = await focusAfterClosing();
+    const extra = { selectedKey: null, focusKey: 'b-59', focusSeq: 1 };
+    rerender(ui(g, ['A'], extra));
+    advance(200);
+    rerender(ui(g, ['A', 'B'], extra));
+    advance(200);
+    expect(animateCount()).toBe(1);
+  });
+
+  it('숨은 노드로 옮기기를 걸어 둔 채 서랍을 닫으면 그 노드가 다시 보여도 옮기지 않는다 (WD-1748)', async () => {
+    const { g, rerender } = await openHiddenNode();
+    rerender(ui(g, ['A'], { selectedKey: 'b-59', focusKey: 'b-59', focusSeq: 1 }));
+    rerender(ui(g, ['A'], { selectedKey: null, focusKey: 'b-59', focusSeq: 1 }));
+    rerender(ui(g, ['A', 'B'], { selectedKey: null, focusKey: 'b-59', focusSeq: 1 }));
+    await resolveRequest(1);
+    advance(200);
+    expect(animateCount()).toBe(0);
   });
 
   it('청크 추가 중에 필터가 바뀌면 남은 청크가 멈추고, 다음 배치가 처음부터 다시 그린다', async () => {

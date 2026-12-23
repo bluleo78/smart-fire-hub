@@ -6,7 +6,7 @@
  * 버전이 더 낮아도 이 노드에는 영향이 없어야 하고, ontologyId가 없는 레거시 노드는 판정 자체를
  * 하지 않아야 한다.
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -999,5 +999,97 @@ describe('NodeDetailDrawer', () => {
       clientWidth.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+
+  // (WD-1748) 열린 노드가 이름 검색·타입 필터로 그래프에 숨어 있으면 까닭과 「그래프에서 보기」를 보인다.
+  describe('숨은 노드 안내 (WD-1748)', () => {
+    afterEach(() => {
+      media.wide = true;
+    });
+
+    const renderNotice = (hiddenReason?: string | null) => {
+      const onClose = vi.fn();
+      const onShowInGraph = vi.fn();
+      render(
+        <NodeDetailDrawer {...drawerProps(inspectorNode, onClose)} hiddenReason={hiddenReason} onShowInGraph={onShowInGraph} />,
+      );
+      return { onClose, onShowInGraph };
+    };
+
+    const showButton = () => screen.getByRole('button', { name: '그래프에서 보기' });
+
+    it('hiddenReason 이 없거나 null 이면 안내가 없다', () => {
+      for (const reason of [undefined, null]) {
+        renderNotice(reason);
+        expect(screen.queryByText('그래프에 숨겨진 노드')).toBeNull();
+        cleanup();
+      }
+    });
+
+    it('hiddenReason 이 있으면 제목·까닭·버튼을 노드 이름보다 앞에 보인다', () => {
+      renderNotice('이름 검색 「시설1」');
+      const title = screen.getByText('그래프에 숨겨진 노드');
+      // 검색어를 칠 때마다 바뀌는 까닭은 배너의 낭독에서 뺀다.
+      expect(screen.getByText('이름 검색 「시설1」')).toHaveAttribute('aria-live', 'off');
+      expect(showButton()).toBeInTheDocument();
+      expect(title.compareDocumentPosition(screen.getByText('화재 A')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('넓은 화면에서 버튼을 누르면 닫지 않고 초점을 패널이 받는다', () => {
+      const { onClose, onShowInGraph } = renderNotice('이름 검색 「시설1」');
+      showButton().focus();
+
+      fireEvent.click(showButton());
+
+      expect(onShowInGraph).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(screen.getByTestId('node-detail-drawer'));
+    });
+
+    it('좁은 화면에서 버튼을 누르면 옮긴 뒤 모달을 닫는다', () => {
+      media.wide = false;
+      const { onClose, onShowInGraph } = renderNotice('이름 검색 「시설1」');
+
+      fireEvent.click(showButton());
+
+      expect(onShowInGraph).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('좁은 화면에서 버튼으로 닫으면 연 자리가 아니라 대체 자리가 초점을 받고, 다음 「닫기」는 다시 연 자리로 간다', async () => {
+      // 연 자리(노드 목록 항목)는 초점을 받으면 펼쳐져 옮겨 온 노드를 덮는다.
+      const trigger = focusTrigger();
+      trigger.blur();
+      const fallback = document.createElement('button');
+      document.body.appendChild(fallback);
+      const onClose = vi.fn();
+      const ui = (node: typeof inspectorNode | null) => (
+        <NodeDetailDrawer
+          {...drawerProps(node, onClose)}
+          fallbackFocusRef={{ current: fallback }}
+          hiddenReason="이름 검색 「시설1」"
+        />
+      );
+      try {
+        media.wide = false;
+        const { rerender } = render(ui(null));
+        trigger.focus();
+        rerender(ui(inspectorNode));
+
+        fireEvent.click(showButton());
+        rerender(ui(null));
+        await waitFor(() => expect(document.activeElement).toBe(fallback));
+
+        // 버튼 경로의 예외가 남지 않는다 — 다시 열어 X 로 닫으면 연 자리로 돌아간다.
+        trigger.focus();
+        rerender(ui(inspectorNode));
+        fireEvent.click(screen.getByRole('button', { name: '닫기' }));
+        rerender(ui(null));
+        await waitFor(() => expect(document.activeElement).toBe(trigger));
+      } finally {
+        trigger.remove();
+        fallback.remove();
+      }
+    });
   });
 });
