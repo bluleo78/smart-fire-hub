@@ -632,9 +632,11 @@ export default function OntologyPage() {
     // 뒤로 가기를 한 번 눌러도 이 탭에 머문다(WD-1749). 렌더 값(location)은 아직 옛 주소라 바로 바뀌는 실제 주소로 가린다.
     // 끝에 / 가 붙었거나 모르는 보기인 주소는 이 비교로 못 거른다 — 옮기는 중이 아닌데 이미 선택된 탭이면 옮길 것이 없다(WD-1757)
     const current = window.location.pathname;
-    if (current === pathname || (next === tab && current === location.pathname)) return;
+    // 다른 화면으로 떠나는 중(live 가 null)에 이미 선택된 탭을 누르면 그대로 떠난다 — 옮기면 떠나는 이동이 취소된다(WD-1823 리뷰 후속)
+    const live = liveOntologyAddress(location, window.location);
+    if (current === pathname || (next === tab && (live === null || current === location.pathname))) return;
     // 방금 고른 온톨로지가 아직 렌더 전이어도 이어 간다(WD-1822)
-    const { search } = liveOntologyAddress(location, window.location) ?? location;
+    const { search } = live ?? location;
     navigate(`${pathname}${search}`, {
       state: ontologyNoticeCarry(invalidOntologyRequest),
     });

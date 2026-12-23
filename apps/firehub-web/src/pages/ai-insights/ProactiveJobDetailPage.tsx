@@ -59,14 +59,16 @@ interface ReportPrefillState {
  * 탭 목록 밖에서 탭으로 돌아온 포커스로는 탭을 고르지 않게 한다 (WD-1779).
  * 토스트(sonner)는 눌리거나 사라질 때 포커스를 누르기 전 자리로 되돌리는데, 그 자리가 다른 탭이면 Radix 가 그 탭을 골라
  * 방금 옮겨 간 탭에서 튕겨 나간다. 화살표 키(앞 탭에서 온 포커스)로 고르는 것은 그대로다.
- * 주소가 이미 그 탭이면 막지 않는다 — 마우스로 누르면 mousedown 이 주소를 먼저 바꾼 뒤 포커스가 오는데, 이것까지 막으면
+ * 이 화면에 있고 주소가 이미 그 탭이면 막지 않는다 — 마우스로 누르면 mousedown 이 주소를 먼저 바꾼 뒤 포커스가 오는데, 이것까지 막으면
  * Radix 의 클릭 표시가 지워지지 않아 다음 Tab 진입이 탭 목록 상자에서 멈춘다.
+ * 다른 화면으로 떠나는 중에는 그 주소에 ?tab= 이 없어 「개요」로 읽히므로 경로(pathname)부터 본다 — 안 그러면 돌아온 포커스가
+ * 「개요」를 골라 떠나는 이동을 취소한다(WD-1823 리뷰 후속).
  * 허용 탭은 화면과 같은 목록(tabs)으로 본다 — 새 작업에는 실행 이력 탭이 없어 `?tab=executions` 도 개요다.
  * Radix 는 탭 자신의 onFocus 에서 preventDefault 된 것만 건너뛰므로 목록이 아니라 탭마다 붙인다.
  */
-function ignoreReturnedFocus(tab: JobTab, tabs: readonly JobTab[]) {
+function ignoreReturnedFocus(tab: JobTab, tabs: readonly JobTab[], pathname: string) {
   return (event: React.FocusEvent<HTMLElement>) => {
-    if (tabInUrl(tabs) === tab) return;
+    if (window.location.pathname === pathname && tabInUrl(tabs) === tab) return;
     if (!event.currentTarget.closest('[role="tablist"]')?.contains(event.relatedTarget)) event.preventDefault();
   };
 }
@@ -346,7 +348,7 @@ export default function ProactiveJobDetailPage() {
   // 탭 초점 처리 — 밖에서 돌아온 초점(WD-1779)을 먼저 거르고, 걸리지 않은 것만 누른 탭 반영으로 넘긴다
   const tabTriggerProps = (tab: JobTab) => {
     const reselect = tabReselectProps(tab);
-    const ignore = ignoreReturnedFocus(tab, validTabs);
+    const ignore = ignoreReturnedFocus(tab, validTabs, location.pathname);
     return {
       onClick: reselect.onClick,
       onFocus: (event: React.FocusEvent<HTMLElement>) => {

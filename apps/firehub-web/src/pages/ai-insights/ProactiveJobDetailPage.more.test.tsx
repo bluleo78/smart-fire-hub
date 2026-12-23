@@ -2382,4 +2382,16 @@ describe('탭 잇달아 누르기 (WD-1823)', () => {
     });
     expectOriginal(location);
   });
+
+  it('다른 화면으로 떠나는 중에 밖에서 돌아온 초점은 떠나는 이동을 되돌리지 않는다', async () => {
+    const { location } = await open();
+    act(() => pressTab(tabOf('모니터링')));
+    // 토스트로 옮겼던 초점이 옛 자리(개요 탭)로 돌아오는 것과 같게, 초점을 탭 목록 밖에 두고 시작한다
+    act(() => tabOf('모니터링').blur());
+    act(() => {
+      window.history.pushState(null, '', '/next-page');
+      tabOf('개요').focus();
+    });
+    expect(location()).toBe('/next-page');
+  });
 });
