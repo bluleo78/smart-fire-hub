@@ -19,7 +19,7 @@ import { reconcileRelation } from '../graphrag/relation-reconcile.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
 import { addRelation } from '../graphrag/relation-add.js';
 import { EntityType, RelationType } from '../graphrag/ontology.js';
-import { GraphMutationRejectedError, GraphTargetMissingError, MAX_ENTITY_KEY_LENGTH, MAX_ENTITY_NAME_LENGTH } from '../graphrag/graph-mutation-guard.js';
+import { GraphMutationRejectedError, GraphTargetMissingError, MAX_CHECK_TARGET_LENGTH } from '../graphrag/graph-mutation-guard.js';
 import { checkTargets } from '../graphrag/target-check.js';
 import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
 import { FireHubApiClient } from '../mcp/api-client.js';
@@ -140,8 +140,8 @@ const checkTargetsBodySchema = z.object({
     // 실제 호출(firehub-api)은 항목마다 키 2개·이름 2개 이하다.
     ref: z.string().min(1).max(100),
     datasetId: z.number().int().positive(),
-    keys: z.array(z.string().max(MAX_ENTITY_KEY_LENGTH)).max(10).optional(),
-    typedNames: z.array(z.object({ entityType: z.string().min(1).max(500), name: z.string().min(1).max(MAX_ENTITY_NAME_LENGTH) })).max(10).optional(),
+    keys: z.array(z.string().max(MAX_CHECK_TARGET_LENGTH)).max(10).optional(),
+    typedNames: z.array(z.object({ entityType: z.string().min(1).max(500), name: z.string().min(1).max(MAX_CHECK_TARGET_LENGTH) })).max(10).optional(),
   })).max(50),
 });
 
