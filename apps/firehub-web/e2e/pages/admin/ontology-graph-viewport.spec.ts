@@ -247,6 +247,8 @@ test.describe('그래프 탐색 화면 조절 (WD-1696)', () => {
   }) => {
     // 배치 클라이언트(eulerLayoutClient)는 onmessage 로 결과를 받는다 — 그 처리기만 1초 뒤에 부르는 Worker 로 바꾼다.
     // 늦춰 전달한 횟수를 세어, 클라이언트가 onmessage 를 안 쓰게 되면(지연이 안 걸리면) 이 시험이 헛통과하지 않고 실패하게 한다.
+    // 화면은 낮춘다 — 맞춤 배율이 최대(2.5)에 걸리면 두 맞춤의 여백이 달라도 같은 화면이 되어 헛통과한다.
+    await page.setViewportSize({ width: 1280, height: 520 });
     await page.addInitScript(() => {
       const w = window as unknown as { __delayedWorkerDeliveries: number };
       w.__delayedWorkerDeliveries = 0;
@@ -267,6 +269,7 @@ test.describe('그래프 탐색 화면 조절 (WD-1696)', () => {
     const delayed = await page.evaluate(() => (window as unknown as { __delayedWorkerDeliveries: number }).__delayedWorkerDeliveries);
     expect(delayed, '워커 결과 지연이 걸리지 않았다').toBeGreaterThanOrEqual(1);
     const initial = await view(page);
+    expect(initial.zoom, '처음 배율이 최대에 걸려 여백 차이를 가릴 수 없다').toBeLessThan(initial.maxZoom - 0.01);
 
     // 0 이 실제로 화면을 다시 맞췄음을 보이도록 먼저 축소해 배율을 바꾼다.
     await page.getByRole('tabpanel').focus();
