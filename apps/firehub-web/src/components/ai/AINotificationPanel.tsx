@@ -166,8 +166,22 @@ function DetailView({
   const hasReport = !!jobId && !!executionId;
   const canOpenReport = hasReport && message.canViewReport;
 
+  // 상세가 뜨면 초점을 가져온다 — 누른 목록 항목이 사라져 초점이 body 로 떨어지고, 낭독기는 상세가 열린 줄 모른다.
+  // 그리기 전(layout effect)에 옮겨, 뜬 직후의 키 입력도 상세를 기준으로 받는다 (WD-1756)
+  const rootRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    rootRef.current?.focus({ preventScroll: true });
+  }, []);
+
   return (
-    <div className="flex flex-col h-full">
+    // 이름이 알림 제목인 초점 자리 — 낭독기가 열린 알림을 읽고 다음 Tab 은 첫 버튼으로 간다. Tab 순서에는 넣지 않는다 (WD-1756)
+    <div
+      ref={rootRef}
+      role="group"
+      aria-label={message.title}
+      tabIndex={-1}
+      className="flex flex-col h-full outline-none"
+    >
       {/* Detail header — WD-648: 여러 줄 제목에서도 뒤로 가기·시각을 첫 줄 옆에 둔다(items-start + 제목·시각 mt-1 로 버튼 가운데에 맞춤). */}
       <div className="flex items-start gap-2 px-3 py-2 border-b">
         <button
@@ -394,7 +408,9 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   }, [onClose, selectedMessage, backToList]);
 
   // Close on outside click
-  useEffect(() => {
+  // Escape 처럼 그리기 전(layout effect)에 리스너를 붙인다 — 그린 뒤에 붙으면 그 틈의 바깥 클릭을 놓치고,
+  // 틈에 패널 안을 눌렀으면 그 표시(pointerInsideRef)가 남아 다음 바깥 클릭까지 무시한다 (WD-1756)
+  useLayoutEffect(() => {
     function handleMouseDown(e: MouseEvent) {
       const inside = pointerInsideRef.current;
       pointerInsideRef.current = false;

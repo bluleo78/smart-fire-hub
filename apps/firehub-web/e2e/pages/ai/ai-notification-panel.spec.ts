@@ -1,5 +1,6 @@
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { readFocusStyle } from '../../fixtures/keyboard-focus';
 
 /**
  * AINotificationPanel (상단 종 아이콘 알림 패널) E2E 테스트
@@ -357,6 +358,30 @@ test.describe('AI 인사이트 알림 패널', () => {
       await page.keyboard.press('Escape');
       await expect(panel).toBeHidden();
       await expect(bell).toBeFocused();
+    });
+
+    // 상세 묶음은 프로그램 초점만 받는 자리라, 패널 루트처럼 고대비(forced-colors)에서도 전역 초점 outline 을 그리지 않는다.
+    test('키보드로 알림을 열면 상세가 포커스를 받고 고대비에서도 테두리가 없으며, 다음 Tab 은 「목록으로 돌아가기」다 (WD-1756)', { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await page.emulateMedia({ forcedColors: 'active' });
+      await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
+      await mockApi(page, 'PUT', '/api/v1/proactive/messages/1/read', {});
+      await page.getByRole('button', { name: bellSelector }).first().focus();
+      await page.keyboard.press('Enter');
+
+      const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+      await panel.getByRole('button', { name: /데이터 품질 이상 감지/ }).focus();
+      await page.keyboard.press('Enter');
+
+      const detail = panel.getByRole('group', { name: '데이터 품질 이상 감지' });
+      await expect(detail).toBeFocused();
+      const style = await readFocusStyle(detail);
+      expect(style.focusVisible, '키보드로 열어 :focus-visible 이어야 제외 규칙을 시험한다').toBe(true);
+      expect(style.outlineStyle).toBe('none');
+
+      await page.keyboard.press('Tab');
+      await expect(panel.getByRole('button', { name: '목록으로 돌아가기' })).toBeFocused();
     });
 
     test('바깥을 클릭해 닫으면 누른 곳의 포커스를 빼앗지 않는다', async ({ authenticatedPage: page }) => {
