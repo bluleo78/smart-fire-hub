@@ -15,7 +15,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { releaseHeldReload, reloadThenDismiss, reloadWithNewerFetch } from '@/test/heldReload';
 import { renderScreen } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
 
@@ -970,6 +970,30 @@ describe('차트 편집 — 동시 편집 충돌 (WD-364)', () => {
     expect(within(dialog).getByLabelText('설명')).toHaveValue('after-close');
     // 고치지 않은 이름도 옛 값 그대로다
     expect(within(dialog).getByLabelText(/^이름/)).toHaveValue('테스트 차트');
+  });
+
+  it('「다시 불러오기」 중 더 새 조회가 있었으면 그것까지 읽은 뒤 창을 닫아, 닫은 뒤 친 설명이 남는다 (WD-1740)', async () => {
+    const server = versionedServer();
+    const { user, queryClient } = renderBuilder('/analytics/charts/1', server.handlers);
+    await screen.findByRole('heading', { name: '테스트 차트' });
+    const dialog = await openSaveAndEdit(user, 'mine');
+    server.otherTabSaves('other-tab');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    const conflict = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+    await reloadWithNewerFetch(user, conflict, API + '/analytics/charts/1', async () => {
+      // 그사이 또 저장됐고 화면의 조회도 새로 돌았다
+      server.otherTabSaves('third');
+      await queryClient.invalidateQueries({ queryKey: ['analytics', 'charts', 1], exact: true });
+    });
+    await waitFor(() => expect(saveDialog()).toBeNull());
+
+    // 저장 창의 입력은 미저장 표시를 켜지 않는다 — 이것도 덮이지 않아야 한다
+    await user.click(toolbarSave());
+    const reopened = await screen.findByRole('dialog', { name: '차트 수정' });
+    await waitFor(() => expect(within(reopened).getByLabelText('설명')).toHaveValue('third'));
+    await fill(user, within(reopened).getByLabelText('설명'), 'after-reload');
+    await sleep(50);
+    expect(within(reopened).getByLabelText('설명')).toHaveValue('after-reload');
   });
 
   it('코드 없는 409 는 충돌 창이 아니라 서버 문구 토스트로 안내한다', async () => {

@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { API_CONNECTION_LIST_KEY } from '@/hooks/queries/useApiConnections';
 import { isExtraHeaderKey } from '@/lib/api-connection-extra-headers';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
-import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { holdNextGet, releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
@@ -2914,6 +2914,45 @@ describe('API 연결 상세 — 동시 수정 충돌 (낙관적 잠금, WD-1446)
     await waitFor(() => expect(location()).toBe('/admin/api-connections'));
     expect(await screen.findByText('연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
     await conflictGone();
+  });
+
+  /** 충돌 창의 「다시 불러오기」가 404 를 받고, 이어지는 상세 재조회를 붙든 상태를 만든다(WD-1740 리뷰 후속) */
+  async function reloadGoneThenHoldDetail(detailStatus: number) {
+    const view = await renderVersioned();
+    await fill(view.user, baseUrlField(), 'https://mine.example.com');
+    view.server.otherTabSaves('https://other.example.com');
+    await view.user.click(saveInfoButton());
+    const dialog = await conflictDialog();
+
+    // 나중에 건 핸들러가 먼저 쓰인다 — 첫 GET(다시 불러오기)은 404, 그다음 GET(상세 재조회)은 붙든다
+    const detail = holdNextGet(PATH, () => HttpResponse.json(apiConnectionErrorBody(detailStatus, 'boom'), { status: detailStatus }));
+    const reload = holdNextGet(PATH, () => HttpResponse.json(apiConnectionErrorBody(404, 'gone'), { status: 404 }));
+    reload.release();
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(detail.requested()).toBe(true));
+    return { ...view, detail };
+  }
+
+  it('다시 불러오기가 404 면 상세 재조회가 끝날 때까지 창을 잠가 둔다 (WD-1740)', async () => {
+    const { detail, location } = await reloadGoneThenHoldDetail(404);
+
+    await sleep(20);
+    const locked = within(screen.getByRole('alertdialog')).getByRole('button', { name: /불러오/ });
+    expect(locked).toHaveAttribute('aria-disabled', 'true');
+    expect(location()).toBe('/admin/api-connections/1');
+
+    detail.release();
+    await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+    await conflictGone();
+  });
+
+  it('다시 불러오기가 404 인데 상세 재조회가 500 이면 창을 닫지 않아 지워진 연결의 폼을 고치지 못한다 (WD-1740)', async () => {
+    const { detail, location } = await reloadGoneThenHoldDetail(500);
+
+    await releaseHeldReload(detail.release);
+    await waitFor(() => expect(screen.getAllByText(/불러오는 데 실패/)).toHaveLength(1));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(location()).toBe('/admin/api-connections/1');
   });
 });
 

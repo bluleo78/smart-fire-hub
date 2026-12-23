@@ -8,6 +8,7 @@ import { expect } from 'vitest';
 
 import { createGate } from '@/pages/admin/adminShared.test-helpers';
 import { server } from '@/test/msw/server';
+import { sleep } from '@/test/screenAssertions';
 
 /**
  * 다음 GET 한 건만 붙든다(WD-1740) — 「다시 불러오기」 조회 중 창을 닫는 상황을 만든다.
@@ -52,4 +53,23 @@ export async function releaseHeldReload(release: () => void) {
   expect(button).toHaveAttribute('aria-disabled', 'true');
   release();
   await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled', 'true'));
+}
+
+/**
+ * 「다시 불러오기」 조회 중 화면의 더 새 조회가 끼어든 상황을 만들고 창이 닫힐 때까지 기다린다(WD-1740 리뷰 후속).
+ * whileHeld 에서 서버 값을 바꾸고 화면의 조회를 새로 돌린다. 다시 읽는 동안 창이 남아 있는지도 본다 —
+ * 먼저 닫으면 늦은 재조회가 새로 친 입력을 덮는다.
+ */
+export async function reloadWithNewerFetch(user: UserEvent, dialog: HTMLElement, url: string, whileHeld: () => Promise<void>) {
+  const first = holdNextGet(url);
+  await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+  await waitFor(() => expect(first.requested()).toBe(true));
+  await whileHeld();
+  const second = holdNextGet(url);
+  first.release();
+  await waitFor(() => expect(second.requested()).toBe(true));
+  await sleep(20);
+  expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  second.release();
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 }
