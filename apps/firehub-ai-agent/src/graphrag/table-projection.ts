@@ -4,6 +4,7 @@ import { Ontology, entityTypeId, relationIdOf } from './ontology.js';
 import { ResolvedGraph, ResolvedEntity, ResolvedRelation, entityKey } from './resolver.js';
 import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
 import { collectWrittenEdge, type WrittenEdge } from './relation-reconcile.js';
+import { createLongNameSkips, dropLongNames, skippedLongNamesPart, warnLongNameSkips, type SkippedLongNames } from './long-names.js';
 
 // api MappingResponse.spec 구조의 TS 미러(엔티티 인덱스 참조 관계).
 export interface MappingSpec {
@@ -30,6 +31,8 @@ export interface ProjectionSummary {
   datasetId: number; rowCount: number; nodeCount: number; edgeCount: number; pageCount: number;
   // 마무리 맞추기로 지운·이름 바꾼 노드 수(온톨로지가 투영 도중 안 바뀌었으면 0).
   reconciled: ReconcileCounts;
+  // 이름이 500자를 넘어 적재하지 않은 엔티티·관계 수(WD-1726) — 없으면 키가 없다.
+  skippedLongNames?: SkippedLongNames;
 }
 
 const PAGE_SIZE = 200; // GET /datasets/{id}/data 최대 페이지 크기
@@ -103,18 +106,22 @@ export async function projectTableDataset(
   let totalPages = 1;
   // 관계 id 는 매핑에만 달려 있어 행마다 다시 찾지 않고 한 번만 구한다.
   const relationIds = relationIdsOfMapping(ontology, mapping);
+  // 이름이 너무 길어 건너뛴 것(WD-1726).
+  const longNameSkips = createLongNameSkips();
 
   try {
     do {
       const dataPage = await deps.fetchRows(datasetId, page, PAGE_SIZE);
       totalPages = dataPage.totalPages;
-      const graph: ResolvedGraph = { entities: [], relations: [] };
+      const pageGraph: ResolvedGraph = { entities: [], relations: [] };
       for (const row of dataPage.rows) {
         rowCount += 1;
         const rowGraph = rowToGraph(row, ontology, mapping, relationIds);
-        graph.entities.push(...rowGraph.entities);
-        graph.relations.push(...rowGraph.relations);
+        pageGraph.entities.push(...rowGraph.entities);
+        pageGraph.relations.push(...rowGraph.relations);
       }
+      // 긴 이름과 그 관계는 key·간선 수집 전에 거른다(WD-1726) — 요약 수·맞추기 대상이 실제 적재와 같게.
+      const graph = dropLongNames(pageGraph, longNameSkips);
       // key 는 load 전에 모은다 — load 가 도중에 실패해도 그 페이지에서 일부 쓴 노드까지 아래 맞추기 대상에 넣는다.
       for (const e of graph.entities) distinctNodeKeys.add(e.key);
       for (const r of graph.relations) collectWrittenEdge(writtenEdges, r);
@@ -128,6 +135,9 @@ export async function projectTableDataset(
     // 쓰기가 중간에 실패해도 이미 쓴 노드는 남는다(WD-1657) — 그사이 지운·이름 바뀐 타입에 맞춘 뒤 원래 오류를 던진다.
     await reconcileAfterWrite(deps.reconcile, distinctNodeKeys, writtenEdges.values(), ontology.schemaVersion, 'project-table');
     throw err;
+  } finally {
+    // 도중에 실패해도 건너뛴 수는 남긴다(WD-1726).
+    warnLongNameSkips(longNameSkips, 'project-table');
   }
 
   // 모든 페이지를 쓴 뒤 온톨로지를 다시 읽어, 투영 도중 바뀐 타입에 이번에 쓴 노드를 맞춘다(WD-1657).
@@ -137,5 +147,6 @@ export async function projectTableDataset(
     datasetId, rowCount,
     nodeCount: distinctNodeKeys.size, edgeCount: writtenEdges.size, pageCount: page,
     reconciled,
+    ...skippedLongNamesPart(longNameSkips),
   };
 }

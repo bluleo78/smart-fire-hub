@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ingestDataset, IngestDeps } from './ingest.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 import { entityKey } from './resolver.js';
@@ -654,5 +654,67 @@ describe('ingestDataset 적재 마무리 맞추기(WD-1657)', () => {
     expect(reconcileEdges.mock.calls[0][0]).toEqual([
       { subjectKey: entityKey(incident, 'A'), type: 'CAUSED_BY', objectKey: entityKey(cause, 'B'), relationId: 2 },
     ]);
+  });
+});
+
+describe('ingestDataset 긴 이름 건너뛰기(WD-1726)', () => {
+  // 단언이 실패해도 console spy 가 다음 테스트로 새지 않게 되돌린다.
+  afterEach(() => vi.restoreAllMocks());
+
+  const long = '가'.repeat(501);
+  const twoChunks = () => Promise.resolve([{ chunkId: 1, content: 'c1' }, { chunkId: 2, content: 'c2' }]);
+
+  it('긴 이름 엔티티와 그 관계만 건너뛰고 나머지는 적재하며 수를 요약에 싣는다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const loads: ResolvedGraph[] = [];
+    const chunk = {
+      entities: [{ type: 'Building', name: long }, { type: 'Incident', name: '본관화재' }],
+      relations: [{ subject: '본관화재', type: 'OCCURRED_AT', object: long }],
+    };
+    const deps = baseDeps({ listChunks: twoChunks, extract: extractFrom({ c1: chunk, c2: chunk }) }, loads, []);
+    const summary = await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
+
+    expect(loads).toHaveLength(2);
+    for (const g of loads) {
+      expect(g.entities.map((e) => e.name)).toEqual(['본관화재']);
+      expect(g.relations).toHaveLength(0);
+    }
+    expect(summary).toMatchObject({ entities: 1, relations: 0, skippedLongNames: { entities: 1, relations: 1 } });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('긴 이름이 유사 판정돼도 정상 이름이 자기 이름으로 적재되고 임베딩에 끼지 않는다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const loads: ResolvedGraph[] = [];
+    // 모든 이름에 같은 벡터 — 거르지 않으면 가장 긴 이름이 묶음의 대표 이름이 된다.
+    const embed = vi.fn(async (texts: string[]) => texts.map(() => [1, 0, 0]));
+    const deps = baseDeps({
+      extract: extractFrom({ c1: { entities: [{ type: 'Cause', name: '누전' }, { type: 'Cause', name: long }] } }),
+      embed,
+    }, loads, []);
+    await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
+
+    expect(loads.flatMap((g) => g.entities.map((e) => e.name))).toEqual(['누전']);
+    expect(embed.mock.calls.flatMap((c) => c[0])).not.toContain(long);
+  });
+
+  it('저신뢰 긴 이름과 그 속성 후보는 검수에 등록하지 않는다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const loads: ResolvedGraph[] = []; const pending: PendingItem[] = [];
+    const recordPropertyReview = vi.fn().mockResolvedValue(undefined);
+    const deps = baseDeps({
+      extract: async () => ({
+        entities: [{ type: 'Incident', name: long, confidence: 0.3 }],
+        relations: [],
+        propertyReviewCandidates: [
+          { entityType: 'Incident', entityName: long, propertyName: '피해액', dataType: 'number' as const, rawText: '수천만원대' },
+        ],
+      }),
+      recordPropertyReview,
+    }, loads, pending);
+    await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
+
+    expect(pending).toHaveLength(0);
+    expect(recordPropertyReview).not.toHaveBeenCalled();
   });
 });
