@@ -5,19 +5,21 @@ import { useHorizontalOverflow } from "@/hooks/useHorizontalOverflow"
 import { cn } from "@/lib/utils"
 
 // WD-1735: 머리글 고정이 켜진 동안 <table> 에 더하는 class — 스크롤 상자는 AppLayout 의 <main> 그대로다.
-// 고정에 딸린 것은 모두 not-print: 로만 켠다 — 인쇄 때 Chromium 은 thead 를 쪽마다 반복해, 바탕 띠가 있으면 앞 쪽 맨 아래 행을 덮어 인쇄물에서 행이 빠진다.
+// 고정에 딸린 모양(위치·바탕·선·윤곽)은 모두 not-print: 로만 켠다 — 인쇄 때 Chromium 은 thead 를 쪽마다 반복해, 바탕 띠가 있으면 앞 쪽 맨 아래 행을 덮어 인쇄물에서 행이 빠진다.
 const STICKY_HEADER_CLASS = cn(
   // thead 를 main 안쪽 여백 바로 아래에 세운다.
   "not-print:[&>thead]:sticky not-print:[&>thead]:top-0 not-print:[&>thead]:z-10",
-  // 다크의 --muted·--card 는 반투명이라 그대로면 뒤로 지나가는 행이 비친다 — 불투명한 background 위에 card, muted 순으로 겹친다.
-  // 겹친 결과는 고정 전 머리 띠(표 면 card 위의 muted)와 같은 색이다. 그라데이션 목록은 앞의 것이 위에 칠해진다.
-  "not-print:[&>thead]:bg-background not-print:[&>thead]:bg-[linear-gradient(var(--muted),var(--muted)),linear-gradient(var(--card),var(--card))]",
+  // 다크의 --muted·--card 는 반투명이라 그대로면 뒤로 지나가는 행이 비친다 — 불투명한 본문 바탕 위에 card, muted 순으로 겹친다.
+  // 본문 바탕은 단색이 아니라 그라디언트(.bg-gradient-main)라, 그 변수를 같은 화면 기준(bg-fixed)으로 칠해야 색이 이어진다.
+  // 크기 100% × 100dvh 는 fixed 에서는 기본과 같고, fixed 를 지원하지 않는 iOS Safari 에서도 그라디언트가 띠 높이로 눌리지 않게 한다.
+  // --background 는 그 변수가 없는 자리(본문 밖)의 대체 색이다. 목록은 앞의 것이 위에 칠해진다.
+  "not-print:[&>thead]:bg-background not-print:[&>thead]:bg-[image:linear-gradient(var(--muted),var(--muted)),linear-gradient(var(--card),var(--card)),var(--main-gradient,none)] not-print:[&>thead]:bg-fixed not-print:[&>thead]:bg-[length:100%_100dvh]",
   // border-collapse 표의 tr 테두리는 sticky thead 를 따라오지 않아 아래 선이 사라진다 — thead 의 ::after 테두리로 긋고(고대비에서도 남는다) tr 선은 빼 2px 겹침을 막는다.
   "not-print:[&>thead]:after:absolute not-print:[&>thead]:after:inset-x-0 not-print:[&>thead]:after:bottom-0 not-print:[&>thead]:after:border-b not-print:[&>thead]:after:border-border not-print:[&>thead]:after:content-[''] not-print:[&>thead>tr]:border-b-0",
-  // 바탕 띠 — 머리글 위 여백(main pt-10 = 40px)으로 지나가는 행이 비치지 않게 가린다. 고정 전에는 표 상자 밖이라 clip 에 잘린다.
-  "not-print:[&>thead]:before:absolute not-print:[&>thead]:before:inset-x-0 not-print:[&>thead]:before:bottom-full not-print:[&>thead]:before:h-10 not-print:[&>thead]:before:bg-background not-print:[&>thead]:before:content-['']",
+  // 바탕 띠 — 머리글 위 여백(main pt-10 = 40px)으로 지나가는 행이 비치지 않게 본문 바탕과 같은 색으로 가린다. 고정 전에는 표 상자 밖이라 clip 에 잘린다.
+  "not-print:[&>thead]:before:absolute not-print:[&>thead]:before:inset-x-0 not-print:[&>thead]:before:bottom-full not-print:[&>thead]:before:h-10 not-print:[&>thead]:before:bg-background not-print:[&>thead]:before:bg-[image:var(--main-gradient,none)] not-print:[&>thead]:before:bg-fixed not-print:[&>thead]:before:bg-[length:100%_100dvh] not-print:[&>thead]:before:content-['']",
   // 표가 초점을 받으면 윤곽 윗변이 고정 thead 에 가리므로 thead 에도 그린다.
-  "[&:focus-visible>thead]:outline-2 [&:focus-visible>thead]:-outline-offset-2 [&:focus-visible>thead]:outline-ring",
+  "not-print:[&:focus-visible>thead]:outline-2 not-print:[&:focus-visible>thead]:-outline-offset-2 not-print:[&:focus-visible>thead]:outline-ring",
   // 초점이 위쪽 요소로 옮겨 갈 때(Shift+Tab·프로그램 초점) 머리글(여백 40 + 머리글 40)에 가리지 않게 한다.
   "[&_tbody_:is(a,button,input,select,textarea,[tabindex])]:scroll-mt-24"
 )

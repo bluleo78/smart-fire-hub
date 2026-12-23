@@ -1463,11 +1463,14 @@ describe('행 memo·가상화 (WD-1688)', () => {
 
   it('화면 밖으로 나갔다 돌아온 행의 근거 펼침·정정값이 남아 있다', async () => {
     const items = synonyms(60);
-    items[5] = createPropertyReviewItem({ id: 6 });
+    // 같은 모양(종류·신호)의 첫 행은 열 폭을 지키려고 늘 그린다(WD-1735) — 두 번째 속성 행으로 본다
+    items[1] = createPropertyReviewItem({ id: 2 });
+    items[5] = createPropertyReviewItem({ id: 6, payload: { entityKey: '3:별관 화재', entityType: 'Incident', propertyName: '피해액', dataType: 'number', rawText: '수억원대', sourceChunkIds: [8] } });
+    const input6 = { name: /수억원대/ };
     const view = renderInbox([simpleList({ items }).handler, evidenceHandler(6, () => []).handler]);
 
     await screen.findByText('요인0');
-    const input = await screen.findByRole('textbox');
+    const input = await screen.findByRole('textbox', input6);
     await view.user.type(input, '30000000');
     await view.user.click(input.closest('tbody')!.querySelector('button[aria-expanded]')!);
     expect(await screen.findByText('이 항목에는 연결된 원문 근거가 없습니다.')).toBeInTheDocument();
@@ -1476,11 +1479,12 @@ describe('행 memo·가상화 (WD-1688)', () => {
     await view.user.click(document.body);
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
     await scrollTo(49 * 40);
-    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('textbox', input6)).toBeNull());
+    expect(screen.getByRole('textbox', { name: /수천만원대/ })).toBeInTheDocument();
 
     // 돌아오면 펼침과 정정값이 그대로다
     await scrollTo(0);
-    expect(await screen.findByRole('textbox')).toHaveValue('30000000');
+    expect(await screen.findByRole('textbox', input6)).toHaveValue('30000000');
     expect(screen.getByRole('button', { name: /근거 숨기기$/ })).toHaveAttribute('aria-expanded', 'true');
     expect(await screen.findByText('이 항목에는 연결된 원문 근거가 없습니다.')).toBeInTheDocument();
   });

@@ -387,13 +387,23 @@ export default function ReviewInboxPage() {
     tableRef.current = el;
     setTableEl(el);
   }, [tableRef]);
-  // 화면 밖이어도 늘 그릴 행 — 확인 대화상자를 연 행(닫을 때 초점이 돌아갈 「거부」 버튼, #337)과 처리 중인 행
+  // 열 폭을 정하는 행 모양(종류·신호)마다 첫 행 — 가상화로 넓은 행(「정정 적용」 등)이 드나들 때 열 폭이 바뀌면
+  // 넘침 경계 폭에서 머리글 고정이 풀렸다 돌아온다. 모양마다 한 행을 늘 그려 표 폭을 일정하게 둔다(WD-1735).
+  const widthRowIds = useMemo(() => {
+    const firstByShape = new Map<string, number>();
+    for (const r of pending ?? []) {
+      const shape = `${r.itemType}|${r.signalType}|${r.signalScore == null}`;
+      if (!firstByShape.has(shape)) firstByShape.set(shape, r.id);
+    }
+    return [...firstByShape.values()];
+  }, [pending]);
+  // 화면 밖이어도 늘 그릴 행 — 폭을 정하는 행, 확인 대화상자를 연 행(닫을 때 초점이 돌아갈 「거부」 버튼, #337), 처리 중인 행
   const pinnedIds = useMemo(() => {
-    // 처리 중인 모든 행을 고정한다(WD-1719) — Set 으로 모아 확인 대상 행과 겹쳐도 한 번만 들어간다
-    const ids = new Set(processingIds);
+    // 처리 중인 모든 행을 고정한다(WD-1719) — Set 으로 모아 다른 고정 행과 겹쳐도 한 번만 들어간다
+    const ids = new Set([...widthRowIds, ...processingIds]);
     if (confirmTarget) ids.add(confirmTarget.row.id);
     return [...ids];
-  }, [confirmTarget, processingIds]);
+  }, [confirmTarget, processingIds, widthRowIds]);
   // 「필터 초기화」 뒤 빈 행(버튼)이 사라져 초점이 body 로 떨어지지 않게 「전체」 탭으로 옮긴다(WD-1635, WD-985)
   const allTabRef = useRef<HTMLButtonElement>(null);
   // 0건 빈 행 — 종류 필터가 걸린 0건은 전체 0건과 갈라 「조건에 맞는 …」과 필터 초기화를 둔다.
@@ -671,7 +681,7 @@ export default function ReviewInboxPage() {
 function ReviewRowsWindow(props: {
   rows: ReviewItemResponse[];
   table: HTMLTableElement | null;
-  /** 화면 밖이어도 그려 둘 행 id(대화상자를 연 행·처리 중인 행) */
+  /** 화면 밖이어도 그려 둘 행 id(열 폭을 정하는 행(WD-1735)·대화상자를 연 행·처리 중인 행) */
   pinnedIds: readonly number[];
   /** 요청 중인 항목 id 집합(WD-1719) */
   processingIds: ReadonlySet<number>;
@@ -800,7 +810,8 @@ const ReviewRow = memo(function ReviewRow(props: {
             </div>
           )}
         </TableCell>
-        <TableCell className="text-sm text-muted-foreground">
+        {/* tabular-nums: 점수 숫자에 따라 열 폭이 달라지지 않게 한다(WD-1735) */}
+        <TableCell className="text-sm text-muted-foreground tabular-nums">
           {formatSignal(row.signalType, row.signalScore)}
           <div>
             {/* aria-expanded/aria-controls로 접힘·펼침 상태와 대상 패널을 노출한다(#338, SC 4.1.2).

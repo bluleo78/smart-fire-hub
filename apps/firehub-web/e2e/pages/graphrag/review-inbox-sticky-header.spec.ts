@@ -4,7 +4,7 @@
  */
 import type { Page } from '@playwright/test';
 
-import { createSynonymReviewItem } from '../../factories/reviewItem.factory';
+import { createPropertyReviewItem, createSynonymReviewItem } from '../../factories/reviewItem.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit';
@@ -48,6 +48,22 @@ function measureHeaders(page: Page) {
       };
     });
   });
+}
+
+/** 화면을 찍어 주어진 좌표(CSS px)들의 색 [r,g,b] 를 읽는다 — 겹쳐 칠해진 최종 색은 계산된 스타일로 알 수 없다 */
+async function pixelsAt(page: Page, points: { x: number; y: number }[]) {
+  const png = (await page.screenshot({ scale: 'css' })).toString('base64');
+  return page.evaluate(async ({ png, points }) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${png}`;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0);
+    return points.map(({ x, y }) => Array.from(ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3)));
+  }, { png, points });
 }
 
 /** 머리글 네 칸이 고정 자리에 가림 없이, 본문 열과 맞춰 남아 있다 */
@@ -107,6 +123,51 @@ test.describe('AI 검수 목록 머리글 고정 (WD-1735)', () => {
       .toBe(0);
   });
 
+  test('고정 머리글 위 바탕 띠가 본문 그라디언트와 같은 색이다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await scrollMainTo(page, 1500);
+    const main = mainScroller(page);
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((dark) => document.documentElement.classList.toggle('dark', dark), theme === 'dark');
+      await waitTwoFrames(page);
+      const box = (await table(page).locator('thead').boundingBox())!;
+      // 그라디언트는 가로로도 변하므로 왼쪽 끝·1/4·3/4·오른쪽 끝을 본다(가운데는 떠 있는 AI 칩 자리)
+      const points = [0.01, 0.25, 0.75, 0.99].map((r) => ({ x: box.x + box.width * r, y: box.y - 10 }));
+      const band = await pixelsAt(page, points);
+      // 본문을 투명하게 하면 같은 자리에 본문 바탕만 남는다(visibility 는 버튼의 transition-all 이 늦춘다)
+      await main.evaluate((el) => { el.style.opacity = '0'; });
+      const backdrop = await pixelsAt(page, points);
+      await main.evaluate((el) => { el.style.opacity = ''; });
+      const diff = band.map((c, i) => Math.max(...c.map((v, k) => Math.abs(v - backdrop[i][k]))));
+      expect(Math.max(...diff), `${theme} 띠와 바탕의 색 차(0~255): ${JSON.stringify({ band, backdrop })}`).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test('종류가 섞인 목록을 내려도 넘침 경계 폭에서 표 폭과 머리글 고정이 바뀌지 않는다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    // 동의어 행만이면 들어가고 속성 행이 그려지면 넘치는 폭
+    const boundary = 570;
+    await page.setViewportSize({ width: boundary, height: 800 });
+    await expect(tableBox(page), '동의어만이면 경계 폭에서 고정').toHaveAttribute('data-sticky-header', 'true');
+
+    // 가장 넓은 「속성」 행은 가운데에만 — 첫·마지막 행은 가상화 중에도 늘 그려져 흔들림을 가린다
+    const mixed = Array.from({ length: 49 }, (_, i) => (i >= 22 && i <= 27 ? createPropertyReviewItem({ id: i + 1 }) : createSynonymReviewItem({ id: i + 1 })));
+    await mockApi(page, 'GET', '/api/v1/graphrag/review-items', mixed);
+    await gotoUntilReady(page, '/knowledge-graph/review', page.getByText('분전반의 누전').first());
+    for (const { width, pinned } of [{ width: boundary, pinned: false }, { width: 1280, pinned: true }]) {
+      await page.setViewportSize({ width, height: 800 });
+      await scrollMainTo(page, 0);
+      // 폭을 지키는 첫 속성 행(22)만 늘 그려지고 나머지 속성 행은 드나든다
+      await expect(table(page).locator('tbody[data-index="22"]')).toHaveCount(1);
+      await expect(table(page).locator('tbody[data-index="27"]')).toHaveCount(0);
+      const seen = new Set<string>();
+      for (let top = 0; top <= 5000; top += 500) {
+        await scrollMainTo(page, top);
+        seen.add(await tableBox(page).evaluate((el) => `고정 ${el.hasAttribute('data-sticky-header')}, 표 폭 ${el.scrollWidth}`));
+      }
+      expect([...seen][0], `${width}px 의 고정 여부`).toContain(`고정 ${pinned}`);
+      expect([...seen], `${width}px 에서 내리는 동안 본 상태`).toHaveLength(1);
+    }
+  });
+
   test('인쇄에서는 머리글이 고정되지 않고 바탕 띠가 앞 쪽 행을 덮지 않는다', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
     // 가상화하지 않는 30건 이하 — 인쇄물에 모든 행이 나오는 목록
     await mockApi(page, 'GET', '/api/v1/graphrag/review-items', ITEMS.slice(0, 30));
@@ -120,6 +181,12 @@ test.describe('AI 검수 목록 머리글 고정 (WD-1735)', () => {
         line: getComputedStyle(el.querySelector('tr')!).borderBottomWidth,
       })))
       .toEqual({ position: 'static', band: 'none', line: '1px' });
+    // 표에 초점이 있어도 thead 윤곽은 인쇄되지 않는다
+    await page.keyboard.press('Tab');
+    await table(page).focus();
+    await expect
+      .poll(() => table(page).evaluate((el) => ({ focusVisible: el.matches(':focus-visible'), outline: getComputedStyle(el.querySelector('thead')!).outlineStyle })))
+      .toEqual({ focusVisible: true, outline: 'none' });
   });
 
   test('고대비에서도 고정 머리글 아래 선이 따라온다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
