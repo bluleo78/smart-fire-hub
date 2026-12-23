@@ -7,14 +7,19 @@ import { useImeSafeEnter } from './useImeSafeEnter';
 function Harness({ onEnter }: { onEnter: (v: string) => void }) {
   const ime = useImeSafeEnter(onEnter);
   return (
-    <input
-      aria-label="검색"
-      onKeyDown={ime.onKeyDown}
-      onCompositionStart={ime.onCompositionStart}
-      onCompositionEnd={ime.onCompositionEnd}
-      onBlur={ime.onBlur}
-      onKeyUp={ime.onKeyUp}
-    />
+    <>
+      <button type="button" onClick={ime.reset}>
+        비우기
+      </button>
+      <input
+        aria-label="검색"
+        onKeyDown={ime.onKeyDown}
+        onCompositionStart={ime.onCompositionStart}
+        onCompositionEnd={ime.onCompositionEnd}
+        onBlur={ime.onBlur}
+        onKeyUp={ime.onKeyUp}
+      />
+    </>
   );
 }
 
@@ -143,6 +148,14 @@ describe('useImeSafeEnter', () => {
     confirmByEnter(input);
     fireEvent.compositionStart(input);
     fireEvent.compositionEnd(input);
+    keyDown(input, { key: 'Enter', keyCode: 13 });
+    expect(onEnter).toHaveBeenCalledTimes(2);
+  });
+
+  it('reset 은 확정 뒤 거르기를 끝내 다음 Enter 를 실행한다 (WD-1755)', () => {
+    const { onEnter, input } = setup();
+    confirmByEnter(input);
+    fireEvent.click(screen.getByRole('button', { name: '비우기' }));
     keyDown(input, { key: 'Enter', keyCode: 13 });
     expect(onEnter).toHaveBeenCalledTimes(2);
   });

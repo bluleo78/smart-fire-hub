@@ -1,4 +1,4 @@
-import { type CompositionEvent, type KeyboardEvent, useRef } from 'react';
+import { type CompositionEvent, type KeyboardEvent, useCallback, useRef } from 'react';
 
 /** Enter 키인지 — IME 가 key 를 'Process' 로 바꿔 보내도(Windows Chrome 등) 물리 키(code)는 Enter 다. */
 function isEnterKey(e: KeyboardEvent<HTMLInputElement>) {
@@ -35,18 +35,29 @@ export function useImeSafeEnter(onEnter: (value: string) => void) {
   // 방금 compositionend 에서 실행했으므로 같은 누름의 keyup 전까지 오는 Enter 는 거른다
   const skipNextEnterRef = useRef(false);
 
+  // 조합·대기·거르기 표시를 모두 비운다(WD-1755). 입력칸이 저장 중 disabled 가 되면 확정 Enter 의 keyup 이 오지 않아
+  // 거르기 표시가 남으므로, 호출부가 다시 켤 때 불러 다음 Enter 한 번이 먹히지 않게 한다. effect 의존성에 넣을 수 있게 고정한다.
+  const reset = useCallback(() => {
+    isComposingRef.current = false;
+    pendingRef.current = false;
+    skipNextEnterRef.current = false;
+  }, []);
+
   return {
     onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
       if (!isEnterKey(e)) {
         // 다른 키를 눌렀다 — 확정 Enter 의 keyup 을 못 받았어도 그 누름은 끝났으므로 거르기를 끝낸다.
-        // 보조키·IME 처리 키는 뒤따르는 Enter 보다 먼저 올 수 있어(빠른 타이핑) 끝내지 않는다 — 끝내면 검색이 두 번 나간다.
+        // 보조키·IME 처리 키는 뒤따르는 Enter 보다 먼저 올 수 있어(빠른 타이핑) 끝내지 않는다 — 끝내면 두 번 실행된다.
         if (!MODIFIER_KEYS.has(e.key) && !isImeProcessing(e)) skipNextEnterRef.current = false;
         return;
       }
+      // 공용 isImeComposing(useOverlayEscape)은 keyCode 229 도 조합으로 보는데, Safari 는 compositionend 뒤 Enter 를 keyCode 229·isComposing=false 로 보내므로 쓰면 영영 실행되지 않는다.
+      const composing = isComposingRef.current || e.nativeEvent.isComposing;
+      // 조합 확정용 Enter 는 IME 에 맡기고, 그 밖의 Enter 만 브라우저 기본 동작을 막는다(WD-1755)
+      if (!composing) e.preventDefault();
       // Enter 를 누르고 있어 생기는 자동 반복 — 같은 누름이라 다시 실행하지 않는다.
       if (e.repeat) return;
-      // 공용 isImeComposing(useOverlayEscape)은 keyCode 229 도 조합으로 보는데, Safari 는 compositionend 뒤 Enter 를 keyCode 229·isComposing=false 로 보내므로 쓰면 검색이 영영 실행되지 않는다.
-      if (isComposingRef.current || e.nativeEvent.isComposing) {
+      if (composing) {
         // 조합 확정용 Enter — 아직 실행하지 않고 compositionend 를 기다린다.
         pendingRef.current = true;
         return;
@@ -81,10 +92,9 @@ export function useImeSafeEnter(onEnter: (value: string) => void) {
     },
     onBlur() {
       // 조합 중 포커스를 잃으면 compositionend 가 오지 않을 수 있다 — 대기 중이던 실행은 취소한다.
-      isComposingRef.current = false;
-      pendingRef.current = false;
-      skipNextEnterRef.current = false;
+      reset();
     },
+    reset,
     isComposingRef,
   };
 }
