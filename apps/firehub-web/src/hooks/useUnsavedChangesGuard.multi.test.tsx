@@ -13,6 +13,7 @@ import {
   hasActiveLeaveGuard,
   installPopstateGuardInterceptor,
   LEAVE_ACTION_SETTLE_MS,
+  pickInterceptingGuard,
   resetGuardRegistryForTest,
   runGuardedAction,
 } from '../lib/unsaved-changes-guard-registry';
@@ -636,6 +637,20 @@ describe('runGuardedAction — 로그아웃·워크스페이스 전환 같은 �
     } finally {
       window.history.replaceState(null, '', savedUrl);
     }
+  });
+
+  it('묻지 않고 시작한 동작을 기다리는 동안 고친 폼은 브라우저 확인만 끄고, 앱 안 이동·다른 동작은 묻는다 (WD-1821)', async () => {
+    request(() => new Promise(() => {})); // 물을 것이 없을 때 시작한 느린 전환
+    renderTwo(true, false);
+    expect(unloadBlocked()).toBe(false);
+    expect(hasActiveLeaveGuard()).toBe(false);
+    expect(pickInterceptingGuard()).toBeDefined();
+    const logout = vi.fn(async () => {});
+    request(logout);
+    expect(dialogs()).toHaveLength(1);
+    expect(logout).not.toHaveBeenCalled();
+    await choose('이탈');
+    expect(logout).toHaveBeenCalledTimes(1);
   });
 
   it('「이탈」을 빠르게 두 번 눌러도 동작은 한 번이고 뒤로 가지 않는다', async () => {

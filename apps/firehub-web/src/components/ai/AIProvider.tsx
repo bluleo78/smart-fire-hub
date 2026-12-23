@@ -3,7 +3,9 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { useAIChat } from '../../hooks/queries/useAIChat';
 import { useCanvasState } from '../../hooks/useCanvasState';
+import type { LeaveAction } from '../../lib/unsaved-changes-guard-registry';
 import type { AIMessage, AIMode, CanvasLayout } from '../../types/ai';
+import { AILeaveDialog } from './AILeaveDialog';
 import { getWidget } from './widgets/WidgetRegistry';
 
 interface AIContextValue {
@@ -103,6 +105,15 @@ export function AIProvider({ children }: { children: ReactNode }) {
     });
   }, [canvas]);
 
+  // 답변·업로드 중에 눌러 확인을 기다리는 로그아웃·전환 (WD-1821)
+  const [leaveAction, setLeaveAction] = useState<LeaveAction | null>(null);
+  const handleLeaveAction = useCallback((action: LeaveAction) => {
+    // 함수를 state 에 넣으므로 updater 로 감싼다
+    setLeaveAction(() => action);
+    return true;
+  }, []);
+  const closeLeaveDialog = useCallback(() => setLeaveAction(null), []);
+
   const {
     messages,
     isStreaming,
@@ -124,7 +135,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
     compactionStartedAt,
     claimAutoNavigate,
     discardAutoNavigateAfterReply,
-  } = useAIChat({ onCanvasWidget: handleCanvasWidget });
+  } = useAIChat({ onCanvasWidget: handleCanvasWidget, onLeaveAction: handleLeaveAction });
 
   // WD-1809: 답변이 끝난 뒤에 패널을 새로 열거나 모드를 바꿔 위젯이 처음 그려지면, 남은 권한으로 갑자기 이동한다 — 먼저 버린다.
   // 답변을 받는 중이면 그대로 둔다. layout effect 인 이유: 같은 커밋에서 그려지는 위젯의 passive effect(자동 이동)보다 먼저 돌아야 한다.
@@ -278,6 +289,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
   return (
     <AICtx.Provider value={ctxValue}>
       {children}
+      <AILeaveDialog action={leaveAction} onClose={closeLeaveDialog} />
     </AICtx.Provider>
   );
 }

@@ -14,6 +14,7 @@ import { setupNewQueryEditorMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { expectUnsavedChangesDialogOpen, unsavedChangesDialog } from '../../fixtures/dialog.fixture';
+import { holdRequests } from '../../fixtures/hold-api';
 
 /** 로그인 화면에서 테스트 계정으로 로그인한다. */
 async function loginViaForm(page: Page) {
@@ -22,10 +23,28 @@ async function loginViaForm(page: Page) {
   await page.getByRole('button', { name: '로그인' }).click();
 }
 
-/** 사용자 메뉴 → 로그아웃 → /login 리로드가 끝나 로그인 폼이 보일 때까지 기다린다. */
-async function logoutViaMenu(page: Page) {
+/** 사용자 메뉴를 열어 로그아웃을 누른다. */
+async function clickLogout(page: Page) {
   await page.getByText('테스트 사용자', { exact: true }).click();
   await page.getByRole('menuitem', { name: '로그아웃' }).click();
+}
+
+/** 로그아웃 요청 수와 브라우저(beforeunload) 확인 창 수를 센다 — 확인 창은 받아들인다. 앱의 확인 창 뒤에 또 뜨면 안 된다. */
+function watchLogout(page: Page) {
+  const seen = { requests: 0, browserDialogs: 0 };
+  page.on('request', (req) => {
+    if (new URL(req.url()).pathname === '/api/v1/auth/logout') seen.requests += 1;
+  });
+  page.on('dialog', (dialog) => {
+    seen.browserDialogs += 1;
+    void dialog.accept();
+  });
+  return seen;
+}
+
+/** 사용자 메뉴 → 로그아웃 → /login 리로드가 끝나 로그인 폼이 보일 때까지 기다린다. */
+async function logoutViaMenu(page: Page) {
+  await clickLogout(page);
   await expect(page.getByLabel('아이디 (이메일)')).toBeVisible();
 }
 
@@ -94,16 +113,7 @@ test.describe('로그아웃의 이탈 확인 (WD-1800)', { tag: '@platform' }, (
   test('편집 중 로그아웃은 묻고, 취소하면 남고 이탈하면 브라우저 확인 없이 로그인 화면으로 간다', async ({ authMockedPage: page }) => {
     await setupNewQueryEditorMocks(page);
     await mockApi(page, 'POST', '/api/v1/auth/logout', {});
-    let logoutRequests = 0;
-    page.on('request', (req) => {
-      if (new URL(req.url()).pathname === '/api/v1/auth/logout') logoutRequests += 1;
-    });
-    // 브라우저(beforeunload) 확인 창이 뜨면 세고 받아들인다 — 앱의 확인 창 뒤에 또 뜨면 안 된다
-    let browserDialogs = 0;
-    page.on('dialog', (dialog) => {
-      browserDialogs += 1;
-      void dialog.accept();
-    });
+    const seen = watchLogout(page);
 
     await page.goto('/login');
     await loginViaForm(page);
@@ -114,21 +124,53 @@ test.describe('로그아웃의 이탈 확인 (WD-1800)', { tag: '@platform' }, (
     await expect(page.getByText('미저장 변경사항')).toBeVisible();
 
     const guard = unsavedChangesDialog(page);
-    await page.getByText('테스트 사용자', { exact: true }).click();
-    await page.getByRole('menuitem', { name: '로그아웃' }).click();
+    await clickLogout(page);
     await expectUnsavedChangesDialogOpen(page);
     await guard.getByRole('button', { name: '취소' }).click();
     await expect(guard).toBeHidden();
     await expect(page).toHaveURL('/analytics/queries/new');
     await expect(page.locator('.cm-content')).toContainText('SELECT 1');
-    expect(logoutRequests).toBe(0);
+    expect(seen.requests).toBe(0);
 
-    await page.getByText('테스트 사용자', { exact: true }).click();
-    await page.getByRole('menuitem', { name: '로그아웃' }).click();
+    await clickLogout(page);
     await expectUnsavedChangesDialogOpen(page);
     await guard.getByRole('button', { name: '이탈' }).click();
     await expect(page.getByLabel('아이디 (이메일)')).toBeVisible();
-    expect(logoutRequests).toBe(1);
-    expect(browserDialogs).toBe(0);
+    expect(seen.requests).toBe(1);
+    expect(seen.browserDialogs).toBe(0);
+  });
+});
+
+test.describe('AI 답변 중 로그아웃 (WD-1821)', { tag: '@platform' }, () => {
+  test('답변 중 로그아웃은 묻고, 취소하면 남고 이탈하면 브라우저 확인 없이 로그인 화면으로 간다', async ({ authMockedPage: page }) => {
+    await mockApi(page, 'POST', '/api/v1/auth/logout', {});
+    const seen = watchLogout(page);
+    // 답변이 끝나지 않게 채팅 요청을 붙잡아 둔다
+    const chat = await holdRequests(page, '/api/v1/ai/chat', 'POST');
+
+    await page.goto('/login');
+    await loginViaForm(page);
+    await page.waitForURL('/');
+    await page.getByText('AI 어시스턴트').first().click();
+    const chatInput = page.getByPlaceholder('메시지를 입력하세요...');
+    await chatInput.fill('긴 답을 해줘');
+    await chatInput.press('Enter');
+    await expect.poll(chat.count).toBe(1);
+
+    const guard = page.getByRole('alertdialog', { name: 'AI 답변 진행 중' });
+    await clickLogout(page);
+    await expect(guard).toBeVisible();
+    await guard.getByRole('button', { name: '취소' }).click();
+    await expect(guard).toBeHidden();
+    await expect(page).toHaveURL('/');
+    await expect(chatInput).toBeVisible();
+    expect(seen.requests).toBe(0);
+
+    await clickLogout(page);
+    await guard.getByRole('button', { name: '이탈' }).click();
+    await expect(page.getByLabel('아이디 (이메일)')).toBeVisible();
+    expect(seen.requests).toBe(1);
+    expect(seen.browserDialogs).toBe(0);
+    chat.release();
   });
 });
