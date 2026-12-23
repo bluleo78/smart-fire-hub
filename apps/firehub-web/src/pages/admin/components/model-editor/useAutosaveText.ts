@@ -14,6 +14,8 @@ interface SentSave {
   at: number;
   basedOn?: SentSave;
   failed?: boolean;
+  /** WD-1791: 고르는 즉시 저장하는 칸(선택 상자)의 저장 — 화면의 값을 다시 골라도 이벤트가 나지 않는다 */
+  picked: boolean;
 }
 
 // 자동 저장 디바운스 간격 — 매 키 입력마다 PATCH를 보내지 않기 위한 유예 시간(브리프 Step 2~4).
@@ -162,7 +164,7 @@ export function useAutosaveText(
     setPendingCount((n) => n + 1);
     const inflight = inflightSavesRef.current;
     const basedOn = [...inflight].reverse().find((earlier) => earlier.value === sentBaseline);
-    const save: SentSave = { value, baseline: sentBaseline, at: ++orderRef.current, basedOn };
+    const save: SentSave = { value, baseline: sentBaseline, at: ++orderRef.current, basedOn, picked };
     inflight.add(save);
     lastSentRef.current = save;
     // WD-1750: 실패해 기준값을 내린 뒤 저장됐으면 다시 올린다 — 그사이 이어 친 값이 낡은 기준값을 실어 거짓 409 를 받지 않게.
@@ -212,6 +214,16 @@ export function useAutosaveText(
       }
     })();
   }, [onCommit, reset, onClaim]);
+
+  // WD-1791: 고른 값이 거부돼(400) 앞서 고른 값으로 되돌아갔는데, 그 값의 저장은 실패하고 그 앞 저장이 성공하면 서버와 화면의
+  // 값이 다르다. 마지막 저장은 거부된 값이라 「재시도」가 없고 보이는 값을 다시 골라도 이벤트가 나지 않으므로, 나가 있는 저장이
+  // 모두 끝나면 보이는 값을 이어 저장한다. 이것도 실패하면 마지막 저장이 되어 「재시도」가 남으니 되풀이하지 않는다.
+  // 글 칸은 다음 blur 가 보내고, 입력 중인 값을 보내면 안 되므로 빼 둔다
+  useEffect(() => {
+    const last = lastSentRef.current;
+    if (pendingCount > 0 || draft === committed || !last?.picked || !last.failed || last.value === draft) return;
+    send(draft, baseline, true, committed);
+  }, [pendingCount, draft, committed, baseline, send]);
 
   // draft를 deps에 넣어 항상 최신값을 커밋한다 — 클로저 캡처 문제를 ref 없이 deps로 해결한다.
   // picked 는 고르는 즉시 저장하는 칸(선택 상자)이 넘기는 값이다 — draft 가 화면에 닿기를 기다리지 않고 그 값을 보낸다(WD-1734).
