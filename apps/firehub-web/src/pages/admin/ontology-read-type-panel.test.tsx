@@ -19,7 +19,7 @@ import { createArchivedOntologySummary, createOntologySummaries } from '../../..
 import { createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
 import { ADMIN_PERMISSION_CODES, chooseOption } from './adminShared.test-helpers';
-import { expectNodeCount, renderOntology } from './ontologyTest.test-helpers';
+import { expectNodeCount, expectOnlyExpanded, renderOntology } from './ontologyTest.test-helpers';
 
 type User = ReturnType<typeof renderOntology>['user'];
 
@@ -291,5 +291,79 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     await openType(user, 'Incident');
     expect(panel()).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '수정 모드' })).not.toBeInTheDocument();
+  });
+
+  // WD-1806: 열린 타입의 목록 항목이 펼침 상태를 알리고, 패널과 aria-controls 로 이어진다.
+  const expectExpandedType = (name: string | null) =>
+    expectOnlyExpanded('schema-graph-type-list', name && `${name} —`, 'type-detail-panel');
+
+  it('열린 타입의 항목만 펼침이고 다른 타입으로 옮기거나 닫으면 함께 바뀐다(WD-1806)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    expectExpandedType(null);
+    await openType(user, 'Incident');
+    expectExpandedType('Incident');
+    // 열린 항목을 다시 눌러도 닫히지 않는다.
+    await openType(user, 'Incident');
+    expect(within(panel()).getByRole('heading', { name: 'Incident' })).toBeInTheDocument();
+    expectExpandedType('Incident');
+    await openType(user, 'Building');
+    expectExpandedType('Building');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    expectExpandedType(null);
+  });
+
+  it('검색에 걸러진 동안은 펼친 항목이 없고 다시 나오면 펼침이다(WD-1806)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    const search = within(screen.getByTestId('type-filter-panel')).getByRole('textbox', { name: '타입 검색' });
+    await user.type(search, 'Building');
+    await waitFor(() => expect(listItem('Incident')).toBeUndefined());
+    expect(panel()).toBeInTheDocument();
+    expectExpandedType(null);
+    await user.clear(search);
+    await waitFor(() => expect(listItem('Incident')).toBeDefined());
+    expectExpandedType('Incident');
+  });
+
+  it('다른 세션이 이름을 바꾸면 새 이름의 항목이 펼침이다(WD-1806)', async () => {
+    fakeIntervals();
+    const schemas = { 1: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await openType(user, 'Incident');
+    const current = schemas[1];
+    const rename = (name: string) => (name === 'Incident' ? 'Accident' : name);
+    schemas[1] = createOntologySchema({
+      schemaVersion: current.schemaVersion + 1,
+      entities: current.entities.map((e) => ({ ...e, type: rename(e.type) })),
+      relations: current.relations.map((r) => ({ ...r, subject: rename(r.subject), object: rename(r.object) })),
+    });
+    await advance(60_000);
+    // 타입 개수가 그대로라 노드 수가 아니라 새 이름의 항목이 나타나기를 기다린다.
+    await vi.waitFor(() => expect(listItem('Accident')).toBeDefined());
+    expectExpandedType('Accident');
+  });
+
+  it('다른 세션이 열린 타입을 지우면 모두 접힘이다(WD-1806)', async () => {
+    fakeIntervals();
+    const schemas = { 1: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await openType(user, 'Incident');
+    await dropType(schemas, 'Incident');
+    expectExpandedType(null);
+  });
+
+  it('수정 모드로 바꾸면 펼침 속성이 사라진다(WD-1806)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    await user.click(await screen.findByRole('button', { name: '수정 모드' }));
+    expect(await screen.findByTestId('model-inspector')).toBeInTheDocument();
+    const items = [...screen.getByTestId('schema-graph-type-list').querySelectorAll('[data-graph-item]')];
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) {
+      expect(item).not.toHaveAttribute('aria-expanded');
+      expect(item).not.toHaveAttribute('aria-controls');
+    }
   });
 });

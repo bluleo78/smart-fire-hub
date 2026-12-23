@@ -100,6 +100,10 @@ interface Props {
   // WD-1722: 지금 보여 주는 온톨로지 식별자 — 바뀌면 «처음 채우기»로 다시 센다(큰 온톨로지로 전환할 때도 점진 채우기를 쓰도록).
   // 같은 온톨로지의 편집·재조회로 요소만 바뀌는 경우는 이 값이 그대로라 깜박임 없는 한 작업 경로를 유지한다. 생략하면 전환을 구분하지 않는다.
   ontologyId?: number | null;
+  // 읽기 모드에서 상세 패널이 열려 있는 타입 이름 — 타입 목록의 그 항목을 펼침으로 알린다. null 이면 모두 접힘(WD-1806).
+  detailType?: string | null;
+  // 상세 패널 요소의 id — 펼침 항목의 aria-controls 가 이 패널을 가리킨다(WD-1806).
+  detailPanelId?: string;
 }
 
 // 드래그로 막 이어진 두 타입 — 관계명을 아직 입력하지 않은 상태. CanvasInlineInput을 이 좌표에 띄운다.
@@ -242,6 +246,8 @@ export default function SchemaGraph({
   typeSearch = '',
   relationSearch = '',
   ontologyId,
+  detailType,
+  detailPanelId,
 }: Props) {
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
@@ -1276,6 +1282,9 @@ export default function SchemaGraph({
               }
             : onTypeClick
         }
+        // 수정 모드의 Enter 는 패널이 아니라 인스펙터 선택이라 펼침 속성을 붙이지 않는다(WD-1806).
+        expandedId={editing ? undefined : detailType}
+        controlsId={detailPanelId}
         data-testid="schema-graph-type-list"
       />
     </div>
