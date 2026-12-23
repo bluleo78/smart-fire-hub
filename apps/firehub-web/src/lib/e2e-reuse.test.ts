@@ -12,6 +12,7 @@ import {
   resetClientStateForTest,
   setAccessToken,
 } from '../api/client';
+import { noteSchemaVersion, schemaChangedAt } from '../pages/admin/schemaChangeMemory';
 import { resetAppStateForE2E } from './e2e-reuse';
 
 vi.mock('../api/refresh-lock', () => ({
@@ -70,6 +71,16 @@ describe('resetAppStateForE2E (WD-1431)', () => {
     expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
     expect(onlineManager.isOnline()).toBe(true);
     expect(focusManager.isFocused()).toBe(true);
+  });
+
+  it('앞 테스트가 본 스키마 버전을 비워, 다음 테스트의 첫 버전을 변경으로 보지 않는다 (WD-1741)', async () => {
+    noteSchemaVersion(queryClient, 1, 1);
+    expect(noteSchemaVersion(queryClient, 1, 2)).toBe(true);
+
+    await resetAppStateForE2E(queryClient);
+
+    expect(schemaChangedAt(queryClient, 1)).toBe(0);
+    expect(noteSchemaVersion(queryClient, 1, 3)).toBe(false);
   });
 
   it('테스트가 정의한 navigator.onLine own-prop 을 지운다', async () => {

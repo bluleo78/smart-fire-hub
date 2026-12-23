@@ -985,23 +985,29 @@ export default function OntologyPage() {
   // graph·graphDenied 가 바뀔 때도 effect 가 돌지만, 탭 기억값을 맨 앞에서 갱신하므로 실제 탭 전환에서만 다시 받는다 —
   // 기억값 갱신을 아래 이른 반환 뒤로 옮기면 그래프가 바뀔 때마다 수 MB 를 다시 받는 고리가 생긴다.
   const schemaVersion = selectedSchema?.schemaVersion;
-  // 탭 전환 때 「방금 받았다」고 보고 재조회를 건너뛰었는가 — 뒤늦게 스키마 변경이 도착하면 그때 받는다.
-  const graphRefetchSkippedRef = useRef(false);
+  // 탭 전환 때 「방금 받았다」고 보고 재조회를 건너뛴 온톨로지 — 뒤늦게 그 온톨로지의 스키마 변경이 도착하면 그때 받는다.
+  // 불리언이면 탭을 둔 채 온톨로지를 바꿨을 때 건너뛴 적 없는 그래프까지 다시 받으므로 id 로 기억한다(WD-1741 리뷰 후속).
+  const graphRefetchSkippedRef = useRef<number | null>(null);
   // 스키마 버전이 바뀐 시각을 적는다(내 편집·다른 세션 편집 모두). 아래 탭 전환 effect 보다 먼저 선언해 먼저 돈다.
   // 수정 모드에서는 스키마 폴링이 멈춰 있어, 다른 세션의 변경은 그래프 탐색으로 바꾼 뒤에야 올 수 있다 — 건너뛴 재조회를 그때 한다.
   useEffect(() => {
+    // 다른 온톨로지로 옮기면 건너뛴 기록은 끝난다 — 돌아올 때는 쿼리가 새로 붙으며 그래프를 다시 받는다.
+    if (graphRefetchSkippedRef.current !== effectiveOntologyId) graphRefetchSkippedRef.current = null;
     if (schemaVersion === undefined || effectiveOntologyId == null) return;
     if (!noteSchemaVersion(queryClient, effectiveOntologyId, schemaVersion)) return;
-    if (tab !== 'instance' || !graphRefetchSkippedRef.current) return;
-    graphRefetchSkippedRef.current = false;
+    if (tab !== 'instance' || graphRefetchSkippedRef.current === null) return;
+    graphRefetchSkippedRef.current = null;
+    // 받은 데이터 없이 거절된 상태(읽기 제한 등)는 다시 받지 않는다 — 아래 탭 전환 재조회와 같은 까닭. 건너뛴 기록은 그래프를
+    // 받은 온톨로지에만 남으므로 지금은 닿지 않는 방어 조건이다.
+    if (!graph && graphDenied) return;
     void refetchGraph({ cancelRefetch: false });
-  }, [tab, effectiveOntologyId, schemaVersion, refetchGraph, queryClient]);
+  }, [tab, effectiveOntologyId, schemaVersion, graph, graphDenied, refetchGraph, queryClient]);
   const graphPrevTabRef = useRef(tab);
   useEffect(() => {
     const prevTab = graphPrevTabRef.current;
     graphPrevTabRef.current = tab;
     if (tab !== 'instance' || prevTab === 'instance') return;
-    graphRefetchSkippedRef.current = false;
+    graphRefetchSkippedRef.current = null;
     // refetch 는 enabled(온톨로지 있음)를 무시하므로 고른 온톨로지가 없으면(목록 없음·로딩·실패) 묻지 않는다 — /ontology/null/graph 방지.
     if (effectiveOntologyId == null) return;
     // 받은 데이터 없이 거절된 상태(읽기 제한 등)는 다시 받아도 같은 답이고, pending 으로 돌아가 안내 위에 스켈레톤이 번쩍인다.
@@ -1011,7 +1017,7 @@ export default function OntologyPage() {
     const state = queryClient.getQueryState(ontologyGraphKey(effectiveOntologyId));
     const settled = (state?.dataUpdatedAt ?? 0) - schemaChangedAt(queryClient, effectiveOntologyId) >= GRAPH_SYNC_SETTLE_MS;
     if (state?.status === 'success' && !state.isInvalidated && settled && Date.now() - state.dataUpdatedAt < TAB_SWITCH_GRAPH_FRESH_MS) {
-      graphRefetchSkippedRef.current = true;
+      graphRefetchSkippedRef.current = effectiveOntologyId;
       return;
     }
     void refetchGraph({ cancelRefetch: false });

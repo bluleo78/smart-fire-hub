@@ -31,7 +31,7 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
   // __ontologyCy·__ontologySchemaCy 는 그래프가 언마운트 때 스스로 지운다.
   Reflect.deleteProperty(window, '__schemaRowRenders');
 
-  const [client, authContext, appHistory, scroll, guardRegistry, widgetQueue, dialogFocus, modalInert, announce] =
+  const [client, authContext, appHistory, scroll, guardRegistry, widgetQueue, dialogFocus, modalInert, announce, schemaChange] =
     await Promise.all([
       import('../api/client'),
       import('../hooks/AuthContext'),
@@ -45,6 +45,8 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
       // 이어 쓰기 모드에서 비워 두지 않으면 앞 테스트의 이력이 남아 «마운트 직후 안내 없음» 단언이
       // 테스트 순서에 의존한다(앱 CLAUDE.md 「E2E 앱 이어 쓰기」 — 새 모듈 상태는 여기에 연결한다).
       import('../pages/admin/components/instance-graph-announce'),
+      // 온톨로지별 스키마 버전 기억(WD-1741) — QueryClient 가 키인데 이어 쓰기는 클라이언트를 바꾸지 않아 남는다.
+      import('../pages/admin/schemaChangeMemory'),
     ]);
   client.resetClientStateForTest();
   authContext.resetPendingRefreshForTest();
@@ -55,4 +57,5 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
   dialogFocus.resetDialogFocusRestoreForTest();
   modalInert.resetModalBackdropInertForTest();
   announce.resetJudgementForTest();
+  schemaChange.resetSchemaChangeMemoryForTest();
 }
