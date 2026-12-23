@@ -193,9 +193,13 @@ export function ExportDialog({
               </span>
               행
               {estimate.async && (
-                <span className="ml-2 text-xs text-warning">
-                  (대용량 — 비동기 내보내기)
-                </span>
+                <>
+                  {/* WD-1769: 화면낭독기·복사에서 「행」과 붙지 않게 공백 글자를 두고, 그 폭만큼 여백을 줄인다 */}
+                  {' '}
+                  <span className="ml-1 text-xs text-warning">
+                    (대용량 — 비동기 내보내기)
+                  </span>
+                </>
               )}
             </p>
 
@@ -260,9 +264,13 @@ export function ExportDialog({
                         <span>
                           {col.displayName || col.columnName}
                           {col.isGeometry && (
-                            <span className="ml-1 text-xs text-muted-foreground">
-                              (GEOMETRY)
-                            </span>
+                            <>
+                              {/* WD-1769: 컬럼 이름과 붙어 읽히지 않게 공백 글자로 띄운다(여백 대신) */}
+                              {' '}
+                              <span className="text-xs text-muted-foreground">
+                                (GEOMETRY)
+                              </span>
+                            </>
                           )}
                         </span>
                       </label>
