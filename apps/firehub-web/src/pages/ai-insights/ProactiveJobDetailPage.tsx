@@ -57,6 +57,44 @@ interface ReportPrefillState {
 const NEW_JOB_TABS = ['overview', 'monitoring'] as const;
 const JOB_TABS = [...NEW_JOB_TABS, 'executions'] as const;
 
+/** 작업 상세의 경로 — 탭 주소 만들기와 「지금 그 작업에 있는가」 비교가 같은 값을 쓴다 (WD-1779) */
+function jobPath(jobId: number): string {
+  return `/ai-insights/jobs/${jobId}`;
+}
+
+/** 작업 상세의 탭 주소 — 화면을 떠난 뒤에도 그 작업으로 갈 수 있게 절대 경로로 만든다 (WD-1779) */
+function jobTabUrl(jobId: number, tab: (typeof JOB_TABS)[number]): string {
+  return `${jobPath(jobId)}?tab=${tab}`;
+}
+
+/** 지금 브라우저 주소의 탭 — 렌더 때 값이 옛 것일 수 있는 이벤트 처리기에서 쓴다 (WD-1768·WD-1779) */
+function tabInUrl<T extends string>(tabs: readonly T[]) {
+  return resolveTabParam(new URLSearchParams(window.location.search).get('tab'), tabs, 'overview' as T);
+}
+
+/**
+ * 지금 브라우저가 그 작업의 그 탭에 있는가 — 토스트 버튼은 띄운 뒤 탭·작업·화면이 바뀐 다음에도 눌리므로
+ * 렌더 때 값이 아니라 누르는 순간의 주소를 본다 (WD-1779)
+ */
+function isAtJobTab(jobId: number, tab: (typeof JOB_TABS)[number]): boolean {
+  return navLocationKey() === jobPath(jobId) && tabInUrl(JOB_TABS) === tab;
+}
+
+/**
+ * 탭 목록 밖에서 탭으로 돌아온 포커스로는 탭을 고르지 않게 한다 (WD-1779).
+ * 토스트(sonner)는 눌리거나 사라질 때 포커스를 누르기 전 자리로 되돌리는데, 그 자리가 다른 탭이면 Radix 가 그 탭을 골라
+ * 방금 옮겨 간 탭에서 튕겨 나간다. 화살표 키(앞 탭에서 온 포커스)로 고르는 것은 그대로다.
+ * 주소가 이미 그 탭이면 막지 않는다 — 마우스로 누르면 mousedown 이 주소를 먼저 바꾼 뒤 포커스가 오는데, 이것까지 막으면
+ * Radix 의 클릭 표시가 지워지지 않아 다음 Tab 진입이 탭 목록 상자에서 멈춘다.
+ * Radix 는 탭 자신의 onFocus 에서 preventDefault 된 것만 건너뛰므로 목록이 아니라 탭마다 붙인다.
+ */
+function ignoreReturnedFocus(tab: (typeof JOB_TABS)[number]) {
+  return (event: React.FocusEvent<HTMLElement>) => {
+    if (tabInUrl(JOB_TABS) === tab) return;
+    if (!event.currentTarget.closest('[role="tablist"]')?.contains(event.relatedTarget)) event.preventDefault();
+  };
+}
+
 export default function ProactiveJobDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -113,7 +151,7 @@ export default function ProactiveJobDetailPage() {
   // 진입점을 숨기고 조회 전용으로 보인다(WD-133). 최종 판정은 서버이고 여기는 노출 결정용이다.
   const { canWrite, isLoading: isPermissionsLoading, isOfflinePaused: isPermissionsOfflinePaused } = useCanWriteProactive();
 
-  // 이동 state 의 편집 시작 표시 — 복제 직후(WD-996)와 목록의 막힌 복제 토스트 「편집」 이동(WD-1026)이 넘긴다
+  // 이동 state 의 편집 시작 표시 — 복제 직후(WD-996)와 목록·상세의 막힌 복제 토스트 「편집」(WD-1026·WD-1779)이 넘긴다
   const startEditingState = (location.state as { startEditing?: boolean } | null)?.startEditing === true;
   // 목록에서 「편집」 안내로 처음 들어올 때(새로 마운트)도 startEditing 이면 편집 모드로 시작한다 —
   // 라우트 정체 변경 재설정(아래)은 이미 마운트된 페이지의 id→id 이동에서만 돌기 때문이다 (WD-1026)
@@ -220,6 +258,14 @@ export default function ProactiveJobDetailPage() {
     setLeaveDialogOpen(false);
     setCustomCronValue(null);
   }
+  // 상세의 토스트 「편집」은 같은 작업에 머문 채(라우트 그대로) startEditing 을 넘기기도 하므로 위 다시 잡기와 따로 켠다.
+  // 편집 모드만 켠다 — 이미 쓰던 폼 값과 미저장 표시는 그대로 둔다. state 가 새로 온 렌더에서만 켠다:
+  // state 를 지우는 이동(transition)이 커밋되기 전에 「취소」를 누르면 값이 남아 있는 동안 편집이 다시 켜진다 (WD-1779)
+  const [prevStartEditing, setPrevStartEditing] = useState(startEditingState);
+  if (prevStartEditing !== startEditingState) {
+    setPrevStartEditing(startEditingState);
+    if (startEditingState) setIsEditing(true);
+  }
   // 카운터 증가는 커밋 직후(useLayoutEffect)로 옮긴다 — 렌더 중 ref 쓰기는 버려진 렌더(뒤에 다시 그려지지 않을 렌더)에서도
   // 값이 올라가, 화면은 그대로인데 「멈춘 이동」으로 읽혀 저장 성공 뒤에도 편집 모드·미저장 표시가 남았다(WD-1109).
   // 의존 값은 routeChanged 가 아니라 routeKey 자체다 — routeChanged 는 위 렌더 중 setPrevRouteKey 재설정 때문에
@@ -247,14 +293,13 @@ export default function ProactiveJobDetailPage() {
    */
   const movedAway = (seq: number, locationKey: string) =>
     navSeqRef.current !== seq || navLocationKey() !== locationKey;
-  // 편집 시작 state(startEditing)는 복제 직후(WD-996)와 목록의 막힌 복제 토스트 「편집」 이동(WD-1026, 새로 마운트)에서 쓰이며,
-  // 어느 쪽이든 한 번만 쓴다 — 기록에 남으면 저장·취소 뒤 뒤로→앞으로 갈 때 다시 편집 모드로 열린다.
+  // 편집 시작 state(startEditing)는 복제 직후(WD-996)와 막힌 복제 토스트 「편집」(WD-1026·WD-1779)에서 오며,
+  // 새로 마운트될 때도 같은 화면에 머문 채로도 올 수 있다. 어느 쪽이든 한 번만 쓴다 — 기록에 남으면
+  // 저장·취소 뒤 뒤로→앞으로 갈 때 다시 편집 모드로 열린다.
   // 같은 경로로 replace 하므로 라우트 정체(routeKey)가 바뀌지 않아 위 다시 잡기는 돌지 않는다.
   // 편집 폼이 그려진 뒤 첫 칸으로 포커스를 한 번 옮겨야 하는지 — 처음부터 편집 모드로 마운트되거나 토스트 버튼에서 들어오면
   // useEditModeFocus(WD-415)가 건너뛰어 포커스가 body 로 떨어지므로 직접 옮긴다 (WD-1026)
   const pendingEditFocusRef = useRef(false);
-  // 토스트 「편집」의 포커스 요청 횟수 — 이미 개요 탭에서 편집 중이라 다른 의존 값이 안 바뀌어도 아래 effect 가 다시 돌게 한다
-  const [editFocusRequest, setEditFocusRequest] = useState(0);
   const hasJob = !!job;
   useEffect(() => {
     if (startEditingState) {
@@ -276,10 +321,9 @@ export default function ProactiveJobDetailPage() {
     });
     return () => cancelAnimationFrame(frame);
     // 작업 객체 대신 유무만 본다 — 재조회로 객체가 바뀔 때마다 예약한 프레임을 취소·재예약하지 않게
-  }, [isEditing, isNew, hasJob, isLoading, activeTab, editRegionRef, editFocusRequest]);
-  // 최신 routeKey — 「다시 불러오기」 응답이 늦게 도착했을 때 그 사이 다른 작업으로 옮겨 갔는지 비교한다 (WD-996)
-  const routeKeyRef = useRef(routeKey);
-  routeKeyRef.current = routeKey;
+    // startEditingState 도 본다 — 이미 개요에서 편집 중이면 다른 값이 안 바뀌어도 토스트 「편집」의 포커스 요청에 다시 돌아야 한다.
+    // state 를 지우는 렌더에서 예약이 취소돼도 플래그가 남아 다시 예약한다 (WD-1779)
+  }, [isEditing, isNew, hasJob, isLoading, activeTab, editRegionRef, startEditingState]);
   // 충돌 창의 「다시 불러오기」 진행 중 — 저장 중과 함께 창의 버튼을 막는다
   const [isReloading, setIsReloading] = useState(false);
   /**
@@ -314,8 +358,7 @@ export default function ProactiveJobDetailPage() {
   const handleTabChange = (tab: string) => {
     // Radix 탭은 마우스로 한 번 누를 때 mousedown 과 focus 에서 두 번 알린다. 둘 사이에 다시 그리지 않아 activeTab 은 옛 값이므로,
     // 지금 브라우저 주소의 탭과 견줘 이미 옮겼으면 넘긴다 — 이력이 두 칸 쌓여 뒤로 가기가 먹지 않던 문제 (WD-1768).
-    const current = resolveTabParam(new URLSearchParams(window.location.search).get('tab'), validTabs, 'overview');
-    if (current === tab) return;
+    if (tabInUrl(validTabs) === tab) return;
     setSearchParams({ tab });
   };
 
@@ -477,7 +520,7 @@ export default function ProactiveJobDetailPage() {
       // 저장 성공 → dirty 해제 후 신규 작업 상세로 이동 (이슈 #59)
       setIsDirty(false);
       setIsEditing(false);
-      navigate(`/ai-insights/jobs/${created.id}`);
+      navigate(jobPath(created.id));
     } else {
       // 「기본 (선택 안 함)」을 고르면 templateId 가 null 이 되는데, 서버는 null 을 "바꾸지 않음"으로 받는다.
       // 해제 의도를 clearTemplate 로 함께 보내야 옛 템플릿이 남지 않는다 (WD-136).
@@ -587,6 +630,11 @@ export default function ProactiveJobDetailPage() {
 
   const handleExecute = () => {
     if (!job) return;
+    // 「결과 보기」·「실행 이력」 공통 — 이미 그 자리면 이력을 쌓지 않아 뒤로 가기 한 번이 앞 화면으로 간다 (WD-1779)
+    const openExecutions = () => {
+      if (isAtJobTab(job.id, 'executions')) return;
+      navigate(jobTabUrl(job.id, 'executions'));
+    };
     executeMutation.mutate(jobId, {
       onSuccess: (res) => {
         // 성공 응답의 실행 id 로 줄을 바로 옮긴다 — 재조회·폴링이 오기 전에도 새 실행이 보이고,
@@ -595,9 +643,7 @@ export default function ProactiveJobDetailPage() {
         toast.success(`"${job.name}" 실행이 시작되었습니다.`, {
           action: {
             label: '결과 보기',
-            onClick: () => {
-              setSearchParams({ tab: 'executions' });
-            },
+            onClick: openExecutions,
           },
         });
       },
@@ -607,7 +653,7 @@ export default function ProactiveJobDetailPage() {
           toast.error(extractApiError(err, '이미 실행 중인 작업입니다.'), {
             action: {
               label: '실행 이력',
-              onClick: () => setSearchParams({ tab: 'executions' }),
+              onClick: openExecutions,
             },
           });
           return;
@@ -619,29 +665,25 @@ export default function ProactiveJobDetailPage() {
 
   const handleClone = () => {
     if (!job) return;
-    // 주기 없는 작업은 서버가 400 으로 거절하므로 요청 전에 이유를 알리고, 「편집」으로 그 자리에서 편집 모드를 연다(WD-1026)
+    // 주기 없는 작업은 서버가 400 으로 거절하므로 요청 전에 이유를 알리고, 「편집」으로 원본 개요를 편집 상태로 연다(WD-1026)
     const blockedReason = cloneBlockedReason(job);
     if (blockedReason) {
-      // 토스트가 떠 있는 동안 다른 작업으로 옮겼을 수 있으므로 띄운 시점의 라우트를 기억해 비교한다
-      const sourceKey = routeKeyRef.current;
       const sourceId = job.id;
       toast.error(blockedReason, {
         // 같은 id 로 다시 누르면 같은 토스트를 갱신해 겹겹이 쌓이지 않게 한다
         id: `clone-blocked-${sourceId}`,
         action: {
           label: '편집',
+          // 토스트는 탭·작업·화면이 바뀐 뒤에도(옛 화면이 사라진 뒤에도) 눌리므로 화면 상태를 직접 바꾸지 않고
+          // 이동 state 로 넘긴다. 이미 그 개요면 이력을 쌓지 않는다 (WD-1779)
           onClick: () => {
-            if (routeKeyRef.current !== sourceKey) {
-              // 다른 작업으로 옮겨 갔으면 현재 화면을 편집하지 않고 원본 상세를 편집 모드로 연다
-              navigate(`/ai-insights/jobs/${sourceId}?tab=overview`, { state: { startEditing: true } });
-              return;
-            }
-            // 주기 칸은 개요 탭에 있으므로 다른 탭(실행 이력 등)에서 눌렀어도 개요로 옮기고, 첫 칸 포커스를 요청한다
-            pendingEditFocusRef.current = true;
-            setEditFocusRequest((n) => n + 1);
-            // 토스트는 화면을 떠난 뒤에도 눌리므로 지금 주소와 견주는 handleTabChange 를 쓰지 않는다 (WD-1768)
-            if (activeTab !== 'overview') setSearchParams({ tab: 'overview' });
-            setIsEditing(true);
+            // 포커스가 토스트 안에 있으면 놓아 되돌리기를 먼저 끝낸다 — 아니면 첫 칸으로 옮긴 포커스를 토스트가 옛 자리로 가져간다.
+            // macOS WebKit 은 누른 버튼 대신 감싼 토스트에 포커스를 주므로 버튼이 아니라 지금 포커스를 가진 요소를 놓는다
+            (document.activeElement as HTMLElement | null)?.blur();
+            navigate(jobTabUrl(sourceId, 'overview'), {
+              state: { startEditing: true },
+              replace: isAtJobTab(sourceId, 'overview'),
+            });
           },
         },
       });
@@ -651,7 +693,7 @@ export default function ProactiveJobDetailPage() {
       onSuccess: (created) => {
         toast.success(cloneSuccessMessage(created.name));
         // 편집 모드 시작은 이동 state 로 넘긴다 — 라우트가 바뀐 렌더의 다시 잡기가 setIsEditing 을 덮어쓰기 때문 (WD-996)
-        navigate(`/ai-insights/jobs/${created.id}?tab=overview`, { state: { startEditing: true } });
+        navigate(jobTabUrl(created.id, 'overview'), { state: { startEditing: true } });
       },
       onError: (err) => handleApiError(err, '작업 복제에 실패했습니다.'),
     });
@@ -952,12 +994,12 @@ export default function ProactiveJobDetailPage() {
       >
         <TabsList>
           {/* 탭을 추가하면 위 NEW_JOB_TABS/JOB_TABS 에도 넣어야 한다 — 빠지면 그 탭으로 가는 링크가 「개요」로 보정된다 */}
-          <TabsTrigger value="overview">개요</TabsTrigger>
-          <TabsTrigger value="monitoring">
+          <TabsTrigger value="overview" onFocus={ignoreReturnedFocus('overview')}>개요</TabsTrigger>
+          <TabsTrigger value="monitoring" onFocus={ignoreReturnedFocus('monitoring')}>
             <Activity className="h-3.5 w-3.5" />
             모니터링
           </TabsTrigger>
-          {!isNew && <TabsTrigger value="executions">실행 이력</TabsTrigger>}
+          {!isNew && <TabsTrigger value="executions" onFocus={ignoreReturnedFocus('executions')}>실행 이력</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="overview">
