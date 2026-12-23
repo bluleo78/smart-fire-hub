@@ -1314,6 +1314,8 @@ export default function OntologyPage() {
   const instanceTabRef = useRef<HTMLButtonElement>(null);
   // (WD-1796) 노드 상세 패널의 DOM id — 대체 목록의 행을 눌러 패널이 열려도 스크린리더에 신호가 없어, 행의 aria-controls 와 패널을 잇는다.
   const nodeDetailPanelId = useId();
+  // 타입 상세 패널의 DOM id — 지식 모델 읽기 모드도 같은 까닭으로, 타입 목록 항목의 aria-controls 와 패널을 잇는다(WD-1806).
+  const typeDetailPanelId = useId();
   const nodesByKey = useMemo(
     () => new Map((graph?.nodes ?? []).map((n) => [n.key, n])),
     [graph],
@@ -2274,6 +2276,9 @@ export default function OntologyPage() {
                         relationSearch={modelRelationSearch}
                         // WD-1722: 온톨로지가 바뀌면 큰 스키마의 첫 채우기를 다시 프레임마다 나눈다.
                         ontologyId={effectiveOntologyId}
+                        // 상세 패널이 열린 타입을 목록 항목의 펼침으로 알린다 — readEntity 에서 파생해 이름 변경·삭제를 따라간다(WD-1806).
+                        detailType={readEntity?.type ?? null}
+                        detailPanelId={typeDetailPanelId}
                         resetFocusRef={modelResetFocusRef}
                         editing={showEditor}
                         selected={modelSelected}
@@ -2414,6 +2419,7 @@ export default function OntologyPage() {
               )}
             >
               <TypeDetailPanel
+                id={typeDetailPanelId}
                 entity={readEntity}
                 openSeq={readOpenSeq}
                 relations={readRelations}

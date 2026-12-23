@@ -27,7 +27,7 @@ import { ADMIN_PERMISSION_CODES, createGate, permissionsHandler, sleep } from '.
 import { resetConnectionAfterEach, setOnline } from './adminTest.test-helpers';
 import OntologyPage from './OntologyPage';
 import { lastOntologyStorageKey } from './ontologySelection';
-import { expectGraphControls, expectNodeCount, nodeCountOf, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
+import { expectGraphControls, expectNodeCount, expectOnlyExpanded, nodeCountOf, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
 
 const GRAPH = createOntologyGraph();
 const instanceGraph = () => screen.getByTestId('instance-graph');
@@ -172,44 +172,26 @@ describe('온톨로지 — 노드 상세 서랍(대체 목록 경로)', () => {
     expect(newDrawer).toHaveTextContent('제1종일반주거');
   });
 
-  // (WD-1796) 대체 목록의 행 버튼 — 펼침 상태는 다시 그려진 뒤 값을 봐야 하므로 단계마다 새로 조회한다
-  const nodeRows = () => [
-    ...screen.getByTestId('instance-graph-node-list').querySelectorAll<HTMLElement>('[data-graph-item]'),
-  ];
-
-  // openIndex 행만 펼침이고 그 행의 aria-controls 가 열린 패널을 가리킨다(null 이면 모두 접힘)
-  function expectExpandedRow(openIndex: number | null) {
-    const rows = nodeRows();
-    expect(rows).toHaveLength(GRAPH.nodes.length);
-    rows.forEach((row, index) => {
-      expect(row).toHaveAttribute('aria-expanded', String(index === openIndex));
-      if (index !== openIndex) {
-        expect(row).not.toHaveAttribute('aria-controls');
-        return;
-      }
-      const panelId = row.getAttribute('aria-controls');
-      expect(panelId).toBeTruthy();
-      expect(document.getElementById(panelId!)).toBe(screen.getByTestId('node-detail-drawer'));
-    });
-  }
+  // (WD-1796) 이름의 노드 행만 펼침이고 열린 서랍을 가리키는가 — null 이면 모두 접힘
+  const expectExpandedNode = (name: string | null) => expectOnlyExpanded('instance-graph-node-list', name, 'node-detail-drawer');
 
   it('노드 행이 상세 패널의 열림을 펼침 상태로 드러내고 닫으면 접힌다 (WD-1796)', async () => {
     const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
-    expectExpandedRow(null);
+    expectExpandedNode(null);
 
     await openDrawerOf(user, GRAPH.nodes[0].name);
-    expectExpandedRow(0);
+    expectExpandedNode(GRAPH.nodes[0].name);
     // 같은 행을 다시 눌러도 닫히지 않는다(토글이 아니다)
     await openDrawerOf(user, GRAPH.nodes[0].name);
-    expectExpandedRow(0);
+    expectExpandedNode(GRAPH.nodes[0].name);
 
     const drawer = await openDrawerOf(user, GRAPH.nodes[1].name);
-    expectExpandedRow(1);
+    expectExpandedNode(GRAPH.nodes[1].name);
 
     await user.click(within(drawer).getByRole('button', { name: '닫기' }));
     expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument();
-    expectExpandedRow(null);
+    expectExpandedNode(null);
   });
 
   it('서랍 안 관계 버튼으로 옮기면 펼침 표시도 그 노드 행으로 옮겨 간다 (WD-1796)', async () => {
@@ -218,7 +200,7 @@ describe('온톨로지 — 노드 상세 서랍(대체 목록 경로)', () => {
     const drawer = await openDrawerOf(user, GRAPH.nodes[0].name);
 
     await user.click(within(drawer).getByRole('button', { name: '강남타워' }));
-    expectExpandedRow(GRAPH.nodes.findIndex((n) => n.name === '강남타워'));
+    expectExpandedNode('강남타워');
   });
 });
 

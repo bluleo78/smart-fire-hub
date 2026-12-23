@@ -14,6 +14,8 @@ const RESOLUTION_LABEL: Record<'embedding' | 'exact', string> = {
 };
 
 interface Props {
+  // 패널 요소의 id — 타입 목록 항목의 aria-controls 가 이 패널을 가리킨다(WD-1806).
+  id?: string;
   // 보여줄 타입 — 호출부가 읽기 선택 id 로 스키마에서 찾아 넘긴다.
   entity: EntityTypeDef & { id: number };
   // 호출부가 타입을 연 횟수 — 같은 타입을 다시 연 것까지 패널이 알아야 복귀 자리·제목 초점을 새로 잡는다(WD-1738).
@@ -39,6 +41,7 @@ const orDash = (v: string | null | undefined) => (v && v.trim() ? v : '—');
  * 패널 안에서 시작하게 하고, Esc 로 닫는다(열린 대화상자의 Esc 는 가로채지 않는다).
  */
 export default function TypeDetailPanel({
+  id,
   entity,
   openSeq,
   relations,
@@ -105,6 +108,7 @@ export default function TypeDetailPanel({
 
   return (
     <aside
+      id={id}
       ref={asideRef}
       data-testid="type-detail-panel"
       aria-label={`${entity.type} 상세`}

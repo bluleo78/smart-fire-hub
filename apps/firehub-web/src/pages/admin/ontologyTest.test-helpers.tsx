@@ -135,3 +135,25 @@ export async function openDrawerOf(user: ReturnType<typeof renderOntology>['user
   await user.keyboard('{Enter}');
   return screen.findByTestId('node-detail-drawer');
 }
+
+/**
+ * 대체 목록에서 open 항목만 펼침이고 그 aria-controls 가 열린 패널을 가리키는지, 나머지는 접힘이고 가리키는 것이 없는지 본다(WD-1796, WD-1806).
+ * @param listTestId - 대체 목록의 testid
+ * @param open - 펼쳐져 있어야 할 항목의 글 앞부분. null 이면 모두 접힘
+ * @param panelTestId - 펼친 항목이 가리켜야 할 패널의 testid
+ */
+export function expectOnlyExpanded(listTestId: string, open: string | null, panelTestId: string) {
+  const items = [...screen.getByTestId(listTestId).querySelectorAll<HTMLElement>('[data-graph-item]')];
+  expect(items.length).toBeGreaterThan(0);
+  const expanded = items.filter((item) => open !== null && item.textContent?.startsWith(open));
+  expect(expanded).toHaveLength(open === null ? 0 : 1);
+  for (const item of items) {
+    if (expanded.includes(item)) {
+      expect(item).toHaveAttribute('aria-expanded', 'true');
+      expect(document.getElementById(item.getAttribute('aria-controls') ?? '')).toBe(screen.getByTestId(panelTestId));
+    } else {
+      expect(item).toHaveAttribute('aria-expanded', 'false');
+      expect(item).not.toHaveAttribute('aria-controls');
+    }
+  }
+}
