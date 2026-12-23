@@ -867,7 +867,8 @@ export default function DatasetDetailPage() {
           </TabsContent>
         )}
         <TabsContent value="mapping" className="mt-6">
-          <DatasetMappingTab dataset={dataset} datasetId={datasetId} onDirtyChange={setMappingDirty} />
+          {/* 데이터셋이 바뀌면 새로 마운트한다 — 옛 데이터셋의 편집·대화상자가 새 데이터셋 위에 남지 않게(WD-1792) */}
+          <DatasetMappingTab key={datasetId} dataset={dataset} datasetId={datasetId} onDirtyChange={setMappingDirty} />
         </TabsContent>
         <TabsContent value="history" className="mt-6">
           <DatasetHistoryTab dataset={dataset} datasetId={datasetId} />

@@ -1,3 +1,5 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -13,6 +15,7 @@ import {
 } from '../../../components/ui/alert-dialog';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
+import { InlineBanner } from '../../../components/ui/inline-banner';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import {
   useActivateMapping,
@@ -23,8 +26,8 @@ import {
   useSaveMapping,
 } from '../../../hooks/queries/useMapping';
 import { handleApiError } from '../../../lib/api-error';
-import type { DraftEntity, DraftRelation, MappingDraft } from '../../../lib/mapping-spec';
-import { countRelationsReferencing, emptyDraft, entityLabel, nextDraftId, removeEntity, toDraft, toSpec } from '../../../lib/mapping-spec';
+import type { DraftEntity, DraftRelation } from '../../../lib/mapping-spec';
+import { countRelationsReferencing, entityLabel, nextDraftId, removeEntity, toSpec } from '../../../lib/mapping-spec';
 import type { EntityMappingFormData, RelationMappingFormData } from '../../../lib/validations/mapping';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import OntologyStatusBanner from '../../admin/components/OntologyStatusBanner';
@@ -34,6 +37,7 @@ import { OntologyBindingCard } from '../components/OntologyBindingCard';
 import { OntologyChangeControl } from '../components/OntologyChangeControl';
 import { RelationMappingDialog } from '../components/RelationMappingDialog';
 import { RelationMappingTable } from '../components/RelationMappingTable';
+import { useMappingDraft } from '../hooks/useMappingDraft';
 
 interface DatasetMappingTabProps {
   dataset: DatasetDetailResponse;
@@ -71,15 +75,23 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
       ? { ...ontologySummary, entityCount: ontology.entities.length }
       : ontologySummary;
   const { data: mapping, isLoading: mappingLoading } = useMapping(datasetId);
+  // 매핑 응답의 온톨로지가 지금 연결과 다르면 없는 것으로 본다 — 옛 연결의 매핑이 새 온톨로지 아래 보이지 않게(WD-1792)
+  const currentMapping = mapping && mapping.ontologyId === ontologyId ? mapping : null;
+  // 매핑의 온톨로지가 불러온 연결과 다르면 둘 중 하나가 낡은 것인데(다른 사용자가 변경) 어느 쪽인지 알 수 없어 둘 다 다시 읽는다.
+  // 매핑이 낡은 채면 빈 화면에서 저장해 남의 매핑을 모르고 덮어쓴다.
+  // 불일치 값이 바뀔 때만 돌아, 다시 읽어도 그대로면 되풀이하지 않는다(WD-1792).
+  const mismatchedOntologyId = binding && mapping && mapping.ontologyId !== ontologyId ? mapping.ontologyId : null;
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (mismatchedOntologyId === null) return;
+    void queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'ontology-binding'] });
+    void queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'mapping'] });
+  }, [queryClient, datasetId, mismatchedOntologyId]);
   // 저장·활성화·연결은 서버가 dataset:write 로 막는다 — 권한이 없으면 편집 진입점을 모두 숨기고 조회 전용으로 보인다
   // (WD-131). 최종 판정은 서버이고 여기는 노출 결정용이다.
   const { canWriteDataset: canEdit, isLoading: isPermissionsLoading } = useDatasetPermissions();
   const saveMapping = useSaveMapping(datasetId);
   const activateMapping = useActivateMapping(datasetId);
-
-  const [draft, setDraft] = useState<MappingDraft>(emptyDraft);
-  // 로컬 편집이 서버 저장본과 달라진 상태. 활성화를 막는 근거가 된다.
-  const [dirty, setDirty] = useState(false);
 
   // 엔티티 다이얼로그 상태. editingEntity가 null이면 "추가", 값이 있으면 "수정".
   const [entityDialogOpen, setEntityDialogOpen] = useState(false);
@@ -93,6 +105,31 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const entityAddRef = useRef<HTMLButtonElement | null>(null);
   const relationAddRef = useRef<HTMLButtonElement | null>(null);
 
+  const [relationDialogOpen, setRelationDialogOpen] = useState(false);
+  const [editingRelation, setEditingRelation] = useState<DraftRelation | null>(null);
+  /**
+   * 관계 삭제 확인 대상. 엔티티 삭제와 같은 패널·같은 `삭제` 라벨인데 한쪽만 즉시 실행되면
+   * 사용자가 엔티티 쪽에서 형성한 "삭제는 확인이 뜬다"는 기대가 깨진다 — 관계도 확인을 거친다. (#299)
+   */
+  const [deletingRelation, setDeletingRelation] = useState<DraftRelation | null>(null);
+
+  // 편집 초안과 서버 동기화 — 미저장 편집은 밖에서 온 변경에도 지킨다(WD-1792)
+  const { draft, dirty, updateDraft, markSaved, clear, reload, conflict, discarded, dismissDiscarded } = useMappingDraft({
+    ontologyId,
+    serverSpec: currentMapping?.spec ?? null,
+    mismatched: mismatchedOntologyId !== null,
+    loading: bindingLoading || mappingLoading,
+    dialogOpen: entityDialogOpen || relationDialogOpen || deletingEntity !== null || deletingRelation !== null,
+    // 온톨로지가 바뀌면 옛 온톨로지 기준으로 열어 둔 대화상자는 모두 닫는다
+    onReset: () => {
+      setEntityDialogOpen(false);
+      setRelationDialogOpen(false);
+      setDeletingEntity(null);
+      setDeletingRelation(null);
+      setConfirmingDemote(false);
+    },
+  });
+
   const handleEntityAdd = () => {
     setEditingEntity(null);
     setEntityDialogOpen(true);
@@ -101,15 +138,6 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const handleEntityEdit = (entity: DraftEntity) => {
     setEditingEntity(entity);
     setEntityDialogOpen(true);
-  };
-
-  /**
-   * draft를 갱신하는 유일한 통로. 갱신과 dirty 표시를 한 곳에 묶어 둔다 —
-   * 따로 두면 새 핸들러가 setDirty를 빠뜨려 "미저장 변경" 가드(활성화 차단)가 조용히 무력화된다.
-   */
-  const updateDraft = (fn: (prev: MappingDraft) => MappingDraft) => {
-    setDraft(fn);
-    setDirty(true);
   };
 
   const handleEntitySubmit = (data: EntityMappingFormData) => {
@@ -130,14 +158,6 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
     setDeletingEntity(null);
   };
 
-  // 서버 매핑이 로드되거나 저장으로 갱신되면 로컬 draft를 서버 기준으로 되돌린다.
-  useEffect(() => {
-    if (mappingLoading) return;
-     
-    setDraft(mapping ? toDraft(mapping.spec) : emptyDraft());
-    setDirty(false);
-  }, [mapping, mappingLoading]);
-
   // dirty 변화를 부모로 실시간 보고한다 — 부모는 이 값으로 탭 전환·라우트 이탈을 가로챈다(#502).
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -149,9 +169,6 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
     return () => onDirtyChange?.(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 최초 마운트 시점의 onDirtyChange로 충분(부모 setState는 안정적)
   }, []);
-
-  const [relationDialogOpen, setRelationDialogOpen] = useState(false);
-  const [editingRelation, setEditingRelation] = useState<DraftRelation | null>(null);
 
   const handleRelationAdd = () => {
     setEditingRelation(null);
@@ -170,12 +187,6 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         : { ...prev, relations: [...prev.relations, { id: nextDraftId('r'), ...data }] },
     );
   };
-
-  /**
-   * 관계 삭제 확인 대상. 엔티티 삭제와 같은 패널·같은 `삭제` 라벨인데 한쪽만 즉시 실행되면
-   * 사용자가 엔티티 쪽에서 형성한 "삭제는 확인이 뜬다"는 기대가 깨진다 — 관계도 확인을 거친다. (#299)
-   */
-  const [deletingRelation, setDeletingRelation] = useState<DraftRelation | null>(null);
 
   // 확인 문구에 쓸 끝점 라벨. 엔티티가 이미 지워졌으면 표와 같은 폴백 표기를 쓴다.
   const endpointLabel = (entityId: string) => {
@@ -208,8 +219,10 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
 
   const persistDraft = async () => {
     try {
-      await saveMapping.mutateAsync(toSpec(draft));
-      setDirty(false);
+      // 보낸 초안을 붙잡아 둔다 — 응답을 기다리는 동안 한 편집은 미저장으로 남아야 한다(WD-1792)
+      const sentDraft = draft;
+      const saved = await saveMapping.mutateAsync(toSpec(sentDraft));
+      markSaved(sentDraft, saved.spec);
       toast.success('매핑을 초안으로 저장했습니다.');
     } catch (error) {
       // 컨포먼스 위반(400)은 백엔드가 한국어로 정확한 사유를 준다 — 그대로 노출한다.
@@ -222,7 +235,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
    * 활성 상태에서만 확인 절차를 끼워 넣는다 — 초안 상태 저장은 부작용이 없어 즉시 진행한다.
    */
   const handleSave = async () => {
-    if (mapping?.status === 'active') {
+    if (currentMapping?.status === 'active') {
       setConfirmingDemote(true);
       return;
     }
@@ -258,26 +271,22 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
           <span className="ml-2 block text-sm font-normal break-keep text-muted-foreground sm:ml-1 sm:inline">
             온톨로지: {ontology?.domain ?? `#${ontologyId}`}
             {/*
-              WD-1694: 연결된 온톨로지를 다른 활성 온톨로지로 바꾼다. 바꾸면 서버가 이전 모델 기준 매핑을 지우는데,
-              저장 매핑이 없던(404→404) 경우엔 매핑 쿼리 데이터가 그대로라 위 동기화 effect 가 돌지 않으므로
-              로컬 draft·dirty 를 직접 비워 옛 편집이 새 모델 아래 남지 않게 한다.
+              WD-1694: 연결된 온톨로지를 다른 활성 온톨로지로 바꾼다. 사용자가 경고를 보고 직접 바꾼 것이므로
+              로컬 초안을 바로 비워 비움 안내(WD-1792)가 뜨지 않게 한다.
             */}
             <OntologyChangeControl
               datasetId={datasetId}
               ontologyId={ontologyId}
               ontologyDomain={ontology?.domain ?? `#${ontologyId}`}
               dirty={dirty}
-              onChanged={() => {
-                setDraft(emptyDraft());
-                setDirty(false);
-              }}
+              onChanged={clear}
             />{' '}
             · 테이블: {dataset.tableName}
           </span>
         </h2>
         <div className="flex items-center gap-2">
-          <Badge variant={mapping?.status === 'active' ? 'default' : 'outline'} data-testid="mapping-status">
-            {mapping ? (mapping.status === 'active' ? '활성' : '초안') : '없음'}
+          <Badge variant={currentMapping?.status === 'active' ? 'default' : 'outline'} data-testid="mapping-status">
+            {currentMapping ? (currentMapping.status === 'active' ? '활성' : '초안') : '없음'}
           </Badge>
           {dirty && (
             <span className="text-sm text-warning" data-testid="mapping-dirty">
@@ -299,7 +308,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
             onClick={handleActivate}
             // 저장된 매핑이 없거나 이미 활성 상태면 활성화할 대상 자체가 없다(#400).
             // 편집해 dirty가 되면 초안 저장을 거쳐야 하므로, active 상태에서는 재클릭이 항상 무의미하다.
-            disabled={!mapping || mapping.status === 'active' || activateMapping.isPending}
+            disabled={!currentMapping || currentMapping.status === 'active' || activateMapping.isPending}
             data-testid="mapping-activate-button"
           >
             {activateMapping.isPending ? '활성화 중...' : '활성화'}
@@ -315,6 +324,54 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         active면 배너 자체가 null을 반환하므로 평소엔 아무것도 렌더링되지 않는다.
       */}
       {bannerOntology && <OntologyStatusBanner ontology={bannerOntology} />}
+
+      {/* WD-1792: 저장 요청 중에는 내 저장이 만든 변화이므로 충돌로 알리지 않는다. 버튼을 누르면 배너가 사라지므로 포커스를 옮긴다. */}
+      {conflict && !saveMapping.isPending && (
+        <InlineBanner
+          variant="warning"
+          icon={<AlertTriangle />}
+          title="다른 곳에서 매핑이 변경되었습니다"
+          data-testid="mapping-conflict-banner"
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                reload();
+                entityAddRef.current?.focus();
+              }}
+            >
+              다시 불러오기
+            </Button>
+          }
+        >
+          편집 중인 내용은 그대로 두었습니다. 저장하면 다른 곳에서 변경한 매핑을 덮어씁니다. 다시 불러오면 편집 중인 내용은
+          사라집니다.
+        </InlineBanner>
+      )}
+      {discarded && (
+        <InlineBanner
+          variant="warning"
+          icon={<AlertTriangle />}
+          title="온톨로지가 변경되어 저장하지 않은 편집을 비웠습니다"
+          data-testid="mapping-discarded-banner"
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="편집 비움 안내 닫기"
+              onClick={() => {
+                dismissDiscarded();
+                entityAddRef.current?.focus();
+              }}
+            >
+              닫기
+            </Button>
+          }
+        >
+          이전 온톨로지 기준 편집은 새 온톨로지에 저장할 수 없습니다. 지금 연결된 온톨로지에 맞춰 다시 매핑해 주세요.
+        </InlineBanner>
+      )}
 
       {/* 조회만 가능한 사용자에게 편집 버튼이 없는 이유를 알린다 — 권한을 불러오는 중에는 깜빡이지 않게 숨긴다. */}
       {!isPermissionsLoading && !canEdit && (

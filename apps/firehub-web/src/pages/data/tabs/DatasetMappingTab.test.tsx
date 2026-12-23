@@ -6,11 +6,12 @@
  * E2E 에 남긴 것: 375px 헤더 폭(@layout), 대화상자 닫힘·제출 실패 포커스(#328·#330·WD-980 — @input),
  *   대표 정상 흐름 1건(@wiring), 중복 트리플 인라인 오류 뒤 포커스(@input).
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
+import type { MappingSpec } from '@/types/mapping';
 
 import {
   createBinding,
@@ -581,6 +582,24 @@ describe('매핑 탭 미저장 변경 — 상세 화면 가드', () => {
     });
   }
 
+  it('캐시에 있는 다른 데이터셋으로 바로 옮기면 열어 둔 수정 대화상자를 닫고 그 데이터셋의 매핑을 보인다 (WD-1792)', async () => {
+    const otherId = MAPPING_DATASET_ID + 1;
+    const { user, queryClient } = renderDetailMapping();
+    await user.click(within(await screen.findByTestId('entity-row-Incident')).getByRole('button', { name: '수정' }));
+    await screen.findByTestId('entity-mapping-dialog');
+    // 이미 본 데이터셋이라 로딩 화면 없이 바로 바뀌는 경우 — 탭이 그대로 남으면 옛 대화상자가 새 매핑 위에 뜬다
+    queryClient.setQueryData(['datasets', otherId], { ...createMappingDataset(), id: otherId });
+    queryClient.setQueryData(['datasets', otherId, 'ontology-binding'], { ...createBinding(MAPPING_ONTOLOGY_ID), datasetId: otherId });
+    queryClient.setQueryData(['datasets', otherId, 'mapping'], createMappingResponse({ datasetId: otherId, spec: spec([INCIDENT]).spec }));
+    act(() => {
+      window.history.pushState(null, '', `/data/datasets/${otherId}?tab=mapping`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await waitFor(() => expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 1개 · 관계 0개'));
+    expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+  });
+
   it('미저장 변경이 있으면 다른 탭 전환 시 확인을 요구하고, 취소하면 편집이 보존된다', async () => {
     const confirm = stubConfirm(false);
     const { user } = renderDetailMapping();
@@ -686,9 +705,9 @@ async function openChangeDialog(user: ScreenResult['user']) {
 }
 
 /** 엔티티 매핑 하나(Damage)를 저장하지 않고 추가해 dirty 상태를 만든다 */
-async function addUnsavedEntity(user: ScreenResult['user']) {
+async function addUnsavedEntity(user: ScreenResult['user'], type = 'Damage', nameColumn = 'damage_name') {
   await user.click(await screen.findByRole('button', { name: '엔티티 매핑 추가' }));
-  await pickEntity(user, 'Damage', 'damage_name');
+  await pickEntity(user, type, nameColumn);
   await user.click(within(screen.getByTestId('entity-mapping-dialog')).getByRole('button', { name: '확인' }));
   await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
   expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
@@ -806,6 +825,8 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개');
     expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
     expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+    // WD-1792: 화면에서 직접 바꾼 것은 안내하지 않는다
+    expectNoBanner();
   });
 
   it('mappingRemoved 응답이면 이전 모델 이름을 담은 WD-184 토스트를 띄운다', async () => {
@@ -873,5 +894,366 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument();
     expect(within(dialog).getByRole('link', { name: '지식 모델' })).toHaveAttribute('href', '/knowledge-graph/model');
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeDisabled();
+  });
+});
+
+const CONFLICT_TITLE = '다른 곳에서 매핑이 변경되었습니다';
+const DISCARDED_TITLE = '온톨로지가 변경되어 저장하지 않은 편집을 비웠습니다';
+const MAPPING_KEY = ['datasets', MAPPING_DATASET_ID, 'mapping'];
+const BINDING_KEY = ['datasets', MAPPING_DATASET_ID, 'ontology-binding'];
+
+/** 두 안내 배너가 모두 없는지 본다 */
+function expectNoBanner() {
+  expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('mapping-discarded-banner')).not.toBeInTheDocument();
+}
+
+/**
+ * 화면 밖(AI 채팅 등)에서 매핑·온톨로지 연결을 바꿀 수 있는 서버(WD-1792).
+ * state 를 바꾼 뒤 refetch 로 쿼리를 무효화하면 화면이 새 값을 받는다. gate 를 심으면 그 조회의 응답을 붙잡는다.
+ */
+function renderWithExternal(initial: MappingGet = createMappingResponse()) {
+  const state: {
+    ontologyId: number;
+    mapping: MappingGet;
+    bindingGate?: ReturnType<typeof createGate>;
+    mappingGate?: ReturnType<typeof createGate>;
+    putGate?: ReturnType<typeof createGate>;
+  } = { ontologyId: MAPPING_ONTOLOGY_ID, mapping: initial };
+  // 실제 서버처럼 보낸 spec 을 지금 연결된 온톨로지의 초안으로 저장해 돌려준다
+  const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/mapping`, async (call) => {
+    await state.putGate?.promise;
+    const saved = createMappingResponse({ ontologyId: state.ontologyId, spec: call.body as MappingSpec });
+    state.mapping = saved;
+    return HttpResponse.json(saved);
+  });
+  const result = renderMapping({
+    handlers: [
+      put.handler,
+      http.get(`${DS}/ontology`, async () => {
+        await state.bindingGate?.promise;
+        return HttpResponse.json(createBinding(state.ontologyId));
+      }),
+      http.get(`${DS}/mapping`, async () => {
+        await state.mappingGate?.promise;
+        return state.mapping === 'none' ? HttpResponse.json(NOT_FOUND, { status: 404 }) : HttpResponse.json(state.mapping);
+      }),
+      http.get(`${API}/ontology/${NEXT_ONTOLOGY_ID}`, () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 }))),
+    ],
+  });
+  const refetch = (queryKey: unknown[]) => act(() => result.queryClient.invalidateQueries({ queryKey }));
+  /** 첫 조회가 끝나 표가 보일 때까지 기다린다 */
+  const ready = () => screen.findByRole('button', { name: '엔티티 매핑 추가' });
+  /** 밖에서 같은 온톨로지의 매핑만 바뀜 */
+  const changeMapping = async (mapping: MappingGet) => {
+    state.mapping = mapping;
+    await refetch(MAPPING_KEY);
+  };
+  /** 밖에서 온톨로지 연결이 바뀜 — 서버는 이전 모델 기준 매핑을 지운다 */
+  const changeOntology = async () => {
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = 'none';
+    await refetch(MAPPING_KEY);
+    await refetch(BINDING_KEY);
+  };
+  return { ...result, state, put, refetch, ready, changeMapping, changeOntology };
+}
+
+const summaryText = () => screen.getByTestId('mapping-summary').textContent;
+
+/** 온톨로지가 바뀐 뒤의 끝 상태 — 빈 초안, 미저장 표시 없음, 충돌 배너 없음 */
+async function expectDiscarded() {
+  const banner = await screen.findByTestId('mapping-discarded-banner');
+  expect(banner).toHaveTextContent(DISCARDED_TITLE);
+  expect(banner).toHaveTextContent('이전 온톨로지 기준 편집은 새 온톨로지에 저장할 수 없습니다. 지금 연결된 온톨로지에 맞춰 다시 매핑해 주세요.');
+  await waitFor(() => expect(summaryText()).toBe('엔티티 0개 · 관계 0개'));
+  expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
+}
+
+describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1792)', () => {
+  it('편집이 없으면 매핑이 바뀔 때 안내 없이 새 값을 보인다', async () => {
+    const { ready, changeMapping } = renderWithExternal();
+    await ready();
+    await changeMapping(spec([INCIDENT]));
+    await waitFor(() => expect(summaryText()).toBe('엔티티 1개 · 관계 0개'));
+    expectNoBanner();
+  });
+
+  it('편집이 있으면 매핑이 바뀌어도 편집을 지키고 충돌 배너를 보인다', async () => {
+    const { user, ready, changeMapping } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    await changeMapping(spec([INCIDENT]));
+    const banner = await screen.findByTestId('mapping-conflict-banner');
+    expect(banner).toHaveTextContent(CONFLICT_TITLE);
+    expect(banner).toHaveTextContent(
+      '편집 중인 내용은 그대로 두었습니다. 저장하면 다른 곳에서 변경한 매핑을 덮어씁니다. 다시 불러오면 편집 중인 내용은 사라집니다.',
+    );
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+  });
+
+  it('「다시 불러오기」를 누르면 새 값을 받고 포커스가 「엔티티 매핑 추가」로 간다', async () => {
+    const { user, ready, changeMapping } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    await changeMapping(spec([INCIDENT]));
+    await user.click(within(await screen.findByTestId('mapping-conflict-banner')).getByRole('button', { name: '다시 불러오기' }));
+    expect(summaryText()).toBe('엔티티 1개 · 관계 0개');
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+    expectNoBanner();
+    expect(screen.getByRole('button', { name: '엔티티 매핑 추가' })).toHaveFocus();
+  });
+
+  it('충돌 뒤 그대로 저장하면 내 편집이 PUT 되고 배너가 사라진다', async () => {
+    const { user, put, ready, changeMapping } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    await changeMapping(spec([INCIDENT]));
+    await screen.findByTestId('mapping-conflict-banner');
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect((put.calls[0].body as { entities: { entityType: string }[] }).entities.map((e) => e.entityType)).toEqual([
+      'Incident',
+      'Building',
+      'Damage',
+    ]);
+    await waitFor(() => expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument());
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(summaryText()).toBe('엔티티 3개 · 관계 1개');
+    expectNoBanner();
+  });
+
+  it('충돌 상태에서 저장 요청 중에는 충돌 배너를 숨긴다', async () => {
+    const { user, state, put, ready, changeMapping } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    await changeMapping(spec([INCIDENT]));
+    await screen.findByTestId('mapping-conflict-banner');
+    state.putGate = createGate();
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
+    state.putGate.release();
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expectNoBanner();
+  });
+
+  it('저장 응답 전에 연 수정 대화상자를 응답 뒤 확인해도 충돌 배너가 없다', async () => {
+    const { user, state, put, ready } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    state.putGate = createGate();
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.click(within(screen.getByTestId('entity-row-Incident')).getByRole('button', { name: '수정' }));
+    await screen.findByTestId('entity-mapping-dialog');
+    state.putGate.release();
+    await findToast('매핑을 초안으로 저장했습니다.');
+    await chooseOption(user, screen.getByTestId('entity-name-column-select'), 'building_name');
+    await user.click(within(screen.getByTestId('entity-mapping-dialog')).getByRole('button', { name: '확인' }));
+    await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
+    expect(screen.getByTestId('entity-row-Incident')).toHaveTextContent('building_name');
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    expectNoBanner();
+  });
+
+  it('저장 요청 중에 한 편집은 저장이 끝나도 미저장 편집으로 남는다', async () => {
+    const { user, state, put, ready } = renderWithExternal('none');
+    await ready();
+    await addUnsavedEntity(user);
+    state.putGate = createGate();
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await addUnsavedEntity(user, 'Incident', 'incident_name');
+    state.putGate.release();
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(screen.getByTestId('entity-row-Incident')).toBeInTheDocument();
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    expectNoBanner();
+  });
+
+  it('연결 캐시가 낡은 채 저장해도 저장한 매핑이 화면에 남고 연결을 다시 읽는다', async () => {
+    const { user, state, put, ready } = renderWithExternal('none');
+    await ready();
+    await addUnsavedEntity(user);
+    // 다른 사용자가 온톨로지를 바꿨지만 이 화면의 연결 캐시는 아직 1
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    const summaries: (string | null)[] = [];
+    const observer = new MutationObserver(() => {
+      summaries.push(screen.queryByTestId('mapping-summary')?.textContent ?? null);
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('초안'));
+    observer.disconnect();
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(summaries).not.toContain('엔티티 0개 · 관계 0개');
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+    expectNoBanner();
+  });
+
+  it('활성화 상태만 바뀌면 편집을 지키고 충돌 배너를 띄우지 않는다', async () => {
+    const { user, ready, changeMapping } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    await changeMapping(createMappingResponse({ status: 'active' }));
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성'));
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    expectNoBanner();
+  });
+
+  it('저장 매핑 없이 편집하던 중 온톨로지가 바뀌면 편집을 비우고 알리며, 「닫기」로 안내를 끈다', async () => {
+    const { user, ready, changeOntology } = renderWithExternal('none');
+    await ready();
+    await addUnsavedEntity(user);
+    await changeOntology();
+    await expectDiscarded();
+    await user.click(screen.getByRole('button', { name: '편집 비움 안내 닫기' }));
+    expectNoBanner();
+    expect(screen.getByRole('button', { name: '엔티티 매핑 추가' })).toHaveFocus();
+  });
+
+  it('온톨로지 변경에서 매핑 응답이 먼저 와도 끝 상태가 같다', async () => {
+    const { user, state, refetch, ready } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = 'none';
+    state.bindingGate = createGate();
+    await refetch(MAPPING_KEY);
+    // 연결 응답이 오기 전 — 사라진 매핑은 덮어쓸 것이 없으므로 충돌이 아니고 편집도 그대로다
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음'));
+    expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    state.bindingGate.release();
+    await refetch(BINDING_KEY);
+    await expectDiscarded();
+  });
+
+  it('새 온톨로지의 매핑이 연결보다 먼저 오면 연결을 다시 읽고, 그동안 편집을 두며 충돌 배너가 없다', async () => {
+    const { user, state, refetch, ready } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = createMappingResponse({ ontologyId: NEXT_ONTOLOGY_ID, spec: { entities: [], relations: [] } });
+    state.bindingGate = createGate();
+    await refetch(MAPPING_KEY);
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음'));
+    expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    // 연결 키는 시험이 무효화하지 않는다 — 탭이 불일치를 보고 스스로 다시 읽는다
+    state.bindingGate.release();
+    await expectDiscarded();
+  });
+
+  it('온톨로지 변경에서 연결 응답이 먼저 와도 옛 편집이 남지 않는다', async () => {
+    const { user, state, refetch, ready } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = 'none';
+    state.mappingGate = createGate();
+    await refetch(BINDING_KEY);
+    // 매핑 캐시는 아직 옛 온톨로지의 것 — 그 행이 새 온톨로지 아래 보이면 안 된다
+    await expectDiscarded();
+    expect(screen.queryByTestId('entity-row-Incident')).not.toBeInTheDocument();
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
+    state.mappingGate.release();
+    await refetch(MAPPING_KEY);
+    await expectDiscarded();
+  });
+
+  it('연결만 새 값이고 매핑 캐시가 낡았으면 매핑도 스스로 다시 읽어 새 온톨로지의 매핑을 보인다', async () => {
+    const { state, refetch, ready } = renderWithExternal();
+    await ready();
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = createMappingResponse({
+      ontologyId: NEXT_ONTOLOGY_ID,
+      status: 'active',
+      spec: { entities: [{ entityType: 'Facility', nameColumn: 'building_name', properties: [] }], relations: [] },
+    });
+    // 매핑 키는 시험이 무효화하지 않는다 — 빈 화면에서 저장해 남의 매핑을 덮어쓰지 않게 탭이 다시 읽어야 한다
+    await refetch(BINDING_KEY);
+    expect(await screen.findByTestId('entity-row-Facility')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성');
+    expectNoBanner();
+  });
+
+  it('저장 응답을 기다리는 동안 온톨로지가 바뀌어 편집을 비웠으면, 응답이 와도 비움 안내가 남는다', async () => {
+    const { user, state, put, ready, changeOntology } = renderWithExternal('none');
+    await ready();
+    await addUnsavedEntity(user);
+    state.putGate = createGate();
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await changeOntology();
+    await screen.findByTestId('mapping-discarded-banner');
+    state.putGate.release();
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(screen.getByTestId('mapping-discarded-banner')).toBeInTheDocument();
+  });
+
+  it('편집이 없으면 온톨로지가 바뀌어도 비움 배너를 띄우지 않는다', async () => {
+    const { ready, changeOntology } = renderWithExternal();
+    await ready();
+    await changeOntology();
+    await waitFor(() => expect(summaryText()).toBe('엔티티 0개 · 관계 0개'));
+    expectNoBanner();
+  });
+
+  it('수정 대화상자를 연 채 매핑이 바뀌면 대화상자를 두고, 확인한 입력이 초안에 반영되며 충돌 배너가 뜬다', async () => {
+    const { user, ready, changeMapping } = renderWithExternal();
+    await ready();
+    await user.click(within(screen.getByTestId('entity-row-Incident')).getByRole('button', { name: '수정' }));
+    await screen.findByTestId('entity-mapping-dialog');
+    await changeMapping(spec([INCIDENT]));
+    expect(screen.getByTestId('entity-mapping-dialog')).toBeInTheDocument();
+    await chooseOption(user, screen.getByTestId('entity-name-column-select'), 'building_name');
+    await user.click(within(screen.getByTestId('entity-mapping-dialog')).getByRole('button', { name: '확인' }));
+    expect(await screen.findByTestId('mapping-conflict-banner')).toBeInTheDocument();
+    expect(screen.getByTestId('entity-row-Incident')).toHaveTextContent('building_name');
+    expect(screen.getByTestId('entity-row-Building')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+  });
+
+  it('수정 대화상자를 연 채 매핑이 바뀌고 취소하면 새 값을 보인다', async () => {
+    const { user, ready, changeMapping } = renderWithExternal();
+    await ready();
+    await user.click(within(screen.getByTestId('entity-row-Incident')).getByRole('button', { name: '수정' }));
+    const dialog = await screen.findByTestId('entity-mapping-dialog');
+    await changeMapping(spec([INCIDENT]));
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(summaryText()).toBe('엔티티 1개 · 관계 0개'));
+    expectNoBanner();
+  });
+
+  it('추가 대화상자를 연 채 온톨로지가 바뀌면 대화상자를 닫고 비움 배너를 띄운다', async () => {
+    const { user, ready, changeOntology } = renderWithExternal();
+    await user.click(await ready());
+    await screen.findByTestId('entity-mapping-dialog');
+    await changeOntology();
+    await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
+    await expectDiscarded();
+  });
+
+  it('내가 저장한 것은 어느 안내도 띄우지 않는다', async () => {
+    const { user, put, ready } = renderWithExternal('none');
+    await ready();
+    await addUnsavedEntity(user);
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+    expectNoBanner();
   });
 });
