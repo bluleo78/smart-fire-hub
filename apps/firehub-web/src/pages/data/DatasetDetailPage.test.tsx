@@ -13,7 +13,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
-import { COMPOSING_ESCAPES } from '@/test/ime';
+import { COMPOSING_ESCAPES, expectKeptOnComposingEscape } from '@/test/ime';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 
 import { createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
@@ -780,6 +780,20 @@ describe('데이터셋 상세 — 양의 정수가 아닌 ID 처리 (#543, WD-58
 
     await user.click(screen.getByRole('button', { name: '목록으로' }));
     await waitFor(() => expect(location()).toBe('/data/datasets'));
+  });
+});
+
+describe('데이터셋 상태 변경 팝오버 한글 조합 Esc (WD-1754)', () => {
+  it.each(COMPOSING_ESCAPES)('상태 노트의 조합 중 Esc($form)는 팝오버와 친 글자를 남기고, 이어 누른 보통 Esc 는 닫는다 (WD-1754)', async ({ event }) => {
+    const { user } = renderDetail();
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    const input = await screen.findByRole('textbox', { name: '상태 노트' });
+    await user.click(input);
+
+    expectKeptOnComposingEscape(input, event);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(input).not.toBeInTheDocument());
   });
 });
 

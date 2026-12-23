@@ -12,6 +12,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { keepOpenOnImeEscape } from '@/hooks/useOverlayEscape';
 import { cn } from '@/lib/utils';
 
 /**
@@ -175,6 +176,7 @@ export function SearchableSelect({
         className={cn('w-(--radix-popover-trigger-width) p-0', contentClassName)}
         align="start"
         aria-label={searchName}
+        onEscapeKeyDown={keepOpenOnImeEscape}
       >
         {/* WD-1404: 열 때 지금 고른 항목을 강조해 시작한다(cmdk 기본은 첫 항목) — 고른 값이 없으면 기본 동작.
             리뷰 후속: 항목 value 를 고유 옵션 값으로 둬, 라벨이 같거나 앞뒤 공백이 있어도 고른 항목 하나만 강조된다 */}

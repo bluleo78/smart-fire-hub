@@ -8,8 +8,9 @@
  */
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { AINotificationPanel } from '@/components/ai/AINotificationPanel';
 import { COMPOSING_ESCAPES } from '@/test/ime';
 import { renderScreen } from '@/test/renderScreen';
 import type { DatasetDetailResponse } from '@/types/dataset';
@@ -890,10 +891,43 @@ describe('상세 화면 — 탭 전환', () => {
   });
 });
 
-describe('필드 설명 칸 — 한글 조합 중 Esc (WD-1751)', () => {
+describe('필드 설명 칸 — Esc (WD-1751, WD-1754)', () => {
   const dataset = createDatasetDetail({
     id: 5,
     columns: [createColumn({ id: 1, columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '처음 설명', columnOrder: 0 })],
+  });
+
+  it('보통 Esc 는 편집만 취소하고 AI 알림 패널은 열린 채로 둔다 (WD-1754)', async () => {
+    // 패널의 Escape 리스너는 document 에 걸려 있어, 필드 탭과 함께 올려야 한 번 누름이 두 겹에 닿는지 잴 수 있다
+    const onClose = vi.fn();
+    renderScreen(
+      <>
+        <DatasetColumnsTab dataset={dataset} datasetId={dataset.id} />
+        <AINotificationPanel onClose={onClose} onAskAI={() => {}} />
+      </>,
+      {
+        handlers: [
+          http.get(`${API}/proactive/messages`, () => HttpResponse.json([])),
+          http.get(`${API}/proactive/messages/unread-count`, () => HttpResponse.json({ count: 0 })),
+          http.get(`${API}/datasets/5/stats`, () => HttpResponse.json([])),
+          ...datasetDetailHandlers(dataset.id, { detail: dataset }),
+          ...dataBaseHandlers(),
+        ],
+      },
+    );
+    await findColumnsHeading();
+
+    // user.click 은 mousedown 이 패널의 바깥 클릭으로 세어져 onClose 를 부르므로 click 만 보낸다
+    fireEvent.click(screen.getByText('처음 설명'));
+    const input = screen.getByDisplayValue('처음 설명');
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(input).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    // 편집이 끝난 뒤의 Esc 는 패널이 받는다 — 시험이 패널 리스너를 실제로 거치는지 확인
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it.each(COMPOSING_ESCAPES)('조합 중 Esc($form)는 편집을 유지하고, 이어 누른 보통 Esc 가 되돌린다 (WD-1751)', async ({ event }) => {
@@ -904,7 +938,8 @@ describe('필드 설명 칸 — 한글 조합 중 Esc (WD-1751)', () => {
     await user.click(screen.getByText('처음 설명'));
     const input = screen.getByDisplayValue('처음 설명');
     fireEvent.change(input, { target: { value: '화재 출' } });
-    fireEvent.keyDown(input, event);
+    // 소비(preventDefault)하지 않아야 입력기가 조합을 스스로 취소한다 — fireEvent 는 그때 true 를 돌려준다 (WD-1754)
+    expect(fireEvent.keyDown(input, event)).toBe(true);
 
     expect(input).toBeInTheDocument();
     expect(input).toHaveValue('화재 출');

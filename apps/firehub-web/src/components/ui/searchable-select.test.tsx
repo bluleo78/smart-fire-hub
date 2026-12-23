@@ -3,10 +3,12 @@
  *
  * 감사 로그 사용자 필터가 이 컴포넌트를 쓰도록 바꾸기 위해 더한 aria-label·contentClassName·라벨 한 줄 자르기를 고정한다.
  */
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { COMPOSING_ESCAPES, expectKeptOnComposingEscape } from '@/test/ime';
 
 import { SearchableSelect } from './searchable-select';
 
@@ -336,5 +338,22 @@ describe('SearchableSelect 서버 검색 알림 (WD-1413)', () => {
     expect(alert.compareDocumentPosition(listbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // 남은 항목은 그대로 고를 수 있다
     expect(within(listbox).getByRole('option', { name: '가' })).toBeInTheDocument();
+  });
+});
+
+describe('SearchableSelect 한글 조합 Esc (WD-1754)', () => {
+  // 조합 중 Esc 는 조합 취소용이라 팝업이 닫히면서 검색어를 비워 알려서도 안 된다
+  it.each(COMPOSING_ESCAPES)('조합 중 Esc($form)는 팝오버와 친 글자를 남기고, 이어 누른 보통 Esc 는 닫는다 (WD-1754)', async ({ event }) => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn();
+    render(<SearchableSelect options={OPTIONS} onChange={vi.fn()} onSearchChange={onSearchChange} />);
+    await user.click(screen.getByRole('combobox'));
+    const input = screen.getByRole('combobox', { name: /검색/ });
+
+    expectKeptOnComposingEscape(input, event);
+    expect(onSearchChange).not.toHaveBeenCalledWith('');
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(input).not.toBeInTheDocument());
   });
 });
