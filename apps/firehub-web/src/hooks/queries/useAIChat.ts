@@ -48,6 +48,22 @@ function createCachedScreenNameLookup(queryClient: QueryClient): ScreenNameLooku
   return (kind, id) => queryClient.getQueryData<{ name?: string }>(SCREEN_DETAIL_KEY[kind](id))?.name;
 }
 
+/**
+ * 나오던 답변을 확정 메시지로 만든다. 글도 도구 호출도 없으면 null — 빈 답변 줄을 만들지 않는다.
+ * 확정(turn·done)·중단·오류가 같은 조건·모양을 쓰도록 한곳에 둔다 (WD-1827).
+ */
+function toReplyMessage(current: Partial<AIMessage> | null): AIMessage | null {
+  if (!current?.content && !current?.toolCalls?.length) return null;
+  return {
+    id: current.id || `assistant-${Date.now()}`,
+    role: 'assistant',
+    content: current.content || '',
+    toolCalls: current.toolCalls,
+    contentBlocks: current.contentBlocks,
+    timestamp: current.timestamp || new Date().toISOString(),
+  };
+}
+
 export function useAISessions(page = 0, size = 20) {
   return useQuery({
     queryKey: ['ai-sessions', page, size],
@@ -152,6 +168,8 @@ export function useAIChat(options?: {
   // WD-972: 기록 불러오기 요청 번호 — 마지막으로 요청한 loadSession(또는 새 대화 전환)만 결과를 반영하게 한다.
   // 같은 대화를 A→B→A 로 다시 열면 세션 id 비교만으로는 먼저 보낸 낡은 응답을 가려내지 못해서 번호로도 판단한다.
   const loadSeqRef = useRef(0);
+  // WD-1827: 전송 번호. 새 전송·중단·대화 전환이 올리며, 번호가 밀린 전송의 콜백은 지금 화면을 건드리지 않는다.
+  const sendSeqRef = useRef(0);
   const setCurrentSessionId = useCallback((id: string | null) => {
     currentSessionIdRef.current = id;
     setCurrentSessionIdState(id);
@@ -285,6 +303,31 @@ export function useAIChat(options?: {
     return true;
   }, []);
 
+  /**
+   * 끝맺지 못한 전송의 질문(아직 messages[]에 없으면)과 나오던 답변을 대화에 남긴다 (WD-1827).
+   * 중단할 때와, 답변 중에 새 질문을 보내 앞 전송이 밀려날 때 부른다. 정상으로 끝난 전송이면 남길 것이 없다.
+   */
+  const keepUnfinishedReply = useCallback(() => {
+    const kept = [pendingUserMessageObjRef.current, toReplyMessage(streamingContentRef.current)]
+      .filter((m): m is AIMessage => m !== null);
+    if (kept.length > 0) setMessages(prev => [...prev, ...kept]);
+    // 비워 두어야 다시 불러도 같은 글이 두 번 붙지 않는다
+    pendingUserMessageObjRef.current = null;
+    streamingContentRef.current = null;
+  }, []);
+
+  /**
+   * 지금 전송과의 연결을 끊고 번호를 올려, 그 전송의 늦은 콜백이 화면을 건드리지 못하게 한다 (WD-1827).
+   * 끊을 연결이 있었으면 true — 중단이 서버 취소도 보낼지 정하는 데 쓴다.
+   */
+  const detachStream = useCallback((): boolean => {
+    sendSeqRef.current += 1;
+    const controller = abortControllerRef.current;
+    abortControllerRef.current = null;
+    controller?.abort();
+    return controller !== null;
+  }, []);
+
   /** 보냈으면 true(스트리밍 시작), 어떤 이유로든 보내지 못했으면 false — 호출한 입력창이 글을 돌려주는 데 쓴다 (WD-1004). */
   const sendMessage = useCallback(async (content: string, files?: File[]): Promise<boolean> => {
     // WD-1004: 이력 응답이 오기 전에 보내면 loadSession 의 setMessages(msgs) 가 방금 보낸 글·답을 덮어쓴다.
@@ -293,7 +336,6 @@ export function useAIChat(options?: {
       toast.info('대화 이력을 불러오는 중입니다. 잠시 후 다시 보내 주세요.');
       return false;
     }
-    messagesCommittedRef.current = false;
 
     // WD-57: 직전에 누른 "응답 중단"의 서버 취소가 아직 가는 중이면 먼저 도착시킨다. 순서가 뒤집히면
     // 늦게 도착한 취소가 이 새 요청의 실행을 멈출 수 있다. (실패해도 진행 — 서버 가드가 겹침을 막는다)
@@ -350,6 +392,13 @@ export function useAIChat(options?: {
     const assistantId = `assistant-${Date.now()}`;
     const assistantTimestamp = new Date().toISOString();
 
+    // 이 전송의 번호. 확정 플래그는 파일 올리기가 끝난 여기서 내린다 — 그 전에 내리면 올리는 동안
+    // 늦게 온 앞 전송의 종료가 앞 질문을 한 번 더 붙인다 (WD-1827)
+    const seq = ++sendSeqRef.current;
+    const isStale = () => sendSeqRef.current !== seq;
+    // 답변 중에 보냈으면(빠른 입력·알림) 앞 전송의 이벤트는 이제 버려지므로, 보이던 질문과 글을 먼저 남긴다 (WD-1827)
+    keepUnfinishedReply();
+    messagesCommittedRef.current = false;
     pendingUserMessageObjRef.current = userMessage;
     setPendingUserMessage(content);
     setIsStreaming(true);
@@ -368,17 +417,8 @@ export function useAIChat(options?: {
 
     const commitTurn = () => {
       if (messagesCommittedRef.current) return;
-      const current = streamingContentRef.current;
-      if (!current?.content && (!current?.toolCalls || current.toolCalls.length === 0)) return;
-
-      const turnMsg: AIMessage = {
-        id: current.id || `assistant-turn-${Date.now()}`,
-        role: 'assistant',
-        content: current.content || '',
-        toolCalls: current.toolCalls,
-        contentBlocks: current.contentBlocks,
-        timestamp: current.timestamp || new Date().toISOString(),
-      };
+      const turnMsg = toReplyMessage(streamingContentRef.current);
+      if (!turnMsg) return;
 
       if (!userMessageCommitted) {
         userMessageCommitted = true;
@@ -405,15 +445,7 @@ export function useAIChat(options?: {
       if (messagesCommittedRef.current) return;
       messagesCommittedRef.current = true;
       replyEndPathRef.current = window.location.pathname;
-      const current = streamingContentRef.current;
-      const assistantMsg: AIMessage | null = (current?.content || (current?.toolCalls && current.toolCalls.length > 0)) ? {
-        id: current.id || assistantId,
-        role: 'assistant',
-        content: current.content || '',
-        toolCalls: current.toolCalls,
-        contentBlocks: current.contentBlocks,
-        timestamp: current.timestamp || assistantTimestamp,
-      } : null;
+      const assistantMsg = toReplyMessage(streamingContentRef.current);
 
       if (!userMessageCommitted) {
         setMessages(prev =>
@@ -432,6 +464,26 @@ export function useAIChat(options?: {
       streamingContentRef.current = null;
     };
 
+    /**
+     * 답변이 오류·연결 끊김으로 끝날 때 안내를 붙인다. 이미 확정(done·중단)했으면 아무것도 하지 않는다.
+     * 첫 단계에서는 [질문, 안내]만 남기고, 질문이 이미 커밋된 뒤에는 질문을 되풀이하지 않고 나오던 답변을 남긴다 (WD-1827).
+     */
+    const commitError = (content: string) => {
+      if (messagesCommittedRef.current) return;
+      messagesCommittedRef.current = true;
+      // WD-1809: 오류로 끝난 답변의 화면 이동은 저절로 하지 않는다
+      discardAutoNavigate();
+      const before = userMessageCommitted ? toReplyMessage(streamingContentRef.current) : userMessage;
+      const errorMessage: AIMessage = {
+        id: `error-${Date.now()}`,
+        role: 'assistant',
+        content,
+        timestamp: new Date().toISOString(),
+      };
+      pendingUserMessageObjRef.current = null;
+      setMessages(prev => (before ? [...prev, before, errorMessage] : [...prev, errorMessage]));
+    };
+
     // 새 세션일 때만 네비게이션 컨텍스트 전달
     const navContext = !currentSessionId ? buildNavigationContext() : undefined;
     // 매 메시지마다 현재 화면 컨텍스트 전달 (useLocation 대신 직접 읽어 불필요한 리렌더 방지)
@@ -443,12 +495,17 @@ export function useAIChat(options?: {
       currentSessionId,
       fileIds,
       (event: AIStreamEvent) => {
+        // 밀려난 전송의 이벤트는 버린다. init 만은 만들어진 대화를 목록에 남기려고 받는다 (WD-1827)
+        if (isStale() && event.type !== 'init') return;
         switch (event.type) {
           case 'init':
             if (event.sessionId) {
-              streamSessionIdRef.current = event.sessionId;
               const isNewSession = !currentSessionId;
-              setCurrentSessionId(event.sessionId);
+              // 밀려난 전송이면 대화 저장만 하고 지금 대화·취소 대상은 바꾸지 않는다 (WD-1827)
+              if (!isStale()) {
+                streamSessionIdRef.current = event.sessionId;
+                setCurrentSessionId(event.sessionId);
+              }
               if (isNewSession) {
                 const title = content ? buildSessionTitle(content) : '파일 첨부';
                 aiApi.createSession({ sessionId: event.sessionId, title })
@@ -582,29 +639,21 @@ export function useAIChat(options?: {
             break;
           case 'error': {
             console.error('AI stream error:', event.message);
-            // WD-1809: 오류로 끝난 답변의 화면 이동은 저절로 하지 않는다. 이미 정상 종료(done)한 답변이면 남긴다
-            if (!messagesCommittedRef.current) discardAutoNavigate();
             if (typeof event.inputTokens === 'number') {
               setContextTokens(event.inputTokens);
             }
             // WD-57: 같은 세션의 이전 응답이 아직 처리 중이라 서버가 거절했다. 이 메시지는 처리되지 않았으므로
             // 보낸 대화로 남기지 않고(새로고침하면 없는 턴이 된다) 안내만 띄운다.
             if (event.code === 'session_busy') {
+              // WD-1809: 오류로 끝난 답변의 화면 이동은 저절로 하지 않는다. 이미 정상 종료(done)한 답변이면 남긴다
+              if (!messagesCommittedRef.current) discardAutoNavigate();
               messagesCommittedRef.current = true;
               toast.error(event.message || '이전 응답을 처리 중입니다. 잠시 후 다시 시도해 주세요.');
               pendingUserMessageObjRef.current = null;
-            } else if (!messagesCommittedRef.current) {
-              messagesCommittedRef.current = true;
-              const isMaxTurns = event.message === 'max_turns_exceeded';
-              const errorMsg = isMaxTurns
-                ? '대화 턴 수가 초과되었습니다. 이어서 대화하시려면 메시지를 보내주세요.'
-                : (event.message || '알 수 없는 오류가 발생했습니다');
-              setMessages(prev => [...prev, userMessage, {
-                id: `error-${Date.now()}`,
-                role: 'assistant' as const,
-                content: isMaxTurns ? errorMsg : `오류: ${errorMsg}`,
-                timestamp: new Date().toISOString(),
-              }]);
+            } else if (event.message === 'max_turns_exceeded') {
+              commitError('대화 턴 수가 초과되었습니다. 이어서 대화하시려면 메시지를 보내주세요.');
+            } else {
+              commitError(`오류: ${event.message || '알 수 없는 오류가 발생했습니다'}`);
             }
             setIsStreaming(false);
             setIsThinking(false);
@@ -618,28 +667,21 @@ export function useAIChat(options?: {
         }
       },
       (error) => {
+        // 밀려난 전송의 연결 오류는 새 답변을 끊지 않는다 (WD-1827)
+        if (isStale()) return;
         console.error('AI stream error:', error);
         // fetch() 자체가 실패했거나(오프라인/DNS/연결 실패 등) HTTP 오류로 거절돼 SSE 스트림이 열리지 못한 경우.
-        // 서버가 보낸 'error' 이벤트 분기(위 case 'error')와 동일하게, 낙관적으로만 표시되던
-        // userMessage를 messages에 커밋하고 에러 안내를 함께 추가해 메시지가 소리소문 없이
-        // 사라지지 않도록 한다.
+        // 서버가 보낸 'error' 이벤트 분기(위 case 'error')와 동일하게, 첫 단계를 아직 커밋하지 않았으면
+        // 낙관적으로만 표시되던 userMessage를 messages에 커밋하고 에러 안내를 함께 추가해 메시지가
+        // 소리소문 없이 사라지지 않도록 한다.
         // 서버가 HTTP 오류로 거절한 경우(WD-550)엔 네트워크 문구 대신 서버가 준 문구(검증 실패 등)를 보여 준다.
         // 문구가 없으면 상태 코드라도 알려 네트워크 장애로 오인하지 않게 한다.
         // 사용자 바뀜(WD-1142)은 extractApiError 가 바뀜 문구로, 그 밖의 비-HTTP 실패는 네트워크 문구로 돌려준다.
         const errorContent = error instanceof AIChatHttpError
           ? `오류: ${error.serverMessage ?? `요청을 처리하지 못했습니다 (HTTP ${error.status})`}`
           : `오류: ${extractApiError(error, '네트워크 연결에 실패했습니다. 다시 시도해주세요.')}`;
-        if (!messagesCommittedRef.current) {
-          messagesCommittedRef.current = true;
-          // WD-1809: 전송 오류로 끝난 답변의 화면 이동은 저절로 하지 않는다. 이미 정상 종료(done)한 뒤 연결만 끊긴 것이면 남긴다
-          discardAutoNavigate();
-          setMessages(prev => [...prev, userMessage, {
-            id: `error-${Date.now()}`,
-            role: 'assistant' as const,
-            content: errorContent,
-            timestamp: new Date().toISOString(),
-          }]);
-        }
+        // 이미 정상 종료(done)한 뒤 연결만 끊긴 것이면 commitError 가 아무것도 하지 않는다
+        commitError(errorContent);
         setIsStreaming(false);
         setIsThinking(false);
         clearCompaction();
@@ -648,6 +690,8 @@ export function useAIChat(options?: {
         streamingContentRef.current = null;
       },
       () => {
+        // 밀려난 전송의 종료는 새 답변을 확정하지 않는다 (WD-1827)
+        if (isStale()) return;
         // Stream ended - commit if not already done
         commitMessages();
       },
@@ -655,12 +699,10 @@ export function useAIChat(options?: {
       screen,
     );
     return true;
-  }, [currentSessionId, queryClient, createTrackedBlobUrl, clearCompaction, setCurrentSessionId, discardAutoNavigate]);
+  }, [currentSessionId, queryClient, createTrackedBlobUrl, clearCompaction, setCurrentSessionId, discardAutoNavigate, keepUnfinishedReply]);
 
   const stopStreaming = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
+    if (detachStream()) {
       // WD-57: 브라우저 연결만 끊으면 서버는 작업을 계속한다(의도된 설계) — 서버 실행도 명시적으로 취소한다.
       // 실패해도 화면의 중단은 그대로 둔다. 새 세션의 init 전이면 세션 id 를 몰라 취소할 수 없다.
       const sessionId = streamSessionIdRef.current;
@@ -671,7 +713,7 @@ export function useAIChat(options?: {
         );
       }
     }
-    // abort 직후 플래그를 세워 onEnd 콜백의 이중 커밋 방지
+    // 답변이 끝난 것으로 표시한다 — discardAutoNavigateAfterReply 가 읽는다
     messagesCommittedRef.current = true;
     // WD-1809: 사용자가 중단한 답변의 화면 이동은 저절로 하지 않는다
     discardAutoNavigate();
@@ -680,38 +722,15 @@ export function useAIChat(options?: {
     // 사용자가 중단하면 압축 진행 표시도 즉시 걷는다
     clearCompaction();
 
-    // pendingUserMessage가 아직 messages[]에 커밋되지 않은 상태라면 보존
-    const pendingMsg = pendingUserMessageObjRef.current;
-    if (pendingMsg) {
-      const partial = streamingContentRef.current;
-      setMessages(prev => {
-        const msgs: AIMessage[] = [...prev, pendingMsg];
-        // content가 없어도 toolCalls가 있으면 어시스턴트 메시지 보존 (commitMessages와 동일 조건)
-        if (partial?.content || (partial?.toolCalls && partial.toolCalls.length > 0)) {
-          msgs.push({
-            id: partial.id || `assistant-${Date.now()}`,
-            role: 'assistant',
-            content: partial.content || '',
-            toolCalls: partial.toolCalls,
-            contentBlocks: partial.contentBlocks,
-            timestamp: partial.timestamp || new Date().toISOString(),
-          });
-        }
-        return msgs;
-      });
-      pendingUserMessageObjRef.current = null;
-    }
+    keepUnfinishedReply();
 
     setStreamingMessage(null);
     setPendingUserMessage(null);
-  }, [clearCompaction, discardAutoNavigate]);
+  }, [clearCompaction, discardAutoNavigate, detachStream, keepUnfinishedReply]);
 
   const startNewSession = useCallback(() => {
     // 스트리밍 중 새 세션 시작 시 기존 SSE 스트림을 취소하여 상태 오염 방지
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
+    detachStream();
     // WD-1809: 떠나는 대화의 남은 자동 이동 권한을 버린다
     discardAutoNavigate();
     setMessages([]);
@@ -719,6 +738,8 @@ export function useAIChat(options?: {
     setStreamingMessage(null);
     setPendingUserMessage(null);
     pendingUserMessageObjRef.current = null;
+    // 떠난 뒤의 중단이 옛 답변을 새 대화에 붙이지 않게 비운다 (WD-1827)
+    streamingContentRef.current = null;
     setIsStreaming(false);
     setIsThinking(false);
     // 진행 중이던 기록 요청을 낡은 것으로 만든다(번호 증가) — 그 응답은 버려진다
@@ -729,15 +750,12 @@ export function useAIChat(options?: {
     setLoadingHistory(false);
     setContextTokens(null);
     clearCompaction();
-  }, [clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, discardAutoNavigate]);
+  }, [clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, discardAutoNavigate, detachStream]);
 
 
   const loadSession = useCallback(async (sessionId: string) => {
     // 스트리밍 중 다른 세션으로 전환 시 기존 SSE 스트림을 취소하여 새 세션 상태 오염 방지
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
+    detachStream();
     // WD-1809: 떠나는 대화의 남은 자동 이동 권한을 버린다
     discardAutoNavigate();
     // 이 요청의 번호 — 응답 때 최신 번호와 다르면 낡은 응답이다
@@ -751,6 +769,8 @@ export function useAIChat(options?: {
     setStreamingMessage(null);
     setPendingUserMessage(null);
     pendingUserMessageObjRef.current = null;
+    // 떠난 뒤의 중단이 옛 답변을 다른 대화에 붙이지 않게 비운다 (WD-1827)
+    streamingContentRef.current = null;
     setIsStreaming(false);
     setIsThinking(false);
     setContextTokens(null);
@@ -816,7 +836,7 @@ export function useAIChat(options?: {
       // 버려진(다른 대화로 옮긴) 응답은 로딩 표시를 끄지 않는다 — 옮긴 대화가 아직 로딩 중일 때 빈 상태가 깜빡이지 않게 (WD-972)
       if (!isStale()) setLoadingHistory(false);
     }
-  }, [createTrackedBlobUrl, clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, startNewSession, queryClient, discardAutoNavigate]);
+  }, [createTrackedBlobUrl, clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, startNewSession, queryClient, discardAutoNavigate, detachStream]);
 
   /**
    * 「AI 에게 묻기」용 전송 (WD-1004). 이력 로딩 중이 아니면 바로 보내고, 로딩 중이면 지금 불러오는 대화에 묶어 보관한다.
