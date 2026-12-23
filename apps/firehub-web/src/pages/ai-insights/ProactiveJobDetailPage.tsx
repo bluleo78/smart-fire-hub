@@ -56,6 +56,7 @@ interface ReportPrefillState {
 // 상세 페이지가 ?tab= 으로 받아들이는 탭 목록 — 렌더마다 배열을 새로 만들지 않도록 모듈 상수로 둔다 (WD-871)
 const NEW_JOB_TABS = ['overview', 'monitoring'] as const;
 const JOB_TABS = [...NEW_JOB_TABS, 'executions'] as const;
+type JobTab = (typeof JOB_TABS)[number];
 
 /** 작업 상세의 경로 — 탭 주소 만들기와 「지금 그 작업에 있는가」 비교가 같은 값을 쓴다 (WD-1779) */
 function jobPath(jobId: number): string {
@@ -63,7 +64,7 @@ function jobPath(jobId: number): string {
 }
 
 /** 작업 상세의 탭 주소 — 화면을 떠난 뒤에도 그 작업으로 갈 수 있게 절대 경로로 만든다 (WD-1779) */
-function jobTabUrl(jobId: number, tab: (typeof JOB_TABS)[number]): string {
+function jobTabUrl(jobId: number, tab: JobTab): string {
   return `${jobPath(jobId)}?tab=${tab}`;
 }
 
@@ -76,7 +77,7 @@ function tabInUrl<T extends string>(tabs: readonly T[]) {
  * 지금 브라우저가 그 작업의 그 탭에 있는가 — 토스트 버튼은 띄운 뒤 탭·작업·화면이 바뀐 다음에도 눌리므로
  * 렌더 때 값이 아니라 누르는 순간의 주소를 본다 (WD-1779)
  */
-function isAtJobTab(jobId: number, tab: (typeof JOB_TABS)[number]): boolean {
+function isAtJobTab(jobId: number, tab: JobTab): boolean {
   return navLocationKey() === jobPath(jobId) && tabInUrl(JOB_TABS) === tab;
 }
 
@@ -86,13 +87,35 @@ function isAtJobTab(jobId: number, tab: (typeof JOB_TABS)[number]): boolean {
  * 방금 옮겨 간 탭에서 튕겨 나간다. 화살표 키(앞 탭에서 온 포커스)로 고르는 것은 그대로다.
  * 주소가 이미 그 탭이면 막지 않는다 — 마우스로 누르면 mousedown 이 주소를 먼저 바꾼 뒤 포커스가 오는데, 이것까지 막으면
  * Radix 의 클릭 표시가 지워지지 않아 다음 Tab 진입이 탭 목록 상자에서 멈춘다.
+ * 허용 탭은 화면과 같은 목록(tabs)으로 본다 — 새 작업에는 실행 이력 탭이 없어 `?tab=executions` 도 개요다.
  * Radix 는 탭 자신의 onFocus 에서 preventDefault 된 것만 건너뛰므로 목록이 아니라 탭마다 붙인다.
  */
-function ignoreReturnedFocus(tab: (typeof JOB_TABS)[number]) {
+function ignoreReturnedFocus(tab: JobTab, tabs: readonly JobTab[]) {
   return (event: React.FocusEvent<HTMLElement>) => {
-    if (tabInUrl(JOB_TABS) === tab) return;
+    if (tabInUrl(tabs) === tab) return;
     if (!event.currentTarget.closest('[role="tablist"]')?.contains(event.relatedTarget)) event.preventDefault();
   };
+}
+
+/**
+ * 누른 토스트가 포커스를 놓게 해 되돌리기(sonner)를 화면을 옮기기 전에 끝낸다 — 나중에 되돌리면 그사이 사용자나 화면이
+ * 옮긴 포커스를 옛 자리로 가져간다. macOS WebKit 은 누른 버튼 대신 감싼 토스트에 포커스를 주므로 버튼이 아니라
+ * 지금 포커스를 가진 요소를 놓는다 (WD-1779)
+ */
+function releaseToastFocus() {
+  const focused = document.activeElement as HTMLElement | null;
+  // 스크린리더처럼 포커스를 토스트로 옮기지 않고 누르면 되돌릴 것이 없다 — 다른 곳의 포커스를 body 로 떨어뜨리지 않는다
+  if (focused?.closest('[data-sonner-toaster]')) focused.blur();
+}
+
+/**
+ * 고르지 않은 탭에 남은 포커스를 고른 탭으로 옮긴다 — 남으면 화살표 키가 탭을 건너뛴다.
+ * 탭 목록 밖에 있는 포커스는 사용자가 옮긴 것일 수 있어 건드리지 않는다 (WD-1779)
+ */
+function moveStrandedTabFocus(tabList: HTMLElement | null) {
+  const focused = document.activeElement;
+  if (!tabList?.contains(focused) || focused?.getAttribute('aria-selected') === 'true') return;
+  tabList.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
 }
 
 export default function ProactiveJobDetailPage() {
@@ -354,6 +377,13 @@ export default function ProactiveJobDetailPage() {
   // 작업 진입에 이전 작업의 실행 id 가 남지 않게) 지금 보고 있는 작업의 실행일 때만 liveExecId 로 쓴다.
   const [liveRun, setLiveRun] = useState<{ jobId: number; id: number } | null>(null);
   const cloneMutation = useCloneProactiveJob();
+  const tabListRef = useRef<HTMLDivElement>(null);
+
+  // 토스트 버튼이나 브라우저 뒤로 가기로 탭이 바뀌면 포커스가 옛 탭에 남는다 (WD-1779).
+  // 주소가 이미 다음 탭으로 갔으면(화살표 키를 빠르게 누름) 곧 다시 그려지므로 앞선 포커스를 되돌리지 않게 넘긴다.
+  useEffect(() => {
+    if (tabInUrl(validTabs) === activeTab) moveStrandedTabFocus(tabListRef.current);
+  }, [activeTab, validTabs]);
 
   const handleTabChange = (tab: string) => {
     // Radix 탭은 마우스로 한 번 누를 때 mousedown 과 focus 에서 두 번 알린다. 둘 사이에 다시 그리지 않아 activeTab 은 옛 값이므로,
@@ -632,7 +662,12 @@ export default function ProactiveJobDetailPage() {
     if (!job) return;
     // 「결과 보기」·「실행 이력」 공통 — 이미 그 자리면 이력을 쌓지 않아 뒤로 가기 한 번이 앞 화면으로 간다 (WD-1779)
     const openExecutions = () => {
-      if (isAtJobTab(job.id, 'executions')) return;
+      releaseToastFocus();
+      if (isAtJobTab(job.id, 'executions')) {
+        // 탭이 바뀌지 않아 위 effect 가 돌지 않는다 — 토스트가 옛 탭으로 되돌린 포커스를 여기서 옮긴다
+        moveStrandedTabFocus(tabListRef.current);
+        return;
+      }
       navigate(jobTabUrl(job.id, 'executions'));
     };
     executeMutation.mutate(jobId, {
@@ -677,9 +712,7 @@ export default function ProactiveJobDetailPage() {
           // 토스트는 탭·작업·화면이 바뀐 뒤에도(옛 화면이 사라진 뒤에도) 눌리므로 화면 상태를 직접 바꾸지 않고
           // 이동 state 로 넘긴다. 이미 그 개요면 이력을 쌓지 않는다 (WD-1779)
           onClick: () => {
-            // 포커스가 토스트 안에 있으면 놓아 되돌리기를 먼저 끝낸다 — 아니면 첫 칸으로 옮긴 포커스를 토스트가 옛 자리로 가져간다.
-            // macOS WebKit 은 누른 버튼 대신 감싼 토스트에 포커스를 주므로 버튼이 아니라 지금 포커스를 가진 요소를 놓는다
-            (document.activeElement as HTMLElement | null)?.blur();
+            releaseToastFocus();
             navigate(jobTabUrl(sourceId, 'overview'), {
               state: { startEditing: true },
               replace: isAtJobTab(sourceId, 'overview'),
@@ -992,14 +1025,14 @@ export default function ProactiveJobDetailPage() {
         value={activeTab}
         onValueChange={handleTabChange}
       >
-        <TabsList>
+        <TabsList ref={tabListRef}>
           {/* 탭을 추가하면 위 NEW_JOB_TABS/JOB_TABS 에도 넣어야 한다 — 빠지면 그 탭으로 가는 링크가 「개요」로 보정된다 */}
-          <TabsTrigger value="overview" onFocus={ignoreReturnedFocus('overview')}>개요</TabsTrigger>
-          <TabsTrigger value="monitoring" onFocus={ignoreReturnedFocus('monitoring')}>
+          <TabsTrigger value="overview" onFocus={ignoreReturnedFocus('overview', validTabs)}>개요</TabsTrigger>
+          <TabsTrigger value="monitoring" onFocus={ignoreReturnedFocus('monitoring', validTabs)}>
             <Activity className="h-3.5 w-3.5" />
             모니터링
           </TabsTrigger>
-          {!isNew && <TabsTrigger value="executions" onFocus={ignoreReturnedFocus('executions')}>실행 이력</TabsTrigger>}
+          {!isNew && <TabsTrigger value="executions" onFocus={ignoreReturnedFocus('executions', validTabs)}>실행 이력</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="overview">

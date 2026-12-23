@@ -2069,10 +2069,29 @@ describe('작업 상세 — 토스트 버튼은 누르는 순간의 주소를 �
     expect(view.location()).toBe(EXECUTIONS_URL);
     await expectTabSelected('실행 이력');
     expect(window.history.length).toBe(before + 1);
+    // 포커스가 고르지 않은 모니터링 탭에 남으면 화살표 키가 탭을 건너뛴다 — 고른 탭으로 옮긴다
+    expect(screen.getByRole('tab', { name: '실행 이력' })).toHaveFocus();
+    await view.user.keyboard('{ArrowLeft}');
+    await expectTabSelected('모니터링');
   });
 
-  // 브라우저 뒤로 가기는 포커스를 옮기지 않아, 주소는 실행 이력인데 포커스만 모니터링 탭에 남는다 (WD-1779)
-  it.each(CASES)('「%s」를 포커스만 다른 탭에 남은 실행 이력 탭에서 눌러도 그 탭이 이력에 끼지 않는다', async (button, { message, respond }) => {
+  it.each(CASES)('「%s」를 누른 뒤 다른 버튼으로 옮긴 포커스는 토스트가 사라져도 빼앗기지 않는다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    await execute(view, message);
+    await view.user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+
+    await pressToastButton(view, button);
+    const clone = screen.getByRole('button', { name: '복제' });
+    act(() => clone.focus());
+    await settleToast(message);
+
+    expect(clone).toHaveFocus();
+    expect(view.location()).toBe(EXECUTIONS_URL);
+  });
+
+  // 브라우저 뒤로 가기로 탭이 바뀌면 포커스도 지금 탭으로 따라가야 화살표 키와 토스트의 포커스 되돌리기가 옛 탭을 거치지 않는다 (WD-1779)
+  it.each(CASES)('「%s」를 뒤로 가기로 돌아온 실행 이력 탭에서 눌러도 떠난 탭이 이력에 끼지 않는다', async (button, { message, respond }) => {
     const view = await openDetail(respond);
     pressTabInOneRender(screen.getByRole('tab', { name: '실행 이력' }));
     await expectTabSelected('실행 이력');
@@ -2080,9 +2099,10 @@ describe('작업 상세 — 토스트 버튼은 누르는 순간의 주소를 �
     const monitoring = screen.getByRole('tab', { name: '모니터링' });
     await view.user.click(monitoring);
     await expectTabSelected('모니터링');
+    expect(monitoring).toHaveFocus();
     await goBack();
     await expectTabSelected('실행 이력');
-    expect(monitoring).toHaveFocus();
+    expect(screen.getByRole('tab', { name: '실행 이력' })).toHaveFocus();
     const pushState = vi.spyOn(window.history, 'pushState');
 
     await pressToastButton(view, button);
@@ -2091,6 +2111,40 @@ describe('작업 상세 — 토스트 버튼은 누르는 순간의 주소를 �
     expect(pushState).not.toHaveBeenCalled();
     pushState.mockRestore();
     expect(view.location()).toBe(EXECUTIONS_URL);
+  });
+
+  it.each(CASES)('「%s」에 포커스를 둔 채 뒤로 가기로 실행 이력에 돌아와 눌러도 포커스가 떠난 탭에 남지 않는다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    pressTabInOneRender(screen.getByRole('tab', { name: '실행 이력' }));
+    await expectTabSelected('실행 이력');
+    await execute(view, message);
+    await view.user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    const toastButton = within(await findToast(/.+/)).getByRole('button', { name: button });
+    act(() => toastButton.focus());
+    await goBack();
+    await expectTabSelected('실행 이력');
+
+    await view.user.keyboard('{Enter}');
+    await settleToast(message);
+
+    expect(view.location()).toBe(EXECUTIONS_URL);
+    expect(screen.getByRole('tab', { name: '실행 이력' })).toHaveFocus();
+  });
+
+  // 스크린리더는 포커스를 토스트로 옮기지 않고 누르기도 한다
+  it.each(CASES)('「%s」를 포커스를 옮기지 않고 눌러도 실행 이력 탭의 포커스가 사라지지 않는다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    await execute(view, message);
+    const executions = screen.getByRole('tab', { name: '실행 이력' });
+    await view.user.click(executions);
+    await expectTabSelected('실행 이력');
+    const toastButton = within(await findToast(/.+/)).getByRole('button', { name: button });
+
+    act(() => toastButton.click());
+    await settleToast(message);
+
+    expect(executions).toHaveFocus();
   });
 
   it.each(CASES)('「%s」를 실행 이력 탭에 포커스를 둔 채 키보드로 누르면 포커스가 그 탭에 남는다', async (button, { message, respond }) => {
