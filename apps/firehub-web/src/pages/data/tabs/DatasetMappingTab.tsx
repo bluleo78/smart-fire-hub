@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -25,11 +25,13 @@ import {
   useOntologyList,
   useSaveMapping,
 } from '../../../hooks/queries/useMapping';
+import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
 import { handleApiError } from '../../../lib/api-error';
 import type { DraftEntity, DraftRelation } from '../../../lib/mapping-spec';
 import { countRelationsReferencing, entityLabel, nextDraftId, removeEntity, toSpec } from '../../../lib/mapping-spec';
 import type { EntityMappingFormData, RelationMappingFormData } from '../../../lib/validations/mapping';
 import type { DatasetDetailResponse } from '../../../types/dataset';
+import type { MappingResponse } from '../../../types/mapping';
 import OntologyStatusBanner from '../../admin/components/OntologyStatusBanner';
 import { EntityMappingDialog } from '../components/EntityMappingDialog';
 import { EntityMappingTable } from '../components/EntityMappingTable';
@@ -59,7 +61,12 @@ interface DatasetMappingTabProps {
  * 편집은 전부 로컬 draft(안정 ID 모델)에서 하고, 저장 시에만 인덱스 기반 spec으로 직렬화한다.
  */
 export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: DatasetMappingTabProps) {
-  const { data: binding, isLoading: bindingLoading } = useBinding(datasetId);
+  const {
+    data: binding,
+    isLoading: bindingLoading,
+    isError: bindingFailed,
+    fetchStatus: bindingFetchStatus,
+  } = useBinding(datasetId);
   const ontologyId = binding?.ontologyId ?? null;
   const { data: ontology } = useOntologyById(ontologyId);
   // status는 useOntologyById(스키마)에는 없고 목록 요약(OntologySummary)에만 있다 — 이 온톨로지가
@@ -74,7 +81,12 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
     ontologySummary && ontology && ontology.schemaVersion > ontologySummary.schemaVersion
       ? { ...ontologySummary, entityCount: ontology.entities.length }
       : ontologySummary;
-  const { data: mapping, isLoading: mappingLoading } = useMapping(datasetId);
+  const {
+    data: mapping,
+    isLoading: mappingLoading,
+    isError: mappingFailed,
+    fetchStatus: mappingFetchStatus,
+  } = useMapping(datasetId);
   // 매핑 응답의 온톨로지가 지금 연결과 다르면 없는 것으로 본다 — 옛 연결의 매핑이 새 온톨로지 아래 보이지 않게(WD-1792)
   const currentMapping = mapping && mapping.ontologyId === ontologyId ? mapping : null;
   // 매핑의 온톨로지가 불러온 연결과 다르면 둘 중 하나가 낡은 것인데(다른 사용자가 변경) 어느 쪽인지 알 수 없어 둘 다 다시 읽는다.
@@ -82,11 +94,19 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   // 불일치 값이 바뀔 때만 돌아, 다시 읽어도 그대로면 되풀이하지 않는다(WD-1792).
   const mismatchedOntologyId = binding && mapping && mapping.ontologyId !== ontologyId ? mapping.ontologyId : null;
   const queryClient = useQueryClient();
-  useEffect(() => {
-    if (mismatchedOntologyId === null) return;
+  const rereadBoth = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'ontology-binding'] });
     void queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'mapping'] });
-  }, [queryClient, datasetId, mismatchedOntologyId]);
+  }, [queryClient, datasetId]);
+  useEffect(() => {
+    if (mismatchedOntologyId !== null) rereadBoth();
+    // 매핑 쪽이 그대로여도 연결이 또 바뀌었으면 다시 읽는다 — 읽지 않으면 아래 saveBlocked 가 낡은 매핑을 새로 읽은 것으로 본다
+  }, [rereadBoth, mismatchedOntologyId, ontologyId]);
+  // 다시 읽는 중이거나(오프라인으로 멈춘 것 포함) 실패했으면 어느 쪽이 낡았는지 몰라 저장을 막는다. 둘 다 새로 읽었는데도 다르면
+  // WD-184 전의 재연결이 남긴 옛 매핑 행이다 — 저장하면 서버가 그 행을 지금 온톨로지로 바꾸므로 막지 않는다(WD-1792 리뷰 후속).
+  const rereadFailed = bindingFailed || mappingFailed;
+  const rereading = bindingFetchStatus !== 'idle' || mappingFetchStatus !== 'idle';
+  const saveBlocked = mismatchedOntologyId !== null && (rereading || rereadFailed);
   // 저장·활성화·연결은 서버가 dataset:write 로 막는다 — 권한이 없으면 편집 진입점을 모두 숨기고 조회 전용으로 보인다
   // (WD-131). 최종 판정은 서버이고 여기는 노출 결정용이다.
   const { canWriteDataset: canEdit, isLoading: isPermissionsLoading } = useDatasetPermissions();
@@ -98,12 +118,17 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const [editingEntity, setEditingEntity] = useState<DraftEntity | null>(null);
   // 삭제 확인 대상. 참조 관계 수를 고지해야 하므로 별도 상태로 들고 있는다.
   const [deletingEntity, setDeletingEntity] = useState<DraftEntity | null>(null);
-  // 활성 매핑을 초안으로 되돌리는 저장 확인 대기 상태.
-  const [confirmingDemote, setConfirmingDemote] = useState(false);
+  // 활성 매핑을 초안으로 되돌리는 저장 확인 대기 — 물을 때 본 저장 매핑과 연결을 들고 있는다. null 이면 묻고 있지 않다.
+  const [demoteTarget, setDemoteTarget] = useState<{ mapping: MappingResponse; ontologyId: number | null } | null>(null);
   // 삭제 확인 다이얼로그의 트리거(행의 '삭제' 버튼)는 확인과 동시에 행째로 사라진다.
   // 그때 복귀할 대체 포커스 지점으로 각 표의 '추가' 버튼을 넘긴다(#328).
   const entityAddRef = useRef<HTMLButtonElement | null>(null);
   const relationAddRef = useRef<HTMLButtonElement | null>(null);
+
+  // 다시 읽기 실패 배너. 「다시 시도」로 풀리면 버튼이 사라지며 포커스를 잃으므로 옮긴다. 또 실패하면 다시 누를 수 있게
+  // 누를 때가 아니라 배너가 사라질 때 옮긴다(WD-1792 리뷰 후속).
+  const showMismatchBanner = canEdit && mismatchedOntologyId !== null && rereadFailed;
+  const mismatchBannerFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: entityAddRef });
 
   const [relationDialogOpen, setRelationDialogOpen] = useState(false);
   const [editingRelation, setEditingRelation] = useState<DraftRelation | null>(null);
@@ -114,21 +139,27 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const [deletingRelation, setDeletingRelation] = useState<DraftRelation | null>(null);
 
   // 편집 초안과 서버 동기화 — 미저장 편집은 밖에서 온 변경에도 지킨다(WD-1792)
-  const { draft, dirty, updateDraft, markSaved, clear, reload, conflict, discarded, dismissDiscarded } = useMappingDraft({
+  const { draft, dirty, updateDraft, beginSave, clear, reload, conflict, discarded, dismissDiscarded } = useMappingDraft({
     ontologyId,
     serverSpec: currentMapping?.spec ?? null,
     mismatched: mismatchedOntologyId !== null,
     loading: bindingLoading || mappingLoading,
     dialogOpen: entityDialogOpen || relationDialogOpen || deletingEntity !== null || deletingRelation !== null,
-    // 온톨로지가 바뀌면 옛 온톨로지 기준으로 열어 둔 대화상자는 모두 닫는다
+    // 편집 창은 온톨로지 내용이 있어야 뜬다 — 삭제 확인 창은 없어도 뜬다
+    dialogBlocked: !ontology && deletingEntity === null && deletingRelation === null,
+    // 초안을 갈면 옛 초안 기준으로 열어 둔 대화상자는 모두 닫는다
     onReset: () => {
       setEntityDialogOpen(false);
       setRelationDialogOpen(false);
       setDeletingEntity(null);
       setDeletingRelation(null);
-      setConfirmingDemote(false);
     },
   });
+
+  // 묻는 동안 밖에서 매핑·연결이 바뀌면 물은 내용이 낡았다 — 창을 닫아 가려진 충돌 배너를 먼저 보게 한다(WD-1792 리뷰 후속).
+  // 충돌 여부가 아니라 물을 때의 매핑과 견준다 — 배너를 보고도 저장하겠다고 다시 누르면 창이 떠야 한다.
+  // 다시 읽은 내용이 같으면 쿼리 캐시가 같은 객체를 돌려주므로 창이 닫히지 않는다.
+  if (demoteTarget && (demoteTarget.mapping !== mapping || demoteTarget.ontologyId !== ontologyId)) setDemoteTarget(null);
 
   const handleEntityAdd = () => {
     setEditingEntity(null);
@@ -220,9 +251,9 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const persistDraft = async () => {
     try {
       // 보낸 초안을 붙잡아 둔다 — 응답을 기다리는 동안 한 편집은 미저장으로 남아야 한다(WD-1792)
-      const sentDraft = draft;
+      const { sentDraft, markSaved } = beginSave();
       const saved = await saveMapping.mutateAsync(toSpec(sentDraft));
-      markSaved(sentDraft, saved.spec);
+      markSaved(saved.spec);
       toast.success('매핑을 초안으로 저장했습니다.');
     } catch (error) {
       // 컨포먼스 위반(400)은 백엔드가 한국어로 정확한 사유를 준다 — 그대로 노출한다.
@@ -235,15 +266,16 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
    * 활성 상태에서만 확인 절차를 끼워 넣는다 — 초안 상태 저장은 부작용이 없어 즉시 진행한다.
    */
   const handleSave = async () => {
-    if (currentMapping?.status === 'active') {
-      setConfirmingDemote(true);
+    // currentMapping 이 아니라 저장본을 본다 — 옛 온톨로지의 활성 매핑 행도 실제로 투영되고 있어, 덮어쓰면 똑같이 멈춘다(WD-1792 리뷰 후속).
+    if (mapping?.status === 'active') {
+      setDemoteTarget({ mapping, ontologyId });
       return;
     }
     await persistDraft();
   };
 
   const handleDemoteConfirm = async () => {
-    setConfirmingDemote(false);
+    setDemoteTarget(null);
     await persistDraft();
   };
 
@@ -298,7 +330,8 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
           <Button
             onClick={handleSave}
             // 미변경 상태의 재저장은 status를 draft로 되돌리는 부작용만 남기므로 막는다.
-            disabled={!dirty || saveMapping.isPending}
+            // 연결과 매핑의 온톨로지가 어긋나 다시 읽는 동안은 저장 매핑의 상태도 충돌도 알 수 없어 막는다(WD-1792 리뷰 후속).
+            disabled={!dirty || saveMapping.isPending || saveBlocked}
             data-testid="mapping-save-button"
           >
             {saveMapping.isPending ? '저장 중...' : '초안 저장'}
@@ -347,6 +380,23 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         >
           편집 중인 내용은 그대로 두었습니다. 저장하면 다른 곳에서 변경한 매핑을 덮어씁니다. 다시 불러오면 편집 중인 내용은
           사라집니다.
+        </InlineBanner>
+      )}
+      {/* 다시 읽을 때까지 저장을 막으므로, 다시 읽기가 실패해 저절로 풀리지 않을 때는 까닭과 다시 읽을 길을 준다(WD-1792 리뷰 후속). */}
+      {showMismatchBanner && (
+        <InlineBanner
+          variant="warning"
+          icon={<AlertTriangle />}
+          title="바뀐 온톨로지 연결을 다시 불러오지 못했습니다"
+          data-testid="mapping-mismatch-banner"
+          {...mismatchBannerFocus}
+          actions={
+            <Button variant="outline" size="sm" onClick={rereadBoth}>
+              다시 시도
+            </Button>
+          }
+        >
+          연결과 매핑을 모두 불러올 때까지 저장할 수 없습니다.
         </InlineBanner>
       )}
       {discarded && (
@@ -479,7 +529,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={confirmingDemote} onOpenChange={(open) => !open && setConfirmingDemote(false)}>
+      <AlertDialog open={demoteTarget !== null} onOpenChange={(open) => !open && setDemoteTarget(null)}>
         <AlertDialogContent data-testid="mapping-demote-confirm">
           <AlertDialogHeader>
             <AlertDialogTitle>활성 매핑을 초안으로 되돌립니다</AlertDialogTitle>

@@ -4,19 +4,19 @@
  * 확인 버튼을 계속 막으면 되돌릴 길이 없다(서버 409 와 달리 화면이 스스로 풀지 못한다).
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { mappingApi } from '@/api/mapping';
 import type { BindOntologyResponse, MappingResponse } from '@/types/mapping';
 
-import { useBindOntology, useSaveMapping } from './useMapping';
+import { useActivateMapping, useBindOntology, useMapping, useSaveMapping } from './useMapping';
 import { mappingUsageQueryKey } from './useOntologyElement';
 import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
 
 vi.mock('@/api/mapping', () => ({
-  mappingApi: { saveMapping: vi.fn(), bindOntology: vi.fn() },
+  mappingApi: { getMapping: vi.fn(), saveMapping: vi.fn(), activateMapping: vi.fn(), bindOntology: vi.fn() },
 }));
 
 describe('useSaveMapping', () => {
@@ -45,6 +45,52 @@ describe('useSaveMapping', () => {
 
     expect(queryClient.getQueryState(mappingUsageQueryKey(1))?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(mappingUsageQueryKey(2))?.isInvalidated).toBe(true);
+  });
+});
+
+/** WD-1792 리뷰 후속: 저장·활성화 전에 떠난 조회가 응답보다 늦게 도착해도 옛 값이 응답을 덮으면 안 된다. */
+describe('저장·활성화 응답과 늦은 조회', () => {
+  const body = (status: MappingResponse['status'], nameColumn: string): MappingResponse => ({
+    datasetId: 5,
+    ontologyId: 1,
+    spec: { entities: [{ entityType: 'Incident', nameColumn, properties: [] }], relations: [] },
+    status,
+  });
+  type Reply = Awaited<ReturnType<typeof mappingApi.getMapping>>;
+
+  it.each([
+    ['저장', 'draft'],
+    ['활성화', 'active'],
+  ] as const)('%s 전에 떠난 매핑 조회가 뒤늦게 도착해도 응답 값이 남고, 매핑을 다시 읽는다', async (label, status) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: React.ReactNode }) =>
+      React.createElement(QueryClientProvider, { client: queryClient }, children);
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'old') } as Reply);
+    vi.mocked(mappingApi.saveMapping).mockResolvedValue({ data: body(status, 'new') } as Reply);
+    vi.mocked(mappingApi.activateMapping).mockResolvedValue({ data: body(status, 'new') } as Reply);
+    const { result } = renderHook(
+      () => ({ mapping: useMapping(5), save: useSaveMapping(5), activate: useActivateMapping(5) }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.mapping.data?.spec.entities[0].nameColumn).toBe('old'));
+
+    // 두 번째 조회는 붙잡아 두고, 끊은 뒤 다시 읽는 세 번째 조회는 그사이 밖에서 바뀐 값을 준다
+    let replyLate: (reply: Reply) => void = () => {};
+    let replyFresh: (reply: Reply) => void = () => {};
+    vi.mocked(mappingApi.getMapping)
+      .mockReturnValueOnce(new Promise((resolve) => (replyLate = resolve)))
+      .mockReturnValueOnce(new Promise((resolve) => (replyFresh = resolve)));
+    act(() => void queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'mapping'] }));
+    await act(async () => {
+      if (label === '저장') await result.current.save.mutateAsync({ entities: [], relations: [] });
+      else await result.current.activate.mutateAsync();
+    });
+    await act(async () => replyLate({ data: body('draft', 'old') } as Reply));
+
+    expect(result.current.mapping.data).toEqual(body(status, 'new'));
+    // 끊은 조회가 더 새 값을 가져오던 것일 수 있으므로 다시 읽는다
+    await act(async () => replyFresh({ data: body(status, 'newer') } as Reply));
+    await waitFor(() => expect(result.current.mapping.data).toEqual(body(status, 'newer')));
   });
 });
 

@@ -10,6 +10,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { server as mswServer } from '@/test/msw/server';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import type { MappingSpec } from '@/types/mapping';
 
@@ -991,6 +992,31 @@ async function expectDiscarded() {
   expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
 }
 
+/** 연결만 새 값이고 매핑은 다시 읽지 못하는 상태에서 「다시 시도」를 한 번 눌러 또 실패하게 한다 */
+async function failRetryOnce() {
+  const { user, state, refetch, ready } = renderWithExternal();
+  await ready();
+  let calls = 0;
+  let failing = true;
+  state.ontologyId = NEXT_ONTOLOGY_ID;
+  mswServer.use(
+    http.get(`${DS}/mapping`, () => {
+      calls += 1;
+      return failing ? HttpResponse.json({ message: '실패' }, { status: 500 }) : HttpResponse.json(NOT_FOUND, { status: 404 });
+    }),
+  );
+  await refetch(BINDING_KEY);
+  const retry = within(await screen.findByTestId('mapping-mismatch-banner')).getByRole('button', { name: '다시 시도' });
+  const before = calls;
+  await user.click(retry);
+  await waitFor(() => expect(calls).toBe(before + 1));
+  /** 이제부터 매핑 조회가 성공한다(저장본 없음) */
+  const recover = () => {
+    failing = false;
+  };
+  return { refetch, retry, recover };
+}
+
 describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1792)', () => {
   it('편집이 없으면 매핑이 바뀔 때 안내 없이 새 값을 보인다', async () => {
     const { ready, changeMapping } = renderWithExternal();
@@ -1221,6 +1247,203 @@ describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1
     state.putGate.release();
     await findToast('매핑을 초안으로 저장했습니다.');
     expect(screen.getByTestId('mapping-discarded-banner')).toBeInTheDocument();
+  });
+
+  it('저장 응답을 기다리는 동안 이 화면에서 온톨로지를 바꾸면, 응답이 늦게 와도 비움 안내가 뜨지 않는다', async () => {
+    const { user, state, put, ready } = renderWithExternal('none');
+    await ready();
+    await addUnsavedEntity(user);
+    state.putGate = createGate();
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    // 연결은 바뀌었지만 화면이 그 연결을 다시 읽기 전에 저장 응답이 오게 한다
+    state.bindingGate = createGate();
+    mswServer.use(
+      http.put(`${DS}/ontology`, () => {
+        state.ontologyId = NEXT_ONTOLOGY_ID;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const dialog = await openChangeDialog(user);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    state.putGate.release();
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+    state.bindingGate.release();
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    expectNoBanner();
+  });
+
+  it('연결과 매핑의 온톨로지가 어긋난 동안에는 저장할 수 없고, 맞으면 다시 저장할 수 있다', async () => {
+    const active = createMappingResponse({ status: 'active' });
+    const { user, state, put, refetch, ready } = renderWithExternal(active);
+    await ready();
+    await addUnsavedEntity(user);
+    const save = screen.getByRole('button', { name: '초안 저장' });
+    expect(save).toBeEnabled();
+    // 매핑만 다른 온톨로지의 것으로 먼저 온다 — 이때 저장하면 「활성 → 초안」 확인도 충돌 배너도 없이 덮어쓴다
+    state.mapping = createMappingResponse({ ontologyId: NEXT_ONTOLOGY_ID, status: 'active' });
+    state.bindingGate = createGate();
+    await refetch(MAPPING_KEY);
+    await waitFor(() => expect(save).toBeDisabled());
+    state.mapping = active;
+    state.bindingGate.release();
+    await refetch(MAPPING_KEY);
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    expect(await screen.findByTestId('mapping-demote-confirm')).toBeInTheDocument();
+    expect(put.calls).toHaveLength(0);
+  });
+
+  it('어긋난 뒤 다시 읽기가 실패하면 저장할 수 없는 까닭을 알리고, 「다시 시도」로 푼다', async () => {
+    const { user, state, refetch, ready } = renderWithExternal();
+    await ready();
+    let failing = true;
+    // 연결만 새 값이고, 매핑은 다시 읽지 못해 옛 온톨로지의 것이 캐시에 남는다
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = 'none';
+    mswServer.use(
+      http.get(`${DS}/mapping`, () => (failing ? HttpResponse.json({ message: '실패' }, { status: 500 }) : HttpResponse.json(NOT_FOUND, { status: 404 }))),
+    );
+    await refetch(BINDING_KEY);
+    const banner = await screen.findByTestId('mapping-mismatch-banner');
+    expect(banner).toHaveTextContent('연결과 매핑을 모두 불러올 때까지 저장할 수 없습니다.');
+    await addUnsavedEntity(user);
+    expect(screen.getByRole('button', { name: '초안 저장' })).toBeDisabled();
+    failing = false;
+    await user.click(within(banner).getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '초안 저장' })).toBeEnabled());
+    expect(screen.queryByTestId('mapping-mismatch-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    // 누른 버튼이 배너와 함께 사라졌으므로 포커스를 옮긴다
+    expect(screen.getByRole('button', { name: '엔티티 매핑 추가' })).toHaveFocus();
+  });
+
+  it('「다시 시도」가 또 실패하면 배너와 포커스가 그대로 있어 다시 누를 수 있다', async () => {
+    const { refetch, retry } = await failRetryOnce();
+    await refetch(MAPPING_KEY);
+    expect(screen.getByTestId('mapping-mismatch-banner')).toBeInTheDocument();
+    expect(retry).toHaveFocus();
+  });
+
+  it('둘 다 새로 읽었는데도 온톨로지가 다르면(옛 매핑 행이 남음) 저장할 수 있고, 저장하면 새 온톨로지의 매핑이 된다', async () => {
+    const { user, put, ready } = renderWithExternal(createMappingResponse({ ontologyId: NEXT_ONTOLOGY_ID, status: 'active' }));
+    await ready();
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
+    await addUnsavedEntity(user);
+    const save = screen.getByRole('button', { name: '초안 저장' });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.queryByTestId('mapping-mismatch-banner')).not.toBeInTheDocument();
+    await user.click(save);
+    // 옛 행도 활성이면 투영되고 있으므로, 덮어쓰기 전에 똑같이 묻는다
+    const confirm = await screen.findByTestId('mapping-demote-confirm');
+    expect(put.calls).toHaveLength(0);
+    await user.click(within(confirm).getByRole('button', { name: '초안으로 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await findToast('매핑을 초안으로 저장했습니다.');
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('초안'));
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expectNoBanner();
+  });
+
+  it('옛 매핑 행이 남은 채 연결이 또 바뀌면 매핑도 다시 읽어, 그사이 남이 저장한 매핑을 보인다', async () => {
+    const { state, refetch, ready } = renderWithExternal(createMappingResponse({ ontologyId: 3 }));
+    await ready();
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = createMappingResponse({
+      ontologyId: NEXT_ONTOLOGY_ID,
+      spec: { entities: [{ entityType: 'Facility', nameColumn: 'building_name', properties: [] }], relations: [] },
+    });
+    // 매핑 키는 시험이 무효화하지 않는다
+    await refetch(BINDING_KEY);
+    expect(await screen.findByTestId('entity-row-Facility')).toBeInTheDocument();
+  });
+
+  it('「다시 시도」가 실패한 뒤 다른 곳으로 옮긴 포커스는, 나중에 풀려도 뺏지 않는다', async () => {
+    const { refetch, retry, recover } = await failRetryOnce();
+    act(() => retry.blur());
+    recover();
+    await refetch(MAPPING_KEY);
+    await waitFor(() => expect(screen.queryByTestId('mapping-mismatch-banner')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: '엔티티 매핑 추가' })).not.toHaveFocus();
+  });
+
+  it('온톨로지를 못 불러와 편집 창이 뜨지 않은 채 「다시 불러오기」를 누르면, 나중에 불러와도 옛 창이 뜨지 않는다', async () => {
+    const { user, ready, changeMapping, refetch } = renderWithExternal();
+    let failing = true;
+    mswServer.use(
+      http.get(`${API}/ontology/${MAPPING_ONTOLOGY_ID}`, () =>
+        failing ? HttpResponse.json({ message: '실패' }, { status: 500 }) : HttpResponse.json(createOntologySchema()),
+      ),
+    );
+    await ready();
+    await deleteRelation(user);
+    await user.click(within(screen.getByTestId('entity-row-Building')).getByRole('button', { name: '수정' }));
+    await changeMapping(spec([INCIDENT]));
+    await user.click(within(await screen.findByTestId('mapping-conflict-banner')).getByRole('button', { name: '다시 불러오기' }));
+    expect(summaryText()).toBe('엔티티 1개 · 관계 0개');
+    failing = false;
+    await refetch([]);
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 화재조사 보고서'));
+    expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument();
+    expectNoBanner();
+  });
+
+  it('「활성 매핑을 초안으로 되돌립니다」 창이 떠 있을 때 매핑이 바뀌면 창을 닫고 충돌 배너를 보이며, 다시 불러와도 창이 뜨지 않는다', async () => {
+    const { user, put, ready, changeMapping } = renderWithExternal(createMappingResponse({ status: 'active' }));
+    await ready();
+    await addUnsavedEntity(user);
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await screen.findByTestId('mapping-demote-confirm');
+    await changeMapping({ ...spec([INCIDENT]), status: 'active' });
+    const banner = await screen.findByTestId('mapping-conflict-banner');
+    await waitFor(() => expect(screen.queryByTestId('mapping-demote-confirm')).not.toBeInTheDocument());
+    expect(put.calls).toHaveLength(0);
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    await user.click(within(banner).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(summaryText()).toBe('엔티티 1개 · 관계 0개'));
+    expect(screen.queryByTestId('mapping-demote-confirm')).not.toBeInTheDocument();
+  });
+
+  it('활성 매핑에서 충돌 배너를 보고도 저장하면 확인 창이 그대로 떠 있고, 확인하면 내 편집으로 덮어쓴다', async () => {
+    const { user, put, ready, changeMapping, refetch } = renderWithExternal(createMappingResponse({ status: 'active' }));
+    await ready();
+    await addUnsavedEntity(user);
+    await changeMapping({ ...spec([INCIDENT]), status: 'active' });
+    await screen.findByTestId('mapping-conflict-banner');
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    const confirm = await screen.findByTestId('mapping-demote-confirm');
+    // 같은 내용을 다시 읽는 것은 바뀐 것이 아니므로 창을 닫지 않는다
+    await refetch(MAPPING_KEY);
+    expect(confirm).toBeInTheDocument();
+    await user.click(within(confirm).getByRole('button', { name: '초안으로 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expectNoBanner();
+  });
+
+  it('온톨로지 내용을 못 불러와 편집 창이 뜨지 않았으면 새 매핑을 바로 보이고, 나중에 불러와도 옛 창이 뜨지 않는다', async () => {
+    const { user, ready, changeMapping, refetch } = renderWithExternal();
+    let failing = true;
+    mswServer.use(
+      http.get(`${API}/ontology/${MAPPING_ONTOLOGY_ID}`, () =>
+        failing ? HttpResponse.json({ message: '실패' }, { status: 500 }) : HttpResponse.json(createOntologySchema()),
+      ),
+    );
+    await ready();
+    await user.click(within(screen.getByTestId('entity-row-Incident')).getByRole('button', { name: '수정' }));
+    expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument();
+    await changeMapping(spec([INCIDENT]));
+    await waitFor(() => expect(summaryText()).toBe('엔티티 1개 · 관계 0개'));
+    failing = false;
+    await refetch([]);
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 화재조사 보고서'));
+    expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument();
+    expectNoBanner();
   });
 
   it('편집이 없으면 온톨로지가 바뀌어도 비움 배너를 띄우지 않는다', async () => {

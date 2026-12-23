@@ -26,6 +26,7 @@ export function useMappingDraft({
   mismatched,
   loading,
   dialogOpen,
+  dialogBlocked,
   onReset,
 }: {
   ontologyId: number | null;
@@ -37,7 +38,9 @@ export function useMappingDraft({
   loading: boolean;
   /** 엔티티·관계 편집 또는 삭제 확인 대화상자가 열림 */
   dialogOpen: boolean;
-  /** 온톨로지가 바뀌어 초안을 갈 때 대화상자를 닫는다 */
+  /** 열었지만 온톨로지 내용이 없어 화면에 뜨지 못함 — 이 창을 기다리느라 밖에서 온 새 매핑을 미루지 않는다(WD-1792 리뷰 후속) */
+  dialogBlocked: boolean;
+  /** 초안을 서버 값으로 갈 때, 옛 초안을 가리키는 대화상자 상태를 닫는다 */
   onReset: () => void;
 }) {
   const [draft, setDraft] = useState<MappingDraft>(emptyDraft);
@@ -47,8 +50,12 @@ export function useMappingDraft({
   // 따로 저장하지 않고 견줘 계산해, 저장 요청 중에 한 편집이 저장 완료와 함께 "저장됨"이 되지 않게 한다.
   const dirty = base !== null && draft !== base.clean;
 
-  /** 서버 값을 받아들인다 — 초안을 서버 저장본으로 갈고 기준을 옮긴다. */
+  /**
+   * 서버 값을 받아들인다 — 초안을 서버 저장본으로 갈고 기준을 옮긴다.
+   * 옛 초안의 항목을 가리키는 대화상자도 함께 닫는다. 온톨로지를 못 불러와 뜨지 못한 편집 창도 나중에 옛 항목으로 뜨지 않는다.
+   */
   const accept = (discarded: boolean) => {
+    onReset();
     const next = serverSpec ? toDraft(serverSpec) : emptyDraft();
     setDraft(next);
     setBase({ ontologyId, specKey, clean: next, discarded });
@@ -63,7 +70,6 @@ export function useMappingDraft({
       return;
     }
     if (base.ontologyId !== ontologyId) {
-      onReset();
       // 열려 있던 대화상자의 입력도 사라지므로 미저장 편집과 같이 알린다.
       accept(dirty || dialogOpen || base.discarded);
       return;
@@ -71,24 +77,30 @@ export function useMappingDraft({
     // 연결과 매핑 중 하나가 옛 값이면 견줄 수 없다 — 둘이 맞을 때까지 기다린다.
     if (mismatched || base.specKey === specKey) return;
     // 편집 중이면 그대로 둔다(충돌은 conflict 가 알린다). 대화상자만 열려 있으면 닫힐 때까지 미룬다.
-    if (dirty || dialogOpen) return;
+    if (dirty || (dialogOpen && !dialogBlocked)) return;
     accept(base.discarded);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- accept·onReset 은 렌더마다 새 함수다. 실행 조건이 되는 값은 모두 나열했고, serverSpec 은 내용(specKey)으로만 본다
-  }, [loading, ontologyId, specKey, mismatched, base, dirty, dialogOpen]);
+  }, [loading, ontologyId, specKey, mismatched, base, dirty, dialogOpen, dialogBlocked]);
 
   /** 초안을 갱신하는 유일한 통로. fn 은 새 객체를 돌려줘야 한다 — 그것이 "미저장 변경" 판정의 근거다. */
   const updateDraft = (fn: (prev: MappingDraft) => MappingDraft) => setDraft(fn);
 
   /**
-   * 저장 성공 — 보낸 초안이 이제 서버와 맞는 초안이다. 저장 중에 더 한 편집은 미저장으로 남는다.
-   * 응답 전에 온톨로지가 바뀌었으면 기준이 이미 다른 것이므로 옮기지 않는다.
+   * 저장 시작 — 보낼 초안과, 저장이 성공하면 부를 markSaved 를 돌려준다. 성공하면 보낸 초안이 서버와 맞는 초안이 되고,
+   * 저장 중에 더 한 편집은 미저장으로 남는다.
+   * 응답 전에 초안을 비우거나 갈았으면(밖에서 온 온톨로지 변경, 이 화면의 clear) 보낸 초안은 지금 기준과 상관없으므로 옮기지 않는다.
+   * 온톨로지 id 로는 가릴 수 없다 — clear 직후에는 연결을 다시 읽기 전이라 id 가 아직 그대로다.
    */
-  const markSaved = (sentDraft: MappingDraft, savedSpec: MappingSpec) => {
-    setBase((prev) =>
-      prev && prev.ontologyId === ontologyId
-        ? { ...prev, specKey: JSON.stringify(savedSpec), clean: sentDraft, discarded: false }
-        : prev,
-    );
+  const beginSave = () => {
+    const sentDraft = draft;
+    const cleanAtSend = base?.clean;
+    const markSaved = (savedSpec: MappingSpec) =>
+      setBase((prev) =>
+        prev && prev.clean === cleanAtSend
+          ? { ...prev, specKey: JSON.stringify(savedSpec), clean: sentDraft, discarded: false }
+          : prev,
+      );
+    return { sentDraft, markSaved };
   };
 
   /** 화면에서 직접 온톨로지를 변경 — 안내 없이 비운다. */
@@ -111,7 +123,7 @@ export function useMappingDraft({
     draft,
     dirty,
     updateDraft,
-    markSaved,
+    beginSave,
     clear,
     /** 충돌 배너의 「다시 불러오기」 — 편집을 버리고 서버 값을 받는다 */
     reload: () => accept(false),
