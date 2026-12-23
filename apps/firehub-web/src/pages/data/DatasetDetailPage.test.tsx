@@ -1524,6 +1524,93 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
 });
 
 /**
+ * 필드 순서를 바꾼 뒤 재조회가 끝나지 않았거나 실패했을 때 설명을 저장해도 바꾼 순서가 남아야 한다 (WD-1789 리뷰 후속).
+ * 옛 순서로 돌아간 표에서 다시 옮기면 앞서 저장한 순서를 덮어쓴다.
+ */
+describe('데이터셋 상세 — 필드 순서를 바꾼 뒤 설명 저장 (WD-1789)', () => {
+  const detail = createDatasetDetail({
+    id: 1,
+    columns: [
+      createColumn({ columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '제목 설명', isPrimaryKey: false }),
+      createColumn({ id: 2, columnName: 'body', displayName: '본문', dataType: 'TEXT', description: '본문 설명', isPrimaryKey: false, columnOrder: 1 }),
+    ],
+  });
+  /** 화면에 보이는 필드 순서 — 설명 글이나 입력칸이 아니라 필드명 셀로 읽는다 */
+  const shownOrder = () => screen.getAllByText(/^(title|body)$/).map((el) => el.textContent);
+
+  /** 필드 탭을 열어 body 를 위로 옮긴다. 상세 조회는 첫 번째만 바로 답하고 재조회는 refetch 가, 순서 저장은 reorder 가 정한다. */
+  async function moveBodyUp(refetch: () => Response | Promise<Response>, reorder: () => Response | Promise<Response>) {
+    let gets = 0;
+    const get = http.get(`${API}/datasets/1`, () => {
+      gets += 1;
+      return gets === 1 ? HttpResponse.json(detail) : refetch();
+    });
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', reorder);
+    const titlePut = captureRequests('put', '/datasets/1/columns/1');
+    const view = renderDetail({
+      detail,
+      path: '/data/datasets/1?tab=columns',
+      handlers: [get, reorderPut.handler, titlePut.handler],
+    });
+    await screen.findByText('제목 설명');
+    await view.user.click(screen.getAllByRole('button', { name: '컬럼 위로 이동' })[1]);
+    await waitFor(() => expect(reorderPut.calls).toHaveLength(1));
+    return { ...view, refetched: () => gets > 1 };
+  }
+
+  it('순서 저장 중에도, 저장 뒤 재조회 중에도 설명을 저장한 표는 바꾼 순서 그대로다', async () => {
+    const reorderGate = createGate();
+    const refetchGate = createGate();
+    const { user, queryClient } = await moveBodyUp(
+      async () => {
+        await refetchGate.promise;
+        return HttpResponse.json({ ...detail, columns: [...detail.columns].reverse() });
+      },
+      async () => {
+        await reorderGate.promise;
+        return HttpResponse.json({});
+      },
+    );
+    expect(shownOrder()).toEqual(['body', 'title']);
+
+    await user.click(screen.getByText('제목 설명'));
+    const input = screen.getByRole('textbox', { name: 'title 설명' });
+    await user.clear(input);
+    await user.type(input, '새 설명{Enter}');
+    expect(await screen.findByText('새 설명')).toBeInTheDocument();
+    expect(shownOrder()).toEqual(['body', 'title']);
+
+    // 순서 저장이 끝나 재조회를 기다리는 동안 설명을 한 번 더 저장한다
+    reorderGate.release();
+    await waitFor(() => expect(queryClient.getQueryData<typeof detail>(datasetDetailKey(1))?.columns[0].columnName).toBe('body'));
+    await user.click(screen.getByText('새 설명'));
+    await user.type(screen.getByRole('textbox', { name: 'title 설명' }), ' 둘{Enter}');
+    expect(await screen.findByText('새 설명 둘')).toBeInTheDocument();
+    expect(shownOrder()).toEqual(['body', 'title']);
+
+    // 재조회가 끝나 화면이 서버 값으로 바뀌어도 순서는 그대로다
+    refetchGate.release();
+    await expectQueriesSettled(queryClient);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '컬럼 위로 이동' })[1]).toBeEnabled());
+    expect(shownOrder()).toEqual(['body', 'title']);
+  });
+
+  it('순서를 바꾼 뒤 재조회가 실패해도 상세 캐시에는 바꾼 순서가 남는다', async () => {
+    // 지킬 편집이 없으면 재조회 실패 뒤 목록으로 가므로(WD-1174) 표 대신 표가 읽는 상세 캐시를 본다
+    const { queryClient, refetched } = await moveBodyUp(
+      () => HttpResponse.json({ message: '조회 실패' }, { status: 500 }),
+      () => HttpResponse.json({}),
+    );
+    await waitFor(() => expect(refetched()).toBe(true));
+    await expectQueriesSettled(queryClient);
+
+    const cached = queryClient.getQueryData<typeof detail>(datasetDetailKey(1));
+    // 검색 탭은 배열 순서가 아니라 columnOrder 로 늘어놓는다
+    expect(cached?.columns.map((c) => [c.columnName, c.columnOrder])).toEqual([['body', 0], ['title', 1]]);
+  });
+});
+
+/**
  * 저장에 실패해 칸에 남은 설명은 탭·화면을 옮기면 사라진다 — 매핑·기본 정보 탭과 같이 떠나기 전에 확인한다 (WD-1789).
  */
 describe('데이터셋 상세 — 저장하지 못한 필드 설명 이탈 가드 (WD-1789)', () => {
@@ -1545,9 +1632,12 @@ describe('데이터셋 상세 — 저장하지 못한 필드 설명 이탈 가�
     vi.unstubAllGlobals();
   });
 
-  /** 필드 탭으로 상세를 연다 — title 설명 저장(PUT)은 늘 500 이다 */
-  async function openColumns(handlers: NonNullable<Parameters<typeof renderDetail>[0]>['handlers'] = []) {
-    const put = captureRequests('put', '/datasets/1/columns/1', () => HttpResponse.json({ message: '저장 실패' }, { status: 500 }));
+  /** 필드 탭으로 상세를 연다 — title 설명 저장(PUT)은 늘 500 이다. beforeFail 을 주면 그것을 기다린 뒤 답한다 */
+  async function openColumns(handlers: NonNullable<Parameters<typeof renderDetail>[0]>['handlers'] = [], beforeFail?: Promise<unknown>) {
+    const put = captureRequests('put', '/datasets/1/columns/1', async () => {
+      await beforeFail;
+      return HttpResponse.json({ message: '저장 실패' }, { status: 500 });
+    });
     const view = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [put.handler, ...handlers] });
     await screen.findByText('제목 설명');
     return view;
@@ -1584,6 +1674,74 @@ describe('데이터셋 상세 — 저장하지 못한 필드 설명 이탈 가�
     // 다시 누르면 새로 묻는다
     await user.click(tab('정보'));
     expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('「취소」하면 초점이 지금 탭으로 돌아와, 창에 다녀와도 다시 묻지 않는다', async () => {
+    const { user } = await openColumns();
+    await typeDescription(user, 'title', '새 설명');
+
+    await user.click(tab('정보'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(tab('필드')).toHaveFocus());
+
+    // 다른 창에 다녀오면 브라우저가 초점 있던 요소에 blur·focus 를 다시 보낸다 — Radix 탭은 focus 만으로 탭을 바꾸려 한다
+    const focused = document.activeElement as HTMLElement;
+    fireEvent.blur(focused);
+    fireEvent.focus(focused);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(cell('title')).toHaveValue('새 설명');
+  });
+
+  /** 상세를 연 뒤 다른 사용자가 title 설명을 바꾼 것처럼, 두 번째 조회부터 '남이 고친 설명' 을 준다 */
+  function changedByOthers() {
+    let gets = 0;
+    return http.get(`${API}/datasets/1`, () => {
+      gets += 1;
+      if (gets === 1) return HttpResponse.json(detail);
+      return HttpResponse.json({ ...detail, columns: detail.columns.map((c) => (c.id === 1 ? { ...c, description: '남이 고친 설명' } : c)) });
+    });
+  }
+
+  it('열어만 둔 칸은 그사이 바뀐 서버 설명을 따라가고 탭을 옮길 때 묻지 않는다', async () => {
+    const { user, queryClient } = await openColumns([changedByOthers()]);
+    await user.click(screen.getByText('제목 설명'));
+    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+    await waitFor(() => expect(cell('title')).toHaveValue('남이 고친 설명'));
+
+    await user.click(tab('정보'));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(tab('정보')).toHaveAttribute('data-state', 'active');
+  });
+
+  it('고친 칸은 그사이 서버 설명이 바뀌어도 친 글을 지키고 탭을 옮길 때 묻는다', async () => {
+    const { user, queryClient } = await openColumns([changedByOthers()]);
+    await typeDescription(user, 'title', '새 설명');
+    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+    await expectQueriesSettled(queryClient);
+    expect(cell('title')).toHaveValue('새 설명');
+
+    await user.click(tab('정보'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(cell('title')).toHaveValue('새 설명');
+  });
+
+  it('고치지 않고 저장한 글도 저장 중 서버 설명이 바뀌면 보낸 글을 지키고, 실패하면 탭을 옮길 때 묻는다', async () => {
+    const saveGate = createGate();
+    const { user, queryClient } = await openColumns([changedByOthers()], saveGate.promise);
+    await user.click(screen.getByText('제목 설명'));
+    await user.type(cell('title'), '{Enter}');
+    await waitFor(() => expect(cell('title')).toBeDisabled());
+
+    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+    await expectQueriesSettled(queryClient);
+    expect(cell('title')).toHaveValue('제목 설명');
+
+    saveGate.release();
+    expect(await screen.findByText('저장 실패')).toBeInTheDocument();
+    await waitFor(() => expect(cell('title')).toBeEnabled());
+    expect(cell('title')).toHaveValue('제목 설명');
+    await user.click(tab('정보'));
+    expect(confirm).toHaveBeenCalledTimes(1);
   });
 
   it('Enter 를 누르지 않은 글도 탭을 옮길 때 확인하고, 취소하면 글이 남는다', async () => {

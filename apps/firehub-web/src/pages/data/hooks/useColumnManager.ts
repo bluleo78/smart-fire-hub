@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 
 import { useDeleteColumn, useReorderColumns } from '../../../hooks/queries/useDatasets';
 import { handleApiError } from '../../../lib/api-error';
+import { applyColumnOrder } from '../../../lib/column-order';
 import type { DatasetColumnResponse,DatasetDetailResponse } from '../../../types/dataset';
 
 interface UseColumnManagerOptions {
@@ -41,7 +42,6 @@ export function useColumnManager({
   const [editColumnOpen, setEditColumnOpen] = React.useState(false);
   const [deleteColumnOpen, setDeleteColumnOpen] = React.useState(false);
   const [selectedColumn, setSelectedColumn] = React.useState<DatasetColumnResponse | null>(null);
-  const [localColumns, setLocalColumns] = React.useState<DatasetColumnResponse[] | null>(null);
   const [expandedColumnId, setExpandedColumnId] = React.useState<number | null>(null);
   const [editingColumnId, setEditingColumnId] = React.useState<number | null>(null);
 
@@ -49,29 +49,29 @@ export function useColumnManager({
   const deleteColumn = useDeleteColumn(datasetId);
   const reorderColumns = useReorderColumns(datasetId);
 
-  // Reset local state when dataset.columns changes
-  React.useEffect(() => {
-    setLocalColumns(null);
-  }, [dataset.columns]);
+  // 순서 저장이 끝날 때까지 보여 줄 필드 순서(id) — 목록째 들지 않고 순서만 들어, 그사이 설명이 저장돼도 옮긴 순서와 새 설명이 함께 보인다.
+  // 끝나면 성공했을 땐 상세 캐시가 이미 새 순서이고(useReorderColumns), 실패했을 땐 서버 순서로 돌아간다 (WD-1789)
+  const pendingOrder = reorderColumns.isPending ? reorderColumns.variables : null;
+  const localColumns = React.useMemo(
+    () => (pendingOrder ? applyColumnOrder(dataset.columns, pendingOrder) : dataset.columns),
+    [dataset.columns, pendingOrder],
+  );
 
   const moveColumn = useCallback(
     async (index: number, direction: 'up' | 'down') => {
-      const currentColumns = localColumns ?? dataset.columns;
       const newIndex = direction === 'up' ? index - 1 : index + 1;
-      if (newIndex < 0 || newIndex >= currentColumns.length) return;
+      if (newIndex < 0 || newIndex >= localColumns.length) return;
 
-      const reordered = [...currentColumns];
-      [reordered[index], reordered[newIndex]] = [reordered[newIndex], reordered[index]];
-      setLocalColumns(reordered);
+      const order = localColumns.map((c) => c.id);
+      [order[index], order[newIndex]] = [order[newIndex], order[index]];
 
       try {
-        await reorderColumns.mutateAsync(reordered.map((c) => c.id));
+        await reorderColumns.mutateAsync(order);
       } catch (error) {
-        setLocalColumns(null);
         handleApiError(error, '필드 순서 변경에 실패했습니다.');
       }
     },
-    [localColumns, dataset.columns, reorderColumns]
+    [localColumns, reorderColumns]
   );
 
   const deleteColumnHandler = useCallback(async () => {
@@ -105,7 +105,7 @@ export function useColumnManager({
   );
 
   return {
-    localColumns: localColumns ?? dataset.columns,
+    localColumns,
     expandedColumnId,
     selectedColumn,
     editingColumnId,

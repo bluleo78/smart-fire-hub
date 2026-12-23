@@ -117,6 +117,13 @@ function tabsFor(storageType: 'TABLE' | 'DOCUMENT' | 'FILE' | undefined, rowSear
   return ['info', 'security', 'columns', 'data', ...(rowSearch !== false ? ['search'] : []), 'map', 'mapping', 'history'];
 }
 
+/** 활성 탭을 탭 줄의 보이는 자리로 끌어오고 그 탭을 돌려준다 — 탭이 바뀔 때와, 탭 이동을 취소해 초점을 되돌릴 때 함께 쓴다 */
+function revealActiveTab(tabsList: HTMLElement) {
+  const active = tabsList.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+  if (active) scrollIntoViewNearest(tabsList, active, 'x');
+  return active;
+}
+
 export default function DatasetDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -194,9 +201,7 @@ export default function DatasetDetailPage() {
   // 탭 바만 가로로 스크롤하고(이미 보이면 그대로) 본문 세로 스크롤은 건드리지 않는다. scroll-px-10 이 페이드 폭만큼 여유를 둬 활성 탭이 페이드 밑에 숨지 않는다.
   // scrollIntoView 대신 — 이유는 scrollIntoViewNearest 참고(WD-530)
   useEffect(() => {
-    if (!tabsListEl) return;
-    const active = tabsListEl.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
-    if (active) scrollIntoViewNearest(tabsListEl, active, 'x');
+    if (tabsListEl) revealActiveTab(tabsListEl);
   }, [tabsListEl, activeTab]);
 
   // URL ?tab= 이 바뀌면(외부 링크 #170·뒤로 가기) 또는 유효 탭 집합이 바뀌면(데이터셋 로드 후 ?tab=documents 복원) activeTab 을 맞춘다.
@@ -767,6 +772,9 @@ export default function DatasetDetailPage() {
               columnsLeaveDeclinedRef.current = true;
               window.setTimeout(() => {
                 columnsLeaveDeclinedRef.current = false;
+                // 누른 탭에 남은 초점을 지금 탭으로 돌린다 — 다른 창에 다녀오면 브라우저가 focus 를 다시 보내고,
+                // Radix 탭은 focus 만으로도 탭을 바꾸려 해 누르지 않은 확인이 또 뜬다
+                if (tabsListEl) revealActiveTab(tabsListEl)?.focus({ preventScroll: true });
               }, 0);
               return;
             }
