@@ -290,6 +290,35 @@ test.describe('테넌트 목록', () => {
     await expect(page).toHaveURL(/\/tenants$/);
   });
 
+  // WD-1728: 리눅스는 가운데 버튼을 뗄 때 고른 글자(PRIMARY)를 포커스된 입력에 붙인다. 행이 mousedown 을 막아
+  // 포커스가 검색칸에 남으므로, mouseup 도 막지 않으면 검색어가 더럽혀진다.
+  test('고른 글자가 있어도 가운데 클릭이 검색칸에 붙이지 않는다 (WD-1728)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await stubWindowOpen(page);
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    const searchInput = page.getByPlaceholder('이름 또는 식별자로 검색...');
+    await searchInput.fill('nambu');
+    await expect(tenantLinks(page)).toHaveCount(1);
+
+    // 실제 마우스 드래그로 골라야 리눅스의 붙여넣기 원본(PRIMARY)이 채워진다.
+    const slugCell = page.getByRole('cell', { name: 'nambu', exact: true });
+    const box = (await slugCell.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 2, y, { steps: 5 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe('nambu');
+
+    await searchInput.focus();
+    await slugCell.click({ button: 'middle' });
+
+    expect(await readOpened(page)).toEqual([['/tenants/2', '_blank', 'noopener']]);
+    await expect(searchInput).toHaveValue('nambu');
+    await expect(searchInput).toBeFocused();
+  });
+
   test('일반 클릭은 기존처럼 같은 탭에서 상세로 이동한다 (WD-1275)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
     await mockApi(page, 'GET', '/api/platform/tenants/2', TENANTS[1]);

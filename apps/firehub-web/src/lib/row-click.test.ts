@@ -294,4 +294,27 @@ describe('rowClickProps (WD-1290)', () => {
     rowClickProps('/x/1', navigate).onMouseDown(mouse(link, tr, { button: 1 }));
     expect(preventDefault).not.toHaveBeenCalled();
   });
+
+  it('글자 칸 가운데 mouseup → preventDefault (고른 글자 붙여넣기 방지, WD-1728)', () => {
+    const { tr, span } = buildRow();
+    rowClickProps('/x/1', navigate).onMouseUp(mouse(span, tr, { button: 1 }));
+    expect(preventDefault).toHaveBeenCalled();
+  });
+
+  it('왼쪽·오른쪽 mouseup → preventDefault 안 불림 (WD-1728)', () => {
+    const { tr, span } = buildRow();
+    const props = rowClickProps('/x/1', navigate);
+    props.onMouseUp(mouse(span, tr, { button: 0 }));
+    props.onMouseUp(mouse(span, tr, { button: 2 }));
+    expect(preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('링크·버튼·포털 가운데 mouseup → preventDefault 안 불림 (WD-1728)', () => {
+    const { tr, link, button, portal } = buildRow();
+    const props = rowClickProps('/x/1', navigate);
+    props.onMouseUp(mouse(link, tr, { button: 1 }));
+    props.onMouseUp(mouse(button, tr, { button: 1 }));
+    props.onMouseUp(mouse(portal, tr, { button: 1 }));
+    expect(preventDefault).not.toHaveBeenCalled();
+  });
 });

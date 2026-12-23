@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -118,5 +118,24 @@ describe('테넌트 식별자 칸 말줄임 (WD-1644)', () => {
     const slugEl = screen.getByText(slug);
     expect(slugEl).toHaveClass('block', 'max-w-[16rem]', 'truncate');
     expect(slugEl).toHaveAttribute('title', slug);
+  });
+});
+
+describe('테넌트 행 가운데 버튼 떼기 (WD-1728)', () => {
+  it('칸에서는 mouseup 기본 동작을 막고 이름 링크에서는 막지 않는다 (WD-1728)', async () => {
+    // 고른 글자 붙여넣기는 리눅스에서만 일어나 E2E 는 다른 운영체제에서 거짓 통과한다 — 막는지 자체를 여기서 본다
+    listMock.mockResolvedValue({ data: [tenant({})] });
+    renderPage();
+    await advance(0);
+    /** 가운데(또는 지정) 버튼 mouseup 을 보내고 기본 동작이 막혔는지 돌려준다 */
+    const isPrevented = (el: Element, button = 1) => {
+      const event = createEvent.mouseUp(el, { button });
+      fireEvent(el, event);
+      return event.defaultPrevented;
+    };
+
+    expect(isPrevented(screen.getByText('hanbit'))).toBe(true);
+    expect(isPrevented(screen.getByText('hanbit'), 0)).toBe(false);
+    expect(isPrevented(screen.getByRole('link', { name: '한빛소방서' }))).toBe(false);
   });
 });

@@ -126,8 +126,17 @@ function wasDrag(e: { clientX?: number; clientY?: number }): boolean {
 }
 
 /**
+ * 행의 가운데 버튼 기본 동작을 막는다 — 누를 때(자동 스크롤)와 뗄 때(리눅스 붙여넣기) 같은 기준을 쓴다.
+ * 링크·입력 등 자체 동작이 있는 곳은 브라우저 기본 동작에 맡긴다.
+ */
+function blockMiddleDefault(e: React.MouseEvent<HTMLElement>): void {
+  if (e.button === 1 && !isRowClickExempt(e)) e.preventDefault();
+}
+
+/**
  * 목록 행(<TableRow>)에 펼칠 이벤트 속성. 가운데 클릭은 click 이 아닌 auxclick 으로 오고,
- * 가운데 버튼 자동 스크롤은 mousedown 에서 시작하므로 세 핸들러가 모두 필요하다(WD-1290).
+ * 가운데 버튼 자동 스크롤은 mousedown 에서 시작하므로 click·auxclick·mousedown 핸들러가 필요하고(WD-1290),
+ * 리눅스의 고른 글자 붙여넣기는 mouseup 에서 일어나므로 mouseup 핸들러도 필요하다(WD-1728).
  * @param path 상세 경로
  * @param navigate react-router useNavigate() 결과
  */
@@ -137,8 +146,12 @@ export function rowClickProps(path: string, navigate: (path: string) => void) {
     // 왼쪽 버튼은 누른 위치를 남겨 click 때 끌기였는지 가른다.
     onMouseDown: (e: React.MouseEvent<HTMLElement>) => {
       if (e.button === 0) leftDownAt = { x: e.clientX, y: e.clientY };
-      if (e.button === 1 && !isRowClickExempt(e)) e.preventDefault();
+      blockMiddleDefault(e);
     },
+    // 리눅스는 가운데 버튼을 뗄 때 고른 글자(primary selection)를 포커스된 입력에 붙인다. 위에서 mousedown 을 막아
+    // 포커스가 검색칸에 남으므로 검색어가 더럽혀진다(WD-1728). auxclick 을 막아도 붙여넣기는 일어나 mouseup 에서 막는다
+    // (막아도 auxclick 은 그대로 와서 새 탭은 열린다).
+    onMouseUp: blockMiddleDefault,
     // 왼쪽·수정키 클릭. 끌었을 때만 선택된 글자를 넘겨 복사하려는 드래그가 이동으로 바뀌지 않게 한다 —
     // 골라 둔 글자를 제자리에서 다시 누른 click 은 선택을 보지 않고 이동한다(WD-1290 리뷰).
     onClick: (e: React.MouseEvent<HTMLElement>) => {
