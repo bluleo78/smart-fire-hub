@@ -30,7 +30,7 @@ interface Extent {
   h: number;
 }
 
-/** 노드·엣지(양 끝이 모두 nodes 에 있는 것만)와 지금 보이는 영역으로 노드 좌표를 계산한다. */
+/** 노드·엣지(양 끝이 모두 nodes 에 있는 것만)와 배치할 영역(캔버스 크기)으로 노드 좌표를 계산한다. */
 export function computeSchemaBreadthfirst(
   nodes: LayoutNode[],
   edges: { source: string; target: string }[],
@@ -84,7 +84,7 @@ export function computeSchemaBreadthfirst(
   const orphans = nodes.filter((n) => !depthOf.has(n.id)).map((n) => n.id);
   if (orphans.length > 0) rows.unshift(orphans);
 
-  // 4) 줄·칸 간격 — 보이는 영역을 나눈 값과 가장 큰 노드 크기 중 큰 쪽(겹침 방지).
+  // 4) 줄·칸 간격 — 배치할 영역을 나눈 값과 가장 큰 노드 크기 중 큰 쪽(겹침 방지).
   const minDistance = nodes.reduce((max, n) => Math.max(max, n.w, n.h), 0);
   let avgW = -1;
   let avgH = -1;

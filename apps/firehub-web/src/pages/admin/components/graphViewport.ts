@@ -18,18 +18,23 @@ const EPSILON = 1e-6;
 
 /**
  * 상세 시트(aside)가 캔버스 아래쪽을 가린 높이(px) — 시트가 없거나 옆에 도킹돼 있으면 0(WD-1763).
- * 시트 전환은 CSS 컨테이너 쿼리가 정하므로, 같은 기준을 여기서 다시 계산하지 않고 적용된 스타일로 판단한다.
+ * 시트가 캔버스를 통째로 덮어도 0 이다 — 위로 남는 높이가 없으면 맞출 자리도 없어, 쓰는 쪽이 음수 높이로 계산하지 않고 캔버스 전체를 쓰게 한다(WD-1781).
+ * 시트 전환은 CSS 컨테이너 쿼리가 정하므로, 같은 기준을 여기서 다시 계산하지 않고 실제 놓인 자리로 판단한다.
+ * position 으로는 가를 수 없다 — 타입 상세 시트는 떠 있는 것이 래퍼 div 이고 aside 자신은 아니다(WD-1781).
  */
 export function sheetCoveredHeight(container: HTMLElement | null): number {
   // 상세는 탭 패널 밖의 형제라, 시트 배치의 기준인 캔버스 영역(OntologyPage 의 group/kg-canvas)에서 찾는다.
   const sheet = container?.closest('[class~="group/kg-canvas"]')?.querySelector('aside');
-  // 시트일 때만 캔버스 위에 떠 있다(absolute) — 옆에 도킹된 패널은 캔버스와 겹치지 않는다.
-  if (!container || !sheet || getComputedStyle(sheet).position !== 'absolute') return 0;
-  return Math.max(0, container.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top);
+  if (!container || !sheet) return 0;
+  const canvas = container.getBoundingClientRect();
+  const panel = sheet.getBoundingClientRect();
+  // 옆에 도킹된 패널은 캔버스 오른쪽 끝에서 시작해 겹치지 않는다(1px 은 소수 폭의 반올림 여유).
+  if (panel.left >= canvas.right - 1 || panel.top <= canvas.top) return 0;
+  return Math.max(0, canvas.bottom - panel.top);
 }
 
 /**
- * 상세 시트에 가리지 않은 위쪽 영역에 대상을 맞춘다. 시트가 없으면 cy.fit 과 같다(WD-1763).
+ * 상세 시트에 가리지 않은 위쪽 영역에 대상을 맞춘다. 가린 높이가 0 이면 cy.fit 과 같다(WD-1763).
  * cytoscape 의 fit 은 캔버스 전체만 기준으로 삼아, 그대로 쓰면 그래프 아래쪽이 시트 뒤로 간다.
  */
 export function fitAboveSheet(

@@ -10,6 +10,7 @@ import {
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
+import { waitFrames } from '../../fixtures/frames';
 import { expectWithin } from '../../fixtures/long-name-layout';
 import { evalCy, waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 import { expectLongValueTruncated } from '../../fixtures/table-layout';
@@ -2134,6 +2135,12 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     return bad;
   };
   const measureArea = async (page: Page) => (await page.getByTestId('instance-graph-panel').boundingBox())!;
+  // 창 폭 1100 에서 캔버스 영역 높이가 height(px)가 되게 창 높이를 바꾼다.
+  const setAreaHeight = async (page: Page, height: number) => {
+    const chrome = page.viewportSize()!.height - (await measureArea(page)).height;
+    await page.setViewportSize({ width: 1100, height: Math.round(chrome + height) });
+    await expect.poll(async () => Math.round((await measureArea(page)).height)).toBe(height);
+  };
   const areaWidth = async (page: Page) => (await measureArea(page)).width;
 
   test('1100px: 캔버스 영역이 좁으면 노드 상세가 아래 시트로 다 보이고 「닫기」로 닫힌다 (WD-1763)', async ({
@@ -2378,9 +2385,7 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
   test('낮은 창에서도 시트 위의 화면 조절 버튼이 잘리지 않는다 (WD-1763)', async ({ authenticatedPage: page }) => {
     const graph = await openExplore(page, { width: 1100, height: 760 });
     // 캔버스 영역 높이를 270px 로 — 65% 시트면 버튼 묶음(94px)이 들어갈 자리가 없다.
-    const chrome = 760 - (await measureArea(page)).height;
-    await page.setViewportSize({ width: 1100, height: Math.round(chrome + 270) });
-    await expect.poll(async () => Math.round((await measureArea(page)).height)).toBe(270);
+    await setAreaHeight(page, 270);
 
     await tapNode(page, graph.nodes[0].key);
     const drawer = page.getByTestId('node-detail-drawer');
@@ -2408,6 +2413,15 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
   test('1100px: 지식 모델 탭에 상태 배너가 있어도 타입 목록이 시트에 가리지 않는다 (WD-1763)', async ({
     authenticatedPage: page,
   }) => {
+    await openSchemaSheet(page);
+    const list = page.getByRole('group', { name: /^지식 모델 타입/ });
+    await list.locator('[data-graph-item]').first().focus();
+    await expect.poll(() => overlap(list, page.getByTestId('type-detail-panel'))).toBeLessThanOrEqual(1);
+  });
+
+  // WD-1781: 지식 모델 탭의 타입 상세 시트는 래퍼가 떠 있어, 캔버스 맞춤이 가린 높이를 0 으로 보고 그래프를 시트 뒤까지 펼쳤다.
+  // 지식 모델 탭을 초안 배너가 있는 상태로 열고 첫 타입의 상세 시트까지 띄운다.
+  async function openSchemaSheet(page: Page, options: { beforeOpen?: () => Promise<void> } = {}) {
     await page.setViewportSize({ width: 1100, height: 760 });
     await setupOntologyMocks(page);
     await mockApi(
@@ -2417,13 +2431,127 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
       createOntologySummaries().map((o) => ({ ...o, status: 'draft' as const })),
     );
     await page.goto('/knowledge-graph/model');
+    await waitForSchemaCanvas(page);
+    await options.beforeOpen?.();
+    await openFirstType(page);
+  }
+  async function openFirstType(page: Page) {
     const list = page.getByRole('group', { name: /^지식 모델 타입/ });
     await list.locator('[data-graph-item]').first().focus();
     await page.keyboard.press('Enter');
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+  }
+  // 보이는 그래프가 캔버스 위 끝이나 시트 위 끝을 넘은 길이(px) — 0 이하면 시트 위쪽 영역 안에 있다.
+  const schemaOverflow = (page: Page) =>
+    evalCy<number>(page, (cy) => {
+      const canvasTop = cy.container().getBoundingClientRect().top;
+      const sheetTop = document.querySelector('[data-testid="type-detail-panel"]')!.getBoundingClientRect().top;
+      const box = cy.elements().not('.filtered-out').renderedBoundingBox();
+      return Math.max(-box.y1, canvasTop + box.y2 - sheetTop);
+    });
+  const schemaView = (page: Page) =>
+    evalCy<{ zoom: number; x: number; y: number }>(page, (cy) => ({ zoom: cy.zoom(), x: cy.pan().x, y: cy.pan().y }));
+  const filteredCount = (page: Page) => evalCy<number>(page, (cy) => cy.elements('.filtered-out').length);
+  // 타입 필터 칩 하나를 끄고 캔버스에 반영될 때까지 기다린다.
+  const turnOffType = async (page: Page) => {
+    await page.getByTestId('type-filter-list').getByRole('button', { name: /^Equipment/ }).click();
+    await expect.poll(() => filteredCount(page)).toBeGreaterThan(0);
+  };
+
+  test('시트가 떠 있을 때 창 크기 변경과 필터 「전체」는 그래프를 시트 위쪽에 맞춘다 (WD-1781)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaSheet(page);
+    // 높은 창으로 바꾼다 — 낮으면 맞춘 배율이 하한(0.2) 바로 위라 글꼴 차이만으로도 하한에 눌릴 수 있다.
+    await page.setViewportSize({ width: 1090, height: 1000 });
+    await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+
+    // 거듭해도 배율이 점점 줄지 않는다 — 필터 반영·배치·맞춤은 한 작업이라 숨은 요소가 0 이면 맞춤까지 끝났다.
+    const zooms: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      await turnOffType(page);
+      await page.getByTestId('type-filter-panel').getByRole('button', { name: '전체', exact: true }).click();
+      await expect.poll(() => filteredCount(page)).toBe(0);
+      await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+      zooms.push((await schemaView(page)).zoom);
+    }
+    expect(zooms[2]).toBeGreaterThan(0.201); // 배율 하한(0.2)에 눌린 채 「같다」가 통과하지 않게
+    expect(Math.abs(zooms[2] - zooms[0])).toBeLessThanOrEqual(0.01);
+  });
+
+  test('390px 에서 칩의 「전체 보기」도 시트 위쪽에 맞춘다 (WD-1781)', async ({ authenticatedPage: page }) => {
+    await openSchemaSheet(page, { beforeOpen: () => turnOffType(page) });
+    await page.setViewportSize({ width: 390, height: 1100 });
+    // 크기 변경의 늦춘 맞춤이 끝난 뒤에 누른다 — 안 그러면 그 맞춤이 「전체 보기」의 맞춤을 덮어 가린다.
+    await expect.poll(() => evalCy<number>(page, (cy) => cy.width())).toBeLessThanOrEqual(390);
+    await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+
+    await page.getByTestId('active-type-filter-chip').getByRole('button', { name: '전체 보기' }).click();
+    await expect.poll(() => filteredCount(page)).toBe(0);
+    await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+    expect((await schemaView(page)).zoom).toBeGreaterThan(0.201); // 하한에 눌려 우연히 든 것이 아니다
+  });
+
+  test('시트를 닫으면 그래프를 다시 전체에 맞추고, 화면을 움직였으면 그대로 둔다 (WD-1781)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaSheet(page);
     const panel = page.getByTestId('type-detail-panel');
-    await expect(panel).toBeVisible();
-    await list.locator('[data-graph-item]').first().focus();
-    await expect.poll(() => overlap(list, panel)).toBeLessThanOrEqual(1);
+    const close = page.getByRole('button', { name: '상세 패널 닫기' });
+
+    await page.setViewportSize({ width: 1090, height: 700 });
+    await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+    const above = await schemaView(page);
+    await close.click();
+    await expect(panel).toHaveCount(0);
+    await expect.poll(async () => (await schemaView(page)).zoom).toBeGreaterThan(above.zoom);
+
+    // 시트에 맞춘 뒤 사용자가 화면을 옮겼으면 닫아도 건드리지 않는다.
+    await openFirstType(page);
+    await page.setViewportSize({ width: 1100, height: 760 });
+    await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+    await evalCy(page, (cy) => {
+      cy.panBy({ x: 30, y: 0 });
+    });
+    const moved = await schemaView(page);
+    await close.click();
+    await expect(panel).toHaveCount(0);
+    await waitFrames(page, 20);
+    expect(await schemaView(page)).toEqual(moved);
+  });
+
+  test('낮은 창에서 배너와 시트가 있어도 타입 목록의 초점 항목이 다 보인다 (WD-1781)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaSheet(page);
+    const list = page.getByRole('group', { name: /^지식 모델 타입/ });
+    const items = list.locator('[data-graph-item]');
+    // 높이가 넉넉하면 목록은 지금 자리(그래프 영역 위 끝 + 8px) 그대로다 — 배너를 덮지 않는다.
+    await items.first().focus();
+    const listTop = (await list.boundingBox())!.y;
+    expect(Math.abs(listTop - (await page.getByTestId('schema-graph').boundingBox())!.y - 8)).toBeLessThanOrEqual(1);
+
+    // 초점 항목이 목록 스크롤 상자를 벗어난 px, 목록이 시트·캔버스 영역 위 끝을 넘은 px 중 가장 큰 값(1 이하면 다 보인다).
+    const hidden = (item: Locator) =>
+      item.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const view = el.closest('ul')!.getBoundingClientRect();
+        const group = el.closest('[role="group"]')!.getBoundingClientRect();
+        const sheet = document.querySelector('[data-testid="type-detail-panel"]')!.getBoundingClientRect();
+        const area = document.querySelector('[data-testid="instance-graph-panel"]')!.getBoundingClientRect();
+        // 자리는 맞아도 배너·시트에 덮이거나 잘렸으면 그 점에 다른 요소가 잡힌다.
+        const covered = (y: number) => !el.closest('[role="group"]')!.contains(document.elementFromPoint(box.left + box.width / 2, y));
+        if (covered(box.top + box.height / 2) || covered(group.top + 2)) return Infinity;
+        return Math.max(view.top - box.top, box.bottom - view.bottom, group.bottom - sheet.top, area.top - group.top);
+      });
+    for (const height of [350, 270]) {
+      await setAreaHeight(page, height);
+      await items.first().focus();
+      await expect.poll(() => hidden(items.first())).toBeLessThanOrEqual(1);
+      await page.keyboard.press('End');
+      await expect(items.last()).toBeFocused();
+      await expect.poll(() => hidden(items.last())).toBeLessThanOrEqual(1);
+    }
   });
 });
 

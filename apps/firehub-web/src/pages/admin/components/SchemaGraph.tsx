@@ -18,7 +18,7 @@ import {
 import type { OntologySchema } from '@/types/ontology';
 
 import GraphKeyboardList from './GraphKeyboardList';
-import { fitVisible } from './graphViewport';
+import { fitVisible, sheetCoveredHeight } from './graphViewport';
 import CanvasInlineInput from './model-editor/CanvasInlineInput';
 import { buildStylesheet, FILTERED_OUT, SCHEMA_FILLING } from './schema-graph-stylesheet';
 import { computeSchemaBreadthfirst, LAYOUT_PADDING, LAYOUT_SPACING } from './schemaBreadthfirst';
@@ -71,6 +71,8 @@ interface Props {
   // 호출·확인 다이얼로그 오픈)는 OntologyPage의 몫이다.
   onRequestDeleteEntity?: (entityTypeId: number) => void;
   onRequestDeleteRelation?: (relationId: number) => void;
+  // WD-1781: 읽기 상세(타입 패널)가 열려 있는가 — 닫힐 때의 화면 맞춤에 쓴다.
+  detailOpen?: boolean;
   // 좌측 타입 필터 패널(TypeFilterPanel)이 공유하는 활성 타입 집합(#411) — null/미전달은 전체
   // 활성, 빈 Set 은 0개 선택(TypeFilterPanel/InstanceGraph와 동일한 WD-1641 규약)이다. 인스턴스 탭과 달리 이
   // 컴포넌트는 이전까지 이 prop을 받지 않아, 칩을 꺼도 스키마 캔버스만 변화가 없었다(#411 원인).
@@ -148,10 +150,12 @@ function asFilling<T extends object>(defs: T[]) {
 
 /**
  * 보이는(필터로 꺼지지 않은) 요소에 계층형(하향) 배치를 적용한다. 좌표는 computeSchemaBreadthfirst 가 내고(왜 내장 breadthfirst 가
- * 아닌지는 그 파일 참고), 적용은 cytoscape 의 preset 배치에 맡겨 spacingFactor·fit·layoutstart/layoutstop 이벤트가 그대로다.
- * fit=false 는 첫 채우기(WD-1722)가 화면 맞춤을 다음 작업으로 나눌 때 쓴다.
+ * 아닌지는 그 파일 참고), 적용은 cytoscape 의 preset 배치에 맡겨 spacingFactor·layoutstart/layoutstop 이벤트가 그대로다.
+ * 화면 맞춤은 여기서 하지 않는다 — 배치의 fit 은 상세 시트가 가린 높이를 몰라, 호출부가 뒤이어 맞춘다(WD-1781).
+ * 배치 영역은 지금 보이는 범위(cy.extent)가 아니라 캔버스 크기다 — 시트 위쪽에 작게 맞춘 배율이 다음 배치의 영역을 키워,
+ * 되풀이하면 간격이 점점 벌어지고 배율이 하한(minZoom)에 걸린다.
  */
-function layoutUnfiltered(cy: cytoscape.Core, fit: boolean) {
+function layoutUnfiltered(cy: cytoscape.Core) {
   // ':visible' 로 고르지 않는다 — 점진 채우기(WD-1722) 도중의 노드는 아직 가려져 있어(visibility:hidden) 빠진다.
   const eles = cy.elements().not(`.${FILTERED_OUT}`);
   const nodes = eles.nodes();
@@ -164,15 +168,14 @@ function layoutUnfiltered(cy: cytoscape.Core, fit: boolean) {
       return { id: n.id(), w, h, boxW: box.w, boxH: box.h, isRoot: roots.has(n) };
     }),
     eles.edges().map((e) => ({ source: e.source().id(), target: e.target().id() })),
-    cy.extent(),
+    { x1: 0, y1: 0, w: cy.width(), h: cy.height() },
   );
   eles
     .layout({
       name: 'preset',
       positions: (n: cytoscape.NodeSingular) => positions.get(n.id()),
       spacingFactor: LAYOUT_SPACING,
-      padding: LAYOUT_PADDING,
-      fit,
+      fit: false,
     } as unknown as cytoscape.LayoutOptions)
     .run();
 }
@@ -226,6 +229,7 @@ export default function SchemaGraph({
   onRequestDeleteEntity,
   onRequestDeleteRelation,
   activeTypes,
+  detailOpen = false,
   onResetTypes,
   resetFocusRef,
   palette,
@@ -251,6 +255,14 @@ export default function SchemaGraph({
   // 객체로 감싸는 이유: undefined·0 같은 falsy 값이 던져져도 「오류 있음」으로 판별하기 위해.
   // elements 는 오류를 낸 요소 묶음 — 요소가 바뀌면 옛 오류로 보고 무시한다(새 요소로 다시 그려 본다).
   const [elementError, setElementError] = useState<{ error: unknown; elements: unknown } | null>(null);
+  // WD-1781: 상세 시트 위쪽에 맞춘 직후의 배율·이동(시트 없이 맞췄으면 null). 아래 detailOpen effect 가 쓴다.
+  const sheetFitRef = useRef<{ zoom: number; pan: cytoscape.Position } | null>(null);
+  // 화면 맞춤은 모두 이 함수를 거친다. cy 인스턴스를 만드는 effect 가 쓰므로 참조가 바뀌지 않아야 한다.
+  const fitToView = useCallback((cy: cytoscape.Core) => {
+    fitVisible(cy, LAYOUT_PADDING, FILTERED_OUT);
+    // cy.pan() 은 내부 객체를 그대로 돌려줘 뒤의 이동이 값을 바꾸므로 복사해 둔다.
+    sheetFitRef.current = sheetCoveredHeight(cy.container()) > 0 ? { zoom: cy.zoom(), pan: { ...cy.pan() } } : null;
+  }, []);
   // tap 핸들러가 최신 콜백을 참조하도록 ref로 보관(핸들러는 mount 시 1회만 바인딩).
   const onTypeClickRef = useRef(onTypeClick);
   const editingRef = useRef(editing);
@@ -634,7 +646,7 @@ export default function SchemaGraph({
           // 요소 반영이 대기 중이면 캔버스가 비었거나 직전 스키마다 — 곧 도는 배치가 fit 하므로 건너뛴다(WD-1699).
           if (c.destroyed() || layoutPendingRef.current) return;
           // 필터로 숨은 요소는 제외하고 보이는 요소만 맞춘다(WD-1281)
-          fitVisible(c, LAYOUT_PADDING, FILTERED_OUT); // 디바운스 후 여백 포함 재맞춤
+          fitToView(c); // 디바운스 후 여백 포함 재맞춤
         }, 150);
       });
     });
@@ -650,8 +662,8 @@ export default function SchemaGraph({
       cy.destroy();
       cyRef.current = null;
     };
-    // 생성은 1회만 — 요소/스타일은 별도 effect에서 갱신한다.
-  }, []);
+    // 생성은 1회만 — 요소/스타일은 별도 effect에서 갱신한다. fitToView 는 참조가 바뀌지 않는다.
+  }, [fitToView]);
 
   // Delete 키 삭제(S3 Task 4) — 캔버스는 aria-hidden canvas라 포커스 대상이 아니므로(cytoscape
   // tap으로 노드/엣지를 "선택"할 뿐 실제 DOM 포커스는 옮기지 않는다) 키 리스너를 document에 건다.
@@ -831,7 +843,8 @@ export default function SchemaGraph({
           // 대기 중에 바뀐 필터는 필터 effect 가 건너뛰고 여기에 맡긴다.
           release();
           applyFilter(cy, isTypeActiveRef.current);
-          layoutUnfiltered(cy, true);
+          layoutUnfiltered(cy);
+          fitToView(cy);
           applySelection(cy, selectedRef.current);
           filledOntologyRef.current = ontologyId;
         }),
@@ -870,7 +883,7 @@ export default function SchemaGraph({
         place(cy);
         return;
       }
-      fitVisible(cy, LAYOUT_PADDING, FILTERED_OUT);
+      fitToView(cy);
       release();
       applySelection(cy, selectedRef.current);
       filledOntologyRef.current = ontologyId;
@@ -882,7 +895,7 @@ export default function SchemaGraph({
       removeShown(cy);
       const isActive = isTypeActiveRef.current;
       applyFilter(cy, isActive);
-      layoutUnfiltered(cy, false);
+      layoutUnfiltered(cy);
       schedule((c) => fit(c, isActive));
     };
 
@@ -917,7 +930,7 @@ export default function SchemaGraph({
       cancelStep?.();
       release();
     };
-  }, [elements, applyFilter, deferCanvasWork, ontologyId]);
+  }, [elements, applyFilter, deferCanvasWork, ontologyId, fitToView]);
 
   // 필터 변경 → 숨김 클래스만 바꾸고 재배치. 첫 렌더·요소 변경과 같은 렌더에서는 요소 effect 의 예약이
   // 최신 필터를 읽어 적용하므로(layoutPendingRef) 여기서는 아무것도 하지 않는다(레이아웃 중복 방지).
@@ -931,9 +944,23 @@ export default function SchemaGraph({
       // 예약한 뒤 요소가 다시 바뀌었으면 요소 콜백에 맡긴다 — 여기서 돌면 곧 지울 옛 그래프를 배치해 두 번 돌게 된다.
       if (layoutPendingRef.current) return;
       applyFilter(cy, isTypeActive);
-      layoutUnfiltered(cy, true);
+      layoutUnfiltered(cy);
+      fitToView(cy);
     });
-  }, [isTypeActive, applyFilter, deferCanvasWork]);
+  }, [isTypeActive, applyFilter, deferCanvasWork, fitToView]);
+
+  // WD-1781: 상세를 닫으면 시트 위쪽에 맞춰 둔 화면을 전체에 다시 맞춘다 — 그사이 사용자가 확대·이동했으면 그대로 둔다.
+  // effect 는 시트가 DOM 에서 빠진 뒤에 돌아 가린 높이가 0 이다. 요소 반영이 대기 중이면 곧 도는 배치에 맡긴다.
+  useEffect(() => {
+    if (detailOpen) return;
+    const fitted = sheetFitRef.current;
+    sheetFitRef.current = null;
+    const cy = cyRef.current;
+    if (!fitted || !cy || layoutPendingRef.current) return;
+    const pan = cy.pan();
+    if (cy.zoom() !== fitted.zoom || pan.x !== fitted.pan.x || pan.y !== fitted.pan.y) return;
+    fitToView(cy);
+  }, [detailOpen, fitToView]);
 
   // read 모드에서는 cy의 tap-자체선택을 꺼 둔다(리뷰 MIN-3) — cytoscape는 autounselectify가 꺼져
   // 있으면(기본값) tap만으로도 스스로 :selected를 건다. 노드는 read 모드에서 드릴다운으로 TabsContent가
