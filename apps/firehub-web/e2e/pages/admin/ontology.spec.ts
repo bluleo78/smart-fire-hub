@@ -2653,6 +2653,12 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     openType(page, typeList(page).getByRole('button', { name: `${type} — ` }));
   // WD-1825: 노드가 시트를 벗어난 순간은 아직 이동 도중일 수 있어, 이동이 끝난 뒤에 다음 조작·측정을 한다.
   const settleMove = (page: Page) => expect.poll(() => evalCy<boolean>(page, (cy) => cy.animated())).toBe(false);
+  // 이동을 느리게 해, 다음 조작을 할 때 아직 이동 도중이게 한다.
+  const slowMove = (page: Page) =>
+    evalCy(page, (cy) => {
+      const animate = cy.animate.bind(cy);
+      cy.animate = (props: unknown) => animate(props, { duration: 15_000 });
+    });
   // 그 타입의 노드가 캔버스 위 끝이나 시트 위 끝을 넘은 길이(px) — 0 이하면 다 보인다.
   const nodeOverflow = async (page: Page, type: string) => {
     const boxes = await evalCy<Record<string, { y1: number; y2: number }>>(page, (cy) => {
@@ -2718,8 +2724,21 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     const moved = await schemaView(page);
     await pickType(page, type);
     await expect.poll(() => nodeOverflow(page, type)).toBeLessThanOrEqual(0.5);
+    // WD-1836: 사용자는 보통 이동이 끝난 뒤 닫는다 — 끝난 자리가 우리가 옮긴 자리인지 비교하는 길을 확실히 거치게 한다.
+    await settleMove(page);
+    expect((await schemaView(page)).y).not.toBe(moved.y);
     await closeTypeSheet(page);
     await expect.poll(async () => Math.abs((await schemaView(page)).y - moved.y)).toBeLessThanOrEqual(0.5);
+    expect((await schemaView(page)).zoom).toBe(moved.zoom);
+
+    // 이동 도중에 닫아도 이동을 멈추고 확대해 둔 화면으로 돌아온다.
+    await slowMove(page);
+    await pickType(page, type);
+    await expect.poll(async () => Math.abs((await schemaView(page)).y - moved.y)).toBeGreaterThan(5);
+    expect(await evalCy<boolean>(page, (cy) => cy.animated())).toBe(true);
+    await closeTypeSheet(page);
+    await settleMove(page);
+    expect(Math.abs((await schemaView(page)).y - moved.y)).toBeLessThanOrEqual(0.5);
     expect((await schemaView(page)).zoom).toBe(moved.zoom);
   });
 
@@ -2730,11 +2749,8 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     await settleFit(page);
     const fresh = await schemaView(page);
     const [low, top] = [await lowestType(page), await highestType(page)];
-    // 이동을 느리게 해, 맨 위 타입까지 시트 위로 나온 뒤 두 번째로 고를 때 아직 도중이게 한다.
-    await evalCy(page, (cy) => {
-      const animate = cy.animate.bind(cy);
-      cy.animate = (props: unknown) => animate(props, { duration: 15_000 });
-    });
+    // 맨 위 타입까지 시트 위로 나온 뒤 두 번째로 고를 때 아직 도중이게 한다.
+    await slowMove(page);
     await pickType(page, low);
     await expect.poll(() => nodeOverflow(page, top)).toBeLessThan(0);
     expect(await evalCy<boolean>(page, (cy) => cy.animated())).toBe(true);
