@@ -52,7 +52,8 @@ interface Props {
   // false)으로 API 계층을 이 컴포넌트 밖(OntologyPage)에 둔다. 브리프 원안의 동기 시그니처
   // (`onCreateEntityAt?: (position) => void`)는 낡았다 — 이름 없이는 addEntityType을 부를 수 없다
   // (Task 2가 onConnect를 같은 이유로 이미 이 형태로 고쳤다).
-  onRenameEntity?: (entityTypeId: number, nextName: string) => Promise<boolean>;
+  // currentName 은 입력을 열 때 보인 이름 — 그사이 남이 바꿨는지 가르는 기준값이다(WD-1734).
+  onRenameEntity?: (entityTypeId: number, nextName: string, currentName: string) => Promise<boolean>;
   onCreateEntityAt?: (name: string) => Promise<boolean>;
   // Delete 키 삭제(S3 Task 4) — 확인 여부(타입은 확인 다이얼로그, 관계는 즉시)가 OntologyPage마다
   // 다르고 그 다이얼로그(DeleteTypeConfirm)도 API 계층 안에 있으므로, 이 컴포넌트는 "삭제해 달라"는
@@ -1038,7 +1039,7 @@ export default function SchemaGraph({
       return;
     }
     setSubmitting(true);
-    void rename(pendingRename.entityTypeId, value)
+    void rename(pendingRename.entityTypeId, value, pendingRename.currentName)
       .then((ok) => {
         // 실패 시 pendingRename을 유지한다 — handleConnectCommit과 동일한 이유(사용자가 친 이름을
         // 잃지 않고 재시도할 수 있어야 한다). 서버 중복 검사 실패(#302류 동시 편집 레이스)가 여기

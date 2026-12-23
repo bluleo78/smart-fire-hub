@@ -8,7 +8,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { type OntologyElementMutations, useOntologyMappingUsage } from '@/hooks/queries/useOntologyElement';
+import {
+  type OntologyElementMutations,
+  type UpdateOptions,
+  useOntologyMappingUsage,
+} from '@/hooks/queries/useOntologyElement';
 import { type ReportDirty,useDirtyAggregator } from '@/hooks/useUnsavedChangesGuard';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countTypeNodes } from '@/lib/ontology-type-nodes';
@@ -91,8 +95,8 @@ interface PropertyRowProps {
       // WD-1671: 이 칸에서 마지막으로 본 서버 값 — 서버가 지금 값과 비교해 다르면 409 충돌이다.
       expected?: { name?: string; description?: string; dataType?: string; unit?: string };
     },
-    // WD-1671: 충돌 창 「다시 불러오기」 뒤 그 칸 입력값을 서버 값으로 맞추는 콜백.
-    opts?: { onReload?: () => void },
+    // WD-1671·WD-1734: 충돌 창 「다시 불러오기」 뒤 입력값 맞춤과 「값을 들고 있음」 알림.
+    opts?: UpdateOptions,
   ) => unknown;
   onDelete: (propertyId: number) => void;
   // WD-129: 이 속성을 쓰는 데이터셋 매핑 — 있으면 삭제 확인 창이 안내하고 삭제를 막는다(서버도 409 로 거부).
@@ -118,19 +122,19 @@ const PropertyRow = memo(function PropertyRow({
 }: PropertyRowProps) {
   const nameField = useAutosaveText(
     property.name,
-    (name, { baseline, reset }) =>
-      onUpdate(property.id, { name, expected: { name: baseline } }, { onReload: reset }),
+    (name, { baseline, options }) =>
+      onUpdate(property.id, { name, expected: { name: baseline } }, options),
     (name) => validatePropertyName(name, entityType, existingNames, property.name),
     true, // trim(M-1) — 검증(validatePropertyName)의 예약어/중복 비교가 trim된 값 기준이므로 전송도 맞춘다.
   );
   // 단위는 PATCH 3-값 의미론(types/ontology.ts의 UpdatePropertyRequest 주석 참고: null=변경 없음,
   // ''=지우기)이라 빈 문자열을 그대로 커밋해야 "지우기"가 된다 — 다른 텍스트 필드처럼 값 그대로
   // onUpdate에 실어 보낸다.
-  const unitField = useAutosaveText(property.unit ?? '', (unit, { baseline, reset }) =>
-    onUpdate(property.id, { unit, expected: { unit: baseline } }, { onReload: reset }),
+  const unitField = useAutosaveText(property.unit ?? '', (unit, { baseline, options }) =>
+    onUpdate(property.id, { unit, expected: { unit: baseline } }, options),
   );
-  const descriptionField = useAutosaveText(property.description, (description, { baseline, reset }) =>
-    onUpdate(property.id, { description, expected: { description: baseline } }, { onReload: reset }),
+  const descriptionField = useAutosaveText(property.description, (description, { baseline, options }) =>
+    onUpdate(property.id, { description, expected: { description: baseline } }, options),
   );
 
   // (#484) 이 행의 세 필드 중 하나라도 dirty면 부모에 OR로 보고한다. property.id가 key라
@@ -462,16 +466,16 @@ function EditEntityForm({
 
   const typeField = useAutosaveText(
     entity.type,
-    (type, { baseline, reset }) =>
-      mutations.updateEntityType(entity.id, { type, expected: { type: baseline } }, { onReload: reset }),
+    (type, { baseline, options }) =>
+      mutations.updateEntityType(entity.id, { type, expected: { type: baseline } }, options),
     (type) => validateEntityTypeName(type, existingTypeNames, entity.type),
     true, // trim(M-1) — validateEntityTypeName도 trim 기준으로 검증하므로 전송도 맞춘다.
   );
-  const descriptionField = useAutosaveText(entity.description, (description, { baseline, reset }) =>
-    mutations.updateEntityType(entity.id, { description, expected: { description: baseline } }, { onReload: reset }),
+  const descriptionField = useAutosaveText(entity.description, (description, { baseline, options }) =>
+    mutations.updateEntityType(entity.id, { description, expected: { description: baseline } }, options),
   );
-  const namingField = useAutosaveText(entity.naming, (naming, { baseline, reset }) =>
-    mutations.updateEntityType(entity.id, { naming, expected: { naming: baseline } }, { onReload: reset }),
+  const namingField = useAutosaveText(entity.naming, (naming, { baseline, options }) =>
+    mutations.updateEntityType(entity.id, { naming, expected: { naming: baseline } }, options),
   );
 
   // (#484) 타입명/설명/명명규칙 3필드 + 속성 행들(가변 개수)의 dirty를 한데 OR-합산한다.

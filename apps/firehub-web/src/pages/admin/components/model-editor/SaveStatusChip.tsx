@@ -5,9 +5,8 @@ import type { SaveState } from '@/hooks/queries/useOntologyElement';
 
 interface Props {
   state: SaveState;
-  /** 마지막 실패 뮤테이션 재시도(Task 4). state==='error'일 때만 의미 있게 노출한다 —
-   * 훅의 retry는 saveState==='error'와 항상 함께 붙어 있으므로(useOntologyElement.ts 참고)
-   * 다른 상태에서 넘어와도 버튼 자체를 그리지 않아 무해하다. */
+  /** 다시 보내면 될 실패를 모두 다시 보낸다(WD-1734). 보낼 것이 없는 오류(404·고르지 않은 충돌 등)면 넘어오지 않고,
+   * state==='error' 가 아니면 넘어와도 버튼을 그리지 않는다. */
   onRetry?: () => void;
 }
 

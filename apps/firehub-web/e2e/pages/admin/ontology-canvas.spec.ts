@@ -671,7 +671,8 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
     await input.press('Enter');
 
     const req = await capture.waitForRequest();
-    expect(req.payload).toEqual({ type: '사건유형' });
+    // 기준값이 없으면 나중의 「재시도」가 그사이 남이 바꾼 이름을 경고 없이 덮는다(WD-1734)
+    expect(req.payload).toEqual({ type: '사건유형', expected: { type: 'Incident' } });
 
     await expect(input).toHaveCount(0);
     // 요소 재생성은 다음 페인트 뒤다(WD-1699) — 새 라벨이 올라올 때까지 poll 한다.
