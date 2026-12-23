@@ -68,6 +68,7 @@ import { GRAPH_FRESHNESS_SLOT_CLASS, GraphFreshnessControl } from './components/
 import InstanceGraph from './components/InstanceGraph';
 import DeleteTypeConfirm from './components/model-editor/DeleteTypeConfirm';
 import EntityInspector from './components/model-editor/EntityInspector';
+import { InspectorPendingContext } from './components/model-editor/inspectorPendingContext';
 import MappingUsageWarning from './components/model-editor/MappingUsageWarning';
 import ModelOutline, { ModelOutlineRail } from './components/model-editor/ModelOutline';
 import RelationEdgeImpact from './components/model-editor/RelationEdgeImpact';
@@ -2309,28 +2310,30 @@ export default function OntologyPage() {
                 inert={inspectorPending}
                 className="aria-busy:pointer-events-none aria-busy:opacity-60"
               >
-                <ModelInspectorContent
-                  schema={selectedSchema}
-                  view={deferredInspectorView}
-                  hasContent={inspectorHasContent}
-                  // elementMutations 를 그대로 넘긴다 — 제출 토큰은
-                  // onSubmitStart/onEntityCreated·onRelationCreated 경로가 맡는다.
-                  mutations={elementMutations}
-                  graph={countGraph}
-                  status={selectedOntology?.status}
-                  restoreFocusRef={editorFocusRestoreRef}
-                  onDeleted={clearModelSelection}
-                  onRelationCreated={handleRelationCreated}
-                  onEntityCreated={handleEntityCreated}
-                  onRelationSubmitStart={beginRelationSubmit}
-                  onEntitySubmitStart={beginEntitySubmit}
-                  onCancelRelation={cancelCreatingRelation}
-                  onCancelEntity={cancelCreatingEntity}
-                  onCreateRequestStart={rememberInspectorFocus}
-                  onCreateFailed={clearInspectorFocusMark}
-                  onEntityDirtyChange={makeModelDirtyReporter('entity')}
-                  onRelationDirtyChange={makeModelDirtyReporter('relation')}
-                />
+                <InspectorPendingContext value={inspectorPending}>
+                  <ModelInspectorContent
+                    schema={selectedSchema}
+                    view={deferredInspectorView}
+                    hasContent={inspectorHasContent}
+                    // elementMutations 를 그대로 넘긴다 — 제출 토큰은
+                    // onSubmitStart/onEntityCreated·onRelationCreated 경로가 맡는다.
+                    mutations={elementMutations}
+                    graph={countGraph}
+                    status={selectedOntology?.status}
+                    restoreFocusRef={editorFocusRestoreRef}
+                    onDeleted={clearModelSelection}
+                    onRelationCreated={handleRelationCreated}
+                    onEntityCreated={handleEntityCreated}
+                    onRelationSubmitStart={beginRelationSubmit}
+                    onEntitySubmitStart={beginEntitySubmit}
+                    onCancelRelation={cancelCreatingRelation}
+                    onCancelEntity={cancelCreatingEntity}
+                    onCreateRequestStart={rememberInspectorFocus}
+                    onCreateFailed={clearInspectorFocusMark}
+                    onEntityDirtyChange={makeModelDirtyReporter('entity')}
+                    onRelationDirtyChange={makeModelDirtyReporter('relation')}
+                  />
+                </InspectorPendingContext>
               </div>
             </div>
           )}

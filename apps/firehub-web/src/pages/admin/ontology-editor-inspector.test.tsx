@@ -8,7 +8,25 @@ vi.mock('cytoscape-expand-collapse', async () => (await import('@/test/cytoscape
 vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
+// WD-1742: 닫힌 Select 의 목록은 문서 밖 조각에 그려져 화면 조회로는 생겼는지 알 수 없다 — 마운트된 항목 수를 값별로 센다.
+// 실제 컴포넌트를 그대로 그리고 세기만 한다.
+const mountedSelectItems = vi.hoisted(() => new Map<string, number>());
+vi.mock('@/components/ui/select', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/ui/select')>();
+  const { createElement, useEffect } = await import('react');
+  return {
+    ...actual,
+    SelectItem: (props: Parameters<typeof actual.SelectItem>[0]) => {
+      useEffect(() => {
+        mountedSelectItems.set(props.value, (mountedSelectItems.get(props.value) ?? 0) + 1);
+        return () => void mountedSelectItems.set(props.value, (mountedSelectItems.get(props.value) ?? 0) - 1);
+      }, [props.value]);
+      return createElement(actual.SelectItem, props);
+    },
+  };
+});
 
+import { cytoscapeFakeState } from '@/test/cytoscapeFake';
 import type { OntologyRecord } from '@/test/msw/ontologyHandlers';
 
 import {
@@ -262,6 +280,85 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     // 요청이 나간 것만으로는 캐시가 properties 에서 걸러냈는지 증명하지 않는다(M-1)
     await waitFor(() => expect(screen.queryByTestId('property-row-1')).not.toBeInTheDocument());
     await expectDeletedStatus();
+  });
+
+  it('속성 삭제 버튼은 확인 창을 여는 버튼으로 알려지고, 취소 뒤 다시 열 수 있다(WD-1742)', async () => {
+    const { user } = await openEntity(4);
+    const button = within(screen.getByTestId('property-row-1')).getByRole('button', { name: 'Damage 속성 삭제' });
+    expect(button).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    await user.click(button);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    await user.click(button);
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it('자료형 칸은 초점을 받기 전에는 목록을 만들지 않지만 값은 보인다(WD-1742)', async () => {
+    const { user } = await openEntity(4);
+    const trigger = within(screen.getByTestId('property-row-1')).getByRole('combobox', { name: 'Damage 속성 타입' });
+    expect(trigger).toHaveTextContent('number');
+    // 아래 「새 속성」 폼의 목록만 있다 — 속성 행의 목록은 아직 없다
+    expect(mountedSelectItems.get('date')).toBe(1);
+    act(() => trigger.focus());
+    await waitFor(() => expect(mountedSelectItems.get('date')).toBe(2));
+    await user.click(trigger);
+    const options = await screen.findAllByRole('option');
+    expect(options.map((o) => o.textContent)).toEqual(['text', 'number', 'date']);
+  });
+
+  it('속성을 추가해도 캔버스 요소를 다시 만들지 않고, 타입 이름을 바꾸면 다시 만든다(WD-1742)', async () => {
+    const add = captureOntologyWrite('post', PROP, { body: createPropertyMutation({ id: 2, name: '진화시간', description: '', dataType: 'text', unit: '' }) });
+    const rename = captureOntologyWrite('patch', `${ET}/4`, {
+      body: createEntityTypeMutation({ id: 4, type: '피해', description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [] }),
+    });
+    cytoscapeFakeState.added.length = 0;
+    const { user } = await openEntity(4, [add.handler, rename.handler]);
+    // 캔버스 첫 채우기는 다음 페인트 뒤로 미뤄진다 — 끝난 뒤의 호출 수를 기준으로 삼는다
+    await waitFor(() => expect(cytoscapeFakeState.added.length).toBeGreaterThan(0));
+    await sleep(100);
+    const before = cytoscapeFakeState.added.length;
+
+    await fill(user, screen.getByLabelText('새 속성 이름'), '진화시간');
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    expect(await screen.findByTestId('property-row-2')).toBeInTheDocument();
+    await sleep(100); // 미뤄진 캔버스 작업(rAF → setTimeout)이 있다면 돌 시간
+    expect(cytoscapeFakeState.added.length).toBe(before);
+
+    await fill(user, field('타입 이름'), '피해');
+    await user.tab();
+    await waitFor(() => expect(screen.getByTestId('outline-entity-4')).toHaveTextContent('피해'));
+    await waitFor(() => expect(cytoscapeFakeState.added.length).toBeGreaterThan(before));
+  });
+
+  it('나눠 그리기가 끝난 뒤 추가한 속성은 빈 자리 상자를 거치지 않고 바로 나타난다(WD-1742)', async () => {
+    // 16개 = 처음 8개의 두 배 — 다 그린 뒤 표시 수를 고정하지 않으면 17번째 행이 한 박자 늦게 나온다
+    const properties = Array.from({ length: 16 }, (_, i) => ({
+      id: 100 + i,
+      name: `속성${i + 1}`,
+      description: '',
+      dataType: 'text' as const,
+      unit: null,
+    }));
+    const base = createOntologySchema();
+    const schema = { ...base, entities: base.entities.map((e) => (e.id === 4 ? { ...e, properties } : e)) };
+    const add = captureOntologyWrite('post', PROP, { body: createPropertyMutation({ id: 200, name: '진화시간', description: '', dataType: 'text', unit: null }) });
+    const { user } = await openEntity(4, [add.handler], { schemas: { 1: schema } });
+    await waitFor(() => expect(screen.getAllByTestId(/^property-row-/)).toHaveLength(16));
+    let sawPlaceholder = false;
+    const observer = new MutationObserver(() => {
+      sawPlaceholder ||= screen.queryByTestId('property-rows-placeholder') !== null;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    await fill(user, screen.getByLabelText('새 속성 이름'), '진화시간');
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    expect(await screen.findByTestId('property-row-200')).toBeInTheDocument();
+    observer.disconnect();
+    expect(sawPlaceholder).toBe(false);
   });
 
   it('「속성 추가」를 연타해도 두 번째 클릭은 요청을 보내지 않는다(이중 제출 가드)', async () => {
@@ -523,6 +620,18 @@ describe('온톨로지 편집기 — 관계 편집·삭제', () => {
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(2));
     expect(patch.requests[1]).toEqual({ description: '바뀐 설명', expected: { description: '사건이 발생한 장소' } });
+  });
+
+  it('관계명을 바꾸면 캔버스 요소를 다시 만든다(WD-1742)', async () => {
+    const patch = captureOntologyWrite('patch', `${REL}/1`, { body: happened('사건이 발생한 장소') });
+    cytoscapeFakeState.added.length = 0;
+    const { user } = await openRelation(1, [patch.handler]);
+    await waitFor(() => expect(cytoscapeFakeState.added.length).toBeGreaterThan(0));
+    await sleep(100);
+    const before = cytoscapeFakeState.added.length;
+    await fill(user, field('관계명'), 'HAPPENED_AT');
+    await user.tab();
+    await waitFor(() => expect(cytoscapeFakeState.added.length).toBeGreaterThan(before));
   });
 
   it('관계명을 비우면 PATCH 없이 로컬에서 막히고 aria-invalid 가 오류 문구에 이어진다', async () => {

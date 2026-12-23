@@ -21,9 +21,14 @@ export const REVEAL_BATCH = 25;
  * - 처음 또는 total 이 (지금 공개 수 + batch) 를 넘게 늘면 batch 개부터 시작해 total 까지 늘린다.
  *   공개 도중이든 끝난 뒤든 total 이 그만큼 늘면 이미 보이는 항목을 도로 숨기지 않고 지금 개수에서 이어간다.
  * - 줄거나 batch 이하로 조금 늘면(편집 추가·삭제) 즉시 total 로 맞춘다 — 사용자가 한 편집이 지연되면 안 된다.
+ * - paused 인 동안에는 다음 묶음을 공개하지 않고, 풀리면 이어서 공개한다 — 곧 버릴 목록을 채우느라 다음 화면이 늦지 않게(WD-1742).
  * - unmount 시 예약된 타이머를 정리한다.
  */
-export function useProgressiveReveal(total: number, batch = REVEAL_BATCH): { visibleCount: number; done: boolean } {
+export function useProgressiveReveal(
+  total: number,
+  batch = REVEAL_BATCH,
+  { paused = false }: { paused?: boolean } = {},
+): { visibleCount: number; done: boolean } {
   const [state, setState] = useState<RevealState>({ visible: Math.min(total, batch), total });
 
   // total 이 바뀐 렌더에서 바로 공개 수를 다시 정한다(효과로 미루면 한 프레임 어긋난 목록이 그려진다)
@@ -39,13 +44,13 @@ export function useProgressiveReveal(total: number, batch = REVEAL_BATCH): { vis
   const done = visibleCount >= total;
 
   useEffect(() => {
-    if (done) return;
+    if (done || paused) return;
     // 다음 묶음은 다음 매크로태스크에 공개 — 그 사이 브라우저가 그리기·입력을 처리한다
     const timer = setTimeout(() => {
       setState((prev) => ({ ...prev, visible: Math.min(prev.visible + batch, prev.total) }));
     }, 0);
     return () => clearTimeout(timer);
-  }, [done, visibleCount, batch]);
+  }, [done, paused, visibleCount, batch]);
 
   return { visibleCount, done };
 }
