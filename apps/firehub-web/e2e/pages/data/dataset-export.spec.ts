@@ -192,6 +192,51 @@ test.describe('데이터셋 상세 — 내보내기 다이얼로그', () => {
     await expect(page.getByText(/파일이 다운로드되었습니다/)).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('dialog')).not.toBeVisible({ timeout: 3000 });
   });
+
+  // 초점 이동은 Radix 초점 가두기와 맞물려 happy-dom 으로는 믿을 수 없어 실제 브라우저에서 본다
+  test('추정 조회가 거듭 실패하면 초점이 새 「다시 시도」로 돌아오고, 성공하면 내용이 나온다 (WD-1804)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupMocks(page);
+    // 앱의 자동 재시도가 있으므로 호출 수가 아니라 플래그로 성공·실패를 가른다. 지연은 로딩 화면이 그려질 틈을 준다
+    let succeed = false;
+    await page.route(
+      (url) => url.pathname === '/api/v1/datasets/1/export/estimate',
+      async (route) => {
+        if (succeed) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(estimateResponse) });
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+      },
+    );
+
+    await page.goto('/data/datasets/1');
+    await page.getByRole('tab', { name: '데이터' }).click();
+    await page.getByRole('button', { name: '내보내기' }).click();
+
+    const dialog = page.getByRole('dialog');
+    const alert = dialog.getByRole('alert');
+    const retry = dialog.getByRole('button', { name: '다시 시도' });
+    await expect(alert).toContainText('내보내기 정보를 불러오지 못했습니다.');
+
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(alert).toHaveCount(0);
+    await expect(alert).toBeVisible();
+    await expect(retry).toBeFocused();
+
+    // 다시 받는 동안 사용자가 다른 버튼으로 옮겼으면 초점을 빼앗지 않는다
+    const cancel = dialog.getByRole('button', { name: '취소' });
+    await page.keyboard.press('Enter');
+    await expect(alert).toHaveCount(0);
+    await cancel.focus();
+    await expect(alert).toBeVisible();
+    await expect(cancel).toBeFocused();
+
+    succeed = true;
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('group', { name: '포맷 선택' })).toBeVisible();
+    // 누른 버튼이 사라지면 초점은 대화상자에 남는다 — 창 밖(body)으로 떨어지지 않는다
+    await expect(dialog).toBeFocused();
+  });
 });
 
 /**

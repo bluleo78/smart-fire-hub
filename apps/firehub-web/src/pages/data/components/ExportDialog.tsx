@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Download, FileSpreadsheet, FileText, MapPin } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { exportsApi } from '../../../api/exports';
@@ -15,9 +15,19 @@ import {
   DialogTitle,
 } from '../../../components/ui/dialog';
 import { Skeleton } from '../../../components/ui/skeleton';
-import { handleApiError, handleApiErrorAsync } from '../../../lib/api-error';
+import { DelayedStatus } from '../../../components/ui/table-empty';
+import { offlineMessage, useOfflinePaused } from '../../../hooks/useOnlineStatus';
+import {
+  extractApiError,
+  handleApiError,
+  handleApiErrorAsync,
+  isForbiddenError,
+  isRetryableLoadError,
+} from '../../../lib/api-error';
 import { downloadBlob, localDateStamp } from '../../../lib/download';
 import { trackExportJob } from '../../../lib/export-job-tracking';
+import { isFocusDropped } from '../../../lib/focus-lost';
+import { cn } from '../../../lib/utils';
 import type { ExportFormat } from '../../../types/export';
 
 interface ExportDialogProps {
@@ -38,6 +48,53 @@ const FORMAT_OPTIONS: {
   { value: 'GEOJSON', label: 'GeoJSON', icon: MapPin },
 ];
 
+/**
+ * 추정 조회 실패 안내 (WD-1804) — 실패하면 제목과 꺼진 버튼만 남아 까닭도 다시 할 길도 없었다.
+ * 403 은 다시 해도 같은 권한 문제라 흐린 권한 안내만, 그 밖은 서버 사유를 보이고 다시 하면 나아질 수 있을 때만 「다시 시도」를 준다.
+ */
+function EstimateFailure({
+  error,
+  focusRetry,
+  onRetry,
+}: {
+  error: unknown;
+  /** 「다시 시도」를 누른 뒤의 실패인지 — 참이면 새 버튼으로 초점을 돌린다 */
+  focusRetry: boolean;
+  onRetry: () => void;
+}) {
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const forbidden = isForbiddenError(error);
+  const retryable = isRetryableLoadError(error);
+
+  // 다시 시도하는 동안 버튼이 사라지면 Radix 가 초점을 대화상자로 옮긴다 — 거기(또는 body)에 있을 때만 새 버튼으로 돌리고,
+  // 사용자가 「취소」 등으로 옮겼으면 그대로 둔다(WD-1804)
+  useEffect(() => {
+    if (!focusRetry) return;
+    const active = document.activeElement;
+    if (isFocusDropped(active) || active?.getAttribute('role') === 'dialog') retryRef.current?.focus();
+  }, [focusRetry]);
+
+  return (
+    <div className="flex flex-col items-center gap-3 py-6 text-center">
+      <DelayedStatus
+        role={forbidden ? 'status' : 'alert'}
+        // 가운데 정렬 세로 배치에서는 물려받은 줄바꿈이 최소 폭을 줄이지 못한다 — 공백 없는 긴 서버 문구가 창을 넘치지 않게 어디서든 끊는다
+        className={cn('text-sm [overflow-wrap:anywhere]', forbidden ? 'text-muted-foreground' : 'text-destructive')}
+      >
+        {forbidden
+          ? '이 데이터셋을 내보낼 권한이 없습니다. 관리자에게 권한을 요청하세요.'
+          : extractApiError(error, '내보내기 정보를 불러오지 못했습니다.')}
+      </DelayedStatus>
+      {/* 버튼은 DelayedStatus 밖에 둔다 — 안에 두면 지연 뒤 노드를 갈아 끼우며 초점이 끊긴다 */}
+      {retryable && (
+        <Button ref={retryRef} variant="outline" size="sm" onClick={onRetry}>
+          다시 시도
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function ExportDialog({
   open,
   onOpenChange,
@@ -55,7 +112,11 @@ export function ExportDialog({
   // 같은 렌더 안에서 두 번 불려도(빠른 연타·Enter 반복) 두 번째 호출을 막는 즉시 반영 플래그 —
   // state 는 다음 렌더까지 옛 값이라 클로저 가드만으로는 부족하다(WD-1343)
   const exportingRef = useRef(false);
+  // 「다시 시도」를 눌렀는지 — 다시 실패했을 때만 초점을 새 버튼으로 돌린다(WD-1804)
+  const [retried, setRetried] = useState(false);
   const reasonId = useId();
+  // 「포맷 선택」 글을 버튼 묶음의 이름으로 잇는 id (WD-1804)
+  const formatLabelId = useId();
 
   // 다이얼로그가 열릴 때(또는 다른 데이터셋으로 열 때)만 이전 선택·포맷을 버린다 — 남아 있으면 이유 없이 0개로 막힌 채 열린다.
   // 닫히는 순간(open=false)에는 초기화하지 않는다: 닫힘 애니메이션 동안 형식이 CSV 로 바뀌고 모든 컬럼이 다시 체크되는 모습이 보였다(리뷰 지적).
@@ -67,15 +128,18 @@ export function ExportDialog({
     if (open) {
       setSelectedColumns(null);
       setFormat('CSV');
+      setRetried(false);
     }
   }
 
-  const { data: estimate, isLoading } = useQuery({
+  const { data: estimate, error, isPending, isPaused, refetch } = useQuery({
     queryKey: ['export-estimate', datasetId, search],
     queryFn: () =>
       exportsApi.estimateExport(datasetId, search).then((r) => r.data),
     enabled: open,
   });
+  // 오프라인이면 조회가 멈춘 채 로딩도 실패도 아니다 — 빈 창 대신 연결 대기 안내를 보인다(WD-1804)
+  const { offline } = useOfflinePaused({ data: estimate, isPaused });
 
   // 체크 표시·토글 라벨·요청이 모두 따르는 단일 진실 — 건드리지 않았으면 전체 컬럼
   const allNames = estimate?.columns.map((c) => c.columnName) ?? [];
@@ -177,13 +241,8 @@ export function ExportDialog({
           <DialogDescription className="sr-only">데이터셋을 CSV, Excel 등 다양한 형식으로 내보냅니다.</DialogDescription>
         </DialogHeader>
 
-        {isLoading ? (
-          <div className="space-y-4 py-4">
-            <Skeleton className="h-5 w-32" />
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-32 w-full" />
-          </div>
-        ) : estimate ? (
+        {/* 받아 둔 내용이 있으면 재조회가 실패해도 지우지 않는다. 없으면 오프라인 대기 → 로딩 → 실패 순으로 가른다(WD-1804) */}
+        {estimate ? (
           <div className="space-y-4 py-2">
             {/* Row count */}
             <p className="text-sm text-muted-foreground">
@@ -205,8 +264,9 @@ export function ExportDialog({
 
             {/* Format selection */}
             <div className="space-y-2">
-              <p className="text-sm font-medium">포맷 선택</p>
-              <div className="flex gap-2">
+              <p id={formatLabelId} className="text-sm font-medium">포맷 선택</p>
+              {/* 선택은 색으로만 보였다 — 이름 있는 묶음과 aria-pressed 로 보조기술에도 알린다(WD-1804) */}
+              <div role="group" aria-labelledby={formatLabelId} className="flex gap-2">
                 {FORMAT_OPTIONS.map((opt) => {
                   const disabled =
                     opt.value === 'GEOJSON' && !estimate.hasGeometryColumn;
@@ -217,6 +277,7 @@ export function ExportDialog({
                       variant={selected ? 'default' : 'outline'}
                       size="sm"
                       disabled={disabled}
+                      aria-pressed={selected}
                       onClick={() => setFormat(opt.value)}
                       className="flex-1"
                     >
@@ -285,7 +346,26 @@ export function ExportDialog({
               </p>
             </div>
           </div>
-        ) : null}
+        ) : offline ? (
+          <DelayedStatus className="py-6 text-center text-sm text-muted-foreground">
+            {offlineMessage('내보내기 정보를')}
+          </DelayedStatus>
+        ) : isPending ? (
+          <div className="space-y-4 py-4">
+            <Skeleton className="h-5 w-32" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-32 w-full" />
+          </div>
+        ) : (
+          <EstimateFailure
+            error={error}
+            focusRetry={retried}
+            onRetry={() => {
+              setRetried(true);
+              void refetch();
+            }}
+          />
+        )}
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -293,7 +373,7 @@ export function ExportDialog({
           </Button>
           <Button
             onClick={handleExport}
-            disabled={isLoading || isExporting || !estimate || exportBlockReason !== null}
+            disabled={isExporting || !estimate || exportBlockReason !== null}
             aria-describedby={exportBlockReason ? reasonId : undefined}
           >
             <Download className="h-4 w-4" />
