@@ -12,8 +12,8 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
-import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
-import { expectCappedAt } from '@/test/screenAssertions';
+import { releaseHeldReload, reloadThenDismiss, reloadWithNewerFetch } from '@/test/heldReload';
+import { expectCappedAt, sleep } from '@/test/screenAssertions';
 import type { SavedQuery, UpdateSavedQueryRequest } from '@/types/analytics';
 
 import { createQueryResult, createSavedQuery, createSchemaInfo } from '../../../e2e/factories/analytics.factory';
@@ -543,6 +543,25 @@ describe('동시 편집 충돌 (WD-364)', () => {
     expect(within(saveDialog()).getByLabelText('설명')).toHaveValue('after-close');
     // 고치지 않은 편집기 SQL 도 옛 값 그대로다
     expect(await readEditorSql()).toContain('base_col');
+  });
+
+  it('「다시 불러오기」 중 더 새 조회가 있었으면 그것까지 읽은 뒤 창을 닫아, 닫은 뒤 친 SQL 이 남는다 (WD-1740)', async () => {
+    const server = versionedQueryServer();
+    const { user, queryClient } = await open(server);
+    await openSaveAndEdit(user, 'mine');
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await submit(user);
+    const conflict = await conflictDialog();
+    await reloadWithNewerFetch(user, conflict, `${API}/analytics/queries/1`, async () => {
+      // 그사이 또 저장됐고 화면의 조회도 새로 돌았다
+      server.otherTabSaves('third', 'SELECT 3 AS third_col');
+      await queryClient.invalidateQueries({ queryKey: ['analytics', 'queries', 1], exact: true });
+    });
+    await waitFor(async () => expect(await readEditorSql()).toContain('third_col'));
+
+    await editEditorSql({ append: ' -- typed' });
+    await sleep(50);
+    expect(await readEditorSql()).toBe('SELECT 3 AS third_col -- typed');
   });
 
   it('코드 없는 409(공유 쿼리 SQL 보호)는 충돌 창이 아니라 오류로 안내한다', async () => {

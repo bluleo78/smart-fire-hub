@@ -969,11 +969,12 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
         apiConnectionsApi.getById(connectionId).then((r) => r.data),
       );
     } catch (error) {
-      // 지워졌거나(404) 권한이 없으면(403) 창을 닫고, 상세 쿼리를 오류 상태로 만들어 목록 이동은 위 효과에 맡긴다(토스트도 거기서 한 번)
+      // 지워졌거나(404) 권한이 없으면(403) 상세 쿼리를 오류 상태로 만들어 목록 이동은 위 효과에 맡긴다(토스트도 거기서 한 번).
+      // 재조회가 끝날 때까지 창을 잠가 두고 먼저 닫지 않는다 — 닫으면 지워진 연결의 폼을 고칠 수 있다(WD-1740 리뷰 후속).
+      // 재조회가 404·403 이 아니면 아래처럼 창을 둔 채 알려 다시 누르게 한다
       if (isGoneError(error)) {
-        setConflictSection(null);
-        void refetch();
-        return;
+        const { error: detailError } = await refetch();
+        if (isGoneError(detailError)) return;
       }
       // 그 밖의 실패는 입력·창을 그대로 두고 여기서 토스트 한 번만 띄운다
       toast.error(LOAD_FAILED_MESSAGE, { id: REFETCH_FAILED_TOAST_ID });

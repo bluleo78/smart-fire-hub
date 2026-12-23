@@ -1,10 +1,32 @@
-import { type QueryKey, useQueryClient } from '@tanstack/react-query';
+import { type Query, type QueryKey, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
 import { useCloseGeneration } from './useCloseGeneration';
 
 /** 임시 조회 키를 호출마다 다르게 만드는 번호 — 진행 중인 앞선 다시 불러오기에 합쳐지지 않게 한다 */
 let reloadSequence = 0;
+
+/** 한 번의 다시 불러오기에서 읽는 최대 횟수 — 더 새 조회가 계속 끼어들어도 창이 끝없이 잠기지 않게 한다 */
+const MAX_READS = 3;
+
+/** 부른 때의 실제 쿼리 상태를 기준으로 잡고, 그 뒤에 더 새 조회·값이 생겼는지 알려 주는 함수를 돌려준다 */
+function watchNewer(findQuery: () => Query | undefined): () => boolean {
+  const before = findQuery();
+  const promiseBefore = before?.promise;
+  const updatesBefore = before?.state.dataUpdateCount ?? 0;
+  const invalidatedBefore = before?.state.isInvalidated ?? false;
+  // promise 는 조회를 새로 시작할 때만 바뀌어, 조회 전부터 돌던 것(취소만 한다)과 그 뒤 시작한 것이 갈린다.
+  // 조회 없이 무효화·직접 쓰기만 된 경우는 isInvalidated·dataUpdateCount 로 잡는다
+  return () => {
+    const query = findQuery();
+    if (!query) return false;
+    return (
+      query.promise !== promiseBefore ||
+      query.state.dataUpdateCount !== updatesBefore ||
+      (!invalidatedBefore && query.state.isInvalidated)
+    );
+  };
+}
 
 /**
  * 편집 충돌 창 「다시 불러오기」 공용 훅 (WD-1740).
@@ -18,7 +40,7 @@ let reloadSequence = 0;
 export function useConflictReload(open: boolean): {
   /** 「다시 불러오기」를 누른 때를 잡는다. isDismissed() 는 그 뒤 창이 닫힌 적이 있으면 true */
   capture: () => { isDismissed: () => boolean };
-  /** 최신 값을 (기본 재시도로) 받아 캐시에 쓰고 돌려준다. 그사이 창이 닫혔으면 캐시를 쓰지 않고(실패도 삼키고) undefined */
+  /** 최신 값을 (기본 재시도로) 받아 캐시에 쓰고 돌려준다. 읽는 사이 더 새 조회가 있었으면 그것까지 다시 읽는다. 그사이 창이 닫혔으면 캐시를 쓰지 않고(실패도 삼키고) undefined */
   fetchLatest: <T>(queryKey: QueryKey, queryFn: () => Promise<T>) => Promise<T | undefined>;
 } {
   const queryClient = useQueryClient();
@@ -33,48 +55,38 @@ export function useConflictReload(open: boolean): {
     async <T,>(queryKey: QueryKey, queryFn: () => Promise<T>): Promise<T | undefined> => {
       const { isDismissed } = capture();
       const findQuery = () => queryClient.getQueryCache().find({ queryKey, exact: true });
-      // 조회를 시작할 때의 실제 쿼리 상태 — 그 뒤에 더 새 조회·값이 생겼는지 가리는 기준
-      const before = findQuery();
-      const promiseBefore = before?.promise;
-      const updatesBefore = before?.state.dataUpdateCount ?? 0;
-      const invalidatedBefore = before?.state.isInvalidated ?? false;
-      // promise 는 조회를 새로 시작할 때만 바뀌어, 조회 전부터 돌던 것(취소만 한다)과 그 뒤 시작한 것이 갈린다.
-      // 조회 없이 무효화·직접 쓰기만 된 경우는 isInvalidated·dataUpdateCount 로 잡는다
-      const hasNewer = () => {
-        const query = findQuery();
-        if (!query) return false;
-        return (
-          query.promise !== promiseBefore ||
-          query.state.dataUpdateCount !== updatesBefore ||
-          (!invalidatedBefore && query.state.isInvalidated)
-        );
-      };
-      let latest: T;
-      try {
-        reloadSequence += 1;
-        // 닫혀도 요청이 끝날 때까지 기다린다 — 버튼 잠금이 유지돼 요청이 겹치지 않는다(WD-678)
-        latest = await queryClient.fetchQuery({
-          queryKey: ['conflict-reload', reloadSequence, ...queryKey],
-          queryFn: () => queryFn(),
-          staleTime: 0,
-          gcTime: 0,
-        });
-      } catch (error) {
-        // 닫은 뒤의 실패는 알릴 곳이 없으므로 삼킨다(토스트·목록 이동 방지)
+      for (let read = 1; ; read += 1) {
+        const hasNewer = watchNewer(findQuery);
+        let latest: T;
+        try {
+          reloadSequence += 1;
+          // 닫혀도 요청이 끝날 때까지 기다린다 — 버튼 잠금이 유지돼 요청이 겹치지 않는다(WD-678)
+          latest = await queryClient.fetchQuery({
+            queryKey: ['conflict-reload', reloadSequence, ...queryKey],
+            queryFn: () => queryFn(),
+            staleTime: 0,
+            gcTime: 0,
+          });
+        } catch (error) {
+          // 닫은 뒤의 실패는 알릴 곳이 없으므로 삼킨다(토스트·목록 이동 방지)
+          if (isDismissed()) return undefined;
+          throw error;
+        }
         if (isDismissed()) return undefined;
-        throw error;
+        // 취소가 상태를 되돌리므로 판정은 취소 전에 한다
+        const newerBeforeCancel = hasNewer();
+        // 진행 중이던 옛 조회가 뒤늦게 끝나 새 값을 덮지 않게 먼저 취소한다
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        if (isDismissed()) return undefined;
+        // 읽는 사이 더 새 조회가 있었으면 받은 값이 낡았을 수 있어 창을 연 채 다시 읽는다. 값을 돌려준 뒤 재조회하면
+        // 창이 닫힌 다음 새로 친 입력을 늦은 응답이 덮는다(WD-1740 리뷰 후속).
+        const newer = newerBeforeCancel || hasNewer();
+        if (newer && read < MAX_READS) continue;
+        queryClient.setQueryData<T>(queryKey, latest);
+        // 횟수를 다 썼으면 받은 값으로 끝내되 낡음 표시만 남긴다(바로 재조회하지 않는다) — 다음 저장이 낡은 기준이면 서버가 다시 충돌로 알린다
+        if (newer) void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+        return latest;
       }
-      if (isDismissed()) return undefined;
-      // 취소가 상태를 되돌리므로 판정은 취소 전에 한다
-      const newerBeforeCancel = hasNewer();
-      // 진행 중이던 옛 조회가 뒤늦게 끝나 새 값을 덮지 않게 먼저 취소한다
-      await queryClient.cancelQueries({ queryKey, exact: true });
-      if (isDismissed()) return undefined;
-      const newer = newerBeforeCancel || hasNewer();
-      queryClient.setQueryData<T>(queryKey, latest);
-      // 더 새 것을 덮었을 수 있으면 다시 읽는다 — 화면은 이미 받은 값으로 채우므로 기다리지 않는다
-      if (newer) void queryClient.invalidateQueries({ queryKey, exact: true });
-      return latest;
     },
     [capture, queryClient],
   );

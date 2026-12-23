@@ -166,18 +166,65 @@ describe('useConflictReload', () => {
     return { server, queryFn, unsubscribe };
   }
 
-  it('조회 중 무효화로 시작된 더 새 조회는 덮어쓴 뒤 다시 읽는다', async () => {
+  /** 다시 불러오기의 첫 응답만 붙들고, 다시 읽을 때는 지금 서버 값을 주는 조회 함수 */
+  function heldFirst(server: { value: string }) {
+    const first = deferred<string>();
+    const fetcher = vi.fn(async () => server.value).mockReturnValueOnce(first.promise);
+    return { first, fetcher };
+  }
+
+  it('조회 중 더 새 조회가 있었으면 다시 읽은 값을 돌려주고, 그 뒤에는 재조회하지 않는다', async () => {
     const { client, result } = setup();
-    const { server, unsubscribe } = observe(client);
-    const request = deferred<string>();
-    const latest = result.current.fetchLatest(KEY, () => request.promise);
+    const { server, queryFn, unsubscribe } = observe(client);
+    const { first, fetcher } = heldFirst(server);
+    const latest = result.current.fetchLatest(KEY, fetcher);
 
     server.value = '더 새 값';
     await client.invalidateQueries({ queryKey: KEY, exact: true });
-    request.resolve('최신 값');
+    const calls = queryFn.mock.calls.length;
+    first.resolve('최신 값');
 
-    await expect(latest).resolves.toBe('최신 값');
-    await waitFor(() => expect(client.getQueryData(KEY)).toBe('더 새 값'));
+    await expect(latest).resolves.toBe('더 새 값');
+    expect(client.getQueryData(KEY)).toBe('더 새 값');
+    // 창을 닫은 뒤 늦은 재조회가 새 입력을 덮지 않게, 돌려준 뒤에는 화면의 조회가 더 돌지 않는다
+    await new Promise((done) => setTimeout(done, 0));
+    expect(queryFn).toHaveBeenCalledTimes(calls);
+    expect(client.getQueryState(KEY)?.fetchStatus).toBe('idle');
+    unsubscribe();
+  });
+
+  it('다시 읽는 중에 닫으면 undefined 이고 캐시를 쓰지 않는다', async () => {
+    const { client, result, rerender } = setup();
+    const { server, unsubscribe } = observe(client);
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const fetcher = vi.fn<() => Promise<string>>().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const latest = result.current.fetchLatest(KEY, fetcher);
+    server.value = '더 새 값';
+    await client.invalidateQueries({ queryKey: KEY, exact: true });
+    first.resolve('최신 값');
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+
+    rerender({ open: false });
+    second.resolve('늦은 값');
+
+    await expect(latest).resolves.toBeUndefined();
+    expect(client.getQueryData(KEY)).toBe('더 새 값');
+    unsubscribe();
+  });
+
+  it('조회할 때마다 더 새 조회가 끼어들어도 정한 횟수만 읽고 끝낸다', async () => {
+    const { client, result } = setup();
+    const { unsubscribe } = observe(client);
+    const fetcher = vi.fn(async () => {
+      await client.invalidateQueries({ queryKey: KEY, exact: true });
+      return '최신 값';
+    });
+
+    await expect(result.current.fetchLatest(KEY, fetcher)).resolves.toBe('최신 값');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    // 받은 값이 낡았을 수 있어 낡음 표시는 남긴다
+    expect(client.getQueryState(KEY)?.isInvalidated).toBe(true);
     unsubscribe();
   });
 
@@ -187,16 +234,16 @@ describe('useConflictReload', () => {
     const stuck = deferred<string>();
     queryFn.mockReturnValueOnce(stuck.promise);
     void client.invalidateQueries({ queryKey: KEY, exact: true });
-    const request = deferred<string>();
-    const latest = result.current.fetchLatest(KEY, () => request.promise);
+    const { first, fetcher } = heldFirst(server);
+    const latest = result.current.fetchLatest(KEY, fetcher);
 
     queryFn.mockReturnValueOnce(new Promise<string>(() => undefined));
     void client.invalidateQueries({ queryKey: KEY, exact: true });
     server.value = '더 새 값';
-    request.resolve('최신 값');
+    first.resolve('최신 값');
 
-    await latest;
-    await waitFor(() => expect(client.getQueryData(KEY)).toBe('더 새 값'));
+    await expect(latest).resolves.toBe('더 새 값');
+    expect(client.getQueryData(KEY)).toBe('더 새 값');
     unsubscribe();
   });
 
