@@ -96,3 +96,52 @@ describe('ExportDialog 재오픈', () => {
     expect((await screen.findAllByRole('checkbox')).map((b) => b.getAttribute('aria-checked'))).toEqual(['true']);
   });
 });
+
+/**
+ * 두 글 사이의 공백 글자 시험 (WD-1769). 접근성 이름은 happy-dom 이 공백을 스스로 넣으므로 DOM 글자(textContent)를 본다.
+ */
+describe('ExportDialog 글 사이 공백 (WD-1769)', () => {
+  beforeEach(() => {
+    estimateExport.mockReset();
+  });
+
+  function renderOpen() {
+    render(renderDialog(new QueryClient({ defaultOptions: { queries: { retry: false } } }), true));
+  }
+
+  it('컬럼 이름과 「(GEOMETRY)」, 「행」과 대용량 안내가 띄어진다', async () => {
+    estimateExport.mockResolvedValue({
+      data: {
+        rowCount: 200000,
+        async: true,
+        hasGeometryColumn: true,
+        columns: [
+          { columnName: 'geom', displayName: 'geom', isGeometry: true },
+          { columnName: 'val', displayName: 'val', isGeometry: false },
+        ],
+      },
+    });
+    renderOpen();
+
+    const geometry = await screen.findByText('(GEOMETRY)');
+    expect(geometry.closest('label')?.textContent).toBe('geom (GEOMETRY)');
+    expect(screen.getByText('val').closest('label')?.textContent).toBe('val');
+    expect(screen.getByText('(대용량 — 비동기 내보내기)').closest('p')?.textContent).toBe(
+      '총 200,000행 (대용량 — 비동기 내보내기)',
+    );
+  });
+
+  it('바로 받는 내보내기는 행 수 뒤에 공백이 남지 않는다', async () => {
+    estimateExport.mockResolvedValue({
+      data: {
+        rowCount: 2,
+        async: false,
+        hasGeometryColumn: false,
+        columns: [{ columnName: 'val', displayName: 'val', isGeometry: false }],
+      },
+    });
+    renderOpen();
+
+    expect((await screen.findByText('2')).closest('p')?.textContent).toBe('총 2행');
+  });
+});

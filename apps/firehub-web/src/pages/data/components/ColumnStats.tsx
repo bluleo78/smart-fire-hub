@@ -103,7 +103,9 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
     <div className="space-y-2 text-sm">
       <div>
         <span className="font-semibold">{stats.columnName}</span>
-        <span className="ml-2 text-xs text-muted-foreground bg-muted px-1 py-0.5 rounded">
+        {/* WD-1769: 컬럼 이름과 타입이 붙어 읽히지 않게 공백 글자를 두고, 그 폭만큼 여백을 줄인다 */}
+        {' '}
+        <span className="ml-1 text-xs text-muted-foreground bg-muted px-1 py-0.5 rounded">
           {stats.dataType}
         </span>
       </div>

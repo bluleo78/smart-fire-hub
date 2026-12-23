@@ -307,6 +307,8 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
 
     // Popover 내용: Top values 라벨과 최빈값
     expect(await screen.findByText('Top values')).toBeInTheDocument();
+    // WD-1769: 접근성 이름은 happy-dom 이 공백을 스스로 넣으므로 DOM 글자를 본다
+    expect(within(screen.getByRole('dialog')).getByText('name').parentElement?.textContent).toBe('name TEXT');
     expect(within(screen.getByRole('dialog')).getAllByText(/Alice|Bob|Carol/).length).toBeGreaterThan(0);
 
     await user.keyboard('{Escape}');
