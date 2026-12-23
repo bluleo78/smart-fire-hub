@@ -3,10 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   detectDeletedOntology,
   lastOntologyStorageKey,
+  liveOntologyAddress,
   ONTOLOGY_QUERY_KEY,
   parseOntologyId,
   readLastOntologyId,
   resolveOntologyId,
+  withOntology,
   writeLastOntologyId,
 } from './ontologySelection';
 
@@ -111,5 +113,26 @@ describe('ontologySelection', () => {
     it('목록이 없으면 null', () => {
       expect(detectDeletedOntology(prev, undefined, true, 'k')).toBeNull();
     });
+  });
+
+  describe('liveOntologyAddress (WD-1822)', () => {
+    const rendered = { pathname: '/knowledge-graph/model', search: '?ontology=1' };
+
+    it.each(['/knowledge-graph/explore', '/knowledge-graph/explore/'])('실제 주소 %s 는 이 화면이라 그 주소를 쓴다', (pathname) => {
+      const actual = { pathname, search: '?ontology=2' };
+      expect(liveOntologyAddress(rendered, actual)).toEqual(actual);
+    });
+    it.each(['/knowledge-graph/review', '/data/datasets'])('실제 주소 %s 는 다른 화면이라 null', (pathname) => {
+      expect(liveOntologyAddress(rendered, { pathname, search: '' })).toBeNull();
+    });
+    it('렌더 주소와 경로가 같으면 모르는 보기여도 이 화면이다', () => {
+      const actual = { pathname: '/knowledge-graph/unknown', search: '?ontology=2' };
+      expect(liveOntologyAddress({ pathname: '/knowledge-graph/unknown', search: '' }, actual)).toEqual(actual);
+    });
+  });
+
+  it('withOntology 는 다른 쿼리를 두고 ontology 만 바꾼다 (WD-1822)', () => {
+    expect(withOntology({ pathname: '/knowledge-graph/model', search: '?x=1&ontology=1' }, 2)).toBe('/knowledge-graph/model?x=1&ontology=2');
+    expect(withOntology({ pathname: '/knowledge-graph/explore', search: '' }, 2)).toBe('/knowledge-graph/explore?ontology=2');
   });
 });

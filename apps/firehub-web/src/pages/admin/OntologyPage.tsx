@@ -91,11 +91,13 @@ import { recallGraphDenial, rememberGraphDenial } from './graphDenialMemory';
 import {
   detectDeletedOntology,
   lastOntologyStorageKey,
+  liveOntologyAddress,
   ONTOLOGY_QUERY_KEY,
   parseOntologyId,
   readLastOntologyId,
   resolveOntologyId,
   type ShownOntology,
+  withOntology,
   writeLastOntologyId,
 } from './ontologySelection';
 import { noteSchemaVersion, schemaChangedAt } from './schemaChangeMemory';
@@ -508,7 +510,7 @@ export default function OntologyPage() {
   // 폴링 정지 조건(편집기 표시 = 스키마 탭 + 수정 모드)에 쓰므로 폴링 옵션보다 먼저 파생한다(WD-1605).
   const { view } = useParams<{ view?: string }>();
   const navigate = useNavigate();
-  // 탭 전환 때 주소 쿼리(?ontology=)를 그대로 이어 붙이려고 읽는다(WD-1692)
+  // 렌더된 주소 — 이동 직후에는 옛 주소라, 이동을 만들 때는 liveOntologyAddress 로 실제 주소를 쓴다(WD-1822)
   const location = useLocation();
   const tab = view === 'model' ? 'schema' : 'instance';
   // 편집 진입점(새 온톨로지·관리·수정 모드)은 역할 이름이 아니라 서버와 같은 ontology:write 권한으로 연다 (WD-128).
@@ -630,7 +632,9 @@ export default function OntologyPage() {
     // 끝에 / 가 붙었거나 모르는 보기인 주소는 이 비교로 못 거른다 — 옮기는 중이 아닌데 이미 선택된 탭이면 옮길 것이 없다(WD-1757)
     const current = window.location.pathname;
     if (current === pathname || (next === tab && current === location.pathname)) return;
-    navigate(`${pathname}${location.search}`, {
+    // 방금 고른 온톨로지가 아직 렌더 전이어도 이어 간다(WD-1822)
+    const { search } = liveOntologyAddress(location, window.location) ?? location;
+    navigate(`${pathname}${search}`, {
       state: ontologyNoticeCarry(invalidOntologyRequest),
     });
   };
@@ -751,7 +755,7 @@ export default function OntologyPage() {
   // WD-1692: 고른 온톨로지의 원천은 useState 가 아니라 주소 쿼리(?ontology=<id>)다 — 뒤로가기·새로고침·공유 링크에서도
   // 같은 온톨로지가 열리게 한다. 쿼리가 없거나 목록에 없는 id 면 사용자·테넌트별 기억값(localStorage)을, 그것도 없으면
   // 아래 기존 폴백(WD-1605 고정 → 첫 활성 → 첫 항목)을 쓴다. 우선순위 판단은 ontologySelection.ts 가 맡는다.
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const { user: authUser, activeTenantId } = useAuth();
   const lastOntologyKey = lastOntologyStorageKey(authUser?.id, activeTenantId);
   const urlOntologyId = parseOntologyId(searchParams.get(ONTOLOGY_QUERY_KEY));
@@ -782,23 +786,19 @@ export default function OntologyPage() {
     typeof carriedNoticeRequest === 'string' && carriedNoticeRequest === invalidOntologyRequest;
   // 사용자가 직접 고를 때의 통로(콤보박스·새로 만들기·관리 창) — 주소를 replace 로 바꿔(뒤로가기 기록을 쌓지 않음)
   // 선택을 옮기고, 다음에 쿼리 없이 들어와도 이 온톨로지가 열리도록 기억값을 쓴다.
+  // setSearchParams 는 렌더된 옛 경로로 옮겨 방금 누른 탭을 되돌리므로 쓰지 않는다(WD-1822).
+  // 이미 다른 화면으로 떠났으면(떠난 뒤 늦게 끝난 온톨로지 생성) 끌고 돌아오지 않게 기억값만 쓴다 — 다음에 들어오면 그 온톨로지가 열린다.
   const setSelectedOntologyId = useCallback(
     (id: number) => {
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set(ONTOLOGY_QUERY_KEY, String(id));
-          return next;
-        },
-        { replace: true },
-      );
+      const live = liveOntologyAddress(location, window.location);
+      if (live) navigate(withOntology(live, id), { replace: true });
       writeLastOntologyId(lastOntologyKey, id);
       // 직접 고른 선택은 무효 요청이 아니므로, 떠 있던 안내(WD-1706)를 함께 지운다
       setInvalidOntologyRequest(null);
       // 사용자가 직접 골랐으니 삭제 안내도 함께 지운다(WD-1715)
       setDeletedNotice(null);
     },
-    [setSearchParams, lastOntologyKey],
+    [location, navigate, lastOntologyKey],
   );
   const [createOpen, setCreateOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
@@ -865,28 +865,29 @@ export default function OntologyPage() {
   // 목록이 아직 없거나(로딩·실패) 비었으면 아무것도 하지 않는다 — 그때 고치면 유효한 주소·기억값을 잘못 지운다.
   // 기억값은 「사용자가 고른 것」만 담는다: 폴백을 보는 것만으로는 쓰지 않고, 기억된 id 가 목록에서 사라졌을 때만
   // (다른 세션의 삭제·폴링) 지금 보여 주는 id 로 덮는다 — 남겨 두면 다음 진입도 매번 같은 죽은 id 를 거쳐 폴백한다.
+  // 목록은 사용자가 막 옮긴 직후(렌더는 아직 옛 주소)에 도착할 수 있다(WD-1822). 실제 주소가 다른 화면이거나 그 ontology
+  // 원문이 렌더 값과 다르면 고치지 않는다 — 전환이 그려지면 location 이 바뀌어 이 effect 가 다시 본다.
   useEffect(() => {
     if (!ontologies || ontologies.length === 0 || effectiveOntologyId == null) return;
     // WD-1706: 주소의 id 가 지금 목록에 없어도 목록을 믿을 수 없으면(다시 받는 중·재조회 실패·오프라인 보류) 고치지 않고
     // 기다린다 — 캐시의 옛 목록에는 그 사이 다른 세션이 만든 온톨로지가 없을 수 있어, 여기서 고치면 공유받은 주소를 잃는다.
     if (urlIdVerdict === 'pending') return;
     if (urlOntologyId !== effectiveOntologyId) {
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set(ONTOLOGY_QUERY_KEY, String(effectiveOntologyId));
-          return next;
-        },
+      const live = liveOntologyAddress(location, window.location);
+      if (live && new URLSearchParams(live.search).get(ONTOLOGY_QUERY_KEY) === rawOntologyParam) {
         // 정규화가 쓴 주소임을 표시해 아래 안내 effect 가 이 이동으로 안내를 지우지 않게 한다(WD-1706).
         // 이어 갈 원문은 지금 고치는 주소의 원문이다 — 없는 id 라 고치면 같은 렌더의 안내 effect 가 그 원문으로 안내를 띄운다.
         // 그 밖(쿼리 없음 등)은 이어 갈 안내가 없다.
-        { replace: true, state: ontologyNoticeCarry(urlIdVerdict === 'missing' ? rawOntologyParam : null) },
-      );
+        navigate(withOntology(live, effectiveOntologyId), {
+          replace: true,
+          state: ontologyNoticeCarry(urlIdVerdict === 'missing' ? rawOntologyParam : null),
+        });
+      }
     }
     if (storedOntologyId != null && !ontologies.some((o) => o.id === storedOntologyId)) {
       writeLastOntologyId(lastOntologyKey, effectiveOntologyId);
     }
-  }, [ontologies, urlIdVerdict, rawOntologyParam, effectiveOntologyId, urlOntologyId, storedOntologyId, lastOntologyKey, setSearchParams]);
+  }, [ontologies, urlIdVerdict, rawOntologyParam, effectiveOntologyId, urlOntologyId, storedOntologyId, lastOntologyKey, location, navigate]);
 
   // WD-1706: 주소에 목록에 없는 id 가 있으면(오타·삭제됨·숫자 아님) 폴백으로 다른 온톨로지를 보여 주기 전에
   // 그 사실을 알린다 — 조용한 대체로 공유·북마크 링크를 받은 사용자가 모르는 모델을 열지 않게 한다.
