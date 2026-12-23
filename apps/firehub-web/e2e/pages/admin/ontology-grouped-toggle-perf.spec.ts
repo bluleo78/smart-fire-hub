@@ -2,12 +2,32 @@ import type { Page } from '@playwright/test';
 
 import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { createPerfGraph, type GraphPerfWindow, installGraphPerfProbe } from '../../fixtures/graph-perf';
+import { waitTwoFrames } from '../../fixtures/frames';
+import {
+  createPerfGraph,
+  expectChunked,
+  type GraphPerfWindow,
+  installChunkProbe,
+  installGraphPerfProbe,
+  measureTaskCpu,
+  readChunks,
+  resetChunks,
+} from '../../fixtures/graph-perf';
 
 /**
- * (WD-1698) 그래프 탐색 「타입 묶기」 토글 성능 측정 spec — 노드 300·관계 240 에서 켜기·해제 때 long task·프레임 멈춤을 4x CPU 로 잰다.
+ * (WD-1698) 그래프 탐색 「타입 묶기」 토글 성능 spec — 노드 300·관계 240 에서 켜기·해제가 메인 스레드를 오래 붙잡지 않는지 본다.
+ *
+ * 판정 방식(WD-1766) — 게이트에서는 CPU 스로틀 없이 3회차를 돌고 두 가지로 본다.
+ * 1) 방향별 가장 긴 태스크 CPU 시간의 회차 최솟값 ÷ 고정 계산 CPU 시간의 전체 최솟값 < 10
+ *    (WD-1766 실측, 부하 유·무 — 정상 7.7 이하, 워커 없음의 켜기 11.3 이상. dev 서버와 운영 빌드(E2E_SERVER=preview) 모두).
+ *    최솟값은 처음 한 번만 생기는 멈춤을 가리므로, 첫 회차는 느슨한 상한(15)으로 따로 본다.
+ * 2) 한 동기 구간에 캔버스에 넣은 요소 수·드러낸 노드 수가 앱의 청크 크기 이하(시간으로는 안 갈리는 회귀를 개수로 잡는다).
+ * 왜: 벽시계 long task 를 4x 스로틀로 재면 호스트 부하까지 5~9배로 커져 회귀 없이도 상한을 넘었다. 그래서 분자·분모를 모두 같은
+ * 시계(스레드 CPU 시간)로 잰다 — 선점당한 시간이 빠지고, 남는 잡음은 시간을 더하는 쪽이라 각각의 최솟값이 가장 깨끗한 표본이다.
+ * 보정 계산으로 나누면 코어 속도 차이도 상당 부분 지워진다.
+ *
  * 측정값뿐 아니라 동작도 단언한다 — 켜기 뒤 워커 계산 여부, 해제 뒤 평탄 화면 복원(노드 300·배치 대기 0), 묶기→해제→묶기 연타 뒤 마지막 상태.
- * 판정 근거(WD-1435): 실제 브라우저의 long task·프레임 간격 측정이라 happy-dom 에서 잴 수 없다 — E2E 유지(@layout).
+ * 판정 근거(WD-1435): 실제 브라우저의 태스크 CPU 시간·프레임 간격 측정이라 happy-dom 에서 잴 수 없다 — E2E 유지(@layout).
  */
 
 /** 캔버스 검사에 쓰는 cytoscape 최소 형태. */
@@ -42,20 +62,20 @@ const TIGHT = process.env.E2E_PERF === '1';
 const PREVIEW = process.env.E2E_SERVER === 'preview';
 
 /**
- * (WD-1698) 회귀 가드 — 항상 단언한다. 이슈 이전 4x 실측 최저값(켜기 long task 673ms·해제 클릭 반응 330ms)을 상한으로 둬,
- * CPU 4x 스로틀이 호스트 속도에 곱해지는 느린 CI 에서도 흔들리지 않고 「예전처럼 멈추는」 회귀만 잡는다.
- * dev 서버는 해제 클릭 반응에 React 개발 빌드(jsxDEV) 몫이 더해져 이미 205~227ms 이고, 커밋 훅이 이 spec 을 워커 3개로 돌리므로
- * 330 은 빠듯하다 — dev 에서는 500 으로 둔다(켜기 long task 는 dev 130~152 로 673 에 여유가 있어 그대로).
+ * (WD-1766) 게이트 가드 — 파일 머리 주석의 판정 방식. 청크 크기는 graph-perf.ts 의 ELEMENT_ADD_CHUNK·REVEAL_CHUNK 를 쓴다.
  */
-const REGRESSION_GUARD = { onLongTask: 673, offClick: PREVIEW ? 330 : 500 };
+const ROUNDS = 3;
+const MAX_TASK_RATIO = 10;
+// 첫 회차 상한 — 한 번만 재서 최솟값을 고를 수 없으므로 잡음 몫을 더 둔다(부하 속 17회 실측 최대 7.2).
+const MAX_FIRST_TASK_RATIO = 15;
+
 const TIGHT_GUARD = PREVIEW
   ? { onLongTask: 130, onFrame: 200, onClick: 60, offLongTask: 85, offFrame: 100, offClick: 50 }
   : { onLongTask: 230, onFrame: 325, onClick: 330, offLongTask: 215, offFrame: 300, offClick: 300 };
 
 type ToggleResult = { longTaskMax: number; frameMax: number; clickReact: number | null };
-/** 조밀한 가드를 켰을 때만 한 방향(켜기/해제)의 long task·프레임 간격·클릭 반응을 단언한다. */
+/** 한 방향(켜기/해제)의 long task·프레임 간격·클릭 반응을 단언한다. */
 function expectTight(r: ToggleResult, g: { longTask: number; frame: number; click: number }) {
-  if (!TIGHT) return;
   expect(r.longTaskMax).toBeLessThan(g.longTask);
   expect(r.frameMax).toBeLessThan(g.frame);
   expect(r.clickReact).not.toBeNull();
@@ -72,8 +92,17 @@ async function waitForCanvas(page: Page, expected: string) {
     .toBe(expected);
 }
 
-/** 토글 한 번을 누르고 캔버스가 기대 상태가 될 때까지의 long task 최대·프레임 최대 간격·클릭 반응을 돌려준다. */
-async function toggleOnce(page: Page, expected: string) {
+/** 토글 한 번을 누르고 캔버스가 기대 상태가 될 때까지 기다린다. */
+async function clickToggle(page: Page, expected: string) {
+  await page.getByRole('button', { name: /타입 묶기/ }).click();
+  await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 60_000 });
+  await waitForCanvas(page, expected);
+  // 마지막 단계 뒤의 그리기 프레임까지 측정에 들도록 두 프레임을 더 기다린다.
+  await waitTwoFrames(page);
+}
+
+/** 조밀한 가드용 — 토글 한 번의 long task 최대·프레임 최대 간격·클릭 반응(벽시계)을 돌려준다. */
+async function toggleWallClock(page: Page, expected: string) {
   await page.evaluate(() => {
     const p = (window as unknown as ProbeWin).__graphPerf;
     p.longTasks.length = 0;
@@ -82,11 +111,7 @@ async function toggleOnce(page: Page, expected: string) {
     p.reactAt = undefined;
   });
   const since = await page.evaluate(() => performance.now());
-  await page.getByRole('button', { name: /타입 묶기/ }).click();
-  await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 60_000 });
-  await waitForCanvas(page, expected);
-  // 마지막 단계 뒤의 그리기 프레임까지 측정에 들도록 두 프레임을 더 기다린다.
-  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await clickToggle(page, expected);
   return page.evaluate((from: number) => {
     const p = (window as unknown as ProbeWin).__graphPerf;
     const t = p.longTasks.filter((x) => x.startTime >= from);
@@ -99,50 +124,70 @@ async function toggleOnce(page: Page, expected: string) {
   }, since);
 }
 
+/** 게이트 가드용 — 토글 한 번의 태스크 CPU 시간 비율과 청크 크기를 잰다. */
+async function toggleMeasured(page: Page, expected: string) {
+  await resetChunks(page);
+  const cpu = await measureTaskCpu(page, () => clickToggle(page, expected));
+  return { ...cpu, ...(await readChunks(page)) };
+}
+
+/** 노드 300·관계 240 그래프를 평탄 화면으로 띄우고 배치가 끝날 때까지 기다린다. */
+async function openFlatGraph(page: Page) {
+  await installGraphPerfProbe(page);
+  await setupAdminAuth(page);
+  await setupOntologyMocks(page);
+  await mockOntologyGraph(page, createGraph(300, 240));
+  await page.goto('/knowledge-graph/explore?ontology=1');
+  await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '300', { timeout: 60_000 });
+  await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 60_000 });
+  await waitForCanvas(page, '300/0/0');
+}
+
 test.describe('그래프 탐색 타입 묶기 토글 성능 (WD-1698)', { tag: '@layout' }, () => {
-  test('300노드에서 묶기 켜기·해제가 화면을 오래 멈추지 않는다 (4x CPU)', async ({ authenticatedPage: page }) => {
+  test('300노드에서 묶기 켜기·해제가 화면을 오래 멈추지 않는다', async ({ authenticatedPage: page }) => {
     test.setTimeout(180_000);
-    await installGraphPerfProbe(page);
-    await setupAdminAuth(page);
-    await setupOntologyMocks(page);
-    await mockOntologyGraph(page, createGraph(300, 240));
-    await page.goto('/knowledge-graph/explore?ontology=1');
-    await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '300', { timeout: 60_000 });
-    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 60_000 });
-    await waitForCanvas(page, '300/0/0');
+    await installChunkProbe(page);
+    await openFlatGraph(page);
 
-    const client = await page.context().newCDPSession(page);
-    await client.send('Emulation.setCPUThrottlingRate', { rate: 4 });
-
-    // 기준 상태(평탄 300노드) — 워커 누계를 묶기 켜기 전후로 비교한다
-    const flat = await canvasState(page);
-    expect(flat.nodes).toBe(300);
-
-    const results: Array<Record<string, unknown>> = [];
-    for (let round = 0; round < 2; round += 1) {
+    const results: Array<{ round: number; on: Awaited<ReturnType<typeof toggleMeasured>>; off: Awaited<ReturnType<typeof toggleMeasured>> }> = [];
+    for (let round = 0; round < ROUNDS; round += 1) {
       const runsBefore = (await canvasState(page)).workerRuns;
-      const on = await toggleOnce(page, '5/5/0');
+      const on = await toggleMeasured(page, '5/5/0');
       // 켜기: 5개 타입이 접힌 묶음 5개만 남고, 묶기 배치가 워커에서 한 번 이상 돌았다
       const grouped = await canvasState(page);
       expect(grouped.nodes).toBe(5);
       expect(grouped.collapsed).toBe(5);
       expect(grouped.workerRuns).toBeGreaterThanOrEqual(runsBefore + 1);
-      // 켜기 — 요소 청크 추가·그룹별 접기로 나눠 한 태스크가 길지 않다. 회귀 가드는 항상, 조밀한 가드는 E2E_PERF=1 에서만.
-      expect(on.longTaskMax).toBeLessThan(REGRESSION_GUARD.onLongTask);
-      expectTight(on, { longTask: TIGHT_GUARD.onLongTask, frame: TIGHT_GUARD.onFrame, click: TIGHT_GUARD.onClick });
+      // 켜기 — 요소를 청크로 나눠 넣는다(0 이면 탐침이 아무것도 못 잰 것이라 실패)
+      expectChunked(on, { revealed: false });
 
-      const off = await toggleOnce(page, '300/0/0');
+      const off = await toggleMeasured(page, '300/0/0');
       // 해제: 평탄 300노드가 모두 드러나고 「배치 대기」 클래스가 남지 않는다
       const restored = await canvasState(page);
       expect(restored.nodes).toBe(300);
       expect(restored.collapsed).toBe(0);
       expect(restored.pending).toBe(0);
-      // 해제 — 클릭 처리 안에서 요소를 한 번에 넣지 않는다. 회귀 가드는 항상, 조밀한 가드는 E2E_PERF=1 에서만.
-      expect(off.clickReact).not.toBeNull();
-      expect(off.clickReact as number).toBeLessThan(REGRESSION_GUARD.offClick);
-      expectTight(off, { longTask: TIGHT_GUARD.offLongTask, frame: TIGHT_GUARD.offFrame, click: TIGHT_GUARD.offClick });
+      // 해제 — 클릭 처리 안에서 요소를 한 번에 넣지 않고(WD-1698), 드러내기도 청크로 나눈다
+      expectChunked(off, { revealed: true });
       results.push({ round, on, off });
     }
+    const summary = JSON.stringify(results);
+    console.log(`WD1698_PERF ${summary}`);
+    test.info().annotations.push({ type: 'perf', description: summary });
+    // 시간 판정은 분자·분모 모두 잡음이 가장 적은 표본으로 — 방향별 최장 태스크의 회차 최솟값 ÷ 전체 회차 보정 최솟값.
+    // 부하로 한 회차가 늘어나도 다른 회차가 남고, 누를 때마다 생기는 회귀는 모든 회차에 남는다.
+    const calibration = Math.min(...results.flatMap((r) => [r.on.calibration, r.off.calibration]));
+    const ratio = {
+      on: Math.min(...results.map((r) => r.on.longestTaskCpu)) / calibration,
+      off: Math.min(...results.map((r) => r.off.longestTaskCpu)) / calibration,
+    };
+    console.log(`WD1766_RATIO on=${ratio.on.toFixed(1)} off=${ratio.off.toFixed(1)} calibration=${calibration}`);
+    expect(ratio.on).toBeLessThan(MAX_TASK_RATIO);
+    expect(ratio.off).toBeLessThan(MAX_TASK_RATIO);
+    // 처음 누를 때만 느리고 그 뒤는 캐시로 빨라지는 회귀는 최솟값에 가려진다 — 사용자가 늘 겪는 첫 회차를 따로 본다.
+    const [first] = results;
+    expect(first.on.longestTaskCpu / first.on.calibration, '첫 묶기가 화면을 오래 붙잡는다').toBeLessThan(MAX_FIRST_TASK_RATIO);
+    expect(first.off.longestTaskCpu / first.off.calibration, '첫 해제가 화면을 오래 붙잡는다').toBeLessThan(MAX_FIRST_TASK_RATIO);
 
     // 연타 — 묶기→해제→묶기를 연달아 눌러도 마지막(묶기) 상태 표식이 맞아야 한다(낡은 워커 결과가 섞이지 않음)
     const toggle = page.getByRole('button', { name: /타입 묶기/ });
@@ -151,7 +196,25 @@ test.describe('그래프 탐색 타입 묶기 토글 성능 (WD-1698)', { tag: '
     await toggle.click();
     await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 60_000 });
     await waitForCanvas(page, '5/5/0');
-    console.log(`WD1698_PERF ${JSON.stringify(results)}`);
+  });
+
+  // 조밀한 가드 — 호스트 속도에 민감해 E2E_PERF=1 로 직접 잴 때만 돈다(4x CPU 스로틀·벽시계, WD-1698 Task 4 값 그대로).
+  test('조밀한 가드 — 300노드 묶기 켜기·해제의 long task·프레임·클릭 반응 (4x CPU)', async ({ authenticatedPage: page }) => {
+    test.skip(!TIGHT, 'E2E_PERF=1 일 때만 돈다');
+    test.setTimeout(180_000);
+    await openFlatGraph(page);
+    const client = await page.context().newCDPSession(page);
+    await client.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+
+    const results: Array<Record<string, unknown>> = [];
+    for (let round = 0; round < 2; round += 1) {
+      const on = await toggleWallClock(page, '5/5/0');
+      expectTight(on, { longTask: TIGHT_GUARD.onLongTask, frame: TIGHT_GUARD.onFrame, click: TIGHT_GUARD.onClick });
+      const off = await toggleWallClock(page, '300/0/0');
+      expectTight(off, { longTask: TIGHT_GUARD.offLongTask, frame: TIGHT_GUARD.offFrame, click: TIGHT_GUARD.offClick });
+      results.push({ round, on, off });
+    }
+    console.log(`WD1698_PERF_TIGHT ${JSON.stringify(results)}`);
     test.info().annotations.push({ type: 'perf', description: JSON.stringify(results) });
   });
 });

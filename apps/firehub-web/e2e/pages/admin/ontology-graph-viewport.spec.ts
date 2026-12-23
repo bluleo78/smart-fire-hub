@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { createOntologyGraph } from '../../factories/ontology.factory';
 import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { FIT_PADDING } from '../../fixtures/graph-perf';
 
 /**
  * (WD-1696) 그래프 탐색 캔버스의 화면 조절 — 왼쪽 아래 확대·축소·전체 보기 버튼과 키보드(방향키·+/-/0).
@@ -51,7 +52,8 @@ async function openExplore(page: Page) {
     .toBeGreaterThanOrEqual(1);
   await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
   await expect(page.getByTestId('instance-graph-viewport-controls')).toBeVisible();
-  await expect(page.getByRole('button', { name: '확대' })).toBeEnabled();
+  // 「확대」가 아니라 「전체 보기」로 본다 — 배치가 무작위라 노드가 촘촘히 모이면 맞춤 배율이 최대(2.5)에 닿아 「확대」는 정상적으로 비활성이다(WD-1766).
+  await expect(page.getByRole('button', { name: '전체 보기' })).toBeEnabled();
   // 배치 마감 직후의 후속 fit 이 끝나 값이 멈출 때까지 기다린다.
   let prev = '';
   await expect
@@ -194,6 +196,8 @@ test.describe('그래프 탐색 화면 조절 (WD-1696)', () => {
   test('@input 버튼으로 확대·축소·전체 보기를 하고 한계 배율에서 해당 버튼이 비활성이 된다', async ({
     authenticatedPage: page,
   }) => {
+    // 화면을 낮춰 맞춤 배율을 최대(2.5)에서 멀리 둔다 — 최대에 닿으면 「전체 보기」 뒤 「확대」가 다시 활성이 되는지 볼 수 없다(WD-1766).
+    await page.setViewportSize({ width: 1280, height: 520 });
     await openExplore(page);
     const group = page.getByRole('group', { name: '그래프 화면 조절' });
     const zoomIn = group.getByRole('button', { name: '확대' });
@@ -204,7 +208,7 @@ test.describe('그래프 탐색 화면 조절 (WD-1696)', () => {
     await expect(fit).toHaveAttribute('title', '전체 보기 (0)');
 
     const v0 = await view(page);
-    // 초기 배율이 최대 근처라 축소를 먼저 눌러 여유를 만든 뒤 확대한다.
+    expect(v0.zoom).toBeLessThan(v0.maxZoom / 1.25);
     await zoomOut.click();
     await expect.poll(async () => (await view(page)).zoom).toBeCloseTo(v0.zoom / 1.25, 4);
     await zoomIn.click();
@@ -234,6 +238,47 @@ test.describe('그래프 탐색 화면 조절 (WD-1696)', () => {
     expect((await view(page)).zoom).toBeCloseTo(v0.minZoom, 4);
   });
 
+  /**
+   * (WD-1766) 처음 화면을 맞추는 곳은 둘이다 — 크기 감지(ResizeObserver) 맞춤과 배치 마감 맞춤.
+   * 순서는 부하에 따라 바뀌므로, 워커 응답을 늦춰 「배치 마감이 마지막」 순서를 고정하고 「전체 보기」와 같은 화면인지 본다.
+   */
+  test('@layout 배치가 크기 감지 맞춤보다 늦게 끝나도 처음 화면이 전체 보기와 같다 (WD-1766)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 배치 클라이언트(eulerLayoutClient)는 onmessage 로 결과를 받는다 — 그 처리기만 1초 뒤에 부르는 Worker 로 바꾼다.
+    // 늦춰 전달한 횟수를 세어, 클라이언트가 onmessage 를 안 쓰게 되면(지연이 안 걸리면) 이 시험이 헛통과하지 않고 실패하게 한다.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __delayedWorkerDeliveries: number };
+      w.__delayedWorkerDeliveries = 0;
+      const Native = window.Worker;
+      window.Worker = class extends Native {
+        set onmessage(handler: ((ev: MessageEvent) => void) | null) {
+          super.onmessage =
+            handler &&
+            ((ev: MessageEvent) =>
+              void setTimeout(() => {
+                w.__delayedWorkerDeliveries += 1;
+                handler(ev);
+              }, 1000));
+        }
+      };
+    });
+    await openExplore(page);
+    const delayed = await page.evaluate(() => (window as unknown as { __delayedWorkerDeliveries: number }).__delayedWorkerDeliveries);
+    expect(delayed, '워커 결과 지연이 걸리지 않았다').toBeGreaterThanOrEqual(1);
+    const initial = await view(page);
+
+    // 0 이 실제로 화면을 다시 맞췄음을 보이도록 먼저 축소해 배율을 바꾼다.
+    await page.getByRole('tabpanel').focus();
+    await page.keyboard.press('-');
+    await expect.poll(async () => (await view(page)).zoom).toBeCloseTo(initial.zoom / 1.25, 4);
+    await page.keyboard.press('0');
+    await expect.poll(async () => (await view(page)).zoom).toBeCloseTo(initial.zoom, 3);
+    const fitted = await view(page);
+    expect(fitted.px).toBeCloseTo(initial.px, 1);
+    expect(fitted.py).toBeCloseTo(initial.py, 1);
+  });
+
   for (const vp of [
     { name: '1280×800', width: 1280, height: 800 },
     { name: '390×844', width: 390, height: 844 },
@@ -257,6 +302,9 @@ test.describe('그래프 탐색 화면 조절 (WD-1696)', () => {
       expect(box.y + box.height / 2).toBeGreaterThan(canvas.y + canvas.height / 2);
       expect(box.x - canvas.x).toBeLessThanOrEqual(24);
       expect(canvas.y + canvas.height - (box.y + box.height)).toBeLessThanOrEqual(24);
+      // (WD-1766) 버튼 오른쪽 끝은 맞춤 여백 안쪽이어야 한다 — 그래야 어떤 배치에서도 맞춘 노드가 버튼 밑에 들어가지 않는다.
+      // 아래의 노드 겹침 검사는 무작위 배치에 달려 있어, 관계 자체를 여기서 고정한다.
+      expect(box.x + box.width - canvas.x).toBeLessThan(FIT_PADDING);
       // 32×32 버튼 셋.
       expect(box.width).toBeCloseTo(32, 0);
       expect(box.height).toBeGreaterThanOrEqual(32 * 3 - 3);
