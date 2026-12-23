@@ -2,6 +2,7 @@ import { createCategories, createColumn, createDatasetDetail } from '../../facto
 import { createPageResponse, mockApi, mockDeleteOnceThenNotFound } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
+import { holdApi } from '../../fixtures/hold-api';
 
 /**
  * 데이터셋 상세 — 컬럼 탭(필드 목록) E2E 테스트
@@ -9,7 +10,8 @@ import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
  * WD-1436: 브라우저가 필요 없는 시험은 src/pages/data/tabs/DatasetColumnsTab.test.tsx(vitest + MSW)로 옮겼다.
  * (필드 추가·수정·삭제·순서·기본 키·병합 경고·통계 확장·100% NULL 강조 등. 상세 탭 전환 시험도 같은 곳.)
  * 여기에는 라우트 → 페이지 → API → 화면을 잇는 대표 정상 흐름(@wiring) 1건과,
- * 진짜 더블클릭(닫힘 애니메이션 중 남은 버튼에 닿는 두 번째 클릭)이 필요한 시험(@input)만 남긴다.
+ * 진짜 브라우저 입력이 필요한 시험(@input)만 남긴다 — 더블클릭(닫힘 애니메이션 중 남은 버튼에 닿는 두 번째 클릭),
+ * 저장 실패 뒤 초점 복원(한 칸 저장·두 칸 저장이 겹칠 때).
  */
 
 // 쓰기 진입점은 서버 권한이 있을 때만 보인다(WD-139) — 이 파일은 편집·적재 흐름을 검증하므로 데이터셋 쓰기 권한을 준다.
@@ -147,8 +149,8 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await expect(page.getByRole('alertdialog').getByRole('button', { name: '삭제' })).toBeEnabled();
   });
 
-  // WD-1771: 저장 중 입력이 꺼지며 브라우저가 초점을 떼어 간다 — 실패 뒤 초점이 돌아오는지는 실제 브라우저에서만 잰다.
-  test('설명 저장이 실패하면 초점이 입력칸으로 돌아와 이어 칠 수 있다 (WD-1771)', { tag: '@input' }, async ({
+  // WD-1771: 저장 중 입력을 disabled 로 잠그면 브라우저가 초점을 떼어 간다 — 실패 뒤 초점이 있는지는 실제 브라우저에서만 잰다.
+  test('설명 저장이 실패하면 초점이 입력칸에 남아 이어 칠 수 있다 (WD-1771)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setupMocks(page);
@@ -185,5 +187,58 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
 
     await expect(input).toHaveCount(0);
     expect(payloads).toEqual([{ description: '새 설명' }, { description: '새 설명 추가' }]);
+  });
+
+  /** 필드 탭을 열고, 설명 칸을 눌러 글을 치는 도우미를 돌려준다 */
+  async function openFieldsTab(page: import('@playwright/test').Page) {
+    await setupMocks(page);
+    await page.goto('/data/datasets/5');
+    await page.getByRole('tab', { name: '필드' }).click();
+    await expect(page.getByRole('heading', { name: /필드 목록/ })).toBeVisible({ timeout: 10000 });
+    return async (column: string, text: string) => {
+      const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: column, exact: true }) });
+      await row.getByText('기본 키', { exact: true }).click();
+      const input = page.getByRole('textbox', { name: `${column} 설명` });
+      await input.fill(text);
+      return input;
+    };
+  }
+
+  /** 입력칸에서 Enter 로 저장을 보내고 응답을 붙잡아 둔다 — 돌려준 함수를 부르면 status 로 끝난다 */
+  async function saveAndHold(input: import('@playwright/test').Locator, columnId: number, status: number) {
+    const hold = await holdApi(input.page(), 'PUT', `/api/v1/datasets/5/columns/${columnId}`, status, { message: '저장 실패' });
+    await input.press('Enter');
+    await expect.poll(() => hold.requests.length).toBe(1);
+    return hold.release;
+  }
+
+  // WD-1771 리뷰 후속: 두 칸의 저장이 겹칠 때 먼저 실패한 칸이 초점을 가져가면, 뒤에 실패한 칸을 고치려고 친 글이 엉뚱한 칸에 들어간다.
+  test('두 칸의 저장이 겹쳐 차례로 실패해도 초점은 마지막으로 치던 칸에 남는다 (WD-1771)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const openAndType = await openFieldsTab(page);
+    const inputA = await openAndType('name', 'A 설명');
+    const failA = await saveAndHold(inputA, 2, 500);
+    const inputB = await openAndType('amount', 'B 설명');
+    const failB = await saveAndHold(inputB, 3, 500);
+    await expect(inputB).not.toBeEditable();
+
+    // A 가 먼저 실패해도 초점은 저장 중인 B 에 남고, B 까지 실패하면 B 를 이어 고친다
+    failA();
+    await expect(inputA).toBeEditable();
+    await expect(inputB).toBeFocused();
+    failB();
+    await expect(inputB).toBeEditable();
+    await expect(inputB).toBeFocused();
+    await page.keyboard.type(' 추가');
+    await expect(inputB).toHaveValue('B 설명 추가');
+    await expect(inputA).toHaveValue('A 설명');
+
+    // 실패로 남은 A 를 눌러 다시 저장했다가 또 실패하면, B 가 열려 있어도 초점은 치던 A 에 남는다
+    await inputA.click();
+    const failAgain = await saveAndHold(inputA, 2, 500);
+    failAgain();
+    await expect(inputA).toBeEditable();
+    await expect(inputA).toBeFocused();
   });
 });

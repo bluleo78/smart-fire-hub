@@ -1037,10 +1037,10 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
     return { input, put };
   }
 
-  /** 실패 응답이 처리돼 입력칸이 다시 켜질 때까지 기다린다 */
+  /** 실패 응답이 처리돼 입력칸 잠금(readOnly)이 풀릴 때까지 기다린다 */
   async function waitForFailure(input: HTMLInputElement, put: Awaited<ReturnType<typeof openTitle>>['put']) {
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    await waitFor(() => expect(input).toBeEnabled());
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'));
   }
 
   it('저장에 실패하면 입력칸과 친 글이 남고 다시 Enter 로 저장된다 (WD-1771)', async () => {
@@ -1084,6 +1084,23 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
     fireEvent.keyDown(input, PLAIN_ENTER);
 
     await waitFor(() => expect(put.calls).toHaveLength(2));
+  });
+
+  it('저장하는 동안 누른 Enter·Esc 는 무시하고, 응답이 오면 닫힌다 (WD-1771)', async () => {
+    const gate = createGate();
+    const { input, put } = await openTitle(200, gate.promise);
+    fireEvent.change(input, { target: { value: '새 설명' } });
+    fireEvent.keyDown(input, PLAIN_ENTER);
+    await waitFor(() => expect(input).toHaveAttribute('readonly'));
+
+    fireEvent.keyDown(input, PLAIN_ENTER);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input).toHaveValue('새 설명');
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await expectNoRequest(() => put.calls.slice(1));
+
+    gate.release();
+    await waitFor(() => expect(input).not.toBeInTheDocument());
   });
 
   it('실패로 남은 칸에서 Esc 는 옛 설명으로 되돌린다 (WD-1771)', async () => {
@@ -1132,7 +1149,7 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
 
     release();
 
-    await waitFor(() => expect(title).toBeEnabled());
+    await waitFor(() => expect(title).not.toHaveAttribute('readonly'));
     expect(title).toBeInTheDocument();
     expect(title).toHaveValue('A 새 설명');
     expect(body).toHaveValue('B 새 설명');
@@ -1153,7 +1170,7 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
   it('실패로 남은 A 에서 Esc 를 누르면 A 만 닫히고 B 의 글은 남는다 (WD-1771)', async () => {
     const { title, body, put, release } = await saveTitleThenOpenBody(500);
     release();
-    await waitFor(() => expect(title).toBeEnabled());
+    await waitFor(() => expect(title).not.toHaveAttribute('readonly'));
 
     fireEvent.keyDown(title, { key: 'Escape' });
 
