@@ -535,26 +535,28 @@
 /* WD-755: 라이트 그라디언트의 가장 밝은 점을 흰색(1.0)에서 페이지 바탕(--background, L 0.975)으로 내린다.
    흰 카드가 흰 바탕 위에 붙어(1.00:1) 경계 단계가 무너졌기 때문 — 카드 / 바탕 1.04 이상을 그라디언트 전 구간에서 지킨다.
    테마별 색조(hue)는 유지하고, 바깥 점(L 0.97)은 가운데 점보다 밝지 않게 둔다. */
+/* WD-1735: 그라디언트를 변수로 두고 화면 기준(fixed)으로 칠한다 — 고정 머리글(ui/table.tsx)이 이 변수를 물려받아 같은 기준으로 칠하면
+   어느 자리에서든 바탕과 색이 이어진다. 요소 기준이면 머리글 상자 안에서 그라디언트가 새로 시작해 사각형으로 떠 보인다. */
 .bg-gradient-main {
-  background: radial-gradient(ellipse at top center, var(--background), var(--background));
+  background: var(--main-gradient) fixed;
 }
 :root .bg-gradient-main {
-  background: radial-gradient(ellipse at top center, var(--background), oklch(0.97 0.003 264));
+  --main-gradient: radial-gradient(ellipse at top center, var(--background), oklch(0.97 0.003 264));
 }
 .dark .bg-gradient-main {
-  background: radial-gradient(ellipse at top center, oklch(0.16 0.02 280), oklch(0.11 0.015 280));
+  --main-gradient: radial-gradient(ellipse at top center, oklch(0.16 0.02 280), oklch(0.11 0.015 280));
 }
 .theme-ocean .bg-gradient-main {
-  background: radial-gradient(ellipse at top center, oklch(0.975 0.005 195), oklch(0.97 0.005 195));
+  --main-gradient: radial-gradient(ellipse at top center, oklch(0.975 0.005 195), oklch(0.97 0.005 195));
 }
 .dark .theme-ocean .bg-gradient-main, .theme-ocean.dark .bg-gradient-main {
-  background: radial-gradient(ellipse at top center, oklch(0.15 0.02 210), oklch(0.10 0.015 210));
+  --main-gradient: radial-gradient(ellipse at top center, oklch(0.15 0.02 210), oklch(0.10 0.015 210));
 }
 .theme-sunset .bg-gradient-main {
-  background: radial-gradient(ellipse at top center, oklch(0.975 0.005 50), oklch(0.97 0.005 50));
+  --main-gradient: radial-gradient(ellipse at top center, oklch(0.975 0.005 50), oklch(0.97 0.005 50));
 }
 .dark .theme-sunset .bg-gradient-main, .theme-sunset.dark .bg-gradient-main {
-  background: radial-gradient(ellipse at top center, oklch(0.15 0.02 40), oklch(0.10 0.015 40));
+  --main-gradient: radial-gradient(ellipse at top center, oklch(0.15 0.02 40), oklch(0.10 0.015 40));
 }
 
 /* Card hover effect */
