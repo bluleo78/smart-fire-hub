@@ -44,6 +44,7 @@ import { useAfterPaint } from '@/hooks/useAfterPaint';
 import { useAuth } from '@/hooks/useAuth';
 import { focusFirstEditField } from '@/hooks/useEditModeFocus';
 import { offlineMessage, useOfflinePaused, useOnlineStatus } from '@/hooks/useOnlineStatus';
+import { useTabReselect } from '@/hooks/useTabReselect';
 import { type ReportDirty, useDirtyAggregator, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import {
   GRAPH_READ_RESTRICTED_MESSAGE,
@@ -634,30 +635,8 @@ export default function OntologyPage() {
       state: ontologyNoticeCarry(invalidOntologyRequest),
     });
   };
-  // 누른 탭을 직접 반영한다(WD-1757). 주소는 바로 바뀌어도 렌더 값(tab)은 라우터 transition 뒤에 바뀌는데, 그 사이에 옛 탭을
-  // 다시 고르면 Radix 가 「지금 값과 같다」며 버린다. setTab 은 실제 주소와 같으면 넘기므로 평소에는 아무 일도 없다.
-  // 키보드는 Radix 가 타이머에서 초점을 옮기므로(뗌이 먼저 올 수 있다 — WD-1632) 탭 이동 키를 누른 뒤의 초점만 반영한다.
-  // 코드가 돌려준 초점은 방금 한 이동을 되돌릴 수 있어 반영하지 않고, Alt+화살표는 이력 이동이라 대기를 켜지 않는다.
-  // 대기는 해제 타이머의 id 로 든다(null = 꺼짐) — 키를 잇달아 누르면 앞 타이머를 거둬 뒤 키의 대기를 끄지 않게 한다.
-  const tabKeyMoveRef = useRef<number | null>(null);
-  // TabsList 에 단다 — TabsTrigger 에 달면 Radix 의 초점 예약보다 먼저 돌아 대기가 초점 이동 전에 꺼진다.
-  const handleTabListKeyDown = (e: React.KeyboardEvent) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) return;
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (tabKeyMoveRef.current !== null) window.clearTimeout(tabKeyMoveRef.current);
-    tabKeyMoveRef.current = window.setTimeout(() => {
-      tabKeyMoveRef.current = null;
-    });
-  };
-  const tabReselectProps = (value: 'instance' | 'schema') => ({
-    onFocus: () => {
-      if (tabKeyMoveRef.current !== null) setTab(value);
-    },
-    // Ctrl+누름은 Radix 처럼 무시한다
-    onClick: (e: React.MouseEvent) => {
-      if (!e.ctrlKey) setTab(value);
-    },
-  });
+  // 누른 탭을 직접 반영한다(WD-1757 — 까닭은 useTabReselect). setTab 은 실제 주소와 같으면 넘긴다.
+  const { onListKeyDown: handleTabListKeyDown, tabReselectProps } = useTabReselect<'instance' | 'schema'>(setTab);
   // 타입 필터 상태 — null = 전체, 빈 Set = 0개 선택(아무 타입도 보이지 않음), 그 외 = 부분 선택.
   // WD-1641: 예전엔 빈 Set 이 「전체」라 마지막 칩을 끄면 전체로 튀어 0개를 고를 수 없었다 — 「전체」를 null 로 나눈다.
   const [activeTypes, setActiveTypes] = useState<Set<string> | null>(null);

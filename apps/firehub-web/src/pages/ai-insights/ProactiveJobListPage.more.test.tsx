@@ -8,7 +8,8 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { captureRequests, expectNoRequest, expectQueriesSettled, findToast } from '@/test/screenAssertions';
+import { captureRequests, expectNoRequest, expectQueriesSettled, findToast, sleep } from '@/test/screenAssertions';
+import { pressTab, tapKey } from '@/test/tabPress';
 
 import { createAdminJobRow, createJob, createJobExecution, createJobs } from '../../../e2e/factories/ai-insight.factory';
 import { createGate } from '../admin/adminShared.test-helpers';
@@ -1368,5 +1369,64 @@ describe('탭 이력 (WD-1768)', () => {
     await goBack();
     await waitFor(() => expect(location()).toBe(LIST_URL));
     await expectTabSelected('내 작업');
+  });
+});
+
+// 주소는 바로 바뀌어도 화면의 탭 값은 늦게 바뀐다 — 그 사이에 원래 탭을 눌러도 마지막 누름이 이겨야 한다 (WD-1823)
+describe('탭 잇달아 누르기 (WD-1823)', () => {
+  const open = async () => {
+    const view = renderJobs([jobsList([createJob({ id: 1 })]), http.get(PROACTIVE + '/admin/jobs', () => HttpResponse.json([]))], { permissions: PROACTIVE_ADMIN });
+    await screen.findByRole('tab', { name: '내 작업' });
+    return view;
+  };
+
+  const tabOf = (name: string) => screen.getByRole('tab', { name });
+  /** 주소와 선택된 탭이 함께 원래 탭인지 본다 */
+  const expectOriginal = (location: () => string) => {
+    expect(location()).toBe(LIST_URL);
+    expect(tabOf('내 작업')).toHaveAttribute('aria-selected', 'true');
+  };
+
+  it('전환이 끝나기 전에 원래 탭을 다시 누르면 원래 탭에 남는다', async () => {
+    const { location } = await open();
+    act(() => {
+      pressTab(tabOf('워크스페이스 전체'));
+      pressTab(tabOf('내 작업'));
+    });
+    expectOriginal(location);
+  });
+
+  it('전환이 끝나기 전에 화살표 키로 돌아와도 원래 탭에 남는다', async () => {
+    const { location } = await open();
+    const other = tabOf('워크스페이스 전체');
+    await act(async () => {
+      pressTab(other);
+      tapKey(other, 'ArrowLeft');
+      await sleep(0);
+    });
+    expect(tabOf('내 작업')).toHaveFocus();
+    expectOriginal(location);
+  });
+
+  it('한 번 누름에 이력은 한 칸만 쌓이고, 선택된 탭을 다시 눌러도 그대로다', async () => {
+    const { location } = await open();
+    const before = window.history.length;
+    act(() => pressTab(tabOf('워크스페이스 전체')));
+    expect(location()).toBe(LIST_URL + '?view=workspace');
+    expect(window.history.length).toBe(before + 1);
+    act(() => pressTab(tabOf('워크스페이스 전체')));
+    expect(location()).toBe(LIST_URL + '?view=workspace');
+    expect(window.history.length).toBe(before + 1);
+  });
+
+  it('다른 화면으로 떠나는 중에 기본 탭을 누르면 이 화면에 남는다', async () => {
+    const { location } = await open();
+    act(() => pressTab(tabOf('워크스페이스 전체')));
+    act(() => {
+      // 지연 로딩 화면으로 가는 동안 — 주소는 이미 다음 화면이고 이 화면이 아직 보인다
+      window.history.pushState(null, '', '/next-page');
+      pressTab(tabOf('내 작업'));
+    });
+    expectOriginal(location);
   });
 });

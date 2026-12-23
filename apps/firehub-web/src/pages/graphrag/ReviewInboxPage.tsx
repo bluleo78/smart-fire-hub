@@ -30,6 +30,7 @@ import {
 } from '@/hooks/queries/useReviewItems';
 import { TABLE_FOCUS_RETURN_CLASS, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useTabReselect } from '@/hooks/useTabReselect';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { useWindowedRows } from '@/hooks/useWindowedRows';
 import { handleApiError, isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
@@ -240,6 +241,9 @@ function buildConfirmCopy(target: ConfirmTarget): {
   }
 }
 
+/** 주소의 탭을 푼다(필터 없음은 「전체」) — 렌더 값과 지금 브라우저 주소를 같은 규칙으로 본다 */
+const tabOf = (params: URLSearchParams) => parseFilterParam(params.get('type')) ?? 'all';
+
 // AI가 수행한 불확실한 작업(동의어 병합·속성 정규화)을 사람이 원문 근거와 함께 검수·판단하는 인박스.
 export default function ReviewInboxPage() {
   // 탭 필터 — undefined면 전체, 아니면 해당 item_type만.
@@ -249,7 +253,7 @@ export default function ReviewInboxPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const filter = parseFilterParam(searchParams.get('type'));
   // 탭 값 — 필터 없음은 「전체」 탭(Tabs·패널이 같은 값을 쓴다)
-  const filterTab = filter ?? 'all';
+  const filterTab = tabOf(searchParams);
   const setFilter = (next: ReviewItemType | undefined) => {
     setSearchParams(
       (prev) => {
@@ -261,6 +265,11 @@ export default function ReviewInboxPage() {
       { replace: true },
     );
   };
+  // 전환이 끝나기 전에 원래 탭을 다시 눌러도 마지막 누름이 이기게 한다(WD-1823)
+  const { selectTab, onListKeyDown, tabReselectProps } = useTabReselect(
+    (value) => setFilter(value === 'all' ? undefined : (value as ReviewItemType)),
+    tabOf,
+  );
   // 확인 다이얼로그는 페이지에 1개만 둔다(행마다 렌더하면 DOM이 부풀고, 확정 후 행이 사라질 때 언마운트 레이스가 생긴다).
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
   // WD-1717: 머무는 동안 60초마다 다시 조회해 다른 세션의 처리·등록을 반영한다.
@@ -561,13 +570,13 @@ export default function ReviewInboxPage() {
       </div>
 
       {/* 필터형 탭 — 표를 TabsControlsContent 로 감싸 선택 탭이 실제 패널을 가리킨다(WD-514, ui/tabs.tsx). gap-4(16px)는 탭바↔표 패널 간격 — 바깥 섹션 간격(space-y-6, 24px)과 별개 */}
-      <Tabs className="gap-4" value={filterTab} onValueChange={(v) => setFilter(v === 'all' ? undefined : (v as ReviewItemType))}>
-        <TabsList>
-          <TabsTrigger ref={allTabRef} value="all">전체</TabsTrigger>
-          <TabsTrigger value="synonym_merge">동의어</TabsTrigger>
-          <TabsTrigger value="property_normalization">속성</TabsTrigger>
-          <TabsTrigger value="entity_extraction">엔티티</TabsTrigger>
-          <TabsTrigger value="relation_extraction">관계</TabsTrigger>
+      <Tabs className="gap-4" value={filterTab} onValueChange={selectTab}>
+        <TabsList onKeyDown={onListKeyDown}>
+          <TabsTrigger ref={allTabRef} value="all" {...tabReselectProps('all')}>전체</TabsTrigger>
+          <TabsTrigger value="synonym_merge" {...tabReselectProps('synonym_merge')}>동의어</TabsTrigger>
+          <TabsTrigger value="property_normalization" {...tabReselectProps('property_normalization')}>속성</TabsTrigger>
+          <TabsTrigger value="entity_extraction" {...tabReselectProps('entity_extraction')}>엔티티</TabsTrigger>
+          <TabsTrigger value="relation_extraction" {...tabReselectProps('relation_extraction')}>관계</TabsTrigger>
         </TabsList>
 
         <TabsControlsContent value={filterTab} className="space-y-4">

@@ -17,6 +17,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { AuthContext } from '@/hooks/auth-context-value';
 import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
 import { renderScreen } from '@/test/renderScreen';
+import { pressTab, tapKey } from '@/test/tabPress';
 import { testAuthValue } from '@/test/testAuthValue';
 import type { GraphData, OntologySchema } from '@/types/ontology';
 
@@ -1964,14 +1965,6 @@ describe('기준 시각·새로고침 (WD-1691)', () => {
 
 describe('탭 잇달아 누르기 (WD-1757)', () => {
   const tabOf = (name: '그래프 탐색' | '지식 모델') => screen.getByRole('tab', { name });
-  // 마우스 한 번 누름을 브라우저 순서(누름 → 초점 → 뗌 → 클릭)대로 보낸다. act 는 부르는 쪽이 감싼다 —
-  // 여러 누름을 act 하나에 묶어야 라우터 transition 이 끝나기 전(화면은 옛 탭)에 다음 누름이 온다.
-  const pressTab = (el: HTMLElement) => {
-    fireEvent.mouseDown(el);
-    el.focus();
-    fireEvent.mouseUp(el);
-    fireEvent.click(el);
-  };
   /** 지식 모델 탭으로 열고 주소 정규화(?ontology=)까지 끝난 뒤를 시작점으로 삼는다 */
   const openModel = async () => {
     const view = renderOntology('model', { handlers: ontologyHandlers() });
@@ -2001,8 +1994,7 @@ describe('탭 잇달아 누르기 (WD-1757)', () => {
     // 초점은 Radix 가 타이머에서 옮긴다. 아주 빨리 떼면 뗌이 그보다 먼저 옛 탭에 온다
     await act(async () => {
       pressTab(explore);
-      fireEvent.keyDown(explore, { key });
-      fireEvent.keyUp(explore, { key });
+      tapKey(explore, key);
       await sleep(0);
     });
     expect(tabOf('지식 모델')).toHaveFocus();

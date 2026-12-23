@@ -42,6 +42,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useEmbeddingSettingsForm } from '../../hooks/useEmbeddingSettingsForm';
 import { useSettingsOverrideForm } from '../../hooks/useSettingsOverrideForm';
 import { useSmtpSettingsForm } from '../../hooks/useSmtpSettingsForm';
+import { useTabReselect } from '../../hooks/useTabReselect';
 import {
   useDirtyAggregator,
   useUnsavedChangesGuard,
@@ -296,7 +297,8 @@ function AdminSettingsPage() {
    */
   const [searchParams, setSearchParams] = useSearchParams();
   const validTabs = ['general', 'ai', 'ai-classify', 'email', 'embedding', ...(canSecurity ? ['security'] : [])];
-  const tab = resolveTabParam(searchParams.get('tab'), validTabs, 'ai');
+  const tabOf = (params: URLSearchParams) => resolveTabParam(params.get('tab'), validTabs, 'ai');
+  const tab = tabOf(searchParams);
   const handleTabChange = (value: string) => {
     // 기본 탭(ai)은 주소에서 뺀다. 다른 쿼리 키는 보존하고, 히스토리는 쌓지 않는다(replace).
     setSearchParams(
@@ -309,6 +311,8 @@ function AdminSettingsPage() {
       { replace: true },
     );
   };
+  // 전환이 끝나기 전에 원래 탭을 다시 눌러도 마지막 누름이 이기게 한다(WD-1823)
+  const { selectTab, onListKeyDown, tabReselectProps } = useTabReselect(handleTabChange, tabOf);
   // 분류 자격증명은 탭이 열릴 때만 조회한다(다른 탭에서 요청을 만들지 않게). 클릭뿐 아니라 주소로 바로 들어온
   // 경우도 같은 경로로 처리하려고 탭 값에 반응시킨다 — activate 는 멱등이다.
   const activateClassify = classify.activate;
@@ -621,34 +625,34 @@ function AdminSettingsPage() {
         <PageHeading>설정</PageHeading>
       </div>
 
-      <Tabs value={tab} onValueChange={handleTabChange}>
+      <Tabs value={tab} onValueChange={selectTab}>
         {/* overflow-x-auto만 주면 CSS 사양상 overflow-y가 visible→auto로 승격되어
             탭 콘텐츠가 고정 높이를 미세 초과할 때 유령 세로 스크롤바가 생긴다.
             가로 스크롤(좁은 화면 대응)은 유지하되 세로는 명시적으로 hidden 고정. */}
-        <TabsList className="overflow-x-auto overflow-y-hidden flex-nowrap">
+        <TabsList className="overflow-x-auto overflow-y-hidden flex-nowrap" onKeyDown={onListKeyDown}>
           {/* 일반 탭 — 다른 탭과 아이콘 일관성 유지 */}
-          <TabsTrigger value="general">
+          <TabsTrigger value="general" {...tabReselectProps('general')}>
             <Settings className="h-4 w-4" />
             일반
           </TabsTrigger>
-          <TabsTrigger value="ai">
+          <TabsTrigger value="ai" {...tabReselectProps('ai')}>
             <Bot className="h-4 w-4" />
             AI 에이전트
           </TabsTrigger>
-          <TabsTrigger value="ai-classify">
+          <TabsTrigger value="ai-classify" {...tabReselectProps('ai-classify')}>
             <Tags className="h-4 w-4" />
             AI 분류
           </TabsTrigger>
-          <TabsTrigger value="email">
+          <TabsTrigger value="email" {...tabReselectProps('email')}>
             <Mail className="h-4 w-4" />
             이메일
           </TabsTrigger>
-          <TabsTrigger value="embedding">
+          <TabsTrigger value="embedding" {...tabReselectProps('embedding')}>
             <Boxes className="h-4 w-4" />
             임베딩
           </TabsTrigger>
           {canSecurity && (
-            <TabsTrigger value="security">
+            <TabsTrigger value="security" {...tabReselectProps('security')}>
               <ShieldCheck className="h-4 w-4" />
               데이터 보안
             </TabsTrigger>

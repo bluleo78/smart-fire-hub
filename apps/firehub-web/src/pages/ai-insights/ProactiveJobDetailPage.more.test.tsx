@@ -11,7 +11,8 @@ import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { installPopstateGuardInterceptor, resetGuardRegistryForTest } from '@/lib/unsaved-changes-guard-registry';
-import { captureRequests, expectNoRequest, findToast } from '@/test/screenAssertions';
+import { captureRequests, expectNoRequest, findToast, sleep } from '@/test/screenAssertions';
+import { pressTab, tapKey } from '@/test/tabPress';
 
 import {
   createAnomalyEvent,
@@ -2328,5 +2329,64 @@ describe('작업 상세 — 토스트 버튼은 누르는 순간의 주소를 �
       await expectTabSelected('개요');
       expect(screen.queryByRole('button', { name: '저장' })).not.toBeInTheDocument();
     });
+  });
+});
+
+// 주소는 바로 바뀌어도 화면의 탭 값은 늦게 바뀐다 — 그 사이에 원래 탭을 눌러도 마지막 누름이 이겨야 한다 (WD-1823)
+describe('탭 잇달아 누르기 (WD-1823)', () => {
+  const open = async () => {
+    const view = renderDetail();
+    await screen.findByRole('heading', { name: '매일 현황 리포트' });
+    return view;
+  };
+
+  const tabOf = (name: string) => screen.getByRole('tab', { name });
+  /** 주소와 선택된 탭이 함께 원래 탭인지 본다 */
+  const expectOriginal = (location: () => string) => {
+    expect(location()).toBe('/ai-insights/jobs/1?tab=overview');
+    expect(tabOf('개요')).toHaveAttribute('aria-selected', 'true');
+  };
+
+  it('전환이 끝나기 전에 원래 탭을 다시 누르면 원래 탭에 남는다', async () => {
+    const { location } = await open();
+    act(() => {
+      pressTab(tabOf('모니터링'));
+      pressTab(tabOf('개요'));
+    });
+    expectOriginal(location);
+  });
+
+  it('전환이 끝나기 전에 화살표 키로 돌아와도 원래 탭에 남는다', async () => {
+    const { location } = await open();
+    const other = tabOf('모니터링');
+    await act(async () => {
+      pressTab(other);
+      tapKey(other, 'ArrowLeft');
+      await sleep(0);
+    });
+    expect(tabOf('개요')).toHaveFocus();
+    expectOriginal(location);
+  });
+
+  it('한 번 누름에 이력은 한 칸만 쌓이고, 선택된 탭을 다시 눌러도 그대로다', async () => {
+    const { location } = await open();
+    const before = window.history.length;
+    act(() => pressTab(tabOf('모니터링')));
+    expect(location()).toBe('/ai-insights/jobs/1?tab=monitoring');
+    expect(window.history.length).toBe(before + 1);
+    act(() => pressTab(tabOf('모니터링')));
+    expect(location()).toBe('/ai-insights/jobs/1?tab=monitoring');
+    expect(window.history.length).toBe(before + 1);
+  });
+
+  it('다른 화면으로 떠나는 중에 기본 탭을 누르면 이 화면에 남는다', async () => {
+    const { location } = await open();
+    act(() => pressTab(tabOf('모니터링')));
+    act(() => {
+      // 지연 로딩 화면으로 가는 동안 — 주소는 이미 다음 화면이고 이 화면이 아직 보인다
+      window.history.pushState(null, '', '/next-page');
+      pressTab(tabOf('개요'));
+    });
+    expectOriginal(location);
   });
 });
