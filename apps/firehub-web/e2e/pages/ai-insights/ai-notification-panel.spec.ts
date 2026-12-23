@@ -185,18 +185,19 @@ test.describe('AI 알림 패널', () => {
   });
 });
 
+/** HTML 본문을 가진 리포트 창을 열고 본문(h1)이 그려질 때까지 기다린다 */
+async function openHtmlReportModal(page: Page, html = '<html><body><h1>HTML 리포트 본문</h1></body></html>') {
+  const modal = await openReportModal(page, html);
+  const frame = page.frameLocator('iframe[title="리포트"]');
+  await expect(frame.getByRole('heading', { name: 'HTML 리포트 본문' })).toBeVisible();
+  return { modal, frame };
+}
+
 /**
  * WD-1747: HTML 리포트 본문은 sandbox iframe 이라, 본문을 눌러 초점이 그 안에 가면 keydown 이 바깥 문서로 오지 않아
  * Esc 로 리포트 창이 닫히지 않았다. 실제 초점 이동·자동 반복·sandbox 는 happy-dom 이 재지 못해 E2E 로 지킨다.
  */
 test.describe('알림 패널에서 연 HTML 리포트 창 — Esc (WD-1747)', () => {
-  async function openHtmlReportModal(page: Page, html = '<html><body><h1>HTML 리포트 본문</h1></body></html>') {
-    const modal = await openReportModal(page, html);
-    const frame = page.frameLocator('iframe[title="리포트"]');
-    await expect(frame.getByRole('heading', { name: 'HTML 리포트 본문' })).toBeVisible();
-    return { modal, frame };
-  }
-
   /** 본문 글자를 눌러 초점을 iframe 안으로 옮긴다 */
   async function clickReportBody(page: Page, frame: FrameLocator) {
     await frame.getByRole('heading', { name: 'HTML 리포트 본문' }).click();
@@ -241,5 +242,72 @@ test.describe('알림 패널에서 연 HTML 리포트 창 — Esc (WD-1747)', ()
       .toBe(true);
 
     await expect(frame.locator('body')).not.toHaveAttribute('data-ran');
+  });
+});
+
+/**
+ * WD-1775: srcdoc 문서의 기준 주소는 앱 주소라, 리포트 안 링크를 누르면 iframe 이 이동해 리포트가 사라졌다.
+ * 실제 새 탭(팝업 허용·opener)·스크롤은 happy-dom 이 재지 못해 E2E 로 지킨다.
+ */
+test.describe('알림 패널에서 연 HTML 리포트 창 — 링크 (WD-1775)', () => {
+  // 실제 외부 사이트에 가지 않게 가짜 응답을 준다
+  test.beforeEach(async ({ context }) => {
+    await context.route('https://example.com/**', (route) => route.fulfill({ contentType: 'text/html', body: '<p>외부</p>' }));
+  });
+
+  test('외부 링크는 새 탭으로 열리고 리포트는 남는다', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
+    const { modal, frame } = await openHtmlReportModal(
+      page,
+      '<html><body><h1>HTML 리포트 본문</h1><a href="https://example.com/">외부 문서</a></body></html>',
+    );
+    const popup = page.context().waitForEvent('page');
+
+    await frame.getByRole('link', { name: '외부 문서' }).click();
+
+    const tab = await popup;
+    await expect(tab).toHaveURL('https://example.com/');
+    expect(await tab.evaluate(() => window.opener)).toBeNull();
+    await expect(frame.getByRole('heading', { name: 'HTML 리포트 본문' })).toBeVisible();
+    await tab.close();
+    // 링크를 누르며 초점이 본문에 있었어도 Esc 한 번에 리포트 창만 닫힌다
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: 'AI 인사이트 알림' })).toBeVisible();
+  });
+
+  test('그림을 아직 받는 중(load 전)에 눌러도 외부 링크는 새 탭으로 열리고 리포트는 남는다', { tag: '@platform' }, async ({
+    authenticatedPage: page,
+  }) => {
+    // 응답하지 않는 그림 — iframe 의 load 가 오지 않는다
+    await page.context().route('https://slow.example/**', () => {});
+    const { frame } = await openHtmlReportModal(
+      page,
+      '<html><body><h1>HTML 리포트 본문</h1><a href="https://example.com/">외부 문서</a><img src="https://slow.example/a.png" alt="느린 그림"></body></html>',
+    );
+    expect(await frame.locator('body').evaluate((b) => b.ownerDocument.readyState)).not.toBe('complete');
+    const popup = page.context().waitForEvent('page');
+
+    await frame.getByRole('link', { name: '외부 문서' }).click();
+
+    await expect(await popup).toHaveURL('https://example.com/');
+    await expect(frame.getByRole('heading', { name: 'HTML 리포트 본문' })).toBeVisible();
+  });
+
+  test('목차 링크는 리포트 안의 그 자리로 스크롤한다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    const { frame } = await openHtmlReportModal(
+      page,
+      '<html><body><h1>HTML 리포트 본문</h1><a href="#detail">상세로</a>' +
+        '<div style="height:3000px"></div><h2 id="detail">상세 내역</h2><div style="height:1000px"></div></body></html>',
+    );
+    const detail = frame.getByRole('heading', { name: '상세 내역' });
+    await expect(detail).not.toBeInViewport();
+    const pages = page.context().pages().length;
+
+    await frame.getByRole('link', { name: '상세로' }).click();
+
+    await expect(detail).toBeInViewport();
+    // iframe 이 다른 문서(앱 화면)로 바뀌지 않았다
+    await expect(frame.getByRole('heading', { name: 'HTML 리포트 본문' })).toBeAttached();
+    expect(page.context().pages()).toHaveLength(pages);
   });
 });

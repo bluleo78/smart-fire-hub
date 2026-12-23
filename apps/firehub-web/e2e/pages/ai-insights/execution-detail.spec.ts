@@ -40,6 +40,30 @@ test.describe('실행 상세 페이지', () => {
     expect(hasEmailInfo).toBe(true);
   });
 
+  // WD-1775: 내용 높이 iframe(autoHeight)은 자체 스크롤이 없어, 목차 이동이 바깥 화면을 스크롤해야 보인다
+  test('긴 HTML 리포트의 목차 링크를 누르면 바깥 화면이 그 자리로 스크롤한다', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupExecutionDetailMocks(page, 1, 1, 'COMPLETED');
+    // 뒤에 등록한 모킹이 우선한다 — 픽스처의 HTML 404 를 긴 리포트로 덮는다
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/proactive/jobs/1/executions/1/html',
+      '<html><body><a href="#detail">상세로</a><div style="height:3000px"></div>' +
+        '<h2 id="detail">상세 내역</h2><div style="height:1000px"></div></body></html>',
+    );
+    await page.goto('/ai-insights/jobs/1/executions/1');
+    const frame = page.frameLocator('iframe[title="리포트"]');
+    const detail = frame.getByRole('heading', { name: '상세 내역' });
+    await expect(frame.getByRole('link', { name: '상세로' })).toBeVisible();
+    await expect(detail).not.toBeInViewport();
+
+    await frame.getByRole('link', { name: '상세로' }).click();
+
+    await expect(detail).toBeInViewport();
+  });
+
   test('에러 메시지에 긴 URL이 포함되어도 카드 너비를 초과하지 않는다 (break-words 회귀)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     // 긴 URL이 포함된 에러 메시지로 overflow 발생 여부를 검증한다
     // break-words 클래스가 없으면 p 요소의 scrollWidth > clientWidth 가 되어 수평 오버플로가 발생한다
