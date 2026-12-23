@@ -1971,7 +1971,13 @@ describe('온톨로지 편집기 — 재시도 중 다시 뜬 충돌 창(WD-1734
       state.gates[0]();
       await waitFor(() => expect(screen.getByTestId('outline-entity-1')).toHaveTextContent('새사고'));
     };
-    return { read, start, land };
+    /** 조회 중 Esc 로 닫은 뒤의 늦은 응답 — 버려지므로(WD-1729) 화면에 반영되지 않는다. 바뀌지 않음은 waitFor 로 잴 수 없어 처리될 시간을 둔다 */
+    const landDismissed = async () => {
+      state.gates[0]();
+      await sleep(100);
+      expect(screen.getByTestId('outline-entity-1')).not.toHaveTextContent('새사고');
+    };
+    return { read, start, land, landDismissed };
   }
   const nameInput = () => screen.getByRole('textbox', { name: '타입 이름', hidden: true });
 
@@ -1992,7 +1998,7 @@ describe('온톨로지 편집기 — 재시도 중 다시 뜬 충돌 창(WD-1734
       gates[0]();
       await waitFor(() => expect(failed.count).toBe(2));
     };
-    for (const step of order === '앞' ? [fail, reload.land] : [reload.land, fail]) await step();
+    for (const step of order === '앞' ? [fail, reload.landDismissed] : [reload.landDismissed, fail]) await step();
     await chipIs('error');
     return { user, log };
   }
@@ -2030,7 +2036,7 @@ describe('온톨로지 편집기 — 재시도 중 다시 뜬 충돌 창(WD-1734
     await noDialog();
     await saveName(user, '새이름W');
     await waitFor(() => expect(gates).toHaveLength(1));
-    await reload.land();
+    await reload.landDismissed();
     expect(field('타입 이름')).toHaveValue('새이름W');
     gates[0]();
     await screen.findByRole('button', { name: '재시도' });
