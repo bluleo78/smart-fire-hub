@@ -35,10 +35,10 @@ import { useAutosaveText } from './useAutosaveText';
 
 // 속성 행을 나눠 그리는 묶음 크기(WD-1742) — 첫 묶음이 화면에 바로 보이는 만큼이다.
 const PROPERTY_ROW_BATCH = 8;
-// 아직 안 그린 행 n 개의 자리 높이(WD-1742) — 행 하나는 안쪽 8.5rem + 테두리 2px, 목록 간격(gap-2)은 0.5rem 이다. 브라우저 글꼴
+// 아직 안 그린 행 n 개의 자리 높이(WD-1742) — 행 하나는 안쪽 12.625rem(라벨 세 줄 포함) + 테두리 2px, 목록 간격(gap-2)은 0.5rem 이다. 브라우저 글꼴
 // 크기를 바꿔도 맞게 rem 으로 둔다. 실제 화면에서 잰 값이라 PropertyRow 의 모양을 바꾸면 함께 고친다
 // (ontology-property-rows.spec.ts 가 추가 폼이 밀리는지 지킨다).
-const pendingRowsHeight = (rows: number) => `calc(${rows} * (9rem + 2px) - 0.5rem)`;
+const pendingRowsHeight = (rows: number) => `calc(${rows} * (13.125rem + 2px) - 0.5rem)`;
 
 interface Props {
   schema: OntologySchema;
@@ -121,10 +121,13 @@ interface PropertyRowProps {
 // 타입 전환을 멈추게 하므로, 초점·포인터가 처음 닿을 때 만든다. 열 때가 아니라 초점 때인 까닭: 닫힌 채 글자를 쳐 고르는
 // 키보드 조작이 목록 항목을 읽는다.
 function PropertyTypeSelect({
+  id,
   label,
   dataType,
   onChange,
 }: {
+  // 보이는 라벨(htmlFor)이 가리키는 id(WD-1780)
+  id: string;
   label: string;
   dataType: 'text' | 'number' | 'date';
   onChange: (dataType: 'text' | 'number' | 'date') => void;
@@ -134,7 +137,7 @@ function PropertyTypeSelect({
 
   return (
     <Select value={dataType} onValueChange={onChange} onOpenChange={prepareList}>
-      <SelectTrigger aria-label={label} className="w-full" onFocus={prepareList} onPointerEnter={prepareList}>
+      <SelectTrigger id={id} aria-label={label} className="w-full" onFocus={prepareList} onPointerEnter={prepareList}>
         {/* 값을 직접 준다 — 목록이 없으면 Radix 가 선택 항목의 글자를 채우지 못한다 */}
         <SelectValue>{dataType}</SelectValue>
       </SelectTrigger>
@@ -182,7 +185,7 @@ function PropertyDeleteButton({
         ref={buttonRef}
         variant="ghost"
         size="icon"
-        className="h-8 w-8 shrink-0"
+        className="shrink-0"
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -266,18 +269,27 @@ const PropertyRow = memo(function PropertyRow({
           1줄 = 이름(남는 폭 전부) + 삭제, 2줄 = 자료형 + 단위(반씩). DOM 순서를 화면 순서와 같게 둬
           Tab 이 이름 → 삭제 → 자료형 → 단위 → 설명으로 보이는 대로 흐른다(CSS 로 위치만 옮기면
           포커스 순서가 화면과 어긋난다). 삭제는 확인 창을 거치므로 Tab 길목에 있어도 바로 지워지지 않는다. */}
-      <div className="flex items-center gap-1.5">
-        <Input
-          aria-label={`${entityType} 속성 이름`}
-          aria-invalid={nameField.error ? true : undefined}
-          aria-describedby={nameField.error ? nameErrorId : undefined}
-          placeholder="속성명"
-          maxLength={ONTOLOGY_NAME_MAX_LENGTH}
-          value={nameField.value}
-          onChange={(e) => nameField.onChange(e.target.value)}
-          onBlur={nameField.onBlur}
-          className="min-w-0 flex-1"
-        />
+      {/* WD-1780: 값이 차 있어도 칸의 뜻을 알 수 있게 보이는 라벨을 둔다. 삭제 버튼은 items-end 로 이름 입력 아래끝에 맞춘다. */}
+      <div className="flex items-end gap-1.5">
+        <div className="min-w-0 flex-1 space-y-2">
+          {/* 필수 칸은 타입 이름과 같이 별표(aria-hidden)로 보이고 aria-required 로 알린다 */}
+          <Label htmlFor={`property-name-${property.id}`}>
+            <span>
+              이름 <RequiredMark />
+            </span>
+          </Label>
+          <Input
+            id={`property-name-${property.id}`}
+            aria-required="true"
+            aria-label={`${entityType} 속성 이름`}
+            aria-invalid={nameField.error ? true : undefined}
+            aria-describedby={nameField.error ? nameErrorId : undefined}
+            maxLength={ONTOLOGY_NAME_MAX_LENGTH}
+            value={nameField.value}
+            onChange={(e) => nameField.onChange(e.target.value)}
+            onBlur={nameField.onBlur}
+          />
+        </div>
         {/* 확인 없이 즉시 삭제되던 결함(#419) — 엔티티 타입 삭제(DeleteTypeConfirm)와 동일한
             AlertDialog 패턴을 범용 DeleteConfirmDialog로 적용한다. 속성 삭제는 FK CASCADE 파급이
             없어(커스텀 목록 불필요) 전용 컴포넌트 대신 범용을 그대로 쓴다. */}
@@ -290,26 +302,36 @@ const PropertyRow = memo(function PropertyRow({
         />
       </div>
       <div className="grid grid-cols-2 gap-1.5">
-        <PropertyTypeSelect
-          label={`${entityType} 속성 타입`}
-          dataType={dataTypeField.value as NonNullable<Property['dataType']>}
-          onChange={dataTypeField.commitValue}
-        />
+        <div className="min-w-0 space-y-2">
+          <Label htmlFor={`property-type-${property.id}`}>타입</Label>
+          <PropertyTypeSelect
+            id={`property-type-${property.id}`}
+            label={`${entityType} 속성 타입`}
+            dataType={dataTypeField.value as NonNullable<Property['dataType']>}
+            onChange={dataTypeField.commitValue}
+          />
+        </div>
+        <div className="min-w-0 space-y-2">
+          <Label htmlFor={`property-unit-${property.id}`}>단위</Label>
+          <Input
+            id={`property-unit-${property.id}`}
+            aria-label={`${entityType} 속성 단위`}
+            value={unitField.value}
+            onChange={(e) => unitField.onChange(e.target.value)}
+            onBlur={unitField.onBlur}
+          />
+        </div>
+      </div>
+      <div className="min-w-0 space-y-2">
+        <Label htmlFor={`property-description-${property.id}`}>설명</Label>
         <Input
-          aria-label={`${entityType} 속성 단위`}
-          placeholder="단위"
-          value={unitField.value}
-          onChange={(e) => unitField.onChange(e.target.value)}
-          onBlur={unitField.onBlur}
+          id={`property-description-${property.id}`}
+          aria-label={`${entityType} 속성 설명`}
+          value={descriptionField.value}
+          onChange={(e) => descriptionField.onChange(e.target.value)}
+          onBlur={descriptionField.onBlur}
         />
       </div>
-      <Input
-        aria-label={`${entityType} 속성 설명`}
-        placeholder="설명"
-        value={descriptionField.value}
-        onChange={(e) => descriptionField.onChange(e.target.value)}
-        onBlur={descriptionField.onBlur}
-      />
       {/* WD-1683: role="alert" — 오류가 생기는 즉시 스크린리더가 낭독한다(생성 폼 WD-1546 과 동일) */}
       {nameField.error && (
         <p id={nameErrorId} role="alert" className="text-xs text-destructive">
@@ -823,49 +845,66 @@ function EditEntityForm({
         {/* WD-188: 기존 속성 행과 같은 두 줄 배치 — 1줄 = 이름(전체 폭), 2줄 = 자료형 + 단위(반씩).
             삭제 버튼이 없으니 1줄은 이름만 둔다. */}
         <div className="flex flex-col gap-1.5 rounded border border-dashed p-2" data-testid="add-property-form">
-          <Input
-            aria-label="새 속성 이름"
-            maxLength={ONTOLOGY_NAME_MAX_LENGTH}
-            aria-invalid={newPropError ? true : undefined}
-            aria-describedby={newPropError ? 'new-property-error' : undefined}
-            placeholder="속성명"
-            value={newProp.name}
-            onChange={(e) => {
-              setNewProp((p) => ({ ...p, name: e.target.value }));
-              // 이전 검증 실패 표시가 이름을 고친 뒤에도 다음 "속성 추가" 클릭까지 남아있지
-              // 않도록 입력이 바뀌는 즉시 지운다(Task 4 리뷰 M-2).
-              setNewPropError(null);
-            }}
-          />
-          <div className="grid grid-cols-2 gap-1.5">
-            <Select
-              value={newProp.dataType}
-              onValueChange={(v: 'text' | 'number' | 'date') => setNewProp((p) => ({ ...p, dataType: v }))}
-            >
-              <SelectTrigger aria-label="새 속성 타입" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {DATA_TYPES.map((dt) => (
-                  <SelectItem key={dt} value={dt}>
-                    {dt}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="min-w-0 space-y-2">
+            <Label htmlFor="new-property-name">
+              <span>
+                이름 <RequiredMark />
+              </span>
+            </Label>
             <Input
-              aria-label="새 속성 단위"
-              placeholder="단위(선택)"
-              value={newProp.unit}
-              onChange={(e) => setNewProp((p) => ({ ...p, unit: e.target.value }))}
+              id="new-property-name"
+              aria-required="true"
+              aria-label="새 속성 이름"
+              maxLength={ONTOLOGY_NAME_MAX_LENGTH}
+              aria-invalid={newPropError ? true : undefined}
+              aria-describedby={newPropError ? 'new-property-error' : undefined}
+              value={newProp.name}
+              onChange={(e) => {
+                setNewProp((p) => ({ ...p, name: e.target.value }));
+                // 이전 검증 실패 표시가 이름을 고친 뒤에도 다음 "속성 추가" 클릭까지 남아있지
+                // 않도록 입력이 바뀌는 즉시 지운다(Task 4 리뷰 M-2).
+                setNewPropError(null);
+              }}
             />
           </div>
-          <Input
-            aria-label="새 속성 설명"
-            placeholder="설명(선택)"
-            value={newProp.description}
-            onChange={(e) => setNewProp((p) => ({ ...p, description: e.target.value }))}
-          />
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="new-property-type">타입</Label>
+              <Select
+                value={newProp.dataType}
+                onValueChange={(v: 'text' | 'number' | 'date') => setNewProp((p) => ({ ...p, dataType: v }))}
+              >
+                <SelectTrigger id="new-property-type" aria-label="새 속성 타입" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DATA_TYPES.map((dt) => (
+                    <SelectItem key={dt} value={dt}>
+                      {dt}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="new-property-unit">단위(선택)</Label>
+              <Input
+                id="new-property-unit"
+                aria-label="새 속성 단위"
+                value={newProp.unit}
+                onChange={(e) => setNewProp((p) => ({ ...p, unit: e.target.value }))}
+              />
+            </div>
+          </div>
+          <div className="min-w-0 space-y-2">
+            <Label htmlFor="new-property-description">설명(선택)</Label>
+            <Input
+              id="new-property-description"
+              aria-label="새 속성 설명"
+              value={newProp.description}
+              onChange={(e) => setNewProp((p) => ({ ...p, description: e.target.value }))}
+            />
+          </div>
           {/* WD-1683: role="alert" — 새 속성 추가 오류를 즉시 낭독 */}
           {newPropError && (
             <p id="new-property-error" role="alert" className="text-xs text-destructive">
