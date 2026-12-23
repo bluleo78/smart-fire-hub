@@ -33,7 +33,13 @@ export function DescriptionCell({
   onEndEdit,
   onDirtyChange,
 }: DescriptionCellProps) {
-  const [value, setValue] = React.useState(col.description ?? '');
+  const saved = col.description ?? '';
+  // 사용자가 고친 글 — 손대지 않았으면 null 이고 칸은 저장된 설명을 따라간다. 열어만 둔 칸이 그사이 바뀐 서버 설명과 달라져
+  // 저장하지 않은 글로 세이거나, 그대로 누른 Enter 가 새 설명을 옛 글로 덮지 않게 (WD-1789)
+  const [draft, setDraft] = React.useState<string | null>(null);
+  const value = draft ?? saved;
+  /** 친 글을 담는다 — 저장된 설명과 같아지면 손대지 않은 것으로 되돌린다 */
+  const setValue = (next: string) => setDraft(next === saved ? null : next);
   const [saving, setSaving] = React.useState(false);
   // 저장을 보낸 칸은 성공·Esc 까지 스스로 열려 있다 — 그 사이 다른 칸을 열어 isEditing 이 꺼져도 친 글이 남게 (WD-1771)
   const [held, setHeld] = React.useState(false);
@@ -41,7 +47,7 @@ export function DescriptionCell({
   const updateColumn = useUpdateColumn(datasetId, col.id);
 
   // 칸이 열려 있고 저장된 설명과 다른 글이 있으면 잃을 것이 있다 — 저장 실패로 남은 칸도 포함한다 (WD-1789)
-  const dirty = !!onStartEdit && open && value !== (col.description ?? '');
+  const dirty = !!onStartEdit && open && value !== saved;
   React.useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
@@ -52,8 +58,9 @@ export function DescriptionCell({
   const handleSave = async (next: string) => {
     // 저장 중에도 초점이 남아 Enter 가 온다 — 같은 저장을 두 번 보내지 않는다 (WD-1771)
     if (saving) return;
-    // 상태를 보낼 값에 맞춘다 — 실패해 입력이 남을 때 옛 상태가 마지막 글자를 되돌리지 않게 (WD-1771)
-    setValue(next);
+    // 상태를 보낼 값에 맞춘다 — 실패해 입력이 남을 때 옛 상태가 마지막 글자를 되돌리지 않게 (WD-1771).
+    // 저장된 설명과 같아도 친 글로 담는다 — 저장 중 온 재조회가 보낸 글을 다른 설명으로 바꿔 보이지 않게 (WD-1789)
+    setDraft(next);
     setSaving(true);
     setHeld(true);
     try {
@@ -74,8 +81,8 @@ export function DescriptionCell({
   const { reset } = ime;
 
   React.useEffect(() => {
-    if (!open) setValue(col.description ?? '');
-  }, [col.description, open]);
+    if (!open) setDraft(null);
+  }, [open]);
 
   // 확정 Enter 의 keyup 은 오지 않을 수 있다(IME·입력칸 닫힘) — 저장이 끝나거나 칸이 닫히면 남은 거르기 표시를 비워
   // 다음 Enter(다시 연 편집 포함)를 먹지 않게 한다 (WD-1755)
@@ -91,7 +98,7 @@ export function DescriptionCell({
       e.preventDefault();
       // 이미 보낸 저장은 되돌릴 수 없다 — 응답이 올 때까지 닫지 않는다 (WD-1771)
       if (saving) return;
-      setValue(col.description ?? '');
+      setDraft(null);
       setHeld(false);
       onEndEdit();
       return;

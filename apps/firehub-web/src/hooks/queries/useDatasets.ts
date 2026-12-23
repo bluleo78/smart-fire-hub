@@ -1,10 +1,11 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { dataImportsApi } from '../../api/dataImports';
 import { categoriesApi, type DatasetListParams, datasetsApi } from '../../api/datasets';
+import { applyColumnOrder } from '../../lib/column-order';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { ColumnMappingEntry, ImportMode,ImportResponse, ImportStartResponse } from '../../types/dataImport';
-import type { ApiImportRequest,CloneDatasetRequest, DatasetDetailResponse } from '../../types/dataset';
+import type { ApiImportRequest, CloneDatasetRequest, DatasetColumnResponse, DatasetDetailResponse } from '../../types/dataset';
 import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
 import type { ListSyncOptions } from './listSync';
@@ -208,6 +209,21 @@ export function useAddColumn(datasetId: number) {
   });
 }
 
+/**
+ * 상세 캐시의 필드 목록만 고친다 — 저장에 성공한 값을 재조회 전에 화면에 반영할 때 쓴다 (WD-1789).
+ * setQueryData 대신 setState 로 데이터만 바꾼다 — setQueryData 는 조회를 성공으로 되돌려, 재조회 실패로 낡은 화면에 남은 사용자에게
+ * 같은 실패를 새 실패로 다시 알리고 목록으로 보내려 한다(WD-1174).
+ */
+function patchCachedColumns(
+  queryClient: QueryClient,
+  datasetId: number,
+  patch: (columns: DatasetColumnResponse[]) => DatasetColumnResponse[],
+) {
+  const detailQuery = queryClient.getQueryCache().find<DatasetDetailResponse>({ queryKey: datasetDetailKey(datasetId) });
+  const detail = detailQuery?.state.data;
+  if (detail) detailQuery.setState({ data: { ...detail, columns: patch(detail.columns) } });
+}
+
 export function useUpdateColumn(datasetId: number, columnId: number) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -215,18 +231,11 @@ export function useUpdateColumn(datasetId: number, columnId: number) {
     onSuccess: (_res, variables) => {
       // 저장한 설명은 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 다시 연 칸이 옛 설명을 담아
       // Enter 로 방금 저장한 값을 덮어쓰지 않게 (WD-1789). 타입·PK 등 다른 속성은 서버가 바꿔 저장할 수 있어 재조회에 맡긴다.
-      // setQueryData 대신 setState 로 데이터만 바꾼다 — setQueryData 는 조회를 성공으로 되돌려, 재조회 실패로 낡은 화면에 남은 사용자에게
-      // 같은 실패를 새 실패로 다시 알리고 목록으로 보내려 한다(WD-1174).
       const { description } = variables;
-      const detailQuery = queryClient.getQueryCache().find<DatasetDetailResponse>({ queryKey: datasetDetailKey(datasetId) });
-      const detail = detailQuery?.state.data;
-      if (description !== undefined && detail) {
-        detailQuery.setState({
-          data: {
-            ...detail,
-            columns: detail.columns.map((column) => (column.id === columnId ? { ...column, description } : column)),
-          },
-        });
+      if (description !== undefined) {
+        patchCachedColumns(queryClient, datasetId, (columns) =>
+          columns.map((column) => (column.id === columnId ? { ...column, description } : column)),
+        );
       }
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
     },
@@ -237,7 +246,12 @@ export function useReorderColumns(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (columnIds: number[]) => datasetsApi.reorderColumns(datasetId, columnIds),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] }),
+    onSuccess: (_res, columnIds) => {
+      // 바꾼 순서도 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 설명을 저장하면 표가 옛 순서로
+      // 돌아가고, 거기서 다시 옮기면 방금 저장한 순서를 덮어쓴다 (WD-1789)
+      patchCachedColumns(queryClient, datasetId, (columns) => applyColumnOrder(columns, columnIds));
+      return queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
+    },
   });
 }
 
