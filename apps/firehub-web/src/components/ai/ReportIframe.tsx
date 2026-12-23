@@ -61,11 +61,17 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
      * 되돌리고 잰다. 0 으로 줄이지는 않는다 — 내용을 100vh 상자 안에서 스크롤하는 리포트는 상자까지 0 이 돼 사라진다.
      * html 상자 높이는 body 바깥 여백까지 담고, body 의 scrollHeight 는 body 가 스크롤 상자인 리포트의 가려진 내용까지 담아 큰 쪽을 쓴다.
      * documentElement.scrollHeight 는 iframe 높이보다 작아지지 않아 짧은 리포트에 빈 자리를 남기므로 쓰지 않는다.
+     *
+     * 브라우저 찾기(Ctrl+F)는 접힌 곳을 펼치면서 toggle 보다 먼저 안쪽을 찾은 자리로 스크롤한다. 높이를 맞추면 안쪽 스크롤이
+     * 사라져 찾은 글자가 화면 밖으로 밀리므로, 줄어든 만큼 바깥 화면(AppLayout 의 main)을 대신 스크롤한다.
      */
     const fitHeight = useCallback(() => {
       const iframe = innerRef.current;
       const doc = iframe?.contentDocument;
       if (!autoHeight || !iframe || !doc?.body) return;
+      // 리포트에 따라 html 이나 body 가 스크롤을 맡는다
+      const innerScroll = () => doc.documentElement.scrollTop + doc.body.scrollTop;
+      const scrollBefore = innerScroll();
       // 되돌린 동안 지금 높이만큼 여백을 채워 바깥 화면의 스크롤 위치가 잘리지 않게 한다 — 모두 동기라 그려지지 않는다
       iframe.style.marginBottom = `${iframe.offsetHeight}px`;
       iframe.style.height = '';
@@ -73,6 +79,7 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
       // 여유 32px 는 가로 스크롤 막대 자리다
       iframe.style.height = `${contentHeight + 32}px`;
       iframe.style.marginBottom = '';
+      iframe.closest('main')?.scrollBy(0, scrollBefore - innerScroll());
     }, [autoHeight]);
 
     /** 링크 처리(WD-1775) — 목차 이동이 접힌 곳을 펼치면 스크롤 전에 높이를 맞춘다(WD-1807) */
