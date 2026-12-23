@@ -15,11 +15,15 @@ const ont = (id: number, ...types: string[]): { ontology: Ontology; ontologyId: 
   ontologyId: id as VerifiedOntologyId,
 });
 
-// run 이 주어진 존재 키 중 요청에 있는 것만 돌려주게 한다.
-function existingKeys(...present: string[]) {
+// run 이 주어진 노드(키 → 타입 스탬프) 중 요청에 있는 것만, 칸 이름(key·type)을 구분해 돌려주게 한다.
+function graphNodes(types: Record<string, string | null>) {
   runMock.mockImplementation(async (_c: string, p: { keys: string[] }) => ({
-    records: p.keys.filter((k) => present.includes(k)).map((k) => ({ get: () => k })),
+    records: p.keys.filter((k) => k in types).map((k) => ({ get: (col: string) => (col === 'key' ? k : types[k]) })),
   }));
+}
+// 노드 존재만 보는 시험용 — 타입 스탬프는 비워 둔다.
+function existingKeys(...present: string[]) {
+  graphNodes(Object.fromEntries(present.map((k) => [k, null])));
 }
 
 describe('checkTargets', () => {
@@ -100,5 +104,84 @@ describe('checkTargets', () => {
     expect(r.map((x) => x.ref)).toEqual(['b']);
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+});
+
+describe('checkTargets 관계 조합(WD-1797)', () => {
+  const nodeTypes: Record<string, string | null> = { '1:a': 'A', '2:b': 'B', '3:c': 'C' };
+  // 온톨로지: 타입 A·B·C, 관계는 A-NEAR-C 하나.
+  const rel = (id: number, ...relations: Array<[string, string]>): { ontology: Ontology; ontologyId: VerifiedOntologyId } => ({
+    ontology: {
+      ...ont(id, 'A', 'B', 'C').ontology,
+      relations: relations.map(([subject, object]) => ({ subject, relation: 'NEAR', object, description: 'd' })),
+    },
+    ontologyId: id as VerifiedOntologyId,
+  });
+  const onlyAC = () => vi.fn().mockResolvedValue(rel(1, ['A', 'C']));
+  const item = (subjectKey: string, objectKey: string, datasetId = 5) => ({
+    ref: `${subjectKey}>${objectKey}@${datasetId}`, datasetId, keys: [subjectKey, objectKey],
+    relation: { subjectKey, relType: 'NEAR', objectKey },
+  });
+
+  beforeEach(() => { vi.clearAllMocks(); graphNodes(nodeTypes); });
+
+  it('허용되지 않는 조합이면 두 끝점의 타입을 disallowedRelation 으로 돌려준다', async () => {
+    const r = await checkTargets([item('1:a', '2:b')], onlyAC());
+    expect(r[0].disallowedRelation).toEqual({ subjectType: 'A', objectType: 'B' });
+    // mock 은 질의와 상관없이 타입을 돌려주므로, 질의가 타입을 실제로 읽는지 따로 지킨다.
+    expect(runMock.mock.calls[0][0]).toContain('n.type AS type');
+    expect(r[0].missingKeys).toEqual([]);
+  });
+
+  it('허용되는 조합이면 칸이 없다', async () => {
+    const r = await checkTargets([item('1:a', '3:c')], onlyAC());
+    expect(r[0]).not.toHaveProperty('disallowedRelation');
+  });
+
+  it('방향이 반대면 허용되지 않는다', async () => {
+    const r = await checkTargets([item('3:c', '1:a')], onlyAC());
+    expect(r[0].disallowedRelation).toEqual({ subjectType: 'C', objectType: 'A' });
+  });
+
+  it('타입 스탬프가 없는 노드는 막지 않고 없는 노드로도 보지 않는다', async () => {
+    graphNodes({ ...nodeTypes, '2:b': null });
+    const r = await checkTargets([item('1:a', '2:b')], onlyAC());
+    expect(r[0]).not.toHaveProperty('disallowedRelation');
+    expect(r[0].missingKeys).toEqual([]);
+  });
+
+  it('노드가 없으면 missingKeys 만 보고한다', async () => {
+    graphNodes({ '1:a': 'A' });
+    const r = await checkTargets([item('1:a', '2:b')], onlyAC());
+    expect(r[0].missingKeys).toEqual(['2:b']);
+    expect(r[0]).not.toHaveProperty('disallowedRelation');
+  });
+
+  it('keys 없이 relation 만 오면 없는 끝점을 missingKeys 로 보고하지 않는다', async () => {
+    graphNodes({ '1:a': 'A' });
+    const r = await checkTargets(
+      [{ ref: 'r', datasetId: 5, relation: { subjectKey: '1:a', relType: 'NEAR', objectKey: '2:b' } }], onlyAC(),
+    );
+    expect(r[0]).toEqual({ ref: 'r', missingKeys: [], missingNames: [], missingTypes: [] });
+  });
+
+  it('주어와 목적어가 같은 노드여도 조합을 판정한다', async () => {
+    const r = await checkTargets([item('1:a', '1:a')], onlyAC());
+    expect(r[0].disallowedRelation).toEqual({ subjectType: 'A', objectType: 'A' });
+  });
+
+  it('항목마다 자기 데이터셋의 온톨로지로 판정한다', async () => {
+    const resolve = vi.fn().mockImplementation(async (d: number) => (d === 5 ? rel(1, ['A', 'B']) : rel(2)));
+    const r = await checkTargets([item('1:a', '2:b', 5), item('1:a', '2:b', 6)], resolve);
+    expect(r[0]).not.toHaveProperty('disallowedRelation');
+    expect(r[1].disallowedRelation).toEqual({ subjectType: 'A', objectType: 'B' });
+  });
+
+  it('relation 을 주지 않은 항목은 조합을 보지 않고, 조회는 온톨로지마다 한 번이다', async () => {
+    const r = await checkTargets(
+      [{ ref: 'plain', datasetId: 5, keys: ['1:a', '2:b'] }, item('1:a', '2:b')], onlyAC(),
+    );
+    expect(r[0]).not.toHaveProperty('disallowedRelation');
+    expect(runMock).toHaveBeenCalledTimes(1);
   });
 });

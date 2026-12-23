@@ -161,12 +161,50 @@ class GraphMutationClientTest {
     assertThat(out.get(0).missingKeys()).containsExactly("3:a");
     assertThat(out.get(0).missingNames()).containsExactly("가평");
     assertThat(out.get(0).missingTypes()).containsExactly("Place");
+    assertThat(out.get(0).disallowedRelation()).isNull();
     wireMock.verify(
         postRequestedFor(urlEqualTo("/agent/graph/check-targets"))
             .withRequestBody(
                 equalToJson(
                     "{\"items\":[{\"ref\":\"7\",\"datasetId\":42,\"keys\":[\"3:a\"],"
                         + "\"typedNames\":[{\"entityType\":\"Place\",\"name\":\"가평\"}]}]}")));
+  }
+
+  @Test
+  @DisplayName("관계는 요청에 싣고, 허용되지 않는 타입 조합은 disallowedRelation 으로 읽는다(WD-1797)")
+  void checkTargets_relation_sentAndDisallowedParsed() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/check-targets"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"results\":[{\"ref\":\"7\",\"missingKeys\":[],\"missingNames\":[],"
+                            + "\"missingTypes\":[],"
+                            + "\"disallowedRelation\":"
+                            + "{\"subjectType\":\"A\",\"objectType\":\"B\"}}]}")));
+
+    var out =
+        client()
+            .checkTargets(
+                List.of(
+                    new GraphMutationClient.TargetCheckRequest(
+                        "7",
+                        42L,
+                        List.of("1:a", "2:b"),
+                        List.of(),
+                        new GraphMutationClient.RelationCheck("1:a", "NEAR", "2:b"))));
+
+    assertThat(out.get(0).disallowedRelation())
+        .isEqualTo(new GraphMutationClient.DisallowedRelation("A", "B"));
+    wireMock.verify(
+        postRequestedFor(urlEqualTo("/agent/graph/check-targets"))
+            .withRequestBody(
+                equalToJson(
+                    "{\"items\":[{\"ref\":\"7\",\"datasetId\":42,\"keys\":[\"1:a\",\"2:b\"],"
+                        + "\"typedNames\":[],\"relation\":{\"subjectKey\":\"1:a\","
+                        + "\"relType\":\"NEAR\",\"objectKey\":\"2:b\"}}]}")));
   }
 
   @Test

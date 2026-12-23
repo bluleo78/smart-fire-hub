@@ -1,5 +1,6 @@
 package com.smartfirehub.graphreview.service;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.smartfirehub.global.exception.ExternalServiceException;
 import com.smartfirehub.global.security.DelegationHeaders;
 import com.smartfirehub.global.security.InternalCallHeaders;
@@ -89,14 +90,38 @@ public class GraphMutationClient {
 
   /** check-targets 요청 한 건 — ref 는 호출자가 결과를 되짚는 열쇠(검수 항목 id). */
   public record TargetCheckRequest(
-      String ref, long datasetId, List<String> keys, List<TypedName> typedNames) {}
+      String ref,
+      long datasetId,
+      List<String> keys,
+      List<TypedName> typedNames,
+      // ai-agent 는 명시적 null 을 400 으로 거부해 묶음 전체의 판정이 사라진다 — 없으면 칸을 뺀다(WD-1797).
+      @JsonInclude(JsonInclude.Include.NON_NULL) RelationCheck relation) {
+    /** 관계를 싣지 않는 요청. */
+    public TargetCheckRequest(
+        String ref, long datasetId, List<String> keys, List<TypedName> typedNames) {
+      this(ref, datasetId, keys, typedNames, null);
+    }
+  }
 
   /** 타입 이름 + 노드 이름 — ai-agent 가 온톨로지로 key 를 만들어 확인한다. */
   public record TypedName(String entityType, String name) {}
 
-  /** check-targets 결과 한 건 — 없는 key·이름·타입 이름. 판정 못 한 item 은 결과에 없다. */
+  /** 승인하면 적재할 관계 — 지금 지식 모델이 (주어 타입, 관계, 목적어 타입) 조합을 허용하는지 ai-agent 가 확인한다(WD-1797). */
+  public record RelationCheck(String subjectKey, String relType, String objectKey) {}
+
+  /** 지식 모델이 허용하지 않는 조합의 두 끝 타입 이름 — 사유 문구에 쓴다(WD-1797). */
+  public record DisallowedRelation(String subjectType, String objectType) {}
+
+  /**
+   * check-targets 결과 한 건 — 없는 key·이름·타입 이름, 허용되지 않는 관계 조합(허용되거나 옛 ai-agent 면 null). 판정 못 한 item 은
+   * 결과에 없다.
+   */
   public record TargetCheckResult(
-      String ref, List<String> missingKeys, List<String> missingNames, List<String> missingTypes) {}
+      String ref,
+      List<String> missingKeys,
+      List<String> missingNames,
+      List<String> missingTypes,
+      DisallowedRelation disallowedRelation) {}
 
   /**
    * ai-agent POST /agent/graph/check-targets — 검수 항목이 가리키는 그래프 노드가 지금 있는지 일괄 확인한다(WD-1695, 읽기 전용).
@@ -120,7 +145,8 @@ public class GraphMutationClient {
                 r.path("ref").asString(""),
                 strings(r.path("missingKeys")),
                 strings(r.path("missingNames")),
-                strings(r.path("missingTypes"))));
+                strings(r.path("missingTypes")),
+                disallowedRelation(r.path("disallowedRelation"))));
       }
       return out;
     } catch (Exception e) {
@@ -136,6 +162,13 @@ public class GraphMutationClient {
     List<String> out = new java.util.ArrayList<>();
     for (JsonNode n : arr) out.add(n.asString(""));
     return out;
+  }
+
+  /** 판정 응답의 disallowedRelation — 칸이 없으면(허용됨·옛 ai-agent) null. */
+  private static DisallowedRelation disallowedRelation(JsonNode node) {
+    if (!node.isObject()) return null;
+    return new DisallowedRelation(
+        node.path("subjectType").asString(""), node.path("objectType").asString(""));
   }
 
   /** add-entity 요청의 보류 관계 참조. */

@@ -142,6 +142,12 @@ const checkTargetsBodySchema = z.object({
     datasetId: z.number().int().positive(),
     keys: z.array(z.string().max(MAX_CHECK_TARGET_LENGTH)).max(10).optional(),
     typedNames: z.array(z.object({ entityType: z.string().min(1).max(500), name: z.string().min(1).max(MAX_CHECK_TARGET_LENGTH) })).max(10).optional(),
+    // 관계 항목만 싣는다 — 끝점 타입 조합까지 판정한다(WD-1797). 스키마에 없는 칸은 zod 가 버린다.
+    relation: z.object({
+      subjectKey: z.string().min(1).max(MAX_CHECK_TARGET_LENGTH),
+      relType: z.string().min(1).max(MAX_CHECK_TARGET_LENGTH),
+      objectKey: z.string().min(1).max(MAX_CHECK_TARGET_LENGTH),
+    }).optional(),
   })).max(50),
 });
 

@@ -1,7 +1,7 @@
 // 검수 항목의 그래프 대상이 아직 있는지 일괄 확인한다(WD-1695).
 // 승인 때 비로소 409 로 알게 되던 「대상 노드 없음·타입 삭제」를 목록에서 미리 보이려는 읽기 전용 확인이다.
 import { getSession } from './neo4j-client.js';
-import { Ontology, isEntityType, entityTypeId } from './ontology.js';
+import { Ontology, isEntityType, entityTypeId, checkEndpointTriple } from './ontology.js';
 import { entityKey } from './resolver.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { OntologyNotBoundError } from './ontology-source.js';
@@ -9,16 +9,27 @@ import { OntologyNotBoundError } from './ontology-source.js';
 /** 이름으로 대상을 가리키는 항목 한 쪽(타입 문자열 + 이름). */
 export interface TypedName { entityType: string; name: string; }
 
-/** 확인 요청 한 건. ref 는 호출자가 결과를 되찾는 표식이다. */
-export interface TargetCheckItem { ref: string; datasetId: number; keys?: string[]; typedNames?: TypedName[]; }
+/** 조합을 판정할 관계(양 끝점 노드 키 + 관계 타입). */
+export interface TargetRelation { subjectKey: string; relType: string; objectKey: string; }
 
-/** 확인 결과 — 그래프에 없는 키, 없는 이름, 온톨로지에서 삭제된 타입. */
-export interface TargetCheckResult { ref: string; missingKeys: string[]; missingNames: string[]; missingTypes: string[]; }
+/** 확인 요청 한 건. ref 는 호출자가 결과를 되찾는 표식이다. */
+export interface TargetCheckItem { ref: string; datasetId: number; keys?: string[]; typedNames?: TypedName[]; relation?: TargetRelation; }
+
+/**
+ * 확인 결과 — 그래프에 없는 키, 없는 이름, 온톨로지에서 삭제된 타입.
+ * disallowedRelation 은 온톨로지가 관계 조합을 허용하지 않을 때만 있는 칸이다(끝점 노드의 타입).
+ */
+export interface TargetCheckResult {
+  ref: string; missingKeys: string[]; missingNames: string[]; missingTypes: string[];
+  disallowedRelation?: { subjectType: string; objectType: string };
+}
 
 export type DatasetOntologyResolver = (datasetId: number) => Promise<{ ontology: Ontology; ontologyId: VerifiedOntologyId }>;
 
 interface Plan {
   item: TargetCheckItem;
+  // 관계 조합 판정에 쓸, 이 항목 데이터셋의 온톨로지.
+  ontology: Ontology;
   ontologyId: VerifiedOntologyId;
   // 확인할 노드 키 → 사용자에게 보일 이름(키 직접 지정이면 undefined). 같은 키는 한 번만 담는다.
   nodes: Map<string, string | undefined>;
@@ -32,6 +43,7 @@ interface Plan {
  * - Cypher 는 온톨로지별로 한 번 — 같은 쪽에 서로 다른 데이터셋 항목이 섞여도 각자 자기 온톨로지로 본다.
  * - 온톨로지에 없는 타입은 missingTypes 로만 보고하고 그 이름의 노드 확인은 하지 않는다.
  * - nameA·nameB 가 정규화 후 같은 키면 노드 하나만 확인한다.
+ * - relation 이 있고 두 끝점 노드가 모두 있으면 승인과 같은 규칙으로 타입 조합을 판정한다(WD-1797).
  */
 export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOntologyResolver): Promise<TargetCheckResult[]> {
   const resolved = new Map<number, Promise<Awaited<ReturnType<DatasetOntologyResolver>> | null>>();
@@ -69,7 +81,7 @@ export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOnt
       const key = entityKey(entityTypeId(r.ontology, t.entityType), t.name);
       if (!nodes.has(key)) nodes.set(key, t.name);
     }
-    plans.push({ item, ontologyId: r.ontologyId, nodes, missingTypes });
+    plans.push({ item, ontology: r.ontology, ontologyId: r.ontologyId, nodes, missingTypes });
   }
 
   // 온톨로지별로 키를 모아 한 번에 조회한다.
@@ -78,25 +90,28 @@ export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOnt
   for (const p of plans) {
     const group = keysByOntology.get(p.ontologyId) ?? { ontologyId: p.ontologyId, keys: new Set<string>() };
     p.nodes.forEach((_, k) => group.keys.add(k));
+    // 관계 끝점은 타입을 읽으려고 함께 조회할 뿐이다 — nodes 에 넣지 않아 missingKeys 보고 대상이 되지 않는다.
+    if (p.item.relation) group.keys.add(p.item.relation.subjectKey).add(p.item.relation.objectKey);
     keysByOntology.set(p.ontologyId, group);
   }
-  const existing = new Map<number, Set<string>>();
+  // 온톨로지별 「있는 노드 키 → 타입 스탬프(없으면 null)」.
+  const existing = new Map<number, Map<string, string | null>>();
   const session = getSession();
   try {
     for (const [id, { ontologyId, keys }] of keysByOntology) {
-      if (keys.size === 0) { existing.set(id, new Set()); continue; }
+      if (keys.size === 0) { existing.set(id, new Map()); continue; }
       const res = await session.run(
-        'MATCH (n:Entity) WHERE n.key IN $keys AND n.ontologyId = $ontologyId RETURN n.key AS key',
+        'MATCH (n:Entity) WHERE n.key IN $keys AND n.ontologyId = $ontologyId RETURN n.key AS key, n.type AS type',
         { keys: [...keys], ontologyId: ontologyIdParam(ontologyId) },
       );
-      existing.set(id, new Set(res.records.map((r) => r.get('key') as string)));
+      existing.set(id, new Map(res.records.map((r) => [r.get('key') as string, r.get('type') as string | null])));
     }
   } finally {
     await session.close();
   }
 
   return plans.map((p) => {
-    const found = existing.get(p.ontologyId) ?? new Set<string>();
+    const found = existing.get(p.ontologyId) ?? new Map<string, string | null>();
     const missingKeys: string[] = [];
     const missingNames: string[] = [];
     for (const [key, name] of p.nodes) {
@@ -104,6 +119,18 @@ export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOnt
       if (name === undefined) missingKeys.push(key);
       else missingNames.push(name);
     }
-    return { ref: p.item.ref, missingKeys, missingNames, missingTypes: p.missingTypes };
+    const disallowedRelation = disallowedTypes(p, found);
+    return { ref: p.item.ref, missingKeys, missingNames, missingTypes: p.missingTypes, ...(disallowedRelation && { disallowedRelation }) };
   });
+}
+
+// 관계 조합이 허용되지 않으면 두 끝점의 타입을 돌려준다. 끝점 노드가 없으면 「대상 없음」만 알리므로 판정하지 않는다.
+function disallowedTypes(p: Plan, found: Map<string, string | null>): TargetCheckResult['disallowedRelation'] {
+  const rel = p.item.relation;
+  if (!rel || !found.has(rel.subjectKey) || !found.has(rel.objectKey)) return undefined;
+  const subjectType = found.get(rel.subjectKey);
+  const objectType = found.get(rel.objectKey);
+  const { allowed } = checkEndpointTriple(p.ontology, subjectType, rel.relType, objectType);
+  // 타입 스탬프가 없으면 항상 allowed 라, 거부된 경우의 두 타입은 비어 있지 않다.
+  return allowed ? undefined : { subjectType: subjectType!, objectType: objectType! };
 }
