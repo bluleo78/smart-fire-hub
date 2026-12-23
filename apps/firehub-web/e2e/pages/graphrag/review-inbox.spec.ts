@@ -530,6 +530,31 @@ test.describe('AI 검수 인박스', () => {
       expect(box).not.toBeNull();
       expect(box!.width, '보정 입력창 폭(px)').toBeGreaterThanOrEqual(160);
     });
+
+    // WD-1782: 정정값 라벨은 넓으면 입력칸과 한 줄(행이 높아지지 않는다), 좁으면 윗줄이다(입력칸 폭이 줄지 않는다).
+    test('정정값 라벨은 넓은 화면에서 입력칸 왼쪽 같은 줄에, 375px 에서 입력칸 윗줄에 있다 (WD-1782)', async ({ authenticatedPage: page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await mockApi(page, 'GET', '/api/v1/graphrag/review-items', [createPropertyReviewItem()]);
+      await page.goto('/knowledge-graph/review');
+
+      const table = page.getByTestId('review-inbox-table');
+      const label = table.getByText('정정값:', { exact: true });
+      const input = table.getByRole('textbox');
+      await expect(label).toBeVisible();
+      const boxes = async () => {
+        const [l, i] = await Promise.all([label.boundingBox(), input.boundingBox()]);
+        return { l: l!, i: i! };
+      };
+      const wide = await boxes();
+      expect(wide.l.x + wide.l.width, '라벨이 입력칸 왼쪽').toBeLessThanOrEqual(wide.i.x);
+      expect(wide.l.y, '라벨이 입력칸과 같은 줄').toBeGreaterThanOrEqual(wide.i.y);
+
+      await page.setViewportSize({ width: 375, height: 700 });
+      await expect.poll(async () => {
+        const { l, i } = await boxes();
+        return l.y + l.height <= i.y;
+      }, { message: '라벨이 입력칸 윗줄' }).toBe(true);
+    });
   });
 
   // WD-1708: 첫 조회가 5xx 로 실패하면 표 실패 행의 「다시 시도」 로 재조회하고, 누른 버튼이 사라져도 초점이 body 로 떨어지지 않아야 한다(WCAG 2.4.3).

@@ -123,6 +123,7 @@ describe('조치 권한 (WD-127)', () => {
     expect(t.queryByRole('columnheader', { name: '조치' })).toBeNull();
     expect(t.queryByRole('button', { name: /승인|적재|정정 적용|거부/ })).toBeNull();
     expect(t.queryByRole('textbox')).toBeNull();
+    expect(t.queryByText('정정값:')).toBeNull();
     // 근거 패널은 줄어든 열 수(3)에 맞춰 펼쳐진다
     const toggles = t.getAllByRole('button', { name: /원문 근거 보기/ });
     await view.user.click(toggles[0]);
@@ -1077,6 +1078,23 @@ describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
     expect(screen.getByText('(이영희)')).toBeInTheDocument();
     expect(screen.getByText('(창고 화재)')).toBeInTheDocument();
     expect(screen.queryByText(/3:창고 화재/)).not.toBeInTheDocument();
+  });
+
+  it('정정값 입력칸에 보이는 라벨이 있고 값을 넣어도 남으며, 누르면 그 행의 입력칸에 초점이 간다 (WD-1782)', async () => {
+    const view = renderInbox([simpleList({ items: [
+      createPropertyReviewItem({ id: 101 }),
+      createPropertyReviewItem({ id: 102 }),
+    ] }).handler]);
+    const labels = await screen.findAllByText('정정값:', { selector: 'label' });
+    const inputs = screen.getAllByPlaceholderText('정정 숫자(예: 30000000)');
+    expect(labels).toHaveLength(2);
+    expect(inputs[0].id).not.toBe(inputs[1].id);
+    await view.user.click(labels[1]);
+    expect(inputs[1]).toHaveFocus();
+    // 잘못된 값이라 오류가 떠도 라벨은 그대로다
+    await fill(view.user, inputs[1], 'abc');
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(labels[1]).toBeInTheDocument();
   });
 
   it('속성 정정값 오류가 aria-describedby 로 입력에 연결되어 사유가 낭독된다', async () => {
