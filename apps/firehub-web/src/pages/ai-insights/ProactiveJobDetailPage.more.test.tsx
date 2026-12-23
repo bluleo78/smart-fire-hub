@@ -5,7 +5,7 @@
  * 실제 API 모듈·MSW 를 쓰므로 요청 본문·횟수를 그대로 본다.
  * 시험 환경의 시간대는 Asia/Seoul(vitest.config.ts) 이다 — 작업 시간대가 브라우저와 다른 값(뉴욕·시드니)인 작업으로 「브라우저 시간으로 찍는」 결함을 잡는다.
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -87,6 +87,9 @@ const anomalyConfig = (metrics: unknown[]) => ({
 const SYSTEM_METRIC = { id: 'm1', name: '데이터셋 수', source: 'system', metricKey: 'dataset_count', pollingInterval: 300 };
 
 stubBrowserApis();
+
+/** 브라우저 앞으로 — popstate 로 라우터가 이동한다(뒤로는 공용 goBack) */
+const goForward = () => act(async () => { window.history.forward(); });
 
 /** 머리(header) 안의 뱃지 글자들 */
 const headerBadges = () => Array.from(document.querySelector('header')!.querySelectorAll('[data-slot="badge"]')).map((b) => b.textContent);
@@ -1327,8 +1330,6 @@ describe('작업 상세 ↔ 새 작업 화면 재사용 (WD-996·WD-1042)', () =
       },
     );
   }
-  /** 브라우저 앞으로 — popstate 로 라우터가 이동한다(뒤로는 공용 goBack) */
-  const goForward = () => act(async () => { window.history.forward(); });
 
   /** 새 작업 폼에서 필수 칸을 채워 「만들기」 → 상세(id=1) 읽기 모드까지 간다 */
   async function createAndLandOnDetail(extra: RequestHandler[] = []) {
@@ -1956,5 +1957,322 @@ describe('탭 이력 (WD-1768)', () => {
     await goBack();
     await waitFor(() => expect(location()).toBe(DETAIL_URL));
     await expectTabSelected('개요');
+  });
+});
+
+// 토스트는 탭·작업·화면이 바뀐 뒤에도 눌리므로, 버튼은 렌더 때 값이 아니라 누르는 순간의 주소를 봐야 한다 (WD-1779)
+describe('작업 상세 — 토스트 버튼은 누르는 순간의 주소를 본다 (WD-1779)', () => {
+  const DETAIL_URL = '/ai-insights/jobs/1';
+  const EXECUTIONS_URL = DETAIL_URL + '?tab=executions';
+  const CASES = [
+    {
+      button: '결과 보기',
+      message: '"매일 현황 리포트" 실행이 시작되었습니다.',
+      respond: () => HttpResponse.json({ id: 7 }),
+    },
+    {
+      button: '실행 이력',
+      message: '이미 실행 중인 작업입니다.',
+      respond: () =>
+        HttpResponse.json(
+          { status: 409, error: 'Conflict', code: 'PROACTIVE_JOB_ALREADY_RUNNING', message: '이미 실행 중인 작업입니다.' },
+          { status: 409 },
+        ),
+    },
+  ].map((c) => [c.button, c] as const);
+
+  /** 작업 1 상세를 열고 본문이 뜰 때까지 기다린다 — 다른 작업(2)으로 옮기는 시험을 위해 작업 2 도 깔아 둔다 */
+  async function openDetail(respond: () => Response) {
+    const run = captureRequests('post', '/proactive/jobs/1/execute', respond);
+    const view = renderDetail({
+      handlers: [run.handler, ...jobDetailHandlers(2, { job: createJob({ id: 2, name: '다른 작업' }) })],
+    });
+    await screen.findByRole('heading', { name: '매일 현황 리포트' });
+    return view;
+  }
+
+  /** 「지금 실행」을 눌러 토스트를 띄운다 */
+  async function execute(view: Awaited<ReturnType<typeof openDetail>>, message: string) {
+    await view.user.click(screen.getByRole('button', { name: '지금 실행' }));
+    await findToast(message);
+  }
+
+  /** 토스트 버튼을 누른다 — 「실행 이력」은 탭 이름과 같아 토스트 안에서 찾는다 */
+  async function pressToastButton(view: Awaited<ReturnType<typeof openDetail>>, name: string) {
+    await view.user.click(within(await findToast(/.+/)).getByRole('button', { name }));
+  }
+
+  /** 누른 토스트가 사라지며 포커스를 되돌리는 것(effect 정리)까지 흘려 보낸다 */
+  async function settleToast(message: string) {
+    await waitFor(() => expect(screen.queryByText(message)).not.toBeInTheDocument());
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  }
+
+  /** 앱 안 이동(히스토리 push) — 토스트는 남는다 */
+  async function moveTo(url: string) {
+    await act(async () => {
+      window.history.pushState({}, '', url);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+  }
+
+  it.each(CASES)('「%s」를 실행 이력 탭에서 누르면 이력이 늘지 않고 뒤로 한 번에 앞 화면으로 간다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    pressTabInOneRender(screen.getByRole('tab', { name: '실행 이력' }));
+    await expectTabSelected('실행 이력');
+    await execute(view, message);
+    const before = window.history.length;
+
+    await pressToastButton(view, button);
+
+    expect(window.history.length).toBe(before);
+    expect(view.location()).toBe(EXECUTIONS_URL);
+    await goBack();
+    await waitFor(() => expect(view.location()).toBe(DETAIL_URL));
+  });
+
+  it.each(CASES)('「%s」를 화면을 떠난 뒤 눌러도 그 작업의 실행 이력 탭으로 간다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    await execute(view, message);
+    await moveTo('/ai-insights/jobs');
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '매일 현황 리포트' })).not.toBeInTheDocument());
+
+    await pressToastButton(view, button);
+
+    await waitFor(() => expect(view.location()).toBe(EXECUTIONS_URL));
+  });
+
+  it.each(CASES)('「%s」를 다른 작업의 실행 이력 탭에서 눌러도 원본 작업으로 간다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    await execute(view, message);
+    await moveTo('/ai-insights/jobs/2?tab=executions');
+    await screen.findByRole('heading', { name: '다른 작업' });
+
+    await pressToastButton(view, button);
+
+    await waitFor(() => expect(view.location()).toBe(EXECUTIONS_URL));
+  });
+
+  // 토스트에서 포커스가 벗어나면 sonner 가 누르기 전 자리(방금 누른 탭)로 되돌리고 Radix 가 그 탭을 다시 고른다 (WD-1779)
+  it.each(CASES)('「%s」를 모니터링 탭을 누른 뒤 눌러도 실행 이력 탭으로 간다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    await execute(view, message);
+    const monitoring = screen.getByRole('tab', { name: '모니터링' });
+    await view.user.click(monitoring);
+    await expectTabSelected('모니터링');
+    expect(monitoring).toHaveFocus();
+    const before = window.history.length;
+
+    await pressToastButton(view, button);
+    await settleToast(message);
+
+    expect(view.location()).toBe(EXECUTIONS_URL);
+    await expectTabSelected('실행 이력');
+    expect(window.history.length).toBe(before + 1);
+  });
+
+  // 브라우저 뒤로 가기는 포커스를 옮기지 않아, 주소는 실행 이력인데 포커스만 모니터링 탭에 남는다 (WD-1779)
+  it.each(CASES)('「%s」를 포커스만 다른 탭에 남은 실행 이력 탭에서 눌러도 그 탭이 이력에 끼지 않는다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    pressTabInOneRender(screen.getByRole('tab', { name: '실행 이력' }));
+    await expectTabSelected('실행 이력');
+    await execute(view, message);
+    const monitoring = screen.getByRole('tab', { name: '모니터링' });
+    await view.user.click(monitoring);
+    await expectTabSelected('모니터링');
+    await goBack();
+    await expectTabSelected('실행 이력');
+    expect(monitoring).toHaveFocus();
+    const pushState = vi.spyOn(window.history, 'pushState');
+
+    await pressToastButton(view, button);
+    await settleToast(message);
+
+    expect(pushState).not.toHaveBeenCalled();
+    pushState.mockRestore();
+    expect(view.location()).toBe(EXECUTIONS_URL);
+  });
+
+  it.each(CASES)('「%s」를 실행 이력 탭에 포커스를 둔 채 키보드로 누르면 포커스가 그 탭에 남는다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    await execute(view, message);
+    const executions = screen.getByRole('tab', { name: '실행 이력' });
+    await view.user.click(executions);
+    await expectTabSelected('실행 이력');
+    const toastButton = within(await findToast(/.+/)).getByRole('button', { name: button });
+    act(() => toastButton.focus());
+
+    await view.user.keyboard('{Enter}');
+    await settleToast(message);
+
+    expect(view.location()).toBe(EXECUTIONS_URL);
+    expect(executions).toHaveFocus();
+  });
+
+  // 돌아온 포커스를 막는 처리가 마우스 클릭의 포커스까지 막으면 Radix 의 클릭 표시가 남아, 다음 Tab 진입이 탭 목록 상자에서 멈춘다 (WD-1779)
+  it('탭을 마우스로 누른 뒤 다른 곳에 갔다가 Tab 으로 돌아와도 화살표 키로 탭을 옮긴다', async () => {
+    const view = await openDetail(() => HttpResponse.json({ id: 7 }));
+    const monitoring = screen.getByRole('tab', { name: '모니터링' });
+    await view.user.click(monitoring);
+    await expectTabSelected('모니터링');
+    // 탭 목록 바로 앞에서 들어온다
+    await view.user.tab({ shift: true });
+    expect(screen.getByRole('tablist')).not.toContainElement(document.activeElement as HTMLElement);
+
+    await view.user.tab();
+    expect(monitoring).toHaveFocus();
+    await view.user.keyboard('{ArrowRight}');
+
+    await expectTabSelected('실행 이력');
+  });
+
+  // 토스트는 사라지기까지 잠깐 더 눌린다 — 포커스가 옛 탭으로 되돌아가도 두 번째 누름에서 그 탭으로 튕기지 않아야 한다 (WD-1779)
+  it.each(CASES)('「%s」를 모니터링 탭을 누른 뒤 두 번 눌러도 이력이 한 칸만 는다', async (button, { message, respond }) => {
+    const view = await openDetail(respond);
+    await execute(view, message);
+    const monitoring = screen.getByRole('tab', { name: '모니터링' });
+    await view.user.click(monitoring);
+    await expectTabSelected('모니터링');
+    const before = window.history.length;
+    const toastButton = within(await findToast(/.+/)).getByRole('button', { name: button });
+
+    await view.user.click(toastButton);
+    await view.user.click(toastButton);
+    await settleToast(message);
+
+    expect(view.location()).toBe(EXECUTIONS_URL);
+    expect(window.history.length).toBe(before + 1);
+  });
+
+  // 「편집」은 누른 화면·탭과 상관없이 원본 작업의 개요를 편집 상태로 열어야 한다 — 다시 마운트된 페이지에서는
+  // 옛 화면의 setState 가 아무 일도 하지 않으므로 이동 state 로만 전달된다 (WD-1779)
+  describe('복제 막힘 토스트의 「편집」', () => {
+    const OVERVIEW_URL = DETAIL_URL + '?tab=overview';
+    const BLOCKED_MESSAGE = '실행 주기가 없어 복제할 수 없습니다. 편집에서 실행 주기를 정해 저장한 뒤 복제하세요.';
+
+    /** 주기 없는 작업 1 을 열고 「복제」를 눌러 막힘 토스트를 띄운다 */
+    async function openBlockedToast(path: string) {
+      const view = renderDetail({ job: createJob({ id: 1, cronExpression: null, triggerType: 'BOTH' }), path });
+      await view.user.click(await screen.findByRole('button', { name: '복제' }));
+      await findToast(BLOCKED_MESSAGE);
+      return view;
+    }
+
+    /** 편집 상태의 개요 — 탭·저장 버튼·주기 칸을 함께 본다 */
+    async function expectEditingOverview() {
+      await waitFor(() => expect(document.getElementById('job-cron-preset')).toBeInTheDocument());
+      expect(screen.getByRole('button', { name: '저장' })).toBeInTheDocument();
+      await expectTabSelected('개요');
+    }
+
+    const moveToList = async () => {
+      await moveTo('/ai-insights/jobs');
+      await waitFor(() => expect(screen.queryByRole('heading', { name: '매일 현황 리포트' })).not.toBeInTheDocument());
+    };
+
+    it('개요에서 띄운 「편집」을 실행 이력 탭으로 옮긴 뒤 누르면 개요가 편집 상태로 열린다', async () => {
+      const view = await openBlockedToast(OVERVIEW_URL);
+      pressTabInOneRender(screen.getByRole('tab', { name: '실행 이력' }));
+      await expectTabSelected('실행 이력');
+
+      await pressToastButton(view, '편집');
+
+      await expectEditingOverview();
+      expect(view.location()).toBe(OVERVIEW_URL);
+    });
+
+    it('개요에서 띄운 「편집」을 목록으로 옮긴 뒤 누르면 원본 작업의 개요가 편집 상태로 열린다', async () => {
+      const view = await openBlockedToast(OVERVIEW_URL);
+      await moveToList();
+
+      await pressToastButton(view, '편집');
+
+      await expectEditingOverview();
+      expect(view.location()).toBe(OVERVIEW_URL);
+    });
+
+    it('목록에 갔다가 같은 작업으로 돌아온 뒤 「편집」을 눌러도 편집 상태로 열린다', async () => {
+      const view = await openBlockedToast(OVERVIEW_URL);
+      await moveToList();
+      await moveTo(DETAIL_URL);
+      await screen.findByRole('heading', { name: '매일 현황 리포트' });
+      expect(screen.queryByRole('button', { name: '저장' })).not.toBeInTheDocument();
+
+      await pressToastButton(view, '편집');
+
+      await expectEditingOverview();
+    });
+
+    it('실행 이력 탭에서 띄운 「편집」을 개요로 옮긴 뒤 누르면 이력이 늘지 않고 뒤로 한 번에 실행 이력 탭으로 간다', async () => {
+      const view = await openBlockedToast(EXECUTIONS_URL);
+      pressTabInOneRender(screen.getByRole('tab', { name: '개요' }));
+      await expectTabSelected('개요');
+      const before = window.history.length;
+
+      await pressToastButton(view, '편집');
+
+      await expectEditingOverview();
+      expect(window.history.length).toBe(before);
+      await goBack();
+      await waitFor(() => expect(view.location()).toBe(EXECUTIONS_URL));
+    });
+
+    it('tab 이 없는 개요에서 「편집」을 눌러도 이력이 늘지 않는다', async () => {
+      const view = await openBlockedToast(DETAIL_URL);
+      const before = window.history.length;
+
+      await pressToastButton(view, '편집');
+
+      await expectEditingOverview();
+      expect(window.history.length).toBe(before);
+    });
+
+    it('이미 편집 중에 「편집」을 누르면 쓰던 값이 남고 첫 칸에 포커스가 간다', async () => {
+      const view = await openBlockedToast(OVERVIEW_URL);
+      await view.user.click(within(document.querySelector('header')!).getByRole('button', { name: '편집' }));
+      await expectEditingOverview();
+      await view.user.clear(nameBox());
+      await view.user.type(nameBox(), '바꾼 이름');
+      // 포커스를 첫 칸 밖에 두고 누른다 — 토스트가 직전 포커스를 되돌려도 첫 칸 이동과 구별되게
+      await view.user.click(promptBox());
+
+      await pressToastButton(view, '편집');
+
+      await waitFor(() => expect(nameBox()).toHaveFocus());
+      expect(nameBox()).toHaveValue('바꾼 이름');
+    });
+
+    // macOS WebKit 은 마우스로 누른 버튼에 포커스를 주지 않고 감싼 토스트(tabIndex=0)가 받는다 — 그 상태를 흉내 낸다
+    it('버튼 대신 토스트가 포커스를 가진 채 「편집」을 눌러도 개요 편집 상태에 남는다', async () => {
+      const view = await openBlockedToast(OVERVIEW_URL);
+      await view.user.click(screen.getByRole('tab', { name: '실행 이력' }));
+      await expectTabSelected('실행 이력');
+      const toastItem = await findToast(BLOCKED_MESSAGE);
+      act(() => toastItem.closest('li')!.focus());
+      expect(toastItem.closest('li')).toHaveFocus();
+
+      fireEvent.click(within(toastItem).getByRole('button', { name: '편집' }));
+      await settleToast(BLOCKED_MESSAGE);
+
+      await expectEditingOverview();
+      expect(view.location()).toBe(OVERVIEW_URL);
+      await waitFor(() => expect(nameBox()).toHaveFocus());
+    });
+
+    it('토스트 「편집」 뒤 취소하고 뒤로·앞으로 가도 읽기 모드다', async () => {
+      const view = await openBlockedToast(EXECUTIONS_URL);
+      await pressToastButton(view, '편집');
+      await expectEditingOverview();
+      await view.user.click(screen.getByRole('button', { name: '취소' }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: '저장' })).not.toBeInTheDocument());
+
+      await goBack();
+      await waitFor(() => expect(view.location()).toBe(EXECUTIONS_URL));
+      await goForward();
+      await waitFor(() => expect(view.location()).toBe(OVERVIEW_URL));
+
+      await expectTabSelected('개요');
+      expect(screen.queryByRole('button', { name: '저장' })).not.toBeInTheDocument();
+    });
   });
 });
