@@ -1185,6 +1185,9 @@ describe('데이터셋 상세 — 권한별 쓰기 진입점 노출 (WD-139, WD-
     expect(screen.getByRole('cell', { name: '항목 2' })).toBeInTheDocument();
   }
 
+  // 기본 fixture 의 필드(id·name) 행 버튼 이름 — 조회 전용의 「없음」과 쓰기 권한의 「있음」이 같은 목록을 써 공허한 단언을 막는다
+  const ROW_ACTION_NAMES = ['id', 'name'].flatMap((col) => ['위로 이동', '아래로 이동', '편집', '삭제'].map((action) => `${col} ${action}`));
+
   it('조회 전용 — 헤더·정보 탭: 값은 보이고 복제·태그 추가/제거·수정은 없으며 즐겨찾기는 된다', async () => {
     const favorite = captureRequests('put', '/datasets/1/favorite', () => HttpResponse.json({ favorited: true }));
     const { user } = await openDetail(READ_ONLY, undefined, { handlers: [favorite.handler] });
@@ -1210,7 +1213,7 @@ describe('데이터셋 상세 — 권한별 쓰기 진입점 노출 (WD-139, WD-
     const description = screen.getAllByRole('cell', { name: '기본 키' })[0];
     expectAbsent('기본 키 설정', '필드 추가');
     expect(screen.queryByRole('columnheader', { name: '작업' })).not.toBeInTheDocument();
-    for (const name of ['컬럼 위로 이동', '컬럼 아래로 이동', '컬럼 편집', '컬럼 삭제']) expectAbsent(name);
+    expectAbsent(...ROW_ACTION_NAMES);
     // 설명 인라인 편집(PUT 컬럼=dataset:write)도 열리지 않는다 — 연필만 숨기고 클릭 편집이 남는 회귀를 막는다
     await user.click(description);
     expect(within(screen.getByRole('table')).queryByRole('textbox')).not.toBeInTheDocument();
@@ -1275,7 +1278,7 @@ describe('데이터셋 상세 — 권한별 쓰기 진입점 노출 (WD-139, WD-
     expect(await screen.findByRole('button', { name: '기본 키 설정' })).toBeInTheDocument();
     expectPresent('필드 추가');
     expect(screen.getByRole('columnheader', { name: '작업' })).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: '컬럼 편집' })).toHaveLength(2);
+    expectPresent(...ROW_ACTION_NAMES);
     await user.click(screen.getAllByText('기본 키', { exact: true })[0]);
     expect(within(screen.getByRole('table')).getByRole('textbox')).toHaveValue('기본 키');
   });
@@ -1600,7 +1603,7 @@ describe('데이터셋 상세 — 필드 순서를 바꾼 뒤 설명 저장 (WD-
       handlers: [get, reorderPut.handler, titlePut.handler],
     });
     await screen.findByText('제목 설명');
-    await view.user.click(screen.getAllByRole('button', { name: '컬럼 위로 이동' })[1]);
+    await view.user.click(screen.getByRole('button', { name: 'body 위로 이동' }));
     await waitFor(() => expect(reorderPut.calls).toHaveLength(1));
     return { ...view, refetched: () => gets > 1 };
   }
@@ -1638,7 +1641,7 @@ describe('데이터셋 상세 — 필드 순서를 바꾼 뒤 설명 저장 (WD-
     // 재조회가 끝나 화면이 서버 값으로 바뀌어도 순서는 그대로다
     refetchGate.release();
     await expectQueriesSettled(queryClient);
-    await waitFor(() => expect(screen.getAllByRole('button', { name: '컬럼 위로 이동' })[1]).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'title 위로 이동' })).toBeEnabled());
     expect(shownOrder()).toEqual(['body', 'title']);
   });
 

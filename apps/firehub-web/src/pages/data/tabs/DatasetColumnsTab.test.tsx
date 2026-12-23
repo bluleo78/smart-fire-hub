@@ -167,15 +167,17 @@ describe('필드 탭 — 목록·확장 통계', () => {
     expect(screen.getAllByText('305.50').length).toBeGreaterThan(0);
   });
 
-  it('행 액션 아이콘 4개에 aria-label이 부여된다 (위로/아래로/편집/삭제)', async () => {
+  // 스크린 리더의 버튼 목록에서 어느 필드의 동작인지 구별되어야 한다. 비활성 버튼(첫 행의 위로 이동 등)도 이름은 갖는다
+  it('행 버튼 이름에 필드 이름이 들어가 행마다 다르다 (WD-1838)', async () => {
     renderColumnsTab(DATASET_5, { stats: STATS_5 });
     await findColumnsHeading();
 
-    const row = within(rowOf('name'));
-    expect(row.getByRole('button', { name: '컬럼 위로 이동' })).toBeInTheDocument();
-    expect(row.getByRole('button', { name: '컬럼 아래로 이동' })).toBeInTheDocument();
-    expect(row.getByRole('button', { name: '컬럼 편집' })).toBeInTheDocument();
-    expect(row.getByRole('button', { name: '컬럼 삭제' })).toBeInTheDocument();
+    for (const col of ['id', 'name', 'amount']) {
+      const row = within(rowOf(col));
+      for (const action of ['위로 이동', '아래로 이동', '편집', '삭제']) {
+        expect(row.getByRole('button', { name: `${col} ${action}` })).toBeInTheDocument();
+      }
+    }
   });
 
   it('통계 확장 — 정수 필드는 NULL 요약과 최솟값/최댓값/평균값 카드, 응답 값이 그대로 보인다', async () => {
@@ -677,7 +679,7 @@ describe('필드 탭 — 필드 수정', () => {
   async function openEditDialog(dataset: DatasetDetailResponse, columnName: string, handlers: RequestHandler[] = []) {
     const view = renderColumnsTab(dataset, { stats: STATS_5, handlers });
     await findColumnsHeading();
-    await view.user.click(within(rowOf(columnName)).getByRole('button', { name: '컬럼 편집' }));
+    await view.user.click(within(rowOf(columnName)).getByRole('button', { name: `${columnName} 편집` }));
     const dialog = await screen.findByRole('dialog');
     return { ...view, dialog };
   }
@@ -777,7 +779,7 @@ describe('필드 수정 다이얼로그 — GEOMETRY 변환 차단 (#539)', () =
   it('데이터 없는 TEXT 필드 편집 — 「지오메트리(좌표)」 옵션이 비활성화되어 선택할 수 없다', async () => {
     const { user } = renderColumnsTab(geometryDataset);
     await findColumnsHeading();
-    await user.click(within(rowOf('item_name')).getByRole('button', { name: '컬럼 편집' }));
+    await user.click(within(rowOf('item_name')).getByRole('button', { name: 'item_name 편집' }));
     const dialog = await screen.findByRole('dialog');
 
     // 데이터가 없으므로(rowCount=0) 데이터 타입 select 자체는 활성 상태
@@ -795,7 +797,7 @@ describe('필드 수정 다이얼로그 — GEOMETRY 변환 차단 (#539)', () =
   it('GEOMETRY 필드 편집 — 데이터 타입 select 전체가 비활성화되고 안내 문구가 표시된다', async () => {
     const { user } = renderColumnsTab(geometryDataset);
     await findColumnsHeading();
-    await user.click(within(rowOf('geo_col')).getByRole('button', { name: '컬럼 편집' }));
+    await user.click(within(rowOf('geo_col')).getByRole('button', { name: 'geo_col 편집' }));
     const dialog = await screen.findByRole('dialog');
 
     expect(within(dialog).getAllByRole('combobox')[0]).toBeDisabled();
@@ -809,7 +811,7 @@ describe('필드 탭 — 필드 삭제·순서', () => {
     const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [reorder.handler] });
     await findColumnsHeading();
 
-    await user.click(within(rowOf('name')).getByRole('button', { name: '컬럼 위로 이동' }));
+    await user.click(within(rowOf('name')).getByRole('button', { name: 'name 위로 이동' }));
 
     await waitFor(() => expect(reorder.calls).toHaveLength(1));
     expect(reorder.calls[0].url.pathname).toBe('/api/v1/datasets/5/columns/reorder');
@@ -821,7 +823,7 @@ describe('필드 탭 — 필드 삭제·순서', () => {
     const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5 });
     await findColumnsHeading();
 
-    await user.click(within(rowOf('amount')).getByRole('button', { name: '컬럼 삭제' }));
+    await user.click(within(rowOf('amount')).getByRole('button', { name: 'amount 삭제' }));
 
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('필드 삭제')).toBeInTheDocument();
@@ -838,7 +840,7 @@ describe('필드 탭 — 필드 삭제·순서', () => {
     const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [del.handler] });
     await findColumnsHeading();
 
-    await user.click(within(rowOf('amount')).getByRole('button', { name: '컬럼 삭제' }));
+    await user.click(within(rowOf('amount')).getByRole('button', { name: 'amount 삭제' }));
     const dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: '삭제' }));
 
@@ -862,7 +864,7 @@ describe('필드 탭 — 필드 삭제·순서', () => {
     const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [del.handler] });
     await findColumnsHeading();
 
-    const trigger = within(rowOf('amount')).getByRole('button', { name: '컬럼 삭제' });
+    const trigger = within(rowOf('amount')).getByRole('button', { name: 'amount 삭제' });
     await user.click(trigger);
     await user.dblClick(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
 
@@ -886,7 +888,7 @@ describe('필드 삭제 확인 — 같은 틱 이중 클릭 가드 (WD-522)', ()
     const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [del.handler] });
     await findColumnsHeading();
 
-    await user.click(within(rowOf('amount')).getByRole('button', { name: '컬럼 삭제' }));
+    await user.click(within(rowOf('amount')).getByRole('button', { name: 'amount 삭제' }));
     const confirm = within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' });
     act(() => {
       confirm.click();
@@ -993,7 +995,7 @@ describe('기본 키 해제 — 병합 적재 파이프라인 안내 (WD-441)', 
     const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [refsHandler(mergeRefs)] });
     await findColumnsHeading();
 
-    await user.click(within(rowOf('id')).getByRole('button', { name: '컬럼 삭제' }));
+    await user.click(within(rowOf('id')).getByRole('button', { name: 'id 삭제' }));
     const dialog = await screen.findByRole('alertdialog');
 
     expect(await within(dialog).findByTestId('merge-load-pk-warning')).toHaveTextContent('병합 적재 파이프라인 2개');
@@ -1005,7 +1007,7 @@ describe('기본 키 해제 — 병합 적재 파이프라인 안내 (WD-441)', 
     const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [refs.handler] });
     await findColumnsHeading();
 
-    await user.click(within(rowOf('name')).getByRole('button', { name: '컬럼 삭제' }));
+    await user.click(within(rowOf('name')).getByRole('button', { name: 'name 삭제' }));
     const dialog = await screen.findByRole('alertdialog');
 
     // 경고가 있다면 참조 조회 뒤에 그려지므로, 조회가 일어날 시간을 준 뒤에도 없는지 본다
@@ -1051,7 +1053,7 @@ describe('필드 탭 — 필드 추가·수정 이름 중복과 NULL 허용 잠�
     const { user } = renderColumnsTab(datasetWith(0), { handlers: [put.handler] });
     await findColumnsHeading();
 
-    await user.click(within(rowOf('body')).getByRole('button', { name: '컬럼 편집' }));
+    await user.click(within(rowOf('body')).getByRole('button', { name: 'body 편집' }));
     const dialog = await screen.findByRole('dialog');
     const name = within(dialog).getByRole('textbox', { name: '필드명' });
     await user.clear(name);
@@ -1067,7 +1069,7 @@ describe('필드 탭 — 필드 추가·수정 이름 중복과 NULL 허용 잠�
     const { user } = renderColumnsTab(datasetWith(0), { handlers: [put.handler] });
     await findColumnsHeading();
 
-    await user.click(within(rowOf('body')).getByRole('button', { name: '컬럼 편집' }));
+    await user.click(within(rowOf('body')).getByRole('button', { name: 'body 편집' }));
     const dialog = await screen.findByRole('dialog');
     const display = within(dialog).getByLabelText('표시명');
     await user.clear(display);

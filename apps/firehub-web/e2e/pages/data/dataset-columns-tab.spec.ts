@@ -135,7 +135,7 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await expect(page.getByRole('heading', { name: /필드 목록/ })).toBeVisible({ timeout: 10000 });
 
     const amountRow = page.getByRole('row').filter({ hasText: 'amount' }).first();
-    await amountRow.getByRole('button', { name: '컬럼 삭제' }).click();
+    await amountRow.getByRole('button', { name: 'amount 삭제', exact: true }).click();
     const confirm = page.getByRole('alertdialog').getByRole('button', { name: '삭제' });
     await confirm.dblclick();
 
@@ -146,7 +146,7 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await expect(page.getByText('필드를 찾을 수 없습니다')).toHaveCount(0);
 
     // 가드는 창이 열릴 때마다 새로 시작한다 — 다시 열면 확인 버튼이 켜져 있다.
-    await amountRow.getByRole('button', { name: '컬럼 삭제' }).click();
+    await amountRow.getByRole('button', { name: 'amount 삭제', exact: true }).click();
     await expect(page.getByRole('alertdialog').getByRole('button', { name: '삭제' })).toBeEnabled();
   });
 
