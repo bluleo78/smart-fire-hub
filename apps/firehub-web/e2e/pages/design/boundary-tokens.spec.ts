@@ -6,6 +6,7 @@ import { setupAdminAuth } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks, setupDatasetMocks } from '../../fixtures/dataset.fixture';
+import { paintedAlpha } from '../../fixtures/painted-alpha';
 import { clickToolbarAddStep, grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
 import { setupSecurityLevelMocks } from '../../fixtures/security-level.fixture';
 
@@ -223,20 +224,6 @@ test.describe('표 마지막 행 — 아래 선만 끄고 왼쪽 표식은 남�
       .toEqual({ left: '4px', leftColor: destructive, bottom: '0px' });
   });
 });
-
-/** 요소의 계산된 배경색을 투명한 1px 캔버스에 칠해 본 알파(0~255) — oklch·rgb 등 표기와 상관없이 불투명한지 잰다. */
-async function paintedAlpha(target: Locator): Promise<number> {
-  return target.evaluate((el) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1;
-    canvas.height = 1;
-    const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, 1, 1);
-    ctx.fillStyle = getComputedStyle(el).backgroundColor;
-    ctx.fillRect(0, 0, 1, 1);
-    return ctx.getImageData(0, 0, 1, 1).data[3];
-  });
-}
 
 test.describe('캔버스 위에 떠 있는 버튼 — 불투명한 면 (WD-778)', () => {
   /**

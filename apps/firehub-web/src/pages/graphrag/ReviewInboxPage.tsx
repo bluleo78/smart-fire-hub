@@ -553,7 +553,9 @@ export default function ReviewInboxPage() {
         {/* 고대비 초점 복귀 지점 표지 — 이유는 index.css 참조(WD-949) */}
         {/* WD-1020: 보통 모드에서는 브라우저 기본 바깥 outline(auto 1px)이 표 래퍼(overflow:auto)에 잘려
             복귀 지점이 안 보인다. TABLE_FOCUS_RETURN_CLASS(안쪽 outline)로 그린다. */}
+        {/* WD-1735: 행이 많아 내려 보는 표라 머리글을 위에 고정한다(가로로 넘치는 폭에서는 Table 이 스스로 끈다). */}
         <Table
+          stickyHeader
           ref={setTableRef}
           tabIndex={-1}
           data-focus-return
