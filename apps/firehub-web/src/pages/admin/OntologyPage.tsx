@@ -622,7 +622,11 @@ export default function OntologyPage() {
     // 걸리고 브라우저 뒤로/앞으로는 새지 않았다(WD-1420 리뷰 후속 2).
     // 고른 온톨로지(?ontology=)를 유지한다 — 탭만 바꿨는데 다른 온톨로지로 튀지 않게(WD-1692)
     // 탭 전환은 같은 주소의 다른 보기일 뿐이라 무효 요청 안내(WD-1706)를 이어 간다 — 표시 state 로 알린다
-    navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}${location.search}`, {
+    const pathname = `/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}`;
+    // 탭을 마우스로 누르면 Radix 가 누름과 초점에서 한 번씩, 다시 그리기 전에 두 번 부른다. 그대로 두면 같은 주소가 이력에 두 번 쌓여
+    // 뒤로 가기를 한 번 눌러도 이 탭에 머문다(WD-1749). 렌더 값(location)은 아직 옛 주소라 바로 바뀌는 실제 주소로 가린다.
+    if (window.location.pathname === pathname) return;
+    navigate(`${pathname}${location.search}`, {
       state: ontologyNoticeCarry(invalidOntologyRequest),
     });
   };

@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { Button } from '@/components/ui/button';
@@ -88,8 +88,20 @@ export default function NodeDetailDrawer({
   // 드래그 시작점(clientX)과 시작 폭을 보관 — null이면 드래그 중 아님.
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   // (WD-1681) 지금 노드를 연 자리의 요소(트리거) — 닫을 때 초점을 여기로 되돌린다. 연 채 다른 노드를 열면 갱신한다(WD-1732).
-  // 넓은 화면(docked)에서 닫으면 focus가 body로 떨어져 키보드 사용자가 자리를 잃었으므로 기억해 둔다.
+  // 도킹 패널에서 닫으면 focus가 body로 떨어져 키보드 사용자가 자리를 잃었으므로 기억해 둔다. 좁은 화면 모달의 복원도 이 기록을 쓴다(WD-1749).
   const triggerRef = useRef<HTMLElement | null>(null);
+
+  // (WD-1749) 닫을 때 돌아갈 자리 — 기억한 트리거가 DOM 에 있으면 그것, 없으면 대체 자리(WD-1745).
+  // 모달은 닫힌 뒤에 current 를 읽으므로 값이 아니라 getter 로 둬 읽는 시점의 상태로 판정한다.
+  const restoreTargetRef = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        const trigger = triggerRef.current;
+        return trigger?.isConnected ? trigger : (fallbackFocusRef?.current ?? null);
+      },
+    }),
+    [fallbackFocusRef],
+  );
 
   // (WD-1681) 탭 전환처럼 컴포넌트가 unmount/remount 되면 ref(인스턴스 상태)가 사라지고, 열린 채로
   // 다시 마운트되면 아래 focusin 리스너가 붙지 않아 아무것도 기록되지 않는다 — 「닫기」를 눌러도
@@ -137,23 +149,27 @@ export default function NodeDetailDrawer({
   // 관계 버튼으로 옮겨 이미 보이는 노드를 목록에서 다시 열면 nodeKey 는 그대로라 openSeq 로 알아챈다.
   // 관계 버튼 이동이면 초점이 어디에 있든 패널(좁은 화면은 모달의 「닫기」)이 받아 옮겨 간 노드를 알린다(복원 자리는 그대로, WD-1745).
   // 관계 버튼을 거치지 않은 바뀜(캔버스 클릭 등)에서는 초점을 빼앗지 않는다.
-  useEffect(() => {
+  // (WD-1749) 좁은 화면에서도 밖에서 다른 노드를 열면 같은 규칙으로 기록한다. Radix 가 passive effect 에서 초점을 모달로
+  // 옮기기 전에 연 자리를 읽어야 하므로 layout effect 다.
+  useLayoutEffect(() => {
     const navigatedInside = navigatedInsideRef.current;
     navigatedInsideRef.current = false;
     const prev = prevOpenRef.current;
-    // 좁은 화면·닫힘에서도 직전 값은 따라가야 하므로 아래 return 보다 먼저 갱신한다.
+    // 닫힘에서도 직전 값은 따라가야 하므로 아래 return 보다 먼저 갱신한다.
     prevOpenRef.current = { nodeKey, openSeq };
     if (nodeKey === undefined) return;
     if (navigatedInside) {
       (docked ? asideRef : closeButtonRef).current?.focus({ preventScroll: true });
       return;
     }
-    // 좁은 화면의 복원은 Radix 몫이라 모달 안 요소를 복원 자리로 기록하지 않는다.
-    if (!docked) return;
+    const openedOtherFromOutside = openSeq !== prev.openSeq && nodeKey !== prev.nodeKey;
+    // (WD-1749) 좁은 화면은 모달이라 밖에서 다른 노드를 연 때만 기록을 바꾼다 — 폭 변경·모달 안 초점은 앞 기록을 지킨다.
+    if (!docked && !openedOtherFromOutside) return;
+    const panel = docked ? asideRef.current : dialogRef.current;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && !isFocusLost(active) && !asideRef.current?.contains(active)) {
+    if (active instanceof HTMLElement && !isFocusLost(active) && !panel?.contains(active)) {
       triggerRef.current = active;
-    } else if (openSeq !== prev.openSeq && nodeKey !== prev.nodeKey) {
+    } else if (openedOtherFromOutside) {
       triggerRef.current = null;
     }
   }, [nodeKey, openSeq, docked]);
@@ -164,18 +180,25 @@ export default function NodeDetailDrawer({
     if (dialogRef.current) dialogRef.current.scrollTop = 0;
   }, [nodeKey]);
 
+  // (WD-1749) 모달이 사라진 뒤의 초점. 노드가 제자리에서 닫힌 때(직전 노드가 비어 있음)만 공용 복원에 맡긴다.
+  // 노드가 남은 채 모달만 사라지는 경우는 둘이다 — 탭·페이지가 바뀜(뒤로 가기): 「그래프 탐색」 탭은 초점만 받아도 선택돼
+  // 이동이 되돌려질 수 있으므로 복원하지 않는다. 화면이 넓어짐: 이어서 보이는 도킹 패널이 초점을 받는다.
+  const handleModalCloseAutoFocus = useCallback((event: Event) => {
+    if (prevOpenRef.current.nodeKey === undefined) return;
+    event.preventDefault();
+    if (isFocusLost()) asideRef.current?.focus({ preventScroll: true });
+  }, []);
+
   // (WD-1681) 닫기 경로(닫기 버튼·모달 닫힘·Esc)를 한 곳으로 모은 핸들 — docked(≥768px)일 때만
   // onClose() 뒤에 초점을 트리거로 되돌린다. onClose()를 먼저 불러야 부모 상태(예: setSelected(null))
   // 변경과 초점 복원의 순서가 정해지고, React 이벤트 배치 덕분에 그 뒤의 렌더링(인스펙터 제거)은
-  // 핸들이 끝난 뒤에 와 초점이 흔들리지 않는다. 좁은 화면 모달은 Radix가 자체 복원을 하므로
-  // docked 판정으로 겹치지 않는다. 기억한 트리거가 없거나 이미 DOM에서 빠졌으면 대체 자리로 보낸다(WD-1745).
+  // 핸들이 끝난 뒤에 와 초점이 흔들리지 않는다. 좁은 화면 모달은 닫힌 뒤 DialogContent 가
+  // restoreFocusRef 로 같은 자리에 되돌리므로(WD-1749) 여기서는 docked 일 때만 옮긴다.
   const handleClose = useCallback(() => {
-    const trigger = triggerRef.current;
+    const target = restoreTargetRef.current;
     onClose();
-    if (!docked) return;
-    const target = trigger?.isConnected ? trigger : fallbackFocusRef?.current;
-    target?.focus();
-  }, [docked, onClose, fallbackFocusRef]);
+    if (docked) target?.focus();
+  }, [docked, onClose, restoreTargetRef]);
 
   // (WD-1725) 도킹 패널을 Esc 로 닫는다(도움말의 「Esc — 다이얼로그/패널 닫기」). Esc 가 다른 곳의 몫인 경우는 공용 훅이 거른다.
   // 좁은 화면 모달은 Radix Dialog 가 Esc 를 처리하므로 걸지 않는다.
@@ -349,13 +372,16 @@ export default function NodeDetailDrawer({
     </div>
   );
 
-  // (WD-372) 좁은 화면: 화면 폭에 맞춘 모달로 띄운다. Radix Dialog가 바깥 탭·Esc 닫기와 포커스 가두기/복원을
+  // (WD-372) 좁은 화면: 화면 폭에 맞춘 모달로 띄운다. Radix Dialog가 바깥 탭·Esc 닫기와 포커스 가두기를
   // 처리하고, 포털로 렌더되므로 그래프 캔버스는 폭을 빼앗기지 않는다. 리사이즈 핸들은 의미가 없어 두지 않는다.
   if (!docked) {
     return (
       <Dialog open onOpenChange={(open) => !open && handleClose()}>
         <DialogContent
           ref={dialogRef}
+          // (WD-1749) 모달이 연 자리를 못 잡았거나(캔버스로 엶·「닫기」에 초점을 둔 채 좁힘) 그 자리가 사라졌으면 도킹 패널과 같은 자리로 되돌린다.
+          restoreFocusRef={restoreTargetRef}
+          onCloseAutoFocus={handleModalCloseAutoFocus}
           showCloseButton={false}
           className="max-h-[85dvh] gap-0 overflow-y-auto p-0"
           data-testid="node-detail-drawer"

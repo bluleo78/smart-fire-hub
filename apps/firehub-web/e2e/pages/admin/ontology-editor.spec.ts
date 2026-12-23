@@ -659,27 +659,12 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await page.getByLabel('타입 이름').press('Enter');
     await expect.poll(() => held.count()).toBeGreaterThanOrEqual(1);
     // 뒤로가기(popstate)로 :view 를 떠난다 — 무효화에 걸리는지가 이 테스트의 존재 이유다.
-    // 탭 클릭 한 번이 히스토리 항목을 두 개 남겨, 한 번 뒤로가면 같은 주소의 중복 항목에 머문다 —
-    // URL 이 실제로 바뀔 때까지 뒤로 가는 것(그 항목 자체는 이 테스트의 대상이 아니다).
-    await expect
-      .poll(
-        async () => {
-          await page.evaluate(() => history.back());
-          return page.url();
-        },
-        { timeout: 5000 },
-      )
-      .toMatch(/\/knowledge-graph\/explore/);
+    // 탭 클릭은 히스토리 항목을 하나만 남기므로 한 번이면 떠난다(WD-1749).
+    await page.goBack();
+    await expect(page).toHaveURL(/\/knowledge-graph\/explore/);
     // 다시 앞으로 가 스키마 탭으로 돌아온다(뒤로/앞으로 어느 쪽이든 같은 :view 변경이라 무효화해야 한다)
-    await expect
-      .poll(
-        async () => {
-          await page.evaluate(() => history.forward());
-          return page.url();
-        },
-        { timeout: 5000 },
-      )
-      .toMatch(/\/knowledge-graph\/model/);
+    await page.goForward();
+    await expect(page).toHaveURL(/\/knowledge-graph\/model/);
     // 응답 해제 — 칩 saved 로 그 응답의 처리(토큰 비교 → 무시)가 끝난 시점을 잡는다
     held.release();
     await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');

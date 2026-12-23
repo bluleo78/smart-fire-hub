@@ -6,7 +6,7 @@
  * 버전이 더 낮아도 이 노드에는 영향이 없어야 하고, ontologyId가 없는 레거시 노드는 판정 자체를
  * 하지 않아야 한다.
  */
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -540,15 +540,15 @@ describe('NodeDetailDrawer', () => {
         <NodeDetailDrawer {...drawerProps(node, onClose)} openSeq={openSeq} fallbackFocusRef={fallbackFocusRef} />
       );
       media.wide = wide;
-      const { rerender } = render(ui(null, 0));
+      const { rerender, unmount } = render(ui(null, 0));
       const trigger = focusTrigger();
       const show = (node: typeof inspectorNode | null, openSeq: number) => rerender(ui(node, openSeq));
-      return { onClose, fallback, trigger, show };
+      return { onClose, fallback, trigger, show, unmount };
     };
 
     // 첫 항목에서 인스펙터를 연 상태.
-    const openFirst = () => {
-      const ctx = setup();
+    const openFirst = (wide = true) => {
+      const ctx = setup(wide);
       ctx.show(inspectorNode, 1);
       return ctx;
     };
@@ -625,6 +625,131 @@ describe('NodeDetailDrawer', () => {
       clickClose();
 
       expect(document.activeElement).toBe(trigger);
+    });
+
+    // (WD-1749) 좁은 화면 모달은 닫힌 다음 프레임에 초점을 되돌린다 — 넓혀서 도킹 패널로 닫는 경우도 같은 기록을 쓴다.
+    describe('좁은 화면에서 닫을 때 복귀 자리 (WD-1749)', () => {
+      // 모달은 부모가 선택 노드를 비워야 닫힌다.
+      const closeModal = (show: ReturnType<typeof setup>['show'], openSeq = 1) => {
+        clickClose();
+        show(null, openSeq);
+      };
+      const expectFocus = (el: HTMLElement) => waitFor(() => expect(document.activeElement).toBe(el));
+
+      // 좁은 화면에서 캔버스로 연 상태(초점 body).
+      const openFromCanvas = () => {
+        const ctx = setup(false);
+        ctx.trigger.blur();
+        ctx.show(inspectorNode, 1);
+        return ctx;
+      };
+      // 좁은 화면에서 목록 항목으로 연 상태.
+      const openFromItem = () => openFirst(false);
+
+      it('캔버스로 연 노드를 닫으면 옛 항목이 아니라 대체 자리로 간다', async () => {
+        const { fallback, show } = openFromCanvas();
+
+        closeModal(show);
+
+        await expectFocus(fallback);
+      });
+
+      it('캔버스로 연 뒤 화면을 넓혀 닫아도 대체 자리로 간다', () => {
+        const { fallback, show } = openFromCanvas();
+        media.wide = true;
+        show(inspectorNode, 1);
+
+        clickClose();
+
+        expect(document.activeElement).toBe(fallback);
+      });
+
+      it('목록에서 연 노드를 닫으면 그 항목으로 돌아간다', async () => {
+        const { trigger, show } = openFromItem();
+
+        closeModal(show);
+
+        await expectFocus(trigger);
+      });
+
+      it('목록에서 연 뒤 화면을 넓혀 닫아도 그 항목으로 돌아간다', () => {
+        const { trigger, show } = openFromItem();
+        media.wide = true;
+        show(inspectorNode, 1);
+
+        clickClose();
+
+        expect(document.activeElement).toBe(trigger);
+      });
+
+      it('넓은 화면 목록에서 연 뒤 「닫기」에 초점을 두고 좁혀 닫으면 그 항목으로 돌아간다', async () => {
+        const { trigger, show } = openFirst();
+        closeButtonOf().focus();
+        media.wide = false;
+        show(inspectorNode, 1);
+
+        closeModal(show);
+
+        await expectFocus(trigger);
+      });
+
+      it('넓은 화면에서 캔버스로 다른 노드를 연 뒤 좁혀 닫으면 대체 자리로 간다', async () => {
+        const { fallback, trigger, show } = openFirst();
+        trigger.blur();
+        show(otherNode, 2);
+        media.wide = false;
+        show(otherNode, 2);
+
+        closeModal(show, 2);
+
+        await expectFocus(fallback);
+      });
+
+      // 모달의 초점 복원은 사라진 뒤 타이머·다음 프레임에 돈다 — 「옮기지 않는다」는 그 뒤에 봐야 한다.
+      const afterRestore = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+      it('탭이 바뀌어 인스펙터째 사라지면 대체 자리에 초점을 주지 않는다', async () => {
+        const { fallback, trigger, unmount } = openFromItem();
+        const onFocus = vi.fn();
+        fallback.addEventListener('focus', onFocus);
+        // 목록 항목도 탭과 함께 사라진다.
+        trigger.remove();
+
+        unmount();
+        await afterRestore();
+
+        expect(onFocus).not.toHaveBeenCalled();
+      });
+
+      it('연 채 화면을 넓히면 도킹 패널이 초점을 받고, 닫으면 연 항목으로 돌아간다', async () => {
+        const { trigger, show } = openFromItem();
+        media.wide = true;
+        show(inspectorNode, 1);
+
+        await expectFocus(screen.getByTestId('node-detail-drawer'));
+        clickClose();
+
+        expect(document.activeElement).toBe(trigger);
+      });
+
+      it('연 항목이 닫기 전에 사라졌으면 대체 자리로 간다', async () => {
+        const { fallback, trigger, show } = openFromItem();
+        trigger.remove();
+
+        closeModal(show);
+
+        await expectFocus(fallback);
+      });
+
+      it('캔버스로 연 뒤 관계로 옮겨 닫아도 대체 자리로 간다', async () => {
+        const { fallback, show } = openFromCanvas();
+        // 관계 이동은 여는 순번 없이 노드만 바뀐다.
+        show(otherNode, 1);
+
+        closeModal(show);
+
+        await expectFocus(fallback);
+      });
     });
   });
 
@@ -755,8 +880,8 @@ describe('NodeDetailDrawer', () => {
       expect(document.activeElement).toBe(document.body);
     });
 
-    // 좁은 화면의 복원은 Radix 몫이라, 화면이 넓어진 뒤의 복원 자리로 본다 — 좁은 화면에서는 노드가 바뀌어도
-    // 그 순간의 초점(모달 안 요소)을 복원 자리로 기록하지 않아야 처음 항목으로 돌아간다.
+    // 좁은 화면에서는 밖에서 다른 노드를 연 때만 복원 자리를 바꾼다(WD-1749) — 관계 이동으로 노드가 바뀐 순간의
+    // 초점(모달 안 요소)은 기록하지 않아야, 화면이 넓어진 뒤 닫아도 처음 항목으로 돌아간다.
     it('좁은 화면 모달에서 옮긴 뒤 화면이 넓어져 닫아도 처음 연 항목으로 돌아간다', () => {
       const { trigger, show, rerender } = openA(oneWay, false);
       pressRelation('노드 B');
