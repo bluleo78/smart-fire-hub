@@ -155,7 +155,7 @@ export function useAIChat(options?: {
   }, []);
   /**
    * 남은 자동 이동 권한을 모두 버린다 — 뒤늦게 그려지는 위젯이 갑자기 화면을 옮기지 않게 한다 (WD-1809).
-   * 새 답변 시작·중단·대화 전환·오류에서 부른다.
+   * 새 질문 전송·중단·대화 전환·오류·종료 신호 없는 연결 닫힘에서 부른다.
    */
   const discardAutoNavigate = useCallback(() => {
     autoNavigateInputsRef.current = new WeakSet();
@@ -341,6 +341,9 @@ export function useAIChat(options?: {
       toast.info('대화 이력을 불러오는 중입니다. 잠시 후 다시 보내 주세요.');
       return false;
     }
+    // WD-1809: 앞 답변에서 남은(그려지지 않은) 자동 이동 권한은 새 질문을 보낼 때 버린다. 아래의 취소 대기·파일 올리기보다
+    // 먼저 버려, 기다리는 동안이나 올리기가 실패한 뒤에 갑자기 이동하지 않게 한다.
+    discardAutoNavigate();
 
     // WD-57: 직전에 누른 "응답 중단"의 서버 취소가 아직 가는 중이면 먼저 도착시킨다. 순서가 뒤집히면
     // 늦게 도착한 취소가 이 새 요청의 실행을 멈출 수 있다. (실패해도 진행 — 서버 가드가 겹침을 막는다)
@@ -407,7 +410,7 @@ export function useAIChat(options?: {
     pendingUserMessageObjRef.current = userMessage;
     setPendingUserMessage(content);
     setIsStreaming(true);
-    // WD-1788: 앞 답변에서 남은(그려지지 않은) 자동 이동 권한은 새 답변을 시작할 때 버린다
+    // WD-1788: 파일을 올리는 동안 아직 받던 앞 답변이 새로 얻은 자동 이동 권한도 새 답변을 시작할 때 버린다
     discardAutoNavigate();
     setIsThinking(true);
     // 이전 턴이 비정상 종료해 압축 표시가 남았더라도 새 턴에서 스스로 회복한다
@@ -739,6 +742,8 @@ export function useAIChat(options?: {
         // 밀려난 전송의 종료는 새 답변을 확정하지 않는다 (WD-1827)
         if (isStale()) return;
         // Stream ended - commit if not already done
+        // WD-1809: done 없이 연결만 닫혔으면 정상 종료인지 알 수 없다 — 그 답변의 화면 이동은 저절로 하지 않는다
+        if (!messagesCommittedRef.current) discardAutoNavigate();
         commitMessages();
       },
       navContext,

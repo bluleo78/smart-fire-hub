@@ -15,6 +15,7 @@ import { renderScreen } from '@/test/renderScreen';
 import type { AIStreamEvent } from '@/types/ai';
 
 import { createAIMessage } from '../../../e2e/factories/ai-session.factory';
+import { uploadFiles } from '../../api/files';
 import { AINativeMode } from './AINativeMode';
 import { AIProvider, useAI } from './AIProvider';
 import { MessageList } from './MessageList';
@@ -26,6 +27,11 @@ vi.mock('@/api/ai', () => ({
   AIChatHttpError: class extends Error {},
 }));
 
+vi.mock('../../api/files', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/files')>()),
+  uploadFiles: vi.fn(),
+}));
+
 const INPUT = { type: 'dataset', label: '데이터셋 목록' };
 const TARGET = '/data/datasets';
 /** 캔버스에 새 페이지를 만들라는 배치 지정 */
@@ -35,6 +41,8 @@ const newPage = (pageLabel: string) => ({ canvas: { width: 'full', height: 'full
 let onEvent: (event: AIStreamEvent) => void;
 /** 가장 최근 전송의 연결 오류 콜백 — 시험이 스트림 끊김을 흉내 낸다 */
 let onStreamError: (error: Error) => void;
+/** 가장 최근 전송의 연결 닫힘 콜백 — `done` 없이 부르면 답변이 끝났는지 모르는 채 닫힌 것이다 */
+let onStreamEnd: () => void;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -44,9 +52,10 @@ beforeEach(() => {
   vi.mocked(aiApi.getSessionMessages).mockResolvedValue({
     data: [createAIMessage({ role: 'assistant', content: '', toolCalls: [{ name: 'navigate_to', input: { ...INPUT } }] })],
   } as never);
-  vi.mocked(streamAIChat).mockImplementation((_message, _sessionId, _fileIds, callback, errorCallback) => {
+  vi.mocked(streamAIChat).mockImplementation((_message, _sessionId, _fileIds, callback, errorCallback, endCallback) => {
     onEvent = callback;
     onStreamError = errorCallback;
+    onStreamEnd = endCallback;
     return new AbortController();
   });
 });
@@ -66,6 +75,9 @@ function Panel({ initiallyShown, native }: { initiallyShown: boolean; native: bo
       </button>
       <button type="button" onClick={() => void ai.sendMessage('다음')}>
         보내기
+      </button>
+      <button type="button" onClick={() => void ai.sendMessage('다음', [new File(['x'], 'a.txt')])}>
+        파일 보내기
       </button>
       <button type="button" onClick={() => ai.setMode('side')}>
         사이드로
@@ -346,6 +358,53 @@ describe('답변이 위젯보다 먼저 끝나도 그 답변의 이동은 한 �
     await click(view, '목록 전환');
 
     await waitFor(() => expect(view.location()).toBe(TARGET));
+  });
+
+  // 턴이 확정된 뒤와 확정되기 전(닫힐 때 남은 글이 메시지로 확정된다) 모두 같다
+  it.each([[[{ type: 'turn' }]], [[]]] as AIStreamEvent[][][])('종료 신호 없이 연결만 닫힌 답변의 호출은 이동하지 않는다 (%j)', async (after) => {
+    const view = await receiveHidden(...after);
+
+    act(() => onStreamEnd());
+
+    await showAndExpectStay(view);
+  });
+
+  it('답변이 끝난 뒤 연결이 닫히는 것은 이동을 막지 않는다', async () => {
+    const view = await receiveHidden(done);
+
+    act(() => onStreamEnd());
+    await click(view, '목록 전환');
+
+    await waitFor(() => expect(view.location()).toBe(TARGET));
+  });
+
+  it('앞 답변의 연결이 다음 질문을 보낸 뒤에 닫혀도 새 답변은 끊기지 않고 이동한다', async () => {
+    const view = setup({ shown: false });
+    await click(view, '보내기');
+    emit({ type: 'text', content: '앞 답변' }, done);
+    const closePrevious = onStreamEnd;
+    await click(view, '보내기');
+    emit(toolUse());
+
+    act(() => closePrevious());
+    emit(done);
+
+    expect(screen.getByTestId('messages')).toHaveTextContent('4'); // 질문·답변 두 쌍 — 앞 질문이 되풀이되지 않는다
+    await click(view, '목록 전환');
+    await waitFor(() => expect(view.location()).toBe(TARGET));
+  });
+
+  it.each([
+    ['올리는 동안', () => new Promise<never>(() => {})],
+    ['올리기가 실패한 뒤', () => Promise.reject(new Error('업로드 실패'))],
+  ])('다음 질문의 파일을 %s 앞 답변의 위젯이 처음 그려져도 이동하지 않는다', async (_when, upload) => {
+    vi.mocked(uploadFiles).mockImplementation(upload);
+    const view = await receiveHidden(done);
+
+    await click(view, '파일 보내기');
+    expect(uploadFiles).toHaveBeenCalled();
+
+    await showAndExpectStay(view);
   });
 
   it('답변이 끝난 뒤 사용자가 다른 화면으로 갔으면 끌고 가지 않는다', async () => {
