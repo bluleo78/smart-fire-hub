@@ -315,6 +315,67 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     await waitFor(() => expect(screen.queryByText('Top values')).not.toBeInTheDocument());
   });
 
+  /**
+   * 통계 버튼 시험의 공통 준비(WD-1805) — 날짜 열(created, 표시 이름 없음)을 더하고,
+   * 통계는 name 과 날짜 열(created·updated·closed)만 돌려줘 id·amount 는 「통계가 아직 없는 열」이 된다.
+   */
+  function renderWithStats() {
+    const withDate = createDatasetDetail({
+      id: 1,
+      rowCount: 3,
+      columns: [
+        ...dataset.columns,
+        createColumn({ id: 4, columnName: 'created', displayName: null, dataType: 'DATE', isPrimaryKey: false, columnOrder: 3 }),
+        createColumn({ id: 5, columnName: 'updated', displayName: null, dataType: 'TIMESTAMP', isPrimaryKey: false, columnOrder: 4 }),
+        createColumn({ id: 6, columnName: 'closed', displayName: null, dataType: 'DATE', isPrimaryKey: false, columnOrder: 5 }),
+      ],
+    });
+    const base = { totalCount: 3, nullCount: 0, nullPercent: 0, distinctCount: 3, avgValue: null, sampled: false };
+    const stats = [
+      { ...base, columnName: 'name', dataType: 'TEXT', minValue: null, maxValue: null, topValues: [{ value: 'Alice', count: 1 }] },
+      { ...base, columnName: 'created', dataType: 'DATE', minValue: '2026-01-01', maxValue: '2026-12-31', topValues: [] },
+      { ...base, columnName: 'updated', dataType: 'TIMESTAMP', minValue: '2026-03-01', maxValue: null, topValues: [] },
+      { ...base, columnName: 'closed', dataType: 'DATE', minValue: null, maxValue: null, topValues: [] },
+    ];
+    return renderDataTabScreen(withDate, ROWS, {
+      handlers: [http.get(`${API}/datasets/1/stats`, () => HttpResponse.json(stats))],
+    });
+  }
+
+  it('Tab 으로 통계 버튼에 닿아 Enter·Space 로 열고 Esc 로 닫으면 초점이 돌아온다 (WD-1805)', async () => {
+    const { user } = renderWithStats();
+    const trigger = await screen.findByRole('button', { name: '이름 통계 보기' });
+
+    // 같은 머리글의 정렬 버튼 바로 다음 Tab 자리다
+    screen.getByRole('button', { name: '이름' }).focus();
+    await user.tab();
+    expect(trigger).toHaveFocus();
+
+    for (const key of ['{Enter}', ' ']) {
+      await user.keyboard(key);
+      expect(await screen.findByRole('dialog', { name: '이름 통계' })).toBeInTheDocument();
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(trigger).toHaveFocus();
+    }
+    // 정렬로 번지지 않는다
+    expect(screen.getByRole('columnheader', { name: '이름' })).toHaveAttribute('aria-sort', 'none');
+  });
+
+  it('통계 버튼은 열마다 이름이 다르고, 날짜 열은 보이는 범위까지, 통계가 없는 열은 버튼이 없다 (WD-1805)', async () => {
+    renderWithStats();
+    await screen.findByRole('button', { name: '이름 통계 보기' });
+
+    expect(screen.getByRole('button', { name: 'created 통계 보기 2026-01-01 ~ 2026-12-31' })).toBeInTheDocument();
+    // 최소만 있으면 보이는 글대로(이름의 끝 공백은 잘린다), 둘 다 없으면 범위 없이
+    expect(screen.getByRole('button', { name: 'updated 통계 보기 2026-03-01 ~' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'closed 통계 보기' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^ID 통계/ })).not.toBeInTheDocument();
+    // 머리글 칸은 컬럼 이름만으로 읽힌다
+    expect(screen.getByRole('columnheader', { name: '이름' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'created' })).toBeInTheDocument();
+  });
+
   it('SQL 버튼으로 SQL 편집기를 연다', async () => {
     const { user } = renderDataTabScreen(dataset, [ROWS[0]]);
     await screen.findByText('Alice');

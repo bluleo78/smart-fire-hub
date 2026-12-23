@@ -396,6 +396,8 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
                       <th
                         key={key}
                         aria-sort={getAriaSort(col.columnName ?? '')}
+                        // 머리글 칸은 컬럼 이름만으로 읽힌다 — 안의 통계 버튼 이름이 섞이지 않게(WD-1805)
+                        aria-label={label}
                         style={{
                           position: 'relative',
                           width: columnWidths[key] ?? 120,
@@ -418,8 +420,9 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
                           <span className="truncate">{label}</span>
                           {getSortIcon(col.columnName ?? '')}
                         </button>
-                        <div style={{ marginTop: 2, overflow: 'hidden' }}>
-                          <ColumnMiniChart stats={colStats} />
+                        {/* 넘침을 여기서 자르면 통계 버튼의 바깥 초점 테두리가 잘린다 — 자르기는 머리글 칸(th)이 맡는다(WD-1805) */}
+                        <div style={{ marginTop: 2 }}>
+                          <ColumnMiniChart stats={colStats} label={label} />
                         </div>
                         <div
                           style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 4, cursor: 'col-resize' }}

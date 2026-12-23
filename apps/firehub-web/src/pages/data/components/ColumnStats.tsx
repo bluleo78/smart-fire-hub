@@ -10,7 +10,7 @@ import type { ColumnStatsResponse } from '../../../types/dataset';
 // Mini histogram for numeric columns
 export function NumericMiniChart({ stats }: { stats: ColumnStatsResponse }) {
   const bars = stats.topValues.slice(0, 5);
-  if (bars.length === 0) return <div style={{ height: 20 }} />;
+  if (bars.length === 0) return <span className="block h-5" />;
   const maxCount = Math.max(...bars.map((b) => b.count));
   return (
     <svg width="100%" height="20" style={{ display: 'block' }}>
@@ -38,7 +38,7 @@ export function NumericMiniChart({ stats }: { stats: ColumnStatsResponse }) {
 // Segmented bar for text columns
 export function TextMiniChart({ stats }: { stats: ColumnStatsResponse }) {
   const top3 = stats.topValues.slice(0, 3);
-  if (top3.length === 0) return <div style={{ height: 20 }} />;
+  if (top3.length === 0) return <span className="block h-5" />;
   const total = top3.reduce((s, v) => s + v.count, 0);
   const colors = ['hsl(215, 70%, 60%)', 'hsl(215, 70%, 75%)', 'hsl(215, 70%, 88%)'];
   const pcts = top3.map((bar) => (total > 0 ? (bar.count / total) * 100 : 0));
@@ -72,7 +72,7 @@ export function BooleanMiniChart({ stats }: { stats: ColumnStatsResponse }) {
   const trueCount = trueEntry?.count ?? 0;
   const falseCount = falseEntry?.count ?? 0;
   const total = trueCount + falseCount;
-  if (total === 0) return <div style={{ height: 20 }} />;
+  if (total === 0) return <span className="block h-5" />;
   const truePct = (trueCount / total) * 100;
   return (
     <svg width="100%" height="20" style={{ display: 'block' }}>
@@ -86,13 +86,14 @@ export function BooleanMiniChart({ stats }: { stats: ColumnStatsResponse }) {
 export function DateMiniDisplay({ stats }: { stats: ColumnStatsResponse }) {
   const min = stats.minValue ?? '';
   const max = stats.maxValue ?? '';
-  if (!min && !max) return <div style={{ height: 20 }} />;
+  if (!min && !max) return <span className="block h-5" />;
+  // 버튼 안에 그려지므로 div 대신 span 을 쓴다(WD-1805)
   return (
-    <div style={{ height: 20, display: 'flex', alignItems: 'center' }}>
+    <span className="flex h-5 items-center">
       <span className="text-xs text-muted-foreground truncate">
         {min} ~ {max}
       </span>
-    </div>
+    </span>
   );
 }
 
@@ -144,11 +145,17 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
   );
 }
 
-// Mini chart dispatcher
+/**
+ * 머리글의 미니 차트 — 누르면 컬럼 통계 팝오버가 열린다.
+ * 키보드·스크린 리더로도 열 수 있게 버튼이며, `label`(머리글의 컬럼 이름)로 어느 열의 통계인지 알린다(WD-1805).
+ * 통계가 아직 없는 열은 빈 버튼이 Tab 자리에 생기지 않게 자리만 잡는다.
+ */
 export function ColumnMiniChart({
   stats,
+  label,
 }: {
   stats: ColumnStatsResponse | undefined;
+  label: string;
 }) {
   if (!stats) return <div style={{ height: 20 }} />;
 
@@ -164,21 +171,25 @@ export function ColumnMiniChart({
   } else if (dt === 'DATE' || dt === 'TIMESTAMP') {
     chart = <DateMiniDisplay stats={stats} />;
   } else {
-    chart = <div style={{ height: 20 }} />;
+    chart = <span className="block h-5" />;
   }
 
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <div
-          style={{ cursor: 'pointer', height: 20 }}
+        {/* 초점 테두리는 차트에서 2px 띄워 바깥에 그린다 — 안쪽이면 숫자 열의 같은 색 막대에 묻힌다(WD-1805) */}
+        <button
+          type="button"
+          className="block h-5 w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           title="클릭하여 통계 보기"
           onClick={(e) => e.stopPropagation()}
         >
+          {/* 이름을 aria-label 이 아니라 내용으로 준다 — 날짜 열에 보이는 「최소 ~ 최대」 글도 이름에 들어가야 음성 제어로 누를 수 있다 */}
+          <span className="sr-only">{label} 통계 보기 </span>
           {chart}
-        </div>
+        </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-64">
+      <PopoverContent align="start" className="w-64" aria-label={`${label} 통계`}>
         <ColumnStatsPopoverContent stats={stats} />
       </PopoverContent>
     </Popover>
