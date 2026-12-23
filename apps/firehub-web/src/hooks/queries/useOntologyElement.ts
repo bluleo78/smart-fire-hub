@@ -24,7 +24,7 @@ import type {
 
 import { ontologyGraphKey } from './useOntology';
 
-export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+export type SaveState = 'idle' | 'saving' | 'saved' | 'deleted' | 'error';
 
 /**
  * 타입 추가·삭제 뒤 ['ontologies'] 목록 캐시(상태별 키 모두)의 그 온톨로지 entityCount 를 응답만큼 고친다(WD-1710).
@@ -54,8 +54,11 @@ function adjustSummaryEntityCount(queryClient: QueryClient, ontologyId: number, 
   if (needsRefetch) queryClient.invalidateQueries({ queryKey: ['ontologies'] });
 }
 
+/** WD-1730: 요청이 성공으로 끝났을 때의 칩 상태 — 삭제를 「저장됨」이라 알리지 않게 가른다 */
+type DoneState = Extract<SaveState, 'saved' | 'deleted'>;
+
 /**
- * WD-1693: 뮤테이션 결과를 호출부 폼에 알리는 콜백 묶음. 토스트가 사라지면 남지 않는 서버 사유를
+ * WD-1693: 뮤테이션 결과를 호출부 폼에 알리는 콜백과 완료 상태 종류(WD-1730)의 묶음. 토스트가 사라지면 남지 않는 서버 사유를
  * 폼 자리(속성 추가 인라인 오류)에 답기 위해 쓴다. 같은 객체가 재시도 클로저에도 넘어가므로,
  * 칩의 「재시도」로 성공해도 폼은 onSucceeded 로 오류·입력을 한 번에 정리한다.
  */
@@ -64,7 +67,12 @@ export type MutationFeedback = {
   onFailed?: (message: string) => void;
   /** 성공 — 캐시 갱신(onSuccess) 뒤에 불린다 */
   onSucceeded?: () => void;
+  /** WD-1730: 성공으로 끝났을 때의 칩 상태. 없으면 'saved' */
+  doneState?: DoneState;
 };
+
+/** WD-1730: 삭제 셋이 함께 쓰는 feedback — 재시도 클로저가 그대로 넘겨받아 재시도 성공도 「삭제됨」이 된다 */
+const DELETE_FEEDBACK: MutationFeedback = { doneState: 'deleted' };
 
 /**
  * WD-1720: 충돌 창에 묶인 칸 하나의 덮어쓰기 재전송 결과.
@@ -372,7 +380,11 @@ export function useOntologyElementMutations(ontologyId: number) {
     }
   }, [ontologyId]);
 
-  const begin = useCallback(() => {
+  // WD-1730: 성공으로 끝날 때 쓸 상태. 요청을 시작할 때마다 덮어써, 겹치면 가장 나중에 시작한 요청의 종류가 남는다.
+  const doneStateRef = useRef<DoneState>('saved');
+
+  const begin = useCallback((doneState: DoneState) => {
+    doneStateRef.current = doneState;
     if (pendingRef.current === 0) {
       hadErrorRef.current = false;
       lastFailedRef.current = null;
@@ -391,7 +403,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       setSaveState('error');
     }
     if (pendingRef.current === 0 && !syncHandedOff()) {
-      setSaveState(hadErrorRef.current ? 'error' : 'saved');
+      setSaveState(hadErrorRef.current ? 'error' : doneStateRef.current);
     }
   }, [syncHandedOff]);
 
@@ -410,7 +422,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       conflict?: EditConflictInfo,
       resend?: ResendOutcome,
     ): Promise<T | undefined> => {
-      begin();
+      begin(feedback?.doneState ?? 'saved');
       try {
         const { data } = await fn();
         onSuccess(data);
@@ -619,6 +631,7 @@ export function useOntologyElementMutations(ontologyId: number) {
             relations: schema.relations.filter((r) => !data.deletedRelationIds.includes(r.id as number)),
           }));
         },
+        DELETE_FEEDBACK,
       ),
     [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, discardDeleted],
   );
@@ -681,6 +694,7 @@ export function useOntologyElementMutations(ontologyId: number) {
             ),
           }));
         },
+        DELETE_FEEDBACK,
       ),
     [ontologyId, queryClient, queryKey, runMutation, discardDeleted],
   );
@@ -789,6 +803,7 @@ export function useOntologyElementMutations(ontologyId: number) {
             relations: schema.relations.filter((r) => r.id !== relId),
           }));
         },
+        DELETE_FEEDBACK,
       ),
     [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, discardDeleted],
   );

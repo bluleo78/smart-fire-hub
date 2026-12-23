@@ -3,7 +3,7 @@
  *
  * 프레젠테이션 컴포넌트인 이 칩은 vitest + RTL로 독립 검증한다(뮤테이션 연동은
  * EntityInspector 쪽 E2E에서 실제 실패→재시도→성공 경로로 검증).
- * - 네 상태(idle/saving/saved/error) 각각의 시각 렌더와 스크린리더 라이브 리전 문구를 검증한다.
+ * - 다섯 상태(idle/saving/saved/deleted/error) 각각의 시각 렌더와 스크린리더 라이브 리전 문구를 검증한다.
  * - onRetry prop은 Task 4에서 실제 뮤테이션과 함께 되살아났다 — error 상태에서만 노출되고
  *   클릭 시 호출됨을 검증한다.
  */
@@ -40,6 +40,16 @@ describe('SaveStatusChip', () => {
     expect(chip).toHaveAttribute('data-state', 'saved');
     expect(chip).toHaveTextContent('저장됨');
     expect(screen.getByTestId('save-status-live-region')).toHaveTextContent('저장됨');
+  });
+
+  it('deleted: "삭제됨" 칩과 라이브 리전 문구가 함께 보인다(WD-1730)', () => {
+    render(<SaveStatusChip state="deleted" onRetry={vi.fn()} />);
+
+    const chip = screen.getByTestId('save-status-chip');
+    expect(chip).toHaveAttribute('data-state', 'deleted');
+    expect(chip).toHaveTextContent('삭제됨');
+    expect(screen.getByTestId('save-status-live-region')).toHaveTextContent('삭제됨');
+    expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
   });
 
   it('error: "저장 실패" 칩과 라이브 리전 문구가 함께 보이고, onRetry 미전달 시 재시도 버튼은 없다', () => {
