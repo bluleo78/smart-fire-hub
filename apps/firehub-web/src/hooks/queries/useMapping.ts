@@ -4,7 +4,7 @@ import axios from 'axios';
 import { mappingApi } from '@/api/mapping';
 import type { MappingResponse, MappingSpec } from '@/types/mapping';
 
-import { MAPPING_USAGE_QUERY_PREFIX } from './useOntologyElement';
+import { MAPPING_USAGE_QUERY_PREFIX } from './useOntology';
 import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
 
 // 온톨로지 관심사는 useOntology.ts가 소유한다. 기존 import 경로를 깨지 않도록 여기서 다시 내보낸다.

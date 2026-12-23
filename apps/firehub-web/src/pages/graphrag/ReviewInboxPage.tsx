@@ -788,7 +788,8 @@ const ReviewRow = memo(function ReviewRow(props: {
   // 근거 패널은 다음 <tr>에 삽입되므로 토글과 aria-controls로 명시적으로 묶는다. id는 행 단위로 유일해야 한다.
   const evidencePanelId = `review-evidence-${row.id}`;
   const approveVerb = actionVerb(row, 'approve');
-  // (WD-1695) 처리 불가 사유 — 영구 상태라 승인 쪽 버튼은 aria-disabled 잠금이 아닌 disabled 로 둔다
+  // (WD-1695) 처리 불가 사유 — 처리 중처럼 곧 풀리는 잠금이 아니라 승인 쪽 버튼은 aria-disabled 가 아닌 disabled 로 둔다.
+  // 미연결 사유(WD-1770)는 온톨로지를 연결하고 목록을 다시 읽으면 풀린다
   const blockedReason = row.blockedReason;
   const approveLabel = blockedReason
     ? `${targetSummary} — ${approveVerb} — 처리 불가: ${blockedReason}`

@@ -40,6 +40,14 @@ export type OntologyGraphOptions = { staleTime?: number };
 export const ontologyGraphKey = (ontologyId?: number | null) =>
   ontologyId === undefined ? (['ontology', 'graph'] as const) : (['ontology', 'graph', ontologyId] as const);
 
+/**
+ * WD-129: 요소별 데이터셋 매핑 사용처 캐시 키의 접두사. ['ontology', id] 아래에 두지 않는다 — 그 키는 스키마 캐시라
+ * useOntologyElement 의 commitMutation 이 그 모양(OntologySchema)을 전제로 읽고 쓴다.
+ * 조회 훅은 useOntologyElement 에 있지만 접두사는 여기 둔다 — 레이아웃에 실리는 AI 챗(invalidationMap)이 이 문자열 하나 때문에
+ * 온톨로지 편집 모듈 전체를 함께 불러오지 않게 한다(WD-1770).
+ */
+export const MAPPING_USAGE_QUERY_PREFIX = 'ontology-mapping-usage';
+
 export const useOntologyGraph = (ontologyId: number | null | undefined, options?: OntologyGraphOptions) =>
   useQuery({
     // id 가 없을 때도(조회 안 함) 접두사 키가 되지 않게 null 로 둔다

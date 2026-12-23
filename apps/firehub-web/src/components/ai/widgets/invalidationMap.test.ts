@@ -82,3 +82,29 @@ describe('API 연결 도구 무효화 (WD-1557)', () => {
     }
   });
 });
+
+describe('graphrag_bind_ontology 무효화 (WD-1770)', () => {
+  const REVIEW = ['reviewItems', 'pending', 'all'];
+  const BINDING = ['datasets', 5, 'ontology-binding'];
+  const MAPPING = ['datasets', 5, 'mapping'];
+  const USAGE = ['ontology-mapping-usage', 2];
+  const DETAIL = ['datasets', 5];
+  const OTHER_BINDING = ['datasets', 6, 'ontology-binding'];
+  const SEED = [REVIEW, BINDING, MAPPING, USAGE, DETAIL, OTHER_BINDING];
+
+  it('검수 목록·사용처와 그 데이터셋의 연결·매핑만 무효화한다(id 는 숫자·숫자 문자열 모두)', async () => {
+    for (const datasetId of [5, '5']) {
+      const isInvalidated = await invalidatedAfter('mcp__firehub__graphrag_bind_ontology', { datasetId, ontologyId: 2 }, SEED);
+      for (const key of [REVIEW, BINDING, MAPPING, USAGE]) expect(isInvalidated(key)).toBe(true);
+      expect(isInvalidated(DETAIL)).toBe(false);
+      expect(isInvalidated(OTHER_BINDING)).toBe(false);
+    }
+  });
+
+  it('데이터셋 id 를 모르면 모든 데이터셋 캐시로 넓혀 낡은 연결을 남기지 않는다', async () => {
+    for (const input of [undefined, { datasetId: 'abc' }]) {
+      const isInvalidated = await invalidatedAfter('mcp__firehub__graphrag_bind_ontology', input, SEED);
+      for (const key of SEED) expect(isInvalidated(key)).toBe(true);
+    }
+  });
+});
