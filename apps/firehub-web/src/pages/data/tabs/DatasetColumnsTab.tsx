@@ -157,6 +157,9 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
             {localColumns.map((col: DatasetColumnResponse, index: number) => {
               const stats = statsMap.get(col.columnName);
               const isExpanded = expandedColumnId === col.id;
+              // WD-1820: 통계 패널이 실제로 보이는지 — 통계가 없으면(조회 중·실패·응답에 없음) 눌러도 패널이 없으므로,
+              // 스크린리더에 「펼쳐짐」이라고 잘못 알리지 않게 패널과 aria-expanded 가 이 값을 함께 쓴다.
+              const isPanelOpen = isExpanded && !!stats;
               const isEditingDesc = editingColumnId === col.id;
 
               // (#91) NULL 비율 100% → 행 좌측에 destructive 보더 + 미세한 배경, "비어있음" 배지 노출 (샘플 통계면 전체가 비었다고 단정할 수 없어 「샘플에서 비어있음」 — WD-1093)
@@ -182,6 +185,9 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                         size="icon-sm"
                         onClick={() => handlers.toggleExpand(col.id)}
                         disabled={!hasData}
+                        // WD-1820: 펼침 여부는 aria-expanded 가 알리므로 이름은 상태에 따라 바꾸지 않는다(중복·모순 낭독 방지).
+                        aria-label={`${col.columnName} 통계 펼치기`}
+                        aria-expanded={isPanelOpen}
                       >
                         <ChevronRight
                           className={`h-3.5 w-3.5 transition-transform ${
@@ -309,7 +315,7 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                     )}
                   </TableRow>
 
-                  {isExpanded && stats && (
+                  {isPanelOpen && (
                     <TableRow>
                       <TableCell colSpan={canWriteDataset ? TOTAL_COLS : TOTAL_COLS - 1} className="p-0">
                         <ColumnExpandedStats stats={stats} dataType={col.dataType} />

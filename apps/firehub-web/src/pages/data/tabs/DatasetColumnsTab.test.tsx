@@ -183,6 +183,62 @@ describe('필드 탭 — 목록·확장 통계', () => {
     expect(within(rowOf('id')).getAllByRole('button')[0]).toBeDisabled();
   });
 
+  // WD-1820: 펼치기 버튼은 아이콘뿐이라 스크린리더가 「버튼」으로만 읽었다 — 필드별 이름과 펼침 상태가 있어야 한다.
+  it('펼치기 버튼은 필드마다 다른 이름을 갖고 펼침 상태를 알린다 (WD-1820)', async () => {
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5 });
+    await screen.findByText('5.0%');
+    const toggle = (name: string, expanded: boolean) =>
+      screen.getByRole('button', { name: `${name} 통계 펼치기`, expanded });
+
+    for (const name of ['id', 'name', 'amount']) {
+      expect(toggle(name, false)).toBeInTheDocument();
+    }
+
+    await user.click(toggle('name', false));
+    expect(toggle('name', true)).toBeInTheDocument();
+    expect((await screen.findAllByText('Alice')).length).toBeGreaterThan(0);
+
+    await user.click(toggle('amount', false));
+    expect(toggle('amount', true)).toBeInTheDocument();
+    expect(toggle('name', false)).toBeInTheDocument();
+
+    await user.click(toggle('amount', true));
+    expect(toggle('amount', false)).toBeInTheDocument();
+  });
+
+  it('데이터가 없으면 펼치기 버튼은 이름이 있는 채 꺼져 있고 접힌 상태다 (WD-1820)', async () => {
+    const { user } = renderColumnsTab(createDatasetDetail({ id: 1, rowCount: 0 }));
+    await findColumnsHeading();
+
+    const toggle = screen.getByRole('button', { name: 'id 통계 펼치기' });
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('통계가 없는 필드는 눌러도 패널이 없으므로 펼쳐졌다고 알리지 않는다 (WD-1820)', async () => {
+    // STATS_5 에는 id 의 통계가 없다
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5 });
+    await screen.findByText('5.0%');
+    const rowCount = screen.getAllByRole('row').length;
+
+    await user.click(screen.getByRole('button', { name: 'id 통계 펼치기' }));
+
+    expect(screen.getAllByRole('row')).toHaveLength(rowCount);
+    expect(screen.getByRole('button', { name: 'id 통계 펼치기', expanded: false })).toBeInTheDocument();
+  });
+
+  // 조회 전용에는 「필드 추가」가 없어 findColumnsHeading 대신 통계 도착을 기다린다.
+  it('조회 전용이어도 펼치기 버튼의 이름과 펼침 상태가 같다 (WD-1820)', async () => {
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, permissions: ['dataset:read'] });
+    await screen.findByText('5.0%');
+
+    await user.click(screen.getByRole('button', { name: 'name 통계 펼치기', expanded: false }));
+
+    expect(screen.getByRole('button', { name: 'name 통계 펼치기', expanded: true })).toBeInTheDocument();
+  });
+
   /** 한 필드짜리 데이터셋과 그 통계를 올려 첫 행을 확장한다 */
   async function expandSingle(column: Parameters<typeof createColumn>[0], stat: Record<string, unknown>) {
     const dataset = createDatasetDetail({ id: 1, columns: [createColumn({ id: 1, isPrimaryKey: false, columnOrder: 0, ...column })] });
