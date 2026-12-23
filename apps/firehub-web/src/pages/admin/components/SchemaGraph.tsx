@@ -410,7 +410,7 @@ export default function SchemaGraph({
     });
   }
 
-  const elements = useMemo(() => {
+  const nextElements = useMemo(() => {
     // WD-1281: 타입 필터는 여기서 걸러 내지 않는다 — 스키마 전체로 요소를 만들고, 필터는 별도 effect 가
     // 숨김 클래스(filtered-out)로 처리한다(칩 토글마다 요소를 지우고 다시 만들지 않기 위해).
     // 따라서 아래 orphaned 경고는 필터와 무관하게 데이터 정합성만 본다.
@@ -476,6 +476,11 @@ export default function SchemaGraph({
     }
     return { nodes, edges };
   }, [schema.entities, schema.relations, isDark, palette]);
+  // WD-1742: 속성은 캔버스에 그리지 않는데도 속성을 고치면 schema.entities 참조가 바뀌어 요소를 지우고 다시 넣고 재배치했다.
+  // 내용(JSON)이 같으면 같은 참조가 나오게 해 요소 effect 가 돌지 않게 한다. 요소는 문자열·숫자뿐인 순수 데이터라 JSON 으로 옮겨도 같다
+  // (id 없는 항목의 undefined 키만 빠지고, 읽으면 똑같이 undefined 다).
+  const elementsKey = useMemo(() => JSON.stringify(nextElements), [nextElements]);
+  const elements = useMemo(() => JSON.parse(elementsKey) as typeof nextElements, [elementsKey]);
 
   // cy 인스턴스 생성(mount 시 1회) — tap 핸들러 바인딩 + dev용 window 노출. unmount 시 파기.
   useEffect(() => {

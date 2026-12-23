@@ -982,6 +982,51 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     await expect(page.getByRole('button', { name: 'Damage 속성 추가' })).toBeFocused();
   });
 
+  // WD-1742: 삭제 창은 처음 누를 때 만들어 트리거 없이 연다 — 닫힘 초점 복귀를 실제 브라우저에서 지킨다.
+  test('속성 삭제 창을 Esc 로 닫으면 초점이 그 삭제 버튼으로 돌아온다(WD-1742)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openInspector(page, 4); // Damage.피해액(id=1)
+
+    const button = page.getByTestId('property-row-1').getByRole('button', { name: 'Damage 속성 삭제' });
+    // 처음 열 때(창을 새로 만든다)와 다시 열 때 모두 돌아와야 한다
+    for (let i = 0; i < 2; i += 1) {
+      await button.click();
+      await expect(page.getByRole('alertdialog')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('alertdialog')).toHaveCount(0);
+      await expect(button).toBeFocused();
+    }
+  });
+
+  // WD-1742: 자료형 목록은 초점을 받을 때 만든다 — 닫힌 채 글자로 고르는 키보드 조작이 그대로인지 지킨다.
+  test('닫힌 자료형 칸에 초점을 두고 글자를 치면 값이 바뀐다(WD-1742)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openInspector(page, 4); // Damage.피해액(id=1, number)
+
+    let payload: unknown;
+    await page.route(
+      (url) => url.pathname === '/api/v1/ontology/1/entity-types/4/properties/1',
+      async (route) => {
+        if (route.request().method() !== 'PATCH') return route.fallback();
+        payload = route.request().postDataJSON();
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(createPropertyMutation({ id: 1, name: '피해액', dataType: 'date', unit: '원', description: '' })),
+        });
+      },
+    );
+
+    const row = page.getByTestId('property-row-1');
+    await row.getByRole('button', { name: 'Damage 속성 삭제' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(row.getByRole('combobox', { name: 'Damage 속성 타입' })).toBeFocused();
+    await page.keyboard.press('d');
+    await expect.poll(() => payload).toEqual({ dataType: 'date', expected: { dataType: 'number' } });
+  });
+
   // N-1(S2 최종 리뷰) — I-1(포커스 복귀)과 I-2(이중 제출 가드)가 같은 대상(addPropertyButtonRef)을
   // 공유해 생긴 상호작용. 속성 추가가 진행 중이면 그 버튼은 disabled라 focus()가 no-op이 되어,
   // 그 사이 다른 속성의 삭제가 성공하면 포커스가 다시 <body>로 떨어진다 — I-1이 막으려던 바로 그

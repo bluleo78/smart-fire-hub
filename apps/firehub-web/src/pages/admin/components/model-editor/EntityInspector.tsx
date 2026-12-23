@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { type OntologyElementMutations, useOntologyMappingUsage } from '@/hooks/queries/useOntologyElement';
+import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
 import { type ReportDirty,useDirtyAggregator } from '@/hooks/useUnsavedChangesGuard';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countTypeNodes } from '@/lib/ontology-type-nodes';
@@ -24,8 +25,16 @@ import {
 import type { ElementMappingUsage, EntityTypeDef, GraphData, OntologySchema, OntologyStatus, Property } from '@/types/ontology';
 
 import DeleteTypeConfirm from './DeleteTypeConfirm';
+import { InspectorPendingContext } from './inspectorPendingContext';
 import MappingUsageWarning from './MappingUsageWarning';
 import { useAutosaveText } from './useAutosaveText';
+
+// 속성 행을 나눠 그리는 묶음 크기(WD-1742) — 첫 묶음이 화면에 바로 보이는 만큼이다.
+const PROPERTY_ROW_BATCH = 8;
+// 아직 안 그린 행 n 개의 자리 높이(WD-1742) — 행 하나는 안쪽 8.5rem + 테두리 2px, 목록 간격(gap-2)은 0.5rem 이다. 브라우저 글꼴
+// 크기를 바꿔도 맞게 rem 으로 둔다. 실제 화면에서 잰 값이라 PropertyRow 의 모양을 바꾸면 함께 고친다
+// (ontology-property-rows.spec.ts 가 추가 폼이 밀리는지 지킨다).
+const pendingRowsHeight = (rows: number) => `calc(${rows} * (9rem + 2px) - 0.5rem)`;
 
 interface Props {
   schema: OntologySchema;
@@ -102,10 +111,94 @@ interface PropertyRowProps {
   onDirtyChange: ReportDirty;
 }
 
+// 속성 행의 자료형 칸(WD-1742) — Radix Select 는 닫혀 있어도 목록을 문서 밖 조각에 그려 둔다. 속성이 많은 타입에서는 이 목록들이
+// 타입 전환을 멈추게 하므로, 초점·포인터가 처음 닿을 때 만든다. 열 때가 아니라 초점 때인 까닭: 닫힌 채 글자를 쳐 고르는
+// 키보드 조작이 목록 항목을 읽는다.
+function PropertyTypeSelect({
+  label,
+  dataType,
+  onChange,
+}: {
+  label: string;
+  dataType: 'text' | 'number' | 'date';
+  onChange: (dataType: 'text' | 'number' | 'date') => void;
+}) {
+  const [listReady, setListReady] = useState(false);
+  const prepareList = () => setListReady(true);
+
+  return (
+    <Select value={dataType} onValueChange={onChange} onOpenChange={prepareList}>
+      <SelectTrigger aria-label={label} className="w-full" onFocus={prepareList} onPointerEnter={prepareList}>
+        {/* 값을 직접 준다 — 목록이 없으면 Radix 가 선택 항목의 글자를 채우지 못한다 */}
+        <SelectValue>{dataType}</SelectValue>
+      </SelectTrigger>
+      {listReady && (
+        <SelectContent>
+          {DATA_TYPES.map((dt) => (
+            <SelectItem key={dt} value={dt}>
+              {dt}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      )}
+    </Select>
+  );
+}
+
+// 속성 삭제 버튼과 확인 창(WD-1742) — 행마다 닫힌 창을 들고 있지 않도록 처음 누른 뒤부터만 창을 만든다. 만든 창은 닫힘
+// 애니메이션을 위해 남긴다. 창을 여는 Radix Trigger 가 없으므로 트리거가 알려 주던 aria 속성과 초점 복귀 대상을 직접 준다.
+function PropertyDeleteButton({
+  label,
+  itemName,
+  mappingUsage,
+  onConfirm,
+}: {
+  label: string;
+  itemName: string;
+  mappingUsage: ElementMappingUsage | null;
+  onConfirm: () => void;
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [dialogReady, setDialogReady] = useState(false);
+
+  return (
+    <>
+      <Button
+        ref={buttonRef}
+        variant="ghost"
+        size="icon"
+        className="h-8 w-8 shrink-0"
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => {
+          setDialogReady(true);
+          setOpen(true);
+        }}
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </Button>
+      {dialogReady && (
+        <DeleteConfirmDialog
+          entityName="속성"
+          itemName={itemName}
+          open={open}
+          onOpenChange={setOpen}
+          restoreFocusRef={buttonRef}
+          onConfirm={onConfirm}
+          details={<MappingUsageWarning subject="이 속성은" usage={mappingUsage} />}
+          confirmDisabled={mappingUsage != null}
+        />
+      )}
+    </>
+  );
+}
+
 // 속성 한 행 — 이름/타입/단위/설명을 각각 독립적으로 자동 저장한다. 배열 안에서 훅을 쓰므로
 // 반드시 별도 컴포넌트로 분리해야 한다(같은 렌더에서 훅 호출 횟수가 배열 길이에 따라 달라지면
 // react-hooks 규칙 위반) — key={property.id}로 속성이 추가/삭제될 때만 마운트/언마운트된다.
-// memo 로 감싸 props 가 바뀐 행만 다시 그린다(WD-1355) — 행마다 Radix Select·삭제 확인 창을 들고 있어, 부모(EditEntityForm)가
+// memo 로 감싸 props 가 바뀐 행만 다시 그린다(WD-1355) — 행마다 입력칸·자동 저장 훅이 여럿이라, 부모(EditEntityForm)가
 // 다른 이유(타입 이름 입력, 매핑 사용처 조회 상태)로 다시 그려질 때 모든 행이 함께 그려지면 클릭 응답이 막힌다.
 const PropertyRow = memo(function PropertyRow({
   entityType,
@@ -168,43 +261,20 @@ const PropertyRow = memo(function PropertyRow({
         {/* 확인 없이 즉시 삭제되던 결함(#419) — 엔티티 타입 삭제(DeleteTypeConfirm)와 동일한
             AlertDialog 패턴을 범용 DeleteConfirmDialog로 적용한다. 속성 삭제는 FK CASCADE 파급이
             없어(커스텀 목록 불필요) 전용 컴포넌트 대신 범용을 그대로 쓴다. */}
-        <DeleteConfirmDialog
-          entityName="속성"
+        <PropertyDeleteButton
+          label={`${entityType} 속성 삭제`}
           itemName={`${entityType}.${property.name}`}
+          mappingUsage={mappingUsage}
           onConfirm={() => onDelete(property.id)}
-          details={<MappingUsageWarning subject="이 속성은" usage={mappingUsage} />}
-          confirmDisabled={mappingUsage != null}
-          trigger={
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 shrink-0"
-              aria-label={`${entityType} 속성 삭제`}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </Button>
-          }
         />
       </div>
       <div className="grid grid-cols-2 gap-1.5">
-        <Select
-          value={property.dataType ?? 'text'}
+        <PropertyTypeSelect
+          label={`${entityType} 속성 타입`}
+          dataType={property.dataType ?? 'text'}
           // WD-1671: Select 는 즉시 저장이라 입력 중 상태가 없다 — 기준값은 지금 화면(=서버 현재 값)의 자료형이다.
-          onValueChange={(v: 'text' | 'number' | 'date') =>
-            onUpdate(property.id, { dataType: v, expected: { dataType: property.dataType ?? 'text' } })
-          }
-        >
-          <SelectTrigger aria-label={`${entityType} 속성 타입`} className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {DATA_TYPES.map((dt) => (
-              <SelectItem key={dt} value={dt}>
-                {dt}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          onChange={(v) => onUpdate(property.id, { dataType: v, expected: { dataType: property.dataType ?? 'text' } })}
+        />
         <Input
           aria-label={`${entityType} 속성 단위`}
           placeholder="단위"
@@ -488,6 +558,15 @@ function EditEntityForm({
   // 합산에 계속 남아, 실제로는 저장할 게 없는데도 이탈 가드가 계속 뜨는 유령 dirty가 된다.
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
+  // 속성 행을 나눠 그린다(WD-1742) — 속성이 많은 타입은 행을 한 번에 그리면 타입 전환이 멈춘다. 다른 타입으로 바꾸면
+  // key={entity.id} 리마운트로 처음부터 다시 시작한다. 다른 요소를 골라 인스펙터가 바뀌기를 기다리는 동안에는 멈춘다 —
+  // 채우기가 인스펙터 전환(useDeferredValue)보다 먼저 처리돼, 곧 버릴 행을 다 그린 뒤에야 새 타입이 열리기 때문이다.
+  const propertyRows = entity.properties.filter((p): p is Property & { id: number } => p.id != null);
+  const { visibleCount: visibleRowCount } = useProgressiveReveal(propertyRows.length, PROPERTY_ROW_BATCH, {
+    paused: useContext(InspectorPendingContext),
+  });
+  const pendingRowCount = propertyRows.length - visibleRowCount;
+
   // 새 속성 추가 폼 — 자동 저장 대상이 아니라 명시적 버튼 클릭으로만 커밋되는 별도 상태.
   const [newProp, setNewProp] = useState({ name: '', dataType: 'text' as 'text' | 'number' | 'date', unit: '', description: '' });
   const [newPropError, setNewPropError] = useState<string | null>(null);
@@ -509,7 +588,7 @@ function EditEntityForm({
   const propertiesLabelRef = useRef<HTMLLabelElement>(null);
 
   // 속성 행(memo)에 넘기는 값·콜백을 안정적으로 둔다(WD-1355) — 매 렌더 새 배열·인라인 함수면 행 memo 가 깨져
-  // 이 폼이 다시 그려질 때마다 모든 행(행마다 Radix Select·삭제 확인 창)이 함께 다시 그려진다.
+  // 이 폼이 다시 그려질 때마다 모든 행이 함께 다시 그려진다.
   const { updateProperty, deleteProperty } = mutations;
   const existingPropertyNames = useMemo(() => entity.properties.map((p) => p.name), [entity.properties]);
   const handleUpdateProperty = useCallback<PropertyRowProps['onUpdate']>(
@@ -693,20 +772,27 @@ function EditEntityForm({
           </Button>
         </div>
 
-        {entity.properties
-          .filter((p): p is Property & { id: number } => p.id != null)
-          .map((prop) => (
-            <PropertyRow
-              key={prop.id}
-              entityType={entity.type}
-              property={prop}
-              existingNames={existingPropertyNames}
-              onUpdate={handleUpdateProperty}
-              onDirtyChange={makePropertyReporter(String(prop.id))}
-              mappingUsage={mappingUsageFor(mappingUsage, 'property', prop.id)}
-              onDelete={handleDeleteProperty}
-            />
-          ))}
+        {propertyRows.slice(0, visibleRowCount).map((prop) => (
+          <PropertyRow
+            key={prop.id}
+            entityType={entity.type}
+            property={prop}
+            existingNames={existingPropertyNames}
+            onUpdate={handleUpdateProperty}
+            onDirtyChange={makePropertyReporter(String(prop.id))}
+            mappingUsage={mappingUsageFor(mappingUsage, 'property', prop.id)}
+            onDelete={handleDeleteProperty}
+          />
+        ))}
+        {/* 아직 안 그린 행의 자리(WD-1742) — 행이 채워지는 동안 아래의 추가 폼·타입 삭제 버튼이 밀리지 않게 한다. */}
+        {pendingRowCount > 0 && (
+          <div
+            aria-hidden="true"
+            className="shrink-0"
+            style={{ height: pendingRowsHeight(pendingRowCount) }}
+            data-testid="property-rows-placeholder"
+          />
+        )}
 
         {/* 새 속성 추가 폼 — 예약어/중복은 API 호출 없이 여기서 막는다(#329 이식: aria-invalid/describedby). */}
         {/* WD-188: 기존 속성 행과 같은 두 줄 배치 — 1줄 = 이름(전체 폭), 2줄 = 자료형 + 단위(반씩).

@@ -62,6 +62,19 @@ describe('useProgressiveReveal', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('paused 인 동안에는 멈추고, 풀리면 보이던 개수에서 이어 공개한다(WD-1742)', () => {
+    const { result, rerender } = renderHook(({ paused }) => useProgressiveReveal(45, 8, { paused }), { initialProps: { paused: false } });
+    tick();
+    expect(result.current.visibleCount).toBe(16);
+    rerender({ paused: true });
+    expect(vi.getTimerCount()).toBe(0);
+    tick();
+    expect(result.current).toEqual({ visibleCount: 16, done: false });
+    rerender({ paused: false });
+    for (let i = 0; i < 4; i++) tick();
+    expect(result.current).toEqual({ visibleCount: 45, done: true });
+  });
+
   it('공개 도중 unmount 하면 타이머가 남지 않는다', () => {
     const { unmount } = renderHook(() => useProgressiveReveal(120));
     expect(vi.getTimerCount()).toBe(1);
