@@ -66,6 +66,7 @@ import {
   TableHeader,
   TableRow,
 } from '../../components/ui/table';
+import { LIST_SYNC_INTERVAL_MS } from '../../hooks/queries/listSync';
 import {
   useApiConnections,
   useApiConnectionsRefreshJob,
@@ -73,7 +74,6 @@ import {
   useDeleteApiConnection,
   useRefreshAllApiConnections,
 } from '../../hooks/queries/useApiConnections';
-import { LIST_SYNC_INTERVAL_MS } from '../../hooks/queries/listSync';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useCloseGeneration } from '../../hooks/useCloseGeneration';
 import { useDebounceValue } from '../../hooks/useDebounceValue';
