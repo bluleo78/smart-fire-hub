@@ -1,10 +1,10 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse, type RequestHandler } from 'msw';
 import { useState } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
 vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
@@ -23,15 +23,19 @@ import type { GraphData, OntologySchema } from '@/types/ontology';
 import { createDataset } from '../../../e2e/factories/dataset.factory';
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologyGraph, createOntologySchema } from '../../../e2e/factories/ontology.factory';
-import { ADMIN_PERMISSION_CODES, createGate, permissionsHandler, sleep } from './adminShared.test-helpers';
+import { ADMIN_PERMISSION_CODES, chooseOption, createGate, permissionsHandler, sleep } from './adminShared.test-helpers';
 import { resetConnectionAfterEach, setOnline } from './adminTest.test-helpers';
 import OntologyPage from './OntologyPage';
 import { lastOntologyStorageKey } from './ontologySelection';
-import { expectGraphControls, expectNodeCount, expectOnlyExpanded, nodeCountOf, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
+import { captureOntologyWrite, expectGraphControls, expectNodeCount, expectOnlyExpanded, nodeCountOf, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
 
 const GRAPH = createOntologyGraph();
 const instanceGraph = () => screen.getByTestId('instance-graph');
 const typeButton = (name: RegExp) => within(screen.getByTestId('type-filter-list')).getByRole('button', { name });
+
+// 온톨로지 기억 키 — 화면 테스트의 로그인 사용자·테넌트(testAuthValue)로 만든다
+const LAST_ONTOLOGY_KEY = lastOntologyStorageKey(testAuthValue.user!.id, testAuthValue.activeTenantId)!;
+const combobox = () => screen.getByRole('combobox', { name: '온톨로지 선택' });
 
 /** 타입 칩 전부 */
 const chips = () => within(screen.getByTestId('type-filter-list')).getAllByRole('button');
@@ -941,9 +945,6 @@ describe('온톨로지 — 그래프 조회 실패·읽기 제한', () => {
 });
 
 describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', () => {
-  // 기억 키 — 화면 테스트의 로그인 사용자·테넌트(testAuthValue)로 만든다
-  const KEY = lastOntologyStorageKey(testAuthValue.user!.id, testAuthValue.activeTenantId)!;
-  const combobox = () => screen.getByRole('combobox', { name: '온톨로지 선택' });
   // WD-1706 무효 요청 안내 배너 — 없으면 null, 있으면 원문(주소 쿼리 값)을 그대로 실은 안내다
   const banner = () => screen.queryByTestId('ontology-request-missing-banner');
   const BANNER = (raw: string) => `요청한 온톨로지(${raw})를 찾을 수 없어 다른 온톨로지를 표시합니다.`;
@@ -978,29 +979,29 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
     const { user, location } = renderOntology('explore', { handlers: ontologyHandlers() });
     // 쿼리 없이 열면 폴백(첫 활성)으로 주소를 고친다 — 그래도 기억값은 만들지 않는다(직접 고른 것이 아니다)
     await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBeNull();
     const historyLength = window.history.length;
     await user.click(combobox());
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=2'));
     expect(window.history.length).toBe(historyLength);
-    expect(localStorage.getItem(KEY)).toBe('2');
+    expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBe('2');
   });
 
   it('쿼리 없이 열면 기억값의 온톨로지가 열리고 주소에 쿼리가 붙는다', async () => {
-    localStorage.setItem(KEY, '2');
+    localStorage.setItem(LAST_ONTOLOGY_KEY, '2');
     const { location } = renderOntology('explore', { handlers: ontologyHandlers() });
     await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=2'));
     expect(combobox()).toHaveTextContent('건축물 대장');
-    expect(localStorage.getItem(KEY)).toBe('2');
+    expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBe('2');
   });
 
   it('주소 쿼리가 기억값보다 앞선다(기억값은 건드리지 않는다)', async () => {
-    localStorage.setItem(KEY, '1');
+    localStorage.setItem(LAST_ONTOLOGY_KEY, '1');
     const { location } = renderOntology('explore', { search: '?ontology=2', handlers: ontologyHandlers() });
     await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
     expect(location()).toBe('/knowledge-graph/explore?ontology=2');
-    expect(localStorage.getItem(KEY)).toBe('1');
+    expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBe('1');
   });
 
   it.each(['99999', 'abc', '-5', '1.5'])('없는 id·숫자 아닌 값(%s)은 폴백으로 열리고 주소가 폴백 id 로 고쳐진다', async (raw) => {
@@ -1008,14 +1009,14 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
     await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
     expect(combobox()).toHaveTextContent('화재조사 보고서');
     // 잘못된 주소를 고친 것뿐 — 사용자가 고른 것이 아니므로 기억값을 새로 만들지 않는다
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBeNull();
   });
 
   it('기억값이 없는 id 면 폴백으로 열리고 기억값이 폴백 id 로 바뀐다', async () => {
-    localStorage.setItem(KEY, '99999');
+    localStorage.setItem(LAST_ONTOLOGY_KEY, '99999');
     const { location } = renderOntology('explore', { handlers: ontologyHandlers() });
     await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
-    await waitFor(() => expect(localStorage.getItem(KEY)).toBe('1'));
+    await waitFor(() => expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBe('1'));
     expect(combobox()).toHaveTextContent('화재조사 보고서');
   });
 
@@ -1051,12 +1052,12 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
     await user.click(combobox());
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=2'));
-    expect(localStorage.getItem(KEY)).toBe('2');
+    expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBe('2');
     // 다른 세션이 지운 것을 다음 조회(폴링)가 알려 준 상황
     dropSecond = true;
     await act(() => queryClient.invalidateQueries());
     await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
-    await waitFor(() => expect(localStorage.getItem(KEY)).toBe('1'));
+    await waitFor(() => expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBe('1'));
     expect(combobox()).toHaveTextContent('화재조사 보고서');
   });
 
@@ -1072,7 +1073,7 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
     await waitFor(() => expect(queryClient.getQueryData<unknown[]>(['ontologies', 'all'])).toHaveLength(3));
     expect(location()).toBe('/knowledge-graph/explore?ontology=1');
     expect(combobox()).toHaveTextContent('화재조사 보고서');
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBeNull();
   });
 
   it('localStorage 가 throw 해도 화면이 렌더된다', async () => {
@@ -2034,16 +2035,17 @@ describe('기준 시각·새로고침 (WD-1691)', () => {
   });
 });
 
+// 마우스 한 번 누름을 브라우저 순서(누름 → 초점 → 뗌 → 클릭)대로 보낸다. act 는 부르는 쪽이 감싼다 —
+// 여러 동작을 act 하나에 묶어야 라우터 transition 이 끝나기 전(화면은 옛 주소)에 다음 동작이 온다(WD-1757, WD-1822).
+const pressTab = (el: HTMLElement) => {
+  fireEvent.mouseDown(el);
+  el.focus();
+  fireEvent.mouseUp(el);
+  fireEvent.click(el);
+};
+const tabOf = (name: '그래프 탐색' | '지식 모델') => screen.getByRole('tab', { name });
+
 describe('탭 잇달아 누르기 (WD-1757)', () => {
-  const tabOf = (name: '그래프 탐색' | '지식 모델') => screen.getByRole('tab', { name });
-  // 마우스 한 번 누름을 브라우저 순서(누름 → 초점 → 뗌 → 클릭)대로 보낸다. act 는 부르는 쪽이 감싼다 —
-  // 여러 누름을 act 하나에 묶어야 라우터 transition 이 끝나기 전(화면은 옛 탭)에 다음 누름이 온다.
-  const pressTab = (el: HTMLElement) => {
-    fireEvent.mouseDown(el);
-    el.focus();
-    fireEvent.mouseUp(el);
-    fireEvent.click(el);
-  };
   /** 지식 모델 탭으로 열고 주소 정규화(?ontology=)까지 끝난 뒤를 시작점으로 삼는다 */
   const openModel = async () => {
     const view = renderOntology('model', { handlers: ontologyHandlers() });
@@ -2153,5 +2155,181 @@ describe('탭 잇달아 누르기 (WD-1757)', () => {
       model.focus();
     });
     expectView('explore');
+  });
+});
+
+describe('온톨로지 선택과 탭을 잇달아 (WD-1822)', () => {
+  /**
+   * 지식 모델 탭(온톨로지 1)에서 콤보박스를 열어 둔 상태를 시작점으로 삼는다.
+   * 열린 동안 바깥은 aria-hidden 이 되므로 탭 요소는 열기 전에 잡아 둔다.
+   */
+  const openPicker = async () => {
+    const view = renderOntology('model', { search: '?ontology=1', handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    const explore = tabOf('그래프 탐색');
+    await view.user.click(combobox());
+    const option = await screen.findByRole('option', { name: '건축물 대장' });
+    return { ...view, explore, option };
+  };
+
+  /** 두 동작의 결과가 모두 남았는지, 이력은 탭 이동 한 칸만 늘었는지 본다 */
+  const expectBoth = async (location: () => string, historyLength: number) => {
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    expect(location()).toBe('/knowledge-graph/explore?ontology=2');
+    expect(tabOf('그래프 탐색')).toHaveAttribute('aria-selected', 'true');
+    expect(window.history.length).toBe(historyLength + 1);
+  };
+
+  it('온톨로지를 고르고 바로 그래프 탐색을 눌러도 둘 다 남는다 (WD-1822)', async () => {
+    const { location, explore, option } = await openPicker();
+    const historyLength = window.history.length;
+    act(() => {
+      fireEvent.click(option);
+      pressTab(explore);
+    });
+    await expectBoth(location, historyLength);
+    // 선택은 replace 라, 뒤로 가면 고른 온톨로지의 지식 모델이다
+    act(() => window.history.back());
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=2'));
+  });
+
+  it('그래프 탐색을 누르고 바로 온톨로지를 골라도 둘 다 남는다 (WD-1822)', async () => {
+    const { location, explore, option } = await openPicker();
+    const historyLength = window.history.length;
+    act(() => {
+      pressTab(explore);
+      fireEvent.click(option);
+    });
+    await expectBoth(location, historyLength);
+  });
+
+  it('온톨로지를 골라도 다른 쿼리는 남는다 (WD-1822)', async () => {
+    const { user, location } = renderOntology('model', { search: '?ontology=1&x=1', handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await chooseOption(user, combobox(), '건축물 대장');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=2&x=1'));
+  });
+
+  // ── 주소 정규화가 방금 한 이동과 겹칠 때 (WD-1822) ──
+
+  /** 첫 목록 응답을 붙잡아 두는 핸들러 — 목록이 「도착하는 순간」을 시험이 정한다 */
+  const gatedList = () => {
+    const gate = createGate();
+    let calls = 0;
+    const handler = http.get('/api/v1/ontologies', async () => {
+      calls += 1;
+      await gate.promise;
+      return HttpResponse.json(createOntologySummaries());
+    });
+    return { gate, handler, requested: () => waitFor(() => expect(calls).toBe(1)) };
+  };
+
+  /**
+   * 사용자의 이동과 목록 도착을 act 하나에 겹친다. act 가 끝날 때까지 라우터 transition 은 그려지지 않아,
+   * 목록이 도착한 렌더(급한 갱신)와 그 정규화 effect 는 옛 주소를 보고 돈다.
+   */
+  const arriveWhileMoving = (queryClient: QueryClient, gate: ReturnType<typeof createGate>, move: () => void) =>
+    act(async () => {
+      move();
+      gate.release();
+      const arrived = () =>
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ['ontologies'] })
+          .some((q) => q.state.data !== undefined && q.state.fetchStatus === 'idle');
+      for (let i = 0; i < 100 && !arrived(); i += 1) await sleep(5);
+      expect(arrived()).toBe(true);
+      // TanStack 은 구독자 알림을 타이머(0ms)로 보낸다 — 그것까지 이 act 안에서 받는다
+      await sleep(0);
+    });
+
+  /** 목록을 붙잡은 채 지식 모델 탭을 열어, 탭만 그려지고 목록 요청이 나간 상태를 시작점으로 삼는다 */
+  const openWaitingModel = async (search?: string) => {
+    const list = gatedList();
+    const view = renderOntology('model', { search, handlers: [list.handler, ...ontologyHandlers()] });
+    await list.requested();
+    await screen.findByRole('tab', { name: '그래프 탐색' });
+    return { ...view, gate: list.gate };
+  };
+
+  it.each([
+    ['쿼리 없는 주소', undefined, false],
+    ['없는 id 의 주소', '?ontology=99999', true],
+  ])('%s에서 목록 도착과 탭 누름이 겹쳐도 누른 탭에 남는다 (WD-1822)', async (_name, search, missing) => {
+    const { location, queryClient, gate } = await openWaitingModel(search);
+    const historyLength = window.history.length;
+    await arriveWhileMoving(queryClient, gate, () => pressTab(tabOf('그래프 탐색')));
+    await waitFor(() => expect(combobox()).toBeInTheDocument());
+    expect(location()).toBe('/knowledge-graph/explore?ontology=1');
+    expect(tabOf('그래프 탐색')).toHaveAttribute('aria-selected', 'true');
+    // 늘어난 이력은 탭 이동 한 칸뿐 — 정규화는 replace 다
+    expect(window.history.length).toBe(historyLength + 1);
+    // 없는 id 였다면 주소를 고친 뒤에도 안내가 남는다(WD-1706)
+    if (missing) expect(screen.getByTestId('ontology-request-missing-banner')).toHaveTextContent('99999');
+    else expect(screen.queryByTestId('ontology-request-missing-banner')).not.toBeInTheDocument();
+  });
+
+  it('정규화가 돌기 전에 주소가 다른 온톨로지로 옮겨졌으면 덮어쓰지 않는다 (WD-1822)', async () => {
+    const { location, queryClient, gate } = await openWaitingModel();
+    await arriveWhileMoving(queryClient, gate, () => {
+      // 앱 안 이동·뒤로가기와 같은 popstate
+      window.history.pushState(null, '', '/knowledge-graph/model?ontology=2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(location()).toBe('/knowledge-graph/model?ontology=2');
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+  });
+
+  /** 이 화면 밖(AI 검수)으로 나갈 링크와 함께 지식 모델 탭을 연다 */
+  const renderWithExit = (search: string, handlers: RequestHandler[]) =>
+    renderScreen(
+      <>
+        <Link to="/knowledge-graph/review">검수로 이동</Link>
+        <Routes>
+          <Route path="/knowledge-graph/review" element={<div>검수 화면</div>} />
+          <Route path="/knowledge-graph/:view" element={<OntologyPage />} />
+        </Routes>
+      </>,
+      {
+        path: `/knowledge-graph/model${search}`,
+        handlers: [permissionsHandler(ADMIN_PERMISSION_CODES), ...handlers],
+        auth: { isAdmin: true },
+      },
+    );
+
+  it('다른 화면으로 옮기는 중에 목록이 도착해도 끌어오지 않고, 사라진 기억값은 정리한다 (WD-1822)', async () => {
+    localStorage.setItem(LAST_ONTOLOGY_KEY, '99999');
+    onTestFinished(() => localStorage.removeItem(LAST_ONTOLOGY_KEY));
+    const list = gatedList();
+    const { location, queryClient } = renderWithExit('', [list.handler, ...ontologyHandlers()]);
+    await list.requested();
+    await screen.findByRole('tab', { name: '그래프 탐색' });
+    await arriveWhileMoving(queryClient, list.gate, () => fireEvent.click(screen.getByRole('link', { name: '검수로 이동' })));
+    expect(location()).toBe('/knowledge-graph/review');
+    expect(await screen.findByText('검수 화면')).toBeInTheDocument();
+    // 주소를 고치지 않는 경우에도 목록에 없는 기억값은 보여 주던 온톨로지로 덮는다
+    expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBe('1');
+  });
+
+  it('온톨로지를 만드는 중에 다른 화면으로 떠났으면 끌고 돌아오지 않고, 새 온톨로지를 기억만 한다 (WD-1822)', async () => {
+    onTestFinished(() => localStorage.removeItem(LAST_ONTOLOGY_KEY));
+    const gate = createGate();
+    const create = captureOntologyWrite('post', '/api/v1/ontologies', { status: 201, body: 2, gate: gate.promise });
+    const { user, location } = renderWithExit('?ontology=1', [create.handler, ...ontologyHandlers()]);
+    await expectNodeCount('schema-graph', 6);
+    await user.click(screen.getByRole('button', { name: '새 온톨로지' }));
+    await user.type(screen.getByLabelText(/^도메인/), '소방 점검');
+    await user.click(screen.getByRole('button', { name: '만들기' }));
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByRole('link', { name: '검수로 이동' }));
+    expect(await screen.findByText('검수 화면')).toBeInTheDocument();
+    const historyLength = window.history.length;
+    gate.release();
+    // 기억값이 새 id 로 바뀌면 생성 뒤처리(onCreated)가 돈 것이다
+    await waitFor(() => expect(localStorage.getItem(LAST_ONTOLOGY_KEY)).toBe('2'));
+    await act(() => sleep(0));
+    expect(location()).toBe('/knowledge-graph/review');
+    expect(screen.getByText('검수 화면')).toBeInTheDocument();
+    expect(window.history.length).toBe(historyLength);
   });
 });
