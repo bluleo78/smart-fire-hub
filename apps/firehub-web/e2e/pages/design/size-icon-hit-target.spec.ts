@@ -82,11 +82,11 @@ async function expectMinBox(targets: Locator, label: string) {
  * - `exact` 를 쓰는 이유: 짧은 이름을 부분 매칭하면 엉뚱한 버튼까지 잡아 고쳐야 할 자리가 아니라 다른 자리로 실패한다.
  *
  * @param scope - 대상 버튼이 들어 있는 영역(패널·테이블) 또는 페이지(이름이 페이지에서 유일한 버튼)
- * @param names - 측정할 버튼의 접근 가능한 이름들(하나씩 순회)
+ * @param names - 측정할 버튼의 접근 가능한 이름들(하나씩 순회). 행마다 이름이 다르면 정규식으로 준다(`exact` 는 무시된다)
  */
-async function expectMinClickArea(scope: Page | Locator, names: string[]) {
+async function expectMinClickArea(scope: Page | Locator, names: (string | RegExp)[]) {
   for (const name of names) {
-    await expectMinBox(scope.getByRole('button', { name, exact: true }).filter({ visible: true }), name);
+    await expectMinBox(scope.getByRole('button', { name, exact: true }).filter({ visible: true }), String(name));
   }
 }
 
@@ -128,10 +128,9 @@ test.describe('size="icon"·size="sm" 버튼 최소 클릭 영역 (WD-1022)', ()
 
     await shot(page, 'dataset-columns-tab.png');
 
-    // 접기 토글은 아이콘만 있는 버튼이라 접근 가능한 이름이 없다 — 첫 칸(표의 맨 왼쪽 w-8 칸) 구조로 찾는다
-    await expectMinBox(firstRow.locator('td').first().getByRole('button'), '컬럼 행 접기 버튼');
-    // 위로·아래로·삭제는 aria-label 로 이름을 갖는다(행 전체에서 재어 각 행의 것을 모두 본다)
-    await expectMinClickArea(table, ['컬럼 위로 이동', '컬럼 아래로 이동', '컬럼 삭제']);
+    // 행 버튼 이름은 「<필드명> <동작>」이라 뒷부분 정규식으로 찾아 모든 행의 것을 잰다.
+    // expectMinBox 는 0개면 first() 가 보이지 않아 실패하므로 공허하게 통과하지 않는다.
+    await expectMinClickArea(table, [/통계 펼치기$/, / 위로 이동$/, / 아래로 이동$/, / 삭제$/]);
     // 머리글의 태그 추가 버튼(title) — 표 바깥이라 페이지 범위에서 찾되 정확히 이름이 같은 것만
     await expectMinClickArea(page, ['태그 추가']);
   });

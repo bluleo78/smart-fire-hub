@@ -80,7 +80,7 @@ test.describe('데이터셋·보안 대화상자 필수 칸 aria-required (WD-96
     test(`필드 수정 대화상자 — 데이터 ${locked ? '있음(잠김): 필수로 알리지 않는다' : '없음: 필수'}`, async ({ authenticatedPage: page }) => {
       await mockDetail(page, rowCount);
       await page.goto('/data/datasets/1?tab=columns');
-      await page.getByRole('button', { name: '컬럼 편집' }).first().click();
+      await page.getByRole('button', { name: 'id 편집', exact: true }).click();
       const dialog = page.getByRole('dialog');
       const name = dialog.getByRole('textbox', { name: '필드명', exact: true });
       const type = dialog.getByRole('combobox', { name: '데이터 타입', exact: true });

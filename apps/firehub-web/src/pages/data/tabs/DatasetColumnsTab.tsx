@@ -259,7 +259,7 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                               <Button
                                 variant="ghost"
                                 size="icon-sm"
-                                aria-label="컬럼 위로 이동"
+                                aria-label={`${col.columnName} 위로 이동`}
                                 onClick={() => handlers.moveColumn(index, 'up')}
                                 disabled={index === 0 || isReorderPending}
                               >
@@ -273,7 +273,7 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                               <Button
                                 variant="ghost"
                                 size="icon-sm"
-                                aria-label="컬럼 아래로 이동"
+                                aria-label={`${col.columnName} 아래로 이동`}
                                 onClick={() => handlers.moveColumn(index, 'down')}
                                 disabled={index === localColumns.length - 1 || isReorderPending}
                               >
@@ -287,7 +287,7 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                aria-label="컬럼 편집"
+                                aria-label={`${col.columnName} 편집`}
                                 onClick={() => handlers.editClick(col)}
                               >
                                 <Pencil className="h-4 w-4" />
@@ -300,7 +300,7 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                aria-label="컬럼 삭제"
+                                aria-label={`${col.columnName} 삭제`}
                                 onClick={() => handlers.deleteClick(col)}
                                 disabled={localColumns.length <= 1}
                               >
