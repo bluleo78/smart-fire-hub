@@ -46,7 +46,7 @@
   "e2e/pages/ai/ai-fullscreen-escape.spec.ts": 6,
   "e2e/pages/ai/ai-markdown-typography.spec.ts": 3,
   "e2e/pages/ai/ai-message-rendering.spec.ts": 17,
-  "e2e/pages/ai/ai-notification-panel.spec.ts": 19,
+  "e2e/pages/ai/ai-notification-panel.spec.ts": 18,
   "e2e/pages/ai/ai-quick-input-draft-and-history-4xx.spec.ts": 4,
   "e2e/pages/ai/ai-scroll-behavior.spec.ts": 2,
   "e2e/pages/ai/ai-send-while-loading-history.spec.ts": 5,
