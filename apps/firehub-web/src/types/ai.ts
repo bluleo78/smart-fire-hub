@@ -59,6 +59,7 @@ export interface AIMessage {
 }
 
 export interface AIToolCall {
+  /** 호출 id — tool_use 의 toolUseId. 결과를 이 호출에 짝짓는 데 쓴다. 이력 등 id 가 없는 경우 undefined (WD-1793) */
   id?: string;
   name: string;
   input: Record<string, unknown>;
@@ -72,6 +73,8 @@ export interface AIStreamEvent {
   sessionId?: string;
   content?: string;
   toolName?: string;
+  /** tool_use·tool_result 가 짝을 짓는 호출 id (WD-1793) */
+  toolUseId?: string;
   input?: Record<string, unknown>;
   result?: string;
   /** tool_result 이벤트에서 MCP 도구 호출 실패 여부 */
