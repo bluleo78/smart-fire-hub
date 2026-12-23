@@ -421,4 +421,46 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await expect(input).toHaveCount(0);
     expect(save.requests).toHaveLength(1);
   });
+
+  // WD-1837: 초점을 쥔 버튼이 사라질 때의 초점과, 초점을 옮기며 표가 가로로 튀는지는 실제 브라우저에서만 잰다.
+  test('통계 「다시 시도」를 눌러 버튼이 사라져도 초점은 펼치기 버튼에 있고 표는 옆으로 튀지 않는다 (WD-1837)', { tag: ['@input', '@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupMocks(page);
+    // 다시 시도하기 전까지는 실패, 그 뒤는 위 목업의 통계
+    let failing = true;
+    await page.route(
+      (url) => url.pathname === '/api/v1/datasets/5/stats',
+      (route) => (failing ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.fallback()),
+    );
+    await openColumnsTab(page);
+
+    const toggle = page.getByRole('button', { name: 'name 통계 펼치기' });
+    await toggle.click();
+    const retry = page.getByRole('row').getByRole('button', { name: '다시 시도' });
+    await expect(retry).toBeVisible();
+
+    // 표를 오른쪽 끝까지 민 채 키보드로 다시 시도한다
+    const scrollLeft = () =>
+      toggle.evaluate((el) => {
+        let box = el.parentElement;
+        while (box && box.scrollWidth <= box.clientWidth) box = box.parentElement;
+        return box?.scrollLeft ?? 0;
+      });
+    await toggle.evaluate((el) => {
+      let box = el.parentElement;
+      while (box && box.scrollWidth <= box.clientWidth) box = box.parentElement;
+      box?.scrollTo({ left: box.scrollWidth, behavior: 'instant' });
+    });
+    await retry.focus();
+    const before = await scrollLeft();
+    expect(before).toBeGreaterThan(100);
+    failing = false;
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByText('상위 빈도 값')).toBeAttached();
+    await expect(toggle).toBeFocused();
+    expect(await scrollLeft()).toBe(before);
+  });
 });

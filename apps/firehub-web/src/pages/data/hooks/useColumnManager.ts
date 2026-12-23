@@ -46,6 +46,9 @@ export function useColumnManager({
   const [editingColumnId, setEditingColumnId] = React.useState<number | null>(null);
 
   const hasData = (dataset.rowCount ?? 0) > 0;
+  // 0건이 되면 펼침을 지운다 (WD-1837) — 펼치기 버튼이 꺼져 닫을 수 없고, 데이터가 다시 생길 때 저절로 열리지도 않아야 한다.
+  // effect 가 아니라 렌더 중에 지운다: effect 는 옛 패널을 한 번 더 그린 뒤에 돈다.
+  if (!hasData && expandedColumnId !== null) setExpandedColumnId(null);
   const deleteColumn = useDeleteColumn(datasetId);
   const reorderColumns = useReorderColumns(datasetId);
 

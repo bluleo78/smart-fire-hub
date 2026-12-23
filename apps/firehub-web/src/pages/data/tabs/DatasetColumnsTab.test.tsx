@@ -6,11 +6,14 @@
  * 대화상자 높이는 happy-dom 이 재지 못해 dataset-field-dialog-viewport.spec.ts 에 @layout 으로 남았다.
  * 왜 화면 하나에 모았나: 화면 시험은 파일마다 모듈 로딩에 수 초가 들어 잘게 나누지 않는다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
+import { type ReactElement, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AINotificationPanel } from '@/components/ai/AINotificationPanel';
+import { offlineMessage } from '@/hooks/useOnlineStatus';
 import { COMPOSING_ENTER, COMPOSING_ESCAPES, PLAIN_ENTER, pressEnterWhileComposing } from '@/test/ime';
 import { renderScreen } from '@/test/renderScreen';
 import type { DatasetDetailResponse } from '@/types/dataset';
@@ -37,7 +40,7 @@ const DATASET_5 = createDatasetDetail({
   ],
 });
 
-/** name·amount 두 필드만 통계가 있다(id 는 없어 확장해도 패널이 없다) */
+/** name·amount 두 필드만 통계가 있다(id 는 없어 확장하면 통계 없음 안내가 나온다) */
 const STATS_5 = [
   {
     columnName: 'name', dataType: 'TEXT', totalCount: 100, nullCount: 5, nullPercent: 5, distinctCount: 95,
@@ -55,13 +58,14 @@ const STATS_5 = [
  * @param opts.stats 통계 응답(기본 빈 목록)
  * @param opts.handlers 이 시험의 핸들러(아래 기본보다 우선)
  * @param opts.permissions 내 권한 코드(기본: 데이터셋 쓰기 권한 전체)
+ * @param opts.ui 탭을 감싸 그릴 때(기본: 탭 단독)
  */
 function renderColumnsTab(
   dataset: DatasetDetailResponse,
-  opts: { stats?: unknown[]; handlers?: RequestHandler[]; permissions?: string[] } = {},
+  opts: { stats?: unknown[]; handlers?: RequestHandler[]; permissions?: string[]; ui?: ReactElement } = {},
 ) {
-  const { stats = [], handlers = [], permissions } = opts;
-  return renderScreen(<DatasetColumnsTab dataset={dataset} datasetId={dataset.id} />, {
+  const { stats = [], handlers = [], permissions, ui } = opts;
+  return renderScreen(ui ?? <DatasetColumnsTab dataset={dataset} datasetId={dataset.id} />, {
     handlers: [
       ...handlers,
       http.get(`${API}/datasets/${dataset.id}/stats`, () => HttpResponse.json(stats)),
@@ -86,6 +90,25 @@ async function findColumnsHeading() {
   const heading = await screen.findByRole('heading', { name: /필드 목록/ });
   await screen.findByRole('button', { name: '필드 추가' });
   return heading;
+}
+
+/**
+ * 같은 탭 인스턴스를 둔 채 데이터 건수만 바꾸는 시험용 틀 (WD-1837) — renderScreen 의 rerender 는 Provider 를 벗기므로 쓰지 않는다.
+ */
+function RowCountHost({ dataset }: { dataset: DatasetDetailResponse }) {
+  const [rowCount, setRowCount] = useState(dataset.rowCount);
+  return (
+    <>
+      <button type="button" onClick={() => setRowCount(0)}>시험: 0건</button>
+      <button type="button" onClick={() => setRowCount(100)}>시험: 100건</button>
+      <DatasetColumnsTab dataset={{ ...dataset, rowCount }} datasetId={dataset.id} />
+    </>
+  );
+}
+
+/** 펼치기 버튼을 이름·펼침 상태로 찾는다 */
+function expandToggle(column: string, expanded: boolean) {
+  return screen.getByRole('button', { name: `${column} 통계 펼치기`, expanded });
 }
 
 describe('필드 탭 — 목록·확장 통계', () => {
@@ -217,16 +240,209 @@ describe('필드 탭 — 목록·확장 통계', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('통계가 없는 필드는 눌러도 패널이 없으므로 펼쳐졌다고 알리지 않는다 (WD-1820)', async () => {
+  it('통계가 없는 필드를 펼치면 없다는 안내가 보인다 (WD-1837)', async () => {
     // STATS_5 에는 id 의 통계가 없다
     const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5 });
     await screen.findByText('5.0%');
-    const rowCount = screen.getAllByRole('row').length;
 
-    await user.click(screen.getByRole('button', { name: 'id 통계 펼치기' }));
+    await user.click(expandToggle('id', false));
 
-    expect(screen.getAllByRole('row')).toHaveLength(rowCount);
-    expect(screen.getByRole('button', { name: 'id 통계 펼치기', expanded: false })).toBeInTheDocument();
+    expect(await screen.findByText('이 필드의 통계가 없습니다.')).toBeInTheDocument();
+    expect(expandToggle('id', true)).toBeInTheDocument();
+    expect(rowOf('id')).toHaveClass('bg-muted');
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+
+    await user.click(expandToggle('id', true));
+
+    expect(screen.queryByText('이 필드의 통계가 없습니다.')).not.toBeInTheDocument();
+    expect(expandToggle('id', false)).toBeInTheDocument();
+    expect(rowOf('id')).not.toHaveClass('bg-muted');
+  });
+
+  it('불러오는 중에 펼치면 까닭을 보이고 통계가 오면 그대로 패널로 바뀐다 (WD-1837)', async () => {
+    const gate = createGate();
+    const { user } = renderColumnsTab(DATASET_5, {
+      handlers: [
+        http.get(`${API}/datasets/5/stats`, async () => {
+          await gate.promise;
+          return HttpResponse.json(STATS_5);
+        }),
+      ],
+    });
+    await findColumnsHeading();
+
+    await user.click(expandToggle('name', false));
+
+    expect(await screen.findByText('통계를 불러오는 중입니다.')).toBeInTheDocument();
+    expect(expandToggle('name', true)).toBeInTheDocument();
+
+    gate.release();
+
+    expect((await screen.findAllByText('Alice')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('통계를 불러오는 중입니다.')).not.toBeInTheDocument();
+    expect(expandToggle('name', true)).toBeInTheDocument();
+  });
+
+  it('통계 조회가 실패하면 까닭과 다시 시도가 보이고, 다시 시도하면 통계가 열린다 (WD-1837)', async () => {
+    let calls = 0;
+    const { user } = renderColumnsTab(DATASET_5, {
+      handlers: [
+        http.get(`${API}/datasets/5/stats`, () => {
+          calls += 1;
+          return calls === 1 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(STATS_5);
+        }),
+      ],
+    });
+    await findColumnsHeading();
+
+    await user.click(expandToggle('name', false));
+    expect(await screen.findByText('통계를 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(expandToggle('name', true)).toBeInTheDocument();
+
+    screen.getByRole('button', { name: '다시 시도' }).focus();
+    await user.keyboard('{Enter}');
+
+    expect((await screen.findAllByText('Alice')).length).toBeGreaterThan(0);
+    expect(expandToggle('name', true)).toHaveFocus();
+  });
+
+  it('「다시 시도」에 초점이 있을 때 저절로 재조회돼도 초점은 펼치기 버튼에 남는다 (WD-1837)', async () => {
+    const gate = createGate();
+    let calls = 0;
+    const { user, queryClient } = renderColumnsTab(DATASET_5, {
+      handlers: [
+        http.get(`${API}/datasets/5/stats`, async () => {
+          calls += 1;
+          if (calls === 1) return new HttpResponse(null, { status: 500 });
+          await gate.promise;
+          return HttpResponse.json(STATS_5);
+        }),
+      ],
+    });
+    await findColumnsHeading();
+    await user.click(expandToggle('name', false));
+    (await screen.findByRole('button', { name: '다시 시도' })).focus();
+
+    // 다시 연결·캐시 무효화처럼 사용자가 누르지 않은 재조회
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'stats'] });
+    });
+
+    expect(await screen.findByText('통계를 불러오는 중입니다.')).toBeInTheDocument();
+    expect(expandToggle('name', true)).toHaveFocus();
+    gate.release();
+  });
+
+  it('통계가 있으면 뒤 재조회가 실패해도 통계를 그대로 보인다 (WD-1837)', async () => {
+    let calls = 0;
+    const { user, queryClient } = renderColumnsTab(DATASET_5, {
+      handlers: [
+        http.get(`${API}/datasets/5/stats`, () => {
+          calls += 1;
+          return calls === 1 ? HttpResponse.json(STATS_5) : new HttpResponse(null, { status: 500 });
+        }),
+      ],
+    });
+    await screen.findByText('5.0%');
+    await user.click(expandToggle('name', false));
+    expect(await screen.findByText('상위 빈도 값')).toBeInTheDocument();
+
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'stats'] });
+    });
+    await waitFor(() => expect(queryClient.getQueryState(['datasets', 5, 'stats'])?.status).toBe('error'));
+
+    expect(screen.getByText('상위 빈도 값')).toBeInTheDocument();
+    expect(screen.queryByText('통계를 불러오지 못했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('다시 해도 같은 실패(404)에는 까닭만 보이고 다시 시도는 없다 (WD-1837)', async () => {
+    const { user } = renderColumnsTab(DATASET_5, {
+      handlers: [http.get(`${API}/datasets/5/stats`, () => new HttpResponse(null, { status: 404 }))],
+    });
+    await findColumnsHeading();
+
+    await user.click(expandToggle('name', false));
+
+    expect(await screen.findByText('통계를 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+
+  it('통계를 볼 권한이 없으면 권한 안내만 보이고 다시 시도는 없다 (WD-1837)', async () => {
+    const { user } = renderColumnsTab(DATASET_5, {
+      handlers: [http.get(`${API}/datasets/5/stats`, () => new HttpResponse(null, { status: 403 }))],
+    });
+    await findColumnsHeading();
+
+    await user.click(expandToggle('name', false));
+
+    expect(await screen.findByText('통계를 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.')).toBeInTheDocument();
+    expect(expandToggle('name', true)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+
+  it('옛 통계에 없는 필드는 재조회가 끝날 때까지 불러오는 중으로 보인다 (WD-1837)', async () => {
+    const gate = createGate();
+    let calls = 0;
+    const { user, queryClient } = renderColumnsTab(DATASET_5, {
+      handlers: [
+        http.get(`${API}/datasets/5/stats`, async () => {
+          calls += 1;
+          if (calls === 1) return HttpResponse.json(STATS_5);
+          await gate.promise;
+          return HttpResponse.json([...STATS_5, { ...STATS_5[1], columnName: 'id' }]);
+        }),
+      ],
+    });
+    await screen.findByText('5.0%');
+    await user.click(expandToggle('id', false));
+    expect(await screen.findByText('이 필드의 통계가 없습니다.')).toBeInTheDocument();
+
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'stats'] });
+    });
+
+    expect(await screen.findByText('통계를 불러오는 중입니다.')).toBeInTheDocument();
+
+    gate.release();
+
+    expect(await screen.findByText('최솟값')).toBeInTheDocument();
+    expect(screen.queryByText('통계를 불러오는 중입니다.')).not.toBeInTheDocument();
+    expect(expandToggle('id', true)).toBeInTheDocument();
+  });
+
+  it('펼친 채 데이터가 0건이 되면 패널이 닫히고, 다시 생겨도 저절로 열리지 않는다 (WD-1837)', async () => {
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, ui: <RowCountHost dataset={DATASET_5} /> });
+    await screen.findByText('5.0%');
+    await user.click(expandToggle('name', false));
+    expect(await screen.findByText('상위 빈도 값')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '시험: 0건' }));
+
+    expect(screen.queryByText('상위 빈도 값')).not.toBeInTheDocument();
+    expect(expandToggle('name', false)).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: '시험: 100건' }));
+
+    expect(expandToggle('name', false)).toBeEnabled();
+    expect(screen.queryByText('상위 빈도 값')).not.toBeInTheDocument();
+  });
+
+  it('인터넷 연결이 없어 통계를 못 받으면 연결 안내를 보인다 (WD-1837)', async () => {
+    const empty = { ...DATASET_5, rowCount: 0 };
+    const { user } = renderColumnsTab(empty, { stats: STATS_5, ui: <RowCountHost dataset={empty} /> });
+    // 0건이면 통계를 묻지 않는다 — 다른 조회를 마친 뒤 끊고 데이터를 만들어 통계 조회만 멈추게 한다
+    await findColumnsHeading();
+    try {
+      act(() => onlineManager.setOnline(false));
+      await user.click(screen.getByRole('button', { name: '시험: 100건' }));
+      await user.click(expandToggle('name', false));
+
+      expect(await screen.findByText(offlineMessage('통계를'))).toBeInTheDocument();
+      expect(expandToggle('name', true)).toBeInTheDocument();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
   });
 
   // 조회 전용에는 「필드 추가」가 없어 findColumnsHeading 대신 통계 도착을 기다린다.
