@@ -10,7 +10,8 @@
  * 오지 않아 리포트 창이 Esc 로 닫히지 않는다(WD-1747).
  * 링크 클릭도 같은 방식으로 부모가 받는다 — 그냥 두면 iframe 이 이동해 리포트가 사라진다(WD-1775, reportLinks).
  *
- * autoHeight가 true이면 iframe load 후 내부 문서 높이에 맞춰 자동 조절한다.
+ * autoHeight가 true이면 내부 문서 높이에 맞춰 iframe 높이를 자동 조절한다 — load 때, 그리고 리포트의
+ * details 를 펼치거나 접을 때(목차 링크가 펼치는 것 포함) 다시 잰다(WD-1807).
  * false(기본)이면 부모 컨테이너의 h-full을 따른다 (모달, ReportViewerPage 등).
  */
 import { forwardRef, useCallback, useImperativeHandle, useLayoutEffect, useRef } from 'react';
@@ -54,14 +55,39 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
       if (innerRef.current?.dispatchEvent(copy) === false) e.preventDefault();
     }, []);
 
-    /** 리포트 문서에 Escape 전달(WD-1747)과 링크 처리(WD-1775)를 단다. 같은 문서에 다시 불러도 한 번만 달린다 */
+    /**
+     * autoHeight 면 내부 문서 높이에 맞춰 iframe 높이를 다시 잰다 (WD-1807).
+     * 지금 높이를 둔 채 재면 100vh 리포트가 잴 때마다 여유만큼 자라고 접어도 줄지 않으므로, 늘 iframe 기본 높이(150px)로
+     * 되돌리고 잰다. 0 으로 줄이지는 않는다 — 내용을 100vh 상자 안에서 스크롤하는 리포트는 상자까지 0 이 돼 사라진다.
+     * html 상자 높이는 body 바깥 여백까지 담고, body 의 scrollHeight 는 body 가 스크롤 상자인 리포트의 가려진 내용까지 담아 큰 쪽을 쓴다.
+     * documentElement.scrollHeight 는 iframe 높이보다 작아지지 않아 짧은 리포트에 빈 자리를 남기므로 쓰지 않는다.
+     */
+    const fitHeight = useCallback(() => {
+      const iframe = innerRef.current;
+      const doc = iframe?.contentDocument;
+      if (!autoHeight || !iframe || !doc?.body) return;
+      // 되돌린 동안 지금 높이만큼 여백을 채워 바깥 화면의 스크롤 위치가 잘리지 않게 한다 — 모두 동기라 그려지지 않는다
+      iframe.style.marginBottom = `${iframe.offsetHeight}px`;
+      iframe.style.height = '';
+      const contentHeight = Math.max(doc.documentElement.offsetHeight, doc.body.scrollHeight);
+      // 여유 32px 는 가로 스크롤 막대 자리다
+      iframe.style.height = `${contentHeight + 32}px`;
+      iframe.style.marginBottom = '';
+    }, [autoHeight]);
+
+    /** 링크 처리(WD-1775) — 목차 이동이 접힌 곳을 펼치면 스크롤 전에 높이를 맞춘다(WD-1807) */
+    const handleClick = useCallback((e: MouseEvent) => handleReportLinkClick(e, fitHeight), [fitHeight]);
+
+    /** 리포트 문서에 Escape 전달(WD-1747)·링크 처리(WD-1775)·높이 다시 재기(WD-1807)를 단다. 같은 문서에 다시 불러도 한 번만 달린다 */
     const attachListeners = useCallback(
       (doc: Document) => {
         attachedDocRef.current = doc;
         doc.addEventListener('keydown', forwardEscape);
-        doc.addEventListener('click', handleReportLinkClick);
+        doc.addEventListener('click', handleClick);
+        // toggle 은 버블하지 않으므로 capture 로 받는다
+        doc.addEventListener('toggle', fitHeight, true);
       },
-      [forwardEscape],
+      [forwardEscape, handleClick, fitHeight],
     );
 
     /**
@@ -82,16 +108,12 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
 
     /** iframe 로드 완료 시 리스너를 확실히 달고, autoHeight 면 내부 문서 높이에 맞춰 iframe 높이를 조절한다 */
     const handleLoad = useCallback(() => {
-      const iframe = innerRef.current;
       // load 는 문서마다 한 번이고, 버려지는 문서와 함께 리스너도 사라지므로 따로 떼지 않는다
-      const doc = iframe?.contentDocument;
+      const doc = innerRef.current?.contentDocument;
       cancelAnimationFrame(waitFrameRef.current);
       if (doc) attachListeners(doc);
-      if (!autoHeight || !iframe || !doc?.body) return;
-      // scrollHeight로 전체 콘텐츠 높이를 가져온다
-      const contentHeight = doc.body.scrollHeight;
-      iframe.style.height = `${contentHeight + 32}px`;
-    }, [autoHeight, attachListeners]);
+      fitHeight();
+    }, [attachListeners, fitHeight]);
 
     return (
       <iframe

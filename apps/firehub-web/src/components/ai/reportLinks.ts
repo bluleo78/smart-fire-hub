@@ -16,8 +16,9 @@ function findNamed(doc: Document, name: string): HTMLElement | undefined {
 /**
  * 주소의 `#` 뒤 이름이 가리키는 곳으로 간다. 맞는 곳이 없으면 아무 일도 하지 않는다 (WD-1775)
  * 브라우저의 문서 안 이동을 대신하므로 접힌 details 펼치기와 초점 옮기기도 한다.
+ * 펼친 뒤 스크롤하기 전에 beforeScroll 을 부른다 — toggle 이벤트는 스크롤 뒤에 와서 높이를 맞추기에 늦다 (WD-1807)
  */
-function goToFragment(doc: Document, fragment: string) {
+function goToFragment(doc: Document, fragment: string, beforeScroll?: () => void) {
   let decoded = fragment;
   try {
     // 한글 id 는 href 에 퍼센트 인코딩으로 적혀 있을 수 있다
@@ -32,6 +33,7 @@ function goToFragment(doc: Document, fragment: string) {
     return;
   }
   for (let d = target.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
+  beforeScroll?.();
   // 초점을 옮겨야 다음 Tab 이 목차가 아니라 옮겨 간 절에서 이어진다
   target.focus({ preventScroll: true });
   // 링크·버튼처럼 스스로 초점을 받는 대상에 tabindex=-1 을 달면 Tab 순서에서 빠진다 — 초점이 가지 않은 대상에만 단다
@@ -58,8 +60,10 @@ function resolveUrl(raw: string, base: string): URL | null {
  *
  * - `#이름`: 그 자리로 이동 / http(s): 바깥 창에서 noopener 새 탭 / mailto·tel: 바깥 창에서 메일·전화 앱 열기
  * - 그 밖(data:·javascript:·blob:·풀 수 없는 주소)은 막는다 — 바깥 창의 window.open 에 절대 넘기지 않는다
+ *
+ * beforeScroll: 목차 이동에서 접힌 details 를 펼친 뒤, 스크롤하기 전에 부른다 (WD-1807)
  */
-export function handleReportLinkClick(e: MouseEvent): void {
+export function handleReportLinkClick(e: MouseEvent, beforeScroll?: () => void): void {
   // 대상은 iframe 의 다른 realm 요소라 instanceof Element 가 거짓이다
   const link = (e.target as Element | null)?.closest?.('a, area');
   // SVG 링크는 .href 가 문자열이 아니므로 속성을 읽는다
@@ -76,7 +80,7 @@ export function handleReportLinkClick(e: MouseEvent): void {
 
   // 이 아래는 모두 iframe 이 이동하지 않게 막고, 할 일이 있으면 바깥에서 대신 한다
   e.preventDefault();
-  if (isFragment) goToFragment(doc, raw.slice(1));
+  if (isFragment) goToFragment(doc, raw.slice(1), beforeScroll);
   // 메일·전화도 새 탭으로 연다 — sandbox 안에서는 앱 열기가 막히고, _self 로 열면 화면은 그대로여도 beforeunload 가 나
   // 저장하지 않은 편집이 있을 때 이탈 확인이 뜬다. 앱이 열리면 브라우저가 그 탭을 닫고, 기본 메일이 웹(Gmail 등)이면 거기서 열린다
   else if (isWeb || url?.protocol === 'mailto:' || url?.protocol === 'tel:') window.open(url.href, '_blank', 'noopener');

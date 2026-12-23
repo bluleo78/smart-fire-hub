@@ -1,3 +1,5 @@
+import type { FrameLocator, Page } from '@playwright/test';
+
 import { createJob, createJobExecution } from '../../factories/ai-insight.factory';
 import { setupExecutionDetailMocks } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
@@ -41,20 +43,36 @@ test.describe('실행 상세 페이지', () => {
   });
 
   // WD-1775: 내용 높이 iframe(autoHeight)은 자체 스크롤이 없어, 목차 이동이 바깥 화면을 스크롤해야 보인다
+  // WD-1807: 펼치고 접으면 내용 높이가 바뀌므로 내용 높이 iframe 도 다시 재야 안쪽 스크롤이 생기지 않는다
+  const foldedReport =
+    '<html><body style="margin:0;box-sizing:border-box;min-height:100vh">' +
+    '<div style="height:600px"></div><a href="#deep">깊은 절로</a>' +
+    '<details><summary>상세 표</summary><div style="height:1500px"></div>' +
+    '<h2 id="deep">깊은 절</h2><div style="height:600px"></div></details><p>리포트 끝</p></body></html>';
+
+  /** 리포트의 실행 상세를 열고, 첫 높이 맞추기가 끝난 뒤의 iframe 을 돌려준다 */
+  async function openReport(page: Page, html = foldedReport) {
+    await setupExecutionDetailMocks(page, 1, 1, 'COMPLETED');
+    // 뒤에 등록한 모킹이 우선한다 — 픽스처의 HTML 404 를 덮는다
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/executions/1/html', html);
+    await page.goto('/ai-insights/jobs/1/executions/1');
+    const iframe = page.locator('iframe[title="리포트"]');
+    await expect(iframe).toHaveAttribute('style', /height: \d+px/);
+    return { iframe, frame: page.frameLocator('iframe[title="리포트"]') };
+  }
+
+  /** 리포트 문서 안쪽에 남은 세로 스크롤 길이 */
+  const innerOverflow = (frame: FrameLocator) =>
+    frame.locator('html').evaluate((el) => el.scrollHeight - el.clientHeight);
+
   test('긴 HTML 리포트의 목차 링크를 누르면 바깥 화면이 그 자리로 스크롤한다', { tag: '@layout' }, async ({
     authenticatedPage: page,
   }) => {
-    await setupExecutionDetailMocks(page, 1, 1, 'COMPLETED');
-    // 뒤에 등록한 모킹이 우선한다 — 픽스처의 HTML 404 를 긴 리포트로 덮는다
-    await mockApi(
+    const { frame } = await openReport(
       page,
-      'GET',
-      '/api/v1/proactive/jobs/1/executions/1/html',
       '<html><body><a href="#detail">상세로</a><div style="height:3000px"></div>' +
         '<h2 id="detail">상세 내역</h2><div style="height:1000px"></div></body></html>',
     );
-    await page.goto('/ai-insights/jobs/1/executions/1');
-    const frame = page.frameLocator('iframe[title="리포트"]');
     const detail = frame.getByRole('heading', { name: '상세 내역' });
     await expect(frame.getByRole('link', { name: '상세로' })).toBeVisible();
     await expect(detail).not.toBeInViewport();
@@ -62,6 +80,79 @@ test.describe('실행 상세 페이지', () => {
     await frame.getByRole('link', { name: '상세로' }).click();
 
     await expect(detail).toBeInViewport();
+  });
+
+  test('리포트의 접힌 부분을 펼치고 접으면 iframe 높이가 따라 바뀐다', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const { iframe, frame } = await openReport(page);
+    const height = async () => (await iframe.boundingBox())!.height;
+    const summary = frame.getByText('상세 표');
+    const summaryY = async () => (await summary.boundingBox())!.y;
+    const h0 = await height();
+    // 바깥 화면을 아래로 스크롤한 채 누른다 — 재는 동안 스크롤 위치가 잘리면 누른 자리가 튄다
+    await summary.evaluate((el) => el.scrollIntoView());
+    const y0 = await summaryY();
+
+    await summary.click();
+    await expect.poll(height).toBeGreaterThan(h0 + 2000);
+    await expect.poll(() => innerOverflow(frame)).toBe(0);
+    expect(Math.abs((await summaryY()) - y0)).toBeLessThanOrEqual(1);
+
+    await summary.click();
+    await expect.poll(height).toBe(h0);
+    expect(Math.abs((await summaryY()) - y0)).toBeLessThanOrEqual(1);
+
+    // 100vh 리포트가 잴 때마다 자라지 않는지 두 번 더 펼치고 접는다
+    for (let i = 0; i < 2; i += 1) {
+      await summary.click();
+      await expect.poll(height).toBeGreaterThan(h0 + 2000);
+      await summary.click();
+      await expect.poll(height).toBe(h0);
+    }
+  });
+
+  // 리포트마다 스크롤을 맡는 상자와 높이 기준이 달라, 한쪽만 재면 내용이 가려지거나 빈 자리가 남는다
+  for (const { name, html, min, max } of [
+    {
+      name: '100vh 상자 안에서 스크롤하는 리포트는 iframe 기본 높이를 지킨다',
+      html: '<body style="margin:0"><div style="height:100vh;overflow:auto"><p>본문</p><div style="height:900px"></div></div></body>',
+      min: 150,
+      max: 200,
+    },
+    {
+      name: 'body 가 스크롤 상자인 리포트도 내용 전체 높이가 된다',
+      html: '<style>html,body{height:100%;margin:0;overflow-x:hidden}</style><body><p>본문</p><div style="height:900px"></div></body>',
+      min: 900,
+      max: 1000,
+    },
+    {
+      name: '한 줄짜리 리포트에는 빈 자리를 남기지 않는다',
+      html: '<body>본문</body>',
+      min: 40,
+      max: 100,
+    },
+  ]) {
+    test(name, { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+      const { iframe, frame } = await openReport(page, html);
+
+      const { height } = (await iframe.boundingBox())!;
+      expect(height).toBeGreaterThanOrEqual(min);
+      expect(height).toBeLessThanOrEqual(max);
+      await expect(frame.getByText('본문')).toBeInViewport();
+    });
+  }
+
+  test('접힌 부분을 가리키는 목차 링크도 안쪽 스크롤 없이 그 자리로 간다', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const { frame } = await openReport(page);
+
+    await frame.getByRole('link', { name: '깊은 절로' }).click();
+
+    await expect(frame.getByRole('heading', { name: '깊은 절' })).toBeInViewport();
+    await expect.poll(() => innerOverflow(frame)).toBe(0);
+    expect(await frame.locator('html').evaluate((el) => el.scrollTop)).toBe(0);
   });
 
   test('에러 메시지에 긴 URL이 포함되어도 카드 너비를 초과하지 않는다 (break-words 회귀)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
