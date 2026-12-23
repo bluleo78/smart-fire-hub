@@ -7,6 +7,7 @@ import {
   fitVisible,
   panAboveSheet,
   panByFraction,
+  sheetCoveredHeight,
   viewportKeyAction,
   zoomByStep,
 } from './graphViewport';
@@ -96,12 +97,13 @@ describe('fitVisible', () => {
 // 상세 시트가 캔버스(800×600) 아래 390px 을 덮은 상태 — 보이는 영역은 위쪽 210px 이다.
 describe('상세 시트가 떠 있을 때 (WD-1763)', () => {
   const FREE = 210;
+  let container: HTMLElement;
+  let sheet: HTMLElement;
   beforeEach(() => {
     const area = document.createElement('div');
     area.className = 'group/kg-canvas';
-    const container = area.appendChild(document.createElement('div'));
-    const sheet = area.appendChild(document.createElement('aside'));
-    sheet.style.position = 'absolute';
+    container = area.appendChild(document.createElement('div'));
+    sheet = area.appendChild(document.createElement('aside'));
     document.body.replaceChildren(area);
     vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
     vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, FREE, 800, 390));
@@ -115,6 +117,24 @@ describe('상세 시트가 떠 있을 때 (WD-1763)', () => {
     expect(y('b')).toBeLessThan(FREE);
     // 두 노드의 가운데가 보이는 영역의 가운데다
     expect((y('a') + y('b')) / 2).toBeCloseTo(FREE / 2);
+  });
+  // 타입 상세 시트는 떠 있는 것이 래퍼 div 이고 aside 자신은 position 이 없다 — 그래서 자리만 주고 position 은 주지 않는다.
+  it('래퍼가 떠 있고 aside 는 아닌 시트도 가린 높이로 센다 (WD-1781)', () => {
+    expect(sheetCoveredHeight(container)).toBe(390);
+    fitVisible(cy, 40, 'hidden');
+    expect(y('b')).toBeLessThan(FREE);
+  });
+  it('옆에 도킹된 패널은 가린 높이가 0 이다', () => {
+    vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 0, 320, 600));
+    expect(sheetCoveredHeight(container)).toBe(0);
+  });
+  it('시트 위로 남는 높이가 없으면 캔버스 전체에 맞춘다', () => {
+    vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -10, 800, 610));
+    expect(sheetCoveredHeight(container)).toBe(0);
+    const fit = vi.spyOn(cy, 'fit');
+    fitVisible(cy, 40, 'hidden');
+    expect(fit).toHaveBeenCalled();
+    expect(cy.zoom()).toBeGreaterThan(0.2);
   });
   it('확대는 보이는 영역의 가운데를 고정한다', () => {
     cy.zoom(1);

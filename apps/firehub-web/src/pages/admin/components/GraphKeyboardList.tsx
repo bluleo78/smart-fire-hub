@@ -94,7 +94,10 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
         focused
           ? // (WD-1763) 캔버스 영역이 좁아 상세 시트(aside)가 아래에 떠 있으면 그 위까지만 — 초점 항목이 가려지지 않게.
             // 높이는 이 목록의 부모가 아니라 캔버스 영역 기준 변수다 — 지식 모델 탭은 상태 배너만큼 부모가 낮아 % 로는 모자랐다.
-            'absolute inset-y-2 left-2 z-10 flex w-72 flex-col rounded-md border bg-background p-2 shadow-lg @max-[600px]/kg-canvas:group-has-[aside]/kg-canvas:bottom-[calc(var(--kg-sheet-height)+0.5rem)]'
+            // (WD-1781) 낮은 창에서는 그 부모가 배너만큼 낮아 남는 높이가 항목 하나도 못 담는다 — 아래 끝(bottom)은 그대로 두고
+            // 모자랄 때만 높이를 6rem(영역에 들어가는 만큼)까지 늘려 초점이 있는 동안 배너 위로 자란다. 넉넉하면 지금 자리(top 8px)다.
+            // min-height 는 쓰지 않는다 — top 이 남아 있으면 top 이 이겨 목록이 시트 뒤로 넘친다.
+            'absolute inset-y-2 left-2 z-10 flex w-72 flex-col rounded-md border bg-background p-2 shadow-lg @max-[600px]/kg-canvas:group-has-[aside]/kg-canvas:bottom-[calc(var(--kg-sheet-height)+0.5rem)] @max-[600px]/kg-canvas:group-has-[aside]/kg-canvas:top-auto @max-[600px]/kg-canvas:group-has-[aside]/kg-canvas:h-[max(calc(100%-var(--kg-sheet-height)-1rem),min(6rem,calc(100cqh-var(--kg-sheet-height)-1.75rem)))]'
           : 'sr-only'
       }
     >
