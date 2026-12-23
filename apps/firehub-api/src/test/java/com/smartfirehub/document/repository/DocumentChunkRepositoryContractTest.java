@@ -272,6 +272,65 @@ public abstract class DocumentChunkRepositoryContractTest extends TenantPairCont
     assertThat(inA(() -> repository().countChunksInDataset(ds, ids))).isEqualTo(2L);
   }
 
+  @Test
+  @DisplayName(
+      "findExistingChunkIds 는 넘긴 id 중 그 데이터셋의 청크만 돌려준다 — 빈 목록은 빈 집합, 다른 테넌트에서는 비어 있다(WD-1764)")
+  void findExistingChunkIds_returnsOnlyChunksOfThatDataset() {
+    long dsA = dataset("exA");
+    long dsB = dataset("exB");
+    long fA = file(dsA, "a.txt", "COMPLETED");
+    long fB = file(dsB, "b.txt", "COMPLETED");
+    List<Long> a =
+        inA(
+            () ->
+                repository()
+                    .insertChunks(fA, dsA, List.of(new Chunk(0, "a", 1), new Chunk(1, "b", 1))));
+    List<Long> b = inA(() -> repository().insertChunks(fB, dsB, List.of(new Chunk(0, "c", 1))));
+
+    assertThat(
+            inA(
+                () ->
+                    repository()
+                        .findExistingChunkIds(dsA, List.of(a.get(0), a.get(1), b.get(0), -1L))))
+        .containsExactlyInAnyOrderElementsOf(a);
+    assertThat(inA(() -> repository().findExistingChunkIds(dsA, List.of()))).isEmpty();
+    assertThat(inB(() -> repository().findExistingChunkIds(dsA, a))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("findExistingChunkIds 는 id 가 1000개를 넘어도 실패하지 않는다(Tibero IN 상한, WD-1764)")
+  void findExistingChunkIds_handlesMoreThanThousandIds() {
+    long ds = dataset("ex1k");
+    long f = file(ds, "k.txt", "COMPLETED");
+    long id = inA(() -> repository().insertChunks(f, ds, List.of(new Chunk(0, "a", 1)))).get(0);
+    List<Long> ids = new ArrayList<>();
+    for (long i = 1; i <= 1200; i++) ids.add(-i);
+    ids.add(id);
+
+    assertThat(inA(() -> repository().findExistingChunkIds(ds, ids))).containsExactly(id);
+  }
+
+  @Test
+  @DisplayName("findChunkIdsByDataset 은 그 데이터셋의 청크 id 만 돌려준다 — 청크가 없거나 다른 테넌트면 빈 집합(WD-1764)")
+  void findChunkIdsByDataset_returnsOnlyThatDataset() {
+    long dsA = dataset("idsA");
+    long dsB = dataset("idsB");
+    long fA = file(dsA, "a.txt", "COMPLETED");
+    long fB = file(dsB, "b.txt", "COMPLETED");
+    List<Long> a =
+        inA(
+            () ->
+                repository()
+                    .insertChunks(fA, dsA, List.of(new Chunk(0, "a", 1), new Chunk(1, "b", 1))));
+    inA(() -> repository().insertChunks(fB, dsB, List.of(new Chunk(0, "c", 1))));
+
+    long none = dataset("idsNone");
+    assertThat(inA(() -> repository().findChunkIdsByDataset(dsA)))
+        .containsExactlyInAnyOrderElementsOf(a);
+    assertThat(inA(() -> repository().findChunkIdsByDataset(none))).isEmpty();
+    assertThat(inB(() -> repository().findChunkIdsByDataset(dsA))).isEmpty();
+  }
+
   // ---------- 벡터 경로(스펙 D1) ----------
 
   @Test

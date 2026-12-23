@@ -58,6 +58,19 @@ describe('긴 이름을 건너뛴 수 안내 (WD-1726)', () => {
   });
 });
 
+// 정리 결과와 「근거 없음」 사유의 대응을 모델이 도구 설명에서 읽는다(WD-1764).
+describe('근거가 사라진 검수 항목 안내 (WD-1764)', () => {
+  it.each(['POSTGRESQL', 'TIBERO', 'MYSQL'] as const)('%s 도구 설명은 정리 결과를 알리고 거부를 권하지 않게 한다', (dialect) => {
+    const tools = dump(dialect);
+    expect(tools.graphrag_ingest.description).toContain(
+      '결과의 reviewCleanup.removed 는 원문이 모두 사라져 대기 목록에서 정리한 검수 항목 수다. 정리하지 않았으면 skippedReason 에 까닭이 있으니 사용자에게 알린다.',
+    );
+    expect(tools.graphrag_list_review_items.description).toContain(
+      '사유가 「원문이 바뀌어 근거가 없습니다」인 항목은 거부를 권하지 말고(거부 결정이 남아 같은 내용이 다시 나와도 검수에 뜨지 않는다) 문서를 다시 적재하도록 안내하라 — 적재가 빠짐없이 성공하면 자동으로 정리된다.',
+    );
+  });
+});
+
 describe('Tibero 도구 설명', () => {
   const t = dump('TIBERO');
   const text = (n: string) => JSON.stringify(t[n]);

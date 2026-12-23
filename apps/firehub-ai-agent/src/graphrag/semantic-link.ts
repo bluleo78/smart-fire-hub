@@ -21,7 +21,13 @@ export function buildLinkPrompt(nameA: string, nameB: string, entityType: Entity
 \`\`\``;
 }
 
-export interface LinkVerdict { same: boolean; rationale: string; }
+// failed: 호출 실패·읽지 못한 응답(WD-1764) — "다르다" 판정과 구분한다. 정상 응답이면 키가 없다.
+export interface LinkVerdict { same: boolean; rationale: string; failed?: true; }
+
+// 판정에 실패했을 때의 보수적 폴백(병합 안 함).
+function failedVerdict(): LinkVerdict {
+  return { same: false, rationale: '', failed: true };
+}
 
 // JSON 코드블록을 파싱. 실패 시 same=false(병합 안 함)로 안전 폴백 —
 // 잘못된 병합(서로 다른 엔티티를 하나로 합침)이 병합 누락보다 더 나쁜 실패라서 보수적으로 간다.
@@ -30,9 +36,14 @@ export function parseLinkVerdict(text: string): LinkVerdict {
   const raw = m ? m[1] : text;
   try {
     const o = JSON.parse(raw.trim());
-    return { same: o.same === true, rationale: typeof o.rationale === 'string' ? o.rationale : '' };
+    return {
+      same: o.same === true,
+      rationale: typeof o.rationale === 'string' ? o.rationale : '',
+      // same 이 불리언이 아니면 판정을 받지 못한 것이다.
+      ...(typeof o.same === 'boolean' ? {} : { failed: true as const }),
+    };
   } catch {
-    return { same: false, rationale: '' };
+    return failedVerdict();
   }
 }
 
@@ -46,6 +57,6 @@ export async function link(
 ): Promise<LinkVerdict> {
   // LLM 호출 실패 → "병합 안 함"(보수적 폴백). 자격증명 실패만은 전파된다(completeOrNull).
   const content = await completeOrNull(complete, buildLinkPrompt(nameA, nameB, entityType), nameA, 'link');
-  if (content === null) return { same: false, rationale: '' };
+  if (content === null) return failedVerdict();
   return parseLinkVerdict(content);
 }

@@ -25,7 +25,16 @@ describe('parseLinkVerdict', () => {
   });
 
   it('파싱 실패 시 false 로 안전 폴백', () => {
-    expect(parseLinkVerdict('설명만 있고 JSON 없음')).toEqual({ same: false, rationale: '' });
+    expect(parseLinkVerdict('설명만 있고 JSON 없음')).toEqual({ same: false, rationale: '', failed: true });
+  });
+
+  // WD-1764: same 판정이 없는 응답은 "다르다"가 아니라 읽지 못한 것이다.
+  it.each(['{"rationale":"x"}', '{"same":"true"}', 'null'])('same 불리언이 없는 %s 는 failed 를 표시한다 (WD-1764)', (text) => {
+    expect(parseLinkVerdict(text)).toMatchObject({ same: false, failed: true });
+  });
+
+  it('"다르다" 판정은 정상 응답이라 failed 키가 없다 (WD-1764)', () => {
+    expect(parseLinkVerdict('{"same":false}')).toStrictEqual({ same: false, rationale: '' });
   });
 
   it('parseLinkVerdict는 rationale을 함께 반환한다', () => {
@@ -57,6 +66,6 @@ describe('link', () => {
   it('complete 가 예외를 던지면 false 를 반환하고 전파하지 않는다', async () => {
     const complete = vi.fn().mockRejectedValue(new Error('CLI 종료 코드 1'));
     const result = await link(complete, '전기적 요인', '분전반의 누전', 'Cause');
-    expect(result).toEqual({ same: false, rationale: '' });
+    expect(result).toEqual({ same: false, rationale: '', failed: true });
   });
 });

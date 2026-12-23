@@ -34,8 +34,19 @@ public interface ReviewItemRepository {
    */
   Optional<ReviewItemRecord> findPendingByKey(String itemType, String dedupeKey, Long datasetId);
 
-  /** 대기 항목을 지운다(WD-1759) — 근거를 잃은 항목을 새 등록으로 바꾸기 전에 쓴다. pending 일 때만 지우므로 그사이 승인·거부된 항목은 남는다. */
-  void deletePending(long id);
+  /**
+   * 한 데이터셋의 대기 항목 전부, 등록순(WD-1764). 근거를 잃은 항목을 정리할 때 쓴다. 가시성 필터가 없다 — 서비스가 데이터셋 조회 권한(requireView)을
+   * 확인한 뒤에만 부른다.
+   */
+  List<ReviewItemRecord> findPendingByDataset(long datasetId);
+
+  /**
+   * 대기 항목을 지운다(WD-1759) — 근거를 잃은 항목을 새 등록으로 바꾸기 전과 정리(WD-1764)에 쓴다. pending 일 때만 지우므로 그사이 승인·거부된
+   * 항목은 남는다.
+   *
+   * @return 지웠으면 true
+   */
+  boolean deletePending(long id);
 
   /**
    * (item_type, dedupe_key)의 기존 결정 상태. 없으면 empty(ingest는 이를 LLM 재호출 신호로 해석).

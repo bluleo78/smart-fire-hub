@@ -40,6 +40,8 @@ export interface ExtractionResult {
   relations: ExtractedRelation[];
   // 정규화 실패 속성 검수 후보(선택) — 비어 있으면 생략.
   propertyReviewCandidates?: PropertyReviewCandidate[];
+  // 호출 실패·읽지 못한 응답(WD-1764) — "뽑을 것이 없음"과 구분한다. 정상 응답이면 키가 없다.
+  failed?: true;
 }
 
 // 정규화 실패 속성 검수 후보 — extractor가 채우고 ingest가 canonical key 바인딩 후 검수 큐에 등록한다.

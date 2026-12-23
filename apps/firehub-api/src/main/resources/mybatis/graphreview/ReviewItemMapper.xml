@@ -94,6 +94,15 @@
        AND graph_review_item.status = 'pending'
   </select>
 
+  <!-- 정리 API 용(WD-1764) — 가시성 조건이 없다(서비스가 requireView 뒤에만 부른다). -->
+  <select id="findPendingByDataset" resultMap="reviewItemRecord">
+    SELECT <include refid="recordColumns"/>
+      FROM graph_review_item
+     WHERE graph_review_item.dataset_id = #{datasetId}
+       AND graph_review_item.status = 'pending'
+     ORDER BY graph_review_item.created_at, graph_review_item.id
+  </select>
+
   <!-- 근거를 잃은 대기 항목을 새 등록으로 바꾸기 전에 지운다(WD-1759). 그사이 승인·거부된 항목은 지우지 않는다. -->
   <delete id="deletePending">
     DELETE FROM graph_review_item

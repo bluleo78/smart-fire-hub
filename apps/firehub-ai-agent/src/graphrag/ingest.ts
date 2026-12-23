@@ -10,6 +10,7 @@ import { buildCanonicalMap, applyCanonicalMap, EmbedFn, LookupFn, RecordFn } fro
 import { LinkFn } from './semantic-link.js';
 import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
 import { collectWrittenEdge, type WrittenEdge } from './relation-reconcile.js';
+import type { ReviewCleanup } from '../mcp/api-client/review-api.js';
 import { createLongNameSkips, dropLongNames, skippedLongNamesPart, warnLongNameSkips, type SkippedLongNames } from './long-names.js';
 
 // 추출 신뢰도 임계값 — 집계(max) confidence가 이 미만이면 Neo4j 미적재·검수 보류(승인 시 적재).
@@ -74,6 +75,8 @@ export interface IngestDeps {
   }): Promise<void>;
   // 적재 마무리 맞추기(WD-1657) — 생략 시 맞추지 않는다(하위호환).
   reconcile?: ReconcileDeps;
+  // 근거가 사라진 검수 항목 정리(WD-1764) — 빠짐없이 성공했을 때만 부른다. 생략 시 정리하지 않는다.
+  cleanupLostEvidence?(datasetId: number, chunkIds: number[]): Promise<ReviewCleanup>;
 }
 export interface IngestSummary {
   datasetId: number;
@@ -85,6 +88,19 @@ export interface IngestSummary {
   skippedLongNames?: SkippedLongNames;
   // 마무리 맞추기로 지운·이름 바꾼 노드 수(온톨로지가 적재 도중 안 바뀌었으면 0).
   reconciled: ReconcileCounts;
+  // 근거가 사라진 검수 항목 정리 결과(WD-1764) — 정리 의존성이 없으면 키가 없다.
+  reviewCleanup?: ReviewCleanup;
+}
+
+// 정리를 건너뛰는 까닭(WD-1764) — 여럿이면 앞 단계 것 하나만 알린다. 모두 성공이면 undefined.
+function cleanupSkipReason(
+  failedExtractions: number, linkFailures: number, recordFailures: number, reconcileFailed?: boolean,
+): string | undefined {
+  if (failedExtractions > 0) return `문장 묶음 ${failedExtractions}개의 추출에 실패해 정리하지 않았습니다`;
+  if (linkFailures > 0) return `동의어 판정 ${linkFailures}건에 실패해 정리하지 않았습니다`;
+  if (recordFailures > 0) return `검수 항목 등록 ${recordFailures}건에 실패해 정리하지 않았습니다`;
+  if (reconcileFailed) return '적재 마무리에 실패해 정리하지 않았습니다';
+  return undefined;
 }
 
 export async function ingestDataset(
@@ -97,11 +113,14 @@ export async function ingestDataset(
   const allEntities: ResolvedEntity[] = [];
   const allRelations: (ResolvedRelation & { sourceChunkIds: number[] })[] = [];
   let extractionFailures = 0;
+  // 호출 실패·읽지 못한 응답인 묶음 수(WD-1764) — extractionFailures 는 뽑을 것이 없는 묶음도 센다.
+  let failedExtractions = 0;
   // 이름이 너무 길어 건너뛴 것(WD-1726).
   const longNameSkips = createLongNameSkips();
   for (const chunk of chunks) {
     const extraction = await deps.extract(chunk.content);
     if (extraction.entities.length === 0 && extraction.relations.length === 0) extractionFailures += 1;
+    if (extraction.failed) failedExtractions += 1;
     // 긴 이름은 전역 해소 전에 거른다(WD-1726) — 대표 이름 선정·임베딩·검수 큐에 끼지 않게.
     const graph = dropLongNames(resolveExtraction(extraction, ontology), longNameSkips);
     perChunk.push({ chunkId: chunk.chunkId, graph, candidates: extraction.propertyReviewCandidates ?? [] });
@@ -111,9 +130,32 @@ export async function ingestDataset(
   }
   warnLongNameSkips(longNameSkips, 'ingest');
 
+  // 판정·등록 실패 수(WD-1764) — 하나라도 있으면 이번에 다시 올라오지 못한 항목이 있을 수 있어 정리하지 않는다.
+  let linkFailures = 0;
+  let recordFailures = 0;
+  const link: LinkFn | undefined = deps.link && (async (a, b, type) => {
+    const verdict = await deps.link!(a, b, type);
+    if (verdict.failed) linkFailures += 1;
+    return verdict;
+  });
+  // 검수 등록은 모두 이것으로 감싼다 — 세고 나서 다시 던져, 무시하고 계속하는 것과 경고 로그는 부르는 쪽이 맡는다.
+  const counted = <A extends unknown[]>(record: ((...args: A) => Promise<void>) | undefined) =>
+    record && (async (...args: A): Promise<void> => {
+      try {
+        await record.apply(deps, args);
+      } catch (err) {
+        recordFailures += 1;
+        throw err;
+      }
+    });
+  const recordPending = counted(deps.recordPending);
+  const recordPropertyReview = counted(deps.recordPropertyReview);
+  const recordPendingEntity = counted(deps.recordPendingEntity);
+  const recordPendingRelation = counted(deps.recordPendingRelation);
+
   // 2단계(전역 해소): canonical map.
   const canonicalMap = await buildCanonicalMap(
-    allEntities, deps.embed, ontology, undefined, deps.link, deps.lookupDecision, deps.recordPending, datasetId,
+    allEntities, deps.embed, ontology, undefined, link, deps.lookupDecision, recordPending, datasetId,
   );
 
   // 2.5단계(신뢰도 집계): 필터는 canonical 해소 "이후" 집계 엔티티 기준(어드바이저).
@@ -236,7 +278,7 @@ export async function ingestDataset(
       }
 
       // 정규화 실패 속성 검수(기존 동작 유지 — 보류 엔티티라도 그대로 등록, 승인 전엔 노드 없어 no-op 될 뿐).
-      if (deps.recordPropertyReview) {
+      if (recordPropertyReview) {
         for (const c of candidates) {
           const localKey = entityKey(entityTypeId(ontology, c.entityType), c.entityName);
           // 긴 이름으로 건너뛴 엔티티는 노드가 없으므로 속성 검수도 등록하지 않는다(WD-1726).
@@ -244,7 +286,7 @@ export async function ingestDataset(
           const finalKey = canonicalMap.get(localKey)?.key ?? localKey;
           try {
             // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
-            await deps.recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName);
+            await recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName);
           } catch (err) {
             console.warn('[ingest] 속성 검수 등록 실패(무시하고 계속):', err);
           }
@@ -258,11 +300,11 @@ export async function ingestDataset(
   }
 
   // 4단계(큐 등록): 보류-신규 엔티티를 관계와 함께 검수 큐에 등록(best-effort).
-  if (deps.recordPendingEntity) {
+  if (recordPendingEntity) {
     for (const key of queueKeys) {
       const agg = aggregated.get(key)!;
       try {
-        await deps.recordPendingEntity({
+        await recordPendingEntity({
           datasetId, entityType: agg.type, entityTypeId: entityTypeId(ontology, agg.type), name: agg.name,
           ...(Object.keys(agg.properties).length > 0 ? { properties: agg.properties } : {}),
           sourceChunkIds: agg.sourceChunkIds,
@@ -276,11 +318,11 @@ export async function ingestDataset(
   }
 
   // 4.5단계(관계 큐 등록): 보류-신규 저신뢰 관계를 검수 큐에 등록(best-effort).
-  if (deps.recordPendingRelation) {
+  if (recordPendingRelation) {
     for (const edgeId of relQueueEdges) {
       const agg = aggregatedRel.get(edgeId)!;
       try {
-        await deps.recordPendingRelation({
+        await recordPendingRelation({
           datasetId, subjectKey: agg.subjectKey, relType: agg.relType, objectKey: agg.objectKey,
           subjectName: agg.subjectName, objectName: agg.objectName,
           sourceChunkIds: agg.sourceChunkIds, confidence: agg.confidence, reason: agg.reason,
@@ -296,11 +338,29 @@ export async function ingestDataset(
   // 이름이 바뀌었으면 이번에 적재한 노드·간선(보류 제외)을 맞춘다. 실패해도 적재 결과는 그대로 돌려준다.
   const reconciled = await reconcileAfterWrite(deps.reconcile, distinctEntityKeys, writtenEdges.values(), ontology.schemaVersion, 'ingest');
 
+  // 6단계(정리, WD-1764): 다시 올라올 항목이 모두 등록된 뒤에만, 근거가 사라진 옛 대기 항목을 지운다.
+  let reviewCleanup: ReviewCleanup | undefined;
+  if (deps.cleanupLostEvidence) {
+    const skippedReason = cleanupSkipReason(failedExtractions, linkFailures, recordFailures, reconciled.failed);
+    if (skippedReason) {
+      reviewCleanup = { removed: 0, skippedReason };
+    } else {
+      try {
+        reviewCleanup = await deps.cleanupLostEvidence(datasetId, chunks.map((c) => c.chunkId));
+      } catch (err) {
+        // 정리는 부가 작업이라 적재 결과는 그대로 돌려준다.
+        console.warn('[ingest] 근거가 사라진 검수 항목 정리 실패(무시하고 계속):', err);
+        reviewCleanup = { removed: 0, skippedReason: '정리 요청에 실패했습니다' };
+      }
+    }
+  }
+
   return {
     datasetId, chunks: chunks.length,
     entities: distinctEntityKeys.size, relations: writtenEdges.size,
     ...(extractionFailures > 0 ? { extractionFailures } : {}),
     ...skippedLongNamesPart(longNameSkips),
     reconciled,
+    ...(reviewCleanup ? { reviewCleanup } : {}),
   };
 }

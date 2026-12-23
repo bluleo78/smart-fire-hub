@@ -31,7 +31,48 @@ describe('extractGraph', () => {
   it('깨진 JSON이면 빈 결과를 반환한다(배치 중단 없이)', async () => {
     const complete: CompleteFn = vi.fn().mockResolvedValue('no json here');
     const result = await extractGraph('본문', { complete, ontology: CORE_ONTOLOGY });
-    expect(result).toEqual({ entities: [], relations: [] });
+    expect(result).toEqual({ entities: [], relations: [], failed: true });
+  });
+
+  // WD-1764: 읽지 못한 응답은 "이 묶음에 뽑을 것이 없다"와 구분해 표시한다 — 적재가 근거 정리를 건너뛰는 기준이다.
+  it.each([
+    ['빈 객체', '{}'],
+    ['relations 없이 일부만 답함', '{"entities":[]}'],
+    ['entities 없이 일부만 답함', '{"relations":[]}'],
+    ['배열이 아닌 값', '{"entities":{},"relations":[]}'],
+    ['원소에 이름이 없음', '{"entities":[{"type":"Cause","label":"누전"}],"relations":[]}'],
+    ['원소가 null', '{"entities":[null],"relations":[]}'],
+    ['관계에 목적어가 없음', '{"entities":[],"relations":[{"subject":"a","type":"CAUSED_BY"}]}'],
+  ])('%s 이면 failed 를 표시한다 (WD-1764)', async (_label, response) => {
+    const complete: CompleteFn = vi.fn().mockResolvedValue(response);
+    const result = await extractGraph('본문', { complete, ontology: CORE_ONTOLOGY });
+    expect(result).toEqual({ entities: [], relations: [], failed: true });
+  });
+
+  it('일부만 읽혀도 읽힌 엔티티는 남기고 failed 를 표시한다 (WD-1764)', async () => {
+    const complete: CompleteFn = vi.fn().mockResolvedValue('{"entities":[{"type":"Cause","name":"누전"}]}');
+    const result = await extractGraph('본문', { complete, ontology: CORE_ONTOLOGY });
+    expect(result).toEqual({ entities: [{ type: 'Cause', name: '누전' }], relations: [], failed: true });
+  });
+
+  it('온톨로지에 없는 타입만 답하면 정상 응답이라 failed 키가 없다 (WD-1764)', async () => {
+    const complete: CompleteFn = vi.fn().mockResolvedValue('{"entities":[{"type":"Person","name":"홍길동"}],"relations":[]}');
+    const result = await extractGraph('본문', { complete, ontology: CORE_ONTOLOGY });
+    expect(result).toStrictEqual({ entities: [], relations: [] });
+  });
+
+  it('온톨로지가 허용하지 않는 관계만 버렸으면 정상 응답이라 failed 키가 없다 (WD-1764)', async () => {
+    const complete: CompleteFn = vi.fn().mockResolvedValue(
+      '{"entities":[{"type":"Cause","name":"누전"}],"relations":[{"subject":"누전","type":"NO_SUCH","object":"누전"}]}',
+    );
+    const result = await extractGraph('본문', { complete, ontology: CORE_ONTOLOGY });
+    expect(result).toStrictEqual({ entities: [{ type: 'Cause', name: '누전' }], relations: [] });
+  });
+
+  it('두 배열을 모두 비워 답하면 정상 응답이라 failed 키가 없다 (WD-1764)', async () => {
+    const complete: CompleteFn = vi.fn().mockResolvedValue('{"entities":[],"relations":[]}');
+    const result = await extractGraph('본문', { complete, ontology: CORE_ONTOLOGY });
+    expect(result).toStrictEqual({ entities: [], relations: [] });
   });
 
   // #711: 자격증명 실패는 청크마다 반복될 뿐이라 빈 결과로 삼키지 않고 다시 던진다(원인이 드러나게).
@@ -44,7 +85,7 @@ describe('extractGraph', () => {
   it('complete가 예외를 던지면 빈 결과를 반환한다(fail-soft)', async () => {
     const complete: CompleteFn = vi.fn().mockRejectedValue(new Error('claude CLI 실패'));
     const result = await extractGraph('본문', { complete, ontology: CORE_ONTOLOGY });
-    expect(result).toEqual({ entities: [], relations: [] });
+    expect(result).toEqual({ entities: [], relations: [], failed: true });
   });
 
   // D.2 회귀: 관리자가 지식 모델(DB)에 새 타입을 추가하면, 하드코딩 ENTITY_TYPES/RELATION_TYPES에
@@ -98,6 +139,28 @@ describe('extractGraph 속성 추출', () => {
     });
     const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
     expect(res.entities[0].properties).toBeUndefined();
+  });
+
+  it.each([
+    ['숫자', 5000, true],
+    ['객체', { 값: 1 }, true],
+    ['null(값 없음)', null, undefined],
+  ])('정의된 속성 값이 %s 일 때 읽지 못한 값만 failed 로 센다 (WD-1764)', async (_label, value, failed) => {
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Incident', name: 'X', properties: { 피해액: value } }], relations: [],
+    });
+    const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
+    expect(res.entities).toEqual([{ type: 'Incident', name: 'X' }]);
+    expect(res.failed).toBe(failed);
+  });
+
+  it.each([
+    ['배열', [{ 피해액: '큼' }]],
+    ['문자열', '피해액: 큼'],
+  ])('properties 가 %s 이면 failed 로 센다 (WD-1764)', async (_label, properties) => {
+    const complete: CompleteFn = async () => JSON.stringify({ entities: [{ type: 'Incident', name: 'X', properties }], relations: [] });
+    const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
+    expect(res).toEqual({ entities: [{ type: 'Incident', name: 'X' }], relations: [], failed: true });
   });
 
   it('정규화 실패 속성을 propertyReviewCandidates로 수집한다', async () => {

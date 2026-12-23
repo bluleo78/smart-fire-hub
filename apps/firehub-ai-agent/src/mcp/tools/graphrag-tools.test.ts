@@ -557,3 +557,40 @@ describe('graphrag_describe_ontology / graphrag_structured_query — ontologyId 
     expect(message).not.toContain('기본 온톨로지');
   });
 });
+
+describe('graphrag_ingest 도구 — 사라진 근거 검수 항목 정리 배선(WD-1764)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const jsonResult = ((data: any) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] })) as unknown as JsonResultFn;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const safeTool = ((_n: string, _d: string, _s: any, handler: any) => ({ name: _n, handler })) as unknown as SafeToolFn;
+
+  it('share 클라이언트로 정리를 부르고, 호출이 실패해도 이력은 SUCCESS 이며 결과에 까닭이 실린다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(resolveDatasetOntology).mockResolvedValue({
+      ontology: { domain: 'fire', schemaVersion: 1, entities: [], relations: [] },
+      ontologyId: 42 as VerifiedOntologyId,
+    });
+    // 배선부터 이력까지 보려고 이 테스트만 실제 적재 오케스트레이션을 쓴다(청크 0개라 LLM·Neo4j 를 타지 않는다).
+    const actual = await vi.importActual<typeof import('../../graphrag/ingest.js')>('../../graphrag/ingest.js');
+    vi.mocked(ingestDataset).mockImplementationOnce(actual.ingestDataset);
+    const share = {
+      listDocumentChunks: vi.fn().mockResolvedValue([]),
+      cleanupLostEvidence: vi.fn().mockRejectedValue(new Error('500')),
+      recordGraphIngest: vi.fn().mockResolvedValue(undefined),
+      getOntologyById: vi.fn().mockResolvedValue({ domain: 'fire', schemaVersion: 1, entities: [], relations: [] }),
+    };
+    const apiClient = { withPurpose: () => share } as unknown as FireHubApiClient;
+    const tools = registerGraphragTools(apiClient, safeTool, jsonResult) as unknown as Array<{
+      name: string; handler: (args: unknown) => Promise<{ content: { text: string }[] }>;
+    }>;
+
+    const out = await tools.find((t) => t.name === 'graphrag_ingest')!.handler({ datasetId: 1 });
+
+    expect(share.cleanupLostEvidence).toHaveBeenCalledWith(1, []);
+    expect(share.recordGraphIngest).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'SUCCESS' }));
+    expect(JSON.parse(out.content[0].text).reviewCleanup).toEqual({ removed: 0, skippedReason: '정리 요청에 실패했습니다' });
+    warn.mockRestore();
+  });
+});

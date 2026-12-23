@@ -73,8 +73,13 @@ public class MyBatisReviewItemRepository implements ReviewItemRepository {
   }
 
   @Override
-  public void deletePending(long id) {
-    mapper.deletePending(id);
+  public List<ReviewItemRecord> findPendingByDataset(long datasetId) {
+    return mapper.findPendingByDataset(datasetId);
+  }
+
+  @Override
+  public boolean deletePending(long id) {
+    return mapper.deletePending(id) > 0;
   }
 
   @Override

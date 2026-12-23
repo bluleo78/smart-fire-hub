@@ -34,8 +34,11 @@ public interface ReviewItemMapper {
       @Param("dedupeKey") String dedupeKey,
       @Param("datasetId") Long datasetId);
 
-  /** pending 일 때만 지운다(WD-1759). */
-  void deletePending(@Param("id") Long id);
+  /** 한 데이터셋의 pending 행 전부, 등록순(WD-1764). */
+  List<ReviewItemRecord> findPendingByDataset(@Param("datasetId") long datasetId);
+
+  /** pending 일 때만 지운다(WD-1759). 지운 행 수를 돌려준다. */
+  int deletePending(@Param("id") Long id);
 
   /** 볼 수 있는 행 중 결정 상태 하나(결정 우선·최근 결정 우선). 없으면 null. */
   String findDecisionStatus(
