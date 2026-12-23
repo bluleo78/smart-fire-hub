@@ -13,7 +13,7 @@ export function createReviewApi(client: AxiosInstance) {
       });
       return data.status === 'approved' || data.status === 'rejected' ? data.status : undefined;
     },
-    // LLM "같다" 판정 근접쌍을 검수 대기열에 등록(이미 존재하면 서버가 무시). datasetId/sourceChunkIds는 원문 근거용(선택).
+    // LLM "같다" 판정 근접쌍을 검수 대기열에 등록(이미 있으면 서버가 무시하되, 근거 청크가 사라진 대기 항목은 새 항목으로 바꾼다). datasetId/sourceChunkIds는 원문 근거용(선택).
     async recordPendingSynonym(
       entityType: EntityType, nameA: string, nameB: string, similarity: number, rationale: string,
       datasetId?: number, sourceChunkIds?: number[],
@@ -39,7 +39,7 @@ export function createReviewApi(client: AxiosInstance) {
       const { data } = await client.get('/graphrag/review-items/entity/lookup', { params: { entityType, name } });
       return data.status === 'approved' || data.status === 'rejected' ? data.status : undefined;
     },
-    // 저신뢰 엔티티(+보류 관계)를 검수 대기열에 등록(이미 존재하면 서버가 무시).
+    // 저신뢰 엔티티(+보류 관계)를 검수 대기열에 등록(중복 처리는 recordPendingSynonym 과 같다).
     async recordPendingEntity(item: {
       datasetId: number; entityType: EntityType; entityTypeId: number; name: string;
       properties?: Record<string, number | string>; sourceChunkIds: number[];
@@ -57,7 +57,7 @@ export function createReviewApi(client: AxiosInstance) {
       });
       return data.status === 'approved' || data.status === 'rejected' ? data.status : undefined;
     },
-    // 저신뢰 관계를 검수 대기열에 등록(이미 존재하면 서버가 무시).
+    // 저신뢰 관계를 검수 대기열에 등록(중복 처리는 recordPendingSynonym 과 같다).
     async recordPendingRelation(item: {
       datasetId: number; subjectKey: string; relType: string; objectKey: string;
       subjectName: string; objectName: string; sourceChunkIds: number[];

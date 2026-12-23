@@ -336,6 +336,80 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
     assertThat(waitedMs).isGreaterThanOrEqualTo(300);
   }
 
+  // ── 근거를 잃은 대기 항목의 교체(WD-1759) ── 같은 키로 다시 등록될 때 서비스가 쓰는 조회·삭제 계약.
+
+  @Test
+  void findPendingByKey_returnsOnlyPendingRowOfThatDataset() {
+    long userId = insertDecider();
+    long datasetA = insertDataset("TestDsA" + System.nanoTime(), userId);
+    long datasetB = insertDataset("TestDsB" + System.nanoTime(), userId);
+    upsertRefreshFixture("TestRefresh|key", datasetA);
+    upsertRefreshFixture("TestRefresh|key", datasetB);
+
+    ReviewItemRecord a = findPending("TestRefresh|key", datasetA).orElseThrow();
+    assertThat(a.datasetId()).isEqualTo(datasetA);
+    // 키나 타입이 다르면 없다.
+    assertThat(findPending("TestRefresh|none", datasetA)).isEmpty();
+    assertThat(repository().findPendingByKey("synonym_merge_other", "TestRefresh|key", datasetA))
+        .isEmpty();
+
+    repository().updateStatus(a.id(), "approved", userId);
+
+    assertThat(findPending("TestRefresh|key", datasetA)).isEmpty();
+    assertThat(findPending("TestRefresh|key", datasetB).orElseThrow().datasetId())
+        .isEqualTo(datasetB);
+  }
+
+  @Test
+  void deletePending_removesOnlyThatRow_andKeyCanBeRegisteredAgain() {
+    long userId = insertDecider();
+    long datasetA = insertDataset("TestDsA" + System.nanoTime(), userId);
+    long datasetB = insertDataset("TestDsB" + System.nanoTime(), userId);
+    upsertRefreshFixture("TestRefresh|key", datasetA);
+    upsertRefreshFixture("TestRefresh|key", datasetB);
+    long id = findPending("TestRefresh|key", datasetA).orElseThrow().id();
+    ReviewItemRecord other = findPending("TestRefresh|key", datasetB).orElseThrow();
+
+    repository().deletePending(id);
+
+    assertThat(repository().findById(id)).isEmpty();
+    // 다른 데이터셋의 같은 키 행은 그대로다.
+    assertThat(repository().findById(other.id()).orElseThrow()).isEqualTo(other);
+    upsertRefreshFixture("TestRefresh|key", datasetA);
+    assertThat(findPending("TestRefresh|key", datasetA).orElseThrow().id()).isNotEqualTo(id);
+  }
+
+  @Test
+  void deletePending_keepsDecidedRow() {
+    long userId = insertDecider();
+    long datasetId = insertDataset("TestDsA" + System.nanoTime(), userId);
+    upsertRefreshFixture("TestRefresh|key", datasetId);
+    long id = findPending("TestRefresh|key", datasetId).orElseThrow().id();
+    repository().updateStatus(id, "rejected", userId);
+    ReviewItemRecord decided = repository().findById(id).orElseThrow();
+
+    repository().deletePending(id);
+
+    assertThat(repository().findById(id).orElseThrow()).isEqualTo(decided);
+  }
+
+  /** 교체 시험의 공통 등록 — 근거 청크 11 을 가진 대기 항목. */
+  private void upsertRefreshFixture(String dedupeKey, long datasetId) {
+    repository()
+        .upsertPending(
+            "synonym_merge",
+            dedupeKey,
+            datasetId,
+            "similarity",
+            0.7,
+            "옛 사유",
+            "{\"sourceChunkIds\":[11]}");
+  }
+
+  private java.util.Optional<ReviewItemRecord> findPending(String dedupeKey, long datasetId) {
+    return repository().findPendingByKey("synonym_merge", dedupeKey, datasetId);
+  }
+
   /** 결정자 사용자 'testdecider' 를 넣고 id 를 돌려준다. */
   protected long insertDecider() {
     return dsl.fetchOne(
