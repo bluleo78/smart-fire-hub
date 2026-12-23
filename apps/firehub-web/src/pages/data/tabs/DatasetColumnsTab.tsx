@@ -34,11 +34,12 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '../../../components/ui/tooltip';
-import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
+import { useColumnStats, useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { useColumnStatsMap } from '../../../hooks/useColumnStatsMap';
 import { useDirtyAggregator } from '../../../hooks/useUnsavedChangesGuard';
 import type { DatasetColumnResponse,DatasetDetailResponse } from '../../../types/dataset';
 import { ColumnExpandedStats,NullProgressBar } from '../components/ColumnStats';
+import { ColumnStatsNoticeRow } from '../components/ColumnStatsNoticeRow';
 import { DataTypeBadge } from '../components/DataTypeBadge';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { MergeLoadPkWarning } from '../components/MergeLoadPkWarning';
@@ -69,11 +70,17 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
 }: DatasetColumnsTabProps) {
   const hasData = (dataset.rowCount ?? 0) > 0;
   const statsMap = useColumnStatsMap(datasetId, hasData);
+  // 펼친 자리에 까닭(로딩·실패 등)을 알리려면 조회 상태가 필요하다 — useColumnStatsMap 과 같은 쿼리 키라 요청은 늘지 않는다 (WD-1837)
+  const statsQuery = useColumnStats(datasetId, hasData);
+  // 펼친 행의 펼치기 버튼 — 「다시 시도」 버튼이 초점을 쥔 채 사라지면 안내 행이 초점을 여기로 옮긴다 (WD-1837)
+  const expandedToggleRef = React.useRef<HTMLButtonElement>(null);
   // 기본 키 일괄 설정 다이얼로그 오픈 상태 (#117)
   const [primaryKeysOpen, setPrimaryKeysOpen] = React.useState(false);
   // 필드 추가·편집·삭제·순서·기본 키·설명 편집은 모두 서버가 dataset:write 로 막는다 — 없으면 편집 진입점을 숨기고
   // 「작업」 열째로 뺀다(빈 열만 남지 않게). 매핑 탭(WD-131)과 같은 규칙이다 (WD-139).
   const { canWriteDataset } = useDatasetPermissions();
+  // 펼친 행이 차지할 열 수 — 「작업」 열 유무를 따른다
+  const expandedColSpan = canWriteDataset ? TOTAL_COLS : TOTAL_COLS - 1;
   // 설명 칸은 여러 개가 함께 열릴 수 있어(저장 실패로 남은 칸) 칸별 dirty 를 합쳐 부모에 알린다 (WD-1789)
   const { isAnyDirty, makeReporter } = useDirtyAggregator();
   React.useEffect(() => {
@@ -156,10 +163,8 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
           <TableBody>
             {localColumns.map((col: DatasetColumnResponse, index: number) => {
               const stats = statsMap.get(col.columnName);
+              // WD-1820·WD-1837: 펼치면 항상 아래에 행이 생긴다(통계가 없으면 까닭 안내) — aria-expanded 는 이 값을 그대로 알린다.
               const isExpanded = expandedColumnId === col.id;
-              // WD-1820: 통계 패널이 실제로 보이는지 — 통계가 없으면(조회 중·실패·응답에 없음) 눌러도 패널이 없으므로,
-              // 스크린리더에 「펼쳐짐」이라고 잘못 알리지 않게 패널과 aria-expanded 가 이 값을 함께 쓴다.
-              const isPanelOpen = isExpanded && !!stats;
               const isEditingDesc = editingColumnId === col.id;
 
               // (#91) NULL 비율 100% → 행 좌측에 destructive 보더 + 미세한 배경, "비어있음" 배지 노출 (샘플 통계면 전체가 비었다고 단정할 수 없어 「샘플에서 비어있음」 — WD-1093)
@@ -181,13 +186,14 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                   >
                     <TableCell className="w-8 p-1">
                       <Button
+                        ref={isExpanded ? expandedToggleRef : undefined}
                         variant="ghost"
                         size="icon-sm"
                         onClick={() => handlers.toggleExpand(col.id)}
                         disabled={!hasData}
                         // WD-1820: 펼침 여부는 aria-expanded 가 알리므로 이름은 상태에 따라 바꾸지 않는다(중복·모순 낭독 방지).
                         aria-label={`${col.columnName} 통계 펼치기`}
-                        aria-expanded={isPanelOpen}
+                        aria-expanded={isExpanded}
                       >
                         <ChevronRight
                           className={`h-3.5 w-3.5 transition-transform ${
@@ -315,13 +321,17 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                     )}
                   </TableRow>
 
-                  {isPanelOpen && (
-                    <TableRow>
-                      <TableCell colSpan={canWriteDataset ? TOTAL_COLS : TOTAL_COLS - 1} className="p-0">
-                        <ColumnExpandedStats stats={stats} dataType={col.dataType} />
-                      </TableCell>
-                    </TableRow>
-                  )}
+                  {/* 통계가 있으면 뒤 재조회가 실패해도 통계를 보인다 (WD-1837) */}
+                  {isExpanded &&
+                    (stats ? (
+                      <TableRow>
+                        <TableCell colSpan={expandedColSpan} className="p-0">
+                          <ColumnExpandedStats stats={stats} dataType={col.dataType} />
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      <ColumnStatsNoticeRow query={statsQuery} colSpan={expandedColSpan} toggleRef={expandedToggleRef} />
+                    ))}
                 </React.Fragment>
               );
             })}
