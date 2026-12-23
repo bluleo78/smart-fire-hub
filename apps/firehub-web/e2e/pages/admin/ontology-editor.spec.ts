@@ -662,6 +662,8 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     // 탭 클릭은 히스토리 항목을 하나만 남기므로 한 번이면 떠난다(WD-1749).
     await page.goBack();
     await expect(page).toHaveURL(/\/knowledge-graph\/explore/);
+    // 주소만 바뀌고 화면이 그려지기 전에 앞으로 가면 스키마 탭을 떠난 적이 없는 것이 된다 — 화면까지 기다린다(WD-1757)
+    await expect(page.getByRole('tab', { name: '그래프 탐색' })).toHaveAttribute('aria-selected', 'true');
     // 다시 앞으로 가 스키마 탭으로 돌아온다(뒤로/앞으로 어느 쪽이든 같은 :view 변경이라 무효화해야 한다)
     await page.goForward();
     await expect(page).toHaveURL(/\/knowledge-graph\/model/);

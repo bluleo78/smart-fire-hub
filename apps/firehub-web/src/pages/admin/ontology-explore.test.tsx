@@ -1,6 +1,6 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
@@ -1759,5 +1759,127 @@ describe('기준 시각·새로고침 (WD-1691)', () => {
     await waitFor(gone);
     act(() => setOnline(true));
     expect(await screen.findByRole('button', REFRESH)).toBeInTheDocument();
+  });
+});
+
+describe('탭 잇달아 누르기 (WD-1757)', () => {
+  const tabOf = (name: '그래프 탐색' | '지식 모델') => screen.getByRole('tab', { name });
+  // 마우스 한 번 누름을 브라우저 순서(누름 → 초점 → 뗌 → 클릭)대로 보낸다. act 는 부르는 쪽이 감싼다 —
+  // 여러 누름을 act 하나에 묶어야 라우터 transition 이 끝나기 전(화면은 옛 탭)에 다음 누름이 온다.
+  const pressTab = (el: HTMLElement) => {
+    fireEvent.mouseDown(el);
+    el.focus();
+    fireEvent.mouseUp(el);
+    fireEvent.click(el);
+  };
+  /** 지식 모델 탭으로 열고 주소 정규화(?ontology=)까지 끝난 뒤를 시작점으로 삼는다 */
+  const openModel = async () => {
+    const view = renderOntology('model', { handlers: ontologyHandlers() });
+    await waitFor(() => expect(view.location()).toBe('/knowledge-graph/model?ontology=1'));
+    await expectNodeCount('schema-graph', 6);
+    return view;
+  };
+  /** 주소와 선택된 탭이 함께 기대한 보기인지 본다 */
+  const expectView = (view: 'model' | 'explore') => {
+    expect(window.location.pathname).toBe(`/knowledge-graph/${view}`);
+    expect(tabOf(view === 'model' ? '지식 모델' : '그래프 탐색')).toHaveAttribute('aria-selected', 'true');
+  };
+
+  it('전환이 끝나기 전에 원래 탭을 다시 누르면 원래 탭에 남는다 (WD-1757)', async () => {
+    await openModel();
+    act(() => {
+      pressTab(tabOf('그래프 탐색'));
+      pressTab(tabOf('지식 모델'));
+    });
+    expectView('model');
+  });
+
+  // 「지식 모델」은 둘째(마지막) 탭이라 ←·→(순환)·End·PageDown 이 그리로 옮긴다
+  it.each(['ArrowLeft', 'ArrowRight', 'End', 'PageDown'])('전환이 끝나기 전에 %s 키로 돌아와도 원래 탭에 남는다 (WD-1757)', async (key) => {
+    await openModel();
+    const explore = tabOf('그래프 탐색');
+    // 초점은 Radix 가 타이머에서 옮긴다. 아주 빨리 떼면 뗌이 그보다 먼저 옛 탭에 온다
+    await act(async () => {
+      pressTab(explore);
+      fireEvent.keyDown(explore, { key });
+      fireEvent.keyUp(explore, { key });
+      await sleep(0);
+    });
+    expect(tabOf('지식 모델')).toHaveFocus();
+    expectView('model');
+  });
+
+  it('이동 키를 잇달아 눌러도 마지막 키가 고른 탭에 남는다 (WD-1757)', async () => {
+    await openModel();
+    const explore = tabOf('그래프 탐색');
+    // 앞 키의 타이머가 뒤 키의 대기를 끄면 뒤 키의 초점 이동이 무시된다
+    await act(async () => {
+      pressTab(explore);
+      fireEvent.keyDown(explore, { key: 'Home' });
+      fireEvent.keyDown(explore, { key: 'End' });
+      await sleep(0);
+    });
+    expect(tabOf('지식 모델')).toHaveFocus();
+    expectView('model');
+  });
+
+  it('주소가 정해진 꼴이 아니어도 이미 선택된 탭을 누르면 이력이 늘지 않는다 (WD-1757)', async () => {
+    // 끝에 / 가 붙은 주소도 같은 「지식 모델」 화면이다
+    const view = renderOntology('model', { handlers: ontologyHandlers(), search: '/?ontology=1' });
+    await expectNodeCount('schema-graph', 6);
+    const historyLength = window.history.length;
+    act(() => pressTab(tabOf('지식 모델')));
+    expect(view.location()).toBe('/knowledge-graph/model/?ontology=1');
+    expect(window.history.length).toBe(historyLength);
+  });
+
+  it('Ctrl+클릭은 탭을 옮기지 않는다 (WD-1757)', async () => {
+    await openModel();
+    const explore = tabOf('그래프 탐색');
+    // Radix 가 Ctrl+누름의 기본 동작을 막아 초점도 옮겨 가지 않는다
+    act(() => {
+      fireEvent.mouseDown(explore, { ctrlKey: true });
+      fireEvent.mouseUp(explore, { ctrlKey: true });
+      fireEvent.click(explore, { ctrlKey: true });
+    });
+    expectView('model');
+  });
+
+  it('탭에 초점을 둔 채 Alt+← 로 뒤로 가도 이동을 되돌리지 않는다 (WD-1757)', async () => {
+    await openModel();
+    const explore = tabOf('그래프 탐색');
+    // Alt+화살표는 이력 이동이라, 곧바로 코드가 옛 탭에 초점을 줘도 옮기지 않는다
+    act(() => {
+      pressTab(explore);
+      fireEvent.keyDown(explore, { key: 'ArrowLeft', altKey: true });
+      tabOf('지식 모델').focus();
+    });
+    expectView('explore');
+    act(() => explore.focus());
+    fireEvent.keyDown(explore, { key: 'ArrowLeft', altKey: true });
+    act(() => window.history.back());
+    await waitFor(() => expectView('model'));
+  });
+
+  it('탭을 한 번 누르면 이력이 한 칸만 는다 (WD-1757)', async () => {
+    await openModel();
+    const historyLength = window.history.length;
+    act(() => pressTab(tabOf('그래프 탐색')));
+    expectView('explore');
+    expect(window.history.length).toBe(historyLength + 1);
+    // 이미 선택된 탭을 다시 눌러도 이동하지 않는다
+    act(() => pressTab(tabOf('그래프 탐색')));
+    expectView('explore');
+    expect(window.history.length).toBe(historyLength + 1);
+  });
+
+  it('전환 중에 코드가 옛 탭으로 초점만 돌려주면 이동을 되돌리지 않는다 (WD-1757)', async () => {
+    await openModel();
+    const model = tabOf('지식 모델');
+    act(() => {
+      pressTab(tabOf('그래프 탐색'));
+      model.focus();
+    });
+    expectView('explore');
   });
 });
