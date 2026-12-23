@@ -2095,7 +2095,8 @@ export default function OntologyPage() {
         <div
           className={cn(
             // @container/kg-canvas: 읽기 상세 패널의 시트 전환을 본문 폭이 아니라 이 영역 자체 폭으로 판단한다(WD-1680)
-            '@container/kg-canvas relative flex min-w-0 flex-1 overflow-hidden',
+            // group/kg-canvas: 노드 상세 시트가 있을 때 키보드 목록이 그 위로 줄어들게 한다(WD-1763)
+            '@container/kg-canvas group/kg-canvas relative flex min-w-0 flex-1 overflow-hidden',
             showEditor && outlineExpanded && '@max-[536px]/kg-body:hidden',
           )}
           data-testid="instance-graph-panel"

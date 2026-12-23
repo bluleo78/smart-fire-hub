@@ -1,4 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+import { scrollIntoViewNearest } from '@/lib/scroll-into-view-nearest';
 
 export interface GraphKeyboardItem {
   /** 캔버스 노드 id와 동일한 안정 식별자 — 활성화 시 그대로 위임한다. */
@@ -38,6 +40,21 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
   // (effect에서 setState하면 연쇄 렌더가 되므로 파생값으로 계산).
   const rovingIndex = activeIndex < items.length ? activeIndex : 0;
 
+  // (WD-1763) 초점이 있는 동안 목록 크기가 바뀌면(상세 시트가 떠 낮아짐) 초점 항목을 보이는 영역으로 끌어온다 — 브라우저는
+  // 스크롤 위치를 그대로 두어 아래쪽 항목이 잘린다. 항목을 누른 시점은 시트가 그려지기 전이라 크기 변화를 보고 맞춘다.
+  // ResizeObserver 가 없는 환경(일부 단위 테스트)에서는 건너뛴다. 항목이 0개가 됐다 다시 차면 ul 이 새로 생기므로 다시 관찰한다.
+  const isEmpty = items.length === 0;
+  useEffect(() => {
+    const list = listRef.current;
+    if (!focused || !list || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && list.contains(active)) scrollIntoViewNearest(list, active, 'y');
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [focused, isEmpty]);
+
   // 지정 인덱스로 roving 포커스 이동 — 상태와 실제 DOM 포커스를 함께 옮긴다.
   const focusItem = (index: number) => {
     setActiveIndex(index);
@@ -75,7 +92,8 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
       }}
       className={
         focused
-          ? 'absolute inset-y-2 left-2 z-10 flex w-72 flex-col rounded-md border bg-background p-2 shadow-lg'
+          ? // (WD-1763) 캔버스 영역이 좁아 상세 시트(aside, 높이 65%)가 아래에 떠 있으면 그 위까지만 — 초점 항목이 가려지지 않게.
+            'absolute inset-y-2 left-2 z-10 flex w-72 flex-col rounded-md border bg-background p-2 shadow-lg @max-[600px]/kg-canvas:group-has-[aside]/kg-canvas:bottom-[calc(65%+0.5rem)]'
           : 'sr-only'
       }
     >
@@ -83,7 +101,7 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
       <p className="mb-1 shrink-0 px-1 text-xs font-medium text-muted-foreground" aria-hidden="true">
         {label}
       </p>
-      {items.length === 0 ? (
+      {isEmpty ? (
         <p className="px-1 text-sm">표시할 항목이 없습니다.</p>
       ) : (
         // px-1/py-1: overflow 스크롤 박스가 3px 초점 링을 잘리지 않게 받는 여백(리뷰 후속) —

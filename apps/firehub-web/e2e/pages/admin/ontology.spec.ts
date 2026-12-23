@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
 import { createOntologySummaries } from '../../factories/mapping.factory';
-import { createOntologyGraph, createOntologySchema } from '../../factories/ontology.factory';
+import { createLargeOntologyGraph, createOntologyGraph, createOntologySchema } from '../../factories/ontology.factory';
 import {
   mockOntologyGraph,
   setupAdminAuth,
@@ -1894,6 +1894,8 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
   test('노드 상세 인스펙터 폭을 키보드(←/→/Home/End)로 조절할 수 있다 @layout', async ({
     authenticatedPage: page,
   }) => {
+    // 도킹 폭은 캔버스 280px 을 남기는 만큼까지다(WD-1763) — 최대 폭 560 이 다 보이는 창에서 잰다.
+    await page.setViewportSize({ width: 1600, height: 900 });
     const graph = createOntologyGraph();
     await setupOntologyMocks(page);
     await page.goto('/knowledge-graph/explore');
@@ -1968,10 +1970,10 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     }, key);
 
   // 그래프 탐색 화면을 주어진 폭으로 열고 노드 렌더까지 기다린다.
-  async function openExplore(page: Page, viewport: { width: number; height: number }) {
+  async function openExplore(page: Page, viewport: { width: number; height: number }, graph = createOntologyGraph()) {
     await page.setViewportSize(viewport);
-    const graph = createOntologyGraph();
     await setupOntologyMocks(page);
+    await mockOntologyGraph(page, graph);
     await page.goto('/knowledge-graph/explore');
     await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(graph.nodes.length));
     return graph;
@@ -2074,6 +2076,214 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     // 관계 링크로 인접 노드 이동도 그대로 동작한다.
     await drawer.getByRole('button', { name: '스프링클러설비' }).click();
     await expect(drawer.getByRole('heading', { name: 'Equipment' })).toBeVisible();
+  });
+
+  // WD-1763: 창 폭이 768px 이상이어도 캔버스 영역 폭은 600px 미만일 수 있다 — 도킹 320px 고정 패널이 잘려 나갔다.
+  // 영역·패널의 기하를 한 번에 읽어, 배치가 바뀌는 중의 값과 뒤섞이지 않게 한다.
+  const measure = async (page: Page) => {
+    const area = (await page.getByTestId('instance-graph-panel').boundingBox())!;
+    const panel = (await page.getByTestId('node-detail-drawer').boundingBox())!;
+    return { area, panel };
+  };
+  // 패널이 영역 아래에 붙은 시트(폭 전체·높이 65%)인지 — 어긋난 항목 이름을 돌려줘 실패 원인이 보이게 한다.
+  const sheetMismatches = async (page: Page) => {
+    const { area, panel } = await measure(page);
+    const bad: string[] = [];
+    if (panel.x < area.x - 1) bad.push('left');
+    if (panel.y < area.y - 1) bad.push('top');
+    if (panel.x + panel.width > area.x + area.width + 1) bad.push('right');
+    if (panel.y + panel.height > area.y + area.height + 1) bad.push('bottom');
+    if (Math.abs(panel.width - area.width) > 2) bad.push(`width ${panel.width}/${area.width}`);
+    if (Math.abs(panel.height - area.height * 0.65) > 3) bad.push(`height ${panel.height}/${area.height}`);
+    if (Math.abs(panel.y + panel.height - (area.y + area.height)) > 2) bad.push('not-bottom-aligned');
+    return bad;
+  };
+  const areaWidth = async (page: Page) => (await page.getByTestId('instance-graph-panel').boundingBox())!.width;
+
+  test('1100px: 캔버스 영역이 좁으면 노드 상세가 아래 시트로 다 보이고 「닫기」로 닫힌다 (WD-1763)', async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = await openExplore(page, { width: 1100, height: 760 });
+    expect(await areaWidth(page)).toBeLessThan(600);
+
+    await tapNode(page, graph.nodes.find((n) => n.type === 'Building')!.key);
+
+    const drawer = page.getByTestId('node-detail-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(() => sheetMismatches(page)).toEqual([]);
+    await expect(page.getByTestId('node-detail-resize-handle')).toBeHidden();
+
+    // 화면 조절 버튼 묶음은 시트 위로 올라와 가려지지 않는다 — 「확대」 click 의 가림 검사가 실제로 눌리는지 본다.
+    const controls = page.getByTestId('instance-graph-viewport-controls');
+    await expect
+      .poll(async () => {
+        const box = (await controls.boundingBox())!;
+        return box.y + box.height - (await drawer.boundingBox())!.y;
+      })
+      .toBeLessThanOrEqual(1);
+    await controls.getByRole('button', { name: '확대' }).click({ timeout: 3000 });
+
+    await drawer.getByRole('button', { name: '닫기' }).click({ timeout: 3000 });
+    await expect(drawer).toHaveCount(0);
+  });
+
+  test('1280px: 패널을 최대로 넓혀도 캔버스 280px 을 남기고 「닫기」가 눌린다 (WD-1763)', async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = await openExplore(page, { width: 1280, height: 800 });
+    expect(await areaWidth(page)).toBeGreaterThanOrEqual(600);
+
+    await tapNode(page, graph.nodes.find((n) => n.type === 'Building')!.key);
+    const drawer = page.getByTestId('node-detail-drawer');
+    await page.getByTestId('node-detail-resize-handle').focus();
+    await page.keyboard.press('End');
+
+    // 오른쪽이 영역 밖으로 나가지 않고, 왼쪽에 캔버스 280px 이 남는다.
+    await expect
+      .poll(async () => {
+        const { area, panel } = await measure(page);
+        return Math.max(panel.x + panel.width - (area.x + area.width), panel.width - (area.width - 280));
+      })
+      .toBeLessThanOrEqual(1);
+    // End 가 실제로 상한까지 넓혔다 — 기본 폭 320 에 머물러도 위 단언은 통과하므로 하한도 본다.
+    const widened = await measure(page);
+    expect(Math.abs(widened.panel.width - (widened.area.width - 280))).toBeLessThanOrEqual(2);
+
+    // 스크린리더에 알리는 값도 보이는 폭과 같고, 상한에서 더 넓혀도 그대로다.
+    const handle = page.getByTestId('node-detail-resize-handle');
+    const announcedGap = async () =>
+      Math.abs(Number(await handle.getAttribute('aria-valuenow')) - (await measure(page)).panel.width);
+    expect(await announcedGap()).toBeLessThanOrEqual(1);
+    await expect(handle).toHaveAttribute('aria-valuemax', (await handle.getAttribute('aria-valuenow'))!);
+    await page.keyboard.press('ArrowLeft');
+    expect(await announcedGap()).toBeLessThanOrEqual(1);
+
+    // 상한에 묶인 상태에서도 화살표 한 번이 곧바로 보이는 폭을 줄인다.
+    const before = (await measure(page)).panel.width;
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(async () => Math.abs(before - (await measure(page)).panel.width - 16)).toBeLessThanOrEqual(1);
+    expect(await announcedGap()).toBeLessThanOrEqual(1);
+
+    await drawer.getByRole('button', { name: '닫기' }).click({ timeout: 3000 });
+    await expect(drawer).toHaveCount(0);
+  });
+
+  test('1100px: 시트의 관계 버튼으로 옮긴 노드가 시트에 가리지 않는 자리에 온다 (WD-1763)', async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = await openExplore(page, { width: 1100, height: 760 });
+    expect(await areaWidth(page)).toBeLessThan(600);
+    await tapNode(page, graph.nodes.find((n) => n.type === 'Building')!.key);
+    const drawer = page.getByTestId('node-detail-drawer');
+    await drawer.getByRole('button', { name: '스프링클러설비' }).click();
+    await expect(drawer.getByRole('heading', { name: 'Equipment' })).toBeVisible();
+
+    const key = graph.nodes.find((n) => n.name === '스프링클러설비')!.key;
+    // 옮겨 간 노드 중심에서 시트 윗변까지의 px — 시트 뒤면 음수, 캔버스 위로 벗어나면 top 이 음수다.
+    const gaps = () =>
+      page.evaluate((id) => {
+        const cy = (window as unknown as {
+          __ontologyCy: {
+            animated: () => boolean;
+            container: () => HTMLElement;
+            getElementById: (id: string) => { renderedPosition: () => { y: number } };
+          };
+        }).__ontologyCy;
+        const top = cy.getElementById(id).renderedPosition().y;
+        const nodeY = cy.container().getBoundingClientRect().top + top;
+        const sheetY = document.querySelector('[data-testid="node-detail-drawer"]')!.getBoundingClientRect().top;
+        return cy.animated() ? 'moving' : top > 0 && sheetY - nodeY > 0 ? 'visible' : `top ${top}, gap ${sheetY - nodeY}`;
+      }, key);
+    await expect.poll(gaps).toBe('visible');
+  });
+
+  test('필터를 펼치고 접어 폭이 기준을 넘나들어도 노드 상세가 열린 채 자리만 바뀐다 (WD-1763)', async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = await openExplore(page, { width: 1100, height: 760 });
+    expect(await areaWidth(page)).toBeLessThan(600);
+    await tapNode(page, graph.nodes.find((n) => n.type === 'Building')!.key);
+
+    const drawer = page.getByTestId('node-detail-drawer');
+    const close = drawer.getByRole('button', { name: '닫기' });
+    await close.focus();
+    await expect(close).toBeFocused();
+    await expect.poll(() => sheetMismatches(page)).toEqual([]);
+
+    // 버튼을 DOM click 으로 눌러 초점을 옮기지 않고 접는다.
+    const clickWithoutFocus = (name: string) =>
+      page.getByRole('button', { name }).evaluate((el) => (el as HTMLElement).click());
+    await clickWithoutFocus('타입 필터 접기');
+    await expect.poll(() => areaWidth(page)).toBeGreaterThanOrEqual(600);
+    await expect
+      .poll(async () => {
+        const { area, panel } = await measure(page);
+        return [
+          Math.round(panel.width),
+          Math.round(panel.height - area.height),
+          Math.round(panel.x + panel.width - (area.x + area.width)),
+        ];
+      })
+      .toEqual([320, 0, 0]);
+    await expect(close).toBeFocused();
+
+    await clickWithoutFocus('타입 필터 펼치기');
+    await expect.poll(() => sheetMismatches(page)).toEqual([]);
+    await expect(close).toBeFocused();
+  });
+
+  test('1100px: 목록에서 연 노드 상세 시트가 목록의 초점 항목을 가리지 않는다 (WD-1763)', async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = await openExplore(page, { width: 1100, height: 760 });
+    expect(await areaWidth(page)).toBeLessThan(600);
+
+    const list = page.getByTestId('instance-graph-node-list');
+    const items = list.locator('[data-graph-item]');
+    await items.first().focus();
+    await page.keyboard.press('Enter');
+    const drawer = page.getByTestId('node-detail-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(items.first()).toBeFocused();
+
+    // 주어진 요소의 아래변이 시트 윗변을 넘어선 px(겹치지 않으면 1 이하).
+    const overlap = async (target: typeof list) => {
+      const box = (await target.boundingBox())!;
+      return box.y + box.height - (await drawer.boundingBox())!.y;
+    };
+    await expect.poll(() => overlap(list)).toBeLessThanOrEqual(1);
+
+    for (let i = 1; i < graph.nodes.length; i += 1) await page.keyboard.press('ArrowDown');
+    await expect(items.last()).toBeFocused();
+    await expect.poll(() => overlap(items.last())).toBeLessThanOrEqual(1);
+  });
+
+  test('1100px: 목록 아래쪽 항목에서 열어 목록이 줄어도 초점 항목이 보이는 영역에 남는다 (WD-1763)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 시트가 뜨기 전에도 목록이 스크롤될 만큼 노드가 많은 그래프(31개 안팎).
+    await openExplore(page, { width: 1100, height: 760 }, createLargeOntologyGraph(0.01));
+    expect(await areaWidth(page)).toBeLessThan(600);
+
+    const items = page.getByTestId('instance-graph-node-list').locator('[data-graph-item]');
+    await items.first().focus();
+    await page.keyboard.press('End');
+    await expect(items.last()).toBeFocused();
+    await page.keyboard.press('Enter');
+    const drawer = page.getByTestId('node-detail-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(items.last()).toBeFocused();
+
+    // 초점 항목이 목록 스크롤 상자 밖으로 벗어난 px 와 시트를 침범한 px 중 큰 값(보이면 1 이하).
+    const hidden = () =>
+      items.last().evaluate((el) => {
+        const item = el.getBoundingClientRect();
+        const view = el.closest('ul')!.getBoundingClientRect();
+        const sheet = document.querySelector('[data-testid="node-detail-drawer"]')!.getBoundingClientRect();
+        return Math.max(view.top - item.top, item.bottom - view.bottom, item.bottom - sheet.top);
+      });
+    await expect.poll(hidden).toBeLessThanOrEqual(1);
   });
 });
 
