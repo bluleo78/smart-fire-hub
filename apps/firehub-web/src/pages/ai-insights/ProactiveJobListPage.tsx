@@ -28,6 +28,7 @@ import { isFocusDropped } from '@/lib/focus-lost';
 import { JobRow } from './components/JobRow';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
+import { useOpenJobTab } from './job-tab-nav';
 
 /**
  * @param active 화면에 보이는가 — 탭에 숨겨 둔(마운트 유지) 동안 false. 5초 폴링을 끈다(WD-1401).
@@ -35,6 +36,8 @@ import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
  */
 export default function ProactiveJobListPage({ active = true }: { active?: boolean } = {}) {
   const navigate = useNavigate();
+  // 토스트 버튼의 이동 — 화면을 떠난 뒤 눌려도 이탈 확인을 거치고 이력을 겹쳐 쌓지 않는다(WD-1799)
+  const openJobTab = useOpenJobTab();
   const { data: jobsData, isLoading, isPending, isFetching, isError, error, errorUpdatedAt, isPaused, refetch } = useProactiveJobs({
     polling: active,
     // 실행 중 작업이 없어도 60초마다 다시 조회해 다른 세션의 생성·삭제를 반영한다(WD-1608) — 숨긴 탭(active=false)은 돌지 않는다
@@ -110,7 +113,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
   const toggleLock = useJobToggleLock();
 
   // WD-1401: 행이 memo 라 핸들러는 렌더마다 새로 만들면 안 된다 — mutation 객체는 렌더마다 바뀌지만
-  // 그 안의 mutate/mutateAsync·navigate·toggleLock.run 은 안정 참조라 이것만 deps 로 쓴다.
+  // 그 안의 mutate/mutateAsync·navigate·openJobTab·toggleLock.run 은 안정 참조라 이것만 deps 로 쓴다.
   const { mutateAsync: disableAsync } = disableMutation;
   const { mutateAsync: updateAsync } = updateMutation;
   const { mutate: cloneMutate } = cloneMutation;
@@ -143,7 +146,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
         id: `clone-blocked-${job.id}`,
         action: {
           label: '편집',
-          onClick: () => navigate(`/ai-insights/jobs/${job.id}?tab=overview`, { state: { startEditing: true } }),
+          onClick: () => openJobTab(job.id, 'overview', { startEditing: true }),
         },
       });
       return;
@@ -155,7 +158,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
       },
       onError: (err) => handleApiError(err, '작업 복제에 실패했습니다.'),
     });
-  }, [navigate, cloneMutate]);
+  }, [navigate, openJobTab, cloneMutate]);
 
   const handleExecute = useCallback((e: React.MouseEvent, job: ProactiveJob) => {
     e.stopPropagation();
@@ -164,7 +167,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
         toast.success(`"${job.name}" 실행이 시작되었습니다.`, {
           action: {
             label: '결과 보기',
-            onClick: () => navigate(`/ai-insights/jobs/${job.id}?tab=executions`),
+            onClick: () => openJobTab(job.id, 'executions'),
           },
         });
       },
@@ -175,7 +178,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
           toast.error(extractApiError(err, '이미 실행 중인 작업입니다.'), {
             action: {
               label: '실행 이력',
-              onClick: () => navigate(`/ai-insights/jobs/${job.id}?tab=executions`),
+              onClick: () => openJobTab(job.id, 'executions'),
             },
           });
           return;
@@ -183,7 +186,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
         handleApiError(err, '실행에 실패했습니다.');
       },
     });
-  }, [navigate, executeMutate]);
+  }, [openJobTab, executeMutate]);
 
   // 조회 권한이 없으면(403) 「잠시 후 다시 시도」는 거짓 안내다 — 다시 시도해도 같으므로 권한 안내만 보인다 (WD-137).
   // 오류 분기보다 먼저 봐야 하고, early return 이라 쓰기 안내(readonlyNotice)도 함께 뜨지 않는다.
