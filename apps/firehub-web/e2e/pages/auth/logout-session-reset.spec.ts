@@ -10,8 +10,10 @@
  */
 import type { Page } from '@playwright/test';
 
+import { setupNewQueryEditorMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { expectUnsavedChangesDialogOpen, unsavedChangesDialog } from '../../fixtures/dialog.fixture';
 
 /** 로그인 화면에서 테스트 계정으로 로그인한다. */
 async function loginViaForm(page: Page) {
@@ -85,5 +87,48 @@ test.describe('로그아웃 후 다른 사용자 로그인 (WD-276)', { tag: '@p
     await loginViaForm(page);
     await expect(page).not.toHaveURL(/\/profile/);
     await expect(page.getByRole('heading', { name: '홈' })).toBeVisible();
+  });
+});
+
+test.describe('로그아웃의 이탈 확인 (WD-1800)', { tag: '@platform' }, () => {
+  test('편집 중 로그아웃은 묻고, 취소하면 남고 이탈하면 브라우저 확인 없이 로그인 화면으로 간다', async ({ authMockedPage: page }) => {
+    await setupNewQueryEditorMocks(page);
+    await mockApi(page, 'POST', '/api/v1/auth/logout', {});
+    let logoutRequests = 0;
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === '/api/v1/auth/logout') logoutRequests += 1;
+    });
+    // 브라우저(beforeunload) 확인 창이 뜨면 세고 받아들인다 — 앱의 확인 창 뒤에 또 뜨면 안 된다
+    let browserDialogs = 0;
+    page.on('dialog', (dialog) => {
+      browserDialogs += 1;
+      void dialog.accept();
+    });
+
+    await page.goto('/login');
+    await loginViaForm(page);
+    await page.waitForURL('/');
+    await page.goto('/analytics/queries/new');
+    await page.locator('.cm-content').click();
+    await page.keyboard.type('SELECT 1');
+    await expect(page.getByText('미저장 변경사항')).toBeVisible();
+
+    const guard = unsavedChangesDialog(page);
+    await page.getByText('테스트 사용자', { exact: true }).click();
+    await page.getByRole('menuitem', { name: '로그아웃' }).click();
+    await expectUnsavedChangesDialogOpen(page);
+    await guard.getByRole('button', { name: '취소' }).click();
+    await expect(guard).toBeHidden();
+    await expect(page).toHaveURL('/analytics/queries/new');
+    await expect(page.locator('.cm-content')).toContainText('SELECT 1');
+    expect(logoutRequests).toBe(0);
+
+    await page.getByText('테스트 사용자', { exact: true }).click();
+    await page.getByRole('menuitem', { name: '로그아웃' }).click();
+    await expectUnsavedChangesDialogOpen(page);
+    await guard.getByRole('button', { name: '이탈' }).click();
+    await expect(page.getByLabel('아이디 (이메일)')).toBeVisible();
+    expect(logoutRequests).toBe(1);
+    expect(browserDialogs).toBe(0);
   });
 });

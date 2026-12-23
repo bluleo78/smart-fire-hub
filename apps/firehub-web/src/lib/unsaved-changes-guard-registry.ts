@@ -22,6 +22,9 @@
  * 언마운트되지 않고, URL과 렌더 화면이 어긋나는 일도 없다.
  */
 
+/** 이 화면을 떠나는 동작(로그아웃·워크스페이스 전환). 요청과 하드 이동을 스스로 하고, 실패 안내도 스스로 한다. (WD-1800) */
+export type LeaveAction = () => Promise<unknown>;
+
 /** 현재 마운트된 페이지가 등록하는 가드 진입점 */
 export interface ActiveGuardEntry {
   /** 현재 dirty 상태 여부(최신 값을 매번 조회) */
@@ -41,6 +44,8 @@ export interface ActiveGuardEntry {
    * 가드가 직접 물어야 한다. true: 가드가 맡아 확인 창이 열려 있다(호출자는 이동하지 않는다). false: 이탈이 아니다.
    */
   interceptNavigation?: (to: string, state?: unknown) => boolean;
+  /** 이동 대신 실행할 동작을 맡는다 (WD-1800). true: 가드가 맡아 확인 창이 열려 있다. */
+  interceptAction?: (action: LeaveAction) => boolean;
 }
 
 // 여러 가드가 동시에 마운트될 수 있다(WD-1142) — 단일 칸이면 나중 등록이 앞 가드를 덮어쓰고, 그 해제가 앞 가드까지 지워
@@ -95,6 +100,41 @@ export function interceptGuardedNavigation(to: string, state?: unknown): boolean
   return pickInterceptingGuard()?.interceptNavigation?.(to, state) ?? false;
 }
 
+// (WD-1800) 「이탈」을 확정해 진행 중인 동작들 — 하나라도 있으면 가드도, 가드 밖의 beforeunload 도 막지 않는다.
+// 겹칠 수 있어(느린 전환 중에 로그아웃) 하나로 묶지 않는다 — 먼저 실패한 전환이 로그아웃의 이동 앞에서 가드를 켜면 안 된다.
+const confirmedLeaveActions = new Set<object>();
+
+/**
+ * (WD-1800) 확정한 동작이 끝난 뒤 가드를 다시 켜기까지 기다리는 시간(ms).
+ * 성공은 물론 거절(세션 만료·비밀번호 변경 필요)도 이미 하드 이동을 걸었을 수 있어, 그 이동의 beforeunload 가 지나가게 둔다.
+ * 그 뒤에도 문서가 살아 있으면(전환 거부, 이동 중지, 뒤로 가기 복원) 화면에 남은 것이다.
+ */
+export const LEAVE_ACTION_SETTLE_MS = 1000;
+
+/** 막을 가드가 있으면 확인 창에 맡기고, 없으면 바로 실행한다(거절은 삼킨다 — 안내는 동작의 몫). (WD-1800) */
+export function runGuardedAction(action: LeaveAction): void {
+  if (pickInterceptingGuard()?.interceptAction?.(action)) return;
+  // 이미 「이탈」을 확정한 동작이 진행 중이면 이 동작도 같은 이탈이다 — 앞 동작이 실패해도 이 이동을 막지 않게 함께 센다.
+  if (isLeaveActionConfirmed()) runConfirmedLeaveAction(action);
+  else void (async () => action())().catch(() => {});
+}
+
+/**
+ * 「이탈」 확정 뒤 가드가 부른다 (WD-1800). 끝나고 LEAVE_ACTION_SETTLE_MS 까지 isLeaveActionConfirmed() 는 true 다.
+ * 모든 가드가 이 값을 보므로 가드마다 끄고 켤 것이 없다 — 그때도 이 화면이 남아 있으면 저절로 다시 막는다(성공·거절·동기 throw 모두).
+ */
+export function runConfirmedLeaveAction(action: LeaveAction): void {
+  const token = {};
+  confirmedLeaveActions.add(token);
+  const settle = () => void setTimeout(() => confirmedLeaveActions.delete(token), LEAVE_ACTION_SETTLE_MS);
+  void (async () => action())().then(settle, settle);
+}
+
+/** 확정한 이탈 동작이 진행 중인지 (WD-1800). */
+export function isLeaveActionConfirmed(): boolean {
+  return confirmedLeaveActions.size > 0;
+}
+
 // (WD-1160) 떠남 표시를 건 차례 번호 — 되돌림 함수가 자기보다 새 확정이 없을 때만 동작하도록 구분한다.
 let leavingSeq = 0;
 
@@ -144,6 +184,8 @@ export function registerLeaveBlocker(isBlocking: () => boolean): () => void {
  * client.ts 의 만료 표식이 같은 화면의 배경 요청에 로그인 이동(=beforeunload 확인 창)을 되풀이할지 가르는 데 쓴다.
  */
 export function hasActiveLeaveGuard(): boolean {
+  // 「이탈」을 확정한 동작이 진행 중이면 어떤 조건도 막지 않는다 (WD-1800)
+  if (isLeaveActionConfirmed()) return false;
   // 페이지 가드가 등록됐고 dirty 인지(WD-1122)
   if ([...activeGuards].some((g) => g.isDirty())) return true;
   for (const isBlocking of leaveBlockers) {
@@ -175,6 +217,7 @@ export function bypassNextPopstateGuard(): () => void {
  */
 export function resetGuardRegistryForTest(): void {
   bypassNextPop = false;
+  confirmedLeaveActions.clear();
   activeGuards.clear();
   leaveBlockers.clear();
 }

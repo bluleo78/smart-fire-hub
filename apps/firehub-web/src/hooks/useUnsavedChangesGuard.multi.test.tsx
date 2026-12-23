@@ -4,7 +4,7 @@
  * 같은 화면에 가드가 둘 마운트돼(바깥 Page·안쪽 Editor) 모두 dirty 여도 이동 한 번에 확인은 한 번, 나중에 등록된 dirty 가드가
  * 묻는지 본다. 끝의 requestNavigate 묶음은 내 폼이 깨끗해도 다른 가드가 dirty 이면 그 가드가 묻는지 본다(WD-1160). 실제 레지스트리·전역 popstate 인터셉터를 쓰므로 레지스트리를 모킹하는 useUnsavedChangesGuard.test.tsx 와 파일을 나눴다.
  */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +12,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import {
   hasActiveLeaveGuard,
   installPopstateGuardInterceptor,
+  LEAVE_ACTION_SETTLE_MS,
+  resetGuardRegistryForTest,
+  runGuardedAction,
 } from '../lib/unsaved-changes-guard-registry';
+import { unloadBlocked } from '../test/screenAssertions';
 import { BACK_NOOP_REARM_MS, useUnsavedChangesGuard } from './useUnsavedChangesGuard';
 
 let stayed: string[] = [];
@@ -536,5 +540,118 @@ describe('requestNavigate 결과 — 가로챔 여부·열린 대상 유지·onL
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
     expect(reqLog.left).toEqual([]);
     expect(reqLog.stayed).toEqual(['A']);
+  });
+});
+
+describe('runGuardedAction — 로그아웃·워크스페이스 전환 같은 동작 (WD-1800)', () => {
+  // 「이탈」 확정 표시는 모듈 상태라 다음 시험에 남기지 않는다
+  afterEach(() => resetGuardRegistryForTest());
+
+  function request(action: () => Promise<unknown>) {
+    act(() => runGuardedAction(action));
+  }
+
+  /** 거절 뒤 하드 이동이 시작될 시간이 지나 가드가 다시 켜질 때까지 */
+  const untilRearmed = () => waitFor(() => expect(unloadBlocked()).toBe(true), { timeout: LEAVE_ACTION_SETTLE_MS * 3 });
+
+  async function choose(name: '이탈' | '취소') {
+    fireEvent.click(screen.getByRole('button', { name }));
+    await flushTimers();
+  }
+
+  it('dirty 면 묻고, 「이탈」이면 가드를 끈 채 한 번 실행하며 주소는 그대로다', async () => {
+    renderTwo(true, false);
+    let blockedAtRun: boolean | undefined;
+    const action = vi.fn(async () => {
+      blockedAtRun = unloadBlocked();
+    });
+    request(action);
+    expect(dialogs()).toHaveLength(1);
+    expect(action).not.toHaveBeenCalled();
+    await choose('이탈');
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(blockedAtRun).toBe(false);
+    expect(screen.getByTestId('where')).toHaveTextContent('/start');
+  });
+
+  it('「취소」면 실행하지 않고 가드가 남으며, 다음 동작만 실행된다', async () => {
+    renderTwo(true, false);
+    const first = vi.fn(async () => {});
+    request(first);
+    await choose('취소');
+    expect(first).not.toHaveBeenCalled();
+    expect(unloadBlocked()).toBe(true);
+    const second = vi.fn(async () => {});
+    request(second);
+    await choose('이탈');
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
+  });
+
+  it('동작이 거절되면 가드를 다시 켜 다음에 또 묻는다', async () => {
+    renderTwo(true, false);
+    const action = vi.fn(() => Promise.reject(new Error('403')));
+    request(action);
+    await choose('이탈');
+    expect(action).toHaveBeenCalledTimes(1);
+    await untilRearmed();
+    request(action);
+    expect(dialogs()).toHaveLength(1);
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+
+  it('dirty 가드가 둘이어도 한 번만 묻고, 「이탈」 뒤에는 어느 가드도 막지 않는다', async () => {
+    renderTwo(true, true);
+    request(async () => {});
+    expect(dialogs()).toHaveLength(1);
+    await choose('이탈');
+    expect(dialogs()).toHaveLength(0);
+    expect(hasActiveLeaveGuard()).toBe(false);
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('dirty 가드가 둘이고 거절되면 다시 막는다', async () => {
+    renderTwo(true, true);
+    request(() => Promise.reject(new Error('403')));
+    await choose('이탈');
+    await untilRearmed();
+    expect(hasActiveLeaveGuard()).toBe(true);
+  });
+
+  it('요청이 나가 있는 동안 이 화면으로 정착하는 popstate 가 와도 가드가 다시 켜지지 않고, 거절되면 켜진다', async () => {
+    const savedUrl = window.location.href;
+    window.history.replaceState(null, '', '/start');
+    try {
+      renderTwo(true, false);
+      let reject: (error: Error) => void = () => {};
+      request(() => new Promise((_resolve, r) => { reject = r; }));
+      await choose('이탈');
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      expect(unloadBlocked()).toBe(false);
+      expect(dialogs()).toHaveLength(0);
+      reject(new Error('403'));
+      await untilRearmed();
+    } finally {
+      window.history.replaceState(null, '', savedUrl);
+    }
+  });
+
+  it('「이탈」을 빠르게 두 번 눌러도 동작은 한 번이고 뒤로 가지 않는다', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    renderTwo(true, false);
+    const action = vi.fn(async () => {});
+    request(action);
+    // 창이 닫히는 동안 버튼이 남아 있는 실제 화면처럼 같은 버튼을 이어 누른다
+    const leave = screen.getByRole('button', { name: '이탈' });
+    act(() => {
+      leave.click();
+      leave.click();
+    });
+    await flushTimers();
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(back).not.toHaveBeenCalled();
+    back.mockRestore();
   });
 });

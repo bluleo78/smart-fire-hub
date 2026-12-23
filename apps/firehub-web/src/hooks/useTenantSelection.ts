@@ -17,6 +17,7 @@
 import { useCallback, useState } from 'react';
 
 import { handleApiError } from '../lib/api-error';
+import { runGuardedAction } from '../lib/unsaved-changes-guard-registry';
 import { useAuth } from './useAuth';
 
 export interface TenantSelection {
@@ -36,10 +37,13 @@ export function useTenantSelection(errorMessage: string): TenantSelection {
   const select = useCallback(
     (tenantId: number) => {
       if (pendingTenantId !== null) return;
-      setPendingTenantId(tenantId);
-      selectTenant(tenantId).catch((error: unknown) => {
-        handleApiError(error, errorMessage);
-        setPendingTenantId(null);
+      // 저장하지 않은 변경이 있으면 확인 창을 먼저 거친다 (WD-1800). 진행 표시는 확인 뒤에만 켠다 — 취소하면 목록이 잠기면 안 된다.
+      runGuardedAction(() => {
+        setPendingTenantId(tenantId);
+        return selectTenant(tenantId).catch((error: unknown) => {
+          handleApiError(error, errorMessage);
+          setPendingTenantId(null);
+        });
       });
     },
     [errorMessage, pendingTenantId, selectTenant]

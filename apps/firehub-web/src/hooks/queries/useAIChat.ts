@@ -11,7 +11,7 @@ import { buildScreenContext, type ScreenEntityKind, type ScreenNameLookup } from
 import { getInvalidationKeys } from '../../components/ai/widgets/invalidationMap';
 import { buildNavigationContext } from '../../components/ai/widgets/routes';
 import { extractApiError, isClientError, isForbiddenError, isNotFoundError } from '../../lib/api-error';
-import { registerLeaveBlocker } from '../../lib/unsaved-changes-guard-registry';
+import { isLeaveActionConfirmed, registerLeaveBlocker } from '../../lib/unsaved-changes-guard-registry';
 import type { AIAttachment, AIMessage, AISession, AIStreamEvent, CanvasLayout } from '../../types/ai';
 import { dashboardDetailKey } from './useAnalytics';
 import { datasetDetailKey } from './useDatasets';
@@ -213,6 +213,8 @@ export function useAIChat(options?: {
   useEffect(() => {
     if (!isStreaming && !isUploading) return;
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      // (WD-1800) 「이탈」을 확정한 로그아웃·전환의 하드 이동은 다시 묻지 않는다.
+      if (isLeaveActionConfirmed()) return;
       e.preventDefault();
       e.returnValue = '';
     };

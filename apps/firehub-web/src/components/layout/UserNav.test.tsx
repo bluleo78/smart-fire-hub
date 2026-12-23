@@ -8,16 +8,21 @@ import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { ThemeProvider } from 'next-themes';
 import { Route, Routes } from 'react-router-dom';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { resetClientStateForTest } from '@/api/client';
-import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
+import { AuthProvider } from '@/hooks/AuthContext';
+import { resetGuardRegistryForTest } from '@/lib/unsaved-changes-guard-registry';
+import { AfterBoot, captureRequests, expectNoRequest, renderCommon, resetAuthGlobals } from '@/pages/commonTest.test-helpers';
+import { GuardedScreen } from '@/test/GuardedScreen';
 import { renderScreen } from '@/test/renderScreen';
+import { findGuardDialog } from '@/test/screenAssertions';
 
 import { UserNav } from './UserNav';
 
 afterEach(() => {
-  resetClientStateForTest();
+  resetAuthGlobals();
+  resetGuardRegistryForTest();
+  vi.restoreAllMocks();
   localStorage.clear();
   document.documentElement.className = '';
 });
@@ -76,17 +81,6 @@ describe('테마 모드 버튼 접근성 (#369)', () => {
   });
 });
 
-/** 실제 가드를 쓰는 폼 화면 — 메모 칸은 비제어라 화면이 남아 있어야 입력값도 남는다 */
-function GuardedScreen({ dirty }: { dirty: boolean }) {
-  const { dialog } = useUnsavedChangesGuard(dirty);
-  return (
-    <>
-      <input aria-label="메모" />
-      {dialog}
-    </>
-  );
-}
-
 describe('사용자 메뉴 이동의 이탈 확인 (WD-1787)', () => {
   const ITEMS = [
     ['프로필', '/profile'],
@@ -113,8 +107,6 @@ describe('사용자 메뉴 이동의 이탈 확인 (WD-1787)', () => {
     await clickUserMenu(user);
     await user.click(await screen.findByRole('menuitem', { name }));
   }
-
-  const findGuardDialog = () => screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' });
 
   it('저장하지 않은 변경이 있으면 확인 창을 띄우고, 취소하면 화면·편집이 남고 다시 골라 이탈하면 그 화면으로 간다', async () => {
     const { user, location } = renderWithForm(true);
@@ -161,5 +153,55 @@ describe('사용자 메뉴 이동의 이탈 확인 (WD-1787)', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(location()).toBe('/profile');
     expect(screen.getByRole('textbox', { name: '메모' })).toHaveValue('작성 중');
+  });
+});
+
+describe('로그아웃의 이탈 확인 (WD-1800)', () => {
+  /** 실제 AuthProvider(부팅 갱신) 위에 사용자 메뉴와 폼 화면을 올린다 */
+  function renderLogout(dirty: boolean) {
+    localStorage.setItem('hasSession', 'true');
+    const replace = vi.spyOn(window.location, 'replace').mockImplementation(() => {});
+    const logout = captureRequests('post', '/auth/logout');
+    const view = renderCommon(
+      <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+        <AuthProvider>
+          <AfterBoot>
+            <UserNav />
+            <GuardedScreen dirty={dirty} />
+          </AfterBoot>
+        </AuthProvider>
+      </ThemeProvider>,
+      { path: '/form', handlers: [logout.handler] },
+    );
+    return { ...view, replace, logout };
+  }
+
+  async function pickLogout(user: UserEvent) {
+    await user.click(await screen.findByRole('button', { name: /테스트 사용자/ }));
+    await user.click(await screen.findByRole('menuitem', { name: '로그아웃' }));
+  }
+
+  it('편집 중 로그아웃은 묻고, 취소하면 로그아웃 요청 없이 편집이 남으며, 다시 골라 이탈하면 로그아웃한다', async () => {
+    const { user, replace, logout } = renderLogout(true);
+    await user.type(await screen.findByRole('textbox', { name: '메모' }), '작성 중');
+
+    await pickLogout(user);
+    await user.click(within(await findGuardDialog()).getByRole('button', { name: '취소' }));
+    await expectNoRequest(logout.calls);
+    expect(replace).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: '메모' })).toHaveValue('작성 중');
+
+    await pickLogout(user);
+    await user.click(within(await findGuardDialog()).getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/login'));
+    expect(logout.calls).toHaveLength(1);
+  });
+
+  it('변경이 없으면 묻지 않고 바로 로그아웃한다', async () => {
+    const { user, replace, logout } = renderLogout(false);
+    await pickLogout(user);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/login'));
+    expect(logout.calls).toHaveLength(1);
   });
 });
