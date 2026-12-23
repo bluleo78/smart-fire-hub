@@ -1062,11 +1062,17 @@ class ReviewItemServiceTest {
   // ── WD-1695 처리 불가 판정 ─────────────────────────────────────────────
 
   private static ReviewItemRecord item(long id, String type, String payloadJson) {
+    return item(id, type, payloadJson, 99L, null);
+  }
+
+  /** 데이터셋 id·이름을 지정하는 오버로드 — 미연결 판정 문구 확인용(WD-1770). */
+  private static ReviewItemRecord item(
+      long id, String type, String payloadJson, Long datasetId, String datasetName) {
     return new ReviewItemRecord(
         id,
         type,
         "pending",
-        99L,
+        datasetId,
         null,
         null,
         null,
@@ -1074,7 +1080,7 @@ class ReviewItemServiceTest {
         null,
         null,
         LocalDateTime.now(),
-        null);
+        datasetName);
   }
 
   private static GraphMutationClient.TargetCheckResult missing(
@@ -1092,7 +1098,14 @@ class ReviewItemServiceTest {
           + "\"subjectName\":\"대구 서구\",\"objectName\":\"대구 동구\"}";
 
   private void pending(ReviewItemRecord... rows) {
+    // 목록 판정 테스트는 데이터셋 99 가 온톨로지에 연결된 것을 전제로 한다(WD-1770).
+    bound();
     when(repo.findByStatus(eq("pending"), any(), any(), any(), any())).thenReturn(List.of(rows));
+  }
+
+  /** 데이터셋 99 를 온톨로지 5 에 연결한다 — 스텁하지 않으면 미연결로 판정된다. */
+  private void bound() {
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
   }
 
   @Test
@@ -1620,6 +1633,7 @@ class ReviewItemServiceTest {
 
   @Test
   void list_checkTargets_budgetSpent_laterBatchesSkipped() {
+    bound();
     // 시간 예산을 0 으로 두면 첫 묶음 뒤에 멈춘다 — 느린 ai-agent 가 목록을 오래 붙잡지 않게(WD-1695).
     org.springframework.test.util.ReflectionTestUtils.setField(
         service, "targetCheckBudgetNanos", 0L);
@@ -1634,6 +1648,7 @@ class ReviewItemServiceTest {
 
   @Test
   void approve_targetMissing409_messageUsesDisplayName() {
+    bound();
     when(repo.findById(1L)).thenReturn(Optional.of(item(1L, "synonym_merge", SYN)));
     Mockito.doThrow(
             new GraphMutationClient.GraphTargetMissingException("엔티티 key=1:가평 물류창고 가 그래프에 없습니다"))
@@ -1651,6 +1666,7 @@ class ReviewItemServiceTest {
 
   @Test
   void approve_targetMissing_recheckFails_genericMessage() {
+    bound();
     when(repo.findById(1L)).thenReturn(Optional.of(item(1L, "synonym_merge", SYN)));
     Mockito.doThrow(new GraphMutationClient.GraphTargetMissingException("key=1:x"))
         .when(mutationClient)
@@ -1671,6 +1687,7 @@ class ReviewItemServiceTest {
 
   @Test
   void list_checkTargets_entityNameTooLong_blockedReason() {
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn("Place");
     pending(item(1L, "entity_extraction", entityPayload("가".repeat(501))));
 
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
@@ -1681,6 +1698,7 @@ class ReviewItemServiceTest {
 
   @Test
   void list_checkTargets_entityNameWithinLimitAfterCollapse_noReason() {
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn("Place");
     // 원문은 500자를 넘지만 NBSP·전각 공백 묶음을 한 칸으로 접으면 250 + 1 + 249 = 500자다.
     String name = "가".repeat(250) + "\u00A0".repeat(30) + "\u3000".repeat(20) + "나".repeat(249);
     pending(item(1L, "entity_extraction", entityPayload(name)));
@@ -1754,6 +1772,7 @@ class ReviewItemServiceTest {
   @ParameterizedTest
   @ValueSource(strings = {"\\u001C", "\\u001D", "\\u001E", "\\u001F"})
   void list_checkTargets_entityNameEndingWithSeparatorControl_countsIt(String jsonEscape) {
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn("Place");
     pending(item(1L, "entity_extraction", entityPayload("가".repeat(500) + jsonEscape)));
 
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
@@ -1763,10 +1782,92 @@ class ReviewItemServiceTest {
   // 앞뒤의 JS 공백(NBSP·U+FEFF·전각)은 이름 길이에 세지 않는지 본다.
   @Test
   void list_checkTargets_entityNameWithOuterJsSpaces_notCounted() {
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn("Place");
     String name = "\u00A0\uFEFF\u3000" + "가".repeat(500) + "\u00A0";
     pending(item(1L, "entity_extraction", entityPayload(name)));
 
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+  }
+
+  // ── WD-1770 온톨로지 미연결 데이터셋 ─────────────────────────────────────
+
+  private static final String UNBOUND_REASON =
+      "「미연결데이터셋」 데이터셋(번호 99)은(는) 온톨로지에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.";
+
+  // 미연결이면 네 종류 모두 승인이 409 이므로 목록에서 처리 불가로 알리고, 그래프는 묻지 않는다.
+  @Test
+  void list_checkTargets_unboundDataset_allTypesBlocked() {
+    pending(
+        item(1L, "synonym_merge", SYN, 99L, "미연결데이터셋"),
+        item(2L, "property_normalization", PROP, 99L, "미연결데이터셋"),
+        item(3L, "entity_extraction", entityPayload("송도 창고"), 99L, "미연결데이터셋"),
+        item(4L, "relation_extraction", REL, 99L, "미연결데이터셋"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(res).hasSize(4).extracting(r -> r.blockedReason()).containsOnly(UNBOUND_REASON);
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  // 데이터셋 이름을 읽지 못하면 번호로 안내한다.
+  @Test
+  void list_checkTargets_unboundDataset_withoutName_usesNumber() {
+    pending(item(1L, "synonym_merge", SYN, 99L, null), item(2L, "synonym_merge", SYN, 99L, "  "));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(res)
+        .hasSize(2)
+        .allSatisfy(
+            r ->
+                assertThat(r.blockedReason())
+                    .startsWith("데이터셋 99")
+                    .endsWith(UNBOUND_REASON.substring(UNBOUND_REASON.indexOf("은(는)"))));
+  }
+
+  @Test
+  void list_checkTargets_unboundAndBoundMixed_onlyBoundAsked() {
+    pending(
+        item(1L, "synonym_merge", SYN, 99L, "미연결데이터셋"),
+        item(2L, "synonym_merge", SYN, 77L, "연결데이터셋"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+    when(datasetOntologyRepository.findOntologyIdByDataset(77L)).thenReturn(Optional.of(6L));
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(res.get(0).blockedReason()).isEqualTo(UNBOUND_REASON);
+    assertThat(res.get(1).blockedReason()).isNull();
+    assertThat(capturedRequests())
+        .extracting(GraphMutationClient.TargetCheckRequest::ref)
+        .containsExactly("2");
+  }
+
+  // 승인은 연결 여부에서 먼저 거절되므로 이름 길이보다 미연결 사유가 먼저다.
+  @Test
+  void list_checkTargets_unboundEntityNameTooLong_unboundReasonFirst() {
+    pending(item(1L, "entity_extraction", entityPayload("가".repeat(501)), 99L, "미연결데이터셋"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo(UNBOUND_REASON);
+  }
+
+  // 연결하면 처리할 수 있으므로 거부를 권하지 않는다.
+  @Test
+  void approve_targetMissing409_datasetUnbound_noRejectHint() {
+    when(repo.findById(1L)).thenReturn(Optional.of(item(1L, "synonym_merge", SYN, 99L, "미연결데이터셋")));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+    Mockito.doThrow(new GraphMutationClient.GraphTargetMissingException("key=1:x"))
+        .when(mutationClient)
+        .mergeEntities(any(), any(), any(), any());
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(UNBOUND_REASON)
+        .hasMessageNotContaining("거부");
   }
 
   // --- helpers ---

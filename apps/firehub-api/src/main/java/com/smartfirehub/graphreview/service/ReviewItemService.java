@@ -64,6 +64,10 @@ public class ReviewItemService {
    */
   private long targetCheckBudgetNanos = java.time.Duration.ofSeconds(10).toNanos();
 
+  /** 온톨로지 미연결 사유의 꼬리(WD-1770) — ai-agent 의 409 문구와 같다. 연결하면 처리할 수 있는 항목이라 이 사유에는 거부 권유를 붙이지 않는다. */
+  static final String UNBOUND_SUFFIX =
+      "은(는) 온톨로지에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.";
+
   /** 거부로 정리하라는 안내 — 사유 뒤에 붙인다. */
   private static final String REJECT_HINT = ". 거부로 정리해 주세요.";
 
@@ -398,6 +402,8 @@ public class ReviewItemService {
   /**
    * pending 앞 {@link #TARGET_CHECK_LIMIT}건의 「처리 불가」 사유를 구한다(항목 id → 사유, 사유 없는 항목은 빠진다).
    *
+   * <p>온톨로지에 연결되지 않은 데이터셋의 항목은 DB 조회만으로 먼저 판정하고 ai-agent 에 묻지 않는다(WD-1770).
+   *
    * <p>지식 모델 정의 삭제(관계·엔티티 타입)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
    * 묻기가 실패하면 그 묶음의 판정만 빼고 뒤 묶음은 계속 묻는다 — 판정은 덤이라 목록 자체는 막지 않는다. 시간 예산을 넘기면 뒤 묶음은 묻지 않는다. 엔티티 이름 길이는
    * 묻지 않고 여기서 바로 본다(WD-1727).
@@ -416,7 +422,12 @@ public class ReviewItemService {
       Optional<Long> ontologyId =
           ontologyByDataset.computeIfAbsent(
               row.datasetId(), datasetOntologyRepository::findOntologyIdByDataset);
-      String deleted = deletedDefinitionReason(row, p, ontologyId, definitionExists);
+      // 온톨로지 미연결이면 네 종류 모두 승인이 409 다 — 다른 사유보다 먼저 알리고 ai-agent 에 묻지 않는다(WD-1770).
+      if (ontologyId.isEmpty()) {
+        reasons.put(row.id(), datasetUnbound(row));
+        continue;
+      }
+      String deleted = deletedDefinitionReason(row, p, ontologyId.get(), definitionExists);
       if (deleted != null) {
         reasons.put(row.id(), deleted);
         continue;
@@ -450,8 +461,8 @@ public class ReviewItemService {
         var entry = byRef.get(res.ref());
         if (entry == null) continue;
         ReviewItemRecord row = entry.getKey();
-        Optional<Long> ontologyId =
-            ontologyByDataset.getOrDefault(row.datasetId(), Optional.empty());
+        // 미연결 항목은 위에서 걸러 요청에 넣지 않았으므로 여기 오는 항목은 늘 연결돼 있다.
+        long ontologyId = ontologyByDataset.get(row.datasetId()).orElseThrow();
         String reason = missingReason(row, entry.getValue(), res, ontologyId, pending);
         if (reason != null) reasons.put(row.id(), reason);
       }
@@ -466,9 +477,7 @@ public class ReviewItemService {
 
   /** 지식 모델에서 관계·엔티티 타입 정의가 삭제된 항목의 사유 — 해당 없으면 null. 그래프는 보지 않는다. */
   private String deletedDefinitionReason(
-      ReviewItemRecord row, JsonNode p, Optional<Long> ontologyId, Map<String, Boolean> exists) {
-    if (ontologyId.isEmpty()) return null;
-    long oid = ontologyId.get();
+      ReviewItemRecord row, JsonNode p, long oid, Map<String, Boolean> exists) {
     if (RELATION.equals(row.itemType()) && p.hasNonNull("relationId")) {
       long relationId = p.path("relationId").asLong(0L);
       boolean found =
@@ -485,6 +494,16 @@ public class ReviewItemService {
       if (!found) return typeDeleted(p.path("entityType").asString(""));
     }
     return null;
+  }
+
+  /** 온톨로지 미연결 사유(WD-1770) — 데이터셋 이름을 읽지 못했으면 번호로 안내한다. */
+  private static String datasetUnbound(ReviewItemRecord row) {
+    String name = row.datasetName();
+    String dataset =
+        name == null || name.isBlank()
+            ? "데이터셋 " + row.datasetId()
+            : "「" + name + "」 데이터셋(번호 " + row.datasetId() + ")";
+    return dataset + UNBOUND_SUFFIX;
   }
 
   private static String typeDeleted(String typeName) {
@@ -558,7 +577,7 @@ public class ReviewItemService {
       ReviewItemRecord row,
       JsonNode p,
       GraphMutationClient.TargetCheckResult res,
-      Optional<Long> ontologyId,
+      long ontologyId,
       PendingEntities pending) {
     // 없는 대상을 화면 이름으로 둘로 나눈다 — 대기 중인 엔티티 항목이 만들 노드(waiting)와 그렇지 않은 노드(gone)
     List<String> gone = new ArrayList<>();
@@ -611,15 +630,13 @@ public class ReviewItemService {
     }
 
     /** 동의어 항목의 한쪽(타입 이름, 이름)을 대기 엔티티가 만드는가. */
-    boolean hasName(Optional<Long> ontologyId, String entityType, String name) {
-      if (ontologyId.isEmpty()) return false;
+    boolean hasName(long ontologyId, String entityType, String name) {
       if (keys == null) keys = load();
-      return keys.contains(key(ontologyId.get(), entityType, name));
+      return keys.contains(key(ontologyId, entityType, name));
     }
 
     /** 속성·관계 항목이 가리키는 그래프 키의 노드를 대기 엔티티가 만드는가. 키 형식을 못 읽거나 타입이 없으면 false. */
-    boolean hasKey(Optional<Long> ontologyId, String graphKey) {
-      if (ontologyId.isEmpty()) return false;
+    boolean hasKey(long ontologyId, String graphKey) {
       int colon = graphKey.indexOf(':');
       if (colon <= 0) return false;
       long typeId;
@@ -628,7 +645,7 @@ public class ReviewItemService {
       } catch (NumberFormatException e) {
         return false; // 옛 형식 키(`Vehicle:x`)는 타입 id 가 없어 맞출 수 없다
       }
-      Optional<String> typeName = typeName(ontologyId.get(), typeId);
+      Optional<String> typeName = typeName(ontologyId, typeId);
       return typeName.isPresent()
           && hasName(ontologyId, typeName.get(), graphKey.substring(colon + 1));
     }
@@ -735,6 +752,8 @@ public class ReviewItemService {
       log.info("[review-items] 승인 대상 노드 없음(항목 {}): {}", id, e.getMessage());
       // 대기 중인 엔티티를 먼저 승인하면 처리되는 항목에는 거부를 권하지 않는다(WD-1695 리뷰 후속).
       String reason = recheckReason(id);
+      // 온톨로지 미연결은 연결하면 처리할 수 있어 거부를 권하지 않고 사유 그대로 알린다(WD-1770).
+      if (reason.endsWith(UNBOUND_SUFFIX)) throw new IllegalStateException(reason);
       throw new IllegalStateException(
           reason.startsWith(WAITING_PREFIX) ? reason + "." : reason + REJECT_HINT);
     }
