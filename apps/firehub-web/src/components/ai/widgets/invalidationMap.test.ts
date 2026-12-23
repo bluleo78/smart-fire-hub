@@ -108,3 +108,47 @@ describe('graphrag_bind_ontology 무효화 (WD-1770)', () => {
     }
   });
 });
+
+describe('검수·매핑 도구 무효화 (WD-1794)', () => {
+  const REVIEW = ['reviewItems', 'pending', 'all'];
+  const GRAPH = ['ontology', 'graph', 2];
+  const SCHEMA = ['ontology', 2];
+  const MAPPING = ['datasets', 5, 'mapping'];
+  const USAGE = ['ontology-mapping-usage', 2];
+  const DETAIL = ['datasets', 5];
+  const OTHER_MAPPING = ['datasets', 6, 'mapping'];
+  const SEED = [REVIEW, GRAPH, SCHEMA, MAPPING, USAGE, DETAIL, OTHER_MAPPING];
+
+  /** SEED 전체를 훑어, 낡음 표시를 받은 캐시가 기대한 것과 정확히 같은지 본다 */
+  async function expectOnly(tool: string, input: Record<string, unknown> | undefined, expected: unknown[][]) {
+    const isInvalidated = await invalidatedAfter(`mcp__firehub__${tool}`, input, SEED);
+    expect(SEED.filter((key) => isInvalidated(key))).toEqual(expected);
+  }
+
+  it('승인은 검수 목록과 그래프만 무효화한다', async () => {
+    await expectOnly('graphrag_approve_review_item', { id: 9 }, [REVIEW, GRAPH]);
+  });
+
+  it('거부는 검수 목록만 무효화한다 — 그래프는 바뀌지 않으니 다시 받지 않는다', async () => {
+    await expectOnly('graphrag_reject_review_item', { id: 9 }, [REVIEW]);
+  });
+
+  it('추론은 그 데이터셋의 매핑과 사용처만 무효화한다(id 는 숫자·숫자 문자열 모두)', async () => {
+    for (const datasetId of [5, '5']) {
+      await expectOnly('graphrag_infer_mapping', { datasetId }, [MAPPING, USAGE]);
+    }
+  });
+
+  it('활성화는 그 데이터셋의 매핑만 무효화한다(id 는 숫자·숫자 문자열 모두)', async () => {
+    for (const datasetId of [5, '5']) {
+      await expectOnly('graphrag_activate_mapping', { datasetId }, [MAPPING]);
+    }
+  });
+
+  it('데이터셋 id 를 모르면 모든 데이터셋 캐시로 넓혀 낡은 매핑을 남기지 않는다', async () => {
+    for (const input of [undefined, { datasetId: 'abc' }]) {
+      await expectOnly('graphrag_infer_mapping', input, [MAPPING, USAGE, DETAIL, OTHER_MAPPING]);
+      await expectOnly('graphrag_activate_mapping', input, [MAPPING, DETAIL, OTHER_MAPPING]);
+    }
+  });
+});
