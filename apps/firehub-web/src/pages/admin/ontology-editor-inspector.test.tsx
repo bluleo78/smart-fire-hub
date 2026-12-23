@@ -1047,3 +1047,49 @@ describe('온톨로지 편집기 — 인스펙터 오류 role=alert(WD-1683)', (
     expect(field('관계명')).toHaveAttribute('aria-describedby', alert.id);
   });
 });
+
+// WD-1780: 속성 칸은 값이 차 있어도 무엇인지 알 수 있게 보이는 라벨을 둔다.
+describe('온톨로지 편집기 — 속성 칸의 보이는 라벨(WD-1780)', () => {
+  /** 루트 안의 보이는 라벨 글자가 LABEL 요소이고, htmlFor 가 가리키는 컨트롤이 그 접근 이름의 컨트롤인지 본다. */
+  const expectLabelled = (root: HTMLElement, text: string, controlId: string, accessibleName: string) => {
+    // 필수 칸 라벨은 별표(RequiredMark)가 붙으므로 끝의 별표를 떼고 견준다.
+    const label = within(root).getByText((_, el) => el?.tagName === 'LABEL' && el.textContent?.replace(/\s*\*$/, '') === text);
+    expect(label).toHaveAttribute('for', controlId);
+    const control = document.getElementById(controlId);
+    expect(control).toBe(within(root).getByLabelText(accessibleName));
+    expect(control).toHaveAttribute('aria-label', accessibleName);
+  };
+
+  it('속성 행과 새 속성 폼의 네 칸은 라벨과 이어지고 placeholder 를 쓰지 않는다', async () => {
+    const properties = [
+      { id: 11, name: '피해액', description: '재산 피해', dataType: 'number' as const, unit: '원' },
+      { id: 12, name: '발생일', description: '', dataType: 'date' as const, unit: null },
+    ];
+    const base = createOntologySchema();
+    const schema = { ...base, entities: base.entities.map((e) => (e.id === 4 ? { ...e, properties } : e)) };
+    await openEntity(4, [], { schemas: { 1: schema } });
+
+    const roots: HTMLElement[] = [];
+    for (const { id } of properties) {
+      const row = screen.getByTestId(`property-row-${id}`);
+      expectLabelled(row, '이름', `property-name-${id}`, 'Damage 속성 이름');
+      expectLabelled(row, '타입', `property-type-${id}`, 'Damage 속성 타입');
+      expectLabelled(row, '단위', `property-unit-${id}`, 'Damage 속성 단위');
+      expectLabelled(row, '설명', `property-description-${id}`, 'Damage 속성 설명');
+      roots.push(row);
+    }
+
+    const form = screen.getByTestId('add-property-form');
+    expectLabelled(form, '이름', 'new-property-name', '새 속성 이름');
+    expectLabelled(form, '타입', 'new-property-type', '새 속성 타입');
+    expectLabelled(form, '단위(선택)', 'new-property-unit', '새 속성 단위');
+    expectLabelled(form, '설명(선택)', 'new-property-description', '새 속성 설명');
+    roots.push(form);
+
+    for (const root of roots) {
+      // 필수인 이름 칸만 aria-required 를 갖는다
+      expect(within(root).getByLabelText(/속성 이름$/)).toHaveAttribute('aria-required', 'true');
+      for (const input of root.querySelectorAll('input')) expect(input).not.toHaveAttribute('placeholder');
+    }
+  });
+});
