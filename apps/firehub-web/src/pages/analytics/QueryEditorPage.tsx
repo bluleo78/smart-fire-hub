@@ -1,5 +1,5 @@
 import { autocompletion, completionKeymap } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { defaultKeymap, historyKeymap } from '@codemirror/commands';
 import { MySQL, PostgreSQL, sql } from '@codemirror/lang-sql';
 import { searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState } from '@codemirror/state';
@@ -72,8 +72,9 @@ import { useIsOwner } from '../../hooks/useIsOwner';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useRouteRemount } from '../../hooks/useRouteRemount';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { extractApiError, handleApiError, handleApiErrorAsync, isDuplicateName, isEditConflict } from '../../lib/api-error';
+import { extractApiError, handleApiError, handleApiErrorAsync, isDuplicateName, isEditConflict, isUserSwitchedError } from '../../lib/api-error';
 import { readableOneDark } from '../../lib/codemirror-contrast';
+import { externallySyncedHistory, isExternalSync, replaceDocFromOutside } from '../../lib/codemirror-external-sync';
 import { editorFocusRing } from '../../lib/codemirror-focus';
 import { downloadBlob, filenameFromContentDisposition, localDateStamp } from '../../lib/download';
 import { parseRouteId } from '../../lib/route-id';
@@ -146,7 +147,7 @@ function AnalyticsSqlEditor({
         languageCompartmentRef.current.of(sql({ dialect: codeMirrorDialect(dialect), schema })),
         // WD-1558: oneDark 주석 색 대비 보정 포함
         readableOneDark,
-        history(),
+        externallySyncedHistory,
         autocompletion(),
         // WD-420: 실제 입력 요소(.cm-content, role=textbox)에 이름이 없어 스크린리더가 「편집 가능한 텍스트」로만 읽는다.
         EditorView.contentAttributes.of({ 'aria-label': 'SQL 쿼리 편집' }),
@@ -159,7 +160,8 @@ function AnalyticsSqlEditor({
           ...searchKeymap,
         ]),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          // 부모의 값을 넣은 변경은 사용자 편집이 아니다(WD-1761)
+          if (update.docChanged && !isExternalSync(update)) {
             onChangeRef.current(update.state.doc.toString());
           }
         }),
@@ -221,16 +223,10 @@ function AnalyticsSqlEditor({
     });
   }, [dialect, schema]);
 
-  // Sync external value changes (e.g. when loading a saved query)
+  // 부모의 value 를 편집기에 맞춘다. 저장본 반영은 applySavedQuery 가 바로 넣고, 여기는 편집기가 아직 없었던 때 등의 대비다
   useEffect(() => {
     const view = viewRef.current;
-    if (!view) return;
-    const currentDoc = view.state.doc.toString();
-    if (currentDoc !== value) {
-      view.dispatch({
-        changes: { from: 0, to: currentDoc.length, insert: value },
-      });
-    }
+    if (view) replaceDocFromOutside(view, value);
   }, [value]);
 
   return <div ref={containerRef} />;
@@ -553,13 +549,26 @@ function executionFailureResult(error: unknown, fallback: string): AnalyticsQuer
   };
 }
 
+/** 서버 쿼리를 저장 창의 입력값으로 옮긴다 */
+function toSaveForm(query: SavedQuery) {
+  return {
+    name: query.name,
+    description: query.description ?? '',
+    // WD-889: 옛 공백 폴더("  ")는 고를 항목이 없어 폴더 칸이 빈 채로 보이므로 「폴더 없음」('')으로 읽는다
+    folder: hasFolder(query.folder) ? query.folder : '',
+    isShared: query.isShared,
+  };
+}
+
 /**
  * 쿼리 편집 화면 — 다른 쿼리로 옮기면 본문을 다시 마운트해 앞 쿼리의 편집·충돌 창·늦은 응답을 이어받지 않는다(WD-1746).
+ * 본문은 `?sql=` 을 첫 마운트에만 읽으므로, 그 값이 바뀌어도 다시 마운트해 새 SQL 을 보인다(WD-1761, 차트 빌더와 같은 방식).
  * 새 쿼리 저장·복제 직후의 이동은 같은 작업의 연속이라 keepFor 로 예외를 둔다(실행 결과 유지, useRouteRemount 참고).
  */
 export default function QueryEditorPage() {
   const { id } = useParams<{ id: string }>();
-  const { key, keepFor } = useRouteRemount(id ?? 'new', id);
+  const [searchParams] = useSearchParams();
+  const { key, keepFor } = useRouteRemount(`${id ?? 'new'}|${searchParams.get('sql') ?? ''}`, id);
   return <QueryEditorContent key={key} onCreated={keepFor} />;
 }
 
@@ -614,19 +623,26 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   const sidebarOpen = sidebarChoice ?? !isNarrow;
 
   // 사용자 상호작용 후 변경 여부 추적 (이슈 #57)
-  // - 초기 로드(savedQuery로부터 setState)는 변경으로 간주하지 않기 위해 핸들러에서 명시적으로 markDirty()를 호출
-  // - SQL 텍스트 변경(에디터 입력) 또는 저장 폼 필드 변경(이름/설명/폴더/공유) 시 dirty=true
+  // - 초기 로드(savedQuery로부터 setState)는 변경이 아니므로 사용자 입력 핸들러에서만 markDirty()를 호출
+  // - SQL 텍스트 변경(에디터 입력)만 dirty=true — 저장 창 입력은 재조회 보호용 formEditedRef 로 따로 센다
   const [isDirty, setIsDirty] = useState(false);
 
   // 미저장 변경사항 이탈 가드 (#639) — 사이드바 링크(<a> 클릭)·브라우저 뒤로가기·탭 닫기/새로고침을
   // 모두 포괄하는 공용 훅으로 교체. 기존에는 "목록으로 돌아가기" 버튼 전용 수동 가드만 있어
   // 사이드바 네비게이션 등 다른 이탈 경로가 경고 없이 뚫려 있었다.
-  const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(isDirty);
+  const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(isDirty, {
+    // `?sql=` 만 바뀌는 링크도 본문을 다시 마운트해 편집을 버리므로 이탈로 묻는다(WD-1761)
+    interceptSamePathSearch: true,
+  });
 
-  // CodeMirror 외부 sync(초기 로드)로 인한 onChange를 사용자 입력과 구분하기 위한 플래그.
-  // - savedQuery 로드 시 setSql → CodeMirror sync useEffect → updateListener → onChange 발화.
-  //   이때 markDirty가 호출되면 안 되므로 ignoreNextChange를 true로 세팅한다.
-  const ignoreNextChangeRef = useRef(false);
+  // 저장하지 않은 편집이 있는지(WD-1761) — 재조회가 화면을 덮어도 되는지 판정한다. isDirty 와 달리 남의 쿼리의 편집도 센다.
+  // SQL 은 사용자 편집마다 번호를 올리고, 서버 내용과 맞춘 시점의 번호와 다르면 편집이 있는 것이다.
+  const sqlEditSeqRef = useRef(0);
+  const cleanSeqRef = useRef(0);
+  // 저장 창 입력(이름·설명·폴더·공유)을 고쳤는가 — 창을 열고 닫거나 서버 내용으로 채우면 되돌린다
+  const formEditedRef = useRef(false);
+  /** 저장하지 않은 SQL 편집이 있는가 */
+  const hasSqlEdits = useCallback(() => sqlEditSeqRef.current !== cleanSeqRef.current, []);
 
   // 조회 결과 전체 — 조회 실패 화면(ResourceEntryFailure)이 오류·재조회 진행·실패 시각을 함께 쓴다 (WD-1228)
   const savedQueryResult = useSavedQuery(queryId);
@@ -685,12 +701,18 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   useInvalidateListsOnEntryNotFound({ isLoadingError: isQueryLoadingError, error: queryFetchError }, SAVED_QUERY_LIST_KEY);
 
   /**
-   * 지금 편집기 내용의 기준 버전 — 그 내용을 불러온(또는 저장한) 시점의 서버 updatedAt(WD-364 낙관적 잠금).
+   * 지금 화면 내용의 기준본 — 그 내용을 불러온(또는 저장한) 서버 쿼리. updatedAt 이 낙관적 잠금의 기준 버전(WD-364)이라,
    * 저장할 때 expectedUpdatedAt 으로 보내 그 사이 다른 곳에서 저장됐으면 서버가 409 EDIT_CONFLICT 로 거부한다.
-   * 편집기 내용을 서버 값으로 채우는 곳(applySavedQuery)에서만 함께 바꾼다 — 내용과 기준이 어긋나면 다른 탭의 저장을 조용히 덮어쓴다.
-   * 서버 문자열 그대로 둔다(Date 로 바꾸면 마이크로초가 잘려 매번 충돌한다).
+   * 화면 내용과 항상 함께 바꾼다(불러오기·저장 성공) — 내용과 기준이 어긋나면 다른 탭의 저장을 조용히 덮어쓴다.
+   * updatedAt 은 서버 문자열 그대로 둔다(Date 로 바꾸면 마이크로초가 잘려 매번 충돌한다).
    */
-  const [baseUpdatedAt, setBaseUpdatedAt] = useState<string | null>(null);
+  const baseQueryRef = useRef<SavedQuery | null>(null);
+  /** 기준본을 바꾸고 seq 번까지의 편집을 반영된 것으로 센다 — 셋이 따로 바뀌지 않게 여기서만 바꾼다 */
+  const setBaseline = useCallback((query: SavedQuery | null, seq: number) => {
+    baseQueryRef.current = query;
+    cleanSeqRef.current = seq;
+    formEditedRef.current = false;
+  }, []);
   // 마지막 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 저장 창 위에 띄운다
   const [editConflict, setEditConflict] = useState(false);
   // 「다시 불러오기」 조회 중 충돌 창을 닫으면 늦게 온 결과를 버린다(WD-1740)
@@ -714,22 +736,17 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
     return map;
   }, [schemaInfo, tables]);
 
-  /** 서버 쿼리로 편집기 내용과 기준 버전을 함께 채운다 — 초기 로드·재조회·충돌 후 「다시 불러오기」가 같은 길을 쓴다 */
+  /** 서버 쿼리로 편집기 내용과 기준본을 함께 채운다 — 초기 로드·재조회·충돌 후 「다시 불러오기」가 같은 길을 쓴다 */
   const applySavedQuery = useCallback((query: SavedQuery) => {
-    // CodeMirror sync useEffect가 발화시킬 onChange를 무시하도록 플래그 세팅 (이슈 #57)
-    ignoreNextChangeRef.current = true;
     setSql(query.sqlText);
-    setSaveForm({
-      name: query.name,
-      description: query.description ?? '',
-      // WD-889: 옛 공백 폴더("  ")는 고를 항목이 없어 폴더 칸이 빈 채로 보이므로 「폴더 없음」('')으로 읽는다
-      folder: hasFolder(query.folder) ? query.folder : '',
-      isShared: query.isShared,
-    });
-    setBaseUpdatedAt(query.updatedAt);
+    // 기준본과 같은 때에 편집기도 바꾼다(WD-1761) — 다음 렌더까지 옛 SQL 이 남으면 그 틈의 입력이 옛 SQL 을 새 버전으로 저장시킨다
+    const view = editorViewRef.current;
+    if (view) replaceDocFromOutside(view, query.sqlText);
+    setSaveForm(toSaveForm(query));
+    setBaseline(query, sqlEditSeqRef.current);
     // 서버 내용으로 채운 직후는 dirty가 아님 (이슈 #57)
     setIsDirty(false);
-  }, []);
+  }, [setBaseline]);
 
   // 목록 「실행」으로 결과가 넘어온 경우(navigationExecutionResult) 그 결과는 저장 SQL 로 실행한 것이므로,
   // 저장본이 처음 로드될 때 실행 SQL 로 기록해 둔다 — 안 그러면 이후 수정→저장해도 비교가 안 돼 어긋난 채 열린다(WD-1331).
@@ -740,20 +757,22 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
     }
   }, [savedQuery, navigationExecutionResult]);
 
-  // Load saved query into editor when fetched
+  // 조회한 저장본을 화면에 채운다. 같은 쿼리의 재조회인데 저장하지 않은 편집이 있으면 건드리지 않는다(WD-1761) —
+  // 기준본도 옛 것 그대로라 저장하면 편집 충돌로 알린다.
+  // 편집 상태는 의존성에 넣지 않는다(ref) — 저장 직후 캐시가 아직 옛 값일 때 다시 돌면 옛 내용으로 덮는다.
   useEffect(() => {
-    if (savedQuery && !initialSql) applySavedQuery(savedQuery);
-  }, [savedQuery, initialSql, applySavedQuery]);
+    if (!savedQuery || initialSql) return;
+    const hasEdits = hasSqlEdits() || formEditedRef.current;
+    if (baseQueryRef.current?.id === savedQuery.id && hasEdits) return;
+    applySavedQuery(savedQuery);
+  }, [savedQuery, initialSql, applySavedQuery, hasSqlEdits]);
 
   // SQL 텍스트 변경 핸들러 — CodeMirror onChange에 전달, 사용자 입력 시 dirty 마킹 (이슈 #57)
-  // - ignoreNextChangeRef가 true면 외부 sync(초기 로드)로 인한 onChange이므로 dirty 마킹을 건너뛴다.
+  // - 편집기는 사용자 변경에만 onChange 를 부른다(불러온 내용을 넣는 변경은 제외).
   const handleSqlChange = useCallback(
     (next: string) => {
       setSql(next);
-      if (ignoreNextChangeRef.current) {
-        ignoreNextChangeRef.current = false;
-        return;
-      }
+      sqlEditSeqRef.current += 1;
       markDirty();
     },
     [markDirty],
@@ -781,21 +800,25 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       return;
     }
     runningRef.current = true;
+    // 응답 전에 화면을 떠나면 어느 쿼리의 결과인지 알 수 없으므로 토스트 앞에 붙일 이름을 실행한 때 값으로 잡는다(WD-1761)
+    const lateLabel = `쿼리 "${savedQuery?.name ?? '새 쿼리'}" — `;
     try {
       const res = await executeQuery.mutateAsync({ sql, maxRows: 1000 });
+      const prefix = isMounted() ? '' : lateLabel;
       setResult(res);
       setLastExecutedSql(sql);
       // 실행 시각도 기록한다 — 이전 실행 결과 안내에 표시하며, 재실행하면 갱신되어 안내가 사라진다(WD-1535)
       setLastExecutedAt(Date.now());
       setRunSeq((n) => n + 1);
       if (res.error) {
-        toast.error('쿼리 실행 오류.');
+        // 떠난 뒤에는 이유를 보일 결과 영역이 없어 토스트에 함께 적는다
+        toast.error(prefix ? `${prefix}쿼리 실행 오류. ${res.error}` : '쿼리 실행 오류.');
       } else {
-        toast.success(
+        const summary =
           res.queryType === 'SELECT'
             ? `${res.rows.length}행 반환 (${res.executionTimeMs}ms)`
-            : `${res.affectedRows}행 처리됨 (${res.executionTimeMs}ms)`
-        );
+            : `${res.affectedRows}행 처리됨 (${res.executionTimeMs}ms)`;
+        toast.success(prefix + summary);
       }
     } catch (error) {
       const fallback = '쿼리 실행에 실패했습니다.';
@@ -805,27 +828,48 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       // 실패도 실행의 끝이다 — 성공과 같이 시각을 기록해 안내 배너에 함께 보인다(WD-1535)
       setLastExecutedAt(Date.now());
       setRunSeq((n) => n + 1);
-      handleApiError(error, fallback);
+      if (isMounted()) {
+        handleApiError(error, fallback);
+      } else if (!isUserSwitchedError(error)) {
+        // 떠난 뒤의 실패는 결과 영역이 없으므로 이름을 붙여 토스트로만 알린다. 사용자 전환으로 끊긴 요청은 조용히 둔다
+        toast.error(lateLabel + extractApiError(error, fallback));
+      }
     } finally {
       runningRef.current = false;
     }
-  }, [sql, executeQuery]);
+  }, [sql, executeQuery, savedQuery?.name, isMounted]);
 
   const handleSaveClick = () => {
     if (!canEdit) return; // 남의 쿼리는 저장 창을 열지 않는다(WD-196)
-    if (savedQuery) {
-      setSaveForm({
-        name: savedQuery.name,
-        description: savedQuery.description ?? '',
-        // WD-889: 옛 공백 폴더는 「폴더 없음」으로 — 위 쿼리 불러오기와 같은 기준
-        folder: hasFolder(savedQuery.folder) ? savedQuery.folder : '',
-        isShared: savedQuery.isShared,
-      });
-    }
+    // 기준본에서 채운다 — 편집 중이라 건너뛴 재조회의 새 메타데이터를 옛 기준 버전과 섞지 않는다(WD-1761)
+    const source = baseQueryRef.current ?? savedQuery;
+    if (source) setSaveForm(toSaveForm(source));
+    formEditedRef.current = false;
     // 다이얼로그 열 때 이전 오류 초기화 (이슈 #195)
     setSaveError(null);
     setNameError(null);
     setSaveDialogOpen(true);
+  };
+
+  /** 저장 창 입력 변경 — 고친 입력이 재조회에 덮이지 않게 표시한다 */
+  const editSaveForm = (patch: Partial<typeof saveForm>) => {
+    formEditedRef.current = true;
+    setSaveForm((p) => ({ ...p, ...patch }));
+  };
+
+  /**
+   * 사용자가 저장 창을 닫으면(취소·Esc·X) 창 입력은 버린 것이다. SQL 편집도 없는데 그사이 새 값이 와 있었으면
+   * 건너뛴 재조회를 지금 반영한다(WD-1761).
+   */
+  const handleSaveDialogOpenChange = (open: boolean) => {
+    setSaveDialogOpen(open);
+    // 저장 요청 중이면 입력을 그대로 둔다 — 충돌로 끝나면 「내 변경으로 덮어쓰기」가 이 입력을 다시 보낸다
+    if (open || savingRef.current) return;
+    formEditedRef.current = false;
+    const base = baseQueryRef.current;
+    if (!hasSqlEdits() && savedQuery && base && savedQuery.updatedAt !== base.updatedAt) {
+      applySavedQuery(savedQuery);
+    }
   };
 
   /** force: 기준 버전을 보내지 않아 서버가 비교하지 않는다 — 편집 충돌 뒤 「내 변경으로 덮어쓰기」(WD-364) */
@@ -845,6 +889,13 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
     savingRef.current = true;
     setSaveError(null);
     setNameError(null);
+    // 요청에 실린 SQL 의 편집 번호 — 저장 중에 더 고친 것은 저장되지 않은 채로 남아야 한다(WD-1761)
+    const sentSeq = sqlEditSeqRef.current;
+    /** 저장 성공 뒤 — 새 기준본을 잡고, 보낸 뒤 편집이 없을 때만 미저장 표시를 끈다(이슈 #57) */
+    const markSaved = (saved: SavedQuery | null) => {
+      setBaseline(saved, sentSeq);
+      if (!hasSqlEdits()) setIsDirty(false);
+    };
 
     try {
       if (isNew) {
@@ -860,7 +911,7 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
         if (!isMounted()) return;
         setSaveDialogOpen(false);
         // 저장 성공 → dirty 해제 후 신규 쿼리 상세로 replace (이슈 #57)
-        setIsDirty(false);
+        markSaved(created);
         onCreated(created.id);
         navigate(`/analytics/queries/${created.id}`, { replace: true });
       } else {
@@ -875,17 +926,15 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
             folder: saveForm.folder,
             isShared: saveForm.isShared,
             // 편집 기준 버전(WD-364) — 그 사이 다른 곳에서 저장됐으면 서버가 409 EDIT_CONFLICT 로 거부한다
-            ...(force ? {} : { expectedUpdatedAt: baseUpdatedAt }),
+            ...(force ? {} : { expectedUpdatedAt: baseQueryRef.current?.updatedAt ?? null }),
           },
         });
-        // 새 버전을 바로 기준으로 삼는다 — 재조회를 기다리면 그 사이 다시 저장할 때 자기 저장과 충돌한다.
-        // 응답에 버전이 없으면(옛 서버·모킹) null — 다음 저장은 비교 없이 나간다(자기 충돌보다 안전한 쪽)
-        setBaseUpdatedAt(saved?.updatedAt ?? null);
+        // 저장 응답을 바로 기준본으로 삼는다 — 재조회를 기다리면 그 사이 다시 저장할 때 자기 저장과 충돌한다.
+        // 응답이 없으면(옛 서버·모킹) null — 다음 저장은 비교 없이 나간다(자기 충돌보다 안전한 쪽)
+        markSaved(saved ?? null);
         setEditConflict(false);
         toast.success('쿼리가 수정되었습니다.');
         setSaveDialogOpen(false);
-        // 수정 성공 → dirty 해제 (페이지 이동은 없음) (이슈 #57)
-        setIsDirty(false);
       }
     } catch (error) {
       // 떠난 뒤의 실패(충돌·이름 중복 포함)는 보여 줄 창이 없으므로 서버 문구를 토스트로만 알린다(WD-1746)
@@ -1356,19 +1405,19 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       {/* Save Dialog */}
       <SaveDialog
         open={saveDialogOpen}
-        onOpenChange={setSaveDialogOpen}
+        onOpenChange={handleSaveDialogOpenChange}
         name={saveForm.name}
         onNameChange={(v) => {
-          setSaveForm((p) => ({ ...p, name: v }));
+          editSaveForm({ name: v });
           // 이름을 고치면 중복 안내는 낡은 것이다(WD-824)
           setNameError(null);
         }}
         description={saveForm.description}
-        onDescriptionChange={(v) => setSaveForm((p) => ({ ...p, description: v }))}
+        onDescriptionChange={(v) => editSaveForm({ description: v })}
         folder={saveForm.folder}
-        onFolderChange={(v) => setSaveForm((p) => ({ ...p, folder: v }))}
+        onFolderChange={(v) => editSaveForm({ folder: v })}
         isShared={saveForm.isShared}
-        onIsSharedChange={(v) => setSaveForm((p) => ({ ...p, isShared: v }))}
+        onIsSharedChange={(v) => editSaveForm({ isShared: v })}
         folders={folders}
         onSave={() => handleSave()}
         isSaving={isSaving}
