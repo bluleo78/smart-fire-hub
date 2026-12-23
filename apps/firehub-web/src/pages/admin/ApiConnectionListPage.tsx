@@ -1,5 +1,6 @@
 import { CheckCircle2, Plug, Plus, XCircle } from 'lucide-react';
 import { startTransition, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -237,6 +238,12 @@ export default function ApiConnectionListPage() {
   // 요청 뒤 다이얼로그가 닫힌 적이 있는지(WD-1249 리뷰, 공용 훅 WD-819) — 요청 중에 닫으면 resetForm 이 이미 돌아, 칸 오류를 달면
   // 닫힌 폼에 묻혀 실패가 보이지 않고 다시 연 빈 칸에 옛 오류가 남는다. 그때는 토스트로 알린다.
   const closeGen = useCloseGeneration(dialogOpen);
+  // (WD-1795) 지금 창의 만들기 진행 상태 — 공용 mutation 의 isPending 은 닫은 창의 요청까지 따라가 다시 연 창을 막으므로 창마다 따로 둔다.
+  // 창을 닫으면 resetForm 이 풀고, 닫힌 창의 늦은 응답은 건드리지 않는다.
+  const [creating, setCreating] = useState(false);
+  // (WD-1795) 아직 끝나지 않은 만들기의 이름(서버 중복 판정에 맞춰 공백 제거·소문자) — 창을 닫았다 다시 열어 같은 연결을
+  // 두 번 보내지 않게 한다. 닫힌 창의 요청도 끝날 때까지 남아야 하므로 resetForm 이 비우지 않고, 화면에 그리지 않아 ref 로 둔다.
+  const creatingNamesRef = useRef<Set<string>>(new Set());
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [authType, setAuthType] = useState<ApiConnectionAuthType>('API_KEY');
@@ -315,6 +322,7 @@ export default function ApiConnectionListPage() {
     setErrors({});
     setExtraHeaders([]);
     setExtraHeaderErrors({});
+    setCreating(false);
   };
 
   /**
@@ -381,6 +389,11 @@ export default function ApiConnectionListPage() {
   useEffect(() => {
     dryRunKeyRef.current = dryRunKey;
   }, [dryRunKey]);
+  // (WD-1795) 지금 창의 만들기가 진행 중인지 — 테스트가 늦게 실패할 때 읽는다(dryRunKeyRef 와 같은 이유로 ref)
+  const creatingRef = useRef(creating);
+  useEffect(() => {
+    creatingRef.current = creating;
+  }, [creating]);
   // 마지막으로 시작한 테스트 — 새 테스트로 대체된 옛 테스트의 실패를 알리지 않으려고 둔다
   const latestRunRef = useRef<DryRun | null>(null);
 
@@ -388,7 +401,7 @@ export default function ApiConnectionListPage() {
    * 서버가 칸을 지목한 400(예: Base URL 거절)이면 그 칸에 인라인 오류를 달고 포커스를 옮긴다(WD-1249).
    * 만들기·테스트가 같은 방식으로 쓴다. 처리했으면 true — 호출부는 토스트를 건너뛴다(같은 문구가 두 번 보이지 않게).
    * 칸 오류는 그 칸을 고치면 기존 입력 핸들러가 지운다. 응답이 지금 폼의 것이 아니면(isStale — 요청 뒤 다이얼로그가 닫힌 적이
-   * 있거나, 테스트의 경우 시험한 값이 바뀜, WD-1784) false(토스트로 알림).
+   * 있거나, 테스트의 경우 시험한 값이 바뀜(WD-1784)·만들기가 진행 중임(WD-1795)) false(토스트로 알림).
    */
   const showServerFieldErrors = (error: unknown, request: { isStale: () => boolean }): boolean => {
     if (request.isStale()) return false;
@@ -451,7 +464,8 @@ export default function ApiConnectionListPage() {
       if (latestRunRef.current !== run) return;
       setDryRun((prev) => (prev === run ? null : prev));
       // 시험한 값을 그 사이 고쳤으면 고친 칸에 옛 오류를 달지 않고 토스트로 알린다(WD-1784)
-      const isStale = () => request.isStale() || dryRunKeyRef.current !== run.key;
+      // (WD-1795) 만드는 중이면 칸이 잠겨 포커스를 받지 못하므로 칸 오류 대신 토스트로 알린다
+      const isStale = () => request.isStale() || dryRunKeyRef.current !== run.key || creatingRef.current;
       if (showServerFieldErrors(error, { isStale })) return;
       handleApiError(error, '연결 테스트에 실패했습니다.');
     }
@@ -471,6 +485,12 @@ export default function ApiConnectionListPage() {
       baseUrl: baseUrlError(baseUrl),
       healthCheckPath: healthCheckPathError(healthCheckPath),
     };
+
+    // (WD-1795) 같은 이름의 만들기가 아직 진행 중이면 보내지 않고 이름 칸에 알린다 — 「연결 테스트」는 막지 않는다
+    const nameKey = name.trim().toLowerCase();
+    if (!nextErrors.name && creatingNamesRef.current.has(nameKey)) {
+      nextErrors.name = '같은 이름의 연결을 만드는 중입니다. 잠시 뒤 다시 시도하세요.';
+    }
 
     // 인증 칸은 지금 보이는 칸만 검사한다(유형·위치에 따라 칸이 바뀐다)
     // 빈 비밀 판정·문구는 저장 전 테스트·서버와 같은 공용 헬퍼로 한다(WD-639) — 「Bearer 」 만 있어도 빈 토큰
@@ -498,6 +518,9 @@ export default function ApiConnectionListPage() {
     };
 
     const request = closeGen.capture();
+    // (WD-1795) 만드는 동안 입력을 잠근다 — 보낸 값과 화면 값이 어긋나거나 성공하며 고친 값이 사라지지 않게
+    setCreating(true);
+    creatingNamesRef.current.add(nameKey);
     try {
       await createMutation.mutateAsync(data);
       toast.success('API 연결이 생성되었습니다.');
@@ -507,8 +530,14 @@ export default function ApiConnectionListPage() {
         resetForm();
       }
     } catch (error) {
+      // (WD-1795) 오류 칸으로 포커스를 옮기기 전에 잠금을 DOM 에 먼저 반영한다 — 브라우저는 disabled 칸의 focus() 를 무시한다.
+      // 닫힌 창의 늦은 실패는 지금 창의 진행 상태를 풀지 않는다.
+      if (!request.isStale()) flushSync(() => setCreating(false));
       if (showServerFieldErrors(error, request)) return;
       handleApiError(error, 'API 연결 생성에 실패했습니다.');
+    } finally {
+      // (WD-1795) 닫힌 창의 요청(stale)이어도 끝났으면 같은 이름을 다시 만들 수 있게 푼다
+      creatingNamesRef.current.delete(nameKey);
     }
   };
 
@@ -568,183 +597,189 @@ export default function ApiConnectionListPage() {
                   <DialogDescription className="sr-only">새 외부 API 연결을 추가합니다.</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4">
-                  {/* (WD-561) 필수 칸은 FormField 로 감싸 * 표시·인라인 오류·aria 연결을 한 곳에서 처리한다 */}
-                  <FormField label="연결 이름" htmlFor={fieldId.name} error={errors.name} required announceError={false}>
-                    <Input
-                      id={fieldId.name}
-                      placeholder="예: Make.com API"
-                      value={name}
-                      onChange={(e) => {
-                        setName(e.target.value);
-                        clearError('name');
-                      }}
-                    />
-                  </FormField>
-                  <div className="space-y-2">
-                    <Label htmlFor={`${baseId}-description`}>설명 (선택)</Label>
-                    <Input
-                      id={`${baseId}-description`}
-                      placeholder="연결에 대한 설명"
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      maxLength={MAX_DESCRIPTION_LENGTH}
-                    />
-                  </div>
-
-                  {/* Base URL: 외부 API의 기본 URL */}
-                  <FormField label="Base URL" htmlFor={fieldId.baseUrl} error={errors.baseUrl} required announceError={false}>
-                    <Input
-                      id={fieldId.baseUrl}
-                      // 예시 플레이스홀더 — 까닭은 공용 상수 설명(WD-887)
-                      placeholder={API_BASE_URL_PLACEHOLDER}
-                      value={baseUrl}
-                      onChange={(e) => {
-                        setBaseUrl(e.target.value);
-                        clearError('baseUrl');
-                      }}
-                    />
-                  </FormField>
-
-                  {/* 헬스체크 경로: 10분마다 자동 상태 점검 */}
-                  {/* WD-937 리뷰 후속: 도움말은 FormField description 으로 넘겨 상세 화면과 같은 마크업·크기로 맞춘다(입력과의 연결(#432)도 FormField 가 맡는다) */}
-                  <FormField
-                    label="헬스체크 경로 (선택)"
-                    htmlFor={fieldId.healthCheckPath}
-                    error={errors.healthCheckPath}
-                    description={HEALTH_CHECK_PATH_HELP}
-                    announceError={false}
-                  >
-                    <Input
-                      id={fieldId.healthCheckPath}
-                      placeholder="/health"
-                      value={healthCheckPath}
-                      onChange={(e) => {
-                        setHealthCheckPath(e.target.value);
-                        clearError('healthCheckPath');
-                      }}
-                    />
-                  </FormField>
-
-                  <div className="space-y-2">
-                    <Label htmlFor={`${baseId}-auth-type`}>인증 유형</Label>
-                    <Select
-                      value={authType}
-                      onValueChange={(v) => {
-                        setAuthType(v as ApiConnectionAuthType);
-                        clearAuthErrors();
-                      }}
-                    >
-                      {/* shadcn Select 는 트리거가 실제 포커스 대상이라 id 를 트리거에 건다 */}
-                      <SelectTrigger id={`${baseId}-auth-type`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {/* 선택지·이름은 상세 화면과 같은 공용 표(WD-681) */}
-                        {AUTH_TYPE_OPTIONS.map((type) => (
-                          <SelectItem key={type} value={type}>
-                            {AUTH_TYPE_LABEL[type].full}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {authType === 'API_KEY' && (
-                    <>
-                      <div className="space-y-2">
-                        <Label htmlFor={`${baseId}-placement`}>위치</Label>
-                        <Select
-                          value={placement}
-                          onValueChange={(v) => {
-                            setPlacement(v);
-                            clearAuthErrors();
-                          }}
-                        >
-                          <SelectTrigger id={`${baseId}-placement`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="header">Header</SelectItem>
-                            <SelectItem value="query">Query Parameter</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      {/* 라벨 텍스트만 placement 에 따라 바뀌고 입력은 하나뿐이라 id 는 고정한다 */}
-                      <FormField
-                        label={placement === 'query' ? '파라미터 이름' : '헤더 이름'}
-                        htmlFor={fieldId.authName}
-                        error={errors.authName}
-                        required
-                        announceError={false}
-                      >
-                        <Input
-                          id={fieldId.authName}
-                          placeholder={placement === 'query' ? 'api_key' : 'Authorization'}
-                          value={placement === 'query' ? paramName : headerName}
-                          onChange={(e) => {
-                            if (placement === 'query') setParamName(e.target.value);
-                            else setHeaderName(e.target.value);
-                            clearError('authName');
-                          }}
-                        />
-                      </FormField>
-                      <FormField label="키 값" htmlFor={fieldId.apiKey} error={errors.apiKey} required announceError={false}>
-                        <Input
-                          id={fieldId.apiKey}
-                          type="password"
-                          placeholder="API 키를 입력하세요"
-                          value={apiKey}
-                          onChange={(e) => {
-                            setApiKey(e.target.value);
-                            clearError('apiKey');
-                          }}
-                        />
-                      </FormField>
-                    </>
-                  )}
-
-                  {authType === 'BEARER' && (
-                    <FormField label="Bearer Token" htmlFor={fieldId.token} error={errors.token} required announceError={false}>
+                  {/* (WD-1795) 만드는 동안 입력을 한꺼번에 잠근다. min-w-0 — fieldset 기본 min-width:min-content 가 넘침을 만든다 */}
+                  <fieldset disabled={creating} className="min-w-0 space-y-4">
+                    {/* (WD-561) 필수 칸은 FormField 로 감싸 * 표시·인라인 오류·aria 연결을 한 곳에서 처리한다 */}
+                    <FormField label="연결 이름" htmlFor={fieldId.name} error={errors.name} required announceError={false}>
                       <Input
-                        id={fieldId.token}
-                        type="password"
-                        placeholder="토큰을 입력하세요"
-                        value={token}
+                        id={fieldId.name}
+                        placeholder="예: Make.com API"
+                        value={name}
                         onChange={(e) => {
-                          setToken(e.target.value);
-                          clearError('token');
+                          setName(e.target.value);
+                          clearError('name');
                         }}
                       />
                     </FormField>
-                  )}
+                    <div className="space-y-2">
+                      <Label htmlFor={`${baseId}-description`}>설명 (선택)</Label>
+                      <Input
+                        id={`${baseId}-description`}
+                        placeholder="연결에 대한 설명"
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        maxLength={MAX_DESCRIPTION_LENGTH}
+                      />
+                    </div>
 
-                  {/* (WD-681) Basic 인증 — 아이디·비밀번호. baseUrl 에 아이디:비밀번호@ 를 넣는 대신 이 두 칸을 쓴다
-                      (baseUrl 에 넣어도 서버가 이 칸으로 옮긴다). 비밀번호는 다른 비밀처럼 가린 입력이다. */}
-                  {authType === 'BASIC' && (
-                    <BasicAuthFields
-                      usernameId={fieldId.username}
-                      passwordId={fieldId.password}
-                      username={username}
-                      password={password}
-                      usernameError={errors.username}
-                      passwordError={errors.password}
-                      onUsernameChange={(value) => {
-                        setUsername(value);
-                        clearError('username');
-                      }}
-                      onPasswordChange={(value) => {
-                        setPassword(value);
-                        clearError('password');
-                      }}
+                    {/* Base URL: 외부 API의 기본 URL */}
+                    <FormField label="Base URL" htmlFor={fieldId.baseUrl} error={errors.baseUrl} required announceError={false}>
+                      <Input
+                        id={fieldId.baseUrl}
+                        // 예시 플레이스홀더 — 까닭은 공용 상수 설명(WD-887)
+                        placeholder={API_BASE_URL_PLACEHOLDER}
+                        value={baseUrl}
+                        onChange={(e) => {
+                          setBaseUrl(e.target.value);
+                          clearError('baseUrl');
+                        }}
+                      />
+                    </FormField>
+
+                    {/* 헬스체크 경로: 10분마다 자동 상태 점검 */}
+                    {/* WD-937 리뷰 후속: 도움말은 FormField description 으로 넘겨 상세 화면과 같은 마크업·크기로 맞춘다(입력과의 연결(#432)도 FormField 가 맡는다) */}
+                    <FormField
+                      label="헬스체크 경로 (선택)"
+                      htmlFor={fieldId.healthCheckPath}
+                      error={errors.healthCheckPath}
+                      description={HEALTH_CHECK_PATH_HELP}
+                      announceError={false}
+                    >
+                      <Input
+                        id={fieldId.healthCheckPath}
+                        placeholder="/health"
+                        value={healthCheckPath}
+                        onChange={(e) => {
+                          setHealthCheckPath(e.target.value);
+                          clearError('healthCheckPath');
+                        }}
+                      />
+                    </FormField>
+
+                    <div className="space-y-2">
+                      <Label htmlFor={`${baseId}-auth-type`}>인증 유형</Label>
+                      {/* (WD-1795) Radix Select 는 자기 disabled 만 보고 pointerdown 에 열려 fieldset 잠금이 닿지 않는다 — 따로 잠근다(위치도 같다) */}
+                      <Select
+                        disabled={creating}
+                        value={authType}
+                        onValueChange={(v) => {
+                          setAuthType(v as ApiConnectionAuthType);
+                          clearAuthErrors();
+                        }}
+                      >
+                        {/* shadcn Select 는 트리거가 실제 포커스 대상이라 id 를 트리거에 건다 */}
+                        <SelectTrigger id={`${baseId}-auth-type`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {/* 선택지·이름은 상세 화면과 같은 공용 표(WD-681) */}
+                          {AUTH_TYPE_OPTIONS.map((type) => (
+                            <SelectItem key={type} value={type}>
+                              {AUTH_TYPE_LABEL[type].full}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {authType === 'API_KEY' && (
+                      <>
+                        <div className="space-y-2">
+                          <Label htmlFor={`${baseId}-placement`}>위치</Label>
+                          <Select
+                            disabled={creating}
+                            value={placement}
+                            onValueChange={(v) => {
+                              setPlacement(v);
+                              clearAuthErrors();
+                            }}
+                          >
+                            <SelectTrigger id={`${baseId}-placement`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="header">Header</SelectItem>
+                              <SelectItem value="query">Query Parameter</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        {/* 라벨 텍스트만 placement 에 따라 바뀌고 입력은 하나뿐이라 id 는 고정한다 */}
+                        <FormField
+                          label={placement === 'query' ? '파라미터 이름' : '헤더 이름'}
+                          htmlFor={fieldId.authName}
+                          error={errors.authName}
+                          required
+                          announceError={false}
+                        >
+                          <Input
+                            id={fieldId.authName}
+                            placeholder={placement === 'query' ? 'api_key' : 'Authorization'}
+                            value={placement === 'query' ? paramName : headerName}
+                            onChange={(e) => {
+                              if (placement === 'query') setParamName(e.target.value);
+                              else setHeaderName(e.target.value);
+                              clearError('authName');
+                            }}
+                          />
+                        </FormField>
+                        <FormField label="키 값" htmlFor={fieldId.apiKey} error={errors.apiKey} required announceError={false}>
+                          <Input
+                            id={fieldId.apiKey}
+                            type="password"
+                            placeholder="API 키를 입력하세요"
+                            value={apiKey}
+                            onChange={(e) => {
+                              setApiKey(e.target.value);
+                              clearError('apiKey');
+                            }}
+                          />
+                        </FormField>
+                      </>
+                    )}
+
+                    {authType === 'BEARER' && (
+                      <FormField label="Bearer Token" htmlFor={fieldId.token} error={errors.token} required announceError={false}>
+                        <Input
+                          id={fieldId.token}
+                          type="password"
+                          placeholder="토큰을 입력하세요"
+                          value={token}
+                          onChange={(e) => {
+                            setToken(e.target.value);
+                            clearError('token');
+                          }}
+                        />
+                      </FormField>
+                    )}
+
+                    {/* (WD-681) Basic 인증 — 아이디·비밀번호. baseUrl 에 아이디:비밀번호@ 를 넣는 대신 이 두 칸을 쓴다
+                        (baseUrl 에 넣어도 서버가 이 칸으로 옮긴다). 비밀번호는 다른 비밀처럼 가린 입력이다. */}
+                    {authType === 'BASIC' && (
+                      <BasicAuthFields
+                        usernameId={fieldId.username}
+                        passwordId={fieldId.password}
+                        username={username}
+                        password={password}
+                        usernameError={errors.username}
+                        passwordError={errors.password}
+                        onUsernameChange={(value) => {
+                          setUsername(value);
+                          clearError('username');
+                        }}
+                        onPasswordChange={(value) => {
+                          setPassword(value);
+                          clearError('password');
+                        }}
+                      />
+                    )}
+
+                    {/* (WD-753) 추가 인증 헤더 — 인증 방식과 무관하게 메인 인증 칸 아래에 둔다 */}
+                    <ExtraHeadersFields
+                      rows={extraHeaders}
+                      onChange={handleExtraHeadersChange}
+                      errors={extraHeaderErrors}
                     />
-                  )}
-
-                  {/* (WD-753) 추가 인증 헤더 — 인증 방식과 무관하게 메인 인증 칸 아래에 둔다 */}
-                  <ExtraHeadersFields
-                    rows={extraHeaders}
-                    onChange={handleExtraHeadersChange}
-                    errors={extraHeaderErrors}
-                  />
+                  </fieldset>
 
                   {/* (#90) 인라인 연결 테스트 결과 표시 */}
                   {testResult && (
@@ -786,16 +821,16 @@ export default function ApiConnectionListPage() {
                       variant="outline"
                       className="flex-1"
                       onClick={handleTest}
-                      disabled={testing || createMutation.isPending}
+                      disabled={testing || creating}
                     >
                       {testing ? '테스트 중...' : '연결 테스트'}
                     </Button>
                     <Button
                       className="flex-1"
                       onClick={handleCreate}
-                      disabled={createMutation.isPending}
+                      disabled={creating}
                     >
-                      {createMutation.isPending ? '만드는 중...' : '만들기'}
+                      {creating ? '만드는 중...' : '만들기'}
                     </Button>
                   </div>
                 </div>
