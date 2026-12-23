@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 
 import { Input } from '@/components/ui/input';
+import { isImeComposing } from '@/hooks/useOverlayEscape';
 
 /**
  * 캔버스 위 인라인 텍스트 입력 — 관계 드래그 연결(S3 Task 2)의 관계명 입력이 첫 소비자이지만,
@@ -112,6 +113,8 @@ export default function CanvasInlineInput({
             e.preventDefault();
             commit();
           } else if (e.key === 'Escape') {
+            // 한글 조합 중 Esc 는 조합 취소용 — 입력을 닫지 않고 preventDefault 도 하지 않아 IME 에 맡긴다 (WD-1751)
+            if (isImeComposing(e.nativeEvent)) return;
             e.preventDefault();
             onCancel();
           }

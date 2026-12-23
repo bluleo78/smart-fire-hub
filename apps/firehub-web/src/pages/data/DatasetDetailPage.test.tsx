@@ -8,11 +8,12 @@
  *    dataset-detail-readonly.spec.ts(권한별 진입점 전부).
  * 상세는 데이터·검색·문서 탭까지 같은 화면이므로 화면당 파일 하나에 모은다.
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
+import { COMPOSING_ESCAPES } from '@/test/ime';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 
 import { createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
@@ -308,6 +309,33 @@ describe('데이터셋 상세 — 태그', () => {
     await user.click(await screen.findByRole('button', { name: '샘플' }));
     await waitFor(() => expect(post.calls).toHaveLength(1));
     expect(post.calls[0].body).toMatchObject({ tagName: '샘플' });
+  });
+
+  // 한글 조합 중 Esc 는 조합 취소용이라 팝오버를 닫지 않아야 한다.
+  it.each(COMPOSING_ESCAPES)('태그 입력의 조합 중 Esc($form)는 닫지 않고, 이어지는 보통 Esc 는 닫는다 (WD-1751)', async ({ event }) => {
+    const { user } = renderDetail();
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, '화재출');
+
+    fireEvent.keyDown(input, event);
+    expect(screen.getByPlaceholderText('태그 입력...')).toHaveValue('화재출');
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByPlaceholderText('태그 입력...')).not.toBeInTheDocument());
+  });
+
+  it('태그 팝오버의 「추가」 버튼에 초점이 있을 때의 Esc 도 팝오버를 닫는다 (WD-1751)', async () => {
+    const { user } = renderDetail();
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, '화재출동');
+    const addButton = screen.getByRole('button', { name: '추가' });
+    act(() => addButton.focus());
+    expect(addButton).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByPlaceholderText('태그 입력...')).not.toBeInTheDocument());
   });
 
   it('기존 태그 X 버튼을 누르면 DELETE 를 보낸다', async () => {
