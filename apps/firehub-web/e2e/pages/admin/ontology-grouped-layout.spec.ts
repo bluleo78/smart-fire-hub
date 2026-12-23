@@ -484,6 +484,9 @@ test.describe('지식그래프 타입 묶기 — 같은 관계 합치기 (WD-377
 
     await page.getByRole('button', { name: '타입 묶기' }).click();
     await expect.poll(() => collapsedCount(page)).toBe(3);
+    // (WD-1698) 관계 합치기는 마지막 그룹을 접은 다음 프레임에 한다 — 접힌 수만 보고 읽으면 아직 합치기 전일 수 있어
+    // 마감이 끝나 「배치 중…」 표시가 내려갈 때까지 기다린다.
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
 
     const view = await page.evaluate(() => {
       const cy = (window as unknown as TestWindow).__ontologyCy as unknown as {
