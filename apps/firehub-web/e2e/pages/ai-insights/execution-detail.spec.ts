@@ -42,7 +42,6 @@ test.describe('실행 상세 페이지', () => {
     expect(hasEmailInfo).toBe(true);
   });
 
-  // WD-1775: 내용 높이 iframe(autoHeight)은 자체 스크롤이 없어, 목차 이동이 바깥 화면을 스크롤해야 보인다
   // WD-1807: 펼치고 접으면 내용 높이가 바뀌므로 내용 높이 iframe 도 다시 재야 안쪽 스크롤이 생기지 않는다
   const foldedReport =
     '<html><body style="margin:0;box-sizing:border-box;min-height:100vh">' +
@@ -65,6 +64,7 @@ test.describe('실행 상세 페이지', () => {
   const innerOverflow = (frame: FrameLocator) =>
     frame.locator('html').evaluate((el) => el.scrollHeight - el.clientHeight);
 
+  // WD-1775: 내용 높이 iframe(autoHeight)은 자체 스크롤이 없어, 목차 이동이 바깥 화면을 스크롤해야 보인다
   test('긴 HTML 리포트의 목차 링크를 누르면 바깥 화면이 그 자리로 스크롤한다', { tag: '@layout' }, async ({
     authenticatedPage: page,
   }) => {
@@ -154,6 +154,34 @@ test.describe('실행 상세 페이지', () => {
     await expect.poll(() => innerOverflow(frame)).toBe(0);
     expect(await frame.locator('html').evaluate((el) => el.scrollTop)).toBe(0);
   });
+
+  // 안쪽 스크롤을 html 이 맡는 리포트와 body 가 맡는 리포트를 모두 본다
+  for (const { scroller, html } of [
+    { scroller: 'html', html: foldedReport },
+    { scroller: 'body', html: `<style>html,body{height:100%;overflow-x:hidden}</style>${foldedReport}` },
+  ]) {
+    test(`브라우저 찾기가 접힌 부분을 펼쳐도 찾은 자리가 화면에 남는다 (${scroller} 스크롤)`, { tag: '@layout' }, async ({
+      authenticatedPage: page,
+    }) => {
+      const { iframe, frame } = await openReport(page, html);
+      const deep = frame.getByRole('heading', { name: '깊은 절' });
+      const h0 = (await iframe.boundingBox())!.height;
+
+      // Ctrl+F 의 「다음 찾기」는 시험에서 누를 수 없어 브라우저가 하는 순서를 그대로 한다 —
+      // 접힌 곳을 펼치고, 높이를 맞추기(toggle) 전에 안쪽을 찾은 자리로 스크롤한다
+      const innerTop = await frame.locator('details').evaluate((el: HTMLDetailsElement) => {
+        el.open = true;
+        el.querySelector('#deep')!.scrollIntoView({ block: 'center' });
+        const root = el.ownerDocument.documentElement;
+        return { html: root.scrollTop, body: el.ownerDocument.body.scrollTop };
+      });
+      expect(innerTop[scroller as 'html' | 'body']).toBeGreaterThan(1000);
+
+      await expect.poll(async () => (await iframe.boundingBox())!.height).toBeGreaterThan(h0 + 2000);
+      await expect(deep).toBeInViewport();
+      expect(await innerOverflow(frame)).toBe(0);
+    });
+  }
 
   test('에러 메시지에 긴 URL이 포함되어도 카드 너비를 초과하지 않는다 (break-words 회귀)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     // 긴 URL이 포함된 에러 메시지로 overflow 발생 여부를 검증한다
