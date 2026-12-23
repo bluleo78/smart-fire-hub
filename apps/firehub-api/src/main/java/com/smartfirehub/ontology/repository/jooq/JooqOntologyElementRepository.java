@@ -191,6 +191,15 @@ public class JooqOntologyElementRepository implements OntologyElementRepository 
     return rec == null ? null : rec.get(R_RELATION);
   }
 
+  // 관계들의 지금 이름 목록 — 관계 id 없는 옛 검수 항목의 이름이 아직 있는지 비교한다(WD-1773).
+  @Override
+  public List<String> findRelationNames(long ontologyId) {
+    return dsl.select(R_RELATION)
+        .from(RELATION)
+        .where(R_ONTOLOGY_ID.eq(ontologyId))
+        .fetch(r -> r.get(R_RELATION));
+  }
+
   @Override
   public void deleteEntityType(long entityTypeId) {
     dsl.deleteFrom(ENTITY_TYPE).where(ET_ID.eq(entityTypeId)).execute();

@@ -1106,6 +1106,8 @@ class ReviewItemServiceTest {
   /** 데이터셋 99 를 온톨로지 5 에 연결한다 — 스텁하지 않으면 미연결로 판정된다. */
   private void bound() {
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    // REL 은 관계 id 가 없어 이름으로 판정한다(WD-1773) — 관계 항목이 없는 테스트도 있어 lenient 로 둔다.
+    Mockito.lenient().when(elementRepository.findRelationNames(5L)).thenReturn(List.of("NEAR"));
   }
 
   @Test
@@ -1990,6 +1992,86 @@ class ReviewItemServiceTest {
         .extracting(r -> r.blockedReason())
         .containsExactly(
             "지식 모델에서 「place」 타입 정의가 바뀌었거나 삭제되었습니다", "지식 모델에서 「Place 」 타입 정의가 바뀌었거나 삭제되었습니다");
+  }
+
+  // ── WD-1773 관계 id 없는 관계 항목의 판정 ─────────────────────────────
+
+  private static final String CONNECTED_MISSING = "지식 모델에서 「CONNECTED」 관계 정의가 바뀌었거나 삭제되었습니다";
+
+  /** 관계 id 없이 저장된 관계 항목 payload — REL 에서 관계 이름만 바꾼다. */
+  private static String idlessRelation(String relType) {
+    return REL.replace("\"NEAR\"", "\"" + relType + "\"");
+  }
+
+  @Test
+  void list_checkTargets_relationWithoutId_nameMissing_blocked() {
+    pending(item(1L, "relation_extraction", idlessRelation("CONNECTED")));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo(CONNECTED_MISSING);
+    // 정의가 없으면 노드 존재는 묻지 않는다 — 정의 사유가 먼저다.
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_relationWithoutId_nameExists_checksTargets() {
+    pending(item(1L, "relation_extraction", idlessRelation("NEAR")));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+    verify(mutationClient).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_relationWithoutId_blankName_checksTargets() {
+    pending(
+        item(1L, "relation_extraction", idlessRelation("")),
+        item(2L, "relation_extraction", idlessRelation(" ")));
+
+    assertThat(service.list("pending", null, null, null, true))
+        .extracting(r -> r.blockedReason())
+        .containsExactly(null, null);
+    verify(mutationClient).checkTargets(any());
+    verify(elementRepository, never()).findRelationNames(anyLong());
+  }
+
+  // 승인(ai-agent)은 관계 이름을 정확히 비교하므로 대소문자·공백만 달라도 막아야 한다.
+  @Test
+  void list_checkTargets_relationWithoutId_caseOrSpaceDiffers_blocked() {
+    pending(
+        item(1L, "relation_extraction", idlessRelation("near")),
+        item(2L, "relation_extraction", idlessRelation("NEAR ")));
+
+    assertThat(service.list("pending", null, null, null, true))
+        .extracting(r -> r.blockedReason())
+        .containsExactly(
+            "지식 모델에서 「near」 관계 정의가 바뀌었거나 삭제되었습니다", "지식 모델에서 「NEAR 」 관계 정의가 바뀌었거나 삭제되었습니다");
+  }
+
+  @Test
+  void list_checkTargets_relationsWithoutId_readNamesOnce() {
+    pending(
+        item(1L, "relation_extraction", idlessRelation("CONNECTED")),
+        item(2L, "relation_extraction", idlessRelation("CONNECTED")),
+        item(3L, "relation_extraction", idlessRelation("NEAR")));
+
+    assertThat(service.list("pending", null, null, null, true))
+        .extracting(r -> r.blockedReason())
+        .containsExactly(CONNECTED_MISSING, CONNECTED_MISSING, null);
+    verify(elementRepository, Mockito.times(1)).findRelationNames(5L);
+  }
+
+  // 관계 id 가 있으면 id 로만 본다 — 이름이 바뀌었어도 승인이 새 이름으로 적재한다.
+  @Test
+  void list_checkTargets_relationWithId_doesNotReadNames() {
+    pending(
+        item(
+            1L,
+            "relation_extraction",
+            "{\"relationId\":8," + idlessRelation("CONNECTED").substring(1)));
+    when(elementRepository.findRelationName(5L, 8L)).thenReturn("NEW");
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+    verify(elementRepository, never()).findRelationNames(anyLong());
   }
 
   // ── WD-1770 온톨로지 미연결 데이터셋 ─────────────────────────────────────

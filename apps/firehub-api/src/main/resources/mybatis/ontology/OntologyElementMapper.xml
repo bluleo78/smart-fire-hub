@@ -33,6 +33,10 @@
      WHERE et.id = #{entityTypeId} AND et.ontology_id = #{ontologyId}
   </select>
 
+  <select id="selectRelationNames" resultType="java.lang.String">
+    SELECT r.relation FROM ontology_relation r WHERE r.ontology_id = #{ontologyId}
+  </select>
+
   <select id="selectRelationName" resultType="java.lang.String">
     SELECT r.relation FROM ontology_relation r
      WHERE r.id = #{relationId} AND r.ontology_id = #{ontologyId}

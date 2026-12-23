@@ -70,6 +70,12 @@ public interface OntologyElementRepository {
    */
   String findRelationName(long ontologyId, long relationId);
 
+  /**
+   * 그 온톨로지 관계들의 지금 이름 목록. 순서는 없고, 같은 이름이 여러 트리플에 쓰이면 중복된다. 관계 id 없이 저장된 옛 검수 대기 항목은 이름밖에 없어, 그 이름이
+   * 아직 있는지 비교할 때 쓴다(WD-1773).
+   */
+  List<String> findRelationNames(long ontologyId);
+
   long insertRelation(long ontologyId, CreateRelationRequest req);
 
   void updateRelation(long relationId, UpdateRelationRequest req);
