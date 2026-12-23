@@ -157,7 +157,7 @@ public class OntologyElementService {
     String currentDomain = ontologyRepository.findById(ontologyId).domain();
     // WD-1716: 행 잠금 뒤 기준값을 지금 도메인과 비교한다. 길이·중복 검사보다 먼저 — 낡은 기준값은 중복 오류가 아니라 충돌이다.
     if (req.expected() != null && req.expected().conflictsWith(req, currentDomain)) {
-      throw new EditConflictException(editConflictMessage("도메인"));
+      throw new EditConflictException(editConflictMessage("도메인을"));
     }
     // 도메인 이름 바꾸기도 형제 이름과 같은 길이 상한(WD-1495) — 상한 전에 저장된 긴 도메인은 이름을 바꿀 때 줄이게 한다.
     // 현재 값 그대로의 재제출(no-op)은 길이·중복 검사를 모두 건너뛴다 — 건드리지 않은 긴 도메인이 자동 저장에서 오류가 되면 안 된다.
@@ -212,7 +212,7 @@ public class OntologyElementService {
     if (req.expected() != null
         && req.expected().hasComparable(req)
         && req.expected().conflictsWith(req, findEntityType(ontologyId, entityTypeId))) {
-      throw new EditConflictException(editConflictMessage("엔티티 타입"));
+      throw new EditConflictException(editConflictMessage("엔티티 타입을"));
     }
 
     // null = 변경 없음. 값이 온 필드만 검증한다.
@@ -282,9 +282,10 @@ public class OntologyElementService {
     return new EntityTypeDeletion(version, deletedRelationIds, null);
   }
 
-  // 충돌 안내 문구 — 대상(엔티티 타입·속성·관계)만 바뀐다.
-  private static String editConflictMessage(String label) {
-    return "다른 사용자가 이 " + label + "을(를) 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.";
+  // 충돌 안내 문구 — 대상(도메인·엔티티 타입·속성·관계)만 바뀐다.
+  // 대상마다 받침이 달라 목적격 조사(을/를)는 고정 라벨을 아는 호출부가 붙여 넘긴다.
+  private static String editConflictMessage(String target) {
+    return "다른 사용자가 이 " + target + " 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.";
   }
 
   // 대상 타입이 이 온톨로지에 실제로 있는지 확인하고 현재 이름을 돌려준다.
@@ -331,7 +332,7 @@ public class OntologyElementService {
     if (req.expected() != null
         && req.expected().hasComparable(req)
         && req.expected().conflictsWith(req, findProperty(ontologyId, entityTypeId, propertyId))) {
-      throw new EditConflictException(editConflictMessage("속성"));
+      throw new EditConflictException(editConflictMessage("속성을"));
     }
 
     if (req.name() != null) {
@@ -441,7 +442,7 @@ public class OntologyElementService {
     OntologyResponse.Triple current = requireRelation(ontologyId, relationId);
     // WD-1671: 행 잠금 뒤 요청한 칸의 기준값을 지금 값과 비교한다.
     if (req.expected() != null && req.expected().conflictsWith(req, current)) {
-      throw new EditConflictException(editConflictMessage("관계"));
+      throw new EditConflictException(editConflictMessage("관계를"));
     }
 
     if (req.relation() != null) {
