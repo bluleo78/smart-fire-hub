@@ -66,6 +66,7 @@ import {
   TableHeader,
   TableRow,
 } from '../../components/ui/table';
+import { LIST_SYNC_INTERVAL_MS } from '../../hooks/queries/listSync';
 import {
   useApiConnections,
   useApiConnectionsRefreshJob,
@@ -73,7 +74,6 @@ import {
   useDeleteApiConnection,
   useRefreshAllApiConnections,
 } from '../../hooks/queries/useApiConnections';
-import { LIST_SYNC_INTERVAL_MS } from '../../hooks/queries/listSync';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useCloseGeneration } from '../../hooks/useCloseGeneration';
 import { useDebounceValue } from '../../hooks/useDebounceValue';
@@ -89,6 +89,15 @@ import { ExtraHeadersFields } from './components/ExtraHeadersFields';
 const CREATE_FIELD_ORDER = ['name', 'baseUrl', 'healthCheckPath', ...AUTH_FIELD_KEYS] as const;
 type CreateFieldKey = (typeof CREATE_FIELD_ORDER)[number];
 type CreateFieldErrors = FieldErrors<CreateFieldKey>;
+
+/**
+ * 저장 전 연결 테스트 한 번(WD-1784) — 시험한 값의 키와 그 결과를 한 덩어리로 둔다(result 가 null 이면 진행 중).
+ * 키가 지금 폼 값과 같을 때만 화면에 보이므로, 값 칸마다 결과를 지우는 처리를 두지 않아도 옛 결과가 새 값 옆에 남지 않는다.
+ */
+interface DryRun {
+  key: string;
+  result: TestConnectionResponse | null;
+}
 
 /** API 연결 목록 페이지 — 생성/삭제/상태 확인 기능 포함 */
 export default function ApiConnectionListPage() {
@@ -212,6 +221,7 @@ export default function ApiConnectionListPage() {
     if (!refreshJobId || !refreshJobProgress) return;
     if (refreshJobProgress.stage === 'COMPLETED') {
       toast.success('전체 연결 상태 갱신이 완료되었습니다.');
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 작업 종료(외부 진행 상태)를 알린 뒤 추적을 멈춘다. 종료마다 한 번만 돈다.
       setRefreshJobId(null);
     } else if (refreshJobProgress.stage === 'FAILED') {
       toast.error(refreshJobProgress.errorMessage || '전체 갱신 중 오류가 발생했습니다.');
@@ -241,9 +251,8 @@ export default function ApiConnectionListPage() {
   // 신규 필드: baseUrl, healthCheckPath
   const [baseUrl, setBaseUrl] = useState('');
   const [healthCheckPath, setHealthCheckPath] = useState('');
-  // (#90) 저장 전 연결 테스트 결과/진행 상태
-  const [testResult, setTestResult] = useState<TestConnectionResponse | null>(null);
-  const [testing, setTesting] = useState(false);
+  // (#90) 저장 전 연결 테스트 — 진행 중·결과를 시험한 값과 함께 담는다(WD-1784)
+  const [dryRun, setDryRun] = useState<DryRun | null>(null);
   // (WD-561) 칸별 검증 오류 — 예전엔 첫 실패 하나만 사라지는 토스트로 알려 어느 칸이 틀렸는지 알기 어려웠다.
   const [errors, setErrors] = useState<CreateFieldErrors>({});
   // (WD-753) 추가 인증 헤더 행과 행별 오류(행 id → 문구) — 인증 방식과 무관하게 모든 방식에 붙는다
@@ -302,8 +311,7 @@ export default function ApiConnectionListPage() {
     setPassword('');
     setBaseUrl('');
     setHealthCheckPath('');
-    setTestResult(null);
-    setTesting(false);
+    setDryRun(null);
     setErrors({});
     setExtraHeaders([]);
     setExtraHeaderErrors({});
@@ -355,10 +363,32 @@ export default function ApiConnectionListPage() {
     return { ...authConfig, ...extraHeadersToConfig(extraHeaders) };
   };
 
+  // (WD-1784) 지금 폼 값 중 연결 테스트에 쓰는 것 — 요청 본문과 비교 키를 같은 객체로 만들어 시험한 값과 키가 어긋나지 않게 한다.
+  // 이름·설명은 테스트 결과를 바꾸지 않으므로 넣지 않는다. 비어 있는 헤더·파라미터 이름은 빼서 서버 기본값을 쓰게 한다.
+  const dryRunInput = {
+    authType,
+    authConfig: buildAuthConfig({ omitBlankAuthName: true }),
+    baseUrl: baseUrl.trim(),
+    healthCheckPath: healthCheckPath.trim() || undefined,
+  };
+  const dryRunKey = JSON.stringify(dryRunInput);
+  // 지금 값으로 시험한 것만 화면에 보인다 — 값을 고치면 결과·진행 표시가 바로 사라진다
+  const currentDryRun = dryRun?.key === dryRunKey ? dryRun : null;
+  const testing = currentDryRun !== null && currentDryRun.result === null;
+  const testResult = currentDryRun?.result ?? null;
+  // 늦은 실패가 올 때의 폼 값 키 — 요청 함수가 쥔 값은 옛것이라 ref 로 읽는다(렌더 중 ref 쓰기는 금지라 effect 에서 갱신)
+  const dryRunKeyRef = useRef(dryRunKey);
+  useEffect(() => {
+    dryRunKeyRef.current = dryRunKey;
+  }, [dryRunKey]);
+  // 마지막으로 시작한 테스트 — 새 테스트로 대체된 옛 테스트의 실패를 알리지 않으려고 둔다
+  const latestRunRef = useRef<DryRun | null>(null);
+
   /**
    * 서버가 칸을 지목한 400(예: Base URL 거절)이면 그 칸에 인라인 오류를 달고 포커스를 옮긴다(WD-1249).
    * 만들기·테스트가 같은 방식으로 쓴다. 처리했으면 true — 호출부는 토스트를 건너뛴다(같은 문구가 두 번 보이지 않게).
-   * 칸 오류는 그 칸을 고치면 기존 입력 핸들러가 지운다. 요청 뒤 다이얼로그가 닫힌 적이 있으면(다시 열었어도) false(토스트로 알림).
+   * 칸 오류는 그 칸을 고치면 기존 입력 핸들러가 지운다. 응답이 지금 폼의 것이 아니면(isStale — 요청 뒤 다이얼로그가 닫힌 적이
+   * 있거나, 테스트의 경우 시험한 값이 바뀜, WD-1784) false(토스트로 알림).
    */
   const showServerFieldErrors = (error: unknown, request: { isStale: () => boolean }): boolean => {
     if (request.isStale()) return false;
@@ -402,28 +432,28 @@ export default function ApiConnectionListPage() {
     if (focusFirstError(CREATE_FIELD_ORDER, nextErrors, fieldId)) return;
     if (focusFirstExtraHeaderError(extraHeaders, nextExtraErrors)) return;
 
-    // 위에서 비밀 값이 비지 않았음을 확인했으므로 그대로 싣는다. 비어 있는 헤더·파라미터 이름은 빼서 서버 기본값을 쓰게 한다.
-    const authConfig = buildAuthConfig({ omitBlankAuthName: true });
-
-    setTesting(true);
-    setTestResult(null);
+    // (WD-1784) 늦은 응답은 이 객체가 아직 상태에 남아 있을 때만 쓴다 — 창을 닫았거나 새 테스트를 눌렀으면 버린다
+    const run: DryRun = { key: dryRunKey, result: null };
+    setDryRun(run);
+    latestRunRef.current = run;
     const request = closeGen.capture();
     try {
       const response = await apiConnectionsApi.testPayload({
         // 빈 이름은 'dry-run' 으로 — 그대로 보내면 서버 HAS_TEXT 400(WD-1114)
         name: nameBlank ? 'dry-run' : name.trim(),
         description: undefined,
-        authType,
-        authConfig,
-        baseUrl: baseUrl.trim(),
-        healthCheckPath: healthCheckPath.trim() || undefined,
+        // 위에서 비밀 값이 비지 않았음을 확인했으므로 그대로 싣는다
+        ...dryRunInput,
       });
-      setTestResult(response.data);
+      setDryRun((prev) => (prev === run ? { ...run, result: response.data } : prev));
     } catch (error) {
-      if (showServerFieldErrors(error, request)) return;
+      // 새 테스트를 이미 눌렀으면 옛 실패는 알리지 않는다 — 새 결과 옆에 뜨면 방금 한 테스트가 실패한 것으로 읽힌다
+      if (latestRunRef.current !== run) return;
+      setDryRun((prev) => (prev === run ? null : prev));
+      // 시험한 값을 그 사이 고쳤으면 고친 칸에 옛 오류를 달지 않고 토스트로 알린다(WD-1784)
+      const isStale = () => request.isStale() || dryRunKeyRef.current !== run.key;
+      if (showServerFieldErrors(error, { isStale })) return;
       handleApiError(error, '연결 테스트에 실패했습니다.');
-    } finally {
-      setTesting(false);
     }
   };
 
@@ -471,8 +501,11 @@ export default function ApiConnectionListPage() {
     try {
       await createMutation.mutateAsync(data);
       toast.success('API 연결이 생성되었습니다.');
-      setDialogOpen(false);
-      resetForm();
+      // (WD-1784) 요청 뒤 창이 닫힌 적이 있으면 지금 창·입력은 이 요청의 것이 아니다 — 닫을 때 이미 폼을 비웠으므로 건드리지 않는다
+      if (!request.isStale()) {
+        setDialogOpen(false);
+        resetForm();
+      }
     } catch (error) {
       if (showServerFieldErrors(error, request)) return;
       handleApiError(error, 'API 연결 생성에 실패했습니다.');
