@@ -6,7 +6,7 @@
  */
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
@@ -14,6 +14,7 @@ import { captureRequests, expectNoRequest } from '@/test/screenAssertions';
 
 import { createJobExecution, createMessage } from '../../../e2e/factories/ai-insight.factory';
 import type { ProactiveMessage } from '../../api/proactive';
+import { useOverlayEscape } from '../../hooks/useOverlayEscape';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { AINotificationPanel } from './AINotificationPanel';
 
@@ -443,5 +444,60 @@ describe('AINotificationPanel 한글 조합 중 Escape (WD-1744)', () => {
     } finally {
       textarea.remove();
     }
+  });
+});
+
+// WD-1752: 패널이 뜬 직후(화면에 그려졌지만 passive effect 가 돌기 전)의 Escape 도 전체 화면이 아니라 패널이 먼저 받는다
+describe('AINotificationPanel 뜬 직후의 Escape (WD-1752)', () => {
+  /**
+   * 전체 화면 AI(useOverlayEscape) 위에서 벨로 패널을 여는 호스트.
+   * 일반 render 뒤의 fireEvent 는 act 가 passive effect 를 먼저 비워 틈이 재현되지 않으므로,
+   * 부모의 useLayoutEffect(자식 layout effect 뒤, passive effect 앞)에서 Escape 를 낸다.
+   */
+  function OverlayHost({ onOverlayEscape, onDispatch }: { onOverlayEscape: () => void; onDispatch: (mounted: boolean) => void }) {
+    useOverlayEscape(true, onOverlayEscape);
+    const [open, setOpen] = useState(false);
+    const bellRef = useRef<HTMLButtonElement>(null);
+    // AIStatusChip.handleCloseNotificationPanel 과 같은 닫기 동작
+    const close = useCallback((options?: { restoreFocus?: boolean }) => {
+      setOpen(false);
+      if (options?.restoreFocus) bellRef.current?.focus();
+    }, []);
+    useLayoutEffect(() => {
+      if (!open) return;
+      // 패널이 실제로 올라온 시점에 냈는지 남긴다 — 열리지 않아 통과하는 빈 시험을 막는다
+      onDispatch(!!document.querySelector('[role="dialog"]'));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    }, [open, onDispatch]);
+    return (
+      <>
+        <button ref={bellRef} type="button" onClick={() => setOpen(true)}>
+          알림 벨
+        </button>
+        {open && <AINotificationPanel anchorRef={bellRef} onClose={close} onAskAI={() => {}} />}
+      </>
+    );
+  }
+
+  it('패널이 닫히고 초점이 벨로 돌아가며 전체 화면은 다음 Escape 부터 받는다', async () => {
+    const onOverlayEscape = vi.fn();
+    const onDispatch = vi.fn();
+    const view = renderScreen(<OverlayHost onOverlayEscape={onOverlayEscape} onDispatch={onDispatch} />, {
+      handlers: [
+        http.get('/api/v1/proactive/messages', () => HttpResponse.json([])),
+        http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: 0 })),
+      ],
+    });
+    const bell = screen.getByRole('button', { name: '알림 벨' });
+
+    await view.user.click(bell);
+
+    expect(onDispatch.mock.calls).toEqual([[true]]);
+    expect(onOverlayEscape).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: 'AI 인사이트 알림' })).not.toBeInTheDocument();
+    expect(bell).toHaveFocus();
+
+    await view.user.keyboard('{Escape}');
+    expect(onOverlayEscape).toHaveBeenCalledTimes(1);
   });
 });

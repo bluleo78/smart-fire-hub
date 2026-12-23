@@ -359,7 +359,9 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // 열리면 포커스를 패널로 옮긴다(WD-422) — 벨 버튼에 머물러 있으면 키보드 사용자는 패널이 열린 줄도,
   // 안으로 들어가려면 Tab 을 더 눌러야 하는 줄도 모른다. 패널 자체에 두어 스크린리더가 「AI 인사이트 알림」
   // 대화상자를 읽고, 다음 Tab 이 패널의 첫 버튼으로 간다.
-  useEffect(() => {
+  // 그리기 전(layout effect)에 옮긴다(WD-257·WD-1752) — 늦게 돌면 그 사이 Escape 로 닫으며 벨에 돌려준 포커스를
+  // 닫히는 패널이 다시 가져가 body 로 떨어진다.
+  useLayoutEffect(() => {
     panelRef.current?.focus({ preventScroll: true });
   }, []);
 
@@ -370,7 +372,9 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   }, []);
 
   // Close on Escape
-  useEffect(() => {
+  // 그리기 전(layout effect)에 리스너를 붙인다(WD-257·WD-1752) — 화면에 뜬 패널보다 늦게 붙으면 그 틈의 Escape 를
+  // 패널 대신 아래 전체 화면 오버레이(window 리스너)가 받아 닫힌다.
+  useLayoutEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       // 위 겹(리포트 창 등 Radix 레이어)이 이미 쓴 Escape 로는 목록으로 가거나 패널을 닫지 않는다 — 한 번 누름은 한 겹만(WD-1736)
       if (e.key !== 'Escape' || e.defaultPrevented) return;
