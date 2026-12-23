@@ -1,8 +1,8 @@
 import { Bell, ChevronsUpDown, LogOut, Monitor, Moon, Sun, User } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { useNavigate } from 'react-router-dom';
 
 import { useAuth } from '../../hooks/useAuth';
+import { useGuardedNavigate } from '../../hooks/useGuardedNavigate';
 import { useThemeColor } from '../../hooks/useThemeColor';
 import { cn } from '../../lib/utils';
 import { Avatar, AvatarFallback } from '../ui/avatar';
@@ -47,7 +47,8 @@ interface UserNavProps {
 
 export function UserNav({ collapsed = false }: UserNavProps) {
   const { user, logout } = useAuth();
-  const navigate = useNavigate();
+  // 메뉴 항목은 <a> 가 아니라 미저장 가드의 클릭 캡처가 못 잡는다 — 프로그램 이동을 가드에 맡긴다 (WD-1787).
+  const guardedNavigate = useGuardedNavigate();
   // theme = 사용자가 고른 설정('light'|'dark'|'system'), resolvedTheme = 실제 적용된 모드.
   // #369: 선택 상태는 '설정'을 표시해야 하므로 theme을 쓴다. (resolvedTheme은 'system'을 절대
   // 반환하지 않아, 시스템 버튼이 영영 선택 표시되지 않는 결함이 있었다)
@@ -100,11 +101,11 @@ export function UserNav({ collapsed = false }: UserNavProps) {
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => navigate('/profile')}>
+        <DropdownMenuItem onClick={() => guardedNavigate('/profile')}>
           <User />
           프로필
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => navigate('/settings/channels')}>
+        <DropdownMenuItem onClick={() => guardedNavigate('/settings/channels')}>
           <Bell />
           알림 채널
         </DropdownMenuItem>

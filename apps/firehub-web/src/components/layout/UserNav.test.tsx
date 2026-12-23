@@ -2,12 +2,16 @@
  * UserNav 테마 모드 버튼 접근성 시험 — 옮긴 E2E: e2e/pages/a11y-focus-theme-controls.spec.ts 의 「테마 모드 버튼 접근성 (#369)」 2건 (WD-1440).
  * 왜 vitest 인가: 접근 가능한 이름·aria-pressed 는 DOM 속성이라 happy-dom 으로 충분히 잴 수 있다.
  * (포커스 링 알파·틴트 대비는 실제 CSS 계산이 필요해 E2E 에 @layout 으로 남는다.)
+ * 사용자 메뉴 이동이 저장하지 않은 변경을 확인하는지도 본다 (WD-1787).
  */
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
 import { ThemeProvider } from 'next-themes';
+import { Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { resetClientStateForTest } from '@/api/client';
+import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { renderScreen } from '@/test/renderScreen';
 
 import { UserNav } from './UserNav';
@@ -18,6 +22,11 @@ afterEach(() => {
   document.documentElement.className = '';
 });
 
+/** 사용자 메뉴 트리거를 눌러 메뉴를 연다 */
+async function clickUserMenu(user: UserEvent) {
+  await user.click(screen.getByRole('button', { name: /테스트 사용자/ }));
+}
+
 /** 앱과 같은 ThemeProvider(system 기본) 아래에 올리고 사용자 메뉴를 연다 */
 async function openUserMenu() {
   const view = renderScreen(
@@ -25,7 +34,7 @@ async function openUserMenu() {
       <UserNav />
     </ThemeProvider>,
   );
-  await view.user.click(screen.getByRole('button', { name: /테스트 사용자/ }));
+  await clickUserMenu(view.user);
   const group = await screen.findByRole('group', { name: '테마 모드' });
   return { ...view, group };
 }
@@ -64,5 +73,93 @@ describe('테마 모드 버튼 접근성 (#369)', () => {
     expect(system).toHaveAttribute('aria-pressed', 'true');
     expect(dark).toHaveAttribute('aria-pressed', 'false');
     expect(light).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+/** 실제 가드를 쓰는 폼 화면 — 메모 칸은 비제어라 화면이 남아 있어야 입력값도 남는다 */
+function GuardedScreen({ dirty }: { dirty: boolean }) {
+  const { dialog } = useUnsavedChangesGuard(dirty);
+  return (
+    <>
+      <input aria-label="메모" />
+      {dialog}
+    </>
+  );
+}
+
+describe('사용자 메뉴 이동의 이탈 확인 (WD-1787)', () => {
+  const ITEMS = [
+    ['프로필', '/profile'],
+    ['알림 채널', '/settings/channels'],
+  ] as const;
+
+  /** 사용자 메뉴와 폼 화면을 나란히 올린다. 폼은 /form·/profile 에만 있고 그 밖은 목적지 화면이다 */
+  function renderWithForm(dirty: boolean, path = '/form') {
+    return renderScreen(
+      <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+        <UserNav />
+        <Routes>
+          <Route path="/form" element={<GuardedScreen dirty={dirty} />} />
+          <Route path="/profile" element={<GuardedScreen dirty={dirty} />} />
+          <Route path="*" element={<span>목적지 화면</span>} />
+        </Routes>
+      </ThemeProvider>,
+      { path },
+    );
+  }
+
+  /** 메뉴를 열고 항목을 마우스로 고른다 */
+  async function pick(user: UserEvent, name: string) {
+    await clickUserMenu(user);
+    await user.click(await screen.findByRole('menuitem', { name }));
+  }
+
+  const findGuardDialog = () => screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' });
+
+  it('저장하지 않은 변경이 있으면 확인 창을 띄우고, 취소하면 화면·편집이 남고 다시 골라 이탈하면 그 화면으로 간다', async () => {
+    const { user, location } = renderWithForm(true);
+    await user.type(screen.getByRole('textbox', { name: '메모' }), '작성 중');
+
+    await pick(user, '프로필');
+    const dialog = await findGuardDialog();
+    expect(location()).toBe('/form');
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(location()).toBe('/form');
+    expect(screen.getByRole('textbox', { name: '메모' })).toHaveValue('작성 중');
+
+    // 취소한 뒤 다른 항목을 고르면 다시 묻고, 이번에 고른 화면으로 간다
+    await pick(user, '알림 채널');
+    await user.click(within(await findGuardDialog()).getByRole('button', { name: '이탈' }));
+    expect(await screen.findByText('목적지 화면')).toBeInTheDocument();
+    expect(location()).toBe('/settings/channels');
+  });
+
+  it.each(ITEMS)('변경이 없으면 %s 로 바로 이동한다', async (name, path) => {
+    const { user, location } = renderWithForm(false);
+    await pick(user, name);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(location()).toBe(path);
+  });
+
+  it.each(ITEMS)('%s 를 키보드로 골라도 묻고 이탈하면 고른 화면으로 간다', async (name, path) => {
+    const { user, location } = renderWithForm(true);
+    await clickUserMenu(user);
+    (await screen.findByRole('menuitem', { name })).focus();
+    await user.keyboard('{Enter}');
+
+    const dialog = await findGuardDialog();
+    expect(location()).toBe('/form');
+    await user.click(within(dialog).getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(location()).toBe(path));
+  });
+
+  it('이미 프로필 화면이면 편집 중에 프로필을 골라도 묻지 않고 편집이 남는다', async () => {
+    const { user, location } = renderWithForm(true, '/profile');
+    await user.type(screen.getByRole('textbox', { name: '메모' }), '작성 중');
+    await pick(user, '프로필');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(location()).toBe('/profile');
+    expect(screen.getByRole('textbox', { name: '메모' })).toHaveValue('작성 중');
   });
 });
