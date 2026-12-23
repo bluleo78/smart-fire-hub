@@ -2236,6 +2236,8 @@ export default function OntologyPage() {
               onClose={closeNodeDetail}
               onNavigate={navigateTo}
               openSeq={openSeq}
+              // 돌아갈 노드 항목이 없으면 지금 탭(「그래프 탐색」)으로 보낸다(WD-1745).
+              fallbackFocusRef={instanceTabRef}
               schemaVersionByOntologyId={schemaVersionByOntologyId}
               palette={typePalette}
             />
