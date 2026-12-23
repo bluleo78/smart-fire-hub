@@ -169,11 +169,13 @@ test.describe('지식그래프 시각화 페이지', () => {
 
   // 탭 전환: 탭 값은 URL 에서 나오므로 앞 탭의 이동이 끝나야 다음 탭이 먹는다. 전환 직후 툴바가 다시
   // 그려지는 순간에는 누른 요소가 자리를 바꿔 클릭이 새어 나갈 수 있어, 이동이 확인될 때까지 다시
-  // 눌러 본다(같은 탭을 다시 눌러도 이동은 한 번이다).
+  // 눌러 본다(같은 탭을 다시 눌러도 이동은 한 번이다). 주소는 바로 바뀌어도 화면은 라우터 전환 뒤에 따라오므로
+  // 탭이 선택될 때까지 기다린다 — 바로 돌아오면 앞 탭 화면이 그려지지 않아 다시 마운트되지도 않는다(WD-1757).
   const switchTab = async (page: Page, name: string, url: RegExp) => {
     await expect(async () => {
       await page.getByRole('tab', { name }).click();
       await expect(page).toHaveURL(url);
+      await expect(page.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true');
     }).toPass({ timeout: 15000 });
   };
 
