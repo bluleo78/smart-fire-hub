@@ -59,6 +59,11 @@ const tenantPath = (id: number) => `/tenants/${id}`;
 /** 이벤트 대상이 행 안의 <a> 링크인지. 링크의 브라우저 기본 동작을 행 핸들러가 가로채지 않게 가른다. */
 const isInsideLink = (e: { target: EventTarget }) => (e.target as Element).closest('a') !== null;
 
+/** 행의 가운데 버튼 기본 동작을 막는다(링크 안은 제외) — 누를 때(자동 스크롤)와 뗄 때(리눅스 붙여넣기) 같은 기준을 쓴다. */
+const blockMiddleDefault = (e: React.MouseEvent) => {
+  if (e.button === 1 && !isInsideLink(e)) e.preventDefault();
+};
+
 /**
  * 테넌트 목록.
  *
@@ -268,9 +273,10 @@ export default function TenantListPage() {
                     openTenant(classifyRowClick(e, window.getSelection()?.toString() ?? ''), t.id);
                   }}
                   // 가운데 버튼 자동 스크롤(커서)은 mousedown 에서 시작하므로 여기서 막아야 한다. 링크 안은 제외.
-                  onMouseDown={(e) => {
-                    if (e.button === 1 && !isInsideLink(e)) e.preventDefault();
-                  }}
+                  onMouseDown={blockMiddleDefault}
+                  // WD-1728: 리눅스는 가운데 버튼을 뗄 때 고른 글자를 포커스된 입력에 붙인다. 위에서 mousedown 을 막아
+                  // 포커스가 검색칸에 남으므로 검색어가 더럽혀진다. mouseup 도 막는다(auxclick 은 그대로 온다).
+                  onMouseUp={blockMiddleDefault}
                   // 가운데 클릭은 브라우저가 click 이 아니라 auxclick 으로 쏜다 — 새 탭 열기를 여기서 받는다.
                   // (자동 스크롤 방지는 mousedown 에서 한다. 여기 preventDefault 는 auxclick 기본 동작 방지용.)
                   onAuxClick={(e) => {

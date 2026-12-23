@@ -136,5 +136,23 @@ for (const c of cases) {
       await expect(page).toHaveURL(c.listUrl);
       await expect(search).toHaveValue(c.term);
     });
+
+    // 리눅스는 가운데 버튼을 뗄 때 고른 글자를 포커스된 입력에 붙인다. 고른 글자는 시험이 스스로 만들어 앞 시험에 기대지 않는다.
+    test('고른 글자가 있어도 가운데 클릭이 검색칸에 붙이지 않는다 (WD-1728)', async ({ authenticatedPage: page }) => {
+      const { search, cell } = await openWithSearch(page);
+      await dragSelect(page, cell);
+      await waitForClick(page);
+      // 고른 글자가 없으면 붙을 것도 없어 거짓 통과한다 — 실제로 골라졌는지 먼저 본다
+      expect(await page.evaluate(() => window.getSelection()?.toString().trim())).not.toBe('');
+      await search.focus();
+      const popupPromise = page.context().waitForEvent('page', { timeout: 5_000 });
+      await cell.click({ button: 'middle' });
+      const popup = await popupPromise;
+      await popup.close();
+      expect(await readOpened(page)).toEqual([[c.detailUrl, '_blank', 'noopener']]);
+      await expect(page).toHaveURL(c.listUrl);
+      await expect(search).toHaveValue(c.term);
+      await expect(search).toBeFocused();
+    });
   });
 }
