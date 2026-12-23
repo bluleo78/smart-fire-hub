@@ -81,6 +81,10 @@ interface Props {
   // 「타입 필터 초기화」를 누르면 안내 오버레이와 버튼이 사라져 초점이 body 로 떨어지므로(WD-985 와 같은 이유), 초기화 뒤
   // 초점을 옮길 요소 — InstanceGraph 의 resetFocusRef 와 같은 모양이다(WD-1641). 안 넘기면 초점을 옮기지 않는다.
   resetFocusRef?: RefObject<HTMLElement | null>;
+  // (WD-1785) 타입 목록의 초점 항목이 사라지고 남은 항목도 없을 때 초점을 둘 자리 — GraphKeyboardList 로 넘긴다.
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
+  // (WD-1785) 타입 목록이 사라질 때 초점을 쥐고 있었는지 적는 자리 — GraphKeyboardList 로 넘긴다.
+  listHeldFocusRef?: RefObject<boolean>;
   // (#396) 타입 색 팔레트 — OntologyPage가 현재 온톨로지의 전체 타입 목록으로 한 번 만들어
   // 타입 필터 패널·인스펙터와 함께 공유한다. 이 캔버스가 schema.entities로 팔레트를 자체
   // 생성하면 필터로 타입을 끈 순간(activeEntities가 줄어듦) 남은 타입들의 색이 통째로 밀린다.
@@ -228,6 +232,8 @@ export default function SchemaGraph({
   activeTypes,
   onResetTypes,
   resetFocusRef,
+  fallbackFocusRef,
+  listHeldFocusRef,
   palette,
   typeSearch = '',
   relationSearch = '',
@@ -1226,6 +1232,8 @@ export default function SchemaGraph({
         // WD-1697: 요약은 검색까지 반영한 개수 — 검색 중 패널·아웃라인 목록 수와 맞춘다(낭독 문구와 같은 N·M).
         label={`지식 모델 타입 ${searchedEntities.length}개, 관계 ${searchedRelations.length}개`}
         items={keyboardItems}
+        fallbackFocusRef={fallbackFocusRef}
+        heldFocusRef={listHeldFocusRef}
         onActivate={
           editing
             ? (type) => {

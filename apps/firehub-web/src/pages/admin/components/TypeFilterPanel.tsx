@@ -2,6 +2,7 @@ import { memo, type RefObject, useCallback, useDeferredValue, useEffect, useMemo
 
 import { SearchInput } from '@/components/ui/search-input';
 import { SearchNoResult } from '@/components/ui/table-empty';
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
 import type { TypePalette } from '@/lib/ontology-colors';
 import { cn } from '@/lib/utils';
 import type { EntityTypeDef, GraphData } from '@/types/ontology';
@@ -43,6 +44,8 @@ interface Props {
   // «미뤄진 목록이 비어 있다»만으로는 처음 채우기를 알 수 없다 — 식별자가 미뤄진 값과 다르면 처음 채우기로 보고 앞 행만 먼저 그린다.
   // 같은 온톨로지의 재조회(식별자 동일)는 줄이지 않는다. 생략하면 식별자 비교는 하지 않는다.
   listKey?: number | null;
+  // (WD-1785) 초점 칩이 사라지고 남은 칩도 없을 때 초점을 둘 자리. 안 넘기면 옮기지 않는다.
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
 }
 
 // WD-1722: 목록이 처음 들어온 렌더에서 먼저 그리는 칩 수. 유형이 수백 개인 온톨로지에서 칩 전체를 한 렌더에 그리면
@@ -89,6 +92,7 @@ const TypeFilterChip = memo(function TypeFilterChip({
   return (
     <button
       type="button"
+      data-type-chip
       onClick={() => onToggle(type)}
       aria-pressed={active}
       className={cn(
@@ -106,7 +110,7 @@ const TypeFilterChip = memo(function TypeFilterChip({
 // 좌측 타입 필터 패널 — flat 칩 범례(TypeLegend)를 대체.
 // resolution별 그룹핑 + 패널 내 검색 + 개수 표시 + 토글 필터(activeTypes null = 전체 활성, 빈 Set = 0개 선택).
 // 접기(collapsed) 시 폭 0으로 트랜지션해 캔버스를 넓힌다.
-export default function TypeFilterPanel({ entities: entityList, graph, activeTypes, onToggle, onReset, collapsed, search = '', palette, searchInputRef, onSearchChange, listKey }: Props) {
+export default function TypeFilterPanel({ entities: entityList, graph, activeTypes, onToggle, onReset, collapsed, search = '', palette, searchInputRef, onSearchChange, listKey, fallbackFocusRef }: Props) {
   const [filter, setFilter] = useState('');
   // WD-1697: 검색어가 바뀔 때(또는 콜백이 새로 주어질 때) 페이지에 현재 값을 알린다.
   useEffect(() => {
@@ -118,6 +122,8 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
   // WD-1128: 「검색 초기화」 뒤 초점을 타입 검색 입력으로 돌려주기 위한 ref(SearchNoResult 의 resetFocusRef).
   const ownFilterInputRef = useRef<HTMLInputElement>(null);
   const filterInputRef = searchInputRef ?? ownFilterInputRef;
+  // (WD-1785) 다른 세션의 삭제 등으로 초점 칩이 사라지면 이웃 칩(없으면 대체 자리)으로 초점을 옮긴다.
+  const removedChipFocus = useRemovedItemFocus({ selector: '[data-type-chip]', fallbackFocusRef });
 
   // resolution별로 타입을 그룹화.
   // (#407) entities는 왔지만 빈 배열인 경우는 "정상적으로 비어있는 온톨로지"이므로 데모
@@ -218,7 +224,12 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
       </div>
 
       {/* resolution 그룹별 타입 목록. */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4" data-testid="type-filter-list">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto px-2 pb-4"
+        data-testid="type-filter-list"
+        onFocus={removedChipFocus.onFocus}
+        onBlur={removedChipFocus.onBlur}
+      >
         {noResult && (
           // WD-1128: InstanceGraph·TableEmptyRow 와 같은 래퍼 — 글자색 text-muted-foreground, max-w-full.
           // 긴 검색어는 SearchNoResultText 의 overflow-wrap:anywhere 가 줄바꿈하므로 break-all 은 쓰지 않는다.

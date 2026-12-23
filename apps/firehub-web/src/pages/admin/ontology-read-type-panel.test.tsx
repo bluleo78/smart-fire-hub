@@ -250,6 +250,30 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     expect(document.body).toHaveFocus();
   });
 
+  // WD-1785: 마지막 타입이 삭제되면 캔버스가 빈 상태 화면으로 바뀌어 타입 목록도 함께 사라진다.
+  it.each([
+    ['타입 목록 항목', '「지식 모델」 탭으로 옮긴다', () => listItem('Incident')!, modelTab],
+    [
+      '온톨로지 선택 상자',
+      '그대로 둔다',
+      () => screen.getByRole('combobox', { name: '온톨로지 선택' }),
+      () => screen.getByRole('combobox', { name: '온톨로지 선택' }),
+    ],
+  ])('%s에 초점이 있을 때 마지막 타입이 삭제되면 초점을 %s(WD-1785)', async (_where, _what, focusTarget, expected) => {
+    fakeIntervals();
+    const full = createOntologySchema();
+    const schemas = { 1: createOntologySchema({ entities: full.entities.filter((e) => e.type === 'Incident'), relations: [] }) };
+    renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await expectNodeCount('schema-graph', 1);
+    const target = focusTarget();
+    target.focus();
+    expect(target).toHaveFocus();
+    schemas[1] = createOntologySchema({ schemaVersion: schemas[1].schemaVersion + 1, entities: [], relations: [] });
+    await advance(60_000);
+    await vi.waitFor(() => expect(screen.queryByTestId('schema-graph')).not.toBeInTheDocument());
+    await vi.waitFor(() => expect(expected()).toHaveFocus());
+  });
+
   it('그래프 탐색 탭에 갔다 돌아와도 패널이 다시 열리지 않는다', async () => {
     const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
     await openType(user, 'Incident');

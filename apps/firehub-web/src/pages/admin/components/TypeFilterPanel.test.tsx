@@ -1,10 +1,11 @@
 /**
- * TypeFilterPanel 의 첫 렌더 분할(WD-1722) — 목록이 처음 들어오거나 온톨로지가 바뀐 커밋은 앞쪽 40행만, 이어지는 렌더에서 전부.
+ * TypeFilterPanel 의 초점 칩 복구(WD-1785)와 첫 렌더 분할(WD-1722) — 목록이 처음 들어오거나 온톨로지가 바뀐 커밋은 앞쪽 40행만, 이어지는 렌더에서 전부.
  *
  * RTL render 는 act 안에서 돌아 뒤로 미룬 렌더까지 흘려보내 첫 커밋을 볼 수 없다. 그래서 ModelOutline.test.tsx 처럼 act 환경을 끄고
  * createRoot + flushSync 로 그린다 — flushSync 는 급한 렌더만 커밋하고 useDeferredValue 의 뒤 렌더는 남겨 둔다.
  */
 import { waitFor } from '@testing-library/react';
+import type { RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -48,7 +49,11 @@ const palette = createTypePalette([]);
 const noop = () => {};
 
 /** 급한 렌더만 커밋한다 — 뒤로 미룬 렌더는 남는다. */
-function commit(entities: EntityTypeDef[] | undefined, listKey: number) {
+function commit(
+  entities: EntityTypeDef[] | undefined,
+  listKey: number,
+  fallbackFocusRef?: RefObject<HTMLElement | null>,
+) {
   flushSync(() =>
     root.render(
       <TypeFilterPanel
@@ -59,6 +64,7 @@ function commit(entities: EntityTypeDef[] | undefined, listKey: number) {
         onReset={noop}
         collapsed={false}
         palette={palette}
+        fallbackFocusRef={fallbackFocusRef}
       />,
     ),
   );
@@ -101,5 +107,23 @@ describe('TypeFilterPanel — 앞쪽 행부터 그린다 (WD-1722)', () => {
   it('40개면 첫 커밋부터 전부 그린다', () => {
     commit(makeEntities(40), 1);
     expect(chips()).toHaveLength(40);
+  });
+});
+
+describe('TypeFilterPanel — 초점 칩이 사라질 때 (WD-1785)', () => {
+  it('초점 칩의 타입이 사라지면 이웃 칩으로, 칩이 없으면 대체 자리로', () => {
+    // 칩은 resolution 그룹 순으로 그려지므로, DOM 순서가 배열 순서와 같도록 한 그룹으로 만든다.
+    const [first, second, third] = makeEntities(3).map((e) => ({ ...e, resolution: 'exact' as const }));
+    const fallback = document.body.appendChild(document.createElement('button'));
+    const fallbackRef = { current: fallback };
+    commit([first, second, third], 1, fallbackRef);
+    (chips()[1] as HTMLElement).focus();
+
+    commit([first, third], 1, fallbackRef);
+    expect(document.activeElement?.textContent).toBe('Type3');
+
+    commit([], 1, fallbackRef);
+    expect(document.activeElement).toBe(fallback);
+    fallback.remove();
   });
 });
