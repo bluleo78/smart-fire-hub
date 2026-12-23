@@ -150,6 +150,8 @@ export default function NodeDetailDrawer({
   // 모달 이름은 타입이라, 설명으로 노드 이름을 이어 스크린리더가 옮겨 간 노드를 읽게 한다.
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const nameId = useId();
+  // (WD-1748) 「그래프에서 보기」 버튼이 설명으로 가리키는 까닭 줄의 id.
+  const hiddenReasonId = useId();
 
   // (WD-1732) 이번 노드 바뀜이 패널 안 관계 버튼에서 비롯했는지 표식 — 아래 effect 가 한 번 읽고 지운다.
   const navigatedInsideRef = useRef(false);
@@ -389,9 +391,10 @@ export default function NodeDetailDrawer({
           data-testid="node-hidden-notice"
         >
           {/* 공백 없는 긴 검색어가 패널을 가로로 넘치게 하지 않도록 임의 위치에서 줄바꿈한다.
-              까닭은 검색어를 칠 때마다 바뀌므로 배너(polite)의 낭독에서 뺀다 — 한 글자마다 되풀이해 읽지 않게. */}
-          <div aria-live="off" className="text-xs wrap-anywhere text-muted-foreground">{hiddenReason}</div>
-          <Button variant="outline" size="sm" className="mt-2" onClick={showInGraph}>
+              까닭은 검색어를 칠 때마다 바뀌므로 배너(polite)의 낭독에서 뺀다 — 한 글자마다 되풀이해 읽지 않게.
+              대신 버튼의 설명으로 이어, 버튼에 오면 읽힌다. */}
+          <div id={hiddenReasonId} aria-live="off" className="text-xs wrap-anywhere text-muted-foreground">{hiddenReason}</div>
+          <Button variant="outline" size="sm" className="mt-2" onClick={showInGraph} aria-describedby={hiddenReasonId}>
             그래프에서 보기
           </Button>
         </InlineBanner>

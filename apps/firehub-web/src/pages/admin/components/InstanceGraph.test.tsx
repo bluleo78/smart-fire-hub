@@ -1,5 +1,6 @@
 import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import type cytoscape from 'cytoscape';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTypePalette } from '@/lib/ontology-colors';
@@ -522,7 +523,7 @@ describe('InstanceGraph 평탄 배치 청크 추가·드러내기 (WD-1687)', ()
   const ui = (
     g: GraphData,
     types: string[] | Set<string>,
-    extra: { selectedKey?: string | null; focusKey?: string; focusSeq?: number } = {},
+    extra: { selectedKey?: string | null; focusKey?: string; focusSeq?: number; search?: string } = {},
   ) => (
     <InstanceGraph
       graph={g}
@@ -676,6 +677,51 @@ describe('InstanceGraph 평탄 배치 청크 추가·드러내기 (WD-1687)', ()
     await focusAfterClosing();
     expect(animateCount()).toBe(1);
     expect(cy().nodes(':selected')).toHaveLength(0);
+  });
+
+  /** 켜진 커밋의 effect 안에서 시간을 흘려, 지연된 필터가 따라오기 전에 앞 배치를 끝낸다. */
+  function FinishLayoutOnCommit({ on }: { on: boolean }) {
+    useEffect(() => {
+      if (on) vi.advanceTimersByTime(200);
+    }, [on]);
+    return null;
+  }
+
+  /** A 만 드러내는 중(앞 배치가 아직 끝나지 않음)인 화면 — 필터가 바뀌는 커밋에서 앞 배치를 끝내 볼 때 쓴다. */
+  async function renderWhileRevealing() {
+    const g = makeGraph(60, 60, 130);
+    const onlyA = new Set(['A']);
+    const view = (types: string[] | Set<string>, on: boolean, extra?: Parameters<typeof ui>[2]) => (
+      <>
+        {ui(g, types, extra)}
+        <FinishLayoutOnCommit on={on} />
+      </>
+    );
+    const { rerender } = render(view(onlyA, false));
+    advance(600);
+    await resolveRequest(0);
+    expect(isLayingOut()).toBe(true);
+    return { view, rerender, onlyA };
+  }
+
+  it('필터를 풀며 이동을 건 직후 앞 배치가 끝나도 이동이 사라지지 않는다 (WD-1748)', async () => {
+    const { view, rerender } = await renderWhileRevealing();
+    rerender(view(['A', 'B'], true, { selectedKey: null, focusKey: 'b-59', focusSeq: 1 }));
+    await resolveRequest(1);
+    advance(200);
+    expect(animateCount()).toBe(1);
+  });
+
+  it('검색어에 공백만 더해져 다시 그리지 않으면, 앞 배치가 끝날 때 숨은 노드로의 이동을 버린다 (WD-1748)', async () => {
+    const { view, rerender, onlyA } = await renderWhileRevealing();
+    const extra = { selectedKey: null, focusKey: 'b-59', focusSeq: 1, search: ' ' };
+    rerender(view(onlyA, true, extra));
+    expect(isLayingOut()).toBe(false);
+    // 나중에 무관하게 필터를 켜 그 노드가 보여도 화면이 갑자기 옮겨 가지 않는다
+    rerender(view(['A', 'B'], true, extra));
+    await resolveRequest(1);
+    advance(200);
+    expect(animateCount()).toBe(0);
   });
 
   it('옮긴 뒤 필터를 바꿔 다시 그려도 다시 옮기지 않는다 (WD-1748)', async () => {
