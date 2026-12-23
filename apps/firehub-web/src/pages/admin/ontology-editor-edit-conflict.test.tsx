@@ -9,6 +9,7 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
+import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { chooseOption, fill, sleep } from './adminShared.test-helpers';
 import { field, openEditMode, openEntity, saveChip } from './ontologyEditorTest.test-helpers';
@@ -138,7 +139,8 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
 
     broken = true;
     await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
-    expect(await screen.findByText(message)).toBeInTheDocument();
+    // 다시 하면 될 실패는 1초 뒤 한 번 더 시도한 다음 알린다.
+    expect(await screen.findByText(message, undefined, { timeout: 3000 })).toBeInTheDocument();
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
     // 모달이 열려 있는 동안 바깥은 aria-hidden 이라 hidden 옵션으로 읽는다.
     expect(screen.getByRole('textbox', { name: '타입 이름', hidden: true })).toHaveValue('복제타입-A2');
@@ -222,6 +224,98 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     expect(requests.at(-1)).toEqual({ type: '복제타입-A2' });
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
     expect(field('타입 이름')).toHaveValue('복제타입-A2');
+  });
+
+  // WD-1723 리뷰 후속
+  it('다시 불러오기: 온톨로지가 통째로 지워져 목록에서 빠지면 옛 충돌 창이 닫힌다', async () => {
+    const { requests, handlers, otherSessionSaved } = setup();
+    let deleted = false;
+    const goneRead = http.get('/api/v1/ontology/1', () => (deleted ? HttpResponse.json({ message: '없음' }, { status: 404 }) : undefined));
+    const { user } = await openEntity(2, [goneRead, ...handlers], {
+      summaries: () => createOntologySummaries().filter((o) => !deleted || o.id !== 1),
+    });
+    otherSessionSaved('복제타입-B2');
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    deleted = true;
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(), { timeout: 3000 });
+    expect(requests).toHaveLength(1);
+    // 버린 충돌은 알리고, 바뀐 화면에 앞 온톨로지의 저장 실패 칩을 남기지 않는다.
+    expect(await screen.findByText('보던 온톨로지가 바뀌어, 충돌한 변경은 저장하지 않았습니다.')).toBeInTheDocument();
+    expect(screen.queryByTestId('save-status-chip')).not.toBeInTheDocument();
+  });
+
+  it('저장 응답 전에 온톨로지를 바꾸면 늦게 온 409 로 창을 열지 않고 알리기만 한다', async () => {
+    let release: (() => void) | undefined;
+    const patch = http.patch(ET, async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+    });
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    await waitFor(() => expect(release).toBeDefined());
+    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), /건축물 대장/);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent('건축물 대장'));
+    release!();
+    expect(await screen.findByText('보던 온톨로지가 바뀌어, 충돌한 변경은 저장하지 않았습니다.')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
+  });
+
+  it('다시 불러오기: 서버 버전이 캐시보다 계속 낮으면 3번만 받고 실패를 알린다', async () => {
+    const patch = http.patch(ET, () => HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 }));
+    const domainPatch = http.patch('/api/v1/ontology/1', () => HttpResponse.json({ schemaVersion: 9 }));
+    let saved = false;
+    let reloading = false;
+    let reads = 0;
+    const read = http.get('/api/v1/ontology/1', async () => {
+      if (reloading) reads += 1;
+      // 저장이 건 보정 조회는 끝내 도착하지 않게 둔다 — 캐시 버전(9)이 서버(1)보다 앞선 채로 남는다.
+      else if (saved) await new Promise<void>(() => {});
+      return HttpResponse.json(schemaWith('Building', 1));
+    });
+    const { user } = await openEntity(2, [patch, domainPatch, read]);
+    await fill(user, screen.getByLabelText('도메인'), '새 도메인');
+    saved = true;
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    reloading = true;
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    expect(await screen.findByText('최신 내용을 불러오지 못했습니다.')).toBeInTheDocument();
+    await sleep(200);
+    expect(reads).toBe(3);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['502 는 한 번 더 시도해 성공한다', 502, 2],
+    ['429 는 다시 시도하지 않는다', 429, 1],
+  ])('다시 불러오기: %s', async (_name, status, expectedReads) => {
+    const { handlers, otherSessionSaved } = setup();
+    let reloading = false;
+    let reads = 0;
+    const flakyRead = http.get('/api/v1/ontology/1', () => {
+      if (!reloading) return undefined;
+      reads += 1;
+      return reads === 1 ? HttpResponse.json({ message: '일시 오류' }, { status }) : undefined;
+    });
+    const { user } = await openEntity(2, [flakyRead, ...handlers]);
+    otherSessionSaved('복제타입-B2');
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    reloading = true;
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    if (status === 502) {
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(), { timeout: 3000 });
+      await waitFor(() => expect(field('타입 이름')).toHaveValue('복제타입-B2'));
+    } else {
+      expect(await screen.findByText('일시 오류')).toBeInTheDocument();
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    }
+    expect(reads).toBe(expectedReads);
   });
 
   it('계속 편집: 창만 닫히고 입력값은 남으며 저장됨이 아니다', async () => {
