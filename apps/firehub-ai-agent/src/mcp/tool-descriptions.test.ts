@@ -68,6 +68,11 @@ describe('근거가 사라진 검수 항목 안내 (WD-1764)', () => {
     expect(tools.graphrag_list_review_items.description).toContain(
       '사유가 「원문이 바뀌어 근거가 없습니다」인 항목은 거부를 권하지 말고(거부 결정이 남아 같은 내용이 다시 나와도 검수에 뜨지 않는다) 문서를 다시 적재하도록 안내하라 — 적재가 빠짐없이 성공하면 자동으로 정리된다.',
     );
+    // 근거가 사라진 엔티티에 딸린 항목은 「먼저 승인」 사유와 머리말이 같아 끝 문구로 가른다.
+    expect(tools.graphrag_list_review_items.description).toContain(
+      '「대기 중인 엔티티」로 시작하고 「원문이 바뀌었습니다. 문서를 다시 적재하세요」로 끝나는 사유는 그 엔티티 항목을 승인할 수 없으니 엔티티 승인도 거부도 권하지 말고 문서를 다시 적재하도록 안내하라.',
+    );
+    expect(tools.graphrag_list_review_items.description).toContain('「대기 중인 엔티티」로 시작하고 「항목을 먼저 승인하세요」로 끝나는 사유는');
   });
 });
 

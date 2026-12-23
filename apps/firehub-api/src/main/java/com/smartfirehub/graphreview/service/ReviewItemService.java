@@ -22,6 +22,7 @@ import com.smartfirehub.securitylevel.ai.AiCallContext;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -91,6 +92,12 @@ public class ReviewItemService {
    * 함께 등록하므로, 엔티티 항목을 먼저 승인하면 처리될 항목을 「거부로 정리」하라고 하면 쓸 항목이 버려진다.
    */
   static final String WAITING_PREFIX = "대기 중인 엔티티 ";
+
+  /**
+   * 대기 중인 엔티티 항목의 근거가 사라져 먼저 승인할 수도 없을 때의 사유 꼬리(WD-1764 리뷰 후속). 문서를 다시 적재하면 그 엔티티가 새 근거로 다시 올라올 수
+   * 있으므로 거부 권유를 붙이지 않는다 — {@link #WAITING_PREFIX} 로 시작해 승인 409 도 같은 길을 탄다.
+   */
+  private static final String WAITING_EVIDENCE_LOST = "의 원문이 바뀌었습니다. 문서를 다시 적재하세요";
 
   /**
    * 적재할 수 있는 엔티티 이름 길이 상한(ai-agent 의 MAX_ENTITY_NAME_LENGTH 와 같은 값이어야 한다). 넘으면 승인이 409 로 거절되므로 목록에서
@@ -713,6 +720,8 @@ public class ReviewItemService {
    *
    * <p>없는 노드가 모두 대기 중인 엔티티 항목이 만들 노드면 「그 엔티티 항목을 먼저 승인하세요」로 안내한다 — 엔티티를 승인하면 이 항목도 처리할 수 있다. 그런 항목이
    * 없는 노드가 하나라도 있으면 그 노드들만 「그래프에 없습니다」로 알린다(그 노드는 엔티티 승인으로도 생기지 않는다).
+   *
+   * <p>대기 엔티티의 근거가 사라졌으면 그 엔티티는 승인할 수 없으므로 「먼저 승인」 대신 다시 적재하라고 안내한다(WD-1764 리뷰 후속).
    */
   private String missingReason(
       ReviewItemRecord row,
@@ -720,14 +729,14 @@ public class ReviewItemService {
       GraphMutationClient.TargetCheckResult res,
       long ontologyId,
       PendingEntities pending) {
-    // 없는 대상을 화면 이름으로 둘로 나눈다 — 대기 중인 엔티티 항목이 만들 노드(waiting)와 그렇지 않은 노드(gone)
-    List<String> gone = new ArrayList<>();
-    List<String> waiting = new ArrayList<>();
+    // 없는 대상의 화면 이름을, 그 노드를 만들 대기 엔티티 항목의 상태별로 모은다
+    Map<PendingEntity, List<String>> missing = new EnumMap<>(PendingEntity.class);
+    for (PendingEntity state : PendingEntity.values()) missing.put(state, new ArrayList<>());
     if (SYNONYM.equals(row.itemType())) {
       if (!res.missingTypes().isEmpty()) return typeNameMissing(res.missingTypes().get(0));
       String type = p.path("entityType").asString("");
       for (String name : res.missingNames()) {
-        (pending.hasName(ontologyId, type, name) ? waiting : gone).add(name);
+        missing.get(pending.findByName(ontologyId, type, name)).add(name);
       }
     } else {
       // 속성은 entityKey 하나, 관계는 주어·목적어 두 끝을 본다. 이름이 비면 키의 이름 부분을 보여 준다(웹 표시와 같은 규칙).
@@ -741,10 +750,15 @@ public class ReviewItemService {
         String key = p.path(end + "Key").asString("");
         if (!res.missingKeys().contains(key)) continue;
         String name = displayName(p.path(end + "Name").asString(""), key);
-        (pending.hasKey(ontologyId, key) ? waiting : gone).add(name);
+        missing.get(pending.findByKey(ontologyId, key)).add(name);
       }
     }
+    List<String> gone = missing.get(PendingEntity.NONE);
+    List<String> lost = missing.get(PendingEntity.EVIDENCE_LOST);
+    List<String> waiting = missing.get(PendingEntity.WAITING);
     if (!gone.isEmpty()) return nodesMissing(gone);
+    // 다른 쪽 끝을 먼저 승인해도 이 항목은 처리되지 않으므로 다시 적재 안내가 「먼저 승인」보다 앞선다.
+    if (!lost.isEmpty()) return WAITING_PREFIX + quoted(lost) + WAITING_EVIDENCE_LOST;
     if (waiting.isEmpty()) {
       var triple = res.disallowedRelation();
       return triple != null
@@ -752,10 +766,14 @@ public class ReviewItemService {
               triple.subjectType(), p.path("relType").asString(""), triple.objectType())
           : null;
     }
-    return WAITING_PREFIX
-        + "「"
-        + String.join("」·「", new LinkedHashSet<>(waiting))
-        + "」 항목을 먼저 승인하세요";
+    return WAITING_PREFIX + quoted(waiting) + " 항목을 먼저 승인하세요";
+  }
+
+  /** 없는 노드를 만들 대기 엔티티 항목의 상태 — 승인하면 생김, 근거가 사라져 승인할 수 없음, 그런 항목 없음. */
+  private enum PendingEntity {
+    WAITING,
+    EVIDENCE_LOST,
+    NONE
   }
 
   /**
@@ -764,37 +782,39 @@ public class ReviewItemService {
    * <p>열쇠는 (온톨로지 id, 지금 타입 이름, 정규화 이름)이다. 동의어 항목은 이름으로, 속성·관계 항목은 그래프 키(`<타입id>:<정규화이름>`)로 대상을
    * 가리키므로, 키는 타입 id 로 지금 타입 이름을 찾아 같은 열쇠로 바꿔 맞춘다 — payload 에 타입 id 가 없는 옛 엔티티 항목도 맞출 수 있다. 엔티티 항목의
    * 타입이 지식 모델에서 삭제됐으면 그 항목은 승인할 수 없으므로(승인도 409) 모음에서 뺀다 — 넣으면 기다리는 항목이 영영 처리되지 않는다. 이름이 상한을 넘는 엔티티
-   * 항목도 같은 이유로 뺀다(WD-1727). 근거가 모두 사라진 항목도 승인할 수 없어 뺀다(WD-1764).
+   * 항목도 같은 이유로 뺀다(WD-1727). 근거가 모두 사라진 항목도 승인할 수 없지만, 다시 적재하라고 안내하도록 따로 모은다(WD-1764).
    */
   private final class PendingEntities {
     private final Map<Long, Optional<Long>> ontologyByDataset;
     // (온톨로지, 타입 id) → 지금 타입 이름(삭제됐으면 empty). 같은 타입을 여러 번 묻지 않게 담아 둔다.
     private final Map<String, Optional<String>> typeNames = new HashMap<>();
-    private Set<String> keys;
+    // 열쇠 → 상태. 같은 열쇠의 항목이 둘이면 승인할 수 있는 쪽(WAITING)이 남는다.
+    private Map<String, PendingEntity> states;
 
     PendingEntities(Map<Long, Optional<Long>> ontologyByDataset) {
       this.ontologyByDataset = ontologyByDataset;
     }
 
-    /** 동의어 항목의 한쪽(타입 이름, 이름)을 대기 엔티티가 만드는가. */
-    boolean hasName(long ontologyId, String entityType, String name) {
-      if (keys == null) keys = load();
-      return keys.contains(key(ontologyId, entityType, name));
+    /** 동의어 항목의 한쪽(타입 이름, 이름)을 만들 대기 엔티티의 상태. */
+    PendingEntity findByName(long ontologyId, String entityType, String name) {
+      if (states == null) states = load();
+      return states.getOrDefault(key(ontologyId, entityType, name), PendingEntity.NONE);
     }
 
-    /** 속성·관계 항목이 가리키는 그래프 키의 노드를 대기 엔티티가 만드는가. 키 형식을 못 읽거나 타입이 없으면 false. */
-    boolean hasKey(long ontologyId, String graphKey) {
+    /** 속성·관계 항목이 가리키는 그래프 키의 노드를 만들 대기 엔티티의 상태. 키 형식을 못 읽거나 타입이 없으면 NONE. */
+    PendingEntity findByKey(long ontologyId, String graphKey) {
       int colon = graphKey.indexOf(':');
-      if (colon <= 0) return false;
+      if (colon <= 0) return PendingEntity.NONE;
       long typeId;
       try {
         typeId = Long.parseLong(graphKey.substring(0, colon));
       } catch (NumberFormatException e) {
-        return false; // 옛 형식 키(`Vehicle:x`)는 타입 id 가 없어 맞출 수 없다
+        return PendingEntity.NONE; // 옛 형식 키(`Vehicle:x`)는 타입 id 가 없어 맞출 수 없다
       }
       Optional<String> typeName = typeName(ontologyId, typeId);
       return typeName.isPresent()
-          && hasName(ontologyId, typeName.get(), graphKey.substring(colon + 1));
+          ? findByName(ontologyId, typeName.get(), graphKey.substring(colon + 1))
+          : PendingEntity.NONE;
     }
 
     private Optional<String> typeName(long ontologyId, long typeId) {
@@ -808,8 +828,8 @@ public class ReviewItemService {
     }
 
     /** 대기 엔티티 항목을 읽어 열쇠 모음을 만든다. 읽기가 실패하면 빈 모음으로 두어(다시 읽지 않는다) 「없습니다」 판정으로 돌아간다. */
-    private Set<String> load() {
-      Set<String> out = new HashSet<>();
+    private Map<String, PendingEntity> load() {
+      Map<String, PendingEntity> out = new HashMap<>();
       try {
         // 호출자의 목(또는 필터를 무시한 저장소)이 다른 종류를 섞어 돌려줘도 엔티티 항목만 본다.
         List<ReviewItemRecord> entities =
@@ -820,7 +840,6 @@ public class ReviewItemService {
                 .toList();
         Set<Long> lost = lostEvidenceItemIds(entities);
         for (ReviewItemRecord e : entities) {
-          if (lost.contains(e.id())) continue;
           Optional<Long> oid =
               ontologyByDataset.computeIfAbsent(
                   e.datasetId(), datasetOntologyRepository::findOntologyIdByDataset);
@@ -835,11 +854,13 @@ public class ReviewItemService {
             if (current.isEmpty()) continue;
             type = current.get();
           }
-          out.add(key(oid.get(), type, name));
+          String key = key(oid.get(), type, name);
+          if (lost.contains(e.id())) out.putIfAbsent(key, PendingEntity.EVIDENCE_LOST);
+          else out.put(key, PendingEntity.WAITING);
         }
       } catch (RuntimeException ex) {
         log.warn("[review-items] 대기 엔티티 항목을 읽지 못해 「먼저 승인」 판정을 건너뜁니다", ex);
-        return Set.of();
+        return Map.of();
       }
       return out;
     }
@@ -886,7 +907,12 @@ public class ReviewItemService {
   /** 「그래프에 「A」·「B」 노드가 없습니다」 — 비면 null. 같은 이름은 한 번만 쓴다. */
   private static String nodesMissing(List<String> names) {
     if (names.isEmpty()) return null;
-    return "그래프에 「" + String.join("」·「", new LinkedHashSet<>(names)) + "」 노드가 없습니다";
+    return "그래프에 " + quoted(names) + " 노드가 없습니다";
+  }
+
+  /** 이름들을 「A」·「B」 로 잇는다 — 같은 이름은 한 번만 쓴다. */
+  private static String quoted(List<String> names) {
+    return "「" + String.join("」·「", new LinkedHashSet<>(names)) + "」";
   }
 
   /**

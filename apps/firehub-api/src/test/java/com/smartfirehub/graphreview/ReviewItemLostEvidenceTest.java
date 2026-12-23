@@ -2,6 +2,7 @@ package com.smartfirehub.graphreview;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -51,6 +52,7 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
   private static final String BASE = "/api/v1/graphrag/review-items";
   private static final String LOST = "원문이 바뀌어 근거가 없습니다";
   private static final String LOST_APPROVE = "원문이 바뀌어 근거가 없습니다. 문서를 다시 적재하면 정리됩니다.";
+  private static final String LOST_ENTITY = "대기 중인 엔티티 「누전」의 원문이 바뀌었습니다. 문서를 다시 적재하세요";
 
   @Autowired private MockMvc mockMvc;
   @Autowired private DSLContext dsl;
@@ -195,16 +197,9 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
   }
 
   @Test
-  @DisplayName("근거가 사라진 엔티티 항목은 「먼저 승인」 대상으로 안내하지 않는다")
-  void lostEntity_isNotSuggestedAsApproveFirst() throws Exception {
-    long typeId =
-        inTenantFixture(
-            () ->
-                ((Number)
-                        dsl.fetchValue(
-                            "select id from ontology_entity_type where ontology_id = ?", ontology))
-                    .longValue());
-    String key = typeId + ":누전";
+  @DisplayName("근거가 사라진 엔티티에 딸린 항목은 목록과 승인 모두 「먼저 승인」·거부 대신 다시 적재를 안내한다")
+  void lostEntity_dependentItemIsToldToReingest() throws Exception {
+    String key = alphaTypeId() + ":누전";
     long file = insertDocument();
     register("entity_extraction", "누전", insertChunk(file, 0));
     ObjectNode property =
@@ -225,7 +220,63 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
                 new GraphMutationClient.TargetCheckResult(
                     String.valueOf(id), List.of(key), List.of(), List.of(), null)));
 
-    assertThat(reasons().get(id)).isEqualTo("그래프에 「누전」 노드가 없습니다");
+    assertThat(reasons().get(id)).isEqualTo(LOST_ENTITY);
+
+    // 그래프에 노드가 없어 승인이 실패해도 같은 사유이고, 거부를 권하지 않는다.
+    doThrow(new GraphMutationClient.GraphTargetMissingException("key=" + key))
+        .when(mutationClient)
+        .setProperty(any(), any(), any(), any(), any());
+    Decided approved = decide(id, "approve", "{\"correctedValue\":\"5000\"}");
+    assertThat(approved.status()).isEqualTo(409);
+    assertThat(approved.body().path("message").asString()).isEqualTo(LOST_ENTITY + ".");
+    assertThat(statusOf(id)).isEqualTo("pending");
+  }
+
+  @Test
+  @DisplayName("한쪽 끝만 근거가 사라졌으면 다시 적재가 먼저고, 대기 엔티티도 없는 끝이 있으면 그 노드가 없다고 알린다")
+  void relationEnds_reasonPriority() throws Exception {
+    long typeId = alphaTypeId();
+    long file = insertDocument();
+    register("entity_extraction", "누전", insertChunk(file, 0));
+    register("entity_extraction", "합선", insertChunk(insertDocument(), 0));
+    long lostAndWaiting = relation(typeId, "누전", "합선");
+    long lostAndGone = relation(typeId, "누전", "방화");
+    deleteDocument(file);
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(
+            List.of(
+                missingKeys(lostAndWaiting, typeId + ":누전", typeId + ":합선"),
+                missingKeys(lostAndGone, typeId + ":누전", typeId + ":방화")));
+
+    Map<Long, String> reasons = reasons();
+
+    assertThat(reasons.get(lostAndWaiting)).isEqualTo(LOST_ENTITY);
+    assertThat(reasons.get(lostAndGone)).isEqualTo("그래프에 「방화」 노드가 없습니다");
+  }
+
+  /** 온톨로지의 하나뿐인 타입 Alpha 의 id — 그래프 키의 앞부분. */
+  private long alphaTypeId() {
+    return inTenantFixture(
+        () ->
+            ((Number)
+                    dsl.fetchValue(
+                        "select id from ontology_entity_type where ontology_id = ?", ontology))
+                .longValue());
+  }
+
+  /** 근거가 남아 있는 관계 항목을 만든다. */
+  private long relation(long typeId, String subject, String object) throws Exception {
+    ObjectNode body = om.createObjectNode().put("datasetId", dataset);
+    body.putArray("sourceChunkIds").add(insertChunk(insertDocument(), 0));
+    body.put("subjectKey", typeId + ":" + subject).put("objectKey", typeId + ":" + object);
+    body.put("subjectName", subject).put("objectName", object).put("relType", "NEAR");
+    postPending("relation", body);
+    return latestId();
+  }
+
+  private static GraphMutationClient.TargetCheckResult missingKeys(long id, String... keys) {
+    return new GraphMutationClient.TargetCheckResult(
+        String.valueOf(id), List.of(keys), List.of(), List.of(), null);
   }
 
   @Test
@@ -338,13 +389,17 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
   private record Decided(int status, JsonNode body) {}
 
   private Decided decide(long id, String action) throws Exception {
+    return decide(id, action, "{}");
+  }
+
+  private Decided decide(long id, String action, String body) throws Exception {
     var response =
         mockMvc
             .perform(
                 post(BASE + "/" + id + "/" + action)
                     .header("Authorization", token())
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content("{}"))
+                    .content(body))
             .andReturn()
             .getResponse();
     return new Decided(response.getStatus(), om.readTree(response.getContentAsString()));
