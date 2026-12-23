@@ -52,10 +52,8 @@ test.describe('AI 화면 이동의 이탈 확인 (WD-1776)', () => {
     const widgetButton = page.getByRole('button', { name: '데이터셋 목록' });
     const dialog = page.getByRole('alertdialog');
     await expect(page.getByText('이동을 안내했습니다.')).toBeVisible();
-    // 목의 SSE 는 본문 전체가 한 번에 도착해 지연 위젯이 스트리밍이 끝난 뒤에 뜬다 — 자동 이동은 일어나지 않으므로
-    // 버튼으로 이동시킨다. 스트리밍 중 자동 이동은 vitest(ai-navigate-guard.test.tsx)가 본다.
-    await widgetButton.click();
-
+    // 목의 SSE 는 본문 전체가 한 번에 도착해 지연 위젯이 답변이 끝난 뒤에 뜬다. 그래도 이번 답변의 이동은 한 번 저절로
+    // 일어나(WD-1809), 버튼을 누르지 않아도 이탈 확인 창이 뜬다. 취소한 뒤에는 버튼을 눌러야 다시 이동한다.
     await expect(dialog).toContainText('저장하지 않은 변경사항');
     await dialog.getByRole('button', { name: '취소' }).click();
     await expect(dialog).toBeHidden();

@@ -26,6 +26,7 @@ vi.mock('../../hooks/queries/useAIChat', () => ({
     startNewSession: vi.fn(),
     loadSession: vi.fn(),
     handleSessionDeleted: vi.fn(),
+    discardAutoNavigateAfterReply: vi.fn(),
     contextTokens: null,
     isCompacting: false,
     compactionStartedAt: null,
