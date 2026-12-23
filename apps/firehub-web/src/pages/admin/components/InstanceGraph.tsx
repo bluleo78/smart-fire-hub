@@ -725,6 +725,8 @@ export default function InstanceGraph(props: Props) {
   const selectedKeyRef = useRef(selectedKey);
   const focusSeqRef = useRef(focusSeq);
   const focusKeyRef = useRef(focusKey);
+  // (WD-1748) 지연된 검색·필터가 아직 캔버스에 닿지 않았는지 — 이때 끝난 배치는 옛 필터의 것이라 이동 대기를 버리는 근거가 못 된다.
+  const filterStaleRef = useRef(false);
   // (WD-1398 지적 4) syncCanvasSelection 이 만드는 select/unselect 이벤트인지 가려낸다 — 캔버스 자체
   // 선택 리스너가 자기가 만든 이벤트에 다시 반응하면 재귀로 되풀이된다.
   const syncingSelectionRef = useRef(false);
@@ -796,6 +798,7 @@ export default function InstanceGraph(props: Props) {
   // 이동 뒤 첫 재그리기에서만 대기를 존중해, 나중의 무관한 재그리기(검색 글자·필터 토글)에서 갑자기
   // 그 노드로 이동·확대하지 않는다). 선택 effect 에서 부를 때는 false — 아직 한 번도 재그리기가 없어
   // "첫 재그리기"를 기다리는 상태라 대기를 유지한다(숨은 대상 이동 → 다시 보이면 그때 옮긴다).
+  // (WD-1748) 필터를 풀며 이동을 건 직후 옛 필터의 배치가 끝난 것이면 버리지 않는다 — 곧 풀린 필터의 재그리기가 온다.
   const consumePendingCenter = (dropIfEmpty: boolean) => {
     if (pendingCenterSeqRef.current !== focusSeqRef.current) return; // 대기 중인 이동 없음
     const cy = cyRef.current;
@@ -804,7 +807,7 @@ export default function InstanceGraph(props: Props) {
     const node = cy && key ? cy.getElementById(key) : null;
     // 필터로 숨은 노드는 화면에 없으므로 중앙으로 옮길 수 없다 — 이 경로의 재그리기가 "첫 재그리기"다.
     if (!cy || !node || node.empty() || node.hasClass(FILTERED_OUT)) {
-      if (dropIfEmpty) pendingCenterSeqRef.current = -1;
+      if (dropIfEmpty && !filterStaleRef.current) pendingCenterSeqRef.current = -1;
       return;
     }
     cy.stop(true); // 앞선 이동이 남아 있으면 두 애니메이션이 화면 위치를 다툰다
@@ -1192,6 +1195,13 @@ export default function InstanceGraph(props: Props) {
       eulerClientRef.current = null;
     };
   }, []);
+
+  // (WD-1748) 필터가 캔버스보다 앞섰는지 적는다. layout effect 가 아니라 아래 재그리기 effect 바로 앞의 effect 여야 한다 —
+  // 지연값이 닿은 커밋에서 표시를 내리는 때가 앞 배치의 취소(재그리기 effect 의 정리)보다 이르면, 그 틈에 끝난 앞 배치가 대기를 버린다.
+  // 검색어는 재그리기 기준(q)과 같게 공백을 걷어 견준다 — 공백만 바뀌면 재그리기가 없어 대기를 남길 까닭도 없다.
+  useEffect(() => {
+    filterStaleRef.current = search.trim() !== q || activeTypes !== deferredActiveTypes;
+  }, [search, q, activeTypes, deferredActiveTypes]);
 
   // 필터 결과(요소) 갱신 → 요소 교체 후 모드에 맞는 레이아웃(평탄 euler / 묶기 fcose)으로 재배치.
   // grouped면 타입별 compound 부모로 묶는다(큰 그래프는 타입별 요약 노드).

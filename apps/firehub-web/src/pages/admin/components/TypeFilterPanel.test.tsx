@@ -10,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createTypePalette } from '@/lib/ontology-colors';
-import type { EntityTypeDef } from '@/types/ontology';
+import type { EntityTypeDef, GraphData } from '@/types/ontology';
 
 import TypeFilterPanel from './TypeFilterPanel';
 
@@ -101,5 +101,51 @@ describe('TypeFilterPanel — 앞쪽 행부터 그린다 (WD-1722)', () => {
   it('40개면 첫 커밋부터 전부 그린다', () => {
     commit(makeEntities(40), 1);
     expect(chips()).toHaveLength(40);
+  });
+});
+
+describe('TypeFilterPanel — 타입별 개수 (WD-1748)', () => {
+  it('검색어의 앞뒤 공백·대소문자만 바뀌면 다시 세지 않고, 글자가 바뀌면 다시 센다', () => {
+    // 이름을 읽은 횟수로 노드를 다시 훑었는지 본다
+    let reads = 0;
+    const node = (key: string, name: string) => ({
+      key,
+      type: 'Type1',
+      get name() {
+        reads += 1;
+        return name;
+      },
+      sourceChunkCount: 1,
+      schemaVersion: 1,
+      ontologyId: 1,
+    });
+    const graph: GraphData = { nodes: [node('a', 'PUMP1'), node('b', '밸브')], edges: [] };
+    const entities = makeEntities(1);
+    const search = (value: string) =>
+      flushSync(() =>
+        root.render(
+          <TypeFilterPanel
+            entities={entities}
+            graph={graph}
+            activeTypes={null}
+            onToggle={noop}
+            onReset={noop}
+            collapsed={false}
+            search={value}
+            palette={palette}
+          />,
+        ),
+      );
+
+    search('pump');
+    expect(chips()[0]).toHaveTextContent('Type11'); // 이름 Type1 + 개수 1
+    const first = reads;
+    expect(first).toBeGreaterThan(0);
+
+    search('  PUMP ');
+    expect(reads).toBe(first);
+
+    search('밸');
+    expect(reads).toBeGreaterThan(first);
   });
 });

@@ -1031,7 +1031,8 @@ describe('NodeDetailDrawer', () => {
       const title = screen.getByText('그래프에 숨겨진 노드');
       // 검색어를 칠 때마다 바뀌는 까닭은 배너의 낭독에서 뺀다.
       expect(screen.getByText('이름 검색 「시설1」')).toHaveAttribute('aria-live', 'off');
-      expect(showButton()).toBeInTheDocument();
+      // 대신 버튼의 설명으로 이어져 버튼에 오면 읽힌다.
+      expect(showButton()).toHaveAccessibleDescription('이름 검색 「시설1」');
       expect(title.compareDocumentPosition(screen.getByText('화재 A')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
