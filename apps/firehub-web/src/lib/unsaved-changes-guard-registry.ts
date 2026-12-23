@@ -36,6 +36,11 @@ export interface ActiveGuardEntry {
    * false: 확정한 이동이 일어나지 않았을 때(WD-673) 가드를 다시 켠다.
    */
   setLeaving?: (leaving: boolean) => void;
+  /**
+   * 프로그램 이동(`navigate()` — AI 도구 호출 등)을 가로챈다 (WD-1776). `<a>` 클릭·popstate 를 거치지 않는 이동이라
+   * 가드가 직접 물어야 한다. true: 가드가 맡아 확인 창이 열려 있다(호출자는 이동하지 않는다). false: 이탈이 아니다.
+   */
+  interceptNavigation?: (to: string, state?: unknown) => boolean;
 }
 
 // 여러 가드가 동시에 마운트될 수 있다(WD-1142) — 단일 칸이면 나중 등록이 앞 가드를 덮어쓰고, 그 해제가 앞 가드까지 지워
@@ -80,6 +85,14 @@ if (__E2E__ && typeof window !== 'undefined') {
  */
 export function pickInterceptingGuard(): ActiveGuardEntry | undefined {
   return [...activeGuards].reverse().find((g) => g.isDirty());
+}
+
+/**
+ * 프로그램 이동을 지금의 가드에게 넘긴다 (WD-1776). click·popstate 와 같은 규칙(pickInterceptingGuard)으로 하나를 고른다.
+ * true: 확인 창이 열려 있으니 이동하지 않는다. false: 막을 가드가 없거나 이탈이 아니니 호출자가 이동한다.
+ */
+export function interceptGuardedNavigation(to: string, state?: unknown): boolean {
+  return pickInterceptingGuard()?.interceptNavigation?.(to, state) ?? false;
 }
 
 // (WD-1160) 떠남 표시를 건 차례 번호 — 되돌림 함수가 자기보다 새 확정이 없을 때만 동작하도록 구분한다.

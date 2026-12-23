@@ -28,6 +28,9 @@ import {
  */
 export const BACK_NOOP_REARM_MS = 1000;
 
+/** 확인 창에서 「이탈」을 고르면 갈 곳. state 는 navigate 에 그대로 넘긴다 (WD-1776). */
+type PendingTarget = { to: string; state?: unknown };
+
 /**
  * useUnsavedChangesGuard
  * - 폼이 dirty 상태일 때 SPA 라우터 이동(사이드바 클릭 등)·브라우저 탭 닫기·새로고침을 가로채
@@ -43,6 +46,8 @@ export const BACK_NOOP_REARM_MS = 1000;
  *      등록 순서상 항상 `BrowserRouter`의 리스너보다 나중이라 라우터가 먼저 페이지를 언마운트해버려
  *      가로채기가 원천적으로 불가능했다 — 그래서 앱 부팅 시점에 설치되는 전역 리스너로 옮겼다.)
  *   3. `beforeunload`로 브라우저 수준 새로고침/탭 닫기 가드.
+ *   4. (WD-1776) 프로그램 이동 — AI 도구 호출처럼 화면 밖에서 `navigate()` 하는 곳은 `useGuardedNavigate()` 를 쓰면
+ *      등록된 가드의 `interceptNavigation` 이 같은 확인 창을 띄운다.
  * - 이슈 #86: 관리자 설정 페이지(이메일 탭 등)에서 dirty 상태 이탈 시 가드 부재로 입력값 유실.
  *
  * 사용법:
@@ -76,7 +81,7 @@ export function useUnsavedChangesGuard(
   const location = useLocation();
 
   // 가로챈 이동 후보 — 사용자가 '이탈' 확정하면 이 곳으로 navigate
-  const [pendingTo, setPendingTo] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingTarget | null>(null);
   // dialog 표시 여부
   const [open, setOpen] = useState(false);
   // 열림 여부를 동기적으로도 들고 있는다 (WD-642) — 저장 응답 시점의 열림 여부를 정확히 읽고(isDialogOpen, WD-662),
@@ -87,6 +92,18 @@ export function useUnsavedChangesGuard(
     openRef.current = next;
     setOpen(next);
   }, []);
+  // 프로그램 이동(requestNavigate·interceptNavigation)의 확인 창 열기 — 항상 true(이동하지 않았고 창이 열려 있다).
+  // (WD-1166) 이미 열린 창이 있으면 대상을 덮어쓰지 않는다 — popstate 로 열린 창(pending=null)을 덮으면 「이탈」이
+  // 뒤로 가기가 아니라 이 요청의 대상으로 가고, 앞선 요청의 창이면 처음 대상이 바뀐다.
+  const askBeforeLeaving = useCallback(
+    (target: PendingTarget): boolean => {
+      if (openRef.current) return true;
+      setPending(target);
+      setOpenState(true);
+      return true;
+    },
+    [setOpenState],
+  );
 
   // 최신 isDirty 값(또는 판정 함수)을 핸들러에서 참조하기 위한 ref
   // (렌더 중 ref 대입은 이 저장소의 react-hooks/refs 규칙이 오류로 막아 effect 로 갱신한다 — WD-642)
@@ -169,6 +186,19 @@ export function useUnsavedChangesGuard(
     return !leavingRef.current;
   }, [readDirty]);
 
+  // (WD-1776) 옵션은 ref 로 든다 — isLeavingUrl 이 안정 콜백이어야 가드 항목이 다시 등록되지 않는다(WD-1160 순서 유지).
+  const interceptSamePathSearchRef = useRef(options?.interceptSamePathSearch);
+  useEffect(() => {
+    interceptSamePathSearchRef.current = options?.interceptSamePathSearch;
+  }, [options?.interceptSamePathSearch]);
+  // 같은 origin 의 이 URL 로 가는 것이 이 페이지를 떠나는 것인가 — click 캡처와 프로그램 이동이 함께 쓴다.
+  const isLeavingUrl = useCallback((url: URL) => {
+    if (url.pathname !== locationRef.current.pathname) return true;
+    // 옵션을 켠 페이지만 검색이 다른 같은 경로 이동을 이탈로 본다 —
+    // 해시 이동(본문 건너뛰기 등)은 옵션을 켜도 통과시킨다(스크롤은 이탈이 아니다).
+    return !!interceptSamePathSearchRef.current && url.search !== locationRef.current.search;
+  }, []);
+
   // (1) popstate 가로채기 — `unsaved-changes-guard-registry`의 전역 인터셉터(main.tsx에서 1회
   // 설치, 라우터보다 먼저 등록됨)에 현재 페이지를 "활성 가드"로 등록해둔다. 실제 popstate 처리는
   // 그 인터셉터가 담당하며, dirty일 때 라우터로의 전파를 막고(stopImmediatePropagation) URL을
@@ -183,14 +213,20 @@ export function useUnsavedChangesGuard(
       isDirty: guardActive,
       restorePath: currentPath,
       onIntercepted: () => {
-        // pendingTo는 popstate에서는 알 수 없으므로 확정 시 history.back()을 재실행해야 한다
+        // 갈 곳(pending)은 popstate에서는 알 수 없으므로 확정 시 history.back()을 재실행해야 한다
         // (handleConfirm 참고). 단, 다이얼로그는 즉시 표시해 사용자에게 dirty 상태임을 알린다.
-        setPendingTo(null);
+        setPending(null);
         setOpenState(true);
       },
       // (WD-1160) 다른 가드에서 「이탈」이 확정되면 이 가드도 떠나는 중으로 — 재무장은 settleLeaving·guardActive 가 맡는다.
       setLeaving: (leaving) => {
         leavingRef.current = leaving;
+      },
+      // (WD-1776) dirty·이탈 중 판정은 레지스트리의 pickInterceptingGuard(isDirty)가 이미 했다 — 여기서는 이탈인지만 본다.
+      interceptNavigation: (to, state) => {
+        // 같은 경로라도 state 를 넘기면 묻는다 — 화면이 그 값으로 폼을 다시 채워(스마트 작업 새 화면의 prefill) 입력이 덮인다.
+        if (state === undefined && !isLeavingUrl(new URL(to, window.location.href))) return false;
+        return askBeforeLeaving({ to, state });
       },
     };
     entryRef.current = entry;
@@ -199,7 +235,7 @@ export function useUnsavedChangesGuard(
       unregister();
       entryRef.current = null;
     };
-  }, [guardActive, currentPath, setOpenState]);
+  }, [guardActive, currentPath, setOpenState, isLeavingUrl, askBeforeLeaving]);
 
   // (2) document click 캡처 — 사이드바/AppLayout 등 모든 <a href> 클릭을 가로챈다.
   useEffect(() => {
@@ -230,12 +266,7 @@ export function useUnsavedChangesGuard(
       if (url.origin !== window.location.origin) return;
 
       const targetPath = url.pathname + url.search + url.hash;
-      const samePathname = url.pathname === locationRef.current.pathname;
-      if (samePathname) {
-        // 옵션을 켠 페이지만 검색이 다른 같은 경로 링크를 이탈로 본다 —
-        // 해시 링크(본문 건너뛰기 등)는 옵션을 켜도 통과시킨다(스크롤은 이탈이 아니다).
-        if (!options?.interceptSamePathSearch || url.search === locationRef.current.search) return;
-      }
+      if (!isLeavingUrl(url)) return;
       // 가드 판정(dirty·이탈 중 여부)은 가로챌 링크 이동임이 확인된 뒤에만 한다 (WD-662·WD-651) — 판정 함수가 폼 전체를
       // 비교하므로 화면의 모든 클릭(버튼·입력 칸 등)마다 비교하지 않게 한다.
       // (WD-1160) 가드가 여럿이면 popstate 와 같은 규칙으로 고른 하나(나중에 등록된 dirty)만 묻는다 — 내 항목이 고른 가드면
@@ -245,7 +276,7 @@ export function useUnsavedChangesGuard(
       // 이동 가로채기
       e.preventDefault();
       e.stopPropagation();
-      setPendingTo(targetPath);
+      setPending({ to: targetPath });
       setOpenState(true);
     };
 
@@ -253,8 +284,8 @@ export function useUnsavedChangesGuard(
     document.addEventListener('click', handler, true);
     return () => document.removeEventListener('click', handler, true);
     // 경로는 locationRef 로 읽고 판정·열기는 안정 콜백(guardActive·setOpenState)이라 마운트당 한 번만 구독한다 (WD-651·WD-642).
-    // (WD-1377 리뷰 1) 같은 pathname 검색 변경 옵션은 페이지가 켜두는 상수라 값이 바뀌지 않는 한 재구독하지 않는다.
-  }, [setOpenState, options?.interceptSamePathSearch]);
+    // (WD-1377 리뷰 1) 같은 pathname 검색 변경 옵션은 isLeavingUrl 이 ref 로 읽는다.
+  }, [setOpenState, isLeavingUrl]);
 
   // (2-1) (WD-651) 같은 기록 항목으로 뒤로 가기하면 커밋된 location 이 바뀌지 않아 위 이펙트가 돌지 않으므로 popstate 에서 settleLeaving.
   // 이 리스너는 페이지 마운트 시점에 등록돼 항상 전역 인터셉터·라우터보다 나중에 실행된다(#562 참고) — 그래서 이 뒤로 가기
@@ -290,23 +321,18 @@ export function useUnsavedChangesGuard(
         navigate(to);
         return false;
       }
-      // (WD-1166) 막을 가드가 있는데 이미 열린 창이 있으면 대상을 덮어쓰지 않는다 — popstate 로 열린 창(pendingTo=null)을 덮으면 「이탈」이
-      // 뒤로 가기가 아니라 이 요청의 대상으로 가고, 앞선 요청의 창이면 처음 대상이 바뀐다. 창은 그대로 두고 열려 있음(true)만 알린다.
-      if (openRef.current) return true;
       // 내 폼이 dirty 이든 다른 가드가 dirty 이든 호출한 쪽의 확인 창을 연다 — 문구(「저장하지 않은 변경사항이 있습니다」)가 어느 쪽이어도 참이고,
       // 호출한 화면이 자기 isDialogOpen()·onStay 로 판단하므로(남기·재제출 등) 다른 가드의 창에 넘기면 호출자가 열림·취소를 알 수 없다.
       // 확정하면 이 훅의 handleConfirm 이 이동하고 markAllGuardsLeaving 으로 다른 dirty 폼도 함께 버린다.
-      setPendingTo(to);
-      setOpenState(true);
-      return true;
+      return askBeforeLeaving({ to });
     },
-    [navigate, setOpenState],
+    [navigate, askBeforeLeaving],
   );
 
   const handleCancel = useCallback(() => {
     const wasOpen = openRef.current;
     setOpenState(false);
-    setPendingTo(null);
+    setPending(null);
     // (WD-662) 사용자가 남기를 골랐음을 페이지에 한 번 알린다(예: 확인창이 떠 있는 동안 끝난 저장의 결과 화면으로 이동).
     // 「취소」 클릭은 onClick 과 Radix onOpenChange(false) 로 두 번 들어오고, 「이탈」 뒤에도 onOpenChange(false) 가 이어지므로
     // 이미 닫힌 뒤의 호출은 wasOpen 으로 거른다.
@@ -326,13 +352,14 @@ export function useUnsavedChangesGuard(
     const wasOpen = openRef.current;
     setOpenState(false);
     if (wasOpen) onLeaveRef.current?.();
-    const to = pendingTo;
-    setPendingTo(null);
-    if (to) {
+    const target = pending;
+    setPending(null);
+    if (target) {
       // 다이얼로그 닫힘 → 다음 tick에 navigate 호출 (애니메이션 충돌 방지)
-      setTimeout(() => navigate(to), 0);
+      const { to, state } = target;
+      setTimeout(() => navigate(to, { state }), 0);
     } else {
-      // pendingTo가 없는 경우 = popstate(뒤로/앞으로) 가로채기로 열린 다이얼로그.
+      // 갈 곳이 없는 경우 = popstate(뒤로/앞으로) 가로채기로 열린 다이얼로그.
       // 인터셉터가 이번 이동을 막아둔 상태이므로, 사용자가 "이탈"을 확정하면
       // 다음 popstate 1회는 가드를 우회하도록 표시한 뒤 실제 뒤로가기를 재실행한다.
       setTimeout(() => {
@@ -367,7 +394,7 @@ export function useUnsavedChangesGuard(
         window.history.back();
       }, 0);
     }
-  }, [navigate, pendingTo, setOpenState]);
+  }, [navigate, pending, setOpenState]);
 
   // ESC 등 외부 dismiss는 취소로 처리
   const handleOpenChange = useCallback(
