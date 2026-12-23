@@ -132,9 +132,13 @@ export async function setupPipelineEditorMocks(page: Page, pipelineId = 1) {
  * `{ name: /스텝 추가/ }` 는 스텝이 하나라도 있으면 DOM 에서 먼저 나오는 노드 카드의 20px 「다음 스텝 추가」(ADD_STEP_AFTER)를
  * 집는다 — fitView 가 화면을 다시 맞추며 새 카드가 그 버튼을 덮으면 클릭이 가로막혀 타임아웃했다. 이름을 정확히 맞춰 툴바만 집는다.
  * 노드의 「다음 스텝 추가」를 누르려면 노드 locator 안에서 그 이름으로 직접 찾는다.
+ *
+ * 누른 뒤에는 설정 패널이 새 스텝을 그릴 때까지 기다린다(WD-1783) — 추가 직후의 패널은 옛 스텝을 그린 채 inert 라,
+ * 그 틈에 `fill` 하면 입력이 오류 없이 사라진다.
  */
 export async function clickToolbarAddStep(page: Page) {
   await page.getByRole('button', { name: '스텝 추가', exact: true }).click();
+  await expectStepPanelSettled(page);
 }
 
 /**

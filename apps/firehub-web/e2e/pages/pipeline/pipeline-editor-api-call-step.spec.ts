@@ -380,6 +380,8 @@ test.describe('테스트 호출 중 고친 설정 (WD-935)', () => {
   test('테스트 호출 중 다른 스텝에 갔다 돌아와 데이터 경로를 고쳐도 옛 응답이 덮지 않는다 (WD-935)', { tag: ['@input'] }, async ({
     authenticatedPage: page,
   }) => {
+    // 조작이 많아 부하에서 20초대가 걸리고 Vite 가 막 뜬 첫 실행은 30초를 넘는다(WD-1783)
+    test.setTimeout(60_000);
     const { gate, capture } = await startGatedPreview(page);
     // 다른 스텝을 추가해 선택했다가 첫 스텝으로 돌아온다 — 패널이 key 로 재마운트된다
     await clickToolbarAddStep(page);
