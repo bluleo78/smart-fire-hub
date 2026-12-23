@@ -20,7 +20,7 @@ import {
  * 판정 방식(WD-1766) — 게이트에서는 CPU 스로틀 없이 3회차를 돌고 두 가지로 본다.
  * 1) 방향별 가장 긴 태스크 CPU 시간의 회차 최솟값 ÷ 고정 계산 CPU 시간의 전체 최솟값 < 10
  *    (WD-1766 실측, 부하 유·무 — 정상 7.7 이하, 워커 없음의 켜기 11.3 이상. dev 서버와 운영 빌드(E2E_SERVER=preview) 모두).
- *    최솟값은 처음 한 번만 생기는 멈춤을 가리므로, 첫 회차는 느슨한 상한(15)으로 따로 본다.
+ *    최솟값은 처음 한 번만 생기는 멈춤을 가리므로, 첫 토글은 화면을 새로 열어 여러 번 재고 그 최솟값을 따로 본다(상한 11).
  * 2) 한 동기 구간에 캔버스에 넣은 요소 수·드러낸 노드 수가 앱의 청크 크기 이하(시간으로는 안 갈리는 회귀를 개수로 잡는다).
  * 왜: 벽시계 long task 를 4x 스로틀로 재면 호스트 부하까지 5~9배로 커져 회귀 없이도 상한을 넘었다. 그래서 분자·분모를 모두 같은
  * 시계(스레드 CPU 시간)로 잰다 — 선점당한 시간이 빠지고, 남는 잡음은 시간을 더하는 쪽이라 각각의 최솟값이 가장 깨끗한 표본이다.
@@ -66,8 +66,10 @@ const PREVIEW = process.env.E2E_SERVER === 'preview';
  */
 const ROUNDS = 3;
 const MAX_TASK_RATIO = 10;
-// 첫 회차 상한 — 한 번만 재서 최솟값을 고를 수 없으므로 잡음 몫을 더 둔다(부하 속 17회 실측 최대 7.2).
-const MAX_FIRST_TASK_RATIO = 15;
+// 첫 토글 — 화면을 열 때마다 한 번뿐이라, 새로 연 화면 여러 번의 최솟값을 쓴다. 한 번만 재면 부하 속에서 14.2 까지 튀었다.
+// 부하 속 15회 실측 — 정상 최대 7.7, 워커 없음의 첫 묶기 최소 22.3.
+const FRESH_OPENS = 3;
+const MAX_FIRST_TASK_RATIO = 11;
 
 const TIGHT_GUARD = PREVIEW
   ? { onLongTask: 130, onFrame: 200, onClick: 60, offLongTask: 85, offFrame: 100, offClick: 50 }
@@ -138,6 +140,11 @@ async function openFlatGraph(page: Page) {
   await setupOntologyMocks(page);
   await mockOntologyGraph(page, createGraph(300, 240));
   await page.goto('/knowledge-graph/explore?ontology=1');
+  await waitForFlatGraph(page);
+}
+
+/** 평탄 화면에 노드 300개가 뜨고 배치가 끝날 때까지 기다린다 — 처음 연 뒤와 새로고침 뒤에 함께 쓴다. */
+async function waitForFlatGraph(page: Page) {
   await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '300', { timeout: 60_000 });
   await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 60_000 });
   await waitForCanvas(page, '300/0/0');
@@ -171,12 +178,21 @@ test.describe('그래프 탐색 타입 묶기 토글 성능 (WD-1698)', { tag: '
       expectChunked(off, { revealed: true });
       results.push({ round, on, off });
     }
-    const summary = JSON.stringify(results);
+    // 첫 토글 표본 — 첫 화면의 첫 회차에, 새로고침한 화면의 첫 회차를 더한다.
+    const firsts = [{ on: results[0].on, off: results[0].off }];
+    while (firsts.length < FRESH_OPENS) {
+      await page.reload();
+      await waitForFlatGraph(page);
+      const on = await toggleMeasured(page, '5/5/0');
+      const off = await toggleMeasured(page, '300/0/0');
+      firsts.push({ on, off });
+    }
+    const summary = JSON.stringify({ results, firsts });
     console.log(`WD1698_PERF ${summary}`);
     test.info().annotations.push({ type: 'perf', description: summary });
     // 시간 판정은 분자·분모 모두 잡음이 가장 적은 표본으로 — 방향별 최장 태스크의 회차 최솟값 ÷ 전체 회차 보정 최솟값.
     // 부하로 한 회차가 늘어나도 다른 회차가 남고, 누를 때마다 생기는 회귀는 모든 회차에 남는다.
-    const calibration = Math.min(...results.flatMap((r) => [r.on.calibration, r.off.calibration]));
+    const calibration = Math.min(...[...results, ...firsts].flatMap((r) => [r.on.calibration, r.off.calibration]));
     const ratio = {
       on: Math.min(...results.map((r) => r.on.longestTaskCpu)) / calibration,
       off: Math.min(...results.map((r) => r.off.longestTaskCpu)) / calibration,
@@ -184,10 +200,14 @@ test.describe('그래프 탐색 타입 묶기 토글 성능 (WD-1698)', { tag: '
     console.log(`WD1766_RATIO on=${ratio.on.toFixed(1)} off=${ratio.off.toFixed(1)} calibration=${calibration}`);
     expect(ratio.on).toBeLessThan(MAX_TASK_RATIO);
     expect(ratio.off).toBeLessThan(MAX_TASK_RATIO);
-    // 처음 누를 때만 느리고 그 뒤는 캐시로 빨라지는 회귀는 최솟값에 가려진다 — 사용자가 늘 겪는 첫 회차를 따로 본다.
-    const [first] = results;
-    expect(first.on.longestTaskCpu / first.on.calibration, '첫 묶기가 화면을 오래 붙잡는다').toBeLessThan(MAX_FIRST_TASK_RATIO);
-    expect(first.off.longestTaskCpu / first.off.calibration, '첫 해제가 화면을 오래 붙잡는다').toBeLessThan(MAX_FIRST_TASK_RATIO);
+    // 처음 누를 때만 느리고 그 뒤는 캐시로 빨라지는 회귀는 회차 최솟값에 가려진다 — 사용자가 늘 겪는 첫 토글을 따로 본다.
+    const firstRatio = {
+      on: Math.min(...firsts.map((r) => r.on.longestTaskCpu)) / calibration,
+      off: Math.min(...firsts.map((r) => r.off.longestTaskCpu)) / calibration,
+    };
+    console.log(`WD1766_FIRST_RATIO on=${firstRatio.on.toFixed(1)} off=${firstRatio.off.toFixed(1)}`);
+    expect(firstRatio.on, '첫 묶기가 화면을 오래 붙잡는다').toBeLessThan(MAX_FIRST_TASK_RATIO);
+    expect(firstRatio.off, '첫 해제가 화면을 오래 붙잡는다').toBeLessThan(MAX_FIRST_TASK_RATIO);
 
     // 연타 — 묶기→해제→묶기를 연달아 눌러도 마지막(묶기) 상태 표식이 맞아야 한다(낡은 워커 결과가 섞이지 않음)
     const toggle = page.getByRole('button', { name: /타입 묶기/ });
