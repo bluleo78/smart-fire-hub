@@ -22,7 +22,17 @@ import { MessageBubble } from './MessageBubble';
 import { MessageList } from './MessageList';
 import ReportModal from './ReportModal';
 
-const ai = vi.hoisted(() => ({ mode: 'side', setMode: vi.fn(), isStreaming: true }));
+// liveInputs: 「이번 답변」에서 받은 호출 — 실제 useAIChat 처럼 자동 이동 권한을 한 번만 꺼낼 수 있다 (WD-1788)
+const ai = vi.hoisted(() => {
+  const liveInputs = new WeakSet<object>();
+  return {
+    mode: 'side',
+    setMode: vi.fn(),
+    isStreaming: true,
+    liveInputs,
+    claimAutoNavigate: (input: object) => liveInputs.delete(input),
+  };
+});
 vi.mock('./AIProvider', () => ({ useAI: () => ai }));
 
 const INPUT = { type: 'dataset', label: '데이터셋 목록' };
@@ -55,9 +65,20 @@ const withDirtyPage = (caller: ReactElement) => (
 );
 
 /**
- * 도구 호출 하나를 담은 메시지. input 은 호출마다 새 객체다 — 위젯은 input 객체 단위로 「이미 처리한 호출」을 기억한다.
+ * 도구 호출 하나를 담은 메시지. 자동 이동 권한은 input 객체마다 한 번만 꺼낼 수 있어 호출마다 새 객체를 쓴다 (WD-1788).
  */
 const navigateMessage = (): AIMessage =>
+  createAIMessage({ role: 'assistant', content: '', toolCalls: [{ name: 'navigate_to', input: liveInput() }] });
+
+/** 이번 답변에서 받은 호출의 input — 자동 이동 권한이 있다 (WD-1788) */
+function liveInput() {
+  const input = { ...INPUT };
+  ai.liveInputs.add(input);
+  return input;
+}
+
+/** 히스토리로 불러온 메시지 — 자동 이동 권한이 없다 */
+const historyMessage = (): AIMessage =>
   createAIMessage({ role: 'assistant', content: '', toolCalls: [{ name: 'navigate_to', input: { ...INPUT } }] });
 
 beforeEach(() => {
@@ -121,7 +142,7 @@ describe('응답 확정으로 다시 마운트된 navigate_to (WD-1776)', () => 
   type Phase = 'history' | 'stream' | 'turn' | 'done' | 'next';
 
   function Chat({ initial }: { initial: Phase }) {
-    const [message] = useState(navigateMessage);
+    const [message] = useState(initial === 'history' ? historyMessage : navigateMessage);
     const [phase, setPhase] = useState<Phase>(initial);
     const [dirty, setDirty] = useState(true);
     const live = phase === 'stream';
@@ -231,7 +252,7 @@ describe('캔버스 위젯(CanvasWidget)의 navigate_to (WD-1776)', () => {
     const view = renderScreen(
       withDirtyPage(
         <CanvasWidget
-          widget={{ id: 'w1', toolName: 'navigate_to', input: { ...INPUT }, layout: { width: 'half', height: 'half' }, timestamp: '2026-12-23T00:00:00Z' }}
+          widget={{ id: 'w1', toolName: 'navigate_to', input: liveInput(), layout: { width: 'half', height: 'half' }, timestamp: '2026-12-23T00:00:00Z' }}
           onRemove={() => {}}
         />,
       ),

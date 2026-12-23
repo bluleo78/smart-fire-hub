@@ -12,25 +12,23 @@ interface NavigateToInput {
 }
 
 /**
- * 자동 이동을 이미 판정한 도구 호출(input 객체).
- * 응답이 확정되면 스트리밍 버블이 확정 버블로 바뀌며 위젯이 다시 마운트되는데, 표시를 인스턴스에 두면 초기화되어
- * 사용자가 「취소」한 이동이 다음 스트리밍 때 되살아난다 (WD-1776). input 은 턴·응답 확정 뒤에도 같은 객체다.
+ * 페이지 이동 위젯 — 지금 받는 답변에서 온 호출만 한 번 저절로 이동하고, 지난 대화의 것은 눌러야 이동한다.
+ *
+ * 「답변 중에 처음 그려짐」만으로는 새 호출을 가릴 수 없다 — 지난 대화의 위젯도 답변 중에 처음 마운트될 수 있다 (WD-1788).
+ * 그래서 SSE 로 받은 input 객체의 자동 이동 권한을 꺼냈을 때만 이동한다. 권한은 꺼내면 사라지므로
+ * 응답 확정 등으로 다시 마운트돼도 사용자가 「취소」한 이동이 되살아나지 않는다 (WD-1776).
  */
-const consumedInputs = new WeakSet<object>();
-
-/** 페이지 이동 위젯 — 스트리밍 중에만 자동 이동, 히스토리 로드 시에는 클릭으로만 이동 */
 export default function NavigateToWidget({ input, onNavigate }: WidgetProps<NavigateToInput>) {
   const { type, id, label } = input;
   const route = NAVIGABLE_ROUTES.find(r => r.type === type);
   const path = resolveNavigationPath(type, id);
-  const { isStreaming } = useAI();
+  const { isStreaming, claimAutoNavigate } = useAI();
 
   useEffect(() => {
-    if (!path || !onNavigate || consumedInputs.has(input)) return;
-    // 처음 본 호출은 이동 여부와 관계없이 처리한 것으로 남긴다 — 히스토리 위젯이 다음 메시지 때 이동하지 않는다.
-    consumedInputs.add(input);
-    if (isStreaming) onNavigate(path);
-  }, [input, path, onNavigate, isStreaming]);
+    // 답변이 끝난 뒤에 처음 그려진 위젯은 이동하지 않는다(isStreaming). 권한이 없으면 지난 호출이거나 이미 처리한 호출이다.
+    if (!path || !onNavigate || !isStreaming) return;
+    if (claimAutoNavigate(input)) onNavigate(path);
+  }, [input, path, onNavigate, isStreaming, claimAutoNavigate]);
 
   if (!path) return null;
 

@@ -40,6 +40,8 @@ interface AIContextValue {
   /** 대화 삭제 성공 뒤 호출 — 지운 것이 지금 열린 대화면(스트리밍이면 서버 취소 후) 캔버스까지 초기화하며 새 대화로 바꾼다 (WD-972) */
   onSessionDeleted: (sessionId: string) => void;
   loadSession: (sessionId: string) => void;
+  /** 이번 답변에서 받은 도구 호출(input)이면 자동 이동 권한을 한 번만 돌려준다 — 화면 이동 위젯용 (WD-1788) */
+  claimAutoNavigate: (input: object) => boolean;
   // Canvas state (native mode) -- grouped to prevent AIContextValue bloat
   canvas: ReturnType<typeof useCanvasState>;
 }
@@ -120,6 +122,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
     contextTokens,
     isCompacting,
     compactionStartedAt,
+    claimAutoNavigate,
   } = useAIChat({ onCanvasWidget: handleCanvasWidget });
 
   // 훅이 setCurrentSessionId 안에서 동기로 바꾸는 ref 로 초안을 지금 대화에 묶는다(커밋을 기다리지 않음, WD-1050)
@@ -212,6 +215,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       startNewSession,
       onSessionDeleted,
       loadSession,
+      claimAutoNavigate,
       canvas,
     }),
     [
@@ -240,6 +244,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       startNewSession,
       onSessionDeleted,
       loadSession,
+      claimAutoNavigate,
       canvas,
     ]
   );
