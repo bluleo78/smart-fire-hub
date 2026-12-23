@@ -8,6 +8,7 @@ import { ontologyApi } from '@/api/ontology';
 import { ontologyElementApi } from '@/api/ontology-element';
 import { extractApiError, handleApiError, isEditConflict, isNotFoundError, isRetryableLoadError } from '@/lib/api-error';
 import { isMappingInUseError, isMappingTypeConflictError } from '@/lib/ontology-mapping-usage';
+import { shouldRetryQuery } from '@/lib/query-retry';
 import type {
   CreateEntityTypeRequest,
   CreatePropertyRequest,
@@ -26,6 +27,26 @@ import type {
 import { ontologyGraphKey } from './useOntology';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+
+/** 온톨로지를 바꿔 편집 충돌을 버릴 때의 안내(WD-1723 리뷰 후속). */
+const DROPPED_CONFLICT_MESSAGE = '보던 온톨로지가 바뀌어, 충돌한 변경은 저장하지 않았습니다.';
+
+/** 「다시 불러오기」가 캐시 버전을 따라잡으려 다시 받는 횟수 상한(WD-1723 리뷰 후속). */
+const RELOAD_CATCH_UP_LIMIT = 3;
+
+/** 쿼리를 거치지 않고 스키마를 받되, 다시 하면 될 실패는 전역 쿼리와 같은 규칙으로 한 번 더 시도한다(WD-1723 리뷰 후속). */
+async function fetchSchemaWithRetry(ontologyId: number): Promise<OntologySchema> {
+  for (let failureCount = 0; ; failureCount++) {
+    try {
+      return (await ontologyApi.getOntologyById(ontologyId)).data;
+    } catch (error) {
+      // 404 같은 4xx 는 다시 해도 같은 답이라 바로 알린다(isRetryableLoadError).
+      if (!shouldRetryQuery(failureCount, error) || !isRetryableLoadError(error)) throw error;
+      // TanStack Query 의 첫 재시도 대기와 같은 1초
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+}
 
 /**
  * 타입 추가·삭제 뒤 ['ontologies'] 목록 캐시(상태별 키 모두)의 그 온톨로지 entityCount 를 응답만큼 고친다(WD-1710).
@@ -364,7 +385,14 @@ export function useOntologyElementMutations(ontologyId: number) {
   useEffect(() => {
     if (shownOntologyIdRef.current === ontologyId) return;
     shownOntologyIdRef.current = ontologyId;
-    if (handedOffRef.current.size === 0) return;
+    // WD-1723 리뷰 후속: 앞 온톨로지의 충돌 창은 닫는다 — 삭제돼 화면이 바뀐 뒤 「덮어쓰기」가 없는 온톨로지로 나가지 않게.
+    // 조용히 버리지 않고 알리며, 그 충돌로 뜬 칩 오류도 아래에서 함께 거둔다.
+    const droppedConflict = editConflictRef.current !== null;
+    if (droppedConflict) {
+      toast.error(DROPPED_CONFLICT_MESSAGE);
+      setEditConflict(null);
+    }
+    if (handedOffRef.current.size === 0 && !droppedConflict) return;
     handedOffRef.current.clear();
     setCanRetry(lastFailedRef.current !== null);
     if (pendingRef.current === 0 && lastFailedRef.current === null) {
@@ -385,14 +413,15 @@ export function useOntologyElementMutations(ontologyId: number) {
 
   // isError=true면 즉시 'error'로 표시한다. 아직 다른 요청이 진행 중이어도 사용자에게
   // 실패를 숨기지 않는다 — 자동 저장은 침묵하는 실패가 가장 위험하다.
-  const finish = useCallback((isError: boolean) => {
+  // cleanState: 실패가 하나도 없을 때의 상태 — 저장하지 않고 버린 요청은 'idle' 을 준다.
+  const finish = useCallback((isError: boolean, cleanState: SaveState = 'saved') => {
     pendingRef.current = Math.max(0, pendingRef.current - 1);
     if (isError) {
       hadErrorRef.current = true;
       setSaveState('error');
     }
     if (pendingRef.current === 0 && !syncHandedOff()) {
-      setSaveState(hadErrorRef.current ? 'error' : 'saved');
+      setSaveState(hadErrorRef.current ? 'error' : cleanState);
     }
   }, [syncHandedOff]);
 
@@ -425,6 +454,14 @@ export function useOntologyElementMutations(ontologyId: number) {
         // 404는 "낡은 화면" 신호일 뿐 재시도로 해결되지 않는다(대상 자체가 이미 없음) — lastFailedRef를
         // 채우지 않는다. 그 외 실패(네트워크/5xx 등)만 같은 요청을 다시 시도할 가치가 있다.
         if (conflict && isEditConflict(error)) {
+          // WD-1723 리뷰 후속: 이미 다른 온톨로지를 보고 있으면(칩 「재시도」 포함) 앞 온톨로지의 충돌로 창을 열지 않고 알리기만 한다.
+          // 지금 화면의 저장 실패가 아니므로 칩에는 오류를 남기지 않는다.
+          if (conflict.parts[0].ontologyId !== shownOntologyIdRef.current) {
+            toast.error(DROPPED_CONFLICT_MESSAGE);
+            resend?.settle('failedFinal');
+            finish(false, 'idle');
+            return undefined;
+          }
           // WD-1671: 다른 사용자·탭이 같은 칸을 먼저 저장했다. 토스트 대신 공용 충돌 창을 띄운다.
           // 같은 기준값으로 다시 보내면 같은 409 라 재시도 어포던스는 주지 않는다(창에서 고르게 한다).
           // 이미 창이 열려 있으면 새 충돌을 버리지 않고 합친다 — 다시 불러오기·덮어쓰기가 그 칸도 함께 처리하게.
@@ -737,11 +774,18 @@ export function useOntologyElementMutations(ontologyId: number) {
     let fresh: OntologySchema;
     try {
       // 조회 중 내 다른 저장이 캐시 버전을 올렸으면 그 캐시는 저장한 칸만 고친 것이라 남의 변경이 빠졌을 수 있다 — 따라잡을 때까지 다시 받는다.
-      // 창이 모달이라 새 저장은 생기지 않아, 이미 나간 저장 수만큼만 돈다.
-      do {
-        fresh = (await ontologyApi.getOntologyById(ontologyId)).data;
-      } while ((queryClient.getQueryData<OntologySchema>(queryKey)?.schemaVersion ?? 0) > fresh.schemaVersion);
+      // 서버 버전이 캐시보다 계속 낮으면(DB 복원 등) 끝나지 않으므로 RELOAD_CATCH_UP_LIMIT 번에서 그만두고 실패로 알린다.
+      for (let attempt = 1; ; attempt++) {
+        fresh = await fetchSchemaWithRetry(ontologyId);
+        if ((queryClient.getQueryData<OntologySchema>(queryKey)?.schemaVersion ?? 0) <= fresh.schemaVersion) break;
+        if (attempt >= RELOAD_CATCH_UP_LIMIT) {
+          toast.error('최신 내용을 불러오지 못했습니다.');
+          return;
+        }
+      }
     } catch (error) {
+      // WD-1723 리뷰 후속: 조회 중 온톨로지가 바뀌었으면 앞 온톨로지의 실패를 지금 화면에 알리지 않는다.
+      if (shownOntologyIdRef.current !== ontologyId) return;
       // 404 는 다른 세션이 지운 것일 수 있다 — 목록을 다시 받아 화면이 삭제를 알아채게 한다(runMutation 의 404 와 같게).
       if (isNotFoundError(error)) queryClient.invalidateQueries({ queryKey: ['ontologies'] });
       // 실패하면 창·입력·저장 상태를 그대로 두어 다시 누를 수 있게 한다.
@@ -753,6 +797,8 @@ export function useOntologyElementMutations(ontologyId: number) {
     queryClient.setQueryData<OntologySchema>(queryKey, (cur) => (cur && cur.schemaVersion > fresh.schemaVersion ? cur : fresh));
     // 재조회 결과가 화면에 그려지고 effect 가 끝난 뒤 입력값을 맞춘다(옛 값으로 맞춰지는 틈을 없앤다).
     await new Promise((resolve) => setTimeout(resolve, 0));
+    // 그사이 온톨로지가 바뀌었으면 앞 온톨로지의 입력 칸·저장 상태를 건드리지 않는다(창은 전환 때 닫혔다).
+    if (shownOntologyIdRef.current !== ontologyId) return;
     info?.parts.forEach((part) => part.onReload?.());
     // 기다리는 사이 합쳐 들어온 새 충돌(다른 객체)은 지우지 않는다 — 내가 처리한 그 충돌일 때만 닫는다.
     setEditConflict((cur) => (cur === info ? null : cur));
