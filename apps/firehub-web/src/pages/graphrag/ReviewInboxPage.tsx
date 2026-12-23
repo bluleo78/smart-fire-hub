@@ -14,6 +14,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { LoadMoreFailure } from '@/components/ui/load-more-failure';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -904,9 +905,12 @@ function PropertyContent(props: {
   // aria-invalid만으로는 "유효하지 않음"까지만 낭독된다. 사유 노드에 id를 주고 aria-describedby로 묶어야
   // 무엇이 잘못됐는지가 전달된다(#340, SC 3.3.1/1.3.1). #300 매핑 다이얼로그와 같은 배선 패턴.
   const errorId = `review-correction-error-${itemId}`;
+  // 보이는 라벨(htmlFor)과 입력칸을 잇는 id — 여러 행이 동시에 있어 itemId 로 유일화한다(WD-1782).
+  const inputId = `review-correction-${itemId}`;
   // WD-1637: 이름이 속성명만이면 같은 속성 행이 여럿일 때 이름이 겹치고, 보이는 안내 문구(placeholder)가
   // 이름에 없어 음성조작이 지목하지 못한다(SC 2.4.6·2.5.3·4.1.2). 행 버튼과 같은 targetSummary 에 용도(정정값)와 보이는 문구를 이어 붙인다
   // — 날짜 행의 「YYYY-MM-DD」처럼 문구만으로는 입력칸 용도가 드러나지 않아서다(리뷰 후속).
+  // 보이는 라벨 「정정값:」은 행마다 같아 이 이름을 대신하지 못한다(WD-1782).
   const placeholder = payload.dataType === 'number' ? '정정 숫자(예: 30000000)' : payload.dataType === 'date' ? 'YYYY-MM-DD' : '정정 텍스트';
   return (
     <div className="space-y-1">
@@ -915,12 +919,18 @@ function PropertyContent(props: {
       {reason && <div className="text-xs text-muted-foreground">{reason}</div>}
       <DatasetLine line={datasetText} />
       {editable && (
-      <Input
-        className="max-w-xs" placeholder={placeholder}
-        value={value} onChange={(e) => onChange(e.target.value)}
-        aria-invalid={error !== null} aria-label={`${targetSummary} — 정정값: ${placeholder}`}
-        aria-describedby={error ? errorId : undefined}
-      />
+      // WD-1782: placeholder 는 값을 넣으면 사라지므로 용도를 알리는 라벨을 늘 보인다.
+      // 넓으면 라벨과 한 줄이고, 라벨 옆에 14rem(basis-56 — 가장 긴 안내 문구가 다 보이는 폭)이 남지 않으면(휴대폰) 라벨이 윗줄로 가고 입력칸이 칸 폭을 다 쓴다.
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Label htmlFor={inputId} className="shrink-0">정정값:</Label>
+        <Input
+          id={inputId}
+          className="max-w-xs flex-1 basis-56" placeholder={placeholder}
+          value={value} onChange={(e) => onChange(e.target.value)}
+          aria-invalid={error !== null} aria-label={`${targetSummary} — 정정값: ${placeholder}`}
+          aria-describedby={error ? errorId : undefined}
+        />
+      </div>
       )}
       {/* role="alert": 입력 도중 뒤늦게 등장하는 오류라 포커스를 옮기지 않고도 즉시 고지되어야 한다. */}
       {error && <div id={errorId} role="alert" className="text-xs text-destructive">{error}</div>}
