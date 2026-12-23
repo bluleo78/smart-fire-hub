@@ -17,13 +17,66 @@ export const PAN_RATIO_LARGE = 0.3;
 const EPSILON = 1e-6;
 
 /**
- * 컨테이너 가운데를 기준으로 한 단계 확대(+1)·축소(-1)한다.
+ * 상세 시트(aside)가 캔버스 아래쪽을 가린 높이(px) — 시트가 없거나 옆에 도킹돼 있으면 0(WD-1763).
+ * 시트 전환은 CSS 컨테이너 쿼리가 정하므로, 같은 기준을 여기서 다시 계산하지 않고 적용된 스타일로 판단한다.
+ */
+export function sheetCoveredHeight(container: HTMLElement | null): number {
+  // 상세는 탭 패널 밖의 형제라, 시트 배치의 기준인 캔버스 영역(OntologyPage 의 group/kg-canvas)에서 찾는다.
+  const sheet = container?.closest('[class~="group/kg-canvas"]')?.querySelector('aside');
+  // 시트일 때만 캔버스 위에 떠 있다(absolute) — 옆에 도킹된 패널은 캔버스와 겹치지 않는다.
+  if (!container || !sheet || getComputedStyle(sheet).position !== 'absolute') return 0;
+  return Math.max(0, container.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top);
+}
+
+/**
+ * 상세 시트에 가리지 않은 위쪽 영역에 대상을 맞춘다. 시트가 없으면 cy.fit 과 같다(WD-1763).
+ * cytoscape 의 fit 은 캔버스 전체만 기준으로 삼아, 그대로 쓰면 그래프 아래쪽이 시트 뒤로 간다.
+ */
+export function fitAboveSheet(
+  cy: cytoscape.Core,
+  target: cytoscape.CollectionReturnValue | (cytoscape.BoundingBox12 & cytoscape.BoundingBoxWH),
+  padding: number,
+): void {
+  cy.stop(true); // 진행 중인 이동 애니메이션이 맞춘 화면을 덮어쓰지 않게 멈춘다
+  const covered = sheetCoveredHeight(cy.container());
+  if (covered === 0) {
+    // cytoscape 는 fit 에 경계 상자 객체도 받지만 공식 타입에 없어 단언한다.
+    cy.fit(target as cytoscape.CollectionArgument, padding);
+    return;
+  }
+  const box = 'boundingBox' in target ? target.boundingBox() : target;
+  const width = cy.width();
+  const height = cy.height() - covered;
+  // 남은 높이가 낮으면 여백이 대부분을 차지해 그래프가 점처럼 작아진다 — 높이의 1/4 을 넘지 않게 한다.
+  const pad = Math.min(padding, height / 4);
+  const fitted = Math.min((width - 2 * pad) / box.w, (height - 2 * pad) / box.h);
+  const zoom = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), fitted));
+  cy.viewport({
+    zoom,
+    pan: { x: (width - zoom * (box.x1 + box.x2)) / 2, y: (height - zoom * (box.y1 + box.y2)) / 2 },
+  });
+}
+
+/** 노드가 상세 시트에 (일부라도) 가리면 보이는 영역의 세로 가운데로 올린다. 배율과 가로 위치는 그대로 둔다(WD-1763). */
+export function panAboveSheet(cy: cytoscape.Core, node: cytoscape.NodeSingular): void {
+  const covered = sheetCoveredHeight(cy.container());
+  if (covered === 0) return;
+  cy.stop(true); // 다른 이동이 진행 중이면 멈춘 자리에서 다시 잰다
+  const height = cy.height() - covered;
+  if (node.renderedBoundingBox().y2 <= height) return;
+  cy.animate({ panBy: { x: 0, y: height / 2 - node.renderedPosition().y } }, { duration: 300 });
+}
+
+/**
+ * 보이는 영역(상세 시트에 가린 아래쪽을 뺀 곳)의 가운데를 기준으로 한 단계 확대(+1)·축소(-1)한다.
  * minZoom~maxZoom 으로 클램프해 한계를 넘지 않게 한다.
  */
 export function zoomByStep(cy: cytoscape.Core, direction: 1 | -1): void {
+  cy.stop(true);
   const factor = direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP;
   const level = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor));
-  cy.zoom({ level, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+  const height = cy.height() - sheetCoveredHeight(cy.container());
+  cy.zoom({ level, renderedPosition: { x: cy.width() / 2, y: height / 2 } });
 }
 
 /** 해당 방향으로 더 확대·축소할 수 있는지(한계에 닿으면 false). 버튼 disabled 판정에 쓴다. */
@@ -43,6 +96,7 @@ export function panByFraction(
   dy: -1 | 0 | 1,
   large: boolean,
 ): void {
+  cy.stop(true);
   const ratio = large ? PAN_RATIO_LARGE : PAN_RATIO;
   cy.panBy({ x: -dx * ratio * cy.width(), y: -dy * ratio * cy.height() });
 }
@@ -53,7 +107,7 @@ export function panByFraction(
  */
 export function fitVisible(cy: cytoscape.Core, padding: number, hiddenClass: string): void {
   const visible = cy.elements().not('.' + hiddenClass);
-  if (visible.nonempty()) cy.fit(visible, padding);
+  if (visible.nonempty()) fitAboveSheet(cy, visible, padding);
 }
 
 /** 키 입력이 뜻하는 뷰포트 동작 */

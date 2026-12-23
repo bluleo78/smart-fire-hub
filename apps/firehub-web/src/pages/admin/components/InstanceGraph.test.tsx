@@ -72,6 +72,8 @@ vi.mock('cytoscape', async (importOriginal) => {
         layoutSpy.calls += 1;
         if (layoutSpy.throwOnLayout) throw new Error('layout boom');
       }
+      // 시트에 가린 높이를 재는 코드가 실제 DOM 이 아닌 가짜를 받지 않게, 컨테이너는 없다고 답한다(WD-1763).
+      if (prop === 'container') return () => null;
       // 노드 목록을 쓰는 테스트에서만 batch 콜백을 실제로 실행한다(applyFlatFilter 가 batch 안에서 숨김 클래스를 바꾼다).
       if (prop === 'batch' && nodeHolder.nodes) return (cb: () => void) => cb();
       // 노드 목록이 주어졌으면 nodes() 가 그 노드들을 순회하는 컬렉션을 돌려준다(그 밖의 메서드는 가짜 자기 자신).
@@ -161,10 +163,14 @@ vi.mock('cytoscape-fcose', () => ({ default: {} }));
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
-// jsdom 에는 ResizeObserver 가 없다 — 크기 감시는 이 테스트와 무관하므로 빈 구현을 둔다.
+// jsdom 에는 ResizeObserver 가 없다 — 빈 구현을 두고, 크기 변경 시험이 직접 부를 수 있게 콜백만 모아 둔다.
+const resizeCallbacks: (() => void)[] = [];
 vi.stubGlobal(
   'ResizeObserver',
   class {
+    constructor(cb: () => void) {
+      resizeCallbacks.push(cb);
+    }
     observe() {}
     unobserve() {}
     disconnect() {}
@@ -920,6 +926,24 @@ describe('InstanceGraph 화면 조절 버튼·키보드 (WD-1696)', () => {
     // 비활성 직전 한계에서 키로 눌러도 minZoom 아래로 내려가지 않는다(클램프).
     press(screen.getByTestId('panel'), { key: '-' });
     expect(cy().zoom()).toBe(0.2);
+  });
+
+  it('크기가 바뀌면 보이는 요소에 다시 맞추되, 고른 노드로 옮기는 중이면 그 이동을 끊지 않는다 (WD-1763)', async () => {
+    resizeCallbacks.length = 0;
+    await renderReady();
+    const resize = () => {
+      act(() => resizeCallbacks.forEach((cb) => cb()));
+      setViewportSize(); // cy.resize() 가 크기 캐시를 비운다
+      advance(200);
+    };
+    const animated = vi.spyOn(cy(), 'animated').mockReturnValue(true);
+    realCy.log = [];
+    resize();
+    expect(realCy.log).toEqual([]);
+
+    animated.mockReturnValue(false);
+    resize();
+    expect(realCy.log).toEqual([{ op: 'fit', size: cy().elements().length, padding: 40 }]);
   });
 
   it('전체 보기를 누르면 확대 전처럼 보이는 요소에 맞춰지고 필터로 숨긴 노드는 기준에서 빠진다', async () => {

@@ -6,7 +6,7 @@
  * 버전이 더 낮아도 이 노드에는 영향이 없어야 하고, ontologyId가 없는 레거시 노드는 판정 자체를
  * 하지 않아야 한다.
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -938,5 +938,46 @@ describe('NodeDetailDrawer', () => {
       expect(onClose).toHaveBeenCalled();
     });
   });
-});
 
+  it('상한에 묶인 채 더 끌어도 보이지 않는 폭을 저장하지 않는다 (WD-1763)', () => {
+    // 캔버스 영역 폭 — 도킹 상한은 여기서 280px 을 뺀 값이다(700 → 420).
+    let areaWidth = 700;
+    let remeasure = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          remeasure = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => areaWidth);
+    try {
+      render(
+        <NodeDetailDrawer
+          node={{ ...baseNode, schemaVersion: null, ontologyId: null }}
+          edges={[]}
+          nodesByKey={new Map()}
+          onClose={() => {}}
+          palette={palette}
+        />,
+      );
+      const handle = screen.getByTestId('node-detail-resize-handle');
+      fireEvent.mouseDown(handle, { clientX: 500 });
+      fireEvent.mouseMove(window, { clientX: 100 });
+      fireEvent.mouseUp(window);
+      expect(handle).toHaveAttribute('aria-valuenow', '420');
+
+      // 창이 넓어져 상한이 풀려도 끌어 둔 폭 그대로다
+      areaWidth = 1200;
+      act(() => remeasure());
+      expect(handle).toHaveAttribute('aria-valuemax', '560');
+      expect(handle).toHaveAttribute('aria-valuenow', '420');
+    } finally {
+      clientWidth.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+});

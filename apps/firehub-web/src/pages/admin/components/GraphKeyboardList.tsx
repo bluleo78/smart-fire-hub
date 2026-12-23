@@ -92,8 +92,9 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
       }}
       className={
         focused
-          ? // (WD-1763) 캔버스 영역이 좁아 상세 시트(aside, 높이 65%)가 아래에 떠 있으면 그 위까지만 — 초점 항목이 가려지지 않게.
-            'absolute inset-y-2 left-2 z-10 flex w-72 flex-col rounded-md border bg-background p-2 shadow-lg @max-[600px]/kg-canvas:group-has-[aside]/kg-canvas:bottom-[calc(65%+0.5rem)]'
+          ? // (WD-1763) 캔버스 영역이 좁아 상세 시트(aside)가 아래에 떠 있으면 그 위까지만 — 초점 항목이 가려지지 않게.
+            // 높이는 이 목록의 부모가 아니라 캔버스 영역 기준 변수다 — 지식 모델 탭은 상태 배너만큼 부모가 낮아 % 로는 모자랐다.
+            'absolute inset-y-2 left-2 z-10 flex w-72 flex-col rounded-md border bg-background p-2 shadow-lg @max-[600px]/kg-canvas:group-has-[aside]/kg-canvas:bottom-[calc(var(--kg-sheet-height)+0.5rem)]'
           : 'sr-only'
       }
     >

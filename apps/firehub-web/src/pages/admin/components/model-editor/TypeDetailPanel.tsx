@@ -99,7 +99,7 @@ export default function TypeDetailPanel({
       className={cn(
         'flex h-full w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-background p-4',
         // 캔버스 영역 폭이 600px(캔버스 최소 280 + 패널 320) 미만이면 아래 시트로 바뀐다 — 래퍼가 pointer-events-none 이라 패널이 직접 받는다.
-        'pointer-events-auto @max-[600px]/kg-canvas:h-[65%] @max-[600px]/kg-canvas:w-full @max-[600px]/kg-canvas:border-l-0 @max-[600px]/kg-canvas:border-t',
+        'pointer-events-auto @max-[600px]/kg-canvas:h-(--kg-sheet-height) @max-[600px]/kg-canvas:w-full @max-[600px]/kg-canvas:border-l-0 @max-[600px]/kg-canvas:border-t',
       )}
     >
       <div className="flex items-start justify-between gap-2">
