@@ -14,6 +14,8 @@ import { cn } from '@/lib/utils';
 import type { GraphEdge, GraphNode } from '@/types/ontology';
 
 interface Props {
+  // (WD-1796) 패널 요소의 DOM id — 이 패널을 여는 쪽이 aria-controls 로 가리킨다.
+  id?: string;
   node: GraphNode | null;
   edges: GraphEdge[];
   nodesByKey: Map<string, GraphNode>;
@@ -76,6 +78,7 @@ const clampWidth = (w: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, w));
 // 노드 상세 우측 인스펙터 — 선택 노드의 속성 + 인접 관계(들어오는/나가는 트리플)를 보여준다(읽기 전용).
 // 좌측 엣지 드래그로 폭 조절(AISidePanel 패턴). 관계 항목은 대상 노드로 이동하는 버튼.
 export default function NodeDetailDrawer({
+  id,
   node,
   edges,
   nodesByKey,
@@ -413,6 +416,7 @@ export default function NodeDetailDrawer({
     return (
       <Dialog open onOpenChange={(open) => !open && handleClose()}>
         <DialogContent
+          id={id}
           ref={dialogRef}
           // (WD-1749) 모달이 연 자리를 못 잡았거나(캔버스로 엶·「닫기」에 초점을 둔 채 좁힘) 그 자리가 사라졌으면 도킹 패널과 같은 자리로 되돌린다.
           restoreFocusRef={restoreTargetRef}
@@ -431,6 +435,7 @@ export default function NodeDetailDrawer({
 
   return (
     <aside
+      id={id}
       ref={asideRef}
       // (WD-1732) 관계 버튼으로 옮길 때 초점을 받는 자리 — 탭 순서에는 넣지 않는다.
       // 초점이 오면 스크린리더가 어느 노드인지 읽도록 이름을 붙인다.

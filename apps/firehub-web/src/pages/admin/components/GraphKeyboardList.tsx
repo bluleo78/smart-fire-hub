@@ -18,6 +18,15 @@ interface Props {
    * 없으면 항목을 버튼이 아닌 정적 텍스트로 렌더해 "눌러도 아무 일 없는 버튼"을 만들지 않는다.
    */
   onActivate?: (id: string) => void;
+  /**
+   * (WD-1796) 상세 패널이 열려 있는 항목 id — 항목 버튼의 aria-expanded 로 드러낸다. null 은 닫힘(모두 접힘).
+   * 안 주면 상태를 드러내지 않는다(열린 항목을 알려 주지 않는 사용처에 거짓 「접힘」이 붙지 않게).
+   */
+  expandedId?: string | null;
+  /**
+   * (WD-1796) 그 패널 요소의 DOM id. 닫혀 있으면 패널이 DOM 에 없어 무효 참조가 되므로 열린 항목에만 aria-controls 로 단다.
+   */
+  controlsId?: string;
   'data-testid'?: string;
 }
 
@@ -31,7 +40,14 @@ interface Props {
  * - roving tabIndex — 노드가 수백 개여도 탭 스톱은 1개만 두고 ↑/↓·Home/End로 순회한다.
  *   (매 항목이 탭 스톱이면 키보드 사용자가 캔버스 뒤 UI로 넘어가지 못한다.)
  */
-export default function GraphKeyboardList({ label, items, onActivate, 'data-testid': testId }: Props) {
+export default function GraphKeyboardList({
+  label,
+  items,
+  onActivate,
+  expandedId,
+  controlsId,
+  'data-testid': testId,
+}: Props) {
   const [activeIndex, setActiveIndex] = useState(0); // roving tabIndex 대상
   const [focused, setFocused] = useState(false); // 포커스 진입 시 오버레이로 시각 노출
   const listRef = useRef<HTMLUListElement>(null);
@@ -124,6 +140,9 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
                   tabIndex={index === rovingIndex ? 0 : -1}
                   onFocus={() => setActiveIndex(index)}
                   onClick={() => onActivate(item.id)}
+                  // (WD-1796) 눌러 열린 패널이 있음을 스크린리더에 알린다 — null 은 'false', 미지정은 속성 없음.
+                  aria-expanded={expandedId === undefined ? undefined : item.id === expandedId}
+                  aria-controls={item.id === expandedId ? controlsId : undefined}
                   className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
                 >
                   {item.label}

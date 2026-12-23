@@ -289,6 +289,26 @@ describe('NodeDetailDrawer', () => {
     });
   });
 
+  // (WD-1796) 대체 목록 행의 aria-controls 가 가리키는 id — 넓은 화면 패널과 좁은 화면 모달 둘 다에 있어야 한다.
+  describe('패널 id (WD-1796)', () => {
+    afterEach(() => {
+      media.wide = true;
+    });
+
+    it('좁은 화면 모달도 넘겨받은 id 를 갖는다 (WD-1796)', () => {
+      const renderPanel = () => render(<NodeDetailDrawer {...drawerProps(inspectorNode, () => {})} id="panel-x" />);
+
+      media.wide = false;
+      const narrow = renderPanel();
+      expect(screen.getByRole('dialog')).toHaveAttribute('id', 'panel-x');
+      narrow.unmount();
+
+      media.wide = true;
+      renderPanel();
+      expect(screen.getByTestId('node-detail-drawer')).toHaveAttribute('id', 'panel-x');
+    });
+  });
+
   // (WD-1681) 넓은 화면(docked) 인스펙터를 「닫기」로 닫을 때 초점이 body 로 떨어지지 않고,
   // 인스펙터를 열기 직전에 포커스했던 요소(트리거)로 돌아간다. 좁은 화면 모달은 Radix Dialog가
   // 자체 포커스 복원을 하므로 이 시험의 대상이 아니다.

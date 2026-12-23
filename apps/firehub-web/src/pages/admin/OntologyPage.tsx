@@ -7,6 +7,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -1301,6 +1302,8 @@ export default function OntologyPage() {
   const typePalette = useMemo(() => createTypePalette(currentTypeNames), [currentTypeNames]);
 
   const instanceTabRef = useRef<HTMLButtonElement>(null);
+  // (WD-1796) 노드 상세 패널의 DOM id — 대체 목록의 행을 눌러 패널이 열려도 스크린리더에 신호가 없어, 행의 aria-controls 와 패널을 잇는다.
+  const nodeDetailPanelId = useId();
   const nodesByKey = useMemo(
     () => new Map((graph?.nodes ?? []).map((n) => [n.key, n])),
     [graph],
@@ -1819,6 +1822,7 @@ export default function OntologyPage() {
         onNodeSelect={openNode}
         // (WD-1398) 서랍이 보여 주는 노드(selected)가 캔버스 선택의 단일 원본 — 서랍 닫힘은 null 로 표현된다.
         selectedKey={selected?.key ?? null}
+        detailPanelId={nodeDetailPanelId}
         focusSeq={focusSeq}
         grouped={grouped}
         palette={typePalette}
@@ -2342,6 +2346,7 @@ export default function OntologyPage() {
           {/* 인스펙터는 인스턴스 탭에서만 도킹(스키마 탭은 노드 선택 개념 없음). */}
           {tab === 'instance' && (
             <NodeDetailDrawer
+              id={nodeDetailPanelId}
               // 재조회 뒤 옛 타입 이름이 남지 않게 최신 그래프의 노드를 보인다.
               // 그래프를 숨기는 상태(읽기 제한·조회 실패)에서는 캐시에 남은 노드 상세도 함께 숨긴다(WD-1700).
               node={selected && !graphFailed ? (nodesByKey.get(selected.key) ?? null) : null}

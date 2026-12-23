@@ -55,6 +55,8 @@ type Props = SearchResetProps & {
   onNodeSelect: (n: GraphNode) => void;
   // 서랍이 보여 주는 노드 키 — 캔버스 선택의 단일 원본(WD-1398). null 이면 선택을 모두 푼다(서랍 닫힘).
   selectedKey?: string | null;
+  // (WD-1796) 그 서랍의 DOM id — 대체 목록의 열린 행이 aria-controls 로 가리킨다.
+  detailPanelId?: string;
   // 관계 클릭 이동 순번 — 값이 오른 변경만 "이동"으로 보고 화면 중앙으로 옮긴다(같은 키 재이동 포함).
   focusSeq?: number;
   // 타입 묶기 — true면 타입별 compound 부모로 묶고 접어(bundle) hairball을 줄인다.
@@ -653,7 +655,7 @@ const FIT_PADDING = 40;
 // activeTypes(null이면 전체, 빈 Set이면 0개 선택)·search(이름 부분일치, 대소문자 무시)로 필터링하며, 노드 tap 시 상세 드로어 오픈을 위임한다.
 // 캔버스는 DOM 노드가 없으므로 테스트/디버그를 위해 컨테이너에 data-node-count를 노출하고, dev에서 cy 인스턴스를 window에 싣는다.
 export default function InstanceGraph(props: Props) {
-  const { graph, activeTypes, search, onNodeSelect, selectedKey, focusSeq = 0, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
+  const { graph, activeTypes, search, onNodeSelect, selectedKey, detailPanelId, focusSeq = 0, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
   // (WD-1282) 캔버스 갱신은 입력 커밋 뒤로 미룬다. discrete 입력(키 입력·칩 클릭)이 일으킨 커밋의 effect 는 paint 전에
   // 동기로 비워져 입력 직후 프레임을 cytoscape 필터 작업이 막는다. 지연값의 커밋은 non-discrete lane 이라 paint 뒤에 돈다.
   // 검색 입력값·칩 pressed 상태는 부모가 props 원본으로 즉시 그리므로 여기서는 캔버스·0건 안내만 지연값을 쓴다.
@@ -1872,6 +1874,8 @@ export default function InstanceGraph(props: Props) {
         label={`지식그래프 노드 ${filteredNodes.length}개, 관계 ${filteredEdges.length}개`}
         items={keyboardItems}
         onActivate={selectByKey}
+        expandedId={selectedKey}
+        controlsId={detailPanelId}
         data-testid="instance-graph-node-list"
       />
 
