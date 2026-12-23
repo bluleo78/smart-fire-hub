@@ -408,3 +408,40 @@ describe('AINotificationPanel 위 겹이 쓴 Escape (WD-1736)', () => {
     }
   });
 });
+
+// WD-1744: 한글 조합을 취소하는 Escape 는 입력기의 몫 — 패널은 닫지도, 목록으로 가지도, 소비하지도 않는다
+describe('AINotificationPanel 한글 조합 중 Escape (WD-1744)', () => {
+  it.each([
+    ['isComposing', { isComposing: true }],
+    // isComposing 이 없는 브라우저는 keyCode 229 로만 온다
+    ['keyCode 229', { keyCode: 229 }],
+  ])('조합 중(%s)이면 목록·상세가 그대로고 입력란에 초점이 남으며, 이후 보통 Escape 는 한 겹씩 닫는다', async (_, init) => {
+    const view = renderPanel([createMessage({ jobId: null, executionId: null, title: '채널 설정 안내', read: false })]);
+    const item = await screen.findByRole('button', { name: /채널 설정 안내/ });
+    // 패널 밖 채팅 입력란 대역
+    const textarea = document.body.appendChild(document.createElement('textarea'));
+    try {
+      textarea.focus();
+      // true = preventDefault 되지 않음 → 입력기·입력란이 그대로 받는다
+      expect(fireEvent.keyDown(textarea, { key: 'Escape', ...init })).toBe(true);
+      expect(screen.getByRole('dialog', { name: 'AI 인사이트 알림' })).toBeInTheDocument();
+      expect(textarea).toHaveFocus();
+
+      await view.user.click(item);
+      await screen.findByRole('button', { name: 'AI에게 물어보기' });
+      textarea.focus();
+      expect(fireEvent.keyDown(textarea, { key: 'Escape', ...init })).toBe(true);
+      expect(screen.getByRole('button', { name: 'AI에게 물어보기' })).toBeInTheDocument();
+      expect(textarea).toHaveFocus();
+
+      // 조합 취소 뒤의 보통 Escape 는 상세 → 목록 → 닫힘 순서 그대로
+      fireEvent.keyDown(textarea, { key: 'Escape' });
+      expect(screen.queryByRole('button', { name: 'AI에게 물어보기' })).not.toBeInTheDocument();
+      expect(screen.queryByText('패널 닫힘')).not.toBeInTheDocument();
+      fireEvent.keyDown(textarea, { key: 'Escape' });
+      expect(await screen.findByText('패널 닫힘')).toBeInTheDocument();
+    } finally {
+      textarea.remove();
+    }
+  });
+});

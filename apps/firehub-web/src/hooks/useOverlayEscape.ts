@@ -4,7 +4,7 @@ import { isEditableTarget } from '@/lib/editable-target';
 
 /**
  * 한글 등 IME 조합 중에 눌린 키인지 — 조합 중 Escape 는 조합 취소용이라 레이어를 닫는 데 쓰지 않는다(WD-54).
- * isComposing 이 없는 브라우저·조합 처리 단계는 keyCode 229 로 온다. 오버레이 Escape(아래 훅)와 AI 상태 칩 드롭다운이 같은 판정을 쓴다.
+ * isComposing 이 없는 브라우저·조합 처리 단계는 keyCode 229 로 온다. Escape 로 닫히는 레이어들이 이 판정을 함께 쓴다.
  */
 export function isImeComposing(e: KeyboardEvent): boolean {
   return e.isComposing || e.keyCode === 229;
