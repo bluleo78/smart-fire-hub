@@ -200,7 +200,10 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     // 안내판 왼쪽 위 안쪽 점 — 카드 밖 자리는 안내판이 받지 않고 캔버스로 간다
     expect(await hitOverlay(box.x + 8, box.y + 8)).toBe(false);
     // 카드 문구 위는 안내판이 받는다 — 문구를 더블클릭해도 보이지 않는 캔버스에 새 타입 입력이 뜨지 않게
-    const text = await page.getByText('선택한 타입이 없습니다.').boundingBox();
+    // 문구는 DelayedStatus 가 100ms 뒤 aria-hidden 노드를 새 노드로 갈아 끼운다 — 곧 떨어질 노드를 재지 않도록 역할로 찾아 기다린다(WD-1818)
+    const message = overlay.getByRole('paragraph').filter({ hasText: '선택한 타입이 없습니다.' });
+    await expect(message).toBeVisible();
+    const text = await message.boundingBox();
     if (!text) throw new Error('안내 문구 위치를 읽지 못했다');
     expect(await hitOverlay(text.x + text.width / 2, text.y + text.height / 2)).toBe(true);
 
