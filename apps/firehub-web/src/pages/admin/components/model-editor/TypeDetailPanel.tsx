@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { useDockedPanelEscape } from '@/hooks/useOverlayEscape';
+import { isFocusDropped } from '@/lib/focus-lost';
 import { cn } from '@/lib/utils';
 import type { EntityTypeDef, Triple } from '@/types/ontology';
 
@@ -15,6 +16,8 @@ const RESOLUTION_LABEL: Record<'embedding' | 'exact', string> = {
 interface Props {
   // 보여줄 타입 — 호출부가 읽기 선택 id 로 스키마에서 찾아 넘긴다.
   entity: EntityTypeDef & { id: number };
+  // 호출부가 타입을 연 횟수 — 같은 타입을 다시 연 것까지 패널이 알아야 복귀 자리·제목 초점을 새로 잡는다(WD-1738).
+  openSeq: number;
   // 이 타입이 주어이거나 목적어인 관계만(호출부가 거른다).
   relations: Triple[];
   onClose: () => void;
@@ -31,19 +34,19 @@ const orDash = (v: string | null | undefined) => (v && v.trim() ? v : '—');
  * 순수 표시만 하는 패널로 그 자리를 채운다. 열릴 때 제목으로 포커스를 옮겨 키보드·스크린리더가
  * 패널 안에서 시작하게 하고, Esc 로 닫는다(열린 대화상자의 Esc 는 가로채지 않는다).
  */
-export default function TypeDetailPanel({ entity, relations, onClose, onDrillDown }: Props) {
+export default function TypeDetailPanel({ entity, openSeq, relations, onClose, onDrillDown }: Props) {
   const asideRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   // 마지막으로 연 순간의 패널 바깥 포커스 위치(타입 목록 항목) — 닫힐 때 되돌려 키보드 사용자가 길을 잃지 않게 한다.
-  // 캔버스 노드는 DOM 요소가 아니라 눌러서 열면 body 가 기억되고, 닫을 때 포커스를 옮기지 않는다.
-  // 패널은 타입이 바뀌어도 다시 마운트되지 않으므로, 아래 effect 가 다른 타입을 열 때마다 갱신한다(WD-1737).
+  // 닫힌 상태에서 캔버스 노드를 눌러 열면(노드는 DOM 요소가 아니다) body 가 기억돼, 닫을 때 포커스를 옮기지 않는다.
+  // 패널은 타입이 바뀌어도 다시 마운트되지 않으므로, 열린 채 다시 열 때의 복귀 자리는 아래 effect 가 정한다(WD-1737, WD-1738).
   const openerRef = useRef<Element | null>(document.activeElement);
 
-  // 지금 열려 있는 타입 id — 값이 실제로 바뀐 때만 복귀 자리를 갱신한다. 첫 마운트와 StrictMode 의 effect 재실행은
-  // 이미 초점이 제목에 가 있을 수 있어, 비교 없이 갱신하면 복귀 자리를 잃는다(WD-1737).
-  const openedIdRef = useRef(entity.id);
+  // 마지막으로 반영한 「열기」의 번호와 타입 id — 번호가 바뀐 때만 복귀 자리를 갱신한다. 첫 마운트, StrictMode 의
+  // effect 재실행, 스키마 재조회는 번호가 그대로다. 이때는 초점이 이미 제목에 있을 수 있어 갱신하면 복귀 자리를 잃는다(WD-1737, WD-1738).
+  const openedRef = useRef({ seq: openSeq, id: entity.id });
 
-  // 사용자가 X·Esc 로 직접 닫을 때만 마지막으로 연 순간의 바깥 요소로 포커스를 돌려준다. 수정 모드 토글·드릴다운·온톨로지 전환처럼
+  // 사용자가 직접 닫을 때 마지막으로 연 순간의 바깥 요소로 포커스를 돌려준다. 수정 모드 토글·드릴다운·온톨로지 전환처럼
   // 다른 컨트롤이 패널을 닫는 경우는 그 컨트롤이 포커스를 쥐고 있으니 언마운트에서 빼앗지 않는다.
   const close = useCallback(() => {
     const opener = openerRef.current;
@@ -51,20 +54,31 @@ export default function TypeDetailPanel({ entity, relations, onClose, onDrillDow
     onClose();
   }, [onClose]);
 
-  // 다른 타입으로 바뀔 때마다 복귀 자리를 새로 기억하고 제목에 포커스를 옮긴다(순서가 바뀌면 제목이 기억된다).
+  // 타입을 열 때마다(같은 타입 포함) 복귀 자리를 정하고 제목에 포커스를 옮긴다(순서가 바뀌면 제목이 기억된다).
   useEffect(() => {
-    if (openedIdRef.current !== entity.id) {
-      openedIdRef.current = entity.id;
+    const opened = openedRef.current;
+    if (opened.seq !== openSeq) {
+      openedRef.current = { seq: openSeq, id: entity.id };
       const active = document.activeElement;
-      // 초점이 패널 안에 남은 채 바뀌었으면 돌아갈 곳을 비운다 — 옛 타입의 항목으로 보내지 않는다(WD-1737).
-      openerRef.current = asideRef.current?.contains(active) ? null : active;
+      // 패널 밖 요소에서 열었으면 그곳이 새 복귀 자리다. 그 밖(캔버스를 눌러 body, 패널 안)이면 다른 타입일 때만
+      // 비워 옛 타입의 항목으로 보내지 않고, 같은 타입이면 앞서 기억한 자리를 지킨다(WD-1737, WD-1738).
+      if (!isFocusDropped(active) && !asideRef.current?.contains(active)) openerRef.current = active;
+      else if (opened.id !== entity.id) openerRef.current = null;
     }
     headingRef.current?.focus();
-  }, [entity.id]);
+  }, [openSeq, entity.id]);
+
+  // Esc 는 패널 밖에 초점을 둔 채로도 눌린다. 초점이 패널 안이거나 이미 사라졌을 때만 연 자리로 되돌리고,
+  // 그 밖(다른 목록 항목·AI 패널 버튼 등)이면 사용자가 지금 있는 자리라 닫기만 한다(NodeDetailDrawer 와 같은 판정, WD-1738).
+  const handleEscape = useCallback(() => {
+    const active = document.activeElement;
+    if (isFocusDropped(active) || asideRef.current?.contains(active)) close();
+    else onClose();
+  }, [close, onClose]);
 
   // Esc 로 닫기 — 공용 훅이 이미 소비된 Esc(Select·메뉴·대화상자가 자기를 닫으며 preventDefault)·한글 IME 조합 중 Esc·
   // 입력란에 포커스가 있을 때의 Esc·AI 오버레이가 본문을 덮은 동안의 Esc 를 거른다. onClose 는 호출부가 안정 참조로 넘긴다.
-  useDockedPanelEscape(asideRef, true, close);
+  useDockedPanelEscape(asideRef, true, handleEscape);
 
   return (
     <aside
