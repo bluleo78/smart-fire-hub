@@ -7,6 +7,7 @@ import type { ProactiveJob } from '@/api/proactive';
 import { PageHeading } from '@/components/PageHeading';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { hasRunInFlight, proactiveJobListKeys, useCanAdminProactive } from '@/hooks/queries/useProactiveMessages';
+import { useTabReselect } from '@/hooks/useTabReselect';
 
 import { WorkspaceJobsTable } from './components/WorkspaceJobsTable';
 import ProactiveJobListPage from './ProactiveJobListPage';
@@ -60,11 +61,10 @@ export default function AiInsightJobsPage() {
   }, [view, queryClient]);
 
   const handleViewChange = (next: string) => {
-    // Radix 탭은 마우스로 한 번 누를 때 mousedown 과 focus 에서 두 번 알린다. 둘 사이에 다시 그리지 않아 view 는 옛 값이므로,
-    // 지금 브라우저 주소의 보기와 견줘 이미 옮겼으면 넘긴다 — 이력이 두 칸 쌓여 뒤로 가기가 먹지 않던 문제 (WD-1768).
-    if (viewOf(new URLSearchParams(window.location.search)) === next) return;
     setSearchParams(next === WORKSPACE_VIEW ? { view: WORKSPACE_VIEW } : {});
   };
+  // 전환이 끝나기 전에 원래 탭을 다시 눌러도 마지막 누름이 이기게 한다(WD-1823)
+  const { selectTab, onListKeyDown, tabReselectProps } = useTabReselect(handleViewChange, viewOf);
 
   return (
     <div className="space-y-6">
@@ -76,10 +76,10 @@ export default function AiInsightJobsPage() {
         </div>
       </div>
       {canAdmin ? (
-        <Tabs value={view} onValueChange={handleViewChange}>
-          <TabsList>
-            <TabsTrigger value="mine">내 작업</TabsTrigger>
-            <TabsTrigger value={WORKSPACE_VIEW}>워크스페이스 전체</TabsTrigger>
+        <Tabs value={view} onValueChange={selectTab}>
+          <TabsList onKeyDown={onListKeyDown}>
+            <TabsTrigger value="mine" {...tabReselectProps('mine')}>내 작업</TabsTrigger>
+            <TabsTrigger value={WORKSPACE_VIEW} {...tabReselectProps(WORKSPACE_VIEW)}>워크스페이스 전체</TabsTrigger>
           </TabsList>
           {/*
             방문한 탭에만 forceMount 를 준다(true 리터럴 타입이라 조건부로 펼쳐 넘긴다). Radix 는 forceMount 면

@@ -3,12 +3,13 @@
  * 포커스 이동·키보드·오프라인·시계 의존 시험(WD-1016·1032·1035·1036·1037)은 E2E 에 @input·@platform 태그로 남아 있다.
  * 시험 QueryClient 는 전역 재시도(main.tsx 의 1회)를 끄므로, 실패 한 번이 요청 한 번이다(E2E 는 요청+재시도 두 번으로 센다).
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { offlineListMessage } from '@/hooks/useOnlineStatus';
 import { expectNoRequest, expectQueriesSettled, sleep } from '@/test/screenAssertions';
+import { pressTab, tapKey } from '@/test/tabPress';
 
 import { createJob, createReport, createTemplate } from '../../../e2e/factories/ai-insight.factory';
 import { createLevelSummary } from '../../../e2e/factories/security-level.factory';
@@ -600,5 +601,79 @@ describe('리포트 목록 조회 실패 (WD-1347)', () => {
 
     expect(await screen.findByTestId('reports-forbidden')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+});
+
+// 주소는 바로 바뀌어도 화면의 탭 값은 늦게 바뀐다 — 그 사이에 원래 탭을 눌러도 마지막 누름이 이겨야 한다 (WD-1823)
+describe('탭 잇달아 누르기 (WD-1823)', () => {
+  const open = async (query = '') => {
+    const view = renderAiInsight(<ReportsPage />, { path: REPORTS_PATH + query, handlers: listHandlers() });
+    await screen.findByRole('tab', { name: '생성된 리포트' });
+    return view;
+  };
+
+  const tabOf = (name: string) => screen.getByRole('tab', { name });
+  /** 주소와 선택된 탭이 함께 원래 탭인지 본다 */
+  const expectOriginal = (location: () => string) => {
+    expect(location()).toBe(REPORTS_PATH + '?tab=list');
+    expect(tabOf('생성된 리포트')).toHaveAttribute('aria-selected', 'true');
+  };
+
+  it('전환이 끝나기 전에 원래 탭을 다시 누르면 원래 탭에 남는다', async () => {
+    const { location } = await open('?tab=list');
+    act(() => {
+      pressTab(tabOf('리포트 양식'));
+      pressTab(tabOf('생성된 리포트'));
+    });
+    expectOriginal(location);
+  });
+
+  it('전환이 끝나기 전에 화살표 키로 돌아와도 원래 탭에 남는다', async () => {
+    const { location } = await open('?tab=list');
+    const other = tabOf('리포트 양식');
+    await act(async () => {
+      pressTab(other);
+      tapKey(other, 'ArrowLeft');
+      await sleep(0);
+    });
+    expect(tabOf('생성된 리포트')).toHaveFocus();
+    expectOriginal(location);
+  });
+
+  it('한 번 누름에 이력은 쌓이지 않고, 선택된 탭을 다시 눌러도 그대로다', async () => {
+    const { location } = await open('?tab=list');
+    const before = window.history.length;
+    act(() => pressTab(tabOf('리포트 양식')));
+    expect(location()).toBe(REPORTS_PATH + '?tab=templates');
+    expect(window.history.length).toBe(before);
+    act(() => pressTab(tabOf('리포트 양식')));
+    expect(location()).toBe(REPORTS_PATH + '?tab=templates');
+    expect(window.history.length).toBe(before);
+  });
+
+  it('허용 밖 주소에서 기본 탭을 눌러도 이동하지 않는다', async () => {
+    const { location } = await open('?tab=zzz');
+    act(() => pressTab(tabOf('생성된 리포트')));
+    expect(location()).toBe(REPORTS_PATH + '?tab=zzz');
+  });
+
+  it('다른 화면으로 떠나는 중에 기본 탭을 누르면 이 화면에 남는다', async () => {
+    const { location } = await open();
+    act(() => pressTab(tabOf('리포트 양식')));
+    act(() => {
+      // 지연 로딩 화면으로 가는 동안 — 주소는 이미 다음 화면이고 이 화면이 아직 보인다
+      window.history.pushState(null, '', '/next-page');
+      pressTab(tabOf('생성된 리포트'));
+    });
+    expectOriginal(location);
+  });
+
+  it('다른 화면으로 떠나는 중에 지금 선택된 탭을 누르면 떠나는 이동을 되돌리지 않는다', async () => {
+    const { location } = await open('?tab=templates');
+    act(() => {
+      window.history.pushState(null, '', '/next-page');
+      pressTab(tabOf('리포트 양식'));
+    });
+    expect(location()).toBe('/next-page');
   });
 });

@@ -13,9 +13,11 @@
  * `credentialUnavailableHandler`(헬퍼 기본값)로 재현한다 — 성공 응답(기본 sdk)을 깔면 WD-59 잠금이
  * 걸려 같은 계약이 어긋난다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
+
+import { pressTab, tapKey } from '@/test/tabPress';
 
 import { createAiClassifyCredential, createAiCredential, createAiSettings, createSmtpSettings } from '../../../e2e/factories/admin.factory';
 import { ADMIN_PERMISSION_CODES, createGate, expectNoRequest, fill, permissionsHandler, sleep } from './adminShared.test-helpers';
@@ -1085,5 +1087,67 @@ describe('설정 — 탭 주소 (WD-1252)', () => {
     // 조회는 탭이 처음 열릴 때 한 번뿐이다 — 재요청이 있으면 이 대기 뒤에 센다.
     await sleep(200);
     expect(gets).toBe(1);
+  });
+});
+
+// 주소는 바로 바뀌어도 화면의 탭 값은 늦게 바뀐다 — 그 사이에 원래 탭을 눌러도 마지막 누름이 이겨야 한다 (WD-1823)
+describe('탭 잇달아 누르기 (WD-1823)', () => {
+  const open = async () => renderAiReady();
+
+  const tabOf = (name: string) => screen.getByRole('tab', { name });
+  /** 주소와 선택된 탭이 함께 원래 탭인지 본다 */
+  const expectOriginal = (location: () => string) => {
+    expect(location()).toBe('/admin/settings');
+    expect(tabOf('AI 에이전트')).toHaveAttribute('aria-selected', 'true');
+  };
+
+  it('전환이 끝나기 전에 원래 탭을 다시 누르면 원래 탭에 남는다', async () => {
+    const { location } = await open();
+    act(() => {
+      pressTab(tabOf('AI 분류'));
+      pressTab(tabOf('AI 에이전트'));
+    });
+    expectOriginal(location);
+  });
+
+  it('전환이 끝나기 전에 화살표 키로 돌아와도 원래 탭에 남는다', async () => {
+    const { location } = await open();
+    const other = tabOf('AI 분류');
+    await act(async () => {
+      pressTab(other);
+      tapKey(other, 'ArrowLeft');
+      await sleep(0);
+    });
+    expect(tabOf('AI 에이전트')).toHaveFocus();
+    expectOriginal(location);
+  });
+
+  it('한 번 누름에 이력은 쌓이지 않고, 선택된 탭을 다시 눌러도 그대로다', async () => {
+    const { location } = await open();
+    const before = window.history.length;
+    act(() => pressTab(tabOf('AI 분류')));
+    expect(location()).toBe('/admin/settings?tab=ai-classify');
+    expect(window.history.length).toBe(before);
+    act(() => pressTab(tabOf('AI 분류')));
+    expect(location()).toBe('/admin/settings?tab=ai-classify');
+    expect(window.history.length).toBe(before);
+  });
+
+  it('다른 쿼리 키를 남긴다', async () => {
+    const { location } = renderSettings({ path: '/admin/settings?tab=general&x=1' });
+    await screen.findByRole('tab', { name: 'AI 에이전트' }, LOAD);
+    act(() => pressTab(tabOf('AI 에이전트')));
+    expect(location()).toBe('/admin/settings?x=1');
+  });
+
+  it('다른 화면으로 떠나는 중에 기본 탭을 누르면 이 화면에 남는다', async () => {
+    const { location } = await open();
+    act(() => pressTab(tabOf('AI 분류')));
+    act(() => {
+      // 지연 로딩 화면으로 가는 동안 — 주소는 이미 다음 화면이고 이 화면이 아직 보인다
+      window.history.pushState(null, '', '/next-page');
+      pressTab(tabOf('AI 에이전트'));
+    });
+    expectOriginal(location);
   });
 });

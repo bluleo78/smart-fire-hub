@@ -13,7 +13,8 @@ import { Link } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reviewItemsPendingKey } from '@/hooks/queries/useReviewItems';
-import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
+import { expectSelectedTabControlsPanel, sleep } from '@/test/screenAssertions';
+import { pressTab, tapKey } from '@/test/tabPress';
 import type { ReviewItemResponse } from '@/types/reviewItem';
 
 import { createDatePropertyReviewItem, createEntityReviewItem, createEvidenceChunk, createPropertyReviewItem, createRelationReviewItem, createSynonymReviewItem } from '../../../e2e/factories/reviewItem.factory';
@@ -1988,5 +1989,64 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     await waitFor(() => expect(screen.queryByText('과열')).toBeNull());
     expect(focusSpy).not.toHaveBeenCalled();
+  });
+});
+
+// 주소는 바로 바뀌어도 화면의 탭 값은 늦게 바뀐다 — 그 사이에 원래 탭을 눌러도 마지막 누름이 이겨야 한다 (WD-1823)
+describe('탭 잇달아 누르기 (WD-1823)', () => {
+  const open = async () => {
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem()] }).handler]);
+    await screen.findByTestId('review-inbox-table');
+    return view;
+  };
+
+  const tabOf = (name: string) => screen.getByRole('tab', { name });
+  /** 주소와 선택된 탭이 함께 원래 탭인지 본다 */
+  const expectOriginal = (location: () => string) => {
+    expect(location()).toBe(PATH);
+    expect(tabOf('전체')).toHaveAttribute('aria-selected', 'true');
+  };
+
+  it('전환이 끝나기 전에 원래 탭을 다시 누르면 원래 탭에 남는다', async () => {
+    const { location } = await open();
+    act(() => {
+      pressTab(tabOf('동의어'));
+      pressTab(tabOf('전체'));
+    });
+    expectOriginal(location);
+  });
+
+  it('전환이 끝나기 전에 화살표 키로 돌아와도 원래 탭에 남는다', async () => {
+    const { location } = await open();
+    const other = tabOf('동의어');
+    await act(async () => {
+      pressTab(other);
+      tapKey(other, 'ArrowLeft');
+      await sleep(0);
+    });
+    expect(tabOf('전체')).toHaveFocus();
+    expectOriginal(location);
+  });
+
+  it('한 번 누름에 이력은 쌓이지 않고, 선택된 탭을 다시 눌러도 그대로다', async () => {
+    const { location } = await open();
+    const before = window.history.length;
+    act(() => pressTab(tabOf('동의어')));
+    expect(location()).toBe(`${PATH}?type=synonym_merge`);
+    expect(window.history.length).toBe(before);
+    act(() => pressTab(tabOf('동의어')));
+    expect(location()).toBe(`${PATH}?type=synonym_merge`);
+    expect(window.history.length).toBe(before);
+  });
+
+  it('다른 화면으로 떠나는 중에 기본 탭을 누르면 이 화면에 남는다', async () => {
+    const { location } = await open();
+    act(() => pressTab(tabOf('동의어')));
+    act(() => {
+      // 지연 로딩 화면으로 가는 동안 — 주소는 이미 다음 화면이고 이 화면이 아직 보인다
+      window.history.pushState(null, '', '/next-page');
+      pressTab(tabOf('전체'));
+    });
+    expectOriginal(location);
   });
 });

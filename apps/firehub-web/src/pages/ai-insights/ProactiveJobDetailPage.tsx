@@ -29,6 +29,7 @@ import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneP
 import { focusFirstEditField, useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useTabReselect } from '@/hooks/useTabReselect';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
 import { createWithNumberedName } from '@/lib/clone-name';
@@ -385,11 +386,20 @@ export default function ProactiveJobDetailPage() {
     if (tabInUrl(validTabs) === activeTab) moveStrandedTabFocus(tabListRef.current);
   }, [activeTab, validTabs]);
 
-  const handleTabChange = (tab: string) => {
-    // Radix 탭은 마우스로 한 번 누를 때 mousedown 과 focus 에서 두 번 알린다. 둘 사이에 다시 그리지 않아 activeTab 은 옛 값이므로,
-    // 지금 브라우저 주소의 탭과 견줘 이미 옮겼으면 넘긴다 — 이력이 두 칸 쌓여 뒤로 가기가 먹지 않던 문제 (WD-1768).
-    if (tabInUrl(validTabs) === tab) return;
-    setSearchParams({ tab });
+  const handleTabChange = (tab: string) => setSearchParams({ tab });
+  // 전환이 끝나기 전에 원래 탭을 다시 눌러도 마지막 누름이 이기게 한다(WD-1823)
+  const { selectTab, onListKeyDown, tabReselectProps } = useTabReselect(handleTabChange, () => tabInUrl(validTabs));
+  // 탭 초점 처리 — 밖에서 돌아온 초점(WD-1779)을 먼저 거르고, 걸리지 않은 것만 누른 탭 반영으로 넘긴다
+  const tabTriggerProps = (tab: JobTab) => {
+    const reselect = tabReselectProps(tab);
+    const ignore = ignoreReturnedFocus(tab, validTabs);
+    return {
+      onClick: reselect.onClick,
+      onFocus: (event: React.FocusEvent<HTMLElement>) => {
+        ignore(event);
+        if (!event.defaultPrevented) reselect.onFocus(event);
+      },
+    };
   };
 
   // 사이드바 메뉴 클릭(SPA 내부 네비게이션) · 브라우저 뒤로/앞으로 · 탭 닫기·새로고침 가드 (이슈 #640)
@@ -1023,16 +1033,16 @@ export default function ProactiveJobDetailPage() {
           editRegionRef.current = el;
         }}
         value={activeTab}
-        onValueChange={handleTabChange}
+        onValueChange={selectTab}
       >
-        <TabsList ref={tabListRef}>
+        <TabsList ref={tabListRef} onKeyDown={onListKeyDown}>
           {/* 탭을 추가하면 위 NEW_JOB_TABS/JOB_TABS 에도 넣어야 한다 — 빠지면 그 탭으로 가는 링크가 「개요」로 보정된다 */}
-          <TabsTrigger value="overview" onFocus={ignoreReturnedFocus('overview', validTabs)}>개요</TabsTrigger>
-          <TabsTrigger value="monitoring" onFocus={ignoreReturnedFocus('monitoring', validTabs)}>
+          <TabsTrigger value="overview" {...tabTriggerProps('overview')}>개요</TabsTrigger>
+          <TabsTrigger value="monitoring" {...tabTriggerProps('monitoring')}>
             <Activity className="h-3.5 w-3.5" />
             모니터링
           </TabsTrigger>
-          {!isNew && <TabsTrigger value="executions" onFocus={ignoreReturnedFocus('executions', validTabs)}>실행 이력</TabsTrigger>}
+          {!isNew && <TabsTrigger value="executions" {...tabTriggerProps('executions')}>실행 이력</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="overview">
