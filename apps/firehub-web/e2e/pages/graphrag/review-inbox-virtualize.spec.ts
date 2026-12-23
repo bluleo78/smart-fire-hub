@@ -14,6 +14,7 @@ import { createEntityReviewItem, createSynonymReviewItem } from '../../factories
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit';
+import { mainScroller, scrollMainTo } from '../../fixtures/main-scroll';
 
 const TOTAL = 317;
 const PAGE_SIZE = 50;
@@ -70,14 +71,6 @@ async function loadPages(page: Page, state: InboxMock, pages: number) {
     if (n < 6) await expect(more).toBeEnabled();
   }
   if (pages === 7) await expect(more).toHaveCount(0);
-}
-
-const scroller = (page: Page) => page.locator('main#main-content');
-
-/** 스크롤 상자를 `top` 으로 옮기고 한 프레임 쉰다 */
-async function scrollMainTo(page: Page, top: number | 'bottom') {
-  await scroller(page).evaluate((el, t) => { el.scrollTop = t === 'bottom' ? el.scrollHeight : t; }, top);
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
 interface PerfWindow {
@@ -233,7 +226,7 @@ test.describe('AI 검수 목록 가상화 (WD-1688)', () => {
       for (let i = 0; i < 90; i++) await page.keyboard.press('Tab');
       expect(await focusedRow(), '90번 Tab 뒤 행').toBe(30);
       await expect(page.locator(':focus')).toBeInViewport();
-      expect(await scroller(page).evaluate((el) => el.scrollTop), '스크롤이 따라옴').toBeGreaterThan(0);
+      expect(await mainScroller(page).evaluate((el) => el.scrollTop), '스크롤이 따라옴').toBeGreaterThan(0);
 
       // 위쪽에서 「더 보기」 없이 맨 아래로 — 마지막 행은 화면 밖이어도 DOM 에 있어 Shift+Tab 으로 닿는다
       await scrollMainTo(page, 0);

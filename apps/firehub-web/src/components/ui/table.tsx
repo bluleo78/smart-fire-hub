@@ -4,12 +4,40 @@ import * as React from "react"
 import { useHorizontalOverflow } from "@/hooks/useHorizontalOverflow"
 import { cn } from "@/lib/utils"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+// WD-1735: 머리글 고정이 켜진 동안 <table> 에 더하는 class — 스크롤 상자는 AppLayout 의 <main> 그대로다.
+// 고정에 딸린 것은 모두 not-print: 로만 켠다 — 인쇄 때 Chromium 은 thead 를 쪽마다 반복해, 바탕 띠가 있으면 앞 쪽 맨 아래 행을 덮어 인쇄물에서 행이 빠진다.
+const STICKY_HEADER_CLASS = cn(
+  // thead 를 main 안쪽 여백 바로 아래에 세운다.
+  "not-print:[&>thead]:sticky not-print:[&>thead]:top-0 not-print:[&>thead]:z-10",
+  // 다크의 --muted·--card 는 반투명이라 그대로면 뒤로 지나가는 행이 비친다 — 불투명한 background 위에 card, muted 순으로 겹친다.
+  // 겹친 결과는 고정 전 머리 띠(표 면 card 위의 muted)와 같은 색이다. 그라데이션 목록은 앞의 것이 위에 칠해진다.
+  "not-print:[&>thead]:bg-background not-print:[&>thead]:bg-[linear-gradient(var(--muted),var(--muted)),linear-gradient(var(--card),var(--card))]",
+  // border-collapse 표의 tr 테두리는 sticky thead 를 따라오지 않아 아래 선이 사라진다 — thead 의 ::after 테두리로 긋고(고대비에서도 남는다) tr 선은 빼 2px 겹침을 막는다.
+  "not-print:[&>thead]:after:absolute not-print:[&>thead]:after:inset-x-0 not-print:[&>thead]:after:bottom-0 not-print:[&>thead]:after:border-b not-print:[&>thead]:after:border-border not-print:[&>thead]:after:content-[''] not-print:[&>thead>tr]:border-b-0",
+  // 바탕 띠 — 머리글 위 여백(main pt-10 = 40px)으로 지나가는 행이 비치지 않게 가린다. 고정 전에는 표 상자 밖이라 clip 에 잘린다.
+  "not-print:[&>thead]:before:absolute not-print:[&>thead]:before:inset-x-0 not-print:[&>thead]:before:bottom-full not-print:[&>thead]:before:h-10 not-print:[&>thead]:before:bg-background not-print:[&>thead]:before:content-['']",
+  // 표가 초점을 받으면 윤곽 윗변이 고정 thead 에 가리므로 thead 에도 그린다.
+  "[&:focus-visible>thead]:outline-2 [&:focus-visible>thead]:-outline-offset-2 [&:focus-visible>thead]:outline-ring",
+  // 초점이 위쪽 요소로 옮겨 갈 때(Shift+Tab·프로그램 초점) 머리글(여백 40 + 머리글 40)에 가리지 않게 한다.
+  "[&_tbody_:is(a,button,input,select,textarea,[tabindex])]:scroll-mt-24"
+)
+
+function Table({
+  className,
+  stickyHeader = false,
+  ...props
+}: React.ComponentProps<"table"> & {
+  /** 세로 스크롤 때 머리글을 위에 고정한다. 가로로 넘치는 폭에서는 고정하지 않는다 (WD-1735). */
+  stickyHeader?: boolean
+}) {
   // 가로 스크롤 인디케이터 상태 — 컨테이너 너비 변경/스크롤 시 갱신
   // 좁은 뷰포트(모바일)에서 테이블이 잘릴 때 사용자가 인지할 수 있도록
   // 우측 페이드 그라데이션 + 안내 힌트를 노출한다. 계산은 데이터셋 상세 탭 바와 공유하는 훅에 있다.
   const [container, setContainer] = React.useState<HTMLDivElement | null>(null)
   const overflow = useHorizontalOverflow(container)
+  // WD-1735: overflow-x-auto 상자는 스크롤 상자라 thead 의 sticky 가 main 에 붙지 못한다. 넘치지 않을 때만 clip 으로 바꾼다.
+  // clip 상자도 scrollWidth 는 넘침을 그대로 알려 주므로, 폭이 좁아져 넘치면 훅이 감지해 가로 스크롤 상자로 스스로 돌아온다.
+  const pinned = stickyHeader && !overflow.canScrollLeft && !overflow.canScrollRight
 
   // 표 면은 카드 단계(bg-card) — 목록 화면처럼 표가 바탕(--background) 위에 바로 놓여도 행 구분선(--divider)·머리 띠(--muted)가
   // 설계한 카드 위 단계로 읽히게 한다(스크롤 페이드도 card 색).
@@ -24,15 +52,19 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
       <div
         ref={setContainer}
         data-slot="table-container"
+        data-sticky-header={pinned || undefined}
         // 이 표 자신의 행에 실패·빈 상태 행(table-empty.tsx 의 table-visible-content)이 있을 때만 크기 컨테이너로 켠다 (WD-958 리뷰 후속) —
         // 늘 켜면 내용에 맞춰 줄어드는 부모에서 표가 접히고 셀 안 TruncatedText 의 100cqw 가 바깥 wrapper 대신 이 상자로 풀린다. 근거는 TableVisibleWidthCell JSDoc.
         // 주의: 실패·빈 상태 행이 보일 때는 inline-size 컨테이너가 켜져 표 상자의 내재 폭이 0 이 된다 — inline-block·w-fit·폭 없는 flex/grid 부모 안의 표는
         // 그 행이 보일 때만 접힐 수 있으니 그런 자리에는 폭을 준다.
-        className="relative w-full overflow-x-auto rounded-[inherit] has-[>table>tbody>tr>td>[data-slot=table-visible-content]]:[container-type:inline-size]"
+        className={cn(
+          "relative w-full rounded-[inherit] has-[>table>tbody>tr>td>[data-slot=table-visible-content]]:[container-type:inline-size]",
+          pinned ? "overflow-clip" : "overflow-x-auto"
+        )}
       >
         <table
           data-slot="table"
-          className={cn("w-full caption-bottom text-sm", className)}
+          className={cn("w-full caption-bottom text-sm", pinned && STICKY_HEADER_CLASS, className)}
           {...props}
         />
       </div>
