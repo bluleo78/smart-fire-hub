@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useAllPipelines, useUpdateTrigger } from '@/hooks/queries/usePipelines';
+import { useConflictReload } from '@/hooks/useConflictReload';
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { handleApiError, isEditConflict, isNotFoundError } from '@/lib/api-error';
 import { cronInputError } from '@/lib/cron-frequency';
@@ -75,6 +76,7 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
   // 「내 변경으로 덮어쓰기」가 입력 검증에 막혀 충돌 창을 닫는 중인가 — 참이면 닫힘 포커스를 첫 오류 칸으로 보낸다(WD-1225 리뷰 후속)
   const focusInvalidOnConflictCloseRef = useRef(false);
   const [isReloading, setIsReloading] = useState(false);
+  const { capture } = useConflictReload(editConflict);
 
   const queryClient = useQueryClient();
   const updateTrigger = useUpdateTrigger(pipelineId);
@@ -248,16 +250,20 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
    * 충돌 창의 「다시 불러오기」(WD-576) — 이 트리거 한 건을 새로 받아 최신 값으로 입력값·기준 버전을 바꾼다(내 변경은 버린다).
    * 창은 닫지 않는다 — 최신 값을 보고 이어서 고칠 수 있게. 뒤에 보이는 트리거 목록도 최신 값으로 다시 받게 한다.
    * 그 사이 트리거가 지워졌으면(404) 안내하고 편집 창을 닫는다.
+   * 조회 중 충돌 창을 닫았으면 늦은 응답·실패를 버린다(WD-1740) — 이 조회는 캐시를 쓰지 않으므로 닫힘만 확인한다.
    */
   const handleReloadLatest = async () => {
     setIsReloading(true);
+    const { isDismissed } = capture();
     try {
       const { data: latest } = await pipelinesApi.getTrigger(pipelineId, trigger.id);
+      if (isDismissed()) return;
       setEditConflict(false);
       applyTrigger(latest);
       void queryClient.invalidateQueries({ queryKey: ['triggers', pipelineId] });
       toast.info('최신 내용을 불러왔습니다.');
     } catch (error) {
+      if (isDismissed()) return;
       if (isNotFoundError(error)) {
         setEditConflict(false);
         toast.error('트리거를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.');

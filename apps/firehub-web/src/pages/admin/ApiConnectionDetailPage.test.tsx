@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { API_CONNECTION_LIST_KEY } from '@/hooks/queries/useApiConnections';
 import { isExtraHeaderKey } from '@/lib/api-connection-extra-headers';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
@@ -25,14 +26,7 @@ import {
   createApiConnections,
   createBasicApiConnection,
 } from '../../../e2e/factories/admin.factory';
-import {
-  chooseOption,
-  createGate,
-  expectNoRequest,
-  fill,
-  permissionsHandler,
-  sleep,
-} from './adminShared.test-helpers';
+import { chooseOption, createGate, expectNoRequest, fill, permissionsHandler, sleep } from './adminShared.test-helpers';
 import {
   ADMIN_PERMISSIONS,
   API_CONNECTIONS_PATH,
@@ -2805,6 +2799,44 @@ describe('API 연결 상세 — 동시 수정 충돌 (낙관적 잠금, WD-1446)
     await conflictGone();
     expect(baseUrlField()).toHaveValue('https://mine.example.com');
     expect(headerNameField()).toHaveValue('X-Mine');
+  });
+
+  /** 「다시 불러오기」 조회를 붙든 채 창을 닫고, 새 값을 치고 다시 저장해 새 충돌 창을 연다(WD-1740) */
+  async function dismissReloadThenConflictAgain(response: (version: string) => Response) {
+    const { server, user, location } = await renderVersioned();
+    await fill(user, baseUrlField(), 'https://mine.example.com');
+    server.otherTabSaves('https://other.example.com');
+    await user.click(saveInfoButton());
+    const dialog = await conflictDialog();
+
+    const held = await reloadThenDismiss(user, dialog, PATH, () => response(server.version()));
+
+    await fill(user, baseUrlField(), 'https://second.example.com');
+    await user.click(saveInfoButton());
+    await conflictDialog();
+    await releaseHeldReload(held.release);
+    return { location };
+  }
+
+  it('조회 중 창을 닫으면 늦게 온 응답이 입력과 새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    await dismissReloadThenConflictAgain((version) =>
+      HttpResponse.json(createApiConnection({ id: 1, name: '남이 바꾼 이름', baseUrl: 'https://other.example.com', updatedAt: version })),
+    );
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(baseUrlField()).toHaveValue('https://second.example.com');
+    expect(nameField()).not.toHaveValue('남이 바꾼 이름');
+  });
+
+  it('닫은 뒤 옛 조회가 404 로 끝나도 목록으로 옮기지 않는다 (WD-1740)', async () => {
+    const { location } = await dismissReloadThenConflictAgain(() =>
+      HttpResponse.json(apiConnectionErrorBody(404, 'gone'), { status: 404 }),
+    );
+
+    expect(location()).toBe('/admin/api-connections/1');
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(baseUrlField()).toHaveValue('https://second.example.com');
+    expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(0);
   });
 
   it('덮어쓰기가 클라이언트 검증에 걸리면 창을 닫고 칸 오류를 보인다', async () => {

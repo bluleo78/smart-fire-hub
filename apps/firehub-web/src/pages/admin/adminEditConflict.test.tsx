@@ -13,13 +13,16 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { MEMBER_GONE_MESSAGE, USER_NOT_IN_WORKSPACE_CODE } from '@/lib/api-error';
+import { holdNextGet, releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { server as mswServer } from '@/test/msw/server';
 import { renderPage } from '@/test/renderPage';
 import type { SecurityLevel, SecurityLevelRequest } from '@/types/security-level';
 
 import { createPermissions, createRoleDetail } from '../../../e2e/factories/admin.factory';
 import { createAdminUserDetail, createUserDetail } from '../../../e2e/factories/auth.factory';
 import { createLevels } from '../../../e2e/factories/security-level.factory';
-import { ADMIN_PERMISSION_CODES } from './adminShared.test-helpers';
+import { ADMIN_PERMISSION_CODES, sleep } from './adminShared.test-helpers';
 import {
   ADMIN_ROLES,
   adminErrorBody,
@@ -195,6 +198,64 @@ describe('관리 화면 — 동시 편집 충돌 (WD-440)', () => {
     expect([...server.roleIds()].sort()).toEqual([1, 2, 3]);
   });
 
+  /** 사용자 역할 충돌의 조회를 붙든 채 창을 닫고, 체크를 바꿔 다시 저장해 새 충돌 창을 연 뒤 옛 조회를 푼다(WD-1740) */
+  async function dismissUserReloadThenConflictAgain(response?: () => Response) {
+    const server = mockUserRolesServer();
+    const view = renderAsAdmin('/admin/users/5', server.handlers);
+    const { user } = view;
+    expect(await screen.findByRole('checkbox', { name: /EDITOR/ }, LOAD)).toBeChecked();
+    server.otherAdminRevokesEditor();
+    await user.click(screen.getByRole('checkbox', { name: /ADMIN/ }));
+    await user.click(screen.getByRole('button', { name: '역할 저장' }));
+    const held = await reloadThenDismiss(user, await conflictDialog(), '/api/v1/users/5', response);
+
+    await user.click(screen.getByRole('checkbox', { name: /EDITOR/ }));
+    await user.click(screen.getByRole('button', { name: '역할 저장' }));
+    await conflictDialog();
+    await releaseHeldReload(held.release);
+    return view;
+  }
+
+  it('사용자 역할 — 조회 중 창을 닫으면 늦게 온 응답이 체크와 새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    await dismissUserReloadThenConflictAgain();
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /ADMIN/, hidden: true })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /EDITOR/, hidden: true })).not.toBeChecked();
+  });
+
+  it('사용자 역할 — 닫은 뒤 옛 조회가 404 로 끝나도 목록으로 옮기지 않는다 (WD-1740)', async () => {
+    // 목록 이동은 「제거된 멤버」 코드를 실은 404 만 일으킨다(WD-288) — 코드 없는 404 로는 이 시험이 깨질 수 없다
+    const { location } = await dismissUserReloadThenConflictAgain(() =>
+      HttpResponse.json(adminErrorBody(404, MEMBER_GONE_MESSAGE, USER_NOT_IN_WORKSPACE_CODE), { status: 404 }),
+    );
+
+    expect(location()).toBe('/admin/users/5');
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(0);
+  });
+
+  it('역할 권한 — 조회 중 창을 닫으면 늦게 온 응답이 체크와 새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    const server = mockRolePermissionsServer();
+    const { user } = renderAsAdmin('/admin/roles/3', server.handlers);
+    expect(await screen.findByRole('checkbox', { name: 'DATASET_WRITE' }, LOAD)).toBeChecked();
+    server.otherAdminRevokesDatasetWrite();
+    await user.click(screen.getByRole('checkbox', { name: 'PIPELINE_READ' }));
+    await user.click(screen.getByRole('button', { name: '권한 저장' }));
+    const held = await reloadThenDismiss(user, await conflictDialog(), '/api/v1/roles/3');
+
+    await user.click(screen.getByRole('checkbox', { name: 'DATASET_READ' }));
+    await user.click(screen.getByRole('button', { name: '권한 저장' }));
+    await conflictDialog();
+    await releaseHeldReload(held.release);
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    const box = (name: string) => screen.getByRole('checkbox', { name, hidden: true });
+    expect(box('DATASET_READ')).not.toBeChecked();
+    expect(box('PIPELINE_READ')).toBeChecked();
+    expect(box('DATASET_WRITE')).toBeChecked();
+  });
+
   it('역할 권한 — 저장이 처음 읽은 권한을 기준으로 싣고, 그사이 회수됐으면 충돌 안내 후 다시 불러오면 최신 권한으로 돌아간다', async () => {
     const server = mockRolePermissionsServer();
     const { user } = renderAsAdmin('/admin/roles/3', server.handlers);
@@ -268,13 +329,61 @@ describe('관리 화면 — 동시 편집 충돌 (WD-440)', () => {
       // 강화된 정책이 옛 값으로 풀리지 않았다
       expect(server.level3().exportPolicy).toBe('DENY');
 
+      let listGets = 0;
+      const countListGets = ({ request }: { request: Request }) => {
+        if (request.method === 'GET' && request.url.endsWith('/api/v1/security-levels')) listGets += 1;
+      };
+      mswServer.events.on('request:start', countListGets);
       await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      // 목록은 한 번만 읽는다 — 받아 쓴 목록을 무효화로 다시 조회하지 않는다(뒤늦은 요청까지 본다)
+      await sleep(100);
+      mswServer.events.removeListener('request:start', countListGets);
+      expect(listGets).toBe(1);
       // 다시 불러오면 행이 서버 값으로 새로 그려진다(내 변경은 버린다)
       const expand = await screen.findByRole('button', { name: '민감 펼치기' });
       if (expand.getAttribute('aria-expanded') !== 'true') await user.click(expand);
       await waitFor(() => expect(exportDeny()).toBeChecked());
       expect(aiDeny()).not.toBeChecked();
+    });
+
+    it('조회 중 창을 닫으면 늦게 온 응답이 폼과 새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+      const server = mockSecurityLevelServer();
+      const { user } = await openSensitive(server);
+      server.otherAdminDeniesExport();
+      await user.click(aiDeny());
+      await user.click(screen.getByRole('button', { name: '저장' }));
+      const held = await reloadThenDismiss(user, await conflictDialog(), '/api/v1/security-levels');
+
+      const nameBox = screen.getByDisplayValue('민감');
+      await user.clear(nameBox);
+      await user.type(nameBox, '민감2');
+      await user.click(screen.getByRole('button', { name: '저장' }));
+      await conflictDialog();
+      await releaseHeldReload(held.release);
+
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('민감2')).toBeInTheDocument();
+      // 창 뒤의 폼은 접근성 트리에서 숨으므로 hidden 으로 찾는다 — 고치지 않은 내보내기도 서버 값(차단)으로 바뀌지 않는다
+      const hiddenDeny = (group: string) =>
+        within(screen.getByRole('radiogroup', { name: group, hidden: true })).getByRole('radio', { name: '차단', hidden: true });
+      expect(hiddenDeny('AI 분석')).toBeChecked();
+      expect(hiddenDeny('내보내기')).not.toBeChecked();
+    });
+
+    it('다시 불러오기가 실패하면 창을 둔 채 알린다 (WD-1740)', async () => {
+      const server = mockSecurityLevelServer();
+      const { user } = await openSensitive(server);
+      server.otherAdminDeniesExport();
+      await user.click(aiDeny());
+      await user.click(screen.getByRole('button', { name: '저장' }));
+      const dialog = await conflictDialog();
+
+      const held = holdNextGet('/api/v1/security-levels', () => new HttpResponse(null, { status: 500 }));
+      held.release();
+      await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+      expect(await screen.findByText('최신 내용을 불러오지 못했습니다.')).toBeInTheDocument();
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument();
     });
 
     it('「내 변경으로 덮어쓰기」는 기준 없이 다시 저장한다', async () => {

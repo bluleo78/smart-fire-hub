@@ -629,7 +629,8 @@ export default function PipelineEditorPage() {
   const handleReloadLatest = async () => {
     setIsReloading(true);
     try {
-      await reloadLatest();
+      // 조회 중 충돌 창을 닫아 버려졌으면(false) 입력 중인 원문도 그대로 둔다(WD-1740)
+      if (!(await reloadLatest())) return;
       // 내 변경을 버렸으므로 맡겨 둔 숫자 칸 무효 원문도 버린다 (WD-906 후속)
       clearIntegerDrafts();
     } catch (error) {

@@ -41,6 +41,7 @@ import {
   useSecurityLevels,
   useSecurityLevelUsage,
 } from '../../../hooks/queries/useSecurityLevels';
+import { useConflictReload } from '../../../hooks/useConflictReload';
 import { handleApiError, isEditConflict } from '../../../lib/api-error';
 import type {
   ReorderPreview,
@@ -124,6 +125,8 @@ export default function SecuritySettingsTab() {
 
   // 등급 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부된 요청(WD-440) — 그사이 다른 관리자가 이 등급을 바꿨다. 덮어쓰기는 이 요청을 기준 없이 다시 보낸다.
   const [conflict, setConflict] = useState<{ id: number; req: SecurityLevelRequest } | null>(null);
+  // 「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답·실패를 버린다(WD-1740)
+  const conflictReload = useConflictReload(!!conflict);
   // 「다시 불러오기」 때 그 등급 행을 새로 그려(키 변경) 편집 중이던 폼을 버리고 최신 값으로 시작하게 한다.
   const [rowResets, setRowResets] = useState<Record<number, number>>({});
 
@@ -314,10 +317,17 @@ export default function SecuritySettingsTab() {
         onReload={() => {
           if (!conflict) return;
           const { id } = conflict;
-          return invalidate().then(() => {
-            setRowResets((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }));
-            setConflict(null);
-          });
+          // invalidateQueries 는 응답이 오는 즉시 캐시를 바꿔 폼이 따라 바뀌므로, 목록을 직접 받아 창이 그대로일 때만 반영한다(WD-1740)
+          return conflictReload
+            .fetchLatest(['security-levels'], () => securityLevelsApi.list().then((r) => r.data))
+            .then((latest) => {
+              if (!latest) return;
+              // 사용량·내 등급 같은 하위 쿼리만 새로 읽는다 — 목록은 방금 받아 썼으므로 다시 조회하지 않는다
+              void qc.invalidateQueries({ queryKey: ['security-levels'], predicate: (q) => q.queryKey.length > 1 });
+              setRowResets((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }));
+              setConflict(null);
+            })
+            .catch((e) => handleApiError(e, '최신 내용을 불러오지 못했습니다.'));
         }}
         onOverwrite={() => {
           if (!conflict) return;

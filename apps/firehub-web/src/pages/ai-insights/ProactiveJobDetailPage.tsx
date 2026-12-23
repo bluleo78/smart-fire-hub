@@ -30,7 +30,7 @@ import { focusFirstEditField, useEditModeFocus } from '@/hooks/useEditModeFocus'
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { applyDuplicateNameError, extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
+import { applyDuplicateNameError, extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
 import { createWithNumberedName } from '@/lib/clone-name';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { parseRouteId } from '@/lib/route-id';
@@ -79,7 +79,7 @@ export default function ProactiveJobDetailPage() {
   // 새 작업엔 「실행 이력」 탭이 없으므로 허용 목록을 isNew 로 정한다 — 그 밖의 값은 「개요」로 보정 (WD-871)
   const activeTab = resolveTabParam(searchParams.get('tab'), isNew ? NEW_JOB_TABS : JOB_TABS, 'overview');
 
-  const { data: job, isLoading, isError, error } = useProactiveJob(jobId);
+  const { data: job, isLoading, isError, error, refetch: refetchJob } = useProactiveJob(jobId);
   const {
     data: templatesData,
     isPaused: isTemplatesPaused,
@@ -195,9 +195,10 @@ export default function ProactiveJobDetailPage() {
   // 양식 저장을 기다리는 동안 isSaving 이 버튼에 반영되기 전 두 번째 클릭으로 양식·작업이 두 번 만들어지지 않게 막는다(#49 와 같은 이유).
   const isCreatingRef = useRef(false);
   const updateMutation = useUpdateProactiveJob();
-  const fetchLatestJob = useFetchLatestProactiveJob();
   // 마지막 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 띄운다(WD-364)
   const [editConflict, setEditConflict] = useState(false);
+  // 충돌 창을 닫으면 늦게 온 조회 결과를 버려야 하므로 창 열림을 넘긴다(WD-1740)
+  const fetchLatestJob = useFetchLatestProactiveJob(editConflict);
 
   // 상세 ↔ 새 작업은 같은 라우트 요소라 이동해도 컴포넌트가 재사용돼 상태가 남는다 — 상세→뒤로→/jobs/new 에 「만들기」 없이
   // 읽기 모드로 남고, 새 작업 폼에서 앞으로 가면 편집·변경 사항 표시가 남는다. 라우트 정체('new' 또는 id)가 바뀐 렌더에서 화면 상태를 다시 잡는다.
@@ -541,6 +542,8 @@ export default function ProactiveJobDetailPage() {
     const requestedPath = navLocationKey();
     try {
       const latest = await fetchLatestJob(jobId);
+      // 그사이 충돌 창이 닫혔다(WD-1740)
+      if (!latest) return;
       // 요청 중 다른 작업·새 작업으로 옮겨 갔다면 도착한 응답으로 폼을 덮지 않는다 (WD-996, WD-1042)
       if (movedAway(requestedSeq, requestedPath)) return;
       form.reset(buildDefaultValues(latest));
@@ -550,6 +553,8 @@ export default function ProactiveJobDetailPage() {
       setEditConflict(false);
     } catch (err) {
       handleApiError(err, '최신 내용을 불러오지 못했습니다.');
+      // 직접 조회는 상세 쿼리를 오류 상태로 만들지 않아 404/403 이면 상세를 다시 읽는다. 기다려서 충돌 창을 잠가 둬 덮어쓰기를 막는다(WD-1740)
+      if (isGoneError(err)) await refetchJob();
     } finally {
       setIsReloading(false);
     }

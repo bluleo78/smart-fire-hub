@@ -10,6 +10,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { captureRequests, expectNoRequest, findToast, sleep } from '@/test/screenAssertions';
 
 import {
@@ -630,16 +631,21 @@ function versionedJob(opts?: { running?: boolean }) {
   let version = V1;
   let seq = 1;
   let name = '버전 작업';
+  let prompt = '원래 프롬프트';
+  let removed = false;
   const puts: Record<string, unknown>[] = [];
   const detail = () =>
     createJob({
       id: 1,
       name,
+      prompt,
       updatedAt: version,
       ...(opts?.running ? { lastExecution: createJobExecution({ status: 'RUNNING' }) } : {}),
     });
   const handlers: RequestHandler[] = [
-    http.get(PROACTIVE + '/jobs/1', () => HttpResponse.json(detail())),
+    http.get(PROACTIVE + '/jobs/1', () =>
+      removed ? HttpResponse.json({ status: 404, message: '작업을 찾을 수 없습니다.' }, { status: 404 }) : HttpResponse.json(detail()),
+    ),
     http.put(PROACTIVE + '/jobs/1', async ({ request }) => {
       const body = (await request.json()) as Record<string, unknown>;
       puts.push(body);
@@ -659,13 +665,18 @@ function versionedJob(opts?: { running?: boolean }) {
     handlers,
     puts,
     /** 다른 탭(다른 사람)이 먼저 저장했다 — 서버 내용(이름)과 버전이 바뀐다 */
-    otherTabSaves: (nextName: string) => {
+    otherTabSaves: (nextName: string, nextPrompt = prompt) => {
       name = nextName;
+      prompt = nextPrompt;
       seq += 1;
       version = '2026-10-30T10:00:0' + seq + '.654321';
     },
     version: () => version,
     name: () => name,
+    /** 다른 곳에서 작업이 지워졌다 — 이후 상세 조회는 404 */
+    remove: () => {
+      removed = true;
+    },
   };
 }
 
@@ -771,6 +782,46 @@ describe('스마트 작업 편집 — 동시 편집 충돌 (WD-364)', () => {
     expect(server.puts[1].expectedUpdatedAt).toBe(latest);
     expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
     expect(server.name()).toBe('불러온 뒤 이름');
+  });
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦은 응답이 입력·새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    const server = versionedJob();
+    const { user } = renderDetail({ job: createJob({ id: 1, name: '버전 작업' }), handlers: server.handlers });
+    expect(await screen.findByRole('heading', { name: '버전 작업' })).toBeInTheDocument();
+
+    await fill(user, await enterEdit(user), '내 이름');
+    server.otherTabSaves('다른 탭 이름', '다른 탭 프롬프트');
+    await user.click(saveButton());
+    const dialog = await conflictDialog();
+
+    const held = await reloadThenDismiss(user, dialog, PROACTIVE + '/jobs/1');
+
+    await fill(user, nameBox(), '닫은 뒤 이름');
+    await user.click(saveButton());
+    await conflictDialog();
+    await releaseHeldReload(held.release);
+
+    expect(queryConflictDialog()).toBeInTheDocument();
+    expect(document.getElementById('job-name')).toHaveValue('닫은 뒤 이름');
+    // 고치지 않은 칸도 옛 값 그대로다
+    expect(screen.getByDisplayValue('원래 프롬프트')).toBeInTheDocument();
+  });
+
+  it('「다시 불러오기」가 404 면 지금처럼 작업을 찾을 수 없다는 화면이 된다 (WD-1740)', async () => {
+    const server = versionedJob();
+    const { user } = renderDetail({ job: createJob({ id: 1, name: '버전 작업' }), handlers: server.handlers });
+    expect(await screen.findByRole('heading', { name: '버전 작업' })).toBeInTheDocument();
+
+    await fill(user, await enterEdit(user), '내 이름');
+    server.otherTabSaves('다른 탭 이름');
+    await user.click(saveButton());
+    const dialog = await conflictDialog();
+
+    server.remove();
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    expect(await screen.findByRole('heading', { name: '작업을 찾을 수 없습니다' })).toBeInTheDocument();
+    expect(queryConflictDialog()).not.toBeInTheDocument();
   });
 
   it('코드 없는 409 는 충돌 창이 아니라 서버 문구 토스트로 안내한다', async () => {

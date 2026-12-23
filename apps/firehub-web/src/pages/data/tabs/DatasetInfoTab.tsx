@@ -24,9 +24,10 @@ import {
   SelectValue,
 } from '../../../components/ui/select';
 import { datasetDetailKey, useDatasetPermissions, useUpdateDataset } from '../../../hooks/queries/useDatasets';
+import { useConflictReload } from '../../../hooks/useConflictReload';
 import { useEditModeFocus } from '../../../hooks/useEditModeFocus';
 import { guardFormSubmit, useSubmitGuard } from '../../../hooks/useSubmitGuard';
-import { isEditConflict } from '../../../lib/api-error';
+import { isEditConflict, isGoneError } from '../../../lib/api-error';
 import { formatDate, formatRelativeTime, getOriginTypeLabel, getStorageTypeLabel } from '../../../lib/formatters';
 import type { UpdateDatasetFormData } from '../../../lib/validations/dataset';
 import { updateDatasetSchema } from '../../../lib/validations/dataset';
@@ -58,6 +59,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
   const queryClient = useQueryClient();
   // 정보 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부됐는가(WD-575) — 참이면 EditConflictDialog 를 띄운다
   const [editConflict, setEditConflict] = React.useState(false);
+  const { fetchLatest } = useConflictReload(editConflict);
 
   const infoForm = useForm<UpdateDatasetFormData>({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -131,14 +133,15 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
    * 편집 충돌의 「다시 불러오기」(WD-575) — 최신 데이터셋을 서버에서 새로 받아 폼을 그것으로 바꾸고 내 변경은 버린다.
    * 재조회 결과가 폼 값과 같으면(구조 공유) values 동기화가 다시 돌지 않을 수 있어 reset 으로 직접 채운다.
    * 편집 모드는 닫는다 — 최신 내용을 보기 화면에서 확인한 뒤 다시 「수정」하게 한다.
+   * 조회 중 충돌 창을 닫았으면 늦은 응답·실패를 버린다(WD-1740).
    */
   const handleReloadLatest = useCallback(async () => {
     try {
-      const latest = await queryClient.fetchQuery({
-        queryKey: datasetDetailKey(datasetId),
-        queryFn: () => datasetsApi.getDatasetById(datasetId).then((r) => r.data),
-        staleTime: 0,
-      });
+      const latest = await fetchLatest(datasetDetailKey(datasetId), () =>
+        datasetsApi.getDatasetById(datasetId).then((r) => r.data),
+      );
+      // 그사이 충돌 창이 닫혔다(WD-1740)
+      if (!latest) return;
       infoForm.reset({
         name: latest.name,
         description: latest.description || '',
@@ -153,8 +156,12 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
       } else {
         toast.error('최신 내용을 불러오지 못했습니다.');
       }
+      // 직접 조회는 상세 쿼리를 오류 상태로 만들지 않아 404/403 이면 상세를 다시 읽는다. 기다려서 충돌 창을 잠가 둬 덮어쓰기를 막는다(WD-1740)
+      if (isGoneError(error)) {
+        await queryClient.refetchQueries({ queryKey: datasetDetailKey(datasetId), exact: true });
+      }
     }
-  }, [queryClient, datasetId, infoForm]);
+  }, [queryClient, fetchLatest, datasetId, infoForm]);
 
   return (
     <div className="max-w-4xl space-y-6">

@@ -34,6 +34,7 @@ import { Switch } from '../../components/ui/switch';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../components/ui/tooltip';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useAuth } from '../../hooks/useAuth';
+import { useConflictReload } from '../../hooks/useConflictReload';
 import { useIsMounted } from '../../hooks/useIsMounted';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import {
@@ -112,6 +113,8 @@ function UserDetailView() {
   const [isDeactivateDialogOpen, setIsDeactivateDialogOpen] = useState(false);
   // 역할 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부됐는가 — 그사이 다른 관리자가 이 사용자의 역할을 바꿨다(WD-440)
   const [isRolesConflictOpen, setIsRolesConflictOpen] = useState(false);
+  // 「다시 불러오기」 조회 중 창을 닫았는지 판정한다(WD-1740)
+  const rolesReload = useConflictReload(isRolesConflictOpen);
   // 접근성: 활성 상태 스위치의 라벨↔컨트롤 연결용 id (#432). 조기 return 이 아래에 있으므로 훅 구간에서 호출.
   const activeSwitchId = useId();
   // 진입 조회 404 때 화면 안에 보일 안내 문구, null 이면 해당 없음 (WD-581)
@@ -221,11 +224,11 @@ function UserDetailView() {
 
   /**
    * 서버의 최신 사용자·역할로 화면을 다시 맞춘다 — 저장 뒤와 충돌 안내의 「다시 불러오기」가 쓴다(이때 내 체크 변경은 버린다).
-   * 응답 전에 화면을 떠났으면 반영하지 않고 false 를 돌려준다 — 호출처도 뒤처리를 건너뛴다.
+   * 응답 전에 화면을 떠났거나 충돌 창을 닫았으면(isDismissed, WD-1740) 반영하지 않고 false 를 돌려준다 — 호출처도 뒤처리를 건너뛴다.
    */
-  const reloadUserRoles = async (userId: number): Promise<boolean> => {
+  const reloadUserRoles = async (userId: number, isDismissed?: () => boolean): Promise<boolean> => {
     const { data: updatedUser } = await usersApi.getUserById(userId);
-    if (!isMounted()) return false;
+    if (!isMounted() || isDismissed?.()) return false;
     setUser(updatedUser);
     const roleIds = updatedUser.roles.map(r => r.id);
     setSelectedRoleIds(roleIds);
@@ -542,13 +545,15 @@ function UserDetailView() {
         // pending(isSavingRoles)은 다시 불러오기를 덮지 않는다 — 불러오기 중 잠금은 돌려준 Promise 가 맡는다(WD-678)
         onReload={() => {
           if (!user) return;
+          const { isDismissed } = rolesReload.capture();
           // 돌려준 Promise 로 창이 불러오기 동안 잠기고(WD-678), 적용되지 않은(떠난 뒤) 결과는 창을 닫지 않는다(WD-646)
-          return reloadUserRoles(user.id)
+          return reloadUserRoles(user.id, isDismissed)
             .then(applied => {
               if (applied) setIsRolesConflictOpen(false);
             })
             .catch(error => {
-              if (!isMounted()) return;
+              // 닫은 뒤의 실패는 알리거나 목록으로 옮기지 않는다(WD-1740)
+              if (!isMounted() || isDismissed()) return;
               // 그사이 제거된 멤버면 충돌 창째 목록으로 돌아간다(WD-288)
               if (!leaveIfMemberGone(error)) toast.error('사용자 정보를 불러오는 데 실패했습니다.');
             });

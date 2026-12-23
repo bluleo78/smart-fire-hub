@@ -4,12 +4,14 @@ import { useEffect, useEffectEvent, useId, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
+import { apiConnectionsApi } from '@/api/api-connections';
 import { StatusBadge } from '@/components/api-connection/StatusBadge';
 import { CardSectionHeading } from '@/components/CardSectionHeading';
 import { PageHeading } from '@/components/PageHeading';
 import { DetailPageTitle } from '@/components/PageTitleSync';
 import { PendingButton } from '@/components/PendingButton';
 import { FormField } from '@/components/ui/form-field';
+import { useConflictReload } from '@/hooks/useConflictReload';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import {
   type ExtraHeaderRow,
@@ -42,7 +44,7 @@ import {
   withoutKeys,
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
-import { handleApiError, isEditConflict, isForbiddenError, isNotFoundError } from '@/lib/api-error';
+import { handleApiError, isEditConflict, isGoneError, isNotFoundError } from '@/lib/api-error';
 import { formatDateTime } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
 import { stripEdgeSpace } from '@/lib/text-rules';
@@ -71,6 +73,7 @@ import {
 } from '../../components/ui/tooltip';
 import {
   API_CONNECTION_LIST_KEY,
+  API_CONNECTIONS_QUERY_KEY,
   useApiConnection,
   useDeleteApiConnection,
   useTestApiConnection,
@@ -172,14 +175,6 @@ const LOAD_FAILED_MESSAGE = '연결 정보를 불러오는 데 실패했습니�
 /** 지워진 연결(404)을 열었을 때의 안내 — 다른 세션이 지웠을 수 있음을 알린다(WD-1607). 403·잘못된 id·5xx 는 LOAD_FAILED_MESSAGE 를 쓴다. */
 const NOT_FOUND_MESSAGE = '연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
 const REFETCH_FAILED_TOAST_ID = 'api-connection-refetch-failed';
-
-/**
- * 연결을 더 보여 줄 수 없는 오류인지(WD-1446) — 다른 곳에서 지워졌거나(404) 권한이 사라졌으면(403) 목록으로 옮긴다.
- * 목록 이동 효과와 충돌 창 다시 불러오기가 같은 기준을 쓰게 한 곳에 둔다.
- */
-function isGoneError(error: unknown): boolean {
-  return isNotFoundError(error) || isForbiddenError(error);
-}
 
 /**
  * 재조회 병합의 칸 하나(WD-777) — 3-way: 기준이 없거나(첫 응답) 지금 값이 이전 기준과 같으면(고치지 않음) 새 값으로 바꾼다.
@@ -395,6 +390,8 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   const [authBase, setAuthBase] = useState<string | null>(null);
   /** 충돌 창이 가리키는 섹션 — null 이면 창이 닫혀 있다. 다시 불러오기·덮어쓰기가 이 섹션만 다룬다. */
   const [conflictSection, setConflictSection] = useState<'info' | 'auth' | null>(null);
+  // 조회 중 창을 닫으면 늦게 온 응답·실패를 버린다(WD-1740)
+  const conflictReload = useConflictReload(conflictSection !== null);
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -964,19 +961,26 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
    */
   const reloadConflictSection = async () => {
     const section = conflictSection;
-    const result = await refetch();
-    // 재조회가 실패하면 TanStack 은 이전 데이터를 그대로 두므로 data 유무로는 실패를 못 가린다 — isError 로 본다.
-    // 실패하면 입력·창을 그대로 두고 여기서 토스트 한 번만 띄운다(데이터가 있으면 위 목록 이동 효과는 움직이지 않는다).
-    const fresh = result.data;
-    // 지워졌거나(404) 권한이 없으면(403) 창을 닫고 목록 이동은 위 효과에 맡긴다(토스트도 거기서 한 번)
-    if (result.isError && isGoneError(result.error)) {
-      setConflictSection(null);
-      return;
-    }
-    if (result.isError || !fresh || !section) {
+    if (!section || connectionId == null) return;
+    // refetch 는 응답이 오는 즉시 캐시를 바꿔 폼이 따라 바뀌므로, API 를 직접 부르고 창이 그대로일 때만 캐시에 쓴다(WD-1740).
+    let fresh: ApiConnectionResponse | undefined;
+    try {
+      fresh = await conflictReload.fetchLatest([API_CONNECTIONS_QUERY_KEY, connectionId], () =>
+        apiConnectionsApi.getById(connectionId).then((r) => r.data),
+      );
+    } catch (error) {
+      // 지워졌거나(404) 권한이 없으면(403) 창을 닫고, 상세 쿼리를 오류 상태로 만들어 목록 이동은 위 효과에 맡긴다(토스트도 거기서 한 번)
+      if (isGoneError(error)) {
+        setConflictSection(null);
+        void refetch();
+        return;
+      }
+      // 그 밖의 실패는 입력·창을 그대로 두고 여기서 토스트 한 번만 띄운다
       toast.error(LOAD_FAILED_MESSAGE, { id: REFETCH_FAILED_TOAST_ID });
       return;
     }
+    // 그사이 창이 닫혔다(WD-1740)
+    if (!fresh) return;
     // 다시 불러온 섹션의 칸과 기준만 바꾼다 — 다른 섹션은 아직 서버 값과 맞춰지지 않았을 수 있다(WD-1446)
     setAuthSaveBaseUrlError(undefined);
     if (section === 'info') {
