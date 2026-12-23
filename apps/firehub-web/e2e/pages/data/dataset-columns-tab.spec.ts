@@ -146,4 +146,44 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await amountRow.getByRole('button', { name: '컬럼 삭제' }).click();
     await expect(page.getByRole('alertdialog').getByRole('button', { name: '삭제' })).toBeEnabled();
   });
+
+  // WD-1771: 저장 중 입력이 꺼지며 브라우저가 초점을 떼어 간다 — 실패 뒤 초점이 돌아오는지는 실제 브라우저에서만 잰다.
+  test('설명 저장이 실패하면 초점이 입력칸으로 돌아와 이어 칠 수 있다 (WD-1771)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    // 첫 저장만 500, 다음은 200
+    const payloads: unknown[] = [];
+    await page.route(
+      (url) => url.pathname === '/api/v1/datasets/5/columns/2',
+      (route) => {
+        if (route.request().method() !== 'PUT') return route.fallback();
+        payloads.push(route.request().postDataJSON());
+        return route.fulfill({
+          status: payloads.length === 1 ? 500 : 200,
+          contentType: 'application/json',
+          body: JSON.stringify(payloads.length === 1 ? { message: '저장 실패' } : {}),
+        });
+      },
+    );
+
+    await page.goto('/data/datasets/5');
+    await page.getByRole('tab', { name: '필드' }).click();
+    await expect(page.getByRole('heading', { name: /필드 목록/ })).toBeVisible({ timeout: 10000 });
+
+    const nameRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'name', exact: true }) });
+    await nameRow.getByText('기본 키', { exact: true }).click();
+    const input = nameRow.getByRole('textbox');
+    await input.fill('새 설명');
+    await input.press('Enter');
+
+    await expect(page.getByText('저장 실패')).toBeVisible();
+    await expect(input).toBeFocused();
+    // 입력칸을 다시 누르지 않고 키보드로만 이어 친다
+    await page.keyboard.type(' 추가');
+    await page.keyboard.press('Enter');
+
+    await expect(input).toHaveCount(0);
+    expect(payloads).toEqual([{ description: '새 설명' }, { description: '새 설명 추가' }]);
+  });
 });

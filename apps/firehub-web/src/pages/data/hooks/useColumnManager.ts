@@ -21,7 +21,8 @@ interface UseColumnManagerReturn {
   setEditColumnOpen: (open: boolean) => void;
   deleteColumnOpen: boolean;
   setDeleteColumnOpen: (open: boolean) => void;
-  setEditingColumnId: (id: number | null) => void;
+  // 함수형 갱신을 받는다 — 설명 칸이 「지금 편집 중인 게 나일 때만」 닫을 수 있게 (WD-1771)
+  setEditingColumnId: React.Dispatch<React.SetStateAction<number | null>>;
   isReorderPending: boolean;
   handlers: {
     moveColumn: (index: number, direction: 'up' | 'down') => void;

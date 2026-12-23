@@ -206,7 +206,8 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                         datasetId={datasetId}
                         isEditing={isEditingDesc}
                         onStartEdit={canWriteDataset ? () => setEditingColumnId(col.id) : undefined}
-                        onEndEdit={() => setEditingColumnId(null)}
+                        // 편집 중인 칸이 이 칸일 때만 닫는다 — 늦게 끝난 저장이 다른 칸의 편집을 닫지 않게 (WD-1771)
+                        onEndEdit={() => setEditingColumnId((cur) => (cur === col.id ? null : cur))}
                       />
                     </TableCell>
                     <TableCell>
