@@ -27,6 +27,7 @@ describe('ReportIframe Escape 다시 보내기 (WD-1747)', () => {
     window.removeEventListener('error', onError);
     outer.mockReset();
     onError.mockReset();
+    vi.restoreAllMocks();
   });
 
   /** 리포트 문서 안에서 난 keydown */
@@ -65,6 +66,17 @@ describe('ReportIframe Escape 다시 보내기 (WD-1747)', () => {
     press(doc, event);
 
     expect(outer).not.toHaveBeenCalled();
+  });
+
+  it('리포트 문서의 외부 링크 클릭을 새 탭으로 연다 (WD-1775)', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.innerHTML = '<a href="https://example.com/a">외부</a>';
+    loadWith(doc);
+
+    doc.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+
+    expect(open.mock.calls).toEqual([['https://example.com/a', '_blank', 'noopener']]);
   });
 
   it('문서를 읽을 수 없으면(다른 출처) load 가 오류 없이 지나간다', () => {

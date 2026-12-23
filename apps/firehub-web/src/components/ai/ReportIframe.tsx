@@ -8,15 +8,18 @@
  * 스크립트가 막혀 있어 리포트 스스로 alert·print 를 부를 수는 없다.
  * allow-same-origin 은 부모가 리포트 문서의 Esc 를 듣는 데에도 쓴다 — 초점이 iframe 안에 있으면 keydown 이 바깥 문서로
  * 오지 않아 리포트 창이 Esc 로 닫히지 않는다(WD-1747).
+ * 링크 클릭도 같은 방식으로 부모가 받는다 — 그냥 두면 iframe 이 이동해 리포트가 사라진다(WD-1775, reportLinks).
  *
  * autoHeight가 true이면 iframe load 후 내부 문서 높이에 맞춰 자동 조절한다.
  * false(기본)이면 부모 컨테이너의 h-full을 따른다 (모달, ReportViewerPage 등).
  */
-import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 
 import { isImeComposing } from '@/hooks/useOverlayEscape';
 import { REPORT_IFRAME_SANDBOX } from '@/hooks/useReportActions';
 import { cn } from '@/lib/utils';
+
+import { handleReportLinkClick } from './reportLinks';
 
 interface ReportIframeProps {
   /** 렌더링할 HTML 문자열 */
@@ -30,6 +33,10 @@ interface ReportIframeProps {
 const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
   ({ html, className, autoHeight = false }, ref) => {
     const innerRef = useRef<HTMLIFrameElement>(null);
+    /** 리스너를 이미 단 리포트 문서 — html 이 바뀌면 새 문서와 가린다 */
+    const attachedDocRef = useRef<Document | null>(null);
+    /** 새 문서를 기다리는 requestAnimationFrame 번호 */
+    const waitFrameRef = useRef(0);
 
     // 외부 ref와 내부 ref를 모두 사용할 수 있도록 연결
     useImperativeHandle(ref, () => innerRef.current as HTMLIFrameElement);
@@ -47,17 +54,44 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
       if (innerRef.current?.dispatchEvent(copy) === false) e.preventDefault();
     }, []);
 
-    /** iframe 로드 완료 시 Escape 전달을 달고, autoHeight 면 내부 문서 높이에 맞춰 iframe 높이를 조절한다 */
+    /** 리포트 문서에 Escape 전달(WD-1747)과 링크 처리(WD-1775)를 단다. 같은 문서에 다시 불러도 한 번만 달린다 */
+    const attachListeners = useCallback(
+      (doc: Document) => {
+        attachedDocRef.current = doc;
+        doc.addEventListener('keydown', forwardEscape);
+        doc.addEventListener('click', handleReportLinkClick);
+      },
+      [forwardEscape],
+    );
+
+    /**
+     * load 는 그림까지 다 받아야 오므로, 새 리포트 문서가 생기는 대로 리스너를 단다(WD-1775).
+     * 그림이 느린 리포트는 글이 먼저 보여, load 만 기다리면 그 사이 누른 링크가 리포트를 바꿔 버린다.
+     * 문서가 바뀌는 때를 알리는 이벤트가 없어 프레임마다 보고, 늦어도 handleLoad 에서 멈춘다
+     * (layout effect 라 load 보다 늦게 시작해 멈출 때를 놓치는 일이 없다).
+     */
+    useLayoutEffect(() => {
+      const check = () => {
+        const doc = innerRef.current?.contentDocument;
+        if (doc && doc !== attachedDocRef.current && doc.URL === 'about:srcdoc') attachListeners(doc);
+        else waitFrameRef.current = requestAnimationFrame(check);
+      };
+      waitFrameRef.current = requestAnimationFrame(check);
+      return () => cancelAnimationFrame(waitFrameRef.current);
+    }, [html, attachListeners]);
+
+    /** iframe 로드 완료 시 리스너를 확실히 달고, autoHeight 면 내부 문서 높이에 맞춰 iframe 높이를 조절한다 */
     const handleLoad = useCallback(() => {
       const iframe = innerRef.current;
       // load 는 문서마다 한 번이고, 버려지는 문서와 함께 리스너도 사라지므로 따로 떼지 않는다
       const doc = iframe?.contentDocument;
-      doc?.addEventListener('keydown', forwardEscape);
+      cancelAnimationFrame(waitFrameRef.current);
+      if (doc) attachListeners(doc);
       if (!autoHeight || !iframe || !doc?.body) return;
       // scrollHeight로 전체 콘텐츠 높이를 가져온다
       const contentHeight = doc.body.scrollHeight;
       iframe.style.height = `${contentHeight + 32}px`;
-    }, [autoHeight, forwardEscape]);
+    }, [autoHeight, attachListeners]);
 
     return (
       <iframe
