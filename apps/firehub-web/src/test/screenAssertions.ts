@@ -3,7 +3,7 @@
  * 왜 따로 두나: 영역마다 헬퍼 파일에 같은 모양으로 복제되던 범용 도구를 페이지 모듈을 import 하지 않는 잎(leaf) 모듈로 모은다.
  * 이 파일은 앱 화면·다른 헬퍼를 import 하지 않아 가볍고 순환이 없다. data·analytics 헬퍼 통합은 후속이다.
  */
-import { waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { expect } from 'vitest';
@@ -142,4 +142,14 @@ export function expectSelectedTabControlsPanel(tab: HTMLElement): HTMLElement {
   expect(panels[0]).toHaveAttribute('role', 'tabpanel');
   expect(panels[0]).toHaveAttribute('aria-labelledby', tabId!);
   return panels[0];
+}
+
+/** 떠나기 가드(useUnsavedChangesGuard)의 확인 창이 뜨기를 기다려 돌려준다 (WD-1800) */
+export const findGuardDialog = () => screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' });
+
+/** 새로고침·탭 닫기(beforeunload) 때 브라우저 확인이 걸리는지 (WD-1800) */
+export function unloadBlocked(): boolean {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
 }

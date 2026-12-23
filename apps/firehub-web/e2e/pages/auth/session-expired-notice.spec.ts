@@ -13,6 +13,7 @@ import type { Page } from '@playwright/test';
 import { setupAdminAuth, setupRoleDetailMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, jwtFor, MOCK_TOKEN_RESPONSE, test } from '../../fixtures/auth.fixture';
+import { expectUnsavedChangesDialogOpen, unsavedChangesDialog } from '../../fixtures/dialog.fixture';
 import { setupSecurityLevelMocks } from '../../fixtures/security-level.fixture';
 
 const EXPIRED_TEXT = '세션이 만료되어 다시 로그인해 주세요';
@@ -209,9 +210,9 @@ test.describe('사용 중 세션 만료 안내 (WD-830)', { tag: '@platform' }, 
     });
   }
 
-  test('로그아웃 때 떠나기 확인을 취소한 뒤 다시 로그아웃하면 로그인 화면으로 간다 (WD-830 리뷰)', async ({ authenticatedPage: page }) => {
+  test('로그아웃 때 떠나기 확인을 취소한 뒤 다시 로그아웃하면 로그인 화면으로 간다 (WD-830 리뷰, WD-1800)', async ({ authenticatedPage: page }) => {
     // 실제 dirty 폼(레지스트리에 등록되는 가드)으로 떠나기 확인을 건다 (WD-1142) — 직접 단 beforeunload 리스너는 레지스트리에 없다.
-    // 첫 확인은 취소한다
+    // 첫 확인은 취소한다 — 로그아웃의 확인은 앱의 확인 창이 요청 전에 묻는다(WD-1800)
     await openRoleEditor(page);
     await roleNameInput(page).fill('EDITOR_X');
     const dialogs = dismissDialogs(page);
@@ -221,7 +222,9 @@ test.describe('사용 중 세션 만료 안내 (WD-830)', { tag: '@platform' }, 
     };
 
     await logout();
-    await expect.poll(() => dialogs.count).toBe(1);
+    await expectUnsavedChangesDialogOpen(page);
+    await unsavedChangesDialog(page).getByRole('button', { name: '취소' }).click();
+    await expect(unsavedChangesDialog(page)).toBeHidden();
     // 취소했으니 머문다
     await expect(page).toHaveURL(/\/admin\/roles\/3$/);
 
@@ -233,8 +236,8 @@ test.describe('사용 중 세션 만료 안내 (WD-830)', { tag: '@platform' }, 
     await logout();
     await expectNoNotice(page);
     await expect(page).toHaveURL(/\/login$/);
-    // 확인 창은 처음 한 번뿐이다 — 가드를 푼 뒤 로그아웃은 확인 없이 간다 (WD-1142)
-    expect(dialogs.count).toBe(1);
+    // 브라우저 확인 창은 한 번도 뜨지 않는다 — 앱이 먼저 물었고, 가드를 푼 뒤 로그아웃은 확인 없이 간다 (WD-1142·WD-1800)
+    expect(dialogs.count).toBe(0);
   });
 
   test('만료 이동 때 떠나기 확인을 취소한 뒤 직접 로그아웃하면 만료 안내 없이 로그인 화면으로 간다 (WD-830 리뷰)', async ({

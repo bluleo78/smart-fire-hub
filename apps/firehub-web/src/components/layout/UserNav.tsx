@@ -4,6 +4,7 @@ import { useTheme } from 'next-themes';
 import { useAuth } from '../../hooks/useAuth';
 import { useGuardedNavigate } from '../../hooks/useGuardedNavigate';
 import { useThemeColor } from '../../hooks/useThemeColor';
+import { runGuardedAction } from '../../lib/unsaved-changes-guard-registry';
 import { cn } from '../../lib/utils';
 import { Avatar, AvatarFallback } from '../ui/avatar';
 import {
@@ -179,7 +180,8 @@ export function UserNav({ collapsed = false }: UserNavProps) {
           </div>
         </div>
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onClick={() => void logout()}>
+        {/* 저장하지 않은 변경이 있으면 세션을 끝내기 전에 묻는다 (WD-1800) */}
+        <DropdownMenuItem variant="destructive" onClick={() => runGuardedAction(() => logout())}>
           <LogOut />
           로그아웃
         </DropdownMenuItem>

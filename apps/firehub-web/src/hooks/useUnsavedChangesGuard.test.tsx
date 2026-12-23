@@ -45,6 +45,8 @@ vi.mock('../lib/unsaved-changes-guard-registry', () => ({
   bypassNextPopstateGuard: vi.fn(() => registered.cancelBypass),
   // (WD-1160) 가드가 하나뿐이라 다른 가드를 끌 일이 없다 — 되돌림 함수만 돌려준다.
   markAllGuardsLeaving: () => () => registered.rearmAll?.(),
+  // (WD-1800) 이 파일은 동작 맡기기를 쓰지 않는다.
+  isLeaveActionConfirmed: () => false,
 }));
 
 /**

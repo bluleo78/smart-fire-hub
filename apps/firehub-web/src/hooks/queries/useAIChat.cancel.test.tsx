@@ -9,11 +9,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
 import React from 'react';
 import { toast } from 'sonner';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { aiApi, streamAIChat } from '@/api/ai';
+import { unloadBlocked } from '@/test/screenAssertions';
 import type { AIStreamEvent } from '@/types/ai';
 
+import {
+  hasActiveLeaveGuard,
+  resetGuardRegistryForTest,
+  runConfirmedLeaveAction,
+} from '../../lib/unsaved-changes-guard-registry';
 import { useAIChat } from './useAIChat';
 
 vi.mock('@/api/ai', () => ({
@@ -148,5 +154,26 @@ describe('useAIChat — 같은 세션 동시 실행 거절 안내 (WD-57)', () =
 
     expect(toast.error).not.toHaveBeenCalled();
     expect(result.current.messages.map(m => m.content)).toEqual(['B', '오류: 무언가 실패']);
+  });
+});
+
+describe('useAIChat — 확정한 이탈 동작 중 새로고침 확인 (WD-1800)', () => {
+  // 단언이 실패해도 확정 상태가 다음 시험에 남지 않게 되돌린다
+  afterEach(() => resetGuardRegistryForTest());
+
+  it('스트리밍 중에는 막지만, 「이탈」을 확정한 동작이 도는 동안은 막지 않는다', async () => {
+    const { result, unmount } = renderHook(() => useAIChat(), { wrapper });
+    await act(async () => {
+      await result.current.sendMessage('긴 답을 해줘');
+    });
+    expect(unloadBlocked()).toBe(true);
+    expect(hasActiveLeaveGuard()).toBe(true);
+
+    // 끝나지 않는 동작 = 하드 이동을 기다리는 로그아웃
+    runConfirmedLeaveAction(() => new Promise(() => {}));
+    expect(unloadBlocked()).toBe(false);
+    expect(hasActiveLeaveGuard()).toBe(false);
+
+    unmount();
   });
 });

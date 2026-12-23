@@ -10,9 +10,14 @@ import {
   bypassNextPopstateGuard,
   hasActiveLeaveGuard,
   installPopstateGuardInterceptor,
+  isLeaveActionConfirmed,
+  LEAVE_ACTION_SETTLE_MS,
   pickInterceptingGuard,
   registerActiveGuard,
   registerLeaveBlocker,
+  resetGuardRegistryForTest,
+  runConfirmedLeaveAction,
+  runGuardedAction,
 } from './unsaved-changes-guard-registry';
 
 describe('bypassNextPopstateGuard 취소 함수 (WD-673)', () => {
@@ -160,5 +165,69 @@ describe('활성 가드 여럿 (WD-1142)', () => {
     offs.pop()?.();
     offs.push(registerActiveGuard({ ...base, isDirty: () => false }));
     expect(pickInterceptingGuard()).toBeUndefined();
+  });
+});
+
+describe('가드에 맡기는 동작 — runGuardedAction · runConfirmedLeaveAction (WD-1800)', () => {
+  const base = { restorePath: () => '/', onIntercepted: () => {} };
+  afterEach(() => resetGuardRegistryForTest());
+  /** 동작의 거절 처리(마이크로태스크)가 끝나길 기다린다 — 처리되지 않은 거절은 vitest 가 실패로 잡는다. */
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it('가드가 없거나 깨끗하면 바로 한 번 부르고, 거절은 삼킨다', async () => {
+    const action = vi.fn(() => Promise.reject(new Error('403')));
+    runGuardedAction(action);
+    expect(action).toHaveBeenCalledTimes(1);
+    const interceptAction = vi.fn(() => true);
+    registerActiveGuard({ ...base, isDirty: () => false, interceptAction });
+    runGuardedAction(action);
+    expect(action).toHaveBeenCalledTimes(2);
+    expect(interceptAction).not.toHaveBeenCalled();
+    await settle();
+  });
+
+  it('dirty 가드가 맡으면 부르지 않는다', () => {
+    const interceptAction = vi.fn(() => true);
+    registerActiveGuard({ ...base, isDirty: () => true, interceptAction });
+    const action = vi.fn(() => Promise.resolve());
+    runGuardedAction(action);
+    expect(interceptAction).toHaveBeenCalledWith(action);
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  describe('확정 실행', () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['성공(이동이 멈춤·뒤로 가기 복원)', () => Promise.resolve()],
+      ['거절', () => Promise.reject(new Error('403'))],
+      [
+        '동기 throw',
+        () => {
+          throw new Error('boom');
+        },
+      ],
+    ])('%s 뒤 하드 이동이 시작될 시간까지는 막지 않고, 그래도 화면이 남으면 다시 막는다', async (_name, action) => {
+      runConfirmedLeaveAction(action);
+      expect(isLeaveActionConfirmed()).toBe(true);
+      await vi.advanceTimersByTimeAsync(LEAVE_ACTION_SETTLE_MS - 1);
+      expect(isLeaveActionConfirmed()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(isLeaveActionConfirmed()).toBe(false);
+    });
+
+    it('느린 전환 중에 시작한 로그아웃은, 전환이 먼저 실패해도 끝날 때까지 막지 않는다', async () => {
+      let failSwitch: (error: Error) => void = () => {};
+      let endLogout: () => void = () => {};
+      runConfirmedLeaveAction(() => new Promise((_resolve, reject) => { failSwitch = reject; }));
+      runGuardedAction(() => new Promise<void>((resolve) => { endLogout = resolve; }));
+      failSwitch(new Error('403'));
+      await vi.advanceTimersByTimeAsync(LEAVE_ACTION_SETTLE_MS * 2);
+      expect(isLeaveActionConfirmed()).toBe(true);
+      endLogout();
+      await vi.advanceTimersByTimeAsync(LEAVE_ACTION_SETTLE_MS);
+      expect(isLeaveActionConfirmed()).toBe(false);
+    });
   });
 });

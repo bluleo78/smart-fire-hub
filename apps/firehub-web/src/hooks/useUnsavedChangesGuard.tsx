@@ -15,9 +15,12 @@ import { isSameLocationPath } from '../lib/location-path';
 import {
   type ActiveGuardEntry,
   bypassNextPopstateGuard,
+  isLeaveActionConfirmed,
+  type LeaveAction,
   markAllGuardsLeaving,
   pickInterceptingGuard,
   registerActiveGuard,
+  runConfirmedLeaveAction,
 } from '../lib/unsaved-changes-guard-registry';
 
 /**
@@ -28,8 +31,8 @@ import {
  */
 export const BACK_NOOP_REARM_MS = 1000;
 
-/** 확인 창에서 「이탈」을 고르면 갈 곳. state 는 navigate 에 그대로 넘긴다 (WD-1776). */
-type PendingTarget = { to: string; state?: unknown };
+/** 확인 창에서 「이탈」을 고르면 갈 곳(state 는 navigate 에 그대로 넘긴다, WD-1776) 또는 실행할 동작(WD-1800). */
+type PendingTarget = { to: string; state?: unknown } | { action: LeaveAction };
 
 /**
  * useUnsavedChangesGuard
@@ -48,6 +51,7 @@ type PendingTarget = { to: string; state?: unknown };
  *   3. `beforeunload`로 브라우저 수준 새로고침/탭 닫기 가드.
  *   4. (WD-1776) 프로그램 이동 — AI 도구 호출처럼 화면 밖에서 `navigate()` 하는 곳은 `useGuardedNavigate()` 를 쓰면
  *      등록된 가드의 `interceptNavigation` 이 같은 확인 창을 띄운다.
+ *   5. (WD-1800) 로그아웃·워크스페이스 전환 — `runGuardedAction()` 으로 시작하면 `interceptAction` 이 같은 확인 창을 띄운다.
  * - 이슈 #86: 관리자 설정 페이지(이메일 탭 등)에서 dirty 상태 이탈 시 가드 부재로 입력값 유실.
  *
  * 사용법:
@@ -183,7 +187,9 @@ export function useUnsavedChangesGuard(
       leavingRef.current = false;
       return false;
     }
-    return !leavingRef.current;
+    // (WD-1800) 확정한 로그아웃·전환이 진행 중이면 그사이 popstate 로 이탈 상태가 풀렸거나 새로 열린 화면이어도 막지 않는다 —
+    // 막으면 세션이 바뀐 뒤 브라우저 확인 창이 뜬다. 동작이 끝나고도 화면이 남으면 다시 막는다.
+    return !leavingRef.current && !isLeaveActionConfirmed();
   }, [readDirty]);
 
   // (WD-1776) 옵션은 ref 로 든다 — isLeavingUrl 이 안정 콜백이어야 가드 항목이 다시 등록되지 않는다(WD-1160 순서 유지).
@@ -228,6 +234,8 @@ export function useUnsavedChangesGuard(
         if (state === undefined && !isLeavingUrl(new URL(to, window.location.href))) return false;
         return askBeforeLeaving({ to, state });
       },
+      // (WD-1800) 로그아웃·전환은 주소와 무관하게 늘 이 화면을 떠난다.
+      interceptAction: (action) => askBeforeLeaving({ action }),
     };
     entryRef.current = entry;
     const unregister = registerActiveGuard(entry);
@@ -341,6 +349,17 @@ export function useUnsavedChangesGuard(
 
   // 「취소」는 이 페이지에 남는 것이므로 leavingRef 를 건드리지 않는다(가드 유지).
   const handleConfirm = useCallback(() => {
+    // (WD-1800) 창이 닫히는 동안 「이탈」을 한 번 더 누르면 갈 곳이 비어 뒤로 가기로 처리된다 — 처음 한 번만 받는다(onLeave 도 한 번, WD-1166).
+    if (!openRef.current) return;
+    const target = pending;
+    setPending(null);
+    setOpenState(false);
+    onLeaveRef.current?.();
+    if (target && 'action' in target) {
+      // (WD-1800) 로그아웃·전환 — 진행하는 동안 모든 가드가 꺼지고, 끝나고도 화면에 남으면 다시 켜진다. 주소가 바뀌지 않아 leavingRef 는 쓰지 않는다.
+      setTimeout(() => runConfirmedLeaveAction(target.action), 0);
+      return;
+    }
     // (WD-651) 이탈 확정 즉시 가드를 끈다(leavingRef 설명 참고). popstate 경로(history.back())여도 같다.
     // (WD-673) popstate 경로에서 history.back() 이 아무 일도 하지 않으면(되돌아갈 기록이 없는 드문 경우) 주소가 바뀌지 않아
     // settleLeaving 이 불리지 않는다 — 아래 else 분기가 제한 시간 안에 popstate 가 없으면 가드를 다시 켠다.
@@ -348,12 +367,6 @@ export function useUnsavedChangesGuard(
     // 클릭·popstate 두 경로 모두 해당한다.
     leavingRef.current = true;
     const rearmAll = markAllGuardsLeaving();
-    // (WD-1166) 닫기 전에 열림 여부를 읽어 둔다 — 이미 닫힌 뒤의 중복 호출에는 onLeave 를 부르지 않는다.
-    const wasOpen = openRef.current;
-    setOpenState(false);
-    if (wasOpen) onLeaveRef.current?.();
-    const target = pending;
-    setPending(null);
     if (target) {
       // 다이얼로그 닫힘 → 다음 tick에 navigate 호출 (애니메이션 충돌 방지)
       const { to, state } = target;
