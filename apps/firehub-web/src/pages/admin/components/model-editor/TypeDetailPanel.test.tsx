@@ -116,6 +116,14 @@ describe('TypeDetailPanel', () => {
     input.remove();
   });
 
+  it('AI 오버레이가 본문을 inert 로 덮은 동안의 Esc 로는 닫지 않는다(WD-1725)', () => {
+    const { onClose } = setup();
+    // 태블릿 폭에서 AI 오버레이가 본문을 덮은 상태 — Esc 는 오버레이의 몫이다.
+    screen.getByTestId('type-detail-panel').parentElement!.setAttribute('inert', '');
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('X 로 닫으면 열기 전 포커스 요소로 돌아간다', async () => {
     const opener = document.createElement('button');
     document.body.appendChild(opener);

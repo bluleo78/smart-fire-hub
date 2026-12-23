@@ -10,6 +10,7 @@ import { flushSync } from 'react-dom';
 import { Button } from '@/components/ui/button';
 import { DelayedStatus, ResetButton, SearchNoResult, type SearchResetProps } from '@/components/ui/table-empty';
 import { useCanvasBackground } from '@/hooks/useCanvasBackground';
+import { isEditableTarget } from '@/lib/editable-target';
 import { filterGraphByNode } from '@/lib/graph-scope';
 import type { TypePalette } from '@/lib/ontology-colors';
 import type { GraphData, GraphNode } from '@/types/ontology';
@@ -18,7 +19,7 @@ import { createEulerLayoutClient, type EulerLayoutClient } from './eulerLayoutCl
 import type { EulerLayoutRequest } from './eulerLayoutCompute';
 import { EULER_LAYOUT_OPTIONS } from './eulerLayoutOptions';
 import GraphKeyboardList from './GraphKeyboardList';
-import { fitVisible, isEditableTarget, panByFraction, viewportKeyAction, zoomByStep } from './graphViewport';
+import { fitVisible, panByFraction, viewportKeyAction, zoomByStep } from './graphViewport';
 import GraphViewportControls from './GraphViewportControls';
 import type { GroupedLayoutResult } from './groupedLayoutCompute';
 import { FCOSE_GROUPED_LAYOUT_OPTIONS } from './groupedLayoutOptions';

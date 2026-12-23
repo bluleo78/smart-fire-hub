@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   canZoom,
   fitVisible,
-  isEditableTarget,
   panByFraction,
   viewportKeyAction,
   zoomByStep,
@@ -113,23 +112,5 @@ describe('viewportKeyAction', () => {
     expect(k('0', { metaKey: true })).toBeNull();
     expect(k('ArrowLeft', { altKey: true })).toBeNull();
     expect(k('a')).toBeNull();
-  });
-});
-
-describe('isEditableTarget', () => {
-  it('입력 요소 안이면 true', () => {
-    const input = document.createElement('input');
-    const ta = document.createElement('textarea');
-    const ce = document.createElement('div');
-    ce.setAttribute('contenteditable', 'true');
-    const inner = document.createElement('span');
-    ce.appendChild(inner);
-    expect(isEditableTarget(input)).toBe(true);
-    expect(isEditableTarget(ta)).toBe(true);
-    expect(isEditableTarget(inner)).toBe(true);
-  });
-  it('일반 요소·null 은 false', () => {
-    expect(isEditableTarget(document.createElement('div'))).toBe(false);
-    expect(isEditableTarget(null)).toBe(false);
   });
 });

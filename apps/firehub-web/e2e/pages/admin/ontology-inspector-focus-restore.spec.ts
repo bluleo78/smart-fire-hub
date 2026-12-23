@@ -1,6 +1,38 @@
+import type { Page } from '@playwright/test';
+
 import { createOntologyGraph } from '../../factories/ontology.factory';
 import { setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
+
+/**
+ * 공용 준비 단계(WD-1681·WD-1725) — 인스턴스 탭을 열고 키보드 대체 목록의 Building 항목에 초점을 둔다.
+ * 인스펙터는 열지 않는다(여는 방식과 직전 초점 기록은 각 테스트의 몫).
+ */
+async function focusBuildingNodeItem(page: Page) {
+  // 초점 복원·Esc 닫기는 docked(≥768px) 분기에서만 동작한다 — 기본 뷰포트가 바뀌어도
+  // 좁은 화면 모달(Radix 경로)로 새는 것을 막으므로 폭을 명시해 둔다.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setupAdminAuth(page);
+  await setupOntologyMocks(page);
+
+  const graph = createOntologyGraph();
+  const building = graph.nodes.find((n) => n.type === 'Building')!;
+  const buildingIndex = graph.nodes.findIndex((n) => n.key === building.key);
+
+  await page.goto('/knowledge-graph/explore');
+  await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(graph.nodes.length));
+
+  // 키보드 대체 목록에서 Building 항목까지 이동한다 — 필터가 없는 기본 상태라 목록 순서는
+  // graph.nodes 와 같고(ontology.spec.ts 의 키보드 접근성 테스트와 같은 전제), roving tabIndex
+  // 덕에 목록 안에서는 화살표로만 옮겨도 초점이 실제 버튼에 들어간다.
+  const items = page.getByTestId('instance-graph-node-list').locator('[data-graph-item]');
+  await items.first().focus();
+  for (let i = 0; i < buildingIndex; i++) await page.keyboard.press('ArrowDown');
+  const trigger = items.nth(buildingIndex);
+  await expect(trigger).toBeFocused();
+
+  return { drawer: page.getByTestId('node-detail-drawer'), trigger, building };
+}
 
 /**
  * WD-1681 노드 인스펙터 닫기 — 초점 복원 회귀 시험.
@@ -21,27 +53,7 @@ test.describe('노드 인스펙터 닫기 초점 복원 (WD-1681)', { tag: ['@in
   test('도킹 인스펙터를 「닫기」 키보드로 닫으면 초점이 열기 직전의 노드 목록 항목으로 복원된다', async ({
     authenticatedPage: page,
   }) => {
-    // handleClose 의 초점 복원은 docked(≥768px) 분기에서만 동작한다 — 기본 뷰포트가 바뀌어도
-    // 좁은 화면 모달(Radix 경로)로 새는 것을 막으므로 폭을 명시해 둔다.
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await setupAdminAuth(page);
-    await setupOntologyMocks(page);
-
-    const graph = createOntologyGraph();
-    const building = graph.nodes.find((n) => n.type === 'Building')!;
-    const buildingIndex = graph.nodes.findIndex((n) => n.key === building.key);
-
-    await page.goto('/knowledge-graph/explore');
-    await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(graph.nodes.length));
-
-    // 키보드 대체 목록에서 Building 항목까지 이동한다 — 필터가 없는 기본 상태라 목록 순서는
-    // graph.nodes 와 같고(ontology.spec.ts 의 키보드 접근성 테스트와 같은 전제), roving tabIndex
-    // 덕에 목록 안에서는 화살표로만 옮겨도 초점이 실제 버튼에 들어간다.
-    const items = page.getByTestId('instance-graph-node-list').locator('[data-graph-item]');
-    await items.first().focus();
-    for (let i = 0; i < buildingIndex; i++) await page.keyboard.press('ArrowDown');
-    const trigger = items.nth(buildingIndex);
-    await expect(trigger).toBeFocused();
+    const { drawer, trigger, building } = await focusBuildingNodeItem(page);
 
     // 열기 "직전" 초점 요소의 흔적 — 닫은 뒤 이 값과 같아야 한다(브리프가 요구하는 열기 전 요소 단언).
     // body 로 떨어지면 tagName 은 BODY 가 되므로 이 비교만으로도 유실을 잡는다.
@@ -53,7 +65,6 @@ test.describe('노드 인스펙터 닫기 초점 복원 (WD-1681)', { tag: ['@in
     // Enter 로 인스펙터를 연다 — 포커스가 든 버튼의 기본 동작(클릭)이라 초점은 그 항목에 남고,
     // 인스펙터가 닫혀 있던 동안의 focusin 기록(= 이 항목)이 트리거로 남는다.
     await page.keyboard.press('Enter');
-    const drawer = page.getByTestId('node-detail-drawer');
     await expect(drawer).toBeVisible();
     await expect(drawer.getByText(building.name)).toBeVisible();
 
@@ -82,5 +93,84 @@ test.describe('노드 인스펙터 닫기 초점 복원 (WD-1681)', { tag: ['@in
       return el ? `${el.tagName}:${(el.textContent ?? '').trim()}` : 'null';
     });
     expect(activeAfter).toBe(activeBefore);
+  });
+});
+
+/**
+ * WD-1725 노드 인스펙터 Esc 닫기 회귀 시험.
+ *
+ * 결함: 도움말은 「Esc — 다이얼로그/패널 닫기」를 약속하는데 도킹 인스펙터는 Esc 에 반응하지 않았다.
+ * 실제 브라우저의 키 전달·초점 이동과 Radix 대화상자와의 Esc 순서는 happy-dom 이 재지 못해 @input E2E 로 남긴다.
+ */
+test.describe('노드 인스펙터 Esc 닫기 (WD-1725)', { tag: ['@input'] }, () => {
+  test('노드 항목에 초점이 있는 채 Esc 로 닫히고 초점이 그 항목에 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { drawer, trigger } = await focusBuildingNodeItem(page);
+    await page.keyboard.press('Enter');
+    await expect(drawer).toBeVisible();
+    await expect(trigger).toBeFocused();
+
+    await page.keyboard.press('Escape');
+
+    await expect(drawer).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
+  test('「닫기」에 초점이 있는 채 Esc 로 닫히면 초점이 노드 항목으로 돌아간다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { drawer, trigger } = await focusBuildingNodeItem(page);
+    await page.keyboard.press('Enter');
+    await expect(drawer).toBeVisible();
+    const closeButton = drawer.getByRole('button', { name: '닫기' });
+    await closeButton.focus();
+    await expect(closeButton).toBeFocused();
+
+    await page.keyboard.press('Escape');
+
+    await expect(drawer).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
+  test('다른 노드 항목으로 옮겨 연 뒤 Esc 로 닫으면 초점이 처음 항목으로 튀지 않고 지금 항목에 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { drawer, trigger } = await focusBuildingNodeItem(page);
+    await page.keyboard.press('Enter');
+    await expect(drawer).toBeVisible();
+
+    // 인스펙터를 연 채 목록의 다른 항목으로 옮겨 그 노드를 연다.
+    await page.keyboard.press('Home');
+    const other = page.getByTestId('instance-graph-node-list').locator('[data-graph-item]').first();
+    await expect(other).toBeFocused();
+    await expect(trigger).not.toBeFocused();
+    await page.keyboard.press('Enter');
+
+    await page.keyboard.press('Escape');
+
+    await expect(drawer).toHaveCount(0);
+    await expect(other).toBeFocused();
+  });
+
+  test('단축키 도움말이 떠 있으면 Esc 는 도움말만 닫고, 다음 Esc 가 인스펙터를 닫는다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { drawer, trigger } = await focusBuildingNodeItem(page);
+    await page.keyboard.press('Enter');
+    await expect(drawer).toBeVisible();
+
+    await page.keyboard.press('?');
+    const help = page.getByRole('dialog', { name: '키보드 단축키' });
+    await expect(help).toBeVisible();
+
+    // 첫 Esc 는 위에 뜬 도움말의 몫 — 소비된 Esc 로 인스펙터까지 닫히면 안 된다.
+    await page.keyboard.press('Escape');
+    await expect(help).toHaveCount(0);
+    await expect(drawer).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(drawer).toHaveCount(0);
+    await expect(trigger).toBeFocused();
   });
 });

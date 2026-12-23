@@ -1,11 +1,13 @@
 import { X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useDataset } from '@/hooks/queries/useDatasets';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useDockedPanelEscape } from '@/hooks/useOverlayEscape';
+import { isFocusDropped } from '@/lib/focus-lost';
 import type { TypePalette } from '@/lib/ontology-colors';
 import type { GraphEdge, GraphNode } from '@/types/ontology';
 
@@ -104,16 +106,30 @@ export default function NodeDetailDrawer({
     return () => document.removeEventListener('focusin', onFocusIn);
   }, [node]);
 
-  // (WD-1681) 닫기 경로(닫기 버튼·모달 닫힘)를 한 곳으로 모은 핸들 — docked(≥768px)일 때만
+  // (WD-1725) 도킹 패널 자신 — Esc 때 가려졌는지·초점이 안에 있는지 판정하는 데 쓴다.
+  const asideRef = useRef<HTMLElement>(null);
+
+  // (WD-1681) 닫기 경로(닫기 버튼·모달 닫힘·Esc)를 한 곳으로 모은 핸들 — docked(≥768px)일 때만
   // onClose() 뒤에 초점을 트리거로 되돌린다. onClose()를 먼저 불러야 부모 상태(예: setSelected(null))
   // 변경과 초점 복원의 순서가 정해지고, React 이벤트 배치 덕분에 그 뒤의 렌더링(인스펙터 제거)은
   // 핸들이 끝난 뒤에 와 초점이 흔들리지 않는다. 좁은 화면 모달은 Radix가 자체 복원을 하므로
   // docked 판정으로 겹치지 않는다. 기억한 트리거가 이미 DOM에서 빠졌으면 조용히 건너뛴다.
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     const trigger = triggerRef.current;
     onClose();
     if (docked && trigger && document.contains(trigger)) trigger.focus();
-  };
+  }, [docked, onClose]);
+
+  // (WD-1725) 도킹 패널을 Esc 로 닫는다(도움말의 「Esc — 다이얼로그/패널 닫기」). Esc 가 다른 곳의 몫인 경우는 공용 훅이 거른다.
+  // 좁은 화면 모달은 Radix Dialog 가 Esc 를 처리하므로 걸지 않는다.
+  const handleEscape = useCallback(() => {
+    // 초점이 패널 안이거나 이미 사라졌을 때만 트리거로 되돌린다. 그 밖(다른 노드 항목·AI 패널 버튼 등)이면
+    // 사용자가 지금 있는 자리이므로 닫기만 하고 초점은 건드리지 않는다.
+    const active = document.activeElement;
+    if (isFocusDropped(active) || asideRef.current?.contains(active)) handleClose();
+    else onClose();
+  }, [handleClose, onClose]);
+  useDockedPanelEscape(asideRef, docked && node !== null, handleEscape);
 
   // window 리스너로 캔버스 밖 드래그까지 추적한다(핸들은 mount 시 1회만 바인딩).
   useEffect(() => {
@@ -282,6 +298,7 @@ export default function NodeDetailDrawer({
 
   return (
     <aside
+      ref={asideRef}
       className="relative shrink-0 overflow-y-auto border-l bg-background"
       style={{ width }}
       data-testid="node-detail-drawer"

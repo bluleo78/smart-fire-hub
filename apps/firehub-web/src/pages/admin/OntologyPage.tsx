@@ -1531,6 +1531,9 @@ export default function OntologyPage() {
   // 읽기 상세 패널 닫기 — TypeDetailPanel 의 Esc 훅이 리스너를 다시 걸지 않도록 안정 참조로 둔다.
   const closeReadPanel = useCallback(() => setReadSelectedTypeId(null), []);
 
+  // 노드 인스펙터 닫기 — 인스펙터의 Esc 훅(WD-1725)이 렌더마다 리스너를 다시 걸지 않도록 안정 참조로 둔다.
+  const closeNodeDetail = useCallback(() => setSelected(null), []);
+
   // 타입 필터 리셋(WD-1641) — 패널 「전체」·「타입 필터 초기화」·좁은 화면 「전체 보기」가 모두 null(전체)로 돌린다.
   const resetTypes = useCallback(() => setActiveTypes(null), []);
 
@@ -2216,7 +2219,7 @@ export default function OntologyPage() {
               node={selected && !graphFailed ? (nodesByKey.get(selected.key) ?? null) : null}
               edges={graph?.edges ?? []}
               nodesByKey={nodesByKey}
-              onClose={() => setSelected(null)}
+              onClose={closeNodeDetail}
               onNavigate={navigateTo}
               schemaVersionByOntologyId={schemaVersionByOntologyId}
               palette={typePalette}
