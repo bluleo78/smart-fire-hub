@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useCallback, useEffect, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useRef } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { useDockedPanelEscape } from '@/hooks/useOverlayEscape';
@@ -23,6 +23,8 @@ interface Props {
   onClose: () => void;
   // 「그래프 탐색에서 보기」 — 타입 이름을 넘겨 그래프 탐색 뷰로 이동시킨다.
   onDrillDown: (type: string) => void;
+  // 닫을 때 돌아갈 목록 항목이 없으면(사라짐·캔버스로 엶) 초점을 받을 대체 자리(WD-1743).
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
 }
 
 // 빈 문자열은 「—」 로 보여 「값이 없음」을 분명히 한다.
@@ -34,25 +36,34 @@ const orDash = (v: string | null | undefined) => (v && v.trim() ? v : '—');
  * 순수 표시만 하는 패널로 그 자리를 채운다. 열릴 때 제목으로 포커스를 옮겨 키보드·스크린리더가
  * 패널 안에서 시작하게 하고, Esc 로 닫는다(열린 대화상자의 Esc 는 가로채지 않는다).
  */
-export default function TypeDetailPanel({ entity, openSeq, relations, onClose, onDrillDown }: Props) {
+export default function TypeDetailPanel({
+  entity,
+  openSeq,
+  relations,
+  onClose,
+  onDrillDown,
+  fallbackFocusRef,
+}: Props) {
   const asideRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   // 마지막으로 연 순간의 패널 바깥 포커스 위치(타입 목록 항목) — 닫힐 때 되돌려 키보드 사용자가 길을 잃지 않게 한다.
-  // 닫힌 상태에서 캔버스 노드를 눌러 열면(노드는 DOM 요소가 아니다) body 가 기억돼, 닫을 때 포커스를 옮기지 않는다.
+  // 닫힌 상태에서 캔버스 노드를 눌러 열면(노드는 DOM 요소가 아니라 초점이 body 다) 돌아갈 곳 없음(null)이다(WD-1743).
   // 패널은 타입이 바뀌어도 다시 마운트되지 않으므로, 열린 채 다시 열 때의 복귀 자리는 아래 effect 가 정한다(WD-1737, WD-1738).
-  const openerRef = useRef<Element | null>(document.activeElement);
+  const openerRef = useRef(isFocusDropped() ? null : (document.activeElement as HTMLElement));
 
   // 마지막으로 반영한 「열기」의 번호와 타입 id — 번호가 바뀐 때만 복귀 자리를 갱신한다. 첫 마운트, StrictMode 의
   // effect 재실행, 스키마 재조회는 번호가 그대로다. 이때는 초점이 이미 제목에 있을 수 있어 갱신하면 복귀 자리를 잃는다(WD-1737, WD-1738).
   const openedRef = useRef({ seq: openSeq, id: entity.id });
 
-  // 사용자가 직접 닫을 때 마지막으로 연 순간의 바깥 요소로 포커스를 돌려준다. 수정 모드 토글·드릴다운·온톨로지 전환처럼
-  // 다른 컨트롤이 패널을 닫는 경우는 그 컨트롤이 포커스를 쥐고 있으니 언마운트에서 빼앗지 않는다.
+  // 사용자가 직접 닫을 때 마지막으로 연 순간의 바깥 요소로, 그 요소가 없으면(null·문서에서 빠짐) 대체 자리로
+  // 포커스를 돌려준다(WD-1743). 수정 모드 토글·온톨로지 전환처럼 패널 밖 컨트롤이 닫는 경우는
+  // 그 컨트롤이 포커스를 쥐고 있으니 언마운트에서 빼앗지 않는다.
   const close = useCallback(() => {
     const opener = openerRef.current;
-    if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    const target = opener?.isConnected ? opener : fallbackFocusRef?.current;
+    target?.focus();
     onClose();
-  }, [onClose]);
+  }, [onClose, fallbackFocusRef]);
 
   // 타입을 열 때마다(같은 타입 포함) 복귀 자리를 정하고 제목에 포커스를 옮긴다(순서가 바뀌면 제목이 기억된다).
   useEffect(() => {
@@ -62,13 +73,13 @@ export default function TypeDetailPanel({ entity, openSeq, relations, onClose, o
       const active = document.activeElement;
       // 패널 밖 요소에서 열었으면 그곳이 새 복귀 자리다. 그 밖(캔버스를 눌러 body, 패널 안)이면 다른 타입일 때만
       // 비워 옛 타입의 항목으로 보내지 않고, 같은 타입이면 앞서 기억한 자리를 지킨다(WD-1737, WD-1738).
-      if (!isFocusDropped(active) && !asideRef.current?.contains(active)) openerRef.current = active;
+      if (!isFocusDropped(active) && !asideRef.current?.contains(active)) openerRef.current = active as HTMLElement;
       else if (opened.id !== entity.id) openerRef.current = null;
     }
     headingRef.current?.focus();
   }, [openSeq, entity.id]);
 
-  // Esc 는 패널 밖에 초점을 둔 채로도 눌린다. 초점이 패널 안이거나 이미 사라졌을 때만 연 자리로 되돌리고,
+  // Esc 는 패널 밖에 초점을 둔 채로도 눌린다. 초점이 패널 안이거나 이미 사라졌을 때만 연 자리(없으면 대체 자리)로 되돌리고,
   // 그 밖(다른 목록 항목·AI 패널 버튼 등)이면 사용자가 지금 있는 자리라 닫기만 한다(NodeDetailDrawer 와 같은 판정, WD-1738).
   const handleEscape = useCallback(() => {
     const active = document.activeElement;

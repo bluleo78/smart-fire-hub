@@ -2356,6 +2356,8 @@ export default function OntologyPage() {
                 relations={readRelations}
                 onClose={closeReadPanel}
                 onDrillDown={drillDown}
+                // 돌아갈 타입 항목이 없으면 지금 탭으로 보낸다(WD-1743) — 칩·검색에 걸러져 항목이 사라졌거나 캔버스로 연 경우.
+                fallbackFocusRef={schemaTabRef}
               />
             </div>
           )}

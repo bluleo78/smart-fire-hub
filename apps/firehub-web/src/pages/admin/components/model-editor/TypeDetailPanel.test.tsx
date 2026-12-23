@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { StrictMode } from 'react';
+import { type RefObject, StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { EntityTypeDef, Triple } from '@/types/ontology';
@@ -155,8 +155,20 @@ describe('TypeDetailPanel', () => {
 
   // 복귀 자리는 「마지막으로 연 순간」 기준(WD-1737) — 패널은 타입이 바뀌어도 다시 마운트되지 않는다.
   // openSeq 는 호출부가 타입을 연 횟수(WD-1738) — 기본값이 id 라 타입이 바뀌면 번호도 바뀐다.
-  const panel = (e: EntityTypeDef & { id: number }, openSeq = e.id, onClose: () => void = vi.fn()) => (
-    <TypeDetailPanel entity={e} openSeq={openSeq} relations={[]} onClose={onClose} onDrillDown={vi.fn()} />
+  const panel = (
+    e: EntityTypeDef & { id: number },
+    openSeq = e.id,
+    onClose: () => void = vi.fn(),
+    fallbackFocusRef?: RefObject<HTMLElement | null>,
+  ) => (
+    <TypeDetailPanel
+      entity={e}
+      openSeq={openSeq}
+      relations={[]}
+      onClose={onClose}
+      onDrillDown={vi.fn()}
+      fallbackFocusRef={fallbackFocusRef}
+    />
   );
   // 패널 바깥의 목록 항목 흉내 — 단언이 실패해도 다음 테스트에 남지 않게 afterEach 에서 지운다.
   let buttons: HTMLButtonElement[] = [];
@@ -259,6 +271,52 @@ describe('TypeDetailPanel', () => {
     const { rerender } = render(panel(entity, 1));
     a.focus();
     rerender(panel({ ...entity }, 1));
+    expect(a).toHaveFocus();
+  });
+
+  // 돌아갈 목록 항목이 없으면(검색으로 사라짐·캔버스로 엶) 대체 자리가 초점을 받는다(WD-1743).
+  it('연 항목이 사라졌으면 X 로 닫을 때 대체 자리로 간다(WD-1743)', async () => {
+    const [a, , fallback] = outsideButtons();
+    a.focus();
+    render(panel(entity, 1, vi.fn(), { current: fallback }));
+    a.remove();
+    await closeByX();
+    expect(fallback).toHaveFocus();
+  });
+
+  it('연 항목이 사라지고 초점이 body 인 채 Esc 로 닫아도 대체 자리로 간다(WD-1743)', () => {
+    const [a, , fallback] = outsideButtons();
+    a.focus();
+    render(panel(entity, 1, vi.fn(), { current: fallback }));
+    a.remove();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(fallback).toHaveFocus();
+  });
+
+  it('캔버스로 연 뒤 닫으면 대체 자리로 간다(WD-1743)', async () => {
+    const [, , fallback] = outsideButtons();
+    render(panel(entity, 1, vi.fn(), { current: fallback })); // 초점이 body — 캔버스를 눌러 연 상태
+    await closeByX();
+    expect(fallback).toHaveFocus();
+  });
+
+  it('열린 채 캔버스로 다른 타입을 연 뒤 닫으면 대체 자리로 간다(WD-1743)', async () => {
+    const [a, , fallback] = outsideButtons();
+    a.focus();
+    const ref = { current: fallback };
+    const { rerender } = render(panel(entity, 1, vi.fn(), ref));
+    (document.activeElement as HTMLElement).blur();
+    rerender(panel({ ...entity, id: 3, type: 'Room' }, 2, vi.fn(), ref));
+    await closeByX();
+    expect(fallback).toHaveFocus();
+  });
+
+  it('연 항목이 남아 있으면 대체 자리가 있어도 그 항목으로 간다(WD-1743)', async () => {
+    const [a, , fallback] = outsideButtons();
+    a.focus();
+    render(panel(entity, 1, vi.fn(), { current: fallback }));
+    await closeByX();
     expect(a).toHaveFocus();
   });
 });
