@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import type { ReleaseCell, UpdateOptions } from '@/hooks/queries/useOntologyElement';
+import { useIsMounted } from '@/hooks/useIsMounted';
+
 // 자동 저장 디바운스 간격 — 매 키 입력마다 PATCH를 보내지 않기 위한 유예 시간(브리프 Step 2~4).
 export const AUTOSAVE_DEBOUNCE_MS = 400;
 
 /**
  * onCommit 에 함께 넘기는 맥락(WD-1671) — baseline 은 이 칸에서 마지막으로 본 서버 값(요청의 기준값 expected 로 싣는다),
- * reset 은 충돌 창의 「다시 불러오기」 뒤 입력값을 서버 값으로 맞춘다(내 입력 버림).
+ * options 는 그대로 수정 훅에 넘긴다: onReload 는 충돌 창의 「다시 불러오기」 뒤 입력값을 서버 값으로 맞추고(내 입력 버림),
+ * onClaim 은 「이 칸이 값을 들고 있다」를 알려 놓아 주는 함수를 받는다(WD-1734).
  */
 export interface AutosaveCommitContext {
   baseline: string;
-  reset: () => void;
+  options: Required<UpdateOptions>;
 }
 
 /**
@@ -90,7 +94,20 @@ export function useAutosaveText(
     setBaseline(serverValueRef.current);
   }, []);
 
-  if (prevServerValue !== serverValue) {
+  // WD-1734: 이 칸이 마지막으로 낸 저장이 아직 안 끝났으면 그 표식. 앞선 저장이 남아 있는 것(pendingCount)과 가른다
+  const latestSaveRef = useRef<object | null>(null);
+  // WD-1734: 마지막 저장을 놓는 함수. 언마운트 뒤에 발화한 디바운스 저장은 들고 있을 칸이 없으니 받자마자 놓는다.
+  const releaseRef = useRef<ReleaseCell | null>(null);
+  const isMounted = useIsMounted();
+  const onClaim = useCallback((release: ReleaseCell) => {
+    releaseRef.current = release;
+    if (!isMounted()) release('unmounted');
+  }, [isMounted]);
+  useEffect(() => () => releaseRef.current?.('unmounted'), []);
+
+  // WD-1734: 저장이 나가 있으면 응답을 기다렸다 맞춘다 — committed 를 미리 올려 둬 편집이 없는 것처럼 보이지만, 여기서 맞추면
+  // 「다시 불러오기」 등으로 바뀐 서버 값이 저장 중인 입력을 지운다. 실패하면 dirty 로 남고, 성공하면 응답 뒤 값을 따른다.
+  if (prevServerValue !== serverValue && !(draft === committed && pendingCount > 0)) {
     setPrevServerValue(serverValue);
     if (draft === committed) {
       // 로컬 편집이 없다 — 서버 기준선과 draft를 함께 최신화해도 안전하다.
@@ -123,7 +140,12 @@ export function useAutosaveText(
     // 재동기화(위 prevServerValue 분기)도 draft===committed가 아니게 되어 더는 draft를 갱신하지
     // 않으므로, 필드가 사실상 영구히 "저장은 됐지만 화면은 낡은" 상태로 고착된다.
     if (trim && value !== draft) setDraft(value);
-    if (value === committed) return;
+    if (value === committed) {
+      // WD-1734: 저장에 실패한 입력을 서버 값으로 되돌렸다(보낼 것이 없다) — 그 칸의 실패·충돌을 거둔다.
+      // 마지막 저장이 나가 있으면 거두지 않는다(서버가 그 값을 가질 수 있어 실패를 알려야 한다)
+      if (value === prevServerValue && latestSaveRef.current === null) releaseRef.current?.('reverted');
+      return;
+    }
     if (validate?.(value)) return;
     // 실패 시 되돌릴 기준값은 "직전 committed"가 아니라 "마지막으로 관측한 서버 값"이어야 한다
     // (Task 4 리뷰 N-2). 겹친 실패 시퀀스(커밋 X 진행 중 → 커밋 Y 시작 → X 실패 → Y도 실패)에서
@@ -140,9 +162,11 @@ export function useAutosaveText(
     // (#484) 요청을 던지는 시점에 카운트를 올리고, 응답(성공/실패 불문)이 오면 내린다 — try/finally로
     // 감싸 onCommit이 예외를 던져도(네트워크 단절 등) 카운트가 영원히 걸려 있지 않게 한다.
     setPendingCount((n) => n + 1);
+    const save = {};
+    latestSaveRef.current = save;
     void (async () => {
       try {
-        const result = await onCommit(value, { baseline: sentBaseline, reset });
+        const result = await onCommit(value, { baseline: sentBaseline, options: { onReload: reset, onClaim } });
         if (result === undefined) {
           // 실패 — 이 값을 dirty로 되돌려 다음 blur/디바운스가 재시도하게 한다. 함수형 업데이트로
           // 감싸는 이유: 그 사이 사용자가 또 편집해 committed가 이미 더 앞으로 갔다면(current !== value)
@@ -151,10 +175,11 @@ export function useAutosaveText(
           setBaseline((current) => (current === value ? sentBaseline : current));
         }
       } finally {
+        if (latestSaveRef.current === save) latestSaveRef.current = null;
         setPendingCount((n) => n - 1);
       }
     })();
-  }, [draft, committed, baseline, onCommit, validate, trim, prevServerValue, reset]);
+  }, [draft, committed, baseline, onCommit, validate, trim, prevServerValue, reset, onClaim]);
 
   // commit은 draft가 바뀔 때마다 새로 생성되는데, 이미 예약된 setTimeout 콜백은 예약 시점의
   // commit을 캡처하고 있어 그 사이 draft가 더 바뀌면 낡은 값을 커밋할 수 있다 — commitRef로

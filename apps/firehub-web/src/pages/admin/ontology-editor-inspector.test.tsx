@@ -121,10 +121,10 @@ describe('온톨로지 편집기 — 타입 필드 자동 저장', () => {
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
     // 실패 PATCH 는 디바운스+blur 로 최대 2번 — 실패한 값이 저절로 계속 재전송되면 여기서 잡힌다
     expect(typeAttempts).toBeLessThanOrEqual(2);
-    // B: 설명 편집 — 성공한다. 칩은 「저장됨」이어도 A 의 실패를 가리면 안 된다
+    // B: 설명 편집 — 성공한다. 저장 안 된 A 가 있으니 「저장됨」이 아니다 (WD-1734)
     await fill(user, desc(), 'B는 성공');
     await user.tab();
-    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
     // A 가 조용히 버려지지 않았다면 포커스했다 벗어나는 것만으로 재전송돼야 한다(committed 가 요청 성공 전에 확정되면 스킵된다)
     failType = false;
     await user.click(field('타입 이름'));

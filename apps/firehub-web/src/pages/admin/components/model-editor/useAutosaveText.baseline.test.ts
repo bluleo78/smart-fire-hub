@@ -50,9 +50,9 @@ describe('useAutosaveText 기준값', () => {
     });
     act(() => result.current.onChange('A2'));
     await act(async () => result.current.onBlur());
-    const ctx = (onCommit.mock.calls[0] as unknown[])[1] as { reset: () => void };
+    const ctx = (onCommit.mock.calls[0] as unknown[])[1] as { options: { onReload: () => void } };
     rerender({ server: 'B' });
-    act(() => ctx.reset());
+    act(() => ctx.options.onReload());
     // draft 가 서버 값으로 맞춰지고 dirty 가 사라진다.
     expect(result.current.value).toBe('B');
     expect(result.current.isDirty).toBe(false);
@@ -64,5 +64,27 @@ describe('useAutosaveText 기준값', () => {
     act(() => result.current.onChange('B2'));
     await act(async () => result.current.onBlur());
     expect(onCommit).toHaveBeenCalledWith('B2', expect.objectContaining({ baseline: 'B' }));
+  });
+
+  // WD-1734: 저장 중에는 committed 를 미리 올려 둬 clean 처럼 보인다 — 그 사이 온 서버 값이 저장 중인 입력을 지우면 안 된다.
+  it.each([
+    ['실패하면 입력이 남고 처음 본 값이 기준값이다', undefined, 'A2', 'A'],
+    ['성공하면 그 뒤의 서버 값을 따른다', 'ok', 'B', 'B'],
+  ])('저장이 나가 있는 동안 서버 값이 바뀌어도 입력을 지키고, %s', async (_name, response, value, baseline) => {
+    let finish!: (result: string | undefined) => void;
+    const onCommit = vi.fn(() => new Promise<string | undefined>((resolve) => (finish = resolve)));
+    const { result, rerender } = renderHook(({ server }) => useAutosaveText(server, onCommit), {
+      initialProps: { server: 'A' },
+    });
+    act(() => result.current.onChange('A2'));
+    await act(async () => result.current.onBlur());
+    rerender({ server: 'B' });
+    expect(result.current.value).toBe('A2');
+    await act(async () => finish(response));
+    expect(result.current.value).toBe(value);
+    onCommit.mockClear();
+    act(() => result.current.onChange('A3'));
+    await act(async () => result.current.onBlur());
+    expect(onCommit).toHaveBeenCalledWith('A3', expect.objectContaining({ baseline }));
   });
 });

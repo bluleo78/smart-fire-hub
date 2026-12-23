@@ -2163,8 +2163,12 @@ export default function OntologyPage() {
                         // 담당한다. 선택 상태는 건드리지 않는다 — 리네임은 이미 선택돼 있던(또는 아무것도
                         // 선택 안 된) 노드의 이름만 바꾸는 조작이라, 관계 생성·타입 생성과 달리 "결과를
                         // 이어서 편집하러 인스펙터를 열어야 한다"는 요구가 없다.
-                        onRenameEntity={async (entityTypeId, nextName) => {
-                          const result = await elementMutations.updateEntityType(entityTypeId, { type: nextName });
+                        onRenameEntity={async (entityTypeId, nextName, currentName) => {
+                          // 기준값을 싣는다 — 실패가 칩에 남아 나중에 「재시도」해도 남이 바꾼 이름을 경고 없이 덮지 않게(WD-1734)
+                          const result = await elementMutations.updateEntityType(entityTypeId, {
+                            type: nextName,
+                            expected: { type: currentName },
+                          });
                           return result != null;
                         }}
                         // 빈 캔버스 더블클릭 생성(S3 Task 3) — description/naming 빈 문자열 + resolution
