@@ -75,10 +75,24 @@ describe('handleReportLinkClick (WD-1775)', () => {
     const event = click(doc);
 
     expect(scroll).toHaveBeenCalledTimes(1);
-    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
-    expect(el.tabIndex).toBe(-1);
+    // 스스로 초점을 받지 못하는 대상의 tabindex 는 happy-dom 이 실제와 달라 E2E 가 본다
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
     expect(open).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
+  });
+
+  it.each([
+    ['링크', '<a id="ref" href="https://example.com/a">참고 문헌</a>'],
+    ['버튼', '<button id="ref">참고</button>'],
+  ])('목차 대상이 %s 면 초점만 옮기고 Tab 순서에서 빼지 않는다', (_, target) => {
+    const doc = report(`<a id="t" href="#ref">목차</a>${target}`);
+    const el = doc.querySelector<HTMLElement>('#ref')!;
+    el.scrollIntoView = vi.fn();
+
+    click(doc);
+
+    expect(doc.activeElement).toBe(el);
+    expect(el.hasAttribute('tabindex')).toBe(false);
   });
 
   it('접힌 details 안의 목차 대상은 바깥 details 까지 펼친다', () => {
@@ -126,10 +140,11 @@ describe('handleReportLinkClick (WD-1775)', () => {
     },
   );
 
-  it.each(['mailto:a@b.c', 'tel:119'])('%s 는 바깥 창에서 연다 — sandbox 안에서는 앱 열기도 막힌다', (href) => {
+  // _self 로 열면 저장하지 않은 편집이 있을 때 이탈 확인이 뜬다 — 실제 브라우저 동작은 E2E 가 본다
+  it.each(['mailto:a@b.c', 'tel:119'])('%s 는 바깥 창을 옮기지 않고 새 탭으로 연다', (href) => {
     const event = click(report(`<a id="t" href="${href}">연락처</a>`));
 
-    expect(open.mock.calls).toEqual([[href, '_self']]);
+    expect(open.mock.calls).toEqual([[href, '_blank', 'noopener']]);
     expect(event.defaultPrevented).toBe(true);
   });
 
