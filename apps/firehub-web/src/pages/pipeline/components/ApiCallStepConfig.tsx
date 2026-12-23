@@ -45,6 +45,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useApiConnectionsSelectable } from '@/hooks/queries/useApiConnections';
 import { useIntegerDraftStore } from '@/hooks/useIntegerDrafts';
 import { useIsMounted } from '@/hooks/useIsMounted';
+import { keepOpenOnImeEscape } from '@/hooks/useOverlayEscape';
 import { API_FULL_URL_PLACEHOLDER, AUTH_TYPE_LABEL, AUTH_TYPE_OPTIONS } from '@/lib/api-connection-form';
 import { httpUrlError } from '@/lib/http-url';
 import { cn } from '@/lib/utils';
@@ -385,6 +386,7 @@ function ConnectionCombobox({
         className="w-[--radix-popover-trigger-width] p-0"
         align="start"
         aria-label={CONNECTION_SEARCH_NAME}
+        onEscapeKeyDown={keepOpenOnImeEscape}
       >
         <Command label={CONNECTION_SEARCH_NAME}>
           <CommandInput placeholder="연결 검색..." className="text-xs" />

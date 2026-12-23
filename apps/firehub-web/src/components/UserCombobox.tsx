@@ -15,6 +15,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useRecipientsByIds,useRecipientSearch } from '@/hooks/queries/useProactiveMessages';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
+import { keepOpenOnImeEscape } from '@/hooks/useOverlayEscape';
 import { cn } from '@/lib/utils';
 
 interface UserComboboxProps {
@@ -183,6 +184,7 @@ export default function UserCombobox({
         className="w-full p-0"
         align="start"
         aria-label={searchName}
+        onEscapeKeyDown={keepOpenOnImeEscape}
       >
         <Command shouldFilter={false} label={searchName}>
           <CommandInput

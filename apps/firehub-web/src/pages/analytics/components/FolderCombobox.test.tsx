@@ -4,10 +4,13 @@
  * 쿼리 저장 대화상자의 폴더 칸이 「검색 + 새 폴더 이름 직접 입력」 콤보박스로 동작하는지 고정한다.
  * 제어 컴포넌트라 작은 하니스로 감싸 onChange 호출을 vi.fn 에 기록하면서 value 도 실제로 갱신한다.
  */
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { COMPOSING_ESCAPES, expectKeptOnComposingEscape } from '@/test/ime';
 
 import { FolderCombobox } from './FolderCombobox';
 
@@ -168,5 +171,29 @@ describe('FolderCombobox (WD-1517)', () => {
     expect(screen.getByRole('combobox', { name: '폴더' })).toHaveTextContent('신규');
     const input2 = await openPopup(user);
     expect(input2).toHaveValue('');
+  });
+});
+
+describe('FolderCombobox 한글 조합 Esc (WD-1754)', () => {
+  // 저장 대화상자 안의 폴더 칸 — 조합 취소 Esc 가 바깥 대화상자까지 닫으면 입력하던 내용이 모두 사라진다
+  it.each(COMPOSING_ESCAPES)('대화상자 안에서도 조합 중 Esc($form)는 검색 칸·대화상자를 남기고, 보통 Esc 한 번은 검색 칸만 닫는다 (WD-1754)', async ({ event }) => {
+    const user = userEvent.setup();
+    render(
+      <Dialog defaultOpen>
+        <DialogContent>
+          <DialogTitle>쿼리 저장</DialogTitle>
+          <DialogDescription>저장할 폴더를 고른다</DialogDescription>
+          <Harness folders={['운영']} onChange={vi.fn()} />
+        </DialogContent>
+      </Dialog>,
+    );
+    const input = await openPopup(user);
+
+    expectKeptOnComposingEscape(input, event);
+    expect(screen.getByText('쿼리 저장')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(screen.getByText('쿼리 저장')).toBeInTheDocument();
   });
 });

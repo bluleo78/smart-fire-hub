@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { useAllPipelines } from '@/hooks/queries/usePipelines';
+import { keepOpenOnImeEscape } from '@/hooks/useOverlayEscape';
 import { cn } from '@/lib/utils';
 import type { TriggerCondition } from '@/types/pipeline';
 
@@ -78,7 +79,7 @@ export default function PipelineChainForm({ pipelineId, config, onChange, errors
             </Button>
           </PopoverTrigger>
           {/* WD-1256: 팝업(dialog)·검색 칸 이름 — 칸 라벨 「선행 파이프라인」을 따른다 */}
-          <PopoverContent className="w-full p-0" align="start" aria-label="선행 파이프라인 검색">
+          <PopoverContent className="w-full p-0" align="start" aria-label="선행 파이프라인 검색" onEscapeKeyDown={keepOpenOnImeEscape}>
             <Command label="선행 파이프라인 검색">
               <CommandInput placeholder="파이프라인 검색..." />
               <CommandList>

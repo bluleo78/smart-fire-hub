@@ -4,11 +4,12 @@
  * 서버·실행기는 연결 모드의 path 를 필수로 본다. 칸이 필수로 보이지 않거나 저장·테스트 호출 문구가 어긋나면
  * 어느 칸을 채울지 알 수 없으므로, 칸 표시(별표·aria-required·placeholder)와 테스트 호출 토스트를 함께 잰다.
  */
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { http, type HttpHandler, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { COMPOSING_ESCAPES, expectKeptOnComposingEscape } from '@/test/ime';
 import { renderScreen } from '@/test/renderScreen';
 import type { ApiConnectionSelectable } from '@/types/api-connection';
 
@@ -332,5 +333,17 @@ describe('ApiCallStepConfig 출력 정책 변경에 따른 자동 채움 재계�
       { sourceField: 'id', targetColumn: 'id_1' },
       { sourceField: 'title', targetColumn: 'my_title' },
     ]);
+  });
+});
+
+describe('ApiCallStepConfig 「API 연결」 팝오버 한글 조합 Esc (WD-1754)', () => {
+  it.each(COMPOSING_ESCAPES)('조합 중 Esc($form)는 팝오버와 친 글자를 남기고, 이어 누른 보통 Esc 는 닫는다 (WD-1754)', async ({ event }) => {
+    const { user } = renderSaved();
+    await user.click(await screen.findByRole('combobox', { name: /API 연결/ }));
+    const input = await screen.findByPlaceholderText('연결 검색...');
+
+    expectKeptOnComposingEscape(input, event);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(input).not.toBeInTheDocument());
   });
 });

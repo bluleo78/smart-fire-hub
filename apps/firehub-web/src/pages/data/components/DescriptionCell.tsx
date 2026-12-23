@@ -60,6 +60,8 @@ export function DescriptionCell({
       } else if (e.key === 'Escape') {
         // 한글 조합 중 Esc 는 조합 취소용 — 편집을 닫거나 값을 되돌리지 않는다 (WD-1751)
         if (isImeComposing(e.nativeEvent)) return;
+        // 이 Escape 는 편집 취소에 썼다고 표시한다 — AI 알림 패널 등 바깥 겹이 다시 써서 함께 닫히지 않게 (WD-1754)
+        e.preventDefault();
         setValue(col.description ?? '');
         onEndEdit();
       }

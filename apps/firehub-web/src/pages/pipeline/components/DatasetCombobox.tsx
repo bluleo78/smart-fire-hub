@@ -12,6 +12,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { keepOpenOnImeEscape } from '@/hooks/useOverlayEscape';
 import { cn } from '@/lib/utils';
 
 interface DatasetOption {
@@ -159,7 +160,7 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
             <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-full p-0" align="start" aria-label={searchName}>
+        <PopoverContent className="w-full p-0" align="start" aria-label={searchName} onEscapeKeyDown={keepOpenOnImeEscape}>
           <Command label={searchName}>
             <CommandInput placeholder="데이터셋 검색..." />
             <CommandList>
@@ -266,7 +267,7 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
             <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-full p-0" align="start" aria-label={searchName}>
+        <PopoverContent className="w-full p-0" align="start" aria-label={searchName} onEscapeKeyDown={keepOpenOnImeEscape}>
           <Command label={searchName}>
             <CommandInput placeholder="데이터셋 검색..." />
             <CommandList>

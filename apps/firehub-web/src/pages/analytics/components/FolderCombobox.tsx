@@ -11,6 +11,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { keepOpenOnImeEscape } from '@/hooks/useOverlayEscape';
 import { hasVisibleText } from '@/lib/text-rules';
 import { cn } from '@/lib/utils';
 
@@ -101,7 +102,7 @@ export function FolderCombobox({ id, value, onChange, folders }: FolderComboboxP
           <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
+      <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start" onEscapeKeyDown={keepOpenOnImeEscape}>
         {/* 열 때 지금 고른 항목을 강조한다(없으면 첫 항목) — 새 폴더 값은 목록에 없어 기본 동작 */}
         <Command
           label="폴더 검색"

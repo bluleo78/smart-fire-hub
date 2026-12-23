@@ -10,6 +10,15 @@ export function isImeComposing(e: KeyboardEvent): boolean {
   return e.isComposing || e.keyCode === 229;
 }
 
+/**
+ * 입력 칸이 든 Radix 팝오버의 `onEscapeKeyDown` 에 다는 처리기(WD-1754) — 조합 중 Escape 에는 팝오버를 닫지 않는다.
+ * Radix 는 document 캡처 단계에서 입력의 onKeyDown 보다 먼저 닫으므로 입력 쪽에서는 막을 수 없고 여기서 막아야 한다.
+ * 보통 Escape 는 건드리지 않아 Radix 가 onOpenChange(false) 로 닫는다.
+ */
+export function keepOpenOnImeEscape(e: KeyboardEvent): void {
+  if (isImeComposing(e)) e.preventDefault();
+}
+
 /** 요소가 inert 영역에 가려졌는지 — 가려진 겹은 Escape 를 쓰지 않고 위 겹에 남긴다(WD-1725·WD-1736). */
 export function isCoveredByInert(el: Element | null | undefined): boolean {
   return !!el?.closest('[inert]');
