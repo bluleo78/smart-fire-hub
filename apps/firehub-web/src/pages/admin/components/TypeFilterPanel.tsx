@@ -1,4 +1,4 @@
-import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type RefObject, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 
 import { SearchInput } from '@/components/ui/search-input';
 import { SearchNoResult } from '@/components/ui/table-empty';
@@ -7,6 +7,9 @@ import { cn } from '@/lib/utils';
 import type { EntityTypeDef, GraphData } from '@/types/ontology';
 
 import { typeFilterPanelRootClass } from './type-filter-panel-root';
+
+// 목록 식별자의 useDeferredValue 초기값 — 어떤 실제 식별자(숫자·null·undefined)와도 다른 고정 값이라 첫 렌더가 «아직 안 따라온 상태»가 된다.
+const NO_LIST_KEY = '__unset__';
 
 interface Props {
   // (#677 정리) 이 패널은 entities만 읽으므로 스키마 전체(domain/schemaVersion/relations)를 받을
@@ -36,6 +39,27 @@ interface Props {
   // sr-only 요약에 반영하려면 이 패널의 로컬 검색어를 알아야 한다. 패널이 사라지면(편집 모드 전환·언마운트·콜백 교체)
   // ''로 정리해 낡은 검색어가 캔버스에 남지 않게 한다. 같은 값으로 여러 번 불려도 안전해야 한다(멱등).
   onSearchChange?: (q: string) => void;
+  // WD-1722: 목록이 어느 온톨로지 것인지(식별자). 캐시된 온톨로지 A 에서 캐시된 B 로 바뀌면 목록은 비지 않은 채 통째로 교체되므로
+  // «미뤄진 목록이 비어 있다»만으로는 처음 채우기를 알 수 없다 — 식별자가 미뤄진 값과 다르면 처음 채우기로 보고 앞 행만 먼저 그린다.
+  // 같은 온톨로지의 재조회(식별자 동일)는 줄이지 않는다. 생략하면 식별자 비교는 하지 않는다.
+  listKey?: number | null;
+}
+
+// WD-1722: 목록이 처음 들어온 렌더에서 먼저 그리는 칩 수. 유형이 수백 개인 온톨로지에서 칩 전체를 한 렌더에 그리면
+// 진입 직후 메인 스레드가 오래 막히므로 앞쪽만 먼저 그리고 나머지는 미뤄진 렌더에서 채운다(ModelOutline WD-1699 과 같은 방식).
+const INITIAL_FILTER_ROWS = 40;
+
+/** 그룹을 앞에서부터 합쳐 최대 n 행만 남긴다(WD-1722) — 비는 그룹은 버린다. */
+function takeRows(groups: { label: string; visible: string[] }[], n: number) {
+  const out: { label: string; visible: string[] }[] = [];
+  let left = n;
+  for (const g of groups) {
+    if (left <= 0) break;
+    const part = g.visible.slice(0, left);
+    out.push({ label: g.label, visible: part });
+    left -= part.length;
+  }
+  return out;
 }
 
 // resolution(임베딩/정확) 코드 → 표시 라벨. 그룹 헤더로 사용한다.
@@ -82,7 +106,7 @@ const TypeFilterChip = memo(function TypeFilterChip({
 // 좌측 타입 필터 패널 — flat 칩 범례(TypeLegend)를 대체.
 // resolution별 그룹핑 + 패널 내 검색 + 개수 표시 + 토글 필터(activeTypes null = 전체 활성, 빈 Set = 0개 선택).
 // 접기(collapsed) 시 폭 0으로 트랜지션해 캔버스를 넓힌다.
-export default function TypeFilterPanel({ entities: entityList, graph, activeTypes, onToggle, onReset, collapsed, search = '', palette, searchInputRef, onSearchChange }: Props) {
+export default function TypeFilterPanel({ entities: entityList, graph, activeTypes, onToggle, onReset, collapsed, search = '', palette, searchInputRef, onSearchChange, listKey }: Props) {
   const [filter, setFilter] = useState('');
   // WD-1697: 검색어가 바뀔 때(또는 콜백이 새로 주어질 때) 페이지에 현재 값을 알린다.
   useEffect(() => {
@@ -153,6 +177,20 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
   // 그룹이 0개(빈 온톨로지·로딩 중)면 검색 탓이 아니므로 allTypes.length > 0 일 때만 판정한다.
   const noResult = q !== '' && allTypes.length > 0 && visibleGroups.length === 0;
 
+  // WD-1722: 처음 목록이 들어온 렌더(미뤄진 값이 아직 비어 있고 현재 목록에는 행이 있는 렌더)에서만 그룹을 앞에서부터 합쳐
+  // INITIAL_FILTER_ROWS 개까지만 그린다. 이미 행이 떠 있는 뒤의 목록 교체(승인·편집 뒤 재조회)에서는 줄이지 않는다 —
+  // 줄이면 목록이 깜박이고 40행 아래로 스크롤한 위치가 잘린다.
+  // useDeferredValue(true,false) 대신 «행이 있는지»를 미루는 이유: 패널이 목록 도착 전에 이미 마운트돼 있어도 도착 렌더가 「처음」이 되어야 하기 때문.
+  // 검색·0건 판정·allTypes·countsByType 는 위에서 전체 목록 기준으로 이미 계산했으므로 영향이 없다.
+  // 초기값 false 를 주어, 이미 캐시된 목록으로 마운트한 경우에도 첫 렌더는 앞 40행만 그린다.
+  const hasRows = (entityList?.length ?? 0) > 0;
+  const deferredHasRows = useDeferredValue(hasRows, false);
+  // 식별자도 미뤄서, 온톨로지가 바뀐 긴급 렌더(미뤄진 식별자 ≠ 현재 식별자)를 처음 채우기로 취급한다 — 미뤄진 렌더에서 전체를 채운다.
+  const deferredKey = useDeferredValue<number | null | undefined | typeof NO_LIST_KEY>(listKey, NO_LIST_KEY);
+  const firstPopulate = hasRows && (!deferredHasRows || (listKey !== undefined && deferredKey !== listKey));
+  // 비용이 작아(그룹 수 × 40 이하) 메모하지 않고 렌더마다 계산한다.
+  const renderedGroups = firstPopulate ? takeRows(visibleGroups, INITIAL_FILTER_ROWS) : visibleGroups;
+
   return (
     <div
       // 루트 클래스의 단일 원본은 typeFilterPanelRootClass — 목록 로딩 스켈레톤이 같은 함수로 같은
@@ -194,7 +232,7 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
             <SearchNoResult searchKeyword={trimmedFilter} onResetSearch={() => setFilter('')} resetFocusRef={filterInputRef} />
           </div>
         )}
-        {visibleGroups.map(({ label, visible }) => {
+        {renderedGroups.map(({ label, visible }) => {
           return (
             <div key={label} className="mb-3">
               <div className="px-2 py-1 text-xs font-medium uppercase text-muted-foreground">{label}</div>

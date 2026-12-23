@@ -705,12 +705,12 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
         .__ontologySchemaCy;
       return cy ? cy.$(':selected').map((e) => e.id()) : [];
     });
-    expect(selectedEdgeIds).toEqual(['t0']); // OCCURRED_AT은 factory 배열의 0번째 트리플
+    expect(selectedEdgeIds).toEqual(['r1']); // OCCURRED_AT 의 관계 id 는 1 (캔버스 엣지 id 는 r<관계 id>)
 
     // 반대 방향: 캔버스에서 다른 관계(CAUSED_BY, relation id=2) 엣지를 탭 → 아웃라인 선택이 옮겨간다.
     await page.evaluate(() => {
       (window as unknown as { __ontologySchemaCy: { $(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
-        .$('#t1')
+        .$('#r2')
         .emit('tap');
     });
     await expect(page.getByTestId('outline-relation-2')).toHaveAttribute('aria-current', 'true');
