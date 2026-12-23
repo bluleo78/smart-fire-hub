@@ -26,7 +26,7 @@ import type {
 
 import { ontologyGraphKey } from './useOntology';
 
-export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+export type SaveState = 'idle' | 'saving' | 'saved' | 'deleted' | 'error';
 
 /** 온톨로지를 바꿔 편집 충돌을 버릴 때의 안내(WD-1723 리뷰 후속). */
 const DROPPED_CONFLICT_MESSAGE = '보던 온톨로지가 바뀌어, 충돌한 변경은 저장하지 않았습니다.';
@@ -76,8 +76,11 @@ function adjustSummaryEntityCount(queryClient: QueryClient, ontologyId: number, 
   if (needsRefetch) queryClient.invalidateQueries({ queryKey: ['ontologies'] });
 }
 
+/** WD-1730: 요청이 성공으로 끝났을 때의 칩 상태 — 삭제를 「저장됨」이라 알리지 않게 가른다 */
+type DoneState = Extract<SaveState, 'saved' | 'deleted'>;
+
 /**
- * WD-1693: 뮤테이션 결과를 호출부 폼에 알리는 콜백 묶음. 토스트가 사라지면 남지 않는 서버 사유를
+ * WD-1693: 뮤테이션 결과를 호출부 폼에 알리는 콜백과 완료 상태 종류(WD-1730)의 묶음. 토스트가 사라지면 남지 않는 서버 사유를
  * 폼 자리(속성 추가 인라인 오류)에 답기 위해 쓴다. 같은 객체가 재시도 클로저에도 넘어가므로,
  * 칩의 「재시도」로 성공해도 폼은 onSucceeded 로 오류·입력을 한 번에 정리한다.
  */
@@ -86,7 +89,12 @@ export type MutationFeedback = {
   onFailed?: (message: string) => void;
   /** 성공 — 캐시 갱신(onSuccess) 뒤에 불린다 */
   onSucceeded?: () => void;
+  /** WD-1730: 성공으로 끝났을 때의 칩 상태. 없으면 'saved' */
+  doneState?: DoneState;
 };
+
+/** WD-1730: 삭제 셋이 함께 쓰는 feedback — 재시도 클로저가 그대로 넘겨받아 재시도 성공도 「삭제됨」이 된다 */
+const DELETE_FEEDBACK: MutationFeedback = { doneState: 'deleted' };
 
 /**
  * WD-1720: 충돌 창에 묶인 칸 하나의 덮어쓰기 재전송 결과.
@@ -487,7 +495,10 @@ export function useOntologyElementMutations(ontologyId: number) {
     }
     setCanRetry(false);
   }, []);
-  const begin = useCallback(() => {
+  // WD-1730: 성공으로 끝날 때 쓸 상태. 요청을 시작할 때마다 덮어써, 겹치면 가장 나중에 시작한 요청의 종류가 남는다.
+  const doneStateRef = useRef<DoneState>('saved');
+  const begin = useCallback((doneState: DoneState) => {
+    doneStateRef.current = doneState;
     if (pendingRef.current === 0) resetErrors();
     pendingRef.current += 1;
     setSaveState('saving');
@@ -495,10 +506,10 @@ export function useOntologyElementMutations(ontologyId: number) {
 
   // isError=true면 즉시 'error'로 표시한다(refreshChip). 아직 다른 요청이 진행 중이어도 사용자에게
   // 실패를 숨기지 않는다 — 자동 저장은 침묵하는 실패가 가장 위험하다.
-  // cleanState: 실패가 하나도 없을 때의 상태 — 저장하지 않고 버린 요청은 'idle' 을 준다.
+  // cleanState: 실패가 하나도 없을 때의 상태 — 없으면 doneStateRef(저장됨·삭제됨), 저장하지 않고 버린 요청은 'idle' 을 준다.
   // 마지막으로 끝난 요청의 값을 lastCleanStateRef 에 남겨, 그 요청을 감싼 묶음(runBatch)이 끝날 때도 같은 상태를 보인다.
   const lastCleanStateRef = useRef<SaveState>('saved');
-  const finish = useCallback((isError: boolean, cleanState: SaveState = 'saved') => {
+  const finish = useCallback((isError: boolean, cleanState: SaveState = doneStateRef.current) => {
     pendingRef.current = Math.max(0, pendingRef.current - 1);
     if (isError) hadErrorRef.current = true;
     lastCleanStateRef.current = cleanState;
@@ -518,7 +529,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         await send();
       } finally {
         parts.forEach((part) => queuedPartsRef.current.delete(part));
-        // 묶음 안의 요청이 저장하지 않고 버려졌으면(WD-1723 앞 온톨로지의 늦은 409) 「저장됨」으로 덮지 않는다
+        // 묶음 안의 요청이 저장하지 않고 버려졌거나(WD-1723 앞 온톨로지의 늦은 409) 삭제였으면(WD-1730) 「저장됨」으로 덮지 않는다
         finish(false, lastCleanStateRef.current);
       }
     },
@@ -540,7 +551,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       conflict?: EditConflictInfo,
       resend?: ResendOutcome,
     ): Promise<T | undefined> => {
-      begin();
+      begin(feedback?.doneState ?? 'saved');
       try {
         const { data } = await fn();
         onSuccess(data);
@@ -780,6 +791,7 @@ export function useOntologyElementMutations(ontologyId: number) {
             relations: schema.relations.filter((r) => !data.deletedRelationIds.includes(r.id as number)),
           }));
         },
+        DELETE_FEEDBACK,
       ),
     [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, discardDeleted],
   );
@@ -842,6 +854,7 @@ export function useOntologyElementMutations(ontologyId: number) {
             ),
           }));
         },
+        DELETE_FEEDBACK,
       ),
     [ontologyId, queryClient, queryKey, runMutation, discardDeleted],
   );
@@ -977,6 +990,7 @@ export function useOntologyElementMutations(ontologyId: number) {
             relations: schema.relations.filter((r) => r.id !== relId),
           }));
         },
+        DELETE_FEEDBACK,
       ),
     [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, discardDeleted],
   );

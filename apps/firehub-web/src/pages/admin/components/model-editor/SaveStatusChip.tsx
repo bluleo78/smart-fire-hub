@@ -16,6 +16,7 @@ const STATUS_MESSAGE: Record<SaveState, string> = {
   idle: '',
   saving: '저장 중',
   saved: '저장됨',
+  deleted: '삭제됨',
   error: '저장 실패',
 };
 
@@ -57,10 +58,11 @@ export default function SaveStatusChip({ state, onRetry }: Props) {
           )}
         </div>
       )}
-      {state === 'saved' && (
+      {/* WD-1730: 삭제 완료는 저장 완료와 같은 모양이고 문구만 다르다 */}
+      {(state === 'saved' || state === 'deleted') && (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="save-status-chip" data-state={state}>
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
-          저장됨
+          {STATUS_MESSAGE[state]}
         </div>
       )}
     </>

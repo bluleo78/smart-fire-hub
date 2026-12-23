@@ -30,6 +30,12 @@ const desc = () => screen.getByRole('textbox', { name: '설명' });
 const building = (over: Partial<Parameters<typeof createEntityTypeMutation>[0]> = {}) =>
   createEntityTypeMutation({ id: 2, type: 'Building', description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [], ...over });
 
+/** WD-1730: 삭제가 성공하면 툴바 칩과 라이브 리전이 「삭제됨」을 알린다 */
+async function expectDeletedStatus() {
+  await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'deleted'));
+  expect(screen.getByTestId('save-status-live-region')).toHaveTextContent('삭제됨');
+}
+
 describe('온톨로지 편집기 — 타입 필드 자동 저장', () => {
   it('타입 설명을 고치면 PATCH 가 그 필드만 담아 나간다', async () => {
     const patch = captureOntologyWrite('patch', `${ET}/2`, { body: building({ description: '바뀐 설명' }) });
@@ -255,6 +261,7 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     await waitFor(() => expect(del.requests).toHaveLength(1));
     // 요청이 나간 것만으로는 캐시가 properties 에서 걸러냈는지 증명하지 않는다(M-1)
     await waitFor(() => expect(screen.queryByTestId('property-row-1')).not.toBeInTheDocument());
+    await expectDeletedStatus();
   });
 
   it('「속성 추가」를 연타해도 두 번째 클릭은 요청을 보내지 않는다(이중 제출 가드)', async () => {
@@ -460,6 +467,7 @@ describe('온톨로지 편집기 — 타입 삭제', () => {
     expect(screen.queryByTestId('outline-relation-4')).not.toBeInTheDocument();
     // 삭제와 무관한 관계(id=2)는 남는다 — 필터가 과도하게 지우지 않았는지
     expect(screen.getByTestId('outline-relation-2')).toBeInTheDocument();
+    await expectDeletedStatus();
   });
 
   it('적재된 노드가 있으면 확인 창이 그 수를 알리고, 그래프를 못 받으면 확인하지 못했다고 알린다(WD-1646)', async () => {
@@ -564,6 +572,7 @@ describe('온톨로지 편집기 — 관계 편집·삭제', () => {
     // 삭제 성공 → 빈 안내 문구 + 아웃라인에서도 사라진다
     expect(await screen.findByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeInTheDocument();
     expect(screen.queryByTestId('outline-relation-4')).not.toBeInTheDocument();
+    await expectDeletedStatus();
   });
 
   it('관계 삭제 확인 창이 그 트리플의 적재 간선 수를 알린다 — 다른 목적어 타입 간선은 세지 않는다(WD-1674)', async () => {

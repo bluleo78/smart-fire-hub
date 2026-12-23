@@ -56,6 +56,8 @@ function makeAxios404() {
   });
 }
 
+type Mutations = ReturnType<typeof useOntologyElementMutations>;
+
 /** QueryClientProvider로 감싼 렌더용 래퍼. 캐시를 미리 시딩해 두고 그 인스턴스를 함께 반환한다. */
 function setup() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -570,5 +572,158 @@ describe('useOntologyElementMutations — 목록 캐시 타입 수(WD-1710)', ()
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['ontologies'] });
     // 응답으로 고칠 값이 없으니 직접 내리지는 않는다
     expect(countOf(queryClient, ['ontologies', 'all'], ONTOLOGY_ID)).toBe(3);
+  });
+});
+
+describe('useOntologyElementMutations — 삭제 완료 안내(WD-1730)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const savedEntity = {
+    data: {
+      schemaVersion: 5,
+      entityType: { id: 1, type: '건물', description: '설명', naming: '', resolution: 'exact', properties: [] },
+    },
+  };
+  const deletedRelation = { data: { schemaVersion: 4 } };
+
+  /** 응답 시점을 시험이 정하는 지연 응답 */
+  function deferred() {
+    let resolve!: (value: unknown) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise: promise as never, resolve, reject };
+  }
+
+  it.each([
+    ['deleteEntityType', (m: Mutations) => m.deleteEntityType(1)],
+    ['deleteProperty', (m: Mutations) => m.deleteProperty(1, 1)],
+    ['deleteRelation', (m: Mutations) => m.deleteRelation(1)],
+  ] as const)('%s 성공은 deleted 로 끝난다', async (api, run) => {
+    const { result } = setup();
+    vi.mocked(ontologyElementApi[api]).mockResolvedValue({
+      data: { schemaVersion: 4, deletedRelationIds: [] },
+    } as never);
+
+    await act(async () => {
+      await run(result.current);
+    });
+
+    expect(result.current.saveState).toBe('deleted');
+  });
+
+  it('삭제 뒤 다시 저장하면 saved 로 돌아온다', async () => {
+    const { result } = setup();
+    vi.mocked(ontologyElementApi.deleteRelation).mockResolvedValue(deletedRelation as never);
+    vi.mocked(ontologyElementApi.updateEntityType).mockResolvedValue(savedEntity as never);
+
+    await act(async () => {
+      await result.current.deleteRelation(1);
+    });
+    await act(async () => {
+      await result.current.updateEntityType(1, { description: '설명' });
+    });
+
+    expect(result.current.saveState).toBe('saved');
+  });
+
+  it('실패한 삭제를 재시도해 성공하면 deleted 다', async () => {
+    const { result } = setup();
+    vi.mocked(ontologyElementApi.deleteRelation)
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce(deletedRelation as never);
+
+    await act(async () => {
+      await result.current.deleteRelation(1);
+    });
+    expect(result.current.saveState).toBe('error');
+    expect(result.current.canRetry).toBe(true);
+
+    await act(async () => {
+      result.current.retry();
+    });
+
+    expect(result.current.saveState).toBe('deleted');
+  });
+
+  it('저장 중에 시작한 삭제가 먼저 끝나고 저장이 나중에 끝나면 deleted 다', async () => {
+    const { result } = setup();
+    const save = deferred();
+    const del = deferred();
+    vi.mocked(ontologyElementApi.updateEntityType).mockReturnValue(save.promise);
+    vi.mocked(ontologyElementApi.deleteRelation).mockReturnValue(del.promise);
+    let saving!: Promise<unknown>;
+    let deleting!: Promise<unknown>;
+    act(() => {
+      saving = result.current.updateEntityType(1, { description: '설명' });
+      deleting = result.current.deleteRelation(1);
+    });
+
+    await act(async () => {
+      del.resolve(deletedRelation);
+      await deleting;
+    });
+    expect(result.current.saveState).toBe('saving');
+    await act(async () => {
+      save.resolve(savedEntity);
+      await saving;
+    });
+
+    expect(result.current.saveState).toBe('deleted');
+  });
+
+  it('삭제 중에 시작한 저장이 먼저 끝나고 삭제가 나중에 끝나면 saved 다', async () => {
+    const { result } = setup();
+    const del = deferred();
+    const save = deferred();
+    vi.mocked(ontologyElementApi.deleteRelation).mockReturnValue(del.promise);
+    vi.mocked(ontologyElementApi.updateEntityType).mockReturnValue(save.promise);
+    let deleting!: Promise<unknown>;
+    let saving!: Promise<unknown>;
+    act(() => {
+      deleting = result.current.deleteRelation(1);
+      saving = result.current.updateEntityType(1, { description: '설명' });
+    });
+
+    await act(async () => {
+      save.resolve(savedEntity);
+      await saving;
+    });
+    expect(result.current.saveState).toBe('saving');
+    await act(async () => {
+      del.resolve(deletedRelation);
+      await deleting;
+    });
+
+    expect(result.current.saveState).toBe('saved');
+  });
+
+  it('겹친 저장이 실패하면 삭제가 성공해도 error 다', async () => {
+    const { result } = setup();
+    const save = deferred();
+    const del = deferred();
+    vi.mocked(ontologyElementApi.updateEntityType).mockReturnValue(save.promise);
+    vi.mocked(ontologyElementApi.deleteRelation).mockReturnValue(del.promise);
+    let saving!: Promise<unknown>;
+    let deleting!: Promise<unknown>;
+    act(() => {
+      saving = result.current.updateEntityType(1, { description: '설명' });
+      deleting = result.current.deleteRelation(1);
+    });
+
+    await act(async () => {
+      save.reject(new Error('boom'));
+      await saving;
+    });
+    await act(async () => {
+      del.resolve(deletedRelation);
+      await deleting;
+    });
+
+    expect(result.current.saveState).toBe('error');
   });
 });

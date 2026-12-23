@@ -773,6 +773,25 @@ describe('온톨로지 편집기 — 덮어쓰기 재전송 실패 처리(WD-172
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
   });
 
+  it('칩으로 넘긴 덮어쓰기 실패는 다른 요소의 삭제가 성공해도 「삭제됨」으로 덮이지 않는다(WD-1730)', async () => {
+    const { resent, patch } = singleConflict(() => 503);
+    let deleted = 0;
+    const del = http.delete('/api/v1/ontology/1/relations/4', () => {
+      deleted += 1;
+      return HttpResponse.json({ schemaVersion: 2 });
+    });
+    const { user } = await openEntity(2, [patch, del]);
+    await handOffName(user, resent, '복제타입-A2');
+    await user.click(screen.getByTestId('outline-relation-4'));
+    await user.click(await screen.findByTestId('relation-delete-trigger'));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    // 삭제 응답이 화면에 반영된 뒤에 읽어야 단언이 공허하지 않다
+    await waitFor(() => expect(screen.queryByTestId('outline-relation-4')).not.toBeInTheDocument());
+    expect(deleted).toBe(1);
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
+    expect(screen.getByRole('button', { name: '재시도' })).toBeInTheDocument();
+  });
+
   it('덮어쓰기를 두 번 눌러도 같은 칸 재전송은 한 번만 나간다', async () => {
     let release: (() => void) | undefined;
     const { resent, patch } = singleConflict(async () => {
@@ -929,14 +948,14 @@ describe('온톨로지 편집기 — 덮어쓰기 재전송 실패 처리(WD-172
     await waitFor(() => expect(resent).toEqual([{ type: '복제타입-A2' }]));
   });
 
-  it('넘긴 실패가 있는 엔티티 타입을 삭제하면 칩은 저장됨이고 「재시도」가 남지 않는다', async () => {
+  it('넘긴 실패가 있는 엔티티 타입을 삭제하면 칩은 삭제됨이고 「재시도」가 남지 않는다', async () => {
     const { resent, patch } = singleConflict(() => 503);
     const del = http.delete(ET, () => HttpResponse.json({ schemaVersion: 2, deletedRelationIds: [] }));
     const { user } = await openEntity(2, [patch, del]);
     await handOffName(user, resent, '복제타입-A2');
     await user.click(within(screen.getByTestId('entity-inspector')).getByRole('button', { name: /타입 삭제/ }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /삭제/ }));
-    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'deleted'));
     expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
   });
 
