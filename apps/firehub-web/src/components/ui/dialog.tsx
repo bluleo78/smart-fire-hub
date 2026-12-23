@@ -7,6 +7,7 @@ import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { useDialogFocusRestore } from "@/components/ui/use-dialog-focus-restore"
 import { ModalBackdropInert } from "@/components/ui/use-modal-backdrop-inert"
+import { keepOpenOnImeEscape } from "@/hooks/useOverlayEscape"
 import { scrollportRange } from "@/lib/scroll-into-view-nearest"
 import { cn } from "@/lib/utils"
 
@@ -108,6 +109,7 @@ function DialogContent({
   onCloseAutoFocus,
   onFocusCapture,
   onKeyDown,
+  onEscapeKeyDown,
   restoreFocusRef,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
@@ -190,6 +192,13 @@ function DialogContent({
     close.focus()
   }
 
+  // WD-1767: 한글 조합을 취소하는 Escape 에는 닫지 않는다. Radix 가 document 캡처에서 닫아 입력 쪽에서는 막을 수 없고,
+  // 여기서 막으면 이 컴포넌트를 쓰는 60여 개 창이 한 번에 해결된다. 호출처 처리기는 조합 여부와 관계없이 먼저 부른다.
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    onEscapeKeyDown?.(event)
+    keepOpenOnImeEscape(event)
+  }
+
   return (
     <DialogPortal data-slot="dialog-portal">
       {/* WD-1387: 본문 안 aria-live 영역 때문에 Radix aria-hidden 이 main 을 못 숨기는 경우를 inert 로 보강한다(열린 동안만 마운트). */}
@@ -205,6 +214,7 @@ function DialogContent({
         onOpenAutoFocus={handleOpenAutoFocus}
         onFocusCapture={handleFocusCapture}
         onKeyDown={handleKeyDown}
+        onEscapeKeyDown={handleEscapeKeyDown}
         // grid-cols-[minmax(0,1fr)] wrap-break-word: 긴 이름이 창을 넓히지 않게 하는 AlertDialogContent 와 같은 처리 — 근거·감수한 점은 alert-dialog.tsx 주석 (WD-632, WD-648)
         // 일반 Dialog 에서 break-word 상속은 예전과 다른 새 동작이다(WD-660): 기존 pre-wrap 블록은 일부러 감기게 만든 것이고(break-words·break-all·wrapLongLines), whitespace-pre 블록은 영향이 없다.
         // WD-1110: 높이 제한 + 세로 스크롤 — 내용이 길면 대화상자가 뷰포트를 벗어나 제목·닫기 버튼이 화면 밖이 되고, Radix 가 <body> 에 overflow: hidden 을 걸어 문서 스크롤도 막힌다.

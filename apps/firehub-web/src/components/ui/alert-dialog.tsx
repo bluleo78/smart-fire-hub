@@ -6,6 +6,7 @@ import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { useDialogFocusRestore } from "@/components/ui/use-dialog-focus-restore"
 import { ModalBackdropInert } from "@/components/ui/use-modal-backdrop-inert"
+import { keepOpenOnImeEscape } from "@/hooks/useOverlayEscape"
 import { cn } from "@/lib/utils"
 
 function AlertDialog({
@@ -51,6 +52,7 @@ function AlertDialogContent({
   size = "default",
   onOpenAutoFocus,
   onCloseAutoFocus,
+  onEscapeKeyDown,
   restoreFocusRef,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
@@ -65,6 +67,12 @@ function AlertDialogContent({
     restoreFocusRef,
   })
 
+  // WD-1767: 한글 조합 취소 Escape 에는 닫지 않는다(호출처 처리기는 먼저 부른다) — 근거는 dialog.tsx.
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    onEscapeKeyDown?.(event)
+    keepOpenOnImeEscape(event)
+  }
+
   return (
     <AlertDialogPortal>
       {/* WD-1387: 본문 안 aria-live 영역 때문에 Radix aria-hidden 이 main 을 못 숨기는 경우를 inert 로 보강한다(열린 동안만 마운트). */}
@@ -76,6 +84,7 @@ function AlertDialogContent({
         // WD-1388: 기본 aria-modal="true"(호출처가 덮어쓸 수 있게 {...props} 앞) — 근거·주의는 dialog.tsx 주석.
         aria-modal="true"
         {...focusRestore}
+        onEscapeKeyDown={handleEscapeKeyDown}
         // grid-cols-[minmax(0,1fr)] (WD-632): 암시적 auto 칸은 자식의 최소 내용 폭까지 늘어나,
         // 공백 없는 긴 이름(설명·details 영향 목록 등)이 창을 넓혀 「삭제」 버튼을 화면 밖으로 민다. 칸 최소 폭을 0 으로 묶는다.
         // wrap-break-word (WD-648): 칸 폭이 묶였으니 한 줄에 안 들어가는 낱말만 끊으면 충분하다. 예전 overflow-wrap:anywhere 는

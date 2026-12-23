@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { COMPOSING_ESCAPES, expectKeptOnComposingEscape } from '@/test/ime';
+
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './dialog';
 
 /**
@@ -309,5 +311,49 @@ describe('DialogContent — aria-modal (WD-1388)', () => {
       </Dialog>,
     );
     expect(screen.getByRole('dialog').hasAttribute('aria-modal')).toBe(false);
+  });
+});
+
+/**
+ * 한글 조합 중 Escape(WD-1767) — 조합 취소용 Escape 에 대화상자가 닫히면 창과 앞서 친 글자가 사라진다.
+ * 호출처의 onEscapeKeyDown 은 그대로 불리고, 보통 Escape 의 동작은 바뀌지 않아야 한다.
+ */
+describe('DialogContent — 조합 중 Escape (WD-1767)', () => {
+  function renderDialog(onEscapeKeyDown?: (event: KeyboardEvent) => void) {
+    const onOpenChange = vi.fn();
+    render(
+      <Dialog defaultOpen onOpenChange={onOpenChange}>
+        <DialogContent aria-describedby={undefined} onEscapeKeyDown={onEscapeKeyDown}>
+          <DialogTitle>제목</DialogTitle>
+          <input aria-label="이름" />
+        </DialogContent>
+      </Dialog>,
+    );
+    return { onOpenChange, input: screen.getByRole('textbox', { name: '이름' }) };
+  }
+
+  it.each(COMPOSING_ESCAPES)('조합 중 Escape($form) 는 창과 친 글자를 남기고, 이어 누른 보통 Escape 는 닫는다', ({ event }) => {
+    const { onOpenChange, input } = renderDialog();
+    expectKeptOnComposingEscape(input, event);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it.each(COMPOSING_ESCAPES)('호출처 onEscapeKeyDown 은 조합 중 Escape($form) 에도 보통 Escape 에도 한 번씩 불린다', ({ event }) => {
+    const spy = vi.fn();
+    const { input } = renderDialog(spy);
+    expectKeptOnComposingEscape(input, event);
+    expect(spy).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('호출처가 보통 Escape 를 preventDefault 하면 닫지 않는다', () => {
+    const { onOpenChange, input } = renderDialog((event) => event.preventDefault());
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });
