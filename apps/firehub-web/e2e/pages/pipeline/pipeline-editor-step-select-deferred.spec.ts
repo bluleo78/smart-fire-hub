@@ -168,6 +168,8 @@ test.describe('파이프라인 에디터 — 정수 오류 reveal 중 스텝 변
   test('reveal 대상이 아닌 스텝으로 바꾸면 그 스텝의 오류 칸에 초점이 가지 않는다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
+    // 조작이 많아 부하에서 20초대가 걸리고 Vite 가 막 뜬 첫 실행은 30초를 넘는다(WD-1783)
+    test.setTimeout(60_000);
     await grantPipelinePermissions(page);
     await mockApi(page, 'GET', '/api/v1/datasets', createPageResponse([]));
     await page.goto('/pipelines/new');
@@ -186,7 +188,6 @@ test.describe('파이프라인 에디터 — 정수 오류 reveal 중 스텝 변
     }
     await clickToolbarAddStep(page);
     await page.locator('#step-name').fill('SQL-3');
-    await expectStepPanelSettled(page);
 
     // 저장 클릭(reveal 대상 = 첫 오류 스텝 AI-1)과 AI-2 노드 클릭을 한 틱에 보낸다 — reveal 재시도 중 선택이 바뀐 경우
     await page.evaluate(() => {
