@@ -1085,7 +1085,7 @@ class ReviewItemServiceTest {
 
   private static GraphMutationClient.TargetCheckResult missing(
       long id, List<String> keys, List<String> names, List<String> types) {
-    return new GraphMutationClient.TargetCheckResult(String.valueOf(id), keys, names, types);
+    return new GraphMutationClient.TargetCheckResult(String.valueOf(id), keys, names, types, null);
   }
 
   private static final String SYN =
@@ -1299,7 +1299,7 @@ class ReviewItemServiceTest {
                   .map(
                       r ->
                           new GraphMutationClient.TargetCheckResult(
-                              r.ref(), List.of("3:송도 창고"), List.of(), List.of()))
+                              r.ref(), List.of("3:송도 창고"), List.of(), List.of(), null))
                   .toList();
             });
 
@@ -2072,6 +2072,114 @@ class ReviewItemServiceTest {
 
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
     verify(elementRepository, never()).findRelationNames(anyLong());
+  }
+
+  // ── WD-1797 관계 id 없는 항목의 타입 조합 판정 ─────────────────────────
+
+  private static final String TRIPLE_MISSING =
+      "지식 모델에서 「Place → NEAR → Agency」 관계 정의가 바뀌었거나 삭제되었습니다";
+
+  /** 대상 확인 결과에 허용되지 않는 타입 조합(Place → Agency)을 실어 돌려주게 한다. */
+  private void disallowed(List<String> missingKeys) {
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(
+            List.of(
+                new GraphMutationClient.TargetCheckResult(
+                    "1",
+                    missingKeys,
+                    List.of(),
+                    List.of(),
+                    new GraphMutationClient.DisallowedRelation("Place", "Agency"))));
+  }
+
+  @Test
+  void list_checkTargets_relationWithoutId_sendsRelation() {
+    pending(item(1L, "relation_extraction", REL));
+
+    service.list("pending", null, null, null, true);
+
+    assertThat(capturedRequests())
+        .singleElement()
+        .satisfies(
+            req -> {
+              assertThat(req.keys()).containsExactly("1:대구 서구", "2:대구 동구");
+              assertThat(req.relation())
+                  .isEqualTo(
+                      new GraphMutationClient.RelationCheck("1:대구 서구", "NEAR", "2:대구 동구"));
+            });
+  }
+
+  @Test
+  void list_checkTargets_relationWithId_sendsNoRelation() {
+    pending(item(1L, "relation_extraction", "{\"relationId\":8," + REL.substring(1)));
+    when(elementRepository.findRelationName(5L, 8L)).thenReturn("NEAR");
+
+    service.list("pending", null, null, null, true);
+
+    assertThat(capturedRequests())
+        .singleElement()
+        .satisfies(r -> assertThat(r.relation()).isNull());
+  }
+
+  // 빈 관계 이름은 ai-agent 가 400 으로 거부한다 — 관계만 빼고 노드 확인은 계속 맡긴다.
+  @Test
+  void list_checkTargets_blankRelType_sendsNoRelation() {
+    pending(
+        item(1L, "relation_extraction", idlessRelation("")),
+        item(2L, "relation_extraction", idlessRelation(" ")));
+
+    service.list("pending", null, null, null, true);
+
+    assertThat(capturedRequests())
+        .hasSize(2)
+        .allSatisfy(r -> assertThat(r.relation()).isNull());
+  }
+
+  @Test
+  void list_checkTargets_overlongRelType_sendsNoRelation() {
+    String longName = "R".repeat(4097);
+    pending(item(1L, "relation_extraction", idlessRelation(longName)));
+    // 이름 확인을 통과해야 대상 확인까지 간다.
+    when(elementRepository.findRelationNames(5L)).thenReturn(List.of(longName));
+
+    service.list("pending", null, null, null, true);
+
+    assertThat(capturedRequests())
+        .singleElement()
+        .satisfies(r -> assertThat(r.relation()).isNull());
+  }
+
+  @Test
+  void list_checkTargets_disallowedRelation_blocked() {
+    pending(item(1L, "relation_extraction", REL));
+    disallowed(List.of());
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo(TRIPLE_MISSING);
+  }
+
+  @Test
+  void list_checkTargets_missingNodeAndDisallowedRelation_nodeReasonFirst() {
+    pending(item(1L, "relation_extraction", REL));
+    disallowed(List.of("2:대구 동구"));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("그래프에 「대구 동구」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_waitingEntityAndDisallowedRelation_waitingReasonFirst() {
+    pending(item(1L, "relation_extraction", REL));
+    pendingEntities(
+        item(
+            2L,
+            "entity_extraction",
+            "{\"entityType\":\"Region\",\"entityTypeId\":2,\"name\":\"대구 동구\"}"));
+    when(elementRepository.findTypeName(5L, 2L)).thenReturn("Region");
+    disallowed(List.of("2:대구 동구"));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("대기 중인 엔티티 「대구 동구」 항목을 먼저 승인하세요");
   }
 
   // ── WD-1770 온톨로지 미연결 데이터셋 ─────────────────────────────────────

@@ -424,7 +424,8 @@ public class ReviewItemService {
    *
    * <p>지식 모델 정의 삭제(관계·엔티티 타입)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
    * 묻기가 실패하면 그 묶음의 판정만 빼고 뒤 묶음은 계속 묻는다 — 판정은 덤이라 목록 자체는 막지 않는다. 시간 예산을 넘기면 뒤 묶음은 묻지 않는다. 엔티티 이름 길이는
-   * 묻지 않고 여기서 바로 본다(WD-1727).
+   * 묻지 않고 여기서 바로 본다(WD-1727). 관계 id 없는 관계 항목은 여기서 이름만 1차로 보고, (주어 타입, 관계, 목적어 타입) 조합은 노드
+   * 타입을 아는 ai-agent 가 본다(WD-1797).
    */
   private Map<Long, String> blockedReasons(List<ReviewItemRecord> rows) {
     Map<Long, String> reasons = new HashMap<>();
@@ -510,7 +511,8 @@ public class ReviewItemService {
    * <p>타입 id 없이 저장된 엔티티 항목(옛 항목, 온톨로지에 없는 타입으로 등록된 항목)은 타입 이름이 지금 온톨로지에 정확히 있는지 본다 — 승인(ai-agent)과
    * 같은 기준이라 공백·대소문자를 보정하지 않는다. 타입 이름이 비면 판정하지 않는다(WD-1758).
    *
-   * <p>관계 id 없이 저장된 관계 항목(옛 항목)도 같은 기준으로 관계 이름을 본다(WD-1773). 관계 id 가 있으면 id 로만 본다.
+   * <p>관계 id 없이 저장된 관계 항목(옛 항목)도 같은 기준으로 관계 이름을 본다(WD-1773). 관계 id 가 있으면 id 로만 본다. 이름 확인은
+   * 1차일 뿐이다 — 이름이 남아 있어도 타입 조합이 빠졌을 수 있어, 조합은 대상 확인에서 ai-agent 가 본다(WD-1797).
    */
   private String deletedDefinitionReason(
       ReviewItemRecord row,
@@ -588,6 +590,12 @@ public class ReviewItemService {
     return "지식 모델에서 「" + relType + "」 관계 정의가 바뀌었거나 삭제되었습니다";
   }
 
+  /** 관계 이름은 남아 있지만 두 끝 타입의 조합을 지식 모델이 허용하지 않을 때의 사유(WD-1797). */
+  private static String relationTripleMissing(
+      String subjectType, String relType, String objectType) {
+    return relationNameMissing(subjectType + " → " + relType + " → " + objectType);
+  }
+
   /**
    * 판정에 실을 수 있는 값인지 — 비지 않고 ai-agent 가 받는 길이 상한 안이어야 한다. 빈 값은 「그래프에 「」 노드가 없습니다」 같은 사유를, 상한을 넘는 값은
    * 묶음 전체의 400 을 만든다.
@@ -630,15 +638,22 @@ public class ReviewItemService {
         String subjectKey = p.path("subjectKey").asString("");
         String objectKey = p.path("objectKey").asString("");
         if (!usable(TARGET_MAX, subjectKey, objectKey)) yield null;
+        // 관계 id 가 없는 항목만 타입 조합 확인을 맡긴다(WD-1797). 관계 이름을 실을 수 없으면 빼고 노드 확인만 한다.
+        String relType = p.path("relType").asString("");
+        var relation =
+            !p.hasNonNull("relationId") && usable(TARGET_MAX, relType)
+                ? new GraphMutationClient.RelationCheck(subjectKey, relType, objectKey)
+                : null;
         yield new GraphMutationClient.TargetCheckRequest(
-            ref, ds, List.of(subjectKey, objectKey), List.of());
+            ref, ds, List.of(subjectKey, objectKey), List.of(), relation);
       }
       default -> null;
     };
   }
 
   /**
-   * ai-agent 판정 결과를 화면 이름 사유로 바꾼다 — 없는 것이 없으면 null.
+   * ai-agent 판정 결과를 화면 이름 사유로 바꾼다 — 없는 것도, 허용되지 않는 관계 조합도 없으면 null. 노드 부재 사유(「먼저 승인하세요」 포함)가 조합
+   * 사유보다 먼저다(WD-1797).
    *
    * <p>없는 노드가 모두 대기 중인 엔티티 항목이 만들 노드면 「그 엔티티 항목을 먼저 승인하세요」로 안내한다 — 엔티티를 승인하면 이 항목도 처리할 수 있다. 그런 항목이
    * 없는 노드가 하나라도 있으면 그 노드들만 「그래프에 없습니다」로 알린다(그 노드는 엔티티 승인으로도 생기지 않는다).
@@ -674,7 +689,13 @@ public class ReviewItemService {
       }
     }
     if (!gone.isEmpty()) return nodesMissing(gone);
-    if (waiting.isEmpty()) return null;
+    if (waiting.isEmpty()) {
+      var triple = res.disallowedRelation();
+      return triple != null
+          ? relationTripleMissing(
+              triple.subjectType(), p.path("relType").asString(""), triple.objectType())
+          : null;
+    }
     return WAITING_PREFIX
         + "「"
         + String.join("」·「", new LinkedHashSet<>(waiting))

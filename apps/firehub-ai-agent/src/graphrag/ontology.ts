@@ -146,6 +146,16 @@ export function findRelation(
 ): RelationDef | undefined {
   return ontology.relations.find((r) => r.subject === subject && r.relation === relation && r.object === object);
 }
+// 두 끝점 노드의 타입 스탬프로 (주어타입, 관계, 목적어타입) 조합의 허용 여부를 판정한다(WD-1797).
+// 승인(relation-add)과 사전 확인(target-check)이 같은 규칙을 써야 목록의 「처리 불가」와 승인 결과가 어긋나지 않는다.
+// 스탬프가 하나라도 없으면(구버전 적재 노드 등) 대조할 수 없으므로 막지 않고, def 도 없다.
+export function checkEndpointTriple(
+  ontology: Ontology, subjectType: EntityType | null | undefined, relation: RelationType, objectType: EntityType | null | undefined,
+): { allowed: boolean; def?: RelationDef } {
+  if (!subjectType || !objectType) return { allowed: true };
+  const def = findRelation(ontology, subjectType, relation, objectType);
+  return def ? { allowed: true, def } : { allowed: false };
+}
 // 트리플에 해당하는 관계 id. 정의가 없거나 id 가 없는(구버전 응답) 관계면 undefined.
 export function relationIdOf(
   ontology: Ontology, subject: EntityType, relation: RelationType, object: EntityType,

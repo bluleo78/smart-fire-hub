@@ -7,7 +7,7 @@
 import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
-import { Ontology, RelationType, findRelation, isRelationType } from './ontology.js';
+import { Ontology, RelationType, checkEndpointTriple, isRelationType } from './ontology.js';
 import { GraphTargetMissingError, OntologyConformanceError, affectedCount } from './graph-mutation-guard.js';
 
 /**
@@ -50,9 +50,9 @@ export async function addRelation(
     const objectType = endpoint.get('objectType') as string | null;
     // 타입 스탬프가 없는 노드(구버전 적재 등)는 트리플 대조 자체가 불가능하므로 1차 검증만으로 통과시킨다 —
     // 여기서 막으면 정상 승인이 진단 불가능한 사유로 거부된다.
-    // 트리플 정의 조회 한 번으로 허용 여부(정의 유무)와 관계 id 를 함께 얻는다.
-    const def = subjectType && objectType ? findRelation(ontology, subjectType, relType, objectType) : undefined;
-    if (subjectType && objectType && !def) {
+    // 판정 한 번으로 허용 여부와 관계 정의(id)를 함께 얻는다. 규칙은 사전 확인(target-check)과 공유한다.
+    const { allowed, def } = checkEndpointTriple(ontology, subjectType, relType, objectType);
+    if (!allowed) {
       throw new OntologyConformanceError(
         `온톨로지가 허용하지 않는 관계라 적재할 수 없습니다(${subjectType} -${relType}-> ${objectType}).`,
       );

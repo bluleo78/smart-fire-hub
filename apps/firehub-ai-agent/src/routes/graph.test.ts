@@ -620,6 +620,23 @@ describe('POST /agent/graph/check-targets (WD-1695)', () => {
     expect(checkTargetsMock.mock.calls[0][0][0].keys).toEqual([key]);
   });
 
+  // zod 는 모르는 칸을 버리므로, 스키마에 relation 이 빠지면 조합 판정이 조용히 꺼진다(WD-1797).
+  it('relation 을 checkTargets 에 그대로 넘긴다', async () => {
+    checkTargetsMock.mockResolvedValueOnce([]);
+    const relation = { subjectKey: '1:a', relType: 'NEAR', objectKey: '2:b' };
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader)
+      .send({ items: [{ ref: 'r1', datasetId: 900, relation }] });
+    expect(res.status).toBe(200);
+    expect(checkTargetsMock.mock.calls[0][0][0].relation).toEqual(relation);
+  });
+
+  it.each([[4096, 200], [4097, 400]])('relType %i자는 %i 이다', async (length, status) => {
+    checkTargetsMock.mockResolvedValue([]);
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader)
+      .send({ items: [{ ref: 'r1', datasetId: 900, relation: { subjectKey: '1:a', relType: 'R'.repeat(length), objectKey: '2:b' } }] });
+    expect(res.status).toBe(status);
+  });
+
   // 확인 상한은 적재 상한(500)과 다르다 — 500자를 넘는 옛 노드도 확인할 수 있어야 한다(WD-1731).
   it.each([[4096, 200], [4097, 400]])('%d자 키는 %d 이다 (WD-1731)', async (length, status) => {
     checkTargetsMock.mockResolvedValue([]);
