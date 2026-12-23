@@ -110,6 +110,20 @@
        AND status = 'pending'
   </delete>
 
+  <!-- 데이터셋 삭제 전 안내할 대기 항목 수와, 삭제와 함께 지우는 문장(WD-1819). 승인·거부 기록은 남긴다. -->
+  <select id="countPendingByDataset" resultType="int">
+    SELECT COUNT(*)
+      FROM graph_review_item
+     WHERE dataset_id = #{datasetId}
+       AND status = 'pending'
+  </select>
+
+  <delete id="deletePendingByDataset">
+    DELETE FROM graph_review_item
+     WHERE dataset_id = #{datasetId}
+       AND status = 'pending'
+  </delete>
+
   <!-- 결정(approved/rejected)을 pending 보다 우선하고, 결정끼리는 가장 최근 결정 → id 역순. -->
   <select id="findDecisionStatus" resultType="string">
     SELECT graph_review_item.status

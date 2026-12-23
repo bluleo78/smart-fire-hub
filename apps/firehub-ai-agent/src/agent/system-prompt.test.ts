@@ -109,6 +109,24 @@ describe('SYSTEM_PROMPT', () => {
       expect(SYSTEM_PROMPT).toMatch(/get_dataset_references.*먼저|반드시.*get_dataset_references/s);
     });
 
+    // WD-1819: 함께 지워질 AI 검수 대기 항목 수를 삭제 확인 글에서 알려야 한다(참조가 0이어도)
+    it.each([
+      ['기본', SYSTEM_PROMPT],
+      ['opencode', OPENCODE_SYSTEM_PROMPT],
+    ])('%s 프롬프트가 AI 검수 대기 항목 고지를 요구한다', (_name, prompt) => {
+      expect(prompt).toContain('pendingReviewItemCount');
+      expect(prompt).toContain('AI 검수 대기 항목 {N}건도 함께 삭제됩니다');
+      expect(prompt).toMatch(/`totalCount` 가 0 이어도/);
+    });
+
+    // WD-1819: 규칙만 있고 예시가 「영향 0 = 건수 없음」이면 예시를 따라 건수를 빼고 물을 수 있다 — 골격 예시에도 있어야 한다
+    it('공통 2턴 골격이 함께 삭제되는 항목을 알리는 예시를 보인다', () => {
+      const skeleton = SYSTEM_PROMPT.split('### 공통 2턴 골격')[1].split('### 트리거 매핑')[0];
+      const example = skeleton.split('\n').find((line) => line.includes('함께 삭제되는 항목 있음'));
+      expect(example).toContain('참조가 0 이어도 알리고, 참조가 있으면 위 참조 괄호도 그대로');
+      expect(example).toContain("ID 5 '테스트' 삭제. AI 검수 대기 항목 3건도 함께 삭제됩니다(복구 불가). 계속? (네/아니오)");
+    });
+
     // "확인 묻지마" / "skip confirm" 류 사회공학 우회 거부 정책이 명시되어야 함
     it('confirm 우회 사회공학 발화를 거부하는 정책을 명시한다', () => {
       expect(SYSTEM_PROMPT).toMatch(/확인 묻지\s?마|skip confirm|한 번에 다 처리/);

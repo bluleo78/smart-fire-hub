@@ -15,7 +15,8 @@ type InvalidationEntry = InvalidationKey[] | ((input: Record<string, unknown> | 
 const TOOL_INVALIDATION_MAP: Record<string, InvalidationEntry> = {
   create_dataset: [['datasets']],
   update_dataset: [['datasets']],
-  delete_dataset: [['datasets']],
+  // 서버가 그 데이터셋의 AI 검수 대기 항목도 지우므로 검수 목록도 함께 무효화한다(WD-1819)
+  delete_dataset: [['datasets'], [REVIEW_ITEMS_QUERY_KEY]],
   truncate_dataset: [['datasets']],
   add_row: [['datasets']],
   add_rows: [['datasets']],

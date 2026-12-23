@@ -413,6 +413,38 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
         .containsExactly(first, second);
   }
 
+  // ── 데이터셋 삭제와 함께 지우는 대기 항목(WD-1819) ──
+
+  @Test
+  void countAndDeletePendingByDataset_touchOnlyPendingOfThatDataset() {
+    long userId = insertDecider();
+    long datasetA = insertDataset("TestDsA" + System.nanoTime(), userId);
+    long datasetB = insertDataset("TestDsB" + System.nanoTime(), userId);
+    upsertRefreshFixture("TestPurge|1", datasetA);
+    upsertRefreshFixture("TestPurge|2", datasetA);
+    upsertRefreshFixture("TestPurge|approved", datasetA);
+    upsertRefreshFixture("TestPurge|other", datasetB);
+    long approved = findPending("TestPurge|approved", datasetA).orElseThrow().id();
+    repository().updateStatus(approved, "approved", userId);
+    // dataset_id 가 없는 레거시 대기 항목은 어느 데이터셋의 것도 아니다.
+    long legacy = insertPending("synonym_merge", "TestPurge|legacy");
+    long other = findPending("TestPurge|other", datasetB).orElseThrow().id();
+
+    assertThat(repository().countPendingByDataset(datasetA)).isEqualTo(2);
+    assertThat(repository().deletePendingByDataset(datasetA)).isEqualTo(2);
+
+    assertThat(repository().countPendingByDataset(datasetA)).isZero();
+    assertThat(repository().findById(approved).orElseThrow().status()).isEqualTo("approved");
+    assertThat(repository().findById(other)).isPresent();
+    assertThat(repository().findById(legacy)).isPresent();
+  }
+
+  @Test
+  void countAndDeletePendingByDataset_missingDataset_isZero() {
+    assertThat(repository().countPendingByDataset(-1L)).isZero();
+    assertThat(repository().deletePendingByDataset(-1L)).isZero();
+  }
+
   /** 교체 시험의 공통 등록 — 근거 청크 11 을 가진 대기 항목. */
   private void upsertRefreshFixture(String dedupeKey, long datasetId) {
     repository()

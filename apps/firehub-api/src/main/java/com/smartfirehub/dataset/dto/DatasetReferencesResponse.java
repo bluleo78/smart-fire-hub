@@ -14,6 +14,8 @@ import java.util.List;
  *     쓴다.
  * @param dashboards 이 데이터셋을 쓰는 대시보드 중 조회자가 볼 수 있는 것
  * @param hiddenDashboardCount 이 데이터셋을 쓰는 대시보드 중 조회자가 볼 수 없는 것의 개수
+ * @param pendingReviewItemCount 삭제하면 함께 사라지는 AI 검수 대기 항목 수(WD-1819) — 참조가 아니므로 {@code totalCount}
+ *     에는 더하지 않는다
  * @param totalCount 파이프라인 + 대시보드(볼 수 없는 것 포함) + 스마트 작업 + 트리거 수
  */
 public record DatasetReferencesResponse(
@@ -24,6 +26,7 @@ public record DatasetReferencesResponse(
     int hiddenDashboardCount,
     List<ReferenceItem> proactiveJobs,
     List<TriggerReferenceItem> triggers,
+    int pendingReviewItemCount,
     int totalCount) {
 
   public record ReferenceItem(long id, String name) {}

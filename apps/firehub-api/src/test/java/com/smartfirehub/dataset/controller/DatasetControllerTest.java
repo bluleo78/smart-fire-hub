@@ -454,6 +454,7 @@ class DatasetControllerTest extends WebMvcSliceTestBase {
             List.of(
                 new DatasetReferencesResponse.TriggerReferenceItem(
                     30L, "Trigger C", 10L, "Pipeline A")),
+            2,
             4);
 
     when(datasetService.getReferences(eq(1L), anyLong())).thenReturn(response);
@@ -473,6 +474,7 @@ class DatasetControllerTest extends WebMvcSliceTestBase {
         .andExpect(jsonPath("$.triggers[0].name").value("Trigger C"))
         .andExpect(jsonPath("$.triggers[0].pipelineId").value(10))
         .andExpect(jsonPath("$.triggers[0].pipelineName").value("Pipeline A"))
+        .andExpect(jsonPath("$.pendingReviewItemCount").value(2))
         .andExpect(jsonPath("$.totalCount").value(4));
   }
 

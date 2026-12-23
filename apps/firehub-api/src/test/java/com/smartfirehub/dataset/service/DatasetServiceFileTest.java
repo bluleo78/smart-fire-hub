@@ -110,6 +110,9 @@ class DatasetServiceFileTest {
             // 이 테스트는 데이터셋 삭제를 쓰지 않아 온톨로지 연결·매핑 정리(WD-1329)는 호출되지 않는다.
             org.mockito.Mockito.mock(
                 com.smartfirehub.ontology.repository.DatasetOntologyRepository.class),
+            // 이 테스트는 삭제·참조 조회를 쓰지 않아 검수 대기 항목 정리·건수(WD-1819)는 호출되지 않는다.
+            org.mockito.Mockito.mock(
+                com.smartfirehub.graphreview.repository.ReviewItemRepository.class),
             org.mockito.Mockito.mock(com.smartfirehub.mapping.repository.MappingRepository.class),
             // 이 테스트는 사용처 조회를 쓰지 않아 방언 판정(WD-206)은 호출되지 않는다.
             org.mockito.Mockito.mock(com.smartfirehub.pipeline.service.PipelineDataSchema.class),

@@ -97,6 +97,25 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
     otherDatasetId = other.id();
   }
 
+  /** WD-1819: 삭제하면 함께 사라질 AI 검수 대기 항목 수를 알린다 — 참조가 아니므로 totalCount 에는 더하지 않는다. */
+  @Test
+  void getReferences_countsPendingReviewItems_outsideTotalCount() {
+    for (String[] item :
+        new String[][] {{"p1", "pending"}, {"p2", "pending"}, {"a1", "approved"}}) {
+      dsl.execute(
+          "insert into graph_review_item (item_type, status, dataset_id, signal_type, payload,"
+              + " dedupe_key) values ('synonym_merge', ?, ?, 'similarity', '{}'::jsonb, ?)",
+          item[1],
+          targetDatasetId,
+          "wd1819refs|" + item[0]);
+    }
+
+    DatasetReferencesResponse response = datasetService.getReferences(targetDatasetId, testUserId);
+
+    assertThat(response.pendingReviewItemCount()).isEqualTo(2);
+    assertThat(response.totalCount()).isZero();
+  }
+
   @Test
   void getReferences_noReferences_returnsEmptyCounts() {
     DatasetReferencesResponse response = datasetService.getReferences(targetDatasetId, testUserId);
@@ -107,6 +126,7 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
     assertThat(response.dashboards()).isEmpty();
     assertThat(response.proactiveJobs()).isEmpty();
     assertThat(response.triggers()).isEmpty();
+    assertThat(response.pendingReviewItemCount()).isZero();
     assertThat(response.totalCount()).isZero();
   }
 

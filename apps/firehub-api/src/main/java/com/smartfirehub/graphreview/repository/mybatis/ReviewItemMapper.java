@@ -40,6 +40,12 @@ public interface ReviewItemMapper {
   /** pending 일 때만 지운다(WD-1759). 지운 행 수를 돌려준다. */
   int deletePending(@Param("id") Long id);
 
+  /** 한 데이터셋의 pending 행 수(WD-1819). */
+  int countPendingByDataset(@Param("datasetId") long datasetId);
+
+  /** 한 데이터셋의 pending 행을 모두 지운다(WD-1819). 지운 행 수를 돌려준다. */
+  int deletePendingByDataset(@Param("datasetId") long datasetId);
+
   /** 볼 수 있는 행 중 결정 상태 하나(결정 우선·최근 결정 우선). 없으면 null. */
   String findDecisionStatus(
       @Param("itemType") String itemType,

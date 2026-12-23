@@ -1,9 +1,11 @@
 package com.smartfirehub.pipeline.service;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -11,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dataset.dto.DatasetResponse;
+import com.smartfirehub.dataset.exception.DatasetInUseException;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.DatasetReferenceRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
@@ -62,8 +65,13 @@ class TempDatasetServiceDeleteLocksOnceTest {
   @Mock private TriggerRepository triggerRepository;
 
   // WD-1329: 삭제 본문이 온톨로지 연결·매핑 행을 지운다 — 목이 없으면 @InjectMocks 가 null 을 넣어 NPE 가 난다.
-  @Mock private com.smartfirehub.ontology.repository.DatasetOntologyRepository datasetOntologyRepository;
+  @Mock
+  private com.smartfirehub.ontology.repository.DatasetOntologyRepository datasetOntologyRepository;
+
   @Mock private com.smartfirehub.mapping.repository.MappingRepository mappingRepository;
+
+  // WD-1819: 삭제 본문이 AI 검수 대기 항목을 지운다 — 위와 같은 까닭으로 목이 필요하다.
+  @Mock private com.smartfirehub.graphreview.repository.ReviewItemRepository reviewItemRepository;
 
   /** 구조 잠금(WD-670) 호출 순서를 보려는 목 — 실제 잠금은 하지 않는다. */
   @Mock private DatasetDataWriteLock writeLock;
@@ -98,7 +106,8 @@ class TempDatasetServiceDeleteLocksOnceTest {
               long id = inv.getArgument(0);
               return Optional.of(tempDataset(id, storageTypes.getOrDefault(id, "TABLE")));
             });
-    when(datasetRepository.deleteById(anyLong())).thenReturn(1);
+    // 거절 시험은 삭제까지 가지 않으므로 이 준비는 쓰이지 않을 수 있다
+    lenient().when(datasetRepository.deleteById(anyLong())).thenReturn(1);
   }
 
   @AfterEach
@@ -124,14 +133,32 @@ class TempDatasetServiceDeleteLocksOnceTest {
     // WD-670: 행 → 구조(테이블마다 한 번, id 순) → 동기화 → 테이블. 본문이 구조 잠금을 다시 잡지 않는다.
     verify(writeLock, times(1)).lockStructure(table(10L));
     verify(writeLock, times(1)).lockStructure(table(20L));
-    InOrder order = inOrder(datasetRepository, writeLock, dataTableService);
+    // WD-1819: 검수 대기 항목은 진행 중인 승인을 최대 30초 기다릴 수 있어, 구조·동기화 잠금을 잡기 전에 모두 지운다.
+    InOrder order = inOrder(datasetRepository, reviewItemRepository, writeLock, dataTableService);
     order.verify(datasetRepository).lockForDelete(10L);
     order.verify(datasetRepository).lockForDelete(20L);
+    order.verify(reviewItemRepository).deletePendingByDataset(10L);
+    order.verify(reviewItemRepository).deletePendingByDataset(20L);
     order.verify(writeLock).lockStructure(table(10L));
     order.verify(writeLock).lockStructure(table(20L));
     order.verify(dataTableService).lockTenantGrantSyncForDdl();
     order.verify(dataTableService).dropTable(table(10L));
     order.verify(dataTableService).dropTable(table(20L));
+  }
+
+  @Test
+  void 파이프라인_출력이_섞인_일괄_삭제는_대기_항목과_잠금에_손대기_전에_거절한다() {
+    // WD-1819: 거절될 삭제가 승인 중인 검수 항목이나 테넌트 공용 잠금을 기다리지 않는다
+    when(datasetReferenceRepository.countStepsByOutputDataset(10L)).thenReturn(0);
+    when(datasetReferenceRepository.countStepsByOutputDataset(20L)).thenReturn(1);
+
+    assertThatThrownBy(() -> tempDatasetService.deleteTempDatasets(List.of(10L, 20L)))
+        .isInstanceOf(DatasetInUseException.class);
+
+    verify(reviewItemRepository, never()).deletePendingByDataset(anyLong());
+    verify(writeLock, never()).lockStructure(any());
+    verify(dataTableService, never()).lockTenantGrantSyncForDdl();
+    verify(datasetRepository, never()).deleteById(anyLong());
   }
 
   @Test

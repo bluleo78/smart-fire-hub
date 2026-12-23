@@ -42,6 +42,7 @@ import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.service.MappingReferenceService;
 import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
@@ -198,6 +199,8 @@ public class DatasetService {
   private final TriggerRepository triggerRepository;
   // WD-1329: 데이터셋 삭제가 온톨로지 연결(dataset_ontology)·매핑(dataset_mapping) 행을 같은 트랜잭션에서 함께 지운다.
   private final DatasetOntologyRepository datasetOntologyRepository;
+  // WD-1819: 데이터셋 삭제가 AI 검수 대기 항목을 함께 지우고, 삭제 전 참조 응답에 그 건수를 싣는다.
+  private final ReviewItemRepository reviewItemRepository;
   private final MappingRepository mappingRepository;
 
   /** 테넌트 방언(PG/Tibero)별 SQL 파서·데이터 스키마 — 사용처 SQL 대조에 쓴다(WD-206). */
@@ -894,6 +897,17 @@ public class DatasetService {
       datasets.add(
           datasetRepository.findById(id).orElseThrow(() -> new DatasetNotFoundException()));
     }
+    // 거절될 삭제가 아래에서 남의 승인·공용 잠금을 기다리지 않게, 거부 검사를 모두 먼저 한다.
+    for (DatasetResponse dataset : datasets) {
+      requireNotPipelineOutput(dataset.id());
+    }
+    // WD-1819: AI 검수 대기 항목(graph_review_item)은 dataset_id 가 FK 없이 저장돼 여기서 함께 지운다(롤백되면 되돌아온다). 승인·거부
+    // 기록은 남긴다. 이 자리인 까닭: 진행 중인 승인은 그래프를 바꾸는 최대 30초 동안 항목 행 잠금을 쥐고 있다 — 구조·테넌트 동기화 잠금을 쥔 채
+    // 그 행을 기다리면 같은 테넌트의 다른 삭제까지 멈추므로, 단건·일괄 모두 두 잠금보다 먼저 지운다. 기다린 뒤 승인된 행은 pending 조건이 걸러
+    // 남는다.
+    for (DatasetResponse dataset : datasets) {
+      reviewItemRepository.deletePendingByDataset(dataset.id());
+    }
     if (syncTiming == TenantSyncLockTiming.ONCE_BEFORE_FIRST_DELETE
         && datasets.stream().anyMatch(d -> isTableBacked(d.storageType()))) {
       // WD-670: 일괄 삭제는 동기화 잠금을 여기서 한 번 먼저 잡으므로, 테이블마다의 구조 잠금도 그 앞에서(증표의 id 오름차순으로) 모두 잡는다 —
@@ -911,21 +925,25 @@ public class DatasetService {
   }
 
   /**
-   * 데이터셋 행이 이미 삭제 잠금된 상태에서의 데이터셋 하나 삭제 본문.
+   * 파이프라인 스텝 출력 데이터셋으로 참조 중이면 삭제를 거부한다(#126) — FK 위반 500 대신 409 로 알린다. 데이터셋 행이 이미 삭제 잠금돼 있어 검사 뒤에 새
+   * 출력 연결이 끼어들지 못한다.
+   */
+  private void requireNotPipelineOutput(Long id) {
+    int referencingStepCount = datasetReferenceRepository.countStepsByOutputDataset(id);
+    if (referencingStepCount > 0) {
+      throw new DatasetInUseException(
+          referencingStepCount + "개 파이프라인 스텝이 이 데이터셋을 출력으로 참조하고 있어 삭제할 수 없습니다.");
+    }
+  }
+
+  /**
+   * 데이터셋 행이 이미 삭제 잠금된 상태에서의 데이터셋 하나 삭제 본문. 출력 참조 거부 검사와 검수 대기 항목 삭제는 {@link #deleteLocked} 가 먼저 했다.
    *
    * @param syncTiming {@link TenantSyncLockTiming#BEFORE_EACH_DROP} 이면 테이블 DROP 직전에 동기화 잠금을 잡는다 —
    *     일괄 삭제는 이미 잡았다
    */
   private void deleteRowLockedDataset(DatasetResponse dataset, TenantSyncLockTiming syncTiming) {
     Long id = dataset.id();
-
-    // 파이프라인 스텝 출력 데이터셋으로 참조 중인 경우 삭제 불가 (#126)
-    // FK 위반 500 오류를 방지하기 위해 삭제 전 참조 건수를 확인한다.
-    int referencingStepCount = datasetReferenceRepository.countStepsByOutputDataset(id);
-    if (referencingStepCount > 0) {
-      throw new DatasetInUseException(
-          referencingStepCount + "개 파이프라인 스텝이 이 데이터셋을 출력으로 참조하고 있어 삭제할 수 없습니다.");
-    }
 
     // DOCUMENT/FILE 데이터셋은 생성 시 동적 테이블을 만든 적이 없으므로 DROP 을 시도하지 않는다.
     // (오늘은 DROP TABLE IF EXISTS 라 FILE 을 걸러도 무해하지만, 생성/삭제 로직의 대칭성을 위해
@@ -1647,6 +1665,8 @@ public class DatasetService {
    *       된다(#600).
    * </ul>
    *
+   * <p>참조와 별개로, 삭제와 함께 사라지는 AI 검수 대기 항목 수({@code pendingReviewItemCount}, WD-1819)도 싣는다.
+   *
    * @param userId 조회자 — 볼 수 없는 대시보드 이름을 가리는 데 쓴다
    */
   @Transactional(readOnly = true)
@@ -1702,6 +1722,9 @@ public class DatasetService {
     List<DatasetReferencesResponse.TriggerReferenceItem> triggers =
         datasetReferenceRepository.findDatasetChangeTriggers(datasetId);
 
+    // 6. AI 검수 대기 항목(WD-1819) — 삭제하면 함께 지워진다. 자원 참조가 아니라 totalCount 에는 더하지 않는다.
+    int pendingReviewItemCount = reviewItemRepository.countPendingByDataset(datasetId);
+
     int totalCount =
         pipelines.size()
             + dashboards.size()
@@ -1716,6 +1739,7 @@ public class DatasetService {
         hiddenDashboardCount,
         proactiveJobs,
         triggers,
+        pendingReviewItemCount,
         totalCount);
   }
 

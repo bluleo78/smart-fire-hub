@@ -8,6 +8,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 
+import { REVIEW_ITEMS_QUERY_KEY } from '../../../hooks/queries/useReviewItems';
 import { getInvalidationKeys } from './invalidationMap';
 
 /** 도구가 돌려준 키들로 실제 캐시를 무효화해, 어떤 캐시가 낡음 표시를 받았는지 본다 */
@@ -80,6 +81,12 @@ describe('API 연결 도구 무효화 (WD-1557)', () => {
       expect(isInvalidated(LIST)).toBe(true);
       expect(isInvalidated(DETAIL)).toBe(true);
     }
+  });
+});
+
+describe('delete_dataset 무효화 (WD-1819)', () => {
+  it('데이터셋 캐시와 함께 AI 검수 목록을 무효화한다 — 서버가 그 데이터셋의 대기 항목을 지운다', () => {
+    expect(getInvalidationKeys('mcp__firehub__delete_dataset')).toEqual([['datasets'], [REVIEW_ITEMS_QUERY_KEY]]);
   });
 });
 

@@ -143,6 +143,16 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   }
 
   @Override
+  public int countPendingByDataset(long datasetId) {
+    return dsl.fetchCount(T, DATASET_ID.eq(datasetId).and(STATUS.eq("pending")));
+  }
+
+  @Override
+  public int deletePendingByDataset(long datasetId) {
+    return dsl.deleteFrom(T).where(DATASET_ID.eq(datasetId)).and(STATUS.eq("pending")).execute();
+  }
+
+  @Override
   public Optional<String> findDecisionStatus(
       String itemType, String dedupeKey, DatasetVisibility visibility) {
     return dsl.select(STATUS)

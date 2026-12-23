@@ -150,6 +150,8 @@ export function createDatasetReferences(overrides?: Partial<DatasetReferencesRes
     proactiveJobs: [],
     triggers: [],
     totalCount: 0,
+    // 대기 항목은 「쓰는 곳」이 아니라 아래 totalCount 합에 넣지 않는다(WD-1819)
+    pendingReviewItemCount: 0,
     ...overrides,
   };
   return {

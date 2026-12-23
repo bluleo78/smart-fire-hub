@@ -1,5 +1,6 @@
 package com.smartfirehub.graphreview.service;
 
+import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.document.repository.DocumentChunkRepository;
 import com.smartfirehub.document.repository.DocumentFileRepository;
 import com.smartfirehub.global.exception.CodedApiException;
@@ -121,6 +122,8 @@ public class ReviewItemService {
   // 승인의 DB 구간(행 잠금 → 그래프 변경 → 상태 갱신)만 트랜잭션으로 감싼다 — 대상 없음 409 뒤 재확인(ai-agent 호출)은
   // 잠금이 풀린 뒤에 하려는 것이다. 재확인을 트랜잭션 안에서 하면 같은 항목의 거부가 최대 5초 잠금을 기다린다(WD-1695).
   private final TransactionTemplate transactionTemplate;
+  // 등록이 데이터셋 삭제와 겹쳐 고아 항목을 만들지 않게 데이터셋 행을 잠근다(WD-1819).
+  private final DatasetDataWriteLock datasetWriteLock;
 
   /** 없는 항목·볼 수 없는 출처 데이터셋의 항목 — 둘을 구분하지 않는 단일 404 코드. */
   public static final String NOT_FOUND_CODE = "REVIEW_ITEM_NOT_FOUND";
@@ -177,6 +180,10 @@ public class ReviewItemService {
    * <p>제자리에서 고치지 않고 새 id 로 바꾸는 이유: 승인·거부는 id 만 받으므로, 같은 id 의 내용이 바뀌면 검수자가 화면에서 보지 않은 내용을 승인하게 된다. 옛
    * id 의 결정은 404 가 된다. 동시에 재등록되면 늦은 쪽은 지울 행이 없고 등록도 중복으로 무시돼 먼저 등록한 근거가 남는다.
    *
+   * <p>트랜잭션의 첫 문장으로 데이터셋 행을 잠근다(WD-1819). 앞의 권한 확인은 커밋 전인 삭제를 보지 못하므로, 잠금 없이 넣으면
+   * 삭제가 지운 뒤에 고아 항목이 남는다. 순서는 데이터셋 삭제와 같은 「데이터셋 행 → 검수 항목 행」이다 — 삭제는 대기 항목 여러 행을 한 문장으로
+   * 잠그므로, 항목을 하나씩 다루는 쪽이 데이터셋 행을 먼저 잡지 않으면 교착할 수 있다. 삭제가 먼저면 기다렸다가 404 다.
+   *
    * <p>한 트랜잭션으로 묶는다 — RLS 때문에 트랜잭션 밖 조회는 조용히 0행이 될 수 있고, 청크 수가 거짓 0 이면 살아 있는 근거를 버린다.
    */
   private void registerPending(
@@ -190,6 +197,7 @@ public class ReviewItemService {
     String payloadJson = objectMapper.writeValueAsString(payload);
     transactionTemplate.executeWithoutResult(
         status -> {
+          datasetWriteLock.lockForDataWrite(datasetId);
           // 새 근거가 없으면 바꿔 봐야 얻는 것이 없다.
           if (!sourceChunkIds(payload).isEmpty()) {
             repo.findPendingByKey(itemType, dedupeKey, datasetId)
@@ -1057,7 +1065,8 @@ public class ReviewItemService {
    * 근거를 잃은 대기 항목 정리(WD-1764) — 문서를 다시 적재해 빠짐없이 성공한 뒤 ai-agent 가 부른다. {@code chunkIds} 는 그 적재가 시작할 때
    * 읽은 청크 id 전부다. 지금 청크와 다르거나 처리되지 않은 문서가 있으면 아무것도 지우지 않는다.
    *
-   * <p>한 트랜잭션에서 <b>대기 항목 → 문서 상태 → 청크 id</b> 순서로 읽는다. 대기 항목을 먼저 읽어야, 그 뒤에 생긴 청크를 근거로 단 새 항목을 옛 청크
+   * <p>한 트랜잭션에서 먼저 데이터셋 행을 잠그고(등록과 같은 순서 — 삭제와 교착하지 않게, WD-1819),
+   * <b>대기 항목 → 문서 상태 → 청크 id</b> 순서로 읽는다. 대기 항목을 먼저 읽어야, 그 뒤에 생긴 청크를 근거로 단 새 항목을 옛 청크
    * 목록에 대어 「사라짐」으로 보고 지우는 일이 없다. 그사이 승인·거부된 항목은 {@code deletePending} 의 pending 조건이 남긴다.
    */
   public LostEvidenceCleanupResponse cleanupLostEvidence(Long datasetId, List<Long> chunkIds) {
@@ -1067,6 +1076,7 @@ public class ReviewItemService {
     datasetAccessGuard.requireView(datasetId);
     return transactionTemplate.execute(
         status -> {
+          datasetWriteLock.lockForDataWrite(datasetId);
           List<ReviewItemRecord> pending = repo.findPendingByDataset(datasetId);
           if (documentFileRepository.findByDataset(datasetId).stream()
               .anyMatch(file -> !"COMPLETED".equals(file.status()))) {
