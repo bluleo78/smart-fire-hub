@@ -9,8 +9,16 @@
 import { undo } from '@codemirror/commands';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { useEffect } from 'react';
-import { Link, Navigate, type NavigateFunction, Route, Routes, useNavigate } from 'react-router-dom';
+import { type ReactNode, useContext, useEffect, useMemo } from 'react';
+import {
+  Link,
+  Navigate,
+  type NavigateFunction,
+  Route,
+  Routes,
+  UNSAFE_NavigationContext as NavigationContext,
+  useNavigate,
+} from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
@@ -1667,6 +1675,80 @@ describe('저장하지 않은 편집 보호 (WD-1761)', () => {
 
       expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- mine');
       expect(unsaved()).toBeInTheDocument();
+    });
+
+    // 복제 응답은 왔지만 화면은 아직 원본인 틈 — 실제로는 아주 짧아 주소 이동을 붙들어 벌려 놓고 본다
+    describe('복제본 화면으로 바뀌기 전의 틈', () => {
+      /** 안쪽 화면의 앞으로 가는 이동(push)을 gate 가 열릴 때까지 미룬다 */
+      function HeldNavigation({ gate, children }: { gate: ReturnType<typeof createGate>; children: ReactNode }) {
+        const context = useContext(NavigationContext);
+        const value = useMemo(() => {
+          const { navigator } = context;
+          const push: typeof navigator.push = (...args) => void gate.promise.then(() => act(() => navigator.push(...args)));
+          return { ...context, navigator: { ...navigator, push } };
+        }, [context, gate]);
+        return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
+      }
+
+      /** 고치지 않은 공유 쿼리를 복제하고, 화면이 아직 원본일 때 돌려준다 — gate 를 열면 복제본으로 옮긴다 */
+      async function cloneAndHold(extra: Parameters<typeof openShared>[0] = []) {
+        const gate = createGate();
+        const view = await openShared(
+          extra,
+          <HeldNavigation gate={gate}>{queryEditorRoutes(QueryEditorPage)}</HeldNavigation>,
+        );
+        await view.user.click(screen.getByRole('button', { name: '복제' }));
+        await findToast(`복사본을 만들었습니다: ${cloned.name}`);
+        expect(await findTitle(shared.name)).toBeVisible();
+        return { ...view, gate };
+      }
+
+      it('그 틈에 처음 친 글도 미저장으로 표시되고, 나가려 하면 이탈 확인을 띄운다', async () => {
+        const { user, gate } = await cloneAndHold();
+        await edit({ append: ' -- late' });
+        expect(unsaved()).toBeInTheDocument();
+        gate.release();
+        await findTitle(cloned.name);
+
+        // 복제본의 SQL 에 이어 친 것이다 — 원본의 옛 SQL 이 섞이지 않는다
+        expect(await readEditorSql()).toBe('SELECT 1 AS cloned_col -- late');
+        expect(unsaved()).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+        expect(await confirmDialog()).toBeVisible();
+      });
+
+      it('그 틈에 원본의 새 값이 와도 기준본은 복제본이라, 이어 친 글이 복제본 이름·버전으로 저장된다', async () => {
+        let copied = false;
+        const renewed = { ...shared, sqlText: 'SELECT 9 AS owner_col', updatedAt: '2026-01-03T00:00:00' };
+        const put = captureRequests('PUT', '/analytics/queries/2', () => cloned);
+        const { user, gate, queryClient } = await cloneAndHold([
+          put.handler,
+          http.post(`${API}/analytics/queries/3/clone`, () => {
+            copied = true;
+            return HttpResponse.json(cloned);
+          }),
+          http.get(`${API}/analytics/queries/3`, () => HttpResponse.json(copied ? renewed : shared)),
+        ]);
+        await waitFor(() =>
+          expect(queryClient.getQueryData(['analytics', 'queries', 3])).toMatchObject({ sqlText: renewed.sqlText }),
+        );
+        // 새 값이 화면에 닿을 틈을 준다
+        await act(() => sleep(20));
+        expect(await readEditorSql()).toBe('SELECT 1 AS cloned_col');
+        await edit({ append: ' -- late' });
+        gate.release();
+        await findTitle(cloned.name);
+
+        const dialog = await openSaveDialog(user);
+        expect(within(dialog).getByLabelText(/이름/)).toHaveValue(cloned.name);
+        await clickInDialog(user, '저장');
+        await findToast('쿼리가 수정되었습니다.');
+        expect(put.calls[0].body).toMatchObject({
+          name: cloned.name,
+          sqlText: 'SELECT 1 AS cloned_col -- late',
+          expectedUpdatedAt: cloned.updatedAt,
+        });
+      });
     });
   });
 });

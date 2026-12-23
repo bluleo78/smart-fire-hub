@@ -663,7 +663,7 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   const canEdit = isNew || (savedQuery != null && isOwner(savedQuery.createdBy));
   // WD-1331: 「차트로 만들기」는 저장된 SQL 로 차트 빌더를 여므로, 화면의 결과가 저장본과 다른 SQL 로 실행된 것이면 어긋난다.
   // 비교 대상은 편집기의 현재 SQL 이 아니라 화면 결과를 만든 SQL(lastExecutedSql)이다 — 실행(A)→수정(B)→저장(B) 뒤에도
-  // 화면 결과는 A 의 것이고, 남의 공유 쿼리는 markDirty 가 no-op 이라 isDirty 로는 이 어긋남을 알 수 없다.
+  // 화면 결과는 A 의 것이고, 남의 공유 쿼리는 markDirty 가 (복제 직후가 아니면) no-op 이라 isDirty 로는 이 어긋남을 알 수 없다.
   // 목록 「실행」으로 넘어온 결과는 아래 effect 가 저장본을 불러오는 즉시 저장 SQL 로 채운다(null 이면 비교하지 않는다).
   // CodeMirror 는 줄바꿈을 LF 로 정규화하므로 양쪽 모두 CRLF→LF 로 맞춘 뒤 비교한다(공백 trim 은 하지 않는다 — 공백 편집도 변경이다).
   const executedSqlDiffersFromSaved =
@@ -679,10 +679,6 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
     toLf(lastExecutedSql) !== toLf(sql);
   // 「차트로 만들기」를 막을지 — 저장 전(queryId 없음)·저장 안 한 변경(isDirty, 실행 전 편집 포함)·실행한 SQL 이 저장본과 다름 중 하나라도 해당하면 막는다.
   const chartBlocked = !queryId || isDirty || executedSqlDiffersFromSaved;
-  // 저장할 수 없는 사용자는 변경을 추적하지 않는다 — 저장 못 할 「미저장 변경사항」 경고·이탈 확인이 뜨지 않게(WD-196)
-  const markDirty = useCallback(() => {
-    if (canEdit) setIsDirty(true);
-  }, [canEdit]);
   const cloneSavedQuery = useCloneSavedQuery();
   // WD-912: 테이블 목록이 로딩/오류/빈 상태를 구분하도록 조회 상태도 SchemaExplorer 로 넘긴다.
   const {
@@ -713,6 +709,11 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
     cleanSeqRef.current = seq;
     formEditedRef.current = false;
   }, []);
+  // 저장할 수 없는 사용자는 변경을 추적하지 않는다 — 저장 못 할 「미저장 변경사항」 경고·이탈 확인이 뜨지 않게(WD-196).
+  // 기준본이 내 것이면 추적한다(WD-1777) — 복제 직후 화면이 아직 원본(남의 쿼리)일 때 친 글은 이미 내 복제본의 편집이다
+  const markDirty = useCallback(() => {
+    if (canEdit || isOwner(baseQueryRef.current?.createdBy)) setIsDirty(true);
+  }, [canEdit, isOwner]);
   // 마지막 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 저장 창 위에 띄운다
   const [editConflict, setEditConflict] = useState(false);
   // 마지막 렌더의 값 — 실행·저장 응답을 기다린 뒤에는 요청한 때의 클로저가 낡았으므로 여기서 읽는다(WD-1761)
@@ -763,12 +764,13 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   }, [savedQuery, navigationExecutionResult]);
 
   // 조회한 저장본을 화면에 채운다. 저장하지 않은 편집이 있으면 건드리지 않는다(WD-1761) — 기준본도 옛 것 그대로라
-  // 저장하면 편집 충돌로 알린다. 기준본과 쿼리 id 는 견주지 않는다(WD-1777) — 다른 쿼리로 옮기면 본문이 다시 마운트돼
-  // 편집이 없고, 견주면 복제 직후·주소가 바뀌기 전에 도착한 원본 재조회가 고친 SQL 을 덮는다.
+  // 저장하면 편집 충돌로 알린다. 기준본과 다른 쿼리도 채우지 않는다(WD-1777) — 다른 쿼리로 옮기면 본문이 다시 마운트돼
+  // 기준본이 비므로, 어긋나는 것은 복제 직후·주소가 바뀌기 전에 도착한 원본 재조회뿐이다. 채우면 기준본이 원본으로 돌아간다.
   // 편집 상태는 의존성에 넣지 않는다(ref) — 저장 직후 캐시가 아직 옛 값일 때 다시 돌면 옛 내용으로 덮는다.
   useEffect(() => {
     if (!savedQuery || initialSql) return;
     if (hasSqlEdits() || formEditedRef.current) return;
+    if (baseQueryRef.current && baseQueryRef.current.id !== savedQuery.id) return;
     applySavedQuery(savedQuery);
   }, [savedQuery, initialSql, applySavedQuery, hasSqlEdits]);
 
@@ -1029,11 +1031,16 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       toast.success(`복사본을 만들었습니다: ${cloned.name}`);
       // 떠났으면 이동하지 않는다. 남아 있으면 방금 실행한 결과를 복제본에도 둔다(WD-1746)
       if (!isMounted()) return;
-      // 기준본을 바로 복제본으로 바꾼다(WD-1777) — 편집이 없어도, 화면이 바뀌기 전 틈에 친 글이 원본 기준에 묶이지 않게.
-      // 편집 번호는 맞추지 않아야 고친 SQL 을 복제본 조회가 덮지 않는다
-      setBaseline(cloned, cleanSeqRef.current);
-      // markDirty 는 이때 canEdit 이 아직 원본(남의 쿼리) 기준이라 아무 일도 하지 않으므로 직접 표시한다
-      if (hasSqlEdits()) setIsDirty(true);
+      // 기준본을 바로 복제본으로 바꾼다(WD-1777) — 화면이 바뀌기 전 틈에 친 글이 원본 기준에 묶이지 않게.
+      if (hasSqlEdits()) {
+        // 편집 번호는 맞추지 않아야 고친 SQL 을 복제본 조회가 덮지 않는다.
+        // 원본일 때 고친 것은 표시하지 않았으므로 여기서 표시한다
+        setBaseline(cloned, cleanSeqRef.current);
+        setIsDirty(true);
+      } else {
+        // 편집기도 함께 바꾼다 — 그사이 작성자가 원본을 고쳤으면 화면의 옛 SQL 에 이어 친 글이 복제본의 새 SQL 을 덮는다
+        applySavedQuery(cloned);
+      }
       onCreated(cloned.id);
       navigate(`/analytics/queries/${cloned.id}`);
     } catch (error) {
