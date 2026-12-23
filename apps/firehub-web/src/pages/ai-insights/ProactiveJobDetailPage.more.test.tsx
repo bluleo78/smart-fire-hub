@@ -34,6 +34,7 @@ import {
   goBack,
   jobDetailHandlers,
   modeRadio,
+  moveTo,
   nameBox,
   newJobHandlers,
   pressTabInOneRender,
@@ -2007,14 +2008,6 @@ describe('작업 상세 — 토스트 버튼은 누르는 순간의 주소를 �
   async function settleToast(message: string) {
     await waitFor(() => expect(screen.queryByText(message)).not.toBeInTheDocument());
     await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
-  }
-
-  /** 앱 안 이동(히스토리 push) — 토스트는 남는다 */
-  async function moveTo(url: string) {
-    await act(async () => {
-      window.history.pushState({}, '', url);
-      window.dispatchEvent(new PopStateEvent('popstate'));
-    });
   }
 
   it.each(CASES)('「%s」를 실행 이력 탭에서 누르면 이력이 늘지 않고 뒤로 한 번에 앞 화면으로 간다', async (button, { message, respond }) => {

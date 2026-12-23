@@ -84,6 +84,14 @@ export async function goBack(): Promise<void> {
   });
 }
 
+/** 앱 안 이동(히스토리 push) — 토스트는 남는다 */
+export async function moveTo(url: string) {
+  await act(async () => {
+    window.history.pushState({}, '', url);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+}
+
 /** 스마트 작업 목록 조회(GET /proactive/jobs)를 돌려주는 핸들러 — 응답은 호출 때마다 respond 가 만든다 */
 export function jobsListHandler(respond: () => Response | Promise<Response>): RequestHandler {
   return http.get(`${PROACTIVE}/jobs`, () => respond());

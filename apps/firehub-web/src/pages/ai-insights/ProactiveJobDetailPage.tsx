@@ -43,6 +43,7 @@ import { JobExecutionStatusLine, type JobExecutionView } from './components/JobE
 import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
+import { JOB_TABS, jobPath, type JobTab, jobTabUrl, moveStrandedTabFocus, NEW_JOB_TABS, tabInUrl, useOpenJobTab } from './job-tab-nav';
 import { navLocationKey } from './nav-location';
 import JobExecutionsTab from './tabs/JobExecutionsTab';
 import JobMonitoringTab from './tabs/JobMonitoringTab';
@@ -52,34 +53,6 @@ import JobOverviewTab from './tabs/JobOverviewTab';
 interface ReportPrefillState {
   name?: string;
   prompt?: string;
-}
-
-// 상세 페이지가 ?tab= 으로 받아들이는 탭 목록 — 렌더마다 배열을 새로 만들지 않도록 모듈 상수로 둔다 (WD-871)
-const NEW_JOB_TABS = ['overview', 'monitoring'] as const;
-const JOB_TABS = [...NEW_JOB_TABS, 'executions'] as const;
-type JobTab = (typeof JOB_TABS)[number];
-
-/** 작업 상세의 경로 — 탭 주소 만들기와 「지금 그 작업에 있는가」 비교가 같은 값을 쓴다 (WD-1779) */
-function jobPath(jobId: number): string {
-  return `/ai-insights/jobs/${jobId}`;
-}
-
-/** 작업 상세의 탭 주소 — 화면을 떠난 뒤에도 그 작업으로 갈 수 있게 절대 경로로 만든다 (WD-1779) */
-function jobTabUrl(jobId: number, tab: JobTab): string {
-  return `${jobPath(jobId)}?tab=${tab}`;
-}
-
-/** 지금 브라우저 주소의 탭 — 렌더 때 값이 옛 것일 수 있는 이벤트 처리기에서 쓴다 (WD-1768·WD-1779) */
-function tabInUrl<T extends string>(tabs: readonly T[]) {
-  return resolveTabParam(new URLSearchParams(window.location.search).get('tab'), tabs, 'overview' as T);
-}
-
-/**
- * 지금 브라우저가 그 작업의 그 탭에 있는가 — 토스트 버튼은 띄운 뒤 탭·작업·화면이 바뀐 다음에도 눌리므로
- * 렌더 때 값이 아니라 누르는 순간의 주소를 본다 (WD-1779)
- */
-function isAtJobTab(jobId: number, tab: JobTab): boolean {
-  return navLocationKey() === jobPath(jobId) && tabInUrl(JOB_TABS) === tab;
 }
 
 /**
@@ -98,31 +71,12 @@ function ignoreReturnedFocus(tab: JobTab, tabs: readonly JobTab[]) {
   };
 }
 
-/**
- * 누른 토스트가 포커스를 놓게 해 되돌리기(sonner)를 화면을 옮기기 전에 끝낸다 — 나중에 되돌리면 그사이 사용자나 화면이
- * 옮긴 포커스를 옛 자리로 가져간다. macOS WebKit 은 누른 버튼 대신 감싼 토스트에 포커스를 주므로 버튼이 아니라
- * 지금 포커스를 가진 요소를 놓는다 (WD-1779)
- */
-function releaseToastFocus() {
-  const focused = document.activeElement as HTMLElement | null;
-  // 스크린리더처럼 포커스를 토스트로 옮기지 않고 누르면 되돌릴 것이 없다 — 다른 곳의 포커스를 body 로 떨어뜨리지 않는다
-  if (focused?.closest('[data-sonner-toaster]')) focused.blur();
-}
-
-/**
- * 고르지 않은 탭에 남은 포커스를 고른 탭으로 옮긴다 — 남으면 화살표 키가 탭을 건너뛴다.
- * 탭 목록 밖에 있는 포커스는 사용자가 옮긴 것일 수 있어 건드리지 않는다 (WD-1779)
- */
-function moveStrandedTabFocus(tabList: HTMLElement | null) {
-  const focused = document.activeElement;
-  if (!tabList?.contains(focused) || focused?.getAttribute('aria-selected') === 'true') return;
-  tabList.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
-}
-
 export default function ProactiveJobDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const location = useLocation();
+  // 토스트 버튼의 이동 — 지금 화면의 이탈 확인을 거친다 (WD-1799)
+  const openJobTab = useOpenJobTab();
   const [searchParams, setSearchParams] = useSearchParams();
   const isNew = !id || id === 'new';
   // 공백(`%20`)·`0` 은 `Number()` 가 0 이라 `Number.isFinite` 를 통과해 이름 `-` 인 유령 상세와
@@ -670,16 +624,8 @@ export default function ProactiveJobDetailPage() {
 
   const handleExecute = () => {
     if (!job) return;
-    // 「결과 보기」·「실행 이력」 공통 — 이미 그 자리면 이력을 쌓지 않아 뒤로 가기 한 번이 앞 화면으로 간다 (WD-1779)
-    const openExecutions = () => {
-      releaseToastFocus();
-      if (isAtJobTab(job.id, 'executions')) {
-        // 탭이 바뀌지 않아 위 effect 가 돌지 않는다 — 토스트가 옛 탭으로 되돌린 포커스를 여기서 옮긴다
-        moveStrandedTabFocus(tabListRef.current);
-        return;
-      }
-      navigate(jobTabUrl(job.id, 'executions'));
-    };
+    // 「결과 보기」·「실행 이력」 공통
+    const openExecutions = () => openJobTab(job.id, 'executions');
     executeMutation.mutate(jobId, {
       onSuccess: (res) => {
         // 성공 응답의 실행 id 로 줄을 바로 옮긴다 — 재조회·폴링이 오기 전에도 새 실행이 보이고,
@@ -719,15 +665,8 @@ export default function ProactiveJobDetailPage() {
         id: `clone-blocked-${sourceId}`,
         action: {
           label: '편집',
-          // 토스트는 탭·작업·화면이 바뀐 뒤에도(옛 화면이 사라진 뒤에도) 눌리므로 화면 상태를 직접 바꾸지 않고
-          // 이동 state 로 넘긴다. 이미 그 개요면 이력을 쌓지 않는다 (WD-1779)
-          onClick: () => {
-            releaseToastFocus();
-            navigate(jobTabUrl(sourceId, 'overview'), {
-              state: { startEditing: true },
-              replace: isAtJobTab(sourceId, 'overview'),
-            });
-          },
+          // 토스트는 탭·작업·화면이 바뀐 뒤에도(옛 화면이 사라진 뒤에도) 눌리므로 화면 상태를 직접 바꾸지 않는다 (WD-1779)
+          onClick: () => openJobTab(sourceId, 'overview', { startEditing: true }),
         },
       });
       return;
