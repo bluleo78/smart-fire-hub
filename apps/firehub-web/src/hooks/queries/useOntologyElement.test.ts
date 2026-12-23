@@ -14,7 +14,7 @@ import type { OntologySchema } from '@/types/ontology';
 
 import { createDraftOntologySummary } from '../../../e2e/factories/mapping.factory';
 import { useAutosaveText } from '../../pages/admin/components/model-editor/useAutosaveText';
-import { useOntologyElementMutations } from './useOntologyElement';
+import { type ReleaseCell, useOntologyElementMutations } from './useOntologyElement';
 
 vi.mock('@/api/ontology-element', () => ({
   ontologyElementApi: {
@@ -738,9 +738,9 @@ describe('useOntologyElementMutations — 칸별 실패(WD-1734)', () => {
     vi.resetAllMocks();
   });
 
-  const entity = (patch: Record<string, unknown> = {}) => ({
+  const entity = (patch: Record<string, unknown> = {}, schemaVersion = 4) => ({
     data: {
-      schemaVersion: 4,
+      schemaVersion,
       entityType: { id: 1, type: '건물', description: '', naming: '', resolution: 'exact', properties: [], ...patch },
     },
   });
@@ -1174,5 +1174,607 @@ describe('useOntologyElementMutations — 칸별 실패(WD-1734)', () => {
     });
     expect(release).toHaveBeenCalledWith('unmounted');
     vi.useRealTimers();
+  });
+
+  // 겹쳐 보낸 저장의 응답이 보낸 순서와 다르게 도착해도 캐시에는 마지막 값이 남아야 한다
+  describe('늦게 온 옛 응답(WD-1750)', () => {
+    const cachedSchema = (queryClient: QueryClient) => queryClient.getQueryData<OntologySchema>(QUERY_KEY)!;
+
+    it('같은 칸의 나중 저장이 끝난 뒤 온 옛 응답은 캐시를 옛 값으로 바꾸지 않는다', async () => {
+      const { queryClient, result } = setup();
+      const older = deferred();
+      const newer = deferred();
+      vi.mocked(ontologyElementApi.updateEntityType)
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise);
+      const first = start(() => result.current.updateEntityType(1, { type: 'A' }));
+      const second = start(() => result.current.updateEntityType(1, { type: 'B' }));
+      await settle(() => newer.resolve(entity({ type: 'B' }, 5)), second);
+      await settle(() => older.resolve(entity({ type: 'A' }, 4)), first);
+
+      expect(cachedSchema(queryClient).entities[0].type).toBe('B');
+      expect(cachedSchema(queryClient).schemaVersion).toBe(5);
+      expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+      expect(result.current.saveState).toBe('saved');
+    });
+
+    it('다른 칸의 저장이 먼저 끝난 뒤 온 옛 응답은 그 칸을 되돌리지 않는다', async () => {
+      const { queryClient, result } = setup();
+      const type = deferred();
+      const description = deferred();
+      vi.mocked(ontologyElementApi.updateEntityType)
+        .mockReturnValueOnce(type.promise)
+        .mockReturnValueOnce(description.promise);
+      const first = start(() => result.current.updateEntityType(1, { type: 'A' }));
+      const second = start(() => result.current.updateEntityType(1, { description: 'D' }));
+      await settle(() => description.resolve(entity({ type: 'A', description: 'D' }, 5)), second);
+      await settle(() => type.resolve(entity({ type: 'A', description: '' }, 4)), first);
+
+      expect(cachedSchema(queryClient).entities[0]).toMatchObject({ type: 'A', description: 'D' });
+      expect(cachedSchema(queryClient).schemaVersion).toBe(5);
+    });
+
+    const property = { id: 9, name: '층수' };
+    const relation = { id: 10, subject: '건물', relation: '보유', object: '건물', description: '' };
+
+    it('먼저 온 응답에 이미 든 속성은 늦은 추가 응답으로 두 줄이 되지 않는다', async () => {
+      const { queryClient, result } = setup();
+      const added = deferred();
+      const updated = deferred();
+      vi.mocked(ontologyElementApi.addProperty).mockReturnValue(added.promise);
+      vi.mocked(ontologyElementApi.updateEntityType).mockReturnValue(updated.promise);
+      const adding = start(() => result.current.addProperty(1, { name: '층수' } as never));
+      const saving = start(() => result.current.updateEntityType(1, { description: '설명' }));
+      await settle(() => updated.resolve(entity({ description: '설명', properties: [property] }, 5)), saving);
+      await settle(() => added.resolve({ data: { schemaVersion: 4, property } }), adding);
+
+      expect(cachedSchema(queryClient).entities[0].properties).toHaveLength(1);
+      expect(cachedSchema(queryClient).schemaVersion).toBe(5);
+    });
+
+    it('캐시보다 낮은 버전의 추가 응답은 다시 받는다 — 그사이 지워진 요소가 되살아난 채 남지 않게', async () => {
+      const { queryClient, result } = setup();
+      queryClient.setQueryData<OntologySchema>(QUERY_KEY, { ...baseSchema(), schemaVersion: 6 });
+      vi.mocked(ontologyElementApi.addProperty).mockResolvedValue({ data: { schemaVersion: 4, property } } as never);
+      await act(async () => {
+        await result.current.addProperty(1, { name: '층수' } as never);
+      });
+
+      expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    });
+
+    it.each([
+      [
+        '타입',
+        (m: Mutations) => m.addEntityType({ type: 'B', description: '', naming: '', resolution: 'exact' }),
+        () => vi.mocked(ontologyElementApi.addEntityType).mockResolvedValue(addedType as never),
+        (s: OntologySchema) => s.entities.filter((e) => e.id === 2),
+      ],
+      [
+        '관계',
+        (m: Mutations) => m.addRelation({ subjectTypeId: 1, relation: '보유', objectTypeId: 1, description: '' }),
+        () =>
+          vi.mocked(ontologyElementApi.addRelation).mockResolvedValue({ data: { schemaVersion: 4, relation } } as never),
+        (s: OntologySchema) => s.relations,
+      ],
+    ])('다시 받은 스키마에 이미 있으면 늦은 %s 추가 응답으로 두 줄이 되지 않는다', async (_name, add, respond, rows) => {
+      const { queryClient, result } = setup();
+      // 추가 응답보다 먼저, 그 요소를 담은 더 새 스키마가 캐시에 들어와 있다
+      queryClient.setQueryData<OntologySchema>(QUERY_KEY, {
+        ...baseSchema(),
+        schemaVersion: 5,
+        entities: [...baseSchema().entities, addedType.data.entityType as never],
+        relations: [relation],
+      });
+      respond();
+      await act(async () => {
+        await add(result.current);
+      });
+
+      expect(rows(cachedSchema(queryClient))).toHaveLength(1);
+      expect(cachedSchema(queryClient).schemaVersion).toBe(5);
+    });
+
+    // 서버가 B 를 먼저 처리하면 옛 요청 A 의 응답 버전이 더 높다 — 버전으로는 못 가려 보낸 순서(isStale)로 가른다
+    it('서버가 나중 요청을 먼저 처리해 옛 응답의 버전이 더 높아도 캐시는 나중 값이고 다시 받는다', async () => {
+      const { queryClient, result } = setup();
+      const older = deferred();
+      const newer = deferred();
+      vi.mocked(ontologyElementApi.updateEntityType)
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise);
+      const first = start(() => result.current.updateEntityType(1, { type: 'A' }));
+      const second = start(() => result.current.updateEntityType(1, { type: 'B' }));
+      await settle(() => newer.resolve(entity({ type: 'B' }, 4)), second);
+      expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(false);
+      await settle(() => older.resolve(entity({ type: 'A' }, 5)), first);
+
+      expect(cachedSchema(queryClient).entities[0].type).toBe('B');
+      expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    });
+
+    it.each([
+      [
+        'patchDomain',
+        (m: Mutations) => m.patchDomain({ domain: '옛 도메인' }),
+        () => vi.mocked(ontologyElementApi.patchDomain).mockResolvedValue({ data: { schemaVersion: 4 } } as never),
+        (s: OntologySchema) => s.domain,
+      ],
+      [
+        'updateProperty',
+        (m: Mutations) => m.updateProperty(1, 9, { name: '옛 속성' }),
+        () =>
+          vi.mocked(ontologyElementApi.updateProperty).mockResolvedValue({
+            data: { schemaVersion: 4, property: { ...property, name: '옛 속성' } },
+          } as never),
+        (s: OntologySchema) => s.entities[0].properties[0].name,
+      ],
+      [
+        'updateRelation',
+        (m: Mutations) => m.updateRelation(10, { relation: '옛 관계' }),
+        () =>
+          vi.mocked(ontologyElementApi.updateRelation).mockResolvedValue({
+            data: { schemaVersion: 4, relation: { ...relation, relation: '옛 관계' } },
+          } as never),
+        (s: OntologySchema) => s.relations[0].relation,
+      ],
+    ])('캐시보다 낮은 버전의 %s 응답은 캐시 값을 바꾸지 않는다', async (_name, save, respond, read) => {
+      const { queryClient, result } = setup();
+      queryClient.setQueryData<OntologySchema>(QUERY_KEY, {
+        ...baseSchema(),
+        schemaVersion: 5,
+        entities: [{ ...baseSchema().entities[0], properties: [property as never] }],
+        relations: [relation],
+      });
+      const before = read(cachedSchema(queryClient));
+      respond();
+      await act(async () => {
+        await save(result.current);
+      });
+
+      expect(read(cachedSchema(queryClient))).toBe(before);
+      expect(cachedSchema(queryClient).schemaVersion).toBe(5);
+    });
+  });
+
+  // 버전만 낮은 응답은 다른 요소의 새 응답이 먼저 온 것일 수 있다 — 이 요청이 바꾼 칸은 캐시에 아직 없으니 그 칸만 옮긴다
+  describe('버전만 낮은 수정 응답(WD-1750)', () => {
+    const cell = { id: 9, name: '층수', description: '새 설명', dataType: 'number', unit: null };
+    const link = { id: 10, subject: '건물', relation: '보유', object: '건물', description: '새 설명' };
+    it.each([
+      [
+        'patchDomain',
+        (m: Mutations) => m.patchDomain({ domain: '새 도메인', expected: { domain: '화재 안전' } }),
+        () => vi.mocked(ontologyElementApi.patchDomain).mockResolvedValue({ data: { schemaVersion: 4 } } as never),
+        { domain: '새 도메인' },
+      ],
+      [
+        'updateEntityType',
+        (m: Mutations) => m.updateEntityType(1, { type: '빌딩', expected: { type: '건물' } }),
+        () => vi.mocked(ontologyElementApi.updateEntityType).mockResolvedValue(entity({ type: '빌딩' }) as never),
+        // 이름이 바뀌면 관계가 표시하는 이름도 따라간다
+        {
+          entities: [{ type: '빌딩', description: '새 설명', properties: [cell] }],
+          relations: [{ ...link, subject: '빌딩', object: '빌딩' }],
+        },
+      ],
+      [
+        'updateProperty',
+        (m: Mutations) => m.updateProperty(1, 9, { name: '높이', expected: { name: '층수' } }),
+        () =>
+          vi.mocked(ontologyElementApi.updateProperty).mockResolvedValue({
+            data: { schemaVersion: 4, property: { ...cell, name: '높이', description: '옛 설명' } },
+          } as never),
+        { entities: [{ type: '건물', description: '새 설명', properties: [{ ...cell, name: '높이' }] }] },
+      ],
+      [
+        'updateRelation',
+        (m: Mutations) => m.updateRelation(10, { relation: '포함', expected: { relation: '보유' } }),
+        () =>
+          vi.mocked(ontologyElementApi.updateRelation).mockResolvedValue({
+            data: { schemaVersion: 4, relation: { ...link, relation: '포함', description: '옛 설명' } },
+          } as never),
+        { relations: [{ ...link, relation: '포함' }] },
+      ],
+    ])('%s 응답은 바꾼 칸만 캐시에 옮기고 다른 새 값은 두며 다시 받는다', async (_name, save, respond, expected) => {
+      const { queryClient, result } = setup();
+      queryClient.setQueryData<OntologySchema>(QUERY_KEY, {
+        ...baseSchema(),
+        schemaVersion: 5,
+        entities: [{ ...baseSchema().entities[0], description: '새 설명', properties: [cell as never] }],
+        relations: [link],
+      });
+      respond();
+      await act(async () => {
+        await save(result.current);
+      });
+
+      expect(queryClient.getQueryData(QUERY_KEY)).toMatchObject({ ...expected, schemaVersion: 5 });
+      expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    });
+  });
+
+  // 캐시 값이 기준값과 다르면 재조회가 더 새 값을 담아 온 것일 수 있다 — 늦은 내 응답으로 덮지 않고 다시 받는다
+  it('버전만 낮은 응답이어도 캐시에 기준값이 아닌 더 새 값이 있으면 그대로 둔다(WD-1750)', async () => {
+    const { queryClient, result } = setup();
+    const newer = { ...baseSchema(), schemaVersion: 5, entities: [{ ...baseSchema().entities[0], type: '남의 이름' }] };
+    queryClient.setQueryData<OntologySchema>(QUERY_KEY, newer);
+    vi.mocked(ontologyElementApi.updateEntityType).mockResolvedValue(entity({ type: '빌딩' }) as never);
+    await act(async () => {
+      await result.current.updateEntityType(1, { type: '빌딩', expected: { type: '건물' } });
+    });
+
+    expect(queryClient.getQueryData(QUERY_KEY)).toEqual(newer);
+    expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+  });
+
+  // 단위가 없으면 캐시는 null 이고 입력 칸의 기준값은 빈 문자열이다 — 같은 값으로 본다
+  it('버전만 낮은 응답의 단위는 캐시가 null 이고 기준값이 빈 문자열이어도 옮긴다(WD-1750)', async () => {
+    const { queryClient, result } = setup();
+    const height = { id: 9, name: '높이', description: '', dataType: 'number' as const, unit: null };
+    queryClient.setQueryData<OntologySchema>(QUERY_KEY, {
+      ...baseSchema(),
+      schemaVersion: 5,
+      entities: [{ ...baseSchema().entities[0], properties: [height] }],
+    });
+    vi.mocked(ontologyElementApi.updateProperty).mockResolvedValue({
+      data: { schemaVersion: 4, property: { ...height, unit: 'm' } },
+    } as never);
+    await act(async () => {
+      await result.current.updateProperty(1, 9, { unit: 'm', expected: { unit: '' } });
+    });
+
+    expect(queryClient.getQueryData<OntologySchema>(QUERY_KEY)?.entities[0].properties[0].unit).toBe('m');
+  });
+
+  // 「재시도」가 나간 사이 되돌린 값은, 그 재시도가 성공한 뒤에만 그리고 그 칸에 더 새 요청이 없을 때만 다시 보낸다
+  describe('되돌린 값 다시 저장(WD-1750)', () => {
+    /** 503 → 「재시도」 보류 상태에서 입력을 되돌린다. restore 는 입력 칸이 넘기는 「되돌린 값 저장」이다 */
+    async function revertDuringRetry(retried: ReturnType<typeof deferred>, ...rest: ReturnType<typeof deferred>[]) {
+      const { result } = setup();
+      const api = vi.mocked(ontologyElementApi.updateEntityType);
+      api.mockRejectedValueOnce(makeAxiosError(503)).mockReturnValueOnce(retried.promise);
+      for (const next of rest) api.mockReturnValueOnce(next.promise);
+      let release: ReleaseCell | undefined;
+      await act(async () => {
+        await result.current.updateEntityType(1, { type: 'X' }, { onClaim: (r) => (release = r) });
+      });
+      await clickRetry(result);
+      const restore = vi.fn();
+      act(() => release!('reverted', restore));
+      return { result, restore };
+    }
+
+    it('되돌린 요청이 성공하면 되돌린 값을 한 번 보낸다', async () => {
+      const retried = deferred();
+      const { restore } = await revertDuringRetry(retried);
+      expect(restore).not.toHaveBeenCalled();
+      await act(async () => retried.resolve(entity({ type: 'X' })));
+
+      expect(restore).toHaveBeenCalledTimes(1);
+    });
+
+    it('되돌린 뒤 새 값을 저장했으면 재시도 성공이 되돌린 값을 보내지 않는다', async () => {
+      const retried = deferred();
+      const newer = deferred();
+      const { result, restore } = await revertDuringRetry(retried, newer);
+      const saving = start(() => result.current.updateEntityType(1, { type: 'Y' }));
+      await act(async () => retried.resolve(entity({ type: 'X' })));
+      await settle(() => newer.resolve(entity({ type: 'Y' }, 5)), saving);
+
+      expect(restore).not.toHaveBeenCalled();
+    });
+
+    it('되돌린 요청이 실패하면 되돌린 값을 보내지 않는다', async () => {
+      const retried = deferred();
+      const { restore } = await revertDuringRetry(retried);
+      await act(async () => retried.reject(makeAxiosError(503)));
+
+      expect(restore).not.toHaveBeenCalled();
+    });
+  });
+
+  // 앞 저장이 나가 있는 사이 낸 저장은 앞 저장의 값을 기준값으로 싣는다 — 앞 저장이 실패하면 그 409 는 남의 편집이 아니다
+  describe('실패한 앞 저장의 거짓 충돌(WD-1750)', () => {
+    const conflict = () => makeAxiosError(409, 'EDIT_CONFLICT');
+    const saved = { data: { schemaVersion: 4, property: { id: 9, name: '층수', dataType: 'text' } } };
+
+    /** 자료형을 number → date → text → number 순으로 count 번까지 겹쳐 저장한다. calls 는 요청별 지연 응답이다 */
+    function saveTypes(result: { current: Mutations }, count: number) {
+      const types = ['number', 'date', 'text', 'number'] as const;
+      const calls = Array.from({ length: count }, () => deferred());
+      const api = vi.mocked(ontologyElementApi.updateProperty);
+      for (const call of calls) api.mockReturnValueOnce(call.promise);
+      const saving = calls.map((_call, i) =>
+        start(() =>
+          result.current.updateProperty(1, 9, { dataType: types[i + 1], expected: { dataType: types[i] } }),
+        ),
+      );
+      return { calls, saving, api };
+    }
+    const sentExpected = (n: number) => vi.mocked(ontologyElementApi.updateProperty).mock.calls[n][3].expected;
+
+    it('앞 저장이 503 으로 실패한 뒤 저장의 거짓 409 는 앞 저장의 기준값으로 다시 보낸다', async () => {
+      const { result } = setup();
+      const { calls, saving, api } = saveTypes(result, 2);
+      api.mockResolvedValueOnce(saved as never);
+      await act(async () => calls[1].reject(conflict()));
+      await settle(() => calls[0].reject(makeAxiosError(503)), ...saving);
+
+      expect(api).toHaveBeenCalledTimes(3);
+      expect(sentExpected(2)).toEqual({ dataType: 'number' });
+      expect(result.current.editConflict).toBeNull();
+      expect(result.current.saveState).toBe('saved');
+      expect(result.current.canRetry).toBe(false);
+    });
+
+    it('앞 저장이 진짜 충돌이면 다시 보내지 않고 충돌 창을 연다', async () => {
+      const { result } = setup();
+      const { calls, saving, api } = saveTypes(result, 2);
+      await act(async () => calls[1].reject(conflict()));
+      await settle(() => calls[0].reject(conflict()), ...saving);
+
+      expect(api).toHaveBeenCalledTimes(2);
+      expect(result.current.editConflict).not.toBeNull();
+    });
+
+    it('다시 보낸 것도 409 면 충돌 창을 연다', async () => {
+      const { result } = setup();
+      const { calls, saving, api } = saveTypes(result, 2);
+      api.mockRejectedValueOnce(conflict());
+      await act(async () => calls[1].reject(conflict()));
+      await settle(() => calls[0].reject(makeAxiosError(503)), ...saving);
+
+      expect(api).toHaveBeenCalledTimes(3);
+      expect(result.current.editConflict).not.toBeNull();
+    });
+
+    // 셋이 겹쳐 가운데가 먼저 실패하면, 첫 저장의 성패를 알아야 마지막 저장의 기준값을 정할 수 있다
+    it('가운데 저장이 먼저 실패해도 아직 나가 있는 첫 저장의 결과를 기다려 기준값을 정한다', async () => {
+      const { result } = setup();
+      const { calls, saving, api } = saveTypes(result, 3);
+      api.mockResolvedValueOnce(saved as never);
+      await act(async () => calls[1].reject(makeAxiosError(503)));
+      await act(async () => calls[2].reject(conflict()));
+      expect(api).toHaveBeenCalledTimes(3);
+      await settle(() => calls[0].resolve(saved), ...saving);
+
+      expect(api).toHaveBeenCalledTimes(4);
+      expect(sentExpected(3)).toEqual({ dataType: 'date' });
+      expect(result.current.editConflict).toBeNull();
+    });
+
+    it('다시 보내 저장된 응답의 버전이 캐시보다 낮아도 저장된 값이 캐시에 든다', async () => {
+      const { queryClient, result } = setup();
+      const { calls, saving, api } = saveTypes(result, 2);
+      await act(async () => calls[1].reject(conflict()));
+      // 다른 요소의 새 응답이 먼저 캐시에 들어왔다
+      queryClient.setQueryData<OntologySchema>(QUERY_KEY, {
+        ...baseSchema(),
+        schemaVersion: 9,
+        entities: [{ ...baseSchema().entities[0], properties: [{ id: 9, name: '층수', dataType: 'number' } as never] }],
+      });
+      api.mockResolvedValueOnce({
+        data: { schemaVersion: 8, property: { id: 9, name: '층수', dataType: 'text' } },
+      } as never);
+      await settle(() => calls[0].reject(makeAxiosError(503)), ...saving);
+
+      expect(sentExpected(2)).toEqual({ dataType: 'number' });
+      expect(queryClient.getQueryData<OntologySchema>(QUERY_KEY)!.entities[0].properties[0].dataType).toBe('text');
+    });
+
+    // 마지막 요청이 먼저 실패한 뒤 낸 저장도, 같은 값을 보내며 아직 나가 있는 앞 저장에 기댄 것이다
+    it('마지막 저장이 먼저 실패한 뒤 낸 저장은 아직 나가 있는 앞 저장을 기다려 그 기준값으로 다시 보낸다', async () => {
+      const { result } = setup();
+      const { calls, saving, api } = saveTypes(result, 2);
+      await settle(() => calls[1].reject(makeAxiosError(503)), saving[1]);
+      const last = deferred();
+      api.mockReturnValueOnce(last.promise).mockResolvedValueOnce(saved as never);
+      // 입력 칸의 기준값은 실패한 저장의 기준값(date)으로 내려와 있다
+      const lastSaving = start(() =>
+        result.current.updateProperty(1, 9, { dataType: 'number', expected: { dataType: 'date' } }),
+      );
+      await act(async () => last.reject(conflict()));
+      await settle(() => calls[0].reject(makeAxiosError(503)), saving[0], lastSaving);
+
+      expect(api).toHaveBeenCalledTimes(4);
+      expect(sentExpected(3)).toEqual({ dataType: 'number' });
+      expect(result.current.editConflict).toBeNull();
+      expect(result.current.saveState).toBe('saved');
+    });
+
+    /** number → date 저장이 503 → 「재시도」 보류 → 그 사이 text 저장(기준값은 number)이 나간 상태 */
+    async function saveDuringRetry() {
+      const { result } = setup();
+      const api = vi.mocked(ontologyElementApi.updateProperty);
+      const retried = deferred();
+      const later = deferred();
+      api
+        .mockRejectedValueOnce(makeAxiosError(503))
+        .mockReturnValueOnce(retried.promise)
+        .mockReturnValueOnce(later.promise);
+      await act(async () => {
+        await result.current.updateProperty(1, 9, { dataType: 'date', expected: { dataType: 'number' } });
+      });
+      await clickRetry(result);
+      const saving = start(() =>
+        result.current.updateProperty(1, 9, { dataType: 'text', expected: { dataType: 'number' } }),
+      );
+      return { result, api, retried, later, saving };
+    }
+
+    it.each([
+      ['재시도', false],
+      ['409', true],
+    ])('재시도가 나간 사이 낸 새 값의 거짓 409 는 재시도가 저장한 값을 기준으로 다시 보낸다(%s 응답이 먼저)', async (_name, conflictFirst) => {
+      const { result, api, retried, later, saving } = await saveDuringRetry();
+      api.mockResolvedValueOnce(saved as never);
+      if (conflictFirst) await act(async () => later.reject(conflict()));
+      await act(async () => retried.resolve(saved));
+      if (!conflictFirst) await act(async () => later.reject(conflict()));
+      await act(async () => {
+        await saving;
+      });
+
+      expect(api).toHaveBeenCalledTimes(4);
+      expect(api.mock.calls[3][3]).toEqual({ dataType: 'text', expected: { dataType: 'date' } });
+      expect(result.current.editConflict).toBeNull();
+      expect(result.current.saveState).toBe('saved');
+    });
+
+    it('재시도가 저장된 뒤 남이 또 바꿨으면 한 번만 다시 보내고 충돌 창을 연다', async () => {
+      const { result, api, retried, later, saving } = await saveDuringRetry();
+      api.mockRejectedValueOnce(conflict());
+      await act(async () => retried.resolve(saved));
+      await settle(() => later.reject(conflict()), saving);
+
+      expect(api).toHaveBeenCalledTimes(4);
+      expect(result.current.editConflict).not.toBeNull();
+    });
+
+    it.each([503, 409])('재시도가 %s 로 실패했으면 새 값의 409 는 다시 보내지 않고 충돌 창을 연다', async (status) => {
+      const { result, api, retried, later, saving } = await saveDuringRetry();
+      await act(async () => retried.reject(status === 409 ? conflict() : makeAxiosError(status)));
+      await settle(() => later.reject(conflict()), saving);
+
+      expect(api).toHaveBeenCalledTimes(3);
+      expect(result.current.editConflict).not.toBeNull();
+    });
+
+    // 「덮어쓰기」는 기준값 없이 나가므로 그 409 는 다시 보내지 않는다
+    it('기준값이 없는 덮어쓰기의 409 는 다시 보내지 않는다', async () => {
+      const { result } = setup();
+      const { calls, saving, api } = saveTypes(result, 2);
+      await act(async () => calls[1].reject(conflict()));
+      await settle(() => calls[0].reject(conflict()), ...saving);
+      api.mockRejectedValueOnce(conflict());
+      await act(async () => {
+        await result.current.overwriteConflict();
+      });
+
+      expect(api).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  // 충돌 창 닫기·404 로 버리는 고른 값은, 그 칸의 마지막 요청일 때만 서버 값으로 되돌린다
+  describe('고른 값 되돌리기(WD-1750)', () => {
+    /** 입력 칸처럼 값을 들고 저장하는 선택 상자의 인자 */
+    const picker = (onRejected: () => void) => ({ onClaim: () => undefined, onRejected });
+    const conflict = () => makeAxiosError(409, 'EDIT_CONFLICT');
+
+    it('충돌 창을 닫을 때 더 새 저장이 나가 있으면 그 값을 되돌리지 않는다', async () => {
+      const { result } = setup();
+      const newer = deferred();
+      vi.mocked(ontologyElementApi.updateEntityType)
+        .mockRejectedValueOnce(conflict())
+        .mockReturnValueOnce(newer.promise);
+      const older = vi.fn();
+      const latest = vi.fn();
+      await act(async () => {
+        await result.current.updateEntityType(1, { type: 'A', expected: { type: '건물' } }, picker(older));
+      });
+      expect(result.current.editConflict).not.toBeNull();
+      start(() => result.current.updateEntityType(1, { type: 'B', expected: { type: 'A' } }, picker(latest)));
+      act(() => result.current.dismissConflict());
+
+      expect(latest).not.toHaveBeenCalled();
+      expect(older).not.toHaveBeenCalled();
+    });
+
+    it('충돌한 요청이 마지막이면 충돌 창을 닫을 때 한 번 되돌린다', async () => {
+      const { result } = setup();
+      vi.mocked(ontologyElementApi.updateEntityType).mockRejectedValue(conflict());
+      const rejected = vi.fn();
+      await act(async () => {
+        await result.current.updateEntityType(1, { type: 'A', expected: { type: '건물' } }, picker(rejected));
+      });
+      act(() => result.current.dismissConflict());
+
+      expect(rejected).toHaveBeenCalledTimes(1);
+    });
+
+    it('404 로 버려진 다른 칸의 고른 값도 되돌린다', async () => {
+      const { result } = setup();
+      vi.mocked(ontologyElementApi.updateEntityType)
+        .mockRejectedValueOnce(makeAxiosError(503))
+        .mockRejectedValueOnce(makeAxios404());
+      const rejected = vi.fn();
+      await act(async () => {
+        await result.current.updateEntityType(1, { resolution: 'embedding' }, picker(rejected));
+      });
+      expect(rejected).not.toHaveBeenCalled();
+      await act(async () => {
+        await result.current.updateEntityType(1, { description: '설명' });
+      });
+
+      expect(rejected).toHaveBeenCalledTimes(1);
+      expect(result.current.canRetry).toBe(false);
+    });
+
+    it('404 로 버려진 다른 칸의 충돌한 고른 값도 되돌린다', async () => {
+      const { result } = setup();
+      vi.mocked(ontologyElementApi.updateEntityType)
+        .mockRejectedValueOnce(conflict())
+        .mockRejectedValueOnce(makeAxios404());
+      const rejected = vi.fn();
+      await act(async () => {
+        await result.current.updateEntityType(1, { resolution: 'embedding', expected: { resolution: 'exact' } }, picker(rejected));
+      });
+      await act(async () => {
+        await result.current.updateEntityType(1, { description: '설명' });
+      });
+
+      expect(rejected).toHaveBeenCalledTimes(1);
+    });
+
+    // 이미 503 으로 장부에 있던 칸이 「재시도」에서 404 를 받아도, 장부 정리와 요청 자신이 두 번 되돌리지 않는다
+    it.each([
+      ['처음 저장', []],
+      ['재시도', [503]],
+    ])('고른 값의 %s이 직접 404 를 받으면 한 번만 되돌린다', async (_name, before) => {
+      const { result } = setup();
+      const api = vi.mocked(ontologyElementApi.updateEntityType);
+      for (const status of before) api.mockRejectedValueOnce(makeAxiosError(status));
+      api.mockRejectedValueOnce(makeAxios404());
+      const rejected = vi.fn();
+      await act(async () => {
+        await result.current.updateEntityType(1, { resolution: 'embedding' }, picker(rejected));
+      });
+      if (before.length > 0) await clickRetry(result);
+
+      expect(rejected).toHaveBeenCalledTimes(1);
+    });
+
+    it('404 보다 먼저 나간 저장이 뒤늦게 503 이면 고른 값을 되돌린다', async () => {
+      const { result } = setup();
+      const picked = deferred();
+      vi.mocked(ontologyElementApi.updateEntityType)
+        .mockReturnValueOnce(picked.promise)
+        .mockRejectedValueOnce(makeAxios404());
+      const rejected = vi.fn();
+      const saving = start(() => result.current.updateEntityType(1, { resolution: 'embedding' }, picker(rejected)));
+      await act(async () => {
+        await result.current.updateEntityType(1, { description: '설명' });
+      });
+      await settle(() => picked.reject(makeAxiosError(503)), saving);
+
+      expect(rejected).toHaveBeenCalledTimes(1);
+      expect(result.current.canRetry).toBe(false);
+    });
+
+    it('지워진 타입에 속성을 추가해 404 면 그 타입의 다른 실패를 거둔다', async () => {
+      const { result } = setup();
+      vi.mocked(ontologyElementApi.updateEntityType).mockRejectedValue(makeAxiosError(503));
+      vi.mocked(ontologyElementApi.addProperty).mockRejectedValue(makeAxios404());
+      await act(async () => {
+        await result.current.updateEntityType(1, { type: '빌딩' });
+      });
+      expect(result.current.canRetry).toBe(true);
+      await act(async () => {
+        await result.current.addProperty(1, { name: '층수' } as never);
+      });
+
+      expect(result.current.canRetry).toBe(false);
+    });
   });
 });

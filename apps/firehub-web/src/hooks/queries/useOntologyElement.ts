@@ -133,11 +133,27 @@ interface CellRequest extends EditedCell {
   kind: 'edit' | 'action';
   /** WD-1734: 실패했던 추가를 다시 보내는 중에 새 추가가 나왔다 — 또 실패해도 장부에 적지 않는다 */
   superseded?: boolean;
-  /** 이미 있는 대상을 고치거나 지우는 요청이면 그 대상의 칸 접두사 — 404 면 그 아래 칸을 모두 버린다. 추가는 대상이 아직 없어 비운다 */
+  /**
+   * 이미 있는 대상을 고치거나 지우는 요청이면 그 대상의 칸 접두사 — 404 면 그 아래 칸을 모두 버린다. 추가는 대상이 아직 없어 비우되,
+   * 속성 추가처럼 이미 있는 부모에 붙이면 부모의 접두사다(WD-1750)
+   */
   target?: string;
   /** 호출부가 넘긴 저장됨·거부됨 알림(UpdateOptions) */
   onSaved?: () => void;
   onRejected?: () => void;
+  /** WD-1750: 이 요청이 실은 기준값(req.expected) — 거짓 409 로 다시 보내면 그때 실은 값이다(sendEdit) */
+  expected?: object;
+  /** WD-1750: 이 요청의 기준값이 「아직 나가 있던 앞 저장의 값」이면 그 앞 요청 — 그것이 실패하면 이 요청의 409 는 거짓 충돌이다 */
+  basedOn?: CellRequest;
+  /**
+   * WD-1750: 이 요청을 낼 때 나가 있던 가장 나중 요청 — 기준값과도 이 요청과도 다른 값을 보낸 것(「재시도」 등)만 적는다.
+   * 그것이 저장되면 서버 값이 내 기준값과 달라져, 이 요청의 409 는 거짓 충돌이다
+   */
+  overtakenBy?: CellRequest;
+  /** WD-1750: 마지막으로 보낸 것이 저장됐는가. state 의 settled 는 400 같은 거부도 담아 따로 적는다 */
+  saved?: boolean;
+  /** WD-1750: 마지막으로 보낸 것이 성패와 상관없이 끝나면 풀린다 — 다시 보낼 때마다 새로 만든다 */
+  done?: Promise<void>;
 }
 
 /** WD-1734: 실패 장부의 한 줄 — 칸(동작)마다 가장 새 요청의 실패 하나만 둔다 */
@@ -173,6 +189,9 @@ function editedCellOf(ontologyId: number, target: string, req: object): Pick<Edi
     value: JSON.stringify(changes),
   };
 }
+
+/** 칸 요청이 바꾸는 필드와 값(editedCellOf 가 적은 것) */
+const changesOf = (cell: EditedCell) => JSON.parse(cell.value) as [string, unknown][];
 
 /** 같은 칸에 같은 값을 저장하려는 요청인가 */
 const isSameEdit = (a: EditedCell, b: EditedCell | undefined) => a.key === b?.key && a.value === b.value;
@@ -214,8 +233,10 @@ export interface EditConflictInfo {
 /**
  * WD-1734: 입력 칸이 자기가 낸 저장을 놓는 함수 — 'reverted' 는 입력을 서버 값으로 되돌림(그 칸의 실패·충돌을 거둔다),
  * 'unmounted' 는 칸이 화면에서 사라짐(표시만 지운다).
+ * WD-1750: restore 는 'reverted' 에 함께 넘기는 「되돌린 값을 다시 저장하는 일」이다 — 나가 있던 요청이 성공해 서버에 버린 값이
+ * 남게 될 때만, 그 성공한 요청의 값(savedValue)을 넘겨 부른다 — 겹친 요청 중 무엇이 성공할지는 되돌릴 때 알 수 없다. 요청 중 입력을 잠그는 칸(캔버스 이름 입력)은 넘기지 않는다.
  */
-export type ReleaseCell = (why: 'reverted' | 'unmounted') => void;
+export type ReleaseCell = (why: 'reverted' | 'unmounted', restore?: (savedValue: string) => void) => void;
 
 /**
  * 수정 훅 호출부가 넘기는 선택 인자. onReload 는 충돌 창의 「다시 불러오기」가 그 칸 입력값을 되돌리는 데 쓰고,
@@ -227,7 +248,8 @@ export interface UpdateOptions {
   /** 이 값이 저장됐다 — 「덮어쓰기」·「재시도」로 나중에 저장된 때도 부른다(처음 요청의 결과로는 알 수 없다, WD-1734) */
   onSaved?: () => void;
   /**
-   * 저장이 거부돼 「재시도」가 없을 때(400·404·매핑 자료형 409, 충돌 창을 고르지 않고 닫음) — 선택 상자가 고른 값을 서버 값으로 되돌린다.
+   * 저장이 거부돼 「재시도」가 없을 때(400·404·매핑 자료형 409, 충돌 창을 고르지 않고 닫음), 또는 대상이 사라져 이 칸을 버릴 때
+   * (다른 칸의 404, 사라진 뒤 늦게 온 실패, 내가 지움 — WD-1750) — 선택 상자가 고른 값을 서버 값으로 되돌린다.
    * 보이는 값을 다시 골라도 이벤트가 나지 않아, 되돌리지 않으면 같은 값을 다시 저장할 길이 없다. 글 칸은 blur 로 다시 보내므로 넘기지 않는다(WD-1734).
    */
   onRejected?: () => void;
@@ -255,14 +277,68 @@ function isRetryableResendError(error: unknown): boolean {
 /** WD-1720 리뷰 후속: 요청의 진행 상태를 칸에 적으며 보낸다 — runMutation 이 칩 상태를 정하기 전에 적혀 있어야 해서 요청 자체를 감싼다 */
 async function trackCell<T>(cell: CellRequest, fn: () => Promise<T>): Promise<T> {
   cell.state = 'pending';
+  cell.saved = false;
+  let finishSend!: () => void;
+  cell.done = new Promise<void>((resolve) => {
+    finishSend = resolve;
+  });
   try {
     const response = await fn();
     cell.state = 'settled';
+    cell.saved = true;
+    // 저장된 요청은 거슬러 볼 일이 없다 — 겹친 저장이 이어져도 앞 요청들을 붙들지 않게 끊는다(WD-1750)
+    cell.basedOn = undefined;
+    cell.overtakenBy = undefined;
     return response;
   } catch (error) {
     if (isRetryableResendError(error)) cell.state = 'failedRetryable';
     else cell.state = isEditConflict(error) ? 'conflicted' : 'settled';
     throw error;
+  } finally {
+    // 기다리던 뒤 저장(sendEdit)은 위에서 적은 state·saved 를 보고 정한다
+    finishSend();
+  }
+}
+
+/**
+ * WD-1750: 409 를 받은 요청이 실었어야 할 기준값 — 앞 요청들의 결과를 기다려 서버에 실제로 있는 값을 찾는다. 남이 정말 바꾼 것이면 undefined.
+ * 기준값과 다른 값을 보내던 앞 요청(overtakenBy)이 저장됐으면 그 값이다. 앞 저장(basedOn)이 실패했으면 그것도 저장 안 된 값을 기준으로
+ * 했을 수 있어, 저장된 값에 닿을 때까지 거슬러 올라간다. 기다리는 대상은 늘 먼저 낸 요청이라 서로 기다리는 고리가 생기지 않는다.
+ */
+async function actualBaseline(cell: CellRequest): Promise<object | undefined> {
+  let base = cell;
+  for (;;) {
+    const { basedOn, overtakenBy } = base;
+    await overtakenBy?.done;
+    if (overtakenBy?.saved) return Object.fromEntries(changesOf(overtakenBy));
+    if (!basedOn) return base === cell ? undefined : base.expected;
+    await basedOn.done;
+    if (basedOn.state === 'conflicted') return undefined;
+    if (basedOn.saved) return base.expected;
+    base = basedOn;
+  }
+}
+
+/**
+ * WD-1750: 요소 수정 요청을 보낸다. 앞 저장이 나가 있는 사이 낸 저장은 앞 저장의 값을 기준값으로 실으므로, 앞 저장이
+ * 실패하면 남이 바꾸지 않았는데도 409 가 온다. 그때는 앞 저장을 기다렸다가 서버에 실제로 있는 기준값으로 한 번만 다시 보낸다.
+ * 앞 저장이 충돌이었으면 남이 정말 바꾼 것이라 그대로 알린다. 기준값이 없는 「덮어쓰기」의 409 도 그대로 알린다.
+ * 기다리는 사이 입력을 되돌렸으면 버린 값이라 다시 보내지 않는다.
+ */
+async function sendEdit<R extends { expected?: object }, T>(
+  cell: CellRequest,
+  r: R,
+  isReverted: (cell: CellRequest) => boolean,
+  call: (r: R) => Promise<T>,
+): Promise<T> {
+  try {
+    return await call(r);
+  } catch (error) {
+    if (!isEditConflict(error) || !r.expected) throw error;
+    const expected = await actualBaseline(cell);
+    if (!expected || isReverted(cell)) throw error;
+    cell.expected = expected;
+    return call({ ...r, expected });
   }
 }
 
@@ -356,6 +432,7 @@ export function useInspectorMappingUsage(ontologyId: number) {
  *    화면이 자주 깜빡인다.
  * ② 응답 schemaVersion이 "직전 값 + 1"(내가 유발한 증가분)보다 크면 그 사이 남이 편집한
  *    것이므로 조용히 전체 재조회한다. 내 편집 자체는 이미 성공했으므로 에러를 띄우지 않는다.
+ * ③ 응답이 캐시보다 낮은 버전이어도 다시 받는다(WD-1750) — 늦게 온 추가 응답은 그사이 지워진 요소를 되살릴 수 있다.
  * 캐시가 비어 있으면(다른 화면에서 아직 조회 전 등) 갱신할 대상이 없으므로 아무 것도 하지 않는다.
  */
 function commitMutation(
@@ -373,12 +450,50 @@ function commitMutation(
   const expected = prev.schemaVersion + 1;
   // updater는 entities/relations/domain 등 요소별 변경만 신경 쓰면 된다 — schemaVersion 갱신은
   // 여기서 일괄 적용해, 훅마다 반복해서 실어 보내다 깜빡 빠뜨리는 실수를 막는다.
+  // 응답은 더 새 응답보다 늦게 올 수 있어 버전은 낮추지 않는다(WD-1750)
   queryClient.setQueryData<OntologySchema>(queryKey, (old) =>
-    old ? { ...updater(old), schemaVersion } : old,
+    old ? { ...updater(old), schemaVersion: Math.max(old.schemaVersion, schemaVersion) } : old,
   );
-  if (schemaVersion > expected || cancelsInflightFetch) {
+  if (schemaVersion > expected || schemaVersion < prev.schemaVersion || cancelsInflightFetch) {
     queryClient.invalidateQueries({ queryKey });
   }
+}
+
+/**
+ * WD-1750: 요소 수정 응답을 캐시에 쓴다. 수정 응답은 요소 전체를 담아, 늦게 온 옛 응답을 그대로 쓰면 그 칸은 물론
+ * 다른 칸의 새 값까지 되돌린다. 같은 칸의 나중 저장이 이미 끝났으면(isStale) 캐시를 그대로 두고 다시 받는다.
+ * 응답 버전만 캐시보다 낮으면 이 요청(cell)이 바꾼 칸만 옮기고 다시 받는다 — 버전은 스키마 전체에 하나라 다른 요소의 새 응답이
+ * 먼저 왔을 수 있고, 그때 캐시에는 이 변경이 없어 그대로 두면 입력이 앞 저장의 값으로 돌아간다.
+ * 단, 캐시의 칸이 아직 이 요청의 기준값(expected)일 때만 옮긴다 — 다르면 재조회가 남의 더 새 값을 담아 온 것일 수 있어,
+ * 덮으면 다시 받을 때까지 옛 값이 보인다. 기준값이 없는 요청도 가릴 수 없으니 재조회를 기다린다.
+ * updater 는 응답의 요소를 take 로 캐시의 요소에 합쳐 쓴다.
+ */
+function commitEdit(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  schemaVersion: number,
+  cell: CellRequest,
+  updater: (schema: OntologySchema, take: <E extends object>(cached: E, response: E) => E) => OntologySchema,
+  isStale: boolean,
+) {
+  if (isStale) {
+    void queryClient.invalidateQueries({ queryKey });
+    return;
+  }
+  const cachedVersion = queryClient.getQueryData<OntologySchema>(queryKey)?.schemaVersion ?? 0;
+  const isOlder = schemaVersion < cachedVersion;
+  const take = <E extends object>(cached: E, response: E): E => {
+    if (!isOlder) return response;
+    const expected = new Map<string, unknown>(Object.entries(cell.expected ?? {}));
+    const next = { ...cached };
+    for (const [name] of changesOf(cell)) {
+      const field = name as keyof E;
+      // 서버의 빈 값(단위 등)은 null 이지만 입력 칸의 기준값은 빈 문자열이다
+      if ((cached[field] ?? '') === expected.get(name)) next[field] = response[field];
+    }
+    return next;
+  };
+  commitMutation(queryClient, queryKey, schemaVersion, (schema) => updater(schema, take));
 }
 
 /**
@@ -431,7 +546,7 @@ export function useOntologyElementMutations(ontologyId: number) {
   const runMutationRef = useRef<
     (<T>(
       fn: () => Promise<{ data: T }>,
-      onSuccess: (data: T) => void,
+      onSuccess: (data: T, isStale: boolean) => void,
       cell: CellRequest,
       feedback?: MutationFeedback,
       conflict?: EditConflictInfo,
@@ -442,6 +557,11 @@ export function useOntologyElementMutations(ontologyId: number) {
   // WD-1720 리뷰 후속: 칸마다 사용자가 마지막으로 낸 저장 요청의 순번. 덮어쓰기 재전송은 새 요청이 아니라 세지 않는다.
   const requestSeqRef = useRef(0);
   const latestCellRef = useRef(new Map<string, CellRequest>());
+  // WD-1750: 지금 나가 있는 요청들 — 끝나면 빼고 「재시도」로 다시 보내면 다시 든다. 칸의 마지막 요청이 먼저 끝나도
+  // 앞 요청이 아직 나가 있을 수 있어, 새 저장이 기댄 요청(basedOn)은 마지막 요청이 아니라 여기서 찾는다
+  const pendingCellsRef = useRef(new Set<CellRequest>());
+  // WD-1750: 입력을 서버 값으로 되돌린 칸 → 나가 있던 요청이 그래도 성공하면 되돌린 값을 다시 저장하는 일. 새 저장을 내면 그 값이 마지막이라 지운다
+  const restoreRef = useRef(new Map<string, (savedValue: string) => void>());
   // WD-1734: 입력 칸이 값을 들고 있는 칸(칸 키 → 그 값을 낸 요청)
   const heldRef = useRef(new Map<string, CellRequest>());
   // WD-1734: 칸별 마지막 저장 성공 기록 — 요청이 나간 뒤 같은 값이 저장됐으면 그 요청의 늦은 실패는 실패가 아니다.
@@ -476,8 +596,10 @@ export function useOntologyElementMutations(ontologyId: number) {
   const doneRef = useRef<{ state: DoneState; key: string }>({ state: 'saved', key: '' });
   // WD-1734: 추가·삭제의 요청 칸. 삭제는 대상마다 하나, 추가는 요청마다 따로 두되 새로 내면 같은 곳의 앞선 실패한 추가를 버린다
   // (고쳐 낸 것을 두고 옛 것까지 만들지 않게). 진행 중인 추가끼리는 서로 지우지 않는다.
+  // WD-1750: parent 는 추가가 붙는 이미 있는 대상이다 — 그 추가가 404 면 부모가 지워진 것이라 부모 아래 칸을 거둔다
   const claimAction = useCallback(
-    (target: string, name: 'add' | 'delete'): CellRequest => {
+    (target: string, name: 'add' | 'delete', parent?: string): CellRequest => {
+      const owner = name === 'delete' ? target : parent;
       const seq = ++requestSeqRef.current;
       const prefix = cellPrefix(ontologyId, target) + (name === 'add' ? '+' : '#delete');
       const key = name === 'add' ? prefix + seq : prefix;
@@ -498,7 +620,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         value: '',
         state: 'pending',
         kind: 'action',
-        target: name === 'delete' ? cellPrefix(ontologyId, target) : undefined,
+        target: owner ? cellPrefix(ontologyId, owner) : undefined,
       };
       latestCellRef.current.set(key, cell);
       return cell;
@@ -599,7 +721,7 @@ export function useOntologyElementMutations(ontologyId: number) {
     [isReverted],
   );
   const claimCell = useCallback(
-    (target: string, req: object, opts?: UpdateOptions): CellRequest => {
+    (target: string, req: { expected?: object }, opts?: UpdateOptions): CellRequest => {
       const cell: CellRequest = {
         ontologyId,
         seq: ++requestSeqRef.current,
@@ -609,8 +731,18 @@ export function useOntologyElementMutations(ontologyId: number) {
         onSaved: opts?.onSaved,
         onRejected: opts?.onRejected,
         ...editedCellOf(ontologyId, target, req),
+        expected: req.expected,
       };
+      // WD-1750: 기준값이 같은 칸의 나가 있는 저장의 값이면 그중 가장 나중 요청을 적어 둔다(sendEdit)
+      // 가장 나중 요청의 값이 기준값과 다르면 따로 적는다(overtakenBy) — 앞의 요청이면 그 뒤 요청의 값이 기준값이라 볼 것이 없다
+      if (req.expected) {
+        const expectedValue = editedCellOf(ontologyId, target, req.expected).value;
+        const sent = [...pendingCellsRef.current].filter((c) => c.key === cell.key).sort((a, b) => b.seq - a.seq);
+        cell.basedOn = sent.find((c) => c.value === expectedValue);
+        if (sent[0] !== cell.basedOn && sent[0].value !== cell.value) cell.overtakenBy = sent[0];
+      }
       latestCellRef.current.set(cell.key, cell);
+      restoreRef.current.delete(cell.key);
       // WD-1734: 이제 칸의 상태는 새 요청이 맡는다 — 옛 실패를 남기면 「재시도」가 새 값을 옛 값으로 되돌린다
       failuresRef.current.delete(cell.key);
       if (!opts?.onClaim) {
@@ -618,11 +750,14 @@ export function useOntologyElementMutations(ontologyId: number) {
         return cell;
       }
       heldRef.current.set(cell.key, cell);
-      opts.onClaim((why) => {
+      opts.onClaim((why, restore) => {
         // 그사이 새 요청이 맡은 칸은 건드리지 않는다. 표시(heldRef)가 아니라 마지막 요청으로 가른다 —
         // 칸이 사라져 표시를 지운 뒤에도 남은 디바운스가 되돌리기를 알릴 수 있다
         unhold(cell);
         if (why === 'unmounted' || latestCellRef.current.get(cell.key) !== cell) return;
+        // WD-1750: 아직 성패를 모르는 요청이라 지금 보내면 기준값을 정할 수 없다 — 성공했을 때 runMutation 이 부른다
+        // 마지막 요청이 먼저 실패했어도 앞 저장이 아직 나가 있을 수 있어, 요청이 아니라 칸에 적는다
+        if (restore) restoreRef.current.set(cell.key, restore);
         // 버린 값이 「재시도」로 나가지 않게 — 나가 있는 요청이 실패해도 적지 않고(isReverted), 덮어쓰는 중인 칸도
         // 빼서 칩 「재시도」로 넘기지 않는다
         // 거둔 것이 없으면(저장된 칸을 그냥 지나감) 칩은 그대로 둔다
@@ -634,16 +769,28 @@ export function useOntologyElementMutations(ontologyId: number) {
   );
 
   // 사라진 대상(칸 접두사) 아래의 실패·충돌 칸을 버린다 — 남기면 칩 「재시도」가 404 만 받는다. until 은 deletedTargetsRef 를 보라.
-  const discardTarget = useCallback((prefix: string, until: number) => {
+  // WD-1750: 거둔 칸의 고른 값은 되돌린다(rejectCell) — 「재시도」도 충돌 창도 사라져 선택 상자가 다시 보낼 길이 없다.
+  // except 는 404 를 받은 요청 자신이다 — 호출부가 따로 되돌리므로 두 번 부르지 않는다.
+  const discardTarget = useCallback((prefix: string, until: number, except?: CellRequest) => {
+    // 두 장부를 모두 거둔 뒤 한꺼번에 되돌린다 — 충돌과 실패에 함께 든 칸도 한 번만 되돌리게 모은다
+    const rejected = new Set<CellRequest>();
     for (const part of unsavedPartsRef.current.keys()) {
-      if (part.key.startsWith(prefix)) unsavedPartsRef.current.delete(part);
+      if (!part.key.startsWith(prefix)) continue;
+      unsavedPartsRef.current.delete(part);
+      // 충돌 칸은 요청의 복사본이라, 그 칸의 마지막 요청이 같은 순번일 때만 그 요청으로 되돌린다
+      const latest = latestCellRef.current.get(part.key);
+      if (latest?.seq === part.seq) rejected.add(latest);
     }
     // WD-1734: 장부도 비우고, 뒤늦게 올 실패도 넘기도록 접두사를 적어 둔다
-    for (const key of failuresRef.current.keys()) {
-      if (key.startsWith(prefix)) failuresRef.current.delete(key);
+    for (const [key, { cell }] of failuresRef.current) {
+      if (!key.startsWith(prefix)) continue;
+      failuresRef.current.delete(key);
+      rejected.add(cell);
     }
     deletedTargetsRef.current.set(prefix, Math.max(until, deletedTargetsRef.current.get(prefix) ?? 0));
-  }, []);
+    if (except) rejected.delete(except);
+    rejected.forEach(rejectCell);
+  }, [rejectCell]);
   // WD-1720 리뷰 후속: 내가 삭제한 요소의 칸을 버린다 — 남기면 삭제가 성공했는데도 칩이 「저장 실패」다.
   const discardDeleted = useCallback(
     (target: string) => {
@@ -788,7 +935,7 @@ export function useOntologyElementMutations(ontologyId: number) {
   const runMutation = useCallback(
     async <T,>(
       fn: () => Promise<{ data: T }>,
-      onSuccess: (data: T) => void,
+      onSuccess: (data: T, isStale: boolean) => void,
       cell: CellRequest,
       feedback?: MutationFeedback,
       conflict?: EditConflictInfo,
@@ -797,14 +944,25 @@ export function useOntologyElementMutations(ontologyId: number) {
       const sentAt = ++requestSeqRef.current;
       begin(feedback?.doneState ?? 'saved', cell, sentAt);
       try {
-        const { data } = await trackCell(cell, fn);
-        onSuccess(data);
-        feedback?.onSucceeded?.();
-        resend?.settle('saved');
+        pendingCellsRef.current.add(cell);
+        const { data } = await trackCell(cell, fn).finally(() => pendingCellsRef.current.delete(cell));
         // WD-1734: 이 요청보다 나중에 나간 다른 값이 이미 저장됐으면 늦게 온 옛 성공이다 — 지금 서버 값이라고 볼 수 없으니 그 뒤에 난 같은 값의
-        // 실패·충돌을 끝난 것으로 치지 않는다
+        // 실패·충돌을 끝난 것으로 치지 않는다. WD-1750: 캐시에도 쓰지 않도록 onSuccess 앞에서 가려 넘긴다
         const lastSaved = savedRef.current.get(cell.key);
         const isStale = lastSaved !== undefined && lastSaved.sentAt > sentAt && lastSaved.value !== cell.value;
+        // WD-1750: 입력을 되돌린 사이의 요청(「재시도」·앞선 저장)이 성공했다 — 서버에는 버린 값이 있으니 되돌린 값을 이어 저장한다.
+        // 캐시 갱신(onSuccess)보다 앞에 둔 것은 방어적이다 — 둘은 같은 틱이라 지금은 순서에 따른 차이가 없지만,
+        // 입력 칸의 저장 중 표시를 버린 값이 캐시에 들어오기 전에 올려 둔다.
+        const restore = restoreRef.current.get(cell.key);
+        if (!isStale && restore) {
+          restoreRef.current.delete(cell.key);
+          // 다시 저장할 기준값은 방금 성공한 이 요청의 값이다. 입력 칸의 요청은 칸 하나에 입력값을 그대로 싣는다
+          const [[, savedValue]] = changesOf(cell);
+          restore(savedValue as string);
+        }
+        onSuccess(data, isStale);
+        feedback?.onSucceeded?.();
+        resend?.settle('saved');
         if (!isStale) {
           savedRef.current.set(cell.key, { value: cell.value, at: ++requestSeqRef.current, sentAt, data });
           // WD-1734: 같은 값이 저장됐으면 그 실패는 끝났다. 더 새 다른 값의 실패는 남긴다
@@ -828,6 +986,8 @@ export function useOntologyElementMutations(ontologyId: number) {
         const elsewhere = !isShown(cell);
         // WD-1734: 그사이 삭제에 성공한 대상의 실패는 알릴 것도 다시 보낼 것도 없다
         if (isDeletedTarget(cell, sentAt)) {
+          // WD-1750: 「재시도」 없이 버리는 고른 값이라 되돌린다
+          rejectCell(cell);
           resend?.settle('failedFinal');
           finish(elsewhere ? 'idle' : undefined);
           return undefined;
@@ -902,7 +1062,7 @@ export function useOntologyElementMutations(ontologyId: number) {
           // WD-1734: 404·매핑 409 는 입력 칸이 값을 들고 있어도 다음 저장이 거두는 실패다
           unhold(cell);
           // 대상이 사라졌으니 그 아래 다른 칸의 실패도 버린다
-          if (cell.target) discardTarget(cell.target, ++requestSeqRef.current);
+          if (cell.target) discardTarget(cell.target, ++requestSeqRef.current, cell);
           record();
           rejectCell(cell);
         } else if (isMappingInUseError(error)) {
@@ -1012,11 +1172,9 @@ export function useOntologyElementMutations(ontologyId: number) {
       // WD-1716: 기준값(expected)이 실린 요청만 충돌 창을 연다. 「덮어쓰기」는 같은 요청을 기준값 없이 다시 보낸다.
       // 충돌 창의 「다시 불러오기」는 ['ontology', id] 스키마 캐시만 다시 받으므로, 선택기·관리 창이 읽는
       // ['ontologies'] 목록도 함께 무효화한다 — 안 그러면 목록이 옛 도메인을 계속 보여 준다(onSuccess 의 NEW-2 와 같은 어긋남).
-      const onSuccess = (data: { schemaVersion: number }) => {
-        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
-          ...schema,
-          domain: req.domain,
-        }));
+      const onSuccess = (data: { schemaVersion: number }, isStale: boolean) => {
+        commitEdit(queryClient, queryKey, data.schemaVersion, cell, (schema, take) =>
+          take(schema, { ...schema, domain: req.domain }), isStale);
         // ['ontology', id] 스키마 캐시만 갱신하면 ['ontologies'] 목록 캐시(OntologySelect/
         // OntologyManageDialog가 읽는 domain)는 낡은 채로 남는다(NEW-2, Task 6 리뷰 라운드2) —
         // 도메인명을 고친 직후 같은 툴바 안에서 아웃라인은 새 이름을, 선택기는 옛 이름을 동시에
@@ -1035,7 +1193,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       const cell = claimCell('domain', req, opts);
       const send = (r: PatchOntologyRequest, resend?: ResendOutcome): Promise<unknown> =>
         runMutation(
-          () => ontologyElementApi.patchDomain(ontologyId, r),
+          () => sendEdit(cell, r, isReverted, (body) => ontologyElementApi.patchDomain(ontologyId, body)),
           onSuccess,
           cell,
           undefined,
@@ -1044,7 +1202,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         );
       return send(req);
     },
-    [ontologyId, queryClient, queryKey, runMutation, claimCell],
+    [ontologyId, queryClient, queryKey, runMutation, claimCell, isReverted],
   );
 
   const addEntityType = useCallback(
@@ -1056,7 +1214,10 @@ export function useOntologyElementMutations(ontologyId: number) {
           adjustSummaryEntityCount(queryClient, ontologyId, 1, data.schemaVersion);
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
-            entities: [...schema.entities, data.entityType],
+            // WD-1750: 더 새 응답·재조회로 이미 들어와 있으면 그쪽을 둔다(아래 속성·관계 추가도 같다)
+            entities: schema.entities.some((e) => e.id === data.entityType.id)
+              ? schema.entities
+              : [...schema.entities, data.entityType],
           }));
         },
         claimAction('entity-type', 'add'),
@@ -1070,21 +1231,21 @@ export function useOntologyElementMutations(ontologyId: number) {
       const cell = claimCell(`entity-type:${etId}`, req, opts);
       const send = (r: UpdateEntityTypeRequest, resend?: ResendOutcome): Promise<unknown> =>
         runMutation(
-          () => ontologyElementApi.updateEntityType(ontologyId, etId, r),
+          () => sendEdit(cell, r, isReverted, (body) => ontologyElementApi.updateEntityType(ontologyId, etId, body)),
           onSuccess,
           cell,
           undefined,
           editConflictFor('엔티티 타입', r, send, cell, opts?.onReload),
           resend,
         );
-      const onSuccess = (data: EntityTypeMutation) => {
+      const onSuccess = (data: EntityTypeMutation, isStale: boolean) => {
         // WD-1646: 서버가 이름 바뀜에 맞춰 적재 노드의 type 도 고쳤으므로 인스턴스 그래프 캐시를 낡았다고 표시한다.
         // 요청에 type 이 실렸는지로 판정한다 — 캐시의 옛 이름과 비교하면 캐시가 비었거나 이미 갱신된 경우를 놓친다.
         // 설명만 바꾼 저장(type 없음)은 노드가 안 바뀌므로 건드리지 않는다.
         if (req.type != null) {
           queryClient.invalidateQueries({ queryKey: graphQueryKey });
         }
-        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => {
+        commitEdit(queryClient, queryKey, data.schemaVersion, cell, (schema, take) => {
           // relations[].subject/object는 타입 "이름"을 사람이 읽는 표시용으로 들고 있다.
           // (S3 Task 1 갱신) SchemaGraph의 cytoscape 노드/엣지 id는 더 이상 이 이름이 아니라
           // entityTypeId라, 캔버스는 이 remap에 의존하지 않는다 — 리네임 후 remap을 생략해도
@@ -1095,23 +1256,24 @@ export function useOntologyElementMutations(ontologyId: number) {
           // 이 업데이터만 교체 전/후 스키마를 동시에 보고 있어 여기서 읽어야 한다 — 호출부
           // (EntityInspector)에서 넘겨받으면 낙관적 갱신이 겹칠 때 어느 시점의 이름인지 보장할 수 없다.
           const prevEntity = schema.entities.find((e) => e.id === etId);
-          const renamed = prevEntity != null && prevEntity.type !== data.entityType.type;
+          if (!prevEntity) return schema;
+          const nextEntity = take(prevEntity, data.entityType);
           return {
             ...schema,
-            entities: schema.entities.map((e) => (e.id === etId ? data.entityType : e)),
-            relations: renamed
+            entities: schema.entities.map((e) => (e.id === etId ? nextEntity : e)),
+            relations: prevEntity.type !== nextEntity.type
               ? schema.relations.map((r) => ({
                   ...r,
-                  subject: r.subject === prevEntity.type ? data.entityType.type : r.subject,
-                  object: r.object === prevEntity.type ? data.entityType.type : r.object,
+                  subject: r.subject === prevEntity.type ? nextEntity.type : r.subject,
+                  object: r.object === prevEntity.type ? nextEntity.type : r.object,
                 }))
               : schema.relations,
           };
-        });
+        }, isStale);
       };
       return send(req);
     },
-    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, claimCell],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, claimCell, isReverted],
   );
 
   const deleteEntityType = useCallback(
@@ -1150,10 +1312,12 @@ export function useOntologyElementMutations(ontologyId: number) {
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             entities: schema.entities.map((e) =>
-              e.id === etId ? { ...e, properties: [...e.properties, data.property] } : e,
+              e.id === etId && !e.properties.some((p) => p.id === data.property.id)
+                ? { ...e, properties: [...e.properties, data.property] }
+                : e,
             ),
           })),
-        claimAction(`entity-type:${etId}/property`, 'add'),
+        claimAction(`entity-type:${etId}/property`, 'add', `entity-type:${etId}`),
         feedback,
       ),
     [ontologyId, queryClient, queryKey, runMutation, claimAction],
@@ -1162,19 +1326,19 @@ export function useOntologyElementMutations(ontologyId: number) {
   const updateProperty = useCallback(
     (etId: number, propId: number, req: UpdatePropertyRequest, opts?: UpdateOptions) => {
       // WD-1671: 엔티티 타입과 같은 규칙 — 기준값이 실린 요청만 충돌 창을 연다.
-      const onSuccess = (data: PropertyMutation) =>
-        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
+      const onSuccess = (data: PropertyMutation, isStale: boolean) =>
+        commitEdit(queryClient, queryKey, data.schemaVersion, cell, (schema, take) => ({
           ...schema,
           entities: schema.entities.map((e) =>
             e.id === etId
-              ? { ...e, properties: e.properties.map((p) => (p.id === propId ? data.property : p)) }
+              ? { ...e, properties: e.properties.map((p) => (p.id === propId ? take(p, data.property) : p)) }
               : e,
           ),
-        }));
+        }), isStale);
       const cell = claimCell(`entity-type:${etId}/property:${propId}`, req, opts);
       const send = (r: UpdatePropertyRequest, resend?: ResendOutcome): Promise<unknown> =>
         runMutation(
-          () => ontologyElementApi.updateProperty(ontologyId, etId, propId, r),
+          () => sendEdit(cell, r, isReverted, (body) => ontologyElementApi.updateProperty(ontologyId, etId, propId, body)),
           onSuccess,
           cell,
           undefined,
@@ -1183,7 +1347,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         );
       return send(req);
     },
-    [ontologyId, queryClient, queryKey, runMutation, claimCell],
+    [ontologyId, queryClient, queryKey, runMutation, claimCell, isReverted],
   );
 
   const deleteProperty = useCallback(
@@ -1212,7 +1376,9 @@ export function useOntologyElementMutations(ontologyId: number) {
         (data) =>
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
-            relations: [...schema.relations, data.relation],
+            relations: schema.relations.some((r) => r.id === data.relation.id)
+              ? schema.relations
+              : [...schema.relations, data.relation],
           })),
         claimAction('relation', 'add'),
       ),
@@ -1225,28 +1391,28 @@ export function useOntologyElementMutations(ontologyId: number) {
       const cell = claimCell(`relation:${relId}`, req, opts);
       const send = (r: UpdateRelationRequest, resend?: ResendOutcome): Promise<unknown> =>
         runMutation(
-          () => ontologyElementApi.updateRelation(ontologyId, relId, r),
+          () => sendEdit(cell, r, isReverted, (body) => ontologyElementApi.updateRelation(ontologyId, relId, body)),
           onSuccess,
           cell,
           undefined,
           editConflictFor('관계', r, send, cell, opts?.onReload),
           resend,
         );
-      const onSuccess = (data: RelationMutation) => {
+      const onSuccess = (data: RelationMutation, isStale: boolean) => {
         // WD-1674: 서버가 관계 이름 바뀜에 맞춰 적재 간선의 type 도 고친다 — 캐시된 인스턴스 그래프가 옛 이름을 세지 않게
         // (삭제 확인 창의 「적재된 관계 N개」 가 0 으로 어긋난다) 낡았다고 표시한다. 요청에 relation 이 실렸는지로 판정하고
         // (타입 이름 변경 경로와 같은 이유), 설명만 바꾼 저장은 간선이 안 바뀌므로 건드리지 않는다.
         if (req.relation != null) {
           queryClient.invalidateQueries({ queryKey: graphQueryKey });
         }
-        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
+        commitEdit(queryClient, queryKey, data.schemaVersion, cell, (schema, take) => ({
           ...schema,
-          relations: schema.relations.map((r) => (r.id === relId ? data.relation : r)),
-        }));
+          relations: schema.relations.map((r) => (r.id === relId ? take(r, data.relation) : r)),
+        }), isStale);
       };
       return send(req);
     },
-    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, claimCell],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, claimCell, isReverted],
   );
 
   // WD-1671: 충돌 창의 세 선택. 다시 불러오기 = 스키마를 다시 받고 그 칸 입력값을 서버 값으로 맞춘다(내 입력 버림).
@@ -1342,8 +1508,10 @@ export function useOntologyElementMutations(ontologyId: number) {
     const info = editConflictRef.current;
     updateEditConflict(() => null);
     // WD-1734: 덮어쓰기를 고르지 않은 선택 상자는 되돌린다 — 글 칸처럼 다시 보낼 길이 없다
+    // WD-1750: 충돌한 요청이 그 칸의 마지막일 때만 — 더 새 저장이 나가 있으면 그 값은 그 요청의 결과가 정한다
     for (const part of info?.parts ?? []) {
-      if (!part.busy() && part.result() === 'none') rejectCell(latestCellRef.current.get(part.key));
+      const latest = latestCellRef.current.get(part.key);
+      if (!part.busy() && part.result() === 'none' && latest?.seq === part.seq) rejectCell(latest);
     }
     // WD-1734: 이미 빠진 칸(요소 삭제·새 요청이 맡음)은 되살리지 않는다
     const failed =

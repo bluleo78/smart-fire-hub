@@ -954,10 +954,12 @@ describe('온톨로지 편집기 — 덮어쓰기 재전송 실패 처리(WD-172
     await waitFor(() => expect(gates).toHaveLength(1));
     await saveName(user, '이름AB');
     await waitFor(() => expect(gates).toHaveLength(2));
-    // 새 요청의 응답이 먼저 와도 새 값이 남아야 한다
+    // 새 요청의 응답이 먼저 와도 새 값이 남아야 한다. WD-1750: 뒤 저장의 409 는 앞 저장의 응답을 본 뒤에야 진짜 충돌인지
+    // 알 수 있어, 창은 앞 저장의 응답까지 온 뒤에 열린다
     gates[1]();
-    const dialog = await screen.findByRole('alertdialog');
+    await sleep(100);
     gates[0]();
+    const dialog = await screen.findByRole('alertdialog');
     await sleep(200);
     await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
     await waitFor(() => expect(resent).toHaveLength(1));
@@ -1515,6 +1517,269 @@ describe('온톨로지 편집기 — 요청 중 되돌리기(WD-1734)', () => {
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
     expect(screen.getByRole('button', { name: '재시도' })).toBeInTheDocument();
     expect(log.saves).toHaveLength(2);
+  });
+
+  /** 이름 저장 503 → 「재시도」 보류 → 그 사이 원래 이름으로 되돌린 상태 */
+  async function revertDuringRetry(saves: Array<number | { hold: number }>) {
+    const script = scriptedType(saves, []);
+    const { user } = await openEntity(2, [script.patch]);
+    await saveName(user, '복제타입-A2');
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(script.gates).toHaveLength(1));
+    await saveName(user, 'Building');
+    return { user, ...script };
+  }
+  const restored = { type: 'Building', expected: { type: '복제타입-A2' } };
+
+  it('재시도가 나간 사이 이름을 되돌리면 재시도가 성공해도 되돌린 이름이 화면과 서버에 남는다(WD-1750)', async () => {
+    const { log, gates } = await revertDuringRetry([503, { hold: 200 }, { hold: 200 }]);
+    expect(field('타입 이름')).toHaveValue('Building');
+    gates[0]();
+    await waitFor(() => expect(log.saves).toHaveLength(3));
+    expect(log.saves[2]).toEqual(restored);
+    // 재시도의 응답(A2)이 캐시에 들어온 뒤에도 입력은 되돌린 이름이다
+    await sleep(200);
+    expect(field('타입 이름')).toHaveValue('Building');
+    expect(saveChip()).toHaveAttribute('data-state', 'saving');
+    gates[1]();
+    await chipIs('saved');
+    await sleep(200);
+    expect(field('타입 이름')).toHaveValue('Building');
+    expect(log.saves).toHaveLength(3);
+  });
+
+  it('되돌린 값의 저장이 503 이면 오류와 재시도가 보인다(WD-1750)', async () => {
+    const { user, log, gates } = await revertDuringRetry([503, { hold: 200 }, 503]);
+    gates[0]();
+    await waitFor(() => expect(log.saves).toHaveLength(3));
+    await chipIs('error');
+    await sleep(200);
+    // 서버에는 재시도한 이름이 있다 — 되돌린 입력은 저장 안 된 값으로 남는다
+    expect(field('타입 이름')).toHaveValue('Building');
+    await user.click(screen.getByRole('button', { name: '재시도' }));
+    await chipIs('saved');
+    expect(log.saves).toHaveLength(4);
+    expect(log.saves[3]).toEqual(restored);
+    expect(field('타입 이름')).toHaveValue('Building');
+  });
+
+  it('앞 저장이 나가 있는 채 마지막 저장이 실패해 되돌리면, 앞 저장이 성공한 뒤 되돌린 이름을 이어 저장한다(WD-1750)', async () => {
+    const { log, gates, patch } = scriptedType([{ hold: 200 }, 503, { hold: 200 }], []);
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    await saveName(user, '복제타입-A3');
+    await screen.findByRole('button', { name: '재시도' });
+    await saveName(user, 'Building');
+    gates[0]();
+    await waitFor(() => expect(log.saves).toHaveLength(3));
+    expect(log.saves[2]).toEqual(restored);
+    await sleep(200);
+    expect(field('타입 이름')).toHaveValue('Building');
+    gates[1]();
+    await chipIs('saved');
+    await sleep(200);
+    expect(field('타입 이름')).toHaveValue('Building');
+    expect(log.saves).toHaveLength(3);
+  });
+
+  /**
+   * 기준값을 정말로 견주는 이름 저장 서버 — 답할 때의 이름이 expected 와 다르면 409 다. steps 는 요청 순서대로의 상태이고(남은 것은 200),
+   * hold 는 풀어 줄 때까지 처리하지 않는다.
+   */
+  function comparingServer(steps: Array<number | { hold: number }>) {
+    const state = { name: 'Building', version: 1, bodies: [] as Array<{ type: string; expected?: { type: string } }> };
+    const gates: Array<() => void> = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as (typeof state.bodies)[number];
+      const step = steps[state.bodies.push(body) - 1] ?? 200;
+      if (typeof step !== 'number') await new Promise<void>((resolve) => gates.push(resolve));
+      const status = typeof step === 'number' ? step : step.hold;
+      if (status !== 200) return HttpResponse.json({ message: '실패' }, { status });
+      if (body.expected && body.expected.type !== state.name) {
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+      }
+      state.name = body.type;
+      state.version += 1;
+      return HttpResponse.json({ ...building(state.name), schemaVersion: state.version });
+    });
+    const read = http.get('/api/v1/ontology/1', () => HttpResponse.json(schemaWith(state.name, state.version)));
+    return { state, gates, handlers: [patch, read] };
+  }
+  /** 충돌 창 없이 name 이 화면·서버에 남고 저장됨이다 */
+  async function expectSaved(state: ReturnType<typeof comparingServer>['state'], name: string) {
+    await waitFor(() => expect(state.name).toBe(name));
+    await sleep(300);
+    await noDialog();
+    expect(field('타입 이름')).toHaveValue(name);
+    await chipIs('saved');
+  }
+  /** 되돌린 이름을 이어 저장해 화면·서버에 남았다 */
+  async function expectRestored(state: ReturnType<typeof comparingServer>['state']) {
+    await waitFor(() => expect(state.bodies.at(-1)?.type).toBe('Building'));
+    await expectSaved(state, 'Building');
+  }
+
+  /** 되돌린 이름만 남고, 버린 A3 은 서버에 다시 나가지 않았다 */
+  async function expectDiscarded(state: ReturnType<typeof comparingServer>['state'], failures: { count: number }) {
+    await waitFor(() => expect(failures.count).toBe(3));
+    await sleep(300);
+    expect(state.bodies.map((b) => b.type)).toEqual(['이름A2', '이름A3', '이름A3']);
+    expect(state.name).toBe('Building');
+    expect(field('타입 이름')).toHaveValue('Building');
+    await noDialog();
+    noRetry();
+  }
+
+  it('앞 저장과 재시도가 함께 나간 채 되돌리고 앞 저장이 실패하면, 거짓 409 를 받은 재시도를 다시 보내지 않는다(WD-1750)', async () => {
+    const failures = countFailures();
+    const { state, gates, handlers } = comparingServer([{ hold: 503 }, 503, { hold: 200 }]);
+    const { user } = await openEntity(2, handlers);
+    await saveName(user, '이름A2');
+    await saveName(user, '이름A3');
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(gates).toHaveLength(2));
+    await saveName(user, 'Building');
+    gates[0]();
+    await waitFor(() => expect(failures.count).toBe(2));
+    gates[1]();
+    await expectDiscarded(state, failures);
+  });
+
+  it('앞 저장 둘이 나간 채 마지막 저장이 실패해 되돌린 뒤 첫 저장만 성공하면, 첫 저장의 이름을 기준으로 되돌린다(WD-1750)', async () => {
+    const failures = countFailures();
+    const { state, gates, handlers } = comparingServer([{ hold: 200 }, { hold: 503 }, 503]);
+    const { user } = await openEntity(2, handlers);
+    await saveName(user, '이름A1');
+    await saveName(user, '이름A2');
+    await waitFor(() => expect(gates).toHaveLength(2));
+    await saveName(user, '이름A3');
+    await screen.findByRole('button', { name: '재시도' });
+    await saveName(user, 'Building');
+    gates[1]();
+    await waitFor(() => expect(failures.count).toBe(2));
+    gates[0]();
+    await expectRestored(state);
+    expect(state.bodies.at(-1)).toEqual({ type: 'Building', expected: { type: '이름A1' } });
+  });
+
+  it('재시도가 저장된 뒤 이어 친 이름은 그 저장을 기준으로 보내 충돌 창이 뜨지 않는다(WD-1750)', async () => {
+    const { state, gates, handlers } = comparingServer([503, { hold: 200 }]);
+    const { user } = await openEntity(2, handlers);
+    await saveName(user, '이름A2');
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(gates).toHaveLength(1));
+    // 새 이름을 치는 사이(디바운스 전) 재시도가 저장된다
+    await fill(user, field('타입 이름'), '이름A3');
+    gates[0]();
+    await expectSaved(state, '이름A3');
+    expect(state.bodies.at(-1)).toEqual({ type: '이름A3', expected: { type: '이름A2' } });
+  });
+
+  it('재시도가 나간 사이 겹쳐 낸 두 저장 중 앞이 실패하면, 뒤 저장은 재시도한 이름을 기준으로 다시 보낸다(WD-1750)', async () => {
+    const failures = countFailures();
+    const { state, gates, handlers } = comparingServer([503, { hold: 200 }, { hold: 503 }, { hold: 200 }]);
+    const { user } = await openEntity(2, handlers);
+    await saveName(user, '이름A1');
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(gates).toHaveLength(1));
+    await saveName(user, '이름A2');
+    await saveName(user, '이름A3');
+    await waitFor(() => expect(gates).toHaveLength(3));
+    gates[0]();
+    await waitFor(() => expect(state.name).toBe('이름A1'));
+    gates[1]();
+    await waitFor(() => expect(failures.count).toBe(2));
+    gates[2]();
+    await expectSaved(state, '이름A3');
+    expect(state.bodies.at(-1)).toEqual({ type: '이름A3', expected: { type: '이름A1' } });
+  });
+
+  it('앞 저장을 기다리는 사이 되돌린 이름은 다시 보내지 않는다(WD-1750)', async () => {
+    const failures = countFailures();
+    const { state, gates, handlers } = comparingServer([{ hold: 503 }, 503, 200]);
+    const { user } = await openEntity(2, handlers);
+    await saveName(user, '이름A2');
+    await saveName(user, '이름A3');
+    // 재시도는 앞 저장의 값을 기준으로 실어 409 를 받고, 앞 저장이 끝나기를 기다린다
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(failures.count).toBe(2));
+    await saveName(user, 'Building');
+    gates[0]();
+    await expectDiscarded(state, failures);
+  });
+
+  it('겹친 두 저장 사이에 도메인의 새 응답이 먼저 와도 이름이 앞 저장의 값으로 돌아가지 않는다(WD-1750)', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const gates: Array<() => void> = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      const schemaVersion = bodies.push(body) + 1;
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return HttpResponse.json({ ...building(body.type as string), schemaVersion });
+    });
+    const domainPatch = http.patch('/api/v1/ontology/1', () => HttpResponse.json({ schemaVersion: 4 }));
+    // 최초 로드 뒤의 재조회는 답하지 않는다 — 다시 받기 전까지의 화면을 본다
+    let loaded = false;
+    const read = http.get('/api/v1/ontology/1', async () => {
+      if (loaded) await new Promise(() => {});
+      return HttpResponse.json(schemaWith('Building'));
+    });
+    const { user } = await openEntity(2, [patch, domainPatch, read]);
+    loaded = true;
+    await saveName(user, '이름A');
+    await saveName(user, '이름B');
+    await waitFor(() => expect(gates).toHaveLength(2));
+    gates[0]();
+    await waitFor(() => expect(screen.getByTestId('outline-entity-2')).toHaveTextContent('이름A'));
+    await fill(user, screen.getByLabelText('도메인'), '새 도메인');
+    await user.tab();
+    await sleep(200);
+    gates[1]();
+    await chipIs('saved');
+    await sleep(200);
+    expect(field('타입 이름')).toHaveValue('이름B');
+    // 바로 고쳐도 서버에 있는 이름이 기준값이라 거짓 충돌이 나지 않는다
+    await saveName(user, '이름C');
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]).toEqual({ type: '이름C', expected: { type: '이름B' } });
+    gates[2]();
+    await chipIs('saved');
+  });
+
+  it('재시도가 나간 사이 해상도 정책을 되돌리면 재시도가 성공해도 되돌린 정책이 남는다(WD-1750)', async () => {
+    const bodies: Array<{ resolution: 'exact' | 'embedding' }> = [];
+    const gates: Array<() => void> = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as { resolution: 'exact' | 'embedding' };
+      bodies.push(body);
+      if (bodies.length === 1) return HttpResponse.json({ message: '실패' }, { status: 503 });
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return HttpResponse.json(
+        createEntityTypeMutation({
+          id: 2,
+          type: 'Building',
+          description: '',
+          naming: '',
+          resolution: body.resolution,
+          properties: [],
+        }),
+      );
+    });
+    const { user } = await openEntity(2, [patch]);
+    const select = () => screen.getByRole('combobox', { name: '해상도 정책' });
+    await chooseOption(user, select(), '정확 매칭');
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(gates).toHaveLength(1));
+    await chooseOption(user, select(), '임베딩 해소');
+    gates[0]();
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]).toEqual({ resolution: 'embedding', expected: { resolution: 'exact' } });
+    await sleep(200);
+    expect(select()).toHaveTextContent('임베딩 해소');
+    gates[1]();
+    await chipIs('saved');
+    await sleep(200);
+    expect(select()).toHaveTextContent('임베딩 해소');
   });
 });
 
