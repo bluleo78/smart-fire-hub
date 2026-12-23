@@ -31,7 +31,7 @@ async function focusBuildingNodeItem(page: Page) {
   const trigger = items.nth(buildingIndex);
   await expect(trigger).toBeFocused();
 
-  return { drawer: page.getByTestId('node-detail-drawer'), trigger, building };
+  return { drawer: page.getByTestId('node-detail-drawer'), trigger, building, firstNode: graph.nodes[0] };
 }
 
 /**
@@ -136,9 +136,9 @@ test.describe('노드 인스펙터 Esc 닫기 (WD-1725)', { tag: ['@input'] }, (
   test('다른 노드 항목으로 옮겨 연 뒤 Esc 로 닫으면 초점이 처음 항목으로 튀지 않고 지금 항목에 남는다', async ({
     authenticatedPage: page,
   }) => {
-    const { drawer, trigger } = await focusBuildingNodeItem(page);
+    const { drawer, trigger, building, firstNode } = await focusBuildingNodeItem(page);
     await page.keyboard.press('Enter');
-    await expect(drawer).toBeVisible();
+    await expect(drawer.getByText(building.key, { exact: true })).toBeVisible();
 
     // 인스펙터를 연 채 목록의 다른 항목으로 옮겨 그 노드를 연다.
     await page.keyboard.press('Home');
@@ -146,6 +146,10 @@ test.describe('노드 인스펙터 Esc 닫기 (WD-1725)', { tag: ['@input'] }, (
     await expect(other).toBeFocused();
     await expect(trigger).not.toBeFocused();
     await page.keyboard.press('Enter');
+    // 둘째 Enter 로 인스펙터가 정말 첫 항목으로 바뀌었는지 본다. 첫 항목의 이름은 Building 의 관계 목록에도 나와
+    // 바뀌지 않아도 보이므로, 지금 연 노드에만 나오는 키로 확인한다.
+    await expect(drawer.getByText(firstNode.key, { exact: true })).toBeVisible();
+    await expect(drawer.getByText(building.key, { exact: true })).toHaveCount(0);
 
     await page.keyboard.press('Escape');
 

@@ -19,23 +19,28 @@ export function isImeComposing(e: KeyboardEvent): boolean {
  *   버블 단계의 window 리스너는 그 뒤에 실행되므로, 이미 소비된(defaultPrevented) Escape 는 무시한다.
  *   규칙: Radix 가 아닌 직접 만든 레이어(AINotificationPanel, AIStatusChip 드롭다운 등)도 Escape 로 닫을 때
  *   반드시 preventDefault 해야 레이어와 오버레이가 함께 닫히지 않는다.
+ * - 이 훅도 Escape 를 쓰면 preventDefault 한다 — 훅을 쓰는 레이어가 둘 이상 열려 있어도(예: AI 오버레이와 도킹 패널) 리스너가 걸린
+ *   순서와 상관없이 Escape 한 번에 하나만 닫힌다(WD-1725). 건너뛴 Escape 는 소비하지 않아 다음 리스너나 입력란이 그대로 받는다.
  * - 한글 등 IME 조합 중 Escape(isComposing, 또는 조합 처리 중 keyCode 229)는 조합 취소용이라 무시한다(WD-54 와 같은 이유).
  *
  * @param enabled 듣기 여부 — false 면 리스너를 걸지 않는다(예: 데스크탑 사이드 패널·닫힌 패널).
  * @param onEscape 닫기 동작. 바뀔 때마다 리스너를 다시 걸므로 호출부에서 useCallback 등으로 안정적으로 넘긴다.
+ * @param shouldSkip 이 Escape 가 다른 곳의 몫인지 — true 면 닫지도 소비하지도 않는다. onEscape 와 같이 안정적인 참조로 넘긴다.
  */
-export function useOverlayEscape(enabled: boolean, onEscape: () => void) {
+export function useOverlayEscape(enabled: boolean, onEscape: () => void, shouldSkip?: () => boolean) {
   useEffect(() => {
     if (!enabled) return;
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key !== 'Escape') return;
       if (e.defaultPrevented) return;
       if (isImeComposing(e)) return;
+      if (shouldSkip?.()) return;
+      e.preventDefault();
       onEscape();
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [enabled, onEscape]);
+  }, [enabled, onEscape, shouldSkip]);
 }
 
 /**
@@ -48,9 +53,9 @@ export function useOverlayEscape(enabled: boolean, onEscape: () => void) {
  * @param onEscape 닫기 동작. useOverlayEscape 와 같이 안정적인 참조로 넘긴다.
  */
 export function useDockedPanelEscape(panelRef: RefObject<HTMLElement | null>, enabled: boolean, onEscape: () => void) {
-  const handleEscape = useCallback(() => {
-    if (isEditableTarget(document.activeElement) || panelRef.current?.closest('[inert]')) return;
-    onEscape();
-  }, [panelRef, onEscape]);
-  useOverlayEscape(enabled, handleEscape);
+  const shouldSkip = useCallback(
+    () => isEditableTarget(document.activeElement) || !!panelRef.current?.closest('[inert]'),
+    [panelRef],
+  );
+  useOverlayEscape(enabled, onEscape, shouldSkip);
 }
