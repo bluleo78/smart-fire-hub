@@ -177,9 +177,9 @@ export default function DatasetDetailPage() {
   const [infoDirty, setInfoDirty] = useState(false);
   // 필드 탭 설명 칸의 저장하지 않은 글(저장 실패로 남은 것 포함) — 필드 탭도 전환 시 unmount 되어 부모가 지킨다 (WD-1789)
   const [columnsDirty, setColumnsDirty] = useState(false);
-  // 필드 설명 이탈 확인을 방금 「취소」했는가 — Radix 탭은 한 번 눌러도 mousedown·focus 로 두 번 바꾸려 해서,
-  // 같은 누름의 두 번째 시도는 다시 묻지 않고 막는다 (WD-1789)
-  const columnsLeaveDeclinedRef = useRef(false);
+  // 탭 이탈 확인(매핑·기본 정보·필드 설명)을 방금 「취소」했는가 — Radix 탭은 한 번 눌러도 mousedown·focus 로 두 번 바꾸려 해서,
+  // 같은 누름의 두 번째 시도는 다시 묻지 않고 막는다 (WD-1789, WD-1815)
+  const leaveDeclinedRef = useRef(false);
   // 사이드바 링크 클릭 등 SPA 라우트 이탈·브라우저 뒤로가기·새로고침/탭 닫기를 가드한다.
   // 매핑 탭·기본 정보 탭·필드 설명 중 하나라도 dirty면 가드를 발동한다(#635, WD-1789).
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(
@@ -742,43 +742,29 @@ export default function DatasetDetailPage() {
         className={fillsHeight ? 'flex min-h-0 flex-1 flex-col' : undefined}
         value={activeTab}
         onValueChange={(tab) => {
-          // 매핑 탭에 미저장 변경이 있는 채로 다른 탭으로 이동하면 편집 내용이 경고 없이
-          // 소실된다(#502) — 탭 전환 자체는 라우팅이 아니라 로컬 state 변경이라
-          // useUnsavedChangesGuard의 링크/popstate 가로채기로는 잡히지 않는다. 여기서 직접 확인한다.
-          if (activeTab === 'mapping' && tab !== 'mapping' && mappingDirty) {
-            const confirmed = window.confirm(
-              '저장하지 않은 매핑 변경사항이 있습니다. 이동하면 편집 내용이 사라집니다. 이동하시겠습니까?',
-            );
-            if (!confirmed) return;
-            // 이탈 확정 → 가드 해제. 실제 draft 소실은 DatasetMappingTab의 unmount로 일어난다.
-            setMappingDirty(false);
-          }
-          // "기본 정보" 인라인 편집도 탭 전환 시 DatasetInfoTab이 unmount되어 동일하게 소실된다(#635).
-          if (activeTab === 'info' && tab !== 'info' && infoDirty) {
-            const confirmed = window.confirm(
-              '저장하지 않은 기본 정보 변경사항이 있습니다. 이동하면 편집 내용이 사라집니다. 이동하시겠습니까?',
-            );
-            if (!confirmed) return;
-            setInfoDirty(false);
-          }
-          // 필드 설명 칸의 저장하지 않은 글도 필드 탭이 unmount 되면 사라진다 (WD-1789)
-          if (activeTab === 'columns' && tab !== 'columns' && columnsDirty) {
-            if (columnsLeaveDeclinedRef.current) return;
-            const confirmed = window.confirm(
-              '저장하지 않은 필드 설명 변경사항이 있습니다. 이동하면 편집 내용이 사라집니다. 이동하시겠습니까?',
-            );
-            if (!confirmed) {
+          // 탭 본문은 전환 시 unmount 되어 미저장 편집이 경고 없이 사라진다(매핑 #502, 기본 정보 #635, 필드 설명 WD-1789).
+          // 탭 전환은 라우팅이 아니라 로컬 state 변경이라 useUnsavedChangesGuard의 링크/popstate 가로채기로는
+          // 잡히지 않으므로, 지금 탭이 dirty 면 여기서 직접 확인한다. 취소 처리는 세 탭이 같다(WD-1815).
+          const leave = {
+            mapping: { dirty: mappingDirty, label: '매핑', clear: () => setMappingDirty(false) },
+            info: { dirty: infoDirty, label: '기본 정보', clear: () => setInfoDirty(false) },
+            columns: { dirty: columnsDirty, label: '필드 설명', clear: () => setColumnsDirty(false) },
+          }[activeTab];
+          if (tab !== activeTab && leave?.dirty) {
+            if (leaveDeclinedRef.current) return;
+            if (!window.confirm(`저장하지 않은 ${leave.label} 변경사항이 있습니다. 이동하면 편집 내용이 사라집니다. 이동하시겠습니까?`)) {
               // 두 시도는 같은 태스크에서 이어지므로 다음 태스크에 풀면 새로 누른 것은 다시 묻는다
-              columnsLeaveDeclinedRef.current = true;
+              leaveDeclinedRef.current = true;
               window.setTimeout(() => {
-                columnsLeaveDeclinedRef.current = false;
+                leaveDeclinedRef.current = false;
                 // 누른 탭에 남은 초점을 지금 탭으로 돌린다 — 다른 창에 다녀오면 브라우저가 focus 를 다시 보내고,
                 // Radix 탭은 focus 만으로도 탭을 바꾸려 해 누르지 않은 확인이 또 뜬다
                 if (tabsListEl) revealActiveTab(tabsListEl)?.focus({ preventScroll: true });
               }, 0);
               return;
             }
-            setColumnsDirty(false);
+            // 이탈 확정 → 가드 해제. 실제 편집 소실은 탭 본문의 unmount 로 일어난다.
+            leave.clear();
           }
           // 탭 전환 시 URL ?tab= 파라미터도 동기화 (뒤로 가기·북마크·링크 공유 지원)
           setActiveTab(tab);
