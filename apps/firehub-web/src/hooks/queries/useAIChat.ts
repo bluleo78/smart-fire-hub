@@ -113,6 +113,11 @@ export function useAIChat(options?: {
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<AIMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  // WD-1788: 「이번 답변의 자동 이동 권한」 — 지금 받는 답변의 tool_use 로 온 input 객체만 담는다.
+  // 화면 이동 위젯은 여기서 권한을 꺼낸 경우에만 저절로 이동한다. 지난 대화의 위젯은 답변 중에 처음 그려져도 권한이 없다.
+  const autoNavigateInputsRef = useRef(new WeakSet<object>());
+  /** 이 호출의 자동 이동 권한을 한 번만 꺼낸다. 꺼내면 사라져 다시 마운트돼도(취소한 이동 포함) 또 이동하지 않는다 (WD-1788, WD-1776) */
+  const claimAutoNavigate = useCallback((input: object) => autoNavigateInputsRef.current.delete(input), []);
   const [streamingMessage, setStreamingMessage] = useState<Partial<AIMessage> | null>(null);
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
   const [currentSessionId, setCurrentSessionIdState] = useState<string | null>(null);
@@ -305,6 +310,8 @@ export function useAIChat(options?: {
     pendingUserMessageObjRef.current = userMessage;
     setPendingUserMessage(content);
     setIsStreaming(true);
+    // WD-1788: 앞 답변에서 남은(그려지지 않은) 자동 이동 권한은 새 답변을 시작할 때 버린다
+    autoNavigateInputsRef.current = new WeakSet();
     setIsThinking(true);
     // 이전 턴이 비정상 종료해 압축 표시가 남았더라도 새 턴에서 스스로 회복한다
     clearCompaction();
@@ -431,9 +438,12 @@ export function useAIChat(options?: {
           case 'tool_use': {
             setIsThinking(true);
             if (streamingContentRef.current) {
+              // WD-1788: 메시지·캔버스로 넘어가는 바로 이 객체에 자동 이동 권한을 준다(객체 동일성이 키)
+              const input = event.input || {};
+              autoNavigateInputsRef.current.add(input);
               const newToolCalls = [
                 ...(streamingContentRef.current.toolCalls || []),
-                { name: event.toolName || '', input: event.input || {} },
+                { name: event.toolName || '', input },
               ];
               streamingContentRef.current = {
                 ...streamingContentRef.current,
@@ -814,5 +824,6 @@ export function useAIChat(options?: {
     startNewSession,
     loadSession,
     handleSessionDeleted,
+    claimAutoNavigate,
   };
 }
