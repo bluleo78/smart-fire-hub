@@ -1272,6 +1272,35 @@ describe('InstanceGraph 타입 묶기 워커·해제 경로 (WD-1698)', () => {
     expect(isLayingOut()).toBe(false);
   });
 
+  // (WD-1808) 「그래프에서 보기」는 묶기를 바로 끄지만 옛 검색(0건)은 한 렌더 늦게 풀린다 — 그 사이 렌더가 클릭 안에서 전체 요소를 넣으면 화면이 멈춘다.
+  it('보이는 노드가 0개일 때 묶기를 꺼도 전체 요소를 그 자리에서 넣지 않고 나눠 넣는다', async () => {
+    const g = makeGraph(60);
+    const view = render(ui(g, true));
+    advance();
+    await act(async () => {
+      groupedPending[0].resolve({ positions: {} });
+    });
+    advance(200);
+    view.rerender(ui(g, true, []));
+    advance(200);
+
+    view.rerender(ui(g, false, []));
+
+    expect(cy().getElementById('a-0').empty()).toBe(true); // 클릭 안에서는 아직 넣지 않았다
+    advance(500);
+    expect(cy().nodes(':parent').length).toBe(0);
+    expect(cy().nodes().length).toBe(120);
+    expect(pendingCount()).toBe(0);
+    expect(cy().nodes().filter((n) => n.visible()).length).toBe(0);
+    expect(isLayingOut()).toBe(false);
+    expect(flatPending).toHaveLength(0); // 보일 노드가 없어 배치를 부르지 않는다
+
+    // 다시 보이게 하면 그때 배치한다
+    view.rerender(ui(g, false));
+    advance(200);
+    expect(flatPending).toHaveLength(1);
+  });
+
   it('결과 전에 묶기를 끄면 늦게 resolve 한 결과는 버려지고 워커는 끊긴다', async () => {
     const g = makeGraph(10);
     const view = render(ui(g, true));

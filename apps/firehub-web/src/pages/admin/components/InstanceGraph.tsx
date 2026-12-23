@@ -1299,12 +1299,15 @@ export default function InstanceGraph(props: Props) {
     let needsLayout: boolean;
     // (WD-1698) 평탄 좌표 캐시만으로 지금 화면을 그릴 수 있는가 — 새 그래프·새 cy·캐시에 없는 보일 노드가 하나도 없다.
     // 평탄 재그리기 판정(needsLayout)과 묶기 해제의 「배치 없이 드러내기만」(flatRevealOnly) 판정이 함께 쓴다.
-    const flatCacheComplete = !isNewGraph && !cyFreshRef.current && !hasUncachedNode;
+    // (WD-1808) 보일 노드가 0개면 배치할 것이 없으므로 캐시가 다 있는 것과 같다.
+    const flatCacheComplete = !hasNodes || (!isNewGraph && !cyFreshRef.current && !hasUncachedNode);
     if (!grouped) {
       // (WD-1698) 캔버스가 같은 그래프의 묶기 화면이었으면(groupedCanvasShown) 좌표 캐시가 다 있어도 요소를 다시 그려야 한다 —
       // 안 그러면 renderElements() 가 클릭 처리 안에서 전체 요소를 동기로 한 번에 넣어(300노드 4x 에서 160~227ms) 화면이 멈춘다.
       // 재그림이 필요하다고 판정하면 평탄 청크 경로(scheduleDeferred → runFlatLayout)를 탄다.
-      needsLayout = hasNodes && (!flatCacheComplete || groupedCanvasShown);
+      // (WD-1808) 보일 노드가 0개여도 같다 — 숨길 요소까지 전체를 넣는 것은 그대로다. 「그래프에서 보기」가 묶기를 바로 끄고
+      // 0건 검색은 한 렌더 늦게 풀 때 이 갈래를 지난다.
+      needsLayout = groupedCanvasShown || !flatCacheComplete;
     } else if (groupedCanvasShown && canvasSummaryRef.current) {
       summary = true;
       needsLayout = hasNodes && filteredNodes.some((n) => !bundlePositionsRef.current.has(`grp:${n.type}`));

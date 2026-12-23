@@ -1629,13 +1629,15 @@ export default function OntologyPage() {
   // 그래프를 숨기는 상태(읽기 제한·조회 실패)에서는 캐시에 남은 노드 상세도 함께 숨긴다(WD-1700).
   const detailNode = selected && !graphFailed ? (nodesByKey.get(selected.key) ?? null) : null;
 
-  // (WD-1748) 상세의 노드가 이름 검색·타입 필터로 그래프에 숨었는지와 그 까닭. 「타입 묶기」로 접힌 것은 숨김으로 보지 않는다.
+  // (WD-1748) 상세의 노드가 이름 검색·타입 필터로 그래프에 숨었는지와 그 까닭. 「타입 묶기」로 접힌 것만으로는 숨김으로 보지 않지만,
+  // 안내를 낼 때는 버튼이 묶기도 끄므로 까닭 끝에 미리 알린다(WD-1808).
   const hiddenByName = detailNode !== null && !createNameMatcher(search)(detailNode.name);
   const hiddenByType = detailNode !== null && activeTypes !== null && !activeTypes.has(detailNode.type);
-  const hiddenReason =
+  const filterReason =
     [hiddenByName && `이름 검색 「${search.trim()}」`, hiddenByType && `타입 필터 「${detailNode.type}」 꺼짐`]
       .filter(Boolean)
       .join(' · ') || null;
+  const hiddenReason = filterReason && grouped ? `${filterReason} · 타입 묶기 켜짐` : filterReason;
 
   // 읽기 상세 패널 닫기 — TypeDetailPanel 의 Esc 훅이 리스너를 다시 걸지 않도록 안정 참조로 둔다.
   const closeReadPanel = useCallback(() => setReadSelectedTypeId(null), []);
@@ -1670,10 +1672,12 @@ export default function OntologyPage() {
   );
 
   // (WD-1748) 「그래프에서 보기」 — 걸린 조건만 풀고(다른 꺼진 타입·검색어는 그대로) 캔버스를 그 노드로 옮긴다.
+  // (WD-1808) 「타입 묶기」도 끈다 — 접힌 채로는 그 노드가 묶음 안에 있어 가운데로 옮겨도 보이지 않는다(이미 꺼져 있으면 아무 일 없음).
   const showInGraph = () => {
     if (!detailNode) return;
     if (hiddenByName) setSearch('');
     if (hiddenByType) toggleType(detailNode.type, currentTypeNames); // 꺼져 있을 때만 부르므로 늘 켜기다
+    setGrouped(false);
     requestFocus(detailNode.key);
   };
 
