@@ -18,7 +18,7 @@ import {
   Play,
   Save,
 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo,useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo,useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -74,7 +74,7 @@ import { useRouteRemount } from '../../hooks/useRouteRemount';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, handleApiErrorAsync, isDuplicateName, isEditConflict, isUserSwitchedError } from '../../lib/api-error';
 import { readableOneDark } from '../../lib/codemirror-contrast';
-import { externallySyncedHistory, isExternalSync, replaceDocFromOutside } from '../../lib/codemirror-external-sync';
+import { externallySyncedHistory, isExternalSync, replaceDocFromOutside, toLf } from '../../lib/codemirror-external-sync';
 import { editorFocusRing } from '../../lib/codemirror-focus';
 import { downloadBlob, filenameFromContentDisposition, localDateStamp } from '../../lib/download';
 import { parseRouteId } from '../../lib/route-id';
@@ -669,14 +669,14 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   const executedSqlDiffersFromSaved =
     savedQuery != null &&
     lastExecutedSql != null &&
-    lastExecutedSql.replace(/\r\n/g, '\n') !== (savedQuery.sqlText ?? '').replace(/\r\n/g, '\n');
+    toLf(lastExecutedSql) !== toLf(savedQuery.sqlText ?? '');
   // WD-1535: 편집기의 현재 SQL 이 화면 결과를 만든 SQL 과 다르면(저장 포함) 직전 실행 결과를 현재 실행의 것처럼
   // 오인한다 — 결과 영역 상단에 「이전 실행 결과」 안내를 띄운다. 비교는 위 executedSqlDiffersFromSaved 와 같이
   // CodeMirror 의 LF 정규화를 따라 CRLF→LF 로 맞춘다(공백 trim 없음 — 공백 편집도 변경). 결과가 없으면(실행 전) 자리 자체가 없다.
   const resultStaleFromEditor =
     result != null &&
     lastExecutedSql != null &&
-    lastExecutedSql.replace(/\r\n/g, '\n') !== sql.replace(/\r\n/g, '\n');
+    toLf(lastExecutedSql) !== toLf(sql);
   // 「차트로 만들기」를 막을지 — 저장 전(queryId 없음)·저장 안 한 변경(isDirty, 실행 전 편집 포함)·실행한 SQL 이 저장본과 다름 중 하나라도 해당하면 막는다.
   const chartBlocked = !queryId || isDirty || executedSqlDiffersFromSaved;
   // 저장할 수 없는 사용자는 변경을 추적하지 않는다 — 저장 못 할 「미저장 변경사항」 경고·이탈 확인이 뜨지 않게(WD-196)
@@ -715,6 +715,11 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   }, []);
   // 마지막 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 저장 창 위에 띄운다
   const [editConflict, setEditConflict] = useState(false);
+  // 마지막 렌더의 값 — 실행·저장 응답을 기다린 뒤에는 요청한 때의 클로저가 낡았으므로 여기서 읽는다(WD-1761)
+  const latestRef = useRef({ savedQuery, saveDialogOpen, editConflict });
+  useLayoutEffect(() => {
+    latestRef.current = { savedQuery, saveDialogOpen, editConflict };
+  }, [savedQuery, saveDialogOpen, editConflict]);
   // 「다시 불러오기」 조회 중 충돌 창을 닫으면 늦게 온 결과를 버린다(WD-1740)
   const { fetchLatest } = useConflictReload(editConflict);
   // 충돌 창의 「다시 불러오기」 진행 중 — 저장 중과 함께 창의 버튼을 막는다
@@ -800,11 +805,13 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       return;
     }
     runningRef.current = true;
-    // 응답 전에 화면을 떠나면 어느 쿼리의 결과인지 알 수 없으므로 토스트 앞에 붙일 이름을 실행한 때 값으로 잡는다(WD-1761)
-    const lateLabel = `쿼리 "${savedQuery?.name ?? '새 쿼리'}" — `;
+    // 응답 전에 화면을 떠나면 어느 쿼리의 결과인지 알 수 없으므로 토스트 앞에 이름을 붙인다(WD-1761).
+    // 실행 중에 이름을 붙여 저장할 수 있어 응답이 온 때 읽는다 — 기준본은 상세 조회 전에도 방금 저장한 쿼리다
+    const lateLabel = () =>
+      `쿼리 "${baseQueryRef.current?.name ?? latestRef.current.savedQuery?.name ?? '새 쿼리'}" — `;
     try {
       const res = await executeQuery.mutateAsync({ sql, maxRows: 1000 });
-      const prefix = isMounted() ? '' : lateLabel;
+      const prefix = isMounted() ? '' : lateLabel();
       setResult(res);
       setLastExecutedSql(sql);
       // 실행 시각도 기록한다 — 이전 실행 결과 안내에 표시하며, 재실행하면 갱신되어 안내가 사라진다(WD-1535)
@@ -832,12 +839,12 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
         handleApiError(error, fallback);
       } else if (!isUserSwitchedError(error)) {
         // 떠난 뒤의 실패는 결과 영역이 없으므로 이름을 붙여 토스트로만 알린다. 사용자 전환으로 끊긴 요청은 조용히 둔다
-        toast.error(lateLabel + extractApiError(error, fallback));
+        toast.error(lateLabel() + extractApiError(error, fallback));
       }
     } finally {
       runningRef.current = false;
     }
-  }, [sql, executeQuery, savedQuery?.name, isMounted]);
+  }, [sql, executeQuery, isMounted]);
 
   const handleSaveClick = () => {
     if (!canEdit) return; // 남의 쿼리는 저장 창을 열지 않는다(WD-196)
@@ -858,18 +865,31 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   };
 
   /**
-   * 사용자가 저장 창을 닫으면(취소·Esc·X) 창 입력은 버린 것이다. SQL 편집도 없는데 그사이 새 값이 와 있었으면
-   * 건너뛴 재조회를 지금 반영한다(WD-1761).
+   * 저장 창 입력을 버린다. SQL 편집도 없는데 그사이 새 값이 와 있었으면 건너뛴 재조회를 지금 반영한다(WD-1761).
+   * 저장 응답 뒤에도 부르므로 저장본은 최신 렌더의 값으로 읽는다.
    */
+  const discardFormEdits = () => {
+    formEditedRef.current = false;
+    const { savedQuery: latest } = latestRef.current;
+    const base = baseQueryRef.current;
+    if (!hasSqlEdits() && latest && base && latest.updatedAt !== base.updatedAt) {
+      applySavedQuery(latest);
+    }
+  };
+
+  /** 사용자가 저장 창을 닫으면(취소·Esc·X) 창 입력은 버린 것이다 */
   const handleSaveDialogOpenChange = (open: boolean) => {
     setSaveDialogOpen(open);
-    // 저장 요청 중이면 입력을 그대로 둔다 — 충돌로 끝나면 「내 변경으로 덮어쓰기」가 이 입력을 다시 보낸다
-    if (open || savingRef.current) return;
-    formEditedRef.current = false;
-    const base = baseQueryRef.current;
-    if (!hasSqlEdits() && savedQuery && base && savedQuery.updatedAt !== base.updatedAt) {
-      applySavedQuery(savedQuery);
-    }
+    // 저장 요청 중이면 입력을 그대로 둔다 — 충돌로 끝나면 「내 변경으로 덮어쓰기」가 이 입력을 다시 보낸다.
+    // 그 저장이 실패하거나 충돌 창을 닫을 때 버린다
+    if (!open && !savingRef.current) discardFormEdits();
+  };
+
+  /** 충돌 창을 그냥 닫을 때 — 저장 창도 이미 닫혀 있으면 입력을 쓸 곳이 더 없으므로 버린다(WD-1761) */
+  const handleConflictOpenChange = (open: boolean) => {
+    if (open) return;
+    setEditConflict(false);
+    if (!saveDialogOpen && !savingRef.current) discardFormEdits();
   };
 
   /** force: 기준 버전을 보내지 않아 서버가 비교하지 않는다 — 편집 충돌 뒤 「내 변경으로 덮어쓰기」(WD-364) */
@@ -947,9 +967,17 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
         setEditConflict(true);
         return;
       }
+      // 저장 요청 중에 창을 닫았는가(WD-1761) — 인라인 오류를 볼 창이 없으므로 토스트로 알리고, 남겨 둔 창 입력을 버린다.
+      // 충돌 창이 떠 있으면 「덮어쓰기」가 입력을 다시 보내므로 그 창을 닫을 때까지 둔다
+      const { saveDialogOpen: formOpen, editConflict: conflictOpen } = latestRef.current;
+      if (!formOpen && !conflictOpen) discardFormEdits();
+      // 저장 창이 닫혔거나 충돌 창에 가려(aria-hidden) 인라인 오류가 안 보인다 — 이때만 토스트로도 알린다
+      const inlineHidden = force || editConflict || !formOpen;
       // 이름 중복(409 DUPLICATE_NAME, WD-824)은 서버 문구를 이름 칸 아래에 보이고 토스트는 생략한다 — 같은 문구가 두 번 보이지 않게
       if (isDuplicateName(error)) {
-        setNameError(extractApiError(error, '이미 있는 쿼리 이름입니다. 다른 이름을 입력하세요.'));
+        const message = extractApiError(error, '이미 있는 쿼리 이름입니다. 다른 이름을 입력하세요.');
+        setNameError(message);
+        if (inlineHidden) toast.error(message);
         return;
       }
       // API 오류 발생 시 다이얼로그 내에 인라인으로 오류 메시지를 표시한다 (이슈 #195)
@@ -957,8 +985,7 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       // WD-1370: 인라인 role=alert 가 이미 읽히므로 같은 문구의 토스트는 띄우지 않는다(스크린리더가 두 번 읽지 않게)
       setSaveError(extractApiError(error, '쿼리 저장에 실패했습니다.'));
       setSaveErrorSeq((n) => n + 1);
-      // 충돌 안내 창이 열린 채(덮어쓰기 재시도 실패)면 저장 창은 aria-hidden 이라 인라인 alert 가 안 읽힌다 — 이때만 토스트로도 알린다
-      if (force || editConflict) handleApiError(error, '쿼리 저장에 실패했습니다.');
+      if (inlineHidden) handleApiError(error, '쿼리 저장에 실패했습니다.');
     } finally {
       savingRef.current = false;
     }
@@ -1430,9 +1457,7 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       {/* 편집 충돌 안내 창(WD-364) — 저장이 409 EDIT_CONFLICT 로 거부되면 저장 창 위에 뜬다 */}
       <EditConflictDialog
         open={editConflict}
-        onOpenChange={(open) => {
-          if (!open) setEditConflict(false);
-        }}
+        onOpenChange={handleConflictOpenChange}
         resourceLabel="쿼리"
         onReload={handleReloadLatest}
         onOverwrite={() => handleSave(true)}

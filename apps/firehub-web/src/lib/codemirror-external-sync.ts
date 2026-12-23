@@ -18,6 +18,9 @@ const historyCompartment = new Compartment();
 /** history() 자리에 넣는 확장 — replaceDocFromOutside 가 기록을 비울 수 있다 */
 export const externallySyncedHistory: Extension = historyCompartment.of(history());
 
+/** 줄바꿈을 CodeMirror 문서와 같은 LF 로 맞춘다 — 편집기 내용과 서버·실행 SQL 을 견줄 때 쓴다 */
+export const toLf = (text: string): string => text.replace(/\r\n?/g, '\n');
+
 /** 이 갱신이 부모의 값을 넣은 것인가 — 그렇다면 onChange 로 되돌려 보내지 않는다(사용자 편집으로 세면 안 된다) */
 export function isExternalSync(update: ViewUpdate): boolean {
   return update.transactions.some((tr) => tr.annotation(externalSync));
@@ -25,6 +28,8 @@ export function isExternalSync(update: ViewUpdate): boolean {
 
 /**
  * 편집기 문서를 부모의 값으로 통째로 바꾼다 — 이미 같으면 아무것도 하지 않는다.
+ * CodeMirror 는 문서의 줄바꿈을 LF 로 두므로 부모 값도 LF 로 맞춰 비교한다 — 안 그러면 CRLF 로 저장된 같은 내용에
+ * 재조회 때마다 커서와 실행 취소 기록을 잃는다.
  *
  * 실행 취소 기록도 비운다. 이 변경만 기록에서 빼면 앞선 편집의 기록이 새 문서로 매핑돼, Ctrl/Cmd+Z 때 앞 내용에서 지운 글이
  * 새 내용에 끼어들고 사용자 편집으로 저장된다. 같은 트랜잭션에서 history 를 빼 기록 상태를 버리고 새 history() 로 다시 넣는다.
@@ -32,9 +37,10 @@ export function isExternalSync(update: ViewUpdate): boolean {
  */
 export function replaceDocFromOutside(view: EditorView, next: string): void {
   const current = view.state.doc.toString();
-  if (current === next) return;
+  const normalized = toLf(next);
+  if (current === normalized) return;
   view.dispatch({
-    changes: { from: 0, to: current.length, insert: next },
+    changes: { from: 0, to: current.length, insert: normalized },
     annotations: externalSync.of(true),
     effects: historyCompartment.reconfigure([]),
   });

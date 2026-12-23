@@ -587,15 +587,18 @@ describe('동시 편집 충돌 (WD-364)', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
-  it('충돌 → 덮어쓰기가 500 으로 실패하면 충돌 창이 열린 채 토스트로 안내된다 (WD-1370)', async () => {
+  it.each([
+    ['500 (WD-1370)', { status: 500, error: 'Internal Server Error', message: '덮어쓰는 중 서버 오류가 발생했습니다.' }],
+    ['이름 중복 (WD-1761)', { status: 409, code: 'DUPLICATE_NAME', message: '이미 있는 이름' }],
+  ])('충돌 → 덮어쓰기가 실패하면 충돌 창이 열린 채 토스트로 안내된다 — %s', async (_, failure) => {
     const puts: Array<Record<string, unknown>> = [];
     const put = http.put(`${API}/analytics/queries/1`, async ({ request }) => {
       const body = (await request.json()) as Record<string, unknown>;
       puts.push(body);
-      // 기준 버전을 실은 첫 저장은 충돌, 덮어쓰기(기준 버전 없음)는 서버 오류
+      // 기준 버전을 실은 첫 저장은 충돌, 덮어쓰기(기준 버전 없음)는 failure
       return 'expectedUpdatedAt' in body
         ? HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' }, { status: 409 })
-        : HttpResponse.json({ status: 500, error: 'Internal Server Error', message: '덮어쓰는 중 서버 오류가 발생했습니다.' }, { status: 500 });
+        : HttpResponse.json(failure, { status: failure.status });
     });
     const { user } = renderSaved(createSavedQuery(), [put]);
     await findTitle();
@@ -610,7 +613,7 @@ describe('동시 편집 충돌 (WD-364)', () => {
 
     // 충돌 창은 열린 채, 저장 창(aria-hidden)이 아닌 토스트로 오류가 보인다
     await waitFor(() =>
-      expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent('덮어쓰는 중 서버 오류가 발생했습니다.'),
+      expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(failure.message),
     );
     expect(screen.getByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' })).toBeVisible();
     expect(puts).toHaveLength(2);
@@ -1367,6 +1370,80 @@ describe('저장하지 않은 편집 보호 (WD-1761)', () => {
     await waitFor(() => expect(server.puts).toHaveLength(2));
     expect(server.puts[1]).toMatchObject({ description: 'mine', sqlText: 'SELECT 1 AS base_col' });
   });
+
+  describe('저장 요청 중 창을 닫았는데 저장이 실패하면 (리뷰 후속)', () => {
+    /** 설명을 고쳐 저장하고, 응답 전에 창을 닫는다 — 이어지는 응답은 server 가 준다 */
+    async function saveThenClose(server: ReturnType<typeof versionedQueryServer>, failure: NonNullable<Parameters<typeof open>[0]> = []) {
+      const put = holdPut();
+      const view = await open([put.handler, ...failure, ...server.handlers]);
+      await typeDescription(view.user, 'mine');
+      await clickInDialog(view.user, '저장');
+      await waitFor(() => expect(put.requested()).toBe(true));
+      await clickInDialog(view.user, '취소');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      return { ...view, put };
+    }
+    const putFails = (status: number, code: string, message: string) =>
+      http.put(`${API}/analytics/queries/1`, () => HttpResponse.json({ status, code, message }, { status }));
+
+    it.each([
+      ['500', 500, 'INTERNAL', '저장 서버 오류'],
+      ['이름 중복 409', 409, 'DUPLICATE_NAME', '이미 있는 이름'],
+    ])('%s — 토스트로 알리고, 그 뒤 재조회한 새 값이 반영된다', async (_, status, code, message) => {
+      const server = versionedQueryServer();
+      const view = await saveThenClose(server, [putFails(status, code, message)]);
+      view.put.release();
+      await findToast(message);
+
+      server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+      await refetch(view, 'SELECT 2 AS other_col');
+      expect(await readEditorSql()).toBe('SELECT 2 AS other_col');
+    });
+
+    it('500 — 저장 중 건너뛴 새 값도 실패한 때 반영된다', async () => {
+      const server = versionedQueryServer();
+      const view = await saveThenClose(server, [putFails(500, 'INTERNAL', '저장 서버 오류')]);
+      server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+      await refetch(view, 'SELECT 2 AS other_col');
+      expect(await readEditorSql()).toBe('SELECT 1 AS base_col');
+
+      view.put.release();
+      await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 2 AS other_col'));
+    });
+
+    it('편집 충돌 — 충돌 창을 그냥 닫으면 건너뛴 새 값이 반영되고 최신 버전으로 저장된다', async () => {
+      const server = versionedQueryServer();
+      const view = await saveThenClose(server);
+      server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+      await refetch(view, 'SELECT 2 AS other_col');
+      view.put.release();
+      const conflict = await conflictDialog();
+      // 충돌 창이 떠 있는 동안에는 덮어쓸 내 입력을 지킨다
+      expect(await readEditorSql()).toBe('SELECT 1 AS base_col');
+
+      await view.user.click(within(conflict).getByRole('button', { name: '계속 편집' }));
+      await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 2 AS other_col'));
+      const latest = server.version();
+      await openSaveDialog(view.user);
+      await clickInDialog(view.user, '저장');
+      await waitFor(() => expect(server.puts).toHaveLength(2));
+      expect(server.puts[1]).toMatchObject({ description: 'other-tab', expectedUpdatedAt: latest });
+    });
+
+    it('SQL 편집이 있으면 실패 뒤에도 고친 SQL 과 미저장 표시가 남는다', async () => {
+      const server = versionedQueryServer();
+      const view = await saveThenClose(server, [putFails(500, 'INTERNAL', '저장 서버 오류')]);
+      await edit({ append: ' -- mine' });
+      server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+      await refetch(view, 'SELECT 2 AS other_col');
+      view.put.release();
+      await findToast('저장 서버 오류');
+      await act(() => sleep(20));
+
+      expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- mine');
+      expect(unsaved()).toBeInTheDocument();
+    });
+  });
 });
 
 describe('새 쿼리 화면의 ?sql= 이동 (WD-1761)', () => {
@@ -1414,8 +1491,13 @@ describe('새 쿼리 화면의 ?sql= 이동 (WD-1761)', () => {
     expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
   });
 
-  /** 실행 응답을 붙든 채 to 로 옮긴 뒤 response 로 끝낸다 */
-  async function runThenLeave(from: string, to: string, response: () => Response) {
+  /** 실행 응답을 붙든 채 (before 를 하고) to 로 옮긴 뒤 response 로 끝낸다 */
+  async function runThenLeave(
+    from: string,
+    to: string,
+    response: () => Response,
+    { before, handlers = [] }: { before?: (user: ReturnType<typeof renderRoutes>['user']) => Promise<void>; handlers?: Parameters<typeof renderRoutes>[1] } = {},
+  ) {
     const gate = createGate();
     let requested = false;
     const { user } = renderRoutes(from, [
@@ -1424,11 +1506,13 @@ describe('새 쿼리 화면의 ?sql= 이동 (WD-1761)', () => {
         await gate.promise;
         return response();
       }),
+      ...handlers,
     ]);
     const run = await screen.findByRole('button', { name: '실행' });
     await waitFor(() => expect(run).toBeEnabled());
     await user.click(run);
     await waitFor(() => expect(requested).toBe(true));
+    await before?.(user);
     await goTo(to);
     await releaseAndProcess(gate.release, 'POST', '/analytics/queries/execute');
   }
@@ -1457,5 +1541,18 @@ describe('새 쿼리 화면의 ?sql= 이동 (WD-1761)', () => {
   it('저장 전 새 쿼리의 늦은 결과는 「새 쿼리」로 알린다', async () => {
     await runThenLeave(newPath('SELECT 1'), newPath('SELECT 2'), rows2);
     await findToast(/쿼리 "새 쿼리" — 2행 반환/);
+  });
+
+  it('실행 중 이름을 붙여 저장한 새 쿼리의 늦은 결과는 저장한 이름으로 알린다', async () => {
+    const save = async (user: ReturnType<typeof renderRoutes>['user']) => {
+      await user.click(toolbarSave());
+      await user.click(within(await screen.findByRole('dialog', { name: '새 쿼리' })).getByRole('button', { name: '만들기' }));
+      await findTitle('query-1');
+    };
+    await runThenLeave(newPath('SELECT 1'), '/analytics/queries/2', rows2, {
+      before: save,
+      handlers: [http.post(`${API}/analytics/queries`, () => HttpResponse.json(queryOf(1), { status: 201 }))],
+    });
+    await findToast(/쿼리 "query-1" — 2행 반환/);
   });
 });
