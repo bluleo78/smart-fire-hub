@@ -80,16 +80,12 @@ public class ReviewItemService {
   static final int ENTITY_NAME_MAX = 500;
 
   /**
-   * ai-agent check-targets 가 받는 이름·타입 문자열 길이 상한 — ai-agent 가 이름 상한으로 검사하므로 같은 값을 쓴다. 넘는 값을 실으면 묶음
-   * 전체가 400 이 되어 같은 묶음의 다른 항목 판정까지 사라지므로, 넘는 항목은 판정 요청에서 뺀다(판정 없음).
+   * ai-agent check-targets 가 받는 이름·그래프 키 길이 상한(ai-agent 의 MAX_CHECK_TARGET_LENGTH 이하여야 한다). 적재 상한과
+   * 나눈다 — 적재할 수 없는 긴 이름·키도 그래프에 있는지는 확인해야 하고, 저장 표기로 접기 전의 원문이나 `<타입id>:` 접두를 붙인 키는 이름 상한을
+   * 넘는다(WD-1731). 넘는 값을 실으면 묶음 전체가 400 이 되어 같은 묶음의 다른 항목 판정까지 사라지므로, 넘는 항목은 판정 요청에서 뺀다(판정 없음). 타입
+   * 이름은 ai-agent 가 {@link #ENTITY_NAME_MAX} 로 검사한다.
    */
-  static final int TARGET_VALUE_MAX = ENTITY_NAME_MAX;
-
-  /**
-   * check-targets 가 받는 그래프 키 길이 상한(ai-agent 의 MAX_ENTITY_KEY_LENGTH 와 같은 값이어야 한다). 키는
-   * `<타입id>:<정규화이름>` 이라 이름이 상한이면 500자를 넘으므로 이름 상한과 나눈다(WD-1727).
-   */
-  static final int TARGET_KEY_MAX = 1024;
+  static final int TARGET_MAX = 4096;
 
   private final ReviewItemRepository repo;
   private final GraphMutationClient mutationClient;
@@ -509,7 +505,8 @@ public class ReviewItemService {
    */
   private static boolean usable(int max, String... values) {
     for (String v : values) {
-      if (v.isBlank() || v.length() > max) return false;
+      // JS 와 같은 공백 기준으로 비었는지 본다 — Java isBlank 는 NBSP·U+FEFF 만 있는 값을 비지 않았다고 본다(WD-1731).
+      if (collapseSpaces(v).isEmpty() || v.length() > max) return false;
     }
     return true;
   }
@@ -526,7 +523,7 @@ public class ReviewItemService {
         String type = p.path("entityType").asString("");
         String nameA = p.path("nameA").asString("");
         String nameB = p.path("nameB").asString("");
-        if (!usable(TARGET_VALUE_MAX, type, nameA, nameB)) yield null;
+        if (!usable(ENTITY_NAME_MAX, type) || !usable(TARGET_MAX, nameA, nameB)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(
             ref,
             ds,
@@ -537,13 +534,13 @@ public class ReviewItemService {
       }
       case PROPERTY -> {
         String entityKey = p.path("entityKey").asString("");
-        if (!usable(TARGET_KEY_MAX, entityKey)) yield null;
+        if (!usable(TARGET_MAX, entityKey)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(ref, ds, List.of(entityKey), List.of());
       }
       case RELATION -> {
         String subjectKey = p.path("subjectKey").asString("");
         String objectKey = p.path("objectKey").asString("");
-        if (!usable(TARGET_KEY_MAX, subjectKey, objectKey)) yield null;
+        if (!usable(TARGET_MAX, subjectKey, objectKey)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(
             ref, ds, List.of(subjectKey, objectKey), List.of());
       }
@@ -693,7 +690,10 @@ public class ReviewItemService {
 
   /** 앞뒤 공백을 떼고 안쪽 연속 공백을 한 칸으로 접는다(JS 와 같은 공백 집합) — ai-agent 가 이름을 저장하는 표기다. */
   private static String collapseSpaces(String s) {
-    return JS_SPACE.matcher(s).replaceAll(" ").strip();
+    // JS 공백 묶음은 이미 ' ' 한 칸이 됐으므로 앞뒤의 ' ' 만 떼면 JS trim() 과 같다. 자바 strip()·trim() 은 JS 가 남기는
+    // U+001C~U+001F 도 떼어 길이가 ai-agent 와 어긋난다(WD-1731).
+    // `$` 는 끝의 U+0085 앞에서도 맞으므로 \A·\z 로 양끝을 가리킨다.
+    return JS_SPACE.matcher(s).replaceAll(" ").replaceAll("\\A | \\z", "");
   }
 
   /**

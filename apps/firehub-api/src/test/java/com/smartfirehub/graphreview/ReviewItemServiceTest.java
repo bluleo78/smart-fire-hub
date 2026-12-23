@@ -27,6 +27,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.json.JsonMapper;
@@ -1195,6 +1197,21 @@ class ReviewItemServiceTest {
     assertThat(res.get(1).blockedReason()).isEqualTo("그래프에 「가평 물류창고」 노드가 없습니다");
   }
 
+  // NBSP·U+FEFF 만 있는 이름은 JS 에서 빈 값이라 확인 요청에 싣지 않는다 — 「「 」 노드가 없습니다」를 만들지 않게.
+  @Test
+  void list_checkTargets_jsSpaceOnlyName_excludedFromRequest() {
+    pending(
+        item(
+            1L,
+            "synonym_merge",
+            "{\"entityType\":\"Place\",\"nameA\":\"\u00A0\uFEFF\",\"nameB\":\"x\"}"));
+
+    var res = service.list("pending", null, null, null, true);
+
+    verify(mutationClient, never()).checkTargets(any());
+    assertThat(res.get(0).blockedReason()).isNull();
+  }
+
   @Test
   void list_checkTargets_okItem_noReason() {
     pending(item(1L, "property_normalization", PROP));
@@ -1498,30 +1515,96 @@ class ReviewItemServiceTest {
 
   @Test
   void list_checkTargets_overlongValue_excludedFromRequest_otherRowStillJudged() {
-    String longName = "가".repeat(501);
     pending(
         item(
             1L,
             "synonym_merge",
-            "{\"entityType\":\"Place\",\"nameA\":\"" + longName + "\",\"nameB\":\"x\"}"),
-        item(2L, "property_normalization", "{\"entityKey\":\"3:" + "가".repeat(1023) + "\"}"),
-        item(3L, "synonym_merge", SYN));
+            "{\"entityType\":\"Place\",\"nameA\":\"" + "가".repeat(4097) + "\",\"nameB\":\"x\"}"),
+        item(2L, "property_normalization", "{\"entityKey\":\"3:" + "가".repeat(4095) + "\"}"),
+        item(
+            3L,
+            "synonym_merge",
+            "{\"entityType\":\"" + "가".repeat(501) + "\",\"nameA\":\"a\",\"nameB\":\"b\"}"),
+        item(4L, "synonym_merge", SYN));
     when(mutationClient.checkTargets(any()))
-        .thenReturn(List.of(missing(3L, List.of(), List.of("가평 물류창고"), List.of())));
+        .thenReturn(List.of(missing(4L, List.of(), List.of("가평 물류창고"), List.of())));
 
     var res = service.list("pending", null, null, null, true);
 
+    // 상한(이름·키 4096자, 타입 500자)을 넘는 값은 ai-agent 가 묶음 전체를 400 으로 거부하므로 판정 요청에서 뺀다.
+    assertThat(capturedRequests())
+        .extracting(GraphMutationClient.TargetCheckRequest::ref)
+        .containsExactly("4");
+    assertThat(res.subList(0, 3)).allMatch(r -> r.blockedReason() == null);
+    assertThat(res.get(3).blockedReason()).isEqualTo("그래프에 「가평 물류창고」 노드가 없습니다");
+  }
+
+  // ── WD-1731 긴 이름·키의 대상 확인, 이름 공백 기준 ──────────────────────────
+
+  /** 대상 확인에 실린 요청 — 호출이 한 번일 때만 쓴다. */
+  private List<GraphMutationClient.TargetCheckRequest> capturedRequests() {
     @SuppressWarnings("unchecked")
     ArgumentCaptor<List<GraphMutationClient.TargetCheckRequest>> cap =
         ArgumentCaptor.forClass(List.class);
     verify(mutationClient).checkTargets(cap.capture());
-    // 상한(이름 500자·키 1024자)을 넘는 값은 ai-agent 가 묶음 전체를 400 으로 거부하므로 판정 요청에서 뺀다.
-    assertThat(cap.getValue())
+    return cap.getValue();
+  }
+
+  // 원문은 500자를 넘어도 접으면 짧은 동의어 이름이 원문 그대로 확인 요청에 실리는지 본다.
+  @Test
+  void list_checkTargets_synonymNameWithLongSpaceRun_sentAsIs() {
+    String name = "가" + " ".repeat(500) + "나";
+    pending(
+        item(
+            1L,
+            "synonym_merge",
+            "{\"entityType\":\"Place\",\"nameA\":\"" + name + "\",\"nameB\":\"x\"}"));
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    service.list("pending", null, null, null, true);
+
+    assertThat(capturedRequests().get(0).typedNames())
+        .extracting(GraphMutationClient.TypedName::name)
+        .containsExactly(name, "x");
+  }
+
+  // 적재 상한을 넘는 이름·키도 그래프 존재 확인을 거치는지 본다.
+  @Test
+  void list_checkTargets_longNamesAndKeys_areChecked() {
+    String name = "가".repeat(505);
+    String maxName = "가".repeat(4096);
+    String key = "1:" + "가".repeat(1100);
+    pending(
+        item(
+            1L,
+            "synonym_merge",
+            "{\"entityType\":\"Place\",\"nameA\":\"" + name + "\",\"nameB\":\"" + maxName + "\"}"),
+        item(
+            2L,
+            "property_normalization",
+            "{\"entityKey\":\"" + key + "\",\"entityName\":\"긴 속성\"}"),
+        item(
+            3L,
+            "relation_extraction",
+            "{\"subjectKey\":\""
+                + key
+                + "\",\"relType\":\"NEAR\",\"objectKey\":\"2:b\",\"subjectName\":\"긴 주어\"}"));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(
+            List.of(
+                missing(1L, List.of(), List.of(name), List.of()),
+                missing(2L, List.of(key), List.of(), List.of()),
+                missing(3L, List.of(key), List.of(), List.of())));
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(capturedRequests())
         .extracting(GraphMutationClient.TargetCheckRequest::ref)
-        .containsExactly("3");
-    assertThat(res.get(0).blockedReason()).isNull();
-    assertThat(res.get(1).blockedReason()).isNull();
-    assertThat(res.get(2).blockedReason()).isEqualTo("그래프에 「가평 물류창고」 노드가 없습니다");
+        .containsExactly("1", "2", "3");
+    assertThat(res)
+        .extracting(r -> r.blockedReason())
+        .containsExactly(
+            "그래프에 「" + name + "」 노드가 없습니다", "그래프에 「긴 속성」 노드가 없습니다", "그래프에 「긴 주어」 노드가 없습니다");
   }
 
   @Test
@@ -1665,6 +1748,25 @@ class ReviewItemServiceTest {
 
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
         .isEqualTo("그래프에 「긴 이름」 노드가 없습니다");
+  }
+
+  // 자바 strip() 은 U+001C~U+001F 도 떼지만 JS trim() 은 남긴다 — ai-agent 와 같은 길이로 재야 한다.
+  @ParameterizedTest
+  @ValueSource(strings = {"\\u001C", "\\u001D", "\\u001E", "\\u001F"})
+  void list_checkTargets_entityNameEndingWithSeparatorControl_countsIt(String jsonEscape) {
+    pending(item(1L, "entity_extraction", entityPayload("가".repeat(500) + jsonEscape)));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("엔티티 이름이 너무 깁니다(501자, 최대 500자)");
+  }
+
+  // 앞뒤의 JS 공백(NBSP·U+FEFF·전각)은 이름 길이에 세지 않는지 본다.
+  @Test
+  void list_checkTargets_entityNameWithOuterJsSpaces_notCounted() {
+    String name = "\u00A0\uFEFF\u3000" + "가".repeat(500) + "\u00A0";
+    pending(item(1L, "entity_extraction", entityPayload(name)));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
   }
 
   // --- helpers ---

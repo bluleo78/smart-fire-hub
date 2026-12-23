@@ -620,11 +620,32 @@ describe('POST /agent/graph/check-targets (WD-1695)', () => {
     expect(checkTargetsMock.mock.calls[0][0][0].keys).toEqual([key]);
   });
 
-  it.each([[1024, 200], [1025, 400]])('%d자 키는 %d 이다 (WD-1727)', async (length, status) => {
+  // 확인 상한은 적재 상한(500)과 다르다 — 500자를 넘는 옛 노드도 확인할 수 있어야 한다(WD-1731).
+  it.each([[4096, 200], [4097, 400]])('%d자 키는 %d 이다 (WD-1731)', async (length, status) => {
     checkTargetsMock.mockResolvedValue([]);
     const res = await request(app).post('/agent/graph/check-targets').set(authHeader)
       .send({ items: [{ ref: 'r1', datasetId: 900, keys: ['a'.repeat(length)] }] });
     expect(res.status).toBe(status);
+  });
+
+  it.each([[501, 200], [4096, 200], [4097, 400]])('%d자 이름은 %d 이다 (WD-1731)', async (length, status) => {
+    checkTargetsMock.mockResolvedValue([]);
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader)
+      .send({ items: [{ ref: 'r1', datasetId: 900, typedNames: [{ entityType: 'Cause', name: '가'.repeat(length) }] }] });
+    expect(res.status).toBe(status);
+  });
+
+  // 긴 이름 하나 때문에 묶음 전체가 400 이 되면 같은 요청의 다른 항목 판정까지 사라진다.
+  it('501자 이름과 보통 이름이 한 요청이면 둘 다 확인에 전달한다 (WD-1731)', async () => {
+    checkTargetsMock.mockReset();
+    checkTargetsMock.mockResolvedValueOnce([]);
+    const items = [
+      { ref: 'r1', datasetId: 900, typedNames: [{ entityType: 'Cause', name: '가'.repeat(501) }] },
+      { ref: 'r2', datasetId: 900, typedNames: [{ entityType: 'Cause', name: '누전' }] },
+    ];
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader).send({ items });
+    expect(res.status).toBe(200);
+    expect(checkTargetsMock.mock.calls[0][0]).toEqual(items);
   });
 });
 

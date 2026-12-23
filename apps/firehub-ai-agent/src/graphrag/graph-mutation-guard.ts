@@ -46,16 +46,17 @@ export class OntologyConformanceError extends GraphMutationRejectedError {
 
 /**
  * 엔티티 이름 상한(`String.length`, 공백을 접은 저장 표기 기준). 정확히 이 길이까지는 적재한다.
- * firehub-api ReviewItemService.ENTITY_NAME_MAX 와 같은 값이어야 한다(api 값이 더 크면 check-targets 묶음 전체가 400).
+ * firehub-api ReviewItemService.ENTITY_NAME_MAX 와 같은 값이어야 한다. 대상 확인 상한은 아래 MAX_CHECK_TARGET_LENGTH 로 따로 둔다.
  */
 export const MAX_ENTITY_NAME_LENGTH = 500;
 
 /**
- * 대상 확인(check-targets)이 받는 노드 키 상한. 키는 "<타입 id>:<정규화 이름>" 이라 이름 상한과 나눠 잡는다(WD-1727).
- * 이름 500자는 소문자화로 최대 2배가 되고 타입 id(19자리)와 ':' 를 더해도 1020 이하다.
- * firehub-api ReviewItemService.TARGET_KEY_MAX 와 같은 값이어야 한다(api 값이 더 크면 check-targets 묶음 전체가 400).
+ * 대상 확인(check-targets)이 받는 노드 키·이름 상한. 적재 상한과 나눠 잡는다(WD-1731) — 상한 도입 전에 적재된
+ * 500자 초과 노드도 존재 확인은 돼야 한다. 등록된 검수 항목의 값은 dedupe_key(VARCHAR(512))에 담기고
+ * 정규화로 늘어나도 4096 을 넘지 못한다.
+ * firehub-api 의 확인 요청 상한은 이 값 이하여야 한다(api 값이 더 크면 check-targets 묶음 전체가 400).
  */
-export const MAX_ENTITY_KEY_LENGTH = 1024;
+export const MAX_CHECK_TARGET_LENGTH = 4096;
 
 /**
  * 엔티티 이름이 상한을 넘어 그래프에 반영할 수 없는 상태(WD-1724).
