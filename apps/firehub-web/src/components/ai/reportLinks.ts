@@ -6,10 +6,10 @@
  */
 
 /** 이름이 가리키는 요소 — id 가 먼저고 없으면 옛 앵커(a[name]) */
-function findNamed(doc: Document, name: string): Element | undefined {
+function findNamed(doc: Document, name: string): HTMLElement | undefined {
   return (
     doc.getElementById(name) ??
-    Array.from(doc.querySelectorAll('a[name]')).find((a) => a.getAttribute('name') === name)
+    Array.from(doc.querySelectorAll<HTMLElement>('a[name]')).find((a) => a.getAttribute('name') === name)
   );
 }
 
@@ -33,8 +33,12 @@ function goToFragment(doc: Document, fragment: string) {
   }
   for (let d = target.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
   // 초점을 옮겨야 다음 Tab 이 목차가 아니라 옮겨 간 절에서 이어진다
-  if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
-  (target as HTMLElement).focus({ preventScroll: true });
+  target.focus({ preventScroll: true });
+  // 링크·버튼처럼 스스로 초점을 받는 대상에 tabindex=-1 을 달면 Tab 순서에서 빠진다 — 초점이 가지 않은 대상에만 단다
+  if (doc.activeElement !== target && !target.hasAttribute('tabindex')) {
+    target.setAttribute('tabindex', '-1');
+    target.focus({ preventScroll: true });
+  }
   // scrollIntoView 는 같은 출처인 바깥 화면까지 스크롤한다 — 내용 높이 iframe(실행 상세)에서도 보인다
   target.scrollIntoView();
 }
@@ -73,7 +77,7 @@ export function handleReportLinkClick(e: MouseEvent): void {
   // 이 아래는 모두 iframe 이 이동하지 않게 막고, 할 일이 있으면 바깥에서 대신 한다
   e.preventDefault();
   if (isFragment) goToFragment(doc, raw.slice(1));
-  else if (isWeb) window.open(url.href, '_blank', 'noopener');
-  // sandbox 안에서는 메일·전화 앱을 여는 것도 막힌다. 바깥 창에서 열면 화면은 그대로다
-  else if (url?.protocol === 'mailto:' || url?.protocol === 'tel:') window.open(url.href, '_self');
+  // 메일·전화도 새 탭으로 연다 — sandbox 안에서는 앱 열기가 막히고, _self 로 열면 화면은 그대로여도 beforeunload 가 나
+  // 저장하지 않은 편집이 있을 때 이탈 확인이 뜬다. 앱이 열리면 브라우저가 그 탭을 닫고, 기본 메일이 웹(Gmail 등)이면 거기서 열린다
+  else if (isWeb || url?.protocol === 'mailto:' || url?.protocol === 'tel:') window.open(url.href, '_blank', 'noopener');
 }

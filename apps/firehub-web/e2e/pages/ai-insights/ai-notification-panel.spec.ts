@@ -5,6 +5,7 @@ import { setupNotificationPanelMocks } from '../../fixtures/ai-insight.fixture';
 import { setupJobListMocks } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { markReusedPageDirty } from '../../fixtures/reuse-app';
 
 /** 알림 벨 → 알림 항목 → 「리포트 보기」로 리포트 창을 연다. html 이 null 이면 본문은 마크다운 요약이다. */
 async function openReportModal(page: Page, html: string | null = null) {
@@ -309,5 +310,58 @@ test.describe('알림 패널에서 연 HTML 리포트 창 — 링크 (WD-1775)',
     // iframe 이 다른 문서(앱 화면)로 바뀌지 않았다
     await expect(frame.getByRole('heading', { name: 'HTML 리포트 본문' })).toBeAttached();
     expect(page.context().pages()).toHaveLength(pages);
+  });
+
+  // 어떤 요소가 스스로 초점을 받는지는 happy-dom 이 실제와 다르게 답한다
+  test('목차로 간 제목은 초점을 받고, 목차로 간 링크는 Tab 순서에 남는다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const { frame } = await openHtmlReportModal(
+      page,
+      '<html><body><h1>HTML 리포트 본문</h1><a href="#detail">상세로</a> <a href="#ref">참고로</a>' +
+        '<h2 id="detail">상세 내역</h2><button>앞 버튼</button><a id="ref" href="https://example.com/">참고 문헌</a></body></html>',
+    );
+    const ref = frame.getByRole('link', { name: '참고 문헌' });
+
+    await frame.getByRole('link', { name: '상세로' }).click();
+    await expect(frame.getByRole('heading', { name: '상세 내역' })).toBeFocused();
+
+    await frame.getByRole('link', { name: '참고로' }).click();
+    await expect(ref).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(frame.getByRole('button', { name: '앞 버튼' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(ref).toBeFocused();
+  });
+
+  test('저장하지 않은 편집이 있어도 메일 링크가 이탈 확인을 띄우지 않는다', { tag: '@platform' }, async ({
+    authenticatedPage: page,
+  }) => {
+    // window.open 을 바꾸므로 앱 이어 쓰기(E2E_REUSE_APP)에서 문서를 새로 열게 한다
+    markReusedPageDirty(page);
+    const { frame } = await openHtmlReportModal(
+      page,
+      '<html><body><h1>HTML 리포트 본문</h1><a href="mailto:a@example.com">메일</a></body></html>',
+    );
+    // 편집 화면의 미저장 가드를 흉내 낸다 — 이탈을 막고, 불린 횟수를 남긴다. 메일 앱이 없는 시험 브라우저는 새 탭 이벤트를
+    // 내지 않으므로, 열기를 부른 것도 함께 남겨 기다린다(원래 window.open 은 그대로 부른다)
+    await page.evaluate(() => {
+      document.documentElement.dataset.unloads = '0';
+      const open = window.open.bind(window);
+      window.open = (...args) => {
+        document.documentElement.dataset.opened = String(args[0]);
+        return open(...args);
+      };
+      window.addEventListener('beforeunload', (e) => {
+        document.documentElement.dataset.unloads = String(Number(document.documentElement.dataset.unloads) + 1);
+        e.preventDefault();
+      });
+    });
+
+    await frame.getByRole('link', { name: '메일' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-opened', 'mailto:a@example.com');
+    // beforeunload 는 열기 뒤 비동기로 온다 — 올 틈을 준 뒤 센다
+    await page.waitForTimeout(500);
+
+    expect(await page.evaluate(() => document.documentElement.dataset.unloads)).toBe('0');
+    await expect(frame.getByRole('heading', { name: 'HTML 리포트 본문' })).toBeVisible();
   });
 });
