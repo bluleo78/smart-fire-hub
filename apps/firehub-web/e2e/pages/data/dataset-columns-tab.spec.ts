@@ -3,6 +3,7 @@ import { createPageResponse, mockApi, mockDeleteOnceThenNotFound } from '../../f
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
 import { holdApi } from '../../fixtures/hold-api';
+import { expectLongValueTruncated } from '../../fixtures/table-layout';
 
 /**
  * 데이터셋 상세 — 컬럼 탭(필드 목록) E2E 테스트
@@ -240,5 +241,184 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     failAgain();
     await expect(inputA).toBeEditable();
     await expect(inputA).toBeFocused();
+  });
+
+  async function openColumnsTab(page: import('@playwright/test').Page) {
+    await page.goto('/data/datasets/5');
+    await page.getByRole('tab', { name: '필드' }).click();
+    await expect(page.getByRole('heading', { name: /필드 목록/ })).toBeVisible({ timeout: 10000 });
+  }
+
+  /** name(컬럼 2) 행과 그 설명 칸의 버튼·입력 */
+  function nameCell(page: import('@playwright/test').Page) {
+    const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'name', exact: true }) });
+    return {
+      row,
+      button: row.getByRole('button', { name: /^name 설명 편집/ }),
+      input: row.getByRole('textbox', { name: 'name 설명' }),
+    };
+  }
+
+  // WD-1790: 설명 칸이 onClick 만 있는 div 라 키보드로 닿지 않았다 — Tab 순서·초점 링·Space 기본 동작은 실제 브라우저에서만 잰다.
+  test('키보드로 설명 칸에 가서 Enter·Space 로 편집을 연다 (WD-1790)', { tag: ['@input', '@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    // 말줄임·넘침을 함께 재도록 amount 에는 긴 설명(100자)을 준다
+    const longDescription = '가'.repeat(100);
+    await mockApi(page, 'GET', '/api/v1/datasets/5', {
+      ...datasetDetail,
+      columns: datasetDetail.columns.map((c) => (c.columnName === 'amount' ? { ...c, description: longDescription } : c)),
+    });
+
+    await openColumnsTab(page);
+    const { row: nameRow, button: cellButton, input } = nameCell(page);
+
+    // 설명 칸 바로 앞의 초점 받는 요소는 행 펼치기 버튼(행의 첫 버튼)이다
+    await nameRow.getByRole('button').first().focus();
+    await page.keyboard.press('Tab');
+    await expect(cellButton).toBeFocused();
+    await expect(cellButton).not.toHaveCSS('box-shadow', 'none');
+    // 초점은 svg 가 아니라 버튼이 받는다 — 키보드로 닿아도 연필이 보여야 한다
+    await expect(cellButton.locator('svg')).toHaveCSS('opacity', '1');
+
+    await page.keyboard.press('Enter');
+    await expect(input).toBeFocused();
+    const before = await input.inputValue();
+
+    await page.keyboard.press('Escape');
+    await cellButton.focus();
+    await page.keyboard.press('Space');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(before);
+    await page.keyboard.press('Escape');
+
+    // 긴 설명은 버튼이 돼도 한 줄로 말줄임되고 칸 밖으로 넘치지 않는다
+    const longButton = page.getByRole('button', { name: `amount 설명 편집: ${longDescription}` });
+    await expectLongValueTruncated(longButton.locator('span'), longDescription);
+    const size = await longButton.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      width: el.getBoundingClientRect().width,
+      height: el.getBoundingClientRect().height,
+    }));
+    expect(size.scrollWidth).toBeLessThanOrEqual(size.clientWidth);
+    expect(size.width).toBeLessThanOrEqual(320);
+    // 한 줄이면서 디자인 시스템의 최소 클릭 영역(32px)이다
+    expect(size.height).toBe(32);
+  });
+
+  // WD-1790: 닫힌 뒤의 초점 위치와 누르고 있는 Enter 의 반복 입력은 실제 브라우저의 초점·키 동작이라 여기서 잰다.
+  test('Esc 로 닫거나 저장에 성공하면 초점이 그 설명 칸에 남는다 (WD-1790)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    await mockApi(page, 'PUT', '/api/v1/datasets/5/columns/2', {});
+    await openColumnsTab(page);
+    const { button, input } = nameCell(page);
+
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(input).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(button).toBeFocused();
+
+    await page.keyboard.press('Enter');
+    await input.fill('새 설명');
+    await input.press('Enter');
+    await expect(input).toHaveCount(0);
+    await expect(button).toBeFocused();
+  });
+
+  test('저장하는 동안 옮긴 초점은 빼앗지 않는다 (WD-1790)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    const save = await holdApi(page, 'PUT', '/api/v1/datasets/5/columns/2', 200, {});
+    await openColumnsTab(page);
+    const { button, input } = nameCell(page);
+    const addColumn = page.getByRole('button', { name: '필드 추가' });
+
+    await button.click();
+    await input.fill('새 설명');
+    await input.press('Enter');
+    // 저장 중 잠금이 disabled 든 readOnly 든 「고칠 수 없음」으로 본다
+    await expect(input).not.toBeEditable();
+    await addColumn.focus();
+    save.release();
+
+    await expect(input).toHaveCount(0);
+    await expect(addColumn).toBeFocused();
+  });
+
+  test('편집 중 다른 칸을 열면 초점은 새 칸의 입력에 있다 (WD-1790)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    await openColumnsTab(page);
+    const { button, input } = nameCell(page);
+
+    await button.click();
+    await expect(input).toBeFocused();
+    await page.getByRole('button', { name: /^amount 설명 편집/ }).click();
+
+    await expect(input).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'amount 설명' })).toBeFocused();
+  });
+
+  test('저장 중에 연 다른 칸을 닫은 뒤 앞 칸의 저장이 실패해도 초점이 닫은 칸에 남는다 (WD-1790)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    const save = await holdApi(page, 'PUT', '/api/v1/datasets/5/columns/2', 500, { message: '저장할 수 없습니다' });
+    await openColumnsTab(page);
+    const { button, input } = nameCell(page);
+    const otherButton = page.getByRole('button', { name: /^amount 설명 편집/ });
+
+    await button.click();
+    await input.fill('새 설명');
+    await input.press('Enter');
+    await expect(input).not.toBeEditable();
+    await otherButton.click();
+    await expect(page.getByRole('textbox', { name: 'amount 설명' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(otherButton).toBeFocused();
+
+    save.release();
+    // 실패한 칸은 친 글을 남긴 채 다시 고칠 수 있고, 초점은 사용자가 있던 칸에 그대로다
+    await expect(input).toBeEditable();
+    await expect(input).toHaveValue('새 설명');
+    await expect(otherButton).toBeFocused();
+  });
+
+  test('Enter 를 누르고 있어도 열기·저장이 되풀이되지 않는다 (WD-1790)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    const save = await holdApi(page, 'PUT', '/api/v1/datasets/5/columns/2', 200, {});
+    await openColumnsTab(page);
+    const { button, input } = nameCell(page);
+
+    // up 없이 다시 down 하면 Playwright 는 repeat=true 인 keydown 을 보낸다
+    await button.focus();
+    await page.keyboard.down('Enter');
+    await expect(input).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(input).toBeFocused();
+    // 저장이 나갔다면 입력이 잠긴다 — 요청이 늦게 닿아 0건으로 보이는 거짓 통과를 막는다
+    await expect(input).toBeEditable();
+    expect(save.requests).toHaveLength(0);
+
+    await input.fill('새 설명');
+    await page.keyboard.down('Enter');
+    save.release();
+    await expect(button).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(input).toHaveCount(0);
+    expect(save.requests).toHaveLength(1);
   });
 });

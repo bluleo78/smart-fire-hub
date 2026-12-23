@@ -22,7 +22,7 @@ import {
   createDatasetReferences,
 } from '../../../../e2e/factories/dataset.factory';
 import { createGate, sleep } from '../../admin/adminShared.test-helpers';
-import { API,captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, renderDatasetDetail, renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
+import { API,captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, expectQueriesSettled, renderDatasetDetail, renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
 import { DatasetColumnsTab } from './DatasetColumnsTab';
 
 
@@ -1191,5 +1191,41 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
     expect(screen.getByRole('textbox')).toHaveValue('본문 설명');
     expect(screen.getByText('제목 설명')).toBeInTheDocument();
     await expectNoRequest(put.calls);
+  });
+});
+
+describe('필드 설명 칸 — 키보드로 열기 (WD-1790)', () => {
+  /** title 필드 하나만 있는 데이터셋 — 설명만 바꿔 쓴다 */
+  const titleDataset = (description: string) =>
+    createDatasetDetail({
+      id: 5,
+      columns: [createColumn({ id: 1, columnName: 'title', displayName: '제목', dataType: 'TEXT', description, columnOrder: 0 })],
+    });
+
+  it('설명이 있으면 필드명과 설명이 든 이름의 버튼이다', async () => {
+    const { user } = renderColumnsTab(titleDataset('제목 설명'));
+    await findColumnsHeading();
+
+    await user.click(screen.getByRole('button', { name: 'title 설명 편집: 제목 설명' }));
+
+    expect(screen.getByRole('textbox', { name: 'title 설명' })).toBeInTheDocument();
+  });
+
+  it('설명이 비어 있으면 「title 설명 편집」 버튼이다', async () => {
+    renderColumnsTab(titleDataset(''));
+    await findColumnsHeading();
+
+    expect(screen.getByRole('button', { name: 'title 설명 편집' })).toBeInTheDocument();
+  });
+
+  it('쓰기 권한이 없으면 버튼 없이 글만 보인다', async () => {
+    // 권한이 오기 전에는 누구에게나 버튼이 없다 — 권한 응답이 반영된 뒤에 「없음」을 본다
+    const perm = captureRequests('get', '/auth/me/permissions', () => HttpResponse.json([]));
+    const { queryClient } = renderColumnsTab(titleDataset('제목 설명'), { handlers: [perm.handler] });
+    await waitFor(() => expect(perm.calls.length).toBeGreaterThan(0));
+    await expectQueriesSettled(queryClient);
+
+    expect(screen.getByText('제목 설명')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /설명 편집/ })).not.toBeInTheDocument();
   });
 });

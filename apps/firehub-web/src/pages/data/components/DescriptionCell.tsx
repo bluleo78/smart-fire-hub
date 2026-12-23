@@ -8,6 +8,8 @@ import { useImeSafeEnter } from '../../../hooks/useImeSafeEnter';
 import { isImeComposing } from '../../../hooks/useOverlayEscape';
 import type { ReportDirty } from '../../../hooks/useUnsavedChangesGuard';
 import { handleApiError } from '../../../lib/api-error';
+import { isFocusDropped } from '../../../lib/focus-lost';
+import { FOCUS_RING } from '../../../lib/focus-ring';
 import { cn } from '../../../lib/utils';
 import type { DatasetColumnResponse } from '../../../types/dataset';
 
@@ -44,6 +46,9 @@ export function DescriptionCell({
   // 저장을 보낸 칸은 성공·Esc 까지 스스로 열려 있다 — 그 사이 다른 칸을 열어 isEditing 이 꺼져도 친 글이 남게 (WD-1771)
   const [held, setHeld] = React.useState(false);
   const open = isEditing || held;
+  const buttonRef = React.useRef<HTMLButtonElement | null>(null);
+  // 앞 렌더의 열림 상태 — 「열림 → 닫힘」 순간만 골라내기 위한 것 (WD-1790)
+  const wasOpenRef = React.useRef(open);
   const updateColumn = useUpdateColumn(datasetId, col.id);
 
   // 칸이 열려 있고 저장된 설명과 다른 글이 있으면 잃을 것이 있다 — 저장 실패로 남은 칸도 포함한다 (WD-1789)
@@ -90,6 +95,14 @@ export function DescriptionCell({
     if (!saving) reset();
   }, [open, saving, reset]);
 
+  // 닫히며 입력이 사라져 초점이 body 로 떨어졌을 때만 설명 칸 버튼으로 돌려준다 — 키보드 사용자가 표에서 보던 자리를 잃지 않게.
+  // 사용자가 다른 버튼·다른 칸의 입력으로 옮긴 초점은 빼앗지 않고(빈 곳을 누른 것은 초점을 잃은 것과 구분되지 않아 돌려준다), 스크롤해 둔 화면도 끌고 돌아오지 않는다 (WD-1790)
+  React.useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (wasOpen && !open && isFocusDropped()) buttonRef.current?.focus({ preventScroll: true });
+  }, [open]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
       // 한글 조합 중 Esc 는 조합 취소용 — 편집을 닫거나 값을 되돌리지 않는다 (WD-1751)
@@ -103,6 +116,7 @@ export function DescriptionCell({
       onEndEdit();
       return;
     }
+    // 누르고 있는 Enter 의 반복 입력은 useImeSafeEnter 가 버린다 — 버튼에서 연 그 누름이 곧바로 저장되지 않는다 (WD-1790)
     ime.onKeyDown(e);
   };
 
@@ -140,19 +154,34 @@ export function DescriptionCell({
     );
   }
 
+  // 보기 상태는 네이티브 버튼 — Tab 으로 닿고 Enter·Space 로 열린다. 이름에 설명을 붙여 스크린 리더에서 글이 사라지지 않게 한다 (WD-1790)
+  const label = `${col.columnName} 설명 편집`;
+
   return (
-    <div
-      className="group flex items-center gap-1 cursor-pointer max-w-xs"
+    <button
+      ref={buttonRef}
+      type="button"
+      className={cn(
+        'group flex min-h-8 w-full max-w-xs cursor-pointer items-center gap-1 rounded-sm text-left',
+        FOCUS_RING,
+      )}
+      aria-label={col.description ? `${label}: ${col.description}` : label}
       onClick={onStartEdit}
+      // 저장 뒤 초점이 돌아온 버튼에서 Enter 를 계속 누르고 있어도 다시 열리지 않게 반복 입력의 클릭을 막는다 (WD-1790)
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.repeat) e.preventDefault();
+      }}
     >
       {/* 말줄임돼도 마우스를 올리면 전체 설명이 보이게 한다 — 설명 없으면 title 없음 (WD-1027) */}
-      <span className="truncate text-sm" title={col.description || undefined}>
+      <span className="min-w-0 truncate text-sm" title={col.description || undefined}>
         {col.description || <span className="text-muted-foreground">-</span>}
       </span>
+      {/* 초점은 svg 가 아니라 버튼이 받으므로 group-focus-visible 로 연필을 보인다 (WD-1790) */}
       <Pencil
         size={14}
-        className="shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+        aria-hidden="true"
+        className="shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
       />
-    </div>
+    </button>
   );
 }
