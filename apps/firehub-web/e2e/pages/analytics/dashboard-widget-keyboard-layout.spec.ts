@@ -318,6 +318,13 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
     authenticatedPage: page,
   }) => {
     await setupDashboardEditorMocks(page, 1);
+    // 빈 결과라 차트를 그리지 않는 가벼운 위젯으로 본다 — 막대 차트로는 WD-823 이전 코드도 10회 모두 통과했다(WD-1839).
+    // 가벼운 위젯에서는 옛 코드가 1열과 2열을 번갈아 그리거나(아래 waitForGridSettled 가 시간 초과로 실패) 2열에 멈춘다(위치 확인에서 실패).
+    await mockApi(page, "GET", "/api/v1/analytics/charts/1/data", {
+      chart: createChart({ id: 1, name: "테스트 차트" }),
+      queryResult: createQueryResult({ columns: ["name", "value"], rows: [], totalRows: 0 }),
+      exportAllowed: true,
+    });
     // 저장 확인 — 「완료」는 서버 값과 달라진 위젯만 PUT 하므로, 1열(서버 값 positionX 0)로 돌아왔으면 PUT 이 없어야 한다.
     // 부모 배치가 2열로 남았다면 positionX 1 PUT 이 나가 여기 잡힌다.
     const putPayloads: unknown[] = [];
@@ -332,6 +339,8 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
     await mockApi(page, "PUT", "/api/v1/analytics/dashboards/1/widgets/1", {});
 
     await openEditorWithHandleFocused(page);
+    // 키를 누르는 도중 데이터가 와서 다시 그려지지 않게, 그리고 정말 가벼운 위젯인지 먼저 본다
+    await expect(page.getByText("데이터가 없습니다.")).toBeVisible();
 
     const startX = await drawnX(page);
     expect(startX).not.toBeNull();
@@ -345,7 +354,9 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
     await expect(page.getByTestId("dashboard-layout-announcement")).toHaveText(
       "「테스트 차트」 위치 1열 1행, 크기 너비 6칸 높이 4칸",
     );
-    await expect.poll(() => drawnX(page)).toBe(startX);
+    // 그리드가 멈춘 뒤에 한 번 읽는다 — poll 은 움직이는 도중 잠깐 처음 위치인 순간에도 통과할 수 있다(WD-1839)
+    await waitForGridSettled(page);
+    expect(await drawnX(page)).toBe(startX);
 
     await page.getByRole("button", { name: "완료" }).click();
     await expect(page.getByRole("button", { name: "편집" })).toBeVisible();
