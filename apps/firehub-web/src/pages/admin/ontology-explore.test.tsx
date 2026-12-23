@@ -1608,14 +1608,14 @@ describe('그래프 다시 받기 (WD-1691)', () => {
   /** 1번 온톨로지 그래프의 쿼리 키 */
   const GRAPH_KEY = ['ontology', 'graph', 1];
 
-  /** 온톨로지별 그래프 요청 수를 세고, holdOn 번째 1번 온톨로지 요청은 gate 가 풀릴 때까지 붙잡는다 */
-  function countingGraph(holdOn: number | null, gate: Promise<void>) {
+  /** 온톨로지별 그래프 요청 수를 세고, holdOn 번째 1번 온톨로지 요청은 gate 가 풀릴 때까지 붙잡는다. 2번의 응답은 second 로 바꾼다 */
+  function countingGraph(holdOn: number | null, gate: Promise<void>, second: () => Response = () => HttpResponse.json(SECOND_GRAPH)) {
     const calls: Record<number, number> = { 1: 0, 2: 0 };
     const handler = http.get('/api/v1/ontology/:id/graph', async ({ params }) => {
       const id = Number(params.id);
       calls[id] += 1;
       if (id === 1 && calls[1] === holdOn) await gate;
-      return HttpResponse.json(id === 2 ? SECOND_GRAPH : GRAPH);
+      return id === 2 ? second() : HttpResponse.json(GRAPH);
     });
     return { calls, handler };
   }
@@ -1733,10 +1733,10 @@ describe('그래프 다시 받기 (WD-1691)', () => {
     await waitFor(() => expect(calls[1]).toBe(2));
   });
 
-  /** 1번 온톨로지의 스키마가 새 버전으로 바뀐 것처럼 캐시를 고친다(폴링·편집 응답이 하는 일) */
-  const bumpSchema = (queryClient: QueryClient) =>
+  /** 온톨로지(기본 1번)의 스키마가 새 버전으로 바뀐 것처럼 캐시를 고친다(폴링·편집 응답이 하는 일) */
+  const bumpSchema = (queryClient: QueryClient, id = 1) =>
     act(() => {
-      queryClient.setQueryData<OntologySchema>(['ontology', 1], (old) => old && { ...old, schemaVersion: old.schemaVersion + 1 });
+      queryClient.setQueryData<OntologySchema>(['ontology', id], (old) => old && { ...old, schemaVersion: old.schemaVersion + 1 });
     });
 
   it('재조회를 건너뛴 뒤 스키마 변경이 도착하면 그래프를 한 번 다시 받는다 (WD-1741)', async () => {
@@ -1752,6 +1752,30 @@ describe('그래프 다시 받기 (WD-1691)', () => {
     bumpSchema(queryClient);
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(calls[1]).toBe(2);
+  });
+
+  // 건너뛴 기록은 그 온톨로지의 것이다 — 탭을 둔 채 온톨로지를 바꾸면 새 온톨로지의 스키마 변경에 쓰지 않는다
+  it.each([
+    // 빈 그래프 — 스키마에 없는 타입의 노드가 있으면 이름 재동기화(WD-1700)가 따로 다시 받는다
+    { name: '받은 그래프', second: () => HttpResponse.json({ nodes: [], edges: [] }) },
+    { name: '읽기 제한', second: () => HttpResponse.json(RESTRICTED.body, { status: RESTRICTED.status }) },
+  ])('재조회를 건너뛴 뒤 바꾼 온톨로지는 스키마가 바뀌어도 그래프를 다시 받지 않는다 — $name (WD-1741)', async ({ second }) => {
+    const { calls, handler } = countingGraph(null, Promise.resolve(), second);
+    const { user, queryClient } = await openModelWithGraph(handler);
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(calls[1]).toBe(1);
+
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(calls[2]).toBe(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(queryClient.getQueryData(['ontology', 2])).toBeDefined();
+
+    bumpSchema(queryClient, 2);
+    // 캐시 알림은 다음 태스크에 화면으로 온다 — 재조회가 나갈 틈을 준 뒤 요청 수를 본다
+    await act(() => sleep(100));
+    expect(calls[2]).toBe(1);
   });
 
   it('스키마가 바뀐 뒤 다른 온톨로지에 다녀와도 그래프 탐색으로 바꾸면 다시 받는다 (WD-1741)', async () => {

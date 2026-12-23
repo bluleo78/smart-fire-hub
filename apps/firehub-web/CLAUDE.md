@@ -208,7 +208,7 @@ pnpm exec playwright test --project=chromium  # 직접 실행
     - localStorage·sessionStorage(시작 값을 다시 넣는다)
     - body·html 의 style·data 속성과 #root 밖 노드
     - 주소
-    - `src/lib/e2e-reuse.ts` 의 `resetAppStateForE2E` 가 부르는 것: `navigator.onLine`·`visibilityState` 덮어쓰기, onlineManager·focusManager, `__schemaRowRenders`, 그리고 api client·AuthContext 갱신 큐·app-history·스크롤 위치·미저장 가드·위젯 렌더 큐·다이얼로그 초점 복원의 `reset…ForTest`.
+    - `src/lib/e2e-reuse.ts` 의 `resetAppStateForE2E` 가 부르는 것: `navigator.onLine`·`visibilityState` 덮어쓰기, onlineManager·focusManager, `__schemaRowRenders`, 그리고 api client·AuthContext 갱신 큐·app-history·스크롤 위치·미저장 가드·위젯 렌더 큐·다이얼로그 초점 복원·모달 배경 inert·그래프 탐색 결과 안내·온톨로지 스키마 변경 기억의 `reset…ForTest`.
   - 그 밖의 모듈 수준 변수(새 싱글턴·캐시·플래그)는 같은 워커의 다음 테스트로 그대로 넘어간다.
   - 새로 만들면 그 모듈에 `reset…ForTest` 를 export 하고 `resetAppStateForE2E` 의 동적 import 목록에 넣는다.
 - 켜기: `E2E_REUSE_APP=1 pnpm test:e2e`. `E2E_COVERAGE=1` 이면 켜도 늘 꺼진다. 원인 확인: `E2E_REUSE_DEBUG=1` 이면 더럽힘 원인·새로 연 수를 찍는다.
