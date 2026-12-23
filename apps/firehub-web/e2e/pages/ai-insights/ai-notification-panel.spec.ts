@@ -1,10 +1,33 @@
-import type { Page } from '@playwright/test';
+import type { FrameLocator, Page } from '@playwright/test';
 
 import { createJobExecution, createMessage } from '../../factories/ai-insight.factory';
 import { setupNotificationPanelMocks } from '../../fixtures/ai-insight.fixture';
 import { setupJobListMocks } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+
+/** 알림 벨 → 알림 항목 → 「리포트 보기」로 리포트 창을 연다. html 이 null 이면 본문은 마크다운 요약이다. */
+async function openReportModal(page: Page, html: string | null = null) {
+  await setupNotificationPanelMocks(page, [
+    createMessage({ jobId: 1, executionId: 3, title: '주간 리포트', read: false }),
+  ]);
+  await setupJobListMocks(page);
+  await mockApi(
+    page,
+    'GET',
+    '/api/v1/proactive/jobs/1/executions/3',
+    createJobExecution({ id: 3, jobId: 1, status: 'COMPLETED', result: { summary: '이번 주 화재 출동 12건' } }),
+  );
+  await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/executions/3/html', html);
+
+  await page.goto('/ai-insights/jobs');
+  await page.getByRole('button', { name: /AI 인사이트 알림/ }).click();
+  await page.getByRole('button', { name: /주간 리포트/ }).click();
+  await page.getByRole('button', { name: '리포트 보기' }).click();
+  const modal = page.getByRole('dialog', { name: /리포트 #3/ });
+  if (html === null) await expect(modal.getByText('이번 주 화재 출동 12건')).toBeVisible();
+  return modal;
+}
 
 /**
  * AI 알림 패널(AINotificationPanel) E2E 테스트
@@ -47,28 +70,6 @@ test.describe('AI 알림 패널', () => {
    * 패널과 창이 함께 닫혀, 마우스로 누른 PDF·새 탭·실행 상세 보기가 실행되지 않았다(키보드 Enter 만 동작).
    */
   test.describe('알림 패널에서 연 리포트 창 — 마우스 조작 (WD-350)', () => {
-    async function openReportModal(page: Page) {
-      await setupNotificationPanelMocks(page, [
-        createMessage({ jobId: 1, executionId: 3, title: '마크다운 리포트', read: false }),
-      ]);
-      await setupJobListMocks(page);
-      await mockApi(
-        page,
-        'GET',
-        '/api/v1/proactive/jobs/1/executions/3',
-        createJobExecution({ id: 3, jobId: 1, status: 'COMPLETED', result: { summary: '이번 주 화재 출동 12건' } }),
-      );
-      await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/executions/3/html', null);
-
-      await page.goto('/ai-insights/jobs');
-      await page.getByRole('button', { name: /AI 인사이트 알림/ }).click();
-      await page.getByRole('button', { name: /마크다운 리포트/ }).click();
-      await page.getByRole('button', { name: '리포트 보기' }).click();
-      const modal = page.getByRole('dialog', { name: /리포트 #3/ });
-      await expect(modal.getByText('이번 주 화재 출동 12건')).toBeVisible();
-      return modal;
-    }
-
     test('「PDF 다운로드」를 마우스로 누르면 PDF 를 요청하고 창은 열린 채다', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
       const modal = await openReportModal(page);
       const pdf = await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/executions/3/pdf', '%PDF-1.4', {
@@ -181,5 +182,64 @@ test.describe('AI 알림 패널', () => {
         }
       });
     }
+  });
+});
+
+/**
+ * WD-1747: HTML 리포트 본문은 sandbox iframe 이라, 본문을 눌러 초점이 그 안에 가면 keydown 이 바깥 문서로 오지 않아
+ * Esc 로 리포트 창이 닫히지 않았다. 실제 초점 이동·자동 반복·sandbox 는 happy-dom 이 재지 못해 E2E 로 지킨다.
+ */
+test.describe('알림 패널에서 연 HTML 리포트 창 — Esc (WD-1747)', () => {
+  async function openHtmlReportModal(page: Page, html = '<html><body><h1>HTML 리포트 본문</h1></body></html>') {
+    const modal = await openReportModal(page, html);
+    const frame = page.frameLocator('iframe[title="리포트"]');
+    await expect(frame.getByRole('heading', { name: 'HTML 리포트 본문' })).toBeVisible();
+    return { modal, frame };
+  }
+
+  /** 본문 글자를 눌러 초점을 iframe 안으로 옮긴다 */
+  async function clickReportBody(page: Page, frame: FrameLocator) {
+    await frame.getByRole('heading', { name: 'HTML 리포트 본문' }).click();
+    await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
+  }
+
+  test('본문을 누른 뒤 Esc 한 번에 리포트 창만 닫히고 초점이 「리포트 보기」로 돌아간다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const { modal, frame } = await openHtmlReportModal(page);
+    await clickReportBody(page, frame);
+
+    await page.keyboard.press('Escape');
+
+    await expect(modal).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: 'AI 인사이트 알림' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '리포트 보기' })).toBeFocused();
+  });
+
+  test('본문을 누른 뒤 Esc 를 길게 눌러도 리포트 창 한 겹만 닫힌다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const { modal, frame } = await openHtmlReportModal(page);
+    await clickReportBody(page, frame);
+
+    // 2번째부터의 keydown 은 자동 반복(repeat)이다
+    for (let i = 0; i < 4; i += 1) await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+
+    await expect(modal).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '리포트 보기' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'AI 인사이트 알림' })).toBeVisible();
+  });
+
+  test('리포트 안의 스크립트는 여전히 실행되지 않는다', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
+    const { frame } = await openHtmlReportModal(
+      page,
+      `<html><body><h1>HTML 리포트 본문</h1><script>document.body.dataset.ran='1'</script>` +
+        `<img src="data:image/png;base64,AAAA" alt="깨진 그림" onerror="document.body.dataset.ran='1'"></body></html>`,
+    );
+    // 그림 오류가 이미 난 뒤에 확인해야 onerror 가 막혔다고 말할 수 있다
+    await expect
+      .poll(() => frame.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth === 0))
+      .toBe(true);
+
+    await expect(frame.locator('body')).not.toHaveAttribute('data-ran');
   });
 });
