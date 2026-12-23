@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 
 import { ontologyApi } from '@/api/ontology';
 import { ontologyElementApi } from '@/api/ontology-element';
+import { useCloseGeneration } from '@/hooks/useCloseGeneration';
 import { extractApiError, handleApiError, isEditConflict, isNotFoundError, isRetryableLoadError } from '@/lib/api-error';
 import { isMappingInUseError, isMappingTypeConflictError } from '@/lib/ontology-mapping-usage';
 import type {
@@ -290,6 +291,9 @@ export function useOntologyElementMutations(ontologyId: number) {
   useEffect(() => {
     editConflictRef.current = editConflict;
   }, [editConflict]);
+  // WD-1729: 「다시 불러오기」가 기다리는 사이 창이 닫혔는지 가른다. 창 정보 객체를 비교하지 않는 까닭은
+  // 창이 열린 채 다른 칸의 409 가 합쳐지면 객체가 바뀌어, 닫지 않았는데 닫은 것으로 보이기 때문이다.
+  const { capture: captureConflictClose } = useCloseGeneration(editConflict !== null);
   // runMutation 자기 자신을 재시도 클로저 안에서 이름으로 참조하면(recursion) lint가
   // "선언 전 접근"으로 막는다(react-hooks 플러그인이 TDZ를 정적으로 못 검증) — 매 렌더 최신
   // runMutation을 담아두는 ref로 우회한다. ref 갱신은 렌더마다 일어나는 대입일 뿐이라 안전하다.
@@ -732,6 +736,9 @@ export function useOntologyElementMutations(ontologyId: number) {
   // 덮어쓰기 = 기준값 없이 같은 요청 재전송. 계속 편집 = 창만 닫는다(입력값은 남고 저장 안 됨으로 보인다).
   const reloadConflict = useCallback(async () => {
     const info = editConflict;
+    // WD-1729: 조회 중 Esc 로 닫으면 불러오기를 그만둔 것이다. 늦게 온 응답·실패는 입력·저장 상태는 물론 캐시에도 쓰지 않는다
+    // (캐시만 바꿔도 손대지 않은 칸은 서버 값을 따라 바뀐다). 기다림이 끝날 때마다 다시 보며, 캐시를 쓴 직후 닫혔으면 고친 입력과 저장 상태만 지킨다.
+    const { isStale: isDismissed } = captureConflictClose();
     // 쿼리를 다시 돌리지 않고 API 를 직접 부른다(WD-1723) — refetchQueries 가 실패하면 쿼리가 오류 상태가 되어 화면이 편집기를
     // 오류 안내로 바꾸고, 여기서는 실패를 알 수 없어 창을 닫고 입력을 옛 캐시 값으로 되돌렸다.
     let fresh: OntologySchema;
@@ -740,8 +747,10 @@ export function useOntologyElementMutations(ontologyId: number) {
       // 창이 모달이라 새 저장은 생기지 않아, 이미 나간 저장 수만큼만 돈다.
       do {
         fresh = (await ontologyApi.getOntologyById(ontologyId)).data;
+        if (isDismissed()) return;
       } while ((queryClient.getQueryData<OntologySchema>(queryKey)?.schemaVersion ?? 0) > fresh.schemaVersion);
     } catch (error) {
+      if (isDismissed()) return;
       // 404 는 다른 세션이 지운 것일 수 있다 — 목록을 다시 받아 화면이 삭제를 알아채게 한다(runMutation 의 404 와 같게).
       if (isNotFoundError(error)) queryClient.invalidateQueries({ queryKey: ['ontologies'] });
       // 실패하면 창·입력·저장 상태를 그대로 두어 다시 누를 수 있게 한다.
@@ -750,9 +759,11 @@ export function useOntologyElementMutations(ontologyId: number) {
     }
     // 진행 중인 옛 조회가 늦게 도착해 덮지 않게 취소하고, 그사이 더 새 버전이 캐시에 들어왔으면 그쪽을 남긴다.
     await queryClient.cancelQueries({ queryKey, exact: true });
+    if (isDismissed()) return;
     queryClient.setQueryData<OntologySchema>(queryKey, (cur) => (cur && cur.schemaVersion > fresh.schemaVersion ? cur : fresh));
     // 재조회 결과가 화면에 그려지고 effect 가 끝난 뒤 입력값을 맞춘다(옛 값으로 맞춰지는 틈을 없앤다).
     await new Promise((resolve) => setTimeout(resolve, 0));
+    if (isDismissed()) return;
     info?.parts.forEach((part) => part.onReload?.());
     // 기다리는 사이 합쳐 들어온 새 충돌(다른 객체)은 지우지 않는다 — 내가 처리한 그 충돌일 때만 닫는다.
     setEditConflict((cur) => (cur === info ? null : cur));
@@ -763,7 +774,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       setCanRetry(lastFailedRef.current !== null);
       setSaveState('idle');
     }
-  }, [editConflict, ontologyId, queryClient, queryKey, syncHandedOff]);
+  }, [captureConflictClose, editConflict, ontologyId, queryClient, queryKey, syncHandedOff]);
   const overwriteConflict = useCallback(async () => {
     const info = editConflict;
     // WD-1720: 다시 보내면 될 실패가 남으면 창을 닫지 않는다 — 닫으면 저장 안 된 변경이 안내 없이 사라진 것처럼 보인다.

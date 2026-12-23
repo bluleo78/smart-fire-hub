@@ -9,6 +9,8 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
+import { server } from '@/test/msw/server';
+
 import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { chooseOption, fill, sleep } from './adminShared.test-helpers';
 import { field, openEditMode, openEntity, saveChip } from './ontologyEditorTest.test-helpers';
@@ -209,6 +211,67 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
     await waitFor(() => expect(record.listCalls ?? 0).toBeGreaterThan(before));
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  // WD-1729 — 「다시 불러오기」 조회 중 Esc 로 닫으면 그 조회의 늦은 응답·실패는 버려야 한다.
+  /**
+   * 충돌 창을 열고 「다시 불러오기」 조회를 붙잡은 뒤 Esc 로 닫은 상태를 만든다.
+   * 최초 로드 뒤 첫 GET 만 붙잡는다. release() 는 다음 핸들러(setup 의 GET)로 넘기고, 응답을 주면 그걸로 답한다.
+   */
+  async function closeWhileReloading() {
+    const { handlers, otherSessionSaved } = setup();
+    let resolveHeld: ((response?: Response) => void) | undefined;
+    const { user } = await openEntity(2, handlers);
+    otherSessionSaved('복제타입-B2');
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    server.use(
+      http.get('/api/v1/ontology/1', () => new Promise<Response | undefined>((resolve) => (resolveHeld = resolve)), { once: true }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(resolveHeld).toBeDefined());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    // 푼 뒤에는 응답이 처리될 시간을 둔다 — 「바뀌지 않음」을 보는 단언이라 waitFor 로는 잴 수 없다.
+    const release = async (response?: Response) => {
+      resolveHeld!(response);
+      await sleep(100);
+    };
+    return { user, release };
+  }
+
+  it('다시 불러오기: 조회 중 Esc 로 닫고 이어 입력하면 늦게 온 응답이 새 입력을 지우지 않는다', async () => {
+    const { user, release } = await closeWhileReloading();
+    // 느린 실행에서 단언 전에 자동 저장이 나가면 409 로 새 창이 떠 칸을 못 읽으므로, 그 저장의 응답은 붙잡아 둔다.
+    server.use(http.patch(ET, () => new Promise<Response>(() => {})));
+    await fill(user, field('타입 이름'), '복제타입-A3');
+    await release();
+    expect(field('타입 이름')).toHaveValue('복제타입-A3');
+    // 저장 안 됨 표시(그사이 자동 저장이 나갔으면 저장 중)가 남는다 — 늦은 응답이 상태를 거두면 칩이 사라진다.
+    expect(saveChip()).not.toHaveAttribute('data-state', 'saved');
+  });
+
+  it('다시 불러오기: 조회 중 닫고 원래 값으로 되돌린 칸도 늦은 응답으로 바뀌지 않는다', async () => {
+    const { user, release } = await closeWhileReloading();
+    await fill(user, field('타입 이름'), 'Building');
+    await release();
+    expect(field('타입 이름')).toHaveValue('Building');
+  });
+
+  it('다시 불러오기: 조회 중 닫은 뒤 새로 열린 충돌 창은 늦은 응답이 닫지 않는다', async () => {
+    const { user, release } = await closeWhileReloading();
+    await saveName(user, '복제타입-A3');
+    await screen.findByRole('alertdialog');
+    await release();
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '타입 이름', hidden: true })).toHaveValue('복제타입-A3');
+  });
+
+  it('다시 불러오기: 조회 중 닫았으면 늦은 실패를 알리지 않는다', async () => {
+    const { release } = await closeWhileReloading();
+    await release(HttpResponse.json({ message: '서버 오류' }, { status: 500 }));
+    expect(screen.queryByText('서버 오류')).not.toBeInTheDocument();
+    expect(field('타입 이름')).toHaveValue('복제타입-A2');
   });
 
   it('내 변경으로 덮어쓰기: 기준값 없는 PATCH 가 나가 저장됨이 된다', async () => {
