@@ -16,6 +16,7 @@ import { toast } from 'sonner';
 import { parseUtcDate } from '@/lib/formatters';
 
 import { useDataset } from '../../hooks/queries/useDatasets';
+import { useGuardedNavigate } from '../../hooks/useGuardedNavigate';
 import { parsePolicyBlocked, policyBlockedLabel } from '../../lib/policy-blocked';
 import { cn } from '../../lib/utils';
 import type { AIAttachment, AIMessage, AIToolCall } from '../../types/ai';
@@ -307,7 +308,7 @@ const REMARK_PLUGINS = [remarkGfm];
  * - 이 앱은 BrowserRouter SPA이므로 기본 `<a href>` 클릭은 풀 페이지 리로드를 유발해
  *   채팅 세션 상태(스트리밍 상태, 미전송 첨부파일 등)를 초기화시킨다.
  * - 내부 경로(상대 경로 또는 같은 origin)는 `useNavigate()`로 클라이언트 사이드 전환하고,
- *   외부 URL은 새 탭에서 열리게 분기해 위젯의 `navigate_to` 도구(useNavigate 기반)와 경험을 통일한다.
+ *   외부 URL은 새 탭에서 열리게 분기해 위젯의 `navigate_to` 도구(클라이언트 사이드 이동)와 경험을 통일한다.
  */
 function MarkdownLink({ href, children }: { href?: string; children?: React.ReactNode }) {
   const navigate = useNavigate();
@@ -403,13 +404,14 @@ function MarkdownContent({ content, hasNeighbor }: { content: string; hasNeighbo
 
 function RenderToolCall({ tc, isStreaming }: { tc: AIToolCall; isStreaming?: boolean }) {
   const widget = getWidget(tc.name);
-  const navigate = useNavigate();
+  // AI 가 시키는 이동은 <a> 클릭을 거치지 않으므로, 작성 중인 폼을 확인 없이 버리지 않게 가드를 거친다 (WD-1776).
+  const guardedNavigate = useGuardedNavigate();
   const { mode, setMode } = useAI();
 
   const handleNavigate = (path: string, state?: Record<string, unknown>) => {
     if (mode === 'fullscreen') setMode('side');
     // state가 있으면 React Router location.state로 전달 — 위젯이 대상 페이지에 데이터 프리필 가능
-    navigate(path, state ? { state } : undefined);
+    guardedNavigate(path, state);
   };
 
   if (widget && tc.input) {

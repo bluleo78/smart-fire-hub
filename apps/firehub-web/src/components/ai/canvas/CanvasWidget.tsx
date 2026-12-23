@@ -1,7 +1,7 @@
 import { X } from 'lucide-react';
 import { Suspense, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 
+import { useGuardedNavigate } from '../../../hooks/useGuardedNavigate';
 import type { CanvasWidget as CanvasWidgetType } from '../../../types/ai';
 import { WidgetErrorBoundary } from '../widgets/WidgetErrorBoundary';
 import { getWidget } from '../widgets/WidgetRegistry';
@@ -20,7 +20,8 @@ function WidgetErrorFallback({ toolName }: { toolName: string }) {
 }
 
 export function CanvasWidget({ widget, onRemove }: CanvasWidgetProps) {
-  const navigate = useNavigate();
+  // 위젯의 이동은 작성 중인 화면을 버릴 수 있어 미저장 가드를 거친다 (WD-1776).
+  const guardedNavigate = useGuardedNavigate();
   const [removing, setRemoving] = useState(false);
   const entry = getWidget(widget.toolName);
 
@@ -57,7 +58,7 @@ export function CanvasWidget({ widget, onRemove }: CanvasWidgetProps) {
           <Suspense fallback={<div className="h-20 animate-pulse bg-muted rounded" />}>
             <entry.component
               input={widget.input}
-              onNavigate={(path, state) => navigate(path, state ? { state } : undefined)}
+              onNavigate={guardedNavigate}
               displayMode="native"
             />
           </Suspense>

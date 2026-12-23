@@ -9,7 +9,7 @@
 import { ExternalLink, FileDown, Loader2, Printer, XIcon } from 'lucide-react';
 import { useCallback, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import remarkGfm from 'remark-gfm';
 
 import ReportIframe from '@/components/ai/ReportIframe';
@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { RestrictedNotice } from '@/components/ui/restricted-notice';
 import { useExecution, useExecutionHtml } from '@/hooks/queries/useProactiveMessages';
+import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
 import { useReportActions } from '@/hooks/useReportActions';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '@/lib/api-error';
 import { getStatusBadgeVariant, getStatusLabel, timeAgo } from '@/lib/formatters';
@@ -54,7 +55,7 @@ interface ReportModalProps {
  * 인쇄, PDF 다운로드, 새 탭 열기, 상세 페이지 이동 액션을 제공한다.
  */
 export default function ReportModal({ open, onClose, onEscapeClose, jobId, executionId }: ReportModalProps) {
-  const navigate = useNavigate();
+  const guardedNavigate = useGuardedNavigate();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   /** 마크다운 폴백 본문 — HTML 리포트가 없을 때 이 영역만 인쇄한다(WD-343) */
   const contentRef = useRef<HTMLDivElement>(null);
@@ -96,11 +97,11 @@ export default function ReportModal({ open, onClose, onEscapeClose, jobId, execu
     contentRef,
   });
 
-  // 실행 상세 페이지로 이동 — 모달을 닫고 navigate
+  // 실행 상세 페이지로 이동 — 모달을 닫고 이동한다. 뒤 화면에 저장 안 한 변경이 있으면 가드가 먼저 묻는다(WD-1776)
   const handleGoToDetail = useCallback(() => {
     onClose();
-    navigate(`/ai-insights/jobs/${jobId}/executions/${executionId}`);
-  }, [onClose, navigate, jobId, executionId]);
+    guardedNavigate(`/ai-insights/jobs/${jobId}/executions/${executionId}`);
+  }, [onClose, guardedNavigate, jobId, executionId]);
 
   /**
    * 마크다운 폴백 렌더링
