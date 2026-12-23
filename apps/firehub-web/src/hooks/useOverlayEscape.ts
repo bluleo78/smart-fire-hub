@@ -11,7 +11,9 @@ export function isImeComposing(e: KeyboardEvent): boolean {
 }
 
 /**
- * 입력 칸이 든 Radix 팝오버의 `onEscapeKeyDown` 에 다는 처리기(WD-1754) — 조합 중 Escape 에는 팝오버를 닫지 않는다.
+ * Radix 겹의 `onEscapeKeyDown` 에 다는 처리기 — 조합 중 Escape 에는 겹을 닫지 않는다.
+ * 입력 칸이 든 팝오버는 쓰는 곳에서 단다(WD-1754). 공용 DialogContent·AlertDialogContent 는 안에 이미 달려 있어 따로 달지 않는다(WD-1767).
+ * 다만 자기 onEscapeKeyDown 에서 직접 창을 닫는 호출처는 이것으로 막지 못하므로, 입력 칸이 있으면 isImeComposing 을 스스로 거른다.
  * Radix 는 document 캡처 단계에서 입력의 onKeyDown 보다 먼저 닫으므로 입력 쪽에서는 막을 수 없고 여기서 막아야 한다.
  * 보통 Escape 는 건드리지 않아 Radix 가 onOpenChange(false) 로 닫는다.
  */
