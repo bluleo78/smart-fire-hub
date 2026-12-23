@@ -9,11 +9,12 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { server } from '@/test/msw/server';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createPermission, createPermissions } from '../../../e2e/factories/admin.factory';
-import { createGate, fill,permissionsHandler, sleep } from './adminShared.test-helpers';
+import { createGate, fill, permissionsHandler, sleep } from './adminShared.test-helpers';
 import {
   clearanceHandler,
   createRoleServer,
@@ -623,6 +624,40 @@ describe('역할 상세 — 이름·설명 동시 편집 충돌 (WD-575)', () =>
     await toast('역할 정보가 업데이트되었습니다.');
     expect(roleServer.puts[1]).toMatchObject({ name: 'EDITOR_RENAMED', expectedUpdatedAt: '2026-01-01T09:00:01.654321' });
     expect(roleServer.state().description).toBe('다시 고친 설명');
+  });
+
+  /** 「다시 불러오기」 조회를 붙든 채 창을 닫고, 새 값을 치고 다시 저장해 새 충돌 창을 연다(WD-1740) */
+  async function dismissReloadThenConflictAgain(response?: () => Response) {
+    const { user, roleServer } = renderRole();
+    await ready();
+    await waitFor(() => expect(nameInput()).toHaveValue('EDITOR'));
+    roleServer.otherAdminRenames();
+    await fill(user, descInput(), '첫 설명');
+    await user.click(roleInfoSave());
+    const dialog = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+
+    const held = await reloadThenDismiss(user, dialog, `${API}/roles/${roleServer.id}`, response);
+
+    await fill(user, descInput(), '닫은 뒤 친 설명');
+    await user.click(roleInfoSave());
+    await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+    await releaseHeldReload(held.release);
+  }
+
+  it('조회 중 창을 닫으면 늦게 온 응답이 입력과 새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    await dismissReloadThenConflictAgain();
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    // 창 뒤의 폼은 접근성 트리에서 숨으므로 hidden 으로 찾는다
+    expect(screen.getByRole('textbox', { name: /^설명/, hidden: true })).toHaveValue('닫은 뒤 친 설명');
+    expect(screen.getByRole('textbox', { name: /^역할 이름/, hidden: true })).toHaveValue('EDITOR');
+  });
+
+  it('닫은 뒤 옛 조회가 실패해도 토스트를 띄우지 않는다 (WD-1740)', async () => {
+    await dismissReloadThenConflictAgain(() => new HttpResponse(null, { status: 500 }));
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(0);
   });
 
   it('「내 변경으로 덮어쓰기」는 expectedUpdatedAt 없이 다시 저장한다', async () => {

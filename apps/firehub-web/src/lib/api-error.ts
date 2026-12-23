@@ -311,6 +311,14 @@ export function isNotFoundError(error: unknown): boolean {
 }
 
 /**
+ * 대상을 더 보여 줄 수 없는 오류인지(WD-1446) — 다른 곳에서 지워졌거나(404) 권한이 사라졌으면(403) 참.
+ * 목록 이동 효과와 충돌 창 「다시 불러오기」들이 같은 기준을 쓰게 한 곳에 둔다.
+ */
+export function isGoneError(error: unknown): boolean {
+  return isNotFoundError(error) || isForbiddenError(error);
+}
+
+/**
  * 다시 해도 같은 결과인 클라이언트 오류(4xx) 응답인가 (WD-1029) — 보관한 작업을 이어 가지 않을 때 쓴다.
  * 408(시간 초과)·429(요청이 너무 많음)는 잠시 뒤 다시 하면 될 수 있어 5xx 처럼 일시 장애로 보고 빼낸다.
  */

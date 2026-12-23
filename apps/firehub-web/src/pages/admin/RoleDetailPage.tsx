@@ -35,6 +35,7 @@ import { Separator } from '../../components/ui/separator';
 import { Skeleton } from '../../components/ui/skeleton';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useAuth } from '../../hooks/useAuth';
+import { useConflictReload } from '../../hooks/useConflictReload';
 import { useIsMounted } from '../../hooks/useIsMounted';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import {
@@ -407,22 +408,28 @@ function RoleDetailView() {
     }
   };
 
+  // 「다시 불러오기」 조회 중 창을 닫았는지 판정한다 — 창마다 따로 둔다(WD-1740)
+  const roleInfoReload = useConflictReload(isRoleInfoConflictOpen);
+  const permissionsReload = useConflictReload(isPermissionsConflictOpen);
+
   /**
    * 이름·설명 충돌 안내의 「다시 불러오기」(WD-575) — 최신 이름·설명으로 폼과 기준 버전을 바꾸고 내 이름·설명 변경은 버린다.
    * 권한 체크(선택·기준)는 건드리지 않는다 — 권한은 따로 저장하고 따로 충돌을 본다(WD-440).
    */
   const reloadRoleInfo = async () => {
     if (!role) return;
+    const { isDismissed } = roleInfoReload.capture();
     try {
       const { data: latest } = await rolesApi.getRoleById(role.id);
-      if (!isMounted()) return;
+      // 떠났거나 그사이 창을 닫았으면 입력·기준·새 창을 건드리지 않는다(WD-1740)
+      if (!isMounted() || isDismissed()) return;
       setRole(latest);
       setRoleInfoBaselineUpdatedAt(latest.updatedAt ?? null);
       form.reset({ name: latest.name, description: latest.description ?? '' });
       setRoleError('');
       setRoleInfoConflictOpen(false);
     } catch (error) {
-      if (!isMounted()) return;
+      if (!isMounted() || isDismissed()) return;
       if (isNotFoundError(error)) {
         handleRoleNotFound(error);
         return;
@@ -446,11 +453,11 @@ function RoleDetailView() {
 
   /**
    * 서버의 최신 역할·권한으로 체크를 다시 맞춘다 — 권한 저장 뒤와 충돌 안내의 「다시 불러오기」가 쓴다(내 체크 변경은 버린다).
-   * 응답 전에 화면을 떠났으면 반영하지 않고 false 를 돌려준다 — 호출처도 뒤처리를 건너뛴다.
+   * 응답 전에 화면을 떠났거나 충돌 창을 닫았으면(isDismissed, WD-1740) 반영하지 않고 false 를 돌려준다 — 호출처도 뒤처리를 건너뛴다.
    */
-  const reloadPermissions = async (roleId: number): Promise<boolean> => {
+  const reloadPermissions = async (roleId: number, isDismissed?: () => boolean): Promise<boolean> => {
     const { data: updatedRole } = await rolesApi.getRoleById(roleId);
-    if (!isMounted()) return false;
+    if (!isMounted() || isDismissed?.()) return false;
     setRole(updatedRole);
     const ids = updatedRole.permissions.map(p => p.id);
     setSelectedPermissionIds(ids);
@@ -636,13 +643,15 @@ function RoleDetailView() {
         // pending(isSavingPermissions)은 다시 불러오기를 덮지 않는다 — 불러오기 중 잠금은 돌려준 Promise 가 맡는다(WD-678)
         onReload={() => {
           if (!role) return;
+          const { isDismissed } = permissionsReload.capture();
           // 돌려준 Promise 로 창이 불러오기 동안 잠기고(WD-678), 떠난 뒤·적용되지 않은 결과는 창을 닫거나 알리지 않는다(WD-646)
-          return reloadPermissions(role.id)
+          return reloadPermissions(role.id, isDismissed)
             .then(applied => {
               if (applied) setIsPermissionsConflictOpen(false);
             })
             .catch(() => {
-              if (isMounted()) toast.error('역할 정보를 불러오는 데 실패했습니다.');
+              // 닫은 뒤의 실패는 알리지 않는다(WD-1740)
+              if (isMounted() && !isDismissed()) toast.error('역할 정보를 불러오는 데 실패했습니다.');
             });
         }}
         onOverwrite={() => handleSavePermissions(true)}

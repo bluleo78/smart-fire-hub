@@ -10,6 +10,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { reloadThenDismiss } from '@/test/heldReload';
 import type { TriggerEventResponse } from '@/types/pipeline';
 
 import { createPipelines, createTrigger } from '../../../../e2e/factories/pipeline.factory';
@@ -382,6 +383,78 @@ describe('트리거 편집 — 편집 충돌 (WD-576)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
+
+  /**
+   * 「다시 불러오기」 조회를 붙든 채 충돌 창을 닫고 이름을 새로 친다(WD-1740). 붙든 조회는 respond 로 응답한다.
+   * 조회가 끝날 때까지 「저장」이 잠겨 있어 새 충돌 창은 열 수 없으므로, 푼 응답의 처리 완료는 「저장」의 잠금이 풀리는 것으로 기다린다.
+   */
+  async function closeConflictWhileReloading(respond: () => Response) {
+    let listCalls = 0;
+    const put = captureRequests('put', '/pipelines/1/triggers/5', () =>
+      HttpResponse.json(EDIT_CONFLICT_BODY, { status: 409 }),
+    );
+    const { user } = renderTab({
+      handlers: [
+        http.get(`${API}/pipelines/1/triggers`, () => {
+          listCalls += 1;
+          return HttpResponse.json([existing]);
+        }),
+        put.handler,
+      ],
+    });
+    const dialog = await openEditDialog(user);
+    await fill(user, within(dialog).getByLabelText(/^이름/), 'B 가 바꾼 이름');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    const conflict = await screen.findByRole('alertdialog');
+
+    const held = await reloadThenDismiss(user, conflict, `${API}/pipelines/1/triggers/5`, respond);
+    await fill(user, within(dialog).getByLabelText(/^이름/), '닫은 뒤 새로 친 이름');
+    const save = within(dialog).getByRole('button', { name: '저장' });
+    expect(save).toBeDisabled();
+    const release = async () => {
+      held.release();
+      await waitFor(() => expect(save).toBeEnabled());
+    };
+    return { dialog, release, listCalls: () => listCalls };
+  }
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답이 입력·목록을 건드리지 않는다 (WD-1740)', async () => {
+    const { dialog, release, listCalls } = await closeConflictWhileReloading(() =>
+      HttpResponse.json({
+        ...existing,
+        name: '다른 사람이 고친 이름',
+        description: '다른 사람이 고친 설명',
+        config: { cron: '0 0 9 * * *', timezone: 'Asia/Seoul', concurrencyPolicy: 'SKIP' },
+        updatedAt: OTHER_VERSION,
+      }),
+    );
+    const listCallsBefore = listCalls();
+
+    await release();
+
+    expect(within(dialog).getByLabelText(/^이름/)).toHaveValue('닫은 뒤 새로 친 이름');
+    expect(within(dialog).getByLabelText('설명')).toHaveValue(existing.description ?? '');
+    expect(within(dialog).getByDisplayValue('0 0 3 * * *')).toBeInTheDocument();
+    await expectNoToast();
+    expect(listCalls()).toBe(listCallsBefore);
+  });
+
+  it.each([404, 500])(
+    '「다시 불러오기」 조회 중 창을 닫으면 늦은 %i 실패는 알리지 않고 편집 창을 닫지 않는다 (WD-1740)',
+    async (status) => {
+      const { dialog, release, listCalls } = await closeConflictWhileReloading(() =>
+        HttpResponse.json({ status, message: '늦은 실패' }, { status }),
+      );
+      const listCallsBefore = listCalls();
+
+      await release();
+
+      await expectNoToast();
+      expect(dialog).toBeInTheDocument();
+      expect(within(dialog).getByLabelText(/^이름/)).toHaveValue('닫은 뒤 새로 친 이름');
+      expect(listCalls()).toBe(listCallsBefore);
+    },
+  );
 
   it('켜기/끄기 직후 연 편집 창은 다시 받은 목록의 새 updatedAt 을 기준으로 보낸다 (자기 변경과 충돌하지 않음)', async () => {
     // 끈 뒤의 서버 상태 — 켜기/끄기는 updatedAt 을 바꾼다

@@ -44,7 +44,7 @@ import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError, isNotFoundError } from '@/lib/api-error';
+import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError, isGoneError, isNotFoundError } from '@/lib/api-error';
 import { createWithUniqueCloneName } from '@/lib/clone-name';
 import { parseUtcDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
@@ -248,7 +248,6 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const createMutation = useCreateProactiveTemplate();
   const updateMutation = useUpdateProactiveTemplate();
   const deleteMutation = useDeleteProactiveTemplate();
-  const fetchLatestTemplate = useFetchLatestProactiveTemplate();
 
   const [isEditing, setIsEditing] = useState(isNew);
   // 「편집」으로 편집 폼이 열리면 첫 칸으로, 「취소」·「저장」 뒤에는 「편집」 버튼으로 포커스를 옮긴다(WD-415)
@@ -326,6 +325,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const [baseUpdatedAt, setBaseUpdatedAt] = useState<string | null>(null);
   // 마지막 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 띄운다
   const [editConflict, setEditConflict] = useState(false);
+  // 충돌 창을 닫으면 늦게 온 조회 결과를 버려야 하므로 창 열림을 넘긴다(WD-1740)
+  const fetchLatestTemplate = useFetchLatestProactiveTemplate(editConflict);
   // 충돌 창의 「다시 불러오기」 진행 중 — 저장 중과 함께 창의 버튼을 막는다
   const [isReloading, setIsReloading] = useState(false);
 
@@ -645,6 +646,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     setIsReloading(true);
     try {
       const latest = await fetchLatestTemplate(templateId);
+      // 그사이 충돌 창이 닫혔다(WD-1740)
+      if (!latest) return;
       form.reset({ name: latest.name, description: latest.description ?? '' });
       const sections = Array.isArray(latest.sections) ? latest.sections : [];
       setStructureJson(serializeTemplateStructure(sections));
@@ -658,6 +661,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       setEditConflict(false);
     } catch (error) {
       handleApiError(error, '최신 내용을 불러오지 못했습니다.');
+      // 직접 조회는 상세 쿼리를 오류 상태로 만들지 않아 404/403 이면 상세를 다시 읽는다. 기다려서 충돌 창을 잠가 둬 덮어쓰기를 막는다(WD-1740)
+      if (isGoneError(error)) await refetchDirect();
     } finally {
       setIsReloading(false);
     }

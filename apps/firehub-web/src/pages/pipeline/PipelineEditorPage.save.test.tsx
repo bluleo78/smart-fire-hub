@@ -12,6 +12,9 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { server as mswServer } from '@/test/msw/server';
+import { sleep } from '@/test/screenAssertions';
 import type { PipelineDetailResponse, PipelineStepResponse, UpdatePipelineRequest } from '@/types/pipeline';
 
 import { createDataset, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
@@ -229,10 +232,12 @@ describe('편집기 저장 — 취소 복원 기준 (pipeline-editor-cancel-base
 
 describe('편집기 저장 — 동시 편집 충돌 (pipeline-editor-edit-conflict.spec, WD-353)', () => {
   /** 버전을 가진 가짜 서버. PUT 의 기준 버전이 다르면 409 EDIT_CONFLICT, 같거나 없으면 반영하고 버전을 올린다 */
-  function versionedServer(opts: { runningThenCompleted?: boolean; putConflictWithoutCode?: boolean } = {}) {
+  function versionedServer(opts: { runningThenCompleted?: boolean; putConflictWithoutCode?: boolean; withAiStep?: boolean } = {}) {
     let version = V1;
     let seq = 1;
     let sqlDesc: string | null = 'base-desc';
+    // 다른 탭이 바꾼 파이프라인 이름 — 없으면 팩토리 기본값
+    let renamed: string | undefined;
     const puts: UpdatePipelineRequest[] = [];
     let detailCalls = 0;
     let listCalls = 0;
@@ -240,7 +245,23 @@ describe('편집기 저장 — 동시 편집 충돌 (pipeline-editor-edit-confli
       createPipelineDetail({
         id: 1,
         updatedAt: version,
-        steps: [createStep({ id: 11, name: 'sql1', description: sqlDesc, scriptType: 'SQL', scriptContent: 'SELECT 1' })],
+        ...(renamed ? { name: renamed } : {}),
+        steps: [
+          createStep({ id: 11, name: 'sql1', description: sqlDesc, scriptType: 'SQL', scriptContent: 'SELECT 1' }),
+          // 숫자 칸(배치 크기)이 있는 스텝
+          ...(opts.withAiStep
+            ? [
+                createStep({
+                  id: 12,
+                  name: 'ai1',
+                  scriptType: 'AI_CLASSIFY',
+                  scriptContent: undefined,
+                  stepOrder: 1,
+                  aiConfig: { prompt: '분류하세요', outputColumns: [{ name: 'label', type: 'TEXT' }], batchSize: 20 },
+                }),
+              ]
+            : []),
+        ],
       });
     const handlers: RequestHandler[] = [
       http.get(`${API}/pipelines/1/executions`, () => {
@@ -282,8 +303,9 @@ describe('편집기 저장 — 동시 편집 충돌 (pipeline-editor-edit-confli
       handlers,
       puts,
       /** 다른 탭(다른 사람)이 먼저 저장했다 — 서버 내용과 버전이 바뀐다 */
-      otherTabSaves(desc: string) {
+      otherTabSaves(desc: string, name?: string) {
         sqlDesc = desc;
+        renamed = name ?? renamed;
         seq += 1;
         version = `2026-10-30T10:00:0${seq}.654321`;
       },
@@ -369,6 +391,78 @@ describe('편집기 저장 — 동시 편집 충돌 (pipeline-editor-edit-confli
     expect(server.puts[1].expectedUpdatedAt).toBe(latest);
     await screen.findByRole('button', { name: '수정' });
     expect(server.sqlDesc()).toBe('after-reload');
+  });
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답이 입력·취소 기준·새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    const server = versionedServer();
+    const { user } = renderEditor(server.handlers);
+    const nameField = () => screen.getByRole('textbox', { name: '파이프라인 이름', hidden: true });
+
+    await editDesc(user, 'mine');
+    const originalName = (nameField() as HTMLInputElement).value;
+    server.otherTabSaves('other-tab', '다른 탭이 바꾼 이름');
+    await user.click(saveButton());
+    const dialog = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+
+    const held = await reloadThenDismiss(user, dialog, `${API}/pipelines/1`);
+    await fill(user, descField() as HTMLElement, 'after-close');
+    await user.click(saveButton());
+    await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+
+    await releaseHeldReload(held.release);
+
+    expect(conflictDialog()).not.toBeNull();
+    expect(descField()).toHaveValue('after-close');
+    expect(nameField()).toHaveValue(originalName);
+
+    // 취소 기준도 옛 값이다 — 버린 응답이 「취소」의 복원 값이 되지 않는다
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '계속 편집' }));
+    await waitFor(() => expect(conflictDialog()).toBeNull());
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await user.click(await screen.findByRole('button', { name: '변경사항 취소' }));
+    await screen.findByRole('button', { name: '수정' });
+    // 보기 모드에는 이름 칸이 없으므로 페이지 제목(h1)으로 본다
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(originalName);
+    expect(await openStep('sql1')).toHaveValue('base-desc');
+  });
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답이 입력 중인 숫자 칸의 무효 원문을 버리지 않는다 (WD-1740)', async () => {
+    const server = versionedServer({ withAiStep: true });
+    const { user } = renderEditor(server.handlers);
+    /** ai1 패널의 배치 크기 칸 — 고급 설정이 접혀 있으면 편다 */
+    async function openBatchSize() {
+      await selectStepNode('ai1');
+      await screen.findByRole('button', { name: /^고급 설정$/ });
+      if (!screen.queryByLabelText('배치 크기 (1~100)')) {
+        await user.click(screen.getByRole('button', { name: /^고급 설정$/ }));
+      }
+      return screen.findByLabelText('배치 크기 (1~100)');
+    }
+
+    await editDesc(user, 'mine');
+    server.otherTabSaves('other-tab');
+    await user.click(saveButton());
+    const dialog = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+
+    const held = await reloadThenDismiss(user, dialog, `${API}/pipelines/1`);
+    await fill(user, await openBatchSize(), '1e');
+
+    // 무효 원문이 있으면 저장이 막혀 새 충돌 창을 띄울 수 없다 — 붙든 응답이 나간 것을 보고 처리할 틈을 준다
+    let answered = false;
+    const onResponse = ({ request }: { request: Request }) => {
+      if (request.method === 'GET' && request.url.endsWith('/pipelines/1')) answered = true;
+    };
+    mswServer.events.on('response:mocked', onResponse);
+    held.release();
+    await waitFor(() => expect(answered).toBe(true));
+    await act(() => sleep(100));
+    mswServer.events.removeListener('response:mocked', onResponse);
+
+    // 칸을 다시 그려(다른 스텝에 갔다 오기) 맡겨 둔 원문이 남았는지 본다
+    await openStep('sql1');
+    expect(await openBatchSize()).toHaveValue('1e');
+    await user.click(saveButton());
+    await expectNoNewRequests(() => server.puts.length, 1);
   });
 
   it('편집 중 재조회로 새 버전이 도착해도 기준은 편집을 시작한 버전이라 충돌이 감지된다', async () => {

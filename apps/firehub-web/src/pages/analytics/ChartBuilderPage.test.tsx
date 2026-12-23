@@ -15,6 +15,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { renderScreen } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
 
@@ -819,10 +820,11 @@ describe('차트 편집 — 동시 편집 충돌 (WD-364)', () => {
     let version = V1;
     let seq = 1;
     let description = 'base-desc';
+    let name = '테스트 차트';
     const puts: Record<string, unknown>[] = [];
     const handlers: RequestHandler[] = [
       http.get(API + '/analytics/charts/1', () =>
-        HttpResponse.json(createChart({ id: 1, description, updatedAt: version })),
+        HttpResponse.json(createChart({ id: 1, name, description, updatedAt: version })),
       ),
       http.put(API + '/analytics/charts/1', async ({ request }) => {
         const body = (await request.json()) as Record<string, unknown>;
@@ -847,8 +849,9 @@ describe('차트 편집 — 동시 편집 충돌 (WD-364)', () => {
       handlers,
       puts,
       /** 다른 탭(다른 사람)이 먼저 저장했다 — 서버 내용과 버전이 바뀐다 */
-      otherTabSaves(desc: string) {
+      otherTabSaves(desc: string, nextName = name) {
         description = desc;
+        name = nextName;
         seq += 1;
         version = '2026-10-30T10:00:0' + seq + '.654321';
       },
@@ -944,6 +947,29 @@ describe('차트 편집 — 동시 편집 충돌 (WD-364)', () => {
     expect(server.puts[1].expectedUpdatedAt).toBe(latest);
     await waitFor(() => expect(saveDialog()).toBeNull());
     expect(server.description()).toBe('after-reload');
+  });
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦은 응답이 입력·새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    const server = versionedServer();
+    const { user } = renderBuilder('/analytics/charts/1', server.handlers);
+    await screen.findByRole('heading', { name: '테스트 차트' });
+
+    const dialog = await openSaveAndEdit(user, 'mine');
+    server.otherTabSaves('other-tab', '다른 탭 차트');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    const conflict = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+
+    const held = await reloadThenDismiss(user, conflict, API + '/analytics/charts/1');
+
+    await fill(user, within(dialog).getByLabelText('설명'), 'after-close');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+    await releaseHeldReload(held.release);
+
+    expect(conflictDialog()).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('설명')).toHaveValue('after-close');
+    // 고치지 않은 이름도 옛 값 그대로다
+    expect(within(dialog).getByLabelText(/^이름/)).toHaveValue('테스트 차트');
   });
 
   it('코드 없는 409 는 충돌 창이 아니라 서버 문구 토스트로 안내한다', async () => {

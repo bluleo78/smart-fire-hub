@@ -9,6 +9,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import type { DashboardShareImpact, UpdateDashboardRequest } from '@/types/analytics';
 
 import { createDashboard, createDashboardListItem } from '../../../e2e/factories/analytics.factory';
@@ -75,8 +76,9 @@ function versionedDashboard() {
     handlers,
     puts,
     /** 다른 탭(다른 사람)이 먼저 저장했다 — 서버 내용과 버전이 바뀐다 */
-    otherTabSaves: (desc: string) => {
+    otherTabSaves: (desc: string, nextName = name) => {
       description = desc;
+      name = nextName;
       seq += 1;
       version = '2026-10-30T10:00:0' + seq + '.654321';
     },
@@ -158,6 +160,29 @@ describe('대시보드 설정 — 동시 편집 충돌 (WD-364)', () => {
     expect(server.puts[1].expectedUpdatedAt).toBe(latest);
     await waitFor(() => expect(settingsDialog()).toBeNull());
     expect(server.description()).toBe('after-reload');
+  });
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦은 응답이 입력·새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    const server = versionedDashboard();
+    const { user } = renderAnalytics(<DashboardListPage />, { path: LIST, handlers: server.handlers });
+
+    const dialog = await openSettings(user, /버전 대시보드/);
+    await fill(user, within(dialog).getByLabelText('설명'), 'mine');
+    server.otherTabSaves('other-tab', '다른 탭 대시보드');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    const conflict = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+
+    const held = await reloadThenDismiss(user, conflict, API + '/analytics/dashboards/1');
+
+    await fill(user, within(dialog).getByLabelText('설명'), 'after-close');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+    await releaseHeldReload(held.release);
+
+    expect(conflictDialog()).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('설명')).toHaveValue('after-close');
+    // 고치지 않은 이름도 옛 값 그대로다
+    expect(within(dialog).getByLabelText(/^이름/)).toHaveValue('버전 대시보드');
   });
 
   /**

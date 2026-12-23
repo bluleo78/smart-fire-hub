@@ -15,6 +15,7 @@ import { proactiveApi } from '../../api/proactive';
 import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { createWithUniqueCloneName } from '../../lib/clone-name';
 import { isValidId } from '../../lib/route-id';
+import { useConflictReload } from '../useConflictReload';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
 // 목록 선택 동기화 옵션은 데이터셋 목록(WD-1600)과 같은 타입을 쓴다 — 쿼리 키에 넣지 않고, 없으면 폴링하지 않는다(WD-1609)
 import type { ListSyncOptions } from './listSync';
@@ -163,17 +164,13 @@ export function useProactiveJobTimezone(id: number) {
 /**
  * 편집 충돌의 「다시 불러오기」용(WD-364) — 캐시를 무시하고 최신 작업을 서버에서 받아 캐시도 그 값으로 바꾼다.
  * 화면은 돌려받은 값으로 폼과 기준 버전을 직접 채운다(캐시 갱신만으로는 같은 내용일 때 폼이 다시 채워지지 않는다).
+ * conflictOpen(충돌 창 열림)이 조회 중 닫히면 캐시를 쓰지 않고 undefined 를 돌려준다(WD-1740).
  */
-export function useFetchLatestProactiveJob() {
-  const queryClient = useQueryClient();
+export function useFetchLatestProactiveJob(conflictOpen: boolean) {
+  const { fetchLatest } = useConflictReload(conflictOpen);
   return useCallback(
-    (id: number) =>
-      queryClient.fetchQuery({
-        queryKey: KEYS.job(id),
-        queryFn: () => proactiveApi.getJob(id).then((r) => r.data),
-        staleTime: 0,
-      }),
-    [queryClient],
+    (id: number) => fetchLatest(KEYS.job(id), () => proactiveApi.getJob(id).then((r) => r.data)),
+    [fetchLatest],
   );
 }
 
@@ -650,17 +647,13 @@ export function useProactiveTemplate(id: number | null | undefined) {
 /**
  * 편집 충돌의 「다시 불러오기」용(WD-364) — 캐시를 무시하고 최신 양식을 서버에서 받아 캐시도 그 값으로 바꾼다.
  * 화면은 돌려받은 값으로 폼·섹션·기준 버전을 직접 채운다(편집 중에는 캐시가 바뀌어도 섹션을 다시 채우지 않는다).
+ * conflictOpen(충돌 창 열림)이 조회 중 닫히면 캐시를 쓰지 않고 undefined 를 돌려준다(WD-1740).
  */
-export function useFetchLatestProactiveTemplate() {
-  const queryClient = useQueryClient();
+export function useFetchLatestProactiveTemplate(conflictOpen: boolean) {
+  const { fetchLatest } = useConflictReload(conflictOpen);
   return useCallback(
-    (id: number) =>
-      queryClient.fetchQuery({
-        queryKey: KEYS.template(id),
-        queryFn: () => proactiveApi.getTemplate(id).then((r) => r.data),
-        staleTime: 0,
-      }),
-    [queryClient],
+    (id: number) => fetchLatest(KEYS.template(id), () => proactiveApi.getTemplate(id).then((r) => r.data)),
+    [fetchLatest],
   );
 }
 

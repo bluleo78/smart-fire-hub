@@ -56,6 +56,7 @@ import {
   useDeleteDashboard,
   useUpdateDashboard,
 } from '../../hooks/queries/useAnalytics';
+import { useConflictReload } from '../../hooks/useConflictReload';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { useLastPageInfo } from '../../hooks/useLastPageInfo';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
@@ -328,6 +329,8 @@ function EditDashboardDialog({ dashboard, onClose }: EditDialogProps) {
   const [baseUpdatedAt, setBaseUpdatedAt] = useState<string | null>(dashboard?.updatedAt ?? null);
   // 마지막 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 설정 창 위에 띄운다
   const [editConflict, setEditConflict] = useState(false);
+  // 「다시 불러오기」 조회 중 충돌 창을 닫으면 늦게 온 결과를 버린다(WD-1740)
+  const { fetchLatest } = useConflictReload(editConflict);
   // 충돌 창의 「다시 불러오기」 진행 중 — 저장 중과 함께 창의 버튼을 막는다
   const [isReloading, setIsReloading] = useState(false);
 
@@ -407,11 +410,11 @@ function EditDashboardDialog({ dashboard, onClose }: EditDialogProps) {
     if (!dashboard) return;
     setIsReloading(true);
     try {
-      const latest = await queryClient.fetchQuery({
-        queryKey: ['analytics', 'dashboards', dashboard.id],
-        queryFn: () => analyticsApi.getDashboard(dashboard.id).then((r) => r.data),
-        staleTime: 0,
-      });
+      const latest = await fetchLatest(['analytics', 'dashboards', dashboard.id], () =>
+        analyticsApi.getDashboard(dashboard.id).then((r) => r.data),
+      );
+      // 그사이 충돌 창이 닫혔다(WD-1740)
+      if (!latest) return;
       setName(latest.name);
       setDescription(latest.description ?? '');
       setIsShared(latest.isShared);

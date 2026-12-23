@@ -1,8 +1,8 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useReducer, useRef } from 'react';
 
 import { pipelinesApi } from '@/api/pipelines';
 import { pipelineDetailKey } from '@/hooks/queries/usePipelines';
+import { useConflictReload } from '@/hooks/useConflictReload';
 import type { PipelineDetailResponse } from '@/types/pipeline';
 
 import type { PipelineEditorState } from './pipelineEditorReducer';
@@ -36,7 +36,7 @@ export function usePipelineEditor(pipelineId?: number) {
     dispatch,
     onSaved: handleSaved,
   });
-  const queryClient = useQueryClient();
+  const { fetchLatest } = useConflictReload(editConflict);
 
   /**
    * 서버에서 (다시) 불러온 상세를 반영한다.
@@ -60,19 +60,20 @@ export function usePipelineEditor(pipelineId?: number) {
    * 편집 충돌의 「다시 불러오기」(WD-353) — 최신 상세를 서버에서 새로 받아 화면을 그것으로 바꾸고 내 변경을 버린다.
    * SYNC_FROM_SERVER 는 미저장 변경이 있으면 무시하므로 쓸 수 없다 — 무조건 바꾸는 RESTORE_SNAPSHOT 으로 반영한다.
    * 캐시도 갱신해 상세 헤더(수정자·수정 시각)가 함께 최신이 된다.
+   * 반영했으면 true. 조회 중 충돌 창을 닫았으면 화면·취소 기준·캐시를 바꾸지 않고 false(WD-1740).
    */
   const reloadLatest = useCallback(async () => {
-    if (!pipelineId) return;
-    const detail = await queryClient.fetchQuery({
-      queryKey: pipelineDetailKey(pipelineId),
-      queryFn: () => pipelinesApi.getPipelineById(pipelineId).then((r) => r.data),
-      staleTime: 0,
-    });
+    if (!pipelineId) return false;
+    const detail = await fetchLatest(pipelineDetailKey(pipelineId), () =>
+      pipelinesApi.getPipelineById(pipelineId).then((r) => r.data),
+    );
+    if (!detail) return false;
     const snapshot = buildStateFromDetail(detail);
     baselineRef.current = snapshot;
     dispatch({ type: 'RESTORE_SNAPSHOT', payload: snapshot });
     dismissEditConflict();
-  }, [pipelineId, queryClient, dismissEditConflict]);
+    return true;
+  }, [pipelineId, fetchLatest, dismissEditConflict]);
 
   return {
     state,

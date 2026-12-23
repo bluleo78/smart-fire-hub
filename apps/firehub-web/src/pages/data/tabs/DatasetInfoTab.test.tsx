@@ -9,6 +9,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { server as mswServer } from '@/test/msw/server';
 import type { UpdateDatasetRequest } from '@/types/dataset';
 
 import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
@@ -111,6 +113,56 @@ describe('데이터셋 기본 정보 — 동시 편집 충돌 (WD-575)', () => {
       description: '다시 고친 설명',
       expectedUpdatedAt: '2026-01-01T09:00:01.654321',
     });
+  });
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답이 입력·캐시·새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    const server = mockDatasetInfoServer();
+    const { user } = await openAndStartEditing('B 가 고친 설명', server, true);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await conflictDialog();
+
+    const held = await reloadThenDismiss(user, dialog, API + '/datasets/1');
+    await fill(user, screen.getByLabelText('설명'), '닫은 뒤 새로 친 설명');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await conflictDialog();
+
+    await releaseHeldReload(held.release);
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.getByLabelText('설명')).toHaveValue('닫은 뒤 새로 친 설명');
+    // 고치지 않은 칸·머리글(캐시)도 옛 값이다
+    expect(screen.getByLabelText(/데이터셋 이름/)).toHaveValue('테스트 데이터셋');
+    expect(screen.queryByText('A 가 바꾼 이름')).not.toBeInTheDocument();
+  });
+
+  it('「다시 불러오기」가 404 면 상세를 다시 읽어 「찾을 수 없음」을 알린다 (WD-1740)', async () => {
+    const server = mockDatasetInfoServer();
+    const { user } = await openAndStartEditing('B 가 고친 설명', server, true);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await conflictDialog();
+
+    // 첫 404 는 「다시 불러오기」, 그다음은 상세를 다시 읽는 조회 — 두 번째를 붙잡아 그동안의 창 잠금을 본다
+    let gets = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mswServer.use(
+      http.get(API + '/datasets/1', async () => {
+        gets += 1;
+        if (gets > 1) await held;
+        return HttpResponse.json({ status: 404, message: '데이터셋이 없습니다.' }, { status: 404 });
+      }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    // 토스트는 바로 뜨고, 화면이 바뀔 때까지 「덮어쓰기」는 잠겨 있다
+    expect(await screen.findByText('데이터셋이 없습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(gets).toBe(2));
+    expect(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기', hidden: true })).toHaveAttribute('aria-disabled', 'true');
+    release();
+
+    expect(await screen.findByText('데이터셋을 찾을 수 없습니다.')).toBeInTheDocument();
   });
 
   it('「내 변경으로 덮어쓰기」는 expectedUpdatedAt 없이 다시 저장한다', async () => {

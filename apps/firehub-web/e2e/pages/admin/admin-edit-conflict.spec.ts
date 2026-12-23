@@ -7,7 +7,7 @@
  * 서버가 409 EDIT_CONFLICT 로 거부하면 충돌 안내 창(다시 불러오기 / 내 변경으로 덮어쓰기)이 뜬다.
  *
  * 기준 payload·충돌 안내·다시 불러오기·덮어쓰기(사용자 역할·역할 권한·보안 등급)는 vitest 가 맡는다 — adminEditConflict.test.tsx.
- * 여기에는 키보드(Enter·Escape)와 포커스가 걸린 WD-678 만 남긴다(@input).
+ * 여기에는 키보드(Enter·Escape)와 포커스가 걸린 WD-678 만 남긴다(@input). Escape 로 닫은 뒤 늦게 온 응답은 버려진다(WD-1740).
  *
  * 서버는 상태를 가진 모킹이다 — 기준이 지금 서버 값과 다르면 실제 서버처럼 409 를 돌려준다.
  */
@@ -133,8 +133,19 @@ test.describe('관리 화면 — 동시 편집 충돌 (WD-440)', () => {
       await expect(conflictDialog(page)).toBeHidden();
       expect(hold.count()).toBe(1);
 
+      // 늦게 온 응답은 버린다(WD-1740). 처리 완료는 다시 띄운 충돌 창으로 본다 — 옛 요청이 끝날 때까지
+      // 「다시 불러오기」가 잠겨 있으므로(WD-678) 잠금이 풀리는 것이 곧 응답을 받아 처리한 것이다
+      await page.getByRole('button', { name: '권한 저장' }).click();
+      await expect(conflictDialog(page)).toBeVisible();
+      await expect(reload).toHaveAttribute('aria-disabled', 'true');
       hold.release();
-      await expect(page.getByRole('checkbox', { name: 'DATASET_WRITE' })).not.toBeChecked();
+      await expect(reload).not.toHaveAttribute('aria-disabled', 'true');
+      // 창은 그대로이고, 서버에서 회수된 DATASET_WRITE 도 내가 고친 PIPELINE_READ 도 화면에 남는다
+      await expect(conflictDialog(page)).toBeVisible();
+      await cancel.click();
+      await expect(conflictDialog(page)).toBeHidden();
+      await expect(page.getByRole('checkbox', { name: 'DATASET_WRITE' })).toBeChecked();
+      await expect(page.getByRole('checkbox', { name: 'PIPELINE_READ' })).toBeChecked();
     },
   );
 });

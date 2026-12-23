@@ -15,6 +15,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ReportTemplate, UpdateReportTemplateRequest } from '@/api/proactive';
 import { formatUnsupportedValueHint, REPORT_NUMBER_SOURCE_GUIDE } from '@/lib/report-instruction-hints';
 import { SECTION_CHECK_FAILED_MESSAGE } from '@/lib/template-section-types';
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { server as mswServer } from '@/test/msw/server';
 import { captureRequests, expectNoRequest, expectNoToast, expectQueriesSettled, findToast } from '@/test/screenAssertions';
 
 import {
@@ -871,6 +873,43 @@ describe('양식 편집 — 동시 편집 충돌(낙관적 잠금) (WD-364)', ()
     expect(server.state.puts[1].style).toBe('other-style');
     await screen.findByRole('button', { name: '편집' });
     expect(server.state.description).toBe('after-reload');
+  });
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦은 응답이 입력·새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    const server = versionedServer();
+    const view = await openAndEdit(server, 'mine');
+    server.otherTabSaves('other-tab', 'other-style');
+    await view.user.click(save());
+    const dialog = await conflictDialog();
+
+    const held = await reloadThenDismiss(view.user, dialog, PROACTIVE + '/templates/210');
+
+    await fill(view.user, descInput(), 'after-close');
+    await view.user.click(save());
+    await conflictDialog();
+    await releaseHeldReload(held.release);
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(descInput()).toHaveValue('after-close');
+    // 고치지 않은 작성 스타일도 옛 값 그대로다
+    expect(styleInput()).toHaveValue('base-style');
+  });
+
+  it('「다시 불러오기」가 404 면 지금처럼 지워진 양식을 알린다 (WD-1740)', async () => {
+    const server = versionedServer();
+    const view = await openAndEdit(server, 'mine');
+    server.otherTabSaves('other-tab', 'other-style');
+    await view.user.click(save());
+    const dialog = await conflictDialog();
+
+    mswServer.use(
+      http.get(PROACTIVE + '/templates/210', () => HttpResponse.json({ status: 404, message: 'not found' }, { status: 404 })),
+    );
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    expect(await findToast('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
+    // 편집 중이라 떠나기 확인 창을 거친다
+    expect(await screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' })).toBeInTheDocument();
   });
 
   it('캐시가 있는 채로 다시 들어온 상세(앱 안 이동)도 기준 버전과 섹션을 채워 보낸다', async () => {

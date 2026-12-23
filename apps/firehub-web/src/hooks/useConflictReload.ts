@@ -1,0 +1,83 @@
+import { type QueryKey, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
+
+import { useCloseGeneration } from './useCloseGeneration';
+
+/** 임시 조회 키를 호출마다 다르게 만드는 번호 — 진행 중인 앞선 다시 불러오기에 합쳐지지 않게 한다 */
+let reloadSequence = 0;
+
+/**
+ * 편집 충돌 창 「다시 불러오기」 공용 훅 (WD-1740).
+ *
+ * 무엇을: 조회 중 창을 닫았는지 판정하고(capture), 최신 값을 받아 창이 그대로일 때만 캐시에 쓴다(fetchLatest).
+ * 왜: 조회가 도는 동안 사용자가 창을 닫고 계속 입력하거나 다시 저장해 새 충돌 창을 열 수 있다. 늦게 온 응답·실패가
+ *   입력값·캐시·새 창을 건드리면 안 된다. fetchQuery·refetch·invalidateQueries 는 응답이 오는 즉시 캐시를 바꿔
+ *   폼이 따라 바뀌므로 실제 키와 겹치지 않는 임시 키로 조회하고 닫힘을 확인한 뒤에 실제 키에 쓴다.
+ *   임시 키를 거치는 까닭은 QueryClient 의 기본 재시도(shouldRetryQuery)를 그대로 받기 위해서다.
+ */
+export function useConflictReload(open: boolean): {
+  /** 「다시 불러오기」를 누른 때를 잡는다. isDismissed() 는 그 뒤 창이 닫힌 적이 있으면 true */
+  capture: () => { isDismissed: () => boolean };
+  /** 최신 값을 (기본 재시도로) 받아 캐시에 쓰고 돌려준다. 그사이 창이 닫혔으면 캐시를 쓰지 않고(실패도 삼키고) undefined */
+  fetchLatest: <T>(queryKey: QueryKey, queryFn: () => Promise<T>) => Promise<T | undefined>;
+} {
+  const queryClient = useQueryClient();
+  const { capture: captureGeneration } = useCloseGeneration(open);
+
+  const capture = useCallback(
+    () => ({ isDismissed: captureGeneration().isStale }),
+    [captureGeneration],
+  );
+
+  const fetchLatest = useCallback(
+    async <T,>(queryKey: QueryKey, queryFn: () => Promise<T>): Promise<T | undefined> => {
+      const { isDismissed } = capture();
+      const findQuery = () => queryClient.getQueryCache().find({ queryKey, exact: true });
+      // 조회를 시작할 때의 실제 쿼리 상태 — 그 뒤에 더 새 조회·값이 생겼는지 가리는 기준
+      const before = findQuery();
+      const promiseBefore = before?.promise;
+      const updatesBefore = before?.state.dataUpdateCount ?? 0;
+      const invalidatedBefore = before?.state.isInvalidated ?? false;
+      // promise 는 조회를 새로 시작할 때만 바뀌어, 조회 전부터 돌던 것(취소만 한다)과 그 뒤 시작한 것이 갈린다.
+      // 조회 없이 무효화·직접 쓰기만 된 경우는 isInvalidated·dataUpdateCount 로 잡는다
+      const hasNewer = () => {
+        const query = findQuery();
+        if (!query) return false;
+        return (
+          query.promise !== promiseBefore ||
+          query.state.dataUpdateCount !== updatesBefore ||
+          (!invalidatedBefore && query.state.isInvalidated)
+        );
+      };
+      let latest: T;
+      try {
+        reloadSequence += 1;
+        // 닫혀도 요청이 끝날 때까지 기다린다 — 버튼 잠금이 유지돼 요청이 겹치지 않는다(WD-678)
+        latest = await queryClient.fetchQuery({
+          queryKey: ['conflict-reload', reloadSequence, ...queryKey],
+          queryFn: () => queryFn(),
+          staleTime: 0,
+          gcTime: 0,
+        });
+      } catch (error) {
+        // 닫은 뒤의 실패는 알릴 곳이 없으므로 삼킨다(토스트·목록 이동 방지)
+        if (isDismissed()) return undefined;
+        throw error;
+      }
+      if (isDismissed()) return undefined;
+      // 취소가 상태를 되돌리므로 판정은 취소 전에 한다
+      const newerBeforeCancel = hasNewer();
+      // 진행 중이던 옛 조회가 뒤늦게 끝나 새 값을 덮지 않게 먼저 취소한다
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      if (isDismissed()) return undefined;
+      const newer = newerBeforeCancel || hasNewer();
+      queryClient.setQueryData<T>(queryKey, latest);
+      // 더 새 것을 덮었을 수 있으면 다시 읽는다 — 화면은 이미 받은 값으로 채우므로 기다리지 않는다
+      if (newer) void queryClient.invalidateQueries({ queryKey, exact: true });
+      return latest;
+    },
+    [capture, queryClient],
+  );
+
+  return { capture, fetchLatest };
+}

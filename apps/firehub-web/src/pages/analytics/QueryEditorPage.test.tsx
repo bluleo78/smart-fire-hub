@@ -12,6 +12,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
+import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { expectCappedAt } from '@/test/screenAssertions';
 import type { SavedQuery, UpdateSavedQueryRequest } from '@/types/analytics';
 
@@ -519,6 +520,29 @@ describe('동시 편집 충돌 (WD-364)', () => {
     expect(server.puts[1].sqlText).toBe('SELECT 2 AS other_col');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(server.description()).toBe('after-reload');
+  });
+
+  it('「다시 불러오기」 조회 중 창을 닫으면 늦은 응답이 편집기·입력·새 충돌 창을 건드리지 않는다 (WD-1740)', async () => {
+    const server = versionedQueryServer();
+    const { user } = await open(server);
+    await openSaveAndEdit(user, 'mine');
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await submit(user);
+    const conflict = await conflictDialog();
+
+    const held = await reloadThenDismiss(user, conflict, `${API}/analytics/queries/1`);
+
+    const desc = within(saveDialog()).getByLabelText('설명');
+    await user.clear(desc);
+    await user.type(desc, 'after-close');
+    await submit(user);
+    await conflictDialog();
+    await releaseHeldReload(held.release);
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(within(saveDialog()).getByLabelText('설명')).toHaveValue('after-close');
+    // 고치지 않은 편집기 SQL 도 옛 값 그대로다
+    expect(await readEditorSql()).toContain('base_col');
   });
 
   it('코드 없는 409(공유 쿼리 SQL 보호)는 충돌 창이 아니라 오류로 안내한다', async () => {
