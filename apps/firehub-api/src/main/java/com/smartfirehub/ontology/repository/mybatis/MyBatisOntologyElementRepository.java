@@ -70,6 +70,12 @@ public class MyBatisOntologyElementRepository implements OntologyElementReposito
     return mapper.selectTypeName(ontologyId, entityTypeId);
   }
 
+  /** 관계들의 지금 이름 목록 — 관계 id 없는 옛 검수 항목의 이름이 아직 있는지 비교한다(WD-1773). */
+  @Override
+  public List<String> findRelationNames(long ontologyId) {
+    return mapper.selectRelationNames(ontologyId);
+  }
+
   /** 이 온톨로지에 속한 관계면 지금 이름, 아니면 null — 검수 승인이 id 로 이름 변경을 따라가게 한다. */
   @Override
   public String findRelationName(long ontologyId, long relationId) {

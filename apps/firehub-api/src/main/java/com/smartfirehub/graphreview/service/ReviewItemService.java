@@ -436,6 +436,8 @@ public class ReviewItemService {
     Map<String, Boolean> definitionExists = new HashMap<>();
     // 타입 id 없는 엔티티는 이름으로 본다 — 온톨로지의 타입 이름 모음도 한 번만 읽는다(WD-1758).
     Map<Long, Set<String>> typeNamesByOntology = new HashMap<>();
+    // 관계 id 없는 관계 항목도 같은 방식 — 관계 이름 모음을 온톨로지마다 한 번만 읽는다(WD-1773).
+    Map<Long, Set<String>> relationNamesByOntology = new HashMap<>();
     for (ReviewItemRecord row : rows.stream().limit(TARGET_CHECK_LIMIT).toList()) {
       if (row.datasetId() == null) continue;
       JsonNode p = parse(row.payloadJson());
@@ -448,7 +450,13 @@ public class ReviewItemService {
         continue;
       }
       String deleted =
-          deletedDefinitionReason(row, p, ontologyId.get(), definitionExists, typeNamesByOntology);
+          deletedDefinitionReason(
+              row,
+              p,
+              ontologyId.get(),
+              definitionExists,
+              typeNamesByOntology,
+              relationNamesByOntology);
       if (deleted != null) {
         reasons.put(row.id(), deleted);
         continue;
@@ -501,20 +509,29 @@ public class ReviewItemService {
    *
    * <p>타입 id 없이 저장된 엔티티 항목(옛 항목, 온톨로지에 없는 타입으로 등록된 항목)은 타입 이름이 지금 온톨로지에 정확히 있는지 본다 — 승인(ai-agent)과
    * 같은 기준이라 공백·대소문자를 보정하지 않는다. 타입 이름이 비면 판정하지 않는다(WD-1758).
+   *
+   * <p>관계 id 없이 저장된 관계 항목(옛 항목)도 같은 기준으로 관계 이름을 본다(WD-1773). 관계 id 가 있으면 id 로만 본다.
    */
   private String deletedDefinitionReason(
       ReviewItemRecord row,
       JsonNode p,
       long oid,
       Map<String, Boolean> exists,
-      Map<Long, Set<String>> typeNamesByOntology) {
-    if (RELATION.equals(row.itemType()) && p.hasNonNull("relationId")) {
-      long relationId = p.path("relationId").asLong(0L);
-      boolean found =
-          exists.computeIfAbsent(
-              "R:" + oid + ":" + relationId,
-              k -> elementRepository.findRelationName(oid, relationId) != null);
-      if (!found) return "지식 모델에서 관계가 삭제되었습니다";
+      Map<Long, Set<String>> typeNamesByOntology,
+      Map<Long, Set<String>> relationNamesByOntology) {
+    if (RELATION.equals(row.itemType())) {
+      String relType = p.path("relType").asString("");
+      if (p.hasNonNull("relationId")) {
+        long relationId = p.path("relationId").asLong(0L);
+        boolean found =
+            exists.computeIfAbsent(
+                "R:" + oid + ":" + relationId,
+                k -> elementRepository.findRelationName(oid, relationId) != null);
+        if (!found) return "지식 모델에서 관계가 삭제되었습니다";
+      } else if (!relType.isBlank()
+          && !relationNames(oid, relationNamesByOntology).contains(relType)) {
+        return relationNameMissing(relType);
+      }
     }
     if (ENTITY.equals(row.itemType())) {
       String typeName = p.path("entityType").asString("");
@@ -538,6 +555,12 @@ public class ReviewItemService {
         ontologyId, id -> new HashSet<>(elementRepository.findTypeNames(id)));
   }
 
+  /** 온톨로지의 지금 관계 이름 모음 — cache 에 담아 온톨로지마다 한 번만 읽는다(WD-1773). */
+  private Set<String> relationNames(long ontologyId, Map<Long, Set<String>> cache) {
+    return cache.computeIfAbsent(
+        ontologyId, id -> new HashSet<>(elementRepository.findRelationNames(id)));
+  }
+
   /** 온톨로지 미연결 사유(WD-1770) — 데이터셋 이름을 읽지 못했으면 번호로 안내한다. */
   private static String datasetUnbound(ReviewItemRecord row) {
     String name = row.datasetName();
@@ -558,6 +581,11 @@ public class ReviewItemService {
    */
   private static String typeNameMissing(String typeName) {
     return "지식 모델에서 「" + typeName + "」 타입 정의가 바뀌었거나 삭제되었습니다";
+  }
+
+  /** 관계 id 없는 옛 관계 항목의 이름이 지금 온톨로지에 없을 때의 사유(WD-1773). 이름으로만 보므로 이름 변경과 삭제를 가를 수 없어 단정하지 않는다. */
+  private static String relationNameMissing(String relType) {
+    return "지식 모델에서 「" + relType + "」 관계 정의가 바뀌었거나 삭제되었습니다";
   }
 
   /**

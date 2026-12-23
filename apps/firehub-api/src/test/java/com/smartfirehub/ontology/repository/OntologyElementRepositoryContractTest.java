@@ -19,11 +19,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * OntologyElementRepository 계약 테스트(WD-711) — 공개 메서드 18개 전부를 구현마다 같은 시나리오로 확인한다.
+ * OntologyElementRepository 계약 테스트(WD-711) — 공개 메서드 전부를 구현마다 같은 시나리오로 확인한다.
  *
  * <p>읽기 확인은 같은 구현 계열의 {@link OntologyRepository#findById} 로 한다(요소 리포지토리의 읽기 계약이 그것이다). 온톨로지는 픽스처로
  * 테넌트 A 에 만들고, 테넌트 정리가 지운다(하위 요소는 FK CASCADE). 이름 목록 메서드(findTypeNames·findPropertyNames·
- * findRelationIdsTouching)는 jOOQ 가 정렬을 걸지 않으므로 순서 없이 비교한다.
+ * findRelationNames·findRelationIdsTouching)는 jOOQ 가 정렬을 걸지 않으므로 순서 없이 비교한다.
  */
 abstract class OntologyElementRepositoryContractTest extends TenantPairContractBase {
 
@@ -323,6 +323,36 @@ abstract class OntologyElementRepositoryContractTest extends TenantPairContractB
     runA(() -> repository().deleteRelation(r));
     assertThat(inA(() -> repository().findRelationName(ontologyId, r))).isNull();
     assertThat(inA(() -> repository().findRelationName(ontologyId, 999_999_999L))).isNull();
+  }
+
+  /** WD-1773 — 관계 id 없는 옛 검수 항목의 이름 비교에 쓰는 목록이라, 다른 온톨로지·테넌트의 이름이 섞이면 안 된다. */
+  @Test
+  @DisplayName("findRelationNames 는 그 온톨로지 관계의 지금 이름만 돌려준다")
+  void findRelationNames_현재이름만돌려준다() {
+    assertThat(inA(() -> repository().findRelationNames(ontologyId))).isEmpty();
+
+    long a = insertType("A");
+    long b = insertType("B");
+    long r1 =
+        inA(
+            () ->
+                repository().insertRelation(ontologyId, new CreateRelationRequest(a, "R1", b, "")));
+    long r2 =
+        inA(
+            () ->
+                repository().insertRelation(ontologyId, new CreateRelationRequest(b, "R2", a, "")));
+    runA(() -> repository().updateRelation(r1, new UpdateRelationRequest("R1X", null)));
+    assertThat(inA(() -> repository().findRelationNames(ontologyId)))
+        .containsExactlyInAnyOrder("R1X", "R2");
+
+    runA(() -> repository().deleteRelation(r2));
+    assertThat(inA(() -> repository().findRelationNames(ontologyId))).containsExactly("R1X");
+
+    // 다른 온톨로지(같은 테넌트)·다른 테넌트에서는 보이지 않는다.
+    long other =
+        fx.createOntology(tenantA, "el-other-" + UUID.randomUUID().toString().substring(0, 8));
+    assertThat(inA(() -> repository().findRelationNames(other))).isEmpty();
+    assertThat(inB(() -> repository().findRelationNames(ontologyId))).isEmpty();
   }
 
   @Test

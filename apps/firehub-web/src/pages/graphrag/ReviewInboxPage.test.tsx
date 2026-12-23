@@ -1587,10 +1587,13 @@ describe('처리 불가 표시 (WD-1695)', () => {
     expect(verbButton('승인')).toBeEnabled();
   });
 
-  it('사유가 있는 엔티티 행은 적재만 막고 거부는 가능하다 (WD-1758)', async () => {
-    // 지식 모델에 없는 타입의 엔티티는 목록에서 미리 막아, 눌러 봐야 실패하는 적재를 시도하지 못하게 한다.
-    const reason = '지식 모델에서 「Sensor」 타입 정의가 바뀌었거나 삭제되었습니다';
-    const view = renderInbox([simpleList({ items: [createEntityReviewItem({ blockedReason: reason })] }).handler]);
+  // 지식 모델에 없는 타입의 엔티티(WD-1758)와, 관계 id 없이 저장된 옛 항목 중 이름이 없는 관계(WD-1773)는
+  // 목록에서 미리 막아, 눌러 봐야 실패하는 적재를 시도하지 못하게 한다.
+  it.each([
+    ['엔티티', 'WD-1758', createEntityReviewItem, '지식 모델에서 「Sensor」 타입 정의가 바뀌었거나 삭제되었습니다'],
+    ['관계', 'WD-1773', createRelationReviewItem, '지식 모델에서 「CONNECTED」 관계 정의가 바뀌었거나 삭제되었습니다'],
+  ])('사유가 있는 %s 행은 적재만 막고 거부는 가능하다 (%s)', async (_kind, _issue, createItem, reason) => {
+    const view = renderInbox([simpleList({ items: [createItem({ blockedReason: reason })] }).handler]);
 
     expect(await screen.findByText('처리 불가')).toBeInTheDocument();
     expect(screen.getByText(reason)).toBeInTheDocument();
