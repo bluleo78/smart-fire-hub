@@ -1587,6 +1587,21 @@ describe('처리 불가 표시 (WD-1695)', () => {
     expect(verbButton('승인')).toBeEnabled();
   });
 
+  it('사유가 있는 엔티티 행은 적재만 막고 거부는 가능하다 (WD-1758)', async () => {
+    // 지식 모델에 없는 타입의 엔티티는 목록에서 미리 막아, 눌러 봐야 실패하는 적재를 시도하지 못하게 한다.
+    const reason = '지식 모델에서 「Sensor」 타입 정의가 바뀌었거나 삭제되었습니다';
+    const view = renderInbox([simpleList({ items: [createEntityReviewItem({ blockedReason: reason })] }).handler]);
+
+    expect(await screen.findByText('처리 불가')).toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    const approveBtn = screen.getByRole('button', { name: /— 적재 — 처리 불가: / });
+    expect(approveBtn).toBeDisabled();
+    expect(verbButton('거부')).toBeEnabled();
+
+    await view.user.click(approveBtn);
+    expect(screen.queryByTestId('review-decide-confirm')).toBeNull();
+  });
+
   it('승인이 대상 없음 409 로 거절되면 서버 문구 토스트를 띄우고 목록을 다시 받아 그 행이 처리 불가로 바뀐다', async () => {
     const holder = { items: [createSynonymReviewItem()] };
     const message = '그래프에 「가평 물류창고」 노드가 없습니다. 거부로 정리해 주세요.';

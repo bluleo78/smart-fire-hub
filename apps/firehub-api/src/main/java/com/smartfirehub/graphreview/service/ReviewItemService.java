@@ -428,13 +428,16 @@ public class ReviewItemService {
     Map<Long, Optional<Long>> ontologyByDataset = new HashMap<>();
     // 같은 온톨로지의 같은 관계·타입을 가리키는 항목이 많다 — 정의 존재 조회를 (종류, 온톨로지, id) 로 한 번만 한다.
     Map<String, Boolean> definitionExists = new HashMap<>();
+    // 타입 id 없는 엔티티는 이름으로 본다 — 온톨로지의 타입 이름 모음도 한 번만 읽는다(WD-1758).
+    Map<Long, Set<String>> typeNamesByOntology = new HashMap<>();
     for (ReviewItemRecord row : rows.stream().limit(TARGET_CHECK_LIMIT).toList()) {
       if (row.datasetId() == null) continue;
       JsonNode p = parse(row.payloadJson());
       Optional<Long> ontologyId =
           ontologyByDataset.computeIfAbsent(
               row.datasetId(), datasetOntologyRepository::findOntologyIdByDataset);
-      String deleted = deletedDefinitionReason(row, p, ontologyId, definitionExists);
+      String deleted =
+          deletedDefinitionReason(row, p, ontologyId, definitionExists, typeNamesByOntology);
       if (deleted != null) {
         reasons.put(row.id(), deleted);
         continue;
@@ -482,9 +485,18 @@ public class ReviewItemService {
     return reasons;
   }
 
-  /** 지식 모델에서 관계·엔티티 타입 정의가 삭제된 항목의 사유 — 해당 없으면 null. 그래프는 보지 않는다. */
+  /**
+   * 지식 모델에서 관계·엔티티 타입 정의가 삭제된 항목의 사유 — 해당 없으면 null. 그래프는 보지 않는다.
+   *
+   * <p>타입 id 없이 저장된 엔티티 항목(옛 항목, 온톨로지에 없는 타입으로 등록된 항목)은 타입 이름이 지금 온톨로지에 정확히 있는지 본다 — 승인(ai-agent)과
+   * 같은 기준이라 공백·대소문자를 보정하지 않는다. 타입 이름이 비면 판정하지 않는다(WD-1758).
+   */
   private String deletedDefinitionReason(
-      ReviewItemRecord row, JsonNode p, Optional<Long> ontologyId, Map<String, Boolean> exists) {
+      ReviewItemRecord row,
+      JsonNode p,
+      Optional<Long> ontologyId,
+      Map<String, Boolean> exists,
+      Map<Long, Set<String>> typeNamesByOntology) {
     if (ontologyId.isEmpty()) return null;
     long oid = ontologyId.get();
     if (RELATION.equals(row.itemType()) && p.hasNonNull("relationId")) {
@@ -495,14 +507,26 @@ public class ReviewItemService {
               k -> elementRepository.findRelationName(oid, relationId) != null);
       if (!found) return "지식 모델에서 관계가 삭제되었습니다";
     }
-    if (ENTITY.equals(row.itemType()) && p.hasNonNull("entityTypeId")) {
-      long typeId = p.path("entityTypeId").asLong(0L);
-      boolean found =
-          exists.computeIfAbsent(
-              "T:" + oid + ":" + typeId, k -> elementRepository.findTypeName(oid, typeId) != null);
-      if (!found) return typeDeleted(p.path("entityType").asString(""));
+    if (ENTITY.equals(row.itemType())) {
+      String typeName = p.path("entityType").asString("");
+      if (p.hasNonNull("entityTypeId")) {
+        long typeId = p.path("entityTypeId").asLong(0L);
+        boolean found =
+            exists.computeIfAbsent(
+                "T:" + oid + ":" + typeId,
+                k -> elementRepository.findTypeName(oid, typeId) != null);
+        if (!found) return typeDeleted(typeName);
+      } else if (!typeName.isBlank() && !typeNames(oid, typeNamesByOntology).contains(typeName)) {
+        return typeNameMissing(typeName);
+      }
     }
     return null;
+  }
+
+  /** 온톨로지의 지금 타입 이름 모음 — cache 에 담아 온톨로지마다 한 번만 읽는다. */
+  private Set<String> typeNames(long ontologyId, Map<Long, Set<String>> cache) {
+    return cache.computeIfAbsent(
+        ontologyId, id -> new HashSet<>(elementRepository.findTypeNames(id)));
   }
 
   private static String typeDeleted(String typeName) {
@@ -510,10 +534,10 @@ public class ReviewItemService {
   }
 
   /**
-   * 동의어 항목의 타입이 지금 온톨로지에 없을 때의 사유. 동의어 payload 에는 타입 id 가 없어 이름으로만 보므로, 타입 이름만 바뀐 경우와 삭제된 경우를 가를 수
-   * 없다 — 「삭제되었습니다」로 단정하지 않는다(WD-1695 리뷰 후속).
+   * 타입 이름이 지금 온톨로지에 없을 때의 사유 — 동의어 항목과 타입 id 없는 엔티티 항목이 함께 쓴다. 둘 다 payload 에 타입 id 가 없어 이름으로만 보므로,
+   * 타입 이름만 바뀐 경우와 삭제된 경우를 가를 수 없다 — 「삭제되었습니다」로 단정하지 않는다(WD-1695 리뷰 후속).
    */
-  private static String synonymTypeMissing(String typeName) {
+  private static String typeNameMissing(String typeName) {
     return "지식 모델에서 「" + typeName + "」 타입 정의가 바뀌었거나 삭제되었습니다";
   }
 
@@ -582,7 +606,7 @@ public class ReviewItemService {
     List<String> gone = new ArrayList<>();
     List<String> waiting = new ArrayList<>();
     if (SYNONYM.equals(row.itemType())) {
-      if (!res.missingTypes().isEmpty()) return synonymTypeMissing(res.missingTypes().get(0));
+      if (!res.missingTypes().isEmpty()) return typeNameMissing(res.missingTypes().get(0));
       String type = p.path("entityType").asString("");
       for (String name : res.missingNames()) {
         (pending.hasName(ontologyId, type, name) ? waiting : gone).add(name);

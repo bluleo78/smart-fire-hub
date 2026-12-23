@@ -1882,6 +1882,93 @@ class ReviewItemServiceTest {
     assertThat(ids.get(0).asLong()).isEqualTo(20L);
   }
 
+  // ── WD-1758 타입 id 없는 엔티티의 타입 판정 ─────────────────────────────
+
+  private static final String SENSOR_MISSING = "지식 모델에서 「Sensor」 타입 정의가 바뀌었거나 삭제되었습니다";
+
+  /** 타입 id 없이 저장된 엔티티 항목 payload. */
+  private static String untypedEntity(String typeName, String name) {
+    return "{\"entityType\":\"" + typeName + "\",\"name\":\"" + name + "\"}";
+  }
+
+  /** 데이터셋 99 를 타입이 Place 뿐인 온톨로지 5 에 연결한다. */
+  private void placeOnlyOntology() {
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeNames(5L)).thenReturn(List.of("Place"));
+  }
+
+  @Test
+  void list_checkTargets_entityWithoutTypeId_typeMissing_blocked() {
+    pending(item(1L, "entity_extraction", untypedEntity("Sensor", "탐색센서1")));
+    placeOnlyOntology();
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo(SENSOR_MISSING);
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_entityWithoutTypeId_typeExists_noReason() {
+    pending(item(1L, "entity_extraction", untypedEntity("Place", "송도 창고")));
+    placeOnlyOntology();
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+  }
+
+  @Test
+  void list_checkTargets_entityWithoutTypeId_noOntology_noReason() {
+    pending(item(1L, "entity_extraction", untypedEntity("Sensor", "탐색센서1")));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+    verify(elementRepository, never()).findTypeNames(anyLong());
+  }
+
+  @Test
+  void list_checkTargets_entityWithoutTypeId_blankType_noReason() {
+    pending(item(1L, "entity_extraction", untypedEntity("", "탐색센서1")));
+    placeOnlyOntology();
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+  }
+
+  @Test
+  void list_checkTargets_entitiesWithoutTypeId_readTypeNamesOnce() {
+    pending(
+        item(1L, "entity_extraction", untypedEntity("Sensor", "탐색센서1")),
+        item(2L, "entity_extraction", untypedEntity("Sensor", "탐색센서2")),
+        item(3L, "entity_extraction", untypedEntity("Place", "송도 창고")));
+    placeOnlyOntology();
+
+    assertThat(service.list("pending", null, null, null, true))
+        .extracting(r -> r.blockedReason())
+        .containsExactly(SENSOR_MISSING, SENSOR_MISSING, null);
+    verify(elementRepository, Mockito.times(1)).findTypeNames(5L);
+  }
+
+  @Test
+  void list_checkTargets_entityWithoutTypeId_typeMissingAndNameTooLong_typeReasonFirst() {
+    pending(item(1L, "entity_extraction", untypedEntity("Sensor", "가".repeat(501))));
+    placeOnlyOntology();
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo(SENSOR_MISSING);
+  }
+
+  // 승인(ai-agent)은 타입 이름을 정확히 비교하므로 대소문자·공백만 달라도 막아야 한다.
+  @Test
+  void list_checkTargets_entityWithoutTypeId_caseOrSpaceDiffers_blocked() {
+    pending(
+        item(1L, "entity_extraction", untypedEntity("place", "송도 창고")),
+        item(2L, "entity_extraction", untypedEntity("Place ", "송도 창고")));
+    placeOnlyOntology();
+
+    assertThat(service.list("pending", null, null, null, true))
+        .extracting(r -> r.blockedReason())
+        .containsExactly(
+            "지식 모델에서 「place」 타입 정의가 바뀌었거나 삭제되었습니다", "지식 모델에서 「Place 」 타입 정의가 바뀌었거나 삭제되었습니다");
+  }
+
   // --- helpers ---
   private static ReviewItemRecord record(String itemType, String payloadJson) {
     return new ReviewItemRecord(
