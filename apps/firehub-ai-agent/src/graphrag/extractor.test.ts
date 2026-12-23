@@ -142,8 +142,9 @@ describe('extractGraph 속성 추출', () => {
   });
 
   it.each([
-    ['숫자', 5000, true],
     ['객체', { 값: 1 }, true],
+    ['배열', [5000], true],
+    ['참거짓', true, true],
     ['null(값 없음)', null, undefined],
   ])('정의된 속성 값이 %s 일 때 읽지 못한 값만 failed 로 센다 (WD-1764)', async (_label, value, failed) => {
     const complete: CompleteFn = async () => JSON.stringify({
@@ -152,6 +153,73 @@ describe('extractGraph 속성 추출', () => {
     const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
     expect(res.entities).toEqual([{ type: 'Incident', name: 'X' }]);
     expect(res.failed).toBe(failed);
+  });
+
+  // 숫자 속성은 모델이 글자가 아닌 숫자로 답할 수 있다 — 값을 쓰고 묶음을 실패로 세지 않는다(WD-1764 리뷰 후속).
+  it('속성 값을 숫자로 답하면 글자와 똑같이 정규화하고 failed 로 세지 않는다 (WD-1764)', async () => {
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Incident', name: 'X', properties: { 피해액: 5000 } }], relations: [],
+    });
+    const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
+    expect(res).toEqual({ entities: [{ type: 'Incident', name: 'X', properties: { 피해액: 5000 } }], relations: [] });
+  });
+
+  it('숫자로 답한 값을 정규화하지 못하면 글자 원문으로 검수에 넘긴다 (WD-1764)', async () => {
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Incident', name: 'X', properties: { 피해액: -5000 } }], relations: [],
+    });
+    const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
+    expect(res.propertyReviewCandidates).toEqual([
+      { entityType: 'Incident', entityName: 'X', propertyName: '피해액', dataType: 'number', rawText: '-5000' },
+    ]);
+    expect(res.failed).toBeUndefined();
+  });
+
+  // 글자·날짜 속성을 숫자로 답하면 글자로 쓰되, JSON 을 읽을 때 표기가 바뀌는 소수(1.10 → 1.1)와 긴 번호는 틀린 값이라 쓰지 않는다.
+  it.each([
+    ['text', '20240115', { 사건번호: '20240115' }, undefined],
+    ['text', '12345678901234567890', undefined, true],
+    ['text', '1.10', undefined, true],
+    ['date', '2024.10', undefined, true],
+  ] as const)('%s 속성을 숫자 %s 로 답한 경우 (WD-1764)', async (dataType, answered, properties, failed) => {
+    const [incident, ...rest] = CORE_ONTOLOGY.entities;
+    const ontology = {
+      ...CORE_ONTOLOGY,
+      entities: [{ ...incident, properties: [{ name: '사건번호', description: '사건 번호', dataType }] }, ...rest],
+    };
+    const complete: CompleteFn = async () => `{"entities":[{"type":"Incident","name":"X","properties":{"사건번호":${answered}}}],"relations":[]}`;
+    const res = await extractGraph('...', { complete, ontology });
+    expect(res.entities[0].properties).toEqual(properties);
+    expect(res.propertyReviewCandidates).toBeUndefined();
+    expect(res.failed).toBe(failed);
+  });
+
+  it('날짜 속성을 구분자 없는 정수로 답하면 원문을 검수에 넘긴다 (WD-1764)', async () => {
+    const [incident, ...rest] = CORE_ONTOLOGY.entities;
+    const ontology = {
+      ...CORE_ONTOLOGY,
+      entities: [{ ...incident, properties: [{ name: '발생일', description: '발생일', dataType: 'date' as const }] }, ...rest],
+    };
+    const complete: CompleteFn = async () => '{"entities":[{"type":"Incident","name":"X","properties":{"발생일":20240115}}],"relations":[]}';
+    const res = await extractGraph('...', { complete, ontology });
+    expect(res.propertyReviewCandidates).toEqual([
+      { entityType: 'Incident', entityName: 'X', propertyName: '발생일', dataType: 'date', rawText: '20240115' },
+    ]);
+    expect(res.failed).toBeUndefined();
+  });
+
+  it('숫자 속성의 소수는 그대로 쓴다 (WD-1764)', async () => {
+    const complete: CompleteFn = async () => '{"entities":[{"type":"Incident","name":"X","properties":{"피해액":12.5}}],"relations":[]}';
+    const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
+    expect(res.entities[0].properties).toEqual({ 피해액: 12.5 });
+    expect(res.failed).toBeUndefined();
+  });
+
+  it('유한하지 않은 숫자는 읽지 못한 값으로 센다 (WD-1764)', async () => {
+    // JSON 의 1e999 는 파싱하면 Infinity 가 된다.
+    const complete: CompleteFn = async () => '{"entities":[{"type":"Incident","name":"X","properties":{"피해액":1e999}}],"relations":[]}';
+    const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
+    expect(res).toEqual({ entities: [{ type: 'Incident', name: 'X' }], relations: [], failed: true });
   });
 
   it.each([

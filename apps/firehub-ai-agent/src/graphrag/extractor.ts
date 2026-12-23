@@ -38,6 +38,17 @@ export function parseJsonBlock(text: string): unknown | null {
   try { return JSON.parse(raw.trim()); } catch { return null; }
 }
 
+/**
+ * 모델이 속성 값을 5000 처럼 숫자로 답했을 때 원문 글자로 바꾼다 — 글자로 답한 것과 똑같이 정규화하려는 것이다(WD-1764 리뷰 후속).
+ * 되살릴 수 없는 값은 그대로 돌려줘 읽지 못한 것으로 세게 한다: 1e999 는 Infinity 가 된다.
+ * 글자·날짜 속성은 표기가 곧 값이라 안전한 정수만 바꾼다 — 1.10 은 JSON 을 읽을 때 1.1 이 되고, 긴 번호는 끝자리가 이미 바뀌었다.
+ * 2.0 은 읽고 나면 2 와 구분할 수 없어 「2」로 쓴다.
+ */
+function numberAsText(value: number, dataType: 'text' | 'number' | 'date'): string | number {
+  const readable = dataType === 'number' ? Number.isFinite(value) : Number.isSafeInteger(value);
+  return readable ? String(value) : value;
+}
+
 export async function extractGraph(text: string, opts: ExtractOptions): Promise<ExtractionResult> {
   // 전달된 ontology 로 시스템 프롬프트를 조립한다(정적 상수 → 동적, 소스 플립 대응).
   const systemPrompt = buildExtractionPrompt(opts.ontology);
@@ -70,9 +81,10 @@ export async function extractGraph(text: string, opts: ExtractOptions): Promise<
         && (typeof rawProps !== 'object' || Array.isArray(rawProps))) incomplete = true;
       const props: Record<string, number | string> = {};
       for (const def of defs) {
-        const raw = e.properties?.[def.name];
+        const answered = e.properties?.[def.name];
+        const raw = typeof answered === 'number' ? numberAsText(answered, def.dataType) : answered;
         if (typeof raw !== 'string') {
-          // 값이 있는데 글자가 아니면 읽지 못하고 버린 것이다 — 그 속성의 옛 검수 항목이 정리되지 않게 한다(WD-1764).
+          // 값이 있는데 글자로 읽을 수 없으면 읽지 못하고 버린 것이다 — 그 속성의 옛 검수 항목이 정리되지 않게 한다(WD-1764).
           if (raw !== undefined && raw !== null) incomplete = true;
           continue;
         }
