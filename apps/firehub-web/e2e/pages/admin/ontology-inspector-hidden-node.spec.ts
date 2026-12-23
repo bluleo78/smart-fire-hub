@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { createOntologyGraph, ONTOLOGY_GRAPH_NODE_KEYS } from '../../factories/ontology.factory';
 import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { createPerfGraph } from '../../fixtures/graph-perf';
 import { expectWrapped } from '../../fixtures/long-name-layout';
 
 /**
@@ -85,10 +86,11 @@ function topElementAtNode(page: Page, key: string) {
   }, key);
 }
 
-/** 「강남」 검색 → 강남타워 → 관계로 검색에 걸리는 스프링클러설비까지. */
-async function openHiddenEquipment(page: Page) {
+/** 「강남」 검색 → 강남타워 → 관계로 검색에 걸리는 스프링클러설비까지. grouped 면 검색 전에 「타입 묶기」를 켠다. */
+async function openHiddenEquipment(page: Page, { grouped = false } = {}) {
   await page.setViewportSize(DOCKED);
   await openExplore(page);
+  if (grouped) await turnGroupedOn(page, equipment);
   await page.getByPlaceholder('이름 검색').fill('강남');
   await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '2');
   const drawer = await openFromList(page, '강남타워', building);
@@ -181,5 +183,115 @@ test.describe('그래프에 숨은 노드의 상세 (WD-1748)', () => {
         return node.selected && node.offCenter <= 5;
       })
       .toBe(true);
+  });
+});
+
+/** 「타입 묶기」를 켜고 배치가 끝나 그 노드가 묶음 안으로 접힐 때까지 기다린다. */
+async function turnGroupedOn(page: Page, key: string) {
+  await page.getByRole('button', { name: '타입 묶기' }).click();
+  await expect
+    .poll(
+      async () => {
+        const layingOut = await page.getByTestId('instance-graph-laying-out').count();
+        const folded = await page.evaluate(
+          (id) =>
+            (window as unknown as { __ontologyCy: { getElementById: (id: string) => { empty: () => boolean } } }).__ontologyCy
+              .getElementById(id)
+              .empty(),
+          key,
+        );
+        return layingOut === 0 && folded;
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+}
+
+/** 버튼을 누른 뒤의 공통 상태 — 검색·묶기가 풀리고 안내가 사라지며 그 노드가 캔버스 가운데에 보인다. */
+async function expectShownInCenter(page: Page, key: string, { selected }: { selected: boolean }) {
+  await expect(page.getByPlaceholder('이름 검색')).toHaveValue('');
+  await expect(page.getByRole('button', { name: '타입 묶기' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('node-hidden-notice')).toHaveCount(0);
+  await expect
+    .poll(
+      async () => {
+        const node = await canvasNode(page, key);
+        return node.visible && node.offCenter <= 5 && (!selected || node.selected);
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+}
+
+/** 요약 묶음 화면이 되는 큰 그래프(911개)의 「노드 0」과 그 관계 상대 「노드 13」. */
+const LARGE_PREFIX = 'wd1808';
+const LARGE_FROM = `${LARGE_PREFIX}-0`;
+const LARGE_TO = `${LARGE_PREFIX}-13`;
+
+/** 큰 그래프에서 묶기를 켜고 「노드 0」을 검색해 연 뒤 관계 「노드 13」(검색에 숨는 노드)까지 간다. */
+async function openHiddenInSummary(page: Page) {
+  await openExplore(
+    page,
+    createPerfGraph(911, 700, { types: ['Incident', 'Damage', 'Cause', 'Building', 'Equipment'], keyPrefix: LARGE_PREFIX }),
+  );
+  await turnGroupedOn(page, LARGE_TO);
+  await page.getByPlaceholder('이름 검색').fill('노드 0');
+  await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '1');
+  const drawer = await openFromList(page, '노드 0', LARGE_FROM);
+  await drawer.getByRole('button', { name: '노드 13', exact: true }).click();
+  await expect(drawer.getByText(LARGE_TO, { exact: true })).toBeVisible();
+  await expect(drawer.getByText('그래프에 숨겨진 노드')).toBeVisible();
+  return drawer;
+}
+
+test.describe('타입 묶기를 켠 채 「그래프에서 보기」 (WD-1808)', () => {
+  test('묶기를 켜고 검색으로 숨은 노드를 보면 묶기까지 풀려 가운데에서 선택된다', { tag: ['@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    const drawer = await openHiddenEquipment(page, { grouped: true });
+
+    await drawer.getByRole('button', { name: '그래프에서 보기' }).click();
+
+    await expectShownInCenter(page, equipment, { selected: true });
+  });
+
+  // 검색어는 캔버스에 한 렌더 늦게 닿는다 — 「묶기 해제 + 옛 검색(0건)」 렌더에서 이동 대기가 버려지지 않아야 한다.
+  test('검색 결과가 0건인 채 눌러도 그 노드가 가운데로 온다', { tag: ['@layout'] }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize(DOCKED);
+    await openExplore(page);
+    await turnGroupedOn(page, building);
+    const drawer = await openFromList(page, '강남타워', building);
+    await page.getByPlaceholder('이름 검색').fill('없는이름');
+    await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '0');
+
+    await drawer.getByRole('button', { name: '그래프에서 보기' }).click();
+
+    await expectShownInCenter(page, building, { selected: true });
+  });
+
+  test('노드 500개가 넘는 요약 화면에서도 다시 그린 뒤 그 노드가 가운데에서 선택된다', { tag: ['@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    test.slow();
+    await page.setViewportSize(DOCKED);
+    const drawer = await openHiddenInSummary(page);
+
+    await drawer.getByRole('button', { name: '그래프에서 보기' }).click();
+
+    await expectShownInCenter(page, LARGE_TO, { selected: true });
+  });
+
+  // 좁은 화면은 버튼이 모달을 닫아 선택이 비므로, 선택과 별개로 이동이 남아 있어야 한다.
+  test('좁은 화면의 요약 화면에서는 창을 닫고 그 노드를 가운데 보인다', { tag: ['@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    test.slow();
+    await page.setViewportSize(NARROW);
+    const drawer = await openHiddenInSummary(page);
+
+    await drawer.getByRole('button', { name: '그래프에서 보기' }).click();
+
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expectShownInCenter(page, LARGE_TO, { selected: false });
   });
 });

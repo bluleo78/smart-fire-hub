@@ -507,6 +507,78 @@ describe('숨은 노드 안내 (WD-1748)', () => {
       expect(chip).toHaveAttribute('aria-pressed', /^Building/.test(chip.textContent ?? '') ? 'true' : 'false');
     await expectNodeCount('instance-graph', 1);
   });
+
+  // (WD-1808) 「타입 묶기」가 켜져 있으면 버튼이 묶기도 끄므로, 까닭 끝에 미리 알린다.
+  const groupButton = () => screen.getByRole('button', { name: '타입 묶기' });
+
+  it('묶기를 켠 채 검색에 걸리면 까닭 끝에 묶기를 더하고, 버튼으로 검색과 묶기를 함께 푼다', async () => {
+    const user = await open();
+    await user.click(groupButton());
+    await user.type(searchBox(), '강남');
+    const drawer = await follow(user, '강남타워', '스프링클러설비');
+    expect(within(drawer).getByText('이름 검색 「강남」 · 타입 묶기 켜짐')).toBeInTheDocument();
+
+    await user.click(showButton());
+
+    expect(searchBox()).toHaveValue('');
+    expect(groupButton()).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByText(TITLE)).toBeNull();
+    expect(screen.getByTestId('node-detail-drawer')).toHaveTextContent('스프링클러설비');
+  });
+
+  it('묶기를 켠 채 타입 필터에 걸리면 까닭에 묶기를 더하고, 버튼으로 그 타입만 켜며 묶기를 푼다', async () => {
+    const user = await open();
+    await user.click(groupButton());
+    await user.click(typeButton(/^Equipment/));
+    await user.click(typeButton(/^Cause/));
+    await follow(user, '강남타워', '스프링클러설비');
+    expect(screen.getByText('타입 필터 「Equipment」 꺼짐 · 타입 묶기 켜짐')).toBeInTheDocument();
+
+    await user.click(showButton());
+
+    expect(typeButton(/^Equipment/)).toHaveAttribute('aria-pressed', 'true');
+    expect(typeButton(/^Cause/)).toHaveAttribute('aria-pressed', 'false');
+    expect(groupButton()).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByText(TITLE)).toBeNull();
+  });
+
+  it('검색·타입 필터·묶기 셋 모두 걸리면 까닭 셋을 보이고 한 번에 푼다', async () => {
+    const user = await open();
+    await user.click(groupButton());
+    await user.type(searchBox(), '강남');
+    await user.click(typeButton(/^Equipment/));
+    await follow(user, '강남타워', '스프링클러설비');
+    expect(screen.getByText('이름 검색 「강남」 · 타입 필터 「Equipment」 꺼짐 · 타입 묶기 켜짐')).toBeInTheDocument();
+
+    await user.click(showButton());
+
+    expect(searchBox()).toHaveValue('');
+    allOn();
+    expect(groupButton()).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByText(TITLE)).toBeNull();
+  });
+
+  it('묶기만 켜져 있으면 안내가 없고 묶기도 그대로다', async () => {
+    const user = await open();
+    await user.click(groupButton());
+    await follow(user, '강남타워', '스프링클러설비');
+
+    expect(screen.queryByText(TITLE)).toBeNull();
+    expect(groupButton()).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('안내가 보이는 동안 묶기를 켜고 끄면 까닭이 바로 바뀐다', async () => {
+    const user = await open();
+    await user.type(searchBox(), '강남');
+    await follow(user, '강남타워', '스프링클러설비');
+    expect(screen.getByText('이름 검색 「강남」')).toBeInTheDocument();
+
+    await user.click(groupButton());
+    expect(screen.getByText('이름 검색 「강남」 · 타입 묶기 켜짐')).toBeInTheDocument();
+
+    await user.click(groupButton());
+    expect(screen.getByText('이름 검색 「강남」')).toBeInTheDocument();
+  });
 });
 
 describe('타입 필터 0개 허용 (WD-1641)', () => {
