@@ -93,4 +93,23 @@ describe('CreateAccountDialog 닫기 요청', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(create).not.toHaveBeenCalled();
   });
+
+  it('조합 중 Escape 는 닫기를 예약하지 않고 입력을 남긴다 (WD-1772)', async () => {
+    const create = vi.spyOn(accountsApi, 'create').mockReturnValue(new Promise(() => {}));
+    const onOpenChange = vi.fn();
+    renderDialog(onOpenChange);
+    const email = screen.getByLabelText(/이메일/);
+    const name = screen.getByLabelText(/^이름/);
+    fireEvent.change(email, { target: { value: 'a@b.com' } });
+    fireEvent.change(name, { target: { value: '홍길동' } });
+
+    fireEvent.keyDown(name, { key: 'Escape', isComposing: true });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(email).toHaveValue('a@b.com');
+    expect(name).toHaveValue('홍길동');
+
+    // 닫기가 예약됐다면(closingRef) 제출이 막힌다 — 요청이 나가야 예약되지 않은 것이다.
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form')!);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  });
 });

@@ -7,6 +7,7 @@ import * as React from "react"
 
 import { Button } from "@/components/ui/button"
 import { useDialogFocusRestore } from "@/components/ui/use-dialog-focus-restore"
+import { keepOpenOnImeEscape } from "@/lib/ime-escape"
 import { cn } from "@/lib/utils"
 
 function AlertDialog({
@@ -52,6 +53,7 @@ function AlertDialogContent({
   size = "default",
   onOpenAutoFocus,
   onCloseAutoFocus,
+  onEscapeKeyDown,
   restoreFocusRef,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
@@ -65,6 +67,11 @@ function AlertDialogContent({
     onCloseAutoFocus,
     restoreFocusRef,
   })
+  // WD-1772: 조합 중 Escape 로 창이 닫히지 않게 한다 — 호출처 처리기가 먼저. 근거는 dialog.tsx 주석.
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    onEscapeKeyDown?.(event)
+    keepOpenOnImeEscape(event)
+  }
 
   return (
     <AlertDialogPortal>
@@ -75,6 +82,7 @@ function AlertDialogContent({
         // WD-1388: 기본 aria-modal="true"(호출처가 덮어쓸 수 있게 {...props} 앞) — 근거·주의는 dialog.tsx 주석.
         aria-modal="true"
         {...focusRestore}
+        onEscapeKeyDown={handleEscapeKeyDown}
         // WD-1199: web 의 WD-632/WD-648/WD-660 과 같은 가로 폭 묶기를 옮겼다(세로 max-h·overflow 는 범위 밖).
         // grid-cols-[minmax(0,1fr)]: 암시적 auto 칸은 자식의 최소 내용 폭까지 늘어나, 공백 없는 긴 테넌트 이름이
         // 창을 넓혀 「정지」·「소유자로 지정」 버튼을 화면 밖으로 민다 — 칸 최소 폭을 0 으로 묶는다.

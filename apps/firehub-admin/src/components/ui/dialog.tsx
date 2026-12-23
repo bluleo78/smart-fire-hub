@@ -8,6 +8,7 @@ import * as React from "react"
 
 import { Button } from "@/components/ui/button"
 import { useDialogFocusRestore } from "@/components/ui/use-dialog-focus-restore"
+import { keepOpenOnImeEscape } from "@/lib/ime-escape"
 import { cn } from "@/lib/utils"
 
 /**
@@ -68,6 +69,7 @@ function DialogContent({
   showCloseButton = true,
   onOpenAutoFocus,
   onCloseAutoFocus,
+  onEscapeKeyDown,
   restoreFocusRef,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
@@ -83,6 +85,12 @@ function DialogContent({
   })
   // WD-1388: Root 가 비모달이면 aria-modal 을 달지 않는다.
   const modal = React.useContext(DialogModalContext)
+  // WD-1772: 한글 조합을 취소하는 Escape 에 창이 닫혀 입력을 잃지 않게 한다.
+  // 호출처 처리기를 먼저 부르고 조합 중이면 닫힘만 막는다 — 보통 Escape 동작은 바뀌지 않는다.
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    onEscapeKeyDown?.(event)
+    keepOpenOnImeEscape(event)
+  }
 
   return (
     <DialogPortal data-slot="dialog-portal">
@@ -93,6 +101,7 @@ function DialogContent({
         // Root 의 modal 값(DialogModalContext)을 따른다 — 비모달이면 달지 않는다. {...props} 앞에 둬 호출처가 덮어쓸 수 있다.
         aria-modal={modal ? "true" : undefined}
         {...focusRestore}
+        onEscapeKeyDown={handleEscapeKeyDown}
         // WD-1199: grid-cols-[minmax(0,1fr)] wrap-break-word — 긴 이름이 창을 넓히지 않게 하는 AlertDialogContent 와 같은 처리.
         // 근거·감수한 점은 alert-dialog.tsx 주석 (WD-632, WD-648, WD-660).
         className={cn(
