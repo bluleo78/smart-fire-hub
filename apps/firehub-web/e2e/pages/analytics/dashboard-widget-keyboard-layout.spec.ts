@@ -8,6 +8,7 @@ import {
 import { setupDashboardEditorMocks } from "../../fixtures/analytics.fixture";
 import { mockApi } from "../../fixtures/api-mock";
 import { expect, test } from "../../fixtures/auth.fixture";
+import { waitForGridSettled } from "../../fixtures/frames";
 import { holdApi } from "../../fixtures/hold-api";
 
 /**
@@ -23,6 +24,15 @@ async function openEditorWithHandleFocused(page: Page) {
   });
   await handle.focus();
   return handle;
+}
+
+/**
+ * 그리드가 style 에 적은 가로 위치(전환 중의 화면 위치가 아니다) — RGL 은 위젯을 translate(x, y) 로 놓는다. 위젯이 1개인 시험에서 쓴다.
+ */
+async function drawnX(page: Page): Promise<number | null> {
+  const style = (await page.locator(".react-grid-item").getAttribute("style")) ?? "";
+  const m = /translate\((-?[\d.]+)px/.exec(style);
+  return m ? Number(m[1]) : null;
 }
 
 /** 저사양처럼 CPU 를 6배 늦춘다 — 렌더가 키 입력을 못 따라와야 RGL 배치 동기화와 연타가 겹치는 경합이 드러난다(WD-823) */
@@ -323,14 +333,7 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
 
     await openEditorWithHandleFocused(page);
 
-    // 그리드가 실제로 그린 가로 위치 — RGL 은 위젯을 style 의 translate(x, y) 로 놓는다(위젯 1개)
-    const gridItem = page.locator(".react-grid-item");
-    const drawnX = async () => {
-      const style = (await gridItem.getAttribute("style")) ?? "";
-      const m = /translate\((-?[\d.]+)px/.exec(style);
-      return m ? Number(m[1]) : null;
-    };
-    const startX = await drawnX();
+    const startX = await drawnX(page);
     expect(startX).not.toBeNull();
 
     await throttleCpu(page);
@@ -342,7 +345,7 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
     await expect(page.getByTestId("dashboard-layout-announcement")).toHaveText(
       "「테스트 차트」 위치 1열 1행, 크기 너비 6칸 높이 4칸",
     );
-    await expect.poll(drawnX).toBe(startX);
+    await expect.poll(() => drawnX(page)).toBe(startX);
 
     await page.getByRole("button", { name: "완료" }).click();
     await expect(page.getByRole("button", { name: "편집" })).toBeVisible();
@@ -411,11 +414,17 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
     const announcement = page.getByTestId("dashboard-layout-announcement");
     const gridItem = page.locator(".react-grid-item");
     const drawnStyle = () => gridItem.getAttribute("style");
+    const startX = await drawnX(page);
+    expect(startX).not.toBeNull();
 
     await page.keyboard.press("ArrowRight");
     await expect(announcement).toHaveText(
       "「테스트 차트」 위치 2열 1행, 크기 너비 6칸 높이 4칸",
     );
+    // 안내 문구가 먼저 바뀌고 RGL 은 effect 에서 늦게 옮겨 그린다 — 옮겨 그린 뒤에야 저장 전 기준 배치를 읽는다(WD-1828)
+    await expect.poll(() => drawnX(page)).toBeGreaterThan(startX!);
+    // 실제 폭을 잰 뒤 다시 배치하는 것까지 끝나야 기준이 뒤늦게 바뀌지 않는다
+    await waitForGridSettled(page);
     const styleBeforeSave = await drawnStyle();
 
     await page.getByRole("button", { name: "완료" }).click();
