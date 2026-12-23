@@ -59,6 +59,7 @@ import {
 import { useDataStoreFeatures } from '../../hooks/queries/useDataStoreCapabilities';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useHorizontalOverflow } from '../../hooks/useHorizontalOverflow';
+import { isImeComposing } from '../../hooks/useOverlayEscape';
 import { useRecentDatasets } from '../../hooks/useRecentDatasets';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { handleApiError, isNotFoundError } from '../../lib/api-error';
@@ -644,7 +645,14 @@ export default function DatasetDetailPage() {
                     <Plus className="h-3 w-3" />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent className="w-64 p-2 space-y-2">
+                {/* 한글 조합 중 Esc 는 조합 취소용이라 팝오버를 닫지 않는다. Radix 는 document 캡처 단계에서 입력의 onKeyDown 보다 먼저 닫으므로 여기서 막는다.
+                    보통 Esc 는 Radix 가 onOpenChange(false) 로 닫는다 (WD-1751) */}
+                <PopoverContent
+                  className="w-64 p-2 space-y-2"
+                  onEscapeKeyDown={(e) => {
+                    if (isImeComposing(e)) e.preventDefault();
+                  }}
+                >
                   <p className="text-xs font-medium text-muted-foreground px-1">태그 추가</p>
                   <Input
                     placeholder="태그 입력..."
@@ -652,7 +660,6 @@ export default function DatasetDetailPage() {
                     onChange={(e) => setTagInput(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') handleAddTag();
-                      if (e.key === 'Escape') setTagInputOpen(false);
                     }}
                     className="h-8 text-sm"
                     maxLength={TAG_NAME_MAX_LENGTH}

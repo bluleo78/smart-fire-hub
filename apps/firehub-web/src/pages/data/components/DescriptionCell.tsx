@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 
 import { Input } from '../../../components/ui/input';
 import { useUpdateColumn } from '../../../hooks/queries/useDatasets';
+import { isImeComposing } from '../../../hooks/useOverlayEscape';
 import { handleApiError } from '../../../lib/api-error';
 import type { DatasetColumnResponse } from '../../../types/dataset';
 
@@ -57,6 +58,8 @@ export function DescriptionCell({
         e.preventDefault();
         handleSave();
       } else if (e.key === 'Escape') {
+        // 한글 조합 중 Esc 는 조합 취소용 — 편집을 닫거나 값을 되돌리지 않는다 (WD-1751)
+        if (isImeComposing(e.nativeEvent)) return;
         setValue(col.description ?? '');
         onEndEdit();
       }

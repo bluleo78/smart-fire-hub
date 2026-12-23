@@ -10,6 +10,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { COMPOSING_ESCAPES } from '@/test/ime';
 import { renderScreen } from '@/test/renderScreen';
 import type { DatasetDetailResponse } from '@/types/dataset';
 
@@ -886,5 +887,32 @@ describe('상세 화면 — 탭 전환', () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe('필드 설명 칸 — 한글 조합 중 Esc (WD-1751)', () => {
+  const dataset = createDatasetDetail({
+    id: 5,
+    columns: [createColumn({ id: 1, columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '처음 설명', columnOrder: 0 })],
+  });
+
+  it.each(COMPOSING_ESCAPES)('조합 중 Esc($form)는 편집을 유지하고, 이어 누른 보통 Esc 가 되돌린다 (WD-1751)', async ({ event }) => {
+    const put = captureRequests('put', '/datasets/5/columns/1');
+    const { user } = renderColumnsTab(dataset, { handlers: [put.handler] });
+    await findColumnsHeading();
+
+    await user.click(screen.getByText('처음 설명'));
+    const input = screen.getByDisplayValue('처음 설명');
+    fireEvent.change(input, { target: { value: '화재 출' } });
+    fireEvent.keyDown(input, event);
+
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveValue('화재 출');
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(input).not.toBeInTheDocument();
+    expect(screen.getByText('처음 설명')).toBeInTheDocument();
+    await expectNoRequest(put.calls);
   });
 });
