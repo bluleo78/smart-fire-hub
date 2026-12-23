@@ -6,6 +6,7 @@ import { Input } from '../../../components/ui/input';
 import { useUpdateColumn } from '../../../hooks/queries/useDatasets';
 import { useImeSafeEnter } from '../../../hooks/useImeSafeEnter';
 import { isImeComposing } from '../../../hooks/useOverlayEscape';
+import type { ReportDirty } from '../../../hooks/useUnsavedChangesGuard';
 import { handleApiError } from '../../../lib/api-error';
 import { isFocusDropped } from '../../../lib/focus-lost';
 import type { DatasetColumnResponse } from '../../../types/dataset';
@@ -20,6 +21,8 @@ interface DescriptionCellProps {
    */
   onStartEdit?: () => void;
   onEndEdit: () => void;
+  /** 저장하지 않은 글이 있는지 부모에 알린다 — 탭·화면 이동 전에 확인하기 위한 것 (WD-1789) */
+  onDirtyChange?: ReportDirty;
 }
 
 export function DescriptionCell({
@@ -28,6 +31,7 @@ export function DescriptionCell({
   isEditing,
   onStartEdit,
   onEndEdit,
+  onDirtyChange,
 }: DescriptionCellProps) {
   const [value, setValue] = React.useState(col.description ?? '');
   const [saving, setSaving] = React.useState(false);
@@ -36,6 +40,14 @@ export function DescriptionCell({
   const open = isEditing || held;
   const inputRef = React.useRef<HTMLInputElement>(null);
   const updateColumn = useUpdateColumn(datasetId, col.id);
+
+  // 칸이 열려 있고 저장된 설명과 다른 글이 있으면 잃을 것이 있다 — 저장 실패로 남은 칸도 포함한다 (WD-1789)
+  const dirty = !!onStartEdit && open && value !== (col.description ?? '');
+  React.useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  // 탭 전환 등으로 unmount 될 때 false 로 정리해 부모 쪽 가드가 남지 않게 한다 (WD-1789)
+  React.useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   // next 는 상태가 아니라 DOM 값이다 — 조합이 끝나는 순간에는 상태가 아직 옛 값일 수 있다(WD-1755).
   const handleSave = async (next: string) => {

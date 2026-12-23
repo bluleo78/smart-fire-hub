@@ -36,6 +36,7 @@ import {
 } from '../../../components/ui/tooltip';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { useColumnStatsMap } from '../../../hooks/useColumnStatsMap';
+import { useDirtyAggregator } from '../../../hooks/useUnsavedChangesGuard';
 import type { DatasetColumnResponse,DatasetDetailResponse } from '../../../types/dataset';
 import { ColumnExpandedStats,NullProgressBar } from '../components/ColumnStats';
 import { DataTypeBadge } from '../components/DataTypeBadge';
@@ -54,6 +55,8 @@ const PrimaryKeysDialog = lazy(() =>
 interface DatasetColumnsTabProps {
   dataset: DatasetDetailResponse;
   datasetId: number;
+  /** 저장하지 않은 필드 설명이 하나라도 있는지 부모(DatasetDetailPage)에 알린다 (WD-1789) */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 // Total column count for colSpan on expanded row — 조회 전용이면 「작업」 열이 빠져 하나 줄어든다 (WD-139)
@@ -62,6 +65,7 @@ const TOTAL_COLS = 11;
 export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
   dataset,
   datasetId,
+  onDirtyChange,
 }: DatasetColumnsTabProps) {
   const hasData = (dataset.rowCount ?? 0) > 0;
   const statsMap = useColumnStatsMap(datasetId, hasData);
@@ -70,6 +74,13 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
   // 필드 추가·편집·삭제·순서·기본 키·설명 편집은 모두 서버가 dataset:write 로 막는다 — 없으면 편집 진입점을 숨기고
   // 「작업」 열째로 뺀다(빈 열만 남지 않게). 매핑 탭(WD-131)과 같은 규칙이다 (WD-139).
   const { canWriteDataset } = useDatasetPermissions();
+  // 설명 칸은 여러 개가 함께 열릴 수 있어(저장 실패로 남은 칸) 칸별 dirty 를 합쳐 부모에 알린다 (WD-1789)
+  const { isAnyDirty, makeReporter } = useDirtyAggregator();
+  React.useEffect(() => {
+    onDirtyChange?.(isAnyDirty);
+  }, [isAnyDirty, onDirtyChange]);
+  // 탭 전환으로 unmount 되면 칸의 글도 사라진다 — 부모 쪽 가드를 함께 푼다 (WD-1789)
+  React.useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const {
     localColumns,
@@ -208,6 +219,7 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                         onStartEdit={canWriteDataset ? () => setEditingColumnId(col.id) : undefined}
                         // 편집 중인 칸이 이 칸일 때만 닫는다 — 늦게 끝난 저장이 다른 칸의 편집을 닫지 않게 (WD-1771)
                         onEndEdit={() => setEditingColumnId((cur) => (cur === col.id ? null : cur))}
+                        onDirtyChange={makeReporter(String(col.id))}
                       />
                     </TableCell>
                     <TableCell>
