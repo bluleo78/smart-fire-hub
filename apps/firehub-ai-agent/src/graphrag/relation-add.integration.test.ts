@@ -8,6 +8,7 @@ import { addRelation } from './relation-add.js';
 import { GraphTargetMissingError, OntologyConformanceError } from './graph-mutation-guard.js';
 import { entityKey } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
+import { renamedOntology } from './__fixtures__/ontology.js';
 
 const OID = 9 as VerifiedOntologyId;
 // 남의 온톨로지 역할 — 같은 키 공간을 쓰지만 addRelation(…, OID, …) 에는 보이지 않아야 한다.
@@ -28,6 +29,13 @@ describe('addRelation (실 Neo4j)', () => {
   it('양 끝점이 존재하면 엣지를 MERGE한다', async () => {
     await mkA(); await mkB();
     await addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, kA, 'CAUSED_BY', kB, [7]);
+    expect(await edgeCount(kA, kB)).toBe(1);
+  });
+
+  // 타입 이름 변경은 DB 에 먼저 반영되고 노드 type 은 뒤에 맞춰진다 — 그 사이의 승인이 막히면 안 된다.
+  it('타입 이름을 바꾼 온톨로지로도 옛 이름이 남은 노드 사이에 엣지를 만든다(WD-1813)', async () => {
+    await mkA(); await mkB(); // 저장된 타입은 옛 이름(Cause)
+    await addRelation(renamedOntology({ Cause: 'Origin' }), OID, kA, 'CAUSED_BY', kB, [7]);
     expect(await edgeCount(kA, kB)).toBe(1);
   });
 

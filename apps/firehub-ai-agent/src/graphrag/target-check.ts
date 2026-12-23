@@ -1,7 +1,8 @@
 // 검수 항목의 그래프 대상이 아직 있는지 일괄 확인한다(WD-1695).
 // 승인 때 비로소 409 로 알게 되던 「대상 노드 없음·타입 삭제」를 목록에서 미리 보이려는 읽기 전용 확인이다.
 import { getSession } from './neo4j-client.js';
-import { Ontology, isEntityType, entityTypeId, checkEndpointTriple } from './ontology.js';
+import { Ontology, isEntityType, entityTypeId } from './ontology.js';
+import { checkEndpointTriple } from './endpoint-triple.js';
 import { entityKey } from './resolver.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { OntologyNotBoundError } from './ontology-source.js';
@@ -17,7 +18,8 @@ export interface TargetCheckItem { ref: string; datasetId: number; keys?: string
 
 /**
  * 확인 결과 — 그래프에 없는 키, 없는 이름, 온톨로지에서 삭제된 타입.
- * disallowedRelation 은 온톨로지가 관계 조합을 허용하지 않을 때만 있는 칸이다(끝점 노드의 타입).
+ * disallowedRelation 은 온톨로지가 관계 조합을 허용하지 않을 때만 있는 칸이다
+ * (끝점 타입의 지금 이름, 지운 타입이면 노드에 저장된 이름).
  */
 export interface TargetCheckResult {
   ref: string; missingKeys: string[]; missingNames: string[]; missingTypes: string[];
@@ -124,13 +126,15 @@ export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOnt
   });
 }
 
-// 관계 조합이 허용되지 않으면 두 끝점의 타입을 돌려준다. 끝점 노드가 없으면 「대상 없음」만 알리므로 판정하지 않는다.
+// 관계 조합이 허용되지 않으면 판정이 알려준 두 끝점의 타입 이름을 돌려준다. 끝점 노드가 없으면 「대상 없음」만 알리므로 판정하지 않는다.
 function disallowedTypes(p: Plan, found: Map<string, string | null>): TargetCheckResult['disallowedRelation'] {
   const rel = p.item.relation;
   if (!rel || !found.has(rel.subjectKey) || !found.has(rel.objectKey)) return undefined;
-  const subjectType = found.get(rel.subjectKey);
-  const objectType = found.get(rel.objectKey);
-  const { allowed } = checkEndpointTriple(p.ontology, subjectType, rel.relType, objectType);
-  // 타입 스탬프가 없으면 항상 allowed 라, 거부된 경우의 두 타입은 비어 있지 않다.
-  return allowed ? undefined : { subjectType: subjectType!, objectType: objectType! };
+  const verdict = checkEndpointTriple(
+    p.ontology,
+    { key: rel.subjectKey, type: found.get(rel.subjectKey) },
+    rel.relType,
+    { key: rel.objectKey, type: found.get(rel.objectKey) },
+  );
+  return verdict.allowed ? undefined : { subjectType: verdict.subjectType, objectType: verdict.objectType };
 }

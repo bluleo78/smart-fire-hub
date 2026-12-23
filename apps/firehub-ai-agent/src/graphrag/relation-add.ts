@@ -7,7 +7,8 @@
 import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
-import { Ontology, RelationType, checkEndpointTriple, isRelationType } from './ontology.js';
+import { Ontology, RelationType, isRelationType } from './ontology.js';
+import { checkEndpointTriple } from './endpoint-triple.js';
 import { GraphTargetMissingError, OntologyConformanceError, affectedCount } from './graph-mutation-guard.js';
 
 /**
@@ -29,7 +30,7 @@ export async function addRelation(
   const ontologyIdInt = ontologyIdParam(ontologyId);
   const session = getSession();
   try {
-    // 2차: 양 끝점의 실제 엔티티 타입으로 (주어타입, 관계, 목적어타입) 트리플까지 검증한다.
+    // 2차: 양 끝점의 엔티티 타입으로 (주어타입, 관계, 목적어타입) 트리플까지 검증한다.
     // 끝점 조회를 겸하므로, 여기서 0행이면 대상 부재(GraphTargetMissingError)로 곧장 갈린다.
     // 양 끝점 모두 이 온톨로지 소속이어야 한다(근거는 verified-ontology-id.ts). 스코프 밖 키는
     // "없는 키"와 똑같이 0행이 되어 동일한 GraphTargetMissingError 로 갈린다 — 이 대칭이 깨지면
@@ -50,17 +51,20 @@ export async function addRelation(
     const objectType = endpoint.get('objectType') as string | null;
     // 타입 스탬프가 없는 노드(구버전 적재 등)는 트리플 대조 자체가 불가능하므로 1차 검증만으로 통과시킨다 —
     // 여기서 막으면 정상 승인이 진단 불가능한 사유로 거부된다.
-    // 판정 한 번으로 허용 여부와 관계 정의(id)를 함께 얻는다. 규칙은 사전 확인(target-check)과 공유한다.
-    const { allowed, def } = checkEndpointTriple(ontology, subjectType, relType, objectType);
-    if (!allowed) {
+    // 판정 한 번으로 허용 여부와 관계 정의(id)를 함께 얻는다. 타입은 노드 키의 타입 id 로 풀어
+    // 이름 변경 직후의 옛 스탬프 때문에 거부되지 않게 한다(WD-1813).
+    const verdict = checkEndpointTriple(
+      ontology, { key: subjectKey, type: subjectType }, relType, { key: objectKey, type: objectType },
+    );
+    if (!verdict.allowed) {
       throw new OntologyConformanceError(
-        `온톨로지가 허용하지 않는 관계라 적재할 수 없습니다(${subjectType} -${relType}-> ${objectType}).`,
+        `온톨로지가 허용하지 않는 관계라 적재할 수 없습니다(${verdict.subjectType} -${relType}-> ${verdict.objectType}).`,
       );
     }
 
     const schemaVersion = ontology.schemaVersion;
     // 트리플 정의가 있으면 그 관계 id 를 간선에 쓴다. 타입 스탬프 없는 노드는 트리플을 만들 수 없어 SET 하지 않는다(null → coalesce 가 기존 값 유지).
-    const defId = def?.id;
+    const defId = verdict.def?.id;
     const result = await session.run(
       // 위 끝점 조회가 이미 같은 술어로 걸렀지만 여기서도 건다 — 두 문장 사이에 동시 변경이
        // 끼어들 수 있는 TOCTOU 창이고, 이쪽이 실제로 엣지를 쓰는 문장이다.

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   isEntityType, isRelationType, isAllowedTriple, buildExtractionPrompt, CORE_ONTOLOGY,
   entityResolutionPolicy, serializeOntology, deserializeOntology, SerializedOntology,
-  findRelation, relationIdOf, findRelationById, checkEndpointTriple,
+  findRelation, relationIdOf, findRelationById,
 } from './ontology.js';
 
 describe('ontology', () => {
@@ -154,25 +154,5 @@ describe('관계 정의 id (WD-1672)', () => {
     expect(findRelation(CORE_ONTOLOGY, 'Incident', 'OCCURRED_AT', 'Building')?.description).toBe('사건이 발생한 장소');
     expect(relationIdOf(CORE_ONTOLOGY, 'Building', 'OCCURRED_AT', 'Incident')).toBeUndefined();
     expect(findRelation(CORE_ONTOLOGY, 'Building', 'OCCURRED_AT', 'Incident')).toBeUndefined();
-  });
-});
-
-describe('checkEndpointTriple(WD-1797)', () => {
-  it('허용된 조합이면 관계 정의를 함께 돌려준다', () => {
-    const r = checkEndpointTriple(CORE_ONTOLOGY, 'Incident', 'OCCURRED_AT', 'Building');
-    expect(r.allowed).toBe(true);
-    expect(r.def?.description).toBe('사건이 발생한 장소');
-  });
-  it('방향이 뒤집힌 조합은 허용하지 않는다', () => {
-    expect(checkEndpointTriple(CORE_ONTOLOGY, 'Building', 'OCCURRED_AT', 'Incident')).toEqual({ allowed: false });
-  });
-  it.each([
-    [null, 'Building'],
-    ['Incident', null],
-    ['', 'Building'],
-  ])('타입 스탬프가 없으면(%s, %s) 막지 않는다', (subjectType, objectType) => {
-    const r = checkEndpointTriple(CORE_ONTOLOGY, subjectType, 'OCCURRED_AT', objectType);
-    expect(r.allowed).toBe(true);
-    expect(r.def).toBeUndefined();
   });
 });
