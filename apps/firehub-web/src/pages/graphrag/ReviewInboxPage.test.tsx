@@ -1337,6 +1337,49 @@ describe('정정값 유지·떠날 때 확인 (WD-1655)', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
+  // 다시 적재가 근거를 잃은 대기 항목을 지우고 새 번호로 등록하면, 열어 둔 목록의 옛 번호는 404 를 받는다
+  it.each([['정정 적용', 'approve'], ['거부', 'reject']])(
+    '새 항목으로 바뀐 옛 항목을 %s 하면(404) 번호 없는 안내를 띄우고 목록을 다시 받아 새 항목을 빈 칸으로 보인다 (WD-1759)',
+    async (verb, action) => {
+      const holder = { items: [createPropertyReviewItem()] };
+      const list = simpleList(holder);
+      const decide = captureRequests('post', `${LIST}/2/${action}`, () => {
+        holder.items = [createPropertyReviewItem({ id: 77, reason: '개정본에서 다시 추출함' })];
+        return HttpResponse.json(
+          { status: 404, message: '검수 항목을 찾을 수 없습니다: 2', code: 'REVIEW_ITEM_NOT_FOUND' }, { status: 404 },
+        );
+      });
+      const view = renderInbox([list.handler, decide.handler], { withLink: true });
+      await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+      await view.user.click(verbButton(verb));
+      await view.user.click(confirmAction());
+
+      await findToast('새 항목으로 바뀌었거나 없어진 항목입니다. 목록을 새로고침했습니다.');
+      expect(screen.queryByText(/찾을 수 없습니다/)).toBeNull();
+      expect(await screen.findByText('개정본에서 다시 추출함')).toBeInTheDocument();
+      expect(screen.getByPlaceholderText(NUM)).toHaveValue('');
+      expect(decide.calls).toHaveLength(1);
+
+      // 옛 항목에 넣은 값이 보이지 않는 채 남아 이탈 확인 창을 띄우지 않는다
+      await view.user.click(leaveLink());
+      await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+      await leftInbox();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    },
+  );
+
+  it('코드가 다른 404 는 서버 문구를 그대로 띄우고 입력값을 남긴다 (WD-1759)', async () => {
+    const holder = { items: [createPropertyReviewItem()] };
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => errorResponse(404, '데이터셋을 찾을 수 없습니다.'));
+    const view = renderInbox([simpleList(holder).handler, approve.handler]);
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+    await view.user.click(verbButton('정정 적용'));
+    await view.user.click(confirmAction());
+
+    await findToast('데이터셋을 찾을 수 없습니다.');
+    expect(screen.getByPlaceholderText(NUM)).toHaveValue('30000000');
+  });
+
   it('요청 중에 칸을 더 고쳐도 승인이 성공하면 행과 값이 지워져 확인 창 없이 이동한다', async () => {
     const holder = { items: [createPropertyReviewItem()] };
     const gate = createGate();

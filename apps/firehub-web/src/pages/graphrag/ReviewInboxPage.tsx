@@ -77,6 +77,15 @@ function isAlreadyProcessedConflict(err: unknown): boolean {
   );
 }
 
+/**
+ * 승인·거부하려는 검수 항목이 더는 없는가(404 + code, WD-1759) — 문서를 다시 적재하면 근거를 잃은 대기 항목은
+ * 지워지고 새 번호로 등록돼, 열어 둔 목록의 옛 번호가 이 응답을 받는다. 다른 404(데이터셋 없음 등)와 코드로 구분한다.
+ * 코드는 api ReviewItemService.NOT_FOUND_CODE 와 같은 값이다.
+ */
+function isReviewItemGone(err: unknown): boolean {
+  return axios.isAxiosError(err) && err.response?.status === 404 && err.response.data?.code === 'REVIEW_ITEM_NOT_FOUND';
+}
+
 /** URL의 `type` 쿼리 파라미터가 유효한 ReviewItemType인지 검증한다(#495). 낯선/오염된 값은 '전체'로 폴백. */
 const REVIEW_ITEM_TYPES: ReviewItemType[] = [
   'synonym_merge', 'property_normalization', 'entity_extraction', 'relation_extraction',
@@ -306,7 +315,7 @@ export default function ReviewInboxPage() {
   // 아직 요청 중인 다른 항목의 처리 중 표시(버튼 비활성·고정)를 지워 버린다. 항목별로 넣고 뺀다.
   const [processingIds, setProcessingIds] = useState<ReadonlySet<number>>(() => new Set());
   // WD-1655: 속성 정정값(행 id → 입력값)을 행이 아니라 페이지가 든다. 행은 탭을 옮기면 언마운트돼
-  // 행 안 state 로는 탭 왕복에 입력이 사라졌다. 값은 처리 성공·이미 처리됨(409)으로 행이 사라질 때만 지운다.
+  // 행 안 state 로는 탭 왕복에 입력이 사라졌다. 값은 처리 성공·이미 처리됨(409)·항목 없음(404)으로 행이 사라질 때만 지운다.
   const [corrections, setCorrections] = useState<Record<number, string>>({});
   // 행에 내려주는 콜백은 참조가 바뀌지 않게 useCallback — 행이 memo 라 인라인 콜백이면 매번 모든 행이 다시 그려진다(WD-1688)
   const setCorrection = useCallback((id: number, value: string) => setCorrections((prev) => ({ ...prev, [id]: value })), []);
@@ -319,7 +328,7 @@ export default function ReviewInboxPage() {
   }), []);
   /**
    * 그 행의 정정값만 지운다(다른 행 값은 그대로).
-   * 값 비교 없이 지운다 — 서버가 그 행의 처리를 확인한 뒤(승인·거부 성공, 409 이미 처리됨)에만 부르고,
+   * 값 비교 없이 지운다 — 서버가 그 행의 처리를 확인한 뒤(승인·거부 성공, 409 이미 처리됨, 404 항목 없음)에만 부르고,
    * 행이 사라지므로 요청 중에 더 고친 값도 남길 이유가 없다(남기면 보이지 않는 입력이 이탈 확인 창을 띄운다, WD-1655).
    */
   const clearCorrection = (id: number) => setCorrections((prev) => {
@@ -445,6 +454,7 @@ export default function ReviewInboxPage() {
    * invalidate해 stale 행을 제거한다 — 무효화하지 않으면 같은 행을 다시 눌러도 항상 같은
    * 409만 반복되는 죽은 UI로 남는다(#398). 그 외 409(끝점 누락·정정값 형식 위반 등)는
    * 서버가 준 구체 사유를 그대로 보여줘야 하므로 기존 handleApiError 경로를 유지한다(#310, #311).
+   * 다시 적재로 옛 항목이 새 번호로 바뀌어 404(항목 없음)가 나는 경우도 같게 다룬다(WD-1759) — 문구만 다르다.
    */
   const reportFailure = (err: unknown, fallback: string, id: number) => {
     // (WD-1695) 「이미 처리됨」이 아닌 409(대상 노드 없음 등)는 서버 문구를 그대로 알리고, 목록을 다시 받아
@@ -452,10 +462,15 @@ export default function ReviewInboxPage() {
     if (axios.isAxiosError(err) && err.response?.status === 409 && !isAlreadyProcessedConflict(err)) {
       void queryClient.invalidateQueries({ queryKey: reviewItemsPendingKey(filter) });
     }
-    if (isAlreadyProcessedConflict(err)) {
-      // 다른 세션이 먼저 처리해 행이 사라질 것이므로 입력값도 함께 지운다(WD-1655). 그 밖 실패는 값을 남겨 다시 고쳐 보내게 한다.
+    const itemGone = isReviewItemGone(err);
+    if (itemGone || isAlreadyProcessedConflict(err)) {
+      // 다른 세션이 먼저 처리했거나 새 항목으로 바뀌어 행이 사라질 것이므로 입력값도 함께 지운다(WD-1655). 그 밖 실패는 값을 남겨 다시 고쳐 보내게 한다.
       clearCorrection(id);
-      toast.error('이미 다른 사용자가 처리한 항목입니다. 목록을 새로고침했습니다.');
+      toast.error(
+        itemGone
+          ? '새 항목으로 바뀌었거나 없어진 항목입니다. 목록을 새로고침했습니다.'
+          : '이미 다른 사용자가 처리한 항목입니다. 목록을 새로고침했습니다.',
+      );
       void queryClient.invalidateQueries({ queryKey: [REVIEW_ITEMS_QUERY_KEY] });
       return;
     }
