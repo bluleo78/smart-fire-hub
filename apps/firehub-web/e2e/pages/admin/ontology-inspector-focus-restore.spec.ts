@@ -174,3 +174,90 @@ test.describe('노드 인스펙터 Esc 닫기 (WD-1725)', { tag: ['@input'] }, (
     await expect(trigger).toBeFocused();
   });
 });
+
+/**
+ * WD-1732 인스펙터를 연 채 목록에서 다른 노드를 연 뒤 닫기.
+ *
+ * 결함: 초점 복원 자리가 인스펙터가 닫혀 있는 동안에만 기록돼, 연 채 다른 노드를 열고 닫으면 초점이 처음 노드 항목으로 갔다.
+ * 실제 키보드 이동·초점 복원을 재야 해 @input E2E 로 남긴다.
+ */
+test.describe('인스펙터를 연 채 노드를 바꾼 뒤 닫기 초점 (WD-1732)', { tag: ['@input'] }, () => {
+  // Building 을 연 뒤, 연 채 목록 첫 항목의 노드로 바꿔 열고 「닫기」에 초점을 둔다.
+  async function switchNodeAndFocusClose(page: Page) {
+    const { drawer, trigger } = await focusBuildingNodeItem(page);
+    await page.keyboard.press('Enter');
+    await expect(drawer).toBeVisible();
+
+    await page.keyboard.press('Home');
+    const other = page.getByTestId('instance-graph-node-list').locator('[data-graph-item]').first();
+    await expect(other).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(drawer.getByText('강남구 오피스텔 화재(2026-03-02)')).toBeVisible();
+
+    const closeButton = drawer.getByRole('button', { name: '닫기' });
+    await closeButton.focus();
+    await expect(closeButton).toBeFocused();
+    return { drawer, trigger, other };
+  }
+
+  // Building 을 연 뒤 패널 안 관계 버튼으로 스프링클러설비 노드로 옮긴다.
+  async function openAndFollowRelation(page: Page) {
+    const { drawer, trigger } = await focusBuildingNodeItem(page);
+    await page.keyboard.press('Enter');
+    await expect(drawer).toBeVisible();
+    await drawer.getByRole('button', { name: '스프링클러설비' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(drawer.getByText('equipment-1', { exact: true })).toBeVisible();
+    return { drawer, trigger };
+  }
+
+  for (const [label, key] of [
+    ['「닫기」를 Enter 로 눌러', 'Enter'],
+    ['Esc 로', 'Escape'],
+  ] as const) {
+    test(`${label} 닫으면 초점이 마지막으로 연 노드 항목으로 간다`, async ({ authenticatedPage: page }) => {
+      const { drawer, trigger, other } = await switchNodeAndFocusClose(page);
+
+      await page.keyboard.press(key);
+
+      await expect(drawer).toHaveCount(0);
+      await expect(other).toBeFocused();
+      await expect(trigger).not.toBeFocused();
+    });
+  }
+
+  test('관계 버튼으로 노드를 옮겨도 초점이 body 로 떨어지지 않고, 닫으면 처음 연 항목으로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { drawer, trigger } = await openAndFollowRelation(page);
+    await expect(drawer).toBeFocused();
+
+    const closeButton = drawer.getByRole('button', { name: '닫기' });
+    await closeButton.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(drawer).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
+  test('관계 버튼으로 옮겨 온 노드를 목록에서 다시 열고 닫으면 초점이 그 항목에 있다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { drawer, trigger } = await openAndFollowRelation(page);
+
+    // 인스펙터가 이미 보이는 노드의 목록 항목에서 Enter — 보이는 노드는 그대로지만 돌아갈 자리는 이 항목이 된다.
+    const equipmentItem = page
+      .getByTestId('instance-graph-node-list')
+      .locator('[data-graph-item]')
+      .filter({ hasText: '스프링클러설비' });
+    await equipmentItem.focus();
+    await page.keyboard.press('Enter');
+
+    await drawer.getByRole('button', { name: '닫기' }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect(drawer).toHaveCount(0);
+    await expect(equipmentItem).toBeFocused();
+    await expect(trigger).not.toBeFocused();
+  });
+});

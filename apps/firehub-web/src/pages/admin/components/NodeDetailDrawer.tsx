@@ -7,7 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { useDataset } from '@/hooks/queries/useDatasets';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useDockedPanelEscape } from '@/hooks/useOverlayEscape';
-import { isFocusDropped } from '@/lib/focus-lost';
+import { isFocusDropped, isFocusLost } from '@/lib/focus-lost';
+import { FOCUS_RING_INSET } from '@/lib/focus-ring';
 import type { TypePalette } from '@/lib/ontology-colors';
 import type { GraphEdge, GraphNode } from '@/types/ontology';
 
@@ -18,6 +19,8 @@ interface Props {
   onClose: () => void;
   // 관계 항목 클릭 시 인접 노드로 이동(대상 노드가 그래프에 있을 때만 활성).
   onNavigate?: (key: string) => void;
+  // 패널 밖(목록·캔버스)에서 노드를 열 때마다 오르는 순번 — 같은 노드를 다시 연 것도 알아챈다(WD-1732).
+  openSeq?: number;
   // 온톨로지 id → 현재 schema_version. node.ontologyId로 찾은 값과 node.schemaVersion을 비교해
   // 구버전 적재 여부를 표시한다(#678 — 노드마다 실제로 속한 온톨로지가 다를 수 있어, 하나의
   // "기본" 버전과 비교하던 이전 방식은 다른 온톨로지 소속 노드를 잘못 판정했다).
@@ -72,6 +75,7 @@ export default function NodeDetailDrawer({
   nodesByKey,
   onClose,
   onNavigate,
+  openSeq = 0,
   schemaVersionByOntologyId,
   palette,
 }: Props) {
@@ -80,7 +84,7 @@ export default function NodeDetailDrawer({
   const docked = useMediaQuery(DOCKED_MQ, true);
   // 드래그 시작점(clientX)과 시작 폭을 보관 — null이면 드래그 중 아님.
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
-  // (WD-1681) 인스펙터를 열기 직전에 포커스했던 요소(트리거) — 닫을 때 초점을 여기로 되돌린다.
+  // (WD-1681) 지금 노드를 연 자리의 요소(트리거) — 닫을 때 초점을 여기로 되돌린다. 연 채 다른 노드를 열면 갱신한다(WD-1732).
   // 넓은 화면(docked)에서 닫으면 focus가 body로 떨어져 키보드 사용자가 자리를 잃었으므로 기억해 둔다.
   const triggerRef = useRef<HTMLElement | null>(null);
 
@@ -108,6 +112,30 @@ export default function NodeDetailDrawer({
 
   // (WD-1725) 도킹 패널 자신 — Esc 때 가려졌는지·초점이 안에 있는지 판정하는 데 쓴다.
   const asideRef = useRef<HTMLElement>(null);
+
+  // (WD-1732) 이번 노드 바뀜이 패널 안 관계 버튼에서 비롯했는지 표식 — 아래 effect 가 한 번 읽고 지운다.
+  const navigatedInsideRef = useRef(false);
+
+  const nodeKey = node?.key;
+  // (WD-1732) 노드 바뀜 — 인스펙터를 연 채 목록에서 다른 노드를 열면, 닫을 때 돌아갈 자리도 그 항목으로 갱신한다.
+  // 열려 있는 동안은 위의 focusin 기록이 떼어져 있어 노드가 바뀌는 순간의 초점을 여기서 읽는다.
+  // 잃은 초점(캔버스 클릭 — body·본문 main)이나 패널 안 요소(「닫기」 등)는 돌아갈 자리가 아니므로 앞 기록을 지킨다.
+  // 관계 버튼으로 옮겨 이미 보이는 노드를 목록에서 다시 열면 nodeKey 는 그대로라 openSeq 로 알아챈다.
+  // 관계 버튼 이동으로 누른 버튼이 사라져 초점이 body 로 떨어졌으면 패널이 받는다(복원 자리는 그대로).
+  // 버튼이 남아 있거나 관계 버튼을 거치지 않은 바뀜(캔버스 클릭 등)에서는 초점을 빼앗지 않는다.
+  useEffect(() => {
+    const navigatedInside = navigatedInsideRef.current;
+    navigatedInsideRef.current = false;
+    if (nodeKey === undefined || !docked) return;
+    const active = document.activeElement;
+    if (navigatedInside && isFocusDropped(active)) {
+      asideRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (active instanceof HTMLElement && !isFocusLost(active) && !asideRef.current?.contains(active)) {
+      triggerRef.current = active;
+    }
+  }, [nodeKey, openSeq, docked]);
 
   // (WD-1681) 닫기 경로(닫기 버튼·모달 닫힘·Esc)를 한 곳으로 모은 핸들 — docked(≥768px)일 때만
   // onClose() 뒤에 초점을 트리거로 되돌린다. onClose()를 먼저 불러야 부모 상태(예: setSelected(null))
@@ -197,7 +225,11 @@ export default function NodeDetailDrawer({
     onNavigate && nodesByKey.has(k) ? (
       <button
         type="button"
-        onClick={() => onNavigate(k)}
+        onClick={() => {
+          // (WD-1732) 자기 자신을 가리키는 관계는 노드가 안 바뀌므로 표식을 남기지 않는다(다음 바뀜에 새지 않게).
+          navigatedInsideRef.current = k !== node.key;
+          onNavigate(k);
+        }}
         className="text-left wrap-anywhere text-primary hover:underline"
       >
         {nameOf(k)}
@@ -299,7 +331,11 @@ export default function NodeDetailDrawer({
   return (
     <aside
       ref={asideRef}
-      className="relative shrink-0 overflow-y-auto border-l bg-background"
+      // (WD-1732) 관계 버튼이 사라질 때 초점을 받는 자리 — 탭 순서에는 넣지 않는다.
+      // 초점이 오면 스크린리더가 어느 노드인지 읽도록 이름을 붙인다.
+      tabIndex={-1}
+      aria-label={`${node.name} 상세`}
+      className={`relative shrink-0 overflow-y-auto border-l bg-background ${FOCUS_RING_INSET}`}
       style={{ width }}
       data-testid="node-detail-drawer"
     >

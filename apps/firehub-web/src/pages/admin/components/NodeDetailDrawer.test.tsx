@@ -7,7 +7,7 @@
  * 하지 않아야 한다.
  */
 import { fireEvent, render, screen } from '@testing-library/react';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTypePalette } from '@/lib/ontology-colors';
@@ -148,6 +148,15 @@ describe('NodeDetailDrawer', () => {
     document.body.appendChild(trigger);
     trigger.focus();
     return trigger;
+  };
+
+  const closeButtonOf = () => screen.getByRole('button', { name: '닫기' });
+
+  // 키보드 사용자처럼 「닫기」에 초점을 둔 뒤 누른다.
+  const clickClose = () => {
+    const closeButton = closeButtonOf();
+    closeButton.focus();
+    fireEvent.click(closeButton);
   };
 
   // (WD-1725) 도킹 인스펙터를 Esc 로 닫는다 — 「닫기」 버튼과 같은 경로(초점 복원 포함)를 타고,
@@ -416,6 +425,212 @@ describe('NodeDetailDrawer', () => {
       expect(document.activeElement).toBe(closeButton);
       expect(focusSpy).not.toHaveBeenCalled();
       expect(document.activeElement).not.toBe(trigger);
+    });
+  });
+
+  // (WD-1732) 인스펙터를 연 채 다른 노드 항목을 열면 닫을 때 돌아갈 자리도 그 항목이어야 한다.
+  describe('연 채 노드를 바꾼 뒤 닫기 (WD-1732)', () => {
+    afterEach(() => {
+      media.wide = true;
+      // 직접 문서에 붙인 버튼은 RTL cleanup 대상 밖이라 여기서 치운다.
+      document.querySelectorAll('#trigger, #other-item').forEach((el) => el.remove());
+    });
+
+    const otherNode = { ...inspectorNode, key: 'other-node', name: '다른 노드' };
+
+    // 첫 항목에 초점을 둔 채 인스펙터를 열고, 둘째 항목 버튼도 문서에 만들어 둔다.
+    const openFirst = () => {
+      const onClose = vi.fn();
+      const { rerender } = renderClosed(onClose);
+      const trigger = focusTrigger();
+      openInspector(rerender, onClose);
+      const other = document.createElement('button');
+      other.id = 'other-item';
+      document.body.appendChild(other);
+      // 부모가 선택 노드를 바꾼 상황 — 인스펙터는 열린 채다.
+      const showOtherNode = () => rerender(<NodeDetailDrawer {...drawerProps(otherNode, onClose)} />);
+      // 이미 보이는 노드를 다시 연 상황 — 노드는 그대로고 여는 순번만 오른다.
+      const reopenSameNode = () => rerender(<NodeDetailDrawer {...drawerProps(inspectorNode, onClose)} openSeq={1} />);
+      return { onClose, trigger, other, showOtherNode, reopenSameNode };
+    };
+
+    it('다른 항목에서 둘째 노드를 연 뒤 「닫기」로 닫으면 초점이 둘째 항목에 있다', () => {
+      const { other, showOtherNode } = openFirst();
+      other.focus();
+      showOtherNode();
+
+      clickClose();
+
+      expect(document.activeElement).toBe(other);
+    });
+
+    it('같은 상황에서 「닫기」에 초점을 두고 Esc 로 닫아도 둘째 항목에 있다', () => {
+      const { onClose, other, showOtherNode } = openFirst();
+      other.focus();
+      showOtherNode();
+
+      const closeButton = closeButtonOf();
+      closeButton.focus();
+      fireEvent.keyDown(closeButton, { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(other);
+    });
+
+    it('이미 보이는 노드를 다른 항목에서 다시 열면 닫을 때 그 항목으로 돌아간다', () => {
+      // 관계 버튼·캔버스로 먼저 옮겨 온 노드를 목록에서 여는 경우 — 노드 key 는 그대로고 openSeq 만 오른다.
+      const { other, reopenSameNode } = openFirst();
+      other.focus();
+      reopenSameNode();
+
+      clickClose();
+
+      expect(document.activeElement).toBe(other);
+    });
+
+    it('노드를 바꾸지 않고 다른 요소를 지나 패널로 들어가면 처음 항목으로 돌아간다', () => {
+      const { trigger, other } = openFirst();
+      other.focus();
+
+      clickClose();
+
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('초점이 사라진 채(캔버스 클릭) 노드가 바뀌면 처음 항목을 지킨다', () => {
+      const { trigger, showOtherNode } = openFirst();
+      trigger.blur();
+      showOtherNode();
+      expect(document.activeElement).toBe(document.body);
+
+      clickClose();
+
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('초점이 패널 안인 채 노드가 바뀌면 처음 항목을 지킨다', () => {
+      const { trigger, showOtherNode } = openFirst();
+      closeButtonOf().focus();
+      showOtherNode();
+
+      clickClose();
+
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  // (WD-1732) 관계 버튼으로 옮기면 누른 버튼이 사라질 수 있다 — 초점이 body 로 떨어지지 않게 패널이 받는다.
+  describe('관계 버튼으로 노드를 옮길 때 초점 (WD-1732)', () => {
+    afterEach(() => {
+      media.wide = true;
+      // 직접 문서에 붙인 버튼은 RTL cleanup 대상 밖이라 여기서 치운다.
+      document.getElementById('trigger')?.remove();
+    });
+
+    const nodeA = { ...inspectorNode, key: 'node-a', name: '노드 A' };
+    const nodeB = { ...inspectorNode, key: 'node-b', name: '노드 B' };
+    const nodesByKey = new Map([
+      [nodeA.key, nodeA],
+      [nodeB.key, nodeB],
+    ]);
+    const oneWay = [{ subjectKey: nodeA.key, type: 'REL', objectKey: nodeB.key }];
+
+    // 첫 항목에 초점을 둔 채 A 를 열고, 관계 버튼은 부모처럼 선택 노드를 바꿔 다시 렌더한다.
+    const openA = (edges = oneWay, wide = true) => {
+      const onClose = vi.fn();
+      const show = (node: typeof nodeA | null): ReactElement => (
+        <NodeDetailDrawer
+          {...drawerProps(node, onClose)}
+          edges={edges}
+          nodesByKey={nodesByKey}
+          onNavigate={(key) => rerender(show(nodesByKey.get(key)!))}
+        />
+      );
+      media.wide = wide;
+      const { rerender } = render(show(null));
+      const trigger = focusTrigger();
+      rerender(show(nodeA));
+      return { trigger, show, rerender };
+    };
+
+    const pressRelation = (name: string) => {
+      const button = screen.getByRole('button', { name });
+      button.focus();
+      fireEvent.click(button);
+      return button;
+    };
+
+    it('누른 관계 버튼이 사라지면 초점을 패널이 받는다', () => {
+      openA();
+
+      const button = pressRelation('노드 B');
+
+      expect(button.isConnected).toBe(false);
+      expect(document.activeElement).toBe(screen.getByTestId('node-detail-drawer'));
+      // 초점을 받은 패널의 이름이 옮겨 간 노드라야 스크린리더 사용자가 바뀐 것을 안다.
+      expect(document.activeElement).toHaveAccessibleName('노드 B 상세');
+    });
+
+    it('옮긴 뒤 「닫기」로 닫으면 처음 연 항목으로 돌아간다', () => {
+      const { trigger } = openA();
+      pressRelation('노드 B');
+
+      clickClose();
+
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('누른 버튼이 새 노드에도 남아 있으면 초점을 빼앗지 않는다', () => {
+      // 양방향 관계라 A·B 모두 첫 줄이 나가는 관계 — 같은 자리의 버튼이 재사용된다.
+      openA([...oneWay, { subjectKey: nodeB.key, type: 'REL', objectKey: nodeA.key }]);
+      const [first] = screen.getAllByRole('button', { name: '노드 B' });
+      first.focus();
+
+      fireEvent.click(first);
+
+      expect(first).toHaveTextContent('노드 A');
+      expect(document.activeElement).toBe(first);
+    });
+
+    it('관계 버튼 없이 노드가 바뀌어 초점이 body 면 옮기지 않는다', () => {
+      // 앞서 관계 버튼으로 옮긴 표식이 남아 있으면 안 되므로, 한 번 옮긴 뒤에 본다.
+      const { show, rerender } = openA();
+      pressRelation('노드 B');
+      screen.getByTestId('node-detail-drawer').blur();
+
+      rerender(show(nodeA));
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it('자기 자신을 가리키는 관계를 누른 뒤의 노드 바뀜에는 초점을 옮기지 않는다', () => {
+      // 노드가 안 바뀌는 클릭이 표식을 남기면 다음 바뀜(캔버스 클릭)에서 패널이 초점을 가져간다.
+      const { show, rerender } = openA([{ subjectKey: nodeA.key, type: 'SELF', objectKey: nodeA.key }]);
+      const [self] = screen.getAllByRole('button', { name: '노드 A' });
+      self.focus();
+      fireEvent.click(self);
+      self.blur();
+
+      rerender(show(nodeB));
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    // 좁은 화면은 모달에 서랍의 ref 가 없고 초점은 Radix 몫이라, 화면이 넓어진 뒤의 복원 자리로 본다 —
+    // 모달 안 요소를 복원 자리로 기록했다면(Task 1 의 !docked 가드 누락) 처음 항목으로 돌아가지 못한다.
+    it('좁은 화면 모달에서 옮긴 뒤 화면이 넓어져 닫아도 처음 연 항목으로 돌아간다', () => {
+      const { trigger, show, rerender } = openA(oneWay, false);
+      pressRelation('노드 B');
+      // 모달 안 요소에 초점이 있는 채 노드가 한 번 더 바뀌는 상황.
+      screen.getByRole('button', { name: '닫기' }).focus();
+      rerender(show(nodeA));
+      expect(screen.getByRole('dialog')).toHaveTextContent('노드 A');
+
+      media.wide = true;
+      rerender(show(nodeA));
+      clickClose();
+
+      expect(document.activeElement).toBe(trigger);
     });
   });
 
