@@ -12,6 +12,7 @@ import {
   measureTaskCpu,
   readChunks,
   resetChunks,
+  taskCpuMs,
 } from '../../fixtures/graph-perf';
 
 /**
@@ -151,6 +152,17 @@ async function waitForFlatGraph(page: Page) {
 }
 
 test.describe('그래프 탐색 타입 묶기 토글 성능 (WD-1698)', { tag: '@layout' }, () => {
+  // 페이지 없는 테스트 — 트레이스 태스크에서 CPU 시간을 뽑는 규칙만 본다.
+  test('CPU 시간 뽑기 — tdur 없는 짧은 태스크는 action 에서만 벽시계로 센다 (WD-1811)', () => {
+    const mixed = [{ dur: 1 }, { dur: 9000, tdur: 8000 }];
+    expect(taskCpuMs(mixed, 'action', { wallFallback: true })).toEqual([0.001, 8]);
+    expect(Math.max(...taskCpuMs([{ dur: 50_000 }, { dur: 9000, tdur: 8000 }], 'action', { wallFallback: true }))).toBe(50);
+    expect(() => taskCpuMs(mixed, '보정 0', { wallFallback: false })).toThrow('tdur');
+    expect(() => taskCpuMs([], 'action', { wallFallback: true })).toThrow('tdur');
+    expect(() => taskCpuMs([{ dur: 1 }], 'action', { wallFallback: true })).toThrow('tdur');
+    expect(() => taskCpuMs([{}, { dur: 9000, tdur: 8000 }], 'action', { wallFallback: true })).toThrow('tdur');
+  });
+
   test('300노드에서 묶기 켜기·해제가 화면을 오래 멈추지 않는다', async ({ authenticatedPage: page }) => {
     test.setTimeout(180_000);
     await installChunkProbe(page);

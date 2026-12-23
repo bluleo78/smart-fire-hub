@@ -122,11 +122,28 @@ const ACTION_END = 'graph-perf-action-end';
 const calibrationMark = (i: number) => `graph-perf-calibration-${i}`;
 
 /**
+ * (WD-1811) 태스크별 CPU 시간(µs → ms). wallFallback 이면 tdur 없는 태스크는 벽시계 dur 로 센다.
+ * 태스크가 없거나, tdur 있는 태스크가 하나도 없거나(스레드 시간을 못 잰 트레이스), 값을 정할 수 없는 태스크가 있으면 던진다.
+ */
+export function taskCpuMs(tasks: Array<{ dur?: number; tdur?: number }>, what: string, opts: { wallFallback: boolean }): number[] {
+  const missing = tasks.filter((e) => e.tdur === undefined).length;
+  // 태스크 0개도 missing === tasks.length(0)에 걸린다.
+  const values = tasks.map((e) => e.tdur ?? (opts.wallFallback ? e.dur : undefined));
+  if (missing === tasks.length || values.some((v) => v === undefined)) {
+    throw new Error(`measureTaskCpu: ${what} RunTask 의 CPU 시간(tdur)이 없다 — 태스크 ${tasks.length}개, tdur 없음 ${missing}개`);
+  }
+  return (values as number[]).map((v) => v / 1000);
+}
+
+/**
  * (WD-1766) action 동안 렌더러 메인 스레드에서 가장 긴 태스크의 CPU 시간과, 같은 트레이스에서 잰 고정 계산의 CPU 시간(ms)을 돌려준다.
  * 왜: 벽시계 long task 는 호스트가 바쁘면 코드와 무관하게 늘어난다. 둘 다 스레드 CPU 시간(tdur)으로 재야 나눴을 때 코어 속도 차이가
  * 지워진다 — 분모만 벽시계면 부하가 분모만 키워 회귀를 놓친다. 보정은 action 앞뒤로 한 태스크에 한 번씩 돌리고 표본의 최솟값을 쓴다
  * (잡음은 더해지기만 한다). 트레이스는 브라우저 하나에 한 번에 하나만 돌 수 있다.
  * 잴 것이 없으면(표식·태스크·tdur 없음) 0 으로 넘기지 않고 던진다 — 거짓 통과를 막는다.
+ * (WD-1811) 예외: 아주 짧은 태스크에는 tdur 이 없다 — 스레드 시간이 1µs 아래면 적지 않는 것으로 보인다(실측 action 태스크 285개 중 30개, 모두 dur=1µs).
+ * action 태스크만 tdur 이 없으면(길이와 상관없이) 벽시계 dur 을 쓴다 — CPU 시간의 상한이라 분자를 작게 만들지 않는다. 보정(분모)은 벽시계로 대체하면 커져
+ * 판정이 느슨해지므로 tdur 이 꼭 있어야 한다.
  */
 export async function measureTaskCpu(page: Page, action: () => Promise<void>) {
   const browser = page.context().browser();
@@ -162,20 +179,14 @@ export async function measureTaskCpu(page: Page, action: () => Promise<void>) {
   const end = findMark(ACTION_END);
   // 'ThreadControllerImpl::RunTask' 는 RunTask 와 겹치는 같은 작업이라 RunTask 만 본다.
   const tasks = events.filter((e) => e.name === 'RunTask' && e.ph === 'X' && e.pid === start.pid && e.tid === start.tid);
-  const cpuOf = (list: TraceEvent[], what: string) => {
-    if (list.length === 0 || list.some((e) => e.tdur === undefined)) {
-      throw new Error(`measureTaskCpu: ${what} RunTask 의 CPU 시간(tdur)이 없다 — 태스크 ${list.length}개`);
-    }
-    return list.map((e) => (e.tdur as number) / 1000);
-  };
   // action 구간(시작·끝 표식 사이)에 걸친 태스크만 본다 — 앞뒤의 보정 태스크는 구간 밖이다.
   const actionTasks = tasks.filter((e) => e.ts + (e.dur ?? 0) >= start.ts && e.ts <= end.ts);
-  const longestTaskCpu = Math.max(...cpuOf(actionTasks, 'action'));
+  const longestTaskCpu = Math.max(...taskCpuMs(actionTasks, 'action', { wallFallback: true }));
   const samples = Array.from({ length: CALIBRATION_SAMPLES * 2 }, (_, i) => {
     const m = findMark(calibrationMark(i));
     const own = tasks.filter((e) => e.ts <= m.ts && m.ts <= e.ts + (e.dur ?? 0));
     // 겹쳐 잡히면 표식을 감싼 가장 안쪽(짧은) 태스크가 그 계산의 것이다.
-    return Math.min(...cpuOf(own, `보정 ${i}`));
+    return Math.min(...taskCpuMs(own, `보정 ${i}`, { wallFallback: false }));
   });
   const calibration = Math.min(...samples);
   if (!(longestTaskCpu > 0 && calibration > 0)) throw new Error(`measureTaskCpu: 측정값이 0 — ${longestTaskCpu}/${calibration}`);
