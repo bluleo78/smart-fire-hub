@@ -1,10 +1,11 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 
 import { useDeleteColumn, usePendingColumnOrder, useReorderColumns } from '../../../hooks/queries/useDatasets';
 import { handleApiError } from '../../../lib/api-error';
 import { applyColumnOrder } from '../../../lib/column-order';
 import type { DatasetColumnResponse,DatasetDetailResponse } from '../../../types/dataset';
+import { toastColumnFailure } from '../column-failure-toast';
 
 interface UseColumnManagerOptions {
   dataset: DatasetDetailResponse;
@@ -75,15 +76,32 @@ export function useColumnManager({
     [localColumns, reorderColumns]
   );
 
+  // 지금 고른 필드 — 늦게 끝난 삭제가 그사이 다른 필드를 골랐는지 견주는 데 쓴다 (WD-1870)
+  const selectedIdRef = useRef<number | null>(null);
+  const selectedId = selectedColumn?.id ?? null;
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
   const deleteColumnHandler = useCallback(async () => {
     if (!selectedColumn) return;
+    const { id, columnName } = selectedColumn;
+    // 응답을 기다리는 사이 다른 필드를 골랐으면 열린 창·선택은 그 필드의 것이다 (WD-1870)
+    const movedOn = () => selectedIdRef.current !== id;
     try {
-      await deleteColumn.mutateAsync(selectedColumn.id);
+      await deleteColumn.mutateAsync(id);
+      if (movedOn()) {
+        toast.success(`「${columnName}」 필드가 삭제되었습니다.`);
+        return;
+      }
       toast.success('필드가 삭제되었습니다.');
       setDeleteColumnOpen(false);
+      // 삭제 중에 같은 필드의 수정 창을 다시 열어 뒀으면 함께 닫는다 — 대상 없는 빈 창이 남지 않게 (WD-1870)
+      setEditColumnOpen(false);
       setSelectedColumn(null);
     } catch (error) {
-      handleApiError(error, '필드 삭제에 실패했습니다.');
+      if (movedOn()) toastColumnFailure(error, columnName, '필드 삭제');
+      else handleApiError(error, '필드 삭제에 실패했습니다.');
     }
   }, [selectedColumn, deleteColumn]);
 

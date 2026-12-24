@@ -384,10 +384,13 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
           hasData={hasData}
           existingColumns={dataset.columns}
         />
+        {/* 필드마다 창을 새로 만들어 폼·제출 잠금을 나눈다 — 한 필드의 저장이 다른 필드의 창을 잠그거나 덮지 않게 (WD-1870) */}
         <ColumnDialog
+          key={selectedColumn?.id ?? 'none'}
           mode="edit"
           datasetId={datasetId}
-          column={selectedColumn}
+          // 누를 때의 사본이 아니라 지금 값을 넘긴다 — 열어 둔 사이에 끝난 저장이 창에 반영되게 (WD-1870)
+          column={localColumns.find((col) => col.id === selectedColumn?.id) ?? selectedColumn}
           open={editColumnOpen}
           onOpenChange={setEditColumnOpen}
           hasData={hasData}
