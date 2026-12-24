@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 
@@ -13,7 +13,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input';
 import { Separator } from '../components/ui/separator';
 import { useAuth } from '../hooks/useAuth';
+import { useRhfDirtyReader } from '../hooks/useRhfDirtyReader';
 import { useGuardedSubmit } from '../hooks/useSubmitGuard';
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
 import { PASSWORD_HELP_TEXT } from '../lib/temp-password';
 import type { ChangePasswordFormData,UpdateProfileFormData } from '../lib/validations/user';
 import { changePasswordSchema,updateProfileSchema } from '../lib/validations/user';
@@ -32,6 +34,19 @@ function koreanOr(message: string, fallback: string): string {
  */
 function toProfileFormValues(name: string, email: string | null | undefined, username: string | undefined): UpdateProfileFormData {
   return { name, email: email ?? username ?? '' };
+}
+
+/**
+ * 비밀번호 폼의 미저장 판정에서 브라우저가 스스로 채운 「현재 비밀번호」는 빈 칸으로 본다 — 사용자가 입력한 것이 아니고 다시 채워진다 (WD-1801).
+ * `:autofill` 을 모르는 환경에서는 matches 가 던지므로, 채워지지 않은 것으로 봐 묻는다(안전한 쪽).
+ */
+function ignoreAutofilledPassword(values: ChangePasswordFormData): ChangePasswordFormData {
+  try {
+    if (document.getElementById('current-password')?.matches(':autofill')) return { ...values, currentPassword: '' };
+  } catch {
+    // 모르는 의사 클래스 — 값을 그대로 둔다
+  }
+  return values;
 }
 
 export default function ProfilePage() {
@@ -56,6 +71,13 @@ export default function ProfilePage() {
     },
   });
 
+  // 저장하지 않은 입력이 있으면 떠나기 전에 묻는다 — 저장된 값과 직접 비교한다. 저장 뒤 폼은 resetProfile 로 맞춰야 기준선이 따라간다 (WD-1801)
+  const { readIsDirty: readProfileDirty, resetToSaved: resetProfile } = useRhfDirtyReader(profileForm);
+  // 비밀번호 칸의 저장된 값은 빈 칸이다 — 변경에 성공하면 reset 으로 다시 빈 칸이 된다. 확인 창은 하나라 두 폼의 판정을 묶는다 (WD-1801)
+  const { readIsDirty: readPasswordDirty } = useRhfDirtyReader(passwordForm, { project: ignoreAutofilledPassword });
+  const readDirty = useCallback(() => readProfileDirty() || readPasswordDirty(), [readProfileDirty, readPasswordDirty]);
+  const { dialog: leaveDialog } = useUnsavedChangesGuard(readDirty);
+
   // 이메일 칸에 입력(변경 이벤트)이 있었는지 — 값 비교로는 「로그인 계정으로 채워진 채 그대로」와 「같은 값을 일부러 다시 입력」을
   // 가를 수 없고, dirtyFields 도 기본값과 같은 값이면 false 라 같은 한계가 있다. 그래서 입력 이벤트로 가린다(WD-1665 리뷰 후속).
   // 「어느 user 로 채운 폼에서」 손댔는지를 함께 기억해, user 가 바뀌어 폼을 다시 채우면(저장 뒤 다시 읽기·세션 갱신) 저절로 「손대지 않음」이 된다.
@@ -64,9 +86,9 @@ export default function ProfilePage() {
 
   useEffect(() => {
     if (user) {
-      profileForm.reset(toProfileFormValues(user.name, user.email, user.username));
+      resetProfile(toProfileFormValues(user.name, user.email, user.username));
     }
-  }, [user, profileForm]);
+  }, [user, resetProfile]);
 
   const onProfileSubmit = async (data: UpdateProfileFormData) => {
     // 서버에 실제로 보내는 값 — 빈 칸은 ''(빈 문자열)로 보낸다. 서버는 email 을 생략하면 저장된 이메일을 유지하고 ''
@@ -104,7 +126,7 @@ export default function ProfilePage() {
       // 인증 상태의 user 도 저장한 값으로 맞춘다(WD-665) — 폼만 바꾸면 헤더·아바타가 새로고침 전까지 예전 이름을 보였다.
       // 빈 칸은 ''로 보냈고 서버는 이메일을 지웠으므로 null 로 둔다(WD-1665). user 가 바뀌면 위 effect 가 폼도 같은 규칙으로 맞춘다.
       applySavedProfile({ name: sent.name, email: sent.email || null });
-      profileForm.reset(toProfileFormValues(sent.name, sent.email || null, user?.username));
+      resetProfile(toProfileFormValues(sent.name, sent.email || null, user?.username));
       toast.success(`저장은 완료되었습니다.${clearedNote} 최신 정보는 새로고침하면 반영됩니다.`);
     }
   };
@@ -267,6 +289,8 @@ export default function ProfilePage() {
           </form>
         </CardContent>
       </Card>
+
+      {leaveDialog}
     </div>
   );
 }

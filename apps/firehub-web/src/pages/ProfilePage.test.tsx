@@ -5,11 +5,12 @@
  */
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { Route, Routes } from 'react-router-dom';
+import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { AuthProvider } from '@/hooks/AuthContext';
 import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
+import { findGuardDialog, unloadBlocked } from '@/test/screenAssertions';
 
 import { createUser, createUserDetail } from '../../e2e/factories/auth.factory';
 import {
@@ -54,8 +55,11 @@ async function renderProfile(handlers: RequestHandler[] = [], user = ME) {
   const me = meHandler(user);
   const view = renderCommon(
     <AuthProvider>
+      {/* 이탈 확인 시험이 쓰는 앱 안 이동 링크와 도착 화면 (WD-1801) */}
+      <Link to="/other">다른 화면으로</Link>
       <Routes>
         <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/other" element={<p>다른 화면</p>} />
       </Routes>
     </AuthProvider>,
     { path: '/profile', handlers: [...handlers, me.handler] },
@@ -67,6 +71,33 @@ async function renderProfile(handlers: RequestHandler[] = [], user = ME) {
 
 /** 프로필 폼의 저장 버튼(비밀번호 변경 카드에도 버튼이 있어 이름으로 가른다) */
 const saveButton = () => screen.getByRole('button', { name: '저장' });
+
+/** 현재·새·확인 비밀번호를 채운다 */
+async function fillPasswords(view: Awaited<ReturnType<typeof renderProfile>>, current: string, next: string, confirm = next) {
+  await fill(view.user, document.getElementById('current-password') as HTMLElement, current);
+  await fill(view.user, document.getElementById('new-password') as HTMLElement, next);
+  await fill(view.user, document.getElementById('confirm-password') as HTMLElement, confirm);
+}
+const changeButton = () => screen.getByRole('button', { name: '비밀번호 변경' });
+
+/** 저장(PUT)이 성공한 뒤부터 사용자 다시 읽기(GET)를 500 으로 만든다 */
+function failGetAfterSave() {
+  const state = { saved: false, failAfterSave: true, getAfterSave: 0, putPayload: undefined as unknown };
+  const put = http.put(`${API}/users/me`, async ({ request }) => {
+    state.putPayload = await request.json();
+    state.saved = true;
+    return new HttpResponse(null, { status: 204 });
+  });
+  // 같은 경로의 GET 은 state 를 보고 갈리므로, 화면용 GET 핸들러를 앞에 둔다
+  const get = http.get(`${API}/users/me`, () => {
+    if (state.saved) {
+      state.getAfterSave += 1;
+      return errorResponse(500, '일시적인 오류입니다.');
+    }
+    return HttpResponse.json(ME);
+  });
+  return { state, handlers: [put, get] };
+}
 
 beforeEach(() => {
   localStorage.removeItem('hasSession');
@@ -288,25 +319,6 @@ describe('프로필 저장', () => {
 });
 
 describe('저장 뒤 다시 읽기 실패 (WD-654·WD-665)', () => {
-  /** 저장(PUT)이 성공한 뒤부터 사용자 다시 읽기(GET)를 500 으로 만든다 */
-  function failGetAfterSave() {
-    const state = { saved: false, failAfterSave: true, getAfterSave: 0, putPayload: undefined as unknown };
-    const put = http.put(`${API}/users/me`, async ({ request }) => {
-      state.putPayload = await request.json();
-      state.saved = true;
-      return new HttpResponse(null, { status: 204 });
-    });
-    // 같은 경로의 GET 은 state 를 보고 갈리므로, 화면용 GET 핸들러를 앞에 둔다
-    const get = http.get(`${API}/users/me`, () => {
-      if (state.saved) {
-        state.getAfterSave += 1;
-        return errorResponse(500, '일시적인 오류입니다.');
-      }
-      return HttpResponse.json(ME);
-    });
-    return { state, handlers: [put, get] };
-  }
-
   it('저장 성공 뒤 사용자 정보 다시 읽기가 실패해도 저장 실패로 안내하지 않는다 (WD-654)', async () => {
     const fail = failGetAfterSave();
     const view = await renderProfile(fail.handlers);
@@ -357,15 +369,161 @@ describe('저장 뒤 다시 읽기 실패 (WD-654·WD-665)', () => {
   }, PAGE_LOAD_TIMEOUT + 5000);
 });
 
-describe('비밀번호 변경', () => {
-  /** 현재·새·확인 비밀번호를 채운다 */
-  async function fillPasswords(view: Awaited<ReturnType<typeof renderProfile>>, current: string, next: string, confirm = next) {
-    await fill(view.user, document.getElementById('current-password') as HTMLElement, current);
-    await fill(view.user, document.getElementById('new-password') as HTMLElement, next);
-    await fill(view.user, document.getElementById('confirm-password') as HTMLElement, confirm);
-  }
-  const changeButton = () => screen.getByRole('button', { name: '비밀번호 변경' });
+describe('저장하지 않은 입력 이탈 확인 (WD-1801)', () => {
+  const nameInput = () => screen.getByLabelText('이름');
+  const leaveLink = () => screen.getByRole('link', { name: '다른 화면으로' });
 
+  it('이름을 고치고 링크를 누르면 확인 창이 뜨고, 취소하면 입력이 남고 이탈하면 그 화면으로 간다', async () => {
+    const view = await renderProfile();
+    await fill(view.user, nameInput(), '고치는 중');
+
+    await view.user.click(leaveLink());
+    const dialog = await findGuardDialog();
+    expect(screen.queryByText('다른 화면')).not.toBeInTheDocument();
+    await view.user.click(within(dialog).getByRole('button', { name: '취소' }));
+    expect(nameInput()).toHaveValue('고치는 중');
+
+    await view.user.click(leaveLink());
+    await view.user.click(within(await findGuardDialog()).getByRole('button', { name: '이탈' }));
+    expect(await screen.findByText('다른 화면')).toBeInTheDocument();
+  });
+
+  it('바꾼 것이 없으면 묻지 않고 이동한다', async () => {
+    const view = await renderProfile();
+    await view.user.click(leaveLink());
+    expect(await screen.findByText('다른 화면')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('고쳤다가 원래 값으로 되돌리면 묻지 않는다', async () => {
+    const view = await renderProfile();
+    await fill(view.user, nameInput(), '고치는 중');
+    expect(unloadBlocked()).toBe(true);
+    await fill(view.user, nameInput(), ME.name);
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('저장된 이메일이 없어 로그인 계정으로 채워진 칸은 바꾼 것으로 보지 않는다', async () => {
+    await renderProfile([], { ...ME, email: null });
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('저장을 마치면 묻지 않는다', async () => {
+    let saved = false;
+    const view = await renderProfile([
+      http.put(`${API}/users/me`, () => {
+        saved = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      // 저장 뒤 다시 읽기는 새 이름을 돌려준다
+      http.get(`${API}/users/me`, () => HttpResponse.json(saved ? { ...ME, name: '새 이름' } : ME)),
+    ]);
+    await fill(view.user, nameInput(), ' 새 이름 ');
+    await view.user.click(saveButton());
+    expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(nameInput()).toHaveValue('새 이름'));
+    expect(unloadBlocked()).toBe(false);
+    await view.user.click(leaveLink());
+    expect(await screen.findByText('다른 화면')).toBeInTheDocument();
+  });
+
+  it('저장 뒤 다시 읽기가 실패해도 묻지 않는다', async () => {
+    const fail = failGetAfterSave();
+    const view = await renderProfile(fail.handlers);
+    // 원래 값과 다른 이름을 저장해야 기준선이 갱신되지 않은 경우가 드러난다(이메일 비우기는 로그인 계정으로 다시 채워져 원래 값과 같다)
+    await fill(view.user, nameInput(), '저장된 이름');
+    await view.user.click(saveButton());
+    expect(await findToast(/저장은 완료되었습니다/)).toBeInTheDocument();
+    expect(nameInput()).toHaveValue('저장된 이름');
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('저장이 실패하면 계속 묻는다', async () => {
+    const view = await renderProfile([http.put(`${API}/users/me`, () => errorResponse(500, '저장에 실패했습니다.'))]);
+    await fill(view.user, nameInput(), '고치는 중');
+    await view.user.click(saveButton());
+    expect(await screen.findByText('저장에 실패했습니다.')).toBeInTheDocument();
+    expect(unloadBlocked()).toBe(true);
+  });
+
+  const passwordInput = (id: string) => document.getElementById(id) as HTMLInputElement;
+  /** 비밀번호 칸 셋을 채우고 변경 버튼을 누른다 */
+  async function changePassword(view: Awaited<ReturnType<typeof renderProfile>>) {
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!');
+    expect(unloadBlocked()).toBe(true);
+    await view.user.click(changeButton());
+  }
+
+  it.each(['current-password', 'new-password', 'confirm-password'])('비밀번호 칸 하나(%s)만 채워도 묻는다', async (id) => {
+    const view = await renderProfile();
+    await fill(view.user, passwordInput(id), 'Typed123');
+    await view.user.click(leaveLink());
+    const dialog = await findGuardDialog();
+    await view.user.click(within(dialog).getByRole('button', { name: '취소' }));
+    expect(passwordInput(id)).toHaveValue('Typed123');
+  });
+
+  it('비밀번호 변경을 마치면 묻지 않는다', async () => {
+    const view = await renderProfile([captureRequests('put', '/users/me/password').handler]);
+    await changePassword(view);
+    expect(await findToast('비밀번호가 변경되었습니다.')).toBeInTheDocument();
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('비밀번호 변경이 실패하면 계속 묻는다', async () => {
+    const view = await renderProfile([http.put(`${API}/users/me/password`, () => errorResponse(500, '변경에 실패했습니다.'))]);
+    await changePassword(view);
+    expect(await screen.findByText('변경에 실패했습니다.')).toBeInTheDocument();
+    expect(unloadBlocked()).toBe(true);
+  });
+
+  it('비밀번호를 바꿔도 고친 이름이 남아 있으면 묻는다', async () => {
+    const view = await renderProfile([captureRequests('put', '/users/me/password').handler]);
+    await fill(view.user, nameInput(), '고치는 중');
+    await changePassword(view);
+    expect(await findToast('비밀번호가 변경되었습니다.')).toBeInTheDocument();
+    expect(passwordInput('current-password')).toHaveValue('');
+    expect(unloadBlocked()).toBe(true);
+    expect(nameInput()).toHaveValue('고치는 중');
+  });
+
+  it('프로필을 저장해도 비밀번호 칸에 입력이 남아 있으면 묻는다', async () => {
+    const view = await renderProfile([captureRequests('put', '/users/me').handler]);
+    await fill(view.user, passwordInput('new-password'), 'NewPass456!');
+    await view.user.click(saveButton());
+    expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
+    expect(unloadBlocked()).toBe(true);
+    expect(passwordInput('new-password')).toHaveValue('NewPass456!');
+  });
+
+  /** 현재 비밀번호 칸의 `:autofill` 판정만 바꾼다 — happy-dom 은 브라우저 자동 채움을 만들 수 없다 */
+  function stubAutofill(answer: () => boolean) {
+    const input = passwordInput('current-password');
+    const original = input.matches.bind(input);
+    input.matches = ((selector: string) => (selector === ':autofill' ? answer() : original(selector))) as typeof input.matches;
+  }
+
+  it('브라우저가 채운 현재 비밀번호만 있으면 묻지 않는다', async () => {
+    const view = await renderProfile();
+    await fill(view.user, passwordInput('current-password'), 'SavedPass123');
+    expect(unloadBlocked()).toBe(true);
+    stubAutofill(() => true);
+    expect(unloadBlocked()).toBe(false);
+    await fill(view.user, passwordInput('new-password'), 'NewPass456!');
+    expect(unloadBlocked()).toBe(true);
+  });
+
+  it(':autofill 을 모르는 브라우저에서는 채워진 현재 비밀번호도 묻는다', async () => {
+    const view = await renderProfile();
+    await fill(view.user, passwordInput('current-password'), 'SavedPass123');
+    stubAutofill(() => {
+      throw new DOMException('unknown pseudo-class', 'SyntaxError');
+    });
+    expect(unloadBlocked()).toBe(true);
+  });
+});
+
+describe('비밀번호 변경', () => {
   it('비밀번호 변경 성공 → PUT 이 나가고 성공 토스트가 표시되며 폼이 비워진다', async () => {
     const change = captureRequests('put', '/users/me/password');
     const view = await renderProfile([change.handler]);
