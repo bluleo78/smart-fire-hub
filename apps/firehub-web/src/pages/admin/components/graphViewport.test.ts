@@ -1,10 +1,11 @@
 // 그래프 뷰포트 도우미 단위 시험 — 실제 headless cytoscape 로 배율·이동·맞춤을 검증한다.
 import cytoscape from 'cytoscape';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   canZoom,
   fitVisible,
+  fitVisibleWithoutNames,
   panAboveSheet,
   panByFraction,
   sheetCoveredHeight,
@@ -13,6 +14,21 @@ import {
 } from './graphViewport';
 
 let cy: cytoscape.Core;
+
+/** 상세 시트가 캔버스(800×600) 아래 390px 을 덮었을 때 위에 남는 높이 */
+const FREE = 210;
+/** graph 의 캔버스를 상세 시트가 아래에서 덮은 것처럼 꾸민다 */
+function openSheet(graph: cytoscape.Core) {
+  const area = document.createElement('div');
+  area.className = 'group/kg-canvas';
+  const container = area.appendChild(document.createElement('div'));
+  const sheet = area.appendChild(document.createElement('aside'));
+  document.body.appendChild(area);
+  vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
+  vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, FREE, 800, 390));
+  vi.spyOn(graph, 'container').mockReturnValue(container);
+  return { container, sheet };
+}
 
 beforeEach(() => {
   cy = cytoscape({
@@ -94,20 +110,145 @@ describe('fitVisible', () => {
   });
 });
 
+// (WD-1826) 이름 층이 이름을 따로 그리므로, 그래프 탐색의 맞춤 배율은 이름 길이와 무관해야 한다.
+describe('fitVisibleWithoutNames (WD-1826)', () => {
+  /**
+   * 이름 크기까지 재는 그래프. headless 렌더러는 이름 크기를 늘 0 으로 봐서 이름 길이 차이가 드러나지 않으므로,
+   * 실제 canvas 렌더러를 띄우고 happy-dom 에 없는 2d 컨텍스트만 「글자당 7px」 가짜로 준다.
+   */
+  const graphs: cytoscape.Core[] = [];
+  const named = (name: string, far = { x: 900, y: 700 }, extraStyle: Record<string, unknown> = {}) => {
+    const context: unknown = new Proxy(
+      {},
+      {
+        get: (_t, prop) => (prop === 'measureText' ? (s: string) => ({ width: s.length * 7 }) : () => context),
+        set: () => true,
+      },
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never);
+    const graph = cytoscape({
+      container: document.body.appendChild(document.createElement('div')),
+      minZoom: 0.2,
+      maxZoom: 2.5,
+      layout: { name: 'preset' },
+      style: [{ selector: 'node', style: { label: 'data(label)', 'font-size': 11, 'text-valign': 'bottom', ...extraStyle } }],
+      elements: [
+        { data: { id: 'a', label: name }, position: { x: 0, y: 0 } },
+        { data: { id: 'b', label: name }, position: { ...far } },
+        { data: { id: 'far', label: name }, position: { x: 5000, y: 5000 }, classes: 'hidden' },
+      ],
+    });
+    vi.spyOn(graph, 'width').mockReturnValue(800);
+    vi.spyOn(graph, 'height').mockReturnValue(600);
+    graphs.push(graph);
+    return graph;
+  };
+  // 렌더러를 띄운 그래프는 그리기 루프가 남으므로 반드시 없애고, 가짜 컨텍스트도 되돌린다.
+  afterEach(() => {
+    graphs.splice(0).forEach((graph) => graph.destroy());
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  it('이름이 길어도 맞춤 배율이 같다', () => {
+    const short = named('가');
+    const long = named('아주 긴 이름 '.repeat(20));
+    // 전제 — 이름을 넣은 경계 상자는 실제로 다르다(같으면 아래 비교가 아무것도 검증하지 못한다).
+    expect(long.getElementById('a').boundingBox().w).toBeGreaterThan(short.getElementById('a').boundingBox().w);
+    fitVisibleWithoutNames(short, 40, 'hidden');
+    fitVisibleWithoutNames(long, 40, 'hidden');
+    expect(long.zoom()).toBeCloseTo(short.zoom(), 6);
+  });
+  it('두 번 불러도 배율과 자리가 그대로다', () => {
+    const graph = named('아주 긴 이름 '.repeat(20));
+    fitVisibleWithoutNames(graph, 40, 'hidden');
+    const zoom = graph.zoom();
+    const pan = { ...graph.pan() };
+    fitVisibleWithoutNames(graph, 40, 'hidden');
+    expect(graph.zoom()).toBeCloseTo(zoom, 6);
+    expect(graph.pan().x).toBeCloseTo(pan.x, 6);
+    expect(graph.pan().y).toBeCloseTo(pan.y, 6);
+  });
+  // 배율 1 을 넘으면 cytoscape 가 이름을 배율만큼 크게 그려, 노드만 보고 맞추면 가장자리 이름이 잘린다.
+  const view = (graph: cytoscape.Core) => ({ zoom: graph.zoom(), ...graph.pan() });
+  const fitTwice = (graph: cytoscape.Core) => {
+    fitVisibleWithoutNames(graph, 40, 'hidden');
+    const first = view(graph);
+    fitVisibleWithoutNames(graph, 40, 'hidden');
+    const second = view(graph);
+    expect(second.zoom).toBeCloseTo(first.zoom, 6);
+    expect(second.x).toBeCloseTo(first.x, 6);
+    expect(second.y).toBeCloseTo(first.y, 6);
+  };
+
+  it('배율이 1 을 넘게 맞춰지면 이름까지 화면에 들어온다', () => {
+    const graph = named('이'.repeat(20), { x: 200, y: 0 });
+    fitTwice(graph);
+    expect(graph.zoom()).toBeGreaterThan(1);
+    const box = graph.elements().not('.hidden').renderedBoundingBox();
+    expect(box.x1).toBeGreaterThanOrEqual(39);
+    expect(box.x2).toBeLessThanOrEqual(761);
+    expect(box.y1).toBeGreaterThanOrEqual(39);
+    expect(box.y2).toBeLessThanOrEqual(561);
+  });
+  it('이름까지 넣으면 1 밑이 될 때는 배율 1 로 노드의 가운데를 둔다', () => {
+    const graph = named('이'.repeat(100), { x: 200, y: 0 });
+    fitTwice(graph);
+    expect(graph.zoom()).toBeCloseTo(1, 6);
+    const [a, b] = ['a', 'b'].map((id) => graph.getElementById(id).renderedPosition());
+    expect((a.x + b.x) / 2).toBeCloseTo(400);
+    expect((a.y + b.y) / 2).toBeCloseTo(300);
+  });
+  it('상세 시트가 열려 있으면 이름까지 시트 위쪽 영역에 들어온다', () => {
+    const graph = named('이'.repeat(20), { x: 200, y: 0 });
+    openSheet(graph);
+    fitTwice(graph);
+    expect(graph.zoom()).toBeGreaterThan(1);
+    const box = graph.elements().not('.hidden').renderedBoundingBox();
+    expect(box.x1).toBeGreaterThanOrEqual(39);
+    expect(box.x2).toBeLessThanOrEqual(761);
+    expect(box.y1).toBeGreaterThanOrEqual(39);
+    expect(box.y2).toBeLessThanOrEqual(FREE - 39);
+  });
+  it('상세 시트가 열린 채 배율 1 로 둘 때는 노드의 가운데를 시트 위쪽 영역 가운데에 둔다', () => {
+    const graph = named('이'.repeat(100), { x: 200, y: 0 });
+    openSheet(graph);
+    fitTwice(graph);
+    expect(graph.zoom()).toBeCloseTo(1, 6);
+    const [a, b] = ['a', 'b'].map((id) => graph.getElementById(id).renderedPosition());
+    expect((a.x + b.x) / 2).toBeCloseTo(400);
+    expect((a.y + b.y) / 2).toBeCloseTo(FREE / 2);
+  });
+  it('이름을 min-zoomed-font-size 로 감춰도 이름까지 넣은 상자는 같다', () => {
+    const shown = named('이'.repeat(20));
+    const hidden = named('이'.repeat(20), undefined, { 'min-zoomed-font-size': 9999 });
+    expect(hidden.elements().boundingBox()).toEqual(shown.elements().boundingBox());
+  });
+  it('숨긴 요소는 빼고 맞춘다', () => {
+    fitVisibleWithoutNames(cy, 40, 'hidden');
+    // 숨긴 (5000,5000) 을 넣었다면 b 는 캔버스 구석의 작은 배율에 머문다.
+    expect(cy.zoom()).toBeCloseTo(2.5);
+    const p = cy.getElementById('b').renderedPosition();
+    expect(p.x).toBeLessThan(800);
+    expect(p.y).toBeLessThan(600);
+  });
+  it('보이는 요소가 없으면 아무 일도 하지 않는다', () => {
+    cy.elements().addClass('hidden');
+    cy.zoom(1.5);
+    cy.pan({ x: 7, y: 9 });
+    fitVisibleWithoutNames(cy, 40, 'hidden');
+    expect(cy.zoom()).toBeCloseTo(1.5);
+    expect(cy.pan()).toEqual({ x: 7, y: 9 });
+  });
+});
+
 // 상세 시트가 캔버스(800×600) 아래 390px 을 덮은 상태 — 보이는 영역은 위쪽 210px 이다.
 describe('상세 시트가 떠 있을 때 (WD-1763)', () => {
-  const FREE = 210;
   let container: HTMLElement;
   let sheet: HTMLElement;
   beforeEach(() => {
-    const area = document.createElement('div');
-    area.className = 'group/kg-canvas';
-    container = area.appendChild(document.createElement('div'));
-    sheet = area.appendChild(document.createElement('aside'));
-    document.body.replaceChildren(area);
-    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
-    vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, FREE, 800, 390));
-    vi.spyOn(cy, 'container').mockReturnValue(container);
+    document.body.replaceChildren();
+    ({ container, sheet } = openSheet(cy));
   });
   const y = (id: string) => cy.getElementById(id).renderedPosition().y;
 
@@ -163,6 +304,46 @@ describe('상세 시트가 떠 있을 때 (WD-1763)', () => {
     cy.pan({ x: 5, y: -150 });
     box.mockReturnValue({ x1: 90, x2: 110, y1: -60, y2: -40, w: 20, h: 20 });
     expect(panAboveSheet(cy, node)).toEqual({ x: 5, y: -150 + FREE / 2 + 50 });
+  });
+
+  describe('이름 층이 이름을 그리는 그래프 (WD-1826)', () => {
+    let animate: ReturnType<typeof vi.spyOn>;
+    /** 노드 b 의 가운데를 화면 세로 centerY 에 두고, 이름을 뺀 상자는 34px × 배율, 넣은 상자는 아래로 18px × 배율 더 길게 준다 */
+    const place = (zoom: number, centerY: number) => {
+      cy.zoom(zoom);
+      cy.pan({ x: 0, y: centerY - 100 * zoom });
+      const node = cy.getElementById('b');
+      vi.spyOn(node, 'renderedBoundingBox').mockImplementation((options) => {
+        const half = 17 * zoom;
+        const y2 = centerY + half + (options?.includeLabels === false ? 0 : 18 * zoom);
+        return { x1: 0, x2: 2 * half, y1: centerY - half, y2, w: 2 * half, h: y2 - centerY + half };
+      });
+      return node;
+    };
+    beforeEach(() => {
+      animate = vi.spyOn(cy, 'animate').mockReturnValue(cy);
+    });
+
+    it('축소했을 때 노드는 보여도 고정 크기 이름이 시트에 가리면 옮긴다', () => {
+      const node = place(0.3, FREE - 12);
+      expect(panAboveSheet(cy, node)).toBeNull(); // 지식 모델 탭은 전과 같다
+      expect(panAboveSheet(cy, node, { nameLayer: true })).not.toBeNull();
+      expect(animate).toHaveBeenCalledTimes(1);
+      // 이름까지 들어오는 자리면 그대로 둔다
+      expect(panAboveSheet(cy, place(0.3, FREE - 28), { nameLayer: true })).toBeNull();
+    });
+    it('배율 1 이상은 cytoscape 이름까지 넣은 상자로 잰다', () => {
+      expect(panAboveSheet(cy, place(1, FREE - 35), { nameLayer: true })).toBeNull();
+      expect(panAboveSheet(cy, place(1, FREE - 34), { nameLayer: true })).not.toBeNull();
+    });
+    it('펼친 상자는 이름이 위에 붙으므로 위쪽을 본다', () => {
+      const atBottom = place(0.3, FREE - 12);
+      vi.spyOn(atBottom, 'isParent').mockReturnValue(true);
+      expect(panAboveSheet(cy, atBottom, { nameLayer: true })).toBeNull();
+      const atTop = place(0.3, 12);
+      vi.spyOn(atTop, 'isParent').mockReturnValue(true);
+      expect(panAboveSheet(cy, atTop, { nameLayer: true })).not.toBeNull();
+    });
   });
 });
 

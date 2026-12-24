@@ -11,7 +11,7 @@ import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'reac
 
 import { Button } from '@/components/ui/button';
 
-import { canZoom, fitVisible, zoomByStep } from './graphViewport';
+import { canZoom, fitVisibleWithoutNames, zoomByStep } from './graphViewport';
 
 interface Props {
   /** 조작할 cytoscape 인스턴스 — 아직 만들어지지 않았으면 null(버튼은 비활성) */
@@ -111,7 +111,7 @@ export default function GraphViewportControls({ cy, disabled, fitPadding, hidden
         aria-label="전체 보기"
         title="전체 보기 (0)"
         disabled={disabled || !cy}
-        onClick={() => cy && fitVisible(cy, fitPadding, hiddenClass)}
+        onClick={() => cy && fitVisibleWithoutNames(cy, fitPadding, hiddenClass)}
       >
         <Maximize aria-hidden="true" />
       </Button>

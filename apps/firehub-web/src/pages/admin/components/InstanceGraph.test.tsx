@@ -55,10 +55,23 @@ vi.mock('cytoscape', async (importOriginal) => {
       realCy.adds.push(eles.length);
       return add(eles);
     };
+    // (WD-1826) 탐색의 맞춤은 요소 모음 대신 이름을 뺀 경계 상자를 fit 에 넘긴다 — 상자에 「몇 요소로 잰 것인지」를 적어 둔다.
+    // 이름을 뺄지 넣을지는 배율에 따라 갈리며 graphViewport.test.ts 가 본다 — 여기서는 어느 요소로 쟀는지만 본다.
+    const proto = Object.getPrototypeOf((cy.collection as () => object)()) as {
+      boundingBox: ((this: { length: number }, o?: { includeLabels?: boolean }) => object) & { tagged?: boolean };
+    };
+    if (!proto.boundingBox.tagged) {
+      const boundingBox = proto.boundingBox;
+      proto.boundingBox = function (o) {
+        const box = boundingBox.call(this, o);
+        return Object.assign(box, { measured: this.length });
+      };
+      proto.boundingBox.tagged = true;
+    }
     const fit = (cy.fit as (e: unknown, p: unknown) => unknown).bind(cy);
-    cy.fit = (eles: { length?: number } | undefined, padding: number) => {
-      realCy.log.push({ op: 'fit', size: eles?.length, padding });
-      return fit(eles, padding);
+    cy.fit = (target: { length?: number; measured?: number } | undefined, padding: number) => {
+      realCy.log.push({ op: 'fit', size: target?.length ?? target?.measured, padding });
+      return fit(target, padding);
     };
     cy.animate = () => {
       realCy.log.push({ op: 'animate' });
@@ -161,7 +174,9 @@ vi.mock('./eulerLayoutClient', () => ({ createEulerLayoutClient: () => clientHol
 vi.mock('cytoscape-euler', () => ({ default: {} }));
 vi.mock('cytoscape-expand-collapse', () => ({ default: {} }));
 vi.mock('cytoscape-fcose', () => ({ default: {} }));
-vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
+// (WD-1826) 테마 전환을 볼 수 있게 값을 바꿔 끼울 수 있는 목으로 둔다 — 기본은 라이트다.
+const themeHolder = vi.hoisted(() => ({ theme: 'light' }));
+vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: themeHolder.theme }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
 // jsdom 에는 ResizeObserver 가 없다 — 빈 구현을 두고, 크기 변경 시험이 직접 부를 수 있게 콜백만 모아 둔다.
@@ -223,6 +238,159 @@ describe('InstanceGraph 0건 오버레이 (WD-1127)', () => {
     expect(overlay).toHaveTextContent('선택한 타입에 맞는 노드가 없습니다.');
     expect(screen.queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '타입 필터 초기화' })).toBeInTheDocument();
+  });
+});
+
+describe('InstanceGraph 이름 층 (WD-1826)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    realCy.on = false;
+    realCy.cy = null;
+    themeHolder.theme = 'light';
+  });
+
+  it('이름 층 canvas 가 aria-hidden 이고 클릭을 막지 않는다', () => {
+    renderGraph({ activeTypes: new Set(['A']), search: '' });
+    const canvas = screen.getByTestId('instance-graph-names');
+    expect(canvas.tagName).toBe('CANVAS');
+    expect(canvas).toHaveAttribute('aria-hidden', 'true');
+    expect(canvas).toHaveClass('pointer-events-none');
+  });
+
+  /** cytoscape 가 이름을 그리지 않는지 — 노드를 하나 넣어 본다(상태가 바뀐 뒤 들어온 요소도 같은 상태여야 한다) */
+  const hidesNames = () => {
+    const probe = (realCy.cy as cytoscape.Core).add({ data: { color: '#ff0000' } });
+    const hidden = probe.numericStyle('min-zoomed-font-size') > 0;
+    probe.remove();
+    return hidden;
+  };
+  const ui = (search = '') => (
+    <InstanceGraph
+      graph={graph}
+      palette={createTypePalette(['A', 'B'])}
+      onNodeSelect={() => {}}
+      activeTypes={null}
+      search={search}
+    />
+  );
+
+  it('테마가 바뀌어도 이름 감춤이 유지된다', () => {
+    realCy.on = true;
+    const context: unknown = new Proxy({}, {
+      get: (_t, prop) => (prop === 'measureText' ? (s: string) => ({ width: s.length * 6 }) : () => context),
+      set: () => true,
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never);
+    const { rerender } = render(ui());
+    expect(hidesNames()).toBe(true);
+    themeHolder.theme = 'dark';
+    rerender(ui(' '));
+    expect(hidesNames()).toBe(true);
+    const node = (realCy.cy as cytoscape.Core).add({ data: { id: 'probe', color: '#ff0000' } });
+    expect(node.style('color')).toBe('rgb(229,231,235)'); // 다크 이름색(graphChrome) — 스타일시트가 실제로 다시 들어갔다
+  });
+
+  it('가리킨 채 캔버스를 벗어나면 강조를 풀어 이름이 돌아오고, 같은 노드로 되돌아오면 다시 강조한다', () => {
+    realCy.on = true;
+    clientHolder.client = null;
+    vi.useFakeTimers();
+    try {
+      const context: unknown = new Proxy({}, {
+        get: (_t, prop) => (prop === 'measureText' ? (s: string) => ({ width: s.length * 6 }) : () => context),
+        set: () => true,
+      });
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never);
+      const node = (key: string) => ({ key, type: 'A', name: key, sourceChunkCount: 1, schemaVersion: 1, ontologyId: 1 });
+      const three: GraphData = { nodes: ['a', 'b', 'c'].map(node), edges: [{ subjectKey: 'a', type: 'R', objectKey: 'b' }] };
+      const { unmount } = render(
+        <InstanceGraph graph={three} palette={createTypePalette(['A'])} onNodeSelect={() => {}} activeTypes={null} search="" />,
+      );
+      act(() => void vi.advanceTimersByTime(500));
+      const cy = realCy.cy as cytoscape.Core;
+      ['a', 'b', 'c'].forEach((id, i) => cy.getElementById(id).position({ x: i * 2000, y: 0 }));
+      cy.zoom(0.5);
+      act(() => void vi.advanceTimersByTime(200));
+      const a = cy.getElementById('a');
+      const names = () => {
+        cy.emit('render');
+        const { names: shown } = cy.scratch('_graphNames') as { names: { id: string; kind: string }[] };
+        return shown.filter((n) => n.kind === 'node').map((n) => n.id).sort();
+      };
+      const highlighted = () => cy.elements('.faded, .spotlight').length > 0;
+      const container = screen.getByTestId('instance-graph-names').previousElementSibling!;
+      const leave = () => container.dispatchEvent(new MouseEvent('mouseleave'));
+      // cytoscape 처럼 원래 DOM 이벤트를 함께 싣는다. 같은 노드로 돌아오면 mouseover 없이 mousemove 만 온다
+      const move = (buttons: number) =>
+        a.emit({ type: 'mousemove', originalEvent: new MouseEvent('mousemove', { buttons }) } as never);
+
+      a.emit('mouseover');
+      expect(names()).toEqual(['a', 'b']);
+      leave();
+      expect(highlighted()).toBe(false);
+      expect(names()).toEqual(['a', 'b', 'c']);
+
+      move(0);
+      expect(a.hasClass('spotlight')).toBe(true);
+      expect(names()).toEqual(['a', 'b']);
+
+      // 노드를 끄는 채 벗어나도 풀리고, 단추를 놓기 전에는 다시 강조하지 않는다
+      leave();
+      move(1);
+      expect(highlighted()).toBe(false);
+      move(0);
+      expect(a.hasClass('spotlight')).toBe(true);
+
+      // 정리 뒤의 늦은 이벤트는 파기된 cy 를 건드리지 않는다
+      const removed = vi.spyOn(container, 'removeEventListener');
+      unmount();
+      expect(removed).toHaveBeenCalledWith('mouseleave', expect.any(Function));
+      expect(leave).not.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('배율 1 을 넘나들면 스타일시트를 다시 넣지 않고 cytoscape 이름을 되살리고 감춘다', () => {
+    realCy.on = true;
+    vi.useFakeTimers();
+    try {
+      const context: unknown = new Proxy({}, {
+        get: (_t, prop) => (prop === 'measureText' ? (s: string) => ({ width: s.length * 6 }) : () => context),
+        set: () => true,
+      });
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never);
+      const { rerender } = render(ui());
+      act(() => void vi.advanceTimersByTime(500));
+      const cy = realCy.cy as cytoscape.Core;
+      const setStyle = vi.spyOn(cy, 'setStyle' as never);
+      const zoomTo = (zoom: number) => {
+        cy.zoom(zoom);
+        act(() => void vi.advanceTimersByTime(200));
+      };
+      zoomTo(0.5);
+      expect(hidesNames()).toBe(true);
+      zoomTo(1.2);
+      expect(hidesNames()).toBe(false);
+      expect(cy.getElementById('a-1').numericStyle('min-zoomed-font-size')).toBe(0);
+      expect(setStyle).not.toHaveBeenCalled();
+      // 이름이 보이는 배율에서 테마를 바꿔도 이름이 남는다
+      themeHolder.theme = 'dark';
+      rerender(ui(' '));
+      expect(setStyle).toHaveBeenCalledTimes(1);
+      expect(cy.getElementById('a-1').numericStyle('min-zoomed-font-size')).toBe(0);
+      zoomTo(0.5);
+      expect(cy.getElementById('a-1').numericStyle('min-zoomed-font-size')).toBeGreaterThan(0);
+      expect(setStyle).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('이름 층을 쓸 수 없으면 cytoscape 이름을 감추지 않는다', () => {
+    realCy.on = true;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    render(ui());
+    expect(hidesNames()).toBe(false);
   });
 });
 
