@@ -17,7 +17,7 @@ import { client as apiClient } from '@/api/client';
 import { useAIChat } from './useAIChat';
 
 vi.mock('@/api/ai', () => ({
-  aiApi: { createSession: vi.fn(), cancelChat: vi.fn(), getSessionMessages: vi.fn() },
+  aiApi: { createSession: vi.fn(), cancelChat: vi.fn(), getSessionMessages: vi.fn(), getChatStatus: vi.fn() },
   streamAIChat: vi.fn(),
 }));
 vi.mock('@/api/client', () => ({ client: { get: vi.fn() } }));

@@ -1,0 +1,128 @@
+/**
+ * 끊긴 AI 챗 실행을 이어 보는 조회기와 순수 도우미 (WD-1876). React 에 기대지 않는다.
+ */
+import { aiApi } from '../../api/ai';
+import { isClientError, isUnauthorizedError } from '../../lib/api-error';
+import type { AIMessage, AIRunStatus, AIToolCall } from '../../types/ai';
+
+/** 앞 응답을 받은 뒤 다음 조회까지의 간격 */
+export const RUN_POLL_MS = 5_000;
+/** 스트림에서 이 시간 동안 아무 이벤트(ping 포함)도 없으면 끊긴 것으로 본다 */
+export const STREAM_SILENCE_MS = 90_000;
+/** 취소한 작업의 정리(기록 저장)가 끝나기를 기다리는 최대 시간과 묻는 간격 — 보통 1초 안에 끝난다 */
+export const CANCEL_SETTLE_MS = 5_000;
+export const CANCEL_POLL_MS = 500;
+
+/**
+ * 다시 해도 같은 결과인 거절인가 (WD-1876). 네트워크 오류·5xx·408·429 는 일시 장애이고,
+ * 401 도 토큰 갱신 중일 수 있어 계속 묻는다.
+ */
+export function isFinalRejection(error: unknown): boolean {
+  return isClientError(error) && !isUnauthorizedError(error);
+}
+
+/**
+ * 실행 상태를 끝날 때까지 묻는다 (WD-1876). 바로 한 번 묻고, 응답 뒤 RUN_POLL_MS 마다 다시 묻는다.
+ * 연결이 돌아오거나(online) 화면이 다시 보이면 기다리지 않고 바로 묻는다.
+ */
+export function followChatRun(
+  sessionId: string,
+  handlers: {
+    onRunning(status: AIRunStatus): void;
+    /** 끝(unknown 포함). reject 하면 일시 실패로 보고 5초 뒤 다시 묻는다 */
+    onFinished(status: AIRunStatus): Promise<void>;
+  },
+): { stop(): void } {
+  let stopped = false;
+  // 끝 상태를 처리하는 중 — 이때 깨우면 onFinished 가 겹쳐 불린다
+  let finishing = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let request: AbortController | null = null;
+
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    request?.abort();
+    window.removeEventListener('online', wake);
+    document.removeEventListener('visibilitychange', wake);
+  };
+
+  const ask = async () => {
+    clearTimeout(timer);
+    const mine = new AbortController();
+    request = mine;
+    // 멈췄거나 새 요청에 밀려난 응답은 버린다
+    const current = () => !stopped && request === mine;
+    try {
+      let status: AIRunStatus;
+      try {
+        status = (await aiApi.getChatStatus(sessionId, mine.signal)).data;
+      } catch (error) {
+        if (!isFinalRejection(error)) throw error;
+        status = { status: 'unknown' };
+      }
+      if (!current()) return;
+      if (status.status === 'running') {
+        handlers.onRunning(status);
+      } else {
+        finishing = true;
+        await handlers.onFinished(status);
+        stop();
+      }
+    } catch (error) {
+      // 일시 실패 — 아래에서 다시 묻는다. 처리 코드의 결함도 여기로 오므로 흔적은 남긴다(버린 요청의 중단은 제외)
+      if (current()) console.warn('[AI] 작업 상태 확인 실패 — 다시 묻습니다', error);
+    }
+    finishing = false;
+    if (current()) timer = setTimeout(() => void ask(), RUN_POLL_MS);
+  };
+
+  function wake() {
+    if (stopped || finishing || document.visibilityState === 'hidden') return;
+    request?.abort();
+    void ask();
+  }
+
+  window.addEventListener('online', wake);
+  document.addEventListener('visibilitychange', wake);
+  void ask();
+  return { stop };
+}
+
+/** 서버 실행이 시작된 뒤(그 1초 전부터)의 글인가 (WD-1876) */
+export function isSinceRunStart(message: AIMessage, startedAt: string): boolean {
+  return Date.parse(message.timestamp) >= Date.parse(startedAt) - 1000;
+}
+
+/** 확정된 글과 받는 중인 글의 도구 호출을 함께 모은다 (WD-1876) */
+export function collectToolCalls(messages: AIMessage[], streaming?: Partial<AIMessage> | null): AIToolCall[] {
+  return [...messages.flatMap(m => m.toolCalls ?? []), ...(streaming?.toolCalls ?? [])];
+}
+
+/** from 부터의 글에서 결과를 못 받은 도구를 「확인 불가」로 둔다 — 끝나지 못한 도구를 「완료」로 보이지 않게 (WD-1876) */
+export function markMissingResults(messages: AIMessage[], from: number): AIMessage[] {
+  return messages.map((m, i) => (
+    i < from || !m.toolCalls ? m : {
+      ...m,
+      toolCalls: m.toolCalls.map(c => (c.result === undefined ? { ...c, resultUnknown: true } : c)),
+    }
+  ));
+}
+
+/**
+ * 이번 답변의 확정된 글이 시작되는 자리 (WD-1876).
+ * replyStartedAt(서버 시각)이 있으면 그 1초 전 이후의 첫 글, 없으면 마지막 질문 다음이다.
+ * 질문이 아직 확정 전이면 확정된 글이 없으므로 목록 끝이다.
+ */
+export function activeReplyStart(
+  messages: AIMessage[],
+  opts: { pendingUserMessage: boolean; replyStartedAt?: string },
+): number {
+  if (opts.pendingUserMessage) return messages.length;
+  const { replyStartedAt } = opts;
+  if (replyStartedAt) {
+    const index = messages.findIndex(m => isSinceRunStart(m, replyStartedAt));
+    return index < 0 ? messages.length : index;
+  }
+  return messages.map(m => m.role).lastIndexOf('user') + 1;
+}

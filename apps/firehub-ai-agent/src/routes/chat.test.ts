@@ -912,3 +912,147 @@ describe('채팅 취소·세션 가드 (WD-57)', () => {
     await next.text();
   });
 });
+
+// WD-1876: 연결이 끊긴 뒤에도 실행의 끝을 상태 조회로 알 수 있다.
+describe('채팅 실행 상태 조회 (WD-1876)', () => {
+  const VALID_TOKEN = 'test-internal-token';
+  const auth = { Authorization: `Internal ${VALID_TOKEN}`, 'Content-Type': 'application/json' };
+  let server: ReturnType<express.Express['listen']>;
+  let base = '';
+
+  beforeEach(async () => {
+    process.env.INTERNAL_SERVICE_TOKEN = VALID_TOKEN;
+    vi.clearAllMocks();
+    await new Promise<void>((resolve) => {
+      server = createApp().listen(0, () => resolve());
+    });
+    base = `http://localhost:${(server.address() as { port: number }).port}/agent`;
+  });
+
+  afterEach(async () => {
+    delete process.env.INTERNAL_SERVICE_TOKEN;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const status = async (sessionId: string, query = 'tenantId=1&userId=42') => {
+    const res = await fetch(`${base}/chat/${sessionId}/status?${query}`, { headers: auth });
+    return { code: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+
+  /** 채팅을 시작해 init 을 받은 뒤 연결을 끊는다. 돌려주는 finish 를 부르면 공급자가 나머지를 낸다. */
+  async function disconnectedRun(sessionId: string, rest: () => AsyncGenerator<{ type: 'error' | 'done'; message?: string }>) {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    mockExecute.mockImplementationOnce(async function* () {
+      yield { type: 'init' as const, sessionId };
+      await gate;
+      yield* rest();
+    });
+    const log = vi.spyOn(console, 'log');
+    const abort = new AbortController();
+    const res = await fetch(`${base}/chat`, {
+      method: 'POST',
+      headers: auth,
+      signal: abort.signal,
+      body: JSON.stringify({ message: 'hi', tenantId: 1, userId: 42, agentType: 'sdk', sessionId }),
+    });
+    await res.body!.getReader().read();
+    abort.abort();
+    await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('Client disconnected')));
+    log.mockRestore();
+    return { finish };
+  }
+
+  const finished = (sessionId: string) =>
+    vi.waitFor(async () => {
+      const { body } = await status(sessionId);
+      expect(body.status).not.toBe('running');
+      return body;
+    });
+
+  it('끊긴 뒤 온 error 이벤트가 failed 와 그 문구로 남는다', async () => {
+    const { finish } = await disconnectedRun('st-event', async function* () {
+      yield { type: 'error', message: '한도 초과' };
+    });
+    expect((await status('st-event')).body.status).toBe('running');
+    finish();
+    expect(await finished('st-event')).toMatchObject({ status: 'failed', message: '한도 초과' });
+  });
+
+  it('끊긴 뒤 던진 예외는 고정 문구로 남고 원문은 새지 않는다', async () => {
+    // 아무것도 내지 않고 던지는 공급자를 흉내 낸다.
+    // eslint-disable-next-line require-yield
+    const { finish } = await disconnectedRun('st-throw', async function* () {
+      throw new Error('secret /etc/path');
+    });
+    finish();
+    const body = await finished('st-throw');
+    expect(body).toMatchObject({ status: 'failed', message: 'Agent 처리 중 오류가 발생했습니다' });
+    expect(JSON.stringify(body)).not.toContain('secret');
+  });
+
+  it('끊긴 뒤 던진 AdminActionableError 문구는 그대로 남는다', async () => {
+    const { AdminActionableError } = await import('../agent/admin-actionable-error.js');
+    // 아무것도 내지 않고 던지는 공급자를 흉내 낸다.
+    // eslint-disable-next-line require-yield
+    const { finish } = await disconnectedRun('st-admin', async function* () {
+      throw new AdminActionableError('설정을 확인하세요');
+    });
+    finish();
+    expect(await finished('st-admin')).toMatchObject({ status: 'failed', message: '설정을 확인하세요' });
+  });
+
+  it('새 세션의 시작 시각은 공급자 실행 직전이고 init 뒤 첫 도구부터 기록된다', async () => {
+    let executedAt = 0;
+    mockExecute.mockImplementationOnce(() => {
+      executedAt = Date.now();
+      return (async function* () {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        yield { type: 'init' as const, sessionId: 'st-new' };
+        yield { type: 'tool_use' as const, toolName: 'add_row', input: { datasetId: 5, rows: [1] } };
+        yield { type: 'done' as const };
+      })();
+    });
+    await makeRequest(
+      createApp(),
+      'POST',
+      '/agent/chat',
+      { message: 'hi', tenantId: 1, userId: 42, agentType: 'sdk' },
+      auth,
+    );
+
+    const body = await finished('st-new');
+    expect(body).toMatchObject({ status: 'succeeded', toolCalls: [{ name: 'add_row', input: { datasetId: 5 } }] });
+    expect(Date.parse(body.startedAt as string)).toBeLessThanOrEqual(executedAt);
+  });
+
+  it('남의 실행은 200 unknown 이다', async () => {
+    mockExecute.mockImplementationOnce(async function* () {
+      yield { type: 'done' as const };
+    });
+    await (
+      await fetch(`${base}/chat`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ message: 'hi', tenantId: 1, userId: 42, agentType: 'sdk', sessionId: 'st-other' }),
+      })
+    ).text();
+
+    expect(await status('st-other', 'tenantId=1&userId=7')).toEqual({ code: 200, body: { status: 'unknown' } });
+    expect(await status('st-other', 'tenantId=2&userId=42')).toEqual({ code: 200, body: { status: 'unknown' } });
+  });
+
+  it('내부 인증이 없으면 401', async () => {
+    const res = await fetch(`${base}/chat/st-x/status?tenantId=1&userId=42`);
+    expect(res.status).toBe(401);
+  });
+
+  it.each(['userId=42', 'tenantId=1', 'tenantId=0&userId=42', 'tenantId=1&userId=1.5', 'tenantId=a&userId=42'])(
+    'tenantId·userId 가 양의 정수가 아니면 400 (%s)',
+    async (query) => {
+      expect((await status('st-x', query)).code).toBe(400);
+    },
+  );
+});

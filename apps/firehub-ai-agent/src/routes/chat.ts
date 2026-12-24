@@ -20,10 +20,14 @@ import { buildClaudeChildEnv, VERIFY_MAX_RETRIES } from '../agent/claude-child-e
 import {
   acquireSessionRun,
   cancelSessionRun,
+  getSessionRunStatus,
+  recordRunEvent,
+  recordRunFailure,
   registerNewSessionRun,
   releaseSessionRun,
   SESSION_BUSY_WAIT_MS,
   type SessionRun,
+  UNKNOWN_FAILURE_MESSAGE,
 } from '../agent/session-runs.js';
 
 const execFileAsync = promisify(execFile);
@@ -160,6 +164,8 @@ router.post('/chat', ...authedJsonBody({ limit: CHAT_BODY_LIMIT }), async (req: 
     const provider = ProviderFactory.createChatProvider(providerConfig);
     // WD-59: 이 공급자가 반영하지 못하는 실행 설정은 넘기지 않는다(지원 여부의 단일 출처는 AGENT_RUN_SETTING_SUPPORT).
     const support = AGENT_RUN_SETTING_SUPPORT[agentType];
+    // WD-1876: 새 세션의 시작 시각 — 등록은 init 에서 하지만 지난 시간은 실행을 시작한 때부터 잰다.
+    const startedAt = Date.now();
     const events = provider.execute({
       message: message || '',
       sessionId: requestedSessionId,
@@ -190,8 +196,10 @@ router.post('/chat', ...authedJsonBody({ limit: CHAT_BODY_LIMIT }), async (req: 
     for await (const event of events) {
       // 새 세션은 첫 init 에서 받은 id 로 등록한다 — 첫 턴도 취소할 수 있고, 첫 턴 중 같은 세션으로 들어온 요청이 가드에 걸린다.
       if (!run && event.type === 'init' && typeof event.sessionId === 'string') {
-        run = registerNewSessionRun(tenantId, event.sessionId, userId, controller);
+        run = registerNewSessionRun(tenantId, event.sessionId, userId, controller, startedAt);
       }
+      // WD-1876: 연결이 끊겨 버리는 이벤트도 상태 조회에는 남아야 하므로 아래 continue 보다 먼저 기록한다.
+      if (run) recordRunEvent(run, event);
       // 취소된 뒤의 이벤트(공급자의 종결 error 등)는 중계하지 않는다 — 사용자가 이미 멈춘 응답이다.
       // 루프는 끝까지 소비해 공급자의 정리(트랜스크립트 저장)가 끝난 뒤에 슬롯을 놓는다.
       if (clientDisconnected || controller.signal.aborted) continue;
@@ -220,7 +228,10 @@ router.post('/chat', ...authedJsonBody({ limit: CHAT_BODY_LIMIT }), async (req: 
     if (isActionable && error.detail) {
       console.error('[Agent] Chat error detail:', error.detail);
     }
-    const userMessage = isActionable ? error.message : 'Agent 처리 중 오류가 발생했습니다';
+    const userMessage = isActionable ? error.message : UNKNOWN_FAILURE_MESSAGE;
+
+    // WD-1876: 연결이 끊긴 실행의 실패도 상태 조회로 알 수 있게 돌아가기 전에 남긴다.
+    if (run) recordRunFailure(run, userMessage);
 
     if (clientDisconnected) return;
 
@@ -262,6 +273,22 @@ router.post('/chat/:sessionId/cancel', ...authedJsonBody(), (req: Request, res: 
   }
   console.log(`[Agent] 세션 ${sessionId} 실행 취소 요청 — 공급자 실행을 중단한다`);
   res.status(202).json({ cancelled: true });
+});
+
+/**
+ * WD-1876: 채팅 실행의 상태와 끝난 결과 조회. 스트림이 끊긴 화면이 firehub-api 를 거쳐 묻는다.
+ *
+ * <p>세션 소유 검증은 firehub-api 가 하고, 여기서는 실행을 시작한 테넌트·사용자에게만 내용을 준다. 그 밖에는
+ * 모두 200 `unknown` — 실행이 있다는 사실도 알리지 않는다. GET 이라 인자는 쿼리스트링으로 받는다.
+ */
+router.get('/chat/:sessionId/status', internalAuth, (req: Request, res: Response) => {
+  const tenantId = Number(req.query.tenantId);
+  const userId = Number(req.query.userId);
+  if (!isValidTenantId(tenantId) || !Number.isInteger(userId) || userId <= 0) {
+    res.status(400).json({ error: 'tenantId and userId query parameters are required' });
+    return;
+  }
+  res.json(getSessionRunStatus(tenantId, req.params.sessionId as string, userId));
 });
 
 // Session listing placeholder

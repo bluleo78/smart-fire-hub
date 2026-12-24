@@ -226,4 +226,25 @@ describe('readSessionTranscript', () => {
     // tool_result with array content should be joined
     expect(messages[1].toolCalls![0].result).toBe('[]');
   });
+
+  it('실패한 도구 결과(is_error)는 그 도구에만 isError 로 남는다 (WD-1876)', async () => {
+    const use = (id: string) => ({ type: 'tool_use', id, name: 'mcp__firehub__list_datasets', input: {} });
+    const result = (id: string, isError: boolean) => ({
+      type: 'tool_result',
+      tool_use_id: id,
+      content: id,
+      is_error: isError,
+    });
+    const jsonl = [
+      JSON.stringify({ type: 'assistant', uuid: 'a1', message: { id: 'msg-1', content: [use('ok'), use('bad')] } }),
+      JSON.stringify({ type: 'user', uuid: 'u1', message: { content: [result('bad', true), result('ok', false)] } }),
+    ].join('\n');
+
+    (readFile as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('ENOENT'));
+    (createReadStream as ReturnType<typeof vi.fn>).mockReturnValue(makeJsonlStream(jsonl));
+
+    const calls = (await readSessionTranscript(1, 'error-session'))[0].toolCalls!;
+    expect(calls[0]).not.toHaveProperty('isError');
+    expect(calls[1].isError).toBe(true);
+  });
 });

@@ -21,7 +21,7 @@ import { AIProvider, useAI } from './AIProvider';
 import { MessageList } from './MessageList';
 
 vi.mock('@/api/ai', () => ({
-  aiApi: { createSession: vi.fn(), cancelChat: vi.fn(), getSessions: vi.fn(), getSessionMessages: vi.fn() },
+  aiApi: { createSession: vi.fn(), cancelChat: vi.fn(), getSessions: vi.fn(), getSessionMessages: vi.fn(), getChatStatus: vi.fn() },
   streamAIChat: vi.fn(),
   // 연결 오류 처리(useAIChat)가 instanceof 로 가른다 (WD-1809)
   AIChatHttpError: class extends Error {},

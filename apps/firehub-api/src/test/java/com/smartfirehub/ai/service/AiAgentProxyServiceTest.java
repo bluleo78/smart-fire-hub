@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import com.smartfirehub.global.exception.ExternalServiceException;
 import com.smartfirehub.global.tenant.MissingTenantScopeException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.settings.model.AiCredential;
@@ -18,6 +19,9 @@ import com.smartfirehub.settings.service.AiCredentialService;
 import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +36,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -47,6 +52,8 @@ class AiAgentProxyServiceTest extends IntegrationTestBase {
   // 호출되므로, 그 시점에 이미 포트가 결정되어 있어야 agent.url 프로퍼티를 WireMock 주소로 오버라이드할 수 있다.
   static WireMockServer wireMock =
       new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
+
+  @Autowired private AiChatRequestBuilder chatRequestBuilder;
 
   @BeforeAll
   static void startWireMock() {
@@ -480,15 +487,121 @@ class AiAgentProxyServiceTest extends IntegrationTestBase {
     wireMock.verify(1, postRequestedFor(urlEqualTo("/agent/chat/sess-gone/cancel")));
   }
 
-  /** WD-57: ai-agent 가 오류(5xx)를 내도 취소 실패는 사용자 오류로 올리지 않는다 — 화면 중단은 이미 끝났다. */
+  /** WD-1876: 취소 실패를 성공으로 보이지 않는다 — 이어 보던 화면은 실패를 알고 계속 이어 봐야 한다(HTTP 502). */
   @Test
-  void cancelChat_agent오류여도_예외를_올리지_않는다() {
+  void cancelChat_agent오류는_예외로_올라간다() {
     wireMock.stubFor(
         post(urlEqualTo("/agent/chat/sess-err/cancel")).willReturn(aResponse().withStatus(500)));
 
-    aiAgentProxyService.cancelChat("sess-err", 42L);
+    assertThatThrownBy(() -> aiAgentProxyService.cancelChat("sess-err", 42L))
+        .isInstanceOf(ExternalServiceException.class);
+  }
 
-    wireMock.verify(1, postRequestedFor(urlEqualTo("/agent/chat/sess-err/cancel")));
+  /** WD-1876: 응답이 제한(2초)을 넘으면 취소됐는지 알 수 없으므로 실패다. */
+  @Test
+  void cancelChat_응답이_늦으면_예외로_올라간다() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/chat/sess-slow/cancel"))
+            .willReturn(aResponse().withStatus(202).withFixedDelay(4_000)));
+
+    assertThatThrownBy(() -> aiAgentProxyService.cancelChat("sess-slow", 42L))
+        .isInstanceOf(ExternalServiceException.class);
+  }
+
+  /** WD-1876: ai-agent 가 내려가 있으면(연결 거부) 취소는 실패다. */
+  @Test
+  void cancelChat_연결이_거부되면_예외로_올라간다() {
+    AiAgentProxyService unreachable =
+        new AiAgentProxyService("http://localhost:1", JsonMapper.builder().build(), null);
+
+    assertThatThrownBy(() -> unreachable.cancelChat("sess-1", 42L))
+        .isInstanceOf(ExternalServiceException.class);
+  }
+
+  /**
+   * WD-1876: init 을 중계한 뒤 ai-agent 연결이 끊기면(재시작) 서버 작업의 실패로 단정하지 않는다 — error 이벤트 없이 스트림만 닫아 웹이 이어
+   * 보게 한다.
+   */
+  @Test
+  void streamChat_init_뒤에_연결이_끊기면_error_없이_스트림을_닫는다() throws IOException {
+    SseEmitter emitter =
+        streamChatAgainstDroppingAgent(
+            "data: {\"type\":\"init\",\"sessionId\":\"s-drop\"}\n\n", false);
+
+    await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> verify(emitter).complete());
+    verify(emitter, org.mockito.Mockito.never())
+        .completeWithError(org.mockito.ArgumentMatchers.any());
+    assertThat(sentData(emitter)).contains("\"type\":\"init\"").doesNotContain("\"error\"");
+  }
+
+  /** WD-1876: 상류가 done/error 없이 정상 종료처럼 닫혀도 error 를 만들지 않는다 — 웹은 done 없는 닫힘을 끊김으로 보고 이어 본다. */
+  @Test
+  void streamChat_done_없이_정상_종료되면_error_없이_스트림을_닫는다() throws IOException {
+    SseEmitter emitter =
+        streamChatAgainstDroppingAgent(
+            "data: {\"type\":\"init\",\"sessionId\":\"s-drop\"}\n\n", true);
+
+    await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> verify(emitter).complete());
+    assertThat(sentData(emitter)).contains("\"type\":\"init\"").doesNotContain("\"error\"");
+  }
+
+  /** WD-1876: init 전에 끊기면 이어 볼 대화가 없으므로 지금처럼 error 이벤트를 보낸다. */
+  @Test
+  void streamChat_init_전에_연결이_끊기면_error_이벤트를_보낸다() throws IOException {
+    SseEmitter emitter = streamChatAgainstDroppingAgent("data: {\"type\":\"ping\"}\n\n", false);
+
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(() -> verify(emitter).completeWithError(org.mockito.ArgumentMatchers.any()));
+    assertThat(sentData(emitter)).contains("Agent connection failed");
+  }
+
+  /**
+   * 이벤트 하나를 chunked 로 보낸 뒤 소켓을 닫는 가짜 ai-agent 에 streamChat 한다. 종료 chunk 를 보내지 않으면 응답 도중의 끊김이다 —
+   * WireMock 은 그 끊김을 만들지 못한다.
+   */
+  private SseEmitter streamChatAgainstDroppingAgent(String event, boolean finishResponse)
+      throws IOException {
+    when(settingsService.getAsMap("ai")).thenReturn(Map.of("ai.model", "claude-sonnet-5"));
+    when(aiCredentialService.resolve()).thenReturn(new AiCredential.Sdk("oat-test", ""));
+    ServerSocket server = new ServerSocket(0);
+    Thread agent =
+        new Thread(
+            () -> {
+              try (server;
+                  Socket socket = server.accept()) {
+                // 요청 일부를 읽은 뒤 응답한다
+                socket.getInputStream().read(new byte[65536]);
+                byte[] body = event.getBytes(StandardCharsets.UTF_8);
+                String head =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                        + "Transfer-Encoding: chunked\r\n\r\n"
+                        + Integer.toHexString(body.length)
+                        + "\r\n";
+                socket.getOutputStream().write(head.getBytes(StandardCharsets.UTF_8));
+                socket.getOutputStream().write(body);
+                socket.getOutputStream().write("\r\n".getBytes(StandardCharsets.UTF_8));
+                if (finishResponse) {
+                  socket.getOutputStream().write("0\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                }
+                socket.getOutputStream().flush();
+                // 이벤트가 중계될 틈을 둔 뒤 끊는다
+                Thread.sleep(300);
+              } catch (IOException | InterruptedException e) {
+                throw new IllegalStateException(e);
+              }
+            });
+    agent.setDaemon(true);
+    agent.start();
+    AiAgentProxyService proxy =
+        new AiAgentProxyService(
+            "http://localhost:" + server.getLocalPort(),
+            JsonMapper.builder().build(),
+            chatRequestBuilder);
+    ReflectionTestUtils.setField(proxy, "internalToken", "test-token");
+    SseEmitter emitter = spy(new SseEmitter());
+    proxy.streamChat(emitter, "hi", "s-drop", List.of(), 1L, null, null);
+    return emitter;
   }
 
   /** WD-57: 테넌트 컨텍스트가 없으면 취소 호출도 나가지 않는다(fail-closed). */
@@ -499,6 +612,60 @@ class AiAgentProxyServiceTest extends IntegrationTestBase {
     assertThatThrownBy(() -> aiAgentProxyService.cancelChat("sess-1", 42L))
         .isInstanceOf(MissingTenantScopeException.class);
     wireMock.verify(0, postRequestedFor(urlEqualTo("/agent/chat/sess-1/cancel")));
+  }
+
+  /** WD-1876: 상태 조회는 테넌트·사용자를 쿼리로 실어 보내고 ai-agent 의 본문을 해석 없이 돌려준다. */
+  @Test
+  void getChatStatus_테넌트와_사용자를_쿼리로_실어_본문을_그대로_돌려준다() {
+    // 모르는 필드까지 그대로 넘어가는지 보려고 extra 를 섞는다
+    String agentBody = "{\"status\":\"succeeded\",\"elapsedMs\":5,\"extra\":[1]}";
+    wireMock.stubFor(
+        get(urlPathEqualTo("/agent/chat/sess-1/status"))
+            .willReturn(aResponse().withStatus(200).withBody(agentBody)));
+
+    String body = aiAgentProxyService.getChatStatus("sess-1", 42L);
+
+    assertThat(body).isEqualTo(agentBody);
+    wireMock.verify(
+        getRequestedFor(urlPathEqualTo("/agent/chat/sess-1/status"))
+            .withHeader("Authorization", matching("Internal .+"))
+            .withQueryParam("tenantId", equalTo(String.valueOf(DEFAULT_TEST_TENANT_ID)))
+            .withQueryParam("userId", equalTo("42")));
+  }
+
+  /** WD-1876: ai-agent 오류는 「상태 모름」으로 바꾸지 않고 올린다(HTTP 502). */
+  @Test
+  void getChatStatus_agent오류는_예외로_올라간다() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/agent/chat/sess-err/status")).willReturn(aResponse().withStatus(500)));
+
+    assertThatThrownBy(() -> aiAgentProxyService.getChatStatus("sess-err", 42L))
+        .isInstanceOf(ExternalServiceException.class);
+  }
+
+  /**
+   * WD-1876: 응답이 제한(5초)을 넘어도 502 여야 한다 — 블록 제한 예외(IllegalStateException)를 그대로 두면 409 가 되어 웹이 조회를 끝내
+   * 버린다.
+   */
+  @Test
+  void getChatStatus_응답이_늦으면_예외로_올라간다() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/agent/chat/sess-slow/status"))
+            .willReturn(aResponse().withStatus(200).withBody("{}").withFixedDelay(7_000)));
+
+    assertThatThrownBy(() -> aiAgentProxyService.getChatStatus("sess-slow", 42L))
+        .isInstanceOf(ExternalServiceException.class);
+  }
+
+  /** WD-1876: ai-agent 가 내려가 있으면(연결 거부) 예외가 올라간다. */
+  @Test
+  void getChatStatus_연결이_거부되면_예외로_올라간다() {
+    // 1번 포트에는 듣는 프로세스가 없다 — 공유 WireMock 을 내리지 않고 연결 거부를 만든다
+    AiAgentProxyService unreachable =
+        new AiAgentProxyService("http://localhost:1", JsonMapper.builder().build(), null);
+
+    assertThatThrownBy(() -> unreachable.getChatStatus("sess-1", 42L))
+        .isInstanceOf(ExternalServiceException.class);
   }
 
   /**

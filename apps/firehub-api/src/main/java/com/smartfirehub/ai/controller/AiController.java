@@ -135,7 +135,9 @@ public class AiController {
     Long userId = (Long) authentication.getPrincipal();
     // #714: 남의 세션 이어쓰기 차단 — ai-agent 는 테넌트만 대조한다
     aiSessionService.verifyNotOthersSession(userId, request.sessionId());
-    SseEmitter emitter = new SseEmitter(300_000L); // 5 minutes
+    // WD-1876: 제한 시간 없음(0). 적재 같은 작업은 몇십 분 걸리는데 5분에 끊으면 화면이 결과를 잃는다. 끊긴 브라우저는 ai-agent 의
+    // 30초 ping 을 보낼 때 전송 오류로 드러나 정리되고, ai-agent 가 멎으면 프록시의 무응답 제한이 스트림을 끝낸다.
+    SseEmitter emitter = new SseEmitter(0L);
 
     aiAgentProxyService.streamChat(
         emitter,
@@ -147,6 +149,22 @@ public class AiController {
         request.screenContext());
 
     return emitter;
+  }
+
+  /**
+   * WD-1876: 채팅 실행의 상태와 끝난 결과를 조회한다. 스트림이 끊긴 화면과 다시 연 대화가 서버 작업을 이어 보는 데 쓴다.
+   *
+   * <p>소유 검증은 취소와 같은 {@link AiSessionService#verifyNotOthersSession} — 첫 턴에는 세션 기록이 아직 없을 수 있다.
+   * ai-agent 가 실행을 시작한 테넌트·사용자와 다시 대조한다. ai-agent 에 닿지 못하면 502 로 답해 웹이 계속 묻게 한다.
+   */
+  @GetMapping("/chat/{sessionId}/status")
+  @RequirePermission("ai:read")
+  public ResponseEntity<String> getChatStatus(
+      Authentication authentication, @PathVariable String sessionId) {
+    Long userId = (Long) authentication.getPrincipal();
+    aiSessionService.verifyNotOthersSession(userId, sessionId);
+    String status = aiAgentProxyService.getChatStatus(sessionId, userId);
+    return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(status);
   }
 
   /**

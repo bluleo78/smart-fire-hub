@@ -4,7 +4,7 @@ import {
   truncateChatContext,
 } from '../lib/ai-chat-limits';
 import { isUserSwitchedError, pickBestMessage } from '../lib/api-error';
-import type { AIMessage, AISession, AIStreamEvent } from '../types/ai';
+import type { AIMessage, AIRunStatus, AISession, AIStreamEvent } from '../types/ai';
 import type { ErrorResponse } from '../types/auth';
 import { authedFetch, client, TokenRefreshError } from './client';
 
@@ -53,11 +53,17 @@ export const aiApi = {
     client.put<AISession>(`/ai/sessions/${id}`, data),
   deleteSession: (id: number) =>
     client.delete(`/ai/sessions/${id}`),
-  getSessionMessages: (sessionId: string) =>
-    client.get<AIMessage[]>(`/ai/sessions/${sessionId}/messages`),
-  /** 진행 중인 응답을 서버에서도 멈춘다(WD-57) — fetch abort 만으로는 서버 작업이 계속된다. */
+  getSessionMessages: (sessionId: string, config?: { timeout?: number }) =>
+    client.get<AIMessage[]>(`/ai/sessions/${sessionId}/messages`, config),
+  /** 서버 실행의 상태(WD-1876). 끊긴 뒤 주기로 묻는 조회라 10초가 넘으면 버리고 다음 차례에 다시 묻는다. */
+  getChatStatus: (sessionId: string, signal?: AbortSignal) =>
+    client.get<AIRunStatus>(`/ai/chat/${encodeURIComponent(sessionId)}/status`, { signal, timeout: 10_000 }),
+  /**
+   * 진행 중인 응답을 서버에서도 멈춘다(WD-57) — fetch abort 만으로는 서버 작업이 계속된다.
+   * 「중단」과 다음 전송이 이 응답을 기다리므로 10초가 넘으면 실패로 본다(WD-1876).
+   */
   cancelChat: (sessionId: string) =>
-    client.post<void>(`/ai/chat/${encodeURIComponent(sessionId)}/cancel`),
+    client.post<void>(`/ai/chat/${encodeURIComponent(sessionId)}/cancel`, undefined, { timeout: 10_000 }),
 };
 
 /**
