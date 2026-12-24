@@ -1,6 +1,6 @@
-import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
-import { toast } from 'sonner';
+import { useCallback, useSyncExternalStore } from 'react';
 
 import { mappingApi } from '@/api/mapping';
 import type { MappingResponse, MappingSpec } from '@/types/mapping';
@@ -13,6 +13,9 @@ export { useOntologyById, useOntologyList } from './useOntology';
 
 /** 매핑 쿼리 키 — 훅과 화면의 조회·무효화·캐시 쓰기가 같은 키를 쓰게 한 곳에 둔다. */
 export const mappingKey = (datasetId: number) => ['datasets', datasetId, 'mapping'];
+
+/** 「캐시의 매핑이 최신인지 모름」 표시의 키 — 매핑 키 아래에 두면 매핑 무효화가 함께 건드리므로 따로 둔다. */
+const mappingDoubtKey = (datasetId: number) => ['datasets', datasetId, 'mapping-doubt'];
 
 /** 데이터셋↔온톨로지 연결 쿼리 키 — 매핑 키와 함께 무효화하는 곳이 여럿이라 같이 둔다. */
 export const bindingKey = (datasetId: number) => ['datasets', datasetId, 'ontology-binding'];
@@ -37,6 +40,32 @@ export function useMapping(datasetId: number) {
     enabled: !!datasetId,
     retry: false,
   });
+}
+
+/**
+ * 저장·활성화가 밖의 변경과 겹쳐 캐시의 매핑이 최신인지 모르는 상태인가(WD-1845 리뷰 후속).
+ * 참인 동안 저장하면 밖에서 바뀐 매핑을 모르고 덮을 수 있다. 매핑을 새로 받으면(다시 읽기·다음 저장 응답) 저절로 풀린다.
+ * 컴포넌트 상태가 아니라 캐시에 둬, 탭을 떠났다 돌아와도 남는다. 표시와 견줄 받은 횟수는 조회 결과에 없어 캐시에서 직접 구독한다.
+ */
+export function useMappingInDoubt(datasetId: number): boolean {
+  const queryClient = useQueryClient();
+  const { data: doubtedCount } = useQuery<number>({ queryKey: mappingDoubtKey(datasetId), queryFn: skipToken });
+  const subscribe = useCallback((onChange: () => void) => queryClient.getQueryCache().subscribe(onChange), [queryClient]);
+  const receivedCount = useSyncExternalStore(
+    subscribe,
+    () => queryClient.getQueryState(mappingKey(datasetId))?.dataUpdateCount,
+  );
+  return doubtedCount !== undefined && doubtedCount === receivedCount;
+}
+
+/**
+ * 지금 캐시의 매핑을 최신인지 모르는 것으로 표시하고 다시 읽는다.
+ * 표시는 매핑을 받은 횟수로 남긴다 — 실패하거나 오프라인으로 멈추면 횟수가 그대로라 표시가 남고, 받으면 어긋나 풀린다.
+ */
+function rereadInDoubt(queryClient: QueryClient, datasetId: number): Promise<void> {
+  const queryKey = mappingKey(datasetId);
+  queryClient.setQueryData(mappingDoubtKey(datasetId), queryClient.getQueryState(queryKey)?.dataUpdateCount);
+  return queryClient.invalidateQueries({ queryKey });
 }
 
 /**
@@ -91,6 +120,7 @@ export function useBindOntology(datasetId: number) {
  * 요청 전에 떠난 매핑 조회가 늦게 도착하면 옛 값이 응답을 덮어 거짓 충돌 배너가 뜨므로, 진행 중인 조회를 먼저 끊는다(WD-1792 리뷰 후속).
  * WD-1845: 요청하는 사이 끝난 조회가 요청 직전(before)과도 응답과도 다른 값을 가져왔다면 어느 쪽이 최신인지 알 수 없으므로,
  * 응답을 넣지 않고 다시 읽는다. 캐시는 구조 공유로 내용이 같으면 같은 객체라 before 는 참조로 견준다.
+ * 다시 읽기가 실패하거나 오프라인으로 멈추면 useMappingInDoubt 가 참으로 남아 화면이 저장을 막고 알린다.
  * 다시 읽기는 기다린다 — 기다리지 않으면 화면이 저장을 마친 것으로 보고 아직 확인 안 된 값을 초안으로 받아 깜빡인다.
  */
 async function applyMappingResponse(
@@ -100,20 +130,19 @@ async function applyMappingResponse(
   before: MappingResponse | null | undefined,
 ) {
   const queryKey = mappingKey(datasetId);
-  const wasFetching = queryClient.isFetching({ queryKey }) > 0;
+  // 응답 전에 떠난 다시 읽기가 아직 끝나지 않았거나(오프라인으로 멈춘 것 포함) 실패했으면 밖의 변경을 놓친 것일 수 있다.
+  // 끊거나 응답을 넣으면 이 흔적이 지워지므로 먼저 본다(WD-1845 리뷰 후속).
+  const state = queryClient.getQueryState(queryKey);
+  const missedReread = !!state && (state.fetchStatus !== 'idle' || state.isInvalidated || state.status === 'error');
   await queryClient.cancelQueries({ queryKey });
   const current = queryClient.getQueryData<MappingResponse | null>(queryKey);
   if (current !== before && JSON.stringify(current) !== JSON.stringify(data)) {
-    await queryClient.invalidateQueries({ queryKey });
-    // 다시 읽기까지 실패하면 화면에는 요청 결과가 아닐 수 있는 값이 남는다 — 성공 알림만 보고 안심하지 않게 알린다.
-    if (queryClient.getQueryState(queryKey)?.status === 'error') {
-      toast.warning('최신 매핑을 다시 불러오지 못했습니다. 화면의 매핑이 최신이 아닐 수 있으니 새로고침해 확인하세요.');
-    }
+    await rereadInDoubt(queryClient, datasetId);
     return;
   }
   queryClient.setQueryData(queryKey, data);
-  // 끊은 조회가 이 요청보다 새 값(그사이 밖에서 바뀐 매핑)을 가져오던 것일 수도 있다 — 버리기만 하지 않고 다시 읽는다.
-  if (wasFetching) void queryClient.invalidateQueries({ queryKey });
+  // 놓친 조회가 이 요청보다 새 값(그사이 밖에서 바뀐 매핑)을 가져오던 것일 수도 있다 — 버리기만 하지 않고 다시 읽는다.
+  if (missedReread) void rereadInDoubt(queryClient, datasetId);
 }
 
 /** 초안 저장. 응답을 캐시에 직접 반영해 재조회 없이 상태 배지를 갱신한다. */

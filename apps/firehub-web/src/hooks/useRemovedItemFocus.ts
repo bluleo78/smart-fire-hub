@@ -5,8 +5,8 @@ import { isFocusDropped } from '@/lib/focus-lost';
 interface Options {
   /** 컨테이너 안 항목 선택자 */
   selector: string;
-  /** 남은 항목이 없을 때 초점을 둘 자리 */
-  fallbackFocusRef?: RefObject<HTMLElement | null>;
+  /** 남은 항목이 없을 때 초점을 둘 자리. 화면 상태마다 자리가 다르면 옮기는 순간 고르는 함수를 준다 */
+  fallbackFocusRef?: RefObject<HTMLElement | null> | (() => HTMLElement | null);
   /** 초점 항목이 사라졌는데 컨테이너 안 어디로도 못 옮길 때(대체 자리로 가든 아니든) */
   onLeave?: () => void;
 }
@@ -62,7 +62,8 @@ export function useRemovedItemFocus({ selector, fallbackFocusRef, onLeave }: Opt
       focusedRef.current = { container, item: next, index: nextIndex };
       return;
     }
-    fallbackFocusRef?.current?.focus();
+    const fallback = typeof fallbackFocusRef === 'function' ? fallbackFocusRef() : fallbackFocusRef?.current;
+    fallback?.focus();
     onLeave?.();
   });
 
