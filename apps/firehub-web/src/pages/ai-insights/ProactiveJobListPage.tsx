@@ -1,5 +1,5 @@
 import { Plus, Zap } from 'lucide-react';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -16,14 +16,14 @@ import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
-import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useDeletingProactiveJobIds, useDisableProactiveJob, useExecuteProactiveJob, useProactiveJobs, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
+import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useCloningProactiveJobIds, useDeletingProactiveJobIds, useDisableProactiveJob, useExecuteProactiveJob, useExecutingProactiveJobIds, useProactiveJobs, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
 import { useJobToggleLock } from '@/hooks/useJobToggleLock';
 import { hasVisibleRows, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
 import { useStillHere } from '@/hooks/useStillHere';
-import { handleApiError, isForbiddenError, isJobAlreadyRunning, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
+import { isForbiddenError, isJobAlreadyRunning, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { isFocusDropped } from '@/lib/focus-lost';
 
 import { JobRow } from './components/JobRow';
@@ -40,8 +40,17 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
   const navigate = useNavigate();
   // 토스트 버튼의 이동 — 화면을 떠난 뒤 눌려도 이탈 확인을 거치고 이력을 겹쳐 쌓지 않는다(WD-1799)
   const openJobTab = useOpenJobTab();
-  // 늦게 온 「복제」·「지금 실행」 응답이 이 목록을 떠난 뒤인지 판정한다 (WD-1904)
-  const markHere = useStillHere();
+  // 늦게 온 응답이 이 목록을 떠난 뒤인지 판정한다 (WD-1904).
+  // 「워크스페이스 전체」 탭으로 옮기면 주소의 경로도 그대로이고 이 목록도 마운트된 채라, 보이는 탭인지도 함께 본다.
+  const markMounted = useStillHere();
+  const activeRef = useRef(active);
+  useLayoutEffect(() => {
+    activeRef.current = active;
+  }, [active]);
+  const markHere = useCallback(() => {
+    const stillMounted = markMounted();
+    return () => stillMounted() && activeRef.current;
+  }, [markMounted]);
   const { data: jobsData, isLoading, isPending, isFetching, isError, error, errorUpdatedAt, isPaused, refetch } = useProactiveJobs({
     polling: active,
     // 실행 중 작업이 없어도 60초마다 다시 조회해 다른 세션의 생성·삭제를 반영한다(WD-1608) — 숨긴 탭(active=false)은 돌지 않는다
@@ -104,6 +113,9 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
   const cloneMutation = useCloneProactiveJob();
   // 상세에서 지우는 중인 작업의 행은 「복제」·「지금 실행」을 잠근다 — 곧 사라질 작업에 요청을 보내지 않는다 (WD-1904)
   const deletingIds = useDeletingProactiveJobIds();
+  // 떠났다 돌아오면 아래 mutation 의 isPending 은 새로 시작하므로, 진행 중인 요청을 캐시에서도 읽어 같은 작업을 두 번 보내지 않는다 (WD-1904)
+  const cloningIds = useCloningProactiveJobIds();
+  const executingIds = useExecutingProactiveJobIds();
   // 생성·복제(POST /proactive/jobs)·활성 전환(PUT)·지금 실행(POST /execute)은 서버가 proactive:write 로 막는다 —
   // 권한이 없으면 눌러도 늘 403 인 진입점을 숨긴다(WD-133). 최종 판정은 서버이고 여기는 노출 결정용이다.
   const { canWrite, isLoading: isPermissionsLoading } = useCanWriteProactive();
@@ -130,20 +142,22 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
     // 끄기는 끄기 전용 API(읽기 권한)로 — 쓰기 권한을 잃은 작성자도 자기 작업을 끌 수 있어야 한다(WD-192).
     // 켜기는 자동 실행을 늘리므로 여전히 쓰기 권한이 필요한 PUT 으로만 한다.
     // mutate 콜백은 마지막 호출에만 불리므로 행마다 자기 결과를 받도록 mutateAsync 를 쓴다(WD-511).
+    // 떠난 뒤에는 어느 작업인지 알 수 없어 문구에 이름을 붙인다 (WD-1904)
+    const stillHere = markHere();
     runToggle(job.id, enabled, () =>
       (!enabled
         ? disableAsync(job.id)
         : updateAsync({ id: job.id, data: { enabled } })
       ).then(
-        () => toast.success(`작업이 ${enabled ? '활성화' : '비활성화'}되었습니다.`),
+        () => toast.success(`${stillHere() ? '' : `「${job.name}」 `}작업이 ${enabled ? '활성화' : '비활성화'}되었습니다.`),
         // 서버 사유(권한 없음 403 등)가 있으면 그대로 보여 준다(WD-511 리뷰) — 다른 행 동작(복제·실행)과 같은 처리
-        (err) => handleApiError(err, '상태 변경에 실패했습니다.'),
+        (err) => notifyJobFailure(err, job.name, '상태 변경에 실패했습니다.', !stillHere()),
       ),
     );
-  }, [runToggle, disableAsync, updateAsync]);
+  }, [runToggle, disableAsync, updateAsync, markHere]);
 
   // 「복제」·「지금 실행」은 화면을 떠난 뒤에도 결과를 알려야 해 mutate 의 콜백(언마운트되면 불리지 않는다)이 아니라
-  // mutateAsync 를 기다린다. 떠남 = 이 목록이 언마운트됐거나 누를 때와 주소가 다르다 (WD-1904)
+  // mutateAsync 를 기다린다. 떠남 = 이 목록이 언마운트됐거나, 누를 때와 주소가 다르거나, 다른 탭에 가려졌다 (WD-1904)
   const handleClone = useCallback(async (e: React.MouseEvent, job: ProactiveJob) => {
     e.stopPropagation();
     // 주기 없는 작업은 서버가 400 으로 거절하므로 요청 전에 이유를 알리고, 「편집」으로 원본 상세를 편집 모드로 연다(WD-1026)
@@ -289,8 +303,8 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
                   now={now}
                   canWrite={canWrite}
                   requestedEnabled={toggleLock.requestedValue(job.id)}
-                  cloneDisabled={cloneMutation.isPending || deletingIds.includes(job.id)}
-                  executeDisabled={executeMutation.isPending || deletingIds.includes(job.id)}
+                  cloneDisabled={cloneMutation.isPending || cloningIds.includes(job.id) || deletingIds.includes(job.id)}
+                  executeDisabled={executeMutation.isPending || executingIds.includes(job.id) || deletingIds.includes(job.id)}
                   onToggle={handleToggle}
                   onClone={handleClone}
                   onExecute={handleExecute}

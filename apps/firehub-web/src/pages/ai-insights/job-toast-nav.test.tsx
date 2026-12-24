@@ -8,12 +8,13 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { cloneSuccessMessage } from '@/hooks/queries/useProactiveMessages';
+import { cloneSuccessMessage, proactiveJobListKeys } from '@/hooks/queries/useProactiveMessages';
 import { resetGuardRegistryForTest } from '@/lib/unsaved-changes-guard-registry';
 import { createGate } from '@/pages/admin/adminShared.test-helpers';
-import { captureRequests, findGuardDialog, findToast } from '@/test/screenAssertions';
+import { captureRequests, expectQueriesSettled, findGuardDialog, findToast } from '@/test/screenAssertions';
 
-import { createJob } from '../../../e2e/factories/ai-insight.factory';
+import { createAdminJobRow, createJob } from '../../../e2e/factories/ai-insight.factory';
+import AiInsightJobsPage from './AiInsightJobsPage';
 import {
   goBack,
   jobDetailHandlers,
@@ -23,12 +24,12 @@ import {
   NEW_JOB_PATH,
   newJobHandlers,
   PROACTIVE,
+  PROACTIVE_ADMIN,
   PROACTIVE_READ_ONLY,
   renderAiInsight,
   stubBrowserApis,
 } from './aiInsightsTest.test-helpers';
 import ProactiveJobDetailPage from './ProactiveJobDetailPage';
-import ProactiveJobListPage from './ProactiveJobListPage';
 
 stubBrowserApis();
 
@@ -68,7 +69,7 @@ const EXECUTE_CASES = [
 async function openSource(handlers: RequestHandler[] = [], path = '/ai-insights/jobs/1', permissions?: string[]) {
   const view = renderAiInsight(
     <Routes>
-      <Route path="/ai-insights/jobs" element={<ProactiveJobListPage />} />
+      <Route path="/ai-insights/jobs" element={<AiInsightJobsPage />} />
       <Route path={NEW_JOB_PATH} element={<ProactiveJobDetailPage />} />
       <Route path="/ai-insights/jobs/:id" element={<ProactiveJobDetailPage />} />
     </Routes>,
@@ -686,6 +687,13 @@ const EXECUTE_ACTION: HeaderAction = {
   awaySuccess: STARTED_MESSAGE,
   succeed: () => HttpResponse.json({ id: 7 }),
 };
+const CLONE_ACTION: HeaderAction = {
+  name: '복제',
+  path: '/proactive/jobs',
+  failure: '작업 복제에 실패했습니다.',
+  awaySuccess: cloneSuccessMessage(COPY_JOB.name),
+  succeed: () => HttpResponse.json(COPY_JOB),
+};
 const HEADER_ACTIONS: HeaderAction[] = [
   {
     name: '끄기',
@@ -697,13 +705,7 @@ const HEADER_ACTIONS: HeaderAction[] = [
     permissions: PROACTIVE_READ_ONLY,
   },
   EXECUTE_ACTION,
-  {
-    name: '복제',
-    path: '/proactive/jobs',
-    failure: '작업 복제에 실패했습니다.',
-    awaySuccess: cloneSuccessMessage(COPY_JOB.name),
-    succeed: () => HttpResponse.json(COPY_JOB),
-  },
+  CLONE_ACTION,
 ];
 
 /** 작업 1 머리글의 버튼을 누르고 응답은 release() 를 부를 때까지 붙잡아 둔다 */
@@ -789,14 +791,29 @@ describe('지우는 중의 머리글 버튼 (WD-1895)', () => {
   });
 });
 
+const WORKSPACE_TAB = '워크스페이스 전체';
+const WORKSPACE_PATH = LIST_PATH + '?view=workspace';
+
+/** 「워크스페이스 전체」 목록 — 내 작업 1 도 들어 있다 */
+const workspaceList = () =>
+  http.get(PROACTIVE + '/admin/jobs', () => HttpResponse.json([createAdminJobRow({ id: 1, name: SOURCE_NAME, ownerName: '나' })]));
+
+/** 「워크스페이스 전체」 탭으로 옮긴다 */
+async function openWorkspaceTab(view: View) {
+  await view.user.click(await screen.findByRole('tab', { name: WORKSPACE_TAB }));
+  await screen.findByTestId('workspace-job-1');
+}
+
 /** 목록 행의 버튼 가운데 결과를 기다리는 둘 — 문구와 응답은 머리글의 같은 버튼과 같다 */
 const ROW_ACTIONS = HEADER_ACTIONS.filter(({ name }) => name !== '끄기');
 
 /** 목록의 작업 1 행 버튼을 누르고 응답은 release() 를 부를 때까지 붙잡아 둔다 */
-async function pressRowAndHold({ name, path }: HeaderAction, respond: () => Response) {
+async function pressRowAndHold({ name, path }: HeaderAction, respond: () => Response, permissions?: string[]) {
   const { release, ...request } = holdRequest('post', path, respond);
-  const view = await openSource([request.handler, ...CLONABLE_HANDLERS], LIST_PATH);
-  await view.user.click(screen.getByRole('button', { name: `${SOURCE_NAME} ${name}` }));
+  const view = await openSource([request.handler, workspaceList(), ...CLONABLE_HANDLERS], LIST_PATH, permissions);
+  // 관리자는 권한이 온 뒤 목록이 탭 안으로 옮겨 다시 마운트된다 — 그 뒤에 눌러야 같은 목록에서 기다린다
+  if (permissions) await screen.findByRole('tab', { name: WORKSPACE_TAB });
+  await view.user.click(await screen.findByRole('button', { name: `${SOURCE_NAME} ${name}` }));
   await waitFor(() => expect(request.calls).toHaveLength(1));
   return { view, release };
 }
@@ -836,7 +853,7 @@ describe('목록에서 누른 복제·실행을 기다리며 떠났을 때 (WD-1
   });
 
   it('떠났다 목록으로 돌아온 뒤 복제가 성공해도 복사본으로 옮기지 않는다', async () => {
-    const { view, release } = await pressRowAndHold(ROW_ACTIONS.find(({ name }) => name === '복제')!, () => HttpResponse.json(COPY_JOB));
+    const { view, release } = await pressRowAndHold(CLONE_ACTION, CLONE_ACTION.succeed);
     await openOtherJob();
     await openList();
 
@@ -865,12 +882,186 @@ describe('목록에서 누른 복제·실행을 기다리며 떠났을 때 (WD-1
   });
 });
 
+describe('목록에서 누르고 「워크스페이스 전체」 탭으로 옮겼을 때 (WD-1904)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  it('늦게 온 복제 성공이 복사본으로 옮기지 않는다', async () => {
+    const { view, release } = await pressRowAndHold(CLONE_ACTION, CLONE_ACTION.succeed, PROACTIVE_ADMIN);
+    await openWorkspaceTab(view);
+
+    await releaseAndFindToast(release);
+
+    expect(view.location()).toBe(WORKSPACE_PATH);
+  });
+
+  it.each(ROW_ACTIONS)('「$name」이 실패하면 작업 이름을 알린다', async (action) => {
+    const { view, release } = await pressRowAndHold(action, failure, PROACTIVE_ADMIN);
+    await openWorkspaceTab(view);
+
+    release();
+    await findToast(`「${SOURCE_NAME}」 ${action.failure}`);
+  });
+
+  it('「내 작업」 탭에 머물렀으면 복사본으로 간다', async () => {
+    const { view, release } = await pressRowAndHold(CLONE_ACTION, CLONE_ACTION.succeed, PROACTIVE_ADMIN);
+
+    await releaseAndFindToast(release);
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/3?tab=overview'));
+  });
+});
+
+/** 목록 행의 버튼 하나 */
+const rowButton = (jobName: string, action: string) => screen.getByRole('button', { name: `${jobName} ${action}` });
+
+describe('요청을 기다리다 목록을 떠났다 돌아왔을 때 (WD-1904)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  it.each(ROW_ACTIONS)('그 행의 「$name」만 잠겨 있고, 응답이 오면 다시 눌린다', async (action) => {
+    const { release } = await pressRowAndHold(action, failure);
+    await openOtherJob();
+    await openList();
+
+    expect(rowButton(SOURCE_NAME, action.name)).toBeDisabled();
+    expect(rowButton(OTHER_JOB.name, action.name)).toBeEnabled();
+
+    release();
+
+    await waitFor(() => expect(rowButton(SOURCE_NAME, action.name)).toBeEnabled());
+  });
+});
+
+describe('활성 스위치를 누르고 떠났을 때 (WD-1904)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  /** 작업 1 의 스위치를 끄고 응답은 붙잡아 둔다 */
+  async function switchOffAndHold(respond: () => Response) {
+    const { release, ...request } = holdRequest('post', '/proactive/jobs/1/disable', respond);
+    const view = await openSource([request.handler, ...CLONABLE_HANDLERS], LIST_PATH);
+    await view.user.click(screen.getByRole('switch', { name: `${SOURCE_NAME} 활성화` }));
+    await waitFor(() => expect(request.calls).toHaveLength(1));
+    return { view, release };
+  }
+  const succeed = () => new HttpResponse(null, { status: 204 });
+
+  it('성공하면 작업 이름이 든 알림이 뜨고 화면은 그대로다', async () => {
+    const { view, release } = await switchOffAndHold(succeed);
+    await openOtherJob();
+
+    release();
+    await findToast(`「${SOURCE_NAME}」 작업이 비활성화되었습니다.`);
+
+    expect(view.location()).toBe('/ai-insights/jobs/2');
+  });
+
+  it('실패하면 작업 이름과 사유를 알린다', async () => {
+    const { release } = await switchOffAndHold(failure);
+    await openOtherJob();
+
+    release();
+    const toast = await findToast(`「${SOURCE_NAME}」 상태 변경에 실패했습니다.`);
+
+    expect(within(toast).getByText(REASON)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['성공', succeed, '작업이 비활성화되었습니다.'],
+    ['실패', failure, REASON],
+  ] as const)('목록에 머문 채 %s하면 지금 문구 그대로다', async (_result, respond, message) => {
+    const { release } = await switchOffAndHold(respond);
+
+    release();
+
+    expect(await findToast(message)).not.toHaveTextContent(SOURCE_NAME);
+  });
+});
+
 describe('지우는 중인 작업의 목록 행 (WD-1904)', () => {
   afterEach(() => resetGuardRegistryForTest());
 
   /** 목록 행의 「복제」·「지금 실행」 버튼 */
-  const rowButtons = (jobName: string) =>
-    ['복제', '지금 실행'].map((action) => screen.getByRole('button', { name: `${jobName} ${action}` }));
+  const rowButtons = (jobName: string) => ['복제', '지금 실행'].map((action) => rowButton(jobName, action));
+
+  /** 첫 조회만 답하고 그 뒤의 재조회는 붙잡아 두는 목록 — 재조회가 끝나기 전의 화면을 본다 */
+  function listThenHang(path: string, rows: unknown[]) {
+    let calls = 0;
+    return {
+      calls: () => calls,
+      handler: http.get(PROACTIVE + path, () => {
+        calls += 1;
+        return calls === 1 ? HttpResponse.json(rows) : new Promise<never>(() => {});
+      }),
+    };
+  }
+
+  it('삭제가 성공하면 목록을 다시 읽기 전에 그 행이 사라진다', async () => {
+    const list = listThenHang('/jobs', [SOURCE_JOB, OTHER_JOB]);
+    const { release, ...remove } = holdRequest('delete', '/proactive/jobs/1', () => new HttpResponse(null, { status: 204 }));
+    const view = await openSource([remove.handler, list.handler]);
+    await deleteAndWait(view, remove.calls);
+    await openList();
+
+    release();
+    await waitFor(() => expect(list.calls()).toBe(2));
+
+    await waitFor(() => expect(screen.queryByRole('link', { name: SOURCE_NAME })).not.toBeInTheDocument());
+    expect(screen.getByRole('link', { name: OTHER_JOB.name })).toBeInTheDocument();
+  });
+
+  it('삭제 전에 떠난 목록 조회가 늦게 도착해도 지운 작업이 되살아나지 않는다', async () => {
+    const gate = createGate();
+    let calls = 0;
+    // 두 번째 조회가 삭제 전에 떠나 옛 목록을 늦게 가져온다
+    const list = http.get(PROACTIVE + '/jobs', async () => {
+      calls += 1;
+      if (calls > 2) return HttpResponse.json([OTHER_JOB]);
+      if (calls === 2) await gate.promise;
+      return HttpResponse.json([SOURCE_JOB, OTHER_JOB]);
+    });
+    const remove = captureRequests('delete', '/proactive/jobs/1', () => new HttpResponse(null, { status: 204 }));
+    const view = await openSource([remove.handler, list], LIST_PATH);
+    void view.queryClient.refetchQueries({ queryKey: proactiveJobListKeys.mine, exact: true });
+    await waitFor(() => expect(calls).toBe(2));
+    await openSourceJob();
+    await deleteAndWait(view, remove.calls);
+    await findToast('작업이 삭제되었습니다.');
+    await waitFor(() => expect(view.location()).toBe(LIST_PATH));
+    // 옛 조회를 이어 쓰지 않고 새로 읽는다
+    await waitFor(() => expect(calls).toBe(3));
+
+    gate.release();
+    await expectQueriesSettled(view.queryClient);
+
+    expect(await screen.findByRole('link', { name: OTHER_JOB.name })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: SOURCE_NAME })).not.toBeInTheDocument();
+  });
+
+  it('「워크스페이스 전체」에서 지우는 중이면 「내 작업」의 그 행이 잠기고, 성공하면 두 목록에서 바로 사라진다', async () => {
+    const mine = listThenHang('/jobs', [SOURCE_JOB, OTHER_JOB]);
+    const workspace = listThenHang('/admin/jobs', [
+      createAdminJobRow({ id: 1, name: SOURCE_NAME, ownerName: '나' }),
+      createAdminJobRow({ id: 9, name: '남의 작업', ownerName: '홍길동' }),
+    ]);
+    const { release, ...remove } = holdRequest('delete', '/proactive/admin/jobs/1', () => new HttpResponse(null, { status: 204 }));
+    const view = await openSource([remove.handler, mine.handler, workspace.handler], LIST_PATH, PROACTIVE_ADMIN);
+    await openWorkspaceTab(view);
+    await view.user.click(screen.getByRole('button', { name: `${SOURCE_NAME} 삭제` }));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(remove.calls).toHaveLength(1));
+    await view.user.click(screen.getByRole('tab', { name: '내 작업' }));
+
+    await waitFor(() => {
+      for (const button of rowButtons(SOURCE_NAME)) expect(button).toBeDisabled();
+    });
+    for (const button of rowButtons(OTHER_JOB.name)) expect(button).toBeEnabled();
+
+    release();
+    await findToast(`"${SOURCE_NAME}" 작업을 삭제했습니다.`);
+
+    await waitFor(() => expect(screen.queryByRole('link', { name: SOURCE_NAME })).not.toBeInTheDocument());
+    expect(screen.queryByTestId('workspace-job-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('workspace-job-9')).toBeInTheDocument();
+  });
 
   it('상세에서 지우는 중이면 그 행의 두 버튼만 잠기고, 삭제가 실패하면 다시 눌린다', async () => {
     const { view, release } = await confirmDeleteAndHold(500);
