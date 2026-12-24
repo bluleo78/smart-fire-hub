@@ -5,7 +5,7 @@ import {
   createQueryResult,
   createWidget,
 } from "../../factories/analytics.factory";
-import { setupDashboardEditorMocks } from "../../fixtures/analytics.fixture";
+import { enterDashboardEditMode, setupDashboardEditorMocks } from "../../fixtures/analytics.fixture";
 import { mockApi } from "../../fixtures/api-mock";
 import { expect, test } from "../../fixtures/auth.fixture";
 import { waitForGridSettled } from "../../fixtures/frames";
@@ -33,6 +33,15 @@ async function drawnX(page: Page): Promise<number | null> {
   const style = (await page.locator(".react-grid-item").getAttribute("style")) ?? "";
   const m = /translate\((-?[\d.]+)px/.exec(style);
   return m ? Number(m[1]) : null;
+}
+
+/** 위젯 1의 차트 데이터를 빈 결과로 모킹한다 — 차트를 그리지 않는 가벼운 위젯이라야 키 연타 경합이 드러난다. 막대 차트로는 WD-823 이전 코드도 통과했다(WD-1839) */
+async function mockEmptyChartData(page: Page): Promise<void> {
+  await mockApi(page, "GET", "/api/v1/analytics/charts/1/data", {
+    chart: createChart({ id: 1, name: "테스트 차트" }),
+    queryResult: createQueryResult({ columns: ["name", "value"], rows: [], totalRows: 0 }),
+    exportAllowed: true,
+  });
 }
 
 /** 저사양처럼 CPU 를 6배 늦춘다 — 렌더가 키 입력을 못 따라와야 RGL 배치 동기화와 연타가 겹치는 경합이 드러난다(WD-823) */
@@ -291,19 +300,33 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
       {},
       { capture: true },
     );
+    await mockEmptyChartData(page);
 
-    await openEditorWithHandleFocused(page);
-    await throttleCpu(page);
+    const handle = await openEditorWithHandleFocused(page);
+    // 키를 보내는 도중 데이터가 와서 다시 그려지지 않게 먼저 본다
+    await expect(page.getByText("데이터가 없습니다.")).toBeVisible();
 
-    // 안내를 기다리지 않고 연달아 누른다 — react-grid-layout 의 늦은 배치 메아리가 앞 키 결과를 덮던 경합(WD-823)
+    // 안내를 기다리지 않고 연달아 보낸다 — react-grid-layout 의 늦은 배치 메아리가 앞 키 결과를 덮던 경합(WD-823)
     // 시작 x0·w6·h4 → x3(→×3), h6(Shift+↓×2), w4(Shift+←×2)
-    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
-    for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+ArrowDown");
-    for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+ArrowLeft");
+    // 실제 키 입력(press)은 시점에 기대 옛 코드가 가끔 통과했고(12회 중 1회), 한 작업에서 모두 보내면 메아리를 거르지 않는 회귀를 놓친다.
+    // 키 사이에 작업을 하나씩 넘기면 앞 키의 메아리가 뒤 키 사이에 끼어든다(WD-1854).
+    await handle.evaluate(async (handleEl) => {
+      const keys = [
+        ...Array(3).fill({ key: "ArrowRight", shiftKey: false }),
+        ...Array(2).fill({ key: "ArrowDown", shiftKey: true }),
+        ...Array(2).fill({ key: "ArrowLeft", shiftKey: true }),
+      ];
+      for (const init of keys) {
+        handleEl.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
 
     await expect(page.getByTestId("dashboard-layout-announcement")).toHaveText(
       "「테스트 차트」 위치 4열 1행, 크기 너비 4칸 높이 6칸",
     );
+    // 키를 손잡이에 직접 보냈으니, 연타 도중 초점을 잃어 실제 키가 빠지는 회귀는 여기서 본다
+    await expect(handle).toBeFocused();
     await page.getByRole("button", { name: "완료" }).click();
     const captured = await putCapture.waitForRequest();
     expect(captured.payload).toMatchObject({
@@ -318,13 +341,8 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
     authenticatedPage: page,
   }) => {
     await setupDashboardEditorMocks(page, 1);
-    // 빈 결과라 차트를 그리지 않는 가벼운 위젯으로 본다 — 막대 차트로는 WD-823 이전 코드도 10회 모두 통과했다(WD-1839).
     // 가벼운 위젯에서는 옛 코드가 1열과 2열을 번갈아 그리거나(아래 waitForGridSettled 가 시간 초과로 실패) 2열에 멈춘다(위치 확인에서 실패).
-    await mockApi(page, "GET", "/api/v1/analytics/charts/1/data", {
-      chart: createChart({ id: 1, name: "테스트 차트" }),
-      queryResult: createQueryResult({ columns: ["name", "value"], rows: [], totalRows: 0 }),
-      exportAllowed: true,
-    });
+    await mockEmptyChartData(page);
     // 저장 확인 — 「완료」는 서버 값과 달라진 위젯만 PUT 하므로, 1열(서버 값 positionX 0)로 돌아왔으면 PUT 이 없어야 한다.
     // 부모 배치가 2열로 남았다면 positionX 1 PUT 이 나가 여기 잡힌다.
     const putPayloads: unknown[] = [];
@@ -359,7 +377,8 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
     expect(await drawnX(page)).toBe(startX);
 
     await page.getByRole("button", { name: "완료" }).click();
-    await expect(page.getByRole("button", { name: "편집" })).toBeVisible();
+    // exact — 부분 일치면 「편집 취소」에 걸려 편집 화면이 닫히기 전에 통과한다(WD-1854)
+    await expect(page.getByRole("button", { name: "편집", exact: true })).toBeVisible();
     expect(putPayloads).toEqual([]);
   });
 
@@ -469,11 +488,11 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
 
     // 저장을 풀면 편집이 끝난다
     heldPut.release();
-    await expect(page.getByRole("button", { name: "편집" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "편집", exact: true })).toBeVisible();
     expect(heldPut.requests).toHaveLength(1);
 
     // 다시 편집하면 안내 영역은 비어 있다 — 「저장하는 중」 문구가 남아 다음 편집에서 잘못 읽히면 안 된다(#1090 리뷰 ①)
-    await page.getByRole("button", { name: "편집" }).click();
+    await enterDashboardEditMode(page);
     await expect(page.getByTitle("편집 취소")).toBeVisible();
     await expect(announcement).toHaveText("");
   });
@@ -491,7 +510,7 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag:
     );
 
     await page.getByRole("button", { name: "편집 취소" }).click();
-    await page.getByRole("button", { name: "편집" }).click();
+    await enterDashboardEditMode(page);
     await handle.focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("dashboard-layout-announcement")).toHaveText(
