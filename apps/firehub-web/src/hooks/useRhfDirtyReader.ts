@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import type { FieldValues, UseFormReturn } from 'react-hook-form';
+import type { FieldValues, KeepStateOptions, UseFormReturn } from 'react-hook-form';
 
 import { isSameFormValue } from '../lib/form-equality';
 
@@ -14,6 +14,8 @@ import { isSameFormValue } from '../lib/form-equality';
  * resetToSaved(values): 저장 뒤 폼을 다시 맞출 때는 form.reset 대신 반드시 이것을 부른다. 기준선을 먼저 바꾸고 form.reset 한다 —
  * form.reset 만 부르면 기준선이 옛 값으로 남아 깨끗한 폼을 dirty 로 본다.
  *
+ * 두 번째 인자는 form.reset 의 옵션이다 — 쓰던 글을 두고 기준선만 옮길 때 { keepValues: true } 를 준다 (WD-1856).
+ *
  * options.project (WD-1580): 비교 전에 현재 값과 기준선 모두에 적용하는 변환. 두 번째 인자 ctx.baseline 은 기준선 투영이면 true, 현재 값이면 false 다
  * (같은 값이어도 기준선과 현재 값을 다르게 바꿔 볼 수 있게). 폼 값 일부(예: 화면에서 바꿀 수 있는 유형)의 변경을
  * 미저장으로 치지 않으려고 그 키를 빼는 데 쓴다. 매번 최신 함수를 ref 로 읽어, 호출부가 렌더마다 새 함수를 넘겨도 readIsDirty 정체성은 유지된다.
@@ -23,7 +25,7 @@ import { isSameFormValue } from '../lib/form-equality';
 export function useRhfDirtyReader<T extends FieldValues>(
   form: UseFormReturn<T>,
   options?: { project?: (values: T, ctx: { baseline: boolean }) => unknown },
-): { readIsDirty: () => boolean; resetToSaved: (values: T) => void } {
+): { readIsDirty: () => boolean; resetToSaved: (values: T, resetOptions?: KeepStateOptions) => void } {
   // 저장된 값 기준선 — 렌더와 무관하게 resetToSaved 즉시 바뀐다(저장 직후 같은 틱에 이동해도 맞게 판정).
   const baselineRef = useRef<T | undefined>(undefined);
   if (baselineRef.current === undefined) {
@@ -49,10 +51,10 @@ export function useRhfDirtyReader<T extends FieldValues>(
   }, [form]);
 
   const resetToSaved = useCallback(
-    (values: T) => {
+    (values: T, resetOptions?: KeepStateOptions) => {
       // 기준선을 먼저 바꾼다 — reset 이 동기로 구독자를 깨워 판정이 불려도 새 기준을 보게.
       baselineRef.current = values;
-      form.reset(values);
+      form.reset(values, resetOptions);
     },
     [form],
   );

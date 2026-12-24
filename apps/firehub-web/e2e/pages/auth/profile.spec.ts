@@ -54,6 +54,23 @@ test.describe('프로필 페이지', () => {
     expect(save.requests.length).toBe(1);
   });
 
+  /** 회귀 테스트 (WD-1856): 입력 검사에 걸리면 요청을 보내지 않으므로, 오류 칸은 잠기지 않은 채 초점을 받아야 한다(낭독기가 「읽기 전용」으로 읽지 않게). */
+  test('이름을 비우고 저장하면 잠기지 않은 이름 칸으로 포커스가 간다 (WD-1856)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await page.goto('/profile');
+    const name = page.locator('#profile-name');
+    await expect(name).not.toHaveValue('', { timeout: 5000 });
+    await name.fill('');
+    await name.evaluate((el: HTMLInputElement) => {
+      el.addEventListener('focus', () => { el.dataset.lockedOnFocus = String(el.readOnly); });
+    });
+    await page.getByRole('button', { name: '저장', exact: true }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect(name).toBeFocused();
+    await expect(name).toHaveAttribute('aria-invalid', 'true');
+    await expect(name).toHaveAttribute('data-locked-on-focus', 'false');
+  });
+
   /** 회귀 테스트 (WD-572): Enter 로 비밀번호 변경이 현재 비밀번호 오류로 실패하면 포커스가 현재 비밀번호 칸으로 간다. */
   test('Enter 로 비밀번호 변경이 실패하면 포커스가 현재 비밀번호 칸으로 간다 (WD-572)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await page.goto('/profile');
