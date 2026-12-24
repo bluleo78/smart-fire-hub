@@ -17,7 +17,8 @@ import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Label } from '../../../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../components/ui/select';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
-import { useBindOntology, useMapping, useOntologyList } from '../../../hooks/queries/useMapping';
+import { mappingFreshness, useBindOntology, useMapping, useMappingInDoubt, useOntologyList } from '../../../hooks/queries/useMapping';
+import { offlineMessage, useOnlineStatus } from '../../../hooks/useOnlineStatus';
 import { handleApiError } from '../../../lib/api-error';
 import { bindSuccessMessage } from './OntologyBindingCard';
 
@@ -36,6 +37,7 @@ interface OntologyChangeControlProps {
 /**
  * 이미 온톨로지가 연결된 데이터셋의 연결을 다른 활성 온톨로지로 바꾸는 「변경」 버튼 + 대화상자(WD-1694).
  * 바꾸면 서버가 이전 모델 기준 매핑을 지우므로(WD-184), 지워질 저장 매핑 수와 저장하지 않은 편집을 미리 경고한다.
+ * 매핑이 최신인지 모르면 개수를 보이지 않는다(WD-1899) — 확인 중·오프라인이면 실행을 잠그고, 읽지 못했으면 모두 삭제된다고 알리고 실행은 허용한다.
  * 매핑 탭·문서 탭이 함께 쓰므로 권한 판정·조회·연결 호출을 이 컴포넌트 안에 모아 둔다.
  */
 export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, dirty = false, onChanged }: OntologyChangeControlProps) {
@@ -45,10 +47,11 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
   // 기본(active) 목록 — 초안·은퇴 온톨로지로는 바꿀 수 없다.
   const { data: ontologies, isLoading: isOntologiesLoading } = useOntologyList();
   // 지워질 매핑 수는 화면의 로컬 draft 가 아니라 서버 저장본 기준이다(저장하지 않은 편집은 dirty 로 따로 알린다).
-  // 로딩·오류(404 외)에는 저장 매핑 유무를 모르므로 그 상태를 따로 받아 경고·실행 버튼에 반영한다(리뷰 후속).
-  const { data: mapping, isLoading: isMappingLoading, isError: isMappingError, fetchStatus: mappingFetchStatus } = useMapping(datasetId);
-  // 「없음」(null)을 다시 읽는 중에는 isLoading 이 거짓이지만 그사이 매핑이 생겼을 수 있어 아직 확인 중으로 본다(WD-1845).
-  const isMappingUnverified = isMappingLoading || (mapping === null && mappingFetchStatus !== 'idle');
+  // 캐시의 매핑(「없음」 포함)이 최신인지는 매핑 탭의 「활성화」와 같은 판정을 쓴다(WD-1899).
+  const mappingQuery = useMapping(datasetId);
+  const { data: mapping } = mappingQuery;
+  const freshness = mappingFreshness(mappingQuery, useMappingInDoubt(datasetId));
+  const isOnline = useOnlineStatus();
   const bindOntology = useBindOntology(datasetId);
   const [open, setOpen] = useState(false);
   // Select 는 문자열 값만 다루므로 id 를 문자열로 보관하고 전송 직전에 숫자로 바꾼다.
@@ -61,9 +64,16 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
   const entityCount = mapping?.spec.entities.length ?? 0;
   const relationCount = mapping?.spec.relations.length ?? 0;
   const hasSavedMapping = mapping != null;
-  // 저장 매핑이든 저장하지 않은 편집이든 무언가 사라지면 경고하고 실행 버튼도 파괴적 문구로 바꾼다.
-  // 매핑 조회가 실패하면(404 는 「없음」으로 처리돼 오류가 아니다) 지워질 매핑이 있는지 알 수 없으므로 파괴적으로 간주한다.
-  const destructive = hasSavedMapping || dirty || isMappingError;
+  // 저장 매핑이든 저장하지 않은 편집이든 무언가 사라지면 실행 버튼을 파괴적 문구로 바꾼다. 읽지 못했으면(404 는 「없음」이라 실패가 아니다)
+  // 지워질 매핑이 있는지 알 수 없어 파괴적으로 본다. 다시 읽는 동안에는 캐시 값을 따라 문구가 출렁이지 않게 한다.
+  const destructive = hasSavedMapping || dirty || freshness === 'failed';
+  // 개수는 확인된 매핑일 때만 보인다 — 옛 개수를 확정된 것처럼 보이지 않는다(WD-1899).
+  const showCounts = freshness === 'verified' && hasSavedMapping;
+  // 확인이 끝나기 전에는 경고 없이 실행될 수 있으므로 버튼을 잠근다.
+  const isUnverified = freshness === 'checking' || freshness === 'paused';
+  // 멈춤은 오프라인일 때만 연결 안내를 한다 — 탭 숨김으로 멈춘 것(온라인)은 곧 이어지므로 확인 중이다(WD-966).
+  const unverifiedMessage =
+    freshness === 'paused' && !isOnline ? offlineMessage('기존 매핑을') : '기존 매핑을 확인하는 중입니다…';
 
   // 열 때마다 고른 값을 비운다 — 이전에 고르다 닫은(또는 실패한) 값이 남아 의도치 않게 실행되지 않게.
   const handleOpenChange = (next: boolean) => {
@@ -131,16 +141,26 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
           </div>
         )}
 
-        {destructive && (
+        {isUnverified && open && !bindOntology.isPending && (
+          // 아직 모르는 상태는 파괴적 경고가 아니므로 배너 밖에 둔다.
+          // 변경이 끝나면 매핑을 다시 읽기 시작하므로, 실행 중이거나 닫히는 창에는 끼워 넣지 않는다.
+          <p role="status" className="text-sm text-muted-foreground" data-testid="ontology-change-checking">
+            {unverifiedMessage}
+          </p>
+        )}
+
+        {(showCounts || freshness === 'failed' || dirty) && (
           // 되돌릴 수 없이 지워지는 것을 알린다 — 디자인 시스템의 파괴적 결과 경고(InlineBanner destructive).
           <InlineBanner variant="destructive" title="기존 매핑 삭제" data-testid="ontology-change-warning">
-            {hasSavedMapping && (
+            {showCounts && (
               <p>
                 엔티티 {entityCount}개 · 관계 {relationCount}개 매핑이 삭제됩니다. 이미 적재된 그래프는 남습니다.
               </p>
             )}
-            {/* 저장 매핑 조회 실패 — 몇 개가 지워지는지 모르므로 일반 경고로 알린다. */}
-            {isMappingError && !hasSavedMapping && <p>기존 매핑이 삭제될 수 있습니다.</p>}
+            {/* 매핑을 확인하지 못함 — 몇 개가 지워지는지 모르므로 일반 경고로 알린다. */}
+            {freshness === 'failed' && <p>기존 매핑을 확인하지 못했습니다. 매핑이 있으면 모두 삭제됩니다.</p>}
+            {/* 확인 전이라도 편집 경고만 남으면 저장된 매핑은 남는 것처럼 읽히므로 개수 없이 함께 알린다. */}
+            {isUnverified && dirty && <p>저장된 매핑이 있으면 모두 삭제됩니다.</p>}
             {/* 저장하지 않은 편집은 막지 않고 함께 사라진다는 사실만 알린다. */}
             {dirty && <p>저장하지 않은 변경도 사라집니다.</p>}
           </InlineBanner>
@@ -153,8 +173,7 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
           <Button
             variant={destructive ? 'destructive' : 'default'}
             onClick={handleChange}
-            // 저장 매핑을 아직 읽는 중이면 경고 없이 실행될 수 있으므로 읽기를 마칠 때까지 막는다.
-            disabled={!selected || choices.length === 0 || bindOntology.isPending || isMappingUnverified}
+            disabled={!selected || choices.length === 0 || bindOntology.isPending || isUnverified}
           >
             {bindOntology.isPending ? '변경 중...' : destructive ? '매핑 삭제 후 변경' : '변경'}
           </Button>

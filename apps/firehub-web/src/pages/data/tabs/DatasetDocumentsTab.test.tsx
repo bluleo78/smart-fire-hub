@@ -1108,17 +1108,18 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
     await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), '건축물 대장 (v3)');
     expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
+    expect(within(dialog).getByTestId('ontology-change-checking')).toHaveTextContent('기존 매핑을 확인하는 중입니다…');
     release();
     const submit = await within(dialog).findByRole('button', { name: '매핑 삭제 후 변경' });
     expect(submit).toBeEnabled();
   });
 
-  it('저장 매핑 조회가 500 이면 「기존 매핑이 삭제될 수 있습니다.」 일반 경고와 「매핑 삭제 후 변경」 버튼이다 (리뷰 후속)', async () => {
+  it('저장 매핑 조회가 500 이면 「기존 매핑을 확인하지 못했습니다.」 일반 경고와 「매핑 삭제 후 변경」 버튼이다 (리뷰 후속)', async () => {
     const mapping = http.get(API + '/datasets/' + DATASET_ID + '/mapping', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }));
     const { user } = renderTab([mapping], { permissions: ['dataset:read', 'dataset:write'] });
     await user.click(await screen.findByRole('button', { name: '변경' }));
     const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
-    await within(dialog).findByText('기존 매핑이 삭제될 수 있습니다.');
+    await within(dialog).findByText('기존 매핑을 확인하지 못했습니다. 매핑이 있으면 모두 삭제됩니다.');
     expect(within(dialog).getByText('기존 매핑 삭제')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeInTheDocument();
   });

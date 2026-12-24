@@ -11,7 +11,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mappingApi } from '@/api/mapping';
 import type { BindOntologyResponse, MappingResponse } from '@/types/mapping';
 
-import { useActivateMapping, useBinding, useBindOntology, useMapping, useMappingInDoubt, useSaveMapping } from './useMapping';
+import {
+  mappingFreshness,
+  useActivateMapping,
+  useBinding,
+  useBindOntology,
+  useMapping,
+  useMappingInDoubt,
+  useSaveMapping,
+} from './useMapping';
 import { mappingUsageQueryKey } from './useOntologyElement';
 import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
 
@@ -39,6 +47,31 @@ beforeEach(() => {
 });
 afterEach(() => {
   onlineManager.setOnline(true);
+});
+
+/** WD-1899: 화면의 매핑이 최신인지 가르는 판정 — 위 조건부터 처음 맞는 것이 이긴다 */
+describe('mappingFreshness (WD-1899)', () => {
+  const saved: MappingResponse = {
+    datasetId: 5,
+    ontologyId: 1,
+    spec: { entities: [], relations: [] },
+    status: 'draft',
+    updatedAt: '2026-12-24T01:00:00.000001',
+  };
+
+  it.each([
+    ['받은 매핑', saved, false, 'idle', false, 'verified'],
+    ['받은 「없음」', null, false, 'idle', false, 'verified'],
+    ['다시 읽는 중', saved, false, 'fetching', false, 'checking'],
+    ['실패 뒤 다시 읽는 중', saved, true, 'fetching', false, 'checking'],
+    ['오프라인으로 멈춤', saved, true, 'paused', false, 'paused'],
+    ['다시 읽기 실패', saved, true, 'idle', false, 'failed'],
+    ['최신인지 모름 표시', saved, false, 'idle', true, 'failed'],
+    ['아직 값 없음', undefined, false, 'idle', false, 'checking'],
+    ['최신인지 모름 표시가 있어도 다시 읽는 중', saved, false, 'fetching', true, 'checking'],
+  ] as const)('%s', (_name, data, isError, fetchStatus, inDoubt, expected) => {
+    expect(mappingFreshness({ data, isError, fetchStatus }, inDoubt)).toBe(expected);
+  });
 });
 
 describe('useSaveMapping', () => {

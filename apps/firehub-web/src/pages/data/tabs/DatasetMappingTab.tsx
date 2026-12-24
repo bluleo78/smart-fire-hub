@@ -20,6 +20,7 @@ import { InlineBanner } from '../../../components/ui/inline-banner';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import {
   bindingKey,
+  mappingFreshness,
   mappingKey,
   useActivateMapping,
   useBinding,
@@ -107,6 +108,8 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   } = useMapping(datasetId);
   // 저장·활성화가 밖의 변경과 겹쳐 화면의 매핑이 최신인지 모르는 상태(WD-1845 리뷰 후속)
   const mappingInDoubt = useMappingInDoubt(datasetId);
+  // 화면의 매핑이 확인된 최신인가 — 아니면 「활성화」를 막는다(WD-1899)
+  const freshness = mappingFreshness({ data: mapping, isError: mappingFailed, fetchStatus: mappingFetchStatus }, mappingInDoubt);
   // 값이 없으면(불러오는 중·실패·오프라인) 연결·매핑을 모르는 것이다 — 「없음」(매핑 null)과 가른다(WD-1845).
   const bindingUnknown = binding === undefined;
   const mappingUnknown = mapping === undefined;
@@ -176,9 +179,11 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const absenceRereadFailed = mapping === null && mappingFailed;
   // 「없음」 재확인 실패는 조회 전용 사용자도 배지가 '확인 중' 에 머무므로 권한과 무관하게 까닭과 다시 읽을 길을 준다(WD-1845).
   const mismatchRereadFailed = canEdit && mismatchedOntologyId !== null && rereadFailed;
-  // 저장과 겹쳤거나 저장·활성화를 거절시킨(WD-1887) 밖의 변경을 다시 읽지 못함(실패·오프라인으로 멈춤). 저장 결과와 다른 매핑이 보일 수 있어 풀릴 때까지 알린다(WD-1845 리뷰 후속).
-  const doubtRereadStuck = mappingInDoubt && (mappingFailed || mappingFetchStatus === 'paused');
-  const showRereadBanner = absenceRereadFailed || mismatchRereadFailed || doubtRereadStuck;
+  // 보이는 매핑(또는 저장과 겹쳤거나 저장·활성화를 거절시킨(WD-1887) 밖의 변경)을 다시 읽지 못함(실패·오프라인으로 멈춤). 옛 매핑이 보일 수 있어
+  // 풀릴 때까지 알린다(WD-1845 리뷰 후속·WD-1899). 잠깐인 다시 읽는 중에는 띄우지 않되, 실패 뒤 다시 시도하는 동안에는 오류가 남아 배너도 남는다.
+  const staleRereadStuck =
+    (currentMapping !== null || mappingInDoubt) && (mappingFailed || freshness === 'paused' || freshness === 'failed');
+  const showRereadBanner = absenceRereadFailed || mismatchRereadFailed || staleRereadStuck;
   const isOnline = useOnlineStatus();
   const rereadReason =
     mappingFetchStatus === 'paused' && !isOnline
@@ -447,7 +452,9 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
             // 저장된 매핑이 없거나 이미 활성 상태면 활성화할 대상 자체가 없다(#400).
             // 편집해 dirty가 되면 초안 저장을 거쳐야 하므로, active 상태에서는 재클릭이 항상 무의미하다.
             // 서버는 화면이 아니라 저장본을 활성화하므로, 화면의 매핑이 최신인지 모르면 보지 못한 매핑이 투영되지 않게 막는다(WD-1845 리뷰 후속).
-            disabled={!currentMapping || currentMapping.status === 'active' || activateMapping.isPending || mappingInDoubt}
+            disabled={
+              !currentMapping || currentMapping.status === 'active' || activateMapping.isPending || freshness !== 'verified'
+            }
             data-testid="mapping-activate-button"
           >
             {activateMapping.isPending ? '활성화 중...' : '활성화'}
@@ -507,15 +514,17 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
             </Button>
           }
         >
-          {(absenceRereadFailed || doubtRereadStuck) && <p>{rereadReason}</p>}
-          {doubtRereadStuck && <p>그사이 다른 곳에서 매핑이 바뀌었을 수 있어, 화면의 매핑이 최신이 아닐 수 있습니다.</p>}
-          {canEdit && (
-            <p>
-              {doubtRereadStuck
-                ? '매핑을 다시 불러올 때까지 저장하거나 활성화할 수 없습니다.'
-                : '연결과 매핑을 모두 불러올 때까지 저장할 수 없습니다.'}
-            </p>
-          )}
+          {(absenceRereadFailed || staleRereadStuck) && <p>{rereadReason}</p>}
+          {staleRereadStuck && <p>그사이 다른 곳에서 매핑이 바뀌었을 수 있어, 화면의 매핑이 최신이 아닐 수 있습니다.</p>}
+          {/* 최신인지 모름(mappingInDoubt)은 저장도 막지만, 다시 읽기만 실패한 것은 활성화만 막는다 — 활성 매핑은 막을 것이 없다(WD-1899). */}
+          {canEdit &&
+            (!staleRereadStuck ? (
+              <p>연결과 매핑을 모두 불러올 때까지 저장할 수 없습니다.</p>
+            ) : mappingInDoubt ? (
+              <p>매핑을 다시 불러올 때까지 저장하거나 활성화할 수 없습니다.</p>
+            ) : (
+              currentMapping?.status === 'draft' && <p>매핑을 다시 불러올 때까지 활성화할 수 없습니다.</p>
+            ))}
         </InlineBanner>
       )}
       {discarded && (

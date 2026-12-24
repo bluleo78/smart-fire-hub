@@ -989,6 +989,111 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     expect(within(dialog).getByRole('link', { name: '지식 모델' })).toHaveAttribute('href', '/knowledge-graph/model');
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeDisabled();
   });
+
+  // WD-1899: 최신인지 모르는 매핑의 개수를 확정된 것처럼 보이지 않는다
+  const OLD_COUNT = '엔티티 2개';
+  const CHECKING = '기존 매핑을 확인하는 중입니다…';
+  const UNKNOWN = '기존 매핑을 확인하지 못했습니다. 매핑이 있으면 모두 삭제됩니다.';
+  const submitButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
+  const chooseNext = (user: ScreenResult['user'], dialog: HTMLElement, option = NEXT_OPTION) =>
+    chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), option);
+
+  it('매핑을 다시 읽는 동안 옛 개수 대신 확인 중을 보이고 실행을 잠근다. 읽으면 새 개수를 보인다 (WD-1899)', async () => {
+    const { user, state, reread } = await renderStaleMapping();
+    const dialog = await openChangeDialog(user);
+    expect(dialog).toHaveTextContent('엔티티 2개 · 관계 1개 매핑이 삭제됩니다.');
+    state.mapping = spec([INCIDENT]);
+    state.gate = createGate();
+    reread();
+
+    expect(await within(dialog).findByTestId('ontology-change-checking')).toHaveTextContent(CHECKING);
+    expect(dialog).not.toHaveTextContent(OLD_COUNT);
+    // 보일 줄이 없으면 제목만 있는 빈 배너도 없다
+    expect(within(dialog).queryByTestId('ontology-change-warning')).not.toBeInTheDocument();
+    await chooseNext(user, dialog);
+    expect(submitButton(dialog)).toBeDisabled();
+
+    state.gate.release();
+    await waitFor(() => expect(dialog).toHaveTextContent('엔티티 1개 · 관계 0개 매핑이 삭제됩니다.'));
+    expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument();
+    expect(submitButton(dialog)).toBeEnabled();
+  });
+
+  it('매핑을 다시 읽지 못하면 옛 개수 대신 모른다고 알리고, 실행은 할 수 있다 (WD-1899)', async () => {
+    const { user, state, reread } = await renderStaleMapping();
+    const dialog = await openChangeDialog(user);
+    state.failing = true;
+    reread();
+
+    await waitFor(() => expect(within(dialog).getByTestId('ontology-change-warning')).toHaveTextContent(UNKNOWN));
+    expect(dialog).not.toHaveTextContent(OLD_COUNT);
+    expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument();
+    await chooseNext(user, dialog);
+    expect(submitButton(dialog)).toBeEnabled();
+  });
+
+  it('오프라인으로 멈추면 연결 안내를 보이고 실행을 잠그며, 연결되면 개수를 보인다 (WD-1899)', async () => {
+    const { user, reread } = await renderStaleMapping();
+    const dialog = await openChangeDialog(user);
+    await chooseNext(user, dialog);
+    try {
+      act(() => onlineManager.setOnline(false));
+      reread();
+      expect(await within(dialog).findByTestId('ontology-change-checking')).toHaveTextContent(
+        '인터넷 연결이 없어 기존 매핑을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.',
+      );
+      expect(dialog).not.toHaveTextContent(OLD_COUNT);
+      expect(submitButton(dialog)).toBeDisabled();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await waitFor(() => expect(dialog).toHaveTextContent('엔티티 2개 · 관계 1개 매핑이 삭제됩니다.'));
+    expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument();
+    expect(submitButton(dialog)).toBeEnabled();
+  });
+
+  it('편집이 있을 때 매핑을 확인하는 중이면 저장된 매핑도 지워진다는 것을 개수 없이 알린다 (WD-1899)', async () => {
+    const { user, state, reread } = await renderStaleMapping();
+    await addUnsavedEntity(user);
+    const dialog = await openChangeDialog(user);
+    state.gate = createGate();
+    reread();
+
+    await within(dialog).findByTestId('ontology-change-checking');
+    const warning = within(dialog).getByTestId('ontology-change-warning');
+    expect(warning).toHaveTextContent('저장된 매핑이 있으면 모두 삭제됩니다.');
+    expect(warning).toHaveTextContent('저장하지 않은 변경도 사라집니다.');
+    expect(warning).not.toHaveTextContent(OLD_COUNT);
+
+    state.gate.release();
+    await waitFor(() => expect(warning).toHaveTextContent('엔티티 2개 · 관계 1개 매핑이 삭제됩니다.'));
+    expect(warning).not.toHaveTextContent('저장된 매핑이 있으면');
+  });
+
+  it('온톨로지를 바꾼 직후 다시 열면 지워진 옛 매핑의 개수를 보이지 않는다 (WD-1899)', async () => {
+    const gate = createGate();
+    const { put, handlers } = changeFlow();
+    // 변경 뒤의 매핑 다시 읽기를 붙잡았다가 실패시킨다
+    const heldMapping = http.get(`${DS}/mapping`, async () => {
+      if (put.calls.length === 0) return HttpResponse.json(createMappingResponse());
+      await gate.promise;
+      return HttpResponse.json({ message: '서버 오류' }, { status: 500 });
+    });
+    const { user } = renderMapping({ handlers: [heldMapping, ...handlers] });
+    const dialog = await openChangeDialog(user);
+    await chooseNext(user, dialog);
+    await user.click(submitButton(dialog));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+
+    const reopened = await openChangeDialog(user);
+    expect(reopened).toHaveTextContent('현재: 건축물 대장');
+    expect(within(reopened).getByTestId('ontology-change-checking')).toHaveTextContent(CHECKING);
+    expect(reopened).not.toHaveTextContent(OLD_COUNT);
+
+    gate.release();
+    await waitFor(() => expect(within(reopened).getByTestId('ontology-change-warning')).toHaveTextContent(UNKNOWN));
+    expect(reopened).not.toHaveTextContent(OLD_COUNT);
+  });
 });
 
 const CONFLICT_TITLE = '다른 곳에서 매핑이 변경되었습니다';
@@ -2098,5 +2203,137 @@ describe('매핑 탭 — 화면이 모르는 변경을 덮어쓰지 않는다(WD
 
     await findToast('매핑을 초안으로 저장했습니다.');
     expect(bodyOf(put.calls, 0).expectedUpdatedAt).toBe(versionAt(900));
+  });
+});
+
+/** WD-1899: 매핑을 읽어 둔 화면 — state 를 바꾼 뒤 reread 로 다시 읽게 한다. failing 이면 500, gate 를 심으면 응답을 붙잡는다 */
+async function renderStaleMapping(opts: { canWrite?: boolean; status?: 'draft' | 'active' } = {}) {
+  const { canWrite, status = 'draft' } = opts;
+  const state: {
+    mapping: ReturnType<typeof createMappingResponse>;
+    failing: boolean;
+    calls: number;
+    gate?: ReturnType<typeof createGate>;
+  } = { mapping: createMappingResponse({ status }), failing: false, calls: 0 };
+  const view = renderMapping({
+    canWrite,
+    handlers: [
+      http.get(`${DS}/mapping`, async () => {
+        state.calls += 1;
+        await state.gate?.promise;
+        return state.failing
+          ? HttpResponse.json({ message: '서버 오류입니다' }, { status: 500 })
+          : HttpResponse.json(state.mapping);
+      }),
+    ],
+  });
+  await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent(status === 'active' ? '활성' : '초안'));
+  // 쓰기 권한이 늦게 와 버튼이 나중에 생긴다
+  if (canWrite !== false) await screen.findByTestId('mapping-activate-button');
+  else await screen.findByTestId('mapping-readonly-notice');
+  /** 다시 읽기를 시작한다 — 응답을 붙잡거나 오프라인이면 끝나지 않으므로 기다리지 않는다 */
+  const reread = () =>
+    act(() => {
+      void view.queryClient.invalidateQueries({ queryKey: MAPPING_KEY });
+    });
+  return { ...view, state, reread };
+}
+
+describe('매핑 탭 — 최신인지 모르는 매핑을 활성화하지 않는다(WD-1899)', () => {
+  const activateButton = () => screen.getByTestId('mapping-activate-button');
+  const banner = () => screen.queryByTestId('mapping-mismatch-banner');
+  const ACTIVATE_BLOCKED = '매핑을 다시 불러올 때까지 활성화할 수 없습니다.';
+
+  it('다시 읽는 동안 활성화할 수 없고 배너는 없으며, 읽으면 활성화할 수 있다', async () => {
+    const { state, reread } = await renderStaleMapping();
+    expect(activateButton()).toBeEnabled();
+    state.mapping = spec([INCIDENT]);
+    state.gate = createGate();
+    reread();
+    await waitFor(() => expect(activateButton()).toBeDisabled());
+    expect(banner()).not.toBeInTheDocument();
+    state.gate.release();
+    await waitFor(() => expect(activateButton()).toBeEnabled());
+    expect(summaryText()).toBe('엔티티 1개 · 관계 0개');
+  });
+
+  it('다시 읽기가 실패하면 까닭과 「다시 시도」를 보이고, 읽으면 풀린다', async () => {
+    const { user, state, reread } = await renderStaleMapping();
+    state.failing = true;
+    reread();
+    const shown = await screen.findByTestId('mapping-mismatch-banner');
+    expect(activateButton()).toBeDisabled();
+    expect(shown).toHaveTextContent('매핑을 다시 불러오지 못했습니다');
+    expect(shown).toHaveTextContent('서버 오류입니다');
+    expect(shown).toHaveTextContent('화면의 매핑이 최신이 아닐 수 있습니다');
+    expect(shown).toHaveTextContent(ACTIVATE_BLOCKED);
+    expect(shown).not.toHaveTextContent('저장하거나');
+
+    state.failing = false;
+    await user.click(within(shown).getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(banner()).not.toBeInTheDocument());
+    expect(activateButton()).toBeEnabled();
+  });
+
+  it('「다시 시도」가 또 실패하면 배너와 초점이 그대로다', async () => {
+    const { user, state, queryClient, reread } = await renderStaleMapping();
+    state.failing = true;
+    reread();
+    const retry = within(await screen.findByTestId('mapping-mismatch-banner')).getByRole('button', { name: '다시 시도' });
+    state.gate = createGate();
+    const before = state.calls;
+    await user.click(retry);
+    await waitFor(() => expect(state.calls).toBe(before + 1));
+    expect(banner()).toBeInTheDocument();
+    expect(activateButton()).toBeDisabled();
+    state.gate.release();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(banner()).toBeInTheDocument();
+    expect(retry).toHaveFocus();
+    expect(activateButton()).toBeDisabled();
+  });
+
+  it('오프라인으로 멈추면 까닭을 보이고, 연결되면 저절로 풀린다', async () => {
+    const { reread } = await renderStaleMapping();
+    try {
+      act(() => onlineManager.setOnline(false));
+      reread();
+      expect(await screen.findByTestId('mapping-mismatch-banner')).toHaveTextContent(
+        '인터넷 연결이 없어 매핑을 불러오지 못하고 있습니다',
+      );
+      expect(activateButton()).toBeDisabled();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await waitFor(() => expect(banner()).not.toBeInTheDocument());
+    expect(activateButton()).toBeEnabled();
+  });
+
+  it('활성 매핑이면 활성화 안내 줄 없이 배너만 보인다', async () => {
+    const { state, reread } = await renderStaleMapping({ status: 'active' });
+    state.failing = true;
+    reread();
+    const shown = await screen.findByTestId('mapping-mismatch-banner');
+    expect(shown).toHaveTextContent('화면의 매핑이 최신이 아닐 수 있습니다');
+    expect(shown).not.toHaveTextContent('활성화할 수 없습니다');
+    expect(shown).not.toHaveTextContent('저장할 수 없습니다');
+  });
+
+  it('조회 전용이어도 배너를 보이고 활성화 안내 줄은 없다', async () => {
+    const { state, reread } = await renderStaleMapping({ canWrite: false });
+    state.failing = true;
+    reread();
+    const shown = await screen.findByTestId('mapping-mismatch-banner');
+    expect(shown).toHaveTextContent('서버 오류입니다');
+    expect(shown).not.toHaveTextContent('활성화할 수 없습니다');
+  });
+
+  it('다시 읽기가 실패해도 편집한 초안은 저장할 수 있다', async () => {
+    const { user, state, reread } = await renderStaleMapping();
+    await addUnsavedEntity(user);
+    state.failing = true;
+    reread();
+    await screen.findByTestId('mapping-mismatch-banner');
+    expect(screen.getByTestId('mapping-save-button')).toBeEnabled();
   });
 });
