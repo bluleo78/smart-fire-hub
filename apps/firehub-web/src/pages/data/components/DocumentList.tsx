@@ -8,8 +8,9 @@ import type { DocumentFileResponse, DocumentStatus } from '../../../types/docume
 interface DocumentListProps {
   documents: DocumentFileResponse[];
   /** 문서 삭제. 미지정이면 삭제 열을 그리지 않는다 — 삭제는 dataset:write 라 조회 전용 사용자에겐 숨긴다 (WD-139). */
-  onDelete?: (documentId: number) => void;
-  deletingId?: number | null;
+  onDelete?: (document: DocumentFileResponse) => void;
+  /** 삭제 요청이 진행 중인 문서들 — 그 행의 삭제 버튼을 끈다 (WD-1898) */
+  deletingIds?: ReadonlySet<number>;
 }
 
 /** 상태 → 한글 라벨 + 배지 variant 매핑. */
@@ -28,7 +29,7 @@ function formatSize(bytes: number): string {
 }
 
 /** 문서 목록 테이블. 상태 배지·페이지/청크 수·삭제 버튼 제공. */
-export function DocumentList({ documents, onDelete, deletingId }: DocumentListProps) {
+export function DocumentList({ documents, onDelete, deletingIds }: DocumentListProps) {
   return (
     <Table>
       <TableHeader>
@@ -60,8 +61,8 @@ export function DocumentList({ documents, onDelete, deletingId }: DocumentListPr
                     size="icon"
                     variant="ghost"
                     aria-label={`${d.originalName} 삭제`}
-                    disabled={deletingId === d.id}
-                    onClick={() => onDelete(d.id)}
+                    disabled={deletingIds?.has(d.id)}
+                    onClick={() => onDelete(d)}
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>

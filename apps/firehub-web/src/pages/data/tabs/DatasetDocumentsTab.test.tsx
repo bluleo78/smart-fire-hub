@@ -53,6 +53,16 @@ function tabHandlers(opts: { documents?: DocumentFileResponse[]; bound?: boolean
   ];
 }
 
+/** 업로드 영역의 버튼 이름 — 안의 숨은 파일 입력을 찾을 때 쓴다 */
+const ZONE = '파일 업로드 영역, Enter 또는 Space로 파일 선택';
+
+/** 파일을 골라 「업로드」를 누른다 */
+async function uploadFile(user: ReturnType<typeof renderTab>['user'], name = 'manual.pdf') {
+  const area = await screen.findByRole('button', { name: ZONE });
+  await user.upload(area.querySelector('input[type="file"]') as HTMLInputElement, new File(['%PDF-1.4 test'], name, { type: 'application/pdf' }));
+  await user.click(screen.getByRole('button', { name: '업로드' }));
+}
+
 /** 응답을 붙잡았다가 실패로 돌려주는 조회 — 다시 읽는 중의 화면을 볼 때 쓴다 (WD-1886·WD-1897) */
 function gatedFailure(message: string, status = 500) {
   const gate = createGate();
@@ -80,13 +90,6 @@ function searchCapture(hits: unknown[] = []) {
 }
 
 describe('문서 탭 — 목록·업로드·삭제', () => {
-  /** 이미 있는 문서를 골라 「업로드」를 누른다 — 서버가 거절하는 경우를 볼 때 쓴다 */
-  async function uploadDuplicate(user: ReturnType<typeof renderTab>['user']) {
-    const zone = await screen.findByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' });
-    await user.upload(zone.querySelector('input[type="file"]') as HTMLInputElement, new File(['%PDF-1.4 test'], 'duplicate.pdf', { type: 'application/pdf' }));
-    await user.click(screen.getByRole('button', { name: '업로드' }));
-  }
-
   it('완료/실패 상태 배지를 표시하고 작업 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async () => {
     const docs = [
       createDocument({ id: 1, originalName: 'done.pdf', status: 'COMPLETED' }),
@@ -113,17 +116,17 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
     await waitFor(() => expect(upload.calls).toHaveLength(1));
     expect(upload.calls[0].url.pathname).toBe(API + '/datasets/1/documents');
     expect((upload.calls[0].body as FormData).get('file')).toBeInstanceOf(File);
-    expect(await screen.findByText('업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('「manual.pdf」 업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.')).toBeInTheDocument();
   });
 
   it('업로드 실패 시 백엔드 사유(ErrorResponse.message)를 토스트로 표시한다 (#284)', async () => {
     const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.json({ message: '이미 업로드된 동일 문서입니다.', errors: null }, { status: 409 }));
     const { user } = renderTab([upload.handler], { documents: [] });
-    await uploadDuplicate(user);
+    await uploadFile(user, 'duplicate.pdf');
 
     // 일반 메시지 대신 백엔드 구체적 사유가 표시되어야 한다
-    expect(await screen.findByText('이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
-    expect(screen.queryByText('업로드에 실패했습니다.')).not.toBeInTheDocument();
+    expect(await screen.findByText('「duplicate.pdf」 업로드에 실패했습니다 — 사유: 이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
+    expect(screen.queryByText('「duplicate.pdf」 업로드에 실패했습니다.')).not.toBeInTheDocument();
   });
 
   it('업로드가 실패하면 고른 파일이 남아 다시 누르면 같은 파일을 보내고, 성공하면 비운다 (WD-1901)', async () => {
@@ -132,10 +135,11 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
       fail ? HttpResponse.error() : HttpResponse.json(createDocuments(1)[0], { status: 202 }),
     );
     const { user } = renderTab([upload.handler], { documents: [] });
-    await uploadDuplicate(user);
+    await uploadFile(user, 'duplicate.pdf');
 
-    expect(await screen.findByText('업로드에 실패했습니다.')).toBeInTheDocument();
-    expect(screen.getByText(/duplicate\.pdf/)).toBeInTheDocument();
+    expect(await screen.findByText('「duplicate.pdf」 업로드에 실패했습니다.')).toBeInTheDocument();
+    // 알림에도 파일 이름이 있으므로(WD-1898) 업로드 영역에 남은 「이름 (크기)」만 찾는다
+    expect(screen.getByText(/^duplicate\.pdf \(/)).toBeInTheDocument();
     const button = screen.getByRole('button', { name: '업로드' });
     await waitFor(() => expect(button).toBeEnabled());
 
@@ -144,7 +148,7 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
     await waitFor(() => expect(upload.calls).toHaveLength(2));
     expect(((upload.calls[1].body as FormData).get('file') as File).name).toBe('duplicate.pdf');
     // 성공한 뒤에는 선택을 비운다
-    await waitFor(() => expect(screen.queryByText(/duplicate\.pdf/)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/^duplicate\.pdf \(/)).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: '업로드' })).toBeDisabled();
   });
 
@@ -168,13 +172,13 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
       permissions: DATASET_WRITE_PERMISSIONS,
       handlers: [upload.handler, ...datasetDetailHandlers(DATASET_ID, { detail: documentDataset }), ...tabHandlers()],
     });
-    await uploadDuplicate(user);
+    await uploadFile(user, 'duplicate.pdf');
     await waitFor(() => expect(upload.calls).toHaveLength(1));
 
     await user.click(screen.getByRole('tab', { name: '정보' }));
     await waitFor(() => expect(screen.queryByTestId('document-list-section')).not.toBeInTheDocument());
     gate.release();
-    expect(await screen.findByText('이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
+    expect(await screen.findByText('「duplicate.pdf」 업로드에 실패했습니다 — 사유: 이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
   });
 
   it('문서를 삭제하면 DELETE 가 호출된다', async () => {
@@ -198,8 +202,8 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
     const { user } = renderTab([del.handler], { documents: [createDocument({ id: 7, originalName: 'locked.pdf' })] });
     await user.click(await screen.findByRole('button', { name: 'locked.pdf 삭제' }));
 
-    expect(await screen.findByText('파이프라인에서 참조 중인 문서는 삭제할 수 없습니다.')).toBeInTheDocument();
-    expect(screen.queryByText('삭제에 실패했습니다.')).not.toBeInTheDocument();
+    expect(await screen.findByText('「locked.pdf」 문서 삭제에 실패했습니다 — 사유: 파이프라인에서 참조 중인 문서는 삭제할 수 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('「locked.pdf」 문서 삭제에 실패했습니다.')).not.toBeInTheDocument();
   });
 
   it('업로드존 안내 문구가 PDF/Word/텍스트 문서로 표시되고 키보드 접근성 속성을 갖는다 (#283·#290)', async () => {
@@ -220,6 +224,225 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
     expect(empty.querySelector('svg')).not.toBeNull();
     expect(screen.getByText('업로드된 문서가 없습니다')).toBeInTheDocument();
     expect(screen.getByText('위의 업로드 영역에서 PDF, Word, 텍스트 파일을 추가하세요')).toBeInTheDocument();
+  });
+});
+
+describe('문서 탭 — 진행 중 잠금과 이름 든 알림 (WD-1898)', () => {
+  const zone = () => screen.getByRole('button', { name: ZONE });
+  const deleteButton = (name: string) => screen.getByRole('button', { name: name + ' 삭제' });
+
+  /** 상세 화면의 문서 탭을 올린다 — 탭을 떠났다가 다시 여는 시험용 */
+  function renderDocumentsDetail(handlers: RequestHandler[], documents = createDocuments(2)) {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const view = renderDatasetDetail(DATASET_ID, {
+      path: '/data/datasets/1?tab=documents',
+      permissions: DATASET_WRITE_PERMISSIONS,
+      handlers: [...handlers, ...datasetDetailHandlers(DATASET_ID, { detail: documentDataset }), ...tabHandlers({ documents })],
+    });
+    const leaveTab = async () => {
+      await view.user.click(screen.getByRole('tab', { name: '정보' }));
+      await waitFor(() => expect(screen.queryByTestId('document-list-section')).not.toBeInTheDocument());
+    };
+    const returnTab = async () => {
+      await view.user.click(screen.getByRole('tab', { name: '문서' }));
+      await screen.findByTestId('document-list-section');
+    };
+    return { ...view, leaveTab, returnTab };
+  }
+
+  /** 붙잡았다가 주어진 응답을 돌려주는 요청 */
+  function gatedRequest(method: string, path: string, response: () => Response) {
+    const gate = createGate();
+    const request = captureRequests(method, path, async () => {
+      await gate.promise;
+      return response();
+    });
+    return { ...request, gate };
+  }
+
+  const accepted = () => HttpResponse.json(createDocuments(1)[0], { status: 202 });
+  const noContent = () => new HttpResponse(null, { status: 204 });
+  const failure = (message?: string, status = 500) => () => HttpResponse.json(message ? { message } : {}, { status });
+
+  it('업로드 중에 탭을 떠났다 돌아와도 끝날 때까지 다시 올릴 수 없다 (WD-1898)', async () => {
+    const upload = gatedRequest('post', '/datasets/1/documents', accepted);
+    const { user, leaveTab, returnTab } = renderDocumentsDetail([upload.handler]);
+    await uploadFile(user);
+    await waitFor(() => expect(upload.calls).toHaveLength(1));
+    await leaveTab();
+    await returnTab();
+
+    expect(await screen.findByRole('button', { name: '업로드 중...' })).toBeDisabled();
+    expect(zone()).toHaveAttribute('tabindex', '-1');
+    upload.gate.release();
+    expect(await screen.findByRole('button', { name: '업로드' })).toBeInTheDocument();
+    expect(zone()).toHaveAttribute('tabindex', '0');
+    expect(upload.calls).toHaveLength(1);
+  });
+
+  it('다른 데이터셋의 업로드는 이 데이터셋의 업로드를 잠그지 않는다 (WD-1898)', async () => {
+    const OTHER_ID = 2;
+    const first = gatedRequest('post', '/datasets/1/documents', accepted);
+    const second = captureRequests('post', '/datasets/2/documents', accepted);
+    const { user } = renderDatasetDetail(OTHER_ID, {
+      path: '/data/datasets/2?tab=documents',
+      permissions: DATASET_WRITE_PERMISSIONS,
+      handlers: [
+        first.handler,
+        second.handler,
+        http.get(API + '/datasets/2/documents', () => HttpResponse.json([])),
+        http.get(API + '/datasets/2/ontology', () => HttpResponse.json(createBinding(1))),
+        http.get(API + '/datasets/2/mapping', () => HttpResponse.json({ message: '매핑이 없습니다' }, { status: 404 })),
+        ...datasetDetailHandlers(OTHER_ID, { detail: { ...documentDataset, id: OTHER_ID } }),
+        ...datasetDetailHandlers(DATASET_ID, { detail: documentDataset }),
+        ...tabHandlers(),
+      ],
+    });
+    // 탭은 데이터셋마다 새로 마운트되지만(key={datasetId}) 데이터셋 1 의 업로드는 mutation 캐시에 남는다 — 그것이 데이터셋 2 를 잠그지 않는지 본다
+    await screen.findByTestId('documents-empty-state');
+    leaveTo('/data/datasets/1?tab=documents');
+    await screen.findByRole('cell', { name: 'document_1.pdf' });
+    await uploadFile(user);
+    await screen.findByRole('button', { name: '업로드 중...' });
+
+    leaveTo('/data/datasets/2?tab=documents');
+    await screen.findByTestId('documents-empty-state');
+    expect(screen.queryByRole('button', { name: '업로드 중...' })).not.toBeInTheDocument();
+    expect(zone()).toHaveAttribute('tabindex', '0');
+    await uploadFile(user, 'other.pdf');
+    await waitFor(() => expect(second.calls).toHaveLength(1));
+    first.gate.release();
+    expect(await screen.findByText('「manual.pdf」 업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.')).toBeInTheDocument();
+  });
+
+  it('여러 문서를 잇달아 삭제하면 처리 중인 문서의 삭제 버튼이 모두 꺼지고, 실패한 것만 다시 켜진다 (WD-1898)', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const first = gatedRequest('delete', '/datasets/1/documents/1', failure());
+    const second = gatedRequest('delete', '/datasets/1/documents/2', noContent);
+    const { user } = renderTab([first.handler, second.handler], { documents: createDocuments(2), permissions: DATASET_WRITE_PERMISSIONS });
+    await user.click(await screen.findByRole('button', { name: 'document_1.pdf 삭제' }));
+    await user.click(deleteButton('document_2.pdf'));
+
+    await waitFor(() => expect(deleteButton('document_2.pdf')).toBeDisabled());
+    expect(deleteButton('document_1.pdf')).toBeDisabled();
+    first.gate.release();
+    await waitFor(() => expect(deleteButton('document_1.pdf')).toBeEnabled());
+    expect(deleteButton('document_2.pdf')).toBeDisabled();
+    second.gate.release();
+    expect(await screen.findByText('「document_2.pdf」 문서를 삭제했습니다.')).toBeInTheDocument();
+  });
+
+  it('삭제 중에 탭을 떠났다 돌아와도 그 문서의 삭제 버튼은 꺼져 있다 (WD-1898)', async () => {
+    const del = gatedRequest('delete', '/datasets/1/documents/1', noContent);
+    const { user, leaveTab, returnTab } = renderDocumentsDetail([del.handler]);
+    await user.click(await screen.findByRole('button', { name: 'document_1.pdf 삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    await leaveTab();
+    await returnTab();
+
+    expect(await screen.findByRole('button', { name: 'document_1.pdf 삭제' })).toBeDisabled();
+    expect(deleteButton('document_2.pdf')).toBeEnabled();
+    del.gate.release();
+    expect(await screen.findByText('「document_1.pdf」 문서를 삭제했습니다.')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['삭제 뒤의 재조회', false],
+    ['삭제 전에 시작한 재조회', true],
+  ])('삭제한 문서는 목록을 다시 받기 전에도 사라진다 — %s가 끝나지 않을 때 (WD-1898)', async (_name, refetchFirst) => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const gate = createGate();
+    let hold = false;
+    const list = captureRequests('get', '/datasets/1/documents', async () => {
+      if (hold) await gate.promise;
+      return HttpResponse.json(createDocuments(2));
+    });
+    const del = captureRequests('delete', '/datasets/1/documents/1', noContent);
+    const { user, queryClient } = renderTab([list.handler, del.handler], { permissions: DATASET_WRITE_PERMISSIONS });
+    await screen.findByRole('cell', { name: 'document_1.pdf' });
+    hold = true;
+    if (refetchFirst) {
+      act(() => void queryClient.invalidateQueries({ queryKey: ['datasets', DATASET_ID, 'documents'] }));
+      await waitFor(() => expect(list.calls).toHaveLength(2));
+    }
+    await user.click(deleteButton('document_1.pdf'));
+
+    await waitFor(() => expect(screen.queryByRole('cell', { name: 'document_1.pdf' })).not.toBeInTheDocument());
+    expect(screen.getByRole('cell', { name: 'document_2.pdf' })).toBeInTheDocument();
+    gate.release();
+  });
+
+  it('떠난 뒤 삭제가 끝나면, 삭제 전에 출발한 목록 응답이 늦게 와도 지운 문서가 되살아나지 않는다 (WD-1898)', async () => {
+    const oldResponse = createGate();
+    const nextResponse = createGate();
+    // 첫 조회는 바로, 삭제 전 재조회와 돌아온 뒤의 재조회는 각각 붙잡는다 — 모두 삭제 전 목록을 돌려준다
+    const list = captureRequests('get', '/datasets/1/documents', async () => {
+      if (list.calls.length === 2) await oldResponse.promise;
+      if (list.calls.length > 2) await nextResponse.promise;
+      return HttpResponse.json(createDocuments(2));
+    });
+    const del = gatedRequest('delete', '/datasets/1/documents/1', noContent);
+    const { user, queryClient, leaveTab, returnTab } = renderDocumentsDetail([list.handler, del.handler]);
+    const queryKey = ['datasets', DATASET_ID, 'documents'];
+    await screen.findByRole('cell', { name: 'document_1.pdf' });
+    act(() => void queryClient.invalidateQueries({ queryKey }));
+    await waitFor(() => expect(list.calls).toHaveLength(2));
+    await user.click(deleteButton('document_1.pdf'));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    await leaveTab();
+    del.gate.release();
+    await screen.findByText('「document_1.pdf」 문서를 삭제했습니다.');
+    oldResponse.release();
+    await waitFor(() => expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe('idle'));
+    await returnTab();
+
+    // 돌아온 뒤의 재조회가 끝나기 전에도 캐시에 지운 문서가 없어야 한다
+    expect(screen.getByRole('cell', { name: 'document_2.pdf' })).toBeInTheDocument();
+    expect(screen.queryByRole('cell', { name: 'document_1.pdf' })).not.toBeInTheDocument();
+    nextResponse.release();
+  });
+
+  it('삭제하는 중에 탭을 떠나도 실패한 파일과 사유를 알린다 (WD-1898)', async () => {
+    const del = gatedRequest('delete', '/datasets/1/documents/1', failure('파이프라인에서 참조 중인 문서는 삭제할 수 없습니다.', 409));
+    const { user, leaveTab } = renderDocumentsDetail([del.handler]);
+    await user.click(await screen.findByRole('button', { name: 'document_1.pdf 삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    await leaveTab();
+    del.gate.release();
+
+    expect(await screen.findByText('「document_1.pdf」 문서 삭제에 실패했습니다 — 사유: 파이프라인에서 참조 중인 문서는 삭제할 수 없습니다.')).toBeInTheDocument();
+  });
+
+  it('서버가 사유를 주지 않은 업로드·삭제 실패도 파일 이름을 알린다 (WD-1898)', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const upload = captureRequests('post', '/datasets/1/documents', failure());
+    const del = captureRequests('delete', '/datasets/1/documents/1', failure());
+    const { user } = renderTab([upload.handler, del.handler], { permissions: DATASET_WRITE_PERMISSIONS });
+    await uploadFile(user);
+    expect(await screen.findByText('「manual.pdf」 업로드에 실패했습니다.')).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'document_1.pdf 삭제' }));
+    expect(await screen.findByText('「document_1.pdf」 문서 삭제에 실패했습니다.')).toBeInTheDocument();
+  });
+
+  it('인터넷 연결이 없으면 업로드·삭제는 멈추지 않고 바로 실패해 잠기지 않는다 (WD-1898)', async () => {
+    const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.error());
+    const del = captureRequests('delete', '/datasets/1/documents/1', () => HttpResponse.error());
+    const { user, queryClient } = renderDocumentsDetail([upload.handler, del.handler]);
+    // 시험용 클라이언트는 mutation 이 networkMode 'always' 라 문제가 드러나지 않는다 — 앱처럼 기본값으로 되돌린다
+    queryClient.setDefaultOptions({ ...queryClient.getDefaultOptions(), mutations: undefined });
+    await screen.findByRole('cell', { name: 'document_1.pdf' });
+    act(() => onlineManager.setOnline(false));
+    await uploadFile(user);
+    expect(await screen.findByText('「manual.pdf」 업로드에 실패했습니다.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '업로드' })).toBeInTheDocument();
+    await user.click(deleteButton('document_1.pdf'));
+    expect(await screen.findByText('「document_1.pdf」 문서 삭제에 실패했습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(deleteButton('document_1.pdf')).toBeEnabled());
+    expect(queryClient.isMutating()).toBe(0);
+
+    // 연결돼도 잊고 있던 요청이 뒤늦게 나가지 않는다
+    act(() => onlineManager.setOnline(true));
+    await expectNoRequest(() => [...upload.calls.slice(1), ...del.calls.slice(1)]);
   });
 });
 
