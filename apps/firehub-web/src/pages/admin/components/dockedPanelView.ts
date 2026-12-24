@@ -26,6 +26,11 @@ export function dockedPanelWidth(container: HTMLElement | null): number {
   return docked < 1 ? 0 : docked;
 }
 
+/** 상자의 네 변(화면 좌표) */
+type Box = { x1: number; x2: number; y1: number; y2: number };
+/** 상자를 잴 수 있는 요소 — 묶음과 노드 하나를 함께 받는다 */
+type Measurable = Pick<cytoscape.NodeSingular, 'boundingBox' | 'renderedBoundingBox'>;
+
 /**
  * 화면 좌표 구간 [lo, hi] 를 [padding, size−padding] 안에 넣는 최소 이동량(이미 안이면 0).
  * 구간이 그 자리보다 길면 다 넣을 수 없으므로 가운데에 둔다.
@@ -38,9 +43,33 @@ function shiftInto(lo: number, hi: number, size: number, padding: number): numbe
 }
 
 /**
+ * 화면에 놓인 target 을 보이게 할 이동량 — 축마다 상자가 보이는 구간 [edge, 크기−edge] 안이면 0, 아니면 여백 안으로 최소한만 옮긴다.
+ * 캔버스보다 넓게 벌어진 관계는 다 보일 수 없고, 가운데에 두면 양 끝 타입이 모두 화면 밖에 남는다(WD-1829 리뷰 후속).
+ * 그때는 한쪽 끝 타입에 맞춘다 — 덜 움직이는 쪽을 골라 보던 화면을 지킨다. 두 축 모두 같은 끝에 맞춰야 그 타입이 온전히 보인다.
+ */
+function shiftToShow(
+  target: cytoscape.CollectionReturnValue,
+  toScreen: (ele: Measurable) => Box,
+  size: { w: number; h: number },
+  padding: number,
+  edge: number,
+): cytoscape.Position {
+  const axis = (lo: number, hi: number, length: number) =>
+    lo >= edge && hi <= length - edge ? 0 : shiftInto(lo, hi, length, padding);
+  const whole = toScreen(target);
+  const shifts = target.nodes().map((node) => {
+    const end = toScreen(node);
+    const h = whole.x2 - whole.x1 > size.w ? end : whole;
+    const v = whole.y2 - whole.y1 > size.h ? end : whole;
+    return { x: axis(h.x1, h.x2, size.w), y: axis(v.y1, v.y2, size.h) };
+  });
+  return shifts.reduce((a, b) => (Math.abs(b.x) + Math.abs(b.y) < Math.abs(a.x) + Math.abs(a.y) ? b : a));
+}
+
+/**
  * eles 를 가운데에 맞추되, 패널 때문에 좁아졌다는 이유로는 READABLE_ZOOM 아래로 줄이지 않는다.
  * 패널이 없는 폭(현재 폭 + docked)에서도 더 작던 그래프는 그 배율이 한계다(더 작아지지 않게).
- * 한계 때문에 다 들어오지 않으면 고른 대상 target(타입, 또는 관계와 그 양 끝)이 보이도록 가로로만 민다.
+ * 한계 때문에 다 들어오지 않으면 고른 대상 target(타입, 또는 관계와 그 양 끝)이 보이도록 가로로만 민다(세로는 늘 다 들어온다).
  * 전제: target 은 필터로 숨지 않은(eles 에 든) 요소다 — 숨은 요소를 넘기면 빈 곳 쪽으로 밀 수 있어, 호출부는 null 을 넘긴다.
  * eles 가 비었거나 캔버스 폭이 0(숨김)이면 배율을 낼 수 없으므로 호출부가 부르지 않는다.
  */
@@ -49,7 +78,7 @@ export function fitBesidePanel(
   eles: cytoscape.CollectionReturnValue,
   padding: number,
   docked: number,
-  target: cytoscape.CollectionReturnValue | cytoscape.NodeSingular | null,
+  target: cytoscape.CollectionReturnValue | null,
 ): void {
   cy.stop(true); // 진행 중인 이동 애니메이션이 맞춘 화면을 덮어쓰지 않게 멈춘다
   const box = eles.boundingBox();
@@ -60,27 +89,28 @@ export function fitBesidePanel(
   const zoom = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), fitted(width), floor));
   const pan = { x: (width - zoom * (box.x1 + box.x2)) / 2, y: (height - zoom * (box.y1 + box.y2)) / 2 };
   if (target) {
-    const goal = target.boundingBox();
-    pan.x += shiftInto(zoom * goal.x1 + pan.x, zoom * goal.x2 + pan.x, width, padding);
+    const toScreen = (ele: Measurable): Box => {
+      const { x1, x2, y1, y2 } = ele.boundingBox();
+      return { x1: zoom * x1 + pan.x, x2: zoom * x2 + pan.x, y1: zoom * y1 + pan.y, y2: zoom * y2 + pan.y };
+    };
+    pan.x += shiftToShow(target, toScreen, { w: width, h: height }, padding, padding).x;
   }
   cy.viewport({ zoom, pan });
 }
 
 /**
  * target(타입, 또는 관계와 그 양 끝)이 캔버스를 벗어난 축만 여백 안으로 들어올 만큼 옮긴다. 배율은 그대로 둔다.
+ * 캔버스보다 넓게 벌어진 관계는 가까운 한쪽 끝 타입을 보이게 한다(shiftToShow).
  * 옮기면 이동이 끝났을 때의 pan 을, 옮길 필요가 없으면 null 을 돌려준다(panAboveSheet 와 같은 약속).
  */
 export function panIntoView(
   cy: cytoscape.Core,
-  target: cytoscape.CollectionReturnValue | cytoscape.NodeSingular,
+  target: cytoscape.CollectionReturnValue,
   padding: number,
 ): cytoscape.Position | null {
   cy.stop(true); // 다른 이동이 진행 중이면 멈춘 자리에서 다시 잰다
-  const box = target.renderedBoundingBox();
-  const shift = (lo: number, hi: number, size: number) =>
-    lo >= 0 && hi <= size ? 0 : shiftInto(lo, hi, size, padding);
-  const dx = shift(box.x1, box.x2, cy.width());
-  const dy = shift(box.y1, box.y2, cy.height());
+  const size = { w: cy.width(), h: cy.height() };
+  const { x: dx, y: dy } = shiftToShow(target, (ele) => ele.renderedBoundingBox(), size, padding, 0);
   if (dx === 0 && dy === 0) return null;
   const { x, y } = cy.pan();
   cy.animate({ panBy: { x: dx, y: dy } }, { duration: 300 });

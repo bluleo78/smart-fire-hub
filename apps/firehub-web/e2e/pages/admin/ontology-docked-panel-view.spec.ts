@@ -81,6 +81,14 @@ async function settle(page: Page) {
     .toBe(true);
 }
 
+/** 저절로 옮기는 이동이 시작된 때까지 기다린다. */
+const waitMoving = (page: Page) =>
+  page.waitForFunction(
+    () => (window as unknown as { __ontologySchemaCy: { animated(): boolean } }).__ontologySchemaCy.animated(),
+    undefined,
+    { polling: 'raf' },
+  );
+
 /** 노드 상자(라벨 포함)가 캔버스를 벗어난 길이(px) — 0 이하면 다 보인다. 타입을 안 주면 보이는 요소 전체. */
 const overflow = (page: Page, type?: string) =>
   page.evaluate((label) => {
@@ -362,17 +370,186 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
 
     await page.getByTestId(`outline-entity-${idOf(RIGHTMOST)}`).click();
     await page.mouse.move(box.x + box.width / 2, box.y + 10); // 타입이 없는 위쪽 빈 곳
-    await page.waitForFunction(
-      () => (window as unknown as { __ontologySchemaCy: { animated(): boolean } }).__ontologySchemaCy.animated(),
-      undefined,
-      { polling: 'raf' },
-    );
+    await waitMoving(page);
     await page.mouse.down();
     const stopped = await view(page);
     await page.waitForTimeout(400);
     expectSameView(await view(page), stopped);
     await page.mouse.up();
   });
+
+  /** 캔버스의 타입을 누른 것과 같게 고른다. 목록에 초점을 주면 스크롤이 나 cytoscape 가 250ms 동안 휠을 무시하므로 쓰지 않는다. */
+  const tapType = (page: Page, type: string) =>
+    page.evaluate((label) => {
+      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
+        .nodes(`[label = "${label}"]`)
+        .emit('tap');
+    }, type);
+
+  /** 상세를 연 채 화면 밖의 오른쪽 끝 타입을 골라, 그쪽으로 옮기는 이동이 막 시작된 때까지 기다린다. 마우스는 빈 곳에 둔다. */
+  async function startReveal(page: Page) {
+    await openModel(page, 1280, 800);
+    await pick(page, LEFTMOST);
+    const box = (await page.getByTestId('schema-graph').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 10); // 타입이 없는 위쪽 빈 곳
+    await tapType(page, RIGHTMOST);
+    await waitMoving(page);
+  }
+
+  test('읽기 모드: 옮기는 도중에 누르면 멈추고, 그대로 떼면 마저 옮긴다', async ({ authenticatedPage: page }) => {
+    await startReveal(page);
+    await page.mouse.down();
+    const stopped = await view(page);
+    await page.waitForTimeout(400);
+    expectSameView(await view(page), stopped);
+    expect(await overflow(page, RIGHTMOST)).toBeGreaterThan(0.5);
+
+    // 캔버스를 누른 손가락이 남은 채 다른 손가락만 떼면 아직 누르고 있는 것이다
+    await page.evaluate(() => {
+      const target = document.querySelector('[data-testid="schema-graph"] canvas')!;
+      window.dispatchEvent(new TouchEvent('touchend', { touches: [new Touch({ identifier: 1, target })] }));
+    });
+    await page.waitForTimeout(500);
+    expectSameView(await view(page), stopped);
+
+    await page.mouse.up();
+    await expectInside(page, RIGHTMOST);
+  });
+
+  test('읽기 모드: 옮기는 도중에 휠을 옆으로만 굴리면 확대되지 않으므로 이동을 마저 한다', async ({
+    authenticatedPage: page,
+  }) => {
+    await startReveal(page);
+    const { zoom } = await view(page);
+    await page.mouse.wheel(80, 0);
+    await expectInside(page, RIGHTMOST);
+    expect((await view(page)).zoom).toBeCloseTo(zoom, 6);
+  });
+
+  test('수정 모드: 앞선 이동이 끝나기 전에 다른 타입을 골라도 그 타입이 보인다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1280, 800);
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
+    await settle(page);
+    await page.getByTestId(`outline-entity-${idOf(RIGHTMOST)}`).click();
+    await waitMoving(page);
+    await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
+    await settle(page);
+    await expectInside(page, LEFTMOST);
+  });
+
+  test('수정 모드: 타입을 두 번 눌러 연 이름 입력 중에 확대하면, 입력을 닫아도 그 화면이 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openModel(page, 1280, 800);
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
+    await settle(page);
+    const at = await evalCy<{ x: number; y: number }>(page, (cy) => {
+      const rect = cy.container().getBoundingClientRect();
+      const pos = cy.nodes('[label = "Building"]').renderedPosition();
+      return { x: rect.left + pos.x, y: rect.top + pos.y };
+    });
+    await page.mouse.dblclick(at.x, at.y);
+    await expect(page.getByTestId('canvas-rename-input')).toBeVisible();
+    // 입력이 떠 있는 채 화면을 움직여 그 타입이 잘리게 한다(휠 확대와 같은 결과를 한 번에 만든다)
+    await panBy(page, -150, 0);
+    const own = await view(page);
+    expect(await overflow(page, LEFTMOST)).toBeGreaterThan(0.5);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('canvas-rename-input')).toHaveCount(0);
+    await page.waitForTimeout(700);
+    expectSameView(await view(page), own);
+  });
+
+  test('수정 모드: 이동을 끊고 연 이름 입력 중에 확대하면, 입력을 닫아도 그 화면이 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openModel(page, 1280, 800);
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
+    await settle(page);
+    const box = (await page.getByTestId('schema-graph').boundingBox())!;
+    await page.getByTestId(`outline-entity-${idOf(RIGHTMOST)}`).click();
+    await page.mouse.move(box.x + box.width / 2, box.y + 10); // 타입이 없는 위쪽 빈 곳
+    await waitMoving(page);
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + 10);
+    await expect(page.getByTestId('canvas-create-input')).toBeVisible();
+    await page.waitForTimeout(500); // 손을 뗀 뒤의 이동 예약이 지나가게
+
+    const start = await view(page);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height - 20);
+    await page.mouse.wheel(0, -100);
+    await expect.poll(async () => (await view(page)).zoom).toBeGreaterThan(start.zoom);
+    const zoomed = await view(page);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('canvas-create-input')).toHaveCount(0);
+    await page.waitForTimeout(700);
+    expectSameView(await view(page), zoomed);
+  });
+
+  test('읽기 모드: 옮기는 도중에 끌거나 휠로 확대하면 그 화면이 남고, 닫아도 그대로다', async ({
+    authenticatedPage: page,
+  }) => {
+    await startReveal(page);
+    const start = await view(page);
+    await page.mouse.wheel(0, -100);
+    await expect.poll(async () => (await view(page)).zoom).toBeGreaterThan(start.zoom);
+    const zoomed = await view(page);
+    await page.waitForTimeout(400);
+    expectSameView(await view(page), zoomed);
+
+    // 왼쪽 끝 타입을 화면 밖에 두고, 그쪽으로 옮기는 도중에 끈다
+    await panBy(page, -400, 0);
+    await tapType(page, LEFTMOST);
+    await waitMoving(page);
+    const box = (await page.getByTestId('schema-graph').boundingBox())!;
+    await page.mouse.down();
+    const held = await view(page);
+    await page.mouse.move(box.x + box.width / 2 - 60, box.y + 40, { steps: 4 });
+    await page.mouse.up();
+    const dragged = await view(page);
+    expect(dragged.x).toBeLessThan(held.x - 30);
+    await page.waitForTimeout(700);
+    expectSameView(await view(page), dragged);
+
+    await closePanel(page);
+    expectSameView(await view(page), dragged);
+  });
+
+  for (const drag of [false, true]) {
+    test(`수정 모드: 누르고 있는 동안 고른 타입은 손을 뗄 때 ${drag ? '화면을 끌었으면 옮기지 않는다' : '보이게 옮긴다'}`, async ({
+      authenticatedPage: page,
+    }) => {
+      await openModel(page, 1280, 800);
+      await page.getByRole('button', { name: '수정 모드' }).click();
+      await expect(page.getByTestId('model-inspector')).toBeVisible();
+      await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
+      await settle(page);
+      const box = (await page.getByTestId('schema-graph').boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + 10); // 타입이 없는 위쪽 빈 곳
+      await page.mouse.down();
+      const pressed = await view(page);
+      // 마우스를 누른 채 목록에서 고른다(키보드·다른 손가락) — 옮기기 예약(300ms)이 지나도 화면은 그대로다
+      await page.getByTestId(`outline-entity-${idOf(RIGHTMOST)}`).evaluate((el) => (el as HTMLElement).click());
+      await page.waitForTimeout(500);
+      expectSameView(await view(page), pressed);
+
+      if (drag) await page.mouse.move(box.x + box.width / 2 + 40, box.y + 30, { steps: 4 });
+      await page.mouse.up();
+      if (!drag) {
+        await expectInside(page, RIGHTMOST);
+        return;
+      }
+      const dragged = await view(page);
+      expect(dragged.x).toBeGreaterThan(pressed.x);
+      await page.waitForTimeout(700);
+      expectSameView(await view(page), dragged);
+    });
+  }
 
   test('움직여 둔 화면에서 수정 모드에 들어가면 배율을 지키고, 고른 타입이 가려질 때만 옮기며, 나오면 움직여 둔 화면이다', async ({
     authenticatedPage: page,
