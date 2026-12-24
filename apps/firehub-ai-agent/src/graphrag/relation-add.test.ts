@@ -223,8 +223,9 @@ describe('addRelation', () => {
   it('온톨로지에 없는 관계 타입은 그래프를 건드리기 전에 거부한다(#319)', async () => {
     mockGraph(endpoints('Incident', 'Cause'));
 
-    await expect(addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, INCIDENT_KEY, 'NOT_IN_ONTOLOGY', CAUSE_KEY, [18]))
-      .rejects.toThrow(OntologyConformanceError);
+    const rejected = addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, INCIDENT_KEY, 'NOT_IN_ONTOLOGY', CAUSE_KEY, [18]);
+    await expect(rejected).rejects.toThrow(OntologyConformanceError);
+    await expect(rejected).rejects.toThrow(/거부로 정리해 주세요\.$/); // 사유 끝의 거부 안내(WD-1814)
     expect(runMock).not.toHaveBeenCalled(); // 세션 조회조차 하지 않는다.
   });
 
@@ -233,7 +234,7 @@ describe('addRelation', () => {
     mockGraph(endpoints('Building', 'Cause'));
 
     await expect(addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, '2:본관', 'CAUSED_BY', CAUSE_KEY, [18]))
-      .rejects.toThrow(/Building -CAUSED_BY-> Cause/);
+      .rejects.toThrow(/Building -CAUSED_BY-> Cause.*거부로 정리해 주세요\.$/); // 끝의 거부 안내는 WD-1814
     expect(runMock.mock.calls.some(([cypher]) => cypher.includes('MERGE'))).toBe(false);
   });
 

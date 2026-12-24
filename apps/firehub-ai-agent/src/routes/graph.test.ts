@@ -707,3 +707,21 @@ describe('대상 노드 부재 409 의 code (WD-1695)', () => {
     expect(res.body.message).toBe('병합할 엔티티가 그래프에 없습니다');
   });
 });
+
+// WD-1814: 온톨로지 위반 거절에도 code 를 붙인다 — api 가 이 code 로 목록 「처리 불가」와 같은 사유를 다시 만든다.
+describe('온톨로지 위반 409 의 code (WD-1814)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('add-relation 의 온톨로지 위반은 ONTOLOGY_CONFORMANCE code 를 싣는다', async () => {
+    addRelationMock.mockRejectedValueOnce(new OntologyConformanceError('온톨로지가 허용하지 않는 관계'));
+    const res = await request(app)
+      .post('/agent/graph/add-relation')
+      .set(authHeader)
+      .send({ subjectKey: '1:a', relType: 'CAUSES', objectKey: '2:b', datasetId: 900 });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: 'graph mutation rejected', message: '온톨로지가 허용하지 않는 관계', code: 'ONTOLOGY_CONFORMANCE',
+    });
+  });
+});
