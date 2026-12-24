@@ -1823,7 +1823,7 @@ describe('데이터셋 상세 — 필드 순서를 바꾼 뒤 설명 저장 (WD-
     // 재조회가 끝나 화면이 서버 값으로 바뀌어도 순서는 그대로다
     refetchGate.release();
     await expectQueriesSettled(queryClient);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'title 위로 이동' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'title 위로 이동' })).not.toHaveAttribute('aria-disabled'));
     expect(shownOrder()).toEqual(['body', 'title']);
   });
 

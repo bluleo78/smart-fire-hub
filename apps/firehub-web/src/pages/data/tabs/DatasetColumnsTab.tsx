@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import React, { lazy, Suspense } from 'react';
 
+import { PendingButton } from '../../../components/PendingButton';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -112,6 +113,20 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
     expandedColumn,
     !!expandedColumn && statsMap.has(expandedColumn.columnName),
   );
+
+  // 마지막으로 누른 이동 버튼 — React 는 옮긴 행의 초점을 되돌리지만 스크롤은 그대로 두어, 여러 번 옮기면 초점 있는 버튼이
+  // 화면 밖으로 나간다. 순서가 바뀐 커밋 뒤에 초점이 아직 그 버튼에 있을 때만 화면 안으로 옮긴다.
+  // 이동 버튼의 scroll-mt-16 은 본문 맨 위에 고정된 AI 상태 칩에 버튼이 가리지 않게 하는 여백이다 (WD-1853)
+  const lastMoveButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const columnOrderKey = localColumns.map((c) => c.id).join(',');
+  React.useLayoutEffect(() => {
+    const button = lastMoveButtonRef.current;
+    if (button && button === document.activeElement) button.scrollIntoView({ block: 'nearest' });
+  }, [columnOrderKey]);
+  const handleMove = (event: React.MouseEvent<HTMLButtonElement>, index: number, direction: 'up' | 'down') => {
+    lastMoveButtonRef.current = event.currentTarget;
+    handlers.moveColumn(index, direction);
+  };
 
   // (#91) 100% NULL인 컬럼 수를 집계 — 헤더에 "값이 모두 비어 있는 필드 N개" 보조 메트릭으로 노출하고, 행도 시각 강조한다.
   // (WD-1084) 경고 문구가 h2 접근 이름(「필드 목록 (N개)」)에 섞이지 않도록 h2 밖 형제 요소로 두고, '이상'이라는 모호한 말 대신 뜻을 풀어 쓴다.
@@ -273,31 +288,35 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
                       {/* 행 액션 아이콘 — 스크린리더와 마우스 사용자를 위해 aria-label과 시각적 Tooltip을 함께 제공 */}
                       <TooltipProvider>
                         <div className="flex items-center gap-0.5">
+                          {/* 저장 중·끝에서도 disabled 로 끄지 않는다 — 누른 버튼의 초점이 body 로 떨어진다. 끝에 닿았을 때 반대쪽
+                              버튼으로 초점을 옮기지도 않는다 — Enter 를 한 번 더 누르면 방금 옮긴 것이 되돌아간다 (WD-1853) */}
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <Button
+                              <PendingButton
                                 variant="ghost"
                                 size="icon-sm"
+                                className="scroll-mt-16"
                                 aria-label={`${col.columnName} 위로 이동`}
-                                onClick={() => handlers.moveColumn(index, 'up')}
-                                disabled={index === 0 || isReorderPending}
+                                onClick={(event) => handleMove(event, index, 'up')}
+                                pending={index === 0 || isReorderPending}
                               >
                                 <ChevronUp className="h-4 w-4" />
-                              </Button>
+                              </PendingButton>
                             </TooltipTrigger>
                             <TooltipContent>위로 이동</TooltipContent>
                           </Tooltip>
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <Button
+                              <PendingButton
                                 variant="ghost"
                                 size="icon-sm"
+                                className="scroll-mt-16"
                                 aria-label={`${col.columnName} 아래로 이동`}
-                                onClick={() => handlers.moveColumn(index, 'down')}
-                                disabled={index === localColumns.length - 1 || isReorderPending}
+                                onClick={(event) => handleMove(event, index, 'down')}
+                                pending={index === localColumns.length - 1 || isReorderPending}
                               >
                                 <ChevronDown className="h-4 w-4" />
-                              </Button>
+                              </PendingButton>
                             </TooltipTrigger>
                             <TooltipContent>아래로 이동</TooltipContent>
                           </Tooltip>

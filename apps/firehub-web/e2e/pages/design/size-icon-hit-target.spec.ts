@@ -7,7 +7,7 @@
  * (`getBoundingClientRect()`)로 재어 전부 32px 이상인지 본다.
  *
  * - AI 어시스턴트 패널 머리(사이드 패널·전체 화면 모드 전환·닫기)
- * - 데이터셋 상세 필드 탭(컬럼 행 접기·위로·아래로·삭제 + 머리글의 태그 추가)
+ * - 데이터셋 상세 필드 탭(컬럼 행 접기·위로·아래로·편집·삭제 + 머리글의 태그 추가)
  * - 파이프라인 스텝 설정 패널 머리(닫기)
  *
  * WD-960(size-sm-hit-target)과 같은 관형: 단언 전에 캡처를 남겨 단언이 실패해도 그 시점의 화면이 증거로 남고,
@@ -107,7 +107,7 @@ test.describe('size="icon"·size="sm" 버튼 최소 클릭 영역 (WD-1022)', ()
     await expectMinClickArea(panel, ['사이드 패널', '전체 화면', 'AI 어시스턴트 닫기']);
   });
 
-  test('데이터셋 상세 필드 탭 — 컬럼 행 접기·위로·아래로·삭제와 태그 추가', async ({
+  test('데이터셋 상세 필드 탭 — 컬럼 행 접기·위로·아래로·편집·삭제와 태그 추가', async ({
     authenticatedPage: page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -130,7 +130,12 @@ test.describe('size="icon"·size="sm" 버튼 최소 클릭 영역 (WD-1022)', ()
 
     // 행 버튼 이름은 「<필드명> <동작>」이라 뒷부분 정규식으로 찾아 모든 행의 것을 잰다.
     // expectMinBox 는 0개면 first() 가 보이지 않아 실패하므로 공허하게 통과하지 않는다.
-    await expectMinClickArea(table, [/통계 펼치기$/, / 위로 이동$/, / 아래로 이동$/, / 삭제$/]);
+    // 「편집」은 필드명 한 토큰 + 「 편집」 이라 /^\S+ 편집$/ 로 잡는다. 「<필드명> 설명 편집」(DescriptionCell)은
+    // 가운데 「설명」 토큰 때문에 이 정규식에 걸리지 않는다 — 필드명에 공백이 없다는 전제에 기댄다.
+    await expectMinClickArea(table, [/통계 펼치기$/, / 위로 이동$/, / 아래로 이동$/, /^\S+ 편집$/, / 삭제$/]);
+    // 정규식이 편집 버튼만 골랐는지 확인한다 — 설명 편집이 섞이면 행 수보다 많아져 여기서 실패한다
+    const rowCount = await table.locator('tbody tr').count();
+    await expect(table.getByRole('button', { name: /^\S+ 편집$/ })).toHaveCount(rowCount);
     // 머리글의 태그 추가 버튼(title) — 표 바깥이라 페이지 범위에서 찾되 정확히 이름이 같은 것만
     await expectMinClickArea(page, ['태그 추가']);
   });

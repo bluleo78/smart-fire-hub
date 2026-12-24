@@ -1,8 +1,9 @@
 import { createCategories, createColumn, createColumnStats, createDatasetDetail } from '../../factories/dataset.factory';
+import { chip } from '../../fixtures/ai-fullscreen';
 import { createPageResponse, mockApi, mockDeleteOnceThenNotFound } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
-import { holdApi } from '../../fixtures/hold-api';
+import { DUPLICATE_WINDOW_MS, expectSingleHeldRequest, holdApi, holdRequests } from '../../fixtures/hold-api';
 import { expectSingleLine, expectWrapped } from '../../fixtures/long-name-layout';
 import { expectLongValueTruncated } from '../../fixtures/table-layout';
 
@@ -421,6 +422,134 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await page.keyboard.up('Enter');
     await expect(input).toHaveCount(0);
     expect(save.requests).toHaveLength(1);
+  });
+
+  /**
+   * 순서 저장을 기억해 상세 재조회가 마지막 순서로 답하는 상태 서버 (WD-1853). setupMocks 뒤에 부른다.
+   * @returns 지금까지 받은 순서 저장 본문
+   */
+  async function mockReorderServer(page: import('@playwright/test').Page, detail = datasetDetail) {
+    let columns = detail.columns;
+    const payloads: { columnIds: number[] }[] = [];
+    await page.route(
+      (url) => url.pathname === '/api/v1/datasets/5',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...detail, columns }) });
+      },
+    );
+    await page.route(
+      (url) => url.pathname === '/api/v1/datasets/5/columns/reorder',
+      (route) => {
+        if (route.request().method() !== 'PUT') return route.fallback();
+        const payload = route.request().postDataJSON() as { columnIds: number[] };
+        payloads.push(payload);
+        columns = payload.columnIds.map((id) => columns.find((c) => c.id === id)!);
+        return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      },
+    );
+    return payloads;
+  }
+
+  /** 필드명 칸으로 행을 찾아 「순서」 칸을 돌려준다 */
+  function orderCell(page: import('@playwright/test').Page, column: string) {
+    return page.getByRole('row').filter({ has: page.getByRole('cell', { name: column, exact: true }) }).getByRole('cell').nth(1);
+  }
+
+  // WD-1853: disabled 는 누른 버튼의 초점을 body 로 떨어뜨렸다 — 초점은 실제 브라우저에서만 잰다.
+  test('키보드로 같은 필드를 잇달아 옮기고, 저장 중·맨 위에서도 초점이 그 버튼에 남는다 (WD-1853)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    const payloads = await mockReorderServer(page);
+    const hold = await holdRequests(page, '/api/v1/datasets/5/columns/reorder', 'PUT');
+    await openColumnsTab(page);
+    const up = page.getByRole('button', { name: 'amount 위로 이동' });
+
+    await up.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(hold.count).toBe(1);
+    await expect(up).toHaveAttribute('aria-disabled', 'true');
+    // Playwright 의 toBeDisabled 는 aria-disabled 도 disabled 로 보므로 실제 disabled 속성이 없는지 본다
+    await expect(up).not.toHaveAttribute('disabled');
+    await expect(up).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    await expectSingleHeldRequest(hold.count);
+
+    hold.release();
+    await expect(orderCell(page, 'amount')).toHaveText('2');
+    await expect(up).not.toHaveAttribute('aria-disabled');
+    await expect(up).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    await expect(orderCell(page, 'amount')).toHaveText('1');
+    await expect.poll(() => payloads.length).toBe(2);
+    await expect(up).toHaveAttribute('aria-disabled', 'true');
+    await expect(up).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(DUPLICATE_WINDOW_MS);
+    expect(payloads).toEqual([{ columnIds: [1, 3, 2] }, { columnIds: [3, 1, 2] }]);
+    await expect(up).toBeFocused();
+  });
+
+  /** 필드 40개짜리 긴 표를 1440×900 으로 연다 — 여러 번 옮기면 행이 화면 밖으로 나가는 크기 */
+  async function openLongColumnsTab(page: import('@playwright/test').Page) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupMocks(page);
+    await mockReorderServer(
+      page,
+      createDatasetDetail({
+        id: 5,
+        rowCount: 100,
+        columns: Array.from({ length: 40 }, (_, i) =>
+          createColumn({ id: i + 1, columnName: `field_${i + 1}`, displayName: `필드 ${i + 1}`, isPrimaryKey: false, columnOrder: i }),
+        ),
+      }),
+    );
+    await openColumnsTab(page);
+  }
+
+  // WD-1853: React 는 옮긴 행의 초점을 되돌리지만 스크롤은 그대로 둔다 — 화면 안에 있는지는 실제 브라우저에서만 잰다.
+  test('긴 표에서 여러 번 내려도 초점 있는 이동 버튼이 화면 안에 있다 (WD-1853)', { tag: ['@input', '@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openLongColumnsTab(page);
+    const down = page.getByRole('button', { name: 'field_20 아래로 이동' });
+    // 화면 맨 아래에 두고 시작한다 — 몇 번만 옮겨도 스크롤 없이는 화면 밖으로 나간다
+    await down.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+
+    await down.focus();
+    for (let i = 1; i <= 3; i += 1) {
+      await page.keyboard.press('Enter');
+      await expect(orderCell(page, 'field_20')).toHaveText(String(20 + i));
+      await expect(down).not.toHaveAttribute('aria-disabled');
+    }
+
+    await expect(down).toBeFocused();
+    await expect(down).toBeInViewport({ ratio: 1 });
+  });
+
+  // WD-1853: 본문 맨 위에는 AI 상태 칩이 고정돼 떠 있다 — 위로 옮긴 버튼이 그 높이에 멈추면 칩에 가린다.
+  test('긴 표에서 여러 번 올려도 초점 있는 이동 버튼이 AI 상태 칩보다 아래에 있다 (WD-1853)', { tag: ['@input', '@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openLongColumnsTab(page);
+    const up = page.getByRole('button', { name: 'field_20 위로 이동' });
+    // 화면 맨 위에 두고 시작한다 — 몇 번만 옮겨도 스크롤 없이는 화면 밖으로 나간다
+    await up.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+
+    await up.focus();
+    for (let i = 1; i <= 3; i += 1) {
+      await page.keyboard.press('Enter');
+      await expect(orderCell(page, 'field_20')).toHaveText(String(20 - i));
+      await expect(up).not.toHaveAttribute('aria-disabled');
+    }
+
+    await expect(up).toBeFocused();
+    const chipBox = (await chip(page).boundingBox())!;
+    const upBox = (await up.boundingBox())!;
+    expect(upBox.y).toBeGreaterThanOrEqual(chipBox.y + chipBox.height);
   });
 
   // WD-1837: 초점을 쥔 버튼이 사라질 때의 초점과, 초점을 옮기며 표가 가로로 튀는지는 실제 브라우저에서만 잰다.
