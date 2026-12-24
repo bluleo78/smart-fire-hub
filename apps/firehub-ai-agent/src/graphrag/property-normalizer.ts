@@ -107,7 +107,7 @@ function stripAmountDecorations(raw: string, unit: string | undefined): string |
 // 한국어 수량 표현을 숫자로 환산한다. '1억 2천5백만원' → 125000000. 실패 시 null.
 // 표기 전체가 문법에 맞을 때만 성공한다 — 일부만 맞아도 성공으로 돌리면 틀린 금액이
 // 검수 없이 저장되므로(WD-1858), 조금이라도 남으면 null 로 검수 큐에 보낸다.
-function parseKoreanNumber(raw: string, unit?: string): number | null {
+function parseUnsignedNumber(raw: string, unit?: string): number | null {
   const s = stripAmountDecorations(raw, unit);
   if (!s) return null;
   // 순수 숫자면 그대로.
@@ -131,6 +131,19 @@ function parseKoreanNumber(raw: string, unit?: string): number | null {
   const total = sumDescending(terms);
   // '1.1억' 처럼 소수 단위를 곱할 때 생기는 부동소수점 찌꺼기를 없앤다.
   return total === null ? null : Math.round(total);
+}
+
+// 맨 앞의 빼기 부호('-'·'−'). 수·원 표기·자릿말이 바로 붙어 있을 때만 부호로 본다.
+const LEADING_MINUS = /^[-\u2212](?=\d|₩|KRW|[천백십])/i;
+
+// 음수까지 읽는다(WD-1868). 부호는 공백을 지우기 전 원문에서 판정한다 — '- 5천만원'이나
+// 덧말 뒤의 '-'('총액-3천만원')는 구분 기호일 수 있어 부호로 보지 않고 검수로 보낸다.
+function parseKoreanNumber(raw: string, unit?: string): number | null {
+  const trimmed = raw.trim();
+  if (!LEADING_MINUS.test(trimmed)) return parseUnsignedNumber(raw, unit);
+  const value = parseUnsignedNumber(trimmed.slice(1), unit);
+  // '-0'은 -0 이 아니라 0 으로 저장한다.
+  return value === null || value === 0 ? value : -value;
 }
 
 // 날짜 표기의 모양만 읽어 'YYYY-MM-DD' 로 바꾼다. 실패 시 null. 달력에 있는 날짜인지는 보지 않는다 —
