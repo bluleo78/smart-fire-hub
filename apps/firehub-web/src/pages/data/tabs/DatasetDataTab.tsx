@@ -15,6 +15,7 @@ import {
 import { Button } from '../../../components/ui/button';
 import { Card } from '../../../components/ui/card';
 import { Checkbox } from '../../../components/ui/checkbox';
+import { LoadMoreFailure, LoadMoreOfflineNotice } from '../../../components/ui/load-more-failure';
 import { OnceAlertDialogAction } from '../../../components/ui/once-alert-dialog-action';
 import { DelayedStatus, SearchNoResult } from '../../../components/ui/table-empty';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../../components/ui/tooltip';
@@ -31,6 +32,7 @@ import type { DatasetDetailResponse } from '../../../types/dataset';
 import { DataTableToolbar } from '../components/DataTableToolbar';
 import { SelectionActionBar } from '../components/SelectionActionBar';
 import { useColumnResize } from '../hooks/useColumnResize';
+import { useHeldWhileFetching } from '../hooks/useHeldWhileFetching';
 import { useInfiniteScrollSentinel } from '../hooks/useInfiniteScrollSentinel';
 import { useRowSelection } from '../hooks/useRowSelection';
 import { LoadProblemBanner } from './LoadProblemBanner';
@@ -147,7 +149,14 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
     sortBy: sort?.by,
     sortDir: sort?.dir,
   });
-  const { data: infiniteData, fetchNextPage, hasNextPage, isFetchingNextPage } = rowsQuery;
+  const { data: infiniteData, fetchNextPage, hasNextPage } = rowsQuery;
+  const rowsKey = JSON.stringify([datasetId, debouncedSearch, sort?.by, sort?.dir]);
+  const rowsSettled = rowsQuery.fetchStatus === 'idle';
+  // isFetchNextPageError 는 「마지막 조회가 오류 + 방향이 다음 쪽」이라, 전체 다시 읽기가 실패한 뒤에는 다음 쪽을 부르자마자 참이 된다.
+  // 그래서 조회가 끝났을 때만 실패로 보고, 다시 시도하는 동안에는 그대로 붙들어 버튼과 초점을 지킨다 (WD-1908 리뷰 후속)
+  const nextPageFailed = useHeldWhileFetching(rowsSettled && rowsQuery.isFetchNextPageError, rowsSettled, rowsKey);
+  // 다음 쪽을 부를 수 없는 동안 — 다시 읽기 중에 부르면 그 조회를 취소하고, 오프라인으로 멈춘 조회는 연결되면 저절로 이어진다 (WD-1908 리뷰 후속)
+  const loadMoreLocked = rowsQuery.isFetching || rowsQuery.isPaused;
 
   const statsMap = useColumnStatsMap(datasetId, (dataset.rowCount ?? 0) > 0);
   const deleteRows = useDeleteDataRows(datasetId);
@@ -183,7 +192,11 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
     // 작업 열 폭까지 빼고 데이터 열에 나눠야 표가 가로로 넘치지 않는다. 권한이 늦게 오면 값이 바뀌어 다시 계산된다(WD-977)
     reservedWidth: SELECT_COL_WIDTH + (canImportData ? ACTION_COL_WIDTH : 0),
   });
-  const { sentinelRef } = useInfiniteScrollSentinel({ hasNextPage, isFetchingNextPage, fetchNextPage });
+  // 다음 쪽이 실패하면 자동 요청을 멈추고 표 끝의 「다시 시도」로만 이어 받는다 (WD-1908 리뷰 후속)
+  const { sentinelRef } = useInfiniteScrollSentinel({
+    enabled: hasNextPage && !loadMoreLocked && !nextPageFailed,
+    fetchNextPage,
+  });
   const {
     selectedRowIds,
     setSelectedRowIds,
@@ -197,12 +210,15 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
 
   // 행 조회 실패는 「데이터 없음」이 아니라 「모름」이다. 받아 둔 0행도 다시 읽기가 실패하거나 멈추면 확인하지 못한 것이라 믿을 수 없다.
   // 받아 둔 행이 있으면 그대로 보인다 (WD-1908)
-  const rowsUnverified = infiniteData === undefined || (allRows.length === 0 && (rowsQuery.isError || rowsQuery.isPaused));
+  // 멈췄던 조회는 연결된 뒤 응답이 올 때까지도 확인하지 못한 것이다 — 그사이 「데이터가 없습니다」·「0행」이 비치지 않게 (WD-1908 리뷰 후속)
+  const rowsStalled = useHeldWhileFetching(rowsQuery.isPaused, rowsSettled, rowsKey);
+  const rowsUnverified = infiniteData === undefined || (allRows.length === 0 && (rowsQuery.isError || rowsStalled));
   // 검색·정렬이 바뀌면 다른 조회이므로 앞 조회의 오류를 이어 보이지 않는다 (WD-1908)
-  const rowsProblem = useLoadProblem(rowsQuery, rowsUnverified, JSON.stringify([datasetId, debouncedSearch, sort?.by, sort?.dir]));
+  const rowsProblem = useLoadProblem(rowsQuery, rowsUnverified, rowsKey);
   // 「다시 시도」가 성공해 배너째 버튼이 사라지면 초점을 「데이터」 제목에 둔다 (WD-1908)
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const rowsBannerFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: headingRef });
+  // 표 끝의 「다시 시도」도 같다 — 배너와 표는 함께 보이지 않아 한 훅을 나눠 쓴다 (WD-1908 리뷰 후속)
+  const retryFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: headingRef });
 
   // 검색 필터가 변경되면 선택된 행을 초기화한다.
   // 이유: 검색 결과로 보이지 않게 된 행이 선택 상태로 남아 있으면 사용자가 인지하지 못한 채
@@ -226,6 +242,12 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
       if (prev.dir === 'ASC') return { by: colName, dir: 'DESC' };
       return null;
     });
+    clearSelection();
+  }, [clearSelection]);
+
+  /** 정렬을 푼다 — 정렬한 조회가 실패하면 표 머리글이 없어 실패 배너에서 부른다 (WD-1908 리뷰 후속) */
+  const handleSortReset = useCallback(() => {
+    setSort(null);
     clearSelection();
   }, [clearSelection]);
 
@@ -374,8 +396,15 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
           title="데이터를 불러오지 못했습니다"
           offlineText={offlineMessage('데이터를')}
           deniedText="이 데이터셋의 데이터를 볼 수 없습니다."
-          focusProps={rowsBannerFocus}
+          focusProps={retryFocus}
           data-testid="dataset-rows-error"
+          extraActions={
+            sort && (
+              <Button variant="outline" size="sm" onClick={handleSortReset}>
+                정렬 해제
+              </Button>
+            )
+          }
         />
       ) : rowsUnverified ? (
         // 처음 읽는 중이거나, 받아 둔 값을 믿을 수 없어 새로 확인하는 중 — 빈 상태를 먼저 보이지 않는다 (WD-1908)
@@ -568,9 +597,20 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
 
             <div ref={sentinelRef} style={{ height: 1 }} />
 
-            {isFetchingNextPage && (
-              <div className="flex items-center justify-center py-4">
-                <Loader2 className="animate-spin h-5 w-5 text-muted-foreground" />
+            {hasNextPage && (
+              <div {...retryFocus}>
+                {nextPageFailed ? (
+                  // 받아 둔 행은 그대로 두고 표 끝에서만 실패를 알린다. 다시 읽는 동안에도 버튼이 남아 초점을 지킨다 (WD-1908 리뷰 후속)
+                  <LoadMoreFailure pending={loadMoreLocked} onRetry={() => void fetchNextPage()} />
+                ) : (
+                  // 전체를 다시 읽는 동안에도 다음 쪽을 미루므로 함께 돌린다 — 아무 표시가 없으면 목록이 끝난 것처럼 보인다
+                  rowsQuery.isFetching && (
+                    <div className="flex items-center justify-center py-4">
+                      <Loader2 className="animate-spin h-5 w-5 text-muted-foreground" />
+                    </div>
+                  )
+                )}
+                <LoadMoreOfflineNotice waiting={loadMoreLocked} isPaused={rowsQuery.isPaused} label="데이터" />
               </div>
             )}
           </div>
