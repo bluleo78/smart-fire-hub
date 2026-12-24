@@ -85,12 +85,25 @@ describe('fitBesidePanel', () => {
     expect(center().y).toBeCloseTo(HEIGHT / 2);
   });
 
+  it('캔버스보다 넓게 벌어진 관계는 한쪽 끝 타입이 다 보이게 맞춘다', () => {
+    make(480, WIDE); // 읽히는 배율에서 양 끝 사이가 약 670px 이다
+    fitBesidePanel(cy, cy.elements(), PAD, 320, node('left').union(node('right')));
+    expect(shownEnds(['left', 'right'])).toHaveLength(1);
+  });
+
   it('이미 다 보이는 node 는 가운데 맞춤을 흔들지 않는다', () => {
     make(480, WIDE);
     fitBesidePanel(cy, cy.elements(), PAD, 320, node('mid'));
     expect(center().x).toBeCloseTo(240);
   });
 });
+
+/** 캔버스 안에 온전히 보이는 노드 */
+const shownEnds = (ids: string[]) =>
+  ids.filter((id) => {
+    const b = node(id).renderedBoundingBox();
+    return b.x1 >= 0 && b.y1 >= 0 && b.x2 <= cy.width() && b.y2 <= cy.height();
+  });
 
 describe('panIntoView', () => {
   beforeEach(() => {
@@ -127,6 +140,27 @@ describe('panIntoView', () => {
     const b = after('corner', panIntoView(cy, node('corner'), PAD)!);
     expect(b.x1).toBeCloseTo(PAD);
     expect(b.y1).toBeCloseTo(PAD);
+  });
+
+  it.each([
+    // [왼쪽 끝, 오른쪽 끝, 덜 움직여 보일 끝]
+    ['가로로 벌어지고 왼쪽 끝이 가까운', [-200, 300], [1500, 300], 'a'],
+    ['가로로 벌어지고 오른쪽 끝이 가까운', [-900, 300], [900, 300], 'b'],
+    ['두 축 모두 벌어진', [-200, -100], [1500, 900], 'a'],
+  ] as [string, [number, number], [number, number], string][])(
+    '%s 관계는 가까운 끝 타입 하나가 온전히 보인다',
+    (_, a, b, near) => {
+      make(800, { a, b });
+      cy.viewport({ zoom: 1, pan: { x: 0, y: 0 } });
+      expect(shownEnds(['a', 'b'])).toEqual([]);
+      vi.spyOn(cy, 'animate').mockReturnValue(cy);
+      cy.pan(panIntoView(cy, cy.elements(), PAD)!);
+      expect(shownEnds(['a', 'b'])).toEqual([near]);
+    },
+  );
+
+  it('넓게 벌어진 관계라도 한쪽 끝이 이미 보이면 옮기지 않는다', () => {
+    expect(panIntoView(cy, node('inside').union(cy.add({ data: { id: 'far' }, position: { x: 2000, y: 300 } })), PAD)).toBeNull();
   });
 
   it('상자가 여백 안 자리보다 크면 그 축의 가운데에 둔다', () => {

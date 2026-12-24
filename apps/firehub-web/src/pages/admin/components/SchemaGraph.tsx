@@ -162,10 +162,14 @@ function asFilling<T extends object>(defs: T[]) {
 
 /** 그래프 화면 — 배율과 위치(WD-1781). */
 type GraphView = { zoom: number; pan: cytoscape.Position };
-/** 수정 모드에서 고른 타입을 옮기기까지 늦추는 시간 — cytoscape 의 두 번 누르기 간격(250ms)보다 길어야 한다(WD-1829). */
+/** 수정 모드에서 고른 타입을 옮기거나, 손을 뗀 뒤 못 한 이동을 마저 하기까지 늦추는 시간 — cytoscape 의 두 번 누르기 간격(250ms)보다 길어야 한다(WD-1829). */
 const REVEAL_SELECTED_DELAY_MS = 300;
 /** 지금 화면을 떠 둔다. cy.pan() 은 내부 객체를 그대로 돌려줘 뒤의 이동이 값을 바꾸므로 복사한다. */
 const snapshotView = (cy: cytoscape.Core): GraphView => ({ zoom: cy.zoom(), pan: { ...cy.pan() } });
+
+/** 두 화면이 같은가 — 이동 애니메이션의 끝 위치는 보간 오차가 있어 반 픽셀까지 같다고 본다(WD-1829). */
+const isSameView = (a: GraphView, b: GraphView) =>
+  a.zoom === b.zoom && Math.abs(a.pan.x - b.pan.x) < 0.5 && Math.abs(a.pan.y - b.pan.y) < 0.5;
 
 /** 캔버스가 화면에 있는가 — AI 전체 화면이 본문을 숨기면 크기가 0 이다(WD-1786). */
 const isShown = (cy: cytoscape.Core) => cy.width() > 0 && cy.height() > 0;
@@ -333,8 +337,11 @@ export default function SchemaGraph({
   const focusRef = useRef<SchemaGraphSelection>(null);
   // 크기 반영을 기다리느라 고른 대상 옮기기를 미뤘는가 — 반영된 크기가 맞춘 때와 같아도 handleResized 가 옮겨 준다(WD-1829).
   const revealOwedRef = useRef(false);
-  // 캔버스를 누르고 있는가 — 관계를 긋거나 화면을 끄는 동안 저절로 옮기지 않는다(WD-1829).
-  const pressedRef = useRef(false);
+  // 캔버스를 누른 때의 화면(누르고 있지 않으면 null) — 관계를 긋거나 화면을 끄는 동안 저절로 옮기지 않는다(WD-1829).
+  const pressViewRef = useRef<GraphView | null>(null);
+  // 아직 못 한 이동(방금 골라 늦춘 것, 누름·휠 때문에 건너뛰거나 멈춘 것)이 있으면 그때의 화면 — 그 뒤에도 화면이 그대로일 때만
+  // 마저 옮긴다(WD-1829, resumeSkipped).
+  const skippedAtRef = useRef<GraphView | null>(null);
   // 지금 배치가 시트가 가린 높이를 빼고 놓은 것인가 — 시트가 사라지면 전체 높이로 다시 배치해야 한다.
   const compactLayoutRef = useRef(false);
   // 본문이 숨은 동안에는 배치·화면 기록을 그대로 둔다 — 배치·맞춤이 헛돌고 시트가 가린 높이도 0 으로 읽혀, 덮어쓰면 돌아와 시트를 닫아도 다시 맞지 않는다(WD-1786).
@@ -389,18 +396,19 @@ export default function SchemaGraph({
     [layoutForView, fitToView],
   );
   // 지금 화면이 우리가 정한 그대로면 그 기록을, 사용자가 움직였으면 null 을 준다.
-  // 이동 애니메이션 도중이면 아직 끝 위치가 아닐 뿐 우리가 정한 화면이다. 끝 위치는 보간 오차가 있어 반 픽셀까지 같다고 본다.
+  // 이동 애니메이션 도중이면 아직 끝 위치가 아닐 뿐 우리가 정한 화면이다.
   const untouchedView = useCallback((cy: cytoscape.Core) => {
     const view = appViewRef.current;
     if (!view || cy.zoom() !== view.zoom) return null;
-    const pan = cy.pan();
-    const samePan = Math.abs(pan.x - view.pan.x) < 0.5 && Math.abs(pan.y - view.pan.y) < 0.5;
-    return cy.animated() || samePan ? view : null;
+    return cy.animated() || isSameView(view, snapshotView(cy)) ? view : null;
   }, []);
   // 고른 타입·관계를 보이는 곳으로 옮기고 기록한다. 옆 패널이면 벗어난 만큼만, 아래 시트면 시트 위로 옮긴다(배율은 그대로).
+  // 캔버스를 누르고 있으면 옮기지 않고 적어 둔다 — 손을 떼면 마저 옮긴다(releasePress).
   const revealTarget = useCallback(
     (cy: cytoscape.Core, target: cytoscape.CollectionReturnValue) => {
       revealOwedRef.current = false;
+      skippedAtRef.current = pressViewRef.current;
+      if (pressViewRef.current) return;
       const view = untouchedView(cy);
       const current = snapshotView(cy);
       const moved =
@@ -423,7 +431,7 @@ export default function SchemaGraph({
         // 크기는 맞춘 때와 같다 — 그사이(닫고 곧바로 다시 열기) 미뤄 둔 옮기기만 한다.
         const target = revealOwedRef.current ? focusedTarget(cy) : null;
         revealOwedRef.current = false;
-        if (target && !pressedRef.current) revealTarget(cy, target);
+        if (target) revealTarget(cy, target);
         return;
       }
       revealOwedRef.current = false;
@@ -543,6 +551,21 @@ export default function SchemaGraph({
   }, [pendingConnection, pendingRename, pendingCreate]);
   const hasAnyPendingInput = () =>
     pendingConnectionRef.current != null || pendingRenameRef.current != null || pendingCreateRef.current != null;
+
+  // 늦추거나 못 한 이동을 마저 한다(WD-1829). 그사이 사용자가 끌거나 확대했으면(또는 다른 맞춤이 돌았으면) 그 화면을 지킨다.
+  // 아직 누르고 있으면 뗄 때, 이름 입력이 떠 있으면 닫힐 때 다시 본다 — 입력은 옮기기 전 자리에 떠 있어 움직이면 타입에서 떨어진다.
+  const resumeSkipped = useCallback(
+    (cy: cytoscape.Core) => {
+      const skippedAt = skippedAtRef.current;
+      if (!skippedAt || pressViewRef.current) return;
+      if (pendingConnectionRef.current || pendingRenameRef.current || pendingCreateRef.current) return;
+      skippedAtRef.current = null;
+      if (layoutPendingRef.current) return;
+      // 앞선 이동이 아직 도는 중이면 사용자가 움직인 화면이 아니다 — 누르거나 확대했으면 이동이 먼저 멈춘다(holdView).
+      if (cy.animated() || isSameView(skippedAt, snapshotView(cy))) revealFocused(cy);
+    },
+    [revealFocused],
+  );
 
   // 요소(노드/엣지) — 노드 색은 테마·타입별 entityColorSet으로 미리 계산해 data에 싣는다.
   // 노드 id = entityTypeId(S3 Task 1): 예전엔 cy-id가 타입 "이름"이라 리네임 시 relations[].subject/object
@@ -713,19 +736,52 @@ export default function SchemaGraph({
       wheelSensitivity: 0.2,
       autoungrabify: true, // 편집 모드에서도 노드 위치는 조작 대상이 아님 — 레이아웃은 항상 breadthfirst가 계산한다
     });
-    // 누르고 있는 동안은 저절로 옮기지 않게 표시한다. 수정 모드에서 옮기는 도중에 누르면 그 자리에 멈춘다 — 이름 입력이나
-    // 관계의 끝점이 누른 뒤 움직이는 타입에서 떨어지지 않게(WD-1829). 우리가 정한 화면이면 멈춘 자리로 기록을 고친다.
-    cy.on('tapstart', () => {
-      pressedRef.current = true;
-      if (!editingRef.current || !cy.animated()) return;
+    // 저절로 옮기는 도중이면 그 자리에 멈추고, 우리가 정한 화면이면 멈춘 자리로 기록을 고친다. 멈췄으면 true.
+    const holdView = () => {
+      if (!cy.animated()) return false;
       const view = untouchedView(cy);
       cy.stop(true);
       if (view) appViewRef.current = { ...view, pan: { ...cy.pan() } };
-    });
-    const releasePress = () => {
-      pressedRef.current = false;
+      return true;
     };
-    cy.on('tapend', releasePress);
+    // 누르거나 휠을 굴리면 이동을 멈춘다 — 끄는 손·확대와 이동이 서로 밀지 않고, 이름 입력이나 관계의 끝점이
+    // 누른 뒤 움직이는 타입에서 떨어지지 않게(WD-1829).
+    let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+    // 두 번 누르기의 두 번째 누름이 빗나가지 않게 늦추고, 다시 누르면 다음에 뗄 때로 미룬다.
+    const scheduleResume = () => {
+      clearTimeout(resumeTimer);
+      if (skippedAtRef.current) resumeTimer = setTimeout(() => resumeSkipped(cy), REVEAL_SELECTED_DELAY_MS);
+    };
+    const startPress = () => {
+      clearTimeout(resumeTimer);
+      const held = holdView();
+      pressViewRef.current ??= snapshotView(cy);
+      if (held) skippedAtRef.current = pressViewRef.current;
+    };
+    cy.on('tapstart', startPress);
+    // 휠과 사파리 트랙패드 핀치(gesturestart)는 cytoscape 가 container 의 캡처 단계에서 먼저 받아 확대한다. 그 전에 멈추려고
+    // 부모의 캡처 단계에서 듣는다. 옆으로 굴리기·확대 한계처럼 화면이 그대로인 휠이면 못 한 이동을 마저 한다.
+    const zoomArea = container.parentElement;
+    const holdForZoom = () => {
+      if (!holdView()) return;
+      skippedAtRef.current = snapshotView(cy);
+      scheduleResume();
+    };
+    zoomArea?.addEventListener('wheel', holdForZoom, { capture: true, passive: true });
+    zoomArea?.addEventListener('gesturestart', holdForZoom, { capture: true, passive: true });
+    // 두 손가락이 한꺼번에 닿으면 cytoscape 가 tapstart 를 내지 않아 직접 듣는다.
+    const onTouchStart = (event: TouchEvent) => {
+      if (container.contains(event.target as Node)) startPress();
+    };
+    zoomArea?.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+    // 손을 떼면 그 누름 때문에 못 한 이동을 마저 한다. 캔버스를 누른 손가락이 남아 있으면 아직 뗀 것이 아니다.
+    const releasePress = (event?: Event) => {
+      const touches = event?.type === 'touchend' ? Array.from((event as TouchEvent).touches) : [];
+      if (touches.some((touch) => container.contains(touch.target as Node))) return;
+      pressViewRef.current = null;
+      scheduleResume();
+    };
+    cy.on('tapend', (evt) => releasePress(evt.originalEvent));
     // 터치가 취소되거나 두 손가락을 함께 떼면 cytoscape 가 tapend 를 내지 않아 누름 표시가 남는다 — window 에서도 푼다.
     window.addEventListener('touchcancel', releasePress);
     window.addEventListener('touchend', releasePress);
@@ -932,11 +988,15 @@ export default function SchemaGraph({
       ehRef.current = null;
       window.removeEventListener('touchcancel', releasePress);
       window.removeEventListener('touchend', releasePress);
+      zoomArea?.removeEventListener('wheel', holdForZoom, { capture: true });
+      zoomArea?.removeEventListener('gesturestart', holdForZoom, { capture: true });
+      zoomArea?.removeEventListener('touchstart', onTouchStart, { capture: true });
+      clearTimeout(resumeTimer);
       cy.destroy();
       cyRef.current = null;
     };
     // 생성은 1회만 — 요소/스타일은 별도 effect에서 갱신한다. 의존하는 함수들은 모두 참조가 바뀌지 않는다.
-  }, [handleResized, layoutForView, refitToView, untouchedView]);
+  }, [handleResized, layoutForView, refitToView, resumeSkipped, untouchedView]);
 
   // Delete 키 삭제(S3 Task 4) — 캔버스는 aria-hidden canvas라 포커스 대상이 아니므로(cytoscape
   // tap으로 노드/엣지를 "선택"할 뿐 실제 DOM 포커스는 옮기지 않는다) 키 리스너를 document에 건다.
@@ -1258,19 +1318,23 @@ export default function SchemaGraph({
   // WD-1829: 수정 모드에서 편집 패널이 이미 붙어 있어 폭이 그대로일 때, 고른 타입·관계가 가려 있으면 보이게 옮긴다
   // (패널이 새로 붙는 경우는 크기 반영이 맡는다). 두 번 누르기(이름 고치기)의 두 번째 누름이 움직인 노드를 비껴
   // 빈 곳에 떨어지지 않게 늦춰 옮기고, 그사이 인라인 입력이 떴으면 옮기지 않는다(입력은 옮기기 전 자리에 떠 있다). 입력이 닫히면 다시 본다.
-  // 한 번 고를 때 한 번만 본다 — 이미 본 선택이면 다른 자리의 입력을 닫아도, 그사이 사용자가 옮긴 화면을 되돌리지 않는다.
+  // 한 번 고를 때 한 번만 본다 — 이미 본 선택이면 다른 자리의 입력을 닫아도 다시 옮기지 않는다. 고른 뒤 사용자가 끌거나 확대했으면
+  // 그 화면을 지킨다(resumeSkipped). 앞선 이동이 아직 도는 중이면 그 끝 화면을 기준으로 삼는다 — 그 움직임은 사용자가 한 것이 아니다.
   const hasInlineInput = pendingConnection !== null || pendingRename !== null || pendingCreate !== null;
   const revealedSelectionRef = useRef<SchemaGraphSelection>(null);
   useEffect(() => {
-    if (!editing || !selected || hasInlineInput || revealedSelectionRef.current === selected) return;
-    const timer = setTimeout(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    if (editing && selected && revealedSelectionRef.current !== selected) {
       revealedSelectionRef.current = selected;
-      const cy = cyRef.current;
-      if (!cy || cy.destroyed() || layoutPendingRef.current || pressedRef.current) return;
-      revealFocused(cy);
+      skippedAtRef.current = untouchedView(cy) ?? snapshotView(cy);
+    }
+    if (hasInlineInput) return;
+    const timer = setTimeout(() => {
+      if (!cy.destroyed()) resumeSkipped(cy);
     }, REVEAL_SELECTED_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [editing, selected, hasInlineInput, revealFocused]);
+  }, [editing, selected, hasInlineInput, resumeSkipped, untouchedView]);
 
   // read 모드에서는 cy의 tap-자체선택을 꺼 둔다(리뷰 MIN-3) — cytoscape는 autounselectify가 꺼져
   // 있으면(기본값) tap만으로도 스스로 :selected를 건다. 노드는 read 모드에서 드릴다운으로 TabsContent가
