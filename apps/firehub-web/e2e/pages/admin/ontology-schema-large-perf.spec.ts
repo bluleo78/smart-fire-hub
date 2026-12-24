@@ -217,12 +217,15 @@ async function expectNodesPlaced(page: Page) {
 }
 
 /**
- * 컨테이너가 줄면(수정 모드) 다시 맞춤(fit)이 도는지 본다 — 캔버스를 화면 밖으로 밀어 둔 뒤 제자리로 돌아오는지로 판단한다.
+ * 수정 모드로 바꾼 뒤 컨테이너가 줄면 다시 맞춤(fit)이 도는지 본다 — 캔버스를 화면 밖으로 밀어 둔 뒤 제자리로 돌아오는지로 판단한다.
  * 「배치 대기 중」 표시가 풀리지 않고 남으면 재맞춤이 영영 건너뛰어져 여기서 걸린다.
+ * 창 높이를 함께 줄이는 이유(WD-1829): 편집 패널이 붙는 것만으로는 사용자가 움직인 화면을 지켜 다시 맞추지 않는다.
  */
 async function expectRefitOnEditMode(page: Page) {
   await evalCy(page, (cy) => cy.pan({ x: 99999, y: 99999 }));
   await page.getByRole('button', { name: '수정 모드' }).click();
+  const { width, height } = page.viewportSize()!;
+  await page.setViewportSize({ width, height: height - 40 });
   await expect.poll(() => evalCy(page, (cy) => cy.pan().x)).not.toBe(99999);
 }
 
