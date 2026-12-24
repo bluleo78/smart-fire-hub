@@ -2,7 +2,7 @@
  * FILE 데이터셋 오브젝트 탭 — 실제 브라우저가 필요한 것만 남긴 E2E (WD-761·WD-776, WD-1436 에서 줄임)
  *
  * - @wiring: 폴더 들어가기·경로 표시로 올라오기 대표 흐름 1건
- * - @input: 폴더(webkitdirectory) 선택 업로드, 「다시 불러오기」 버튼의 초점 유지
+ * - @input: 폴더(webkitdirectory) 선택 업로드, 「다시 불러오기」 버튼의 초점 유지와 오프라인을 거친 초점 이동(WD-1917)
  * 요청 파라미터·검색·업로드 본문·파일별 실패·재조회 실패·다운로드 정책은 pages/data/tabs/DatasetObjectsTab.test.tsx(vitest)로 옮겼다.
  *
  * 서버(firehub-api)는 모킹한다 — 실제 서버 없이 API 계약(GET /objects?path=&q=&token=, POST upload-urls {path, files})만 따른다.
@@ -301,5 +301,36 @@ test.describe('FILE 오브젝트 탭 — 재조회 실패 뒤 초점 (WD-1443)',
     gate!();
     // 재실패 뒤에도 같은 버튼이 초점을 유지한다
     await expect(page.getByRole('button', { name: '다시 불러오기' })).toBeFocused({ timeout: 15_000 });
+  });
+
+  // 오프라인으로 멈추면 누른 버튼이 사라진다 — 초점이 body 로 떨어지지 않는지는 실제 브라우저에서만 잴 수 있다(WD-1917)
+  test('오프라인에서 「다시 불러오기」를 누르면 초점이 연결 대기 안내로, 연결되면 목록으로 옮겨진다 (WD-1917)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    let mode: 'empty' | 'fail' | 'filled' = 'empty';
+    await setupFileDataset(page, { tree: { '': () => (mode === 'filled' ? folderPage([], [file('new.txt')]) : folderPage([], [])) } });
+    await mockUploadUrls(page);
+    await page.route(
+      (url) => url.pathname === `/api/v1/datasets/${DATASET_ID}/objects`,
+      (route) => {
+        if (route.request().method() !== 'GET' || mode !== 'fail') return route.fallback();
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ status: 500 }) });
+      },
+    );
+    await page.goto(`/data/datasets/${DATASET_ID}?tab=objects`);
+    await expect(page.getByText('오브젝트가 없습니다.')).toBeVisible();
+    mode = 'fail';
+    await chooseFiles(page, { name: 'new.txt', mimeType: 'text/plain', buffer: Buffer.from('n') });
+    const retry = page.getByRole('button', { name: '다시 불러오기' });
+    await expect(retry).toBeVisible({ timeout: 10_000 });
+
+    await page.context().setOffline(true);
+    await retry.click();
+    const notice = page.getByTestId('objects-offline');
+    await expect(notice).toBeVisible();
+    await expect(notice.locator('..')).toBeFocused();
+
+    mode = 'filled';
+    await page.context().setOffline(false);
+    await expect(objectList(page).getByRole('button', { name: 'new.txt' })).toBeVisible();
+    await expect(objectList(page)).toBeFocused();
   });
 });

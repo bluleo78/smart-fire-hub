@@ -7,6 +7,7 @@
  * 서버는 MSW 로 모킹한다 — GET /objects?path=&q=&token=, POST upload-urls {path, files}, presign GET, MinIO PUT 계약만 따른다.
  * window.open 은 가짜 창(이동 주소·닫힘만 기록)으로 바꾼다 — 팝업 자체의 동작은 브라우저 소관이다(E2E 와 같은 전제).
  */
+import { focusManager, onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,8 +15,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/test/renderScreen';
 
 import type { ObjectItem, ObjectListResponse } from '../../../api/objects';
+import { offlineListMessage } from '../../../hooks/useOnlineStatus';
 import { createGate, sleep } from '../../admin/adminShared.test-helpers';
-import { API,dataBaseHandlers, expectNoRequest } from '../dataTest.test-helpers';
+import { API,dataBaseHandlers, expectNoRequest, expectNoToast } from '../dataTest.test-helpers';
 import { DatasetObjectsTab } from './DatasetObjectsTab';
 
 const DATASET_ID = 7;
@@ -133,6 +135,17 @@ async function chooseFiles(view: { user: { upload: (el: HTMLElement, f: File | F
   await view.user.upload(zone.querySelector('input[type="file"]') as HTMLElement, files);
 }
 const txt = (name: string, body = 'x', type = 'text/plain') => new File([body], name, { type });
+
+type ReadEntries = (ok: (entries: unknown[]) => void, fail: (e: Error) => void) => void;
+
+/** 가짜 디렉터리 엔트리 — 읽기 결과는 readEntries 가 정한다 */
+const dirEntry = (name: string, readEntries: ReadEntries) => ({ isFile: false, isDirectory: true, name, createReader: () => ({ readEntries }) });
+
+/** 디렉터리 dropped 를 zone 에 놓는다 */
+function dropFolder(zone: HTMLElement, readEntries: ReadEntries) {
+  const dir = dirEntry('dropped', readEntries);
+  fireEvent.drop(zone, { dataTransfer: { items: [{ webkitGetAsEntry: () => dir }], files: [] } });
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -826,12 +839,6 @@ describe('FILE 오브젝트 탭 — 업로드 겹침 (WD-1905)', () => {
     expect(upload.payloads[2].path).toBe('제품');
   });
 
-  /** 디렉터리 dropped 를 zone 에 놓는다 — 읽기 결과는 readEntries 가 정한다 */
-  function dropFolder(zone: HTMLElement, readEntries: (ok: (entries: unknown[]) => void, fail: (e: Error) => void) => void) {
-    const dir = { isFile: false, isDirectory: true, name: 'dropped', createReader: () => ({ readEntries }) };
-    fireEvent.drop(zone, { dataTransfer: { items: [{ webkitGetAsEntry: () => dir }], files: [] } });
-  }
-
   /** 파일 1개(a.txt)가 든 디렉터리 dropped 를 zone 에 놓는다 — 돌려준 gate 를 풀기 전까지는 폴더를 읽는 중이다 */
   function dropSlowFolder(zone: HTMLElement) {
     const gate = createGate();
@@ -913,6 +920,296 @@ describe('FILE 오브젝트 탭 — 업로드 겹침 (WD-1905)', () => {
     gate.release();
     await act(() => sleep(50));
     expect(screen.getByRole('button', { name: 'new.txt' })).toBeInTheDocument();
+  });
+});
+
+describe('FILE 오브젝트 탭 — 올릴 파일이 없는 드롭 (WD-1917)', () => {
+  const NO_FILES = '놓은 폴더에 올릴 파일이 없습니다.';
+
+  /** 빈 목록 화면을 띄우고 업로드 서버와 드롭존을 돌려준다 */
+  async function renderDrop() {
+    const upload = uploadServer();
+    renderObjects('', [objectsServer().handler, ...upload.handlers]);
+    return { upload, zone: await dropzone() };
+  }
+
+  /** 아무것도 들지 않은 디렉터리 엔트리 */
+  const emptyDir = (name: string) => dirEntry(name, (ok) => ok([]));
+
+  it('파일이 없는 폴더를 놓으면 올릴 파일이 없다고 알린다', async () => {
+    const { upload, zone } = await renderDrop();
+    dropFolder(zone, (ok) => ok([]));
+
+    expect(await screen.findByText(NO_FILES)).toBeInTheDocument();
+    expect(upload.payloads).toHaveLength(0);
+  });
+
+  it('하위 폴더만 있고 파일이 없어도 알린다', async () => {
+    const { upload, zone } = await renderDrop();
+    let reads = 0;
+    // readEntries 는 빈 배열이 올 때까지 다시 불리므로 하위 폴더는 한 번만 돌려준다
+    dropFolder(zone, (ok) => ok(reads++ === 0 ? [emptyDir('sub')] : []));
+
+    expect(await screen.findByText(NO_FILES)).toBeInTheDocument();
+    expect(upload.payloads).toHaveLength(0);
+  });
+
+  it('파일과 빈 폴더를 함께 놓으면 파일만 올리고 알리지 않는다', async () => {
+    const { upload, zone } = await renderDrop();
+    const entry = { isFile: true, isDirectory: false, name: 'a.txt', file: (ok: (f: File) => void) => ok(txt('a.txt')) };
+    const items = [entry, emptyDir('empty')].map((en) => ({ webkitGetAsEntry: () => en }));
+    fireEvent.drop(zone, { dataTransfer: { items, files: [] } });
+
+    await waitFor(() => expect(upload.puts).toHaveLength(1));
+    expect(upload.payloads[0].files).toEqual([{ filename: 'a.txt' }]);
+    await expectNoToast();
+  });
+
+  it('글자를 끌어다 놓으면 폴더 안내를 띄우지 않는다', async () => {
+    const { upload, zone } = await renderDrop();
+    fireEvent.drop(zone, { dataTransfer: { items: [{ webkitGetAsEntry: () => null }], files: [] } });
+
+    await expectNoToast();
+    expect(upload.payloads).toHaveLength(0);
+  });
+});
+
+describe('FILE 오브젝트 탭 — 목록을 확인하지 못함 (WD-1917)', () => {
+  afterEach(() => {
+    act(() => onlineManager.setOnline(true));
+  });
+
+  const offline = () => act(() => onlineManager.setOnline(false));
+  const online = () => act(() => onlineManager.setOnline(true));
+  const notice = () => screen.findByTestId('objects-offline');
+  const noNotice = () => expect(screen.queryByTestId('objects-offline')).not.toBeInTheDocument();
+  const LIST_URL = API + '/datasets/' + DATASET_ID + '/objects';
+  const json = (body: ObjectListResponse) => HttpResponse.json(body as unknown as Record<string, unknown>);
+  const emptyServer = () => objectsServer({ tree: { '': folderPage([], []) } });
+  const serverError = () => HttpResponse.json({ status: 500 }, { status: 500 });
+  const OBJECTS_KEY = ['datasets', DATASET_ID, 'objects'];
+  const refetchList = (view: ReturnType<typeof renderObjects>) => view.queryClient.invalidateQueries({ queryKey: OBJECTS_KEY });
+
+  /** 빈 목록을 받은 뒤 다시 읽기가 실패한 화면 — list 는 두 번째 조회부터 실패를 준다 */
+  async function renderFailedRefetch(list: RequestHandler) {
+    const view = renderObjects('', [list, emptyServer().handler]);
+    expect(await screen.findByText('오브젝트가 없습니다.')).toBeInTheDocument();
+    await act(() => refetchList(view));
+    return { view, retry: await screen.findByRole('button', { name: '다시 불러오기' }) };
+  }
+
+  it('처음부터 오프라인이면 빈 안내 대신 연결 대기를 알리고, 연결되면 목록이 보인다', async () => {
+    offline();
+    renderObjects('', [objectsServer().handler]);
+    expect(await notice()).toHaveTextContent(offlineListMessage('파일'));
+    expect(screen.queryByText('오브젝트가 없습니다.')).not.toBeInTheDocument();
+
+    online();
+    expect(await screen.findByRole('button', { name: 'readme.txt' })).toBeInTheDocument();
+    noNotice();
+  });
+
+  it('오프라인에서 아직 열지 않은 폴더에 들어가도 같다', async () => {
+    const view = renderObjects('', [objectsServer().handler]);
+    const list = await objectList();
+    offline();
+    await view.user.click(within(list).getByRole('button', { name: '제품' }));
+    expect(await notice()).toHaveTextContent(offlineListMessage('파일'));
+    expect(screen.queryByText('이 폴더에 파일이 없습니다.')).not.toBeInTheDocument();
+
+    online();
+    expect(await screen.findByRole('button', { name: '개요.pdf' })).toBeInTheDocument();
+    noNotice();
+  });
+
+  it('오프라인에서 이름으로 검색해도 같다', async () => {
+    const view = renderObjects('', [objectsServer({ search: () => folderPage([], [file('제품/Tibero7/설치.pdf')]) }).handler]);
+    await objectList();
+    offline();
+    await view.user.type(screen.getByPlaceholderText('파일 이름 검색'), '설치');
+    expect(await notice()).toHaveTextContent(offlineListMessage('파일'));
+    expect(screen.queryByText(/일치하는 파일이 없습니다/)).not.toBeInTheDocument();
+
+    online();
+    expect(await screen.findByRole('button', { name: '제품/Tibero7/설치.pdf' })).toBeInTheDocument();
+    noNotice();
+  });
+
+  it('첫 목록을 받는 중에 연결이 끊긴 채 업로드가 끝나도 빈 안내가 없다', async () => {
+    const listGate = createGate();
+    const uploadGate = createGate();
+    let lists = 0;
+    const list = http.get(LIST_URL, async () => {
+      if (lists++ > 0) return json(folderPage([], [file('new.txt')]));
+      await listGate.promise;
+      return json(folderPage([], []));
+    });
+    const upload = uploadServer({ onRequest: () => uploadGate.promise });
+    const view = renderObjects('', [list, ...upload.handlers]);
+    await chooseFiles(view, txt('new.txt'));
+    await waitFor(() => expect([lists, upload.payloads.length]).toEqual([1, 1]));
+
+    offline();
+    uploadGate.release();
+    expect(await notice()).toHaveTextContent(offlineListMessage('파일'));
+    expect(screen.queryByText('오브젝트가 없습니다.')).not.toBeInTheDocument();
+
+    online();
+    expect(await screen.findByRole('button', { name: 'new.txt' })).toBeInTheDocument();
+    noNotice();
+    listGate.release();
+  });
+
+  it('받아 둔 빈 목록을 오프라인이라 다시 읽지 못하면 알리고, 연결된 뒤 응답이 오기 전에도 빈 안내가 비치지 않는다', async () => {
+    const gate = createGate();
+    let lists = 0;
+    const list = http.get(LIST_URL, async () => {
+      if (lists++ === 0) return json(folderPage([], []));
+      await gate.promise;
+      return json(folderPage([], []));
+    });
+    const view = renderObjects('', [list]);
+    expect(await screen.findByText('오브젝트가 없습니다.')).toBeInTheDocument();
+
+    offline();
+    act(() => {
+      void refetchList(view);
+    });
+    expect(await notice()).toHaveTextContent(offlineListMessage('파일'));
+    expect(screen.queryByText('오브젝트가 없습니다.')).not.toBeInTheDocument();
+
+    online();
+    await waitFor(() => expect(lists).toBe(2));
+    expect(screen.getByText('불러오는 중…')).toBeInTheDocument();
+    expect(screen.queryByText('오브젝트가 없습니다.')).not.toBeInTheDocument();
+    noNotice();
+
+    gate.release();
+    expect(await screen.findByText('오브젝트가 없습니다.')).toBeInTheDocument();
+  });
+
+  it('온라인인데 탭이 숨어 조회가 멈췄으면 오프라인이라 하지 않고 불러오는 중으로 보인다', async () => {
+    let folderReads = 0;
+    // 제품 폴더의 첫 조회만 실패시켜 재시도를 기다리게 한다
+    const failFirst = http.get(LIST_URL, ({ request }) => {
+      if (new URL(request.url).searchParams.get('path') !== '제품') return undefined;
+      return folderReads++ === 0 ? serverError() : undefined;
+    });
+    const view = renderObjects('', [failFirst, objectsServer().handler]);
+    const list = await objectList();
+    view.queryClient.setDefaultOptions({ queries: { ...view.queryClient.getDefaultOptions().queries, retry: 1, retryDelay: 0 } });
+    try {
+      act(() => focusManager.setFocused(false));
+      await view.user.click(within(list).getByRole('button', { name: '제품' }));
+      await waitFor(() =>
+        expect(view.queryClient.getQueryCache().findAll({ fetchStatus: 'paused' })).toHaveLength(1),
+      );
+      expect(screen.getByText('불러오는 중…')).toBeInTheDocument();
+      expect(screen.queryByText('이 폴더에 파일이 없습니다.')).not.toBeInTheDocument();
+      noNotice();
+    } finally {
+      act(() => focusManager.setFocused(undefined));
+    }
+    expect(await screen.findByRole('button', { name: '개요.pdf' })).toBeInTheDocument();
+  });
+
+  it('받아 둔 행은 오프라인 재조회에도 남는다', async () => {
+    const view = renderObjects('', [objectsServer().handler]);
+    await objectList();
+    offline();
+    act(() => {
+      void refetchList(view);
+    });
+    await waitFor(() =>
+      expect(view.queryClient.getQueryCache().findAll({ queryKey: OBJECTS_KEY })[0].state.fetchStatus).toBe('paused'),
+    );
+    expect(screen.getByRole('button', { name: 'readme.txt' })).toBeInTheDocument();
+    noNotice();
+  });
+
+  it('빈 목록 재조회가 실패한 뒤 오프라인에서 「다시 불러오기」를 누르면 연결 대기를 알리고, 연결되면 목록이 보인다', async () => {
+    let lists = 0;
+    let filled = false;
+    const list = http.get(LIST_URL, () => {
+      if (filled) return json(folderPage([], [file('new.txt')]));
+      return lists++ === 0 ? undefined : serverError();
+    });
+    const { view, retry } = await renderFailedRefetch(list);
+
+    offline();
+    await view.user.click(retry);
+    const banner = await notice();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    // 누른 버튼이 사라져도 초점은 안내를 감싼 영역에 남는다
+    await waitFor(() => expect(document.activeElement).toBe(banner.parentElement));
+
+    filled = true;
+    online();
+    const objects = await objectList();
+    expect(within(objects).getByRole('button', { name: 'new.txt' })).toBeInTheDocument();
+    await waitFor(() => expect(objects).toHaveFocus());
+    noNotice();
+  });
+
+  it('오프라인에서 누른 「다시 불러오기」가 연결된 뒤 실패하면 초점을 오류 상자로 돌려준다', async () => {
+    let lists = 0;
+    const list = http.get(LIST_URL, () =>
+      lists++ === 0 ? undefined : serverError(),
+    );
+    const { view, retry } = await renderFailedRefetch(list);
+
+    offline();
+    await view.user.click(retry);
+    const banner = await notice();
+    await waitFor(() => expect(document.activeElement).toBe(banner.parentElement));
+
+    online();
+    // 다시 받기도 실패한다 — 버튼이 「다시 불러오기」로 돌아오면 끝난 것이다
+    await waitFor(() => expect(lists).toBe(3));
+    await screen.findByRole('button', { name: '다시 불러오기' });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveFocus());
+  });
+
+  it('오프라인에서 「다시 불러오기」를 누른 뒤 다른 폴더로 가면 그 폴더에서는 초점을 옮기지 않는다', async () => {
+    let fail = false;
+    const failing = http.get(LIST_URL, () => (fail ? serverError() : undefined));
+    const view = renderObjects(q('문서'), [failing, objectsServer().handler]);
+    expect(await screen.findByText('이 폴더에 파일이 없습니다.')).toBeInTheDocument();
+    fail = true;
+    await act(() => refetchList(view));
+    const retry = await screen.findByRole('button', { name: '다시 불러오기' });
+
+    fail = false;
+    offline();
+    await view.user.click(retry);
+    await notice();
+    await view.user.click(within(breadcrumb()).getByRole('button', { name: '전체' }));
+    // 브라우저 뒤로가기처럼 초점이 body 에 있는 채로 새 폴더의 조회가 끝난다
+    act(() => (document.activeElement as HTMLElement).blur());
+    online();
+
+    await objectList();
+    await act(() => sleep(50));
+    expect(document.body).toHaveFocus();
+  });
+
+  it('온라인에서 누른 「다시 불러오기」가 실패하면 사용자가 옮긴 초점을 오류 상자로 끌어오지 않는다', async () => {
+    const gate = createGate();
+    let lists = 0;
+    const list = http.get(LIST_URL, async () => {
+      if (lists++ === 0) return undefined;
+      if (lists === 3) await gate.promise;
+      return serverError();
+    });
+    const { view, retry } = await renderFailedRefetch(list);
+    await view.user.click(retry);
+    await waitFor(() => expect(lists).toBe(3));
+    act(() => (document.activeElement as HTMLElement).blur());
+    gate.release();
+
+    await screen.findByRole('button', { name: '다시 불러오기' });
+    await act(() => sleep(50));
+    expect(document.body).toHaveFocus();
   });
 });
 
