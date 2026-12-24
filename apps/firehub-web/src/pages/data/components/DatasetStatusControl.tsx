@@ -1,5 +1,5 @@
 import { Shield } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '../../../components/ui/button';
@@ -20,36 +20,53 @@ const STATUS_NOTE_MAX_LENGTH = 500;
  * 앞 데이터셋의 늦은 저장 응답이 다음 데이터셋의 팝오버를 닫지 않는다 (WD-1893)
  *
  * 입력은 창을 여는 순간에 채운다 — 화면을 연 뒤 바뀐 값이나 고치다 버린 값이 남으면, 노트만 고쳐 저장해도 옛 상태로 되돌아간다.
- * 저장이 도는 중이거나 닫은 뒤 실패했으면 보낸 값으로 채운다. 열려 있는 동안 데이터셋이 다시 읽혀도 치던 내용은 덮지 않는다.
+ * 저장이 도는 중이거나 실패했으면 닫을 때의 입력을 되살린다 — 실패한 입력은 「취소」로만 버린다. 열려 있는 동안 데이터셋이 다시 읽혀도 치던 내용은 덮지 않는다.
  * 저장 응답은 저장을 누른 때 그대로인 창만 닫는다 — 그 사이 다시 열거나 더 친 입력이 늦은 응답에 사라지지 않게 (WD-1906)
  */
 export function DatasetStatusControl({ dataset }: { dataset: DatasetDetailResponse }) {
   const updateStatus = useUpdateStatus(dataset.id);
   // 열림과 입력을 한 객체로 둔다 — 열거나 고칠 때마다 새 객체가 되어, 저장 응답이 왔을 때 창이 저장을 누른 때 그대로인지 객체로 가른다.
   // 처음 입력 값은 화면에 쓰이지 않는다 — 창을 열 때마다 handleOpenChange 가 채운다(WD-1906)
-  const [form, setForm] = useState({ open: false, status: 'NONE', note: '' });
-  const { open, status, note } = form;
+  // base 는 그 입력을 채운 데이터셋 값이다 — 되살릴 때 견준다
+  const saved: { status: string; note: string } = { status: dataset.status || 'NONE', note: dataset.statusNote || '' };
+  const [form, setForm] = useState({ open: false, ...saved, base: saved });
+  const { open, status, note, base } = form;
+  const sentForm = useRef(form);
   // 입력 칸 maxLength 는 붙여 넣기·타이핑만 막는다 — 상한 이전에 저장된 긴 노트를 불러온 경우를 따로 본다(WD-381)
   const noteTooLong = note.length > STATUS_NOTE_MAX_LENGTH;
 
-  /** 여는 순간에 입력을 채운다 — 저장이 도는 중이거나 실패했으면 보낸 값, 아니면 데이터셋의 값(WD-1906) */
+  /**
+   * 여는 순간에 입력을 채운다 — 저장이 도는 중이거나 실패했으면 닫을 때의 입력, 아니면 데이터셋의 값.
+   * 되살릴 때는 입력을 채운 뒤 다른 사람이 바꾼 값과 견준다: 바뀐 상태는 새 값으로 옮기고(노트만 고친 저장이 되돌리지 않게),
+   * 노트는 손대지 않았을 때만 새 값으로 옮긴다(친 글은 지킨다) (WD-1906)
+   */
   const handleOpenChange = (next: boolean) => {
-    if (next) {
-      const sent = updateStatus.isPending || updateStatus.isError ? updateStatus.variables : undefined;
-      setForm({
-        open: true,
-        status: sent ? sent.status : dataset.status || 'NONE',
-        note: sent ? (sent.note ?? '') : dataset.statusNote || '',
-      });
+    if (!next) {
+      setForm({ ...form, open: false });
       return;
     }
-    // 실패를 본 창을 닫으면 그 입력을 버린 것이다 — 다음에 열 때 되살리지 않는다(WD-1906)
-    if (updateStatus.isError) updateStatus.reset();
-    setForm((current) => ({ ...current, open: false }));
+    const keep = updateStatus.isPending || updateStatus.isError;
+    setForm({
+      open: true,
+      status: keep && saved.status === base.status ? status : saved.status,
+      note: keep && note !== base.note ? note : saved.note,
+      base: saved,
+    });
+  };
+
+  /** 「취소」 — 고친 입력을 버린다. 저장이 도는 중이면 보낸 입력만 남겨, 실패했을 때 다시 열어 고칠 수 있게 한다(WD-1906) */
+  const handleCancel = () => {
+    if (updateStatus.isPending) {
+      setForm({ ...sentForm.current, open: false });
+      return;
+    }
+    updateStatus.reset();
+    setForm({ ...form, open: false });
   };
 
   /** 고른 상태와 노트를 저장한다 — 떠난 뒤 온 결과도 토스트로는 알린다 */
   const handleSave = async () => {
+    sentForm.current = form;
     try {
       await updateStatus.mutateAsync({ status, note: note || undefined });
       // 그 사이 다시 열거나 더 친 창은 닫지 않는다. 결과 토스트는 창과 상관없이 띄운다(WD-1906)
@@ -71,7 +88,11 @@ export function DatasetStatusControl({ dataset }: { dataset: DatasetDetailRespon
       </PopoverTrigger>
       <PopoverContent className="w-72 space-y-3" onEscapeKeyDown={keepOpenOnImeEscape}>
         <p className="text-sm font-medium">데이터셋 상태 변경</p>
-        <Select value={status} onValueChange={(value) => setForm({ ...form, status: value })}>
+        {/* 상태를 고르면 상태 기준도 지금 값으로 옮긴다 — 바뀐 상태를 보고 고른 것은 되살릴 때 덮지 않는다(WD-1906) */}
+        <Select
+          value={status}
+          onValueChange={(value) => setForm({ ...form, status: value, base: { ...base, status: saved.status } })}
+        >
           <SelectTrigger className="w-full">
             <SelectValue />
           </SelectTrigger>
@@ -103,7 +124,7 @@ export function DatasetStatusControl({ dataset }: { dataset: DatasetDetailRespon
           <Button size="sm" onClick={handleSave} disabled={updateStatus.isPending || noteTooLong}>
             저장
           </Button>
-          <Button size="sm" variant="outline" onClick={() => handleOpenChange(false)}>
+          <Button size="sm" variant="outline" onClick={handleCancel}>
             취소
           </Button>
         </div>
