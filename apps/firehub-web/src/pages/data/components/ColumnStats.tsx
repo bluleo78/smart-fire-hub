@@ -7,10 +7,22 @@ import {
 } from '../../../components/ui/popover';
 import type { ColumnStatsResponse } from '../../../types/dataset';
 
+/**
+ * 그릴 값이 없는 열의 통계 버튼 표시 — 빈 자리면 누를 수 있는 곳인지 알 수 없다(WD-1831).
+ * 버튼 이름은 sr-only 글이 정하므로 낭독에서는 빼고, 버튼 안이라 span 만 쓴다.
+ */
+function EmptyMiniDisplay() {
+  return (
+    <span aria-hidden="true" className="flex h-5 items-center text-xs text-muted-foreground">
+      -
+    </span>
+  );
+}
+
 // Mini histogram for numeric columns
 export function NumericMiniChart({ stats }: { stats: ColumnStatsResponse }) {
   const bars = stats.topValues.slice(0, 5);
-  if (bars.length === 0) return <span className="block h-5" />;
+  if (bars.length === 0) return <EmptyMiniDisplay />;
   const maxCount = Math.max(...bars.map((b) => b.count));
   return (
     <svg width="100%" height="20" style={{ display: 'block' }}>
@@ -38,7 +50,7 @@ export function NumericMiniChart({ stats }: { stats: ColumnStatsResponse }) {
 // Segmented bar for text columns
 export function TextMiniChart({ stats }: { stats: ColumnStatsResponse }) {
   const top3 = stats.topValues.slice(0, 3);
-  if (top3.length === 0) return <span className="block h-5" />;
+  if (top3.length === 0) return <EmptyMiniDisplay />;
   const total = top3.reduce((s, v) => s + v.count, 0);
   const colors = ['hsl(215, 70%, 60%)', 'hsl(215, 70%, 75%)', 'hsl(215, 70%, 88%)'];
   const pcts = top3.map((bar) => (total > 0 ? (bar.count / total) * 100 : 0));
@@ -72,7 +84,7 @@ export function BooleanMiniChart({ stats }: { stats: ColumnStatsResponse }) {
   const trueCount = trueEntry?.count ?? 0;
   const falseCount = falseEntry?.count ?? 0;
   const total = trueCount + falseCount;
-  if (total === 0) return <span className="block h-5" />;
+  if (total === 0) return <EmptyMiniDisplay />;
   const truePct = (trueCount / total) * 100;
   return (
     <svg width="100%" height="20" style={{ display: 'block' }}>
@@ -86,7 +98,7 @@ export function BooleanMiniChart({ stats }: { stats: ColumnStatsResponse }) {
 export function DateMiniDisplay({ stats }: { stats: ColumnStatsResponse }) {
   const min = stats.minValue ?? '';
   const max = stats.maxValue ?? '';
-  if (!min && !max) return <span className="block h-5" />;
+  if (!min && !max) return <EmptyMiniDisplay />;
   // 버튼 안에 그려지므로 div 대신 span 을 쓴다(WD-1805)
   return (
     <span className="flex h-5 items-center">
@@ -100,6 +112,7 @@ export function DateMiniDisplay({ stats }: { stats: ColumnStatsResponse }) {
 // Full stats popover content
 export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsResponse }) {
   const isNumeric = stats.dataType === 'INTEGER' || stats.dataType === 'DECIMAL';
+  const isDate = stats.dataType === 'DATE' || stats.dataType === 'TIMESTAMP';
   return (
     <div className="space-y-2 text-sm">
       <div>
@@ -125,6 +138,19 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
             <span>{stats.maxValue ?? '-'}</span>
             <span className="text-muted-foreground">Avg</span>
             <span>{stats.avgValue != null ? stats.avgValue.toFixed(2) : '-'}</span>
+          </>
+        )}
+        {/* (WD-1831) 머리글의 날짜 범위는 말줄임되므로 창에서 전체 값을 보여 준다 — 값이 있는 쪽만, 칸보다 길면 줄을 바꾼다 */}
+        {isDate && stats.minValue && (
+          <>
+            <span className="text-muted-foreground">Min</span>
+            <span className="break-words">{stats.minValue}</span>
+          </>
+        )}
+        {isDate && stats.maxValue && (
+          <>
+            <span className="text-muted-foreground">Max</span>
+            <span className="break-words">{stats.maxValue}</span>
           </>
         )}
       </div>
@@ -171,7 +197,7 @@ export function ColumnMiniChart({
   } else if (dt === 'DATE' || dt === 'TIMESTAMP') {
     chart = <DateMiniDisplay stats={stats} />;
   } else {
-    chart = <span className="block h-5" />;
+    chart = <EmptyMiniDisplay />;
   }
 
   return (

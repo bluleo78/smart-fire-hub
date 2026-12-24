@@ -23,9 +23,11 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
+import type { ColumnStatsResponse } from '@/types/dataset';
 
 import { createColumn, createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
 import { createGate, permissionsHandler } from '../../admin/adminShared.test-helpers';
+import { ColumnMiniChart } from '../components/ColumnStats';
 import { API,captureRequests, expectNoRequest, renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
 import { DatasetDataTab } from './DatasetDataTab';
 
@@ -374,6 +376,55 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     // 머리글 칸은 컬럼 이름만으로 읽힌다
     expect(screen.getByRole('columnheader', { name: '이름' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'created' })).toBeInTheDocument();
+  });
+
+  it('날짜 열의 통계 창에 최소·최대가 보이고, 없는 값의 줄은 없다 (WD-1831)', async () => {
+    const { user } = renderWithStats();
+    await screen.findByRole('button', { name: '이름 통계 보기' });
+    /** 열의 통계 창을 열어 라벨 옆 값 글자를 읽고 닫는다 — 라벨이 없으면 null */
+    const readStats = async (column: string) => {
+      await user.click(screen.getByRole('button', { name: new RegExp(`^${column} 통계 보기`) }));
+      const dialog = await screen.findByRole('dialog', { name: `${column} 통계` });
+      const valueOf = (label: string) => within(dialog).queryByText(label)?.nextElementSibling?.textContent ?? null;
+      const read = { min: valueOf('Min'), max: valueOf('Max'), avg: valueOf('Avg'), nulls: valueOf('Null') };
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      return read;
+    };
+
+    expect(await readStats('created')).toEqual({ min: '2026-01-01', max: '2026-12-31', avg: null, nulls: '0 (0.0%)' });
+    // TIMESTAMP 열, 최소만 있음 — 빈 Max 줄이나 「null」 글자를 만들지 않는다
+    expect(await readStats('updated')).toEqual({ min: '2026-03-01', max: null, avg: null, nulls: '0 (0.0%)' });
+    expect(await readStats('closed')).toEqual({ min: null, max: null, avg: null, nulls: '0 (0.0%)' });
+  });
+
+  /** 값이 모두 빈 열의 통계 — 갈래별 시험은 타입과 필요한 값만 덮어쓴다 (WD-1831) */
+  const emptyStats: ColumnStatsResponse = {
+    columnName: 'memo', dataType: 'TEXT', totalCount: 3, nullCount: 3, nullPercent: 100, distinctCount: 0,
+    minValue: null, maxValue: null, avgValue: null, sampled: false, topValues: [],
+  };
+
+  it.each<[string, Partial<ColumnStatsResponse>]>([
+    ['숫자', { dataType: 'INTEGER' }],
+    ['글자', { dataType: 'TEXT' }],
+    ['참거짓', { dataType: 'BOOLEAN' }],
+    ['날짜', { dataType: 'DATE' }],
+    ['공간', { dataType: 'GEOMETRY' }],
+    ['true/false 가 아닌 참거짓', { dataType: 'BOOLEAN', topValues: [{ value: '1', count: 3 }] }],
+  ])('그릴 값이 없는 %s 열의 통계 버튼에 「-」가 보이고 누르면 통계 창이 열린다 (WD-1831)', async (_kind, overrides) => {
+    const { user } = renderScreen(<ColumnMiniChart stats={{ ...emptyStats, ...overrides }} label="메모" />);
+
+    // 표시는 낭독에서 빠져 버튼 이름은 그대로다
+    const trigger = screen.getByRole('button', { name: '메모 통계 보기' });
+    expect(within(trigger).getByText('-')).toHaveAttribute('aria-hidden', 'true');
+
+    await user.click(trigger);
+    expect(within(await screen.findByRole('dialog', { name: '메모 통계' })).getByText('3 (100.0%)')).toBeInTheDocument();
+  });
+
+  it('그릴 값이 있는 열의 통계 버튼에는 「-」가 없다 (WD-1831)', () => {
+    renderScreen(<ColumnMiniChart stats={{ ...emptyStats, topValues: [{ value: 'Alice', count: 3 }] }} label="메모" />);
+    expect(within(screen.getByRole('button', { name: '메모 통계 보기' })).queryByText('-')).not.toBeInTheDocument();
   });
 
   it('SQL 버튼으로 SQL 편집기를 연다', async () => {
