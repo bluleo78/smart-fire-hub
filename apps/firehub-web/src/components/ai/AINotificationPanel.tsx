@@ -4,7 +4,12 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import ReportModal from '@/components/ai/ReportModal';
+import { Button } from '@/components/ui/button';
+import { LoadMoreFailure, LoadMoreOfflineNotice } from '@/components/ui/load-more-failure';
 import { RestrictedNotice } from '@/components/ui/restricted-notice';
+import { DelayedStatus } from '@/components/ui/table-empty';
+import { useLoadMoreLimit } from '@/hooks/useLoadMoreLimit';
+import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
 import { useSubmitGuard } from '@/hooks/useSubmitGuard';
 import { ARIA_DISABLED_CLASS } from '@/lib/ariaDisabled';
@@ -17,7 +22,7 @@ import {
   useUnreadCount,
 } from '../../hooks/queries/useProactiveMessages';
 import { isCoveredByInert, isImeComposing } from '../../hooks/useOverlayEscape';
-import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
+import { isRetryableLoadError, listLoadErrorProps, REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { isFocusDropped } from '../../lib/focus-lost';
 import { relativeOrShortDate } from '../../lib/formatters';
 import { getSections, REPORT_OWNER_ONLY_NOTICE } from '../../lib/proactive-utils';
@@ -35,6 +40,12 @@ const REMARK_PLUGINS = [remarkGfm];
 
 /** 알림 목록 한 페이지 크기 — "더 보기" 1회당 이만큼 더 불러온다 (#351) */
 const PAGE_SIZE = 50;
+
+/** 「더 보기」 자리의 버튼 — 평소의 「더 보기」와 실패 안내의 「다시 시도」를 같은 자리로 본다 (WD-1857) */
+const LOAD_MORE_SELECTOR = '[data-load-more], [data-load-failure] button';
+
+/** 받은 목록이 없을 때의 빈 배열 — 렌더마다 새 배열이면 [messages] 에 기대는 effect 가 매번 다시 돈다 (WD-1857) */
+const EMPTY_MESSAGES: ProactiveMessage[] = [];
 
 function EmptyState({ unreadOnly = false }: { unreadOnly?: boolean }) {
   return (
@@ -54,6 +65,30 @@ function EmptyState({ unreadOnly = false }: { unreadOnly?: boolean }) {
           ? '모든 알림을 확인했습니다'
           : 'AI 스마트 작업이 완료되면 여기에 표시됩니다'}
       </p>
+    </div>
+  );
+}
+
+/**
+ * 첫 조회(받아 둔 목록이 없는 조회) 실패 안내 — 빈 상태로 보이면 알림이 없는 줄 안다 (WD-1857).
+ * 「다시 시도」는 다시 하면 나아질 수 있는 실패에만 주고, 낭독 영역(DelayedStatus) 밖 형제로 둔다 — 안에 두면 초점이 끊긴다.
+ */
+function ListLoadFailure({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const { tone, message } = listLoadErrorProps(error, '알림');
+  const muted = tone === 'muted';
+  return (
+    <div className="flex flex-col items-center gap-2 px-4 py-10 text-center" data-load-failure>
+      <DelayedStatus
+        role={muted ? 'status' : 'alert'}
+        className={`text-sm [overflow-wrap:anywhere] ${muted ? 'text-muted-foreground' : 'text-destructive'}`}
+      >
+        {message}
+      </DelayedStatus>
+      {isRetryableLoadError(error) && (
+        <Button variant="outline" size="sm" onClick={onRetry}>
+          다시 시도
+        </Button>
+      )}
     </div>
   );
 }
@@ -345,7 +380,8 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
 
   // #351: 한 페이지 크기만큼씩 늘려가며 더 불러온다. 예전에는 50건 고정이라
   // 미읽음이 50건을 넘으면 나머지에 도달할 UI 경로가 아예 없었다.
-  const [limit, setLimit] = useState(PAGE_SIZE);
+  // 「더 보기」가 실패하면 보던 목록이 사라지지 않게 마지막 성공 건수로 되돌리는 공용 훅을 쓴다 (WD-1857)
+  const { limit, loadMore, reset, pending, failed, settle } = useLoadMoreLimit({ initial: PAGE_SIZE, step: PAGE_SIZE });
 
   // #520: 전체/안 읽음 필터. 안 읽은 알림이 수백 건 쌓여도 "더 보기"로 전체를
   // 스크롤하지 않고 unreadOnly 서버 필터로 바로 골라볼 수 있도록 한다.
@@ -359,15 +395,27 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     // 받는 중이던 「더 보기」의 자리는 버린다 — 다른 필터 목록에서 초점을 옮기지 않게 (WD-1798)
     loadMoreFromRef.current = null;
     setFilter(next);
-    setLimit(PAGE_SIZE);
+    // 늘린 건수와 함께 실패 안내도 지운다 (WD-1857)
+    reset();
   };
 
   const {
-    data: messages = [],
+    data: messagesData,
     isLoading,
     isFetching,
     isPlaceholderData,
+    isError,
+    isSuccess,
+    isPaused,
+    isLoadingError,
+    error,
+    errorUpdateCount,
+    refetch,
   } = useProactiveMessages({ limit, unreadOnly: filter === 'unread' });
+  const messages = messagesData ?? EMPTY_MESSAGES;
+  // 조회 결과를 렌더 중에 반영한다 — 「더 보기」가 실패하면 오류 렌더를 그리기 전에 되돌린다.
+  // 되돌려야 하므로 `||` 안에 넣지 않고 매 렌더 부른다 (WD-1857)
+  const settleLocked = settle({ isError, isSuccess, isPlaceholderData, refetchPending: isFetching || isPaused });
   const markAsRead = useMarkAsRead();
   const markAllAsRead = useMarkAllAsRead();
 
@@ -375,22 +423,37 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // 어긋난다(140 vs 50). 같은 지표를 두 방식으로 계산하지 않는다.
   const { data: unreadCount = 0 } = useUnreadCount();
   // 「더 보기」를 받는 중 — limit 만 먼저 늘고 목록은 앞 페이지다. 필터를 바꾸면 limit 이 첫 페이지라 해당하지 않는다 (WD-1798)
-  const loadingMore = isPlaceholderData && limit > PAGE_SIZE;
+  // 캐시로 먼저 보인 다음 쪽도 재조회가 끝나 확정되기 전에는 받는 중이다 (WD-1857)
+  const loadingMore = (isPlaceholderData && limit > PAGE_SIZE) || settleLocked;
+  // 오프라인으로 멈춘 조회는 로딩도 실패도 아니라 「새 알림이 없습니다」로 보이므로 따로 가른다.
+  // 「더 보기」 중의 placeholder 는 뺀다 — 그대로 넘기면 오프라인 「더 보기」가 보던 목록을 통째로 안내로 바꾼다 (WD-1857)
+  const { waiting, offline } = useOfflinePaused({
+    data: messagesData,
+    isPaused,
+    isPlaceholderData: isPlaceholderData && !loadingMore,
+  });
+  // 필터를 바꾼 뒤 실패한 첫 조회를 다시 받는 중 — 자리표시로 앞 필터의 목록이 새 탭 아래 보이지 않게 스피너로 그린다 (WD-1857)
+  const retryingFirstLoad = isPlaceholderData && !loadingMore && errorUpdateCount > 0;
   // 받아온 건수가 요청한 limit과 같으면 아직 더 남았을 수 있다.
   // 받는 중에도 버튼을 남겨야 누른 초점이 떨어지지 않는다 (WD-1798)
   const hasMore = loadingMore || messages.length >= limit;
   const moreLocked = isFetching || loadingMore;
 
-  /** 「더 보기」 — 지금 보이는 알림을 적어 두고 한 페이지를 더 부른다 (WD-1798) */
-  const handleLoadMore = () => {
-    // aria-disabled 는 누름을 막지 않으므로 여기서 막는다 (WD-1798)
-    if (moreLocked) return;
+  /**
+   * 지금 보이는 알림을 적어 두고 한 페이지를 더 부른다 — 「더 보기」·「다시 시도」 공용 (WD-1798·WD-1857).
+   * 다시 그려지기 전에 두 번 눌러도 한 페이지만 느는 것은 훅의 loadMore 가 지킨다.
+   */
+  const requestNextPage = () => {
     loadMoreFromRef.current = {
       seenIds: new Set(messages.map((m) => String(m.id))),
       scrollTop: listRef.current?.scrollTop ?? 0,
     };
-    // 함수형 갱신이 아니라 지금 값 기준 — 다시 그려지기 전에 두 번 눌러도 한 페이지만 는다 (WD-1798)
-    setLimit(limit + PAGE_SIZE);
+    loadMore();
+  };
+
+  /** 「더 보기」 — aria-disabled 는 누름을 막지 않으므로 여기서 막는다 (WD-1798) */
+  const handleLoadMore = () => {
+    if (!moreLocked) requestNextPage();
   };
 
   // 「전체 읽음」 중복 요청 잠금 — isPending 은 다시 그려진 뒤에야 바뀌고, aria-disabled 는 누름을 막지 않는다 (WD-1798)
@@ -470,21 +533,32 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // 사용자가 그사이 초점을 옮겼으면 빼앗지 않는다. 목록이 비었으면 아래 훅이 패널로 보낸다 (WD-1798)
   useLayoutEffect(() => {
     const from = loadMoreFromRef.current;
-    if (!from || isPlaceholderData) return;
+    // 캐시로 먼저 보인 목록은 확정된 뒤에 옮긴다 (WD-1857)
+    if (!from || isPlaceholderData || loadingMore) return;
     loadMoreFromRef.current = null;
     const list = listRef.current;
     if (!list) return;
     const active = document.activeElement;
-    const onButton = !!active?.hasAttribute('data-load-more');
+    // 받은 목록이 전보다 짧으면 브라우저가 스크롤을 끝으로 당기므로, 그만큼 줄어든 것은 사용자의 스크롤로 보지 않는다
+    const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
+    const scrolled = Math.abs(list.scrollTop - Math.min(from.scrollTop, maxScrollTop)) > 1;
+    if (failed) {
+      // 실패하면 사라진 「더 보기」(또는 접힌 알림)에서 떨어진 초점을 「다시 시도」가 받는다. 기다리는 사이 스크롤했으면
+      // 읽던 자리를 그대로 둔다 (WD-1857)
+      if (!isFocusDropped(active) && active?.isConnected) return;
+      const retry = list.querySelector<HTMLElement>('[data-load-failure] button');
+      if (!retry) return;
+      retry.focus({ preventScroll: true });
+      if (!scrolled) scrollIntoViewNearest(list, retry, 'y');
+      return;
+    }
+    const onButton = !!active?.closest(LOAD_MORE_SELECTOR);
     if (!onButton && !isFocusDropped(active) && active?.isConnected) return;
     const items = Array.from(list.querySelectorAll<HTMLElement>('[data-message-id]'));
     // 그 사이 새 알림이 끼거나 보던 알림이 사라져 순번이 밀려도 맞도록, 보던 알림 가운데 남아 있는 마지막 것의 다음을 찾는다
     const lastSeenIndex = items.map((el) => from.seenIds.has(el.dataset.messageId ?? '')).lastIndexOf(true);
     const item = items[lastSeenIndex + 1] ?? items.at(-1);
     if (!item) return;
-    // 받은 목록이 전보다 짧으면 브라우저가 스크롤을 끝으로 당기므로, 그만큼 줄어든 것은 사용자의 스크롤로 보지 않는다
-    const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
-    const scrolled = Math.abs(list.scrollTop - Math.min(from.scrollTop, maxScrollTop)) > 1;
     // 스크롤은 목록만 옮긴다. 기다리는 사이 사용자가 스크롤했으면 보던 자리를 그대로 둔다
     item.focus({ preventScroll: true });
     if (!scrolled) scrollIntoViewNearest(list, item, 'y');
@@ -503,7 +577,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // 초점을 가진 「전체 읽음」·「더 보기」가 사라지면 패널이 받는다 — 이웃 「닫기」로 보내면 Enter 를 누르고 있을 때 패널이 닫힌다.
   // 위 effect 보다 뒤에 불러야 「더 보기」는 새 알림이 먼저 받는다 (WD-1798)
   const markAllFocus = useRemovedItemFocus({ selector: '[data-mark-all-read]', fallbackFocusRef: panelRef });
-  const loadMoreFocus = useRemovedItemFocus({ selector: '[data-load-more]', fallbackFocusRef: panelRef });
+  const loadMoreFocus = useRemovedItemFocus({ selector: LOAD_MORE_SELECTOR, fallbackFocusRef: panelRef });
 
   /** 상세에서 목록으로 — 상세의 버튼이 사라져 포커스가 body 로 떨어지지 않게 패널로 옮긴다(WD-422). 연 알림이 목록에 있으면 위 effect 가 그리로 다시 옮긴다(WD-1765) */
   const backToList = useCallback(() => {
@@ -617,7 +691,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
               {unreadCount > 0 && (
                 <button
                   type="button"
-                  // 실패해도 버튼이 남아 다시 누를 수 있으므로 거부는 삼킨다 (WD-1798)
+                  // 실패해도 버튼이 남아 다시 누를 수 있다(WD-1798). 안내는 훅의 onError 가 한다 (WD-1857)
                   onClick={() => void handleMarkAll().catch(() => {})}
                   onKeyDown={ignoreRepeatedEnter}
                   // disabled 는 초점을 body 로 떨어뜨리므로 aria-disabled 로만 잠근다 (WD-1798)
@@ -681,17 +755,27 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
           {/* Notification list */}
           <div
             ref={listRef}
-            className="flex-1 overflow-y-auto"
+            // scroll-pb-2: 맨 아래 「다시 시도」가 초점을 받을 때 초점 테두리가 상자 끝에 잘리지 않게 (WD-1857)
+            className="flex-1 overflow-y-auto scroll-pb-2"
             style={{ minHeight: 0 }}
             role="list"
             aria-label="AI 인사이트 알림 목록"
             onKeyDown={ignoreRepeatedEnter}
             {...loadMoreFocus}
           >
-            {isLoading ? (
+            {isLoading || waiting || (retryingFirstLoad && !offline) ? (
               <div className="flex items-center justify-center py-10">
                 <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
               </div>
+            ) : offline ? (
+              // 연결되면 저절로 다시 받으므로 「다시 시도」는 두지 않는다 (WD-1857)
+              <div className="px-4 py-10 text-center">
+                <DelayedStatus className="text-sm text-muted-foreground">{offlineListMessage('알림')}</DelayedStatus>
+              </div>
+            ) : isLoadingError ? (
+              // 받은 목록이 있는 재조회 실패는 여기 오지 않아 보던 목록이 남는다. 누르면 스피너로 바뀌어 버튼이 사라지고
+              // 초점은 위의 useRemovedItemFocus 가 패널로 보낸다 (WD-1857)
+              <ListLoadFailure error={error} onRetry={() => void refetch()} />
             ) : messages.length === 0 ? (
               <EmptyState unreadOnly={filter === 'unread'} />
             ) : (
@@ -706,22 +790,34 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
                   </div>
                 ))}
                 {/* #351: 50건 고정 페이지라 나머지에 도달할 경로가 없던 것을 해소한다. */}
-                {hasMore && (
-                  <div className="p-2">
-                    <button
-                      type="button"
-                      onClick={handleLoadMore}
-                      // disabled 는 초점을 body 로 떨어뜨리므로 aria-disabled 로만 잠근다 (WD-1798)
-                      aria-disabled={moreLocked || undefined}
-                      data-load-more
-                      className={`w-full rounded py-1.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors ${ARIA_DISABLED_CLASS}`}
-                    >
-                      {moreLocked ? '불러오는 중…' : '더 보기'}
-                    </button>
-                  </div>
-                )}
+                {/* 실패하면 보던 목록 아래에 안내와 「다시 시도」를 둔다. 「다시 시도」는 배경 재조회로는 잠그지 않는다 (WD-1857) */}
+                {/* 목록이 limit 보다 줄면 다음 쪽이 없으므로(hasMore) 실패 안내도 거둔다 (WD-1857) */}
+                {hasMore &&
+                  (failed ? (
+                    <div data-load-failure>
+                      <LoadMoreFailure onRetry={requestNextPage} pending={pending} />
+                    </div>
+                  ) : (
+                    <div className="p-2">
+                      <button
+                        type="button"
+                        onClick={handleLoadMore}
+                        // disabled 는 초점을 body 로 떨어뜨리므로 aria-disabled 로만 잠근다 (WD-1798)
+                        aria-disabled={moreLocked || undefined}
+                        data-load-more
+                        className={`w-full rounded py-1.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors ${ARIA_DISABLED_CLASS}`}
+                      >
+                        {moreLocked ? '불러오는 중…' : '더 보기'}
+                      </button>
+                    </div>
+                  ))}
               </div>
             )}
+          </div>
+          {/* 「더 보기」가 오프라인으로 멈추면 목록 밖 아래에 안내한다 — 안에 두면 초점 버튼 아래로 가려진다.
+              안내가 없으면 상자도 숨겨 빈 여백이 남지 않는다 (WD-1857) */}
+          <div className="shrink-0 px-3 py-2 empty:hidden">
+            <LoadMoreOfflineNotice waiting={loadingMore} isPaused={isPaused} label="알림" />
           </div>
         </>
       )}

@@ -34,10 +34,22 @@ export function useLoadMoreLimit({ initial = 20, step = 20 }: UseLoadMoreLimitOp
    * 「더 보기」·「다시 시도」 공용 — limit 만 한 단계 늘린다. failed 는 지우지 않는다.
    * 왜: failed 를 바로 지우면 실패 블록이 사라져 키보드 초점이 body 로 가므로(WD-637/678),
    * 새 limit 조회가 성공한 뒤(settle)에만 failed 를 지운다.
+   * 함수형 갱신이 아니라 지금 렌더의 limit 을 기준으로 해, 다시 그려지기 전에 두 번 불러도 한 단계만 는다 —
+   * 두 단계를 건너뛰면 사용자가 요청하지 않은 건수를 받는다 (WD-1857).
    */
   const loadMore = useCallback(() => {
-    setLimit((l) => l + step);
-  }, [step]);
+    setLimit(limit + step);
+  }, [limit, step]);
+
+  /**
+   * limit·마지막 성공 limit·failed 를 처음 상태로 되돌린다 (WD-1857).
+   * 왜: 필터처럼 조회 조건이 바뀌면 앞 조건의 건수와 실패 안내가 새 조건에 남지 않아야 한다.
+   */
+  const reset = useCallback(() => {
+    setLimit(initial);
+    setLastSuccessLimit(initial);
+    setFailed(false);
+  }, [initial]);
 
   /** 재시도 조회 중 여부 — 실패 상태에서 limit 이 마지막 성공값보다 크면 재시도 조회가 진행 중이다. */
   const pending = failed && limit > lastSuccessLimit;
@@ -67,5 +79,5 @@ export function useLoadMoreLimit({ initial = 20, step = 20 }: UseLoadMoreLimitOp
     return refetchPending && limit > lastSuccessLimit;
   };
 
-  return { limit, loadMore, pending, failed, settle };
+  return { limit, loadMore, reset, pending, failed, settle };
 }

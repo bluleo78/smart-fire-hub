@@ -4,6 +4,7 @@
  * 리포트 등급이 내 보안 등급보다 높으면 서버가 AI 가 지은 제목 대신 작업 이름을 title 로 내려준다.
  * 화면이 제목을 가공하지 않고 그대로 그리는지(목록 항목 글자·접근성 이름) 실제 요청(MSW)으로 확인한다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
@@ -18,6 +19,13 @@ import type { ProactiveMessage } from '../../api/proactive';
 import { useOverlayEscape } from '../../hooks/useOverlayEscape';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { AINotificationPanel } from './AINotificationPanel';
+
+const OFFLINE_TEXT = '인터넷 연결이 없어 알림 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';
+
+// 오프라인 시험이 바꾼 연결 상태를 되돌린다
+afterEach(() => {
+  onlineManager.setOnline(true);
+});
 
 /** 등급 때문에 막힌 메시지 — 서버가 내려주는 모양(title·content.title 이 작업 이름, summary 없음) */
 const blockedMessage: ProactiveMessage = {
@@ -776,6 +784,9 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
 
     await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
     expect(button).toHaveFocus();
+    // WD-1857: 실패는 토스트 한 번으로 알린다
+    expect(await screen.findByText('전체 읽음 처리에 실패했습니다.')).toBeInTheDocument();
+    expect(screen.getAllByText('전체 읽음 처리에 실패했습니다.')).toHaveLength(1);
     // 누르고 있는 Enter 의 반복은 실패할 때마다 다시 보내지 않는다(취소된 keydown 은 버튼을 누르지 않는다)
     expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
     await view.user.keyboard('{Enter}');
@@ -796,30 +807,34 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
 
   /**
    * 첫 페이지는 바로, 그 뒤 「더 보기」 응답은 release 까지 잡아 두는 패널 — 「더 보기」에 초점을 둔 상태로 돌려준다.
-   * next 가 null 이면 400 으로 실패한다. refetch 는 받은 뒤의 재조회가 다른 목록을 돌려주게 한다.
+   * next 가 null 이면 400 으로 실패한다. server 를 바꾸면 그 뒤 요청의 응답(next)·대기(gate)가 바뀐다.
+   * refetch 는 받은 뒤의 재조회가 다른 목록을 돌려주게 한다.
    */
   async function renderLoadMore(next: ProactiveMessage[] | null) {
-    let current = next;
     const gate = createGate();
+    // first 는 첫 페이지 응답 — 바꾸면 다음 재조회부터 목록이 그만큼이 된다
+    const server = { first: all.slice(0, 50), next, gate };
     const limits: number[] = [];
+    const requests: URLSearchParams[] = [];
     const view = renderPanel(all.slice(0, 50), [
       http.get('/api/v1/proactive/messages', async ({ request }) => {
         const params = new URL(request.url).searchParams;
         const limit = Number(params.get('limit'));
         limits.push(limit);
-        if (limit === 50) return HttpResponse.json(all.slice(0, 50));
-        await gate.promise;
-        return current ? HttpResponse.json(current) : HttpResponse.json({ message: '잘못된 요청' }, { status: 400 });
+        requests.push(params);
+        if (limit === 50) return HttpResponse.json(server.first);
+        await server.gate.promise;
+        return server.next ? HttpResponse.json(server.next) : HttpResponse.json({ message: '잘못된 요청' }, { status: 400 });
       }),
       http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: 0 })),
     ]);
     const button = (await screen.findByText('더 보기')) as HTMLButtonElement;
     button.focus();
     const refetch = (messages: ProactiveMessage[]) => {
-      current = messages;
+      server.next = messages;
       return act(() => view.queryClient.invalidateQueries({ queryKey: ['proactive', 'messages'] }));
     };
-    return { view, button, limits, release: gate.release, refetch };
+    return { view, button, limits, requests, server, release: gate.release, refetch };
   }
 
   /** 「더 보기」를 Enter 로 누르고 요청 중 상태가 된 것까지 확인한다 */
@@ -964,14 +979,175 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     expect(list.scrollTop).toBeLessThan(120);
   });
 
-  it('「더 보기」 조회가 실패해 목록이 비면 패널이 초점을 받는다', async () => {
-    const panel = await renderLoadMore(null);
+  // WD-1857: 「더 보기」가 실패해도 보던 목록이 남고, 안내와 「다시 시도」가 보여야 한다
+  const FAILURE_TEXT = '다음 목록을 불러오지 못했습니다. 다시 시도하세요.';
+  const queryRetry = () => screen.queryByRole('button', { name: '다시 시도' });
 
+  /** 「더 보기」가 400 으로 실패해 「다시 시도」가 초점을 받은 패널 */
+  async function renderFailed() {
+    const panel = await renderLoadMore(null);
     await pressLoadMore(panel);
     panel.release();
+    await waitFor(() => expect(queryRetry()).toHaveFocus());
+    return panel;
+  }
 
-    await waitFor(() => expect(panel.button).not.toBeInTheDocument());
+  it('「더 보기」가 실패하면 보던 알림이 남고 「다시 시도」가 초점을 받는다', async () => {
+    await renderFailed();
+
+    expect(itemOf(1)).not.toBeNull();
+    expect(itemOf(50)).not.toBeNull();
+    expect(await screen.findByText(FAILURE_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText('새 알림이 없습니다')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['스크롤하지 않았으면 「다시 시도」가 보이게 옮긴다', 0, true],
+    ['그사이 스크롤했으면 읽던 자리를 그대로 둔다', 30, false],
+  ])('「더 보기」가 실패할 때 %s', async (_, scrolledTo, moves) => {
+    const panel = await renderLoadMore(null);
+    const list = screen.getByRole('list', { name: 'AI 인사이트 알림 목록' });
+    await pressLoadMore(panel);
+    list.scrollTop = scrolledTo;
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    // happy-dom 은 배치를 재지 않으므로, 「다시 시도」가 목록 아래로 500px 벗어난 것으로 둔다
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.closest('[data-load-failure]') ? new DOMRect(0, 500, 100, 50) : new DOMRect(0, 0, 100, 100);
+    });
+    panel.release();
+
+    await waitFor(() => expect(queryRetry()).toHaveFocus());
+    // 브라우저가 초점과 함께 스크롤하지 않게 한다 — happy-dom 은 초점으로 스크롤하지 않아 옵션으로 확인한다
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    expect(list.scrollTop !== scrolledTo).toBe(moves);
+  });
+
+  it('「다시 시도」가 성공하면 안내가 사라지고 새 첫 알림으로 옮긴다', async () => {
+    const { view, server, limits } = await renderFailed();
+    server.next = all.slice(0, 80);
+
+    await view.user.keyboard('{Enter}');
+
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+    expect(screen.queryByText(FAILURE_TEXT)).not.toBeInTheDocument();
+    expect(queryRetry()).not.toBeInTheDocument();
+    expect(limits).not.toContain(150);
+  });
+
+  it('「다시 시도」도 실패하면 안내와 초점이 남는다', async () => {
+    const { view, server, limits } = await renderFailed();
+    server.gate = createGate();
+    const retry = queryRetry()!;
+
+    await view.user.keyboard('{Enter}');
+    await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'true'));
+    expect(retry).toHaveFocus();
+    // 요청 중에 또 눌러도 다음 쪽을 건너뛰지 않는다
+    await view.user.keyboard('{Enter}');
+    server.gate.release();
+
+    await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled'));
+    expect(queryRetry()).toBe(retry);
+    expect(retry).toHaveFocus();
+    expect(screen.getByText(FAILURE_TEXT)).toBeInTheDocument();
+    expect(itemOf(50)).not.toBeNull();
+    expect(limits.filter((limit) => limit === 100)).toHaveLength(2);
+    expect(limits).not.toContain(150);
+  });
+
+  it('실패한 뒤 필터를 바꾸면 안내가 사라지고 첫 페이지부터 받는다', async () => {
+    const { view, requests } = await renderFailed();
+
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+
+    await waitFor(() => expect(requests.at(-1)?.get('unreadOnly')).toBe('true'));
+    expect(requests.at(-1)?.get('limit')).toBe('50');
+    expect(screen.queryByText(FAILURE_TEXT)).not.toBeInTheDocument();
+    expect(queryRetry()).not.toBeInTheDocument();
+  });
+
+  /**
+   * 다음 쪽(next)을 한 번 받아 캐시에 둔 뒤 첫 페이지로 돌아와, 그 캐시를 낡게 만들고 「더 보기」를 다시 누른 패널.
+   * 캐시의 목록이 먼저 보이고 재조회는 release 까지 잡혀 있으며, 놓으면 400 으로 실패한다 (WD-1857)
+   */
+  async function renderCachedRefetch(next: ProactiveMessage[]) {
+    const panel = await renderLoadMore(next);
+    const { view, server, limits } = panel;
+    await pressLoadMore(panel);
+    panel.release();
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+
+    // 필터를 오가 첫 페이지로 돌아온 뒤, 100건 캐시를 낡게 만들고 그 재조회를 실패시킨다
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await view.user.click(screen.getByRole('tab', { name: '전체' }));
+    await waitFor(() => expect(itemOf(51)).toBeNull());
+    await waitFor(() => expect(screen.getByText('더 보기')).not.toHaveAttribute('aria-disabled'));
+    server.next = null;
+    server.gate = createGate();
+    await act(() => view.queryClient.invalidateQueries({ queryKey: ['proactive', 'messages'], refetchType: 'none' }));
+    const button = screen.getByText('더 보기');
+    button.focus();
+    await view.user.keyboard('{Enter}');
+    // 캐시의 다음 쪽이 먼저 보이고 재조회가 끝나기 전까지 버튼은 잠긴 채 초점을 지킨다
+    await waitFor(() => expect(itemOf(51)).not.toBeNull());
+    await waitFor(() => expect(limits.filter((limit) => limit === 100)).toHaveLength(2));
+    expect(button).toHaveFocus();
+    return { ...panel, button, release: server.gate.release };
+  }
+
+  it('캐시로 먼저 보인 다음 쪽의 재조회가 실패해도 초점이 패널 안에 남는다', async () => {
+    const panel = await renderCachedRefetch(all.slice(0, 80));
+    panel.release();
+
+    await waitFor(() => expect(queryRetry()).toHaveFocus());
+    expect(itemOf(50)).not.toBeNull();
+    expect(itemOf(51)).toBeNull();
+  });
+
+  it('재조회를 기다리며 곧 접힐 알림으로 초점을 옮겼어도 실패하면 「다시 시도」가 받는다', async () => {
+    const panel = await renderCachedRefetch(all.slice(0, 100));
+    // Shift+Tab 으로 캐시에만 있는 100번 알림에 올라간 상태
+    itemOf(100)!.focus();
+    expect(itemOf(100)).toHaveFocus();
+    panel.release();
+
+    await waitFor(() => expect(itemOf(100)).toBeNull());
+    await waitFor(() => expect(queryRetry()).toHaveFocus());
+  });
+
+  it('실패 뒤 목록이 한 페이지보다 줄면 안내와 「다시 시도」를 거두고 초점은 패널이 받는다', async () => {
+    const { view, server } = await renderFailed();
+    server.first = all.slice(0, 40);
+
+    await act(() => view.queryClient.invalidateQueries({ queryKey: ['proactive', 'messages'] }));
+
+    await waitFor(() => expect(itemOf(50)).toBeNull());
+    expect(itemOf(40)).not.toBeNull();
+    expect(screen.queryByText(FAILURE_TEXT)).not.toBeInTheDocument();
+    expect(queryRetry()).not.toBeInTheDocument();
     expect(getPanel()).toHaveFocus();
+  });
+
+  // WD-1857: 오프라인으로 멈춘 「더 보기」는 보던 목록을 지우지 않고 아래에 연결 대기 안내를 둔다
+  it('오프라인 「더 보기」는 목록과 초점을 지키며 안내하고, 연결되면 새 첫 알림으로 옮긴다', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+    act(() => onlineManager.setOnline(false));
+
+    await pressLoadMore(panel);
+
+    const notice = await screen.findByText(OFFLINE_TEXT);
+    // 스크롤되는 목록 안에 두면 초점 버튼 아래로 가려지므로 목록 밖에 둔다
+    expect(screen.getByRole('list', { name: 'AI 인사이트 알림 목록' })).not.toContainElement(notice);
+    expect(itemOf(50)).not.toBeNull();
+    expect(panel.button).toHaveFocus();
+    expect(panel.button).toHaveAttribute('aria-disabled', 'true');
+
+    panel.release();
+    act(() => onlineManager.setOnline(true));
+
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
   });
 
   it('「더 보기」를 기다리는 사이 초점을 옮겼으면 빼앗지 않는다', async () => {
@@ -1016,5 +1192,109 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     expect(screen.queryByText('더 보기')).not.toBeInTheDocument();
     expect(screen.queryByText('불러오는 중…')).not.toBeInTheDocument();
     gate.release();
+  });
+});
+
+// WD-1857: 첫 조회 실패가 「새 알림이 없습니다」로 보였다 — 빈 상태가 아니라 실패로 알려야 한다
+describe('AINotificationPanel 조회·전체 읽음 실패 안내 (WD-1857)', () => {
+  const LOAD_FAILURE_TEXT = '알림 목록을 불러오지 못했습니다.';
+  const message = createMessage({ id: 1, title: '알림 1', read: true });
+  const getPanel = () => screen.getByRole('dialog', { name: 'AI 인사이트 알림' });
+  const queryRetry = () => screen.queryByRole('button', { name: '다시 시도' });
+
+  /** 목록 응답을 server.status 로 바꿀 수 있는 패널 — 200 이면 알림 한 건. server.wait 를 두면 그때까지 응답을 잡아 둔다 */
+  function renderWithStatus(status: number) {
+    const server: { status: number; wait?: Promise<unknown> } = { status };
+    let requests = 0;
+    const view = renderPanel([message], [
+      http.get('/api/v1/proactive/messages', async () => {
+        requests += 1;
+        await server.wait;
+        return server.status === 200 ? HttpResponse.json([message]) : HttpResponse.json({}, { status: server.status });
+      }),
+    ]);
+    return { view, server, requests: () => requests };
+  }
+
+  it('첫 조회가 실패하면 빈 상태가 아니라 실패를 알리고 「다시 시도」로 다시 받는다', async () => {
+    const { view, server } = renderWithStatus(500);
+
+    expect(await screen.findByText(LOAD_FAILURE_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText('새 알림이 없습니다')).not.toBeInTheDocument();
+    server.status = 200;
+    queryRetry()!.focus();
+    await view.user.keyboard('{Enter}');
+
+    expect(await screen.findByRole('button', { name: 'AI 인사이트: 알림 1' })).toBeInTheDocument();
+    expect(screen.queryByText(LOAD_FAILURE_TEXT)).not.toBeInTheDocument();
+    // 눌렀던 버튼이 사라져도 초점은 패널 안에 남는다
+    expect(getPanel().contains(document.activeElement)).toBe(true);
+  });
+
+  it('필터를 바꾼 첫 조회의 실패를 다시 시도하는 동안 앞 필터의 알림을 보이지 않는다', async () => {
+    const { view, server, requests } = renderWithStatus(200);
+    await screen.findByRole('button', { name: 'AI 인사이트: 알림 1' });
+    server.status = 500;
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await screen.findByText(LOAD_FAILURE_TEXT);
+    const gate = createGate();
+    server.wait = gate.promise;
+    server.status = 200;
+    const before = requests();
+
+    await view.user.click(queryRetry()!);
+
+    await waitFor(() => expect(requests()).toBe(before + 1));
+    expect(queryRetry()).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'AI 인사이트: 알림 1' })).not.toBeInTheDocument();
+    gate.release();
+    expect(await screen.findByRole('button', { name: 'AI 인사이트: 알림 1' })).toBeInTheDocument();
+  });
+
+  it('다시 해도 같은 실패(403)는 권한 안내만 보이고 「다시 시도」가 없다', async () => {
+    renderWithStatus(403);
+
+    expect(
+      await screen.findByText('알림 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.'),
+    ).toBeInTheDocument();
+    expect(queryRetry()).not.toBeInTheDocument();
+    expect(screen.queryByText('새 알림이 없습니다')).not.toBeInTheDocument();
+  });
+
+  it('목록을 받은 뒤의 재조회가 실패하면 보던 목록을 그대로 둔다', async () => {
+    const { view, server, requests } = renderWithStatus(200);
+    await screen.findByRole('button', { name: 'AI 인사이트: 알림 1' });
+
+    server.status = 400;
+    await act(() => view.queryClient.invalidateQueries({ queryKey: ['proactive', 'messages'] }));
+
+    expect(requests()).toBe(2);
+    expect(screen.getByRole('button', { name: 'AI 인사이트: 알림 1' })).toBeInTheDocument();
+    expect(screen.queryByText(LOAD_FAILURE_TEXT)).not.toBeInTheDocument();
+    expect(queryRetry()).not.toBeInTheDocument();
+  });
+
+  // WD-1857: 멈춘(paused) 조회는 로딩도 실패도 아니라 「새 알림이 없습니다」로 보였다
+  it('오프라인 첫 조회는 빈 상태가 아니라 연결 대기를 알리고, 연결되면 목록을 보인다', async () => {
+    onlineManager.setOnline(false);
+    renderWithStatus(200);
+
+    expect(await screen.findByText(OFFLINE_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText('새 알림이 없습니다')).not.toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+
+    expect(await screen.findByRole('button', { name: 'AI 인사이트: 알림 1' })).toBeInTheDocument();
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+  });
+
+  it('오프라인에서 받아 둔 적 없는 필터로 바꾸면 앞 필터의 알림 대신 연결 대기를 알린다', async () => {
+    const { view } = renderWithStatus(200);
+    await screen.findByRole('button', { name: 'AI 인사이트: 알림 1' });
+    act(() => onlineManager.setOnline(false));
+
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+
+    expect(await screen.findByText(OFFLINE_TEXT)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'AI 인사이트: 알림 1' })).not.toBeInTheDocument();
   });
 });

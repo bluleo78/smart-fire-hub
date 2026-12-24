@@ -459,6 +459,43 @@ test.describe('AI 인사이트 알림 패널', () => {
       await expect(firstNew).toBeFocused();
       await expect(firstNew).toBeInViewport();
     });
+
+    // 실패해도 목록·초점이 남아야 한다. 버튼이 안내로 바뀔 때의 초점 자리는 실제 브라우저가 정한다 (WD-1857)
+    test('「더 보기」가 실패하면 보던 목록이 남고 「다시 시도」가 초점을 가지며, 다시 받으면 새 첫 알림으로 간다', { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      const all = Array.from({ length: 80 }, (_, i) => ({ ...messages[1], id: i + 1, title: `알림 ${i + 1}번` }));
+      // 전역 조회 설정이 400 도 한 번 자동 재시도하므로(lib/query-retry.ts) 두 번 실패시켜야 실패 상태가 된다
+      let failuresLeft = 2;
+      // 서버처럼 limit 만큼만 돌려주되, 다음 쪽(limit 100)의 처음 조회만 실패시킨다
+      await page.route(
+        (url) => url.pathname === '/api/v1/proactive/messages',
+        (route) => {
+          const limit = Number(new URL(route.request().url()).searchParams.get('limit'));
+          if (limit === 100 && failuresLeft > 0) {
+            failuresLeft -= 1;
+            return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message: '잘못된 요청' }) });
+          }
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify(all.slice(0, limit)) });
+        },
+      );
+      await page.getByRole('button', { name: bellSelector }).first().click();
+
+      const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+      await panel.getByRole('button', { name: '더 보기' }).focus();
+      await page.keyboard.press('Enter');
+
+      const retry = panel.getByRole('button', { name: '다시 시도' });
+      await expect(retry).toBeFocused();
+      await expect(retry).toBeInViewport();
+      await expect(panel.getByRole('button', { name: 'AI 인사이트: 알림 50번' })).toHaveCount(1);
+
+      await page.keyboard.press('Enter');
+
+      const firstNew = panel.getByRole('button', { name: 'AI 인사이트: 알림 51번' });
+      await expect(firstNew).toBeFocused();
+      await expect(retry).toHaveCount(0);
+    });
   });
 
   // WD-1765: 상세를 열면 목록이 사라져, 돌아오면 맨 위로 가고 연 알림을 다시 찾아야 했다.

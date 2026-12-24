@@ -612,6 +612,8 @@ export function useMarkAllAsRead() {
       queryClient.invalidateQueries({ queryKey: KEYS.messages });
       queryClient.invalidateQueries({ queryKey: KEYS.unreadCount });
     },
+    // 실패하면 화면에 달라지는 것이 없어 눌리지 않은 듯 보이므로 토스트로 알린다 (WD-1857)
+    onError: (err) => handleApiError(err, '전체 읽음 처리에 실패했습니다.'),
   });
 }
 
