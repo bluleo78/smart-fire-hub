@@ -479,6 +479,57 @@ class OntologyServiceTest {
     verify(repository).updateStatus(7L, "active");
   }
 
+  /** 예약어가 되기 전에 저장된 속성명(sourceDatasetIds)을 가진 스키마. */
+  private OntologyResponse storedWithReservedPropertyName() {
+    return new OntologyResponse(
+        "d",
+        1,
+        List.of(
+            new OntologyResponse.EntityType(
+                "사람",
+                "a",
+                "n",
+                "exact",
+                List.of(new OntologyResponse.Property("sourceDatasetIds", "p", "text", null)))),
+        List.of());
+  }
+
+  // WD-1879: 보관 중에는 속성명을 고칠 수 없으므로, 예약 전에 저장된 속성명이 복귀를 막지 않는다.
+  @Test
+  void changeStatus_archivedWithStoredReservedPropertyName_canBeRestored() {
+    when(repository.lockAndFindStatus(7L)).thenReturn("archived");
+    when(repository.findById(7L)).thenReturn(storedWithReservedPropertyName());
+    when(repository.existsLiveDomain("d")).thenReturn(false);
+
+    service.changeStatus(7L, "active");
+
+    verify(repository).updateStatus(7L, "active");
+  }
+
+  // WD-1879: 초안 활성화는 편집으로 이름을 고칠 수 있으므로 예약 속성명을 그대로 거절한다.
+  @Test
+  void changeStatus_draftWithStoredReservedPropertyName_isRejected() {
+    when(repository.lockAndFindStatus(7L)).thenReturn("draft");
+    when(repository.findById(7L)).thenReturn(storedWithReservedPropertyName());
+    assertThatThrownBy(() -> service.changeStatus(7L, "active"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("예약어");
+    verify(repository, never()).updateStatus(7L, "active");
+  }
+
+  // WD-1879: 복귀 예외는 복귀에만 — 생성은 같은 속성명을 계속 거절한다.
+  @Test
+  void createOntology_withReservedPropertyName_isRejected() {
+    var stored = storedWithReservedPropertyName();
+    var bad =
+        new com.smartfirehub.ontology.dto.CreateOntologyRequest(
+            stored.domain(), stored.entities(), stored.relations());
+    assertThatThrownBy(() -> service.createOntology(bad))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("예약어");
+    verify(repository, never()).createOntology(any());
+  }
+
   /** 복귀 테스트용 — 활성화 게이트를 통과하는 최소 스키마(엔티티 타입 1개). */
   private OntologyResponse minimalComplete() {
     return new OntologyResponse(

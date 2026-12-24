@@ -15,8 +15,8 @@ import {
 // 순서 회귀(#302)를 잡는 것이 핵심이므로 각 그룹은 "blank가 먼저"를 명시적으로 검증한다.
 
 describe('constants', () => {
-  it('예약어 집합은 Neo4j 노드 정체성 필드 5개와 aliases(WD-1668)·correctedProperties·mergeRevision(WD-1832)다', () => {
-    expect(RESERVED_PROPERTY_NAMES).toEqual(new Set(['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases', 'correctedProperties', 'mergeRevision']));
+  it('예약어 집합은 Neo4j 노드 필드 10개다(백엔드와 동일, ontologyId·sourceDatasetIds 포함 — WD-1879)', () => {
+    expect(RESERVED_PROPERTY_NAMES).toEqual(new Set(['key', 'type', 'name', 'sourceChunkIds', 'sourceDatasetIds', 'schemaVersion', 'ontologyId', 'aliases', 'correctedProperties', 'mergeRevision']));
   });
 
   it('DATA_TYPES/RESOLUTIONS는 백엔드 OntologyRules와 동일한 허용값이다', () => {
@@ -34,6 +34,11 @@ describe('validatePropertyName', () => {
     expect(validatePropertyName('aliases', 'Sensor', [])).toBe('예약어는 속성명으로 쓸 수 없습니다(Sensor): aliases');
   });
 
+  // WD-1879: 적재·반영이 노드에 직접 쓰는 필드라 속성이 덮어쓰면 안 된다.
+  it.each(['ontologyId', 'sourceDatasetIds'])('%s 는 예약어 오류다 (WD-1879)', (name) => {
+    expect(validatePropertyName(name, 'Sensor', [])).toBe(`예약어는 속성명으로 쓸 수 없습니다(Sensor): ${name}`);
+  });
+
   it('예약어는 중복보다 먼저 진단된다', () => {
     expect(validatePropertyName('type', 'Sensor', ['type'])).toBe('예약어는 속성명으로 쓸 수 없습니다(Sensor): type');
   });
@@ -44,6 +49,13 @@ describe('validatePropertyName', () => {
 
   it('자기 이름으로의 리네임은 중복이 아니다(excludeName)', () => {
     expect(validatePropertyName('model', 'Sensor', ['model'], 'model')).toBeNull();
+  });
+
+  it('저장돼 있던 예약 이름을 그대로 두면 오류가 아니다 (WD-1879)', () => {
+    expect(validatePropertyName('sourceDatasetIds', 'Sensor', ['sourceDatasetIds'], 'sourceDatasetIds')).toBeNull();
+    expect(validatePropertyName('ontologyId', 'Sensor', ['model'], 'model')).toBe(
+      '예약어는 속성명으로 쓸 수 없습니다(Sensor): ontologyId',
+    );
   });
 
   it('excludeName은 자기 이름만 빼고 다른 속성과의 충돌은 그대로 잡는다', () => {

@@ -22,6 +22,7 @@ import {
   DATA_TYPES,
   isLastActiveEntityType,
   ONTOLOGY_NAME_MAX_LENGTH,
+  RESERVED_PROPERTY_NAMES,
   RESOLUTIONS,
   validateEntityTypeName,
   validatePropertyName,
@@ -261,6 +262,9 @@ const PropertyRow = memo(function PropertyRow({
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
   const nameErrorId = `property-name-error-${property.id}`;
+  // WD-1879: 예약 전에 저장된 이름은 저장을 막지 않지만 값이 적재되지 않으므로, 오류가 아닌 안내로 이름 변경을 권한다.
+  const reservedNoticeId = `property-name-reserved-${property.id}`;
+  const showReservedNotice = !nameField.error && RESERVED_PROPERTY_NAMES.has(property.name);
 
   return (
     <div className="flex flex-col gap-3 rounded border p-2" data-testid={`property-row-${property.id}`}>
@@ -285,7 +289,7 @@ const PropertyRow = memo(function PropertyRow({
             aria-required="true"
             aria-label={`${entityType} 속성 이름`}
             aria-invalid={nameField.error ? true : undefined}
-            aria-describedby={nameField.error ? nameErrorId : undefined}
+            aria-describedby={nameField.error ? nameErrorId : showReservedNotice ? reservedNoticeId : undefined}
             maxLength={ONTOLOGY_NAME_MAX_LENGTH}
             value={nameField.value}
             onChange={(e) => nameField.onChange(e.target.value)}
@@ -306,6 +310,11 @@ const PropertyRow = memo(function PropertyRow({
         {nameField.error && (
           <p id={nameErrorId} role="alert" className="text-xs text-destructive">
             {nameField.error}
+          </p>
+        )}
+        {showReservedNotice && (
+          <p id={reservedNoticeId} className="text-xs text-warning">
+            저장된 이름이 예약어라 값이 적재되지 않습니다. 이름을 바꿔 주세요.
           </p>
         )}
       </div>

@@ -12,7 +12,7 @@ import { appendAliasCypher, releaseOverwrittenCypher, safeStringListCypher } fro
 import { ResolvedGraph, collapseSpaces } from './resolver.js';
 
 // 노드 정체성 필드 — 속성명이 이 중 하나면 `SET n += props`가 정체성 필드를 덮어써 노드가 깨진다.
-// api(OntologyService.RESERVED_PROPERTY_NAMES)가 편집 시점에 막지만, 과거 데이터·직접 DB조작 등
+// api(OntologyRules.RESERVED_PROPERTY_NAMES)가 편집 시점에 막지만, 과거 데이터·직접 DB조작 등
 // 우회 경로에 대비해 적재 직전에도 한 번 더 방어한다(defense-in-depth).
 // 두 provenance 필드(sourceChunkIds/sourceDatasetIds) 모두 방어 대상에 포함한다.
 // 그래프 노드 속성 중 사용자 입력과 충돌하면 안 되는 예약 키 — identity/provenance 필드.

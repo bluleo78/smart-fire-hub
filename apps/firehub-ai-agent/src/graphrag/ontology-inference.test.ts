@@ -104,6 +104,18 @@ describe('filterProposal', () => {
     expect(RESERVED_PROPERTY_NAMES).toContain('mergeRevision');
   });
 
+  // WD-1879: 적재기가 노드에 스탬프하는 필드라 api 가 속성명을 거절한다 — 제안 전체가 거부되지 않게 먼저 거른다.
+  it.each(['ontologyId', 'sourceDatasetIds'])('%s 속성명·엔티티 타입명을 예약어로 드롭한다 (WD-1879)', (reserved) => {
+    const raw = validRaw();
+    raw.entities[0].properties.push({ name: reserved, description: '예약어', dataType: 'text', unit: null });
+    raw.entities.push({ type: reserved, description: '예약어', naming: '-', resolution: 'exact', properties: [] });
+    const r = filterProposal(raw);
+    expect(r.entities.map((e) => e.type)).toEqual(['Inspection', 'Building']);
+    expect(r.entities[0].properties.map((p) => p.name)).toEqual(['inspectedAt']);
+    expect(r.dropped).toContainEqual({ kind: 'property', detail: `예약어 속성명: Inspection.${reserved}` });
+    expect(r.dropped).toContainEqual({ kind: 'entity', detail: `예약어 엔티티 타입명: ${reserved}` });
+  });
+
   // WD-1187: 백엔드가 100자 넘는 이름 하나로 제안 전체를 400 으로 거부하므로 그 항목만 버린다(100자는 통과).
   it('100자 넘는 엔티티 타입명은 드롭하고 그 타입을 가리키는 관계도 함께 드롭한다', () => {
     const raw = validRaw();
@@ -221,6 +233,8 @@ describe('buildOntologyInferencePrompt', () => {
   it('제약(예약어·dataType·resolution)을 프롬프트에 명시한다', () => {
     const p = buildOntologyInferencePrompt('d', undefined, []);
     expect(p).toContain('sourceChunkIds');
+    expect(p).toContain('ontologyId');
+    expect(p).toContain('sourceDatasetIds');
     expect(p).toContain('embedding');
     expect(p).toContain('date');
     expect(p).toContain('100자 이하');

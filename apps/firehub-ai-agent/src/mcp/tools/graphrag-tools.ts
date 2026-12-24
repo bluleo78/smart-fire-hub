@@ -22,7 +22,7 @@ import type { VerifiedOntologyId } from '../../graphrag/verified-ontology-id.js'
 import { deserializeOntology } from '../../graphrag/ontology.js';
 import { profileColumns } from '../../graphrag/column-profiler.js';
 import { inferMapping } from '../../graphrag/mapping-inference.js';
-import { inferOntology, DatasetEvidence } from '../../graphrag/ontology-inference.js';
+import { inferOntology, DatasetEvidence, RESERVED_PROPERTY_NAMES } from '../../graphrag/ontology-inference.js';
 // 추출 시점 온톨로지는 api(DB 소유)에서 fetch한다. 데이터셋 바인딩이 없으면 예외가 던져진다(폴백 없음).
 import { resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../../graphrag/ontology-source.js';
 // 그래프 읽기 게이트(WD-28) — ontology-source 와 별 모듈이라 도구 테스트가 해소만 목으로 바꿔도 게이트는 실코드로 돈다.
@@ -555,7 +555,7 @@ export function registerGraphragTools(
               properties: z
                 .array(
                   z.object({
-                    name: z.string().describe('속성명(key/type/name/sourceChunkIds/schemaVersion은 예약어라 불가)'),
+                    name: z.string().describe(`속성명(${RESERVED_PROPERTY_NAMES.join('/')}은 예약어라 불가)`),
                     description: z.string(),
                     dataType: z.enum(['text', 'number', 'date']),
                     unit: z.string().nullable().describe('단위(없으면 null). 예: "원", "㎡"'),

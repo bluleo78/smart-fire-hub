@@ -13,20 +13,22 @@ public final class OntologyRules {
 
   private OntologyRules() {}
 
-  // Neo4j 노드 예약 필드(loader.ts 모델 (:Entity{key,type,name,sourceChunkIds,schemaVersion}))와 겹치는
+  // Neo4j 노드의 내부 필드와 겹치는
   // 속성명은 적재 시 SET n += props 가 노드 정체성 필드를 덮어쓰므로 편집 시점에 차단한다.
-  // ai-agent loader.ts 의 동일 상수와 노드 모델이 바뀌면 함께 갱신해야 한다(서비스 경계상 공유 불가).
+  // ai-agent reserved-node-keys.ts 의 동일 상수와 노드 모델이 바뀌면 함께 갱신해야 한다(서비스 경계상 공유 불가).
   // ontologyId(#678)도 loader.ts 가 스탬프하는 예약 필드라 여기서 함께 차단한다 — 이 필드가
   // 사용자 속성으로 덮어써지면 "구버전" 판정(node.ontologyId)이 조용히 깨진다.
   // aliases(WD-1668)는 같은 key 엔티티의 다른 표기를 담는 노드 필드라 사용자 속성이 덮어쓰면 표기 이력이 사라진다.
   // correctedProperties(WD-1832)는 검수로 정정한 속성 이름 목록이라 사용자 속성이 덮어쓰면 정정값 보호가 깨진다.
   // mergeRevision(WD-1832)은 ai-agent 가 병합할 때마다 바꾸는 표시라 사용자 속성이 덮어쓰면 표 정리가 살아 있는 노드를 지울 수 있다.
+  // sourceDatasetIds(WD-1879)는 표 투영이 출처 데이터셋을 담는 필드라, 같은 이름의 속성은 적재 때 조용히 버려진다.
   public static final Set<String> RESERVED_PROPERTY_NAMES =
       Set.of(
           "key",
           "type",
           "name",
           "sourceChunkIds",
+          "sourceDatasetIds",
           "schemaVersion",
           "ontologyId",
           "aliases",
@@ -140,18 +142,19 @@ public final class OntologyRules {
     validatePropertyName(name, typeName, true);
   }
 
-  // checkLength 는 validateEntityTypeName(type, checkLength) 와 같다(WD-1187 리뷰 후속).
-  public static void validatePropertyName(String name, String typeName, boolean checkLength) {
+  // checkNewName=false 는 보관 온톨로지 복귀 전용 — 길이 상한(WD-1187)과 예약어(WD-1879)를 건너뛴다. 보관 중에는 편집이 막혀
+  // 저장된 속성명을 고칠 수 없으므로, 규칙이 생기기 전 이름이 복귀를 막으면 막다른 상태가 된다. blank 는 항상 본다.
+  public static void validatePropertyName(String name, String typeName, boolean checkNewName) {
     // blank 검사를 예약어/중복보다 먼저 둔다 — 이름이 빈 속성이 2개면 ''끼리 충돌해
     // "중복된 속성명"으로 오진단되고(실제 원인은 미입력), null이면 Set.of#contains가 NPE를 던져 500이 된다.
     if (name == null || name.isBlank()) {
       throw new IllegalArgumentException("속성명은 비어 있을 수 없습니다: " + typeName);
     }
-    if (checkLength) {
+    if (checkNewName) {
       requireNameLength(name, "속성", () -> hint(typeName) + " 타입의 ");
     }
-    if (RESERVED_PROPERTY_NAMES.contains(name)) {
-      throw new IllegalArgumentException("예약어는 속성명으로 쓸 수 없습니다: " + name);
+    if (checkNewName && RESERVED_PROPERTY_NAMES.contains(name)) {
+      throw new IllegalArgumentException("예약어는 속성명으로 쓸 수 없습니다(" + typeName + "): " + name);
     }
   }
 

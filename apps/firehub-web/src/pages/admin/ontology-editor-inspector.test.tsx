@@ -460,6 +460,51 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     await expectNoRequest(patch.requests, 600);
   });
 
+  /** 피해(id 4)의 첫 속성 이름이 예약어(ontologyId)인 채 저장돼 있는 스키마로 연다 — savedName 은 PATCH 응답의 이름 */
+  async function openReserved(savedName: string) {
+    const schema = createOntologySchema();
+    schema.entities.find((e) => e.id === 4)!.properties[0].name = 'ontologyId';
+    const patch = captureOntologyWrite('patch', `${PROP}/1`, { body: createPropertyMutation({ id: 1, name: savedName, description: '설명', dataType: 'number', unit: '원' }) });
+    return { patch, ...(await openEntity(4, [patch.handler], { schemas: { 1: schema } })) };
+  }
+
+  // WD-1879: 예약 전에 저장된 이름은 오류가 아니지만 값이 버려지므로 행에 안내를 보이고, 이름을 바꾸면 사라진다.
+  it('예약 이름으로 저장돼 있던 속성은 저장을 막지 않는 안내를 보인다', async () => {
+    const { patch, user } = await openReserved('ontologyId');
+    const input = within(row()).getByLabelText('Damage 속성 이름');
+    expect(input).toHaveAccessibleDescription(/값이 적재되지 않습니다/);
+    expect(input).not.toHaveAttribute('aria-invalid');
+    // 이름이 아닌 칸의 저장은 그대로 나간다
+    await fill(user, within(row()).getByLabelText('Damage 속성 단위'), '천원');
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+  });
+
+  it('예약 이름 속성의 이름을 바꿔 저장하면 안내가 사라진다', async () => {
+    const { patch, user } = await openReserved('피해코드');
+    await fill(user, within(row()).getByLabelText('Damage 속성 이름'), '피해코드');
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+    await waitFor(() => expect(within(row()).queryByText(/값이 적재되지 않습니다/)).not.toBeInTheDocument());
+  });
+
+  it('예약 이름이 아닌 속성에는 안내가 없다', async () => {
+    await openEntity(4);
+    expect(within(row()).queryByText(/값이 적재되지 않습니다/)).not.toBeInTheDocument();
+  });
+
+  // WD-1879: ontologyId 는 노드의 소속 온톨로지 필드라 속성으로 만들면 덮어쓴다 — 추가 폼도 저장 전에 막는다.
+  it('예약 이름 ontologyId 속성 추가는 저장 요청 없이 안내한다', async () => {
+    const add = captureOntologyWrite('post', PROP, { body: createPropertyMutation({ id: 2, name: 'ontologyId', description: '', dataType: 'text', unit: null }) });
+    const { user } = await openEntity(4, [add.handler]);
+    await fill(user, screen.getByLabelText('새 속성 이름'), 'ontologyId');
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('예약어');
+    expect(alert).toHaveTextContent('ontologyId');
+    await expectNoRequest(add.requests);
+  });
+
   it('새 속성을 이름 없이 추가하려 하면 API 호출 없이 로컬에서 막히고 aria-invalid 가 붙는다', async () => {
     const add = captureOntologyWrite('post', PROP, { body: createPropertyMutation({ id: 2, name: '', description: '', dataType: 'text', unit: null }) });
     const { user } = await openEntity(4, [add.handler]);
