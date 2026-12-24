@@ -123,6 +123,9 @@ function findCallById(calls: AIToolCall[], toolUseId: string | undefined): numbe
 const OVERLAPPING_SEND_MESSAGE =
   '앞 질문을 보내는 중이거나 답변이 나오는 중이라 보내지 않았습니다. 잠시 후 다시 보내 주세요.';
 
+/** 보내기 전에 대화가 바뀌어 질문을 버릴 때의 안내 (WD-1004, WD-1843) */
+const CONVERSATION_CHANGED_MESSAGE = '대화가 바뀌어 보내지 않았습니다. 다시 보내 주세요.';
+
 /** 서버의 답변 실행을 취소한다. 실패해도 화면의 중단은 그대로 둔다 (WD-57) */
 function cancelServerRun(sessionId: string): Promise<void> {
   return aiApi.cancelChat(sessionId).then(
@@ -674,7 +677,7 @@ export function useAIChat(options?: {
       // WD-1004: 취소를 기다리는 사이 다른 대화를 열거나 새 대화로 바꿨으면, 여기서 보내면 옛 대화로 가거나
       // 새로 불러온 이력에 덮인다 — 보내지 않고 안내만 한다.
       if (isLoadingHistoryRef.current || currentSessionIdRef.current !== currentSessionId) {
-        toast.info('대화가 바뀌어 보내지 않았습니다. 다시 보내 주세요.');
+        toast.info(CONVERSATION_CHANGED_MESSAGE);
         release();
         return false;
       }
@@ -714,12 +717,11 @@ export function useAIChat(options?: {
       }
     }
 
-    // WD-1842: 올리는 사이 대화를 바꾸면 자리가 비워진다. 그 뒤 다른 전송이 자리를 잡았으면 보내지 않고, 비었으면 다시 잡는다.
-    if (activeSendRef.current !== null && activeSendRef.current !== token) {
-      toast.info(OVERLAPPING_SEND_MESSAGE);
+    // WD-1843: 올리는 사이 대화를 바꾸면 자리를 잃는다. 여기서 보내면 옛 대화로 가므로 보내지 않는다(입력창이 글을 돌려준다).
+    if (activeSendRef.current !== token) {
+      toast.info(CONVERSATION_CHANGED_MESSAGE);
       return false;
     }
-    activeSendRef.current = token;
     // WD-1876: 파일을 올리는 사이 이어 보기가 시작됐을 수 있다
     if (blockedByFollow()) {
       release();
@@ -739,7 +741,7 @@ export function useAIChat(options?: {
     const assistantId = `assistant-${Date.now()}`;
     const assistantTimestamp = new Date().toISOString();
 
-    // 중단이 취소할 대화. 올리기 전에 넣으면 올리는 동안 다른 대화의 답변이 바꿔 버려 엉뚱한 대화를 취소한다 (WD-1842)
+    // 중단이 취소할 대화. 앞 전송이 남긴 값을 이번 전송의 대화로 바꾼다 (WD-1842)
     streamSessionIdRef.current = currentSessionId;
 
     // 이 전송의 번호. 확정 플래그는 파일 올리기가 끝난 여기서 내린다 — 그 전에 내리면 올리는 동안
@@ -755,7 +757,7 @@ export function useAIChat(options?: {
     pendingUserMessageObjRef.current = userMessage;
     setPendingUserMessage(content);
     setIsStreaming(true);
-    // WD-1788: 파일을 올리는 동안 다른 답변(대화를 바꿔 보낸 것)이 새로 얻은 자동 이동 권한도 새 답변을 시작할 때 버린다
+    // WD-1788: 파일을 올리는 동안 남은 앞 답변의 자동 이동 권한도 새 답변을 시작할 때 버린다
     discardAutoNavigate();
     // 새 답변은 다시 저절로 이동할 수 있다 (WD-1875)
     autoNavigateBlockedRef.current = false;

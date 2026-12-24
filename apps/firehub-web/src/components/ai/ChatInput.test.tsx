@@ -305,6 +305,25 @@ describe('ChatInput 보내지 못한 글 되돌리기 (WD-1004)', () => {
   });
 });
 
+describe('ChatInput 올리는 중 끌어다 놓기 (WD-1843)', () => {
+  const drop = (isUploading: boolean) => {
+    const { container } = render(<ChatInput onSend={vi.fn()} isUploading={isUploading} />);
+    fireEvent.drop(container.firstElementChild!, {
+      dataTransfer: { files: [new File(['b'], 'b.txt', { type: 'text/plain' })] },
+    });
+  };
+
+  it('올리는 중에는 받지 않는다 — 보내지 못한 첨부가 돌아올 자리를 빼앗는다', () => {
+    drop(true);
+    expect(screen.queryByText('b.txt')).toBeNull();
+  });
+
+  it('올리는 중이 아니면 첨부한다', () => {
+    drop(false);
+    expect(screen.getByText('b.txt')).toBeInTheDocument();
+  });
+});
+
 describe('ChatInput restoreDraft (WD-1029)', () => {
   it('입력창이 비어 있으면 restoreDraft 로 채우고 한 번 소비한다', () => {
     const consumed = vi.fn();

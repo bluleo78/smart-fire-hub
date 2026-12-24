@@ -285,6 +285,7 @@ describe('답변 중에 대화를 떠날 때의 서버 실행 (WD-1842)', () => 
 
 describe('답변 중에 겹쳐 보낼 때 (WD-1842)', () => {
   const BUSY = '앞 질문을 보내는 중이거나 답변이 나오는 중이라 보내지 않았습니다. 잠시 후 다시 보내 주세요.';
+  const LEFT = '대화가 바뀌어 보내지 않았습니다. 다시 보내 주세요.';
   type Result = Awaited<ReturnType<typeof start>>;
 
   /** 질문 하나를 보내고 보냈는지를 돌려준다 */
@@ -423,14 +424,12 @@ describe('답변 중에 겹쳐 보낼 때 (WD-1842)', () => {
     expect(await send(result, '셋째 질문')).toBe(false);
   });
 
-  it('올리는 사이 다른 대화의 답변이 끝났어도 새 전송의 첫 응답 전 중단은 그 대화를 취소하지 않는다', async () => {
+  it('앞 대화의 답변이 끝난 뒤 새 대화의 첫 응답 전 중단은 앞 대화를 취소하지 않는다', async () => {
     vi.mocked(aiApi.cancelChat).mockResolvedValue({} as never);
-    const result = await start();
-    const finishUpload = sendWhileUploading(result);
+    const result = await start('질문');
+    emit([{ type: 'init', sessionId: 's-other' }, { type: 'done' }]);
     act(() => result.current.startNewSession());
     await send(result, '새 질문');
-    emit([{ type: 'init', sessionId: 's-other' }, { type: 'done' }]);
-    expect(await finishUpload()).toBe(true);
 
     act(() => result.current.stopStreaming());
 
@@ -444,8 +443,45 @@ describe('답변 중에 겹쳐 보낼 때 (WD-1842)', () => {
     expect(await send(result, '새 질문')).toBe(true);
 
     expect(await finishUpload()).toBe(false);
-    expect(toast.info).toHaveBeenCalledWith(BUSY);
+    expect(toast.info).toHaveBeenCalledWith(LEFT);
     expect(streams).toHaveLength(1);
     expect(result.current.isStreaming).toBe(true);
+  });
+
+  it.each(LEAVE)('파일을 올리는 사이 %s로 옮기면 보내지 않고 알린다 (WD-1843)', async (_label, leave, sessionId) => {
+    const result = await start();
+    const finishUpload = sendWhileUploading(result);
+    await act(async () => {
+      await leave(result.current);
+    });
+
+    expect(await finishUpload()).toBe(false);
+    expect(streams).toHaveLength(0);
+    expect(vi.mocked(toast.info).mock.calls).toEqual([[LEFT]]);
+    expect(result.current.currentSessionId).toBe(sessionId);
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.pendingUserMessage).toBeNull();
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.isUploading).toBe(false);
+    // 다음 질문은 막히지 않는다
+    expect(await send(result, '다음 질문')).toBe(true);
+  });
+
+  it('파일을 올리는 사이 다른 대화에 갔다가 돌아와도 보내지 않는다 (WD-1843)', async () => {
+    const result = await start();
+    await act(async () => {
+      await result.current.loadSession('s1');
+    });
+    const finishUpload = sendWhileUploading(result);
+    await act(async () => {
+      await result.current.loadSession('s2');
+    });
+    await act(async () => {
+      await result.current.loadSession('s1');
+    });
+
+    expect(await finishUpload()).toBe(false);
+    expect(streams).toHaveLength(0);
+    expect(toast.info).toHaveBeenCalledWith(LEFT);
   });
 });
