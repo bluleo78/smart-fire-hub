@@ -383,6 +383,10 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
   const now = () => new Date().toISOString();
   let assistantText = '';
   let assistantToolCalls: HistoryToolCall[] = [];
+  // WD-1846: 함께 부른 도구의 결과는 호출 순서와 다르게 올 수 있어 tool_use id 로 짝짓는다. 값은
+  // 트랜스크립트에 들어가는 바로 그 객체라, 턴이 기록된 뒤 늦게 온 결과도 원래 호출에 붙는다 —
+  // 그래서 commitAssistant 에서 비우지 않는다.
+  const toolCallsById = new Map<string, HistoryToolCall>();
   // #623: agent-sdk.ts(#336)와 동일한 override — `result.usage`는 이 `claude -p` 프로세스가
   // 지금까지 처리한 모든 턴(코디네이터 자신의 턴 + 위임된 subagent의 턴까지)의 **누적** usage라
   // "이번 턴만의 컨텍스트 크기"로 그대로 내보내면 항상 거대한 고정값처럼 보인다. `--include-
@@ -794,10 +798,13 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
               try { child.kill('SIGTERM'); } catch { /* ignore */ }
               return;
             }
-            assistantToolCalls.push({
+            const toolCall: HistoryToolCall = {
               name: toolName,
               input: (block.input as Record<string, unknown>) ?? {},
-            });
+            };
+            assistantToolCalls.push(toolCall);
+            // WD-1846: id 는 저장 객체에 넣지 않고 Map 키로만 둔다(트랜스크립트 모양 유지).
+            if (block.id) toolCallsById.set(block.id, toolCall);
             // #429: 메인(parent 없음)이 새 tool_use 를 발행하면 그 시점에 억제를 해제한다 — 새
             // 도구 호출은 메인이 이전 subagent 응답을 재서술하는 게 아니라 실제로 다음 작업을
             // 하고 있다는 구조적 증거다. subagent 내부 tool_use(parent 있음)는 해제 대상이 아니다.
@@ -963,10 +970,12 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
                 : Array.isArray(block.content)
                   ? block.content.map((c) => c.text ?? '').join('')
                   : '';
-            // 마지막 tool call에 결과 첨부
-            if (assistantToolCalls.length > 0) {
-              assistantToolCalls[assistantToolCalls.length - 1].result = resultText;
-            }
+            // WD-1846: 결과는 id 가 가리키는 호출에 붙인다. id 가 없으면 마지막 호출에 붙이고,
+            // 모르는 id 면 남의 결과를 덮지 않도록 아무 데도 붙이지 않는다.
+            const resultCall = block.tool_use_id
+              ? toolCallsById.get(block.tool_use_id)
+              : assistantToolCalls.at(-1);
+            if (resultCall) resultCall.result = resultText;
             const isError = Boolean((block as { is_error?: unknown }).is_error);
             // #578: 숨긴 no-op 호출의 결과도 숨긴다. 위임(Agent) 자체가 실패(is_error)했으면 subagent 가
             // 답할 수 없으므로 위임 직후 구간을 끝내 메인이 직접 설명할 수 있게 한다.
@@ -999,7 +1008,8 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
               syncDelegationToolUseIds.delete(block.tool_use_id);
               pendingSyncAgentResultText = resultText;
             }
-            const tName = assistantToolCalls[assistantToolCalls.length - 1]?.name ?? '';
+            // WD-1846: 연속 실패도 결과를 낸 도구 이름으로 센다(모르는 id 는 마지막 도구).
+            const tName = (resultCall ?? assistantToolCalls.at(-1))?.name ?? '';
             const { halt } = haltTracker.record(tName, resultText, isError);
             if (halt) {
               const haltMessage = buildHaltMessage(tName, resultText);

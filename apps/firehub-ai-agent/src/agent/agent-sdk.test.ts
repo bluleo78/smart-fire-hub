@@ -5,6 +5,7 @@ import { useTempHome } from './temp-home.fixture.js';
 import { processMessage, createDesignGuardRelayState } from './process-message.js';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { MAX_BUDGET_USD, COST_ALARM_TOKENS } from '../constants.js';
+import { HALT_AT } from './failure-streak.js';
 
 // Mock dependencies needed for executeAgent
 vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => {
@@ -731,6 +732,63 @@ describe('executeAgent', () => {
     }
 
     expect(events.filter((e) => e.type === 'error').length).toBe(0);
+  });
+
+  // WD-1846: 도구를 함께 부르면 마지막 도구가 아니라 결과의 호출 id 로 실패 도구를 정해야 한다
+  describe('AS-WD1846: 함께 부른 도구의 연속 실패 집계', () => {
+    /** [execute_sql_query, list_datasets] 를 함께 부르고 results(i) 를 돌려주는 턴을 HALT_AT 번 되풀이해 error 문구를 모은다 */
+    async function haltMessages(results: (i: number) => unknown[]): Promise<string[]> {
+      const { query } = await import('@anthropic-ai/claude-agent-sdk');
+      async function* fakeStream() {
+        for (let i = 0; i < HALT_AT; i++) {
+          yield {
+            type: 'assistant',
+            message: {
+              content: [
+                { type: 'tool_use', id: `a_${i}`, name: 'execute_sql_query', input: { sql: 'q' } },
+                { type: 'tool_use', id: `b_${i}`, name: 'list_datasets', input: {} },
+              ],
+            },
+          };
+          yield { type: 'user', message: { content: results(i) } };
+        }
+        yield {
+          type: 'result',
+          subtype: 'success',
+          session_id: 'sess-parallel',
+          usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        };
+      }
+      vi.mocked(query).mockReturnValue(fakeStream() as unknown as ReturnType<typeof query>);
+      const { executeAgent } = await import('./agent-sdk.js');
+
+      const messages: string[] = [];
+      for await (const event of executeAgent({ message: 'hello', tenantId: 1, userId: 1, apiKey: 'sk-test-key' })) {
+        if (event.type === 'error') messages.push(String(event.message));
+      }
+      return messages;
+    }
+
+    it('실패한 도구 이름으로 세고 중단한다', async () => {
+      const messages = await haltMessages((i) => [
+        { type: 'tool_result', tool_use_id: `a_${i}`, content: 'column "x" does not exist', is_error: true },
+        { type: 'tool_result', tool_use_id: `b_${i}`, content: 'ok', is_error: false },
+      ]);
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('반복 실패');
+      expect(messages[0]).toContain('execute_sql_query');
+      expect(messages[0]).not.toContain('list_datasets');
+    });
+
+    it('id 없는 결과는 지금처럼 마지막 도구로 센다', async () => {
+      const messages = await haltMessages(() => [
+        { type: 'tool_result', content: 'column "x" does not exist', is_error: true },
+      ]);
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('list_datasets');
+    });
   });
 
   // AS-20 (#708): 요청에 자격증명이 없으면 ambient ANTHROPIC_API_KEY 가 있어도 즉시 error.

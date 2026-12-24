@@ -16,6 +16,7 @@ import { EventEmitter } from 'events';
 import { Readable } from 'stream';
 import { rm } from 'fs/promises';
 import { useTempHome } from './temp-home.fixture.js';
+import { readCliTranscript } from './agent-cli.js';
 import type { ChatProviderOptions, SSEEvent } from '../providers/types.js';
 import type { OpenCodeCredentials } from './agent-opencode.js';
 import { HALT_AT, buildHaltMessage } from './failure-streak.js';
@@ -100,10 +101,11 @@ function toolError(tool: string, error: string) {
   };
 }
 
-function toolOk(tool: string, output = 'ok') {
+/** 도구 성공 라인. callID 를 빼면 id 없는 형태가 된다. */
+function toolOk(tool: string, output = 'ok', callID?: string) {
   return {
     type: 'tool_use',
-    part: { type: 'tool', tool, state: { status: 'completed', input: {}, output } },
+    part: { type: 'tool', tool, callID, state: { status: 'completed', input: {}, output } },
   };
 }
 
@@ -296,6 +298,59 @@ describe('executeOpenCodeAgent — 예산 상한·비용 알람·연속 실패 �
         result: 'boom',
         isError: true,
       });
+    });
+  });
+
+  describe('도구 결과 기록 (WD-1846)', () => {
+    const TOOL_A = 'mcp__firehub__execute_sql';
+    const TOOL_B = 'mcp__firehub__list_datasets';
+
+    /** 스트림을 끝까지 돌린 뒤, 이벤트가 아니라 **저장된 트랜스크립트 파일**을 다시 읽어 assistant 턴을 돌려준다. */
+    async function savedAssistants(lines: Record<string, unknown>[]) {
+      const events = await run(lines);
+      const sessionId = String(ofType(events, 'init')[0].sessionId);
+      const loaded = await readCliTranscript(3, sessionId);
+      return (loaded?.transcript.messages ?? []).filter((m) => m.role === 'assistant');
+    }
+
+    it('callID 가 다른 호출들은 각자의 결과가 저장되고 저장 항목에 id 필드가 없다', async () => {
+      const assistants = await savedAssistants([
+        toolOk('firehub_execute_sql', 'A 결과', 'a'),
+        toolOk('firehub_list_datasets', 'B 결과', 'b'),
+        stepFinish('stop'),
+      ]);
+
+      expect(assistants[0].toolCalls).toEqual([
+        { name: TOOL_A, input: {}, result: 'A 결과' },
+        { name: TOOL_B, input: {}, result: 'B 결과' },
+      ]);
+    });
+
+    it('callID 가 없어도 각자의 결과가 저장된다', async () => {
+      const assistants = await savedAssistants([
+        toolOk('firehub_execute_sql', 'A 결과'),
+        toolOk('firehub_list_datasets', 'B 결과'),
+        stepFinish('stop'),
+      ]);
+
+      expect(assistants[0].toolCalls).toEqual([
+        { name: TOOL_A, input: {}, result: 'A 결과' },
+        { name: TOOL_B, input: {}, result: 'B 결과' },
+      ]);
+    });
+
+    it('다음 턴이 같은 callID 를 다시 써도 각자의 결과가 저장된다', async () => {
+      const assistants = await savedAssistants([
+        toolOk('firehub_execute_sql', 'A 결과', 'call_0'),
+        stepFinish('tool-calls'),
+        toolOk('firehub_list_datasets', 'B 결과', 'call_0'),
+        stepFinish('stop'),
+      ]);
+
+      expect(assistants.map((m) => m.toolCalls)).toEqual([
+        [{ name: TOOL_A, input: {}, result: 'A 결과' }],
+        [{ name: TOOL_B, input: {}, result: 'B 결과' }],
+      ]);
     });
   });
 });
