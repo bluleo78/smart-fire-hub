@@ -92,7 +92,7 @@ describe('ingestDataset — 합친 이름 돌려 쓰기', () => {
 
     await run(deps);
 
-    expect(recordPropertyReview).toHaveBeenCalledWith(7, 1, KEPT_KEY, 'Organization', '인원', 'number', '다수', OLD, undefined);
+    expect(recordPropertyReview).toHaveBeenCalledWith(7, 1, KEPT_KEY, 'Organization', '인원', 'number', '다수', OLD, undefined, undefined);
   });
 
   it.each(['approved', 'rejected'] as const)(

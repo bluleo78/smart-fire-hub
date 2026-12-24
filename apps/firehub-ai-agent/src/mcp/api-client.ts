@@ -1020,13 +1020,13 @@ export class FireHubApiClient {
     return this._review.recordPendingSynonym(entityType, nameA, nameB, similarity, rationale, datasetId, sourceChunkIds);
   }
 
-  /** 정규화 실패 속성을 검수 대기열에 등록. entityName 은 추출 원래 표기, unit 은 number 속성의 단위(모두 선택). */
+  /** 정규화 실패 속성을 검수 대기열에 등록. entityName 은 추출 원래 표기, unit 은 number 속성의 단위, propertyId 는 속성 id(모두 선택). */
   recordPropertyReview(
     datasetId: number, chunkId: number, entityKey: string, entityType: EntityType,
     propertyName: string, dataType: 'text' | 'number' | 'date', rawText: string,
-    entityName?: string, unit?: string,
+    entityName?: string, unit?: string, propertyId?: number,
   ): Promise<void> {
-    return this._review.recordPropertyReview(datasetId, chunkId, entityKey, entityType, propertyName, dataType, rawText, entityName, unit);
+    return this._review.recordPropertyReview(datasetId, chunkId, entityKey, entityType, propertyName, dataType, rawText, entityName, unit, propertyId);
   }
 
   /** 저신뢰 엔티티 기존 검수 결정 조회 — 없으면 undefined. */

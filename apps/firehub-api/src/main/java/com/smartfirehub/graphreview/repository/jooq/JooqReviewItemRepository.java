@@ -120,15 +120,21 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   @Override
   public Optional<ReviewItemRecord> findPendingByKey(
       String itemType, String dedupeKey, Long datasetId) {
-    // uq_graph_review_item 이 데이터셋 단위라 많아야 1건이다(WD-1759).
     return selectRecords()
-        .where(
-            ITEM_TYPE
-                .eq(itemType)
-                .and(DEDUPE_KEY.eq(dedupeKey))
-                .and(DATASET_ID.eq(datasetId))
-                .and(STATUS.eq("pending")))
+        .where(keyCondition(itemType, dedupeKey, datasetId).and(STATUS.eq("pending")))
         .fetchOptional(this::toRecord);
+  }
+
+  @Override
+  public Optional<ReviewItemRecord> findByKey(String itemType, String dedupeKey, Long datasetId) {
+    return selectRecords()
+        .where(keyCondition(itemType, dedupeKey, datasetId))
+        .fetchOptional(this::toRecord);
+  }
+
+  /** 한 데이터셋의 같은 키 — uq_graph_review_item 이 데이터셋 단위라 많아야 1건이다(WD-1759). */
+  private static Condition keyCondition(String itemType, String dedupeKey, Long datasetId) {
+    return ITEM_TYPE.eq(itemType).and(DEDUPE_KEY.eq(dedupeKey)).and(DATASET_ID.eq(datasetId));
   }
 
   @Override

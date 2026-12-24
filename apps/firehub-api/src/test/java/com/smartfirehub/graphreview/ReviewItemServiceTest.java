@@ -1004,7 +1004,7 @@ class ReviewItemServiceTest {
   @DisplayName("속성 등록 시 entityName 이 payload 에 저장되고 entityKey·dedupe 키는 그대로다")
   void recordPendingProperty_storesEntityName() throws Exception {
     service.recordPendingProperty(
-        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "Fire Station A", null);
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "Fire Station A", null, null);
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo)
@@ -1025,7 +1025,16 @@ class ReviewItemServiceTest {
   @DisplayName("entityName 의 앞뒤 공백은 다듬어 저장한다 (WD-1643 리뷰 후속)")
   void recordPendingProperty_stripsEntityName() throws Exception {
     service.recordPendingProperty(
-        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "\u00A0 Fire Station A\u0085 ", null);
+        99L,
+        10L,
+        "3:화재",
+        "Fire",
+        "피해액",
+        "number",
+        "약 3천만",
+        "\u00A0 Fire Station A\u0085 ",
+        null,
+        null);
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo).upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
@@ -1036,8 +1045,9 @@ class ReviewItemServiceTest {
   @Test
   @DisplayName("entityName 이 null·공백이면 payload 에 entityName 키를 넣지 않는다")
   void recordPendingProperty_blankEntityName_omitsField() throws Exception {
-    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null);
-    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "number", "넓음", "  ", null);
+    service.recordPendingProperty(
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null, null);
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "number", "넓음", "  ", null, null);
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo, Mockito.times(2))
@@ -1054,7 +1064,7 @@ class ReviewItemServiceTest {
   @DisplayName("unit 은 앞뒤 공백을 다듬어 payload 에 저장한다 (WD-1900)")
   void recordPendingProperty_storesStrippedUnit() throws Exception {
     service.recordPendingProperty(
-        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, " 만원\u00A0");
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, " 만원\u00A0", null);
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo).upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
@@ -1065,8 +1075,9 @@ class ReviewItemServiceTest {
   @Test
   @DisplayName("unit 이 null·공백이면 payload 에 unit 키를 넣지 않는다 (WD-1900)")
   void recordPendingProperty_blankUnit_omitsField() throws Exception {
-    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null);
-    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "number", "넓음", null, "  ");
+    service.recordPendingProperty(
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null, null);
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "number", "넓음", null, "  ", null);
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo, Mockito.times(2))
@@ -1083,7 +1094,7 @@ class ReviewItemServiceTest {
     assertThatThrownBy(
             () ->
                 service.recordPendingProperty(
-                    99L, 10L, "3:화재", "Fire", "피해액", "TEXT", "약 3천만", null, null))
+                    99L, 10L, "3:화재", "Fire", "피해액", "TEXT", "약 3천만", null, null, null))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("text|number|date");
 
@@ -1096,7 +1107,7 @@ class ReviewItemServiceTest {
     assertThatThrownBy(
             () ->
                 service.recordPendingProperty(
-                    99L, 10L, "3:화재", "Fire", "피해액", null, "약 3천만", null, null))
+                    99L, 10L, "3:화재", "Fire", "피해액", null, "약 3천만", null, null, null))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("text|number|date");
 
@@ -1177,6 +1188,9 @@ class ReviewItemServiceTest {
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
     // REL 은 관계 id 가 없어 이름으로 판정한다(WD-1773) — 관계 항목이 없는 테스트도 있어 lenient 로 둔다.
     Mockito.lenient().when(elementRepository.findRelationNames(5L)).thenReturn(List.of("NEAR"));
+    // PROP(키 3:…)도 타입 3 과 속성 「피해액」이 남아 있어야 그래프 확인까지 간다(WD-1920).
+    Mockito.lenient().when(elementRepository.findTypeName(anyLong(), eq(3L))).thenReturn("Place");
+    Mockito.lenient().when(elementRepository.findPropertyNames(3L)).thenReturn(List.of("피해액"));
   }
 
   @Test
@@ -1673,6 +1687,8 @@ class ReviewItemServiceTest {
             "{\"subjectKey\":\""
                 + key
                 + "\",\"relType\":\"NEAR\",\"objectKey\":\"2:b\",\"subjectName\":\"긴 주어\"}"));
+    // 속성 항목의 키 타입(1)이 남아 있어야 그래프 확인까지 간다(WD-1920).
+    when(elementRepository.findTypeName(5L, 1L)).thenReturn("Place");
     when(mutationClient.checkTargets(any()))
         .thenReturn(
             List.of(
@@ -1977,6 +1993,7 @@ class ReviewItemServiceTest {
               "amount",
               "number",
               "약 3천만원",
+              null,
               null,
               null);
       case "entity_extraction" ->
@@ -2432,6 +2449,259 @@ class ReviewItemServiceTest {
         .isInstanceOf(DatasetNotFoundException.class);
     // 잠금에서 멈춰 대기 항목을 읽지도 않는다 — 지울 대상을 고르는 단계까지 가지 않는다.
     verify(repo, never()).findPendingByDataset(anyLong());
+  }
+
+  // ── WD-1920 속성 검수: 등록 뒤 바뀐 속성 이름 ─────────────────────────
+
+  @Test
+  void recordPendingProperty_storesPropertyId() throws Exception {
+    service.recordPendingProperty(
+        99L, 10L, "3:화재", "Incident", "피해액", "number", "약 3천만", null, null, 8L);
+
+    var payload = capturedPropertyPayload();
+    assertThat(payload.path("propertyId").isIntegralNumber()).isTrue();
+    assertThat(payload.path("propertyId").asLong()).isEqualTo(8L);
+  }
+
+  @Test
+  void recordPendingProperty_nullPropertyId_omitsField() throws Exception {
+    service.recordPendingProperty(
+        99L, 10L, "3:화재", "Incident", "피해액", "number", "약 3천만", null, null, null);
+
+    assertThat(capturedPropertyPayload().has("propertyId")).isFalse();
+  }
+
+  @Test
+  void recordPendingProperty_withId_dedupesByIdNotName() {
+    // 이름이 바뀌어도 같은 속성이면 같은 키, 같은 이름이라도 다른 속성(맞바꿈·다시 만듦)이면 다른 키다.
+    registerProperty("피해액", 8L);
+    registerProperty("손해액", 8L);
+    registerProperty("피해액", 9L);
+
+    assertThat(registeredPropertyKeys(3)).containsExactly("3:화재|id:8", "3:화재|id:8", "3:화재|id:9");
+  }
+
+  @Test
+  void recordPendingProperty_withId_keepsNameKeyOfIdlessItem() {
+    // id 없이 저장된 옛 항목(결정된 것 포함)이 있으면 같은 이름 키를 써서 다시 등록되지 않게 한다.
+    existingByNameKey(IDLESS);
+    registerProperty("피해액", 8L);
+
+    assertThat(registeredPropertyKeys(1)).containsExactly("3:화재|피해액");
+  }
+
+  @Test
+  void recordPendingProperty_nameKeyRowWithId_reusedOnlyBySameProperty() {
+    // 근거를 잃은 옛 항목이 새 등록으로 바뀌면 이름 키 행에도 id 가 실린다 — 그 속성만 그 키를 이어 쓴다.
+    existingByNameKey(RENAMED);
+    registerProperty("피해액", 8L);
+    registerProperty("피해액", 12L);
+
+    assertThat(registeredPropertyKeys(2)).containsExactly("3:화재|피해액", "3:화재|id:12");
+  }
+
+  /** 이름 키(entityKey|속성 이름)로 저장된 항목이 데이터셋 99 에 있다고 둔다. */
+  private void existingByNameKey(String payload) {
+    when(repo.findByKey("property_normalization", "3:화재|피해액", 99L))
+        .thenReturn(Optional.of(record("property_normalization", 99L, payload)));
+  }
+
+  private void registerProperty(String name, Long propertyId) {
+    service.recordPendingProperty(
+        99L, 10L, "3:화재", "Incident", name, "number", "약 3천만", null, null, propertyId);
+  }
+
+  private List<String> registeredPropertyKeys(int times) {
+    ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+    verify(repo, Mockito.times(times))
+        .upsertPending(
+            eq("property_normalization"), key.capture(), eq(99L), any(), any(), any(), any());
+    return key.getAllValues();
+  }
+
+  private tools.jackson.databind.JsonNode capturedPropertyPayload() throws Exception {
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo)
+        .upsertPending(
+            eq("property_normalization"), any(), eq(99L), any(), any(), any(), payload.capture());
+    return JsonMapper.builderWithJackson2Defaults().build().readTree(payload.getValue());
+  }
+
+  /** 속성 검수 항목 payload — propertyIdJson 은 `"propertyId":8,` 또는 빈 문자열(옛 항목). */
+  private static String propertyPayload(String key, String name, String propertyIdJson) {
+    return "{\"entityKey\":\""
+        + key
+        + "\",\"entityType\":\"Incident\",\"propertyName\":\""
+        + name
+        + "\","
+        + propertyIdJson
+        + "\"dataType\":\"number\"}";
+  }
+
+  private static final String RENAMED = propertyPayload("3:화재", "피해액", "\"propertyId\":8,");
+  private static final String IDLESS = propertyPayload("3:화재", "피해액", "");
+
+  /** 데이터셋 99 를 온톨로지 5 에 연결하고 타입 3 을 Incident 로 둔다. */
+  private void incidentType() {
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 3L)).thenReturn("Incident");
+  }
+
+  private void found(long id, String payload) {
+    when(repo.findById(id)).thenReturn(Optional.of(record("property_normalization", 99L, payload)));
+  }
+
+  private void assertPropertyApproveRejected(String payload, String message) {
+    found(1L, payload);
+
+    assertThatThrownBy(() -> service.approve(1L, "30000000", 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(message);
+
+    verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
+    verify(repo, never()).updateStatus(anyLong(), anyString(), anyLong());
+  }
+
+  private void assertPropertyApprovedAs(String payload, String key, String name) {
+    found(1L, payload);
+
+    service.approve(1L, "30000000", 1L);
+
+    verify(mutationClient).setProperty(key, name, "number", "30000000", 99L);
+    verify(repo).updateStatus(1L, "approved", 1L);
+  }
+
+  @Test
+  void approve_property_renamed_usesCurrentName() {
+    incidentType();
+    when(elementRepository.findPropertyName(3L, 8L)).thenReturn("손해액");
+
+    assertPropertyApprovedAs(RENAMED, "3:화재", "손해액");
+  }
+
+  @Test
+  void approve_property_swappedNames_followsEachId() {
+    incidentType();
+    when(elementRepository.findPropertyName(3L, 8L)).thenReturn("손해액");
+    when(elementRepository.findPropertyName(3L, 9L)).thenReturn("피해액");
+    found(1L, RENAMED);
+    found(2L, propertyPayload("3:화재", "손해액", "\"propertyId\":9,"));
+
+    service.approve(1L, "1", 1L);
+    service.approve(2L, "2", 1L);
+
+    verify(mutationClient).setProperty("3:화재", "손해액", "number", "1", 99L);
+    verify(mutationClient).setProperty("3:화재", "피해액", "number", "2", 99L);
+  }
+
+  @Test
+  void approve_property_deletedById_isConflictAndKeepsPending() {
+    incidentType();
+
+    assertPropertyApproveRejected(RENAMED, "지식 모델에서 「피해액」 속성이 삭제되었습니다. 거부로 정리해 주세요.");
+  }
+
+  @Test
+  void approve_property_withoutId_nameExists_appliesStoredName() {
+    incidentType();
+    when(elementRepository.findPropertyNames(3L)).thenReturn(List.of("피해액"));
+
+    assertPropertyApprovedAs(IDLESS, "3:화재", "피해액");
+  }
+
+  @Test
+  void approve_property_withoutId_nameMissing_saysChangedOrDeleted() {
+    incidentType();
+    when(elementRepository.findPropertyNames(3L)).thenReturn(List.of("손해액"));
+
+    assertPropertyApproveRejected(IDLESS, "지식 모델에서 「피해액」 속성 정의가 바뀌었거나 삭제되었습니다. 거부로 정리해 주세요.");
+  }
+
+  @Test
+  void approve_property_typeDeleted() {
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+
+    assertPropertyApproveRejected(RENAMED, "지식 모델에서 「Incident」 타입이 삭제되었습니다. 거부로 정리해 주세요.");
+  }
+
+  @Test
+  void approve_property_unboundDataset_usesStoredName() {
+    assertPropertyApprovedAs(RENAMED, "3:화재", "피해액");
+  }
+
+  @Test
+  void approve_property_oldKeyWithoutTypeId_usesStoredName() {
+    incidentType();
+
+    assertPropertyApprovedAs(
+        propertyPayload("Vehicle:x", "피해액", "\"propertyId\":8,"), "Vehicle:x", "피해액");
+  }
+
+  @Test
+  void approve_property_blankValue_deletedProperty_isBadRequestFirst() {
+    incidentType();
+    found(1L, RENAMED);
+
+    assertThatThrownBy(() -> service.approve(1L, "  ", 1L))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("정정값");
+  }
+
+  @Test
+  void reject_property_deletedProperty_isAllowed() {
+    incidentType();
+    found(1L, RENAMED);
+
+    service.reject(1L, 1L);
+
+    verify(repo).updateStatus(1L, "rejected", 1L);
+  }
+
+  @Test
+  void list_checkTargets_property_deletedById_blocked() {
+    pending(item(1L, "property_normalization", RENAMED));
+    incidentType();
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("지식 모델에서 「피해액」 속성이 삭제되었습니다");
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_property_typeDeleted_blocked() {
+    pending(item(1L, "property_normalization", RENAMED));
+    when(elementRepository.findTypeName(5L, 3L)).thenReturn(null);
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("지식 모델에서 「Incident」 타입이 삭제되었습니다");
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_property_withoutId_blocked_readsNamesOnce() {
+    pending(item(1L, "property_normalization", IDLESS), item(2L, "property_normalization", IDLESS));
+    incidentType();
+    when(elementRepository.findPropertyNames(3L)).thenReturn(List.of("손해액"));
+
+    assertThat(service.list("pending", null, null, null, true))
+        .extracting(r -> r.blockedReason())
+        .containsExactly(
+            "지식 모델에서 「피해액」 속성 정의가 바뀌었거나 삭제되었습니다", "지식 모델에서 「피해액」 속성 정의가 바뀌었거나 삭제되었습니다");
+    verify(elementRepository, Mockito.times(1)).findPropertyNames(3L);
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_property_renamed_isCheckedNotBlocked() {
+    pending(item(1L, "property_normalization", RENAMED));
+    incidentType();
+    when(elementRepository.findPropertyName(3L, 8L)).thenReturn("손해액");
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+    assertThat(capturedRequests())
+        .extracting(GraphMutationClient.TargetCheckRequest::ref)
+        .containsExactly("1");
   }
 
   // --- helpers ---

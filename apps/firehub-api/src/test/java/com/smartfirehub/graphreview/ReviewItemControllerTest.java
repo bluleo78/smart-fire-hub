@@ -298,7 +298,7 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
 
     verify(service)
         .recordPendingProperty(
-            12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", "Fire Station A", null);
+            12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", "Fire Station A", null, null);
   }
 
   @Test
@@ -314,7 +314,7 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isOk());
 
     verify(service)
-        .recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null);
+        .recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null, null);
   }
 
   // ── WD-1900: 속성 검수 등록 body 의 unit(선택)을 서비스로 전달한다(없으면 null — 위 테스트).
@@ -332,7 +332,25 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isOk());
 
     verify(service)
-        .recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, "만원");
+        .recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, "만원", null);
+  }
+
+  // ── WD-1920: 속성 검수 등록 body 의 propertyId(선택)를 서비스로 전달한다(없으면 null — 위 테스트).
+  @Test
+  void recordProperty_passesPropertyIdToService() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/v1/graphrag/review-items/property/pending")
+                .contentType("application/json")
+                .content(
+                    "{\"datasetId\":12,\"chunkId\":5,\"entityKey\":\"3:화재\",\"entityType\":\"Fire\","
+                        + "\"propertyName\":\"피해액\",\"dataType\":\"number\",\"rawText\":\"약 3천만\","
+                        + "\"propertyId\":8}")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isOk());
+
+    verify(service)
+        .recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null, 8L);
   }
 
   @Test

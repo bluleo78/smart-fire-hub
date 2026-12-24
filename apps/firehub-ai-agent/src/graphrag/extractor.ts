@@ -98,6 +98,8 @@ export async function extractGraph(text: string, opts: ExtractOptions): Promise<
           propertyReviewCandidates.push({
             entityType: e.type, entityName: e.name, propertyName: def.name, dataType: def.dataType, rawText: raw,
             ...(unit ? { unit } : {}),
+            // 승인 시점의 지금 이름을 찾을 근거(WD-1920).
+            ...(def.id !== undefined ? { propertyId: def.id } : {}),
           });
         }
       }

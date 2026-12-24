@@ -34,6 +34,12 @@ public interface ReviewItemMapper {
       @Param("dedupeKey") String dedupeKey,
       @Param("datasetId") Long datasetId);
 
+  /** 한 데이터셋의 같은 키 행 — 상태를 가리지 않는다. 없으면 null(WD-1920). */
+  ReviewItemRecord findByKey(
+      @Param("itemType") String itemType,
+      @Param("dedupeKey") String dedupeKey,
+      @Param("datasetId") Long datasetId);
+
   /** 한 데이터셋의 pending 행 전부, 등록순(WD-1764). */
   List<ReviewItemRecord> findPendingByDataset(@Param("datasetId") long datasetId);
 

@@ -73,6 +73,11 @@ public class MyBatisReviewItemRepository implements ReviewItemRepository {
   }
 
   @Override
+  public Optional<ReviewItemRecord> findByKey(String itemType, String dedupeKey, Long datasetId) {
+    return Optional.ofNullable(mapper.findByKey(itemType, dedupeKey, datasetId));
+  }
+
+  @Override
   public List<ReviewItemRecord> findPendingByDataset(long datasetId) {
     return mapper.findPendingByDataset(datasetId);
   }

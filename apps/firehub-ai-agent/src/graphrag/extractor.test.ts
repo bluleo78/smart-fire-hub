@@ -321,6 +321,28 @@ describe('extractGraph 속성 추출', () => {
     else expect(candidate.unit).toBe(expected);
   });
 
+  // WD-1920: 승인이 지금 속성 이름을 찾도록 후보에 속성 id 를 싣는다. id 를 모르면(옛 api 응답·번들) 키가 없다.
+  it.each([
+    ['속성 정의에 id 가 있으면 싣는다', 8],
+    ['속성 정의에 id 가 없으면 키가 없다', undefined],
+  ])('검수 후보의 속성 id — %s (WD-1920)', async (_label, id) => {
+    const ontology = {
+      ...CORE_ONTOLOGY,
+      entities: [
+        { id: 999, type: 'Event', description: '사건', naming: '본문 표기 보존', resolution: 'exact' as const,
+          properties: [{ name: '값', description: '값', dataType: 'number' as const, ...(id !== undefined ? { id } : {}) }] },
+      ],
+    };
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Event', name: '창고 화재', properties: { 값: '수천만원대' } }], relations: [],
+    });
+    const res = await extractGraph('본문', { complete, ontology });
+    expect(res.propertyReviewCandidates).toHaveLength(1);
+    const candidate = res.propertyReviewCandidates![0];
+    if (id === undefined) expect(candidate).not.toHaveProperty('propertyId');
+    else expect(candidate.propertyId).toBe(id);
+  });
+
   it('달력에 없는 날짜는 속성에서 빼고 원문을 검수 후보로 넘긴다 (WD-1860)', async () => {
     // 번들 온톨로지에는 date 속성이 없어, date 속성 하나를 가진 타입을 더해 쓴다.
     const ontology = {

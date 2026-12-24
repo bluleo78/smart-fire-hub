@@ -282,8 +282,9 @@ public class ReviewItemService {
 
   /**
    * 속성 정규화 실패 등록 — entityKey는 canonical 재매핑 후 최종 key(정정 write 대상). entityName 은 검수 화면 표시용으로 payload
-   * 에만 저장한다(null·공백이면 키 자체를 넣지 않아 구버전 payload 와 같은 모양을 유지). dedupe 키는 entityKey 기준 그대로라 이름이 달라도 같은
-   * 항목이다. unit 은 정정값의 기준 단위로 entityName 과 같은 방식(다듬어 저장, null·공백이면 키 없음)이며, 구버전 ai-agent 는 보내지 않는다.
+   * 에만 저장한다(null·공백이면 키 자체를 넣지 않아 구버전 payload 와 같은 모양을 유지). dedupe 키는 entityKey 기준 그대로라 엔티티 이름이 달라도
+   * 같은 항목이다({@link #propertyDedupeKey}). propertyId 는 승인 때 속성의 지금 이름을 찾는 열쇠다(WD-1920). unit 은 정정값의
+   * 기준 단위로 entityName 과 같은 방식(다듬어 저장, null·공백이면 키 없음)이며, 구버전 ai-agent 는 보내지 않는다.
    */
   @SneakyThrows
   public void recordPendingProperty(
@@ -295,7 +296,8 @@ public class ReviewItemService {
       String dataType,
       String rawText,
       String entityName,
-      String unit) {
+      String unit,
+      Long propertyId) {
     requireSource(datasetId, chunkId == null ? List.of() : List.of(chunkId));
     // 허용 밖 dataType 은 승인 때 그래프 쓰기(ai-agent 400)에서야 원인 모를 오류로 터지므로 등록 때 막는다.
     // 가시성 검사(requireSource) 뒤에 두어 권한 없는 호출이 값 검증 오류로 데이터셋 존재를 추측하지 못하게 한다. (WD-1667)
@@ -306,6 +308,8 @@ public class ReviewItemService {
     ObjectNode payload = objectMapper.createObjectNode();
     payload.put("entityKey", entityKey);
     payload.put("entityType", entityType);
+    // 승인 때 속성의 지금 이름을 찾는 열쇠(null 이면 안 씀 — 옛 항목과 같은 모양, WD-1920)
+    if (propertyId != null) payload.put("propertyId", propertyId.longValue());
     payload.put("propertyName", propertyName);
     payload.put("dataType", dataType);
     payload.put("rawText", rawText);
@@ -314,9 +318,29 @@ public class ReviewItemService {
     // 단위도 같은 방식 — 받은 값을 다듬기만 하고 환산·타입 판정은 하지 않는다(WD-1900)
     if (TextRules.hasText(unit)) payload.put("unit", TextRules.strip(unit));
     if (chunkId != null) payload.putArray("sourceChunkIds").add(chunkId);
-    String dedupe = entityKey + "|" + propertyName;
+    String dedupe = propertyDedupeKey(datasetId, entityKey, propertyName, propertyId);
     String reason = "'" + rawText + "' 값을 " + dataType + " 타입으로 정규화하지 못했습니다.";
     registerPending(PROPERTY, dedupe, datasetId, "normalization_failure", null, reason, payload);
+  }
+
+  /**
+   * 속성 항목의 dedupe 키(WD-1920) — 승인이 속성 id 로 대상을 찾으므로 중복도 id 로 가린다. 이름으로 가리면 이름을 맞바꾸거나 지우고 다시 만든 속성의
+   * 새 항목이 옛 항목에 묻히고, 이름만 바꾼 속성은 대기 항목이 둘이 된다.
+   *
+   * <p>id 가 없으면 옛 방식(이름)이다. 이름 키 행이 이미 있고 그 행에 id 가 없거나(옛 항목) 같은 속성이면 이름 키를 이어 쓴다 — 그러지 않으면 이미 거부한
+   * 옛 항목이 다시 올라온다.
+   */
+  private String propertyDedupeKey(
+      Long datasetId, String entityKey, String propertyName, Long propertyId) {
+    String nameKey = entityKey + "|" + propertyName;
+    if (propertyId == null) return nameKey;
+    boolean keepNameKey =
+        repo.findByKey(PROPERTY, nameKey, datasetId)
+            .map(existing -> parse(existing.payloadJson()))
+            .filter(
+                p -> !p.hasNonNull("propertyId") || p.path("propertyId").asLong(0L) == propertyId)
+            .isPresent();
+    return keepNameKey ? nameKey : entityKey + "|id:" + propertyId;
   }
 
   /**
@@ -494,7 +518,7 @@ public class ReviewItemService {
    * <p>온톨로지에 연결되지 않은 데이터셋의 항목은 DB 조회만으로 먼저 판정하고 ai-agent 에 묻지 않는다(WD-1770). 그 다음으로 근거 청크가 모두 사라진
    * 항목도 DB 조회만으로 판정한다(WD-1764).
    *
-   * <p>지식 모델 정의 삭제(관계·엔티티 타입)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
+   * <p>지식 모델 정의 삭제(관계·엔티티 타입·속성)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
    * 묻기가 실패하면 그 묶음의 판정만 빼고 뒤 묶음은 계속 묻는다 — 판정은 덤이라 목록 자체는 막지 않는다. 시간 예산을 넘기면 뒤 묶음은 묻지 않는다. 엔티티 이름 길이는
    * 묻지 않고 여기서 바로 본다(WD-1727). 관계 id 없는 관계 항목은 여기서 이름만 1차로 보고, (주어 타입, 관계, 목적어 타입) 조합은 노드 타입을 아는
    * ai-agent 가 본다(WD-1797).
@@ -511,6 +535,8 @@ public class ReviewItemService {
     Map<Long, Set<String>> typeNamesByOntology = new HashMap<>();
     // 관계 id 없는 관계 항목도 같은 방식 — 관계 이름 모음을 온톨로지마다 한 번만 읽는다(WD-1773).
     Map<Long, Set<String>> relationNamesByOntology = new HashMap<>();
+    // 속성 항목의 지금 이름 조회도 같은 속성·타입마다 한 번만 한다(WD-1920).
+    PropertyCache propertyCache = new PropertyCache();
     List<ReviewItemRecord> judged = rows.stream().limit(TARGET_CHECK_LIMIT).toList();
     Set<Long> lost = lostEvidenceItemIds(judged);
     for (ReviewItemRecord row : judged) {
@@ -536,7 +562,8 @@ public class ReviewItemService {
               ontologyId.get(),
               definitionExists,
               typeNamesByOntology,
-              relationNamesByOntology);
+              relationNamesByOntology,
+              propertyCache);
       if (deleted != null) {
         reasons.put(row.id(), deleted);
         continue;
@@ -585,7 +612,8 @@ public class ReviewItemService {
   }
 
   /**
-   * 지식 모델에서 관계·엔티티 타입 정의가 삭제된 항목의 사유 — 해당 없으면 null. 그래프는 보지 않는다.
+   * 지식 모델에서 관계·엔티티 타입·속성 정의가 삭제된 항목의 사유 — 해당 없으면 null. 그래프는 보지 않는다. 속성 항목은 승인과 같은 {@link
+   * #propertyTarget} 으로 본다(WD-1920).
    *
    * <p>타입 id 없이 저장된 엔티티 항목(옛 항목, 온톨로지에 없는 타입으로 등록된 항목)은 타입 이름이 지금 온톨로지에 정확히 있는지 본다 — 승인(ai-agent)과
    * 같은 기준이라 공백·대소문자를 보정하지 않는다. 타입 이름이 비면 판정하지 않는다(WD-1758).
@@ -599,7 +627,11 @@ public class ReviewItemService {
       long oid,
       Map<String, Boolean> exists,
       Map<Long, Set<String>> typeNamesByOntology,
-      Map<Long, Set<String>> relationNamesByOntology) {
+      Map<Long, Set<String>> relationNamesByOntology,
+      PropertyCache propertyCache) {
+    if (PROPERTY.equals(row.itemType())) {
+      return propertyTarget(p, oid, exists, propertyCache).blockedReason();
+    }
     if (RELATION.equals(row.itemType())) {
       String relType = p.path("relType").asString("");
       if (p.hasNonNull("relationId")) {
@@ -618,16 +650,77 @@ public class ReviewItemService {
       String typeName = p.path("entityType").asString("");
       if (p.hasNonNull("entityTypeId")) {
         long typeId = p.path("entityTypeId").asLong(0L);
-        boolean found =
-            exists.computeIfAbsent(
-                "T:" + oid + ":" + typeId,
-                k -> elementRepository.findTypeName(oid, typeId) != null);
-        if (!found) return typeDeleted(typeName);
+        if (!typeExists(oid, typeId, exists)) return typeDeleted(typeName);
       } else if (!typeName.isBlank() && !typeNames(oid, typeNamesByOntology).contains(typeName)) {
         return typeNameMissing(typeName);
       }
     }
     return null;
+  }
+
+  /** 타입이 지금 온톨로지에 있는지 — 엔티티·속성 판정이 exists 캐시를 나눠 써 같은 타입을 두 번 묻지 않는다. */
+  private boolean typeExists(long ontologyId, long typeId, Map<String, Boolean> exists) {
+    return exists.computeIfAbsent(
+        "T:" + ontologyId + ":" + typeId,
+        k -> elementRepository.findTypeName(ontologyId, typeId) != null);
+  }
+
+  /** 속성 항목이 지금 써야 할 속성 이름, 또는 쓸 수 없는 사유(그때 name 은 null)(WD-1920). */
+  private record PropertyTarget(String name, String blockedReason) {}
+
+  /** 속성 조회 결과를 판정 한 번 동안 담아 두는 곳 — (타입 id:속성 id) → 지금 이름, 타입 id → 속성 이름 모음. */
+  private record PropertyCache(
+      Map<String, Optional<String>> nameById, Map<Long, Set<String>> namesByType) {
+    PropertyCache() {
+      this(new HashMap<>(), new HashMap<>());
+    }
+  }
+
+  /**
+   * 속성 항목의 entityKey 타입 id 와 propertyId 로 지금 속성 이름을 찾는다(WD-1920) — 승인과 목록 판정이 같이 쓴다.
+   *
+   * <p>키에서 타입 id 를 못 읽으면(옛 형식 키) 저장된 이름 그대로다. propertyId 가 없는 옛 항목은 저장된 이름이 그 타입에 있는지만 본다 — 이름으로만
+   * 보므로 이름 변경과 삭제를 가를 수 없어 단정하지 않는다. 저장된 이름이 비면 판정하지 않는다. exists 는 타입 존재 조회 캐시를 엔티티 판정과 나눠 쓴다.
+   */
+  private PropertyTarget propertyTarget(
+      JsonNode p, long ontologyId, Map<String, Boolean> exists, PropertyCache cache) {
+    String stored = p.path("propertyName").asString("");
+    Long typeId = typeIdOfKey(p.path("entityKey").asString(""));
+    if (typeId == null) return new PropertyTarget(stored, null);
+    if (!typeExists(ontologyId, typeId, exists)) {
+      return new PropertyTarget(null, typeDeleted(p.path("entityType").asString("")));
+    }
+    if (p.hasNonNull("propertyId")) {
+      long propertyId = p.path("propertyId").asLong(0L);
+      Optional<String> current =
+          cache
+              .nameById()
+              .computeIfAbsent(
+                  typeId + ":" + propertyId,
+                  k -> Optional.ofNullable(elementRepository.findPropertyName(typeId, propertyId)));
+      return current.isPresent()
+          ? new PropertyTarget(current.get(), null)
+          : new PropertyTarget(null, "지식 모델에서 「" + stored + "」 속성이 삭제되었습니다");
+    }
+    if (!stored.isBlank()
+        && !cache
+            .namesByType()
+            .computeIfAbsent(typeId, id -> new HashSet<>(elementRepository.findPropertyNames(id)))
+            .contains(stored)) {
+      return new PropertyTarget(null, "지식 모델에서 「" + stored + "」 속성 정의가 바뀌었거나 삭제되었습니다");
+    }
+    return new PropertyTarget(stored, null);
+  }
+
+  /** 그래프 키(`<타입id>:<이름>`)의 타입 id — 형식을 못 읽으면(옛 키 `Vehicle:x` 등) null. */
+  private static Long typeIdOfKey(String graphKey) {
+    int colon = graphKey.indexOf(':');
+    if (colon <= 0) return null;
+    try {
+      return Long.parseLong(graphKey.substring(0, colon));
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   /** 온톨로지의 지금 타입 이름 모음 — cache 에 담아 온톨로지마다 한 번만 읽는다. */
@@ -831,17 +924,12 @@ public class ReviewItemService {
 
     /** 속성·관계 항목이 가리키는 그래프 키의 노드를 만들 대기 엔티티의 상태. 키 형식을 못 읽거나 타입이 없으면 NONE. */
     PendingEntity findByKey(long ontologyId, String graphKey) {
-      int colon = graphKey.indexOf(':');
-      if (colon <= 0) return PendingEntity.NONE;
-      long typeId;
-      try {
-        typeId = Long.parseLong(graphKey.substring(0, colon));
-      } catch (NumberFormatException e) {
-        return PendingEntity.NONE; // 옛 형식 키(`Vehicle:x`)는 타입 id 가 없어 맞출 수 없다
-      }
+      Long typeId = typeIdOfKey(graphKey);
+      // 옛 형식 키(`Vehicle:x`)는 타입 id 가 없어 맞출 수 없다
+      if (typeId == null) return PendingEntity.NONE;
       Optional<String> typeName = typeName(ontologyId, typeId);
       return typeName.isPresent()
-          ? findByName(ontologyId, typeName.get(), graphKey.substring(colon + 1))
+          ? findByName(ontologyId, typeName.get(), graphKey.substring(graphKey.indexOf(':') + 1))
           : PendingEntity.NONE;
     }
 
@@ -1024,9 +1112,21 @@ public class ReviewItemService {
                   + rawDataType
                   + ")이 text|number|date 가 아니어서 그래프에 반영할 수 없습니다. 거부로 처리해 주세요.");
         }
+        // 등록 뒤 속성 이름이 바뀌었을 수 있어 지금 이름을 찾는다(WD-1920). 온톨로지 연결이 없으면 옛 동작(등록 때 이름).
+        // 속성·타입이 없어졌으면 적재할 곳이 없으므로 409 로 알리고 pending 으로 둔다(거부는 가능).
+        String propertyName = p.path("propertyName").asString("");
+        var ontologyId = datasetOntologyRepository.findOntologyIdByDataset(row.datasetId());
+        if (ontologyId.isPresent()) {
+          PropertyTarget target =
+              propertyTarget(p, ontologyId.get(), new HashMap<>(), new PropertyCache());
+          if (target.blockedReason() != null) {
+            throw new IllegalStateException(target.blockedReason() + REJECT_HINT);
+          }
+          propertyName = target.name();
+        }
         mutationClient.setProperty(
             p.path("entityKey").asString(""),
-            p.path("propertyName").asString(""),
+            propertyName,
             storedDataType,
             correctedValue,
             row.datasetId());
