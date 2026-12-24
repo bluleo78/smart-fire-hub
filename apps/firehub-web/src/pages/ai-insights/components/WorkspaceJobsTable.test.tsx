@@ -44,6 +44,8 @@ const job = {
 } as unknown as ProactiveJobAdminSummary;
 
 const handlers = { onDisable: vi.fn(), onDelete: vi.fn() };
+// 표의 tableActionRef 처럼 렌더 사이에 참조가 바뀌지 않는 ref (WD-1925)
+const disableButtonRef = () => {};
 
 /** 행과 무관한 부모 상태만 바꿔 다시 그리게 하는 래퍼 — 렌더마다 새 행 element 를 만든다 */
 function Parent({ deletePending = false }: { deletePending?: boolean }) {
@@ -58,6 +60,7 @@ function Parent({ deletePending = false }: { deletePending?: boolean }) {
             now={FIXED_NOW}
             disablePending={false}
             deletePending={deletePending}
+            disableButtonRef={disableButtonRef}
             {...handlers}
           />
         </TableBody>

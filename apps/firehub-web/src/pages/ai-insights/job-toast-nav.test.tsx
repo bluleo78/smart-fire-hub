@@ -1190,13 +1190,20 @@ describe('지우는 중인 작업의 「워크스페이스 전체」 행 (WD-191
   /** 지우는 작업 1 행만 잠겨 있고, 응답을 풀어 실패하면 다시 눌리는지 본다 */
   async function expectRowLockedUntilFailure(release: () => void) {
     await screen.findByTestId('workspace-job-1');
-    for (const button of adminButtons(SOURCE_NAME)) expect(button).toBeDisabled();
-    for (const button of adminButtons('남의 작업')) expect(button).toBeEnabled();
+    // 「끄기」는 초점을 지키려 aria-disabled 로, 「삭제」는 disabled 로 잠근다 (WD-1925)
+    const [disable, remove] = adminButtons(SOURCE_NAME);
+    expect(disable).toHaveAttribute('aria-disabled', 'true');
+    expect(remove).toBeDisabled();
+    const [otherDisable, otherRemove] = adminButtons('남의 작업');
+    expect(otherDisable).not.toHaveAttribute('aria-disabled');
+    expect(otherRemove).toBeEnabled();
 
     release();
 
     await waitFor(() => {
-      for (const button of adminButtons(SOURCE_NAME)) expect(button).toBeEnabled();
+      const [disableAfter, removeAfter] = adminButtons(SOURCE_NAME);
+      expect(disableAfter).not.toHaveAttribute('aria-disabled');
+      expect(removeAfter).toBeEnabled();
     });
   }
 
@@ -1235,12 +1242,37 @@ describe('「워크스페이스 전체」에서 끄는 중이거나 막 끈 작�
 
   it('끄는 중에 떠났다 돌아오면 그 행의 「끄기」만 잠겨 있고, 실패하면 다시 눌린다', async () => {
     const { release } = await returnWhileDisabling(failure);
-    expect(rowButton(SOURCE_NAME, '끄기')).toBeDisabled();
-    expect(rowButton('남의 작업', '끄기')).toBeEnabled();
+    expect(rowButton(SOURCE_NAME, '끄기')).toHaveAttribute('aria-disabled', 'true');
+    expect(rowButton('남의 작업', '끄기')).not.toHaveAttribute('aria-disabled');
 
     release();
 
-    await waitFor(() => expect(rowButton(SOURCE_NAME, '끄기')).toBeEnabled());
+    await waitFor(() => expect(rowButton(SOURCE_NAME, '끄기')).not.toHaveAttribute('aria-disabled'));
+  });
+
+  it('응답 전에 「끄기」를 잇달아 눌러도 요청은 한 번만 나간다', async () => {
+    const { release, ...disable } = holdRequest('post', disableAction.path, failure);
+    const view = await openSource([disable.handler, workspaceList()], LIST_PATH, PROACTIVE_ADMIN);
+    await openWorkspaceTab(view);
+    const button = rowButton(SOURCE_NAME, '끄기');
+
+    // 한 act 안에서 두 번 — 화면이 잠금을 그리기 전에 들어온 두 번째 누름이다 (WD-1925)
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
+    fireEvent.click(button);
+    await waitFor(() => expect(disable.calls).toHaveLength(1));
+
+    release();
+    await findToast(REASON);
+    expect(disable.calls).toHaveLength(1);
+
+    // 끝난 뒤에는 다시 보낼 수 있다
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    await view.user.click(button);
+    await waitFor(() => expect(disable.calls).toHaveLength(2));
   });
 
   it('끄기가 성공하면 목록을 다시 읽기 전에 「비활성」이 되고 「끄기」가 사라진다', async () => {
@@ -1259,7 +1291,7 @@ describe('「워크스페이스 전체」에서 끄는 중이거나 막 끈 작�
     const row = screen.getByTestId('workspace-job-1');
     expect(within(row).getByText('비활성')).toBeInTheDocument();
     expect(within(row).queryByRole('button', { name: `${SOURCE_NAME} 끄기` })).not.toBeInTheDocument();
-    expect(rowButton('남의 작업', '끄기')).toBeEnabled();
+    expect(rowButton('남의 작업', '끄기')).not.toHaveAttribute('aria-disabled');
   });
 
   it('끄기 전에 떠난 목록 조회가 늦게 도착해도 「활성」으로 되돌아가지 않는다', async () => {
@@ -1290,6 +1322,10 @@ describe('「워크스페이스 전체」에서 끄는 중이거나 막 끈 작�
 describe('「워크스페이스 전체」 목록 조회가 실패했을 때 (WD-1918 리뷰 후속)', () => {
   afterEach(() => resetGuardRegistryForTest());
 
+  const LOAD_FAILED = '워크스페이스 스마트 작업 목록을 불러오지 못했습니다.';
+  const FORBIDDEN = '워크스페이스 스마트 작업 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.';
+  const retryButton = () => screen.getByRole('button', { name: '다시 시도' });
+
   /** 첫 조회는 rows 를 주고 그 뒤는 500 인 표를 연 뒤 재조회를 실패시킨다 */
   async function openThenFailRefetch(rows: unknown[], beforeRefetch?: (view: View) => Promise<void>) {
     let calls = 0;
@@ -1319,12 +1355,68 @@ describe('「워크스페이스 전체」 목록 조회가 실패했을 때 (WD-
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
     expect(screen.getByTestId('workspace-job-1')).toBeInTheDocument();
     expect(screen.getByText('목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.')).toBeInTheDocument();
-    expect(screen.queryByTestId('workspace-jobs-error')).not.toBeInTheDocument();
+    expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
   });
 
-  it('보일 행이 없으면 오류 문구를 보인다', async () => {
+  it('보일 행이 없으면 빈 행이 아니라 실패 문구와 「다시 시도」를 보인다', async () => {
     await openThenFailRefetch([]);
 
-    expect(screen.getByTestId('workspace-jobs-error')).toBeInTheDocument();
+    expect(screen.getByText(LOAD_FAILED)).toBeInTheDocument();
+    expect(retryButton()).toBeInTheDocument();
+    expect(screen.queryByText('워크스페이스에 스마트 작업이 없습니다.')).not.toBeInTheDocument();
+  });
+
+  /** 목록 응답을 호출 순서대로 준다(마지막 것은 되풀이) — 「워크스페이스 전체」 탭까지 옮긴다 */
+  async function openWithResponses(...responses: (() => Response)[]) {
+    let calls = 0;
+    const list = http.get(PROACTIVE + '/admin/jobs', () => {
+      const respond = responses[Math.min(calls, responses.length - 1)];
+      calls += 1;
+      return respond();
+    });
+    const view = await openSource([list], LIST_PATH, PROACTIVE_ADMIN);
+    await view.user.click(await screen.findByRole('tab', { name: WORKSPACE_TAB }));
+    return { view, calls: () => calls };
+  }
+
+  const status = (code: number) => () => new HttpResponse(null, { status: code });
+  const jobTable = () => screen.getByRole('table', { name: '워크스페이스 전체 스마트 작업' });
+
+  it('첫 조회가 실패하면 「다시 시도」가 보이고, 누르면 다시 조회해 목록을 보인다', async () => {
+    const { view, calls } = await openWithResponses(status(500), () =>
+      HttpResponse.json([createAdminJobRow({ id: 1, name: SOURCE_NAME, ownerName: '나' })]),
+    );
+    expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
+
+    await view.user.click(retryButton());
+
+    await screen.findByTestId('workspace-job-1');
+    expect(calls()).toBe(2);
+    expect(jobTable()).toHaveFocus();
+  });
+
+  it('권한이 없으면(403) 권한 안내만 보이고 「다시 시도」가 없다', async () => {
+    await openWithResponses(status(403));
+
+    expect(await screen.findByText(FORBIDDEN)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+
+  it('다시 해도 같은 실패(400)에는 「다시 시도」가 없다', async () => {
+    await openWithResponses(status(400));
+
+    expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+
+  it('「다시 시도」가 403 으로 끝나면 권한 안내로 바뀌고 초점은 표에 남는다', async () => {
+    const { view } = await openWithResponses(status(500), status(403));
+    await screen.findByText(LOAD_FAILED);
+
+    await view.user.click(retryButton());
+
+    expect(await screen.findByText(FORBIDDEN)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(jobTable()).toHaveFocus();
   });
 });

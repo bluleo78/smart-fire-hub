@@ -1309,7 +1309,9 @@ describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
       { path: LIST_URL + '?view=workspace', permissions: PROACTIVE_ADMIN },
     );
 
-    expect(await screen.findByTestId('workspace-jobs-error')).toHaveTextContent('워크스페이스 작업 목록을 불러오지 못했습니다');
+    // 서버가 사유를 주면 표 안 실패 행에 그 사유를 보이고 「다시 시도」를 둔다 (WD-1925)
+    expect(await screen.findByText('서버 오류')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
     expect(screen.queryByText('워크스페이스에 스마트 작업이 없습니다.')).not.toBeInTheDocument();
   });
 });
