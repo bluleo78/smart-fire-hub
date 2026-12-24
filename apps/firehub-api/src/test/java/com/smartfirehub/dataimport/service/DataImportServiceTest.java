@@ -596,8 +596,13 @@ class DataImportServiceTest extends IntegrationTestBase {
     }
 
     List<Object> args = Arrays.asList(job.getValue().getJobDetails().getJobParameterValues());
-    assertThat(args).contains("가".repeat(251) + ".csv");
-    java.nio.file.Files.deleteIfExists(java.nio.file.Path.of((String) args.get(2)));
+    try {
+      assertThat(args).contains("가".repeat(251) + ".csv");
+    } finally {
+      // 잡이 실제로 돌지 않아 지워지지 않는 임시 파일 — 올린 파일(filePath)과 파싱 옵션(parseOptsPath)을 함께 지운다.
+      java.nio.file.Files.deleteIfExists(java.nio.file.Path.of((String) args.get(2)));
+      java.nio.file.Files.deleteIfExists(java.nio.file.Path.of((String) args.get(4)));
+    }
   }
 
   // ── WD-369: 이름이 빈 열이 둘 이상이면 그 열은 매핑할 수 없다 ─────────────────────────
