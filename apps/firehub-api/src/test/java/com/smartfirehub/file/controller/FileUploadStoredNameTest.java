@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -167,6 +168,29 @@ class FileUploadStoredNameTest extends IntegrationTestBase {
     ContentDisposition cd =
         ContentDisposition.parse(down.getResponse().getHeader(HttpHeaders.CONTENT_DISPOSITION));
     assertThat(cd.getFilename()).isEqualTo(originalName);
+  }
+
+  /**
+   * 저장 상한(255자)까지 긴 이름도 내려받기 응답 헤더가 웹 nginx 의 응답 헤더 버퍼(4KB)에 들어가야 한다 — 넘으면 502 로 미리보기가 빠진다(WD-1930).
+   * 이모지는 한 글자가 인코딩 12자라 가장 긴 경우다. 나머지 응답 헤더(약 400바이트) 몫을 남긴다.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"가", "😀"})
+  void download_longestName_keepsHeaderUnderNginxBuffer(String letter) throws Exception {
+    String originalName = letter.repeat(251) + ".txt";
+    MvcResult up = upload(originalName);
+    assertThat(up.getResponse().getStatus()).as(body(up)).isEqualTo(200);
+    long id = objectMapper.readTree(body(up)).get(0).get("id").asLong();
+
+    MvcResult down =
+        mockMvc
+            .perform(get("/api/v1/files/" + id + "/content").header("Authorization", token()))
+            .andReturn();
+
+    assertThat(down.getResponse().getStatus()).isEqualTo(200);
+    String header = down.getResponse().getHeader(HttpHeaders.CONTENT_DISPOSITION);
+    assertThat(header).hasSizeLessThan(3400);
+    assertThat(ContentDisposition.parse(header).getFilename()).isEqualTo(originalName);
   }
 
   private MvcResult upload(String originalName) throws Exception {
