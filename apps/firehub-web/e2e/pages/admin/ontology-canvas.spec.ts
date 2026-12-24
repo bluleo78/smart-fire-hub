@@ -15,7 +15,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
 import { holdRequests } from '../../fixtures/hold-api';
-import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
+import { evalCy, waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
  * 요청마다 따로 풀 수 있는 홀더 (WD-1420 판정 1 — 경로 2용).
@@ -1617,6 +1617,16 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
     // "선택은 있지만 인라인 입력이 열려 있어서 막혔다"는 hasAnyPendingInput() 가드 자체다.
     await selectNodeByLabel(page, 'Building');
     await expect(page.getByTestId('entity-inspector')).toBeVisible();
+    // 고른 타입이 캔버스 밖으로 걸쳐 있으면 300ms 뒤 보이는 곳으로 옮긴다(WD-1829). waitForCanvasIdle(10프레임)은 그 이동이
+    // 시작되기 전에 통과해 드래그 좌표가 어긋나므로, 다 보이고 이동이 끝날 때까지 먼저 기다린다.
+    await expect
+      .poll(() =>
+        evalCy<boolean>(page, (cy) => {
+          const box = cy.nodes('[label = "Building"]').renderedBoundingBox();
+          return !cy.animated() && box.x1 >= 0 && box.y1 >= 0 && box.x2 <= cy.width() && box.y2 <= cy.height();
+        }),
+      )
+      .toBe(true);
 
     await page.route(
       (url) => url.pathname === '/api/v1/ontology/1/relations',
