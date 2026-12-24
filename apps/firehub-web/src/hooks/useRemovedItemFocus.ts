@@ -9,6 +9,8 @@ interface Options {
   fallbackFocusRef?: RefObject<HTMLElement | null> | (() => HTMLElement | null);
   /** 초점 항목이 사라졌는데 컨테이너 안 어디로도 못 옮길 때(대체 자리로 가든 아니든) */
   onLeave?: () => void;
+  /** 초점만 옮기고 스크롤은 그대로 둔다 — 기다리는 사이 사용자가 스크롤한 자리를 잃지 않아야 할 때 */
+  preventScroll?: boolean;
 }
 
 /** 초점이 있던 항목의 기억 — 컨테이너, 그 항목, 항목들 사이의 순번 */
@@ -28,7 +30,7 @@ const indexOfItem = (container: HTMLElement, selector: string, item: Element) =>
  * 왜: 필터·다른 세션의 삭제로 초점 항목의 노드가 없어지면 브라우저가 초점을 body 로 떨어뜨려 키보드 사용자가 위치를 잃는다.
  * 반환한 onFocus/onBlur 를 항목들을 감싸는 컨테이너에 단다(컨테이너는 onFocus 의 currentTarget 으로 얻는다).
  */
-export function useRemovedItemFocus({ selector, fallbackFocusRef, onLeave }: Options) {
+export function useRemovedItemFocus({ selector, fallbackFocusRef, onLeave, preventScroll }: Options) {
   const focusedRef = useRef<FocusedItem | null>(null);
 
   // 매 커밋 확인한다 — 항목이 사라지는 계기(props·내부 상태)를 호출부마다 의존성으로 나열할 수 없고,
@@ -56,14 +58,14 @@ export function useRemovedItemFocus({ selector, fallbackFocusRef, onLeave }: Opt
     const items = container.querySelectorAll<HTMLElement>(selector);
     const nextIndex = Math.min(index, items.length - 1);
     const next = items[nextIndex];
-    next?.focus();
+    next?.focus({ preventScroll });
     if (next && document.activeElement === next) {
       // 비활성 창에서는 focus() 가 초점 이벤트를 보내지 않아 onFocus 가 오지 않으므로 여기서도 기억한다.
       focusedRef.current = { container, item: next, index: nextIndex };
       return;
     }
     const fallback = typeof fallbackFocusRef === 'function' ? fallbackFocusRef() : fallbackFocusRef?.current;
-    fallback?.focus();
+    fallback?.focus({ preventScroll });
     onLeave?.();
   });
 

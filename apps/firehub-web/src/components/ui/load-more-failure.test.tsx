@@ -3,7 +3,7 @@
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AxiosError, type AxiosResponse } from 'axios';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { LoadMoreFailure } from './load-more-failure';
 
@@ -76,11 +76,14 @@ describe('LoadMoreFailure (WD-1878)', () => {
     const { rerender } = render(view(httpError(500)));
     retry()!.focus();
     fireEvent.click(retry()!);
+    const focus = vi.spyOn(box(), 'focus');
 
     rerender(view(httpError(403), { announceKey: 2 }));
 
     expect(box()).toHaveAttribute('tabindex', '-1');
     expect(box()).toHaveFocus();
+    // 기다리는 사이 스크롤한 자리를 지킨다
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
   });
 
   it('버튼에 초점 없이 누른 뒤 403 으로 바뀌어도 초점을 옮기지 않는다', () => {
