@@ -33,22 +33,30 @@ const SCROLLBAR_WIDTH_LIMIT = 20;
 /** 높이를 바꾼 뒤 이 프레임 수 안에 폭이 돌아오면 우리가 바꾼 높이 때문으로 본다 — 관찰은 같은 프레임, 다시 재기는 다음 프레임이다 */
 const FLIP_FRAMES = 3;
 
-/** 한 번 잰 결과 — 잴 때의 iframe 폭과 리포트 내용 높이 */
+/** 폭이 이만큼 잇달아 돌아오면 잰 높이가 매번 달라도 멈춘다 — 끝없이 도는 애니메이션이 높이를 바꾸는 리포트가 있다 */
+const MAX_FLIPS = 4;
+
+/** 한 번 잰 결과 — 잴 때의 iframe 폭, 리포트 내용 높이, 멈춘 높이 등으로 늘려 iframe 에 준 높이(여유 제외) */
 interface Fit {
   width: number;
+  content: number;
   height: number;
 }
 
-/** 기억한 결과 가운데 가장 큰 높이 */
-const largestHeight = (fits: Fit[]) => Math.max(...fits.map((fit) => fit.height));
+/** 폭이 오가 큰 높이로 멈춘 상태 — 두 폭 사이의 폭 변화와 전환 끝에서는 height 아래로 줄이지 않는다 */
+interface Hold {
+  narrow: number;
+  wide: number;
+  height: number;
+}
 
 interface MeasureOptions {
   /** 의존을 끊기 전에 읽어 둔 안쪽 스크롤 위치 */
   scrollBefore?: number;
   /** 전환·애니메이션이 끝난 뒤인가 */
   settled?: boolean;
-  /** 내용이 이보다 작아도 줄이지 않는 높이 */
-  atLeast?: number;
+  /** 잰 내용 높이를 받아, 내용이 그보다 작아도 줄이지 않을 높이를 준다 */
+  atLeast?: (content: number) => number;
 }
 
 /** 리포트에 아직 도는 CSS 전환이 있나 — 끝없이 도는 @keyframes 애니메이션은 세지 않는다 */
@@ -81,10 +89,12 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
     const detachedRef = useRef<{ doc: Document; independent: boolean } | null>(null);
     /** 마지막 두 번 잰 결과(최근 것이 앞) — 폭이 두 값을 오가는지 알아본다 */
     const fitsRef = useRef<Fit[]>([]);
-    /** 큰 높이로 멈춘 폭 범위 [좁은 폭, 넓은 폭] — 이 사이의 폭 변화와 전환 끝에서는 높이를 늘리기만 한다 */
-    const heldWidthsRef = useRef<[number, number] | null>(null);
+    /** 멈춘 상태(없으면 null) */
+    const heldRef = useRef<Hold | null>(null);
     /** 높이를 바꾼 뒤 FLIP_FRAMES 를 세는 프레임 번호 — 0 이면 바꾼 지 오래됐다 */
     const flipFrameRef = useRef(0);
+    /** 높이를 바꾸자마자 폭이 앞 폭으로 돌아온 일이 잇달아 일어난 횟수 */
+    const flipsRef = useRef(0);
     /** 전환·애니메이션 끝에서 다시 재려고 잡아 둔 프레임 번호(없으면 0) */
     const settleFrameRef = useRef(0);
 
@@ -108,6 +118,7 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
     const countFlipFrames = useCallback(() => {
       const tick = (left: number) => {
         flipFrameRef.current = left ? requestAnimationFrame(() => tick(left - 1)) : 0;
+        if (!left) flipsRef.current = 0;
       };
       cancelAnimationFrame(flipFrameRef.current);
       tick(FLIP_FRAMES);
@@ -127,7 +138,7 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
      * 재기 전에 안쪽 스크롤이 이미 사라졌으면(load 때 의존을 끊으며) 그 전에 읽은 값을 scrollBefore 로 받는다.
      * settled 는 전환이 끝난 뒤라는 뜻이다 — 전환을 끄고 재도 보이던 움직임을 끊지 않는다.
      */
-    const measureAndApply = useCallback(({ scrollBefore, settled = false, atLeast = 0 }: MeasureOptions = {}): Fit | null => {
+    const measureAndApply = useCallback(({ scrollBefore, settled = false, atLeast = () => 0 }: MeasureOptions = {}): Fit | null => {
       const iframe = innerRef.current;
       const doc = iframe?.contentDocument;
       if (!autoHeight || !iframe || !doc?.body) return null;
@@ -135,15 +146,15 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
       const heightBefore = iframe.style.height;
       const measure = () => {
         const content = measureReportHeight(doc);
-        const measured: Fit = { width: iframe.offsetWidth, height: Math.max(content, atLeast) };
+        const measured: Fit = { width: iframe.offsetWidth, content, height: Math.max(content, atLeast(content)) };
         iframe.style.height = `${measured.height + HEIGHT_MARGIN}px`;
-        return { measured, content };
+        return measured;
       };
       // 접힌 곳에 숨어 있던 의존은 load 때 드러나지 않는다 — 새 높이에서 값이 달라지면 null 을 주고 이제부터 되돌려 잰다.
       // 전환이 걸린 리포트는 새 높이로 바뀌는 중이라 달라진 값이 바로 보이지 않아, 전환이 끝난 뒤 전환을 끄고 확인한다
       const measureInPlace = (): Fit | null => {
-        const { measured, content } = measure();
-        return measureReportHeight(doc) === content ? measured : null;
+        const measured = measure();
+        return measureReportHeight(doc) === measured.content ? measured : null;
       };
       const detached = detachedRef.current;
       let fit: Fit | null = null;
@@ -154,7 +165,7 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
       fit ??= withoutTransitions(doc, () =>
         keepOuterSpace(iframe, () => {
           iframe.style.height = '';
-          return measure().measured;
+          return measure();
         }),
       );
       iframe.closest('main')?.scrollBy(0, before - innerScroll(doc));
@@ -162,10 +173,13 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
       return fit;
     }, [autoHeight, countFlipFrames]);
 
+    /** 멈춘 동안 줄이지 않을 높이 — 멈추지 않았으면 0 */
+    const heldFloor = useCallback(() => heldRef.current?.height ?? 0, []);
+
     /** 잰 결과를 기억하고(최근 것이 앞) 멈춤을 푼다 */
     const remember = useCallback((...fits: Fit[]) => {
       fitsRef.current = fits;
-      heldWidthsRef.current = null;
+      heldRef.current = null;
     }, []);
 
     /** 내용이 바뀌었을 수 있을 때(load·펼치기·입력·목차 이동) 다시 잰다 — 앞서 잰 높이는 낡았으므로 기억을 새로 시작한다 */
@@ -176,21 +190,21 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
 
     /**
      * 앞 폭의 기억과 멈춤은 둔 채 가장 최근 결과만 다시 잰다.
-     * 폭이 오가 큰 높이로 멈춘 동안에는 늘리기만 한다 — 줄이면 폭이 다시 오간다.
+     * 폭이 오가 큰 높이로 멈춘 동안에는 멈춘 높이 아래로 줄이지 않는다 — 줄이면 폭이 다시 오간다.
+     * 그 위에서는 줄여도 스크롤 막대가 그대로라 오가지 않는다.
      */
     const refitLatest = useCallback((settled = false) => {
       const [, ...older] = fitsRef.current;
-      const atLeast = heldWidthsRef.current ? largestHeight(fitsRef.current) : 0;
-      const fit = measureAndApply({ settled, atLeast });
+      const fit = measureAndApply({ settled, atLeast: heldFloor });
       if (fit) fitsRef.current = [fit, ...older];
-    }, [measureAndApply]);
+    }, [heldFloor, measureAndApply]);
 
     /**
      * 전환·애니메이션이 끝나면 다시 잰다 (WD-1824). 끝은 요소마다 오므로 모아서 프레임마다 한 번만 잰다.
      * 화면 높이 의존을 다 끊지 못한 문서는 넘긴다 — 높이를 바꾼 것이 새 전환을 일으켜 끝없이 되풀이될 수 있다.
      * 도는 전환이 남았으면 전환을 끄지 않고 잰다 — 끄면 아직 도는 전환이 끝으로 건너뛴다. 그 끝에서 다시 잰다.
      * 앞 폭의 기억은 남긴다 — 폭에 따른 전환이 있으면 전환 끝에서 바꾼 높이가 폭을 되돌린다.
-     * 폭이 두 값을 오가 큰 높이로 멈춘 동안에는 늘리기만 한다 — 폭 변화가 일으킨 전환이 멈춤을 풀면 다시 오간다.
+     * 폭이 두 값을 오가 큰 높이로 멈춘 것도 그대로 둔다 — 폭 변화가 일으킨 전환이 멈춤을 풀면 다시 오간다.
      */
     const scheduleSettled = useCallback(() => {
       const independentDoc = () => {
@@ -203,12 +217,11 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
         const doc = independentDoc();
         if (!doc) return;
         // 바꿀 높이가 없으면(hover 색 전환 등) 여기서 끝낸다
-        const content = measureReportHeight(doc);
-        const fits = fitsRef.current;
-        if (heldWidthsRef.current ? content <= largestHeight(fits) : content === fits[0]?.height) return;
+        const height = Math.max(measureReportHeight(doc), heldFloor());
+        if (height === fitsRef.current[0]?.height) return;
         refitLatest(!hasRunningTransition(doc));
       });
-    }, [refitLatest]);
+    }, [heldFloor, refitLatest]);
 
     useEffect(
       () => () => {
@@ -224,6 +237,9 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
      * iframe 폭이 바뀌면 줄 수가 달라지므로 다시 잰다 (WD-1824).
      * 높이를 바꾸면 바깥 스크롤 막대가 생겼다 없어지며 폭이 두 값을 끝없이 오갈 수 있어,
      * 높이를 바꾼 직후 앞 폭으로 돌아왔고 두 폭 차이가 막대만 하면 큰 높이로 두고 멈춘다.
+     * 다만 그 폭에서 다시 잰 높이가 기억과 같을 때만이다 — 마우스를 올려 펼친 것이 닫히며 돌아온 폭이면 기억은 펼쳤을 때의
+     * 높이라, 그것으로 멈추면 빈 자리가 남는다. 폭에 따른 전환이 막 시작했을 수 있어 전환을 끄고 끝난 높이로 견준다
+     * (이때는 무관한 전환이 돌고 있어도 끝으로 건너뛴다 — 폭이 일으킨 전환과 가릴 수 없다).
      */
     const fitWidthChange = useCallback(() => {
       const iframe = innerRef.current;
@@ -231,19 +247,19 @@ const ReportIframe = forwardRef<HTMLIFrameElement, ReportIframeProps>(
       const width = iframe.offsetWidth;
       const [last, previous] = fitsRef.current;
       if (last?.width === width) return;
-      const held = heldWidthsRef.current;
-      if (held && width >= held[0] && width <= held[1]) {
+      const held = heldRef.current;
+      if (held && width >= held.narrow && width <= held.wide) {
         refitLatest();
         return;
       }
-      const flipped = flipFrameRef.current !== 0 && previous?.width === width;
-      if (last && flipped && Math.abs(last.width - width) <= SCROLLBAR_WIDTH_LIMIT) {
-        iframe.style.height = `${largestHeight(fitsRef.current) + HEIGHT_MARGIN}px`;
-        heldWidthsRef.current = [Math.min(width, last.width), Math.max(width, last.width)];
-        return;
-      }
-      const fit = measureAndApply();
-      if (fit) remember(...(last ? [fit, last] : [fit]));
+      const flipped =
+        flipFrameRef.current !== 0 && previous?.width === width && Math.abs(last.width - width) <= SCROLLBAR_WIDTH_LIMIT;
+      if (flipped) flipsRef.current += 1;
+      const holds = (content: number) => flipped && (content === previous.content || flipsRef.current >= MAX_FLIPS);
+      const fit = measureAndApply({ settled: flipped, atLeast: (content) => (holds(content) ? last.height : 0) });
+      if (!fit) return;
+      remember(...(last ? [fit, last] : [fit]));
+      if (holds(fit.content)) heldRef.current = { narrow: Math.min(width, last.width), wide: Math.max(width, last.width), height: fit.height };
     }, [measureAndApply, refitLatest, remember]);
 
     /** 펼치기·입력으로 내용이 바뀌면 다시 잰다 */

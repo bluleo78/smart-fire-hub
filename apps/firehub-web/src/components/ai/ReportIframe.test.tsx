@@ -222,6 +222,11 @@ describe('ReportIframe 다시 재는 때 (WD-1824)', () => {
     pending.forEach((callback) => callback(0));
   };
 
+  /** 높이를 바꾼 직후로 치는 프레임을 지나 보낸다 */
+  const passFlipWindow = () => {
+    for (let i = 0; i < 5; i += 1) flushFrames();
+  };
+
   /** 전환이 끝났다고 알리고 다음 프레임까지 흘린다 */
   const endTransition = (doc: Document) => {
     doc.body.dispatchEvent(new Event('transitionend', { bubbles: true }));
@@ -268,16 +273,46 @@ describe('ReportIframe 다시 재는 때 (WD-1824)', () => {
 
   // 높이를 바꾸면 바깥 스크롤 막대가 생겼다 없어지며 폭이 두 값을 오갈 수 있다
   it('좁은 범위의 두 폭을 오가면 큰 높이에서 멈춘다', () => {
-    const { size, iframe, resize } = loadSized();
+    const { iframe, resize } = loadSized();
     resize(985, 1690);
     expect(iframe.style.height).toBe('1722px');
 
-    const reads = size.reads;
-    resize(1000, 1700);
-    expect(iframe.style.height).toBe('1732px');
-    resize(985, 1690);
-    expect(iframe.style.height).toBe('1732px');
-    expect(size.reads).toBe(reads);
+    for (let i = 0; i < 3; i += 1) {
+      resize(1000, 1700);
+      expect(iframe.style.height).toBe('1732px');
+      resize(985, 1690);
+      expect(iframe.style.height).toBe('1732px');
+    }
+  });
+
+  // 마우스를 올려 펼친 것이 닫히며 막대가 없어지면 앞 폭으로 돌아오지만, 기억한 높이는 펼쳤을 때의 것이다
+  it('앞 폭으로 돌아왔어도 내용 높이가 기억과 다르면 멈추지 않는다', () => {
+    const { doc, size, iframe, resize } = loadSized();
+    for (let i = 0; i < 3; i += 1) {
+      size.height = 2600;
+      endTransition(doc);
+      resize(985, 2600);
+      expect(iframe.style.height).toBe('2632px');
+
+      size.height = 1700;
+      endTransition(doc);
+      resize(1000, 1700);
+      expect(iframe.style.height).toBe('1732px');
+      // 다음 펼치기까지 시간이 지난다
+      passFlipWindow();
+    }
+  });
+
+  // 끝없이 도는 애니메이션이 높이를 바꾸면 같은 폭에서도 잴 때마다 높이가 다르다
+  it('잴 때마다 높이가 달라도 폭이 잇달아 돌아오면 멈춘다', () => {
+    const { iframe, resize } = loadSized();
+    for (let i = 1; i <= 6; i += 1) resize(i % 2 ? 985 : 1000, 1700 - i);
+    const held = iframe.style.height;
+
+    for (let i = 7; i <= 10; i += 1) {
+      resize(i % 2 ? 985 : 1000, 1700 - i);
+      expect(iframe.style.height).toBe(held);
+    }
   });
 
   // 창을 조금 줄였다 되돌린 것은 스크롤 막대 탓이 아니다
@@ -285,7 +320,7 @@ describe('ReportIframe 다시 재는 때 (WD-1824)', () => {
     const { iframe, resize } = loadSized();
     resize(985, 1800);
     expect(iframe.style.height).toBe('1832px');
-    for (let i = 0; i < 5; i += 1) flushFrames();
+    passFlipWindow();
 
     resize(1000, 1700);
 
@@ -338,7 +373,7 @@ describe('ReportIframe 다시 재는 때 (WD-1824)', () => {
     expect(size.reads).toBe(reads + 1);
   });
 
-  it('큰 높이로 멈춘 동안 전환 끝에서 내용이 더 커졌으면 멈춤은 둔 채 높이만 늘린다', () => {
+  it('큰 높이로 멈춘 동안 전환 끝에서 내용이 더 커졌으면 늘리고, 다시 줄면 멈춘 높이까지만 줄인다', () => {
     const { doc, size, iframe, resize } = loadSized();
     resize(985, 1690);
     resize(1000, 1700);
@@ -348,7 +383,11 @@ describe('ReportIframe 다시 재는 때 (WD-1824)', () => {
     expect(iframe.style.height).toBe('2332px');
 
     resize(985, 2290);
-    expect(iframe.style.height).toBe('2332px');
+    expect(iframe.style.height).toBe('2322px');
+
+    size.height = 1690;
+    endTransition(doc);
+    expect(iframe.style.height).toBe('1732px');
   });
 
   // 폭 변화가 일으킨 전환의 끝이 멈춤을 풀면 높이와 폭이 다시 오간다
@@ -385,7 +424,8 @@ describe('ReportIframe 다시 재는 때 (WD-1824)', () => {
     endTransition(doc);
     expect(iframe.style.height).toBe('1722px');
 
-    resize(1000, 1690);
+    // 이 폭의 전환도 막 시작하지만, 전환을 끄고 재므로 끝난 높이가 읽힌다
+    resize(1000, 1700);
     expect(iframe.style.height).toBe('1732px');
     resize(985, 1690);
     expect(iframe.style.height).toBe('1732px');

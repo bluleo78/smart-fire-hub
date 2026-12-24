@@ -170,6 +170,15 @@ test.describe('실행 상세 페이지', () => {
     }
   }
 
+  /** 시험 브라우저의 막대는 자리를 차지하지 않는다 — 높이가 경계를 넘으면 폭을 15px 줄여 흉내 낸다 */
+  const narrowWhenTallerThan = (iframe: Locator, limit: number) =>
+    iframe.evaluate((el: HTMLIFrameElement, edge) => {
+      const parent = el.parentElement!;
+      new ResizeObserver(() => {
+        parent.style.paddingRight = el.offsetHeight > edge ? '15px' : '0px';
+      }).observe(el);
+    }, limit);
+
   const longText = `<p>${'긴 글입니다 '.repeat(400)}</p>`;
   const coverReport = `<style>.cover{height:100vh;background:#eee}</style><body style="margin:0"><div class="cover">표지</div>${longText}</body>`;
 
@@ -442,6 +451,28 @@ test.describe('실행 상세 페이지', () => {
     await expect(frame.getByText('본문')).toBeInViewport();
   });
 
+  // WD-1824: 창보다 큰 화면 높이 body 는 창 높이만 남겨도 본문이 줄어, 맞는 높이가 없다고 보고 다 풀면 본문이 사라진다
+  for (const { name, css, wrap, fill } of [
+    { name: 'height:150vh body', css: 'body{height:150vh;position:relative}', wrap: false, fill: 1.5 },
+    { name: 'min-height:150vh body', css: 'body{min-height:150vh;position:relative}', wrap: false, fill: 1.5 },
+    { name: '150vh body 안의 %높이 상자', css: 'body{height:150vh}.w{height:100%;position:relative}', wrap: true, fill: 1.5 },
+    { name: 'html 이 100% 인 150vh body', css: 'html{height:100%}body{height:150vh;position:relative}', wrap: false, fill: 1.5 },
+    // % 는 iframe 높이를 따라가 창 높이 하나로 보인다
+    { name: 'height:150% body', css: 'html{height:100%}body{height:150%;position:relative}', wrap: false, fill: 1 },
+  ]) {
+    test(`${name} 를 absolute 스크롤 상자로 채운 리포트도 본문이 보인다`, { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+      const box = '<div class="s"><p>본문</p><div style="height:3000px"></div></div>';
+      const { iframe, frame } = await openReport(
+        page,
+        `<!doctype html><style>body{margin:0}${css}.s{position:absolute;inset:0;overflow:auto}</style>` +
+          `<body>${wrap ? `<div class="w">${box}</div>` : box}</body>`,
+      );
+
+      await expectHeight(iframe, page.viewportSize()!.height * fill + 32);
+      await expect(frame.getByText('본문')).toBeInViewport();
+    });
+  }
+
   // WD-1824: 화면에 고정한 목차나 빈 장식이 줄어든 것을 본문이 사라진 것으로 보면 창 높이만큼 빈 자리가 남는다
   for (const { name, html } of [
     {
@@ -492,19 +523,70 @@ test.describe('실행 상세 페이지', () => {
         '<body><input type="checkbox" id="c"><div style="aspect-ratio:1"></div><div class="box"><div style="height:900px"></div></div></body>',
     );
     const closed = await boxHeight(iframe);
-    // 시험 브라우저의 막대는 자리를 차지하지 않는다 — 높이가 경계를 넘으면 폭을 15px 줄여 흉내 낸다
-    await iframe.evaluate((el: HTMLIFrameElement, edge) => {
-      const parent = el.parentElement!;
-      new ResizeObserver(() => {
-        parent.style.paddingRight = el.offsetHeight > edge ? '15px' : '0px';
-      }).observe(el);
-    }, closed - 5);
+    await narrowWhenTallerThan(iframe, closed - 5);
     await page.waitForTimeout(500);
 
     await frame.locator('#c').click();
 
     await expect.poll(() => boxHeight(iframe)).toBeGreaterThan(closed + 850);
     await expect.poll(() => innerOverflow(frame)).toBe(0);
+  });
+
+  test('폭이 오가 멈춘 동안 마우스를 올려 펼친 것이 닫히면 멈춘 높이로 돌아온다', { tag: ['@layout', '@input'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    const { iframe, frame } = await openReport(
+      page,
+      '<!doctype html><style>body{margin:0}.box{max-height:0;overflow:hidden;transition:max-height .3s}.h:hover .box{max-height:900px}</style>' +
+        '<body><div class="h"><div>펼치기</div><div class="box"><div style="height:900px"></div></div></div><div style="aspect-ratio:1"></div></body>',
+    );
+    const closed = await boxHeight(iframe);
+    await narrowWhenTallerThan(iframe, closed - 5);
+    await page.waitForTimeout(500);
+
+    for (let i = 0; i < 2; i += 1) {
+      await frame.getByText('펼치기').hover();
+      await expect.poll(() => boxHeight(iframe)).toBeGreaterThan(closed + 850);
+      await page.mouse.move(0, 0);
+      await expectHeight(iframe, closed);
+    }
+  });
+
+  // WD-1824: 폭에 따른 전환이 있으면 폭이 돌아온 순간의 높이는 앞 폭의 것이다 — 그것을 기억과 견주면 끝없이 오간다
+  test('폭에 따라 전환하는 리포트도 폭이 오가지 않고 큰 높이에서 멈춘다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    const { iframe, frame } = await openReport(
+      page,
+      '<!doctype html><style>body{margin:0}.b{height:100vw;transition:height .3s}</style><body><div class="b">상자</div></body>',
+    );
+    const wide = await boxHeight(iframe);
+    await narrowWhenTallerThan(iframe, wide - 5);
+    // 오간다면 여러 번 오갔을 시간을 두고 본다
+    await page.waitForTimeout(2000);
+
+    expect(await countEvents(iframe, 'transitionrun')).toBe(0);
+    await expectHeight(iframe, wide);
+    expect(await innerOverflow(frame)).toBe(0);
+  });
+
+  // WD-1824: 펼친 높이 때문에 생긴 스크롤 막대가 닫으며 없어지면 폭이 앞 폭으로 돌아온다 — 펼쳤을 때 잰 높이로 멈추면 빈 자리가 남는다
+  test('마우스를 올려 펼치는 리포트는 막대가 자리를 차지해도 닫으면 처음 높이가 된다', { tag: ['@layout', '@input'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    const { iframe, frame } = await openReport(
+      page,
+      '<!doctype html><style>body{margin:0}.box{max-height:0;overflow:hidden;transition:max-height .3s}.h:hover .box{max-height:900px}</style>' +
+        '<body><p>글</p><div class="h"><div>펼치기</div><div class="box"><div style="height:900px"></div></div></div></body>',
+    );
+    const closed = await boxHeight(iframe);
+    await narrowWhenTallerThan(iframe, closed + 300);
+
+    // 두 번째부터는 앞 폭에서 닫혀 있던 때의 높이도 기억에 남아 있다
+    for (let i = 0; i < 3; i += 1) {
+      await frame.getByText('펼치기').hover();
+      await expectHeight(iframe, closed + 900);
+      await page.mouse.move(0, 0);
+      await expectHeight(iframe, closed);
+    }
   });
 
   // WD-1824: 화면 높이를 풀 때 리포트가 px 로 정한 최소 높이까지 버리면 내용이 겹친다
