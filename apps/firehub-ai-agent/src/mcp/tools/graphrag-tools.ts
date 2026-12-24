@@ -921,6 +921,8 @@ export function registerGraphragTools(
       'graphrag_structured_query',
       '지식 그래프의 엔티티를 온톨로지 속성값 술어로 필터·열거한다("~이상/이하/포함"). '
         + '반환된 entities(이름+속성값)를 인용해 답하라. 관계·경로 질문은 graphrag_query 를 쓸 것. '
+        // WD-1863: 값은 속성에 정한 단위 기준이라(단위 만원이면 3500만원이 3500) 단위 없이 옮기면 다른 금액이 된다.
+        + '숫자 속성의 값은 결과의 units 에 적힌 단위 기준이다 — 답할 때 그 단위를 붙여라(예: 값이 3500 이고 단위가 만원이면 3,500만원). '
         + '필터 가능한 entityType·property 는 온톨로지마다 다르므로 하드코딩하지 말고 '
         + 'graphrag_describe_ontology 로 확인한 값만 사용하라(정형 데이터셋 컬럼 조건은 SQL 경로가 정답). '
         + 'entities 가 빈 배열이고 pendingReview 필드가 함께 오면 "데이터 없음"이 아니라 '
@@ -973,7 +975,11 @@ export function registerGraphragTools(
           );
           if (pendingReview) return jsonResult({ ...result, pendingReview });
         }
-        return jsonResult(result);
+        // 결과에 함께 싣는 숫자 속성의 단위(속성명 → 단위, WD-1863) — 단위를 정하지 않은 속성은 넣지 않고, 하나도 없으면 키를 싣지 않는다.
+        const units = Object.fromEntries(
+          (typeDef.properties ?? []).flatMap((p) => (p.dataType === 'number' && p.unit ? [[p.name, p.unit]] : [])),
+        );
+        return jsonResult({ ...result, ...(Object.keys(units).length > 0 ? { units } : {}) });
       },
     ),
   ];
