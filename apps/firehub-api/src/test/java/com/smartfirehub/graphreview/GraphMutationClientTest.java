@@ -11,6 +11,7 @@ import com.smartfirehub.global.exception.ExternalServiceException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.graphreview.service.GraphMutationClient;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -319,11 +320,54 @@ class GraphMutationClientTest {
     wireMock.stubFor(
         post(urlEqualTo("/agent/graph/add-entity")).willReturn(aResponse().withStatus(204)));
 
-    client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L);
+    client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L, Map.of());
 
     wireMock.verify(
         postRequestedFor(urlEqualTo("/agent/graph/add-entity"))
             .withRequestBody(matchingJsonPath("$[?(@.datasetId == 42)]")));
+  }
+
+  @Test
+  @DisplayName("addEntity는 id 로 찾은 속성을 싣고, 없으면 싣지 않는다(WD-1922)")
+  void addEntity_sendsResolvedPropertyIdsOnlyWhenPresent() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/add-entity")).willReturn(aResponse().withStatus(204)));
+
+    client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L, Map.of("손해액", 7L));
+    client().addEntity("Cause", "합선", null, List.of(10L), List.of(), 42L, Map.of());
+
+    wireMock.verify(
+        postRequestedFor(urlEqualTo("/agent/graph/add-entity"))
+            .withRequestBody(matchingJsonPath("$[?(@.resolvedPropertyIds.손해액 == 7)]")));
+    wireMock.verify(
+        1,
+        postRequestedFor(urlEqualTo("/agent/graph/add-entity"))
+            .withRequestBody(matchingJsonPath("$.resolvedPropertyIds")));
+  }
+
+  @Test
+  @DisplayName("addEntity는 관계 id 가 있는 관계에만 relationId 를 싣는다(WD-1922)")
+  void addEntity_sendsRelationIdOnlyWhenPresent() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/add-entity")).willReturn(aResponse().withStatus(204)));
+
+    client()
+        .addEntity(
+            "Cause",
+            "노후배선",
+            null,
+            List.of(10L),
+            List.of(
+                new GraphMutationClient.RelationRef("새관계", "out", "3:과부하", 11L),
+                new GraphMutationClient.RelationRef("LOCATED_IN", "out", "4:창고", null)),
+            42L,
+            Map.of());
+
+    wireMock.verify(
+        postRequestedFor(urlEqualTo("/agent/graph/add-entity"))
+            .withRequestBody(matchingJsonPath("$.relations[?(@.relationId == 11)]"))
+            .withRequestBody(matchingJsonPath("$[?(@.relations[1].otherKey == '4:창고')]"))
+            .withRequestBody(notMatching(".*\"relationId\".*\"relationId\".*")));
   }
 
   @Test
@@ -337,7 +381,8 @@ class GraphMutationClientTest {
                     .withHeader("Content-Type", "application/json")
                     .withBody("{\"mergedIntoName\":\"동시적재A\"}")));
 
-    String merged = client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L);
+    String merged =
+        client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L, Map.of());
 
     assertThat(merged).isEqualTo("동시적재A");
   }
@@ -352,12 +397,14 @@ class GraphMutationClientTest {
                     .withStatus(200)
                     .withHeader("Content-Type", "application/json")
                     .withBody("{\"mergedIntoName\":null}")));
-    assertThat(client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L)).isNull();
+    assertThat(client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L, Map.of()))
+        .isNull();
 
     wireMock.resetAll();
     wireMock.stubFor(
         post(urlEqualTo("/agent/graph/add-entity")).willReturn(aResponse().withStatus(204)));
-    assertThat(client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L)).isNull();
+    assertThat(client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L, Map.of()))
+        .isNull();
   }
 
   @Test

@@ -317,7 +317,11 @@ const addEntityBodySchema = z.object({
     relType: z.string().min(1),
     direction: z.enum(['out', 'in']),
     otherKey: z.string().min(1),
+    // api 가 관계 id 로 지금 이름을 찾은 때만 온다 — 그 사이 또 바뀌었는지 본다(WD-1922).
+    relationId: z.number().optional(),
   })).default([]),
+  // properties 중 api 가 속성 id 로 지금 이름을 찾은 것(이름 → id) — 그 사이 또 바뀌었으면 거절한다(WD-1922).
+  resolvedPropertyIds: z.record(z.string(), z.number()).optional(),
   // 바인딩된 온톨로지로 typeId 를 변환하는 데 필수다 — 이유는 상단 resolveDatasetOntology 주석 참고.
   datasetId: z.number(),
 });
@@ -339,6 +343,7 @@ router.post('/graph/add-entity', ...authedJsonBody({ afterAuth: [requireDelegati
       entityType: parsed.data.entityType as EntityType,
       name: parsed.data.name,
       properties: parsed.data.properties,
+      resolvedPropertyIds: parsed.data.resolvedPropertyIds,
       sourceChunkIds: parsed.data.sourceChunkIds,
       datasetId: parsed.data.datasetId,
       relations: parsed.data.relations.map((r) => ({ ...r, relType: r.relType as RelationType })) as AddEntityInput['relations'],

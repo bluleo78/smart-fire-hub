@@ -404,7 +404,7 @@ class ReviewItemServiceTest {
         List.of(chunkId),
         0.3,
         "추론",
-        List.of(new EntityRelationRef("CAUSED_BY", "out", "3:과부하")),
+        List.of(new EntityRelationRef("CAUSED_BY", "out", "3:과부하", null)),
         null,
         null);
 
@@ -467,7 +467,8 @@ class ReviewItemServiceTest {
     ArgumentCaptor<List<GraphMutationClient.RelationRef>> relCaptor =
         ArgumentCaptor.forClass(List.class);
     verify(mutationClient)
-        .addEntity(eq("Cause"), eq("노후배선"), any(), eq(List.of(10L)), relCaptor.capture(), eq(99L));
+        .addEntity(
+            eq("Cause"), eq("노후배선"), any(), eq(List.of(10L)), relCaptor.capture(), eq(99L), any());
     assertThat(relCaptor.getValue()).hasSize(1);
     assertThat(relCaptor.getValue().get(0).otherKey()).isEqualTo("3:과부하");
     verify(repo).updateStatus(3L, "approved", 1L);
@@ -501,7 +502,7 @@ class ReviewItemServiceTest {
     service.approve(3L, null, 1L);
 
     verify(mutationClient)
-        .addEntity(eq("새이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
+        .addEntity(eq("새이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L), any());
     verify(repo).updateStatus(3L, "approved", 1L);
   }
 
@@ -514,7 +515,7 @@ class ReviewItemServiceTest {
     assertThatThrownBy(() -> service.approve(3L, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("지식 모델에서 「옛이름」 타입이 삭제되었습니다. 거부로 정리해 주세요.");
-    verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any());
+    verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any(), any());
     verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
   }
 
@@ -525,7 +526,7 @@ class ReviewItemServiceTest {
     service.approve(3L, null, 1L);
 
     verify(mutationClient)
-        .addEntity(eq("옛이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
+        .addEntity(eq("옛이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L), any());
     verify(elementRepository, never()).findTypeName(anyLong(), anyLong());
   }
 
@@ -537,7 +538,7 @@ class ReviewItemServiceTest {
     service.approve(3L, null, 1L);
 
     verify(mutationClient)
-        .addEntity(eq("옛이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
+        .addEntity(eq("옛이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L), any());
   }
 
   @Test
@@ -581,11 +582,13 @@ class ReviewItemServiceTest {
             LocalDateTime.now(),
             null);
     when(repo.findById(3L)).thenReturn(Optional.of(pending));
-    when(mutationClient.addEntity(any(), any(), any(), any(), any(), any())).thenReturn("동시적재A");
+    when(mutationClient.addEntity(any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn("동시적재A");
 
     assertThat(service.approve(3L, null, 1L).mergedIntoName()).isEqualTo("동시적재A");
 
-    when(mutationClient.addEntity(any(), any(), any(), any(), any(), any())).thenReturn(null);
+    when(mutationClient.addEntity(any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(null);
     assertThat(service.approve(3L, null, 1L).mergedIntoName()).isNull();
   }
 
@@ -611,7 +614,7 @@ class ReviewItemServiceTest {
     assertThatThrownBy(() -> service.approve(9L, null, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("데이터셋 정보가 없어");
-    verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any());
+    verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any(), any());
     verify(repo, never()).updateStatus(eq(9L), anyString(), anyLong());
   }
 
@@ -2389,7 +2392,7 @@ class ReviewItemServiceTest {
     when(elementRepository.findTypeNames(5L)).thenReturn(List.of("Agency"));
     Mockito.doThrow(new GraphMutationClient.GraphConformanceException("타입이 없습니다"))
         .when(mutationClient)
-        .addEntity(any(), any(), any(), any(), any(), any());
+        .addEntity(any(), any(), any(), any(), any(), any(), any());
 
     assertThatThrownBy(() -> service.approve(1L, null, 1L))
         .isInstanceOf(IllegalStateException.class)
@@ -2709,6 +2712,107 @@ class ReviewItemServiceTest {
 
   // ---- 엔티티 승인의 속성 이름(WD-1922) — 검수 대기 중 속성 이름이 바뀌거나 지워진 경우 ----
 
+  /** 관계 id 는 있을 때만 저장한다 — 없는 항목은 옛 모양 그대로다. */
+  @Test
+  void recordPendingEntity_storesRelationIdOnlyWhenPresent() {
+    service.recordPendingEntity(
+        99L,
+        "Cause",
+        "노후배선",
+        null,
+        List.of(10L),
+        0.3,
+        "추론",
+        List.of(
+            new EntityRelationRef("CAUSED_BY", "out", "3:과부하", 11L),
+            new EntityRelationRef("LOCATED_IN", "out", "4:창고", null)),
+        null,
+        null);
+
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo).upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
+    var relations = JsonMapper.builder().build().readTree(payload.getValue()).path("relations");
+    assertThat(relations.get(0).path("relationId").asLong()).isEqualTo(11L);
+    assertThat(relations.get(1).has("relationId")).isFalse();
+  }
+
+  /** 관계 둘(id 11·id 없음)이 딸린 보류 엔티티 항목 — typeIdJson 은 `"entityTypeId":3,` 또는 빈 문자열. */
+  private void foundEntityWithRelations(String typeIdJson) {
+    String payload =
+        "{\"entityType\":\"Incident\","
+            + typeIdJson
+            + "\"name\":\"화재\",\"sourceChunkIds\":[10],\"relations\":["
+            + "{\"relType\":\"옛관계\",\"direction\":\"out\",\"otherKey\":\"3:과부하\",\"relationId\":11},"
+            + "{\"relType\":\"LOCATED_IN\",\"direction\":\"out\",\"otherKey\":\"4:창고\"}]}";
+    when(repo.findById(1L)).thenReturn(Optional.of(record("entity_extraction", 99L, payload)));
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<String> approvedRelationTypes() {
+    service.approve(1L, null, 1L);
+
+    ArgumentCaptor<List<GraphMutationClient.RelationRef>> rels =
+        ArgumentCaptor.forClass(List.class);
+    verify(mutationClient)
+        .addEntity(eq("Incident"), eq("화재"), any(), any(), rels.capture(), eq(99L), any());
+    return rels.getValue().stream().map(GraphMutationClient.RelationRef::relType).toList();
+  }
+
+  /** 대기 중 관계 이름이 바뀌면 지금 이름으로 싣고, id 없는 관계는 저장 이름을 쓴다. */
+  @Test
+  void approve_entity_renamedRelation_usesCurrentName() {
+    incidentType();
+    when(elementRepository.findRelationName(5L, 11L)).thenReturn("새관계");
+    foundEntityWithRelations("\"entityTypeId\":3,");
+
+    assertThat(approvedRelationTypes()).containsExactly("새관계", "LOCATED_IN");
+  }
+
+  /** 지워진 관계는 그 관계만 빼고 승인한다. */
+  @Test
+  void approve_entity_deletedRelation_dropsOnlyThatRelation() {
+    incidentType();
+    foundEntityWithRelations("\"entityTypeId\":3,");
+
+    assertThat(approvedRelationTypes()).containsExactly("LOCATED_IN");
+    verify(repo).updateStatus(1L, "approved", 1L);
+  }
+
+  /** 타입 id 가 없는 항목도 관계는 id 로 찾는다. */
+  @Test
+  void approve_entity_withoutTypeId_stillResolvesRelationById() {
+    incidentType();
+    when(elementRepository.findRelationName(5L, 11L)).thenReturn("새관계");
+    foundEntityWithRelations("");
+
+    assertThat(approvedRelationTypes()).containsExactly("새관계", "LOCATED_IN");
+  }
+
+  /** id 로 지금 이름을 찾은 속성만 ai-agent 검사 대상으로 보낸다. */
+  @Test
+  void approve_entity_sendsOnlyIdResolvedProperties() {
+    currentProperties(number(7L, "손해액"));
+    foundEntity("{\"피해액\":1000,\"면적\":30}", "{\"피해액\":7}");
+
+    service.approve(1L, null, 1L);
+
+    verify(mutationClient)
+        .addEntity(eq("Incident"), eq("화재"), any(), any(), any(), eq(99L), eq(Map.of("손해액", 7L)));
+  }
+
+  /** ai-agent 가 거절하면 항목은 대기로 남는다. */
+  @Test
+  void approve_entity_rejectedByAgent_staysPending() {
+    currentProperties(number(7L, "손해액"));
+    foundEntity("{\"피해액\":1000}", "{\"피해액\":7}");
+    when(mutationClient.addEntity(any(), any(), any(), any(), any(), any(), any()))
+        .thenThrow(new IllegalStateException("속성이 바뀌어 적재할 수 없습니다"));
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class);
+    verify(repo, never()).updateStatus(anyLong(), any(), anyLong());
+  }
+
   /** 타입 3(Incident) 의 보류 엔티티 항목 — propertiesJson·propertyIdsJson 은 payload 에 그대로 넣는다. */
   private void foundEntity(String propertiesJson, String propertyIdsJson) {
     String payload =
@@ -2725,7 +2829,8 @@ class ReviewItemServiceTest {
 
     ArgumentCaptor<JsonNode> props = ArgumentCaptor.forClass(JsonNode.class);
     verify(mutationClient)
-        .addEntity(eq("Incident"), eq("화재"), props.capture(), eq(List.of(10L)), any(), eq(99L));
+        .addEntity(
+            eq("Incident"), eq("화재"), props.capture(), eq(List.of(10L)), any(), eq(99L), any());
     assertThat(props.getValue()).isEqualTo(JsonMapper.builder().build().readTree(expectedJson));
     verify(repo).updateStatus(1L, "approved", 1L);
   }

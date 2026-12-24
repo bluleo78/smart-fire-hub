@@ -187,12 +187,18 @@ public class GraphMutationClient {
         node.path("subjectType").asString(""), node.path("objectType").asString(""));
   }
 
-  /** add-entity 요청의 보류 관계 참조. */
-  public record RelationRef(String relType, String direction, String otherKey) {}
+  /**
+   * add-entity 요청의 보류 관계 참조. relationId 는 relType 을 관계 id 로 찾은 때만 있다 — 그 사이 이름이 또 바뀌면 ai-agent 가
+   * 409 로 거절한다(WD-1922).
+   */
+  public record RelationRef(String relType, String direction, String otherKey, Long relationId) {}
 
   /**
    * ai-agent POST /agent/graph/add-entity — 승인된 저신뢰 엔티티를 Neo4j에 적재(as-extracted 타입/이름). datasetId는
    * mergeEntities와 동일한 이유로 필수다(#678) — 호출측이 null이면 부르기 전에 막아야 한다.
+   *
+   * <p>resolvedPropertyIds 는 properties 중 속성 id 로 지금 이름을 찾은 것(이름 → id)이다 — 그 사이 이름이 또 바뀌면 ai-agent
+   * 가 409 로 거절한다(WD-1922). 비면 싣지 않는다.
    *
    * <p>같은 key 의 기존 노드로 합쳐졌으면 그 노드의 이름을, 새로 적재됐으면 null 을 돌려준다(WD-1668). 응답 바디가 없거나(구버전 204) 읽을 수 없어도
    * 적재는 성공한 쓰기이므로 null 로 처리한다 — 검수자 안내만 못 띄울 뿐 승인을 실패시키지 않는다.
@@ -203,7 +209,8 @@ public class GraphMutationClient {
       JsonNode properties,
       List<Long> sourceChunkIds,
       List<RelationRef> relations,
-      Long datasetId) {
+      Long datasetId,
+      Map<String, Long> resolvedPropertyIds) {
     Map<String, Object> body = new HashMap<>();
     body.put("entityType", entityType);
     body.put("name", name);
@@ -213,19 +220,20 @@ public class GraphMutationClient {
         "relations",
         relations == null
             ? List.of()
-            : relations.stream()
-                .map(
-                    r ->
-                        Map.of(
-                            "relType",
-                            r.relType(),
-                            "direction",
-                            r.direction(),
-                            "otherKey",
-                            r.otherKey()))
-                .toList());
+            : relations.stream().map(GraphMutationClient::relationBody).toList());
     body.put("datasetId", datasetId);
+    if (!resolvedPropertyIds.isEmpty()) body.put("resolvedPropertyIds", resolvedPropertyIds);
     return readMergedIntoName(postJsonForBody("/agent/graph/add-entity", body, "엔티티 적재"));
+  }
+
+  /** 보류 관계 하나의 요청 바디 — relationId 는 있을 때만 싣는다. */
+  private static Map<String, Object> relationBody(RelationRef r) {
+    Map<String, Object> body = new HashMap<>();
+    body.put("relType", r.relType());
+    body.put("direction", r.direction());
+    body.put("otherKey", r.otherKey());
+    if (r.relationId() != null) body.put("relationId", r.relationId());
+    return body;
   }
 
   /**
