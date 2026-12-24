@@ -26,6 +26,7 @@ import {
   workspaceDir,
 } from './tenant-paths.js';
 import { claimSession } from './session-owner.js';
+import { markReplyFinished } from './transcript-reader.js';
 import type { HistoryMessage, HistoryToolCall } from './transcript-reader.js';
 import {
   DEFAULT_MODEL,
@@ -467,8 +468,10 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
     assistantToolCalls = [];
   };
 
-  const saveTranscript = async () => {
+  /** finished: 정상으로 끝나 저장하는가. 끝난 뒤 finally 가 한 번 더 저장하므로 먼저 적은 값을 둔다 (WD-1876). */
+  const saveTranscript = async (finished = false) => {
     commitAssistant();
+    markReplyFinished(transcript, finished);
     if (transcript.length <= 1) return;
     await writeCliTranscript(tenantId, sessionId, { claudeSessionId, messages: transcript });
   };
@@ -1089,7 +1092,8 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
         // #711: subtype=success 여도 is_error=true 면 API 오류로 끝난 턴이다(잘못된 키의 401 등) — done 으로
         // 보내면 프론트가 오류를 정상 종료로 처리한다. relay/fallback 도 타지 않는다.
         const isErrorResult = !isBudgetError && !isOtherError && msg.is_error === true;
-        if (!isBudgetError && !isOtherError && !isErrorResult && pendingSyncAgentResultText) {
+        const isFinished = !isBudgetError && !isOtherError && !isErrorResult;
+        if (isFinished && pendingSyncAgentResultText) {
           // #582: 이 relayText 는 subagent(data-analyst 등) 가 생성한 문자열이며 메인이 만든 텍스트가
           // 아니라 delegation-narration-guard 의 기존 classifyMainText 경로를 타지 않는다. subagent 가
           // 후속 안내에서 다른 subagent 코드명(예: "dataset-manager")을 언급할 수 있으므로, relay 직전에
@@ -1107,7 +1111,7 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
         // #578: narration 가드가 메인 텍스트를 억제했는데 그 뒤 subagent 도 아무 텍스트를 내지 않아
         // 사용자에게 한 글자도 나가지 않은 채 성공 종료하는 경우 — 완전히 빈 응답(#573 과 같은 critical
         // 회귀)을 막기 위해 마지막으로 억제한 메인 텍스트를 코드명만 가린 채 fallback 으로 내보낸다.
-        if (!isBudgetError && !isOtherError && !isErrorResult && !userTextEmitted && narrationState.lastSuppressedMainText) {
+        if (isFinished && !userTextEmitted && narrationState.lastSuppressedMainText) {
           const fallback = routingRedactor.redact(redactSubagentIdentifiers(narrationState.lastSuppressedMainText, subagentNames));
           narrationState.lastSuppressedMainText = undefined;
           if (fallback) {
@@ -1117,7 +1121,7 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
             yield { type: 'text', content: fallback };
           }
         }
-        await saveTranscript();
+        await saveTranscript(isFinished);
         if (isBudgetError) {
           // #277: 예산 초과 전용 메시지
           yield {

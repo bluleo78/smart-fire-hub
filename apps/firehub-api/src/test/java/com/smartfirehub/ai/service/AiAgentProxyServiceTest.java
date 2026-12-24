@@ -545,6 +545,16 @@ class AiAgentProxyServiceTest extends IntegrationTestBase {
     assertThat(sentData(emitter)).contains("\"type\":\"init\"").doesNotContain("\"error\"");
   }
 
+  /** WD-1876: 대화 요약(compaction) 이벤트를 그대로 넘긴다 — 빠지면 웹의 「요약하는 중」 표시가 뜨지 않는다. */
+  @Test
+  void streamChat_compaction_이벤트를_그대로_중계한다() throws IOException {
+    String started = "{\"type\":\"compaction\",\"status\":\"started\"}";
+    SseEmitter emitter = streamChatAgainstDroppingAgent("data: " + started + "\n\n", true);
+
+    await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> verify(emitter).complete());
+    assertThat(sentData(emitter)).contains(started);
+  }
+
   /** WD-1876: init 전에 끊기면 이어 볼 대화가 없으므로 지금처럼 error 이벤트를 보낸다. */
   @Test
   void streamChat_init_전에_연결이_끊기면_error_이벤트를_보낸다() throws IOException {

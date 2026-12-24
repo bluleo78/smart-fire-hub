@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aiApi } from '@/api/ai';
 import type { AIMessage, AIRunStatus } from '@/types/ai';
 
-import { activeReplyStart, followChatRun, RUN_POLL_MS } from './chat-run-follow';
+import {
+  activeReplyStart, followChatRun, hasFinishedReply, historyThroughRun, RUN_POLL_MS,
+} from './chat-run-follow';
 
 vi.mock('@/api/ai', () => ({ aiApi: { getChatStatus: vi.fn() } }));
 
@@ -186,5 +188,54 @@ describe('activeReplyStart (WD-1876)', () => {
   it('시작 시각이 있으면 그 1초 전 이후의 첫 글이고, 없으면 목록 끝이다', () => {
     expect(activeReplyStart(messages, { pendingUserMessage: false, replyStartedAt: '2026-01-01T00:01:00.900Z' })).toBe(2);
     expect(activeReplyStart(messages, { pendingUserMessage: false, replyStartedAt: '2026-01-01T00:02:00.000Z' })).toBe(4);
+  });
+});
+
+describe('기록에서 이번 답변 찾기 (WD-1876)', () => {
+  const said = (role: 'user' | 'assistant', content: string, second: number): AIMessage =>
+    ({ id: `${role}-${second}`, role, content, timestamp: new Date(Date.UTC(2026, 2, 1, 0, 0, second)).toISOString() });
+  const first = [said('user', '계속', 0), said('assistant', '첫 답', 1)];
+  const second = [said('user', '계속', 10), said('assistant', '둘째 답', 11)];
+  const asked = [...first, said('user', '계속', 10)];
+
+  it('시작 시각을 모르면 마지막 질문과 그 수로 찾는다', () => {
+    expect(hasFinishedReply([...first, ...second], asked)).toBe(true);
+    // 같은 질문을 되풀이했는데 이번 것이 저장되지 않았다 — 앞 답변을 이번 답변으로 보지 않는다
+    expect(hasFinishedReply(first, asked)).toBe(false);
+    expect(hasFinishedReply(first, [said('user', '다른 질문', 0)])).toBe(false);
+    expect(hasFinishedReply(first, [])).toBe(false);
+  });
+
+  it('시작 시각을 알면 그 뒤의 글만 본다', () => {
+    expect(hasFinishedReply([...first, ...second], [], second[0].timestamp)).toBe(true);
+    expect(hasFinishedReply(first, [], second[0].timestamp)).toBe(false);
+    expect(hasFinishedReply([...first, second[0]], [], second[0].timestamp)).toBe(false);
+  });
+
+  it('도구를 부른 글은 마지막 도구 뒤에 글이 있을 때만 끝난 것이다', () => {
+    const toolCalls = [{ name: 'list_datasets', input: {}, result: '[]' }];
+    const question = said('user', '질문', 0);
+    const called = { ...said('assistant', '확인해 볼게요', 1), toolCalls };
+    // SDK 기록: 도구를 부른 글과 마무리 글이 따로 저장된다. 도구 결과까지만 있으면 끊긴 것이다
+    expect(hasFinishedReply([question, called], [question])).toBe(false);
+    expect(hasFinishedReply([question, called, said('assistant', '마무리', 2)], [question])).toBe(true);
+    // CLI·opencode 기록: 서버가 알려 준다. CLI 는 답변 전체가 한 글이다
+    expect(hasFinishedReply([question, { ...called, finished: true }], [question])).toBe(true);
+    expect(hasFinishedReply([question, { ...said('assistant', '잘린 답', 1), finished: false }], [question])).toBe(false);
+  });
+
+  it('historyThroughRun 은 이 실행이 끝난 뒤의 새 질문부터 뺀다', () => {
+    const all = [...first, ...second];
+    const none = new Set<string>();
+    const run = (question: AIMessage, elapsedMs: number) =>
+      ({ status: 'succeeded', startedAt: question.timestamp, elapsedMs }) as const;
+    expect(historyThroughRun(all, run(first[0], 2000), none)).toEqual(first);
+    // 앞 질문과 글이 같아도 작업이 도는 동안 저장된 것은 이 실행의 질문이다
+    expect(historyThroughRun(all, run(second[0], 2000), none)).toEqual(all);
+    expect(historyThroughRun(all, { status: 'unknown' }, none)).toEqual(all);
+    // 실행의 질문이 저장되지 않아 새 질문이 처음 나온다
+    expect(historyThroughRun(all, { ...run(first[1], 2000), startedAt: said('user', '', 5).timestamp }, none)).toEqual(first);
+    // 이미 화면에 읽어 둔 질문은 빼지 않는다
+    expect(historyThroughRun(all, run(first[0], 2000), new Set([second[0].id]))).toEqual(all);
   });
 });
