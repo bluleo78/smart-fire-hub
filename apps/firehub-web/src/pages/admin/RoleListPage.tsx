@@ -21,7 +21,7 @@ import { useCloseGeneration } from '@/hooks/useCloseGeneration';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useGuardedSubmit } from '@/hooks/useSubmitGuard';
-import { extractApiError, handleApiError, isBadRequestError, isNotFoundError, isRetryableLoadError, listLoadErrorProps, mapFieldErrors } from '@/lib/api-error';
+import { extractApiError, handleApiError, handleLateApiError, isBadRequestError, isNotFoundError, isRetryableLoadError, listLoadErrorProps, mapFieldErrors } from '@/lib/api-error';
 import { rowClickProps } from '@/lib/row-click';
 import { iGa } from '@/lib/utils';
 
@@ -201,7 +201,8 @@ export default function RoleListPage() {
         name: data.name,
         description: data.description || undefined,
       });
-      toast.success('역할이 생성되었습니다.');
+      // 늦은 성공(창을 닫았거나 화면을 떠남)은 눈앞에 결과가 없으므로 만든 이름을 알린다(WD-1889)
+      toast.success(isStale() ? `역할 "${data.name}"${iGa(data.name)} 생성되었습니다.` : '역할이 생성되었습니다.');
       // 늦은 성공 + 다시 열려 있음(WD-819): 입력 중일 수 있어 열림·폼은 건드리지 않고 목록만 갱신한다.
       // (다시 열지 않았다면 아래 평소 경로 — 이미 닫혀 있어도 폼은 비워야 다음에 열 때 값이 남지 않는다.)
       if (isReopened()) {
@@ -213,8 +214,9 @@ export default function RoleListPage() {
       fetchRoles();
     } catch (error) {
       // 요청 중에 닫혔다면 칸 오류 대신 토스트로 알린다(다시 열었을 때 묵은 오류가 남지 않게, WD-819)
+      // 어느 역할인지 알 수 있게 보낸 이름을 넣는다(WD-1889)
       if (isStale()) {
-        handleApiError(error, '역할 생성에 실패했습니다.');
+        handleLateApiError(error, `역할 "${data.name}" 생성에 실패했습니다`);
         return;
       }
       const message = extractApiError(error, '역할 생성에 실패했습니다.');

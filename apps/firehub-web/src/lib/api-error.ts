@@ -211,6 +211,17 @@ export function handleApiError(error: unknown, fallback: string): void {
 }
 
 /**
+ * 늦은 실패 알림(WD-1889) — 창을 닫았거나 화면을 떠난 뒤의 실패는 어느 대상인지 알 수 없으므로 `failure`(마침표 없는
+ * 문장, 예: 「온톨로지 「화재」 생성에 실패했습니다」)에 서버 사유를 붙여 알린다. 사유가 없으면 마침표만 붙인다.
+ */
+export function handleLateApiError(error: unknown, failure: string): void {
+  // handleApiError 와 같다 — 다른 사용자 감지(WD-1122)는 알리지 않는다.
+  if (isUserSwitchedError(error)) return;
+  const reason = extractApiError(error, '');
+  toast.error(reason ? `${failure} — 사유: ${reason}` : `${failure}.`);
+}
+
+/**
  * Blob responseType 요청의 에러를 처리하고 토스트로 표시한다.
  */
 export async function handleApiErrorAsync(
