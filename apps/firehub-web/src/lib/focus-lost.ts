@@ -6,6 +6,18 @@ export function isMainContent(el: Element | null): boolean {
   return !!el && el.id === MAIN_CONTENT_ID && el.tagName === 'MAIN';
 }
 
+/** 「더 보기」 실패 안내(LoadMoreFailure) 안에서 초점을 가질 수 있는 것 — 「다시 시도」, 버튼이 없을 때의 안내 상자 (WD-1878) */
+export const LOAD_FAILURE_FOCUS_SELECTOR = '[data-load-failure] button, [data-load-failure][tabindex]';
+
+/**
+ * 「더 보기」 실패 안내(LoadMoreFailure)에서 초점을 받을 자리 — 「다시 시도」, 버튼이 없으면(403 등) 안내 상자 (WD-1878).
+ *
+ * @param root 안내를 품은 자리
+ */
+export function loadFailureFocusTarget(root: ParentNode | null | undefined): HTMLElement | null {
+  return root?.querySelector<HTMLElement>(LOAD_FAILURE_FOCUS_SELECTOR) ?? null;
+}
+
 /**
  * 포커스를 잃었는지 판정한다(WD-968 리뷰 후속).
  *

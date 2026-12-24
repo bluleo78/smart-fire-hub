@@ -1,8 +1,18 @@
+import { useRef } from 'react';
+
 import { PendingButton } from '@/components/PendingButton';
 import { DelayedStatus } from '@/components/ui/table-empty';
 import { offlineListMessage, useOnlineStatus } from '@/hooks/useOnlineStatus';
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
+import { extractApiError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 
 interface LoadMoreFailureProps {
+  /** 「더 보기」 조회 오류 — 문구·역할·「다시 시도」 유무를 정한다 */
+  error: unknown;
+  /** 목록 이름 — 403 권한 안내에 들어간다(예: 리포트, 실행 이력) */
+  noun: string;
+  /** 실패할 때마다 바뀌는 값 — 같은 문구도 다시 낭독하게 한다 */
+  announceKey: string | number;
   /** 「다시 시도」 클릭 처리 */
   onRetry: () => void;
   /**
@@ -12,22 +22,60 @@ interface LoadMoreFailureProps {
   pending?: boolean;
 }
 
+/** 다시 시도할 만한 실패가 아닐 때 서버 사유가 없으면 쓰는 문구 */
+const FALLBACK_MESSAGE = '다음 목록을 불러오지 못했습니다.';
+
 /**
  * 목록 「더 보기」 조회 실패 안내 + 「다시 시도」 (WD-956).
  *
- * 왜 공용인가: 리포트·실행 이력·AI 검수 화면이 같은 문구·구조를 써야 해서 한 곳에 둔다.
+ * 왜 공용인가: 리포트·실행 이력·알림·AI 검수·활동 피드가 같은 문구·구조를 써야 해서 한 곳에 둔다.
+ * 다시 하면 나아질 수 있는 실패(5xx·네트워크 등)에만 「다시 시도」를 주고, 403 은 권한 안내, 그 밖은 서버 사유만 보인다 (WD-1878).
  * 「다시 시도」는 alert 밖 바로 뒤 형제로 둔다 — DelayedStatus 가 내용을 갈아 끼워 안에 두면 초점이 끊긴다.
  * 잠금은 disabled 가 아닌 PendingButton(aria-disabled)이 맡아, 폴링·재조회 중에도 키보드 초점이 body 로 빠지지 않는다.
+ * 바깥 상자(data-load-failure)는 버튼이 없을 때만 초점을 받는 자리다 — Tab 순서에는 넣지 않는다.
+ * 버튼이 있을 때도 tabindex 를 두면 Safari 가 마우스로 누른 버튼 대신 상자에 초점을 줘, 키보드로 누른 것처럼 초점을 옮기게 된다.
  */
-export function LoadMoreFailure({ onRetry, pending = false }: LoadMoreFailureProps) {
+export function LoadMoreFailure({ error, noun, announceKey, onRetry, pending = false }: LoadMoreFailureProps) {
+  const retryable = isRetryableLoadError(error);
+  // 403 판정·문구는 다른 목록의 실패 안내와 같은 곳에서 정한다
+  const { tone, message: loadErrorMessage } = listLoadErrorProps(error, noun);
+  const forbidden = tone === 'muted';
+  const role = forbidden ? 'status' : 'alert';
+  let message = '다음 목록을 불러오지 못했습니다. 다시 시도하세요.';
+  if (forbidden) message = loadErrorMessage;
+  else if (!retryable) message = extractApiError(error, FALLBACK_MESSAGE);
+
+  const boxRef = useRef<HTMLDivElement>(null);
+  // 다시 시도한 결과가 재시도 불가 오류면 초점을 가진 버튼이 사라져 body 로 빠지므로 안내 상자가 받는다 (WD-1878)
+  const retryFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: boxRef });
+
   return (
-    <div className="py-2 flex flex-col items-center gap-2">
-      <DelayedStatus role="alert" className="text-sm text-destructive">
-        다음 목록을 불러오지 못했습니다. 다시 시도하세요.
+    <div
+      ref={boxRef}
+      {...retryFocus}
+      data-load-failure
+      tabIndex={retryable ? undefined : -1}
+      className="py-2 flex flex-col items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    >
+      {/* 역할이 바뀌면 라이브 리전을 새로 만들고, announceKey 가 바뀌면 같은 문구도 다시 낭독한다 */}
+      <DelayedStatus
+        key={role}
+        role={role}
+        announceKey={String(announceKey)}
+        className={`px-2 text-center text-sm [overflow-wrap:anywhere] ${forbidden ? 'text-muted-foreground' : 'text-destructive'}`}
+      >
+        {message}
       </DelayedStatus>
-      <PendingButton pending={pending} variant="outline" size="sm" onClick={onRetry}>
-        다시 시도
-      </PendingButton>
+      {retryable && (
+        <PendingButton
+          pending={pending}
+          variant="outline"
+          size="sm"
+          onClick={onRetry}
+        >
+          다시 시도
+        </PendingButton>
+      )}
     </div>
   );
 }

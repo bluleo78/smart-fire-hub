@@ -21,11 +21,13 @@ import { DelayedStatus, SearchNoResult } from '../../../components/ui/table-empt
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../../components/ui/tooltip';
 import { useDatasetData, useDatasetPermissions, useDeleteDataRows } from '../../../hooks/queries/useDatasets';
 import { useColumnStatsMap } from '../../../hooks/useColumnStatsMap';
+import { useNextPageFailure } from '../../../hooks/useNextPageFailure';
 import { offlineMessage } from '../../../hooks/useOnlineStatus';
 import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
 import { handleApiError } from '../../../lib/api-error';
 import { toCsvCell } from '../../../lib/csv';
 import { MAX_DELETE_ROWS } from '../../../lib/dataset-row-limits';
+import { LOAD_FAILURE_FOCUS_SELECTOR } from '../../../lib/focus-lost';
 import { formatCellValue, getRawCellValue,isNullValue } from '../../../lib/formatters';
 import { hiddenSafeVirtualOptions } from '../../../lib/virtual-row-measure';
 import type { DatasetDetailResponse } from '../../../types/dataset';
@@ -152,9 +154,17 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
   const { data: infiniteData, fetchNextPage, hasNextPage } = rowsQuery;
   const rowsKey = JSON.stringify([datasetId, debouncedSearch, sort?.by, sort?.dir]);
   const rowsSettled = rowsQuery.fetchStatus === 'idle';
-  // isFetchNextPageError 는 「마지막 조회가 오류 + 방향이 다음 쪽」이라, 전체 다시 읽기가 실패한 뒤에는 다음 쪽을 부르자마자 참이 된다.
-  // 그래서 조회가 끝났을 때만 실패로 보고, 다시 시도하는 동안에는 그대로 붙들어 버튼과 초점을 지킨다 (WD-1908 리뷰 후속)
-  const nextPageFailed = useHeldWhileFetching(rowsSettled && rowsQuery.isFetchNextPageError, rowsSettled, rowsKey);
+  // 다음 쪽 실패는 다음 쪽이 붙거나 검색·정렬이 바뀔 때까지 기억한다 — 전체를 다시 읽어도 안내와 초점이 남고,
+  // 표 끝이 보인다고 저절로 다시 불러 같은 안내를 또 낭독시키지 않는다 (WD-1908 리뷰 후속, WD-1878)
+  const nextPageFailure = useNextPageFailure({
+    isFetchNextPageError: rowsQuery.isFetchNextPageError,
+    settled: rowsSettled,
+    error: rowsQuery.error,
+    errorUpdatedAt: rowsQuery.errorUpdatedAt,
+    pageCount: infiniteData?.pages.length ?? 0,
+    hasNextPage,
+    resetKey: rowsKey,
+  });
   // 다음 쪽을 부를 수 없는 동안 — 다시 읽기 중에 부르면 그 조회를 취소하고, 오프라인으로 멈춘 조회는 연결되면 저절로 이어진다 (WD-1908 리뷰 후속)
   const loadMoreLocked = rowsQuery.isFetching || rowsQuery.isPaused;
 
@@ -194,7 +204,7 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
   });
   // 다음 쪽이 실패하면 자동 요청을 멈추고 표 끝의 「다시 시도」로만 이어 받는다 (WD-1908 리뷰 후속)
   const { sentinelRef } = useInfiniteScrollSentinel({
-    enabled: hasNextPage && !loadMoreLocked && !nextPageFailed,
+    enabled: hasNextPage && !loadMoreLocked && nextPageFailure === null,
     fetchNextPage,
   });
   const {
@@ -217,8 +227,9 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
   const rowsProblem = useLoadProblem(rowsQuery, rowsUnverified, rowsKey);
   // 「다시 시도」가 성공해 배너째 버튼이 사라지면 초점을 「데이터」 제목에 둔다 (WD-1908)
   const headingRef = useRef<HTMLHeadingElement>(null);
-  // 표 끝의 「다시 시도」도 같다 — 배너와 표는 함께 보이지 않아 한 훅을 나눠 쓴다 (WD-1908 리뷰 후속)
   const retryFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: headingRef });
+  // 표 끝의 실패 안내도 같다 — 버튼이 없는 안내(403 등)는 상자가 초점을 가지므로 그 상자까지 본다 (WD-1908 리뷰 후속, WD-1878)
+  const nextPageFocus = useRemovedItemFocus({ selector: LOAD_FAILURE_FOCUS_SELECTOR, fallbackFocusRef: headingRef });
 
   // 검색 필터가 변경되면 선택된 행을 초기화한다.
   // 이유: 검색 결과로 보이지 않게 된 행이 선택 상태로 남아 있으면 사용자가 인지하지 못한 채
@@ -598,10 +609,16 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
             <div ref={sentinelRef} style={{ height: 1 }} />
 
             {hasNextPage && (
-              <div {...retryFocus}>
-                {nextPageFailed ? (
+              <div {...nextPageFocus}>
+                {nextPageFailure ? (
                   // 받아 둔 행은 그대로 두고 표 끝에서만 실패를 알린다. 다시 읽는 동안에도 버튼이 남아 초점을 지킨다 (WD-1908 리뷰 후속)
-                  <LoadMoreFailure pending={loadMoreLocked} onRetry={() => void fetchNextPage()} />
+                  <LoadMoreFailure
+                    error={nextPageFailure.error}
+                    noun="데이터"
+                    announceKey={nextPageFailure.errorUpdatedAt}
+                    pending={loadMoreLocked}
+                    onRetry={() => void fetchNextPage()}
+                  />
                 ) : (
                   // 전체를 다시 읽는 동안에도 다음 쪽을 미루므로 함께 돌린다 — 아무 표시가 없으면 목록이 끝난 것처럼 보인다
                   rowsQuery.isFetching && (

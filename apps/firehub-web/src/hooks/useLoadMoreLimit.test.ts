@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { type SettleStatus, useLoadMoreLimit } from './useLoadMoreLimit';
 
 type Status = SettleStatus;
-const OK: Status = { isError: false, isSuccess: true, refetchPending: false };
-const FAIL: Status = { isError: true, isSuccess: false, refetchPending: false };
-const PENDING: Status = { isError: false, isSuccess: false, refetchPending: false };
+const E1 = new Error('첫 실패');
+const E2 = new Error('둘째 실패');
+const OK: Status = { isError: false, isSuccess: true, refetchPending: false, error: null };
+const FAIL: Status = { isError: true, isSuccess: false, refetchPending: false, error: E1 };
+const PENDING: Status = { isError: false, isSuccess: false, refetchPending: false, error: null };
 
 /**
  * 화면처럼 매 렌더에 「지금 limit 의 조회 상태」를 settle 로 넘기는 훅.
@@ -28,7 +30,7 @@ describe('useLoadMoreLimit', () => {
   });
 
   it('새 limit 이 낡은 캐시(isSuccess)로 재조회 중이면 성공으로 세지 않고 재조회 실패는 failed 로 알린다 (WD-1019)', () => {
-    const statuses: Record<number, Status> = { 20: OK, 40: { isError: false, isSuccess: true, refetchPending: true } };
+    const statuses: Record<number, Status> = { 20: OK, 40: { isError: false, isSuccess: true, refetchPending: true, error: null } };
     const { result, rerender } = setup(statuses);
     act(() => result.current.loadMore());
     // 재조회 중: 낡은 캐시를 성공으로 세지 않아 limit 이 유지된다
@@ -40,7 +42,7 @@ describe('useLoadMoreLimit', () => {
     expect(result.current.limit).toBe(20);
     expect(result.current.failed).toBe(true);
     // 「다시 시도」: 오류 캐시를 다시 열어 isError·refetchPending 이 함께 오면 되돌리지 않고 재조회를 기다린다 (WD-1019 리뷰)
-    statuses[40] = { isError: true, isSuccess: false, refetchPending: true };
+    statuses[40] = { isError: true, isSuccess: false, refetchPending: true, error: E1 };
     act(() => result.current.loadMore());
     expect(result.current.limit).toBe(40);
     expect(result.current.pending).toBe(true);
@@ -110,7 +112,7 @@ describe('useLoadMoreLimit', () => {
     expect(result.current.failed).toBe(false);
   });
   it('자리표시 데이터의 성공은 새 limit 의 성공으로 세지 않아 그 뒤 실패는 이전 성공 limit 으로 되돌린다', () => {
-    const PLACEHOLDER: Status = { isError: false, isSuccess: true, isPlaceholderData: true, refetchPending: false };
+    const PLACEHOLDER: Status = { isError: false, isSuccess: true, isPlaceholderData: true, refetchPending: false, error: null };
     const { result } = setup({ 20: OK, 40: PLACEHOLDER, 60: FAIL });
     act(() => result.current.loadMore());
     act(() => result.current.loadMore());
@@ -152,7 +154,7 @@ describe('useLoadMoreLimit', () => {
   });
 
   it('settle 은 새 limit 이 확정되기 전 재조회 중일 때만 잠금(true)을 돌려준다 (WD-1037 리뷰)', () => {
-    const statuses: Record<number, Status> = { 20: OK, 40: { isError: false, isSuccess: true, refetchPending: true } };
+    const statuses: Record<number, Status> = { 20: OK, 40: { isError: false, isSuccess: true, refetchPending: true, error: null } };
     const { result, rerender } = renderHook(() => {
       const api = useLoadMoreLimit();
       const locked = api.settle(statuses[api.limit] ?? PENDING);
@@ -167,5 +169,27 @@ describe('useLoadMoreLimit', () => {
     statuses[40] = OK;
     rerender();
     expect(result.current.locked).toBe(false);
+  });
+
+  it('실패한 오류와 횟수를 기억하고, 성공·reset 이 지운다 (WD-1878)', () => {
+    const statuses: Record<number, Status> = { 20: OK, 40: FAIL };
+    const { result, rerender } = setup(statuses);
+    act(() => result.current.loadMore());
+    expect(result.current.failure).toEqual({ error: E1, count: 1 });
+    statuses[40] = { ...FAIL, error: E2 };
+    act(() => result.current.loadMore());
+    expect(result.current.failure).toEqual({ error: E2, count: 2 });
+    // 재시도 중에는 앞 값 그대로
+    statuses[40] = PENDING;
+    act(() => result.current.loadMore());
+    expect(result.current.failure).toEqual({ error: E2, count: 2 });
+    statuses[40] = OK;
+    rerender();
+    expect(result.current.failure).toBeNull();
+    statuses[60] = FAIL;
+    act(() => result.current.loadMore());
+    expect(result.current.failure).toEqual({ error: E1, count: 1 });
+    act(() => result.current.reset());
+    expect(result.current.failure).toBeNull();
   });
 });

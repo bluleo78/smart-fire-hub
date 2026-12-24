@@ -23,7 +23,7 @@ import {
 } from '../../hooks/queries/useProactiveMessages';
 import { isCoveredByInert, isImeComposing } from '../../hooks/useOverlayEscape';
 import { isRetryableLoadError, listLoadErrorProps, REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
-import { isFocusDropped } from '../../lib/focus-lost';
+import { isFocusDropped, LOAD_FAILURE_FOCUS_SELECTOR, loadFailureFocusTarget } from '../../lib/focus-lost';
 import { relativeOrShortDate } from '../../lib/formatters';
 import { getSections, REPORT_OWNER_ONLY_NOTICE } from '../../lib/proactive-utils';
 import { scrollIntoViewNearest } from '../../lib/scroll-into-view-nearest';
@@ -41,8 +41,11 @@ const REMARK_PLUGINS = [remarkGfm];
 /** 알림 목록 한 페이지 크기 — "더 보기" 1회당 이만큼 더 불러온다 (#351) */
 const PAGE_SIZE = 50;
 
-/** 「더 보기」 자리의 버튼 — 평소의 「더 보기」와 실패 안내의 「다시 시도」를 같은 자리로 본다 (WD-1857) */
-const LOAD_MORE_SELECTOR = '[data-load-more], [data-load-failure] button';
+/**
+ * 「더 보기」 자리 — 평소의 「더 보기」, 실패 안내의 「다시 시도」, 버튼 없는 실패 안내를 같은 자리로 본다 (WD-1857·WD-1878).
+ * data-load-failure 는 첫 조회 실패 상자(ListLoadFailure)에도 있어 그 「다시 시도」도 여기에 걸린다.
+ */
+const LOAD_MORE_SELECTOR = `[data-load-more], ${LOAD_FAILURE_FOCUS_SELECTOR}`;
 
 /** 받은 목록이 없을 때의 빈 배열 — 렌더마다 새 배열이면 [messages] 에 기대는 effect 가 매번 다시 돈다 (WD-1857) */
 const EMPTY_MESSAGES: ProactiveMessage[] = [];
@@ -381,7 +384,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // #351: 한 페이지 크기만큼씩 늘려가며 더 불러온다. 예전에는 50건 고정이라
   // 미읽음이 50건을 넘으면 나머지에 도달할 UI 경로가 아예 없었다.
   // 「더 보기」가 실패하면 보던 목록이 사라지지 않게 마지막 성공 건수로 되돌리는 공용 훅을 쓴다 (WD-1857)
-  const { limit, loadMore, reset, pending, failed, settle } = useLoadMoreLimit({ initial: PAGE_SIZE, step: PAGE_SIZE });
+  const { limit, loadMore, reset, pending, failed, failure, settle } = useLoadMoreLimit({ initial: PAGE_SIZE, step: PAGE_SIZE });
 
   // #520: 전체/안 읽음 필터. 안 읽은 알림이 수백 건 쌓여도 "더 보기"로 전체를
   // 스크롤하지 않고 unreadOnly 서버 필터로 바로 골라볼 수 있도록 한다.
@@ -414,7 +417,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   const messages = messagesData ?? EMPTY_MESSAGES;
   // 조회 결과를 렌더 중에 반영한다 — 「더 보기」가 실패하면 오류 렌더를 그리기 전에 되돌린다.
   // 되돌려야 하므로 `||` 안에 넣지 않고 매 렌더 부른다 (WD-1857)
-  const settleLocked = settle({ isError, isSuccess, isPlaceholderData, refetchPending: isFetching || isPaused });
+  const settleLocked = settle({ isError, isSuccess, isPlaceholderData, refetchPending: isFetching || isPaused, error });
   const markAsRead = useMarkAsRead();
   const markAllAsRead = useMarkAllAsRead();
 
@@ -538,13 +541,13 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
     const scrolled = Math.abs(list.scrollTop - Math.min(from.scrollTop, maxScrollTop)) > 1;
     if (failed) {
-      // 실패하면 사라진 「더 보기」(또는 접힌 알림)에서 떨어진 초점을 「다시 시도」가 받는다. 기다리는 사이 스크롤했으면
+      // 실패하면 사라진 「더 보기」(또는 접힌 알림)에서 떨어진 초점을 「다시 시도」(없으면 안내 상자)가 받는다. 기다리는 사이 스크롤했으면
       // 읽던 자리를 그대로 둔다 (WD-1857)
       if (!isFocusDropped(active) && active?.isConnected) return;
-      const retry = list.querySelector<HTMLElement>('[data-load-failure] button');
-      if (!retry) return;
-      retry.focus({ preventScroll: true });
-      if (!scrolled) scrollIntoViewNearest(list, retry, 'y');
+      const target = loadFailureFocusTarget(list);
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      if (!scrolled) scrollIntoViewNearest(list, target, 'y');
       return;
     }
     const onButton = !!active?.closest(LOAD_MORE_SELECTOR);
@@ -790,10 +793,14 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
                 {/* 실패하면 보던 목록 아래에 안내와 「다시 시도」를 둔다. 「다시 시도」는 배경 재조회로는 잠그지 않는다 (WD-1857) */}
                 {/* 목록이 limit 보다 줄면 다음 쪽이 없으므로(hasMore) 실패 안내도 거둔다 (WD-1857) */}
                 {hasMore &&
-                  (failed ? (
-                    <div data-load-failure>
-                      <LoadMoreFailure onRetry={requestNextPage} pending={pending} />
-                    </div>
+                  (failure ? (
+                    <LoadMoreFailure
+                      error={failure.error}
+                      noun="알림"
+                      announceKey={failure.count}
+                      onRetry={requestNextPage}
+                      pending={pending}
+                    />
                   ) : (
                     <div className="p-2">
                       <button

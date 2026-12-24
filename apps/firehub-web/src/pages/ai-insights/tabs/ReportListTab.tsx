@@ -46,7 +46,7 @@ const findReportRowLink = (tbody: HTMLElement, id: number) =>
  */
 export default function ReportListTab() {
   const navigate = useNavigate();
-  const { limit, loadMore, pending, failed, settle } = useLoadMoreLimit();
+  const { limit, loadMore, pending, failed, failure, settle } = useLoadMoreLimit();
   // 머무는 동안 60초마다 다시 조회해 다른 세션이 만든 리포트를 반영한다 — 옵션이 없으면 마운트 때 한 번만 받아 옛 목록이 남는다(WD-1609)
   const {
     data: reportsData,
@@ -69,7 +69,7 @@ export default function ReportListTab() {
   // 세면 이어진 재조회 실패가 묻히고, 오류 캐시를 다시 열 때 요청이 나가기도 전에 20건으로 접힌다 (WD-1037, 실행 이력 WD-1019 과 같다).
   const refetchPending = isFetching || isPaused;
   // 돌려받는 값 — 확정 전 재조회 중이면 「더 보기」를 잠근다 (WD-1037 리뷰)
-  const settleLocked = settle({ isError, isSuccess, isPlaceholderData, refetchPending });
+  const settleLocked = settle({ isError, isSuccess, isPlaceholderData, refetchPending, error });
 
   // 「더 보기」·「다시 시도」 응답 뒤 알림·초점 옮기기와 그 응답의 끝 판정은 공용 훅이 맡는다(WD-1032, 실행 이력과 같은 규칙).
   // 「더 보기」 응답 기다림 — 자리표시 데이터로 기다리거나 낡은 캐시 재조회가 확정되지 않음(settle).
@@ -256,8 +256,8 @@ export default function ReportListTab() {
       </div>
 
       <div ref={bottomRef}>
-        {failed ? (
-          <LoadMoreFailure onRetry={handleLoadMore} pending={pending} />
+        {failure ? (
+          <LoadMoreFailure error={failure.error} noun="리포트" announceKey={failure.count} onRetry={handleLoadMore} pending={pending} />
         ) : (
           // 응답 대기 중(자리표시·낡은 캐시 재조회)에도 버튼을 남기고 잠그기만 한다 — 사라지면 키보드 초점이 body 로 떨어진다(WD-1016·WD-1032).
           // 행이 limit 보다 적어도 재조회가 확정될 때까지 남긴다 — 실행 이력(WD-1038)과 같은 규칙이다.

@@ -813,10 +813,10 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
 
   /**
    * 첫 페이지는 바로, 그 뒤 「더 보기」 응답은 release 까지 잡아 두는 패널 — 「더 보기」에 초점을 둔 상태로 돌려준다.
-   * next 가 null 이면 400 으로 실패한다. server 를 바꾸면 그 뒤 요청의 응답(next)·대기(gate)가 바뀐다.
+   * next 가 null 이면 failStatus(기본 500)로 실패한다. server 를 바꾸면 그 뒤 요청의 응답(next)·대기(gate)가 바뀐다.
    * refetch 는 받은 뒤의 재조회가 다른 목록을 돌려주게 한다.
    */
-  async function renderLoadMore(next: ProactiveMessage[] | null) {
+  async function renderLoadMore(next: ProactiveMessage[] | null, failStatus = 500) {
     const gate = createGate();
     // first 는 첫 페이지 응답 — 바꾸면 다음 재조회부터 목록이 그만큼이 된다
     const server = { first: all.slice(0, 50), next, gate };
@@ -830,7 +830,7 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
         requests.push(params);
         if (limit === 50) return HttpResponse.json(server.first);
         await server.gate.promise;
-        return server.next ? HttpResponse.json(server.next) : HttpResponse.json({ message: '잘못된 요청' }, { status: 400 });
+        return server.next ? HttpResponse.json(server.next) : HttpResponse.json({ message: '조회 실패' }, { status: failStatus });
       }),
       http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: 0 })),
     ]);
@@ -989,7 +989,7 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
   const FAILURE_TEXT = '다음 목록을 불러오지 못했습니다. 다시 시도하세요.';
   const queryRetry = () => screen.queryByRole('button', { name: '다시 시도' });
 
-  /** 「더 보기」가 400 으로 실패해 「다시 시도」가 초점을 받은 패널 */
+  /** 「더 보기」가 500 으로 실패해 「다시 시도」가 초점을 받은 패널 */
   async function renderFailed() {
     const panel = await renderLoadMore(null);
     await pressLoadMore(panel);
@@ -1006,6 +1006,45 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     expect(await screen.findByText(FAILURE_TEXT)).toBeInTheDocument();
     expect(screen.queryByText('새 알림이 없습니다')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+  });
+
+  it('403 이면 보던 알림은 남고 권한 안내만 보이며 초점은 안내 상자가 받는다 (WD-1878)', async () => {
+    const panel = await renderLoadMore(null, 403);
+    await pressLoadMore(panel);
+    panel.release();
+
+    expect(await screen.findByText('알림 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.')).toBeInTheDocument();
+    expect(itemOf(50)).not.toBeNull();
+    expect(queryRetry()).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+    const box = document.querySelector('[data-load-failure]');
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(box).toHaveAttribute('tabindex', '-1');
+  });
+
+  it('403 안내 상자에 초점이 있는데 목록이 한 페이지보다 줄어 안내가 사라지면 패널이 초점을 받는다 (WD-1878)', async () => {
+    const panel = await renderLoadMore(null, 403);
+    await pressLoadMore(panel);
+    panel.release();
+    await waitFor(() => expect(document.querySelector('[data-load-failure]')).toHaveFocus());
+    panel.server.first = all.slice(0, 40);
+
+    await act(() => panel.view.queryClient.invalidateQueries({ queryKey: ['proactive', 'messages'] }));
+
+    await waitFor(() => expect(itemOf(50)).toBeNull());
+    expect(document.querySelector('[data-load-failure]')).toBeNull();
+    expect(getPanel()).toHaveFocus();
+  });
+
+  it('「다시 시도」도 실패하면 안내를 다시 낭독하고 초점은 「다시 시도」에 남는다 (WD-1878)', async () => {
+    const panel = await renderFailed();
+    await waitFor(() => expect(screen.getByText(FAILURE_TEXT)).not.toHaveAttribute('aria-hidden'));
+    const first = screen.getByText(FAILURE_TEXT);
+
+    await panel.view.user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByText(FAILURE_TEXT)).not.toBe(first));
+    expect(queryRetry()).toHaveFocus();
   });
 
   it.each([
@@ -1075,7 +1114,7 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
 
   /**
    * 다음 쪽(next)을 한 번 받아 캐시에 둔 뒤 첫 페이지로 돌아와, 그 캐시를 낡게 만들고 「더 보기」를 다시 누른 패널.
-   * 캐시의 목록이 먼저 보이고 재조회는 release 까지 잡혀 있으며, 놓으면 400 으로 실패한다 (WD-1857)
+   * 캐시의 목록이 먼저 보이고 재조회는 release 까지 잡혀 있으며, 놓으면 500 으로 실패한다 (WD-1857)
    */
   async function renderCachedRefetch(next: ProactiveMessage[]) {
     const panel = await renderLoadMore(next);
