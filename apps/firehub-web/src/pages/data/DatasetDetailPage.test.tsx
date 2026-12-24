@@ -561,7 +561,11 @@ describe('데이터셋 상세 — 태그', () => {
   it('제거 토스트의 「되돌리기」를 누르면 같은 태그를 다시 추가한다 (WD-395)', async () => {
     const del = captureRequests('delete', '/datasets/1/tags/' + encodeURIComponent('샘플'), () => new Response(null, { status: 204 }));
     const post = captureRequests('post', '/datasets/1/tags', () => HttpResponse.json({ id: 1, tags: ['테스트', '샘플'] }));
-    const { user } = renderDetail({ handlers: [del.handler, post.handler] });
+    // 지운 뒤의 다시 읽기에는 그 태그가 없어야 한다 — 있으면 되돌릴 것이 없어 보내지 않는다 (WD-1778)
+    const detail = http.get(API + '/datasets/1', () =>
+      HttpResponse.json(createDatasetDetail({ id: 1, tags: del.calls.length ? ['테스트'] : ['테스트', '샘플'] })),
+    );
+    const { user } = renderDetail({ handlers: [del.handler, post.handler, detail] });
     await waitForHeading();
     await user.click(screen.getByRole('button', { name: '샘플 태그 제거' }));
     expect(await screen.findByText('태그 "샘플" 제거')).toBeInTheDocument();
@@ -599,10 +603,10 @@ describe('데이터셋 상세 — 태그', () => {
         tags = tags.filter((t) => t !== removed);
         return new Response(null, { status: 204 });
       });
-      const allTags = http.get(API + '/datasets/tags', () => HttpResponse.json(['테스트', '샘플', '화재', '구조']));
-      const { user } = renderDetail({ handlers: [detailGet, post.handler, del.handler, allTags] });
+      const allTags = captureRequests('get', '/datasets/tags', () => HttpResponse.json(['테스트', '샘플', '화재', '구조']));
+      const { user } = renderDetail({ handlers: [detailGet, post.handler, del.handler, allTags.handler] });
       await waitForHeading();
-      return { user, post };
+      return { user, post, allTags };
     }
     type User = Awaited<ReturnType<typeof openServer>>['user'];
 
@@ -676,6 +680,52 @@ describe('데이터셋 상세 — 태그', () => {
 
       expect(await screen.findByRole('button', { name: '화재' })).toBeInTheDocument();
       gate.release();
+    });
+
+    it('지우는 데 성공한 태그는 다시 읽기 전에도 칩에서 빠지고 다시 추가할 수 있다', async () => {
+      const gate = createGate();
+      const { user, post } = await openServer({ refetch: () => gate.promise.then(() => undefined) });
+      await removeSample(user);
+
+      await openTagInput(user);
+      await user.click(await screen.findByRole('button', { name: '샘플' }));
+
+      expect(await screen.findByText('태그 "샘플" 추가')).toBeInTheDocument();
+      expect(post.calls).toHaveLength(1);
+      gate.release();
+    });
+
+    it('태그를 추가하거나 지우면 추천 목록을 다시 읽는다', async () => {
+      const { user, allTags } = await openServer();
+      await waitFor(() => expect(allTags.calls).toHaveLength(1));
+      await addSuggested(user);
+      await waitFor(() => expect(allTags.calls).toHaveLength(2));
+      await user.keyboard('{Escape}');
+      await removeSample(user);
+      await waitFor(() => expect(allTags.calls).toHaveLength(3));
+    });
+
+    it('지운 태그를 다시 추가하는 중이거나 추가한 뒤에 누른 「되돌리기」는 요청을 보내지 않는다', async () => {
+      const gate = createGate();
+      const { user, post } = await openServer({ post: () => gate.promise });
+      // 추가하는 중에 누른다
+      await removeSample(user);
+      await openTagInput(user);
+      await user.click(await screen.findByRole('button', { name: '샘플' }));
+      await waitFor(() => expect(post.calls).toHaveLength(1));
+      await user.click(screen.getByRole('button', { name: '되돌리기' }));
+      await expectNoRequest(() => post.calls.slice(1));
+      gate.release();
+      expect(await screen.findByText('태그 "샘플" 추가')).toBeInTheDocument();
+
+      // 추가한 뒤에 누른다
+      await user.click(await screen.findByRole('button', { name: '테스트 태그 제거' }));
+      const undo = await screen.findByRole('button', { name: '되돌리기' });
+      await ensureTagInput(user);
+      await user.click(await screen.findByRole('button', { name: '테스트' }));
+      expect(await screen.findByText('태그 "테스트" 추가')).toBeInTheDocument();
+      await user.click(undo);
+      await expectNoRequest(() => post.calls.slice(2));
     });
 
     it('되돌리기가 먼저 끝나도 앞선 추가가 끝날 때까지 추천은 잠긴 것으로 보이고, 끝나면 눌러 요청이 나간다', async () => {
@@ -3392,7 +3442,11 @@ describe('데이터셋 상세 — 옮긴 뒤 앞 데이터셋의 상태 (WD-1893
     const del = captureRequests('delete', `/datasets/1/tags/${encodeURIComponent('샘플')}`, () => new Response(null, { status: 204 }));
     const post1 = captureRequests('post', '/datasets/1/tags', added);
     const post3 = captureRequests('post', '/datasets/3/tags', added);
-    const { user } = await open({ handlers: [del.handler, post1.handler, post3.handler] });
+    // 지운 뒤의 다시 읽기에는 그 태그가 없어야 한다 — 있으면 되돌릴 것이 없어 보내지 않는다 (WD-1778)
+    const detail1 = http.get(API + '/datasets/1', () =>
+      HttpResponse.json(createDatasetDetail({ id: 1, tags: del.calls.length ? ['테스트'] : ['테스트', '샘플'] })),
+    );
+    const { user } = await open({ handlers: [del.handler, post1.handler, post3.handler, detail1] });
     await user.click(screen.getByRole('button', { name: '샘플 태그 제거' }));
     expect(await screen.findByText('태그 "샘플" 제거')).toBeInTheDocument();
 

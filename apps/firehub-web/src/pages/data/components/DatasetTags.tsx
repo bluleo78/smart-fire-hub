@@ -8,7 +8,7 @@ import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '../../../components/ui/popover';
-import { useAddTag, useRemoveTag, useTags } from '../../../hooks/queries/useDatasets';
+import { isSameTag, useAddTag, useIsTagTakenNow, useRemoveTag, useTags } from '../../../hooks/queries/useDatasets';
 import { useImeSafeEnter } from '../../../hooks/useImeSafeEnter';
 import { keepOpenOnImeEscape } from '../../../hooks/useOverlayEscape';
 import { useSubmitGuard } from '../../../hooks/useSubmitGuard';
@@ -52,6 +52,7 @@ export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
   const restoreTag = useAddTag(dataset.id);
   // 되돌리는 중인 태그들 — 훅의 variables/isPending 은 마지막 되돌리기만 따라, 잇달아 되돌리면 앞 태그를 놓친다 (WD-1778)
   const [restoringTags, setRestoringTags] = useState<string[]>([]);
+  const isTagTakenNow = useIsTagTakenNow(dataset.id);
   const removeTag = useRemoveTag(dataset.id);
   const { data: allTags = [] } = useTags();
 
@@ -65,10 +66,9 @@ export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
   const tagInputError = tagInput.trim() ? tagNameError(tagInput.trim()) : null;
 
   // 이미 있는 태그인지 — 붙어 있거나 되돌리는 중인 태그. 중복 검사와 추천 거르기가 함께 쓴다(WD-1778).
-  // 대소문자는 구분하지 않는다 — "Test"와 "test"는 동일 태그로 취급 (#671)
   const isTaken = (tag: string) => {
     const taken = [...(dataset.tags ?? []), ...restoringTags];
-    return taken.some((t) => t.toLowerCase() === tag.toLowerCase());
+    return taken.some((t) => isSameTag(t, tag));
   };
 
   // 태그 하나를 추가한다 — 입력칸의 Enter 와 추천 클릭이 함께 쓴다. 앞선 추가가 끝나기 전의 Enter·클릭은 잠금이 버린다 (WD-1755)
@@ -114,6 +114,8 @@ export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
         action: {
           label: '되돌리기',
           onClick: () => {
+            // 토스트가 남은 사이 다시 추가했거나 추가 중이면 되돌릴 것이 없다 — 보내면 중복 오류가 난다 (WD-1778)
+            if (isTagTakenNow(tag)) return;
             setRestoringTags((tags) => [...tags, tag]);
             restoreTag
               .mutateAsync(tag)
@@ -218,13 +220,13 @@ export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
             </div>
           )}
           {/* 진행 중에는 disabled 대신 PendingButton 으로 잠가 누른 버튼의 초점을 남긴다. 공용 클래스의 클릭 흘림은 되돌린다 —
-              흘리면 두 번 누를 때 초점이 뒤의 팝오버로 옮겨 간다 (WD-1778) */}
+              흘리면 두 번 누를 때 초점이 뒤의 팝오버로 옮겨 간다. 그래서 살아나는 호버 색은 추천 버튼처럼 끈다 (WD-1778) */}
           <PendingButton
             size="sm"
             pending={addTag.isPending}
             onClick={() => handleAddTag(tagInput)}
             disabled={!tagInput.trim() || !!tagInputError}
-            className="w-full aria-disabled:pointer-events-auto"
+            className="w-full aria-disabled:pointer-events-auto aria-disabled:hover:bg-primary"
           >
             추가
           </PendingButton>
