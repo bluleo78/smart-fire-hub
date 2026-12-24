@@ -56,6 +56,17 @@ export function formatDateOnly(dateStr: string | null | undefined): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+/**
+ * 월·일·시·분 — `M월 D일 HH:mm` (브라우저 시간대). 연도가 필요 없는 최근 시각을 문장 안에 넣을 때 쓴다
+ * (그래프 반영 상태 배너의 「마지막 반영」, WD-1834). 없거나 해석할 수 없는 값은 '-'.
+ */
+export function formatMonthDayTime(dateStr: string | null | undefined): string {
+  if (!dateStr) return '-';
+  const d = parseUtcDate(dateStr);
+  if (Number.isNaN(d.getTime())) return '-';
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
 /** 두 자리 zero-pad. */
 function pad2(n: number): string {
   return n.toString().padStart(2, '0');

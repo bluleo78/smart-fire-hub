@@ -17,6 +17,7 @@ import {
   formatElapsedTime,
   formatFileSize,
   formatIpAddress,
+  formatMonthDayTime,
   formatRelativeTime,
   getOriginTypeLabel,
   getRawCellValue,
@@ -29,6 +30,21 @@ import {
   STORAGE_TYPE_OPTIONS,
   timeAgo,
 } from './formatters';
+
+describe('formatMonthDayTime', () => {
+  // 시험 시간대는 Asia/Seoul(vitest.config) — 타임존 없는 서버 문자열은 UTC 다
+  it('UTC 문자열을 로컬 「M월 D일 HH:mm」 으로 바꾼다', () => {
+    expect(formatMonthDayTime('2026-12-23T16:30:00')).toBe('12월 24일 01:30');
+    expect(formatMonthDayTime('2026-01-02T00:05:09Z')).toBe('1월 2일 09:05');
+  });
+
+  it('없거나 잘못된 값은 "-"', () => {
+    expect(formatMonthDayTime(null)).toBe('-');
+    expect(formatMonthDayTime(undefined)).toBe('-');
+    expect(formatMonthDayTime('')).toBe('-');
+    expect(formatMonthDayTime('not-a-date')).toBe('-');
+  });
+});
 
 describe('formatDate', () => {
   it('null이면 "-" 반환', () => {

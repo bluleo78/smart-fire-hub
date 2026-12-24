@@ -25,6 +25,7 @@ import { RestrictedNotice } from '@/components/ui/restricted-notice';
 import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useGraphSyncs, useRetryGraphSyncs } from '@/hooks/queries/useGraphSyncs';
 import {
   DELETE_ONTOLOGY_MUTATION_KEY,
   ONTOLOGY_POLL_MS,
@@ -68,6 +69,7 @@ import type {
 } from '@/types/ontology';
 
 import { GRAPH_FRESHNESS_SLOT_CLASS, GraphFreshnessControl } from './components/GraphFreshnessControl';
+import { GraphSyncBanner } from './components/GraphSyncBanner';
 import { createNameMatcher } from './components/instance-graph-filter';
 import InstanceGraph from './components/InstanceGraph';
 import DeleteTypeConfirm from './components/model-editor/DeleteTypeConfirm';
@@ -103,6 +105,7 @@ import {
 } from './ontologySelection';
 import { noteSchemaVersion, schemaChangedAt } from './schemaChangeMemory';
 import { useGraphSchemaResync } from './useGraphSchemaResync';
+import { useGraphSyncRefresh } from './useGraphSyncRefresh';
 
 // 그래프 탐색 전용 조회 옵션(WD-1691) — staleTime 0 으로 재진입·온톨로지 왕복 때 캐시를 보이며 다시 받는다.
 // 창 포커스 재조회는 전역 기본(lib/query-client.ts)이 이미 꺼 두었다(낡음은 툴바 새로고침·승인 무효화·탭 전환 재조회로 다룬다).
@@ -1108,6 +1111,27 @@ export default function OntologyPage() {
   const graphDenial =
     effectiveOntologyId == null ? undefined : recallGraphDenial(queryClient, effectiveOntologyId, graphDataUpdatedAt);
   const graphRestricted = tab === 'instance' && (isGraphReadRestricted(graphError) || !!graphDenial?.restricted);
+
+  // 표 데이터 변경의 그래프 반영 상태(WD-1834) — 그래프를 보일 수 있는 그래프 탐색 탭에서만 묻고 보인다.
+  const graphSyncEnabled = tab === 'instance' && !ontologyListGated && !graphRestricted;
+  const graphSyncs = useGraphSyncs(effectiveOntologyId, { enabled: graphSyncEnabled });
+  const retryGraphSyncs = useRetryGraphSyncs(effectiveOntologyId);
+  useGraphSyncRefresh({
+    ontologyId: effectiveOntologyId,
+    // 캐시에 남은 옛 상태를 기준으로 삼으면 진입 때 그래프를 두 번 받으므로, 이 화면에서 새로 받은 것만 넘긴다
+    // (조회가 실패하면 data 는 옛 상태로 남는다).
+    syncs: graphSyncs.isFetchedAfterMount && !graphSyncs.isError ? (graphSyncs.data ?? undefined) : undefined,
+    // 받는 중이면 곧 새 그래프가 오므로 옛 시각을 기준으로 삼지 않는다.
+    graphUpdatedAt: isGraphFetching ? undefined : graphDataUpdatedAt || undefined,
+    refetchGraph: () => {
+      // 받은 데이터 없이 거절된 상태는 다시 받아도 같은 답이고, 안내 위에 스켈레톤이 번쩍인다.
+      if (!graph && graphDenied) return;
+      // 진행 중인 요청은 반영이 끝나기 전에 출발했을 수 있어 합류하지 않고 버린 뒤 새로 받는다.
+      void queryClient.cancelQueries({ queryKey: ontologyGraphKey(effectiveOntologyId), exact: true });
+      void refetchGraph({ cancelRefetch: false });
+    },
+  });
+
   // 목록 게이트가 "끝난" 상태(오류·403·지식 모델 없음) — 그래프가 없어 컨트롤을 완전히 숨긴다(WD-894·WD-915).
   // 로딩 중에도 effectiveOntologyId 는 null 이라서 "없음"으로 보이지만, 그건 아직 끝나지 않은 게이트다 —
   // 여기에 로딩까지 집어넣으면 아래 reservingControlSpace 가 영원히 거짓이 되어 자리를 못 잡는다(WD-1041).
@@ -2082,6 +2106,16 @@ export default function OntologyPage() {
               : `보고 있던 온톨로지(${deletedNotice.domain})가 삭제되었습니다.`}
           </InlineBanner>
         </div>
+      )}
+
+      {/* WD-1834: 표 데이터 변경이 아직 그래프에 반영되지 않았음을 알린다. 오프라인이면 낡은 상태를 단정하지 않도록 감춘다. */}
+      {graphSyncEnabled && isOnline && (
+        <GraphSyncBanner
+          syncs={graphSyncs.data ?? undefined}
+          retrying={retryGraphSyncs.retrying}
+          onRetry={retryGraphSyncs.mutate}
+          focusFallbackRef={instanceTabRef}
+        />
       )}
 
       {/* 본문 — [좌측 타입 필터] · [그래프 캔버스 + 인스펙터].

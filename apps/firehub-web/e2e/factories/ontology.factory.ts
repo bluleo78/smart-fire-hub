@@ -10,6 +10,7 @@ import type {
   EntityTypeMutation,
   GraphData,
   GraphNode,
+  GraphSyncStatus,
   OntologyMappingUsage,
   OntologySchema,
   Property,
@@ -244,4 +245,21 @@ export function createVersionOnly(schemaVersion = 2): VersionOnly {
  */
 export function createMappingUsage(overrides: Partial<OntologyMappingUsage> = {}): OntologyMappingUsage {
   return { entityTypes: {}, properties: {}, relations: {}, ...overrides };
+}
+
+/** 표 데이터셋의 그래프 반영 상태(GET /api/v1/ontology/{id}/graph-syncs 항목) — 기본은 오래전에 반영을 마친 SYNCED */
+export function createGraphSyncStatus(overrides?: Partial<GraphSyncStatus>): GraphSyncStatus {
+  return {
+    datasetId: 11,
+    datasetName: '화재 출동 내역',
+    state: 'SYNCED',
+    lastSyncedAt: '2026-01-01T09:00:00',
+    lastError: null,
+    rowCount: 100,
+    progressRows: 100,
+    attemptCount: 0,
+    nextAttemptAt: '2026-01-01T09:00:00',
+    canRetry: true,
+    ...overrides,
+  };
 }
