@@ -983,6 +983,36 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
     assertThat(empty.topValues()).isEmpty();
   }
 
+  /** WD-1881 리뷰 후속: 평균을 십진수로 계산한다 — DOUBLE 의 계산 오차도, MySQL 기본 평균의 소수 4자리 잘림도 없어야 한다. */
+  @Test
+  void getColumnStats_평균은_오차도_잘림도_없다() {
+    String t = newTable();
+    List<DatasetColumnRequest> cols =
+        List.of(
+            col("zero", "DECIMAL"), col("big", "DECIMAL"), col("tiny", "DECIMAL"), col("n", "INTEGER"));
+    tableStore.createTable(t, cols);
+    env.dba(
+        "INSERT INTO "
+            + env.qualified(t)
+            + " (`zero`,`big`,`tiny`,`n`) VALUES"
+            + " (0.1,-100000000000,0.000001,9223372036854775807),"
+            + " (0.2,100000000000,0.000001,9223372036854775807),"
+            + " (-0.3,1,0.000002,9223372036854775807)");
+
+    Map<String, ColumnStatsResponse> by = new java.util.LinkedHashMap<>();
+    tableStore.getColumnStats(t, resps(cols)).forEach(s -> by.put(s.columnName(), s));
+
+    // 합이 0 인 열 — DOUBLE 로 평균하면 1e-17 쯤의 오차가 남는다.
+    assertThat(by.get("zero").avgValue()).isZero();
+    // 큰 값이 서로 지워지는 열의 작은 평균도 그대로 나온다.
+    assertThat(by.get("big").avgValue()).isEqualTo(1.0 / 3);
+    // DECIMAL 을 그대로 평균하면 소수 자릿수가 정해져 잘린다.
+    assertThat(by.get("tiny").avgValue())
+        .isEqualTo(4e-6 / 3, org.assertj.core.data.Offset.offset(1e-20));
+    // BIGINT 최댓값도 십진수 정수부에 들어간다.
+    assertThat(by.get("n").avgValue()).isEqualTo(9223372036854775807.0);
+  }
+
   @Test
   void getColumnStats_빈_테이블과_GEOMETRY_건너뛰기() {
     String t = newTable();

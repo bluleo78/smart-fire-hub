@@ -1063,6 +1063,32 @@ class DataTableServiceTest extends IntegrationTestBase {
     assertThat(stats.totalCount()).isEqualTo(100000);
   }
 
+  /** WD-1881 리뷰 후속: NUMERIC 에는 NaN 을 넣을 수 있다 — NaN 이 섞인 열도 통계가 나오고 평균만 비어야 한다. */
+  @Test
+  void getColumnStats_decimalWithNaN_returnsNullAverage() {
+    String tableName = "test_stats_nan_1881";
+    tablesToCleanup.add(tableName);
+    dataTableService.createTable(
+        tableName,
+        List.of(new DatasetColumnRequest("x", "X", "DECIMAL", null, true, false, null)));
+    dataDsl.execute(
+        "INSERT INTO " + DataSchema.qualify(tableName) + "(x) VALUES (1.5), (2.5), ('NaN')");
+
+    ColumnStatsResponse stats =
+        dataTableService
+            .getColumnStats(
+                tableName,
+                List.of(
+                    new DatasetColumnResponse(
+                        1L, "x", "X", "DECIMAL", null, true, false, null, 0, false)))
+            .get(0);
+
+    assertThat(stats.totalCount()).isEqualTo(3);
+    assertThat(stats.minValue()).isEqualTo("1.500000");
+    assertThat(stats.maxValue()).isEqualTo("NaN");
+    assertThat(stats.avgValue()).isNull();
+  }
+
   // ── WD-587: 요청 경계(@Valid)를 거치지 않는 호출부의 null 컬럼 정의 ─────────────
 
   /** 코드로 만든 컬럼 목록(파이프라인 TEMP 등)에 null 요소·이름·타입이 있어도 NPE(500) 대신 한국어 400 예외로 막는다. */

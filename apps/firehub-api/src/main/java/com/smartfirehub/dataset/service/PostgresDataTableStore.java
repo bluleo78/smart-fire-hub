@@ -1339,7 +1339,12 @@ public class PostgresDataTableStore implements DataTableStore {
           .append(" AS max_val");
 
       if (NUMERIC_TYPES.contains(dataType)) {
-        statsSql.append(", AVG(\"").append(colName).append("\"::numeric) AS avg_val");
+        // NUMERIC 에는 NaN 이 들어갈 수 있고 그러면 평균도 NaN 인데, JDBC 는 이것을 BigDecimal 로 읽지 못해 통계 조회 전체가
+        // 실패한다 — 평균만 비운다(WD-1881).
+        statsSql
+            .append(", NULLIF(AVG(\"")
+            .append(colName)
+            .append("\"::numeric), 'NaN') AS avg_val");
       }
 
       statsSql.append(" FROM ").append(fromClause);

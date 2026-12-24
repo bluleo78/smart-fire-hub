@@ -228,7 +228,7 @@ class MysqlDdlSqlTest {
                 + " NULL_COUNT, COUNT(DISTINCT `a`) AS DISTINCT_COUNT, CAST(MIN(`a`) AS CHAR) AS"
                 + " MIN_VAL, CAST(MAX(`a`) AS CHAR) AS MAX_VAL FROM `GENIA_T7`.`t`");
     assertThat(MysqlDdlSql.columnStats(S, "t", "a", "INTEGER"))
-        .contains("AVG(CAST(`a` AS DOUBLE)) AS AVG_VAL");
+        .contains("AVG(CAST(`a` AS DECIMAL(65,30))) AS AVG_VAL");
     assertThat(MysqlDdlSql.columnStats(S, "t", "a", "TEXT")).doesNotContain("AVG_VAL");
     assertThat(MysqlDdlSql.topValues(S, "t", "a", 5))
         .isEqualTo(
