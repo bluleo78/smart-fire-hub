@@ -28,7 +28,7 @@ export function useObjectList(datasetId: number, filter: ObjectListFilter = {}, 
   });
 }
 
-/** 업로드 배치 결과 — 총 시도 수/성공 수 + 실패한 항목(재시도 대상) + 발급 거부 항목 + 올린 폴더. */
+/** 업로드 배치 결과 — 총 시도 수/성공 수 + 실패한 항목(재시도 대상) + 발급 거부 항목. */
 export interface UploadResult {
   total: number;
   succeeded: number;
@@ -36,11 +36,6 @@ export interface UploadResult {
   failedItems: UploadItem[];
   /** 서버가 파일별 검증에서 거부해 URL 이 없는 항목 + 사유(WD-776) — 다시 올려도 같으므로 재시도 대상이 아니다. */
   rejectedItems: { item: UploadItem; reason: string }[];
-  /**
-   * 이 배치를 올린 폴더('' = 루트, WD-761). 재시도는 훅의 현재 폴더로 가므로, 화면은 이 값이 지금 폴더와 같을 때만
-   * 재시도를 띄워 실패분이 다른 폴더로 올라가지 않게 한다.
-   */
-  folderPath: string;
 }
 
 /**
@@ -51,12 +46,13 @@ export interface UploadResult {
  * 실패한 항목만 모아 재시도할 수 있게 한다(전부-아니면-전무 방지). 서버가 파일별로 거부한 항목은 사유와 함께
  * rejectedItems 로 따로 모은다(WD-776 — 규칙은 서버 ObjectKeyGenerator.generateKey). upload-urls 발급 자체가
  * 실패하는 총 실패만 throw되어 mutation error(isError)로 전파된다.
- * folderPath 는 올릴 폴더(지금 보는 폴더, WD-761) — 루트('' 또는 생략)면 본문에 싣지 않아 예전 요청과 같다.
+ * folderPath(올릴 폴더, WD-761)는 훅 인자가 아니라 호출마다 변수로 받는다 — 올리기 전에 폴더를 옮겨도(놓은 폴더를 읽는 중 등)
+ * 고른·놓은 폴더로 가게 한다(WD-1905). 루트('')면 본문에 싣지 않아 예전 요청과 같다.
  */
-export function useUploadObjects(datasetId: number, folderPath?: string) {
+export function useUploadObjects(datasetId: number) {
   const qc = useQueryClient();
-  return useMutation<UploadResult, Error, UploadItem[]>({
-    mutationFn: async (items) => {
+  return useMutation<UploadResult, Error, { items: UploadItem[]; folderPath: string }>({
+    mutationFn: async ({ items, folderPath }) => {
       // 상대경로(path)를 filename으로 보내면 앱이 "<prefix><폴더/><상대경로>" 키로 저장한다(폴더 구조 보존, S3 방식).
       const { data } = await objectsApi.requestUploadUrls(datasetId, {
         ...(folderPath ? { path: folderPath } : {}),
@@ -79,7 +75,6 @@ export function useUploadObjects(datasetId: number, folderPath?: string) {
         succeeded: data.targets.length - failedItems.length - rejectedItems.length,
         failedItems,
         rejectedItems,
-        folderPath: folderPath ?? '',
       };
     },
     // onSettled: 성공/실패와 무관하게 목록을 무효화 — 부분 성공분이 즉시 노출되도록 한다.
