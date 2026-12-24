@@ -26,14 +26,19 @@ import ReportModal from './ReportModal';
 const ai = vi.hoisted(() => {
   const liveInputs = new WeakSet<object>();
   return {
+    isOpen: true,
     mode: 'side',
     setMode: vi.fn(),
+    closeAI: vi.fn(),
+    isDesktop: true,
     isStreaming: true,
     liveInputs,
     claimAutoNavigate: (input: object) => liveInputs.delete(input),
   };
 });
 vi.mock('./AIProvider', () => ({ useAI: () => ai }));
+// 화면 폭(lg 이상인지)은 시험마다 바꾼다 — 좁은 화면에서는 사이드 패널도 본문을 덮는다 (WD-1841)
+vi.mock('@/hooks/useMediaQuery', () => ({ useMediaQuery: () => ai.isDesktop }));
 
 const INPUT = { type: 'dataset', label: '데이터셋 목록' };
 const TARGET = '/data/datasets';
@@ -82,9 +87,12 @@ const historyMessage = (): AIMessage =>
   createAIMessage({ role: 'assistant', content: '', toolCalls: [{ name: 'navigate_to', input: { ...INPUT } }] });
 
 beforeEach(() => {
+  ai.isOpen = true;
   ai.mode = 'side';
   ai.isStreaming = true;
   ai.setMode.mockClear();
+  ai.closeAI.mockClear();
+  ai.isDesktop = true;
 });
 
 describe('채팅 도구 위젯(MessageBubble)의 navigate_to (WD-1776)', () => {
@@ -303,24 +311,28 @@ describe('캔버스 위젯(CanvasWidget)의 navigate_to (WD-1776)', () => {
 });
 
 describe('ReportModal 「실행 상세 보기」 (WD-1776)', () => {
-  it('모달을 닫은 뒤 확인 창이 뜨고 경로가 바뀌지 않는다', async () => {
-    const onClose = vi.fn();
-    function Host() {
-      const [open, setOpen] = useState(true);
-      return (
-        <ReportModal
-          open={open}
-          onClose={() => {
-            onClose();
-            setOpen(false);
-          }}
-          jobId={1}
-          executionId={3}
-        />
-      );
-    }
-    const api = '/api/v1/proactive/jobs/1/executions/3';
-    const view = renderScreen(withDirtyPage(<Host />), {
+  const DETAIL = '/ai-insights/jobs/1/executions/3';
+  const onClose = vi.fn();
+
+  /** 호출처처럼 열림 상태를 들고 리포트 모달을 띄운다 */
+  function Host() {
+    const [open, setOpen] = useState(true);
+    return (
+      <ReportModal
+        open={open}
+        onClose={() => {
+          onClose();
+          setOpen(false);
+        }}
+        jobId={1}
+        executionId={3}
+      />
+    );
+  }
+
+  const api = '/api/v1/proactive/jobs/1/executions/3';
+  const renderModal = (ui: ReactElement) =>
+    renderScreen(ui, {
       path: '/form',
       handlers: [
         http.get(api, () => HttpResponse.json(createJobExecution({ id: 3, jobId: 1, status: 'COMPLETED', result: null }))),
@@ -328,11 +340,83 @@ describe('ReportModal 「실행 상세 보기」 (WD-1776)', () => {
       ],
     });
 
-    await view.user.click(await screen.findByRole('button', { name: /실행 상세 보기/ }));
+  const goToDetail = async (view: ReturnType<typeof renderModal>) =>
+    view.user.click(await screen.findByRole('button', { name: /실행 상세 보기/ }));
+
+  beforeEach(() => {
+    onClose.mockClear();
+  });
+
+  it('모달을 닫은 뒤 확인 창이 뜨고 경로가 바뀌지 않는다', async () => {
+    const view = renderModal(withDirtyPage(<Host />));
+
+    await goToDetail(view);
 
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
     expect(onClose).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(view.location()).toBe('/form');
+  });
+
+  it.each(['fullscreen', 'native'])('%s 모드에서 막을 변경이 없으면 side 로 바꾸고 이동한다 (WD-1841)', async (mode) => {
+    ai.mode = mode;
+    const view = renderModal(<Host />);
+
+    await goToDetail(view);
+
+    await waitFor(() => expect(view.location()).toBe(DETAIL));
+    expect(ai.setMode).toHaveBeenCalledWith('side');
+    expect(ai.closeAI).not.toHaveBeenCalled();
+  });
+
+  it.each(['fullscreen', 'side'])('좁은 화면의 %s 모드에서는 덮고 있는 AI 를 닫고 상세를 보인다 (WD-1841)', async (mode) => {
+    ai.mode = mode;
+    ai.isDesktop = false;
+    const view = renderModal(<Host />);
+
+    await goToDetail(view);
+
+    await waitFor(() => expect(view.location()).toBe(DETAIL));
+    expect(ai.closeAI).toHaveBeenCalledTimes(1);
+  });
+
+  it('좁은 화면이라도 dirty 로 막히면 AI 를 닫지 않는다 (WD-1841)', async () => {
+    ai.mode = 'fullscreen';
+    ai.isDesktop = false;
+    const view = renderModal(withDirtyPage(<Host />));
+
+    await goToDetail(view);
+
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(ai.closeAI).not.toHaveBeenCalled();
+  });
+
+  it('전체 화면에서 dirty 면 묻는 동안도 「취소」 뒤에도 모드를 바꾸지 않는다 (WD-1841)', async () => {
+    ai.mode = 'fullscreen';
+    const view = renderModal(withDirtyPage(<Host />));
+
+    await goToDetail(view);
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(ai.setMode).not.toHaveBeenCalled();
+
+    await view.user.click(screen.getByRole('button', { name: '취소' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(view.location()).toBe('/form');
+  });
+
+  it.each([
+    { name: '사이드 모드', isOpen: true, mode: 'side' },
+    { name: 'AI 를 닫은 채 저장 모드가 전체 화면', isOpen: false, mode: 'fullscreen' },
+  ])('$name 에서는 이동만 하고 모드를 바꾸지 않는다 (WD-1841)', async ({ isOpen, mode }) => {
+    ai.isOpen = isOpen;
+    ai.mode = mode;
+    const view = renderModal(<Host />);
+
+    await goToDetail(view);
+
+    await waitFor(() => expect(view.location()).toBe(DETAIL));
+    expect(ai.setMode).not.toHaveBeenCalled();
   });
 });

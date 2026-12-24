@@ -19,6 +19,9 @@ import { useOverlayEscape } from '../../hooks/useOverlayEscape';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { AINotificationPanel } from './AINotificationPanel';
 
+// 리포트 창이 「실행 상세 보기」에서 AI 모드를 읽는다(WD-1841) — 이 시험은 AIProvider 없이 띄운다
+vi.mock('./AIProvider', () => ({ useAI: () => ({ isOpen: true, mode: 'side', setMode: vi.fn(), closeAI: vi.fn() }) }));
+
 /** 등급 때문에 막힌 메시지 — 서버가 내려주는 모양(title·content.title 이 작업 이름, summary 없음) */
 const blockedMessage: ProactiveMessage = {
   id: 11,
