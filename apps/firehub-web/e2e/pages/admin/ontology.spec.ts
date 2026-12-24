@@ -387,13 +387,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expect(drawer).toContainText('스프링클러설비');
 
     // 캔버스 선택도 대상 노드로 이동한다(입력→처리→출력).
-    const selectedId = await page.evaluate(() => {
-      const cy = (window as unknown as { __ontologyCy: { $(s: string): { length: number; map(f: (e: { id(): string }) => string): string[] } } })
-        .__ontologyCy;
-      const sel = cy.$('node:selected');
-      return sel.length ? sel.map((e) => e.id())[0] : null;
-    });
-    expect(selectedId).toBe(equipment.key);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([equipment.key]);
   });
 
   test('인스펙터 관계에서 타입 필터로 숨은 노드로 이동하면 캔버스의 이전 선택이 풀린다 (WD-1397) @input', async ({
@@ -420,20 +414,14 @@ test.describe('지식그래프 시각화 페이지', () => {
     await clickNode(page, building.key);
     const drawer = page.getByTestId('node-detail-drawer');
     await expect(drawer).toContainText(building.name);
-    // 캔버스에서 선택된 노드 수 — 서랍 이동 전후로 같은 방식으로 읽는다.
-    const countSelectedNodes = () =>
-      page.evaluate(() => {
-        const cy = (window as unknown as { __ontologyCy: { $(s: string): { length: number } } }).__ontologyCy;
-        return cy.$('node:selected').length;
-      });
-    expect(await countSelectedNodes()).toBe(1);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([building.key]);
 
     // 서랍 관계에서 숨은 노드(스프링클러설비)로 이동 → 서랍은 대상 노드로 바뀐다.
     await drawer.getByRole('button', { name: '스프링클러설비' }).click();
     await expect(drawer.getByRole('heading')).toContainText('Equipment');
 
     // 캔버스에는 대상이 없으므로, 서랍과 어긋나지 않게 이전 선택(Building)이 풀려야 한다(입력→처리→출력).
-    expect(await countSelectedNodes()).toBe(0);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([]);
   });
 
   test('같은 노드로 되돌아오면 캔버스 선택도 다시 그 노드가 된다 (WD-1398 1) @input', async ({ authenticatedPage: page }) => {
@@ -445,35 +433,28 @@ test.describe('지식그래프 시각화 페이지', () => {
     await page.getByRole('tab', { name: '그래프 탐색' }).click();
     await expectNodeCount(page, graph.nodes.length);
 
-    // 캔버스의 선택 전체를 id 배열로 읽는다 — 개수(===1)와 대상을 함께 단언해 남은 선택이 없음을 검증한다.
-    const selectedIds = async () =>
-      page.evaluate(() => {
-        const cy = (window as unknown as {
-          __ontologyCy: { $: (s: string) => { length: number; map: (f: (e: { id(): string }) => string) => string[] } };
-        }).__ontologyCy;
-        return cy.$('node:selected').map((e) => e.id());
-      });
-
     const drawer = page.getByTestId('node-detail-drawer');
     // (1) 캔버스에서 강남타워 클릭 — 서랍과 캔버스 선택이 함께 building 을 가리킨다.
     await clickNode(page, building.key);
     await expect(drawer).toContainText(building.name);
-    expect(await selectedIds()).toEqual([building.key]);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([building.key]);
 
     // (2) 서랍 관계로 Equipment 로 이동 — 서랍이 바뀌면 캔버스 선택도 Equipment 로 따라간다.
     await drawer.getByRole('button', { name: '스프링클러설비' }).click();
     await expect(drawer.getByRole('heading')).toContainText('Equipment');
-    expect(await selectedIds()).toEqual([equipment.key]);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([equipment.key]);
 
     // (3) 캔버스에서 강남타워를 다시 클릭 — 서랍과 캔버스 선택이 함께 building 으로 돌아온다.
+    // Equipment 서랍에도 관계로 「강남타워」가 있어 이름만으로는 기다리지 않으므로 제목의 타입도 확인한다.
     await clickNode(page, building.key);
+    await expect(drawer.getByRole('heading')).toContainText('Building');
     await expect(drawer).toContainText(building.name);
-    expect(await selectedIds()).toEqual([building.key]);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([building.key]);
 
     // (4) 서랍의 관계로 다시 Equipment 로 되돌아오기 — 같은 대상으로 되돌아와도 서랍과 캔버스 선택이 다시 맞는다.
     await drawer.getByRole('button', { name: '스프링클러설비' }).click();
     await expect(drawer.getByRole('heading')).toContainText('Equipment');
-    expect(await selectedIds()).toEqual([equipment.key]);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([equipment.key]);
   });
 
   test('숨겼던 타입이 다시 보이면 서랍이 가리키던 노드가 캔버스에 선택된다 (WD-1398 2) @input', async ({ authenticatedPage: page }) => {
@@ -512,7 +493,8 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expect(page.getByTestId('instance-graph')).toHaveAttribute(
       'data-node-count', String(graph.nodes.length),
     );
-    expect(await selectedNodeIds(page)).toEqual([equipment.key]);
+    // 노드 수 표시는 화면 커밋 때 바뀌고 캔버스 선택은 그 뒤 effect 에서 맞춰지므로 기다려 읽는다.
+    await expect.poll(() => selectedNodeIds(page)).toEqual([equipment.key]);
 
     // (WD-1398 지적 5) 완료 기준 2의 「중앙 이동」까지 단언한다 — 선택만 단언하면 배치(layout) 전에
     // 중앙으로 옮겼다가 레이아웃이 덮어써도 통과했을 것이다. 중앙 이동 애니메이션(300ms)이 끝날 때까지
@@ -598,7 +580,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     // 요소를 지웠다 다시 만드는 전체 배치의 끝 중앙 이동은 아래 사례가 맡는다.
     await page.getByTestId('type-filter-list').getByRole('button', { name: /^Equipment/ }).click();
     await expectNodeCount(page, graph.nodes.length);
-    expect(await selectedNodeIds(page)).toEqual([equipment.key]);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([equipment.key]);
     await expect.poll(() => centerDistance(page, equipment.key), { timeout: 5000 }).toBeLessThan(50);
   });
 
@@ -723,11 +705,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await drawer.getByRole('button', { name: '닫기' }).click();
     await expect(drawer).toHaveCount(0);
 
-    const selectedCount = await page.evaluate(() => {
-      const cy = (window as unknown as { __ontologyCy: { $: (s: string) => { length: number } } }).__ontologyCy;
-      return cy.$('node:selected').length;
-    });
-    expect(selectedCount).toBe(0);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([]);
   });
 
   // (WD-1453 지적 1) 서랍이 가리킬 수 없는 선택의 예외는 요약·묶기 그룹 노드(isGroup)뿐이다 —
