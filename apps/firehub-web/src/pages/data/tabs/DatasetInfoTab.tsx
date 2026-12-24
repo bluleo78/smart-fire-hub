@@ -12,7 +12,6 @@ import { PendingButton } from '../../../components/PendingButton';
 import { PendingSubmitButton } from '../../../components/PendingSubmitButton';
 import { RequiredMark } from '../../../components/RequiredMark';
 import { Badge } from '../../../components/ui/badge';
-import { Button } from '../../../components/ui/button';
 import { Card } from '../../../components/ui/card';
 import { FormField } from '../../../components/ui/form-field';
 import { Input } from '../../../components/ui/input';
@@ -47,13 +46,24 @@ interface DatasetInfoTabProps {
   onDirtyChange?: (dirty: boolean) => void;
 }
 
+/** 데이터셋 상세를 「기본 정보」 편집 폼 값으로 옮긴다 (WD-1911) */
+function toFormValues(dataset: DatasetDetailResponse): UpdateDatasetFormData {
+  return {
+    name: dataset.name,
+    description: dataset.description || '',
+    categoryId: dataset.category?.id,
+  };
+}
+
 export const DatasetInfoTab = React.memo(function DatasetInfoTab({
   dataset,
   categories,
   datasetId,
   onDirtyChange,
 }: DatasetInfoTabProps) {
-  const [isEditing, setIsEditing] = React.useState(false);
+  // 폼을 채운 데이터셋을 붙든다 — 고치는 중·저장 중 상세가 다시 조회돼도 쓰던 글과 저장 기준이 그대로여야 한다(WD-1911)
+  const [editBase, setEditBase] = React.useState<DatasetDetailResponse | null>(null);
+  const isEditing = editBase !== null;
   // 「수정」·「취소」·「저장」으로 폼과 보기가 바뀔 때 포커스를 첫 칸·「수정」 버튼으로 옮긴다(WD-415)
   const { editButtonRef, editRegionRef } = useEditModeFocus(isEditing);
   const updateDataset = useUpdateDataset(datasetId);
@@ -69,16 +79,18 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
   const infoForm = useForm<UpdateDatasetFormData>({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     resolver: zodResolver(updateDatasetSchema) as any,
-    values: {
-      name: dataset.name,
-      description: dataset.description || '',
-      categoryId: dataset.category?.id,
-    },
+    // dataset 이 아니라 붙든 editBase 를 따른다 — dataset 을 따르면 재조회 때마다 쓰던 글이 지워진다(WD-1911)
+    values: toFormValues(editBase ?? dataset),
   });
+  // 저장 중에 더 친 글은 저장에 실리지 않고 편집이 닫히며 사라지므로 입력을 잠근다(WD-1911)
+  const saving = infoForm.formState.isSubmitting;
 
   // 편집 모드에서 실제로 값이 바뀐 경우에만 dirty로 간주한다 — 뷰 모드(isEditing=false)는
   // react-hook-form의 formState.isDirty와 무관하게 항상 안전(#635).
   const isInfoDirty = isEditing && infoForm.formState.isDirty;
+
+  // 아직 고친 것이 없으면 새로 조회된 값과 기준으로 옮긴다 — 캐시로 연 화면에서 곧바로 「수정」을 누르면 옛 값에 묶여 충돌한다(WD-1911)
+  if (editBase && editBase !== dataset && !isInfoDirty && !saving) setEditBase(dataset);
 
   // dirty 변화를 부모로 실시간 보고 — DatasetMappingTab의 onDirtyChange와 동일한 패턴(#502 참고).
   // 부모는 이 값을 mappingDirty와 OR 합산해 useUnsavedChangesGuard에 전달한다.
@@ -96,7 +108,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
   /**
    * 정보 저장. 편집 기준 버전(expectedUpdatedAt)을 함께 보내 그사이 다른 곳에서 저장됐으면 서버가 409 로 거부한다(WD-575) — 예전엔 옛 화면에서
    * 설명만 고쳐 저장해도 옛 이름이 다시 써져 먼저 바꾼 이름이 경고 없이 사라졌다.
-   * 기준은 지금 폼 내용을 채운 데이터셋의 updatedAt 이다 — 폼은 useForm 의 values 로 dataset 을 따라가므로(재조회되면 폼도 바뀐다) 둘이 어긋나지 않는다.
+   * 기준은 폼 내용을 채운 데이터셋(editBase)의 updatedAt 이다 — 그사이 재조회된 값을 쓰면 남의 변경을 충돌 없이 덮는다(WD-1911).
    * overwrite 는 충돌 안내의 「내 변경으로 덮어쓰기」다(기준을 뺀다).
    */
   const onInfoSubmit = useCallback(
@@ -108,12 +120,15 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
           description: data.description || undefined,
           categoryId: data.categoryId || undefined,
           // 서버 문자열 그대로 보낸다(Date 로 바꾸면 마이크로초가 잘려 매번 충돌한다)
-          ...(overwrite ? {} : { expectedUpdatedAt: dataset.updatedAt }),
+          ...(overwrite ? {} : { expectedUpdatedAt: editBase?.updatedAt }),
         });
         setEditConflict(false);
         // 떠난 뒤에는 다른 화면 위에 뜨므로 어느 데이터셋인지 적는다. 저장에 성공했으니 새 이름이다(WD-1894)
         toast.success(stillHere() ? '데이터셋 정보가 업데이트되었습니다.' : `데이터셋 「${data.name}」 정보가 업데이트되었습니다.`);
-        setIsEditing(false);
+        setEditBase(null);
+        // 새 값을 받기 전에 다시 열면 옛 기준이라 내 저장과 충돌한다 — 이 제출을 상세 재조회가 끝날 때 끝내 그동안 「수정」을 잠근다(WD-1911).
+        // cancelRefetch: false 면 저장 훅이 시작한 조회에 합류해 요청이 늘지 않는다. 조회 실패는 던지지 않는다.
+        await queryClient.refetchQueries({ queryKey: datasetDetailKey(datasetId), exact: true, type: 'active' }, { cancelRefetch: false });
       } catch (error) {
         // 떠난 뒤의 실패는 충돌 창을 띄울 곳이 없어 어느 데이터셋의 저장이 실패했는지 토스트로 알린다(WD-1894).
         // 이름은 고치던 값이 아니라 저장돼 있던 이름이다. 충돌의 서버 문구는 「이 데이터셋… 다시 불러온 뒤」라 다른 화면 위에서 맞지 않아 바꾼다.
@@ -140,7 +155,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
         }
       }
     },
-    [updateDataset, dataset.updatedAt, dataset.name, captureHere]
+    [updateDataset, editBase, dataset.name, captureHere, queryClient, datasetId]
   );
 
   // 기본 저장과 충돌 창의 「덮어쓰기」가 같은 잠금을 쓴다(WD-683) — 한쪽이 진행 중일 때 다른 쪽이 PUT 을 또 보내지 않게
@@ -149,8 +164,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
   const overwriteInfo = guardFormSubmit(guardInfoSubmit, infoForm.handleSubmit, (data) => onInfoSubmit(data, true));
 
   /**
-   * 편집 충돌의 「다시 불러오기」(WD-575) — 최신 데이터셋을 서버에서 새로 받아 폼을 그것으로 바꾸고 내 변경은 버린다.
-   * 재조회 결과가 폼 값과 같으면(구조 공유) values 동기화가 다시 돌지 않을 수 있어 reset 으로 직접 채운다.
+   * 편집 충돌의 「다시 불러오기」(WD-575) — 최신 데이터셋을 서버에서 새로 받고 내 변경은 버린다. 폼은 다음 「수정」 때 새 값으로 채운다.
    * 편집 모드는 닫는다 — 최신 내용을 보기 화면에서 확인한 뒤 다시 「수정」하게 한다.
    * 조회 중 충돌 창을 닫았으면 늦은 응답·실패를 버린다(WD-1740).
    */
@@ -161,13 +175,8 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
       );
       // 그사이 충돌 창이 닫혔다(WD-1740)
       if (!latest) return;
-      infoForm.reset({
-        name: latest.name,
-        description: latest.description || '',
-        categoryId: latest.category?.id,
-      });
       setEditConflict(false);
-      setIsEditing(false);
+      setEditBase(null);
     } catch (error) {
       if (axios.isAxiosError(error) && error.response?.data) {
         const errData = error.response.data as ErrorResponse;
@@ -180,7 +189,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
         await queryClient.refetchQueries({ queryKey: datasetDetailKey(datasetId), exact: true });
       }
     }
-  }, [queryClient, fetchLatest, datasetId, infoForm]);
+  }, [queryClient, fetchLatest, datasetId]);
 
   return (
     <div className="max-w-4xl space-y-6">
@@ -231,10 +240,19 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-xl leading-7 font-semibold">기본 정보</h2>
           {!isEditing && dataset.originType !== 'TEMP' && canWriteDataset && (
-            <Button ref={editButtonRef} variant="outline" size="sm" onClick={() => setIsEditing(true)}>
+            <PendingButton
+              ref={editButtonRef}
+              pending={saving}
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                infoForm.reset(toFormValues(dataset));
+                setEditBase(dataset);
+              }}
+            >
               <Pencil className="h-4 w-4" />
               수정
-            </Button>
+            </PendingButton>
           )}
         </div>
         {dataset.originType === 'TEMP' && (
@@ -254,7 +272,14 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
             <div className="space-y-2">
               <Label htmlFor="name"><span>데이터셋 이름 <RequiredMark /></span></Label>
               {/* 필수 칸은 별표 글자 대신 aria-required 로 알린다(WD-964) */}
-              <Input id="name" aria-required="true" {...infoForm.register('name')} />
+              {/* disabled 는 브라우저가 초점을 떼어 가 저장 실패 뒤 이어 쓰기 어렵다 — readOnly 로 잠근다(WD-1911) */}
+              <Input
+                id="name"
+                aria-required="true"
+                readOnly={saving}
+                className="read-only:opacity-50"
+                {...infoForm.register('name')}
+              />
               {infoForm.formState.errors.name && (
                 <p className="text-sm text-destructive">
                   {infoForm.formState.errors.name.message}
@@ -269,6 +294,8 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
                 maxLength={MAX_DESCRIPTION_LENGTH}
                 aria-invalid={!!infoForm.formState.errors.description}
                 aria-describedby={infoForm.formState.errors.description ? 'description-error' : undefined}
+                readOnly={saving}
+                className="read-only:opacity-50"
                 {...infoForm.register('description')}
               />
             </FormField>
@@ -278,8 +305,10 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
               <Select
                 value={infoForm.watch('categoryId')?.toString() || '__none__'}
                 onValueChange={(value) => {
-                  infoForm.setValue('categoryId', value === '__none__' ? undefined : Number(value));
+                  // setValue 는 기본으로 dirty 를 세지 않아, 카테고리만 바꾸면 이탈 확인이 뜨지 않는다(WD-1911)
+                  infoForm.setValue('categoryId', value === '__none__' ? undefined : Number(value), { shouldDirty: true });
                 }}
+                disabled={saving}
               >
                 <SelectTrigger>
                   <SelectValue placeholder="카테고리 선택" />
@@ -296,18 +325,14 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
             </div>
 
             <div className="flex gap-2">
-              <PendingSubmitButton pending={infoForm.formState.isSubmitting}>
+              <PendingSubmitButton pending={saving}>
                 저장
               </PendingSubmitButton>
-              {/* 저장 중엔 취소를 잠근다(WD-1894) — 폼을 옛 값으로 되돌린 뒤 충돌이 오면 「덮어쓰기」가 옛 값을 보내 남의 변경을 되돌리고,
-                  다시 연 편집은 늦게 끝난 저장이 닫아 쓰던 글이 사라진다 */}
+              {/* 저장 중엔 취소를 잠근다(WD-1894) — 닫고 다시 연 편집은 늦게 끝난 저장이 닫아 쓰던 글이 사라진다 */}
               <PendingButton
                 variant="outline"
-                pending={infoForm.formState.isSubmitting}
-                onClick={() => {
-                  setIsEditing(false);
-                  infoForm.reset();
-                }}
+                pending={saving}
+                onClick={() => setEditBase(null)}
               >
                 취소
               </PendingButton>
@@ -369,7 +394,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
         open={editConflict}
         onOpenChange={setEditConflict}
         resourceLabel="데이터셋"
-        pending={infoForm.formState.isSubmitting}
+        pending={saving}
         onReload={handleReloadLatest}
         onOverwrite={() => overwriteInfo()}
       />
