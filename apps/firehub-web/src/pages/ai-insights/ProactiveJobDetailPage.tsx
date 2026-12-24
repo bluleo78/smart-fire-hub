@@ -583,7 +583,22 @@ export default function ProactiveJobDetailPage() {
     }
   };
 
-  // 화면을 떠난 뒤에도 결과를 알려야 해 mutate 의 콜백(언마운트되면 불리지 않는다)이 아니라 mutateAsync 를 기다린다.
+  /**
+   * 이 작업에 한 요청의 실패를 알린다. 떠난 화면에서는 어느 작업인지 알 수 없어 이름을 붙이고, 서버 사유는 설명 줄로 보인다.
+   * 삭제·끄기·실행·복제가 함께 쓴다 (WD-1895)
+   */
+  const notifyFailure = (err: unknown, name: string, message: string) => {
+    if (isAtJob(jobId)) {
+      handleApiError(err, message);
+      return;
+    }
+    // 사용자가 바뀐 경우는 앞 사용자의 작업을 알리지 않는다 — handleApiError 와 같은 규칙 (WD-1895)
+    if (isUserSwitchedError(err)) return;
+    toast.error(`「${name}」 ${message}`, { description: extractApiError(err, '') || undefined });
+  };
+
+  // 아래 넷(삭제·끄기·실행·복제)은 화면을 떠난 뒤에도 결과를 알려야 해 mutate 의 콜백(언마운트되면 불리지 않는다)이 아니라
+  // mutateAsync 를 기다린다 (WD-1895)
   // 어느 화면에 있는지는 응답이 온 순간의 주소로 정한다 — 다시 마운트된 화면에서도 옛 처리기가 이동을 맡는다 (WD-1895)
   const handleDelete = async () => {
     if (!job) return;
@@ -591,15 +606,7 @@ export default function ProactiveJobDetailPage() {
     try {
       await deleteMutation.mutateAsync(jobId);
     } catch (err) {
-      if (isAtJob(jobId)) {
-        handleApiError(err, '작업 삭제에 실패했습니다.');
-        return;
-      }
-      // 사용자가 바뀐 경우는 앞 사용자의 작업을 알리지 않는다 — handleApiError 와 같은 규칙 (WD-1895)
-      if (isUserSwitchedError(err)) return;
-      // 떠난 화면에서는 어느 작업인지 알 수 없어 이름을 붙이고, 서버 사유는 설명 줄로 보인다 (WD-1895)
-      const reason = extractApiError(err, '');
-      toast.error(`「${job.name}」 작업 삭제에 실패했습니다.`, reason ? { description: reason } : undefined);
+      notifyFailure(err, job.name, '작업 삭제에 실패했습니다.');
       return;
     }
     // 다른 화면에 있으면 끌고 가지 않는다 — 거기서 쓰던 값이 사라진다. 복제의 movedAway 를 쓰지 않는 것은
@@ -613,47 +620,47 @@ export default function ProactiveJobDetailPage() {
   };
 
   // 끄기 — 쓰기 권한이 없는 작성자도 쓸 수 있는 끄기 전용 API (WD-192). 켜기는 편집(쓰기 권한)으로만 한다.
-  const handleDisable = () => {
+  const handleDisable = async () => {
     if (!job) return;
-    disableMutation.mutate(jobId, {
-      onSuccess: () => toast.success('작업이 비활성화되었습니다.'),
-      onError: (err) => handleApiError(err, '작업을 끄지 못했습니다.'),
-    });
+    try {
+      await disableMutation.mutateAsync(jobId);
+    } catch (err) {
+      notifyFailure(err, job.name, '작업을 끄지 못했습니다.');
+      return;
+    }
+    toast.success(isAtJob(jobId) ? '작업이 비활성화되었습니다.' : `「${job.name}」 작업이 비활성화되었습니다.`);
   };
 
-  const handleExecute = () => {
+  const handleExecute = async () => {
     if (!job) return;
     // 「결과 보기」·「실행 이력」 공통
     const openExecutions = () => openJobTab(job.id, 'executions');
-    executeMutation.mutate(jobId, {
-      onSuccess: (res) => {
-        // 성공 응답의 실행 id 로 줄을 바로 옮긴다 — 재조회·폴링이 오기 전에도 새 실행이 보이고,
-        // 실패(409 등) 경로에서는 이 상태가 바뀌지 않아 이전 실행 줄이 그대로다(WD-1550)
-        setLiveRun({ jobId: job.id, id: res.id });
-        toast.success(`"${job.name}" 실행이 시작되었습니다.`, {
-          action: {
-            label: '결과 보기',
-            onClick: openExecutions,
-          },
+    let execution;
+    try {
+      execution = await executeMutation.mutateAsync(jobId);
+    } catch (err) {
+      // 이미 실행 중(409)이면 목록 화면과 같은 안내에 「실행 이력」 탭 바로가기를 붙인다(WD-368)
+      // 실행이 도는 중이라 실패로 알리지 않고, 떠났으면 이름만 붙인다 (WD-1895)
+      if (isJobAlreadyRunning(err)) {
+        const running = extractApiError(err, '이미 실행 중인 작업입니다.');
+        toast.error(isAtJob(jobId) ? running : `「${job.name}」 ${running}`, {
+          action: { label: '실행 이력', onClick: openExecutions },
         });
-      },
-      onError: (err) => {
-        // 이미 실행 중(409)이면 목록 화면과 같은 안내에 「실행 이력」 탭 바로가기를 붙인다(WD-368)
-        if (isJobAlreadyRunning(err)) {
-          toast.error(extractApiError(err, '이미 실행 중인 작업입니다.'), {
-            action: {
-              label: '실행 이력',
-              onClick: openExecutions,
-            },
-          });
-          return;
-        }
-        handleApiError(err, '실행에 실패했습니다.');
-      },
+        return;
+      }
+      notifyFailure(err, job.name, '실행에 실패했습니다.');
+      return;
+    }
+    // 성공 응답의 실행 id 로 줄을 바로 옮긴다 — 재조회·폴링이 오기 전에도 새 실행이 보이고,
+    // 실패(409 등) 경로에서는 이 상태가 바뀌지 않아 이전 실행 줄이 그대로다(WD-1550)
+    setLiveRun({ jobId: job.id, id: execution.id });
+    // 떠났어도 그대로 알린다 — 문구에 이미 작업 이름이 있다 (WD-1895)
+    toast.success(`"${job.name}" 실행이 시작되었습니다.`, {
+      action: { label: '결과 보기', onClick: openExecutions },
     });
   };
 
-  const handleClone = () => {
+  const handleClone = async () => {
     if (!job) return;
     // 주기 없는 작업은 서버가 400 으로 거절하므로 요청 전에 이유를 알리고, 「편집」으로 원본 개요를 편집 상태로 연다(WD-1026)
     const blockedReason = cloneBlockedReason(job);
@@ -672,16 +679,18 @@ export default function ProactiveJobDetailPage() {
     }
     const startSeq = navSeqRef.current;
     const startPath = navLocationKey();
-    cloneMutation.mutate(job, {
-      onSuccess: (created) => {
-        toast.success(cloneSuccessMessage(created.name));
-        // 기다리는 동안 화면을 옮겼거나 편집을 시작했으면 끌고 가지 않는다 — 확인 없이 쓰던 값이 사라진다 (WD-1848)
-        if (movedAway(startSeq, startPath) || isEditingRef.current) return;
-        // 편집 모드 시작은 이동 state 로 넘긴다 — 라우트가 바뀐 렌더의 다시 잡기가 setIsEditing 을 덮어쓰기 때문 (WD-996)
-        navigate(jobTabUrl(created.id, 'overview'), { state: { startEditing: true } });
-      },
-      onError: (err) => handleApiError(err, '작업 복제에 실패했습니다.'),
-    });
+    let created;
+    try {
+      created = await cloneMutation.mutateAsync(job);
+    } catch (err) {
+      notifyFailure(err, job.name, '작업 복제에 실패했습니다.');
+      return;
+    }
+    toast.success(cloneSuccessMessage(created.name));
+    // 기다리는 동안 화면을 옮겼거나 편집을 시작했으면 끌고 가지 않는다 — 확인 없이 쓰던 값이 사라진다 (WD-1848)
+    if (movedAway(startSeq, startPath) || isEditingRef.current) return;
+    // 편집 모드 시작은 이동 state 로 넘긴다 — 라우트가 바뀐 렌더의 다시 잡기가 setIsEditing 을 덮어쓰기 때문 (WD-996)
+    navigate(jobTabUrl(created.id, 'overview'), { state: { startEditing: true } });
   };
 
   // 저장 진행 표시는 화면 종류로 나눈다 — 버튼 라벨(isNew ? '만들기' : '저장')과 같은 축이다 (WD-1042 검토 반려 1·3)
@@ -699,7 +708,7 @@ export default function ProactiveJobDetailPage() {
   const handleExecuteSafe = () => {
     if (isExecutingRef.current) return;
     isExecutingRef.current = true;
-    handleExecute();
+    void handleExecute();
     setTimeout(() => { isExecutingRef.current = false; }, 1000);
   };
 
@@ -887,7 +896,7 @@ export default function ProactiveJobDetailPage() {
                   variant="outline"
                   size="sm"
                   onClick={handleClone}
-                  disabled={cloneMutation.isPending}
+                  disabled={cloneMutation.isPending || isDeletingJob}
                 >
                   <Copy className="h-3.5 w-3.5" />
                   복제
@@ -896,7 +905,7 @@ export default function ProactiveJobDetailPage() {
                   variant="outline"
                   size="sm"
                   onClick={handleExecuteSafe}
-                  disabled={executeMutation.isPending}
+                  disabled={executeMutation.isPending || isDeletingJob}
                 >
                   지금 실행
                 </Button>
@@ -935,7 +944,7 @@ export default function ProactiveJobDetailPage() {
                     variant="outline"
                     size="sm"
                     onClick={handleDisable}
-                    disabled={disableMutation.isPending}
+                    disabled={disableMutation.isPending || isDeletingJob}
                   >
                     끄기
                   </Button>
