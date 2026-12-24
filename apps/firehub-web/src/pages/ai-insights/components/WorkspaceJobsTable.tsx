@@ -1,8 +1,8 @@
-import { Zap } from 'lucide-react';
-import { memo, useCallback } from 'react';
+import { memo, type RefCallback, useCallback } from 'react';
 import { toast } from 'sonner';
 
 import type { ProactiveJobAdminSummary } from '@/api/proactive';
+import { PendingButton } from '@/components/PendingButton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
@@ -14,7 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { TableEmptyRow } from '@/components/ui/table-empty';
+import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import {
@@ -24,10 +24,12 @@ import {
   useDeletingProactiveJobIds,
   useWorkspaceProactiveJobs,
 } from '@/hooks/queries/useProactiveMessages';
+import { useJobToggleLock } from '@/hooks/useJobToggleLock';
 import { hasVisibleRows, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
+import { isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { parseUtcDate } from '@/lib/formatters';
 import { formatNextRunShortWithZone } from '@/lib/next-run';
 
@@ -54,6 +56,7 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
   deletePending,
   onDisable,
   onDelete,
+  disableButtonRef,
 }: {
   job: ProactiveJobAdminSummary;
   /** 1분마다 바뀌는 지금 시각 — useMinuteNow 가 같은 분 안에서 같은 참조를 주는 Date 라 memo 가 유지된다 */
@@ -62,6 +65,8 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
   deletePending: boolean;
   onDisable: (job: ProactiveJobAdminSummary) => void;
   onDelete: (job: ProactiveJobAdminSummary) => void;
+  /** 「끄기」가 사라지며 초점을 잃으면 표로 옮기는 ref — 참조가 고정돼 memo 를 깨지 않는다 (WD-1925) */
+  disableButtonRef: RefCallback<HTMLButtonElement>;
 }) {
   return (
     <TableRow data-testid={`workspace-job-${job.id}`}>
@@ -102,16 +107,18 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
       </TableCell>
       <TableCell>
         <div className="flex items-center justify-end gap-1">
+          {/* 잠금은 disabled 가 아니라 aria-disabled — 누른 버튼의 초점이 body 로 떨어지지 않게 (WD-1925) */}
           {job.enabled && (
-            <Button
+            <PendingButton
+              ref={disableButtonRef}
               size="sm"
               variant="outline"
               aria-label={`${job.name} 끄기`}
               onClick={() => onDisable(job)}
-              disabled={disablePending}
+              pending={disablePending}
             >
               끄기
-            </Button>
+            </PendingButton>
           )}
           <DeleteConfirmDialog
             entityName="스마트 작업"
@@ -153,7 +160,7 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
   const jobs = jobsData ?? [];
   // 120행을 한 번에 그리면 긴 작업이 생겨 25행씩 나눠 공개한다 (WD-1401, 내 작업 목록 WD-1298 과 같은 훅)
   const { visibleCount } = useProgressiveReveal(jobs.length);
-  // 행이 있으면 1분마다 「지남」을 다시 판정한다(WD-1167) — 훅이라 early return 보다 앞에서 부른다
+  // 행이 있으면 1분마다 「지남」을 다시 판정한다(WD-1167)
   // 숨긴 동안에도 분 타이머·점진 공개는 그대로 둔다(WD-1401) — 타이머는 1분에 한 번이라 비용이 작고, 끄면 다시 보일 때
   // 즉시 갱신된 새 Date 로 memo 행 전부가 다시 그려져 탭 복귀가 느려진다. 점진 공개는 몇 묶음 뒤 스스로 멈추는 일회성이다.
   // 60초 동기화는 active 일 때만 돌아 숨긴 동안은 끌 것이 없다(WD-1608).
@@ -161,7 +168,9 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「스마트 작업이 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data: jobsData, isPaused });
   // 보던 행을 둔 채 재조회가 실패하면 「내 작업」 목록처럼 표 위 배너로 알린다 — 배너의 「다시 시도」와 초점은 훅이 맡는다 (WD-1918)
-  const { tableProps, staleBanner } = useListRetryFocus({
+  // 보이는 행이 없는 실패는 표 안 실패 행의 「다시 시도」(retryAction)로 다시 조회한다 (WD-1925)
+  // 「끄기」는 성공하면 버튼이 사라지므로 tableActionRef 로 초점을 표에 남긴다 (WD-1925)
+  const { tableProps, retryAction, staleBanner, tableActionRef } = useListRetryFocus({
     isPending,
     isError,
     isFetching,
@@ -182,23 +191,26 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
   // 늦게 온 응답이 이 표를 떠난 뒤인지 판정한다 — 「내 작업」 탭에 가려진 것도 떠남이다 (WD-1918)
   const markHere = useStillOnTab(active);
 
-  // 행(memo)에 넘기는 콜백은 참조를 고정한다 — mutateAsync 는 TanStack Query 가, markHere 는 훅이 안정 참조로 준다 (WD-1401)
+  // 행(memo)에 넘기는 콜백은 참조를 고정한다 — mutateAsync 는 TanStack Query 가, markHere·runToggle 은 훅이 안정 참조로 준다 (WD-1401)
   const disableAsync = disableMutation.mutateAsync;
   const deleteAsync = deleteMutation.mutateAsync;
+  // 「끄기」의 aria-disabled 는 다시 그려진 뒤에야 누름을 막는다 — 같은 틱의 두 번째 누름은 「내 작업」 스위치와 같은 잠금이 막는다 (WD-1925)
+  const { run: runToggle } = useJobToggleLock();
   // 화면을 떠난 뒤에도 결과를 알려야 해 mutate 의 콜백(언마운트되면 불리지 않는다)이 아니라 mutateAsync 를 기다린다 (WD-1918).
   // try 에는 요청만 둔다 — 성공 알림의 예외가 요청 실패로 읽히지 않게
   const handleDisable = useCallback(
-    async (job: ProactiveJobAdminSummary) => {
-      const stillHere = markHere();
-      try {
-        await disableAsync(job.id);
-      } catch (err) {
-        notifyActionFailure(err, job.name, '작업을 끄지 못했습니다.', !stillHere());
-        return;
-      }
-      toast.success(`"${job.name}" 작업을 껐습니다.`);
-    },
-    [disableAsync, markHere],
+    (job: ProactiveJobAdminSummary) =>
+      runToggle(job.id, false, async () => {
+        const stillHere = markHere();
+        try {
+          await disableAsync(job.id);
+        } catch (err) {
+          notifyActionFailure(err, job.name, '작업을 끄지 못했습니다.', !stillHere());
+          return;
+        }
+        toast.success(`"${job.name}" 작업을 껐습니다.`);
+      }),
+    [disableAsync, markHere, runToggle],
   );
 
   const handleDelete = useCallback(
@@ -215,21 +227,10 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
     [deleteAsync, markHere],
   );
 
-  // 보이는 행이 있으면 재조회가 실패해도 표를 그대로 둔다 — 한 번의 실패로 보던 목록과 열린 삭제 확인 창이 사라지지 않게 (WD-1918)
-  if (isError && !hasVisibleRows(jobsData)) {
-    return (
-      <div
-        className="rounded-lg border border-dashed flex flex-col items-center justify-center py-16 gap-3 text-center"
-        data-testid="workspace-jobs-error"
-      >
-        <Zap className="h-10 w-10 text-muted-foreground" />
-        <div>
-          <p className="text-sm font-medium">워크스페이스 작업 목록을 불러오지 못했습니다</p>
-          <p className="text-xs text-muted-foreground mt-1">잠시 후 다시 시도해 주세요.</p>
-        </div>
-      </div>
-    );
-  }
+  // 보이는 행 없이 조회가 실패했는가(빈 목록 캐시 위 재조회 실패 포함) — 빈 상태가 아니라 표 안 실패 행으로 그린다 (WD-1925).
+  // 보이는 행이 있으면 재조회가 실패해도 표를 그대로 둔다 — 한 번의 실패로 보던 목록과 열린 삭제 확인 창이 사라지지 않게 (WD-1918).
+  // 별도 오류 화면으로 조기 반환하지 않아 표가 늘 마운트돼 있고, 「다시 시도」를 누른 초점이 표로 옮겨 갈 수 있다
+  const loadFailed = isError && !hasVisibleRows(jobsData);
 
   return (
     <div className="space-y-4">
@@ -257,6 +258,13 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
               <TableSkeletonRows columns={7} rows={5} />
             ) : offline ? (
               <TableEmptyRow colSpan={7} message={offlineListMessage('워크스페이스 스마트 작업')} />
+            ) : loadFailed ? (
+              <TableErrorRow
+                colSpan={7}
+                {...listLoadErrorProps(error, '워크스페이스 스마트 작업')}
+                // 403·그 밖의 다시 해도 같은 4xx 에는 「다시 시도」를 두지 않는다 (WD-1925)
+                action={isRetryableLoadError(error) ? retryAction : undefined}
+              />
             ) : jobs.length > 0 ? (
               jobs.slice(0, visibleCount).map((job) => (
                 <WorkspaceJobRow
@@ -267,6 +275,7 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
                   deletePending={deleteMutation.isPending || deletingIds.includes(job.id)}
                   onDisable={handleDisable}
                   onDelete={handleDelete}
+                  disableButtonRef={tableActionRef}
                 />
               ))
             ) : (
