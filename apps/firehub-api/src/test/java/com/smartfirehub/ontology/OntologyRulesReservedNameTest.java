@@ -14,4 +14,12 @@ class OntologyRulesReservedNameTest {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("예약어");
   }
+
+  /** correctedProperties 는 ai-agent 가 검수로 정정한 속성 이름을 담는 노드 필드라 사용자 속성이 덮어쓰면 안 된다(WD-1832). */
+  @Test
+  void correctedProperties_isReservedPropertyName() {
+    assertThatThrownBy(() -> OntologyRules.validatePropertyName("correctedProperties", "사람"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("예약어");
+  }
 }

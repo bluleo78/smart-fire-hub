@@ -20,6 +20,19 @@ vi.mock('../../graphrag/relation-reconcile.js', () => ({
   reconcileIngestedEdges: vi.fn().mockResolvedValue({ edgesDeleted: 0, edgesRenamed: 0 }),
 }));
 
+// 정리(WD-1832)의 Neo4j 질의는 스텁 — edgeIdsOf 는 투영이 쓰므로 실물을 둔다.
+vi.mock('../../graphrag/merge-redirects.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../graphrag/merge-redirects.js')>()),
+  loadMergeRedirects: vi.fn().mockResolvedValue(new Map()),
+}));
+vi.mock('../../graphrag/table-cleanup.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../graphrag/table-cleanup.js')>()),
+  findStale: vi.fn().mockResolvedValue({ nodes: [], edges: [] }),
+  removeStale: vi.fn().mockResolvedValue({ nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 }),
+}));
+
+import { findStale, removeStale } from '../../graphrag/table-cleanup.js';
+import { loadMergeRedirects } from '../../graphrag/merge-redirects.js';
 import { entityKey } from '../../graphrag/resolver.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
 import { reconcileIngestedEdges } from '../../graphrag/relation-reconcile.js';
@@ -232,5 +245,74 @@ describe('graphrag_project_table', () => {
     expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0, failed: true });
     expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'PARTIAL' }));
     warn.mockRestore();
+  });
+
+  // WD-1832: 정리까지 끝나면 SUCCESS, 도구는 검증된 온톨로지 id·데이터셋 id 로 정리한다.
+  it('사라진 것을 정리하고 정리 수를 싣고 이력을 SUCCESS 로 남긴다', async () => {
+    const counts = { nodesDeleted: 1, nodesDetached: 0, nodesKept: 0, edgesDeleted: 2, edgesDetached: 0 };
+    const stale = { nodes: [{ key: '10:zztest_old', aliases: [] }], edges: [] };
+    vi.mocked(findStale).mockResolvedValueOnce(stale);
+    vi.mocked(removeStale).mockResolvedValueOnce(counts);
+    const client = baseClient();
+    const summary = await findTool(client).handler({ datasetId: 900 });
+
+    expect(loadMergeRedirects).toHaveBeenCalledWith(5);
+    expect(findStale).toHaveBeenCalledWith(5, 900, expect.anything());
+    expect(removeStale).toHaveBeenCalledWith(5, 900, stale);
+    expect(summary.cleanup).toEqual(counts);
+    expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'SUCCESS' }));
+  });
+
+  it('정리하는 동안 별칭이 달라져 건너뛴 것이 있으면 이력을 PARTIAL 로 남긴다', async () => {
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', aliases: [] }], edges: [] });
+    vi.mocked(removeStale).mockResolvedValueOnce({
+      nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0, aliasChanged: 1,
+    });
+    const client = baseClient();
+    const summary = await findTool(client).handler({ datasetId: 900 });
+
+    expect(summary.cleanup.aliasChanged).toBe(1);
+    expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'PARTIAL' }));
+  });
+
+  it('정리가 실패하면 cleanup.failed 를 싣고 이력을 PARTIAL 로 남긴다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(findStale).mockRejectedValueOnce(new Error('neo4j down'));
+    const client = baseClient();
+    const summary = await findTool(client).handler({ datasetId: 900 });
+
+    expect(summary.cleanup.failed).toBe(true);
+    expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'PARTIAL' }));
+    warn.mockRestore();
+  });
+
+  it('투영 도중 표가 바뀌면 cleanup.skipped 를 싣고 이력을 PARTIAL 로 남긴다', async () => {
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', aliases: [] }], edges: [] });
+    const client = baseClient({
+      queryDatasetData: vi.fn()
+        .mockResolvedValueOnce({ rows: [{ c: 'A' }], totalPages: 1 })
+        .mockResolvedValueOnce({ rows: [{ c: 'B' }], totalPages: 1 }),
+    });
+    const summary = await findTool(client).handler({ datasetId: 900 });
+
+    expect(summary.cleanup.skipped).toBe('rows_changed');
+    expect(removeStale).not.toHaveBeenCalled();
+    expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'PARTIAL' }));
+  });
+
+  // 투영하는 동안 매핑이 바뀌거나 없어지면(404) 옛 매핑 기준으로 지우지 않는다.
+  it.each([
+    ['바뀌면', () => Promise.resolve({ spec: { entities: [], relations: [] }, status: 'active', ontologyId: 5 })],
+    ['없어지면', () => Promise.reject(Object.assign(new Error('not found'), { status: 404 }))],
+  ])('투영 도중 매핑이 %s cleanup.skipped=mapping_changed 로 이력을 PARTIAL 로 남긴다', async (_name, latest) => {
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', aliases: [] }], edges: [] });
+    const client = baseClient();
+    const first = await client.getDatasetMapping();
+    client.getDatasetMapping = vi.fn().mockResolvedValueOnce(first).mockImplementationOnce(latest);
+    const summary = await findTool(client).handler({ datasetId: 900 });
+
+    expect(summary.cleanup.skipped).toBe('mapping_changed');
+    expect(removeStale).not.toHaveBeenCalled();
+    expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'PARTIAL' }));
   });
 });

@@ -6,8 +6,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const runMock = vi.fn();
 const closeMock = vi.fn().mockResolvedValue(undefined);
 
+// executeWrite 는 콜백에 같은 run 을 가진 트랜잭션을 건넨다 — 교착 재시도를 받는 경로인지도 이 호출로 확인한다(WD-1832).
+const executeWriteMock = vi.fn((work: (tx: { run: typeof runMock }) => unknown) => work({ run: runMock }));
+
 vi.mock('./neo4j-client.js', () => ({
-  getSession: () => ({ run: runMock, close: closeMock }),
+  getSession: () => ({ run: runMock, executeWrite: executeWriteMock, close: closeMock }),
 }));
 
 import { mergeEntities } from './synonym-merge.js';
@@ -37,8 +40,8 @@ describe('mergeEntities', () => {
     // 1번째 run: 노드 조회. A가 3개, B가 1개.
     runMock.mockResolvedValueOnce({
       records: [
-        { get: (k: string) => (k === 'key' ? keyA : k === 'name' ? '누전' : k === 'aliases' ? [] : [1, 2, 3]) },
-        { get: (k: string) => (k === 'key' ? keyB : k === 'name' ? '분전반 누전' : k === 'aliases' ? [] : [4]) },
+        { get: (k: string) => (k === 'key' ? keyA : k === 'name' ? '누전' : k === 'aliases' ? [] : k === 'sourceDatasetIds' ? [] : [1, 2, 3]) },
+        { get: (k: string) => (k === 'key' ? keyB : k === 'name' ? '분전반 누전' : k === 'aliases' ? [] : k === 'sourceDatasetIds' ? [] : [4]) },
       ],
     });
     // out/in 관계 조회는 빈 결과.
@@ -49,13 +52,46 @@ describe('mergeEntities', () => {
     // keeper는 chunk 수가 아니라 canonical(가장 긴) 이름 — 여기서는 B(분전반 누전).
     const setCall = runMock.mock.calls.find(([cypher]) => cypher.includes('SET k.sourceChunkIds'));
     // ontologyId 술어 바인딩까지 함께 단언한다 — 스코프가 빠지면 이 단언이 깨진다.
-    // keeper 는 스코프로 걸러낸 노드 조회 결과에서만 나오므로 SET 에는 술어가 없다(구성상 스코프 안).
+    // 검수 정정을 옮기려고 loser 도 같은 질의에서 읽으며, 두 노드 모두 ontologyId 술어로 건다(WD-1832).
     // aliases: loser 이름이 keeper 의 다른 표기로 남는다(WD-1668).
-    expect(setCall?.[1]).toEqual({ keeperKey: keyB, merged: [4, 1, 2, 3], aliases: ['누전'] });
+    // 출처(sourceChunkIds·sourceDatasetIds)는 파라미터로 넘기지 않는다 — 락을 잡은 뒤의 값으로 Cypher 가 합친다(WD-1832).
+    expect(setCall?.[1]).toEqual({
+      keeperKey: keyB, loserKey: keyA, ontologyId: SCOPE, reserved: expect.arrayContaining(['key', 'name']),
+      aliases: ['누전'],
+    });
+    expect(setCall?.[0]).toContain('k.ontologyId = $ontologyId AND l.ontologyId = $ontologyId');
     expect(setCall?.[0]).toContain('k.aliases = $aliases');
     const deleteCall = runMock.mock.calls.find(([cypher]) => cypher.includes('DETACH DELETE'));
     expect(deleteCall?.[0]).toContain('l.ontologyId = $ontologyId'); // 삭제는 반드시 스코프 안에서만.
     expect(deleteCall?.[1]).toEqual({ loserKey: keyA, ontologyId: SCOPE });
+  });
+
+  // WD-1832: 교착 재시도를 받으려면 읽기부터 삭제까지가 executeWrite 하나 안이어야 한다.
+  it('락을 먼저 잡는 질의로 시작해 executeWrite 하나에서 병합한다', async () => {
+    runMock.mockImplementation(async (cypher: string) => (cypher.includes('RETURN n.key')
+      ? { records: ['누전', '분전반 누전'].map((name) => (
+        { get: (k: string) => (k === 'key' ? entityKey(causeId, name) : k === 'name' ? name : []) })) }
+      : { records: [] }));
+
+    await mergeEntities(CORE_ONTOLOGY, TEST_ONTOLOGY_ID, 'Cause', '누전', '분전반 누전');
+
+    expect(executeWriteMock).toHaveBeenCalledTimes(1);
+    expect(runMock.mock.calls[0][0]).toContain('SET n._mergeLock = true');
+  });
+
+  // api 는 30초 뒤 실패로 보고 항목을 대기로 남긴다 — 그 뒤에 커밋되면 다시 승인할 수 없는 항목이 된다(WD-1832).
+  it('25초를 넘기면 트랜잭션 안에서 던져 병합을 되돌린다', async () => {
+    let now = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    runMock.mockImplementation(async (cypher: string) => {
+      if (!cypher.includes('RETURN n.key')) return { records: [] };
+      now = 25_001; // 락을 기다린 시간
+      return { records: ['누전', '분전반 누전'].map((name) => (
+        { get: (k: string) => (k === 'key' ? entityKey(causeId, name) : k === 'name' ? name : []) })) };
+    });
+
+    await expect(mergeEntities(CORE_ONTOLOGY, TEST_ONTOLOGY_ID, 'Cause', '누전', '분전반 누전')).rejects.toThrow('시간이 넘어');
+    clock.mockRestore();
   });
 
   it('둘 중 하나가 그래프에 없으면 병합하지 않고 실패를 던진다(#310 무음 유실 방지)', async () => {
@@ -140,6 +176,7 @@ describe('mergeEntities', () => {
                 if (k === 'type') return 'CAUSES';
                 if (k === 'otherKey') return otherOutKey;
                 if (k === 'relationId') return RELATION_ID; // WD-1672: 원래 간선의 relationId — 새 간선에 복사돼야 한다.
+                if (k === 'sourceDatasetIds') return [5]; // WD-1832: 표 출처도 새 간선에 합쳐야 한다.
                 return [10, 20];
               },
             },
@@ -148,6 +185,7 @@ describe('mergeEntities', () => {
                 if (k === 'type') return 'SELF_REF';
                 if (k === 'otherKey') return keyB; // keeper 자신 — 재배선 대상이면 안 됨.
                 if (k === 'relationId') return null;
+                if (k === 'sourceDatasetIds') return [];
                 return [999];
               },
             },
@@ -163,6 +201,7 @@ describe('mergeEntities', () => {
                 if (k === 'type') return 'TRIGGERS';
                 if (k === 'otherKey') return otherInKey;
                 if (k === 'relationId') return null; // 옛 간선 — relationId 없음.
+                if (k === 'sourceDatasetIds') return [];
                 return [30];
               },
             },
@@ -175,20 +214,19 @@ describe('mergeEntities', () => {
     await mergeEntities(CORE_ONTOLOGY, TEST_ONTOLOGY_ID, 'Cause', '누전', '분전반 누전');
 
     const calls = runMock.mock.calls;
-    const outMergeCall = calls.find(([cypher]) => cypher.includes('MERGE (k)-[x:REL {type: $type}]->(o)'));
+    const outMergeCall = calls.find(([cypher]) => cypher.includes('MERGE (k)-[x:REL {type: rel.type}]->(o)'));
     // 새 간선이 이미 가진 relationId 는 지키고(coalesce 첫 인자), 없을 때만 원래 값을 채운다.
-    expect(outMergeCall?.[0]).toContain('SET x.relationId = coalesce(x.relationId, $relationId)');
+    expect(outMergeCall?.[0]).toContain('SET x.relationId = coalesce(x.relationId, rel.relationId)');
+    // 자기참조(otherKey === keeperKey) 관계는 재배선 대상에서 빠져야 한다.
     expect(outMergeCall?.[1]).toEqual({
-      keeperKey: keyB, otherKey: otherOutKey, type: 'CAUSES', sourceChunkIds: [10, 20], relationId: RELATION_ID, ontologyId: SCOPE,
+      keeperKey: keyB, ontologyId: SCOPE,
+      rels: [{ otherKey: otherOutKey, type: 'CAUSES', sourceChunkIds: [10, 20], sourceDatasetIds: [5], relationId: RELATION_ID }],
     });
-    const inMergeCall = calls.find(([cypher]) => cypher.includes('MERGE (o)-[x:REL {type: $type}]->(k)'));
+    const inMergeCall = calls.find(([cypher]) => cypher.includes('MERGE (o)-[x:REL {type: rel.type}]->(k)'));
     expect(inMergeCall?.[1]).toEqual({
-      keeperKey: keyB, otherKey: otherInKey, type: 'TRIGGERS', sourceChunkIds: [30], relationId: null, ontologyId: SCOPE,
+      keeperKey: keyB, ontologyId: SCOPE,
+      rels: [{ otherKey: otherInKey, type: 'TRIGGERS', sourceChunkIds: [30], sourceDatasetIds: [], relationId: null }],
     });
-
-    // 자기참조(otherKey === keeperKey) 관계는 재배선 MERGE 호출을 유발하지 않아야 한다.
-    const selfLoopMergeCall = calls.find(([cypher, params]) => cypher.includes('MERGE (k)-[x:REL') && params?.otherKey === keyB);
-    expect(selfLoopMergeCall).toBeUndefined();
 
     // 재배선(MERGE)이 DETACH DELETE보다 먼저 실행되어야 한다 — 삭제 후 재배선하면 관계가 유실된다.
     const outMergeIdx = calls.indexOf(outMergeCall!);

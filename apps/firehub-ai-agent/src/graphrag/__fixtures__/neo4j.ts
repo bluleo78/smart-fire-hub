@@ -7,6 +7,7 @@
 // 왜 모듈로 뽑는가: 이 접두사 조건이 안전장치 전부인데, 그동안 파일마다 문자열을 다시 타이핑했다.
 // 한 곳에서 `STARTS WITH` 를 빠뜨리거나 접두사를 `ZZTEST` 로 잘못 쓰면 그 파일 하나가 dev 데이터를
 // 지우고, 고칠 곳이 한 군데가 아니라서 눈에도 잘 띄지 않는다.
+import { setTimeout as sleep } from 'node:timers/promises';
 import neo4j from 'neo4j-driver';
 import { getSession } from '../neo4j-client.js';
 import type { VerifiedOntologyId } from '../verified-ontology-id.js';
@@ -55,6 +56,15 @@ export async function nodeExists(key: string): Promise<boolean> {
   } finally { await session.close(); }
 }
 
+/** 노드의 속성 전체 — 값뿐 아니라 속성이 만들어졌는지·없어졌는지도 볼 때 쓴다. */
+export async function nodeProps(key: string): Promise<Record<string, unknown>> {
+  const session = getSession();
+  try {
+    const r = await session.run('MATCH (n:Entity {key:$key}) RETURN properties(n) AS p', { key });
+    return r.records[0].get('p');
+  } finally { await session.close(); }
+}
+
 /** a -> b 방향 REL 엣지 개수. 전역 카운트가 아니라 키 단위라 다른 테스트의 잔여에 흔들리지 않는다. */
 export async function edgeCount(fromKey: string, toKey: string): Promise<number> {
   const session = getSession();
@@ -64,5 +74,24 @@ export async function edgeCount(fromKey: string, toKey: string): Promise<number>
       { a: fromKey, b: toKey },
     );
     return r.records[0].get('c').toNumber();
+  } finally { await session.close(); }
+}
+
+/**
+ * 조건(Cypher 식, currentQuery 를 쓴다)에 맞는 질의 count 개가 락을 기다릴 때까지 살핀다 — 정해진 시간만 쉬면 느린 환경에서는
+ * 시작도 전에 커밋해 헛통과한다.
+ */
+export async function waitUntilBlocked(queryCondition: string, count = 1): Promise<void> {
+  const session = getSession();
+  try {
+    for (let i = 0; i < 200; i++) {
+      const res = await session.run(
+        "SHOW TRANSACTIONS YIELD currentQuery, status WHERE status STARTS WITH 'Blocked' "
+          + `AND (${queryCondition}) RETURN count(*) AS blocked`,
+      );
+      if (res.records[0].get('blocked').toNumber() >= count) return;
+      await sleep(50);
+    }
+    throw new Error(`질의가 락을 기다리지 않았다: ${queryCondition}`);
   } finally { await session.close(); }
 }

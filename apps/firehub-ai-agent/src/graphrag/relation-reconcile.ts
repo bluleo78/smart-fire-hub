@@ -5,6 +5,7 @@
 import neo4j from 'neo4j-driver';
 import type { Integer, Session } from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
+import { writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { affectedCount } from './graph-mutation-guard.js';
 // key 형식(`<typeId>:<name>`)의 정본은 resolver.ts 다 — 접두어를 여기서 다시 만들지 않는다.
@@ -78,7 +79,7 @@ async function drain(
 ): Promise<boolean> {
   for (let i = 0; i < MAX_BATCH_ITERATIONS; i++) {
     // LIMIT 는 INTEGER 여야 한다 — plain number 는 FLOAT 로 직렬화돼 거절된다(#308).
-    const n = affectedCount(await session.run(cypher, { ...params, batchSize: neo4j.int(batchSize) }), field);
+    const n = affectedCount(await writeGraph(session, (tx) => tx.run(cypher, { ...params, batchSize: neo4j.int(batchSize) })), field);
     onBatch(n);
     if (n < batchSize) return true;
   }
@@ -206,25 +207,27 @@ export async function reconcileIngestedEdges(
 
   const session = getSession();
   try {
-    // 묶음마다 자동 커밋이라 앞 묶음은 뒤 묶음이 실패해도 남는다(멱등이라 다음 적재가 이어 맞춘다) — 그래서 도중 실패는
+    // 묶음마다 따로 커밋해 앞 묶음은 뒤 묶음이 실패해도 남는다(멱등이라 다음 적재가 이어 맞춘다) — 그래서 도중 실패는
     // 던지지 않고 그때까지 실제로 맞춘 수에 failed 를 실어 돌려준다.
     for (let i = 0; i < deleteItems.length; i += RELATION_RECONCILE_BATCH) {
-      const result = await session.run(`${match} DELETE x RETURN count(*) AS deleted`, params(deleteItems.slice(i, i + RELATION_RECONCILE_BATCH)));
+      const result = await writeGraph(session, (tx) => tx.run(
+        `${match} DELETE x RETURN count(*) AS deleted`, params(deleteItems.slice(i, i + RELATION_RECONCILE_BATCH)),
+      ));
       counts.edgesDeleted += affectedCount(result, 'deleted');
     }
     // 이름 바꾸기는 충돌(새 이름 간선이 이미 있음) 삭제를 먼저 끝낸 뒤 바꾼다 — 섞으면 안 지운 충돌 간선이 이름을 바꿔 중복이 생긴다.
     for (let i = 0; i < renameItems.length; i += RELATION_RECONCILE_BATCH) {
-      const result = await session.run(
+      const result = await writeGraph(session, (tx) => tx.run(
         `${match} AND EXISTS { (a)-[y:REL {type: it.newType}]->(b) WHERE y.ontologyId = $ontologyId } DELETE x RETURN count(*) AS deleted`,
         params(renameItems.slice(i, i + RELATION_RECONCILE_BATCH)),
-      );
+      ));
       counts.edgesDeleted += affectedCount(result, 'deleted');
     }
     for (let i = 0; i < renameItems.length; i += RELATION_RECONCILE_BATCH) {
-      const result = await session.run(
+      const result = await writeGraph(session, (tx) => tx.run(
         `${match} SET x.type = it.newType, x.relationId = it.relationId RETURN count(x) AS renamed`,
         params(renameItems.slice(i, i + RELATION_RECONCILE_BATCH)),
-      );
+      ));
       counts.edgesRenamed += affectedCount(result, 'renamed');
     }
   } catch (err) {

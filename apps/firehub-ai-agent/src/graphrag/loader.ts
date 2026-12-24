@@ -6,8 +6,9 @@ import neo4j from 'neo4j-driver';
 import { affectedCount } from './graph-mutation-guard.js';
 import { ontologyIdParam } from './verified-ontology-id.js';
 import { getSession } from './neo4j-client.js';
+import { WriteTargetGoneError, writeGraph } from './graph-write.js';
 import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
-import { appendAliasCypher } from './aliases-cypher.js';
+import { appendAliasCypher, releaseOverwrittenCypher, safeStringListCypher } from './aliases-cypher.js';
 import { ResolvedGraph, collapseSpaces } from './resolver.js';
 
 // 노드 정체성 필드 — 속성명이 이 중 하나면 `SET n += props`가 정체성 필드를 덮어써 노드가 깨진다.
@@ -28,7 +29,15 @@ function sanitizeProperties(
   );
 }
 
-// 문서/표 공통 MERGE 로직 — provenance 필드명(provField)과 파라미터명(provParam)만 다르다.
+// 표 적재 전용(WD-1832) — 검수로 정정한 속성값이 표 값으로 되돌아가지 않게, 속성 병합 앞에서 정정 값을 담고 뒤에서 되돌린다.
+// 한 질의 안에서 끝낸다: 따로 읽고 쓰면 그 사이에 검수 승인이 끼어 정정값을 덮을 수 있다.
+// 한 질의여도 안전한 것은 앞의 SET(n.type 등)이 노드 쓰기 락을 먼저 잡아, kept 를 읽은 뒤 커밋까지 다른 정정이 끼지 못하기 때문이다.
+const KEEP_CORRECTED =
+  `WITH n, e, [p IN ${safeStringListCypher('n', 'correctedProperties')} WHERE n[p] IS NOT NULL | [p, n[p]]] AS kept`;
+const RESTORE_CORRECTED = 'FOREACH (kv IN kept | SET n[kv[0]] = kv[1])';
+
+// 문서/표 공통 MERGE 로직 — provenance 필드명(provField)과 파라미터명(provParam)이 다르고,
+// 표 적재만 검수로 정정한 속성을 지킨다(WD-1832). 문서 적재는 last-write-wins 그대로이고, 덮은 속성의 정정 표시만 지운다.
 // provField/provParam은 호출측(loadGraph/loadTableGraph)이 고정 리터럴로만 넘기는 코드 상수
 // (사용자 입력 아님)이라 Cypher 문자열에 안전하게 보간한다.
 async function mergeGraph(
@@ -56,19 +65,24 @@ async function mergeGraph(
     // 온톨로지마다 독립적으로 매겨지는 숫자라, 어느 온톨로지의 버전인지 함께 남기지 않으면
     // "구버전" 판정 자체가 불가능하다(#678). INTEGER 바인딩 근거는 ontologyIdParam 참고(#308).
     const ontologyIdInt = ontologyIdParam(ontologyId);
+    // WD-1832: 표 적재는 정정 값을 담았다가 되돌리고, 문서 적재는 값을 덮으면서 정정 표시를 지운다.
+    const isTable = provField === 'sourceDatasetIds';
+    const beforeProps = isTable ? KEEP_CORRECTED : releaseOverwrittenCypher('n', 'e.properties');
+    const afterProps = isTable ? RESTORE_CORRECTED : '';
     // WD-1668: name 은 공백을 접은 alias 로 ON CREATE 때만 쓰고(처음 이름을 지킴), 같은 key 의 다른 표기는 aliases 에 한 번만 모은다.
-    await session.run(
+    const nodeCypher =
       `UNWIND $entities AS e
        MERGE (n:Entity {key: e.key})
        ON CREATE SET n.name = e.alias
        SET n.type = e.type, n.schemaVersion = $schemaVersion, n.ontologyId = $ontologyId
        SET ${appendAliasCypher('n', 'e.alias', 'e.name')}
+       ${beforeProps}
        SET n += coalesce(e.properties, {})
+       ${afterProps}
        SET n.${provField} =
          CASE WHEN $${provParam} IN coalesce(n.${provField}, [])
-              THEN n.${provField} ELSE coalesce(n.${provField}, []) + $${provParam} END`,
-      { entities, [provParam]: provValue, schemaVersion: schemaVersionInt, ontologyId: ontologyIdInt },
-    );
+              THEN n.${provField} ELSE coalesce(n.${provField}, []) + $${provParam} END
+       RETURN sum(CASE WHEN n.key IS NULL THEN 1 ELSE 0 END) AS gone`;
     // 관계 MERGE — (subjectKey)-[:REL {type}]->(objectKey). provenance(provField) 동일 누적.
     // 양 끝점에 ontologyId 술어를 건다: 이 배치에 함께 실린 노드는 바로 위에서 이 온톨로지로 스탬프됐으니
     // 무해하고, **배치에 없는 키**(다른 온톨로지의 기존 노드)로 엣지를 긋는 것만 막힌다. 그렇게 생긴
@@ -80,7 +94,7 @@ async function mergeGraph(
     const relsParam = graph.relations.map((r) => ({
       ...r, relationId: r.relationId !== undefined ? neo4j.int(r.relationId) : null,
     }));
-    const relResult = await session.run(
+    const relCypher =
       `UNWIND $rels AS r
        MATCH (a:Entity {key: r.subjectKey}), (b:Entity {key: r.objectKey})
        WHERE a.ontologyId = $ontologyId AND b.ontologyId = $ontologyId
@@ -90,9 +104,15 @@ async function mergeGraph(
        SET x.${provField} =
          CASE WHEN $${provParam} IN coalesce(x.${provField}, [])
               THEN x.${provField} ELSE coalesce(x.${provField}, []) + $${provParam} END
-       RETURN count(x) AS merged`,
-      { rels: relsParam, [provParam]: provValue, schemaVersion: schemaVersionInt, ontologyId: ontologyIdInt },
-    );
+       RETURN count(x) AS merged`;
+    // 노드와 관계를 한 트랜잭션에 쓴다(WD-1832) — 따로 커밋하면 그 사이에 승인된 병합이 방금 쓴 노드를 지워 관계가 끝점을 못 찾고
+    // 조용히 빠진다. 기다리던 노드가 지워졌으면(gone) 쓴 것이 사라졌으므로 처음부터 다시 한다.
+    const common = { [provParam]: provValue, schemaVersion: schemaVersionInt, ontologyId: ontologyIdInt };
+    const relResult = await writeGraph(session, async (tx) => {
+      const nodeResult = await tx.run(nodeCypher, { entities, ...common });
+      if (affectedCount(nodeResult, 'gone') > 0) throw new WriteTargetGoneError('적재하던 노드가 다른 그래프 쓰기로 지워졌습니다.');
+      return tx.run(relCypher, { rels: relsParam, ...common });
+    });
     // 요청한 건수가 아니라 **실제로 MERGE 된 건수**를 돌려준다. 끝점이 없거나(적재 순서) 다른
     // 온톨로지 소속이면 위 MATCH 가 그 행을 버리는데, 예전처럼 graph.relations.length 를 그대로
     // 보고하면 적재 요약이 "다 들어갔다"고 거짓말한다 — #310 이 다른 모든 변형 경로에서 막은
@@ -101,7 +121,7 @@ async function mergeGraph(
   } finally { await session.close(); }
 }
 
-// 문서 청크 → 그래프 적재(provenance=sourceChunkIds). 방출 Cypher·파라미터는 리팩터 전과 동일.
+// 문서 청크 → 그래프 적재(provenance=sourceChunkIds).
 export async function loadGraph(
   graph: ResolvedGraph, sourceChunkId: number, schemaVersion: number, ontologyId: VerifiedOntologyId,
 ): Promise<{ nodes: number; relations: number }> {

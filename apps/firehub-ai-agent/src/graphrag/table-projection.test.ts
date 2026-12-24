@@ -2,9 +2,10 @@
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { rowToGraph, projectTableDataset } from './table-projection.js';
-import type { MappingSpec } from './table-projection.js';
+import type { DatasetMapping, MappingSpec } from './table-projection.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 import { entityKey } from './resolver.js';
+import { edgeIdsOf, type CleanupCounts, type StaleItems, type WrittenItems } from './table-cleanup.js';
 
 // CORE_ONTOLOGY에 존재하는 타입/속성/트리플로 매핑 구성(Incident.피해액 number, Incident-OCCURRED_AT->Building).
 const mapping: MappingSpec = {
@@ -213,6 +214,214 @@ describe('projectTableDataset 긴 이름 건너뛰기(WD-1726)', () => {
       load: vi.fn().mockRejectedValue(boom),
     };
     await expect(projectTableDataset(deps, 908, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping)).rejects.toBe(boom);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('projectTableDataset 사라진 것 정리(WD-1832)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  type Row = Record<string, unknown>;
+  const NO_COUNTS = { nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 };
+  const COUNTS: CleanupCounts = { nodesDeleted: 1, nodesDetached: 2, nodesKept: 5, edgesDeleted: 3, edgesDetached: 4 };
+  const STALE: StaleItems = { nodes: [{ key: '1:zztest_옛것', aliases: [] }], edges: [] };
+  const incidentKey = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), name);
+  const buildingKey = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Building'), name);
+  // id 순 행 n 개.
+  const makeRows = (n: number): Row[] => Array.from({ length: n }, (_, i) => ({ id: i + 1, inc: `사건${i + 1}`, bld: '건물' }));
+
+  // api 처럼 지금의 행 배열을 id 순 OFFSET 으로 잘라 준다. afterRead 는 n 번째(1부터) 조회 직후 표를 바꾼다.
+  function table(initial: Row[], afterRead: Record<number, (rows: Row[]) => Row[]> = {}) {
+    let rows = initial;
+    let reads = 0;
+    return vi.fn(async (_id: number, page: number, size: number) => {
+      const result = { rows: rows.slice(page * size, (page + 1) * size), totalPages: Math.ceil(rows.length / size) };
+      reads += 1;
+      rows = afterRead[reads]?.(rows) ?? rows;
+      return result;
+    });
+  }
+
+  // 정리 의존성까지 갖춘 deps.
+  function depsWith(fetchRows: ReturnType<typeof table>, stale: StaleItems = STALE) {
+    return {
+      fetchRows,
+      load: vi.fn().mockResolvedValue({ nodes: 0, relations: 0 }),
+      cleanup: {
+        findStale: vi.fn(async (_written: WrittenItems) => stale),
+        removeStale: vi.fn(async (_stale: StaleItems) => COUNTS),
+        readMapping: vi.fn(async (): Promise<DatasetMapping | null> => ({ spec: mapping, status: 'active', ontologyId: 5 })),
+      },
+    };
+  }
+  const project = (deps: Parameters<typeof projectTableDataset>[0]) =>
+    projectTableDataset(deps, 910, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
+
+  it('후보가 없으면 표를 한 번만 읽고 removeStale 을 부르지 않는다', async () => {
+    const deps = depsWith(table(makeRows(2)), { nodes: [], edges: [] });
+    const summary = await project(deps);
+    expect(deps.fetchRows).toHaveBeenCalledTimes(1);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual(NO_COUNTS);
+  });
+
+  it('후보가 있고 두 읽기가 같으면 후보 그대로 한 번 지우고 수를 요약에 싣는다', async () => {
+    const onPageProjected = vi.fn();
+    const deps = { ...depsWith(table(makeRows(250))), onPageProjected };
+    const summary = await project(deps);
+    expect(deps.fetchRows).toHaveBeenCalledTimes(4);
+    expect(deps.cleanup.removeStale).toHaveBeenCalledTimes(1);
+    expect(deps.cleanup.removeStale).toHaveBeenCalledWith(STALE);
+    expect(summary.cleanup).toEqual(COUNTS);
+    // 확인용 두 번째 읽기는 투영한 행으로 세지 않는다.
+    expect(onPageProjected.mock.calls).toEqual([[200], [50]]);
+    expect(deps.load).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['앞 행 하나가 지워져 201번째 행을 건너뜀', (rows: Row[]) => rows.slice(1)],
+    ['하나 지우고 하나 더해 총수가 같음', (rows: Row[]) => [...rows.slice(1), { id: 251, inc: '새 사건', bld: '건물' }]],
+    ['표 전체 교체로 id 가 1부터 다시 매겨짐', (rows: Row[]) => rows.slice(1).map((r, i) => ({ ...r, id: i + 1 }))],
+  ])('읽는 도중 %s: 지우지 않고 rows_changed', async (_name, change) => {
+    const deps = depsWith(table(makeRows(250), { 1: change }));
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, skipped: 'rows_changed' });
+  });
+
+  it.each(['fetchRows', 'load'])('둘째 쪽 %s 가 던지면 정리하지 않고 원래 오류를 던진다', async (failing) => {
+    const boom = new Error('boom');
+    const deps = depsWith(table(makeRows(250)));
+    if (failing === 'load') deps.load.mockResolvedValueOnce({ nodes: 0, relations: 0 }).mockRejectedValueOnce(boom);
+    else {
+      const read = deps.fetchRows.getMockImplementation()!;
+      deps.fetchRows.mockImplementation(async (id, page, size) => {
+        if (page === 1) throw boom;
+        return read(id, page, size);
+      });
+    }
+    await expect(project(deps)).rejects.toBe(boom);
+    expect(deps.cleanup.findStale).not.toHaveBeenCalled();
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+  });
+
+  it('행이 0개면 쓴 것이 없는 채로 후보를 찾는다', async () => {
+    const deps = depsWith(table([]));
+    const summary = await project(deps);
+    expect(deps.cleanup.findStale).toHaveBeenCalledWith({ nodeKeys: new Set(), edgeIds: new Set() });
+    expect(summary.cleanup).toEqual(COUNTS);
+  });
+
+  it('긴 이름으로 건너뛴 노드·간선도 쓴 것으로 쳐서 예전에 적재한 것을 지우지 않는다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const long = '가'.repeat(501);
+    const deps = depsWith(table([{ id: 1, inc: 'A', bld: long }]));
+    await project(deps);
+    const written = deps.cleanup.findStale.mock.calls[0][0];
+    expect(written.nodeKeys).toContain(buildingKey(long));
+    expect(written.edgeIds).toContain(
+      edgeIdsOf({ subjectKey: incidentKey('A'), type: 'OCCURRED_AT', objectKey: buildingKey(long) })[0],
+    );
+  });
+
+  it('병합된 이름은 존치 key 로 적재하고, 중복 없이 센다', async () => {
+    const redirects = new Map([[incidentKey('옛이름'), incidentKey('존치이름')]]);
+    const rows = [{ id: 1, inc: '옛이름', bld: 'X' }, { id: 2, inc: '존치이름', bld: 'X' }];
+    const deps = { ...depsWith(table(rows)), loadRedirects: vi.fn(async () => redirects) };
+    const summary = await project(deps);
+    const graph = deps.load.mock.calls[0][0];
+    expect(graph.entities.map((e: { key: string }) => e.key)).not.toContain(incidentKey('옛이름'));
+    expect(summary).toMatchObject({ nodeCount: 2, edgeCount: 1 });
+  });
+
+  // 투영과 확인 읽기는 오래 걸린다 — 그동안 승인된 병합의 존치 노드는 표에 남은 행이 옮겨 간 곳이라 지우면 안 된다.
+  it('투영을 시작한 뒤 병합이 승인되면 존치 노드·간선을 후보에서 뺀다', async () => {
+    const keeper = incidentKey('A 존치');
+    const keeperEdge = {
+      subjectKey: keeper, type: 'OCCURRED_AT', objectKey: buildingKey('X'), subjectAliases: [], objectAliases: [],
+    };
+    const loadRedirects = vi.fn()
+      .mockResolvedValueOnce(new Map())
+      .mockResolvedValue(new Map([[incidentKey('A'), keeper]]));
+    const stale: StaleItems = { nodes: [{ key: keeper, aliases: [] }, ...STALE.nodes], edges: [keeperEdge] };
+    const deps = { ...depsWith(table([{ id: 1, inc: 'A', bld: 'X' }]), stale), loadRedirects };
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).toHaveBeenCalledWith(STALE);
+    expect(summary.cleanup).toEqual(COUNTS);
+  });
+
+  // 삭제 직전에 매핑을 다시 읽는다 — 옛 매핑 기준의 「쓰지 않은 것」으로 지우면 안 된다.
+  const current: DatasetMapping = { spec: mapping, status: 'active', ontologyId: 5 };
+
+  it.each<[string, DatasetMapping | null]>([
+    ['매핑 spec 이 바뀜', { ...current, spec: { ...mapping, relations: [] } }],
+    ['이름 칸이 바뀜', { ...current, spec: { ...mapping, entities: [{ ...mapping.entities[0], nameColumn: 'inc2' }, mapping.entities[1]] } }],
+    ['매핑이 삭제됨', null],
+    ['매핑이 비활성이 됨', { ...current, status: 'draft' }],
+    ['다른 온톨로지로 바뀜', { ...current, ontologyId: 6 }],
+  ])('투영 도중 %s: 지우지 않고 mapping_changed', async (_name, latest) => {
+    const deps = depsWith(table(makeRows(2)));
+    deps.cleanup.readMapping.mockResolvedValue(latest);
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, skipped: 'mapping_changed' });
+  });
+
+  // 이름 칸을 rename 하면 모든 행에서 이름이 비어 두 읽기가 같다 — 행 비교로는 잡히지 않는 경우다.
+  it('이름 칸 rename 으로 모든 행의 이름이 비어 두 읽기가 같아도 지우지 않는다', async () => {
+    const renamed = [{ id: 1, inc2: '사건1', bld2: '건물' }];
+    const deps = depsWith(table(renamed));
+    deps.cleanup.readMapping.mockResolvedValue({
+      ...current,
+      spec: { ...mapping, entities: mapping.entities.map((e) => ({ ...e, nameColumn: `${e.nameColumn}2` })) },
+    });
+    const summary = await project(deps);
+    expect(deps.fetchRows).toHaveBeenCalledTimes(2);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, skipped: 'mapping_changed' });
+  });
+
+  it('매핑이 그대로면(키 순서만 달라도) 지운다', async () => {
+    const reordered: MappingSpec = {
+      relations: mapping.relations.map((r) => ({ objectRef: r.objectRef, relation: r.relation, subjectRef: r.subjectRef })),
+      entities: mapping.entities.map((e) => ({ properties: e.properties, nameColumn: e.nameColumn, entityType: e.entityType })),
+    };
+    const deps = depsWith(table(makeRows(2)));
+    deps.cleanup.readMapping.mockResolvedValue({ ...current, spec: reordered });
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).toHaveBeenCalledWith(STALE);
+    expect(summary.cleanup).toEqual(COUNTS);
+  });
+
+  it.each(['readMapping', '확인 읽기'])('%s 가 던지면 failed 이고 지우지 않는다', async (failing) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const deps = depsWith(table(makeRows(2)));
+    if (failing === 'readMapping') deps.cleanup.readMapping.mockRejectedValue(new Error('api down'));
+    else {
+      const read = deps.fetchRows.getMockImplementation()!;
+      deps.fetchRows.mockImplementationOnce(read).mockRejectedValueOnce(new Error('api down'));
+    }
+    const summary = await project(deps);
+    expect(deps.fetchRows).toHaveBeenCalledTimes(2);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, failed: true });
+  });
+
+  it.each([undefined, null, -1, 1.5, '2', NaN])('totalPages 가 %s 면 던지고 정리하지 않는다', async (bad) => {
+    const deps = depsWith(table(makeRows(2)));
+    deps.fetchRows.mockImplementation(async () => ({ rows: makeRows(2), totalPages: bad as number }));
+    await expect(project(deps)).rejects.toThrow('전체 쪽 수');
+    expect(deps.cleanup.findStale).not.toHaveBeenCalled();
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+  });
+
+  it('removeStale 이 던지면 failed 로 표시하고 투영 요약은 돌려준다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const deps = depsWith(table(makeRows(2)));
+    deps.cleanup.removeStale.mockRejectedValueOnce(new Error('neo4j down'));
+    const summary = await project(deps);
+    expect(summary.rowCount).toBe(2);
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, failed: true });
     expect(warn).toHaveBeenCalledTimes(1);
   });
 });

@@ -15,8 +15,8 @@ import {
 // 순서 회귀(#302)를 잡는 것이 핵심이므로 각 그룹은 "blank가 먼저"를 명시적으로 검증한다.
 
 describe('constants', () => {
-  it('예약어 집합은 Neo4j 노드 정체성 필드 5개와 aliases(WD-1668)다', () => {
-    expect(RESERVED_PROPERTY_NAMES).toEqual(new Set(['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases']));
+  it('예약어 집합은 Neo4j 노드 정체성 필드 5개와 aliases(WD-1668)·correctedProperties(WD-1832)다', () => {
+    expect(RESERVED_PROPERTY_NAMES).toEqual(new Set(['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases', 'correctedProperties']));
   });
 
   it('DATA_TYPES/RESOLUTIONS는 백엔드 OntologyRules와 동일한 허용값이다', () => {

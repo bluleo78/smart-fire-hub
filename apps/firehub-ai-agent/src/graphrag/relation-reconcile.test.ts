@@ -4,7 +4,9 @@ import neo4j from 'neo4j-driver';
 
 const run = vi.fn();
 const close = vi.fn();
-vi.mock('./neo4j-client.js', () => ({ getSession: () => ({ run, close }) }));
+vi.mock('./neo4j-client.js', () => ({ getSession: () => ({
+  run, executeWrite: (work: (tx: unknown) => unknown) => work({ run }), close,
+}) }));
 
 // 묶음 실패는 console.warn 으로 남긴다 — 테스트 출력을 어지럽히지 않게 막고, 남기는지도 확인한다.
 const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

@@ -78,6 +78,7 @@ describe('structuredQuery', () => {
                 type: 'Incident',
                 name: '2024 서울 창고 화재',
                 sourceChunkIds: [1, 2],
+                correctedProperties: ['피해액'], // WD-1832: 내부 표시라 결과에 나오면 안 된다.
                 피해액: neo4j.int(120_000_000),
               },
               sourceChunkIds: [1, 2],
