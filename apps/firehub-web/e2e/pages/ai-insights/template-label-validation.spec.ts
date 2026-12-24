@@ -35,8 +35,10 @@ test.describe('리포트 양식 저장 — 섹션 라벨·타입 검증 (WD-1625
     await page.goto('/ai-insights/templates/100');
     await expect(page.getByRole('heading', { name: '라벨 검증 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
-    // 섹션 행을 고르면 속성 편집기에 Label 칸이 열린다
-    await page.getByText('요약', { exact: true }).first().click();
+    // 섹션 행을 고르면 속성 편집기에 Label 칸이 열린다.
+    // 「편집」은 전환(startTransition)으로 늦게 그려져 읽기 화면의 미리보기에도 같은 글자가 잠시 남는다 —
+    // 글자로 찾으면 그 미리보기를 누르게 되므로(WD-1890) 편집 화면에만 있는 행(버튼 역할)으로 찾는다.
+    await page.getByRole('button', { name: '요약', exact: true }).click();
 
     const labelInput = page.getByLabel('Label', { exact: true });
     await expect(labelInput).toHaveValue('요약');
