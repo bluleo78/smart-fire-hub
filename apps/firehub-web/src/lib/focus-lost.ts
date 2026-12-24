@@ -47,6 +47,19 @@ export function focusMainContent(main: HTMLElement, options?: FocusOptions): voi
 }
 
 /**
+ * 문서 안 이동(# 링크)의 대상에 초점을 준다 — 다음 Tab 이 링크가 아니라 옮겨 간 자리에서 이어지게(WD-1775·WD-1874).
+ * 링크·버튼처럼 스스로 초점을 받는 대상에 tabindex=-1 을 달면 Tab 순서에서 빠진다 — 초점이 가지 않은 대상에만 단다.
+ * 리포트 iframe 안의 요소도 받으므로 그 요소의 문서로 판정한다.
+ */
+export function focusAnchorTarget(target: HTMLElement): void {
+  target.focus({ preventScroll: true });
+  if (target.ownerDocument.activeElement !== target && !target.hasAttribute('tabindex')) {
+    target.setAttribute('tabindex', '-1');
+    target.focus({ preventScroll: true });
+  }
+}
+
+/**
  * 포커스를 잃은 동안에만 selector 대상으로 포커스를 옮긴다 (WD-1044, WD-1051).
  *
  * 무엇: 다음 프레임부터 deadlineMs 까지 매 프레임 대상을 다시 찾아 focus() 하고, 붙으면 멈춘다.

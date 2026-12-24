@@ -1,11 +1,12 @@
 import { File as FileIcon, Image, Paperclip, Send, StopCircle, X } from 'lucide-react';
 import type { ClipboardEvent, DragEvent, KeyboardEvent, RefObject } from 'react';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 
 import { MAX_CHAT_MESSAGE_LENGTH, messageTooLongHint } from '../../lib/ai-chat-limits';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
+import { type ChatInputStore, createChatInputStore, type PendingFile } from './chat-input-store';
 
 const ACCEPT_ATTR = 'image/*,.pdf,.txt,.md,.json,.xml,.yaml,.yml,.csv,.xlsx,.docx';
 
@@ -43,13 +44,9 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
-interface PendingFile {
-  file: File;
-  previewUrl?: string;
-  category: 'IMAGE' | 'PDF' | 'TEXT' | 'DATA' | 'DOCUMENT';
-}
-
 interface ChatInputProps {
+  /** 보내지 않은 글·첨부를 둘 보관소(WD-1874). 입력창이 새로 마운트돼도 이어진다. 미지정이면 이 입력창과 함께 사라진다. */
+  draftStore?: ChatInputStore;
   /** 보냈는지 돌려주면(false = 보내지 못함) 입력창이 글·첨부를 되돌려 준다 (WD-1004) */
   onSend: (message: string, files?: File[]) => Promise<boolean> | void;
   onStop?: () => void;
@@ -70,6 +67,7 @@ interface ChatInputProps {
 }
 
 export function ChatInput({
+  draftStore,
   onSend,
   onStop,
   isStreaming = false,
@@ -82,8 +80,12 @@ export function ChatInput({
   restoreDraft,
   onRestoreDraftConsumed,
 }: ChatInputProps) {
-  const [message, setMessage] = useState('');
-  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [ownStore] = useState(createChatInputStore);
+  const store = draftStore ?? ownStore;
+  const { message, files: pendingFiles } = useSyncExternalStore(store.subscribe, store.read);
+  const setMessage = (next: string) => store.update(d => ({ ...d, message: next }));
+  const setPendingFiles = (change: (files: PendingFile[]) => PendingFile[]) =>
+    store.update(d => ({ ...d, files: change(d.files) }));
   const [isDragging, setIsDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -99,10 +101,9 @@ export function ChatInput({
     }
     if (appliedDraftRef.current === restoreDraft) return;
     appliedDraftRef.current = restoreDraft;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 제공자의 일회성 되돌림 값을 입력창 상태로 옮기는 것이라 effect 가 맞다
-    setMessage(cur => (cur.trim() === '' ? restoreDraft : `${cur}\n${restoreDraft}`));
+    store.update(d => ({ ...d, message: d.message.trim() === '' ? restoreDraft : `${d.message}\n${restoreDraft}` }));
     onRestoreDraftConsumed?.();
-  }, [restoreDraft, onRestoreDraftConsumed]);
+  }, [restoreDraft, onRestoreDraftConsumed, store]);
 
   // 입력창 높이 맞춤(WD-1050) — message 가 바뀐 직후(DOM 갱신 뒤)마다 잰다. 타이핑·되돌린 글 반영(입력 이벤트 없음)·전송 뒤 비움을 모두 덮는다.
   useLayoutEffect(() => {
@@ -176,19 +177,13 @@ export function ChatInput({
     if (result) {
       void result.then(sent => {
         if (sent) return;
-        setMessage(cur => (cur === '' ? trimmed : cur));
-        if (sentFiles.length > 0) {
-          setPendingFiles(cur => {
-            if (cur.length > 0) return cur;
-            const restored: PendingFile[] = [];
-            for (const file of sentFiles) {
-              const category = getCategory(file.type);
-              if (!category) continue;
-              restored.push({ file, category, previewUrl: category === 'IMAGE' ? URL.createObjectURL(file) : undefined });
-            }
-            return restored;
-          });
-        }
+        store.update(d => ({
+          message: d.message === '' ? trimmed : d.message,
+          files:
+            d.files.length > 0
+              ? d.files
+              : pendingFiles.map(f => (f.previewUrl ? { ...f, previewUrl: URL.createObjectURL(f.file) } : f)),
+        }));
       });
     }
     if (textareaRef.current) textareaRef.current.style.height = 'auto';

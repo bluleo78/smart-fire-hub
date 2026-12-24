@@ -22,7 +22,7 @@ import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { ProactiveMessage } from './ProactiveMessage';
 
 // 리포트 창이 「실행 상세 보기」에서 AI 모드를 읽는다(WD-1841) — 이 시험은 AIProvider 없이 띄운다
-vi.mock('./AIProvider', () => ({ useAI: () => ({ isOpen: true, mode: 'side', setMode: vi.fn(), closeAI: vi.fn() }) }));
+vi.mock('./AIProvider', () => ({ useAI: () => ({ isOpen: true, mode: 'side', revealPage: vi.fn() }) }));
 
 function message(content: Record<string, unknown>): ProactiveMessageType {
   return {

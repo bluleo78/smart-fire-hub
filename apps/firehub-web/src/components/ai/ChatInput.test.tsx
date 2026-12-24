@@ -6,7 +6,7 @@
  * 패널 열림 여부(focusOnOpen)가 false→true 로 바뀔 때 입력창에 포커스하는 동작을 검증한다.
  * 스트리밍 SSE 를 E2E 로 붙잡아 두기 어려워 disabled→enabled 전환·가드는 여기서 다룬다.
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { RefObject } from 'react';
 import { StrictMode } from 'react';
 import { toast } from 'sonner';
@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MAX_CHAT_MESSAGE_LENGTH } from '../../lib/ai-chat-limits';
 import { MAIN_CONTENT_ID } from '../../lib/focus-lost';
+import { createChatInputStore } from './chat-input-store';
 import { ChatInput } from './ChatInput';
 
 /** 실제 AIChatPanel 처럼 data-ai-chat-panel 경계 안에 ChatInput 을 둔다 */
@@ -340,6 +341,11 @@ describe('ChatInput restoreDraft (WD-1029)', () => {
   });
 });
 
+const attach = (container: HTMLElement, file: File) => {
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [file] } });
+};
+
 /**
  * 첨부 파일 사이즈 제한(옮긴 E2E: e2e/pages/ai-chat-file-limits.spec.ts, WD-1440).
  * 파일 크기 검증은 클라이언트 로직이라 ChatInput 에 File 을 직접 넣어 시험한다 — 홈 화면에서 첨부 pill 이 뜨는 대표 흐름(7MB 이미지)은 E2E 에 남는다.
@@ -348,11 +354,6 @@ describe('ChatInput 첨부 사이즈 제한 (WD-1440)', () => {
   /** n 바이트짜리 File — 실제 바이트를 채워 file.size 가 진짜 값이다 */
   const bigFile = (name: string, type: string, mb: number) =>
     new File([new Uint8Array(mb * 1024 * 1024)], name, { type });
-
-  const attach = (container: HTMLElement, file: File) => {
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(input, { target: { files: [file] } });
-  };
 
   beforeEach(() => {
     stubObjectUrl();
@@ -378,5 +379,70 @@ describe('ChatInput 첨부 사이즈 제한 (WD-1440)', () => {
     attach(container, bigFile(name, type, mb));
     expect(await screen.findByText(name)).toBeInTheDocument();
     expect(error).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatInput 보내지 않은 입력 보관 (WD-1874)', () => {
+  const image = () => new File(['a'], 'a.png', { type: 'image/png' });
+  beforeEach(() => {
+    stubObjectUrl();
+  });
+
+  /** 글·첨부를 보낸 직후 입력창이 사라진다. 돌려주는 함수로 전송을 실패시킨다 */
+  function sendThenUnmount(store: ReturnType<typeof createChatInputStore>) {
+    let resolve!: (sent: boolean) => void;
+    const view = render(<ChatInput onSend={() => new Promise<boolean>(r => { resolve = r; })} draftStore={store} />);
+    fireEvent.change(textarea(), { target: { value: '보낸 글' } });
+    attach(view.container, image());
+    fireEvent.keyDown(textarea(), { key: 'Enter' });
+    view.unmount();
+    return async () => { await act(async () => resolve(false)); };
+  }
+
+  it('보낸 뒤 입력창이 사라지고 전송이 실패하면, 다시 열 때 글과 첨부가 보인다', async () => {
+    const store = createChatInputStore();
+    const fail = sendThenUnmount(store);
+    await fail();
+
+    render(<ChatInput onSend={vi.fn()} draftStore={store} />);
+    expect(textarea()).toHaveValue('보낸 글');
+    expect(screen.getByText('a.png')).toBeInTheDocument();
+  });
+
+  it('보낸 뒤 다른 입력창이 떠 있을 때 전송이 실패하면, 그 입력창이 글과 첨부를 받는다', async () => {
+    const store = createChatInputStore();
+    const fail = sendThenUnmount(store);
+    render(<ChatInput onSend={vi.fn()} draftStore={store} />);
+    expect(textarea()).toHaveValue('');
+    await fail();
+
+    expect(textarea()).toHaveValue('보낸 글');
+    expect(screen.getByText('a.png')).toBeInTheDocument();
+  });
+
+  it('언마운트 뒤 같은 저장소로 다시 마운트하면 글과 첨부가 남는다', async () => {
+    const store = createChatInputStore();
+    const first = render(<ChatInput onSend={vi.fn()} draftStore={store} />);
+    fireEvent.change(textarea(), { target: { value: '쓰던 글' } });
+    attach(first.container, image());
+    expect(await screen.findByText('a.png')).toBeInTheDocument();
+    first.unmount();
+
+    render(<ChatInput onSend={vi.fn()} draftStore={store} />);
+    expect(textarea()).toHaveValue('쓰던 글');
+    expect(screen.getByText('a.png')).toBeInTheDocument();
+  });
+
+  it('보낸 뒤 다시 마운트하면 비어 있다', () => {
+    const store = createChatInputStore();
+    const first = render(<ChatInput onSend={vi.fn()} draftStore={store} />);
+    fireEvent.change(textarea(), { target: { value: '안녕' } });
+    attach(first.container, image());
+    fireEvent.keyDown(textarea(), { key: 'Enter' });
+    first.unmount();
+
+    render(<ChatInput onSend={vi.fn()} draftStore={store} />);
+    expect(textarea()).toHaveValue('');
+    expect(screen.queryByText('a.png')).not.toBeInTheDocument();
   });
 });

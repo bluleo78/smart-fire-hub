@@ -28,6 +28,7 @@ import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Switch } from '../ui/switch';
 import { normalizeChartRows } from './chart-numeric-rows';
+import { useAppLinkClick } from './useAppLinkClick';
 
 SyntaxHighlighter.registerLanguage('sql', sql);
 
@@ -81,6 +82,7 @@ interface SaveDialogProps {
 }
 
 function SaveDialog({ open, onOpenChange, sql, chartType, config }: SaveDialogProps) {
+  const openInApp = useAppLinkClick();
   const [chartName, setChartName] = useState('');
   const [description, setDescription] = useState('');
   const [isShared, setIsShared] = useState(false);
@@ -130,7 +132,8 @@ function SaveDialog({ open, onOpenChange, sql, chartType, config }: SaveDialogPr
       });
       toast.success('차트가 저장되었습니다.', {
         description: (
-          <a href="/analytics/charts" className="underline text-primary">
+          // 알림은 AIProvider 밖에서 그려지고 위젯보다 오래 남을 수 있어, 여기서 만든 처리기를 넘긴다(WD-1874)
+          <a href="/analytics/charts" onClick={openInApp('/analytics/charts')} className="underline text-primary">
             Analytics에서 확인하기
           </a>
         ),

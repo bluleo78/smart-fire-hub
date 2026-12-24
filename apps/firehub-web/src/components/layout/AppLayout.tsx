@@ -272,7 +272,7 @@ function AppLayoutInner() {
   // 실제 스크롤 컨테이너는 window가 아니라 이 <main>이라 라우터/브라우저의 기본 스크롤 복원이
   // 전혀 걸리지 않는다 — 직접 리셋·복원해야 이전 페이지의 스크롤 위치가 이월되지 않는다.
   const mainRef = useRef<HTMLElement>(null);
-  const { isOpen: aiOpen, mode: aiMode, setMode: setAIMode, openFocusOriginRef: aiOpenFocusOriginRef } = useAI();
+  const { isOpen: aiOpen, mode: aiMode, setMode: setAIMode, revealPage, openFocusOriginRef: aiOpenFocusOriginRef } = useAI();
   const showFullscreen = aiOpen && aiMode === 'fullscreen';
   const showNative = aiOpen && aiMode === 'native';
   // 본문(main)이 보이는지 — AI native·전체 화면 모드에서는 그 화면이 본문 자리를 대신하고, 본문은 지우지 않고 숨긴다(WD-1786).
@@ -280,12 +280,10 @@ function AppLayoutInner() {
   const showMain = !showNative && !showFullscreen;
   // 숨은 동안에는 스크롤 위치를 기록·복원하지 않는다(WD-1786)
   useScrollRestoration(mainRef, !showMain);
-  // 본문이 숨은 동안 이탈 확인에서 「이탈」을 확정하면 사이드로 바꿔 새 화면을 보인다(WD-1786) — 확인 창을 띄운 때·「취소」에는 그대로다.
+  // 이탈 확인에서 「이탈」을 확정하면 AI 가 새 화면을 가리지 않게 비킨다(WD-1786·WD-1874) — 확인 창을 띄운 때·「취소」에는 그대로다.
+  // 가리는지(모드·화면 폭)는 revealPage 가 판단한다: 전체 화면·네이티브는 사이드로, 좁은 화면은 닫고, 데스크톱 사이드는 그대로.
   // 확정 알림은 확인 창의 이동(setTimeout 0)보다 먼저 와서, 새 화면은 보이는 본문에서 맨 위로 시작한다.
-  useEffect(() => {
-    if (showMain) return;
-    return subscribeLeaveConfirmed(() => setAIMode('side'));
-  }, [showMain, setAIMode]);
+  useEffect(() => subscribeLeaveConfirmed(revealPage), [revealPage]);
   // 화면 이동 뒤 포커스가 body 로 떨어지지 않게 새 화면 제목으로 옮긴다(WD-1542)
   useRouteChangeFocus(mainRef);
   // 사이드바 nav는 항목 18개가 856px인데 가시 영역은 614px이라 242px가 항상 잘려 있다.

@@ -74,7 +74,9 @@ export function MessageList({ messages, pendingUserMessage, streamingMessage, is
     streamingMessage?.content || streamingMessage?.toolCalls?.length ? streamingMessage : null;
 
   return (
-    <div ref={scrollContainerRef} className="h-full overflow-y-auto" onScroll={handleScroll}>
+    // relative: 각주 구역의 숨은 제목(sr-only, absolute)이 이 상자 안에 갇혀야 한다. 없으면 바깥 앱 틀이 그만큼 길어져
+    // 맨 아래로 스크롤하거나 각주를 누를 때 앱 화면 전체가 위로 밀린다(WD-1874)
+    <div ref={scrollContainerRef} className="relative h-full overflow-y-auto" onScroll={handleScroll}>
       <div className="space-y-3 p-3">
         {messages.map((message) => (
           <MessageBubble key={message.id} message={message} />

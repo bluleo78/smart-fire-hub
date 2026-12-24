@@ -3,9 +3,12 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { useAIChat } from '../../hooks/queries/useAIChat';
 import { useCanvasState } from '../../hooks/useCanvasState';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import type { LeaveAction } from '../../lib/unsaved-changes-guard-registry';
 import type { AIMessage, AIMode, CanvasLayout } from '../../types/ai';
 import { AILeaveDialog } from './AILeaveDialog';
+import { type ChatInputStore, createChatInputStore } from './chat-input-store';
+import { revealPageBehindAI } from './reveal-page';
 import { getWidget } from './widgets/WidgetRegistry';
 
 interface AIContextValue {
@@ -32,6 +35,11 @@ interface AIContextValue {
    * 전체 화면에서는 패널이 언마운트되므로 여기 두고, 돌아올 때 같은 폭으로 연다. 폭이 달라지면 본문 폭도 달라져 그래프를 다시 맞추게 된다.
    */
   sidePanelWidthRef: RefObject<number | null>;
+  /**
+   * 입력창의 보내지 않은 글·첨부(WD-1874). AI 가 닫히거나 모드가 바뀌면 입력창이 새로 마운트되므로 여기 둔다.
+   * 참조가 고정된 보관소라 글자를 쳐도 문맥 값이 바뀌지 않는다.
+   */
+  inputStore: ChatInputStore;
   /** 빠른 입력에서 보내지 못한 글(WD-1029) — 패널 입력창이 비어 있으면 채우고 비운다 */
   restoreDraft: string | null;
   setRestoreDraft: (draft: string | null) => void;
@@ -39,6 +47,8 @@ interface AIContextValue {
   closeAI: () => void;
   toggleAI: () => void;
   setMode: (mode: AIMode) => void;
+  /** 화면을 옮긴 뒤 AI 가 가리고 있으면 비킨다(WD-1874). 참조가 안 바뀌고, 부르는 순간의 열림·모드·폭을 본다. */
+  revealPage: () => void;
   sendMessage: (content: string, files?: File[]) => Promise<boolean>;
   /** 이력 로딩 중이면 그 대화에 묶어 보관했다가 로딩이 끝나면(같은 대화일 때만) 보낸다 — 「AI 에게 묻기」용 (WD-1004) */
   sendAfterHistoryLoaded: (content: string) => void;
@@ -82,6 +92,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
   // 또 lazy 패널의 Suspense 바깥이라 청크 도착 전 열림 커밋에서 바로 실행된다.
   const openFocusOriginRef = useRef<Element | null>(null);
   const sidePanelWidthRef = useRef<number | null>(null);
+  const [inputStore] = useState(createChatInputStore);
   useLayoutEffect(() => {
     if (isOpen) openFocusOriginRef.current = document.activeElement;
   }, [isOpen]);
@@ -201,6 +212,16 @@ export function AIProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // 알림 링크처럼 위젯이 사라지거나 모드가 바뀐 뒤에 눌릴 수 있어, 부르는 순간의 값을 ref 로 읽는다(WD-1874)
+  const isDesktop = useMediaQuery('(min-width: 1024px)', true);
+  const revealStateRef = useRef({ isOpen, mode, isDesktop });
+  useLayoutEffect(() => {
+    revealStateRef.current = { isOpen, mode, isDesktop };
+  }, [isOpen, mode, isDesktop]);
+  const revealPage = useCallback(() => {
+    revealPageBehindAI({ ...revealStateRef.current, setMode, closeAI });
+  }, [setMode, closeAI]);
+
   const startNewSession = useCallback(() => {
     canvas.resetCanvas();
     startNewSessionBase();
@@ -247,12 +268,14 @@ export function AIProvider({ children }: { children: ReactNode }) {
       compactionStartedAt,
       openFocusOriginRef,
       sidePanelWidthRef,
+      inputStore,
       restoreDraft,
       setRestoreDraft,
       openAI,
       closeAI,
       toggleAI,
       setMode,
+      revealPage,
       sendMessage,
       sendAfterHistoryLoaded,
       stopStreaming,
@@ -276,12 +299,14 @@ export function AIProvider({ children }: { children: ReactNode }) {
       contextTokens,
       isCompacting,
       compactionStartedAt,
+      inputStore,
       restoreDraft,
       setRestoreDraft,
       openAI,
       closeAI,
       toggleAI,
       setMode,
+      revealPage,
       sendMessage,
       sendAfterHistoryLoaded,
       stopStreaming,

@@ -22,6 +22,7 @@ export function AINativeMode() {
     stopStreaming,
     restoreDraft,
     setRestoreDraft,
+    inputStore,
   } = useAI();
 
   const [isExpanded, setIsExpanded] = useState(false);
@@ -120,6 +121,8 @@ export function AINativeMode() {
           onFocusCapture={handleExpand}
         >
           <ChatInput
+            // 쓰던 글·첨부는 AI 가 닫히거나 모드가 바뀌어도 남는다(WD-1874)
+            draftStore={inputStore}
             onSend={sendMessage}
             onStop={stopStreaming}
             isStreaming={isStreaming}

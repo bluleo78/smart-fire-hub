@@ -4,6 +4,7 @@
  * 왜: srcdoc 문서의 기준 주소는 바깥 앱 주소라, 외부·상대·SVG 링크와 `#` 목차까지 모두 iframe 자체를 옮겨
  * 리포트가 사라진다. target=_blank 는 sandbox 에 막혀 반응이 없다. sandbox 를 느슨하게 하지 않고 바깥 창이 대신 처리한다.
  */
+import { focusAnchorTarget } from '../../lib/focus-lost';
 
 /** 이름이 가리키는 요소 — id 가 먼저고 없으면 옛 앵커(a[name]) */
 function findNamed(doc: Document, name: string): HTMLElement | undefined {
@@ -34,13 +35,7 @@ function goToFragment(doc: Document, fragment: string, beforeScroll?: () => void
   }
   for (let d = target.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
   beforeScroll?.();
-  // 초점을 옮겨야 다음 Tab 이 목차가 아니라 옮겨 간 절에서 이어진다
-  target.focus({ preventScroll: true });
-  // 링크·버튼처럼 스스로 초점을 받는 대상에 tabindex=-1 을 달면 Tab 순서에서 빠진다 — 초점이 가지 않은 대상에만 단다
-  if (doc.activeElement !== target && !target.hasAttribute('tabindex')) {
-    target.setAttribute('tabindex', '-1');
-    target.focus({ preventScroll: true });
-  }
+  focusAnchorTarget(target);
   // scrollIntoView 는 같은 출처인 바깥 화면까지 스크롤한다 — 내용 높이 iframe(실행 상세)에서도 보인다
   target.scrollIntoView();
 }
