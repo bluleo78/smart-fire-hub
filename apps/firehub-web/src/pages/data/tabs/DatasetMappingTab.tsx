@@ -3,6 +3,7 @@ import { AlertTriangle } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { PendingButton } from '../../../components/PendingButton';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,6 +19,8 @@ import { Button } from '../../../components/ui/button';
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import {
+  bindingKey,
+  mappingKey,
   useActivateMapping,
   useBinding,
   useMapping,
@@ -26,7 +29,7 @@ import {
   useSaveMapping,
 } from '../../../hooks/queries/useMapping';
 import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
-import { handleApiError } from '../../../lib/api-error';
+import { extractApiError, handleApiError } from '../../../lib/api-error';
 import type { DraftEntity, DraftRelation } from '../../../lib/mapping-spec';
 import { countRelationsReferencing, entityLabel, nextDraftId, removeEntity, toSpec } from '../../../lib/mapping-spec';
 import type { EntityMappingFormData, RelationMappingFormData } from '../../../lib/validations/mapping';
@@ -54,7 +57,8 @@ interface DatasetMappingTabProps {
 
 /**
  * 표 데이터셋의 컬럼 → 온톨로지 매핑 편집 탭.
- * 상태는 (바인딩 여부 × 매핑 존재 여부)로 갈린다:
+ * 상태는 (불러옴 여부 × 바인딩 여부 × 매핑 존재 여부)로 갈린다:
+ *  0) 불러오지 못함 → 까닭과 「다시 시도」만 — 모르는 연결·매핑을 「없음」으로 보이거나 저장하지 않는다(WD-1845)
  *  1) 미바인딩 → 온톨로지 연결 카드만
  *  2) 바인딩 + 매핑 없음(404) → 빈 편집 상태 (에러 아님)
  *  3) 바인딩 + 매핑 있음 → draft/active 배지와 함께 편집
@@ -63,9 +67,11 @@ interface DatasetMappingTabProps {
 export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: DatasetMappingTabProps) {
   const {
     data: binding,
-    isLoading: bindingLoading,
     isError: bindingFailed,
     fetchStatus: bindingFetchStatus,
+    error: bindingError,
+    errorUpdateCount: bindingErrorCount,
+    refetch: refetchBinding,
   } = useBinding(datasetId);
   const ontologyId = binding?.ontologyId ?? null;
   const { data: ontology } = useOntologyById(ontologyId);
@@ -83,10 +89,29 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
       : ontologySummary;
   const {
     data: mapping,
-    isLoading: mappingLoading,
     isError: mappingFailed,
     fetchStatus: mappingFetchStatus,
+    error: mappingError,
+    errorUpdateCount: mappingErrorCount,
+    refetch: refetchMapping,
   } = useMapping(datasetId);
+  // 값이 없으면(불러오는 중·실패·오프라인) 연결·매핑을 모르는 것이다 — 「없음」(매핑 null)과 가른다(WD-1845).
+  const bindingUnknown = binding === undefined;
+  const mappingUnknown = mapping === undefined;
+  const loadUnknown = bindingUnknown || mappingUnknown;
+  // 값 없이 실패한 적이 있는지. 다시 읽는 동안 쿼리는 pending 으로 돌아가므로 실패 횟수로 안내를 남긴다(WD-1845).
+  const loadFailed = (bindingUnknown && bindingErrorCount > 0) || (mappingUnknown && mappingErrorCount > 0);
+  const retryingLoad =
+    (bindingUnknown && bindingFetchStatus !== 'idle') || (mappingUnknown && mappingFetchStatus !== 'idle');
+  // 다시 읽는 동안에는 쿼리의 오류도 비므로, 안내의 까닭이 바뀌지 않게 마지막 오류를 들고 있는다(WD-1845).
+  const loadError = (bindingUnknown ? bindingError : null) ?? (mappingUnknown ? mappingError : null);
+  const [lastLoadError, setLastLoadError] = useState<unknown>(null);
+  if (loadError && loadError !== lastLoadError) setLastLoadError(loadError);
+  // 값이 있는 쪽은 두고 모르는 쪽만 다시 읽는다.
+  const retryLoad = () => {
+    if (bindingUnknown) void refetchBinding();
+    if (mappingUnknown) void refetchMapping();
+  };
   // 매핑 응답의 온톨로지가 지금 연결과 다르면 없는 것으로 본다 — 옛 연결의 매핑이 새 온톨로지 아래 보이지 않게(WD-1792)
   const currentMapping = mapping && mapping.ontologyId === ontologyId ? mapping : null;
   // 매핑의 온톨로지가 불러온 연결과 다르면 둘 중 하나가 낡은 것인데(다른 사용자가 변경) 어느 쪽인지 알 수 없어 둘 다 다시 읽는다.
@@ -95,8 +120,8 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const mismatchedOntologyId = binding && mapping && mapping.ontologyId !== ontologyId ? mapping.ontologyId : null;
   const queryClient = useQueryClient();
   const rereadBoth = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'ontology-binding'] });
-    void queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'mapping'] });
+    void queryClient.invalidateQueries({ queryKey: bindingKey(datasetId) });
+    void queryClient.invalidateQueries({ queryKey: mappingKey(datasetId) });
   }, [queryClient, datasetId]);
   useEffect(() => {
     if (mismatchedOntologyId !== null) rereadBoth();
@@ -106,7 +131,9 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   // WD-184 전의 재연결이 남긴 옛 매핑 행이다 — 저장하면 서버가 그 행을 지금 온톨로지로 바꾸므로 막지 않는다(WD-1792 리뷰 후속).
   const rereadFailed = bindingFailed || mappingFailed;
   const rereading = bindingFetchStatus !== 'idle' || mappingFetchStatus !== 'idle';
-  const saveBlocked = mismatchedOntologyId !== null && (rereading || rereadFailed);
+  // 「없음」을 다시 확인하는 중이거나 확인에 실패했으면 그사이 생긴 매핑이 있을 수 있어 「없음」으로 보이지도 저장하지도 않는다(WD-1845).
+  const absenceUnverified = mapping === null && (mappingFetchStatus !== 'idle' || mappingFailed);
+  const saveBlocked = (mismatchedOntologyId !== null && (rereading || rereadFailed)) || absenceUnverified;
   // 저장·활성화·연결은 서버가 dataset:write 로 막는다 — 권한이 없으면 편집 진입점을 모두 숨기고 조회 전용으로 보인다
   // (WD-131). 최종 판정은 서버이고 여기는 노출 결정용이다.
   const { canWriteDataset: canEdit, isLoading: isPermissionsLoading } = useDatasetPermissions();
@@ -124,11 +151,19 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   // 그때 복귀할 대체 포커스 지점으로 각 표의 '추가' 버튼을 넘긴다(#328).
   const entityAddRef = useRef<HTMLButtonElement | null>(null);
   const relationAddRef = useRef<HTMLButtonElement | null>(null);
+  // 조회 전용에는 '추가' 버튼이 없으므로 사라진 「다시 시도」의 포커스를 제목으로 옮긴다(WD-1845).
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   // 다시 읽기 실패 배너. 「다시 시도」로 풀리면 버튼이 사라지며 포커스를 잃으므로 옮긴다. 또 실패하면 다시 누를 수 있게
   // 누를 때가 아니라 배너가 사라질 때 옮긴다(WD-1792 리뷰 후속).
-  const showMismatchBanner = canEdit && mismatchedOntologyId !== null && rereadFailed;
-  const mismatchBannerFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: entityAddRef });
+  // 포커스 옮기기는 불러오지 못함 안내와 함께 쓴다 — 둘은 동시에 보이지 않는다(WD-1845).
+  const absenceRereadFailed = mapping === null && mappingFailed;
+  // 「없음」 재확인 실패는 조회 전용 사용자도 배지가 '확인 중' 에 머무므로 권한과 무관하게 까닭과 다시 읽을 길을 준다(WD-1845).
+  const showRereadBanner = absenceRereadFailed || (canEdit && mismatchedOntologyId !== null && rereadFailed);
+  const retryBannerFocus = useRemovedItemFocus({
+    selector: 'button',
+    fallbackFocusRef: canEdit ? entityAddRef : headingRef,
+  });
 
   const [relationDialogOpen, setRelationDialogOpen] = useState(false);
   const [editingRelation, setEditingRelation] = useState<DraftRelation | null>(null);
@@ -143,7 +178,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
     ontologyId,
     serverSpec: currentMapping?.spec ?? null,
     mismatched: mismatchedOntologyId !== null,
-    loading: bindingLoading || mappingLoading,
+    loading: loadUnknown,
     dialogOpen: entityDialogOpen || relationDialogOpen || deletingEntity !== null || deletingRelation !== null,
     // 편집 창은 온톨로지 내용이 있어야 뜬다 — 삭제 확인 창은 없어도 뜬다
     dialogBlocked: !ontology && deletingEntity === null && deletingRelation === null,
@@ -279,7 +314,30 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
     await persistDraft();
   };
 
-  if (bindingLoading || mappingLoading) {
+  // 불러오지 못함 안내. OntologyChangeControl 처럼 매핑·연결을 구독하는 것은 여기에 두지 않는다 — 값 없는 쿼리는 새 구독이
+  // 마운트될 때마다 다시 읽어, 「불러오는 중」과 번갈아 뜨며 요청이 끝없이 나간다(WD-1845).
+  if (loadFailed) {
+    return (
+      <InlineBanner
+        variant="warning"
+        icon={<AlertTriangle />}
+        title="매핑을 불러오지 못했습니다"
+        data-testid="mapping-load-error"
+        {...retryBannerFocus}
+        actions={
+          <PendingButton variant="outline" size="sm" pending={retryingLoad} onClick={retryLoad}>
+            {retryingLoad ? '다시 시도 중…' : '다시 시도'}
+          </PendingButton>
+        }
+      >
+        <p>{extractApiError(lastLoadError, '잠시 후 다시 시도해 주세요.')}</p>
+        {canEdit && <p>불러올 때까지 저장할 수 없습니다.</p>}
+      </InlineBanner>
+    );
+  }
+
+  // 오프라인으로 멈춘 것처럼 실패 없이 값만 없는 때도 여기다 — 「없음」으로 떨어지지 않게(WD-1845).
+  if (loadUnknown) {
     return <div className="text-sm text-muted-foreground">불러오는 중...</div>;
   }
 
@@ -296,7 +354,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         flex-col로 세로 배치하고 sm 이상에서만 가로 배치로 전환한다.
       */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <h2 className="text-xl leading-7 font-semibold">
+        <h2 ref={headingRef} tabIndex={-1} className="text-xl leading-7 font-semibold outline-none">
           지식그래프 매핑{' '}
           {/* WD-1760: CSS 간격만으로는 낭독기가 두 말을 붙여 읽으므로 위에 실제 공백 글자를 둔다. 한 줄일 때는 그 폭만큼 여백을 줄인다(sm:ml-1). */}
           {/* break-keep으로 한국어 단어 단위 줄바꿈을 유지해 단어 중간 절단을 방지한다. */}
@@ -318,7 +376,13 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         </h2>
         <div className="flex items-center gap-2">
           <Badge variant={currentMapping?.status === 'active' ? 'default' : 'outline'} data-testid="mapping-status">
-            {currentMapping ? (currentMapping.status === 'active' ? '활성' : '초안') : '없음'}
+            {currentMapping
+              ? currentMapping.status === 'active'
+                ? '활성'
+                : '초안'
+              : absenceUnverified
+                ? '확인 중'
+                : '없음'}
           </Badge>
           {dirty && (
             <span className="text-sm text-warning" data-testid="mapping-dirty">
@@ -383,20 +447,21 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         </InlineBanner>
       )}
       {/* 다시 읽을 때까지 저장을 막으므로, 다시 읽기가 실패해 저절로 풀리지 않을 때는 까닭과 다시 읽을 길을 준다(WD-1792 리뷰 후속). */}
-      {showMismatchBanner && (
+      {showRereadBanner && (
         <InlineBanner
           variant="warning"
           icon={<AlertTriangle />}
-          title="바뀐 온톨로지 연결을 다시 불러오지 못했습니다"
+          title={absenceRereadFailed ? '매핑을 다시 불러오지 못했습니다' : '바뀐 온톨로지 연결을 다시 불러오지 못했습니다'}
           data-testid="mapping-mismatch-banner"
-          {...mismatchBannerFocus}
+          {...retryBannerFocus}
           actions={
             <Button variant="outline" size="sm" onClick={rereadBoth}>
               다시 시도
             </Button>
           }
         >
-          연결과 매핑을 모두 불러올 때까지 저장할 수 없습니다.
+          {absenceRereadFailed && <p>{extractApiError(mappingError, '잠시 후 다시 시도해 주세요.')}</p>}
+          {canEdit && <p>연결과 매핑을 모두 불러올 때까지 저장할 수 없습니다.</p>}
         </InlineBanner>
       )}
       {discarded && (
@@ -439,7 +504,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         서버 저장 전에 추가한 매핑도 요약·표에는 이미 반영되므로, mapping 기준으로 두면
         "엔티티 1개"와 "아직 매핑이 없습니다"가 동시에 보인다. 저장 여부는 상태 배지가 따로 전달한다. (#298)
       */}
-      {draft.entities.length === 0 && draft.relations.length === 0 && (
+      {!absenceUnverified && draft.entities.length === 0 && draft.relations.length === 0 && (
         <p className="text-sm text-muted-foreground" data-testid="mapping-empty">
           {canEdit
             ? '아직 매핑이 없습니다. 엔티티 매핑을 추가해 직접 만들거나, AI 채팅으로 자동 추론을 요청할 수 있습니다.'

@@ -6,18 +6,40 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mappingApi } from '@/api/mapping';
 import type { BindOntologyResponse, MappingResponse } from '@/types/mapping';
 
-import { useActivateMapping, useBindOntology, useMapping, useSaveMapping } from './useMapping';
+import { useActivateMapping, useBinding, useBindOntology, useMapping, useSaveMapping } from './useMapping';
 import { mappingUsageQueryKey } from './useOntologyElement';
 import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
 
 vi.mock('@/api/mapping', () => ({
-  mappingApi: { getMapping: vi.fn(), saveMapping: vi.fn(), activateMapping: vi.fn(), bindOntology: vi.fn() },
+  mappingApi: {
+    getMapping: vi.fn(),
+    getBinding: vi.fn(),
+    saveMapping: vi.fn(),
+    activateMapping: vi.fn(),
+    bindOntology: vi.fn(),
+  },
 }));
+
+vi.mock('sonner', () => ({ toast: { warning: vi.fn() } }));
+
+/** 훅을 띄울 쿼리 클라이언트와 Provider — 실패를 바로 보게 재시도를 끈다 */
+function createQueryHarness() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    React.createElement(QueryClientProvider, { client: queryClient }, children);
+  return { queryClient, wrapper };
+}
+
+// 호출 수를 세는 시험이 있어 앞 시험의 호출 기록·남은 Once 응답을 지운다
+beforeEach(() => {
+  vi.resetAllMocks();
+});
 
 describe('useSaveMapping', () => {
   it('저장에 성공하면 모든 온톨로지의 매핑 사용처 캐시를 무효화한다', async () => {
@@ -62,9 +84,7 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     ['저장', 'draft'],
     ['활성화', 'active'],
   ] as const)('%s 전에 떠난 매핑 조회가 뒤늦게 도착해도 응답 값이 남고, 매핑을 다시 읽는다', async (label, status) => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const wrapper = ({ children }: { children: React.ReactNode }) =>
-      React.createElement(QueryClientProvider, { client: queryClient }, children);
+    const { queryClient, wrapper } = createQueryHarness();
     vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'old') } as Reply);
     vi.mocked(mappingApi.saveMapping).mockResolvedValue({ data: body(status, 'new') } as Reply);
     vi.mocked(mappingApi.activateMapping).mockResolvedValue({ data: body(status, 'new') } as Reply);
@@ -93,6 +113,200 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     // 끊은 조회가 더 새 값을 가져오던 것일 수 있으므로 다시 읽는다
     await act(async () => replyFresh({ data: body(status, 'newer') } as Reply));
     await waitFor(() => expect(result.current.mapping.data).toEqual(body(status, 'newer')));
+  });
+
+  // ---- WD-1845: 요청 중에 끝난 조회(밖의 변경)를 늦은 응답이 덮지 않는다 ----
+
+  /** 'old' 를 읽어 둔 뒤 저장·활성화 요청을 붙잡아 놓은 상태를 만든다. */
+  async function startHeldRequest(label: '저장' | '활성화', status: MappingResponse['status']) {
+    const { queryClient, wrapper } = createQueryHarness();
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'old') } as Reply);
+    let reply: (reply: Reply) => void = () => {};
+    const held = new Promise<Reply>((resolve) => (reply = resolve));
+    const request = label === '저장' ? mappingApi.saveMapping : mappingApi.activateMapping;
+    vi.mocked(request).mockReturnValueOnce(held);
+    const { result } = renderHook(
+      () => ({ mapping: useMapping(5), save: useSaveMapping(5), activate: useActivateMapping(5) }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.mapping.data?.spec.entities[0].nameColumn).toBe('old'));
+
+    const progress: { done: boolean; value?: MappingResponse } = { done: false };
+    let finished: Promise<void> = Promise.resolve();
+    act(() => {
+      const pending =
+        label === '저장'
+          ? result.current.save.mutateAsync({ entities: [], relations: [] })
+          : result.current.activate.mutateAsync();
+      finished = pending.then((value) => {
+        progress.done = true;
+        progress.value = value;
+      });
+    });
+    await waitFor(() => expect(request).toHaveBeenCalled());
+
+    return {
+      progress,
+      cached: () => queryClient.getQueryData(['datasets', 5, 'mapping']),
+      /** 요청 중에 매핑 조회가 한 번 끝난 상황 */
+      refetch: () => act(() => queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'mapping'] })),
+      respond: () => act(async () => reply({ data: body(status, 'new') } as Reply)),
+      finish: () => act(() => finished),
+    };
+  }
+
+  const requests = [
+    ['저장', 'draft'],
+    ['활성화', 'active'],
+  ] as const;
+
+  it.each(requests)('%s 요청하는 사이 끝난 조회가 다른 값을 가져왔으면 응답이 덮지 않고 다시 읽는다', async (label, status) => {
+    const held = await startHeldRequest(label, status);
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'outside') } as Reply);
+    await held.refetch();
+    expect(held.cached()).toEqual(body('draft', 'outside'));
+    let replyFresh: (reply: Reply) => void = () => {};
+    vi.mocked(mappingApi.getMapping).mockReturnValueOnce(new Promise((resolve) => (replyFresh = resolve)));
+
+    await held.respond();
+
+    await waitFor(() => expect(mappingApi.getMapping).toHaveBeenCalledTimes(3));
+    expect(held.cached()).toEqual(body('draft', 'outside'));
+    // 다시 읽기가 끝나기 전에는 저장을 마친 것으로 보지 않는다
+    expect(held.progress.done).toBe(false);
+    await act(async () => replyFresh({ data: body('draft', 'outside2') } as Reply));
+    await held.finish();
+    expect(held.cached()).toEqual(body('draft', 'outside2'));
+    expect(held.progress.value).toEqual(body(status, 'new'));
+  });
+
+  it.each(requests)('%s 요청하는 사이 끝난 조회가 요청 전과 같은 값이면 응답이 남는다', async (label, status) => {
+    const held = await startHeldRequest(label, status);
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'old') } as Reply);
+    await held.refetch();
+
+    await held.respond();
+    await held.finish();
+
+    expect(held.cached()).toEqual(body(status, 'new'));
+  });
+
+  it.each(requests)('%s 요청하는 사이 끝난 조회가 이미 응답과 같은 값이면 그대로 둔다', async (label, status) => {
+    const held = await startHeldRequest(label, status);
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body(status, 'new') } as Reply);
+    await held.refetch();
+
+    await held.respond();
+    await held.finish();
+
+    expect(held.cached()).toEqual(body(status, 'new'));
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(requests)('%s 뒤 다시 읽기가 실패해도 끝나고, 밖에서 읽은 값이 남은 채 최신이 아닐 수 있다고 알린다', async (label, status) => {
+    const held = await startHeldRequest(label, status);
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'outside') } as Reply);
+    await held.refetch();
+    vi.mocked(mappingApi.getMapping).mockRejectedValueOnce(new Error('network'));
+
+    await held.respond();
+    await held.finish();
+
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(3);
+    expect(held.progress.done).toBe(true);
+    expect(held.cached()).toEqual(body('draft', 'outside'));
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('최신 매핑을 다시 불러오지 못했습니다'));
+  });
+});
+
+/** WD-1845: 연결의 온톨로지가 바뀌면 캐시된 매핑(없음=null 포함)은 옛 연결 기준이라 다시 읽어야 한다. */
+describe('useBinding', () => {
+  type Binding = Awaited<ReturnType<typeof mappingApi.getBinding>>;
+  type Reply = Awaited<ReturnType<typeof mappingApi.getMapping>>;
+  const binding = (ontologyId: number) => ({ data: { datasetId: 5, ontologyId } }) as Binding;
+  const notFound = { isAxiosError: true, response: { status: 404 } };
+
+  async function setup() {
+    const { queryClient, wrapper } = createQueryHarness();
+    const { result } = renderHook(() => ({ binding: useBinding(5), mapping: useMapping(5) }), { wrapper });
+    await waitFor(() => {
+      expect(result.current.binding.data?.ontologyId).toBe(1);
+      expect(result.current.mapping.data).toBeNull();
+    });
+    const refetchBinding = () =>
+      act(() => queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'ontology-binding'] }));
+    return { queryClient, result, refetchBinding };
+  }
+
+  it('연결의 온톨로지가 바뀌면 매핑을 다시 읽는다 — 매핑이 없던(null) 데이터셋도', async () => {
+    vi.mocked(mappingApi.getBinding).mockResolvedValueOnce(binding(1)).mockResolvedValue(binding(2));
+    vi.mocked(mappingApi.getMapping).mockRejectedValueOnce(notFound);
+    const { queryClient, result, refetchBinding } = await setup();
+    let replyMapping: (reply: Reply) => void = () => {};
+    vi.mocked(mappingApi.getMapping).mockReturnValueOnce(new Promise((resolve) => (replyMapping = resolve)));
+
+    await refetchBinding();
+
+    // 새 연결이 화면에 보일 때 매핑은 이미 다시 읽는 중이다
+    await waitFor(() => expect(result.current.binding.data?.ontologyId).toBe(2));
+    expect(queryClient.isFetching({ queryKey: ['datasets', 5, 'mapping'] })).toBe(1);
+    const next: MappingResponse = {
+      datasetId: 5,
+      ontologyId: 2,
+      spec: { entities: [], relations: [] },
+      status: 'draft',
+    };
+    await act(async () => replyMapping({ data: next } as Reply));
+    await waitFor(() => expect(result.current.mapping.data).toEqual(next));
+  });
+
+  it('온톨로지가 그대로면 매핑을 다시 읽지 않는다', async () => {
+    vi.mocked(mappingApi.getBinding).mockResolvedValue(binding(1));
+    vi.mocked(mappingApi.getMapping).mockRejectedValue(notFound);
+    const { refetchBinding } = await setup();
+
+    await refetchBinding();
+
+    expect(mappingApi.getBinding).toHaveBeenCalledTimes(2);
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(1);
+  });
+
+  it('첫 조회에서는 매핑을 무효화하지 않는다', async () => {
+    const { queryClient, wrapper } = createQueryHarness();
+    // 매핑만 캐시에 있고 연결은 처음 읽는 상태. 매핑 조회를 함께 올리면 진행 중인 GET 이 무효화를 가려 버린다.
+    queryClient.setQueryData(['datasets', 5, 'mapping'], null);
+    vi.mocked(mappingApi.getBinding).mockResolvedValue(binding(1));
+    const { result } = renderHook(() => useBinding(5), { wrapper });
+
+    await waitFor(() => expect(result.current.data?.ontologyId).toBe(1));
+
+    expect(queryClient.getQueryState(['datasets', 5, 'mapping'])?.isInvalidated).toBe(false);
+  });
+
+  it('매핑의 첫 조회가 진행 중일 때 온톨로지가 바뀌면 그 요청을 끊고 다시 읽는다', async () => {
+    const { queryClient, wrapper } = createQueryHarness();
+    const mappingOf = (ontologyId: number): MappingResponse => ({
+      datasetId: 5,
+      ontologyId,
+      spec: { entities: [], relations: [] },
+      status: 'draft',
+    });
+    vi.mocked(mappingApi.getBinding).mockResolvedValueOnce(binding(1)).mockResolvedValue(binding(2));
+    let replyOld: (reply: Reply) => void = () => {};
+    vi.mocked(mappingApi.getMapping)
+      .mockReturnValueOnce(new Promise((resolve) => (replyOld = resolve)))
+      .mockResolvedValue({ data: mappingOf(2) } as Reply);
+    const { result } = renderHook(() => ({ binding: useBinding(5), mapping: useMapping(5) }), { wrapper });
+    await waitFor(() => expect(result.current.binding.data?.ontologyId).toBe(1));
+    expect(result.current.mapping.data).toBeUndefined();
+
+    await act(() => queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'ontology-binding'] }));
+
+    await waitFor(() => expect(mappingApi.getMapping).toHaveBeenCalledTimes(2));
+    // 옛 연결 기준 응답이 뒤늦게 도착해도 캐시에 들어가지 않는다
+    await act(async () => replyOld({ data: mappingOf(1) } as Reply));
+    await waitFor(() => expect(result.current.mapping.data).toEqual(mappingOf(2)));
+    expect(queryClient.getQueryData(['datasets', 5, 'mapping'])).toEqual(mappingOf(2));
   });
 });
 

@@ -18,7 +18,7 @@ import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Label } from '../../../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../components/ui/select';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
-import { useBindOntology, useMapping, useOntologyList } from '../../../hooks/queries/useMapping';
+import { mappingKey, useBindOntology, useMapping, useOntologyList } from '../../../hooks/queries/useMapping';
 import { handleApiError } from '../../../lib/api-error';
 import { bindSuccessMessage } from './OntologyBindingCard';
 
@@ -47,7 +47,9 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
   const { data: ontologies, isLoading: isOntologiesLoading } = useOntologyList();
   // 지워질 매핑 수는 화면의 로컬 draft 가 아니라 서버 저장본 기준이다(저장하지 않은 편집은 dirty 로 따로 알린다).
   // 로딩·오류(404 외)에는 저장 매핑 유무를 모르므로 그 상태를 따로 받아 경고·실행 버튼에 반영한다(리뷰 후속).
-  const { data: mapping, isLoading: isMappingLoading, isError: isMappingError } = useMapping(datasetId);
+  const { data: mapping, isLoading: isMappingLoading, isError: isMappingError, fetchStatus: mappingFetchStatus } = useMapping(datasetId);
+  // 「없음」(null)을 다시 읽는 중에는 isLoading 이 거짓이지만 그사이 매핑이 생겼을 수 있어 아직 확인 중으로 본다(WD-1845).
+  const isMappingUnverified = isMappingLoading || (mapping === null && mappingFetchStatus !== 'idle');
   const bindOntology = useBindOntology(datasetId);
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -79,7 +81,7 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
       toast.success(bindSuccessMessage(result));
       // 다른 모델로 바꾸면 이전 모델 기준 저장 매핑은 남지 않는다. 훅은 응답이 mappingRemoved 일 때만 매핑을 다시 읽으므로,
       // 응답 본문이 없거나 그 표시가 빠져도 옛 매핑(상태 배지 등)이 새 모델 아래 남지 않게 여기서 한 번 더 무효화한다.
-      void queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'mapping'] });
+      void queryClient.invalidateQueries({ queryKey: mappingKey(datasetId) });
       setOpen(false);
       onChanged?.();
     } catch (error) {
@@ -157,7 +159,7 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
             variant={destructive ? 'destructive' : 'default'}
             onClick={handleChange}
             // 저장 매핑을 아직 읽는 중이면 경고 없이 실행될 수 있으므로 읽기를 마칠 때까지 막는다.
-            disabled={!selected || choices.length === 0 || bindOntology.isPending || isMappingLoading}
+            disabled={!selected || choices.length === 0 || bindOntology.isPending || isMappingUnverified}
           >
             {bindOntology.isPending ? '변경 중...' : destructive ? '매핑 삭제 후 변경' : '변경'}
           </Button>
