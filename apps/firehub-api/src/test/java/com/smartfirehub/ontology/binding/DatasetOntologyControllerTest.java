@@ -116,11 +116,12 @@ class DatasetOntologyControllerTest extends WebMvcSliceTestBase {
         .andExpect(jsonPath("$.previousOntologyName").value("건물모델"));
   }
 
-  // WD-1919: 본문의 기준 칸(연결·매핑 버전·매핑 없음)이 하나하나 서비스까지 전해져, 알린 것과 다르면 409 이고 연결도 매핑도 건드리지 않는다.
+  // WD-1919: 본문의 기준 칸(연결·연결 없음·매핑 버전·매핑 없음)이 하나하나 서비스까지 전해져, 알린 것과 다르면 409 이고 연결도 매핑도 건드리지 않는다.
   @ParameterizedTest
   @ValueSource(
       strings = {
         "\"expectedOntologyId\":3",
+        "\"expectedOntologyAbsent\":true",
         "\"expectedOntologyId\":1,\"expectedMappingUpdatedAt\":\"2026-12-24T01:02:03.123456\"",
         "\"expectedOntologyId\":1,\"expectedMappingAbsent\":true"
       })

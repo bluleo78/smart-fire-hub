@@ -156,7 +156,35 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
     await user.click(screen.getByRole('button', { name: '연결' }));
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    expect(put.calls[0].body).toEqual({ ontologyId: MAPPING_ONTOLOGY_ID });
+    // 「연결 없음」을 보고 눌렀다는 기준을 싣는다(WD-1919)
+    expect(put.calls[0].body).toEqual({ ontologyId: MAPPING_ONTOLOGY_ID, expectedOntologyAbsent: true });
+  });
+
+  it('연결 카드를 띄워 둔 사이 다른 사람이 연결해 거절되면 까닭을 알리고 그 연결과 매핑을 보인다 (WD-1919)', async () => {
+    const message = '화면을 불러온 뒤 다른 곳에서 이 데이터셋에 온톨로지를 먼저 연결해 연결하지 않았습니다.';
+    let bound = false;
+    const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, () =>
+      HttpResponse.json({ code: 'EDIT_CONFLICT', message }, { status: 409 }),
+    );
+    const { user } = renderMapping({
+      handlers: [
+        put.handler,
+        http.get(`${DS}/ontology`, () => HttpResponse.json(createBinding(bound ? MAPPING_ONTOLOGY_ID : null))),
+        http.get(`${DS}/mapping`, () =>
+          bound ? HttpResponse.json(createMappingResponse()) : HttpResponse.json(NOT_FOUND, { status: 404 }),
+        ),
+      ],
+    });
+    await screen.findByTestId('ontology-binding-card');
+    await chooseOption(user, await screen.findByTestId('ontology-select'), '건축물 대장 (v3)');
+    bound = true;
+    await user.click(screen.getByRole('button', { name: '연결' }));
+
+    await findToast(message);
+    expect(await screen.findByText(/온톨로지: 화재조사 보고서/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 2개 · 관계 1개'));
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+    expect(put.calls).toHaveLength(1);
   });
 
   it('매핑이 없으면(404) 에러 토스트 없이 빈 상태를 보여준다', async () => {

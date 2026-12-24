@@ -117,21 +117,21 @@ export function useBinding(datasetId: number) {
   });
 }
 
-/** 연결 변경의 인자 — base 는 사용자에게 알린 것(WD-1919). 없으면 기준 없이 연결한다(첫 연결 카드). */
+/** 연결 변경의 인자 — base 는 사용자에게 알린 것(WD-1919). 빠뜨리면 남의 연결·매핑을 덮을 수 있어 꼭 받는다. */
 interface BindOntologyVariables {
   ontologyId: number;
-  base?: {
-    /** 창이 「현재」로 보인 온톨로지 */
-    ontologyId: number;
+  base: {
+    /** 화면이 「현재」로 보인 온톨로지. null = 「연결 없음」(첫 연결 카드) */
+    ontologyId: number | null;
     /** 창이 개수를 알린 매핑. null = 「없음」, undefined = 확인하지 못해 알리지 못함(매핑은 견주지 않는다) */
-    mapping: MappingResponse | null | undefined;
+    mapping?: MappingResponse | null;
   };
 }
 
 /** 알린 것을 PUT 본문의 기준 칸으로 옮긴다(WD-1919) — updatedAt 은 글자 그대로 돌려보낸다. */
 function bindRequest({ ontologyId, base }: BindOntologyVariables): BindOntologyRequest {
-  if (!base) return { ontologyId };
-  const request: BindOntologyRequest = { ontologyId, expectedOntologyId: base.ontologyId };
+  const request: BindOntologyRequest =
+    base.ontologyId === null ? { ontologyId, expectedOntologyAbsent: true } : { ontologyId, expectedOntologyId: base.ontologyId };
   if (base.mapping === null) return { ...request, expectedMappingAbsent: true };
   if (base.mapping) return { ...request, expectedMappingUpdatedAt: base.mapping.updatedAt };
   return request;
