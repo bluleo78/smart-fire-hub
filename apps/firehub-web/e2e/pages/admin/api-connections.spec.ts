@@ -17,6 +17,15 @@ import {
   TABLE_LAYOUT_WIDTHS,
 } from '../../fixtures/table-layout';
 
+/** 전체 갱신 Job 의 진행 SSE 스트림을 완료 이벤트 한 줄로 즉시 끝나게 모킹한다 (REST 폴백 없이 종결) */
+async function mockRefreshJobCompleted(page: Page, jobId: string) {
+  const event = { jobId, jobType: 'API_CONNECTION_REFRESH', stage: 'COMPLETED', progress: 100 };
+  await page.route(
+    (url) => url.pathname === `/api/v1/jobs/${jobId}/progress`,
+    (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(event)}\n\n` }),
+  );
+}
+
 /**
  * API 연결 페이지 E2E 테스트 (WD-1434 — 판정 질문 「happy-dom 에서 이 단언이 거짓 통과하거나 잴 수 없는가」를 통과한 것만 남김)
  *
@@ -174,16 +183,7 @@ test.describe('API 연결 페이지', () => {
       await mockApi(page, 'GET', '/api/v1/api-connections/selectable', []);
       await mockApi(page, 'POST', '/api/v1/api-connections/refresh-all', { jobId: 'job-548' });
 
-      // Job 진행 SSE 스트림 — 완료 이벤트를 즉시 반환하도록 모킹 (REST 폴백 없이 SSE 한 줄로 종결)
-      await page.route(
-        (url) => url.pathname === '/api/v1/jobs/job-548/progress',
-        (route) =>
-          route.fulfill({
-            status: 200,
-            contentType: 'text/event-stream',
-            body: 'data: {"jobId":"job-548","jobType":"API_CONNECTION_REFRESH","stage":"COMPLETED","progress":100}\n\n',
-          }),
-      );
+      await mockRefreshJobCompleted(page, 'job-548');
 
       await page.goto('/admin/api-connections');
       await expect(page.getByRole('heading', { name: 'API 연결 관리' })).toBeVisible();
@@ -216,6 +216,45 @@ test.describe('API 연결 페이지', () => {
       expect(listCallCount).toBeGreaterThanOrEqual(2);
     });
   });
+
+  // @input — 진행 중 잠금의 포커스 유지는 실제 브라우저에서만 잰다(happy-dom 은 disabled 가 된 버튼의 blur 를 재지 못한다)
+  for (const { label, status, body, resultText } of [
+    { label: '완료', status: 200, body: { jobId: 'job-1867' }, resultText: '전체 연결 상태 갱신이 완료되었습니다.' },
+    {
+      label: '500 실패',
+      status: 500,
+      body: { status: 500, error: 'Internal Server Error', message: '서버 오류가 발생했습니다.' },
+      resultText: '서버 오류가 발생했습니다.',
+    },
+  ]) {
+    test(`「전체 갱신」을 Enter 로 눌러도 갱신 중과 ${label} 뒤에 초점이 그 버튼에 남고 요청은 한 번이다 (WD-1867)`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await setupApiConnectionListMocks(page);
+      const held = await holdApi(page, 'POST', '/api/v1/api-connections/refresh-all', status, body);
+      await mockRefreshJobCompleted(page, 'job-1867');
+      await page.goto('/admin/api-connections');
+
+      const refreshButton = page.getByRole('button', { name: '전체 갱신' });
+      await refreshButton.focus();
+      // up 없이 눌러 둔다 — 결과가 온 뒤의 자동 반복이 갱신을 또 시작하지 않는지 함께 본다
+      await page.keyboard.down('Enter');
+      const pendingButton = page.getByRole('button', { name: '갱신 중...' });
+      await expect(pendingButton).toBeFocused();
+      await expect(pendingButton).toHaveAttribute('aria-disabled', 'true');
+      // 갱신 중에 새로 누른 Enter 도 두 번째 요청을 만들지 않아야 한다
+      await page.keyboard.up('Enter');
+      await page.keyboard.down('Enter');
+      await expectSingleHeldRequest(() => held.requests.length);
+      held.release();
+
+      await expect(page.getByText(resultText)).toBeVisible();
+      await expect(refreshButton).toBeFocused();
+      await expect(refreshButton).not.toHaveAttribute('aria-disabled', 'true');
+      await page.keyboard.down('Enter');
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      await expectSingleHeldRequest(() => held.requests.length, '반복은 갱신을 또 시작하지 않아야 한다');
+    });
+  }
 
   test('전체 갱신 Job 진행 조회가 403 이면 재시도를 멈추고 버튼을 되돌리며 한국어 문구를 보인다 (WD-203)', { tag: '@platform' }, async ({
     authenticatedPage: page,

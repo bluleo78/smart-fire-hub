@@ -1536,6 +1536,9 @@ describe('API 연결 목록 — 만드는 중의 입력·다시 연 창 (WD-1795
 
     expect(createButton()).toBeEnabled();
     expect(screen.getByRole('button', { name: '연결 테스트' })).toBeEnabled();
+    // (WD-1867) 진행 중 잠금은 aria-disabled 다 — toBeEnabled 는 잠겨 있어도 통과한다
+    expect(createButton()).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('button', { name: '연결 테스트' })).not.toHaveAttribute('aria-disabled');
     expect(nameInput()).toBeEnabled();
     expect(screen.queryByRole('button', { name: '만드는 중...' })).not.toBeInTheDocument();
     gates[0].release();
