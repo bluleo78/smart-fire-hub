@@ -9,7 +9,8 @@
   upsert: PG 는 ON CONFLICT (tenant_id, dataset_id) DO UPDATE — 유일 색인(V101)과 맞춘 충돌 대상일 뿐 값·술어가 아니다. Tibero 는 MERGE ON dataset_id
   (정책이 다른 테넌트 행을 대상에서 거르므로 tenant_id 를 MERGE 키에 쓰지 않는다). 소스는 DUAL 한 행, 소스 열을 uid 로 별칭하지 않는다(-8006).
   동시 첫 저장의 패자는 중복 키(-10007)를 받으며 구현이 1회 다시 시도한다.
-  updated_at 은 jOOQ 의 currentOffsetDateTime 대신 같은 의미의 DB 시계(dbNow — PG now() 는 timestamptz, Tibero 는 UTC 벽시계).
+  updated_at 은 편집 충돌의 버전(WD-1887)이라 jOOQ 판과 같이 문장 실행 시각(PlatformSql.dbClock)을 쓴다.
+  selectByDataset 은 flushCache — 활성화가 잠금 앞뒤로 같은 트랜잭션에서 두 번 읽어, 로컬 캐시가 남으면 옛 spec 을 다시 받는다.
   잠금: PG·Tibero 모두 FOR UPDATE. findByOntologyForUpdate 는 ORDER BY dataset_id 와 함께 건다.
   findLiveByOntology: 가시성 조각(visible)을 dataset 이름 관례(별칭 없음)로 건다. 안 보이는 데이터셋은 이름만 NULL 이고 행은 남는다.
 -->
@@ -20,6 +21,7 @@
       <arg column="ontology_id" javaType="_long"/>
       <arg column="spec" javaType="java.lang.String"/>
       <arg column="status" javaType="java.lang.String"/>
+      <arg column="updated_at" javaType="java.time.Instant"/>
     </constructor>
   </resultMap>
 
@@ -45,7 +47,7 @@
   <insert id="upsert" databaseId="postgresql">
     INSERT INTO dataset_mapping (dataset_id, ontology_id, spec, status, updated_by, updated_at)
     VALUES (#{datasetId}, #{ontologyId}, <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.jsonValue"><property name="param" value="specJson"/></include>, #{status}, #{userId,jdbcType=BIGINT},
-            <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbNow"/>)
+            <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbClock"/>)
     ON CONFLICT (tenant_id, dataset_id) DO UPDATE
        SET ontology_id = EXCLUDED.ontology_id,
            spec = EXCLUDED.spec,
@@ -63,20 +65,20 @@
            t.spec = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.jsonValue"><property name="param" value="specJson"/></include>,
            t.status = #{status},
            t.updated_by = #{userId,jdbcType=BIGINT},
-           t.updated_at = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbNow"/>
+           t.updated_at = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbClock"/>
     WHEN NOT MATCHED THEN INSERT (dataset_id, ontology_id, spec, status, updated_by, updated_at)
       VALUES (s.d, #{ontologyId}, <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.jsonValue"><property name="param" value="specJson"/></include>, #{status}, #{userId,jdbcType=BIGINT},
-              <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbNow"/>)
+              <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbClock"/>)
   </update>
 
-  <select id="selectByDataset" resultMap="storedMapping">
-    SELECT dm.ontology_id, <include refid="specText"/>, dm.status
+  <select id="selectByDataset" resultMap="storedMapping" flushCache="true">
+    SELECT dm.ontology_id, <include refid="specText"/>, dm.status, dm.updated_at
       FROM dataset_mapping dm
      WHERE dm.dataset_id = #{datasetId}
   </select>
 
   <select id="selectByDatasetForUpdate" resultMap="storedMapping">
-    SELECT dm.ontology_id, <include refid="specText"/>, dm.status
+    SELECT dm.ontology_id, <include refid="specText"/>, dm.status, dm.updated_at
       FROM dataset_mapping dm
      WHERE dm.dataset_id = #{datasetId}
        FOR UPDATE
@@ -94,7 +96,7 @@
     UPDATE dataset_mapping
        SET status = #{status},
            updated_by = #{userId,jdbcType=BIGINT},
-           updated_at = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbNow"/>
+           updated_at = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbClock"/>
      WHERE dataset_id = #{datasetId}
   </update>
 
@@ -122,7 +124,7 @@
   <update id="updateSpec">
     UPDATE dataset_mapping
        SET spec = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.jsonValue"><property name="param" value="specJson"/></include>,
-           updated_at = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbNow"/>
+           updated_at = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbClock"/>
      WHERE dataset_id = #{datasetId}
   </update>
 

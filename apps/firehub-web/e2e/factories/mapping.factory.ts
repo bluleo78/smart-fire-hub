@@ -115,6 +115,7 @@ export function createMappingResponse(overrides?: Partial<MappingResponse>): Map
     ontologyId: MAPPING_ONTOLOGY_ID,
     spec: createMappingSpec(),
     status: 'draft',
+    updatedAt: '2026-07-01T00:00:00.123456',
     ...overrides,
   };
 }

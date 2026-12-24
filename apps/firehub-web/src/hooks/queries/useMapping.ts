@@ -3,6 +3,7 @@ import axios from 'axios';
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { mappingApi } from '@/api/mapping';
+import { isEditConflict } from '@/lib/api-error';
 import type { DatasetOntologyResponse, MappingResponse, MappingSpec } from '@/types/mapping';
 
 import { MAPPING_USAGE_QUERY_PREFIX } from './useOntology';
@@ -43,7 +44,7 @@ export function useMapping(datasetId: number) {
 }
 
 /**
- * 저장·활성화가 밖의 변경과 겹쳐 캐시의 매핑이 최신인지 모르는 상태인가(WD-1845 리뷰 후속).
+ * 저장·활성화가 밖의 변경과 겹쳤거나 저장이 편집 충돌로 거절돼(WD-1887) 캐시의 매핑이 최신인지 모르는 상태인가(WD-1845 리뷰 후속).
  * 참인 동안 저장하면 밖에서 바뀐 매핑을 모르고 덮을 수 있다. 매핑을 새로 받으면(다시 읽기·다음 저장 응답) 저절로 풀린다.
  * 컴포넌트 상태가 아니라 캐시에 둬, 탭을 떠났다 돌아와도 남는다. 표시와 견줄 받은 횟수는 조회 결과에 없어 캐시에서 직접 구독한다.
  */
@@ -159,20 +160,37 @@ async function applyMappingResponse(
   if (missedReread) void rereadInDoubt(queryClient, datasetId);
 }
 
-/** 초안 저장. 응답을 캐시에 직접 반영해 재조회 없이 상태 배지를 갱신한다. */
+/**
+ * 초안 저장. 응답을 캐시에 직접 반영해 재조회 없이 상태 배지를 갱신하고, 다음 저장이 새 updatedAt 을 기준으로 삼게 한다.
+ * base 는 저장을 누를 때 화면이 보고 있던 매핑(null = 「없음」) — 서버의 매핑이 그와 다르면 409 로 거절된다(WD-1887).
+ */
 export function useSaveMapping(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (spec: MappingSpec) => mappingApi.saveMapping(datasetId, spec).then((r) => r.data),
+    mutationFn: ({ spec, base }: { spec: MappingSpec; base: MappingResponse | null }) =>
+      mappingApi
+        .saveMapping(datasetId, { ...spec, ...(base ? { expectedUpdatedAt: base.updatedAt } : { expectedAbsent: true }) })
+        .then((r) => r.data),
     // 요청 직전의 매핑 캐시 값 — 응답이 왔을 때 그사이 캐시가 바뀌었는지 견준다(WD-1845).
     onMutate: () => queryClient.getQueryData<MappingResponse | null>(mappingKey(datasetId)),
-    onSuccess: async (data, _spec, before) => {
+    onSuccess: async (data, _variables, before) => {
       // WD-129: 지식 모델 삭제 확인 창의 매핑 사용처가 이 저장으로 바뀐다(요소를 넣거나 뺌). "매핑에서 먼저 빼 주세요" 안내를
       // 따라 뺀 뒤 편집기로 돌아왔을 때 낡은 "사용 중" 이 확인 버튼을 계속 막지 않게 모든 온톨로지의 사용처를 무효화한다
       // (바인딩된 온톨로지 id 를 여기서는 모른다).
       queryClient.invalidateQueries({ queryKey: [MAPPING_USAGE_QUERY_PREFIX] });
       // 매핑 다시 읽기가 늦어도 위 사용처 무효화는 밀리지 않게 마지막에 기다린다(WD-1845).
       await applyMappingResponse(queryClient, datasetId, data, before);
+    },
+    // WD-1887: 화면이 모르는 변경이 있어 거절됐다 — 매핑과 연결을 다시 읽어 화면이 충돌을 보이게 한다.
+    // 둘 다 기다린다 — 저장 중으로 남아야 옛 값으로 잠깐 풀리지 않는다. 재연결로 매핑이 지워진 경우 매핑의 「없음」이 연결보다 먼저 오면
+    // 옛 온톨로지 기준 편집의 저장이 풀린다. 다시 읽기가 실패해도 invalidateQueries 는 거부되지 않아 원래 409 가 그대로 전달된다.
+    // 다른 오류는 서버 상태가 그대로라 읽지 않는다.
+    onError: async (error) => {
+      if (!isEditConflict(error)) return;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: bindingKey(datasetId) }),
+        rereadInDoubt(queryClient, datasetId),
+      ]);
     },
   });
 }

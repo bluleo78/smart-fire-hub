@@ -1,6 +1,5 @@
 package com.smartfirehub.mapping.repository.jooq;
 
-import static org.jooq.impl.DSL.currentOffsetDateTime;
 import static org.jooq.impl.DSL.field;
 import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.table;
@@ -19,6 +18,7 @@ import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.JSONB;
+import org.jooq.Record;
 import org.jooq.Table;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -62,6 +62,12 @@ public class JooqMappingRepository implements MappingRepository {
   private static final Field<Long> D_ID = field(name("dataset", "id"), Long.class);
   private static final Field<String> D_NAME = field(name("dataset", "name"), String.class);
 
+  // WD-1887: updated_at 은 편집 충돌의 버전이라 쓸 때마다 달라야 한다. now() 는 트랜잭션 시작 시각이라 잠금을 기다린 저장이 앞 저장과 같거나
+  // 앞선 값을 남길 수 있다 — 문장을 실행하는 순간의 시계를 쓴다(PlatformSql.xml 의 dbClock 과 같은 의미).
+  private static Field<java.time.OffsetDateTime> writeClock() {
+    return field("clock_timestamp()", java.time.OffsetDateTime.class);
+  }
+
   @Override
   // 매핑 문서 UPSERT — dataset_id UNIQUE라 재저장 시 spec/status/updated_* 갱신.
   public void upsert(long datasetId, long ontologyId, String specJson, String status, Long userId) {
@@ -72,27 +78,34 @@ public class JooqMappingRepository implements MappingRepository {
         .set(M_SPEC, spec)
         .set(M_STATUS, status)
         .set(M_UPDATED_BY, userId)
-        .set(M_UPDATED_AT, currentOffsetDateTime())
+        .set(M_UPDATED_AT, writeClock())
         .onConflict(M_TENANT_ID, M_DATASET_ID)
         .doUpdate()
         .set(M_ONTOLOGY_ID, ontologyId)
         .set(M_SPEC, spec)
         .set(M_STATUS, status)
         .set(M_UPDATED_BY, userId)
-        .set(M_UPDATED_AT, currentOffsetDateTime())
+        .set(M_UPDATED_AT, writeClock())
         .execute();
     // WD-28: 표 투영(graphrag_project_table)은 mapping.ontologyId 로 쓰므로 매핑 저장 시점에도 출처를 남긴다.
     sourceRepository.record(ontologyId, datasetId);
   }
 
+  private static StoredMapping toStored(Record r) {
+    return new StoredMapping(
+        r.get(M_ONTOLOGY_ID),
+        r.get(M_SPEC).data(),
+        r.get(M_STATUS),
+        r.get(M_UPDATED_AT).toInstant());
+  }
+
   @Override
   // 데이터셋 매핑 조회(없으면 empty).
   public Optional<StoredMapping> findByDataset(long datasetId) {
-    return dsl.select(M_ONTOLOGY_ID, M_SPEC, M_STATUS)
+    return dsl.select(M_ONTOLOGY_ID, M_SPEC, M_STATUS, M_UPDATED_AT)
         .from(DATASET_MAPPING)
         .where(M_DATASET_ID.eq(datasetId))
-        .fetchOptional(
-            r -> new StoredMapping(r.get(M_ONTOLOGY_ID), r.get(M_SPEC).data(), r.get(M_STATUS)));
+        .fetchOptional(JooqMappingRepository::toStored);
   }
 
   @Override
@@ -100,12 +113,11 @@ public class JooqMappingRepository implements MappingRepository {
   // (findByOntologyForUpdate)이 같은 행을 읽고-고쳐-쓰므로, 잠그지 않고 고치면 한쪽 갱신이 유실된다. 호출자는 이 앞에 온톨로지 행
   // (공유)·데이터셋 행 잠금을 먼저 잡는다(잠금 순서: 온톨로지 행 → 데이터셋 행 → 매핑 행).
   public Optional<StoredMapping> findByDatasetForUpdate(long datasetId) {
-    return dsl.select(M_ONTOLOGY_ID, M_SPEC, M_STATUS)
+    return dsl.select(M_ONTOLOGY_ID, M_SPEC, M_STATUS, M_UPDATED_AT)
         .from(DATASET_MAPPING)
         .where(M_DATASET_ID.eq(datasetId))
         .forUpdate()
-        .fetchOptional(
-            r -> new StoredMapping(r.get(M_ONTOLOGY_ID), r.get(M_SPEC).data(), r.get(M_STATUS)));
+        .fetchOptional(JooqMappingRepository::toStored);
   }
 
   @Override
@@ -132,7 +144,7 @@ public class JooqMappingRepository implements MappingRepository {
     dsl.update(DATASET_MAPPING)
         .set(M_STATUS, status)
         .set(M_UPDATED_BY, userId)
-        .set(M_UPDATED_AT, currentOffsetDateTime())
+        .set(M_UPDATED_AT, writeClock())
         .where(M_DATASET_ID.eq(datasetId))
         .execute();
   }
@@ -177,7 +189,7 @@ public class JooqMappingRepository implements MappingRepository {
   public void updateSpec(long datasetId, String specJson) {
     dsl.update(DATASET_MAPPING)
         .set(M_SPEC, JSONB.valueOf(specJson))
-        .set(M_UPDATED_AT, currentOffsetDateTime())
+        .set(M_UPDATED_AT, writeClock())
         .where(M_DATASET_ID.eq(datasetId))
         .execute();
   }

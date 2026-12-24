@@ -173,10 +173,6 @@
     SELECT d.id FROM dataset d WHERE d.id = #{id} <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.lockNoKeyUpdate"/>
   </select>
 
-  <select id="lockIdShare" resultType="java.lang.Long">
-    SELECT d.id FROM dataset d WHERE d.id = #{id} <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.lockShare"/>
-  </select>
-
   <!-- 잠금 + 쓰기 대상 읽기를 한 문장으로(WD-666). 조인이 없어 OF 절 없이도 데이터셋 행만 잠근다. -->
   <sql id="writeTargetSelect">SELECT d.id, d.name, d.table_name, d.storage_type FROM dataset d</sql>
 

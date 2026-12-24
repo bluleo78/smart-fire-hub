@@ -29,6 +29,7 @@ import { resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyByI
 import { requireGraphReadable } from '../../graphrag/graph-read-gate.js';
 import { structuredQuery, Filter, Operator } from '../../graphrag/structured-query.js';
 import { link as semanticLink } from '../../graphrag/semantic-link.js';
+import { isEditConflictError } from '../api-errors.js';
 
 /**
  * MCP 도구가 LLM에 노출하는 itemType 짧은 이름 ↔ 백엔드 DB의 실제 item_type 값 매핑.
@@ -481,7 +482,8 @@ export function registerGraphragTools(
       async (args: { datasetId: number; force?: boolean }) => {
         // 1) 존재/활성 가드: 404=매핑없음(진행), draft=덮어씀, active=거부(force 아니면).
         //    getDatasetMapping은 매핑이 없으면 404로 throw하므로 catch해서 상태를 구분한다.
-        let existing: { status: string } | null = null;
+        //    여기서 읽은 updatedAt 이 저장의 기준이다(WD-1887) — 추론(LLM) 동안 남이 고친 매핑을 덮지 않는다. force 도 같다.
+        let existing: { status: string; updatedAt?: string } | null = null;
         try {
           existing = await shareClient.getDatasetMapping(args.datasetId);
         } catch (err) {
@@ -510,7 +512,23 @@ export function registerGraphragTools(
           throw new Error('추론 결과가 비었습니다(LLM 실패 또는 매핑 가능한 컬럼 없음). draft를 저장하지 않았습니다.');
         }
         // 7) draft 저장(PUT → status=draft).
-        await shareClient.saveDatasetMapping(args.datasetId, result.spec);
+        //    기준: 매핑이 없었으면 expectedAbsent, 있었으면 그 updatedAt. updatedAt 을 주지 않는 옛 서버면 기준 없이 보낸다.
+        const base = !existing
+          ? { expectedAbsent: true as const }
+          : existing.updatedAt
+            ? { expectedUpdatedAt: existing.updatedAt }
+            : undefined;
+        try {
+          await shareClient.saveDatasetMapping(args.datasetId, result.spec, base);
+        } catch (err) {
+          // 편집 충돌은 에이전트가 할 일을 알 수 있게 풀어 쓴다(WD-1887). 매핑 내용을 읽는 도구가 없어 화면에서 보게 안내한다. 그 밖의 오류는 그대로.
+          if (isEditConflictError(err)) {
+            throw new Error(
+              '추론하는 동안 다른 곳에서 매핑이 변경되어 저장하지 않았습니다. 데이터셋의 「매핑」 탭에서 지금 매핑을 확인하도록 사용자에게 안내하고, 덮어써도 되는지 물은 뒤 다시 추론하세요.',
+            );
+          }
+          throw err;
+        }
         // 8) 요약 반환. confidence/dropped는 휘발성(draft엔 저장 안 됨).
         return jsonResult({
           datasetId: args.datasetId,

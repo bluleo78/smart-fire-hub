@@ -113,6 +113,36 @@ describe('datasetApi (via FireHubApiClient)', () => {
       await expect(client.activateDatasetMapping(7)).rejects.toThrow();
     });
 
+    // WD-1887: 매핑 저장 충돌 검사 — 읽은 updatedAt 이 파사드를 거쳐 오고, 저장 기준은 spec 과 한 본문에 실린다.
+    it('getDatasetMapping 은 updatedAt 을 서버 문자열 그대로 넘긴다', async () => {
+      const mapping = {
+        datasetId: 7, ontologyId: 3, spec: { entities: [], relations: [] }, status: 'draft',
+        updatedAt: '2026-12-24T01:02:03.123456',
+      };
+      nock(BASE_URL).get('/datasets/7/mapping').reply(200, mapping);
+      const result = await client.getDatasetMapping(7);
+      expect(result.updatedAt).toBe('2026-12-24T01:02:03.123456');
+    });
+
+    it.each([
+      { expectedUpdatedAt: '2026-12-24T01:02:03.123456' },
+      { expectedAbsent: true as const },
+    ])('saveDatasetMapping 은 spec 과 기준 %o 을 한 본문으로 PUT 한다', async (base) => {
+      const spec = { entities: [], relations: [] };
+      const scope = nock(BASE_URL).put('/datasets/7/mapping', { ...spec, ...base }).reply(200, {});
+      await client.saveDatasetMapping(7, spec, base);
+      expect(scope.isDone()).toBe(true);
+    });
+
+    it('saveDatasetMapping 은 기준이 없으면 spec 만 PUT 한다', async () => {
+      const spec = { entities: [], relations: [] };
+      const scope = nock(BASE_URL)
+        .put('/datasets/7/mapping', (body) => JSON.stringify(body) === JSON.stringify(spec))
+        .reply(200, {});
+      await client.saveDatasetMapping(7, spec);
+      expect(scope.isDone()).toBe(true);
+    });
+
     it('listOntologies calls GET /ontologies', async () => {
       const mock = [{ id: 1, domain: 'fire', schemaVersion: 3 }];
       nock(BASE_URL).get('/ontologies').reply(200, mock);

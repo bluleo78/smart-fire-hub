@@ -52,6 +52,7 @@ describe('useSaveMapping', () => {
       ontologyId: 1,
       spec: { entities: [], relations: [] },
       status: 'draft',
+      updatedAt: '2026-12-24T01:00:00.000001',
     };
     vi.mocked(mappingApi.saveMapping).mockResolvedValue({ data: saved } as Awaited<
       ReturnType<typeof mappingApi.saveMapping>
@@ -62,11 +63,147 @@ describe('useSaveMapping', () => {
     const { result } = renderHook(() => useSaveMapping(5), { wrapper });
 
     await act(async () => {
-      await result.current.mutateAsync({ entities: [], relations: [] });
+      await result.current.mutateAsync({ spec: { entities: [], relations: [] }, base: null });
     });
 
     expect(queryClient.getQueryState(mappingUsageQueryKey(1))?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(mappingUsageQueryKey(2))?.isInvalidated).toBe(true);
+  });
+});
+
+/** WD-1887: 화면이 보고 있던 매핑을 기준으로 저장하고, 그사이 바뀌었으면(409 EDIT_CONFLICT) 다시 읽는다. */
+describe('useSaveMapping — 기준 버전과 편집 충돌(WD-1887)', () => {
+  type Reply = Awaited<ReturnType<typeof mappingApi.getMapping>>;
+  const spec = { entities: [], relations: [] };
+  const base: MappingResponse = {
+    datasetId: 5,
+    ontologyId: 1,
+    spec,
+    status: 'active',
+    updatedAt: '2026-12-24T01:00:00.123456',
+  };
+
+  /** 저장 본문을 돌려준다 */
+  async function sentBody(from: MappingResponse | null) {
+    const { wrapper } = createQueryHarness();
+    vi.mocked(mappingApi.saveMapping).mockResolvedValue({ data: base } as Reply);
+    const { result } = renderHook(() => useSaveMapping(5), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({ spec, base: from });
+    });
+    return vi.mocked(mappingApi.saveMapping).mock.calls[0][1];
+  }
+
+  it('보고 있던 매핑이 있으면 그 updatedAt 을 글자 그대로 싣는다', async () => {
+    expect(await sentBody(base)).toStrictEqual({ ...spec, expectedUpdatedAt: '2026-12-24T01:00:00.123456' });
+  });
+
+  it('보고 있던 매핑이 없으면 expectedAbsent 만 싣는다', async () => {
+    expect(await sentBody(null)).toStrictEqual({ ...spec, expectedAbsent: true });
+  });
+
+  /** 매핑·연결을 읽어 둔 뒤 저장이 주어진 오류로 실패하게 한다 */
+  async function failSave(status: number, code?: string) {
+    const { wrapper } = createQueryHarness();
+    vi.mocked(mappingApi.getMapping).mockResolvedValue({ data: base } as Reply);
+    vi.mocked(mappingApi.getBinding).mockResolvedValue({ data: { datasetId: 5, ontologyId: 1 } } as Awaited<
+      ReturnType<typeof mappingApi.getBinding>
+    >);
+    const error = { isAxiosError: true, response: { status, data: { code } } };
+    vi.mocked(mappingApi.saveMapping).mockRejectedValue(error);
+    const { result } = renderHook(() => ({ binding: useBinding(5), mapping: useMapping(5), save: useSaveMapping(5) }), {
+      wrapper,
+    });
+    await waitFor(() => {
+      expect(result.current.binding.data).toBeDefined();
+      expect(result.current.mapping.data).toBeDefined();
+    });
+    await act(async () => {
+      await expect(result.current.save.mutateAsync({ spec, base })).rejects.toBe(error);
+    });
+  }
+
+  it('409 EDIT_CONFLICT 면 매핑과 연결을 다시 읽는다', async () => {
+    await failSave(409, 'EDIT_CONFLICT');
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(2);
+    expect(mappingApi.getBinding).toHaveBeenCalledTimes(2);
+  });
+
+  // 다른 사람이 재연결해 매핑이 지워졌을 때: 매핑의 「없음」이 먼저 와도 연결을 받기 전에 저장이 끝나면 옛 연결 기준 편집의 저장이 풀린다
+  it('409 EDIT_CONFLICT 뒤 연결 다시 읽기가 늦으면 그동안 저장 중으로 남는다', async () => {
+    const { wrapper } = createQueryHarness();
+    type Binding = Awaited<ReturnType<typeof mappingApi.getBinding>>;
+    let replyBinding: (reply: Binding) => void = () => {};
+    vi.mocked(mappingApi.getBinding)
+      .mockResolvedValueOnce({ data: { datasetId: 5, ontologyId: 1 } } as Binding)
+      .mockReturnValueOnce(new Promise((resolve) => (replyBinding = resolve)));
+    vi.mocked(mappingApi.getMapping)
+      .mockResolvedValueOnce({ data: base } as Reply)
+      .mockRejectedValue({ isAxiosError: true, response: { status: 404 } });
+    const error = { isAxiosError: true, response: { status: 409, data: { code: 'EDIT_CONFLICT' } } };
+    vi.mocked(mappingApi.saveMapping).mockRejectedValue(error);
+    const { result } = renderHook(() => ({ binding: useBinding(5), mapping: useMapping(5), save: useSaveMapping(5) }), {
+      wrapper,
+    });
+    await waitFor(() => {
+      expect(result.current.binding.data).toBeDefined();
+      expect(result.current.mapping.data).toBeDefined();
+    });
+    let rejected: unknown;
+    let finished: Promise<void> = Promise.resolve();
+    act(() => {
+      finished = result.current.save.mutateAsync({ spec, base }).then(
+        () => {},
+        (e: unknown) => {
+          rejected = e;
+        },
+      );
+    });
+
+    // 매핑은 「없음」으로 이미 왔고 연결만 남았다
+    await waitFor(() => expect(result.current.mapping.data).toBeNull());
+    expect(result.current.save.isPending).toBe(true);
+    expect(rejected).toBeUndefined();
+
+    await act(async () => replyBinding({ data: { datasetId: 5, ontologyId: 1 } } as Binding));
+    await act(() => finished);
+    expect(rejected).toBe(error);
+    await waitFor(() => expect(result.current.save.isPending).toBe(false));
+  });
+
+  // 다시 읽기가 실패해도 저장이 받는 오류는 원래 409 다
+  it('409 EDIT_CONFLICT 뒤 다시 읽기가 모두 실패해도 원래 오류로 끝난다', async () => {
+    const { wrapper } = createQueryHarness();
+    vi.mocked(mappingApi.getBinding)
+      .mockResolvedValueOnce({ data: { datasetId: 5, ontologyId: 1 } } as Awaited<ReturnType<typeof mappingApi.getBinding>>)
+      .mockRejectedValue(new Error('network'));
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: base } as Reply).mockRejectedValue(new Error('network'));
+    const error = { isAxiosError: true, response: { status: 409, data: { code: 'EDIT_CONFLICT' } } };
+    vi.mocked(mappingApi.saveMapping).mockRejectedValue(error);
+    const { result } = renderHook(() => ({ binding: useBinding(5), mapping: useMapping(5), save: useSaveMapping(5) }), {
+      wrapper,
+    });
+    await waitFor(() => {
+      expect(result.current.binding.data).toBeDefined();
+      expect(result.current.mapping.data).toBeDefined();
+    });
+
+    await act(async () => {
+      await expect(result.current.save.mutateAsync({ spec, base })).rejects.toBe(error);
+    });
+
+    expect(mappingApi.getBinding).toHaveBeenCalledTimes(2);
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [400, undefined],
+    [409, 'OTHER'],
+    [500, undefined],
+  ])('%s(%s) 로 실패하면 다시 읽지 않는다', async (status, code) => {
+    await failSave(status, code);
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(1);
+    expect(mappingApi.getBinding).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -77,6 +214,7 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     ontologyId: 1,
     spec: { entities: [{ entityType: 'Incident', nameColumn, properties: [] }], relations: [] },
     status,
+    updatedAt: '2026-12-24T01:00:00.000001',
   });
   type Reply = Awaited<ReturnType<typeof mappingApi.getMapping>>;
 
@@ -102,7 +240,7 @@ describe('저장·활성화 응답과 늦은 조회', () => {
       .mockReturnValueOnce(new Promise((resolve) => (replyFresh = resolve)));
     act(() => void queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'mapping'] }));
     await act(async () => {
-      if (label === '저장') await result.current.save.mutateAsync({ entities: [], relations: [] });
+      if (label === '저장') await result.current.save.mutateAsync({ spec: { entities: [], relations: [] }, base: null });
       else await result.current.activate.mutateAsync();
     });
     await act(async () => replyLate({ data: body('draft', 'old') } as Reply));
@@ -136,7 +274,7 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     act(() => {
       const pending =
         label === '저장'
-          ? result.current.save.mutateAsync({ entities: [], relations: [] })
+          ? result.current.save.mutateAsync({ spec: { entities: [], relations: [] }, base: null })
           : result.current.activate.mutateAsync();
       finished = pending.then((value) => {
         progress.done = true;
@@ -326,6 +464,7 @@ describe('useBinding', () => {
       ontologyId: 2,
       spec: { entities: [], relations: [] },
       status: 'draft',
+      updatedAt: '2026-12-24T01:00:00.000001',
     };
     await act(async () => replyMapping({ data: next } as Reply));
     await waitFor(() => expect(result.current.mapping.data).toEqual(next));
@@ -361,6 +500,7 @@ describe('useBinding', () => {
       ontologyId,
       spec: { entities: [], relations: [] },
       status: 'draft',
+      updatedAt: '2026-12-24T01:00:00.000001',
     });
     vi.mocked(mappingApi.getBinding).mockResolvedValueOnce(binding(1)).mockResolvedValue(binding(2));
     let replyOld: (reply: Reply) => void = () => {};

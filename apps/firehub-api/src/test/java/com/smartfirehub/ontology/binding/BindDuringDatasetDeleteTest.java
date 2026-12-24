@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.mapping.dto.MappingSpec;
+import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.ontology.service.OntologyService;
 import com.smartfirehub.support.DatasetLinkTestSupport;
@@ -67,6 +68,10 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
     return inTenantFixture(() -> DatasetLinkTestSupport.countByDataset(dsl, tableName, datasetId));
   }
 
+  private static SaveMappingRequest emptyMapping() {
+    return SaveMappingRequest.of(new MappingSpec(List.of(), List.of()));
+  }
+
   @Test
   void bind_afterConcurrentDatasetDelete_isNotFound_andLeavesNoOrphan() throws Exception {
     long id = newDataset("race");
@@ -97,7 +102,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
         .isInstanceOf(DatasetNotFoundException.class);
   }
 
-  // 매핑 저장이 데이터셋 공유 잠금에서 대기하다 삭제 커밋 뒤 0행을 받으면 「바인딩되지 않음」 400 이 아니라 404 로 끝나고 매핑 행이 남지 않는다.
+  // 매핑 저장이 데이터셋 잠금에서 대기하다 삭제 커밋 뒤 0행을 받으면 「바인딩되지 않음」 400 이 아니라 404 로 끝나고 매핑 행이 남지 않는다.
   @Test
   void saveMapping_afterConcurrentDatasetDelete_isNotFound_andLeavesNoMapping() throws Exception {
     long id = newDataset("maprace");
@@ -108,7 +113,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
             fixtureTransactionTemplate,
             DEFAULT_TEST_TENANT_ID,
             () -> datasetService.deleteDataset(id),
-            () -> mappingService.save(id, new MappingSpec(List.of(), List.of()), userId));
+            () -> mappingService.save(id, emptyMapping(), userId));
 
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError()).isInstanceOf(DatasetNotFoundException.class);
@@ -122,7 +127,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
     datasetOntologyService.bind(id, ontologyId, userId);
     datasetService.deleteDataset(id);
 
-    assertThatThrownBy(() -> mappingService.save(id, new MappingSpec(List.of(), List.of()), userId))
+    assertThatThrownBy(() -> mappingService.save(id, emptyMapping(), userId))
         .isInstanceOf(DatasetNotFoundException.class);
   }
 
@@ -131,7 +136,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
   void activateMapping_afterDatasetDeleteCommitted_isNotFound() {
     long id = newDataset("actafter");
     datasetOntologyService.bind(id, ontologyId, userId);
-    mappingService.save(id, new MappingSpec(List.of(), List.of()), userId);
+    mappingService.save(id, emptyMapping(), userId);
     datasetService.deleteDataset(id);
 
     assertThatThrownBy(() -> mappingService.activate(id, userId))

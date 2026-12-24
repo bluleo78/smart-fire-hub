@@ -36,6 +36,13 @@
   <sql id="dbNow" databaseId="tibero">SYS_EXTRACT_UTC(SYSTIMESTAMP)</sql>
 
   <!--
+    문장 실행 시각(WD-1887). 수정 시각을 편집 충돌의 버전으로 쓰는 열에 쓴다 — PG now() 는 트랜잭션 시작 시각이라, 잠금을 기다린 저장이나
+    한 트랜잭션의 잇단 저장이 앞 저장과 같거나 앞선 값을 남길 수 있다. Tibero SYSTIMESTAMP 는 원래 문장 시각이라 dbNow 와 같다.
+  -->
+  <sql id="dbClock" databaseId="postgresql">clock_timestamp()</sql>
+  <sql id="dbClock" databaseId="tibero">SYS_EXTRACT_UTC(SYSTIMESTAMP)</sql>
+
+  <!--
     DB 시계 + 파라미터 seconds 초(음수면 과거). 임대 만료 시각(sync_lease_until 등)을 DB 시계로 정한다(WD-707).
     PG 는 jOOQ 판 그대로 now() + (? * interval '1 second'), Tibero 는 UTC 벽시계에 NUMTODSINTERVAL(실측: TiberoBundle2SyntaxProbeLiveTest).
   -->

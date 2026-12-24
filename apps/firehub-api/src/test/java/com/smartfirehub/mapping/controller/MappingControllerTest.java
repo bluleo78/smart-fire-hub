@@ -3,6 +3,7 @@ package com.smartfirehub.mapping.controller;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -10,14 +11,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.MappingSpec;
+import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.support.WebMvcSliceTestBase;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -44,6 +48,8 @@ class MappingControllerTest extends WebMvcSliceTestBase {
   private static final String BODY =
       "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\",\"properties\":[]}],\"relations\":[]}";
 
+  private static final LocalDateTime UPDATED_AT = LocalDateTime.parse("2026-12-24T01:02:03.123456");
+
   @BeforeEach
   void setUp() {
     when(jwtTokenProvider.parseAccessToken("valid-token"))
@@ -56,7 +62,8 @@ class MappingControllerTest extends WebMvcSliceTestBase {
         1L,
         new MappingSpec(
             List.of(new MappingSpec.EntityMapping("Incident", "id", List.of())), List.of()),
-        status);
+        status,
+        UPDATED_AT);
   }
 
   @Test
@@ -67,7 +74,9 @@ class MappingControllerTest extends WebMvcSliceTestBase {
         .perform(get("/api/v1/datasets/700/mapping").header("Authorization", "Bearer valid-token"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("draft"))
-        .andExpect(jsonPath("$.spec.entities[0].entityType").value("Incident"));
+        .andExpect(jsonPath("$.spec.entities[0].entityType").value("Incident"))
+        // WD-1887: 편집 기준으로 되돌려 보낼 버전 — 마이크로초까지 그대로 나간다.
+        .andExpect(jsonPath("$.updatedAt").value("2026-12-24T01:02:03.123456"));
   }
 
   @Test
@@ -91,6 +100,57 @@ class MappingControllerTest extends WebMvcSliceTestBase {
                 .content(BODY))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("draft"));
+  }
+
+  // WD-1887: 편집 기준 두 필드가 서비스까지 전달된다.
+  @Test
+  void PUT_본문의_편집_기준이_서비스에_전달된다() throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
+    when(mappingService.save(eq(700L), any(), eq(1L))).thenReturn(resp("draft"));
+    mockMvc
+        .perform(
+            put("/api/v1/datasets/700/mapping")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"entities\":[],\"relations\":[],"
+                        + "\"expectedUpdatedAt\":\"2026-12-24T01:02:03.123456\",\"expectedAbsent\":false}"))
+        .andExpect(status().isOk());
+
+    verify(mappingService)
+        .save(700L, new SaveMappingRequest(List.of(), List.of(), UPDATED_AT, false), 1L);
+  }
+
+  // WD-1887: 기준을 보내지 않는 옛 본문도 그대로 받는다(기준 null).
+  @Test
+  void PUT_편집_기준이_없는_본문도_200() throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
+    when(mappingService.save(eq(700L), any(), eq(1L))).thenReturn(resp("draft"));
+    mockMvc
+        .perform(
+            put("/api/v1/datasets/700/mapping")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"entities\":[],\"relations\":[]}"))
+        .andExpect(status().isOk());
+
+    verify(mappingService).save(700L, new SaveMappingRequest(List.of(), List.of(), null, null), 1L);
+  }
+
+  // WD-1887: 편집 충돌은 409 EDIT_CONFLICT.
+  @Test
+  void PUT_편집_충돌은_409_EDIT_CONFLICT() throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
+    when(mappingService.save(anyLong(), any(), anyLong()))
+        .thenThrow(new EditConflictException("충돌"));
+    mockMvc
+        .perform(
+            put("/api/v1/datasets/700/mapping")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(BODY))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"));
   }
 
   @Test

@@ -255,7 +255,7 @@ public class JooqOntologyRepository implements OntologyRepository {
   @Override
   // WD-129: 매핑 저장·활성화가 검증 전에 잡는 공유 잠금. 요소 편집(lockAndFindStatus)이 끝날 때까지 기다렸다가 바뀐 스키마로
   // 검증하게 해, "옛 스키마로 검증하고 옛 이름으로 저장"하거나 "삭제 검사를 통과한 직후 참조를 추가"하는 틈을 없앤다.
-  // 매핑 저장끼리는 서로 막지 않는다(SHARE 는 서로 호환).
+  // 매핑 저장끼리는 이 온톨로지 행에서는 막지 않는다(SHARE 는 서로 호환). 같은 데이터셋의 저장끼리는 데이터셋 행에서 줄 선다(WD-1887).
   public void lockForShare(long ontologyId) {
     dsl.select(O_ID).from(ONTOLOGY).where(O_ID.eq(ontologyId)).forShare().fetch();
   }

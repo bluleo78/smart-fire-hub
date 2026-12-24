@@ -1,4 +1,4 @@
-import type { BindOntologyResponse, DatasetOntologyResponse, MappingResponse, MappingSpec } from '@/types/mapping';
+import type { BindOntologyResponse, DatasetOntologyResponse, MappingResponse, SaveMappingRequest } from '@/types/mapping';
 
 import { client } from './client';
 
@@ -8,8 +8,9 @@ export const mappingApi = {
   // 매핑이 없으면 404. 호출부(useMapping)가 이를 "빈 매핑" 상태로 정규화한다.
   getMapping: (datasetId: number) => client.get<MappingResponse>(`/datasets/${datasetId}/mapping`),
   // 저장은 항상 draft 상태로 들어간다. 활성화는 별도 호출.
-  saveMapping: (datasetId: number, spec: MappingSpec) =>
-    client.put<MappingResponse>(`/datasets/${datasetId}/mapping`, spec),
+  // 본문의 기준 버전이 서버와 어긋나면 409 EDIT_CONFLICT (WD-1887).
+  saveMapping: (datasetId: number, body: SaveMappingRequest) =>
+    client.put<MappingResponse>(`/datasets/${datasetId}/mapping`, body),
   // 저장된 spec을 재검증한 뒤 active로 전환한다.
   activateMapping: (datasetId: number) =>
     client.post<MappingResponse>(`/datasets/${datasetId}/mapping/activate`),

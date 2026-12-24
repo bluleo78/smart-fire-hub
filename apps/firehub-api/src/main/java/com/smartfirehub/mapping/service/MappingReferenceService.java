@@ -298,7 +298,7 @@ public class MappingReferenceService {
    *
    * <p>propertyName 은 <b>현재(변경 전) 이름</b>이어야 한다 — 이름과 자료형을 함께 바꾸는 요청에서 매핑은 아직 옛 이름을 들고 있다(이름 연쇄 갱신은
    * 이 검사 뒤에 일어난다). 잠금: 호출자가 이미 온톨로지 행을 배타 잠금했다(assertEditable) — 매핑 저장은 같은 행을 공유
-   * 잠금하므로(MappingService.validate) 이 판정 뒤에 새 연결이 끼어들지 못한다.
+   * 잠금하므로(MappingService.lockForWrite) 이 판정 뒤에 새 연결이 끼어들지 못한다.
    */
   public void assertDataTypeCompatible(
       long ontologyId, String typeName, String propertyName, String newDataType) {
@@ -406,15 +406,16 @@ public class MappingReferenceService {
   /**
    * 필드 이름 변경·타입 변경·삭제의 첫 문장 — 매핑 저장과 직렬화하는 잠금을 잡는다. 호출자(DatasetService)는 이 뒤에 필드를 읽는다.
    *
-   * <p>왜: 매핑 저장(MappingService.validate)은 필드 목록을 읽고 검증한 뒤 저장한다. 잠금이 없으면 ① 필드 삭제 판정이 아직 커밋되지 않은 매핑을
-   * 못 본 채 통과하거나 ② 매핑 저장이 이름이 바뀌기 전 필드 목록으로 검증한 옛 이름을 이름 변경 뒤에 저장해, 결함(없는 필드를 가리키는 매핑)이 다시 생긴다. 매핑 행
-   * 잠금만으로는 막지 못한다 — 첫 저장은 잠글 행이 아직 없다. 그래서 데이터셋 행을 잠근다(매핑 저장은 같은 행을 FOR SHARE 로 잡는다).
+   * <p>왜: 매핑 저장(MappingService.lockForWrite)은 필드 목록을 읽고 검증한 뒤 저장한다. 잠금이 없으면 ① 필드 삭제 판정이 아직 커밋되지 않은
+   * 매핑을 못 본 채 통과하거나 ② 매핑 저장이 이름이 바뀌기 전 필드 목록으로 검증한 옛 이름을 이름 변경 뒤에 저장해, 결함(없는 필드를 가리키는 매핑)이 다시 생긴다.
+   * 매핑 행 잠금만으로는 막지 못한다 — 첫 저장은 잠글 행이 아직 없다. 그래서 데이터셋 행을 잠근다(매핑 저장은 같은 행을 NO KEY UPDATE 로 잡는다).
    *
    * <p>온톨로지 행도 공유 잠금하는 이유: 타입 변경 판정은 매핑 속성의 자료형을 읽고, 지식 모델의 속성 자료형 변경(WD-185)은 필드 타입을 읽는다. 서로 잠그지
    * 않으면 둘 다 통과해 어긋난 쌍이 남는다. 자료형 변경은 온톨로지 행을 NO KEY UPDATE 로 잡으므로 공유 잠금과 충돌해 직렬화된다.
    *
-   * <p>잠금 순서(교착 방지): <b>온톨로지 행 → 데이터셋 행 → 매핑 행</b>. 매핑 저장(온톨로지 SHARE → 데이터셋 SHARE → upsert)과 지식 모델
-   * 요소 편집(온톨로지 NO KEY UPDATE → 매핑 행 FOR UPDATE)이 모두 이 순서를 따른다. 매핑의 온톨로지는 잠그기 전에 잠금 없이 읽는다.
+   * <p>잠금 순서(교착 방지): <b>온톨로지 행 → 데이터셋 행 → 매핑 행</b>. 매핑 저장(온톨로지 SHARE → 데이터셋 NO KEY UPDATE →
+   * upsert)과 지식 모델 요소 편집(온톨로지 NO KEY UPDATE → 매핑 행 FOR UPDATE)이 모두 이 순서를 따른다. 매핑의 온톨로지는 잠그기 전에 잠금
+   * 없이 읽는다.
    */
   public void lockForColumnChange(long datasetId) {
     Long ontologyId = mappedOntologyId(datasetId);
@@ -423,10 +424,10 @@ public class MappingReferenceService {
     }
     datasetRepository.lockForColumnChange(datasetId);
     // 잠금 없이 읽은 뒤 데이터셋 행을 잡기까지 사이에 첫 매핑 저장(또는 다른 온톨로지로의 재저장)이 커밋됐을 수 있다. 이제 데이터셋 행을
-    // 쥐었으므로 매핑의 온톨로지는 더 바뀌지 않는다(저장은 이 행의 SHARE 가 필요하다) — 다시 읽어 다르면 그 온톨로지도 공유 잠금한다.
+    // 쥐었으므로 매핑의 온톨로지는 더 바뀌지 않는다(저장은 이 행의 NO KEY UPDATE 가 필요하다) — 다시 읽어 다르면 그 온톨로지도 공유 잠금한다.
     // 순서가 데이터셋 → 온톨로지로 뒤집히지만 교착은 없다: 아직 매핑 행을 쥐지 않았고, 온톨로지를 배타로 쥘 수 있는 요소 편집은 데이터셋 행을
     // 기다리지 않는다.
-    // Tibero 주의(WD-1419 리뷰 후속): 위 「교착 없음」은 PG 기준이다. Tibero 에는 공유 잠금이 없어 lockForShare 가 FOR
+    // Tibero 주의(WD-1419 리뷰 후속): 위 「교착 없음」은 PG 기준이다. Tibero 에는 공유 잠금이 없어 온톨로지 lockForShare 가 FOR
     // UPDATE(배타)라,
     // 같은 데이터셋을 동시에 재연결(DatasetOntologyService.bind)하는 쪽이 새 온톨로지 행을 쥔 채 데이터셋 행을 기다리고 이쪽이 데이터셋 행을
     // 쥔 채 그 온톨로지 행을 기다리는 3중 경합에서는 교착이 날 수 있다. 확률이 매우 낮아 허용하고(DB 교착 감지가 한쪽을 중단시킨다), 코드로 막지는 않는다.

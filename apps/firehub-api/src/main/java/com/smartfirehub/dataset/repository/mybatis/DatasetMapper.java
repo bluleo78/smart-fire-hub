@@ -69,9 +69,6 @@ public interface DatasetMapper {
   /** PG FOR NO KEY UPDATE · Tibero FOR UPDATE. */
   List<Long> lockIdNoKeyUpdate(@Param("id") Long id);
 
-  /** PG FOR SHARE · Tibero FOR UPDATE. */
-  List<Long> lockIdShare(@Param("id") Long id);
-
   /** 쓰기 대상 읽기 + PG FOR KEY SHARE · Tibero FOR UPDATE. */
   DatasetWriteTarget lockWriteTargetKeyShare(@Param("id") Long id);
 

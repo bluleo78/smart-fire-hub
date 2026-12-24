@@ -85,9 +85,9 @@ public interface DatasetRepository {
       DatasetVisibility access);
 
   /**
-   * WD-186: 필드 이름 변경·타입 변경·삭제가 잡는 데이터셋 행 잠금. 매핑 저장·활성화(MappingService.validate — 이 행을 FOR SHARE 로
-   * 잡고 나서 필드 목록을 읽는다)와 직렬화해, "옛 필드 목록으로 검증한 매핑이 필드 변경 뒤에 저장되는" 틈을 없앤다. 잠금 순서(교착 방지): 온톨로지 행 → 데이터셋
-   * 행 → 매핑 행. MappingReferenceService.lockForColumnChange 참고.
+   * WD-186: 필드 이름 변경·타입 변경·삭제가 잡는 데이터셋 행 잠금. 매핑 저장·활성화(MappingService — {@link
+   * #lockForMappingWrite} 로 잡고 나서 필드 목록을 읽는다)와 직렬화해, "옛 필드 목록으로 검증한 매핑이 필드 변경 뒤에 저장되는" 틈을 없앤다. 잠금
+   * 순서(교착 방지): 온톨로지 행 → 데이터셋 행 → 매핑 행. MappingReferenceService.lockForColumnChange 참고.
    *
    * <p>WD-666: 모드는 FOR UPDATE 다(예전 NO KEY UPDATE). 데이터 테이블 쓰기(가져오기·파이프라인 적재·SQL DML·행 쓰기)가 정보 수정을
    * 막지 않도록 KEY SHARE({@link #lockForDataWrite})만 잡게 됐고, KEY SHARE 와 충돌하는 행 잠금은 FOR UPDATE 뿐이라 구조
@@ -98,10 +98,10 @@ public interface DatasetRepository {
 
   /**
    * WD-184: 지식 모델 연결·재연결(DatasetOntologyService.bind)이 잡는 데이터셋 행 잠금. 재연결은 "이전 연결 읽기 → 연결 갱신 → 옛 모델
-   * 기준 매핑 삭제"를 한 덩어리로 해야 하는데, 매핑 저장·활성화(MappingService.validate — 이 행을 FOR SHARE 로 잡는다)와 직렬화하지 않으면
-   * 옛 모델로 검증한 매핑이 재연결 뒤에 저장돼 고아 매핑이 다시 생긴다. NO KEY UPDATE 인 이유: 매핑 저장의 SHARE 와는 충돌해 줄 서고, 키를 바꾸지
-   * 않으므로 이 행을 FK 로 참조하는 삽입·데이터 쓰기(KEY SHARE)는 막지 않는다. 잠금 순서: 데이터셋 행 → 매핑 행(이 메서드는 온톨로지 행을 잡지 않는다 —
-   * 호출자 bind 가 먼저 온톨로지 행을 FOR SHARE 로 잡는다, WD-1419) — 온톨로지 행 → 데이터셋 행 → 매핑 행 규약의 부분 순서다.
+   * 기준 매핑 삭제"를 한 덩어리로 해야 하는데, 매핑 저장·활성화(MappingService — {@link #lockForMappingWrite})와 직렬화하지 않으면 옛
+   * 모델로 검증한 매핑이 재연결 뒤에 저장돼 고아 매핑이 다시 생긴다. NO KEY UPDATE 인 이유: 매핑 저장의 잠금과는 충돌해 줄 서고, 키를 바꾸지 않으므로 이
+   * 행을 FK 로 참조하는 삽입·데이터 쓰기(KEY SHARE)는 막지 않는다. 잠금 순서: 데이터셋 행 → 매핑 행(이 메서드는 온톨로지 행을 잡지 않는다 — 호출자
+   * bind 가 먼저 온톨로지 행을 FOR SHARE 로 잡는다, WD-1419) — 온톨로지 행 → 데이터셋 행 → 매핑 행 규약의 부분 순서다.
    *
    * <p>WD-1329: 잠금이 대기하는 사이 데이터셋이 삭제·커밋되면 잡히는 행이 0건이다 — 호출자가 이를 알아 연결을 만들지 않도록 잡은 행이 있는지 돌려준다.
    *
@@ -110,15 +110,17 @@ public interface DatasetRepository {
   boolean lockForOntologyRebind(Long id);
 
   /**
-   * WD-186: 매핑 저장·활성화가 필드 목록을 읽기 전에 잡는 공유 잠금 — 진행 중인 필드 변경(lockForColumnChange)이 끝난 뒤의 필드 목록으로 검증하게
-   * 한다. 매핑 저장끼리는 서로 막지 않는다(SHARE 는 서로 호환). 데이터 테이블 쓰기는 이 잠금이 아니라 {@link #lockForDataWrite} 를
-   * 쓴다(WD-666 — SHARE 는 정보 수정의 UPDATE 와 충돌한다).
+   * WD-186: 매핑 저장·활성화가 필드 목록을 읽기 전에 잡는 데이터셋 행 잠금(PG {@code FOR NO KEY UPDATE}, Tibero {@code FOR
+   * UPDATE}) — 진행 중인 필드 변경(lockForColumnChange)이 끝난 뒤의 필드 목록으로 검증하게 한다.
+   *
+   * <p>WD-1887: 매핑 저장끼리도 줄 선다. 편집 충돌 비교와 저장 사이에 다른 저장이 끼지 않아야 하는데, 첫 저장은 잠글 매핑 행이 없다. 데이터 테이블
+   * 쓰기({@link #lockForDataWrite}, KEY SHARE)는 막지 않는다.
    *
    * <p>WD-1329: 잠금이 대기하는 사이 데이터셋이 삭제·커밋되면 잡히는 행이 0건이다 — 호출자가 이를 알아 404 로 끝내도록 잡은 행이 있는지 돌려준다.
    *
    * @return 잠근 행이 있으면 true, 없는(삭제됐거나 없는 id) 데이터셋이면 false
    */
-  boolean lockForShare(Long id);
+  boolean lockForMappingWrite(Long id);
 
   /**
    * WD-666: 데이터 테이블 쓰기(행 추가·수정·삭제, 가져오기, 파이프라인 적재·맞바꿈, 사용자 SQL DML)의 첫 문장 — 데이터셋 행을 {@code FOR KEY

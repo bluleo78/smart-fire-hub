@@ -277,6 +277,63 @@ abstract class MappingRepositoryContractTest extends TenantPairContractBase {
     assertThat(locked).isEqualTo(inA(() -> repository().findByDataset(datasetId)).orElseThrow());
   }
 
+  // WD-1887: updatedAt 은 편집 충돌의 버전이다. 쓸 때마다 달라야 해서, 한 트랜잭션 안에서 이어 써도(트랜잭션 시작 시각인 now() 로는 같다) 본다.
+  @Test
+  @DisplayName("upsert·updateStatus·updateSpec 뒤 두 조회의 updatedAt 은 같고, 쓸 때마다 뒤로 간다")
+  void updatedAt_은_쓸_때마다_뒤로_간다() {
+    long datasetId = 997055L;
+    runA(
+        () -> {
+          repository().upsert(datasetId, ontologyA, EMPTY_SPEC, "draft", user);
+          Instant upserted = versionOf(datasetId);
+          repository().updateStatus(datasetId, "active", user);
+          Instant activated = versionOf(datasetId);
+          repository().updateSpec(datasetId, EMPTY_SPEC);
+          Instant respecified = versionOf(datasetId);
+          repository().upsert(datasetId, ontologyA, EMPTY_SPEC, "draft", user);
+          Instant resaved = versionOf(datasetId);
+
+          assertThat(activated).isAfter(upserted);
+          assertThat(respecified).isAfter(activated);
+          assertThat(resaved).isAfter(respecified);
+        });
+  }
+
+  private Instant versionOf(long datasetId) {
+    Instant plain = repository().findByDataset(datasetId).orElseThrow().updatedAt();
+    assertThat(plain)
+        .isNotNull()
+        .isEqualTo(repository().findByDatasetForUpdate(datasetId).orElseThrow().updatedAt());
+    return plain;
+  }
+
+  // WD-1887: 활성화는 잠금 앞뒤로 같은 트랜잭션에서 두 번 읽는다 — 저장소가 앞 결과를 캐시해 돌려주면 옛 spec 으로 답한다.
+  @Test
+  @DisplayName("같은 트랜잭션에서 다시 읽으면 그사이 다른 트랜잭션이 커밋한 값이 보인다")
+  void 다시_읽으면_새로_커밋된_값이_보인다() {
+    long datasetId = 997056L;
+    upsertA(datasetId, ontologyA, EMPTY_SPEC, "draft", user);
+    ExecutorService other = Executors.newSingleThreadExecutor();
+    try {
+      runA(
+          () -> {
+            assertThat(repository().findByDataset(datasetId).orElseThrow().status())
+                .isEqualTo("draft");
+            Future<?> write =
+                other.submit(() -> upsertA(datasetId, ontologyA, EMPTY_SPEC, "active", user));
+            try {
+              write.get(10, TimeUnit.SECONDS);
+            } catch (Exception e) {
+              throw new IllegalStateException(e);
+            }
+            assertThat(repository().findByDataset(datasetId).orElseThrow().status())
+                .isEqualTo("active");
+          });
+    } finally {
+      other.shutdownNow();
+    }
+  }
+
   @Test
   @DisplayName("deleteByDatasetExceptOntology 는 다른 온톨로지 기준 매핑만 지우고 지웠으면 true")
   void deleteByDatasetExceptOntology_deletesOnlyOtherOntology() {

@@ -58,6 +58,10 @@ interface DatasetMappingTabProps {
   onDirtyChange?: (dirty: boolean) => void;
 }
 
+/** 매핑에서 버전(updatedAt)을 뺀 내용 — 강등 확인 창이 물은 것이 아직 맞는지 견준다(WD-1887). */
+const contentKey = (mapping: MappingResponse | null | undefined) =>
+  JSON.stringify(mapping && { ...mapping, updatedAt: undefined });
+
 /** 탭 바깥 상자 — 코드가 포커스를 옮겨 온 때(키보드) 자리가 보이게 링을 그린다 */
 const TAB_ROOT_CLASS = 'rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring';
 
@@ -172,7 +176,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const absenceRereadFailed = mapping === null && mappingFailed;
   // 「없음」 재확인 실패는 조회 전용 사용자도 배지가 '확인 중' 에 머무므로 권한과 무관하게 까닭과 다시 읽을 길을 준다(WD-1845).
   const mismatchRereadFailed = canEdit && mismatchedOntologyId !== null && rereadFailed;
-  // 저장과 겹친 밖의 변경을 다시 읽지 못함(실패·오프라인으로 멈춤). 저장 결과와 다른 매핑이 보일 수 있어 풀릴 때까지 알린다(WD-1845 리뷰 후속).
+  // 저장과 겹쳤거나 저장을 거절시킨(WD-1887) 밖의 변경을 다시 읽지 못함(실패·오프라인으로 멈춤). 저장 결과와 다른 매핑이 보일 수 있어 풀릴 때까지 알린다(WD-1845 리뷰 후속).
   const doubtRereadStuck = mappingInDoubt && (mappingFailed || mappingFetchStatus === 'paused');
   const showRereadBanner = absenceRereadFailed || mismatchRereadFailed || doubtRereadStuck;
   const isOnline = useOnlineStatus();
@@ -214,8 +218,9 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
 
   // 묻는 동안 밖에서 매핑·연결이 바뀌면 물은 내용이 낡았다 — 창을 닫아 가려진 충돌 배너를 먼저 보게 한다(WD-1792 리뷰 후속).
   // 충돌 여부가 아니라 물을 때의 매핑과 견준다 — 배너를 보고도 저장하겠다고 다시 누르면 창이 떠야 한다.
-  // 다시 읽은 내용이 같으면 쿼리 캐시가 같은 객체를 돌려주므로 창이 닫히지 않는다.
-  if (demoteTarget && (demoteTarget.mapping !== mapping || demoteTarget.ontologyId !== ontologyId)) setDemoteTarget(null);
+  // 버전(updatedAt)만 다른 것은 내용이 바뀐 것이 아니라 창을 닫지 않는다(WD-1887) — 저장은 그때의 새 버전을 기준으로 나간다.
+  if (demoteTarget && (contentKey(demoteTarget.mapping) !== contentKey(mapping) || demoteTarget.ontologyId !== ontologyId))
+    setDemoteTarget(null);
 
   const handleEntityAdd = () => {
     setEditingEntity(null);
@@ -308,11 +313,12 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
     try {
       // 보낸 초안을 붙잡아 둔다 — 응답을 기다리는 동안 한 편집은 미저장으로 남아야 한다(WD-1792)
       const { sentDraft, markSaved } = beginSave();
-      const saved = await saveMapping.mutateAsync(toSpec(sentDraft));
+      // 화면이 보고 있던 매핑을 기준으로 보낸다(WD-1887). mapping 이 undefined 인 화면에는 저장 버튼이 없다.
+      const saved = await saveMapping.mutateAsync({ spec: toSpec(sentDraft), base: mapping ?? null });
       markSaved(saved.spec);
       toast.success('매핑을 초안으로 저장했습니다.');
     } catch (error) {
-      // 컨포먼스 위반(400)은 백엔드가 한국어로 정확한 사유를 준다 — 그대로 노출한다.
+      // 컨포먼스 위반(400)·편집 충돌(409, WD-1887)은 백엔드가 한국어로 정확한 사유를 준다 — 그대로 노출한다.
       handleApiError(error, '매핑 저장에 실패했습니다.');
     }
   };
