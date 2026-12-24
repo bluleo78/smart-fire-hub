@@ -2,7 +2,6 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { Loader2 } from 'lucide-react';
 import { useId } from 'react';
 import { Controller,useForm } from 'react-hook-form';
-import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { z } from 'zod';
 
@@ -33,6 +32,8 @@ interface CloneDatasetDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   dataset: DatasetDetailResponse;
+  /** 복제에 성공하면 새 데이터셋 id 를 넘긴다 — 이동은 미저장 편집을 지키는 페이지가 정한다 (WD-1802) */
+  onCloned: (datasetId: number) => void;
 }
 
 const cloneSchema = z.object({
@@ -50,8 +51,7 @@ const cloneSchema = z.object({
 
 type CloneFormData = z.infer<typeof cloneSchema>;
 
-export function CloneDatasetDialog({ open, onOpenChange, dataset }: CloneDatasetDialogProps) {
-  const navigate = useNavigate();
+export function CloneDatasetDialog({ open, onOpenChange, dataset, onCloned }: CloneDatasetDialogProps) {
   const cloneDataset = useCloneDataset();
 
   // 접근성: 라벨↔컨트롤 연결용 id 접두사 (#432).
@@ -85,7 +85,7 @@ export function CloneDatasetDialog({ open, onOpenChange, dataset }: CloneDataset
       });
       toast.success('데이터셋이 복제되었습니다.');
       onOpenChange(false);
-      navigate(`/data/datasets/${result.id}`);
+      onCloned(result.id);
     } catch (error) {
       handleApiError(error, '데이터셋 복제에 실패했습니다.');
     }

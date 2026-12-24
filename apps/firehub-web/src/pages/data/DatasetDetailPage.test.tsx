@@ -10,12 +10,15 @@
  */
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { datasetDetailKey } from '@/hooks/queries/useDatasets';
+import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
 import { COMPOSING_ESCAPES, expectKeptOnComposingEscape, PLAIN_ENTER, pressEnterWhileComposing } from '@/test/ime';
-import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
+import { renderScreen } from '@/test/renderScreen';
+import { expectSelectedTabControlsPanel, findGuardDialog } from '@/test/screenAssertions';
 
 import { createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
 import { createDocument } from '../../../e2e/factories/document.factory';
@@ -23,7 +26,8 @@ import { createSearchIndexStatus } from '../../../e2e/factories/search-index.fac
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import { DATASET_WRITE_PERMISSIONS } from '../../../e2e/fixtures/dataset.fixture';
 import { chooseOption, createGate, fill, sleep } from '../admin/adminShared.test-helpers';
-import { API, captureRequests, datasetDetailHandlers, expectNoRequest, expectNoToast,expectQueriesSettled, renderDatasetDetail, stubVirtualizerSize } from './dataTest.test-helpers';
+import DatasetDetailPage from './DatasetDetailPage';
+import { API, captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, expectNoToast,expectQueriesSettled, renderDatasetDetail, stubVirtualizerSize } from './dataTest.test-helpers';
 
 
 /** 상세(id 1)를 올린다 — 기본 조회 핸들러 + 시험별 핸들러(먼저 본다) */
@@ -1902,5 +1906,249 @@ describe('데이터셋 상세 — 저장하지 못한 필드 설명 이탈 가�
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(location()).toBe('/data/datasets/1?tab=columns');
     expect(screen.getByText(/최신 데이터셋 정보를 불러오지 못했습니다/)).toBeInTheDocument();
+  });
+});
+
+/**
+ * 같은 데이터셋의 다른 탭 주소로 가면 경로는 같고 검색만 바뀐다 — 그대로 두면 탭이 바뀌며 저장하지 않은 편집이 확인 없이 버려진다 (WD-1802).
+ */
+describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가드 (WD-1802)', () => {
+  const detail = createDatasetDetail({
+    id: 1,
+    columns: [createColumn({ columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '제목 설명' })],
+  });
+  const TARGET = '/data/datasets/1';
+
+  // 「이탈」 뒤 헛확인이 남지 않는지 보려고 탭 전환 확인을 바꿔 끼운다 (happy-dom 에는 window.confirm 이 없다)
+  const confirm = vi.fn(() => false);
+  beforeEach(() => {
+    confirm.mockClear();
+    vi.stubGlobal('confirm', confirm);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** 화면 밖에서 같은 데이터셋 기본 주소로 가는 두 길 — <a> 링크와 프로그램 이동(AI 위젯이 쓰는 useGuardedNavigate) */
+  function Elsewhere() {
+    const guardedNavigate = useGuardedNavigate();
+    return (
+      <>
+        <Link to={TARGET}>바깥 링크</Link>
+        <button type="button" onClick={() => guardedNavigate(TARGET)}>
+          바깥 이동
+        </button>
+      </>
+    );
+  }
+
+  const ways = [
+    ['링크 클릭', 'link', '바깥 링크'],
+    ['프로그램 이동', 'button', '바깥 이동'],
+  ] as const;
+
+  /** 필드 탭으로 상세를 열고 바깥 링크·버튼을 함께 그린다 */
+  async function openColumns() {
+    const view = renderScreen(
+      <>
+        <Routes>
+          <Route path="/data/datasets/:id" element={<DatasetDetailPage />} />
+        </Routes>
+        <Elsewhere />
+      </>,
+      { path: `${TARGET}?tab=columns`, handlers: [...datasetDetailHandlers(1, { detail }), ...dataBaseHandlers()] },
+    );
+    await screen.findByText('제목 설명');
+    return view;
+  }
+  const cell = () => screen.getByRole('textbox', { name: 'title 설명' });
+  const tab = (name: '정보' | '필드') => screen.getByRole('tab', { name });
+
+  /** 설명 칸에 글을 치고 저장하지 않는다 */
+  async function typeDescription(user: Awaited<ReturnType<typeof openColumns>>['user']) {
+    await user.click(screen.getByText('제목 설명'));
+    await user.clear(cell());
+    await user.type(cell(), '새 설명');
+  }
+
+  it.each(ways)('%s: 미저장 편집이 있으면 확인하고 「취소」하면 주소·탭·편집이 남는다', async (_way, role, name) => {
+    const { user, location } = await openColumns();
+    await typeDescription(user);
+
+    await user.click(screen.getByRole(role, { name }));
+    const dialog = await findGuardDialog();
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+    expect(location()).toBe(`${TARGET}?tab=columns`);
+    expect(tab('필드')).toHaveAttribute('data-state', 'active');
+    expect(cell()).toHaveValue('새 설명');
+  });
+
+  it.each(ways)('%s: 「이탈」하면 옮기고 다시 묻지 않는다', async (_way, role, name) => {
+    const { user, location } = await openColumns();
+    await typeDescription(user);
+
+    await user.click(screen.getByRole(role, { name }));
+    const dialog = await findGuardDialog();
+    await user.click(within(dialog).getByRole('button', { name: '이탈' }));
+
+    await waitFor(() => expect(tab('정보')).toHaveAttribute('data-state', 'active'));
+    expect(location()).toBe(TARGET);
+    await user.click(tab('필드'));
+    await user.click(tab('정보'));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(ways)('%s: 미저장 편집이 없으면 바로 옮긴다', async (_way, role, name) => {
+    const { user, location } = await openColumns();
+
+    await user.click(screen.getByRole(role, { name }));
+
+    await waitFor(() => expect(tab('정보')).toHaveAttribute('data-state', 'active'));
+    expect(location()).toBe(TARGET);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  const CLONE_NOTICE = '데이터셋은 이미 복제되었습니다. 저장하지 않은 변경을 정리한 뒤 복제본으로 이동하세요.';
+  const COPY_PATH = '/data/datasets/2';
+
+  /** 복제 성공 응답(새 데이터셋 2)을 깔고 정보 탭을 연다 — 복제본으로 옮긴 뒤를 보려고 2번 조회도 둔다 */
+  async function openInfoForClone() {
+    const copy = createDatasetDetail({ id: 2, name: '테스트 데이터셋_copy', tableName: 'test_dataset_copy' });
+    const clone = captureRequests('post', '/datasets/1/clone', () => HttpResponse.json(copy));
+    const view = renderScreen(
+      <>
+        <Routes>
+          <Route path="/data/datasets/:id" element={<DatasetDetailPage />} />
+        </Routes>
+        <Link to={COPY_PATH}>사본 링크</Link>
+      </>,
+      {
+        path: TARGET,
+        handlers: [clone.handler, ...datasetDetailHandlers(1), ...datasetDetailHandlers(2, { detail: copy }), ...dataBaseHandlers()],
+      },
+    );
+    await waitForHeading();
+    return view;
+  }
+  type View = Awaited<ReturnType<typeof openInfoForClone>>;
+
+  /** 「수정」으로 설명을 고치고 저장하지 않는다 */
+  async function editInfo(user: View['user']) {
+    await user.click(screen.getByRole('button', { name: '수정' }));
+    await fill(user, screen.getByLabelText('설명'), '저장 안 한 설명');
+  }
+
+  /** 복제 대화상자를 열어 기본값 그대로 복제한다 */
+  async function cloneNow(user: View['user']) {
+    await user.click(screen.getByRole('button', { name: '복제' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+  }
+
+  /** 이탈 확인 창에서 고른 버튼을 누르고 창이 닫힐 때까지 기다린다 */
+  async function answer(user: View['user'], name: '취소' | '이탈') {
+    const dialog = await findGuardDialog();
+    await user.click(within(dialog).getByRole('button', { name }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  }
+
+  const noticeGone = () => waitFor(() => expect(screen.queryByText(CLONE_NOTICE)).not.toBeInTheDocument());
+
+  it('복제 뒤 확인 창에서 「취소」하면 편집이 남고 복제본을 알린다', async () => {
+    const { user, location } = await openInfoForClone();
+    await editInfo(user);
+    await cloneNow(user);
+
+    await findGuardDialog();
+    expect(location()).toBe(TARGET);
+    await answer(user, '취소');
+
+    expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
+    expect(location()).toBe(TARGET);
+    expect(await screen.findByText(CLONE_NOTICE)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '복제본 보기' })).toBeInTheDocument();
+  });
+
+  it('「복제본 보기」도 확인하고, 또 「취소」하면 안내가 다시 뜨며 「이탈」하면 복제본으로 간다', async () => {
+    const { user, location } = await openInfoForClone();
+    await editInfo(user);
+    await cloneNow(user);
+    await answer(user, '취소');
+
+    await user.click(await screen.findByRole('button', { name: '복제본 보기' }));
+    await findGuardDialog();
+    expect(location()).toBe(TARGET);
+    await answer(user, '취소');
+
+    // sonner 는 action 을 누른 토스트를 200ms 뒤 지운다 — 다시 띄운 안내까지 지워지지 않는지 그 뒤에 본다
+    await sleep(400);
+    expect(screen.getByText(CLONE_NOTICE)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '복제본 보기' }));
+    await answer(user, '이탈');
+
+    await waitFor(() => expect(location()).toBe(COPY_PATH));
+    await noticeGone();
+  });
+
+  it('안내를 치운 뒤 다른 이탈을 「취소」해도 안내가 다시 뜨지 않는다', async () => {
+    const { user } = await openInfoForClone();
+    await editInfo(user);
+    await cloneNow(user);
+    await answer(user, '취소');
+    await screen.findByText(CLONE_NOTICE);
+    await user.click(screen.getByRole('button', { name: 'Close toast' }));
+    await noticeGone();
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await answer(user, '취소');
+
+    await sleep(100);
+    expect(screen.queryByText(CLONE_NOTICE)).not.toBeInTheDocument();
+  });
+
+  it('안내가 남은 채 다른 데이터셋으로 옮기면 옛 안내를 치운다', async () => {
+    const { user, location } = await openInfoForClone();
+    await editInfo(user);
+    await cloneNow(user);
+    await answer(user, '취소');
+    await screen.findByText(CLONE_NOTICE);
+
+    await user.click(screen.getByRole('link', { name: '사본 링크' }));
+    await answer(user, '이탈');
+
+    await waitFor(() => expect(location()).toBe(COPY_PATH));
+    await noticeGone();
+  });
+
+  it('복제 뒤 확인 창에서 바로 「이탈」하면 안내 없이 복제본으로 간다', async () => {
+    const { user, location } = await openInfoForClone();
+    await editInfo(user);
+    await cloneNow(user);
+    await answer(user, '이탈');
+
+    await waitFor(() => expect(location()).toBe(COPY_PATH));
+    expect(screen.queryByText(CLONE_NOTICE)).not.toBeInTheDocument();
+  });
+
+  it('미저장 편집이 없으면 확인 없이 복제본으로 간다', async () => {
+    const { user, location } = await openInfoForClone();
+    await cloneNow(user);
+
+    await waitFor(() => expect(location()).toBe(COPY_PATH));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.queryByText(CLONE_NOTICE)).not.toBeInTheDocument();
+  });
+
+  it('복제와 상관없는 이탈을 「취소」하면 복제 안내가 뜨지 않는다', async () => {
+    const { user } = await openInfoForClone();
+    await editInfo(user);
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await answer(user, '취소');
+
+    await expectNoToast();
   });
 });
