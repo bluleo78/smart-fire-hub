@@ -1852,7 +1852,7 @@ describe('데이터셋 상태 변경 창 — 다른 곳에서 바뀐 상태 (WD-
 
     await saveIntoConflict(user);
     expect(noteBox()).toHaveValue('친 노트');
-    expect(status).toHaveTextContent('인증됨');
+    await waitFor(() => expect(status).toHaveTextContent('인증됨'));
 
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(2));
@@ -1872,7 +1872,7 @@ describe('데이터셋 상태 변경 창 — 다른 곳에서 바뀐 상태 (WD-
 
     await saveIntoConflict(user);
     expect(status).toHaveTextContent('사용 중단');
-    expect(noteBox()).toHaveValue('새 노트');
+    await waitFor(() => expect(noteBox()).toHaveValue('새 노트'));
 
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(2));
@@ -2049,6 +2049,80 @@ describe('데이터셋 상태 변경 창 — 다른 곳에서 바뀐 상태 (WD-
       status: 'NONE',
       note: '첫 노트 더',
       expected: { status: 'NONE', note: '첫 노트' },
+    });
+  });
+
+  /** 창을 연 채 남이 상태를 바꿔 다시 읽힌 뒤 상태를 골라 저장하고, 실패한 창을 닫았다 다시 열어 저장한다 */
+  async function saveAfterFailedPick(option: RegExp) {
+    let puts = 0;
+    const put = captureRequests('put', '/datasets/1/status', () => {
+      puts += 1;
+      return puts === 1 ? HttpResponse.json({}, { status: 500 }) : HttpResponse.json({});
+    });
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet({ status: 'CERTIFIED' }), put.handler] });
+    await waitForHeading();
+    await openStatusPopover(user);
+    await refetchDetail(queryClient);
+    await chooseOption(user, screen.getByRole('combobox'), option);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('상태 변경에 실패했습니다.')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
+
+    await openStatusPopover(user);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    return put.calls[1].body;
+  }
+
+  it('실패한 창을 다시 열어 고른 상태를 남기면, 상태 기준도 옛 값으로 보낸다', async () => {
+    expect(await saveAfterFailedPick(/사용 중단/)).toEqual({
+      status: 'DEPRECATED',
+      expected: { status: 'NONE', note: null },
+    });
+  });
+
+  it('고른 상태가 지금 저장된 값과 같으면 새 값을 기준으로 보낸다', async () => {
+    expect(await saveAfterFailedPick(/인증됨/)).toEqual({
+      status: 'CERTIFIED',
+      expected: { status: 'CERTIFIED', note: null },
+    });
+  });
+
+  it('409 뒤 재조회가 늦으면 안내는 바로 뜨고, 저장 버튼은 정한 시간 뒤 풀리며, 늦게 온 값은 그때 반영한다', async () => {
+    const refetch = createGate();
+    let gets = 0;
+    const detailGet = http.get(`${API}/datasets/1`, async () => {
+      gets += 1;
+      if (gets > 1) await refetch.promise;
+      return HttpResponse.json(
+        createDatasetDetail({ id: 1, status: gets > 1 ? 'CERTIFIED' : 'NONE', statusNote: null }),
+      );
+    });
+    const put = conflictOncePut();
+    const { user } = renderDetail({ handlers: [detailGet, put.handler] });
+    await waitForHeading();
+    const { note, status } = await openStatusPopover(user);
+    await fill(user, note, '친 노트');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await user.click(screen.getByRole('button', { name: '저장' }));
+      expect(await screen.findByText(CONFLICT_MESSAGE)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+    refetch.release();
+    await waitFor(() => expect(status).toHaveTextContent('인증됨'));
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({
+      status: 'CERTIFIED',
+      note: '친 노트',
+      expected: { status: 'CERTIFIED', note: null },
     });
   });
 });
