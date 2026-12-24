@@ -10,6 +10,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
+import { pressTabThenReturnFocus } from '@/test/tabPress';
 
 import { createSavedQueryListItem } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
@@ -73,5 +74,36 @@ describe('쿼리 목록 — 오류 행 검색 초기화 (WD-1422)', () => {
     expect(afterReset.searchParams.has('search')).toBe(false);
     expect(afterReset.searchParams.has('folder')).toBe(false);
     expect(afterReset.searchParams.get('page')).toBe('0');
+  });
+});
+
+describe('쿼리 목록 — 탭 초점 가드 (WD-1902)', () => {
+  it('토스트가 되돌린 초점이 누른 탭을 되돌리지 않는다 (WD-1902)', async () => {
+    renderScreen(<QueryListPage />, {
+      path: '/analytics/queries',
+      handlers: [listOutcome(LIST_API).handler, foldersHandler, permissionsHandler],
+    });
+    const mine = await screen.findByRole('tab', { name: '내 쿼리' });
+    const shared = screen.getByRole('tab', { name: '공유됨' });
+    pressTabThenReturnFocus(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), shared, mine);
+    expect(shared).toHaveAttribute('aria-selected', 'true');
+    expect(shared).toHaveFocus();
+  });
+
+  it('지금 탭을 다시 눌러도 검색어가 남는다 (WD-1902)', async () => {
+    const list = listOutcome(LIST_API);
+    const { user } = renderScreen(<QueryListPage />, {
+      path: '/analytics/queries',
+      handlers: [list.handler, foldersHandler, permissionsHandler],
+    });
+    const mine = await screen.findByRole('tab', { name: '내 쿼리' });
+    const search = screen.getByPlaceholderText(SEARCH_PLACEHOLDER);
+    await user.type(search, '검색어');
+    // 검색이 요청에 실린 뒤에 누른다 — 늦게 도는 디바운스가 지워진 값을 되살려 통과하지 않게
+    await expect.poll(() => list.seen.some((url) => new URL(url).searchParams.get('search') === '검색어'), {
+      timeout: 5_000,
+    }).toBe(true);
+    await user.click(mine);
+    expect(search).toHaveValue('검색어');
   });
 });

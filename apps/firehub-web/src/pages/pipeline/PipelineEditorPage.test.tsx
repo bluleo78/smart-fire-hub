@@ -6,6 +6,8 @@
 import { screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import { pressTabThenReturnFocus } from '@/test/tabPress';
+
 import PipelineEditorPage from './PipelineEditorPage';
 import { expectQueriesSettled, pipelineEditorReadHandlers, renderPipeline } from './pipelineTest.test-helpers';
 
@@ -48,5 +50,20 @@ describe('파이프라인 편집기 — 저장 전 탭 접근성 (pipeline-new-t
     expect(panel).toHaveAttribute('aria-labelledby', tabId!);
     expect(screen.getAllByRole('tab')).toHaveLength(3);
     expect(within(screen.getByRole('tablist')).getByRole('tab', { name: '트리거' })).toBeVisible();
+  });
+});
+
+describe('파이프라인 편집기 — 탭 초점 가드 (WD-1902)', () => {
+  it('토스트가 되돌린 초점이 누른 탭을 되돌리지 않는다 (WD-1902)', async () => {
+    renderPipeline(<PipelineEditorPage />, {
+      path: '/pipelines/1',
+      route: '/pipelines/:id',
+      handlers: pipelineEditorReadHandlers(1),
+    });
+    const overview = await screen.findByRole('tab', { name: '개요' });
+    const triggers = screen.getByRole('tab', { name: '트리거' });
+    pressTabThenReturnFocus(screen.getByRole('link', { name: '파이프라인 목록으로' }), triggers, overview);
+    expect(triggers).toHaveAttribute('aria-selected', 'true');
+    expect(triggers).toHaveFocus();
   });
 });

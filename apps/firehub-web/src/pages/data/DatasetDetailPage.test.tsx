@@ -24,6 +24,7 @@ import { COMPOSING_ESCAPES, expectKeptOnComposingEscape, PLAIN_ENTER, pressEnter
 import { leaveTo } from '@/test/leaveTo';
 import { renderScreen } from '@/test/renderScreen';
 import { expectSelectedTabControlsPanel, findGuardDialog } from '@/test/screenAssertions';
+import { pressTab, pressTabThenReturnFocus } from '@/test/tabPress';
 
 import { createAdminUserDetail, createUser } from '../../../e2e/factories/auth.factory';
 import { createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
@@ -717,6 +718,25 @@ describe('데이터셋 상세 — 기본 정보 편집 미저장 변경 이탈 �
       await user.click(screen.getByRole('tab', { name: '정보' }));
       await user.click(screen.getByRole('tab', { name: '필드' }));
       expect(confirm).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('토스트에 초점이 있을 때 다른 탭을 눌러 「취소」하면 한 번만 묻고 지금 탭에 남는다 (WD-1902)', async () => {
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal('confirm', confirm);
+    try {
+      const { user } = renderDetail();
+      await waitForHeading();
+      await startEditing(user, '토스트 뒤 취소');
+
+      act(() => screen.getByRole('button', { name: '목록으로 돌아가기' }).focus());
+      act(() => pressTab(screen.getByRole('tab', { name: '필드' })));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('tab', { name: '정보' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('tab', { name: '정보' })).toHaveFocus();
+      expect(screen.getByLabelText('설명')).toHaveValue('토스트 뒤 취소');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -3357,5 +3377,18 @@ describe('데이터셋 상세 — 옮긴 뒤 앞 데이터셋의 상태 (WD-1893
     gate.release();
 
     expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+});
+
+describe('데이터셋 상세 — 탭 초점 가드 (WD-1902)', () => {
+  it('토스트가 되돌린 초점이 누른 탭을 되돌리지 않는다 (WD-1902)', async () => {
+    const { location } = renderDetail();
+    await waitForHeading();
+    const info = screen.getByRole('tab', { name: '정보' });
+    const columns = screen.getByRole('tab', { name: '필드' });
+    pressTabThenReturnFocus(screen.getByRole('button', { name: '목록으로 돌아가기' }), columns, info);
+    expect(columns).toHaveAttribute('aria-selected', 'true');
+    expect(columns).toHaveFocus();
+    await waitFor(() => expect(location()).toMatch(/[?&]tab=columns/));
   });
 });

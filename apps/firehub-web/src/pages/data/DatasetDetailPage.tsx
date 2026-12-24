@@ -50,6 +50,7 @@ import { useGuardedNavigate } from '../../hooks/useGuardedNavigate';
 import { useHorizontalOverflow } from '../../hooks/useHorizontalOverflow';
 import { keepOpenOnImeEscape } from '../../hooks/useOverlayEscape';
 import { useRecentDatasets } from '../../hooks/useRecentDatasets';
+import { useTabFocusGuard } from '../../hooks/useTabFocusGuard';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { parseRouteId } from '../../lib/route-id';
@@ -128,6 +129,8 @@ export default function DatasetDetailPage() {
   // 허용 목록 밖(없는 탭·빈 값)이면 기본 탭 — 리포트·AI 작업 상세와 같은 공용 규칙(WD-871)
   const initialTab = resolveTabParam(tabParam, validTabs, 'info');
   const [activeTab, setActiveTab] = useState(initialTab);
+  // 토스트가 되돌린 초점이 탭을 고르지 않게 한다 (WD-1902)
+  const guardTab = useTabFocusGuard(() => activeTab);
   // 매핑 탭의 미저장 편집 여부. DatasetMappingTab은 탭 전환 시 완전히 unmount되어 자체적으론
   // 이탈을 막을 수 없으므로, 부모인 이 페이지가 값을 받아 탭 전환·라우트 이탈을 가로챈다(#502).
   const [mappingDirty, setMappingDirty] = useState(false);
@@ -626,24 +629,24 @@ export default function DatasetDetailPage() {
               '[scrollbar-width:none]! [&::-webkit-scrollbar]:hidden'
             }
           >
-            <TabsTrigger value="info">정보</TabsTrigger>
+            <TabsTrigger value="info" {...guardTab('info')}>정보</TabsTrigger>
             {/* 「보안」 탭 — 표·문서·파일 모든 유형 공통(목업 s2) */}
-            <TabsTrigger value="security">
+            <TabsTrigger value="security" {...guardTab('security')}>
               <ShieldCheck className="h-4 w-4" />
               보안
             </TabsTrigger>
             {isDocument ? (
-              <TabsTrigger value="documents">문서</TabsTrigger>
+              <TabsTrigger value="documents" {...guardTab('documents')}>문서</TabsTrigger>
             ) : isFile ? (
-              <TabsTrigger value="objects">오브젝트</TabsTrigger>
+              <TabsTrigger value="objects" {...guardTab('objects')}>오브젝트</TabsTrigger>
             ) : (
               <>
-                <TabsTrigger value="columns">필드</TabsTrigger>
-                <TabsTrigger value="data">데이터</TabsTrigger>
-                {rowSearch !== false && <TabsTrigger value="search">검색</TabsTrigger>}
-                {hasGeometry && <TabsTrigger value="map">지도</TabsTrigger>}
-                <TabsTrigger value="mapping">매핑</TabsTrigger>
-                <TabsTrigger value="history">이력</TabsTrigger>
+                <TabsTrigger value="columns" {...guardTab('columns')}>필드</TabsTrigger>
+                <TabsTrigger value="data" {...guardTab('data')}>데이터</TabsTrigger>
+                {rowSearch !== false && <TabsTrigger value="search" {...guardTab('search')}>검색</TabsTrigger>}
+                {hasGeometry && <TabsTrigger value="map" {...guardTab('map')}>지도</TabsTrigger>}
+                <TabsTrigger value="mapping" {...guardTab('mapping')}>매핑</TabsTrigger>
+                <TabsTrigger value="history" {...guardTab('history')}>이력</TabsTrigger>
               </>
             )}
           </TabsList>

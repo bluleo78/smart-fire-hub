@@ -135,8 +135,11 @@ test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기�
         const builder = tabs.find((t) => t.textContent?.trim() === '빌더');
         if (!json || !builder) throw new Error('탭을 찾지 못했다');
         json.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: false }));
-        if (how === '초점 이동(화살표)') builder.focus();
-        else builder.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: how === 'Enter' ? 'Enter' : ' ' }));
+        if (how === '초점 이동(화살표)') {
+          // 실제 누름처럼 초점이 JSON 탭에 있는 채로 옮긴다 — 탭 목록 밖에서 온 초점은 토스트가 되돌린 것으로 보고 막는다(WD-1902)
+          json.focus();
+          builder.focus();
+        } else builder.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: how === 'Enter' ? 'Enter' : ' ' }));
       }, via);
 
       // 되돌리기가 사라졌다면 이 대기 사이 JSON 전환이 그려져 아래 단언이 실패한다
