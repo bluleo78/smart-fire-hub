@@ -73,6 +73,15 @@ const TOOL_INVALIDATION_MAP: Record<string, InvalidationEntry> = {
   // 추론은 매핑 초안과 요소별 사용처를 바꾸고, 활성화는 그 매핑의 상태만 바꾼다.
   graphrag_infer_mapping: (input) => [...datasetKeys(input, 'mapping'), [MAPPING_USAGE_QUERY_PREFIX]],
   graphrag_activate_mapping: (input) => datasetKeys(input, 'mapping'),
+  // 적재는 검수 항목을 새로 만들고 정리하며 그래프도 바꾼다. 도구는 적재가 끝까지 끝난 뒤에 응답하므로 결과가 온 때 한 번이면 된다(WD-1847).
+  // 챗 스트림은 5분에 끊긴다 — 그보다 긴 적재는 결과가 오지 않아 이 표로는 화면이 바뀌지 않는다.
+  graphrag_ingest: [[REVIEW_ITEMS_QUERY_KEY], ontologyGraphKey()],
+  // 투영은 그래프만 바꾸고 검수 항목은 만들지 않으므로 검수 목록은 다시 읽지 않는다(WD-1847).
+  graphrag_project_table: [ontologyGraphKey()],
+  // 온톨로지 생성은 목록 캐시를 바꾼다. 화면의 useCreateOntology 와 같은 ['ontologies'] 접두사라 상태별 캐시(active·all)가 모두 낡음 표시를 받는다.
+  // 초안 스키마·그래프는 여기서 다시 받지 않는다 — 편집 중인 화면과 수 MB 응답을 건드리지 않기 위해서다(WD-1847).
+  graphrag_propose_ontology: [['ontologies']],
+  graphrag_infer_ontology: [['ontologies']],
 };
 
 /** 도구 이름(과 입력)으로 무효화할 쿼리 키들을 돌려준다. 입력은 함수형 항목만 쓴다. */

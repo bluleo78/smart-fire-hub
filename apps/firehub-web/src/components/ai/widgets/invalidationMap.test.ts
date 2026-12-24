@@ -152,3 +152,23 @@ describe('검수·매핑 도구 무효화 (WD-1794)', () => {
     }
   });
 });
+
+describe('적재·온톨로지 생성 도구 무효화 (WD-1847)', () => {
+  const REVIEW = ['reviewItems', 'pending', 'all'];
+  const GRAPH = ['ontology', 'graph', 2];
+  const SCHEMA = ['ontology', 2];
+  const ONTOLOGIES_ACTIVE = ['ontologies', 'active'];
+  const ONTOLOGIES_ALL = ['ontologies', 'all'];
+  const DETAIL = ['datasets', 5];
+  const SEED = [REVIEW, GRAPH, SCHEMA, ONTOLOGIES_ACTIVE, ONTOLOGIES_ALL, DETAIL];
+
+  it.each([
+    ['graphrag_ingest', [REVIEW, GRAPH]],
+    ['graphrag_project_table', [GRAPH]],
+    ['graphrag_propose_ontology', [ONTOLOGIES_ACTIVE, ONTOLOGIES_ALL]],
+    ['graphrag_infer_ontology', [ONTOLOGIES_ACTIVE, ONTOLOGIES_ALL]],
+  ])('%s 는 바꾼 데이터의 캐시만 무효화한다', async (tool, expected) => {
+    const isInvalidated = await invalidatedAfter(`mcp__firehub__${tool}`, { datasetId: 5 }, SEED);
+    expect(SEED.filter((key) => isInvalidated(key))).toEqual(expected);
+  });
+});
