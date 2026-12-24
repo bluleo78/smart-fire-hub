@@ -55,7 +55,9 @@ class MappingServiceTest {
             ontologyRepository,
             columnRepository,
             datasetRepository,
-            JsonMapper.builderWithJackson2Defaults().build());
+            JsonMapper.builderWithJackson2Defaults().build(),
+            org.mockito.Mockito.mock(
+                com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
 
     // 기본 fixture: DS는 온톨로지 1에 바인딩, 온톨로지는 Incident/Building + OCCURRED_AT.
     // 속성은 dataType 축(number/date/text/미지정)별로 하나씩 두어 타입 conformance 검증을 커버한다.

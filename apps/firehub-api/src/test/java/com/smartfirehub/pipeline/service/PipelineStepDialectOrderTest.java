@@ -45,6 +45,7 @@ import com.smartfirehub.pipeline.service.validator.PythonScriptValidator;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.securitylevel.access.SqlAccessResult;
 import com.smartfirehub.securitylevel.ai.AiHostingResolver;
 import com.smartfirehub.securitylevel.pythonread.PythonReadGrants;
 import java.sql.Types;
@@ -52,6 +53,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -127,6 +129,9 @@ class PipelineStepDialectOrderTest {
 
   @InjectMocks PipelineAsyncRunner runner;
 
+  /** 그래프 반영 등록(WD-1833) — 목이 없으면 생성자 주입이 null 을 넣는다. */
+  @Mock com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester tableGraphSync;
+
   @BeforeEach
   void tiberoTenant() {
     TenantContext.set(TENANT_ID);
@@ -138,6 +143,10 @@ class PipelineStepDialectOrderTest {
               Long u = inv.getArgument(0);
               return new PipelineSecurityGate.RunAs(u, Clearance.none(u, TENANT_ID));
             });
+    // 러너가 SQL 판정의 쓰기 대상(그래프 반영 등록, WD-1833)을 읽으므로 빈 판정을 준다 — 목 기본값은 null 이다.
+    lenient()
+        .when(pipelineSecurityGate.checkStepSqlForRun(any(), any()))
+        .thenReturn(new SqlAccessResult(true, null, null, null, Set.of(), Set.of(), true));
     // MySQL 증분 거부 시험은 출력 테이블을 찾기 전에 실패하므로 lenient 다.
     lenient()
         .when(datasetRepository.findTableNameById(OUTPUT_ID))

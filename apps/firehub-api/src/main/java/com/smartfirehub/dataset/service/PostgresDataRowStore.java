@@ -139,17 +139,40 @@ public class PostgresDataRowStore implements DataRowStore {
     // 범위 밖 날짜·시각(10000년·BC·infinity·1582/DST 공백)은 Java 날짜 객체를 거치며 다른 값이 되므로 그 셀만 PG
     // 텍스트 원문으로 읽는다(#769). 정상 값은 예전과 같은 Java 값이라 응답·내보내기 형태가 같다.
     var result = TemporalSafeFetch.fetch(dsl, sql.toString(), params);
-    List<Map<String, Object>> rows = new ArrayList<>();
+    return toRows(result);
+  }
 
-    for (var record : result) {
+  @Override
+  public List<Map<String, Object>> queryRowsAfter(
+      String tableName,
+      List<String> columns,
+      Map<String, String> columnTypes,
+      long afterId,
+      int size) {
+    DataTableNames.validate(tableName);
+    StringBuilder sql = new StringBuilder("SELECT id");
+    for (String col : columns) {
+      DataTableNames.validate(col);
+      sql.append(", ").append(selectExpr(col, columnTypes));
+    }
+    sql.append(" FROM ")
+        .append(DataSchema.qualify(tableName))
+        .append(" WHERE id > ? ORDER BY id LIMIT ")
+        .append(size);
+    // queryData 와 같은 읽기 경로 — 범위 밖 날짜·시각도 같은 값이 된다.
+    return toRows(TemporalSafeFetch.fetch(dsl, sql.toString(), afterId));
+  }
+
+  /** 조회 결과를 {컬럼명 → 값} 맵 목록으로 옮긴다. */
+  private static List<Map<String, Object>> toRows(Iterable<Record> result) {
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (Record record : result) {
       Map<String, Object> row = new HashMap<>();
       for (int i = 0; i < record.size(); i++) {
-        String fieldName = record.field(i).getName();
-        row.put(fieldName, record.get(i));
+        row.put(record.field(i).getName(), record.get(i));
       }
       rows.add(row);
     }
-
     return rows;
   }
 
@@ -277,18 +300,7 @@ public class PostgresDataRowStore implements DataRowStore {
     // 범위 밖 날짜·시각(10000년·BC·infinity·1582/DST 공백)은 Java 날짜 객체를 거치며 다른 값이 되므로 그 셀만 PG
     // 텍스트 원문으로 읽는다(#769). 정상 값은 예전과 같은 Java 값이라 응답·내보내기 형태가 같다.
     var result = TemporalSafeFetch.fetch(dsl, sql.toString(), params);
-    List<Map<String, Object>> rows = new ArrayList<>();
-
-    for (var record : result) {
-      Map<String, Object> row = new HashMap<>();
-      for (int i = 0; i < record.size(); i++) {
-        String fieldName = record.field(i).getName();
-        row.put(fieldName, record.get(i));
-      }
-      rows.add(row);
-    }
-
-    return rows;
+    return toRows(result);
   }
 
   /** 공간 필터를 포함한 countRows 오버로드 */

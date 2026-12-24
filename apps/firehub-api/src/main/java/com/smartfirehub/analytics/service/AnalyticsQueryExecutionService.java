@@ -86,6 +86,11 @@ public class AnalyticsQueryExecutionService {
     this.mysqlQueryService = mysqlQueryService;
   }
 
+  /** PG 실행이 실행기(다른 연결)로 가는가 — 쓰기가 호출자의 트랜잭션과 따로 커밋되므로 뒤따르는 기록도 따로 커밋해야 한다(WD-1833). */
+  public boolean usesExecutor() {
+    return executorEnabled;
+  }
+
   /**
    * Execute SQL against the data schema. Routes to executor service when executorEnabled=true,
    * otherwise executes directly via jOOQ.
@@ -203,19 +208,19 @@ public class AnalyticsQueryExecutionService {
 
   /**
    * MySQL 테넌트 분석 SQL 을 테넌트 RO 계정의 읽기 전용 연결로 실행해 PG·Tibero 경로와 같은 응답 모양으로 바꾼다(WD-1513). 조회만 실행하므로
-   * queryType 은 항상 SELECT 이고 affectedRows·totalRows 는 행 수다. 검증 거부·MySQL 오류·연결 실패는 이미 사용자 문구라 그대로 200 + error
-   * 로 돌려준다.
+   * queryType 은 항상 SELECT 이고 affectedRows·totalRows 는 행 수다. 검증 거부·MySQL 오류·연결 실패는 이미 사용자 문구라 그대로
+   * 200 + error 로 돌려준다.
    *
-   * <p><b>트랜잭션 없음(의도).</b> {@code @Transactional} 을 두지 않는다 — 붙이면 PG 커넥션을 잡고 MySQL 응답을 기다린다. 호출자는 판정을 마친
-   * 관문뿐이다({@code SqlGateArchitectureTest}).
+   * <p><b>트랜잭션 없음(의도).</b> {@code @Transactional} 을 두지 않는다 — 붙이면 PG 커넥션을 잡고 MySQL 응답을 기다린다. 호출자는
+   * 판정을 마친 관문뿐이다({@code SqlGateArchitectureTest}).
    */
   public AnalyticsQueryResponse executeOnMysql(NormalizedSql normalized, int maxRows) {
     return toExternalResponse(mysqlQueryService.run(normalized.text(), maxRows));
   }
 
   /**
-   * 외부 저장소(Tibero·MySQL) 실행 결과를 PG 경로와 같은 응답 모양으로 바꾼다. 조회만 실행하므로 queryType 은 항상 SELECT, affectedRows·totalRows
-   * 는 행 수다. 실패는 이미 사용자 문구라 그대로 200 + error 로 돌려준다.
+   * 외부 저장소(Tibero·MySQL) 실행 결과를 PG 경로와 같은 응답 모양으로 바꾼다. 조회만 실행하므로 queryType 은 항상 SELECT,
+   * affectedRows·totalRows 는 행 수다. 실패는 이미 사용자 문구라 그대로 200 + error 로 돌려준다.
    */
   private AnalyticsQueryResponse toExternalResponse(ExternalQueryOutcome out) {
     if (out.error() != null) {
@@ -625,16 +630,15 @@ public class AnalyticsQueryExecutionService {
     String schema =
         tibero
             ? tiberoQueryService.schemaName().toLowerCase(java.util.Locale.ROOT)
-            : mysql
-                ? mysqlQueryService.schemaName()
-                : DataSchema.current();
+            : mysql ? mysqlQueryService.schemaName() : DataSchema.current();
 
     if (datasetIds != null && datasetIds.isEmpty()) {
       return new SchemaInfoResponse(List.of(), dialect, schema);
     }
 
     if (tibero || mysql) {
-      // Tibero·MySQL 은 테이블이 PG 에 없으므로 information_schema 가 아니라 데이터셋 메타로 만든다(getExternalStoreTables).
+      // Tibero·MySQL 은 테이블이 PG 에 없으므로 information_schema 가 아니라 데이터셋 메타로
+      // 만든다(getExternalStoreTables).
       return new SchemaInfoResponse(
           getExternalStoreTables(datasetIds, visibility), dialect, schema);
     }

@@ -23,6 +23,7 @@ import com.smartfirehub.jooq.tables.QueryHistory.QueryHistoryPath;
 import com.smartfirehub.jooq.tables.Role.RolePath;
 import com.smartfirehub.jooq.tables.SavedQuery.SavedQueryPath;
 import com.smartfirehub.jooq.tables.SecurityLevel.SecurityLevelPath;
+import com.smartfirehub.jooq.tables.TableGraphSync.TableGraphSyncPath;
 import com.smartfirehub.jooq.tables.Tenant.TenantPath;
 import com.smartfirehub.jooq.tables.User.UserPath;
 import com.smartfirehub.jooq.tables.records.DatasetRecord;
@@ -507,6 +508,19 @@ public class Dataset extends TableImpl<DatasetRecord> {
         return _savedQuery;
     }
 
+    private transient TableGraphSyncPath _tableGraphSync;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.table_graph_sync</code> table
+     */
+    public TableGraphSyncPath tableGraphSync() {
+        if (_tableGraphSync == null)
+            _tableGraphSync = new TableGraphSyncPath(this, null, Keys.TABLE_GRAPH_SYNC__TABLE_GRAPH_SYNC_DATASET_ID_FKEY.getInverseKey());
+
+        return _tableGraphSync;
+    }
+
     /**
      * Get the implicit many-to-many join path to the <code>public.role</code>
      * table
@@ -524,11 +538,27 @@ public class Dataset extends TableImpl<DatasetRecord> {
     }
 
     /**
+     * Get the implicit many-to-many join path to the <code>public.tenant</code>
+     * table, via the <code>fk_dataset_embedding_tenant</code> key
+     */
+    public TenantPath fkDatasetEmbeddingTenant() {
+        return datasetEmbedding().tenant();
+    }
+
+    /**
      * Get the implicit many-to-many join path to the <code>public.user</code>
      * table, via the <code>dataset_favorite_user_id_fkey</code> key
      */
     public UserPath datasetFavoriteUserIdFkey() {
         return datasetFavorite().user();
+    }
+
+    /**
+     * Get the implicit many-to-many join path to the <code>public.tenant</code>
+     * table, via the <code>table_graph_sync_tenant_id_fkey</code> key
+     */
+    public TenantPath tableGraphSyncTenantIdFkey() {
+        return tableGraphSync().tenant();
     }
 
     @Override

@@ -7,7 +7,10 @@ import { ResolvedGraph, ResolvedEntity, ResolvedRelation, entityKey } from './re
 import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
 import { collectWrittenEdge, type WrittenEdge } from './relation-reconcile.js';
 import { redirectGraph, redirectKey, type MergeRedirects } from './merge-redirects.js';
-import { edgeIdsOf, withoutWritten, type CleanupCounts, type StaleItems, type WrittenItems } from './table-cleanup.js';
+import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
+import {
+  edgeIdsOf, withoutWritten, type CleanupCounts, type StaleItems, type UnwrittenProperties, type WrittenItems,
+} from './table-cleanup.js';
 import { createLongNameSkips, dropLongNames, skippedLongNamesPart, warnLongNameSkips, type SkippedLongNames } from './long-names.js';
 
 // api MappingResponse.spec 구조의 TS 미러(엔티티 인덱스 참조 관계).
@@ -34,7 +37,8 @@ export interface ProjectTableDeps {
   loadRedirects?(): Promise<MergeRedirects>;
   // 원본에서 사라진 노드·관계 정리(WD-1832) — 생략 시 정리하지 않는다.
   cleanup?: {
-    findStale(written: WrittenItems): Promise<StaleItems>;
+    // unwritten: 이번에 쓴 노드의 쓰지 않은 온톨로지 속성(WD-1833) — 비운 칸의 옛 값 후보.
+    findStale(written: WrittenItems, unwritten: Iterable<UnwrittenProperties>): Promise<StaleItems>;
     removeStale(stale: StaleItems): Promise<CleanupCounts>;
     // 지금의 매핑 — 없어졌으면 null. 삭제 직전에 읽어 투영 도중 매핑이 바뀌었는지 본다.
     readMapping(): Promise<DatasetMapping | null>;
@@ -42,8 +46,8 @@ export interface ProjectTableDeps {
 }
 /** 정리 결과 — skipped·failed 가 있으면 정리를 마치지 못한 것이다. failed 일 때의 0 은 「하나도 안 지웠다」가 아니다. */
 export interface ProjectionCleanup extends CleanupCounts {
-  // 투영하는 동안 표(rows_changed)나 매핑(mapping_changed)이 바뀌어 아무것도 지우지 않았다.
-  skipped?: 'rows_changed' | 'mapping_changed';
+  // 투영하는 동안 표(rows_changed)·매핑(mapping_changed)·온톨로지(ontology_changed, 비운 칸을 지울 때만 본다)가 바뀌어 아무것도 지우지 않았다.
+  skipped?: 'rows_changed' | 'mapping_changed' | 'ontology_changed';
   // 정리 도중 오류 — 앞 묶음은 이미 커밋됐을 수 있고 그 수는 돌아오지 않는다.
   failed?: true;
 }
@@ -134,8 +138,8 @@ async function* readPages(
   } while (page < totalPages);
 }
 
-// 읽은 표의 지문 — 행 수와, 행마다 [id, 노드 key, 관계 key] 를 이어 넣은 해시. 행을 메모리에 쌓지 않는다.
-// 정리 판단에 쓰이는 것만 담아, key 가 그대로인 속성값 변경은 다르다고 보지 않는다.
+// 읽은 표의 지문 — 행 수와, 행마다 [id, 노드 key·값이 있는 속성 이름, 관계 key] 를 이어 넣은 해시. 행을 메모리에 쌓지 않는다.
+// 정리 판단에 쓰이는 것만 담아, 칸이 비거나 채워진 것은 다르다고 보고(WD-1833) 값만 바뀐 것은 다르다고 보지 않는다.
 function createFingerprint() {
   const hash = createHash('sha256');
   let rows = 0;
@@ -143,7 +147,7 @@ function createFingerprint() {
     add(row: Record<string, unknown>, graph: ResolvedGraph): void {
       rows += 1;
       hash.update(`${JSON.stringify([
-        row.id, graph.entities.map((e) => e.key), graph.relations.map((r) => [r.subjectKey, r.type, r.objectKey]),
+        row.id, graph.entities.map((e) => [e.key, Object.keys(e.properties ?? {})]), graph.relations.map((r) => [r.subjectKey, r.type, r.objectKey]),
       ])}\n`);
     },
     digest: (): string => `${rows}:${hash.digest('hex')}`,
@@ -167,6 +171,54 @@ function protectedItems(seen: SeenInTable, redirects: MergeRedirects): WrittenIt
   return { nodeKeys, edgeIds };
 }
 
+// 엔티티 타입 → 이 온톨로지가 정의한 속성 이름(WD-1833). 예약 속성은 적재도 하지 않으므로(loader) 뺀다. 속성이 없는 타입은 담지 않는다.
+function propertyNamesByType(ontology: Ontology): Map<string, ReadonlySet<string>> {
+  const byType = new Map<string, ReadonlySet<string>>();
+  for (const def of ontology.entities) {
+    const names = (def.properties ?? []).map((p) => p.name).filter((name) => !RESERVED_NODE_KEYS.has(name));
+    if (names.length > 0) byType.set(def.type, new Set(names));
+  }
+  return byType;
+}
+
+// 노드 key 마다 아직 아무 행도 값을 쓰지 않은 속성 이름을 모은다(WD-1833).
+// 같은 노드를 쓰는 행·매핑 엔티티가 여럿이어도 하나라도 값을 쓰면 그 이름이 빠진다.
+// 큰 표에서 노드마다 집합을 만들지 않게, 아무것도 쓰지 않은 노드는 타입 공용 집합을 가리키고 다 쓴 노드는 지도에서 뺀다.
+// firstSeen: 이번 실행이 처음 쓰는 노드인가 — 처음이 아닌데 지도에 없으면 이미 다 쓴 노드라 다시 넣지 않는다.
+function collectUnwritten(
+  unwritten: Map<string, ReadonlySet<string>>, entity: ResolvedEntity, firstSeen: boolean,
+  namesByType: Map<string, ReadonlySet<string>>,
+): void {
+  const left = firstSeen ? namesByType.get(entity.type) : unwritten.get(entity.key);
+  if (!left) return;
+  const written = Object.keys(entity.properties ?? {}).filter((name) => left.has(name));
+  if (written.length === 0) {
+    if (firstSeen) unwritten.set(entity.key, left);
+    return;
+  }
+  // 공용 집합을 고치지 않게 남은 이름으로 새로 만든다(노드마다 많아야 속성 수만큼).
+  const rest = [...left].filter((name) => !written.includes(name));
+  if (rest.length > 0) unwritten.set(entity.key, new Set(rest));
+  else unwritten.delete(entity.key);
+}
+
+// 쓰지 않은 속성이 남은 노드를 하나씩 내준다.
+function* unwrittenItems(unwritten: Map<string, ReadonlySet<string>>): Generator<UnwrittenProperties> {
+  for (const [key, names] of unwritten) yield { key, names: [...names] };
+}
+
+// 두 병합 표에서 가리키는 곳이 달라진 key 들(양쪽 존치 key). 투영 도중 병합된 노드는 이번에 모은 「쓴 속성」이
+// 합쳐진 두 노드로 나뉘어 있어, 비운 칸을 판단할 수 없다(WD-1833).
+function mergedSince(before: MergeRedirects, after: MergeRedirects): Set<string> {
+  const changed = new Set<string>();
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    const from = redirectKey(before, key);
+    const to = redirectKey(after, key);
+    if (from !== to) changed.add(from).add(to);
+  }
+  return changed;
+}
+
 // 지금의 병합 표 — 읽는 의존성이 없으면 돌려 쓰지 않는다.
 async function readRedirects(deps: ProjectTableDeps): Promise<MergeRedirects> {
   return (await deps.loadRedirects?.()) ?? new Map();
@@ -184,21 +236,33 @@ function sameMapping(latest: DatasetMapping | null, ontologyId: VerifiedOntology
 
 // 모든 쪽을 쓴 뒤 원본에서 사라진 것을 정리한다(WD-1832). 투영은 이미 끝났으므로 실패해도 던지지 않고 failed 로 알린다.
 async function cleanupStale(
-  deps: ProjectTableDeps, seen: SeenInTable, redirects: MergeRedirects, unchanged: () => Promise<boolean>,
-  ontologyId: VerifiedOntologyId, mapping: MappingSpec,
+  deps: ProjectTableDeps, seen: SeenInTable, unwritten: Iterable<UnwrittenProperties>, redirects: MergeRedirects,
+  unchanged: () => Promise<boolean>, ontologyId: VerifiedOntologyId, schemaVersion: number, mapping: MappingSpec,
 ): Promise<ProjectionCleanup> {
   if (!deps.cleanup) return { ...NOTHING_CLEANED };
   try {
-    const stale = await deps.cleanup.findStale(protectedItems(seen, redirects));
-    if (stale.nodes.length === 0 && stale.edges.length === 0) return { ...NOTHING_CLEANED };
+    const stale = await deps.cleanup.findStale(protectedItems(seen, redirects), unwritten);
+    if (stale.nodes.length === 0 && stale.edges.length === 0 && stale.properties.length === 0) return { ...NOTHING_CLEANED };
     // 쪽을 OFFSET 으로 읽어, 도중에 행이 지워지면 뒤 행을 건너뛴다 — 다시 읽어 같을 때만 지운다.
     if (!(await unchanged())) return { ...NOTHING_CLEANED, skipped: 'rows_changed' };
     // 「쓰지 않은 것」은 시작 때의 매핑 기준이다 — 그사이 매핑이 바뀌었으면(이름 칸 rename 포함) 지우지 않는다.
     if (!sameMapping(await deps.cleanup.readMapping(), ontologyId, mapping)) {
       return { ...NOTHING_CLEANED, skipped: 'mapping_changed' };
     }
+    // 비운 칸은 시작 때의 온톨로지 속성 이름으로 판단했다(WD-1833) — 그사이 이름이 바뀌었을 수 있으면 지우지 않는다.
+    if (stale.properties.length > 0 && deps.reconcile
+      && (await deps.reconcile.refetchOntology()).schemaVersion !== schemaVersion) {
+      return { ...NOTHING_CLEANED, skipped: 'ontology_changed' };
+    }
     // 투영이나 확인 읽기 도중 승인된 병합의 존치 노드·간선은 표에 남은 행이 옮겨 간 곳이다 — 병합 표를 다시 읽어 후보에서 뺀다.
-    return await deps.cleanup.removeStale(withoutWritten(stale, protectedItems(seen, await readRedirects(deps))));
+    const latest = await readRedirects(deps);
+    const { nodes, edges } = withoutWritten(stale, protectedItems(seen, latest));
+    // 비운 칸 후보도 그런 병합이 걸렸으면 뺀다. 다음 반영에서 다시 판단하도록 건너뛴 수에 더한다.
+    const merged = mergedSince(redirects, latest);
+    const properties = stale.properties.filter((item) => !merged.has(item.key));
+    const counts = await deps.cleanup.removeStale({ nodes, edges, properties });
+    const mergeSkipped = (counts.mergeSkipped ?? 0) + stale.properties.length - properties.length;
+    return { ...counts, ...(mergeSkipped > 0 ? { mergeSkipped } : {}) };
   } catch (err) {
     console.warn('[project-table] 사라진 것 정리 실패(투영 결과는 유지):', err);
     return { ...NOTHING_CLEANED, failed: true };
@@ -212,6 +276,9 @@ export async function projectTableDataset(
   const distinctNodeKeys = new Set<string>();
   // 이번 실행이 쓴 간선(WD-1672) — 키 `subject|type|object` 로 중복을 없앤다. edgeCount 도 이 크기다.
   const writtenEdges = new Map<string, WrittenEdge>();
+  // 쓴 노드마다 아무 행도 값을 쓰지 않은 온톨로지 속성(WD-1833) — 비운 칸의 옛 값을 지울 때 쓴다.
+  const namesByType = propertyNamesByType(ontology);
+  const unwritten = new Map<string, ReadonlySet<string>>();
   let rowCount = 0;
   let pageCount = 0;
   // 관계 id 는 매핑에만 달려 있어 행마다 다시 찾지 않고 한 번만 구한다.
@@ -237,7 +304,10 @@ export async function projectTableDataset(
       // 돌려 쓰면 같은 key 가 겹칠 수 있다 — MERGE 라 그래프는 같고, 아래 수는 집합으로 세어 겹치지 않는다.
       const graph = redirectGraph(shortGraph, redirects);
       // key 는 load 전에 모은다 — load 가 도중에 실패해도 그 페이지에서 일부 쓴 노드까지 아래 맞추기 대상에 넣는다.
-      for (const e of graph.entities) distinctNodeKeys.add(e.key);
+      for (const e of graph.entities) {
+        collectUnwritten(unwritten, e, !distinctNodeKeys.has(e.key), namesByType);
+        distinctNodeKeys.add(e.key);
+      }
       for (const r of graph.relations) collectWrittenEdge(writtenEdges, r);
       if (graph.entities.length > 0 || graph.relations.length > 0) {
         await deps.load(graph, datasetId, ontology.schemaVersion, ontologyId);
@@ -271,7 +341,7 @@ export async function projectTableDataset(
       nodeKeys: [...distinctNodeKeys, ...longNameSkips.entityKeys],
       edges: [...writtenEdges.values(), ...longNameSkips.edges.values()],
     },
-    redirects, unchanged, ontologyId, mapping,
+    unwrittenItems(unwritten), redirects, unchanged, ontologyId, ontology.schemaVersion, mapping,
   );
 
   return {

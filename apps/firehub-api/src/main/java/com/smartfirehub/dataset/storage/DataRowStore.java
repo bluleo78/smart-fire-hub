@@ -66,6 +66,20 @@ public interface DataRowStore {
       int size,
       SpatialFilter spatialFilter);
 
+  /**
+   * {@code afterId} 보다 큰 id 의 행을 id 오름차순으로 최대 {@code size} 건 읽는다(WD-1833). 표 그래프 반영처럼 도는 중 행이 바뀌어도
+   * 건너뛰거나 겹치지 않아야 하는 전체 훑기용이다(OFFSET 페이징은 앞 행이 지워지면 밀린다).
+   *
+   * <p>값 변환은 {@link #queryData} 와 같다(GEOMETRY 는 GeoJSON). 결과에는 {@code id} 와 {@code columns} 만 담기며,
+   * {@code columns} 가 비면 {@code id} 만 읽는다({@code queryData} 처럼 전체 컬럼으로 넓히지 않는다).
+   */
+  List<Map<String, Object>> queryRowsAfter(
+      String tableName,
+      List<String> columns,
+      Map<String, String> columnTypes,
+      long afterId,
+      int size);
+
   /** 컬럼 정의와 공간 필터를 포함해 검색 조건에 맞는 행 수를 센다. spatialFilter 가 null 이면 공간 조건 없음. */
   long countRows(
       String tableName,

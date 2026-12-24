@@ -17,6 +17,9 @@ public final class PipelineExecutionRows {
   /** 하트비트가 끊긴 실행 한 줄. */
   public record StaleRow(long executionId, long pipelineId) {}
 
+  /** 시작한 스텝의 종류·출력(정의에서 지워진 스텝은 둘 다 null). */
+  public record StartedStepRow(String scriptType, Long outputDatasetId) {}
+
   /** 겹침 판정용 — 이 스텝 실행의 스텝 id·시작 시각(둘 다 null 일 수 있다). */
   public record StepStartRow(Long stepId, LocalDateTime startedAt) {}
 

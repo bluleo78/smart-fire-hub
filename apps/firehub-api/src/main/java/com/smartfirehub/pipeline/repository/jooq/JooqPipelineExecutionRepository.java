@@ -241,6 +241,28 @@ public class JooqPipelineExecutionRepository implements PipelineExecutionReposit
   }
 
   @Override
+  public List<StartedStep> findStartedSteps(long executionId) {
+    // 출력 해석 규칙은 JooqPipelineStepRepository 와 같다 — 지정 출력, 없으면 그 스텝의 러너 TEMP(여럿이면 최소 id).
+    Field<Long> output =
+        coalesce(
+            field(name("ps", "output_dataset_id"), Long.class),
+            field(
+                select(min(field(name("d", "id"), Long.class)))
+                    .from(table(name("dataset")).as("d"))
+                    .where(
+                        field(name("d", "source_pipeline_step_id"), Long.class)
+                            .eq(field(name("ps", "id"), Long.class)))));
+    Field<String> scriptType = field(name("ps", "script_type"), String.class);
+    return dsl.select(scriptType, output)
+        .from(PIPELINE_STEP_EXECUTION)
+        .leftJoin(table(name("pipeline_step")).as("ps"))
+        .on(field(name("ps", "id"), Long.class).eq(PSE_STEP_ID))
+        .where(PSE_EXECUTION_ID.eq(executionId))
+        .and(field(name("pipeline_step_execution", "started_at")).isNotNull())
+        .fetch(r -> new StartedStep(r.value1(), r.value2()));
+  }
+
+  @Override
   public boolean failInterruptedAndCloseSteps(long executionId, LocalDateTime now, String message) {
     boolean won =
         dsl.update(PIPELINE_EXECUTION)

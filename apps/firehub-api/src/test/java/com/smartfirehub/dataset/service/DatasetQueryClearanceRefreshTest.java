@@ -144,7 +144,9 @@ class DatasetQueryClearanceRefreshTest extends IntegrationTestBase {
         new TransactionTemplate(transactionManager),
         pipelineDataSchema,
         datasetAuditRecorder,
-        gate);
+        gate,
+        org.mockito.Mockito.mock(
+            com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
   }
 
   private SqlQueryRequest selectRequest() {

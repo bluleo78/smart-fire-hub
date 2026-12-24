@@ -70,7 +70,8 @@ class DatasetDataServiceVarcharBackendTest {
             mock(TransactionTemplate.class),
             mock(PipelineDataSchema.class),
             mock(DatasetAuditRecorder.class),
-            mock(InteractiveQueryConcurrencyGate.class));
+            mock(InteractiveQueryConcurrencyGate.class),
+            mock(com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
     return new Fixture(service, rows);
   }
 

@@ -196,6 +196,19 @@ public abstract class PipelineExecutionRepositoryContractTest extends TenantPair
     assertThat(staleIds(tenantB, now().minusMinutes(5))).contains(other);
   }
 
+  // ---------- findStartedSteps ----------
+
+  @Test
+  @DisplayName("findStartedSteps — 시작한 스텝만, 정의가 없는 스텝은 종류·출력 null 로 돌려준다")
+  void startedSteps_onlyStarted() {
+    long id = exec(pipelineA, "RUNNING", now(), now());
+    fx.createStepExecution(id, null, "started", "FAILED", now(), null);
+    step(id, "PENDING");
+
+    assertThat(self(tenantA, () -> repository().findStartedSteps(id)))
+        .containsExactly(new PipelineExecutionRepository.StartedStep(null, null));
+  }
+
   // ---------- failInterruptedAndCloseSteps / cancelAndSkipPendingSteps ----------
 
   @Test
@@ -740,7 +753,8 @@ public abstract class PipelineExecutionRepositoryContractTest extends TenantPair
 
   @Test
   @DisplayName(
-      "hasOverlappingStepExecution — 같은 스텝의 RUNNING·내 시작 뒤 끝난 실행은 겹침, 앞서 끝난·PENDING·다른 스텝은 아님, 판정 불가면 겹침")
+      "hasOverlappingStepExecution — 같은 스텝의 RUNNING·내 시작 뒤 끝난 실행은 겹침, 앞서 끝난·PENDING·다른 스텝은 아님, 판정"
+          + " 불가면 겹침")
   void hasOverlappingStepExecution_cases() {
     LocalDateTime start = now().minusMinutes(10);
     long exec = exec(pipelineA, "RUNNING", now(), now());
@@ -869,7 +883,8 @@ public abstract class PipelineExecutionRepositoryContractTest extends TenantPair
 
   @Test
   @DisplayName(
-      "findExecutionsByPipelineId·countExecutionsByPipelineId — 최신 id 순 페이지, 실행자·트리거 이름·취소 요청 시각을 싣는다")
+      "findExecutionsByPipelineId·countExecutionsByPipelineId — 최신 id 순 페이지, 실행자·트리거 이름·취소 요청 시각을"
+          + " 싣는다")
   void findExecutionsByPipelineId_pagesNewestFirst() {
     fx.setUserName(user, "실행자 이름");
     long trigger =

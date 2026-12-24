@@ -2,7 +2,7 @@
 // 행은 메모리 배열이고 적재·병합 표·정리는 실물이다.
 // ⚠️ 'ZZTEST_' 로 시작하는 노드만 만들고 지운다(__fixtures__/neo4j.ts 규약).
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
-import { bootstrapConstraints, closeDriver } from './neo4j-client.js';
+import { bootstrapConstraints, closeDriver, getSession } from './neo4j-client.js';
 import { cleanupMarked, nodeExists, edgeCount, nodeProps } from './__fixtures__/neo4j.js';
 import { projectTableDataset, type MappingSpec, type ProjectTableDeps } from './table-projection.js';
 import { findStale, removeStale } from './table-cleanup.js';
@@ -42,20 +42,20 @@ const rowsOf = (rows: () => Row[]): ProjectTableDeps['fetchRows'] => async (_id,
   ({ rows: rows().slice(page * size, (page + 1) * size), totalPages: Math.ceil(rows().length / size) });
 
 // 도구가 잇는 것과 같은 의존성으로 투영한다.
-const projectWith = (fetchRows: ProjectTableDeps['fetchRows']) => projectTableDataset(
+const projectWith = (fetchRows: ProjectTableDeps['fetchRows'], spec = mapping, ontology = CORE_ONTOLOGY) => projectTableDataset(
   {
     fetchRows,
     load: loadTableGraph,
     loadRedirects: () => loadMergeRedirects(OID),
     cleanup: {
-      findStale: (written) => findStale(OID, DATASET, written),
+      findStale: (written, unwritten) => findStale(OID, DATASET, written, unwritten),
       removeStale: (stale) => removeStale(OID, DATASET, stale),
-      readMapping: async () => ({ spec: mapping, status: 'active', ontologyId: OID }),
+      readMapping: async () => ({ spec, status: 'active', ontologyId: OID }),
     },
   },
-  DATASET, CORE_ONTOLOGY, OID, mapping,
+  DATASET, ontology, OID, spec,
 );
-const project = (rows: Row[]) => projectWith(rowsOf(() => rows));
+const project = (rows: Row[], spec = mapping, ontology = CORE_ONTOLOGY) => projectWith(rowsOf(() => rows), spec, ontology);
 
 describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
   beforeAll(async () => { await bootstrapConstraints(); await cleanupMarked(); });
@@ -170,5 +170,66 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
     expect(summary.cleanup.skipped).toBe('rows_changed');
     expect(await nodeExists(incident('화재201'))).toBe(true);
     expect(await nodeExists(incident('화재1'))).toBe(true);
+  });
+
+  it('(9) 칸을 비우면 옛 값만 사라지고, 매핑에서 뺀 속성도 사라진다', async () => {
+    await project([row(1, '화재A', '누전', '100'), row(2, '화재B', '누전', '200')]);
+
+    const summary = await project([row(1, '화재A', '누전'), row(2, '화재B', '누전', '200')]);
+    expect(summary.cleanup).toEqual({
+      nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0, propertiesCleared: 1,
+    });
+    expect(await nodeProps(incident('화재A'))).not.toHaveProperty('피해액');
+    expect(await edgeCount(incident('화재A'), cause('누전'))).toBe(1);
+    expect((await nodeProps(incident('화재B'))).피해액).toBe(200);
+
+    const without = { ...mapping, entities: [{ ...mapping.entities[0], properties: [] }, mapping.entities[1]] };
+    expect((await project([row(1, '화재A', '누전'), row(2, '화재B', '누전', '200')], without)).cleanup.propertiesCleared).toBe(1);
+    expect(await nodeProps(incident('화재B'))).not.toHaveProperty('피해액');
+  });
+
+  it('(10) 칸을 비워도 정정한 값과 다른 출처가 있는 노드의 값은 남는다', async () => {
+    await project([row(1, '화재A', '누전', '100'), row(2, '화재B', '누전', '200')]);
+    await setEntityProperty(OID, incident('화재A'), '피해액', 'number', '999');
+    await loadGraph({ entities: [entity('Incident', '화재B')], relations: [] }, 31, 1, OID);
+
+    const summary = await project([row(1, '화재A', '누전'), row(2, '화재B', '누전')]);
+    expect(summary.cleanup).not.toHaveProperty('propertiesCleared');
+    expect((await nodeProps(incident('화재A'))).피해액).toBe(999);
+    expect((await nodeProps(incident('화재B'))).피해액).toBe(200);
+  });
+
+  // 병합된 두 이름의 행이 함께 존치 노드를 쓴다 — 값이 있는 행이 하나라도 있으면 남고, 모두 비우면 지운다.
+  it('(11) 합친 노드는 두 이름의 행을 함께 본다', async () => {
+    const rows = [row(1, '화재', '누전', '100'), row(2, '화재 (창고)', '누전', '200')];
+    await project(rows);
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Incident', 'ZZTEST_화재', 'ZZTEST_화재 (창고)');
+
+    await project([rows[0], row(2, '화재 (창고)', '누전')]);
+    expect((await nodeProps(incident('화재 (창고)'))).피해액).toBe(100);
+    expect((await project([row(1, '화재', '누전'), row(2, '화재 (창고)', '누전')])).cleanup.propertiesCleared).toBe(1);
+    expect(await nodeProps(incident('화재 (창고)'))).not.toHaveProperty('피해액');
+  });
+
+  it('(12) 예약 속성이 온톨로지 속성으로 들어와도 지우지 않는다', async () => {
+    const ontology = {
+      ...CORE_ONTOLOGY,
+      entities: CORE_ONTOLOGY.entities.map((e) => (e.type !== 'Incident' ? e : {
+        ...e, properties: [...e.properties!, { name: 'aliases', description: '', dataType: 'text' as const }],
+      })),
+    };
+    const key = incident('화재A');
+    await project([row(1, '화재A', '누전', '100')], mapping, ontology);
+    const session = getSession();
+    try {
+      await session.run("MATCH (n:Entity {key:$key}) SET n.aliases = ['ZZTEST_다른이름']", { key });
+    } finally { await session.close(); }
+
+    // 피해액 칸을 비워 정리는 실제로 돈다.
+    const summary = await project([row(1, '화재A', '누전')], mapping, ontology);
+    expect(summary.cleanup.propertiesCleared).toBe(1);
+    const props = await nodeProps(key);
+    expect(props).not.toHaveProperty('피해액');
+    expect(props.aliases).toContain('ZZTEST_다른이름');
   });
 });

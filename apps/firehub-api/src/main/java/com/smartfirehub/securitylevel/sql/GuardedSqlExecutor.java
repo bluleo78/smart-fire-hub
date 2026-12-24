@@ -8,6 +8,7 @@ import com.smartfirehub.dataset.exception.SqlQueryException;
 import com.smartfirehub.dataset.service.DataTableQueryService;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.util.NormalizedSql;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
@@ -24,6 +25,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * 애드혹 SQL 실행의 단일 관문(스펙 §4.1). 실행 서비스(DataTableQueryService·AnalyticsQueryExecutionService)를 직접 부르는
@@ -71,6 +73,9 @@ public class GuardedSqlExecutor {
    * #executeJudgedAnalyticsGated})의 PG 실행 구간만 지난다 — 차트·대시보드는 위젯을 병렬로 불러오므로 지나지 않는다.
    */
   private final AnalyticsQueryConcurrencyGate concurrencyGate;
+
+  /** 사용자 DML 이 쓴 데이터셋의 그래프 반영 등록(WD-1833). */
+  private final TableGraphSyncRequester tableGraphSync;
 
   /**
    * 데이터셋 /query — 정규화 실패({@link SqlQueryException})·파싱 실패({@link UnsafeSqlException})는 기존과 같이
@@ -159,6 +164,7 @@ public class GuardedSqlExecutor {
     // 3).
     // AI 대행 요청이면 AI 종류로 남긴다(결과가 LLM 으로 간다 — 스펙 §4.6 "AI 도구 접근").
     if (response.error() == null) {
+      registerWrites(c, r);
       recordDelivered(c, r);
     }
     return response;
@@ -334,20 +340,37 @@ public class GuardedSqlExecutor {
     // 기다리는
     // 내내 PG 커넥션(테넌트 GUC 설정됨)을 쥔다. 판정은 위에서 이미 끝났고, 판정한 같은 정규화본을 실행한다. isTibero 는 RLS 없는
     // tenant_data_store 를 테넌트별 캐시로 읽고 테넌트는 스레드 로컬이라 트랜잭션 없이도 맞게 판정된다. PG 테넌트는 기존 그대로다.
+    boolean tibero = tiberoQueryService.isTibero();
+    // MySQL 테넌트(WD-1513)도 PG 트랜잭션 밖에서 RO 연결로 실행한다. 동시성 게이트는 공용 PG 커넥션을 보호하는 것이라 둘 다 걸지 않는다.
+    boolean mysql = !tibero && mysqlQueryService.isMysql();
+    boolean writes = !readOnly && !r.writeDatasetIds().isEmpty();
     AnalyticsQueryResponse response;
-    if (tiberoQueryService.isTibero()) {
-      response = analyticsExecution.executeOnTibero(judgment.normalized, maxRows);
-    } else if (mysqlQueryService.isMysql()) {
-      // MySQL 테넌트(WD-1513)도 PG 트랜잭션 밖에서 RO 연결로 실행한다. 동시성 게이트는 공용 PG 커넥션을 보호하는 것이라 걸지 않는다.
-      response = analyticsExecution.executeOnMysql(judgment.normalized, maxRows);
-    } else if (gated) {
-      // 허가가 쿼리 시간 전체를 덮도록 실행 호출 자체를 감싼다(공용 풀 커넥션을 쥐는 구간과 같다).
-      try (AnalyticsQueryConcurrencyGate.Permit ignored =
-          concurrencyGate.acquire(judgment.clearance.userId())) {
+    boolean completed = false;
+    // 허가가 쿼리 시간 전체를 덮도록 실행 호출 자체를 감싼다(공용 풀 커넥션을 쥐는 구간과 같다). 상한에 막히면(429) 아무것도 쓰지 않았으므로
+    // 등록하는 finally 에 들어가기 전에 얻는다.
+    AnalyticsQueryConcurrencyGate.Permit permit =
+        gated && !tibero && !mysql ? concurrencyGate.acquire(judgment.clearance.userId()) : null;
+    try (permit) {
+      if (tibero) {
+        response = analyticsExecution.executeOnTibero(judgment.normalized, maxRows);
+      } else if (mysql) {
+        response = analyticsExecution.executeOnMysql(judgment.normalized, maxRows);
+      } else {
         response = analyticsExecution.execute(judgment.normalized, maxRows, readOnly);
       }
-    } else {
-      response = analyticsExecution.execute(judgment.normalized, maxRows, readOnly);
+      completed = true;
+    } finally {
+      // 쓰기 대상이 있으면 결과와 무관하게 등록한다. 별도 트랜잭션으로 하는 때: 예외로 끝나는 중(원래 예외를 바꾸지 않게), 실행기 경로(다른 연결에서 이미
+      // 커밋해 호출자 트랜잭션이 롤백돼도 행이 남는다), 읽기 전용 트랜잭션(차트·대시보드 조회 — 그 안에서는 등록할 수 없다). (WD-1833)
+      if (writes) {
+        if (!completed
+            || analyticsExecution.usesExecutor()
+            || TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+          registerWritesSeparately(judgment.clearance, r);
+        } else {
+          registerWrites(judgment.clearance, r);
+        }
+      }
     }
     // 실제로 실행돼 결과가 나가는 지점에서 감사 등급 접근을 남긴다(실행 오류 응답은 데이터가 없으므로 남기지 않는다).
     if (response.error() == null) {
@@ -366,6 +389,28 @@ public class GuardedSqlExecutor {
       return;
     }
     recordDelivered(judgment.clearance, judgment.verdict.result());
+  }
+
+  /**
+   * 사용자 DML 의 쓰기 대상에 그래프 반영을 등록한다(WD-1833) — SELECT 면 쓰기 집합이 비어 아무것도 하지 않는다. 데이터셋 /query 는 오류 없이
+   * 끝났을 때만 부르고, 애널리틱스(차트·대시보드)는 응답이 오류여도 부른다. 호출자의 쓰기 트랜잭션이 있으면 합류해 함께 커밋·롤백되고, 없으면(실행 서비스가 이미 커밋)
+   * 쓰기 뒤에 등록한다.
+   */
+  private void registerWrites(Clearance c, SqlAccessResult r) {
+    if (!r.writeDatasetIds().isEmpty()) {
+      tableGraphSync.requestAll(r.writeDatasetIds(), c.userId());
+    }
+  }
+
+  /**
+   * {@link #registerWrites} 를 별도 트랜잭션에서 한다. 행은 이미 다른 연결에서 커밋됐을 수 있으므로 등록 실패는 로그만 남기고 응답을 바꾸지 않는다.
+   */
+  private void registerWritesSeparately(Clearance c, SqlAccessResult r) {
+    try {
+      tableGraphSync.requestAllInNewTransaction(r.writeDatasetIds(), c.userId());
+    } catch (RuntimeException e) {
+      log.warn("표 그래프 반영 등록 실패: datasetIds={}", r.writeDatasetIds(), e);
+    }
   }
 
   /** 허용 결과가 조회자에게 나갈 때의 감사 등급 접근 기록 — 데이터셋 /query 와 애널리틱스가 같은 규칙(읽기 ∪ 쓰기, AI 문맥이면 AI 종류)을 쓴다. */

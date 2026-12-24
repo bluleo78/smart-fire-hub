@@ -7,17 +7,17 @@ import { searchDisabledResult } from '../api-client/platform-db-api.js';
 import { ingestDataset } from '../../graphrag/ingest.js';
 import { extractGraph } from '../../graphrag/extractor.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
-import { loadGraph, loadTableGraph } from '../../graphrag/loader.js';
+import { loadGraph } from '../../graphrag/loader.js';
 import { SKIPPED_LONG_NAMES_NOTICE } from '../../graphrag/long-names.js';
 import type { ResolvedGraph } from '../../graphrag/resolver.js';
 import { bootstrapConstraints } from '../../graphrag/neo4j-client.js';
 import { retrieve } from '../../graphrag/retriever.js';
 import { projectTableDataset, DataPage } from '../../graphrag/table-projection.js';
-import { loadMergeRedirects } from '../../graphrag/merge-redirects.js';
-import { findStale, removeStale } from '../../graphrag/table-cleanup.js';
-import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
-import { reconcileIngestedEdges } from '../../graphrag/relation-reconcile.js';
-import type { ReconcileDeps } from '../../graphrag/ingest-reconcile.js';
+import { reconcileDepsFor, tableProjectionDeps } from '../../graphrag/table-projection-deps.js';
+import { ProjectionLease } from '../../graphrag/table-projection-lease.js';
+import {
+  failureMessage, judgeProjection, tableProjectionRuns, type ProjectionOutcome,
+} from '../../graphrag/table-projection-run.js';
 import type { VerifiedOntologyId } from '../../graphrag/verified-ontology-id.js';
 import { deserializeOntology } from '../../graphrag/ontology.js';
 import { profileColumns } from '../../graphrag/column-profiler.js';
@@ -137,6 +137,9 @@ async function findPendingPropertyReview(
     return undefined;
   }
 }
+
+/** 매핑이 active 가 아니다 — 임대를 얻은 뒤라면 실패가 아니라 「다시 볼 것」으로 닫는다. */
+class InactiveMappingError extends Error {}
 
 type TableColumn = { columnName: string; dataType: string; isPrimaryKey: boolean };
 
@@ -328,13 +331,71 @@ export function registerGraphragTools(
   // share 목적으로 보내 api 가 AI 판정에 SHARE 판정을 더하게 한다. 목적은 판정을 좁히기만 하므로 넓게 쓰는 쪽이 안전하다.
   // 질의 도구(graphrag_query 등)는 결과가 채팅으로만 가므로 기본(채팅) 클라이언트를 쓴다.
   const shareClient = apiClient.withPurpose('share');
-  // 적재·투영 마무리 맞추기(WD-1657) 의존성 — 두 도구가 같은 연결을 쓰도록 한 곳에서 만든다.
-  // 재조회는 캐시를 우회해야(bypassCache) 적재 도중 바뀐 온톨로지를 본다. 맞추기는 테넌트 경계를 통과한 id 로만 한다.
-  const reconcileDepsFor = (ontologyId: VerifiedOntologyId): ReconcileDeps => ({
-    refetchOntology: () => shareClient.getOntologyById(ontologyId, { bypassCache: true }).then(deserializeOntology),
-    reconcile: (keys, cur) => reconcileIngestedNodes(ontologyId, keys, cur),
-    reconcileEdges: (edges, cur) => reconcileIngestedEdges(ontologyId, edges, cur),
-  });
+  // 적재·투영 마무리 맞추기(WD-1657)의 온톨로지 재조회 — 캐시를 우회해야(bypassCache) 적재 도중 바뀐 온톨로지를 본다.
+  // 맞추기 연결 자체는 두 도구가 같은 reconcileDepsFor(table-projection-deps.ts)를 쓴다.
+  const refetchOntologyFor = (ontologyId: VerifiedOntologyId) => () =>
+    shareClient.getOntologyById(ontologyId, { bypassCache: true }).then(deserializeOntology);
+
+  // 임대를 쥔 채 표를 투영하고 이력을 남긴다 — 쓰기 직전마다 임대를 확인한다(WD-1833).
+  async function projectUnderLease(
+    lease: ProjectionLease, datasetId: number, mapping: Awaited<ReturnType<FireHubApiClient['getDatasetMapping']>>,
+  ) {
+    // 표는 id=1이 아닌 온톨로지에 바인딩될 수 있어 by-id로 로드한다(폴백 없음).
+    // resolveOntologyById 를 거치는 이유: 이 왕복이 소유권 확인(RLS 경계)이고, 그것만이
+    // 적재에 쓸 VerifiedOntologyId 를 만든다 — getOntologyById 직접 호출로는 타입이 맞지 않는다.
+    // 임대 전의 캐시(5분)에 옛 문서가 있을 수 있어 우회한다 — 자동 반영이 새 온톨로지로 쓴 그래프를 옛 것으로 되돌리지 않게(WD-1833).
+    const { ontology, ontologyId } = await resolveOntologyById(shareClient, mapping.ontologyId, { bypassCache: true });
+    // 도중 실패 시 FAILED 이력에 진행분을 남긴다 — load 성공분(노드·엣지)과 투영을 마친 쪽의 행 수(chunkCount).
+    const tracker = createLoadTracker();
+    let rowsDone = 0;
+    // 표 투영 의존성(병합한 이름 돌려 쓰기·마무리 맞추기·사라진 것 정리)은 자동 반영과 같은 조립을 쓴다(WD-1833).
+    const deps = tableProjectionDeps(ontologyId, datasetId, {
+      fetchRows: async (id, page, size) =>
+        await shareClient.queryDatasetData(id, { page, size, includeTotalCount: true }) as DataPage,
+      // 투영 마무리 맞추기(WD-1657): 적재와 같은 방식으로 캐시 우회 재조회.
+      refetchOntology: refetchOntologyFor(ontologyId),
+      // 404 는 「매핑이 없어졌다」는 답이고, 그 밖의 오류는 확인을 못 한 것이라 그대로 던진다(정리 failed).
+      readMapping: () => shareClient.getDatasetMapping(datasetId).catch((err: unknown) => {
+        if (isNotFound(err)) return null;
+        throw err;
+      }),
+    }, {
+      assertActive: () => lease.assertHeld(),
+      // 지우기 직전에는 심장박동을 새로 보내 임대를 확인한다.
+      beforeDelete: () => lease.confirm(),
+      progressed: (rows) => lease.progressed(rows),
+    });
+    const summary = await projectTableDataset(
+      {
+        ...deps,
+        load: tracker.wrap(deps.load),
+        // 읽기만 하고 load 가 실패한 쪽의 행은 세지 않는다(WD-1664 리뷰 후속).
+        onPageProjected: (rows) => {
+          rowsDone += rows;
+          deps.onPageProjected(rows);
+        },
+      },
+      datasetId, ontology, ontologyId, mapping.spec,
+    ).catch(async (err: unknown) => {
+      // 투영 도중 실패 — FAILED 이력을 남기고 원래 오류를 그대로 다시 던진다(적재와 같은 이유).
+      await recordIngestBestEffort(shareClient, datasetId, {
+        schemaVersionAtIngest: ontology.schemaVersion,
+        chunkCount: rowsDone, nodeCount: tracker.nodeCount, edgeCount: tracker.edgeCount,
+        extractionFailures: 0, status: 'FAILED',
+      }, '표 투영 실패');
+      throw err;
+    });
+    // 투영 이력 best-effort 기록(chunkCount에는 처리 행 수를 담는다 — 표엔 청크 개념이 없음).
+    await recordIngestBestEffort(shareClient, datasetId, {
+      schemaVersionAtIngest: ontology.schemaVersion,
+      chunkCount: summary.rowCount, nodeCount: summary.nodeCount, edgeCount: summary.edgeCount,
+      // 마무리 맞추기 실패는 그래프가 스키마와 어긋난 채 남을 수 있어 PARTIAL(WD-1657).
+      // 정리를 마치지 못한 것(WD-1832)도 사라진 노드가 남아 있을 수 있어 PARTIAL.
+      extractionFailures: 0,
+      status: judgeProjection(summary).outcome === 'SUCCESS' ? 'SUCCESS' : 'PARTIAL',
+    }, '표 투영');
+    return summary;
+  }
 
   return [
     safeTool(
@@ -376,7 +437,7 @@ export function registerGraphragTools(
               shareClient.lookupRelationDecision(subjectKey, relType, objectKey),
             recordPendingRelation: (item) => shareClient.recordPendingRelation(item),
             // 적재 마무리 맞추기(WD-1657): 쓰기가 끝난 뒤 캐시를 우회해 온톨로지를 다시 읽고, 바뀌었으면 적재 노드를 맞춘다.
-            reconcile: reconcileDepsFor(resolved.ontologyId),
+            reconcile: reconcileDepsFor(resolved.ontologyId, refetchOntologyFor(resolved.ontologyId)),
             // 빠짐없이 성공하면 원문이 사라진 대기 항목을 정리한다(WD-1764). 이력 status 에는 반영하지 않는다.
             cleanupLostEvidence: (datasetId, chunkIds) => shareClient.cleanupLostEvidence(datasetId, chunkIds),
           },
@@ -407,68 +468,60 @@ export function registerGraphragTools(
     safeTool(
       'graphrag_project_table',
       `TABLE 데이터셋의 행을 승인된(active) 매핑에 따라 지식 그래프(Neo4j)에 결정적으로 투영한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE} `
+        // WD-1833: 자동 반영과의 관계.
+        + '활성 매핑이면 표가 바뀔 때 자동으로 반영되고 사라진 행의 노드도 정리되므로 보통 다시 부를 필요 없다. status 가 already_running 이면 이번 호출은 투영하지 않은 것이다 — 다시 부르지 말고 자동 반영이 진행 중이라고 알린다. '
         // WD-1832: 사라진 것 정리 결과를 사용자에게 어떻게 알릴지.
         + '지금 연결된 온톨로지 안에서, 이번에 나오지 않은 이 데이터셋의 노드·관계는 정리한다(다른 출처가 있으면 출처만 뺀다). cleanup.nodesKept 는 다른 출처의 관계가 붙어 있어 지우지 않고 그대로 둔 노드 수이니 0 보다 크면 알린다. '
-        + 'cleanup.skipped 가 있으면 투영하는 동안 표(rows_changed)나 매핑(mapping_changed)이 바뀌어 정리를 미룬 것이니 다시 투영하라고 알린다. cleanup.mergeSkipped 는 정리하는 동안 다른 이름이 합쳐져 건너뛴 노드·관계 수이니 있으면 다시 투영하라고 알린다. '
+        + 'cleanup.propertiesCleared 는 비운 칸이나 매핑에서 뺀 속성의 옛 값을 지운 수다. cleanup.skipped 가 있으면 투영하는 동안 표(rows_changed)·매핑(mapping_changed)·온톨로지(ontology_changed)가 바뀌어 정리를 미룬 것이다. cleanup.mergeSkipped 는 정리하는 동안 다른 이름이 합쳐져 건너뛴 노드·관계와 속성을 비울 노드 수다. 둘 중 하나라도 있으면 자동 반영이 이어서 정리한다고 알린다(다시 부르지 않는다). '
         + 'cleanup.failed 면 정리를 마치지 못했다고 알린다 — 일부는 이미 지워졌을 수 있고 이때의 정리 수 0 은 실제 값이 아니니 '
-        + '「하나도 지우지 않았다」고 말하지 않는다. 다시 투영하면 이어 정리된다.',
+        + '「하나도 지우지 않았다」고 말하지 않는다. 자동 반영이 다시 시도해 이어 정리한다.',
       { datasetId: z.number().describe('투영할 TABLE 데이터셋 ID') },
       async (args: { datasetId: number }) => {
-        // Neo4j 제약 보장 → 매핑 조회(active 게이트) → 바인딩 온톨로지 로드 → 투영.
+        // Neo4j 제약 보장 → 매핑 조회(active 게이트) → 반영 임대 → 매핑·온톨로지 로드 → 투영 → 임대 끝내기.
         await bootstrapConstraints();
-        const mapping = await shareClient.getDatasetMapping(args.datasetId);
-        if (mapping.status !== 'active') {
-          throw new Error(`매핑이 active 상태가 아닙니다(현재: ${mapping.status ?? '없음'}). 먼저 매핑을 활성화하세요.`);
+        const readActiveMapping = async () => {
+          const mapping = await shareClient.getDatasetMapping(args.datasetId);
+          if (mapping.status !== 'active') {
+            throw new InactiveMappingError(`매핑이 active 상태가 아닙니다(현재: ${mapping.status ?? '없음'}). 먼저 매핑을 활성화하세요.`);
+          }
+          return mapping;
+        };
+        await readActiveMapping();
+        // 자동 반영(WD-1833)과 겹치지 않게 임대를 얻는다 — 60초 기다려도 도는 중이면 투영하지 않는다.
+        const lease = await ProjectionLease.acquire(shareClient, args.datasetId);
+        if (!lease) {
+          return jsonResult({ status: 'already_running', message: '자동 반영이 진행 중입니다. 끝나면 그래프가 최신 상태가 됩니다.' });
         }
-        // 표는 id=1이 아닌 온톨로지에 바인딩될 수 있어 by-id로 로드한다(폴백 없음).
-        // resolveOntologyById 를 거치는 이유: 이 왕복이 소유권 확인(RLS 경계)이고, 그것만이
-        // 적재에 쓸 VerifiedOntologyId 를 만든다 — getOntologyById 직접 호출로는 타입이 맞지 않는다.
-        const { ontology, ontologyId } = await resolveOntologyById(shareClient, mapping.ontologyId);
-        // 도중 실패 시 FAILED 이력에 진행분을 남긴다 — load 성공분(노드·엣지)과 투영을 마친 쪽의 행 수(chunkCount).
-        const tracker = createLoadTracker();
-        let rowsDone = 0;
-        const summary = await projectTableDataset(
-          {
-            fetchRows: (id, page, size) =>
-              shareClient.queryDatasetData(id, { page, size, includeTotalCount: true }) as Promise<DataPage>,
-            load: tracker.wrap(loadTableGraph),
-            // 읽기만 하고 load 가 실패한 쪽의 행은 세지 않는다(WD-1664 리뷰 후속).
-            onPageProjected: (rows) => { rowsDone += rows; },
-            // 투영 마무리 맞추기(WD-1657): 적재와 같은 방식으로 캐시 우회 재조회 + 노드 맞추기.
-            reconcile: reconcileDepsFor(ontologyId),
-            // WD-1832: 병합한 이름 돌려 쓰기와 사라진 것 정리 — 검증된 온톨로지·이 데이터셋으로 묶는다.
-            loadRedirects: () => loadMergeRedirects(ontologyId),
-            cleanup: {
-              findStale: (written) => findStale(ontologyId, args.datasetId, written),
-              removeStale: (stale) => removeStale(ontologyId, args.datasetId, stale),
-              // 404 는 「매핑이 없어졌다」는 답이고, 그 밖의 오류는 확인을 못 한 것이라 그대로 던진다(정리 failed).
-              readMapping: () => shareClient.getDatasetMapping(args.datasetId).catch((err: unknown) => {
-                if (isNotFound(err)) return null;
-                throw err;
-              }),
-            },
-          },
-          args.datasetId, ontology, ontologyId, mapping.spec,
-        ).catch(async (err: unknown) => {
-          // 투영 도중 실패 — FAILED 이력을 남기고 원래 오류를 그대로 다시 던진다(적재와 같은 이유).
-          await recordIngestBestEffort(shareClient, args.datasetId, {
-            schemaVersionAtIngest: ontology.schemaVersion,
-            chunkCount: rowsDone, nodeCount: tracker.nodeCount, edgeCount: tracker.edgeCount,
-            extractionFailures: 0, status: 'FAILED',
-          }, '표 투영 실패');
+        // 임대를 얻은 뒤에는 어떤 길로 끝나든 finally 에서 한 번 닫는다.
+        let outcome: ProjectionOutcome = 'FAILED';
+        let failure: string | undefined;
+        try {
+          // 취소됐는데 아직 Neo4j 쓰기에 걸려 있는 자동 실행이 뒤늦게 옛 값을 덮지 않게, 멈춘 뒤에 투영한다.
+          // 자동 실행은 ai-agent 서버 프로세스에 있다 — 도구가 같은 프로세스에서 도는 sdk 유형에서만 듣는다.
+          // cli·cli-api·opencode 는 도구가 자식 프로세스(stdio-server)에서 돌아 실행이 보이지 않으므로 그 틈은 남는다.
+          if (shareClient.tenantId !== undefined) {
+            await lease.waitFor(tableProjectionRuns.stopDataset(shareClient.tenantId, args.datasetId));
+          }
+          // 임대를 기다리는 동안 매핑이 바뀌었을 수 있어 다시 읽은 것으로 투영한다.
+          const latest = await readActiveMapping().catch((err: unknown) => {
+            // 그사이 매핑이 없어진 것(404)도 초안으로 바뀐 것과 같게 실패로 남기지 않는다.
+            if (isNotFound(err)) outcome = 'RETRY';
+            throw err;
+          });
+          const summary = await projectUnderLease(lease, args.datasetId, latest);
+          ({ outcome, reason: failure } = judgeProjection(summary));
+          return jsonResult(summary);
+        } catch (err) {
+          // 그사이 매핑이 비활성이 됐으면 실패가 아니다 — 워커가 다시 보고 할 일이 없으면 끝낸다.
+          if (err instanceof InactiveMappingError) outcome = 'RETRY';
+          // 저장·표시되는 문구라 예외 원문은 싣지 않는다.
+          else failure = failureMessage(err);
           throw err;
-        });
-        // 투영 이력 best-effort 기록(chunkCount에는 처리 행 수를 담는다 — 표엔 청크 개념이 없음).
-        await recordIngestBestEffort(shareClient, args.datasetId, {
-          schemaVersionAtIngest: ontology.schemaVersion,
-          chunkCount: summary.rowCount, nodeCount: summary.nodeCount, edgeCount: summary.edgeCount,
-          // 마무리 맞추기 실패는 그래프가 스키마와 어긋난 채 남을 수 있어 PARTIAL(WD-1657).
-          // 정리를 마치지 못한 것(WD-1832)도 사라진 노드가 남아 있을 수 있어 PARTIAL.
-          extractionFailures: 0,
-          status: summary.reconciled.failed || summary.cleanup.failed || summary.cleanup.skipped || summary.cleanup.mergeSkipped
-            ? 'PARTIAL' : 'SUCCESS',
-        }, '표 투영');
-        return jsonResult(summary);
+        } finally {
+          // 임대를 잃었거나 멈춘 실행은 성공으로 닫지 않는다.
+          if (lease.stoppedMessage) await lease.finish('FAILED', lease.stoppedMessage);
+          else await lease.finish(outcome, outcome === 'FAILED' ? failure : undefined);
+        }
       },
     ),
     safeTool(
@@ -760,6 +813,7 @@ export function registerGraphragTools(
     safeTool(
       'graphrag_activate_mapping',
       'draft 상태의 표→그래프 매핑을 활성화(active)한다. 활성화 후에야 graphrag_project_table 로 투영할 수 있다. '
+        + '활성 매핑이면 표가 바뀔 때 자동으로 반영되고 사라진 행의 노드도 정리되므로 보통 다시 부를 필요 없다. '
         + '활성 매핑은 그래프 적재 기준이므로 사용자 확인 후 실행할 것. 관리/구축 목적으로만 사용.',
       { datasetId: z.number().describe('매핑을 활성화할 TABLE 데이터셋 ID') },
       async (args: { datasetId: number }) => {

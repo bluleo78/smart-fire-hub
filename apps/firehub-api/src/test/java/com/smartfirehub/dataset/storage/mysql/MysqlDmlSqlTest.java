@@ -78,6 +78,16 @@ class MysqlDmlSqlTest {
   }
 
   @Test
+  void 키셋_조회는_id_보다_큰_행을_id_순으로_제한해_읽는다() {
+    assertThat(MysqlDmlSql.selectAfter(SCHEMA, "t", List.of("a", "b")))
+        .isEqualTo(
+            "SELECT `id`, `a`, `b` FROM "
+                + MysqlDmlSql.tbl(SCHEMA, "t")
+                + " WHERE `id` > ? ORDER BY `id` LIMIT ?");
+    assertThat(MysqlDmlSql.selectAfter(SCHEMA, "t", List.of())).startsWith("SELECT `id` FROM ");
+  }
+
+  @Test
   void 컬럼_이름_형식이_틀리면_거부한다() {
     assertThatThrownBy(
             () -> MysqlDmlSql.select(SCHEMA, "t", List.of("a`b"), List.of(), null, null, Map.of()))

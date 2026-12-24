@@ -36,6 +36,9 @@ notification:
     initial_delay_ms: 3600000
 
 firehub:
+  table-graph-sync:
+    # 줄 스레드를 띄우지 않는다 — 시험은 runLaneOnce/process 를 직접 부른다.
+    enabled: false
   graph-sync:
     worker:
       # 깨우기 리스너 스레드를 띄우지 않는다 — 다른 테스트가 enqueue 할 때 오는 신호로 워커가 그 행을 집어 가지 않게.

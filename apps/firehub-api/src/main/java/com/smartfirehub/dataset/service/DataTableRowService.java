@@ -118,6 +118,21 @@ public class DataTableRowService {
         .queryData(tableName, cols, searchCols, search, page, size, sortBy, sortDir, columnTypes);
   }
 
+  /** id 키셋으로 행을 읽는다(WD-1833) — 의미는 {@link DataRowStore#queryRowsAfter}. */
+  public List<Map<String, Object>> queryRowsAfter(
+      String tableName,
+      List<String> columns,
+      Map<String, String> columnTypes,
+      long afterId,
+      int size) {
+    // 테넌트 해석 전에 이름부터 검증한다(queryData 와 같은 순서).
+    DataTableNames.validate(tableName);
+    for (String col : columns) {
+      DataTableNames.validate(col);
+    }
+    return resolver.rowStore().queryRowsAfter(tableName, columns, columnTypes, afterId, size);
+  }
+
   /** 기존 시그니처 유지 (하위 호환) */
   public List<Map<String, Object>> queryData(
       String tableName,

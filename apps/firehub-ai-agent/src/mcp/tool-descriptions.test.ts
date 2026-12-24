@@ -58,6 +58,22 @@ describe('긴 이름을 건너뛴 수 안내 (WD-1726)', () => {
   });
 });
 
+// 표 자동 반영(WD-1833) — 모델이 데이터 변경 때마다 투영을 다시 부르지 않게 도구 설명에 알린다.
+describe('표 자동 반영 안내 (WD-1833)', () => {
+  it.each(['POSTGRESQL', 'TIBERO', 'MYSQL'] as const)('%s 투영·활성화 도구 설명은 자동 반영을 알린다', (dialect) => {
+    const tools = dump(dialect);
+    for (const name of ['graphrag_project_table', 'graphrag_activate_mapping']) {
+      expect(tools[name].description, name).toContain(
+        '활성 매핑이면 표가 바뀔 때 자동으로 반영되고 사라진 행의 노드도 정리되므로 보통 다시 부를 필요 없다.',
+      );
+    }
+    expect(tools.graphrag_project_table.description).toMatch(/already_running.*다시 부르지 말고/);
+    expect(tools.graphrag_project_table.description).not.toContain('다시 투영하라고 알린다');
+    // 최종 리뷰 B5: skipped·mergeSkipped 는 하나만 있어도 자동 반영이 이어 간다.
+    expect(tools.graphrag_project_table.description).toContain('둘 중 하나라도 있으면 자동 반영이 이어서 정리한다고 알린다');
+  });
+});
+
 // 정리 결과와 「근거 없음」 사유의 대응을 모델이 도구 설명에서 읽는다(WD-1764).
 describe('근거가 사라진 검수 항목 안내 (WD-1764)', () => {
   it.each(['POSTGRESQL', 'TIBERO', 'MYSQL'] as const)('%s 도구 설명은 정리 결과를 알리고 거부를 권하지 않게 한다', (dialect) => {

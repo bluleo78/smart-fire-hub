@@ -169,6 +169,8 @@ export class FireHubApiClient {
    * 인스턴스 필드라 프로토타입 기반 목(createMockClient)에는 없어 자동으로 false(읽기 불가)다(fail-closed).
    */
   readonly hasDelegatedUser: boolean;
+  /** 원요청 테넌트(생성자 설명 참고). 이 프로세스의 표 투영 실행을 찾는 데 쓴다(WD-1833). */
+  readonly tenantId?: number;
   /** withPurpose 가 같은 대행 주체로 새 클라이언트를 만들 때 쓰는 생성자 인자. */
   private readonly ctorArgs: {
     baseURL: string;
@@ -197,6 +199,7 @@ export class FireHubApiClient {
     options?: { purpose?: AiPurpose; proactiveExecutionId?: number },
   ) {
     this.ctorArgs = { baseURL, internalToken, userId, tenantId, proactiveExecutionId: options?.proactiveExecutionId };
+    this.tenantId = tenantId;
     // 사용자 id 는 테넌트가 아니므로 테넌트 이름의 술어 대신 중립 이름의 양의 정수 검사를 쓴다.
     this.hasDelegatedUser = isPositiveInteger(userId);
     const headers: Record<string, string> = {
@@ -353,6 +356,16 @@ export class FireHubApiClient {
   async getDatasetMapping(id: number): Promise<{ spec: import('../graphrag/table-projection.js').MappingSpec; status: string; ontologyId: number }> {
     const m = await this._datasets.getDatasetMapping(id);
     return { spec: m.spec as import('../graphrag/table-projection.js').MappingSpec, status: m.status, ontologyId: m.ontologyId };
+  }
+  // 그래프 반영 임대 위임(WD-1833, 표 투영 도구) — table-projection-lease.ts 가 쓴다.
+  acquireGraphSyncLease(id: number): Promise<{ token: string }> {
+    return this._datasets.acquireGraphSyncLease(id);
+  }
+  heartbeatGraphSyncLease(id: number, token: string, rowsDone: number): Promise<void> {
+    return this._datasets.heartbeatGraphSyncLease(id, token, rowsDone);
+  }
+  finishGraphSyncLease(id: number, token: string, result: { outcome: import('../graphrag/table-projection-run.js').ProjectionOutcome; error?: string }): Promise<void> {
+    return this._datasets.finishGraphSyncLease(id, token, result);
   }
   // 데이터셋↔온톨로지 바인딩 조회 위임(추론 툴이 소비). ontologyId=null이면 미바인딩.
   async getDatasetOntology(id: number): Promise<{ datasetId: number; ontologyId: number | null }> {

@@ -142,6 +142,52 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
     return LocalDate.parse(value.toString().substring(0, 10));
   }
 
+  // ---------- 키셋 행 읽기(WD-1833) ----------
+
+  @Test
+  void 키셋_읽기는_id_오름차순이고_값은_queryData_와_같다() {
+    String table = createEmptyContractTable();
+    rowStore()
+        .insertBatch(
+            table,
+            COLUMNS,
+            List.of(
+                row("a", 1, "1.500000", true, "2026-01-02"),
+                row(null, null, null, null, null),
+                row("c", 3, "123456789012.123456", false, "1999-12-31")),
+            columnTypes());
+
+    List<Map<String, Object>> expected =
+        rowStore().queryData(table, COLUMNS, null, 0, 10, null, "ASC", columnTypes());
+    List<Map<String, Object>> actual =
+        rowStore().queryRowsAfter(table, COLUMNS, columnTypes(), 0, 10);
+
+    // 값의 자바 타입까지 같아야 ai-agent 로 보내는 JSON 이 채팅 경로와 같은 문자열이 된다.
+    assertThat(actual).containsExactlyElementsOf(expected);
+  }
+
+  @Test
+  void 키셋_읽기는_afterId_를_넘는_행만_size_만큼_읽고_요청한_컬럼만_담는다() {
+    String table = createEmptyContractTable();
+    insertContractRows(table, 5);
+    List<Long> ids =
+        rowStore().queryRowsAfter(table, List.of("name"), columnTypes(), 0, 100).stream()
+            .map(r -> asLong(r.get("id")))
+            .toList();
+    assertThat(ids).hasSize(5).isSorted();
+
+    List<Map<String, Object>> page =
+        rowStore().queryRowsAfter(table, List.of("name"), columnTypes(), ids.get(1), 2);
+
+    assertThat(page).extracting(r -> asLong(r.get("id"))).containsExactly(ids.get(2), ids.get(3));
+    assertThat(page.get(0)).containsOnlyKeys("id", "name");
+    assertThat(rowStore().queryRowsAfter(table, List.of("name"), columnTypes(), ids.get(4), 2))
+        .isEmpty();
+    // 읽을 컬럼이 없으면 전체 컬럼이 아니라 id 만 읽는다.
+    assertThat(rowStore().queryRowsAfter(table, List.of(), columnTypes(), 0, 1).get(0))
+        .containsOnlyKeys("id");
+  }
+
   /** 백엔드 전용 계약 테스트(하위 클래스)용 — 빈 계약 테이블을 만든다. 정리는 이 클래스의 {@link #정리()} 가 맡는다. */
   protected String createEmptyContractTable() {
     return createContractTable(false);

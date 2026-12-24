@@ -63,6 +63,7 @@ import com.smartfirehub.jooq.tables.RolePermission.RolePermissionPath;
 import com.smartfirehub.jooq.tables.SavedQuery.SavedQueryPath;
 import com.smartfirehub.jooq.tables.SecurityLevel.SecurityLevelPath;
 import com.smartfirehub.jooq.tables.SlackWorkspace.SlackWorkspacePath;
+import com.smartfirehub.jooq.tables.TableGraphSync.TableGraphSyncPath;
 import com.smartfirehub.jooq.tables.TenantDataStore.TenantDataStorePath;
 import com.smartfirehub.jooq.tables.TenantSettings.TenantSettingsPath;
 import com.smartfirehub.jooq.tables.TenantVectorStore.TenantVectorStorePath;
@@ -1012,6 +1013,19 @@ public class Tenant extends TableImpl<TenantRecord> {
         return _slackWorkspace;
     }
 
+    private transient TableGraphSyncPath _tableGraphSync;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.table_graph_sync</code> table
+     */
+    public TableGraphSyncPath tableGraphSync() {
+        if (_tableGraphSync == null)
+            _tableGraphSync = new TableGraphSyncPath(this, null, Keys.TABLE_GRAPH_SYNC__TABLE_GRAPH_SYNC_TENANT_ID_FKEY.getInverseKey());
+
+        return _tableGraphSync;
+    }
+
     private transient TenantDataStorePath _tenantDataStore;
 
     /**
@@ -1091,11 +1105,29 @@ public class Tenant extends TableImpl<TenantRecord> {
     }
 
     /**
+     * Get the implicit many-to-many join path to the
+     * <code>public.dataset</code> table, via the
+     * <code>dataset_embedding_dataset_id_fkey</code> key
+     */
+    public DatasetPath datasetEmbeddingDatasetIdFkey() {
+        return datasetEmbedding().dataset();
+    }
+
+    /**
      * Get the implicit many-to-many join path to the <code>public.user</code>
      * table
      */
     public UserPath user() {
         return membership().user();
+    }
+
+    /**
+     * Get the implicit many-to-many join path to the
+     * <code>public.dataset</code> table, via the
+     * <code>table_graph_sync_dataset_id_fkey</code> key
+     */
+    public DatasetPath tableGraphSyncDatasetIdFkey() {
+        return tableGraphSync().dataset();
     }
 
     @Override

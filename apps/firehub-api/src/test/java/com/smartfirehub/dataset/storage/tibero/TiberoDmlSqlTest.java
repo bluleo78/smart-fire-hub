@@ -87,6 +87,17 @@ class TiberoDmlSqlTest {
   }
 
   @Test
+  void selectAfter_keysetById_exactSql() {
+    assertThat(TiberoDmlSql.selectAfter(S, "orders", List.of("name", "qty")))
+        .isEqualTo(
+            "SELECT \"ID\", \"NAME\", \"QTY\" FROM (SELECT \"ID\", \"NAME\", \"QTY\" FROM "
+                + TiberoDmlSql.tbl(S, "orders")
+                + " WHERE \"ID\" > ? ORDER BY \"ID\") WHERE ROWNUM <= ?");
+    assertThat(TiberoDmlSql.selectAfter(S, "orders", List.of()))
+        .startsWith("SELECT \"ID\" FROM (SELECT \"ID\" FROM ");
+  }
+
+  @Test
   void count_withSearch() {
     assertThat(TiberoDmlSql.count(S, "orders", List.of("name", "memo"), Map.of()))
         .isEqualTo(

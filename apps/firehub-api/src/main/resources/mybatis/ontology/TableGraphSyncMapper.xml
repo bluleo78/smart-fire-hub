@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  table_graph_sync 문장(WD-1833) — JooqTableGraphSyncRepository 와 같은 의미. databaseId·테넌트·null 바인드 규칙은 MyBatisPlatformConfig
+  javadoc 참조. 테넌트는 tenant_id DEFAULT 가 채우고 RLS 가 거르므로 문장에 쓰지 않는다.
+  시각 바인드를 CASE 분기에 넣지 않는다(GraphSyncJobMapper 와 같은 까닭) — 상태 분기는 행을 잠근 뒤 자바가 정한다.
+  시각 열은 PG timestamptz·Tibero UTC 벽시계 TIMESTAMP — OffsetDateTime(UTC) 바인딩, 읽기는 전역 UtcInstantTypeHandler.
+-->
+<mapper namespace="com.smartfirehub.ontology.tablesync.repository.mybatis.TableGraphSyncMapper">
+
+  <resultMap id="lockedRow" type="com.smartfirehub.ontology.tablesync.repository.mybatis.TableGraphSyncMapper$LockedRow">
+    <constructor>
+      <idArg column="id" javaType="_long"/>
+      <arg column="status" javaType="java.lang.String"/>
+      <arg column="last_error" javaType="java.lang.String"/>
+      <arg column="first_requested_at" javaType="java.time.Instant"/>
+    </constructor>
+  </resultMap>
+
+  <resultMap id="claimedRow" type="com.smartfirehub.ontology.tablesync.repository.mybatis.TableGraphSyncMapper$ClaimedRow">
+    <constructor>
+      <idArg column="id" javaType="_long"/>
+      <arg column="dataset_id" javaType="_long"/>
+      <arg column="claim_token" javaType="java.lang.String"/>
+      <arg column="attempt_count" javaType="_int"/>
+      <arg column="row_count" javaType="java.lang.Long"/>
+    </constructor>
+  </resultMap>
+
+  <resultMap id="viewRow" type="com.smartfirehub.ontology.tablesync.repository.mybatis.TableGraphSyncMapper$ViewRow">
+    <constructor>
+      <arg column="dataset_id" javaType="_long"/>
+      <arg column="dataset_name" javaType="java.lang.String"/>
+      <arg column="status" javaType="java.lang.String"/>
+      <arg column="last_synced_at" javaType="java.time.Instant"/>
+      <arg column="last_error" javaType="java.lang.String"/>
+      <arg column="row_count" javaType="java.lang.Long"/>
+      <arg column="progress_rows" javaType="_long"/>
+      <arg column="attempt_count" javaType="_int"/>
+      <arg column="next_attempt_at" javaType="java.time.Instant"/>
+    </constructor>
+  </resultMap>
+
+  <select id="countActiveMapping" resultType="int">
+    SELECT COUNT(*) FROM dataset_mapping m JOIN dataset d ON d.id = m.dataset_id
+     WHERE m.dataset_id = #{datasetId} AND m.status = 'active'
+  </select>
+
+  <select id="selectActiveDatasetIds" resultType="java.lang.Long">
+    SELECT dataset_id FROM dataset_mapping WHERE status = 'active' ORDER BY dataset_id
+  </select>
+
+  <!-- flushCache: 잠금 읽기는 같은 트랜잭션 안에서도 매번 DB 를 본다. -->
+  <select id="lockRow" resultMap="lockedRow" flushCache="true">
+    SELECT id, status, last_error, first_requested_at FROM table_graph_sync
+     WHERE dataset_id = #{datasetId} FOR UPDATE
+  </select>
+
+  <select id="lockDataset" resultType="java.lang.Long" databaseId="postgresql" flushCache="true">
+    SELECT id FROM dataset WHERE id = #{datasetId} FOR KEY SHARE
+  </select>
+
+  <!-- Tibero 에는 KEY SHARE 가 없어 더 강한 FOR UPDATE 를 쓴다(DatasetMapper 와 같은 규칙). -->
+  <select id="lockDataset" resultType="java.lang.Long" databaseId="tibero" flushCache="true">
+    SELECT id FROM dataset WHERE id = #{datasetId} FOR UPDATE
+  </select>
+
+  <sql id="insertRow">
+    INSERT INTO table_graph_sync (dataset_id, generation, last_changed_by, first_requested_at, next_attempt_at, updated_at)
+    VALUES (#{datasetId}, #{generation}, #{changedBy,jdbcType=BIGINT}, #{now}, #{nextAttemptAt}, #{now})
+  </sql>
+
+  <insert id="insertIfAbsent" databaseId="postgresql">
+    <include refid="insertRow"/>
+    ON CONFLICT DO NOTHING
+  </insert>
+
+  <insert id="insertIfAbsent" databaseId="tibero">
+    <include refid="insertRow"/>
+  </insert>
+
+  <update id="bumpOnRequest">
+    UPDATE table_graph_sync
+       SET generation = generation + 1, row_count = NULL,
+           last_changed_by = COALESCE(#{changedBy,jdbcType=BIGINT}, last_changed_by),
+           updated_at = #{now}
+     WHERE dataset_id = #{datasetId}
+  </update>
+
+  <update id="reopenDone">
+    UPDATE table_graph_sync
+       SET status = 'PENDING', attempt_count = 0, first_requested_at = #{now}, next_attempt_at = #{nextAttemptAt}
+     WHERE dataset_id = #{datasetId}
+  </update>
+
+  <update id="postpone">
+    UPDATE table_graph_sync SET next_attempt_at = #{nextAttemptAt} WHERE dataset_id = #{datasetId}
+  </update>
+
+  <!-- 배포 시드(반영한 적 없음·세대 1·오류 없음)는 맨 뒤. -->
+  <sql id="dueCondition">
+     WHERE status = 'PENDING'
+       AND next_attempt_at &lt;= #{now}
+    <if test="maxRowCount != null">
+       AND (row_count IS NULL OR row_count &lt;= #{maxRowCount})
+    </if>
+     ORDER BY CASE WHEN last_synced_at IS NULL AND generation = 1 AND last_error IS NULL THEN 1 ELSE 0 END,
+              next_attempt_at, id
+  </sql>
+
+  <select id="selectDueIdsForUpdate" resultType="java.lang.Long" databaseId="postgresql" flushCache="true">
+    SELECT id FROM table_graph_sync
+    <include refid="dueCondition"/>
+     LIMIT 1
+     FOR UPDATE SKIP LOCKED
+  </select>
+
+  <!-- Tibero: 행 제한 없이 SKIP LOCKED 로 열고 RowBounds(1) 만큼만 읽는다(GraphSyncJobMapper 실측과 같은 까닭). -->
+  <select id="selectDueIdsForUpdate" resultType="java.lang.Long" databaseId="tibero" flushCache="true">
+    SELECT id FROM table_graph_sync
+    <include refid="dueCondition"/>
+     FOR UPDATE SKIP LOCKED
+  </select>
+
+  <update id="markClaimed">
+    UPDATE table_graph_sync
+       SET status = 'RUNNING', claim_token = #{token}, heartbeat_at = #{now},
+           claimed_generation = generation, progress_rows = 0, updated_at = #{now}
+     WHERE id = #{id}
+  </update>
+
+  <select id="selectClaimed" resultMap="claimedRow" flushCache="true">
+    SELECT id, dataset_id, claim_token, attempt_count, row_count FROM table_graph_sync WHERE id = #{id}
+  </select>
+
+  <select id="countClaimable" resultType="int" flushCache="true">
+    SELECT COUNT(*) FROM table_graph_sync
+     WHERE dataset_id = #{datasetId} AND (status &lt;&gt; 'RUNNING' OR heartbeat_at &lt; #{staleBefore})
+  </select>
+
+  <update id="heartbeat">
+    UPDATE table_graph_sync
+       SET heartbeat_at = #{now}, progress_rows = #{progressRows}, updated_at = #{now}
+     WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+  </update>
+
+  <update id="saveRowCount">
+    UPDATE table_graph_sync SET row_count = #{rowCount} WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+  </update>
+
+  <update id="release">
+    UPDATE table_graph_sync
+       SET status = 'PENDING', next_attempt_at = #{now},
+           claim_token = NULL, claimed_generation = NULL, heartbeat_at = NULL, updated_at = #{now}
+     WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+  </update>
+
+  <!-- 성공으로 끝낼 때 적는 열. 반영한 것이 없으면(syncedAt null) 앞서 적힌 반영 시각을 둔다. -->
+  <sql id="successColumns">
+    <if test="syncedAt != null">last_synced_at = #{syncedAt},</if>
+    attempt_count = 0, last_error = NULL, last_error_at = NULL,
+  </sql>
+
+  <update id="completeSameGeneration">
+    UPDATE table_graph_sync
+       SET status = 'DONE', <include refid="successColumns"/>
+           claim_token = NULL, claimed_generation = NULL, heartbeat_at = NULL, updated_at = #{now}
+     WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+       AND generation = claimed_generation
+  </update>
+
+  <update id="completeChangedGeneration">
+    UPDATE table_graph_sync
+       SET status = 'PENDING', <include refid="successColumns"/>
+           first_requested_at = #{now}, next_attempt_at = #{nextAttemptAt},
+           claim_token = NULL, claimed_generation = NULL, heartbeat_at = NULL, updated_at = #{now}
+     WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+  </update>
+
+  <!-- 시도 횟수는 둔다 — 실패와 미완이 번갈아 나올 때 물러남이 처음부터 다시 시작하지 않게. -->
+  <update id="requeue">
+    UPDATE table_graph_sync
+       SET status = 'PENDING', last_error = NULL, last_error_at = NULL,
+           first_requested_at = #{now}, next_attempt_at = #{nextAttemptAt},
+           claim_token = NULL, claimed_generation = NULL, heartbeat_at = NULL, updated_at = #{now}
+     WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+  </update>
+
+  <update id="fail">
+    UPDATE table_graph_sync
+       SET status = 'PENDING', attempt_count = attempt_count + 1, next_attempt_at = #{nextAttemptAt},
+           last_error = #{error,jdbcType=VARCHAR}, last_error_at = #{now},
+           claim_token = NULL, claimed_generation = NULL, heartbeat_at = NULL, updated_at = #{now}
+     WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+  </update>
+
+  <!-- 쓰기 트랜잭션이 쥔 행은 건너뛴다. -->
+  <select id="selectStaleIdsForUpdate" resultType="java.lang.Long" flushCache="true">
+    SELECT id FROM table_graph_sync
+     WHERE status = 'RUNNING' AND heartbeat_at &lt; #{staleBefore}
+     FOR UPDATE SKIP LOCKED
+  </select>
+
+  <update id="reclaim">
+    UPDATE table_graph_sync
+       SET status = 'PENDING', next_attempt_at = #{now},
+           claim_token = NULL, claimed_generation = NULL, heartbeat_at = NULL, updated_at = #{now}
+     WHERE id IN <foreach collection="ids" item="i" open="(" separator="," close=")">#{i}</foreach>
+  </update>
+
+  <!-- 세대를 올려 한 번도 성공 못 한 행이 배포 시드로 분류돼 뒤로 밀리지 않게 한다. -->
+  <update id="retry">
+    UPDATE table_graph_sync
+       SET status = 'PENDING', generation = generation + 1, attempt_count = 0, last_error = NULL, last_error_at = NULL,
+           first_requested_at = #{now}, next_attempt_at = #{now}, updated_at = #{now}
+     WHERE dataset_id = #{datasetId}
+  </update>
+
+  <update id="resetAttempts">
+    UPDATE table_graph_sync SET attempt_count = 0, updated_at = #{now} WHERE dataset_id = #{datasetId}
+  </update>
+
+  <!-- 가시성 조각은 dataset 이름 관례(별칭 없음)로 건다. -->
+  <select id="selectByOntology" resultMap="viewRow">
+    SELECT s.dataset_id, dataset.name AS dataset_name, s.status, s.last_synced_at, s.last_error, s.row_count,
+           s.progress_rows, s.attempt_count, s.next_attempt_at
+      FROM table_graph_sync s
+      JOIN dataset ON dataset.id = s.dataset_id
+      JOIN dataset_mapping m ON m.dataset_id = s.dataset_id
+     WHERE m.ontology_id = #{ontologyId} AND m.status = 'active'
+       AND <include refid="com.smartfirehub.securitylevel.repository.mybatis.DatasetVisibility.visible">
+             <property name="idCol" value="dataset.id"/>
+             <property name="levelCol" value="dataset.security_level_id"/>
+           </include>
+     ORDER BY s.dataset_id
+  </select>
+
+  <select id="selectByDataset" resultMap="viewRow">
+    SELECT s.dataset_id, dataset.name AS dataset_name, s.status, s.last_synced_at, s.last_error, s.row_count,
+           s.progress_rows, s.attempt_count, s.next_attempt_at
+      FROM table_graph_sync s
+      JOIN dataset ON dataset.id = s.dataset_id
+     WHERE s.dataset_id = #{datasetId}
+  </select>
+</mapper>

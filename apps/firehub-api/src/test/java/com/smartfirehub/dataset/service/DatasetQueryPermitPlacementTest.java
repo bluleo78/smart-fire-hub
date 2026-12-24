@@ -117,7 +117,8 @@ class DatasetQueryPermitPlacementTest {
             new TransactionTemplate(mock(PlatformTransactionManager.class)),
             schema,
             mock(DatasetAuditRecorder.class),
-            gate);
+            gate,
+            mock(com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
     return new Fixture(service, datasets, executor, history, judgment, rejudged);
   }
 

@@ -272,6 +272,29 @@ public class TiberoDataRowStore implements DataRowStore {
   }
 
   @Override
+  public List<Map<String, Object>> queryRowsAfter(
+      String tableName,
+      List<String> columns,
+      Map<String, String> columnTypes,
+      long afterId,
+      int size) {
+    Ctx c = enter("queryRowsAfter", tableName, columnTypes);
+    validateNames(columns, null);
+    return connections.withDml(
+        c.tenantId(),
+        conn -> {
+          try (PreparedStatement ps =
+              prepare(conn, TiberoDmlSql.selectAfter(c.schema(), tableName, columns))) {
+            ps.setLong(1, afterId);
+            ps.setLong(2, size);
+            try (ResultSet rs = ps.executeQuery()) {
+              return readAll(rs);
+            }
+          }
+        });
+  }
+
+  @Override
   public long countRows(
       String tableName,
       List<DatasetColumnResponse> columns,
