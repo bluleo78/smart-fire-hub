@@ -4,39 +4,20 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { toast } from 'sonner';
 
 import { MAX_CHAT_MESSAGE_LENGTH, messageTooLongHint } from '../../lib/ai-chat-limits';
+import { CHAT_ATTACHMENT_ACCEPT, type ChatAttachmentCategory, resolveChatAttachment } from '../../lib/chat-attachment-type';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
 import { type ChatInputStore, createChatInputStore, type PendingFile } from './chat-input-store';
 
-const ACCEPT_ATTR = 'image/*,.pdf,.txt,.md,.json,.xml,.yaml,.yml,.csv,.xlsx,.docx';
-
-const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-
 // 파일 타입별 첨부 사이즈 제한 — 서버 FileUploadService.CATEGORY_SIZE_LIMITS 와 동일하게 유지.
 // DATA(CSV/XLSX) 만 대용량 적재를 위해 256MB, 그 외는 10MB.
-const SIZE_LIMITS: Record<string, number> = {
+const SIZE_LIMITS: Record<ChatAttachmentCategory, number> = {
   IMAGE: 10 * 1024 * 1024,
   PDF: 10 * 1024 * 1024,
   TEXT: 10 * 1024 * 1024,
   DATA: 256 * 1024 * 1024,
   DOCUMENT: 10 * 1024 * 1024,
 };
-
-function getCategory(mimeType: string): 'IMAGE' | 'PDF' | 'TEXT' | 'DATA' | 'DOCUMENT' | null {
-  if (mimeType.startsWith('image/')) return 'IMAGE';
-  if (mimeType === 'application/pdf') return 'PDF';
-  if (mimeType === 'text/csv' || mimeType === XLSX_MIME) return 'DATA';
-  if (mimeType === DOCX_MIME) return 'DOCUMENT';
-  if (
-    mimeType.startsWith('text/') ||
-    mimeType === 'application/json' ||
-    mimeType === 'application/xml' ||
-    mimeType === 'application/x-yaml' ||
-    mimeType === 'application/yaml'   // IANA 표준 YAML MIME 타입 추가 (refs #212)
-  ) return 'TEXT';
-  return null;
-}
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes}B`;
@@ -134,19 +115,26 @@ export function ChatInput({
     if (target?.value) target.setSelectionRange(target.value.length, target.value.length);
   }, []);
 
-  const addFiles = (newFiles: File[]) => {
+  /** 고르거나 놓거나 붙여넣은 파일을 검사해 붙인다. folders 는 newFiles 가운데 폴더인 것 — 이름을 알리고 뺀다 */
+  const addFiles = (newFiles: File[], folders: ReadonlySet<File> = new Set()) => {
     // 올리는 중에는 입력칸·첨부 버튼처럼 받지 않는다. 끌어다 놓기만 막을 표시가 없어 이유를 알린다 (WD-1843)
     if (isUploading) {
       if (newFiles.length > 0) toast.info('파일을 올리는 중이라 잠시 뒤에 첨부할 수 있습니다.');
       return;
     }
     const valid: PendingFile[] = [];
-    for (const file of newFiles) {
-      const category = getCategory(file.type);
-      if (!category) {
-        toast.error(`지원하지 않는 파일 형식입니다: ${file.name}`);
+    for (const picked of newFiles) {
+      if (folders.has(picked)) {
+        toast.error(`폴더는 첨부할 수 없습니다: ${picked.name}`);
         continue;
       }
+      // 종류와 서버가 아는 형식 이름을 여기서 한 번 정하고, 그 파일을 보관·전송한다 (WD-1924)
+      const resolved = resolveChatAttachment(picked);
+      if (!resolved) {
+        toast.error(`지원하지 않는 파일 형식입니다: ${picked.name}`);
+        continue;
+      }
+      const { file, category } = resolved;
       const limit = SIZE_LIMITS[category];
       if (file.size > limit) {
         toast.error(`파일이 너무 큽니다: ${file.name} (최대 ${formatFileSize(limit)})`);
@@ -250,9 +238,13 @@ export function ChatInput({
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    if (e.dataTransfer.files) {
-      addFiles(Array.from(e.dataTransfer.files));
-    }
+    // 놓은 폴더도 형식 이름이 빈 File 로 온다. `백업.csv` 같은 이름이면 확장자 판정을 지나므로 폴더를 가려 넘긴다 (WD-1924).
+    // items 의 파일 항목은 files 와 순서가 같다. 이벤트가 끝나면 비므로 바로 읽는다.
+    const entries = Array.from(e.dataTransfer.items ?? [])
+      .filter(item => item.kind === 'file')
+      .map(item => item.webkitGetAsEntry?.());
+    const dropped = Array.from(e.dataTransfer.files ?? []);
+    addFiles(dropped, new Set(dropped.filter((_, i) => entries[i]?.isDirectory === true)));
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -343,7 +335,7 @@ export function ChatInput({
           ref={fileInputRef}
           type="file"
           multiple
-          accept={ACCEPT_ATTR}
+          accept={CHAT_ATTACHMENT_ACCEPT}
           className="hidden"
           onChange={handleFileChange}
         />
