@@ -23,6 +23,7 @@ import {
   NEW_JOB_PATH,
   newJobHandlers,
   PROACTIVE,
+  PROACTIVE_READ_ONLY,
   renderAiInsight,
   stubBrowserApis,
 } from './aiInsightsTest.test-helpers';
@@ -64,7 +65,7 @@ const EXECUTE_CASES = [
 ] as const;
 
 /** 목록·새 작업·상세 라우트를 함께 올리고 시작 주소(기본은 작업 1 상세)에서 시작한다 */
-async function openSource(handlers: RequestHandler[] = [], path = '/ai-insights/jobs/1') {
+async function openSource(handlers: RequestHandler[] = [], path = '/ai-insights/jobs/1', permissions?: string[]) {
   const view = renderAiInsight(
     <Routes>
       <Route path="/ai-insights/jobs" element={<ProactiveJobListPage />} />
@@ -73,6 +74,7 @@ async function openSource(handlers: RequestHandler[] = [], path = '/ai-insights/
     </Routes>,
     {
       path,
+      permissions,
       // 토스트를 띄운 뒤 다른 화면을 열고 입력까지 하고 누르므로, 느린 실행에서 먼저 사라지지 않게 계속 띄워 둔다
       toastDuration: Infinity,
       handlers: [
@@ -168,7 +170,7 @@ describe('작업 상세에서 띄운 토스트 (WD-1799)', () => {
     await waitFor(() => expect(nameBox()).toHaveValue(SOURCE_NAME));
   });
 
-  it.each(EXECUTE_CASES)('다른 작업을 편집하던 중 「%s」 버튼을 누르면 확인하고, 「이탈」하면 실행 이력으로 간다', async (button, message, respond) => {
+  it.each(EXECUTE_CASES)('다른 작업을 편집하던 중 「$name」 버튼을 누르면 확인하고, 「이탈」하면 실행 이력으로 간다', async (button, message, respond) => {
     const view = await openSource([captureRequests('post', '/proactive/jobs/1/execute', respond).handler]);
     await view.user.click(screen.getByRole('button', { name: '지금 실행' }));
     await findToast(message);
@@ -254,7 +256,7 @@ describe('작업 목록에서 띄운 토스트 (WD-1799)', () => {
   }
 
   it.each(['결과 보기', '실행 이력'] as const)(
-    '이미 그 작업의 실행 이력 탭에서 「%s」 버튼을 누르면 이력이 늘지 않는다',
+    '이미 그 작업의 실행 이력 탭에서 「$name」 버튼을 누르면 이력이 늘지 않는다',
     async (button) => {
       const { view, message } = await openListWithToast(button);
       await moveTo('/ai-insights/jobs/1?tab=executions');
@@ -282,7 +284,7 @@ describe('작업 목록에서 띄운 토스트 (WD-1799)', () => {
   });
 
   it.each(['편집', '결과 보기', '실행 이력'] as const)(
-    '다른 작업을 편집하던 중 「%s」 버튼을 누르면 확인 창이 뜨고 취소하면 값이 남는다',
+    '다른 작업을 편집하던 중 「$name」 버튼을 누르면 확인 창이 뜨고 취소하면 값이 남는다',
     async (button) => {
       const { view, message } = await openListWithToast(button);
       await editOtherJob(view);
@@ -302,7 +304,7 @@ describe('작업 목록에서 띄운 토스트 (WD-1799)', () => {
     ['편집', '/ai-insights/jobs/1?tab=overview'],
     ['결과 보기', '/ai-insights/jobs/1?tab=executions'],
     ['실행 이력', '/ai-insights/jobs/1?tab=executions'],
-  ] as const)('목록에 머문 채 「%s」 버튼을 누르면 묻지 않고 그 탭으로 간다', async (button, url) => {
+  ] as const)('목록에 머문 채 「$name」 버튼을 누르면 묻지 않고 그 탭으로 간다', async (button, url) => {
     const { view, message } = await openListWithToast(button);
 
     await pressToastButton(view, message, button);
@@ -424,18 +426,18 @@ describe('복제 응답이 늦을 때 (WD-1848)', () => {
 });
 
 /** 작업 1 의 삭제를 확정하고 응답(기본 204, 본문 없음)은 release() 를 부를 때까지 붙잡아 둔다 */
-async function confirmDeleteAndHold(status = 204, path?: string, body?: Record<string, unknown>) {
+async function confirmDeleteAndHold(status = 204, path?: string, body?: Record<string, unknown>, permissions?: string[]) {
   const { release, ...remove } = holdRequest('delete', '/proactive/jobs/1', () =>
     body ? HttpResponse.json(body, { status }) : new HttpResponse(null, { status }),
   );
-  const view = await openSource([remove.handler], path);
+  const view = await openSource([remove.handler], path, permissions);
   await deleteAndWait(view, remove.calls);
   return { view, release };
 }
 
 /** 작업 1 의 「삭제」를 확정하고 요청이 나가 확인 창이 닫힐 때까지 기다린다 */
 async function deleteAndWait(view: View, calls: unknown[]) {
-  await view.user.click(screen.getByRole('button', { name: '삭제' }));
+  await view.user.click(await screen.findByRole('button', { name: '삭제' }));
   await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
   await waitFor(() => expect(calls).toHaveLength(1));
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
@@ -667,4 +669,123 @@ describe('삭제를 기다리며 화면을 떠났을 때 (WD-1895)', () => {
     await waitFor(() => expect(view.location()).toBe(LIST_PATH));
   });
 
+});
+
+/** 머리글 버튼 하나의 요청 — 실패 문구(failure)와 화면을 떠난 뒤의 성공 문구(awaySuccess) */
+interface HeaderAction {
+  name: string;
+  path: string;
+  failure: string;
+  awaySuccess: string;
+  succeed: () => Response;
+  permissions?: string[];
+}
+
+const EXECUTE_ACTION: HeaderAction = {
+  name: '지금 실행',
+  path: '/proactive/jobs/1/execute',
+  failure: '실행에 실패했습니다.',
+  awaySuccess: STARTED_MESSAGE,
+  succeed: () => HttpResponse.json({ id: 7 }),
+};
+const HEADER_ACTIONS: HeaderAction[] = [
+  {
+    name: '끄기',
+    path: '/proactive/jobs/1/disable',
+    failure: '작업을 끄지 못했습니다.',
+    awaySuccess: `「${SOURCE_NAME}」 작업이 비활성화되었습니다.`,
+    succeed: () => new HttpResponse(null, { status: 204 }),
+    // 「끄기」는 쓰기 권한이 없는 작성자에게만 보인다
+    permissions: PROACTIVE_READ_ONLY,
+  },
+  EXECUTE_ACTION,
+  {
+    name: '복제',
+    path: '/proactive/jobs',
+    failure: '작업 복제에 실패했습니다.',
+    awaySuccess: cloneSuccessMessage(COPY_JOB.name),
+    succeed: () => HttpResponse.json(COPY_JOB),
+  },
+];
+
+/** 작업 1 머리글의 버튼을 누르고 응답은 release() 를 부를 때까지 붙잡아 둔다 */
+async function pressHeaderAndHold({ name, path, permissions }: HeaderAction, respond: () => Response) {
+  const { release, ...request } = holdRequest('post', path, respond);
+  const view = await openSource([request.handler, ...CLONABLE_HANDLERS], undefined, permissions);
+  await view.user.click(await screen.findByRole('button', { name }));
+  await waitFor(() => expect(request.calls).toHaveLength(1));
+  return { view, release };
+}
+
+describe('끄기·실행·복제를 기다리며 화면을 떠났을 때 (WD-1895)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  const REASON = '서버가 준 사유';
+  const failure = () => HttpResponse.json({ status: 500, error: 'Internal Server Error', message: REASON }, { status: 500 });
+
+  it.each(HEADER_ACTIONS)('목록으로 떠난 뒤 「$name」가 실패하면 작업 이름과 사유를 알린다', async (action) => {
+    const { view, release } = await pressHeaderAndHold(action, failure);
+    await openList();
+
+    release();
+    const toast = await findToast(`「${SOURCE_NAME}」 ${action.failure}`);
+
+    expect(within(toast).getByText(REASON)).toBeInTheDocument();
+    expect(view.location()).toBe(LIST_PATH);
+  });
+
+  it.each(HEADER_ACTIONS)('목록으로 떠난 뒤 「$name」가 성공하면 이름이 든 알림만 뜨고 이동하지 않는다', async (action) => {
+    const { view, release } = await pressHeaderAndHold(action, action.succeed);
+    await openList();
+
+    release();
+    await findToast(action.awaySuccess);
+
+    expect(view.location()).toBe(LIST_PATH);
+  });
+
+  it.each(HEADER_ACTIONS)('떠났다 돌아와 있으면 「$name」 실패를 지금 문구로 알린다', async (action) => {
+    const { release } = await pressHeaderAndHold(action, failure);
+    await openList();
+    await openSourceJob();
+
+    release();
+    const toast = await findToast(REASON);
+
+    expect(toast).not.toHaveTextContent(SOURCE_NAME);
+  });
+
+  it('떠난 뒤 이미 실행 중(409)이면 작업 이름을 알리고 「실행 이력」으로 그 작업을 연다', async () => {
+    const { view, release } = await pressHeaderAndHold(EXECUTE_ACTION, EXECUTE_CASES[1][2]);
+    await openList();
+
+    release();
+    const message = `「${SOURCE_NAME}」 ${RUNNING_MESSAGE}`;
+    await pressToastButton(view, message, '실행 이력');
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1?tab=executions'));
+  });
+});
+
+describe('지우는 중의 머리글 버튼 (WD-1895)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  it('「복제」와 「지금 실행」도 잠기고, 삭제가 실패하면 다시 눌린다', async () => {
+    const { release } = await confirmDeleteAndHold(500);
+    for (const name of ['복제', '지금 실행']) expect(screen.getByRole('button', { name })).toBeDisabled();
+
+    release();
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '복제' })).toBeEnabled());
+    expect(screen.getByRole('button', { name: '지금 실행' })).toBeEnabled();
+  });
+
+  it('쓰기 권한이 없는 작성자의 「끄기」도 잠긴다', async () => {
+    const { release } = await confirmDeleteAndHold(500, undefined, undefined, PROACTIVE_READ_ONLY);
+    expect(screen.getByRole('button', { name: '끄기' })).toBeDisabled();
+
+    release();
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '끄기' })).toBeEnabled());
+  });
 });
