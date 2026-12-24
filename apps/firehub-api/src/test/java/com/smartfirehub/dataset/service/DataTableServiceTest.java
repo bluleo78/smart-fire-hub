@@ -987,6 +987,82 @@ class DataTableServiceTest extends IntegrationTestBase {
     }
   }
 
+  // ── WD-1872: 표본 통계는 모든 쿼리가 같은 행을 봐야 한다 ─────────────────────
+
+  /**
+   * 10만 행 초과 표본 통계에서 쿼리마다 표본이 달라지면 Total 이 열마다 다르고 최빈값 건수가 Total - NULL 과 어긋난다. 열마다 값이 한 종류라 같은 행을
+   * 보면 건수가 정확히 같아야 한다.
+   */
+  @Test
+  void getColumnStats_sampled_allQueriesSeeSameRows() {
+    String tableName = "test_stats_sample_1872";
+    tablesToCleanup.add(tableName);
+    dataTableService.createTable(
+        tableName,
+        List.of(
+            new DatasetColumnRequest("same", "Same", "TEXT", null, true, false, null),
+            new DatasetColumnRequest("half", "Half", "TEXT", null, true, false, null),
+            new DatasetColumnRequest("n", "N", "INTEGER", null, true, false, null),
+            new DatasetColumnRequest("g", "G", "GEOMETRY", null, true, false, null)));
+    dataDsl.execute(
+        "INSERT INTO "
+            + DataSchema.qualify(tableName)
+            + "(same, half, n, g)"
+            + " SELECT 'x', CASE WHEN i % 2 = 0 THEN NULL ELSE 'y' END, 7,"
+            + " ST_SetSRID(ST_MakePoint(127, 37), 4326)"
+            + " FROM generate_series(1, 200000) i");
+
+    List<ColumnStatsResponse> stats =
+        dataTableService.getColumnStats(
+            tableName,
+            List.of(
+                new DatasetColumnResponse(
+                    1L, "same", "Same", "TEXT", null, true, false, null, 0, false),
+                new DatasetColumnResponse(
+                    2L, "half", "Half", "TEXT", null, true, false, null, 1, false),
+                new DatasetColumnResponse(
+                    3L, "n", "N", "INTEGER", null, true, false, null, 2, false),
+                new DatasetColumnResponse(
+                    4L, "g", "G", "GEOMETRY", null, true, false, null, 3, false)));
+
+    assertThat(stats).hasSize(4).allMatch(ColumnStatsResponse::sampled);
+    // 실제로 일부만 뽑았는지도 본다 — 표본 절이 빠지면 sampled 표시만 남고 전수 집계가 된다.
+    assertThat(stats.get(0).totalCount()).isLessThan(200000);
+    assertThat(stats)
+        .extracting(ColumnStatsResponse::totalCount)
+        .containsOnly(stats.get(0).totalCount());
+    for (ColumnStatsResponse s : stats) {
+      assertThat(s.topValues().get(0).count())
+          .as("%s 최빈값 건수 = Total - NULL", s.columnName())
+          .isEqualTo(s.totalCount() - s.nullCount());
+    }
+  }
+
+  /** 표본 추출은 10만 행 「초과」부터다 — 정확히 10만 행은 전수 통계여야 한다. */
+  @Test
+  void getColumnStats_exactlyThreshold_isNotSampled() {
+    String tableName = "test_stats_threshold_1872";
+    tablesToCleanup.add(tableName);
+    dataTableService.createTable(
+        tableName, List.of(new DatasetColumnRequest("n", "N", "INTEGER", null, true, false, null)));
+    dataDsl.execute(
+        "INSERT INTO "
+            + DataSchema.qualify(tableName)
+            + "(n) SELECT 7 FROM generate_series(1, 100000)");
+
+    ColumnStatsResponse stats =
+        dataTableService
+            .getColumnStats(
+                tableName,
+                List.of(
+                    new DatasetColumnResponse(
+                        1L, "n", "N", "INTEGER", null, true, false, null, 0, false)))
+            .get(0);
+
+    assertThat(stats.sampled()).isFalse();
+    assertThat(stats.totalCount()).isEqualTo(100000);
+  }
+
   // ── WD-587: 요청 경계(@Valid)를 거치지 않는 호출부의 null 컬럼 정의 ─────────────
 
   /** 코드로 만든 컬럼 목록(파이프라인 TEMP 등)에 null 요소·이름·타입이 있어도 NPE(500) 대신 한국어 400 예외로 막는다. */
