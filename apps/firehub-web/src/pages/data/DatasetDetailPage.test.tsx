@@ -340,7 +340,7 @@ describe('데이터셋 상세 — 태그', () => {
       }, '화재출동');
 
       fireEvent.keyDown(input, PLAIN_ENTER);
-      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toBeDisabled());
+      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toHaveAttribute('aria-disabled', 'true'));
       fireEvent.keyUp(input, PLAIN_ENTER);
       fireEvent.keyDown(input, PLAIN_ENTER);
 
@@ -368,7 +368,7 @@ describe('데이터셋 상세 — 태그', () => {
 
       pressEnterWhileComposing(input, '화재출동');
       expect(await screen.findByText('서버 오류')).toBeInTheDocument();
-      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toBeEnabled());
+      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).not.toHaveAttribute('aria-disabled'));
       fireEvent.keyUp(input, PLAIN_ENTER);
       fireEvent.keyDown(input, PLAIN_ENTER);
 
@@ -419,7 +419,7 @@ describe('데이터셋 상세 — 태그', () => {
 
       fireEvent.change(input, { target: { value: '구조' } });
       // 「추가」가 잠긴 것으로 isPending 이 렌더에 반영됐음을 확인한다
-      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toBeDisabled());
+      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toHaveAttribute('aria-disabled', 'true'));
       fireEvent.keyDown(input, PLAIN_ENTER);
 
       await expectNoRequest(() => post.calls.slice(1));
@@ -427,7 +427,7 @@ describe('데이터셋 상세 — 태그', () => {
       expect(await screen.findByText('태그 "화재" 추가')).toBeInTheDocument();
       expect(input).toHaveValue('구조');
 
-      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).toBeEnabled());
+      await waitFor(() => expect(screen.getByRole('button', { name: '추가' })).not.toHaveAttribute('aria-disabled'));
       fireEvent.keyUp(input, PLAIN_ENTER);
       fireEvent.keyDown(input, PLAIN_ENTER);
       await waitFor(() => expect(post.calls).toHaveLength(2));
@@ -568,6 +568,232 @@ describe('데이터셋 상세 — 태그', () => {
     await waitFor(() => expect(post.calls).toHaveLength(1));
     expect(post.calls[0].body).toMatchObject({ tagName: '샘플' });
     expect(await screen.findByText('태그 "샘플" 되돌림')).toBeInTheDocument();
+  });
+
+  describe('태그 추가 — 초점·중복·잠금 (WD-1778)', () => {
+    /**
+     * 태그 POST·DELETE 를 반영하는 서버를 올린다.
+     * @param opts.refetch 첫 상세 조회 뒤의 GET 응답 — 안 주면 서버에 지금 있는 태그를 돌려준다
+     * @param opts.post 태그 POST 응답을 늦추거나 실패시킬 때
+     */
+    async function openServer(
+      opts: { refetch?: () => Promise<Response | undefined>; post?: (tagName: string) => Promise<unknown> } = {},
+    ) {
+      let tags = ['테스트', '샘플'];
+      let gets = 0;
+      const detail = () => HttpResponse.json(createDatasetDetail({ id: 1, tags }));
+      const detailGet = http.get(API + '/datasets/1', async () => {
+        gets += 1;
+        return (gets > 1 ? await opts.refetch?.() : undefined) ?? detail();
+      });
+      const post = captureRequests('post', '/datasets/1/tags', async (call) => {
+        const { tagName } = call.body as { tagName: string };
+        const failure = await opts.post?.(tagName);
+        if (failure instanceof Response) return failure;
+        tags = [...tags, tagName];
+        return new Response(null, { status: 201 });
+      });
+      const del = captureRequests('delete', '/datasets/1/tags/:tag', (call) => {
+        const removed = decodeURIComponent(call.url.pathname.split('/').pop() ?? '');
+        tags = tags.filter((t) => t !== removed);
+        return new Response(null, { status: 204 });
+      });
+      const allTags = http.get(API + '/datasets/tags', () => HttpResponse.json(['테스트', '샘플', '화재', '구조']));
+      const { user } = renderDetail({ handlers: [detailGet, post.handler, del.handler, allTags] });
+      await waitForHeading();
+      return { user, post };
+    }
+    type User = Awaited<ReturnType<typeof openServer>>['user'];
+
+    const suggestion = (name: string) => screen.queryByRole('button', { name });
+    /** 팝오버가 닫혀 있으면 연다 */
+    const ensureTagInput = async (user: User) => screen.queryByPlaceholderText('태그 입력...') ?? openTagInput(user);
+
+    /** 추천 「화재」를 눌러 성공 토스트를 본 뒤 팝오버를 다시 연다 */
+    async function addSuggested(user: User) {
+      await openTagInput(user);
+      await user.click(await screen.findByRole('button', { name: '화재' }));
+      expect(await screen.findByText('태그 "화재" 추가')).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByPlaceholderText('태그 입력...')).not.toBeInTheDocument());
+      await openTagInput(user);
+      await screen.findByRole('button', { name: '구조' });
+    }
+
+    /** 「샘플」을 지우고 토스트의 「되돌리기」가 뜰 때까지 기다린다 */
+    async function removeSample(user: User) {
+      await user.click(screen.getByRole('button', { name: '샘플 태그 제거' }));
+      expect(await screen.findByText('태그 "샘플" 제거')).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByRole('button', { name: '샘플 태그 제거' })).not.toBeInTheDocument());
+    }
+
+    it('추가에 성공한 태그는 다시 읽기 전에도 칩으로 보이고 추천에 나오지 않는다', async () => {
+      const gate = createGate();
+      const { user, post } = await openServer({ refetch: () => gate.promise.then(() => undefined) });
+
+      await addSuggested(user);
+
+      expect(screen.getByRole('button', { name: '화재 태그 제거', hidden: true })).toBeInTheDocument();
+      expect(suggestion('화재')).not.toBeInTheDocument();
+      expect(post.calls).toHaveLength(1);
+      gate.release();
+    });
+
+    it('다시 읽기가 실패해도 추가한 태그는 추천에 나오지 않는다', async () => {
+      const { user, post } = await openServer({
+        refetch: async () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }),
+      });
+      // 다시 읽기 실패는 목록으로 보낸다(WD-1174) — 편집 중이면 확인 창에서 「취소」해 남을 수 있다
+      await user.click(screen.getByRole('button', { name: '수정' }));
+      await fill(user, screen.getByLabelText('설명'), '고친 설명');
+
+      await openTagInput(user);
+      await user.click(await screen.findByRole('button', { name: '화재' }));
+      const dialog = await findGuardDialog();
+      await user.click(within(dialog).getByRole('button', { name: '취소' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      await ensureTagInput(user);
+      await screen.findByRole('button', { name: '구조' });
+
+      expect(screen.getByRole('button', { name: '화재 태그 제거', hidden: true })).toBeInTheDocument();
+      expect(suggestion('화재')).not.toBeInTheDocument();
+      expect(post.calls).toHaveLength(1);
+    });
+
+    it('추가한 태그를 지우고 다시 읽으면 추천에 돌아온다', async () => {
+      const gate = createGate();
+      // 지우기 전까지의 다시 읽기는 모두 붙잡는다 — 추가한 태그를 다시 읽기 전에 지운다
+      let hold = true;
+      const { user } = await openServer({ refetch: () => (hold ? gate.promise : Promise.resolve()).then(() => undefined) });
+      await addSuggested(user);
+      expect(suggestion('화재')).not.toBeInTheDocument();
+      await user.keyboard('{Escape}');
+
+      hold = false;
+      await user.click(screen.getByRole('button', { name: '화재 태그 제거' }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: '화재 태그 제거' })).not.toBeInTheDocument());
+      await openTagInput(user);
+
+      expect(await screen.findByRole('button', { name: '화재' })).toBeInTheDocument();
+      gate.release();
+    });
+
+    it('되돌리기가 먼저 끝나도 앞선 추가가 끝날 때까지 추천은 잠긴 것으로 보이고, 끝나면 눌러 요청이 나간다', async () => {
+      const gate = createGate();
+      const { user, post } = await openServer({ post: async (tagName) => tagName === '화재' && gate.promise });
+      await removeSample(user);
+      await openTagInput(user);
+      await user.click(await screen.findByRole('button', { name: '화재' }));
+      await waitFor(() => expect(post.calls).toHaveLength(1));
+
+      await user.click(screen.getByRole('button', { name: '되돌리기' }));
+      expect(await screen.findByText('태그 "샘플" 되돌림')).toBeInTheDocument();
+      await ensureTagInput(user);
+      expect(await screen.findByRole('button', { name: '구조' })).toHaveAttribute('aria-disabled', 'true');
+
+      gate.release();
+      expect(await screen.findByText('태그 "화재" 추가')).toBeInTheDocument();
+      await ensureTagInput(user);
+      const other = await screen.findByRole('button', { name: '구조' });
+      expect(other).not.toHaveAttribute('aria-disabled');
+      await user.click(other);
+      await waitFor(() => expect(post.calls).toHaveLength(3));
+      expect(post.calls[2].body).toEqual({ tagName: '구조' });
+    });
+
+    it('되돌리기만 도는 동안 추천은 잠기지 않고 누르면 요청이 나간다', async () => {
+      const gate = createGate();
+      const { user, post } = await openServer({ post: async (tagName) => tagName === '샘플' && gate.promise });
+      await removeSample(user);
+      await user.click(screen.getByRole('button', { name: '되돌리기' }));
+      await waitFor(() => expect(post.calls).toHaveLength(1));
+      await ensureTagInput(user);
+
+      const other = await screen.findByRole('button', { name: '화재' });
+      expect(other).not.toHaveAttribute('aria-disabled');
+      // 되돌리는 중인 태그를 누르면 중복 오류가 나므로 추천에 두지 않는다
+      expect(suggestion('샘플')).not.toBeInTheDocument();
+      await user.click(other);
+      await waitFor(() => expect(post.calls).toHaveLength(2));
+      expect(post.calls[1].body).toEqual({ tagName: '화재' });
+      gate.release();
+      expect(await screen.findByText('태그 "샘플" 되돌림')).toBeInTheDocument();
+    });
+
+    /** 「테스트」「샘플」을 지우고 토스트마다의 「되돌리기」를 지운 순서대로 누른다 */
+    async function removeAndRestoreBoth(user: User) {
+      const names = ['테스트', '샘플'];
+      for (const name of names) {
+        await user.click(screen.getByRole('button', { name: `${name} 태그 제거` }));
+        expect(await screen.findByText(`태그 "${name}" 제거`)).toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByRole('button', { name: `${name} 태그 제거` })).not.toBeInTheDocument());
+      }
+      for (const name of names) {
+        const item = screen.getByText(`태그 "${name}" 제거`).closest('li') as HTMLElement;
+        await user.click(within(item).getByRole('button', { name: '되돌리기' }));
+      }
+    }
+
+    it('태그 둘을 잇달아 되돌리는 동안 둘 다 추천에 없고, 나중 것이 먼저 끝나도 앞 태그는 추천에 없다', async () => {
+      const gates = { 테스트: createGate(), 샘플: createGate() };
+      const { user, post } = await openServer({ post: (tagName) => gates[tagName as keyof typeof gates].promise });
+      await removeAndRestoreBoth(user);
+      await waitFor(() => expect(post.calls).toHaveLength(2));
+      await ensureTagInput(user);
+      await screen.findByRole('button', { name: '화재' });
+      expect(suggestion('테스트')).not.toBeInTheDocument();
+      expect(suggestion('샘플')).not.toBeInTheDocument();
+
+      gates.샘플.release();
+      expect(await screen.findByText('태그 "샘플" 되돌림')).toBeInTheDocument();
+      await ensureTagInput(user);
+      await screen.findByRole('button', { name: '화재' });
+      expect(suggestion('테스트')).not.toBeInTheDocument();
+
+      gates.테스트.release();
+      expect(await screen.findByText('태그 "테스트" 되돌림')).toBeInTheDocument();
+    });
+
+    it('실패한 되돌리기는 끝나면 추천에 돌아온다', async () => {
+      const gate = createGate();
+      const { user, post } = await openServer({
+        post: async () => {
+          await gate.promise;
+          return HttpResponse.json({ message: '서버 오류' }, { status: 500 });
+        },
+      });
+      await removeSample(user);
+      await user.click(screen.getByRole('button', { name: '되돌리기' }));
+      await waitFor(() => expect(post.calls).toHaveLength(1));
+      await ensureTagInput(user);
+      await screen.findByRole('button', { name: '화재' });
+      expect(suggestion('샘플')).not.toBeInTheDocument();
+
+      gate.release();
+      expect(await screen.findByText('서버 오류')).toBeInTheDocument();
+      await ensureTagInput(user);
+      expect(await screen.findByRole('button', { name: '샘플' })).toBeInTheDocument();
+    });
+
+    it('추가하는 동안 「추가」는 disabled 없이 잠긴 것으로 보이고, 빈 값·잘못된 값은 disabled 로 잠근다', async () => {
+      const gate = createGate();
+      const { user, post } = await openServer({ post: () => gate.promise });
+      const input = await openTagInput(user);
+      const add = screen.getByRole('button', { name: '추가' });
+      expect(add).toBeDisabled();
+      fireEvent.change(input, { target: { value: '띄어 쓰기' } });
+      expect(add).toBeDisabled();
+
+      fireEvent.change(input, { target: { value: '화재' } });
+      await user.click(add);
+
+      await waitFor(() => expect(add).toHaveAttribute('aria-disabled', 'true'));
+      // disabled 면 브라우저가 누른 버튼의 초점을 떨어뜨린다
+      expect(add).not.toBeDisabled();
+      await user.click(add);
+      await expectNoRequest(() => post.calls.slice(1));
+      gate.release();
+      expect(await screen.findByText('태그 "화재" 추가')).toBeInTheDocument();
+    });
   });
 });
 

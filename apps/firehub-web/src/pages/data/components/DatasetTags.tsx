@@ -2,6 +2,7 @@ import { Plus, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { PendingButton } from '../../../components/PendingButton';
 import { TruncatedTitle } from '../../../components/TruncatedTitle';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
@@ -47,6 +48,10 @@ interface DatasetTagsProps {
  */
 export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
   const addTag = useAddTag(dataset.id);
+  // 「되돌리기」는 따로 보낸다 — 함께 쓰면 먼저 끝난 되돌리기가 isPending 을 내려, 앞선 추가가 도는데 잠금이 풀려 보인다 (WD-1778)
+  const restoreTag = useAddTag(dataset.id);
+  // 되돌리는 중인 태그들 — 훅의 variables/isPending 은 마지막 되돌리기만 따라, 잇달아 되돌리면 앞 태그를 놓친다 (WD-1778)
+  const [restoringTags, setRestoringTags] = useState<string[]>([]);
   const removeTag = useRemoveTag(dataset.id);
   const { data: allTags = [] } = useTags();
 
@@ -59,13 +64,17 @@ export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
   // 입력 중인 태그가 규칙을 어기면 그 사유 — 입력창 아래에 보이고 「추가」를 막는다 (WD-145)
   const tagInputError = tagInput.trim() ? tagNameError(tagInput.trim()) : null;
 
+  // 이미 있는 태그인지 — 붙어 있거나 되돌리는 중인 태그. 중복 검사와 추천 거르기가 함께 쓴다(WD-1778).
+  // 대소문자는 구분하지 않는다 — "Test"와 "test"는 동일 태그로 취급 (#671)
+  const isTaken = (tag: string) => {
+    const taken = [...(dataset.tags ?? []), ...restoringTags];
+    return taken.some((t) => t.toLowerCase() === tag.toLowerCase());
+  };
+
   // 태그 하나를 추가한다 — 입력칸의 Enter 와 추천 클릭이 함께 쓴다. 앞선 추가가 끝나기 전의 Enter·클릭은 잠금이 버린다 (WD-1755)
   const submitTag = (tag: string) =>
     guardAddTag(async () => {
-      // 이 잠금을 거치지 않는 「되돌리기」 추가가 도는 동안에도 버린다
-      if (addTag.isPending) return;
-      // 태그 중복 검사는 대소문자를 구분하지 않는다 — "Test"와 "test"는 동일 태그로 취급 (#671)
-      if (dataset.tags?.some((t) => t.toLowerCase() === tag.toLowerCase())) {
+      if (isTaken(tag)) {
         toast.error('이미 추가된 태그입니다.');
         return;
       }
@@ -105,10 +114,13 @@ export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
         action: {
           label: '되돌리기',
           onClick: () => {
-            addTag
+            setRestoringTags((tags) => [...tags, tag]);
+            restoreTag
               .mutateAsync(tag)
               .then(() => toast.success(`태그 "${tag}" 되돌림`))
-              .catch((error) => handleApiError(error, '태그를 되돌리지 못했습니다.'));
+              .catch((error) => handleApiError(error, '태그를 되돌리지 못했습니다.'))
+              // 성공·실패 모두 끝나면 뺀다 — 성공한 태그는 상세 캐시가 이어받고, 실패한 태그는 추천에 돌아온다
+              .finally(() => setRestoringTags((tags) => tags.filter((t) => t !== tag)));
           },
         },
       });
@@ -118,12 +130,8 @@ export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
     }
   };
 
-  // 자동완성 제안 목록에서도 이미 추가된 태그를 대소문자 무시로 걸러낸다 (#671)
-  const filteredTagSuggestions = allTags.filter(
-    (t) =>
-      t.toLowerCase().includes(tagInput.toLowerCase()) &&
-      !dataset.tags?.some((existing) => existing.toLowerCase() === t.toLowerCase())
-  );
+  // 자동완성 제안 목록에서도 이미 있는 태그를 걸러낸다 (#671)
+  const filteredTagSuggestions = allTags.filter((t) => t.toLowerCase().includes(tagInput.toLowerCase()) && !isTaken(t));
 
   return (
     <div className="flex items-center gap-1.5 flex-wrap mt-2">
@@ -209,9 +217,17 @@ export function DatasetTags({ dataset, canWrite }: DatasetTagsProps) {
               ))}
             </div>
           )}
-          <Button size="sm" onClick={() => handleAddTag(tagInput)} disabled={!tagInput.trim() || !!tagInputError || addTag.isPending} className="w-full">
+          {/* 진행 중에는 disabled 대신 PendingButton 으로 잠가 누른 버튼의 초점을 남긴다. 공용 클래스의 클릭 흘림은 되돌린다 —
+              흘리면 두 번 누를 때 초점이 뒤의 팝오버로 옮겨 간다 (WD-1778) */}
+          <PendingButton
+            size="sm"
+            pending={addTag.isPending}
+            onClick={() => handleAddTag(tagInput)}
+            disabled={!tagInput.trim() || !!tagInputError}
+            className="w-full aria-disabled:pointer-events-auto"
+          >
             추가
-          </Button>
+          </PendingButton>
         </PopoverContent>
       </Popover>
       )}

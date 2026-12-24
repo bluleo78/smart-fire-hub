@@ -220,18 +220,27 @@ export function useAddColumn(datasetId: number) {
 }
 
 /**
- * 상세 캐시의 필드 목록만 고친다 — 저장에 성공한 값을 재조회 전에 화면에 반영할 때 쓴다 (WD-1789).
+ * 상세 캐시의 값만 고친다 — 저장에 성공한 값을 재조회 전에 화면에 반영할 때 쓴다 (WD-1789, WD-1778).
  * setQueryData 대신 setState 로 데이터만 바꾼다 — setQueryData 는 조회를 성공으로 되돌려, 재조회 실패로 낡은 화면에 남은 사용자에게
  * 같은 실패를 새 실패로 다시 알리고 목록으로 보내려 한다(WD-1174).
  */
+function patchCachedDetail(
+  queryClient: QueryClient,
+  datasetId: number,
+  patch: (detail: DatasetDetailResponse) => DatasetDetailResponse,
+) {
+  const detailQuery = queryClient.getQueryCache().find<DatasetDetailResponse>({ queryKey: datasetDetailKey(datasetId) });
+  const detail = detailQuery?.state.data;
+  if (detail) detailQuery.setState({ data: patch(detail) });
+}
+
+/** 상세 캐시의 필드 목록만 고친다 (WD-1789) */
 function patchCachedColumns(
   queryClient: QueryClient,
   datasetId: number,
   patch: (columns: DatasetColumnResponse[]) => DatasetColumnResponse[],
 ) {
-  const detailQuery = queryClient.getQueryCache().find<DatasetDetailResponse>({ queryKey: datasetDetailKey(datasetId) });
-  const detail = detailQuery?.state.data;
-  if (detail) detailQuery.setState({ data: { ...detail, columns: patch(detail.columns) } });
+  patchCachedDetail(queryClient, datasetId, (detail) => ({ ...detail, columns: patch(detail.columns) }));
 }
 
 // 데이터셋 id 와 필드 id 는 훅 인자가 아니라 mutate 변수로 받는다 — 진행 중 저장의 옵션(onSuccess)은 다시 렌더될 때마다
@@ -457,7 +466,13 @@ export function useAddTag(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (tagName: string) => datasetsApi.addTag(datasetId, tagName),
-    onSuccess: () => {
+    onSuccess: (_res, tagName) => {
+      // 다시 읽기 전에(또는 다시 읽기가 실패해도) 칩·추천·중복 검사가 추가한 태그를 알게 한다 — 추천에 남아 있으면 다시 눌러 중복 오류가 난다 (WD-1778)
+      patchCachedDetail(queryClient, datasetId, (detail) => {
+        const tags = detail.tags ?? [];
+        const exists = tags.some((t) => t.toLowerCase() === tagName.toLowerCase());
+        return exists ? detail : { ...detail, tags: [...tags, tagName] };
+      });
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
       queryClient.invalidateQueries({ queryKey: ['datasets'] });
     },

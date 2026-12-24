@@ -3,6 +3,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
 import { expectMinHitTarget } from '../../fixtures/hit-target';
+import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
 import { readFocusStyle, tabUntilFocused } from '../../fixtures/keyboard-focus';
 
 /**
@@ -164,5 +165,63 @@ test.describe('데이터셋 상세 페이지', () => {
       expect(box?.width).toBeGreaterThanOrEqual(24);
       expect(box?.height).toBeGreaterThanOrEqual(24);
     }
+  });
+
+  /**
+   * WD-1778: 「추가」를 disabled 로 잠그면 누른 버튼의 초점이 body 로 떨어진다(happy-dom 은 재지 못한다).
+   * 요청 중·실패 뒤·성공 뒤의 초점을 실제 브라우저로 본다. 추천 버튼은 두 번 눌러도 초점이 남아야 한다.
+   */
+  test('WD-1778 태그를 추가하는 동안과 실패한 뒤에도 누른 버튼에 초점이 남는다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupDetailPageMocks(page, 1);
+    // 단계마다 POST 를 새로 붙잡는다(나중에 등록한 route 가 먼저 받는다) — release 로 그 단계의 응답을 보낸다
+    const holdPost = (status: number, body: unknown) => holdApi(page, 'POST', '/api/v1/datasets/1/tags', status, body);
+    const serverError = { status: 500, message: '서버 오류' };
+    await page.goto('/data/datasets/1');
+    const trigger = page.getByTitle('태그 추가');
+    await trigger.click();
+    const input = page.getByPlaceholder('태그 입력...');
+    await input.fill('화재');
+    const add = page.getByRole('button', { name: '추가', exact: true });
+
+    const first = await holdPost(500, serverError);
+    await add.focus();
+    await page.keyboard.press('Enter');
+    await expect(add).toHaveAttribute('aria-disabled', 'true');
+    await expect(add).toBeFocused();
+    // 잠긴(aria-disabled) 버튼은 풀릴 때까지 기다리므로 force 로 누른다 — 실제 마우스 누름이다
+    await add.click({ force: true });
+    await expect(add).toBeFocused();
+    await expectSingleHeldRequest(() => first.requests.length);
+
+    first.release();
+    await expect(page.getByText('서버 오류')).toBeVisible();
+    await expect(add).not.toHaveAttribute('aria-disabled');
+    await expect(add).toBeFocused();
+    const retry = await holdPost(500, serverError);
+    await page.keyboard.press('Enter');
+    await expect.poll(() => retry.requests.length).toBe(1);
+    retry.release();
+    await expect(add).not.toHaveAttribute('aria-disabled');
+
+    // 추천은 친 글자로 거르므로 비운다
+    await input.fill('');
+    const suggestion = page.getByRole('button', { name: 'sample', exact: true });
+    const suggested = await holdPost(500, serverError);
+    await suggestion.click();
+    await expect(suggestion).toHaveAttribute('aria-disabled', 'true');
+    await suggestion.click({ force: true });
+    await expect(suggestion).toBeFocused();
+    await expectSingleHeldRequest(() => suggested.requests.length);
+    suggested.release();
+    await expect(suggestion).not.toHaveAttribute('aria-disabled');
+
+    await input.fill('화재');
+    const success = await holdPost(201, {});
+    await add.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => success.requests.length).toBe(1);
+    success.release();
+    await expect(input).toBeHidden();
+    await expect(trigger).toBeFocused();
   });
 });
