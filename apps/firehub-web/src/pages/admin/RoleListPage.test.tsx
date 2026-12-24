@@ -8,8 +8,10 @@
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
+import { Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { leaveTo } from '@/test/leaveTo';
 import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
 import { renderScreen } from '@/test/renderScreen';
 
@@ -881,6 +883,39 @@ describe('역할 목록 — 새 역할 대화상자', () => {
     const reopened = await screen.findByRole('dialog');
     expect(within(reopened).queryAllByRole('alert')).toHaveLength(0);
     expect(within(reopened).getByRole('textbox', { name: /^역할 이름/ })).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  // WD-1861: 화면을 떠나면 창은 닫히지 않은 채 언마운트된다 — 늦은 실패를 보이지 않는 칸에 쓰지 않고 토스트로 알린다.
+  it('새 역할 요청 중 화면을 떠난 뒤 늦게 온 400 실패는 오류 토스트로 알린다 (WD-1861)', async () => {
+    const gate = createGate();
+    let received = 0;
+    const listServer = createRoleListServer();
+    const view = renderScreen(
+      <Routes>
+        <Route path="/admin/roles" element={<RoleListPage />} />
+        <Route path="/elsewhere" element={<p>다른 화면</p>} />
+      </Routes>,
+      {
+        path: '/admin/roles',
+        handlers: [
+          http.post(`${API}/roles`, async () => {
+            received += 1;
+            await gate.promise;
+            return HttpResponse.json(DUPLICATE_ROLE_BODY, { status: 400 });
+          }),
+          ...listServer.handlers,
+          permissionsHandler(),
+        ],
+      },
+    );
+    await submitNewRole({ ...view, listServer }, 'ADMIN');
+    await waitFor(() => expect(received).toBe(1));
+    leaveTo('/elsewhere');
+    expect(await screen.findByText('다른 화면')).toBeInTheDocument();
+    gate.release();
+
+    const shown = await toast(DUPLICATE_ROLE_MESSAGE);
+    expect(shown.closest('[data-sonner-toast]')).not.toBeNull();
   });
 
   it('새 역할의 이름 무관 서버 오류(500)는 이름 칸에 붙지 않고 알림으로 읽힌다 (WD-819)', async () => {

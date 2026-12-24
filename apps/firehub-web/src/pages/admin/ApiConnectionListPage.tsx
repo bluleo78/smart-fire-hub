@@ -474,11 +474,12 @@ export default function ApiConnectionListPage() {
       setDryRun((prev) => (prev === run ? { ...run, result: response.data } : prev));
     } catch (error) {
       // 새 테스트를 이미 눌렀으면 옛 실패는 알리지 않는다 — 새 결과 옆에 뜨면 방금 한 테스트가 실패한 것으로 읽힌다
-      if (latestRunRef.current !== run) return;
+      // (WD-1861) 요청 뒤 창이 닫힌 적이 있거나 화면을 떠났을 때도 버린다 — 지금 창·화면의 테스트 실패로 읽힌다
+      if (latestRunRef.current !== run || request.isStale()) return;
       setDryRun((prev) => (prev === run ? null : prev));
       // 시험한 값을 그 사이 고쳤으면 고친 칸에 옛 오류를 달지 않고 토스트로 알린다(WD-1784)
       // (WD-1795) 만드는 중이면 칸이 잠겨 포커스를 받지 못하므로 칸 오류 대신 토스트로 알린다
-      const isStale = () => request.isStale() || dryRunKeyRef.current !== run.key || creatingRef.current;
+      const isStale = () => dryRunKeyRef.current !== run.key || creatingRef.current;
       if (showServerFieldErrors(error, { isStale })) return;
       handleApiError(error, '연결 테스트에 실패했습니다.');
     }

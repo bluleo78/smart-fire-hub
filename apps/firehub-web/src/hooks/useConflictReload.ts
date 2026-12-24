@@ -50,10 +50,10 @@ export function useConflictReload(open: boolean): {
   const isMounted = useIsMounted();
 
   const capture = useCallback(() => {
+    // 언마운트도 닫힘 세대에 들어 있다(WD-1746, WD-1861)
     const { isStale } = captureGeneration();
-    // 언마운트는 open 이 false 로 바뀌지 않아 세대가 오르지 않으므로 따로 본다(WD-1746)
-    return { isDismissed: () => !isMounted() || isStale() };
-  }, [captureGeneration, isMounted]);
+    return { isDismissed: isStale };
+  }, [captureGeneration]);
 
   const fetchLatest = useCallback(
     async <T,>(queryKey: QueryKey, queryFn: () => Promise<T>): Promise<T | undefined> => {
