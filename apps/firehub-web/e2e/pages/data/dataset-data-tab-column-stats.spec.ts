@@ -2,8 +2,9 @@ import { createCategories, createColumn, createColumnStats, createDatasetDetail 
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
+import { expectDialogWithinViewportHeight, wheelUntilInViewport } from '../../fixtures/dialog.fixture';
 import { readFocusStyle } from '../../fixtures/keyboard-focus';
-import { expectWrapped } from '../../fixtures/long-name-layout';
+import { expectSingleLine, expectWrapped } from '../../fixtures/long-name-layout';
 import { expectOverflowRoom } from '../../fixtures/table-layout';
 
 // (WD-1805) 「데이터」 탭 머리글의 통계 차트를 실제 브라우저에서 키보드로 여는 것과 초점 표시를 지킨다.
@@ -101,6 +102,95 @@ test.describe('데이터셋 데이터 탭 — 열 머리글 통계 차트', () =
     }
     // 긴 값이 창을 옆으로 밀어내지도 않는다
     await expectWrapped(dialog);
+  });
+
+  test('통계 창의 Top values 는 긴 시각을 끝까지 보이고, 아주 긴 글은 3줄에서 자른다 (WD-1859)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    // 소수 초 마지막 자리만 다른 두 시각 — 말줄임되면 서로 구분되지 않는다
+    const times = [
+      { value: '2026-01-01 00:00:00.123456', count: 1234567 },
+      { value: '2026-01-01 00:00:00.123457', count: 2 },
+    ];
+    // 공백 없는 긴 글(한글·영문)과 짧은 값
+    const longTexts = [
+      { value: '가'.repeat(300), count: 1234567 },
+      { value: 'a'.repeat(300), count: 3 },
+    ];
+    const short = { value: '짧은 값', count: 1 };
+    const base = { totalCount: 1234572, nullCount: 0, nullPercent: 0, distinctCount: 3, minValue: null, maxValue: null, avgValue: null, sampled: false };
+    await setup(page, {
+      columns: [
+        createColumn({ id: 3, columnName: 'updated_at', displayName: '수정 시각', dataType: 'TIMESTAMP', isPrimaryKey: false, columnOrder: 2 }),
+        createColumn({ id: 4, columnName: 'memo', displayName: '메모', dataType: 'TEXT', isPrimaryKey: false, columnOrder: 3 }),
+      ],
+      stats: [
+        { ...base, columnName: 'updated_at', dataType: 'TIMESTAMP', topValues: times },
+        { ...base, columnName: 'memo', dataType: 'TEXT', topValues: [...longTexts, short] },
+      ],
+    });
+
+    const dialog = page.getByRole('dialog');
+    const valueCell = (value: string) => dialog.getByText(value, { exact: true });
+    // 창은 확대 애니메이션으로 열린다 — 도는 중에 상자를 재면 배율이 섞이므로 끝날 때까지 기다린다
+    const waitOpened = () => dialog.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    // 건수는 값 바로 뒤 형제 — 한 줄이고, 값이 길어도 같은 오른쪽 끝에 남는다
+    async function expectCounts(entries: { value: string; count: number }[]) {
+      const rights: number[] = [];
+      for (const { value, count } of entries) {
+        const cell = valueCell(value).locator('xpath=following-sibling::*[1]');
+        await expect(cell).toHaveText(count.toLocaleString('en-US'));
+        await expectSingleLine(cell);
+        rights.push(await cell.evaluate((el) => el.getBoundingClientRect().right));
+      }
+      expect(Math.max(...rights) - Math.min(...rights)).toBeLessThanOrEqual(1);
+    }
+
+    await page.getByRole('button', { name: /^수정 시각 통계 보기/ }).click();
+    await waitOpened();
+    for (const { value } of times) {
+      await expect(valueCell(value)).toBeVisible();
+      const clipped = await valueCell(value).evaluate(
+        (el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
+      );
+      expect(clipped, `${value} 가 잘렸다`).toBe(false);
+    }
+    await expectCounts(times);
+    await expectWrapped(dialog);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    await page.getByRole('button', { name: '메모 통계 보기' }).click();
+    await waitOpened();
+    for (const { value } of longTexts) {
+      const { height, lineHeight, overflowed } = await valueCell(value).evaluate((el) => ({
+        height: el.getBoundingClientRect().height,
+        lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+        overflowed: el.scrollHeight > el.clientHeight,
+      }));
+      expect(height).toBeLessThanOrEqual(lineHeight * 3 + 1);
+      expect(overflowed).toBe(true);
+      // 잘린 뒷부분은 title 로 볼 수 있다
+      await expect(valueCell(value)).toHaveAttribute('title', value);
+    }
+    await expectSingleLine(valueCell(short.value));
+    await expectCounts([...longTexts, short]);
+    await expectWrapped(dialog);
+  });
+
+  test('낮은 화면에서도 긴 값이 많은 통계 창이 화면 안에 남고 끝까지 스크롤된다 (WD-1859)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1280, height: 500 });
+    // 3줄까지 차는 값 다섯 개 — 창이 가장 길어지는 경우
+    const topValues = [5, 4, 3, 2, 1].map((count) => ({ value: `${count}`.repeat(300), count }));
+    await setup(page, {
+      columns: [createColumn({ id: 3, columnName: 'memo', displayName: '메모', dataType: 'TEXT', isPrimaryKey: false, columnOrder: 2 })],
+      stats: [{ columnName: 'memo', dataType: 'TEXT', totalCount: 15, nullCount: 0, nullPercent: 0, distinctCount: 5, minValue: null, maxValue: null, avgValue: null, topValues, sampled: true }],
+    });
+
+    await page.getByRole('button', { name: '메모 통계 보기' }).click();
+    const dialog = page.getByRole('dialog', { name: '메모 통계' });
+    await expectDialogWithinViewportHeight(page, dialog);
+    // 마지막 값의 건수까지 휠로 내려가 볼 수 있다
+    const lastCount = dialog.getByText(topValues[4].value, { exact: true }).locator('xpath=following-sibling::*[1]');
+    await wheelUntilInViewport(page, dialog, lastCount);
   });
 
   test('그릴 값이 없는 열의 통계 버튼도 표시가 보이고 높이가 같다 (WD-1831)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
