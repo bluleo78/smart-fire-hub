@@ -138,6 +138,11 @@ export default function ProactiveJobDetailPage() {
   const [isEditing, setIsEditing] = useState(isNew || startEditingState);
   // 「편집」으로 편집 폼이 열리면 첫 칸으로, 「취소」·「저장」 뒤에는 「편집」 버튼으로 포커스를 옮긴다(WD-415)
   const { editButtonRef, editRegionRef } = useEditModeFocus(isEditing);
+  // 늦게 온 응답 처리가 읽는 지금의 편집 여부 — 요청 때 만든 콜백은 누를 때의 isEditing=false 를 들고 있다 (WD-1848)
+  const isEditingRef = useRef(isEditing);
+  useLayoutEffect(() => {
+    isEditingRef.current = isEditing;
+  }, [isEditing]);
 
   // 「직접 입력」 칸에 사용자가 넣은 값(WD-962) — 개요 탭은 다른 탭으로 가면 언마운트되므로 페이지가 들고 있다.
   // 읽기 전용으로 돌아가면(저장·취소) 지운다 — 다시 편집할 때 저장된 주기대로 보이게.
@@ -225,6 +230,10 @@ export default function ProactiveJobDetailPage() {
   // key 로 페이지를 재마운트하지 않는 이유: 만들기 뒤 new→id 이동의 WD-415 「편집」 포커스(useEditModeFocus)를 지키기 위해서다 (WD-996)
   const routeKey = isNew ? 'new' : id;
   const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
+  const deleteMutation = useDeleteProactiveJob();
+  // 지우는 중인 작업은 고쳐도 저장할 수 없어 편집을 열지 않는다 — 다른 작업의 편집은 그대로 (WD-1848)
+  const isDeletingJob = deleteMutation.isPending && deleteMutation.variables === jobId;
+  const opensEditing = startEditingState && !isDeletingJob;
   // 이동 카운터 — 라우트가 바뀔 때마다 1 증가한다. 문자열(routeKey) 비교는 요청 중 A → /jobs/new → A 되돌아오기처럼
   // 같은 경로로 돌아오면 값이 다시 같아 가드가 무력화되지만, 카운터는 되돌아와도 계속 커져 시작 시점 값과 반드시 어긋난다 (WD-1042)
   const navSeqRef = useRef(0);
@@ -232,7 +241,7 @@ export default function ProactiveJobDetailPage() {
   const routeChanged = prevRouteKey !== routeKey;
   if (routeChanged) {
     setPrevRouteKey(routeKey);
-    setIsEditing(isNew || startEditingState);
+    setIsEditing(isNew || opensEditing);
     setIsDirty(false);
     setEditConflict(false);
     setLeaveDialogOpen(false);
@@ -244,7 +253,7 @@ export default function ProactiveJobDetailPage() {
   const [prevStartEditing, setPrevStartEditing] = useState(startEditingState);
   if (prevStartEditing !== startEditingState) {
     setPrevStartEditing(startEditingState);
-    if (startEditingState) setIsEditing(true);
+    if (opensEditing) setIsEditing(true);
   }
   // 카운터 증가는 커밋 직후(useLayoutEffect)로 옮긴다 — 렌더 중 ref 쓰기는 버려진 렌더(뒤에 다시 그려지지 않을 렌더)에서도
   // 값이 올라가, 화면은 그대로인데 「멈춘 이동」으로 읽혀 저장 성공 뒤에도 편집 모드·미저장 표시가 남았다(WD-1109).
@@ -326,7 +335,6 @@ export default function ProactiveJobDetailPage() {
    * 서버 값이 곧 기준이다 — 그렇게 두지 않으면 내 「끄기」나 폴링 뒤 저장이 자기 변경과 충돌한다.
    */
   const baseUpdatedAt = baseJob?.updatedAt ?? null;
-  const deleteMutation = useDeleteProactiveJob();
   const disableMutation = useDisableProactiveJob();
   const executeMutation = useExecuteProactiveJob();
   // 「지금 실행」 성공 응답으로 받은 실행 id (WD-1550) — 상세 조회(KEYS.job) 무효화 재조회·5초 폴링 응답이
@@ -606,8 +614,16 @@ export default function ProactiveJobDetailPage() {
 
   const handleDelete = () => {
     if (!job) return;
+    // jobPath 가 아니라 누를 때의 주소와 견준다 — 끝에 / 가 붙은 주소로 열었어도 같은 화면으로 본다
+    const startPath = navLocationKey();
     deleteMutation.mutate(jobId, {
       onSuccess: () => {
+        // 다른 화면에 있으면 끌고 가지 않는다 — 거기서 쓰던 값이 사라진다. 복제의 movedAway 를 쓰지 않는 것은
+        // 왕복해 돌아온 경우도 「떠남」이 돼 지워진 작업 화면에 남기 때문이다 (WD-1848)
+        if (navLocationKey() !== startPath) {
+          toast.success(`「${job.name}」 작업이 삭제되었습니다.`);
+          return;
+        }
         toast.success('작업이 삭제되었습니다.');
         navigate('/ai-insights/jobs');
       },
@@ -673,9 +689,13 @@ export default function ProactiveJobDetailPage() {
       });
       return;
     }
+    const startSeq = navSeqRef.current;
+    const startPath = navLocationKey();
     cloneMutation.mutate(job, {
       onSuccess: (created) => {
         toast.success(cloneSuccessMessage(created.name));
+        // 기다리는 동안 화면을 옮겼거나 편집을 시작했으면 끌고 가지 않는다 — 확인 없이 쓰던 값이 사라진다 (WD-1848)
+        if (movedAway(startSeq, startPath) || isEditingRef.current) return;
         // 편집 모드 시작은 이동 state 로 넘긴다 — 라우트가 바뀐 렌더의 다시 잡기가 setIsEditing 을 덮어쓰기 때문 (WD-996)
         navigate(jobTabUrl(created.id, 'overview'), { state: { startEditing: true } });
       },
@@ -899,7 +919,13 @@ export default function ProactiveJobDetailPage() {
                 >
                   지금 실행
                 </Button>
-                <Button ref={editButtonRef} variant="outline" size="sm" onClick={() => setIsEditing(true)}>
+                <Button
+                  ref={editButtonRef}
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsEditing(true)}
+                  disabled={isDeletingJob}
+                >
                   편집
                 </Button>
                 {/* 삭제 확인 다이얼로그 (#37) */}
