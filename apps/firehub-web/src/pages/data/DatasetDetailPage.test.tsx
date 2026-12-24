@@ -1557,9 +1557,7 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
 
   /** 「필드 수정」 창을 열어(column 필드의 행) 설명을 text 로 바꾸고 「수정」을 누른다 */
   async function submitColumnDialog(user: ReturnType<typeof renderDetail>['user'], text: string, column = 'title') {
-    await user.click(screen.getByRole('button', { name: `${column} 편집` }));
-    const dialog = await screen.findByRole('dialog', { name: '필드 수정' });
-    const field = within(dialog).getByRole('textbox', { name: '설명' });
+    const { dialog, field } = await openColumnDialog(user, column);
     await user.clear(field);
     if (text) await user.type(field, text);
     await user.click(within(dialog).getByRole('button', { name: '수정' }));
@@ -1665,6 +1663,244 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
     refetchGate.release();
   });
 
+  /** title·body 두 필드 — 늦게 끝난 저장 시험(WD-1870)의 준비 */
+  const lateDetail = createDatasetDetail({
+    id: 1,
+    columns: [
+      ...detail.columns,
+      createColumn({ id: 2, columnName: 'body', displayName: '본문', dataType: 'TEXT', description: '본문 설명', isPrimaryKey: false, columnOrder: 1 }),
+    ],
+  });
+
+  /**
+   * title 의 저장(PUT)을 붙잡아 둔 채 「필드 수정」 창을 Esc 로 닫은 상태까지 만든다 (WD-1870).
+   * respond 는 gate 를 푼 뒤 보낼 응답이고, handlers 는 더 걸 핸들러다.
+   */
+  async function closeWhileSavingTitle(
+    respond: () => Response = () => HttpResponse.json({}),
+    handlers: ReturnType<typeof captureRequests>[] = [],
+  ) {
+    const gate = createGate();
+    const put = captureRequests('put', '/datasets/1/columns/1', async () => {
+      await gate.promise;
+      return respond();
+    });
+    const view = renderDetail({
+      detail: lateDetail,
+      path: '/data/datasets/1?tab=columns',
+      handlers: [put.handler, ...handlers.map((captured) => captured.handler)],
+    });
+    await screen.findByText('옛 설명');
+    await submitColumnDialog(view.user, '보낸 설명');
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await view.user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    return { ...view, gate, put };
+  }
+
+  /** 「필드 수정」 창을 열고 창·설명 칸을 돌려준다 */
+  async function openColumnDialog(user: ReturnType<typeof renderDetail>['user'], column: string) {
+    await user.click(screen.getByRole('button', { name: `${column} 편집` }));
+    const dialog = await screen.findByRole('dialog', { name: '필드 수정' });
+    return { dialog, field: within(dialog).getByRole('textbox', { name: '설명' }) };
+  }
+
+  it('저장이 늦게 끝나도 그사이 연 다른 필드의 창과 입력이 남는다 (WD-1870)', async () => {
+    const { user, gate } = await closeWhileSavingTitle();
+    const { field } = await openColumnDialog(user, 'body');
+    await user.clear(field);
+    await user.type(field, '새 본문');
+
+    gate.release();
+
+    expect(await screen.findByText('「title」 필드가 수정되었습니다.')).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: '필드 수정' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '설명' })).toHaveValue('새 본문');
+  });
+
+  it('앞 저장이 끝나기 전에 다른 필드의 「수정」을 누르면 그 필드의 요청이 바로 나간다 (WD-1870)', async () => {
+    const bodyPut = captureRequests('put', '/datasets/1/columns/2');
+    const { user, gate, queryClient } = await closeWhileSavingTitle(undefined, [bodyPut]);
+    const { dialog, field } = await openColumnDialog(user, 'body');
+    await user.clear(field);
+    await user.type(field, '새 본문');
+
+    // 고치기 전에는 버튼 글자가 「수정 중...」이라 앞머리로 찾는다
+    await user.click(within(dialog).getByRole('button', { name: /^수정/ }));
+
+    await waitFor(() => expect(bodyPut.calls).toHaveLength(1));
+    expect(bodyPut.calls[0].body).toMatchObject({ description: '새 본문' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    gate.release();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it('닫은 뒤 저장이 실패하면 어느 필드인지 알리고 열린 창은 그대로다 (WD-1870)', async () => {
+    const { user, gate } = await closeWhileSavingTitle(() =>
+      HttpResponse.json({ message: '저장할 수 없습니다.' }, { status: 409 }),
+    );
+    const { field } = await openColumnDialog(user, 'body');
+    await user.clear(field);
+    await user.type(field, '새 본문');
+
+    gate.release();
+
+    expect(await screen.findByText('「title」 필드 수정에 실패했습니다 — 사유: 저장할 수 없습니다.')).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: '필드 수정' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '설명' })).toHaveValue('새 본문');
+  });
+
+  /** 데이터가 없어 필드명을 바꿀 수 있는 데이터셋 */
+  const emptyDetail = { ...lateDetail, rowCount: 0 };
+
+  it('이름을 바꾸는 저장이 닫은 뒤 실패하면 표에 남아 있는 이름으로 알린다 (WD-1870)', async () => {
+    const gate = createGate();
+    const put = captureRequests('put', '/datasets/1/columns/1', async () => {
+      await gate.promise;
+      return HttpResponse.json({ message: '저장할 수 없습니다.' }, { status: 409 });
+    });
+    const { user } = renderDetail({ detail: emptyDetail, path: '/data/datasets/1?tab=columns', handlers: [put.handler] });
+    await screen.findByText('옛 설명');
+    const { dialog } = await openColumnDialog(user, 'title');
+    await fill(user, within(dialog).getByRole('textbox', { name: /^필드명/ }), 'headline');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    gate.release();
+
+    expect(await screen.findByText('「title」 필드 수정에 실패했습니다 — 사유: 저장할 수 없습니다.')).toBeInTheDocument();
+  });
+
+  it('열어 둔 창에 새 필드 값이 들어와도 고치지 않은 칸의 오류는 남는다 (WD-1870)', async () => {
+    const { user, queryClient } = renderDetail({ detail: emptyDetail, path: '/data/datasets/1?tab=columns' });
+    await screen.findByText('옛 설명');
+    const { dialog } = await openColumnDialog(user, 'title');
+    await fill(user, within(dialog).getByRole('textbox', { name: /^필드명/ }), 'Bad Name');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+    const message = /^영문 소문자, 숫자, 밑줄만 사용 가능합니다/;
+    expect(await within(dialog).findByText(message)).toBeInTheDocument();
+
+    act(() => {
+      queryClient.setQueryData<typeof emptyDetail>(datasetDetailKey(1), (cached) => cached && {
+        ...cached,
+        columns: cached.columns.map((column) => (column.id === lateDetail.columns[0].id ? { ...column, description: '남이 고친 설명' } : column)),
+      });
+    });
+
+    await waitFor(() => expect(within(dialog).getByRole('textbox', { name: '설명' })).toHaveValue('남이 고친 설명'));
+    expect(within(dialog).getByRole('textbox', { name: /^필드명/ })).toHaveValue('Bad Name');
+    expect(within(dialog).getByText(message)).toBeInTheDocument();
+    // 바르게 고치면 다시 제출하지 않아도 오류가 사라진다
+    await fill(user, within(dialog).getByRole('textbox', { name: /^필드명/ }), 'good_name');
+    await waitFor(() => expect(within(dialog).queryByText(message)).not.toBeInTheDocument());
+  });
+
+  it('저장 중에 같은 필드를 다시 열면 보낸 값이 보이고 끝나면 닫힌다 (WD-1870)', async () => {
+    const { user, gate, put } = await closeWhileSavingTitle();
+    const { dialog, field } = await openColumnDialog(user, 'title');
+
+    expect(field).toHaveValue('보낸 설명');
+    await user.click(within(dialog).getByRole('button', { name: '수정 중...' }));
+    await expectNoRequest(() => put.calls.slice(1));
+
+    gate.release();
+
+    expect(await screen.findByText('「title」 필드가 수정되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  // 「옛 설명」은 저장 전 값으로 되돌린 경우 — 처음 채운 값과 같아 고치지 않은 칸으로 보이기 쉽다
+  it.each(['또 고친 설명', '옛 설명'])('저장 중에 다시 연 같은 필드의 창에서 새로 고친 값은 앞 저장이 끝나도 남고 다시 저장할 수 있다 — %s (WD-1870)', async (edited) => {
+    // 저장이 끝난 뒤의 재조회는 보낸 값을 돌려준다
+    let saved = false;
+    const get = captureRequests('get', '/datasets/1', () => HttpResponse.json(saved
+      ? { ...lateDetail, columns: lateDetail.columns.map((column) => (column.columnName === 'title' ? { ...column, description: '보낸 설명' } : column)) }
+      : lateDetail));
+    const { user, gate, put, queryClient } = await closeWhileSavingTitle(() => {
+      saved = true;
+      return HttpResponse.json({});
+    }, [get]);
+    const { dialog, field } = await openColumnDialog(user, 'title');
+    await user.clear(field);
+    await user.type(field, edited);
+
+    gate.release();
+
+    expect(await screen.findByText('「title」 필드가 수정되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(get.calls.length).toBeGreaterThan(1));
+    await expectQueriesSettled(queryClient);
+    const submit = await within(dialog).findByRole('button', { name: '수정' });
+    expect(within(dialog).getByRole('textbox', { name: '설명' })).toHaveValue(edited);
+
+    await user.click(submit);
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toMatchObject({ description: edited });
+  });
+
+  it('저장 중에 다시 연 같은 필드의 저장이 실패하면 입력이 남는다 (WD-1870)', async () => {
+    const { user, gate } = await closeWhileSavingTitle(() => HttpResponse.json({}, { status: 500 }));
+    await openColumnDialog(user, 'title');
+
+    gate.release();
+
+    expect(await screen.findByText('「title」 필드 수정에 실패했습니다.')).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog', { name: '필드 수정' });
+    expect(within(dialog).getByRole('textbox', { name: '설명' })).toHaveValue('보낸 설명');
+    expect(within(dialog).getByRole('button', { name: '수정' })).toBeInTheDocument();
+  });
+
+  it('다른 필드의 창을 거쳐 다시 연 창은 앞 저장이 끝날 때까지 잠기고, 끝나면 고친 칸만 남기고 새 값이 된다 (WD-1870)', async () => {
+    const saved = {
+      ...lateDetail,
+      columns: lateDetail.columns.map((column) =>
+        column.columnName === 'title' ? { ...column, description: '보낸 설명' } : column,
+      ),
+    };
+    const refetchGate = createGate();
+    let done = false;
+    const get = captureRequests('get', '/datasets/1', async () => {
+      if (!done) return HttpResponse.json(lateDetail);
+      await refetchGate.promise;
+      return HttpResponse.json(saved);
+    });
+    const { user, gate, put } = await closeWhileSavingTitle(() => {
+      done = true;
+      return HttpResponse.json({});
+    }, [get]);
+    await openColumnDialog(user, 'body');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const { dialog, field } = await openColumnDialog(user, 'title');
+    const displayName = within(dialog).getByRole('textbox', { name: '표시명' });
+
+    expect(within(dialog).getByRole('button', { name: '수정 중...' })).toBeInTheDocument();
+    await user.clear(displayName);
+    await user.type(displayName, '고친 표시명{Enter}');
+    // 팩토리 필드는 인덱스가 켜져 있다 — 끈 것이 고친 값이다
+    await user.click(within(dialog).getByRole('checkbox', { name: '인덱스 생성' }));
+    expect(within(dialog).getByRole('checkbox', { name: '인덱스 생성' })).not.toBeChecked();
+    await expectNoRequest(() => put.calls.slice(1));
+
+    gate.release();
+    // 재조회가 끝나기 전에는 옛 값이 남아 있을 수 있어 계속 잠근다
+    await waitFor(() => expect(get.calls).toHaveLength(2));
+    await sleep(50);
+    expect(within(dialog).getByRole('button', { name: '수정 중...' })).toBeInTheDocument();
+    refetchGate.release();
+
+    const submit = await within(dialog).findByRole('button', { name: '수정' });
+    expect(field).toHaveValue('보낸 설명');
+    expect(displayName).toHaveValue('고친 표시명');
+    expect(within(dialog).getByRole('checkbox', { name: '인덱스 생성' })).not.toBeChecked();
+    await user.click(submit);
+
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toMatchObject({ description: '보낸 설명', displayName: '고친 표시명', isIndexed: false });
+  });
+
   it('저장 중에 다른 데이터셋으로 옮겨도 고친 설명은 원래 데이터셋에만 반영된다 (WD-1803)', async () => {
     // 필드 id 가 같은 둘째 데이터셋 — 저장 대상 데이터셋이 바뀌면 이쪽 설명이 덮인다
     const other = createDatasetDetail({
@@ -1705,7 +1941,80 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
     expect(queryClient.getQueryState(datasetDetailKey(1))?.isInvalidated).toBe(true);
   });
 
-  it('창에서 설명을 비우면 요청에 description 이 없고 화면은 서버 값 그대로다 (WD-1803)', async () => {
+  it('추가를 저장하는 중에 다른 데이터셋으로 옮기면 「필드 추가」 창은 빈 폼이고, 늦은 실패는 알리기만 한다 (WD-1870)', async () => {
+    const other = createDatasetDetail({
+      id: 2,
+      columns: [createColumn({ columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '둘째 설명' })],
+    });
+    const saveGate = createGate();
+    const post = captureRequests('post', '/datasets/1/columns', async () => {
+      await saveGate.promise;
+      return HttpResponse.json({ message: '저장할 수 없습니다.' }, { status: 409 });
+    });
+    // 둘째 데이터셋을 캐시에 올려 둔다 — 옮길 때 필드 탭이 다시 마운트되지 않는 상황
+    const { user } = renderDatasetDetail(2, {
+      path: '/data/datasets/2?tab=columns',
+      handlers: [post.handler, ...datasetDetailHandlers(1, { detail }), ...datasetDetailHandlers(2, { detail: other })],
+    });
+    await screen.findByText('둘째 설명');
+    spaNavigate('/data/datasets/1?tab=columns');
+    await screen.findByText('옛 설명');
+
+    await user.click(await screen.findByRole('button', { name: '필드 추가' }));
+    // 지연 로딩되는 창이라 넉넉히 기다린다
+    const first = await screen.findByRole('dialog', { name: '필드 추가' }, { timeout: 5000 });
+    await user.type(within(first).getByRole('textbox', { name: '필드명' }), 'score');
+    await user.click(within(first).getByRole('button', { name: '추가' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    spaNavigate('/data/datasets/2?tab=columns');
+    await screen.findByText('둘째 설명');
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const dialog = await screen.findByRole('dialog', { name: '필드 추가' });
+    const name = within(dialog).getByRole('textbox', { name: '필드명' });
+    expect(name).toHaveValue('');
+    expect(within(dialog).getByRole('button', { name: '추가' })).toBeInTheDocument();
+    await user.type(name, 'mine');
+
+    saveGate.release();
+
+    expect(await screen.findByText('「score」 필드 추가에 실패했습니다 — 사유: 저장할 수 없습니다.')).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: '필드 추가' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '필드명' })).toHaveValue('mine');
+  });
+
+  it('표시명 저장 뒤 재조회만 도는 사이 새로 연 창은 고친 표시명을 담는다 (WD-1870)', async () => {
+    const refetchGate = createGate();
+    const put = captureRequests('put', '/datasets/1/columns/1');
+    const { user, getCount } = await openColumns(
+      async () => {
+        await refetchGate.promise;
+        return HttpResponse.json(lateDetail);
+      },
+      put,
+      lateDetail,
+    );
+
+    const first = await openColumnDialog(user, 'title');
+    const firstName = within(first.dialog).getByRole('textbox', { name: '표시명' });
+    await user.clear(firstName);
+    await user.type(firstName, '고친 표시명');
+    await user.click(within(first.dialog).getByRole('button', { name: '수정' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(getCount()).toBe(2));
+    // 다른 필드의 창을 거쳐야 title 의 창이 새로 만들어진다
+    await openColumnDialog(user, 'body');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const { dialog } = await openColumnDialog(user, 'title');
+    expect(within(dialog).getByRole('textbox', { name: '표시명' })).toHaveValue('고친 표시명');
+    refetchGate.release();
+  });
+
+  it('창에서 설명을 비우면 빈 값을 보내고 화면에서도 비워진다 (WD-1870)', async () => {
     const gate = createGate();
     const { put } = await saveDescription(
       async () => {
@@ -1715,8 +2024,9 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
       { via: 'dialog', text: '' },
     );
 
-    expect(put.calls[0].body).not.toHaveProperty('description');
-    expect(screen.getByText('옛 설명')).toBeInTheDocument();
+    expect(put.calls[0].body).toMatchObject({ description: '' });
+    // 재조회는 막혀 있다 — 상세 캐시에 반영한 값으로 화면이 비워졌는지 본다
+    expect(screen.queryByText('옛 설명')).not.toBeInTheDocument();
     gate.release();
   });
 

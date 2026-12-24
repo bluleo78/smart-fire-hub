@@ -733,6 +733,62 @@ describe('필드 탭 — 필드 추가', () => {
     expect(dialog).toBeInTheDocument();
   });
 
+  /** score 의 추가(POST)를 붙잡아 둔 채 창을 Esc 로 닫은 상태까지 만든다 — respond 는 gate 를 푼 뒤 보낼 응답이다 (WD-1870) */
+  async function closeWhileAddingScore(respond: () => Response) {
+    const gate = createGate();
+    const add = captureRequests('post', '/datasets/5/columns', async () => {
+      await gate.promise;
+      return respond();
+    });
+    const { user, dialog } = await openAddDialog(DATASET_5, [add.handler]);
+    await user.type(within(dialog).getByRole('textbox', { name: '필드명' }), 'score');
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+    await waitFor(() => expect(add.calls).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    return { user, gate };
+  }
+
+  it('필드 추가를 저장 중에 닫았다 다시 열면 저장 중인 폼이 보이고 끝나면 닫힌다 (WD-1870)', async () => {
+    const { user, gate } = await closeWhileAddingScore(() => HttpResponse.json({}));
+
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const reopened = await screen.findByRole('dialog');
+    expect(within(reopened).getByRole('textbox', { name: '필드명' })).toHaveValue('score');
+
+    gate.release();
+
+    expect(await screen.findByText('「score」 필드가 추가되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    expect(within(await screen.findByRole('dialog')).getByRole('textbox', { name: '필드명' })).toHaveValue('');
+  });
+
+  it('필드 추가를 저장 중에 다시 열어 새로 친 이름은 앞 추가가 끝나도 창과 함께 남는다 (WD-1870)', async () => {
+    const { user, gate } = await closeWhileAddingScore(() => HttpResponse.json({}));
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const name = within(await screen.findByRole('dialog')).getByRole('textbox', { name: '필드명' });
+    await user.clear(name);
+    await user.type(name, 'age');
+
+    gate.release();
+
+    expect(await screen.findByText('「score」 필드가 추가되었습니다.')).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog');
+    expect(await within(dialog).findByRole('button', { name: '추가' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: '필드명' })).toHaveValue('age');
+  });
+
+  it('필드 추가를 저장 중에 닫은 채 실패하면 이름 든 알림을 보이고 다시 열면 빈 폼이다 (WD-1870)', async () => {
+    const { user, gate } = await closeWhileAddingScore(() => HttpResponse.json({ message: '저장할 수 없습니다.' }, { status: 409 }));
+
+    gate.release();
+
+    expect(await screen.findByText('「score」 필드 추가에 실패했습니다 — 사유: 저장할 수 없습니다.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    expect(within(await screen.findByRole('dialog')).getByRole('textbox', { name: '필드명' })).toHaveValue('');
+  });
+
   it('VARCHAR 타입 선택 시 최대 길이 입력 필드가 나타난다', async () => {
     const { user, dialog } = await openAddDialog(DATASET_5);
 
@@ -870,6 +926,33 @@ describe('필드 탭 — 필드 수정', () => {
     expect(update.calls[0].body).toMatchObject({ isNullable: false });
   });
 
+  // 서버는 없는 값을 「안 바꿈」, 빈 문자열을 「비우기」로 받는다
+  it('표시명을 비워 저장하면 빈 값을 보낸다 (WD-1870)', async () => {
+    const update = captureRequests('put', '/datasets/5/columns/2');
+    const { user, dialog } = await openEditDialog(DATASET_5, 'name', [update.handler]);
+
+    await user.clear(within(dialog).getByRole('textbox', { name: '표시명' }));
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(update.calls).toHaveLength(1));
+    expect(update.calls[0].body).toMatchObject({ displayName: '' });
+  });
+
+  it('원래 비어 있던 설명·표시명은 요청에 넣지 않는다 (WD-1870)', async () => {
+    const dataset = createDatasetDetail({
+      id: 5,
+      columns: [createColumn({ id: 2, columnName: 'name', displayName: null, description: null, dataType: 'TEXT' })],
+    });
+    const update = captureRequests('put', '/datasets/5/columns/2');
+    const { user, dialog } = await openEditDialog(dataset, 'name', [update.handler]);
+
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(update.calls).toHaveLength(1));
+    expect(update.calls[0].body).not.toHaveProperty('displayName');
+    expect(update.calls[0].body).not.toHaveProperty('description');
+  });
+
   // WD-186: 매핑 속성 자료형과 맞지 않는 타입 변경도 서버가 409 로 막는다 — 편집 창에서 그 문구가 그대로 보여야 한다.
   it('매핑 속성과 맞지 않는 필드 수정 — 서버 409 문구가 그대로 보이고 편집 창은 닫히지 않는다 (WD-186)', async () => {
     const message =
@@ -1002,6 +1085,88 @@ describe('필드 탭 — 필드 삭제·순서', () => {
     // 가드는 창이 열릴 때마다 새로 시작한다 — 다시 열면 확인 버튼이 켜져 있다.
     await user.click(trigger);
     expect(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' })).toBeEnabled();
+  });
+
+  /**
+   * amount 의 DELETE 를 gate 로 붙잡은 채 삭제를 확인한다 (WD-1870) — 확인 창은 바로 닫혀 그사이 다른 창을 열 수 있다.
+   * @param respond gate 가 풀린 뒤의 DELETE 응답
+   */
+  async function confirmGatedDelete(
+    respond: () => Response = () => new HttpResponse(null, { status: 204 }),
+  ) {
+    const gate = createGate();
+    const del = captureRequests('delete', '/datasets/5/columns/3', async () => {
+      await gate.promise;
+      return respond();
+    });
+    const put = captureRequests('put', '/datasets/5/columns/2');
+    const view = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [del.handler, put.handler] });
+    await findColumnsHeading();
+    await view.user.click(within(rowOf('amount')).getByRole('button', { name: 'amount 삭제' }));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    return { ...view, gate, put };
+  }
+
+  /** name 의 편집 창을 열고 「설명」에 새 글을 친다 */
+  async function typeNameDescription(user: Awaited<ReturnType<typeof confirmGatedDelete>>['user']) {
+    await user.click(within(rowOf('name')).getByRole('button', { name: 'name 편집' }));
+    const input = within(await screen.findByRole('dialog')).getByRole('textbox', { name: '설명' });
+    await user.clear(input);
+    await user.type(input, '새 설명');
+  }
+
+  it('삭제가 늦게 끝나도 그사이 연 다른 필드의 수정 창과 입력이 남고 「수정」이 요청을 보낸다 (WD-1870)', async () => {
+    const { user, gate, put } = await confirmGatedDelete();
+    await typeNameDescription(user);
+
+    gate.release();
+
+    expect(await screen.findByText('「amount」 필드가 삭제되었습니다.')).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('textbox', { name: '설명' })).toHaveValue('새 설명');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ description: '새 설명' });
+  });
+
+  it('삭제가 늦게 끝나도 그사이 연 다른 필드의 삭제 창은 그대로다 (WD-1870)', async () => {
+    const { user, gate } = await confirmGatedDelete();
+    await user.click(within(rowOf('name')).getByRole('button', { name: 'name 삭제' }));
+    await screen.findByRole('alertdialog');
+
+    gate.release();
+
+    expect(await screen.findByText('「amount」 필드가 삭제되었습니다.')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('alertdialog')).getByText(/'name' 필드를 삭제하시겠습니까\?/),
+    ).toBeInTheDocument();
+  });
+
+  it('삭제가 늦게 실패하면 어느 필드인지 알리고 열린 창은 그대로다 (WD-1870)', async () => {
+    const { user, gate } = await confirmGatedDelete(() =>
+      HttpResponse.json({ message: '삭제할 수 없습니다.' }, { status: 409 }),
+    );
+    await typeNameDescription(user);
+
+    gate.release();
+
+    expect(
+      await screen.findByText('「amount」 필드 삭제에 실패했습니다 — 사유: 삭제할 수 없습니다.'),
+    ).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByRole('textbox', { name: '설명' })).toHaveValue('새 설명');
+  });
+
+  it('삭제 중인 필드의 수정 창을 다시 열어 두면 삭제가 끝날 때 닫힌다 (WD-1870)', async () => {
+    const { user, gate } = await confirmGatedDelete();
+    await user.click(within(rowOf('amount')).getByRole('button', { name: 'amount 편집' }));
+    await screen.findByRole('dialog');
+
+    gate.release();
+
+    expect(await screen.findByText('필드가 삭제되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 });
 

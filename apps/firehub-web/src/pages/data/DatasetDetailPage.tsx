@@ -884,7 +884,8 @@ export default function DatasetDetailPage() {
           <DatasetSecurityTab dataset={dataset} />
         </TabsContent>
         <TabsContent value="columns" className="mt-6">
-          <DatasetColumnsTab dataset={dataset} datasetId={datasetId} onDirtyChange={setColumnsDirty} />
+          {/* 데이터셋이 바뀌면 새로 마운트한다 — 옛 데이터셋의 저장 중인 창·고른 필드가 새 데이터셋 위에 남지 않게(WD-1870) */}
+          <DatasetColumnsTab key={datasetId} dataset={dataset} datasetId={datasetId} onDirtyChange={setColumnsDirty} />
         </TabsContent>
         <TabsContent value="data" className="mt-6 flex min-h-0 flex-1 flex-col">
           <DatasetDataTab dataset={dataset} datasetId={datasetId} />

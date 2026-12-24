@@ -1,4 +1,13 @@
-import { type QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  useInfiniteQuery,
+  useIsFetching,
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { useState } from 'react';
 
 import { dataImportsApi } from '../../api/dataImports';
 import { categoriesApi, type DatasetListParams, datasetsApi } from '../../api/datasets';
@@ -230,24 +239,62 @@ function patchCachedColumns(
   if (detail) detailQuery.setState({ data: { ...detail, columns: patch(detail.columns) } });
 }
 
+/** 필드 수정 저장의 mutation 키 — useColumnSavePending 이 같은 필드의 저장이 진행 중인지 가리는 데 쓴다 (WD-1870) */
+const UPDATE_COLUMN_MUTATION_KEY = ['update-column'];
+
+/** useUpdateColumn 의 mutate 변수 */
+type UpdateColumnVariables = {
+  datasetId: number;
+  columnId: number;
+  data: Parameters<typeof datasetsApi.updateColumn>[2];
+};
+
+/**
+ * 이 필드의 수정 저장과 그 뒤 상세 재조회가 아직 끝나지 않았는지 (WD-1870).
+ * 다른 창을 거쳐 새로 연 창은 제출 잠금이 비어 있어, 저장 전 옛 값으로 앞 저장을 덮어쓸 수 있다. 재조회까지 기다려야
+ * 캐시에 먼저 반영하지 않는 나머지 칸도 새 값이 된다. 저장을 본 적이 없으면 재조회만으로는 잠그지 않는다.
+ */
+export function useColumnSavePending(datasetId: number, columnId: number | undefined): boolean {
+  const saving =
+    useIsMutating({
+      mutationKey: UPDATE_COLUMN_MUTATION_KEY,
+      predicate: (mutation) => {
+        const variables = mutation.state.variables as UpdateColumnVariables | undefined;
+        return variables?.datasetId === datasetId && variables.columnId === columnId;
+      },
+    }) > 0;
+  const refetching = useIsFetching({ queryKey: datasetDetailKey(datasetId), exact: true }) > 0;
+  const [wasPending, setWasPending] = useState(false);
+  const pending = saving || (wasPending && refetching);
+  if (pending !== wasPending) setWasPending(pending);
+  return pending;
+}
+
 // 데이터셋 id 와 필드 id 는 훅 인자가 아니라 mutate 변수로 받는다 — 진행 중 저장의 옵션(onSuccess)은 다시 렌더될 때마다
-// 바뀌어, 훅 인자로 받으면 고친 설명이 다른 곳에 반영된다. 필드: 「필드 수정」 창 하나를 모든 필드가 함께 써서 저장 중에 다른
-// 필드의 창을 열 수 있다. 데이터셋: 저장 중에 뒤로 가기 등으로 다른 데이터셋 상세로 옮겨도 화면이 그대로 살아 있다 (WD-1803)
+// 바뀌어, 훅 인자로 받으면 고친 값이 다른 곳에 반영된다. 데이터셋: 저장 중에 뒤로 가기 등으로 다른 데이터셋 상세로 옮겨도
+// 화면이 그대로 살아 있다 (WD-1803). 필드: 「필드 수정」 창이 mutation 변수를 보고 같은 필드의 저장이 진행 중인지 가린다 (WD-1870)
 export function useUpdateColumn() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: UPDATE_COLUMN_MUTATION_KEY,
     // 기본값(online)이면 오프라인에서 저장이 오류 없이 멈추고, 창을 닫은 뒤에도 연결되면 뒤늦게 나간다.
     // 바로 시도해 실패시켜 창·칸이 오류를 알리고 고친 값을 다시 저장할 수 있게 한다 (WD-1803 리뷰 후속)
     networkMode: 'always',
-    mutationFn: ({ datasetId, columnId, data }: { datasetId: number; columnId: number; data: Parameters<typeof datasetsApi.updateColumn>[2] }) =>
+    mutationFn: ({ datasetId, columnId, data }: UpdateColumnVariables) =>
       datasetsApi.updateColumn(datasetId, columnId, data),
     onSuccess: (_res, { datasetId, columnId, data }) => {
-      // 저장한 설명은 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 다시 연 칸이 옛 설명을 담아
-      // Enter 로 방금 저장한 값을 덮어쓰지 않게 (WD-1789). 타입·PK 등 다른 속성은 서버가 바꿔 저장할 수 있어 재조회에 맡긴다.
-      const { description } = data;
-      if (description !== undefined) {
+      // 저장한 설명·표시명은 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 다시 연 칸·창이 옛 값을
+      // 담아 방금 저장한 값을 덮어쓰지 않게 (WD-1789, 표시명은 WD-1870). 타입·PK 등 다른 속성은 서버가 바꿔 저장할 수 있어
+      // 재조회에 맡긴다.
+      const { description, displayName } = data;
+      // 보내지 않은 값(undefined)은 서버도 바꾸지 않으므로 캐시에도 덮지 않는다
+      const saved = {
+        ...(description !== undefined && { description }),
+        ...(displayName !== undefined && { displayName }),
+      };
+      if (Object.keys(saved).length > 0) {
         patchCachedColumns(queryClient, datasetId, (columns) =>
-          columns.map((column) => (column.id === columnId ? { ...column, description } : column)),
+          columns.map((column) => (column.id === columnId ? { ...column, ...saved } : column)),
         );
       }
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
