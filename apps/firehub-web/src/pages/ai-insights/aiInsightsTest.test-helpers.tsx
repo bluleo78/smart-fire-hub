@@ -47,16 +47,25 @@ export function aiInsightBaseHandlers(opts: { permissions?: string[] } = {}): Re
  * @param opts.handlers 이 시험의 핸들러(기본 조회보다 우선)
  * @param opts.permissions 내 권한 코드 — 기본 쓰기 권한 사용자
  * @param opts.auth 인증 컨텍스트 덮어쓰기
+ * @param opts.toastDuration 토스트 표시 시간(ms) — renderScreen 과 같다
  */
 export function renderAiInsight(
   ui: ReactElement,
-  opts: { path?: string; route?: string; handlers?: RequestHandler[]; permissions?: string[]; auth?: Partial<AuthContextValue> } = {},
+  opts: {
+    path?: string;
+    route?: string;
+    handlers?: RequestHandler[];
+    permissions?: string[];
+    auth?: Partial<AuthContextValue>;
+    toastDuration?: number;
+  } = {},
 ): ScreenResult {
-  const { path, route, handlers = [], permissions, auth } = opts;
+  const { path, route, handlers = [], permissions, auth, toastDuration } = opts;
   return renderScreen(ui, {
     path,
     route,
     auth,
+    toastDuration,
     handlers: [...handlers, ...aiInsightBaseHandlers({ permissions })],
   });
 }

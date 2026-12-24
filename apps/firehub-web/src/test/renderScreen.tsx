@@ -69,18 +69,26 @@ export function mountWithQueryClient(tree: ReactElement, path: string, handlers:
  * @param opts.route 주면 ui 를 `<Routes><Route path={route} element={ui}/></Routes>` 로 감싼다(useParams 가 필요한 화면)
  * @param opts.handlers 이 시험의 MSW 핸들러(서버 기본 핸들러보다 우선)
  * @param opts.auth testAuthValue 를 덮어쓸 필드
+ * @param opts.toastDuration 토스트 표시 시간(ms) — 안 주면 앱과 같은 sonner 기본(약 4초). 토스트를 띄워 두고 여러 동작을 한 뒤
+ *   누르는 시험은 Infinity 를 줘, 느린 실행에서 토스트가 먼저 사라져 흔들리지 않게 한다(WD-1799 리뷰 후속)
  */
 export function renderScreen(
   ui: ReactElement,
-  opts: { path?: string; route?: string; handlers?: RequestHandler[]; auth?: Partial<AuthContextValue> } = {},
+  opts: {
+    path?: string;
+    route?: string;
+    handlers?: RequestHandler[];
+    auth?: Partial<AuthContextValue>;
+    toastDuration?: number;
+  } = {},
 ): ScreenResult {
-  const { path = '/', route, handlers = [], auth } = opts;
+  const { path = '/', route, handlers = [], auth, toastDuration } = opts;
   return mountWithQueryClient(
     <AuthContext.Provider value={{ ...testAuthValue, ...auth }}>
       <BrowserRouter>
         <TooltipProvider delayDuration={0}>
           {route === undefined ? ui : <Routes><Route path={route} element={ui} /></Routes>}
-          <Toaster richColors />
+          <Toaster richColors duration={toastDuration} />
         </TooltipProvider>
       </BrowserRouter>
     </AuthContext.Provider>,

@@ -2,11 +2,12 @@
  * renderScreen·renderPage 자기 시험(WD-1429) — 도구가 MSW·라우터·인증 컨텍스트를 제대로 엮는지 본다.
  */
 import { useQuery } from '@tanstack/react-query';
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { toast } from 'sonner';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { client } from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
@@ -67,6 +68,36 @@ describe('renderScreen', () => {
     expect(location()).toBe('/after?page=2');
     // 미뤄 둔 렌더를 끝까지 흘려보내 다음 시험에 새지 않게 — 새 주소로 다시 그려진 뒤에도 화면이 남는지 본다
     expect(await screen.findByText('준비')).toBeVisible();
+  });
+});
+
+describe('renderScreen 의 toastDuration (WD-1799)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 토스트를 띄우고 가짜 시계로 10초(기본 표시 시간 약 4초의 두 배 넘게)를 흘려보낸 뒤 남은 토스트 */
+  function toastAfterTenSeconds(opts?: { toastDuration?: number }) {
+    vi.useFakeTimers();
+    renderScreen(<span>화면</span>, opts);
+    act(() => {
+      toast('알림');
+      // sonner 는 다음 틱에 토스트를 그린다
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.getByText('알림')).toBeInTheDocument();
+    // 표시 시간이 끝나면 닫힘 상태를 그린 뒤 다시 타이머로 지우므로 두 번에 나눠 흘려보낸다
+    act(() => vi.advanceTimersByTime(9_000));
+    act(() => vi.advanceTimersByTime(1_000));
+    return screen.queryByText('알림');
+  }
+
+  it('안 주면 앱처럼 토스트가 저절로 사라진다', () => {
+    expect(toastAfterTenSeconds()).not.toBeInTheDocument();
+  });
+
+  it('Infinity 를 주면 저절로 사라지지 않는다', () => {
+    expect(toastAfterTenSeconds({ toastDuration: Infinity })).toBeInTheDocument();
   });
 });
 
