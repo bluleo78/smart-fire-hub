@@ -137,6 +137,9 @@ public class ReviewItemService {
   /** 없는 항목·볼 수 없는 출처 데이터셋의 항목 — 둘을 구분하지 않는 단일 404 코드. */
   public static final String NOT_FOUND_CODE = "REVIEW_ITEM_NOT_FOUND";
 
+  /** 같은 항목의 다른 승인·거부가 아직 끝나지 않았을 때의 409 문구(WD-1888). */
+  static final String DECISION_IN_PROGRESS = "처리 중인 항목입니다 — 잠시 후 다시 확인해 주세요.";
+
   static final String SYNONYM = "synonym_merge";
   static final String PROPERTY = "property_normalization";
   static final String ENTITY = "entity_extraction";
@@ -189,9 +192,9 @@ public class ReviewItemService {
    * <p>제자리에서 고치지 않고 새 id 로 바꾸는 이유: 승인·거부는 id 만 받으므로, 같은 id 의 내용이 바뀌면 검수자가 화면에서 보지 않은 내용을 승인하게 된다. 옛
    * id 의 결정은 404 가 된다. 동시에 재등록되면 늦은 쪽은 지울 행이 없고 등록도 중복으로 무시돼 먼저 등록한 근거가 남는다.
    *
-   * <p>트랜잭션의 첫 문장으로 데이터셋 행을 잠근다(WD-1819). 앞의 권한 확인은 커밋 전인 삭제를 보지 못하므로, 잠금 없이 넣으면
-   * 삭제가 지운 뒤에 고아 항목이 남는다. 순서는 데이터셋 삭제와 같은 「데이터셋 행 → 검수 항목 행」이다 — 삭제는 대기 항목 여러 행을 한 문장으로
-   * 잠그므로, 항목을 하나씩 다루는 쪽이 데이터셋 행을 먼저 잡지 않으면 교착할 수 있다. 삭제가 먼저면 기다렸다가 404 다.
+   * <p>트랜잭션의 첫 문장으로 데이터셋 행을 잠근다(WD-1819). 앞의 권한 확인은 커밋 전인 삭제를 보지 못하므로, 잠금 없이 넣으면 삭제가 지운 뒤에 고아 항목이
+   * 남는다. 순서는 데이터셋 삭제와 같은 「데이터셋 행 → 검수 항목 행」이다 — 삭제는 대기 항목 여러 행을 한 문장으로 잠그므로, 항목을 하나씩 다루는 쪽이 데이터셋 행을
+   * 먼저 잡지 않으면 교착할 수 있다. 삭제가 먼저면 기다렸다가 404 다.
    *
    * <p>한 트랜잭션으로 묶는다 — RLS 때문에 트랜잭션 밖 조회는 조용히 0행이 될 수 있고, 청크 수가 거짓 0 이면 살아 있는 근거를 버린다.
    */
@@ -490,8 +493,8 @@ public class ReviewItemService {
    *
    * <p>지식 모델 정의 삭제(관계·엔티티 타입)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
    * 묻기가 실패하면 그 묶음의 판정만 빼고 뒤 묶음은 계속 묻는다 — 판정은 덤이라 목록 자체는 막지 않는다. 시간 예산을 넘기면 뒤 묶음은 묻지 않는다. 엔티티 이름 길이는
-   * 묻지 않고 여기서 바로 본다(WD-1727). 관계 id 없는 관계 항목은 여기서 이름만 1차로 보고, (주어 타입, 관계, 목적어 타입) 조합은 노드
-   * 타입을 아는 ai-agent 가 본다(WD-1797).
+   * 묻지 않고 여기서 바로 본다(WD-1727). 관계 id 없는 관계 항목은 여기서 이름만 1차로 보고, (주어 타입, 관계, 목적어 타입) 조합은 노드 타입을 아는
+   * ai-agent 가 본다(WD-1797).
    */
   private Map<Long, String> blockedReasons(List<ReviewItemRecord> rows) {
     Map<Long, String> reasons = new HashMap<>();
@@ -584,8 +587,8 @@ public class ReviewItemService {
    * <p>타입 id 없이 저장된 엔티티 항목(옛 항목, 온톨로지에 없는 타입으로 등록된 항목)은 타입 이름이 지금 온톨로지에 정확히 있는지 본다 — 승인(ai-agent)과
    * 같은 기준이라 공백·대소문자를 보정하지 않는다. 타입 이름이 비면 판정하지 않는다(WD-1758).
    *
-   * <p>관계 id 없이 저장된 관계 항목(옛 항목)도 같은 기준으로 관계 이름을 본다(WD-1773). 관계 id 가 있으면 id 로만 본다. 이름 확인은
-   * 1차일 뿐이다 — 이름이 남아 있어도 타입 조합이 빠졌을 수 있어, 조합은 대상 확인에서 ai-agent 가 본다(WD-1797).
+   * <p>관계 id 없이 저장된 관계 항목(옛 항목)도 같은 기준으로 관계 이름을 본다(WD-1773). 관계 id 가 있으면 id 로만 본다. 이름 확인은 1차일 뿐이다 —
+   * 이름이 남아 있어도 타입 조합이 빠졌을 수 있어, 조합은 대상 확인에서 ai-agent 가 본다(WD-1797).
    */
   private String deletedDefinitionReason(
       ReviewItemRecord row,
@@ -929,8 +932,8 @@ public class ReviewItemService {
    * 승인 — item_type별 그래프 변경을 먼저 수행하고, 성공해야 status를 approved로 갱신한다(실패 시 롤백되어 pending 유지).
    *
    * <p>항목 행을 잠근 채(트랜잭션 끝까지) pending 확인 → 그래프 변경 → 상태 갱신을 한다(WD-428). 같은 항목의 승인·거부·정정이 동시에 들어오면 뒤
-   * 요청은 잠금에서 기다렸다가 approved 를 보고 409 「이미 처리된 항목」을 받는다 — 거부한 사람이 성공 안내를 받고도 그래프가 병합되거나, 병합·정정이 두 번
-   * 실행되던 문제를 막는다. 새 「처리 중」 상태를 두지 않은 이유: 그래프 변경 중 서버가 죽으면 그 상태로 갇힌다. 잠금은 트랜잭션과 함께 풀린다.
+   * 요청은 기다리지 않고 409 「처리 중인 항목」을 받는다({@link #lockPendingOrThrow}) — 거부한 사람이 성공 안내를 받고도 그래프가 병합되거나,
+   * 병합·정정이 두 번 실행되던 문제를 막는다. 새 「처리 중」 상태를 두지 않은 이유: 그래프 변경 중 서버가 죽으면 그 상태로 갇힌다. 잠금은 트랜잭션과 함께 풀린다.
    *
    * <p>이 트랜잭션은 ai-agent 를 부르는 동안 DB 연결을 쥐므로 {@link ReviewApprovalGate} 허가를 <b>트랜잭션을 열기 전에</b>
    * 받는다(WD-1888) — 안에서 기다리면 기다리는 승인도 연결을 쥐어 풀이 마른다. 같은 이유로 이 메서드를 트랜잭션 안에서 부르지 않는다. 자리가 없으면 429.
@@ -969,8 +972,7 @@ public class ReviewItemService {
   }
 
   private ReviewItemResponse doApprove(long id, String correctedValue, long userId) {
-    repo.lockForDecision(id);
-    ReviewItemRecord row = getPendingOrThrow(id);
+    ReviewItemRecord row = lockPendingOrThrow(id);
     JsonNode p = parse(row.payloadJson());
     // 네 타입 모두 datasetId가 필수다(사유는 requireDatasetId 문서 참고).
     requireDatasetId(row);
@@ -1084,13 +1086,12 @@ public class ReviewItemService {
   }
 
   /**
-   * 거부 — 그래프 변경 없이 status만 rejected로 갱신(속성은 값 없음 유지, 동의어는 별개 유지). 승인과 같은 행 잠금으로, 진행 중인 승인이 있으면 끝날
-   * 때까지 기다린 뒤 판정한다(WD-428).
+   * 거부 — 그래프 변경 없이 status만 rejected로 갱신(속성은 값 없음 유지, 동의어는 별개 유지). 승인과 같은 행 잠금이라, 진행 중인 승인이 있으면 기다리지
+   * 않고 409 「처리 중인 항목」이다(WD-428·WD-1888).
    */
   @Transactional
   public ReviewItemResponse reject(long id, long userId) {
-    repo.lockForDecision(id);
-    getPendingOrThrow(id);
+    lockPendingOrThrow(id);
     repo.updateStatus(id, "rejected", userId);
     return toResponse(repo.findById(id).orElseThrow());
   }
@@ -1099,9 +1100,9 @@ public class ReviewItemService {
    * 근거를 잃은 대기 항목 정리(WD-1764) — 문서를 다시 적재해 빠짐없이 성공한 뒤 ai-agent 가 부른다. {@code chunkIds} 는 그 적재가 시작할 때
    * 읽은 청크 id 전부다. 지금 청크와 다르거나 처리되지 않은 문서가 있으면 아무것도 지우지 않는다.
    *
-   * <p>한 트랜잭션에서 먼저 데이터셋 행을 잠그고(등록과 같은 순서 — 삭제와 교착하지 않게, WD-1819),
-   * <b>대기 항목 → 문서 상태 → 청크 id</b> 순서로 읽는다. 대기 항목을 먼저 읽어야, 그 뒤에 생긴 청크를 근거로 단 새 항목을 옛 청크
-   * 목록에 대어 「사라짐」으로 보고 지우는 일이 없다. 그사이 승인·거부된 항목은 {@code deletePending} 의 pending 조건이 남긴다.
+   * <p>한 트랜잭션에서 먼저 데이터셋 행을 잠그고(등록과 같은 순서 — 삭제와 교착하지 않게, WD-1819), <b>대기 항목 → 문서 상태 → 청크 id</b> 순서로
+   * 읽는다. 대기 항목을 먼저 읽어야, 그 뒤에 생긴 청크를 근거로 단 새 항목을 옛 청크 목록에 대어 「사라짐」으로 보고 지우는 일이 없다. 그사이 승인·거부된 항목은
+   * {@code deletePending} 의 pending 조건이 남긴다.
    */
   public LostEvidenceCleanupResponse cleanupLostEvidence(Long datasetId, List<Long> chunkIds) {
     if (datasetId == null || chunkIds == null) {
@@ -1192,6 +1193,19 @@ public class ReviewItemService {
     if (row.datasetId() == null) {
       throw new IllegalArgumentException("이 검수 항목에는 데이터셋 정보가 없어 승인할 수 없습니다.");
     }
+  }
+
+  /**
+   * 결정할 항목 행을 잠그고 pending 항목을 가져온다. 같은 항목의 다른 결정이 진행 중이면 기다리지 않고 409 다(WD-1888).
+   *
+   * <p>잠그지 못한 까닭은 항목을 읽은 뒤에 가른다 — 볼 수 없는 항목은 404, 그사이 결정이 끝난 항목은 「이미 처리된 항목」이어야 한다. 먼저 「처리 중」이라고
+   * 답하면 숨긴 항목이 있다는 것이 드러난다.
+   */
+  private ReviewItemRecord lockPendingOrThrow(long id) {
+    boolean locked = repo.tryLockForDecision(id);
+    ReviewItemRecord row = getPendingOrThrow(id);
+    if (!locked) throw new IllegalStateException(DECISION_IN_PROGRESS);
+    return row;
   }
 
   /**

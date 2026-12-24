@@ -161,6 +161,26 @@ describe('checkTargets 이미 합쳐진 이름(WD-1888)', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });
+
+  it('병합 표 읽기가 2초를 넘기면 기다리지 않고 다른 항목의 판정까지 돌려준다', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // 병합 표 질의만 끝나지 않는 그래프.
+      runMock.mockImplementation((cypher: string) =>
+        (cypher.includes('AS aliases') ? new Promise(() => {}) : Promise.resolve({ records: [] })));
+      const checking = checkTargets([item('slow', 'A', 'B'), { ref: 'other', datasetId: 5, keys: ['11:z'] }], resolve());
+      await vi.advanceTimersByTimeAsync(2_000);
+      const r = await checking;
+      expect(r.map((x) => [x.ref, x.missingKeys, x.missingNames])).toEqual([['slow', [], ['A', 'B']], ['other', ['11:z'], []]]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      // Neo4j 쪽 질의도 끊게 제한을 함께 보낸다.
+      expect(runMock.mock.calls.find(([c]) => c.includes('AS aliases'))?.[2]).toEqual({ timeout: 2_000 });
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('checkTargets 관계 조합(WD-1797)', () => {

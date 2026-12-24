@@ -19,7 +19,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -125,8 +124,8 @@ class ReviewItemApproveConcurrencyTest extends IntegrationTestBase {
   }
 
   @Test
-  @DisplayName("승인이 도는 중에 같은 항목을 거부하면 거부는 409 이고 승인만 남는다 (WD-428)")
-  void rejectDuringApproval_isRefused() throws Exception {
+  @DisplayName("승인이 도는 중에 같은 항목을 여럿이 거부하면 기다리지 않고 모두 409 이고, 다른 요청도 막히지 않는다 (WD-428·WD-1888)")
+  void rejectsDuringApproval_areRefusedAtOnce() throws Exception {
     long id = registerSynonym(0);
     CountDownLatch merging = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
@@ -134,17 +133,22 @@ class ReviewItemApproveConcurrencyTest extends IntegrationTestBase {
 
     Future<Integer> approve = requests.submit(() -> status(post(BASE + "/" + id + "/approve")));
     assertThat(merging.await(10, TimeUnit.SECONDS)).isTrue();
-    Future<Integer> reject = requests.submit(() -> status(post(BASE + "/" + id + "/reject")));
-    // 거부는 행 잠금에서 기다린다 — 승인이 끝나기 전에는 답이 없다.
     try {
-      reject.get(1, TimeUnit.SECONDS);
-      throw new AssertionError("승인이 끝나기 전에 거부가 답했다");
-    } catch (TimeoutException expected) {
+      // 거부가 행 잠금에서 기다리면 시험 풀의 남은 연결 하나를 쥐어, 뒤 거부와 목록 조회까지 답이 없다.
+      List<Future<Integer>> rejects = new ArrayList<>();
+      for (int i = 0; i < 5; i++) {
+        rejects.add(requests.submit(() -> status(post(BASE + "/" + id + "/reject"))));
+      }
+      for (Future<Integer> reject : rejects) {
+        assertThat(reject.get(5, TimeUnit.SECONDS)).isEqualTo(409);
+      }
+      assertThat(requests.submit(() -> status(get(BASE))).get(5, TimeUnit.SECONDS)).isEqualTo(200);
+      assertThat(statusOf(id)).isEqualTo("pending");
+    } finally {
       release.countDown();
     }
 
     assertThat(approve.get(10, TimeUnit.SECONDS)).isEqualTo(200);
-    assertThat(reject.get(10, TimeUnit.SECONDS)).isEqualTo(409);
     assertThat(statusOf(id)).isEqualTo("approved");
   }
 

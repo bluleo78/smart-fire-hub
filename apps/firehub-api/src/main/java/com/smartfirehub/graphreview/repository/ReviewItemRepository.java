@@ -103,9 +103,15 @@ public interface ReviewItemRepository {
   void updateStatus(long id, String status, long decidedBy);
 
   /**
-   * 검수 결정(승인·거부) 동안 항목 행을 잠근다(SELECT … FOR UPDATE, WD-428). 호출하는 쪽 트랜잭션이 끝날 때까지 같은 항목의 다른 결정은 이 줄에서
-   * 기다렸다가, 앞 결정이 커밋된 뒤 상태를 다시 읽어 409 로 막힌다. 예전에는 pending 확인과 상태 갱신 사이에 잠금이 없어, 승인이 그래프를 바꾸는 수백 ms
-   * 사이에 들어온 거부도 pending 으로 보고 「거부했습니다」를 돌려준 뒤 승인이 approved 로 덮어썼다.
+   * 검수 결정(승인·거부) 동안 항목 행을 잠근다(SELECT … FOR UPDATE SKIP LOCKED, WD-428). 잠금은 호출하는 쪽 트랜잭션이 끝날 때 풀린다.
+   * 예전에는 pending 확인과 상태 갱신 사이에 잠금이 없어, 승인이 그래프를 바꾸는 수백 ms 사이에 들어온 거부도 pending 으로 보고 「거부했습니다」를 돌려준 뒤
+   * 승인이 approved 로 덮어썼다.
+   *
+   * <p>다른 결정이 잠그고 있으면 기다리지 않는다(WD-1888) — 기다리는 동안 DB 연결과 승인 자리를 쥐어, 같은 항목에 요청이 몰리면 다른 항목의 승인과 다른
+   * 화면까지 멈췄다. NOWAIT 대신 SKIP LOCKED 를 쓰는 이유: 실패가 오류가 아니라 0행이라 PG 트랜잭션이 중단되지 않아, 이어서 항목을 볼 수 있는지·이미
+   * 처리됐는지 읽을 수 있다.
+   *
+   * @return 잠갔으면 true. 다른 트랜잭션이 잠그고 있거나 그런 항목이 없으면 false
    */
-  void lockForDecision(long id);
+  boolean tryLockForDecision(long id);
 }

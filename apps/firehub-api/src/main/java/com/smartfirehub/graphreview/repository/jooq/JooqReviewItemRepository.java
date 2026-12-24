@@ -248,7 +248,7 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   @Override
   public void updateStatus(long id, String status, long decidedBy) {
     // pending 일 때만 바꾼다 — 조건 없이 쓰면 동시에 들어온 승인·거부가 서로의 결정을 덮어썼다(WD-428).
-    // 정상 경로는 lockForDecision 으로 이미 직렬화돼 1행이다. 0행이면 다른 요청이 먼저 처리한 것이다.
+    // 정상 경로는 tryLockForDecision 으로 이미 직렬화돼 1행이다. 0행이면 다른 요청이 먼저 처리한 것이다.
     int updated =
         dsl.update(T)
             .set(STATUS, status)
@@ -263,8 +263,8 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   }
 
   @Override
-  public void lockForDecision(long id) {
-    dsl.select(ID).from(T).where(ID.eq(id)).forUpdate().fetch();
+  public boolean tryLockForDecision(long id) {
+    return dsl.select(ID).from(T).where(ID.eq(id)).forUpdate().skipLocked().fetchOne() != null;
   }
 
   private ReviewItemRecord toRecord(org.jooq.Record r) {
