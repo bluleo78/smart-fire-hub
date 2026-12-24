@@ -5,7 +5,6 @@ import {
   BarChart2,
   ChevronLeft,
   ChevronRight,
-  Copy,
   Database,
   FileCode,
   Pencil,
@@ -58,6 +57,7 @@ import {
 } from '../../hooks/queries/useDatasets';
 import { useDataStoreFeatures } from '../../hooks/queries/useDataStoreCapabilities';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
+import { useGuardedNavigate } from '../../hooks/useGuardedNavigate';
 import { useHorizontalOverflow } from '../../hooks/useHorizontalOverflow';
 import { useImeSafeEnter } from '../../hooks/useImeSafeEnter';
 import { keepOpenOnImeEscape } from '../../hooks/useOverlayEscape';
@@ -68,6 +68,7 @@ import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { parseRouteId } from '../../lib/route-id';
 import { scrollIntoViewNearest } from '../../lib/scroll-into-view-nearest';
 import { resolveTabParam } from '../../lib/tab-param';
+import type { DatasetDetailResponse } from '../../types/dataset';
 import { previewQuery } from '../analytics/components/schema-explorer-utils';
 import { ChangeSecurityLevelDialog } from './components/ChangeSecurityLevelDialog';
 import { CloneDatasetDialog } from './components/CloneDatasetDialog';
@@ -91,6 +92,8 @@ const TAG_NAME_MAX_LENGTH = 50;
 const STATUS_NOTE_MAX_LENGTH = 500;
 /** 「이미 복제되었습니다」 안내 토스트 id (WD-1802) — 같은 id 로 다시 띄워 겹치지 않게 하고, 데이터셋이 바뀌면 이 id 로 치운다 */
 const CLONE_NOTICE_TOAST_ID = 'dataset-detail-cloned-notice';
+/** 떠난 뒤 띄우는 복제본 바로가기 토스트 id (WD-1862) — 그 복제본 화면에 오면 이 id 로 치운다 */
+const clonedShortcutToastId = (datasetId: number) => `dataset-cloned-${datasetId}`;
 // 서버(DatasetController.validateTagName)와 같은 허용 문자 — 한글·영문·숫자·밑줄·하이픈 (WD-145)
 const TAG_NAME_PATTERN = /^[a-zA-Z0-9가-힣_-]+$/;
 const TAG_NAME_HINT = '한글·영문·숫자·밑줄(_)·하이픈(-), 50자 이하';
@@ -215,6 +218,40 @@ export default function DatasetDetailPage() {
   const handleLeave = useCallback(() => {
     clonedPathRef.current = null;
   }, []);
+  const guardedNavigate = useGuardedNavigate();
+  // 제출한 화면을 아직 보고 있을 때만 복제본으로 옮긴다(판정은 데이터셋별로 새로 만드는 복제 창이 한다).
+  // 떠났으면 화면은 그대로 두고 바로가기만 띄운다 (WD-1862)
+  const handleCloned = (clone: DatasetDetailResponse, stillViewing: boolean) => {
+    const clonePath = `/data/datasets/${clone.id}`;
+    if (stillViewing) {
+      toast.success('데이터셋이 복제되었습니다.');
+      goToClone(clonePath);
+      return;
+    }
+    const message = `'${clone.name}' 데이터셋이 복제되었습니다.`;
+    // 응답보다 먼저 목록에서 복제본을 열었으면 바로가기가 할 일이 없다
+    if (window.location.pathname === clonePath) {
+      toast.success(message);
+      return;
+    }
+    // 닫을 때까지 둔다 — 시간 제한은 이탈 확인 창이 열린 동안에도 흘러 「취소」 뒤 바로가기가 사라진다
+    toast.success(message, {
+      id: clonedShortcutToastId(clone.id),
+      duration: Infinity,
+      closeButton: true,
+      action: {
+        label: '복제본 보기',
+        onClick: (event) => {
+          // 지금 화면의 미저장 편집을 먼저 확인한다 — 확인 창이 떴으면 「취소」해도 바로가기가 남게 토스트를 닫지 않는다
+          if (!guardedNavigate(clonePath)) event.preventDefault();
+        },
+      },
+    });
+  };
+  // 복제본 화면에 왔으면(바로가기·「이탈」·목록 어느 길이든) 그 바로가기는 할 일이 끝났다 (WD-1862)
+  useEffect(() => {
+    toast.dismiss(clonedShortcutToastId(datasetId));
+  }, [datasetId]);
   // 이 화면은 데이터셋이 바뀌어도 언마운트되지 않으므로 id 가 바뀔 때도 옛 복제 안내를 치운다 (WD-1802)
   useEffect(
     () => () => {
@@ -282,7 +319,6 @@ export default function DatasetDetailPage() {
   const [statusNote, setStatusNote] = useState('');
   // 입력 칸 maxLength 는 붙여 넣기·타이핑만 막는다 — 상한 이전에 저장된 긴 노트를 불러온 경우를 따로 본다(WD-381)
   const statusNoteTooLong = statusNote.length > STATUS_NOTE_MAX_LENGTH;
-  const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
   // 보안 등급 변경(✎)은 dataset:classify 보유자에게만(스펙 §5-2). 최종 판정은 서버.
   // 복제·태그 추가/제거·상태 변경은 서버가 dataset:write 로 막는다 — 없으면 진입점을 숨긴다(WD-139). 즐겨찾기는 dataset:read 라 그대로 둔다.
   const { canClassify, canWriteDataset } = useDatasetPermissions();
@@ -629,10 +665,7 @@ export default function DatasetDetailPage() {
               )}
               {/* Clone button — 복제는 새 데이터셋을 만드는 쓰기(dataset:write)라 권한이 있을 때만 (WD-139) */}
               {canWriteDataset && (
-                <Button variant="outline" size="sm" className="gap-1 text-xs" onClick={() => setCloneDialogOpen(true)}>
-                  <Copy className="h-3 w-3" />
-                  복제
-                </Button>
+                <CloneDatasetDialog key={dataset.id} dataset={dataset} onCloned={handleCloned} />
               )}
               {/* 상태 변경 — 서버(PUT /status)는 역할이 아니라 dataset:write 만 요구하므로 그 권한으로만 보인다 (WD-139, WD-121 권한 기반과 같은 규칙) */}
               {canWriteDataset && (
@@ -873,7 +906,9 @@ export default function DatasetDetailPage() {
         {/* 탭 본문은 TabsContent 로 그린다(WD-514) — Radix 가 role=tabpanel·id·aria-labelledby 를 달아 각 탭의 aria-controls 가
             실제 패널을 가리키게 한다. 비활성 탭은 Radix 기본대로 언마운트되어 이전 조건부 렌더(미저장 경고 #502·#635 전제)와 같다. */}
         <TabsContent value="info" className="mt-6">
+          {/* 데이터셋이 바뀌면 새로 마운트한다 — 앞 데이터셋의 수정 상태가 이어지지 않게 (WD-1862) */}
           <DatasetInfoTab
+            key={datasetId}
             dataset={dataset}
             categories={categories}
             datasetId={datasetId}
@@ -914,14 +949,6 @@ export default function DatasetDetailPage() {
           <DatasetObjectsTab datasetId={dataset.id} exportAllowed={dataset.exportAllowed === true} />
         </TabsContent>
       </Tabs>
-
-      {/* Clone Dataset Dialog — 열림 상태는 권한으로 가려진 「복제」 버튼에서만 바뀐다 */}
-      <CloneDatasetDialog
-        open={cloneDialogOpen}
-        onOpenChange={setCloneDialogOpen}
-        dataset={dataset}
-        onCloned={(clonedId) => goToClone(`/data/datasets/${clonedId}`)}
-      />
 
       {/* 보안 등급 변경 다이얼로그(dataset:classify 보유자만 마운트) — 등급이 바뀌면 key 로 새로 마운트해 초기 선택을 현재 등급에 맞춘다 */}
       {dataset.securityLevel && canClassify && (
