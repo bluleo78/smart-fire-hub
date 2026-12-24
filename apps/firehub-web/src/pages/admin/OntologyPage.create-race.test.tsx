@@ -181,8 +181,8 @@ describe('생성 POST 진행 중 같은 종류 폼을 다시 열면 앞 응답�
 
 // WD-1861: 화면을 떠나면 창은 닫히지 않은 채 언마운트된다 — 늦은 실패를 보이지 않는 칸에 쓰지 않고 토스트로 알린다.
 describe('새 온톨로지 만드는 중 화면 떠나기 (WD-1861)', () => {
-  it('떠난 뒤 온 409 실패를 토스트로 알린다', async () => {
-    const message = '이미 있는 도메인입니다.';
+  /** 「화재」를 만드는 요청을 붙잡아 둔 채 화면을 떠난다 — 돌려준 release 가 늦은 응답(body·status)을 흘려보낸다. */
+  async function createThenLeave(body: number | object, status: number) {
     const gate = createGate();
     let received = 0;
     const { user } = renderScreen(
@@ -196,7 +196,7 @@ describe('새 온톨로지 만드는 중 화면 떠나기 (WD-1861)', () => {
           http.post(`${API}/ontologies`, async () => {
             received += 1;
             await gate.promise;
-            return HttpResponse.json({ status: 409, error: 'Conflict', message }, { status: 409 });
+            return HttpResponse.json(body, { status });
           }),
         ],
       },
@@ -206,9 +206,22 @@ describe('새 온톨로지 만드는 중 화면 떠나기 (WD-1861)', () => {
     await waitFor(() => expect(received).toBe(1));
     leaveTo('/elsewhere');
     expect(await screen.findByText('다른 화면')).toBeInTheDocument();
+    return gate.release;
+  }
 
-    gate.release();
+  it('떠난 뒤 온 409 실패를 이름·사유와 함께 토스트로 알린다', async () => {
+    const release = await createThenLeave({ status: 409, error: 'Conflict', message: '이미 있는 도메인입니다.' }, 409);
 
-    expect(await screen.findByText(message)).toBeInTheDocument();
+    release();
+
+    expect(await screen.findByText('온톨로지 「화재」 생성에 실패했습니다 — 사유: 이미 있는 도메인입니다.')).toBeInTheDocument();
+  });
+
+  it('떠난 뒤 온 성공을 이름과 함께 토스트로 알린다 (WD-1889)', async () => {
+    const release = await createThenLeave(5, 201);
+
+    release();
+
+    expect(await screen.findByText('온톨로지 「화재」를 만들었습니다.')).toBeInTheDocument();
   });
 });

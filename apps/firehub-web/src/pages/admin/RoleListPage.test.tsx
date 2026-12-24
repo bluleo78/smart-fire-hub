@@ -11,6 +11,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { iGa } from '@/lib/utils';
 import { leaveTo } from '@/test/leaveTo';
 import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
 import { renderScreen } from '@/test/renderScreen';
@@ -480,6 +481,9 @@ describe('역할 목록 — 새 역할 대화상자', () => {
   const DESCRIPTION_LIMIT_MESSAGE = '설명은 255자 이내여야 합니다';
   const DUPLICATE_ROLE_MESSAGE = '이미 존재하는 역할 이름입니다: ADMIN';
   const DUPLICATE_ROLE_BODY = roleErrorBody(400, DUPLICATE_ROLE_MESSAGE);
+  /** 창을 닫거나 떠난 뒤의 알림 — 만들던 이름을 함께 담는다(WD-1889) */
+  const LATE_SUCCESS = `역할 "NEW_ROLE"${iGa('NEW_ROLE')} 생성되었습니다.`;
+  const LATE_FAILURE = `역할 "ADMIN" 생성에 실패했습니다 — 사유: ${DUPLICATE_ROLE_MESSAGE}`;
 
   /** 새 역할 대화상자를 열어 이름·설명을 채운 뒤 「만들기」 직전 상태까지 만든다. */
   async function openNewRoleWith(view: ReturnType<typeof renderList>, name: string, description: string) {
@@ -791,7 +795,7 @@ describe('역할 목록 — 새 역할 대화상자', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     // 닫은 뒤에 응답을 풀어 늦게 온 400 이 catch 까지 처리되게 한다 — 실패는 토스트로 알린다
     gate.release();
-    await toast(DUPLICATE_ROLE_MESSAGE);
+    await toast(LATE_FAILURE);
 
     await view.user.click(screen.getByRole('button', { name: '새 역할' }));
     const reopened = await screen.findByRole('dialog');
@@ -825,7 +829,7 @@ describe('역할 목록 — 새 역할 대화상자', () => {
     const before = view.listServer.gets.count;
     gate.release();
 
-    await toast('역할이 생성되었습니다.');
+    await toast(LATE_SUCCESS);
     await waitFor(() => expect(view.listServer.gets.count).toBeGreaterThan(before));
     expect(reopened).toBeVisible();
     expect(reopenedName).toHaveValue('OTHER_ROLE');
@@ -851,7 +855,7 @@ describe('역할 목록 — 새 역할 대화상자', () => {
     await view.user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     gate.release();
-    await toast('역할이 생성되었습니다.');
+    await toast(LATE_SUCCESS);
 
     await view.user.click(screen.getByRole('button', { name: '새 역할' }));
     const reopened = await screen.findByRole('dialog');
@@ -877,7 +881,7 @@ describe('역할 목록 — 새 역할 대화상자', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     gate.release();
 
-    const shown = await toast(DUPLICATE_ROLE_MESSAGE);
+    const shown = await toast(LATE_FAILURE);
     expect(shown.closest('[data-sonner-toast]')).not.toBeNull();
     await view.user.click(screen.getByRole('button', { name: '새 역할' }));
     const reopened = await screen.findByRole('dialog');
@@ -885,8 +889,37 @@ describe('역할 목록 — 새 역할 대화상자', () => {
     expect(within(reopened).getByRole('textbox', { name: /^역할 이름/ })).not.toHaveAttribute('aria-invalid', 'true');
   });
 
-  // WD-1861: 화면을 떠나면 창은 닫히지 않은 채 언마운트된다 — 늦은 실패를 보이지 않는 칸에 쓰지 않고 토스트로 알린다.
-  it('새 역할 요청 중 화면을 떠난 뒤 늦게 온 400 실패는 오류 토스트로 알린다 (WD-1861)', async () => {
+  it('새 역할 요청 중 닫고 다시 열어 입력 중일 때 늦게 온 400 은 보낸 이름으로 알리고 입력값을 건드리지 않는다 (WD-1889)', async () => {
+    const gate = createGate();
+    let received = 0;
+    const view = renderList({
+      handlers: [
+        http.post(`${API}/roles`, async () => {
+          received += 1;
+          await gate.promise;
+          return HttpResponse.json(DUPLICATE_ROLE_BODY, { status: 400 });
+        }),
+      ],
+    });
+    await submitNewRole(view, 'ADMIN');
+    await waitFor(() => expect(received).toBe(1));
+    await view.user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await view.user.click(screen.getByRole('button', { name: '새 역할' }));
+    const reopened = await screen.findByRole('dialog');
+    const reopenedName = within(reopened).getByRole('textbox', { name: /^역할 이름/ });
+    await view.user.clear(reopenedName);
+    await view.user.paste('OTHER_ROLE');
+    gate.release();
+
+    await toast(LATE_FAILURE);
+    expect(reopenedName).toHaveValue('OTHER_ROLE');
+    expect(within(reopened).queryAllByRole('alert')).toHaveLength(0);
+    expect(reopenedName).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  /** 「만들기」를 누른 뒤 응답 전에 다른 화면으로 떠난다 — 돌려주는 release 를 부르면 그제야 respond 의 응답이 온다. */
+  async function submitThenLeave(name: string, respond: () => Response) {
     const gate = createGate();
     let received = 0;
     const listServer = createRoleListServer();
@@ -901,20 +934,34 @@ describe('역할 목록 — 새 역할 대화상자', () => {
           http.post(`${API}/roles`, async () => {
             received += 1;
             await gate.promise;
-            return HttpResponse.json(DUPLICATE_ROLE_BODY, { status: 400 });
+            return respond();
           }),
           ...listServer.handlers,
           permissionsHandler(),
         ],
       },
     );
-    await submitNewRole({ ...view, listServer }, 'ADMIN');
+    await submitNewRole({ ...view, listServer }, name);
     await waitFor(() => expect(received).toBe(1));
     leaveTo('/elsewhere');
     expect(await screen.findByText('다른 화면')).toBeInTheDocument();
-    gate.release();
+    return gate.release;
+  }
 
-    const shown = await toast(DUPLICATE_ROLE_MESSAGE);
+  // WD-1861: 화면을 떠나면 창은 닫히지 않은 채 언마운트된다 — 늦은 실패를 보이지 않는 칸에 쓰지 않고 토스트로 알린다.
+  it('새 역할 요청 중 화면을 떠난 뒤 늦게 온 400 실패는 오류 토스트로 알린다 (WD-1861)', async () => {
+    const release = await submitThenLeave('ADMIN', () => HttpResponse.json(DUPLICATE_ROLE_BODY, { status: 400 }));
+    release();
+
+    const shown = await toast(LATE_FAILURE);
+    expect(shown.closest('[data-sonner-toast]')).not.toBeNull();
+  });
+
+  it('새 역할 요청 중 화면을 떠난 뒤 늦게 온 성공은 이름과 함께 알린다 (WD-1889)', async () => {
+    const release = await submitThenLeave('NEW_ROLE', () => HttpResponse.json({ id: 99, name: 'NEW_ROLE' }, { status: 201 }));
+    release();
+
+    const shown = await toast(LATE_SUCCESS);
     expect(shown.closest('[data-sonner-toast]')).not.toBeNull();
   });
 

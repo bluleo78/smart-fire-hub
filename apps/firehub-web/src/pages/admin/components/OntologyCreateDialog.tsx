@@ -16,7 +16,7 @@ import { useCreateOntology } from '@/hooks/queries/useOntology';
 import { useCloseGeneration } from '@/hooks/useCloseGeneration';
 import { isImeComposing } from '@/hooks/useOverlayEscape';
 import { useSubmitGuard } from '@/hooks/useSubmitGuard';
-import { extractApiError, handleApiError } from '@/lib/api-error';
+import { extractApiError, handleLateApiError } from '@/lib/api-error';
 import { ONTOLOGY_NAME_MAX_LENGTH, validateDomain } from '@/lib/ontology-validation';
 import { eulReul } from '@/lib/utils';
 
@@ -67,20 +67,20 @@ export default function OntologyCreateDialog({ open, onOpenChange, onCreated }: 
     try {
       // 항상 draft로 만든다 — 사람이 내용을 채우고 활성화하기 전까지 바인딩·적재에서 격리된다.
       const id = await createOntology.mutateAsync({ domain: trimmed, entities: [], relations: [], status: 'draft' });
-      // 늦은 성공 + 다시 열려 있음(WD-819): 다른 값을 입력 중일 수 있어 입력·열림·이동은 건드리지 않고 성공만 알린다.
-      // (다시 열지 않았다면 아래 평소 경로 — 이미 닫혀 있어 onOpenChange(false) 는 무해.) 목록 갱신은 useCreateOntology 의 invalidate 가 한다.
-      if (isReopened()) {
-        toast.success(`온톨로지 「${trimmed}」${eulReul(trimmed)} 만들었습니다.`);
-        return;
-      }
+      // 늦은 성공(창을 닫았거나 화면을 떠남)은 눈앞에 결과가 없으므로 만든 이름을 알린다(WD-1889). 목록 갱신은 useCreateOntology 의 invalidate 가 한다.
+      if (isStale()) toast.success(`온톨로지 「${trimmed}」${eulReul(trimmed)} 만들었습니다.`);
+      // 다시 열려 있으면(WD-819) 다른 값을 입력 중일 수 있어 입력·열림·이동은 건드리지 않는다.
+      // (다시 열지 않았다면 아래 평소 경로 — 이미 닫혀 있어 onOpenChange(false) 는 무해.)
+      if (isReopened()) return;
       setDomain('');
       onOpenChange(false);
       onCreated(id);
     } catch (err) {
       // 도메인 중복(409)은 다이얼로그를 닫지 않고 필드 옆에 보여준다 — 이름을 고쳐 재시도해야 하기 때문.
-      // 요청 중에 닫혔다면 칸 오류·포커스 대신 토스트로 알린다 — 다시 열었을 때 묵은 오류가 보이지 않게(WD-819)
+      // 요청 중에 닫혔다면 칸 오류·포커스 대신 토스트로 알린다 — 다시 열었을 때 묵은 오류가 보이지 않게(WD-819).
+      // 어느 온톨로지인지 알 수 있게 보낸 이름을 넣는다(WD-1889)
       if (isStale()) {
-        handleApiError(err, '온톨로지 생성에 실패했습니다.');
+        handleLateApiError(err, `온톨로지 「${trimmed}」 생성에 실패했습니다`);
         return;
       }
       setError(extractApiError(err, '온톨로지 생성에 실패했습니다.'));

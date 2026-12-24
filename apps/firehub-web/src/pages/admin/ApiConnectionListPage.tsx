@@ -37,11 +37,10 @@ import {
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
 import {
-  extractApiError,
   handleApiError,
+  handleLateApiError,
   isForbiddenError,
   isRetryableLoadError,
-  isUserSwitchedError,
   listLoadErrorProps,
 } from '@/lib/api-error';
 import { useE2ERenderCount } from '@/lib/e2e-render-count';
@@ -566,10 +565,9 @@ export default function ApiConnectionListPage() {
       // 닫힌 창의 늦은 실패는 지금 창의 진행 상태를 풀지 않는다.
       if (!request.isStale()) flushSync(() => setCreating(false));
       if (showServerFieldErrors(error, request)) return;
-      // (WD-1795) 닫힌 창의 실패에는 이름과 사유를 함께 알린다. 사용자 바뀜은 handleApiError 처럼 알리지 않는다(화면이 곧 다시 열린다)
-      if (request.isStale() && !isUserSwitchedError(error)) {
-        const reason = extractApiError(error, '');
-        toast.error(`"${data.name}" 연결 생성에 실패했습니다${reason ? ` — 사유: ${reason}` : '.'}`);
+      // (WD-1795) 닫힌 창의 실패에는 이름과 사유를 함께 알린다(문구·사용자 바뀜 처리는 handleLateApiError, WD-1889)
+      if (request.isStale()) {
+        handleLateApiError(error, `"${data.name}" 연결 생성에 실패했습니다`);
         return;
       }
       handleApiError(error, 'API 연결 생성에 실패했습니다.');

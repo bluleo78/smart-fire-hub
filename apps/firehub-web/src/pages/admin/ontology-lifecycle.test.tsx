@@ -90,6 +90,9 @@ describe('온톨로지 — 선택·생성', () => {
     // status 가 draft 가 아니면 사람 검토 없이 운영에 들어간다
     await waitFor(() => expect(post.requests).toHaveLength(1));
     expect(post.requests[0]).toEqual({ domain: '신규 도메인', status: 'draft', entities: [], relations: [] });
+    // 창을 연 채 성공하면 알림은 없다(WD-1889) — 늦은 성공만 알린다. 창이 닫힌 것이 응답 처리가 끝난 신호다
+    await waitFor(() => expect(screen.queryByTestId('ontology-create-dialog')).not.toBeInTheDocument());
+    expect(screen.queryByText(/만들었습니다/)).not.toBeInTheDocument();
   });
 
   it('도메인은 필수 표시가 있고 비운 채 만들면 요청 없이 오류가 칸에 이어진다(WD-817·WD-818)', async () => {
@@ -129,6 +132,8 @@ describe('온톨로지 — 선택·생성', () => {
 
 describe('온톨로지 — 새 온톨로지 대화상자 입력 가드(WD-819)', () => {
   const DUPLICATE = { message: '이미 존재하는 도메인입니다.' };
+  /** 닫힌 뒤 온 409 의 알림 — 만들던 이름과 서버 사유를 함께 담는다(WD-1889) */
+  const LATE_FAILURE = `온톨로지 「화재」 생성에 실패했습니다 — 사유: ${DUPLICATE.message}`;
 
   /** 도메인 오류가 없는 상태 — 알림도 오류 문구도 없고 칸이 aria-invalid 가 아니다 */
   function expectNoDomainError(scope: HTMLElement, text?: string) {
@@ -215,7 +220,7 @@ describe('온톨로지 — 새 온톨로지 대화상자 입력 가드(WD-819)',
     await waitFor(() => expect(screen.queryByTestId('ontology-create-dialog')).not.toBeInTheDocument());
     gate.release();
     // 늦은 409 는 오류 토스트로 알린다 — 응답 처리가 끝난 신호
-    expect(await screen.findByText(DUPLICATE.message)).toBeInTheDocument();
+    expect(await screen.findByText(LATE_FAILURE)).toBeInTheDocument();
     const { dialog: reopened } = await openCreate(user);
     // 칸 오류(알림·aria-invalid)는 없다 — 토스트 문구는 화면에 남아 있으므로 칸 기준으로만 본다
     expectNoDomainError(reopened);
@@ -257,6 +262,7 @@ describe('온톨로지 — 새 온톨로지 대화상자 입력 가드(WD-819)',
     expect(selector).toHaveTextContent('화재조사 보고서');
     gate.release();
     await waitFor(() => expect(selector).toHaveTextContent('건축물 대장'));
+    expect(await screen.findByText('온톨로지 「건축물 대장」을 만들었습니다.')).toBeInTheDocument();
     const { input: next } = await openCreate(user);
     expect(next).toHaveValue('');
   });
@@ -272,10 +278,29 @@ describe('온톨로지 — 새 온톨로지 대화상자 입력 가드(WD-819)',
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByTestId('ontology-create-dialog')).not.toBeInTheDocument());
     gate.release();
-    expect(await screen.findByText(DUPLICATE.message)).toBeInTheDocument();
+    expect(await screen.findByText(LATE_FAILURE)).toBeInTheDocument();
     const { dialog: reopened } = await openCreate(user);
     expectNoDomainError(reopened);
     expect(within(reopened).queryByText(DUPLICATE.message)).not.toBeInTheDocument();
+  });
+
+  it('요청 중 닫고 다시 열어 입력 중일 때 늦게 온 409 는 보낸 이름으로 알리고 입력값을 건드리지 않는다(WD-1889)', async () => {
+    const gate = createGate();
+    const post = captureOntologyWrite('post', '/api/v1/ontologies', { status: 409, body: DUPLICATE, gate: gate.promise });
+    const { user } = renderOntology('model', { handlers: [post.handler, ...lifecycleHandlers()] });
+    const { dialog, input } = await openCreate(user);
+    await user.type(input, '화재');
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+    await waitFor(() => expect(post.requests).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('ontology-create-dialog')).not.toBeInTheDocument());
+    const { dialog: reopened, input: reopenedInput } = await openCreate(user);
+    await user.clear(reopenedInput);
+    await user.type(reopenedInput, '다른값');
+    gate.release();
+    expect(await screen.findByText(LATE_FAILURE)).toBeInTheDocument();
+    expect(reopenedInput).toHaveValue('다른값');
+    expectNoDomainError(reopened);
   });
 });
 

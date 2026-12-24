@@ -9,6 +9,7 @@ import {
   extractApiErrorAsync,
   GRAPH_READ_RESTRICTED_MESSAGE,
   handleApiError,
+  handleLateApiError,
   isBadCredentialsError,
   isClientError,
   isDuplicateName,
@@ -389,5 +390,25 @@ describe('extractApiError 사용자 바뀜 (WD-1142)', () => {
 
   it('extractApiErrorAsync 도 같은 안내를 돌려준다', async () => {
     expect(await extractApiErrorAsync(new UserSwitchedError(), '실패')).toBe('다른 사용자로 로그인되어 화면을 다시 엽니다.');
+  });
+});
+
+describe('handleLateApiError (WD-1889)', () => {
+  const FAILURE = '역할 "A" 생성에 실패했습니다';
+  beforeEach(() => vi.mocked(toast.error).mockClear());
+
+  it('서버 사유가 있으면 대상과 함께 사유를 알린다', () => {
+    handleLateApiError(axiosErrorWithStatus(409, { status: 409, message: '이미 있습니다.' }), FAILURE);
+    expect(toast.error).toHaveBeenCalledWith('역할 "A" 생성에 실패했습니다 — 사유: 이미 있습니다.');
+  });
+
+  it('사유를 얻을 수 없는 본문 없는 500 은 「사유:」 없이 마침표로 끝낸다', () => {
+    handleLateApiError(axiosErrorWithStatus(500, ''), FAILURE);
+    expect(toast.error).toHaveBeenCalledWith('역할 "A" 생성에 실패했습니다.');
+  });
+
+  it('다른 사용자로 바뀐 오류는 알리지 않는다', () => {
+    handleLateApiError(new UserSwitchedError(), FAILURE);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });
