@@ -382,7 +382,7 @@ export function registerGraphragTools(
       // 지우기 직전에는 심장박동을 새로 보내 임대를 확인한다.
       beforeDelete: () => lease.confirm(),
       progressed: (rows) => lease.progressed(rows),
-    });
+    }, lease.graphOntologyIds);
     const summary = await projectTableDataset(
       {
         ...deps,
@@ -509,7 +509,7 @@ export function registerGraphragTools(
         // WD-1833: 자동 반영과의 관계.
         + '활성 매핑이면 표가 바뀔 때 자동으로 반영되고 사라진 행의 노드도 정리되므로 보통 다시 부를 필요 없다. status 가 already_running 이면 이번 호출은 투영하지 않은 것이다 — 다시 부르지 말고 자동 반영이 진행 중이라고 알린다. '
         // WD-1832: 사라진 것 정리 결과를 사용자에게 어떻게 알릴지.
-        + '지금 연결된 온톨로지 안에서, 이번에 나오지 않은 이 데이터셋의 노드·관계는 정리한다(다른 출처가 있으면 출처만 뺀다). cleanup.nodesKept 는 다른 출처의 관계가 붙어 있어 지우지 않고 그대로 둔 노드 수이니 0 보다 크면 알린다. '
+        + '지금 연결된 온톨로지 안에서, 이번에 나오지 않은 이 데이터셋의 노드·관계는 정리한다(다른 출처가 있으면 출처만 뺀다). 예전에 연결했던 온톨로지에 남은 이 데이터셋의 노드·관계도 같은 방식으로 정리하며 그 수는 cleanup 에 합쳐진다. cleanup.nodesKept 는 다른 출처의 관계가 붙어 있어 지우지 않고 그대로 둔 노드 수이니 0 보다 크면 알린다. '
         + 'cleanup.propertiesCleared 는 비운 칸, 매핑에서 뺀 속성, 지식 모델에서 이름을 바꾸거나 뺀 속성의 옛 값을 지운 수다. cleanup.skipped 가 있으면 투영하는 동안 표(rows_changed)·매핑(mapping_changed)·온톨로지(ontology_changed)가 바뀌어 다시 반영해야 하는 것이다(정리는 하지 않았고, 지울 것이 없었을 수도 있다). cleanup.mergeSkipped 는 정리하는 동안 다른 이름이 합쳐져 건너뛴 노드·관계와 속성을 비울 노드 수다. 둘 중 하나라도 있으면 자동 반영이 이어서 정리한다고 알린다(다시 부르지 않는다). '
         + 'cleanup.failed 면 정리를 마치지 못했다고 알린다 — 일부는 이미 지워졌을 수 있고 이때의 정리 수 0 은 실제 값이 아니니 '
         + '「하나도 지우지 않았다」고 말하지 않는다. 자동 반영이 다시 시도해 이어 정리한다.',

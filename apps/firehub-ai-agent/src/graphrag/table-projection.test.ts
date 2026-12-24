@@ -686,3 +686,115 @@ describe('projectTableDataset 비운 칸의 옛 값 지우기(WD-1833)', () => {
     expect(summary.cleanup).toEqual({ ...CLEARED, mergeSkipped: 3 });
   });
 });
+
+// 연결을 바꾸기 전 온톨로지(WD-1880): 이 데이터셋의 것을 「이번에 쓴 것 없음」으로 정리하되 지금 온톨로지와 같은 보호를 거친다.
+describe('projectTableDataset 앞 온톨로지 정리(WD-1880)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const NO_COUNTS = { nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 };
+  const COUNTS: CleanupCounts = { nodesDeleted: 1, nodesDetached: 2, nodesKept: 5, edgesDeleted: 3, edgesDetached: 4 };
+  const NOTHING: StaleItems = { nodes: [], edges: [], properties: [] };
+  const OLD: StaleItems = { nodes: [{ key: '1:zztest_앞', revision: '' }], edges: [], properties: [] };
+  const current: DatasetMapping = { spec: mapping, status: 'active', ontologyId: 5 };
+
+  // 앞 온톨로지 하나의 정리 의존성.
+  const previousOf = (found: StaleItems, counts: CleanupCounts = COUNTS) => ({
+    findStale: vi.fn(async () => found),
+    removeStale: vi.fn(async (_stale: StaleItems) => counts),
+  });
+
+  function depsWith(previous: ReturnType<typeof previousOf>[], stale: StaleItems = NOTHING) {
+    return {
+      fetchRows: vi.fn(async () => ({ rows: [{ id: 1, inc: 'A', bld: 'X' }], totalPages: 1 })),
+      load: vi.fn().mockResolvedValue({ nodes: 0, relations: 0 }),
+      cleanup: {
+        findStale: vi.fn(async () => stale),
+        removeStale: vi.fn(async (_stale: StaleItems) => COUNTS),
+        readMapping: vi.fn(async (): Promise<DatasetMapping | null> => current),
+        previous,
+      },
+    };
+  }
+  const project = (deps: Parameters<typeof projectTableDataset>[0]) =>
+    projectTableDataset(deps, 912, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
+
+  it('지금 온톨로지에 지울 것이 없으면 표를 다시 읽지 않고, 매핑 확인을 거쳐 앞 온톨로지를 지우고 수를 더한다', async () => {
+    const previous = previousOf(OLD);
+    const deps = depsWith([previous]);
+    const summary = await project(deps);
+    expect(deps.fetchRows).toHaveBeenCalledTimes(1);
+    expect(deps.cleanup.readMapping).toHaveBeenCalledTimes(1);
+    expect(previous.removeStale.mock.calls).toEqual([[OLD]]);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual(COUNTS);
+  });
+
+  it('지금 것과 앞 것 모두 있으면 지금 것을 먼저 지우고 수를 합친다', async () => {
+    const previous = previousOf(OLD);
+    const deps = depsWith([previous], { nodes: [{ key: '1:zztest_지금', revision: '' }], edges: [], properties: [] });
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale.mock.invocationCallOrder[0])
+      .toBeLessThan(previous.removeStale.mock.invocationCallOrder[0]);
+    expect(summary.cleanup).toEqual({ nodesDeleted: 2, nodesDetached: 4, nodesKept: 10, edgesDeleted: 6, edgesDetached: 8 });
+  });
+
+  it('매핑이 바뀌었으면 앞 온톨로지도 지우지 않는다', async () => {
+    const previous = previousOf(OLD);
+    const deps = depsWith([previous]);
+    deps.cleanup.readMapping.mockResolvedValue({ ...current, status: 'draft' });
+    const summary = await project(deps);
+    expect(previous.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, skipped: 'mapping_changed' });
+  });
+
+  it('앞 온톨로지 지우기가 던지면 failed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const previous = previousOf(OLD);
+    previous.removeStale.mockRejectedValue(new Error('neo4j down'));
+    expect((await project(depsWith([previous]))).cleanup).toEqual({ ...NO_COUNTS, failed: true });
+  });
+
+  it('앞 온톨로지에서 건너뛴 병합·비운 속성 수도 합계에 더한다', async () => {
+    const previous = previousOf(OLD, { ...NO_COUNTS, mergeSkipped: 1, propertiesCleared: 2 });
+    expect((await project(depsWith([previous]))).cleanup).toEqual({ ...NO_COUNTS, mergeSkipped: 1, propertiesCleared: 2 });
+  });
+
+  it('지금 것을 지우려는데 읽는 도중 행이 바뀌었으면 앞 온톨로지도 지우지 않고 rows_changed', async () => {
+    const previous = previousOf(OLD);
+    const deps = depsWith([previous], { nodes: [{ key: '1:zztest_지금', revision: '' }], edges: [], properties: [] });
+    deps.fetchRows
+      .mockResolvedValueOnce({ rows: [{ id: 1, inc: 'A', bld: 'X' }], totalPages: 1 })
+      .mockResolvedValueOnce({ rows: [{ id: 1, inc: 'B', bld: 'X' }], totalPages: 1 });
+    expect((await project(deps)).cleanup).toEqual({ ...NO_COUNTS, skipped: 'rows_changed' });
+    expect(previous.removeStale).not.toHaveBeenCalled();
+  });
+
+  it('앞 온톨로지 하나를 읽지 못해도 지금 온톨로지와 나머지는 정리하고 failed 로 알린다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const previous = previousOf(OLD);
+    previous.findStale.mockRejectedValue(new Error('neo4j down'));
+    const other = previousOf(OLD);
+    const deps = depsWith([previous, other], { nodes: [{ key: '1:zztest_지금', revision: '' }], edges: [], properties: [] });
+    expect((await project(deps)).cleanup)
+      .toEqual({ nodesDeleted: 2, nodesDetached: 4, nodesKept: 10, edgesDeleted: 6, edgesDetached: 8, failed: true });
+    expect(deps.cleanup.removeStale).toHaveBeenCalledTimes(1);
+    expect(other.removeStale).toHaveBeenCalledWith(OLD);
+  });
+
+  it('후보가 없는 앞 온톨로지의 removeStale 은 부르지 않는다', async () => {
+    const empty = previousOf(NOTHING);
+    const old = previousOf(OLD);
+    await project(depsWith([empty, old]));
+    expect(empty.removeStale).not.toHaveBeenCalled();
+    expect(old.removeStale).toHaveBeenCalledWith(OLD);
+  });
+
+  it('이번에 쓴 노드와 key 가 같은 앞 온톨로지 후보도 지운다(온톨로지가 다르면 다른 노드다)', async () => {
+    const sameKey: StaleItems = {
+      nodes: [{ key: entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A'), revision: '' }], edges: [], properties: [],
+    };
+    const previous = previousOf(sameKey);
+    await project(depsWith([previous]));
+    expect(previous.removeStale).toHaveBeenCalledWith(sameKey);
+  });
+});

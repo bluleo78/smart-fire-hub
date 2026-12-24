@@ -49,7 +49,7 @@ public class TableGraphSyncController {
   @PostMapping("/datasets/{id}/graph-sync/lease")
   @RequirePermission(WRITE)
   public GraphSyncLeaseResponse lease(@PathVariable Long id) {
-    return new GraphSyncLeaseResponse(service.lease(id));
+    return service.lease(id);
   }
 
   /** 임대 심장박동. */

@@ -48,6 +48,11 @@ export interface ProjectTableDeps {
     removeStale(stale: StaleItems): Promise<CleanupCounts>;
     // 지금의 매핑 — 없어졌으면 null. 삭제 직전에 읽어 투영 도중 매핑이 바뀌었는지 본다.
     readMapping(): Promise<DatasetMapping | null>;
+    // 연결을 바꾸기 전 온톨로지마다 하나(WD-1880) — 이 데이터셋의 것을 「이번에 쓴 것 없음」으로 찾고 지운다.
+    previous?: {
+      findStale(): Promise<StaleItems>;
+      removeStale(stale: StaleItems): Promise<CleanupCounts>;
+    }[];
   };
 }
 /** 정리 결과 — skipped·failed 가 있으면 정리를 마치지 못한 것이다. failed 일 때의 0 은 「하나도 안 지웠다」가 아니다. */
@@ -248,6 +253,43 @@ function sameMapping(latest: DatasetMapping | null, ontologyId: VerifiedOntology
     && isDeepStrictEqual(latest.spec, spec);
 }
 
+// 지울 후보가 하나도 없는가 — 없으면 확인 읽기와 지우기를 건너뛴다.
+function isEmpty({ nodes, edges, properties }: StaleItems): boolean {
+  return nodes.length === 0 && edges.length === 0 && properties.length === 0;
+}
+
+// 두 온톨로지의 정리 수를 더한다 — 0 이면 싣지 않는 키(CleanupCounts)는 그대로 둔다.
+function addCounts(a: CleanupCounts, b: CleanupCounts): CleanupCounts {
+  const mergeSkipped = (a.mergeSkipped ?? 0) + (b.mergeSkipped ?? 0);
+  const propertiesCleared = (a.propertiesCleared ?? 0) + (b.propertiesCleared ?? 0);
+  return {
+    nodesDeleted: a.nodesDeleted + b.nodesDeleted,
+    nodesDetached: a.nodesDetached + b.nodesDetached,
+    nodesKept: a.nodesKept + b.nodesKept,
+    edgesDeleted: a.edgesDeleted + b.edgesDeleted,
+    edgesDetached: a.edgesDetached + b.edgesDetached,
+    ...(mergeSkipped > 0 ? { mergeSkipped } : {}),
+    ...(propertiesCleared > 0 ? { propertiesCleared } : {}),
+  };
+}
+
+// 연결을 바꾸기 전 온톨로지들의 정리(WD-1880) — 이번에 쓴 것도 지금 표의 내용도 상관없으므로 거르거나 다시 읽지 않는다.
+// 하나가 실패해도 지금 온톨로지의 결과와 나머지는 살리고, 다시 돌도록 failed 로 알린다.
+async function cleanupPrevious(cleanup: NonNullable<ProjectTableDeps['cleanup']>, current: CleanupCounts): Promise<ProjectionCleanup> {
+  let total = current;
+  let failed = false;
+  for (const old of cleanup.previous ?? []) {
+    try {
+      const items = await old.findStale();
+      if (!isEmpty(items)) total = addCounts(total, await old.removeStale(items));
+    } catch (err) {
+      console.warn('[project-table] 앞 온톨로지 정리 실패(투영 결과는 유지):', err);
+      failed = true;
+    }
+  }
+  return failed ? { ...total, failed: true } : total;
+}
+
 // 모든 쪽을 쓴 뒤 원본에서 사라진 것을 정리한다(WD-1832). 투영은 이미 끝났으므로 실패해도 던지지 않고 failed 로 알린다.
 async function cleanupStale(
   deps: ProjectTableDeps, seen: SeenInTable, unwritten: Iterable<UnwrittenProperties>, redirects: MergeRedirects,
@@ -256,7 +298,7 @@ async function cleanupStale(
   if (!deps.cleanup) return { ...NOTHING_CLEANED };
   try {
     const stale = await deps.cleanup.findStale(protectedItems(seen, redirects), unwritten, allPropertyNames(ontology));
-    const nothing = stale.nodes.length === 0 && stale.edges.length === 0 && stale.properties.length === 0;
+    const nothing = isEmpty(stale);
     // 쪽을 OFFSET 으로 읽어, 도중에 행이 지워지면 뒤 행을 건너뛴다 — 다시 읽어 같을 때만 지운다(지울 것이 있을 때만).
     if (!nothing && !(await unchanged())) return { ...NOTHING_CLEANED, skipped: 'rows_changed' };
     // 「쓰지 않은 것」은 시작 때의 매핑 기준이다 — 그사이 매핑이 바뀌었으면(이름 칸 rename 포함) 지우지 않는다.
@@ -267,16 +309,18 @@ async function cleanupStale(
     if (deps.reconcile && (await deps.reconcile.refetchOntology()).schemaVersion !== ontology.schemaVersion) {
       return { ...NOTHING_CLEANED, skipped: 'ontology_changed' };
     }
-    if (nothing) return { ...NOTHING_CLEANED };
-    // 투영이나 확인 읽기 도중 승인된 병합의 존치 노드·간선은 표에 남은 행이 옮겨 간 곳이다 — 병합 표를 다시 읽어 후보에서 뺀다.
-    const latest = await readRedirects(deps);
-    const { nodes, edges } = withoutWritten(stale, protectedItems(seen, latest));
-    // 비운 칸 후보도 그런 병합이 걸렸으면 뺀다. 다음 반영에서 다시 판단하도록 건너뛴 수에 더한다.
-    const merged = mergedSince(redirects, latest);
-    const properties = stale.properties.filter((item) => !merged.has(item.key));
-    const counts = await deps.cleanup.removeStale({ nodes, edges, properties });
-    const mergeSkipped = (counts.mergeSkipped ?? 0) + stale.properties.length - properties.length;
-    return { ...counts, ...(mergeSkipped > 0 ? { mergeSkipped } : {}) };
+    let total: CleanupCounts = { ...NOTHING_CLEANED };
+    if (!nothing) {
+      // 투영이나 확인 읽기 도중 승인된 병합의 존치 노드·간선은 표에 남은 행이 옮겨 간 곳이다 — 병합 표를 다시 읽어 후보에서 뺀다.
+      const latest = await readRedirects(deps);
+      const { nodes, edges } = withoutWritten(stale, protectedItems(seen, latest));
+      // 비운 칸 후보도 그런 병합이 걸렸으면 뺀다. 다음 반영에서 다시 판단하도록 건너뛴 수에 더한다.
+      const merged = mergedSince(redirects, latest);
+      const properties = stale.properties.filter((item) => !merged.has(item.key));
+      const counts = await deps.cleanup.removeStale({ nodes, edges, properties });
+      total = addCounts(counts, { ...NOTHING_CLEANED, mergeSkipped: stale.properties.length - properties.length });
+    }
+    return await cleanupPrevious(deps.cleanup, total);
   } catch (err) {
     console.warn('[project-table] 사라진 것 정리 실패(투영 결과는 유지):', err);
     return { ...NOTHING_CLEANED, failed: true };

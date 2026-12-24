@@ -29,7 +29,11 @@ export type ProjectionAnswer =
   | { kind: 'mapping'; mapping: DatasetMapping | null }
   | { kind: 'ontology'; ontology: SystemOntologyDocument };
 
-export interface ProjectionInput { datasetId: number; mapping: DatasetMapping; ontology: SystemOntologyDocument }
+export interface ProjectionInput {
+  datasetId: number; mapping: DatasetMapping; ontology: SystemOntologyDocument;
+  /** 이 데이터셋이 그래프에 썼던 온톨로지 전부(지금 것 포함, WD-1880) — 없으면 앞 온톨로지를 보지 않는다. */
+  graphOntologyIds?: number[];
+}
 
 /** 모르는 runId 이거나 다른 테넌트의 실행 — 404. */
 export class RunNotFoundError extends Error {}
@@ -56,7 +60,10 @@ class ProjectionRun {
   private result?: Final;
   private readonly waiters = new Set<() => void>();
 
-  constructor(readonly tenantId: number, readonly datasetId: number, private readonly ontologyId: VerifiedOntologyId) {}
+  constructor(
+    readonly tenantId: number, readonly datasetId: number, private readonly ontologyId: VerifiedOntologyId,
+    private readonly graphOntologyIds?: readonly number[],
+  ) {}
 
   /** 취소 — 기다리던 요청과 그 뒤의 모든 요청을 거부해, 오류 경로의 맞추기까지 곧바로 끝나게 한다. */
   cancel(): void {
@@ -147,7 +154,7 @@ class ProjectionRun {
           this.progress += 1;
           this.rowsDone += rows;
         },
-      });
+      }, this.graphOntologyIds);
       const summary = await projectTableDataset(deps, this.datasetId, ontology, this.ontologyId, mapping.spec);
       this.finish({ state: 'done', summary, ...judgeProjection(summary) });
     } catch (err) {
@@ -212,7 +219,7 @@ export class TableProjectionRuns {
     const key = datasetKey(tenantId, datasetId);
     const previous = this.latest.get(key);
     previous?.cancel();
-    const run = new ProjectionRun(tenantId, datasetId, ontologyId);
+    const run = new ProjectionRun(tenantId, datasetId, ontologyId, input.graphOntologyIds);
     this.runs.set(run.id, run);
     this.latest.set(key, run);
     // 옛 실행이 (쓰던 묶음까지) 완전히 멈춘 뒤에 시작한다.

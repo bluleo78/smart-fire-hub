@@ -59,7 +59,9 @@ public class TableProjectionClient {
     return document;
   }
 
-  public record StartRequest(long datasetId, MappingDocument mapping, ObjectNode ontology) {}
+  /** {@code graphOntologyIds} 는 연결됐던 온톨로지(지금 것 포함) — ai-agent 가 앞 온톨로지의 남은 그래프를 정리한다(WD-1880). */
+  public record StartRequest(
+      long datasetId, MappingDocument mapping, ObjectNode ontology, List<Long> graphOntologyIds) {}
 
   /** ai-agent 요청에 대한 답. */
   public sealed interface Answer permits RowsAnswer, MappingAnswer, OntologyAnswer {}

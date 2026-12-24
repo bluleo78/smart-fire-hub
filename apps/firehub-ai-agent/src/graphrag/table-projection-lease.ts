@@ -53,6 +53,8 @@ export class ProjectionLease {
     private readonly token: string,
     /** 마지막으로 성공한 심장박동을 「보낸」 시각 — api 가 받은 시각보다 늦지 않아 안전한 쪽이다. */
     private lastBeatAt: number,
+    /** 임대 응답의 온톨로지 목록(WD-1880, 지금 것 포함) — tableProjectionDeps 가 지금 것을 빼고 쓴다. */
+    readonly graphOntologyIds: readonly number[] | undefined,
   ) {
     this.timer = setInterval(() => this.tick(), HEARTBEAT_MS);
     this.timer.unref?.();
@@ -64,8 +66,8 @@ export class ProjectionLease {
     for (;;) {
       const sentAt = Date.now();
       try {
-        const { token } = await api.acquireGraphSyncLease(datasetId);
-        return new ProjectionLease(api, datasetId, token, sentAt);
+        const { token, graphOntologyIds } = await api.acquireGraphSyncLease(datasetId);
+        return new ProjectionLease(api, datasetId, token, sentAt, graphOntologyIds);
       } catch (err) {
         if (statusOf(err) !== 409) throw err;
         if (Date.now() >= deadline) return null;

@@ -67,6 +67,17 @@ public class JooqGraphOntologySourceRepository implements GraphOntologySourceRep
         .fetch(GOS_DATASET_ID);
   }
 
+  /** 이 데이터셋의 출처 온톨로지 id(오름차순) — 테넌트는 RLS 가 거른다(WD-1880). */
+  @Transactional(readOnly = true)
+  @Override
+  public List<Long> findOntologyIds(long datasetId) {
+    return dsl.select(GOS_ONTOLOGY_ID)
+        .from(GOS)
+        .where(GOS_DATASET_ID.eq(datasetId))
+        .orderBy(GOS_ONTOLOGY_ID)
+        .fetch(GOS_ONTOLOGY_ID);
+  }
+
   /**
    * 이 온톨로지의 출처 중 읽기를 막는 것이 하나라도 있는가. 막는 출처는 둘이다.
    *

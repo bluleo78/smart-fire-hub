@@ -243,7 +243,8 @@ public class TableGraphSyncProcessor {
           new StartRequest(
               job.datasetId(),
               MappingDocument.of(snapshot.mapping()),
-              TableProjectionClient.ontologyDocument(ontologyId, snapshot.ontology()));
+              TableProjectionClient.ontologyDocument(ontologyId, snapshot.ontology()),
+              snapshot.graphOntologyIds());
       call = "start";
       var started = client.start(tenantId, request);
       call = null;

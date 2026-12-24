@@ -1,9 +1,11 @@
 package com.smartfirehub.ontology.tablesync.service;
 
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.ontology.tablesync.TableGraphSyncRow;
 import com.smartfirehub.ontology.tablesync.dto.GraphSyncFinishRequest;
+import com.smartfirehub.ontology.tablesync.dto.GraphSyncLeaseResponse;
 import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import java.time.Duration;
@@ -29,16 +31,19 @@ public class TableGraphSyncService {
   private final TableGraphSyncRepository repository;
   private final OntologyRepository ontologyRepository;
   private final DatasetAccessGuard datasetAccessGuard;
+  private final GraphOntologySourceRepository sourceRepository;
   private final Duration lease;
 
   public TableGraphSyncService(
       TableGraphSyncRepository repository,
       OntologyRepository ontologyRepository,
       DatasetAccessGuard datasetAccessGuard,
+      GraphOntologySourceRepository sourceRepository,
       @Value("${firehub.table-graph-sync.lease-seconds:180}") long leaseSeconds) {
     this.repository = repository;
     this.ontologyRepository = ontologyRepository;
     this.datasetAccessGuard = datasetAccessGuard;
+    this.sourceRepository = sourceRepository;
     this.lease = Duration.ofSeconds(leaseSeconds);
   }
 
@@ -62,19 +67,24 @@ public class TableGraphSyncService {
   }
 
   /** 채팅 투영 임대. 활성 매핑이 없으면 404, 이미 도는 중이면 409. */
-  public String lease(long datasetId) {
+  public GraphSyncLeaseResponse lease(long datasetId) {
     // claimDataset 은 매핑을 보지 않으므로 먼저 확인한다.
     if (!repository.hasActiveMapping(datasetId)) {
       throw noActiveMapping();
     }
+    // 채팅 투영이 앞 온톨로지의 남은 그래프를 정리할 대상(WD-1880). 임대보다 먼저 읽는다 — 임대 뒤에 읽다 실패하면
+    // 호출자가 token 을 받지 못해, 아무도 돌지 않는데 임대가 끝날 때까지 409 가 난다.
+    List<Long> graphOntologyIds = sourceRepository.findOntologyIds(datasetId);
     Instant now = Instant.now();
-    return repository
-        .claimDataset(datasetId, now, now.minus(lease))
-        .orElseThrow(
-            () ->
-                new CodedApiException(
-                    HttpStatus.CONFLICT, "GRAPH_SYNC_RUNNING", "이 데이터셋은 이미 그래프에 반영하는 중입니다."))
-        .claimToken();
+    String token =
+        repository
+            .claimDataset(datasetId, now, now.minus(lease))
+            .orElseThrow(
+                () ->
+                    new CodedApiException(
+                        HttpStatus.CONFLICT, "GRAPH_SYNC_RUNNING", "이 데이터셋은 이미 그래프에 반영하는 중입니다."))
+            .claimToken();
+    return new GraphSyncLeaseResponse(token, graphOntologyIds);
   }
 
   /** 임대 심장박동. 임대를 잃었으면 409 — 호출자는 쓰기를 멈춘다. */

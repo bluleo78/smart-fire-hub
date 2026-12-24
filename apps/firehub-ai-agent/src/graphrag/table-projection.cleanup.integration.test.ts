@@ -6,6 +6,7 @@ import { bootstrapConstraints, closeDriver, getSession } from './neo4j-client.js
 import { cleanupMarked, nodeExists, edgeCount, nodeProps } from './__fixtures__/neo4j.js';
 import { projectTableDataset, type MappingSpec, type ProjectTableDeps } from './table-projection.js';
 import { findStale, removeStale } from './table-cleanup.js';
+import { tableProjectionDeps } from './table-projection-deps.js';
 import { loadMergeRedirects } from './merge-redirects.js';
 import { loadGraph, loadTableGraph } from './loader.js';
 import { addEntity } from './entity-add.js';
@@ -21,6 +22,12 @@ import { VerifiedOntologyId } from './verified-ontology-id.js';
 const OID = 900086 as VerifiedOntologyId;
 const DATASET = 901832;
 const OTHER_DATASET = 901833;
+// 연결을 바꾼 뒤의 온톨로지(WD-1880). 노드 key 는 타입 id 를 담고 전역에서 유일하므로 타입 id 를 다르게 준다.
+const NEXT_OID = 900088 as VerifiedOntologyId;
+const NEXT_ONTOLOGY = {
+  ...CORE_ONTOLOGY,
+  entities: CORE_ONTOLOGY.entities.map((e) => ({ ...e, id: entityTypeId(CORE_ONTOLOGY, e.type) + 900_000 })),
+};
 
 const mapping: MappingSpec = {
   entities: [
@@ -328,5 +335,52 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
     await project(placed, specOf('손해액', '장소'), incidentProps(1, '손해액', '장소'));
     expect(await nodeProps(key)).toMatchObject({ 손해액: 999, correctedProperties: ['손해액'] });
     expect(await nodeProps(key)).not.toHaveProperty('피해액');
+  });
+
+  it('(17) 온톨로지를 바꿔 투영하면 앞 온톨로지에서 이 데이터셋만의 것이 사라지고 다른 출처의 것은 남는다 (WD-1880)', async () => {
+    await project([row(1, '화재A', '누전'), row(2, '화재B', '방화'), row(3, '화재C', '합선'), row(4, '화재D', '과열')]);
+    // B 는 다른 데이터셋도 냈고, C 는 문서가, D 는 청크 없는 검수 승인이 근거다.
+    await loadTableGraph(
+      {
+        entities: [entity('Incident', '화재B'), entity('Cause', '방화'), entity('Incident', '다른것')],
+        relations: [{ subjectKey: incident('화재B'), type: 'CAUSED_BY', objectKey: cause('방화') }],
+      },
+      OTHER_DATASET, 1, OID,
+    );
+    await loadGraph(
+      {
+        entities: [entity('Incident', '화재C'), entity('Cause', '합선')],
+        relations: [{ subjectKey: incident('화재C'), type: 'CAUSED_BY', objectKey: cause('합선') }],
+      },
+      { datasetId: 1, chunkId: 31, datasetChunkIds: [31] }, 1, OID,
+    );
+    for (const e of [entity('Incident', '화재D'), entity('Cause', '과열')]) {
+      await addEntity(CORE_ONTOLOGY, OID, { entityType: e.type, name: e.name, sourceChunkIds: [], datasetId: 1, relations: [] });
+    }
+    await addRelation(CORE_ONTOLOGY, OID, incident('화재D'), 'CAUSED_BY', cause('과열'), []);
+
+    // 채팅·자동 반영과 같은 조립으로 새 온톨로지에 투영한다.
+    const deps = tableProjectionDeps(NEXT_OID, DATASET, {
+      fetchRows: rowsOf(() => [row(1, '화재A', '누전')]),
+      refetchOntology: async () => NEXT_ONTOLOGY,
+      readMapping: async () => ({ spec: mapping, status: 'active', ontologyId: NEXT_OID }),
+    }, { assertActive: () => {}, beforeDelete: () => {}, progressed: () => {} }, [OID]);
+    const summary = await projectTableDataset(deps, DATASET, NEXT_ONTOLOGY, NEXT_OID, mapping);
+
+    expect(summary.cleanup).toEqual({ nodesDeleted: 2, nodesDetached: 6, nodesKept: 0, edgesDeleted: 1, edgesDetached: 3 });
+    expect(await nodeExists(incident('화재A'))).toBe(false);
+    expect(await nodeExists(cause('누전'))).toBe(false);
+    for (const [from, to] of [['화재B', '방화'], ['화재C', '합선'], ['화재D', '과열']]) {
+      expect(await edgeCount(incident(from), cause(to))).toBe(1);
+      for (const key of [incident(from), cause(to)]) {
+        expect((await nodeProps(key)).sourceDatasetIds ?? []).not.toContain(DATASET);
+      }
+    }
+    expect((await nodeProps(incident('화재B'))).sourceDatasetIds).toEqual([OTHER_DATASET]);
+    expect((await nodeProps(incident('다른것'))).sourceDatasetIds).toEqual([OTHER_DATASET]);
+
+    const nextKey = (type: EntityType, name: string) => entityKey(entityTypeId(NEXT_ONTOLOGY, type), `ZZTEST_${name}`);
+    expect(await edgeCount(nextKey('Incident', '화재A'), nextKey('Cause', '누전'))).toBe(1);
+    expect((await nodeProps(nextKey('Incident', '화재A'))).sourceDatasetIds).toEqual([DATASET]);
   });
 });

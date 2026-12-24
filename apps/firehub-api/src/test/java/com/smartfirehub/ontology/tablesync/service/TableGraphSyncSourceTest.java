@@ -154,6 +154,32 @@ class TableGraphSyncSourceTest extends IntegrationTestBase {
   }
 
   @Test
+  void open_은_앞서_연결했던_온톨로지까지_담는다() {
+    long id = tableDataset();
+    mapping(id, "active", "price");
+    long before = ontologyId;
+    // 다른 온톨로지로 바꾼다 — 앞 온톨로지의 그래프를 정리하려면 그 id 가 남아 있어야 한다.
+    long after = OntologyTestSupport.createWithStatus(ontologyService, "WD-1880 읽기", "active");
+    TenantContext.set(DEFAULT_TEST_TENANT_ID);
+    SecurityContextHolder.clearContext();
+    ontologyId = after;
+    try {
+      mapping(id, "active", "price");
+
+      TableGraphSyncSource.Snapshot snapshot = source.open(id).orElseThrow();
+
+      assertThat(snapshot.mapping().ontologyId()).isEqualTo(after);
+      assertThat(snapshot.graphOntologyIds()).containsExactly(before, after);
+    } finally {
+      // 매핑이 새 온톨로지를 가리키므로 데이터셋을 먼저 지운다.
+      datasetIds.forEach(datasetService::deleteDataset);
+      datasetIds.clear();
+      OntologyTestSupport.deleteRowAsDefaultTenant(fixtureTransactionTemplate, dsl, after);
+      ontologyId = before;
+    }
+  }
+
+  @Test
   void 활성_매핑인_표_데이터셋이_아니면_empty() {
     long noMapping = tableDataset();
     long draft = tableDataset();

@@ -60,9 +60,20 @@ export async function resolveOntologyById(
   const ontology = deserializeOntology(
     await (opts ? apiClient.getOntologyById(ontologyId, opts) : apiClient.getOntologyById(ontologyId)));
   // 위 왕복이 RLS 경계다 — 남의 온톨로지면 여기까지 오지 못하고 예외가 난다.
-  // 브랜드는 이 파일에서만 만든다(여기와 아래 ontologyFromSystemRun) — 그래프를 만지는 함수들은 이 경로를 거칠 수밖에 없다
+  // 브랜드는 이 파일에서만 만든다(여기와 아래 previousOntologyIds·ontologyFromSystemRun) — 그래프를 만지는 함수들은 이 경로를 거칠 수밖에 없다
   // (근거는 verified-ontology-id.ts — 크로스테넌트 논거의 정본).
   return { ontology, ontologyId: ontologyId as VerifiedOntologyId };
+}
+
+/**
+ * 데이터셋이 그래프에 썼던 온톨로지 중 지금 것을 뺀 「앞 온톨로지」(WD-1880). 목록이 없으면 빈 배열.
+ * 테넌트 경계는 api 가 RLS 로 읽은 목록(graph_ontology_source)이라는 것이다 — 시작 요청·임대 응답의 graphOntologyIds 만 넣는다.
+ * 지금 온톨로지는 반드시 뺀다 — 남으면 「쓴 것 없음」으로 정리해 방금 쓴 그래프를 지운다.
+ */
+export function previousOntologyIds(
+  ids: readonly number[] | undefined, current: VerifiedOntologyId,
+): VerifiedOntologyId[] {
+  return [...new Set(ids ?? [])].filter((id) => id !== current).map((id) => id as VerifiedOntologyId);
 }
 
 /** 자동 반영 실행이 받은 온톨로지 문서를 쓸 수 없는 상태 — 끝점이 400 으로 돌린다(WD-1833). */

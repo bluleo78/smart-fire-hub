@@ -44,7 +44,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-function setup() {
+function setup(graphOntologyIds?: readonly number[], beforeDelete?: () => void) {
   const state = { cancelled: false, progress: 0 };
   const assertActive = () => {
     if (state.cancelled) throw new Error('취소');
@@ -59,11 +59,12 @@ function setup() {
     },
     {
       assertActive,
-      beforeDelete: assertActive,
+      beforeDelete: beforeDelete ?? assertActive,
       progressed: () => {
         state.progress += 1;
       },
     },
+    graphOntologyIds,
   );
   return { state, deps };
 }
@@ -140,6 +141,39 @@ describe('tableProjectionDeps 진행 알림', () => {
     state.cancelled = true;
     await expect(deps.moveRenamedCorrections(renamed)).rejects.toThrow('취소');
     expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  // 앞 온톨로지(WD-1880) — 쓴 것 없음으로 찾고, 지우기 직전 확인을 거친다.
+  it('앞 온톨로지는 그 온톨로지·이 데이터셋에서 찾고, 확인 뒤에 그 온톨로지에서 지운다', async () => {
+    const order: string[] = [];
+    const run = vi.fn(async (cypher: string, params: Record<string, unknown>) => {
+      order.push(`${String(params.ontologyId)}/${String(params.datasetId)}`);
+      // 찾기는 이 데이터셋 출처의 노드 하나를, 지우기는 수 1을 돌려준다.
+      if (cypher.startsWith('MATCH (n:Entity)')) {
+        const record: Record<string, unknown> = { key: keys[0], revision: '', unknown: false };
+        return { records: [{ get: (name: string) => record[name] }] };
+      }
+      return { records: /AS deleted/.test(cypher) ? [{ get: () => 1 }] : [] };
+    });
+    vi.mocked(getSession).mockReturnValue({
+      run, executeWrite: (work: (tx: unknown) => unknown) => work({ run }), close: vi.fn(),
+    } as unknown as ReturnType<typeof getSession>);
+    const { deps } = setup([OID, 7], () => { order.push('확인'); });
+    // 목록에 섞여 온 지금 온톨로지는 빠진다 — 남으면 방금 쓴 그래프를 지운다.
+    expect(deps.cleanup.previous).toHaveLength(1);
+    const previous = deps.cleanup.previous[0];
+
+    const stale = await previous.findStale();
+    expect(stale.nodes).toEqual([{ key: keys[0], revision: '' }]);
+    expect(order).toEqual(['7/7', '7/7']);
+
+    order.length = 0;
+    expect(await previous.removeStale(stale)).toMatchObject({ nodesDeleted: 1 });
+    expect(order).toEqual(['확인', '7/7']);
+  });
+
+  it('앞 온톨로지를 주지 않으면 정리할 앞 것이 없다', () => {
+    expect(setup().deps.cleanup.previous).toEqual([]);
   });
 
   it('후보를 찾는 노드 조회·간선 조회 뒤에도 진행을 알린다', async () => {

@@ -4,12 +4,13 @@ import type { ReconcileDeps } from './ingest-reconcile.js';
 import type { Ontology } from './ontology.js';
 import type { ProjectTableDeps } from './table-projection.js';
 import type { VerifiedOntologyId } from './verified-ontology-id.js';
+import { previousOntologyIds } from './ontology-source.js';
 import { reconcileIngestedNodes } from './entity-type-nodes.js';
 import { reconcileIngestedEdges } from './relation-reconcile.js';
 import { loadTableGraph } from './loader.js';
 import { loadMergeRedirects } from './merge-redirects.js';
 import { moveRenamedCorrections } from './corrected-rename.js';
-import { findStale, removeStale } from './table-cleanup.js';
+import { findStale, removeStale, type StaleItems } from './table-cleanup.js';
 
 /** 호출부가 주는 읽기 — 채팅은 api 를 요청자 권한으로 부르고, 자동 반영은 api 에 「요청」해 답을 받는다. */
 export interface TableProjectionIo {
@@ -53,11 +54,13 @@ export function reconcileDepsFor(
 }
 
 /**
- * 표 투영 의존성 — 정정값 이름 옮기기(WD-1912)·적재·마무리 맞추기·병합한 이름 돌려 쓰기·사라진 것 정리(WD-1832)를 검증된 온톨로지와 이 데이터셋으로 묶는다.
+ * 표 투영 의존성 — 정정값 이름 옮기기(WD-1912)·적재·마무리 맞추기·병합한 이름 돌려 쓰기·사라진 것 정리(WD-1832, 앞 온톨로지 포함 WD-1880)를 검증된 온톨로지와 이 데이터셋으로 묶는다.
  * 쓰기 전 확인과 진행 알림(guard)을 여기 한 곳에서 감싼다 — 두 호출부가 따로 감싸면 한쪽에서 빠뜨린다.
  */
 export function tableProjectionDeps(
   ontologyId: VerifiedOntologyId, datasetId: number, io: TableProjectionIo, guard: TableProjectionGuard,
+  /** 이 데이터셋이 그래프에 썼던 온톨로지 전부(api 가 준 graphOntologyIds, WD-1880) — 지금 것을 뺀 나머지에서도 정리한다. */
+  graphOntologyIds?: readonly number[],
 ) {
   // 표를 끝까지 한 번 읽었는가 — 그 뒤의 행 쪽은 확인 읽기라 진행으로 친다(첫 읽기의 진행은 쪽을 다 쓴 때 알린다).
   let firstReadDone = false;
@@ -65,6 +68,11 @@ export function tableProjectionDeps(
   const onBatch = () => {
     guard.progressed();
     guard.assertActive();
+  };
+  // 지우기는 어느 온톨로지든 직전에 확인한다.
+  const removeFrom = async (target: VerifiedOntologyId, stale: StaleItems) => {
+    await guard.beforeDelete();
+    return removeStale(target, datasetId, stale, undefined, onBatch);
   };
   return {
     fetchRows: async (id, page, size) => {
@@ -87,11 +95,15 @@ export function tableProjectionDeps(
     cleanup: {
       findStale: (written, unwritten, propertyNames) =>
         findStale(ontologyId, datasetId, written, unwritten, undefined, onBatch, propertyNames),
-      removeStale: async (stale) => {
-        await guard.beforeDelete();
-        return removeStale(ontologyId, datasetId, stale, undefined, onBatch);
-      },
+      removeStale: (stale) => removeFrom(ontologyId, stale),
       readMapping: io.readMapping,
+      // 이번에 쓴 것이 없으므로 이 데이터셋 출처 전부가 후보다. 속성은 비우지 않는다(다른 출처의 노드는 출처만 뺀다).
+      previous: previousOntologyIds(graphOntologyIds, ontologyId).map((previousId) => ({
+        findStale: () => findStale(
+          previousId, datasetId, { nodeKeys: new Set(), edgeIds: new Set() }, [], undefined, onBatch,
+        ),
+        removeStale: (stale: StaleItems) => removeFrom(previousId, stale),
+      })),
     },
     onPageProjected: (rows) => guard.progressed(rows),
   } satisfies ProjectTableDeps;

@@ -9,6 +9,7 @@ import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.MappingSpec;
 import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.ontology.dto.OntologyResponse;
+import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.ontology.tablesync.exception.MappingColumnMissingException;
 import java.time.Duration;
@@ -43,15 +44,20 @@ public class TableGraphSyncSource {
   private final MappingService mappingService;
   private final OntologyRepository ontologyRepository;
   private final DataTableRowService rowService;
+  private final GraphOntologySourceRepository sourceRepository;
 
-  /** 한 번의 반영이 쓰는 읽기 기준. {@code columns} 는 매핑이 쓰는 열(중복 없이)이고 {@code columnTypes} 는 그 열의 타입이다. */
+  /**
+   * 한 번의 반영이 쓰는 읽기 기준. {@code columns} 는 매핑이 쓰는 열(중복 없이)이고 {@code columnTypes} 는 그 열의 타입이다. {@code
+   * graphOntologyIds} 는 이 데이터셋이 그래프를 썼을 수 있는 온톨로지(지금 것 포함, WD-1880).
+   */
   public record Snapshot(
       long datasetId,
       String tableName,
       List<String> columns,
       Map<String, String> columnTypes,
       MappingResponse mapping,
-      OntologyResponse ontology) {}
+      OntologyResponse ontology,
+      List<Long> graphOntologyIds) {}
 
   /** DB 에서 읽은 지금의 표 이름·활성 매핑·매핑이 쓰는 열의 타입. */
   private record Basis(
@@ -74,7 +80,8 @@ public class TableGraphSyncSource {
                     List.copyOf(b.columnTypes().keySet()),
                     b.columnTypes(),
                     b.mapping(),
-                    ontologyRepository.findById(b.mapping().ontologyId())));
+                    ontologyRepository.findById(b.mapping().ontologyId()),
+                    sourceRepository.findOntologyIds(datasetId)));
   }
 
   /**

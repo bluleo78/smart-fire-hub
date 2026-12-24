@@ -209,7 +209,8 @@ export function createDatasetApi(client: AxiosInstance) {
       return response.data;
     },
     // 표 투영의 그래프 반영 임대(WD-1833) — 자동 반영과 겹치지 않게 투영 전에 얻는다. 409=이미 도는 중, 404=활성 매핑 없음.
-    async acquireGraphSyncLease(id: number): Promise<{ token: string }> {
+    // graphOntologyIds: 이 데이터셋이 그래프에 썼던 온톨로지 전부(지금 것 포함, WD-1880).
+    async acquireGraphSyncLease(id: number): Promise<{ token: string; graphOntologyIds?: number[] }> {
       const response = await client.post(`/datasets/${id}/graph-sync/lease`, undefined, { timeout: GRAPH_SYNC_TIMEOUT_MS });
       return response.data;
     },
