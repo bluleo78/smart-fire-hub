@@ -270,6 +270,7 @@ public class OntologyService {
       // 보관 온톨로지 복귀(archived→active)는 이름 길이 상한을 다시 보지 않는다(WD-1187 리뷰 후속) — 보관 중에는
       // 편집이 막혀(assertEditable) 상한 전에 저장된 긴 이름을 줄일 수 없어 복귀도 못 하는 막다른 상태가 된다.
       // 초안 활성화는 편집으로 이름을 줄일 수 있으므로 상한을 그대로 본다.
+      // 예약 속성명(WD-1879)도 같은 이유로 복귀에서만 건너뛴다.
       boolean restoring = "archived".equals(current);
       validateCore(
           persisted.domain(), persisted.entities(), persisted.relations(), true, !restoring);
@@ -364,7 +365,7 @@ public class OntologyService {
 
   // 온톨로지 본문 공통 검증 — domain, entity 타입, resolution, property, relation 참조 무결성.
   // requireComplete=false(draft)면 "엔티티 최소 1개" 같은 완전성 규칙을 건너뛰고 형식 규칙만 본다.
-  // checkNameLength=false 면 이름 길이 상한(WD-1187)을 건너뛴다 — 저장된 문서를 다시 보는 상태 변경 게이트용.
+  // checkNewName=false 면 이름 길이 상한(WD-1187)과 예약 속성명(WD-1879)을 건너뛴다 — 보관 온톨로지 복귀 게이트용.
   // draft는 정의상 미완성이고, 완전성은 active로 전이할 때 게이트로 검사한다.
   // 요소 하나로 판정 가능한 규칙(타입명·resolution·속성·관계 형식)은 OntologyRules에 위임한다 —
   // element 패키지(요소 단위 편집)와 문구·판정을 공유해야 프론트 e2e의 문구 단언이 두 경로에서
@@ -381,12 +382,12 @@ public class OntologyService {
       List<OntologyResponse.EntityType> entities,
       List<OntologyResponse.Triple> relations,
       boolean requireComplete,
-      boolean checkNameLength) {
+      boolean checkNewName) {
     if (domain == null || domain.isBlank()) {
       throw new IllegalArgumentException("domain은 비어 있을 수 없습니다.");
     }
-    // 도메인명도 형제 이름과 같은 길이 상한(WD-1495) — 복귀처럼 저장된 문서를 다시 보는 경로는 checkNameLength=false.
-    OntologyRules.validateDomainLength(domain, checkNameLength);
+    // 도메인명도 형제 이름과 같은 길이 상한(WD-1495) — 복귀처럼 저장된 문서를 다시 보는 경로는 checkNewName=false.
+    OntologyRules.validateDomainLength(domain, checkNewName);
     if (entities == null) {
       throw new IllegalArgumentException("entities는 null일 수 없습니다.");
     }
@@ -401,16 +402,16 @@ public class OntologyService {
       // blank 검사만 먼저 부른다 — 중복 판정이 원래 위치(blank 다음, resolution 앞)를 지켜야
       // 두 조건이 겹친 요청의 문구가 리팩터링 전과 같다. validateEntityTypeCommon 안에서 blank를
       // 다시 검사하지만 이미 통과한 값이라 no-op이다.
-      OntologyRules.validateEntityTypeName(e.type(), checkNameLength);
+      OntologyRules.validateEntityTypeName(e.type(), checkNewName);
       if (!seenTypes.add(e.type())) {
         throw OntologyRules.duplicateEntityTypeName(e.type());
       }
       OntologyRules.validateEntityTypeCommon(
-          e.type(), e.description(), e.naming(), e.resolution(), checkNameLength);
+          e.type(), e.description(), e.naming(), e.resolution(), checkNewName);
       if (e.properties() != null) {
         Set<String> seenPropNames = new HashSet<>();
         for (var p : e.properties()) {
-          OntologyRules.validatePropertyName(p.name(), e.type(), checkNameLength);
+          OntologyRules.validatePropertyName(p.name(), e.type(), checkNewName);
           if (!seenPropNames.add(p.name())) {
             throw OntologyRules.duplicatePropertyName(e.type(), p.name());
           }
@@ -423,7 +424,7 @@ public class OntologyService {
       // 원본 순서(관계명 blank → subject 존재 → object 존재 → description null)를 그대로 지킨다 —
       // subject/object 참조 무결성은 여러 엔티티를 함께 봐야 하는 문서 단위 불변식이라 여기 남아 있고,
       // 그래서 validateRelationCommon(이름+description을 한 번에)을 통으로 못 쓰고 나눠서 부른다.
-      OntologyRules.validateRelationName(r.relation(), r.subject(), r.object(), checkNameLength);
+      OntologyRules.validateRelationName(r.relation(), r.subject(), r.object(), checkNewName);
       if (!seenTypes.contains(r.subject())) {
         throw new IllegalArgumentException("관계가 존재하지 않는 엔티티 타입을 참조합니다(subject): " + r.subject());
       }

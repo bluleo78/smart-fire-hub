@@ -14,12 +14,13 @@
  */
 import type { OntologySchema, OntologyStatus, Triple } from '@/types/ontology';
 
-// Neo4j 노드 예약 필드(loader.ts 모델 (:Entity{key,type,name,sourceChunkIds,schemaVersion}))와 겹치는
+// Neo4j 노드의 내부 필드와 겹치는
 // 속성명은 적재 시 SET n += props 가 노드 정체성 필드를 덮어쓰므로 편집 시점에 차단한다.
 // (WD-1668) aliases 도 같은 이유로 예약 — 동의어 병합이 남기는 다른 표기 목록(aliases)을 속성이 덮어쓰면 안 된다.
+// (WD-1879) ontologyId(적재가 스탬프하는 소속 온톨로지)·sourceDatasetIds(표 투영이 담는 출처 데이터셋)도 노드 필드라 예약.
 // 백엔드 OntologyRules.RESERVED_PROPERTY_NAMES와 동일한 집합(서비스 경계상 공유 불가, 수동 동기화).
 export const RESERVED_PROPERTY_NAMES = new Set([
-  'key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases', 'correctedProperties', 'mergeRevision',
+  'key', 'type', 'name', 'sourceChunkIds', 'sourceDatasetIds', 'schemaVersion', 'ontologyId', 'aliases', 'correctedProperties', 'mergeRevision',
 ]);
 
 // 속성 dataType 허용값 — 백엔드 OntologyRules.DATA_TYPES(DB CHECK(text|number|date))와 동일.
@@ -69,7 +70,9 @@ export function validatePropertyName(
   if (lengthError) {
     return lengthError;
   }
-  if (RESERVED_PROPERTY_NAMES.has(name)) {
+  // 저장된 이름을 그대로 둔 편집은 예약어로 보지 않는다(WD-1879) — 서버도 같은 이름 재전송은 검증하지 않아,
+  // 예약 전에 저장된 속성이 손대기 전부터 오류로 보이지 않게 한다.
+  if (name !== excludeName && RESERVED_PROPERTY_NAMES.has(name)) {
     return `예약어는 속성명으로 쓸 수 없습니다(${typeName}): ${name}`;
   }
   const candidates = excludeName === undefined ? existing : existing.filter((n) => n !== excludeName);

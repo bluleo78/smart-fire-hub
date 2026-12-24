@@ -44,7 +44,7 @@ class PropertyElementTest extends OntologyElementTestSupport {
                     typeId("Sensor"),
                     new CreatePropertyRequest("type", "x", "text", null)))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("예약어는 속성명으로 쓸 수 없습니다: type");
+        .hasMessage("예약어는 속성명으로 쓸 수 없습니다(Sensor): type");
   }
 
   // blank 검사가 중복 검사보다 먼저여야 한다(#302) — 빈 이름 2개는 서로 같은 키라서

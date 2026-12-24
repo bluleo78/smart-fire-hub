@@ -8,14 +8,15 @@ import type { CompleteFn } from './llm-completer.js';
 import type { ColumnProfile } from './column-profiler.js';
 import { parseJsonBlock } from './extractor.js';
 import { completeOrNull } from './complete-or-null.js';
+import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
 
 /**
  * 온톨로지 속성·타입명으로 쓸 수 없는 예약어.
- * 출처: firehub-web 의 OntologyEditDialog 가 프론트에서 검증하는 목록과 동일하다.
- * 백엔드가 강제하지 않아 앱 간 단일 출처가 없으므로 **의도적으로 중복 정의**한다.
- * 백엔드 강제가 추가되면 그때 한 곳으로 옮긴다.
+ * 적재기의 노드 예약 키(RESERVED_NODE_KEYS)에서 파생한다 — 따로 적으면 키가 늘 때 빠진다(WD-1879).
+ * api(OntologyRules)가 예약 속성명을 거절해 하나만 있어도 제안 전체가 거부되므로 여기서 먼저 그 항목만 버린다.
+ * 타입명 차단은 api 규칙이 아니라 이 필터가 더 엄격하게 거는 것이다.
  */
-export const RESERVED_PROPERTY_NAMES = ['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases', 'correctedProperties', 'mergeRevision'] as const; // aliases: WD-1668, correctedProperties·mergeRevision: WD-1832
+export const RESERVED_PROPERTY_NAMES: readonly string[] = [...RESERVED_NODE_KEYS];
 
 const DATA_TYPES = ['text', 'number', 'date'] as const;
 
@@ -99,7 +100,7 @@ export function filterProposal(raw: unknown): OntologyInferenceResult {
       dropped.push({ kind: 'entity', detail: `type 이 없는 엔티티: ${JSON.stringify(re)}` });
       continue;
     }
-    if ((RESERVED_PROPERTY_NAMES as readonly string[]).includes(type)) {
+    if (RESERVED_PROPERTY_NAMES.includes(type)) {
       dropped.push({ kind: 'entity', detail: `예약어 엔티티 타입명: ${type}` });
       continue;
     }
@@ -129,7 +130,7 @@ export function filterProposal(raw: unknown): OntologyInferenceResult {
         dropped.push({ kind: 'property', detail: `name 이 없는 속성 (${type})` });
         continue;
       }
-      if ((RESERVED_PROPERTY_NAMES as readonly string[]).includes(name)) {
+      if (RESERVED_PROPERTY_NAMES.includes(name)) {
         dropped.push({ kind: 'property', detail: `예약어 속성명: ${type}.${name}` });
         continue;
       }

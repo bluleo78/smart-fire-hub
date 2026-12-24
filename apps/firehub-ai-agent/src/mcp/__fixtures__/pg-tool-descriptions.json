@@ -2016,7 +2016,7 @@
                   "properties": {
                     "name": {
                       "type": "string",
-                      "description": "속성명(key/type/name/sourceChunkIds/schemaVersion은 예약어라 불가)"
+                      "description": "속성명(key/type/name/sourceChunkIds/sourceDatasetIds/schemaVersion/ontologyId/aliases/correctedProperties/mergeRevision은 예약어라 불가)"
                     },
                     "description": {
                       "type": "string"
