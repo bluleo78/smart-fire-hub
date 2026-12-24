@@ -2576,6 +2576,20 @@ describe('executeCliAgent — tool_result 를 호출 id 로 짝짓기 (WD-1846)'
     expect(assistants[0].toolCalls).toEqual([{ name: TOOL_A, input: {}, result: 'A 결과' }]);
   });
 
+  it('실패한 결과(is_error)는 그 호출에만 isError 로 저장된다 (WD-1876)', async () => {
+    const { assistants } = await run('pair-error', [
+      assistant(use('a', TOOL_A), use('b', TOOL_B)),
+      result('b', 'boom', true),
+      result('a', 'A 결과'),
+      done,
+    ]);
+
+    expect(assistants[0].toolCalls).toEqual([
+      { name: TOOL_A, input: {}, result: 'A 결과' },
+      { name: TOOL_B, input: {}, result: 'boom', isError: true },
+    ]);
+  });
+
   it('id 없는 결과는 지금처럼 마지막 호출에 붙는다', async () => {
     const { assistants } = await run('pair-noid', [
       assistant(use('a', TOOL_A), use('b', TOOL_B)),

@@ -1,5 +1,6 @@
 package com.smartfirehub.ai.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -14,6 +15,7 @@ import com.smartfirehub.ai.dto.ChatRequest;
 import com.smartfirehub.ai.dto.CreateAiSessionRequest;
 import com.smartfirehub.ai.service.AiAgentProxyService;
 import com.smartfirehub.ai.service.AiSessionService;
+import com.smartfirehub.global.exception.ExternalServiceException;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
@@ -32,6 +34,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.ObjectMapper;
 
 @SuppressWarnings("null")
@@ -419,6 +422,84 @@ class AiControllerTest extends WebMvcSliceTestBase {
                 .header("Authorization", "Bearer valid-token"))
         .andExpect(status().isForbidden());
     verify(aiAgentProxyService, never()).cancelChat(any(), any());
+  }
+
+  /** WD-1876: 긴 작업(적재 몇십 분)이 끊기지 않도록 채팅 SSE 에는 비동기 제한 시간을 두지 않는다. */
+  @Test
+  void chat_SSE_연결에는_제한시간이_없다() throws Exception {
+    mockAuthentication("ai:write");
+
+    MvcResult result =
+        mockMvc
+            .perform(
+                post("/api/v1/ai/chat")
+                    .header("Authorization", "Bearer valid-token")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"message\":\"hello\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+    assertThat(result.getRequest().getAsyncContext().getTimeout()).isZero();
+  }
+
+  /** WD-1876: 실행 상태 조회 — 본인(또는 기록 없는) 세션이면 ai-agent 의 JSON 을 그대로 준다. */
+  @Test
+  void getChatStatus_본인세션이면_agent_본문을_그대로_준다() throws Exception {
+    mockAuthentication("ai:read");
+    String body = "{\"status\":\"running\",\"elapsedMs\":1200}";
+    when(aiAgentProxyService.getChatStatus("my-session-id", 1L)).thenReturn(body);
+
+    mockMvc
+        .perform(
+            get("/api/v1/ai/chat/my-session-id/status")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isOk())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+        .andExpect(content().string(body));
+    verify(aiSessionService).verifyNotOthersSession(1L, "my-session-id");
+  }
+
+  /** WD-1876: 남의 세션 실행 상태는 볼 수 없다 — ai-agent 로 넘기기 전에 403. */
+  @Test
+  void getChatStatus_남의세션이면_403이고_agent를_부르지_않는다() throws Exception {
+    mockAuthentication("ai:read");
+    doThrow(new AccessDeniedException("Access denied for AI session: other-session-id"))
+        .when(aiSessionService)
+        .verifyNotOthersSession(1L, "other-session-id");
+
+    mockMvc
+        .perform(
+            get("/api/v1/ai/chat/other-session-id/status")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isForbidden());
+    verify(aiAgentProxyService, never()).getChatStatus(any(), any());
+  }
+
+  /** WD-1876: AI 읽기 권한이 없으면 상태도 볼 수 없다. */
+  @Test
+  void getChatStatus_읽기권한이_없으면_403() throws Exception {
+    mockAuthentication("dataset:read");
+
+    mockMvc
+        .perform(
+            get("/api/v1/ai/chat/my-session-id/status")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isForbidden());
+    verify(aiAgentProxyService, never()).getChatStatus(any(), any());
+  }
+
+  /** WD-1876: ai-agent 에 닿지 못하면 5xx — 웹이 「확인 불가」로 끝내지 않고 계속 묻는다. */
+  @Test
+  void getChatStatus_agent조회에_실패하면_502() throws Exception {
+    mockAuthentication("ai:read");
+    when(aiAgentProxyService.getChatStatus("my-session-id", 1L))
+        .thenThrow(new ExternalServiceException("AI 작업 상태를 확인하지 못했습니다."));
+
+    mockMvc
+        .perform(
+            get("/api/v1/ai/chat/my-session-id/status")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isBadGateway());
   }
 
   @Test

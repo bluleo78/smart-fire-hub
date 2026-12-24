@@ -11,6 +11,8 @@ export interface HistoryToolCall {
   name: string;
   input: Record<string, unknown>;
   result?: string;
+  /** WD-1876: 실패한 도구 결과일 때만 true. 성공이면 필드를 두지 않는다. */
+  isError?: boolean;
 }
 
 export interface HistoryAttachment {
@@ -219,6 +221,8 @@ export async function readSessionTranscript(
                   .map((c: unknown) => (c as Record<string, unknown>).text as string)
                   .join('');
               }
+              // WD-1876: 다시 읽은 화면에서도 실패한 도구가 「완료」로 보이지 않게 남긴다.
+              if (b.is_error === true) tc.isError = true;
             }
           }
         }

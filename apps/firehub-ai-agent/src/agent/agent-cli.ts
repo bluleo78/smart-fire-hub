@@ -977,6 +977,8 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
               : assistantToolCalls.at(-1);
             if (resultCall) resultCall.result = resultText;
             const isError = Boolean((block as { is_error?: unknown }).is_error);
+            // WD-1876: 다시 읽은 화면에서도 실패한 도구가 「완료」로 보이지 않게 저장한다.
+            if (resultCall && isError) resultCall.isError = true;
             // #578: 숨긴 no-op 호출의 결과도 숨긴다. 위임(Agent) 자체가 실패(is_error)했으면 subagent 가
             // 답할 수 없으므로 위임 직후 구간을 끝내 메인이 직접 설명할 수 있게 한다.
             const isHiddenNoop = Boolean(block.tool_use_id && narrationState.hiddenNoopToolUseIds.has(block.tool_use_id));

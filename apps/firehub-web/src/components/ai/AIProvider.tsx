@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { useAIChat } from '../../hooks/queries/useAIChat';
 import { useCanvasState } from '../../hooks/useCanvasState';
 import type { LeaveAction } from '../../lib/unsaved-changes-guard-registry';
-import type { AIMessage, AIMode, CanvasLayout } from '../../types/ai';
+import type { AIMessage, AIMode, CanvasLayout, RunFollow } from '../../types/ai';
 import { AILeaveDialog } from './AILeaveDialog';
 import { getWidget } from './widgets/WidgetRegistry';
 
@@ -22,6 +22,10 @@ interface AIContextValue {
   contextTokens: number | null;
   isCompacting: boolean;
   compactionStartedAt: number | null;
+  /** 끊겼거나 다시 연 대화의 서버 작업을 이어 보는 중이면 그 정보 (WD-1876) */
+  runFollow: RunFollow | null;
+  /** messages 에서 이번 답변의 확정된 글이 시작되는 자리 (WD-1876) */
+  activeReplyFrom: number;
   /**
    * 마지막으로 패널이 열린 순간의 document.activeElement(WD-579).
    * ChatInput 의 포커스 가드와 AISidePanel 의 닫힘 시 포커스 복귀(#333)가 함께 쓴다.
@@ -139,6 +143,8 @@ export function AIProvider({ children }: { children: ReactNode }) {
     contextTokens,
     isCompacting,
     compactionStartedAt,
+    runFollow,
+    activeReplyFrom,
     claimAutoNavigate,
     discardAutoNavigateAfterReply,
   } = useAIChat({ onCanvasWidget: handleCanvasWidget, onLeaveAction: handleLeaveAction });
@@ -245,6 +251,8 @@ export function AIProvider({ children }: { children: ReactNode }) {
       contextTokens,
       isCompacting,
       compactionStartedAt,
+      runFollow,
+      activeReplyFrom,
       openFocusOriginRef,
       sidePanelWidthRef,
       restoreDraft,
@@ -276,6 +284,8 @@ export function AIProvider({ children }: { children: ReactNode }) {
       contextTokens,
       isCompacting,
       compactionStartedAt,
+      runFollow,
+      activeReplyFrom,
       restoreDraft,
       setRestoreDraft,
       openAI,

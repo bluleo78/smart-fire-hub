@@ -18,6 +18,8 @@ export function AINativeMode() {
     isLoadingHistory,
     isCompacting,
     compactionStartedAt,
+    runFollow,
+    activeReplyFrom,
     sendMessage,
     stopStreaming,
     restoreDraft,
@@ -110,6 +112,8 @@ export function AINativeMode() {
               isThinking={isThinking}
               isCompacting={isCompacting}
               compactionStartedAt={compactionStartedAt}
+              runFollow={runFollow}
+              activeReplyFrom={activeReplyFrom}
             />
           </div>
         </div>

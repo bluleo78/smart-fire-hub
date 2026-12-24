@@ -445,7 +445,14 @@ export function formatDuration(
   if (endMs === undefined) return '-';
   const diffMs = endMs - parseUtcDate(startedAt).getTime();
   if (diffMs < 0) return '-';
-  const seconds = Math.floor(diffMs / 1000);
+  return formatElapsed(diffMs);
+}
+
+/**
+ * 지난 시간(ms)을 「45초」「6분 12초」「1시간 5분」으로 (WD-1876). 시계 오차로 음수가 오면 0초.
+ */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 60) return `${seconds}초`;
   const minutes = Math.floor(seconds / 60);
   const remainSec = seconds % 60;

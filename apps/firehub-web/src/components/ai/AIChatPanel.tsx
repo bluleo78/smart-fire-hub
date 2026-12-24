@@ -49,13 +49,16 @@ export function AIChatPanel({ showModeSwitch = true, showSessionSwitcher = true,
     contextTokens,
     isCompacting,
     compactionStartedAt,
+    runFollow,
+    activeReplyFrom,
     isOpen,
     openFocusOriginRef,
     restoreDraft,
     setRestoreDraft,
   } = useAI();
 
-  const hasMessages = messages.length > 0 || pendingUserMessage || streamingMessage;
+  // WD-1876: 기록이 빈 대화를 이어 볼 때도 안내는 보인다
+  const hasMessages = messages.length > 0 || pendingUserMessage || streamingMessage || runFollow;
 
   return (
     // data-ai-chat-panel: ChatInput 열림 포커스 가드의 패널 경계(WD-579)
@@ -137,6 +140,8 @@ export function AIChatPanel({ showModeSwitch = true, showSessionSwitcher = true,
             isThinking={isThinking}
             isCompacting={isCompacting}
             compactionStartedAt={compactionStartedAt}
+            runFollow={runFollow}
+            activeReplyFrom={activeReplyFrom}
           />
         )}
       </div>

@@ -1,5 +1,6 @@
 package com.smartfirehub.ai.service;
 
+import com.smartfirehub.global.exception.ExternalServiceException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.util.AppJsonWebClients;
 import java.io.IOException;
@@ -29,6 +30,9 @@ import tools.jackson.databind.ObjectMapper;
 public class AiAgentProxyService {
 
   private static final Duration TIMEOUT = Duration.ofMinutes(5);
+
+  /** WD-1876: 상태 조회의 블록 제한 — 웹이 5초마다 다시 묻는 가벼운 조회라 오래 붙들지 않는다. */
+  private static final Duration STATUS_TIMEOUT = Duration.ofSeconds(5);
 
   /** WD-57: 같은 세션의 이전 응답이 아직 처리 중이라 ai-agent 가 새 요청을 거절했음을 웹에 알리는 오류 코드. */
   private static final String SESSION_BUSY_CODE = "session_busy";
@@ -252,7 +256,10 @@ public class AiAgentProxyService {
    * 저장한다.
    *
    * <p>테넌트·사용자를 함께 실어 ai-agent 가 실행 주인과 대조하게 한다. 진행 중 실행이 없으면(404 — 이미 끝났거나 아직 시작 전) 할 일이 없으므로 조용히
-   * 끝낸다(멱등). 그 밖의 실패(ai-agent 재기동·지연)도 경고만 남긴다 — 화면의 중단은 이미 끝났고, 취소 실패로 사용자에게 500 을 줄 이유가 없다.
+   * 끝낸다(멱등).
+   *
+   * <p>WD-1876: 그 밖의 실패(연결 거부·5xx·2초 초과)는 {@link ExternalServiceException}(502)으로 올린다. 삼키면 이어 보던 화면이
+   * 서버는 도는데 중단된 것으로 보인다. 받는 중의 「중단」은 웹이 실패를 무시하므로 달라지지 않는다.
    */
   public void cancelChat(String sessionId, Long userId) {
     long tenantId = TenantContext.require("AI 챗 취소");
@@ -270,7 +277,40 @@ public class AiAgentProxyService {
           .toBodilessEntity()
           .block(Duration.ofSeconds(2));
     } catch (RuntimeException e) {
-      log.warn("[AI Chat] 세션 {} 실행 취소 실패 — 화면에서만 중단됨: {}", sessionId, e.getMessage());
+      log.warn("[AI Chat] 세션 {} 실행 취소 실패: {}", sessionId, e.getMessage());
+      throw new ExternalServiceException("AI 작업을 중단하지 못했습니다.", e);
+    }
+  }
+
+  /**
+   * WD-1876: 채팅 실행의 상태(진행 중·끝난 결과)를 ai-agent 에서 가져온다. 브라우저 연결이 끊겨도 서버 작업은 계속되므로 웹이 이 값으로 결과를 이어 본다.
+   * JSON 은 해석하지 않고 그대로 넘긴다 — 계약은 웹과 ai-agent 사이의 것이다.
+   *
+   * <p>테넌트·사용자를 함께 실어 ai-agent 가 실행 주인과 대조하게 한다(남의 실행은 unknown).
+   *
+   * <p>실패(연결 거부·5xx·5초 초과)는 모두 {@link ExternalServiceException}(502)으로 올린다. 웹은 5xx 면 계속 묻고 그 밖의 4xx
+   * 면 조회를 끝내는데, 블록 제한 예외(IllegalStateException)를 그대로 두면 409 가 되어 ai-agent 가 잠깐 느릴 뿐인 작업을 「확인 불가」로
+   * 끝내 버린다.
+   */
+  public String getChatStatus(String sessionId, Long userId) {
+    long tenantId = TenantContext.require("AI 챗 상태 조회");
+    try {
+      return webClient
+          .get()
+          .uri(
+              uriBuilder ->
+                  uriBuilder
+                      .path("/agent/chat/{sessionId}/status")
+                      .queryParam("tenantId", tenantId)
+                      .queryParam("userId", userId)
+                      .build(sessionId))
+          .header("Authorization", "Internal " + internalToken)
+          .retrieve()
+          .bodyToMono(String.class)
+          .block(STATUS_TIMEOUT);
+    } catch (RuntimeException e) {
+      log.warn("[AI Chat] 세션 {} 상태 조회 실패: {}", sessionId, e.getMessage());
+      throw new ExternalServiceException("AI 작업 상태를 확인하지 못했습니다.", e);
     }
   }
 
@@ -282,7 +322,6 @@ public class AiAgentProxyService {
       Long userId,
       String navigationContext,
       String screenContext) {
-    emitter.onTimeout(() -> emitter.completeWithError(new RuntimeException("SSE timeout")));
     emitter.onError(e -> log.error("[AI Chat] SseEmitter error", e));
 
     // 실행 테넌트를 여기서 확정한다 — 이 메서드는 아직 요청 스레드이므로 컨텍스트가 살아 있고,
@@ -328,6 +367,8 @@ public class AiAgentProxyService {
     Flux<ServerSentEvent<String>> eventStream = chatEvents(requestBody);
 
     final boolean[] completed = {false};
+    // WD-1876: init 을 브라우저에 넘긴 뒤에는 웹이 대화를 알고 있어, 연결이 끊겨도 상태 조회로 이어 볼 수 있다
+    final boolean[] initRelayed = {false};
 
     eventStream.subscribe(
         sse -> {
@@ -345,6 +386,9 @@ public class AiAgentProxyService {
             switch (type) {
               case "init", "text", "tool_use", "tool_result", "turn", "ping" -> {
                 emitter.send(SseEmitter.event().data(data));
+                if ("init".equals(type)) {
+                  initRelayed[0] = true;
+                }
               }
               case "done" -> {
                 completed[0] = true;
@@ -392,6 +436,12 @@ public class AiAgentProxyService {
             return;
           }
           log.error("[AI Chat] Agent stream error: {}", error.getMessage());
+          // WD-1876: init 뒤의 끊김(ai-agent 재시작)·무응답 제한은 작업 실패로 확정할 수 없다. error 이벤트 없이 닫으면
+          // 웹이 끊김으로 보고 이어 본다.
+          if (initRelayed[0]) {
+            emitter.complete();
+            return;
+          }
           try {
             String payload =
                 objectMapper.writeValueAsString(

@@ -13,7 +13,7 @@ import type { AIStreamEvent } from '@/types/ai';
 import { useAIChat } from './useAIChat';
 
 vi.mock('@/api/ai', () => ({
-  aiApi: { createSession: vi.fn(), cancelChat: vi.fn(), getSessionMessages: vi.fn() },
+  aiApi: { createSession: vi.fn(), cancelChat: vi.fn(), getSessionMessages: vi.fn(), getChatStatus: vi.fn() },
   streamAIChat: vi.fn(),
   AIChatHttpError: class extends Error {},
 }));

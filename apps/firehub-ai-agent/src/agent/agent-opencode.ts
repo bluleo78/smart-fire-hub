@@ -933,6 +933,8 @@ export async function* executeOpenCodeAgent(
           // WD-1846: id 가 있으면 그 호출에, 없으면 마지막 호출에 붙인다. 모르는 id 면 아무 데도 붙이지 않는다.
           const resultCall = typeof ev.toolUseId === 'string' ? toolCallsById.get(ev.toolUseId) : assistantToolCalls.at(-1);
           if (resultCall) resultCall.result = String(ev.result ?? '');
+          // WD-1876: 다시 읽은 화면에서도 실패한 도구가 「완료」로 보이지 않게 저장한다.
+          if (resultCall && ev.isError === true) resultCall.isError = true;
         }
         else if (ev.type === 'turn') commitAssistant();
         else if (ev.type === 'done') { sawTerminal = true; await saveTranscript(); }

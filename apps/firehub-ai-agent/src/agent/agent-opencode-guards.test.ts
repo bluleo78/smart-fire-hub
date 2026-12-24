@@ -339,6 +339,19 @@ describe('executeOpenCodeAgent — 예산 상한·비용 알람·연속 실패 �
       ]);
     });
 
+    it('실패한 도구만 isError 로 저장된다 (WD-1876)', async () => {
+      const assistants = await savedAssistants([
+        toolOk('firehub_execute_sql', 'A 결과', 'a'),
+        toolError('firehub_list_datasets', 'boom'),
+        stepFinish('stop'),
+      ]);
+
+      expect(assistants[0].toolCalls).toEqual([
+        { name: TOOL_A, input: {}, result: 'A 결과' },
+        { name: TOOL_B, input: {}, result: 'boom', isError: true },
+      ]);
+    });
+
     it('다음 턴이 같은 callID 를 다시 써도 각자의 결과가 저장된다', async () => {
       const assistants = await savedAssistants([
         toolOk('firehub_execute_sql', 'A 결과', 'call_0'),

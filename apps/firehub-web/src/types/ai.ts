@@ -56,6 +56,28 @@ export interface AIMessage {
   contentBlocks?: ContentBlock[];
   timestamp: string;
   attachments?: AIAttachment[];
+  /** 화면이 붙이는 안내 카드 (WD-1876). 'run-unknown': 작업이 끝났는지 알 수 없다 */
+  notice?: 'run-unknown';
+}
+
+/** 서버 실행 상태 조회 응답 (WD-1876) */
+export interface AIRunStatus {
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+  startedAt?: string;
+  elapsedMs?: number;
+  /** failed 만 */
+  message?: string;
+  /** 끝난 상태만. 화면 캐시 무효화용이라 input 은 datasetId·id 만 온다 */
+  toolCalls?: { name: string; input: Record<string, unknown> }[];
+}
+
+/** 끊겼거나(disconnected) 다시 연 대화(resumed)의 서버 실행을 이어 보는 중 (WD-1876) */
+export interface RunFollow {
+  kind: 'disconnected' | 'resumed';
+  /** 실행이 시작된 때 — 이 브라우저 시계 기준(Date.now() - elapsedMs) */
+  startedAtMs: number;
+  /** 서버가 알려 준 시작 시각 — 다시 연 대화에서 이번 답변의 자리를 찾는 데 쓴다 */
+  replyStartedAt?: string;
 }
 
 export interface AIToolCall {
@@ -68,10 +90,14 @@ export interface AIToolCall {
   result?: string;
   /** MCP 도구 호출 실패 여부 — safeTool()이 isError: true를 반환한 경우 true */
   isError?: boolean;
+  /** tool_use 를 받은 때(WD-1876) — 받는 중 답변만, 진행 시간 표시용 */
+  startedAt?: number;
+  /** 이어 본 작업이 결과를 못 받은 채 끝났다(취소·실패·확인 불가) — 「완료」 대신 「확인 불가」로 보인다(WD-1876) */
+  resultUnknown?: boolean;
 }
 
 export interface AIStreamEvent {
-  type: 'init' | 'text' | 'tool_use' | 'tool_result' | 'turn' | 'done' | 'error' | 'compaction';
+  type: 'init' | 'text' | 'tool_use' | 'tool_result' | 'turn' | 'done' | 'error' | 'compaction' | 'ping';
   sessionId?: string;
   content?: string;
   toolName?: string;

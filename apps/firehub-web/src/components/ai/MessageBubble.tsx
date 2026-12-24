@@ -22,6 +22,8 @@ import { cn } from '../../lib/utils';
 import type { AIAttachment, AIMessage, AIToolCall } from '../../types/ai';
 import { useAI } from './AIProvider';
 import { CanvasPlaceholderCard } from './canvas/CanvasPlaceholderCard';
+import { RunUnknownCard } from './RunStatus';
+import { getToolDisplay } from './tool-labels';
 import { WidgetErrorBoundary } from './widgets/WidgetErrorBoundary';
 import { getWidget } from './widgets/WidgetRegistry';
 import { WidgetSkeleton } from './widgets/WidgetSkeleton';
@@ -82,85 +84,6 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
-const TOOL_LABELS: Record<string, { label: string; icon: string }> = {
-  // MCP firehub tools
-  list_categories: { label: '카테고리 목록 조회', icon: '📂' },
-  create_category: { label: '카테고리 생성', icon: '📂' },
-  update_category: { label: '카테고리 수정', icon: '📂' },
-  list_datasets: { label: '데이터셋 목록 조회', icon: '🗃️' },
-  get_dataset: { label: '데이터셋 상세 조회', icon: '🔍' },
-  query_dataset_data: { label: '데이터 조회', icon: '🔍' },
-  search_dataset_rows: { label: '데이터 행 검색', icon: '🔎' },
-  get_dataset_columns: { label: '컬럼 정보 조회', icon: '🔍' },
-  create_dataset: { label: '데이터셋 생성', icon: '➕' },
-  update_dataset: { label: '데이터셋 수정', icon: '✏️' },
-  execute_sql_query: { label: 'SQL 쿼리 실행', icon: '💾' },
-  add_row: { label: '데이터 추가', icon: '➕' },
-  add_rows: { label: '데이터 일괄 추가', icon: '➕' },
-  update_row: { label: '데이터 수정', icon: '✏️' },
-  delete_rows: { label: '데이터 삭제', icon: '🗑️' },
-  truncate_dataset: { label: '전체 데이터 삭제', icon: '🗑️' },
-  get_row_count: { label: '행 수 조회', icon: '🔢' },
-  replace_dataset_data: { label: '전체 데이터 교체', icon: '🔄' },
-  list_pipelines: { label: '파이프라인 목록 조회', icon: '⚙️' },
-  get_pipeline: { label: '파이프라인 상세 조회', icon: '⚙️' },
-  create_pipeline: { label: '파이프라인 생성', icon: '⚙️' },
-  update_pipeline: { label: '파이프라인 수정', icon: '⚙️' },
-  delete_pipeline: { label: '파이프라인 삭제', icon: '🗑️' },
-  preview_api_call: { label: 'API 호출 미리보기', icon: '🔍' },
-  execute_pipeline: { label: '파이프라인 실행', icon: '▶️' },
-  get_execution_status: { label: '실행 상태 조회', icon: '📊' },
-  list_triggers: { label: '트리거 목록 조회', icon: '⏰' },
-  create_trigger: { label: '트리거 생성', icon: '⏰' },
-  update_trigger: { label: '트리거 수정', icon: '⏰' },
-  delete_trigger: { label: '트리거 삭제', icon: '🗑️' },
-  list_api_connections: { label: 'API 연결 목록 조회', icon: '🔌' },
-  get_api_connection: { label: 'API 연결 상세 조회', icon: '🔌' },
-  create_api_connection: { label: 'API 연결 생성', icon: '🔌' },
-  update_api_connection: { label: 'API 연결 수정', icon: '🔌' },
-  delete_api_connection: { label: 'API 연결 삭제', icon: '🗑️' },
-  list_imports: { label: '임포트 이력 조회', icon: '📥' },
-  get_dashboard: { label: '대시보드 통계 조회', icon: '📊' },
-  // Analytics tools
-  show_chart: { label: '차트 표시', icon: '📊' },
-  show_dataset: { label: '데이터셋 표시', icon: '📦' },
-  show_table: { label: '테이블 표시', icon: '📋' },
-  navigate_to: { label: '페이지 이동', icon: '🔗' },
-  show_pipeline: { label: '파이프라인 상태', icon: '⚙️' },
-  show_dataset_list: { label: '데이터셋 목록', icon: '📦' },
-  show_pipeline_list: { label: '파이프라인 목록', icon: '⚙️' },
-  show_dashboard_summary: { label: '대시보드 현황', icon: '📈' },
-  show_activity: { label: '최근 활동', icon: '🕐' },
-  execute_analytics_query: { label: '분석 쿼리 실행', icon: '📊' },
-  get_data_schema: { label: '스키마 조회', icon: '🔍' },
-  create_saved_query: { label: '쿼리 저장', icon: '💾' },
-  list_saved_queries: { label: '저장 쿼리 목록', icon: '📋' },
-  run_saved_query: { label: '저장 쿼리 실행', icon: '▶️' },
-  create_chart: { label: '차트 생성', icon: '📊' },
-  list_charts: { label: '차트 목록', icon: '📊' },
-  get_chart_data: { label: '차트 데이터 조회', icon: '📊' },
-  create_dashboard: { label: '대시보드 생성', icon: '📋' },
-  add_chart_to_dashboard: { label: '대시보드에 차트 추가', icon: '📋' },
-  list_dashboards: { label: '대시보드 목록', icon: '📋' },
-  // Claude Code CLI tools
-  Bash: { label: '명령어 실행', icon: '💻' },
-  Read: { label: '파일 읽기', icon: '📄' },
-  Write: { label: '파일 쓰기', icon: '📝' },
-  Edit: { label: '파일 수정', icon: '✏️' },
-  Glob: { label: '파일 검색', icon: '🔍' },
-  Grep: { label: '내용 검색', icon: '🔍' },
-  Agent: { label: '에이전트 실행', icon: '🤖' },
-  WebSearch: { label: '웹 검색', icon: '🌐' },
-  WebFetch: { label: '웹 페이지 조회', icon: '🌐' },
-  TodoRead: { label: '작업 목록 조회', icon: '📋' },
-  TodoWrite: { label: '작업 목록 수정', icon: '📋' },
-};
-
-function getToolDisplay(name: string): { label: string; icon: string } {
-  const cleanName = name.replace(/^mcp__firehub__/, '');
-  return TOOL_LABELS[cleanName] ?? { label: cleanName, icon: '🔧' };
-}
-
 function truncate(str: string, max: number): string {
   const s = str.trim();
   return s.length > max ? s.slice(0, max) + '...' : s;
@@ -208,8 +131,8 @@ function formatToolResult(result: string): string | null {
   }
 }
 
-// isStreaming: 현재 SSE 스트리밍 중인 메시지의 tool call인지 여부.
-// 스트리밍 완료 후 result가 없는 tool call은 "✓ 완료"로 표시해야 하므로 구분 필요.
+// isStreaming: 아직 답변 중인(받는 중·이어 보는 중) 글의 tool call인지 여부.
+// 답변이 끝난 뒤 result가 없는 tool call은 "✓ 완료"로 표시해야 하므로 구분 필요.
 function ToolCallDisplay({ toolCall, isStreaming }: { toolCall: AIToolCall; isStreaming?: boolean }) {
   const { label, icon } = getToolDisplay(toolCall.name);
   // 데이터셋 ID가 입력에 있으면 데이터셋 이름을 조회해 표기 (#202).
@@ -248,7 +171,10 @@ function ToolCallDisplay({ toolCall, isStreaming }: { toolCall: AIToolCall; isSt
             <span className="font-medium">{label}</span>
             {detail && <span className="text-muted-foreground truncate">{detail}</span>}
             {(hasResult || !isStreaming) &&
-              (blocked ? (
+              (toolCall.resultUnknown ? (
+                // WD-1876: 작업이 끝났는지 알 수 없다 — 「완료」로 말하지 않는다
+                <span className="ml-auto shrink-0 text-muted-foreground">{'확인 불가'}</span>
+              ) : blocked ? (
                 <span className="ml-auto flex shrink-0 items-center gap-1 text-warning">
                   <ShieldAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
                   {'차단됨'}
@@ -491,6 +417,8 @@ function AssistantContent({ message, isStreaming }: { message: Partial<AIMessage
 interface MessageBubbleProps {
   message: Partial<AIMessage>;
   isStreaming?: boolean;
+  /** 확정됐지만 답변이 아직 끝나지 않은 글 — 결과 없는 도구를 「실행 중...」으로 둔다. 답변 동작(복사)은 그대로다 (WD-1876) */
+  toolsRunning?: boolean;
 }
 
 /**
@@ -533,7 +461,7 @@ function AssistantMessageActions({ content }: { content: string }) {
   );
 }
 
-export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, toolsRunning }: MessageBubbleProps) {
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
   const hasToolCalls = !!(message.toolCalls && message.toolCalls.length > 0);
@@ -547,6 +475,9 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
       </div>
     );
   }
+
+  // WD-1876: 안내 카드는 답변이 아니므로 글 거품·복사 없이 그린다
+  if (message.notice === 'run-unknown') return <RunUnknownCard />;
 
   // 어시스턴트 메시지는 hover 시 액션 바를 노출하기 위해 group 클래스를 부여한다.
   // 스트리밍 중이거나 본문이 없으면 액션 바를 숨겨 빈 텍스트 복사를 방지한다.
@@ -573,7 +504,7 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
             {message.content && <p className="whitespace-pre-wrap wrap-anywhere">{message.content}</p>}
           </>
         ) : (
-          <AssistantContent message={message} isStreaming={isStreaming} />
+          <AssistantContent message={message} isStreaming={isStreaming || toolsRunning} />
         )}
         {showAssistantActions && (
           <AssistantMessageActions content={message.content!} />
