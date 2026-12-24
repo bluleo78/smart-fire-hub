@@ -16,7 +16,7 @@
  * `main.tsx`에서 `installPopstateGuardInterceptor()`로 1회 설치한다(React 트리
  * 구성보다 먼저 실행되므로 항상 라우터의 리스너보다 먼저 등록된다). 현재 마운트된
  * 페이지의 dirty 가드는 이 레지스트리에 자신을 등록해두고, 전역 리스너가 dirty를
- * 감지하면 `event.stopImmediatePropagation()`으로 라우터(및 이후 모든 리스너)가
+ * 감지하면(화면이 남는 이동이라고 가드가 답하면 그대로 넘긴다, WD-1883) `event.stopImmediatePropagation()`으로 라우터(및 이후 모든 리스너)가
  * 이 popstate를 아예 보지 못하게 막은 뒤, 브라우저가 이미 옮겨버린 주소를
  * `pushState`로 원복하고 다이얼로그를 띄운다. 라우터가 이벤트를 못 봤으므로 페이지는
  * 언마운트되지 않고, URL과 렌더 화면이 어긋나는 일도 없다.
@@ -33,6 +33,8 @@ export interface ActiveGuardEntry {
   restorePath: () => string;
   /** 가로채기 성공 시 호출 — 다이얼로그 오픈 등 후속 처리 */
   onIntercepted: () => void;
+  /** popstate 가 옮긴 주소가 이탈인지 (WD-1883). false 면 가로채지 않는다. 없으면 늘 가로챈다. */
+  isLeavingPop?: (url: URL) => boolean;
   /**
    * 「떠나는 중」 표시를 쓰고 끈다 (WD-1160). true: 어느 가드에서 「이탈」이 확정돼 이 가드도 끈다 —
    * 다음 화면이 로딩되는 동안(WD-651 창) 남은 dirty 가드가 두 번째 확인·beforeunload 를 띄우지 않게 하기 위함이다.
@@ -285,6 +287,8 @@ export function installPopstateGuardInterceptor(): void {
     // dirty 인 가드 중 나중에 등록된 것 하나만 쓴다(WD-1142·WD-1160, pickInterceptingGuard 참고). 없으면 가로채지 않는다.
     const guard = pickInterceptingGuard();
     if (!guard) return;
+    // popstate 때 주소는 이미 갈 곳이다 — 화면이 남는 이동이면 라우터에 그대로 넘긴다 (WD-1883).
+    if (guard.isLeavingPop?.(new URL(window.location.href)) === false) return;
 
     // 라우터를 포함한 이후 모든 popstate 리스너가 이 이벤트를 아예 보지 못하게 막는다.
     // → 라우터의 location이 갱신되지 않으므로 현재 페이지가 언마운트되지 않는다.

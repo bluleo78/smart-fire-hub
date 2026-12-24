@@ -45,7 +45,7 @@ type PendingTarget = { to: string; state?: unknown } | { action: LeaveAction };
  *      AlertDialog 노출 후 사용자 결정에 따라 navigate 호출.
  *   2. `popstate`(브라우저 뒤로/앞으로) 가로채기 — `unsaved-changes-guard-registry`의 전역
  *      인터셉터에 현재 페이지를 등록해두면, 해당 인터셉터가 라우터보다 먼저 popstate를 받아
- *      dirty일 때 라우터로 전파되지 않도록 막고 URL을 원복한 뒤 다이얼로그를 띄운다.
+ *      dirty이고 이탈일 때(WD-1883) 라우터로 전파되지 않도록 막고 URL을 원복한 뒤 다이얼로그를 띄운다.
  *      (이슈 #562: 페이지 훅 안에서 직접 `window.addEventListener('popstate', ...)`로 가로채면
  *      등록 순서상 항상 `BrowserRouter`의 리스너보다 나중이라 라우터가 먼저 페이지를 언마운트해버려
  *      가로채기가 원천적으로 불가능했다 — 그래서 앱 부팅 시점에 설치되는 전역 리스너로 옮겼다.)
@@ -61,6 +61,7 @@ type PendingTarget = { to: string; state?: unknown } | { action: LeaveAction };
  *   // 두 번째 인자(선택) { onStay } 는 확인창에서 「취소」/Esc 로 남기를 고른 때 한 번, { onLeave } 는 「이탈」을 확정한 때 한 번 불린다 (WD-662·WD-1166).
  *   // { interceptSamePathSearch: true } — 같은 pathname 안에서 검색만 바뀌는 링크도 이탈로 본다(옵션을 켠 페이지만, 해시 링크는 통과) (WD-1377 리뷰 1).
  *   // 함수를 넘기면 검색이 바뀌는 이동마다 갈 주소로 불러, true 를 돌려준 것만 이탈로 본다 (WD-1802).
+ *   // 함수를 넘긴 화면만 뒤로·앞으로 가기도 같은 판정으로 묻는다. 나머지는 늘 묻는다 (WD-1883).
  *   return <>{...page UI}{dialog}</>;
  *
  * - (이슈 #634) 위 (2)의 document click 캡처는 클릭 경로에 `<a href>`가 있을 때만 동작한다.
@@ -127,7 +128,7 @@ export function useUnsavedChangesGuard(
   const leavingRef = useRef(false);
 
   // 이 컴포넌트가 커밋한 라우터 location. `location`은 렌더 시점 스냅샷이라 이벤트 핸들러(popstate 인터셉터·click 캡처 등)는
-  // ref 로 최신 값을 참조한다.
+  // ref 로 최신 값을 참조한다. 묻지 않고 넘긴 popstate 의 주소만 커밋 전에 먼저 적는다(isLeavingPop, WD-1883).
   const locationRef = useRef(location);
   // 이 페이지(커밋된 location)의 경로 — pathname + search + hash. restorePath·click 캡처·settleLeaving 이 함께 쓴다.
   const currentPath = useCallback(
@@ -202,7 +203,7 @@ export function useUnsavedChangesGuard(
   useEffect(() => {
     interceptSamePathSearchRef.current = options?.interceptSamePathSearch;
   }, [options?.interceptSamePathSearch]);
-  // 같은 origin 의 이 URL 로 가는 것이 이 페이지를 떠나는 것인가 — click 캡처와 프로그램 이동이 함께 쓴다.
+  // 같은 origin 의 이 URL 로 가는 것이 이 페이지를 떠나는 것인가 — click 캡처·프로그램 이동·popstate(WD-1883)가 함께 쓴다.
   const isLeavingUrl = useCallback((url: URL) => {
     if (url.pathname !== locationRef.current.pathname) return true;
     // 옵션을 켠 페이지만 검색이 다른 같은 경로 이동을 이탈로 본다 —
@@ -214,7 +215,7 @@ export function useUnsavedChangesGuard(
 
   // (1) popstate 가로채기 — `unsaved-changes-guard-registry`의 전역 인터셉터(main.tsx에서 1회
   // 설치, 라우터보다 먼저 등록됨)에 현재 페이지를 "활성 가드"로 등록해둔다. 실제 popstate 처리는
-  // 그 인터셉터가 담당하며, dirty일 때 라우터로의 전파를 막고(stopImmediatePropagation) URL을
+  // 그 인터셉터가 담당하며, dirty이고 이탈일 때(isLeavingPop, WD-1883) 라우터로의 전파를 막고(stopImmediatePropagation) URL을
   // 원복한 뒤 `onIntercepted`로 이 다이얼로그를 연다. 원복 경로는 locationRef(currentPath)로
   // popstate 발생 시점의 최신 경로를 참조한다.
   // (WD-1160) 등록은 마운트당 한 번 — 항목이 쓰는 함수(guardActive·currentPath·setOpenState)는 모두 안정 콜백이라
@@ -230,6 +231,14 @@ export function useUnsavedChangesGuard(
         // (handleConfirm 참고). 단, 다이얼로그는 즉시 표시해 사용자에게 dirty 상태임을 알린다.
         setPending(null);
         setOpenState(true);
+      },
+      // (WD-1883) 함수를 넘긴 화면만 링크와 같은 판정 — 나머지는 지금처럼 늘 묻는다.
+      isLeavingPop: (url) => {
+        // 확인 창이 열려 있으면 늘 막는다 — 창을 둔 채 기록만 옮기면 「이탈」의 history.back() 이 다른 곳으로 간다.
+        if (openRef.current || typeof interceptSamePathSearchRef.current !== 'function' || isLeavingUrl(url)) return true;
+        // 라우터는 이 이동을 transition 으로 늦게 커밋한다 — 그 전에 온 다음 popstate 를 막을 때 옛 주소로 되돌리지 않게 먼저 적는다.
+        locationRef.current = { ...locationRef.current, search: url.search, hash: url.hash };
+        return false;
       },
       // (WD-1160) 다른 가드에서 「이탈」이 확정되면 이 가드도 떠나는 중으로 — 재무장은 settleLeaving·guardActive 가 맡는다.
       setLeaving: (leaving) => {
