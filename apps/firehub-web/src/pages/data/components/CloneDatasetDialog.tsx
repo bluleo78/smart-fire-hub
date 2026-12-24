@@ -1,12 +1,12 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Loader2 } from 'lucide-react';
-import { useId } from 'react';
+import { Copy, Loader2 } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
 import { Controller,useForm } from 'react-hook-form';
-import { toast } from 'sonner';
 import { z } from 'zod';
 
 import { PendingSubmitButton } from '../../../components/PendingSubmitButton';
 import { RequiredMark } from '../../../components/RequiredMark';
+import { Button } from '../../../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
 import { FormField } from '../../../components/ui/form-field';
 import { Input } from '../../../components/ui/input';
@@ -14,6 +14,7 @@ import { Label } from '../../../components/ui/label';
 import { Switch } from '../../../components/ui/switch';
 import { Textarea } from '../../../components/ui/textarea';
 import { useCloneDataset } from '../../../hooks/queries/useDatasets';
+import { useIsMounted } from '../../../hooks/useIsMounted';
 import { useGuardedSubmit } from '../../../hooks/useSubmitGuard';
 import { handleApiError } from '../../../lib/api-error';
 import { cloneName } from '../../../lib/clone-name';
@@ -29,11 +30,12 @@ import { MAX_DESCRIPTION_LENGTH } from '../../../lib/validations/description';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 
 interface CloneDatasetDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   dataset: DatasetDetailResponse;
-  /** 복제에 성공하면 새 데이터셋 id 를 넘긴다 — 이동은 미저장 편집을 지키는 페이지가 정한다 (WD-1802) */
-  onCloned: (datasetId: number) => void;
+  /**
+   * 복제에 성공하면 사본과 제출한 창을 아직 보고 있는지를 넘긴다 — 안내와 이동은 미저장 편집을 지키는(WD-1802)
+   * 페이지가 정한다 (WD-1862)
+   */
+  onCloned: (clone: DatasetDetailResponse, stillViewing: boolean) => void;
 }
 
 const cloneSchema = z.object({
@@ -51,8 +53,33 @@ const cloneSchema = z.object({
 
 type CloneFormData = z.infer<typeof cloneSchema>;
 
-export function CloneDatasetDialog({ open, onOpenChange, dataset, onCloned }: CloneDatasetDialogProps) {
+/** 복제 폼의 기본값 — 창을 열 때마다 지금 데이터셋으로 다시 채운다 (WD-1862) */
+function cloneDefaults(dataset: DatasetDetailResponse): CloneFormData {
+  return {
+    // 원래 이름이 길어도 기본 사본 이름·테이블명이 각 상한을 넘지 않게 원래 이름 끝을 잘라 맞춘다 (WD-523).
+    name: cloneName(dataset.name, '_copy', DATASET_NAME_MAX_LENGTH, ''),
+    tableName: cloneName(dataset.tableName, '_copy', MAX_TABLE_NAME_LENGTH, ''),
+    description: dataset.description || '',
+    includeData: false,
+    includeTags: true,
+  };
+}
+
+/**
+ * 「복제」 버튼과 복제 창. 열림 상태와 폼을 여기서 가져, 페이지가 key 로 데이터셋마다 새로 만들면
+ * 앞 데이터셋의 창·친 값·늦은 응답이 다음 데이터셋에 닿지 않는다 (WD-1862)
+ */
+export function CloneDatasetDialog({ dataset, onCloned }: CloneDatasetDialogProps) {
+  const [open, setOpen] = useState(false);
+  // 실패한 뒤 아직 창을 닫지 않았는가 — 창을 닫은 사이 실패했으면 다음에 열 때 친 값을 남겨 고쳐서 다시 보내게 한다 (WD-1862)
+  const keepDraftRef = useRef(false);
+  const changeOpen = (next: boolean) => {
+    if (!next) keepDraftRef.current = false;
+    setOpen(next);
+  };
   const cloneDataset = useCloneDataset();
+  // 이 창 인스턴스가 살아 있는가 — 데이터셋을 옮겼다 돌아오면 페이지와 주소는 같아도 창은 새 것이라, 떠났는지는 여기서 본다 (WD-1862)
+  const isMounted = useIsMounted();
 
   // 접근성: 라벨↔컨트롤 연결용 id 접두사 (#432).
   // 다이얼로그는 같은 폼이 여러 번 마운트될 수 있어 하드코딩 id 는 실제로 충돌한다.
@@ -61,17 +88,18 @@ export function CloneDatasetDialog({ open, onOpenChange, dataset, onCloned }: Cl
   const form = useForm<CloneFormData>({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     resolver: zodResolver(cloneSchema) as any,
-    defaultValues: {
-      // 원래 이름이 길어도 기본 사본 이름·테이블명이 각 상한을 넘지 않게 원래 이름 끝을 잘라 맞춘다 (WD-523).
-      name: cloneName(dataset.name, '_copy', DATASET_NAME_MAX_LENGTH, ''),
-      tableName: cloneName(dataset.tableName, '_copy', MAX_TABLE_NAME_LENGTH, ''),
-      description: dataset.description || '',
-      includeData: false,
-      includeTags: true,
-    },
+    defaultValues: cloneDefaults(dataset),
   });
 
+  const openDialog = () => {
+    // 응답을 기다리는 중이면 진행 중인 폼을 그대로 보인다 — 비우면 같은 복제를 또 보낼 수 있다 (WD-1862)
+    if (!form.formState.isSubmitting && !keepDraftRef.current) form.reset(cloneDefaults(dataset));
+    changeOpen(true);
+  };
+
   const onSubmit = async (data: CloneFormData) => {
+    // 응답이 왔을 때 아직 원본을 보고 있는지 가리려고 첫 await 전의 주소를 잡는다 (WD-1862)
+    const sourcePath = window.location.pathname;
     try {
       const result = await cloneDataset.mutateAsync({
         datasetId: dataset.id,
@@ -83,10 +111,11 @@ export function CloneDatasetDialog({ open, onOpenChange, dataset, onCloned }: Cl
           includeTags: data.includeTags,
         },
       });
-      toast.success('데이터셋이 복제되었습니다.');
-      onOpenChange(false);
-      onCloned(result.id);
+      changeOpen(false);
+      // 라우터가 transition 으로 옮겨 앞 화면이 잠시 남을 수 있어 주소도 함께 본다 (WD-1862)
+      onCloned(result, isMounted() && window.location.pathname === sourcePath);
     } catch (error) {
+      keepDraftRef.current = true;
       handleApiError(error, '데이터셋 복제에 실패했습니다.');
     }
   };
@@ -94,7 +123,11 @@ export function CloneDatasetDialog({ open, onOpenChange, dataset, onCloned }: Cl
   const submitForm = useGuardedSubmit(form.handleSubmit, onSubmit);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <Button variant="outline" size="sm" className="gap-1 text-xs" onClick={openDialog}>
+        <Copy className="h-3 w-3" />
+        복제
+      </Button>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>데이터셋 복제</DialogTitle>

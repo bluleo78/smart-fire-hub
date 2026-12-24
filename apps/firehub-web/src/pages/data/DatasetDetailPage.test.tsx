@@ -11,6 +11,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { datasetDetailKey } from '@/hooks/queries/useDatasets';
@@ -2296,5 +2297,281 @@ describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가�
     await answer(user, '취소');
 
     await expectNoToast();
+  });
+});
+
+/**
+ * 상세 화면은 데이터셋이 바뀌어도 언마운트되지 않는다 — 앞 데이터셋의 늦은 복제 응답·복제 창·수정 상태가 다음 화면에 작용하면 안 된다 (WD-1862).
+ */
+describe('데이터셋 상세 — 늦은 복제 응답과 앞 데이터셋의 상태 (WD-1862)', () => {
+  const COPY_NAME = '테스트 데이터셋_copy';
+  const LEFT_NOTICE = `'${COPY_NAME}' 데이터셋이 복제되었습니다.`;
+
+  /**
+   * 1번(원본) 상세를 올린다 — 2번은 사본, 3번은 옮겨 갈 다른 데이터셋. 복제 응답은 gate 를 풀 때까지 붙잡는다.
+   * cached3 이면 3번에서 시작해 1번으로 옮겨, 3번 조회가 캐시된 상태로 만든다.
+   */
+  async function open({ cached3 = false, respond }: { cached3?: boolean; respond?: () => Response } = {}) {
+    const copy = createDatasetDetail({ id: 2, name: COPY_NAME, tableName: 'test_dataset_copy' });
+    const other = createDatasetDetail({ id: 3, name: '다른 데이터셋 3', tableName: 'other_table' });
+    const gate = createGate();
+    const clone = captureRequests('post', '/datasets/1/clone', async () => {
+      await gate.promise;
+      return respond ? respond() : HttpResponse.json(copy);
+    });
+    const view = renderScreen(
+      <>
+        <Routes>
+          <Route path="/data/datasets/:id" element={<DatasetDetailPage />} />
+          <Route path="/data/datasets" element={<p>목록 화면</p>} />
+        </Routes>
+        <Link to="/data/datasets/1">원본 링크</Link>
+        <Link to="/data/datasets/3">다른 데이터셋</Link>
+        <Link to="/data/datasets">목록 링크</Link>
+        <Link to="/data/datasets/2">사본 링크</Link>
+      </>,
+      {
+        path: cached3 ? '/data/datasets/3' : '/data/datasets/1',
+        handlers: [
+          clone.handler,
+          ...datasetDetailHandlers(1),
+          ...datasetDetailHandlers(2, { detail: copy }),
+          ...datasetDetailHandlers(3, { detail: other }),
+          ...dataBaseHandlers(),
+        ],
+      },
+    );
+    if (cached3) {
+      await waitForHeading('다른 데이터셋 3');
+      go('원본 링크');
+    }
+    await waitForHeading();
+    return { ...view, gate, clone };
+  }
+
+  /** 복제 창이 열려 있어도 옮기도록 fireEvent 로 링크를 누른다 */
+  const go = (name: '원본 링크' | '다른 데이터셋' | '목록 링크' | '사본 링크') => fireEvent.click(screen.getByText(name));
+  const nameInput = () => screen.getByLabelText(/데이터셋 이름/);
+
+  /** 「복제」로 창을 연다 */
+  async function openDialog() {
+    fireEvent.click(await screen.findByRole('button', { name: '복제' }));
+    return screen.findByRole('dialog');
+  }
+  /** 창의 「복제」로 보내고 요청이 붙잡힐 때까지 기다린다 */
+  async function submit(calls: unknown[]) {
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '복제' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+  }
+  const closeDialog = async (user: ReturnType<typeof renderDetail>['user']) => {
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  };
+  const shortcut = () => screen.findByRole('button', { name: '복제본 보기' });
+  /** 서버가 복제를 거절하는 응답 */
+  const conflict = () => HttpResponse.json({ message: '이미 있는 테이블명입니다' }, { status: 409 });
+
+  it('복제 중 목록으로 떠나면 화면이 그대로이고 바로가기로 복제본에 간다', async () => {
+    const { user, location, gate, clone } = await open();
+    await openDialog();
+    await submit(clone.calls);
+    go('목록 링크');
+    await screen.findByText('목록 화면');
+
+    gate.release();
+
+    const button = await shortcut();
+    expect(screen.getByText(LEFT_NOTICE)).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets');
+    await user.click(button);
+    await waitFor(() => expect(location()).toBe('/data/datasets/2'));
+  });
+
+  it('복제 중 다른 데이터셋으로 떠나면 그곳에서 연 복제 창과 친 값이 남는다', async () => {
+    const { user, location, gate, clone } = await open();
+    await openDialog();
+    await submit(clone.calls);
+    go('다른 데이터셋');
+    await waitForHeading('다른 데이터셋 3');
+    await openDialog();
+    await fill(user, nameInput(), '치던 이름');
+
+    gate.release();
+
+    expect(await screen.findByText(LEFT_NOTICE)).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets/3');
+    expect(nameInput()).toHaveValue('치던 이름');
+  });
+
+  it('바로가기는 미저장 편집을 먼저 확인하고 「취소」하면 편집과 바로가기가 남는다', async () => {
+    const { user, location, gate, clone } = await open();
+    await openDialog();
+    await submit(clone.calls);
+    go('다른 데이터셋');
+    await waitForHeading('다른 데이터셋 3');
+    await user.click(screen.getByRole('button', { name: '수정' }));
+    await fill(user, screen.getByLabelText('설명'), '저장 안 한 설명');
+    gate.release();
+
+    await user.click(await shortcut());
+    const dialog = await findGuardDialog();
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+    // sonner 는 action 을 누른 토스트를 200ms 뒤 지운다 — 그 뒤에도 남는지 본다
+    await sleep(400);
+    expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
+    expect(location()).toBe('/data/datasets/3');
+
+    await user.click(screen.getByRole('button', { name: '복제본 보기' }));
+    await user.click(within(await findGuardDialog()).getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets/2'));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '복제본 보기' })).not.toBeInTheDocument());
+  });
+
+  it('바로가기는 닫을 때까지 남고 복제본 화면에 오면 사라진다', async () => {
+    const success = vi.spyOn(toast, 'success');
+    const { location, gate, clone } = await open();
+    await openDialog();
+    await submit(clone.calls);
+    go('목록 링크');
+    await screen.findByText('목록 화면');
+
+    gate.release();
+
+    await shortcut();
+    expect(success).toHaveBeenCalledWith(LEFT_NOTICE, expect.objectContaining({ duration: Infinity, closeButton: true }));
+    success.mockRestore();
+
+    // 바로가기가 아닌 길로 복제본에 온다
+    go('사본 링크');
+    await waitFor(() => expect(location()).toBe('/data/datasets/2'));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '복제본 보기' })).not.toBeInTheDocument());
+  });
+
+  it('창만 닫고 원본에 남아 있으면 응답 뒤 복제본으로 간다', async () => {
+    const { user, location, gate, clone } = await open();
+    await openDialog();
+    await submit(clone.calls);
+    await closeDialog(user);
+
+    gate.release();
+
+    await waitFor(() => expect(location()).toBe('/data/datasets/2'));
+    expect(screen.queryByRole('button', { name: '복제본 보기' })).not.toBeInTheDocument();
+  });
+
+  it('원본을 떠났다 돌아오면 응답이 와도 옮기지 않고 바로가기만 띄운다', async () => {
+    const { user, location, gate, clone } = await open();
+    await openDialog();
+    await submit(clone.calls);
+    go('다른 데이터셋');
+    await waitForHeading('다른 데이터셋 3');
+    go('원본 링크');
+    await waitForHeading();
+    await openDialog();
+    await fill(user, nameInput(), '치던 이름');
+
+    gate.release();
+
+    expect(await screen.findByText('복제본 보기')).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets/1');
+    expect(nameInput()).toHaveValue('치던 이름');
+  });
+
+  it('응답을 기다리는 중 다시 열면 진행 중인 폼이 보이고 다시 보내지 않는다', async () => {
+    const { user, location, gate, clone } = await open();
+    await openDialog();
+    await fill(user, nameInput(), '기다리는 이름');
+    await submit(clone.calls);
+    await closeDialog(user);
+
+    const dialog = await openDialog();
+
+    expect(nameInput()).toHaveValue('기다리는 이름');
+    fireEvent.click(within(dialog).getByRole('button', { name: /복제 중/ }));
+    await expectNoRequest(() => clone.calls.slice(1));
+    gate.release();
+    await waitFor(() => expect(location()).toBe('/data/datasets/2'));
+  });
+
+  it('복제 창은 다시 열 때마다 기본값이다', async () => {
+    const { user } = await open();
+    await openDialog();
+    await fill(user, nameInput(), '버릴 이름');
+    await closeDialog(user);
+
+    await openDialog();
+
+    expect(nameInput()).toHaveValue(COPY_NAME);
+  });
+
+  it('복제 창을 연 채 다른 데이터셋으로 옮기면 창이 닫히고, 다시 열면 그 데이터셋의 기본값이다', async () => {
+    await open();
+    await openDialog();
+
+    go('다른 데이터셋');
+    await waitForHeading('다른 데이터셋 3');
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await openDialog();
+    expect(nameInput()).toHaveValue('다른 데이터셋 3_copy');
+    expect(screen.getByLabelText(/테이블 이름/)).toHaveValue('other_table_copy');
+  });
+
+  it('복제에 실패하면 창과 친 값이 남는다', async () => {
+    const { user, gate, clone } = await open({ respond: conflict });
+    await openDialog();
+    await fill(user, nameInput(), '겹치는 이름');
+    await submit(clone.calls);
+
+    gate.release();
+
+    expect(await screen.findByText('이미 있는 테이블명입니다')).toBeInTheDocument();
+    expect(nameInput()).toHaveValue('겹치는 이름');
+  });
+
+  it('창을 닫은 사이 실패하면 다시 열 때 친 값이 남고, 그 뒤로는 다시 기본값이다', async () => {
+    const { user, gate, clone } = await open({ respond: conflict });
+    await openDialog();
+    await fill(user, nameInput(), '겹치는 이름');
+    await submit(clone.calls);
+    await closeDialog(user);
+    gate.release();
+    await screen.findByText('이미 있는 테이블명입니다');
+
+    await openDialog();
+    expect(nameInput()).toHaveValue('겹치는 이름');
+
+    await closeDialog(user);
+    await openDialog();
+    expect(nameInput()).toHaveValue(COPY_NAME);
+  });
+
+  it('응답보다 먼저 복제본에 와 있으면 바로가기 없이 알리기만 한다', async () => {
+    const { location, gate, clone } = await open();
+    await openDialog();
+    await submit(clone.calls);
+    go('사본 링크');
+    await waitForHeading(COPY_NAME);
+
+    gate.release();
+
+    expect(await screen.findByText(LEFT_NOTICE)).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets/2');
+    expect(screen.queryByRole('button', { name: '복제본 보기' })).not.toBeInTheDocument();
+  });
+
+  it('정보 탭을 수정하다 「이탈」로 다른 데이터셋에 가면 보기 상태다', async () => {
+    const { user } = await open({ cached3: true });
+    await user.click(screen.getByRole('button', { name: '수정' }));
+    await fill(user, screen.getByLabelText('설명'), '저장 안 한 설명');
+
+    go('다른 데이터셋');
+    await user.click(within(await findGuardDialog()).getByRole('button', { name: '이탈' }));
+
+    await waitForHeading('다른 데이터셋 3');
+    expect(screen.getByRole('button', { name: '수정' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '저장' })).not.toBeInTheDocument();
   });
 });
