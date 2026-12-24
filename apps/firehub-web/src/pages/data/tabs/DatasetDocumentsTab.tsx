@@ -4,12 +4,19 @@ import { toast } from 'sonner';
 
 import { Button } from '../../../components/ui/button';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
-import { useDeleteDocument, useDocuments, useUploadDocument } from '../../../hooks/queries/useDocuments';
+import {
+  useDeleteDocument,
+  useDocuments,
+  useIsUploadingDocument,
+  usePendingDocumentDeletes,
+  useUploadDocument,
+} from '../../../hooks/queries/useDocuments';
 import { useBinding, useOntologyById } from '../../../hooks/queries/useMapping';
 import { offlineListMessage, offlineMessage } from '../../../hooks/useOnlineStatus';
 import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
-import { handleApiError } from '../../../lib/api-error';
+import { extractApiError, isUserSwitchedError } from '../../../lib/api-error';
 import type { DatasetDetailResponse } from '../../../types/dataset';
+import type { DocumentFileResponse } from '../../../types/document';
 import { DocumentList } from '../components/DocumentList';
 import { DocumentSearchPanel } from '../components/DocumentSearchPanel';
 import { FileUploadZone } from '../components/FileUploadZone';
@@ -25,6 +32,14 @@ interface DatasetDocumentsTabProps {
 
 /** 업로드 허용 확장자 — 텍스트 추출 가능한 문서 형식. */
 const ACCEPT = '.pdf,.docx,.doc,.txt,.md';
+
+/** 실패 알림 — 탭을 떠난 뒤에도 어느 파일인지 알도록 이름이 든 문구에 서버 사유를 붙인다 (WD-1898) */
+function toastFailure(error: unknown, message: string) {
+  // 다른 사용자 감지(WD-1122) — 화면이 곧 다시 열리므로 알리지 않는다
+  if (isUserSwitchedError(error)) return;
+  const reason = extractApiError(error, '');
+  toast.error(reason ? `${message} — 사유: ${reason}` : `${message}.`);
+}
 
 /**
  * DOCUMENT 데이터셋 전용 탭. 문서 업로드/목록/삭제를 제공한다.
@@ -44,6 +59,9 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
   const documentsBannerFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: listSectionRef });
   const upload = useUploadDocument(datasetId);
   const remove = useDeleteDocument(datasetId);
+  // 진행 표시는 isPending 이 아니라 mutation 캐시에서 읽는다 — 탭을 떠났다 돌아와도, 삭제를 잇달아 해도 남는다 (WD-1898)
+  const uploading = useIsUploadingDocument(datasetId);
+  const deletingIds = usePendingDocumentDeletes(datasetId);
   // 업로드(POST 문서)는 data:import, 삭제(DELETE 문서)는 dataset:write 로 서버 권한이 다르다 — 각각 따로 연다 (WD-139).
   const { canImportData, canWriteDataset } = useDatasetPermissions();
   // 온톨로지 바인딩 — 미바인딩 데이터셋은 GraphRAG 적재(graphrag_ingest)가 거부되므로(#678),
@@ -67,26 +85,26 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
   // mutate 에 넘긴 콜백은 불리지 않아 실패를 모르고 지나간다 (WD-1886)
   const handleUpload = async () => {
     if (!pendingFile) return;
+    const { name } = pendingFile;
     try {
       await upload.mutateAsync(pendingFile);
-      toast.success('업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.');
+      toast.success(`「${name}」 업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.`);
     } catch (err) {
-      // 백엔드 ErrorResponse.message(중복 등 구체적 사유)를 우선 표시하고, 없으면 폴백 메시지 사용
-      handleApiError(err, '업로드에 실패했습니다.');
+      // 백엔드 ErrorResponse.message(중복 등 구체적 사유)를 함께 보인다
+      toastFailure(err, `「${name}」 업로드에 실패했습니다`);
     }
     // 실패 후에도 파일 선택 상태를 초기화하여 재시도 UX 개선
     setPendingFile(null);
     setUploadKey((k) => k + 1);
   };
 
-  const handleDelete = async (documentId: number) => {
+  const handleDelete = async ({ id, originalName }: DocumentFileResponse) => {
     if (!window.confirm('이 문서를 삭제하시겠습니까? 관련 임베딩도 함께 삭제됩니다.')) return;
     try {
-      await remove.mutateAsync(documentId);
-      toast.success('문서를 삭제했습니다.');
+      await remove.mutateAsync(id);
+      toast.success(`「${originalName}」 문서를 삭제했습니다.`);
     } catch (err) {
-      // 백엔드 ErrorResponse.message를 우선 표시하고, 없으면 폴백 메시지 사용
-      handleApiError(err, '삭제에 실패했습니다.');
+      toastFailure(err, `「${originalName}」 문서 삭제에 실패했습니다`);
     }
   };
 
@@ -135,13 +153,13 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
           key={uploadKey}
           onFileSelect={setPendingFile}
           accept={ACCEPT}
-          disabled={upload.isPending}
+          disabled={uploading}
           rejectionMessage="PDF, Word, 텍스트 문서만 지원합니다."
           promptText="PDF, Word, 텍스트 문서를 드래그하세요"
         />
         <div className="mt-3">
-          <Button type="button" disabled={!pendingFile || upload.isPending} onClick={() => void handleUpload()}>
-            {upload.isPending ? '업로드 중...' : '업로드'}
+          <Button type="button" disabled={!pendingFile || uploading} onClick={() => void handleUpload()}>
+            {uploading ? '업로드 중...' : '업로드'}
           </Button>
         </div>
       </section>
@@ -175,8 +193,8 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
         ) : (
           <DocumentList
             documents={documents}
-            onDelete={canWriteDataset ? (id) => void handleDelete(id) : undefined}
-            deletingId={remove.isPending ? (remove.variables ?? null) : null}
+            onDelete={canWriteDataset ? (document) => void handleDelete(document) : undefined}
+            deletingIds={deletingIds}
           />
         )}
       </section>
