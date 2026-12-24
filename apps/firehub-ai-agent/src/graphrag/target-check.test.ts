@@ -107,6 +107,62 @@ describe('checkTargets', () => {
   });
 });
 
+describe('checkTargets 이미 합쳐진 이름(WD-1888)', () => {
+  const resolve = () => vi.fn().mockResolvedValue(ont(1, 'T'));
+  const item = (ref: string, a: string, b: string) => ({
+    ref, datasetId: 5, typedNames: [{ entityType: 'T', name: a }, { entityType: 'T', name: b }],
+  });
+  // 존재 확인에는 노드 하나(nodeKey)를, 병합 표 질의에는 존치 노드(keeperKey)의 aliases 를 돌려준다.
+  function mergedGraph(nodeKey: string, keeperKey: string, aliases: string[]) {
+    runMock.mockImplementation(async (cypher: string) => {
+      const cols: Record<string, unknown> = cypher.includes('AS aliases')
+        ? { key: keeperKey, aliases } : { key: nodeKey, type: 'T' };
+      return { records: [{ get: (col: string) => cols[col] }] };
+    });
+  }
+
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('이미 한 노드로 합쳐진 두 이름은 없는 이름으로 보고하지 않는다', async () => {
+    mergedGraph('11:b', '11:b', ['A']);
+    const r = await checkTargets([item('r1', 'A', 'B'), item('r2', 'A', 'B')], resolve());
+    expect(r.map((x) => x.missingNames)).toEqual([[], []]);
+    expect(runMock).toHaveBeenCalledTimes(2); // 존재 확인 1번 + 병합 표는 온톨로지마다 한 번
+  });
+
+  it('합쳐진 이름이 다시 자기 노드가 됐으면 남은 없는 이름을 보고한다', async () => {
+    // '11:a'·'11:b' 가 '11:c' 로 합쳐진 뒤 '11:a' 가 다시 생긴 상태.
+    mergedGraph('11:a', '11:c', ['A', 'B']);
+    const r = await checkTargets([item('r', 'A', 'B')], resolve());
+    expect(r[0].missingNames).toEqual(['B']);
+  });
+
+  it('한쪽 이름만 다른 노드로 합쳐졌으면 그대로 없는 이름으로 보고한다', async () => {
+    mergedGraph('11:b', '11:b', ['A']);
+    const r = await checkTargets([item('r', 'A', 'C')], resolve());
+    expect(r[0].missingNames).toEqual(['A', 'C']);
+  });
+
+  it('이름이 모두 있으면 병합 표를 읽지 않는다', async () => {
+    graphNodes({ '11:a': 'T', '11:b': 'T' });
+    const r = await checkTargets([item('r', 'A', 'B')], resolve());
+    expect(r[0].missingNames).toEqual([]);
+    expect(runMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('병합 표를 읽지 못하면 경고를 남기고 없는 이름으로 보고한다', async () => {
+    runMock.mockImplementation(async (cypher: string) => {
+      if (cypher.includes('AS aliases')) throw new Error('neo4j down');
+      return { records: [] };
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const r = await checkTargets([item('r', 'A', 'B')], resolve());
+    expect(r[0].missingNames).toEqual(['A', 'B']);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+});
+
 describe('checkTargets 관계 조합(WD-1797)', () => {
   const nodeTypes: Record<string, string | null> = { '11:a': 'A', '12:b': 'B', '13:c': 'C', '21:a': 'A', '22:b': 'B' };
   // 온톨로지: 타입 A·B·C, 관계는 A-NEAR-C 하나.

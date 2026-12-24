@@ -67,6 +67,10 @@ firehub:
       idle-timeout: 10000
 
 app:
+  graph-review:
+    approval-concurrency:
+      # 테스트 풀(2)보다 작게 1 — 되부르기 몫 하나를 남긴다(WD-1888).
+      max-total: 1
   analytics:
     query-concurrency:
       # 분석 쿼리 동시 실행 전체 상한(WD-553) — 테스트 풀(2)보다 작게 1 로 둔다. 순차 실행 테스트는 허가가 곧바로 반납돼 영향이 없고,

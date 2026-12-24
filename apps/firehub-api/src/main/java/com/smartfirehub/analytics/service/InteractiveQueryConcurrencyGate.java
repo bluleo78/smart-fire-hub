@@ -41,7 +41,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p><b>WD-553 게이트({@link AnalyticsQueryConcurrencyGate})와의 차이.</b> 그쪽(애드혹·저장 쿼리·내보내기)은 바깥 트랜잭션이 이미
  * 커넥션을 쥔 채 오므로 기다리면 안 되어 즉시 거절한다. 이 게이트는 커넥션을 쥐기 전에 얻으므로 기다려도 풀을 쥐지 않는다. 두 게이트는 몫을 따로 센다(합쳐 최대 8 동시
- * 실행 — 풀 10 중 2 여유).
+ * 실행). 검수 승인({@code ReviewApprovalGate}) 몫은 또 별도라, 모두 몰리면 풀을 넘어 커넥션을 기다린다(WD-1888).
  *
  * <p><b>외부 저장소(Tibero·MySQL) 테넌트는 지나지 않는다.</b> Tibero 실행은 db-executor 를, MySQL 실행은 자기 RO 연결을 거쳐 PG
  * 풀 커넥션을 쥐지 않는다(WD-207·WD-1513) — WD-553 게이트가 Tibero 를 빼는 것과 같은 이유로 허가를 얻지 않는다. 이 분기는 {@link

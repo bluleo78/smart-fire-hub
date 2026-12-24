@@ -4,6 +4,7 @@ import { getSession } from './neo4j-client.js';
 import { Ontology, isEntityType, entityTypeId } from './ontology.js';
 import { checkEndpointTriple } from './endpoint-triple.js';
 import { entityKey } from './resolver.js';
+import { alreadyMerged, loadMergeRedirects, type MergeRedirects } from './merge-redirects.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { OntologyNotBoundError } from './ontology-source.js';
 
@@ -45,6 +46,8 @@ interface Plan {
  * - Cypher 는 온톨로지별로 한 번 — 같은 쪽에 서로 다른 데이터셋 항목이 섞여도 각자 자기 온톨로지로 본다.
  * - 온톨로지에 없는 타입은 missingTypes 로만 보고하고 그 이름의 노드 확인은 하지 않는다.
  * - nameA·nameB 가 정규화 후 같은 키면 노드 하나만 확인한다.
+ * - 이름 두 개가 이미 한 노드로 합쳐졌으면 없는 이름으로 보고하지 않는다(WD-1888) — 다시 승인하면 성공한다.
+ *   합쳐 없앤 이름이 다시 자기 노드로 생겼으면 남은 없는 이름을 보고한다.
  * - relation 이 있고 두 끝점 노드가 모두 있으면 승인과 같은 규칙으로 타입 조합을 판정한다(WD-1797).
  */
 export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOntologyResolver): Promise<TargetCheckResult[]> {
@@ -112,7 +115,21 @@ export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOnt
     await session.close();
   }
 
-  return plans.map((p) => {
+  // 병합 표는 없는 이름이 있을 때만, 온톨로지마다 한 번 읽는다. 못 읽으면 없는 이름으로 보고한다(WD-1888).
+  const redirectsByOntology = new Map<number, Promise<MergeRedirects>>();
+  const redirectsOnce = (ontologyId: VerifiedOntologyId) => {
+    let redirects = redirectsByOntology.get(ontologyId);
+    if (!redirects) {
+      redirects = loadMergeRedirects(ontologyId).catch((e) => {
+        console.warn(`[graph] check-targets 온톨로지 ${ontologyId} 병합 표 읽기 실패: ${(e as Error)?.message ?? e}`);
+        return new Map<string, string>();
+      });
+      redirectsByOntology.set(ontologyId, redirects);
+    }
+    return redirects;
+  };
+
+  return Promise.all(plans.map(async (p) => {
     const found = existing.get(p.ontologyId) ?? new Map<string, string | null>();
     const missingKeys: string[] = [];
     const missingNames: string[] = [];
@@ -121,9 +138,20 @@ export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOnt
       if (name === undefined) missingKeys.push(key);
       else missingNames.push(name);
     }
+    if (missingNames.length > 0 && await mergedPair(p, found, redirectsOnce)) missingNames.length = 0;
     const disallowedRelation = disallowedTypes(p, found);
     return { ref: p.item.ref, missingKeys, missingNames, missingTypes: p.missingTypes, ...(disallowedRelation && { disallowedRelation }) };
-  });
+  }));
+}
+
+// 이름 두 개로 가리킨 항목(병합 검수)의 두 이름이 이미 한 노드로 합쳐졌는가. 지운 타입이 있으면 판정하지 않는다.
+async function mergedPair(
+  p: Plan, found: ReadonlyMap<string, unknown>, redirectsOf: (id: VerifiedOntologyId) => Promise<MergeRedirects>,
+): Promise<boolean> {
+  const names = p.item.typedNames;
+  if (names?.length !== 2 || p.missingTypes.length > 0) return false;
+  const [keyA, keyB] = names.map((t) => entityKey(entityTypeId(p.ontology, t.entityType), t.name));
+  return alreadyMerged(await redirectsOf(p.ontologyId), keyA, keyB, found);
 }
 
 // 관계 조합이 허용되지 않으면 판정이 알려준 두 끝점의 타입 이름을 돌려준다. 끝점 노드가 없으면 「대상 없음」만 알리므로 판정하지 않는다.

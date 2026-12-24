@@ -84,7 +84,9 @@ class ReviewItemServiceTest {
             // 단위 테스트에는 실제 트랜잭션이 없다 — 트랜잭션 관리자를 목으로 두어 execute 가 콜백만 실행하게 한다.
             new org.springframework.transaction.support.TransactionTemplate(
                 Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class)),
-            datasetWriteLock);
+            datasetWriteLock,
+            // 게이트는 ReviewApprovalGateTest 가 맡는다 — 여기서는 끈다.
+            new com.smartfirehub.graphreview.service.ReviewApprovalGate(0, 0, 0));
   }
 
   @Test

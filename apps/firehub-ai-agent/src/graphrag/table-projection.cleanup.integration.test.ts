@@ -171,4 +171,18 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
     expect(await nodeExists(incident('화재201'))).toBe(true);
     expect(await nodeExists(incident('화재1'))).toBe(true);
   });
+
+  // api 호출이 시간 초과되면 검수 항목은 대기로 남지만 그래프에는 병합이 커밋돼 있다.
+  it('(9) 승인이 실패로 남았어도 그래프에 반영된 병합의 존치 노드는 표 정리가 지우지 않는다 (WD-1888)', async () => {
+    const short = row(1, '화재', '누전');
+    // 존치가 될 긴 이름은 전에 이 표에서 나왔고 지금은 행이 없다.
+    await project([short, row(2, '화재 (창고)', '누전')]);
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Incident', 'ZZTEST_화재', 'ZZTEST_화재 (창고)');
+
+    await project([short]);
+
+    expect(await nodeExists(incident('화재 (창고)'))).toBe(true);
+    expect(await nodeExists(incident('화재'))).toBe(false);
+    expect(await edgeCount(incident('화재 (창고)'), cause('누전'))).toBe(1);
+  });
 });

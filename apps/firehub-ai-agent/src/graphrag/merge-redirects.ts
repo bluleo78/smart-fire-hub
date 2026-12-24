@@ -60,6 +60,20 @@ export function redirectKey(redirects: MergeRedirects, key: string): string {
 }
 
 /**
+ * 다른 두 key 가 병합으로 같은 노드에 모였는지 본다(WD-1888) — 다시 승인한 병합을 「대상 없음」과 가른다.
+ * 둘 다 다른 노드로 합쳐진 경우(A→C, B→C)도 포함한다.
+ * 단, 지금 그래프에 있는(present) key 가 다른 노드로 돌아가면 아니다 — 합쳐 없앤 이름이 다시 자기 노드로 생긴 것이라(적재·엔티티
+ * 승인은 이 표를 보지 않는다) 성공이라 하면 그 노드가 조용히 따로 남는다.
+ */
+export function alreadyMerged(
+  redirects: MergeRedirects, keyA: string, keyB: string, present: { has(key: string): boolean },
+): boolean {
+  if (keyA === keyB) return false;
+  if ([keyA, keyB].some((k) => present.has(k) && redirectKey(redirects, k) !== k)) return false;
+  return redirectKey(redirects, keyA) === redirectKey(redirects, keyB);
+}
+
+/**
  * 그래프의 노드 key 와 관계 양 끝을 존치 key 로 돌린 새 그래프를 만든다(입력은 바꾸지 않는다).
  * 병합된 두 이름이 주어·목적어였던 관계는 돌리면 자기 자신을 가리키게 되므로 뺀다.
  * 원래부터 자기 참조였던 관계는 데이터가 말한 것이라 남긴다.

@@ -131,6 +131,8 @@ public class ReviewItemService {
   private final TransactionTemplate transactionTemplate;
   // 등록이 데이터셋 삭제와 겹쳐 고아 항목을 만들지 않게 데이터셋 행을 잠근다(WD-1819).
   private final DatasetDataWriteLock datasetWriteLock;
+  // 승인이 DB 연결을 모두 쥐지 않게 동시 승인 수를 묶는다(WD-1888).
+  private final ReviewApprovalGate approvalGate;
 
   /** 없는 항목·볼 수 없는 출처 데이터셋의 항목 — 둘을 구분하지 않는 단일 404 코드. */
   public static final String NOT_FOUND_CODE = "REVIEW_ITEM_NOT_FOUND";
@@ -929,11 +931,17 @@ public class ReviewItemService {
    * <p>항목 행을 잠근 채(트랜잭션 끝까지) pending 확인 → 그래프 변경 → 상태 갱신을 한다(WD-428). 같은 항목의 승인·거부·정정이 동시에 들어오면 뒤
    * 요청은 잠금에서 기다렸다가 approved 를 보고 409 「이미 처리된 항목」을 받는다 — 거부한 사람이 성공 안내를 받고도 그래프가 병합되거나, 병합·정정이 두 번
    * 실행되던 문제를 막는다. 새 「처리 중」 상태를 두지 않은 이유: 그래프 변경 중 서버가 죽으면 그 상태로 갇힌다. 잠금은 트랜잭션과 함께 풀린다.
+   *
+   * <p>이 트랜잭션은 ai-agent 를 부르는 동안 DB 연결을 쥐므로 {@link ReviewApprovalGate} 허가를 <b>트랜잭션을 열기 전에</b>
+   * 받는다(WD-1888) — 안에서 기다리면 기다리는 승인도 연결을 쥐어 풀이 마른다. 같은 이유로 이 메서드를 트랜잭션 안에서 부르지 않는다. 자리가 없으면 429.
    */
   public ReviewItemResponse approve(long id, String correctedValue, long userId) {
     try {
       // 트랜잭션은 doApprove 구간만 — 예외가 나면 롤백되고 행 잠금도 풀린 뒤 아래 재확인을 한다.
-      return transactionTemplate.execute(status -> doApprove(id, correctedValue, userId));
+      // 기다려야 하면 이미 처리됐거나 볼 수 없는 항목을 먼저 걸러 바로 409·404 를 준다(WD-1888). 확정은 잠금 뒤 다시 한다.
+      return approvalGate.run(
+          () -> getPendingOrThrow(id),
+          () -> transactionTemplate.execute(status -> doApprove(id, correctedValue, userId)));
     } catch (GraphMutationClient.GraphTargetMissingException e) {
       // ai-agent 문구에는 내부 key 가 들어 있어 로그에만 남기고, 화면 이름 사유로 바꿔 안내한다(WD-1695).
       log.info("[review-items] 승인 대상 노드 없음(항목 {}): {}", id, e.getMessage());
