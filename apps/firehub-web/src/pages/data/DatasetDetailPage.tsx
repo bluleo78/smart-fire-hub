@@ -1,18 +1,12 @@
-import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
-  BarChart2,
   ChevronLeft,
   ChevronRight,
   Database,
-  FileCode,
-  Pencil,
-  Plus,
   Shield,
   ShieldCheck,
   Star,
-  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -23,7 +17,6 @@ import { PageHeading } from '../../components/PageHeading';
 import { DetailPageTitle } from '../../components/PageTitleSync';
 import { PendingButton } from '../../components/PendingButton';
 import { ResourceNotFound } from '../../components/ResourceNotFound';
-import { TruncatedTitle } from '../../components/TruncatedTitle';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { InlineBanner } from '../../components/ui/inline-banner';
@@ -43,37 +36,31 @@ import {
 } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
-import { schemaInfoQueryOptions } from '../../hooks/queries/useAnalytics';
 import {
   DATASET_LIST_KEY,
-  useAddTag,
   useCategories,
   useDataset,
   useDatasetPermissions,
-  useRemoveTag,
   useSetFavorite,
-  useTags,
   useUpdateStatus,
 } from '../../hooks/queries/useDatasets';
 import { useDataStoreFeatures } from '../../hooks/queries/useDataStoreCapabilities';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useGuardedNavigate } from '../../hooks/useGuardedNavigate';
 import { useHorizontalOverflow } from '../../hooks/useHorizontalOverflow';
-import { useImeSafeEnter } from '../../hooks/useImeSafeEnter';
 import { keepOpenOnImeEscape } from '../../hooks/useOverlayEscape';
 import { useRecentDatasets } from '../../hooks/useRecentDatasets';
-import { useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { parseRouteId } from '../../lib/route-id';
 import { scrollIntoViewNearest } from '../../lib/scroll-into-view-nearest';
 import { resolveTabParam } from '../../lib/tab-param';
 import type { DatasetDetailResponse } from '../../types/dataset';
-import { previewQuery } from '../analytics/components/schema-explorer-utils';
-import { ChangeSecurityLevelDialog } from './components/ChangeSecurityLevelDialog';
+import { AnalysisShortcuts } from './components/AnalysisShortcuts';
+import { SecurityLevelControl } from './components/ChangeSecurityLevelDialog';
 import { CloneDatasetDialog } from './components/CloneDatasetDialog';
 import { DatasetStatusNote } from './components/DatasetStatusNote';
-import { LinkedPipelineStatus } from './components/LinkedPipelineStatus';
+import { DatasetTags } from './components/DatasetTags';
 import { DatasetColumnsTab } from './tabs/DatasetColumnsTab';
 import { DatasetDataTab } from './tabs/DatasetDataTab';
 import { DatasetDocumentsTab } from './tabs/DatasetDocumentsTab';
@@ -85,30 +72,12 @@ import { DatasetObjectsTab } from './tabs/DatasetObjectsTab';
 import { DatasetSearchTab } from './tabs/DatasetSearchTab';
 import { DatasetSecurityTab } from './tabs/DatasetSecurityTab';
 
-// 백엔드 dataset_tag.tag_name 컬럼 제약(VARCHAR(50))과 동일한 길이 제한.
-// 클라이언트에서 사전에 제한하여 불필요한 400 요청/토스트 혼란을 방지한다 (#530)
-const TAG_NAME_MAX_LENGTH = 50;
 /** 상태 노트 최대 길이(WD-381) — api UpdateStatusRequest.NOTE_MAX_LENGTH 와 같은 값. 머리에 보이는 짧은 사유라 길게 받지 않는다. */
 const STATUS_NOTE_MAX_LENGTH = 500;
 /** 「이미 복제되었습니다」 안내 토스트 id (WD-1802) — 같은 id 로 다시 띄워 겹치지 않게 하고, 데이터셋이 바뀌면 이 id 로 치운다 */
 const CLONE_NOTICE_TOAST_ID = 'dataset-detail-cloned-notice';
 /** 떠난 뒤 띄우는 복제본 바로가기 토스트 id (WD-1862) — 그 복제본 화면에 오면 이 id 로 치운다 */
 const clonedShortcutToastId = (datasetId: number) => `dataset-cloned-${datasetId}`;
-// 서버(DatasetController.validateTagName)와 같은 허용 문자 — 한글·영문·숫자·밑줄·하이픈 (WD-145)
-const TAG_NAME_PATTERN = /^[a-zA-Z0-9가-힣_-]+$/;
-const TAG_NAME_HINT = '한글·영문·숫자·밑줄(_)·하이픈(-), 50자 이하';
-
-/**
- * 태그 이름이 서버 규칙을 어기면 사유를 돌려준다(통과면 null). 문구는 서버 응답과 같다 —
- * 예전에는 띄어쓰기 태그가 서버에서 빈 400 으로 거절돼 「태그 추가에 실패했습니다」만 보였다(WD-145).
- */
-function tagNameError(tag: string): string | null {
-  if (tag.length > TAG_NAME_MAX_LENGTH) return '태그는 50자 이하로 입력하세요.';
-  if (!TAG_NAME_PATTERN.test(tag)) {
-    return '태그에는 한글·영문·숫자·밑줄(_)·하이픈(-)만 쓸 수 있습니다. 띄어쓰기는 밑줄(_)이나 하이픈(-)으로 바꿔 입력하세요.';
-  }
-  return null;
-}
 
 /**
  * 저장 유형별 유효 탭 — 초기 탭 결정과 ?tab= 동기화가 같은 목록을 쓰도록 한 곳에 둔다. 유형을 모르면(로드 전) 표 데이터셋 목록이다.
@@ -132,22 +101,7 @@ function revealActiveTab(tabsList: HTMLElement) {
 export default function DatasetDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
 
-  /**
-   * 쿼리/차트 바로가기에 넣을 미리보기 SQL.
-   * 방언(PG/Tibero)은 스키마 응답에 있으므로 클릭 시점에 조회한다 — useSchemaInfo 와 같은 캐시 키라
-   * 쿼리 화면을 한 번이라도 열었다면 재요청 없이 쓰고, 이 페이지에는 상시 fetch 를 추가하지 않는다.
-   * 조회 실패 시에는 기존 PG 문자열로 대체해 바로가기 자체는 막지 않는다.
-   */
-  const buildPreviewSql = async (tableName: string) => {
-    try {
-      const info = await queryClient.fetchQuery(schemaInfoQueryOptions);
-      return previewQuery(tableName, info);
-    } catch {
-      return previewQuery(tableName);
-    }
-  };
   const [searchParams, setSearchParams] = useSearchParams();
   // id가 양의 정수가 아닌 경우('abc'·'1.5'·'0'·'3x') — 'abc'는 NaN이라 useDataset의 enabled:!!id가 false가 되어
   // 무한 로딩 스켈레톤에 갇혔고(#543), '0'도 같은 이유로 갇혔으며, '1.5'는 요청이 400으로 실패해 목록으로 튕겼다.
@@ -302,18 +256,6 @@ export default function DatasetDetailPage() {
 
   const setFavorite = useSetFavorite();
   const updateStatus = useUpdateStatus(datasetId);
-  const addTag = useAddTag(datasetId);
-  const removeTag = useRemoveTag(datasetId);
-  const { data: allTags = [] } = useTags();
-
-  const [tagInputOpen, setTagInputOpen] = useState(false);
-  const [tagInput, setTagInput] = useState('');
-  // 태그 추가의 중복 요청 잠금 — isPending 은 렌더 뒤에야 바뀌어 같은 순간의 두 번째 누름을 못 막는다 (WD-1755)
-  const guardAddTag = useSubmitGuard();
-  // 추가가 끝난 시점에 입력칸의 지금 글자를 읽는다 — 기다리는 동안 친 다음 태그를 지우지 않게 (WD-1755)
-  const tagInputRef = useRef<HTMLInputElement>(null);
-  // 입력 중인 태그가 규칙을 어기면 그 사유 — 입력창 아래에 보이고 「추가」를 막는다 (WD-145)
-  const tagInputError = tagInput.trim() ? tagNameError(tagInput.trim()) : null;
   const [statusEditOpen, setStatusEditOpen] = useState(false);
   const [statusValue, setStatusValue] = useState<string>('NONE');
   const [statusNote, setStatusNote] = useState('');
@@ -322,7 +264,6 @@ export default function DatasetDetailPage() {
   // 보안 등급 변경(✎)은 dataset:classify 보유자에게만(스펙 §5-2). 최종 판정은 서버.
   // 복제·태그 추가/제거·상태 변경은 서버가 dataset:write 로 막는다 — 없으면 진입점을 숨긴다(WD-139). 즐겨찾기는 dataset:read 라 그대로 둔다.
   const { canClassify, canWriteDataset } = useDatasetPermissions();
-  const [levelDialogOpen, setLevelDialogOpen] = useState(false);
 
   const categories = categoriesData || [];
 
@@ -394,65 +335,6 @@ export default function DatasetDetailPage() {
     }
   };
 
-  // 태그 하나를 추가한다 — 입력칸의 Enter 와 추천 클릭이 함께 쓴다. 앞선 추가가 끝나기 전의 Enter·클릭은 잠금이 버린다 (WD-1755)
-  const submitTag = (tag: string) =>
-    guardAddTag(async () => {
-      // 이 잠금을 거치지 않는 「되돌리기」 추가가 도는 동안에도 버린다
-      if (addTag.isPending) return;
-      // 태그 중복 검사는 대소문자를 구분하지 않는다 — "Test"와 "test"는 동일 태그로 취급 (#671)
-      if (dataset?.tags?.some((t) => t.toLowerCase() === tag.toLowerCase())) {
-        toast.error('이미 추가된 태그입니다.');
-        return;
-      }
-      const typed = tagInputRef.current?.value;
-      try {
-        await addTag.mutateAsync(tag);
-        // 기다리는 동안 다음 태그를 쳤으면 그 글자와 팝오버를 남긴다 — 위에서 Enter 를 버렸으므로 지우면 말없이 사라진다 (WD-1755)
-        if (!tagInputRef.current || tagInputRef.current.value === typed) {
-          setTagInput('');
-          setTagInputOpen(false);
-        }
-        toast.success(`태그 "${tag}" 추가`);
-      } catch (error) {
-        // 백엔드 검증 오류(예: 길이 초과) 메시지를 우선 노출한다
-        handleApiError(error, '태그 추가에 실패했습니다.');
-      }
-    })();
-
-  // raw 는 상태가 아니라 호출부가 넘긴 값이다 — 조합이 끝나는 순간에는 상태가 아직 옛 값일 수 있다 (WD-1755)
-  const handleAddTag = async (raw: string) => {
-    // 상태를 보낼 값에 맞춘다 — 실패해 팝오버가 남을 때 옛 상태가 마지막 글자를 되돌리지 않게 (WD-1755)
-    setTagInput(raw);
-    const tag = raw.trim();
-    // 허용 문자·길이를 먼저 알려 준다 — 서버에 보내 일반 실패 문구를 받는 일이 없게 (WD-145)
-    if (!tag || tagNameError(tag)) return;
-    await submitTag(tag);
-  };
-
-  // 태그 입력의 한글 조합 중 Enter 한 번이 확정된 값으로 한 번만 추가되게 한다 (WD-1755)
-  const tagIme = useImeSafeEnter(handleAddTag);
-
-  const handleRemoveTag = async (tag: string) => {
-    try {
-      await removeTag.mutateAsync(tag);
-      // 확인 창 대신 「되돌리기」를 둔다(WD-395) — 자주 하는 동작이라 매번 한 번 더 누르게 하지 않고, 잘못 누른 경우만 바로 되살린다.
-      toast.success(`태그 "${tag}" 제거`, {
-        action: {
-          label: '되돌리기',
-          onClick: () => {
-            addTag
-              .mutateAsync(tag)
-              .then(() => toast.success(`태그 "${tag}" 되돌림`))
-              .catch((error) => handleApiError(error, '태그를 되돌리지 못했습니다.'));
-          },
-        },
-      });
-    } catch (error) {
-      // 이미 지워진 태그면 서버의 「태그를 찾을 수 없습니다…」(404)를 그대로 보인다 (WD-242)
-      handleApiError(error, '태그 제거에 실패했습니다.');
-    }
-  };
-
   const handleUpdateStatus = async () => {
     try {
       await updateStatus.mutateAsync({ status: statusValue, note: statusNote || undefined });
@@ -463,13 +345,6 @@ export default function DatasetDetailPage() {
       handleApiError(error, '상태 변경에 실패했습니다.');
     }
   };
-
-  // 자동완성 제안 목록에서도 이미 추가된 태그를 대소문자 무시로 걸러낸다 (#671)
-  const filteredTagSuggestions = allTags.filter(
-    (t) =>
-      t.toLowerCase().includes(tagInput.toLowerCase()) &&
-      !dataset?.tags?.some((existing) => existing.toLowerCase() === t.toLowerCase())
-  );
 
   const hasGeometry = dataset?.columns.some(c => c.dataType === 'GEOMETRY') ?? false;
 
@@ -598,15 +473,7 @@ export default function DatasetDetailPage() {
                 <span className="inline-flex items-center gap-1">
                   <SecurityLevelBadge level={dataset.securityLevel} />
                   {canClassify && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="보안 등급 변경"
-                      title="보안 등급 변경"
-                      onClick={() => setLevelDialogOpen(true)}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
+                    <SecurityLevelControl key={dataset.id} datasetId={dataset.id} current={dataset.securityLevel} />
                   )}
                 </span>
               )}
@@ -626,42 +493,11 @@ export default function DatasetDetailPage() {
                 <Badge variant="secondary" className="text-xs">임시</Badge>
               )}
               {/* 데이터셋 → 분석 워크플로우 단축 진입점 (#98)
-                  쿼리/차트 에디터로 이동하면서 ?datasetId=, ?sql= 파라미터로
-                  현재 데이터셋을 prefill — 사용자가 메뉴 → 새 차트 → 데이터 소스 검색 우회를 피한다.
-                  DOCUMENT 유형은 SQL 쿼리/차트 기능이 없으므로 버튼 숨김 (#287) */}
+                  DOCUMENT 유형은 SQL 쿼리/차트 기능이 없으므로 버튼 숨김 (#287).
+                  데이터셋마다 새로 만들어 앞 데이터셋에서 누른 바로가기의 늦은 응답이 옮기지 않게 한다 (WD-1893).
+                  key 에 접두사를 둔다 — 형제인 복제 창의 key 와 겹치지 않게 */}
               {!isDocument && (
-                <>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="gap-1 text-xs"
-                    onClick={async () => {
-                      const sql = await buildPreviewSql(dataset.tableName);
-                      // (WD-1174) 직접 navigate 는 편집 중 떠나기 가드를 우회한다 — requestNavigate 로 확인을 거친다
-                      requestNavigate(
-                        `/analytics/queries/new?datasetId=${dataset.id}&sql=${encodeURIComponent(sql)}`
-                      );
-                    }}
-                  >
-                    <FileCode className="h-3 w-3" />
-                    쿼리 작성
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="gap-1 text-xs"
-                    onClick={async () => {
-                      const sql = await buildPreviewSql(dataset.tableName);
-                      // (WD-1174) 직접 navigate 는 편집 중 떠나기 가드를 우회한다 — requestNavigate 로 확인을 거친다
-                      requestNavigate(
-                        `/analytics/charts/new?queryId=adhoc&sql=${encodeURIComponent(sql)}&datasetId=${dataset.id}`
-                      );
-                    }}
-                  >
-                    <BarChart2 className="h-3 w-3" />
-                    차트 만들기
-                  </Button>
-                </>
+                <AnalysisShortcuts key={`shortcuts-${dataset.id}`} dataset={dataset} onNavigate={requestNavigate} />
               )}
               {/* Clone button — 복제는 새 데이터셋을 만드는 쓰기(dataset:write)라 권한이 있을 때만 (WD-139) */}
               {canWriteDataset && (
@@ -724,97 +560,9 @@ export default function DatasetDetailPage() {
             </p>
             {dataset.statusNote && <DatasetStatusNote key={dataset.statusNote} note={dataset.statusNote} />}
 
-            {/* Tags */}
-            <div className="flex items-center gap-1.5 flex-wrap mt-2">
-              {(dataset.tags || []).map((tag) => (
-                // 긴 태그는 칩 안에서 말줄임하고 잘렸을 때만 title 을 단다 — 제거 버튼은 줄지 않고 보인다(WD-656)
-                <Badge key={tag} variant="secondary" className="text-xs gap-1 pr-1 max-w-full">
-                  <TruncatedTitle text={tag} />
-                  {/* 태그 제거도 dataset:write — 조회 전용이면 태그는 이름만 보인다 (WD-139) */}
-                  {canWriteDataset && (
-                    // 이름에 태그를 넣어 스크린리더가 어느 태그인지 읽게 하고, 누르는 영역은 24×24px(WCAG 2.5.8)로 넓힌다 —
-                    // 아이콘은 12px 그대로 두고 음수 여백으로 칩 높이가 커지지 않게 한다 (WD-395)
-                    // shrink-0: 긴 태그 글자에 밀려 24px 아래로 줄지 않게 한다 (WD-663)
-                    <button
-                      type="button"
-                      className="-my-1 -mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-muted-foreground/20 transition-colors"
-                      onClick={() => handleRemoveTag(tag)}
-                      aria-label={`${tag} 태그 제거`}
-                      title={`${tag} 태그 제거`}
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  )}
-                </Badge>
-              ))}
-
-              {/* Linked pipelines */}
-              <LinkedPipelineStatus pipelines={dataset.linkedPipelines ?? []} />
-
-              {/* Add tag popover — 태그 추가는 dataset:write 보유자만 (WD-139) */}
-              {canWriteDataset && (
-              // 조합·거르기 표시는 닫을 때가 아니라 열 때 비운다 — 추가 성공의 setTagInputOpen(false) 직접 호출은 onOpenChange 를 거치지 않는다 (WD-1755)
-              <Popover
-                open={tagInputOpen}
-                onOpenChange={(open) => {
-                  if (open) tagIme.reset();
-                  setTagInputOpen(open);
-                }}
-              >
-                <PopoverTrigger asChild>
-                  <Button variant="ghost" size="sm" className="w-8 p-0 rounded-full" title="태그 추가">
-                    <Plus className="h-3 w-3" />
-                  </Button>
-                </PopoverTrigger>
-                {/* 한글 조합 중 Esc 는 팝오버를 닫지 않는다(WD-1751, 공용 처리기 WD-1754) */}
-                <PopoverContent className="w-64 p-2 space-y-2" onEscapeKeyDown={keepOpenOnImeEscape}>
-                  <p className="text-xs font-medium text-muted-foreground px-1">태그 추가</p>
-                  <Input
-                    ref={tagInputRef}
-                    placeholder="태그 입력..."
-                    value={tagInput}
-                    onChange={(e) => setTagInput(e.target.value)}
-                    onKeyDown={tagIme.onKeyDown}
-                    onCompositionStart={tagIme.onCompositionStart}
-                    onCompositionEnd={tagIme.onCompositionEnd}
-                    onKeyUp={tagIme.onKeyUp}
-                    onBlur={tagIme.onBlur}
-                    className="h-8 text-sm"
-                    maxLength={TAG_NAME_MAX_LENGTH}
-                    aria-invalid={tagInputError ? true : undefined}
-                    aria-describedby="tag-input-hint"
-                    autoFocus
-                  />
-                  {/* 허용 문자 안내 — 규칙을 어기면 같은 자리에서 사유로 바뀐다 (WD-145) */}
-                  <p
-                    id="tag-input-hint"
-                    className={`px-1 text-xs ${tagInputError ? 'text-destructive' : 'text-muted-foreground'}`}
-                  >
-                    {tagInputError ?? TAG_NAME_HINT}
-                  </p>
-                  {filteredTagSuggestions.length > 0 && (
-                    <div className="space-y-0.5">
-                      {filteredTagSuggestions.slice(0, 6).map((suggestion) => (
-                        <button
-                          key={suggestion}
-                          // 추가가 도는 동안의 클릭은 submitTag 가 버리므로 「추가」처럼 잠겼음을 보인다. disabled 는 누른 버튼의 초점을 떨어뜨려 쓰지 않는다 (WD-1755)
-                          aria-disabled={addTag.isPending || undefined}
-                          // 공용 ARIA_DISABLED_CLASS 는 클릭을 뒤의 팝오버로 흘려 두 번 누를 때 초점이 옮겨 가므로 모양만 맞춘다
-                          className="w-full text-left text-sm px-2 py-1 rounded hover:bg-muted transition-colors aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
-                          onClick={() => submitTag(suggestion)}
-                        >
-                          {suggestion}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <Button size="sm" onClick={() => handleAddTag(tagInput)} disabled={!tagInput.trim() || !!tagInputError || addTag.isPending} className="w-full">
-                    추가
-                  </Button>
-                </PopoverContent>
-              </Popover>
-              )}
-            </div>
+            {/* Tags — 데이터셋마다 새로 만들어 앞 데이터셋의 입력·늦은 응답이 남지 않게 한다 (WD-1893).
+                key 에 접두사를 둔다 — 형제인 상태 노트의 key(노트 글자)와 겹치지 않게 */}
+            <DatasetTags key={`tags-${dataset.id}`} dataset={dataset} canWrite={canWriteDataset} />
           </div>
         </div>
       </div>
@@ -915,24 +663,26 @@ export default function DatasetDetailPage() {
             onDirtyChange={setInfoDirty}
           />
         </TabsContent>
+        {/* 아래 탭들도 데이터셋이 바뀌면 key 로 새로 마운트한다 — 이 화면은 언마운트되지 않아, 앞 데이터셋에서 고른 행·연 창·
+            고치던 선택이 다음 데이터셋에 남아 작용한다 (WD-1893). 페이지 전체에는 key 를 주지 않는다(복제 바로가기 WD-1862, 조회 실패 알림 WD-1174). */}
         <TabsContent value="security" className="mt-6">
-          <DatasetSecurityTab dataset={dataset} />
+          <DatasetSecurityTab key={datasetId} dataset={dataset} />
         </TabsContent>
         <TabsContent value="columns" className="mt-6">
-          <DatasetColumnsTab dataset={dataset} datasetId={datasetId} onDirtyChange={setColumnsDirty} />
+          <DatasetColumnsTab key={datasetId} dataset={dataset} datasetId={datasetId} onDirtyChange={setColumnsDirty} />
         </TabsContent>
         <TabsContent value="data" className="mt-6 flex min-h-0 flex-1 flex-col">
-          <DatasetDataTab dataset={dataset} datasetId={datasetId} />
+          <DatasetDataTab key={datasetId} dataset={dataset} datasetId={datasetId} />
         </TabsContent>
         {hasGeometry && (
           <TabsContent value="map" className="mt-6">
-            <DatasetMapTab dataset={dataset} datasetId={datasetId} />
+            <DatasetMapTab key={datasetId} dataset={dataset} datasetId={datasetId} />
           </TabsContent>
         )}
         {/* 판정 전(undefined)에는 본문을 띄우지 않는다 — 색인 조회가 미지원 저장소로 나가지 않게(WD-80). */}
         {rowSearch === true && (
           <TabsContent value="search" className="mt-6">
-            <DatasetSearchTab dataset={dataset} datasetId={datasetId} />
+            <DatasetSearchTab key={datasetId} dataset={dataset} datasetId={datasetId} />
           </TabsContent>
         )}
         <TabsContent value="mapping" className="mt-6">
@@ -946,20 +696,9 @@ export default function DatasetDetailPage() {
           <DatasetDocumentsTab dataset={dataset} datasetId={datasetId} />
         </TabsContent>
         <TabsContent value="objects" className="mt-6">
-          <DatasetObjectsTab datasetId={dataset.id} exportAllowed={dataset.exportAllowed === true} />
+          <DatasetObjectsTab key={datasetId} datasetId={dataset.id} exportAllowed={dataset.exportAllowed === true} />
         </TabsContent>
       </Tabs>
-
-      {/* 보안 등급 변경 다이얼로그(dataset:classify 보유자만 마운트) — 등급이 바뀌면 key 로 새로 마운트해 초기 선택을 현재 등급에 맞춘다 */}
-      {dataset.securityLevel && canClassify && (
-        <ChangeSecurityLevelDialog
-          key={dataset.securityLevel.id}
-          datasetId={dataset.id}
-          current={dataset.securityLevel}
-          open={levelDialogOpen}
-          onOpenChange={setLevelDialogOpen}
-        />
-      )}
 
       {/* 매핑 탭·기본 정보 인라인 편집·필드 설명 미저장 변경 이탈 가드 — 사이드바 링크 클릭/뒤로가기 등 라우트 이탈 시 확인 (#502, #635, WD-1789) */}
       {unsavedChangesDialog}

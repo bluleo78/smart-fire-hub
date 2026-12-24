@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Pencil } from 'lucide-react';
 import { useId, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -24,11 +25,35 @@ import { MIN_DOWNGRADE_REASON } from '../../../lib/security-level';
 import type { MyClearance, SecurityLevel, SecurityLevelSummary } from '../../../types/security-level';
 
 /**
+ * 「보안 등급 변경」 연필 버튼과 변경 창. 열림 상태를 여기서 가져, 페이지가 key 로 데이터셋마다 새로 만들면
+ * 앞 데이터셋에서 연 창이 다음 데이터셋(등급이 같아도)에 남거나 돌아왔을 때 다시 열리지 않는다 (WD-1893).
+ * 표시 여부(등급 있음·dataset:classify)는 페이지가 정한다.
+ */
+export function SecurityLevelControl({ datasetId, current }: { datasetId: number; current: SecurityLevelSummary }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="보안 등급 변경"
+        title="보안 등급 변경"
+        onClick={() => setOpen(true)}
+      >
+        <Pencil className="h-3.5 w-3.5" />
+      </Button>
+      {/* 등급이 바뀌면 key 로 새로 마운트해 초기 선택을 현재 등급에 맞춘다 */}
+      <ChangeSecurityLevelDialog key={current.id} datasetId={datasetId} current={current} open={open} onOpenChange={setOpen} />
+    </>
+  );
+}
+
+/**
  * 데이터셋 등급 변경(목업 s2, dataset:classify). 본인 자격보다 높은 등급은 비활성, 하향은 사유 필수, 허용 목록 필요 등급으로 올리면
  * 서버가 필요할 때 본인을 허용 목록에 넣는다(판단 사항 11 — 안내 배너로 알린다).
  * 서버 거부(CLASSIFY_ABOVE_CLEARANCE·DOWNGRADE_REASON_REQUIRED)는 한국어 message 를 싣고 오므로 handleApiError 로 그대로 보여 준다.
  */
-export function ChangeSecurityLevelDialog({
+function ChangeSecurityLevelDialog({
   datasetId,
   current,
   open,

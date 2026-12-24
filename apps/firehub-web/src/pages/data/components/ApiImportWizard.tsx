@@ -33,6 +33,7 @@ import { httpUrlError } from '@/lib/http-url';
 import type { DatasetColumnResponse } from '@/types/dataset';
 
 import ApiCallPreview from '../../pipeline/components/ApiCallPreview';
+import { useStillHere } from '../hooks/useStillHere';
 
 interface ApiImportWizardProps {
   open: boolean;
@@ -92,6 +93,7 @@ export function ApiImportWizard({
   datasetColumns,
 }: ApiImportWizardProps) {
   const navigate = useNavigate();
+  const captureHere = useStillHere();
   const createApiImport = useCreateApiImport(datasetId);
   // 「생성 후 즉시 실행」은 pipeline:execute, 「스케줄 설정」은 trigger:write 가 있을 때만 보이고 보낸다(WD-251) —
   // 서버가 직접 실행·트리거 생성과 같은 권한을 요구하므로, 없는 사용자에게 보이면 기본값(즉시 실행)만으로도 완료 시 403 이 된다.
@@ -227,15 +229,17 @@ export function ApiImportWizard({
     }
   };
 
-  const handleComplete = () => {
+  const handleComplete = async () => {
     if (!url) {
       toast.error('URL을 입력하세요.');
       setStep(0);
       return;
     }
 
-    createApiImport.mutate(
-      {
+    const stillHere = captureHere();
+    // mutate 의 콜백은 언마운트되면 불리지 않는다 — 도는 중에 데이터셋을 옮겨도 안내가 뜨게 mutateAsync 로 기다린다 (WD-1893)
+    try {
+      const data = await createApiImport.mutateAsync({
         pipelineName: pipelineName || defaultPipelineName,
         apiConfig: buildApiConfig(),
         loadStrategy,
@@ -245,20 +249,16 @@ export function ApiImportWizard({
         schedule: scheduleEnabled && canWriteTrigger
           ? { cronExpression, name: scheduleName || undefined }
           : null,
-      },
-      {
-        onSuccess: (data) => {
-          toast.success('API 임포트 파이프라인이 생성되었습니다.');
-          onOpenChange(false);
-          navigate(`/pipelines/${data.data.pipelineId}`);
-        },
-        // 서버가 스텝 설정을 거부한 이유(예: 「스텝 'API Data Collection': 비어 있는 매핑 행이 있습니다 — 채우거나 삭제하세요」,
-        // WD-154 저장 시점 매핑 검증)를 그대로 보인다 — 고정 문구만 띄우면 무엇을 고쳐야 하는지 알 수 없다.
-        onError: (error) => {
-          handleApiError(error, 'API 임포트 생성에 실패했습니다.');
-        },
-      },
-    );
+      });
+      toast.success('API 임포트 파이프라인이 생성되었습니다.');
+      onOpenChange(false);
+      // 떠난 뒤에는 안내만 한다 (WD-1893)
+      if (stillHere()) navigate(`/pipelines/${data.data.pipelineId}`);
+    } catch (error) {
+      // 서버가 스텝 설정을 거부한 이유(예: 「스텝 'API Data Collection': 비어 있는 매핑 행이 있습니다 — 채우거나 삭제하세요」,
+      // WD-154 저장 시점 매핑 검증)를 그대로 보인다 — 고정 문구만 띄우면 무엇을 고쳐야 하는지 알 수 없다.
+      handleApiError(error, 'API 임포트 생성에 실패했습니다.');
+    }
   };
 
   const handleNext = () => {

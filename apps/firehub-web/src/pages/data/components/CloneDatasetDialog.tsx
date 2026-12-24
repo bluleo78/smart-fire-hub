@@ -14,7 +14,6 @@ import { Label } from '../../../components/ui/label';
 import { Switch } from '../../../components/ui/switch';
 import { Textarea } from '../../../components/ui/textarea';
 import { useCloneDataset } from '../../../hooks/queries/useDatasets';
-import { useIsMounted } from '../../../hooks/useIsMounted';
 import { useGuardedSubmit } from '../../../hooks/useSubmitGuard';
 import { handleApiError } from '../../../lib/api-error';
 import { cloneName } from '../../../lib/clone-name';
@@ -28,6 +27,7 @@ import {
 } from '../../../lib/validations/dataset';
 import { MAX_DESCRIPTION_LENGTH } from '../../../lib/validations/description';
 import type { DatasetDetailResponse } from '../../../types/dataset';
+import { useStillHere } from '../hooks/useStillHere';
 
 interface CloneDatasetDialogProps {
   dataset: DatasetDetailResponse;
@@ -78,8 +78,7 @@ export function CloneDatasetDialog({ dataset, onCloned }: CloneDatasetDialogProp
     setOpen(next);
   };
   const cloneDataset = useCloneDataset();
-  // 이 창 인스턴스가 살아 있는가 — 데이터셋을 옮겼다 돌아오면 페이지와 주소는 같아도 창은 새 것이라, 떠났는지는 여기서 본다 (WD-1862)
-  const isMounted = useIsMounted();
+  const captureHere = useStillHere();
 
   // 접근성: 라벨↔컨트롤 연결용 id 접두사 (#432).
   // 다이얼로그는 같은 폼이 여러 번 마운트될 수 있어 하드코딩 id 는 실제로 충돌한다.
@@ -98,8 +97,8 @@ export function CloneDatasetDialog({ dataset, onCloned }: CloneDatasetDialogProp
   };
 
   const onSubmit = async (data: CloneFormData) => {
-    // 응답이 왔을 때 아직 원본을 보고 있는지 가리려고 첫 await 전의 주소를 잡는다 (WD-1862)
-    const sourcePath = window.location.pathname;
+    // 응답이 왔을 때 아직 원본을 보고 있는지 가린다 (WD-1862)
+    const stillHere = captureHere();
     try {
       const result = await cloneDataset.mutateAsync({
         datasetId: dataset.id,
@@ -112,8 +111,7 @@ export function CloneDatasetDialog({ dataset, onCloned }: CloneDatasetDialogProp
         },
       });
       changeOpen(false);
-      // 라우터가 transition 으로 옮겨 앞 화면이 잠시 남을 수 있어 주소도 함께 본다 (WD-1862)
-      onCloned(result, isMounted() && window.location.pathname === sourcePath);
+      onCloned(result, stillHere());
     } catch (error) {
       keepDraftRef.current = true;
       handleApiError(error, '데이터셋 복제에 실패했습니다.');

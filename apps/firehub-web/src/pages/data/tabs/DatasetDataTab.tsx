@@ -258,20 +258,19 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
   // WD-1087: 서버 상한(1000행)을 넘는 선택은 확인 창에서 막는다 — 렌더 때 계산하므로 별도 state 가 필요 없다.
   const overDeleteLimit = selectedRowIds.size > MAX_DELETE_ROWS;
 
-  const handleDeleteConfirm = useCallback(() => {
+  const handleDeleteConfirm = useCallback(async () => {
     const ids = Array.from(selectedRowIds);
-    deleteRows.mutate(ids, {
-      onSuccess: () => {
-        toast.success(`${ids.length}개 행이 삭제되었습니다.`);
-        setSelectedRowIds(new Set());
-        setDeleteDialogOpen(false);
-      },
-      onError: (err) => {
-        // WD-1087: 서버가 준 이유(검증 문구 등)를 보이고, 본문이 없으면 기본 문구를 쓴다.
-        handleApiError(err, '삭제에 실패했습니다.');
-        setDeleteDialogOpen(false);
-      },
-    });
+    // mutate 의 콜백은 언마운트되면 불리지 않는다 — 도는 중에 데이터셋을 옮겨도 안내가 뜨게 mutateAsync 로 기다린다 (WD-1893)
+    try {
+      await deleteRows.mutateAsync(ids);
+      toast.success(`${ids.length}개 행이 삭제되었습니다.`);
+      setSelectedRowIds(new Set());
+    } catch (err) {
+      // WD-1087: 서버가 준 이유(검증 문구 등)를 보이고, 본문이 없으면 기본 문구를 쓴다.
+      handleApiError(err, '삭제에 실패했습니다.');
+    } finally {
+      setDeleteDialogOpen(false);
+    }
   }, [selectedRowIds, deleteRows, setSelectedRowIds]);
 
   const getSortIcon = (colName: string) => {

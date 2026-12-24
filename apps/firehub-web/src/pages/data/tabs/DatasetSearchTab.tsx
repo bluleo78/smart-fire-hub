@@ -96,11 +96,15 @@ export function DatasetSearchTab({ dataset, datasetId }: DatasetSearchTabProps) 
     }
   };
 
-  const startReindex = () =>
-    reindex.mutate(undefined, {
-      onSuccess: () => toast.success('다시 색인을 시작했습니다.'),
-      onError: (error) => handleApiError(error, '다시 색인 요청에 실패했습니다.'),
-    });
+  // mutate 의 콜백은 언마운트되면 불리지 않는다 — 도는 중에 데이터셋을 옮겨도 안내가 뜨게 mutateAsync 로 기다린다 (WD-1893)
+  const startReindex = async () => {
+    try {
+      await reindex.mutateAsync();
+      toast.success('다시 색인을 시작했습니다.');
+    } catch (error) {
+      handleApiError(error, '다시 색인 요청에 실패했습니다.');
+    }
+  };
 
   if (isLoading || !status) {
     return <div className="text-sm text-muted-foreground">불러오는 중...</div>;
