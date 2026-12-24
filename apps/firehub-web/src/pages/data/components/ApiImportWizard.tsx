@@ -251,9 +251,10 @@ export function ApiImportWizard({
           : null,
       });
       toast.success('API 임포트 파이프라인이 생성되었습니다.');
+      // 창을 닫았거나 떠난 뒤에는 안내만 한다 — 닫기까지 부르면 그사이 다시 연 창이 닫히고 입력이 사라진다 (WD-1893)
+      if (!stillHere()) return;
       onOpenChange(false);
-      // 떠난 뒤에는 안내만 한다 (WD-1893)
-      if (stillHere()) navigate(`/pipelines/${data.data.pipelineId}`);
+      navigate(`/pipelines/${data.data.pipelineId}`);
     } catch (error) {
       // 서버가 스텝 설정을 거부한 이유(예: 「스텝 'API Data Collection': 비어 있는 매핑 행이 있습니다 — 채우거나 삭제하세요」,
       // WD-154 저장 시점 매핑 검증)를 그대로 보인다 — 고정 문구만 띄우면 무엇을 고쳐야 하는지 알 수 없다.

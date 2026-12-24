@@ -3329,6 +3329,148 @@ describe('데이터셋 상세 — 옮긴 뒤 앞 데이터셋의 상태 (WD-1893
     expect(location()).toBe('/data/datasets/3?tab=data');
   });
 
+  it('API 가져오기 만들기가 도는 중에 창을 닫고 다시 열면, 늦은 응답이 새 창과 친 값을 지우지 않는다', async () => {
+    const gate = createGate();
+    const create = captureRequests('post', '/datasets/1/api-import', async () => {
+      await gate.promise;
+      return HttpResponse.json({ pipelineId: 11, triggerId: null, executionId: null });
+    });
+    const { user, location } = await open({ tab: 'data', handlers: [create.handler], ready: rowsRendered });
+    await user.click(screen.getByRole('button', { name: /API 가져오기/ }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByPlaceholderText(API_FULL_URL_PLACEHOLDER));
+    await user.paste('https://api.example.com/v1/data');
+    await user.click(within(dialog).getByRole('button', { name: '다음' }));
+    await user.click(await within(dialog).findByRole('button', { name: '매핑 추가' }));
+    await user.click(within(dialog).getByRole('button', { name: '다음' }));
+    await user.click(within(dialog).getByRole('button', { name: '다음' }));
+    await user.click(await within(dialog).findByRole('button', { name: '완료' }));
+    await waitFor(() => expect(create.calls).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /API 가져오기/ }));
+    const reopened = await screen.findByRole('dialog');
+    await user.click(within(reopened).getByPlaceholderText(API_FULL_URL_PLACEHOLDER));
+    await user.paste('https://api.example.com/v2/next');
+    gate.release();
+
+    expect(await screen.findByText('API 임포트 파이프라인이 생성되었습니다.')).toBeInTheDocument();
+    await act(() => sleep(100));
+    expect(within(screen.getByRole('dialog')).getByPlaceholderText(API_FULL_URL_PLACEHOLDER)).toHaveValue('https://api.example.com/v2/next');
+    expect(location()).toBe('/data/datasets/1?tab=data');
+  });
+
+  it('「상태 변경」 팝오버는 다른 데이터셋으로 옮기면 닫히고, 앞 데이터셋의 늦은 응답이 새로 연 팝오버를 닫지 않는다', async () => {
+    const gate = createGate();
+    const save = captureRequests('put', '/datasets/1/status', async () => {
+      await gate.promise;
+      return new HttpResponse(null, { status: 204 });
+    });
+    const { user } = await open({ handlers: [save.handler] });
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    await fill(user, await screen.findByRole('textbox', { name: '상태 노트' }), '원본 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+
+    await go('다른 데이터셋');
+    await waitFor(() => expect(screen.queryByText('데이터셋 상태 변경')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    const note = await screen.findByRole('textbox', { name: '상태 노트' });
+    expect(note).toHaveValue('');
+    await fill(user, note, '옮긴 곳의 노트');
+    gate.release();
+
+    expect(await screen.findByText('상태가 변경되었습니다.')).toBeInTheDocument();
+    await act(() => sleep(100));
+    expect(screen.getByRole('textbox', { name: '상태 노트' })).toHaveValue('옮긴 곳의 노트');
+  });
+
+  describe('파일 임포트가 도는 중에 다른 데이터셋으로 옮기면', () => {
+    const SUBJECT = "'테스트 데이터셋' 데이터셋의 파일 임포트";
+    const job = (stage: string, extra: Record<string, unknown> = {}) => ({
+      jobId: 'job-9', jobType: 'IMPORT', stage, progress: 50, metadata: {}, message: '', errorMessage: null, ...extra,
+    });
+
+    /** 1번 데이터셋에서 파일을 올려 「임포트」까지 누른다 — status 는 옮긴 뒤 상태 조회의 응답, gate 를 주면 업로드 응답을 붙잡는다 */
+    async function startImport(status: () => Response, gate?: ReturnType<typeof createGate>) {
+      const upload = captureRequests('post', '/datasets/1/imports', async () => {
+        await gate?.promise;
+        return HttpResponse.json({ jobId: 'job-9', status: 'PENDING' });
+      });
+      const preview = {
+        fileHeaders: ['id', 'name'],
+        sampleRows: [{ id: '1', name: '가' }],
+        suggestedMappings: ['id', 'name'].map((c) => ({ fileColumn: c, datasetColumn: c, matchType: 'EXACT', confidence: 1 })),
+        totalRows: 1,
+      };
+      const statusCalls = captureRequests('get', '/jobs/job-9/status', status);
+      const view = await open({
+        tab: 'data',
+        handlers: [
+          upload.handler,
+          statusCalls.handler,
+          http.post(`${API}/datasets/1/imports/preview`, () => HttpResponse.json(preview)),
+          http.get(`${API}/datasets/1/imports`, () => HttpResponse.json(createPageResponse([]))),
+          // 끝나지 않는 진행 스트림 — 결과는 창이 사라진 뒤의 상태 조회로만 온다
+          http.get(`${API}/jobs/job-9/progress`, () =>
+            new HttpResponse(
+              new ReadableStream({
+                start: (c) => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(job('VALIDATING'))}\n\n`)),
+              }),
+              { headers: { 'Content-Type': 'text/event-stream' } },
+            ),
+          ),
+        ],
+        ready: rowsRendered,
+      });
+      const { user } = view;
+      await user.click(screen.getByRole('button', { name: '임포트' }));
+      const dialog = await screen.findByRole('dialog');
+      await user.upload(dialog.querySelector('input[type="file"]') as HTMLElement, new File(['id,name\n1,가\n'], 'a.csv', { type: 'text/csv' }));
+      await within(dialog).findByRole('heading', { name: '컬럼 매핑' });
+      await user.click(within(dialog).getByRole('button', { name: '임포트' }));
+      await waitFor(() => expect(upload.calls).toHaveLength(1));
+      if (!gate) await within(dialog).findByText('검증 중…');
+      return { ...view, statusCalls };
+    }
+
+    it.each([
+      { title: '완료를', stage: 'COMPLETED', extra: {}, message: `${SUBJECT}가 완료되었습니다.` },
+      { title: '제외된 오류 행 수를', stage: 'COMPLETED', extra: { metadata: { errorRows: 3 } }, message: `${SUBJECT}가 완료되었습니다. 오류 3행은 제외되었습니다.` },
+      { title: '실패 이유를', stage: 'FAILED', extra: { errorMessage: '3행 값이 너무 깁니다' }, message: `${SUBJECT}에 실패했습니다: 3행 값이 너무 깁니다` },
+    ])('$title 알리고 원래 데이터셋의 조회를 낡음으로 표시한다', async ({ stage, extra, message }) => {
+      const { queryClient } = await startImport(() => HttpResponse.json(job(stage, extra)));
+      await go('다른 데이터셋');
+      expect(queryClient.getQueryState(datasetDetailKey(1))?.isInvalidated).toBe(false);
+
+      expect(await screen.findByText(message, undefined, { timeout: 5000 })).toBeInTheDocument();
+      expect(queryClient.getQueryState(datasetDetailKey(1))?.isInvalidated).toBe(true);
+    });
+
+    it('업로드 응답이 옮긴 뒤에 와도 결과를 알린다', async () => {
+      const gate = createGate();
+      await startImport(() => HttpResponse.json(job('COMPLETED')), gate);
+      await go('다른 데이터셋');
+      gate.release();
+
+      expect(await screen.findByText(`${SUBJECT}가 완료되었습니다.`, undefined, { timeout: 5000 })).toBeInTheDocument();
+    });
+
+    it('상태 조회가 한 번 500 이어도 다시 물어 결과를 알린다', async () => {
+      let first = true;
+      const { statusCalls } = await startImport(() => {
+        if (!first) return HttpResponse.json(job('COMPLETED'));
+        first = false;
+        return HttpResponse.json({ message: '일시 장애' }, { status: 500 });
+      });
+      await go('다른 데이터셋');
+
+      expect(await screen.findByText(`${SUBJECT}가 완료되었습니다.`, undefined, { timeout: 8000 })).toBeInTheDocument();
+      expect(statusCalls.calls).toHaveLength(2);
+    }, 15000);
+  });
+
   it.each([
     { title: '일부가 거부되면', status: 200, body: { targets: [{ error: '이름이 너무 깁니다' }], expiresInSeconds: 900 }, message: '1개 중 1개 업로드 실패' },
     { title: '요청이 실패하면', status: 409, body: { message: '서버가 거부한 이유' }, message: '서버가 거부한 이유' },

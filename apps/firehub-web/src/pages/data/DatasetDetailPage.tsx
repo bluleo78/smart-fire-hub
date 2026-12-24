@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Database,
-  Shield,
   ShieldCheck,
   Star,
 } from 'lucide-react';
@@ -20,20 +19,7 @@ import { ResourceNotFound } from '../../components/ResourceNotFound';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { InlineBanner } from '../../components/ui/inline-banner';
-import { Input } from '../../components/ui/input';
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '../../components/ui/popover';
 import { SecurityLevelBadge } from '../../components/ui/SecurityLevelBadge';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
 import {
@@ -42,16 +28,14 @@ import {
   useDataset,
   useDatasetPermissions,
   useSetFavorite,
-  useUpdateStatus,
 } from '../../hooks/queries/useDatasets';
 import { useDataStoreFeatures } from '../../hooks/queries/useDataStoreCapabilities';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useGuardedNavigate } from '../../hooks/useGuardedNavigate';
 import { useHorizontalOverflow } from '../../hooks/useHorizontalOverflow';
-import { keepOpenOnImeEscape } from '../../hooks/useOverlayEscape';
 import { useRecentDatasets } from '../../hooks/useRecentDatasets';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { handleApiError, isNotFoundError } from '../../lib/api-error';
+import { isNotFoundError } from '../../lib/api-error';
 import { parseRouteId } from '../../lib/route-id';
 import { scrollIntoViewNearest } from '../../lib/scroll-into-view-nearest';
 import { resolveTabParam } from '../../lib/tab-param';
@@ -59,6 +43,7 @@ import type { DatasetDetailResponse } from '../../types/dataset';
 import { AnalysisShortcuts } from './components/AnalysisShortcuts';
 import { SecurityLevelControl } from './components/ChangeSecurityLevelDialog';
 import { CloneDatasetDialog } from './components/CloneDatasetDialog';
+import { DatasetStatusControl } from './components/DatasetStatusControl';
 import { DatasetStatusNote } from './components/DatasetStatusNote';
 import { DatasetTags } from './components/DatasetTags';
 import { DatasetColumnsTab } from './tabs/DatasetColumnsTab';
@@ -72,8 +57,6 @@ import { DatasetObjectsTab } from './tabs/DatasetObjectsTab';
 import { DatasetSearchTab } from './tabs/DatasetSearchTab';
 import { DatasetSecurityTab } from './tabs/DatasetSecurityTab';
 
-/** 상태 노트 최대 길이(WD-381) — api UpdateStatusRequest.NOTE_MAX_LENGTH 와 같은 값. 머리에 보이는 짧은 사유라 길게 받지 않는다. */
-const STATUS_NOTE_MAX_LENGTH = 500;
 /** 「이미 복제되었습니다」 안내 토스트 id (WD-1802) — 같은 id 로 다시 띄워 겹치지 않게 하고, 데이터셋이 바뀌면 이 id 로 치운다 */
 const CLONE_NOTICE_TOAST_ID = 'dataset-detail-cloned-notice';
 /** 떠난 뒤 띄우는 복제본 바로가기 토스트 id (WD-1862) — 그 복제본 화면에 오면 이 id 로 치운다 */
@@ -255,12 +238,6 @@ export default function DatasetDetailPage() {
   const { addRecent, removeRecent } = useRecentDatasets();
 
   const setFavorite = useSetFavorite();
-  const updateStatus = useUpdateStatus(datasetId);
-  const [statusEditOpen, setStatusEditOpen] = useState(false);
-  const [statusValue, setStatusValue] = useState<string>('NONE');
-  const [statusNote, setStatusNote] = useState('');
-  // 입력 칸 maxLength 는 붙여 넣기·타이핑만 막는다 — 상한 이전에 저장된 긴 노트를 불러온 경우를 따로 본다(WD-381)
-  const statusNoteTooLong = statusNote.length > STATUS_NOTE_MAX_LENGTH;
   // 보안 등급 변경(✎)은 dataset:classify 보유자에게만(스펙 §5-2). 최종 판정은 서버.
   // 복제·태그 추가/제거·상태 변경은 서버가 dataset:write 로 막는다 — 없으면 진입점을 숨긴다(WD-139). 즐겨찾기는 dataset:read 라 그대로 둔다.
   const { canClassify, canWriteDataset } = useDatasetPermissions();
@@ -318,8 +295,6 @@ export default function DatasetDetailPage() {
         tableName: dataset.tableName,
         accessedAt: new Date().toISOString(),
       });
-      setStatusValue(dataset.status || 'NONE');
-      setStatusNote(dataset.statusNote || '');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataset?.id]);
@@ -332,17 +307,6 @@ export default function DatasetDetailPage() {
       toast.success(favorited ? '즐겨찾기에 추가되었습니다.' : '즐겨찾기 해제되었습니다.');
     } catch {
       toast.error('즐겨찾기 변경에 실패했습니다.');
-    }
-  };
-
-  const handleUpdateStatus = async () => {
-    try {
-      await updateStatus.mutateAsync({ status: statusValue, note: statusNote || undefined });
-      setStatusEditOpen(false);
-      toast.success('상태가 변경되었습니다.');
-    } catch (error) {
-      // 서버 검증 사유(예: 「상태 노트는 500자 이하여야 합니다.」)를 그대로 보인다(WD-381)
-      handleApiError(error, '상태 변경에 실패했습니다.');
     }
   };
 
@@ -505,53 +469,8 @@ export default function DatasetDetailPage() {
               )}
               {/* 상태 변경 — 서버(PUT /status)는 역할이 아니라 dataset:write 만 요구하므로 그 권한으로만 보인다 (WD-139, WD-121 권한 기반과 같은 규칙) */}
               {canWriteDataset && (
-                <Popover open={statusEditOpen} onOpenChange={setStatusEditOpen}>
-                  <PopoverTrigger asChild>
-                    <Button variant="ghost" size="sm" className="gap-1 text-xs text-muted-foreground">
-                      <Shield className="h-3 w-3" />
-                      상태 변경
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-72 space-y-3" onEscapeKeyDown={keepOpenOnImeEscape}>
-                    <p className="text-sm font-medium">데이터셋 상태 변경</p>
-                    <Select value={statusValue} onValueChange={setStatusValue}>
-                      <SelectTrigger className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="NONE">상태 없음</SelectItem>
-                        <SelectItem value="CERTIFIED">인증됨 (Certified)</SelectItem>
-                        <SelectItem value="DEPRECATED">사용 중단 (Deprecated)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <div className="space-y-1">
-                      <Input
-                        placeholder="상태 노트 (선택)"
-                        aria-label="상태 노트"
-                        value={statusNote}
-                        onChange={(e) => setStatusNote(e.target.value)}
-                        maxLength={STATUS_NOTE_MAX_LENGTH}
-                        aria-invalid={statusNoteTooLong ? true : undefined}
-                        aria-describedby="status-note-count"
-                      />
-                      {/* 글자 수 안내(WD-381) — 상한 이전에 저장된 긴 노트를 고칠 때는 넘친 만큼 빨갛게 보이고 저장을 막는다 */}
-                      <p
-                        id="status-note-count"
-                        className={`text-right text-xs ${statusNoteTooLong ? 'text-destructive' : 'text-muted-foreground'}`}
-                      >
-                        {statusNote.length.toLocaleString('ko-KR')}/{STATUS_NOTE_MAX_LENGTH}
-                      </p>
-                    </div>
-                    <div className="flex gap-2">
-                      <Button size="sm" onClick={handleUpdateStatus} disabled={updateStatus.isPending || statusNoteTooLong}>
-                        저장
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={() => setStatusEditOpen(false)}>
-                        취소
-                      </Button>
-                    </div>
-                  </PopoverContent>
-                </Popover>
+                // 데이터셋마다 새로 만들어 앞 데이터셋의 팝오버·늦은 응답이 남지 않게 한다 (WD-1893). key 접두사는 형제와 겹치지 않게
+                <DatasetStatusControl key={`status-${dataset.id}`} dataset={dataset} />
               )}
             </div>
             {/* 긴 테이블명도 머리글 안에서 줄바꿈한다(WD-656) */}

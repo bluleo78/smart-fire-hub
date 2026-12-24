@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/test/renderScreen';
 
 import type { ObjectItem, ObjectListResponse } from '../../../api/objects';
+import { createGate } from '../../admin/adminShared.test-helpers';
 import { API,dataBaseHandlers, expectNoRequest } from '../dataTest.test-helpers';
 import { DatasetObjectsTab } from './DatasetObjectsTab';
 
@@ -559,6 +560,45 @@ describe('FILE 오브젝트 탭 — 폴더 이름 보존·파일별 업로드 �
     await view.user.click(screen.getByRole('button', { name: '다시 불러오기' }));
     expect(await within(await objectList()).findByRole('button', { name: 'new.txt' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+describe('FILE 오브젝트 탭 — 올리는 중에 다른 폴더로 옮김 (WD-1893)', () => {
+  it.each([
+    { title: '일부가 거부되면', status: 200, body: { targets: [{ error: '이름이 너무 깁니다' }], expiresInSeconds: 900 }, message: '1개 중 1개 업로드 실패' },
+    { title: '요청이 실패하면', status: 409, body: { message: '서버가 거부한 이유' }, message: '서버가 거부한 이유' },
+  ])('$title 옮긴 폴더에서도 실패를 알린다', async ({ status, body, message }) => {
+    const gate = createGate();
+    let requested = 0;
+    const view = renderObjects(q('제품'), [
+      objectsServer().handler,
+      http.post(API + '/datasets/' + DATASET_ID + '/objects/upload-urls', async () => {
+        requested += 1;
+        await gate.promise;
+        return HttpResponse.json(body, { status });
+      }),
+    ]);
+    await within(await objectList()).findByRole('button', { name: '개요.pdf' });
+    await chooseFiles(view, txt('a.txt'));
+    await waitFor(() => expect(requested).toBe(1));
+
+    await view.user.click(within(breadcrumb()).getByRole('button', { name: '전체' }));
+    await within(await objectList()).findByRole('button', { name: 'readme.txt' });
+    gate.release();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    // 올린 폴더에서만 보이는 배너는 여기 없다 — 토스트로만 알린다
+    expect(screen.queryByTestId('upload-failure')).not.toBeInTheDocument();
+  });
+
+  it('올린 폴더에 남아 있으면 배너로만 알리고 토스트는 띄우지 않는다', async () => {
+    const upload = uploadServer({ rejectReason: () => '이름이 너무 깁니다' });
+    const view = renderObjects(q('제품'), [objectsServer().handler, ...upload.handlers]);
+    await objectList();
+    await chooseFiles(view, txt('a.txt'));
+
+    expect(await screen.findByTestId('upload-failure')).toHaveTextContent('1개 중 1개 업로드 실패');
+    expect(screen.getAllByText('1개 중 1개 업로드 실패')).toHaveLength(1);
   });
 });
 

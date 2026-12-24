@@ -1,13 +1,16 @@
 import { useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
-import { useEffect,useMemo,useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { useImports,usePreviewImport, useUploadFile,useValidateImport } from '../../../hooks/queries/useDatasets';
 import type { ImportProgress } from '../../../hooks/queries/useImportProgress';
 import { useImportProgress } from '../../../hooks/queries/useImportProgress';
+import { TERMINAL_STAGES } from '../../../hooks/queries/useJobProgress';
+import { useIsMounted } from '../../../hooks/useIsMounted';
 import { handleApiError } from '../../../lib/api-error';
 import { parseErrorDetails } from '../../../lib/errorDetails';
+import { trackImportJob } from '../../../lib/import-job-tracking';
 import type {
   ColumnMappingEntry,
   ImportMode,
@@ -57,6 +60,8 @@ export function mappingAt(
 
 interface UseImportDialogOptions {
   datasetId: number;
+  /** 창이 사라진 뒤 결과를 알릴 때 쓰는 이름 (WD-1893) */
+  datasetName: string;
   datasetColumns: DatasetColumnResponse[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -105,6 +110,7 @@ interface UseImportDialogReturn {
 
 export function useImportDialog({
   datasetId,
+  datasetName,
   datasetColumns,
   open,
   onOpenChange,
@@ -130,13 +136,30 @@ export function useImportDialog({
   const { data: importsPage } = useImports(datasetId);
   const imports = importsPage?.content;
 
+  const finished = importProgress != null && TERMINAL_STAGES.has(importProgress.stage);
+
   // Invalidate queries when import completes or fails (실패 이력도 errorDetails 조회를 위해 갱신 필요)
   useEffect(() => {
-    if (importProgress?.stage === 'COMPLETED' || importProgress?.stage === 'FAILED') {
+    if (finished) {
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'imports'] });
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
     }
-  }, [importProgress?.stage, queryClient, datasetId]);
+  }, [finished, queryClient, datasetId]);
+
+  // 끝나기 전에 창이 사라지면(닫기·탭 이동·데이터셋 이동) 추적을 창 밖으로 넘긴다 — 넘기지 않으면 끝났는지 실패했는지
+  // 알 수 없고 원래 데이터셋의 목록도 갱신되지 않는다 (WD-1893)
+  const isMounted = useIsMounted();
+  const latestRef = useRef({ finished: false, datasetName });
+  useEffect(() => {
+    latestRef.current = { finished, datasetName };
+  }, [finished, datasetName]);
+  useEffect(() => {
+    if (!jobId) return;
+    return () => {
+      const latest = latestRef.current;
+      if (!latest.finished) trackImportJob({ jobId, datasetId, datasetName: latest.datasetName, queryClient });
+    };
+  }, [jobId, datasetId, queryClient]);
 
   // 현재 열려 있는 다이얼로그의 선택 파일과 이름이 같은 가장 최근 FAILED 이력에서
   // 검증 오류 상세를 찾는다. jobId는 ImportResponse에 없어 직접 매칭할 수 없기 때문에
@@ -295,6 +318,11 @@ export function useImportDialog({
         importMode,
         sheetName: previewData?.sheetName,
       });
+      // 올리는 중에 창이 사라졌으면 진행을 보일 곳이 없다 — 바로 창 밖에서 추적한다 (WD-1893)
+      if (!isMounted()) {
+        trackImportJob({ jobId: result.jobId, datasetId, datasetName, queryClient });
+        return;
+      }
       setJobId(result.jobId);
       setStep(3);
     } catch (error) {

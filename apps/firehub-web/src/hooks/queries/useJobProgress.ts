@@ -5,7 +5,8 @@ import { getAccessToken } from '../../api/client';
 import { jobsApi } from '../../api/jobs';
 import type { JobProgress } from '../../types/job';
 
-const TERMINAL_STAGES = new Set(['COMPLETED', 'FAILED']);
+/** 작업이 끝난 단계 — 더 기다려도 바뀌지 않는다 */
+export const TERMINAL_STAGES: ReadonlySet<string> = new Set(['COMPLETED', 'FAILED']);
 
 /**
  * SSE 파서 상태 — 이벤트 블록을 누적하는 가변 객체.

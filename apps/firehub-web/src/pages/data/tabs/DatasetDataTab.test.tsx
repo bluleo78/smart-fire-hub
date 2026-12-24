@@ -766,6 +766,54 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
       expect((del.calls[0].body as { rowIds: number[] }).rowIds).toHaveLength(1000);
     });
 
+    it('삭제 응답이 늦어도 그사이 새로 고른 행과 다시 연 확인 창이 남는다 (WD-1893)', async () => {
+      const gate = createGate();
+      const del = captureRequests('post', '/datasets/1/data/delete', async () => {
+        await gate.promise;
+        return HttpResponse.json({ deletedCount: 1 });
+      });
+      const { user } = renderDataTabScreen(dataset, ROWS, { handlers: [del.handler] });
+      await screen.findByText('Alice');
+      await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+      await user.click(barButton('삭제'));
+      await confirmDelete(user);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+      await user.click(screen.getByRole('checkbox', { name: '행 2 선택' }));
+      await user.click(barButton('삭제'));
+      await screen.findByRole('alertdialog');
+      gate.release();
+
+      expect(await screen.findByText('1개 행이 삭제되었습니다.')).toBeInTheDocument();
+      // 지운 1번만 선택에서 빠지고 2번과 확인 창은 남는다
+      expect(await screen.findByText(/선택한 1개 행을 삭제하시겠습니까/)).toBeInTheDocument();
+      await confirmDelete(user);
+      await waitFor(() => expect(del.calls).toHaveLength(2));
+      expect(del.calls.map((c) => (c.body as { rowIds: number[] }).rowIds)).toEqual([[1], [2]]);
+    });
+
+    it('삭제가 도는 동안 같은 선택으로 다시 연 확인 창은 지운 뒤 닫히고, 다른 행을 골라도 저절로 뜨지 않는다 (WD-1893)', async () => {
+      const gate = createGate();
+      const del = captureRequests('post', '/datasets/1/data/delete', async () => {
+        await gate.promise;
+        return HttpResponse.json({ deletedCount: 1 });
+      });
+      const { user } = renderDataTabScreen(dataset, ROWS, { handlers: [del.handler] });
+      await screen.findByText('Alice');
+      await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+      await user.click(barButton('삭제'));
+      await confirmDelete(user);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      await user.click(barButton('삭제'));
+      await screen.findByRole('alertdialog');
+      gate.release();
+
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      await user.click(screen.getByRole('checkbox', { name: '행 2 선택' }));
+      expect(await screen.findByText('1개 행 선택됨')).toBeInTheDocument();
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
     it('삭제가 400 이면 서버 이유를 토스트로 보인다', async () => {
       const { user } = openWithRows(2, () =>
         HttpResponse.json(
