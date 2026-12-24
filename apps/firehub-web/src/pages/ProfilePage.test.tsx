@@ -13,6 +13,7 @@ import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
 import { findGuardDialog, unloadBlocked } from '@/test/screenAssertions';
 
 import { createUser, createUserDetail } from '../../e2e/factories/auth.factory';
+import { createGate } from './admin/adminShared.test-helpers';
 import {
   API,
   captureRequests,
@@ -436,6 +437,8 @@ describe('저장하지 않은 입력 이탈 확인 (WD-1801)', () => {
     expect(await findToast(/저장은 완료되었습니다/)).toBeInTheDocument();
     expect(nameInput()).toHaveValue('저장된 이름');
     expect(unloadBlocked()).toBe(false);
+    // 다시 읽기가 실패한 길에서도 잠근 칸이 풀린다 (WD-1856)
+    await waitFor(() => expect(nameInput()).not.toHaveAttribute('readonly'));
   });
 
   it('저장이 실패하면 계속 묻는다', async () => {
@@ -635,5 +638,162 @@ describe('비밀번호 변경', () => {
     await view.user.click(changeButton());
     await waitFor(() => expect(document.getElementById('new-password-error')).toHaveTextContent(SIZE_72_MESSAGE));
     expect(screen.queryByText('현재 비밀번호가 올바르지 않습니다.')).not.toBeInTheDocument();
+  });
+});
+
+/** 저장 뒤 폼을 저장된 값으로 다시 채우므로, 요청이 도는 동안 친 글은 사라진다 — 그동안 그 폼의 칸을 잠근다 (WD-1856) */
+describe('요청이 도는 동안 입력 잠금 (WD-1856)', () => {
+  const input = (id: string) => document.getElementById(id) as HTMLInputElement;
+
+  it('저장하는 동안 이름·이메일이 잠기고, 다시 읽기까지 끝나면 풀린다', async () => {
+    const putGate = createGate();
+    const getGate = createGate();
+    let saved = false;
+    let getAfterSave = 0;
+    const view = await renderProfile([
+      http.put(`${API}/users/me`, async () => {
+        await putGate.promise;
+        saved = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      // 저장 뒤 다시 읽기만 붙잡는다 — 새 이름을 돌려준다
+      http.get(`${API}/users/me`, async () => {
+        if (!saved) return HttpResponse.json(ME);
+        getAfterSave += 1;
+        await getGate.promise;
+        return HttpResponse.json({ ...ME, name: '새 이름' });
+      }),
+    ]);
+    await fill(view.user, input('profile-name'), '새 이름');
+    await view.user.click(saveButton());
+
+    await waitFor(() => expect(input('profile-name')).toHaveAttribute('readonly'));
+    expect(input('profile-email')).toHaveAttribute('readonly');
+    await view.user.type(input('profile-email'), 'x');
+    expect(input('profile-email')).toHaveValue(ME.email);
+
+    // 저장 요청은 끝났지만 다시 읽기가 아직이다 — 계속 잠겨 있다
+    putGate.release();
+    await waitFor(() => expect(getAfterSave).toBe(1));
+    expect(input('profile-name')).toHaveAttribute('readonly');
+    expect(input('profile-email')).toHaveAttribute('readonly');
+
+    getGate.release();
+    expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(input('profile-name')).not.toHaveAttribute('readonly'));
+    expect(input('profile-email')).not.toHaveAttribute('readonly');
+    expect(unloadBlocked()).toBe(false);
+
+    await fill(view.user, input('profile-name'), '또 고침');
+    expect(input('profile-name')).toHaveValue('또 고침');
+    expect(unloadBlocked()).toBe(true);
+  });
+
+  it('저장이 실패하면 칸이 풀리고 고친 이름이 남는다', async () => {
+    const gate = createGate();
+    const view = await renderProfile([
+      http.put(`${API}/users/me`, async () => {
+        await gate.promise;
+        return errorResponse(500, '저장에 실패했습니다.');
+      }),
+    ]);
+    await fill(view.user, input('profile-name'), '고치는 중');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(input('profile-name')).toHaveAttribute('readonly'));
+    expect(input('profile-email')).toHaveAttribute('readonly');
+
+    gate.release();
+    expect(await screen.findByText('저장에 실패했습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(input('profile-name')).not.toHaveAttribute('readonly'));
+    expect(input('profile-email')).not.toHaveAttribute('readonly');
+    expect(input('profile-name')).toHaveValue('고치는 중');
+    expect(unloadBlocked()).toBe(true);
+  });
+
+  it('프로필을 저장하는 동안 비밀번호 칸에 쓴 글은 남고 이탈할 때 묻는다', async () => {
+    const gate = createGate();
+    const view = await renderProfile([
+      http.put(`${API}/users/me`, async () => {
+        await gate.promise;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    ]);
+    await view.user.click(saveButton());
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장 중...' })).toBeInTheDocument());
+    expect(input('new-password')).not.toHaveAttribute('readonly');
+    await fill(view.user, input('new-password'), 'NewPass456!');
+
+    gate.release();
+    expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
+    expect(input('new-password')).toHaveValue('NewPass456!');
+    expect(unloadBlocked()).toBe(true);
+  });
+
+  const passwordIds = ['current-password', 'new-password', 'confirm-password'];
+
+  it('비밀번호를 바꾸는 동안 세 칸이 잠기고, 끝나면 비워지고 풀린다', async () => {
+    const gate = createGate();
+    const view = await renderProfile([
+      http.put(`${API}/users/me/password`, async () => {
+        await gate.promise;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    ]);
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!');
+    await view.user.click(changeButton());
+
+    await waitFor(() => expect(input('current-password')).toHaveAttribute('readonly'));
+    for (const id of passwordIds) expect(input(id)).toHaveAttribute('readonly');
+    await view.user.type(input('new-password'), 'x');
+    expect(input('new-password')).toHaveValue('NewPass456!');
+
+    gate.release();
+    expect(await findToast('비밀번호가 변경되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(input('current-password')).not.toHaveAttribute('readonly'));
+    for (const id of passwordIds) {
+      expect(input(id)).toHaveValue('');
+      expect(input(id)).not.toHaveAttribute('readonly');
+    }
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('비밀번호 변경이 실패하면 칸이 풀리고 쓴 값이 남는다', async () => {
+    const gate = createGate();
+    const view = await renderProfile([
+      http.put(`${API}/users/me/password`, async () => {
+        await gate.promise;
+        return errorResponse(500, '변경에 실패했습니다.');
+      }),
+    ]);
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!');
+    await view.user.click(changeButton());
+    await waitFor(() => expect(input('current-password')).toHaveAttribute('readonly'));
+
+    gate.release();
+    expect(await screen.findByText('변경에 실패했습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(input('current-password')).not.toHaveAttribute('readonly'));
+    for (const id of passwordIds) expect(input(id)).not.toHaveAttribute('readonly');
+    expect(input('new-password')).toHaveValue('NewPass456!');
+    expect(unloadBlocked()).toBe(true);
+  });
+
+  it('비밀번호를 바꾸는 동안 이름 칸에 쓴 글은 남고 이탈할 때 묻는다', async () => {
+    const gate = createGate();
+    const view = await renderProfile([
+      http.put(`${API}/users/me/password`, async () => {
+        await gate.promise;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    ]);
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!');
+    await view.user.click(changeButton());
+    await waitFor(() => expect(screen.getByRole('button', { name: '변경 중...' })).toBeInTheDocument());
+    expect(input('profile-name')).not.toHaveAttribute('readonly');
+    await fill(view.user, input('profile-name'), '고치는 중');
+
+    gate.release();
+    expect(await findToast('비밀번호가 변경되었습니다.')).toBeInTheDocument();
+    expect(input('profile-name')).toHaveValue('고치는 중');
+    expect(unloadBlocked()).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 
@@ -90,6 +90,10 @@ export default function ProfilePage() {
     }
   }, [user, resetProfile]);
 
+  // 저장이 끝나면 폼을 저장된 값으로 다시 채워 그동안 친 글은 사라진다 — 그래서 저장하는 동안 잠근다.
+  // disabled 는 초점을 잃으므로 readOnly 를 쓴다 (WD-1856)
+  const savingProfile = profileForm.formState.isSubmitting;
+
   const onProfileSubmit = async (data: UpdateProfileFormData) => {
     // 서버에 실제로 보내는 값 — 빈 칸은 ''(빈 문자열)로 보낸다. 서버는 email 을 생략하면 저장된 이메일을 유지하고 ''
     // 일 때만 지우므로, 사용자가 비운 뜻을 전하려면 생략이 아니라 ''를 보내야 한다(WD-1665). 저장 뒤 폼도 이 값 기준으로 맞춘다.
@@ -131,6 +135,17 @@ export default function ProfilePage() {
     }
   };
 
+  // 변경에 성공하면 폼을 비워 그동안 친 글이 사라지므로 비밀번호 칸도 바꾸는 동안 잠근다 (WD-1856)
+  const changingPassword = passwordForm.formState.isSubmitting;
+  // 잠긴 칸에 초점을 주면 낭독기가 「읽기 전용」으로 읽으므로, 틀린 비밀번호 칸으로는 잠금이 풀린 뒤에 옮긴다 (WD-1856)
+  const focusCurrentPasswordRef = useRef(false);
+  const { setFocus: focusPasswordField } = passwordForm;
+  useEffect(() => {
+    if (changingPassword || !focusCurrentPasswordRef.current) return;
+    focusCurrentPasswordRef.current = false;
+    focusPasswordField('currentPassword');
+  }, [changingPassword, focusPasswordField]);
+
   const onPasswordSubmit = async (data: ChangePasswordFormData) => {
     try {
       passwordForm.clearErrors();
@@ -149,7 +164,8 @@ export default function ProfilePage() {
         message: koreanOr(extractApiError(error, ''), '비밀번호를 변경하지 못했습니다. 잠시 후 다시 시도하세요.'),
       });
       // 현재 비밀번호가 틀린 경우에만 그 칸으로 포커스를 옮긴다(WD-572). 그 밖의 오류와 프로필 저장 실패는 다시 누를 버튼에 둔다.
-      if (isWrongCurrentPasswordError(error)) passwordForm.setFocus('currentPassword');
+      // 이때는 칸이 아직 잠겨 있어 아래 effect 가 풀린 뒤에 옮긴다 (WD-1856)
+      focusCurrentPasswordRef.current = isWrongCurrentPasswordError(error);
     }
   };
 
@@ -195,6 +211,8 @@ export default function ProfilePage() {
                 maxLength={50}
                 // 이름 칸 표준 자동완성 값 — 가입 화면과 같게 맞춘다 (WD-538)
                 autoComplete="name"
+                readOnly={savingProfile}
+                className="read-only:opacity-50"
                 {...profileForm.register('name')}
               />
             </FormField>
@@ -209,6 +227,8 @@ export default function ProfilePage() {
                 placeholder="email@example.com"
                 // 이메일 칸 표준 자동완성 값 — 가입 화면과 같게 맞춘다 (WD-538)
                 autoComplete="email"
+                readOnly={savingProfile}
+                className="read-only:opacity-50"
                 {...profileForm.register('email', {
                   onChange: () => setEmailEditedFor(user),
                 })}
@@ -217,8 +237,8 @@ export default function ProfilePage() {
             {profileForm.formState.errors.root && (
               <p className="text-sm text-destructive">{profileForm.formState.errors.root.message}</p>
             )}
-            <PendingSubmitButton pending={profileForm.formState.isSubmitting}>
-              {profileForm.formState.isSubmitting ? '저장 중...' : '저장'}
+            <PendingSubmitButton pending={savingProfile}>
+              {savingProfile ? '저장 중...' : '저장'}
             </PendingSubmitButton>
           </form>
         </CardContent>
@@ -242,6 +262,8 @@ export default function ProfilePage() {
                 type="password"
                 // 저장된 현재 비밀번호를 채울 수 있게 한다 — 강제 변경 화면과 같은 값 (WD-538)
                 autoComplete="current-password"
+                readOnly={changingPassword}
+                className="read-only:opacity-50"
                 {...passwordForm.register('currentPassword')}
               />
             </FormField>
@@ -260,6 +282,8 @@ export default function ProfilePage() {
                 aria-describedby={
                   passwordForm.formState.errors.newPassword ? 'new-password-help new-password-error' : 'new-password-help'
                 }
+                readOnly={changingPassword}
+                className="read-only:opacity-50"
                 {...passwordForm.register('newPassword')}
               />
               {/* 상한은 UTF-8 바이트라 한글이 3바이트로 세어짐을 함께 알린다 (WD-605) */}
@@ -277,14 +301,16 @@ export default function ProfilePage() {
                 type="password"
                 // 확인 칸도 새 비밀번호와 같은 값으로 묶어 관리자가 같은 생성 값을 채우게 한다 (WD-538)
                 autoComplete="new-password"
+                readOnly={changingPassword}
+                className="read-only:opacity-50"
                 {...passwordForm.register('confirmPassword')}
               />
             </FormField>
             {passwordForm.formState.errors.root && (
               <p className="text-sm text-destructive">{passwordForm.formState.errors.root.message}</p>
             )}
-            <PendingSubmitButton pending={passwordForm.formState.isSubmitting}>
-              {passwordForm.formState.isSubmitting ? '변경 중...' : '비밀번호 변경'}
+            <PendingSubmitButton pending={changingPassword}>
+              {changingPassword ? '변경 중...' : '비밀번호 변경'}
             </PendingSubmitButton>
           </form>
         </CardContent>
