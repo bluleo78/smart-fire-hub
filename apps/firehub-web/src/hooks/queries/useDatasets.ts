@@ -292,8 +292,12 @@ export function useReorderColumns(datasetId: number) {
     onError: (error) => handleApiError(error, '필드 순서 변경에 실패했습니다.'),
     // 서버가 거절해도 목록을 다시 받는다 — 옛 목록으로는 다음 순서 요청도 거절된다.
     // 서버 장애·응답 없음이면 받지 않는다 — 재조회도 실패하기 쉽고, 그러면 상세 화면이 목록으로 떠난다(WD-1174). (WD-1816)
+    // 다만 응답만 잃고 저장은 됐을 수 있어(504·시간 초과) 낡음 표시는 남긴다 — 화면에 다시 들어오면 저장된 순서를 받는다(열 순서를 따로 든 데이터 탭 조회도).
+    // 표시만 하므로 머문 화면은 옛 순서 그대로이고, 거기서 다시 옮기면 보이는 순서가 저장된다. (WD-1816 리뷰 후속)
     onSettled: (_res, error) => {
-      if (error && !isClientError(error)) return;
+      if (error && !isClientError(error)) {
+        return queryClient.invalidateQueries({ queryKey: datasetDetailKey(datasetId), refetchType: 'none' });
+      }
       void queryClient.invalidateQueries({ queryKey: datasetDetailKey(datasetId) });
       // 필드 목록이 든 상세만 돌려주어 그때까지 pending(잠금)으로 남긴다 — 느린 통계·데이터 조회까지 기다리지 않는다.
       // cancelRefetch: false 면 위에서 시작한 상세 조회에 합류해 요청이 늘지 않는다.

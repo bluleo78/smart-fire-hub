@@ -15,10 +15,12 @@ import { Link, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { client } from '@/api/client';
 import { datasetDetailKey } from '@/hooks/queries/useDatasets';
 import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
 import { COMPOSING_ESCAPES, expectKeptOnComposingEscape, PLAIN_ENTER, pressEnterWhileComposing } from '@/test/ime';
+import { leaveTo } from '@/test/leaveTo';
 import { renderScreen } from '@/test/renderScreen';
 import { expectSelectedTabControlsPanel, findGuardDialog } from '@/test/screenAssertions';
 
@@ -1988,6 +1990,69 @@ describe('데이터셋 상세 — 필드 순서 저장 중 화면 이동·실패
     expect(shownOrder()).toEqual(['a', 'b', 'c']);
     expect(refetch).not.toHaveBeenCalled();
     expect(location()).toBe('/data/datasets/1?tab=columns');
+  });
+
+  it('순서 저장의 응답이 끝내 오지 않으면 제한 시간 뒤 실패를 알리고 잠금을 푼다', async () => {
+    const gate = createGate();
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', async () => {
+      await gate.promise;
+      return HttpResponse.json({});
+    });
+    // happy-dom 의 XHR 은 제한 시간을 재지 않는다 — 요청에 제한 시간이 걸려 있을 때만 짧은 중단 신호로 바꿔 끊는다.
+    // 걸려 있지 않으면 요청이 그대로 매달려 시험이 실패한다
+    const timeouts: (number | undefined)[] = [];
+    const shorten = client.interceptors.request.use((config) => {
+      if (config.method === 'put') timeouts.push(config.timeout);
+      if (config.timeout) config.signal = AbortSignal.timeout(50);
+      return config;
+    });
+    try {
+      const { user, queryClient } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [reorderPut.handler] });
+      await user.click(await screen.findByRole('button', { name: 'c 위로 이동' }));
+
+      expect(await screen.findByText('필드 순서 변경에 실패했습니다.')).toBeInTheDocument();
+      await waitFor(() => expect(isLocked(screen.getByRole('button', { name: 'c 위로 이동' }))).toBe(false));
+      expect(reorderPut.calls).toHaveLength(1);
+      // 느린 저장을 실패로 잘못 알리지 않을 만큼 넉넉한 값인지(단위 실수 방지)
+      expect(timeouts).toEqual([30_000]);
+      expect(shownOrder()).toEqual(['a', 'b', 'c']);
+      await expectQueriesSettled(queryClient);
+    } finally {
+      client.interceptors.request.eject(shorten);
+      gate.release();
+    }
+  });
+
+  it('저장은 됐는데 응답만 잃으면 바로 다시 받지는 않고, 화면을 떠났다 돌아오면 저장된 순서를 보여 준다', async () => {
+    const other = createDatasetDetail({ id: 2, columns: [column(11, 'x', 0), column(12, 'y', 1)] });
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', () => HttpResponse.json({}, { status: 504 }));
+    const refetch = vi.fn();
+    const get = http.get(`${API}/datasets/1`, () => {
+      if (reorderPut.calls.length === 0) return HttpResponse.json(detail);
+      refetch();
+      return HttpResponse.json({ ...detail, columns: [column(1, 'a', 0), column(3, 'c', 1), column(2, 'b', 2)] });
+    });
+    const { user, queryClient } = renderDetail({
+      detail,
+      path: '/data/datasets/1?tab=columns',
+      handlers: [get, reorderPut.handler, ...datasetDetailHandlers(2, { detail: other })],
+    });
+    const dataKey = [...datasetDetailKey(1), 'data', {}];
+    queryClient.setQueryData(dataKey, {});
+    await user.click(await screen.findByRole('button', { name: 'c 위로 이동' }));
+    expect(await screen.findByText('필드 순서 변경에 실패했습니다.')).toBeInTheDocument();
+    await expectQueriesSettled(queryClient);
+    expect(refetch).not.toHaveBeenCalled();
+    expect(shownOrder()).toEqual(['a', 'b', 'c']);
+    // 열 순서를 따로 든 데이터 탭 조회도 다음에 열 때 다시 받는다
+    expect(queryClient.getQueryState(dataKey)?.isInvalidated).toBe(true);
+
+    leaveTo('/data/datasets/2?tab=columns');
+    await screen.findByRole('button', { name: 'y 위로 이동' });
+    leaveTo('/data/datasets/1?tab=columns');
+
+    await waitFor(() => expect(shownOrder()).toEqual(['a', 'c', 'b']));
+    await expectQueriesSettled(queryClient);
   });
 
   it('다른 탭에 있는 동안 순서 변경이 실패해도 알린다', async () => {

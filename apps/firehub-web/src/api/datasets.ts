@@ -24,6 +24,12 @@ export const categoriesApi = {
 export const DATASET_REFERENCES_TIMEOUT_MS = 10_000;
 
 /**
+ * 필드 순서 저장 시간 제한 — 응답이 끝내 오지 않으면 이동 버튼이 새로고침할 때까지 잠기므로 끊어 실패로 알린다(WD-1816 리뷰 후속).
+ * 끊어도 서버에는 저장됐을 수 있어, 느린 저장을 실패로 잘못 알리지 않게 조회 제한(10초)보다 넉넉히 둔다.
+ */
+const REORDER_COLUMNS_TIMEOUT_MS = 30_000;
+
+/**
  * 데이터셋 목록 조회(GET /datasets) 파라미터.
  * includeTemp(WD-754): 서버 기본값 false 라 파이프라인이 만든 임시(TEMP) 데이터셋은 빠진다(건수·페이지도 뺀 결과 기준).
  * 임시까지 받아야 하는 곳(파이프라인 입력 선택 목록·이름 중복 검사·목록 화면 「임시 데이터셋 보기」)만 true 를 넘긴다.
@@ -66,7 +72,7 @@ export const datasetsApi = {
   deleteColumn: (datasetId: number, columnId: number) =>
     client.delete(`/datasets/${datasetId}/columns/${columnId}`),
   reorderColumns: (datasetId: number, columnIds: number[]) =>
-    client.put(`/datasets/${datasetId}/columns/reorder`, { columnIds }),
+    client.put(`/datasets/${datasetId}/columns/reorder`, { columnIds }, { timeout: REORDER_COLUMNS_TIMEOUT_MS }),
   // 데이터셋의 기본 키 컬럼 집합을 한 번에 갱신 (#117). 복합 PK 변경에 사용.
   updatePrimaryKeys: (datasetId: number, columnIds: number[]) =>
     client.put(`/datasets/${datasetId}/primary-keys`, { columnIds }),
