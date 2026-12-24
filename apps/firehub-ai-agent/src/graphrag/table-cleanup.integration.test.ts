@@ -88,8 +88,8 @@ describe('findStale·removeStale (실 Neo4j)', () => {
     });
 
     expect(found).toEqual({
-      nodes: [{ key: gone, aliases: [] }],
-      edges: [{ subjectKey: written, type: '사라진관계', objectKey: gone, subjectAliases: [], objectAliases: [] }],
+      nodes: [{ key: gone, revision: '' }],
+      edges: [{ subjectKey: written, type: '사라진관계', objectKey: gone, subjectRevision: '', objectRevision: '' }],
     });
   });
 
@@ -194,22 +194,22 @@ describe('findStale·removeStale (실 Neo4j)', () => {
     expect((await edgeProps(a, b)).sourceDatasetIds).toEqual([8]);
   });
 
-  // 별칭 비교는 락을 잡은 뒤의 값으로 해야 한다 — 병합이 커밋하기 전에 정리가 시작돼도 건너뛴다.
-  it('별칭을 더하는 트랜잭션이 커밋되기 전에 시작해도 그 노드와 간선을 건드리지 않는다', async () => {
+  // 병합 표시 비교는 락을 잡은 뒤의 값으로 해야 한다 — 병합이 커밋하기 전에 정리가 시작돼도 건너뛴다.
+  it('병합하는 트랜잭션이 커밋되기 전에 시작해도 그 노드와 간선을 건드리지 않는다', async () => {
     const a = await node('ZZTEST_a', { sourceDatasetIds: [7] });
     const b = await node('ZZTEST_b', { sourceDatasetIds: [7] });
     await edge(a, b, '관계', { sourceDatasetIds: [7] });
 
-    // 병합처럼 존치 노드의 별칭과 그 간선을 한 트랜잭션에서 쓴다.
+    // 병합처럼 존치 노드의 병합 표시와 그 간선을 한 트랜잭션에서 쓴다.
     const counts = await removeWhileHeld(
       await stale(),
-      "MATCH (a:Entity {key:$a})-[x:REL]->(b) SET a.aliases = ['ZZTEST_옛이름'], x.sourceDatasetIds = [7.0]",
+      "MATCH (a:Entity {key:$a})-[x:REL]->(b) SET a.mergeRevision = 'r1', x.sourceDatasetIds = [7.0]",
       { a },
     );
 
-    // a 와 그 간선은 별칭이 달라져 건너뛰고, b 는 남은 간선 때문에 그대로 둔다.
+    // a 와 그 간선은 병합 표시가 달라져 건너뛰고, b 는 남은 간선 때문에 그대로 둔다.
     expect(counts).toEqual({
-      nodesDeleted: 0, nodesDetached: 0, nodesKept: 1, edgesDeleted: 0, edgesDetached: 0, aliasChanged: 2,
+      nodesDeleted: 0, nodesDetached: 0, nodesKept: 1, edgesDeleted: 0, edgesDetached: 0, mergeSkipped: 2,
     });
     expect((await nodeProps(a)).sourceDatasetIds).toEqual([7]);
     expect(await edgeCount(a, b)).toBe(1);

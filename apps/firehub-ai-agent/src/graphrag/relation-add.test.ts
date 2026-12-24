@@ -16,9 +16,9 @@ import { GraphTargetMissingError, OntologyConformanceError } from './graph-mutat
 import { CORE_ONTOLOGY } from './ontology.js';
 import { renamedOntology } from './__fixtures__/ontology.js';
 
-// `RETURN count(x.type) AS merged` 결과 모킹 — 실제 드라이버는 Integer를 주지만 plain number도 허용된다.
+// `RETURN count(x) AS merged, … AS gone` 결과 모킹(gone 은 지워진 간선 수) — 실제 드라이버는 Integer를 주지만 plain number도 허용된다.
 function mergedCount(n: number) {
-  return { records: [{ get: (k: string) => (k === 'merged' ? n : undefined) }] };
+  return { records: [{ get: (k: string) => (k === 'merged' ? n : k === 'gone' ? 0 : undefined) }] };
 }
 // 끝점 타입 조회 결과 모킹. null을 주면 "타입 스탬프가 없는 노드"를 재현한다.
 function endpoints(subjectType: string | null, objectType: string | null) {
@@ -47,7 +47,7 @@ describe('addRelation', () => {
 
     const mergeCall = runMock.mock.calls.find(([cypher]) => cypher.includes('MERGE'));
     // 반영 여부를 확인할 수 있도록 RETURN 절이 반드시 붙어 있어야 한다.
-    expect(mergeCall?.[0]).toContain('RETURN count(x.type) AS merged');
+    expect(mergeCall?.[0]).toContain('RETURN count(x) AS merged');
     expect(mergeCall?.[1].subjectKey).toBe(INCIDENT_KEY);
     expect(mergeCall?.[1].objectKey).toBe(CAUSE_KEY);
     expect(mergeCall?.[1].sourceChunkIds).toEqual([18]);

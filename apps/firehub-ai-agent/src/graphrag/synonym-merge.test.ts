@@ -57,7 +57,7 @@ describe('mergeEntities', () => {
     // 출처(sourceChunkIds·sourceDatasetIds)는 파라미터로 넘기지 않는다 — 락을 잡은 뒤의 값으로 Cypher 가 합친다(WD-1832).
     expect(setCall?.[1]).toEqual({
       keeperKey: keyB, loserKey: keyA, ontologyId: SCOPE, reserved: expect.arrayContaining(['key', 'name']),
-      aliases: ['누전'],
+      aliases: ['누전'], mergeRevision: expect.any(String),
     });
     expect(setCall?.[0]).toContain('k.ontologyId = $ontologyId AND l.ontologyId = $ontologyId');
     expect(setCall?.[0]).toContain('k.aliases = $aliases');
@@ -208,6 +208,8 @@ describe('mergeEntities', () => {
           ],
         };
       }
+      // 재배선 질의는 지워진 관계 수(gone)를 돌려받는다(WD-1832).
+      if (cypher.includes('UNWIND $rels')) return { records: [{ get: () => 0 }] };
       return { records: [] };
     });
 

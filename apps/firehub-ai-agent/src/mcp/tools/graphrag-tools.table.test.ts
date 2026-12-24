@@ -250,7 +250,7 @@ describe('graphrag_project_table', () => {
   // WD-1832: 정리까지 끝나면 SUCCESS, 도구는 검증된 온톨로지 id·데이터셋 id 로 정리한다.
   it('사라진 것을 정리하고 정리 수를 싣고 이력을 SUCCESS 로 남긴다', async () => {
     const counts = { nodesDeleted: 1, nodesDetached: 0, nodesKept: 0, edgesDeleted: 2, edgesDetached: 0 };
-    const stale = { nodes: [{ key: '10:zztest_old', aliases: [] }], edges: [] };
+    const stale = { nodes: [{ key: '10:zztest_old', revision: '' }], edges: [] };
     vi.mocked(findStale).mockResolvedValueOnce(stale);
     vi.mocked(removeStale).mockResolvedValueOnce(counts);
     const client = baseClient();
@@ -263,15 +263,15 @@ describe('graphrag_project_table', () => {
     expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'SUCCESS' }));
   });
 
-  it('정리하는 동안 별칭이 달라져 건너뛴 것이 있으면 이력을 PARTIAL 로 남긴다', async () => {
-    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', aliases: [] }], edges: [] });
+  it('정리하는 동안 병합이 끼어 건너뛴 것이 있으면 이력을 PARTIAL 로 남긴다', async () => {
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [] });
     vi.mocked(removeStale).mockResolvedValueOnce({
-      nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0, aliasChanged: 1,
+      nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0, mergeSkipped: 1,
     });
     const client = baseClient();
     const summary = await findTool(client).handler({ datasetId: 900 });
 
-    expect(summary.cleanup.aliasChanged).toBe(1);
+    expect(summary.cleanup.mergeSkipped).toBe(1);
     expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'PARTIAL' }));
   });
 
@@ -287,7 +287,7 @@ describe('graphrag_project_table', () => {
   });
 
   it('투영 도중 표가 바뀌면 cleanup.skipped 를 싣고 이력을 PARTIAL 로 남긴다', async () => {
-    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', aliases: [] }], edges: [] });
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [] });
     const client = baseClient({
       queryDatasetData: vi.fn()
         .mockResolvedValueOnce({ rows: [{ c: 'A' }], totalPages: 1 })
@@ -305,7 +305,7 @@ describe('graphrag_project_table', () => {
     ['바뀌면', () => Promise.resolve({ spec: { entities: [], relations: [] }, status: 'active', ontologyId: 5 })],
     ['없어지면', () => Promise.reject(Object.assign(new Error('not found'), { status: 404 }))],
   ])('투영 도중 매핑이 %s cleanup.skipped=mapping_changed 로 이력을 PARTIAL 로 남긴다', async (_name, latest) => {
-    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', aliases: [] }], edges: [] });
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [] });
     const client = baseClient();
     const first = await client.getDatasetMapping();
     client.getDatasetMapping = vi.fn().mockResolvedValueOnce(first).mockImplementationOnce(latest);

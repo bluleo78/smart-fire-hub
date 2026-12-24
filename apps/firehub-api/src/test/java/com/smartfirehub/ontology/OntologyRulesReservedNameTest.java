@@ -22,4 +22,12 @@ class OntologyRulesReservedNameTest {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("예약어");
   }
+
+  /** mergeRevision 은 ai-agent 가 병합할 때마다 바꾸는 노드 표시라 사용자 속성이 덮어쓰면 안 된다(WD-1832). */
+  @Test
+  void mergeRevision_isReservedPropertyName() {
+    assertThatThrownBy(() -> OntologyRules.validatePropertyName("mergeRevision", "사람"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("예약어");
+  }
 }

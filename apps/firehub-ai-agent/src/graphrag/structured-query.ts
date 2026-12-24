@@ -2,6 +2,7 @@
 // 인젝션 방지: 속성명은 온톨로지 화이트리스트로만(백틱 인용), 값은 파라미터 바인딩.
 import { GraphReadableOntologyId, VerifiedOntologyId } from './verified-ontology-id.js';
 import neo4j from 'neo4j-driver';
+import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
 import { getSession } from './neo4j-client.js';
 import { Ontology, isEntityType, EntityType } from './ontology.js';
 
@@ -70,12 +71,10 @@ export async function structuredQuery(
     const entities = res.records.map((rec) => {
       const props = rec.get('props') as Record<string, unknown>;
       // 내부 필드 제거 → 온톨로지 속성만 노출.
-      const {
-        key: _key, type: _type, name: _name, sourceChunkIds: _sourceChunkIds, correctedProperties: _correctedProperties, ...rest
-      } = props;
       // Neo4j Integer(number 속성은 Long 저장) → JS number 로 변환(retriever 의 Number(degree) 선례). 그 외 타입은 그대로.
       const properties = Object.fromEntries(
-        Object.entries(rest).map(([k, v]) => [k, neo4j.isInt(v) ? (v as { toNumber(): number }).toNumber() : v]),
+        Object.entries(props).filter(([k]) => !RESERVED_NODE_KEYS.has(k))
+          .map(([k, v]) => [k, neo4j.isInt(v) ? (v as { toNumber(): number }).toNumber() : v]),
       );
       (rec.get('sourceChunkIds') as number[] | null ?? []).forEach((c) => chunkIds.add(Number(c)));
       return { key: rec.get('key'), type: rec.get('type'), name: rec.get('name'), properties };

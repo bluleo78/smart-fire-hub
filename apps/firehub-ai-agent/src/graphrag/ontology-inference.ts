@@ -15,7 +15,7 @@ import { completeOrNull } from './complete-or-null.js';
  * 백엔드가 강제하지 않아 앱 간 단일 출처가 없으므로 **의도적으로 중복 정의**한다.
  * 백엔드 강제가 추가되면 그때 한 곳으로 옮긴다.
  */
-export const RESERVED_PROPERTY_NAMES = ['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases', 'correctedProperties'] as const; // aliases: WD-1668, correctedProperties: WD-1832
+export const RESERVED_PROPERTY_NAMES = ['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases', 'correctedProperties', 'mergeRevision'] as const; // aliases: WD-1668, correctedProperties·mergeRevision: WD-1832
 
 const DATA_TYPES = ['text', 'number', 'date'] as const;
 

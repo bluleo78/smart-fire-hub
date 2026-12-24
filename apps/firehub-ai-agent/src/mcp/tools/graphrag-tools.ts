@@ -409,7 +409,7 @@ export function registerGraphragTools(
       `TABLE 데이터셋의 행을 승인된(active) 매핑에 따라 지식 그래프(Neo4j)에 결정적으로 투영한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE} `
         // WD-1832: 사라진 것 정리 결과를 사용자에게 어떻게 알릴지.
         + '지금 연결된 온톨로지 안에서, 이번에 나오지 않은 이 데이터셋의 노드·관계는 정리한다(다른 출처가 있으면 출처만 뺀다). cleanup.nodesKept 는 다른 출처의 관계가 붙어 있어 지우지 않고 그대로 둔 노드 수이니 0 보다 크면 알린다. '
-        + 'cleanup.skipped 가 있으면 투영하는 동안 표(rows_changed)나 매핑(mapping_changed)이 바뀌어 정리를 미룬 것이니 다시 투영하라고 알린다. cleanup.aliasChanged 는 정리하는 동안 다른 이름이 합쳐져 건너뛴 노드·관계 수이니 있으면 다시 투영하라고 알린다. '
+        + 'cleanup.skipped 가 있으면 투영하는 동안 표(rows_changed)나 매핑(mapping_changed)이 바뀌어 정리를 미룬 것이니 다시 투영하라고 알린다. cleanup.mergeSkipped 는 정리하는 동안 다른 이름이 합쳐져 건너뛴 노드·관계 수이니 있으면 다시 투영하라고 알린다. '
         + 'cleanup.failed 면 정리를 마치지 못했다고 알린다 — 일부는 이미 지워졌을 수 있고 이때의 정리 수 0 은 실제 값이 아니니 '
         + '「하나도 지우지 않았다」고 말하지 않는다. 다시 투영하면 이어 정리된다.',
       { datasetId: z.number().describe('투영할 TABLE 데이터셋 ID') },
@@ -465,7 +465,7 @@ export function registerGraphragTools(
           // 마무리 맞추기 실패는 그래프가 스키마와 어긋난 채 남을 수 있어 PARTIAL(WD-1657).
           // 정리를 마치지 못한 것(WD-1832)도 사라진 노드가 남아 있을 수 있어 PARTIAL.
           extractionFailures: 0,
-          status: summary.reconciled.failed || summary.cleanup.failed || summary.cleanup.skipped || summary.cleanup.aliasChanged
+          status: summary.reconciled.failed || summary.cleanup.failed || summary.cleanup.skipped || summary.cleanup.mergeSkipped
             ? 'PARTIAL' : 'SUCCESS',
         }, '표 투영');
         return jsonResult(summary);

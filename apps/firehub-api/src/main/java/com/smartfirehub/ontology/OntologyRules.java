@@ -20,6 +20,7 @@ public final class OntologyRules {
   // 사용자 속성으로 덮어써지면 "구버전" 판정(node.ontologyId)이 조용히 깨진다.
   // aliases(WD-1668)는 같은 key 엔티티의 다른 표기를 담는 노드 필드라 사용자 속성이 덮어쓰면 표기 이력이 사라진다.
   // correctedProperties(WD-1832)는 검수로 정정한 속성 이름 목록이라 사용자 속성이 덮어쓰면 정정값 보호가 깨진다.
+  // mergeRevision(WD-1832)은 ai-agent 가 병합할 때마다 바꾸는 표시라 사용자 속성이 덮어쓰면 표 정리가 살아 있는 노드를 지울 수 있다.
   public static final Set<String> RESERVED_PROPERTY_NAMES =
       Set.of(
           "key",
@@ -29,7 +30,8 @@ public final class OntologyRules {
           "schemaVersion",
           "ontologyId",
           "aliases",
-          "correctedProperties");
+          "correctedProperties",
+          "mergeRevision");
 
   // 속성 dataType 허용값 — DB CHECK(text|number|date)와 일치해야 한다.
   public static final List<String> DATA_TYPES = List.of("text", "number", "date");

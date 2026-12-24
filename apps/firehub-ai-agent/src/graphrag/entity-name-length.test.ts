@@ -51,7 +51,7 @@ describe('긴 엔티티 이름 거절 (WD-1724)', () => {
   it('addEntity: 원문은 상한을 넘어도 공백을 접은 이름이 500자면 적재한다', async () => {
     const name = `${'가'.repeat(250)}${' '.repeat(50)}${'나'.repeat(249)}`; // 원문 549자 → 접으면 500자
     const stored = `${'가'.repeat(250)} ${'나'.repeat(249)}`;
-    runMock.mockResolvedValue({ records: [{ get: () => stored }] });
+    runMock.mockResolvedValue({ records: [{ get: (k: string) => (k === 'gone' ? 0 : stored) }] });
 
     await expect(
       addEntity(CORE_ONTOLOGY, ONTOLOGY_ID, { entityType: 'Building', name, sourceChunkIds: [], relations: [] }),

@@ -5,7 +5,7 @@
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
-import { WriteTargetGoneError, writeGraph } from './graph-write.js';
+import { assertNoneGone, goneCountCypher, writeGraph } from './graph-write.js';
 import { RESERVED_NODE_KEYS } from './loader.js';
 import { EntityType, Ontology, RelationType, entityTypeId } from './ontology.js';
 import { collapseSpaces, entityKey, entityKeyTypeId, entityTypeNameOfKey, findRelationByKeys } from './resolver.js';
@@ -83,7 +83,8 @@ export async function addEntity(
          MERGE ${pattern}
          SET x.schemaVersion = $schemaVersion, x.ontologyId = $ontologyId
          SET x.relationId = coalesce($relationId, x.relationId)
-         SET x.sourceChunkIds = coalesce(x.sourceChunkIds, []) + [c IN $sourceChunkIds WHERE NOT c IN coalesce(x.sourceChunkIds, [])]`;
+         SET x.sourceChunkIds = coalesce(x.sourceChunkIds, []) + [c IN $sourceChunkIds WHERE NOT c IN coalesce(x.sourceChunkIds, [])]
+         RETURN ${goneCountCypher('x.type')}`;
     relationWrites.push({ query, params: {
       key, otherKey: r.otherKey, relType: r.relType, schemaVersion, ontologyId: ontologyIdInt,
       sourceChunkIds: input.sourceChunkIds,
@@ -98,7 +99,7 @@ export async function addEntity(
     // 새 노드의 name 도 공백을 접은 표기로 저장하고, 옛 노드의 앞뒤 공백 이름은 trim 비교로 같은 표기로 본다.
     // 승인한 값이 검수 정정을 덮으면 그 속성의 정정 표시도 지운다(WD-1832, releaseOverwrittenCypher).
     // 실제로 남은 노드 이름을 RETURN 해, 입력과 다르면(합쳐졌으면) 호출자가 처음 이름을 안내할 수 있게 한다.
-    // 병합·정리와 겹쳐 실패하거나 기다리던 노드가 지워졌으면(이름이 null) 다시 한다(WD-1832).
+    // 병합·정리와 겹쳐 실패하거나 기다리던 노드·관계가 지워졌으면(key·type 이 null) 다시 한다(WD-1832).
     // 관계도 같은 트랜잭션에 쓴다 — 따로 커밋하면 그 사이에 승인된 병합이 이 노드를 지워 관계가 조용히 빠진다.
     const nodeName = await writeGraph(session, async (tx) => {
       const nodeResult = await tx.run(
@@ -109,13 +110,13 @@ export async function addEntity(
        ${releaseOverwrittenCypher('n', '$props')}
        SET n += $props
        SET n.sourceChunkIds = coalesce(n.sourceChunkIds, []) + [c IN $sourceChunkIds WHERE NOT c IN coalesce(n.sourceChunkIds, [])]
-       RETURN n.name AS name`,
+       RETURN n.name AS name, ${goneCountCypher('n.key')}`,
         { key, type: input.entityType, name: input.name, alias, schemaVersion, ontologyId: ontologyIdInt, props, sourceChunkIds: input.sourceChunkIds },
       );
-      const name: string | null = nodeResult.records[0].get('name');
-      if (name === null) throw new WriteTargetGoneError('적재하던 노드가 다른 그래프 쓰기로 지워졌습니다.');
-      for (const w of relationWrites) await tx.run(w.query, w.params);
-      return name;
+      assertNoneGone(nodeResult, '노드');
+      for (const w of relationWrites) assertNoneGone(await tx.run(w.query, w.params), '관계');
+      // 이름이 없는 옛 노드는 안내할 처음 이름이 없으니 합쳐지지 않은 것으로 돌려준다.
+      return (nodeResult.records[0].get('name') as string | null) ?? input.name;
     });
     // 입력 그대로이거나 공백만 접은 이름이면 합쳐진 게 아니다(null) — 다른 표기로 기존 노드에 들어갔을 때만 처음 이름을 돌려준다.
     // 옛 노드의 이름에 앞뒤 공백이 남아 있어도(trim 한 이름이 접은 입력과 같으면) 같은 표기다.
