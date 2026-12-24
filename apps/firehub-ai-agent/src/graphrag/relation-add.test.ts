@@ -225,7 +225,8 @@ describe('addRelation', () => {
 
     const rejected = addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, INCIDENT_KEY, 'NOT_IN_ONTOLOGY', CAUSE_KEY, [18]);
     await expect(rejected).rejects.toThrow(OntologyConformanceError);
-    await expect(rejected).rejects.toThrow(/거부로 정리해 주세요\.$/); // 사유 끝의 거부 안내(WD-1814)
+    // 승인하는 사이 이름이 바뀐 관계일 수 있어 거부 대신 다시 승인을 권한다(WD-1814)
+    await expect(rejected).rejects.toThrow(/\(NOT_IN_ONTOLOGY\)\. 잠시 후 다시 승인해 보세요\.$/);
     expect(runMock).not.toHaveBeenCalled(); // 세션 조회조차 하지 않는다.
   });
 
