@@ -84,10 +84,15 @@ export function resolveExtraction(extraction: ExtractionResult, ontology: Ontolo
         ...(e.confidence !== undefined ? { confidence: e.confidence } : {}),
         ...(e.reason ? { reason: e.reason } : {}),
       });
-    } else if (e.confidence !== undefined && (existing.confidence === undefined || e.confidence > existing.confidence)) {
-      // 같은 청크 내 중복 등장 — confidence는 max로 집계(가장 확신한 mention 채택), 사유도 그 mention 것으로.
-      existing.confidence = e.confidence;
-      existing.reason = e.reason ?? existing.reason;
+    } else {
+      // 같은 청크 내 중복 등장 — 속성은 앞 언급이 우선이고 앞에 없는 것은 뒤 언급에서 채운다. 버리면 이 묶음이 읽은 값이
+      // 출처에 남지 않아 다시 적재할 때 지워진다(WD-1864). 새 객체를 만들어 추출 원본은 고치지 않는다.
+      if (e.properties) existing.properties = { ...e.properties, ...existing.properties };
+      // confidence는 max로 집계(가장 확신한 mention 채택), 사유도 그 mention 것으로.
+      if (e.confidence !== undefined && (existing.confidence === undefined || e.confidence > existing.confidence)) {
+        existing.confidence = e.confidence;
+        existing.reason = e.reason ?? existing.reason;
+      }
     }
   }
   // 관계를 키로 재작성 + (subjectKey,type,objectKey) 중복 제거. 같은 엣지 중복은 confidence를 max로 집계.

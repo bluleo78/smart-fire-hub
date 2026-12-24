@@ -57,13 +57,13 @@ describe('schemaVersion 저장 타입 (실 Neo4j, #308)', () => {
   afterAll(async () => { await closeDriver(); });
 
   it('loadGraph는 노드/엣지 schemaVersion을 INTEGER로 저장한다', async () => {
-    await loadGraph(graph, 30801, 1, 9 as VerifiedOntologyId);
+    await loadGraph(graph, { datasetId: 1, chunkId: 30801, datasetChunkIds: [30801] }, 1, 9 as VerifiedOntologyId);
     expect(await nodeValueType(kA)).toMatch(/^INTEGER/);
     expect(await relValueType(kA, kB)).toMatch(/^INTEGER/);
   });
 
   it('addRelation도 엣지 schemaVersion을 INTEGER로 저장한다', async () => {
-    await loadGraph({ entities: graph.entities, relations: [] }, 30802, 1, 9 as VerifiedOntologyId);
+    await loadGraph({ entities: graph.entities, relations: [] }, { datasetId: 1, chunkId: 30802, datasetChunkIds: [30802] }, 1, 9 as VerifiedOntologyId);
     await addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, kA, 'CAUSED_BY', kB, [30802]);
     expect(await relValueType(kA, kB)).toMatch(/^INTEGER/);
   });

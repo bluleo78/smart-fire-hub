@@ -44,7 +44,7 @@ describe('온톨로지에 없는 엔티티 타입 거절 (WD-429)', () => {
 
   it('addEntity: 없는 타입이면 그래프를 건드리기 전에 409 계열로 거절한다', async () => {
     await expect(
-      addEntity(CORE_ONTOLOGY, ONTOLOGY_ID, { entityType: '없는타입', name: 'x', sourceChunkIds: [], relations: [] }),
+      addEntity(CORE_ONTOLOGY, ONTOLOGY_ID, { entityType: '없는타입', name: 'x', sourceChunkIds: [], datasetId: 1, relations: [] }),
     ).rejects.toThrow(OntologyConformanceError);
     expect(runMock).not.toHaveBeenCalled();
   });

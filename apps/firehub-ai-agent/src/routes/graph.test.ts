@@ -284,7 +284,7 @@ describe('POST /agent/graph/add-entity', () => {
     expect(addEntityMock).toHaveBeenCalledWith(
       expect.objectContaining({ domain: 'fresh', schemaVersion: 5 }),
       42,
-      expect.objectContaining({ entityType: 'Inspection', name: '2026년 정기점검' }),
+      expect.objectContaining({ entityType: 'Inspection', name: '2026년 정기점검', datasetId: 900 }), // datasetId 는 속성 출처에 적힌다(WD-1864)
     );
   });
 

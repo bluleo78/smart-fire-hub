@@ -42,7 +42,7 @@ describe('긴 엔티티 이름 거절 (WD-1724)', () => {
   it('addEntity: 501자 이름이면 그래프를 건드리기 전에 거절한다', async () => {
     await expect(
       addEntity(CORE_ONTOLOGY, ONTOLOGY_ID, {
-        entityType: 'Building', name: '가'.repeat(501), sourceChunkIds: [], relations: [],
+        entityType: 'Building', name: '가'.repeat(501), sourceChunkIds: [], datasetId: 1, relations: [],
       }),
     ).rejects.toThrow(EntityNameTooLongError);
     expect(runMock).not.toHaveBeenCalled();
@@ -56,7 +56,7 @@ describe('긴 엔티티 이름 거절 (WD-1724)', () => {
     runMock.mockResolvedValue({ records: [{ get: (k: string) => (k === 'gone' ? 0 : stored) }] });
 
     await expect(
-      addEntity(CORE_ONTOLOGY, ONTOLOGY_ID, { entityType: 'Building', name, sourceChunkIds: [], relations: [] }),
+      addEntity(CORE_ONTOLOGY, ONTOLOGY_ID, { entityType: 'Building', name, sourceChunkIds: [], datasetId: 1, relations: [] }),
     ).resolves.toEqual({ mergedIntoName: null, skippedRelations: 0 });
     expect(runMock.mock.calls[1][1]).toMatchObject({ alias: stored });
   });

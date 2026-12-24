@@ -327,6 +327,7 @@ router.post('/graph/add-entity', ...authedJsonBody({ afterAuth: [requireDelegati
       name: parsed.data.name,
       properties: parsed.data.properties,
       sourceChunkIds: parsed.data.sourceChunkIds,
+      datasetId: parsed.data.datasetId,
       relations: parsed.data.relations.map((r) => ({ ...r, relType: r.relType as RelationType })) as AddEntityInput['relations'],
     });
     // 200 + 처음 이름(WD-1668: 다른 표기로 기존 노드에 합쳐졌으면 알린다 — 아니면 null) + 건너뛴 관계 수(WD-1672: 정의가 지워진 관계는 건너뛰고

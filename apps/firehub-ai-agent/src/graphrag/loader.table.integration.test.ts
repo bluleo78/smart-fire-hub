@@ -79,8 +79,8 @@ describe('loadTableGraph (integration)', () => {
   // 문서 경로(loadGraph)도 같은 mergeGraph 를 쓴다 — 다른 표기 하나가 aliases 에 들어가는지 확인.
   it('문서 적재(loadGraph)도 처음 이름을 지키고 다른 표기를 aliases 에 남긴다 (WD-1668)', async () => {
     const key = '10:zztest_문서a';
-    await loadGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_문서A' }], relations: [] }, 701, 1, 9 as VerifiedOntologyId);
-    await loadGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_문서a' }], relations: [] }, 702, 1, 9 as VerifiedOntologyId);
+    await loadGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_문서A' }], relations: [] }, { datasetId: 1, chunkId: 701, datasetChunkIds: [701] }, 1, 9 as VerifiedOntologyId);
+    await loadGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_문서a' }], relations: [] }, { datasetId: 1, chunkId: 702, datasetChunkIds: [702] }, 1, 9 as VerifiedOntologyId);
     const s = getSession();
     try {
       const r = await s.run('MATCH (n:Entity {key:$key}) RETURN n.name AS name, n.aliases AS aliases', { key });
@@ -190,7 +190,7 @@ describe('loadTableGraph (integration)', () => {
   it('문서 적재(loadGraph)는 정정한 속성도 지금처럼 덮어쓴다 (WD-1832)', async () => {
     await loadTableGraph(corrected({ 피해액: 100 }), 901, 1, 9 as VerifiedOntologyId);
     await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '피해액', 'number', '200');
-    await loadGraph(corrected({ 피해액: 100 }), 902, 1, 9 as VerifiedOntologyId);
+    await loadGraph(corrected({ 피해액: 100 }), { datasetId: 1, chunkId: 902, datasetChunkIds: [902] }, 1, 9 as VerifiedOntologyId);
     expect(Number((await readCorrected()).피해액)).toBe(100);
   });
 
@@ -202,7 +202,7 @@ describe('loadTableGraph (integration)', () => {
     await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '층수', 'number', '4');
 
     // 피해액은 다른 값, 원인은 정정값과 같은 값, 층수는 문서에 없다.
-    await loadGraph(corrected({ 피해액: 150, 원인: '누전' }), 902, 1, 9 as VerifiedOntologyId);
+    await loadGraph(corrected({ 피해액: 150, 원인: '누전' }), { datasetId: 1, chunkId: 902, datasetChunkIds: [902] }, 1, 9 as VerifiedOntologyId);
     expect((await readCorrected()).correctedProperties).toEqual(['원인', '층수']);
 
     await loadTableGraph(corrected({ 피해액: 100, 원인: '방화', 층수: 3 }), 901, 1, 9 as VerifiedOntologyId);

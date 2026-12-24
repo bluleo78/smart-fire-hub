@@ -164,8 +164,9 @@ export async function buildCanonicalMap(
 
 // ResolvedGraph의 엔티티/관계를 canonical map으로 재작성한다(순수 함수, 부수효과 없음).
 // map에 없는 키는 원본 그대로 통과시킨다.
-// key·타입·이름은 canonical 것을 쓰되 속성은 이 그래프에서 그 key 로 모이는 엔티티들의 합집합이다(겹치면 뒤 것, WD-1909) —
-// canonical 객체는 임베딩 타입이면 속성이 없고 exact 타입이면 전체에서 처음 나온 것의 속성이라, 그대로 쓰면 이 청크의 속성이 버려진다.
+// 엔티티의 정체(key·type·name)는 canonical 것을, 속성은 이 그래프(묶음 하나)의 언급에서만 가져온다(WD-1864·WD-1909) —
+// canonical 의 속성을 쓰면 말하지 않은 묶음이 그 값의 출처로 적히고, 이 묶음이 말한 값은 빠진다.
+// 같은 canonical 로 모인 언급의 속성은 합치고 겹치면 뒤 값이 이긴다 — ingest-redirects 의 prepareForRedirect 가 이 순서에 기댄다.
 export function applyCanonicalMap(graph: ResolvedGraph, map: Map<string, ResolvedEntity>): ResolvedGraph {
   const entityByKey = new Map<string, ResolvedEntity>();
   for (const e of graph.entities) {

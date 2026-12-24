@@ -13,6 +13,9 @@ vi.mock('../../graphrag/retriever.js', () => ({
 // graphrag_ingest 핸들러가 의존하는 모듈들 — best-effort 기록 로직만 검증하려는 목적이므로
 // 실제 추출/적재 파이프라인은 스텁하고 ingestDataset 만 결과를 제어한다.
 vi.mock('../../graphrag/ingest.js', () => ({ ingestDataset: vi.fn() }));
+vi.mock('../../graphrag/property-cleanup.js', () => ({
+  removeUnreadProperties: vi.fn(), removeVanishedProperties: vi.fn(),
+}));
 vi.mock('../../graphrag/ontology-source.js', () => ({
   // ingest 는 이제 바인딩 기반으로 온톨로지를 해소한다(폴백 없음). 이 테스트는 적재 이력 기록만
   // 검증하므로 해소 결과는 최소 형태로 고정한다.
@@ -60,6 +63,7 @@ vi.mock('../../graphrag/merge-redirects.js', async (importActual) => ({
 import { retrieve } from '../../graphrag/retriever.js';
 import { registerGraphragTools } from './graphrag-tools.js';
 import { ingestDataset } from '../../graphrag/ingest.js';
+import { removeUnreadProperties, removeVanishedProperties } from '../../graphrag/property-cleanup.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
 import { reconcileIngestedEdges } from '../../graphrag/relation-reconcile.js';
 import { loadGraph } from '../../graphrag/loader.js';
@@ -400,8 +404,9 @@ describe('graphrag_ingest 도구 — 적재 실패 시 FAILED 이력(WD-1664)', 
     const err = new Error('neo4j down');
     vi.mocked(ingestDataset).mockImplementationOnce(async (deps) => {
       // 청크 2개를 성공적으로 적재한 뒤 던진다 — 이 2회 load 의 진행분이 이력에 남아야 한다.
-      await deps.load({ entities: [{ key: 'a' }, { key: 'b' }], relations: [{ subjectKey: 'a', type: 'R', objectKey: 'b' }] } as never, 1, 3, 42);
-      await deps.load({ entities: [{ key: 'a' }], relations: [] } as never, 2, 3, 42);
+      await deps.load({ entities: [{ key: 'a' }, { key: 'b' }], relations: [{ subjectKey: 'a', type: 'R', objectKey: 'b' }] } as never,
+        { datasetId: 900, chunkId: 1, datasetChunkIds: [1, 2] }, 3, 42);
+      await deps.load({ entities: [{ key: 'a' }], relations: [] } as never, { datasetId: 900, chunkId: 2, datasetChunkIds: [1, 2] }, 3, 42);
       throw err;
     });
     // FAILED 이력은 share 목적 클라이언트로 가야 한다(S3) — 채팅 클라이언트의 기록은 거절해 잘못된 경로를 잡는다.
@@ -619,5 +624,40 @@ describe('graphrag_ingest 도구 — 사라진 근거 검수 항목 정리 배�
     expect(share.recordGraphIngest).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'SUCCESS' }));
     expect(JSON.parse(out.content[0].text).reviewCleanup).toEqual({ removed: 0, skippedReason: '정리 요청에 실패했습니다' });
     warn.mockRestore();
+  });
+});
+
+// 옛 속성값 정리 배선 (WD-1864).
+describe('graphrag_ingest 도구 — 옛 속성값 정리 배선(WD-1864)', () => {
+  beforeEach(() => vi.clearAllMocks());
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const jsonResult = ((data: any) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] })) as unknown as JsonResultFn;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const safeTool = ((_n: string, _d: string, _s: any, handler: any) => ({ name: _n, handler })) as unknown as SafeToolFn;
+  const ontology = { domain: 'd', schemaVersion: 3, entities: [], relations: [] };
+
+  it('검증된 온톨로지 id 와 요청 데이터셋으로 지우고, 결과에 propertyCleanup.removed 가 나온다', async () => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: 42 as VerifiedOntologyId });
+    vi.mocked(removeUnreadProperties).mockResolvedValue(2);
+    vi.mocked(removeVanishedProperties).mockResolvedValue(3);
+    const items = [{ entityKey: '1:가', propertyName: '발생일', chunkId: 11, dataType: 'date' as const }];
+    // ingestDataset 은 목이다 — 넘겨받은 정리 deps 를 실제로 불러 배선을 드러낸다.
+    vi.mocked(ingestDataset).mockImplementation(async (deps, datasetId) => {
+      const removed = await deps.propertyCleanup!.removeUnread(items) + await deps.propertyCleanup!.removeVanished([11, 12]);
+      return {
+        datasetId, chunks: 2, entities: 1, relations: 0, propertyCleanup: { removed },
+        reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 },
+      };
+    });
+    const apiClient = { recordGraphIngest: vi.fn().mockResolvedValue(undefined) } as unknown as FireHubApiClient;
+    withSelfPurpose(apiClient);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
+    const out = await tools.find((t) => t.name === 'graphrag_ingest').handler({ datasetId: 7 });
+
+    expect(removeUnreadProperties).toHaveBeenCalledWith(42, 7, items);
+    expect(removeVanishedProperties).toHaveBeenCalledWith(42, 7, [11, 12]);
+    expect(JSON.parse(out.content[0].text).propertyCleanup).toEqual({ removed: 5 });
   });
 });

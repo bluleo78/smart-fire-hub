@@ -89,7 +89,7 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
         entities: [entity('Cause', '누전'), entity('Incident', '화재A')],
         relations: [{ subjectKey: incident('화재A'), type: 'CAUSED_BY', objectKey: cause('누전') }],
       },
-      31, 1, OID,
+      { datasetId: 1, chunkId: 31, datasetChunkIds: [31] }, 1, OID,
     );
 
     const summary = await project([]);
@@ -102,7 +102,7 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
 
   it.each([['청크 근거를 달고', [5]], ['청크 없이', []]])('(4) %s 검수 승인한 엔티티·관계는 남는다', async (_name, chunkIds) => {
     for (const e of [entity('Incident', '화재A'), entity('Cause', '누전')]) {
-      await addEntity(CORE_ONTOLOGY, OID, { entityType: e.type, name: e.name, sourceChunkIds: chunkIds, relations: [] });
+      await addEntity(CORE_ONTOLOGY, OID, { entityType: e.type, name: e.name, sourceChunkIds: chunkIds, datasetId: 1, relations: [] });
     }
     await addRelation(CORE_ONTOLOGY, OID, incident('화재A'), 'CAUSED_BY', cause('누전'), chunkIds);
     await project([row(1, '화재A', '누전')]);
@@ -191,7 +191,7 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
   it('(10) 칸을 비워도 정정한 값과 다른 출처가 있는 노드의 값은 남는다', async () => {
     await project([row(1, '화재A', '누전', '100'), row(2, '화재B', '누전', '200')]);
     await setEntityProperty(OID, incident('화재A'), '피해액', 'number', '999');
-    await loadGraph({ entities: [entity('Incident', '화재B')], relations: [] }, 31, 1, OID);
+    await loadGraph({ entities: [entity('Incident', '화재B')], relations: [] }, { datasetId: 1, chunkId: 31, datasetChunkIds: [31] }, 1, OID);
 
     const summary = await project([row(1, '화재A', '누전'), row(2, '화재B', '누전')]);
     expect(summary.cleanup).not.toHaveProperty('propertiesCleared');
@@ -249,7 +249,7 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
 
   it('(14) 속성 이름을 바꿔 다시 투영하면 새 이름에 값이 있고 옛 이름은 없다. 문서와 함께 쓰는 노드·정정한 값·예약 속성·다른 데이터셋 노드는 남는다', async () => {
     await project([row(1, '화재A', '누전', '100'), row(2, '화재B', '누전', '200'), row(3, '화재C', '누전', '300')]);
-    await loadGraph({ entities: [entity('Incident', '화재B')], relations: [] }, 31, 1, OID);
+    await loadGraph({ entities: [entity('Incident', '화재B')], relations: [] }, { datasetId: 1, chunkId: 31, datasetChunkIds: [31] }, 1, OID);
     await setEntityProperty(OID, incident('화재C'), '피해액', 'number', '999');
     await loadTableGraph(
       { entities: [{ ...entity('Incident', '화재D'), properties: { 피해액: 400 } }], relations: [] }, OTHER_DATASET, 1, OID,

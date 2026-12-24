@@ -162,6 +162,22 @@ describe('문서 적재의 병합 돌려 쓰기 (실 Neo4j)', () => {
     expect(Number(props.예산)).toBe(5);
     expect(props.sourceChunkIds).toHaveLength(2);
     expect(await edgeCount(kept, FACILITY_KEY)).toBe(1);
+    // 접힌 긴 표기가 말한 값의 출처도 존치 노드에 남는다(WD-1864).
+    expect([...props.propertySources as string[]].sort()).toEqual(['c:7:501:인원', 'c:7:502:예산']);
+  });
+
+  // 출처가 없앤 key 로 적히면 다음 적재의 정리가 살아 있는 값을 지우거나 옛 값을 남긴다(WD-1864).
+  it.each([
+    ['적재 전에 승인된 병합', undefined],
+    ['추출 뒤에 승인된 병합', async () => ({ redirects: new Map(), names: new Map() })],
+  ])('%s — 없앤 이름·존치 이름이 말한 값의 출처가 모두 존치 노드에 남는다', async (_label, loadRedirects) => {
+    const kept = await keeper(1, 'Organization');
+
+    await ingest([org('Organization', OLD, { 인원: 12 }), org('Organization', NEW, { 인원: 12, 예산: 5 })], [], loadRedirects);
+
+    expect(await nodeExists(entityKey(1, OLD))).toBe(false);
+    expect([...(await nodeProps(kept)).propertySources as string[]].sort())
+      .toEqual(['c:7:501:인원', 'c:7:502:예산', 'c:7:502:인원']);
   });
 
   it('합친 적 없는 임베딩 타입 이름의 속성도 저장한다', async () => {

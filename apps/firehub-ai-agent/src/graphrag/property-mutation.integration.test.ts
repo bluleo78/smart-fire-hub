@@ -82,6 +82,18 @@ describe('setEntityProperty (integration)', () => {
     } finally { await s.close(); }
   });
 
+  it('합쳐 없앤 key 로 정정해 값이 바뀌면 존치 노드에서 그 속성의 옛 출처만 빠진다(WD-1864)', async () => {
+    const s = getSession();
+    try {
+      await s.run('MATCH (n:Entity {key:$k}) SET n.메모 = $v, n.propertySources = $src',
+        { k: KEPT_KEY, v: '옛 메모', src: ['c:1:1:메모', 'c:1:1:원인'] });
+      await setEntityProperty(TEST_ONTOLOGY_ID, MERGED_KEY, '메모', 'text', '새 메모');
+      const r = await s.run('MATCH (n:Entity {key:$k}) RETURN n.메모 AS v, n.propertySources AS src', { k: KEPT_KEY });
+      expect(r.records[0].get('v')).toBe('새 메모');
+      expect(r.records[0].get('src')).toEqual(['c:1:1:원인']);
+    } finally { await s.close(); }
+  });
+
   // 크로스 온톨로지 쓰기 차단. entityKey 는 `<entity_type_id>:<name>` 이라 추측 가능하고 Neo4j 는
   // 전 테넌트 공유 DB 라, 스코프 술어가 없으면 이 호출이 남의 노드를 그대로 덮어썼다.
   it('다른 온톨로지의 노드는 "없는 노드"와 똑같이 취급해 write하지 않는다', async () => {

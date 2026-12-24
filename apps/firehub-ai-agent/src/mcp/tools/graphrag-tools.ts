@@ -9,6 +9,7 @@ import { extractGraph } from '../../graphrag/extractor.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
 import { loadGraph } from '../../graphrag/loader.js';
 import { loadNamedMergeRedirects } from '../../graphrag/merge-redirects.js';
+import { removeUnreadProperties, removeVanishedProperties } from '../../graphrag/property-cleanup.js';
 import { SKIPPED_LONG_NAMES_NOTICE } from '../../graphrag/long-names.js';
 import type { ResolvedGraph } from '../../graphrag/resolver.js';
 import { bootstrapConstraints } from '../../graphrag/neo4j-client.js';
@@ -407,7 +408,9 @@ export function registerGraphragTools(
       'graphrag_ingest',
       `DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE} `
         // WD-1764: 적재 뒤 검수 항목 정리 결과.
-        + '결과의 reviewCleanup.removed 는 원문이 모두 사라져 대기 목록에서 정리한 검수 항목 수다. 정리하지 않았으면 skippedReason 에 까닭이 있으니 사용자에게 알린다.',
+        + '결과의 reviewCleanup.removed 는 원문이 모두 사라져 대기 목록에서 정리한 검수 항목 수다. 정리하지 않았으면 skippedReason 에 까닭이 있으니 사용자에게 알린다. '
+        // WD-1864: 다시 적재하며 지운 옛 속성값.
+        + '결과의 propertyCleanup.removed 는 원문에서 읽지 못했거나 문서에서 없어져 그래프에서 지운 속성 수다. skippedReason 이 있으면 정리를 다 하지 못한 까닭이니 사용자에게 알린다.',
       { datasetId: z.number().describe('그래프로 적재할 DOCUMENT 데이터셋 ID') },
       async (args: { datasetId: number }) => {
         // Neo4j 제약조건(유니크 키 등)을 먼저 보장한 뒤 적재를 수행한다.
@@ -447,6 +450,11 @@ export function registerGraphragTools(
             reconcile: reconcileDepsFor(resolved.ontologyId, refetchOntologyFor(resolved.ontologyId)),
             // 빠짐없이 성공하면 원문이 사라진 대기 항목을 정리한다(WD-1764). 이력 status 에는 반영하지 않는다.
             cleanupLostEvidence: (datasetId, chunkIds) => shareClient.cleanupLostEvidence(datasetId, chunkIds),
+            // 읽지 못했거나 문서에서 빠져 출처가 없어진 옛 속성값을 지운다(WD-1864). 검증된 온톨로지 id 로만 한다.
+            propertyCleanup: {
+              removeUnread: (items) => removeUnreadProperties(resolved.ontologyId, args.datasetId, items),
+              removeVanished: (chunkIds) => removeVanishedProperties(resolved.ontologyId, args.datasetId, chunkIds),
+            },
           },
           args.datasetId,
           ontology,

@@ -101,6 +101,7 @@ describe('filterProposal', () => {
     expect(r.entities[0].properties.map((p) => p.name)).not.toContain('aliases');
     expect(RESERVED_PROPERTY_NAMES).toContain('aliases');
     expect(RESERVED_PROPERTY_NAMES).toContain('correctedProperties');
+    expect(RESERVED_PROPERTY_NAMES).toContain('propertySources'); // WD-1864
     expect(RESERVED_PROPERTY_NAMES).toContain('mergeRevision');
   });
 

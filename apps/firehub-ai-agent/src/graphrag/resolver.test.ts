@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { normalizeName, entityKey, entityKeyTypeId, entityTypeNameOfKey, findRelationByKeys, resolveExtraction } from './resolver.js';
-import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
+import { CORE_ONTOLOGY, entityTypeId, type ExtractedEntity } from './ontology.js';
 
 // 5-6: entityKey는 이제 typeId(entity_type_id) 기반이다. 테스트는 CORE_ONTOLOGY의 고정 id를
 // entityTypeId(ontology, type)로 조회해 사용 — 매직넘버 대신 실제 온톨로지 정의와 동기화된다.
@@ -111,5 +111,20 @@ describe('key → 타입·관계 정의 조회', () => {
     expect(findRelationByKeys(CORE_ONTOLOGY, building, 'OCCURRED_AT', incident)).toBeUndefined(); // 방향 반대
     expect(findRelationByKeys(CORE_ONTOLOGY, 'x', 'OCCURRED_AT', building)).toBeUndefined();     // 주어 key 못 읽음
     expect(findRelationByKeys(CORE_ONTOLOGY, incident, 'OCCURRED_AT', '99999:z')).toBeUndefined(); // 목적어 타입 없음
+  });
+});
+
+describe('resolveExtraction 같은 key 의 속성 (WD-1864)', () => {
+  it('앞 언급의 값이 우선이고 앞에 없는 속성은 뒤 언급에서 채우며, 추출 원본은 고치지 않는다', () => {
+    const entities: ExtractedEntity[] = [
+      { type: 'Incident' as const, name: 'A' },
+      { type: 'Incident' as const, name: 'A', properties: { 발생일: '2024-01-05' } },
+      { type: 'Incident' as const, name: 'a', properties: { 발생일: '2025-01-01', 피해액: 100 } },
+    ];
+    const before = JSON.stringify(entities);
+    const graph = resolveExtraction({ entities, relations: [] }, CORE_ONTOLOGY);
+    expect(graph.entities).toHaveLength(1);
+    expect(graph.entities[0].properties).toEqual({ 발생일: '2024-01-05', 피해액: 100 });
+    expect(JSON.stringify(entities)).toBe(before);
   });
 });

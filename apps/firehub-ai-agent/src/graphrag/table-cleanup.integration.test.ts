@@ -142,7 +142,7 @@ describe('findStale·removeStale (실 Neo4j)', () => {
     const incident = { key: entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'ZZTEST_사건'), type: 'Incident', name: 'ZZTEST_사건' };
     const cause = { key: entityKey(entityTypeId(CORE_ONTOLOGY, 'Cause'), 'ZZTEST_누전'), type: 'Cause', name: 'ZZTEST_누전' };
     for (const e of [incident, cause]) {
-      await addEntity(CORE_ONTOLOGY, OID, { entityType: e.type, name: e.name, sourceChunkIds: [], relations: [] });
+      await addEntity(CORE_ONTOLOGY, OID, { entityType: e.type, name: e.name, sourceChunkIds: [], datasetId: 1, relations: [] });
     }
     await addRelation(CORE_ONTOLOGY, OID, incident.key, 'CAUSED_BY', cause.key, []);
     await loadTableGraph(
@@ -367,7 +367,7 @@ describe('비운 칸의 옛 값 찾기·지우기 (실 Neo4j, WD-1833)', () => {
     const b = await node('ZZTEST_b', { sourceDatasetIds: [7], p: 'old' });
     const found = await find([a, b]);
     await setEntityProperty(OID, a, 'p', 'text', '정정');
-    await loadGraph({ entities: [{ key: b, type: 'Cause', name: 'ZZTEST_b', properties: { p: '문서' } }], relations: [] }, 31, 1, OID);
+    await loadGraph({ entities: [{ key: b, type: 'Cause', name: 'ZZTEST_b', properties: { p: '문서' } }], relations: [] }, { datasetId: 1, chunkId: 31, datasetChunkIds: [31] }, 1, OID);
 
     expect(await clear(found)).toEqual({ ...NONE, propertiesCleared: 1 });
     expect((await nodeProps(a)).p).toBe('정정');

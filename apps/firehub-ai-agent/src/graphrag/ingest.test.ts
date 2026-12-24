@@ -30,8 +30,12 @@ describe('ingestDataset', () => {
 
     expect(deps.extract).toHaveBeenCalledTimes(2);
     // load는 청크별로 호출되며, remap된 그래프와 현재 온톨로지 schemaVersion, ontologyId를 받는다(5-4, #678).
-    expect(load).toHaveBeenCalledWith(expect.anything(), 10, CORE_ONTOLOGY.schemaVersion, 99);
-    expect(load).toHaveBeenCalledWith(expect.anything(), 11, CORE_ONTOLOGY.schemaVersion, 99);
+    // 출처에는 데이터셋과 지금 묶음 전체가 함께 실린다(WD-1864).
+    for (const chunkId of [10, 11]) {
+      expect(load).toHaveBeenCalledWith(
+        expect.anything(), { datasetId: 7, chunkId, datasetChunkIds: [10, 11] }, CORE_ONTOLOGY.schemaVersion, 99,
+      );
+    }
     expect(mockEmbed).toHaveBeenCalled();
 
     // 청크 간 동일 엔티티(A, B)가 중복 추출되었으므로 distinct canonical 엔티티는 2개, 관계는 1개.
@@ -901,5 +905,216 @@ describe('ingestDataset 사라진 근거 검수 항목 정리(WD-1764)', () => {
     const { deps, cleanup } = cleanupDeps({ load: () => Promise.reject(boom) });
     await expect(ingestDataset(deps, 7, CORE_ONTOLOGY, 99)).rejects.toBe(boom);
     expect(cleanup).not.toHaveBeenCalled();
+  });
+});
+
+// 출처가 없어진 옛 속성값 정리 배선 (WD-1864) — 무엇을 언제 지우라고 넘기는지 본다. 삭제 자체는 property-cleanup 통합 테스트.
+describe('ingestDataset 옛 속성값 정리(WD-1864)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const incidentKey = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), name);
+  const causeKey = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Cause'), name);
+  const candidate = (entityName: string, propertyName = '발생일', entityType: 'Incident' | 'Cause' = 'Incident') =>
+    ({ entityType, entityName, propertyName, dataType: 'date' as const, rawText: '작년겨울' });
+  const readNothing: ExtractionResult = {
+    entities: [{ type: 'Incident', name: 'A' }], relations: [], propertyReviewCandidates: [candidate('A')],
+  };
+  const item = (chunkId: number, name = 'A', propertyName = '발생일') =>
+    ({ entityKey: incidentKey(name), propertyName, chunkId, dataType: 'date' });
+
+  // 묶음 내용(c11·c12)별 추출 결과를 주입한다. 기본은 모든 단계 성공.
+  function setup(byChunk: Record<string, ExtractionResult>, over: Partial<IngestDeps> = {}) {
+    const removeUnread = vi.fn().mockResolvedValue(1);
+    const removeVanished = vi.fn().mockResolvedValue(2);
+    const deps: IngestDeps = {
+      listChunks: () => Promise.resolve([{ chunkId: 11, content: 'c11' }, { chunkId: 12, content: 'c12' }]),
+      extract: (text) => Promise.resolve(byChunk[text] ?? { entities: [], relations: [] }),
+      load: () => Promise.resolve({ nodes: 0, relations: 0 }),
+      embed: orthogonalEmbed,
+      recordPropertyReview: () => Promise.resolve(),
+      cleanupLostEvidence: () => Promise.resolve({ removed: 0 }),
+      propertyCleanup: { removeUnread, removeVanished },
+      ...over,
+    };
+    return { deps, removeUnread, removeVanished };
+  }
+
+  it('읽지 못한 값은 검수 등록에 성공한 것만 모든 묶음을 쓴 뒤에 한 번 넘긴다', async () => {
+    const order: string[] = [];
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps, removeUnread } = setup({
+      c11: readNothing,
+      c12: {
+        entities: [{ type: 'Incident', name: 'B' }], relations: [],
+        propertyReviewCandidates: [candidate('B'), candidate('B', '신고일')],
+      },
+    }, {
+      load: async () => { order.push('load'); return { nodes: 0, relations: 0 }; },
+      // 신고일 등록만 실패. 거부한 적이 있어 서버가 조용히 넘긴 등록은 성공과 같이 그냥 끝난다.
+      recordPropertyReview: async (_d, _c, _k, _t, propertyName) => {
+        if (propertyName === '신고일') throw new Error('api down');
+      },
+    });
+    removeUnread.mockImplementation(async () => { order.push('unread'); return 1; });
+    await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+
+    expect(removeUnread).toHaveBeenCalledTimes(1);
+    expect(removeUnread).toHaveBeenCalledWith([item(11), item(12, 'B')]);
+    expect(order).toEqual(['load', 'load', 'unread']);
+  });
+
+  it('검수 등록 의존성이 없으면 읽지 못한 값으로 넘기는 것이 없다', async () => {
+    const { deps, removeUnread } = setup({ c11: readNothing }, { recordPropertyReview: undefined });
+    await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(removeUnread).toHaveBeenCalledWith([]);
+  });
+
+  it('같은 묶음이 그 노드의 그 속성을 읽었으면 넘기지 않고, 다른 묶음·다른 속성은 넘긴다', async () => {
+    const { deps, removeUnread } = setup({
+      c11: {
+        // 같은 이름이 두 번 — 첫 번째는 못 읽고 두 번째는 읽었다.
+        entities: [{ type: 'Incident', name: 'A' }, { type: 'Incident', name: 'A', properties: { 발생일: '2024-01-05' } }],
+        relations: [],
+        propertyReviewCandidates: [candidate('A'), candidate('A', '신고일')],
+      },
+      c12: readNothing,
+    });
+    await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(removeUnread).toHaveBeenCalledWith([item(11, 'A', '신고일'), item(12)]);
+  });
+
+  it('다른 표기 둘이 한 노드로 합쳐졌고 하나라도 읽었으면 넘기지 않는다', async () => {
+    const { deps, removeUnread } = setup({
+      c11: {
+        entities: [{ type: 'Cause', name: '전기 누전' }, { type: 'Cause', name: '누전', properties: { 발생일: '2024-01-05' } }],
+        relations: [],
+        propertyReviewCandidates: [candidate('전기 누전', '발생일', 'Cause')],
+      },
+    }, { embed: async (texts: string[]) => texts.map(() => [1, 0, 0]) });
+    await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(removeUnread).toHaveBeenCalledWith([]);
+    expect(causeKey('전기 누전')).not.toBe(causeKey('누전'));
+  });
+
+  it('문서가 그대로면 지금 묶음 전부를 검수 항목 정리 뒤에 넘기고 지운 수를 합한다', async () => {
+    const order: string[] = [];
+    const { deps, removeVanished } = setup({}, {
+      cleanupLostEvidence: async () => { order.push('review'); return { removed: 0 }; },
+    });
+    removeVanished.mockImplementation(async () => { order.push('vanished'); return 2; });
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(removeVanished).toHaveBeenCalledWith([11, 12]);
+    expect(order).toEqual(['review', 'vanished']);
+    expect(summary.propertyCleanup).toEqual({ removed: 3 });
+  });
+
+  const reject = () => Promise.reject(new Error('api down'));
+  const nearEmbed = async (texts: string[]) => texts.map((_, i) => (i === 0 ? [1, 0, 0] : [0.6, 0.6, 0]));
+  const twoCauses: ExtractionResult = { entities: [{ type: 'Cause', name: '누전' }, { type: 'Cause', name: '과부하' }], relations: [] };
+  it.each<[string, Record<string, ExtractionResult>, Partial<IngestDeps>]>([
+    ['추출 실패', { c11: readNothing, c12: { entities: [], relations: [], failed: true } }, {}],
+    ['동의어 판정 실패', { c11: readNothing, c12: twoCauses },
+      { embed: nearEmbed, link: async () => ({ same: false, rationale: '', failed: true as const }) }],
+    ['검수 등록 실패', { c11: readNothing, c12: { entities: [{ type: 'Cause', name: '노후배선', confidence: 0.3 }], relations: [] } },
+      { recordPendingEntity: reject }],
+    ['마무리 실패', { c11: readNothing },
+      { reconcile: { refetchOntology: reject, reconcile: vi.fn(), reconcileEdges: vi.fn() } }],
+    ['서버가 준 까닭', { c11: readNothing },
+      { cleanupLostEvidence: () => Promise.resolve({ removed: 0, skippedReason: '문서가 바뀌었습니다' }) }],
+    ['정리 요청 실패', { c11: readNothing }, { cleanupLostEvidence: reject }],
+  ])('%s 이면 읽지 못한 값만 지우고 같은 까닭을 싣는다', async (_label, byChunk, over) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps, removeUnread, removeVanished } = setup(byChunk, over);
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(removeUnread).toHaveBeenCalledWith([item(11)]);
+    expect(removeVanished).not.toHaveBeenCalled();
+    expect(summary.reviewCleanup?.skippedReason).toBeTruthy();
+    expect(summary.propertyCleanup).toEqual({ removed: 1, skippedReason: summary.reviewCleanup!.skippedReason });
+  });
+
+  // 조회에 실패하면 「결정 없음」으로 적재를 이어 가므로, 승인된 것이 빠진 회차일 수 있다 — 지우지 않는다.
+  it.each<[string, Record<string, ExtractionResult>, Partial<IngestDeps>]>([
+    ['엔티티', { c11: readNothing, c12: { entities: [{ type: 'Cause', name: '노후배선', confidence: 0.3 }], relations: [] } },
+      { lookupEntityDecision: reject }],
+    ['동의어', { c11: readNothing, c12: twoCauses },
+      { embed: nearEmbed, link: async () => ({ same: false, rationale: '' }), lookupDecision: reject }],
+  ])('%s 검수 결정 조회에 실패하면 검수 항목 정리와 빠진 값 지우기를 하지 않고 까닭을 싣는다', async (_label, byChunk, over) => {
+    const cleanup = vi.fn().mockResolvedValue({ removed: 0 });
+    const { deps, removeUnread, removeVanished } = setup(byChunk, { ...over, cleanupLostEvidence: cleanup });
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    const skippedReason = '검수 결정 조회 1건에 실패해 정리하지 않았습니다';
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(removeVanished).not.toHaveBeenCalled();
+    expect(removeUnread).toHaveBeenCalledWith([item(11)]);
+    expect(summary.reviewCleanup).toEqual({ removed: 0, skippedReason });
+    expect(summary.propertyCleanup).toEqual({ removed: 1, skippedReason });
+  });
+
+  it('검수 결정 조회가 성공하면 결정이 없어도 정리한다', async () => {
+    const lookupEntityDecision = vi.fn().mockResolvedValue(undefined);
+    const lookupDecision = vi.fn().mockResolvedValue(undefined);
+    const { deps, removeVanished } = setup(
+      { c11: twoCauses, c12: { entities: [{ type: 'Cause', name: '노후배선', confidence: 0.3 }], relations: [] } },
+      {
+        embed: async (texts: string[]) => texts.map((t) => (t === '누전' ? [1, 0, 0] : t === '과부하' ? [0.6, 0.6, 0] : [0, 0, 1])),
+        link: async () => ({ same: false, rationale: '' }), lookupDecision, lookupEntityDecision,
+      },
+    );
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(lookupDecision).toHaveBeenCalled();
+    expect(lookupEntityDecision).toHaveBeenCalled();
+    expect(removeVanished).toHaveBeenCalledWith([11, 12]);
+    expect(summary.reviewCleanup).toEqual({ removed: 0 });
+  });
+
+  it('검수 항목 정리 의존성이 없으면 문서가 그대로인지 확인할 수 없어 빠진 값을 지우지 않는다', async () => {
+    const { deps, removeVanished } = setup({ c11: readNothing }, { cleanupLostEvidence: undefined });
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(removeVanished).not.toHaveBeenCalled();
+    expect(summary.propertyCleanup).toEqual({ removed: 1 });
+  });
+
+  it('load 가 던지면 둘 다 부르지 않는다', async () => {
+    const boom = new Error('neo4j write failed');
+    const { deps, removeUnread, removeVanished } = setup({ c11: readNothing }, { load: () => Promise.reject(boom) });
+    await expect(ingestDataset(deps, 7, CORE_ONTOLOGY, 99)).rejects.toBe(boom);
+    expect(removeUnread).not.toHaveBeenCalled();
+    expect(removeVanished).not.toHaveBeenCalled();
+  });
+
+  it.each(['removeUnread', 'removeVanished'] as const)('%s 가 던져도 적재 결과를 돌려주고 나머지는 지운다', async (failing) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps, removeUnread, removeVanished } = setup({ c11: readNothing });
+    ({ removeUnread, removeVanished })[failing].mockRejectedValue(new Error('neo4j down'));
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(removeVanished).toHaveBeenCalled();
+    expect(summary.chunks).toBe(2);
+    expect(summary.propertyCleanup).toEqual({
+      removed: failing === 'removeUnread' ? 2 : 1, skippedReason: '속성 정리에 실패했습니다',
+    });
+  });
+
+  it('의존성이 없으면 결과에 propertyCleanup 키가 없다', async () => {
+    const { deps } = setup({ c11: readNothing }, { propertyCleanup: undefined });
+    expect(await ingestDataset(deps, 7, CORE_ONTOLOGY, 99)).not.toHaveProperty('propertyCleanup');
+  });
+});
+
+// 묶음마다 그 묶음이 읽은 속성만 그 묶음의 load 로 간다 (WD-1864) — load 가 속성 출처를 묶음에 적기 때문이다.
+describe('ingestDataset 묶음별 속성(WD-1864)', () => {
+  it.each([
+    ['exact', 'Incident'],
+    ['embedding', 'Cause'],
+  ] as const)('%s 타입은 묶음 자신의 속성을 받는다', async (_policy, type) => {
+    const loads: ResolvedGraph[] = [];
+    const deps = baseDeps({
+      listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }, { chunkId: 2, content: 'c2' }]),
+      extract: extractFrom({
+        c1: { entities: [{ type, name: 'A' }] },
+        c2: { entities: [{ type, name: 'A', properties: { 발생일: '2024-01-05' } }] },
+      }),
+    }, loads, []);
+    await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(loads.map((g) => g.entities[0].properties)).toEqual([undefined, { 발생일: '2024-01-05' }]);
   });
 });

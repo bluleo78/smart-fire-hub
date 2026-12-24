@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeProperty, normalizePropertyChecked } from './property-normalizer.js';
+import { isImpossibleDate, normalizeProperty, normalizePropertyChecked } from './property-normalizer.js';
+
+describe('isImpossibleDate (WD-1864)', () => {
+  it.each(['2024-13-45', '2024.2.30', '2023-02-29'])('%s → 없는 날짜', (value) => {
+    expect(isImpossibleDate(value)).toBe(true);
+  });
+  it.each(['2024-01-05', '2024-02-29', '작년겨울', '', 5, 20241345, null, undefined, ['2024-13-45']])('%j → 아니다', (value) => {
+    expect(isImpossibleDate(value)).toBe(false);
+  });
+});
 
 describe('normalizeProperty number', () => {
   it.each([

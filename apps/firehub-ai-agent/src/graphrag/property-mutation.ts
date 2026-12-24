@@ -7,6 +7,7 @@ import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { GraphMutationRejectedError, GraphTargetMissingError, affectedCount } from './graph-mutation-guard.js';
 import { RESERVED_NODE_KEYS } from './loader.js';
 import { safeStringListCypher } from './aliases-cypher.js';
+import { recordSourcesCypher } from './property-sources.js';
 import { isRealDate, readDateShape } from './property-normalizer.js';
 import { assertNotRedirected, readNamedMergeRedirects, redirectKey } from './merge-redirects.js';
 
@@ -106,6 +107,10 @@ export async function setEntityProperty(
   const props: Record<string, number | string> = { [propertyName]: coerced };
   // 옛 데이터의 비리스트 값은 빈 목록으로 보고 새 목록으로 바꾼다.
   const corrected = safeStringListCypher('n', 'correctedProperties');
+  // WD-1864: 값이 바뀌면 그 속성의 출처 항목을 모두 빼고 같으면 둔다 — 새 접두 없이, 노드는 늘 「자기 것」으로 두면 그렇게 된다.
+  const dropChangedSources = recordSourcesCypher('n', {
+    propsExpr: '$props', prefixesExpr: '[]', ownNodeExpr: 'true', keepsCorrected: false,
+  });
   const session = getSession();
   try {
     // loader.ts와 동일한 맵-병합 관용구(SET n += $props) — Neo4j 버전 무관, 주입 안전.
@@ -127,6 +132,9 @@ export async function setEntityProperty(
       }
       const result = await tx.run(
         'MATCH (n:Entity {key: $key}) WHERE n.ontologyId = $ontologyId '
+          // 출처는 지금 값을 읽어 판단하므로 쓰기 락을 먼저 잡는다(WD-1864) — 안 그러면 그 사이 적재가 더한 항목을 지운다.
+          + 'SET n._writeLock = true REMOVE n._writeLock '
+          + `${dropChangedSources} `
           + `SET n += $props, n.correctedProperties = CASE WHEN $propertyName IN ${corrected} `
           + `THEN n.correctedProperties ELSE ${corrected} + $propertyName END `
           // 락을 기다리는 사이 병합이 노드를 지웠으면 SET 은 오류 없이 넘어가고 key 가 null 이 된다 — 세지 않아 실패로 알린다(WD-1832).
