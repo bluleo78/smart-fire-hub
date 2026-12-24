@@ -236,6 +236,7 @@ export default function ApiConnectionListPage() {
   const [refreshJobId, setRefreshJobId] = useState<string | null>(null);
   const refreshJobProgress = useApiConnectionsRefreshJob(refreshJobId);
   const isRefreshJobActive = refreshJobId !== null && refreshJobProgress?.stage !== 'COMPLETED' && refreshJobProgress?.stage !== 'FAILED';
+  const isRefreshing = refreshAllMutation.isPending || isRefreshJobActive;
 
   // Job이 종료(완료/실패)되면 추적을 멈추고 결과를 토스트로 알린다.
   useEffect(() => {
@@ -615,14 +616,16 @@ export default function ApiConnectionListPage() {
         <PageHeading className="break-keep">API 연결 관리</PageHeading>
         {canWrite && (
           <div className="flex items-center gap-2">
-            {/* 전체 갱신: 모든 연결의 헬스체크 즉시 트리거 */}
-            <Button
+            {/* 전체 갱신: 모든 연결의 헬스체크 즉시 트리거.
+                (WD-1867) 진행 중 잠금은 pending(aria-disabled) — disabled 는 키보드로 누른 버튼의 포커스를 body 로 떨어뜨린다. */}
+            <PendingButton
               variant="outline"
               onClick={handleRefreshAll}
-              disabled={refreshAllMutation.isPending || isRefreshJobActive}
+              onKeyDown={ignoreEnterRepeat}
+              pending={isRefreshing}
             >
-              {refreshAllMutation.isPending || isRefreshJobActive ? '갱신 중...' : '전체 갱신'}
-            </Button>
+              {isRefreshing ? '갱신 중...' : '전체 갱신'}
+            </PendingButton>
 
             <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
               <DialogTrigger asChild>
