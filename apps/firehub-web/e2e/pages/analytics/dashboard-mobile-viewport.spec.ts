@@ -64,7 +64,8 @@ test.describe('대시보드 모바일 폭 (WD-321)', { tag: '@layout' }, () => {
     await expect(page.getByTestId('dashboard-stacked')).toHaveCount(0);
 
     await cancel.click();
-    await expect(page.getByRole('button', { name: '편집' })).toBeVisible();
+    // exact — 부분 일치면 편집 중에도 보이는 「편집 취소」에 걸려 편집 화면이 닫히기 전에 통과한다 (WD-1865)
+    await expect(page.getByRole('button', { name: '편집', exact: true })).toBeVisible();
     await expect(page.getByTestId('dashboard-stacked')).toBeVisible();
   });
 

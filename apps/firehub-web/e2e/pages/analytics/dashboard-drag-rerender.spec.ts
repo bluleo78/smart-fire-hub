@@ -241,7 +241,8 @@ test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트�
     await toolbar.getByRole('button', { name: '완료' }).click();
     await expect.poll(() => saved.length).toBe(1);
     // 저장이 끝나 편집 버튼이 돌아온 뒤에도 PUT 이 더 나가지 않는다
-    await expect(toolbar.getByRole('button', { name: '편집' })).toBeVisible();
+    // exact — 부분 일치면 편집 중에도 보이는 「편집 취소」에 걸려 편집 화면이 닫히기 전에 통과한다 (WD-1865)
+    await expect(toolbar.getByRole('button', { name: '편집', exact: true })).toBeVisible();
     await waitTwoFrames(page);
     expect(saved).toHaveLength(1);
     // 빈 칸 (8,9) 로 옮겼으니 밀림·압축 없이 값이 정확하다
