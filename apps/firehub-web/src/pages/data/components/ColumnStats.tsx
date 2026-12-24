@@ -109,6 +109,17 @@ export function DateMiniDisplay({ stats }: { stats: ColumnStatsResponse }) {
   );
 }
 
+/**
+ * 표본으로 구한 통계라는 안내 — 「필드」 탭의 펼친 통계와 「데이터」 탭의 통계 창이 같은 문구를 쓴다(WD-1859).
+ */
+function SampledNotice() {
+  return (
+    <p className="text-xs italic text-muted-foreground">
+      * 10만행 초과 데이터셋으로 샘플링된 통계입니다
+    </p>
+  );
+}
+
 // Full stats popover content
 export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsResponse }) {
   const isNumeric = stats.dataType === 'INTEGER' || stats.dataType === 'DECIMAL';
@@ -123,6 +134,8 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
           {stats.dataType}
         </span>
       </div>
+      {/* (WD-1859) Total 도 표본의 행 수라, 숫자를 전체 값으로 읽지 않게 격자보다 먼저 알린다 */}
+      {stats.sampled && <SampledNotice />}
       <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
         <span className="text-muted-foreground">Total</span>
         <span>{stats.totalCount.toLocaleString()}</span>
@@ -158,12 +171,19 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
         <div>
           <div className="text-xs font-medium mb-1">Top values</div>
           <div className="space-y-0.5">
-            {stats.topValues.slice(0, 5).map((v, i) => (
-              <div key={i} className="flex justify-between text-xs">
-                <span className="text-muted-foreground truncate max-w-[140px]">{v.value ?? 'NULL'}</span>
-                <span className="ml-2 font-mono">{v.count.toLocaleString()}</span>
-              </div>
-            ))}
+            {/* (WD-1859) 값이 말줄임되면 뒷부분만 다른 값(시각의 소수 초 등)이 구분되지 않는다 —
+                남는 폭을 다 써 줄을 바꾸고, 아주 긴 글은 3줄에서 자른 뒤 title 로 전체를 보여 준다. 건수는 찌그러지지 않는다 */}
+            {stats.topValues.slice(0, 5).map((v, i) => {
+              const value = v.value ?? 'NULL';
+              return (
+                <div key={i} className="flex justify-between text-xs">
+                  <span className="text-muted-foreground min-w-0 break-words line-clamp-3" title={value}>
+                    {value}
+                  </span>
+                  <span className="ml-2 shrink-0 font-mono">{v.count.toLocaleString()}</span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -215,7 +235,12 @@ export function ColumnMiniChart({
           {chart}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-64" aria-label={`${label} 통계`}>
+      {/* (WD-1859) 3줄까지 늘어난 값이 여럿이면 낮은 화면에서 창이 화면 밖으로 나간다 — 남는 높이까지만 쓰고 안에서 스크롤한다 */}
+      <PopoverContent
+        align="start"
+        className="max-h-(--radix-popover-content-available-height) w-64 overflow-y-auto"
+        aria-label={`${label} 통계`}
+      >
         <ColumnStatsPopoverContent stats={stats} />
       </PopoverContent>
     </Popover>
@@ -368,11 +393,7 @@ export function ColumnExpandedStats({
       )}
 
       {/* Sampled notice */}
-      {stats.sampled && (
-        <p className="text-xs italic text-muted-foreground">
-          * 10만행 초과 데이터셋으로 샘플링된 통계입니다
-        </p>
-      )}
+      {stats.sampled && <SampledNotice />}
     </div>
   );
 }

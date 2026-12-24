@@ -427,6 +427,29 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     expect(within(screen.getByRole('button', { name: '메모 통계 보기' })).queryByText('-')).not.toBeInTheDocument();
   });
 
+  // (WD-1859) 표본으로 구한 통계는 창의 Total 까지 표본 행 수라, 값이 모두 빈 열에도 안내가 있어야 한다
+  it.each<[string, ColumnStatsResponse['topValues']]>([
+    ['값이 있는', [{ value: 'Alice', count: 3 }]],
+    ['값이 모두 빈', []],
+  ])('표본으로 구한 통계의 창에만 표본 안내가 보인다 — %s 열 (WD-1859)', async (_kind, topValues) => {
+    const notice = '* 10만행 초과 데이터셋으로 샘플링된 통계입니다';
+    /** 통계 창을 열어 돌려준다 */
+    const openDialog = async (sampled: boolean) => {
+      const view = renderScreen(<ColumnMiniChart stats={{ ...emptyStats, topValues, sampled }} label="메모" />);
+      await view.user.click(screen.getByRole('button', { name: '메모 통계 보기' }));
+      return { view, dialog: await screen.findByRole('dialog', { name: '메모 통계' }) };
+    };
+
+    const sampled = await openDialog(true);
+    // 숫자를 읽기 전에 알아야 하므로 안내가 Total 보다 앞에 있다
+    const noticeEl = within(sampled.dialog).getByText(notice);
+    expect(noticeEl.compareDocumentPosition(within(sampled.dialog).getByText('Total')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    sampled.view.unmount();
+
+    const full = await openDialog(false);
+    expect(within(full.dialog).queryByText(notice)).not.toBeInTheDocument();
+  });
+
   it('SQL 버튼으로 SQL 편집기를 연다', async () => {
     const { user } = renderDataTabScreen(dataset, [ROWS[0]]);
     await screen.findByText('Alice');
