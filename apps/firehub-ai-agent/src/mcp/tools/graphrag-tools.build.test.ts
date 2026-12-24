@@ -149,6 +149,9 @@ describe('graphrag_bind_ontology', () => {
     expect(out).toMatchObject({ mappingRemoved: true, previousOntologyId: 1, previousOntologyName: 'fire' });
     expect(out.notice).toContain('이전 모델(fire) 기준 매핑을 삭제했습니다');
     expect(out.notice).toContain('safety');
+    // WD-1880: 새 모델로 반영하면 이전 모델 그래프의 이 데이터셋 것도 정리된다는 것까지 알린다.
+    expect(out.notice).toContain('이전 모델 그래프에 있는 이 데이터셋의 노드·관계도 정리되며');
+    expect(out.notice).toContain('연결을 되돌려도 돌아오지 않습니다');
   });
 
   // 잘못된 id 로 바인딩하면 뒤늦게 추론 단계에서 실패한다 — 사전 거부 + 후보 안내로 자체 정정 유도.

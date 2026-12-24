@@ -423,6 +423,24 @@ describe('graphrag_project_table 그래프 반영 임대 (WD-1833)', () => {
     await expect(result).resolves.toMatchObject({ cleanup: { failed: true } });
     expect(batches).toBe(1);
   });
+
+  // WD-1880 리뷰 후속 — 멈춘 것은 정리 실패가 아니다.
+  it('앞 온톨로지를 찾다 임대를 잃으면 다음 앞 온톨로지를 조회하지 않고 정리 실패 로그도 남기지 않는다', async () => {
+    vi.mocked(findStale).mockImplementation(async (id, _d, _w, _u, _b, onBatch) => {
+      if (id === 7) await new Promise((r) => setTimeout(r, 20_000));
+      onBatch!();
+      return { nodes: [], edges: [], properties: [] };
+    });
+    const client = makeClient({
+      acquireGraphSyncLease: vi.fn().mockResolvedValue({ token: 'tok', graphOntologyIds: [5, 7, 8] }),
+      heartbeatGraphSyncLease: vi.fn().mockRejectedValue(httpError(409)),
+    });
+    const result = run(client);
+    await sec(21);
+    await expect(result).resolves.toMatchObject({ cleanup: { failed: true } });
+    expect(vi.mocked(findStale).mock.calls.map((c) => c[0])).toEqual([5, 7]);
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('정리 실패'), expect.anything());
+  });
 });
 
 // 임대가 넘어왔어도 이 프로세스의 자동 실행이 Neo4j 쓰기에 걸려 있다가 뒤늦게 옛 값을 덮을 수 있다(리뷰 D9).

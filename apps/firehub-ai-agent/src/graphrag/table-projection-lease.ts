@@ -1,6 +1,7 @@
 // 채팅 투영의 그래프 반영 임대(WD-1833) — api 의 자동 반영과 같은 데이터셋을 동시에 쓰지 않게, 도는 동안 임대를 쥔다.
 // 심장박동으로 임대를 유지하고, 잃었거나 진행이 멎었으면 투영이 다음 쓰기 직전에 스스로 멈추게 한다.
 import type { FireHubApiClient } from '../mcp/api-client.js';
+import { RunStoppedError } from './table-projection.js';
 import { PROJECTION_FAILURE, type ProjectionOutcome } from './table-projection-run.js';
 
 /** 다른 실행이 돌고 있을 때 다시 얻어 보는 간격과 기다리는 한도. */
@@ -88,7 +89,7 @@ export class ProjectionLease {
   /** 쓰기 직전 확인 — 임대를 잃었거나 진행이 멎었으면 던진다. */
   assertHeld(): void {
     this.check();
-    if (this.stopped) throw new Error(this.stopped.message);
+    if (this.stopped) throw new RunStoppedError(this.stopped.message);
   }
 
   /** 지우기 직전 확인 — 심장박동을 새로 보내 성공해야 넘어간다(일시 오류여도 지우지 않는다). */

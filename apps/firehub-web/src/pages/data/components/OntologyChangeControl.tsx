@@ -210,11 +210,15 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
           <InlineBanner variant="destructive" title="기존 매핑 삭제" data-testid="ontology-change-warning">
             {view.counts && (
               <p>
-                엔티티 {view.counts.entities}개 · 관계 {view.counts.relations}개 매핑이 삭제됩니다. 이미 적재된 그래프는 새 온톨로지로 반영할 때 정리됩니다.
+                엔티티 {view.counts.entities}개 · 관계 {view.counts.relations}개 매핑이 삭제됩니다.
               </p>
             )}
             {/* 매핑을 확인하지 못함 — 몇 개가 지워지는지 모르므로 일반 경고로 알린다. */}
             {view.readFailed && <p>기존 매핑을 확인하지 못했습니다. 매핑이 있으면 모두 삭제됩니다.</p>}
+            {/* 문서 데이터셋은 매핑이 없고 그래프도 정리되지 않아 「매핑으로 적재된」으로 좁힌다(WD-1880). */}
+            {(view.counts || view.readFailed) && (
+              <p>매핑으로 적재된 그래프는 새 온톨로지로 반영할 때 정리되며, 함께 사라진 정정값과 합친 이름은 연결을 되돌려도 돌아오지 않습니다.</p>
+            )}
             {/* 확인 전이라도 편집 경고만 남으면 저장된 매핑은 남는 것처럼 읽히므로 개수 없이 함께 알린다. */}
             {view.unverified && view.dirty && <p>저장된 매핑이 있으면 모두 삭제됩니다.</p>}
             {/* 저장하지 않은 편집은 막지 않고 함께 사라진다는 사실만 알린다. */}

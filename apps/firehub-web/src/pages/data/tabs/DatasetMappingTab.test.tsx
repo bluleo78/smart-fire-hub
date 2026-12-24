@@ -738,6 +738,9 @@ const NEXT_ONTOLOGY_ID = 2;
 const nextSchema = () =>
   http.get(`${API}/ontology/${NEXT_ONTOLOGY_ID}`, () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 })));
 const NEXT_OPTION = '건축물 대장 (v3)';
+/** 매핑이 있거나 있을 수 있을 때 함께 보이는 그래프 정리 안내 (WD-1880) */
+const GRAPH_LOSS =
+  '매핑으로 적재된 그래프는 새 온톨로지로 반영할 때 정리되며, 함께 사라진 정정값과 합친 이름은 연결을 되돌려도 돌아오지 않습니다.';
 
 /** 변경 뒤 연결·매핑 다시 읽기에 줄 응답 */
 interface AfterChange {
@@ -846,7 +849,8 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const { user } = renderMapping();
     const dialog = await openChangeDialog(user);
     expect(within(dialog).getByText('기존 매핑 삭제')).toBeInTheDocument();
-    expect(dialog).toHaveTextContent('엔티티 2개 · 관계 1개 매핑이 삭제됩니다. 이미 적재된 그래프는 새 온톨로지로 반영할 때 정리됩니다.');
+    expect(dialog).toHaveTextContent('엔티티 2개 · 관계 1개 매핑이 삭제됩니다.');
+    expect(dialog).toHaveTextContent(GRAPH_LOSS);
     expect(dialog).not.toHaveTextContent('저장하지 않은 변경도 사라집니다.');
     const submit = within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
     expect(submit).toHaveAttribute('data-variant', 'destructive');
@@ -857,6 +861,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const dialog = await openChangeDialog(user);
     expect(within(dialog).queryByText('기존 매핑 삭제')).not.toBeInTheDocument();
     expect(dialog).not.toHaveTextContent('매핑이 삭제됩니다');
+    expect(dialog).not.toHaveTextContent(GRAPH_LOSS);
     expect(within(dialog).getByRole('button', { name: '변경' })).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: '매핑 삭제 후 변경' })).not.toBeInTheDocument();
   });
@@ -868,6 +873,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     expect(within(dialog).getByText('기존 매핑 삭제')).toBeInTheDocument();
     expect(dialog).toHaveTextContent('저장하지 않은 변경도 사라집니다.');
     expect(dialog).not.toHaveTextContent('매핑이 삭제됩니다');
+    expect(dialog).not.toHaveTextContent(GRAPH_LOSS);
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeInTheDocument();
   });
 
@@ -1067,6 +1073,8 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     reread();
 
     await waitFor(() => expect(within(dialog).getByTestId('ontology-change-warning')).toHaveTextContent(UNKNOWN));
+    // 매핑이 있을 수 있으니 그래프 정리도 함께 알린다(WD-1880)
+    expect(dialog).toHaveTextContent(GRAPH_LOSS);
     expect(dialog).not.toHaveTextContent(OLD_COUNT);
     expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument();
     await chooseNext(user, dialog);

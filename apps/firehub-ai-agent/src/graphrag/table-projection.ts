@@ -23,6 +23,9 @@ export interface DatasetMapping { spec: MappingSpec; status: string; ontologyId:
 // queryDatasetData 응답 중 투영에 필요한 부분.
 export interface DataPage { rows: Record<string, unknown>[]; totalPages: number; }
 
+/** 취소됐거나 임대를 잃어 멈춘 실행이 던지는 오류(WD-1880) — 정리가 실제 실패와 가려 남은 일을 그만둔다. */
+export class RunStoppedError extends Error {}
+
 export interface ProjectTableDeps {
   fetchRows(datasetId: number, page: number, size: number): Promise<DataPage>;
   load(
@@ -48,6 +51,8 @@ export interface ProjectTableDeps {
     removeStale(stale: StaleItems): Promise<CleanupCounts>;
     // 지금의 매핑 — 없어졌으면 null. 삭제 직전에 읽어 투영 도중 매핑이 바뀌었는지 본다.
     readMapping(): Promise<DatasetMapping | null>;
+    // 취소됐거나 임대를 잃었으면 RunStoppedError 를 던진다(WD-1880) — 앞 온톨로지로 넘어가기 전에 본다. 생략 시 끝까지 정리한다.
+    assertActive?(): void;
     // 연결을 바꾸기 전 온톨로지마다 하나(WD-1880) — 이 데이터셋의 것을 「이번에 쓴 것 없음」으로 찾고 지운다.
     previous?: {
       findStale(): Promise<StaleItems>;
@@ -275,16 +280,19 @@ function addCounts(a: CleanupCounts, b: CleanupCounts): CleanupCounts {
 
 // 연결을 바꾸기 전 온톨로지들의 정리(WD-1880) — 이번에 쓴 것도 지금 표의 내용도 상관없으므로 거르거나 다시 읽지 않는다.
 // 하나가 실패해도 지금 온톨로지의 결과와 나머지는 살리고, 다시 돌도록 failed 로 알린다.
+// 멈춘 실행이면 남은 것을 조회하지 않고 그만둔다 — 정리 실패가 아니므로 멈춤은 로그에 남기지 않는다.
 async function cleanupPrevious(cleanup: NonNullable<ProjectTableDeps['cleanup']>, current: CleanupCounts): Promise<ProjectionCleanup> {
   let total = current;
   let failed = false;
   for (const old of cleanup.previous ?? []) {
     try {
+      cleanup.assertActive?.();
       const items = await old.findStale();
       if (!isEmpty(items)) total = addCounts(total, await old.removeStale(items));
     } catch (err) {
-      console.warn('[project-table] 앞 온톨로지 정리 실패(투영 결과는 유지):', err);
       failed = true;
+      if (err instanceof RunStoppedError) break;
+      console.warn('[project-table] 앞 온톨로지 정리 실패(투영 결과는 유지):', err);
     }
   }
   return failed ? { ...total, failed: true } : total;

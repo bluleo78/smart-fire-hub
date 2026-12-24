@@ -6,7 +6,7 @@ import { Neo4jError } from 'neo4j-driver';
 import { bootstrapConstraints } from './neo4j-client.js';
 import { ontologyFromSystemRun, type SystemOntologyDocument } from './ontology-source.js';
 import type { Ontology } from './ontology.js';
-import { projectTableDataset, type DatasetMapping, type ProjectionSummary } from './table-projection.js';
+import { projectTableDataset, RunStoppedError, type DatasetMapping, type ProjectionSummary } from './table-projection.js';
 import { tableProjectionDeps } from './table-projection-deps.js';
 import type { VerifiedOntologyId } from './verified-ontology-id.js';
 
@@ -40,7 +40,7 @@ export class RunNotFoundError extends Error {}
 /** 지금 요청한 것과 다른 답 — 409. */
 export class AnswerMismatchError extends Error {}
 /** 취소된 실행이 무언가를 더 읽거나 쓰려 할 때 던진다. */
-class RunCancelledError extends Error {
+class RunCancelledError extends RunStoppedError {
   constructor() { super('표 투영 실행이 취소되었습니다.'); }
 }
 
