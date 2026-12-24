@@ -49,6 +49,18 @@ public interface ReviewItemRepository {
   boolean deletePending(long id);
 
   /**
+   * 한 데이터셋의 대기 항목 수(WD-1819) — 데이터셋 삭제 전에 함께 사라질 건수를 알린다. 가시성 필터가 없다 — 서비스가 데이터셋 접근을 확인한 뒤에만 부른다.
+   */
+  int countPendingByDataset(long datasetId);
+
+  /**
+   * 한 데이터셋의 대기 항목을 모두 지운다(WD-1819) — 데이터셋 삭제 트랜잭션 전용. pending 만 지우므로 승인·거부 기록은 남는다.
+   *
+   * @return 지운 행 수
+   */
+  int deletePendingByDataset(long datasetId);
+
+  /**
    * (item_type, dedupe_key)의 기존 결정 상태. 없으면 empty(ingest는 이를 LLM 재호출 신호로 해석).
    *
    * <p>보안 등급(후속 F2): 출처 데이터셋을 볼 수 없는 항목은 <b>없는 항목과 똑같이</b> empty 로 돌려준다 — 이름만 넣어 상태를 물을 수 있는 조회라,

@@ -87,4 +87,30 @@ test.describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
     const req = await deleteCapture.waitForRequest();
     expect(req.url.pathname).toBe('/api/v1/datasets/1');
   });
+
+  /**
+   * WD-1819: 좁은 화면(390px)에서 「쓰는 곳」·AI 검수 대기 두 상자가 함께 떠도 창이 가로로 넘치지 않는다.
+   * 문구·링크·삭제 동작은 vitest(DatasetListPage.test.tsx)가 본다.
+   */
+  test('좁은 화면에서 두 안내 상자가 가로로 넘치지 않는다 (WD-1819)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupDatasetMocks(page);
+    await mockDatasetReferences(
+      page,
+      createDatasetReferences({ pipelines: [{ id: 10, name: '일일 적재' }], pendingReviewItemCount: 3 }),
+    );
+
+    const dialog = await openDeleteDialog(page);
+    const banners = [dialog.getByTestId('dataset-references'), dialog.getByTestId('dataset-pending-review')];
+    for (const box of banners) await expect(box).toBeVisible();
+
+    await expectDialogWithinViewportHeight(page, dialog);
+    for (const target of [dialog, ...banners]) {
+      const { scrollWidth, clientWidth } = await target.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+      expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
+    }
+    const rect = await dialog.boundingBox();
+    expect(rect!.x).toBeGreaterThanOrEqual(0);
+    expect(rect!.x + rect!.width).toBeLessThanOrEqual(390);
+  });
 });

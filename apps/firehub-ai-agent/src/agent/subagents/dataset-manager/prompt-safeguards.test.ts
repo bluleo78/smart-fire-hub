@@ -61,6 +61,16 @@ describe('dataset-manager prompt safeguards (#571)', () => {
   });
 });
 
+/** WD-1819 — 삭제 확인 글에 함께 지워질 AI 검수 대기 항목 수를 알린다(PG·Tibero 두 사본 모두). */
+describe('dataset-manager AI 검수 대기 항목 고지 (WD-1819)', () => {
+  it.each(['rules.md', 'tibero/rules.md'])('%s 가 참조가 0이어도 건수 고지를 요구한다', (name) => {
+    const rules = fs.readFileSync(path.join(__dirname, name), 'utf-8');
+    expect(rules).toContain('pendingReviewItemCount');
+    expect(rules).toContain('AI 검수 대기 항목 {N}건도 함께 삭제됩니다');
+    expect(rules).toMatch(/`totalCount` 가 0 이어도/);
+  });
+});
+
 /**
  * Tibero 테넌트용 dataset-manager 사본(tibero/*.md) 가드 (WD-79).
  *

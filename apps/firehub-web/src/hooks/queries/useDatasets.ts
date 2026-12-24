@@ -10,6 +10,7 @@ import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChang
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
 import type { ListSyncOptions } from './listSync';
 import { useMyPermissions } from './useMyPermissions';
+import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
 
 /**
  * 데이터셋 상세 화면(헤더·각 탭·온톨로지 연결 카드)의 쓰기 진입점을 보일지 정하는 권한 묶음 (WD-139). 화면은 권한 코드를 직접 읽지 않고 이 훅만 쓴다.
@@ -182,7 +183,12 @@ export function useDeleteDataset() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: datasetsApi.deleteDataset,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['datasets'] }),
+    // 서버가 그 데이터셋의 AI 검수 대기 항목도 지우므로, 검수 목록 캐시에 지워진 항목이 남지 않게 함께 무효화한다(WD-1819).
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['datasets'] }),
+        queryClient.invalidateQueries({ queryKey: [REVIEW_ITEMS_QUERY_KEY] }),
+      ]),
   });
 }
 

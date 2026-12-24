@@ -52,6 +52,8 @@ export interface DatasetReferences {
   proactiveJobs: Array<{ id: number; name: string }>;
   triggers: Array<{ id: number; name: string; pipelineId: number; pipelineName: string }>;
   totalCount: number;
+  /** 삭제하면 함께 지워지는 AI 검수 대기 항목 수(WD-1819) — 참조가 아니므로 totalCount 에는 포함되지 않는다. */
+  pendingReviewItemCount: number;
 }
 
 /**

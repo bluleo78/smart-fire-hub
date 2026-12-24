@@ -10,6 +10,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.smartfirehub.dataset.exception.DatasetNotFoundException;
+import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.document.repository.DocumentChunkRepository;
 import com.smartfirehub.document.repository.DocumentFileRepository;
 import com.smartfirehub.graphreview.dto.EntityRelationRef;
@@ -40,6 +42,7 @@ class ReviewItemServiceTest {
   private GraphMutationClient mutationClient;
   private DocumentChunkRepository chunkRepository;
   private DocumentFileRepository documentFileRepository;
+  private DatasetDataWriteLock datasetWriteLock;
   private ReviewItemService service;
   private com.smartfirehub.ontology.repository.DatasetOntologyRepository datasetOntologyRepository;
   private com.smartfirehub.ontology.repository.OntologyElementRepository elementRepository;
@@ -64,6 +67,8 @@ class ReviewItemServiceTest {
     Mockito.when(chunkRepository.findExistingChunkIds(anyLong(), any()))
         .thenAnswer(
             inv -> new java.util.HashSet<Long>((java.util.Collection<Long>) inv.getArgument(1)));
+    // 등록·정리는 데이터셋 행을 잠근다(WD-1819) — 목은 언제나 잠금에 성공한다(없는 데이터셋만 따로 예외를 준다).
+    datasetWriteLock = Mockito.mock(DatasetDataWriteLock.class);
     service =
         new ReviewItemService(
             repo,
@@ -78,7 +83,8 @@ class ReviewItemServiceTest {
             elementRepository,
             // 단위 테스트에는 실제 트랜잭션이 없다 — 트랜잭션 관리자를 목으로 두어 execute 가 콜백만 실행하게 한다.
             new org.springframework.transaction.support.TransactionTemplate(
-                Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class)));
+                Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class)),
+            datasetWriteLock);
   }
 
   @Test
@@ -2296,14 +2302,26 @@ class ReviewItemServiceTest {
   }
 
   @Test
-  @DisplayName("정리는 대기 항목 → 문서 상태 → 청크 순서로 읽는다 — 뒤에 생긴 청크를 근거로 단 항목을 지우지 않게(WD-1764)")
+  @DisplayName("정리는 데이터셋 잠금 → 대기 항목 → 문서 상태 → 청크 순서로 읽는다 — 뒤에 생긴 청크를 근거로 단 항목을 지우지 않게(WD-1764)")
   void cleanupLostEvidence_readsPendingItemsBeforeChunks() {
     service.cleanupLostEvidence(99L, List.of());
 
-    var inOrder = Mockito.inOrder(repo, documentFileRepository, chunkRepository);
+    var inOrder = Mockito.inOrder(datasetWriteLock, repo, documentFileRepository, chunkRepository);
+    inOrder.verify(datasetWriteLock).lockForDataWrite(99L);
     inOrder.verify(repo).findPendingByDataset(99L);
     inOrder.verify(documentFileRepository).findByDataset(99L);
     inOrder.verify(chunkRepository).findChunkIdsByDataset(99L);
+  }
+
+  @Test
+  @DisplayName("정리할 데이터셋 행이 없으면(삭제됨) 404 이고 아무것도 지우지 않는다(WD-1819)")
+  void cleanupLostEvidence_datasetGone_throwsAndDeletesNothing() {
+    when(datasetWriteLock.lockForDataWrite(99L)).thenThrow(new DatasetNotFoundException());
+
+    assertThatThrownBy(() -> service.cleanupLostEvidence(99L, List.of()))
+        .isInstanceOf(DatasetNotFoundException.class);
+    // 잠금에서 멈춰 대기 항목을 읽지도 않는다 — 지울 대상을 고르는 단계까지 가지 않는다.
+    verify(repo, never()).findPendingByDataset(anyLong());
   }
 
   // --- helpers ---

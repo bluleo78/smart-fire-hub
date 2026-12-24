@@ -14,6 +14,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DATASET_LIST_KEY } from '@/hooks/queries/useDatasets';
+import { REVIEW_ITEMS_QUERY_KEY } from '@/hooks/queries/useReviewItems';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createDataset, createDatasetReferences, createDatasets } from '../../../e2e/factories/dataset.factory';
@@ -177,11 +178,11 @@ describe('데이터셋 목록 — 행 삭제 버튼 이름 (WD-1639)', () => {
  */
 describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
   /** 쓰기·삭제 권한이 있는 사용자로 목록을 올리고 '데이터셋 1' 행의 휴지통을 눌러 확인 창을 연다 */
-  async function openDeleteDialog(handlers: RequestHandler[]) {
+  async function openDeleteDialog(handlers: RequestHandler[], permissions: string[] = DATASET_WRITE_PERMISSIONS) {
     const view = renderDatasetList(
       '/data/datasets',
       [...handlers, http.get(API + '/datasets', () => HttpResponse.json(createPageResponse(createDatasets(5))))],
-      { permissions: DATASET_WRITE_PERMISSIONS },
+      { permissions },
     );
     expect(await screen.findByRole('heading', { name: '데이터셋 관리' })).toBeInTheDocument();
     const row = await screen.findByRole('row', { name: /데이터셋 1/ });
@@ -265,6 +266,7 @@ describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
     const { user, dialog } = await openDeleteDialog([del.handler, refs()]);
     expect(await within(dialog).findByTestId('dataset-references-none')).toHaveTextContent('이 데이터셋을 쓰는 곳이 확인되지 않았습니다.');
     expect(within(dialog).queryByTestId('dataset-references')).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('dataset-pending-review')).not.toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('button', { name: '삭제' }));
     await waitFor(() => expect(del.calls).toHaveLength(1));
@@ -277,11 +279,69 @@ describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
     const box = await within(dialog).findByTestId('dataset-references');
     expect(within(box).getByText('참조 정보를 불러오지 못했습니다')).toBeInTheDocument();
     expect(box).toHaveTextContent('삭제 후 동작하지 않거나 입력 연결이 빠질 수 있습니다.');
+    expect(box).toHaveTextContent('AI 검수 대기 항목이 있으면 함께 삭제됩니다.');
 
     // 서버가 최종 판단한다 — 조회 장애가 삭제를 막지 않는다
     await user.click(within(dialog).getByRole('button', { name: '삭제' }));
     await waitFor(() => expect(del.calls).toHaveLength(1));
     expect(del.calls[0].url.pathname).toBe('/api/v1/datasets/1');
+  });
+
+  /** 대기 배너의 제목·본문·링크 — WD-1819 */
+  function expectPendingReviewBanner(dialog: HTMLElement) {
+    const banner = within(dialog).getByTestId('dataset-pending-review');
+    expect(within(banner).getByText('AI 검수 대기 항목 3건도 삭제됩니다', { exact: true })).toBeInTheDocument();
+    expect(banner).toHaveTextContent('아직 승인·거부하지 않은 항목입니다. 필요하면 삭제 전에 AI 검수에서 처리하세요.');
+    expect(within(banner).getByRole('link', { name: 'AI 검수' })).toHaveAttribute('href', '/knowledge-graph/review');
+  }
+
+  it('쓰는 곳이 없어도 AI 검수 대기 항목이 있으면 알리고, 삭제는 막지 않으며, 삭제 뒤 검수 목록 캐시를 무효화한다 (WD-1819)', async () => {
+    const del = captureRequests('delete', '/datasets/1');
+    const { user, dialog, queryClient } = await openDeleteDialog([
+      del.handler,
+      refs(createDatasetReferences({ pendingReviewItemCount: 3 })),
+    ]);
+    // AI 검수 화면에서 받아 둔 목록이 있는 상태
+    const reviewKey = [REVIEW_ITEMS_QUERY_KEY, 'pending', 'all'];
+    queryClient.setQueryData(reviewKey, []);
+
+    expect(await within(dialog).findByTestId('dataset-references-none')).toHaveTextContent('이 데이터셋을 쓰는 곳이 확인되지 않았습니다.');
+    expectPendingReviewBanner(dialog);
+    expect(queryClient.getQueryState(reviewKey)?.isInvalidated).toBe(false);
+
+    const confirm = within(dialog).getByRole('button', { name: '삭제' });
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    await waitFor(() => expect(queryClient.getQueryState(reviewKey)?.isInvalidated).toBe(true));
+  });
+
+  it('승인·거부 권한(dataset:write)이 없으면 처리하라고 권하지 않고 링크만 보인다 (WD-1819)', async () => {
+    const { dialog } = await openDeleteDialog(
+      [refs(createDatasetReferences({ pendingReviewItemCount: 3 }))],
+      ['dataset:read', 'dataset:delete'],
+    );
+    const banner = await within(dialog).findByTestId('dataset-pending-review');
+    expect(within(banner).getByText('AI 검수 대기 항목 3건도 삭제됩니다', { exact: true })).toBeInTheDocument();
+    expect(banner).toHaveTextContent('아직 승인·거부하지 않은 항목입니다. AI 검수에서 볼 수 있습니다.');
+    expect(banner).not.toHaveTextContent('처리하세요');
+    expect(within(banner).getByRole('link', { name: 'AI 검수' })).toHaveAttribute('href', '/knowledge-graph/review');
+  });
+
+  it('쓰는 곳과 AI 검수 대기 항목이 함께 있으면 두 안내를 따로 보인다 (WD-1819)', async () => {
+    const { dialog } = await openDeleteDialog([
+      refs(
+        createDatasetReferences({
+          pipelines: [{ id: 10, name: '일일 적재' }],
+          dashboards: [{ id: 20, name: '영업 현황' }],
+          pendingReviewItemCount: 3,
+        }),
+      ),
+    ]);
+    const box = await within(dialog).findByTestId('dataset-references');
+    // 대기 항목은 「쓰는 곳」 수에 더하지 않는다
+    expect(within(box).getByText('이 데이터셋을 쓰는 곳 2곳', { exact: true })).toBeInTheDocument();
+    expectPendingReviewBanner(dialog);
   });
 });
 

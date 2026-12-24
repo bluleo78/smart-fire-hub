@@ -50,9 +50,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * 저장소에 직접 쓰는 파이프라인과 직렬화, 시간 넘으면 409)을 테이블마다 한 번 잡는다 — 순서는 「데이터셋 행 → 구조 → 동기화 → 테이블」. 일괄 삭제는 동기화 잠금
  * 직전에 모두(id 오름차순), 단건 삭제는 동기화 잠금 직전에 잡는다.
  *
+ * <p>WD-1819: AI 검수 대기 항목은 행 잠금 뒤·구조 잠금 앞에서 지운다 — 진행 중인 승인이 항목 행을 최대 30초 쥐므로, 구조·동기화 잠금을 쥔 채 기다리지
+ * 않는다. 그래서 전체 순서는 「데이터셋 행 → 검수 항목 행 → 구조 → 동기화 → 테이블」이다.
+ *
  * <ul>
- *   <li>일괄 삭제({@link DatasetService#deleteLockedDatasets}): 지울 목록에 테이블 있는 데이터셋이 하나라도 있으면 행 잠금 직후·첫
- *       삭제 전에 한 번 잡는다. 없으면 잡지 않는다.
+ *   <li>일괄 삭제({@link DatasetService#deleteLockedDatasets}): 지울 목록에 테이블 있는 데이터셋이 하나라도 있으면 검수 대기 항목을
+ *       지운 뒤·첫 테이블 삭제 전에 한 번 잡는다. 없으면 잡지 않는다.
  *   <li>단건 삭제({@link DatasetService#deleteDataset}): 테이블 있는 데이터셋이면 테이블 DROP 직전에 잡는다(참조 거부 409 로 끝나면
  *       잡지 않는다).
  * </ul>

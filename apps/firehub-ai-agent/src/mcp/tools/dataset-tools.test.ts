@@ -216,6 +216,8 @@ describe('Dataset MCP Tools', () => {
         // pipelines 참조와 별개로 반드시 응답에 포함되어야 한다.
         triggers: [{ id: 3, name: 'watch_dataset_42', pipelineId: 1, pipelineName: 'daily_import' }],
         totalCount: 3,
+        // WD-1819: 함께 지워질 AI 검수 대기 항목 수 — totalCount 에는 더하지 않는 별도 값
+        pendingReviewItemCount: 4,
       };
       (client.getDatasetReferences as ReturnType<typeof vi.fn>).mockResolvedValue(mockResp);
 
@@ -228,10 +230,18 @@ describe('Dataset MCP Tools', () => {
       // 응답은 DatasetReferencesResponse 형태 그대로 반환되어야 한다
       const parsed = JSON.parse(result.content[0].text);
       expect(parsed.totalCount).toBe(3);
+      expect(parsed.pendingReviewItemCount).toBe(4);
       expect(parsed.pipelines[0].name).toBe('daily_import');
       expect(parsed.dashboards[0].name).toBe('ops_overview');
       expect(parsed.triggers[0].name).toBe('watch_dataset_42');
       expect(parsed.triggers[0].pipelineName).toBe('daily_import');
+    });
+
+    // WD-1819: 모델이 새 필드를 고지 대상으로 알 수 있게 도구 설명에 이름이 있어야 한다
+    it('도구 설명이 pendingReviewItemCount 고지를 안내한다', () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const entry = (server.instance as any)._registeredTools['get_dataset_references'];
+      expect(entry.description).toContain('pendingReviewItemCount');
     });
 
     it('returns isError on API failure', async () => {

@@ -83,6 +83,16 @@ public class MyBatisReviewItemRepository implements ReviewItemRepository {
   }
 
   @Override
+  public int countPendingByDataset(long datasetId) {
+    return mapper.countPendingByDataset(datasetId);
+  }
+
+  @Override
+  public int deletePendingByDataset(long datasetId) {
+    return mapper.deletePendingByDataset(datasetId);
+  }
+
+  @Override
   public Optional<String> findDecisionStatus(
       String itemType, String dedupeKey, DatasetVisibility visibility) {
     return Optional.ofNullable(

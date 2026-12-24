@@ -317,6 +317,8 @@ export interface DatasetReferencesResponse {
   proactiveJobs: DatasetReferenceItem[];
   triggers: DatasetTriggerReferenceItem[];
   totalCount: number;
+  /** 이 데이터셋의 AI 검수 대기 항목 수(WD-1819) — 삭제하면 함께 지워진다. 「쓰는 곳」이 아니라 totalCount 에는 들지 않는다. */
+  pendingReviewItemCount: number;
 }
 
 /**
