@@ -16,6 +16,7 @@ import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { createWithUniqueCloneName } from '../../lib/clone-name';
 import { isValidId } from '../../lib/route-id';
 import { useConflictReload } from '../useConflictReload';
+import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
 // 목록 선택 동기화 옵션은 데이터셋 목록(WD-1600)과 같은 타입을 쓴다 — 쿼리 키에 넣지 않고, 없으면 폴링하지 않는다(WD-1609)
 import type { ListSyncOptions } from './listSync';
@@ -581,7 +582,9 @@ export function useProactiveMessages(params?: {
     queryFn: () => proactiveApi.getMessages(params).then((r) => r.data),
     // "더 보기"로 limit이 늘면 새 queryKey라 캐시가 비어 목록이 잠깐 빈 상태로 깜빡인다.
     // 이전 페이지를 유지해 리스트가 끊기지 않게 한다.
-    placeholderData: keepPreviousData,
+    // 단, limit 말고 다른 조건(필터 unreadOnly)이 바뀌면 남기지 않는다 — 「안 읽음」 탭 아래에 읽은 알림이 보인다.
+    // 그때는 데이터 없는 첫 조회가 되어 패널의 스피너·오프라인 안내로 그려진다 (WD-1877)
+    placeholderData: keepPreviousWhenOnlyPageChanged(params ?? {}, { ignoreKeys: ['limit'] }),
   });
 }
 

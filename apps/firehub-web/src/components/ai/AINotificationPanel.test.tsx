@@ -25,6 +25,9 @@ vi.mock('./AIProvider', () => ({ useAI: () => ({ isOpen: true, mode: 'side', set
 
 const OFFLINE_TEXT = '인터넷 연결이 없어 알림 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';
 
+/** 알림 목록 자리의 불러오는 중 표시 — 없으면 null (WD-1877) */
+const querySpinner = () => screen.getByRole('list', { name: 'AI 인사이트 알림 목록' }).querySelector('.animate-spin');
+
 // 오프라인 시험이 바꾼 연결 상태를 되돌린다
 afterEach(() => {
   onlineManager.setOnline(true);
@@ -841,7 +844,7 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
   }
 
   /** 「더 보기」를 Enter 로 누르고 요청 중 상태가 된 것까지 확인한다 */
-  async function pressLoadMore({ view, button }: Awaited<ReturnType<typeof renderLoadMore>>) {
+  async function pressLoadMore({ view, button }: Pick<Awaited<ReturnType<typeof renderLoadMore>>, 'view' | 'button'>) {
     await view.user.keyboard('{Enter}');
     await waitFor(() => expect(button).toHaveTextContent('불러오는 중…'));
   }
@@ -1153,6 +1156,23 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
   });
 
+  // 100건을 오래 보는 사이 첫 페이지 캐시가 정리되면(gcTime) 같은 탭을 다시 눌러도 앞 목록이 자리표시로 남는다 (WD-1877)
+  it('첫 페이지 캐시가 정리된 뒤 오프라인에서 같은 탭을 다시 눌러도 목록을 지키며 안내한다 (WD-1877)', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+    await pressLoadMore(panel);
+    panel.release();
+    await waitFor(() => expect(itemOf(80)).not.toBeNull());
+    panel.view.queryClient.removeQueries({ queryKey: ['proactive', 'messages'], type: 'inactive' });
+    act(() => onlineManager.setOnline(false));
+
+    await panel.view.user.click(screen.getByRole('tab', { name: '전체' }));
+
+    expect(await screen.findByText(OFFLINE_TEXT)).toBeInTheDocument();
+    expect(itemOf(1)).not.toBeNull();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument());
+  });
+
   it('「더 보기」를 기다리는 사이 초점을 옮겼으면 빼앗지 않는다', async () => {
     const panel = await renderLoadMore(all.slice(0, 80));
 
@@ -1170,12 +1190,57 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     await pressLoadMore(panel);
     // 마우스로 눌러도 초점이 버튼에 남는 브라우저(Safari)처럼, 초점을 옮기지 않고 탭만 누른다
     fireEvent.click(screen.getByRole('tab', { name: /안 읽음/ }));
-    await waitFor(() => expect(panel.button).toHaveTextContent('더 보기'));
+    // 새 필터의 첫 조회는 스피너라 누른 버튼이 사라지고 패널이 초점을 받는다 (WD-1877)
+    expect(panel.button).not.toBeInTheDocument();
+    expect(getPanel()).toHaveFocus();
+    panel.release();
 
-    expect(panel.button).toHaveFocus();
+    // 새 목록이 그려진 뒤에도 초점을 알림으로 옮기지 않는다
+    expect(await screen.findByText('더 보기')).toBeInTheDocument();
+    expect(panel.requests.at(-1)?.get('unreadOnly')).toBe('true');
+    expect(getPanel()).toHaveFocus();
   });
 
-  it('필터를 바꿔 앞 목록이 남아 있는 동안 더 받을 것 없는 목록에 「더 보기」가 생기지 않는다', async () => {
+  it('「더 보기」를 기다리는 사이 받아 둔 필터로 바꾸면 캐시 목록에서 초점을 알림으로 옮기지 않는다 (WD-1877)', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+    const { view, requests, release } = panel;
+    // 「안 읽음」을 한 번 받아 캐시에 둔 뒤 「전체」로 돌아온다 (WD-1877)
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await waitFor(() => expect(requests.at(-1)?.get('unreadOnly')).toBe('true'));
+    await screen.findByText('더 보기');
+    await view.user.click(screen.getByRole('tab', { name: '전체' }));
+    const button = screen.getByText('더 보기') as HTMLButtonElement;
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    button.focus();
+    await pressLoadMore({ view, button });
+
+    // 캐시 목록은 스피너 없이 바로 그려져 「더 보기」가 남으므로, 적어 둔 자리를 버리지 않으면 알림으로 초점이 간다 (WD-1877)
+    fireEvent.click(screen.getByRole('tab', { name: /안 읽음/ }));
+
+    expect(screen.getByRole('tab', { name: /안 읽음/ })).toHaveAttribute('aria-selected', 'true');
+    expect(itemOf(1)).not.toBeNull();
+    expect(querySpinner()).toBeNull();
+    expect(screen.getByText('더 보기')).toHaveFocus();
+    release();
+  });
+
+  it('「안 읽음」에서 「더 보기」를 기다리는 동안 보던 알림이 남는다 (WD-1877)', async () => {
+    const { view, requests, release } = await renderLoadMore(all.slice(0, 80));
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await waitFor(() => expect(requests.at(-1)?.get('unreadOnly')).toBe('true'));
+    const button = (await screen.findByText('더 보기')) as HTMLButtonElement;
+    button.focus();
+
+    await pressLoadMore({ view, button });
+    await waitFor(() => expect(requests.at(-1)?.get('limit')).toBe('100'));
+
+    expect(requests.at(-1)?.get('unreadOnly')).toBe('true');
+    expect(itemOf(1)).not.toBeNull();
+    expect(querySpinner()).toBeNull();
+    release();
+  });
+
+  it('필터를 바꾼 뒤 응답을 기다리는 동안 「더 보기」가 생기지 않는다', async () => {
     const gate = createGate();
     let unreadRequested = false;
     const view = renderPanel(all.slice(0, 10), [
@@ -1195,6 +1260,76 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     expect(screen.queryByText('더 보기')).not.toBeInTheDocument();
     expect(screen.queryByText('불러오는 중…')).not.toBeInTheDocument();
     gate.release();
+  });
+});
+
+// WD-1877: 필터를 바꾼 뒤 응답이 오기 전에 앞 필터의 알림(「안 읽음」 탭 아래 읽은 알림)이 보였다
+describe('AINotificationPanel 필터를 바꾼 뒤 응답 전 (WD-1877)', () => {
+  const readItem = () => screen.queryByRole('button', { name: 'AI 인사이트: 읽은 알림' });
+  const unreadItem = () => screen.queryByRole('button', { name: 'AI 인사이트: 안 읽은 알림 (안 읽음)' });
+  const clickTab = (name: RegExp, user: ReturnType<typeof renderPanel>['user']) => user.click(screen.getByRole('tab', { name }));
+
+  /** 「전체」는 읽은·안 읽은 알림을 바로 주고, 「안 읽음」 응답은 release 까지 잡아 두는 패널 */
+  async function renderFiltered() {
+    const read = createMessage({ id: 1, title: '읽은 알림', read: true });
+    const unread = createMessage({ id: 2, title: '안 읽은 알림', read: false });
+    const gate = createGate();
+    let unreadRequests = 0;
+    const view = renderPanel([read, unread], [
+      http.get('/api/v1/proactive/messages', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('unreadOnly') !== 'true') return HttpResponse.json([read, unread]);
+        unreadRequests += 1;
+        await gate.promise;
+        return HttpResponse.json([unread]);
+      }),
+    ]);
+    await screen.findByRole('button', { name: 'AI 인사이트: 읽은 알림' });
+    const waitUnreadRequest = () => waitFor(() => expect(unreadRequests).toBe(1));
+    return { view, release: gate.release, waitUnreadRequest };
+  }
+
+  it('「안 읽음」으로 바꾸면 응답이 올 때까지 앞 필터의 알림 대신 불러오는 중으로 보인다', async () => {
+    const { view, release, waitUnreadRequest } = await renderFiltered();
+
+    await clickTab(/안 읽음/, view.user);
+    await waitUnreadRequest();
+
+    expect(readItem()).not.toBeInTheDocument();
+    expect(unreadItem()).not.toBeInTheDocument();
+    expect(screen.queryByText('안 읽은 알림이 없습니다')).not.toBeInTheDocument();
+    expect(querySpinner()).not.toBeNull();
+    release();
+    await waitFor(() => expect(unreadItem()).toBeInTheDocument());
+    expect(readItem()).not.toBeInTheDocument();
+  });
+
+  it('오프라인에서 필터를 바꾼 뒤 연결이 돌아와도 응답 전에는 앞 필터의 알림이 보이지 않는다', async () => {
+    const { view, release, waitUnreadRequest } = await renderFiltered();
+    act(() => onlineManager.setOnline(false));
+    await clickTab(/안 읽음/, view.user);
+    expect(await screen.findByText(OFFLINE_TEXT)).toBeInTheDocument();
+
+    act(() => onlineManager.setOnline(true));
+    await waitUnreadRequest();
+
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+    expect(readItem()).not.toBeInTheDocument();
+    expect(querySpinner()).not.toBeNull();
+    release();
+    await waitFor(() => expect(unreadItem()).toBeInTheDocument());
+  });
+
+  it('받아 둔 「전체」로 돌아오면 불러오는 중 없이 바로 보인다', async () => {
+    const { view, release } = await renderFiltered();
+    await clickTab(/안 읽음/, view.user);
+    release();
+    await waitFor(() => expect(readItem()).not.toBeInTheDocument());
+    await waitFor(() => expect(unreadItem()).toBeInTheDocument());
+
+    await clickTab(/^전체$/, view.user);
+
+    expect(readItem()).toBeInTheDocument();
+    expect(querySpinner()).toBeNull();
   });
 });
 

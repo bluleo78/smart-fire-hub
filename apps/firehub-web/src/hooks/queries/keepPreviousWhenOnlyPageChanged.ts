@@ -23,7 +23,7 @@ function hashWithout(o: Record<string, unknown>, ignoreKeys: readonly string[]):
 export interface KeepPreviousOptions {
   /**
    * page 말고도 바뀌어도 이전 데이터를 유지할 조회 조건 키 (WD-1186 리뷰 후속).
-   * 대상 집합은 그대로이고 순서만 바꾸는 키(예: 서버 정렬 `sortBy`·`sortDir`)만 넣는다 — 필터처럼 결과 집합을 바꾸는 키를 넣으면
+   * 대상 집합은 그대로이고 순서나 받는 건수만 바꾸는 키(예: 서버 정렬 `sortBy`·`sortDir`, 「더 보기」의 `limit`)만 넣는다 — 필터처럼 결과 집합을 바꾸는 키를 넣으면
    * 다른 조건의 결과가 새 조건의 결과처럼 잠깐 보인다. 기본은 비어 있어 page 만 본다.
    */
   ignoreKeys?: readonly string[];

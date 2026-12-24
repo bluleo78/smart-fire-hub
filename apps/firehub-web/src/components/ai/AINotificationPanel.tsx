@@ -409,7 +409,6 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     isPaused,
     isLoadingError,
     error,
-    errorUpdateCount,
     refetch,
   } = useProactiveMessages({ limit, unreadOnly: filter === 'unread' });
   const messages = messagesData ?? EMPTY_MESSAGES;
@@ -422,18 +421,14 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // #351: 배지는 서버 전체 집계를 쓴다. 받아온 페이지 안에서만 세면 헤더 벨 배지(전체 수)와
   // 어긋난다(140 vs 50). 같은 지표를 두 방식으로 계산하지 않는다.
   const { data: unreadCount = 0 } = useUnreadCount();
-  // 「더 보기」를 받는 중 — limit 만 먼저 늘고 목록은 앞 페이지다. 필터를 바꾸면 limit 이 첫 페이지라 해당하지 않는다 (WD-1798)
+  // 「더 보기」를 받는 중 — limit 만 먼저 늘고 목록은 앞 페이지다 (WD-1798). 자리표시는 같은 필터의 목록뿐이라 limit 은 보지 않는다.
+  // 첫 페이지 캐시가 정리된 뒤 같은 탭을 다시 누르면 남는 자리표시도 여기에 든다 (WD-1877)
   // 캐시로 먼저 보인 다음 쪽도 재조회가 끝나 확정되기 전에는 받는 중이다 (WD-1857)
-  const loadingMore = (isPlaceholderData && limit > PAGE_SIZE) || settleLocked;
+  const loadingMore = isPlaceholderData || settleLocked;
   // 오프라인으로 멈춘 조회는 로딩도 실패도 아니라 「새 알림이 없습니다」로 보이므로 따로 가른다.
-  // 「더 보기」 중의 placeholder 는 뺀다 — 그대로 넘기면 오프라인 「더 보기」가 보던 목록을 통째로 안내로 바꾼다 (WD-1857)
-  const { waiting, offline } = useOfflinePaused({
-    data: messagesData,
-    isPaused,
-    isPlaceholderData: isPlaceholderData && !loadingMore,
-  });
-  // 필터를 바꾼 뒤 실패한 첫 조회를 다시 받는 중 — 자리표시로 앞 필터의 목록이 새 탭 아래 보이지 않게 스피너로 그린다 (WD-1857)
-  const retryingFirstLoad = isPlaceholderData && !loadingMore && errorUpdateCount > 0;
+  // 자리표시는 넘기지 않는다 — 넘기면 오프라인 「더 보기」가 보던 목록을 통째로 안내로 바꾼다.
+  // 필터를 바꾼 첫 조회는 데이터가 없어 스피너·연결 대기로 그려진다 (WD-1877)
+  const { waiting, offline } = useOfflinePaused({ data: messagesData, isPaused });
   // 받아온 건수가 요청한 limit과 같으면 아직 더 남았을 수 있다.
   // 받는 중에도 버튼을 남겨야 누른 초점이 떨어지지 않는다 (WD-1798)
   const hasMore = loadingMore || messages.length >= limit;
@@ -534,7 +529,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   useLayoutEffect(() => {
     const from = loadMoreFromRef.current;
     // 캐시로 먼저 보인 목록은 확정된 뒤에 옮긴다 (WD-1857)
-    if (!from || isPlaceholderData || loadingMore) return;
+    if (!from || loadingMore) return;
     loadMoreFromRef.current = null;
     const list = listRef.current;
     if (!list) return;
@@ -763,7 +758,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
             onKeyDown={ignoreRepeatedEnter}
             {...loadMoreFocus}
           >
-            {isLoading || waiting || (retryingFirstLoad && !offline) ? (
+            {isLoading || waiting ? (
               <div className="flex items-center justify-center py-10">
                 <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
               </div>
@@ -814,7 +809,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
               </div>
             )}
           </div>
-          {/* 「더 보기」가 오프라인으로 멈추면 목록 밖 아래에 안내한다 — 안에 두면 초점 버튼 아래로 가려진다.
+          {/* 「더 보기」 등으로 앞 목록을 남긴 채 오프라인으로 멈추면 목록 밖 아래에 안내한다 — 안에 두면 초점 버튼 아래로 가려진다.
               안내가 없으면 상자도 숨겨 빈 여백이 남지 않는다 (WD-1857) */}
           <div className="shrink-0 px-3 py-2 empty:hidden">
             <LoadMoreOfflineNotice waiting={loadingMore} isPaused={isPaused} label="알림" />
