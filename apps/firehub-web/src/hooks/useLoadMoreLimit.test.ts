@@ -118,6 +118,39 @@ describe('useLoadMoreLimit', () => {
     expect(result.current.failed).toBe(true);
   });
 
+  it('다시 그려지기 전에 두 번 불러도 한 단계만 는다 (WD-1857)', () => {
+    const { result } = setup({ 20: OK });
+    act(() => {
+      result.current.loadMore();
+      result.current.loadMore();
+    });
+    expect(result.current.limit).toBe(40);
+  });
+
+  it('reset 은 늘린 limit 과 실패 표시를 처음으로 되돌린다 (WD-1857)', () => {
+    const { result } = setup({ 20: OK, 40: OK, 60: FAIL });
+    act(() => result.current.loadMore());
+    act(() => result.current.loadMore());
+    expect(result.current.failed).toBe(true);
+    act(() => result.current.reset());
+    expect(result.current.limit).toBe(20);
+    expect(result.current.failed).toBe(false);
+  });
+
+  it('reset 뒤의 실패는 처음 limit 으로 되돌린다 (WD-1857)', () => {
+    // 앞 조건에서 40 까지 성공했어도 reset 뒤에는 그 기록으로 되돌리지 않는다
+    const statuses: Record<number, Status> = { 20: OK, 40: OK };
+    const { result } = setup(statuses);
+    act(() => result.current.loadMore());
+    // reset 직후의 20 은 조회 중으로 둔다 — 성공이 먼저 오면 settle 이 기록을 덮어 reset 의 되돌림을 확인할 수 없다
+    statuses[20] = PENDING;
+    statuses[40] = FAIL;
+    act(() => result.current.reset());
+    act(() => result.current.loadMore());
+    expect(result.current.limit).toBe(20);
+    expect(result.current.failed).toBe(true);
+  });
+
   it('settle 은 새 limit 이 확정되기 전 재조회 중일 때만 잠금(true)을 돌려준다 (WD-1037 리뷰)', () => {
     const statuses: Record<number, Status> = { 20: OK, 40: { isError: false, isSuccess: true, refetchPending: true } };
     const { result, rerender } = renderHook(() => {
