@@ -5,6 +5,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { aiApi, streamAIChat } from '@/api/ai';
@@ -52,9 +53,11 @@ function setup(action: () => Promise<unknown>) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
-      <AIProvider>
-        <Buttons action={action} />
-      </AIProvider>
+      <MemoryRouter>
+        <AIProvider>
+          <Buttons action={action} />
+        </AIProvider>
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   return user;

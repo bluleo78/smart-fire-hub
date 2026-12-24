@@ -3,7 +3,7 @@
  *
  * 채팅 도구 위젯(MessageBubble)·캔버스 위젯(CanvasWidget)·리포트 모달(ReportModal)은 `<a>` 를 거치지 않고 이동한다.
  * 작성 중인(dirty) 화면에서는 세 곳 모두 확인 창을 먼저 거쳐야 한다. 가드·레지스트리·라우터는 실제 것을 쓰고
- * AI 상태(useAI)만 모킹한다.
+ * AI 상태(useAI)만 모킹한다. 모드·폭에 따라 AI 가 비켜나는 것은 ai-reveal-page.test.tsx 가 본다 (WD-1875).
  */
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -32,7 +32,7 @@ const ai = vi.hoisted(() => {
     setMode: vi.fn(),
     closeAI: vi.fn(),
     // 비키는 규칙은 실제 함수를 쓴다(WD-1874) — 부르는 순간의 모킹 값을 본다
-    revealPage: (): void => revealPageBehindAI(ai as Parameters<typeof revealPageBehindAI>[0]),
+    revealPage: vi.fn((): boolean => revealPageBehindAI(ai as Parameters<typeof revealPageBehindAI>[0])),
     isDesktop: true,
     isStreaming: true,
     liveInputs,
@@ -91,9 +91,10 @@ beforeEach(() => {
   ai.isOpen = true;
   ai.mode = 'side';
   ai.isStreaming = true;
+  ai.isDesktop = true;
+  ai.revealPage.mockClear();
   ai.setMode.mockClear();
   ai.closeAI.mockClear();
-  ai.isDesktop = true;
 });
 
 describe('채팅 도구 위젯(MessageBubble)의 navigate_to (WD-1776)', () => {
@@ -109,21 +110,21 @@ describe('채팅 도구 위젯(MessageBubble)의 navigate_to (WD-1776)', () => {
     expect(view.location()).toBe(TARGET);
   });
 
-  it('전체 화면에서는 묻는 동안 모드를 바꾸지 않는다 (WD-1786)', async () => {
+  it('전체 화면에서는 묻는 동안 AI 를 비키지 않는다 (WD-1786)', async () => {
     ai.mode = 'fullscreen';
     const view = renderScreen(withDirtyPage(<MessageBubble message={navigateMessage()} isStreaming />), { path: '/form' });
 
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
-    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(ai.revealPage).not.toHaveBeenCalled();
     expect(view.location()).toBe('/form');
   });
 
-  it('전체 화면에서 막을 변경이 없으면 side 로 바꾸고 이동한다 (WD-1786)', async () => {
+  it('막을 변경이 없으면 이동하고 목적지를 드러낸다 (WD-1786·WD-1875)', async () => {
     ai.mode = 'fullscreen';
     const view = renderScreen(<MessageBubble message={navigateMessage()} isStreaming />, { path: '/form' });
 
     await waitFor(() => expect(view.location()).toBe(TARGET));
-    expect(ai.setMode).toHaveBeenCalledWith('side');
+    expect(ai.revealPage).toHaveBeenCalledExactlyOnceWith(TARGET);
   });
 
   it('navigate_to 위젯은 취소 뒤 재렌더해도 창이 다시 뜨지 않는다', async () => {
@@ -160,13 +161,13 @@ describe('AI 답변의 내부 링크(MarkdownLink)', () => {
     ai.mode = 'fullscreen';
   });
 
-  it('dirty 인 전체 화면에서는 확인 창이 뜨고 모드를 바꾸지 않는다', async () => {
+  it('dirty 인 전체 화면에서는 확인 창이 뜨고 AI 를 비키지 않는다', async () => {
     const view = renderScreen(withDirtyPage(<MessageBubble message={linkMessage()} />), { path: '/form' });
 
     await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
 
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
-    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(ai.revealPage).not.toHaveBeenCalled();
     expect(view.location()).toBe('/form');
   });
 
@@ -177,6 +178,7 @@ describe('AI 답변의 내부 링크(MarkdownLink)', () => {
     await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
 
     await waitFor(() => expect(view.location()).toBe(TARGET));
+    expect(ai.revealPage).toHaveBeenCalledExactlyOnceWith(TARGET);
     expect(ai.setMode).toHaveBeenCalledWith('side');
     expect(ai.closeAI).not.toHaveBeenCalled();
   });
@@ -204,7 +206,7 @@ describe('AI 답변의 내부 링크(MarkdownLink)', () => {
   });
 
   it.each(['ctrlKey', 'metaKey', 'shiftKey', 'altKey'])(
-    '%s 를 누른 채 클릭하면 브라우저에 맡기고 지금 화면·모드를 그대로 둔다 (WD-1840)',
+    '%s 를 누른 채 클릭하면 브라우저에 맡기고 지금 화면·AI 를 그대로 둔다 (WD-1840)',
     async (key) => {
       const view = renderScreen(withDirtyPage(<MessageBubble message={linkMessage()} />), { path: '/form' });
 
@@ -222,7 +224,7 @@ describe('AI 답변의 내부 링크(MarkdownLink)', () => {
 
       expect(preventedByApp).toBe(false);
 
-      expect(ai.setMode).not.toHaveBeenCalled();
+      expect(ai.revealPage).not.toHaveBeenCalled();
       expect(view.location()).toBe('/form');
       expect(screen.getByText('폼 화면')).toBeInTheDocument();
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
@@ -464,65 +466,26 @@ describe('ReportModal 「실행 상세 보기」 (WD-1776)', () => {
     expect(view.location()).toBe('/form');
   });
 
-  it.each(['fullscreen', 'native'])('%s 모드에서 막을 변경이 없으면 side 로 바꾸고 이동한다 (WD-1841)', async (mode) => {
-    ai.mode = mode;
+  it('막을 변경이 없으면 이동하고 목적지를 드러낸다 (WD-1841·WD-1875)', async () => {
     const view = renderModal(<Host />);
 
     await goToDetail(view);
 
     await waitFor(() => expect(view.location()).toBe(DETAIL));
-    expect(ai.setMode).toHaveBeenCalledWith('side');
-    expect(ai.closeAI).not.toHaveBeenCalled();
+    expect(ai.revealPage).toHaveBeenCalledExactlyOnceWith(DETAIL);
   });
 
-  it.each(['fullscreen', 'side'])('좁은 화면의 %s 모드에서는 덮고 있는 AI 를 닫고 상세를 보인다 (WD-1841)', async (mode) => {
-    ai.mode = mode;
-    ai.isDesktop = false;
-    const view = renderModal(<Host />);
-
-    await goToDetail(view);
-
-    await waitFor(() => expect(view.location()).toBe(DETAIL));
-    expect(ai.closeAI).toHaveBeenCalledTimes(1);
-  });
-
-  it('좁은 화면이라도 dirty 로 막히면 AI 를 닫지 않는다 (WD-1841)', async () => {
-    ai.mode = 'fullscreen';
-    ai.isDesktop = false;
-    const view = renderModal(withDirtyPage(<Host />));
-
-    await goToDetail(view);
-
-    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
-    expect(ai.closeAI).not.toHaveBeenCalled();
-  });
-
-  it('전체 화면에서 dirty 면 묻는 동안도 「취소」 뒤에도 모드를 바꾸지 않는다 (WD-1841)', async () => {
-    ai.mode = 'fullscreen';
+  it('dirty 로 막히면 묻는 동안도 「취소」 뒤에도 AI 를 비키지 않는다 (WD-1841)', async () => {
     const view = renderModal(withDirtyPage(<Host />));
 
     await goToDetail(view);
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
-    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(ai.revealPage).not.toHaveBeenCalled();
 
     await view.user.click(screen.getByRole('button', { name: '취소' }));
 
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(ai.revealPage).not.toHaveBeenCalled();
     expect(view.location()).toBe('/form');
-  });
-
-  it.each([
-    { name: '사이드 모드', isOpen: true, mode: 'side' },
-    { name: 'AI 를 닫은 채 저장 모드가 전체 화면', isOpen: false, mode: 'fullscreen' },
-  ])('$name 에서는 이동만 하고 모드를 바꾸지 않는다 (WD-1841)', async ({ isOpen, mode }) => {
-    ai.isOpen = isOpen;
-    ai.mode = mode;
-    const view = renderModal(<Host />);
-
-    await goToDetail(view);
-
-    await waitFor(() => expect(view.location()).toBe(DETAIL));
-    expect(ai.setMode).not.toHaveBeenCalled();
   });
 });

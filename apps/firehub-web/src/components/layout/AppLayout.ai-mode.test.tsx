@@ -6,7 +6,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   API,
@@ -364,5 +364,113 @@ describe('AI 전체 화면에서의 이탈 확인 (WD-1786)', () => {
 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     await expectSideAtHome(location);
+  });
+});
+
+/** 좁은 화면(1024px 미만)은 옆 패널도 본문을 덮는다 — 이동이 확정되면 AI 를 닫아 새 화면을 보인다 (WD-1875) */
+describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
+  const viewport = (width: number) =>
+    (window as unknown as { happyDOM: { setViewport: (size: { width: number; height: number }) => void } }).happyDOM.setViewport({
+      width,
+      height: 768,
+    });
+
+  beforeEach(() => {
+    localStorage.clear();
+    viewport(390);
+  });
+  afterEach(() => {
+    viewport(1024);
+    // 본문 중간에 실패해도 focus 스파이가 다음 시험에 남지 않게 한다
+    vi.restoreAllMocks();
+  });
+
+  const aiDialog = () => screen.queryByRole('dialog', { name: 'AI 어시스턴트' });
+  const homeLink = () => screen.getByRole('link', { name: '홈', hidden: true });
+  const input = () => screen.findByRole('textbox', { name: '메시지 입력' }, { timeout: PAGE_LOAD_TIMEOUT });
+
+  /**
+   * 실제 브라우저는 display:contents 상자에 초점을 주지 못하는데 happy-dom 은 준다(Chromium 147 에서 확인) — 그대로 두면 확인 창의
+   * 초점 복귀가 AI 패널을 감싼 contents 상자에 붙어, 브라우저에는 없는 상태가 된다. 브라우저처럼 무시하게 한다.
+   */
+  function ignoreFocusOnContentsBox() {
+    const original = HTMLElement.prototype.focus;
+    return vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+      if (!this.classList.contains('contents')) original.call(this, options);
+    });
+  }
+
+  it('옆 패널에서 이탈 확인을 「취소」하면 AI·편집이 남고, 「이탈」하면 AI 를 닫고 새 화면 제목에 초점을 준다', async () => {
+    ignoreFocusOnContentsBox();
+    const { user, location } = renderPage('/', {
+      permissions: ['analytics:read', 'analytics:write'],
+      handlers: [
+        http.get(`${API}/ai/sessions`, () => HttpResponse.json([])),
+        ...queryEditorHandlers(),
+        ...homeHandlers(),
+      ],
+    });
+    await screen.findByRole('heading', { level: 1, name: '홈' }, { timeout: PAGE_LOAD_TIMEOUT });
+    navigateInApp('/analytics/queries/new');
+    await typeSql();
+    await user.click(chip());
+    // 쓰던 글은 이동으로 창이 닫혀도 남는다
+    await user.type(await input(), '쓰던 글');
+
+    act(() => window.history.back());
+    await screen.findByRole('alertdialog');
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(aiDialog()).toBeInTheDocument();
+    expect(await readEditorSql()).toBe(SQL);
+
+    act(() => window.history.back());
+    await screen.findByRole('alertdialog');
+    await user.click(screen.getByRole('button', { name: '이탈' }));
+
+    await waitFor(() => expect(location()).toBe('/'));
+    await waitFor(() => expect(aiDialog()).not.toBeInTheDocument());
+    const heading = await screen.findByRole('heading', { level: 1, name: '홈' }, { timeout: PAGE_LOAD_TIMEOUT });
+    expect(main()).not.toHaveAttribute('inert');
+    await waitFor(() => expect(heading).toHaveFocus());
+
+    await user.click(chip());
+    expect(await input()).toHaveValue('쓰던 글');
+  });
+
+  /** 저장 모드를 전체 화면으로 두고 단축키로 연 뒤 메뉴 서랍의 「홈」을 누를 준비를 한다 */
+  async function openFullscreenOnQuery() {
+    localStorage.setItem('ai-mode', 'fullscreen');
+    const view = renderNewQuery(homeHandlers());
+    await screen.findByRole('heading', { level: 1, name: '새 쿼리' }, { timeout: PAGE_LOAD_TIMEOUT });
+    pressCtrlK();
+    await findSideButton();
+    return view;
+  }
+
+  it('전체 화면에서 메뉴 「홈」을 누르면 AI 를 닫고 저장 모드는 side', async () => {
+    const { user, location } = await openFullscreenOnQuery();
+
+    await user.click(homeLink());
+
+    await waitFor(() => expect(location()).toBe('/'));
+    await waitFor(() => expect(screen.queryByTitle('사이드 패널')).not.toBeInTheDocument());
+    expect(aiDialog()).not.toBeInTheDocument();
+    expect(main()).not.toHaveAttribute('hidden');
+    expect(localStorage.getItem('ai-mode')).toBe('side');
+  });
+
+  it('전체 화면에서 메뉴를 Ctrl+클릭하면 전체 화면 그대로', async () => {
+    await openFullscreenOnQuery();
+    // happy-dom 은 수정키를 보지 않고 지금 창을 옮기므로 앱 핸들러 뒤(document 버블)에서 기본 동작을 막는다
+    const block = (e: Event) => e.preventDefault();
+    document.addEventListener('click', block);
+
+    fireEvent.click(homeLink(), { ctrlKey: true });
+
+    document.removeEventListener('click', block);
+    expect(screen.getByTitle('사이드 패널')).toBeInTheDocument();
+    expectHidden();
+    expect(localStorage.getItem('ai-mode')).toBe('fullscreen');
   });
 });

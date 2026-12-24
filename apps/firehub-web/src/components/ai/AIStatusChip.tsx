@@ -312,6 +312,7 @@ export function AIStatusChip() {
     isLoadingHistory,
     isUploading,
     setRestoreDraft,
+    navCloseCount,
   } = useAI();
 
   const { data: unreadCount = 0 } = useUnreadCount();
@@ -321,6 +322,10 @@ export function AIStatusChip() {
   const [isHovering, setIsHovering] = useState(false); // hover wait animation
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  /** 칩 클릭 뒤 호버 대기를 다시 시작하려고 기다리는 프레임 */
+  const hoverFrameRef = useRef(0);
+  /** 이동으로 창을 닫은 직후의 mouseenter 는 무시한다 — 드러난 칩 밑에 마우스가 가만히 있던 것일 수 있다(WD-1875) */
+  const ignoreMouseEnterRef = useRef(false);
   const inputFocusedRef = useRef(false);
   /** 칩과 드롭다운을 함께 감싸는 영역 — 포커스가 이 밖으로 나가면 드롭다운을 닫는다(WD-427) */
   const chipAreaRef = useRef<HTMLDivElement>(null);
@@ -335,8 +340,29 @@ export function AIStatusChip() {
     return () => {
       clearTimeout(hoverTimerRef.current);
       clearTimeout(closeTimerRef.current);
+      cancelAnimationFrame(hoverFrameRef.current);
     };
   }, []);
+
+  // 이동으로 AI 창이 닫히면 드롭다운·호버 표시를 거둔다(WD-1875) — 드러난 화면을 덮지 않게.
+  // 상태는 렌더 중에 끄고(React 권장 방식), 타이머·ref 는 아래 layout effect 에서 정리한다.
+  const [seenNavCloseCount, setSeenNavCloseCount] = useState(navCloseCount);
+  if (seenNavCloseCount !== navCloseCount) {
+    setSeenNavCloseCount(navCloseCount);
+    setShowDropdown(false);
+    setIsHovering(false);
+  }
+  const handledNavCloseCountRef = useRef(navCloseCount);
+  useLayoutEffect(() => {
+    if (handledNavCloseCountRef.current === navCloseCount) return;
+    handledNavCloseCountRef.current = navCloseCount;
+    clearTimeout(hoverTimerRef.current);
+    clearTimeout(closeTimerRef.current);
+    cancelAnimationFrame(hoverFrameRef.current);
+    // 드롭다운 입력창은 blur 없이 사라지므로 직접 되돌린다
+    inputFocusedRef.current = false;
+    ignoreMouseEnterRef.current = true;
+  }, [navCloseCount]);
 
   /**
    * 드롭다운 Escape 닫기 — 칩·드롭다운 내부 포커스 모두 이 리스너 하나로 처리한다.
@@ -377,6 +403,7 @@ export function AIStatusChip() {
   }, []);
 
   const handleMouseEnter = useCallback(() => {
+    if (ignoreMouseEnterRef.current) return;
     clearTimeout(closeTimerRef.current);
     if (!showDropdown) {
       setIsHovering(true); // start border animation
@@ -387,7 +414,15 @@ export function AIStatusChip() {
     }, 3000);
   }, [showDropdown]);
 
+  /** mouseenter 를 무시하는 동안 마우스가 실제로 움직이면 지금처럼 호버를 시작한다(WD-1875) */
+  const handleMouseMove = useCallback(() => {
+    if (!ignoreMouseEnterRef.current) return;
+    ignoreMouseEnterRef.current = false;
+    handleMouseEnter();
+  }, [handleMouseEnter]);
+
   const handleMouseLeave = useCallback(() => {
+    ignoreMouseEnterRef.current = false;
     clearTimeout(hoverTimerRef.current);
     setIsHovering(false); // stop border animation
     if (!inputFocusedRef.current) {
@@ -444,11 +479,14 @@ export function AIStatusChip() {
       closeAI();
     }
 
+    // 직접 누른 것은 의도한 호버다 — 뒤이은 mousemove 가 타이머를 겹쳐 걸지 않게 무시를 푼다(WD-1875)
+    ignoreMouseEnterRef.current = false;
     // Reset hover animation and restart 2s timer
     clearTimeout(hoverTimerRef.current);
+    cancelAnimationFrame(hoverFrameRef.current);
     setIsHovering(false);
     // Brief delay to restart animation (allows CSS to reset)
-    requestAnimationFrame(() => {
+    hoverFrameRef.current = requestAnimationFrame(() => {
       setIsHovering(true);
       hoverTimerRef.current = setTimeout(() => {
         setIsHovering(false);
@@ -484,6 +522,7 @@ export function AIStatusChip() {
         ref={chipAreaRef}
         className="relative inline-flex flex-col items-center"
         onMouseEnter={handleMouseEnter}
+        onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
         onBlur={handleChipAreaBlur}
       >

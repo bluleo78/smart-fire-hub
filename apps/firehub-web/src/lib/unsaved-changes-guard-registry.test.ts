@@ -299,6 +299,15 @@ describe('subscribeLeaveConfirmed — 「이탈」 확정 알림 (WD-1786)', () 
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
+  it('확정한 목적지를 넘긴다 — 모르면(뒤로 가기) undefined (WD-1875)', () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeLeaveConfirmed(listener);
+    markAllGuardsLeaving('/x');
+    markAllGuardsLeaving();
+    unsubscribe();
+    expect(listener.mock.calls).toEqual([['/x'], [undefined]]);
+  });
+
   it('가드를 떠남 표시한 뒤에 알린다', () => {
     const order: string[] = [];
     const offGuard = registerActiveGuard({
@@ -307,7 +316,9 @@ describe('subscribeLeaveConfirmed — 「이탈」 확정 알림 (WD-1786)', () 
       onIntercepted: () => {},
       setLeaving: () => order.push('leaving'),
     });
-    const unsubscribe = subscribeLeaveConfirmed(() => order.push('notified'));
+    const unsubscribe = subscribeLeaveConfirmed(() => {
+      order.push('notified');
+    });
     markAllGuardsLeaving();
     unsubscribe();
     offGuard();

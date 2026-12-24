@@ -215,7 +215,7 @@ describe('차트 저장 알림의 「Analytics에서 확인하기」 (WD-1874)',
     expect(clickAndReadPrevented(link)).toBe(true);
 
     await waitFor(() => expect(view.location()).toBe('/analytics/charts'));
-    expect(revealPage).toHaveBeenCalledTimes(1);
+    expect(revealPage).toHaveBeenCalledExactlyOnceWith('/analytics/charts');
   });
 
   it('이미 그 화면이면 이력을 한 번 더 쌓지 않는다', async () => {
@@ -238,7 +238,7 @@ describe('차트 저장 알림의 「Analytics에서 확인하기」 (WD-1874)',
     expect(clickAndReadPrevented(link)).toBe(true);
 
     await waitFor(() => expect(view.location()).toBe('/analytics/charts'));
-    expect(revealPage).toHaveBeenCalledTimes(1);
+    expect(revealPage).toHaveBeenCalledExactlyOnceWith('/analytics/charts');
   });
 
   it('저장하지 않은 편집이 있으면 확인 창이 뜨고 이동하지 않는다', async () => {

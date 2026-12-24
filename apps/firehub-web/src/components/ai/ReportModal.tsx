@@ -62,6 +62,8 @@ export default function ReportModal({ open, onClose, onEscapeClose, jobId, execu
   const iframeRef = useRef<HTMLIFrameElement>(null);
   /** 마크다운 폴백 본문 — HTML 리포트가 없을 때 이 영역만 인쇄한다(WD-343) */
   const contentRef = useRef<HTMLDivElement>(null);
+  /** 「실행 상세 보기」로 AI 까지 닫고 옮겨 갔는지 — 그때는 닫힌 창의 초점 복귀를 하지 않는다(WD-1875) */
+  const revealedPageRef = useRef(false);
 
   // HTML 리포트 조회 — 모달이 열려 있을 때만 fetch. 실행 상세·리포트 보기와 같은 훅·캐시를 쓴다(WD-661)
   const { data: htmlResponse, isLoading: htmlLoading, error: htmlError } = useExecutionHtml(jobId, executionId, {
@@ -101,12 +103,11 @@ export default function ReportModal({ open, onClose, onEscapeClose, jobId, execu
   });
 
   // 실행 상세 페이지로 이동 — 모달을 닫고 이동한다. 뒤 화면에 저장 안 한 변경이 있으면 가드가 먼저 묻는다(WD-1776)
-  // 바로 이동한 때에는 가리고 있는 AI 를 비켜 상세를 보인다(WD-1841, 규칙은 reveal-page.ts).
-  // 가드가 막은 때에는 바꾸지 않는다 — 「이탈」을 확인하면 AppLayout 이 revealPage 로 비킨다.
+  // 바로 이동한 때에는 AI 가 상세를 가리지 않게 한다(WD-1841·WD-1875). 가드가 막은 때에는 「이탈」을 확인하면 AppLayout 이 드러낸다.
   const handleGoToDetail = useCallback(() => {
     onClose();
-    const moved = guardedNavigate(`/ai-insights/jobs/${jobId}/executions/${executionId}`);
-    if (moved) revealPage();
+    const path = `/ai-insights/jobs/${jobId}/executions/${executionId}`;
+    if (guardedNavigate(path)) revealedPageRef.current = revealPage(path);
   }, [onClose, guardedNavigate, jobId, executionId, revealPage]);
 
   /**
@@ -136,6 +137,12 @@ export default function ReportModal({ open, onClose, onEscapeClose, jobId, execu
       <DialogContent
         className="sm:max-w-5xl h-[85dvh] flex flex-col p-0 gap-0"
         showCloseButton={false}
+        // 연 버튼은 사라졌고 남은 조상(벨 자리)이 초점을 받으면 새 화면 제목으로 옮기지 못한다 — 복귀를 막아 제목에 넘긴다(WD-1875)
+        onCloseAutoFocus={(e) => {
+          if (!revealedPageRef.current) return;
+          revealedPageRef.current = false;
+          e.preventDefault();
+        }}
         onEscapeKeyDown={
           onEscapeClose &&
           ((e) => {

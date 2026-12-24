@@ -60,6 +60,34 @@ export function focusAnchorTarget(target: HTMLElement): void {
 }
 
 /**
+ * 포커스를 잃으면 target 으로 되돌린다 (WD-1875).
+ *
+ * focusWhenLost 와 다른 점: 지금 잃음이 아니어도 기한까지 계속 본다. 닫히는 중인 확인 창이 잠깐 초점을 쥐고 있다가
+ * 놓기 때문이다. 한 번 target 에 붙으면 끝내고, 사용자가 누르거나 키를 치면 그만둔다(빈 곳을 눌러도 되끌지 않게).
+ *
+ * @param target 포커스를 돌려줄 요소
+ * @param deadlineMs 지켜보는 기한(기본 2초) — 느린 기기에서는 확인 창이 초점을 놓기까지 0.5초를 넘긴다(CPU 6배 감속에서 확인)
+ */
+export function returnFocusWhenLost(target: HTMLElement, deadlineMs = 2000): void {
+  const deadline = performance.now() + deadlineMs;
+  const input = new AbortController();
+  for (const type of ['pointerdown', 'keydown']) {
+    document.addEventListener(type, () => input.abort(), { capture: true, signal: input.signal });
+  }
+  const attempt = () => {
+    if (input.signal.aborted) return;
+    if (isFocusLost() && target.isConnected) {
+      if (isMainContent(target)) focusMainContent(target, { preventScroll: true });
+      else target.focus({ preventScroll: true });
+      if (document.activeElement === target) return input.abort();
+    }
+    if (performance.now() < deadline) requestAnimationFrame(attempt);
+    else input.abort();
+  };
+  requestAnimationFrame(attempt);
+}
+
+/**
  * 포커스를 잃은 동안에만 selector 대상으로 포커스를 옮긴다 (WD-1044, WD-1051).
  *
  * 무엇: 다음 프레임부터 deadlineMs 까지 매 프레임 대상을 다시 찾아 focus() 하고, 붙으면 멈춘다.

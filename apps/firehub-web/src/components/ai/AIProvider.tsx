@@ -1,9 +1,11 @@
 import type { ReactNode, RefObject } from 'react';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 
 import { useAIChat } from '../../hooks/queries/useAIChat';
 import { useCanvasState } from '../../hooks/useCanvasState';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { returnFocusWhenLost } from '../../lib/focus-lost';
 import type { LeaveAction } from '../../lib/unsaved-changes-guard-registry';
 import type { AIMessage, AIMode, CanvasLayout } from '../../types/ai';
 import { AILeaveDialog } from './AILeaveDialog';
@@ -47,8 +49,10 @@ interface AIContextValue {
   closeAI: () => void;
   toggleAI: () => void;
   setMode: (mode: AIMode) => void;
-  /** 화면을 옮긴 뒤 AI 가 가리고 있으면 비킨다(WD-1874). 참조가 안 바뀌고, 부르는 순간의 열림·모드·폭을 본다. */
-  revealPage: () => void;
+  /** 옮겨 간(옮겨 갈) 화면이 AI 에 가리지 않게 한다(WD-1875). to 는 목적지(뒤로 가기는 없음). AI 창을 닫았으면 true */
+  revealPage: (to?: string) => boolean;
+  /** 이동으로 창을 닫을 때마다 1 늘어난다 (WD-1875) */
+  navCloseCount: number;
   sendMessage: (content: string, files?: File[]) => Promise<boolean>;
   /** 이력 로딩 중이면 그 대화에 묶어 보관했다가 로딩이 끝나면(같은 대화일 때만) 보낸다 — 「AI 에게 묻기」용 (WD-1004) */
   sendAfterHistoryLoaded: (content: string) => void;
@@ -62,6 +66,9 @@ interface AIContextValue {
   // Canvas state (native mode) -- grouped to prevent AIContextValue bloat
   canvas: ReturnType<typeof useCanvasState>;
 }
+
+/** 뒤로 가기로 떠날 때 주소가 바뀌기를 기다리는 시간 (WD-1875) */
+const BACK_SETTLE_MS = 300;
 
 const AICtx = createContext<AIContextValue | null>(null);
 
@@ -157,6 +164,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
     compactionStartedAt,
     claimAutoNavigate,
     discardAutoNavigateAfterReply,
+    blockAutoNavigateForReply,
   } = useAIChat({
     onCanvasWidget: handleCanvasWidget,
     onLeaveAction: handleLeaveAction,
@@ -223,15 +231,37 @@ export function AIProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // 알림 링크처럼 위젯이 사라지거나 모드가 바뀐 뒤에 눌릴 수 있어, 부르는 순간의 값을 ref 로 읽는다(WD-1874)
+  // revealPage 가 부르는 순간의 「그려진」 값을 읽게 ref 에 담는다 — 알림 링크처럼 위젯이 사라지거나 모드가 바뀐 뒤에도 눌린다(WD-1874).
+  // window.location 은 navigate 직후 이미 새 주소라 쓰지 않는다(WD-1875).
+  // layout effect 인 이유: 같은 커밋에서 그려진 위젯의 자동 이동(passive effect)보다 먼저 담겨야 한다.
   const isDesktop = useMediaQuery('(min-width: 1024px)', true);
-  const revealStateRef = useRef({ isOpen, mode, isDesktop });
+  const { pathname } = useLocation();
+  const revealStateRef = useRef({ isOpen, mode, isDesktop, pathname });
   useLayoutEffect(() => {
-    revealStateRef.current = { isOpen, mode, isDesktop };
-  }, [isOpen, mode, isDesktop]);
-  const revealPage = useCallback(() => {
-    revealPageBehindAI({ ...revealStateRef.current, setMode, closeAI });
-  }, [setMode, closeAI]);
+    revealStateRef.current = { isOpen, mode, isDesktop, pathname };
+  }, [isOpen, mode, isDesktop, pathname]);
+  const [navCloseCount, setNavCloseCount] = useState(0);
+  const revealPage = useCallback((to?: string) => {
+    const view = revealStateRef.current;
+    if (!revealPageBehindAI({ ...view, setMode, closeAI })) return false;
+    // 창을 닫았다. 복귀 지점을 비우지 않으면 패널이 연 버튼으로 초점을 돌려 새 화면 제목으로 옮기지 못한다
+    // (useRouteChangeFocus 는 초점을 잃었을 때만 옮긴다).
+    const opener = openFocusOriginRef.current;
+    openFocusOriginRef.current = null;
+    blockAutoNavigateForReply();
+    setNavCloseCount((count) => count + 1);
+    // 같은 화면이면 옮길 제목이 없으니 AI 를 열었던 자리로 돌려준다
+    if (opener instanceof HTMLElement && opener !== document.body) {
+      const returnIfSamePage = () => {
+        const target = new URL(to ?? window.location.href, window.location.origin);
+        if (target.pathname === view.pathname) returnFocusWhenLost(opener);
+      };
+      if (to !== undefined) returnIfSamePage();
+      // 뒤로 가기는 갈 곳을 미리 알 수 없다 — 주소가 바뀔 틈을 준 뒤 견준다
+      else setTimeout(returnIfSamePage, BACK_SETTLE_MS);
+    }
+    return true;
+  }, [setMode, closeAI, blockAutoNavigateForReply]);
 
   const startNewSession = useCallback(() => {
     canvas.resetCanvas();
@@ -287,6 +317,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       toggleAI,
       setMode,
       revealPage,
+      navCloseCount,
       sendMessage,
       sendAfterHistoryLoaded,
       stopStreaming,
@@ -318,6 +349,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       toggleAI,
       setMode,
       revealPage,
+      navCloseCount,
       sendMessage,
       sendAfterHistoryLoaded,
       stopStreaming,

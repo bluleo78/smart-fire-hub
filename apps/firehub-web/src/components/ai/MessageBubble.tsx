@@ -434,12 +434,12 @@ function RenderToolCall({ tc, isStreaming }: { tc: AIToolCall; isStreaming?: boo
   const widget = getWidget(tc.name);
   // AI 가 시키는 이동은 <a> 클릭을 거치지 않으므로, 작성 중인 폼을 확인 없이 버리지 않게 가드를 거친다 (WD-1776).
   const guardedNavigate = useGuardedNavigate();
-  const { mode, setMode } = useAI();
+  const { mode, revealPage } = useAI();
 
   const handleNavigate = (path: string, state?: Record<string, unknown>) => {
     // state가 있으면 React Router location.state로 전달 — 위젯이 대상 페이지에 데이터 프리필 가능.
-    // 전체 화면은 바로 이동한 때만 side 로 줄인다 — 확인 창이 뜨면 그대로 두고, 「이탈」하면 AppLayout 이 줄인다(WD-1786).
-    if (guardedNavigate(path, state) && mode === 'fullscreen') setMode('side');
+    // AI 는 바로 이동한 때만 비켜난다 — 확인 창이 뜨면 그대로 두고, 「이탈」하면 AppLayout 이 드러낸다(WD-1786·WD-1875).
+    if (guardedNavigate(path, state)) revealPage(path);
   };
 
   if (widget && tc.input) {
