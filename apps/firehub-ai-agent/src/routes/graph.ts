@@ -225,7 +225,7 @@ router.post('/graph/set-property', ...authedJsonBody({ afterAuth: [requireDelega
     // 지금 온톨로지의 속성 id 를 함께 남긴다 — 나중에 속성 이름이 바뀌어도 정정값이 따라가게(WD-1912).
     await setEntityProperty(ontologyId, parsed.data.entityKey, parsed.data.propertyName,
       parsed.data.dataType, parsed.data.value,
-      findPropertyId(ontology, parsed.data.entityKey, parsed.data.propertyName));
+      findPropertyId(ontology, parsed.data.entityKey, parsed.data.propertyName), ontology);
     res.status(204).send();
   } catch (e) {
     respondMutationError(res, 'set-property', 'set property failed', e);

@@ -371,6 +371,33 @@ describe('graphrag_ingest 도구 — 적재 마무리 맞추기 배선(WD-1657)'
     expect(JSON.parse(out.content[0].text).reconciled).toEqual({ deleted: 2, renamed: 1, edgesDeleted: 3, edgesRenamed: 4 });
   });
 
+  // WD-1912: 추출 도중 속성 이름이 바뀌었을 수 있다 — 처음 읽은 온톨로지로 정정값을 옮기면 되돌리게 된다.
+  it('묶음을 적재할 때마다 새로 읽은 온톨로지를 넘기고, 못 읽으면 온톨로지 없이 적재한다', async () => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: 42 as VerifiedOntologyId });
+    vi.mocked(ingestDataset).mockImplementation(async (deps, datasetId) => {
+      for (const chunkId of [1, 2]) {
+        await deps.load({ entities: [], relations: [] }, { datasetId, chunkId, datasetChunkIds: [1, 2] }, 3, 42);
+      }
+      return { datasetId, chunks: 2, entities: 0, relations: 0, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 } };
+    });
+    const getOntologyById = vi.fn()
+      .mockResolvedValueOnce({ domain: 'd', schemaVersion: 4, entities: [], relations: [] })
+      .mockRejectedValueOnce(new Error('api down'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const apiClient = { getOntologyById, recordGraphIngest: vi.fn().mockResolvedValue(undefined) } as unknown as FireHubApiClient;
+    withSelfPurpose(apiClient);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
+    await tools.find((t) => t.name === 'graphrag_ingest').handler({ datasetId: 1 });
+
+    expect(getOntologyById).toHaveBeenCalledWith(42, { bypassCache: true });
+    // 노드에 찍는 버전은 추출에 쓴 온톨로지의 것 그대로다.
+    expect(vi.mocked(loadGraph).mock.calls.map((c) => [c[2], c[3], c[4]?.schemaVersion])).toEqual([[3, 42, 4], [3, 42, undefined]]);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   // WD-1900: entityName·unit 은 선택 인자라 이 배선에서 빠져도 타입 오류가 나지 않는다 — 인자 전체를 본다.
   it('정규화 실패 속성을 등록할 때 엔티티 이름과 단위까지 api 로 넘긴다', async () => {
     vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: 42 as VerifiedOntologyId });

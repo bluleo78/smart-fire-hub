@@ -12,6 +12,8 @@ import { appendAliasCypher, releaseOverwrittenCypher, safeStringListCypher } fro
 import { ResolvedGraph, collapseSpaces } from './resolver.js';
 import { assertNotRedirected, readNamedMergeRedirects, redirectResolvedGraph } from './merge-redirects.js';
 import { chunkSourcePrefix, recordSourcesCypher, tableSourcePrefix } from './property-sources.js';
+import { moveRenamedCorrectionsOf } from './corrected-rename.js';
+import type { Ontology } from './ontology.js';
 
 // 노드 정체성 필드 — 속성명이 이 중 하나면 `SET n += props`가 정체성 필드를 덮어써 노드가 깨진다.
 // api(OntologyRules.RESERVED_PROPERTY_NAMES)가 편집 시점에 막지만, 과거 데이터·직접 DB조작 등
@@ -70,6 +72,7 @@ async function mergeGraph(
   provenance: Provenance,
   schemaVersion: number,
   ontologyId: VerifiedOntologyId,
+  ontology?: Ontology,
 ): Promise<{ nodes: number; relations: number }> {
   const { provField, provParam, provValue, sourcePrefix, ownNodeExpr, ownNodeParams } = provenance;
   const session = getSession();
@@ -138,6 +141,8 @@ async function mergeGraph(
       if (!isTable) {
         const redirected = redirectResolvedGraph(graph, await readNamedMergeRedirects(tx, ontologyId));
         current = { entities: redirected.entities, relations: uniqueRelations(redirected.relations) };
+        // 이름이 바뀐 속성의 정정값을 먼저 옮긴다(WD-1912). 표 적재는 투영이 첫 쓰기 전에 한꺼번에 옮긴다.
+        if (ontology) await moveRenamedCorrectionsOf(tx, ontologyId, ontology, current.entities.map((e) => e.key));
       }
       const entities = current.entities.map((e) => ({
         ...e, properties: sanitizeProperties(e.properties), alias: collapseSpaces(e.name),
@@ -169,9 +174,10 @@ async function mergeGraph(
 /** 문서 적재의 출처 — 묶음 하나와, 그 데이터셋의 지금 묶음 전체(기록 없는 옛 값이 이 데이터셋에서만 왔는지 판단, WD-1864). */
 export interface ChunkSource { datasetId: number; chunkId: number; datasetChunkIds: number[] }
 
-// 문서 청크 → 그래프 적재(provenance=sourceChunkIds).
+// 문서 청크 → 그래프 적재(provenance=sourceChunkIds). ontology 를 주면 이름이 바뀐 속성의 정정값을 옮긴 뒤에 쓴다(WD-1912) —
+// 추출에 쓴 것이 아니라 적재 직전에 새로 읽은 것이어야 한다(moveRenamedCorrectionsOf 참고).
 export async function loadGraph(
-  graph: ResolvedGraph, source: ChunkSource, schemaVersion: number, ontologyId: VerifiedOntologyId,
+  graph: ResolvedGraph, source: ChunkSource, schemaVersion: number, ontologyId: VerifiedOntologyId, ontology?: Ontology,
 ): Promise<{ nodes: number; relations: number }> {
   return mergeGraph(graph, {
     provField: 'sourceChunkIds', provParam: 'chunkId', provValue: source.chunkId,
@@ -180,7 +186,7 @@ export async function loadGraph(
     ownNodeExpr: 'size(coalesce(n.sourceDatasetIds, [])) = 0 AND size(coalesce(n.sourceChunkIds, [])) > 0 '
       + 'AND all(c IN n.sourceChunkIds WHERE c IN $datasetChunkIds)',
     ownNodeParams: { datasetChunkIds: source.datasetChunkIds },
-  }, schemaVersion, ontologyId);
+  }, schemaVersion, ontologyId, ontology);
 }
 
 // 표 행 → 그래프 결정적 투영(provenance=sourceDatasetIds). 문서 경로와 동일 exact-key MERGE.

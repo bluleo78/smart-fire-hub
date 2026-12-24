@@ -13,6 +13,7 @@ import { collapseSpaces, entityKey, entityKeyTypeId, entityTypeNameOfKey, findRe
 import { assertEntityNameLength, assertEntityTypeDefined } from './graph-mutation-guard.js';
 import { appendAliasCypher, releaseOverwrittenCypher } from './aliases-cypher.js';
 import { assertNotRedirected, keptNameOf, readNamedMergeRedirects, redirectKey, type MergeRedirects } from './merge-redirects.js';
+import { moveRenamedCorrectionsOf } from './corrected-rename.js';
 import { UNKNOWN_SOURCE_PREFIX, chunkSourcePrefix, recordSourcesCypher } from './property-sources.js';
 
 function sanitizeProperties(properties?: Record<string, number | string>): Record<string, number | string> {
@@ -138,6 +139,8 @@ export async function addEntity(
       const relations = buildRelationWrites(
         ontology, merge.redirects, originalKey, key, input, { schemaVersion, ontologyId: ontologyIdInt },
       );
+      // 이름이 바뀐 속성의 정정값을 먼저 옮긴다 — 안 그러면 다음 표 반영이 승인한 값을 옛 정정값으로 덮는다(WD-1912).
+      await moveRenamedCorrectionsOf(tx, ontologyId, ontology, [key]);
       const nodeResult = await tx.run(
         `MERGE (n:Entity {key: $key})
        ON CREATE SET n.name = $createName

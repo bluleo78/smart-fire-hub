@@ -7,7 +7,7 @@ import { searchDisabledResult } from '../api-client/platform-db-api.js';
 import { ingestDataset } from '../../graphrag/ingest.js';
 import { extractGraph } from '../../graphrag/extractor.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
-import { loadGraph } from '../../graphrag/loader.js';
+import { loadGraph, type ChunkSource } from '../../graphrag/loader.js';
 import { loadNamedMergeRedirects } from '../../graphrag/merge-redirects.js';
 import { removeUnreadProperties, removeVanishedProperties } from '../../graphrag/property-cleanup.js';
 import { SKIPPED_LONG_NAMES_NOTICE } from '../../graphrag/long-names.js';
@@ -421,11 +421,22 @@ export function registerGraphragTools(
         const ontology = resolved.ontology;
         // 도중 실패 시 FAILED 이력에 쓴 진행분을 남기기 위해 load 성공분을 센다.
         const tracker = createLoadTracker();
+        // 정정값을 옮길 때는 묶음마다 새로 읽은 온톨로지를 쓴다(WD-1912) — 추출이 길어 그사이 속성 이름이 바뀌면, 처음 읽은 것으로는
+        // 이미 옮긴 정정값을 옛 이름으로 되돌린다. 못 읽으면 옮기지 않고 적재만 한다 —
+        // 이때 새 이름에 쓴 값은 다음 옮기기가 옛 정정값으로 덮을 수 있지만, 일시 오류로 긴 적재를 버리는 것보다 낫다.
+        const refetchOntology = refetchOntologyFor(resolved.ontologyId);
+        const latestOntology = async () => {
+          try { return await refetchOntology(); } catch (err) {
+            console.warn('[graphrag] 온톨로지 재조회 실패 — 정정값을 옮기지 않고 적재합니다.', err instanceof Error ? err.message : err);
+            return undefined;
+          }
+        };
         const summary = await ingestDataset(
           {
             listChunks: (id) => shareClient.listDocumentChunks(id),
             extract: (text) => extractGraph(text, { complete, ontology }),
-            load: tracker.wrap(loadGraph),
+            load: tracker.wrap(async (graph: ResolvedGraph, source: ChunkSource, schemaVersion: number) =>
+              loadGraph(graph, source, schemaVersion, resolved.ontologyId, await latestOntology())),
             // 검수로 합친 이름은 존치 노드로 돌려 적재한다(WD-1909).
             loadRedirects: () => loadNamedMergeRedirects(resolved.ontologyId),
             // 데이터셋 전역 시맨틱 엔티티 해소(semantic-resolver.ts)용 임베딩 — firehub-api 활성 provider 에 위임.
@@ -447,7 +458,7 @@ export function registerGraphragTools(
               shareClient.lookupRelationDecision(subjectKey, relType, objectKey),
             recordPendingRelation: (item) => shareClient.recordPendingRelation(item),
             // 적재 마무리 맞추기(WD-1657): 쓰기가 끝난 뒤 캐시를 우회해 온톨로지를 다시 읽고, 바뀌었으면 적재 노드를 맞춘다.
-            reconcile: reconcileDepsFor(resolved.ontologyId, refetchOntologyFor(resolved.ontologyId)),
+            reconcile: reconcileDepsFor(resolved.ontologyId, refetchOntology),
             // 빠짐없이 성공하면 원문이 사라진 대기 항목을 정리한다(WD-1764). 이력 status 에는 반영하지 않는다.
             cleanupLostEvidence: (datasetId, chunkIds) => shareClient.cleanupLostEvidence(datasetId, chunkIds),
             // 읽지 못했거나 문서에서 빠져 출처가 없어진 옛 속성값을 지운다(WD-1864). 검증된 온톨로지 id 로만 한다.
