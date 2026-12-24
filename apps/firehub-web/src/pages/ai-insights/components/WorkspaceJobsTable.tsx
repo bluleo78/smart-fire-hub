@@ -20,15 +20,17 @@ import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import {
   useAdminDeleteProactiveJob,
   useAdminDisableProactiveJob,
+  useDeletingProactiveJobIds,
   useWorkspaceProactiveJobs,
 } from '@/hooks/queries/useProactiveMessages';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
-import { handleApiError } from '@/lib/api-error';
 import { parseUtcDate } from '@/lib/formatters';
 import { formatNextRunShortWithZone } from '@/lib/next-run';
 
+import { notifyJobFailure } from '../job-action-toast';
+import { useStillOnTab } from '../useStillOnTab';
 import { OwnerIneligibleBadge } from './OwnerIneligibleBadge';
 
 /** 마지막 실행 상태 → 화면 문구. 관리자 목록은 오류 문구를 받지 않으므로(작업 내용 보호) 상태만 보인다. */
@@ -158,28 +160,44 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
   const { waiting, offline } = useOfflinePaused({ data: jobsData, isPaused });
   const disableMutation = useAdminDisableProactiveJob();
   const deleteMutation = useAdminDeleteProactiveJob();
+  // 상세에서 보냈거나 이 표를 떠나기 전에 보낸 삭제가 진행 중인 작업 — 위 mutation 의 isPending 은 모른다 (WD-1918).
+  // 행(memo)에는 배열이 아니라 행별 boolean 을 넘긴다
+  const deletingIds = useDeletingProactiveJobIds();
 
-  // 행(memo)에 넘기는 콜백은 참조를 고정한다 — mutate 는 TanStack Query 가 안정된 참조로 준다 (WD-1401)
-  const disableMutate = disableMutation.mutate;
-  const deleteMutate = deleteMutation.mutate;
+  // 늦게 온 응답이 이 표를 떠난 뒤인지 판정한다 — 「내 작업」 탭에 가려진 것도 떠남이다 (WD-1918)
+  const markHere = useStillOnTab(active);
+
+  // 행(memo)에 넘기는 콜백은 참조를 고정한다 — mutateAsync 는 TanStack Query 가, markHere 는 훅이 안정 참조로 준다 (WD-1401)
+  const disableAsync = disableMutation.mutateAsync;
+  const deleteAsync = deleteMutation.mutateAsync;
+  // 화면을 떠난 뒤에도 결과를 알려야 해 mutate 의 콜백(언마운트되면 불리지 않는다)이 아니라 mutateAsync 를 기다린다 (WD-1918).
+  // try 에는 요청만 둔다 — 성공 알림의 예외가 요청 실패로 읽히지 않게
   const handleDisable = useCallback(
-    (job: ProactiveJobAdminSummary) => {
-      disableMutate(job.id, {
-        onSuccess: () => toast.success(`"${job.name}" 작업을 껐습니다.`),
-        onError: (err) => handleApiError(err, '작업을 끄지 못했습니다.'),
-      });
+    async (job: ProactiveJobAdminSummary) => {
+      const stillHere = markHere();
+      try {
+        await disableAsync(job.id);
+      } catch (err) {
+        notifyJobFailure(err, job.name, '작업을 끄지 못했습니다.', !stillHere());
+        return;
+      }
+      toast.success(`"${job.name}" 작업을 껐습니다.`);
     },
-    [disableMutate],
+    [disableAsync, markHere],
   );
 
   const handleDelete = useCallback(
-    (job: ProactiveJobAdminSummary) => {
-      deleteMutate(job.id, {
-        onSuccess: () => toast.success(`"${job.name}" 작업을 삭제했습니다.`),
-        onError: (err) => handleApiError(err, '작업 삭제에 실패했습니다.'),
-      });
+    async (job: ProactiveJobAdminSummary) => {
+      const stillHere = markHere();
+      try {
+        await deleteAsync(job.id);
+      } catch (err) {
+        notifyJobFailure(err, job.name, '작업 삭제에 실패했습니다.', !stillHere());
+        return;
+      }
+      toast.success(`"${job.name}" 작업을 삭제했습니다.`);
     },
-    [deleteMutate],
+    [deleteAsync, markHere],
   );
 
   if (isError) {
@@ -228,8 +246,8 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
                   key={job.id}
                   job={job}
                   now={now}
-                  disablePending={disableMutation.isPending}
-                  deletePending={deleteMutation.isPending}
+                  disablePending={disableMutation.isPending || deletingIds.includes(job.id)}
+                  deletePending={deleteMutation.isPending || deletingIds.includes(job.id)}
                   onDisable={handleDisable}
                   onDelete={handleDelete}
                 />

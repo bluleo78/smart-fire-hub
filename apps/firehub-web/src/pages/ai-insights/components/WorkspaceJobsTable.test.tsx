@@ -14,8 +14,9 @@ vi.mock('@/hooks/queries/useProactiveMessages', () => ({
     workspaceHook(opts);
     return { data: [], isLoading: false, isError: false, isPaused: false };
   },
-  useAdminDisableProactiveJob: () => ({ mutate: vi.fn(), isPending: false }),
-  useAdminDeleteProactiveJob: () => ({ mutate: vi.fn(), isPending: false }),
+  useAdminDisableProactiveJob: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useAdminDeleteProactiveJob: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeletingProactiveJobIds: () => [],
 }));
 
 // 행이 다시 그려졌는지는 행 안쪽 자식(삭제 확인 대화)의 렌더 횟수로 잰다 — 행이 다시 그려지면 자식 함수도 다시 불린다.

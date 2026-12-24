@@ -434,9 +434,9 @@ async function confirmDeleteAndHold(status = 204, path?: string, body?: Record<s
   return { view, release };
 }
 
-/** 작업 1 의 「삭제」를 확정하고 요청이 나가 확인 창이 닫힐 때까지 기다린다 */
-async function deleteAndWait(view: View, calls: unknown[]) {
-  await view.user.click(await screen.findByRole('button', { name: '삭제' }));
+/** 작업 1 의 「삭제」(표에서는 opener 이름의 행 버튼)를 확정하고 요청이 나가 확인 창이 닫힐 때까지 기다린다 */
+async function deleteAndWait(view: View, calls: unknown[], opener = '삭제') {
+  await view.user.click(await screen.findByRole('button', { name: opener }));
   await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
   await waitFor(() => expect(calls).toHaveLength(1));
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
@@ -720,6 +720,8 @@ async function pressHeaderAndHold({ name, path, permissions }: HeaderAction, res
 const REASON = '서버가 준 사유';
 /** 서버 사유가 든 500 응답 */
 const failure = () => HttpResponse.json({ status: 500, error: 'Internal Server Error', message: REASON }, { status: 500 });
+/** 본문 없는 204 응답 */
+const succeed = () => new HttpResponse(null, { status: 204 });
 
 describe('끄기·실행·복제를 기다리며 화면을 떠났을 때 (WD-1895)', () => {
   afterEach(() => resetGuardRegistryForTest());
@@ -796,7 +798,13 @@ const WORKSPACE_PATH = LIST_PATH + '?view=workspace';
 
 /** 「워크스페이스 전체」 목록 — 내 작업 1 도 들어 있다 */
 const workspaceList = () =>
-  http.get(PROACTIVE + '/admin/jobs', () => HttpResponse.json([createAdminJobRow({ id: 1, name: SOURCE_NAME, ownerName: '나' })]));
+  http.get(PROACTIVE + '/admin/jobs', () =>
+    HttpResponse.json([
+      createAdminJobRow({ id: 1, name: SOURCE_NAME, ownerName: '나' }),
+      // 잠금이 그 행에만 걸리는지 보는 남의 작업 (WD-1918)
+      createAdminJobRow({ id: 9, name: '남의 작업', ownerName: '홍길동' }),
+    ]),
+  );
 
 /** 「워크스페이스 전체」 탭으로 옮긴다 */
 async function openWorkspaceTab(view: View) {
@@ -942,7 +950,6 @@ describe('활성 스위치를 누르고 떠났을 때 (WD-1904)', () => {
     await waitFor(() => expect(request.calls).toHaveLength(1));
     return { view, release };
   }
-  const succeed = () => new HttpResponse(null, { status: 204 });
 
   it('성공하면 작업 이름이 든 알림이 뜨고 화면은 그대로다', async () => {
     const { view, release } = await switchOffAndHold(succeed);
@@ -1081,5 +1088,133 @@ describe('지우는 중인 작업의 목록 행 (WD-1904)', () => {
     await waitFor(() => {
       for (const button of rowButtons(SOURCE_NAME)) expect(button).toBeEnabled();
     });
+  });
+});
+
+/** 「워크스페이스 전체」 표의 행 동작 — 삭제는 확인 창까지 눌러야 요청이 나간다 */
+const ADMIN_ACTIONS = [
+  {
+    name: '끄기',
+    method: 'post',
+    path: '/proactive/admin/jobs/1/disable',
+    confirm: false,
+    success: `"${SOURCE_NAME}" 작업을 껐습니다.`,
+    failure: '작업을 끄지 못했습니다.',
+  },
+  {
+    name: '삭제',
+    method: 'delete',
+    path: '/proactive/admin/jobs/1',
+    confirm: true,
+    success: `"${SOURCE_NAME}" 작업을 삭제했습니다.`,
+    failure: '작업 삭제에 실패했습니다.',
+  },
+];
+
+/** 표의 작업 1 행 버튼을 누르고 응답은 release() 를 부를 때까지 붙잡아 둔다 */
+async function pressAdminAndHold({ name, method, path, confirm }: (typeof ADMIN_ACTIONS)[number], respond: () => Response) {
+  const { release, ...request } = holdRequest(method, path, respond);
+  const view = await openSource([request.handler, workspaceList()], LIST_PATH, PROACTIVE_ADMIN);
+  await openWorkspaceTab(view);
+  const opener = `${SOURCE_NAME} ${name}`;
+  if (confirm) {
+    await deleteAndWait(view, request.calls, opener);
+  } else {
+    await view.user.click(screen.getByRole('button', { name: opener }));
+    await waitFor(() => expect(request.calls).toHaveLength(1));
+  }
+  return { view, release };
+}
+
+describe('「워크스페이스 전체」에서 누른 끄기·삭제를 기다리며 떠났을 때 (WD-1918)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  it.each(ADMIN_ACTIONS)('다른 작업으로 떠난 뒤 「$name」이 실패하면 이름과 사유를 알리고 화면은 그대로다', async (action) => {
+    const { view, release } = await pressAdminAndHold(action, failure);
+    await openOtherJob();
+
+    release();
+    const toast = await findToast(`「${SOURCE_NAME}」 ${action.failure}`);
+
+    expect(within(toast).getByText(REASON)).toBeInTheDocument();
+    expect(view.location()).toBe('/ai-insights/jobs/2');
+  });
+
+  it.each(ADMIN_ACTIONS)('다른 작업을 편집하던 중 「$name」이 성공하면 알림이 한 번 뜨고 쓰던 값이 남는다', async (action) => {
+    const { view, release } = await pressAdminAndHold(action, succeed);
+    await editOtherJob(view);
+
+    release();
+    await findToast(action.success);
+    await expectQueriesSettled(view.queryClient);
+
+    expect(screen.getAllByText(action.success)).toHaveLength(1);
+    expect(view.location()).toBe('/ai-insights/jobs/2');
+    expect(nameBox()).toHaveValue('고친 이름');
+  });
+
+  it.each(ADMIN_ACTIONS)('「내 작업」 탭으로 옮긴 뒤 「$name」이 실패하면 작업 이름을 알린다', async (action) => {
+    const { view, release } = await pressAdminAndHold(action, failure);
+    await view.user.click(screen.getByRole('tab', { name: '내 작업' }));
+
+    release();
+    await findToast(`「${SOURCE_NAME}」 ${action.failure}`);
+  });
+
+  it.each(ADMIN_ACTIONS)('떠났다 표로 돌아온 뒤 「$name」이 실패해도 이름을 알린다', async (action) => {
+    const { release } = await pressAdminAndHold(action, failure);
+    await openOtherJob();
+    await moveTo(WORKSPACE_PATH);
+    await screen.findByTestId('workspace-job-1');
+
+    release();
+    await findToast(`「${SOURCE_NAME}」 ${action.failure}`);
+  });
+
+  it.each(ADMIN_ACTIONS)('표에 머문 채 「$name」이 실패하면 지금 문구 그대로다', async (action) => {
+    const { release } = await pressAdminAndHold(action, failure);
+
+    release();
+    const toast = await findToast(REASON);
+
+    expect(toast).not.toHaveTextContent(SOURCE_NAME);
+  });
+});
+
+describe('지우는 중인 작업의 「워크스페이스 전체」 행 (WD-1918)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  /** 표 행의 「끄기」·「삭제」 버튼 */
+  const adminButtons = (jobName: string) => ['끄기', '삭제'].map((action) => rowButton(jobName, action));
+
+  /** 지우는 작업 1 행만 잠겨 있고, 응답을 풀어 실패하면 다시 눌리는지 본다 */
+  async function expectRowLockedUntilFailure(release: () => void) {
+    await screen.findByTestId('workspace-job-1');
+    for (const button of adminButtons(SOURCE_NAME)) expect(button).toBeDisabled();
+    for (const button of adminButtons('남의 작업')) expect(button).toBeEnabled();
+
+    release();
+
+    await waitFor(() => {
+      for (const button of adminButtons(SOURCE_NAME)) expect(button).toBeEnabled();
+    });
+  }
+
+  it('상세에서 지우는 중이면 그 행의 「끄기」·「삭제」만 잠기고, 실패하면 다시 눌린다', async () => {
+    const { release, ...remove } = holdRequest('delete', '/proactive/jobs/1', () => new HttpResponse(null, { status: 500 }));
+    const view = await openSource([remove.handler, workspaceList()], undefined, PROACTIVE_ADMIN);
+    await deleteAndWait(view, remove.calls);
+    await moveTo(WORKSPACE_PATH);
+
+    await expectRowLockedUntilFailure(release);
+  });
+
+  it('이 표에서 지우다가 떠났다 돌아와도 그 행만 잠겨 있고, 실패하면 다시 눌린다', async () => {
+    const deleteAction = ADMIN_ACTIONS.find(({ name }) => name === '삭제')!;
+    const { release } = await pressAdminAndHold(deleteAction, failure);
+    await openOtherJob();
+    await moveTo(WORKSPACE_PATH);
+
+    await expectRowLockedUntilFailure(release);
   });
 });

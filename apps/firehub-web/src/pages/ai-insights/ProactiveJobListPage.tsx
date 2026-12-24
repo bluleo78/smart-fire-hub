@@ -1,5 +1,5 @@
 import { Plus, Zap } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -22,7 +22,6 @@ import { hasVisibleRows, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
-import { useStillHere } from '@/hooks/useStillHere';
 import { isForbiddenError, isJobAlreadyRunning, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { isFocusDropped } from '@/lib/focus-lost';
 
@@ -31,6 +30,7 @@ import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbidde
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
 import { notifyJobAlreadyRunning, notifyJobFailure } from './job-action-toast';
 import { useOpenJobTab } from './job-tab-nav';
+import { useStillOnTab } from './useStillOnTab';
 
 /**
  * @param active 화면에 보이는가 — 탭에 숨겨 둔(마운트 유지) 동안 false. 5초 폴링을 끈다(WD-1401).
@@ -40,17 +40,8 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
   const navigate = useNavigate();
   // 토스트 버튼의 이동 — 화면을 떠난 뒤 눌려도 이탈 확인을 거치고 이력을 겹쳐 쌓지 않는다(WD-1799)
   const openJobTab = useOpenJobTab();
-  // 늦게 온 응답이 이 목록을 떠난 뒤인지 판정한다 (WD-1904).
-  // 「워크스페이스 전체」 탭으로 옮기면 주소의 경로도 그대로이고 이 목록도 마운트된 채라, 보이는 탭인지도 함께 본다.
-  const markMounted = useStillHere();
-  const activeRef = useRef(active);
-  useLayoutEffect(() => {
-    activeRef.current = active;
-  }, [active]);
-  const markHere = useCallback(() => {
-    const stillMounted = markMounted();
-    return () => stillMounted() && activeRef.current;
-  }, [markMounted]);
+  // 늦게 온 응답이 이 목록을 떠난 뒤인지 판정한다 (WD-1904) — 다른 탭에 가려진 것도 떠남이다
+  const markHere = useStillOnTab(active);
   const { data: jobsData, isLoading, isPending, isFetching, isError, error, errorUpdatedAt, isPaused, refetch } = useProactiveJobs({
     polling: active,
     // 실행 중 작업이 없어도 60초마다 다시 조회해 다른 세션의 생성·삭제를 반영한다(WD-1608) — 숨긴 탭(active=false)은 돌지 않는다
