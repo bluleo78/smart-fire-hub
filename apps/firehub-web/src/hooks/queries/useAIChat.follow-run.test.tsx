@@ -655,15 +655,18 @@ describe('이어 보는 중 새 질문 (WD-1876)', () => {
     expect(result.current.streamingMessage?.content).toBe('보이던 글');
   });
 
-  // WD-1842 가 답변 중의 전송을 막아, 올리는 사이 이어 보기는 도는 작업이 있는 대화를 열 때만 시작된다
+  // WD-1842 가 답변 중의 전송을 막고 WD-1843 이 올리는 중 대화를 연 전송을 버려, 올리는 사이 이어 보기는
+  // 연 대화의 첫 상태 조회가 일시 실패해 뒤에서 다시 묻는 때에만 시작된다
   it('파일을 올리는 사이 이어 보기가 시작되면 보내지 않는다', async () => {
     const { result } = setup();
+    vi.mocked(aiApi.getChatStatus).mockRejectedValueOnce(httpError(502));
+    await act(async () => { await result.current.loadSession('s2'); });
+    await tick();
     let finishUpload!: () => void;
     vi.mocked(uploadFiles).mockReturnValue(new Promise(resolve => { finishUpload = () => resolve([]); }));
     let sending!: Promise<boolean>;
     act(() => { sending = result.current.sendMessage('둘째 질문', attachment()); });
-    await act(async () => { await result.current.loadSession('s2'); });
-    await tick();
+    await tick(RUN_POLL_MS);
     expect(result.current.runFollow?.kind).toBe('resumed');
     let sent: boolean | undefined;
     await act(async () => {

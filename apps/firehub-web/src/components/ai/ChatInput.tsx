@@ -127,6 +127,8 @@ export function ChatInput({
   }, []);
 
   const addFiles = (newFiles: File[]) => {
+    // 올리는 중에는 받지 않는다 — 새 첨부가 있으면 보내지 못한 첨부를 돌려받지 못한다 (WD-1843)
+    if (isUploading) return;
     const valid: PendingFile[] = [];
     for (const file of newFiles) {
       const category = getCategory(file.type);
@@ -222,7 +224,7 @@ export function ChatInput({
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    setIsDragging(true);
+    setIsDragging(!isUploading);
   };
 
   const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
