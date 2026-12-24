@@ -126,6 +126,6 @@ export interface ReviewItem {
   decidedBy: number | null;
   decidedAt: string | null;
   createdAt: string;
-  /** 승인할 수 없는 사유(그래프 대상 없음·지식 모델 정의 삭제·이름 길이 초과). 판정 요청 시 pending 항목에만 붙는다. */
+  /** 승인할 수 없는 사유(그래프 대상 없음·지식 모델 정의 삭제·이름 길이 초과·병합으로 관계의 양 끝이 같아짐). 판정 요청 시 pending 항목에만 붙는다. */
   blockedReason?: string;
 }

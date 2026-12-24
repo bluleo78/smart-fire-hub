@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getSession, closeDriver } from './neo4j-client.js';
 import { setEntityProperty } from './property-mutation.js';
 import { GraphTargetMissingError } from './graph-mutation-guard.js';
+import { entityKey } from './resolver.js';
 
 // 테스트용 온톨로지 id — 모든 쓰기는 이 스코프 안에서만 일어나야 한다.
 const TEST_ONTOLOGY_ID = 9 as VerifiedOntologyId;
@@ -17,6 +18,9 @@ describe('setEntityProperty (integration)', () => {
   const KEY = 'test-int:피해액노드';
   // 남의 온톨로지 소속 노드. setEntityProperty 는 이 키를 "없는 키"로 취급해야 한다.
   const FOREIGN_KEY = 'test-int:남의피해액노드';
+  // 병합의 존치 노드와, 합쳐 없앤 이름의 key(노드는 없다). key 접두어가 타입 id 여야 병합 표에 잡힌다(WD-1913).
+  const KEPT_KEY = entityKey(900013, 'test-int존치화재');
+  const MERGED_KEY = entityKey(900013, 'test-int없앤화재');
   beforeAll(async () => {
     const s = getSession();
     try {
@@ -26,12 +30,14 @@ describe('setEntityProperty (integration)', () => {
         { k: KEY, t: 'Incident', n: '테스트화재', oid: neo4j.int(TEST_ONTOLOGY_ID) });
       await s.run('MERGE (n:Entity {key:$k}) SET n.type=$t, n.name=$n, n.ontologyId=$oid',
         { k: FOREIGN_KEY, t: 'Incident', n: '남의화재', oid: neo4j.int(OTHER_ONTOLOGY_ID) });
+      await s.run('MERGE (n:Entity {key:$k}) SET n.type=$t, n.name=$n, n.ontologyId=$oid, n.aliases=$a',
+        { k: KEPT_KEY, t: 'Incident', n: 'test-int존치화재', oid: neo4j.int(TEST_ONTOLOGY_ID), a: ['test-int없앤화재'] });
     } finally { await s.close(); }
   });
   afterAll(async () => {
     const s = getSession();
     try {
-      await s.run('MATCH (n:Entity) WHERE n.key IN [$k, $f] DETACH DELETE n', { k: KEY, f: FOREIGN_KEY });
+      await s.run('MATCH (n:Entity) WHERE n.key IN $keys DETACH DELETE n', { keys: [KEY, FOREIGN_KEY, KEPT_KEY] });
     } finally { await s.close(); }
     await closeDriver();
   });
@@ -62,6 +68,17 @@ describe('setEntityProperty (integration)', () => {
     try {
       const r = await s.run('MATCH (n:Entity {key:$k}) RETURN n.발생일 AS v', { k: KEY });
       expect(r.records[0].get('v')).toBe('2026-01-05');
+    } finally { await s.close(); }
+  });
+
+  it('합쳐 없앤 key 의 정정값은 존치 노드에 값과 correctedProperties 로 남는다(WD-1913)', async () => {
+    await setEntityProperty(TEST_ONTOLOGY_ID, MERGED_KEY, '피해액', 'number', '500');
+    const s = getSession();
+    try {
+      const r = await s.run(
+        'MATCH (n:Entity {key:$k}) RETURN n.피해액 AS v, n.correctedProperties AS c', { k: KEPT_KEY });
+      expect(r.records[0].get('v').toNumber?.() ?? r.records[0].get('v')).toBe(500);
+      expect(r.records[0].get('c')).toEqual(['피해액']);
     } finally { await s.close(); }
   });
 

@@ -45,6 +45,18 @@ export class OntologyConformanceError extends GraphMutationRejectedError {
 }
 
 /**
+ * 관계의 양 끝이 검수 병합으로 한 엔티티가 돼 적재할 뜻이 없어진 상태(WD-1913).
+ *
+ * <p>그대로 적재하면 자기 자신을 가리키는 간선이 생긴다. 다시 시도해도 같으므로 409 + 거부 안내로 돌린다.
+ */
+export class RelationCollapsedError extends GraphMutationRejectedError {
+  constructor() {
+    super('주어와 목적어가 검수에서 한 엔티티로 합쳐져 관계를 적재하지 않습니다. 거부로 정리해 주세요.');
+    this.name = 'RelationCollapsedError';
+  }
+}
+
+/**
  * 엔티티 이름 상한(`String.length`, 공백을 접은 저장 표기 기준). 정확히 이 길이까지는 적재한다.
  * firehub-api ReviewItemService.ENTITY_NAME_MAX 와 같은 값이어야 한다. 대상 확인 상한은 아래 MAX_CHECK_TARGET_LENGTH 로 따로 둔다.
  */

@@ -734,6 +734,8 @@ public class ReviewItemService {
    * ai-agent 판정 결과를 화면 이름 사유로 바꾼다 — 없는 것도, 허용되지 않는 관계 조합도 없으면 null. 노드 부재 사유(「먼저 승인하세요」 포함)가 조합
    * 사유보다 먼저다(WD-1797).
    *
+   * <p>노드가 다 있어도 관계의 두 끝이 검수 병합으로 한 노드가 됐으면 만들 수 없다 — 이 사유는 노드 부재 뒤, 조합 사유 앞이다(WD-1913).
+   *
    * <p>없는 노드가 모두 대기 중인 엔티티 항목이 만들 노드면 「그 엔티티 항목을 먼저 승인하세요」로 안내한다 — 엔티티를 승인하면 이 항목도 처리할 수 있다. 그런 항목이
    * 없는 노드가 하나라도 있으면 그 노드들만 「그래프에 없습니다」로 알린다(그 노드는 엔티티 승인으로도 생기지 않는다).
    *
@@ -776,6 +778,7 @@ public class ReviewItemService {
     // 다른 쪽 끝을 먼저 승인해도 이 항목은 처리되지 않으므로 다시 적재 안내가 「먼저 승인」보다 앞선다.
     if (!lost.isEmpty()) return WAITING_PREFIX + quoted(lost) + WAITING_EVIDENCE_LOST;
     if (waiting.isEmpty()) {
+      if (res.collapsedKeys()) return endsCollapsed(p);
       var triple = res.disallowedRelation();
       return triple != null
           ? relationTripleMissing(
@@ -783,6 +786,15 @@ public class ReviewItemService {
           : null;
     }
     return WAITING_PREFIX + quoted(waiting) + " 항목을 먼저 승인하세요";
+  }
+
+  /** 관계의 두 끝이 검수 병합으로 한 노드가 됐을 때의 사유(WD-1913) — 검수자가 알아보도록 등록 당시의 두 이름을 보여 준다. */
+  private static String endsCollapsed(JsonNode p) {
+    List<String> names =
+        List.of(
+            displayName(p.path("subjectName").asString(""), p.path("subjectKey").asString("")),
+            displayName(p.path("objectName").asString(""), p.path("objectKey").asString("")));
+    return quoted(names) + "이(가) 검수에서 한 엔티티로 합쳐져 관계를 만들 수 없습니다";
   }
 
   /** 없는 노드를 만들 대기 엔티티 항목의 상태 — 승인하면 생김, 근거가 사라져 승인할 수 없음, 그런 항목 없음. */

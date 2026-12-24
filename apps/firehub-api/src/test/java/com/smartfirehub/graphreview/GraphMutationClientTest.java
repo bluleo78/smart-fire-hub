@@ -208,6 +208,33 @@ class GraphMutationClientTest {
   }
 
   @Test
+  @DisplayName("collapsedKeys 는 true 면 true, 칸이 없으면(옛 ai-agent) false 로 읽는다(WD-1913)")
+  void checkTargets_collapsedKeysParsed() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/check-targets"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"results\":[{\"ref\":\"7\",\"missingKeys\":[],\"missingNames\":[],"
+                            + "\"missingTypes\":[],\"collapsedKeys\":true},"
+                            + "{\"ref\":\"8\",\"missingKeys\":[],\"missingNames\":[],"
+                            + "\"missingTypes\":[]}]}")));
+
+    var out =
+        client()
+            .checkTargets(
+                List.of(
+                    new GraphMutationClient.TargetCheckRequest(
+                        "7", 42L, List.of("1:a", "1:b"), List.of())));
+
+    assertThat(out)
+        .extracting(GraphMutationClient.TargetCheckResult::collapsedKeys)
+        .containsExactly(true, false);
+  }
+
+  @Test
   @DisplayName("409 code GRAPH_TARGET_MISSING 은 GraphTargetMissingException 으로 구분된다(WD-1695)")
   void addRelation_targetMissingCode_isDistinguished() {
     wireMock.stubFor(

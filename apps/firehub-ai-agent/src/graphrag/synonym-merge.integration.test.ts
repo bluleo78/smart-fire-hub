@@ -10,14 +10,14 @@ import neo4j from 'neo4j-driver';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
 import { getSession, bootstrapConstraints, closeDriver } from './neo4j-client.js';
-import { cleanupMarked, edgeCount, makeNode, nodeExists, nodeProps, waitUntilBlocked } from './__fixtures__/neo4j.js';
+import { cleanupMarked, edgeCount, makeNode, nodeExists, nodeProps, setAliases, waitUntilBlocked } from './__fixtures__/neo4j.js';
 import { mergeEntities } from './synonym-merge.js';
 import { loadTableGraph } from './loader.js';
-import { setEntityProperty } from './property-mutation.js';
+import { PropertyAlreadyCorrectedError, setEntityProperty } from './property-mutation.js';
 import { addEntity } from './entity-add.js';
 import { addRelation } from './relation-add.js';
 import { reconcileRelation } from './relation-reconcile.js';
-import { GraphTargetMissingError } from './graph-mutation-guard.js';
+import { GraphTargetMissingError, RelationCollapsedError } from './graph-mutation-guard.js';
 import { findStale, removeStale } from './table-cleanup.js';
 import { entityKey } from './resolver.js';
 import { pickCanonicalName } from './semantic-resolver.js';
@@ -56,11 +56,6 @@ describe('mergeEntities (실 Neo4j)', () => {
   });
 
   // WD-1668: 지워지는 쪽 표기(이름·aliases)가 keeper aliases 로 남는다. 기준선 테스트가 loser 삭제만 보므로 따로 둔다.
-  async function setAliases(key: string, aliases: string[]): Promise<void> {
-    const session = getSession();
-    try { await session.run('MATCH (n:Entity {key:$key}) SET n.aliases = $aliases', { key, aliases }); }
-    finally { await session.close(); }
-  }
   async function readAliases(key: string): Promise<string[] | null> {
     const session = getSession();
     try {
@@ -110,6 +105,43 @@ describe('mergeEntities (실 Neo4j)', () => {
     await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
 
     expect(await readAliases(longKey)).toBeNull();
+  });
+
+  it('병합 전에 등록된 관계·속성 검수를 승인하면 존치 노드에 근거와 정정값이 남는다 (WD-1913)', async () => {
+    const shortKey = await cause('ZZTEST_누전', OID);
+    const longKey = await cause('ZZTEST_분전반 누전', OID); // 존치
+    const incident = await makeNode(entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'ZZTEST_사건'), 'ZZTEST_사건', 'Incident', OID);
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+
+    await addRelation(CORE_ONTOLOGY, OID, incident, 'CAUSED_BY', shortKey, [7]);
+    await setEntityProperty(OID, shortKey, '설명', 'text', '고친 값');
+
+    expect(await nodeExists(shortKey)).toBe(false);
+    const edge = await run('MATCH (:Entity {key:$a})-[x:REL]->(:Entity {key:$b}) RETURN x.sourceChunkIds AS ids', { a: incident, b: longKey });
+    expect(edge.records.map((r) => r.get('ids').map(Number))).toEqual([[7]]);
+    expect((await nodeProps(longKey)).설명).toBe('고친 값');
+    expect((await nodeProps(longKey)).correctedProperties).toEqual(['설명']);
+  });
+
+  it('존치 노드에서 이미 정정한 속성은 합쳐 없앤 이름의 옛 검수로 덮어쓰지 않는다 (WD-1913)', async () => {
+    const shortKey = await cause('ZZTEST_누전', OID);
+    const longKey = await cause('ZZTEST_분전반 누전', OID);
+    await setEntityProperty(OID, longKey, '피해액', 'number', '500');
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+
+    await expect(setEntityProperty(OID, shortKey, '피해액', 'number', '100')).rejects.toThrow(PropertyAlreadyCorrectedError);
+    expect(Number((await nodeProps(longKey)).피해액)).toBe(500);
+    // 같은 값이면 바꿀 것이 없어 성공한다.
+    await expect(setEntityProperty(OID, shortKey, '피해액', 'number', '500')).resolves.toBeUndefined();
+  });
+
+  it('병합 전에 등록된 두 이름 사이의 관계를 승인하면 자기 관계를 만들지 않고 거절한다 (WD-1913)', async () => {
+    const shortKey = await cause('ZZTEST_누전', OID);
+    const longKey = await cause('ZZTEST_분전반 누전', OID);
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+
+    await expect(addRelation(CORE_ONTOLOGY, OID, shortKey, 'CAUSED_BY', longKey, [7])).rejects.toThrow(RelationCollapsedError);
+    expect(await edgeCount(longKey, longKey)).toBe(0);
   });
 
   it('이미 합쳐진 두 이름을 다시 병합하면 그래프를 바꾸지 않고 성공한다 (WD-1888)', async () => {

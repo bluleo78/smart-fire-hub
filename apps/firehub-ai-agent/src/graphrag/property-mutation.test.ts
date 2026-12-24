@@ -8,7 +8,7 @@ vi.mock('./neo4j-client.js', () => ({ getSession: () => ({
   run: runMock, executeWrite: (work: (tx: unknown) => unknown) => work({ run: runMock }), close: closeMock,
 }) }));
 
-import { coercePropertyValue, PropertyValueInvalidError, setEntityProperty } from './property-mutation.js';
+import { coercePropertyValue, PropertyAlreadyCorrectedError, PropertyValueInvalidError, setEntityProperty } from './property-mutation.js';
 import { GraphTargetMissingError } from './graph-mutation-guard.js';
 
 // 테스트용 온톨로지 id — 모든 쓰기는 이 스코프 안에서만 일어나야 한다.
@@ -19,20 +19,35 @@ function updatedCount(n: number) {
   return { records: [{ get: (k: string) => (k === 'updated' ? n : undefined) }] };
 }
 
+// 병합 기록(존치 노드의 aliases) 조회 결과 모킹. 인자가 없으면 병합이 없는 그래프다.
+function mergeRecords(...nodes: { key: string; name: string; aliases: string[] }[]) {
+  return { records: nodes.map((n) => ({ get: (k: string) => n[k as keyof typeof n] })) };
+}
+// 병합 기록 · 속성 SET 응답을 분기(호출 순서가 아니라 Cypher 내용 기준).
+// conflict: 존치 노드에 이미 다른 정정값이 있는 그래프.
+function mockGraph(updated = 1, redirectResult: unknown = mergeRecords(), conflict = false) {
+  runMock.mockImplementation(async (cypher: string) => {
+    if (cypher.includes('AS aliases')) return redirectResult;
+    if (cypher.includes('AS conflictKey')) return { records: conflict ? [{}] : [] };
+    return updatedCount(updated);
+  });
+}
+// SET 문장 호출(없으면 undefined).
+const setCall = () => runMock.mock.calls.find(([cypher]) => cypher.includes('SET n += $props'));
+
 describe('setEntityProperty', () => {
-  beforeEach(() => { runMock.mockReset(); runMock.mockResolvedValue(updatedCount(1)); });
+  beforeEach(() => { runMock.mockReset(); mockGraph(); });
 
   it('number 타입은 숫자로 강제해 SET한다', async () => {
     await setEntityProperty(TEST_ONTOLOGY_ID, '3:화재', '피해액', 'number', '30000000');
-    const [cypher, params] = runMock.mock.calls[0];
-    expect(cypher).toContain('SET n += $props');
+    const params = setCall()?.[1];
     expect(params.key).toBe('3:화재');
     expect(params.props['피해액']).toBe(30000000);
   });
 
   it('date 타입은 YYYY-MM-DD 문자열로 SET한다', async () => {
     await setEntityProperty(TEST_ONTOLOGY_ID, '3:화재', '발생일', 'date', '2026-01-15');
-    expect(runMock.mock.calls[0][1].props['발생일']).toBe('2026-01-15');
+    expect(setCall()?.[1].props['발생일']).toBe('2026-01-15');
   });
 
   it('date 타입에 형식을 벗어난 정정값이 오면 그래프를 건드리지 않고 거절한다(#311)', async () => {
@@ -52,15 +67,79 @@ describe('setEntityProperty', () => {
   });
 
   it('대상 노드가 없으면 GraphTargetMissingError를 던진다(#310 무음 유실 방지)', async () => {
-    runMock.mockResolvedValue(updatedCount(0));
+    mockGraph(0);
     await expect(setEntityProperty(TEST_ONTOLOGY_ID, '3:없는엔티티', '피해액', 'number', '100'))
       .rejects.toThrow(GraphTargetMissingError);
   });
 
   it('정정값이 기존 값과 같아 실제 write가 없어도 성공한다 — MATCH 성사 여부로 판정하기 때문', async () => {
     // SET이 같은 값을 써서 propertiesSet이 0이어도 count(n)은 1이다.
-    runMock.mockResolvedValue(updatedCount(1));
+    mockGraph(1);
     await expect(setEntityProperty(TEST_ONTOLOGY_ID, '3:화재', '피해액', 'number', '100')).resolves.toBeUndefined();
+  });
+
+  // ── 검수에서 합친 노드(WD-1913) — 병합 전에 등록된 항목은 옛 key 를 쥐고 있다. ──
+  const set = (key: string) => setEntityProperty(TEST_ONTOLOGY_ID, key, '피해액', 'number', '100');
+
+  it('합쳐 없앤 key 의 정정값은 존치 노드에 쓴다', async () => {
+    mockGraph(1, mergeRecords({ key: '3:화재', name: '화재', aliases: ['큰불'] }));
+
+    await set('3:큰불');
+
+    expect(setCall()?.[1].key).toBe('3:화재');
+  });
+
+  it('존치 노드에서 이미 다른 값으로 정정한 속성은 덮어쓰지 않고 거절한다', async () => {
+    mockGraph(1, mergeRecords({ key: '3:화재', name: '화재', aliases: ['큰불'] }), true);
+
+    await expect(set('3:큰불')).rejects.toThrow(PropertyAlreadyCorrectedError);
+    expect(setCall()).toBeUndefined();
+  });
+
+  it('합치지 않은 key 는 이미 정정한 속성도 다시 정정한다', async () => {
+    mockGraph(1, mergeRecords({ key: '3:화재', name: '화재', aliases: ['큰불'] }), true);
+
+    await set('3:화재');
+
+    expect(setCall()?.[1].key).toBe('3:화재');
+  });
+
+  it('병합이 이어졌으면 끝까지 따라간다', async () => {
+    // 큰불 → 화재 → 화재사고 순으로 합쳐진 상태.
+    mockGraph(1, mergeRecords(
+      { key: '3:화재', name: '화재', aliases: ['큰불'] },
+      { key: '3:화재사고', name: '화재사고', aliases: ['화재'] },
+    ));
+
+    await set('3:큰불');
+
+    expect(setCall()?.[1].key).toBe('3:화재사고');
+  });
+
+  it('병합 기록을 읽은 뒤 커밋된 병합이면 다시 읽어 존치 노드에 쓴다', async () => {
+    const merged = mergeRecords({ key: '3:화재', name: '화재', aliases: ['큰불'] });
+    let reads = 0;
+    runMock.mockImplementation(async (cypher: string, params: { key?: string }) => {
+      // 첫 조회 때는 병합이 아직 커밋 전이다.
+      if (cypher.includes('AS aliases')) return reads++ === 0 ? mergeRecords() : merged;
+      if (cypher.includes('AS conflictKey')) return { records: [] };
+      // 옛 노드는 그사이 지워졌다.
+      return updatedCount(params.key === '3:화재' ? 1 : 0);
+    });
+
+    await set('3:큰불');
+
+    const sets = runMock.mock.calls.filter(([cypher]) => cypher.includes('SET n += $props'));
+    expect(sets.map(([, params]) => params.key)).toEqual(['3:큰불', '3:화재']);
+  });
+
+  it('돌려도 없으면 GraphTargetMissingError 이고 문구에 입력 key 가 있다', async () => {
+    mockGraph(0, mergeRecords({ key: '3:화재', name: '화재', aliases: ['큰불'] }));
+
+    const err = await set('3:큰불').catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(GraphTargetMissingError);
+    expect((err as Error).message).toContain('key=3:큰불');
   });
 });
 

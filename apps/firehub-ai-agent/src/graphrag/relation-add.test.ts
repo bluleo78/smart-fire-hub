@@ -12,7 +12,7 @@ vi.mock('./neo4j-client.js', () => ({ getSession: () => ({
 }) }));
 
 import { addRelation } from './relation-add.js';
-import { GraphTargetMissingError, OntologyConformanceError } from './graph-mutation-guard.js';
+import { GraphTargetMissingError, OntologyConformanceError, RelationCollapsedError } from './graph-mutation-guard.js';
 import { CORE_ONTOLOGY } from './ontology.js';
 import { renamedOntology } from './__fixtures__/ontology.js';
 
@@ -24,11 +24,19 @@ function mergedCount(n: number) {
 function endpoints(subjectType: string | null, objectType: string | null) {
   return { records: [{ get: (k: string) => (k === 'subjectType' ? subjectType : objectType) }] };
 }
-// 끝점 조회 → 엣지 MERGE 순서로 응답을 분기(호출 순서가 아니라 Cypher 내용 기준이라 코드 변경에 견고).
-function mockGraph(endpointResult: unknown, mergeResult: unknown = mergedCount(1)) {
-  runMock.mockImplementation(async (cypher: string) =>
-    (cypher.includes('AS subjectType') ? endpointResult : mergeResult));
+// 병합 기록(존치 노드의 aliases) 조회 결과 모킹. 인자가 없으면 병합이 없는 그래프다.
+function mergeRecords(...nodes: { key: string; name: string; aliases: string[] }[]) {
+  return { records: nodes.map((n) => ({ get: (k: string) => n[k as keyof typeof n] })) };
 }
+// 병합 기록 · 끝점 조회 · 엣지 MERGE 응답을 분기(호출 순서가 아니라 Cypher 내용 기준이라 코드 변경에 견고).
+function mockGraph(endpointResult: unknown, mergeResult: unknown = mergedCount(1), redirectResult: unknown = mergeRecords()) {
+  runMock.mockImplementation(async (cypher: string) => {
+    if (cypher.includes('AS aliases')) return redirectResult;
+    return cypher.includes('AS subjectType') ? endpointResult : mergeResult;
+  });
+}
+// MERGE 문장에 바인딩된 파라미터(없으면 undefined).
+const mergeParams = () => runMock.mock.calls.find(([cypher]) => cypher.includes('MERGE'))?.[1];
 
 // CORE_ONTOLOGY 허용 트리플: Incident -CAUSED_BY-> Cause.
 const INCIDENT_KEY = '1:2026-001';
@@ -118,6 +126,97 @@ describe('addRelation', () => {
     const err = await addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, INCIDENT_KEY, 'CAUSED_BY', CAUSE_KEY, [18]).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(GraphTargetMissingError);
+  });
+
+  // ── 검수에서 합친 노드(WD-1913) — 병합 전에 등록된 항목은 옛 key 를 쥐고 있다. ──
+  const add = (subjectKey: string, objectKey: string) =>
+    addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, subjectKey, 'CAUSED_BY', objectKey, [18]);
+
+  it('합쳐 없앤 key 는 존치 key 로 돌려 적재한다', async () => {
+    mockGraph(endpoints('Incident', 'Cause'), mergedCount(1),
+      mergeRecords({ key: CAUSE_KEY, name: '누전', aliases: ['전기누전'] }));
+
+    await add(INCIDENT_KEY, '3:전기누전');
+
+    expect(mergeParams()?.subjectKey).toBe(INCIDENT_KEY);
+    expect(mergeParams()?.objectKey).toBe(CAUSE_KEY);
+  });
+
+  it('병합이 이어졌으면 끝까지 따라간다', async () => {
+    // 전기누전 → 누전 → 누설전류 순으로 합쳐진 상태.
+    mockGraph(endpoints('Incident', 'Cause'), mergedCount(1), mergeRecords(
+      { key: CAUSE_KEY, name: '누전', aliases: ['전기누전'] },
+      { key: '3:누설전류', name: '누설전류', aliases: ['누전'] },
+    ));
+
+    await add(INCIDENT_KEY, '3:전기누전');
+
+    expect(mergeParams()?.objectKey).toBe('3:누설전류');
+  });
+
+  it('병합으로 양 끝이 같아지면 RelationCollapsedError 이고 MERGE 하지 않는다', async () => {
+    mockGraph(endpoints('Cause', 'Cause'), mergedCount(1),
+      mergeRecords({ key: CAUSE_KEY, name: '누전', aliases: ['전기누전'] }));
+
+    await expect(add('3:전기누전', CAUSE_KEY)).rejects.toThrow(RelationCollapsedError);
+    expect(mergeParams()).toBeUndefined();
+  });
+
+  it('원래부터 양 끝이 같은 관계는 RelationCollapsedError 가 아니다', async () => {
+    // 타입 스탬프 없는 끝점이라 트리플 대조 없이 적재까지 간다.
+    mockGraph(endpoints(null, null), mergedCount(1),
+      mergeRecords({ key: CAUSE_KEY, name: '누전', aliases: ['전기누전'] }));
+
+    await add('3:전기누전', '3:전기누전');
+
+    expect(mergeParams()?.subjectKey).toBe(CAUSE_KEY);
+    expect(mergeParams()?.objectKey).toBe(CAUSE_KEY);
+  });
+
+  it('병합 기록을 읽은 뒤 커밋된 병합이면 다시 읽어 존치 노드에 적재한다', async () => {
+    const merged = mergeRecords({ key: CAUSE_KEY, name: '누전', aliases: ['전기누전'] });
+    let reads = 0;
+    runMock.mockImplementation(async (cypher: string, params: { objectKey?: string }) => {
+      // 첫 조회 때는 병합이 아직 커밋 전이다.
+      if (cypher.includes('AS aliases')) return reads++ === 0 ? mergeRecords() : merged;
+      // 옛 노드는 그사이 지워졌다.
+      if (cypher.includes('AS subjectType')) {
+        return params.objectKey === CAUSE_KEY ? endpoints('Incident', 'Cause') : { records: [] };
+      }
+      return mergedCount(1);
+    });
+
+    await add(INCIDENT_KEY, '3:전기누전');
+
+    expect(mergeParams()?.objectKey).toBe(CAUSE_KEY);
+  });
+
+  it('끝점을 읽은 뒤 병합이 노드를 지워 MERGE 가 0건이어도 다시 읽어 존치 노드에 적재한다', async () => {
+    const merged = mergeRecords({ key: CAUSE_KEY, name: '누전', aliases: ['전기누전'] });
+    let reads = 0;
+    runMock.mockImplementation(async (cypher: string, params: { objectKey?: string }) => {
+      if (cypher.includes('AS aliases')) return reads++ === 0 ? mergeRecords() : merged;
+      // 끝점 조회 때까지는 옛 노드가 있다.
+      if (cypher.includes('AS subjectType')) return endpoints('Incident', 'Cause');
+      return mergedCount(params.objectKey === CAUSE_KEY ? 1 : 0);
+    });
+
+    await add(INCIDENT_KEY, '3:전기누전');
+
+    const targets = runMock.mock.calls.filter(([cypher]) => cypher.includes('MERGE')).map(([, p]) => p.objectKey);
+    expect(targets).toEqual(['3:전기누전', CAUSE_KEY]);
+  });
+
+  it('양 끝이 각각 다른 노드로 합쳐졌으면 두 존치 노드를 잇는다', async () => {
+    mockGraph(endpoints('Incident', 'Cause'), mergedCount(1), mergeRecords(
+      { key: INCIDENT_KEY, name: '2026-001', aliases: ['1호 화재'] },
+      { key: CAUSE_KEY, name: '누전', aliases: ['전기누전'] },
+    ));
+
+    await add('1:1호 화재', '3:전기누전');
+
+    expect(mergeParams()?.subjectKey).toBe(INCIDENT_KEY);
+    expect(mergeParams()?.objectKey).toBe(CAUSE_KEY);
   });
 
   // ── 온톨로지 스키마 준수(#319) ──
