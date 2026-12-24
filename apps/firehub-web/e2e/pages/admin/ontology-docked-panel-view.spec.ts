@@ -159,6 +159,16 @@ const nudgeView = (page: Page) =>
     cy.panBy({ x: -20, y: 10 });
   });
 
+/**
+ * 캔버스의 타입을 누른 것과 같게 고른다(여럿이면 이어서). 목록에 초점을 주면 스크롤이 나 cytoscape 가 250ms 동안 휠을 무시하므로 쓰지 않는다.
+ */
+const tapType = (page: Page, ...types: string[]) =>
+  page.evaluate((labels) => {
+    const cy = (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } })
+      .__ontologySchemaCy;
+    for (const label of labels) cy.nodes(`[label = "${label}"]`).emit('tap');
+  }, types);
+
 test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌다 (WD-1829)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
@@ -413,14 +423,6 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
     expectSameView(await view(page), stopped);
     await page.mouse.up();
   });
-
-  /** 캔버스의 타입을 누른 것과 같게 고른다. 목록에 초점을 주면 스크롤이 나 cytoscape 가 250ms 동안 휠을 무시하므로 쓰지 않는다. */
-  const tapType = (page: Page, type: string) =>
-    page.evaluate((label) => {
-      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
-        .nodes(`[label = "${label}"]`)
-        .emit('tap');
-    }, type);
 
   /** 상세를 연 채 화면 밖의 오른쪽 끝 타입을 골라, 그쪽으로 옮기는 이동이 막 시작된 때까지 기다린다. 마우스는 빈 곳에 둔다. */
   async function startReveal(page: Page) {
@@ -712,5 +714,237 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
     await settle(page);
     expectSameView(await view(page), before);
     await expectInside(page);
+  });
+});
+
+test.describe('지식 모델 — 좁은 본문의 수정 모드 (WD-1869)', { tag: '@layout' }, () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+  });
+
+  /**
+   * 본문 800px(창 1088px)에서 수정 모드에 들어간다. 이 대역(640~856px)에서는 목록이 접기 막대로 줄고,
+   * 펼치거나 고르면 캔버스 영역 폭이 바뀐다 — 본문 폭이 정말 그 대역인지 재어 본다.
+   */
+  async function openNarrowEditing(page: Page) {
+    await openModel(page, 1088, 800);
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    await expect(page.getByRole('button', { name: '목록 펼치기' })).toBeVisible();
+    await settle(page);
+    const body = await page.evaluate(
+      () => document.querySelector('[class~="@container/kg-body"]')!.getBoundingClientRect().width,
+    );
+    expect(body).toBeGreaterThanOrEqual(640);
+    expect(body).toBeLessThan(856);
+  }
+
+  test('확대해 둔 화면은 펼친 목록에서 타입을 골라도 배율을 지킨다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+    await nudgeView(page);
+    const own = await view(page);
+
+    // 고르면 목록이 접히고 편집 패널이 붙는다 — 캔버스 영역 폭은 바뀌지만 창은 그대로다
+    await page.getByTestId(`outline-entity-${idOf(RIGHTMOST)}`).click();
+    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await settle(page);
+    expect((await view(page)).zoom).toBeCloseTo(own.zoom, 6);
+    await expectInside(page, RIGHTMOST);
+  });
+
+  test('확대해 둔 화면도 창 폭을 바꾸면 다시 맞춘다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    await nudgeView(page);
+    const own = await view(page);
+
+    await page.setViewportSize({ width: 1040, height: 800 });
+    await settle(page);
+    expect((await view(page)).zoom).not.toBeCloseTo(own.zoom, 6);
+    await expectInside(page);
+  });
+
+  /** 노드 중심의 화면(뷰포트) 좌표 */
+  const nodeCenter = (page: Page, type: string) =>
+    page.evaluate((label) => {
+      const cy = (window as unknown as {
+        __ontologySchemaCy: {
+          container(): HTMLElement;
+          nodes(sel: string): { renderedPosition(): { x: number; y: number } };
+        };
+      }).__ontologySchemaCy;
+      const rect = cy.container().getBoundingClientRect();
+      const pos = cy.nodes(`[label = "${label}"]`).renderedPosition();
+      return { x: rect.left + pos.x, y: rect.top + pos.y };
+    }, type);
+
+  /** 편집 패널의 타입 이름 칸 */
+  const inspectorName = (page: Page, type: string) => page.locator(`#entity-type-${idOf(type)}`);
+
+  for (const type of [LEFTMOST, RIGHTMOST]) {
+    test(`처음 고르는 타입(${type})을 두 번 누르면 이름 입력이 그 타입 위에 뜬다`, async ({ authenticatedPage: page }) => {
+      await openNarrowEditing(page);
+      const at = await nodeCenter(page, type);
+      await page.mouse.click(at.x, at.y);
+      await page.waitForTimeout(200);
+      await page.mouse.click(at.x, at.y);
+
+      const input = page.getByTestId('canvas-rename-input');
+      await expect(input).toBeVisible();
+      await expect(input).toHaveValue(type);
+      await expect(page.getByTestId('canvas-create-input')).toHaveCount(0);
+      // 입력 상자 중심과 노드 중심의 거리 — 입력하는 동안 타입에서 떨어지지 않아야 한다
+      const gap = async () => {
+        const box = (await input.boundingBox())!;
+        const node = await nodeCenter(page, type);
+        return Math.hypot(box.x + box.width / 2 - node.x, box.y + box.height / 2 - node.y);
+      };
+      const first = await gap();
+      await page.waitForTimeout(500);
+      expect(Math.abs((await gap()) - first)).toBeLessThanOrEqual(1);
+
+      // 입력을 닫으면 미뤄 둔 선택이 이어진다
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('model-inspector')).toBeVisible();
+      await expect(inspectorName(page, type)).toHaveValue(type);
+      await expectInside(page, type);
+    });
+  }
+
+  test('한 번 누르면 잠시 뒤 편집 패널이 붙고 그 타입이 보인다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    const at = await nodeCenter(page, RIGHTMOST);
+    await page.mouse.click(at.x, at.y);
+    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(inspectorName(page, RIGHTMOST)).toHaveValue(RIGHTMOST);
+    await expectInside(page, RIGHTMOST);
+  });
+
+  test('늦추는 사이 다른 타입을 고르면 그것만 선택된다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    // 마우스로 이어 누르지 않고 캔버스 누름을 직접 낸다 — cytoscape 는 자리가 달라도 250ms 안의 두 번째 누름을 두 번 누르기로 본다.
+    await tapType(page, LEFTMOST, RIGHTMOST);
+    await page.waitForTimeout(600);
+    await expect(inspectorName(page, RIGHTMOST)).toHaveValue(RIGHTMOST);
+    await expect(inspectorName(page, LEFTMOST)).toHaveCount(0);
+  });
+
+  // 아래 두 시험의 두 번째 조작은 DOM click 으로 바로 보낸다 — Playwright 의 조작 가능 확인이 늦추는 시간(300ms)을 넘기지 않게.
+  test('늦추는 사이 목록에서 고른 타입을 덮지 않는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+    const left = await nodeCenter(page, LEFTMOST);
+    await page.mouse.click(left.x, left.y);
+    await page.getByTestId(`outline-entity-${idOf(RIGHTMOST)}`).evaluate((el) => (el as HTMLElement).click());
+    await page.waitForTimeout(600);
+    await expect(inspectorName(page, RIGHTMOST)).toHaveValue(RIGHTMOST);
+    await expect(inspectorName(page, LEFTMOST)).toHaveCount(0);
+  });
+
+  test('늦추는 사이 수정 모드를 끄면 선택하지 않는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    const toggle = page.getByRole('button', { name: '수정 모드' });
+    const left = await nodeCenter(page, LEFTMOST);
+    await page.mouse.click(left.x, left.y);
+    await toggle.evaluate((el) => (el as HTMLElement).click());
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId('model-inspector')).toHaveCount(0);
+    // 알리지 못한 누름의 선택 표시도 남지 않는다
+    expect(await evalCy<number>(page, (cy) => cy.$(':selected').length)).toBe(0);
+
+    await toggle.click();
+    await expect(page.getByRole('button', { name: '목록 펼치기' })).toBeVisible();
+    await page.waitForTimeout(600);
+    // 좁은 본문에서는 고른 것이 없으면 편집 패널이 DOM 에만 있고 보이지 않는다
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
+  });
+
+  test('늦추는 사이 관계를 고르면 타입을 고르지 않는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    await page.evaluate((label) => {
+      const cy = (window as unknown as {
+        __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void }; edges(sel: string): { first(): { emit(e: string): void } } };
+      }).__ontologySchemaCy;
+      cy.nodes(`[label = "${label}"]`).emit('tap');
+      cy.edges('[relationId]').first().emit('tap');
+    }, LEFTMOST);
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(inspectorName(page, LEFTMOST)).toHaveCount(0);
+  });
+
+  test('알릴 때 캔버스를 누르고 있으면 손을 뗀 뒤에 선택한다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    // 누름은 직접 내고, 마우스로는 빈 자리를 누르고 있는다 — 마우스로 두 번 누르면 두 번 누르기가 된다.
+    const canvas = (await page.getByTestId('schema-graph').boundingBox())!;
+    await page.mouse.move(canvas.x + 5, canvas.y + 5);
+    await page.mouse.down();
+    await tapType(page, LEFTMOST);
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
+    await page.mouse.up();
+    await expect(inspectorName(page, LEFTMOST)).toHaveValue(LEFTMOST);
+  });
+
+  test('이름 입력을 두고 「타입 추가」를 누르면 늦은 선택이 폼을 닫지 않는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+    const at = await nodeCenter(page, LEFTMOST);
+    await page.mouse.dblclick(at.x, at.y);
+    await expect(page.getByTestId('canvas-rename-input')).toBeVisible();
+
+    await page.getByRole('button', { name: '타입 추가' }).first().click();
+    await expect(page.getByTestId('canvas-rename-input')).toHaveCount(0);
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await expect(inspectorName(page, LEFTMOST)).toHaveCount(0);
+  });
+
+  test('이름 입력을 두고 「목록 펼치기」를 누르면 목록이 도로 접히지 않는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    const at = await nodeCenter(page, LEFTMOST);
+    await page.mouse.dblclick(at.x, at.y);
+    await expect(page.getByTestId('canvas-rename-input')).toBeVisible();
+
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`)).toBeVisible();
+    // 버린 누름의 선택 표시도 남지 않는다
+    expect(await evalCy<number>(page, (cy) => cy.$(':selected').length)).toBe(0);
+  });
+
+  test('누르고 곧바로 Delete 를 누르면 방금 누른 타입을 지울지 묻는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    // 먼저 다른 타입을 고르고 목록을 펼친다 — 고른 것이 있어도 편집 패널이 숨어 선택을 늦추는 상태다.
+    const right = await nodeCenter(page, RIGHTMOST);
+    await page.mouse.click(right.x, right.y);
+    await expect(inspectorName(page, RIGHTMOST)).toBeVisible();
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+
+    const left = await nodeCenter(page, LEFTMOST);
+    await page.mouse.click(left.x, left.y);
+    await page.keyboard.press('Delete');
+    await expect(page.getByRole('alertdialog')).toContainText(LEFTMOST);
+  });
+
+  test('버린 누름의 표시는 지우고 고른 타입의 표시를 되돌린다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    const right = await nodeCenter(page, RIGHTMOST);
+    await page.mouse.click(right.x, right.y);
+    await expect(inspectorName(page, RIGHTMOST)).toBeVisible();
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+
+    // 다른 타입의 이름 입력을 두고 목록을 접는다 — 고른 타입은 그대로다
+    const left = await nodeCenter(page, LEFTMOST);
+    await page.mouse.dblclick(left.x, left.y);
+    await expect(page.getByTestId('canvas-rename-input')).toBeVisible();
+    await page.getByRole('button', { name: '목록 접기' }).click();
+    await page.waitForTimeout(600);
+    await expect(inspectorName(page, RIGHTMOST)).toHaveValue(RIGHTMOST);
+    expect(await evalCy<string>(page, (cy) => cy.$(':selected').data('label'))).toBe(RIGHTMOST);
   });
 });

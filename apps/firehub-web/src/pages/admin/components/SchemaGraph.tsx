@@ -104,6 +104,8 @@ interface Props {
   // WD-1722: 지금 보여 주는 온톨로지 식별자 — 바뀌면 «처음 채우기»로 다시 센다(큰 온톨로지로 전환할 때도 점진 채우기를 쓰도록).
   // 같은 온톨로지의 편집·재조회로 요소만 바뀌는 경우는 이 값이 그대로라 깜박임 없는 한 작업 경로를 유지한다. 생략하면 전환을 구분하지 않는다.
   ontologyId?: number | null;
+  /** 목록 펼침·만들기 폼처럼 선택 말고 옆 패널을 바꾸는 상태의 이름 — 바뀌면 아직 알리지 않은 캔버스 선택을 버린다(WD-1869). */
+  panelIntent?: string;
   // 읽기 모드에서 상세 패널이 열려 있는 타입 이름 — 타입 목록의 그 항목을 펼침으로 알린다. null 이면 모두 접힘(WD-1806).
   detailType?: string | null;
   // 상세 패널 요소의 id — 펼침 항목의 aria-controls 가 이 패널을 가리킨다(WD-1806).
@@ -162,7 +164,7 @@ function asFilling<T extends object>(defs: T[]) {
 
 /** 그래프 화면 — 배율과 위치(WD-1781). */
 type GraphView = { zoom: number; pan: cytoscape.Position };
-/** 수정 모드에서 고른 타입을 옮기거나, 손을 뗀 뒤 못 한 이동을 마저 하기까지 늦추는 시간 — cytoscape 의 두 번 누르기 간격(250ms)보다 길어야 한다(WD-1829). */
+/** 수정 모드에서 고른 타입을 옮기거나, 손을 뗀 뒤 못 한 이동을 마저 하거나, 옆 패널이 없을 때 누른 타입의 선택을 알리기(WD-1869)까지 늦추는 시간 — cytoscape 의 두 번 누르기 간격(250ms)보다 길어야 한다(WD-1829). */
 const REVEAL_SELECTED_DELAY_MS = 300;
 /** 지금 화면을 떠 둔다. cy.pan() 은 내부 객체를 그대로 돌려줘 뒤의 이동이 값을 바꾸므로 복사한다. */
 const snapshotView = (cy: cytoscape.Core): GraphView => ({ zoom: cy.zoom(), pan: { ...cy.pan() } });
@@ -193,11 +195,17 @@ function restorePositions(cy: cytoscape.Core, positions: Map<string, cytoscape.P
 }
 
 /** 화면을 맞춘 때의 크기 — 뒤의 크기 변화가 옆 패널 때문인지 창 때문인지 가리는 기준(WD-1829). */
-type CanvasSize = { canvasW: number; canvasH: number; areaW: number; areaH: number };
-/** 캔버스 크기는 cytoscape 가 아는 값(resize 전까지 옛 값), 영역 크기는 지금 DOM 의 캔버스 영역 값이다. */
+type CanvasSize = { canvasW: number; canvasH: number; bodyW: number; bodyH: number };
+/**
+ * 캔버스 크기는 cytoscape 가 아는 값(resize 전까지 옛 값), 본문 크기는 지금 DOM 의 지식 모델 본문(목록+캔버스+패널) 값이다.
+ * 캔버스 영역이 아니라 본문을 재는 까닭(WD-1869): 좁은 본문에서 목록이 접히거나 편집 패널이 붙는 것은 본문 안의 일이라
+ * 사용자가 확대해 둔 화면을 지켜야 하고, 본문 크기를 바꾸는 것은 창·AI 패널·사이드바뿐이다.
+ * 캔버스가 숨어 있으면 본문이 보여도 0 으로 적는다 — 숨은 동안의 맞춤은 시트·패널을 재지 못해, 돌아오면 다시 맞춰야 한다.
+ */
 function readCanvasSize(cy: cytoscape.Core): CanvasSize {
-  const area = cy.container()?.closest('[class~="group/kg-canvas"]')?.getBoundingClientRect();
-  return { canvasW: cy.width(), canvasH: cy.height(), areaW: area?.width ?? 0, areaH: area?.height ?? 0 };
+  const container = cy.container();
+  const body = container?.clientWidth ? container.closest('[class~="@container/kg-body"]')?.getBoundingClientRect() : undefined;
+  return { canvasW: cy.width(), canvasH: cy.height(), bodyW: body?.width ?? 0, bodyH: body?.height ?? 0 };
 }
 /**
  * 컨테이너 크기가 아직 cytoscape 에 반영되지 않았거나 캔버스가 숨겨졌는가 — 그때의 화면 조정은 크기 반영 뒤로 맡긴다.
@@ -310,6 +318,7 @@ export default function SchemaGraph({
   typeSearch = '',
   relationSearch = '',
   ontologyId,
+  panelIntent,
   detailType,
   detailPanelId,
 }: Props) {
@@ -446,7 +455,8 @@ export default function SchemaGraph({
     },
     [refitToView, untouchedView],
   );
-  // 캔버스 크기가 cytoscape 에 반영된 뒤의 처리(WD-1829) — 폭만 바뀌었으면 옆 패널이 붙거나 떨어진 것, 그 밖은 창·주변 배치가 바뀐 것이다.
+  // 캔버스 크기가 cytoscape 에 반영된 뒤의 처리(WD-1829) — 본문 크기와 캔버스 높이가 그대로면(sameAround) 본문 안에서 옆 패널이 붙거나
+  // 떨어지고 목록이 접히거나 펼쳐진 것(WD-1869), 그 밖은 창·주변 배치가 바뀐 것이다.
   // userViewAtResize 는 첫 크기 알림 때의 사용자 화면(없었으면 null) — 그 뒤의 조작을 늦은 맞춤이 덮지 않게 견준다(WD-1851).
   const handleResized = useCallback(
     (cy: cytoscape.Core, userViewAtResize: GraphView | null) => {
@@ -454,7 +464,7 @@ export default function SchemaGraph({
       if (size.canvasW === 0) return; // 숨겨진 동안은 화면도 기록도 건드리지 않는다
       const last = fittedSizeRef.current;
       const sameAround =
-        last !== null && last.areaW === size.areaW && last.areaH === size.areaH && last.canvasH === size.canvasH;
+        last !== null && last.bodyW === size.bodyW && last.bodyH === size.bodyH && last.canvasH === size.canvasH;
       const hasPanel = dockedPanelWidth(cy.container()) > 0 || sheetCoveredHeight(cy.container()) > 0;
       const owedView = revealOwedRef.current;
       revealOwedRef.current = null;
@@ -581,8 +591,35 @@ export default function SchemaGraph({
     pendingRenameRef.current = pendingRename;
     pendingCreateRef.current = pendingCreate;
   }, [pendingConnection, pendingRename, pendingCreate]);
-  const hasAnyPendingInput = () =>
-    pendingConnectionRef.current != null || pendingRenameRef.current != null || pendingCreateRef.current != null;
+  const hasAnyPendingInput = useCallback(
+    () => pendingConnectionRef.current != null || pendingRenameRef.current != null || pendingCreateRef.current != null,
+    [],
+  );
+
+  // 옆에 패널이 없을 때 캔버스에서 누른 타입 — 아직 선택을 알리지 않은 id 와 그 예약(WD-1869). 바로 알리면 패널이 붙어
+  // 배치가 바뀌어 두 번 누르기의 두 번째 누름이 타입을 비낀다.
+  const waitingSelectRef = useRef<number | null>(null);
+  const selectTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const dropWaitingSelect = useCallback(() => {
+    clearTimeout(selectTimerRef.current);
+    waitingSelectRef.current = null;
+  }, []);
+  // 두 번 누르기 간격 뒤에 알린다(WD-1869). 그때 인라인 입력이 열려 있거나 캔버스를 누르고 있으면 들고만 있고,
+  // 입력이 닫히거나(hasInlineInput effect) 손을 뗄 때(releasePress) 다시 예약한다.
+  const scheduleSelect = useCallback(() => {
+    clearTimeout(selectTimerRef.current);
+    if (waitingSelectRef.current == null) return;
+    selectTimerRef.current = setTimeout(() => {
+      const id = waitingSelectRef.current;
+      const cy = cyRef.current;
+      if (id == null || !cy) return;
+      if (hasAnyPendingInput() || pressViewRef.current) return;
+      waitingSelectRef.current = null;
+      // 그사이 캔버스가 다른 온톨로지의 옛 그래프가 됐거나 타입이 사라졌으면 버린다.
+      if (!editingRef.current || staleCanvasRef.current || cy.nodes(`[entityId = ${id}]`).empty()) return;
+      onSelectEntityRef.current?.(id);
+    }, REVEAL_SELECTED_DELAY_MS);
+  }, [hasAnyPendingInput]);
 
   // 늦추거나 못 한 이동을 마저 한다(WD-1829). 그사이 사용자가 끌거나 확대했으면(또는 다른 맞춤이 돌았으면) 그 화면을 지킨다.
   // 아직 누르고 있으면 뗄 때, 이름 입력이 떠 있으면 닫힐 때 다시 본다 — 입력은 옮기기 전 자리에 떠 있어 움직이면 타입에서 떨어진다.
@@ -812,6 +849,8 @@ export default function SchemaGraph({
       if (touches.some((touch) => container.contains(touch.target as Node))) return;
       pressViewRef.current = null;
       scheduleResume();
+      // 누르고 있어 미룬 선택 알림을 다시 예약한다(WD-1869).
+      scheduleSelect();
     };
     cy.on('tapend', (evt) => releasePress(evt.originalEvent));
     // 터치가 취소되거나 두 손가락을 함께 떼면 cytoscape 가 tapend 를 내지 않아 누름 표시가 남는다 — window 에서도 푼다.
@@ -830,7 +869,16 @@ export default function SchemaGraph({
       if (hasAnyPendingInput() || staleCanvasRef.current) return;
       if (editingRef.current) {
         const entityId = evt.target.data('entityId') as number | undefined;
-        if (entityId != null) onSelectEntityRef.current?.(entityId);
+        if (entityId == null) return;
+        // 옆에 패널이 붙어 있으면 눌러도 배치가 그대로라 바로 알린다. 없으면 두 번 누르기 간격만큼 늦추고,
+        // 그사이 다시 누르면 마지막 타입만 남긴다(WD-1869). 눌린 표시(:selected)는 cytoscape 가 바로 그린다.
+        if (dockedPanelWidth(cy.container()) > 0) {
+          dropWaitingSelect();
+          onSelectEntityRef.current?.(entityId);
+        } else {
+          waitingSelectRef.current = entityId;
+          scheduleSelect();
+        }
         return;
       }
       // 드릴다운 소비자(OntologyPage.drillDown)는 타입 "이름"을 기대한다 — id() 대신 data('label')을
@@ -841,7 +889,9 @@ export default function SchemaGraph({
     cy.on('tap', 'edge', (evt) => {
       if (!editingRef.current || staleCanvasRef.current) return;
       const relationId = evt.target.data('relationId') as number | undefined;
-      if (relationId != null) onSelectRelationRef.current?.(relationId);
+      if (relationId == null) return;
+      dropWaitingSelect(); // 관계를 골랐으면 늦춘 타입 선택은 버린다(WD-1869)
+      onSelectRelationRef.current?.(relationId);
     });
 
     // 노드 더블클릭 → 리네임 인라인 입력(S3 Task 3). 이벤트 이름은 추측이 아니라 cytoscape 소스
@@ -851,7 +901,7 @@ export default function SchemaGraph({
     // 클릭이 cy.multiClickDebounceTime()(기본 250ms) 안에 들어오면 그 뒤에 'dbltap'을 추가로 쏜다 —
     // 즉 단일 tap 선택과 dbltap 리네임은 같은 제스처 안에서 서로 다른 시점에 발생해 충돌하지 않는다
     // (첫 tap이 이미 선택을 끝낸 뒤 dbltap이 리네임 입력을 연다 — 부수효과로 선택도 함께 이뤄질 뿐
-    // 막을 이유가 없다).
+    // 막을 이유가 없다). 옆 패널이 없으면 선택 알림은 늦춰져 있다가 이 입력이 닫힌 뒤에 나간다(WD-1869).
     cy.on('dbltap', 'node', (evt) => {
       if (!editingRef.current || staleCanvasRef.current) return;
       if (hasAnyPendingInput()) return;
@@ -1035,7 +1085,7 @@ export default function SchemaGraph({
       cyRef.current = null;
     };
     // 생성은 1회만 — 요소/스타일은 별도 effect에서 갱신한다. 의존하는 함수들은 모두 참조가 바뀌지 않는다.
-  }, [handleResized, layoutForView, readUserView, refitToView, resumeSkipped, untouchedView]);
+  }, [dropWaitingSelect, handleResized, hasAnyPendingInput, layoutForView, readUserView, refitToView, resumeSkipped, scheduleSelect, untouchedView]);
 
   // Delete 키 삭제(S3 Task 4) — 캔버스는 aria-hidden canvas라 포커스 대상이 아니므로(cytoscape
   // tap으로 노드/엣지를 "선택"할 뿐 실제 DOM 포커스는 옮기지 않는다) 키 리스너를 document에 건다.
@@ -1088,7 +1138,14 @@ export default function SchemaGraph({
       // 포커스가 있으면 무시한다.
       const appRoot = document.getElementById('root');
       if (active && active !== document.body && appRoot && !appRoot.contains(active)) return;
-      const sel = selectedRef.current;
+      // 방금 누른 타입의 선택 알림을 늦추는 중이면 눌린 표시가 있는 그 타입이 대상이다 — 옛 선택을 지우지 않게 먼저 알린다(WD-1869).
+      let sel = selectedRef.current;
+      const waitingId = waitingSelectRef.current;
+      if (waitingId != null) {
+        dropWaitingSelect();
+        onSelectEntityRef.current?.(waitingId);
+        sel = { kind: 'entity', id: waitingId };
+      }
       if (!sel) return;
       // Backspace의 브라우저 기본 동작(뒤로 가기 등)이 여기까지 도달한 경우에만 막는다 — 위 가드를
       // 하나라도 못 넘기면 이 preventDefault 자체가 실행되지 않으므로 인스펙터 입력의 정상적인
@@ -1104,7 +1161,7 @@ export default function SchemaGraph({
     // 스코프 함수지만 그 내부도 ref만 읽는다)뿐이라 exhaustive-deps가 별도 경고를 내지 않는다 —
     // 다른 컴포넌트 스코프의 state/prop을 직접 참조하는 코드를 이 핸들러에 추가하면 그 값은
     // mount 시점 클로저에 고정되어(stale) 이 근거가 더 이상 성립하지 않는다.
-  }, []);
+  }, [dropWaitingSelect, hasAnyPendingInput]);
 
   // 최신 isTypeActive 를 ref 로 읽는다 — 요소 effect 가 필터 변화에 다시 돌지 않게 deps 에서 뺀다(WD-1281).
   const isTypeActiveRef = useRef(isTypeActive);
@@ -1366,6 +1423,26 @@ export default function SchemaGraph({
     }, REVEAL_SELECTED_DELAY_MS);
     return () => clearTimeout(timer);
   }, [editing, selected, hasInlineInput, resumeSkipped, untouchedView]);
+
+  // 늦춘 선택 알림(WD-1869)은 인라인 입력이 닫히면 다시 예약한다.
+  useEffect(() => {
+    if (!hasInlineInput) scheduleSelect();
+  }, [hasInlineInput, scheduleSelect]);
+  // 늦춘 선택을 버리고, 알리지 못한 누름의 눌린 표시를 지운다(WD-1869). shown 은 대신 표시할 선택이다.
+  const discardWaitingSelect = useCallback(
+    (shown: SchemaGraphSelection | null | undefined) => {
+      if (waitingSelectRef.current == null) return;
+      dropWaitingSelect();
+      if (cyRef.current) applySelection(cyRef.current, shown);
+    },
+    [dropWaitingSelect],
+  );
+  // 다른 길(목록·관계)로 선택이 바뀌거나, 수정 모드가 꺼지거나, 온톨로지가 바뀌거나, 언마운트되면 버린다(WD-1869).
+  // 아래 autounselectify 가 켜지기 전에 도는 cleanup 이라 눌린 표시가 지워지고, 새 선택은 아래 선택 동기화가 표시한다.
+  useEffect(() => () => discardWaitingSelect(null), [selected, editing, ontologyId, discardWaitingSelect]);
+  // 만들기 폼을 열거나 목록을 펼치면 버린다(WD-1869) — 선택이 그대로라 위에서 걸리지 않는데, 늦은 선택이 그 폼을 닫거나
+  // 목록을 도로 접는다. 선택이 그대로이므로 눌린 표시는 지금 선택으로 되돌린다.
+  useEffect(() => () => discardWaitingSelect(selectedRef.current), [panelIntent, discardWaitingSelect]);
 
   // read 모드에서는 cy의 tap-자체선택을 꺼 둔다(리뷰 MIN-3) — cytoscape는 autounselectify가 꺼져
   // 있으면(기본값) tap만으로도 스스로 :selected를 건다. 노드는 read 모드에서 드릴다운으로 TabsContent가
