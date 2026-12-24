@@ -15,7 +15,6 @@ import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -56,7 +55,11 @@ public class MappingService {
   public MappingResponse save(long datasetId, SaveMappingRequest request, Long userId) {
     long ontologyId = lockForWrite(datasetId);
     // WD-1887: 비교는 잠금 뒤(비교와 저장 사이에 끼어들 틈이 없다), 검증 앞(낡은 화면의 저장이 400 으로 가려지지 않게).
-    checkNotChanged(request, mappingRepository.findByDataset(datasetId));
+    StoredMapping.checkNotChanged(
+        mappingRepository.findByDataset(datasetId),
+        request.expectedUpdatedAt(),
+        request.expectedAbsent(),
+        EDIT_CONFLICT_MESSAGE);
     MappingSpec spec = request.spec();
     validateSpec(datasetId, ontologyId, spec);
     mappingRepository.upsert(datasetId, ontologyId, serialize(spec), "draft", userId);
@@ -103,7 +106,7 @@ public class MappingService {
     Optional<StoredMapping> current = mappingRepository.findByDataset(datasetId);
     EditConflictException.check(
         expectedUpdatedAt,
-        current.map(MappingService::version).orElse(null),
+        current.map(StoredMapping::version).orElse(null),
         ACTIVATE_CONFLICT_MESSAGE);
     return current.orElseThrow(() -> new IllegalArgumentException("활성화할 매핑이 없습니다: " + datasetId));
   }
@@ -116,23 +119,7 @@ public class MappingService {
   // 저장 행을 응답으로 바꾼다 — 조회·저장·활성화가 같은 버전 표기(updatedAt)로 답해야 클라이언트가 그대로 기준으로 돌려보낼 수 있다.
   private MappingResponse toResponse(long datasetId, StoredMapping m) {
     return new MappingResponse(
-        datasetId, m.ontologyId(), deserialize(m.specJson()), m.status(), version(m));
-  }
-
-  // WD-1887: 응답에 싣는 버전과 비교에 쓰는 버전은 같은 변환(UTC, 마이크로초 보존)이어야 한다.
-  private static LocalDateTime version(StoredMapping m) {
-    return LocalDateTime.ofInstant(m.updatedAt(), ZoneOffset.UTC);
-  }
-
-  // WD-1887: 읽은 뒤 바뀐 매핑이면 409. 「없음」으로 읽었는데 생긴 것도, 읽은 매핑이 사라진 것도 바뀐 것이다.
-  private static void checkNotChanged(SaveMappingRequest request, Optional<StoredMapping> current) {
-    if (Boolean.TRUE.equals(request.expectedAbsent()) && current.isPresent()) {
-      throw new EditConflictException(EDIT_CONFLICT_MESSAGE);
-    }
-    EditConflictException.check(
-        request.expectedUpdatedAt(),
-        current.map(MappingService::version).orElse(null),
-        EDIT_CONFLICT_MESSAGE);
+        datasetId, m.ontologyId(), deserialize(m.specJson()), m.status(), m.version());
   }
 
   // 저장·활성화의 잠금 — 온톨로지 행(공유) → 데이터셋 행 순서로 잠그고 연결 온톨로지 id 를 돌려준다. 호출자의 트랜잭션이 끝날 때까지 유지된다.

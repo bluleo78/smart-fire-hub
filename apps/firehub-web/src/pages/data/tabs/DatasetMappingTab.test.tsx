@@ -706,6 +706,9 @@ describe('매핑 탭 미저장 변경 — 상세 화면 가드', () => {
 
 /** 바꿀 대상 온톨로지 — 팩토리 요약의 두 번째(활성) 항목과 짝이 맞는다 */
 const NEXT_ONTOLOGY_ID = 2;
+/** 바꿀 온톨로지의 스키마 조회 */
+const nextSchema = () =>
+  http.get(`${API}/ontology/${NEXT_ONTOLOGY_ID}`, () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 })));
 const NEXT_OPTION = '건축물 대장 (v3)';
 
 /** 변경 뒤 연결·매핑 다시 읽기에 줄 응답 */
@@ -740,7 +743,7 @@ function changeFlow(opts: { mapping?: MappingGet; respond?: () => Response; afte
       if (changed) return after.mapping();
       return mapping === 'none' ? noMapping() : HttpResponse.json(mapping);
     }),
-    http.get(`${API}/ontology/${NEXT_ONTOLOGY_ID}`, () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 }))),
+    nextSchema(),
   ];
   return { put, handlers };
 }
@@ -840,7 +843,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeInTheDocument();
   });
 
-  it('고르기 전 실행 버튼 비활성, 고르고 실행하면 PUT 이 {ontologyId} 로 한 번 가고, 대화상자가 닫히며 새 온톨로지의 빈 매핑을 보인다', async () => {
+  it('고르기 전 실행 버튼 비활성, 고르고 실행하면 PUT 이 알린 연결·매핑을 기준으로 한 번 가고, 대화상자가 닫히며 새 온톨로지의 빈 매핑을 보인다', async () => {
     const { put, handlers } = changeFlow();
     const { user } = renderMapping({ handlers });
     const dialog = await openChangeDialog(user);
@@ -852,7 +855,11 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     await user.click(submit);
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    expect(put.calls[0].body).toEqual({ ontologyId: NEXT_ONTOLOGY_ID });
+    expect(put.calls[0].body).toEqual({
+      ontologyId: NEXT_ONTOLOGY_ID,
+      expectedOntologyId: MAPPING_ONTOLOGY_ID,
+      expectedMappingUpdatedAt: UPDATED_AT,
+    });
     await findToast('온톨로지를 연결했습니다.');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
     await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
@@ -871,6 +878,12 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
+    // WD-1919: 저장 매핑이 없다고 알렸으면 「없음」을 기준으로 보낸다
+    expect(put.calls[0].body).toEqual({
+      ontologyId: NEXT_ONTOLOGY_ID,
+      expectedOntologyId: MAPPING_ONTOLOGY_ID,
+      expectedMappingAbsent: true,
+    });
     await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
     expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개');
     expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
@@ -1137,6 +1150,132 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     await waitFor(() => expect(dialog).toHaveTextContent('엔티티 1개 · 관계 0개 매핑이 삭제됩니다.'));
   });
 
+  // WD-1919: 창이 알린 연결·매핑을 기준으로 보내고, 서버의 것이 다르면 거절돼 다시 알린다
+  const BIND_CONFLICT_MESSAGE =
+    '온톨로지 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 온톨로지를 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.';
+  const bindConflict = () => HttpResponse.json({ code: 'EDIT_CONFLICT', message: BIND_CONFLICT_MESSAGE }, { status: 409 });
+  const changeSelect = (dialog: HTMLElement) => within(dialog).getByRole('combobox', { name: /새 온톨로지/ });
+
+  it('매핑을 확인하지 못한 채 바꾸면 매핑 기준 없이 연결만 견줘 보낸다 (WD-1919)', async () => {
+    const { user, state, reread } = await renderStaleMapping();
+    const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, () => new HttpResponse(null, { status: 204 }));
+    mswServer.use(put.handler);
+    const dialog = await openChangeDialog(user);
+    state.failing = true;
+    reread();
+    await waitFor(() => expect(within(dialog).getByTestId('ontology-change-warning')).toHaveTextContent(UNKNOWN));
+    await chooseNext(user, dialog);
+    await user.click(submitButton(dialog));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({ ontologyId: NEXT_ONTOLOGY_ID, expectedOntologyId: MAPPING_ONTOLOGY_ID });
+  });
+
+  it('창을 연 뒤 다른 곳에서 매핑이 바뀌어 거절되면 새 개수를 알리고, 다시 누르면 새 버전으로 바꾼다 (WD-1919)', async () => {
+    const { user, state } = await renderStaleMapping();
+    const changed = createMappingResponse({
+      spec: { entities: [{ properties: [], ...INCIDENT }], relations: [] },
+      updatedAt: versionAt(7),
+    });
+    // 실제 서버처럼 기준 버전이 지금 매핑과 다르면 거절한다
+    const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, (call) => {
+      const body = call.body as { expectedMappingUpdatedAt?: string };
+      return body.expectedMappingUpdatedAt === state.mapping.updatedAt ? new HttpResponse(null, { status: 204 }) : bindConflict();
+    });
+    mswServer.use(put.handler, nextSchema());
+    const dialog = await openChangeDialog(user);
+    await chooseNext(user, dialog);
+    await waitFor(() => expect(submitButton(dialog)).toBeEnabled());
+    state.mapping = changed;
+    await user.click(submitButton(dialog));
+
+    await findToast(BIND_CONFLICT_MESSAGE);
+    await waitFor(() => expect(dialog).toHaveTextContent('엔티티 1개 · 관계 0개 매핑이 삭제됩니다.'));
+    expect(changeSelect(dialog)).toHaveTextContent(NEXT_OPTION);
+    await waitFor(() => expect(submitButton(dialog)).toBeEnabled());
+
+    await user.click(submitButton(dialog));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    expect(put.calls).toHaveLength(2);
+    expect(put.calls[1].body).toEqual({
+      ontologyId: NEXT_ONTOLOGY_ID,
+      expectedOntologyId: MAPPING_ONTOLOGY_ID,
+      expectedMappingUpdatedAt: versionAt(7),
+    });
+  });
+
+  it('다른 곳에서 내가 고른 온톨로지로 먼저 바꿔 거절되면 「현재」가 바뀌고 고른 값이 비며 실행이 잠긴다 (WD-1919)', async () => {
+    const { user, state, ready, refetch } = renderWithExternal();
+    mswServer.use(http.put(`${DS}/ontology`, () => bindConflict()));
+    await ready();
+    const dialog = await openChangeDialog(user);
+    await chooseNext(user, dialog);
+    await waitFor(() => expect(submitButton(dialog)).toBeEnabled());
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = 'none';
+    await user.click(submitButton(dialog));
+
+    await findToast(BIND_CONFLICT_MESSAGE);
+    await waitFor(() => expect(dialog).toHaveTextContent('현재: 건축물 대장'));
+    expect(changeSelect(dialog)).toHaveTextContent('새 온톨로지를 선택하세요');
+    await waitFor(() => expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument());
+    expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
+
+    // 연결이 다시 원래대로 바뀌어도 비워진 값이 저절로 되살아나 실행이 켜지지 않는다
+    state.ontologyId = MAPPING_ONTOLOGY_ID;
+    await refetch(BINDING_KEY);
+    await waitFor(() => expect(dialog).not.toHaveTextContent('현재: 건축물 대장'));
+    expect(changeSelect(dialog)).toHaveTextContent('새 온톨로지를 선택하세요');
+    expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
+  });
+
+  it('연결이 바뀐 직후 온톨로지 이름을 따로 읽지 못해도 「현재」는 번호가 아니라 이름이다 (WD-1919)', async () => {
+    const { user, state, ready } = renderWithExternal();
+    mswServer.use(http.get(`${API}/ontology/${NEXT_ONTOLOGY_ID}`, () => HttpResponse.json({ message: '서버 오류' }, { status: 500 })));
+    await ready();
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = 'none';
+    const dialog = await openChangeDialog(user);
+    await waitFor(() => expect(dialog).toHaveTextContent('현재: 건축물 대장'));
+  });
+
+  it('창을 열면 연결도 다시 읽어, 읽는 동안 실행을 잠그고 읽은 뒤 새 「현재」를 보인다 (WD-1919)', async () => {
+    const { user, state, ready } = renderWithExternal();
+    await ready();
+    // 화면은 아무것도 다시 읽지 않은 채 서버의 연결만 바뀐다(이전 모델 기준 매핑은 지워진다)
+    state.ontologyId = NEXT_ONTOLOGY_ID;
+    state.mapping = 'none';
+    state.bindingGate = createGate();
+    const dialog = await openChangeDialog(user);
+    expect(within(dialog).getByTestId('ontology-change-checking')).toHaveTextContent(CHECKING);
+    expect(dialog).not.toHaveTextContent(OLD_COUNT);
+    await chooseNext(user, dialog);
+    expect(within(dialog).getByRole('button', { name: /변경$/ })).toBeDisabled();
+
+    state.bindingGate.release();
+    await waitFor(() => expect(dialog).toHaveTextContent('현재: 건축물 대장'));
+    await waitFor(() => expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument());
+    expect(changeSelect(dialog)).toHaveTextContent('새 온톨로지를 선택하세요');
+    expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
+  });
+
+  it('창을 열 때 연결 다시 읽기가 실패해도 실행은 할 수 있고, 보던 연결을 기준으로 보낸다 (WD-1919)', async () => {
+    const { user } = await renderStaleMapping();
+    const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, () => new HttpResponse(null, { status: 204 }));
+    mswServer.use(put.handler, nextSchema(), http.get(`${DS}/ontology`, () => HttpResponse.json({ message: '서버 오류' }, { status: 500 })));
+    const dialog = await openChangeDialog(user);
+    await waitFor(() => expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument());
+    await chooseNext(user, dialog);
+    await user.click(submitButton(dialog));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({
+      ontologyId: NEXT_ONTOLOGY_ID,
+      expectedOntologyId: MAPPING_ONTOLOGY_ID,
+      expectedMappingUpdatedAt: UPDATED_AT,
+    });
+  });
+
   describe('닫히는 동안 (WD-1899 리뷰 후속)', () => {
     /** happy-dom 에는 닫힘 애니메이션이 없어 창이 바로 사라진다 — 애니메이션이 있는 것으로 보여 닫히는 창을 붙잡아 둔다 */
     function holdClosingDialog() {
@@ -1171,6 +1310,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
       await chooseNext(user, dialog);
       await waitFor(() => expect(submitButton(dialog)).toBeEnabled());
       const warning = within(dialog).getByTestId('ontology-change-warning').textContent;
+      const select = within(dialog).getByTestId('ontology-change-select');
       expect(warning).toContain('엔티티 2개 · 관계 1개 매핑이 삭제됩니다.');
       expect(warning).toContain('저장하지 않은 변경도 사라집니다.');
       holdClosingDialog();
@@ -1180,6 +1320,8 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
       const closing = closingDialog();
       expect(within(closing).getByTestId('ontology-change-warning').textContent).toBe(warning);
       expect(within(closing).queryByTestId('ontology-change-checking')).not.toBeInTheDocument();
+      // WD-1919: 연결이 바뀌어 선택지에서 빠진 값도 닫히는 창에서는 비지 않는다
+      expect(select).toHaveTextContent(NEXT_OPTION);
     });
 
     it('확인하는 중에 취소하면 그 뒤 매핑을 읽어도 안내가 바뀌지 않는다', async () => {
@@ -1248,7 +1390,7 @@ function renderWithExternal(initial: MappingGet = createMappingResponse()) {
         await state.mappingGate?.promise;
         return state.mapping === 'none' ? HttpResponse.json(NOT_FOUND, { status: 404 }) : HttpResponse.json(state.mapping);
       }),
-      http.get(`${API}/ontology/${NEXT_ONTOLOGY_ID}`, () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 }))),
+      nextSchema(),
     ],
   });
   const refetch = (queryKey: unknown[]) => act(() => result.queryClient.invalidateQueries({ queryKey }));
@@ -1545,8 +1687,6 @@ describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1
     state.putGate = createGate();
     await user.click(screen.getByRole('button', { name: '초안 저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    // 연결은 바뀌었지만 화면이 그 연결을 다시 읽기 전에 저장 응답이 오게 한다
-    state.bindingGate = createGate();
     mswServer.use(
       http.put(`${DS}/ontology`, () => {
         state.ontologyId = NEXT_ONTOLOGY_ID;
@@ -1555,7 +1695,12 @@ describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1
     );
     const dialog = await openChangeDialog(user);
     await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
-    await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
+    const submit = within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
+    // 창을 열 때의 연결 다시 읽기(WD-1919)가 끝난 뒤에 누른다
+    await waitFor(() => expect(submit).toBeEnabled());
+    // 연결은 바뀌었지만 화면이 그 연결을 다시 읽기 전에 저장 응답이 오게 한다
+    state.bindingGate = createGate();
+    await user.click(submit);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
     state.putGate.release();
     await findToast('매핑을 초안으로 저장했습니다.');

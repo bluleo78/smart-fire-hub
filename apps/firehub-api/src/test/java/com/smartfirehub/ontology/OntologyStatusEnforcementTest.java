@@ -11,6 +11,7 @@ import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.MappingSpec;
 import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.service.MappingService;
+import com.smartfirehub.ontology.binding.BindOntologyRequest;
 import com.smartfirehub.ontology.binding.DatasetOntologyService;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.OntologyRepository;
@@ -90,7 +91,7 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Test
   void 초안_온톨로지에는_바인딩할_수_없다() {
     long id = given("강제 테스트 draft 바인딩", "draft");
-    assertThatThrownBy(() -> bindingService.bind(datasetId, id, 1L))
+    assertThatThrownBy(() -> bindingService.bind(datasetId, BindOntologyRequest.of(id), 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("초안");
   }
@@ -98,7 +99,7 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Test
   void 은퇴한_온톨로지에는_바인딩할_수_없다() {
     long id = given("강제 테스트 archived 바인딩", "archived");
-    assertThatThrownBy(() -> bindingService.bind(datasetId, id, 1L))
+    assertThatThrownBy(() -> bindingService.bind(datasetId, BindOntologyRequest.of(id), 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("은퇴");
   }
@@ -106,12 +107,13 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Test
   void 운영_중인_온톨로지에는_바인딩할_수_있다() {
     long id = given("강제 테스트 active 바인딩", "active");
-    assertThatCode(() -> bindingService.bind(datasetId, id, 1L)).doesNotThrowAnyException();
+    assertThatCode(() -> bindingService.bind(datasetId, BindOntologyRequest.of(id), 1L))
+        .doesNotThrowAnyException();
   }
 
   @Test
   void 존재하지_않는_온톨로지_바인딩은_기존대로_거부된다() {
-    assertThatThrownBy(() -> bindingService.bind(datasetId, 999_999L, 1L))
+    assertThatThrownBy(() -> bindingService.bind(datasetId, BindOntologyRequest.of(999_999L), 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("존재하지 않는");
   }
@@ -124,7 +126,7 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Test
   void 은퇴된_온톨로지의_기존_active_매핑은_재투영을_위해_계속_조회된다() {
     long ontologyId = given("강제 테스트 재투영 가드", "active");
-    bindingService.bind(datasetId, ontologyId, 1L);
+    bindingService.bind(datasetId, BindOntologyRequest.of(ontologyId), 1L);
 
     // 엔티티/관계를 비운 최소 스펙 — conformance 검증이 데이터셋 컬럼 존재를 요구하지 않으므로
     // 컬럼 없는 픽스처 데이터셋(setUpDataset)으로도 저장·활성화된다. bind 는 데이터셋 실존을 확인하므로(WD-1329) 실제 행이 필요하다.

@@ -1,6 +1,10 @@
 package com.smartfirehub.ontology.binding;
 
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -11,17 +15,21 @@ import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.mapping.repository.MappingRepository;
+import com.smartfirehub.mapping.repository.StoredMapping;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.support.WebMvcSliceTestBase;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -106,6 +114,36 @@ class DatasetOntologyControllerTest extends WebMvcSliceTestBase {
         .andExpect(jsonPath("$.mappingRemoved").value(true))
         .andExpect(jsonPath("$.previousOntologyId").value(1))
         .andExpect(jsonPath("$.previousOntologyName").value("건물모델"));
+  }
+
+  // WD-1919: 본문의 기준 칸(연결·매핑 버전·매핑 없음)이 하나하나 서비스까지 전해져, 알린 것과 다르면 409 이고 연결도 매핑도 건드리지 않는다.
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "\"expectedOntologyId\":3",
+        "\"expectedOntologyId\":1,\"expectedMappingUpdatedAt\":\"2026-12-24T01:02:03.123456\"",
+        "\"expectedOntologyId\":1,\"expectedMappingAbsent\":true"
+      })
+  void PUT_알린_연결이나_매핑과_다르면_409_EDIT_CONFLICT(String expected) throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
+    when(datasetRepository.lockForOntologyRebind(999126L)).thenReturn(true);
+    when(bindingRepository.findOntologyIdByDataset(999126L)).thenReturn(Optional.of(1L));
+    when(mappingRepository.findByDatasetForUpdate(999126L))
+        .thenReturn(
+            Optional.of(
+                new StoredMapping(1L, "{}", "draft", Instant.parse("2026-12-24T02:00:00Z"))));
+
+    mockMvc
+        .perform(
+            put("/api/v1/datasets/999126/ontology")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"ontologyId\":2," + expected + "}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"));
+
+    verify(mappingRepository, never()).deleteByDatasetExceptOntology(anyLong(), anyLong());
+    verify(bindingRepository, never()).bind(anyLong(), anyLong(), any());
   }
 
   @Test

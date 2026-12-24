@@ -39,6 +39,18 @@ export type SaveMappingRequest = MappingSpec & { expectedUpdatedAt?: string; exp
 export interface DatasetOntologyResponse { datasetId: number; ontologyId: number | null; }
 
 /**
+ * 바인딩 설정(PUT) 본문(WD-1919) — 「변경」 창이 사용자에게 알린 연결(expectedOntologyId)과 매핑(expectedMappingUpdatedAt 또는
+ * 「없음」 expectedMappingAbsent)을 싣는다. 서버의 것이 다르면 409 EDIT_CONFLICT 로 거절돼 알리지 않은 매핑이 지워지지 않는다.
+ * 기준 칸이 없으면 견주지 않는다(첫 연결 카드).
+ */
+export interface BindOntologyRequest {
+  ontologyId: number;
+  expectedOntologyId?: number;
+  expectedMappingUpdatedAt?: string;
+  expectedMappingAbsent?: true;
+}
+
+/**
  * 바인딩 설정(PUT) 결과 — 백엔드 BindOntologyResponse 미러(WD-184).
  * 다른 모델로 다시 연결하면 백엔드가 이전 모델 기준 매핑을 지우고 mappingRemoved=true 로 알린다.
  * previousOntologyId/Name 은 직전 연결 모델(첫 연결이면 null)이다.
