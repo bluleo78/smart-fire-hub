@@ -16,7 +16,7 @@ import org.jooq.Record;
 import org.jooq.Result;
 
 /**
- * 애드혹 SQL 결과의 날짜·시각 값이 Java 날짜 객체를 거치며 <b>다른 값으로 바뀌지 않게</b> 하는 ResultSet 래퍼(#768).
+ * 애드혹 SQL·데이터셋 조회 결과의 날짜·시각 값이 Java 날짜 객체를 거치며 <b>다른 값으로 바뀌지 않게</b> 하는 ResultSet 래퍼(#768).
  *
  * <p><b>왜 필요한가.</b> jOOQ 는 PG {@code date}/{@code timestamp}/{@code time} 을 pgjdbc 의 {@code
  * java.sql.Date}/ {@code Timestamp}/{@code Time} 으로, {@code timestamptz}/{@code timetz} 를 {@code
@@ -43,6 +43,10 @@ import org.jooq.Result;
  * PG 배열 리터럴 텍스트로 폴백한다. 여기서도 같다 — 날짜·시각 배열의 원소 하나라도 위 조건에 걸리면 셀 전체가 배열 리터럴({@code
  * {10000-01-01,2024-01-01}})이 된다. interval 배열은 원래 원소가 텍스트이므로 원소별 PG 텍스트의 (중첩) 리스트로 준다.
  *
+ * <p><b>numeric 비유한수(WD-1908).</b> 날짜·시각은 아니지만 같은 문제라 여기서 함께 다룬다. PostgreSQL 의 {@code numeric} 은
+ * {@code NaN}·{@code Infinity}·{@code -Infinity} 를 허용하는데 {@code BigDecimal} 은 표현하지 못해, 값 하나 때문에 결과
+ * 전체 읽기가 실패했다. 그런 셀만 PG 텍스트 문자열로 주고 정상 값과 NULL 은 그대로 둔다. 배열({@code numeric[]})은 다루지 않는다.
+ *
  * <p>{@link AdhocMultiDimArrays} 보다 안쪽에 둔다 — 그래야 다차원 배열도 이 래퍼가 먼저 보고 폴백할 수 있다.
  */
 final class AdhocTemporalValues {
@@ -57,7 +61,9 @@ final class AdhocTemporalValues {
     /** 날짜·시각 배열 */
     DATETIME_ARRAY,
     /** interval 배열 */
-    INTERVAL_ARRAY
+    INTERVAL_ARRAY,
+    /** numeric 스칼라 — 비유한수만 대체한다(WD-1908) */
+    NUMERIC
   }
 
   /** 5자리 이상 연도(10000년 이후). PG 는 DateStyle ISO(pgjdbc 가 강제)로 연도를 맨 앞에 쓴다. */
@@ -115,6 +121,10 @@ final class AdhocTemporalValues {
       if (kind == Kind.DATETIME || kind == Kind.INTERVAL) {
         return readScalar(m, args, idx, kind);
       }
+      // 원시 타입 getter(getDouble 등)는 null 을 돌려줄 수 없으므로 원래대로 둔다.
+      if (kind == Kind.NUMERIC && !m.getReturnType().isPrimitive()) {
+        return readNumeric(m, args, idx);
+      }
       if ((kind == Kind.DATETIME_ARRAY || kind == Kind.INTERVAL_ARRAY)
           && name.equals("getArray")
           && args.length == 1) {
@@ -148,6 +158,35 @@ final class AdhocTemporalValues {
       return replace(idx, text);
     }
     return out;
+  }
+
+  /**
+   * numeric 셀(WD-1908) — 원래 getter 를 먼저 부르고, 읽기가 실패하거나 {@code Double} 비유한수가 돌아왔을 때만 PG 텍스트를 확인해
+   * 비유한수면 원문 문자열로 대체한다. 정상 값에는 {@code getString} 비용이 들지 않는다. 비유한수가 아닌 실패는 그대로 던진다.
+   */
+  private Object readNumeric(Method m, Object[] args, int idx) throws Throwable {
+    Object out = null;
+    Exception failure = null;
+    try {
+      out = invoke(m, delegate, args);
+    } catch (SQLException | RuntimeException e) {
+      failure = e;
+    }
+    if (failure != null || (out instanceof Double d && !Double.isFinite(d))) {
+      String text = delegate.getString(idx);
+      if (isNonFinite(text)) {
+        return replace(idx, text);
+      }
+    }
+    if (failure != null) {
+      throw failure;
+    }
+    return out;
+  }
+
+  /** PG numeric 의 비유한수 텍스트인가. */
+  private static boolean isNonFinite(String text) {
+    return "NaN".equals(text) || "Infinity".equals(text) || "-Infinity".equals(text);
   }
 
   /**
@@ -231,6 +270,7 @@ final class AdhocTemporalValues {
       case "interval" -> Kind.INTERVAL;
       case "_date", "_timestamp", "_timestamptz", "_time", "_timetz" -> Kind.DATETIME_ARRAY;
       case "_interval" -> Kind.INTERVAL_ARRAY;
+      case "numeric" -> Kind.NUMERIC;
       default -> Kind.NONE;
     };
   }

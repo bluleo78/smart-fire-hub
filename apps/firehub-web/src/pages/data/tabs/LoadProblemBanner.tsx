@@ -21,7 +21,7 @@ interface LoadProblemBannerProps {
   children?: ReactNode;
 }
 
-/** 문서 탭의 조회 실패·오프라인 안내 배너 — 온톨로지 연결과 문서 목록이 함께 쓴다 (WD-1886·WD-1897). */
+/** 조회 실패·오프라인 안내 배너 — 문서 탭(온톨로지 연결·문서 목록)과 데이터 탭(행 조회)이 함께 쓴다 (WD-1886·WD-1897·WD-1908). */
 export function LoadProblemBanner({
   problem,
   title,

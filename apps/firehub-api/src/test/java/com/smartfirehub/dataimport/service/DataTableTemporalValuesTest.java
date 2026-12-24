@@ -19,10 +19,12 @@ import com.smartfirehub.dataset.service.DatasetDataService;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.tenant.DataSchema;
+import com.smartfirehub.global.util.TemporalSafeFetch;
 import com.smartfirehub.job.service.AsyncJobService;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -300,10 +302,15 @@ class DataTableTemporalValuesTest extends IntegrationTestBase {
   }
 
   private byte[] syncExport(ExportFormat format) throws Exception {
+    return syncExport(datasetId, List.of("label", "d", "ts"), format);
+  }
+
+  private byte[] syncExport(Long targetId, List<String> exportColumns, ExportFormat format)
+      throws Exception {
     var result =
         dataExportService.exportDataset(
-            datasetId,
-            new ExportRequest(format, List.of("label", "d", "ts"), null, null),
+            targetId,
+            new ExportRequest(format, exportColumns, null, null),
             userId,
             "temporal769_user",
             "127.0.0.1",
@@ -375,6 +382,127 @@ class DataTableTemporalValuesTest extends IntegrationTestBase {
       return null;
     }
     return ldt;
+  }
+
+  /**
+   * DECIMAL 열에 NaN·정상 소수·NULL 이 섞인 데이터셋을 만든다(WD-1908). PG numeric 은 NaN 을 허용하지만 BigDecimal 은 표현하지
+   * 못해 행 조회 전체가 실패했다. 반환값은 (데이터셋 id, 테이블명, name → 행 id).
+   */
+  private NanDataset createNanDataset() {
+    String nanTable = "zz_nan_1908";
+    Long id =
+        datasetService
+            .createDataset(
+                new CreateDatasetRequest(
+                    "NaN 1908",
+                    nanTable,
+                    null,
+                    null,
+                    "TABLE",
+                    "SOURCE",
+                    List.of(
+                        new DatasetColumnRequest(
+                            "amount", "Amount", "DECIMAL", null, true, false, null),
+                        new DatasetColumnRequest("name", "Name", "TEXT", null, true, false, null)),
+                    null),
+                userId)
+            .id();
+    Map<String, Long> rowIds = new HashMap<>();
+    String[][] rows = {{"a", "1.5"}, {"b", "'NaN'::numeric"}, {"c", "NULL"}};
+    for (String[] r : rows) {
+      rowIds.put(
+          r[0],
+          dataDsl
+              .fetchOne(
+                  "INSERT INTO "
+                      + DataSchema.qualify(nanTable)
+                      + " (amount, name) VALUES ("
+                      + r[1]
+                      + ", '"
+                      + r[0]
+                      + "') RETURNING id")
+              .get(0, Long.class));
+    }
+    return new NanDataset(id, nanTable, rowIds);
+  }
+
+  private record NanDataset(Long id, String table, Map<String, Long> rowIds) {}
+
+  private List<Object> namesSortedByAmount(Long nanDatasetId, String sortDir) {
+    return datasetDataService
+        .getDatasetData(nanDatasetId, null, 0, 50, "amount", sortDir, false)
+        .rows()
+        .stream()
+        .map(r -> r.get("name"))
+        .toList();
+  }
+
+  @Test
+  void temporalSafeFetch_nonFiniteNumericIsText() {
+    var row =
+        TemporalSafeFetch.fetchOne(
+            dataDsl,
+            "SELECT 'NaN'::numeric AS nan, 'Infinity'::numeric AS pinf,"
+                + " '-Infinity'::numeric AS ninf, 1.5::numeric AS v, NULL::numeric AS n");
+    assertThat(row.get("nan")).isEqualTo("NaN");
+    assertThat(row.get("pinf")).isEqualTo("Infinity");
+    assertThat(row.get("ninf")).isEqualTo("-Infinity");
+    assertThat(row.get("v")).isEqualTo(new BigDecimal("1.5"));
+    assertThat(row.get("n")).isNull();
+  }
+
+  @Test
+  void decimalNaN_queryReturnsAllRows() {
+    NanDataset nan = createNanDataset();
+    var rows = datasetDataService.getDatasetData(nan.id(), null, 0, 50, null, "ASC", true).rows();
+    assertThat(rows).hasSize(3);
+    Map<Object, Object> amounts = new HashMap<>();
+    rows.forEach(r -> amounts.put(r.get("name"), r.get("amount")));
+    assertThat(amounts.get("a"))
+        .isInstanceOfSatisfying(BigDecimal.class, v -> assertThat(v).isEqualByComparingTo("1.5"));
+    assertThat(amounts.get("b")).isEqualTo("NaN");
+    assertThat(amounts.get("c")).isNull();
+  }
+
+  @Test
+  void decimalNaN_searchAndSortSucceed() {
+    NanDataset nan = createNanDataset();
+    var found = datasetDataService.getDatasetData(nan.id(), "NaN", 0, 50, null, "ASC", true);
+    assertThat(found.rows()).extracting(r -> r.get("name")).containsExactly("b");
+    assertThat(namesSortedByAmount(nan.id(), "ASC")).containsExactly("a", "b", "c");
+    assertThat(namesSortedByAmount(nan.id(), "DESC")).containsExactly("b", "a", "c");
+  }
+
+  @Test
+  void decimalNaN_getRowReturnsText() {
+    NanDataset nan = createNanDataset();
+    Map<String, Object> row =
+        dataTableRowService.getRow(
+            nan.table(),
+            List.of("amount", "name"),
+            nan.rowIds().get("b"),
+            Map.of("amount", "DECIMAL", "name", "TEXT"));
+    assertThat(row.get("amount")).isEqualTo("NaN");
+  }
+
+  @Test
+  void decimalNaN_exportsKeepText() throws Exception {
+    NanDataset nan = createNanDataset();
+    List<String> exportColumns = List.of("name", "amount");
+    byte[] csvFile = syncExport(nan.id(), exportColumns, ExportFormat.CSV);
+    byte[] excelFile = syncExport(nan.id(), exportColumns, ExportFormat.EXCEL);
+
+    // 내보내기 칸 순서는 요청 순서가 아니라 데이터셋 컬럼 순서(amount, name)다
+    String csv = new String(csvFile, StandardCharsets.UTF_8);
+    assertThat(csv).contains("\n\"1.5\",\"a\"\n\"NaN\",\"b\"\n\"\",\"c\"\n");
+
+    try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(excelFile))) {
+      Sheet sheet = wb.getSheetAt(0);
+      assertThat(sheet.getLastRowNum()).isEqualTo(3);
+      Cell cell = sheet.getRow(2).getCell(0);
+      assertThat(cell.getCellType()).isEqualTo(CellType.STRING);
+      assertThat(cell.getStringCellValue()).isEqualTo("NaN");
+    }
   }
 
   @Test

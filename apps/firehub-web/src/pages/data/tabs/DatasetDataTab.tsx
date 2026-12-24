@@ -20,6 +20,8 @@ import { DelayedStatus, SearchNoResult } from '../../../components/ui/table-empt
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../../components/ui/tooltip';
 import { useDatasetData, useDatasetPermissions, useDeleteDataRows } from '../../../hooks/queries/useDatasets';
 import { useColumnStatsMap } from '../../../hooks/useColumnStatsMap';
+import { offlineMessage } from '../../../hooks/useOnlineStatus';
+import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
 import { handleApiError } from '../../../lib/api-error';
 import { toCsvCell } from '../../../lib/csv';
 import { MAX_DELETE_ROWS } from '../../../lib/dataset-row-limits';
@@ -31,6 +33,8 @@ import { SelectionActionBar } from '../components/SelectionActionBar';
 import { useColumnResize } from '../hooks/useColumnResize';
 import { useInfiniteScrollSentinel } from '../hooks/useInfiniteScrollSentinel';
 import { useRowSelection } from '../hooks/useRowSelection';
+import { LoadProblemBanner } from './LoadProblemBanner';
+import { useLoadProblem } from './useLoadProblem';
 
 const ImportMappingDialog = lazy(() =>
   import('../components/ImportMappingDialog').then((m) => ({ default: m.ImportMappingDialog }))
@@ -137,18 +141,13 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
   // 툴바의 SearchInput(inputRef)에 그대로 물려준다. 비어 있으면 초기화 버튼과 함께 초점이 body 로 떨어진다.
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const {
-    data: infiniteData,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-    isLoading,
-  } = useDatasetData(datasetId, {
+  const rowsQuery = useDatasetData(datasetId, {
     search: debouncedSearch || undefined,
     size: 50,
     sortBy: sort?.by,
     sortDir: sort?.dir,
   });
+  const { data: infiniteData, fetchNextPage, hasNextPage, isFetchingNextPage } = rowsQuery;
 
   const statsMap = useColumnStatsMap(datasetId, (dataset.rowCount ?? 0) > 0);
   const deleteRows = useDeleteDataRows(datasetId);
@@ -195,6 +194,15 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
     selectedCount,
     clearSelection,
   } = useRowSelection(allRowIds);
+
+  // 행 조회 실패는 「데이터 없음」이 아니라 「모름」이다. 받아 둔 0행도 다시 읽기가 실패하거나 멈추면 확인하지 못한 것이라 믿을 수 없다.
+  // 받아 둔 행이 있으면 그대로 보인다 (WD-1908)
+  const rowsUnverified = infiniteData === undefined || (allRows.length === 0 && (rowsQuery.isError || rowsQuery.isPaused));
+  // 검색·정렬이 바뀌면 다른 조회이므로 앞 조회의 오류를 이어 보이지 않는다 (WD-1908)
+  const rowsProblem = useLoadProblem(rowsQuery, rowsUnverified, JSON.stringify([datasetId, debouncedSearch, sort?.by, sort?.dir]));
+  // 「다시 시도」가 성공해 배너째 버튼이 사라지면 초점을 「데이터」 제목에 둔다 (WD-1908)
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const rowsBannerFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: headingRef });
 
   // 검색 필터가 변경되면 선택된 행을 초기화한다.
   // 이유: 검색 결과로 보이지 않게 된 행이 선택 상태로 남아 있으면 사용자가 인지하지 못한 채
@@ -346,7 +354,10 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
       )}
 
       <div className="flex shrink-0 items-center gap-4">
-        <h2 className="text-xl leading-7 font-semibold">데이터 ({totalElements.toLocaleString()}행)</h2>
+        {/* 행 수를 확인하지 못했으면 「0행」을 보이지 않는다 (WD-1908) */}
+        <h2 ref={headingRef} tabIndex={-1} className="text-xl leading-7 font-semibold outline-none">
+          {rowsUnverified ? '데이터' : `데이터 (${totalElements.toLocaleString()}행)`}
+        </h2>
       </div>
 
       <SelectionActionBar
@@ -357,7 +368,17 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
         onClearSelection={clearSelection}
       />
 
-      {isLoading ? (
+      {rowsProblem ? (
+        <LoadProblemBanner
+          problem={rowsProblem}
+          title="데이터를 불러오지 못했습니다"
+          offlineText={offlineMessage('데이터를')}
+          deniedText="이 데이터셋의 데이터를 볼 수 없습니다."
+          focusProps={rowsBannerFocus}
+          data-testid="dataset-rows-error"
+        />
+      ) : rowsUnverified ? (
+        // 처음 읽는 중이거나, 받아 둔 값을 믿을 수 없어 새로 확인하는 중 — 빈 상태를 먼저 보이지 않는다 (WD-1908)
         <Card className="p-8 flex items-center justify-center">
           <Loader2 className="animate-spin h-6 w-6 text-muted-foreground" />
         </Card>

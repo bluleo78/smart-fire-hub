@@ -18,10 +18,12 @@
  * 표 폭·스크롤·툴팁 초점은 @layout·@input(dataset-data-tab-scroll·-scrollbar·-resize-tooltip).
  */
 import { EditorView } from '@codemirror/view';
-import { screen, waitFor, within } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { offlineMessage } from '@/hooks/useOnlineStatus';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import type { ColumnStatsResponse } from '@/types/dataset';
 
@@ -845,5 +847,160 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
 
       expect(await screen.findByText('삭제에 실패했습니다.')).toBeInTheDocument();
     });
+  });
+});
+
+describe('데이터 탭 — 행 조회 실패 (WD-1908)', () => {
+  // 가상화 표가 happy-dom 에서 행을 그리게 크기를 돌린다
+  let restoreSize: () => void;
+  beforeEach(() => {
+    restoreSize = stubVirtualizerSize();
+  });
+  afterEach(() => {
+    restoreSize();
+    onlineManager.setOnline(true);
+  });
+
+  const dataset = createDatasetDetail({ id: 1, rowCount: 0, columns: COLUMNS });
+  const ROWS = [
+    { id: 1, name: '데이터1' },
+    { id: 2, name: '데이터2' },
+  ];
+
+  /** 행 조회 성공 응답 */
+  const page = (rows: Record<string, unknown>[]) =>
+    HttpResponse.json({ columns: COLUMNS, rows, page: 0, size: 50, totalElements: rows.length, totalPages: rows.length > 0 ? 1 : 0 });
+  /** 행 조회 실패 응답 */
+  const failure = (status: number, message = '서버 오류가 발생했습니다.') => HttpResponse.json({ status, message }, { status });
+
+  /** 행 조회를 respond 로 바꿔 끼운 데이터 탭 */
+  function renderWithData(respond: (url: URL) => Response | Promise<Response>) {
+    const data = captureRequests('get', '/datasets/1/data', ({ url }) => respond(url));
+    return { ...renderDataTabScreen(dataset, [], { handlers: [data.handler] }), data };
+  }
+
+  const banner = () => screen.queryByTestId('dataset-rows-error');
+  const heading = () => screen.getByRole('heading', { level: 2 });
+  const spinner = () => document.querySelector('.animate-spin');
+  /** 받아 둔 값을 다시 읽게 하고, 조회 결과가 화면에 반영될 때까지 기다린다 */
+  async function refetchRows(queryClient: ScreenResult['queryClient']) {
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['datasets', 1, 'data'] });
+      // React Query 는 결과 알림을 타이머로 모아 보내므로 한 틱 넘긴다
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+
+  it('500 이면 빈 상태·0행 대신 실패 안내와 「다시 시도」를 보인다', async () => {
+    renderWithData(() => failure(500));
+
+    const alert = await screen.findByTestId('dataset-rows-error');
+    expect(alert).toHaveTextContent('데이터를 불러오지 못했습니다');
+    expect(within(alert).getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0행/)).not.toBeInTheDocument();
+    expect(spinner()).toBeNull();
+    expect(heading().textContent).toBe('데이터');
+  });
+
+  it('「다시 시도」가 성공하면 행을 보이고 초점이 제목으로 간다', async () => {
+    const gate = createGate();
+    let calls = 0;
+    const { user } = renderWithData(async () => {
+      calls += 1;
+      if (calls === 1) return failure(500);
+      await gate.promise;
+      return page(ROWS);
+    });
+    const alert = await screen.findByTestId('dataset-rows-error');
+
+    await user.click(within(alert).getByRole('button', { name: '다시 시도' }));
+    expect(await within(alert).findByRole('button', { name: '다시 시도 중…' })).toBeInTheDocument();
+
+    gate.release();
+    expect(await screen.findByRole('heading', { name: '데이터 (2행)' })).toBeInTheDocument();
+    expect(await screen.findByText('데이터1')).toBeInTheDocument();
+    expect(banner()).not.toBeInTheDocument();
+    expect(heading()).toHaveFocus();
+  });
+
+  it('403 이면 서버 까닭만 보이고 「다시 시도」가 없다', async () => {
+    renderWithData(() => failure(403, '이 데이터셋을 볼 권한이 없습니다.'));
+
+    const alert = await screen.findByTestId('dataset-rows-error');
+    expect(alert).toHaveTextContent('이 데이터셋을 볼 권한이 없습니다.');
+    expect(within(alert).queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+
+  it('받아 둔 행이 있으면 다시 읽기가 실패해도 행과 행 수가 그대로다', async () => {
+    let fail = false;
+    const { queryClient, data } = renderWithData(() => (fail ? failure(500) : page(ROWS)));
+    await screen.findByText('데이터1');
+
+    fail = true;
+    await refetchRows(queryClient);
+
+    expect(data.calls.length).toBeGreaterThan(1);
+    expect(screen.getByText('데이터1')).toBeInTheDocument();
+    expect(heading().textContent).toBe('데이터 (2행)');
+    expect(banner()).not.toBeInTheDocument();
+  });
+
+  it('받아 둔 0행을 다시 읽다 실패하면 빈 상태 대신 실패를 알린다', async () => {
+    let fail = false;
+    const { queryClient } = renderWithData(() => (fail ? failure(500) : page([])));
+    await screen.findByText(TITLE);
+
+    fail = true;
+    await refetchRows(queryClient);
+
+    expect(banner()).toBeInTheDocument();
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument();
+    expect(heading().textContent).toBe('데이터');
+  });
+
+  it('받아 둔 0행을 오프라인이라 다시 읽지 못하면 빈 상태 대신 연결 대기를 알린다', async () => {
+    const { queryClient } = renderWithData(() => page([]));
+    await screen.findByText(TITLE);
+
+    act(() => onlineManager.setOnline(false));
+    await refetchRows(queryClient);
+
+    const alert = screen.getByTestId('dataset-rows-error');
+    expect(alert).toHaveTextContent(offlineMessage('데이터를'));
+    // 연결되면 저절로 다시 읽으므로 누를 것이 없다
+    expect(within(alert).queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0행/)).not.toBeInTheDocument();
+    expect(heading().textContent).toBe('데이터');
+  });
+
+  it('검색이 실패한 뒤 다른 검색어를 읽는 동안에는 앞 검색의 실패 안내가 남지 않는다', async () => {
+    const gate = createGate();
+    const { user, data } = renderWithData(async (url) => {
+      const search = url.searchParams.get('search');
+      if (search === 'aaa') return failure(500);
+      if (search === 'bbb') {
+        await gate.promise;
+        return page([]);
+      }
+      return page(ROWS);
+    });
+    await screen.findByText('데이터1');
+    const input = screen.getByPlaceholderText('데이터 검색...');
+    await user.type(input, 'aaa');
+    await screen.findByTestId('dataset-rows-error');
+
+    await user.clear(input);
+    await user.type(input, 'bbb');
+    await waitFor(() => expect(data.calls.some((c) => c.url.searchParams.get('search') === 'bbb')).toBe(true));
+
+    await waitFor(() => expect(banner()).not.toBeInTheDocument());
+    expect(spinner()).not.toBeNull();
+    expect(heading().textContent).toBe('데이터');
+
+    gate.release();
+    expect(await screen.findByRole('status')).toHaveTextContent("'bbb'에 대한 결과가 없습니다.");
+    expect(banner()).not.toBeInTheDocument();
   });
 });

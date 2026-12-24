@@ -22,6 +22,9 @@ import org.jooq.exception.DataAccessException;
  * 가 예전과 같은 타입으로 읽으므로 응답 JSON·내보내기 문자열 형태가 같고, 이상 값 셀만 PG 텍스트 문자열이 된다(내보내기 Excel 은 모든 셀을 문자열로 쓰므로
  * 문자열 셀이 된다).
  *
+ * <p>같은 래퍼가 {@code numeric} 의 비유한수({@code NaN}·{@code Infinity}·{@code -Infinity})도 PG 텍스트 문자열로
+ * 준다(WD-1908) — {@code BigDecimal} 로 읽지 못해 조회·내보내기 전체가 실패했다. 정상 소수는 {@code BigDecimal} 그대로다.
+ *
  * <p>PostGIS 타입 이름 고정({@code AdhocSpatialTypeNames}, #759)은 여기서 하지 않는다 — 데이터셋 조회는 geometry 를 {@code
  * ST_AsGeoJSON} 텍스트로 읽으므로 해당이 없고, 예전 동작을 바꾸지 않기 위해서다.
  */
