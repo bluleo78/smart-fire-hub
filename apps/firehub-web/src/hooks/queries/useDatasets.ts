@@ -10,7 +10,7 @@ import {
 
 import { dataImportsApi } from '../../api/dataImports';
 import { categoriesApi, type DatasetListParams, datasetsApi } from '../../api/datasets';
-import { handleApiError, isClientError, isGoneError } from '../../lib/api-error';
+import { handleApiError, isClientError, isEditConflict, isGoneError } from '../../lib/api-error';
 import { applyColumnOrder } from '../../lib/column-order';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { ColumnMappingEntry, ImportMode,ImportResponse, ImportStartResponse } from '../../types/dataImport';
@@ -514,6 +514,16 @@ export function useUpdateStatus(id: number) {
       }));
       queryClient.invalidateQueries({ queryKey: ['datasets'] });
       queryClient.invalidateQueries({ queryKey: ['datasets', id] });
+    },
+    // 다른 곳에서 바뀐 상태(409)면 다시 읽는다 — 상세의 Promise 만 돌려줘 호출부가 실패를 받는 때에는 캐시가 새 값이게 한다.
+    // 데이터·통계 같은 하위 조회는 기다리지 않는다 — 느린 조회가 충돌 안내와 저장 버튼을 붙잡지 않게(WD-1914)
+    onError: (error) => {
+      if (!isEditConflict(error)) return undefined;
+      const detailKey = datasetDetailKey(id);
+      // 목록의 상태 배지도 낡았으므로 함께 낡음으로 만든다
+      void queryClient.invalidateQueries({ queryKey: ['datasets'] });
+      // cancelRefetch: false 면 위에서 시작한 상세 조회에 합류해 요청이 늘지 않는다
+      return queryClient.refetchQueries({ queryKey: detailKey, exact: true, type: 'active' }, { cancelRefetch: false });
     },
   });
 }

@@ -39,6 +39,8 @@ export interface FavoriteToggleResponse {
 export interface UpdateStatusRequest {
   status: string;
   note?: string;
+  /** 입력을 채울 때 본 상태·노트 — 서버의 지금 값과 다르면 409 EDIT_CONFLICT. 없으면 견주지 않고 저장한다(WD-1914) */
+  expected?: { status: string; note: string | null };
 }
 
 export interface TagRequest {

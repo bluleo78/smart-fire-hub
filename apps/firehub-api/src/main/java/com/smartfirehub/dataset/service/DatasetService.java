@@ -1792,6 +1792,17 @@ public class DatasetService {
 
   // --- Phase 6-1: Status ---
 
+  /** 상태 저장 편집 충돌 안내 문구(WD-1914) — 웹은 이 문구를 그대로 보인다. */
+  static final String STATUS_CONFLICT_MESSAGE =
+      "이 데이터셋의 상태나 노트가 다른 곳에서 변경되었습니다. 바뀐 내용을 확인한 뒤 다시 저장하세요.";
+
+  /**
+   * 데이터셋 상태·상태 노트 저장.
+   *
+   * <p>편집 충돌 보호(WD-1914): 요청에 {@code expected}(화면이 본 상태·노트)가 있으면 행 잠금 뒤 읽은 지금 값과 비교해 다르면 409
+   * EDIT_CONFLICT 로 거부한다. 수정 시각이 아닌 값을 비교하는 이유: 상태 저장은 updated_at 을 갱신하지 않아 시각으로는 충돌이 안 잡히고,
+   * statusUpdatedAt 은 상태를 한 번도 바꾸지 않은 데이터셋에서 null 이다.
+   */
   @Transactional
   public DatasetDetailResponse updateStatus(Long id, UpdateStatusRequest request, Long userId) {
     if (request.status() == null || !VALID_STATUSES.contains(request.status())) {
@@ -1799,12 +1810,42 @@ public class DatasetService {
           "Invalid status. Must be one of: NONE, CERTIFIED, DEPRECATED");
     }
 
+    // 행 잠금(없으면 404)을 먼저 잡고 저장 전 값을 읽는다(WD-1914) — 동시 저장 둘이 같은 기준으로 통과하지 못한다. 잠금 전에는 읽지 않는다:
+    // MyBatis 로컬 캐시(SESSION)가 남아, 잠금을 기다리는 동안 남이 커밋한 값 대신 잠금 전 값을 다시 돌려준다.
+    datasetRepository.lockUpdatedAtById(id).orElseThrow(() -> new DatasetNotFoundException());
     DatasetResponse before =
         datasetRepository.findById(id).orElseThrow(() -> new DatasetNotFoundException());
+    requireExpectedStatus(request, before);
 
     datasetRepository.updateStatus(id, request.status(), request.note(), userId);
     auditStatusChange(userId, before, request);
     return getDatasetById(id, userId);
+  }
+
+  /** 화면이 본 상태·노트가 지금 값과 다르면 409(WD-1914). 기준이 없으면 비교하지 않는다. */
+  private static void requireExpectedStatus(UpdateStatusRequest request, DatasetResponse current) {
+    UpdateStatusRequest.Expected expected = request.expected();
+    if (expected == null) {
+      return;
+    }
+    // 지금 값이 저장하려는 값과 같으면 덮어도 잃는 것이 없다 — 응답만 잃고 다시 누른 저장을 남의 변경으로 알리지 않는다
+    if (sameStatusValues(request.status(), request.note(), current)) {
+      return;
+    }
+    if (!sameStatusValues(expected.status(), expected.note(), current)) {
+      throw new EditConflictException(STATUS_CONFLICT_MESSAGE);
+    }
+  }
+
+  /** 상태·노트가 지금 저장된 값과 같은가 — 상태 null 은 「없음」, 노트는 빈 글과 null 이 같다. */
+  private static boolean sameStatusValues(String status, String note, DatasetResponse current) {
+    return Objects.equals(statusOrNone(status), statusOrNone(current.status()))
+        && Objects.equals(blankToNull(note), blankToNull(current.statusNote()));
+  }
+
+  /** 상태 null 은 「없음」(NONE)이다. */
+  private static String statusOrNone(String status) {
+    return status == null ? "NONE" : status;
   }
 
   /** 데이터셋 상태 값 → 설명용 라벨(WD-463). 웹 목록 필터의 라벨과 같다. */
@@ -1816,7 +1857,7 @@ public class DatasetService {
    * 값(NONE·CERTIFIED·DEPRECATED)이라 이전·이후 값을 싣고, 상태 메모는 자유 입력 글이라 「바뀌었다」는 항목 이름만 싣는다.
    */
   private void auditStatusChange(Long userId, DatasetResponse before, UpdateStatusRequest request) {
-    String beforeStatus = before.status() == null ? "NONE" : before.status();
+    String beforeStatus = statusOrNone(before.status());
     List<String> changed = new ArrayList<>();
     if (!beforeStatus.equals(request.status())) changed.add("status");
     if (!Objects.equals(blankToNull(before.statusNote()), blankToNull(request.note()))) {
