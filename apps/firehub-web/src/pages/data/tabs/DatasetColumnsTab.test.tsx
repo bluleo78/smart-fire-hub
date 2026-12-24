@@ -9,7 +9,7 @@
 import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { type ReactElement, useState } from 'react';
+import { type ReactElement, useEffect, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AINotificationPanel } from '@/components/ai/AINotificationPanel';
@@ -1295,7 +1295,7 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
   });
 
   /** 제목 설명 칸을 편집 상태로 연다. 첫 저장만 gate 가 풀린 뒤 status(기본 500 실패)로 답하고 그 뒤는 200 이다. */
-  async function openTitle(status = 500, gate?: Promise<void>) {
+  async function openTitle(status = 500, gate?: Promise<void>, ui?: ReactElement) {
     let count = 0;
     const put = captureRequests('put', '/datasets/5/columns/1', async () => {
       count += 1;
@@ -1303,11 +1303,11 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
       await gate;
       return HttpResponse.json({ message: '저장 실패' }, { status });
     });
-    const { user } = renderColumnsTab(dataset, { handlers: [put.handler] });
+    const { user } = renderColumnsTab(dataset, { handlers: [put.handler], ui });
     await findColumnsHeading();
     await user.click(screen.getByText('제목 설명'));
     const input = screen.getByDisplayValue<HTMLInputElement>('제목 설명');
-    return { input, put };
+    return { input, put, user };
   }
 
   /** 실패 응답이 처리돼 입력칸 잠금(readOnly)이 풀릴 때까지 기다린다 */
@@ -1453,17 +1453,118 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
     expect(put.calls).toHaveLength(1);
   });
 
-  it('Enter 를 누르지 않은 칸은 다른 칸을 열면 지금처럼 취소된다 (WD-1771)', async () => {
-    const { input, put } = await openTitle();
-    fireEvent.change(input, { target: { value: '버릴 글' } });
+  const titleBox = () => screen.queryByRole('textbox', { name: 'title 설명' });
+  const bodyBox = () => screen.queryByRole('textbox', { name: 'body 설명' });
 
-    fireEvent.click(screen.getByText('본문 설명'));
+  it('치던 칸은 다른 칸을 열어도 글이 남고 초점은 새 칸에 있다 (WD-1803)', async () => {
+    const { input, put, user } = await openTitle();
+    fireEvent.change(input, { target: { value: '치던 글' } });
 
-    expect(input).not.toBeInTheDocument();
-    expect(screen.getAllByRole('textbox')).toHaveLength(1);
-    expect(screen.getByRole('textbox')).toHaveValue('본문 설명');
+    await user.click(screen.getByText('본문 설명'));
+
+    expect(titleBox()).toHaveValue('치던 글');
+    expect(bodyBox()).toHaveValue('본문 설명');
+    expect(bodyBox()).toHaveFocus();
+    await expectNoRequest(put.calls);
+  });
+
+  it.each([
+    { how: '열기만 한', typed: [] },
+    { how: '원래 글로 되돌린', typed: ['치던 글', '제목 설명'] },
+  ])('고치지 않은 칸($how)은 다른 칸을 열면 닫힌다 (WD-1803)', async ({ typed }) => {
+    const { input, put, user } = await openTitle();
+    for (const value of typed) fireEvent.change(input, { target: { value } });
+
+    await user.click(screen.getByText('본문 설명'));
+
+    expect(titleBox()).not.toBeInTheDocument();
     expect(screen.getByText('제목 설명')).toBeInTheDocument();
     await expectNoRequest(put.calls);
+  });
+
+  /** 제목에 「치던 글」을 남긴 채 본문 칸을 연다 */
+  async function leaveTitleDraft(status = 500, ui?: ReactElement) {
+    const view = await openTitle(status, undefined, ui);
+    fireEvent.change(view.input, { target: { value: '치던 글' } });
+    await view.user.click(screen.getByText('본문 설명'));
+    expect(view.input).toBeInTheDocument();
+    return view;
+  }
+
+  it('남아 있는 칸을 다시 눌러 원래 글로 되돌려도 입력칸이 남고, 손대지 않은 칸은 닫힌다 (WD-1803)', async () => {
+    const { input, user } = await leaveTitleDraft();
+
+    await user.click(input);
+    expect(bodyBox()).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: '제목 설명' } });
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveFocus();
+  });
+
+  it('두 칸에 친 글 중 하나를 저장하면 그 칸만 닫힌다 (WD-1803)', async () => {
+    const { input, put, user } = await leaveTitleDraft(200);
+    fireEvent.change(bodyBox()!, { target: { value: 'B 새 설명' } });
+
+    await user.click(input);
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    await waitFor(() => expect(titleBox()).not.toBeInTheDocument());
+    expect(bodyBox()).toHaveValue('B 새 설명');
+    expect(put.calls).toHaveLength(1);
+    expect(put.calls[0].body).toEqual({ description: '치던 글' });
+  });
+
+  it('남아 있는 칸에서 Esc 는 그 칸만 옛 설명으로 되돌린다 (WD-1803)', async () => {
+    const { input, put, user } = await leaveTitleDraft();
+    fireEvent.change(bodyBox()!, { target: { value: 'B 새 설명' } });
+
+    await user.click(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(titleBox()).not.toBeInTheDocument();
+    expect(screen.getByText('제목 설명')).toBeInTheDocument();
+    expect(bodyBox()).toHaveValue('B 새 설명');
+    await expectNoRequest(put.calls);
+  });
+
+  it('저장에 실패한 칸도 원래 글로 되돌리면 다른 칸을 열 때 닫힌다 (WD-1803)', async () => {
+    const { input, put, user } = await openTitle();
+    fireEvent.change(input, { target: { value: '새 설명' } });
+    fireEvent.keyDown(input, PLAIN_ENTER);
+    await waitForFailure(input, put);
+
+    fireEvent.change(input, { target: { value: '제목 설명' } });
+    await user.click(screen.getByText('본문 설명'));
+
+    expect(titleBox()).not.toBeInTheDocument();
+    expect(screen.getByText('제목 설명')).toBeInTheDocument();
+    expect(bodyBox()).toBeInTheDocument();
+  });
+
+  it('남아 있는 칸의 글과 같은 설명이 서버에서 오면 그 칸은 닫힌다 (WD-1803)', async () => {
+    // 재조회로 새 dataset 이 내려오는 상황 — 상태를 바꿔 같은 화면에 다시 넣는다
+    let receive: (next: DatasetDetailResponse) => void = () => {};
+    function ServerDataset() {
+      const [current, setCurrent] = useState(dataset);
+      useEffect(() => {
+        receive = setCurrent;
+      }, []);
+      return <DatasetColumnsTab dataset={current} datasetId={current.id} />;
+    }
+    await leaveTitleDraft(500, <ServerDataset />);
+    expect(titleBox()).toBeInTheDocument();
+
+    act(() =>
+      receive({
+        ...dataset,
+        columns: dataset.columns.map((c) => (c.id === 1 ? { ...c, description: '치던 글' } : c)),
+      }),
+    );
+
+    expect(titleBox()).not.toBeInTheDocument();
+    expect(screen.getByText('치던 글')).toBeInTheDocument();
+    expect(bodyBox()).toBeInTheDocument();
   });
 });
 

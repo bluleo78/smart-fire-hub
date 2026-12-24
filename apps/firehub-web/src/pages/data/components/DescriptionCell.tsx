@@ -43,16 +43,18 @@ export function DescriptionCell({
   /** 친 글을 담는다 — 저장된 설명과 같아지면 손대지 않은 것으로 되돌린다 */
   const setValue = (next: string) => setDraft(next === saved ? null : next);
   const [saving, setSaving] = React.useState(false);
-  // 저장을 보낸 칸은 성공·Esc 까지 스스로 열려 있다 — 그 사이 다른 칸을 열어 isEditing 이 꺼져도 친 글이 남게 (WD-1771)
-  const [held, setHeld] = React.useState(false);
-  const open = isEditing || held;
+  // 저장된 설명과 다른 친 글 — 있으면 다른 칸을 열어도 닫지 않는다(실패한 저장 포함). 같은 설명이 되면 잃을 것이 없어 닫힌다 (WD-1803)
+  const hasUnsavedDraft = value !== saved;
+  // 저장 중인 칸은 응답까지 열려 있다 — 다른 칸을 열어 isEditing 이 꺼져도, 저장 중 재조회가 보낸 글과 같은 설명을
+  // 가져와도 입력이 남게 (WD-1771)
+  const open = isEditing || saving || hasUnsavedDraft;
   const buttonRef = React.useRef<HTMLButtonElement | null>(null);
   // 앞 렌더의 열림 상태 — 「열림 → 닫힘」 순간만 골라내기 위한 것 (WD-1790)
   const wasOpenRef = React.useRef(open);
-  const updateColumn = useUpdateColumn(datasetId, col.id);
+  const updateColumn = useUpdateColumn();
 
-  // 칸이 열려 있고 저장된 설명과 다른 글이 있으면 잃을 것이 있다 — 저장 실패로 남은 칸도 포함한다 (WD-1789)
-  const dirty = !!onStartEdit && open && value !== saved;
+  // 저장된 설명과 다른 친 글이 있으면 잃을 것이 있다 — 저장 실패·다른 칸을 열어 남은 칸도 포함한다 (WD-1789)
+  const dirty = !!onStartEdit && hasUnsavedDraft;
   React.useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
@@ -67,11 +69,11 @@ export function DescriptionCell({
     // 저장된 설명과 같아도 친 글로 담는다 — 저장 중 온 재조회가 보낸 글을 다른 설명으로 바꿔 보이지 않게 (WD-1789)
     setDraft(next);
     setSaving(true);
-    setHeld(true);
     try {
-      await updateColumn.mutateAsync({ description: next });
+      await updateColumn.mutateAsync({ datasetId, columnId: col.id, data: { description: next } });
       toast.success('설명이 저장되었습니다.');
-      setHeld(false);
+      // 친 글도 함께 비운다 — 상세 캐시가 아직 화면에 오지 않아 옛 설명과 달라 보여도 칸이 닫히게 (WD-1803)
+      setDraft(null);
       onEndEdit();
     } catch (error) {
       // 실패해도 편집을 닫지 않는다 — 친 글을 남겨 바로 다시 저장하거나 Esc 로 버릴 수 있게 (WD-1771)
@@ -112,7 +114,6 @@ export function DescriptionCell({
       // 이미 보낸 저장은 되돌릴 수 없다 — 응답이 올 때까지 닫지 않는다 (WD-1771)
       if (saving) return;
       setDraft(null);
-      setHeld(false);
       onEndEdit();
       return;
     }
@@ -134,12 +135,14 @@ export function DescriptionCell({
     return (
       <div className="flex items-center gap-1">
         <Input
-          // 실패로 남은 칸과 편집 중인 칸이 함께 열릴 수 있어, 어느 필드의 설명인지 이름으로 구분한다 (WD-1771)
+          // 친 글이 남은 칸과 편집 중인 칸이 함께 열릴 수 있어, 어느 필드의 설명인지 이름으로 구분한다 (WD-1771)
           aria-label={`${col.columnName} 설명`}
           className={cn('h-7 text-sm py-0 px-2', saving && 'opacity-50')}
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
+          // 초점을 받은 칸이 편집 중인 칸이 된다 — 남아 있던 칸을 원래 글로 되돌리는 순간 닫히지 않게 (WD-1803)
+          onFocus={onStartEdit}
           onCompositionStart={ime.onCompositionStart}
           onCompositionEnd={ime.onCompositionEnd}
           onKeyUp={ime.onKeyUp}

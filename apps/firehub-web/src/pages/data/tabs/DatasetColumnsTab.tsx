@@ -81,7 +81,7 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
   const { canWriteDataset } = useDatasetPermissions();
   // 펼친 행이 차지할 열 수 — 「작업」 열 유무를 따른다
   const expandedColSpan = canWriteDataset ? TOTAL_COLS : TOTAL_COLS - 1;
-  // 설명 칸은 여러 개가 함께 열릴 수 있어(저장 실패로 남은 칸) 칸별 dirty 를 합쳐 부모에 알린다 (WD-1789)
+  // 설명 칸은 여러 개가 함께 열릴 수 있어(친 글이 남은 칸, WD-1803) 칸별 dirty 를 합쳐 부모에 알린다 (WD-1789)
   const { isAnyDirty, makeReporter } = useDirtyAggregator();
   React.useEffect(() => {
     onDirtyChange?.(isAnyDirty);

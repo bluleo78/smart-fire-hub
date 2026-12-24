@@ -230,14 +230,18 @@ function patchCachedColumns(
   if (detail) detailQuery.setState({ data: { ...detail, columns: patch(detail.columns) } });
 }
 
-export function useUpdateColumn(datasetId: number, columnId: number) {
+// 데이터셋 id 와 필드 id 는 훅 인자가 아니라 mutate 변수로 받는다 — 진행 중 저장의 옵션(onSuccess)은 다시 렌더될 때마다
+// 바뀌어, 훅 인자로 받으면 고친 설명이 다른 곳에 반영된다. 필드: 「필드 수정」 창 하나를 모든 필드가 함께 써서 저장 중에 다른
+// 필드의 창을 열 수 있다. 데이터셋: 저장 중에 뒤로 가기 등으로 다른 데이터셋 상세로 옮겨도 화면이 그대로 살아 있다 (WD-1803)
+export function useUpdateColumn() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: Parameters<typeof datasetsApi.updateColumn>[2]) => datasetsApi.updateColumn(datasetId, columnId, data),
-    onSuccess: (_res, variables) => {
+    mutationFn: ({ datasetId, columnId, data }: { datasetId: number; columnId: number; data: Parameters<typeof datasetsApi.updateColumn>[2] }) =>
+      datasetsApi.updateColumn(datasetId, columnId, data),
+    onSuccess: (_res, { datasetId, columnId, data }) => {
       // 저장한 설명은 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 다시 연 칸이 옛 설명을 담아
       // Enter 로 방금 저장한 값을 덮어쓰지 않게 (WD-1789). 타입·PK 등 다른 속성은 서버가 바꿔 저장할 수 있어 재조회에 맡긴다.
-      const { description } = variables;
+      const { description } = data;
       if (description !== undefined) {
         patchCachedColumns(queryClient, datasetId, (columns) =>
           columns.map((column) => (column.id === columnId ? { ...column, description } : column)),
