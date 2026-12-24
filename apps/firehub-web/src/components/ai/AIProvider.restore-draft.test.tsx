@@ -7,10 +7,14 @@ import { AIProvider, useAI } from './AIProvider';
 const chat = vi.hoisted(() => ({
   sessionId: 'S1' as string | null,
   ref: { current: 'S1' as string | null },
+  // 제공자가 훅에 넘긴 콜백 (WD-1842)
+  options: undefined as
+    | { onUnsent?: (content: string) => void; onSessionStarted?: (sessionId: string) => void }
+    | undefined,
 }));
 
 vi.mock('../../hooks/queries/useAIChat', () => ({
-  useAIChat: () => ({
+  useAIChat: (options: typeof chat.options) => (chat.options = options, {
     messages: [],
     isStreaming: false,
     isThinking: false,
@@ -90,5 +94,33 @@ describe('AIProvider restoreDraft (WD-1050)', () => {
     chat.sessionId = 'S2';
     rerender();
     expect(result.current.restoreDraft).toBe('새 대화 글');
+  });
+
+  it('onUnsent 로 돌아온 글이 초안이 된다 (WD-1842)', () => {
+    const { result } = renderHook(() => useAI(), { wrapper: AIProvider });
+    act(() => chat.options?.onUnsent?.('글'));
+    expect(result.current.restoreDraft).toBe('글');
+  });
+
+  it('새 대화가 id 를 받아도 초안이 남는다 (WD-1842)', () => {
+    setSession(null);
+    const { result, rerender } = renderHook(() => useAI(), { wrapper: AIProvider });
+    act(() => result.current.setRestoreDraft('글'));
+    act(() => {
+      chat.options?.onSessionStarted?.('S9');
+      setSession('S9');
+    });
+    rerender();
+    expect(result.current.restoreDraft).toBe('글');
+  });
+
+  it('새 대화의 초안은 다른 대화를 열면 비워진다 (WD-1842)', () => {
+    setSession(null);
+    const { result, rerender } = renderHook(() => useAI(), { wrapper: AIProvider });
+    act(() => result.current.setRestoreDraft('글'));
+    expect(result.current.restoreDraft).toBe('글');
+    setSession('S2');
+    rerender();
+    expect(result.current.restoreDraft).toBeNull();
   });
 });

@@ -120,6 +120,11 @@ export function AIProvider({ children }: { children: ReactNode }) {
   }, []);
   const closeLeaveDialog = useCallback(() => setLeaveAction(null), []);
 
+  // WD-1842: 새 대화에 묶인 초안은 그 대화가 id 를 받으면 따라간다 — 대화 변경으로 보고 버리지 않게
+  const handleSessionStarted = useCallback((sessionId: string) => {
+    setDraft((prev) => (prev && prev.sessionId === null ? { ...prev, sessionId } : prev));
+  }, []);
+
   const {
     messages,
     isStreaming,
@@ -141,7 +146,13 @@ export function AIProvider({ children }: { children: ReactNode }) {
     compactionStartedAt,
     claimAutoNavigate,
     discardAutoNavigateAfterReply,
-  } = useAIChat({ onCanvasWidget: handleCanvasWidget, onLeaveAction: handleLeaveAction });
+  } = useAIChat({
+    onCanvasWidget: handleCanvasWidget,
+    onLeaveAction: handleLeaveAction,
+    // WD-1842: setRestoreDraft 는 아래에서 만들어지므로 부를 때 읽는다
+    onUnsent: (content) => setRestoreDraft(content),
+    onSessionStarted: handleSessionStarted,
+  });
 
   // WD-1809: 답변이 끝난 뒤에 패널을 새로 열거나 모드를 바꿔 위젯이 처음 그려지면, 남은 권한으로 갑자기 이동한다 — 먼저 버린다.
   // 답변을 받는 중이면 그대로 둔다. layout effect 인 이유: 같은 커밋에서 그려지는 위젯의 passive effect(자동 이동)보다 먼저 돌아야 한다.

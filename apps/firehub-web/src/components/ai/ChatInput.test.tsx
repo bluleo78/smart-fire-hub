@@ -266,7 +266,7 @@ describe('ChatInput 보내지 못한 글 되돌리기 (WD-1004)', () => {
     expect(screen.getByText('a.png')).toBeInTheDocument();
   });
 
-  it('그 사이 새로 쓴 글이 있으면 덮지 않는다', async () => {
+  it('그 사이 입력칸에 글이 생겼으면 못 보낸 글 뒤에 줄을 바꿔 둘 다 남긴다', async () => {
     let resolve!: (v: boolean) => void;
     const onSend = vi.fn(() => new Promise<boolean>(r => { resolve = r; }));
     render(<ChatInput onSend={onSend} />);
@@ -274,8 +274,21 @@ describe('ChatInput 보내지 못한 글 되돌리기 (WD-1004)', () => {
     fireEvent.keyDown(textarea(), { key: 'Enter' });
     fireEvent.change(textarea(), { target: { value: '새 글' } });
     resolve(false);
-    await Promise.resolve();
-    await Promise.resolve();
+    await waitFor(() => expect(textarea()).toHaveValue('첫 글\n새 글'));
+  });
+
+  it('첨부만 보낸 것이 실패하면 그 사이 쓴 글을 그대로 둔다', async () => {
+    stubObjectUrl();
+    let resolve!: (v: boolean) => void;
+    const onSend = vi.fn(() => new Promise<boolean>(r => { resolve = r; }));
+    const { container } = render(<ChatInput onSend={onSend} />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.png', { type: 'image/png' })] } });
+    fireEvent.keyDown(textarea(), { key: 'Enter' });
+    fireEvent.change(textarea(), { target: { value: '새 글' } });
+    resolve(false);
+    // 첨부가 돌아온 때에는 글 되돌림도 반영돼 있다
+    expect(await screen.findByText('a.png')).toBeInTheDocument();
     expect(textarea()).toHaveValue('새 글');
   });
 

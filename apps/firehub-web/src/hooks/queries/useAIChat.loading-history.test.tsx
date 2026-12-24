@@ -485,3 +485,54 @@ describe('useAIChat — 이력 4xx 실패 때 선택 해제·안내 하나 (WD-1
     err.mockRestore();
   });
 });
+
+describe('useAIChat — 보내지 못한 「AI 에게 물어보기」 질문 돌려주기 (WD-1842)', () => {
+  it('답변 중에 「AI 에게 물어보기」로 보낸 질문은 onUnsent 로 돌려준다', async () => {
+    const onUnsent = vi.fn();
+    const { result } = renderHook(() => useAIChat({ onUnsent }), { wrapper });
+    await act(async () => {
+      await result.current.sendMessage('첫 질문');
+    });
+
+    await act(async () => {
+      result.current.sendAfterHistoryLoaded('묻기 질문');
+    });
+
+    expect(onUnsent).toHaveBeenCalledTimes(1);
+    expect(onUnsent).toHaveBeenCalledWith('묻기 질문');
+    expect(streamAIChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('로딩 중 보관한 질문이 보낸 뒤 session_busy 로 거절되면 onUnsent 로 돌려준다', async () => {
+    const d = deferred<{ data: unknown[] }>();
+    vi.mocked(aiApi.getSessionMessages).mockReturnValue(d.promise as never);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onUnsent = vi.fn();
+    const { result } = renderHook(() => useAIChat({ onUnsent }), { wrapper });
+    act(() => {
+      void result.current.loadSession('S1');
+    });
+    act(() => result.current.sendAfterHistoryLoaded('묻기 질문'));
+    await act(async () => {
+      d.resolve({ data: [] });
+    });
+
+    act(() => vi.mocked(streamAIChat).mock.calls[0][3]({ type: 'error', code: 'session_busy' }));
+
+    expect(onUnsent).toHaveBeenCalledTimes(1);
+    expect(onUnsent).toHaveBeenCalledWith('묻기 질문');
+    err.mockRestore();
+  });
+
+  it('보냈으면 onUnsent 를 부르지 않는다', async () => {
+    const onUnsent = vi.fn();
+    const { result } = renderHook(() => useAIChat({ onUnsent }), { wrapper });
+
+    await act(async () => {
+      result.current.sendAfterHistoryLoaded('바로');
+    });
+
+    expect(streamAIChat).toHaveBeenCalledTimes(1);
+    expect(onUnsent).not.toHaveBeenCalled();
+  });
+});
