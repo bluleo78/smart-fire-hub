@@ -484,7 +484,8 @@ describe('필드 탭 — 목록·확장 통계', () => {
     const view = renderColumnsTab(dataset, {
       stats: [{ totalCount: 100, nullCount: 0, nullPercent: 0, minValue: null, maxValue: null, avgValue: null, topValues: [], sampled: false, ...stat }],
     });
-    await screen.findByText('0.0%');
+    // 행의 NULL 비율이 보이면 통계가 도착한 것 — 시험마다 비율이 다르다
+    await screen.findByText(`${Number(stat.nullPercent ?? 0).toFixed(1)}%`);
     await view.user.click(within(rowOf(column?.columnName ?? 'id')).getAllByRole('button')[0]);
     return view;
   }
@@ -525,16 +526,29 @@ describe('필드 탭 — 목록·확장 통계', () => {
     expect(screen.getByText('2023-12-31')).toBeInTheDocument();
   });
 
-  it('샘플링된 통계일 때 안내 문구가 표시된다', async () => {
+  // (WD-1871) NULL 줄의 뒤 숫자도 표본의 행 수라, 안내가 첫 숫자보다 앞에 있어야 한다. 값이 모두 빈 열도 같다
+  it.each([
+    ['값이 있는', { nullCount: 0, nullPercent: 0, minValue: '0', maxValue: '100', avgValue: 55.3, topValues: [{ value: '50', count: 300 }] }],
+    ['값이 모두 빈', { nullCount: 100000, nullPercent: 100, topValues: [] }],
+  ])('표본으로 구한 통계는 안내가 첫 숫자(NULL 줄)보다 앞에 보인다 — %s 열 (WD-1871)', async (_kind, stat) => {
     await expandSingle(
       { columnName: 'score', displayName: '점수', dataType: 'INTEGER' },
-      {
-        columnName: 'score', dataType: 'INTEGER', totalCount: 150000, distinctCount: 1000, minValue: '0', maxValue: '100', avgValue: 55.3,
-        topValues: [{ value: '50', count: 300 }, { value: '75', count: 250 }], sampled: true,
-      },
+      { columnName: 'score', dataType: 'INTEGER', totalCount: 100000, distinctCount: 1000, sampled: true, ...stat },
     );
 
-    expect(await screen.findByText(/샘플링된 통계/)).toBeInTheDocument();
+    const notice = await screen.findByText(/샘플링된 통계/);
+    const nullLine = screen.getByText(/^NULL:/);
+    expect(notice.compareDocumentPosition(nullLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('전체로 구한 통계에는 표본 안내가 없다 (WD-1871)', async () => {
+    await expandSingle(
+      { columnName: 'score', displayName: '점수', dataType: 'INTEGER' },
+      { columnName: 'score', dataType: 'INTEGER', distinctCount: 10, sampled: false },
+    );
+
+    expect(await screen.findByText(/^NULL:/)).toBeInTheDocument();
+    expect(screen.queryByText(/샘플링된 통계/)).not.toBeInTheDocument();
   });
 });
 

@@ -1,8 +1,9 @@
-import { createCategories, createColumn, createDatasetDetail } from '../../factories/dataset.factory';
+import { createCategories, createColumn, createColumnStats, createDatasetDetail } from '../../factories/dataset.factory';
 import { createPageResponse, mockApi, mockDeleteOnceThenNotFound } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
 import { holdApi } from '../../fixtures/hold-api';
+import { expectSingleLine, expectWrapped } from '../../fixtures/long-name-layout';
 import { expectLongValueTruncated } from '../../fixtures/table-layout';
 
 /**
@@ -462,5 +463,72 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await expect(page.getByText('상위 빈도 값')).toBeAttached();
     await expect(toggle).toBeFocused();
     expect(await scrollLeft()).toBe(before);
+  });
+
+  // WD-1871: 상위 빈도 값이 말줄임되면 뒷부분만 다른 값(파일 경로 등)이 같아 보인다 — 줄바꿈·3줄 자르기·칸 자리는 실제 브라우저에서만 잰다.
+  test('펼친 통계의 상위 빈도 값은 긴 값을 줄바꿈해 구분되게 보이고, 막대·건수 자리는 그대로다 (WD-1871)', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupMocks(page);
+    // 뒷부분만 다른 경로 둘, 3줄을 넘는 공백 없는 값, 짧은 값
+    const paths = [
+      { value: '/data/warehouse/seoul/2026/a.csv', count: 1234 },
+      { value: '/data/warehouse/seoul/2026/b.csv', count: 900 },
+    ];
+    const veryLong = { value: '가'.repeat(300), count: 500 };
+    const short = { value: 'Bob', count: 15 };
+    const topValues = [...paths, veryLong, short];
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/datasets/5/stats',
+      createColumnStats({ name: { totalCount: 3000, nullCount: 0, nullPercent: 0, distinctCount: 4, topValues } }),
+    );
+    await openColumnsTab(page);
+    await page.getByRole('button', { name: 'name 통계 펼치기' }).click();
+    await expect(page.getByText('상위 빈도 값')).toBeVisible();
+
+    const cell = (value: string) => page.getByText(value, { exact: true });
+    const measure = (value: string) =>
+      cell(value).evaluate((el) => ({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        width: el.getBoundingClientRect().width,
+        height: el.getBoundingClientRect().height,
+        lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+      }));
+
+    // 경로는 가로로 넘치거나 잘리지 않고 끝까지 보인다
+    for (const { value } of paths) {
+      await expectWrapped(cell(value));
+      const size = await measure(value);
+      expect(size.scrollHeight).toBeLessThanOrEqual(size.clientHeight);
+    }
+
+    // 3줄을 넘는 값은 3줄에서 잘리고 title 로 전체를 본다
+    await expectWrapped(cell(veryLong.value));
+    const long = await measure(veryLong.value);
+    expect(long.height).toBeLessThanOrEqual(long.lineHeight * 3 + 1);
+    expect(long.scrollHeight).toBeGreaterThan(long.clientHeight);
+    await expect(cell(veryLong.value)).toHaveAttribute('title', veryLong.value);
+
+    // 짧은 값은 한 줄이고 값 칸 폭은 그대로다(w-32)
+    await expectSingleLine(cell(short.value));
+    expect((await measure(short.value)).width).toBe(128);
+
+    // 값 길이와 무관하게 막대 왼쪽·건수 자리가 줄마다 같다
+    const barLefts: number[] = [];
+    const countLefts: number[] = [];
+    for (const { value, count } of topValues) {
+      const bar = cell(value).locator('xpath=following-sibling::*[1]');
+      const countCell = cell(value).locator('xpath=following-sibling::*[2]');
+      await expect(countCell).toHaveText(count.toLocaleString('en-US'));
+      const barBox = (await bar.boundingBox())!;
+      expect(barBox.height).toBe(16);
+      barLefts.push(barBox.x);
+      countLefts.push((await countCell.boundingBox())!.x);
+    }
+    expect(Math.max(...barLefts) - Math.min(...barLefts)).toBeLessThanOrEqual(1);
+    expect(Math.max(...countLefts) - Math.min(...countLefts)).toBeLessThanOrEqual(1);
   });
 });
