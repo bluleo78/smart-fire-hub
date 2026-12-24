@@ -115,12 +115,15 @@ export async function setEntityProperty(
       const { redirects } = await readNamedMergeRedirects(tx, ontologyId);
       const key = redirectKey(redirects, entityKey);
       if (key !== entityKey) {
-        const conflict = await tx.run(
+        // 노드 락을 먼저 잡고 그 뒤의 값으로 판정한다(synonym-merge.ts 의 LOCK_AND_READ 와 같은 방식) — 락 없이 읽으면 읽은 뒤
+        // 커밋된 다른 정정을 아래 SET 이 말없이 덮는다. 표시 속성은 바로 지운다(락은 커밋까지 남는다).
+        const locked = await tx.run(
           'MATCH (n:Entity {key: $key}) WHERE n.ontologyId = $ontologyId '
-            + `AND $propertyName IN ${corrected} AND n[$propertyName] <> $value RETURN n.key AS conflictKey`,
+            + 'SET n._mergeLock = true REMOVE n._mergeLock '
+            + `RETURN $propertyName IN ${corrected} AND n[$propertyName] <> $value AS conflict`,
           { key, ontologyId: ontologyIdParam(ontologyId), propertyName, value: coerced },
         );
-        if (conflict.records.length > 0) throw new PropertyAlreadyCorrectedError(propertyName);
+        if (locked.records[0]?.get('conflict') === true) throw new PropertyAlreadyCorrectedError(propertyName);
       }
       const result = await tx.run(
         'MATCH (n:Entity {key: $key}) WHERE n.ontologyId = $ontologyId '
