@@ -37,6 +37,12 @@ describe('mergeEntities (실 Neo4j)', () => {
   afterEach(async () => { await cleanupMarked(); });
   afterAll(async () => { await closeDriver(); });
 
+  // 세션 하나로 질의 하나를 돌린다.
+  async function run(cypher: string, params: Record<string, unknown>) {
+    const s = getSession();
+    try { return await s.run(cypher, params); } finally { await s.close(); }
+  }
+
   // 기준선 — 같은 온톨로지 안에서는 병합이 실제로 일어난다. 이게 없으면 아래 차단 테스트가
   // "술어가 항상 거짓"인 경우에도 통과해 버린다.
   it('같은 온톨로지의 두 노드는 병합되어 loser가 삭제된다', async () => {
@@ -261,11 +267,6 @@ describe('mergeEntities (실 Neo4j)', () => {
         return { ids: r.records[0].get('ids') as number[] | null, has: r.records[0].get('has') as boolean };
       } finally { await s.close(); }
     }
-    async function run(cypher: string, params: Record<string, unknown>) {
-      const s = getSession();
-      try { return await s.run(cypher, params); } finally { await s.close(); }
-    }
-
     // 출처 값은 실 적재(loadTableGraph)가 저장하는 형태(FLOAT)로 심는다.
     it('노드와 재배선 간선(out·in)의 sourceDatasetIds 가 합쳐진다', async () => {
       const loser = await cause('ZZTEST_누전', OID);
@@ -456,6 +457,50 @@ describe('mergeEntities (실 Neo4j)', () => {
     });
   });
 
+  describe('자기 자신을 가리키는 관계 (WD-1888)', () => {
+    // from -> to 관계를 출처·관계 id 와 함께 심는다.
+    const linkFromTable = (from: string, to: string, type: string, datasetId: number) => run(
+      `MATCH (a:Entity {key:$a}), (b:Entity {key:$b})
+       CREATE (a)-[:REL {type:$type, relationId:$rid, sourceDatasetIds:[$datasetId]}]->(b)`,
+      { a: from, b: to, type, rid: neo4j.int(7), datasetId: neo4j.int(datasetId) },
+    );
+    // key 의 자기 관계 전부 — 타입·관계 id·표 출처.
+    async function selfRelations(key: string) {
+      const r = await run(
+        'MATCH (n:Entity {key:$key})-[x:REL]->(n) RETURN x.type AS type, x.relationId AS id, x.sourceDatasetIds AS ds ORDER BY type',
+        { key },
+      );
+      return r.records.map((rec) => ({
+        type: rec.get('type') as string, relationId: rec.get('id').toNumber() as number,
+        datasets: (rec.get('ds') as { toNumber(): number }[]).map((d) => d.toNumber()).sort(),
+      }));
+    }
+
+    it('지워지는 노드의 자기 관계는 존치 노드의 자기 관계로 옮기고, 두 이름 사이의 관계는 뺀다', async () => {
+      const loser = await cause('ZZTEST_누전', OID);
+      const keeper = await cause('ZZTEST_분전반 누전', OID);
+      await linkFromTable(loser, loser, 'CAUSED_BY', 5);
+      await linkFromTable(loser, keeper, 'BETWEEN_OUT', 5);
+      await linkFromTable(keeper, loser, 'BETWEEN_IN', 5);
+
+      await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+
+      expect(await selfRelations(keeper)).toEqual([{ type: 'CAUSED_BY', relationId: 7, datasets: [5] }]);
+      expect(await nodeExists(loser)).toBe(false);
+    });
+
+    it('존치 노드에 같은 자기 관계가 있으면 하나로 합치고 출처를 모은다', async () => {
+      const loser = await cause('ZZTEST_누전', OID);
+      const keeper = await cause('ZZTEST_분전반 누전', OID);
+      await linkFromTable(loser, loser, 'CAUSED_BY', 5);
+      await linkFromTable(keeper, keeper, 'CAUSED_BY', 6);
+
+      await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+
+      expect(await selfRelations(keeper)).toEqual([{ type: 'CAUSED_BY', relationId: 7, datasets: [5, 6] }]);
+    });
+  });
+
   // WD-1832 — 지워지는 이름의 표 행은 이후 존치 노드에 적재되므로, 병합이 검수 정정을 옮기지 않으면 표 값으로 되돌아간다.
   describe('검수 정정 옮기기', () => {
     const LOSER = 'ZZTEST_누전';
@@ -567,11 +612,6 @@ describe('mergeEntities (실 Neo4j)', () => {
     const LOSER = 'ZZTEST_누전';
     const KEEPER = 'ZZTEST_분전반 누전 합선'; // 가장 긴 이름 = 존치
     const merge = (loserName = LOSER) => mergeEntities(CORE_ONTOLOGY, RACE_OID, 'Cause', loserName, KEEPER);
-
-    async function run(cypher: string, params: Record<string, unknown>) {
-      const s = getSession();
-      try { return await s.run(cypher, params); } finally { await s.close(); }
-    }
 
     const incidentKey = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'ZZTEST_사건');
     // 사건 -CAUSED_BY-> L 관계가 딸린 L 엔티티를 검수에서 승인한다.

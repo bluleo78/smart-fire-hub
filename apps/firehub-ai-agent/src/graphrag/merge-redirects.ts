@@ -16,8 +16,9 @@ export type MergeRedirects = ReadonlyMap<string, string>;
  * 같은 것(대소문자·공백만 다른 표기)은 이미 같은 노드로 모인다.
  * 타입 id 는 노드 key 접두어에서 읽고, 접두어가 정수가 아닌 옛 형식 key 는 건너뛴다.
  * 문자열 리스트가 아닌 옛 aliases 는 safeAliasesCypher 가 빈 리스트로 걸러 준다.
+ * timeoutMs 를 주면 Neo4j 가 그 시간을 넘긴 질의를 끊는다(확인 주기만큼 늦을 수 있다).
  */
-export async function loadMergeRedirects(ontologyId: VerifiedOntologyId): Promise<MergeRedirects> {
+export async function loadMergeRedirects(ontologyId: VerifiedOntologyId, timeoutMs?: number): Promise<MergeRedirects> {
   const session = getSession();
   try {
     // ORDER BY: 두 노드가 같은 alias 를 가진 경우에도 매번 같은 결과가 나오게 한다.
@@ -25,6 +26,7 @@ export async function loadMergeRedirects(ontologyId: VerifiedOntologyId): Promis
       `MATCH (n:Entity) WHERE n.ontologyId = $ontologyId AND size(${safeAliasesCypher('n')}) > 0 `
         + `RETURN n.key AS key, ${safeAliasesCypher('n')} AS aliases ORDER BY n.key`,
       { ontologyId: ontologyIdParam(ontologyId) },
+      timeoutMs === undefined ? undefined : { timeout: timeoutMs },
     );
     const redirects = new Map<string, string>();
     for (const record of res.records) {

@@ -220,7 +220,7 @@ describe('mergeEntities', () => {
     const outMergeCall = calls.find(([cypher]) => cypher.includes('MERGE (k)-[x:REL {type: rel.type}]->(o)'));
     // 새 간선이 이미 가진 relationId 는 지키고(coalesce 첫 인자), 없을 때만 원래 값을 채운다.
     expect(outMergeCall?.[0]).toContain('SET x.relationId = coalesce(x.relationId, rel.relationId)');
-    // 자기참조(otherKey === keeperKey) 관계는 재배선 대상에서 빠져야 한다.
+    // 두 이름 사이(otherKey === keeperKey)의 관계는 재배선 대상에서 빠져야 한다.
     expect(outMergeCall?.[1]).toEqual({
       keeperKey: keyB, ontologyId: SCOPE,
       rels: [{ otherKey: otherOutKey, type: 'CAUSES', sourceChunkIds: [10, 20], sourceDatasetIds: [5], relationId: RELATION_ID }],

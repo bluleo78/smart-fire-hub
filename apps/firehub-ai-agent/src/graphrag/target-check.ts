@@ -27,6 +27,10 @@ export interface TargetCheckResult {
   disallowedRelation?: { subjectType: string; objectType: string };
 }
 
+// 병합 표를 기다리는 시간(ms). api 는 확인 전체를 5초만 기다린다 — 노드가 많은 온톨로지에서 이 읽기가 길어지면 같은 묶음의
+// 다른 항목 판정까지 버려지므로, 앞의 노드 조회 몫을 남기고 먼저 포기한다(WD-1888).
+const REDIRECTS_TIME_LIMIT_MS = 2_000;
+
 export type DatasetOntologyResolver = (datasetId: number) => Promise<{ ontology: Ontology; ontologyId: VerifiedOntologyId }>;
 
 interface Plan {
@@ -115,12 +119,12 @@ export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOnt
     await session.close();
   }
 
-  // 병합 표는 없는 이름이 있을 때만, 온톨로지마다 한 번 읽는다. 못 읽으면 없는 이름으로 보고한다(WD-1888).
+  // 병합 표는 없는 이름이 있을 때만, 온톨로지마다 한 번 읽는다. 못 읽거나 늦으면 없는 이름으로 보고한다(WD-1888).
   const redirectsByOntology = new Map<number, Promise<MergeRedirects>>();
   const redirectsOnce = (ontologyId: VerifiedOntologyId) => {
     let redirects = redirectsByOntology.get(ontologyId);
     if (!redirects) {
-      redirects = loadMergeRedirects(ontologyId).catch((e) => {
+      redirects = loadRedirectsInTime(ontologyId).catch((e) => {
         console.warn(`[graph] check-targets 온톨로지 ${ontologyId} 병합 표 읽기 실패: ${(e as Error)?.message ?? e}`);
         return new Map<string, string>();
       });
@@ -142,6 +146,20 @@ export async function checkTargets(items: TargetCheckItem[], resolve: DatasetOnt
     const disallowedRelation = disallowedTypes(p, found);
     return { ref: p.item.ref, missingKeys, missingNames, missingTypes: p.missingTypes, ...(disallowedRelation && { disallowedRelation }) };
   }));
+}
+
+// 병합 표를 읽되 REDIRECTS_TIME_LIMIT_MS 가 지나면 던진다. Neo4j 에도 같은 제한을 주어 남은 질의를 끊지만, 끊는 때가 확인 주기만큼
+// 늦을 수 있어 기다림은 여기서 따로 끝낸다.
+async function loadRedirectsInTime(ontologyId: VerifiedOntologyId): Promise<MergeRedirects> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${REDIRECTS_TIME_LIMIT_MS}ms 를 넘겼습니다`)), REDIRECTS_TIME_LIMIT_MS);
+  });
+  try {
+    return await Promise.race([loadMergeRedirects(ontologyId, REDIRECTS_TIME_LIMIT_MS), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // 이름 두 개로 가리킨 항목(병합 검수)의 두 이름이 이미 한 노드로 합쳐졌는가. 지운 타입이 있으면 판정하지 않는다.

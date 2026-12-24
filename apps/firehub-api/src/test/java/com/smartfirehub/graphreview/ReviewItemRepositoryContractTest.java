@@ -299,41 +299,48 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
   }
 
   @Test
-  void lockForDecision_blocksConcurrentDecisionUntilFirstCommits() throws Exception {
-    long userId = insertDecider();
+  void tryLockForDecision_failsAtOnceWhileAnotherDecisionHoldsRow() throws Exception {
     long id = insertPendingSynonym();
+    long other = insertPending("synonym_merge", "TestCause|c|d");
     CountDownLatch firstLocked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
 
-    // 첫 결정(승인): 행을 잠근 채 그래프 변경에 걸리는 시간만큼 머문 뒤 approved 로 바꾸고 커밋한다.
-    CompletableFuture<Void> first =
-        CompletableFuture.runAsync(
+    // 첫 결정: 행을 잠근 채 그래프 변경을 기다린다.
+    CompletableFuture<Boolean> first =
+        CompletableFuture.supplyAsync(
             () ->
                 inTenantTransaction(
                     () -> {
-                      repository().lockForDecision(id);
+                      boolean locked = repository().tryLockForDecision(id);
                       firstLocked.countDown();
-                      sleep(600);
-                      repository().updateStatus(id, "approved", userId);
-                      return null;
+                      await(release);
+                      return locked;
                     }));
-    assertThat(firstLocked.await(10, TimeUnit.SECONDS)).isTrue();
+    try {
+      assertThat(firstLocked.await(10, TimeUnit.SECONDS)).isTrue();
 
-    // 두 번째 결정(거부): 잠금에서 기다렸다가, 앞 결정이 커밋된 뒤의 상태(approved)를 본다 — pending 으로 보고 성공하지 않는다.
-    long started = System.nanoTime();
-    String seen =
-        CompletableFuture.supplyAsync(
-                () ->
-                    inTenantTransaction(
-                        () -> {
-                          repository().lockForDecision(id);
-                          return repository().findById(id).orElseThrow().status();
-                        }))
-            .get(15, TimeUnit.SECONDS);
-    long waitedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-    first.get(15, TimeUnit.SECONDS);
+      // 두 번째 결정: 기다리지 않고 실패하며, 같은 트랜잭션에서 계속 읽을 수 있다(PG 트랜잭션이 중단되지 않는다). 다른 항목은 잠근다.
+      CompletableFuture<Void> second =
+          CompletableFuture.runAsync(
+              () ->
+                  inTenantTransaction(
+                      () -> {
+                        assertThat(repository().tryLockForDecision(id)).isFalse();
+                        assertThat(repository().findById(id).orElseThrow().status())
+                            .isEqualTo("pending");
+                        assertThat(repository().tryLockForDecision(other)).isTrue();
+                        return null;
+                      }));
+      second.get(5, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+    }
+    assertThat(first.get(15, TimeUnit.SECONDS)).isTrue();
 
-    assertThat(seen).isEqualTo("approved");
-    assertThat(waitedMs).isGreaterThanOrEqualTo(300);
+    // 앞 결정이 끝나면 다시 잠글 수 있고, 없는 항목은 false 다.
+    assertThat(inTenantTransaction(() -> repository().tryLockForDecision(id))).isTrue();
+    assertThat(inTenantTransaction(() -> repository().tryLockForDecision(Long.MAX_VALUE)))
+        .isFalse();
   }
 
   // ── 근거를 잃은 대기 항목의 교체(WD-1759) ── 같은 키로 다시 등록될 때 서비스가 쓰는 조회·삭제 계약.
@@ -485,9 +492,9 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
         .id();
   }
 
-  private static void sleep(long ms) {
+  private static void await(CountDownLatch latch) {
     try {
-      Thread.sleep(ms);
+      assertThat(latch.await(20, TimeUnit.SECONDS)).isTrue();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException(e);

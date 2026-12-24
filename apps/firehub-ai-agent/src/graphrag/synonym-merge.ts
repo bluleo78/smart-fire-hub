@@ -194,7 +194,9 @@ const COPY_RELATION_ID = 'SET x.relationId = coalesce(x.relationId, rel.relation
 // 영영 남는다 — 그래프 읽기는 끝점 노드의 ontologyId 로 걸러 계속 보여 주므로 사용자 눈에는 안 지워진 채 남는다.
 const STAMP_ONTOLOGY_ID = 'SET x.ontologyId = $ontologyId';
 
-// loser의 관계(direction 방향)를 잠그고 조회해 keeper로 재배선한다. 자기참조(상대가 keeper 자신)는 제외한다.
+// loser의 관계(direction 방향)를 잠그고 조회해 keeper로 재배선한다. 두 이름 사이의 관계(상대가 keeper)는 제외한다 — 옮기면 자기 자신을 가리킨다.
+// loser 가 원래부터 자기 자신을 가리키던 관계는 데이터가 말한 것이라 keeper 의 자기 관계로 옮긴다(redirectGraph 와 같은 규칙, WD-1888).
+// 이 관계는 두 방향 모두에서 보이므로 'out' 에서만 옮긴다.
 //
 // 방향별로 다른 것은 화살표뿐이라 패턴 조각만 갈라 쓴다 — 예전에는 질의 네 벌이 통째로 복제돼 있어,
 // 한쪽만 고치면 반대 방향이 조용히 어긋났다.
@@ -213,18 +215,20 @@ async function reconnectRelations(
   // 먼저 읽으면 그 근거가 노드 삭제와 함께 사라진다. 상대 key, 관계 type 순으로 잠가 병합끼리의 교착을 줄인다.
   const res = await tx.run(
     `MATCH ${loserPattern} WHERE o.key <> $keeperKey AND o.ontologyId = $ontologyId `
+      + (direction === 'in' ? 'AND o.key <> $loserKey ' : '')
       + 'WITH r, o ORDER BY o.key, r.type SET r._mergeLock = true REMOVE r._mergeLock '
       + 'RETURN r.type AS type, o.key AS otherKey, r.sourceChunkIds AS sourceChunkIds, '
       + 'coalesce(r.sourceDatasetIds, []) AS sourceDatasetIds, r.relationId AS relationId',
     { loserKey, keeperKey, ontologyId },
   );
-  // Cypher의 WHERE o.key <> $keeperKey로 자기참조는 이미 걸러지지만, 방어적으로 한 번 더 제외한다.
+  // Cypher의 WHERE o.key <> $keeperKey로 두 이름 사이의 관계는 이미 걸러지지만, 방어적으로 한 번 더 제외한다.
   const rels: RelRow[] = res.records
     .map((r) => ({
       type: r.get('type'), otherKey: r.get('otherKey'), sourceChunkIds: r.get('sourceChunkIds'),
       sourceDatasetIds: r.get('sourceDatasetIds'), relationId: r.get('relationId') ?? null,
     }))
-    .filter((r: RelRow) => r.otherKey !== keeperKey);
+    .filter((r: RelRow) => r.otherKey !== keeperKey)
+    .map((r) => (r.otherKey === loserKey ? { ...r, otherKey: keeperKey } : r));
   // 락을 기다리는 사이 지워진 관계는 type 이 null 로 읽힌다 — 옮기면 지운 것이 되살아나므로 병합을 처음부터 다시 한다(WD-1888).
   if (rels.some((r) => r.type === null)) throw new WriteTargetGoneError('옮기려던 관계가 다른 그래프 쓰기로 지워졌습니다.');
 

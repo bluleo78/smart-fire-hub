@@ -50,6 +50,8 @@ class ReviewItemServiceTest {
   @BeforeEach
   void setUp() {
     repo = Mockito.mock(ReviewItemRepository.class);
+    // 겹친 결정이 없는 보통 때 — 잠금을 못 잡는 시험만 따로 바꾼다.
+    when(repo.tryLockForDecision(anyLong())).thenReturn(true);
     mutationClient = Mockito.mock(GraphMutationClient.class);
     chunkRepository = Mockito.mock(DocumentChunkRepository.class);
     documentFileRepository = Mockito.mock(DocumentFileRepository.class);
@@ -203,7 +205,7 @@ class ReviewItemServiceTest {
         .thenReturn(Optional.of(pending), Optional.of(withStatus(pending, "approved")));
     service.approve(1L, null, 1L);
     var approveOrder = Mockito.inOrder(repo, mutationClient);
-    approveOrder.verify(repo).lockForDecision(1L);
+    approveOrder.verify(repo).tryLockForDecision(1L);
     approveOrder.verify(repo).findById(1L);
     approveOrder.verify(mutationClient).mergeEntities("Cause", "a", "b", 99L);
     approveOrder.verify(repo).updateStatus(1L, "approved", 1L);
@@ -212,9 +214,30 @@ class ReviewItemServiceTest {
         .thenReturn(Optional.of(pending), Optional.of(withStatus(pending, "rejected")));
     service.reject(2L, 1L);
     var rejectOrder = Mockito.inOrder(repo);
-    rejectOrder.verify(repo).lockForDecision(2L);
+    rejectOrder.verify(repo).tryLockForDecision(2L);
     rejectOrder.verify(repo).findById(2L);
     rejectOrder.verify(repo).updateStatus(2L, "rejected", 1L);
+  }
+
+  @Test
+  @DisplayName("다른 결정이 진행 중이면 승인·거부는 바로 409 이고, 없는 항목은 그대로 404 다 (WD-1888)")
+  void approveAndReject_whileAnotherDecisionHoldsRow_refuse() {
+    when(repo.tryLockForDecision(anyLong())).thenReturn(false);
+    ReviewItemRecord pending =
+        record("synonym_merge", 99L, "{\"entityType\":\"Cause\",\"nameA\":\"a\",\"nameB\":\"b\"}");
+    when(repo.findById(1L)).thenReturn(Optional.of(pending));
+    when(repo.findById(2L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("처리 중인 항목입니다");
+    assertThatThrownBy(() -> service.reject(1L, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("처리 중인 항목입니다");
+    // 잠그지 못한 까닭이 「없음」이면 처리 중이라고 답하지 않는다 — 숨긴 항목도 같은 404 다.
+    assertThatThrownBy(() -> service.reject(2L, 1L)).isNotInstanceOf(IllegalStateException.class);
+    verify(repo, never()).updateStatus(anyLong(), any(), anyLong());
+    verify(mutationClient, never()).mergeEntities(any(), any(), any(), any());
   }
 
   @Test
@@ -2144,8 +2167,7 @@ class ReviewItemServiceTest {
             req -> {
               assertThat(req.keys()).containsExactly("1:대구 서구", "2:대구 동구");
               assertThat(req.relation())
-                  .isEqualTo(
-                      new GraphMutationClient.RelationCheck("1:대구 서구", "NEAR", "2:대구 동구"));
+                  .isEqualTo(new GraphMutationClient.RelationCheck("1:대구 서구", "NEAR", "2:대구 동구"));
             });
   }
 
@@ -2170,9 +2192,7 @@ class ReviewItemServiceTest {
 
     service.list("pending", null, null, null, true);
 
-    assertThat(capturedRequests())
-        .hasSize(2)
-        .allSatisfy(r -> assertThat(r.relation()).isNull());
+    assertThat(capturedRequests()).hasSize(2).allSatisfy(r -> assertThat(r.relation()).isNull());
   }
 
   @Test

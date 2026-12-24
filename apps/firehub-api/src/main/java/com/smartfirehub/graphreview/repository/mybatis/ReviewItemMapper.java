@@ -71,6 +71,6 @@ public interface ReviewItemMapper {
       @Param("decidedBy") Long decidedBy,
       @Param("decidedAt") LocalDateTime decidedAt);
 
-  /** 행 잠금(SELECT … FOR UPDATE). 잠긴 id 목록(0 또는 1건). */
-  List<Long> lockForDecision(@Param("id") Long id);
+  /** 행 잠금(SELECT … FOR UPDATE SKIP LOCKED). 잠근 id 목록 — 다른 트랜잭션이 잠갔거나 없는 항목이면 비어 있다. */
+  List<Long> tryLockForDecision(@Param("id") Long id);
 }

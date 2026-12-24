@@ -3,7 +3,7 @@
 <!--
   graph_review_item 문장(WD-487 PoC) — JooqReviewItemRepository 와 같은 의미. databaseId·테넌트·null 바인드 규칙은
   MyBatisPlatformConfig javadoc, 공용 조각은 mybatis/common/PlatformSql.xml. 테넌트는 두 DB 모두 tenant_id DEFAULT 가 채우고
-  RLS(PG 정책·Tibero DBMS_RLS)가 거르므로 문장에 쓰지 않는다 — id 로만 찾는 쓰기(updateStatusIfPending·lockForDecision)도 정책이
+  RLS(PG 정책·Tibero DBMS_RLS)가 거르므로 문장에 쓰지 않는다 — id 로만 찾는 쓰기(updateStatusIfPending·tryLockForDecision)도 정책이
   테넌트 경계다(WD-706).
 -->
 <mapper namespace="com.smartfirehub.graphreview.repository.mybatis.ReviewItemMapper">
@@ -169,12 +169,12 @@
        AND status = 'pending'
   </update>
 
-  <!-- 결정 동안 행 잠금(WD-428). 세션 1차 캐시가 잠금 질의를 건너뛰지 않도록 캐시를 끈다. -->
-  <select id="lockForDecision" resultType="long" flushCache="true" useCache="false">
+  <!-- 결정 동안 행 잠금(WD-428). 잠겨 있으면 기다리지 않고 0행이다(WD-1888). 세션 1차 캐시가 잠금 질의를 건너뛰지 않도록 캐시를 끈다. -->
+  <select id="tryLockForDecision" resultType="long" flushCache="true" useCache="false">
     SELECT graph_review_item.id
       FROM graph_review_item
      WHERE graph_review_item.id = #{id}
-       FOR UPDATE
+       FOR UPDATE SKIP LOCKED
   </select>
 
 </mapper>
