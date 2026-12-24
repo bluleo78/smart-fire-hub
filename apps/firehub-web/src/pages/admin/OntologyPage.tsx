@@ -2211,6 +2211,7 @@ export default function OntologyPage() {
               <div
                 className="absolute left-2 top-2 z-10 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full border bg-background/95 py-0.5 pl-3 pr-1 text-xs shadow-sm sm:hidden"
                 data-testid="active-type-filter-chip"
+                data-graph-overlay // (WD-1896) 접기 버튼을 화면 안으로 옮길 때 이 칩 아래는 피한다
               >
                 {/* 타입 이름(최대 2개)이 길면 한 덩어리 truncate 가 꼬리의 「만 보는 중」부터 잘라 무슨 배너인지 알 수 없었다(WD-1642).
                     이름과 접미사를 나눠 이름만 말줄임(min-w-0 truncate)하고 접미사(shrink-0)는 늘 보이게 한다. 잘린 이름은 title 로 전체를 남긴다.

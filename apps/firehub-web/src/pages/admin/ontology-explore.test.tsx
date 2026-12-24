@@ -721,6 +721,8 @@ describe('타입 필터 0개 허용 (WD-1641)', () => {
     await turnAllChipsOff(user);
     // 640px 미만 표시는 CSS(sm:hidden)라 happy-dom 이 계산하지 않는다 — DOM 존재·문구로 확인한다
     const banner = screen.getByTestId('active-type-filter-chip');
+    // 캔버스 위에 뜨는 칩이라 접기 버튼을 옮길 때 피할 대상 표식을 단다(WD-1896)
+    expect(banner).toHaveAttribute('data-graph-overlay');
     expect(within(banner).getByTestId('active-type-filter-label')).toHaveTextContent('선택한 타입 없음');
     expect(within(banner).queryByTestId('active-type-filter-suffix')).not.toBeInTheDocument();
     expect(banner).not.toHaveTextContent('만 보는 중');

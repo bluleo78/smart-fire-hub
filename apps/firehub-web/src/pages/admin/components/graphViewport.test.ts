@@ -10,6 +10,7 @@ import {
   hasMissedFit,
   panAboveSheet,
   panByFraction,
+  panCueIntoView,
   sheetCoveredHeight,
   viewportKeyAction,
   zoomByStep,
@@ -369,6 +370,128 @@ describe('상세 시트가 떠 있을 때 (WD-1763)', () => {
       vi.spyOn(atTop, 'isParent').mockReturnValue(true);
       expect(panAboveSheet(cy, atTop, { nameLayer: true })).not.toBeNull();
     });
+  });
+});
+
+// 큐로 펼친 번들의 접기 버튼(왼쪽 위 모서리의 캔버스 큐)이 화면 밖·가려진 자리면 보이는 만큼만 옮긴다.
+describe('panCueIntoView (WD-1896)', () => {
+  let graph: cytoscape.Core;
+  let bundle: cytoscape.NodeSingular;
+  beforeEach(() => {
+    document.body.replaceChildren();
+    graph = cytoscape({
+      headless: true,
+      styleEnabled: true, // 상자 크기·안쪽 간격·테두리를 실제로 계산하게 한다
+      layout: { name: 'preset' },
+      style: [{ selector: ':parent', style: { padding: '10px', 'border-width': 2 } }],
+      elements: [
+        { data: { id: 'p' } },
+        { data: { id: 'c1', parent: 'p' }, position: { x: 0, y: 0 } },
+        { data: { id: 'c2', parent: 'p' }, position: { x: 100, y: 100 } },
+      ],
+    });
+    vi.spyOn(graph, 'width').mockReturnValue(800);
+    vi.spyOn(graph, 'height').mockReturnValue(600);
+    // headless 는 애니메이션이 돌지 않으므로 호출만 확인한다
+    vi.spyOn(graph, 'animate').mockReturnValue(graph);
+    bundle = graph.getElementById('p');
+  });
+  afterEach(() => {
+    graph.destroy();
+    document.body.replaceChildren();
+  });
+
+  /** 지금 배율·pan 에서 접기 버튼의 화면 사각형 — 플러그인 cueUtilities.js 의 top-left 식 */
+  const cue = () => {
+    const zoom = graph.zoom();
+    const half = zoom < 1 ? 12 / (2 * zoom) : 6;
+    const width = bundle.width();
+    const height = bundle.height();
+    const { x, y } = bundle.position();
+    const cx = x - width / 2 - 10 + 2 + half + 1;
+    const cy = y - height / 2 - 10 + 2 + half + 1;
+    const size = Math.max(12, 12 * zoom);
+    return { x: cx * zoom + graph.pan().x - size / 2, y: cy * zoom + graph.pan().y - size / 2, size };
+  };
+  /** 접기 버튼의 왼쪽 위가 (x, y) 에 오도록 pan 을 둔다 */
+  const place = (x: number, y: number) => {
+    const at = cue();
+    graph.pan({ x: graph.pan().x + x - at.x, y: graph.pan().y + y - at.y });
+  };
+  /** 돌려준 끝 pan 을 적용했을 때의 접기 버튼 자리 */
+  const run = () => {
+    const end = panCueIntoView(graph, bundle);
+    expect(end).not.toBeNull();
+    graph.pan(end!);
+    return cue();
+  };
+  /** 캔버스 위에 뜬 버튼·칩(data-graph-overlay)을 그 자리에 둔다 */
+  const overlay = (rect: DOMRect) => {
+    const { container } = openSheet(graph);
+    const area = container.parentElement!;
+    area.querySelector('aside')!.remove();
+    const el = area.appendChild(document.createElement('div'));
+    el.setAttribute('data-graph-overlay', '');
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(rect);
+  };
+
+  it('버튼이 이미 보이면 null 이고 pan 이 그대로다', () => {
+    place(0, 588);
+    const pan = { ...graph.pan() };
+    expect(panCueIntoView(graph, bundle)).toBeNull();
+    expect(graph.animate).not.toHaveBeenCalled();
+    expect(graph.pan()).toEqual(pan);
+  });
+  it('위·왼쪽으로 벗어나면 그 축만 여백 12px 안으로 옮긴다', () => {
+    place(300, -100);
+    const top = run();
+    expect(top.x).toBeCloseTo(300);
+    expect(top.y).toBeCloseTo(12);
+    place(-100, 300);
+    const left = run();
+    expect(left.x).toBeCloseTo(12);
+    expect(left.y).toBeCloseTo(300);
+  });
+  it('오른쪽·아래로 벗어나도 같다', () => {
+    place(795, 700);
+    const end = run();
+    expect(end.x + end.size).toBeCloseTo(788);
+    expect(end.y + end.size).toBeCloseTo(588);
+    expect(graph.animate).toHaveBeenCalledWith({ panBy: expect.anything() }, { duration: 300 });
+  });
+  it.each([0.5, 2])('배율 %s 에서도 버튼 전체가 들어온다', (zoom) => {
+    graph.zoom(zoom);
+    place(-200, -200);
+    const end = run();
+    expect(end.size).toBe(Math.max(12, 12 * zoom));
+    expect(end.x).toBeCloseTo(12);
+    expect(end.y).toBeCloseTo(12);
+    expect(graph.zoom()).toBe(zoom);
+  });
+  it('상세 시트가 가린 아래쪽이면 시트 위로 올린다', () => {
+    openSheet(graph);
+    place(300, 400);
+    const end = run();
+    expect(end.x).toBeCloseTo(300);
+    expect(end.y + end.size).toBeCloseTo(FREE - 12);
+  });
+  it('확대·축소 버튼에 가리는 자리는 비켜 간다', () => {
+    overlay(new DOMRect(12, 500, 32, 88));
+    place(20, 540); // 캔버스 안이지만 버튼 묶음 아래
+    const inside = run();
+    expect(inside.x).toBeCloseTo(56);
+    expect(inside.y).toBeCloseTo(540);
+    place(-100, 540); // 화면 밖에서 들어오는데 여백 12 자리가 버튼 묶음 아래
+    const outside = run();
+    expect(outside.x).toBeCloseTo(56);
+    expect(outside.y).toBeCloseTo(540);
+  });
+  it('비켜 갈 자리가 없으면 캔버스 안까지만 옮긴다', () => {
+    overlay(new DOMRect(0, 0, 800, 600));
+    place(-100, 300);
+    const end = run();
+    expect(end.x).toBeCloseTo(12);
+    expect(end.y).toBeCloseTo(300);
   });
 });
 

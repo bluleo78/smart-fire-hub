@@ -239,6 +239,60 @@ test.describe('지식그래프 시각화 페이지', () => {
       return cy.$('node:selected').map((e) => e.id());
     });
 
+  // 접힌 번들(메타노드) 수 — 묶기 배치가 끝나 모두 접혔는지, 큐가 실제로 접고 폈는지 본다.
+  const collapsedCount = (page: Page) =>
+    page.evaluate(() => {
+      const cy = (window as unknown as { __ontologyCy: { nodes(s: string): { length: number } } }).__ontologyCy;
+      return cy.nodes('.cy-expand-collapse-collapsed-node').length;
+    });
+
+  // 큐 캔버스의 불투명 픽셀 수 — 큐가 그려져 있으면 0보다 크다.
+  // 영역(rect, 화면 px)을 주면 그 안만 센다.
+  const cuePixels = (page: Page, rect?: { x: number; y: number; size: number }) =>
+    page.evaluate((area) => {
+      const canvas = document.querySelector('canvas.expand-collapse-canvas') as HTMLCanvasElement | null;
+      if (!canvas) return 0;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return 0;
+      const scale = canvas.width / canvas.clientWidth; // 화면 px → 캔버스 픽셀
+      const data = area
+        ? ctx.getImageData(area.x * scale, area.y * scale, area.size * scale, area.size * scale).data
+        : ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let opaque = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) opaque += 1;
+      return opaque;
+    }, rect);
+
+  // 큐 아이콘을 실제 좌표로 누른다 — 플러그인이 노드 data 에 남긴 큐 시작 좌표(렌더 기준)와 크기를
+  // 컨테이너 바운딩 박스에 더해 뷰포트 좌표로 바꾼다. 히트 영역은 큐 사각형 그 자체다.
+  const clickCue = async (page: Page, id: string) => {
+    const cuePoint = await page.evaluate((k) => {
+      const cy = (window as unknown as {
+        __ontologyCy: {
+          getElementById(id: string): { data(k: string): number };
+          container: () => { getBoundingClientRect(): { left: number; top: number } };
+        };
+      }).__ontologyCy;
+      const node = cy.getElementById(k);
+      const x = node.data('expandcollapseRenderedStartX');
+      const y = node.data('expandcollapseRenderedStartY');
+      const size = node.data('expandcollapseRenderedCueSize');
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(size)) {
+        throw new Error('큐 좌표가 아직 그려지지 않았다');
+      }
+      const box = cy.container().getBoundingClientRect();
+      const px = box.left + x + size / 2;
+      const py = box.top + y + size / 2;
+      // 무엇이 덮었는지 바로 보이게 — tapNodeAt 와 같은 elementFromPoint 가림 확인.
+      const el = document.elementFromPoint(px, py);
+      if (!el || !el.closest('[data-testid="instance-graph"]')) {
+        throw new Error(`큐 좌표(${Math.round(px)},${Math.round(py)})를 그래프 밖 요소가 가린다: ${el?.tagName ?? 'null'}`);
+      }
+      return { x: px, y: py };
+    }, id);
+    await page.mouse.click(cuePoint.x, cuePoint.y);
+  };
+
   test(
     '범례 6타입 + 스키마 탭 6노드가 렌더링된다',
     // 화면당 @wiring 1건 — 라우트 → 페이지 → API → 화면의 대표 정상 흐름(나머지 화면 시험은 ontology-*.test.tsx 가 맡는다)
@@ -872,19 +926,6 @@ test.describe('지식그래프 시각화 페이지', () => {
     // 「배치 중…」이 내려갈 때까지는 숨어 있으므로, 다 접고 드러난 뒤에 클릭할 부모를 찾는다.
     await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 30_000 });
 
-    // 큐 캔버스의 불투명 픽셀 수 — 큐가 그려져 있으면 0보다 크다.
-    const cuePixels = () =>
-      page.evaluate(() => {
-        const canvas = document.querySelector('canvas.expand-collapse-canvas') as HTMLCanvasElement | null;
-        if (!canvas) return 0;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return 0;
-        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        let opaque = 0;
-        for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) opaque += 1;
-        return opaque;
-      });
-
     // 부모를 실제 마우스 클릭으로 선택한다 — 서랍은 강남타워(Building 실노드)를 가리키고 있어,
     // 재동성화 리스너는 부모 선택을 되돌리려 한다. 되돌리면 큐가 그려지지 않는다(리뷰 지적 1의 회귀).
     // 플러그인 tap 핸들러는 실제 이벤트 좌표를 읽으므로 이벤트 직접 emit 대신 렌더 좌표로 클릭한다.
@@ -940,7 +981,7 @@ test.describe('지식그래프 시각화 페이지', () => {
             if (collapsed) collapsed.select();
           }
         });
-        return cuePixels();
+        return cuePixels(page);
       }, { timeout: 5000 })
       .toBeGreaterThan(0);
   });
@@ -1013,13 +1054,6 @@ test.describe('지식그래프 시각화 페이지', () => {
           { id: groupId, act: action },
         );
 
-      // 접힌 번들(메타노드) 수 — 묶기 배치가 끝나 모두 접힐 때까지 기다린다.
-      const collapsedCount = () =>
-        page.evaluate(() => {
-          const cy = (window as unknown as { __ontologyCy: { nodes(s: string): { length: number } } }).__ontologyCy;
-          return cy.nodes('.cy-expand-collapse-collapsed-node').length;
-        });
-
       // 재펼침 뒤 특정 노드의 선택 여부 — 옛 자식 A 가 되살아나는지 단언할 때 쓴다.
       const isNodeSelected = (key: string) =>
         page.evaluate((k) => {
@@ -1062,7 +1096,7 @@ test.describe('지식그래프 시각화 페이지', () => {
       // 1) 묶기 모드 → 자식 A 가 속한 Building 번들과 서랍 목표 B 가 속한 Equipment 번들을 펼쳐
       //    자식 A 탭(서랍 = A, 캔버스 선택 = A).
       await page.getByRole('button', { name: '타입 묶기' }).click();
-      await expect.poll(collapsedCount).toBe(6);
+      await expect.poll(() => collapsedCount(page)).toBe(6);
       await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
       await toggleBundle('grp:Building', 'expand');
       await toggleBundle('grp:Equipment', 'expand');
@@ -1131,55 +1165,6 @@ test.describe('지식그래프 시각화 페이지', () => {
       await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
       const drawer = page.getByTestId('node-detail-drawer');
 
-      const collapsedCount = () =>
-        page.evaluate(() => {
-          const cy = (window as unknown as { __ontologyCy: { nodes(s: string): { length: number } } }).__ontologyCy;
-          return cy.nodes('.cy-expand-collapse-collapsed-node').length;
-        });
-
-      // 큐 캔버스의 불투명 픽셀 수 — 큐가 그려져 있으면 0보다 크다(WD-1398 큐 테스트와 같은 방식).
-      const cuePixels = () =>
-        page.evaluate(() => {
-          const canvas = document.querySelector('canvas.expand-collapse-canvas') as HTMLCanvasElement | null;
-          if (!canvas) return 0;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return 0;
-          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-          let opaque = 0;
-          for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) opaque += 1;
-          return opaque;
-        });
-
-      // 큐 아이콘을 실제 좌표로 누른다 — 플러그인이 노드 data 에 남긴 큐 시작 좌표(렌더 기준)와 크기를
-      // 컨테이너 바운딩 박스에 더해 뷰포트 좌표로 바꾼다. 히트 영역은 큐 사각형 그 자체다.
-      const clickCue = async (id: string) => {
-        const cuePoint = await page.evaluate((k) => {
-          const cy = (window as unknown as {
-            __ontologyCy: {
-              getElementById(id: string): { data(k: string): number };
-              container: () => { getBoundingClientRect(): { left: number; top: number } };
-            };
-          }).__ontologyCy;
-          const node = cy.getElementById(k);
-          const x = node.data('expandcollapseRenderedStartX');
-          const y = node.data('expandcollapseRenderedStartY');
-          const size = node.data('expandcollapseRenderedCueSize');
-          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(size)) {
-            throw new Error('큐 좌표가 아직 그려지지 않았다');
-          }
-          const box = cy.container().getBoundingClientRect();
-          const px = box.left + x + size / 2;
-          const py = box.top + y + size / 2;
-          // 무엇이 덮었는지 바로 보이게 — tapNodeAt 와 같은 elementFromPoint 가림 확인.
-          const el = document.elementFromPoint(px, py);
-          if (!el || !el.closest('[data-testid="instance-graph"]')) {
-            throw new Error(`큐 좌표(${Math.round(px)},${Math.round(py)})를 그래프 밖 요소가 가린다: ${el?.tagName ?? 'null'}`);
-          }
-          return { x: px, y: py };
-        }, id);
-        await page.mouse.click(cuePoint.x, cuePoint.y);
-      };
-
       // 큐가 그려질 때까지 — 클릭 직후 돌아가는 컨테이너 재측정·맞춤(큐 캔버스를 지운다)이 끝난 뒤
       // 선택을 한 번 다시 건드려 재드로우를 유도한다(WD-1398 큐 테스트와 같은 방식의 700ms 고정 지연).
       // 폴 타임아웃 5초는 재드로우(100ms 디바운스 + 레이아웃)보다 넉넉히 크게 잡은 의도적 값이다.
@@ -1195,7 +1180,7 @@ test.describe('지식그래프 시각화 페이지', () => {
             first.select();
           }
         });
-        await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
+        await expect.poll(() => cuePixels(page), { timeout: 5000 }).toBeGreaterThan(0);
       };
 
       // 번들을 캔버스 가운데, 배율 1 로 두고 누른다 (WD-1849).
@@ -1237,7 +1222,7 @@ test.describe('지식그래프 시각화 페이지', () => {
 
       // ② 묶기 → 여섯 번들이 전부 접힌다. 서랍은 b 를 가리킨 채로 남는다(선택과 무관한 상태).
       await page.getByRole('button', { name: '타입 묶기' }).click();
-      await expect.poll(collapsedCount).toBe(6);
+      await expect.poll(() => collapsedCount(page)).toBe(6);
       await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
 
       // ③ Building 번들만 큐 조건(선택 1개 + 접힘)으로 고른다 — 서랍은 b 그대로 유지된다(큐 대상
@@ -1251,11 +1236,11 @@ test.describe('지식그래프 시각화 페이지', () => {
       //    번들 자신이 선택돼 있고(가드 1) 그 선택이 지켜져야 한다 — 리스너 가드가 하나도 없이 sync 가
       //    돌면 캔버스에 없는 서랍 노드(b)로 맞추며 선택이 비어 큐 조건이 깨진다. (가드 3의 비후손
       //    건너뛰기는 가드 1 뒤라 이 경로에서는 갈리지 않는다 — 위 헤더 주석의 도달성 참고.)
-      await clickCue('grp:Building');
-      await expect.poll(collapsedCount).toBe(5);
+      await clickCue(page, 'grp:Building');
+      await expect.poll(() => collapsedCount(page)).toBe(5);
       await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Building']);
       await expect(drawer).toContainText(b.name); // 서랍은 b 그대로
-      await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0); // 접기 큐가 그려졌다
+      await expect.poll(() => cuePixels(page), { timeout: 5000 }).toBeGreaterThan(0); // 접기 큐가 그려졌다
 
       // ⑤ 조건 ①(2차 반려 comment 28342) — 서랍(b)이 곧 큐로 펼칠 Equipment 번들 안 노드다. sync 가
       //    돌면 선택이 번들에서 b 로 옮겨가 큐 조건(선택 1개 + 부모/접힘)이 깨지고 접기 큐가 사라진다.
@@ -1264,11 +1249,11 @@ test.describe('지식그래프 시각화 페이지', () => {
       await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Equipment']);
       await expect(drawer).toContainText(b.name);
       await ensureCue();
-      await clickCue('grp:Equipment');
-      await expect.poll(collapsedCount).toBe(4);
+      await clickCue(page, 'grp:Equipment');
+      await expect.poll(() => collapsedCount(page)).toBe(4);
       await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Equipment']); // sync 면 [b] 로 바뀐다
       await expect(drawer).toContainText(b.name); // 서랍은 b 그대로
-      await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
+      await expect.poll(() => cuePixels(page), { timeout: 5000 }).toBeGreaterThan(0);
 
       // ⑥ 서랍을 닫아 "서랍 닫힘" 조건(가드 2)을 만든 뒤, 아직 접힌 Incident 번들에서 같은 경로를
       //    다시 재현한다 — 큐로 펼치는 경로는 가드 1 에서 먼저 건너가므로(헤더 주석의 도달성) 이 조건도
@@ -1279,11 +1264,157 @@ test.describe('지식그래프 시각화 페이지', () => {
       await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Incident']);
       await expect(drawer).toHaveCount(0); // 메타노드 탭이라 서랍은 닫힌 채
       await ensureCue();
-      await clickCue('grp:Incident');
-      await expect.poll(collapsedCount).toBe(3);
+      await clickCue(page, 'grp:Incident');
+      await expect.poll(() => collapsedCount(page)).toBe(3);
       await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Incident']);
       await expect(drawer).toHaveCount(0); // 서랍 없이도 선택이 남아야 한다 — sync 하면 빈 선택이 된다
-      await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
+      await expect.poll(() => cuePixels(page), { timeout: 5000 }).toBeGreaterThan(0);
+    },
+  );
+
+  // (WD-1896) 접기 큐는 펼친 상자의 왼쪽 위 모서리에 캔버스로 그려진다 — 가장자리 번들을 펼치면 모서리가 화면 밖으로 나가거나
+  // 왼쪽 아래 확대·축소 버튼에 가려 접을 수 없었다. 화면을 직접 옮기지 않고도 큐가 보이고 눌리는지 실제 좌표로 확인한다.
+  // 판정 태그: 큐의 캔버스 좌표·다른 요소의 가림·실제 포인터 히트테스트는 happy-dom 이 재지 못한다(@input).
+  test(
+    '가장자리 번들을 큐로 펼쳐도 접기 버튼이 보이고 눌러 접힌다 (WD-1896)',
+    { tag: ['@input'] },
+    async ({ authenticatedPage: page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      // 번들이 작으면 가장자리에서도 큐가 벗어나지 않는다 — 타입마다 노드가 넉넉한 그래프를 쓴다.
+      const graph = createLargeOntologyGraph(0.02);
+      await setupOntologyMocks(page);
+      await mockOntologyGraph(page, graph);
+      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+      await page.getByRole('tab', { name: '그래프 탐색' }).click();
+      await expectNodeCount(page, graph.nodes.length);
+      await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 30_000 });
+      await page.getByRole('button', { name: '타입 묶기' }).click();
+      await expect.poll(() => collapsedCount(page), { timeout: 30_000 }).toBe(6);
+      await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 30_000 });
+
+      const id = 'grp:Incident';
+      type EdgeCy = {
+        $(s: string): { unselect(): void };
+        getElementById(id: string): { position(): { x: number; y: number }; data(k: string): number; select(): void };
+        expandCollapse(get: 'get'): { expand(n: unknown): void };
+        viewport(o: { zoom: number; pan: { x: number; y: number } }): void;
+        container(): HTMLElement;
+        width(): number;
+        height(): number;
+        pan(): { x: number; y: number };
+        animated(): boolean;
+      };
+      // 이동(300ms)이 멈추고 큐가 지금 자리에 다시 그려졌는가 — 큐 가운데가 캔버스 안이고, 다른 요소에 가리지 않으며,
+      // 그 자리에 큐 픽셀이 있어야 참이다. 플러그인은 pan 때 큐를 지우고 100ms 뒤 다시 그리므로 낡은 좌표는 빈 픽셀이다.
+      const cueUsable = async () => {
+        const rect = await page.evaluate((k) => {
+          const cy = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy;
+          if (cy.animated()) return null;
+          const node = cy.getElementById(k);
+          const size = node.data('expandcollapseRenderedCueSize');
+          const x = node.data('expandcollapseRenderedStartX');
+          const y = node.data('expandcollapseRenderedStartY');
+          if (!(x >= 0 && y >= 0 && x + size <= cy.width() && y + size <= cy.height())) return null;
+          const box = cy.container().getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + x + size / 2, box.top + y + size / 2);
+          return cy.container().contains(hit) ? { x, y, size } : null;
+        }, id);
+        if (!rect) return false;
+        // 가운데는 흰 가로줄이라 원의 검은 부분까지 덮도록 사각형 전체에서 불투명 픽셀을 센다(캔버스 배율 1).
+        return (await cuePixels(page, rect)) > (rect.size * rect.size) / 2;
+      };
+      // 접힌 번들의 가운데를 화면 (x, y) 에 배율 1 로 두고 실제 클릭으로 고른 뒤, 큐를 눌러 펼친다. 펼치기 직전의 pan 을 돌려준다.
+      // 음수 좌표는 오른쪽·아래 끝에서 잰다. 큐를 누르기 전에는 큐가 보이도록 번들을 가장자리에 붙이지 않는다(접힌 상자는 작다).
+      const expandAt = async (at: { x: number; y: number }) => {
+        const point = await page.evaluate(
+          ({ k, x, y }) => {
+            const cy = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy;
+            cy.$(':selected').unselect();
+            const target = { x: x < 0 ? cy.width() + x : x, y: y < 0 ? cy.height() + y : y };
+            const pos = cy.getElementById(k).position();
+            cy.viewport({ zoom: 1, pan: { x: target.x - pos.x, y: target.y - pos.y } });
+            const box = cy.container().getBoundingClientRect();
+            return { x: box.left + target.x, y: box.top + target.y };
+          },
+          { k: id, ...at },
+        );
+        await page.mouse.click(point.x, point.y);
+        await expect.poll(cueUsable, { message: '접힌 번들의 펼치기 큐' }).toBe(true);
+        const pan = await panOf();
+        await clickCue(page, id);
+        await expect.poll(() => collapsedCount(page)).toBe(5);
+        return pan;
+      };
+      const panOf = () =>
+        page.evaluate(() => ({ ...(window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy.pan() }));
+      const collapse = async (where: string) => {
+        await expect.poll(cueUsable, { message: `${where} 번들을 펼친 뒤 접기 버튼` }).toBe(true);
+        await clickCue(page, id);
+        await expect.poll(() => collapsedCount(page), { message: `${where} 번들 접기` }).toBe(6);
+      };
+
+      // 플러그인이 남긴 큐 왼쪽 위(화면 px)
+      const cueStartOf = () =>
+        page.evaluate((k) => {
+          const node = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy.getElementById(k);
+          return { x: node.data('expandcollapseRenderedStartX'), y: node.data('expandcollapseRenderedStartY') };
+        }, id);
+      const { width, height } = await page.evaluate(() => {
+        const cy = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy;
+        return { width: cy.width(), height: cy.height() };
+      });
+      for (const [where, at] of [
+        ['위', { x: width / 2, y: 30 }],
+        ['왼쪽', { x: 30, y: height / 2 }],
+        ['오른쪽', { x: -30, y: height / 2 }],
+        ['아래', { x: width / 2, y: -30 }],
+        ['왼쪽 아래', { x: 90, y: -30 }],
+      ] as const) {
+        await expandAt(at);
+        // 벗어났던 축은 여백 12px 자리로 온다 — 위·왼쪽은 실제로 화면이 옮겨졌다는 증거다.
+        if (where === '위' || where === '왼쪽') {
+          await expect.poll(cueUsable, { message: `${where} 번들을 펼친 뒤 접기 버튼` }).toBe(true);
+          const start = await cueStartOf();
+          expect(Math.abs((where === '위' ? start.y : start.x) - 12)).toBeLessThanOrEqual(1);
+        }
+        await collapse(where);
+      }
+
+      // 접기 버튼이 이미 보이는 가운데 번들은 펼쳐도 화면이 움직이지 않는다.
+      // 접힌 번들 자리에서 펼친 뒤의 큐까지의 거리(offset)도 여기서 재 둔다 — 배율 1 이라 화면 px 이 곧 모델 거리다.
+      const bundleScreen = () =>
+        page.evaluate((k) => {
+          const cy = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy;
+          const pos = cy.getElementById(k).position();
+          return { x: pos.x + cy.pan().x, y: pos.y + cy.pan().y };
+        }, id);
+      const before = await expandAt({ x: width / 2, y: height / 2 });
+      await expect.poll(cueUsable).toBe(true);
+      expect(await panOf()).toEqual(before);
+      const cueStart = await cueStartOf();
+      await collapse('가운데');
+      const collapsed = await bundleScreen();
+      const offset = { x: cueStart.x - collapsed.x, y: cueStart.y - collapsed.y };
+
+      // 큐가 캔버스 안이지만 확대·축소 버튼 아래에 놓이는 경우 — 그 자리면 접힌 번들 자신은 화면 밖이라 클릭으로 펼칠 수 없어,
+      // 큐로 펼칠 때와 같은 조건(번들이 선택된 채)으로 플러그인 API 를 부른다.
+      const placed = await page.evaluate(
+        ({ k, dx, dy }) => {
+          const cy = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy;
+          cy.$(':selected').unselect();
+          const node = cy.getElementById(k);
+          const pos = node.position();
+          cy.viewport({ zoom: 1, pan: { x: 20 - dx - pos.x, y: cy.height() - 60 - dy - pos.y } });
+          const pan = { ...cy.pan() };
+          node.select();
+          cy.expandCollapse('get').expand(node);
+          return pan;
+        },
+        { k: id, dx: offset.x, dy: offset.y },
+      );
+      await expect.poll(cueUsable, { message: '확대·축소 버튼 아래 번들을 펼친 뒤 접기 버튼' }).toBe(true);
+      expect(await panOf(), '버튼 묶음을 비켜 화면이 옮겨졌다').not.toEqual(placed);
+      await collapse('확대·축소 버튼 아래');
     },
   );
 

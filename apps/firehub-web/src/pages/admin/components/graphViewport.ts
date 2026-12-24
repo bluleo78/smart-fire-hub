@@ -6,7 +6,7 @@
  */
 import type cytoscape from 'cytoscape';
 
-import { isNameLayerZoom, NAME_REACH } from './graph-name-layout';
+import { type Box, isNameLayerZoom, NAME_REACH, overlaps } from './graph-name-layout';
 
 /** 버튼·키 한 번에 곱하는 확대 배율 */
 export const ZOOM_STEP = 1.25;
@@ -129,6 +129,105 @@ export function panAboveSheet(
   const dy = height / 2 - node.renderedPosition().y;
   cy.animate({ panBy: { x: 0, y: dy } }, { duration: 300 });
   return { x, y: y + dy };
+}
+
+/** 접기·펼치기 버튼(expand-collapse 큐)의 크기(px) — 플러그인 옵션에도 같은 값을 넘겨 그림과 계산이 어긋나지 않게 한다 */
+export const EXPAND_CUE_SIZE = 12;
+/** 접기 버튼을 화면 안으로 옮길 때 가장자리·가림 요소와 두는 여백(px) */
+const CUE_MARGIN = 12;
+
+/**
+ * 접기·펼치기 버튼 가운데의 모델 좌표 — 노드 왼쪽 위 모서리 안쪽(플러그인의 'top-left' 자리와 같은 식).
+ * 왜: 플러그인 옵션 expandCollapseCuePosition 에도 이 함수를 넘겨, 버튼을 그리는 자리와 panCueIntoView 가 재는 자리가 갈라지지 않게 한다.
+ */
+export function expandCueCenter(node: cytoscape.NodeSingular): cytoscape.Position {
+  const zoom = node.cy().zoom();
+  // 배율 1 미만에서 버튼은 화면 크기가 그대로라, 모델 좌표의 반지름은 배율만큼 커진다
+  const half = zoom < 1 ? EXPAND_CUE_SIZE / (2 * zoom) : EXPAND_CUE_SIZE / 2;
+  // 크기를 좌표보다 먼저 읽는다 — 펼친 직후의 부모는 크기를 읽을 때 자식 범위로 좌표가 갱신된다.
+  const width = node.width();
+  const height = node.height();
+  const { x, y } = node.position();
+  const inset = node.numericStyle('border-width') + half + 1;
+  // padding-left/top 은 cytoscape 의 별칭이라 numericStyle 이 읽지 못한다(값이 없어 던진다) — style() 로 읽는다.
+  const padding = (name: string) => parseFloat(node.style(name));
+  return {
+    x: x - width / 2 - padding('padding-left') + inset,
+    y: y - height / 2 - padding('padding-top') + inset,
+  };
+}
+
+/**
+ * 펼친 번들의 접기 버튼이 놓이는 화면 사각형.
+ * 왜: 버튼은 캔버스에 직접 그려져 DOM 으로 잴 수 없고, 다시 그려지기 전(100ms 뒤)에는 노드 data 의 좌표도 없다.
+ */
+function expandCueRect(cy: cytoscape.Core, bundle: cytoscape.NodeSingular): Box {
+  const center = expandCueCenter(bundle);
+  const zoom = cy.zoom();
+  const pan = cy.pan();
+  const size = Math.max(EXPAND_CUE_SIZE, EXPAND_CUE_SIZE * zoom);
+  const x1 = center.x * zoom + pan.x - size / 2;
+  const y1 = center.y * zoom + pan.y - size / 2;
+  return { x1, y1, x2: x1 + size, y2: y1 + size };
+}
+
+/**
+ * 캔버스 위에 뜬 버튼·칩(data-graph-overlay)의 사각형 — 컨테이너 기준 좌표, 숨은 것(크기 0)은 뺀다.
+ * 캔버스 위에 뜨는 요소를 새로 더하면 data-graph-overlay 를 단다(빠지면 접기 버튼이 그 아래에 남는다).
+ */
+function overlayRects(container: HTMLElement | null): Box[] {
+  const area = container?.closest('[class~="group/kg-canvas"]');
+  if (!container || !area) return [];
+  const origin = container.getBoundingClientRect();
+  return [...area.querySelectorAll('[data-graph-overlay]')]
+    .map((el) => el.getBoundingClientRect())
+    .filter((r) => r.width > 0 && r.height > 0)
+    .map((r) => ({
+      x1: r.left - origin.left,
+      y1: r.top - origin.top,
+      x2: r.right - origin.left,
+      y2: r.bottom - origin.top,
+    }));
+}
+
+/**
+ * 큐로 펼친 번들의 접기 버튼이 화면 밖·상세 시트 뒤·캔버스 위 버튼 아래면, 보이는 자리까지 가장 적게 화면을 옮긴다(WD-1896).
+ * 배율은 그대로 두고 벗어난 축만 옮긴다. 비켜 갈 자리가 없으면 캔버스 안까지만 옮긴다.
+ * panAboveSheet 와 같이, 옮기면 이동이 끝났을 때의 pan 을, 옮길 필요가 없으면 null 을 돌려준다.
+ */
+export function panCueIntoView(cy: cytoscape.Core, bundle: cytoscape.NodeSingular): cytoscape.Position | null {
+  cy.stop(true); // 다른 이동이 진행 중이면 멈춘 자리에서 다시 잰다
+  const cue = expandCueRect(cy, bundle);
+  const { x1: x, y1: y } = cue;
+  const size = cue.x2 - x;
+  const width = cy.width();
+  const height = cy.height() - sheetCoveredHeight(cy.container());
+  const overlays = overlayRects(cy.container());
+  const visible = (left: number, top: number) =>
+    left >= 0 &&
+    top >= 0 &&
+    left + size <= width &&
+    top + size <= height &&
+    !overlays.some((r) => overlaps({ x1: left, y1: top, x2: left + size, y2: top + size }, r));
+  if (visible(x, y)) return null;
+
+  // 한 축의 후보 — 첫째는 벗어났을 때만 여백 안으로 넣은 자리, 나머지는 가림 요소의 양옆(위아래)
+  const inside = (at: number, limit: number) =>
+    at < 0 ? CUE_MARGIN : at + size > limit ? limit - CUE_MARGIN - size : at;
+  const xs = [inside(x, width), ...overlays.flatMap((r) => [r.x1 - CUE_MARGIN - size, r.x2 + CUE_MARGIN])];
+  const ys = [inside(y, height), ...overlays.flatMap((r) => [r.y1 - CUE_MARGIN - size, r.y2 + CUE_MARGIN])];
+  const distance = (p: cytoscape.Position) => Math.abs(p.x - x) + Math.abs(p.y - y);
+  const target = xs
+    .flatMap((left) => ys.map((top) => ({ x: left, y: top })))
+    .filter((p) => visible(p.x, p.y))
+    .sort((a, b) => distance(a) - distance(b))[0] ?? { x: xs[0], y: ys[0] };
+
+  const panBy = { x: target.x - x, y: target.y - y };
+  if (panBy.x === 0 && panBy.y === 0) return null;
+  const pan = cy.pan();
+  const end = { x: pan.x + panBy.x, y: pan.y + panBy.y };
+  cy.animate({ panBy }, { duration: 300 });
+  return end;
 }
 
 /**
