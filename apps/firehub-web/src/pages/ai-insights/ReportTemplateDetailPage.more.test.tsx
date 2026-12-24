@@ -25,7 +25,7 @@ import {
   createTemplateSection,
 } from '../../../e2e/factories/ai-insight.factory';
 import { createGate, fill } from '../admin/adminShared.test-helpers';
-import { PROACTIVE, renderAiInsight, stubBrowserApis } from './aiInsightsTest.test-helpers';
+import { holdRequest, moveTo, PROACTIVE, renderAiInsight, stubBrowserApis } from './aiInsightsTest.test-helpers';
 import ReportTemplateDetailPage from './ReportTemplateDetailPage';
 import ReportTemplatesTab from './tabs/ReportTemplatesTab';
 
@@ -410,6 +410,8 @@ describe('양식 상세 — 미저장 변경 이탈 가드 (이슈 #58)', () => 
 
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/100'));
     expect(post.calls).toHaveLength(1);
+    // 떠나지 않았으면 이름을 붙이지 않는다 (WD-1903)
+    expect(await findToast('리포트 양식이 생성되었습니다.')).not.toHaveTextContent('「신규 템플릿」');
     // location() 은 렌더 전에 바뀐다(WD-1659) — 새 양식 상세에만 있는 제목 「신규 템플릿」을 먼저 기다린 뒤 부재를 본다 (WD-1663)
     expect(await screen.findByRole('heading', { name: '신규 템플릿' })).toBeInTheDocument();
     expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
@@ -1434,5 +1436,174 @@ describe('양식 JSON 편집기 — 섹션 추가 형태 검사 (WD-1638)', () =
     await findToast(message);
 
     expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(1);
+  });
+});
+
+describe('만들기·삭제를 기다리며 화면을 떠났을 때 (WD-1903)', () => {
+  const LIST_PATH = '/ai-insights/templates';
+  // 이동을 부르면 사라지는 쿼리를 붙인 목록 주소 — 「주소 그대로」 단언이 목록→목록 이동도 잡게 한다
+  const AWAY_PATH = LIST_PATH + '?from=leave';
+  const DELETED = '리포트 양식이 삭제되었습니다.';
+  const NOT_FOUND = '리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
+  const monthly = createTemplate({ id: 3, name: '월간 양식', builtin: false });
+  const other = createTemplate({ id: 4, name: '다른 양식', builtin: false });
+  const noContent = () => new HttpResponse(null, { status: 204 });
+  const failure = (status: number, extra: Record<string, unknown> = {}) => () =>
+    HttpResponse.json({ status, message: '서버가 준 사유', ...extra }, { status });
+
+  /** 목록·상세 라우트를 함께 올린다(새 양식은 상세 라우트의 id=new) */
+  function open(path: string, handler: RequestHandler) {
+    return renderAiInsight(
+      <Routes>
+        <Route path={LIST_PATH} element={<ReportTemplatesTab />} />
+        <Route path={DETAIL_ROUTE} element={<ReportTemplateDetailPage />} />
+      </Routes>,
+      {
+        path,
+        toastDuration: Infinity,
+        handlers: [
+          handler,
+          http.get(PROACTIVE + '/templates/3', () => HttpResponse.json(monthly)),
+          http.get(PROACTIVE + '/templates/4', () => HttpResponse.json(other)),
+          http.get(PROACTIVE + '/templates', () => HttpResponse.json([monthly, other])),
+          http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
+        ],
+      },
+    );
+  }
+
+  /** 양식 3 에서 삭제를 확정하고 응답은 붙잡아 둔다 */
+  async function pressDelete(respond: () => Response, path = LIST_PATH + '/3') {
+    const del = holdRequest('delete', '/proactive/templates/3', respond);
+    const view = open(path, del.handler);
+    await view.user.click(await screen.findByRole('button', { name: '삭제' }));
+    await view.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    return { view, release: del.release };
+  }
+
+  type View = ReturnType<typeof open>;
+
+  /** 다른 화면으로 옮긴다 — 미저장 폼이면 뜨는 이탈 확인에서 「이탈」을 누른다 */
+  async function leaveTo(view: View, url: string) {
+    await moveTo(url);
+    const guard = screen.queryByRole('alertdialog');
+    if (guard) await view.user.click(within(guard).getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(view.location()).toBe(url));
+  }
+
+  const headerButtons = () => ['복제', '편집', '삭제'].map((name) => screen.getByRole('button', { name }));
+
+  it.each([
+    ['성공', noContent, '「월간 양식」 리포트 양식이 삭제되었습니다.', ''],
+    ['실패(500)', failure(500), '「월간 양식」 리포트 양식 삭제에 실패했습니다.', '서버가 준 사유'],
+    ['404', failure(404), '「월간 양식」 ' + NOT_FOUND, ''],
+  ] as const)('떠난 뒤 삭제 %s 는 이름을 넣어 알리고 옮기지 않는다', async (_case, respond, title, reason) => {
+    const { view, release } = await pressDelete(respond);
+    await leaveTo(view, AWAY_PATH);
+
+    release();
+
+    // 사유가 없는 경우의 빈 문자열은 단언이 거부하므로 제목과 함께 본다
+    expect(await findToast(title)).toHaveTextContent(title + reason);
+    expect(view.location()).toBe(AWAY_PATH);
+  });
+
+  it('다른 양식으로 옮긴 뒤 삭제가 끝나도 그 양식에 머물고 그 양식은 잠기지 않는다', async () => {
+    const { view, release } = await pressDelete(noContent);
+    await leaveTo(view, LIST_PATH + '/4');
+    await screen.findByRole('heading', { name: '다른 양식' });
+    expect(await screen.findByRole('button', { name: '편집' })).toBeEnabled();
+
+    release();
+
+    await findToast('「월간 양식」 ' + DELETED);
+    expect(view.location()).toBe(LIST_PATH + '/4');
+  });
+
+  /** 삭제를 보내고 목록에 갔다가 같은 양식으로 돌아온다 */
+  async function pressDeleteAndReturn(respond: () => Response) {
+    const pressed = await pressDelete(respond);
+    await leaveTo(pressed.view, LIST_PATH);
+    await leaveTo(pressed.view, LIST_PATH + '/3');
+    await screen.findByRole('button', { name: '삭제' });
+    for (const button of headerButtons()) expect(button).toBeDisabled();
+    return pressed;
+  }
+
+  it('같은 양식으로 돌아오면 지우는 동안 잠기고, 성공하면 지금 문구로 알리고 목록으로 간다', async () => {
+    const { view, release } = await pressDeleteAndReturn(noContent);
+
+    release();
+
+    const toast = await findToast(DELETED);
+    expect(toast).not.toHaveTextContent('「월간 양식」');
+    await waitFor(() => expect(view.location()).toBe(LIST_PATH));
+  });
+
+  it('같은 양식으로 돌아온 뒤 삭제가 실패하면 잠금이 풀린다', async () => {
+    const { release } = await pressDeleteAndReturn(failure(500));
+
+    release();
+
+    await waitFor(() => {
+      for (const button of headerButtons()) expect(button).toBeEnabled();
+    });
+  });
+
+  it.each([
+    ['끝에 / 가 붙은 주소의 삭제 성공', noContent, DELETED, LIST_PATH + '/3/'],
+    ['삭제 404', failure(404), NOT_FOUND, LIST_PATH + '/3'],
+  ] as const)('떠나지 않음 — %s 는 지금 문구로 알리고 목록으로 간다', async (_case, respond, message, path) => {
+    const { view, release } = await pressDelete(respond, path);
+
+    release();
+
+    const toast = await findToast(message);
+    expect(toast).not.toHaveTextContent('「월간 양식」');
+    await waitFor(() => expect(view.location()).toBe(LIST_PATH));
+  });
+
+  /** 새 양식에서 「만들기」를 보내고 목록으로 떠난다 */
+  async function pressCreateAndLeave(respond: () => Response) {
+    const create = holdRequest('post', '/proactive/templates', respond);
+    const view = open(LIST_PATH + '/new', create.handler);
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, nameInput(), '새 월간 양식');
+    const button = screen.getByRole('button', { name: '만들기' });
+    await waitFor(() => expect(button).toBeEnabled());
+    await view.user.click(button);
+    await waitFor(() => expect(create.calls).toHaveLength(1));
+    await leaveTo(view, AWAY_PATH);
+    return { view, release: create.release };
+  }
+
+  const created = () => HttpResponse.json(createTemplate({ id: 9, name: '새 월간 양식', builtin: false }), { status: 201 });
+
+  it.each([
+    ['성공', created, '「새 월간 양식」 리포트 양식이 생성되었습니다.', ''],
+    ['이름 중복', failure(409, { code: 'DUPLICATE_NAME' }), '「새 월간 양식」 리포트 양식 생성에 실패했습니다.', '서버가 준 사유'],
+    ['칸 오류(400)', failure(400, { code: 'VALIDATION_FAILED', errors: { name: '이름이 너무 깁니다' } }), '「새 월간 양식」 리포트 양식 생성에 실패했습니다.', '이름이 너무 깁니다'],
+  ] as const)('떠난 뒤 만들기 %s 는 이름을 넣어 알리고 옮기지 않는다', async (_case, respond, title, reason) => {
+    const { view, release } = await pressCreateAndLeave(respond);
+
+    release();
+
+    // 사유가 없는 경우의 빈 문자열은 단언이 거부하므로 제목과 함께 본다
+    expect(await findToast(title)).toHaveTextContent(title + reason);
+    expect(view.location()).toBe(AWAY_PATH);
+  });
+
+  it('떠났다 새 양식을 다시 열어 쓰는 중에 앞 만들기가 성공해도 쓰던 값이 남는다', async () => {
+    const { view, release } = await pressCreateAndLeave(created);
+    await leaveTo(view, LIST_PATH + '/new');
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, nameInput(), '두 번째');
+
+    release();
+
+    await findToast('「새 월간 양식」 리포트 양식이 생성되었습니다.');
+    expect(view.location()).toBe(LIST_PATH + '/new');
+    expect(nameInput()).toHaveValue('두 번째');
   });
 });

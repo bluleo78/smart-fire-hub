@@ -306,12 +306,12 @@ export function useDeleteProactiveJob() {
 }
 
 /**
- * 그 키의 요청이 진행 중인 작업 id 들 — 목록은 행마다 이 목록에 있는지 본다 (WD-1904).
+ * 그 키의 요청이 진행 중인 대상(작업·양식) id 들 — 작업 목록은 행마다 이 목록에 있는지 본다 (WD-1904, WD-1903).
  * useMutation 의 isPending 은 그 화면이 언마운트되면 사라지므로, 목록에 갔다 와도 남는 mutation 캐시에서 읽는다.
  * useMutationState 를 쓰지 않는 이유: 첫 렌더와 구독 사이에 끝난 요청을 놓쳐, 캐시에 다음 변화가 있을 때까지 버튼이 잠긴 채 남는다.
  * useSyncExternalStore 는 구독 직후 값을 다시 읽는다. 스냅샷은 값으로 비교되게 문자열로 만든다.
  */
-function usePendingJobIds(mutationKey: readonly unknown[]): number[] {
+function usePendingIds(mutationKey: readonly unknown[]): number[] {
   const mutationCache = useQueryClient().getMutationCache();
   const subscribe = useCallback(
     (onChange: () => void) => mutationCache.subscribe(notifyManager.batchCalls(onChange)),
@@ -321,7 +321,7 @@ function usePendingJobIds(mutationKey: readonly unknown[]): number[] {
     mutationCache
       .findAll({ mutationKey, status: 'pending' })
       .map((mutation) => {
-        // 복제는 작업 객체를, 삭제·실행은 id 를 변수로 받는다
+        // 복제는 작업 객체를, 삭제·실행은 id 를 변수로 받는다(양식 삭제도 id)
         const variables = mutation.state.variables as number | { id: number };
         return typeof variables === 'number' ? variables : variables.id;
       })
@@ -331,13 +331,13 @@ function usePendingJobIds(mutationKey: readonly unknown[]): number[] {
 }
 
 /** 삭제 요청이 진행 중인 작업 id 들 (WD-1904) */
-export const useDeletingProactiveJobIds = () => usePendingJobIds(DELETE_JOB_MUTATION_KEY);
+export const useDeletingProactiveJobIds = () => usePendingIds(DELETE_JOB_MUTATION_KEY);
 /** 복제 요청이 진행 중인 원본 작업 id 들 (WD-1904) */
-export const useCloningProactiveJobIds = () => usePendingJobIds(CLONE_JOB_MUTATION_KEY);
+export const useCloningProactiveJobIds = () => usePendingIds(CLONE_JOB_MUTATION_KEY);
 /** 「지금 실행」 요청이 진행 중인 작업 id 들 — 실행 자체가 아니라 시작 요청이다 (WD-1904) */
-export const useExecutingProactiveJobIds = () => usePendingJobIds(EXECUTE_JOB_MUTATION_KEY);
+export const useExecutingProactiveJobIds = () => usePendingIds(EXECUTE_JOB_MUTATION_KEY);
 /** 관리자 끄기 요청이 진행 중인 작업 id 들 (WD-1918) */
-export const useAdminDisablingProactiveJobIds = () => usePendingJobIds(ADMIN_DISABLE_JOB_MUTATION_KEY);
+export const useAdminDisablingProactiveJobIds = () => usePendingIds(ADMIN_DISABLE_JOB_MUTATION_KEY);
 
 /** 그 작업의 삭제 요청이 진행 중인가 — 상세 화면용 (WD-1895) */
 export function useIsDeletingProactiveJob(jobId: number): boolean {
@@ -800,9 +800,18 @@ export function useUpdateProactiveTemplate() {
   });
 }
 
+const DELETE_TEMPLATE_MUTATION_KEY = ['proactive', 'delete-template'] as const;
+
+/** 그 양식의 삭제 요청이 진행 중인가 — 떠났다 다시 연 상세도 잠근다. 새 양식(null)은 늘 아니다 (WD-1903) */
+export function useIsDeletingProactiveTemplate(templateId: number | null): boolean {
+  const deletingIds = usePendingIds(DELETE_TEMPLATE_MUTATION_KEY);
+  return templateId != null && deletingIds.includes(templateId);
+}
+
 export function useDeleteProactiveTemplate() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: DELETE_TEMPLATE_MUTATION_KEY,
     mutationFn: (id: number) => proactiveApi.deleteTemplate(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: KEYS.templates });

@@ -12,11 +12,12 @@ import { afterEach, beforeEach, expect, vi } from 'vitest';
 
 import type { AuthContextValue } from '@/hooks/auth-context-value';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
+import { captureRequests } from '@/test/screenAssertions';
 
 import { createJob, createTemplates } from '../../../e2e/factories/ai-insight.factory';
 import { createCronPreview } from '../../../e2e/factories/cron-preview.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
-import { permissionsHandler } from '../admin/adminShared.test-helpers';
+import { createGate, permissionsHandler } from '../admin/adminShared.test-helpers';
 
 /** API 기본 경로 */
 export const API = '/api/v1';
@@ -99,6 +100,16 @@ export async function moveTo(url: string) {
     window.history.pushState({}, '', url);
     window.dispatchEvent(new PopStateEvent('popstate'));
   });
+}
+
+/** 응답을 release() 를 부를 때까지 붙잡아 두는 요청 핸들러 */
+export function holdRequest(method: string, path: string, respond: () => Response) {
+  const gate = createGate();
+  const request = captureRequests(method, path, async () => {
+    await gate.promise;
+    return respond();
+  });
+  return { ...request, release: gate.release };
 }
 
 /** 스마트 작업 목록 조회(GET /proactive/jobs)를 돌려주는 핸들러 — 응답은 호출 때마다 respond 가 만든다 */

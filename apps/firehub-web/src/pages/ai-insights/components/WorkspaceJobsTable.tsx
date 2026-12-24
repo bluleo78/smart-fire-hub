@@ -31,7 +31,7 @@ import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
 import { parseUtcDate } from '@/lib/formatters';
 import { formatNextRunShortWithZone } from '@/lib/next-run';
 
-import { notifyJobFailure } from '../job-action-toast';
+import { notifyActionFailure } from '../job-action-toast';
 import { useStillOnTab } from '../useStillOnTab';
 import { OwnerIneligibleBadge } from './OwnerIneligibleBadge';
 
@@ -193,7 +193,7 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
       try {
         await disableAsync(job.id);
       } catch (err) {
-        notifyJobFailure(err, job.name, '작업을 끄지 못했습니다.', !stillHere());
+        notifyActionFailure(err, job.name, '작업을 끄지 못했습니다.', !stillHere());
         return;
       }
       toast.success(`"${job.name}" 작업을 껐습니다.`);
@@ -207,7 +207,7 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
       try {
         await deleteAsync(job.id);
       } catch (err) {
-        notifyJobFailure(err, job.name, '작업 삭제에 실패했습니다.', !stillHere());
+        notifyActionFailure(err, job.name, '작업 삭제에 실패했습니다.', !stillHere());
         return;
       }
       toast.success(`"${job.name}" 작업을 삭제했습니다.`);

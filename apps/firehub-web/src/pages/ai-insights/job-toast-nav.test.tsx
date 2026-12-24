@@ -17,6 +17,7 @@ import { createAdminJobRow, createJob } from '../../../e2e/factories/ai-insight.
 import AiInsightJobsPage from './AiInsightJobsPage';
 import {
   goBack,
+  holdRequest,
   jobDetailHandlers,
   jobsList,
   moveTo,
@@ -314,16 +315,6 @@ describe('작업 목록에서 띄운 토스트 (WD-1799)', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });
-
-/** 응답을 release() 를 부를 때까지 붙잡아 두는 요청 핸들러 */
-function holdRequest(method: string, path: string, respond: () => Response) {
-  const gate = createGate();
-  const request = captureRequests(method, path, async () => {
-    await gate.promise;
-    return respond();
-  });
-  return { ...request, release: gate.release };
-}
 
 /** 「복제」를 누르고 응답은 release() 를 부를 때까지 붙잡아 둔다 */
 async function pressCloneAndHold(path?: string, buttonName = '복제') {
