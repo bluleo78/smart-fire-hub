@@ -17,6 +17,8 @@ interface LoadProblemBannerProps {
   /** 탭에서 부른 useRemovedItemFocus 의 반환값 — 훅은 배너가 사라진 뒤에도 살아 있어야 초점을 옮긴다 */
   focusProps: ReturnType<typeof useRemovedItemFocus>;
   'data-testid': string;
+  /** 「다시 시도」 옆에 둘 다른 동작 — 「다시 시도」가 없는 실패·오프라인에도 보인다 */
+  extraActions?: ReactNode;
   /** 까닭 문단 뒤에 덧붙일 안내 */
   children?: ReactNode;
 }
@@ -29,6 +31,7 @@ export function LoadProblemBanner({
   deniedText,
   focusProps,
   'data-testid': testId,
+  extraActions,
   children,
 }: LoadProblemBannerProps) {
   // 배너가 둘이면 「다시 시도」 버튼 이름이 같으므로, 제목을 버튼 설명으로 이어 구분한다 (WD-1897)
@@ -41,10 +44,15 @@ export function LoadProblemBanner({
       data-testid={testId}
       {...focusProps}
       actions={
-        problem.canRetry ? (
-          <PendingButton variant="outline" size="sm" pending={problem.retrying} onClick={problem.retry} aria-describedby={titleId}>
-            {problem.retrying ? '다시 시도 중…' : '다시 시도'}
-          </PendingButton>
+        problem.canRetry || extraActions ? (
+          <>
+            {problem.canRetry && (
+              <PendingButton variant="outline" size="sm" pending={problem.retrying} onClick={problem.retry} aria-describedby={titleId}>
+                {problem.retrying ? '다시 시도 중…' : '다시 시도'}
+              </PendingButton>
+            )}
+            {extraActions}
+          </>
         ) : undefined
       }
     >

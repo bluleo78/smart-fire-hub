@@ -21,9 +21,9 @@ import { EditorView } from '@codemirror/view';
 import { onlineManager } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { offlineMessage } from '@/hooks/useOnlineStatus';
+import { offlineListMessage, offlineMessage } from '@/hooks/useOnlineStatus';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import type { ColumnStatsResponse } from '@/types/dataset';
 
@@ -1023,5 +1023,210 @@ describe('데이터 탭 — 행 조회 실패 (WD-1908)', () => {
     gate.release();
     expect(await screen.findByRole('status')).toHaveTextContent("'bbb'에 대한 결과가 없습니다.");
     expect(banner()).not.toBeInTheDocument();
+  });
+
+  it('오프라인으로 멈춘 0행이 연결된 뒤에도, 새 조회가 끝날 때까지 빈 상태를 보이지 않는다 (리뷰 후속)', async () => {
+    const gate = createGate();
+    let hold = false;
+    const { queryClient, data } = renderWithData(async () => {
+      if (hold) await gate.promise;
+      return page([]);
+    });
+    await screen.findByText(TITLE);
+    act(() => onlineManager.setOnline(false));
+    void queryClient.invalidateQueries({ queryKey: ['datasets', 1, 'data'] });
+    await screen.findByTestId('dataset-rows-error');
+
+    hold = true;
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(data.calls).toHaveLength(2));
+    await waitFor(() => expect(banner()).not.toBeInTheDocument());
+
+    expect(spinner()).not.toBeNull();
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument();
+    expect(heading().textContent).toBe('데이터');
+
+    // 끝나면 확인한 0행이므로 빈 상태로 돌아온다
+    gate.release();
+    expect(await screen.findByText(TITLE)).toBeInTheDocument();
+    expect(heading().textContent).toBe('데이터 (0행)');
+  });
+
+  it('이미 풀린 실패는 오프라인에서 돌아와 다시 읽는 동안 되살아나지 않는다 (리뷰 후속)', async () => {
+    const gate = createGate();
+    let calls = 0;
+    const { user, queryClient } = renderWithData(async () => {
+      calls += 1;
+      if (calls === 1) return failure(500);
+      if (calls === 3) await gate.promise;
+      return page([]);
+    });
+    await user.click(within(await screen.findByTestId('dataset-rows-error')).getByRole('button', { name: '다시 시도' }));
+    await screen.findByText(TITLE);
+
+    act(() => onlineManager.setOnline(false));
+    void queryClient.invalidateQueries({ queryKey: ['datasets', 1, 'data'] });
+    await screen.findByTestId('dataset-rows-error');
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(calls).toBe(3));
+
+    await waitFor(() => expect(banner()).not.toBeInTheDocument());
+    expect(spinner()).not.toBeNull();
+
+    gate.release();
+    expect(await screen.findByText(TITLE)).toBeInTheDocument();
+  });
+
+  it('정렬한 조회가 실패하면 배너에서 정렬을 풀 수 있고 초점이 제목으로 간다 (리뷰 후속)', async () => {
+    const { user, data } = renderWithData((url) => (url.searchParams.get('sortBy') ? failure(500) : page(ROWS)));
+    await screen.findByText('데이터1');
+
+    await user.click(screen.getAllByRole('button', { name: /이름/ })[0]);
+    const alert = await screen.findByTestId('dataset-rows-error');
+    expect(data.calls.at(-1)?.url.searchParams.get('sortBy')).toBe('name');
+
+    await user.click(within(alert).getByRole('button', { name: '정렬 해제' }));
+
+    expect(await screen.findByText('데이터1')).toBeInTheDocument();
+    expect(banner()).not.toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /이름/ })).toHaveAttribute('aria-sort', 'none');
+    expect(heading()).toHaveFocus();
+  });
+
+  it('정렬하지 않은 조회가 실패하면 「정렬 해제」가 없다 (리뷰 후속)', async () => {
+    renderWithData(() => failure(500));
+
+    const alert = await screen.findByTestId('dataset-rows-error');
+    expect(within(alert).queryByRole('button', { name: '정렬 해제' })).not.toBeInTheDocument();
+  });
+
+  describe('다음 쪽 조회 (리뷰 후속)', () => {
+    /** 표 끝이 늘 보이는 IntersectionObserver — 관찰을 시작할 때마다 교차를 알린다(실제 스크롤은 보지 않는다) */
+    class AlwaysVisibleObserver {
+      private timer: ReturnType<typeof setTimeout> | undefined;
+      private readonly callback: IntersectionObserverCallback;
+      constructor(callback: IntersectionObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        this.timer = setTimeout(() => {
+          act(() => this.callback([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
+        }, 0);
+      }
+      unobserve() {}
+      disconnect() {
+        clearTimeout(this.timer);
+      }
+    }
+    beforeEach(() => {
+      vi.stubGlobal('IntersectionObserver', AlwaysVisibleObserver);
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    const FAILURE_TEXT = '다음 목록을 불러오지 못했습니다. 다시 시도하세요.';
+    /** 두 쪽짜리 목록의 한 쪽 */
+    const pageOf = (index: number) =>
+      HttpResponse.json({ columns: COLUMNS, rows: [ROWS[index]], page: index, size: 50, totalElements: index === 0 ? 2 : -1, totalPages: 2 });
+    const nextCalls = (calls: { url: URL }[]) => calls.filter((c) => c.url.searchParams.get('page') === '1');
+
+    it('실패하면 요청을 되풀이하지 않고, 「다시 시도」로 이어 받는다', async () => {
+      const gate = createGate();
+      let fail = true;
+      const { user, data } = renderWithData(async (url) => {
+        if (url.searchParams.get('page') !== '1') return pageOf(0);
+        if (fail) return failure(500);
+        await gate.promise;
+        return pageOf(1);
+      });
+
+      expect(await screen.findByText(FAILURE_TEXT)).toBeInTheDocument();
+      // 표 끝이 계속 보여도 저절로 다시 부르지 않는다
+      await expectNoRequest(() => nextCalls(data.calls).slice(1));
+      expect(nextCalls(data.calls)).toHaveLength(1);
+      // 받아 둔 행과 행 수는 그대로다
+      expect(screen.getByText('데이터1')).toBeInTheDocument();
+      expect(banner()).not.toBeInTheDocument();
+
+      fail = false;
+      const retry = screen.getByRole('button', { name: '다시 시도' });
+      await user.click(retry);
+      await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'true'));
+      expect(retry).toHaveFocus();
+
+      gate.release();
+      expect(await screen.findByText('데이터2')).toBeInTheDocument();
+      expect(screen.queryByText(FAILURE_TEXT)).not.toBeInTheDocument();
+      expect(heading()).toHaveFocus();
+      expect(nextCalls(data.calls)).toHaveLength(2);
+    });
+
+    it('실패한 뒤 전체를 다시 읽는 동안에도 「다시 시도」와 초점이 그대로다', async () => {
+      const gate = createGate();
+      let hold = false;
+      const { queryClient, data } = renderWithData(async (url) => {
+        if (url.searchParams.get('page') === '1') return failure(500);
+        if (hold) await gate.promise;
+        return pageOf(0);
+      });
+      await screen.findByText(FAILURE_TEXT);
+      const retry = screen.getByRole('button', { name: '다시 시도' });
+      act(() => retry.focus());
+
+      hold = true;
+      const before = data.calls.length;
+      void queryClient.invalidateQueries({ queryKey: ['datasets', 1, 'data'] });
+      await waitFor(() => expect(data.calls.length).toBeGreaterThan(before));
+      await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'true'));
+
+      expect(retry).toBeInTheDocument();
+      expect(retry).toHaveFocus();
+      gate.release();
+    });
+
+    it('전체 다시 읽기가 실패한 뒤 다음 쪽을 부르는 동안에는 실패 안내 대신 불러오는 중을 보인다', async () => {
+      const gate = createGate();
+      let firstPageCalls = 0;
+      const { queryClient, data } = renderWithData(async (url) => {
+        if (url.searchParams.get('page') === '1') {
+          await gate.promise;
+          return pageOf(1);
+        }
+        firstPageCalls += 1;
+        return firstPageCalls === 1 ? pageOf(0) : failure(500);
+      });
+      await waitFor(() => expect(nextCalls(data.calls)).toHaveLength(1));
+      // 도는 다음 쪽 조회를 취소하고 전체를 다시 읽다 실패한다 — 그 뒤 표 끝이 보여 다음 쪽을 다시 부른다
+      void queryClient.invalidateQueries({ queryKey: ['datasets', 1, 'data'] });
+      await waitFor(() => expect(nextCalls(data.calls)).toHaveLength(2));
+
+      expect(screen.queryByText(FAILURE_TEXT)).not.toBeInTheDocument();
+      expect(spinner()).not.toBeNull();
+
+      gate.release();
+      expect(await screen.findByText('데이터2')).toBeInTheDocument();
+    });
+
+    it('오프라인으로 멈추면 표 끝에 연결 대기를 알리고, 연결되면 이어 받는다', async () => {
+      const gate = createGate();
+      const { data } = renderWithData(async (url) => {
+        if (url.searchParams.get('page') === '1') return pageOf(1);
+        await gate.promise;
+        return pageOf(0);
+      });
+      await waitFor(() => expect(data.calls).toHaveLength(1));
+      // 첫 쪽 요청이 나간 뒤 끊겨, 표 끝이 보여 부른 다음 쪽만 멈춘다
+      act(() => onlineManager.setOnline(false));
+      gate.release();
+
+      expect(await screen.findByText(offlineListMessage('데이터'))).toBeInTheDocument();
+      expect(screen.getByText('데이터1')).toBeInTheDocument();
+      expect(nextCalls(data.calls)).toHaveLength(0);
+
+      act(() => onlineManager.setOnline(true));
+      expect(await screen.findByText('데이터2')).toBeInTheDocument();
+      expect(screen.queryByText(offlineListMessage('데이터'))).not.toBeInTheDocument();
+    });
   });
 });

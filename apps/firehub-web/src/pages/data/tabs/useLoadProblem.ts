@@ -35,7 +35,8 @@ export function useLoadProblem(
   const [held, setHeld] = useState<{ key: string | undefined; error: Error | null }>({ key: resetKey, error: null });
   // 조회 키가 바뀌면 앞 조회의 오류를 버린다 — 앞 키로 되돌아와도 되살아나지 않는다 (WD-1908)
   if (held.key !== resetKey) setHeld({ key: resetKey, error: null });
-  else if (error && fetchStatus === 'idle' && error !== held.error) setHeld({ key: resetKey, error });
+  // 성공으로 끝나면(error 없음) 지난 오류도 버린다 — 나중에 오프라인에서 돌아와 다시 읽을 때 이미 풀린 실패가 보이지 않게 (WD-1908 리뷰 후속)
+  else if (fetchStatus === 'idle' && error !== held.error) setHeld({ key: resetKey, error });
   const lastError = held.key === resetKey ? held.error : null;
   // 오프라인으로 멈춘 조회는 실패도 「다시 시도 중」도 아니다 — 연결되면 저절로 다시 읽으므로 버튼 대신 연결 대기 안내를 보인다 (WD-1886)
   const isOnline = useOnlineStatus();
