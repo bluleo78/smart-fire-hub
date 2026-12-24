@@ -16,7 +16,7 @@ import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { client } from '@/api/client';
-import { datasetDetailKey } from '@/hooks/queries/useDatasets';
+import { datasetDetailKey, useColumnStats, useDataset } from '@/hooks/queries/useDatasets';
 import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
 import { API_FULL_URL_PLACEHOLDER } from '@/lib/api-connection-form';
@@ -34,6 +34,7 @@ import { createLevelSummary } from '../../../e2e/factories/security-level.factor
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import { DATASET_WRITE_PERMISSIONS } from '../../../e2e/fixtures/dataset.fixture';
 import { chooseOption, createGate, fill, sleep } from '../admin/adminShared.test-helpers';
+import { DatasetStatusControl } from './components/DatasetStatusControl';
 import DatasetDetailPage from './DatasetDetailPage';
 import { API, captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, expectNoToast,expectQueriesSettled, renderDatasetDetail, securityLevelHandlers, stubVirtualizerSize } from './dataTest.test-helpers';
 
@@ -1439,60 +1440,61 @@ describe('데이터셋 상태 노트 — 길이 상한 500자 (WD-381, WD-640)',
   });
 });
 
+/** 「상태 변경」 창 시험 도우미 — WD-1906·WD-1914 블록이 함께 쓴다 */
+/** 상태 노트 입력 칸 — 창이 닫혀 있으면 null */
+const noteBox = () => screen.queryByRole('textbox', { name: '상태 노트' });
+
+/** 「상태 변경」 창을 열고 노트·상태 칸을 돌려준다 */
+async function openStatusPopover(user: ReturnType<typeof renderDetail>['user']) {
+  await user.click(screen.getByRole('button', { name: '상태 변경' }));
+  const note = await screen.findByRole('textbox', { name: '상태 노트' });
+  return { note, status: screen.getByRole('combobox') };
+}
+
+/** 「취소」로 창을 닫고 사라질 때까지 기다린다 */
+async function cancelPopover(user: ReturnType<typeof renderDetail>['user']) {
+  await user.click(screen.getByRole('button', { name: '취소' }));
+  await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
+}
+
+/** 저장 응답을 관문에 붙잡는다 */
+function heldPut(status = 200) {
+  const gate = createGate();
+  const put = captureRequests('put', '/datasets/1/status', async () => {
+    await gate.promise;
+    return HttpResponse.json(status === 200 ? createDatasetDetail({ id: 1 }) : {}, { status });
+  });
+  return { ...put, release: gate.release };
+}
+
+/** 첫 조회는 상태·노트가 없고, 그 뒤 조회는 다른 사람이 바꾼 값을 준다 */
+function changedDetailGet(changed: Parameters<typeof createDatasetDetail>[0] = { status: 'CERTIFIED', statusNote: '새 노트' }) {
+  let gets = 0;
+  return http.get(`${API}/datasets/1`, () => {
+    gets += 1;
+    return HttpResponse.json(createDatasetDetail({ id: 1, status: 'NONE', statusNote: null, ...(gets > 1 ? changed : {}) }));
+  });
+}
+
+/** 상세를 다시 읽어 바뀐 값이 머리글에 반영될 때까지 기다린다 */
+async function refetchDetail(queryClient: ReturnType<typeof renderDetail>['queryClient']) {
+  await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+  expect(await screen.findByText(/Certified/, { selector: '[data-slot="badge"]' })).toBeInTheDocument();
+}
+
+/** 첫 조회만 바로 답하고 그 뒤(저장 뒤 재조회)는 관문에 붙잡는다 */
+function heldRefetchGet(overrides: Parameters<typeof createDatasetDetail>[0]) {
+  const refetch = createGate();
+  let gets = 0;
+  const handler = http.get(`${API}/datasets/1`, async () => {
+    gets += 1;
+    if (gets > 1) await refetch.promise;
+    return HttpResponse.json(createDatasetDetail({ id: 1, ...overrides }));
+  });
+  return { handler, release: refetch.release };
+}
+
 describe('데이터셋 상태 변경 창 — 최신 값과 늦은 저장 응답 (WD-1906)', () => {
-  /** 상태 노트 입력 칸 — 창이 닫혀 있으면 null */
-  const noteBox = () => screen.queryByRole('textbox', { name: '상태 노트' });
-
-  /** 「상태 변경」 창을 열고 노트·상태 칸을 돌려준다 */
-  async function openStatusPopover(user: ReturnType<typeof renderDetail>['user']) {
-    await user.click(screen.getByRole('button', { name: '상태 변경' }));
-    const note = await screen.findByRole('textbox', { name: '상태 노트' });
-    return { note, status: screen.getByRole('combobox') };
-  }
-
-  /** 「취소」로 창을 닫고 사라질 때까지 기다린다 */
-  async function cancelPopover(user: ReturnType<typeof renderDetail>['user']) {
-    await user.click(screen.getByRole('button', { name: '취소' }));
-    await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
-  }
-
-  /** 저장 응답을 관문에 붙잡는다 */
-  function heldPut(status = 200) {
-    const gate = createGate();
-    const put = captureRequests('put', '/datasets/1/status', async () => {
-      await gate.promise;
-      return HttpResponse.json(status === 200 ? createDatasetDetail({ id: 1 }) : {}, { status });
-    });
-    return { ...put, release: gate.release };
-  }
-
-  /** 첫 조회는 상태·노트가 없고, 그 뒤 조회는 다른 사람이 바꾼 값을 준다 */
-  function changedDetailGet(changed: Parameters<typeof createDatasetDetail>[0] = { status: 'CERTIFIED', statusNote: '새 노트' }) {
-    let gets = 0;
-    return http.get(`${API}/datasets/1`, () => {
-      gets += 1;
-      return HttpResponse.json(createDatasetDetail({ id: 1, status: 'NONE', statusNote: null, ...(gets > 1 ? changed : {}) }));
-    });
-  }
-
-  /** 상세를 다시 읽어 바뀐 값이 머리글에 반영될 때까지 기다린다 */
-  async function refetchDetail(queryClient: ReturnType<typeof renderDetail>['queryClient']) {
-    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
-    expect(await screen.findByText(/Certified/, { selector: '[data-slot="badge"]' })).toBeInTheDocument();
-  }
-
-  /** 첫 조회만 바로 답하고 그 뒤(저장 뒤 재조회)는 관문에 붙잡는다 */
-  function heldRefetchGet(overrides: Parameters<typeof createDatasetDetail>[0]) {
-    const refetch = createGate();
-    let gets = 0;
-    const handler = http.get(`${API}/datasets/1`, async () => {
-      gets += 1;
-      if (gets > 1) await refetch.promise;
-      return HttpResponse.json(createDatasetDetail({ id: 1, ...overrides }));
-    });
-    return { handler, release: refetch.release };
-  }
-
   it('저장한 상태와 노트는 재조회가 끝나기 전에도 화면과 다시 연 창에 보인다', async () => {
     const detailGet = heldRefetchGet({ status: 'NONE', statusNote: null });
     const put = captureRequests('put', '/datasets/1/status', () => HttpResponse.json(createDatasetDetail({ id: 1 })));
@@ -1544,7 +1546,7 @@ describe('데이터셋 상태 변경 창 — 최신 값과 늦은 저장 응답 
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    expect(put.calls[0].body).toEqual({ status: 'CERTIFIED', note: '고친 노트' });
+    expect(put.calls[0].body).toEqual({ status: 'CERTIFIED', note: '고친 노트', expected: { status: 'CERTIFIED', note: '새 노트' } });
   });
 
   it('저장 중에 창을 닫고 다시 열면 보낸 값이 보이고, 친 내용은 앞 저장의 응답이 와도 남는다', async () => {
@@ -1570,7 +1572,7 @@ describe('데이터셋 상태 변경 창 — 최신 값과 늦은 저장 응답 
 
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(2));
-    expect(put.calls[1].body).toEqual({ status: 'DEPRECATED', note: '둘째 노트' });
+    expect(put.calls[1].body).toEqual({ status: 'DEPRECATED', note: '둘째 노트', expected: { status: 'DEPRECATED', note: '첫 노트' } });
     await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
   });
 
@@ -1696,7 +1698,8 @@ describe('데이터셋 상태 변경 창 — 최신 값과 늦은 저장 응답 
     await user.type(reopened.note, ' 더');
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(2));
-    expect(put.calls[1].body).toEqual({ status: 'CERTIFIED', note: '친 노트 더' });
+    // 친 노트를 남겨 연 창은 본 적 없는 새 노트를 expected 로 보내지 않는다 — 덮기 전에 서버가 409 로 알린다(WD-1914)
+    expect(put.calls[1].body).toEqual({ status: 'CERTIFIED', note: '친 노트 더', expected: { status: 'CERTIFIED', note: null } });
 
     await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeEnabled());
     await chooseOption(user, screen.getByRole('combobox'), /사용 중단/);
@@ -1801,6 +1804,251 @@ describe('데이터셋 상태 변경 창 — 최신 값과 늦은 저장 응답 
     await cancelPopover(user);
 
     expect((await openStatusPopover(user)).note).toHaveValue('원래 노트');
+  });
+});
+
+describe('데이터셋 상태 변경 창 — 다른 곳에서 바뀐 상태 (WD-1914)', () => {
+  const CONFLICT_MESSAGE =
+    '이 데이터셋의 상태나 노트가 다른 곳에서 변경되었습니다. 바뀐 내용을 확인한 뒤 다시 저장하세요.';
+
+  /** 첫 저장은 409 편집 충돌, 그 뒤 저장은 성공 */
+  function conflictOncePut() {
+    let puts = 0;
+    return captureRequests('put', '/datasets/1/status', () => {
+      puts += 1;
+      return puts === 1
+        ? HttpResponse.json({ code: 'EDIT_CONFLICT', message: CONFLICT_MESSAGE }, { status: 409 })
+        : HttpResponse.json(createDatasetDetail({ id: 1 }));
+    });
+  }
+
+  /** 저장을 누르고 충돌 안내가 뜬 뒤 저장 버튼이 다시 눌릴 때까지 기다린다 */
+  async function saveIntoConflict(user: ReturnType<typeof renderDetail>['user']) {
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText(CONFLICT_MESSAGE)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeEnabled());
+  }
+
+  it('저장은 창을 채운 때의 상태·노트를 expected 로 보낸다', async () => {
+    const put = captureRequests('put', '/datasets/1/status', () => HttpResponse.json(createDatasetDetail({ id: 1 })));
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet(), put.handler] });
+    await waitForHeading();
+    await openStatusPopover(user);
+    await refetchDetail(queryClient);
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({ status: 'NONE', expected: { status: 'NONE', note: null } });
+  });
+
+  it('409 면 안내를 보이고 친 노트를 남기며 바뀐 상태를 따른다', async () => {
+    const put = conflictOncePut();
+    const { user } = renderDetail({ handlers: [changedDetailGet({ status: 'CERTIFIED' }), put.handler] });
+    await waitForHeading();
+    const { note, status } = await openStatusPopover(user);
+    await fill(user, note, '친 노트');
+
+    await saveIntoConflict(user);
+    expect(noteBox()).toHaveValue('친 노트');
+    expect(status).toHaveTextContent('인증됨');
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({
+      status: 'CERTIFIED',
+      note: '친 노트',
+      expected: { status: 'CERTIFIED', note: null },
+    });
+  });
+
+  it('고른 상태는 409 뒤에도 남고, 손대지 않은 노트는 새 값을 따른다', async () => {
+    const put = conflictOncePut();
+    const { user } = renderDetail({ handlers: [changedDetailGet(), put.handler] });
+    await waitForHeading();
+    const { status } = await openStatusPopover(user);
+    await chooseOption(user, status, /사용 중단/);
+
+    await saveIntoConflict(user);
+    expect(status).toHaveTextContent('사용 중단');
+    expect(noteBox()).toHaveValue('새 노트');
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({
+      status: 'DEPRECATED',
+      note: '새 노트',
+      expected: { status: 'CERTIFIED', note: '새 노트' },
+    });
+  });
+
+  it('409 를 기다리는 동안 닫은 창은 닫힌 채고, 다시 열면 친 노트와 바뀐 상태로 채워 최신 값을 보낸다', async () => {
+    const gate = createGate();
+    let puts = 0;
+    const put = captureRequests('put', '/datasets/1/status', async () => {
+      puts += 1;
+      if (puts > 1) return HttpResponse.json(createDatasetDetail({ id: 1 }));
+      await gate.promise;
+      return HttpResponse.json({ code: 'EDIT_CONFLICT', message: CONFLICT_MESSAGE }, { status: 409 });
+    });
+    const { user } = renderDetail({ handlers: [changedDetailGet({ status: 'CERTIFIED' }), put.handler] });
+    await waitForHeading();
+    await fill(user, (await openStatusPopover(user)).note, '친 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
+    gate.release();
+    expect(await screen.findByText(CONFLICT_MESSAGE)).toBeInTheDocument();
+    expect(noteBox()).not.toBeInTheDocument();
+
+    const reopened = await openStatusPopover(user);
+    expect(reopened.note).toHaveValue('친 노트');
+    expect(reopened.status).toHaveTextContent('인증됨');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({
+      status: 'CERTIFIED',
+      note: '친 노트',
+      expected: { status: 'CERTIFIED', note: null },
+    });
+  });
+
+  /**
+   * 상세 화면은 재조회가 실패하면 목록으로 보내므로, 남는 경우(이탈 확인에서 「취소」)처럼 컨트롤이 살아 있는 상태를
+   * 컨트롤만 올려 본다.
+   */
+  function StatusControlHarness() {
+    const { data } = useDataset(1);
+    return data ? <DatasetStatusControl dataset={data} /> : null;
+  }
+
+  it('409 뒤 재조회가 실패하면 앞서 읽힌 값으로 옮기지 않고 창을 채운 때의 값을 그대로 보낸다', async () => {
+    let gets = 0;
+    const detailGet = http.get(`${API}/datasets/1`, () => {
+      gets += 1;
+      return gets > 2
+        ? HttpResponse.json({}, { status: 500 })
+        : HttpResponse.json(createDatasetDetail({ id: 1, status: gets > 1 ? 'CERTIFIED' : 'NONE', statusNote: null }));
+    });
+    const put = conflictOncePut();
+    const { user, queryClient } = renderScreen(
+      <StatusControlHarness />,
+      { handlers: [detailGet, put.handler] },
+    );
+    await screen.findByRole('button', { name: '상태 변경' });
+    await fill(user, (await openStatusPopover(user)).note, '친 노트');
+    // 창을 연 뒤 한 번 새로 읽혀 캐시는 새 값이지만 창의 기준은 옛 값이다
+    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+
+    await saveIntoConflict(user);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({ status: 'NONE', note: '친 노트', expected: { status: 'NONE', note: null } });
+  });
+
+  it('실패한 창을 다시 열어 친 노트를 남기면, 그 사이 남이 쓴 노트는 본 값이 아니어서 저장이 충돌한다', async () => {
+    let puts = 0;
+    const put = captureRequests('put', '/datasets/1/status', () => {
+      puts += 1;
+      return puts === 1
+        ? HttpResponse.json({}, { status: 500 })
+        : HttpResponse.json({ code: 'EDIT_CONFLICT', message: CONFLICT_MESSAGE }, { status: 409 });
+    });
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet({ statusNote: '남의 노트' }), put.handler] });
+    await waitForHeading();
+    await fill(user, (await openStatusPopover(user)).note, '친 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('상태 변경에 실패했습니다.')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
+    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+    expect(await screen.findByText(/남의 노트/)).toBeInTheDocument();
+
+    expect((await openStatusPopover(user)).note).toHaveValue('친 노트');
+    await saveIntoConflict(user);
+    expect(put.calls[1].body).toEqual({ status: 'NONE', note: '친 노트', expected: { status: 'NONE', note: null } });
+  });
+
+  it('응답만 잃고 저장된 내 노트는, 다시 열어 저장할 때 본 값으로 보낸다', async () => {
+    let puts = 0;
+    const put = captureRequests('put', '/datasets/1/status', () => {
+      puts += 1;
+      return puts === 1 ? HttpResponse.json({}, { status: 500 }) : HttpResponse.json({});
+    });
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet({ statusNote: '친 노트' }), put.handler] });
+    await waitForHeading();
+    await fill(user, (await openStatusPopover(user)).note, '친 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('상태 변경에 실패했습니다.')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
+    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+    expect(await screen.findByText(/친 노트/)).toBeInTheDocument();
+
+    await openStatusPopover(user);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({ status: 'NONE', note: '친 노트', expected: { status: 'NONE', note: '친 노트' } });
+  });
+
+  it('창을 연 채 남이 바꾼 뒤 상태를 골라도, 창을 채운 때의 상태를 expected 로 보낸다', async () => {
+    const put = captureRequests('put', '/datasets/1/status', () => HttpResponse.json({}));
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet({ status: 'CERTIFIED' }), put.handler] });
+    await waitForHeading();
+    await openStatusPopover(user);
+    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+    await chooseOption(user, screen.getByRole('combobox'), /사용 중단/);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ status: 'DEPRECATED', expected: { status: 'NONE', note: null } });
+  });
+
+  it('409 안내는 상세만 다시 읽히면 뜬다 — 데이터·통계 재조회는 기다리지 않는다', async () => {
+    const stats = createGate();
+    let statGets = 0;
+    const statsGet = http.get(`${API}/datasets/1/stats`, async () => {
+      statGets += 1;
+      if (statGets > 1) await stats.promise;
+      return HttpResponse.json([]);
+    });
+    const detailGet = http.get(`${API}/datasets/1`, () => HttpResponse.json(createDatasetDetail({ id: 1 })));
+    const put = conflictOncePut();
+    function Harness() {
+      useColumnStats(1);
+      return <StatusControlHarness />;
+    }
+    const { user } = renderScreen(<Harness />, { handlers: [detailGet, statsGet, put.handler] });
+    await screen.findByRole('button', { name: '상태 변경' });
+    await waitFor(() => expect(statGets).toBe(1));
+    await openStatusPopover(user);
+
+    await saveIntoConflict(user);
+
+    expect(statGets).toBe(2);
+    stats.release();
+  });
+
+  it('저장 중 더 친 창에서 다시 저장해도 방금 저장한 값을 expected 로 보낸다', async () => {
+    const put = heldPut();
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+    const { note } = await openStatusPopover(user);
+    await fill(user, note, '첫 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.type(note, ' 더');
+    put.release();
+    expect(await screen.findByText('상태가 변경되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeEnabled());
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({
+      status: 'NONE',
+      note: '첫 노트 더',
+      expected: { status: 'NONE', note: '첫 노트' },
+    });
   });
 });
 

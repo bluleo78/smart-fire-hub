@@ -14,6 +14,7 @@ import com.smartfirehub.dataset.repository.DatasetSort;
 import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TestUsers;
 import java.util.List;
@@ -409,6 +410,97 @@ class DatasetServiceExtTest extends IntegrationTestBase {
                 datasetService.updateStatus(
                     999999L, new UpdateStatusRequest("CERTIFIED", null), testUserId))
         .isInstanceOf(DatasetNotFoundException.class);
+  }
+
+  // =========================================================================
+  // updateStatus — 편집 충돌 (WD-1914)
+  // =========================================================================
+
+  private static final String STATUS_CONFLICT =
+      "이 데이터셋의 상태나 노트가 다른 곳에서 변경되었습니다. 바뀐 내용을 확인한 뒤 다시 저장하세요.";
+
+  // 읽었던 상태·노트(expected)를 함께 싣는 저장 요청을 만든다.
+  private static UpdateStatusRequest statusRequest(
+      String status, String note, String expectedStatus, String expectedNote) {
+    return new UpdateStatusRequest(
+        status, note, new UpdateStatusRequest.Expected(expectedStatus, expectedNote));
+  }
+
+  // 남이 인증한 뒤, 한 번도 안 바뀐 상태를 보던 옛 화면이 저장하면 거절하고 남의 값을 남긴다.
+  @Test
+  void updateStatus_staleExpected_rejectsAndKeeps() {
+    DatasetDetailResponse ds = createSimpleDataset("StaleStatus", "stale_status_ext");
+    datasetService.updateStatus(ds.id(), new UpdateStatusRequest("CERTIFIED", "a"), testUserId);
+
+    assertThatThrownBy(
+            () ->
+                datasetService.updateStatus(
+                    ds.id(), statusRequest("NONE", "내 노트", "NONE", null), testUserId))
+        .isInstanceOf(EditConflictException.class)
+        .hasMessage(STATUS_CONFLICT);
+
+    DatasetDetailResponse current = datasetService.getDatasetById(ds.id(), testUserId);
+    assertThat(current.status()).isEqualTo("CERTIFIED");
+    assertThat(current.statusNote()).isEqualTo("a");
+  }
+
+  // 응답만 잃고 다시 누른 저장 — 지금 값이 저장하려는 값과 같으면 옛 기준이어도 받는다.
+  @Test
+  void updateStatus_staleExpectedSameValue_accepts() {
+    DatasetDetailResponse ds = createSimpleDataset("StaleSame", "stale_same_ext");
+    datasetService.updateStatus(ds.id(), new UpdateStatusRequest("CERTIFIED", "a"), testUserId);
+
+    assertThat(
+            datasetService
+                .updateStatus(ds.id(), statusRequest("CERTIFIED", "a", "NONE", null), testUserId)
+                .statusNote())
+        .isEqualTo("a");
+  }
+
+  // 상태가 같아도 노트만 남이 바꿨으면 거절한다.
+  @Test
+  void updateStatus_staleNoteOnly_rejects() {
+    DatasetDetailResponse ds = createSimpleDataset("StaleNote", "stale_note_ext");
+    datasetService.updateStatus(ds.id(), new UpdateStatusRequest("CERTIFIED", "a"), testUserId);
+
+    assertThatThrownBy(
+            () ->
+                datasetService.updateStatus(
+                    ds.id(), statusRequest("CERTIFIED", "내 노트", "CERTIFIED", "옛 노트"), testUserId))
+        .isInstanceOf(EditConflictException.class);
+  }
+
+  // null 과 빈 노트는 같은 값이고, 기본 정보 수정은 상태 저장을 막지 않는다.
+  @Test
+  void updateStatus_matchingExpected_saves() {
+    DatasetDetailResponse ds = createSimpleDataset("MatchStatus", "match_status_ext");
+
+    DatasetDetailResponse first =
+        datasetService.updateStatus(
+            ds.id(), statusRequest("CERTIFIED", "a", "NONE", ""), testUserId);
+    assertThat(first.status()).isEqualTo("CERTIFIED");
+
+    datasetService.updateDataset(
+        ds.id(), new UpdateDatasetRequest("MatchStatus", "새 설명", null), testUserId);
+
+    DatasetDetailResponse second =
+        datasetService.updateStatus(
+            ds.id(), statusRequest("DEPRECATED", "b", "CERTIFIED", "a"), testUserId);
+    assertThat(second.status()).isEqualTo("DEPRECATED");
+    assertThat(second.statusNote()).isEqualTo("b");
+  }
+
+  // expected 가 없는 요청(기준을 보내지 않는 호출부)은 비교 없이 저장한다.
+  @Test
+  void updateStatus_withoutExpected_overwrites() {
+    DatasetDetailResponse ds = createSimpleDataset("NoExpected", "no_expected_ext");
+    datasetService.updateStatus(ds.id(), new UpdateStatusRequest("CERTIFIED", "a"), testUserId);
+
+    DatasetDetailResponse overwritten =
+        datasetService.updateStatus(ds.id(), new UpdateStatusRequest("NONE", "b"), testUserId);
+
+    assertThat(overwritten.status()).isEqualTo("NONE");
+    assertThat(overwritten.statusNote()).isEqualTo("b");
   }
 
   // =========================================================================

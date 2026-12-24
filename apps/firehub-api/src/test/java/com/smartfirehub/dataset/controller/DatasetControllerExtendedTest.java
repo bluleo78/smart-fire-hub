@@ -18,6 +18,7 @@ import com.smartfirehub.dataset.service.DatasetFavoriteService;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.dataset.service.DatasetTagService;
 import com.smartfirehub.global.dto.PageResponse;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.validation.DescriptionLimits;
@@ -568,6 +569,31 @@ class DatasetControllerExtendedTest extends WebMvcSliceTestBase {
                     objectMapper.writeValueAsString(
                         new UpdateStatusRequest("DEPRECATED", "가".repeat(500)))))
         .andExpect(status().isOk());
+  }
+
+  // WD-1914: 상태 저장의 편집 충돌은 409 EDIT_CONFLICT 이고, 본문의 expected 가 서비스까지 전달된다.
+  @Test
+  void updateStatus_editConflict_409() throws Exception {
+    when(datasetService.updateStatus(anyLong(), any(), anyLong()))
+        .thenThrow(new EditConflictException("충돌"));
+
+    mockMvc
+        .perform(
+            put("/api/v1/datasets/1/status")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"status\":\"CERTIFIED\",\"note\":\"b\","
+                        + "\"expected\":{\"status\":\"NONE\",\"note\":null}}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"));
+
+    verify(datasetService)
+        .updateStatus(
+            1L,
+            new UpdateStatusRequest(
+                "CERTIFIED", "b", new UpdateStatusRequest.Expected("NONE", null)),
+            1L);
   }
 
   // ── 설명 전파 ─────────────────────────────────────────────────────────────────
