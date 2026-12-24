@@ -1146,6 +1146,62 @@ describe('필드 삭제 확인 — 같은 틱 이중 클릭 가드 (WD-522)', ()
   });
 });
 
+/**
+ * 기본값이면 오프라인의 추가·삭제가 안내 없이 멈췄다가, 그만둔 뒤에도 연결되면 뒤늦게 나간다 (WD-1882).
+ * 시험용 클라이언트는 mutation 을 늘 바로 보내 문제가 드러나지 않으므로 앱(main.tsx)처럼 기본값으로 되돌린다.
+ */
+describe('필드 탭 — 인터넷 연결이 없을 때의 추가·삭제 (WD-1882)', () => {
+  /** 앱과 같은 mutation 기본값으로 탭을 띄운다 — 이미 그려진 훅에는 다시 렌더될 때(여기서는 창을 열 때) 적용된다 */
+  async function openTab(handler: RequestHandler) {
+    const view = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [handler] });
+    await findColumnsHeading();
+    view.queryClient.setDefaultOptions({ ...view.queryClient.getDefaultOptions(), mutations: undefined });
+    return view;
+  }
+
+  it('추가는 바로 실패를 알리고 입력이 남으며, 다시 연결돼도 뒤늦게 나가지 않는다', async () => {
+    const add = captureRequests('post', '/datasets/5/columns', () => HttpResponse.error());
+    const { user, queryClient } = await openTab(add.handler);
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox', { name: '필드명' }), 'memo');
+    await user.type(within(dialog).getByLabelText('표시명'), '메모');
+    try {
+      act(() => onlineManager.setOnline(false));
+      await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+      expect(await screen.findByText('필드 추가에 실패했습니다.')).toBeInTheDocument();
+      expect(within(dialog).getByRole('textbox', { name: '필드명' })).toHaveValue('memo');
+      expect(within(dialog).getByLabelText('표시명')).toHaveValue('메모');
+      expect(await within(dialog).findByRole('button', { name: '추가' })).toBeEnabled();
+      expect(queryClient.isMutating()).toBe(0);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    expect(add.calls).toHaveLength(1);
+    await expectNoRequest(() => add.calls.slice(1));
+  });
+
+  it('삭제는 바로 실패를 알리고 필드가 남으며, 다시 연결돼도 뒤늦게 나가지 않는다', async () => {
+    const del = captureRequests('delete', '/datasets/5/columns/3', () => HttpResponse.error());
+    const { user, queryClient } = await openTab(del.handler);
+    await user.click(within(rowOf('amount')).getByRole('button', { name: 'amount 삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    try {
+      act(() => onlineManager.setOnline(false));
+      await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+
+      expect(await screen.findByText('필드 삭제에 실패했습니다.')).toBeInTheDocument();
+      expect(rowOf('amount')).toBeInTheDocument();
+      expect(queryClient.isMutating()).toBe(0);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    expect(del.calls).toHaveLength(1);
+    await expectNoRequest(() => del.calls.slice(1));
+  });
+});
+
 describe('필드 탭 — 기본 키 일괄 설정', () => {
   /** 기본 키 일괄 설정 대화상자를 연다 */
   async function openPkDialog(handlers: RequestHandler[] = [], dataset = DATASET_5) {
