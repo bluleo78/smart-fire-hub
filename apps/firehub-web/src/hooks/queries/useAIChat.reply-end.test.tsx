@@ -35,10 +35,10 @@ const TOOL: AIStreamEvent[] = [
   { type: 'tool_result', toolName: 'list_datasets', result: '[]' },
 ];
 
-/** 답변 중에 대화를 떠나는 두 길 */
-const LEAVE: [string, (chat: ReturnType<typeof useAIChat>) => unknown][] = [
-  ['새 대화', (chat: ReturnType<typeof useAIChat>) => chat.startNewSession()],
-  ['다른 대화', (chat: ReturnType<typeof useAIChat>) => chat.loadSession('s2')],
+/** 답변 중에 대화를 떠나는 두 길과 떠난 뒤의 대화 id */
+const LEAVE: [string, (chat: ReturnType<typeof useAIChat>) => unknown, string | null][] = [
+  ['새 대화', (chat: ReturnType<typeof useAIChat>) => chat.startNewSession(), null],
+  ['다른 대화', (chat: ReturnType<typeof useAIChat>) => chat.loadSession('s2'), 's2'],
 ];
 
 function wrapper({ children }: { children: React.ReactNode }) {
@@ -249,8 +249,42 @@ describe('앞 전송의 연결이 늦게 끝날 때 (WD-1827)', () => {
   });
 });
 
+describe('답변 중에 대화를 떠날 때의 서버 실행 (WD-1842)', () => {
+  it.each(LEAVE)('첫 응답 전에 %s로 떠나면 id 를 받는 대로 서버 실행을 취소하고 연결을 끊는다', async (_label, leave, sessionId) => {
+    vi.mocked(aiApi.cancelChat).mockResolvedValue({} as never);
+    const result = await start('질문');
+
+    await act(async () => {
+      await leave(result.current);
+    });
+    expect(result.current.isStreaming).toBe(false);
+    expect(streams[0].controller.signal.aborted).toBe(false);
+
+    emit([{ type: 'init', sessionId: 's-late' }, { type: 'text', content: '늦은 글' }]);
+    expect(vi.mocked(aiApi.cancelChat).mock.calls).toEqual([['s-late']]);
+    expect(streams[0].controller.signal.aborted).toBe(true);
+    // 옮겨 간 화면은 그대로다
+    expect(aiApi.createSession).not.toHaveBeenCalled();
+    expect(result.current.currentSessionId).toBe(sessionId);
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.streamingMessage).toBeNull();
+  });
+
+  it.each(LEAVE)('첫 응답을 받은 뒤 %s로 떠나면 연결만 끊고 서버 실행은 취소하지 않는다', async (_label, leave) => {
+    const result = await start('질문');
+    emit([{ type: 'init', sessionId: 's1' }]);
+
+    await act(async () => {
+      await leave(result.current);
+    });
+
+    expect(streams[0].controller.signal.aborted).toBe(true);
+    expect(aiApi.cancelChat).not.toHaveBeenCalled();
+  });
+});
+
 describe('답변 중에 겹쳐 보낼 때 (WD-1842)', () => {
-  const BUSY = '앞 질문의 답변이 아직 나오는 중이라 보내지 않았습니다. 답변이 끝나거나 중단한 뒤 다시 보내 주세요.';
+  const BUSY = '앞 질문을 보내는 중이거나 답변이 나오는 중이라 보내지 않았습니다. 잠시 후 다시 보내 주세요.';
   type Result = Awaited<ReturnType<typeof start>>;
 
   /** 질문 하나를 보내고 보냈는지를 돌려준다 */
@@ -352,6 +386,20 @@ describe('답변 중에 겹쳐 보낼 때 (WD-1842)', () => {
 
     expect(await send(result, '파일 질문', [new File(['a'], 'a.txt')])).toBe(false);
     expect(await send(result, '다음 질문')).toBe(true);
+  });
+
+  it('첨부가 딸린 질문이 session_busy 로 거절되면 파일을 다시 붙이라고 알린다', async () => {
+    vi.mocked(uploadFiles).mockResolvedValue([
+      { id: 1, originalName: 'a.txt', mimeType: 'text/plain', fileSize: 1, fileCategory: 'TEXT', createdAt: '2026-12-24T00:00:00Z' },
+    ]);
+    const result = await start();
+    await send(result, '파일 질문', [new File(['a'], 'a.txt')]);
+
+    emit([{ type: 'error', code: 'session_busy', message: '처리 중입니다.' }]);
+
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith('처리 중입니다. 첨부한 파일은 다시 붙여 주세요.');
+    expect(result.current.messages).toEqual([]);
   });
 
   it('파일을 올리는 중에 보낸 질문은 거절된다', async () => {

@@ -71,7 +71,7 @@ function findCallById(calls: AIToolCall[], toolUseId: string | undefined): numbe
 
 /** 앞 전송이 끝나기 전에 보낸 질문을 거절할 때의 안내 (WD-1842) */
 const OVERLAPPING_SEND_MESSAGE =
-  '앞 질문의 답변이 아직 나오는 중이라 보내지 않았습니다. 답변이 끝나거나 중단한 뒤 다시 보내 주세요.';
+  '앞 질문을 보내는 중이거나 답변이 나오는 중이라 보내지 않았습니다. 잠시 후 다시 보내 주세요.';
 
 /** 서버의 답변 실행을 취소한다. 실패해도 화면의 중단은 그대로 둔다 (WD-57) */
 function cancelServerRun(sessionId: string): Promise<void> {
@@ -350,14 +350,16 @@ export function useAIChat(options?: {
 
   /**
    * 지금 전송을 화면에서 뗀다 — 번호를 올려 늦은 콜백이 화면을 건드리지 못하게 하고 (WD-1827), 자리를 비워 다음 전송을 받는다 (WD-1842).
-   * abort 가 false 면 연결은 끊지 않는다. 연결이 있었으면 true — 중단이 서버 취소도 보낼지 정하는 데 쓴다.
+   * 새 대화의 첫 응답 전이면 id 를 몰라 서버 실행을 취소할 수 없다. 연결을 끊지 않고 살려 두었다가 init 을 받으면
+   * 그때 취소하고 끊는다(sendMessage 의 이벤트 콜백) — 중단뿐 아니라 다른 대화로 떠날 때도 같다 (WD-1842).
+   * 연결이 있었으면 true — 중단이 서버 취소도 보낼지 정하는 데 쓴다.
    */
-  const detachStream = useCallback((abort = true): boolean => {
+  const detachStream = useCallback((): boolean => {
     sendSeqRef.current += 1;
     activeSendRef.current = null;
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
-    if (abort) controller?.abort();
+    if (streamSessionIdRef.current !== null) controller?.abort();
     return controller !== null;
   }, []);
 
@@ -597,7 +599,7 @@ export function useAIChat(options?: {
       fileIds,
       (event: AIStreamEvent) => {
         if (isStale()) {
-          // WD-1842: 밀려났는데 이벤트가 오는 것은 첫 응답 전에 중단한 전송뿐이다(다른 경우는 연결을 끊는다).
+          // WD-1842: 밀려났는데 이벤트가 오는 것은 첫 응답 전에 중단했거나 대화를 떠난 전송뿐이다(다른 경우는 연결을 끊는다).
           // 이제야 id 를 알았으므로 서버 실행을 취소하고 연결을 끊는다. 대화는 저장하지 않고 나머지 이벤트는 버린다.
           if (event.type === 'init' && event.sessionId) {
             void cancelServerRun(event.sessionId);
@@ -751,7 +753,9 @@ export function useAIChat(options?: {
               // WD-1809: 오류로 끝난 답변의 화면 이동은 저절로 하지 않는다. 이미 정상 종료(done)한 답변이면 남긴다
               if (!messagesCommittedRef.current) discardAutoNavigate();
               messagesCommittedRef.current = true;
-              toast.error(event.message || '이전 응답을 처리 중입니다. 잠시 후 다시 시도해 주세요.');
+              const busyMessage = event.message || '이전 응답을 처리 중입니다. 잠시 후 다시 시도해 주세요.';
+              // WD-1842: 글은 입력창에 돌아가지만 첨부는 돌아가지 않으므로 다시 붙이라고 알린다
+              toast.error(attachments.length > 0 ? `${busyMessage} 첨부한 파일은 다시 붙여 주세요.` : busyMessage);
               pendingUserMessageObjRef.current = null;
               // WD-1842: 처리되지 않은 질문은 입력창에 돌려준다
               if (content) onUnsentRef.current?.(content);
@@ -811,10 +815,9 @@ export function useAIChat(options?: {
   }, [currentSessionId, queryClient, createTrackedBlobUrl, clearCompaction, setCurrentSessionId, discardAutoNavigate]);
 
   const stopStreaming = useCallback(() => {
-    // WD-1842: 새 대화의 첫 응답 전이면 id 를 몰라 지금은 취소할 수 없다. 화면에서만 떼고,
-    // 연결은 init 을 받을 때까지 살려 두었다가 그때 취소하고 끊는다(sendMessage 의 이벤트 콜백).
     const sessionId = streamSessionIdRef.current;
-    if (detachStream(sessionId !== null) && sessionId) {
+    // id 를 아직 모르면(첫 응답 전) detachStream 이 연결을 살려 두어 init 에서 취소한다 (WD-1842)
+    if (detachStream() && sessionId) {
       // WD-57: 브라우저 연결만 끊으면 서버는 작업을 계속한다(의도된 설계) — 서버 실행도 명시적으로 취소한다.
       pendingCancelRef.current = cancelServerRun(sessionId);
     }
@@ -834,7 +837,7 @@ export function useAIChat(options?: {
   }, [clearCompaction, discardAutoNavigate, detachStream, keepUnfinishedReply]);
 
   const startNewSession = useCallback(() => {
-    // 스트리밍 중 새 세션 시작 시 기존 SSE 스트림을 취소하여 상태 오염 방지
+    // 스트리밍 중 새 세션 시작 시 기존 전송을 화면에서 떼어 상태 오염 방지
     detachStream();
     // WD-1809: 떠나는 대화의 남은 자동 이동 권한을 버린다
     discardAutoNavigate();
@@ -859,7 +862,7 @@ export function useAIChat(options?: {
 
 
   const loadSession = useCallback(async (sessionId: string) => {
-    // 스트리밍 중 다른 세션으로 전환 시 기존 SSE 스트림을 취소하여 새 세션 상태 오염 방지
+    // 스트리밍 중 다른 세션으로 전환 시 기존 전송을 화면에서 떼어 새 세션 상태 오염 방지
     detachStream();
     // WD-1809: 떠나는 대화의 남은 자동 이동 권한을 버린다
     discardAutoNavigate();
