@@ -1239,14 +1239,16 @@ public class PostgresDataTableStore implements DataTableStore {
       if ("GEOMETRY".equalsIgnoreCase(dataType)) {
         // GEOMETRY-specific stats: count, null count, bbox via ST_Extent, geometry type
         // distribution
+        // 고유값 수는 좌표 표현이 같은 것을 하나로 센다(PostGIS `=`). ST_Equals 처럼 공간적으로 같은
+        // 도형을 묶지 않는다 — 다른 타입의 "저장된 값이 다르면 다른 값" 의미와 맞춘다(WD-1873).
         String geoStatsSql =
             "SELECT COUNT(*) AS total,"
                 + " COUNT(*) FILTER (WHERE \""
                 + colName
                 + "\" IS NULL) AS null_count,"
-                + " COUNT(\""
+                + " COUNT(DISTINCT \""
                 + colName
-                + "\") AS non_null_count,"
+                + "\") AS distinct_count,"
                 + " ST_AsText(ST_Extent(\""
                 + colName
                 + "\")) AS bbox"
@@ -1257,7 +1259,7 @@ public class PostgresDataTableStore implements DataTableStore {
         long total = geoRecord.get("total", Long.class);
         long nullCount = geoRecord.get("null_count", Long.class);
         double nullPercent = total > 0 ? (double) nullCount / total * 100.0 : 0.0;
-        long nonNullCount = geoRecord.get("non_null_count", Long.class);
+        long distinctCount = geoRecord.get("distinct_count", Long.class);
         String bbox = geoRecord.get("bbox", String.class);
 
         // Get geometry type distribution as top values
@@ -1289,7 +1291,7 @@ public class PostgresDataTableStore implements DataTableStore {
                 total,
                 nullCount,
                 nullPercent,
-                nonNullCount,
+                distinctCount,
                 bbox,
                 null,
                 null,
