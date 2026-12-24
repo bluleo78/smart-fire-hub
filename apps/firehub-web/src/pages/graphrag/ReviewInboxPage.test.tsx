@@ -6,7 +6,7 @@
  *   대표 흐름(@wiring), 앱 전역 재시도 규칙(@wiring).
  * 시험 QueryClient 는 재시도를 끄므로(src/test/renderScreen.tsx) 「실패 뒤 전역 재시도 1회」는 여기서 다루지 않는다 — 실패 한 번이 곧 오류 상태다.
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link } from 'react-router-dom';
@@ -563,6 +563,307 @@ describe('무한스크롤 페이지네이션 (#422·WD-956)', () => {
     renderInbox([simpleList({ items: [createSynonymReviewItem(), createPropertyReviewItem()] }).handler]);
     expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull();
+  });
+});
+
+// ── 「더 보기」 실패·성공·배경 재조회 시험(WD-1878)이 함께 쓰는 것 ──
+const MORE_FAILED = '다음 목록을 불러오지 못했습니다. 다시 시도하세요.';
+const retryButton = () => screen.queryByRole('button', { name: '다시 시도' });
+const synonym = (id: number, name: string) =>
+  createSynonymReviewItem({ id, payload: { entityType: 'Cause', nameA: name, nameB: `누전${id}` } });
+/** 「더 보기」가 보이는 꽉 찬 첫 페이지(50건) */
+const page0 = Array.from({ length: 50 }, (_, i) => synonym(i + 1, `요인${i}`));
+
+describe('「더 보기」 실패의 초점·낭독 (WD-1878)', () => {
+  const MORE_FORBIDDEN = 'AI 검수 항목 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.';
+
+  /** 다음 페이지가 status 로 실패하는 화면 — release 전까지 응답을 붙잡는다 */
+  async function renderFailingMore(status: number) {
+    const gate = createGate();
+    const list = listHandler(async (url) => {
+      if (!url.searchParams.has('afterId')) return page0;
+      await gate.promise;
+      return errorResponse(status, '조회 실패');
+    });
+    const view = renderInbox([list.handler]);
+    const button = await screen.findByRole('button', { name: '더 보기' });
+    const moreCalls = () => list.calls.filter((c) => c.url.searchParams.has('afterId'));
+    return { view, button, moreCalls, release: gate.release };
+  }
+
+  /** 「더 보기」를 키보드(Enter)로 누른다 */
+  async function pressMore({ view, button, moreCalls }: Awaited<ReturnType<typeof renderFailingMore>>) {
+    button.focus();
+    await view.user.keyboard('{Enter}');
+    await waitFor(() => expect(moreCalls()).toHaveLength(1));
+  }
+
+  it('키보드로 누르면 받는 동안 버튼이 초점을 지키고, 또 눌러도 요청은 1건이다', async () => {
+    const screenState = await renderFailingMore(500);
+    const { view, button, moreCalls, release } = screenState;
+    await pressMore(screenState);
+
+    try {
+      await waitFor(() => expect(button).toHaveAccessibleName('불러오는 중…'));
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      expect(button).not.toHaveAttribute('disabled');
+      expect(button).toHaveFocus();
+      await view.user.keyboard('{Enter}');
+      await expectNoRequest(moreCalls, 200, { from: 1 });
+    } finally {
+      release();
+    }
+  });
+
+  it('500 이면 초점이 「다시 시도」로 간다', async () => {
+    const screenState = await renderFailingMore(500);
+    await pressMore(screenState);
+    screenState.release();
+
+    await waitFor(() => expect(retryButton()).toHaveFocus());
+    expect(screen.getByText(MORE_FAILED)).toBeInTheDocument();
+  });
+
+  it('403 이면 「다시 시도」 없이 권한 안내를 보이고 초점은 안내 상자가 받으며 받은 행은 남는다', async () => {
+    const screenState = await renderFailingMore(403);
+    await pressMore(screenState);
+    screenState.release();
+
+    expect(await screen.findByText(MORE_FORBIDDEN)).toBeInTheDocument();
+    expect(retryButton()).toBeNull();
+    expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull();
+    expect(screen.getByText('요인0')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('[data-load-failure]')).toHaveFocus());
+  });
+
+  it('받는 동안 다른 곳으로 초점을 옮겼으면 실패해도 그대로다', async () => {
+    const screenState = await renderFailingMore(500);
+    await pressMore(screenState);
+    const tab = screen.getByRole('tab', { name: '전체' });
+    act(() => tab.focus());
+    screenState.release();
+
+    expect(await screen.findByText(MORE_FAILED)).toBeInTheDocument();
+    expect(tab).toHaveFocus();
+  });
+
+  it('버튼에 초점 없이 눌러 실패하면 초점을 옮기지 않는다', async () => {
+    const { button, release } = await renderFailingMore(500);
+    fireEvent.click(button);
+    release();
+
+    expect(await screen.findByText(MORE_FAILED)).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
+  it('「다시 시도」도 500 이면 안내 문구를 새 노드로 다시 낭독한다', async () => {
+    const screenState = await renderFailingMore(500);
+    await pressMore(screenState);
+    screenState.release();
+    await waitFor(() => expect(screen.getByText(MORE_FAILED)).not.toHaveAttribute('aria-hidden'));
+    const first = screen.getByText(MORE_FAILED);
+
+    await screenState.view.user.click(retryButton()!);
+
+    await waitFor(() => expect(screen.getByText(MORE_FAILED)).not.toBe(first));
+    expect(screenState.moreCalls()).toHaveLength(2);
+  });
+});
+
+describe('「더 보기」·「다시 시도」 성공 뒤의 초점 (WD-1878)', () => {
+  /** 다음 쪽 — count 건(50건이면 그 뒤 페이지가 더 있다) */
+  const nextRows = (count: number) => Array.from({ length: count }, (_, i) => synonym(101 + i, `새요인${i}`));
+  const moreButton = () => screen.queryByRole('button', { name: '더 보기' });
+  const firstNewRowControl = () => screen.getByRole('button', { name: /새요인0”.*원문 근거 보기/ });
+
+  /** 다음 페이지가 rows 를 주는 화면 — failFirst 면 첫 요청은 500. 성공 응답은 release 전까지 붙잡는다 */
+  async function renderMore(rows: ReviewItemResponse[], { failFirst = false }: { failFirst?: boolean } = {}) {
+    const gate = createGate();
+    let calls = 0;
+    const list = listHandler(async (url) => {
+      if (!url.searchParams.has('afterId')) return page0;
+      calls += 1;
+      if (failFirst && calls === 1) return errorResponse(500, '조회 실패');
+      await gate.promise;
+      return rows;
+    });
+    const view = renderInbox([list.handler]);
+    await screen.findByRole('button', { name: '더 보기' });
+    return { view, release: gate.release };
+  }
+
+  /** 실패시킨 뒤 「다시 시도」를 돌려준다 */
+  async function failThenRetryButton() {
+    fireEvent.click(moreButton()!);
+    return screen.findByRole('button', { name: '다시 시도' });
+  }
+
+  it('「다시 시도」를 키보드로 눌러 성공하고 다음 쪽이 있으면 초점이 「더 보기」로 간다', async () => {
+    const { view, release } = await renderMore(nextRows(50), { failFirst: true });
+    (await failThenRetryButton()).focus();
+    await view.user.keyboard('{Enter}');
+    release();
+
+    await waitFor(() => expect(moreButton()).toHaveFocus());
+  });
+
+  it('「다시 시도」를 키보드로 눌러 성공하고 마지막 쪽이면 초점이 첫 새 행으로 간다', async () => {
+    const { view, release } = await renderMore(nextRows(1), { failFirst: true });
+    (await failThenRetryButton()).focus();
+    await view.user.keyboard('{Enter}');
+    release();
+
+    await waitFor(() => expect(firstNewRowControl()).toHaveFocus());
+    expect(moreButton()).toBeNull();
+  });
+
+  it('「더 보기」로 마지막 쪽을 받으면 초점이 첫 새 행으로 간다', async () => {
+    const { view, release } = await renderMore(nextRows(1));
+    moreButton()!.focus();
+    await view.user.keyboard('{Enter}');
+    release();
+
+    await waitFor(() => expect(firstNewRowControl()).toHaveFocus());
+  });
+
+  it('첫 새 행이 창 렌더링으로 화면에 없으면 초점이 표로 간다', async () => {
+    const { view, release } = await renderMore(nextRows(40));
+    moreButton()!.focus();
+    await view.user.keyboard('{Enter}');
+    release();
+
+    await waitFor(() => expect(table()).toHaveFocus());
+    expect(screen.queryByText('새요인0')).toBeNull();
+  });
+
+  it('받는 동안 다른 곳으로 옮긴 초점은 성공해도 빼앗지 않는다', async () => {
+    const { view, release } = await renderMore(nextRows(1), { failFirst: true });
+    (await failThenRetryButton()).focus();
+    await view.user.keyboard('{Enter}');
+    const tab = screen.getByRole('tab', { name: '전체' });
+    act(() => tab.focus());
+    release();
+
+    expect(await screen.findByText('새요인0')).toBeInTheDocument();
+    expect(tab).toHaveFocus();
+  });
+
+  it('버튼에 초점 없이 눌러 성공하면 초점을 옮기지 않는다', async () => {
+    const { release } = await renderMore(nextRows(1));
+    fireEvent.click(moreButton()!);
+    release();
+
+    expect(await screen.findByText('새요인0')).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+});
+
+// 60초 폴링·알림 무효화 같은 일반 재조회는 쿼리의 「다음 쪽 실패」 표시를 지운다 — 화면이 기억해 안내와 초점을 지켜야 한다
+describe('배경 재조회와 「더 보기」 실패 안내 (WD-1878)', () => {
+  const failureBox = () => document.querySelector<HTMLElement>('[data-load-failure]');
+
+  /** 다음 페이지의 첫 요청은 status 로 실패, 그 뒤는 50건을 주는 화면. holdRefetch 뒤의 첫 페이지 응답은 release 까지 붙잡는다 */
+  async function renderFailed(status: number) {
+    let gate: ReturnType<typeof createGate> | null = null;
+    let moreCalls = 0;
+    let firstCalls = 0;
+    let firstPage = page0;
+    const list = listHandler(async (url) => {
+      if (url.searchParams.has('afterId')) {
+        moreCalls += 1;
+        return moreCalls === 1
+          ? errorResponse(status, '조회 실패')
+          : Array.from({ length: 50 }, (_, i) => synonym(101 + i, `새요인${i}`));
+      }
+      firstCalls += 1;
+      await gate?.promise;
+      return firstPage;
+    });
+    const view = renderInbox([list.handler]);
+    const more = await screen.findByRole('button', { name: '더 보기' });
+    more.focus();
+    await view.user.keyboard('{Enter}');
+    await waitFor(() => expect(failureBox()).not.toBeNull());
+
+    /** 배경 재조회를 일으켜 받는 중에 during 을, 끝난 뒤에 돌아온다 */
+    async function refetchInBackground(during: () => void) {
+      gate = createGate();
+      const before = firstCalls;
+      let done: Promise<void> = Promise.resolve();
+      act(() => { done = view.queryClient.invalidateQueries(); });
+      try {
+        await waitFor(() => expect(firstCalls).toBeGreaterThan(before));
+        during();
+      } finally {
+        gate.release();
+      }
+      await act(() => done);
+    }
+    /** 다른 세션이 처리해 첫 페이지가 줄어 더 받을 쪽이 없어진 것으로 만든다 */
+    const shrinkFirstPage = () => { firstPage = page0.slice(0, 10); };
+    return { view, refetchInBackground, shrinkFirstPage };
+  }
+
+  it.each([500, 403])('%i 안내에 초점이 있는데 배경 재조회로 더 받을 쪽이 없어지면 초점이 표로 간다', async (status) => {
+    const { refetchInBackground, shrinkFirstPage } = await renderFailed(status);
+    await waitFor(() => expect(failureBox()!.contains(document.activeElement)).toBe(true));
+    shrinkFirstPage();
+
+    await refetchInBackground(() => {});
+
+    await waitFor(() => expect(failureBox()).toBeNull());
+    expect(screen.getByRole('table')).toHaveFocus();
+  });
+
+  it('500 안내와 「다시 시도」의 초점이 배경 재조회에도 그대로다', async () => {
+    const { refetchInBackground } = await renderFailed(500);
+    await waitFor(() => expect(retryButton()).toHaveFocus());
+    const retry = retryButton()!;
+    const kept = () => {
+      expect(screen.getByText(MORE_FAILED)).toBeInTheDocument();
+      expect(retry).toHaveFocus();
+    };
+
+    await refetchInBackground(kept);
+
+    kept();
+  });
+
+  it('403 안내 상자와 그 초점이 배경 재조회에도 그대로다', async () => {
+    const { refetchInBackground } = await renderFailed(403);
+    await waitFor(() => expect(failureBox()).toHaveFocus());
+    const box = failureBox()!;
+    const kept = () => {
+      expect(box).toHaveFocus();
+      expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull();
+    };
+
+    await refetchInBackground(kept);
+
+    kept();
+  });
+
+  it('배경 재조회 뒤 「다시 시도」가 성공하면 안내가 사라지고 초점이 「더 보기」로 간다', async () => {
+    const { view, refetchInBackground } = await renderFailed(500);
+    await waitFor(() => expect(retryButton()).toHaveFocus());
+    await refetchInBackground(() => {});
+
+    await view.user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '더 보기' })).toHaveFocus());
+    expect(failureBox()).toBeNull();
+  });
+
+  it('종류 탭을 바꿨다 돌아오면 안내가 사라진다', async () => {
+    const { view, refetchInBackground } = await renderFailed(500);
+    await refetchInBackground(() => {});
+
+    await view.user.click(screen.getByRole('tab', { name: '동의어' }));
+    await waitFor(() => expect(failureBox()).toBeNull());
+    await view.user.click(screen.getByRole('tab', { name: '전체' }));
+
+    expect(await screen.findByRole('button', { name: '더 보기' })).toBeInTheDocument();
+    expect(failureBox()).toBeNull();
   });
 });
 

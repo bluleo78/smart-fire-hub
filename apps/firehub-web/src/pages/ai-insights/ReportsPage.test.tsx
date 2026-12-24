@@ -42,6 +42,45 @@ function limitedReports(failUntil40: number, build: (limit: number) => unknown[]
 }
 
 describe('리포트 「더 보기」 조회 실패 (WD-956)', () => {
+  it('403 이면 받은 행은 남고 권한 안내만 보이며 초점은 안내 상자가 받는다 (WD-1878)', async () => {
+    const { user } = renderAiInsight(<ReportsPage />, {
+      path: '/ai-insights/reports',
+      handlers: [
+        http.get(`${PROACTIVE}/reports`, ({ request }) => {
+          const limit = Number(new URL(request.url).searchParams.get('limit') ?? '20');
+          return limit === 40 ? HttpResponse.json({ status: 403 }, { status: 403 }) : HttpResponse.json(reportRows(limit));
+        }),
+      ],
+    });
+    await screen.findByRole('link', { name: '리포트 1' });
+
+    screen.getByRole('button', { name: '더 보기' }).focus();
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByText('리포트 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '리포트 20' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+    const box = document.querySelector('[data-load-failure]');
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(box).toHaveAttribute('tabindex', '-1');
+  });
+
+  it('「다시 시도」도 실패하면 안내를 다시 낭독하고 초점은 「다시 시도」에 남는다 (WD-1878)', async () => {
+    const reports = limitedReports(99);
+    const { user } = renderAiInsight(<ReportsPage />, { path: '/ai-insights/reports', handlers: [reports.handler] });
+    await screen.findByRole('link', { name: '리포트 1' });
+    await user.click(screen.getByRole('button', { name: '더 보기' }));
+    await waitFor(() => expect(screen.getByText(FAIL_MESSAGE)).not.toHaveAttribute('aria-hidden'));
+    const first = screen.getByText(FAIL_MESSAGE);
+
+    screen.getByRole('button', { name: '다시 시도' }).focus();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByText(FAIL_MESSAGE)).not.toBe(first));
+    expect(screen.getByRole('button', { name: '다시 시도' })).toHaveFocus();
+  });
+
   it('실패하면 보던 20건이 남고 실패가 알려지며 「다시 시도」로 이어 받는다', async () => {
     const reports = limitedReports(1);
     const { user } = renderAiInsight(<ReportsPage />, { path: '/ai-insights/reports', handlers: [reports.handler] });

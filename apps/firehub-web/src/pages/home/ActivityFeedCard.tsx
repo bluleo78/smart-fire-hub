@@ -20,7 +20,10 @@ import { Separator } from '../../components/ui/separator';
 import { Skeleton } from '../../components/ui/skeleton';
 import { DelayedStatus } from '../../components/ui/table-empty';
 import { activityItemKey, flattenActivityPages, hasActivityFeedDrift, useActivityFeed } from '../../hooks/queries/useDashboard';
+import { useNextPageFailure } from '../../hooks/useNextPageFailure';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
+import { useRemovedItemFocus } from '../../hooks/useRemovedItemFocus';
+import { LOAD_FAILURE_FOCUS_SELECTOR } from '../../lib/focus-lost';
 import { timeAgo } from '../../lib/formatters';
 import { cn } from '../../lib/utils';
 import type { ActivityItem } from '../../types/dashboard';
@@ -115,6 +118,9 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     data: activityFeedPages,
     isLoading: isActivityLoading,
     isError: isActivityError,
+    // 「더 보기」 실패 안내의 문구·재낭독에 쓴다 (WD-1878)
+    error: activityError,
+    errorUpdatedAt: activityErrorUpdatedAt,
     refetch: refetchActivity,
     fetchNextPage,
     hasNextPage,
@@ -172,6 +178,19 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     () => !!activityFeedPages && hasActivityFeedDrift(activityFeedPages.pages),
     [activityFeedPages],
   );
+  // 다음 쪽 실패 안내는 배경 재조회가 쿼리의 실패 표시를 지워도 다음 쪽이 붙거나 필터가 바뀔 때까지 남긴다.
+  // 남아 있는 동안에는 sentinel 도 두지 않아 저절로 다시 부르지 않는다 (WD-1878)
+  const nextPageFailure = useNextPageFailure({
+    isFetchNextPageError,
+    settled: !isActivityFetching && !isActivityPaused,
+    error: activityError,
+    errorUpdatedAt: activityErrorUpdatedAt,
+    pageCount: activityPageCount,
+    hasNextPage,
+    resetKey: filterKey,
+  });
+  const hasNextPageFailure = nextPageFailure !== null;
+
   // 0 = 아직 시도 안 함(페이지 수는 늘 1 이상)
   const driftRefetchedAtPagesRef = useRef(0);
   useEffect(() => {
@@ -258,7 +277,7 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     // placeholder 동안은 이전 조건의 hasNextPage 라 새 조건 page=1 을 잘못 부르게 된다 — 새 조건 page=0 이 온 뒤에만 관찰한다 (WD-1392)
     // 다음 쪽 조회가 실패한 동안에는 관찰하지 않는다 — sentinel 이 여전히 보여 안내 없이 재시도를 되풀이하지 않게,
     // 「다시 시도」 버튼으로만 이어 받는다 (WD-1392 리뷰 후속)
-    if (!sentinel || !root || !hasNextPage || isActivityFetching || feedStale || isFetchNextPageError) return;
+    if (!sentinel || !root || !hasNextPage || isActivityFetching || feedStale || hasNextPageFailure) return;
     const io = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
@@ -269,7 +288,18 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     );
     io.observe(sentinel);
     return () => io.disconnect();
-  }, [hasNextPage, isActivityFetching, feedStale, isFetchNextPageError, fetchNextPage, activityItems.length]);
+  }, [hasNextPage, isActivityFetching, feedStale, hasNextPageFailure, fetchNextPage, activityItems.length]);
+
+  // 초점을 가진 실패 안내가 사라지면(「다시 시도」 성공, 배경 재조회로 더 받을 쪽이 없어짐) 스크롤 상자가 받는다 —
+  // 행에는 초점 받을 요소가 없다. 사용자가 다른 곳으로 옮긴 초점은 훅이 빼앗지 않는다 (WD-1878)
+  const failureFocus = useRemovedItemFocus({
+    selector: LOAD_FAILURE_FOCUS_SELECTOR,
+    fallbackFocusRef: () => {
+      // 초점을 받는 동안만 tabindex 를 둔다 — 늘 -1 이면 브라우저가 스크롤 상자에 주는 Tab 초점이 없어진다
+      activityScrollRef.current?.setAttribute('tabindex', '-1');
+      return activityScrollRef.current;
+    },
+  });
 
   // 본문 분기 조건에 이름을 붙인다 — 동작은 그대로, 아래 삼항이 이름으로 읽히게 한다 (WD-1392)
   // 새 조건의 placeholder 가 0건인 상태: 응답 전에 「조건에 맞는 활동이 없습니다」를 잘못 알리지 않도록 Skeleton 으로 가린다.
@@ -368,6 +398,14 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
             // 새 조건을 불러오는 중에는 이전 행을 흐리게 두어 로딩임을 알린다 (WD-1392).
             // 행은 클릭·키보드로 동작하는 요소가 없어 pointer-events 를 막지 않는다 — 막으면 휠·터치 스크롤까지 멈춘다 (리뷰 후속)
             aria-busy={feedStale ? 'true' : undefined}
+            // 고대비 초점 복귀 지점 표지 — 이유는 index.css 참조(WD-949)
+            data-focus-return
+            onFocus={failureFocus.onFocus}
+            onBlur={(e) => {
+              failureFocus.onBlur(e);
+              // 창을 벗어날 때의 blur 는 activeElement 가 그대로다 — 돌아왔을 때 초점을 지키게 tabindex 를 남긴다
+              if (e.target === e.currentTarget && document.activeElement !== e.currentTarget) e.currentTarget.removeAttribute('tabindex');
+            }}
             /*
              * 높이를 뷰포트에 연동한다. `h-[32rem]`(512px)은 화면 크기와 무관한 고정값이라
              * 홈에서 main(457px 오버플로)·이 피드(604px)·다른 카드(191px)가 동시에 스크롤됐고,
@@ -376,6 +414,7 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
              */
             className={cn(
               'overflow-y-auto overscroll-contain max-h-[min(32rem,50dvh)] pr-2',
+              'rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
               feedStale && 'opacity-60',
             )}
           >
@@ -384,9 +423,15 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
             ))}
             {/* sentinel: 시야에 들어오면 IntersectionObserver가 fetchNextPage 호출 */}
             {hasNextPage && !feedStale && (
-              isFetchNextPageError ? (
+              nextPageFailure ? (
                 // 이어 받기 실패 — 이미 받은 행은 그대로 두고 안내와 「다시 시도」를 보인다. 이 동안은 sentinel 을 두지 않아 자동 재시도가 없다
-                <LoadMoreFailure pending={retryLocked} onRetry={() => void fetchNextPage()} />
+                <LoadMoreFailure
+                  error={nextPageFailure.error}
+                  noun="활동"
+                  announceKey={nextPageFailure.errorUpdatedAt}
+                  pending={retryLocked}
+                  onRetry={() => void fetchNextPage()}
+                />
               ) : (
                 <div
                   ref={activitySentinelRef}

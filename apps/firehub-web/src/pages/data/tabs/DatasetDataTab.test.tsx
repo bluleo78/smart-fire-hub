@@ -1185,6 +1185,68 @@ describe('데이터 탭 — 행 조회 실패 (WD-1908)', () => {
       gate.release();
     });
 
+    // 다시 해도 같은 실패라 「다시 시도」를 주지 않는다 — 문구 규칙은 공용 LoadMoreFailure 시험이 본다 (WD-1878)
+    it.each([
+      { status: 403, message: '데이터 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.' },
+      { status: 404, message: '데이터셋을 찾을 수 없습니다.' },
+    ])('$status 이면 「다시 시도」 없이 까닭만 보이고, 저절로 다시 부르지 않는다', async ({ status, message }) => {
+      const { data } = renderWithData((url) =>
+        url.searchParams.get('page') === '1' ? failure(status, '데이터셋을 찾을 수 없습니다.') : pageOf(0),
+      );
+
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+      expect(screen.queryByText(FAILURE_TEXT)).not.toBeInTheDocument();
+      expect(screen.getByText('데이터1')).toBeInTheDocument();
+      await expectNoRequest(() => nextCalls(data.calls).slice(1));
+      // 저절로 받다 난 실패라 초점은 옮기지 않는다
+      expect(document.body).toHaveFocus();
+    });
+
+    it('「다시 시도」도 500 이면 다시 낭독하고, 403 이면 초점이 안내 상자로, 안내가 사라지면 제목으로 간다', async () => {
+      let status = 500;
+      let hasMore = true;
+      const { user, queryClient } = renderWithData((url) => {
+        if (url.searchParams.get('page') === '1') return failure(status);
+        return hasMore ? pageOf(0) : page([ROWS[0]]);
+      });
+      await waitFor(() => expect(screen.getByText(FAILURE_TEXT)).not.toHaveAttribute('aria-hidden'));
+      const first = screen.getByText(FAILURE_TEXT);
+      const retry = screen.getByRole('button', { name: '다시 시도' });
+      act(() => retry.focus());
+
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(screen.getByText(FAILURE_TEXT)).not.toBe(first));
+      expect(retry).toHaveFocus();
+      await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled'));
+
+      status = 403;
+      await user.keyboard('{Enter}');
+      await screen.findByText('데이터 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.');
+      expect(retry).not.toBeInTheDocument();
+      expect(document.querySelector('[data-load-failure]')).toHaveFocus();
+
+      hasMore = false;
+      await refetchRows(queryClient);
+      await waitFor(() => expect(document.querySelector('[data-load-failure]')).toBeNull());
+      expect(heading()).toHaveFocus();
+    });
+
+    it('실패한 뒤 전체를 다시 읽어도 안내와 초점이 남고, 다음 쪽을 저절로 다시 부르지 않는다', async () => {
+      const { queryClient, data } = renderWithData((url) =>
+        url.searchParams.get('page') === '1' ? failure(500) : pageOf(0),
+      );
+      await screen.findByText(FAILURE_TEXT);
+      const retry = screen.getByRole('button', { name: '다시 시도' });
+      act(() => retry.focus());
+
+      await refetchRows(queryClient);
+      await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled'));
+
+      expect(retry).toHaveFocus();
+      await expectNoRequest(() => nextCalls(data.calls).slice(1));
+    });
+
     it('전체 다시 읽기가 실패한 뒤 다음 쪽을 부르는 동안에는 실패 안내 대신 불러오는 중을 보인다', async () => {
       const gate = createGate();
       let firstPageCalls = 0;

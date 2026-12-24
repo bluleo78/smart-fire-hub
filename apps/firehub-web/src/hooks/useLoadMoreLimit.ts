@@ -13,6 +13,8 @@ export interface SettleStatus {
   isSuccess: boolean;
   isPlaceholderData?: boolean;
   refetchPending: boolean;
+  /** 조회 오류 — 실패 안내가 문구를 고를 수 있게 기억한다(되돌리면 조회의 오류는 사라진다) (WD-1878) */
+  error: unknown;
 }
 
 /**
@@ -20,7 +22,7 @@ export interface SettleStatus {
  *
  * limit 이 키에 들어가는 조회는 「더 보기」가 실패하면 새 키에 데이터가 없어 보던 목록이 통째로 사라지고
  * 오류 안내만 남는다. 그래서 실패하면 limit 을 마지막으로 성공한 값으로 되돌려(캐시된 보던 목록을 다시 보이게) 하고,
- * failed 로 실패를 알려 화면이 안내와 「다시 시도」를 그리게 한다.
+ * failure 로 실패(오류·이어진 횟수)를 알려 화면이 안내와 「다시 시도」를 그리게 한다.
  * - settle: 화면이 조회 상태를 렌더 중에 넘긴다. 성공이면 지금 limit 을 마지막 성공 값으로 기록한다.
  * - failed: 새 limit 의 조회가 성공할 때 settle 이 지운다. 되돌린 limit 의 성공·폴링은 지우지 않는다.
  */
@@ -28,7 +30,9 @@ export function useLoadMoreLimit({ initial = 20, step = 20 }: UseLoadMoreLimitOp
   const [limit, setLimit] = useState(initial);
   // 마지막으로 조회에 성공한 limit — 실패 시 되돌릴 곳. 렌더에서도 읽으므로 ref 가 아닌 state.
   const [lastSuccessLimit, setLastSuccessLimit] = useState(initial);
-  const [failed, setFailed] = useState(false);
+  // 되돌리면 조회의 오류가 사라지므로 오류와 이어진 실패 횟수(재낭독용)를 여기 남긴다 (WD-1878)
+  const [failure, setFailure] = useState<{ error: unknown; count: number } | null>(null);
+  const failed = failure !== null;
 
   /**
    * 「더 보기」·「다시 시도」 공용 — limit 만 한 단계 늘린다. failed 는 지우지 않는다.
@@ -48,7 +52,7 @@ export function useLoadMoreLimit({ initial = 20, step = 20 }: UseLoadMoreLimitOp
   const reset = useCallback(() => {
     setLimit(initial);
     setLastSuccessLimit(initial);
-    setFailed(false);
+    setFailure(null);
   }, [initial]);
 
   /** 재시도 조회 중 여부 — 실패 상태에서 limit 이 마지막 성공값보다 크면 재시도 조회가 진행 중이다. */
@@ -63,21 +67,21 @@ export function useLoadMoreLimit({ initial = 20, step = 20 }: UseLoadMoreLimitOp
    * 확정 전에 다시 누르면 다음 실패가 보던 행보다 더 앞(마지막 성공)으로 접히므로 화면은 이 값으로 버튼을 잠근다 (WD-1037 리뷰).
    * refetchPending(필수 — isFetching || isPaused)을 넘겨야 한다. 빠뜨리면 재조회 실패가 묻히므로 타입으로 강제한다 (WD-1037). 낡은 캐시로 먼저 보인 새 limit 을 재조회가 끝난 뒤에야 성공으로 센다 — 재조회 실패가 묻히지 않게 (WD-1019).
    */
-  const settle = ({ isError, isSuccess, isPlaceholderData = false, refetchPending }: SettleStatus): boolean => {
+  const settle = ({ isError, isSuccess, isPlaceholderData = false, refetchPending, error }: SettleStatus): boolean => {
     if (isSuccess && !isPlaceholderData && !refetchPending) {
       if (lastSuccessLimit !== limit) {
         setLastSuccessLimit(limit);
         // 새 limit 의 성공일 때만 실패를 지운다 — 같은 값이면 React 가 건너뛴다.
-        setFailed(false);
+        setFailure(null);
       }
     } else if (isError && !refetchPending && limit > lastSuccessLimit) {
       // 재조회 중(refetchPending)의 isError 는 지난 실패가 남은 것이다 — 데이터가 있는 오류 캐시를 다시 열면 첫 렌더가
       // isError·isFetching 을 함께 내므로, 여기서 되돌리면 「다시 시도」 요청이 나가기도 전에 접힌다 (WD-1019 리뷰)
       setLimit(lastSuccessLimit);
-      setFailed(true);
+      setFailure({ error, count: (failure?.count ?? 0) + 1 });
     }
     return refetchPending && limit > lastSuccessLimit;
   };
 
-  return { limit, loadMore, reset, pending, failed, settle };
+  return { limit, loadMore, reset, pending, failed, failure, settle };
 }

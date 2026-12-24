@@ -465,7 +465,8 @@ test.describe('AI 인사이트 알림 패널', () => {
       authenticatedPage: page,
     }) => {
       const all = Array.from({ length: 80 }, (_, i) => ({ ...messages[1], id: i + 1, title: `알림 ${i + 1}번` }));
-      // 전역 조회 설정이 400 도 한 번 자동 재시도하므로(lib/query-retry.ts) 두 번 실패시켜야 실패 상태가 된다
+      // 전역 조회 설정이 한 번 자동 재시도하므로(lib/query-retry.ts) 두 번 실패시켜야 실패 상태가 된다.
+      // 「다시 시도」는 다시 하면 나아질 수 있는 오류(5xx 등)에만 있다 (WD-1878)
       let failuresLeft = 2;
       // 서버처럼 limit 만큼만 돌려주되, 다음 쪽(limit 100)의 처음 조회만 실패시킨다
       await page.route(
@@ -474,7 +475,7 @@ test.describe('AI 인사이트 알림 패널', () => {
           const limit = Number(new URL(route.request().url()).searchParams.get('limit'));
           if (limit === 100 && failuresLeft > 0) {
             failuresLeft -= 1;
-            return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message: '잘못된 요청' }) });
+            return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: '조회 실패' }) });
           }
           return route.fulfill({ contentType: 'application/json', body: JSON.stringify(all.slice(0, limit)) });
         },

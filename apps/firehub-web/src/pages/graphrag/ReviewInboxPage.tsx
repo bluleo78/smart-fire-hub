@@ -29,12 +29,14 @@ import {
   useApproveReviewItem, useRejectReviewItem, useReviewItemEvidence, useReviewItemsPending,
 } from '@/hooks/queries/useReviewItems';
 import { TABLE_FOCUS_RETURN_CLASS, useListRetryFocus } from '@/hooks/useListRetryFocus';
+import { useNextPageFailure } from '@/hooks/useNextPageFailure';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
 import { useTabReselect } from '@/hooks/useTabReselect';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { useWindowedRows } from '@/hooks/useWindowedRows';
 import { handleApiError, isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
-import { isFocusLost } from '@/lib/focus-lost';
+import { isFocusLost, LOAD_FAILURE_FOCUS_SELECTOR } from '@/lib/focus-lost';
 import { validatePropertyCorrection } from '@/lib/property-correction';
 import { hasVisibleText, stripEdgeSpace } from '@/lib/text-rules';
 import { eulReul, euroRo, waGwa } from '@/lib/utils';
@@ -320,6 +322,29 @@ export default function ReviewInboxPage() {
       ? { pageCount: data.pages.length, dataUpdatedAt, resetKey: reviewItemsPendingKey(filter).join('/'), isFetchNextPageError }
       : undefined,
   });
+  // 「더 보기」 실패 안내는 배경 재조회가 쿼리의 실패 표시를 지워도 다음 쪽이 붙거나 탭이 바뀔 때까지 남긴다 (WD-1878)
+  const loadMoreFailure = useNextPageFailure({
+    isFetchNextPageError, settled: !isFetching && !isPaused, error, errorUpdatedAt,
+    pageCount: data?.pages.length ?? 0, hasNextPage, resetKey: filterTab,
+  });
+  // 초점을 가진 「더 보기」·「다시 시도」·안내 상자가 사라지면(실패·성공·배경 재조회) 그 자리에 새로 온 버튼이나 안내가 받고,
+  // 자리째 없어지면(마지막 쪽) 첫 새 행의 첫 조작 요소가 받는다. 그 행이 없거나 창 렌더링으로 그려지지 않았으면 표(복귀 지점, #337)다.
+  // 사용자가 다른 곳으로 옮긴 초점은 훅이 빼앗지 않는다 (WD-1878)
+  const seenIdsRef = useRef<ReadonlySet<number>>(new Set());
+  const loadMoreFocus = useRemovedItemFocus({
+    selector: `button, ${LOAD_FAILURE_FOCUS_SELECTOR}`,
+    fallbackFocusRef: () => {
+      const firstNew = pending?.find((r) => !seenIdsRef.current.has(r.id));
+      return retryTableProps.ref.current?.querySelector<HTMLElement>(
+        `[data-review-id="${firstNew?.id}"] :is(input, button:not(:disabled))`,
+      ) ?? retryTableProps.ref.current;
+    },
+  });
+  /** 「더 보기」·「다시 시도」 공용 — 지금 보이는 행을 적어 두고(첫 새 행을 가리려고) 다음 쪽을 받는다 */
+  const loadNextPage = () => {
+    seenIdsRef.current = new Set(pending?.map((r) => r.id));
+    void fetchNextPage();
+  };
   const approve = useApproveReviewItem();
   const reject = useRejectReviewItem();
   const queryClient = useQueryClient();
@@ -658,18 +683,30 @@ export default function ReviewInboxPage() {
             정확히 50건으로 끝나면 "더 보기"가 한 번 더 보이고 빈 응답으로 사라진다(더 보기 UX 표준 트레이드오프). */}
         {/* 「더 보기」 조회가 실패해도 이미 받은 행은 남는다(WD-956) — 실패를 알리고 「다시 시도」로 이어 받게 한다.
             여기서는 클릭해도 블록이 남아(성공해야 사라짐) 겹침 요청이 생길 수 있어 pending 으로 잠근다(초점 유지). */}
-        {hasNextPage && (isFetchNextPageError ? (
-          <LoadMoreFailure pending={isFetchingNextPage} onRetry={() => fetchNextPage()} />
-        ) : (
-          <button
-            type="button"
-            onClick={() => fetchNextPage()}
-            disabled={isFetchingNextPage}
-            className="mx-auto block rounded-md border px-4 py-2 text-sm hover:bg-accent"
-          >
-            {isFetchingNextPage ? '불러오는 중…' : '더 보기'}
-          </button>
-        ))}
+        {hasNextPage && (
+          <div {...loadMoreFocus}>
+            {loadMoreFailure ? (
+              <LoadMoreFailure
+                error={loadMoreFailure.error}
+                noun="AI 검수 항목"
+                announceKey={loadMoreFailure.errorUpdatedAt}
+                pending={isFetchingNextPage}
+                onRetry={loadNextPage}
+              />
+            ) : (
+              // 받는 동안 disabled 로 잠그면 초점이 body 로 떨어져 PendingButton(aria-disabled)을 쓴다 (WD-1878).
+              // ghost 에 덧씌운 클래스는 예전 버튼의 테두리·크기·글자 모양을 그대로 두려는 것.
+              <PendingButton
+                pending={isFetchingNextPage}
+                variant="ghost"
+                className="mx-auto flex h-auto w-fit rounded-md border px-4 py-2 font-normal hover:bg-accent dark:hover:bg-accent"
+                onClick={loadNextPage}
+              >
+                {isFetchingNextPage ? '불러오는 중…' : '더 보기'}
+              </PendingButton>
+            )}
+          </div>
+        )}
         </TabsControlsContent>
       </Tabs>
 
@@ -818,7 +855,7 @@ const ReviewRow = memo(function ReviewRow(props: {
 
   return (
     // 항목(본 행 + 근거 행)을 한 tbody 로 묶어 두 행을 한 단위로 잰다(WD-1688)
-    <tbody data-index={windowIndex} ref={measureRow}>
+    <tbody data-index={windowIndex} data-review-id={row.id} ref={measureRow}>
       <TableRow>
         <TableCell>
           <Badge variant="secondary">{isSynonym ? '동의어' : isProperty ? '속성' : isEntity ? '엔티티' : isRelation ? '관계' : row.itemType}</Badge>

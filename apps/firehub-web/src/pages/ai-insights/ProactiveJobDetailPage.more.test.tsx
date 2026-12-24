@@ -1842,6 +1842,53 @@ async function gotoJob(id: number) {
 
 const rowLinks = () => screen.queryAllByRole('link', { name: /\(.*\)$/ });
 
+describe('실행 이력 「더 보기」 — 조회 실패 (WD-1878)', () => {
+  /** limit=40 만 status 로 실패하는 작업 1 의 실행 이력을 열고 첫 20건을 기다린다 */
+  async function renderExecutions(status: number) {
+    const view = renderAiInsight(<ProactiveJobDetailPage />, {
+      path: '/ai-insights/jobs/1?tab=executions',
+      route: ROUTE,
+      handlers: [
+        http.get(`${PROACTIVE}/jobs/1/executions`, ({ request }) => {
+          const limit = Number(new URL(request.url).searchParams.get('limit') ?? '20');
+          return limit === 40 ? HttpResponse.json({ status }, { status }) : HttpResponse.json(executionRows(limit));
+        }),
+        ...jobDetailHandlers(1),
+      ],
+    });
+    await waitFor(() => expect(rowLinks()).toHaveLength(20));
+    return view;
+  }
+
+  it('403 이면 받은 행은 남고 권한 안내만 보이며 초점은 안내 상자가 받는다', async () => {
+    const { user } = await renderExecutions(403);
+
+    screen.getByRole('button', { name: '더 보기' }).focus();
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByText('실행 이력 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.')).toBeInTheDocument();
+    expect(rowLinks()).toHaveLength(20);
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+    const box = document.querySelector('[data-load-failure]');
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(box).toHaveAttribute('tabindex', '-1');
+  });
+
+  it('「다시 시도」도 실패하면 안내를 다시 낭독하고 초점은 「다시 시도」에 남는다', async () => {
+    const { user } = await renderExecutions(500);
+    await user.click(screen.getByRole('button', { name: '더 보기' }));
+    await waitFor(() => expect(screen.getByText(FAIL_MESSAGE)).not.toHaveAttribute('aria-hidden'));
+    const first = screen.getByText(FAIL_MESSAGE);
+
+    screen.getByRole('button', { name: '다시 시도' }).focus();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByText(FAIL_MESSAGE)).not.toBe(first));
+    expect(screen.getByRole('button', { name: '다시 시도' })).toHaveFocus();
+  });
+});
+
 describe('실행 이력 「더 보기」 — 작업 바꾸기', () => {
   it('작업을 바꾸면 이전 작업의 실행 이력 실패 안내가 남지 않는다 (WD-956 리뷰 후속)', async () => {
     const calls: number[] = [];

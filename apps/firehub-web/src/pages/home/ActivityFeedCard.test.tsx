@@ -8,7 +8,7 @@
  * 브라우저가 필요 없는 검증을 아래 두 describe 로 옮겼다. 무한 스크롤의 IntersectionObserver 는 가짜로 대신하고(시야 안 여부를 시험이 정한다),
  * 렌더 횟수는 행이 렌더 때마다 부르는 timeAgo 호출 수로 센다. 휠·스크롤 위치·오프라인·렌더 직후 한 틱의 화면은 E2E 에 남았다.
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -852,5 +852,193 @@ describe('ActivityFeedCard — 필터 전환 중 이전 행 유지·렌더 횟�
     await act(async () => {
       await refetching;
     });
+  });
+});
+
+/**
+ * 「더 보기」 실패 안내 — 403 권한 안내·재낭독·초점 (WD-1878).
+ * 문구·버튼·초점 규칙은 공용 LoadMoreFailure 가 정하고, 여기서는 이 카드의 배선(오류·재낭독 키·sentinel 중지)을 본다.
+ */
+describe('ActivityFeedCard 다음 쪽 실패 안내 (WD-1878)', () => {
+  useFakeSentinel();
+
+  const MORE_FAILED = '다음 목록을 불러오지 못했습니다. 다시 시도하세요.';
+  const MORE_FORBIDDEN = '활동 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.';
+
+  /** page=0 은 20건, page=1 은 status() 가 정한 상태 코드로 실패하는 카드를 올리고, sentinel 을 보여 page=1 을 부른다 */
+  async function renderFailingFeed(status: () => number) {
+    const requests: number[] = [];
+    let hasMore = true;
+    const handler = http.get(API + '/dashboard/activity', ({ request }) => {
+      const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
+      requests.push(page);
+      return page === 0
+        ? HttpResponse.json(createActivityFeedResponse(items(1, 20), { totalCount: hasMore ? 40 : 20, hasMore }))
+        : errorResponse(status(), '조회 실패');
+    });
+    const view = renderScreen(<ActivityFeedCard canReadPipeline canWritePipeline pipelineTotal={5} />, { handlers: [handler] });
+    await screen.findByText('활동 1');
+    setSentinelVisible(true);
+    const moreCalls = () => requests.filter((page) => page === 1);
+    /** 더 받을 쪽이 없어진 것으로 만든다 */
+    const endFeed = () => { hasMore = false; };
+    return { view, moreCalls, endFeed };
+  }
+
+  /** page=1 이 처음에는 500, 다시 시도에는 release 뒤 성공하는 카드 — 「다시 시도」가 보이는 상태로 돌려준다 */
+  async function renderRetryableFeed() {
+    const gate = createGate();
+    let calls = 0;
+    const handler = http.get(API + '/dashboard/activity', async ({ request }) => {
+      const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
+      if (page === 0) return HttpResponse.json(createActivityFeedResponse(items(1, 20), { totalCount: 40, hasMore: true }));
+      calls += 1;
+      if (calls === 1) return errorResponse(500, '조회 실패');
+      await gate.promise;
+      return HttpResponse.json(createActivityFeedResponse(items(21, 40), { totalCount: 40, hasMore: false }));
+    });
+    const view = renderScreen(<ActivityFeedCard canReadPipeline canWritePipeline pipelineTotal={5} />, { handlers: [handler] });
+    await screen.findByText('활동 1');
+    setSentinelVisible(true);
+    const retry = await screen.findByRole('button', { name: '다시 시도' });
+    return { view, retry, release: gate.release };
+  }
+
+  it('「다시 시도」를 키보드로 눌러 성공하면 초점이 목록 상자로 가고, 벗어나면 tabindex 를 거둔다', async () => {
+    const { view, retry, release } = await renderRetryableFeed();
+    retry.focus();
+    await view.user.keyboard('{Enter}');
+    release();
+
+    const box = screen.getByTestId('activity-feed-scroll');
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(screen.getByText('활동 40')).toBeInTheDocument();
+    // 평소의 Tab 순서는 바꾸지 않는다
+    act(() => box.blur());
+    expect(box).not.toHaveAttribute('tabindex');
+  });
+
+  it('받는 동안 다른 곳으로 옮긴 초점은 성공해도 빼앗지 않는다', async () => {
+    const { view, retry, release } = await renderRetryableFeed();
+    retry.focus();
+    await view.user.keyboard('{Enter}');
+    const other = screen.getByRole('button', { name: '데이터셋' });
+    act(() => other.focus());
+    release();
+
+    expect(await screen.findByText('활동 40')).toBeInTheDocument();
+    expect(other).toHaveFocus();
+  });
+
+  /** 배경 재조회(폴링·알림 무효화와 같다)를 일으키고 끝까지 기다린다 */
+  const refetchInBackground = (queryClient: ReturnType<typeof renderScreen>['queryClient']) =>
+    act(() => queryClient.invalidateQueries({ queryKey: ['dashboard', 'activity'] }));
+  const failureBox = () => document.querySelector<HTMLElement>('[data-load-failure]');
+
+  it.each([
+    [500, () => screen.getByRole('button', { name: '다시 시도' })],
+    [403, () => failureBox()!],
+  ])('%i 안내와 그 초점은 배경 재조회에도 그대로이고, 다음 쪽을 저절로 부르지 않는다', async (status, target) => {
+    const { view, moreCalls } = await renderFailingFeed(() => status);
+    await waitFor(() => expect(failureBox()).not.toBeNull());
+    const focused = target();
+    act(() => focused.focus());
+
+    await refetchInBackground(view.queryClient);
+
+    expect(focused).toHaveFocus();
+    // 재조회는 받아 둔 첫 쪽만 다시 받는다 — sentinel 이 시야에 있어도 page=1 은 늘지 않는다
+    await expectNoRequest(moreCalls, 300, { from: 1 });
+    expect(focused).toHaveFocus();
+  });
+
+  it.each([500, 403])('%i 안내에 초점이 있는데 배경 재조회로 더 받을 쪽이 없어지면 초점이 목록 상자로 간다', async (status) => {
+    const { view, endFeed } = await renderFailingFeed(() => status);
+    await waitFor(() => expect(failureBox()).not.toBeNull());
+    act(() => (failureBox()!.querySelector('button') ?? failureBox()!).focus());
+    endFeed();
+
+    await refetchInBackground(view.queryClient);
+
+    await waitFor(() => expect(failureBox()).toBeNull());
+    expect(screen.getByTestId('activity-feed-scroll')).toHaveFocus();
+  });
+
+  it('배경 재조회 뒤 「다시 시도」가 성공하면 안내가 사라지고 초점이 목록 상자로 간다', async () => {
+    const { view, retry, release } = await renderRetryableFeed();
+    act(() => retry.focus());
+    await refetchInBackground(view.queryClient);
+    expect(retry).toHaveFocus();
+
+    await view.user.keyboard('{Enter}');
+    release();
+
+    await waitFor(() => expect(screen.getByTestId('activity-feed-scroll')).toHaveFocus());
+    expect(failureBox()).toBeNull();
+  });
+
+  it('필터를 바꿨다 돌아오면 안내가 사라진다', async () => {
+    const { view } = await renderFailingFeed(() => 500);
+    await waitFor(() => expect(failureBox()).not.toBeNull());
+    await refetchInBackground(view.queryClient);
+    setSentinelVisible(false);
+
+    await view.user.click(screen.getByRole('button', { name: '데이터셋' }));
+    await waitFor(() => expect(failureBox()).toBeNull());
+    await view.user.click(screen.getByRole('button', { name: '전체' }));
+
+    expect(await screen.findByTestId('activity-feed-sentinel')).toBeInTheDocument();
+    expect(failureBox()).toBeNull();
+  });
+
+  it('창을 벗어나 생긴 blur 에는 목록 상자의 tabindex 를 남기고, 초점이 떠나면 거둔다', async () => {
+    const { view, retry, release } = await renderRetryableFeed();
+    act(() => retry.focus());
+    await view.user.keyboard('{Enter}');
+    release();
+    const box = screen.getByTestId('activity-feed-scroll');
+    await waitFor(() => expect(box).toHaveFocus());
+
+    // 창을 벗어날 때의 blur 는 activeElement 가 그대로다
+    fireEvent.focusOut(box);
+    expect(box).toHaveAttribute('tabindex', '-1');
+
+    act(() => box.blur());
+    expect(box).not.toHaveAttribute('tabindex');
+  });
+
+  it('403 이면 받은 행을 남긴 채 권한 안내만 보이고, sentinel 이 보여도 다시 부르지 않으며 초점을 옮기지 않는다', async () => {
+    const { moreCalls } = await renderFailingFeed(() => 403);
+
+    expect(await screen.findByText(MORE_FORBIDDEN)).toBeInTheDocument();
+    expect(screen.getByText('활동 20')).toBeInTheDocument();
+    expect(screen.queryByText(MORE_FAILED)).toBeNull();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+    const settled = moreCalls().length;
+    expect(settled).toBe(1);
+    await expectNoRequest(moreCalls, 300, { from: settled });
+    expect(document.body).toHaveFocus();
+  });
+
+  it('「다시 시도」도 500 이면 안내를 새 노드로 다시 낭독하고, 403 이면 버튼이 사라지며 초점이 안내 상자로 간다', async () => {
+    let status = 500;
+    const { view } = await renderFailingFeed(() => status);
+    await waitFor(() => expect(screen.getByText(MORE_FAILED)).not.toHaveAttribute('aria-hidden'));
+    const first = screen.getByText(MORE_FAILED);
+    const retry = screen.getByRole('button', { name: '다시 시도' });
+    retry.focus();
+
+    await view.user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByText(MORE_FAILED)).not.toBe(first));
+    expect(retry).toHaveFocus();
+    await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled'));
+
+    status = 403;
+    await view.user.keyboard('{Enter}');
+
+    expect(await screen.findByText(MORE_FORBIDDEN)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+    await waitFor(() => expect(document.querySelector('[data-load-failure]')).toHaveFocus());
   });
 });

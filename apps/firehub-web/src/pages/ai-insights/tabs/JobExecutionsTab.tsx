@@ -50,7 +50,7 @@ const findExecutionRowLink = (tbody: HTMLElement, id: number) =>
 
 export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabProps) {
   const navigate = useNavigate();
-  const { limit, loadMore, pending, failed, settle } = useLoadMoreLimit();
+  const { limit, loadMore, pending, failed, failure, settle } = useLoadMoreLimit();
 
   // RUNNING 상태 실행이 있으면 5초 폴링, 아니면 비활성화 — state 없이 직접 유도
   const {
@@ -83,7 +83,7 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
   // 「더 보기」 조회가 실패하면 렌더 중에 limit 을 마지막 성공 값으로 되돌려 보던 목록을 남긴다(WD-956) — 오류 렌더가 그려지지 않는다.
   // 돌려주는 값은 「새 limit 이 확정되기 전 재조회 중」 여부다 — 버튼 잠금·오프라인 안내가 이 값을 본다(WD-1038, 리포트 목록과 같은 settle 규칙).
   // settle 은 렌더 중 상태를 갱신하므로 매 렌더 부른다 — 아래 잠금의 `||` 안에 넣어 건너뛰지 않게 따로 받는다.
-  const settleLocked = settle({ isError, isSuccess, isPlaceholderData, refetchPending });
+  const settleLocked = settle({ isError, isSuccess, isPlaceholderData, refetchPending, error });
 
   // 「더 보기」·「다시 시도」 응답 뒤 알림·초점 옮기기와 그 응답의 끝 판정은 공용 훅이 맡는다(WD-1032).
   // 「더 보기」 응답 기다림 — 자리표시 데이터로 기다리거나, 낡은 캐시로 먼저 보인 새 limit 의 재조회가 확정되지 않음(settle).
@@ -197,8 +197,8 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
       </div>
 
       <div ref={bottomRef}>
-        {failed ? (
-          <LoadMoreFailure onRetry={handleLoadMore} pending={pending} />
+        {failure ? (
+          <LoadMoreFailure error={failure.error} noun="실행 이력" announceKey={failure.count} onRetry={handleLoadMore} pending={pending} />
         ) : (
           // 응답 대기 중(isPlaceholderData)에도 버튼을 남기고 pending 으로만 잠근다 — 사라지면 키보드 초점이 body 로 떨어진다(WD-965).
           // 낡은 캐시로 먼저 보인 새 limit 은 행이 limit 보다 적어도 재조회가 확정될 때까지 잠긴 채 남긴다 — 사라지면 초점이 body 로 빠진다(WD-1038).
