@@ -84,12 +84,13 @@ interface Label {
 /**
  * 고른 이름 하나 — 그릴 때마다 요소의 지금 자리에서 상자를 다시 놓는 데 필요한 값.
  * 기준점은 이름이 붙은 쪽의 노드 가장자리다. 노드 가운데를 기준으로 삼으면 확대하는 동안 커진 노드가 이름을 덮는다.
+ * 가장자리까지의 거리는 담아 두지 않고 그릴 때 잰다 — 펼친 상자는 안의 노드를 끄는 동안 크기가 바뀐다.
  */
 interface Placed {
   ele: GraphElement;
   font: Font;
-  /** 기준점: 요소 가운데 + edge(모델 좌표) × 배율 */
-  edge: { x: number; y: number };
+  /** 이름이 붙은 쪽(-1 왼쪽·위, 1 오른쪽·아래, 0 가운데). 기준점: 요소 가운데 + side × 지금 노드 높이의 절반 */
+  side: { x: -1 | 0 | 1; y: -1 | 0 | 1 };
   /** 기준점에서 상자 왼쪽 위까지(화면 px) */
   offset: { x: number; y: number };
   name: NameOverlayState['names'][number];
@@ -330,7 +331,7 @@ export function createNameOverlay(
       return {
         ele,
         font: label.font,
-        edge: { x: (horizontal * half) / zoom, y: (vertical * half) / zoom },
+        side: { x: horizontal, y: vertical },
         offset: { x: box.x1 - center.x - horizontal * half, y: box.y1 - center.y - vertical * half },
         name: {
           id,
@@ -374,13 +375,14 @@ export function createNameOverlay(
     ctx.textBaseline = 'middle';
     // 앞선 이름일수록 나중에 그린다 — 확대·축소 도중 잠깐 겹쳐도 가리킨 이름이 맨 위에 온다
     for (let i = placed.length - 1; i >= 0; i -= 1) {
-      const { ele, font, edge, offset, name } = placed[i];
+      const { ele, font, side, offset, name } = placed[i];
       const center = ele.isEdge() ? edgeCenter(ele) : ele.position();
+      const half = ele.isEdge() ? 0 : ele.outerHeight() / 2;
       const { box } = name;
       const width = box.x2 - box.x1;
       const height = box.y2 - box.y1;
-      box.x1 = (center.x + edge.x) * zoom + pan.x + offset.x;
-      box.y1 = (center.y + edge.y) * zoom + pan.y + offset.y;
+      box.x1 = (center.x + side.x * half) * zoom + pan.x + offset.x;
+      box.y1 = (center.y + side.y * half) * zoom + pan.y + offset.y;
       box.x2 = box.x1 + width;
       box.y2 = box.y1 + height;
       if (box.x2 < 0 || box.y2 < 0 || box.x1 > viewWidth || box.y1 > viewHeight) continue;

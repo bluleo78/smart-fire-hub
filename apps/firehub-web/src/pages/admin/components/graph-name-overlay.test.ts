@@ -434,6 +434,25 @@ describe('createNameOverlay (WD-1826)', () => {
     expect(nameOf('bundle')!.box.y1).toBeGreaterThan(cy.getElementById('bundle').renderedPosition().y);
   });
 
+  it('펼친 상자 안의 노드를 끌어 상자가 커지는 동안에도 제목이 상자 위 가장자리에 붙어 있다', () => {
+    setup([
+      node('box', '펼친 묶음', 0, 0),
+      { ...node('a', '하나', 400, 400), data: { id: 'a', label: '하나', parent: 'box' } },
+      { ...node('b', '둘', 700, 400), data: { id: 'b', label: '둘', parent: 'box' } },
+    ]);
+    const box = cy.getElementById('box');
+    /** 제목 아래 변에서 상자 위 변까지 */
+    const gap = () => box.renderedPosition().y - box.renderedOuterHeight() / 2 - nameOf('box')!.box.y2;
+    const before = gap();
+    const height = box.outerHeight();
+    const computes = state().computes;
+    cy.getElementById('a').position({ x: 400, y: 700 });
+    cy.emit('render');
+    expect(box.outerHeight()).toBeGreaterThan(height + 200); // 전제 — 상자가 실제로 커졌다
+    expect(state().computes).toBe(computes); // 다시 고르기 전, 옮겨 그리기만 한 상태다
+    expect(gap()).toBeCloseTo(before);
+  });
+
   it('이름끼리 겹치지 않는다', () => {
     setup(Array.from({ length: 60 }, (_, i) => node(`n${i}`, `노드 이름 ${i}`, (i % 10) * 60, Math.floor(i / 10) * 50)));
     const { names } = state();

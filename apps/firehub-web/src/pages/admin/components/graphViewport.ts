@@ -72,8 +72,9 @@ function fitViewport(
   const width = cy.width();
   const height = cy.height() - covered;
   // 시트가 떠 있어 남은 높이가 낮으면 여백이 대부분을 차지해 그래프가 점처럼 작아진다 — 높이의 1/4 을 넘지 않게 한다.
-  const pad = covered === 0 ? padding : Math.min(padding, height / 4);
-  const fitted = Math.min((width - 2 * pad) / box.w, (height - 2 * pad) / box.h);
+  // 가로는 줄이지 않는다 — 이름 층의 이름은 축소해도 폭이 그대로라, 여백이 좁으면 양 끝 노드의 이름이 잘린다(WD-1826).
+  const padY = covered === 0 ? padding : Math.min(padding, height / 4);
+  const fitted = Math.min((width - 2 * padding) / box.w, (height - 2 * padY) / box.h);
   const zoom = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), fitted));
   return { zoom, pan: centeredPan(cy, box, zoom, covered) };
 }
