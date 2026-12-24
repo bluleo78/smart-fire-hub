@@ -279,6 +279,38 @@ describe('graphrag_structured_query — 동적 스키마 검증', () => {
     expect(structuredQueryMock).toHaveBeenCalledTimes(1);
   });
 
+  // WD-1863: 값은 속성에 정한 단위 기준이라, 단위를 함께 주지 않으면 3500(만원)을 「3,500원」으로 답할 수 있다.
+  describe('숫자 속성의 단위(units, WD-1863)', () => {
+    const withProperties = (properties: unknown[]) => baseClient({
+      getOntologyById: vi.fn().mockResolvedValue({
+        ...ontologyWire, entities: [{ ...ontologyWire.entities[0], properties }, ontologyWire.entities[1]],
+      }),
+    });
+    const query = (client: ReturnType<typeof baseClient>) =>
+      findTool(client, 'graphrag_structured_query').handler({ ontologyId: 1, entityType: 'Incident', filters: [] });
+
+    it('조회한 타입의 숫자 속성 단위만 싣는다 — 단위가 없는 속성과 숫자가 아닌 속성은 뺀다', async () => {
+      const entities = [{ key: '1:창고 화재', type: 'Incident', name: '창고 화재', properties: { 피해액: 3500 } }];
+      structuredQueryMock.mockResolvedValueOnce({ entities, sourceChunkIds: [1], truncated: false });
+      const out = await query(withProperties([
+        { name: '피해액', description: '', dataType: 'number', unit: '만원' },
+        { name: '사상자', description: '', dataType: 'number', unit: '명' },
+        { name: '출동 횟수', description: '', dataType: 'number', unit: null },
+        { name: '발생일', description: '', dataType: 'date', unit: 'YYYY' },
+      ]));
+      expect(out).toEqual({ entities, sourceChunkIds: [1], truncated: false, units: { 피해액: '만원', 사상자: '명' } });
+    });
+
+    it('단위가 정해진 숫자 속성이 없으면 units 를 싣지 않는다', async () => {
+      const out = await query(withProperties([{ name: '출동 횟수', description: '', dataType: 'number', unit: null }]));
+      expect(out).not.toHaveProperty('units');
+    });
+
+    it('도구 설명은 units 의 단위를 붙여 답하라고 한다', () => {
+      expect(findTool(baseClient(), 'graphrag_structured_query').description).toContain('units 에 적힌 단위 기준이다 — 답할 때 그 단위를 붙여라');
+    });
+  });
+
   // #427: 빈 결과가 "데이터 없음"인지 "정규화 실패로 검수 대기 중"인지 구분 안 되는 결함.
   // property_normalization pending 항목이 요청된 entityType+property 와 일치하면
   // 빈 entities 와 함께 pendingReview 신호를 실어야 LLM 이 오답("없음")을 내지 않는다.
