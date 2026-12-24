@@ -157,8 +157,8 @@ describe('useConflictReload', () => {
     await firstLatest;
   });
 
-  it('언마운트 뒤 실패는 던지지 않고 undefined (WD-1746)', async () => {
-    const { result, unmount } = setup();
+  it('언마운트 뒤 실패는 던지지 않고 undefined 이고, 옛 값인 캐시에 낡음 표시를 한다 (WD-1746, WD-1861 리뷰 후속)', async () => {
+    const { client, result, unmount } = setup();
     const request = deferred<string>();
     const latest = result.current.fetchLatest(KEY, () => request.promise);
 
@@ -166,6 +166,7 @@ describe('useConflictReload', () => {
     request.reject(new Error('조회 실패'));
 
     await expect(latest).resolves.toBeUndefined();
+    expect(client.getQueryState(KEY)?.isInvalidated).toBe(true);
   });
 
   /** 화면처럼 실제 키를 구독한다 — 조회할 때마다 server.value 를 돌려준다 */
@@ -288,6 +289,22 @@ describe('useConflictReload', () => {
     expect(client.getQueryData(KEY)).toBe('옛 값');
     expect(client.getQueryState(KEY)?.isInvalidated).toBe(true);
     expect(isDismissed()).toBe(true);
+  });
+
+  // 응답을 받은 뒤 진행 중이던 옛 조회를 취소하는 틈에 떠나거나 닫는다
+  it.each([
+    ['떠나면 낡음 표시를 한다', true],
+    ['창만 닫으면 낡음 표시를 하지 않는다', false],
+  ])('옛 조회를 취소하는 사이 %s(WD-1861 리뷰 후속)', async (_name, leaves) => {
+    const { client, result, rerender, unmount } = setup();
+    vi.spyOn(client, 'cancelQueries').mockImplementationOnce(async () => {
+      if (leaves) unmount();
+      else rerender({ open: false });
+    });
+
+    await expect(result.current.fetchLatest(KEY, async () => '최신 값')).resolves.toBeUndefined();
+    expect(client.getQueryData(KEY)).toBe('옛 값');
+    expect(client.getQueryState(KEY)?.isInvalidated).toBe(leaves);
   });
 
   it('창만 닫고 머물면 낡음 표시도 하지 않는다 — 폼이 새 값으로 바뀌지 않게(WD-1746)', async () => {

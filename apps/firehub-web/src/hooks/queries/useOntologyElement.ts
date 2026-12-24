@@ -1456,13 +1456,17 @@ export function useOntologyElementMutations(ontologyId: number) {
     // WD-1729: 조회 중 Esc 로 닫으면 불러오기를 그만둔 것이다. 늦게 온 응답·실패는 입력·저장 상태는 물론 캐시에도 쓰지 않는다
     // (캐시만 바꿔도 손대지 않은 칸은 서버 값을 따라 바뀐다). 기다림이 끝날 때마다 다시 보며, 캐시를 쓴 직후 닫혔으면 고친 입력과 저장 상태만 지킨다.
     const { isStale: isDismissed } = captureConflictClose();
-    // WD-1861: 화면을 떠난 것도 닫힘이다. 받은 값을 캐시에 쓰기 전에 그만둘 때, 떠난 화면에는 지킬 입력이 없으므로
-    // 옛 값임을 아는 캐시를 낡음으로 표시해 다음에 열 때 다시 받게 한다(지금 바로 조회하지는 않는다).
+    // WD-1861: 화면을 떠나거나 다른 온톨로지로 옮긴 것도 닫힘이다 — 창만 닫은 것과 달리 지킬 입력이 없다.
+    const hasLeft = () => !isMounted() || shownOntologyIdRef.current !== ontologyId;
+    // 받은 값을 캐시에 쓰기 전에 그만둘 때, 떠났으면 옛 값임을 아는 캐시를 무효화한다 — 같은 스키마를 띄워 둔 다른 화면
+    // (데이터셋의 매핑·문서 탭)은 바로, 아니면 다음에 열 때 다시 받는다. 불러오기가 실패했으면 낡음 표시만 한다('none') —
+    // 바로 다시 받다 또 실패하면, 그사이 다시 연 편집기가 오류 안내로 바뀌어 치던 입력을 잃는다.
     // 목록도 함께 무효화한다 — 떠나지 않았으면 이름 변경·삭제(404)를 아래에서 목록에 반영했을 것이라, 다른 화면의 목록에 옛 이름이 남지 않게.
-    const giveUp = () => {
-      if (isMounted()) return;
-      void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
-      void queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+    const refreshList = () => void queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+    const giveUp = (refetchType: 'active' | 'none' = 'active') => {
+      if (!hasLeft()) return;
+      void queryClient.invalidateQueries({ queryKey, exact: true, refetchType });
+      refreshList();
     };
     // WD-1734: 누른 때까지 낸 요청만 버린다 — 불러오는 사이 새로 낸 저장은 버린 값이 아니다
     const reloadedAt = ++requestSeqRef.current;
@@ -1482,7 +1486,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         }
       }
     } catch (error) {
-      if (isDismissed()) return giveUp();
+      if (isDismissed()) return giveUp('none');
       // WD-1723 리뷰 후속: 조회 중 온톨로지가 바뀌었으면 앞 온톨로지의 실패를 지금 화면에 알리지 않는다.
       if (shownOntologyIdRef.current !== ontologyId) return;
       // 404 는 다른 세션이 지운 것일 수 있다 — 목록을 다시 받아 화면이 삭제를 알아채게 한다(runMutation 의 404 와 같게).
@@ -1497,7 +1501,11 @@ export function useOntologyElementMutations(ontologyId: number) {
     queryClient.setQueryData<OntologySchema>(queryKey, (cur) => (cur && cur.schemaVersion > fresh.schemaVersion ? cur : fresh));
     // 재조회 결과가 화면에 그려지고 effect 가 끝난 뒤 입력값을 맞춘다(옛 값으로 맞춰지는 틈을 없앤다).
     await new Promise((resolve) => setTimeout(resolve, 0));
-    if (isDismissed()) return;
+    if (isDismissed()) {
+      // 스키마는 방금 새 값을 썼으니 두고, 옛 이름이 남았을 수 있는 목록만 떠난 뒤에 무효화한다(WD-1861 리뷰 후속)
+      if (hasLeft()) refreshList();
+      return;
+    }
     // 그사이 온톨로지가 바뀌었으면 앞 온톨로지의 입력 칸·저장 상태를 건드리지 않는다(창은 전환 때 닫혔다).
     if (shownOntologyIdRef.current !== ontologyId) return;
     // WD-1734: 「다시 불러오기」는 창의 칸을 되돌린 것이다 — 그 전에 낸 요청(나가 있는 「재시도」 포함)의 충돌·실패를 버린다.

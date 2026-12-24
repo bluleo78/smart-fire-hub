@@ -3,7 +3,7 @@
  * 이 훅의 값은 배관이 아니라 동기화 규약이다 — 응답으로 캐시를 직접 갱신하고,
  * 남이 편집한 낌새(schemaVersion 급증)와 낡은 화면(404)을 구분해 처리하는 부분만 겨냥한다.
  */
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { AxiosError, AxiosHeaders } from 'axios';
 import React from 'react';
@@ -2129,7 +2129,10 @@ describe('useOntologyElementMutations — 다시 불러오는 중 화면 떠나�
   /** 충돌 창을 열고 「다시 불러오기」를 눌러 응답을 기다리는 상태로 만든다 */
   async function startReload() {
     const { queryClient, wrapper } = createClient();
-    const { result, unmount } = renderHook(() => useOntologyElementMutations(ONTOLOGY_ID), { wrapper });
+    const { result, unmount, rerender } = renderHook(({ id }) => useOntologyElementMutations(id), {
+      initialProps: { id: ONTOLOGY_ID },
+      wrapper,
+    });
     vi.mocked(ontologyElementApi.updateEntityType).mockRejectedValueOnce(makeAxiosError(409, 'EDIT_CONFLICT'));
     await act(async () => {
       await result.current.updateEntityType(1, { type: 'V', expected: { type: '건물' } });
@@ -2150,7 +2153,15 @@ describe('useOntologyElementMutations — 다시 불러오는 중 화면 떠나�
       });
     const succeed = () => settle(() => fetched.resolve({ data: { ...baseSchema(), domain: '서버 값', schemaVersion: 9 } }));
     const fail = () => settle(() => fetched.reject(makeAxiosError(400)));
-    return { queryClient, result, unmount, succeed, fail };
+    const switchOntology = () => rerender({ id: ONTOLOGY_ID + 1 });
+    return { queryClient, result, unmount, switchOntology, succeed, fail };
+  }
+
+  /** 데이터셋의 매핑·문서 탭처럼, 떠난 뒤에도 같은 스키마를 보고 있는 화면 — 다시 받으면 새 값이 온다 */
+  function watchSchema(queryClient: QueryClient) {
+    const queryFn = vi.fn(async () => ({ ...baseSchema(), domain: '서버 값', schemaVersion: 9 }));
+    const observer = new QueryObserver(queryClient, { queryKey: QUERY_KEY, queryFn, staleTime: Infinity });
+    return { queryFn, unsubscribe: observer.subscribe(() => undefined) };
   }
 
   it.each(['succeed', 'fail'] as const)('화면을 떠나면 응답(%s)을 쓰지 않고 캐시를 낡음으로 표시한다', async (end) => {
@@ -2162,6 +2173,56 @@ describe('useOntologyElementMutations — 다시 불러오는 중 화면 떠나�
 
     expect(reload.queryClient.getQueryData<OntologySchema>(QUERY_KEY)?.domain).toBe('화재 안전');
     expect(reload.queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    expect(reload.queryClient.getQueryState(['ontologies'])?.isInvalidated).toBe(true);
+  });
+
+  it('화면을 떠나면 같은 스키마를 띄워 둔 다른 화면은 바로 다시 받는다(리뷰 후속)', async () => {
+    const reload = await startReload();
+    const { queryFn, unsubscribe } = watchSchema(reload.queryClient);
+    reload.unmount();
+    await reload.succeed();
+
+    await waitFor(() => expect(reload.queryClient.getQueryData<OntologySchema>(QUERY_KEY)?.domain).toBe('서버 값'));
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  // 다시 받다 또 실패하면 그사이 다시 연 편집기가 오류 안내로 바뀌어 치던 입력을 잃는다
+  it('떠난 뒤 불러오기가 실패하면 낡음 표시만 하고 바로 다시 받지 않는다(리뷰 후속)', async () => {
+    const reload = await startReload();
+    const { queryFn, unsubscribe } = watchSchema(reload.queryClient);
+    reload.unmount();
+    await reload.fail();
+
+    expect(reload.queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    expect(queryFn).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it('다른 온톨로지로 옮겨도 앞 온톨로지의 캐시와 목록을 낡음으로 표시한다(리뷰 후속)', async () => {
+    const reload = await startReload();
+    reload.queryClient.setQueryData(['ontologies'], []);
+    reload.switchOntology();
+    await reload.succeed();
+
+    expect(reload.queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    expect(reload.queryClient.getQueryState(['ontologies'])?.isInvalidated).toBe(true);
+  });
+
+  // 받은 값을 캐시에 쓴 뒤 화면에 그려지기를 기다리는 틈 — 스키마는 이미 새 값이라 목록만 낡아 있다
+  it('받은 값을 캐시에 쓴 직후 떠나면 목록 캐시만 낡음으로 표시한다(리뷰 후속)', async () => {
+    const reload = await startReload();
+    reload.queryClient.setQueryData(['ontologies'], []);
+    const write = reload.queryClient.setQueryData.bind(reload.queryClient);
+    vi.spyOn(reload.queryClient, 'setQueryData').mockImplementationOnce((...args) => {
+      const written = write(...args);
+      reload.unmount();
+      return written;
+    });
+    await reload.succeed();
+
+    expect(reload.queryClient.getQueryData<OntologySchema>(QUERY_KEY)?.domain).toBe('서버 값');
+    expect(reload.queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(false);
     expect(reload.queryClient.getQueryState(['ontologies'])?.isInvalidated).toBe(true);
   });
 

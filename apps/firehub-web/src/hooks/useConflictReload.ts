@@ -58,6 +58,12 @@ export function useConflictReload(open: boolean): {
   const fetchLatest = useCallback(
     async <T,>(queryKey: QueryKey, queryFn: () => Promise<T>): Promise<T | undefined> => {
       const { isDismissed } = capture();
+      // 새 값을 쓰지 않고 그만둔다. 떠난 화면에는 지킬 입력이 없다 — 옛 값임을 아는 캐시를 낡은 것으로 표시해 다음에 열 때 다시 받게 한다.
+      // 그사이 다시 열어 고치는 중일 수 있으므로 지금 바로 조회하지는 않는다(refetchType none, WD-1746)
+      const giveUp = () => {
+        if (!isMounted()) void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+        return undefined;
+      };
       const findQuery = () => queryClient.getQueryCache().find({ queryKey, exact: true });
       for (let read = 1; ; read += 1) {
         const hasNewer = watchNewer(findQuery);
@@ -73,20 +79,15 @@ export function useConflictReload(open: boolean): {
           });
         } catch (error) {
           // 닫은 뒤의 실패는 알릴 곳이 없으므로 삼킨다(토스트·목록 이동 방지)
-          if (isDismissed()) return undefined;
+          if (isDismissed()) return giveUp();
           throw error;
         }
-        if (isDismissed()) {
-          // 떠난 화면에는 지킬 입력이 없다 — 옛 값임을 아는 캐시를 낡은 것으로 표시해 다음에 열 때 다시 받게 한다.
-          // 그사이 다시 열어 고치는 중일 수 있으므로 지금 바로 조회하지는 않는다(refetchType none, WD-1746)
-          if (!isMounted()) void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
-          return undefined;
-        }
+        if (isDismissed()) return giveUp();
         // 취소가 상태를 되돌리므로 판정은 취소 전에 한다
         const newerBeforeCancel = hasNewer();
         // 진행 중이던 옛 조회가 뒤늦게 끝나 새 값을 덮지 않게 먼저 취소한다
         await queryClient.cancelQueries({ queryKey, exact: true });
-        if (isDismissed()) return undefined;
+        if (isDismissed()) return giveUp();
         // 읽는 사이 더 새 조회가 있었으면 받은 값이 낡았을 수 있어 창을 연 채 다시 읽는다. 값을 돌려준 뒤 재조회하면
         // 창이 닫힌 다음 새로 친 입력을 늦은 응답이 덮는다(WD-1740 리뷰 후속).
         const newer = newerBeforeCancel || hasNewer();
