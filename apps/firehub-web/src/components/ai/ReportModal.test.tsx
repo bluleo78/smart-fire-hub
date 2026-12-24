@@ -7,7 +7,7 @@
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { server } from '@/test/msw/server';
 import { renderScreen } from '@/test/renderScreen';
@@ -15,6 +15,9 @@ import { expectQueriesSettled } from '@/test/screenAssertions';
 
 import { createJobExecution } from '../../../e2e/factories/ai-insight.factory';
 import ReportModal from './ReportModal';
+
+// 리포트 창이 「실행 상세 보기」에서 AI 모드를 읽는다(WD-1841) — 이 시험은 AIProvider 없이 띄운다
+vi.mock('./AIProvider', () => ({ useAI: () => ({ isOpen: true, mode: 'side', setMode: vi.fn(), closeAI: vi.fn() }) }));
 
 const API = '/api/v1/proactive/jobs/1/executions/3';
 const HTML_MISSING = '이 실행에는 HTML 리포트가 없습니다.';

@@ -32,6 +32,9 @@ import { getStatusBadgeVariant, getStatusLabel, timeAgo } from '@/lib/formatters
 import { getSections, reportBodyState } from '@/lib/proactive-utils';
 import { ProactiveReadForbiddenNotice } from '@/pages/ai-insights/components/ProactiveReadForbiddenNotice';
 
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { useAI } from './AIProvider';
+
 /** ReactMarkdown remark 플러그인 — GFM(테이블, 취소선 등) 지원 */
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -56,6 +59,9 @@ interface ReportModalProps {
  */
 export default function ReportModal({ open, onClose, onEscapeClose, jobId, executionId }: ReportModalProps) {
   const guardedNavigate = useGuardedNavigate();
+  const { isOpen: aiOpen, mode, setMode, closeAI } = useAI();
+  // lg 미만에서는 사이드 패널도 화면 전체를 덮는다(AppLayout 의 aiOverlayOpen 과 같은 기준)
+  const isDesktop = useMediaQuery('(min-width: 1024px)', true);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   /** 마크다운 폴백 본문 — HTML 리포트가 없을 때 이 영역만 인쇄한다(WD-343) */
   const contentRef = useRef<HTMLDivElement>(null);
@@ -98,10 +104,16 @@ export default function ReportModal({ open, onClose, onEscapeClose, jobId, execu
   });
 
   // 실행 상세 페이지로 이동 — 모달을 닫고 이동한다. 뒤 화면에 저장 안 한 변경이 있으면 가드가 먼저 묻는다(WD-1776)
+  // AI 가 열려 전체 화면·네이티브 모드면 뒤 화면을 가리므로, 바로 이동한 때에는 사이드로 바꿔 상세를 보인다(WD-1841).
+  // 좁은 화면은 사이드도 본문을 덮으므로 AI 를 닫는다. AI 가 닫혀 있으면 가리는 것이 없어, 저장해 둔 모드를 건드리지 않는다.
+  // 가드가 막은 때에는 바꾸지 않는다 — 「이탈」을 확인하면 AppLayout 이 사이드로 바꾼다.
   const handleGoToDetail = useCallback(() => {
     onClose();
-    guardedNavigate(`/ai-insights/jobs/${jobId}/executions/${executionId}`);
-  }, [onClose, guardedNavigate, jobId, executionId]);
+    const moved = guardedNavigate(`/ai-insights/jobs/${jobId}/executions/${executionId}`);
+    if (!moved || !aiOpen) return;
+    if (mode === 'fullscreen' || mode === 'native') setMode('side');
+    if (!isDesktop) closeAI();
+  }, [onClose, guardedNavigate, jobId, executionId, aiOpen, mode, setMode, isDesktop, closeAI]);
 
   /**
    * 마크다운 폴백 렌더링
