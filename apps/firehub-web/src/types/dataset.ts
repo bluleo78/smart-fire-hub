@@ -56,6 +56,11 @@ export interface DatasetColumnResponse {
   isPrimaryKey: boolean;
   description: string | null;
   columnOrder: number;
+  /**
+   * 서버 응답에는 없는 화면 전용 표시 — 저장에 성공했지만 상세 재조회가 아직 성공하지 않아 일부 값이 옛 것이다 (WD-1870).
+   * useUpdateColumn 이 상세 캐시에 달고, 재조회가 성공하면 필드가 통째로 바뀌며 사라진다.
+   */
+  awaitingRefetch?: true;
 }
 
 export interface DatasetDetailResponse {

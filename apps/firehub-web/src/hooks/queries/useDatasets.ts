@@ -1,22 +1,21 @@
 import {
   type QueryClient,
   useInfiniteQuery,
-  useIsFetching,
   useIsMutating,
   useMutation,
   useMutationState,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { useState } from 'react';
 
 import { dataImportsApi } from '../../api/dataImports';
 import { categoriesApi, type DatasetListParams, datasetsApi } from '../../api/datasets';
-import { handleApiError, isClientError } from '../../lib/api-error';
+import { handleApiError, isClientError, isGoneError } from '../../lib/api-error';
 import { applyColumnOrder } from '../../lib/column-order';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { ColumnMappingEntry, ImportMode,ImportResponse, ImportStartResponse } from '../../types/dataImport';
 import type { ApiImportRequest, CloneDatasetRequest, DatasetColumnResponse, DatasetDetailResponse } from '../../types/dataset';
+import { useOnlineStatus } from '../useOnlineStatus';
 import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
 import type { ListSyncOptions } from './listSync';
@@ -121,12 +120,14 @@ export function useAllDatasets() {
  */
 export const datasetDetailKey = (id: number) => ['datasets', id] as const;
 
+/** 데이터셋 단건 조회의 키와 조회 함수 — useDataset 과 useColumnSavePending 이 같은 조회를 본다 (WD-1870) */
+const datasetDetailQuery = (id: number) => ({
+  queryKey: datasetDetailKey(id),
+  queryFn: () => datasetsApi.getDatasetById(id).then(r => r.data),
+});
+
 export function useDataset(id: number) {
-  return useQuery({
-    queryKey: datasetDetailKey(id),
-    queryFn: () => datasetsApi.getDatasetById(id).then(r => r.data),
-    enabled: !!id,
-  });
+  return useQuery({ ...datasetDetailQuery(id), enabled: !!id });
 }
 
 export function useDatasetData(datasetId: number, params: {
@@ -262,10 +263,11 @@ type UpdateColumnVariables = {
 
 /**
  * 이 필드의 수정 저장과 그 뒤 상세 재조회가 아직 끝나지 않았는지 (WD-1870).
- * 다른 창을 거쳐 새로 연 창은 제출 잠금이 비어 있어, 저장 전 옛 값으로 앞 저장을 덮어쓸 수 있다. 재조회까지 기다려야
- * 캐시에 먼저 반영하지 않는 나머지 칸도 새 값이 된다. 저장을 본 적이 없으면 재조회만으로는 잠그지 않는다.
+ * 재조회가 성공하기 전에는 캐시에 먼저 반영하지 않는 칸(타입·인덱스·NULL 허용 등)이 옛 값이라, 그때 연 창이 앞 저장을 되돌릴 수 있다.
+ * 기다리는지는 창이 아니라 상세 캐시의 필드(awaitingRefetch)에서 읽는다 — 다른 창을 거쳐 새로 만든 창도, 재조회가 실패한 뒤에 연 창도 같이 잠긴다.
+ * reload 는 재조회가 한 번에 성공하지 못해 창이 까닭을 알려야 할 때의 상태이고, 아니면 null 이다.
  */
-export function useColumnSavePending(datasetId: number, columnId: number | undefined): boolean {
+export function useColumnSavePending(datasetId: number, columnId: number | undefined) {
   const saving =
     useIsMutating({
       mutationKey: UPDATE_COLUMN_MUTATION_KEY,
@@ -274,11 +276,19 @@ export function useColumnSavePending(datasetId: number, columnId: number | undef
         return variables?.datasetId === datasetId && variables.columnId === columnId;
       },
     }) > 0;
-  const refetching = useIsFetching({ queryKey: datasetDetailKey(datasetId), exact: true }) > 0;
-  const [wasPending, setWasPending] = useState(false);
-  const pending = saving || (wasPending && refetching);
-  if (pending !== wasPending) setWasPending(pending);
-  return pending;
+  // enabled: false — 상태만 구독한다. 창이 조회를 새로 일으키지 않는다
+  const { data, isError, error, fetchStatus, refetch } = useQuery({ ...datasetDetailQuery(datasetId), enabled: false });
+  const awaitingRefetch = data?.columns.find((column) => column.id === columnId)?.awaitingRefetch ?? false;
+
+  const isOnline = useOnlineStatus();
+  let reload: 'offline' | 'loading' | 'gone' | 'failed' | null = null;
+  if (awaitingRefetch && !saving) {
+    // 온라인인데 멈춘 것(탭 숨김)은 곧 이어지므로 알리지 않는다
+    if (fetchStatus === 'paused') reload = isOnline ? null : 'offline';
+    // 앞선 실패가 있으면 다시 받는 동안에도 isError 가 남는다 — 실패로 알리지 않고 받는 중으로 가른다
+    else if (isError) reload = fetchStatus === 'fetching' ? 'loading' : isGoneError(error) ? 'gone' : 'failed';
+  }
+  return { pending: saving || awaitingRefetch, reload, refetch };
 }
 
 // 데이터셋 id 와 필드 id 는 훅 인자가 아니라 mutate 변수로 받는다 — 진행 중 저장의 옵션(onSuccess)은 다시 렌더될 때마다
@@ -293,12 +303,13 @@ export function useUpdateColumn() {
     onSuccess: (_res, { datasetId, columnId, data }) => {
       // 저장한 설명·표시명은 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 다시 연 칸·창이 옛 값을
       // 담아 방금 저장한 값을 덮어쓰지 않게 (WD-1789, 표시명은 WD-1870). 타입·PK 등 다른 속성은 서버가 바꿔 저장할 수 있어
-      // 재조회에 맡긴다.
-      const { description, displayName } = data;
+      // 재조회에 맡기고, 그때까지 이 필드가 옛 값을 담고 있다고 표시해 수정 창을 잠근다(useColumnSavePending).
+      const { description, displayName, ...others } = data;
       // 보내지 않은 값(undefined)은 서버도 바꾸지 않으므로 캐시에도 덮지 않는다
       const saved = {
         ...(description !== undefined && { description }),
         ...(displayName !== undefined && { displayName }),
+        ...(Object.values(others).some((value) => value !== undefined) && { awaitingRefetch: true as const }),
       };
       if (Object.keys(saved).length > 0) {
         patchCachedColumns(queryClient, datasetId, (columns) =>

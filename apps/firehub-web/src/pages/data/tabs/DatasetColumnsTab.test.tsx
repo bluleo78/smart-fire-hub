@@ -107,6 +107,17 @@ function RowCountHost({ dataset }: { dataset: DatasetDetailResponse }) {
   );
 }
 
+/** 탭을 떠나 필드 탭이 사라지는 것을 흉내 내는 틀 — 알림 영역은 남는다 (WD-1870) */
+function LeavableTab({ dataset }: { dataset: DatasetDetailResponse }) {
+  const [left, setLeft] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setLeft(true)}>시험: 탭 떠나기</button>
+      {!left && <DatasetColumnsTab dataset={dataset} datasetId={dataset.id} />}
+    </>
+  );
+}
+
 /** 상세 조회를 따라 다시 그리는 틀 — 순서 저장 뒤 재조회한 새 순서가 표에 반영되는지 보려면 필요하다 (WD-1853) */
 function LiveColumnsTab({ id }: { id: number }) {
   const { data } = useDataset(id);
@@ -837,6 +848,36 @@ describe('필드 탭 — 필드 추가', () => {
     expect(within(dialog).getByRole('textbox', { name: '필드명' })).toHaveValue('age');
   });
 
+  it('필드 추가를 저장 중에 다시 열어 친 이름을 닫아 버리면 또 열어도 보낸 이름이다 (WD-1870)', async () => {
+    const { user, gate } = await closeWhileAddingScore(() => HttpResponse.json({}));
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const name = within(await screen.findByRole('dialog')).getByRole('textbox', { name: '필드명' });
+    await user.clear(name);
+    await user.type(name, 'age');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('textbox', { name: '필드명' })).toHaveValue('score');
+    expect(within(dialog).getByRole('button', { name: '추가 중...' })).toBeInTheDocument();
+
+    gate.release();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('표시명이 100자를 넘으면 칸 아래에 까닭을 보이고 요청을 보내지 않는다 (WD-1870)', async () => {
+    const add = captureRequests('post', '/datasets/5/columns');
+    const { user, dialog } = await openAddDialog(DATASET_5, [add.handler]);
+    await user.type(within(dialog).getByRole('textbox', { name: '필드명' }), 'score');
+    await user.click(within(dialog).getByRole('textbox', { name: '표시명' }));
+    await user.paste('가'.repeat(101));
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    expect(await within(dialog).findByText('표시 이름은 100자 이하여야 합니다')).toBeInTheDocument();
+    expect(add.calls).toHaveLength(0);
+  });
+
   it('필드 추가를 저장 중에 닫은 채 실패하면 이름 든 알림을 보이고 다시 열면 빈 폼이다 (WD-1870)', async () => {
     const { user, gate } = await closeWhileAddingScore(() => HttpResponse.json({ message: '저장할 수 없습니다.' }, { status: 409 }));
 
@@ -1158,7 +1199,11 @@ describe('필드 탭 — 필드 삭제·순서', () => {
       return respond();
     });
     const put = captureRequests('put', '/datasets/5/columns/2');
-    const view = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [del.handler, put.handler] });
+    const view = renderColumnsTab(DATASET_5, {
+      stats: STATS_5,
+      ui: <LeavableTab dataset={DATASET_5} />,
+      handlers: [del.handler, put.handler],
+    });
     await findColumnsHeading();
     await view.user.click(within(rowOf('amount')).getByRole('button', { name: 'amount 삭제' }));
     await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
@@ -1214,6 +1259,30 @@ describe('필드 탭 — 필드 삭제·순서', () => {
       await screen.findByText('「amount」 필드 삭제에 실패했습니다 — 사유: 삭제할 수 없습니다.'),
     ).toBeInTheDocument();
     expect(within(screen.getByRole('dialog')).getByRole('textbox', { name: '설명' })).toHaveValue('새 설명');
+  });
+
+  it('삭제를 보내고 탭을 떠나도 결과 알림에 필드 이름이 있다 (WD-1870)', async () => {
+    const { user, gate } = await confirmGatedDelete();
+    await user.click(screen.getByRole('button', { name: '시험: 탭 떠나기' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'name 편집' })).not.toBeInTheDocument());
+
+    gate.release();
+
+    expect(await screen.findByText('「amount」 필드가 삭제되었습니다.')).toBeInTheDocument();
+  });
+
+  it('삭제를 보내고 탭을 떠난 뒤 실패해도 알림에 필드 이름이 있다 (WD-1870)', async () => {
+    const { user, gate } = await confirmGatedDelete(() =>
+      HttpResponse.json({ message: '삭제할 수 없습니다.' }, { status: 409 }),
+    );
+    await user.click(screen.getByRole('button', { name: '시험: 탭 떠나기' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'name 편집' })).not.toBeInTheDocument());
+
+    gate.release();
+
+    expect(
+      await screen.findByText('「amount」 필드 삭제에 실패했습니다 — 사유: 삭제할 수 없습니다.'),
+    ).toBeInTheDocument();
   });
 
   it('삭제 중인 필드의 수정 창을 다시 열어 두면 삭제가 끝날 때 닫힌다 (WD-1870)', async () => {

@@ -1,8 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useEffect, useMemo, useRef } from 'react';
-import { useForm } from 'react-hook-form';
+import { type FieldPath, useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 
+import { PendingButton } from '../../../components/PendingButton';
 import { PendingSubmitButton } from '../../../components/PendingSubmitButton';
 import { RequiredMark } from '../../../components/RequiredMark';
 import { Button } from '../../../components/ui/button';
@@ -15,6 +16,7 @@ import { useAddColumn, useColumnSavePending, useUpdateColumn } from '../../../ho
 import { useDataStoreFeatures } from '../../../hooks/queries/useDataStoreCapabilities';
 import { useCloseGeneration } from '../../../hooks/useCloseGeneration';
 import { useIsMounted } from '../../../hooks/useIsMounted';
+import { offlineMessage } from '../../../hooks/useOnlineStatus';
 import { useGuardedSubmit } from '../../../hooks/useSubmitGuard';
 import { handleApiError } from '../../../lib/api-error';
 import type { AddColumnFormData, UpdateColumnFormData } from '../../../lib/validations/dataset';
@@ -50,6 +52,14 @@ const DEFAULT_VALUES: AddColumnFormData = {
   description: '',
 };
 
+/** 저장은 됐지만 새 필드 값을 아직 받지 못해 수정이 잠긴 까닭 (WD-1870) */
+const RELOAD_MESSAGE = {
+  offline: offlineMessage('저장한 뒤의 필드 정보를'),
+  loading: '저장한 뒤의 필드 정보를 불러오는 중입니다.',
+  gone: '이 데이터셋은 삭제되었거나 볼 수 없게 되어 필드를 수정할 수 없습니다.',
+  failed: '저장한 뒤의 필드 정보를 불러오지 못했습니다. 다시 불러와야 수정할 수 있습니다.',
+};
+
 export function ColumnDialog({
   mode,
   datasetId,
@@ -69,8 +79,8 @@ export function ColumnDialog({
   const addColumn = useAddColumn(datasetId);
   const updateColumn = useUpdateColumn();
 
-  // 다른 필드의 창을 거쳐 다시 연 창도 앞 저장이 끝날 때까지 잠근다 — 추가 창은 필드가 없어 늘 false 다 (WD-1870)
-  const waitingForSave = useColumnSavePending(datasetId, column?.id);
+  // 다른 필드의 창을 거쳐 다시 연 창도 앞 저장과 재조회가 끝날 때까지 잠근다 — 추가 창은 필드가 없어 늘 풀려 있다 (WD-1870)
+  const { pending: waitingForSave, reload, refetch } = useColumnSavePending(datasetId, column?.id);
 
   // 저장소 상한이 바뀔 때만 스키마를 다시 만든다(WD-636) — 추가 스키마는 생성 폼 칼럼 스키마와 같다.
   const schema = useMemo(
@@ -109,8 +119,8 @@ export function ColumnDialog({
   // 늦게 끝난 저장을 가리는 데 쓴다 — 제출 뒤 창이 닫힌 적이 있는지, 창 컴포넌트가 아직 붙어 있는지 (WD-1870)
   const closeGeneration = useCloseGeneration(open);
   const isMounted = useIsMounted();
-  // 요청을 보내고 응답을 기다리는 중인지 (WD-1870)
-  const savingRef = useRef(false);
+  // 보내고 응답을 기다리는 폼 값 — 기다리는 요청이 없으면 null (WD-1870)
+  const sentRef = useRef<AddColumnFormData | null>(null);
   // 열려 있는 이 창에 필드 값을 이미 채웠는지 — 채운 뒤 필드 값이 바뀌면 사용자가 고친 칸은 지킨다 (WD-1870)
   const filledRef = useRef(false);
 
@@ -120,7 +130,17 @@ export function ColumnDialog({
     // effect 가 다시 돌아 입력을 지운다 (WD-1870)
     const keepEdits = open && filledRef.current;
     filledRef.current = open;
-    if (savingRef.current) return;
+    if (sentRef.current) {
+      // 저장 중에 닫으면 다시 연 창에서 친 글을 버리고 보낸 값으로 되돌린다. form.reset 은 isSubmitting 까지 풀어
+      // 저장 중 잠금이 사라져 보이므로 값만 되돌린다 (WD-1870)
+      if (!open) {
+        for (const [name, value] of Object.entries(sentRef.current)) {
+          form.setValue(name as FieldPath<AddColumnFormData>, value, { shouldDirty: true });
+        }
+        form.clearErrors();
+      }
+      return;
+    }
     if (mode === 'edit' && column && open) {
       const values: AddColumnFormData = {
         columnName: column.columnName,
@@ -165,10 +185,10 @@ export function ColumnDialog({
     // 그사이 닫혔거나 다른 필드의 창으로 바뀌었는지 — 그렇다면 알림에 필드 이름을 넣어 어느 저장인지 알린다 (WD-1870)
     const hasLeft = () => request.isStale() || !isMounted();
     // 저장 중에 다시 연 창에서 새로 고쳤는지 — 그 입력은 아직 보내지 않은 것이라 저장이 끝나도 창과 함께 남긴다 (WD-1870)
-    const sentValues = form.getValues();
+    const sentValues = { ...form.getValues() };
     const editedAfterReopen = () => request.isReopened() && JSON.stringify(form.getValues()) !== JSON.stringify(sentValues);
     try {
-      savingRef.current = true;
+      sentRef.current = sentValues;
       if (mode === 'add') {
         await addColumn.mutateAsync({
           columnName: data.columnName,
@@ -223,7 +243,7 @@ export function ColumnDialog({
         toastColumnFailure(error, column?.columnName ?? data.columnName, title);
       }
     } finally {
-      savingRef.current = false;
+      sentRef.current = null;
     }
   };
 
@@ -239,6 +259,32 @@ export function ColumnDialog({
         </DialogHeader>
         {/* noValidate(WD-636): 길이 칸 min/max 를 브라우저가 먼저 막아 zod 의 한국어 인라인 오류가 가려지지 않게 한다. */}
         <form onSubmit={submitForm} noValidate className="space-y-4">
+          {reload && (
+            // 재조회가 실패하면 잠금이 스스로 풀리지 않는다 — 까닭을 알리고 여기서 다시 읽게 한다 (WD-1870)
+            <InlineBanner
+              actions={
+                // 연결이 없으면 다시 연결될 때 저절로 받고, 지워진 데이터셋은 다시 받아도 같다
+                (reload === 'failed' || reload === 'loading') && (
+                  <PendingButton
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    pending={reload === 'loading'}
+                    onClick={() =>
+                      void refetch().then((result) => {
+                        if (result.isError) toast.error('필드 정보를 다시 불러오지 못했습니다. 잠시 후 다시 시도하세요.');
+                      })
+                    }
+                  >
+                    다시 불러오기
+                  </PendingButton>
+                )
+              }
+            >
+              {RELOAD_MESSAGE[reload]}
+            </InlineBanner>
+          )}
+
           {mode === 'edit' && hasData && (
             <InlineBanner>
               데이터가 있는 경우 필드명, 데이터 타입, 길이는 변경할 수 없습니다.
@@ -280,6 +326,11 @@ export function ColumnDialog({
               {...form.register('displayName')}
               placeholder="예: 사용자 ID"
             />
+            {form.formState.errors.displayName && (
+              <p className="text-sm text-destructive">
+                {form.formState.errors.displayName.message}
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -381,7 +432,7 @@ export function ColumnDialog({
 
           <div className="flex gap-2">
             <PendingSubmitButton className="flex-1" pending={pending}>
-              {pending ? submittingLabel : submitLabel}
+              {pending && !reload ? submittingLabel : submitLabel}
             </PendingSubmitButton>
             {mode === 'edit' && (
               <Button

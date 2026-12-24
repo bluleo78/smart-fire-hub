@@ -2770,6 +2770,128 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
     refetchGate.release();
   });
 
+  /** title 의 인덱스를 끄고 저장해 창이 닫히고 재조회가 나간 상태까지 만든다 — 인덱스는 재조회가 성공해야 새 값이 보이는 칸이다 (WD-1870) */
+  async function saveTitleIndexOff(refetch: () => Response | Promise<Response>, beforeSave?: (user: ReturnType<typeof renderDetail>['user']) => Promise<void>) {
+    const put = captureRequests('put', '/datasets/1/columns/1');
+    const view = await openColumns(refetch, put, lateDetail);
+    await beforeSave?.(view.user);
+    const { dialog } = await openColumnDialog(view.user, 'title');
+    await view.user.click(within(dialog).getByRole('checkbox', { name: '인덱스 생성' }));
+    await view.user.click(within(dialog).getByRole('button', { name: '수정' }));
+    await waitFor(() => expect(view.getCount()).toBe(2));
+    return { ...view, put };
+  }
+  /** 저장이 반영된 서버 응답 — title 의 인덱스가 꺼져 있다 */
+  const indexOffDetail = {
+    ...lateDetail,
+    columns: lateDetail.columns.map((column) => (column.columnName === 'title' ? { ...column, isIndexed: false } : column)),
+  };
+
+  it('재조회 중에 다른 필드의 창을 거쳐 다시 연 창은 재조회가 성공할 때까지 잠기고 새 값으로 열린다 (WD-1870)', async () => {
+    const refetchGate = createGate();
+    const { user, put } = await saveTitleIndexOff(async () => {
+      await refetchGate.promise;
+      return HttpResponse.json(indexOffDetail);
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await openColumnDialog(user, 'body');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const { dialog } = await openColumnDialog(user, 'title');
+    await user.click(within(dialog).getByRole('button', { name: '수정 중...' }));
+    await expectNoRequest(() => put.calls.slice(1));
+
+    refetchGate.release();
+    await user.click(await within(dialog).findByRole('button', { name: '수정' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toMatchObject({ isIndexed: false });
+  });
+
+  it('저장 뒤 재조회가 실패하면 다시 연 창이 잠긴 채 다시 불러올 길을 주고, 불러오면 새 값으로 풀린다 (WD-1870)', async () => {
+    let failing = true;
+    const { user, put } = await saveTitleIndexOff(
+      () => (failing ? HttpResponse.json({ message: '서버 오류' }, { status: 500 }) : HttpResponse.json(indexOffDetail)),
+      // 재조회 실패는 목록으로 보낸다(WD-1174) — 설명 칸에 친 글이 있으면 확인 창에서 「취소」해 남을 수 있다
+      async (user) => {
+        await user.click(screen.getByText('본문 설명'));
+        await user.type(screen.getByRole('textbox', { name: 'body 설명' }), ' 고침');
+      },
+    );
+    const guard = await findGuardDialog();
+    await user.click(within(guard).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+    const { dialog } = await openColumnDialog(user, 'title');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+    await expectNoRequest(() => put.calls.slice(1));
+    const reload = within(dialog).getByRole('button', { name: '다시 불러오기' });
+    await user.click(reload);
+    expect(await screen.findByText('필드 정보를 다시 불러오지 못했습니다. 잠시 후 다시 시도하세요.')).toBeInTheDocument();
+
+    failing = false;
+    await user.click(reload);
+    await waitFor(() => expect(reload).not.toBeInTheDocument());
+    expect(within(dialog).getByRole('checkbox', { name: '인덱스 생성' })).not.toBeChecked();
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toMatchObject({ isIndexed: false });
+  });
+
+  it('저장 직후 연결이 끊겨 재조회가 멈추면 다시 연 창이 까닭을 알리고, 다시 연결되면 풀린다 (WD-1870)', async () => {
+    const { user } = await openColumns(() => HttpResponse.json(indexOffDetail), captureRequests('put', '/datasets/1/columns/1', () => {
+      // 저장은 성공하고 재조회가 나가기 전에 끊긴다
+      onlineManager.setOnline(false);
+      return HttpResponse.json({});
+    }), lateDetail);
+    try {
+      const first = await openColumnDialog(user, 'title');
+      await user.click(within(first.dialog).getByRole('checkbox', { name: '인덱스 생성' }));
+      await user.click(within(first.dialog).getByRole('button', { name: '수정' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+      const { dialog } = await openColumnDialog(user, 'title');
+      const notice = within(dialog).getByText(/^인터넷 연결이 없어 저장한 뒤의/);
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(notice).not.toBeInTheDocument());
+      // 안내는 재조회가 다시 나갈 때 사라지고, 새 값은 응답이 온 뒤에 들어온다
+      await waitFor(() => expect(within(dialog).getByRole('checkbox', { name: '인덱스 생성' })).not.toBeChecked());
+      expect(within(dialog).getByRole('button', { name: '수정' })).not.toHaveAttribute('aria-disabled', 'true');
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
+  it('저장 뒤 재조회에 그 필드가 없으면 다시 연 창이 잠긴 채 남지 않는다 (WD-1870)', async () => {
+    const refetchGate = createGate();
+    const { user } = await saveTitleIndexOff(async () => {
+      await refetchGate.promise;
+      return HttpResponse.json({ ...lateDetail, columns: lateDetail.columns.slice(1) });
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const { dialog } = await openColumnDialog(user, 'title');
+    expect(within(dialog).getByRole('button', { name: '수정 중...' })).toBeInTheDocument();
+
+    refetchGate.release();
+    expect(await within(dialog).findByRole('button', { name: '수정' })).toBeInTheDocument();
+  });
+
+  it('저장 중에 다시 연 창에서 친 글을 「취소」로 버리면 또 열어도 보낸 값이다 (WD-1870)', async () => {
+    const { user, gate } = await closeWhileSavingTitle();
+    const { dialog, field } = await openColumnDialog(user, 'title');
+    await user.clear(field);
+    await user.type(field, '버릴 글');
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const reopened = await openColumnDialog(user, 'title');
+    expect(reopened.field).toHaveValue('보낸 설명');
+    expect(within(reopened.dialog).getByRole('button', { name: '수정 중...' })).toBeInTheDocument();
+
+    gate.release();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
   it('창에서 설명을 비우면 빈 값을 보내고 화면에서도 비워진다 (WD-1870)', async () => {
     const gate = createGate();
     const { put } = await saveDescription(

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 
 import { useDeleteColumn, usePendingColumnOrder, useReorderColumns } from '../../../hooks/queries/useDatasets';
+import { useIsMounted } from '../../../hooks/useIsMounted';
 import { handleApiError } from '../../../lib/api-error';
 import { applyColumnOrder } from '../../../lib/column-order';
 import type { DatasetColumnResponse,DatasetDetailResponse } from '../../../types/dataset';
@@ -83,11 +84,13 @@ export function useColumnManager({
     selectedIdRef.current = selectedId;
   }, [selectedId]);
 
+  const isMounted = useIsMounted();
   const deleteColumnHandler = useCallback(async () => {
     if (!selectedColumn) return;
     const { id, columnName } = selectedColumn;
-    // 응답을 기다리는 사이 다른 필드를 골랐으면 열린 창·선택은 그 필드의 것이다 (WD-1870)
-    const movedOn = () => selectedIdRef.current !== id;
+    // 응답을 기다리는 사이 다른 필드를 골랐으면 열린 창·선택은 그 필드의 것이다. 탭·데이터셋을 떠난 경우도 무엇이
+    // 지워졌는지 보이지 않으므로 알림에 이름을 넣는다 (WD-1870)
+    const movedOn = () => !isMounted() || selectedIdRef.current !== id;
     try {
       await deleteColumn.mutateAsync(id);
       if (movedOn()) {
@@ -103,7 +106,7 @@ export function useColumnManager({
       if (movedOn()) toastColumnFailure(error, columnName, '필드 삭제');
       else handleApiError(error, '필드 삭제에 실패했습니다.');
     }
-  }, [selectedColumn, deleteColumn]);
+  }, [selectedColumn, deleteColumn, isMounted]);
 
   const editClick = useCallback((col: DatasetColumnResponse) => {
     setSelectedColumn(col);
