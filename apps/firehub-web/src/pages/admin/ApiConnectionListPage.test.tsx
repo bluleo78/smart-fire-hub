@@ -1280,7 +1280,7 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
     await settleRender();
 
     expect(successResult()).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '테스트 중...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '테스트 중...' })).toHaveAttribute('aria-disabled', 'true');
     second.release();
     expect(await screen.findByText(/22ms/)).toBeInTheDocument();
     expect(screen.queryByText(/11ms/)).not.toBeInTheDocument();
@@ -1328,16 +1328,17 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
     ]);
     await openAndFill(user);
     await user.click(testButton());
-    expect(screen.getByRole('button', { name: '테스트 중...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '테스트 중...' })).toHaveAttribute('aria-disabled', 'true');
 
     await fill(user, apiKeyInput(), 'another-key');
 
-    expect(testButton()).toBeEnabled();
+    // (WD-1867) 진행 중 잠금은 aria-disabled 다 — toBeEnabled 는 잠겨 있어도 통과한다
+    expect(testButton()).not.toHaveAttribute('aria-disabled');
     gate.release();
     await waitFor(() => expect(answered).toBe(true));
     await settleRender();
     expect(successResult()).not.toBeInTheDocument();
-    expect(testButton()).toBeEnabled();
+    expect(testButton()).not.toHaveAttribute('aria-disabled');
   });
 
   it('테스트 중에 Base URL 을 고친 뒤 옛 요청이 errors.baseUrl 400 으로 실패하면 칸 오류 대신 토스트로 알린다', async () => {

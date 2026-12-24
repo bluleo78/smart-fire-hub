@@ -1,5 +1,5 @@
 import { CheckCircle2, Plug, Plus, XCircle } from 'lucide-react';
-import { startTransition, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { type KeyboardEvent, startTransition, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -109,6 +109,15 @@ const SAME_NAME_PENDING = '같은 이름의 연결을 만드는 중입니다. �
 interface DryRun {
   key: string;
   result: TestConnectionResponse | null;
+}
+
+/**
+ * (WD-1855·WD-1867) Enter 를 누르고 있을 때의 자동 반복이 동작을 또 일으키는 버튼에 단다 — 진행 중에도 포커스가 남는 버튼은 결과가
+ * 온 직후 같은 요청을 또 보내고, 창을 여는 버튼은 만들기에 성공해 초점이 돌아온 직후 창을 다시 연다.
+ * Enter 반복만 버린다(Tab 반복까지 막으면 포커스가 버튼에 갇힌다).
+ */
+function ignoreEnterRepeat(event: KeyboardEvent<HTMLElement>): void {
+  if (event.repeat && event.key === 'Enter') event.preventDefault();
 }
 
 /** API 연결 목록 페이지 — 생성/삭제/상태 확인 기능 포함 */
@@ -443,6 +452,9 @@ export default function ApiConnectionListPage() {
    * 인라인 오류·포커스로 막는다(그대로 보내면 서버 400 토스트만 떴다). 빈 이름은 길이 오류가 아니므로 통과시킨다.
    */
   const handleTest = async () => {
+    // (WD-1867) 성공해 닫히는 중인 창(닫힘 애니메이션)의 버튼은 아직 눌린다 — 비운 폼을 검사해 다음에 연 창에
+    // 빈 값 오류가 남지 않게 닫힌 뒤의 누름은 버린다
+    if (!dialogOpen) return;
     // WD-1114: 보이지 않는 문자만인 이름은 「빈 이름」 — 오류를 달지 않고 아래에서 'dry-run' 으로 보낸다(한 판정을 두 곳에서 쓴다)
     const nameBlank = !hasVisibleText(name);
     const nextErrors: CreateFieldErrors = {
@@ -614,7 +626,8 @@ export default function ApiConnectionListPage() {
 
             <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
               <DialogTrigger asChild>
-                <Button>
+                {/* (WD-1867) 창이 닫히면 초점이 여기로 돌아온다 — 누르고 있던 Enter 의 반복이 창을 다시 열지 않게 버린다 */}
+                <Button onKeyDown={ignoreEnterRepeat}>
                   <Plus className="h-4 w-4" />
                   새 연결
                 </Button>
@@ -845,24 +858,24 @@ export default function ApiConnectionListPage() {
                   )}
 
                   <div className="flex gap-2">
-                    <Button
-                      type="button"
+                    {/* (WD-1867) 테스트 중 잠금도 pending(aria-disabled) — disabled 는 누른 버튼의 포커스를 body 로 떨어뜨린다.
+                        disabled 는 포커스가 「만들기」에 있는 만드는 중에만 걸린다. */}
+                    <PendingButton
                       variant="outline"
                       className="flex-1"
                       onClick={handleTest}
-                      disabled={testing || creating}
+                      onKeyDown={ignoreEnterRepeat}
+                      pending={testing}
+                      disabled={creating}
                     >
                       {testing ? '테스트 중...' : '연결 테스트'}
-                    </Button>
+                    </PendingButton>
                     {/* (WD-1855) 진행 중 잠금은 disabled 가 아니라 aria-disabled(PendingButton) — disabled 는 누른 버튼의 포커스를
                         body 로 떨어뜨려, 칸을 지목하지 않은 실패(409·500) 뒤 키보드 사용자가 자리를 잃는다. 중복 클릭도 PendingButton 이 막는다. */}
                     <PendingButton
                       className="flex-1"
                       onClick={handleCreate}
-                      // (WD-1855) 포커스가 남으므로 Enter 를 누르고 있으면 실패 직후 자동 반복이 같은 요청을 또 보낸다 — Enter 반복만 버린다(Tab 반복까지 막으면 포커스가 버튼에 갇힌다)
-                      onKeyDown={(e) => {
-                        if (e.repeat && e.key === 'Enter') e.preventDefault();
-                      }}
+                      onKeyDown={ignoreEnterRepeat}
                       pending={creating}
                     >
                       {creating ? '만드는 중...' : '만들기'}

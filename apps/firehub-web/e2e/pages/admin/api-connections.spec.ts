@@ -1,10 +1,11 @@
 import type { Page } from '@playwright/test';
 
+import type { TestConnectionResponse } from '../../../src/types/api-connection';
 import { createApiConnection, createApiConnectionPage, createApiConnections } from '../../factories/admin.factory';
 import { setupAdminAuth, setupApiConnectionDetailMocks, setupApiConnectionListMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
+import { DUPLICATE_WINDOW_MS, expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
 import { enterWithListError } from '../../fixtures/list-retry';
 import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
 import {
@@ -326,6 +327,17 @@ test.describe('API 연결 페이지', () => {
     expect(associations.duplicatedIds).toEqual([]);
   });
 
+  /** 새 연결 창을 openerName 버튼으로 열고 만들기·연결 테스트에 필요한 네 칸을 채운다 (WD-1867) */
+  async function openFilledCreateDialog(page: Page, name: string, openerName = '새 연결') {
+    await page.getByRole('button', { name: openerName }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(/^연결 이름/).fill(name);
+    await dialog.getByLabel(/^Base URL/).fill('https://api.example.com');
+    await dialog.getByLabel(/^헤더 이름/).fill('X-API-Key');
+    await dialog.getByLabel(/^키 값/).fill('test-api-key-12345');
+    return dialog;
+  }
+
   // @input — 잠금이 풀린 뒤의 포커스 이동: happy-dom 은 disabled 칸의 focus() 무시를 실제 브라우저처럼 재지 못한다
   test('만드는 중 잠겼던 칸이 서버 400 뒤 풀리며 포커스를 받는다 (WD-1795)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupApiConnectionListMocks(page);
@@ -337,14 +349,9 @@ test.describe('API 연결 페이지', () => {
       errors: { baseUrl: message },
     });
     await page.goto('/admin/api-connections');
-    await page.getByRole('button', { name: '새 연결' }).click();
-    const dialog = page.getByRole('dialog');
+    const dialog = await openFilledCreateDialog(page, '잠금 확인 연결');
     const nameInput = dialog.getByLabel(/^연결 이름/);
     const baseUrlInput = dialog.getByLabel(/^Base URL/);
-    await nameInput.fill('잠금 확인 연결');
-    await baseUrlInput.fill('https://api.example.com');
-    await dialog.getByLabel(/^헤더 이름/).fill('X-API-Key');
-    await dialog.getByLabel(/^키 값/).fill('test-api-key-12345');
 
     await dialog.getByRole('button', { name: '만들기' }).click();
     await expect(nameInput).toBeDisabled();
@@ -373,12 +380,7 @@ test.describe('API 연결 페이지', () => {
       await setupApiConnectionListMocks(page);
       const held = await holdApi(page, 'POST', '/api/v1/api-connections', status, { status, error, message });
       await page.goto('/admin/api-connections');
-      await page.getByRole('button', { name: '새 연결' }).click();
-      const dialog = page.getByRole('dialog');
-      await dialog.getByLabel(/^연결 이름/).fill('포커스 확인 연결');
-      await dialog.getByLabel(/^Base URL/).fill('https://api.example.com');
-      await dialog.getByLabel(/^헤더 이름/).fill('X-API-Key');
-      await dialog.getByLabel(/^키 값/).fill('test-api-key-12345');
+      const dialog = await openFilledCreateDialog(page, '포커스 확인 연결');
 
       const createButton = dialog.getByRole('button', { name: '만들기' });
       await createButton.focus();
@@ -407,12 +409,7 @@ test.describe('API 연결 페이지', () => {
     await page.goto('/admin/api-connections');
     // 닫힘 애니메이션을 늘려 「닫혔지만 아직 화면에 남은」 구간을 결정적으로 만든다
     await page.addStyleTag({ content: '[data-state="closed"] { animation-duration: 3s !important; }' });
-    await page.getByRole('button', { name: '새 연결' }).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.getByLabel(/^연결 이름/).fill('반복 확인 연결');
-    await dialog.getByLabel(/^Base URL/).fill('https://api.example.com');
-    await dialog.getByLabel(/^헤더 이름/).fill('X-API-Key');
-    await dialog.getByLabel(/^키 값/).fill('test-api-key-12345');
+    const dialog = await openFilledCreateDialog(page, '반복 확인 연결');
     const createButton = dialog.getByRole('button', { name: '만들기' });
     await createButton.focus();
 
@@ -432,7 +429,7 @@ test.describe('API 연결 페이지', () => {
     await page.keyboard.down('Enter');
     await page.keyboard.down('Enter');
     await page.keyboard.up('Enter');
-    expect(failed.requests.length).toBe(1);
+    await expectSingleHeldRequest(() => failed.requests.length, '자동 반복은 요청을 또 보내지 않아야 한다');
 
     const created = await mockApi(page, 'POST', '/api/v1/api-connections', { id: 99, name: '반복 확인 연결' }, { status: 201, capture: true });
     await page.keyboard.press('Enter');
@@ -444,6 +441,125 @@ test.describe('API 연결 페이지', () => {
     await expect(dialog.getByLabel(/^연결 이름/)).not.toHaveAttribute('aria-invalid', 'true');
     expect(created.requests.length).toBe(1);
   });
+
+  const TEST_OK: TestConnectionResponse = {
+    ok: true,
+    status: 200,
+    latencyMs: 12,
+    errorMessage: null,
+    requestUrl: 'https://api.example.com',
+    responseBodyPreview: null,
+    responseHeaders: {},
+    responseContentType: null,
+  };
+
+  // @input — 진행 중 잠금의 포커스 유지는 실제 브라우저에서만 잰다(happy-dom 은 disabled 가 된 버튼의 blur 를 재지 못한다)
+  for (const { label, status, body } of [
+    { label: '성공', status: 200, body: TEST_OK },
+    { label: '500 실패', status: 500, body: { status: 500, error: 'Internal Server Error', message: '서버 오류가 발생했습니다.' } },
+  ]) {
+    test(`「연결 테스트」를 Enter 로 눌러도 테스트 중과 ${label} 뒤에 초점이 그 버튼에 남고 요청은 한 번이다 (WD-1867)`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await setupApiConnectionListMocks(page);
+      const held = await holdApi(page, 'POST', '/api/v1/api-connections/test', status, body);
+      await page.goto('/admin/api-connections');
+      const dialog = await openFilledCreateDialog(page, '테스트 초점 연결');
+
+      const testButton = dialog.getByRole('button', { name: '연결 테스트' });
+      await testButton.focus();
+      await page.keyboard.press('Enter');
+      const pendingButton = dialog.getByRole('button', { name: '테스트 중...' });
+      await expect(pendingButton).toBeFocused();
+      await expect(pendingButton).toHaveAttribute('aria-disabled', 'true');
+      // 잠긴 버튼에서의 Enter·Space 는 두 번째 요청을 만들지 않아야 한다
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Space');
+      await expectSingleHeldRequest(() => held.requests.length);
+      held.release();
+
+      const outcome = status === 200 ? dialog.getByText('연결 성공') : page.getByText('서버 오류가 발생했습니다.');
+      await expect(outcome).toBeVisible();
+      await expect(testButton).toBeFocused();
+      expect(held.requests.length).toBe(1);
+    });
+  }
+
+  // @input — 키보드 자동 반복은 실제 브라우저에서만 재현된다
+  test('「연결 테스트」의 Enter 자동 반복은 결과가 온 뒤 요청을 다시 보내지 않는다 (WD-1867)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupApiConnectionListMocks(page);
+    const tested = await mockApi(page, 'POST', '/api/v1/api-connections/test', TEST_OK, { capture: true });
+    await page.goto('/admin/api-connections');
+    const dialog = await openFilledCreateDialog(page, '반복 테스트 연결');
+    const testButton = dialog.getByRole('button', { name: '연결 테스트' });
+    await testButton.focus();
+
+    // down 을 up 없이 거듭하면 두 번째부터 event.repeat 인 keydown 이 된다
+    await page.keyboard.down('Enter');
+    await expect(dialog.getByText('연결 성공')).toBeVisible();
+    await expect(testButton).not.toHaveAttribute('aria-disabled', 'true');
+    // 초점이 버튼에 남아야 반복이 그 버튼에 닿는다
+    await expect(testButton).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expectSingleHeldRequest(() => tested.requests.length, '반복은 요청을 또 보내지 않아야 한다');
+  });
+
+  // @input — 닫힘 애니메이션 중의 입력은 실제 브라우저에서만 재현된다
+  test('성공해 닫히는 창에서 「연결 테스트」를 눌러도 요청이 나가지 않고 다음 창에 오류가 없다 (WD-1867)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupApiConnectionListMocks(page);
+    await mockApi(page, 'POST', '/api/v1/api-connections', { id: 99, name: '닫힘 확인 연결' }, { status: 201 });
+    const tested = await mockApi(page, 'POST', '/api/v1/api-connections/test', TEST_OK, { capture: true });
+    await page.goto('/admin/api-connections');
+    // 닫힘 애니메이션을 늘려 「닫혔지만 아직 화면에 남은」 구간을 결정적으로 만든다
+    await page.addStyleTag({ content: '[data-state="closed"] { animation-duration: 3s !important; }' });
+    const dialog = await openFilledCreateDialog(page, '닫힘 확인 연결');
+    await dialog.getByRole('button', { name: '만들기' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveAttribute('data-state', 'closed');
+
+    await page.keyboard.press('Shift+Tab');
+    await expect(dialog.getByRole('button', { name: '연결 테스트' })).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('button', { name: '새 연결' }).click();
+    await expect(dialog.getByLabel(/^연결 이름/)).toBeVisible();
+    await expect(dialog.locator('[aria-invalid="true"]')).toHaveCount(0);
+    expect(tested.requests.length).toBe(0);
+  });
+
+  // @input — 창이 닫혀 초점이 여는 버튼으로 돌아간 뒤의 자동 반복은 실제 브라우저에서만 재현된다
+  for (const { openerName, rows } of [
+    { openerName: '새 연결', rows: createApiConnections() },
+    { openerName: '새 API 연결 만들기', rows: [] },
+  ]) {
+    test(`Enter 를 누른 채 만들기에 성공해도 「${openerName}」이 창을 다시 열지 않는다 (WD-1867)`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await setupApiConnectionListMocks(page);
+      await mockApi(page, 'GET', '/api/v1/api-connections', createApiConnectionPage(rows));
+      await mockApi(page, 'POST', '/api/v1/api-connections', { id: 99, name: '다시 열림 확인 연결' }, { status: 201 });
+      await page.goto('/admin/api-connections');
+      const dialog = await openFilledCreateDialog(page, '다시 열림 확인 연결', openerName);
+      // 어느 버튼으로 열었든 닫힌 뒤 초점은 창의 트리거인 머리말 「새 연결」로 돌아간다(빈 목록 버튼은 DialogTrigger 가 아니다)
+      const returnTarget = page.getByRole('button', { name: '새 연결' });
+      await dialog.getByRole('button', { name: '만들기' }).focus();
+
+      await page.keyboard.down('Enter');
+      await expect(page.getByText('API 연결이 생성되었습니다.')).toBeVisible();
+      await expect(dialog).toHaveCount(0);
+      await expect(returnTarget).toBeFocused();
+      // up 없이 거듭하면 event.repeat 인 keydown 이 된다
+      await page.keyboard.down('Enter');
+      await page.keyboard.down('Enter');
+      // 창이 늦게 열리는 것까지 잡도록 틈을 준 뒤 센다
+      await new Promise((resolve) => setTimeout(resolve, DUPLICATE_WINDOW_MS));
+      await expect(dialog).toHaveCount(0);
+      await page.keyboard.up('Enter');
+
+      // 버리는 것은 반복뿐이다 — 새로 누르면 열린다
+      await page.keyboard.press('Enter');
+      await expect(dialog).toBeVisible();
+    });
+  }
 });
 
 /**
