@@ -1,5 +1,6 @@
 import { type MutableRefObject,useEffect, useId, useRef, useState } from 'react';
 
+import { isImeComposing } from '../../hooks/useOverlayEscape';
 import type { AIMessage,AIMode } from '../../types/ai';
 import { Input } from '../ui/input';
 import { FullscreenIcon,SideIcon } from './AIChipIcons';
@@ -149,7 +150,8 @@ function QuickInput({
         onFocus={() => { inputFocusedRef.current = true; }}
         onBlur={() => { inputFocusedRef.current = false; }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') {
+          // 한글 조합을 확정하는 Enter 로는 보내지 않는다(WD-1875) — 브라우저에 따라 Enter 가 두 번 온다
+          if (e.key === 'Enter' && !isImeComposing(e.nativeEvent)) {
             e.preventDefault();
             handleSend();
           }

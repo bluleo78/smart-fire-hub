@@ -4,8 +4,10 @@ import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, use
 import { toast } from 'sonner';
 
 import { useUnreadCount } from '../../hooks/queries/useProactiveMessages';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { isCoveredByInert, isImeComposing } from '../../hooks/useOverlayEscape';
 import { isChunkLoadError } from '../../lib/chunk-load-error';
+import { isFocusDropped, isFocusLost } from '../../lib/focus-lost';
 import { FOCUS_RING } from '../../lib/focus-ring';
 import { cn } from '../../lib/utils';
 import type { AIMode } from '../../types/ai';
@@ -312,8 +314,9 @@ export function AIStatusChip() {
     isLoadingHistory,
     isUploading,
     setRestoreDraft,
-    navCloseCount,
+    openFocusOriginRef,
   } = useAI();
+  const isDesktop = useMediaQuery('(min-width: 1024px)', true);
 
   const { data: unreadCount = 0 } = useUnreadCount();
 
@@ -324,9 +327,11 @@ export function AIStatusChip() {
   const closeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   /** 칩 클릭 뒤 호버 대기를 다시 시작하려고 기다리는 프레임 */
   const hoverFrameRef = useRef(0);
-  /** 이동으로 창을 닫은 직후의 mouseenter 는 무시한다 — 드러난 칩 밑에 마우스가 가만히 있던 것일 수 있다(WD-1875) */
+  /** 좁은 화면에서 AI 가 닫힌 직후의 mouseenter 는 무시한다 — 드러난 칩 밑에 마우스가 가만히 있던 것일 수 있다(WD-1875) */
   const ignoreMouseEnterRef = useRef(false);
   const inputFocusedRef = useRef(false);
+  /** 초점이 드롭다운 안에 있는지 — 드롭다운이 사라질 때는 blur 가 오지 않아, 사라진 뒤에도 있었음을 안다(WD-1875) */
+  const focusInDropdownRef = useRef(false);
   /** 칩과 드롭다운을 함께 감싸는 영역 — 포커스가 이 밖으로 나가면 드롭다운을 닫는다(WD-427) */
   const chipAreaRef = useRef<HTMLDivElement>(null);
   /** Esc 로 닫은 뒤 포커스를 돌려줄 칩(WD-427) */
@@ -344,25 +349,74 @@ export function AIStatusChip() {
     };
   }, []);
 
-  // 이동으로 AI 창이 닫히면 드롭다운·호버 표시를 거둔다(WD-1875) — 드러난 화면을 덮지 않게.
-  // 상태는 렌더 중에 끄고(React 권장 방식), 타이머·ref 는 아래 layout effect 에서 정리한다.
-  const [seenNavCloseCount, setSeenNavCloseCount] = useState(navCloseCount);
-  if (seenNavCloseCount !== navCloseCount) {
-    setSeenNavCloseCount(navCloseCount);
-    setShowDropdown(false);
-    setIsHovering(false);
+  // 좁은 화면에서 AI 가 닫히면(이동·X·Esc·칩) 드롭다운·호버 표시를 거둔다(WD-1875) — 드러난 화면을 덮지 않게.
+  // 터치에는 칩을 벗어나는 마우스 이벤트가 없어, 칩을 눌러 열 때 건 3초 타이머의 드롭다운이 AI 뒤에 뜬 채 남는다.
+  // 넓은 화면은 AI 가 칩을 덮지 않고 마우스가 벗어나면 스스로 닫히므로 그대로 둔다.
+  // 상태는 렌더 중에 끄고(React 권장 방식), 타이머·ref·초점은 아래 layout effect 에서 정리한다.
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (prevIsOpen !== isOpen) {
+    setPrevIsOpen(isOpen);
+    if (!isOpen && !isDesktop) {
+      setShowDropdown(false);
+      setIsHovering(false);
+    }
   }
-  const handledNavCloseCountRef = useRef(navCloseCount);
+  const wasOpenRef = useRef(isOpen);
   useLayoutEffect(() => {
-    if (handledNavCloseCountRef.current === navCloseCount) return;
-    handledNavCloseCountRef.current = navCloseCount;
+    const closed = wasOpenRef.current && !isOpen;
+    wasOpenRef.current = isOpen;
+    if (!closed) return;
+    // 드롭다운 안에 있던 초점은 요소와 함께 사라졌다 — Esc 로 닫을 때처럼 칩으로 돌린다(Ctrl+K 로 닫을 때).
+    // 드롭다운에서 연 AI(아래 effect 가 복귀 지점을 칩으로 정한다)도 같다 — 전체 화면 모드는 옆 패널의 복귀 처리를 거치지 않는다.
+    // 이동으로 닫혔으면(revealPage 가 복귀 지점을 비운다) 두어, 초점이 새 화면 제목으로 가게 한다.
+    const origin = openFocusOriginRef.current;
+    const returnToChip = origin !== null && (focusInDropdownRef.current || origin === chipRef.current);
+    if (returnToChip && isFocusLost()) chipRef.current?.focus();
+    // 넓은 화면은 드롭다운·호버를 그대로 둔다(위 까닭)
+    if (isDesktop) return;
+    focusInDropdownRef.current = false;
     clearTimeout(hoverTimerRef.current);
     clearTimeout(closeTimerRef.current);
     cancelAnimationFrame(hoverFrameRef.current);
     // 드롭다운 입력창은 blur 없이 사라지므로 직접 되돌린다
     inputFocusedRef.current = false;
     ignoreMouseEnterRef.current = true;
-  }, [navCloseCount]);
+  }, [isOpen, isDesktop, openFocusOriginRef]);
+
+  // 드롭다운 안에서 AI 를 열면(빠른 질문·Ctrl+K·버튼) 초점을 쥔 요소는 드롭다운과 함께 사라진다 — AI 를 닫을 때 돌아올 자리를
+  // 칩으로 정해 둔다(WD-1875). 칩에 초점을 실제로 주지는 않는다 — 주면 칩이 가려지지 않는 배치(넓은 화면·전체 화면 모드)에서
+  // 저절로 이동해도 새 화면 제목이 초점을 받지 못하고, 한 번 더 들어온 Enter 가 칩의 모드 순환을 누른다.
+  // AIProvider 가 여는 순간의 자리를 적은(layout effect) 뒤에 고치도록 passive effect 로 둔다.
+  useEffect(() => {
+    if (!isOpen) return;
+    // AI 가 열리면 빠른 질문 칸은 blur 없이 사라진다 — 남겨 두면 마우스가 벗어나도 드롭다운이 닫히지 않는다
+    inputFocusedRef.current = false;
+    const wasInDropdown = focusInDropdownRef.current;
+    focusInDropdownRef.current = false;
+    const origin = openFocusOriginRef.current;
+    const originInDropdown = !!chipAreaRef.current?.contains(origin) && !chipRef.current?.contains(origin);
+    // 드롭다운이 초점을 쥔 채 마우스로 닫히면 blur 가 오지 않아 표시가 남는다 — 여는 순간 초점이 다른 곳에 있었으면 그 자리로 둔다
+    if (!wasInDropdown || !(originInDropdown || isFocusDropped(origin))) return;
+    if (originInDropdown) {
+      // 초점을 놓아 채팅 입력칸이 받게 하고, 채팅을 가리지 않게 드롭다운을 닫는다
+      if (origin instanceof HTMLElement) origin.blur();
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 초점이 드롭다운에 있었는지는 연 뒤의 DOM 을 봐야 알 수 있다
+      setShowDropdown(false);
+    }
+    openFocusOriginRef.current = chipRef.current;
+  }, [isOpen, openFocusOriginRef]);
+
+  /** 빠른 질문을 보낸 뒤 드롭다운만 닫는다 — 초점은 옮기지 않는다(위 effect 참고, WD-1875) */
+  const handleQuickQuestionSent = useCallback(() => setShowDropdown(false), []);
+
+  /**
+   * Esc 로 드롭다운을 닫는다. 포커스가 칩·드롭다운 안에 있었으면 칩으로 돌린다 — 드롭다운 안 요소가 사라지며
+   * body 로 떨어지지 않게(WD-427). 호버로 열고 포커스는 본문에 있던 경우는 그 자리를 빼앗지 않는다.
+   */
+  const handleCloseDropdown = useCallback(() => {
+    if (chipAreaRef.current?.contains(document.activeElement)) chipRef.current?.focus();
+    setShowDropdown(false);
+  }, []);
 
   /**
    * 드롭다운 Escape 닫기 — 칩·드롭다운 내부 포커스 모두 이 리스너 하나로 처리한다.
@@ -383,15 +437,11 @@ export function AIStatusChip() {
       // 모바일 서랍 등에 가려져(inert) 있으면 Escape 는 위 겹의 몫 — 소비하지 않아야 서랍이 닫힌다(WD-1736)
       if (isCoveredByInert(chipAreaRef.current)) return;
       e.preventDefault();
-      // 포커스가 칩·드롭다운 안에 있었으면 칩으로 돌린다 — 드롭다운 안 요소가 사라지며 body 로 떨어지지 않게(WD-427).
-      // 호버로 열고 포커스는 본문에 있던 경우는 그 자리를 빼앗지 않는다.
-      const focusInside = chipAreaRef.current?.contains(document.activeElement) ?? false;
-      setShowDropdown(false);
-      if (focusInside) chipRef.current?.focus();
+      handleCloseDropdown();
     }
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [showDropdown]);
+  }, [showDropdown, handleCloseDropdown]);
 
   /**
    * 알림 패널(과 청크를 받는 동안의 자리)을 닫는다. Esc·「닫기」로 닫으면 연 벨 버튼으로 포커스를 돌린다 —
@@ -430,10 +480,6 @@ export function AIStatusChip() {
     }
   }, []);
 
-  const handleCloseDropdown = useCallback(() => {
-    setShowDropdown(false);
-  }, []);
-
   /**
    * 키보드로 드롭다운 열기(WD-427) — 예전에는 3초 호버로만 열려 키보드 사용자는 세션·토큰 사용량을 볼 수 없었다.
    * Enter·Space 는 지금처럼 패널 모드 순환으로 두고(바꾸면 익숙한 동작이 달라진다), 아래 방향키로 연다.
@@ -448,6 +494,7 @@ export function AIStatusChip() {
 
   /** 포커스가 칩·드롭다운 밖으로 나가면 닫는다 — Tab 으로 벗어났는데 드롭다운이 떠 있지 않게(WD-427) */
   const handleChipAreaBlur = (e: React.FocusEvent<HTMLDivElement>) => {
+    focusInDropdownRef.current = false;
     const next = e.relatedTarget as Node | null;
     if (showDropdown && next && !e.currentTarget.contains(next)) {
       setShowDropdown(false);
@@ -524,6 +571,9 @@ export function AIStatusChip() {
         onMouseEnter={handleMouseEnter}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
+        onFocus={(e) => {
+          focusInDropdownRef.current = !chipRef.current?.contains(e.target);
+        }}
         onBlur={handleChipAreaBlur}
       >
         <div
@@ -593,7 +643,7 @@ export function AIStatusChip() {
             contextTokens={contextTokens}
             currentSessionId={currentSessionId}
             inputFocusedRef={inputFocusedRef}
-            onCloseDropdown={handleCloseDropdown}
+            onCloseDropdown={handleQuickQuestionSent}
             autoFocus={focusDropdownOnOpen}
           />
         )}

@@ -10,6 +10,7 @@ import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { aiApi, streamAIChat } from '@/api/ai';
+import { uploadFiles } from '@/api/files';
 import { renderScreen } from '@/test/renderScreen';
 import type { AIMode, AIStreamEvent } from '@/types/ai';
 
@@ -23,6 +24,7 @@ vi.mock('@/api/ai', () => ({
   streamAIChat: vi.fn(),
   AIChatHttpError: class extends Error {},
 }));
+vi.mock('@/api/files', () => ({ uploadFiles: vi.fn() }));
 
 const screenSize = vi.hoisted(() => ({ isDesktop: false }));
 vi.mock('@/hooks/useMediaQuery', () => ({ useMediaQuery: () => screenSize.isDesktop }));
@@ -61,11 +63,14 @@ function Panel({ report }: { report: boolean }) {
       <button type="button" onClick={() => void ai.sendMessage('질문')}>
         보내기
       </button>
+      <button type="button" onClick={() => void ai.sendMessage('질문', [new File(['1875'], '메모.txt')])}>
+        첨부 보내기
+      </button>
       <button type="button" onClick={() => ai.revealPage(TARGET)}>
         드러내기
       </button>
       <span data-testid="state">
-        {`${ai.isOpen ? 'open' : 'closed'} ${ai.mode} ${ai.navCloseCount} ${ai.isStreaming ? 'streaming' : 'idle'}`}
+        {`${ai.isOpen ? 'open' : 'closed'} ${ai.mode} ${ai.isStreaming ? 'streaming' : 'idle'}`}
       </span>
       {ai.isOpen && ai.mode !== 'native' && (
         <MessageList messages={ai.messages} streamingMessage={ai.streamingMessage} isStreaming={ai.isStreaming} />
@@ -121,19 +126,19 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
 
     await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
 
-    await expectState('closed side 1 idle');
+    await expectState('closed side idle');
     expect(view.location()).toBe(TARGET);
   });
 
   it('위젯 버튼을 눌러도 같다', async () => {
     const view = setup();
     await ask(view, toolUse(), { type: 'done' });
-    await expectState('closed side 1 idle');
+    await expectState('closed side idle');
     await click(view, 'AI 열기');
 
     await view.user.click(await widgetButton(INPUT.label));
 
-    await expectState('closed side 2 idle');
+    await expectState('closed side idle');
     expect(view.location()).toBe(TARGET);
   });
 
@@ -141,7 +146,7 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
     const view = setup();
     await ask(view, toolUse());
 
-    await expectState('closed side 1 streaming');
+    await expectState('closed side streaming');
     expect(view.location()).toBe(TARGET);
 
     emit(text('이어지는 답'));
@@ -154,7 +159,7 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
     async (when) => {
       const view = setup();
       await ask(view, toolUse());
-      await expectState('closed side 1 streaming');
+      await expectState('closed side streaming');
 
       if (when === '닫힌 동안') emit(toolUse(NEXT_INPUT));
       await click(view, 'AI 열기');
@@ -163,11 +168,11 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
       const button = await widgetButton(NEXT_INPUT.label);
       await settle();
       expect(view.location()).toBe(TARGET);
-      expect(state()).toBe('open side 1 streaming');
+      expect(state()).toBe('open side streaming');
 
       await view.user.click(button);
       expect(view.location()).toBe(NEXT_TARGET);
-      await expectState('closed side 2 streaming');
+      await expectState('closed side streaming');
     },
   );
 
@@ -179,7 +184,7 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
 
     emit(toolUse(), toolUse(NEXT_INPUT));
 
-    await expectState('closed side 1 streaming');
+    await expectState('closed side streaming');
     await settle();
     expect(view.location()).toBe(TARGET);
   });
@@ -187,13 +192,38 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
   it('다음 답변의 navigate_to 는 다시 저절로 이동한다', async () => {
     const view = setup();
     await ask(view, toolUse());
-    await expectState('closed side 1 streaming');
+    await expectState('closed side streaming');
     emit({ type: 'done' });
 
     await ask(view, toolUse(NEXT_INPUT));
 
     await waitFor(() => expect(view.location()).toBe(NEXT_TARGET));
-    await expectState('closed side 2 streaming');
+    await expectState('closed side streaming');
+  });
+
+  it('첨부를 올리는 중에 앞 답변의 링크로 옮기면, 올린 뒤의 답변도 저절로 이동하지 않고 그다음 답변은 이동한다', async () => {
+    let finishUpload!: () => void;
+    vi.mocked(uploadFiles).mockReturnValue(new Promise((resolve) => { finishUpload = () => resolve([]); }));
+    const view = setup();
+    await ask(view, text(`[목록 열기](${TARGET})`), { type: 'done' });
+    await click(view, '첨부 보내기');
+    await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
+    await expectState('closed side idle');
+
+    await act(async () => finishUpload());
+    await expectState('closed side streaming');
+    await click(view, 'AI 열기');
+    emit(toolUse(NEXT_INPUT));
+
+    await widgetButton(NEXT_INPUT.label);
+    await settle();
+    expect(view.location()).toBe(TARGET);
+    expect(state()).toBe('open side streaming');
+
+    emit({ type: 'done' });
+    await click(view, '보내기');
+    emit(toolUse(NEXT_INPUT));
+    await waitFor(() => expect(view.location()).toBe(NEXT_TARGET));
   });
 
   it.each(['fullscreen', 'native'] as const)('%s 모드면 닫히고 모드는 side', async (mode) => {
@@ -202,15 +232,15 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
 
     await click(view, '드러내기');
 
-    await expectState('closed side 1 idle');
+    await expectState('closed side idle');
   });
 
-  it('닫혀 있으면 모드·닫은 횟수를 바꾸지 않는다', async () => {
+  it('닫혀 있으면 모드를 바꾸지 않는다', async () => {
     const view = setup({ mode: 'fullscreen' });
 
     await click(view, '드러내기');
 
-    expect(state()).toBe('closed fullscreen 0 idle');
+    expect(state()).toBe('closed fullscreen idle');
   });
 
   it.each(['side', 'fullscreen'] as const)('%s 에서 같은 화면 링크면 AI 를 연 버튼으로 초점이 돌아온다', async (mode) => {
@@ -219,7 +249,7 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
 
     await view.user.click(await screen.findByRole('link', { name: '지금 화면' }));
 
-    await expectState('closed side 1 idle');
+    await expectState('closed side idle');
     await waitFor(() => expect(screen.getByRole('button', { name: 'AI 열기' })).toHaveFocus());
   });
 
@@ -230,7 +260,7 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
 
     await view.user.click(await screen.findByRole('button', { name: /실행 상세 보기/ }));
 
-    await expectState('closed side 1 idle');
+    await expectState('closed side idle');
     expect(view.location()).toBe(DETAIL);
   });
 });
@@ -240,13 +270,13 @@ describe('넓은 화면 — AI 는 열린 채다 (WD-1875)', () => {
     screenSize.isDesktop = true;
   });
 
-  it.each(['side', 'fullscreen', 'native'] as const)('%s 모드에서 이동하면 side 로 열려 있고 닫은 횟수는 0', async (mode) => {
+  it.each(['side', 'fullscreen', 'native'] as const)('%s 모드에서 이동하면 side 로 열려 있다', async (mode) => {
     const view = setup({ mode });
     await click(view, 'AI 열기');
 
     await click(view, '드러내기');
 
-    expect(state()).toBe('open side 0 idle');
+    expect(state()).toBe('open side idle');
   });
 
   it('리포트의 「실행 상세 보기」는 전체 화면을 side 로만 바꾼다 (WD-1841)', async () => {
@@ -256,6 +286,6 @@ describe('넓은 화면 — AI 는 열린 채다 (WD-1875)', () => {
     await view.user.click(await screen.findByRole('button', { name: /실행 상세 보기/ }));
 
     expect(view.location()).toBe(DETAIL);
-    expect(state()).toBe('open side 0 idle');
+    expect(state()).toBe('open side idle');
   });
 });

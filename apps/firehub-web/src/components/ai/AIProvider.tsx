@@ -55,8 +55,6 @@ interface AIContextValue {
   setMode: (mode: AIMode) => void;
   /** 옮겨 간(옮겨 갈) 화면이 AI 에 가리지 않게 한다(WD-1875). to 는 목적지(뒤로 가기는 없음). AI 창을 닫았으면 true */
   revealPage: (to?: string) => boolean;
-  /** 이동으로 창을 닫을 때마다 1 늘어난다 (WD-1875) */
-  navCloseCount: number;
   sendMessage: (content: string, files?: File[]) => Promise<boolean>;
   /** 이력 로딩 중이면 그 대화에 묶어 보관했다가 로딩이 끝나면(같은 대화일 때만) 보낸다 — 「AI 에게 묻기」용 (WD-1004) */
   sendAfterHistoryLoaded: (content: string) => void;
@@ -246,7 +244,6 @@ export function AIProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     revealStateRef.current = { isOpen, mode, isDesktop, pathname };
   }, [isOpen, mode, isDesktop, pathname]);
-  const [navCloseCount, setNavCloseCount] = useState(0);
   const revealPage = useCallback((to?: string) => {
     const view = revealStateRef.current;
     if (!revealPageBehindAI({ ...view, setMode, closeAI })) return false;
@@ -255,7 +252,6 @@ export function AIProvider({ children }: { children: ReactNode }) {
     const opener = openFocusOriginRef.current;
     openFocusOriginRef.current = null;
     blockAutoNavigateForReply();
-    setNavCloseCount((count) => count + 1);
     // 같은 화면이면 옮길 제목이 없으니 AI 를 열었던 자리로 돌려준다
     if (opener instanceof HTMLElement && opener !== document.body) {
       const returnIfSamePage = () => {
@@ -325,7 +321,6 @@ export function AIProvider({ children }: { children: ReactNode }) {
       toggleAI,
       setMode,
       revealPage,
-      navCloseCount,
       sendMessage,
       sendAfterHistoryLoaded,
       stopStreaming,
@@ -359,7 +354,6 @@ export function AIProvider({ children }: { children: ReactNode }) {
       toggleAI,
       setMode,
       revealPage,
-      navCloseCount,
       sendMessage,
       sendAfterHistoryLoaded,
       stopStreaming,

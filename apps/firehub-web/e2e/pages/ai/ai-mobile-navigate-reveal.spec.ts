@@ -93,6 +93,20 @@ async function send(page: Page, text = '어디로 가면 돼?') {
   await chatInput(page).press('Enter');
 }
 
+/** 키보드로 칩 드롭다운을 열어 빠른 질문을 보낸다 — 초점을 쥔 입력칸이 드롭다운과 함께 사라지고 AI 창이 열린다 */
+async function sendQuickQuestion(page: Page) {
+  await chip(page).press('ArrowDown');
+  const input = page.getByPlaceholder('AI에게 질문하기...');
+  await input.fill('데이터셋 목록 열어 줘');
+  await input.press('Enter');
+}
+
+/** 옆 패널이 화면을 덮는 폭에서 빠른 질문을 보내고 덮일 때까지 기다린다 */
+async function askFromDropdown(page: Page) {
+  await sendQuickQuestion(page);
+  await expect(overlay(page)).toHaveCount(1);
+}
+
 /** 요소 한가운데에 실제로 그려진 것이 그 요소인지 — 덮고 있는 것이 없음을 잰다 */
 async function expectOnTop(target: Locator) {
   await expect
@@ -171,6 +185,163 @@ test.describe('좁은 화면 AI 이동 — 초점 (WD-1875)', () => {
 
     await expect(h1(page, DATASETS)).toBeFocused();
   });
+
+  test('칩 드롭다운의 빠른 질문으로 연 뒤 답변 링크로 이동하면 초점이 새 화면 제목', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await mockReply(page, '[데이터셋 목록](/data/datasets) 에서 확인하세요.');
+    await openScreen(page);
+    await askFromDropdown(page);
+
+    await page.getByRole('link', { name: '데이터셋 목록' }).click();
+
+    await expect(overlay(page)).toHaveCount(0);
+    await expect(h1(page, DATASETS)).toBeFocused();
+  });
+
+  test('칩 드롭다운의 빠른 질문에 AI 가 저절로 이동해도 초점이 새 화면 제목', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const stream = await mockStreamingReply(page);
+    await openScreen(page);
+    await askFromDropdown(page);
+    await stream.push(
+      { type: 'init', sessionId: 'wd-1875' },
+      { type: 'text', content: '이동합니다.' },
+      { type: 'tool_use', toolName: 'navigate_to', input: { type: 'dataset', label: '데이터셋 목록' } },
+    );
+
+    await expect(overlay(page)).toHaveCount(0);
+    await expect(h1(page, DATASETS)).toBeFocused();
+  });
+
+  test('답변 중 드롭다운의 빠른 질문 칸에서 Ctrl+K 로 연 뒤 저절로 이동해도 초점이 새 화면 제목', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const stream = await mockStreamingReply(page);
+    await openScreen(page);
+    await openAI(page);
+    await send(page);
+    await stream.push({ type: 'init', sessionId: 'wd-1875' }, { type: 'text', content: '찾는 중입니다.' });
+    await expect(aiDialog(page).getByText('찾는 중입니다.')).toBeVisible();
+    await page.getByRole('button', { name: 'AI 어시스턴트 닫기' }).click();
+    await expect(overlay(page)).toHaveCount(0);
+    // 답변 중에는 채팅 입력칸이 잠겨, 사라진 빠른 질문 칸의 초점을 받을 곳이 없다
+    await chip(page).press('ArrowDown');
+    await page.getByPlaceholder('AI에게 질문하기...').focus();
+    await page.keyboard.press('Control+k');
+    await expect(overlay(page)).toHaveCount(1);
+
+    await stream.push({ type: 'tool_use', toolName: 'navigate_to', input: { type: 'dataset', label: '데이터셋 목록' } });
+
+    await expect(overlay(page)).toHaveCount(0);
+    await expect(h1(page, DATASETS)).toBeFocused();
+  });
+
+  // 칩이 가려지지(inert) 않는 배치 — 칩이 초점을 쥐고 있으면 새 화면 제목이 받지 못한다
+  for (const { name, width, mode } of [
+    { name: '1280px 옆 패널', width: 1280, mode: 'side' },
+    { name: '1280px 전체 화면 모드', width: 1280, mode: 'fullscreen' },
+    { name: '390px 전체 화면 모드', width: 390, mode: 'fullscreen' },
+  ]) {
+    test(`${name} — 빠른 질문에 AI 가 저절로 이동하면 초점이 새 화면 제목`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await page.addInitScript((m) => localStorage.setItem('ai-mode', m), mode);
+      const stream = await mockStreamingReply(page);
+      await openScreen(page);
+      await page.setViewportSize({ width, height: 800 });
+      await sendQuickQuestion(page);
+      await stream.push(
+        { type: 'init', sessionId: 'wd-1875' },
+        { type: 'text', content: '이동합니다.' },
+        { type: 'tool_use', toolName: 'navigate_to', input: { type: 'dataset', label: '데이터셋 목록' } },
+      );
+
+      await expect(page).toHaveURL(/\/data\/datasets$/);
+      await expect(h1(page, DATASETS)).toBeFocused();
+    });
+  }
+
+  test('1280px — 빠른 질문의 Enter 가 두 번 들어와도 AI 는 옆 패널 그대로다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await mockStreamingReply(page);
+    await openScreen(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await sendQuickQuestion(page);
+    await expect(chatInput(page)).toBeVisible();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+
+    await waitFrames(page, 2);
+    await expect(fullscreenMarker(page)).toHaveCount(0);
+    await expect(chatInput(page)).toBeVisible();
+    await expect(chip(page)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('1280px — 빠른 질문으로 연 옆 패널을 X 로 닫으면 초점이 AI 칩', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await mockReply(page, '안녕하세요.');
+    await openScreen(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await sendQuickQuestion(page);
+    await expect(page.getByText('안녕하세요.')).toBeVisible();
+
+    await page.getByRole('button', { name: 'AI 어시스턴트 닫기' }).click();
+
+    await expect(chip(page)).toBeFocused();
+  });
+
+  for (const mode of ['side', 'fullscreen']) {
+    test(`1280px — 드롭다운에서 Ctrl+K 로 연 AI(${mode})를 Ctrl+K 로 닫으면 초점이 AI 칩이고 드롭다운은 없다`, { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await page.addInitScript((m) => localStorage.setItem('ai-mode', m), mode);
+      await openScreen(page);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await chip(page).press('ArrowDown');
+      await page.keyboard.press('Control+k');
+      await expect(chatInput(page)).toBeFocused();
+      await expect(chip(page)).toHaveAttribute('aria-expanded', 'false');
+
+      await page.keyboard.press('Control+k');
+
+      await expect(chip(page)).toBeFocused();
+    });
+  }
+
+  for (const where of ['빠른 질문 칸', '드롭다운']) {
+    test(`${where}에서 Ctrl+K 로 연 뒤 지금 화면의 링크를 누르면 초점이 AI 칩`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await mockReply(page, '[지금 화면](/data/datasets) 에 있습니다.');
+      await openScreen(page, '/data/datasets');
+      await openAI(page);
+      await send(page);
+      await expect(page.getByRole('link', { name: '지금 화면' })).toBeVisible();
+      await page.getByRole('button', { name: 'AI 어시스턴트 닫기' }).click();
+      await expect(overlay(page)).toHaveCount(0);
+
+      // 키보드로 열면 드롭다운 자체가 초점을 받는다
+      await chip(page).press('ArrowDown');
+      if (where === '빠른 질문 칸') await page.getByPlaceholder('AI에게 질문하기...').focus();
+      await page.keyboard.press('Control+k');
+      await expect(chatInput(page)).toBeFocused();
+      await page.getByRole('link', { name: '지금 화면' }).click();
+
+      await expect(overlay(page)).toHaveCount(0);
+      await expect(chip(page)).toBeFocused();
+    });
+  }
+
+  for (const how of ['X', 'Esc']) {
+    test(`칩 드롭다운의 빠른 질문으로 연 뒤 ${how} 로 닫으면 초점이 AI 칩`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await mockReply(page, '안녕하세요.');
+      await openScreen(page);
+      await askFromDropdown(page);
+      await expect(aiDialog(page).getByText('안녕하세요.')).toBeVisible();
+
+      if (how === 'X') await page.getByRole('button', { name: 'AI 어시스턴트 닫기' }).click();
+      else await page.keyboard.press('Escape');
+
+      await expect(overlay(page)).toHaveCount(0);
+      await expect(chip(page)).toBeFocused();
+    });
+  }
 
   test('전체 화면에서 메뉴로 이동하면 초점이 새 화면 제목', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openScreen(page, '/data/datasets');
@@ -291,6 +462,34 @@ test.describe('좁은 화면 AI 이동 — 초점 (WD-1875)', () => {
       await expectOnTop(h1(page, '홈'));
       await expect(page.getByRole('button', { name: '메뉴 열기' })).toBeVisible();
       await expect(h1(page, '홈')).toBeFocused();
+    });
+
+    test(`메뉴 서랍의 「프로필」로 옮기면 새 화면이 보이고 초점이 제목 (AI ${ai})`, { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await openScreen(page, '/data/datasets');
+      if (ai === '전체 화면') await openFullscreen(page);
+      const goToProfile = async () => {
+        await page.getByRole('button', { name: '메뉴 열기' }).click();
+        await page.getByRole('dialog', { name: '메뉴' }).getByRole('button', { name: /테스트 사용자/ }).click();
+        await page.getByRole('menuitem', { name: '프로필' }).click();
+      };
+      await goToProfile();
+
+      await expect(page).toHaveURL(/\/profile$/);
+      await expect(fullscreenMarker(page)).toBeHidden();
+      await expectOnTop(h1(page, '내 프로필'));
+      await expect(page.getByRole('button', { name: '메뉴 열기' })).toBeVisible();
+      await expect(h1(page, '내 프로필')).toBeFocused();
+      // 닫히는 메뉴가 뒤늦게 초점을 가져가지 않는다
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      await waitFrames(page, 20);
+      await expect(h1(page, '내 프로필')).toBeFocused();
+
+      // 이미 그 화면이면 서랍만 닫고 메뉴 버튼으로 돌아온다
+      await goToProfile();
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '메뉴 열기' })).toBeFocused();
     });
   }
 
@@ -419,6 +618,27 @@ test.describe('좁은 화면 AI 이동 — 초점 (WD-1875)', () => {
     await expect(chipElement(page)).toHaveAttribute('aria-expanded', 'false');
     await expectOnTop(h1(page, DATASETS));
   });
+
+  for (const how of ['X', 'Esc']) {
+    test(`터치로 AI 를 열고 3초가 지나 ${how} 로 닫으면 드롭다운이 없다`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await page.clock.install();
+      await openScreen(page, '/data/datasets');
+      await expect(h1(page, DATASETS)).toBeVisible();
+      // 터치에는 칩을 벗어나는 마우스 이벤트가 없다 — 키보드로 열어 마우스를 칩 밖에 두면 같은 조건이다
+      await chip(page).press('Enter');
+      await expect(chatInput(page)).toBeFocused();
+      await page.clock.runFor(3_500);
+      await expect(chipElement(page)).toHaveAttribute('aria-expanded', 'true');
+
+      if (how === 'X') await page.getByRole('button', { name: 'AI 어시스턴트 닫기' }).click();
+      else await page.keyboard.press('Escape');
+
+      await expect(overlay(page)).toHaveCount(0);
+      await expect(chipElement(page)).toHaveAttribute('aria-expanded', 'false');
+      await page.clock.runFor(5_000);
+      await expect(chipElement(page)).toHaveAttribute('aria-expanded', 'false');
+    });
+  }
 
   test('마우스를 칩 자리에 둔 채 저절로 이동하면 드롭다운이 뜨지 않고, 움직이면 뜬다', { tag: '@input' }, async ({
     authenticatedPage: page,

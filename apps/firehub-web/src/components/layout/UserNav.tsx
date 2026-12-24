@@ -44,12 +44,17 @@ function ThemeColorSwatch({ light, dark }: { light: string; dark: string }) {
 
 interface UserNavProps {
   collapsed?: boolean;
+  /** 확인 창 없이 바로 이동했을 때 부른다 — 셸이 메뉴 서랍·AI 를 비켜 새 화면을 보이게 한다. 「이탈」로 옮길 때는 셸이 따로 듣는다 (WD-1875) */
+  onNavigate?: (path: string) => void;
 }
 
-export function UserNav({ collapsed = false }: UserNavProps) {
+export function UserNav({ collapsed = false, onNavigate }: UserNavProps) {
   const { user, logout } = useAuth();
   // 메뉴 항목은 <a> 가 아니라 미저장 가드의 클릭 캡처가 못 잡는다 — 프로그램 이동을 가드에 맡긴다 (WD-1787).
   const guardedNavigate = useGuardedNavigate();
+  const goTo = (path: string) => {
+    if (guardedNavigate(path)) onNavigate?.(path);
+  };
   // theme = 사용자가 고른 설정('light'|'dark'|'system'), resolvedTheme = 실제 적용된 모드.
   // #369: 선택 상태는 '설정'을 표시해야 하므로 theme을 쓴다. (resolvedTheme은 'system'을 절대
   // 반환하지 않아, 시스템 버튼이 영영 선택 표시되지 않는 결함이 있었다)
@@ -102,11 +107,11 @@ export function UserNav({ collapsed = false }: UserNavProps) {
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => guardedNavigate('/profile')}>
+        <DropdownMenuItem onClick={() => goTo('/profile')}>
           <User />
           프로필
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => guardedNavigate('/settings/channels')}>
+        <DropdownMenuItem onClick={() => goTo('/settings/channels')}>
           <Bell />
           알림 채널
         </DropdownMenuItem>
