@@ -363,6 +363,87 @@ test.describe('API 연결 페이지', () => {
     await expect(baseUrlInput).toBeFocused();
     await expect(dialog.getByText(message)).toBeVisible();
   });
+
+  // @input — 진행 중 잠금의 포커스 유지: happy-dom 은 disabled 가 된 버튼의 blur 를 실제 브라우저처럼 재지 못한다
+  for (const { status, error, message } of [
+    { status: 409, error: 'Conflict', message: '이미 있는 연결 이름입니다.' },
+    { status: 500, error: 'Internal Server Error', message: '서버 오류가 발생했습니다.' },
+  ]) {
+    test(`칸을 지목하지 않은 ${status} 실패 뒤에도 「만들기」가 키보드 포커스를 지킨다 (WD-1855)`, { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await setupApiConnectionListMocks(page);
+      const held = await holdApi(page, 'POST', '/api/v1/api-connections', status, { status, error, message });
+      await page.goto('/admin/api-connections');
+      await page.getByRole('button', { name: '새 연결' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel(/^연결 이름/).fill('포커스 확인 연결');
+      await dialog.getByLabel(/^Base URL/).fill('https://api.example.com');
+      await dialog.getByLabel(/^헤더 이름/).fill('X-API-Key');
+      await dialog.getByLabel(/^키 값/).fill('test-api-key-12345');
+
+      const createButton = dialog.getByRole('button', { name: '만들기' });
+      await createButton.focus();
+      await page.keyboard.press('Enter');
+      const pendingButton = dialog.getByRole('button', { name: '만드는 중...' });
+      await expect(pendingButton).toBeFocused();
+      await expect(pendingButton).toHaveAttribute('aria-disabled', 'true');
+      // 잠긴 버튼에서의 Enter·Space 는 두 번째 요청을 만들지 않아야 한다 — 응답을 붙잡은 채로 센다
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Space');
+      await expectSingleHeldRequest(() => held.requests.length);
+      held.release();
+
+      // 라벨은 오류 처리보다 먼저 돌아오므로, 서버 메시지 알림이 뜬 뒤(처리 끝)에 포커스를 본다
+      await expect(page.getByText(message)).toBeVisible();
+      await expect(createButton).toBeFocused();
+      await expect(dialog).toBeVisible();
+      await expect(page.getByText('같은 이름의 연결을 만드는 중입니다')).toHaveCount(0);
+      expect(held.requests.length).toBe(1);
+    });
+  }
+  // @input — 키보드 자동 반복·닫힘 애니메이션 중 입력은 실제 브라우저에서만 재현된다
+  test('「만들기」의 Enter 자동 반복은 실패 뒤 요청을 다시 보내지 않고, 성공해 닫히는 창의 Enter 는 오류를 남기지 않는다 (WD-1855)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupApiConnectionListMocks(page);
+    const failed = await mockApi(page, 'POST', '/api/v1/api-connections', { message: '서버 오류' }, { status: 500, capture: true });
+    await page.goto('/admin/api-connections');
+    // 닫힘 애니메이션을 늘려 「닫혔지만 아직 화면에 남은」 구간을 결정적으로 만든다
+    await page.addStyleTag({ content: '[data-state="closed"] { animation-duration: 3s !important; }' });
+    await page.getByRole('button', { name: '새 연결' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(/^연결 이름/).fill('반복 확인 연결');
+    await dialog.getByLabel(/^Base URL/).fill('https://api.example.com');
+    await dialog.getByLabel(/^헤더 이름/).fill('X-API-Key');
+    await dialog.getByLabel(/^키 값/).fill('test-api-key-12345');
+    const createButton = dialog.getByRole('button', { name: '만들기' });
+    await createButton.focus();
+
+    // 버리는 것은 Enter 반복뿐이다 — Tab 을 누르고 있으면 「만들기」를 지나 계속 옮겨 가야 한다
+    await dialog.getByRole('button', { name: '연결 테스트' }).focus();
+    await page.keyboard.down('Tab');
+    await expect(createButton).toBeFocused();
+    await page.keyboard.down('Tab');
+    await expect(createButton).not.toBeFocused();
+    await page.keyboard.up('Tab');
+    await createButton.focus();
+
+    // down 을 up 없이 거듭하면 두 번째부터 event.repeat 인 keydown 이 된다
+    await page.keyboard.down('Enter');
+    await expect(page.getByText('서버 오류')).toBeVisible();
+    await expect(createButton).not.toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    expect(failed.requests.length).toBe(1);
+
+    const created = await mockApi(page, 'POST', '/api/v1/api-connections', { id: 99, name: '반복 확인 연결' }, { status: 201, capture: true });
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('API 연결이 생성되었습니다.')).toBeVisible();
+    await expect(dialog).toHaveAttribute('data-state', 'closed');
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('button', { name: '새 연결' }).click();
+    await expect(dialog.getByLabel(/^연결 이름/)).not.toHaveAttribute('aria-invalid', 'true');
+    expect(created.requests.length).toBe(1);
+  });
 });
 
 /**

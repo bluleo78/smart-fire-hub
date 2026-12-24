@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 
 import { apiConnectionsApi } from '@/api/api-connections';
 import { PageHeading } from '@/components/PageHeading';
+import { PendingButton } from '@/components/PendingButton';
 import { FormField } from '@/components/ui/form-field';
 import { SearchInput } from '@/components/ui/search-input';
 import { SimplePagination } from '@/components/ui/simple-pagination';
@@ -478,6 +479,9 @@ export default function ApiConnectionListPage() {
    * 그 밖의 서버 오류(중복 이름 등)는 그대로 토스트로 알린다.
    */
   const handleCreate = async () => {
+    // (WD-1855) 성공해 닫히는 중인 창(닫힘 애니메이션)의 버튼은 포커스를 쥔 채 남는다 — 비운 폼을 검사해 다음에 연 창에
+    // 빈 값 오류가 남지 않게 닫힌 뒤의 누름은 버린다
+    if (!dialogOpen) return;
     // 칸 규칙·문구는 상세 편집과 같은 공용 도우미(api-connection-form)로 한다(WD-666) — 비었으면 빈 값 안내,
     // Base URL 은 http/https 시작·호스트 있음·공백 없음(서버 URI.create 가 거절), 헬스체크 경로는 입력했다면 / 시작.
     const nextErrors: CreateFieldErrors = {
@@ -825,13 +829,19 @@ export default function ApiConnectionListPage() {
                     >
                       {testing ? '테스트 중...' : '연결 테스트'}
                     </Button>
-                    <Button
+                    {/* (WD-1855) 진행 중 잠금은 disabled 가 아니라 aria-disabled(PendingButton) — disabled 는 누른 버튼의 포커스를
+                        body 로 떨어뜨려, 칸을 지목하지 않은 실패(409·500) 뒤 키보드 사용자가 자리를 잃는다. 중복 클릭도 PendingButton 이 막는다. */}
+                    <PendingButton
                       className="flex-1"
                       onClick={handleCreate}
-                      disabled={creating}
+                      // (WD-1855) 포커스가 남으므로 Enter 를 누르고 있으면 실패 직후 자동 반복이 같은 요청을 또 보낸다 — Enter 반복만 버린다(Tab 반복까지 막으면 포커스가 버튼에 갇힌다)
+                      onKeyDown={(e) => {
+                        if (e.repeat && e.key === 'Enter') e.preventDefault();
+                      }}
+                      pending={creating}
                     >
                       {creating ? '만드는 중...' : '만들기'}
-                    </Button>
+                    </PendingButton>
                   </div>
                 </div>
               </DialogContent>
