@@ -43,7 +43,7 @@ import { JobExecutionStatusLine, type JobExecutionView } from './components/JobE
 import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
-import { notifyJobAlreadyRunning, notifyJobFailure } from './job-action-toast';
+import { notifyActionFailure, notifyJobAlreadyRunning } from './job-action-toast';
 import { isAtJob, JOB_TABS, jobPath, jobTabUrl, moveStrandedTabFocus, NEW_JOB_TABS, tabInUrl, useOpenJobTab } from './job-tab-nav';
 import { navLocationKey } from './nav-location';
 import JobExecutionsTab from './tabs/JobExecutionsTab';
@@ -593,7 +593,7 @@ export default function ProactiveJobDetailPage() {
     try {
       await deleteMutation.mutateAsync(jobId);
     } catch (err) {
-      notifyJobFailure(err, job.name, '작업 삭제에 실패했습니다.', !isAtJob(jobId));
+      notifyActionFailure(err, job.name, '작업 삭제에 실패했습니다.', !isAtJob(jobId));
       return;
     }
     // 다른 화면에 있으면 끌고 가지 않는다 — 거기서 쓰던 값이 사라진다. 복제의 movedAway 를 쓰지 않는 것은
@@ -612,7 +612,7 @@ export default function ProactiveJobDetailPage() {
     try {
       await disableMutation.mutateAsync(jobId);
     } catch (err) {
-      notifyJobFailure(err, job.name, '작업을 끄지 못했습니다.', !isAtJob(jobId));
+      notifyActionFailure(err, job.name, '작업을 끄지 못했습니다.', !isAtJob(jobId));
       return;
     }
     toast.success(isAtJob(jobId) ? '작업이 비활성화되었습니다.' : `「${job.name}」 작업이 비활성화되었습니다.`);
@@ -631,7 +631,7 @@ export default function ProactiveJobDetailPage() {
         notifyJobAlreadyRunning(err, job.name, !isAtJob(jobId), openExecutions);
         return;
       }
-      notifyJobFailure(err, job.name, '실행에 실패했습니다.', !isAtJob(jobId));
+      notifyActionFailure(err, job.name, '실행에 실패했습니다.', !isAtJob(jobId));
       return;
     }
     // 성공 응답의 실행 id 로 줄을 바로 옮긴다 — 재조회·폴링이 오기 전에도 새 실행이 보이고,
@@ -666,7 +666,7 @@ export default function ProactiveJobDetailPage() {
     try {
       created = await cloneMutation.mutateAsync(job);
     } catch (err) {
-      notifyJobFailure(err, job.name, '작업 복제에 실패했습니다.', !isAtJob(jobId));
+      notifyActionFailure(err, job.name, '작업 복제에 실패했습니다.', !isAtJob(jobId));
       return;
     }
     toast.success(cloneSuccessMessage(created.name));

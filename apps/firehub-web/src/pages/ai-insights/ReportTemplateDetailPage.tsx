@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { AlertTriangle, ArrowLeft, Copy, Pencil, Trash2 } from 'lucide-react';
 import { type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
-import { type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
+import { matchPath, type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { proactiveApi, type ReportTemplate, type ReportTemplateSummary } from '@/api/proactive';
@@ -39,10 +39,11 @@ import { Label } from '@/components/ui/label';
 import { DelayedStatus } from '@/components/ui/table-empty';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemplate, useFetchLatestProactiveTemplate, useInvalidateTemplateListOnEntryNotFound, useProactiveJobs, useProactiveTemplate, useProactiveTemplates, useUpdateProactiveTemplate } from '@/hooks/queries/useProactiveMessages';
+import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemplate, useFetchLatestProactiveTemplate, useInvalidateTemplateListOnEntryNotFound, useIsDeletingProactiveTemplate, useProactiveJobs, useProactiveTemplate, useProactiveTemplates, useUpdateProactiveTemplate } from '@/hooks/queries/useProactiveMessages';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useStillHere } from '@/hooks/useStillHere';
 import { useTabFocusGuard } from '@/hooks/useTabFocusGuard';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError, isGoneError, isNotFoundError } from '@/lib/api-error';
@@ -65,6 +66,8 @@ import { SectionPropertyEditor } from './components/SectionPropertyEditor';
 import { SectionTreeBuilder } from './components/SectionTreeBuilder';
 import { TemplateJsonEditor } from './components/TemplateJsonEditor';
 import { useSectionTree } from './hooks/useSectionTree';
+import { notifyActionFailure } from './job-action-toast';
+import { navLocationKey } from './nav-location';
 
 const DEFAULT_STRUCTURE = serializeTemplateStructure([]);
 
@@ -73,6 +76,14 @@ const TEMPLATE_FORM_FIELDS = Object.keys(reportTemplateSchema.shape);
 
 /** 편집 빌더가 두 열(섹션 구조 | 섹션 편집)로 놓이는 폭 — `lg:grid-cols-5` 와 같은 기준이다(WD-376). */
 const TWO_COLUMN_MQ = '(min-width: 1024px)';
+
+/**
+ * 지금 브라우저 주소가 그 양식의 상세인가 — 화면이 사라진 뒤에도 물을 수 있게 주소를 본다(isAtJob 과 같은 규칙).
+ * 떠났다 같은 양식으로 돌아와 있으면 참이다 (WD-1903)
+ */
+function isAtTemplate(templateId: number): boolean {
+  return parseRouteId(matchPath('/ai-insights/templates/:id', navLocationKey())?.params.id) === templateId;
+}
 
 /**
  * 목록 요약(ReportTemplateSummary)을 폴백용 ReportTemplate 형태로 변환한다(#632).
@@ -104,6 +115,8 @@ export default function ReportTemplateDetailPage() {
 
 /** 「리포트 양식을 찾을 수 없습니다」 토스트 id — 잘못된 주소 id 와 없는 양식이 같은 id 를 써 StrictMode 이중 실행에도 하나만 뜬다 */
 const TEMPLATE_NOT_FOUND_TOAST_ID = 'template-not-found';
+/** 떠난 뒤의 알림은 앞에 양식 이름을 붙여 쓴다 (WD-1903) */
+const TEMPLATE_NOT_FOUND_MESSAGE = '리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
 
 /** 「불러오는 데 실패」 토스트 id(WD-661) — 같은 실패를 여러 번 알려도(StrictMode 이중 실행 등) 토스트가 하나만 뜬다 */
 const TEMPLATE_LOAD_FAILED_TOAST_ID = 'template-load-failed';
@@ -112,7 +125,7 @@ const TAB_SWITCH_ERROR_TOAST_ID = 'template-tab-switch-error';
 
 /** 「리포트 양식을 찾을 수 없습니다」 토스트 — 이동 방식이 다른 호출부(없는 양식·편집 중 지워짐)가 같은 문구·id 를 쓰도록 한곳에 둔다(WD-1500) */
 function toastTemplateNotFound() {
-  toast.error('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.', { id: TEMPLATE_NOT_FOUND_TOAST_ID });
+  toast.error(TEMPLATE_NOT_FOUND_MESSAGE, { id: TEMPLATE_NOT_FOUND_TOAST_ID });
 }
 
 /**
@@ -249,6 +262,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const createMutation = useCreateProactiveTemplate();
   const updateMutation = useUpdateProactiveTemplate();
   const deleteMutation = useDeleteProactiveTemplate();
+  // 지우는 중인 양식은 떠났다 다시 열어도 잠근다 — mutation 의 isPending 은 언마운트되면 사라진다 (WD-1903)
+  const isDeleting = useIsDeletingProactiveTemplate(templateId);
+  const markHere = useStillHere();
 
   const [isEditing, setIsEditing] = useState(isNew);
   // 「편집」으로 편집 폼이 열리면 첫 칸으로, 「취소」·「저장」 뒤에는 「편집」 버튼으로 포커스를 옮긴다(WD-415)
@@ -552,6 +568,32 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       TEMPLATE_FORM_FIELDS,
     );
 
+  /**
+   * 새 양식 만들기 — mutate 콜백은 화면이 언마운트되면 불리지 않아 promise 를 기다린다.
+   * 떠났으면 이름을 넣어 알리기만 하고, 화면 이동·칸 오류는 하지 않는다 (WD-1903)
+   */
+  const createNewTemplate = async (payload: Parameters<typeof createMutation.mutateAsync>[0]) => {
+    const stillHere = markHere();
+    let created: ReportTemplate;
+    try {
+      created = await createMutation.mutateAsync(payload);
+    } catch (err) {
+      const away = !stillHere();
+      if (!away && applyTemplateFieldErrors(err)) return;
+      notifyActionFailure(err, payload.name, '리포트 양식 생성에 실패했습니다.', away);
+      return;
+    }
+    if (!stillHere()) {
+      toast.success(`「${payload.name}」 리포트 양식이 생성되었습니다.`);
+      return;
+    }
+    toast.success('리포트 양식이 생성되었습니다.');
+    // 저장 성공 → dirty 해제 후 신규 템플릿 상세로 이동 (이슈 #58)
+    setIsDirty(false);
+    setIsEditing(false);
+    navigate(`/ai-insights/templates/${created.id}`);
+  };
+
   /** force: 기준 버전을 보내지 않아 서버가 비교하지 않는다 — 편집 충돌 뒤 「내 변경으로 덮어쓰기」(WD-364) */
   const submitTemplate = (force: boolean) => form.handleSubmit((values) => {
     // JSON 탭 활성 시 현재 structureJson을 파싱하여 sections 반영 (#37)
@@ -583,19 +625,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
 
     // isNew 가 false 인 수정 분기에서는 templateId 가 number 로 좁혀진다 — 0 같은 대체값이 나갈 수 없다(WD-652)
     if (isNew) {
-      createMutation.mutate(payload, {
-        onSuccess: (created) => {
-          toast.success('리포트 양식이 생성되었습니다.');
-          // 저장 성공 → dirty 해제 후 신규 템플릿 상세로 이동 (이슈 #58)
-          setIsDirty(false);
-          setIsEditing(false);
-          navigate(`/ai-insights/templates/${created.id}`);
-        },
-        onError: (err) => {
-          if (applyTemplateFieldErrors(err)) return;
-          handleApiError(err, '리포트 양식 생성에 실패했습니다.');
-        },
-      });
+      return createNewTemplate(payload);
     } else {
       // 단건(전체 양식)을 못 받은 요약 폴백이면 저장하지 않는다 — 빈 섹션·스타일이 덮어써지는 것을 막는 마지막 방어(WD-1209).
       // 버튼을 꺼도 단축 경로·경합으로 들어올 수 있어 여기서도 막는다.
@@ -671,25 +701,32 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     }
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     // 새 양식 화면에는 삭제 버튼이 없지만, 이 검사로 아래 templateId 가 number 로 좁혀져 타입으로도 막힌다(WD-652)
     if (isNew) return;
-    deleteMutation.mutate(templateId, {
-      onSuccess: () => {
-        toast.success('리포트 양식이 삭제되었습니다.');
-        navigate('/ai-insights/templates');
-      },
-      onError: (err) => {
-        // 이미 지워진 양식(WD-1500) — 지우려던 대상이 없으니 결과는 같다. 실패가 아니라 「찾을 수 없음」으로 알리고 목록으로 보낸다.
-        // 목록 캐시는 훅이 무효화하므로 지워진 양식이 목록에 다시 보이지 않는다.
-        if (isNotFoundError(err)) {
-          notifyTemplateNotFound(navigate);
-          return;
-        }
-        handleApiError(err, '리포트 양식 삭제에 실패했습니다.');
-      },
-    });
     setDeleteDialogOpen(false);
+    // 응답이 온 뒤에는 화면이 없을 수 있어 이름은 누를 때 잡는다. 요청을 보내고 떠나도 알리게 promise 를 기다린다 (WD-1903)
+    const name = template?.name ?? '';
+    try {
+      await deleteMutation.mutateAsync(templateId);
+    } catch (err) {
+      const away = !isAtTemplate(templateId);
+      // 이미 지워진 양식(WD-1500) — 지우려던 대상이 없으니 결과는 같다. 실패가 아니라 「찾을 수 없음」으로 알리고 목록으로 보낸다.
+      // 목록 캐시는 훅이 무효화하므로 지워진 양식이 목록에 다시 보이지 않는다. 떠났으면 옮기지 않는다.
+      if (isNotFoundError(err)) {
+        if (away) toast.error(`「${name}」 ${TEMPLATE_NOT_FOUND_MESSAGE}`);
+        else notifyTemplateNotFound(navigate);
+        return;
+      }
+      notifyActionFailure(err, name, '리포트 양식 삭제에 실패했습니다.', away);
+      return;
+    }
+    if (!isAtTemplate(templateId)) {
+      toast.success(`「${name}」 리포트 양식이 삭제되었습니다.`);
+      return;
+    }
+    toast.success('리포트 양식이 삭제되었습니다.');
+    navigate('/ai-insights/templates');
   };
 
   /**
@@ -885,7 +922,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           {/* 복제(POST)·편집(PUT)·삭제(DELETE)는 모두 쓰기 권한이 있을 때만 보인다(WD-133) — 기본 템플릿의 복제도 마찬가지 */}
           {!isNew && !isEditing && canWrite && (
             <>
-              <Button variant="outline" size="sm" onClick={handleClone} disabled={createMutation.isPending || isSummaryOnly}>
+              <Button variant="outline" size="sm" onClick={handleClone} disabled={createMutation.isPending || isSummaryOnly || isDeleting}>
                 <Copy className="h-3.5 w-3.5" />
                 복제
               </Button>
@@ -904,7 +941,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                       e.currentTarget.setAttribute('aria-busy', 'true');
                       startTransition(() => setIsEditing(true));
                     }}
-                    disabled={isSummaryOnly || isGone}
+                    disabled={isSummaryOnly || isGone || isDeleting}
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     편집
@@ -913,7 +950,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                     variant="destructive"
                     size="sm"
                     onClick={() => setDeleteDialogOpen(true)}
-                    disabled={deleteMutation.isPending}
+                    disabled={isDeleting}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     삭제
@@ -1258,7 +1295,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>취소</Button>
-            <Button variant="destructive" onClick={handleDelete} disabled={deleteMutation.isPending}>
+            <Button variant="destructive" onClick={handleDelete} disabled={isDeleting}>
               삭제
             </Button>
           </DialogFooter>

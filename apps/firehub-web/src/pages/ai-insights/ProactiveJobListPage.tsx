@@ -29,7 +29,7 @@ import { isFocusDropped } from '@/lib/focus-lost';
 import { JobRow } from './components/JobRow';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
-import { notifyJobAlreadyRunning, notifyJobFailure } from './job-action-toast';
+import { notifyActionFailure, notifyJobAlreadyRunning } from './job-action-toast';
 import { useOpenJobTab } from './job-tab-nav';
 
 /**
@@ -151,7 +151,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
       ).then(
         () => toast.success(`${stillHere() ? '' : `「${job.name}」 `}작업이 ${enabled ? '활성화' : '비활성화'}되었습니다.`),
         // 서버 사유(권한 없음 403 등)가 있으면 그대로 보여 준다(WD-511 리뷰) — 다른 행 동작(복제·실행)과 같은 처리
-        (err) => notifyJobFailure(err, job.name, '상태 변경에 실패했습니다.', !stillHere()),
+        (err) => notifyActionFailure(err, job.name, '상태 변경에 실패했습니다.', !stillHere()),
       ),
     );
   }, [runToggle, disableAsync, updateAsync, markHere]);
@@ -179,7 +179,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
     try {
       created = await cloneAsync(job);
     } catch (err) {
-      notifyJobFailure(err, job.name, '작업 복제에 실패했습니다.', !stillHere());
+      notifyActionFailure(err, job.name, '작업 복제에 실패했습니다.', !stillHere());
       return;
     }
     toast.success(cloneSuccessMessage(created.name));
@@ -201,7 +201,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
         notifyJobAlreadyRunning(err, job.name, away, openExecutions);
         return;
       }
-      notifyJobFailure(err, job.name, '실행에 실패했습니다.', away);
+      notifyActionFailure(err, job.name, '실행에 실패했습니다.', away);
       return;
     }
     // 떠났어도 그대로 알린다 — 문구에 이미 작업 이름이 있다
