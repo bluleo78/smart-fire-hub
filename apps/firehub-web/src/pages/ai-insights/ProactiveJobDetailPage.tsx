@@ -25,13 +25,13 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useCreateProactiveJob, useCreateProactiveTemplate, useDeleteProactiveJob, useDeleteProactiveTemplate, useDisableProactiveJob, useExecuteProactiveJob, useFetchLatestProactiveJob, useProactiveJob, useProactiveTemplates, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
+import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useCreateProactiveJob, useCreateProactiveTemplate, useDeleteProactiveJob, useDeleteProactiveTemplate, useDisableProactiveJob, useExecuteProactiveJob, useFetchLatestProactiveJob, useIsDeletingProactiveJob, useProactiveJob, useProactiveTemplates, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
 import { focusFirstEditField, useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useTabReselect } from '@/hooks/useTabReselect';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { applyDuplicateNameError, extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
+import { applyDuplicateNameError, extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, isUserSwitchedError, NameRetryExhaustedError } from '@/lib/api-error';
 import { createWithNumberedName } from '@/lib/clone-name';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { parseRouteId } from '@/lib/route-id';
@@ -43,7 +43,7 @@ import { JobExecutionStatusLine, type JobExecutionView } from './components/JobE
 import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
-import { JOB_TABS, jobPath, jobTabUrl, moveStrandedTabFocus, NEW_JOB_TABS, tabInUrl, useOpenJobTab } from './job-tab-nav';
+import { isAtJob, JOB_TABS, jobPath, jobTabUrl, moveStrandedTabFocus, NEW_JOB_TABS, tabInUrl, useOpenJobTab } from './job-tab-nav';
 import { navLocationKey } from './nav-location';
 import JobExecutionsTab from './tabs/JobExecutionsTab';
 import JobMonitoringTab from './tabs/JobMonitoringTab';
@@ -115,9 +115,13 @@ export default function ProactiveJobDetailPage() {
 
   // 이동 state 의 편집 시작 표시 — 복제 직후(WD-996)와 목록·상세의 막힌 복제 토스트 「편집」(WD-1026·WD-1779)이 넘긴다
   const startEditingState = (location.state as { startEditing?: boolean } | null)?.startEditing === true;
+  // 지우는 중인 작업은 고쳐도 저장할 수 없어 편집을 열지 않는다 — 다른 작업의 편집은 그대로 (WD-1848).
+  // 화면을 떠났다 다시 열어도 잠기도록 mutation 캐시에서 읽는다 (WD-1895)
+  const isDeletingJob = useIsDeletingProactiveJob(jobId);
+  const opensEditing = startEditingState && !isDeletingJob;
   // 목록에서 「편집」 안내로 처음 들어올 때(새로 마운트)도 startEditing 이면 편집 모드로 시작한다 —
   // 라우트 정체 변경 재설정(아래)은 이미 마운트된 페이지의 id→id 이동에서만 돌기 때문이다 (WD-1026)
-  const [isEditing, setIsEditing] = useState(isNew || startEditingState);
+  const [isEditing, setIsEditing] = useState(isNew || opensEditing);
   // 「편집」으로 편집 폼이 열리면 첫 칸으로, 「취소」·「저장」 뒤에는 「편집」 버튼으로 포커스를 옮긴다(WD-415)
   const { editButtonRef, editRegionRef } = useEditModeFocus(isEditing);
   // 늦게 온 응답 처리가 읽는 지금의 편집 여부 — 요청 때 만든 콜백은 누를 때의 isEditing=false 를 들고 있다 (WD-1848)
@@ -213,9 +217,6 @@ export default function ProactiveJobDetailPage() {
   const routeKey = isNew ? 'new' : id;
   const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
   const deleteMutation = useDeleteProactiveJob();
-  // 지우는 중인 작업은 고쳐도 저장할 수 없어 편집을 열지 않는다 — 다른 작업의 편집은 그대로 (WD-1848)
-  const isDeletingJob = deleteMutation.isPending && deleteMutation.variables === jobId;
-  const opensEditing = startEditingState && !isDeletingJob;
   // 이동 카운터 — 라우트가 바뀔 때마다 1 증가한다. 문자열(routeKey) 비교는 요청 중 A → /jobs/new → A 되돌아오기처럼
   // 같은 경로로 돌아오면 값이 다시 같아 가드가 무력화되지만, 카운터는 되돌아와도 계속 커져 시작 시점 값과 반드시 어긋난다 (WD-1042)
   const navSeqRef = useRef(0);
@@ -582,23 +583,33 @@ export default function ProactiveJobDetailPage() {
     }
   };
 
-  const handleDelete = () => {
+  // 화면을 떠난 뒤에도 결과를 알려야 해 mutate 의 콜백(언마운트되면 불리지 않는다)이 아니라 mutateAsync 를 기다린다.
+  // 어느 화면에 있는지는 응답이 온 순간의 주소로 정한다 — 다시 마운트된 화면에서도 옛 처리기가 이동을 맡는다 (WD-1895)
+  const handleDelete = async () => {
     if (!job) return;
-    // jobPath 가 아니라 누를 때의 주소와 견준다 — 끝에 / 가 붙은 주소로 열었어도 같은 화면으로 본다
-    const startPath = navLocationKey();
-    deleteMutation.mutate(jobId, {
-      onSuccess: () => {
-        // 다른 화면에 있으면 끌고 가지 않는다 — 거기서 쓰던 값이 사라진다. 복제의 movedAway 를 쓰지 않는 것은
-        // 왕복해 돌아온 경우도 「떠남」이 돼 지워진 작업 화면에 남기 때문이다 (WD-1848)
-        if (navLocationKey() !== startPath) {
-          toast.success(`「${job.name}」 작업이 삭제되었습니다.`);
-          return;
-        }
-        toast.success('작업이 삭제되었습니다.');
-        navigate('/ai-insights/jobs');
-      },
-      onError: (err) => handleApiError(err, '작업 삭제에 실패했습니다.'),
-    });
+    // try 에는 요청만 둔다 — 성공 뒤 알림·이동의 예외가 삭제 실패로 읽히지 않게 (WD-1895)
+    try {
+      await deleteMutation.mutateAsync(jobId);
+    } catch (err) {
+      if (isAtJob(jobId)) {
+        handleApiError(err, '작업 삭제에 실패했습니다.');
+        return;
+      }
+      // 사용자가 바뀐 경우는 앞 사용자의 작업을 알리지 않는다 — handleApiError 와 같은 규칙 (WD-1895)
+      if (isUserSwitchedError(err)) return;
+      // 떠난 화면에서는 어느 작업인지 알 수 없어 이름을 붙이고, 서버 사유는 설명 줄로 보인다 (WD-1895)
+      const reason = extractApiError(err, '');
+      toast.error(`「${job.name}」 작업 삭제에 실패했습니다.`, reason ? { description: reason } : undefined);
+      return;
+    }
+    // 다른 화면에 있으면 끌고 가지 않는다 — 거기서 쓰던 값이 사라진다. 복제의 movedAway 를 쓰지 않는 것은
+    // 왕복해 돌아온 경우도 「떠남」이 돼 지워진 작업 화면에 남기 때문이다 (WD-1848)
+    if (!isAtJob(jobId)) {
+      toast.success(`「${job.name}」 작업이 삭제되었습니다.`);
+      return;
+    }
+    toast.success('작업이 삭제되었습니다.');
+    navigate('/ai-insights/jobs');
   };
 
   // 끄기 — 쓰기 권한이 없는 작성자도 쓸 수 있는 끄기 전용 API (WD-192). 켜기는 편집(쓰기 권한)으로만 한다.
@@ -907,7 +918,7 @@ export default function ProactiveJobDetailPage() {
                     <Button
                       variant="destructive"
                       size="sm"
-                      disabled={deleteMutation.isPending}
+                      disabled={isDeletingJob}
                     >
                       삭제
                     </Button>
@@ -934,7 +945,7 @@ export default function ProactiveJobDetailPage() {
                   itemName={job.name}
                   onConfirm={handleDelete}
                   trigger={
-                    <Button variant="destructive" size="sm" disabled={deleteMutation.isPending}>
+                    <Button variant="destructive" size="sm" disabled={isDeletingJob}>
                       삭제
                     </Button>
                   }

@@ -423,9 +423,11 @@ describe('복제 응답이 늦을 때 (WD-1848)', () => {
   });
 });
 
-/** 작업 1 의 삭제를 확정하고 응답(기본 204)은 release() 를 부를 때까지 붙잡아 둔다 */
-async function confirmDeleteAndHold(status = 204, path?: string) {
-  const { release, ...remove } = holdRequest('delete', '/proactive/jobs/1', () => new HttpResponse(null, { status }));
+/** 작업 1 의 삭제를 확정하고 응답(기본 204, 본문 없음)은 release() 를 부를 때까지 붙잡아 둔다 */
+async function confirmDeleteAndHold(status = 204, path?: string, body?: Record<string, unknown>) {
+  const { release, ...remove } = holdRequest('delete', '/proactive/jobs/1', () =>
+    body ? HttpResponse.json(body, { status }) : new HttpResponse(null, { status }),
+  );
   const view = await openSource([remove.handler], path);
   await deleteAndWait(view, remove.calls);
   return { view, release };
@@ -509,4 +511,160 @@ describe('삭제 응답이 늦을 때 (WD-1848)', () => {
     release();
     await waitFor(() => expect(view.location()).toBe(LIST_PATH));
   });
+});
+
+/** 목록으로 옮긴다 */
+async function openList() {
+  await moveTo(LIST_PATH);
+  await screen.findByRole('link', { name: SOURCE_NAME });
+}
+
+/** 작업 1 로 옮긴다 */
+async function openSourceJob() {
+  await moveTo('/ai-insights/jobs/1');
+  await screen.findByRole('heading', { name: SOURCE_NAME });
+}
+
+/** 머리글의 「삭제」 버튼 */
+function deleteButton() {
+  return within(document.querySelector('header')!).getByRole('button', { name: '삭제' });
+}
+
+describe('삭제를 기다리며 화면을 떠났을 때 (WD-1895)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  it('목록에 갔다가 다시 열어도 「편집」과 「삭제」가 잠겨 있다', async () => {
+    const { release } = await confirmDeleteAndHold();
+    await openList();
+    await openSourceJob();
+
+    expect(editButton()).toBeDisabled();
+    expect(deleteButton()).toBeDisabled();
+    release();
+  });
+
+  it('목록에 갔다가 다른 작업을 열면 「편집」과 「삭제」가 눌린다', async () => {
+    const { release } = await confirmDeleteAndHold();
+    await openList();
+    await openOtherJob();
+
+    expect(editButton()).toBeEnabled();
+    expect(deleteButton()).toBeEnabled();
+    release();
+  });
+
+  it('목록에서 막힌 복제 토스트의 「편집」으로 다시 열어도 편집이 열리지 않는다', async () => {
+    const { release, ...remove } = holdRequest('delete', '/proactive/jobs/1', () => new HttpResponse(null, { status: 204 }));
+    const view = await openSource([remove.handler]);
+    await raiseBlockedToast(view);
+    await deleteAndWait(view, remove.calls);
+    await openList();
+
+    await pressToastButton(view, BLOCKED_MESSAGE, '편집');
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1?tab=overview'));
+    await screen.findByRole('heading', { name: SOURCE_NAME });
+    expect(screen.queryByRole('button', { name: '저장' })).not.toBeInTheDocument();
+    release();
+  });
+
+  it('목록에 갔다가 다시 연 채 삭제가 끝나면 알리고 목록으로 간다', async () => {
+    const { view, release } = await confirmDeleteAndHold();
+    await openList();
+    await openSourceJob();
+
+    release();
+    const toast = await findToast('작업이 삭제되었습니다.');
+
+    // 지우는 작업의 화면에 돌아와 있으므로 떠난 뒤의 이름 문구가 아니다
+    expect(toast).not.toHaveTextContent(SOURCE_NAME);
+    await waitFor(() => expect(view.location()).toBe(LIST_PATH));
+  });
+
+  it('탭이 붙은 주소로 다시 열어도 목록으로 간다', async () => {
+    const { view, release } = await confirmDeleteAndHold();
+    await openList();
+    await moveTo('/ai-insights/jobs/1?tab=monitoring');
+    await screen.findByRole('heading', { name: SOURCE_NAME });
+
+    release();
+    await findToast('작업이 삭제되었습니다.');
+
+    await waitFor(() => expect(view.location()).toBe(LIST_PATH));
+  });
+
+  it('다시 연 채 삭제가 실패하면 알리고 「편집」이 다시 눌린다', async () => {
+    const { view, release } = await confirmDeleteAndHold(500);
+    await openList();
+    await openSourceJob();
+
+    release();
+    const toast = await findToast('작업 삭제에 실패했습니다.');
+
+    expect(toast).not.toHaveTextContent(SOURCE_NAME);
+    await waitFor(() => expect(editButton()).toBeEnabled());
+    expect(view.location()).toBe('/ai-insights/jobs/1');
+  });
+
+  it('목록으로 떠난 뒤 삭제되면 작업 이름을 알린다', async () => {
+    const { view, release } = await confirmDeleteAndHold();
+    await openList();
+
+    release();
+    await findToast(`「${SOURCE_NAME}」 작업이 삭제되었습니다.`);
+
+    expect(view.location()).toBe(LIST_PATH);
+  });
+
+  it('목록으로 떠난 뒤 실패하면 작업 이름과 사유를 알린다', async () => {
+    const reason = '실행 중인 작업은 삭제할 수 없습니다.';
+    const { view, release } = await confirmDeleteAndHold(409, undefined, { status: 409, error: 'Conflict', message: reason });
+    await openList();
+
+    release();
+    const toast = await findToast(`「${SOURCE_NAME}」 작업 삭제에 실패했습니다.`);
+
+    expect(within(toast).getByText(reason)).toBeInTheDocument();
+    expect(view.location()).toBe(LIST_PATH);
+  });
+
+  it('다른 작업으로 옮긴 뒤 실패해도 작업 이름을 알린다', async () => {
+    const { view, release } = await confirmDeleteAndHold(500);
+    await openOtherJob();
+
+    release();
+    await findToast(`「${SOURCE_NAME}」 작업 삭제에 실패했습니다.`);
+
+    expect(view.location()).toBe('/ai-insights/jobs/2');
+  });
+
+  it('끝에 / 가 붙은 주소에서 지우고 다른 작업에 들렀다 / 없는 주소로 돌아와도 목록으로 간다', async () => {
+    const { view, release } = await confirmDeleteAndHold(204, '/ai-insights/jobs/1/');
+    await openOtherJob();
+    await openSourceJob();
+
+    release();
+    const toast = await findToast('작업이 삭제되었습니다.');
+
+    expect(toast).not.toHaveTextContent(SOURCE_NAME);
+    await waitFor(() => expect(view.location()).toBe(LIST_PATH));
+  });
+
+  it('두 작업을 잇달아 지우면 둘 다 결과를 알린다', async () => {
+    const { release: releaseOther, ...removeOther } = holdRequest('delete', '/proactive/jobs/2', () => new HttpResponse(null, { status: 204 }));
+    const { release, ...remove } = holdRequest('delete', '/proactive/jobs/1', () => new HttpResponse(null, { status: 204 }));
+    const view = await openSource([remove.handler, removeOther.handler]);
+    await deleteAndWait(view, remove.calls);
+    // 화면을 새로 만들지 않고 옮긴다 — 같은 훅이 두 번째 삭제를 맡아도 앞 삭제의 결과가 묻히지 않아야 한다
+    await openOtherJob();
+    await deleteAndWait(view, removeOther.calls);
+
+    release();
+    await findToast(`「${SOURCE_NAME}」 작업이 삭제되었습니다.`);
+    expect(editButton()).toBeDisabled();
+
+    releaseOther();
+    await waitFor(() => expect(view.location()).toBe(LIST_PATH));
+  });
+
 });

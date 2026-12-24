@@ -1,4 +1,4 @@
-import { keepPreviousData, type QueryClient, skipToken, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
+import { keepPreviousData, type QueryClient, skipToken, useMutation, useMutationState, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
 import type {
@@ -247,15 +247,33 @@ export function useUpdateProactiveJob() {
   });
 }
 
+/** 작업 삭제 mutation 키 — useIsDeletingProactiveJob 이 진행 중인 삭제를 캐시에서 찾는 데 쓴다. 조회 키(KEYS)와 겹치지 않는다 (WD-1895) */
+const DELETE_JOB_MUTATION_KEY = ['proactive', 'delete-job'] as const;
+
 export function useDeleteProactiveJob() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: DELETE_JOB_MUTATION_KEY,
     mutationFn: (id: number) => proactiveApi.deleteJob(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
     },
     onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
   });
+}
+
+/**
+ * 그 작업의 삭제 요청이 진행 중인가 (WD-1895).
+ * useMutation 의 isPending 은 그 화면이 언마운트되면 사라지므로, 목록에 갔다 와도 남는 mutation 캐시에서 읽는다.
+ * jobId 는 필터가 아니라 렌더 중에 거른다 — useMutationState 는 필터가 바뀌어도 캐시에 다음 변화가 있을 때까지
+ * 옛 결과를 돌려주므로, 필터에 넣으면 다른 작업으로 옮긴 직후의 화면이 앞 작업의 삭제 때문에 잠긴다.
+ */
+export function useIsDeletingProactiveJob(jobId: number): boolean {
+  const pendingIds = useMutationState({
+    filters: { mutationKey: DELETE_JOB_MUTATION_KEY, status: 'pending' },
+    select: (mutation) => mutation.state.variables as number,
+  });
+  return pendingIds.includes(jobId);
 }
 
 /**
