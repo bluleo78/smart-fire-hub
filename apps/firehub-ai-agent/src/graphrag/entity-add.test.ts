@@ -10,6 +10,7 @@ vi.mock('./neo4j-client.js', () => ({
 }));
 
 import { addEntity } from './entity-add.js';
+import { GraphMutationRejectedError } from './graph-mutation-guard.js';
 import { entityKey } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 import { withCauseProperties } from './__fixtures__/ontology.js';
@@ -116,6 +117,55 @@ describe('addEntity', () => {
 
     expect(runMock.mock.calls[1][1].props).toEqual(expected);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('피해액'));
+    warn.mockRestore();
+  });
+
+  // WD-1922: api 가 id 로 이름을 찾은 뒤 또 바뀌면, 값을 빼고 승인하지 않고 거절한다(쓰기 없음).
+  const damage = { name: '손해액', description: '', dataType: 'number' as const, id: 7 };
+  const approve = (resolvedPropertyIds: Record<string, number>) => addEntity(withCauseProperties([damage]), 9 as VerifiedOntologyId, {
+    entityType: 'Cause', name: '누전', properties: { 손해액: 1, 피해액: 2 }, resolvedPropertyIds, sourceChunkIds: [1], datasetId: 1, relations: [],
+  });
+
+  it.each([
+    ['그 이름의 속성이 없으면', { 피해액: 7 }],
+    ['그 이름이 다른 속성으로 넘어갔으면', { 손해액: 8 }],
+  ])('id 로 찾은 속성이 %s 거절하고 쓰지 않는다 (WD-1922)', async (_label, resolved) => {
+    await expect(approve(resolved)).rejects.toThrow(GraphMutationRejectedError);
+    expect(executeWriteMock).not.toHaveBeenCalled();
+  });
+
+  it('id 로 찾은 속성이 그대로면 적재하고, id 없는 옛 이름만 뺀다 (WD-1922)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // id 있는 정의라 노드 쓰기 앞에 정정값 옮기기 질의가 하나 더 있다(두 번째, WD-1912).
+    runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NODE).mockResolvedValueOnce(NO_MERGE);
+
+    await approve({ 손해액: 7 });
+
+    expect(runMock.mock.calls[2][1].props).toEqual({ 손해액: 1 });
+    warn.mockRestore();
+  });
+
+  // WD-1922: api 가 id 로 관계 이름을 찾은 뒤 또 바뀌면 거절하고, 지워졌으면 그 관계만 건너뛴다.
+  const withRelationId = (id: number) => ({
+    ...CORE_ONTOLOGY,
+    relations: CORE_ONTOLOGY.relations.map((d) => (d.relation === 'CAUSED_BY' ? { ...d, id } : d)),
+  });
+  const approveRelation = (ontologyRelationId: number, relType: string) =>
+    addEntity(withRelationId(ontologyRelationId), 9 as VerifiedOntologyId, {
+      entityType: 'Cause', name: '누전', sourceChunkIds: [1], datasetId: 1,
+      relations: [{ relType, direction: 'in', otherKey: incidentKey, relationId: 11 }],
+    });
+
+  it('id 로 찾은 관계의 이름이 또 바뀌었으면 거절하고 쓰지 않는다 (WD-1922)', async () => {
+    await expect(approveRelation(11, '옛이름')).rejects.toThrow(GraphMutationRejectedError);
+    expect(executeWriteMock).not.toHaveBeenCalled();
+  });
+
+  it('id 로 찾은 관계가 지워지고 같은 이름으로 다시 만들어졌으면 그 관계만 건너뛴다 (WD-1922)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NODE).mockResolvedValueOnce(NO_MERGE);
+
+    await expect(approveRelation(12, 'CAUSED_BY')).resolves.toEqual({ mergedIntoName: null, skippedRelations: 1 });
     warn.mockRestore();
   });
 });

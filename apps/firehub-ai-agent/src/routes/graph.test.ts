@@ -288,6 +288,37 @@ describe('POST /agent/graph/add-entity', () => {
     );
   });
 
+  it('딸린 관계의 relationId 를 addEntity 에 그대로 넘긴다 (WD-1922)', async () => {
+    addEntityMock.mockResolvedValue({ mergedIntoName: null, skippedRelations: 0 });
+    vi.mocked(resolveDatasetOntology).mockResolvedValueOnce({
+      ontology: { domain: 'fresh', schemaVersion: 5, entities: [], relations: [] }, ontologyId: 42,
+    } as never);
+    const relations = [{ relType: 'CAUSED_BY', direction: 'out', otherKey: '3:과부하', relationId: 11 }];
+
+    await request(app)
+      .post('/agent/graph/add-entity')
+      .set(authHeader)
+      .send({ entityType: 'Inspection', name: '점검', datasetId: 900, relations });
+
+    expect(addEntityMock).toHaveBeenCalledWith(expect.anything(), 42, expect.objectContaining({ relations }));
+  });
+
+  it('resolvedPropertyIds 를 addEntity 에 그대로 넘긴다 (WD-1922)', async () => {
+    addEntityMock.mockResolvedValue({ mergedIntoName: null, skippedRelations: 0 });
+    vi.mocked(resolveDatasetOntology).mockResolvedValueOnce({
+      ontology: { domain: 'fresh', schemaVersion: 5, entities: [], relations: [] }, ontologyId: 42,
+    } as never);
+
+    await request(app)
+      .post('/agent/graph/add-entity')
+      .set(authHeader)
+      .send({ entityType: 'Inspection', name: '점검', datasetId: 900, properties: { 손해액: 1 }, resolvedPropertyIds: { 손해액: 7 } });
+
+    expect(addEntityMock).toHaveBeenCalledWith(
+      expect.anything(), 42, expect.objectContaining({ resolvedPropertyIds: { 손해액: 7 } }),
+    );
+  });
+
   // #678: datasetId 필수화 — 없으면 폴백하지 않고 400.
   it('datasetId가 없으면 400을 반환한다(폴백 없음)', async () => {
     const res = await request(app)

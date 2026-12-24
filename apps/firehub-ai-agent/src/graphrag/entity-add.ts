@@ -10,11 +10,11 @@ import { assertNoneGone, goneCountCypher, writeGraph } from './graph-write.js';
 import { RESERVED_NODE_KEYS } from './loader.js';
 import { EntityType, Ontology, RelationType, entityTypeId } from './ontology.js';
 import { collapseSpaces, entityKey, entityKeyTypeId, entityTypeNameOfKey, findRelationByKeys } from './resolver.js';
-import { assertEntityNameLength, assertEntityTypeDefined } from './graph-mutation-guard.js';
+import { GraphMutationRejectedError, assertEntityNameLength, assertEntityTypeDefined } from './graph-mutation-guard.js';
 import { appendAliasCypher, releaseOverwrittenCypher } from './aliases-cypher.js';
 import { assertNotRedirected, keptNameOf, readNamedMergeRedirects, redirectKey, type MergeRedirects } from './merge-redirects.js';
 import { moveRenamedCorrectionsOf } from './corrected-rename.js';
-import { isPropertyGone } from './corrected-property-ids.js';
+import { findPropertyId, isPropertyGone } from './corrected-property-ids.js';
 import { UNKNOWN_SOURCE_PREFIX, chunkSourcePrefix, recordSourcesCypher } from './property-sources.js';
 
 function sanitizeProperties(properties?: Record<string, number | string>): Record<string, number | string> {
@@ -35,14 +35,45 @@ function keepDefinedProperties(
   return Object.fromEntries(Object.entries(properties).filter(([k]) => !dropped.includes(k)));
 }
 
+/**
+ * api 가 속성 id 로 찾은 이름이 지금 정의에서도 그 속성인지 본다(WD-1922). api 조회 뒤 이름이 또 바뀌었거나 다른 속성이 그 이름을
+ * 가져갔으면 거절해 항목을 대기로 둔다 — 값을 빼고 승인하면 되돌릴 수 없다. 번들 온톨로지처럼 정의에 id 가 없으면 이름만 본다.
+ */
+function assertResolvedProperties(ontology: Ontology, key: string, resolved: Record<string, number>): void {
+  for (const [name, id] of Object.entries(resolved)) {
+    const currentId = findPropertyId(ontology, key, name);
+    if (isPropertyGone(ontology, key, name) || (currentId !== undefined && currentId !== id)) {
+      throw new GraphMutationRejectedError(
+        `지식 모델에서 「${name}」 속성이 바뀌어 적재할 수 없습니다. 잠시 후 다시 승인해 주세요.`);
+    }
+  }
+}
+
+/**
+ * api 가 관계 id 로 찾은 이름이 지금도 그 관계의 이름인지 본다(WD-1922) — 그 사이 이름이 또 바뀌었으면 거절해 항목을 대기로 둔다.
+ * 지워진 관계는 거절하지 않고 그 관계만 건너뛴다(buildRelationWrites). 정의에 id 가 없는 온톨로지는 판단하지 않는다.
+ */
+function assertResolvedRelations(ontology: Ontology, relations: AddEntityInput['relations']): void {
+  for (const r of relations) {
+    const defs = ontology.relations.filter((d) => r.relationId !== undefined && d.id === r.relationId);
+    if (defs.length > 0 && !defs.some((d) => d.relation === r.relType)) {
+      throw new GraphMutationRejectedError(
+        `지식 모델에서 「${r.relType}」 관계가 바뀌어 적재할 수 없습니다. 잠시 후 다시 승인해 주세요.`);
+    }
+  }
+}
+
 export interface AddEntityInput {
   entityType: EntityType;
   name: string;
   properties?: Record<string, number | string>;
+  /** properties 중 api 가 속성 id 로 지금 이름을 찾은 것(이름 → id, WD-1922). */
+  resolvedPropertyIds?: Record<string, number>;
   sourceChunkIds: number[];
   /** 승인 항목의 데이터셋 — 속성 출처(propertySources)에 적는다(WD-1864). */
   datasetId: number;
-  relations: { relType: RelationType; direction: 'out' | 'in'; otherKey: string }[];
+  /** relationId 는 api 가 관계 id 로 relType 을 찾은 때만 있다(WD-1922). */
+  relations: { relType: RelationType; direction: 'out' | 'in'; otherKey: string; relationId?: number }[];
 }
 
 /**
@@ -85,6 +116,8 @@ function buildRelationWrites(
       ? findRelationByKeys(ontology, key, r.relType, otherKey)
       : findRelationByKeys(ontology, otherKey, r.relType, key);
     if (!def) { skipReason('관계 정의 없음'); continue; }
+    // api 가 찾은 관계가 그 사이 지워졌으면, 같은 이름으로 다시 만든 다른 정의에 붙이지 않는다(WD-1922).
+    if (r.relationId !== undefined && def.id !== undefined && def.id !== r.relationId) { skipReason('관계가 삭제됨'); continue; }
     // 두 방향은 MERGE 패턴(화살표 방향)만 다르고 뒤의 SET 은 같다 — 본문을 하나로 둔다.
     const pattern = r.direction === 'out' ? '(a)-[x:REL {type: $relType}]->(b)' : '(b)-[x:REL {type: $relType}]->(a)';
     const query = `MATCH (a:Entity {key: $key}), (b:Entity {key: $otherKey})
@@ -115,6 +148,8 @@ export async function addEntity(
   assertEntityTypeDefined(ontology, input.entityType);
   const typeId = entityTypeId(ontology, input.entityType);
   const originalKey = entityKey(typeId, input.name);
+  assertResolvedProperties(ontology, originalKey, input.resolvedPropertyIds ?? {});
+  assertResolvedRelations(ontology, input.relations);
   const props = keepDefinedProperties(ontology, originalKey, sanitizeProperties(input.properties));
   // 공백을 접은 표기 — 노드 name(ON CREATE)·aliases 후보와 반환 판정이 같은 값을 쓴다(WD-1668).
   const alias = collapseSpaces(input.name);

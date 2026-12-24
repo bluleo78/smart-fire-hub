@@ -424,6 +424,8 @@ public class ReviewItemService {
         ro.put("relType", r.relType());
         ro.put("direction", r.direction());
         ro.put("otherKey", r.otherKey());
+        // 관계 id 가 없으면 키를 만들지 않는다(옛 항목과 같은 모양, WD-1922)
+        if (r.relationId() != null) ro.put("relationId", r.relationId().longValue());
         relArr.add(ro);
       }
     }
@@ -774,10 +776,14 @@ public class ReviewItemService {
    *
    * <p>id 가 있는 값은 지금 이름으로 싣고, 그 정의가 지워졌으면 값을 버린다(같은 이름으로 다시 만든 속성에 옛 값이 들어가지 않게 저장 이름으로 되돌리지 않는다).
    * id 가 없는 값은 저장 이름 그대로 싣되, 이름이 겹치면 id 로 찾은 값이 이긴다. 이름 맞바꿈에도 안전하도록 새 객체를 채운다. propertyIds 가 없는 옛
-   * 항목은 그대로 돌려준다.
+   * 항목은 그대로 돌려준다. id 로 찾은 지금 이름 → id 는 resolved 에 담는다 — ai-agent 가 적재 직전에 그 속성이 그대로인지 본다.
    */
   private JsonNode currentPropertyNames(
-      long itemId, JsonNode properties, JsonNode propertyIds, long typeId) {
+      long itemId,
+      JsonNode properties,
+      JsonNode propertyIds,
+      long typeId,
+      Map<String, Long> resolved) {
     if (!properties.isObject() || propertyIds.isEmpty()) return properties;
     Map<Long, String> names = new HashMap<>();
     for (OntologyResponse.Property prop : elementRepository.findProperties(typeId)) {
@@ -794,6 +800,7 @@ public class ReviewItemService {
       String name = names.get(propertyId);
       if (name != null) {
         out.set(name, entry.getValue());
+        resolved.put(name, propertyId);
       } else {
         // 버린 값은 ai-agent 까지 가지 않아 그쪽 경고에 남지 않는다 — 여기서 남긴다.
         log.info(
@@ -802,6 +809,39 @@ public class ReviewItemService {
             entry.getKey(),
             propertyId);
       }
+    }
+    return out;
+  }
+
+  /**
+   * 엔티티 항목의 딸린 관계를 지금 이름으로 옮겨 담는다(WD-1922) — 검수 대기 중 관계 이름이 바뀌거나 지워질 수 있다.
+   *
+   * <p>관계 id 가 있으면 지금 이름으로 싣고, 지워졌으면 그 관계만 뺀다(같은 이름으로 다시 만든 관계에 붙지 않게 저장 이름으로 되돌리지 않는다). id 가 없는 옛
+   * 항목이나 온톨로지 미연결이면 저장 이름 그대로 싣는다.
+   */
+  private List<GraphMutationClient.RelationRef> currentRelations(
+      long itemId, JsonNode relations, Optional<Long> ontologyId) {
+    List<GraphMutationClient.RelationRef> out = new ArrayList<>();
+    for (JsonNode r : relations) {
+      String relType = r.path("relType").asString("");
+      Long resolvedId = null;
+      if (r.hasNonNull("relationId") && ontologyId.isPresent()) {
+        long relationId = r.path("relationId").asLong(0L);
+        String current = elementRepository.findRelationName(ontologyId.get(), relationId);
+        if (current == null) {
+          log.info(
+              "[review-items] 지워진 관계는 적재하지 않는다(항목 {}, 관계 「{}」 id {})", itemId, relType, relationId);
+          continue;
+        }
+        relType = current;
+        resolvedId = relationId;
+      }
+      out.add(
+          new GraphMutationClient.RelationRef(
+              relType,
+              r.path("direction").asString(""),
+              r.path("otherKey").asString(""),
+              resolvedId));
     }
     return out;
   }
@@ -1246,31 +1286,24 @@ public class ReviewItemService {
         JsonNode props = p.path("properties");
         List<Long> chunkIds = new ArrayList<>();
         p.path("sourceChunkIds").forEach(n -> chunkIds.add(n.asLong(0L)));
-        List<GraphMutationClient.RelationRef> rels = new ArrayList<>();
-        p.path("relations")
-            .forEach(
-                r ->
-                    rels.add(
-                        new GraphMutationClient.RelationRef(
-                            r.path("relType").asString(""),
-                            r.path("direction").asString(""),
-                            r.path("otherKey").asString(""))));
+        var ontologyId = datasetOntologyRepository.findOntologyIdByDataset(row.datasetId());
+        List<GraphMutationClient.RelationRef> rels =
+            currentRelations(id, p.path("relations"), ontologyId);
         // 등록 뒤 타입 이름이 바뀌었을 수 있어 타입 id 로 지금 이름을 찾는다. id 나 온톨로지 연결이 없으면 옛 동작(등록 때 이름).
         // 타입이 삭제됐으면 적재할 곳이 없으므로 409 로 알리고 pending 으로 둔다(거부는 가능).
         String entityTypeName = p.path("entityType").asString("");
-        if (p.hasNonNull("entityTypeId")) {
+        Map<String, Long> resolvedPropertyIds = new HashMap<>();
+        if (p.hasNonNull("entityTypeId") && ontologyId.isPresent()) {
           long typeId = p.path("entityTypeId").asLong(0L);
-          var ontologyId = datasetOntologyRepository.findOntologyIdByDataset(row.datasetId());
-          if (ontologyId.isPresent()) {
-            String current = elementRepository.findTypeName(ontologyId.get(), typeId);
-            if (current == null) {
-              throw new IllegalStateException(
-                  typeDeleted(p.path("entityType").asString("")) + REJECT_HINT);
-            }
-            entityTypeName = current;
-            // 속성 이름도 검수 대기 중에 바뀌었을 수 있다(WD-1922).
-            props = currentPropertyNames(id, props, p.path("propertyIds"), typeId);
+          String current = elementRepository.findTypeName(ontologyId.get(), typeId);
+          if (current == null) {
+            throw new IllegalStateException(
+                typeDeleted(p.path("entityType").asString("")) + REJECT_HINT);
           }
+          entityTypeName = current;
+          // 속성 이름도 검수 대기 중에 바뀌었을 수 있다(WD-1922).
+          props =
+              currentPropertyNames(id, props, p.path("propertyIds"), typeId, resolvedPropertyIds);
         }
         mergedIntoName =
             mutationClient.addEntity(
@@ -1279,7 +1312,8 @@ public class ReviewItemService {
                 props.isMissingNode() ? null : props,
                 chunkIds,
                 rels,
-                row.datasetId());
+                row.datasetId(),
+                resolvedPropertyIds);
       }
       case RELATION -> {
         // as-extracted 관계 그대로 적재. add-relation이 양 끝점 존재 시에만 MERGE.

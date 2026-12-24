@@ -324,7 +324,7 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
     var response = decide(id, "approve");
     assertThat(response.status()).isEqualTo(409);
     assertThat(response.body().path("message").asString()).isEqualTo(LOST_APPROVE);
-    verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any());
+    verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any(), any());
   }
 
   @SuppressWarnings("unchecked")
