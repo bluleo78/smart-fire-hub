@@ -168,6 +168,18 @@ describe('TableProjectionRuns', () => {
     expect(removeStale).not.toHaveBeenCalled();
   });
 
+  // 연결을 바꾸기 전 온톨로지(WD-1880) — 목록의 지금 온톨로지는 빼고 앞 것만 정리한다.
+  it('graphOntologyIds 의 앞 온톨로지만 정리한다', async () => {
+    vi.mocked(findStale).mockImplementation(async (id) => (id === 7 ? STALE : NO_STALE));
+    const { runId } = await runs.start(TENANT, { ...input, graphOntologyIds: [OID, 7] });
+    await next(runId, rows(0, ['a'], false));
+    await next(runId, { kind: 'ontology', ontology });
+    // 앞 온톨로지에만 지울 것이 있으면 표를 다시 묻지 않고 매핑 확인으로 넘어간다.
+    expect(await confirm(runId)).toMatchObject({ state: 'done', outcome: 'SUCCESS', summary: { cleanup: COUNTS } });
+    expect(vi.mocked(findStale).mock.calls.map((c) => c[0])).toEqual([OID, 7]);
+    expect(vi.mocked(removeStale).mock.calls.map((c) => c[0])).toEqual([7]);
+  });
+
   it('0행 표는 적재하지 않고 모두 정리한다', async () => {
     vi.mocked(findStale).mockResolvedValue(STALE);
     const { runId } = await toCleanup([]);

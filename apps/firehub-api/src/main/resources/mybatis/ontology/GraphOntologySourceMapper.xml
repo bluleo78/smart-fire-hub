@@ -31,6 +31,10 @@
     SELECT gos.dataset_id FROM graph_ontology_source gos WHERE gos.ontology_id = #{ontologyId}
   </select>
 
+  <select id="selectOntologyIds" resultType="java.lang.Long">
+    SELECT gos.ontology_id FROM graph_ontology_source gos WHERE gos.dataset_id = #{datasetId} ORDER BY gos.ontology_id
+  </select>
+
   <select id="countUnreadable" resultType="java.lang.Long">
     SELECT COUNT(*)
       FROM graph_ontology_source gos

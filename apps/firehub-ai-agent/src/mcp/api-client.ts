@@ -359,7 +359,7 @@ export class FireHubApiClient {
     return { spec: m.spec as import('../graphrag/table-projection.js').MappingSpec, status: m.status, ontologyId: m.ontologyId, updatedAt: m.updatedAt };
   }
   // 그래프 반영 임대 위임(WD-1833, 표 투영 도구) — table-projection-lease.ts 가 쓴다.
-  acquireGraphSyncLease(id: number): Promise<{ token: string }> {
+  acquireGraphSyncLease(id: number): Promise<{ token: string; graphOntologyIds?: number[] }> {
     return this._datasets.acquireGraphSyncLease(id);
   }
   heartbeatGraphSyncLease(id: number, token: string, rowsDone: number): Promise<void> {

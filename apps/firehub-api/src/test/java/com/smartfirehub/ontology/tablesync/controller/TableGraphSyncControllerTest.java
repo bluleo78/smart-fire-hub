@@ -247,6 +247,30 @@ class TableGraphSyncControllerTest extends IntegrationTestBase {
   }
 
   @Test
+  void lease_응답은_token_과_연결됐던_온톨로지_id_를_담는다() throws Exception {
+    long ds = mapped("공개", "active");
+    long previous = ontology(DEFAULT_TEST_TENANT_ID);
+    for (long id : List.of(ontologyId, previous)) {
+      in(
+          DEFAULT_TEST_TENANT_ID,
+          () ->
+              dsl.execute(
+                  "insert into graph_ontology_source (ontology_id, dataset_id) values (?, ?)",
+                  id,
+                  ds));
+    }
+
+    MockHttpServletResponse res = send(as(writer, post(leaseUrl(ds))));
+
+    assertThat(res.getStatus()).isEqualTo(200);
+    JsonNode body = om.readTree(res.getContentAsString());
+    assertThat(body.get("token").asText()).isNotBlank();
+    assertThat(body.get("graphOntologyIds").size()).isEqualTo(2);
+    assertThat(body.get("graphOntologyIds").get(0).asLong()).isEqualTo(ontologyId);
+    assertThat(body.get("graphOntologyIds").get(1).asLong()).isEqualTo(previous);
+  }
+
+  @Test
   void heartbeat_는_204_로_진행_행_수를_적고_잃은_token_은_409() throws Exception {
     long ds = mapped("공개", "active");
     String token = lease(ds);

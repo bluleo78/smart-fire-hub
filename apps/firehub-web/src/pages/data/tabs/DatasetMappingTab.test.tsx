@@ -818,7 +818,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const { user } = renderMapping();
     const dialog = await openChangeDialog(user);
     expect(within(dialog).getByText('기존 매핑 삭제')).toBeInTheDocument();
-    expect(dialog).toHaveTextContent('엔티티 2개 · 관계 1개 매핑이 삭제됩니다. 이미 적재된 그래프는 남습니다.');
+    expect(dialog).toHaveTextContent('엔티티 2개 · 관계 1개 매핑이 삭제됩니다. 이미 적재된 그래프는 새 온톨로지로 반영할 때 정리됩니다.');
     expect(dialog).not.toHaveTextContent('저장하지 않은 변경도 사라집니다.');
     const submit = within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
     expect(submit).toHaveAttribute('data-variant', 'destructive');

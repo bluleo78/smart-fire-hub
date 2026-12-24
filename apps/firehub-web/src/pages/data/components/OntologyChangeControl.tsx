@@ -210,7 +210,7 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
           <InlineBanner variant="destructive" title="기존 매핑 삭제" data-testid="ontology-change-warning">
             {view.counts && (
               <p>
-                엔티티 {view.counts.entities}개 · 관계 {view.counts.relations}개 매핑이 삭제됩니다. 이미 적재된 그래프는 남습니다.
+                엔티티 {view.counts.entities}개 · 관계 {view.counts.relations}개 매핑이 삭제됩니다. 이미 적재된 그래프는 새 온톨로지로 반영할 때 정리됩니다.
               </p>
             )}
             {/* 매핑을 확인하지 못함 — 몇 개가 지워지는지 모르므로 일반 경고로 알린다. */}

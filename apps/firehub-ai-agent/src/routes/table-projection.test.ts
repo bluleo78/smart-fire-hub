@@ -26,6 +26,7 @@ vi.mock('../graphrag/table-cleanup.js', async (orig) => ({
 import { createApp } from '../app.js';
 import { ON_BEHALF_OF_TENANT_HEADER } from '../constants.js';
 import { CORE_ONTOLOGY, serializeOntology } from '../graphrag/ontology.js';
+import { tableProjectionRuns } from '../graphrag/table-projection-run.js';
 
 const TOKEN = 'projection-test-token';
 const BASE = '/agent/graph/table-projections';
@@ -67,6 +68,18 @@ describe('표 투영 실행 끝점', () => {
     await call('post', BASE).send({ ...body, ontology: { ...body.ontology, id: 6 } }).expect(400);
     await call('post', BASE).send({ ...body, ontology: serializeOntology(CORE_ONTOLOGY) }).expect(400);
     await call('post', BASE).send({ ...body, mapping: { ...body.mapping, status: 'draft' } }).expect(400);
+  });
+
+  // 연결했던 온톨로지 목록(WD-1880) — 선택 필드다.
+  it('graphOntologyIds 를 실행에 넘기고, 양의 정수가 아니면 400', async () => {
+    const start = vi.spyOn(tableProjectionRuns, 'start');
+    const { body: started } = await call('post', BASE).send({ ...body, graphOntologyIds: [5, 7] }).expect(200);
+    expect(start.mock.calls[0]).toMatchObject([3, { graphOntologyIds: [5, 7] }]);
+    await call('delete', `${BASE}/${started.runId}`).expect(204);
+    for (const bad of [[0], [-1], [1.5], ['7'], 7]) {
+      await call('post', BASE).send({ ...body, graphOntologyIds: bad }).expect(400);
+    }
+    start.mockRestore();
   });
 
   it('시작 → 다음 → 취소, 모르는 runId·다른 테넌트 404, 순서가 틀린 answer 409', async () => {

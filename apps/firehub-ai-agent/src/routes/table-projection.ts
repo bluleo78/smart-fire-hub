@@ -38,6 +38,8 @@ const startSchema = z.object({
   // 활성 매핑만 반영한다(채팅 도구의 active 게이트와 같다).
   mapping: mappingSchema.extend({ status: z.literal('active') }),
   ontology: ontologySchema,
+  // 이 데이터셋이 그래프에 썼던 온톨로지(WD-1880) — 앞 온톨로지 정리에 쓴다.
+  graphOntologyIds: z.array(z.number().int().positive()).optional(),
 });
 const nextSchema = z.object({
   answer: z.discriminatedUnion('kind', [

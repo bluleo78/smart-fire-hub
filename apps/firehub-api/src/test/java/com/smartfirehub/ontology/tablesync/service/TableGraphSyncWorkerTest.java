@@ -180,6 +180,33 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
   }
 
   @Test
+  void 시작_요청에_연결됐던_온톨로지_id_를_싣는다() {
+    long id = dataset(rows(1));
+    long before = ontologyId;
+    long after = OntologyTestSupport.createWithStatus(ontologyService, "WD-1880 워커", "active");
+    TenantContext.set(DEFAULT_TEST_TENANT_ID);
+    SecurityContextHolder.clearContext();
+    ontologyId = after;
+    try {
+      mapping(id, "memo"); // 다른 온톨로지로 바꾼다
+      script(done("SUCCESS", null));
+
+      run(id);
+
+      JsonNode sent =
+          body(agent.findAll(postRequestedFor(urlEqualTo(BASE))).get(0)).get("graphOntologyIds");
+      assertThat(sent).hasSize(2);
+      assertThat(sent.get(0).asLong()).isEqualTo(before);
+      assertThat(sent.get(1).asLong()).isEqualTo(after);
+    } finally {
+      datasetIds.forEach(datasetService::deleteDataset);
+      datasetIds.clear();
+      OntologyTestSupport.deleteRowAsDefaultTenant(fixtureTransactionTemplate, dsl, after);
+      ontologyId = before;
+    }
+  }
+
+  @Test
   void 큰_정수와_소수는_데이터_탭_응답과_같은_모양이다() {
     long id =
         dataset(

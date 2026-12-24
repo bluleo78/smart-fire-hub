@@ -128,6 +128,18 @@ describe('graphrag_project_table 그래프 반영 임대 (WD-1833)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  // 연결을 바꾸기 전 온톨로지(WD-1880) — 임대 응답의 목록에서 지금 것을 뺀 나머지를 정리한다.
+  it('임대 응답의 graphOntologyIds 중 앞 온톨로지만 정리한다', async () => {
+    vi.mocked(findStale).mockImplementation(async (id) => (id === 7 ? STALE : { nodes: [], edges: [], properties: [] }));
+    const client = makeClient({
+      acquireGraphSyncLease: vi.fn().mockResolvedValue({ token: 'tok', graphOntologyIds: [5, 7] }),
+    });
+    await run(client);
+    expect(vi.mocked(findStale).mock.calls.map((c) => c[0])).toEqual([5, 7]);
+    expect(vi.mocked(removeStale).mock.calls.map((c) => c[0])).toEqual([7]);
+    expect(client.finishGraphSyncLease.mock.calls).toEqual([[900, 'tok', { outcome: 'SUCCESS' }]]);
+  });
+
   it('임대 뒤 다시 읽은 매핑의 spec 으로 투영한다', async () => {
     const newer = { ...mapping, spec: { entities: [{ entityType: 'Incident', nameColumn: 'd', properties: [] }], relations: [] } };
     const client = makeClient({ getDatasetMapping: vi.fn().mockResolvedValueOnce(mapping).mockResolvedValue(newer) });

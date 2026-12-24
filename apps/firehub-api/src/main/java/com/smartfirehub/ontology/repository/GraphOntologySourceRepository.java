@@ -24,6 +24,9 @@ public interface GraphOntologySourceRepository {
   /** 이 온톨로지의 출처 데이터셋 id(삭제된 데이터셋 포함) — 스마트 작업 리포트 등급 기록용(WD-198). */
   List<Long> findDatasetIds(long ontologyId);
 
+  /** 이 데이터셋의 출처 온톨로지 id(오름차순) — 지금 연결과 앞서 연결했던 것. 반영이 앞 온톨로지 그래프에 남은 노드·관계를 정리하는 데 쓴다(WD-1880). */
+  List<Long> findOntologyIds(long datasetId);
+
   /**
    * 이 온톨로지의 출처 중 읽기를 막는 것이 하나라도 있는가. 막는 출처는 둘이다.
    *

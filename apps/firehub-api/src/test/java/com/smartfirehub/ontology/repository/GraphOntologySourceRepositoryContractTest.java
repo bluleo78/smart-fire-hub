@@ -172,6 +172,21 @@ abstract class GraphOntologySourceRepositoryContractTest extends TenantPairContr
   }
 
   @Test
+  @DisplayName("findOntologyIds: 이 데이터셋의 출처 온톨로지를 오름차순으로 — 다른 데이터셋·다른 테넌트의 것은 없다")
+  void findOntologyIds_allOntologiesOfDataset() {
+    runA(() -> repository().record(ontologyA2, 7401L));
+    runA(() -> repository().record(ontologyA, 7401L));
+    runA(() -> repository().record(ontologyA, 7402L)); // 다른 데이터셋
+    fx.insertGraphSource(tenantB, ontologyB, 7401L); // 다른 테넌트의 같은 데이터셋 id
+
+    assertThat(inA(() -> repository().findOntologyIds(7401L)))
+        .containsExactly(ontologyA, ontologyA2);
+    assertThat(inA(() -> repository().findOntologyIds(7402L))).containsExactly(ontologyA);
+    assertThat(inB(() -> repository().findOntologyIds(7401L))).containsExactly(ontologyB);
+    assertThat(inA(() -> repository().findOntologyIds(999_999_999L))).isEmpty();
+  }
+
+  @Test
   @DisplayName("findDatasetsWithGraphHistory: 출처·적재 이력 합집합을 중복 없이 오름차순으로, 다른 테넌트는 섞지 않는다")
   void findDatasetsWithGraphHistory_unionSortedTenantScoped() {
     LocalDateTime t = LocalDateTime.of(2024, 1, 2, 3, 4, 5);

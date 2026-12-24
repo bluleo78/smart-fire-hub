@@ -20,6 +20,9 @@ public interface GraphOntologySourceMapper {
   /** 이 온톨로지의 출처 데이터셋 id(삭제된 데이터셋 포함). */
   List<Long> selectDatasetIds(@Param("ontologyId") long ontologyId);
 
+  /** 이 데이터셋의 출처 온톨로지 id(오름차순). */
+  List<Long> selectOntologyIds(@Param("datasetId") long datasetId);
+
   /**
    * 읽기를 막는 출처의 수 — 보이지 않는 기존 데이터셋 출처, 그리고 {@code deletedSourceReadable} 이 false 면 삭제된 데이터셋 출처까지.
    *

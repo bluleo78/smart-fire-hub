@@ -43,6 +43,13 @@ public class MyBatisGraphOntologySourceRepository implements GraphOntologySource
     return mapper.selectDatasetIds(ontologyId);
   }
 
+  /** 이 데이터셋이 연결됐던 온톨로지 전부 — 연결을 바꾼 뒤 남은 그래프를 정리할 대상(WD-1880). */
+  @Transactional(readOnly = true)
+  @Override
+  public List<Long> findOntologyIds(long datasetId) {
+    return mapper.selectOntologyIds(datasetId);
+  }
+
   @Transactional(readOnly = true)
   @Override
   public boolean existsUnreadableSource(

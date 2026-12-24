@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from './ontology-source.js';
+import {
+  OntologyNotBoundError, previousOntologyIds, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById,
+} from './ontology-source.js';
+import type { VerifiedOntologyId } from './verified-ontology-id.js';
 
 // 백엔드 OntologyResponse 최소 형태 — deserializeOntology 가 받아들이는 모양.
 const BOUND_RESPONSE = {
@@ -193,5 +196,16 @@ describe('resolveReadableOntologyById — 그래프 읽기 판정(WD-28)', () =>
     const r = await resolveReadableOntologyById(apiClient as never, 42);
     expect(r.readable).toBe('restricted');
     expect(apiClient.getOntologyGraphAccess).not.toHaveBeenCalled();
+  });
+});
+
+describe('previousOntologyIds (WD-1880)', () => {
+  it('지금 온톨로지와 중복을 뺀다', () => {
+    expect(previousOntologyIds([1, 2, 2, 3], 2 as VerifiedOntologyId)).toEqual([1, 3]);
+  });
+
+  it('목록이 없거나 비었으면 앞 온톨로지도 없다', () => {
+    expect(previousOntologyIds(undefined, 2 as VerifiedOntologyId)).toEqual([]);
+    expect(previousOntologyIds([], 2 as VerifiedOntologyId)).toEqual([]);
   });
 });
