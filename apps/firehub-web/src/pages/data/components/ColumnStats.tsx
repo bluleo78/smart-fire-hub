@@ -5,6 +5,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '../../../components/ui/popover';
+import { formatColumnAverage } from '../../../lib/formatters';
 import type { ColumnStatsResponse } from '../../../types/dataset';
 
 /**
@@ -151,7 +152,7 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
             <span className="text-muted-foreground">Max</span>
             <span>{stats.maxValue ?? '-'}</span>
             <span className="text-muted-foreground">Avg</span>
-            <span>{stats.avgValue != null ? stats.avgValue.toFixed(2) : '-'}</span>
+            <span>{formatColumnAverage(stats)}</span>
           </>
         )}
         {/* (WD-1831) 머리글의 날짜 범위는 말줄임되므로 창에서 전체 값을 보여 준다 — 값이 있는 쪽만 */}
@@ -314,12 +315,13 @@ export function ColumnExpandedStats({
             { label: '최댓값', value: stats.maxValue ?? '-' },
             {
               label: '평균값',
-              value: stats.avgValue != null ? Number(stats.avgValue).toFixed(2) : '-',
+              value: formatColumnAverage(stats),
             },
           ].map(({ label, value }) => (
             <div key={label} className="rounded-md border bg-card p-3 text-center">
               <div className="text-xs text-muted-foreground mb-1">{label}</div>
-              <div className="text-sm font-semibold font-mono">{value}</div>
+              {/* (WD-1881) 긴 숫자는 공백이 없어 좁은 칸에서 옆으로 넘친다 — 칸 폭 안에서 줄을 바꾼다 */}
+              <div className="text-sm font-semibold font-mono break-words">{value}</div>
             </div>
           ))}
         </div>

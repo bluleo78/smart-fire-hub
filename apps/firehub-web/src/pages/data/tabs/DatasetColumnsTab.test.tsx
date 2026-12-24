@@ -522,6 +522,18 @@ describe('필드 탭 — 목록·확장 통계', () => {
     return view;
   }
 
+  it.each([
+    [0.004, '0.004'],
+    [20.25, '20.25'],
+  ])('DECIMAL 컬럼의 평균 %s 는 평균값 칸에 「%s」로 보인다 (WD-1881)', async (avgValue, text) => {
+    await expandSingle(
+      { columnName: 'rate', displayName: '비율', dataType: 'DECIMAL' },
+      { columnName: 'rate', dataType: 'DECIMAL', distinctCount: 7, minValue: '0.001000', maxValue: '0.007000', avgValue },
+    );
+
+    expect((await screen.findByText('평균값')).nextElementSibling?.textContent).toBe(text);
+  });
+
   it('TEXT 컬럼 확장 패널에서 상위 빈도 값이 표시된다', async () => {
     await expandSingle(
       { columnName: 'status', displayName: '상태', dataType: 'TEXT' },

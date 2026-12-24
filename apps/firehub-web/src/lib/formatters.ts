@@ -2,6 +2,7 @@
  * 공통 포매터 유틸리티
  * 여러 페이지에서 중복 정의되던 함수들을 통합.
  */
+import type { ColumnStatsResponse } from '../types/dataset';
 
 /**
  * 서버(UTC)에서 받은 LocalDateTime 문자열에 'Z'를 붙여 UTC로 파싱.
@@ -333,6 +334,31 @@ export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return bytes + ' B';
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+/**
+ * 평균을 계산 오차로 볼 비율 (WD-1881) — 열에서 가장 큰 절댓값에 견준다.
+ * MySQL 저장소는 AVG 를 DOUBLE(유효숫자 약 16자리)로 구해, 합이 0 인 열에도 값 크기에 비례하는 오차가 남는다.
+ */
+const AVERAGE_ERROR_RATIO = 1e-14;
+
+/**
+ * 열 통계의 평균 표시 — 「데이터」 탭 통계 창과 「필드」 탭 펼친 통계가 함께 쓴다 (WD-1881).
+ * 보통은 소수 둘째 자리까지. 0.1 보다 작은 평균은 그렇게 자르면 0.00 처럼 보이므로 유효숫자 3자리까지 남기고,
+ * 소수 둘째 자리 뒤의 0 만 지운다. 계산 오차로 볼 만큼 작으면 0.00 이다. toFixed 라 지수 표기가 없다.
+ */
+export function formatColumnAverage({
+  avgValue,
+  minValue,
+  maxValue,
+}: Pick<ColumnStatsResponse, 'avgValue' | 'minValue' | 'maxValue'>): string {
+  if (avgValue == null) return '-';
+  const abs = Math.abs(avgValue);
+  const largest = Math.max(Math.abs(Number(minValue)), Math.abs(Number(maxValue)));
+  if (abs <= largest * AVERAGE_ERROR_RATIO) return '0.00';
+  if (abs === 0 || abs >= 0.1) return avgValue.toFixed(2);
+  const digits = 2 - Math.floor(Math.log10(abs));
+  return avgValue.toFixed(digits).replace(/(\.\d{2}\d*?)0+$/, '$1');
 }
 
 export type BadgeVariant =

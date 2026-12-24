@@ -660,4 +660,43 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     expect(Math.max(...barLefts) - Math.min(...barLefts)).toBeLessThanOrEqual(1);
     expect(Math.max(...countLefts) - Math.min(...countLefts)).toBeLessThanOrEqual(1);
   });
+
+  // WD-1881: 긴 숫자는 공백이 없어 좁은 칸에서 옆으로 넘친다 — 칸 폭과 줄바꿈은 실제 브라우저에서만 잰다.
+  test('펼친 통계의 긴 숫자는 좁은 화면에서 칸 안에 다 보이고 짧은 숫자는 한 줄이다 (WD-1881)', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await setupMocks(page);
+    // 조회 전용에는 「작업」 열이 없어 표가, 따라서 펼친 통계 칸이 가장 좁다
+    await grantDatasetPermissions(page, ['dataset:read', 'data:read']);
+    const decimal = { dataType: 'DECIMAL', isPrimaryKey: false, description: null } as const;
+    await mockApi(page, 'GET', '/api/v1/datasets/5', {
+      ...datasetDetail,
+      columns: [
+        createColumn({ ...decimal, id: 3, columnName: 'amount', displayName: null, columnOrder: 0 }),
+        createColumn({ ...decimal, id: 4, columnName: 'rate', displayName: null, columnOrder: 1 }),
+      ],
+    });
+    const base = { dataType: 'DECIMAL', totalCount: 100, nullCount: 0, nullPercent: 0, distinctCount: 3, topValues: [], sampled: false };
+    await mockApi(page, 'GET', '/api/v1/datasets/5/stats', [
+      // DECIMAL(18,6) 이 만들 수 있는 가장 긴 값(20자)
+      { ...base, columnName: 'amount', minValue: '-123456789012.123456', maxValue: '-123456789010.123456', avgValue: -123456789011.12346 },
+      { ...base, columnName: 'rate', minValue: '10.000000', maxValue: '20.000000', avgValue: 15 },
+    ]);
+    await openColumnsTab(page);
+    await expect(page.getByRole('columnheader', { name: '작업' })).toHaveCount(0);
+
+    const value = (label: string) => page.getByText(label, { exact: true }).locator('xpath=following-sibling::*[1]');
+    const labels = ['최솟값', '최댓값', '평균값'];
+
+    await page.getByRole('button', { name: 'amount 통계 펼치기' }).click();
+    await expect(value('평균값')).toHaveText('-123456789011.12');
+    for (const label of labels) {
+      await expectWrapped(value(label));
+    }
+
+    await page.getByRole('button', { name: 'rate 통계 펼치기' }).click();
+    await expect(value('최솟값')).toHaveText('10.000000');
+    await expectSingleLine(value('최솟값'));
+  });
 });

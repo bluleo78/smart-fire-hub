@@ -404,6 +404,18 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     minValue: null, maxValue: null, avgValue: null, sampled: false, topValues: [],
   };
 
+  it.each([
+    [0.004, '0.004'],
+    [20.25, '20.25'],
+  ])('숫자 열의 통계 창은 평균 %s 를 「%s」로 보인다 (WD-1881)', async (avgValue, text) => {
+    const { user } = renderScreen(<ColumnMiniChart stats={{ ...emptyStats, dataType: 'DECIMAL', avgValue }} label="비율" />);
+
+    await user.click(screen.getByRole('button', { name: '비율 통계 보기' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '비율 통계' });
+    expect(within(dialog).getByText('Avg').nextElementSibling?.textContent).toBe(text);
+  });
+
   it.each<[string, Partial<ColumnStatsResponse>]>([
     ['숫자', { dataType: 'INTEGER' }],
     ['글자', { dataType: 'TEXT' }],
