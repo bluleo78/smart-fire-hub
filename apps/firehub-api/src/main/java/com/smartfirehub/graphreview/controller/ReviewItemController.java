@@ -1,6 +1,7 @@
 package com.smartfirehub.graphreview.controller;
 
 import com.smartfirehub.global.security.RequirePermission;
+import com.smartfirehub.graphreview.dto.CurrentProperty;
 import com.smartfirehub.graphreview.dto.DecideRequest;
 import com.smartfirehub.graphreview.dto.EntityLookupResponse;
 import com.smartfirehub.graphreview.dto.EvidenceChunk;
@@ -154,7 +155,9 @@ public class ReviewItemController {
       @RequestBody(required = false) DecideRequest req,
       Authentication auth) {
     String corrected = req == null ? null : req.correctedValue();
-    return service.approve(id, corrected, (Long) auth.getPrincipal());
+    // 사람이 본 속성 정의 — 지금 정의와 다르면 서비스가 409 로 거절한다(WD-1927).
+    CurrentProperty shown = req == null ? null : req.shownProperty();
+    return service.approve(id, corrected, shown, (Long) auth.getPrincipal());
   }
 
   // 거부 — DB status만 갱신.

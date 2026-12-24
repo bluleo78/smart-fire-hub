@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -191,7 +192,7 @@ class ReviewItemServiceTest {
     ReviewItemRecord approved = withStatus(pending, "approved");
     when(repo.findById(1L)).thenReturn(Optional.of(pending), Optional.of(approved));
 
-    var res = service.approve(1L, null, 1L);
+    var res = service.approve(1L, null, null, 1L);
 
     verify(mutationClient).mergeEntities("Cause", "전기적 요인", "분전반의 누전", 99L);
     verify(repo).updateStatus(1L, "approved", 1L);
@@ -205,7 +206,7 @@ class ReviewItemServiceTest {
         record("synonym_merge", 99L, "{\"entityType\":\"Cause\",\"nameA\":\"a\",\"nameB\":\"b\"}");
     when(repo.findById(1L))
         .thenReturn(Optional.of(pending), Optional.of(withStatus(pending, "approved")));
-    service.approve(1L, null, 1L);
+    service.approve(1L, null, null, 1L);
     var approveOrder = Mockito.inOrder(repo, mutationClient);
     approveOrder.verify(repo).tryLockForDecision(1L);
     approveOrder.verify(repo).findById(1L);
@@ -230,7 +231,7 @@ class ReviewItemServiceTest {
     when(repo.findById(1L)).thenReturn(Optional.of(pending));
     when(repo.findById(2L)).thenReturn(Optional.empty());
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("처리 중인 항목입니다");
     assertThatThrownBy(() -> service.reject(1L, 1L))
@@ -251,7 +252,7 @@ class ReviewItemServiceTest {
             "{\"entityType\":\"Cause\",\"nameA\":\"전기적 요인\",\"nameB\":\"분전반의 누전\"}");
     when(repo.findById(8L)).thenReturn(Optional.of(pending));
 
-    assertThatThrownBy(() -> service.approve(8L, null, 1L))
+    assertThatThrownBy(() -> service.approve(8L, null, null, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("데이터셋 정보가 없어");
     verify(mutationClient, never()).mergeEntities(any(), any(), any(), any());
@@ -271,11 +272,11 @@ class ReviewItemServiceTest {
     when(repo.findById(2L)).thenReturn(Optional.of(pending));
 
     // correctedValue 없으면 거부(400성 예외).
-    assertThatThrownBy(() -> service.approve(2L, null, 1L))
+    assertThatThrownBy(() -> service.approve(2L, null, null, 1L))
         .isInstanceOf(IllegalArgumentException.class);
     verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
 
-    service.approve(2L, "30000000", 1L);
+    service.approve(2L, "30000000", null, 1L);
     verify(mutationClient).setProperty("3:화재", "피해액", "number", "30000000", 900L);
     verify(repo).updateStatus(2L, "approved", 1L);
   }
@@ -292,7 +293,7 @@ class ReviewItemServiceTest {
             "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\",\"dataType\":\"number\"}");
     when(repo.findById(21L)).thenReturn(Optional.of(pending));
 
-    assertThatThrownBy(() -> service.approve(21L, "30000000", 1L))
+    assertThatThrownBy(() -> service.approve(21L, "30000000", null, 1L))
         .isInstanceOf(IllegalArgumentException.class);
 
     verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
@@ -312,7 +313,7 @@ class ReviewItemServiceTest {
             "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\",\"dataType\":\"TEXT\"}");
     when(repo.findById(31L)).thenReturn(Optional.of(pending));
 
-    service.approve(31L, "보정값", 1L);
+    service.approve(31L, "보정값", null, 1L);
 
     verify(mutationClient).setProperty("3:화재", "피해액", "text", "보정값", 900L);
     verify(repo).updateStatus(31L, "approved", 1L);
@@ -331,7 +332,7 @@ class ReviewItemServiceTest {
             "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\",\"dataType\":\"Integer\"}");
     when(repo.findById(34L)).thenReturn(Optional.of(pending));
 
-    assertThatThrownBy(() -> service.approve(34L, "보정값", 1L))
+    assertThatThrownBy(() -> service.approve(34L, "보정값", null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("dataType=Integer");
 
@@ -345,7 +346,7 @@ class ReviewItemServiceTest {
         record("property_normalization", 900L, "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\"}");
     when(repo.findById(32L)).thenReturn(Optional.of(pending));
 
-    assertThatThrownBy(() -> service.approve(32L, "보정값", 1L))
+    assertThatThrownBy(() -> service.approve(32L, "보정값", null, 1L))
         .isInstanceOf(IllegalStateException.class);
 
     verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
@@ -362,7 +363,7 @@ class ReviewItemServiceTest {
             "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\",\"dataType\":\"TEXT\"}");
     when(repo.findById(33L)).thenReturn(Optional.of(pending));
 
-    assertThatThrownBy(() -> service.approve(33L, null, 1L))
+    assertThatThrownBy(() -> service.approve(33L, null, null, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("정정값");
 
@@ -386,7 +387,7 @@ class ReviewItemServiceTest {
   void approve_alreadyDecided_throws() {
     when(repo.findById(4L))
         .thenReturn(Optional.of(withStatus(record("synonym_merge", "{}"), "approved")));
-    assertThatThrownBy(() -> service.approve(4L, null, 1L))
+    assertThatThrownBy(() -> service.approve(4L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class);
   }
 
@@ -459,7 +460,7 @@ class ReviewItemServiceTest {
             null);
     when(repo.findById(3L)).thenReturn(Optional.of(pending));
 
-    service.approve(3L, null, 1L); // correctedValue 불필요.
+    service.approve(3L, null, null, 1L); // correctedValue 불필요.
 
     ArgumentCaptor<List<GraphMutationClient.RelationRef>> relCaptor =
         ArgumentCaptor.forClass(List.class);
@@ -495,7 +496,7 @@ class ReviewItemServiceTest {
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
     when(elementRepository.findTypeName(5L, 7L)).thenReturn("새이름");
 
-    service.approve(3L, null, 1L);
+    service.approve(3L, null, null, 1L);
 
     verify(mutationClient)
         .addEntity(eq("새이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
@@ -508,7 +509,7 @@ class ReviewItemServiceTest {
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
     when(elementRepository.findTypeName(5L, 7L)).thenReturn(null);
 
-    assertThatThrownBy(() -> service.approve(3L, null, 1L))
+    assertThatThrownBy(() -> service.approve(3L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("지식 모델에서 「옛이름」 타입이 삭제되었습니다. 거부로 정리해 주세요.");
     verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any());
@@ -519,7 +520,7 @@ class ReviewItemServiceTest {
   void 승인_entityTypeId없는옛항목은_이름그대로() {
     when(repo.findById(3L)).thenReturn(Optional.of(pendingEntityWithTypeId("")));
 
-    service.approve(3L, null, 1L);
+    service.approve(3L, null, null, 1L);
 
     verify(mutationClient)
         .addEntity(eq("옛이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
@@ -531,7 +532,7 @@ class ReviewItemServiceTest {
     when(repo.findById(3L)).thenReturn(Optional.of(pendingEntityWithTypeId("\"entityTypeId\":7,")));
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
 
-    service.approve(3L, null, 1L);
+    service.approve(3L, null, null, 1L);
 
     verify(mutationClient)
         .addEntity(eq("옛이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
@@ -579,10 +580,10 @@ class ReviewItemServiceTest {
     when(repo.findById(3L)).thenReturn(Optional.of(pending));
     when(mutationClient.addEntity(any(), any(), any(), any(), any(), any())).thenReturn("동시적재A");
 
-    assertThat(service.approve(3L, null, 1L).mergedIntoName()).isEqualTo("동시적재A");
+    assertThat(service.approve(3L, null, null, 1L).mergedIntoName()).isEqualTo("동시적재A");
 
     when(mutationClient.addEntity(any(), any(), any(), any(), any(), any())).thenReturn(null);
-    assertThat(service.approve(3L, null, 1L).mergedIntoName()).isNull();
+    assertThat(service.approve(3L, null, null, 1L).mergedIntoName()).isNull();
   }
 
   @Test
@@ -604,7 +605,7 @@ class ReviewItemServiceTest {
             null);
     when(repo.findById(9L)).thenReturn(Optional.of(pending));
 
-    assertThatThrownBy(() -> service.approve(9L, null, 1L))
+    assertThatThrownBy(() -> service.approve(9L, null, null, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("데이터셋 정보가 없어");
     verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any());
@@ -706,7 +707,7 @@ class ReviewItemServiceTest {
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
     when(elementRepository.findRelationName(5L, 8L)).thenReturn("새관계");
 
-    service.approve(4L, null, 1L);
+    service.approve(4L, null, null, 1L);
 
     verify(mutationClient).addRelation("12:누전", "새관계", "34:과부하", List.of(7L), 99L);
     verify(repo).updateStatus(4L, "approved", 1L);
@@ -718,7 +719,7 @@ class ReviewItemServiceTest {
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
     when(elementRepository.findRelationName(5L, 8L)).thenReturn(null);
 
-    assertThatThrownBy(() -> service.approve(4L, null, 1L))
+    assertThatThrownBy(() -> service.approve(4L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("지식 모델에서 관계가 삭제되었습니다. 거부로 정리해 주세요.");
     verify(mutationClient, never()).addRelation(any(), any(), any(), any(), any());
@@ -742,7 +743,7 @@ class ReviewItemServiceTest {
   void 승인_relationId없는옛항목은_이름그대로() {
     when(repo.findById(4L)).thenReturn(Optional.of(pendingRelationWithId("")));
 
-    service.approve(4L, null, 1L);
+    service.approve(4L, null, null, 1L);
 
     verify(mutationClient).addRelation("12:누전", "옛관계", "34:과부하", List.of(7L), 99L);
     verify(elementRepository, never()).findRelationName(anyLong(), anyLong());
@@ -753,7 +754,7 @@ class ReviewItemServiceTest {
     when(repo.findById(4L)).thenReturn(Optional.of(pendingRelationWithId("\"relationId\":8,")));
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
 
-    service.approve(4L, null, 1L);
+    service.approve(4L, null, null, 1L);
 
     verify(mutationClient).addRelation("12:누전", "옛관계", "34:과부하", List.of(7L), 99L);
   }
@@ -777,7 +778,7 @@ class ReviewItemServiceTest {
             null);
     when(repo.findById(4L)).thenReturn(Optional.of(pending));
 
-    service.approve(4L, null, 1L); // correctedValue 불필요.
+    service.approve(4L, null, null, 1L); // correctedValue 불필요.
 
     verify(mutationClient).addRelation("12:누전", "CAUSED_BY", "34:과부하", List.of(7L), 99L);
     verify(repo).updateStatus(4L, "approved", 1L);
@@ -802,7 +803,7 @@ class ReviewItemServiceTest {
             null);
     when(repo.findById(10L)).thenReturn(Optional.of(pending));
 
-    assertThatThrownBy(() -> service.approve(10L, null, 1L))
+    assertThatThrownBy(() -> service.approve(10L, null, null, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("데이터셋 정보가 없어");
     verify(mutationClient, never()).addRelation(any(), any(), any(), any(), any());
@@ -833,7 +834,7 @@ class ReviewItemServiceTest {
         .addRelation(any(), any(), any(), any(), any());
 
     // 무음 유실 방지: 그래프에 아무 것도 안 들어갔으면 승인도 실패해야 한다.
-    assertThatThrownBy(() -> service.approve(5L, null, 1L))
+    assertThatThrownBy(() -> service.approve(5L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("그래프에 없어");
     verify(repo, never()).updateStatus(eq(5L), anyString(), anyLong());
@@ -862,7 +863,7 @@ class ReviewItemServiceTest {
         .when(mutationClient)
         .mergeEntities(any(), any(), any(), any());
 
-    assertThatThrownBy(() -> service.approve(6L, null, 1L))
+    assertThatThrownBy(() -> service.approve(6L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class);
     verify(repo, never()).updateStatus(eq(6L), anyString(), anyLong());
   }
@@ -890,7 +891,7 @@ class ReviewItemServiceTest {
         .when(mutationClient)
         .setProperty(any(), any(), any(), any(), any());
 
-    assertThatThrownBy(() -> service.approve(7L, "30000000", 1L))
+    assertThatThrownBy(() -> service.approve(7L, "30000000", null, 1L))
         .isInstanceOf(IllegalStateException.class);
     verify(repo, never()).updateStatus(eq(7L), anyString(), anyLong());
   }
@@ -1609,7 +1610,7 @@ class ReviewItemServiceTest {
     when(mutationClient.checkTargets(any()))
         .thenReturn(List.of(missing(1L, List.of(), List.of("가평 물류창고"), List.of())));
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("대기 중인 엔티티 「가평 물류창고」 항목을 먼저 승인하세요.")
         .hasMessageNotContaining("거부");
@@ -1748,7 +1749,7 @@ class ReviewItemServiceTest {
     when(mutationClient.checkTargets(any()))
         .thenReturn(List.of(missing(1L, List.of(), List.of("가평 물류창고"), List.of())));
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("그래프에 「가평 물류창고」 노드가 없습니다. 거부로 정리해 주세요.")
         .hasMessageNotContaining("key=");
@@ -1764,7 +1765,7 @@ class ReviewItemServiceTest {
         .mergeEntities(any(), any(), any(), any());
     when(mutationClient.checkTargets(any())).thenThrow(new RuntimeException("down"));
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("그래프에 처리할 대상 노드가 없습니다. 거부로 정리해 주세요.");
   }
@@ -1788,7 +1789,7 @@ class ReviewItemServiceTest {
         .when(mutationClient)
         .mergeEntities(any(), any(), any(), any());
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("원문이 바뀌어 근거가 없습니다. 문서를 다시 적재하면 정리됩니다.");
   }
@@ -2313,7 +2314,7 @@ class ReviewItemServiceTest {
     conformanceOnAddRelation(item(1L, "relation_extraction", REL));
     disallowed(List.of());
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(TRIPLE_MISSING + ". 거부로 정리해 주세요.");
     verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
@@ -2325,7 +2326,7 @@ class ReviewItemServiceTest {
     conformanceOnAddRelation(item(1L, "relation_extraction", REL));
     when(mutationClient.checkTargets(any())).thenThrow(new RuntimeException("down"));
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(CONFORMANCE_MESSAGE);
   }
@@ -2339,7 +2340,7 @@ class ReviewItemServiceTest {
     when(elementRepository.findRelationName(5L, 8L)).thenReturn("NEAR");
     when(mutationClient.checkTargets(any())).thenReturn(List.of());
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(CONFORMANCE_MESSAGE);
   }
@@ -2350,7 +2351,7 @@ class ReviewItemServiceTest {
     conformanceOnAddRelation(item(1L, "relation_extraction", REL, 99L, "미연결데이터셋"));
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("은(는) 온톨로지에 연결되어 있지 않습니다")
         .hasMessageNotContaining("거부");
@@ -2367,7 +2368,7 @@ class ReviewItemServiceTest {
     when(mutationClient.checkTargets(any()))
         .thenReturn(List.of(missing(1L, List.of(), List.of(), List.of("Place"))));
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("지식 모델에서 「Place」 타입 정의가 바뀌었거나 삭제되었습니다. 거부로 정리해 주세요.");
     verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
@@ -2386,7 +2387,7 @@ class ReviewItemServiceTest {
         .when(mutationClient)
         .addEntity(any(), any(), any(), any(), any(), any());
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("지식 모델에서 「Place」 타입 정의가 바뀌었거나 삭제되었습니다. 거부로 정리해 주세요.");
   }
@@ -2523,7 +2524,7 @@ class ReviewItemServiceTest {
         .when(mutationClient)
         .mergeEntities(any(), any(), any(), any());
 
-    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+    assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(UNBOUND_REASON)
         .hasMessageNotContaining("거부");
@@ -2705,7 +2706,7 @@ class ReviewItemServiceTest {
   private void assertPropertyApproveRejected(String payload, String message) {
     found(1L, payload);
 
-    assertThatThrownBy(() -> service.approve(1L, "30000000", 1L))
+    assertThatThrownBy(() -> service.approve(1L, "30000000", null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(message);
 
@@ -2716,7 +2717,7 @@ class ReviewItemServiceTest {
   private void assertPropertyApprovedAs(String payload, String key, String name) {
     found(1L, payload);
 
-    service.approve(1L, "30000000", 1L);
+    service.approve(1L, "30000000", null, 1L);
 
     verify(mutationClient).setProperty(key, name, "number", "30000000", 99L);
     verify(repo).updateStatus(1L, "approved", 1L);
@@ -2738,8 +2739,8 @@ class ReviewItemServiceTest {
     found(1L, RENAMED);
     found(2L, propertyPayload("3:화재", "손해액", "\"propertyId\":9,"));
 
-    service.approve(1L, "1", 1L);
-    service.approve(2L, "2", 1L);
+    service.approve(1L, "1", null, 1L);
+    service.approve(2L, "2", null, 1L);
 
     verify(mutationClient).setProperty("3:화재", "손해액", "number", "1", 99L);
     verify(mutationClient).setProperty("3:화재", "피해액", "number", "2", 99L);
@@ -2793,7 +2794,7 @@ class ReviewItemServiceTest {
     incidentType();
     found(1L, RENAMED);
 
-    assertThatThrownBy(() -> service.approve(1L, "  ", 1L))
+    assertThatThrownBy(() -> service.approve(1L, "  ", null, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("정정값");
   }
@@ -2868,7 +2869,7 @@ class ReviewItemServiceTest {
     changedToDate();
     found(1L, RENAMED);
 
-    var res = service.approve(1L, "2026-01-05", 1L);
+    var res = service.approve(1L, "2026-01-05", null, 1L);
 
     verify(mutationClient).setProperty("3:화재", "발생일", "date", "2026-01-05", 99L);
     assertThat(res.currentProperty()).isEqualTo(new CurrentProperty("발생일", "date", "일"));
@@ -2914,6 +2915,144 @@ class ReviewItemServiceTest {
     found(1L, RENAMED);
 
     assertThat(service.reject(1L, 1L).currentProperty().name()).isEqualTo("발생일");
+  }
+
+  // --- 본 정의와 지금 정의 비교(WD-1927) ---
+
+  private static final String DEFINITION_CHANGED_AMOUNT =
+      "확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다. 지금 정의는 「손해액」(숫자, 단위 원)입니다. 정정값을 다시 확인해 주세요.";
+
+  /** 타입 3 의 속성 8 을 지금 정의(이름·타입·단위)로 두고 항목 1 을 대기시킨다. */
+  private void currentDefinition(String name, String dataType, String unit) {
+    incidentType();
+    when(elementRepository.findProperties(3L))
+        .thenReturn(List.of(new OntologyResponse.Property(name, "", dataType, unit, 8L)));
+    found(1L, RENAMED);
+  }
+
+  private void assertShownRejected(CurrentProperty shown, String message) {
+    assertThatThrownBy(() -> service.approve(1L, "3000", shown, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(message);
+
+    verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
+    verify(repo, never()).updateStatus(anyLong(), anyString(), anyLong());
+  }
+
+  private void assertShownSaved(CurrentProperty shown, String name, String dataType) {
+    service.approve(1L, "3000", shown, 1L);
+
+    verify(mutationClient).setProperty("3:화재", name, dataType, "3000", 99L);
+    verify(repo).updateStatus(1L, "approved", 1L);
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      value = {"피해액,number,원", "손해액,number,만원", "손해액,number,null", "손해액,date,원"},
+      nullValues = "null")
+  void approve_property_shownDefinitionChanged_isRejected(
+      String name, String dataType, String unit) {
+    currentDefinition("손해액", "number", "원");
+
+    assertShownRejected(new CurrentProperty(name, dataType, unit), DEFINITION_CHANGED_AMOUNT);
+  }
+
+  @Test
+  void approve_property_shownDefinitionSame_isSaved() {
+    currentDefinition("손해액", "number", "원");
+
+    assertShownSaved(new CurrentProperty("손해액", "number", " 원 "), "손해액", "number");
+  }
+
+  @Test
+  void approve_property_unitBlankEqualsNull() {
+    currentDefinition("손해액", "number", null);
+
+    assertShownSaved(new CurrentProperty("손해액", "number", ""), "손해액", "number");
+  }
+
+  @Test
+  void approve_property_unitIgnoredWhenNotNumber() {
+    currentDefinition("발생일", "date", "일");
+
+    assertShownSaved(new CurrentProperty("발생일", "date", null), "발생일", "date");
+  }
+
+  @Test
+  void approve_property_nonNumberChanged_messageOmitsUnit() {
+    currentDefinition("발생일", "date", "일");
+
+    assertShownRejected(
+        new CurrentProperty("손해액", "number", "만원"),
+        "확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다. 지금 정의는 「발생일」(날짜)입니다. 정정값을 다시 확인해 주세요.");
+  }
+
+  // 옛 형식 키는 지금 정의를 찾지 못해 등록 때 값(대문자 타입 포함)과 비교한다.
+  private static final String LEGACY =
+      propertyPayload("Incident:화재", "피해액", "").replace("\"number\"", "\"NUMBER\"");
+
+  @Test
+  void approve_property_legacyKey_comparesStoredDefinition() {
+    incidentType();
+    found(1L, LEGACY);
+
+    service.approve(1L, "3000", new CurrentProperty("피해액", "number", null), 1L);
+
+    verify(mutationClient).setProperty("Incident:화재", "피해액", "number", "3000", 99L);
+  }
+
+  @Test
+  void approve_property_legacyKey_shownNameDiffers_isRejected() {
+    incidentType();
+    found(1L, LEGACY);
+
+    assertShownRejected(
+        new CurrentProperty("손해액", "number", null),
+        "확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다. 지금 정의는 「피해액」(숫자)입니다. 정정값을 다시 확인해 주세요.");
+  }
+
+  // 타입이 빠진 옛 항목은 화면도 타입 없이 보낸다 — 「정의가 바뀌었다」가 아니라 거부하라는 안내여야 한다.
+  @Test
+  void approve_property_legacyWithoutDataType_keepsRejectGuidance() {
+    incidentType();
+    found(1L, LEGACY.replace(",\"dataType\":\"NUMBER\"", ""));
+
+    assertThatThrownBy(
+            () -> service.approve(1L, "3000", new CurrentProperty("피해액", null, null), 1L))
+        .hasMessageContaining("이 검수 항목의 데이터 타입(dataType=")
+        .hasMessageContaining("거부");
+  }
+
+  @Test
+  void approve_property_deletedProperty_winsOverShownMismatch() {
+    incidentType();
+    found(1L, RENAMED);
+
+    assertShownRejected(
+        new CurrentProperty("손해액", "number", "원"), "지식 모델에서 「피해액」 속성이 삭제되었습니다. 거부로 정리해 주세요.");
+  }
+
+  @Test
+  void approve_property_unboundOntology_skipsComparison() {
+    found(1L, RENAMED);
+
+    assertShownSaved(new CurrentProperty("손해액", "text", null), "피해액", "number");
+  }
+
+  @Test
+  void approve_synonym_ignoresShownProperty() {
+    when(repo.findById(1L))
+        .thenReturn(
+            Optional.of(
+                record(
+                    "synonym_merge",
+                    99L,
+                    "{\"entityType\":\"Cause\",\"nameA\":\"a\",\"nameB\":\"b\"}")));
+
+    service.approve(1L, null, new CurrentProperty("손해액", "number", "원"), 1L);
+
+    verify(mutationClient).mergeEntities("Cause", "a", "b", 99L);
+    verify(repo).updateStatus(1L, "approved", 1L);
   }
 
   // --- helpers ---

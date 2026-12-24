@@ -343,8 +343,8 @@ public class MappingService {
     return entityType + "." + propertyName;
   }
 
-  // 오류 메시지용 축약 타입 한글 표기. 자료형 변경 거절 문구(MappingReferenceService)도 같은 표기를 쓴다.
-  static String koreanTypeName(String collapsed) {
+  // 오류 메시지용 축약 타입 한글 표기. 자료형 변경 거절 문구(MappingReferenceService)·검수 승인 거절 문구(ReviewItemService)도 같은 표기를 쓴다.
+  public static String koreanTypeName(String collapsed) {
     return switch (collapsed) {
       case "number" -> "숫자";
       case "date" -> "날짜";

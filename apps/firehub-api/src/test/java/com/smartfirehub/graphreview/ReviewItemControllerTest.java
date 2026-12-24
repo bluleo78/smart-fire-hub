@@ -2,6 +2,7 @@ package com.smartfirehub.graphreview;
 
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -13,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.smartfirehub.global.exception.ExternalServiceException;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
+import com.smartfirehub.graphreview.dto.CurrentProperty;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
 import com.smartfirehub.graphreview.service.ReviewItemService;
 import com.smartfirehub.permission.service.PermissionService;
@@ -88,7 +90,7 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
 
   @Test
   void approve_property_passesCorrectedValue() throws Exception {
-    when(service.approve(eq(1L), eq("30000000"), eq(1L))).thenReturn(resp("approved"));
+    when(service.approve(eq(1L), eq("30000000"), isNull(), eq(1L))).thenReturn(resp("approved"));
     mockMvc
         .perform(
             post("/api/v1/graphrag/review-items/{id}/approve", 1L)
@@ -97,13 +99,29 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
                 .header("Authorization", "Bearer valid-token"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("approved"));
-    verify(service).approve(1L, "30000000", 1L);
+    verify(service).approve(1L, "30000000", null, 1L);
+  }
+
+  /** 본 속성 정의(shownProperty)가 서비스까지 그대로 전달된다(WD-1927). */
+  @Test
+  void approve_property_passesShownProperty() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/v1/graphrag/review-items/{id}/approve", 1L)
+                .contentType("application/json")
+                .content(
+                    "{\"correctedValue\":\"3000\",\"shownProperty\":"
+                        + "{\"name\":\"손해액\",\"dataType\":\"number\",\"unit\":\"원\"}}")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isOk());
+    verify(service).approve(1L, "3000", new CurrentProperty("손해액", "number", "원"), 1L);
   }
 
   /** 승인 응답에 합쳐진 기존 노드 이름이 실리고(WD-1668), 합쳐지지 않았으면 키 자체가 없다. */
   @Test
   void approve_serializesMergedIntoNameOnlyWhenPresent() throws Exception {
-    when(service.approve(eq(1L), org.mockito.ArgumentMatchers.any(), eq(1L)))
+    when(service.approve(
+            eq(1L), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), eq(1L)))
         .thenReturn(resp("approved", "동시적재A"));
     mockMvc
         .perform(
@@ -114,7 +132,8 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.mergedIntoName").value("동시적재A"));
 
-    when(service.approve(eq(2L), org.mockito.ArgumentMatchers.any(), eq(1L)))
+    when(service.approve(
+            eq(2L), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), eq(1L)))
         .thenReturn(resp("approved", null));
     mockMvc
         .perform(
@@ -130,7 +149,11 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
   void approve_mutationFails_returns502() throws Exception {
     doThrow(new ExternalServiceException("fail"))
         .when(service)
-        .approve(anyLong(), org.mockito.ArgumentMatchers.any(), anyLong());
+        .approve(
+            anyLong(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            anyLong());
     mockMvc
         .perform(
             post("/api/v1/graphrag/review-items/{id}/approve", 1L)
@@ -149,7 +172,11 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
     String reason = "주어/목적어 엔티티가 그래프에 없어 관계를 적재할 수 없습니다.";
     doThrow(new IllegalStateException(reason))
         .when(service)
-        .approve(anyLong(), org.mockito.ArgumentMatchers.any(), anyLong());
+        .approve(
+            anyLong(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            anyLong());
     mockMvc
         .perform(
             post("/api/v1/graphrag/review-items/{id}/approve", 1L)
