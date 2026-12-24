@@ -3,16 +3,15 @@
  * 사용자가 "매핑에서 먼저 빼 주세요" 안내를 따라 매핑을 고쳐 저장한 뒤 편집기로 돌아왔을 때, 낡은 "사용 중" 캐시가
  * 확인 버튼을 계속 막으면 되돌릴 길이 없다(서버 409 와 달리 화면이 스스로 풀지 못한다).
  */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import React from 'react';
-import { toast } from 'sonner';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mappingApi } from '@/api/mapping';
 import type { BindOntologyResponse, MappingResponse } from '@/types/mapping';
 
-import { useActivateMapping, useBinding, useBindOntology, useMapping, useSaveMapping } from './useMapping';
+import { useActivateMapping, useBinding, useBindOntology, useMapping, useMappingInDoubt, useSaveMapping } from './useMapping';
 import { mappingUsageQueryKey } from './useOntologyElement';
 import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
 
@@ -26,8 +25,6 @@ vi.mock('@/api/mapping', () => ({
   },
 }));
 
-vi.mock('sonner', () => ({ toast: { warning: vi.fn() } }));
-
 /** 훅을 띄울 쿼리 클라이언트와 Provider — 실패를 바로 보게 재시도를 끈다 */
 function createQueryHarness() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -39,6 +36,9 @@ function createQueryHarness() {
 // 호출 수를 세는 시험이 있어 앞 시험의 호출 기록·남은 Once 응답을 지운다
 beforeEach(() => {
   vi.resetAllMocks();
+});
+afterEach(() => {
+  onlineManager.setOnline(true);
 });
 
 describe('useSaveMapping', () => {
@@ -126,7 +126,7 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     const request = label === '저장' ? mappingApi.saveMapping : mappingApi.activateMapping;
     vi.mocked(request).mockReturnValueOnce(held);
     const { result } = renderHook(
-      () => ({ mapping: useMapping(5), save: useSaveMapping(5), activate: useActivateMapping(5) }),
+      () => ({ mapping: useMapping(5), inDoubt: useMappingInDoubt(5), save: useSaveMapping(5), activate: useActivateMapping(5) }),
       { wrapper },
     );
     await waitFor(() => expect(result.current.mapping.data?.spec.entities[0].nameColumn).toBe('old'));
@@ -147,9 +147,15 @@ describe('저장·활성화 응답과 늦은 조회', () => {
 
     return {
       progress,
+      inDoubt: () => result.current.inDoubt,
       cached: () => queryClient.getQueryData(['datasets', 5, 'mapping']),
       /** 요청 중에 매핑 조회가 한 번 끝난 상황 */
       refetch: () => act(() => queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'mapping'] })),
+      /** 요청 중에 매핑 조회가 떠난 상황 — 끝나기를 기다리지 않는다 */
+      startRefetch: () =>
+        act(() => {
+          void queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'mapping'] });
+        }),
       respond: () => act(async () => reply({ data: body(status, 'new') } as Reply)),
       finish: () => act(() => finished),
     };
@@ -203,7 +209,7 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     expect(mappingApi.getMapping).toHaveBeenCalledTimes(2);
   });
 
-  it.each(requests)('%s 뒤 다시 읽기가 실패해도 끝나고, 밖에서 읽은 값이 남은 채 최신이 아닐 수 있다고 알린다', async (label, status) => {
+  it.each(requests)('%s 뒤 다시 읽기가 실패해도 끝나고, 새로 받을 때까지 최신인지 모르는 상태로 남는다', async (label, status) => {
     const held = await startHeldRequest(label, status);
     vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'outside') } as Reply);
     await held.refetch();
@@ -215,7 +221,72 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     expect(mappingApi.getMapping).toHaveBeenCalledTimes(3);
     expect(held.progress.done).toBe(true);
     expect(held.cached()).toEqual(body('draft', 'outside'));
-    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('최신 매핑을 다시 불러오지 못했습니다'));
+    await waitFor(() => expect(held.inDoubt()).toBe(true));
+    // 같은 값이라도 새로 받으면 풀린다
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'outside') } as Reply);
+    await held.refetch();
+    await waitFor(() => expect(held.inDoubt()).toBe(false));
+  });
+
+  it.each(requests)('%s 직후 오프라인이 돼 다시 읽기가 멈추면 연결될 때까지 최신인지 모르는 상태로 남는다', async (label, status) => {
+    const held = await startHeldRequest(label, status);
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'outside') } as Reply);
+    await held.refetch();
+    act(() => onlineManager.setOnline(false));
+
+    await held.respond();
+    await held.finish();
+
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(held.inDoubt()).toBe(true));
+    vi.mocked(mappingApi.getMapping).mockResolvedValue({ data: body('draft', 'outside2') } as Reply);
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(held.inDoubt()).toBe(false));
+    expect(held.cached()).toEqual(body('draft', 'outside2'));
+  });
+
+  it.each(requests)('%s 응답이 끊은 조회를 다시 읽다 실패해도 최신인지 모르는 상태로 남는다', async (label, status) => {
+    const held = await startHeldRequest(label, status);
+    // 밖의 변경을 알리는 조회가 응답이 올 때까지 끝나지 않는다
+    vi.mocked(mappingApi.getMapping).mockReturnValueOnce(new Promise(() => {}));
+    held.startRefetch();
+    await waitFor(() => expect(mappingApi.getMapping).toHaveBeenCalledTimes(2));
+    vi.mocked(mappingApi.getMapping).mockRejectedValueOnce(new Error('network'));
+
+    await held.respond();
+    await held.finish();
+
+    await waitFor(() => expect(mappingApi.getMapping).toHaveBeenCalledTimes(3));
+    expect(held.cached()).toEqual(body(status, 'new'));
+    await waitFor(() => expect(held.inDoubt()).toBe(true));
+  });
+
+  it.each(requests)('%s 응답 전에 밖의 변경을 알리는 조회가 실패했으면 응답 뒤 다시 읽는다', async (label, status) => {
+    const held = await startHeldRequest(label, status);
+    vi.mocked(mappingApi.getMapping).mockRejectedValueOnce(new Error('network'));
+    await held.refetch();
+    vi.mocked(mappingApi.getMapping).mockResolvedValueOnce({ data: body('draft', 'outside') } as Reply);
+
+    await held.respond();
+    await held.finish();
+
+    await waitFor(() => expect(held.cached()).toEqual(body('draft', 'outside')));
+    await waitFor(() => expect(held.inDoubt()).toBe(false));
+  });
+
+  it.each(requests)('%s 응답 전에 오프라인으로 멈춘 조회를 버리지 않고, 연결되면 다시 읽는다', async (label, status) => {
+    const held = await startHeldRequest(label, status);
+    act(() => onlineManager.setOnline(false));
+    held.startRefetch();
+
+    await held.respond();
+    await held.finish();
+
+    expect(held.cached()).toEqual(body(status, 'new'));
+    await waitFor(() => expect(held.inDoubt()).toBe(true));
+    vi.mocked(mappingApi.getMapping).mockResolvedValue({ data: body('draft', 'outside') } as Reply);
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(held.cached()).toEqual(body('draft', 'outside')));
   });
 });
 

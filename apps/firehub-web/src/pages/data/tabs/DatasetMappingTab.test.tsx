@@ -6,6 +6,7 @@
  * E2E 에 남긴 것: 375px 헤더 폭(@layout), 대화상자 닫힘·제출 실패 포커스(#328·#330·WD-980 — @input),
  *   대표 정상 흐름 1건(@wiring), 중복 트리플 인라인 오류 뒤 포커스(@input).
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1560,8 +1561,47 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     renderMapping({
       handlers: [http.get(`${DS}/ontology`, () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }))],
     });
-    expect(await screen.findByTestId('mapping-load-error')).toHaveTextContent('서버 오류');
+    const banner = await screen.findByTestId('mapping-load-error');
+    expect(banner).toHaveTextContent('서버 오류');
+    // 매핑은 읽었으므로 실패한 쪽만 제목에 적는다
+    expect(banner).toHaveTextContent('온톨로지 연결을 불러오지 못했습니다');
     expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+  });
+
+  it('연결과 매핑이 모두 실패하면 제목에 둘 다 적는다', async () => {
+    const fail = () => HttpResponse.json({ message: '서버 오류' }, { status: 500 });
+    renderMapping({ handlers: [http.get(`${DS}/ontology`, fail), http.get(`${DS}/mapping`, fail)] });
+    await waitFor(() =>
+      expect(screen.getByTestId('mapping-load-error')).toHaveTextContent('온톨로지 연결과 매핑을 불러오지 못했습니다'),
+    );
+  });
+
+  it('「다시 시도」에 포커스를 둔 채 안내가 불러오는 중·연결 카드로 바뀌어도 포커스가 탭 안에 남는다', async () => {
+    let failing = true;
+    const mappingGate = createGate();
+    const { queryClient } = renderMapping({
+      handlers: [
+        http.get(`${DS}/ontology`, () =>
+          failing ? HttpResponse.json({ message: '서버 오류' }, { status: 500 }) : HttpResponse.json(createBinding(null)),
+        ),
+        // 매핑 첫 조회는 실패 없이 늦기만 하다 — 연결이 먼저 풀리면 안내가 「불러오는 중」으로 바뀐다
+        http.get(`${DS}/mapping`, async () => {
+          await mappingGate.promise;
+          return HttpResponse.json(NOT_FOUND, { status: 404 });
+        }),
+      ],
+    });
+    const banner = await screen.findByTestId('mapping-load-error');
+    failing = false;
+    act(() => within(banner).getByRole('button').focus());
+    // 매핑을 읽는 동안에는 버튼이 잠기므로 창 복귀·재연결처럼 저절로 다시 읽힌 것으로 연결을 푼다
+    await act(() => queryClient.invalidateQueries({ queryKey: BINDING_KEY }));
+    const loading = await screen.findByText('불러오는 중...');
+    expect(loading).toHaveFocus();
+    mappingGate.release();
+    const card = await screen.findByTestId('ontology-binding-card');
+    expect(document.activeElement).toContainElement(card);
+    expect(document.body).not.toHaveFocus();
   });
 
   it('매핑이 없던 데이터셋의 연결이 바뀌면 매핑을 다시 읽을 때까지 저장할 수 없다', async () => {
@@ -1631,6 +1671,80 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     await findToast('매핑을 초안으로 저장했습니다.');
     await waitFor(() => expect(summaryText()).toBe('엔티티 1개 · 관계 0개'));
     expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+  });
+
+  /** 저장하는 사이 밖에서 매핑이 바뀐 뒤, 응답 직전에 beforeReply 를 하고 저장을 마친다 */
+  async function saveOverOutsideChange(beforeReply: () => void) {
+    const view = renderWithExternal();
+    const { user, changeMapping, ready } = view;
+    await ready();
+    const putGate = createGate();
+    let puts = 0;
+    mswServer.use(
+      http.put(`${DS}/mapping`, async ({ request }) => {
+        puts += 1;
+        const body = (await request.json()) as MappingSpec;
+        await putGate.promise;
+        return HttpResponse.json(createMappingResponse({ spec: body }));
+      }),
+    );
+    await addUnsavedEntity(user);
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(puts).toBe(1));
+    await changeMapping(spec([INCIDENT]));
+    beforeReply();
+    putGate.release();
+    await findToast('매핑을 초안으로 저장했습니다.');
+    return { ...view, puts: () => puts };
+  }
+
+  it('저장과 밖의 변경이 겹친 뒤 다시 읽기까지 실패하면 저장을 막고, 「다시 시도」로 읽어야 풀린다', async () => {
+    let failing = true;
+    const { user, puts } = await saveOverOutsideChange(() =>
+      mswServer.use(
+        http.get(`${DS}/mapping`, () =>
+          failing
+            ? HttpResponse.json({ message: '서버 오류' }, { status: 500 })
+            : HttpResponse.json(spec([INCIDENT])),
+        ),
+      ),
+    );
+    const banner = await screen.findByTestId('mapping-mismatch-banner');
+    expect(banner).toHaveTextContent('매핑을 다시 불러오지 못했습니다');
+    expect(banner).toHaveTextContent('서버 오류');
+    expect(banner).toHaveTextContent('최신이 아닐 수 있습니다');
+    await user.click(screen.getAllByRole('button', { name: /삭제/ })[0]);
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    const save = screen.getByRole('button', { name: '초안 저장' });
+    expect(save).toBeDisabled();
+    expect(screen.getByRole('button', { name: '활성화' })).toBeDisabled();
+    expect(banner).toHaveTextContent('저장하거나 활성화할 수 없습니다');
+
+    // 또 실패하면 그대로 막혀 있고 배너도 남는다
+    await user.click(within(banner).getByRole('button', { name: '다시 시도' }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(screen.getByTestId('mapping-mismatch-banner')).toBeInTheDocument();
+    expect(save).toBeDisabled();
+
+    failing = false;
+    await user.click(within(screen.getByTestId('mapping-mismatch-banner')).getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.queryByTestId('mapping-mismatch-banner')).not.toBeInTheDocument();
+    expect(puts()).toBe(1);
+  });
+
+  it('저장과 밖의 변경이 겹친 직후 오프라인이 되면 까닭을 보이고, 연결되면 저절로 풀린다', async () => {
+    try {
+      await saveOverOutsideChange(() => onlineManager.setOnline(false));
+      const banner = await screen.findByTestId('mapping-mismatch-banner');
+      expect(banner).toHaveTextContent('인터넷 연결이 없어 매핑을 불러오지 못하고 있습니다.');
+      expect(banner).toHaveTextContent('최신이 아닐 수 있습니다');
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await waitFor(() => expect(screen.queryByTestId('mapping-mismatch-banner')).not.toBeInTheDocument());
+    expect(summaryText()).toBe('엔티티 1개 · 관계 0개');
   });
 
   it('「온톨로지 변경」 창은 「없음」을 다시 읽는 동안 실행을 잠그고, 매핑이 읽히면 삭제 경고를 보인다', async () => {
