@@ -1,4 +1,4 @@
-import { Download, Folder } from 'lucide-react';
+import { AlertTriangle, Download, Folder } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -10,6 +10,7 @@ import { SearchInput } from '../../../components/ui/search-input';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { useObjectList, useUploadObjects } from '../../../hooks/queries/useObjects';
 import { useIsMounted } from '../../../hooks/useIsMounted';
+import { offlineListMessage, useOnlineStatus } from '../../../hooks/useOnlineStatus';
 import { extractApiError } from '../../../lib/api-error';
 import { isFocusDropped } from '../../../lib/focus-lost';
 import {
@@ -32,6 +33,7 @@ import {
   type UploadsByFolder,
 } from '../../../lib/uploadBatches';
 import { collectEntries, filesToItems, type UploadItem } from '../../../lib/uploadTree';
+import { useHeldWhileFetching } from '../hooks/useHeldWhileFetching';
 
 /** 검색어 입력이 멈춘 뒤 서버에 묻기까지 기다리는 시간(ms) — 타이핑마다 데이터셋 전체를 훑지 않게 한다. */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -113,9 +115,13 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
   const isSearch = q.length > 0;
 
   // 검색 모드는 데이터셋 전체를 훑으므로 path 를 싣지 않는다 — 폴더를 옮겨도 같은 검색 캐시를 쓴다.
+  const listFilter = isSearch ? { q } : { path };
+  // 어느 목록인지 가르는 값 — 목록이 바뀌면 앞 목록의 멈춤·재시도 상태를 버린다(WD-1917).
+  const listKey = JSON.stringify([datasetId, listFilter]);
   const {
     data,
-    isLoading,
+    isPaused,
+    fetchStatus,
     isError,
     error,
     hasNextPage,
@@ -124,17 +130,39 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
     isFetchNextPageError,
     refetch,
     isRefetching,
-  } = useObjectList(datasetId, isSearch ? { q } : { path });
+  } = useObjectList(datasetId, listFilter);
+  // 목록을 확인하지 못한 상태는 빈 목록과 다르다(WD-1917) — 오프라인이면 연결 대기를 알리고, 연결된 뒤에는 응답이 올 때까지
+  // 멈췄던 것을 붙들어(stalled) 「없음」이나 지난 오류가 잠깐 비치지 않게 한다.
+  const isOnline = useOnlineStatus();
+  const offline = isPaused && !isOnline;
+  const stalled = useHeldWhileFetching(isPaused, fetchStatus === 'idle', listKey);
   // WD-1443 리뷰 후속: 빈 캐시 위 재조회 실패 상자의 「다시 불러오기」 초점 복구.
-  // 버튼은 PendingButton(aria-disabled)이라 재조회 중·재실패에도 초점을 지킨다. 성공해 상자가 사라져 초점이 body 로 떨어졌을 때만
-  // 결과 영역(빈 안내·목록)으로 옮기고, 사용자가 그 사이 다른 곳에 둔 초점은 빼앗지 않는다. 누르지 않은 재조회는 건드리지 않는다.
-  const retryPressedRef = useRef(false);
+  // 누른 버튼이 사라져 초점이 body 로 떨어졌을 때만 결과 영역으로 옮긴다 — 사용자가 다른 곳에 둔 초점은 빼앗지 않고, 누르지 않은 재조회는 건드리지 않는다.
+  // 누른 목록(key)을 함께 적어 두어, 그 사이 다른 폴더·검색으로 옮기면 버린다(WD-1917).
+  const pressedRetryRef = useRef<{ key: string; wentOffline: boolean } | null>(null);
   const resultRegionRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!retryPressedRef.current || isRefetching) return;
-    retryPressedRef.current = false;
-    if (!isError && isFocusDropped()) resultRegionRef.current?.focus({ preventScroll: true });
-  }, [isRefetching, isError]);
+    const pressed = pressedRetryRef.current;
+    if (!pressed) return;
+    if (pressed.key !== listKey) {
+      pressedRetryRef.current = null;
+      return;
+    }
+    const focusResult = () => {
+      if (isFocusDropped()) resultRegionRef.current?.focus({ preventScroll: true });
+    };
+    // 누른 채 오프라인으로 멈추면 버튼이 사라지므로 안내 영역으로 옮긴다. 연결돼 목록이 오면 다시 옮기도록 ref 는 둔다(WD-1917).
+    if (offline) {
+      pressed.wentOffline = true;
+      focusResult();
+      return;
+    }
+    // 연결 직후에는 조회가 아직 멈춤일 수 있어, 끝날(idle) 때까지 기다린다(WD-1917).
+    if (fetchStatus !== 'idle') return;
+    pressedRetryRef.current = null;
+    // 실패했으면 누른 버튼이 그대로 있어 옮기지 않는다 — 오프라인을 거쳤을 때만 버튼이 새로 그려져 옮긴다.
+    if (!isError || pressed.wentOffline) focusResult();
+  }, [offline, fetchStatus, isError, listKey]);
   const upload = useUploadObjects(datasetId);
   const isMounted = useIsMounted();
   // 업로드가 끝날 때 보고 있는 폴더 — 올린 폴더와 다르면 실패 배너가 보이지 않아 토스트로 알린다 (WD-1893)
@@ -238,6 +266,8 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
         return;
       }
       if (items.length > 0) startUpload(items, target);
+      // 폴더를 놓았는데 파일이 하나도 없으면 아무 일도 없어 보이므로 알린다. 글자·링크 드롭은 엔트리가 없어 조용하다(WD-1917)
+      else if (entries.length > 0) toast.info('놓은 폴더에 올릴 파일이 없습니다.');
     })();
   };
 
@@ -392,13 +422,30 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
         </InlineBanner>
       )}
 
-      {isLoading ? (
-        <div className="p-6 text-muted-foreground">불러오는 중…</div>
-      ) : isError && !hasRows ? (
+      {!hasRows && offline ? (
+        // 오프라인이라 목록을 확인하지 못했다 — 빈 목록·지난 오류보다 먼저 알린다. 연결되면 자동으로 다시 읽는다(WD-1917).
+        <div key="offline" ref={resultRegionRef} tabIndex={-1} className="focus-visible:outline-none">
+          <InlineBanner
+            variant="warning"
+            icon={<AlertTriangle />}
+            title="파일 목록을 불러오지 못했습니다"
+            data-testid="objects-offline"
+          >
+            {offlineListMessage('파일')}
+          </InlineBanner>
+        </div>
+      ) : isError && !hasRows && !stalled ? (
         // 보이는 행이 없는데 조회가 실패했다(첫 조회 실패 또는 WD-1443 빈 캐시 위 재조회 실패).
         // 서버가 폴더 경로를 거부(400, 손으로 고친 ?path=../ 등)하거나 조회가 실패했다 — 빈 목록으로 오인시키지 않고 서버 문구를 보인다.
         // 경로 표시는 그대로 있어 「전체」로 빠져나올 수 있다.
-        <div role="alert" className="p-6 text-sm text-destructive">
+        // key: 오프라인 안내와 같은 div 로 재사용되지 않게 한다 — 재사용되면 초점이 남는지가 환경마다 달라진다(WD-1917).
+        <div
+          key="error"
+          ref={resultRegionRef}
+          tabIndex={-1}
+          role="alert"
+          className="p-6 text-sm text-destructive focus-visible:outline-none"
+        >
           {extractApiError(error, '파일 목록을 불러오지 못했습니다.')}
           {/* 받아 둔 쪽(data)이 있을 때만(빈 캐시 위 재조회 실패) 다시 불러오기를 둔다 — 첫 조회 실패 화면은 그대로 둔다. */}
           {data && (
@@ -408,7 +455,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
                 size="sm"
                 pending={isRefetching}
                 onClick={() => {
-                  retryPressedRef.current = true;
+                  pressedRetryRef.current = { key: listKey, wentOffline: false };
                   void refetch();
                 }}
               >
@@ -417,6 +464,9 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
             </div>
           )}
         </div>
+      ) : !hasRows && (data === undefined || stalled) ? (
+        // 아직 받은 목록이 없거나, 멈췄던 조회의 응답을 기다리는 중이다(WD-1917).
+        <div className="p-6 text-muted-foreground">불러오는 중…</div>
       ) : !hasRows ? (
         <div ref={resultRegionRef} tabIndex={-1} className="p-6 text-muted-foreground focus-visible:outline-none">
           {emptyMessage}
