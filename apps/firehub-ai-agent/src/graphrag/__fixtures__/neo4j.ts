@@ -47,6 +47,13 @@ export async function makeNode(
   return key;
 }
 
+/** 노드의 aliases 를 정한다 — 존치 노드에 합쳐 없앤 이름을 남겨 병합된 상태를 만들 때 쓴다. */
+export async function setAliases(key: string, aliases: string[]): Promise<void> {
+  const session = getSession();
+  try { await session.run('MATCH (n:Entity {key:$key}) SET n.aliases = $aliases', { key, aliases }); }
+  finally { await session.close(); }
+}
+
 /** key 로 지목한 노드가 존재하는가. */
 export async function nodeExists(key: string): Promise<boolean> {
   const session = getSession();

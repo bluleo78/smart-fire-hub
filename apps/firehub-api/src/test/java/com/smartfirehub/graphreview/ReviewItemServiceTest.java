@@ -2273,6 +2273,63 @@ class ReviewItemServiceTest {
         .isEqualTo("대기 중인 엔티티 「대구 동구」 항목을 먼저 승인하세요");
   }
 
+  // ── WD-1913 검수 병합으로 관계의 양 끝이 한 노드가 된 항목 ────────────────
+
+  /** 1번 항목의 두 끝이 병합으로 모였다는 판정 — 타입 조합 판정(triple)과 없는 key 는 테스트가 고른다. */
+  private void collapsed(List<String> missingKeys, GraphMutationClient.DisallowedRelation triple) {
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(
+            List.of(
+                new GraphMutationClient.TargetCheckResult(
+                    "1", missingKeys, List.of(), List.of(), triple, true)));
+  }
+
+  private String collapsedReason(String payload) {
+    pending(item(1L, "relation_extraction", payload));
+    return service.list("pending", null, null, null, true).get(0).blockedReason();
+  }
+
+  private static final String REL_MERGED =
+      "{\"subjectKey\":\"1:한국전력\",\"relType\":\"NEAR\",\"objectKey\":\"1:한국전력공사\","
+          + "\"subjectName\":\"한국전력\",\"objectName\":\"한국전력공사\"}";
+
+  @Test
+  @DisplayName("병합으로 양 끝이 한 노드가 된 관계는 처리 불가 사유를 보인다(WD-1913)")
+  void list_checkTargets_collapsedKeys_blocked() {
+    collapsed(List.of(), null);
+
+    assertThat(collapsedReason(REL_MERGED))
+        .isEqualTo("「한국전력」·「한국전력공사」이(가) 검수에서 한 엔티티로 합쳐져 관계를 만들 수 없습니다");
+  }
+
+  @Test
+  @DisplayName("payload 에 이름이 없으면 key 의 이름 부분으로 사유를 쓴다(WD-1913)")
+  void list_checkTargets_collapsedKeys_withoutNames_usesKeyNamePart() {
+    collapsed(List.of(), null);
+
+    assertThat(
+            collapsedReason(
+                "{\"subjectKey\":\"1:한전\",\"relType\":\"NEAR\",\"objectKey\":\"1:한국전력\"}"))
+        .isEqualTo("「한전」·「한국전력」이(가) 검수에서 한 엔티티로 합쳐져 관계를 만들 수 없습니다");
+  }
+
+  // 순서: 노드 부재 → 병합 → 타입 조합
+  @Test
+  @DisplayName("노드 부재와 겹치면 노드 부재 사유가 먼저다(WD-1913)")
+  void list_checkTargets_collapsedKeysAndMissingNode_nodeReasonFirst() {
+    collapsed(List.of("1:한국전력공사"), null);
+
+    assertThat(collapsedReason(REL_MERGED)).isEqualTo("그래프에 「한국전력공사」 노드가 없습니다");
+  }
+
+  @Test
+  @DisplayName("타입 조합 위반과 겹치면 병합 사유가 먼저다(WD-1913)")
+  void list_checkTargets_collapsedKeysAndDisallowedRelation_collapsedReasonFirst() {
+    collapsed(List.of(), new GraphMutationClient.DisallowedRelation("A", "B"));
+
+    assertThat(collapsedReason(REL_MERGED)).contains("한 엔티티로 합쳐져");
+  }
+
   // ── WD-1770 온톨로지 미연결 데이터셋 ─────────────────────────────────────
 
   private static final String UNBOUND_REASON =

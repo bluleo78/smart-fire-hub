@@ -17,8 +17,9 @@ const ont = (id: number, ...types: string[]): { ontology: Ontology; ontologyId: 
 
 // run 이 주어진 노드(키 → 타입 스탬프) 중 요청에 있는 것만, 칸 이름(key·type)을 구분해 돌려주게 한다.
 function graphNodes(types: Record<string, string | null>) {
-  runMock.mockImplementation(async (_c: string, p: { keys: string[] }) => ({
-    records: p.keys.filter((k) => k in types).map((k) => ({ get: (col: string) => (col === 'key' ? k : types[k]) })),
+  runMock.mockImplementation(async (_c: string, p: { keys?: string[] }) => ({
+    // 병합 표 질의에는 keys 가 없다 — 병합 기록이 없는 그래프로 답한다.
+    records: (p.keys ?? []).filter((k) => k in types).map((k) => ({ get: (col: string) => (col === 'key' ? k : types[k]) })),
   }));
 }
 // 노드 존재만 보는 시험용 — 타입 스탬프는 비워 둔다.
@@ -62,7 +63,7 @@ describe('checkTargets', () => {
   });
 
   it('데이터셋별 한 번 해소하고 온톨로지별 Cypher 한 번 — 각자 자기 온톨로지로 판정한다', async () => {
-    existingKeys();
+    existingKeys('1:a', '1:c', '2:a');
     const resolve = vi.fn().mockImplementation(async (d: number) => (d === 5 ? ont(1, 'T') : ont(2, 'T')));
     await checkTargets([
       { ref: 'a', datasetId: 5, keys: ['1:a'] },
@@ -278,5 +279,153 @@ describe('checkTargets 관계 조합(WD-1797)', () => {
     );
     expect(r[0]).not.toHaveProperty('disallowedRelation');
     expect(runMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('checkTargets 합쳐 없앤 key(WD-1913)', () => {
+  // 온톨로지: 타입 A·B·C, 관계는 A-NEAR-C 하나.
+  const nearAC = () => vi.fn().mockResolvedValue({
+    ontology: { ...ont(1, 'A', 'B', 'C').ontology, relations: [{ subject: 'A', relation: 'NEAR', object: 'C', description: 'd' }] },
+    ontologyId: 1 as VerifiedOntologyId,
+  });
+  // nodes: 지금 있는 노드(key → 타입), aliases: 존치 key → 그 노드에 남은 옛 이름.
+  function graphWithMerges(nodes: Record<string, string>, aliases: Record<string, string[]>) {
+    runMock.mockImplementation(async (cypher: string, p: { keys?: string[] }) => {
+      const rows: Array<Record<string, unknown>> = cypher.includes('AS aliases')
+        ? Object.entries(aliases).map(([key, names]) => ({ key, aliases: names }))
+        : (p.keys ?? []).filter((k) => k in nodes).map((k) => ({ key: k, type: nodes[k] }));
+      return { records: rows.map((row) => ({ get: (col: string) => row[col] })) };
+    });
+  }
+  const keysItem = (...keys: string[]) => ({ ref: 'r', datasetId: 5, keys });
+  const relItem = (subjectKey: string, objectKey: string) => ({
+    ...keysItem(subjectKey, objectKey), relation: { subjectKey, relType: 'NEAR', objectKey },
+  });
+  const plain = { ref: 'r', missingKeys: [], missingNames: [], missingTypes: [] };
+  const aliasReads = () => runMock.mock.calls.filter(([c]) => c.includes('AS aliases'));
+
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('합쳐 없앤 key 는 missingKeys 로 보고하지 않는다', async () => {
+    graphWithMerges({ '11:b': 'A' }, { '11:b': ['A'] });
+    const r = await checkTargets([keysItem('11:a')], nearAC());
+    expect(r).toEqual([plain]);
+  });
+
+  it('병합이 이어져도 끝 노드로 본다', async () => {
+    graphWithMerges({ '11:c': 'A' }, { '11:b': ['A'], '11:c': ['B'] });
+    const r = await checkTargets([keysItem('11:a')], nearAC());
+    expect(r).toEqual([plain]);
+  });
+
+  it('병합으로 두 key 가 한 노드가 되면 collapsedKeys 를 돌려주고 disallowedRelation 은 없다', async () => {
+    // A-NEAR-A 는 허용되지 않는 조합이지만, 합쳐진 관계는 조합을 말하지 않는다.
+    graphWithMerges({ '11:b': 'A' }, { '11:b': ['A'] });
+    const r = await checkTargets([relItem('11:a', '11:b')], nearAC());
+    expect(r).toEqual([{ ...plain, collapsedKeys: true }]);
+  });
+
+  it('relation 없이 keys 만 와도 한 노드로 모이면 collapsedKeys 를 돌려준다', async () => {
+    graphWithMerges({ '11:c': 'A' }, { '11:c': ['A', 'B'] });
+    const r = await checkTargets([keysItem('11:a', '11:b')], nearAC());
+    expect(r).toEqual([{ ...plain, collapsedKeys: true }]);
+  });
+
+  it('한쪽만 합쳐졌으면 돌린 노드의 타입으로 관계 조합을 판정한다 — 허용', async () => {
+    graphWithMerges({ '11:b': 'A', '13:c': 'C' }, { '11:b': ['A'] });
+    const r = await checkTargets([relItem('11:a', '13:c')], nearAC());
+    expect(r).toEqual([plain]);
+  });
+
+  it('한쪽만 합쳐졌으면 돌린 노드의 타입으로 관계 조합을 판정한다 — 불허', async () => {
+    graphWithMerges({ '11:a': 'A', '12:y': 'B' }, { '12:y': ['x'] });
+    const r = await checkTargets([relItem('11:a', '12:x')], nearAC());
+    expect(r).toEqual([{ ...plain, disallowedRelation: { subjectType: 'A', objectType: 'B' } }]);
+  });
+
+  it('양 끝이 각각 다른 노드로 합쳐졌으면 둘 다 돌려 판정한다', async () => {
+    graphWithMerges({ '12:y': 'B', '13:z': 'C' }, { '12:y': ['x'], '13:z': ['w'] });
+    const r = await checkTargets([relItem('12:x', '13:w')], nearAC());
+    expect(r).toEqual([{ ...plain, disallowedRelation: { subjectType: 'B', objectType: 'C' } }]);
+  });
+
+  it('병합 기록에 없는 key 는 그대로 missingKeys', async () => {
+    graphWithMerges({ '11:b': 'A' }, { '11:b': ['A'] });
+    const r = await checkTargets([keysItem('11:z', '11:b')], nearAC());
+    expect(r).toEqual([{ ...plain, missingKeys: ['11:z'] }]);
+  });
+
+  it('돌린 key 의 노드도 없으면 돌리기 전 key 를 missingKeys 로 보고한다', async () => {
+    graphWithMerges({}, { '11:b': ['A'] });
+    const r = await checkTargets([keysItem('11:a')], nearAC());
+    expect(r).toEqual([{ ...plain, missingKeys: ['11:a'] }]);
+  });
+
+  it('key 가 모두 있으면 병합 기록을 읽지 않는다', async () => {
+    graphWithMerges({ '11:a': 'A', '13:c': 'C' }, {});
+    await checkTargets([relItem('11:a', '13:c')], nearAC());
+    expect(runMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('같은 온톨로지의 병합 기록은 key 판정과 이름 판정이 한 번 읽어 나눠 쓴다', async () => {
+    graphWithMerges({ '11:b': 'A' }, { '11:b': ['A'] });
+    const r = await checkTargets([
+      keysItem('11:a'),
+      { ref: 'n', datasetId: 5, typedNames: [{ entityType: 'A', name: 'A' }, { entityType: 'A', name: 'B' }] },
+    ], nearAC());
+    expect(r.map((x) => [x.missingKeys, x.missingNames])).toEqual([[[], []], [[], []]]);
+    expect(aliasReads()).toHaveLength(1);
+  });
+
+  it('병합 기록을 읽지 못하면 경고를 남기고 missingKeys 로 보고한다', async () => {
+    runMock.mockImplementation(async (cypher: string) => {
+      if (cypher.includes('AS aliases')) throw new Error('neo4j down');
+      return { records: [] };
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const r = await checkTargets([keysItem('11:a')], nearAC());
+    expect(r).toEqual([{ ...plain, missingKeys: ['11:a'] }]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('온톨로지가 여럿이어도 병합 기록 기다림은 겹쳐 2초 안에 끝난다', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      runMock.mockImplementation((cypher: string) =>
+        (cypher.includes('AS aliases') ? new Promise(() => {}) : Promise.resolve({ records: [] })));
+      let done = false;
+      // 한 온톨로지는 key 판정, 다른 온톨로지는 이름 판정 때문에 기록을 읽는다.
+      const checking = checkTargets([
+        { ref: 'k', datasetId: 5, keys: ['11:a'] },
+        { ref: 'n', datasetId: 6, typedNames: [{ entityType: 'T', name: 'A' }, { entityType: 'T', name: 'B' }] },
+      ], vi.fn().mockImplementation(async (d: number) => (d === 5 ? ont(1, 'T') : ont(2, 'T'))));
+      void checking.then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(done).toBe(true);
+      expect(aliasReads()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  it('원래부터 같은 key 둘은 collapsedKeys 가 아니다', async () => {
+    graphWithMerges({ '11:b': 'A' }, { '11:b': ['A'] });
+    const r = await checkTargets([keysItem('11:a', '11:a')], nearAC());
+    expect(r).toEqual([plain]);
+  });
+
+  it('원래 자기 관계는 합쳐진 뒤에도 collapsedKeys 없이 존치 노드의 타입으로 조합을 판정한다', async () => {
+    graphWithMerges({ '11:b': 'A' }, { '11:b': ['A'] });
+    const r = await checkTargets([relItem('11:a', '11:a')], nearAC());
+    expect(r).toEqual([{ ...plain, disallowedRelation: { subjectType: 'A', objectType: 'A' } }]);
+  });
+
+  it('collapsedKeys 가 없는 결과에는 칸이 없다', async () => {
+    graphWithMerges({ '11:b': 'A', '13:c': 'C' }, { '11:b': ['A'] });
+    const r = await checkTargets([relItem('11:a', '13:c')], nearAC());
+    expect(r[0]).not.toHaveProperty('collapsedKeys');
   });
 });

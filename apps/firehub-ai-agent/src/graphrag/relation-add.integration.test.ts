@@ -3,9 +3,9 @@
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
 import { bootstrapConstraints, closeDriver, getSession } from './neo4j-client.js';
-import { cleanupMarked, edgeCount, makeNode } from './__fixtures__/neo4j.js';
+import { cleanupMarked, edgeCount, makeNode, setAliases } from './__fixtures__/neo4j.js';
 import { addRelation } from './relation-add.js';
-import { GraphTargetMissingError, OntologyConformanceError } from './graph-mutation-guard.js';
+import { GraphTargetMissingError, OntologyConformanceError, RelationCollapsedError } from './graph-mutation-guard.js';
 import { entityKey } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 import { renamedOntology } from './__fixtures__/ontology.js';
@@ -82,6 +82,35 @@ describe('addRelation (실 Neo4j)', () => {
     await expect(addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, kC, 'CAUSED_BY', kB, [7]))
       .rejects.toThrow(OntologyConformanceError);
     expect(await edgeCount(kC, kB)).toBe(0);
+  });
+
+  // ── 검수에서 합친 노드(WD-1913) — 존치 노드의 aliases 가 병합 기록이다. ──
+  const kOld = entityKey(entityTypeId(CORE_ONTOLOGY, 'Cause'), 'ZZTEST_전기누전');
+
+  it('합쳐 없앤 목적어 key 는 존치 노드에 간선과 sourceChunkIds 를 붙인다(WD-1913)', async () => {
+    await mkA(); await mkB(); await setAliases(kB, ['ZZTEST_전기누전']);
+    await addRelation(CORE_ONTOLOGY, OID, kA, 'CAUSED_BY', kOld, [7]);
+    expect(await edgeCount(kA, kB)).toBe(1);
+    const s = getSession();
+    try {
+      const r = await s.run(
+        'MATCH (:Entity {key:$a})-[x:REL]->(:Entity {key:$b}) RETURN x.sourceChunkIds AS ids', { a: kA, b: kB },
+      );
+      expect((r.records[0].get('ids') as unknown[]).map(Number)).toEqual([7]);
+    } finally { await s.close(); }
+  });
+
+  it('병합으로 양 끝이 같아진 관계는 간선을 만들지 않는다(WD-1913)', async () => {
+    await mkB(); await setAliases(kB, ['ZZTEST_전기누전']);
+    await expect(addRelation(CORE_ONTOLOGY, OID, kOld, 'CAUSED_BY', kB, [7])).rejects.toThrow(RelationCollapsedError);
+    expect(await edgeCount(kB, kB)).toBe(0);
+  });
+
+  it('남의 온톨로지 aliases 로는 key 를 돌리지 않는다(WD-1913)', async () => {
+    await mkA();
+    await makeNode(kB, 'ZZTEST_누전', 'Cause', OTHER_OID); await setAliases(kB, ['ZZTEST_전기누전']);
+    await expect(addRelation(CORE_ONTOLOGY, OID, kA, 'CAUSED_BY', kOld, [7])).rejects.toThrow(GraphTargetMissingError);
+    expect(await edgeCount(kA, kB)).toBe(0);
   });
 
   // 크로스 온톨로지 격리. 양 끝점 술어가 없으면 추측 가능한 키 하나로 두 그래프를 잇는 엣지를

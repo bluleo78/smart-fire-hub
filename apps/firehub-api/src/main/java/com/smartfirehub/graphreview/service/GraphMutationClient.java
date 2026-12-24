@@ -114,14 +114,25 @@ public class GraphMutationClient {
 
   /**
    * check-targets 결과 한 건 — 없는 key·이름·타입 이름, 허용되지 않는 관계 조합(허용되거나 옛 ai-agent 면 null). 판정 못 한 item 은
-   * 결과에 없다.
+   * 결과에 없다. collapsedKeys 는 관계의 두 key 가 검수 병합으로 한 노드에 모였는지다(WD-1913, 옛 ai-agent 면 false).
    */
   public record TargetCheckResult(
       String ref,
       List<String> missingKeys,
       List<String> missingNames,
       List<String> missingTypes,
-      DisallowedRelation disallowedRelation) {}
+      DisallowedRelation disallowedRelation,
+      boolean collapsedKeys) {
+    /** 병합으로 모이지 않은 결과. */
+    public TargetCheckResult(
+        String ref,
+        List<String> missingKeys,
+        List<String> missingNames,
+        List<String> missingTypes,
+        DisallowedRelation disallowedRelation) {
+      this(ref, missingKeys, missingNames, missingTypes, disallowedRelation, false);
+    }
+  }
 
   /**
    * ai-agent POST /agent/graph/check-targets — 검수 항목이 가리키는 그래프 노드가 지금 있는지 일괄 확인한다(WD-1695, 읽기 전용).
@@ -146,7 +157,9 @@ public class GraphMutationClient {
                 strings(r.path("missingKeys")),
                 strings(r.path("missingNames")),
                 strings(r.path("missingTypes")),
-                disallowedRelation(r.path("disallowedRelation"))));
+                disallowedRelation(r.path("disallowedRelation")),
+                // 칸은 참일 때만 온다 — 없으면(옛 ai-agent 포함) false (WD-1913).
+                r.path("collapsedKeys").asBoolean(false)));
       }
       return out;
     } catch (Exception e) {
