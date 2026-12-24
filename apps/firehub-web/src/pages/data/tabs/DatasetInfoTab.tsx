@@ -82,8 +82,9 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
     // dataset 이 아니라 붙든 editBase 를 따른다 — dataset 을 따르면 재조회 때마다 쓰던 글이 지워진다(WD-1911)
     values: toFormValues(editBase ?? dataset),
   });
-  // 저장 중에 더 친 글은 저장에 실리지 않고 편집이 닫히며 사라지므로 입력을 잠근다(WD-1911)
-  const saving = infoForm.formState.isSubmitting;
+  // 저장 중에 더 친 글은 저장에 실리지 않고 편집이 닫히며 사라지므로 입력을 잠근다(WD-1911).
+  // 폼의 isSubmitting 은 쓰지 않는다 — 폼 values 가 바뀌면 제출 중에도 false 로 돌아가, 저장 뒤 재조회가 끝나기 전에 「수정」이 풀린다
+  const [saving, setSaving] = React.useState(false);
 
   // 편집 모드에서 실제로 값이 바뀐 경우에만 dirty로 간주한다 — 뷰 모드(isEditing=false)는
   // react-hook-form의 formState.isDirty와 무관하게 항상 안전(#635).
@@ -114,6 +115,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
   const onInfoSubmit = useCallback(
     async (data: UpdateDatasetFormData, overwrite = false) => {
       const stillHere = captureHere();
+      setSaving(true);
       try {
         await updateDataset.mutateAsync({
           name: data.name,
@@ -126,7 +128,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
         // 떠난 뒤에는 다른 화면 위에 뜨므로 어느 데이터셋인지 적는다. 저장에 성공했으니 새 이름이다(WD-1894)
         toast.success(stillHere() ? '데이터셋 정보가 업데이트되었습니다.' : `데이터셋 「${data.name}」 정보가 업데이트되었습니다.`);
         setEditBase(null);
-        // 새 값을 받기 전에 다시 열면 옛 기준이라 내 저장과 충돌한다 — 이 제출을 상세 재조회가 끝날 때 끝내 그동안 「수정」을 잠근다(WD-1911).
+        // 새 값을 받기 전에 다시 열면 옛 기준이라 내 저장과 충돌한다 — 상세 재조회가 끝날 때까지 기다려 그동안 「수정」을 잠근다(WD-1911).
         // cancelRefetch: false 면 저장 훅이 시작한 조회에 합류해 요청이 늘지 않는다. 조회 실패는 던지지 않는다.
         await queryClient.refetchQueries({ queryKey: datasetDetailKey(datasetId), exact: true, type: 'active' }, { cancelRefetch: false });
       } catch (error) {
@@ -153,6 +155,8 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
         } else {
           toast.error('업데이트에 실패했습니다.');
         }
+      } finally {
+        setSaving(false);
       }
     },
     [updateDataset, editBase, dataset.name, captureHere, queryClient, datasetId]
@@ -310,7 +314,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
                 }}
                 disabled={saving}
               >
-                <SelectTrigger>
+                <SelectTrigger id="categoryId">
                   <SelectValue placeholder="카테고리 선택" />
                 </SelectTrigger>
                 <SelectContent>
