@@ -78,6 +78,14 @@
      ORDER BY ep.entity_type_id, ep.sort_order
   </select>
 
+  <!-- 한 타입의 속성 정의 — 검수 항목이 속성의 지금 이름·타입·단위를 찾는다(WD-1920). -->
+  <select id="selectPropertiesOfType" resultMap="propertyRow">
+    SELECT ep.entity_type_id, ep.name, ep.description, ep.data_type, ep.unit, ep.id
+      FROM ontology_entity_property ep
+     WHERE ep.entity_type_id = #{entityTypeId}
+     ORDER BY ep.sort_order
+  </select>
+
   <select id="selectRelations" resultMap="relationRow">
     SELECT r.id, r.subject_type_id, r.relation, r.object_type_id, r.description
       FROM ontology_relation r

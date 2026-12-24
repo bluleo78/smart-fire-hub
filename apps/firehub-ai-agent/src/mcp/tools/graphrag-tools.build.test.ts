@@ -350,6 +350,23 @@ describe('graphrag_structured_query — 동적 스키마 검증', () => {
       expect(out.pendingReview).toEqual({ count: 2, properties: ['피해액'] });
     });
 
+    // WD-1920: 질의는 지금 이름으로 온다 — 등록 뒤 이 이름이 된 항목은 찾고, 이 이름이었다가 바뀐 항목은 빼야 한다.
+    it('속성 이름이 바뀐 항목은 지금 이름으로 찾는다', async () => {
+      const item = (id: number, registered: string, now: string) => ({
+        id, itemType: 'property_normalization', status: 'pending', datasetId: 122, signalScore: null, reason: null,
+        payload: { entityType: 'Incident', propertyName: registered, dataType: 'number', rawText: '수천만원대' },
+        currentProperty: { name: now, dataType: 'number' },
+        createdAt: '2026-09-01T00:00:00Z', decidedBy: null, decidedAt: null,
+      });
+      const client = baseClient({
+        listReviewItems: vi.fn().mockResolvedValue([item(1, '손실액', '피해액'), item(2, '피해액', '복구비')]),
+      });
+      const out = await findTool(client, 'graphrag_structured_query').handler({
+        ontologyId: 1, entityType: 'Incident', filters: [{ property: '피해액', operator: 'gt', value: 1 }],
+      });
+      expect(out.pendingReview).toEqual({ count: 1, properties: ['피해액'] });
+    });
+
     it('일치하는 pending 항목이 없으면 pendingReview 를 넣지 않는다', async () => {
       const client = baseClient({ listReviewItems: vi.fn().mockResolvedValue([]) });
       const out = await findTool(client, 'graphrag_structured_query').handler({

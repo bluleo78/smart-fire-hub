@@ -49,6 +49,12 @@ public class MyBatisOntologyRepository implements OntologyRepository {
     return value == null ? "" : value;
   }
 
+  /** 속성 행을 응답 모양으로 바꾼다 — 요소 리포지토리의 타입별 조회도 함께 쓴다. */
+  static OntologyResponse.Property toProperty(PropertyRow p) {
+    return new OntologyResponse.Property(
+        p.name(), promptText(p.description()), p.dataType(), p.unit(), p.id());
+  }
+
   /** 지정한 온톨로지를 OntologyResponse 로 조립한다 — 타입·속성·관계를 각각 한 번씩 읽어 메모리에서 묶는다(N+1 없음). */
   @Override
   public OntologyResponse findById(long ontologyId) {
@@ -61,11 +67,7 @@ public class MyBatisOntologyRepository implements OntologyRepository {
     // 속성은 (타입, sort_order) 순으로 읽으므로 순차 적재만으로 타입별 순서가 보존된다.
     Map<Long, List<OntologyResponse.Property>> propsByTypeId = new HashMap<>();
     for (PropertyRow p : mapper.selectProperties(ontologyId)) {
-      propsByTypeId
-          .computeIfAbsent(p.entityTypeId(), k -> new ArrayList<>())
-          .add(
-              new OntologyResponse.Property(
-                  p.name(), promptText(p.description()), p.dataType(), p.unit(), p.id()));
+      propsByTypeId.computeIfAbsent(p.entityTypeId(), k -> new ArrayList<>()).add(toProperty(p));
     }
 
     List<OntologyResponse.EntityType> entities = new ArrayList<>();

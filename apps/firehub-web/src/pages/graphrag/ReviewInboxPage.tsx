@@ -135,6 +135,18 @@ function entityDisplayName(p: PropertyPayload): string {
 }
 
 /**
+ * 속성 행이 보일 payload — 이름·타입·단위는 등록 때 값이 아니라 지금 지식 모델의 값이다(WD-1920).
+ * 승인은 지금 정의로 저장하므로, 등록 때 이름을 보이면 두 속성의 이름을 맞바꾼 경우 확인한 것과 다른 속성에 저장된다.
+ * 지금 정의를 찾지 못한 항목(삭제·온톨로지 미연결)은 등록 때 값 그대로다.
+ */
+function propertyPayload(row: ReviewItemResponse): PropertyPayload {
+  const p = row.payload as PropertyPayload;
+  const cur = row.currentProperty;
+  // 단위가 없어졌으면 등록 때 단위가 남지 않게 undefined 로 덮는다
+  return cur ? { ...p, propertyName: cur.name, dataType: cur.dataType, unit: cur.unit } : p;
+}
+
+/**
  * 정정값 옆에 보일 속성 단위 — 숫자 속성에 단위가 있을 때만, 아니면 null(WD-1900).
  * 화면과 확인 창이 같은 조건을 쓰도록 한 곳에 둔다. 옛 항목에는 unit 이 없다.
  */
@@ -171,7 +183,7 @@ function rejectTarget(row: ReviewItemResponse): string {
       return `대상: “${p.nameA}” ↔ “${p.nameB}” (${p.entityType})`;
     }
     case 'property_normalization': {
-      const p = row.payload as PropertyPayload;
+      const p = propertyPayload(row);
       // 엔티티 키를 넣는다 — 종류·속성·원문이 같은 서로 다른 엔티티 두 행의 버튼·입력칸 이름이 겹치지 않게(WD-1637 리뷰 후속)
       return `대상: ${p.entityType}.${p.propertyName} (${entityDisplayName(p)}) — 원문 “${p.rawText}”`;
     }
@@ -220,7 +232,7 @@ function buildConfirmCopy(target: ConfirmTarget): {
       };
     }
     case 'property_normalization': {
-      const p = row.payload as PropertyPayload;
+      const p = propertyPayload(row);
       // WD-1135: 정정값 끝소리에 맞춰 "로/으로"를 고르고, 조사는 따옴표 바로 뒤에 붙인다.
       const v = target.correctedValue ?? '';
       // WD-1900: 값은 환산 없이 저장되므로 확정 전에 어떤 단위의 숫자인지 다시 알린다
@@ -843,7 +855,8 @@ const ReviewRow = memo(function ReviewRow(props: {
   // 정정값 형식 검증(#311) — 위반이면 [정정 적용]을 막고 사유를 인라인으로 알린다.
   // 서버 왕복 후 실패 토스트로 알던 것을 입력 시점으로 당긴다. 아직 아무것도 입력하지 않은 상태에서는
   // 사유를 띄우지 않는다(빈 값은 오류가 아니라 미입력) — 대신 버튼은 그대로 비활성이다.
-  const propertyDataType = isProperty ? (row.payload as PropertyPayload).dataType : null;
+  const property = isProperty ? propertyPayload(row) : null;
+  const propertyDataType = property?.dataType ?? null;
   const correctionError = propertyDataType ? validatePropertyCorrection(propertyDataType, correctedValue) : null;
   const isSynonym = row.itemType === 'synonym_merge';
   const isEntity = row.itemType === 'entity_extraction';
@@ -879,10 +892,10 @@ const ReviewRow = memo(function ReviewRow(props: {
             min-w-48: 375px 에서 칸이 가장 넓은 배지 폭까지 줄면 속성 보정 입력창이 너무 좁아지므로 폭 하한을 둔다. */}
         <TableCell className="min-w-48 whitespace-normal [overflow-wrap:anywhere] [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:whitespace-normal [&_[data-slot=badge]]:[overflow-wrap:anywhere]">
           {isSynonym && <SynonymContent payload={row.payload as SynonymPayload} rationale={row.reason} datasetText={dsLine} />}
-          {isProperty && (
+          {property && (
             <PropertyContent
               itemId={row.id} targetSummary={targetSummary}
-              payload={row.payload as PropertyPayload} reason={row.reason} datasetText={dsLine}
+              payload={property} reason={row.reason} datasetText={dsLine}
               value={correctedValue} onChange={(v) => onCorrectedValueChange(row.id, v)} editable={canDecide}
               error={correctedValue.trim() === '' ? null : correctionError}
             />

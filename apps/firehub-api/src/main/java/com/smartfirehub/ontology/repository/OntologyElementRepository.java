@@ -1,5 +1,6 @@
 package com.smartfirehub.ontology.repository;
 
+import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreateEntityTypeRequest;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreatePropertyRequest;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreateRelationRequest;
@@ -50,6 +51,9 @@ public interface OntologyElementRepository {
   void deleteEntityType(long entityTypeId);
 
   List<String> findPropertyNames(long entityTypeId);
+
+  /** 타입에 속한 속성 정의 전부(이름·타입·단위·id), sort_order 순. 검수 항목이 속성의 지금 정의를 찾을 때 쓴다(WD-1920). */
+  List<OntologyResponse.Property> findProperties(long entityTypeId);
 
   /** 속성이 지정한 타입에 실제로 속하는지 + 현재 이름. 소속이 다르면 null. */
   String findPropertyName(long entityTypeId, long propertyId);

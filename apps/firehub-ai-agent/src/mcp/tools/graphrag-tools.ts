@@ -1,6 +1,7 @@
 // GraphRAG 적재/질의 MCP 도구. register 규약: (apiClient, safeTool, jsonResult) => Tool[]
 import { z } from 'zod/v4';
 import type { FireHubApiClient } from '../api-client.js';
+import type { ReviewItem } from '../api-client/review-api.js';
 import type { SafeToolFn, JsonResultFn, GraphragCredentials } from '../firehub-mcp-server.js';
 import { policyBlockedOf } from '../policy-blocked.js';
 import { searchDisabledResult } from '../api-client/platform-db-api.js';
@@ -70,6 +71,17 @@ function normalizeReviewItem<T extends { itemType: string }>(item: T): T {
 }
 
 /**
+ * 속성 항목의 이름·타입·단위를 지금 지식 모델의 값으로 바꾼 payload(WD-1920). 승인은 지금 정의로 저장하므로 등록 때 이름을 보이면
+ * 사용자가 확인한 것과 다른 속성에 저장되는 것처럼 보인다. 서버가 지금 정의를 싣지 않았으면 payload 그대로다.
+ */
+function currentPayload(item: Pick<ReviewItem, 'payload' | 'currentProperty'>): Record<string, unknown> {
+  const p = item.payload ?? {};
+  const cur = item.currentProperty;
+  // 단위가 없어졌으면 등록 때 단위가 남지 않게 undefined 로 덮는다.
+  return cur ? { ...p, propertyName: cur.name, dataType: cur.dataType, unit: cur.unit } : p;
+}
+
+/**
  * 검수 항목을 타입별로 정규화한다.
  *
  * 왜 payload 를 그대로 흘리지 않는가: payload 는 itemType 마다 필드가 다른 자유 JSON 이라,
@@ -79,9 +91,9 @@ function normalizeReviewItem<T extends { itemType: string }>(item: T): T {
 export function summarizeReviewItem(item: {
   id: number; itemType: string; status: string; datasetId: number | null;
   signalScore: number | null; reason: string | null; payload: Record<string, unknown>; createdAt?: string;
-  blockedReason?: string;
+  blockedReason?: string; currentProperty?: ReviewItem['currentProperty'];
 }): Record<string, unknown> {
-  const p = item.payload ?? {};
+  const p = currentPayload(item);
   const s = (k: string) => (p[k] == null ? '' : String(p[k]));
   // 속성 단위(WD-1900) — number 속성의 정정값 기준이므로 number 일 때만 보인다.
   const unit = item.itemType === 'property' && s('dataType') === 'number' ? s('unit') : '';
@@ -132,12 +144,12 @@ async function findPendingPropertyReview(
 ): Promise<{ count: number; properties: string[] } | undefined> {
   try {
     const pending = await apiClient.listReviewItems('pending', toDbItemType('property'));
-    const matched = pending.filter((item) => {
-      const p = item.payload ?? {};
-      return p.entityType === entityType && propertyNames.includes(String(p.propertyName ?? ''));
-    });
+    // 질의는 지금 속성 이름으로 온다 — 등록 뒤 이름이 바뀐 항목도 찾게 지금 이름으로 견준다(WD-1920).
+    const matched = pending.map(currentPayload).filter(
+      (p) => p.entityType === entityType && propertyNames.includes(String(p.propertyName ?? '')),
+    );
     if (matched.length === 0) return undefined;
-    const properties = [...new Set(matched.map((item) => String(item.payload?.propertyName ?? '')))];
+    const properties = [...new Set(matched.map((p) => String(p.propertyName ?? '')))];
     return { count: matched.length, properties };
   } catch {
     return undefined;
