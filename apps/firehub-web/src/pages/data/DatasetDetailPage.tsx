@@ -204,6 +204,7 @@ export default function DatasetDetailPage() {
   // 같은 데이터셋의 다른 탭 주소(검색만 다름)로 가는 링크·프로그램 이동도 이탈로 본다 — 탭이 바뀌며 편집 중인 탭이 unmount 되어
   // 확인 없이 버려지기 때문이다. 화면 자신의 탭 전환은 setSearchParams 라 이 가드를 거치지 않는다 (WD-1802).
   // 탭이 그대로인 주소(?tab=info → 기본 주소 등)는 편집이 남으므로 묻지 않는다 — 물으면 「이탈」 뒤 다음 이동 때 또 묻는다 (WD-1802 리뷰 후속).
+  // 뒤로·앞으로 가기도 이 판정을 쓴다 — 이력을 옮겨도 탭이 그대로면 묻지 않는다 (WD-1883).
   const changesTab = (url: URL) => resolveTabParam(url.searchParams.get('tab'), validTabs, 'info') !== activeTab;
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(
     mappingDirty || infoDirty || columnsDirty,

@@ -29,7 +29,7 @@ const registered = vi.hoisted(() => ({
   isDirty: null as null | (() => boolean),
   onIntercepted: null as null | (() => void),
   cancelBypass: null as null | ReturnType<typeof vi.fn>,
-  entry: null as null | { isDirty: () => boolean; onIntercepted: () => void },
+  entry: null as null | { isDirty: () => boolean; onIntercepted: () => void; isLeavingPop?: (url: URL) => boolean },
   // (WD-1160) markAllGuardsLeaving 이 돌려주는 「다른 가드 다시 켜기」 함수 — 호출 횟수로 재무장 여부를 본다.
   rearmAll: null as null | (() => void),
 }));
@@ -470,5 +470,29 @@ describe('같은 pathname 안의 검색 변경 링크 (WD-1377 리뷰 1)', () =>
     render(wrap(<GuardedPage dirty />, '/elsewhere?x=1'));
     fireEvent.click(screen.getByText('같은 곳'));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
+/** (WD-1883) interceptSamePathSearch 값별로 popstate 판정을 확인할 최소 화면 */
+function PopGuardedPage({ option }: { option?: boolean | ((url: URL) => boolean) }) {
+  const { dialog } = useUnsavedChangesGuard(true, option === undefined ? undefined : { interceptSamePathSearch: option });
+  return <>{dialog}</>;
+}
+
+describe('popstate 이탈 판정 (WD-1883)', () => {
+  beforeEach(() => {
+    registered.entry = null;
+  });
+
+  const targets = ['/data', '/data?tab=x', '/data?tab=info#main', '/other'];
+
+  it.each<[string, boolean | ((url: URL) => boolean) | undefined, boolean[]]>([
+    ['함수를 넘긴 화면은 링크와 같은 판정', (url) => url.searchParams.get('tab') === 'x', [false, true, false, true]],
+    ['true 를 넘긴 화면은 늘 이탈', true, [true, true, true, true]],
+    ['옵션이 없는 화면은 늘 이탈', undefined, [true, true, true, true]],
+  ])('%s', (_name, option, expected) => {
+    render(wrap(<PopGuardedPage option={option} />, '/data?tab=info'));
+    const answers = targets.map((to) => registered.entry?.isLeavingPop?.(new URL(to, window.location.href)));
+    expect(answers).toEqual(expected);
   });
 });

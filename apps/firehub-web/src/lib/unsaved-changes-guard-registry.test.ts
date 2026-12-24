@@ -170,6 +170,50 @@ describe('활성 가드 여럿 (WD-1142)', () => {
   });
 });
 
+describe('popstate 이탈 판정 (WD-1883)', () => {
+  // 인터셉터 뒤에 등록한 리스너(라우터 자리)로 전파 여부를 본다
+  const later = vi.fn();
+  const onIntercepted = vi.fn();
+  let savedUrl = '';
+
+  beforeAll(() => installPopstateGuardInterceptor());
+  beforeEach(() => {
+    savedUrl = window.location.href;
+    later.mockClear();
+    onIntercepted.mockClear();
+    window.addEventListener('popstate', later);
+  });
+  afterEach(() => {
+    window.removeEventListener('popstate', later);
+    resetGuardRegistryForTest();
+    window.history.replaceState(null, '', savedUrl);
+  });
+
+  /** dirty 가드를 등록하고, 브라우저가 /form?b=1 로 이미 옮긴 뒤의 popstate 를 보낸다. */
+  function popWith(isLeavingPop: (url: URL) => boolean) {
+    registerActiveGuard({ isDirty: () => true, restorePath: () => '/form', onIntercepted, isLeavingPop });
+    window.history.replaceState(null, '', '/form?b=1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }
+
+  it('판정이 이탈이 아니라고 하면 가로채지 않고 주소도 되돌리지 않는다', () => {
+    const isLeavingPop = vi.fn<(url: URL) => boolean>(() => false);
+    popWith(isLeavingPop);
+    const url = isLeavingPop.mock.calls[0][0];
+    expect(url.pathname + url.search).toBe('/form?b=1');
+    expect(onIntercepted).not.toHaveBeenCalled();
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe('?b=1');
+  });
+
+  it('판정이 이탈이라고 하면 가로챈다', () => {
+    popWith(() => true);
+    expect(onIntercepted).toHaveBeenCalledTimes(1);
+    expect(later).not.toHaveBeenCalled();
+    expect(window.location.pathname + window.location.search).toBe('/form');
+  });
+});
+
 describe('가드에 맡기는 동작 — runGuardedAction · runConfirmedLeaveAction (WD-1800)', () => {
   const base = { restorePath: () => '/', onIntercepted: () => {} };
   afterEach(() => resetGuardRegistryForTest());

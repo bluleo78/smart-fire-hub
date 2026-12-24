@@ -13,13 +13,14 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { client } from '@/api/client';
 import { datasetDetailKey } from '@/hooks/queries/useDatasets';
 import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
 import { API_FULL_URL_PLACEHOLDER } from '@/lib/api-connection-form';
+import { installPopstateGuardInterceptor } from '@/lib/unsaved-changes-guard-registry';
 import { COMPOSING_ESCAPES, expectKeptOnComposingEscape, PLAIN_ENTER, pressEnterWhileComposing } from '@/test/ime';
 import { leaveTo } from '@/test/leaveTo';
 import { renderScreen } from '@/test/renderScreen';
@@ -3639,6 +3640,86 @@ describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가�
 
     await waitFor(() => expect(location()).toBe(TARGET));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
+  });
+
+  // 앱(main.tsx)처럼 화면을 그리기 전에 설치해야 라우터보다 먼저 popstate 를 듣는다 (WD-1883)
+  beforeAll(() => {
+    installPopstateGuardInterceptor();
+  });
+
+  it('뒤로 가기: 탭이 그대로면 묻지 않고 편집이 남는다', async () => {
+    const { user, location } = await openDetail('info');
+    await editInfo(user);
+
+    leaveTo(TARGET);
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(location()).toBe(TARGET);
+    expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
+  });
+
+  it('뒤로 가기: 필드 탭에서 다른 검색 값만 바뀌면 묻지 않고 편집이 남는다', async () => {
+    const { user, location } = await openColumns();
+    await typeDescription(user);
+
+    leaveTo(`${TARGET}?tab=columns&x=1`);
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(location()).toBe(`${TARGET}?tab=columns&x=1`);
+    expect(cell()).toHaveValue('새 설명');
+  });
+
+  // 「취소」가 되돌릴 곳은 처음 주소가 아니라 묻지 않고 통과한 주소다
+  it('뒤로 가기: 통과한 뒤 탭이 바뀌면 묻고, 「취소」하면 통과한 주소와 편집이 남는다', async () => {
+    const { user, location } = await openDetail('info');
+    await editInfo(user);
+
+    leaveTo(TARGET);
+    leaveTo(`${TARGET}?tab=columns`);
+    await answer(user, '취소');
+
+    expect(location()).toBe(TARGET);
+    expect(tab('정보')).toHaveAttribute('data-state', 'active');
+    expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
+  });
+
+  // 창이 열린 채 화면만 옮겨지면 「이탈」의 뒤로 가기가 엉뚱한 기록으로 간다
+  it('뒤로 가기: 확인 창이 열려 있으면 탭이 그대로인 이동도 막는다', async () => {
+    const { user, location } = await openDetail('info');
+    await editInfo(user);
+
+    leaveTo(`${TARGET}?tab=columns`);
+    leaveTo(TARGET);
+
+    expect(location()).toBe(`${TARGET}?tab=info`);
+    await answer(user, '취소');
+    expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
+  });
+
+  // 라우터가 첫 이동을 화면에 반영하기 전에 두 번째 이동이 오는 경우
+  it('뒤로 가기: 연달아 눌러도 「취소」하면 통과한 주소와 편집이 남는다', async () => {
+    const { user, location } = await openDetail('info');
+    await editInfo(user);
+
+    act(() => {
+      leaveTo(TARGET);
+      leaveTo(`${TARGET}?tab=columns`);
+    });
+    await answer(user, '취소');
+
+    expect(location()).toBe(TARGET);
+    expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
+  });
+
+  it('뒤로 가기: 다른 데이터셋이면 탭이 같아도 묻는다', async () => {
+    const { user, location } = await openDetail('info');
+    await editInfo(user);
+
+    leaveTo('/data/datasets/2');
+    await answer(user, '취소');
+
+    expect(location()).toBe(`${TARGET}?tab=info`);
     expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
   });
 
