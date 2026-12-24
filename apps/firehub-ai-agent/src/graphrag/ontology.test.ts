@@ -119,6 +119,13 @@ describe('온톨로지 속성', () => {
     expect(prompt).toMatch(/Building:[^\n]*\n\s+· 명명:/);
   });
 
+  // WD-1844: 숫자로 답하면 JSON 을 읽을 때 표기(2.0·1.10)를 잃으므로 프롬프트가 글자로 답하게 시켜야 한다.
+  it('추출 프롬프트는 모든 속성 값은 따옴표 붙인 글자로, 글자 속성은 문서 표기 그대로 답하라고 시킨다 (WD-1844)', () => {
+    const prompt = buildExtractionPrompt(CORE_ONTOLOGY);
+    expect(prompt).toContain('속성(properties) 값은 숫자·날짜라도 모두 큰따옴표로 감싼 문자열로 쓰고, 문서에 값이 없는 속성은 뺀다.');
+    expect(prompt).toContain('글자(text) 속성은 속성 설명이 따로 정하지 않으면 문서에 적힌 표기 그대로 쓴다. 예: 문서에 2.0 으로 적혀 있으면 2 나 2.0 이 아니라 "2.0" 으로 쓴다.');
+  });
+
   it('deserializeOntology 는 schemaVersion 을 매핑하고, CORE_ONTOLOGY 는 1', () => {
     expect(CORE_ONTOLOGY.schemaVersion).toBe(1);
     const ont = deserializeOntology({ domain: 'd', schemaVersion: 5, entities: [], relations: [] } as SerializedOntology);

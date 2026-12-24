@@ -211,6 +211,10 @@ export function deserializeOntology(s: SerializedOntology): Ontology {
 }
 
 // 온톨로지 정의로부터 추출용 시스템 프롬프트를 생성한다(도메인 무관 — 도메인 특화는 ontology 인자에만 존재).
+// 속성 값은 모두 따옴표 붙인 글자로 답하게 시킨다: 숫자로 답하면 JSON 을 읽을 때 표기(2.0·1.10)를 잃고 되살릴 수 없다(WD-1844).
+// "표기 그대로"는 글자(text) 속성에만 시킨다: 숫자 정규화기가 일부 한국어 금액 원문("3천5백만원" → 3000)을 틀리게 읽으므로
+// 숫자·날짜 속성의 값 고르기는 지금과 같게 둔다. 글자 속성도 설명이 통일·환산을 시키면 설명이 먼저다.
+// 값이 없는 속성은 빼게 한다: 모두 글자로 쓰라고만 하면 "null" 이 값으로 저장될 수 있다.
 export function buildExtractionPrompt(ontology: Ontology = CORE_ONTOLOGY): string {
   const entityLines = ontology.entities
     .map((e) => {
@@ -232,6 +236,8 @@ export function buildExtractionPrompt(ontology: Ontology = CORE_ONTOLOGY): strin
 아래 온톨로지에 **정확히 일치하는** 엔티티와 관계만 추출한다.
 각 엔티티와 각 관계에는 confidence(0~1: 문서에서 이 항목을 추출한 확신도)와 reason(그 사유)을 반드시 포함한다.
 문서에 명시적 근거가 있으면 높게, 추론·암시에 의존하거나 애매하면 낮게 매긴다.
+속성(properties) 값은 숫자·날짜라도 모두 큰따옴표로 감싼 문자열로 쓰고, 문서에 값이 없는 속성은 뺀다.
+글자(text) 속성은 속성 설명이 따로 정하지 않으면 문서에 적힌 표기 그대로 쓴다. 예: 문서에 2.0 으로 적혀 있으면 2 나 2.0 이 아니라 "2.0" 으로 쓴다.
 
 [엔티티 타입]
 ${entityLines}

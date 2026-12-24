@@ -208,6 +208,44 @@ describe('extractGraph 속성 추출', () => {
     expect(res.failed).toBeUndefined();
   });
 
+  // Incident 가 주어진 자료형의 속성 「값」 하나만 갖는 온톨로지 — 자료형마다 값이 어떻게 저장되는지 보려는 것이다.
+  const withIncidentProperty = (dataType: 'text' | 'number' | 'date') => {
+    const [incident, ...rest] = CORE_ONTOLOGY.entities;
+    return {
+      ...CORE_ONTOLOGY,
+      entities: [{ ...incident, properties: [{ name: '값', description: '값', dataType }] }, ...rest],
+    };
+  };
+
+  // WD-1844: 프롬프트대로 글자로 답하면 글자 속성은 표기 그대로, 숫자 속성은 지금처럼 숫자로 저장된다.
+  it.each([
+    ['text', '2.0', { 값: '2.0' }],
+    ['text', '1.10', { 값: '1.10' }],
+    ['text', '1e3', { 값: '1e3' }],
+    ['text', '007', { 값: '007' }],
+    ['number', '5000', { 값: 5000 }],
+    ['number', '12.5', { 값: 12.5 }],
+  ] as const)('%s 속성을 글자 "%s" 로 답한 경우 (WD-1844)', async (dataType, answered, properties) => {
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Incident', name: 'X', properties: { 값: answered } }], relations: [],
+    });
+    const res = await extractGraph('...', { complete, ontology: withIncidentProperty(dataType) });
+    expect(res.entities[0].properties).toEqual(properties);
+    expect(res.propertyReviewCandidates).toBeUndefined();
+    expect(res.failed).toBeUndefined();
+  });
+
+  it('날짜 속성을 글자 "2024.10" 으로 답하면 버리지 않고 원문을 검수에 넘긴다 (WD-1844)', async () => {
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Incident', name: 'X', properties: { 값: '2024.10' } }], relations: [],
+    });
+    const res = await extractGraph('...', { complete, ontology: withIncidentProperty('date') });
+    expect(res.propertyReviewCandidates).toEqual([
+      { entityType: 'Incident', entityName: 'X', propertyName: '값', dataType: 'date', rawText: '2024.10' },
+    ]);
+    expect(res.failed).toBeUndefined();
+  });
+
   it('숫자 속성의 소수는 그대로 쓴다 (WD-1764)', async () => {
     const complete: CompleteFn = async () => '{"entities":[{"type":"Incident","name":"X","properties":{"피해액":12.5}}],"relations":[]}';
     const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
