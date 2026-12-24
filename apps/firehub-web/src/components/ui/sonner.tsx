@@ -28,6 +28,12 @@ const Toaster = ({ ...props }: ToasterProps) => {
           "--normal-text": "var(--popover-foreground)",
           "--normal-border": "var(--border)",
           "--border-radius": "var(--radius)",
+          // richColors 의 sonner 기본 글자색은 밝은 배경에서 대비 4.5:1 에 못 미친다(경고 약 3.08).
+          // 배경은 그대로 두고 종류별 글자색만 앱 색 토큰(라이트·다크가 따로 정해져 있다)으로 덮어쓴다(WD-1910).
+          "--success-text": "var(--success)",
+          "--info-text": "var(--info)",
+          "--warning-text": "var(--warning)",
+          "--error-text": "var(--destructive)",
         } as React.CSSProperties
       }
       {...props}
