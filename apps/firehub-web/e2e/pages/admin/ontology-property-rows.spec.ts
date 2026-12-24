@@ -17,11 +17,17 @@ const PROPERTY_COUNT = 45;
 type RowSample = { label: string; count: number; formTop: number };
 type RecorderWindow = Window & { __rowSamples: RowSample[] };
 
-/** 속성 45개짜리 타입(Type7·Type8)을 가진 모델 화면을 열고 수정 모드로 들어간다. */
-async function openModelEditor(page: Page) {
+/**
+ * 속성 45개짜리 타입(Type7·Type8)을 가진 모델 화면을 열고 수정 모드로 들어간다.
+ * reserved 를 주면 Type7 의 그 순번 속성 이름을 예약어로 바꾼다 — 예약 전에 저장된 옛 데이터 흉내(WD-1879).
+ */
+async function openModelEditor(page: Page, reserved: Record<number, string> = {}) {
   await setupAdminAuth(page);
   await setupOntologyMocks(page);
   const schema = createLargeOntologySchema(8, PROPERTY_COUNT);
+  for (const [index, name] of Object.entries(reserved)) {
+    schema.entities[6].properties[Number(index)].name = name;
+  }
   await mockApi(page, 'GET', '/api/v1/ontology', schema);
   await mockApi(page, 'GET', '/api/v1/ontology/1', schema);
   const toggle = page.getByRole('button', { name: '수정 모드' });
@@ -62,28 +68,63 @@ async function recordRows(page: Page, switchTo?: number) {
 
 const readSamples = (page: Page) => page.evaluate(() => (window as unknown as RecorderWindow).__rowSamples);
 
+/** 브라우저 글꼴 크기 설정을 흉내 낸다 — 행 높이는 rem 이라 함께 커진다. */
+const setRootFontSize = (page: Page, px: number) =>
+  page.evaluate((size) => {
+    document.documentElement.style.fontSize = `${size}px`;
+  }, px);
+
+/** 첫 묶음(8개)부터 끝까지 나눠 그리는 동안 추가 폼 자리가 그대로였는지 본다. */
+async function expectFormStayed(page: Page) {
+  const samples = await readSamples(page);
+  // 나눠 그리는 중을 실제로 지났는지 — 표본이 하나뿐이면 아래 높이 비교가 늘 통과한다
+  expect(samples[0]?.count).toBe(8);
+  expect(samples.at(-1)?.count).toBe(PROPERTY_COUNT);
+  const formTops = samples.map((s) => s.formTop);
+  expect(Math.max(...formTops) - Math.min(...formTops)).toBeLessThanOrEqual(2);
+}
+
 test.describe('지식 모델 속성 행 나눠 그리기 (WD-1742)', { tag: '@layout' }, () => {
   for (const rootFontSize of [16, 20]) {
     test(`속성 45개 타입을 고르면 앞 행부터 나눠 그리고 추가 폼 자리는 움직이지 않는다 — 글꼴 ${rootFontSize}px(WD-1742)`, async ({
       authenticatedPage: page,
     }) => {
       await openModelEditor(page);
-      // 브라우저 글꼴 크기 설정을 흉내 낸다 — 행 높이는 rem 이라 함께 커진다
-      await page.evaluate((px) => {
-        document.documentElement.style.fontSize = `${px}px`;
-      }, rootFontSize);
+      await setRootFontSize(page, rootFontSize);
       await recordRows(page);
 
       await page.getByTestId('outline-entity-7').click();
       await expect(page.locator('[data-testid^="property-row-"]')).toHaveCount(PROPERTY_COUNT);
 
-      const samples = await readSamples(page);
-      const counts = samples.map((s) => s.count);
-      expect(counts[0]).toBe(8);
-      expect(counts.at(-1)).toBe(PROPERTY_COUNT);
-      const formTops = samples.map((s) => s.formTop);
-      expect(Math.max(...formTops) - Math.min(...formTops)).toBeLessThanOrEqual(2);
+      await expectFormStayed(page);
       await expect(page.getByTestId('property-rows-placeholder')).toHaveCount(0);
+    });
+  }
+
+  // WD-1879: 예약 이름 안내가 뜨는 행은 더 높다 — 첫 묶음 밖의 서로 다른 묶음에 둬 남은 자리가 단계마다 맞는지 본다.
+  // 좁은 화면(600px)은 편집 패널이 넓어져 안내가 한 줄이 된다 — 줄 수가 폭을 따라가는지 본다.
+  for (const { rootFontSize, width } of [
+    { rootFontSize: 16, width: undefined },
+    { rootFontSize: 20, width: undefined },
+    { rootFontSize: 16, width: 600 },
+  ]) {
+    test(`9번째 뒤에 예약 이름 속성이 있어도 추가 폼 자리는 움직이지 않는다 — 글꼴 ${rootFontSize}px${width ? `, 폭 ${width}px` : ''}(WD-1879)`, async ({
+      authenticatedPage: page,
+    }) => {
+      await openModelEditor(page, { 10: 'ontologyId', 30: 'sourceDatasetIds' });
+      if (width) await page.setViewportSize({ width, height: 900 });
+      await setRootFontSize(page, rootFontSize);
+      await recordRows(page);
+
+      // 좁은 화면에서는 개요가 접혀 보이지 않는다 — 선택만 하면 되므로 클릭 이벤트를 직접 보낸다
+      await page.getByTestId('outline-entity-7').dispatchEvent('click');
+      await expect(page.locator('[data-testid^="property-row-"]')).toHaveCount(PROPERTY_COUNT);
+      // 안내가 실제로 두 행에 그려진 화면에서 잰다
+      await expect(
+        page.getByTestId('entity-inspector').getByText('저장된 이름이 예약어라', { exact: false }).filter({ visible: true }),
+      ).toHaveCount(2);
+
+      await expectFormStayed(page);
     });
   }
 

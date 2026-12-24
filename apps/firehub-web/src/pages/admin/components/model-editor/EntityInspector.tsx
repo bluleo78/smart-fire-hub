@@ -40,6 +40,8 @@ const PROPERTY_ROW_BATCH = 8;
 // 크기를 바꿔도 맞게 rem 으로 둔다. 실제 화면에서 잰 값이라 PropertyRow 의 모양을 바꾸면 함께 고친다
 // (ontology-property-rows.spec.ts 가 추가 폼이 밀리는지 지킨다).
 const pendingRowsHeight = (rows: number) => `calc(${rows} * (13.875rem + 2px) - 0.5rem)`;
+// 저장된 이름이 예약어인 행의 안내 문구(WD-1879) — 자리 상자도 같은 문구를 쓴다.
+const RESERVED_NAME_NOTICE = '저장된 이름이 예약어라 값이 적재되지 않습니다. 이름을 바꿔 주세요.';
 
 interface Props {
   schema: OntologySchema;
@@ -314,7 +316,7 @@ const PropertyRow = memo(function PropertyRow({
         )}
         {showReservedNotice && (
           <p id={reservedNoticeId} className="text-xs text-warning">
-            저장된 이름이 예약어라 값이 적재되지 않습니다. 이름을 바꿔 주세요.
+            {RESERVED_NAME_NOTICE}
           </p>
         )}
       </div>
@@ -627,7 +629,7 @@ function EditEntityForm({
   const { visibleCount: visibleRowCount } = useProgressiveReveal(propertyRows.length, PROPERTY_ROW_BATCH, {
     paused: useContext(InspectorPendingContext),
   });
-  const pendingRowCount = propertyRows.length - visibleRowCount;
+  const pendingRows = propertyRows.slice(visibleRowCount);
 
   // 새 속성 추가 폼 — 자동 저장 대상이 아니라 명시적 버튼 클릭으로만 커밋되는 별도 상태.
   const [newProp, setNewProp] = useState({ name: '', dataType: 'text' as 'text' | 'number' | 'date', unit: '', description: '' });
@@ -853,13 +855,19 @@ function EditEntityForm({
           />
         ))}
         {/* 아직 안 그린 행의 자리(WD-1742) — 행이 채워지는 동안 아래의 추가 폼·타입 삭제 버튼이 밀리지 않게 한다. */}
-        {pendingRowCount > 0 && (
-          <div
-            aria-hidden="true"
-            className="shrink-0"
-            style={{ height: pendingRowsHeight(pendingRowCount) }}
-            data-testid="property-rows-placeholder"
-          />
+        {pendingRows.length > 0 && (
+          <div aria-hidden="true" className="shrink-0" data-testid="property-rows-placeholder">
+            <div style={{ height: pendingRowsHeight(pendingRows.length) }} />
+            {/* 예약 이름 안내는 패널 폭에 따라 한 줄·두 줄이 되므로(WD-1879) 높이를 셈하지 않고 같은 문구를 보이지 않게 그린다.
+                좌우 여백은 행의 p-2 + 테두리, 위 간격은 행 안의 space-y-2 와 같다. */}
+            {pendingRows
+              .filter((p) => RESERVED_PROPERTY_NAMES.has(p.name))
+              .map((p) => (
+                <p key={p.id} className="invisible mt-2 px-[calc(0.5rem+1px)] text-xs">
+                  {RESERVED_NAME_NOTICE}
+                </p>
+              ))}
+          </div>
         )}
 
         {/* 새 속성 추가 폼 — 예약어/중복은 API 호출 없이 여기서 막는다(#329 이식: aria-invalid/describedby). */}
