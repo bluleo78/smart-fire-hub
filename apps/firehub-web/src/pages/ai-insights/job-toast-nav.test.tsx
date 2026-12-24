@@ -62,6 +62,8 @@ async function openSource(handlers: RequestHandler[] = [], path = '/ai-insights/
     </Routes>,
     {
       path,
+      // 토스트를 띄운 뒤 다른 화면을 열고 입력까지 하고 누르므로, 느린 실행에서 먼저 사라지지 않게 계속 띄워 둔다
+      toastDuration: Infinity,
       handlers: [
         ...handlers,
         ...jobDetailHandlers(1, { job: SOURCE_JOB }),
