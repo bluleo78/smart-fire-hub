@@ -1,10 +1,8 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 
-import { datasetsApi } from '../../../api/datasets';
 import { PendingSubmitButton } from '../../../components/PendingSubmitButton';
 import { RequiredMark } from '../../../components/RequiredMark';
 import { Button } from '../../../components/ui/button';
@@ -13,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
-import { useAddColumn } from '../../../hooks/queries/useDatasets';
+import { useAddColumn, useUpdateColumn } from '../../../hooks/queries/useDatasets';
 import { useDataStoreFeatures } from '../../../hooks/queries/useDataStoreCapabilities';
 import { useGuardedSubmit } from '../../../hooks/useSubmitGuard';
 import { handleApiError } from '../../../lib/api-error';
@@ -62,11 +60,11 @@ export function ColumnDialog({
   const submitLabel = mode === 'add' ? '추가' : '수정';
   const submittingLabel = mode === 'add' ? '추가 중...' : '수정 중...';
 
-  const queryClient = useQueryClient();
   // 저장소 GEOMETRY 지원 여부 — 조회 전·실패 시 지원으로 취급한다. (WD-80)
   // VARCHAR 길이 상한도 저장소를 따른다(WD-636, PG 10000·Tibero 4000 — 조회 전·실패 시 10000).
   const { geometrySupported, maxVarcharLength } = useDataStoreFeatures();
   const addColumn = useAddColumn(datasetId);
+  const updateColumn = useUpdateColumn();
 
   // 저장소 상한이 바뀔 때만 스키마를 다시 만든다(WD-636) — 추가 스키마는 생성 폼 칼럼 스키마와 같다.
   const schema = useMemo(
@@ -149,17 +147,21 @@ export function ColumnDialog({
         form.reset(DEFAULT_VALUES);
       } else {
         if (!column) return;
-        await datasetsApi.updateColumn(datasetId, column.id, {
-          columnName: data.columnName,
-          displayName: data.displayName || undefined,
-          dataType: data.dataType,
-          maxLength: data.maxLength ?? undefined,
-          isNullable: data.isNullable,
-          isIndexed: data.isIndexed,
-          isPrimaryKey: data.isPrimaryKey,
-          description: data.description || undefined,
+        // 설명 칸과 같은 훅으로 저장한다 — 재조회 전에 설명 칸을 열어도 고친 설명이 들어 있게 (WD-1803)
+        await updateColumn.mutateAsync({
+          datasetId,
+          columnId: column.id,
+          data: {
+            columnName: data.columnName,
+            displayName: data.displayName || undefined,
+            dataType: data.dataType,
+            maxLength: data.maxLength ?? undefined,
+            isNullable: data.isNullable,
+            isIndexed: data.isIndexed,
+            isPrimaryKey: data.isPrimaryKey,
+            description: data.description || undefined,
+          },
         });
-        queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
         toast.success('필드가 수정되었습니다.');
       }
       onOpenChange(false);

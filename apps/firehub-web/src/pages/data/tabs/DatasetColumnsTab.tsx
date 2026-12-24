@@ -74,7 +74,7 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
   // 필드 추가·편집·삭제·순서·기본 키·설명 편집은 모두 서버가 dataset:write 로 막는다 — 없으면 편집 진입점을 숨기고
   // 「작업」 열째로 뺀다(빈 열만 남지 않게). 매핑 탭(WD-131)과 같은 규칙이다 (WD-139).
   const { canWriteDataset } = useDatasetPermissions();
-  // 설명 칸은 여러 개가 함께 열릴 수 있어(저장 실패로 남은 칸) 칸별 dirty 를 합쳐 부모에 알린다 (WD-1789)
+  // 설명 칸은 여러 개가 함께 열릴 수 있어(친 글이 남은 칸, WD-1803) 칸별 dirty 를 합쳐 부모에 알린다 (WD-1789)
   const { isAnyDirty, makeReporter } = useDirtyAggregator();
   React.useEffect(() => {
     onDirtyChange?.(isAnyDirty);

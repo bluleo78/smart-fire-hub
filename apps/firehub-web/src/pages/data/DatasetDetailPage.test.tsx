@@ -1101,6 +1101,14 @@ describe('데이터셋 상태 노트 — 길이 상한 500자 (WD-381, WD-640)',
   });
 });
 
+/** 새로고침 없이 같은 상세 라우트 안에서 옮긴다 — 라우터가 주소 변화를 읽어 화면이 다시 마운트되지 않는다(뒤로 가기와 같은 상황) */
+function spaNavigate(path: string) {
+  act(() => {
+    window.history.pushState({}, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+}
+
 describe('데이터셋 변경 이력 탭 — 다른 데이터셋으로 이동 (WD-535)', () => {
   it('다른 데이터셋으로 이동하면 응답이 오기 전에도 이전 데이터셋의 이력을 보이지 않는다', async () => {
     const imports = (datasetId: number, names: string[]) =>
@@ -1125,11 +1133,6 @@ describe('데이터셋 변경 이력 탭 — 다른 데이터셋으로 이동 (W
       ],
     });
     expect(await screen.findByRole('tab', { name: '이력' })).toBeInTheDocument();
-    const spaNavigate = (path: string) =>
-      act(() => {
-        window.history.pushState({}, '', path);
-        window.dispatchEvent(new PopStateEvent('popstate'));
-      });
 
     // A 의 이력 탭
     spaNavigate('/data/datasets/1?tab=history');
@@ -1528,22 +1531,54 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
     columns: [createColumn({ columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '옛 설명' })],
   });
 
-  /** 설명을 '새 설명' 으로 저장해 입력칸이 닫힌 상태까지 만든다. 상세 조회는 첫 번째만 바로 답하고 재조회는 refetch 가 정한다. */
-  async function saveDescription(refetch: () => Response | Promise<Response>) {
+  /** 필드 탭을 연다. 상세 조회는 첫 번째만 바로 data 로 답하고 재조회는 refetch 가 정한다. */
+  async function openColumns(
+    refetch: () => Response | Promise<Response>,
+    put: ReturnType<typeof captureRequests>,
+    data: typeof detail = detail,
+  ) {
     let gets = 0;
     const get = http.get(`${API}/datasets/1`, () => {
       gets += 1;
-      return gets === 1 ? HttpResponse.json(detail) : refetch();
+      return gets === 1 ? HttpResponse.json(data) : refetch();
     });
+    const view = renderDetail({ detail: data, path: '/data/datasets/1?tab=columns', handlers: [get, put.handler] });
+    await screen.findByText('옛 설명');
+    return { ...view, getCount: () => gets };
+  }
+
+  /** 「필드 수정」 창을 열어(index 번째 행) 설명을 text 로 바꾸고 「수정」을 누른다 */
+  async function submitColumnDialog(user: ReturnType<typeof renderDetail>['user'], text: string, index = 0) {
+    await user.click(screen.getAllByRole('button', { name: '컬럼 편집' })[index]);
+    const dialog = await screen.findByRole('dialog', { name: '필드 수정' });
+    const field = within(dialog).getByRole('textbox', { name: '설명' });
+    await user.clear(field);
+    if (text) await user.type(field, text);
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+  }
+
+  /**
+   * 설명을 저장해 입력(설명 칸 또는 「필드 수정」 창)이 닫히고 재조회가 나간 상태까지 만든다.
+   * via 는 저장하는 갈래, text 는 새로 적을 설명이다.
+   */
+  async function saveDescription(
+    refetch: () => Response | Promise<Response>,
+    { via = 'cell', text = '새 설명' }: { via?: 'cell' | 'dialog'; text?: string } = {},
+  ) {
     const put = captureRequests('put', '/datasets/1/columns/1');
-    const { user, queryClient, location } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [get, put.handler] });
-    await user.click(await screen.findByText('옛 설명'));
-    const input = screen.getByRole('textbox', { name: 'title 설명' });
-    await user.clear(input);
-    await user.type(input, '새 설명{Enter}');
-    await waitFor(() => expect(input).not.toBeInTheDocument());
-    await waitFor(() => expect(gets).toBe(2));
-    return { user, queryClient, location };
+    const view = await openColumns(refetch, put);
+    if (via === 'cell') {
+      await view.user.click(screen.getByText('옛 설명'));
+      const input = screen.getByRole('textbox', { name: 'title 설명' });
+      await view.user.clear(input);
+      await view.user.type(input, `${text}{Enter}`);
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+    } else {
+      await submitColumnDialog(view.user, text);
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    }
+    await waitFor(() => expect(view.getCount()).toBe(2));
+    return { ...view, put };
   }
 
   it('재조회가 끝나기 전에 같은 칸을 다시 열어도 저장한 설명이 들어 있다', async () => {
@@ -1567,6 +1602,114 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
 
     const cached = queryClient.getQueryData<typeof detail>(datasetDetailKey(1));
     expect(cached?.columns[0].description).toBe('새 설명');
+  });
+
+  it('필드 수정 창에서 설명을 고친 직후 칸을 열면 고친 설명이 들어 있다 (WD-1803)', async () => {
+    const gate = createGate();
+    const { user } = await saveDescription(
+      async () => {
+        await gate.promise;
+        return HttpResponse.json(detail);
+      },
+      { via: 'dialog', text: '창에서 고친 설명' },
+    );
+
+    await user.click(screen.getByRole('button', { name: /^title 설명 편집/ }));
+    expect(screen.getByRole('textbox', { name: 'title 설명' })).toHaveValue('창에서 고친 설명');
+    gate.release();
+  });
+
+  it('저장 중에 다른 필드의 창을 열어도 고친 설명은 원래 필드에만 반영된다 (WD-1803)', async () => {
+    const twoColumns = createDatasetDetail({
+      id: 1,
+      columns: [
+        ...detail.columns,
+        createColumn({ id: 2, columnName: 'body', displayName: '본문', dataType: 'TEXT', description: '본문 설명', isPrimaryKey: false, columnOrder: 1 }),
+      ],
+    });
+    const saveGate = createGate();
+    const refetchGate = createGate();
+    const put = captureRequests('put', '/datasets/1/columns/1', async () => {
+      await saveGate.promise;
+      return HttpResponse.json({});
+    });
+    const { user, queryClient, getCount } = await openColumns(
+      async () => {
+        await refetchGate.promise;
+        return HttpResponse.json(twoColumns);
+      },
+      put,
+      twoColumns,
+    );
+
+    await submitColumnDialog(user, '창에서 고친 설명');
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    // 저장이 끝나기 전에 창을 닫고 body 의 창을 연다
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getAllByRole('button', { name: '컬럼 편집' })[1]);
+    await screen.findByRole('dialog', { name: '필드 수정' });
+
+    saveGate.release();
+    await waitFor(() => expect(getCount()).toBe(2));
+    const cached = queryClient.getQueryData<typeof detail>(datasetDetailKey(1));
+    expect(cached?.columns.map((column) => column.description)).toEqual(['창에서 고친 설명', '본문 설명']);
+    refetchGate.release();
+  });
+
+  it('저장 중에 다른 데이터셋으로 옮겨도 고친 설명은 원래 데이터셋에만 반영된다 (WD-1803)', async () => {
+    // 필드 id 가 같은 둘째 데이터셋 — 저장 대상 데이터셋이 바뀌면 이쪽 설명이 덮인다
+    const other = createDatasetDetail({
+      id: 2,
+      columns: [createColumn({ columnName: 'title', displayName: '제목', dataType: 'TEXT', description: '둘째 설명' })],
+    });
+    const saveGate = createGate();
+    const put = captureRequests('put', '/datasets/1/columns/1', async () => {
+      await saveGate.promise;
+      return HttpResponse.json({});
+    });
+    // 둘째 데이터셋을 먼저 열어 캐시에 올린다 — 캐시에 있어야 옮길 때 상세 화면과 필드 탭이 다시 마운트되지 않는다(뒤로 가기 상황)
+    const { user, queryClient, location } = renderDatasetDetail(2, {
+      path: '/data/datasets/2?tab=columns',
+      handlers: [put.handler, ...datasetDetailHandlers(1, { detail }), ...datasetDetailHandlers(2, { detail: other })],
+    });
+    await screen.findByText('둘째 설명');
+    spaNavigate('/data/datasets/1?tab=columns');
+    await screen.findByText('옛 설명');
+
+    await submitColumnDialog(user, '창에서 고친 설명');
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // 저장이 끝나기 전에 같은 라우트의 둘째 데이터셋으로 돌아간다
+    spaNavigate('/data/datasets/2?tab=columns');
+    expect(await screen.findByText('둘째 설명')).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets/2?tab=columns');
+
+    saveGate.release();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    const description = (id: number) =>
+      queryClient.getQueryData<typeof detail>(datasetDetailKey(id))?.columns[0].description;
+    expect(description(1)).toBe('창에서 고친 설명');
+    expect(description(2)).toBe('둘째 설명');
+    expect(queryClient.getQueryState(datasetDetailKey(1))?.isInvalidated).toBe(true);
+  });
+
+  it('창에서 설명을 비우면 요청에 description 이 없고 화면은 서버 값 그대로다 (WD-1803)', async () => {
+    const gate = createGate();
+    const { put } = await saveDescription(
+      async () => {
+        await gate.promise;
+        return HttpResponse.json(detail);
+      },
+      { via: 'dialog', text: '' },
+    );
+
+    expect(put.calls[0].body).not.toHaveProperty('description');
+    expect(screen.getByText('옛 설명')).toBeInTheDocument();
+    gate.release();
   });
 });
 
