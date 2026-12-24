@@ -43,19 +43,30 @@ async function settleFrames(page: import('@playwright/test').Page) {
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
 
-// 열 폭 합 + 고정 열이 스크롤 영역 폭을 채우는지(넘침·빈 공간 없음, 1px 오차)
+// 열 폭 합 + 고정 열이 스크롤 영역 폭을 채우는지(넘침·빈 공간 없음 — 오차는 표 1px, 열 합은 열 수만큼)
 async function expectFilled(page: import('@playwright/test').Page) {
   const scroller = page.locator('table').first().locator('xpath=..').locator('xpath=self::div');
+  // (WD-1921) 세 조건을 한 번에 재며 모두 맞을 때까지 기다린다. 창을 넓히면 표는 width:100% 라 곧바로 맞지만,
+  // <col> 폭은 ResizeObserver 뒤 다음 렌더에야 바뀌므로 열 폭 합을 한 번만 재면 옛 값을 읽을 수 있다.
+  // 어긋난 조건을 잰 폭과 함께 모아, 실패하면 무엇이 몇 px 어긋났는지 보이게 한다.
   await expect
-    .poll(() => scroller.evaluate((el) => Math.abs(el.scrollWidth - el.clientWidth) <= 1 && Math.abs((el.querySelector('table') as HTMLElement).offsetWidth - el.clientWidth) <= 1))
-    .toBe(true);
-  // colgroup 폭 합이 clientWidth 와 같아야 빈 공간이 없다(열 최소폭 120 에 걸리지 않는 넓은 화면 기준).
-  // 열마다 floor 로 최대 1px 버려지므로 허용 오차는 열 수만큼이다.
-  const { sum, cw, cols } = await scroller.evaluate((el) => {
-    const colEls = Array.from(el.querySelectorAll('col'));
-    return { sum: colEls.reduce((a, c) => a + parseFloat((c as HTMLElement).style.width), 0), cw: el.clientWidth, cols: colEls.length };
-  });
-  expect(Math.abs(sum - cw)).toBeLessThanOrEqual(cols);
+    .poll(() =>
+      scroller.evaluate((el) => {
+        const area = el.clientWidth;
+        const tableWidth = (el.querySelector('table') as HTMLElement).offsetWidth;
+        const cols = Array.from(el.querySelectorAll('col'));
+        const sum = cols.reduce((a, c) => a + parseFloat(c.style.width), 0);
+        const problems: string[] = [];
+        if (Math.abs(el.scrollWidth - area) > 1) problems.push(`내용 폭 ${el.scrollWidth} ≠ 영역 폭 ${area}`);
+        if (Math.abs(tableWidth - area) > 1) problems.push(`표 폭 ${tableWidth} ≠ 영역 폭 ${area}`);
+        // colgroup 폭 합이 clientWidth 와 같아야 빈 공간이 없다(열 최소폭 120 에 걸리지 않는 넓은 화면 기준).
+        // 열마다 floor 로 최대 1px 버려지므로 허용 오차는 열 수만큼이다. 폭을 못 읽은 열(NaN)이나 col 이 없는 표도 실패다.
+        const colsFill = cols.length > 0 && Math.abs(sum - area) <= cols.length;
+        if (!colsFill) problems.push(`열 ${cols.length}개 폭 합 ${sum} ≠ 영역 폭 ${area}`);
+        return problems;
+      }),
+    )
+    .toEqual([]);
 }
 
 test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
