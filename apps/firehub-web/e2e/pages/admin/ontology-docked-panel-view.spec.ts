@@ -291,6 +291,42 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
     expectSameView(await view(page), own);
   });
 
+  test('창 크기가 바뀐 직후 확대하고 오른쪽 끝 타입을 열어도 그 타입이 다 보이고, 닫으면 확대해 둔 화면이다 (WD-1851)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openModel(page, 1320, 840);
+    // 크기 알림 뒤 맞춤(150ms)이 돌기 전에 조작한다 — cytoscape 가 새 크기를 읽는 순간 확대하고 타입을 고른다.
+    await page.evaluate((type) => {
+      const win = window as unknown as {
+        __acted?: { zoom: number; x: number; y: number };
+        __ontologySchemaCy: {
+          one(event: string, fn: () => void): void;
+          zoom(level?: number): number;
+          pan(): { x: number; y: number };
+        };
+      };
+      const cy = win.__ontologySchemaCy;
+      cy.one('resize', () => {
+        cy.zoom(cy.zoom() * 1.05);
+        win.__acted = { zoom: cy.zoom(), x: cy.pan().x, y: cy.pan().y };
+        Array.from(document.querySelectorAll<HTMLElement>('[role="group"][aria-label^="지식 모델 타입"] button'))
+          .find((el) => (el.getAttribute('aria-label') ?? el.textContent ?? '').startsWith(`${type} — `))!
+          .click();
+      });
+    }, RIGHTMOST);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await settle(page);
+    const acted = await page.evaluate(() => (window as unknown as { __acted: View }).__acted);
+    const shown = await view(page);
+    expect(shown.zoom).toBeCloseTo(acted.zoom, 6);
+    expect(shown.x).toBeLessThan(acted.x); // 옮기지 않으면 옆 패널에 밀려 보이지 않는 자리다
+    await expectInside(page, RIGHTMOST);
+
+    await closePanel(page);
+    expectSameView(await view(page), acted);
+  });
+
   test('열자마자 바로 닫으면 처음 화면 그대로다', async ({ authenticatedPage: page }) => {
     await openModel(page, 1280, 800);
     const before = await view(page);

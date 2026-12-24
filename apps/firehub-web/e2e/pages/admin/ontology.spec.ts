@@ -2511,6 +2511,15 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
       '/api/v1/ontologies',
       createOntologySummaries().map((o) => ({ ...o, status: 'draft' as const })),
     );
+    // WD-1851: 캔버스 이벤트와 같은 작업 안에서 타입 목록의 항목을 누르는 함수 — Playwright 의 클릭은 그 순간에 끼어들 수 없다.
+    await page.addInitScript(() => {
+      (window as unknown as Record<string, unknown>).__clickType = (type: string) => {
+        const items = document.querySelectorAll<HTMLElement>('[role="group"][aria-label^="지식 모델 타입"] [data-graph-item]');
+        Array.from(items)
+          .find((el) => (el.getAttribute('aria-label') ?? el.textContent ?? '').trim().startsWith(`${type} — `))!
+          .click();
+      };
+    });
     await page.goto('/knowledge-graph/model');
     await waitForSchemaCanvas(page);
   }
@@ -2596,6 +2605,79 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     expect((await schemaView(page)).zoom).toBeGreaterThan(0.201); // 하한에 눌려 우연히 든 것이 아니다
   });
 
+  // WD-1851: 첫 화면 맞춤이 끝난 바로 그 자리에서 조작을 한 번 한다(goto 전에 부른다) — 뒤늦은 크기 알림의 맞춤보다 앞서야 덮는지 볼 수 있다.
+  // 조작 직전 배율은 __entryZoom, 확대 직후 화면은 __acted, 늦은 맞춤이 지나갔으면 __settled 에 적는다.
+  const actAfterFirstFit = (page: Page, action: 'zoom' | 'openLowest') =>
+    page.addInitScript((act) => {
+      const win = window as unknown as Record<string, unknown>;
+      let hooked: unknown;
+      let done = false;
+      let settleTimer: number | undefined;
+      // 개발 모드는 인스턴스를 두 번 만들므로(StrictMode) 프레임마다 보고 새 인스턴스에 건다.
+      const hook = () => {
+        if (!done) requestAnimationFrame(hook);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const cy = win.__ontologySchemaCy as any;
+        if (!cy || cy === hooked) return;
+        hooked = cy;
+        let resized = false;
+        // 조작과 마지막 resize 둘 다에서 400ms 가 지나면 끝이다 — 제품의 150ms 타이머는 resize 직후 걸려 같은 페이지의 이 타이머보다 먼저 돈다.
+        const arm = () => {
+          if (!done || !resized) return;
+          clearTimeout(settleTimer);
+          settleTimer = window.setTimeout(() => {
+            win.__settled = true;
+          }, 400);
+        };
+        cy.on('resize', () => {
+          resized = true;
+          arm();
+        });
+        const onLayout = () => {
+          if (cy.nodes().empty()) return;
+          cy.off('layoutstop', onLayout);
+          // 배치와 같은 작업에서 이어지는 첫 맞춤 뒤에 돌게 한다.
+          setTimeout(() => {
+            done = true;
+            win.__entryZoom = cy.zoom();
+            if (act === 'zoom') {
+              cy.zoom(cy.zoom() * 1.2);
+              win.__acted = { zoom: cy.zoom(), x: cy.pan().x, y: cy.pan().y };
+            } else {
+              const label = cy.nodes().max((n: { position(axis: string): number }) => n.position('y')).ele.data('label');
+              (win.__clickType as (type: string) => void)(label);
+            }
+            arm();
+          }, 0);
+        };
+        cy.on('layoutstop', onLayout);
+      };
+      requestAnimationFrame(hook);
+    }, action);
+  const actedView = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __acted: { zoom: number; x: number; y: number } }).__acted);
+  const waitLateFit = (page: Page) =>
+    expect.poll(() => page.evaluate(() => (window as unknown as { __settled?: boolean }).__settled)).toBe(true);
+
+  test('화면에 들어오자마자 확대해도 늦게 온 화면 맞춤이 되돌리지 않는다 (WD-1851)', async ({ authenticatedPage: page }) => {
+    await actAfterFirstFit(page, 'zoom');
+    await openSchemaModel(page);
+    await waitLateFit(page);
+    expect(await schemaView(page)).toEqual(await actedView(page));
+  });
+
+  test('화면에 들어오자마자 타입을 열어도 배율은 그대로고 그 타입이 시트 위에 보인다 (WD-1851)', async ({
+    authenticatedPage: page,
+  }) => {
+    await actAfterFirstFit(page, 'openLowest');
+    await openSchemaModel(page);
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await waitLateFit(page);
+    await settleMove(page);
+    expect((await schemaView(page)).zoom).toBe(await page.evaluate(() => (window as unknown as { __entryZoom: number }).__entryZoom));
+    expect(await nodeOverflow(page, await lowestType(page))).toBeLessThanOrEqual(0.5);
+  });
+
   test('시트를 닫으면 그래프를 다시 전체에 맞추고, 화면을 움직였으면 그대로 둔다 (WD-1781)', async ({
     authenticatedPage: page,
   }) => {
@@ -2603,7 +2685,7 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     const panel = page.getByTestId('type-detail-panel');
     const close = page.getByRole('button', { name: '상세 패널 닫기' });
 
-    await page.setViewportSize({ width: 1090, height: 700 });
+    await resizeAndFit(page, { width: 1090, height: 700 });
     await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
     const above = await schemaView(page);
     await close.click();
@@ -2612,7 +2694,7 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
 
     // 시트에 맞춘 뒤 사용자가 화면을 옮겼으면 닫아도 건드리지 않는다.
     await openFirstType(page);
-    await page.setViewportSize({ width: 1100, height: 760 });
+    await resizeAndFit(page, { width: 1100, height: 760 });
     await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
     await evalCy(page, (cy) => {
       cy.panBy({ x: 30, y: 0 });
@@ -2624,23 +2706,64 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     expect(await schemaView(page)).toEqual(moved);
   });
 
-  // 첫 진입의 늦춘 화면 맞춤(크기 관찰 → 150ms)까지 끝나기를 기다린다 — 안 그러면 뒤이은 시험 조작을 그 맞춤이 덮는다.
-  // 창 높이를 바꿔 맞춤을 새로 걸고, 캔버스가 그 크기를 읽는 순간 화면을 멀리 밀어 둔다. 그 뒤의 맞춤만 되돌릴 수 있어, 돌아오면 끝난 것이다.
-  const settleFit = async (page: Page) => {
+  // 창 크기를 바꾸고, 크기 변경의 늦춘 화면 맞춤(크기 관찰 → 150ms)이 새 크기로 돌고 그 크기의 알림까지 다 처리될 때까지 기다린다(WD-1851).
+  // 화면이 「시트 위」인지로는 알 수 없다 — 앞 맞춤이 남긴 화면으로도 먼저 참이 된다. 맞춤이 불린 순간의 캔버스 크기를 본다.
+  // 맞춤만 봐도 안 된다 — 앞 크기의 맞춤이 새 크기를 먼저 읽고 돌면, 새 크기의 알림이 뒤에 남아 다음 조작과 겹친다.
+  const resizeAndFit = async (page: Page, size: { width: number; height: number }) => {
     await evalCy(page, (cy, win) => {
-      const before = cy.height();
-      win.__fitSettling = true;
-      const push = () => {
-        if (cy.height() === before) return;
-        cy.off('resize', push);
-        cy.panBy({ x: 99999, y: 0 });
-        win.__fitSettling = false;
+      // 크기 알림이 오면 __settled 를 끄고, 그 뒤의 cy.resize 에서 400ms 가 지나면 켠다 — 제품의 150ms 타이머는 resize 직후 걸려
+      // 같은 페이지의 이 타이머보다 먼저 돈다. 뒤 알림이 이어지면 다시 끈다.
+      const trackLateFit = () => {
+        const sizeOf = () => `${cy.container().clientWidth}x${cy.container().clientHeight}`;
+        const observedFrom = sizeOf();
+        let timer: number | undefined;
+        const ro = new ResizeObserver(() => {
+          // 관찰을 시작할 때의 첫 알림은 크기가 바뀐 것이 아니다.
+          if (win.__noticedSize === undefined && sizeOf() === observedFrom) return;
+          win.__noticedSize = sizeOf();
+          win.__settled = false;
+          clearTimeout(timer);
+        });
+        win.__noticedSize = undefined;
+        ro.observe(cy.container());
+        cy.on('resize', () => {
+          win.__settled = false;
+          clearTimeout(timer);
+          timer = window.setTimeout(() => {
+            win.__settled = true;
+          }, 400);
+        });
       };
-      cy.on('resize', push);
+      // 맞춤은 시트가 가리지 않으면 fit, 가리면 viewport 로 한다. 인스턴스마다 한 번만 감싼다.
+      if (win.__fitHooked !== cy) {
+        win.__fitHooked = cy;
+        trackLateFit();
+        for (const name of ['fit', 'viewport']) {
+          const original = cy[name].bind(cy);
+          cy[name] = (...args: unknown[]) => {
+            win.__fittedSize = `${cy.width()}x${cy.height()}`;
+            return original(...args);
+          };
+        }
+      }
+      win.__settled = false;
+      win.__fittedSize = undefined;
+      win.__sizeBefore = `${cy.container().clientWidth}x${cy.container().clientHeight}`;
     });
+    await page.setViewportSize(size);
+    await expect
+      .poll(() =>
+        evalCy<boolean>(page, (cy, win) => {
+          const now = `${cy.container().clientWidth}x${cy.container().clientHeight}`;
+          return now !== win.__sizeBefore && win.__fittedSize === now && win.__noticedSize === now && win.__settled === true;
+        }),
+      )
+      .toBe(true);
+  };
+  // 첫 진입의 늦춘 화면 맞춤까지 끝나기를 기다린다 — 안 그러면 뒤이은 시험 조작과 겹친다. 창 높이를 바꿔 맞춤을 새로 건다.
+  const settleFit = async (page: Page) => {
     const { width, height } = page.viewportSize()!;
-    await page.setViewportSize({ width, height: height + 10 });
-    await expect.poll(() => evalCy<boolean>(page, (cy, win) => !win.__fitSettling && cy.pan().x < 50000)).toBe(true);
+    await resizeAndFit(page, { width, height: height + 10 });
   };
   // 캔버스 맨 아래에 놓인 타입의 이름.
   const lowestType = (page: Page) =>
@@ -2740,6 +2863,251 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     await settleMove(page);
     expect(Math.abs((await schemaView(page)).y - moved.y)).toBeLessThanOrEqual(0.5);
     expect((await schemaView(page)).zoom).toBe(moved.zoom);
+  });
+
+  // WD-1851: 다음 크기 알림 바로 뒤(제품이 150ms 타이머를 거는 때)에 조작을 한 번 한다. 조작 직후 화면은 __acted,
+  // 늦은 맞춤이 지나갔는지는 resizeAndFit 이 건 __settled 로 본다(settleFit 뒤에 부른다). openType 을 주면 확대한 뒤 그 타입을 목록에서 고른다.
+  // beforeSync 면 알림은 왔지만 캔버스가 아직 옛 크기인 때(제품의 cy.resize 전)에 조작한다.
+  const actOnNextResize = (page: Page, action: ({ pan: number } | { openType: string; thenPan?: number }) & { beforeSync?: boolean }) =>
+    page.evaluate((act) => {
+      const win = window as unknown as Record<string, unknown>;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const cy = win.__ontologySchemaCy as any;
+      win.__settled = false;
+      const run = () => {
+        if ('pan' in act) cy.panBy({ x: act.pan, y: 0 });
+        else cy.zoom(cy.zoom() * 1.2);
+        const record = () => {
+          win.__acted = { zoom: cy.zoom(), x: cy.pan().x, y: cy.pan().y };
+        };
+        record();
+        if (!('openType' in act)) return;
+        (win.__clickType as (type: string) => void)(act.openType);
+        const { thenPan } = act;
+        if (thenPan === undefined) return;
+        // 타입을 연 것이 화면에 반영된 다음 작업에서 옮긴다 — 제품의 150ms 타이머보다는 먼저다.
+        setTimeout(() => {
+          cy.panBy({ x: thenPan, y: 0 });
+          record();
+        }, 0);
+      };
+      if (act.beforeSync) {
+        // 제품의 관찰자가 먼저 만들어져 먼저 알림을 받는다. 관찰 시작 때의 첫 알림은 크기가 그대로면 건너뛴다.
+        const height = cy.container().clientHeight;
+        const ro = new ResizeObserver(() => {
+          if (cy.container().clientHeight === height) return;
+          ro.disconnect();
+          win.__heightAtAct = cy.height();
+          run();
+        });
+        ro.observe(cy.container());
+      }
+      if (!act.beforeSync) cy.one('resize', run);
+    }, action);
+
+  test('창 크기가 바뀐 직후 옮긴 화면을 늦게 온 화면 맞춤이 덮지 않는다 (WD-1851)', async ({ authenticatedPage: page }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    await actOnNextResize(page, { pan: 30 });
+    await page.setViewportSize({ width: 1090, height: 700 });
+    await waitLateFit(page);
+    expect(await schemaView(page)).toEqual(await actedView(page));
+  });
+
+  test('창 크기가 바뀐 직후 확대하고 타입을 열었다 닫으면 확대해 둔 화면으로 돌아온다 (WD-1851)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    await actOnNextResize(page, { openType: await lowestType(page) });
+    await page.setViewportSize({ width: 1090, height: 700 });
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await waitLateFit(page);
+    await settleMove(page);
+    const acted = await actedView(page);
+    expect((await schemaView(page)).zoom).toBe(acted.zoom);
+    await closeTypeSheet(page);
+    await expect.poll(async () => Math.abs((await schemaView(page)).y - acted.y)).toBeLessThanOrEqual(0.5);
+    expect((await schemaView(page)).zoom).toBe(acted.zoom);
+  });
+
+  test('창 크기가 바뀐 직후 타입을 열고 화면을 옮기면, 타입이 시트에 가려도 옮긴 화면 그대로다 (WD-1851)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    const type = await lowestType(page);
+    await actOnNextResize(page, { openType: type, thenPan: 30 });
+    await page.setViewportSize({ width: 1090, height: 700 });
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await waitLateFit(page);
+    await settleMove(page);
+    expect(await schemaView(page)).toEqual(await actedView(page));
+    // 가려져 있어야 「옮기지 않았다」를 본 것이다.
+    expect(await nodeOverflow(page, type)).toBeGreaterThan(0.5);
+  });
+
+  // 캔버스 높이를 잠깐 줄였다가, 캔버스가 줄어든 크기를 읽는 순간 조작하고 바로 되돌린다 — 늦은 맞춤은 「맞춘 때와 같은 크기」로 돈다.
+  const actWhileHeightBounces = (page: Page, action: 'close' | { openType: string; thenPan: number }) =>
+    page.evaluate((act) => {
+      const win = window as unknown as Record<string, unknown>;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const cy = win.__ontologySchemaCy as any;
+      const area = cy.container().closest('[class~="group/kg-canvas"]') as HTMLElement;
+      const before = cy.height();
+      win.__settled = false;
+      win.__heightBack = undefined;
+      cy.one('resize', () => {
+        win.__shrunkBy = before - cy.height();
+        if (act === 'close') document.querySelector<HTMLElement>('[aria-label="상세 패널 닫기"]')!.click();
+        else (win.__clickType as (type: string) => void)(act.openType);
+        area.style.maxHeight = '';
+        if (act !== 'close') {
+          setTimeout(() => {
+            cy.panBy({ x: act.thenPan, y: 0 });
+            win.__acted = { zoom: cy.zoom(), x: cy.pan().x, y: cy.pan().y };
+          }, 0);
+        }
+        cy.one('resize', () => {
+          win.__heightBack = cy.height() === before;
+        });
+      });
+      area.style.maxHeight = `${area.clientHeight - 80}px`;
+    }, action);
+  const expectBounced = async (page: Page) => {
+    await expect.poll(() => evalCy<boolean>(page, (_cy, win) => win.__heightBack !== undefined && win.__settled === true)).toBe(true);
+    const bounce = await evalCy<{ by: number; back: boolean }>(page, (_cy, win) => ({
+      by: win.__shrunkBy as number,
+      back: win.__heightBack as boolean,
+    }));
+    expect(bounce.by).toBeGreaterThan(0);
+    expect(bounce.back).toBe(true);
+  };
+
+  test('높이가 바뀌는 사이 시트를 닫고 높이가 되돌아와도, 시트 때문에 옮긴 화면을 되돌린다 (WD-1851)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    const before = await schemaView(page);
+    const type = await lowestType(page);
+    await page.evaluate((t) => (window as unknown as { __clickType: (type: string) => void }).__clickType(t), type);
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await settleMove(page);
+    expect((await schemaView(page)).y).not.toBe(before.y); // 시트 때문에 옮겨진 화면이어야 되돌릴 것이 있다
+    await actWhileHeightBounces(page, 'close');
+    await expect(page.getByTestId('type-detail-panel')).toBeHidden();
+    await expectBounced(page);
+    await expect.poll(async () => Math.abs((await schemaView(page)).y - before.y)).toBeLessThanOrEqual(0.5);
+  });
+
+  test('높이가 바뀌는 사이 타입을 열고 옮긴 화면은 높이가 되돌아와도 그대로다 (WD-1851)', async ({ authenticatedPage: page }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    const type = await lowestType(page);
+    await actWhileHeightBounces(page, { openType: type, thenPan: 30 });
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await expectBounced(page);
+    await settleMove(page);
+    expect(await schemaView(page)).toEqual(await actedView(page));
+    expect(await nodeOverflow(page, type)).toBeGreaterThan(0.5);
+  });
+
+  // 가운데 줄 타입은 줄기 전 높이로는 시트에 가리지 않아 옮길 것이 없다 — 그 판단으로 끝내면 줄어든 뒤 시트 뒤에 남는다.
+  for (const [row, pickType] of [
+    ['맨 아래', lowestType],
+    ['가운데 줄', async () => 'Cause'],
+  ] as const) {
+    test(`창이 줄어드는 순간 확대하고 연 ${row} 타입도 줄어든 창의 시트 위에 보인다 (WD-1851)`, async ({ authenticatedPage: page }) => {
+      await openSchemaModel(page);
+      await page.setViewportSize({ width: 1100, height: 1000 });
+      await settleFit(page);
+      const type = await pickType(page);
+      await actOnNextResize(page, { openType: type, beforeSync: true });
+      // 폭은 그대로 두고 높이만 줄인다 — 폭만 보고 「크기 반영을 기다리는 중」을 가리면 옛 높이로 자리를 잡는다.
+      await page.setViewportSize({ width: 1100, height: 620 });
+      await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+      await waitLateFit(page);
+      await settleMove(page);
+      // 옛 크기로 자리를 잡은 경우인지 확인한다 — 아니면 아래 단언이 우연히 통과한다.
+      const heights = await evalCy<{ atAct: number; now: number }>(page, (cy, win) => ({
+        atAct: win.__heightAtAct as number,
+        now: cy.height(),
+      }));
+      expect(heights.atAct).toBeGreaterThan(heights.now);
+      const acted = await actedView(page);
+      expect(await nodeOverflow(page, type)).toBeLessThanOrEqual(0.5);
+      expect((await schemaView(page)).zoom).toBe(acted.zoom);
+      // 다시 올렸어도 닫으면 확대해 둔 화면으로 돌아온다.
+      await closeTypeSheet(page);
+      await expect.poll(async () => Math.abs((await schemaView(page)).y - acted.y)).toBeLessThanOrEqual(0.5);
+    });
+  }
+
+  test('시트를 연 채 본문이 숨는 순간 다시 배치돼도, 돌아오면 그래프를 시트 위쪽에 맞춘다 (WD-1851)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaSheet(page);
+    await resizeAndFit(page, { width: 1090, height: 1000 });
+    const before = await schemaView(page);
+    // AI 전체 화면처럼 본문을 숨기면서 같은 순간에 필터를 바꾼다. cytoscape 는 숨은 뒤 잠깐(100ms) 옛 크기를 기억하는데,
+    // 느린 기기에서도 맞춤이 그 옛 크기로 돌게 숨은 동안 기억을 비우지 못하게 한다.
+    await evalCy(page, (cy, win) => {
+      win.__fittedSize = undefined;
+      cy.invalidateSize = () => cy;
+      const chips = document.querySelectorAll<HTMLElement>('[data-testid="type-filter-list"] button');
+      const chip = Array.from(chips).find((el) => (el.textContent ?? '').trim().startsWith('Equipment'))!;
+      cy.container().closest('[class~="group/kg-canvas"]').style.display = 'none';
+      chip.click();
+    });
+    await expect.poll(() => filteredCount(page)).toBeGreaterThan(0);
+    await waitFrames(page, 20);
+    // 숨은 맞춤이 실제로 0 이 아닌 옛 크기로 돌았는지 본다 — 아니면 아래 단언이 지키려는 길을 거치지 않고 통과한다.
+    const hiddenFit = await evalCy<{ size?: string; height: number }>(page, (cy, win) => ({
+      size: win.__fittedSize,
+      height: cy.container().clientHeight,
+    }));
+    expect(hiddenFit.height).toBe(0);
+    expect(hiddenFit.size).toMatch(/^[1-9]\d*x[1-9]\d*$/);
+    await evalCy(page, (cy) => {
+      delete cy.invalidateSize;
+      cy.container().closest('[class~="group/kg-canvas"]').style.display = '';
+    });
+    await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+    expect((await schemaView(page)).zoom).not.toBe(before.zoom);
+  });
+
+  // 그래프가 캔버스 밖으로 나간 길이(px) — 0 이하면 전체가 캔버스 안에 든다.
+  const canvasOverflow = (page: Page) =>
+    evalCy<number>(page, (cy) => {
+      const box = cy.elements().renderedBoundingBox();
+      return Math.max(-box.x1, -box.y1, box.x2 - cy.width(), box.y2 - cy.height());
+    });
+
+  test('창 크기를 바꾸기 전에 옮겨 둔 화면은 크기가 바뀌면 다시 맞춘다 (WD-1851)', async ({ authenticatedPage: page }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    await evalCy(page, (cy) => {
+      cy.panBy({ x: 30, y: 0 });
+    });
+    const moved = await schemaView(page);
+    await resizeAndFit(page, { width: 1090, height: 700 });
+    expect((await schemaView(page)).x).not.toBe(moved.x);
+    expect(await canvasOverflow(page)).toBeLessThanOrEqual(0.5);
+  });
+
+  test('옮긴 화면을 지킨 뒤 창 크기를 되돌리면 다시 맞춘다 (WD-1851)', async ({ authenticatedPage: page }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    const size = page.viewportSize()!;
+    await actOnNextResize(page, { pan: 30 });
+    await page.setViewportSize({ width: 1090, height: 700 });
+    await waitLateFit(page);
+    const moved = await schemaView(page);
+    // 이 옮긴 화면은 되돌리는 크기 변경보다 전의 것이라, 앞서 맞춘 크기로 돌아가도 다시 맞춘다.
+    await resizeAndFit(page, size);
+    expect((await schemaView(page)).x).not.toBe(moved.x);
+    expect(await canvasOverflow(page)).toBeLessThanOrEqual(0.5);
   });
 
   test('타입을 올리는 도중에 이미 보이는 다른 타입을 골라도, 닫으면 처음 화면으로 돌아온다 (WD-1781)', async ({

@@ -201,11 +201,14 @@ function readCanvasSize(cy: cytoscape.Core): CanvasSize {
 }
 /**
  * 컨테이너 크기가 아직 cytoscape 에 반영되지 않았거나 캔버스가 숨겨졌는가 — 그때의 화면 조정은 크기 반영 뒤로 맡긴다.
- * cytoscape 가 아는 폭도 본다: 패널을 닫고 곧바로 다시 열면 맞춘 폭은 같아도 cytoscape 는 아직 넓은 폭을 알고 있다.
+ * cytoscape 가 아는 크기도 본다: 패널을 닫고 곧바로 다시 열면 맞춘 폭은 같아도 cytoscape 는 아직 넓은 폭을 알고 있다.
+ * 높이도 본다: 창 높이만 줄어든 직후 옛 높이로 옮기면 고른 타입이 시트 뒤에 남는다(WD-1851).
  */
 function isResizePending(cy: cytoscape.Core, fitted: CanvasSize | null) {
   const width = cy.container()?.clientWidth ?? 0;
-  return width === 0 || cy.width() !== width || (fitted !== null && fitted.canvasW !== width);
+  const height = cy.container()?.clientHeight ?? 0;
+  if (width === 0 || cy.width() !== width || cy.height() !== height) return true;
+  return fitted !== null && (fitted.canvasW !== width || fitted.canvasH !== height);
 }
 
 /**
@@ -335,8 +338,9 @@ export default function SchemaGraph({
   const fittedSizeRef = useRef<CanvasSize | null>(null);
   // 상세·편집 패널이 보여 주는 타입·관계(없으면 null) — 좁아진 폭에서 이것이 보이게 한다(WD-1829). 아래 ref 갱신 effect 가 맞춘다.
   const focusRef = useRef<SchemaGraphSelection>(null);
-  // 크기 반영을 기다리느라 고른 대상 옮기기를 미뤘는가 — 반영된 크기가 맞춘 때와 같아도 handleResized 가 옮겨 준다(WD-1829).
-  const revealOwedRef = useRef(false);
+  // 크기 반영을 기다리느라 고른 대상 옮기기를 미뤘으면 그때의 화면(아니면 null) — 반영된 크기가 맞춘 때와 같아도 handleResized 가 옮겨 준다(WD-1829).
+  // 화면을 적어 두는 까닭: 미룬 뒤 사용자가 움직인 화면은 옮기지 않는다(WD-1851).
+  const revealOwedRef = useRef<GraphView | null>(null);
   // 캔버스를 누른 때의 화면(누르고 있지 않으면 null) — 관계를 긋거나 화면을 끄는 동안 저절로 옮기지 않는다(WD-1829).
   const pressViewRef = useRef<GraphView | null>(null);
   // 아직 못 한 이동(방금 골라 늦춘 것, 누름·휠 때문에 건너뛰거나 멈춘 것)이 있으면 그때의 화면 — 그 뒤에도 화면이 그대로일 때만
@@ -378,7 +382,7 @@ export default function SchemaGraph({
         fitVisible(cy, LAYOUT_PADDING, FILTERED_OUT);
       }
       fittedSizeRef.current = readCanvasSize(cy);
-      revealOwedRef.current = false;
+      revealOwedRef.current = null;
       appViewRef.current = {
         ...snapshotView(cy),
         forPanel: docked > 0 || sheetCoveredHeight(cy.container()) > 0,
@@ -402,11 +406,19 @@ export default function SchemaGraph({
     if (!view || cy.zoom() !== view.zoom) return null;
     return cy.animated() || isSameView(view, snapshotView(cy)) ? view : null;
   }, []);
+  // 사용자가 정한 화면(WD-1851) — 지금 화면이 우리가 정한 그대로면 그 기록의 userView(없으면 null), 아니면 지금 화면.
+  const readUserView = useCallback(
+    (cy: cytoscape.Core) => {
+      const view = untouchedView(cy);
+      return view ? view.userView : snapshotView(cy);
+    },
+    [untouchedView],
+  );
   // 고른 타입·관계를 보이는 곳으로 옮기고 기록한다. 옆 패널이면 벗어난 만큼만, 아래 시트면 시트 위로 옮긴다(배율은 그대로).
   // 캔버스를 누르고 있으면 옮기지 않고 적어 둔다 — 손을 떼면 마저 옮긴다(releasePress).
   const revealTarget = useCallback(
     (cy: cytoscape.Core, target: cytoscape.CollectionReturnValue) => {
-      revealOwedRef.current = false;
+      revealOwedRef.current = null;
       skippedAtRef.current = pressViewRef.current;
       if (pressViewRef.current) return;
       const view = untouchedView(cy);
@@ -419,49 +431,69 @@ export default function SchemaGraph({
     },
     [untouchedView],
   );
-  // 캔버스 크기가 cytoscape 에 반영된 뒤의 처리(WD-1829) — 폭만 바뀌었으면 옆 패널이 붙거나 떨어진 것, 그 밖은 창·주변 배치가 바뀐 것이다.
-  const handleResized = useCallback(
+  // 상세가 닫혔다 — 시트·패널 때문에 정한 화면이면 사용자가 움직여 둔 화면(없으면 전체 맞춤)으로 되돌린다. 그 뒤 사용자가 움직였으면 그대로 둔다.
+  const restoreAfterPanel = useCallback(
     (cy: cytoscape.Core) => {
+      const view = untouchedView(cy);
+      if (!view?.forPanel) return;
+      if (!view.userView) {
+        refitToView(cy);
+        return;
+      }
+      cy.stop(true);
+      cy.viewport(view.userView);
+      appViewRef.current = null;
+    },
+    [refitToView, untouchedView],
+  );
+  // 캔버스 크기가 cytoscape 에 반영된 뒤의 처리(WD-1829) — 폭만 바뀌었으면 옆 패널이 붙거나 떨어진 것, 그 밖은 창·주변 배치가 바뀐 것이다.
+  // userViewAtResize 는 첫 크기 알림 때의 사용자 화면(없었으면 null) — 그 뒤의 조작을 늦은 맞춤이 덮지 않게 견준다(WD-1851).
+  const handleResized = useCallback(
+    (cy: cytoscape.Core, userViewAtResize: GraphView | null) => {
       const size = readCanvasSize(cy);
       if (size.canvasW === 0) return; // 숨겨진 동안은 화면도 기록도 건드리지 않는다
       const last = fittedSizeRef.current;
       const sameAround =
         last !== null && last.areaW === size.areaW && last.areaH === size.areaH && last.canvasH === size.canvasH;
+      const hasPanel = dockedPanelWidth(cy.container()) > 0 || sheetCoveredHeight(cy.container()) > 0;
+      const owedView = revealOwedRef.current;
+      revealOwedRef.current = null;
+      const view = untouchedView(cy);
+      // 고른 것을 옮긴 뒤(또는 옮기기를 미룬 뒤) 사용자가 화면을 움직였는가 — 그 화면은 다시 옮기지 않는다(WD-1851).
+      const movedAfterOpen = !view && !(owedView && isSameView(snapshotView(cy), owedView));
       if (sameAround && last.canvasW === size.canvasW) {
-        // 크기는 맞춘 때와 같다 — 그사이(닫고 곧바로 다시 열기) 미뤄 둔 옮기기만 한다.
-        const target = revealOwedRef.current ? focusedTarget(cy) : null;
-        revealOwedRef.current = false;
+        // 크기는 맞춘 때와 같다 — 그사이 미뤄 둔 일(닫은 뒤 되돌리기, 닫고 곧바로 다시 연 타입 옮기기)만 한다.
+        if (!hasPanel) restoreAfterPanel(cy);
+        const target = owedView && !movedAfterOpen ? focusedTarget(cy) : null;
         if (target) revealTarget(cy, target);
         return;
       }
-      revealOwedRef.current = false;
-      const view = untouchedView(cy);
-      // 창이 바뀌었거나, 우리가 정한 화면 그대로면 새 크기에 다시 맞춘다.
-      if (!sameAround || (view && !view.userView)) {
+      const userView = readUserView(cy);
+      // 크기 알림 뒤에 사용자가 새로 확대·이동했는가(WD-1851). 알림 전에 움직여 둔 화면은 창이 바뀐 대로 다시 맞춘다.
+      const movedSinceResize = userView !== null && (!userViewAtResize || !isSameView(userView, userViewAtResize));
+      // 우리가 정한 화면 그대로거나, 창이 바뀌었는데 그 뒤 사용자가 움직이지 않았으면 새 크기에 다시 맞춘다.
+      // 맞춘 기록이 없으면(숨은 동안 놓친 맞춤) 언제나 맞춘다.
+      if (last === null || userView === null || (!sameAround && !movedSinceResize)) {
         refitToView(cy);
         return;
       }
       fittedSizeRef.current = size;
-      if (dockedPanelWidth(cy.container()) === 0) {
-        // 패널이 떨어졌다 — 패널 때문에 옮긴 화면이면 원래 화면으로, 사용자가 움직인 화면이면 그대로 둔다.
-        if (view?.userView) {
-          cy.stop(true);
-          cy.viewport(view.userView);
-          appViewRef.current = null;
-        }
+      if (!hasPanel) {
+        restoreAfterPanel(cy);
         return;
       }
-      // 사용자가 움직여 둔 화면에 패널이 붙었다 — 배율은 두고 고른 것이 가릴 때만 옮긴다(닫을 때 돌아갈 화면은 revealTarget 이 적는다).
+      if (!sameAround && movedAfterOpen) return;
+      // 사용자가 움직여 둔 화면에 패널이 붙었거나 시트 위 높이가 바뀌었다 — 배율은 두고 고른 것이 가릴 때만 옮긴다(닫을 때 돌아갈 화면은 revealTarget 이 적는다).
       const target = focusedTarget(cy);
       if (target) revealTarget(cy, target);
     },
-    [focusedTarget, refitToView, revealTarget, untouchedView],
+    [focusedTarget, readUserView, refitToView, restoreAfterPanel, revealTarget, untouchedView],
   );
   // 고른 타입·관계를 보이게 한다. 크기 반영이 밀려 있으면 handleResized 에 맡긴다(WD-1829).
   const revealFocused = useCallback(
     (cy: cytoscape.Core) => {
       if (isResizePending(cy, fittedSizeRef.current)) {
-        revealOwedRef.current = true;
+        revealOwedRef.current = snapshotView(cy);
         return;
       }
       const target = focusedTarget(cy);
@@ -902,6 +934,8 @@ export default function SchemaGraph({
     let fitTimer: ReturnType<typeof setTimeout> | undefined;
     let cancelResize: (() => void) | undefined;
     const judgeResize = createHideAwareResize();
+    // WD-1851: 늦춘 맞춤을 예약한 첫 크기 알림 때의 사용자 화면 — 맞출 때와 견준다. undefined = 예약 없음.
+    let userViewAtResize: GraphView | null | undefined;
     // 숨는 순간의 구성과 노드 좌표 — 돌아와 구성이 같으면 좌표를 되돌리고, 달라졌으면 다시 배치한다(WD-1786)
     // undefined = 보이는 중, null = 숨었지만 그때 배치 전이라 남길 것이 없음(돌아와 다시 배치한다)
     let atHide: { signature: string; positions: Map<string, cytoscape.Position> } | null | undefined;
@@ -941,6 +975,7 @@ export default function SchemaGraph({
       // 본문이 숨어 크기가 0 이 되면 맞추지 않고, 그대로 돌아오면 보던 배율·위치를 둔다(WD-1786).
       const action = judgeResize(snapshotResize(container, c, fitTimer !== undefined || cancelResize !== undefined));
       if (action !== 'refit') {
+        userViewAtResize = undefined;
         clearTimeout(fitTimer);
         fitTimer = undefined;
         cancelResize?.();
@@ -950,6 +985,8 @@ export default function SchemaGraph({
         return;
       }
       atHide = undefined;
+      // 창을 끄는 동안의 뒤 알림은 덮어쓰지 않는다 — 첫 알림 뒤의 조작을 모두 「그사이」로 본다(WD-1851).
+      if (userViewAtResize === undefined) userViewAtResize = readUserView(c);
       // 캔버스 픽셀 크기를 컨테이너에 재동기화하되, 전체 재그리기는 다음 페인트 뒤로 미룬다(클릭 작업 밖으로).
       // 이미 예약이 있으면 그대로 둔다(resize 는 도는 시점의 최신 크기를 읽는다) — 매번 취소하고 다시 잡으면
       // 창을 끄는 동안 예약이 계속 밀려 캔버스가 옛 크기로 멈춘다. 재맞춤(fit)만 크기 변화가 멈출 때까지 미룬다.
@@ -964,6 +1001,8 @@ export default function SchemaGraph({
         // 느린 기기에서 메인 스레드가 막혀도 낡은 크기로 맞추는 일이 없다.
         fitTimer = setTimeout(() => {
           fitTimer = undefined;
+          const atResize = userViewAtResize ?? null;
+          userViewAtResize = undefined;
           // 요소 반영이 대기 중이면 캔버스가 비었거나 직전 스키마다 — 곧 도는 배치가 fit 하므로 건너뛴다(WD-1699).
           if (c.destroyed() || layoutPendingRef.current) return;
           // 0 크기에서 낸 좌표가 남아 있으면 먼저 다시 배치해 맞춘다(WD-1786) — 좌표가 새로 나와 사용자가 움직인 화면은 뜻이 없다.
@@ -973,7 +1012,7 @@ export default function SchemaGraph({
             return;
           }
           // 필터로 숨은 요소는 제외하고 보이는 요소만 맞춘다(WD-1281). 옆 패널 때문인 변화는 사용자가 움직인 화면을 지킨다(WD-1829).
-          handleResized(c); // 디바운스 후 여백 포함 재맞춤
+          handleResized(c, atResize); // 디바운스 후 여백 포함 재맞춤
         }, 150);
       });
     });
@@ -996,7 +1035,7 @@ export default function SchemaGraph({
       cyRef.current = null;
     };
     // 생성은 1회만 — 요소/스타일은 별도 effect에서 갱신한다. 의존하는 함수들은 모두 참조가 바뀌지 않는다.
-  }, [handleResized, layoutForView, refitToView, resumeSkipped, untouchedView]);
+  }, [handleResized, layoutForView, readUserView, refitToView, resumeSkipped, untouchedView]);
 
   // Delete 키 삭제(S3 Task 4) — 캔버스는 aria-hidden canvas라 포커스 대상이 아니므로(cytoscape
   // tap으로 노드/엣지를 "선택"할 뿐 실제 DOM 포커스는 옮기지 않는다) 키 리스너를 document에 건다.
@@ -1301,19 +1340,11 @@ export default function SchemaGraph({
         if (layoutPendingRef.current || isResizePending(cy, fittedSizeRef.current)) return;
         // 옆 패널(편집 패널)이 아직 붙어 있으면 되돌릴 때가 아니다.
         if (dockedPanelWidth(cy.container()) > 0) return;
-        const view = untouchedView(cy);
-        if (!view?.forPanel) return;
-        if (!view.userView) {
-          refitToView(cy);
-          return;
-        }
-        cy.stop(true);
-        cy.viewport(view.userView);
-        appViewRef.current = null;
+        restoreAfterPanel(cy);
       });
     }
     revealFocused(cy);
-  }, [detailTypeId, detailOpenSeq, deferCanvasWork, refitToView, revealFocused, untouchedView]);
+  }, [detailTypeId, detailOpenSeq, deferCanvasWork, restoreAfterPanel, revealFocused]);
 
   // WD-1829: 수정 모드에서 편집 패널이 이미 붙어 있어 폭이 그대로일 때, 고른 타입·관계가 가려 있으면 보이게 옮긴다
   // (패널이 새로 붙는 경우는 크기 반영이 맡는다). 두 번 누르기(이름 고치기)의 두 번째 누름이 움직인 노드를 비껴
