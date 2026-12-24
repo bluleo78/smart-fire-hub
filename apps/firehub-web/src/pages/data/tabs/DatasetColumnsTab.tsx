@@ -114,17 +114,20 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
     !!expandedColumn && statsMap.has(expandedColumn.columnName),
   );
 
-  // 마지막으로 누른 이동 버튼 — React 는 옮긴 행의 초점을 되돌리지만 스크롤은 그대로 두어, 여러 번 옮기면 초점 있는 버튼이
+  // 방금 키보드로 누른 이동 버튼 — React 는 옮긴 행의 초점을 되돌리지만 스크롤은 그대로 두어, 여러 번 옮기면 초점 있는 버튼이
   // 화면 밖으로 나간다. 순서가 바뀐 커밋 뒤에 초점이 아직 그 버튼에 있을 때만 화면 안으로 옮긴다.
+  // 한 번 쓰면 비운다 — 남겨 두면 저장 실패로 순서가 되돌아가거나 재조회로 필드가 늘 때도 화면이 옛 버튼으로 끌려간다.
   // 이동 버튼의 scroll-mt-16 은 본문 맨 위에 고정된 AI 상태 칩에 버튼이 가리지 않게 하는 여백이다 (WD-1853)
   const lastMoveButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const columnOrderKey = localColumns.map((c) => c.id).join(',');
   React.useLayoutEffect(() => {
     const button = lastMoveButtonRef.current;
+    lastMoveButtonRef.current = null;
     if (button && button === document.activeElement) button.scrollIntoView({ block: 'nearest' });
   }, [columnOrderKey]);
   const handleMove = (event: React.MouseEvent<HTMLButtonElement>, index: number, direction: 'up' | 'down') => {
-    lastMoveButtonRef.current = event.currentTarget;
+    // 마우스로 누르면(detail 이 1 이상) 기억하지 않는다 — 누른 버튼은 이미 보이고, 스크롤하면 행이 포인터 아래에서 움직인다
+    lastMoveButtonRef.current = event.detail === 0 ? event.currentTarget : null;
     handlers.moveColumn(index, direction);
   };
 

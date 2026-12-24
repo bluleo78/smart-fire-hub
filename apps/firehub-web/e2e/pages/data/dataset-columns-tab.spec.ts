@@ -507,7 +507,9 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
         ),
       }),
     );
-    await openColumnsTab(page);
+    // 탭을 누르지 않고 주소로 바로 연다 — 누르면 표가 보인 뒤에 늦게 끝난 주소 변경이 본문 스크롤을 0 으로 되돌려, 맞춰 둔 자리가 풀린다
+    await page.goto('/data/datasets/5?tab=columns');
+    await expect(page.getByRole('heading', { name: /필드 목록/ })).toBeVisible({ timeout: 10000 });
   }
 
   // WD-1853: React 는 옮긴 행의 초점을 되돌리지만 스크롤은 그대로 둔다 — 화면 안에 있는지는 실제 브라우저에서만 잰다.
@@ -550,6 +552,51 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     const chipBox = (await chip(page).boundingBox())!;
     const upBox = (await up.boundingBox())!;
     expect(upBox.y).toBeGreaterThanOrEqual(chipBox.y + chipBox.height);
+  });
+
+  // WD-1853 리뷰 후속: 스크롤은 옮긴 직후 한 번뿐이다 — 저장이 실패해 순서가 되돌아가도 그사이 사용자가 옮긴 화면을 끌고 오지 않는다.
+  test('키보드로 옮긴 뒤 다른 곳을 보는 동안 저장이 실패해도 화면이 옛 버튼으로 끌려가지 않는다 (WD-1853)', { tag: ['@input', '@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openLongColumnsTab(page);
+    const save = await holdApi(page, 'PUT', '/api/v1/datasets/5/columns/reorder', 500, { message: '저장 실패' });
+    const down = page.getByRole('button', { name: 'field_30 아래로 이동' });
+    await down.focus();
+    await page.keyboard.press('Enter');
+    await expect(orderCell(page, 'field_30')).toHaveText('31');
+    const heading = page.getByRole('heading', { name: /^필드 목록/ });
+    await heading.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    const before = (await heading.boundingBox())!.y;
+
+    save.release();
+
+    await expect(orderCell(page, 'field_30')).toHaveText('30');
+    await expect(down).not.toHaveAttribute('aria-disabled');
+    await expect(down).toBeFocused();
+    expect((await heading.boundingBox())!.y).toBe(before);
+  });
+
+  // WD-1853 리뷰 후속: 위쪽 여백(scroll-mt-16) 안의 버튼은 보이는데도 화면 밖으로 여겨진다 — 마우스로 누를 때는 스크롤하지 않는다.
+  test('화면 위쪽의 이동 버튼을 마우스로 눌러도 표가 스크롤되지 않는다 (WD-1853)', { tag: ['@input', '@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openLongColumnsTab(page);
+    const up = page.getByRole('button', { name: 'field_20 위로 이동' });
+    // 위에서 80px 자리에 둔다 — 한 칸(53px) 올라가면 화면 안이지만 여백(64px)보다 위다
+    await up.evaluate((el) => {
+      el.style.scrollMarginTop = '80px';
+      el.scrollIntoView({ block: 'start' });
+      el.style.scrollMarginTop = '';
+    });
+
+    // 이미 보이는 버튼이라 click 은 스크롤하지 않는다. 자리가 멎기를 기다렸다 눌러, 늦게 온 내용이 표를 밀어도 빗나가지 않는다
+    await up.click();
+
+    await expect(orderCell(page, 'field_20')).toHaveText('19');
+    await expect(up).toBeFocused();
+    await expect(up).toBeInViewport({ ratio: 1 });
+    // 한 칸 올라간 자리(약 27px) 그대로다 — 스크롤했다면 여백 자리(약 64px)로 내려온다
+    expect((await up.boundingBox())!.y).toBeLessThan(45);
   });
 
   // WD-1837: 초점을 쥔 버튼이 사라질 때의 초점과, 초점을 옮기며 표가 가로로 튀는지는 실제 브라우저에서만 잰다.
