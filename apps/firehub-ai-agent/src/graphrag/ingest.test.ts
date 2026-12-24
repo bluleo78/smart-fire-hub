@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ingestDataset, IngestDeps } from './ingest.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
+import { PropertyPruneError } from './property-cleanup.js';
 import { entityKey } from './resolver.js';
 
 // 이름 문자열을 그대로 결정적 벡터로 만드는 mock embed. 동일 이름은 항상 동일 벡터 →
@@ -994,6 +995,31 @@ describe('ingestDataset 옛 속성값 정리(WD-1864)', () => {
     await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
     expect(removeUnread).toHaveBeenCalledWith([]);
     expect(causeKey('전기 누전')).not.toBe(causeKey('누전'));
+  });
+
+  it('같은 묶음에서 그 속성을 읽어 적재한 다른 노드와 값을 함께 넘긴다 — 지우기 전에 합쳐질 수 있다', async () => {
+    const { deps, removeUnread } = setup({
+      c11: {
+        entities: [
+          { type: 'Incident', name: 'A' }, { type: 'Incident', name: 'B', properties: { 발생일: '2024-01-05' } },
+          { type: 'Incident', name: 'C', properties: { 신고일: '2024-01-06' } },
+          // 신뢰도가 낮아 보류된 노드의 값은 그래프에 없다.
+          { type: 'Incident', name: 'D', properties: { 발생일: '2024-01-07' }, confidence: 0.3 },
+        ],
+        relations: [], propertyReviewCandidates: [candidate('A')],
+      },
+    });
+    await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(removeUnread).toHaveBeenCalledWith([{ ...item(11), readers: [{ entityKey: incidentKey('B'), value: '2024-01-05' }] }]);
+  });
+
+  it('정리 도중 실패하면 그 전에 지운 수를 까닭과 함께 싣는다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps, removeUnread } = setup({ c11: readNothing });
+    removeUnread.mockRejectedValue(new PropertyPruneError(3, new Error('neo4j down')));
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    // 앞에서 지운 3건 + 빠진 값 2건
+    expect(summary.propertyCleanup).toEqual({ removed: 5, skippedReason: '속성 정리에 실패했습니다' });
   });
 
   it('문서가 그대로면 지금 묶음 전부를 검수 항목 정리 뒤에 넘기고 지운 수를 합한다', async () => {

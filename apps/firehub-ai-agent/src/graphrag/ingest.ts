@@ -14,7 +14,7 @@ import type { ChunkSource } from './loader.js';
 import type { ReviewCleanup } from '../mcp/api-client/review-api.js';
 import type { NamedMergeRedirects } from './merge-redirects.js';
 import { keptNameSeeds, prepareForRedirect, redirectCanonicalMap, redirectSynonymFns } from './ingest-redirects.js';
-import type { UnreadProperty } from './property-cleanup.js';
+import { PropertyPruneError, type UnreadProperty } from './property-cleanup.js';
 import { createLongNameSkips, dropLongNames, skippedLongNamesPart, warnLongNameSkips, type SkippedLongNames } from './long-names.js';
 
 // 추출 신뢰도 임계값 — 집계(max) confidence가 이 미만이면 Neo4j 미적재·검수 보류(승인 시 적재).
@@ -400,9 +400,10 @@ export async function ingestDataset(
       // 정규화 실패 속성 검수(기존 동작 유지 — 보류 엔티티라도 그대로 등록, 승인 전엔 노드 없어 no-op 될 뿐).
       if (recordPropertyReview) {
         // 같은 묶음이 같은 노드(표기가 달라도 합쳐진 뒤 같으면)의 그 속성을 읽었으면 옛 값을 지우지 않는다(WD-1864).
-        const readHere = new Set(remapped.entities.flatMap(
-          (e) => Object.keys(e.properties ?? {}).map((propertyName) => JSON.stringify([e.key, propertyName])),
-        ));
+        // 다른 노드가 읽어 적재했으면 그 값을 함께 넘긴다 — 지우기 전에 검수에서 두 노드를 합쳤을 수 있다. 보류한 노드의 값은 그래프에 없다.
+        const readsOf = (propertyName: string, entities: ResolvedGraph['entities']) => entities.flatMap(
+          ({ key, properties = {} }) => (Object.hasOwn(properties, propertyName) ? [{ entityKey: key, value: properties[propertyName] }] : []),
+        );
         for (const c of candidates) {
           const localKey = entityKey(entityTypeId(ontology, c.entityType), c.entityName);
           // 긴 이름으로 건너뛴 엔티티는 노드가 없으므로 속성 검수도 등록하지 않는다(WD-1726).
@@ -412,8 +413,12 @@ export async function ingestDataset(
             // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
             await recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName, c.unit);
             // 등록에 성공한 것만 — 검수에 올리지 못한 값은 사람이 되살릴 길이 없어 남긴다(WD-1864).
-            if (!readHere.has(JSON.stringify([finalKey, c.propertyName]))) {
-              unreadProperties.push({ entityKey: finalKey, propertyName: c.propertyName, chunkId, dataType: c.dataType });
+            if (!readsOf(c.propertyName, remapped.entities).some((r) => r.entityKey === finalKey)) {
+              const readers = readsOf(c.propertyName, filtered.entities);
+              unreadProperties.push({
+                entityKey: finalKey, propertyName: c.propertyName, chunkId, dataType: c.dataType,
+                ...(readers.length > 0 ? { readers } : {}),
+              });
             }
           } catch (err) {
             console.warn('[ingest] 속성 검수 등록 실패(무시하고 계속):', err);
@@ -475,6 +480,8 @@ export async function ingestDataset(
       removedProperties += await run();
     } catch (err) {
       console.warn('[ingest] 옛 속성값 정리 실패(무시하고 계속):', err);
+      // 나눠 커밋하므로 실패하기 전에 지운 것은 되돌아가지 않는다 — 지운 수에 넣는다.
+      if (err instanceof PropertyPruneError) removedProperties += err.removed;
       propertyCleanupFailed = true;
     }
   };

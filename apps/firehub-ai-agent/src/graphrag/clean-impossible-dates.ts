@@ -59,15 +59,15 @@ export async function findImpossibleDates(ontology: Ontology, ontologyId: Verifi
 export async function cleanImpossibleDates(ontologyId: VerifiedOntologyId, found: ImpossibleDate[]): Promise<number> {
   const byKey = new Map<string, string[]>();
   for (const { key, property } of found) byKey.set(key, [...(byKey.get(key) ?? []), property]);
-  return pruneProperties(ontologyId, [...byKey.keys()], (node) => ({
+  return pruneProperties(ontologyId, [...byKey.keys()], (node, requested) => ({
     dropSources: () => false,
-    dropProperties: byKey.get(node.key)!.filter((property) => isCleanable(node, property)),
+    dropProperties: requested.flatMap((key) => byKey.get(key)!).filter((property) => isCleanable(node, property)),
   }));
 }
 
 /**
  * 찾은 값을 apply 일 때만 지우고, 알릴 줄들을 돌려준다. apply 가 아니면 그래프를 건드리지 않는다.
- * 지운 수가 찾은 수보다 적으면(그사이 고쳐졌거나 정정됐거나 표 출처가 붙음) 다시 확인하라고 알린다.
+ * 지운 수가 찾은 수와 다르면(그사이 고쳐졌거나 정정됐거나 표 출처가 붙었거나 노드가 합쳐짐) 다시 확인하라고 알린다.
  */
 export async function runCleanup(ontologyId: VerifiedOntologyId, found: ImpossibleDate[], apply: boolean): Promise<string[]> {
   if (found.length === 0) return ['지울 날짜가 없습니다'];
@@ -75,7 +75,7 @@ export async function runCleanup(ontologyId: VerifiedOntologyId, found: Impossib
   const removed = await cleanImpossibleDates(ontologyId, found);
   const lines = [`속성 ${removed}건을 지웠습니다`];
   if (removed !== found.length) {
-    lines.push(`찾은 ${found.length}건 중 일부는 그사이 바뀌어 남겼습니다 — 다시 미리보기로 확인하세요`);
+    lines.push(`찾은 ${found.length}건과 수가 다릅니다 — 그사이 값이 바뀌었거나 노드가 합쳐졌을 수 있으니 다시 미리보기로 확인하세요`);
   }
   return lines;
 }
