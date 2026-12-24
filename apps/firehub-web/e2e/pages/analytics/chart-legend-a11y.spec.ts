@@ -36,31 +36,45 @@ async function runQuery(page: Page) {
   await expect(page.getByText('3개 컬럼, 2개 행 로드됨')).toBeVisible();
 }
 
-/** 범례 글자는 시리즈 색이 아니라 --foreground 다 */
-async function expectForegroundLegendText(page: Page) {
-  const legend = page.locator('.recharts-legend-wrapper');
-  await expect(legend.locator('.recharts-legend-item-text').first()).toBeAttached();
-  const [textColor, foreground] = await legend
+/**
+ * 고른 차트의 범례 글자는 시리즈 색이 아니라 --foreground 다
+ *
+ * 미리보기는 useDeferredValue 로 늦게 바뀌어(WD-1359) 타입을 고른 직후에는 이전 차트의 범례가 잠깐 남고,
+ * 그 사이 잡은 요소는 화면에서 떨어지면 계산값이 빈 문자열이 된다(WD-1866). 그래서 그림과 같은 커밋에서 이름이
+ * 바뀌는 figure 안에서만 범례를 찾고, 요소를 다시 찾아 가며 재시도하는 toHaveCSS 로 색을 비교한다.
+ */
+async function expectForegroundLegendText(page: Page, chartLabel: string) {
+  // --foreground 의 계산값은 임시 span 에 칠해 잰다
+  const foreground = await page.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--foreground)';
+    document.body.appendChild(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  const legendText = page
+    .getByRole('figure', { name: new RegExp(`^${chartLabel}`) })
     .locator('.recharts-legend-item-text')
-    .first()
-    .evaluate((el) => {
-      const probe = document.createElement('span');
-      probe.style.color = 'var(--foreground)';
-      document.body.appendChild(probe);
-      const fg = getComputedStyle(probe).color;
-      probe.remove();
-      return [getComputedStyle(el).color, fg];
-    });
-  expect(textColor).toBe(foreground);
+    .first();
+  await expect(legendText).toHaveCSS('color', foreground);
 }
 
 test.describe('차트 범례 글자색 (WD-414)', { tag: '@layout' }, () => {
   // 레이더는 계열이 둘 이상일 때만 범례를 그려 자동 설정에 따라 달라지므로 뺀다 — 같은 Legend 기본 렌더러를 쓴다
-  for (const type of ['막대 차트', '선 차트', '영역 차트', '파이 차트', '산점도']) {
-    test(`${type} 범례 글자는 본문색이다`, async ({ authenticatedPage: page }) => {
+  // button 은 타입 버튼 이름, chartLabel 은 미리보기 figure 이름의 앞머리 — 선 차트만 서로 다르다
+  const types = [
+    { button: '막대 차트', chartLabel: '막대 차트' },
+    { button: '선 차트', chartLabel: '꺾은선 차트' },
+    { button: '영역 차트', chartLabel: '영역 차트' },
+    { button: '파이 차트', chartLabel: '파이 차트' },
+    { button: '산점도', chartLabel: '산점도' },
+  ];
+  for (const { button, chartLabel } of types) {
+    test(`${button} 범례 글자는 본문색이다`, async ({ authenticatedPage: page }) => {
       await runQuery(page);
-      await page.getByRole('button', { name: type, exact: true }).click();
-      await expectForegroundLegendText(page);
+      await page.getByRole('button', { name: button, exact: true }).click();
+      await expectForegroundLegendText(page, chartLabel);
     });
   }
 });
