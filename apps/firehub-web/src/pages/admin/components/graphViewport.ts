@@ -6,6 +6,8 @@
  */
 import type cytoscape from 'cytoscape';
 
+import { isNameLayerZoom, NAME_REACH } from './graph-name-layout';
+
 /** 버튼·키 한 번에 곱하는 확대 배율 */
 export const ZOOM_STEP = 1.25;
 /** 방향키 한 번에 옮기는 화면 비율(폭·높이 기준) */
@@ -44,6 +46,38 @@ export function hasMissedFit(cy: cytoscape.Core): boolean {
   return missedFits.has(cy);
 }
 
+/** 그 배율에서 경계 상자의 가운데가 가린 높이(covered)를 뺀 영역 가운데에 오는 pan */
+function centeredPan(
+  cy: cytoscape.Core,
+  box: cytoscape.BoundingBox12,
+  zoom: number,
+  covered: number,
+): cytoscape.Position {
+  return {
+    x: (cy.width() - zoom * (box.x1 + box.x2)) / 2,
+    y: (cy.height() - covered - zoom * (box.y1 + box.y2)) / 2,
+  };
+}
+
+/**
+ * 경계 상자를 가린 높이(covered)를 뺀 영역 가운데에 맞추는 배율과 pan 을 계산만 한다(화면은 건드리지 않는다).
+ * 가린 높이가 0 이면 cy.fit 과 같은 값이다.
+ */
+function fitViewport(
+  cy: cytoscape.Core,
+  box: cytoscape.BoundingBox12 & cytoscape.BoundingBoxWH,
+  padding: number,
+  covered: number,
+): { zoom: number; pan: cytoscape.Position } {
+  const width = cy.width();
+  const height = cy.height() - covered;
+  // 시트가 떠 있어 남은 높이가 낮으면 여백이 대부분을 차지해 그래프가 점처럼 작아진다 — 높이의 1/4 을 넘지 않게 한다.
+  const pad = covered === 0 ? padding : Math.min(padding, height / 4);
+  const fitted = Math.min((width - 2 * pad) / box.w, (height - 2 * pad) / box.h);
+  const zoom = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), fitted));
+  return { zoom, pan: centeredPan(cy, box, zoom, covered) };
+}
+
 /**
  * 상세 시트에 가리지 않은 위쪽 영역에 대상을 맞춘다. 가린 높이가 0 이면 cy.fit 과 같다(WD-1763).
  * cytoscape 의 fit 은 캔버스 전체만 기준으로 삼아, 그대로 쓰면 그래프 아래쪽이 시트 뒤로 간다.
@@ -63,30 +97,33 @@ export function fitAboveSheet(
     return;
   }
   const box = 'boundingBox' in target ? target.boundingBox() : target;
-  const width = cy.width();
-  const height = cy.height() - covered;
-  // 남은 높이가 낮으면 여백이 대부분을 차지해 그래프가 점처럼 작아진다 — 높이의 1/4 을 넘지 않게 한다.
-  const pad = Math.min(padding, height / 4);
-  const fitted = Math.min((width - 2 * pad) / box.w, (height - 2 * pad) / box.h);
-  const zoom = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), fitted));
-  cy.viewport({
-    zoom,
-    pan: { x: (width - zoom * (box.x1 + box.x2)) / 2, y: (height - zoom * (box.y1 + box.y2)) / 2 },
-  });
+  cy.viewport(fitViewport(cy, box, padding, covered));
+}
+
+/** 노드와 이름 층의 한 줄 이름이 차지하는 화면 세로 범위 — 펼친 상자(부모)는 이름이 위에, 나머지는 아래에 붙는다 */
+function extentWithLayerName(node: cytoscape.NodeSingular): { y1: number; y2: number } {
+  const { y1, y2 } = node.renderedBoundingBox({ includeLabels: false });
+  return node.isParent() ? { y1: y1 - NAME_REACH, y2 } : { y1, y2: y2 + NAME_REACH };
 }
 
 /**
  * 노드가 상세 시트에 (일부라도) 가리거나 캔버스 위로 벗어났으면 보이는 영역의 세로 가운데로 옮긴다. 배율과 가로 위치는 그대로 둔다(WD-1763).
  * 위쪽도 보는 이유: 아래쪽 노드를 올린 뒤 위쪽 노드를 고르면 그 노드는 이미 캔버스 위로 밀려나 있다(WD-1781).
+ * nameLayer: 이름을 이름 층이 그리는 그래프(그래프 탐색)인가. 배율 1 미만에서 그 이름은 화면 고정 크기라, 배율만큼 줄어든
+ * cytoscape 이름 상자로 재면 노드만 보이고 이름은 시트에 가린다 — 이름을 뺀 노드에 이름 층의 이름 높이를 더해 잰다(WD-1826).
  * 옮기면 이동이 끝났을 때의 pan 을, 옮길 필요가 없으면 null 을 돌려준다 — 이동은 애니메이션이라 cy.pan() 으로는 끝 위치를 바로 알 수 없다(WD-1781).
  */
-export function panAboveSheet(cy: cytoscape.Core, node: cytoscape.NodeSingular): cytoscape.Position | null {
+export function panAboveSheet(
+  cy: cytoscape.Core,
+  node: cytoscape.NodeSingular,
+  { nameLayer = false }: { nameLayer?: boolean } = {},
+): cytoscape.Position | null {
   const covered = sheetCoveredHeight(cy.container());
   if (covered === 0) return null;
   cy.stop(true); // 다른 이동이 진행 중이면 멈춘 자리에서 다시 잰다
   const height = cy.height() - covered;
-  const box = node.renderedBoundingBox();
-  if (box.y1 >= 0 && box.y2 <= height) return null;
+  const { y1, y2 } = nameLayer && isNameLayerZoom(cy.zoom()) ? extentWithLayerName(node) : node.renderedBoundingBox();
+  if (y1 >= 0 && y2 <= height) return null;
   const { x, y } = cy.pan();
   const dy = height / 2 - node.renderedPosition().y;
   cy.animate({ panBy: { x: 0, y: dy } }, { duration: 300 });
@@ -185,6 +222,36 @@ export function createHideAwareResize(): (next: ResizeSnapshot) => 'hidden' | 'u
     shownSize = { width: next.width, height: next.height };
     return same ? 'unchanged' : 'refit';
   };
+}
+
+/**
+ * 그래프 탐색 전용 맞춤(WD-1826) — 배율 1 이하로 맞춰지면 경계 상자에서 이름을 뺀다.
+ * 왜: 배율 1 미만에서는 이름을 별도 canvas(이름 층)에 화면 고정 px 로 그려 cytoscape 이름은 감춘다. 이름까지 넣고 맞추면
+ * 보이지 않는 이름 길이에 따라 배율이 달라져, 긴 이름 하나에 그래프가 작아진다.
+ * 배율이 1 을 넘으면 반대로 cytoscape 가 이름을 배율만큼 크게 그려, 노드만 보고 맞추면 가장자리 이름이 여백을 넘어 잘린다.
+ * 그래서 이때는 이름까지 넣어 맞추되 배율 1 밑으로는 내리지 않는다 — 배율 1 에서는 이름 절반 폭(60px)이 노드 반지름+여백 안이라
+ * 잘리지 않는다. 배율을 먼저 계산하고 한 번만 맞춰, 중간 화면이 보이거나 zoom·pan 이벤트가 겹쳐 나지 않게 한다.
+ * 이름을 감춰도(min-zoomed-font-size) 이름까지 넣은 상자는 같아 몇 번을 눌러도 결과가 같다.
+ * 지식 모델 탭은 이름을 cytoscape 가 그리므로 fitVisible 을 그대로 쓴다.
+ */
+export function fitVisibleWithoutNames(cy: cytoscape.Core, padding: number, hiddenClass: string): void {
+  const visible = cy.elements().not('.' + hiddenClass);
+  if (visible.empty()) return;
+  const bare = visible.boundingBox({ includeLabels: false });
+  const covered = sheetCoveredHeight(cy.container());
+  if (fitViewport(cy, bare, padding, covered).zoom <= 1) {
+    fitAboveSheet(cy, bare, padding);
+    return;
+  }
+  const named = visible.boundingBox();
+  if (fitViewport(cy, named, padding, covered).zoom >= 1) {
+    fitAboveSheet(cy, named, padding);
+    return;
+  }
+  // 이름까지 넣으면 1 밑 — 배율 1 로 두고 노드(이름 뺀 상자)의 가운데를 보이는 영역 가운데에 놓는다.
+  cy.stop(true);
+  missedFits.delete(cy); // fitAboveSheet 를 거치지 않으므로 여기서 지운다 — 크기가 0 이면 위에서 배율 1 이하로 갈려 이 줄에 오지 않는다(WD-1786)
+  cy.viewport({ zoom: 1, pan: centeredPan(cy, bare, 1, covered) });
 }
 
 /** 키 입력이 뜻하는 뷰포트 동작 */

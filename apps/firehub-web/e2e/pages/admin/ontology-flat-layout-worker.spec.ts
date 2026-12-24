@@ -39,7 +39,11 @@ const createFlatGraph = (nodeCount: number, edgeCount: number) =>
 
 /** 캔버스 검사에 쓰는 cytoscape 최소 형태. */
 type CyNode = { renderedBoundingBox: () => { x1: number; y1: number; x2: number; y2: number } };
-type CyNodes = { length: number; filter: (fn: (n: CyNode) => boolean) => CyNodes };
+type CyNodes = {
+  length: number;
+  filter: (fn: (n: CyNode) => boolean) => CyNodes;
+  boundingBox: (o: { includeLabels: boolean }) => object;
+};
 type CyEles = { length: number; not: (selector: string) => CyNodes };
 type CyLike = {
   nodes: () => CyEles;
@@ -48,7 +52,7 @@ type CyLike = {
   height: () => number;
   zoom: () => number;
   pan: () => { x: number; y: number };
-  fit: (eles: CyNodes, padding: number) => void;
+  fit: (target: object, padding: number) => void;
 };
 type CyWindow = Window & { __ontologyCy: CyLike };
 
@@ -199,9 +203,12 @@ test.describe('그래프 탐색 평탄 배치 워커 (WD-1686)', { tag: '@layout
       const cy = (window as unknown as CyWindow).__ontologyCy;
       const view = () => ({ zoom: cy.zoom(), pan: { ...cy.pan() } });
       const before = view();
-      cy.fit(cy.elements().not('.filtered-out'), padding);
+      // (WD-1826) 탐색의 「전체 보기」는 이름을 뺀 경계 상자에 맞춘다 — 같은 기준으로 다시 맞춘다.
+      cy.fit(cy.elements().not('.filtered-out').boundingBox({ includeLabels: false }), padding);
       return { before, after: view() };
     }, FIT_PADDING);
+    // 이름을 뺀 맞춤은 배율 1 이하에서만 성립한다(1 을 넘으면 앱이 이름까지 넣어 맞춘다).
+    expect(before.zoom).toBeLessThanOrEqual(1);
     expect(before.zoom).toBeCloseTo(after.zoom, 5);
     expect(before.pan.x).toBeCloseTo(after.pan.x, 3);
     expect(before.pan.y).toBeCloseTo(after.pan.y, 3);

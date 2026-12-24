@@ -12,17 +12,18 @@ import { DelayedStatus, ResetButton, SearchNoResult, type SearchResetProps } fro
 import { useCanvasBackground } from '@/hooks/useCanvasBackground';
 import { isEditableTarget } from '@/lib/editable-target';
 import { filterGraphByNode } from '@/lib/graph-scope';
-import type { TypePalette } from '@/lib/ontology-colors';
+import { graphChrome, type TypePalette } from '@/lib/ontology-colors';
 import type { GraphData, GraphNode } from '@/types/ontology';
 
 import { createEulerLayoutClient, type EulerLayoutClient } from './eulerLayoutClient';
 import type { EulerLayoutRequest } from './eulerLayoutCompute';
 import { EULER_LAYOUT_OPTIONS } from './eulerLayoutOptions';
+import { createNameOverlay, type NameOverlay } from './graph-name-overlay';
 import GraphKeyboardList from './GraphKeyboardList';
 import {
   createHideAwareResize,
   fitAboveSheet,
-  fitVisible,
+  fitVisibleWithoutNames,
   hasMissedFit,
   panAboveSheet,
   panByFraction,
@@ -36,7 +37,7 @@ import type { GroupedLayoutResult } from './groupedLayoutCompute';
 import { FCOSE_GROUPED_LAYOUT_OPTIONS } from './groupedLayoutOptions';
 import { readLastJudgement, rememberJudgement } from './instance-graph-announce';
 import { createNameMatcher } from './instance-graph-filter';
-import { buildStylesheet, FILTERED_OUT, LAYOUT_PENDING } from './instance-graph-stylesheet';
+import { buildStylesheet, createNameSwitch, FILTERED_OUT, LAYOUT_PENDING, SPOTLIGHT } from './instance-graph-stylesheet';
 
 // 레이아웃 2종(euler/fcose) + expand-collapse(타입 묶기) 확장을 모듈 로드 시 1회 등록
 // (중복 등록은 cytoscape가 무시). 둘을 모두 쓰는 이유는 groupedLayoutOptions.ts 의 FCOSE_GROUPED_LAYOUT_OPTIONS 주석 참고.
@@ -176,13 +177,18 @@ function groupNodeData(type: string, count: number, color: string) {
 }
 
 /** (WD-1282) 호버 강조가 붙이는 cytoscape 클래스 묶음 — 해제 지점(호버 mouseout·필터 반영)이 같은 문자열을 쓰도록 한곳에 둔다. */
-const HOVER_CLASSES = 'faded spotlight';
+const HOVER_CLASSES = `faded ${SPOTLIGHT}`;
 
 /** (WD-1282) 호버 스포트라이트 — 노드의 닫힌 이웃(자신+인접 노드/엣지) 외 요소를 흐리게 하고 노드 자신을 강조한다. mouseover 와 필터 반영이 함께 쓴다. */
 function applyHoverHighlight(node: cytoscape.NodeSingular): void {
   const cy = node.cy();
   cy.elements().difference(node.closedNeighborhood()).addClass('faded');
-  node.addClass('spotlight');
+  node.addClass(SPOTLIGHT);
+}
+
+/** (WD-1826) 호버 강조를 모두 푼다 — mouseout·캔버스 벗어남·필터 반영이 함께 쓴다. */
+function clearHoverHighlight(cy: cytoscape.Core): void {
+  cy.elements(`.faded, .${SPOTLIGHT}`).removeClass(HOVER_CLASSES);
 }
 
 /**
@@ -203,8 +209,8 @@ function applyFlatFilter(cy: cytoscape.Core, visibleKeys: Set<string>): void {
     // - 호버 faded/spotlight: 숨은 노드는 mouseout 을 못 받아 흐림이 남을 수 있다.
     // - 숨은 채 선택(:selected) 유지: 다시 보일 때 선택된 채로 나타나는 것을 막는다(요소 재생성 시 선택이 풀리던 기존 동작과 동일).
     // 호버 노드가 아직 보이면 강조를 다시 건다 — 포인터는 그 자리에 있어 mouseout 이 오지 않으므로 지우기만 하면 강조가 사라진 채 남는다.
-    const hovered = cy.nodes('.spotlight').first();
-    cy.elements('.faded, .spotlight').removeClass(HOVER_CLASSES);
+    const hovered = cy.nodes(`.${SPOTLIGHT}`).first();
+    clearHoverHighlight(cy);
     if (hovered.nonempty() && !hovered.hasClass(FILTERED_OUT)) applyHoverHighlight(hovered);
     cy.$(':selected').filter(`.${FILTERED_OUT}`).unselect();
   });
@@ -349,7 +355,7 @@ function revealPendingInChunks(
       // 마지막 청크 — 남은 대기 요소(끝점이 대기였던 적 없는 엣지 등)를 벗기고, 보일 요소 전체에 맞춘 뒤 마감한다.
       // 마감(onDone)이 「배치 중…」·비동기 재그리기 표시를 내리고 중앙 이동을 하므로 반드시 이 fit 뒤에 부른다.
       cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
-      fitVisible(cy, FIT_PADDING, FILTERED_OUT);
+      fitVisibleWithoutNames(cy, FIT_PADDING, FILTERED_OUT);
       return false;
     },
     onDone,
@@ -402,7 +408,7 @@ function layoutVisiblePartially(
     });
     const layout = cy.elements().not(`.${FILTERED_OUT}`).layout({ ...EULER_LAYOUT, fit: false } as cytoscape.LayoutOptions);
     layout.one('layoutstop', () => {
-      fitVisible(cy, FIT_PADDING, FILTERED_OUT);
+      fitVisibleWithoutNames(cy, FIT_PADDING, FILTERED_OUT);
       finishLayout();
     });
     layout.run();
@@ -454,7 +460,7 @@ function layoutVisiblePartially(
       finished = true;
       // 취소(필터 재변경·언마운트)된 요청의 결과는 버린다 — 낡은 좌표가 새 화면에 섞이지 않게 한다.
       if (cancelled) return;
-      // preset 으로 좌표를 적용하고(화면 맞춤은 layoutstop 뒤 fitVisible), 동기 경로와 똑같이 layoutstop 이 한 번 발생하게 한다.
+      // preset 으로 좌표를 적용하고(화면 맞춤은 layoutstop 뒤 fitVisibleWithoutNames), 동기 경로와 똑같이 layoutstop 이 한 번 발생하게 한다.
       // 적용 도중 예외가 나면 「배치 중…」이 남지 않도록 동기 배치로 대체한다(layoutstop 이 오기 전에 던진 경우만 해당).
       let stopped = false;
       // (WD-1687) 숨긴 채 들어온 「배치 대기」 노드 — 있으면 preset 뒤 청크로 드러낸다(없으면 layoutstop 에서 바로 맞춘다).
@@ -481,7 +487,7 @@ function layoutVisiblePartially(
         layout.one('layoutstop', () => {
           stopped = true;
           if (!reveal) {
-            fitVisible(cy, FIT_PADDING, FILTERED_OUT);
+            fitVisibleWithoutNames(cy, FIT_PADDING, FILTERED_OUT);
             finishLayout();
             return;
           }
@@ -680,6 +686,9 @@ export default function InstanceGraph(props: Props) {
   // 테마 컬러(indigo/ocean/sunset)마다 다른 실제 배경과 리터럴 크롬 색이 어긋나던 문제 수정.
   const canvasBackground = useCanvasBackground();
   const containerRef = useRef<HTMLDivElement>(null);
+  // (WD-1826) 배율 1 미만에서 이름을 화면 고정 px 로 그리는 이름 층과 그 canvas.
+  const nameCanvasRef = useRef<HTMLCanvasElement>(null);
+  const nameOverlayRef = useRef<NameOverlay | null>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
   const expandCollapseRef = useRef<ExpandCollapseApi | null>(null); // 타입 묶기 API
   // tap 핸들러가 최신 콜백·노드맵을 참조하도록 ref로 보관(핸들러는 mount 시 1회만 바인딩).
@@ -934,7 +943,7 @@ export default function InstanceGraph(props: Props) {
     const cy = cyRef.current;
     if (!cy || key !== selectedKey) return;
     const node = cy.getElementById(key);
-    if (node.nonempty()) panAboveSheet(cy, node);
+    if (node.nonempty()) panAboveSheet(cy, node, { nameLayer: true });
   };
 
   useEffect(() => {
@@ -950,7 +959,8 @@ export default function InstanceGraph(props: Props) {
   // cy 인스턴스 생성(mount 시 1회) — tap 핸들러 바인딩 + dev용 window 노출. unmount 시 파기.
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    const nameCanvas = nameCanvasRef.current;
+    if (!container || !nameCanvas) return;
     const cy = cytoscape({
       container,
       style: buildStylesheet(resolvedTheme === 'dark', paletteRef.current, canvasBackground),
@@ -977,8 +987,29 @@ export default function InstanceGraph(props: Props) {
       applyHoverHighlight(evt.target);
     });
     cy.on('mouseout', 'node', () => {
-      cy.elements().removeClass(HOVER_CLASSES);
+      clearHoverHighlight(cy);
     });
+    // (WD-1826) 포인터가 캔버스를 벗어나면(상세 패널·겹친 화면 조절 버튼 포함) 강조를 푼다. cytoscape 는 캔버스 밖의 움직임을 보지 않아
+    // 이때 노드의 mouseout 을 내지 않는다 — 그대로 두면 강조가 남아 이웃이 아닌 노드의 이름이 계속 숨는다.
+    const onPointerLeave = () => clearHoverHighlight(cy);
+    container.addEventListener('mouseleave', onPointerLeave);
+    // cytoscape 는 마지막으로 가리킨 노드를 기억해, 벗어났다가 같은 노드로 돌아오면 mouseover 를 다시 내지 않는다 — 강조가 하나도 없을 때
+    // 노드 위에서 움직이면 가리킨 것으로 본다. 단추를 누른 동안(끌기)은 뺀다: 캔버스 밖까지 따라오는 끌기의 움직임으로 다시 강조하면
+    // 밖에서 놓았을 때 풀 기회가 없다.
+    cy.on('mousemove', 'node', (evt) => {
+      const node = evt.target as cytoscape.NodeSingular;
+      if ((evt.originalEvent as MouseEvent | undefined)?.buttons || node.hasClass(SPOTLIGHT)) return;
+      if (cy.nodes(`.${SPOTLIGHT}`).empty()) applyHoverHighlight(node);
+    });
+    // (WD-1826) 이름 층 — 배율 1 미만에서 이름을 화면 고정 px 로 그린다.
+    const showCyNames = createNameSwitch(cy);
+    const nameOverlay = createNameOverlay(cy, nameCanvas, {
+      hiddenClasses: [FILTERED_OUT, LAYOUT_PENDING],
+      colors: graphChrome(resolvedTheme === 'dark', canvasBackground),
+      // 배율이 1 을 넘나들면 이름을 그리는 쪽이 바뀐다 — cytoscape 이름을 감추거나 되살린다.
+      onActiveChange: (active) => showCyNames(!active),
+    });
+    nameOverlayRef.current = nameOverlay;
     // (WD-1398 지적 4) 캔버스 자체 선택이 바뀌면(빈 곳 탭으로 전 선택이 풀림·간선 탭·시프트-박스 선택)
     // 서랍과 어긋난다 — 어긋난 선택은 다음 재그리기에서 조용히 서랍 쪽으로 되돌아와 사용자가 한 선택이
     // 사라진다. 그래서 서랍(selectedKey)을 단일 원본으로 삼아 캔버스를 다시 맞춘다(뷰포트는 건드리지 않는다).
@@ -1148,7 +1179,7 @@ export default function InstanceGraph(props: Props) {
         // 고른 노드로 옮기는 중이면 그 이동에 맡긴다 — 여기서 맞추면 이동이 끊겨 노드가 가운데로 오지 않는다(WD-1763).
         if (c.animated()) return;
         // (WD-1282) 숨은 요소는 빼고 보이는 요소에만 맞춘다. 보이는 게 없으면 맞추지 않는다.
-        fitVisible(c, FIT_PADDING, FILTERED_OUT);
+        fitVisibleWithoutNames(c, FIT_PADDING, FILTERED_OUT);
       }, 150);
     });
     ro.observe(container);
@@ -1156,10 +1187,13 @@ export default function InstanceGraph(props: Props) {
     return () => {
       ro.disconnect();
       clearTimeout(fitTimer);
+      container.removeEventListener('mouseleave', onPointerLeave);
       if (import.meta.env.DEV || __E2E__) delete (window as unknown as { __ontologyCy?: cytoscape.Core }).__ontologyCy;
       // expand-collapse 플러그인은 큐 캔버스(z-index 999)를 컨테이너에 붙이기만 하고 지우지 않으며
       // cy.destroy() 도 지우지 않는다 — 재마운트(개발 StrictMode 등 컨테이너 재사용) 때 낡은 999 캔버스가 남지 않게 직접 제거한다.
       container.querySelectorAll('canvas.expand-collapse-canvas').forEach((el) => el.remove());
+      nameOverlay.destroy(); // cy 보다 먼저 — 남은 타이머·리스너가 파기된 cy 를 건드리지 않게 한다
+      nameOverlayRef.current = null;
       cy.destroy();
       cyRef.current = null;
       setCyInstance(null);
@@ -1191,7 +1225,7 @@ export default function InstanceGraph(props: Props) {
       e.preventDefault();
       if (action.type === 'pan') panByFraction(cy, action.dx, action.dy, action.large);
       else if (action.type === 'zoom') zoomByStep(cy, action.direction);
-      else fitVisible(cy, FIT_PADDING, FILTERED_OUT);
+      else fitVisibleWithoutNames(cy, FIT_PADDING, FILTERED_OUT);
     };
     target.addEventListener('keydown', onKeyDown);
     return () => target.removeEventListener('keydown', onKeyDown);
@@ -1664,7 +1698,7 @@ export default function InstanceGraph(props: Props) {
               y: n.position('y'),
             });
           });
-          fitVisible(cy, FIT_PADDING, FILTERED_OUT);
+          fitVisibleWithoutNames(cy, FIT_PADDING, FILTERED_OUT);
           // (WD-1398 지적 1) 원 배치·화면 맞춤이 끝난 뒤에 중앙 이동을 마감한다.
           consumePendingCenter(true);
         });
@@ -1724,7 +1758,7 @@ export default function InstanceGraph(props: Props) {
             // (WD-1398 지적 4) 접기 뒤에 서랍 선택을 맞춘다 — 접기 전에 자식을 선택하면 접힌 뒤에도
             // selected 로 남아 번들을 펼쳤을 때 어긋난 선택이 드러난다(평탄 화면과 선택이 달라진다).
             syncCanvasSelection();
-            fitAboveSheet(cy, cy.elements(), FIT_PADDING);
+            fitVisibleWithoutNames(cy, FIT_PADDING, FILTERED_OUT);
             // (WD-1398 지적 1) 접기·화면 맞춤 뒤에 중앙 이동을 마감한다 — 배치 전에 옮겼다면 이 fit 이 덮어버린다.
             consumePendingCenter(true);
             return false;
@@ -1845,7 +1879,10 @@ export default function InstanceGraph(props: Props) {
 
   // 테마 전환 → 스타일시트만 갱신(레이아웃은 유지해 노드 위치가 흔들리지 않게 한다).
   useEffect(() => {
-    cyRef.current?.style(buildStylesheet(resolvedTheme === 'dark', palette, canvasBackground));
+    const isDark = resolvedTheme === 'dark';
+    // (WD-1826) 이름을 감추거나 되살린 상태는 요소에 덮어쓴 값이라 스타일시트를 바꿔도 남는다. 이름 층의 색도 함께 바꾼다.
+    cyRef.current?.style(buildStylesheet(isDark, palette, canvasBackground));
+    nameOverlayRef.current?.setColors(graphChrome(isDark, canvasBackground));
   }, [resolvedTheme, palette, canvasBackground]);
 
   // 서랍 선택/닫힘·이동 순번이 바뀌면 캔버스 선택을 서랍과 맞춘다(WD-1398 단일 원본).
@@ -1887,7 +1924,7 @@ export default function InstanceGraph(props: Props) {
     // 대상(요약 화면에서의 실제 노드·접힌 번들 안 자식)의 대기는 위 단락에서 이미 버렸다.
     consumePendingCenter(false);
     // (WD-1763) 캔버스 탭·노드 목록으로 연 노드는 가운데로 옮기지 않지만, 아래 시트에 가리면 보이는 자리로 올린다.
-    if (cyNow && !centering && !targetNode.hasClass(FILTERED_OUT)) panAboveSheet(cyNow, targetNode);
+    if (cyNow && !centering && !targetNode.hasClass(FILTERED_OUT)) panAboveSheet(cyNow, targetNode, { nameLayer: true });
   }, [selectedKey, focusSeq]);
 
   return (
@@ -1903,6 +1940,14 @@ export default function InstanceGraph(props: Props) {
         ref={containerRef}
         className="isolate h-full w-full [&>canvas.expand-collapse-canvas]:absolute [&>canvas.expand-collapse-canvas]:top-0 [&>canvas.expand-collapse-canvas]:left-0"
         aria-hidden="true"
+      />
+      {/* (WD-1826) 이름 층 — 축소했을 때 이름을 화면 고정 크기로 그린다. 그래프 캔버스 위에 겹치되 클릭·드래그는 아래로 통과시킨다.
+          이름은 GraphKeyboardList 가 텍스트로 제공하므로 접근성 트리에서 뺀다. */}
+      <canvas
+        ref={nameCanvasRef}
+        className="pointer-events-none absolute inset-0 h-full w-full"
+        aria-hidden="true"
+        data-testid="instance-graph-names"
       />
 
       {/* (WD-1696) 화면 조절 버튼 묶음(확대·축소·전체 보기) — DOM 은 노드 목록 앞에 둬(위치는 absolute 라 그대로) 목록→인스펙터 핸들의 탭 인접(#332)을 깨지 않는다. 그래프가 그려질 때만 두고, 「배치 중…」 동안은 비활성이다. */}
