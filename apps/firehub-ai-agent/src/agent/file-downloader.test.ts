@@ -42,6 +42,13 @@ function makeApiClient(overrides: Partial<FireHubApiClient> = {}): FireHubApiCli
   } as unknown as FireHubApiClient;
 }
 
+/** 원본 이름만 정한 첨부 하나를 돌려주는 가짜 api — 저장 이름 규칙을 보는 테스트가 함께 쓴다. */
+function makeNamedFileClient(originalName: string): FireHubApiClient {
+  return makeApiClient({
+    getFileInfo: vi.fn().mockResolvedValue({ id: 1, originalName, mimeType: 'text/plain', fileCategory: 'TEXT', fileSize: 1 }),
+  } as Partial<FireHubApiClient>);
+}
+
 describe('downloadChatFiles', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -117,13 +124,55 @@ describe('downloadChatFiles', () => {
     ['..', 'file-1'],
     ['', 'file-1'],
   ])('FD-03c: 원본 이름 %j 는 디렉터리 안의 %j 로 저장된다', async (originalName, expected) => {
-    const apiClient = makeApiClient({
-      getFileInfo: vi.fn().mockResolvedValue({ id: 1, originalName, mimeType: 'text/plain', fileCategory: 'TEXT', fileSize: 1 }),
-    } as Partial<FireHubApiClient>);
+    const apiClient = makeNamedFileClient(originalName);
 
     const result = await downloadChatFiles(apiClient, [1], TEST_DIR);
 
     expect(result.files[0].localPath).toBe(path.join(TEST_DIR, '1', expected));
+  });
+
+  // FD-03e (WD-1928 리뷰 후속): 첨부 안내는 AI 에게 저장 경로를 셸 명령(`python3 -c "… '<경로>' …"`)에 넣게 한다.
+  // 이름의 따옴표·`$()`·백틱이 남으면 명령이 깨지거나 사용자가 정한 이름이 명령으로 실행된다.
+  it.each([
+    ["O'Brien.xlsx", 'O_Brien.xlsx'],
+    ['report$(id).xlsx', 'report_id_.xlsx'],
+    ['a`id`b.docx', 'a_id_b.docx'],
+    ['a";id;#&|<>*?!{}~.docx', 'a_id_.docx'],
+    ['보고서 (최종)_v1.2-3.xlsx', '보고서_최종__v1.2-3.xlsx'],
+    // macOS 가 올리는 조합형(NFD) 한글과 결합 문자는 글자이므로 그대로 남는다.
+    ['한글.txt'.normalize('NFD'), '한글.txt'.normalize('NFD')],
+    ['हिन्दी.txt', 'हिन्दी.txt'],
+    ['日本語.csv', '日本語.csv'],
+    ['$(`"`)', '_'],
+  ])('FD-03e: 원본 이름 %j 는 셸에 안전한 %j 로 저장되고 원래 이름은 그대로 알린다', async (originalName, expected) => {
+    const apiClient = makeNamedFileClient(originalName);
+
+    const result = await downloadChatFiles(apiClient, [1], TEST_DIR);
+
+    expect(result.files[0].localPath).toBe(path.join(TEST_DIR, '1', expected));
+    expect(result.files[0].originalName).toBe(originalName);
+  });
+
+  // FD-03f (WD-1928 리뷰 후속): 리눅스의 파일 이름 한도는 255'바이트'인데 api 는 255'자'까지 받는다.
+  // 넘으면 저장이 ENAMETOOLONG 으로 실패해 AI 가 그 파일 없이 답하므로, 확장자를 남기고 앞부분을 줄인다.
+  it.each([
+    ['한도와 같은 이름은 줄이지 않음', 'a'.repeat(250) + '.xlsx', 'a'.repeat(250) + '.xlsx'],
+    ['한도를 1바이트 넘는 이름', 'a'.repeat(251) + '.xlsx', 'a'.repeat(250) + '.xlsx'],
+    // 250바이트 안에 3바이트 글자는 83자(249바이트)까지 — 글자 중간에서 자르지 않는다.
+    ['긴 한글 이름', '가'.repeat(250) + '.xlsx', '가'.repeat(83) + '.xlsx'],
+    ['4바이트 글자(서로게이트 쌍)', '𠮷'.repeat(100) + '.txt', '𠮷'.repeat(62) + '.txt'],
+    ['확장자 없는 이름', '가'.repeat(255), '가'.repeat(85)],
+    // 점 뒤가 한도를 다 차지하면 확장자로 보지 않고 전체를 앞에서부터 자른다.
+    ['점 뒤가 아주 긴 이름', 'a.' + '가'.repeat(253), 'a.' + '가'.repeat(84)],
+  ])('FD-03f: %s — 저장 이름은 255바이트를 넘지 않는다', async (_label, originalName, expected) => {
+    const apiClient = makeNamedFileClient(originalName);
+
+    const result = await downloadChatFiles(apiClient, [1], TEST_DIR);
+
+    const saved = path.basename(result.files[0].localPath);
+    expect(saved).toBe(expected);
+    expect(Buffer.byteLength(saved)).toBeLessThanOrEqual(255);
+    expect(result.files[0].originalName).toBe(originalName);
   });
 
   // FD-03d (WD-1928): 이름(저장 이름)이 겹치는 첨부 둘은 각자의 fileId 폴더에 제 내용으로 저장된다.
