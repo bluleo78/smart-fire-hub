@@ -1,0 +1,143 @@
+/**
+ * 이름이 같은 채팅 첨부가 Claude SDK·CLI 경로에 각각 전달되는지 고정한다 (WD-1928).
+ *
+ * 예전엔 첨부를 한 폴더에 원래 이름으로 저장해, `image.png` 두 장을 붙이면 뒤엣것이 앞엣것을 덮어
+ * 모델이 한쪽 내용만 두 번 받았다. (opencode 경로는 agent-opencode-attachments.test.ts 에서 고정한다.)
+ *
+ * 파일 시스템은 실제로 쓰고 api 클라이언트·spawn·query 만 모킹한다. 첨부는 실행이 끝나면 지워지므로
+ * 경로의 내용은 spawn·query 가 불린 시점에 읽어 둔다.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { EventEmitter } from 'events';
+import { Readable } from 'stream';
+import { existsSync, readFileSync } from 'fs';
+import { dirname } from 'path';
+import { query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { files } from './attachment-api.fixture.js';
+import { useTempHome } from './temp-home.fixture.js';
+
+vi.mock('../mcp/api-client.js', () => import('./attachment-api.fixture.js'));
+
+const spawnMock = vi.fn();
+vi.mock('child_process', () => ({
+  spawn: (...args: unknown[]) => spawnMock(...args),
+}));
+
+vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@anthropic-ai/claude-agent-sdk')>()),
+  query: vi.fn(),
+}));
+
+vi.mock('../mcp/firehub-mcp-server.js', () => ({
+  createFireHubMcpServer: vi.fn().mockReturnValue({}),
+}));
+
+import { executeAgent } from './agent-sdk.js';
+import { executeCliAgent } from './agent-cli.js';
+
+const OPTIONS = { message: '이 파일 비교해줘', tenantId: 3, userId: 7, apiKey: 'sk-test-key' };
+
+/** 같은 originalName 을 가진 첨부 둘을 등록한다. */
+function attachPair(ids: [number, number], name: string, mimeType: string, fileCategory: string, contents: [string, string]) {
+  ids.forEach((id, i) =>
+    files.set(id, { originalName: name, mimeType, fileCategory, content: Buffer.from(contents[i]) }),
+  );
+}
+
+/** 「[첨부 파일]」 줄에서 fileId → 경로를 뽑는다. */
+const attachmentPaths = (message: string) =>
+  [...message.matchAll(/fileId=(\d+)\): (\S+)/g)].map((m) => ({ fileId: Number(m[1]), path: m[2] }));
+
+/** 지금 각 경로에 실제로 있는 내용 (fileId → 내용). */
+const readAttachments = (message: string) =>
+  Object.fromEntries(attachmentPaths(message).map((a) => [a.fileId, readFileSync(a.path, 'utf8')]));
+
+/** 실행이 끝난 뒤 첨부가 하위 폴더째 남아 있지 않은지 확인한다. */
+function expectAllRemoved(message: string) {
+  const paths = attachmentPaths(message);
+  expect(paths).toHaveLength(2);
+  for (const { path } of paths) expect(existsSync(dirname(path))).toBe(false);
+}
+
+async function drain(events: AsyncGenerator<unknown>) {
+  for await (const _event of events) {
+    // 전달 내용만 보므로 이벤트는 흘려 보낸다.
+  }
+}
+
+describe('이름이 같은 채팅 첨부 — Claude SDK·CLI (WD-1928)', () => {
+  useTempHome('agent-same-name-attach');
+
+  beforeEach(() => {
+    files.clear();
+    spawnMock.mockReset();
+    vi.mocked(query).mockReset();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('CLI: 이름이 같은 이미지 둘의 경로가 서로 다르고 각자의 내용을 담는다', async () => {
+    attachPair([21, 22], 'image.png', 'image/png', 'IMAGE', ['first', 'second']);
+    let message = '';
+    let seen: Record<string, string> = {};
+    spawnMock.mockImplementation((_cmd: string, args: string[]) => {
+      message = args[args.indexOf('-p') + 1];
+      seen = readAttachments(message);
+      // 출력 없이 바로 끝나는 가짜 claude CLI.
+      return Object.assign(new EventEmitter(), { stdout: Readable.from([]), stderr: new EventEmitter(), kill: vi.fn() });
+    });
+
+    // CLI 는 기본이 구독(OAuth) 모드라, API 키를 쓰는 모드로 바꿔 부른다.
+    await drain(executeCliAgent({ ...OPTIONS, useSubscription: false, fileIds: [21, 22] }));
+
+    expect(seen).toEqual({ 21: 'first', 22: 'second' });
+    // 알리는 이름은 원래 이름 그대로다.
+    expect(message.match(/- image\.png \(/g)).toHaveLength(2);
+    expectAllRemoved(message);
+  });
+
+  /** query 가 받은 prompt 를 inspect 로 살핀 뒤 성공 결과 하나로 끝낸다. */
+  function armQuery(inspect: (prompt: Parameters<typeof query>[0]['prompt']) => Promise<void>) {
+    vi.mocked(query).mockImplementation(({ prompt }) => {
+      async function* stream() {
+        await inspect(prompt);
+        yield { type: 'result', subtype: 'success', session_id: '', usage: { input_tokens: 1, output_tokens: 1 } };
+      }
+      return stream() as unknown as ReturnType<typeof query>;
+    });
+  }
+
+  it('SDK: 이름이 같은 이미지 둘을 서로 다른 image 블록으로 보낸다', async () => {
+    attachPair([21, 22], 'image.png', 'image/png', 'IMAGE', ['first', 'second']);
+    const images: string[] = [];
+    armQuery(async (prompt) => {
+      for await (const msg of prompt as AsyncIterable<SDKUserMessage>) {
+        for (const block of msg.message.content as Array<{ type: string; source?: { data: string } }>) {
+          if (block.type === 'image') images.push(Buffer.from(block.source!.data, 'base64').toString());
+        }
+      }
+    });
+
+    await drain(executeAgent({ ...OPTIONS, fileIds: [21, 22] }));
+
+    expect(images).toEqual(['first', 'second']);
+  });
+
+  it('SDK: 이름이 같은 비이미지 둘의 경로가 각자의 내용을 담는다', async () => {
+    attachPair([31, 32], 'data.csv', 'text/csv', 'DATA', ['a,b', 'c,d']);
+    let message = '';
+    let seen: Record<string, string> = {};
+    armQuery(async (prompt) => {
+      message = prompt as string;
+      seen = readAttachments(message);
+    });
+
+    await drain(executeAgent({ ...OPTIONS, fileIds: [31, 32] }));
+
+    expect(seen).toEqual({ 31: 'a,b', 32: 'c,d' });
+    expectAllRemoved(message);
+  });
+});

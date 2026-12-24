@@ -64,7 +64,7 @@ describe('downloadChatFiles', () => {
       mimeType: 'text/plain',
       fileCategory: 'TEXT',
       fileSize: 1024,
-      localPath: path.join(TEST_DIR, 'test.txt'),
+      localPath: path.join(TEST_DIR, '1', 'test.txt'),
     });
   });
 
@@ -86,7 +86,7 @@ describe('downloadChatFiles', () => {
     await downloadChatFiles(apiClient, [1], TEST_DIR);
 
     expect(fs.writeFile).toHaveBeenCalledWith(
-      path.join(TEST_DIR, 'test.txt'),
+      path.join(TEST_DIR, '1', 'test.txt'),
       fileContent,
     );
   });
@@ -105,7 +105,7 @@ describe('downloadChatFiles', () => {
 
     const result = await downloadChatFiles(apiClient, [1], TEST_DIR);
 
-    expect(result.files[0].localPath).toBe(path.join(TEST_DIR, '면담_노트.txt'));
+    expect(result.files[0].localPath).toBe(path.join(TEST_DIR, '1', '면담_노트.txt'));
     expect(result.files[0].originalName).toBe('면담 노트.txt');
   });
 
@@ -123,7 +123,60 @@ describe('downloadChatFiles', () => {
 
     const result = await downloadChatFiles(apiClient, [1], TEST_DIR);
 
-    expect(result.files[0].localPath).toBe(path.join(TEST_DIR, expected));
+    expect(result.files[0].localPath).toBe(path.join(TEST_DIR, '1', expected));
+  });
+
+  // FD-03d (WD-1928): 이름(저장 이름)이 겹치는 첨부 둘은 각자의 fileId 폴더에 제 내용으로 저장된다.
+  it.each([
+    ['image.png', 'image.png', 'image.png'],
+    ['a b.csv', 'a_b.csv', 'a_b.csv'],
+    ['../../opencode.json', '../../opencode.json', 'opencode.json'],
+  ])('FD-03d: 이름이 겹치는 첨부 %j·%j 는 서로 덮지 않는다', async (first, second, saved) => {
+    // 호출 순서에 기대지 않도록 fileId 로 응답을 가른다.
+    const apiClient = makeApiClient({
+      getFileInfo: vi.fn().mockImplementation(async (id: number) => ({
+        id,
+        originalName: id === 1 ? first : second,
+        mimeType: 'text/plain',
+        fileCategory: 'TEXT',
+        fileSize: 3,
+      })),
+      downloadFile: vi.fn().mockImplementation(async (id: number) => Buffer.from(id === 1 ? 'one' : 'two')),
+    } as Partial<FireHubApiClient>);
+
+    const result = await downloadChatFiles(apiClient, [1, 2], TEST_DIR);
+
+    expect(result.files.map((f) => f.localPath)).toEqual([
+      path.join(TEST_DIR, '1', saved),
+      path.join(TEST_DIR, '2', saved),
+    ]);
+    expect(result.files.map((f) => f.originalName)).toEqual([first, second]);
+    expect(fs.writeFile).toHaveBeenCalledWith(path.join(TEST_DIR, '1', saved), Buffer.from('one'));
+    expect(fs.writeFile).toHaveBeenCalledWith(path.join(TEST_DIR, '2', saved), Buffer.from('two'));
+  });
+
+  // FD-04b (WD-1928): 이름이 같은 둘 중 하나가 실패해도 성공한 쪽의 내용은 그대로 전달된다.
+  it('FD-04b: 이름이 같은 첨부 하나가 실패해도 다른 하나는 제 내용으로 저장된다', async () => {
+    const apiClient = makeApiClient({
+      getFileInfo: vi.fn().mockImplementation(async (id: number) => ({
+        id,
+        originalName: 'image.png',
+        mimeType: 'image/png',
+        fileCategory: 'IMAGE',
+        fileSize: 3,
+      })),
+      downloadFile: vi.fn().mockImplementation(async (id: number) => {
+        if (id === 1) throw new Error('File not found');
+        return Buffer.from('two');
+      }),
+    } as Partial<FireHubApiClient>);
+
+    const result = await downloadChatFiles(apiClient, [1, 2], TEST_DIR);
+
+    expect(result.failed).toBe(1);
+    expect(result.files.map((f) => f.localPath)).toEqual([path.join(TEST_DIR, '2', 'image.png')]);
+    expect(fs.writeFile).toHaveBeenCalledTimes(1);
+    expect(fs.writeFile).toHaveBeenCalledWith(path.join(TEST_DIR, '2', 'image.png'), Buffer.from('two'));
   });
 
   // FD-04: handles partial failures with Promise.allSettled

@@ -34,6 +34,14 @@ function sanitizeFilename(name: string, fileId: number): string {
   return base === '' || base === '.' || base === '..' ? `file-${fileId}` : base;
 }
 
+/**
+ * 채팅 첨부를 내려받아 `<downloadDir>/<fileId>/<안전한 이름>` 에 저장한다.
+ *
+ * <p>WD-1928: 첨부마다 폴더를 나누는 까닭 — 한 폴더에 저장하면 이름이 같거나(`image.png` 두 장)
+ * 공백만 다른(「a b.csv」·「a_b.csv」) 첨부가 서로 덮어, AI 가 한쪽 내용만 두 번 읽는다.
+ * 이름 앞에 id 를 붙이지 않고 폴더로 나누는 것은 AI 가 보는 파일 이름을 그대로 지키기 위해서다.
+ * 모두 downloadDir 아래이므로 cleanupChatFiles 가 함께 지운다.
+ */
 export async function downloadChatFiles(
   apiClient: FireHubApiClient,
   fileIds: number[],
@@ -46,7 +54,9 @@ export async function downloadChatFiles(
       const info = await apiClient.getFileInfo(fileId);
       const content = await apiClient.downloadFile(fileId);
       const safeName = sanitizeFilename(info.originalName, fileId);
-      const localPath = path.join(downloadDir, safeName);
+      const fileDir = path.join(downloadDir, String(fileId));
+      await fs.mkdir(fileDir, { recursive: true });
+      const localPath = path.join(fileDir, safeName);
       await fs.writeFile(localPath, content);
       return {
         fileId,
