@@ -217,12 +217,12 @@ export function useAIChat(options?: {
     if (messagesCommittedRef.current) discardAutoNavigate();
   }, [discardAutoNavigate]);
   /**
-   * 남은 자동 이동 권한을 버리고, 답변을 받는 중이면 그 답변의 뒤 호출에도 주지 않는다 (WD-1875).
-   * 받는 중이 아닐 때 켜져도 다음 답변·대화가 끄므로 해가 없다.
+   * 남은 자동 이동 권한을 버리고, 지금 보내는(파일 올리기 포함)·받는 답변의 뒤 호출에도 주지 않는다 (WD-1875).
+   * 보내는 중이 아닐 때 켜져도 다음 전송·대화가 끄므로 해가 없다.
    */
   const blockAutoNavigateForReply = useCallback(() => {
     discardAutoNavigate();
-    if (!messagesCommittedRef.current) autoNavigateBlockedRef.current = true;
+    autoNavigateBlockedRef.current = true;
   }, [discardAutoNavigate]);
   // 대화 이력 로딩 상태. sendMessage 가 클로저 없이 최신값을 읽도록 state 와 ref 를 함께 갱신한다 (WD-1004).
   const [isLoadingHistory, setIsLoadingHistoryState] = useState(false);
@@ -394,6 +394,8 @@ export function useAIChat(options?: {
     // WD-1809: 앞 답변에서 남은(그려지지 않은) 자동 이동 권한은 새 질문을 보낼 때 버린다. 아래의 취소 대기·파일 올리기보다
     // 먼저 버려, 기다리는 동안이나 올리기가 실패한 뒤에 갑자기 이동하지 않게 한다.
     discardAutoNavigate();
+    // 새 답변은 다시 저절로 이동할 수 있다. 올린 뒤가 아니라 여기서 풀어야 올리는 동안의 이동이 건 막음이 남는다 (WD-1875)
+    autoNavigateBlockedRef.current = false;
 
     // WD-57: 직전에 누른 "응답 중단"의 서버 취소가 아직 가는 중이면 먼저 도착시킨다. 순서가 뒤집히면
     // 늦게 도착한 취소가 이 새 요청의 실행을 멈출 수 있다. (실패해도 진행 — 서버 가드가 겹침을 막는다)
@@ -470,8 +472,6 @@ export function useAIChat(options?: {
     setIsStreaming(true);
     // WD-1788: 파일을 올리는 동안 다른 답변(대화를 바꿔 보낸 것)이 새로 얻은 자동 이동 권한도 새 답변을 시작할 때 버린다
     discardAutoNavigate();
-    // 새 답변은 다시 저절로 이동할 수 있다 (WD-1875)
-    autoNavigateBlockedRef.current = false;
     setIsThinking(true);
     // 이전 턴이 비정상 종료해 압축 표시가 남았더라도 새 턴에서 스스로 회복한다
     clearCompaction();

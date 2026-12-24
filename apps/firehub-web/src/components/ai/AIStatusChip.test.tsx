@@ -11,17 +11,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let isStreaming = false;
 let isUploading = false;
 let isLoadingHistory = false;
-let navCloseCount = 0;
+let isOpen = false;
+/** AI 를 연 순간의 초점 자리 — 이동으로 닫히면 null 이 된다 */
+const openFocusOriginRef: { current: Element | null } = { current: null };
 const sendMessage = vi.fn<(content: string) => Promise<boolean>>(() => Promise.resolve(true));
 
 // 칩 상태는 useAI 의 isStreaming 에서 나온다 — 공급자·알림 쿼리는 모킹한다.
 vi.mock('./AIProvider', () => ({
   useAI: () => ({
-    isOpen: false,
+    isOpen,
     mode: 'side',
     isStreaming,
     isThinking: false,
-    navCloseCount,
     openAI: vi.fn(),
     closeAI: vi.fn(),
     setMode: vi.fn(),
@@ -35,8 +36,11 @@ vi.mock('./AIProvider', () => ({
     isLoadingHistory,
     isUploading,
     setRestoreDraft: vi.fn(),
+    openFocusOriginRef,
   }),
 }));
+const screenSize = vi.hoisted(() => ({ isDesktop: true }));
+vi.mock('../../hooks/useMediaQuery', () => ({ useMediaQuery: () => screenSize.isDesktop }));
 vi.mock('../../hooks/queries/useProactiveMessages', () => ({
   useUnreadCount: () => ({ data: 0 }),
 }));
@@ -166,57 +170,177 @@ describe('AIStatusChip 빠른 입력 막힘 안내 (WD-1842)', () => {
   });
 });
 
-// WD-1875: 이동으로 AI 창이 닫히면 칩의 호버 타이머·드롭다운을 거둔다 — 드러난 화면을 드롭다운이 덮지 않게
-describe('AIStatusChip 이동으로 닫힘 (WD-1875)', () => {
+// WD-1875: 좁은 화면에서 AI 가 닫히면(이동·X·Esc) 칩의 호버 타이머·드롭다운을 거둔다 — 드러난 화면을 드롭다운이 덮지 않게
+describe('AIStatusChip 좁은 화면에서 AI 가 닫힘 (WD-1875)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     isStreaming = false;
-    navCloseCount = 0;
+    isOpen = true;
+    openFocusOriginRef.current = document.body;
+    screenSize.isDesktop = false;
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    isOpen = false;
+    screenSize.isDesktop = true;
+  });
 
   const advance = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
 
   function setup() {
     const view = render(<AIStatusChip />);
     const chip = screen.getByRole('button', { name: /^AI 상태/ });
-    /** 이동으로 창이 닫힌 것처럼 횟수를 올려 다시 그린다 */
-    const closeByNavigation = () => {
-      navCloseCount += 1;
+    /** 창이 닫힌 것처럼 다시 그린다 */
+    const closeAIWindow = () => {
+      isOpen = false;
       view.rerender(<AIStatusChip />);
     };
-    return { chip, closeByNavigation };
+    const reopen = () => {
+      isOpen = true;
+      view.rerender(<AIStatusChip />);
+    };
+    return { chip, closeAIWindow, reopen };
   }
 
-  it('칩을 누른 뒤 3초가 지나 드롭다운이 떠 있어도 이동으로 닫히면 사라진다', () => {
-    const { chip, closeByNavigation } = setup();
+  it('칩을 누른 뒤 3초가 지나 드롭다운이 떠 있어도 닫히면 사라진다', () => {
+    const { chip, closeAIWindow } = setup();
     fireEvent.click(chip);
     advance(3100);
     expect(chip).toHaveAttribute('aria-expanded', 'true');
 
-    closeByNavigation();
+    closeAIWindow();
 
     expect(chip).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('3초가 되기 전에 이동으로 닫히면 그 뒤에도 뜨지 않는다', () => {
-    const { chip, closeByNavigation } = setup();
+  it('초점이 드롭다운 안에 있었으면 칩으로 돌아온다', () => {
+    const { chip, closeAIWindow } = setup();
+    fireEvent.keyDown(chip, { key: 'ArrowDown' });
+    // 키보드로 열면 드롭다운이 초점을 받는다
+    expect(chip).not.toHaveFocus();
+    expect(document.body).not.toHaveFocus();
+
+    closeAIWindow();
+
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+    expect(chip).toHaveFocus();
+  });
+
+  it('이동으로 닫혔으면 초점이 드롭다운 안에 있었어도 칩이 받지 않는다 — 새 화면 제목의 몫', () => {
+    const { chip, closeAIWindow } = setup();
+    fireEvent.keyDown(chip, { key: 'ArrowDown' });
+    expect(chip).not.toHaveFocus();
+    // revealPage 는 창을 닫으며 복귀 지점을 비운다
+    openFocusOriginRef.current = null;
+
+    closeAIWindow();
+
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+    expect(chip).not.toHaveFocus();
+  });
+
+  /** 드롭다운을 키보드로 열어 빠른 질문 칸에 글을 쓴다 */
+  function typeQuickQuestion(chip: HTMLElement) {
+    fireEvent.keyDown(chip, { key: 'ArrowDown' });
+    const input = screen.getByRole('textbox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: '질문' } });
+    return input;
+  }
+
+  it('빠른 질문을 보내면 칩이 초점을 받지 않고, AI 를 닫을 때 돌아올 자리만 칩이 된다', () => {
+    isOpen = false;
+    const { chip, reopen, closeAIWindow } = setup();
+    const input = typeQuickQuestion(chip);
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    reopen();
+
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+    expect(chip).not.toHaveFocus();
+    expect(openFocusOriginRef.current).toBe(chip);
+
+    closeAIWindow();
+    expect(chip).toHaveFocus();
+  });
+
+  it('드롭다운이 초점을 쥔 채 AI 가 열리면 초점을 놓고 돌아올 자리를 칩으로 정한다', () => {
+    isOpen = false;
+    const { chip, reopen } = setup();
+    fireEvent.keyDown(chip, { key: 'ArrowDown' });
+    expect(screen.getByRole('dialog', { name: 'AI 상태 및 제어' })).toHaveFocus();
+
+    // 공급자는 여는 순간의 초점 자리를 적는다
+    openFocusOriginRef.current = document.activeElement;
+    reopen();
+
+    expect(document.body).toHaveFocus();
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+    expect(openFocusOriginRef.current).toBe(chip);
+  });
+
+  it('드롭다운이 초점을 쥔 채 마우스로 닫힌 뒤, 다른 곳에서 연 AI 의 돌아올 자리는 바꾸지 않는다', () => {
+    isOpen = false;
+    const { chip, reopen } = setup();
+    fireEvent.keyDown(chip, { key: 'ArrowDown' });
+    fireEvent.mouseLeave(chip);
+    advance(400);
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+
+    const editor = document.body.appendChild(document.createElement('input'));
+    editor.focus();
+    openFocusOriginRef.current = editor;
+    reopen();
+
+    expect(openFocusOriginRef.current).toBe(editor);
+    expect(editor).toHaveFocus();
+    editor.remove();
+  });
+
+  it('한글 조합 중 Enter 로는 빠른 질문을 보내지 않는다', () => {
+    isOpen = false;
+    sendMessage.mockClear();
+    const { chip } = setup();
+    const input = typeQuickQuestion(chip);
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(chip).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('넓은 화면에서는 AI 가 닫혀도 떠 있던 드롭다운이 남는다', () => {
+    screenSize.isDesktop = true;
+    const { chip, closeAIWindow } = setup();
+    fireEvent.click(chip);
+    advance(3100);
+
+    closeAIWindow();
+
+    expect(chip).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('3초가 되기 전에 닫히면 그 뒤에도 뜨지 않는다', () => {
+    const { chip, closeAIWindow, reopen } = setup();
     fireEvent.mouseEnter(chip);
     advance(1000);
-    closeByNavigation();
+    closeAIWindow();
     advance(5000);
     expect(chip).toHaveAttribute('aria-expanded', 'false');
 
     // 칩 클릭이 건 타이머(다음 프레임에 시작)도 거둔다
+    reopen();
     fireEvent.click(chip);
-    closeByNavigation();
+    closeAIWindow();
     advance(5000);
     expect(chip).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('이동으로 닫힌 직후의 mouseenter 로는 뜨지 않고, mousemove 뒤에는 뜬다', () => {
-    const { chip, closeByNavigation } = setup();
-    closeByNavigation();
+  it('닫힌 직후의 mouseenter 로는 뜨지 않고, mousemove 뒤에는 뜬다', () => {
+    const { chip, closeAIWindow } = setup();
+    closeAIWindow();
 
     fireEvent.mouseEnter(chip);
     advance(5000);
@@ -227,9 +351,9 @@ describe('AIStatusChip 이동으로 닫힘 (WD-1875)', () => {
     expect(chip).toHaveAttribute('aria-expanded', 'true');
   });
 
-  it('이동으로 닫힌 뒤 마우스가 한 번 벗어나면 다음 mouseenter 로 다시 뜬다', () => {
-    const { chip, closeByNavigation } = setup();
-    closeByNavigation();
+  it('닫힌 뒤 마우스가 한 번 벗어나면 다음 mouseenter 로 다시 뜬다', () => {
+    const { chip, closeAIWindow } = setup();
+    closeAIWindow();
 
     fireEvent.mouseLeave(chip);
     fireEvent.mouseEnter(chip);

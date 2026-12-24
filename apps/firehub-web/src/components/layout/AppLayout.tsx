@@ -22,7 +22,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
@@ -33,7 +33,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useNotificationStream } from '../../hooks/useNotificationStream';
 import { useRouteChangeFocus } from '../../hooks/useRouteChangeFocus';
 import { useScrollRestoration } from '../../hooks/useScrollRestoration';
-import { focusMainContent, MAIN_CONTENT_ID } from '../../lib/focus-lost';
+import { focusMainContent, MAIN_CONTENT_ID, returnFocusWhenLost } from '../../lib/focus-lost';
 import { FOCUS_RING, FOCUS_RING_INSET } from '../../lib/focus-ring';
 import { subscribeLeaveConfirmed } from '../../lib/unsaved-changes-guard-registry';
 import { cn } from '../../lib/utils';
@@ -317,18 +317,18 @@ function AppLayoutInner() {
    * 서랍 닫기의 「메뉴 열기 버튼으로 포커스 돌려주기」(restoreFocusRef)는 켜지 않는다.
    */
   if (aiOverlayOpen && sidebarOpen) setSidebarOpen(false);
-  // 이탈 확인에서 「이탈」을 확정하면 메뉴 서랍·AI 가 새 화면을 가리지 않게 비킨다(WD-1786·WD-1874·WD-1875) —
-  // 확인 창을 띄운 때·「취소」에는 그대로다. 서랍은 가드가 링크 클릭을 먼저 막아 handleNavClick 이 닫지 못했다.
-  // 가리는지(모드·화면 폭)는 revealPage 가 판단한다.
-  // 확정 알림은 확인 창의 이동(setTimeout 0)보다 먼저 와서, 새 화면은 보이는 본문에서 맨 위로 시작한다.
-  useEffect(
-    () =>
-      subscribeLeaveConfirmed((to) => {
-        setSidebarOpen(false);
-        return revealPage(to);
-      }),
+  /** 메뉴 서랍·AI 가 옮겨 간 화면을 가리지 않게 비킨다. AI 가 가리는지(모드·화면 폭)는 revealPage 가 판단한다(WD-1875) */
+  const uncoverPage = useCallback(
+    (to?: string) => {
+      setSidebarOpen(false);
+      return revealPage(to);
+    },
     [revealPage],
   );
+  // 이탈 확인에서 「이탈」을 확정한 때 비킨다(WD-1786·WD-1874·WD-1875) — 확인 창을 띄운 때·「취소」에는 그대로다.
+  // 서랍은 가드가 링크 클릭을 먼저 막아 handleNavClick 이 닫지 못했다.
+  // 확정 알림은 확인 창의 이동(setTimeout 0)보다 먼저 와서, 새 화면은 보이는 본문에서 맨 위로 시작한다.
+  useEffect(() => subscribeLeaveConfirmed(uncoverPage), [uncoverPage]);
   const drawerOpen = !isDesktop && sidebarOpen;
   const [collapsed, setCollapsed] = useState(() => {
     return localStorage.getItem('sidebar-collapsed') === 'true';
@@ -405,6 +405,21 @@ function AppLayoutInner() {
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [drawerOpen]);
+
+  /** 서랍의 사용자 메뉴(「프로필」·「알림 채널」)로 바로 옮긴 때 — 새 화면을 드러내고 초점이 갈 자리를 정한다(WD-1875) */
+  const handleUserMenuNavigate = (path: string) => {
+    if (drawerOpen) {
+      // 같은 화면이면 옮길 제목이 없으니, 닫히는 메뉴가 초점을 놓은 뒤 메뉴 버튼으로 돌려준다
+      if (path === location.pathname) {
+        if (menuButtonRef.current) returnFocusWhenLost(menuButtonRef.current);
+      } else if (document.activeElement instanceof HTMLElement) {
+        // 닫히는 메뉴는 사라지는 동작이 끝날 때까지 초점을 쥔다. 그대로 두면 useRouteChangeFocus 가 초점을 잃지 않은 것으로 보고
+        // 그만두고, 메뉴가 초점을 돌릴 자리는 닫힌 서랍(inert) 안이라 body 로 떨어진다 — 미리 놓아 새 화면 제목이 받게 한다
+        document.activeElement.blur();
+      }
+    }
+    uncoverPage(path);
+  };
 
   const handleNavClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     setSidebarOpen(false);
@@ -658,7 +673,7 @@ function AppLayoutInner() {
                 반환하므로 별도 래퍼를 두면 빈 테두리 상자만 남을 수 있다. */}
             <div className="shrink-0 border-t">
               <TenantSwitcher collapsed={collapsed} />
-              <UserNav collapsed={collapsed} />
+              <UserNav collapsed={collapsed} onNavigate={handleUserMenuNavigate} />
             </div>
           </div>
         </TooltipProvider>

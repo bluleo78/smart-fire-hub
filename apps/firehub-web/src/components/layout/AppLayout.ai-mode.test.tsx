@@ -3,7 +3,7 @@
  * AI 전체 화면·네이티브 모드에서도 본문이 숨은 채 남는지(WD-1786) — 실제 앱(renderPage)으로 저장하지 않은 편집이 살아남는지 본다.
  * 왜 앱 전체인가: 결함이 AppLayout 의 본문 렌더 조건에 있어 화면 하나만 올려서는 재현되지 않는다.
  */
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -458,6 +458,41 @@ describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
     expect(aiDialog()).not.toBeInTheDocument();
     expect(main()).not.toHaveAttribute('hidden');
     expect(localStorage.getItem('ai-mode')).toBe('side');
+  });
+
+  it.each([
+    ['프로필', '/profile'],
+    ['알림 채널', '/settings/channels'],
+  ])('메뉴 서랍의 사용자 메뉴 「%s」 로 옮기면 서랍과 전체 화면 AI 를 닫는다', async (name, path) => {
+    const { user, location } = await openFullscreenOnQuery();
+    await user.click(screen.getByRole('button', { name: '메뉴 열기' }));
+    const drawer = await screen.findByRole('dialog', { name: '메뉴' });
+    await user.click(within(drawer).getByRole('button', { name: /테스트 사용자/ }));
+
+    await user.click(await screen.findByRole('menuitem', { name }));
+
+    await waitFor(() => expect(location()).toBe(path));
+    await waitFor(() => expect(screen.queryByTitle('사이드 패널')).not.toBeInTheDocument());
+    expect(screen.queryByRole('dialog', { name: '메뉴' })).not.toBeInTheDocument();
+    expect(main()).not.toHaveAttribute('hidden');
+    expect(localStorage.getItem('ai-mode')).toBe('side');
+  });
+
+  it('사용자 메뉴 이동이 이탈 확인에 걸리면 「취소」 때는 서랍과 AI 가 그대로다', async () => {
+    const { user, location } = renderNewQuery(homeHandlers());
+    await typeSql();
+    localStorage.setItem('ai-mode', 'side');
+    await openFullscreen(user);
+    await user.click(screen.getByRole('button', { name: '메뉴 열기' }));
+    await user.click(screen.getByRole('button', { name: /테스트 사용자/ }));
+    await user.click(await screen.findByRole('menuitem', { name: '프로필' }));
+
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(location()).toBe('/analytics/queries/new');
+    expect(screen.getByRole('dialog', { name: '메뉴' })).toBeInTheDocument();
+    expectHidden();
   });
 
   it('전체 화면에서 메뉴를 Ctrl+클릭하면 전체 화면 그대로', async () => {
