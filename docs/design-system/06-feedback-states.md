@@ -257,11 +257,14 @@ toast.info("클립보드에 복사되었습니다");
 ### 토스트 설정 (App root)
 
 ```tsx
-// App.tsx
-import { Toaster } from "sonner";
+// apps/firehub-web/src/App.tsx
+import { Toaster } from './components/ui/sonner';
 
-<Toaster position="bottom-right" richColors />
+<Toaster richColors containerAriaLabel="알림" toastOptions={{ closeButtonAriaLabel: '알림 닫기' }} />
 ```
+
+- `containerAriaLabel`·`closeButtonAriaLabel`은 빼지 않는다(운영자 콘솔은 닫기 버튼을 쓰지 않아 `containerAriaLabel`만 준다). 빼면 스크린 리더가 알림 영역과 닫기 버튼을 sonner 기본값인 영어(「Notifications」·「Close toast」)로 읽는다.
+- 위치는 따로 주지 않는다. sonner 기본값이 오른쪽 아래(`bottom-right`)다.
 
 ---
 
