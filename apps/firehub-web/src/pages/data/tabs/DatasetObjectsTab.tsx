@@ -229,7 +229,14 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
     // 폴더를 읽는 동안 옮겨도 놓은 폴더로 올리고, 그동안 생긴 실패는 지우지 않게 읽기 전에 잡는다(WD-1905)
     const target = captureTarget();
     void (async () => {
-      const items = entries.length > 0 ? await collectEntries(entries) : filesToItems(flatFiles);
+      let items: UploadItem[];
+      try {
+        items = entries.length > 0 ? await collectEntries(entries) : filesToItems(flatFiles);
+      } catch {
+        // 권한이 없거나 읽는 사이 지워진 파일이 있으면 하나도 올리지 않는다 — 올라간 줄 알지 않게 알린다(WD-1905)
+        toast.error('놓은 파일을 읽지 못해 업로드하지 않았습니다. 파일을 확인한 뒤 다시 올려 주세요.');
+        return;
+      }
       if (items.length > 0) startUpload(items, target);
     })();
   };
@@ -296,7 +303,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
       >
         {isAnyUploading(uploads)
           ? '업로드 중…'
-          : upload.isError || requestFailed
+          : requestFailed
             ? '업로드 실패 — 다시 시도하세요'
             : uploadHint}
         <input

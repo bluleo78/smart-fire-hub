@@ -81,8 +81,12 @@ export function useUploadObjects(datasetId: number) {
     // 묶음 전체 실패는 까닭을 토스트로 알린다. 화면을 벗어난 뒤에도 뜨도록 호출부가 아니라 훅에 둔다 (WD-1901).
     onError: (err) => handleApiError(err, '업로드에 실패했습니다.'),
     // onSettled: 성공/실패와 무관하게 목록을 무효화 — 부분 성공분이 즉시 노출되도록 한다.
+    // 받아 둔 데이터가 없는 첫 조회는 무효화해도 진행 중인 요청에 합류해, 업로드 전 목록이 그대로 남는다(WD-1905).
+    // 그래서 먼저 취소한다 — 기다리지 않고 바로 무효화해야 그 사이 「파일이 없습니다」가 비치지 않는다.
     onSettled: () => {
-      qc.invalidateQueries({ queryKey: ['datasets', datasetId, 'objects'] });
+      const queryKey = ['datasets', datasetId, 'objects'];
+      void qc.cancelQueries({ queryKey });
+      void qc.invalidateQueries({ queryKey });
     },
   });
 }

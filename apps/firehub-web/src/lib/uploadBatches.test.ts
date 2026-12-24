@@ -119,7 +119,26 @@ describe('uploadBatches', () => {
     expect(summarizeFolder(s, '').failure).toEqual({ total: 2, failed: 1, retryItems: [b] });
   });
 
-  it('발급 요청째 실패는 모든 파일을 실패로 세고, 혼자면 requestFailed 도 켠다', () => {
+  it('뒤 업로드도 실패한 채 새 업로드로 물러났으면, 재시도할 곳이 없어지지 않게 앞 폴더에서 재시도한다', () => {
+    const inDocs = item('docs/a.txt');
+    let s = start(empty, 1, [inDocs]);
+    s = settleBatch(s, '', 1, result([inDocs], [inDocs]));
+    const newer = item('a.txt');
+    s = start(s, 2, [newer], { folderPath: 'docs' });
+    // 도는 중이거나 docs 에서 재시도할 수 있는 동안에는 루트에서 뺀다
+    expect(summarizeFolder(s, '').failure).toEqual({ total: 1, failed: 1, retryItems: [] });
+    s = settleBatch(s, 'docs', 2, result([newer], [newer]));
+    expect(summarizeFolder(s, '').failure).toEqual({ total: 1, failed: 1, retryItems: [] });
+    expect(summarizeFolder(s, 'docs').failure?.retryItems).toEqual([newer]);
+
+    const c = item('c.txt');
+    s = start(s, 3, [c], { folderPath: 'docs' });
+    s = settleBatch(s, 'docs', 3, result([c]));
+    expect(summarizeFolder(s, 'docs').failure).toBeNull();
+    expect(summarizeFolder(s, '').failure).toEqual({ total: 1, failed: 1, retryItems: [inDocs] });
+  });
+
+  it('발급 요청째 실패는 모든 파일을 실패로 세고, 성공한 묶음이 없으면 requestFailed 도 켠다', () => {
     const alone = settleBatch(start(empty, 1, [a, b]), '', 1, null);
     expect(summarizeFolder(alone, '')).toEqual({
       failure: { total: 2, failed: 2, retryItems: [a, b] },
@@ -137,6 +156,24 @@ describe('uploadBatches', () => {
       requestFailed: false,
       rejected: [],
     });
+  });
+
+  it('겹친 묶음이 모두 발급 요청째 실패하면 requestFailed 를 켠다', () => {
+    let s = start(empty, 1, [a]);
+    s = start(s, 2, [b]);
+    s = settleBatch(s, '', 1, null);
+    expect(summarizeFolder(s, '').requestFailed).toBe(false);
+    s = settleBatch(s, '', 2, null);
+    expect(summarizeFolder(s, '')).toMatchObject({ failure: { total: 2, failed: 2 }, requestFailed: true });
+  });
+
+  it('발급 요청째 실패한 파일을 다른 폴더에서 올렸으면 requestFailed 를 끈다', () => {
+    let s = settleBatch(start(empty, 1, [item('docs/a.txt')]), '', 1, null);
+    const newer = item('a.txt');
+    s = start(s, 2, [newer], { folderPath: 'docs' });
+    s = settleBatch(s, 'docs', 2, result([newer]));
+
+    expect(summarizeFolder(s, '')).toMatchObject({ failure: null, requestFailed: false });
   });
 
   it('도는 것이 없고 보고 있던 폴더에서 새로 시작하면 지난 실패·거부를 비운다', () => {
