@@ -5,11 +5,12 @@
  * 충돌 창 진행 중 포커스 유지(WD-678) 2건은 포커스·키보드 시험이라 E2E(@input)에 남는다.
  * 정보 탭은 상세 화면 안에서 재조회(저장 뒤 updatedAt 갱신)까지 같이 봐야 해서 상세 화면 전체를 올린다.
  */
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { datasetDetailKey } from '@/hooks/queries/useDatasets';
 import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { server as mswServer } from '@/test/msw/server';
 import { renderScreen } from '@/test/renderScreen';
@@ -337,5 +338,219 @@ describe('데이터셋 기본 정보 — 저장 응답을 기다리는 동안과
     await user.click(screen.getByRole('button', { name: '취소' }));
 
     expect(await screen.findByRole('button', { name: '수정' })).toBeInTheDocument();
+  });
+});
+
+describe('데이터셋 기본 정보 — 편집·저장 중 다시 조회돼도 쓰던 글을 지킨다 (WD-1911)', () => {
+  const BASE = '2026-01-01T09:00:00.123456';
+  type Server = ReturnType<typeof mockDatasetInfoServer>;
+
+  /** 화면이 상세를 다시 읽는 일(태그 추가·AI 작업 등)을 일으키고, 남의 새 이름이 머리글에 닿을 때까지 기다린다 */
+  async function refetchRenamed(view: Pick<ReturnType<typeof renderDatasetDetail>, 'queryClient'>, server: Server) {
+    server.otherUserRenames();
+    await act(() => view.queryClient.invalidateQueries({ queryKey: datasetDetailKey(1), exact: true }));
+    expect(await screen.findByRole('heading', { name: 'A 가 바꾼 이름' })).toBeInTheDocument();
+  }
+
+  const nameBox = () => screen.getByRole('textbox', { name: '데이터셋 이름' });
+
+  /** 「쓰던 설명」을 쓴 편집 화면에서 PUT 을 붙잡는다 — release 하면 respond 로 답한다 */
+  async function openWithHeldSave(respond: () => Response, server: Server = mockDatasetInfoServer()) {
+    const view = await openAndStartEditing('쓰던 설명', server, false);
+    const gate = createGate();
+    const put = captureRequests('put', '/datasets/1', async () => {
+      await gate.promise;
+      return respond();
+    });
+    mswServer.use(put.handler);
+    return { ...view, gate, put };
+  }
+
+  /** 떠남을 볼 수 있게 목록 화면·목록 링크와 함께 상세를 올리고 「수정」에서 설명을 고친다 */
+  async function editWithListRoute(server: Server, description: string) {
+    const view = renderScreen(
+      <>
+        <Routes>
+          <Route path="/data/datasets/:id" element={<DatasetDetailPage />} />
+          <Route path="/data/datasets" element={<p>목록 화면</p>} />
+        </Routes>
+        <Link to="/data/datasets">목록 링크</Link>
+      </>,
+      { path: '/data/datasets/1', handlers: [...server.handlers, ...datasetDetailHandlers(1), ...dataBaseHandlers()] },
+    );
+    await view.user.click(await screen.findByRole('button', { name: '수정' }));
+    await fill(view.user, screen.getByLabelText('설명'), description);
+    return view;
+  }
+
+  it('쓰는 중 서버 값이 바뀐 재조회가 와도 글이 남고, 저장하면 충돌 창이 뜨고, 덮어쓰기는 내 글을 보낸다', async () => {
+    const server = mockDatasetInfoServer();
+    const view = await openAndStartEditing('쓰던 설명', server, false);
+    await refetchRenamed(view, server);
+
+    expect(screen.getByLabelText('설명')).toHaveValue('쓰던 설명');
+    expect(nameBox()).toHaveValue('테스트 데이터셋');
+
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await conflictDialog();
+    expect(server.puts[0].expectedUpdatedAt).toBe(BASE);
+
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1]).toMatchObject({ name: '테스트 데이터셋', description: '쓰던 설명' });
+    expect(server.puts[1]).not.toHaveProperty('expectedUpdatedAt');
+  });
+
+  it('충돌 창을 닫고 다시 저장해도 같은 기준이라 다시 충돌한다', async () => {
+    const server = mockDatasetInfoServer();
+    const view = await openAndStartEditing('쓰던 설명', server, true);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await conflictDialog();
+    // 창이 뜬 뒤 상세가 새 값으로 다시 읽혀도 기준은 편집을 시작한 때다
+    await act(() => view.queryClient.invalidateQueries({ queryKey: datasetDetailKey(1), exact: true }));
+    // 새 값이 실제로 그려진 뒤를 본다 — 창이 배경을 가려 hidden 으로 찾는다
+    expect(await screen.findByRole('heading', { name: 'A 가 바꾼 이름', hidden: true })).toBeInTheDocument();
+    await view.user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+
+    await conflictDialog();
+    expect(server.puts).toHaveLength(2);
+    expect(server.puts[1].expectedUpdatedAt).toBe(server.puts[0].expectedUpdatedAt);
+    expect(server.state().name).toBe('A 가 바꾼 이름');
+  });
+
+  it('저장 응답을 기다리는 동안 재조회가 와도 저장·취소가 잠긴 채고 글이 남는다', async () => {
+    const server = mockDatasetInfoServer();
+    const { gate, put, ...view } = await openWithHeldSave(() => new HttpResponse(null, { status: 204 }), server);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+
+    await refetchRenamed(view, server);
+
+    expect(screen.getByRole('button', { name: '저장' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: '취소' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByLabelText('설명')).toHaveValue('쓰던 설명');
+
+    gate.release();
+    expect(await screen.findByRole('button', { name: '수정' })).toBeInTheDocument();
+  });
+
+  it('저장은 됐는데 재조회가 실패하면 저장됐다고 알리고, 미저장 확인 없이 목록으로 간다', async () => {
+    const server = mockDatasetInfoServer();
+    const view = await editWithListRoute(server, '저장한 설명');
+    mswServer.use(http.get(API + '/datasets/1', () => HttpResponse.json({ status: 500, message: '서버 사유' }, { status: 500 })));
+
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText(/정보가 업데이트되었습니다/, undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByText('목록 화면')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(server.state().description).toBe('저장한 설명');
+  });
+
+  it('저장 응답을 기다리는 동안 이름·설명·카테고리를 고칠 수 없다', async () => {
+    const { user, gate, put } = await openWithHeldSave(() => new HttpResponse(null, { status: 204 }));
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+
+    expect(nameBox()).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('설명')).toHaveAttribute('readonly');
+    await user.type(screen.getByLabelText('설명'), ' 더 친 글');
+    expect(screen.getByLabelText('설명')).toHaveValue('쓰던 설명');
+    expect(screen.getByRole('combobox')).toBeDisabled();
+
+    gate.release();
+    expect(await screen.findByRole('button', { name: '수정' })).toBeInTheDocument();
+  });
+
+  it('설명 칸에서 Enter 로 저장해 실패하면 초점이 그 칸에 남고 다시 고칠 수 있다', async () => {
+    const { user, gate, put } = await openWithHeldSave(() => HttpResponse.json({ message: '서버 사유' }, { status: 500 }));
+    await user.type(screen.getByLabelText('설명'), '{Enter}');
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(screen.getByLabelText('설명')).toHaveFocus();
+
+    gate.release();
+    expect(await screen.findByText('서버 사유')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText('설명')).not.toHaveAttribute('readonly'));
+
+    expect(screen.getByLabelText('설명')).toHaveFocus();
+    await user.keyboard(' 더 친 글');
+    expect(screen.getByLabelText('설명')).toHaveValue('쓰던 설명 더 친 글');
+  });
+
+  it('재조회 뒤 취소하면 보기와 다시 연 폼이 최신 값이다', async () => {
+    const server = mockDatasetInfoServer();
+    const view = await openAndStartEditing('쓰던 설명', server, false);
+    await refetchRenamed(view, server);
+
+    await view.user.click(screen.getByRole('button', { name: '취소' }));
+    expect(infoValue('이름')).toHaveTextContent('A 가 바꾼 이름');
+    expect(infoValue('설명')).toHaveTextContent('처음 설명');
+
+    await view.user.click(screen.getByRole('button', { name: '수정' }));
+    expect(nameBox()).toHaveValue('A 가 바꾼 이름');
+    expect(screen.getByLabelText('설명')).toHaveValue('처음 설명');
+  });
+
+  it('저장 뒤 재조회가 늦어도 바로 알리고 닫되 「수정」은 잠그고, 다시 연 폼은 저장한 값이며 이어 저장해도 충돌하지 않는다', async () => {
+    const server = mockDatasetInfoServer();
+    const view = await openAndStartEditing('첫 저장', server, false);
+    // 저장 뒤의 상세 조회만 붙잡는다
+    const gate = createGate();
+    let gets = 0;
+    mswServer.use(
+      http.get(API + '/datasets/1', async () => {
+        gets += 1;
+        await gate.promise;
+        const { name, description, updatedAt } = server.state();
+        return HttpResponse.json(createDatasetDetail({ id: 1, name, description, updatedAt }));
+      }),
+    );
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(gets).toBeGreaterThan(0));
+
+    expect(await screen.findByText('데이터셋 정보가 업데이트되었습니다.')).toBeInTheDocument();
+    const editButton = screen.getByRole('button', { name: '수정' });
+    expect(editButton).toHaveAttribute('aria-disabled', 'true');
+    await view.user.click(editButton);
+    expect(screen.queryByLabelText('설명')).not.toBeInTheDocument();
+
+    gate.release();
+    await waitFor(() => expect(editButton).not.toHaveAttribute('aria-disabled'));
+    await view.user.click(editButton);
+    expect(screen.getByLabelText('설명')).toHaveValue('첫 저장');
+    await fill(view.user, screen.getByLabelText('설명'), '이어서 저장');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(infoValue('설명')).toHaveTextContent('이어서 저장'));
+    expect(server.puts[1].expectedUpdatedAt).toBe('2026-01-01T09:00:01.654321');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('아직 고치지 않은 편집은 재조회된 새 값과 새 기준을 따라가, 이어 고쳐 저장해도 충돌하지 않는다', async () => {
+    const server = mockDatasetInfoServer();
+    const view = renderDatasetDetail(1, { handlers: [...server.handlers, ...datasetDetailHandlers(1)] });
+    await view.user.click(await screen.findByRole('button', { name: '수정' }));
+    await refetchRenamed(view, server);
+    await waitFor(() => expect(nameBox()).toHaveValue('A 가 바꾼 이름'));
+
+    await fill(view.user, screen.getByLabelText('설명'), '내 설명');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(infoValue('설명')).toHaveTextContent('내 설명'));
+    expect(server.state().name).toBe('A 가 바꾼 이름');
+    expect(server.puts).toHaveLength(1);
+  });
+
+  it('재조회 뒤에도 떠나려 하면 확인을 묻는다', async () => {
+    const server = mockDatasetInfoServer();
+    const view = await editWithListRoute(server, '쓰던 설명');
+    await refetchRenamed(view, server);
+
+    fireEvent.click(screen.getByText('목록 링크'));
+
+    expect(await findGuardDialog()).toBeInTheDocument();
   });
 });

@@ -27,7 +27,7 @@ import { expectSelectedTabControlsPanel, findGuardDialog } from '@/test/screenAs
 import { pressTab, pressTabThenReturnFocus } from '@/test/tabPress';
 
 import { createAdminUserDetail, createUser } from '../../../e2e/factories/auth.factory';
-import { createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
+import { createCategory, createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
 import { createDocument } from '../../../e2e/factories/document.factory';
 import { createSearchIndexStatus } from '../../../e2e/factories/search-index.factory';
 import { createLevelSummary } from '../../../e2e/factories/security-level.factory';
@@ -1016,6 +1016,37 @@ describe('데이터셋 상세 — 기본 정보 편집 미저장 변경 이탈 �
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  /** 지금 카테고리와 옮길 카테고리를 고를 수 있게 올리고 「수정」을 누른다 */
+  async function openCategoryEditing() {
+    const categories = [createCategory(), createCategory({ id: 7, name: '옮길 카테고리' })];
+    const view = renderDetail({ handlers: [http.get(API + '/dataset-categories', () => HttpResponse.json(categories))] });
+    await waitForHeading();
+    await view.user.click(screen.getByRole('button', { name: '수정' }));
+    return { ...view, original: categories[0].name };
+  }
+
+  it('카테고리만 바꾸고 떠나려 하면 확인을 묻는다', async () => {
+    const { user, location } = await openCategoryEditing();
+    await chooseOption(user, screen.getByRole('combobox'), '옮길 카테고리');
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets/1');
+  });
+
+  it('카테고리를 바꿨다 되돌리면 묻지 않고 이동한다', async () => {
+    const { user, location, original } = await openCategoryEditing();
+    await chooseOption(user, screen.getByRole('combobox'), '옮길 카테고리');
+    await chooseOption(user, screen.getByRole('combobox'), original);
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '테스트 데이터셋' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
   it('저장 버튼으로 정상 저장하면 이탈 가드가 해제된다', async () => {
