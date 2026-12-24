@@ -91,6 +91,7 @@ public class JooqMappingRepository implements MappingRepository {
     sourceRepository.record(ontologyId, datasetId);
   }
 
+  // 조회 행을 구현 중립 StoredMapping 으로 옮긴다 — jOOQ 타입(JSONB·OffsetDateTime)이 서비스로 새지 않게 여기서 벗긴다.
   private static StoredMapping toStored(Record r) {
     return new StoredMapping(
         r.get(M_ONTOLOGY_ID),

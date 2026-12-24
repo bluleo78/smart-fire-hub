@@ -139,7 +139,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
     mappingService.save(id, emptyMapping(), userId);
     datasetService.deleteDataset(id);
 
-    assertThatThrownBy(() -> mappingService.activate(id, userId))
+    assertThatThrownBy(() -> mappingService.activate(id, null, userId))
         .isInstanceOf(DatasetNotFoundException.class);
   }
 }

@@ -33,7 +33,8 @@
       VALUES (s.d, #{ontologyId}, #{userId,jdbcType=BIGINT}, <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dbNow"/>)
   </update>
 
-  <select id="selectOntologyIdByDataset" resultType="java.lang.Long">
+  <!-- flushCache(WD-1887): 매핑 저장이 잠금 앞뒤로 같은 트랜잭션에서 두 번 읽는다 — 로컬 캐시가 남으면 그사이 재연결을 놓치고 옛 온톨로지를 받는다. -->
+  <select id="selectOntologyIdByDataset" resultType="java.lang.Long" flushCache="true">
     SELECT dn.ontology_id FROM dataset_ontology dn WHERE dn.dataset_id = #{datasetId}
   </select>
 

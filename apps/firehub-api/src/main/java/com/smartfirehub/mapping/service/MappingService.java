@@ -38,6 +38,8 @@ public class MappingService {
 
   private static final String EDIT_CONFLICT_MESSAGE =
       "이 매핑은 편집을 시작한 뒤 다른 곳에서 변경되어 저장하지 않았습니다. 최신 매핑을 확인한 뒤 다시 저장하세요.";
+  private static final String ACTIVATE_CONFLICT_MESSAGE =
+      "이 매핑은 화면에 불러온 뒤 다른 곳에서 변경되어 활성화하지 않았습니다. 최신 매핑을 확인한 뒤 다시 활성화하세요.";
 
   private final MappingRepository mappingRepository;
   private final DatasetOntologyRepository bindingRepository;
@@ -67,17 +69,19 @@ public class MappingService {
   }
 
   // draft→active 활성화. 존재 확인 + 재검증 후 상태 전환.
+  // WD-1887: expectedUpdatedAt 은 화면이 보던 매핑의 버전이다 — 다르면 409(보지 못한 매핑이 그래프에 반영되지 않게). null 이면 비교하지
+  // 않는다.
   // RLS 가 걸린 dataset_column 을 validateSpec()에서 읽는다 — 트랜잭션이 없으면 GUC 미설정으로 조용히 0행이 된다.
   @Transactional
-  public MappingResponse activate(long datasetId, Long userId) {
+  public MappingResponse activate(long datasetId, LocalDateTime expectedUpdatedAt, Long userId) {
     // WD-1329: 삭제 커밋 뒤에 시작한 활성화는 매핑 행도 이미 지워져 「활성화할 매핑이 없습니다」 400 이 되므로, 존재부터 확인해 404 로 끝낸다.
     requireDatasetExists(datasetId);
     // 매핑이 없으면 연결 여부를 따지기 전에 「활성화할 매핑이 없습니다」로 끝낸다.
-    requireMapping(datasetId);
+    requireMapping(datasetId, expectedUpdatedAt);
     long ontologyId = lockForWrite(datasetId);
     // WD-1887: 잠금 뒤에 다시 읽는다 — 기다리는 사이 저장된 새 spec 을 검증·응답해야 한다. 옛 spec 에 새 updatedAt 을 붙여 답하면 그 값을
     // 기준으로 한 다음 저장이 남의 변경을 조용히 덮는다.
-    MappingSpec spec = deserialize(requireMapping(datasetId).specJson());
+    MappingSpec spec = deserialize(requireMapping(datasetId, expectedUpdatedAt).specJson());
     validateSpec(datasetId, ontologyId, spec); // 활성화 시점 스키마가 바뀌었을 수 있어 재검증
 
     // 대상 온톨로지가 운영 중이 아니면 매핑을 활성화하지 않는다. 바인딩 가드(DatasetOntologyService)와
@@ -94,10 +98,14 @@ public class MappingService {
     return reread(datasetId);
   }
 
-  private StoredMapping requireMapping(long datasetId) {
-    return mappingRepository
-        .findByDataset(datasetId)
-        .orElseThrow(() -> new IllegalArgumentException("활성화할 매핑이 없습니다: " + datasetId));
+  // 활성화할 매핑을 읽는다 — 없으면 400. 기준 버전이 있으면 먼저 비교해, 보던 매핑이 바뀌었거나 사라진 것은 409 로 알린다(WD-1887).
+  private StoredMapping requireMapping(long datasetId, LocalDateTime expectedUpdatedAt) {
+    Optional<StoredMapping> current = mappingRepository.findByDataset(datasetId);
+    EditConflictException.check(
+        expectedUpdatedAt,
+        current.map(MappingService::version).orElse(null),
+        ACTIVATE_CONFLICT_MESSAGE);
+    return current.orElseThrow(() -> new IllegalArgumentException("활성화할 매핑이 없습니다: " + datasetId));
   }
 
   // WD-1887: 쓴 뒤 같은 트랜잭션에서 다시 읽어 답한다 — updatedAt 은 DB 시계가 정한 값이어야 다음 저장의 기준이 된다.
@@ -105,6 +113,7 @@ public class MappingService {
     return get(datasetId).orElseThrow();
   }
 
+  // 저장 행을 응답으로 바꾼다 — 조회·저장·활성화가 같은 버전 표기(updatedAt)로 답해야 클라이언트가 그대로 기준으로 돌려보낼 수 있다.
   private MappingResponse toResponse(long datasetId, StoredMapping m) {
     return new MappingResponse(
         datasetId, m.ontologyId(), deserialize(m.specJson()), m.status(), version(m));

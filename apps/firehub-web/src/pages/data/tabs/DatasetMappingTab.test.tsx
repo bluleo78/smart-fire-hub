@@ -2036,6 +2036,57 @@ describe('매핑 탭 — 화면이 모르는 변경을 덮어쓰지 않는다(WD
     expect(bodyOf(put.calls, 0).expectedUpdatedAt).toBe(versionAt(500));
   });
 
+  it('화면이 모르는 변경이 있으면 활성화가 거절되고, 바뀐 매핑을 본 뒤 그 버전으로 다시 활성화할 수 있다', async () => {
+    const message = '이 매핑은 화면에 불러온 뒤 다른 곳에서 변경되어 활성화하지 않았습니다.';
+    const { user, state, ready } = renderWithExternal();
+    await ready();
+    const activate = captureRequests('POST', `/datasets/${MAPPING_DATASET_ID}/mapping/activate`, (call) => {
+      const current = state.mapping as Exclude<MappingGet, 'none'>;
+      if ((call.body as { expectedUpdatedAt?: string }).expectedUpdatedAt !== current.updatedAt)
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message }, { status: 409 });
+      state.mapping = { ...current, status: 'active', updatedAt: versionAt(901) };
+      return HttpResponse.json(state.mapping);
+    });
+    mswServer.use(activate.handler);
+    state.mapping = createMappingResponse({ spec: spec([INCIDENT]).spec, updatedAt: versionAt(900) });
+    await user.click(screen.getByTestId('mapping-activate-button'));
+
+    await findToast(message);
+    expect(bodyOf(activate.calls, 0).expectedUpdatedAt).toBe(UPDATED_AT);
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 1개 · 관계 0개');
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('초안');
+    // 편집한 것이 없으니 새 매핑을 그대로 받는다 — 충돌 배너는 없다
+    expectNoBanner();
+
+    await user.click(screen.getByTestId('mapping-activate-button'));
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성'));
+    expect(bodyOf(activate.calls, 1).expectedUpdatedAt).toBe(versionAt(900));
+  });
+
+  it('활성화 요청 중에는 편집해도 저장할 수 없고, 끝나면 활성화 응답의 버전으로 저장한다', async () => {
+    const { user, state, put, ready } = renderWithExternal();
+    await ready();
+    const gate = createGate();
+    mswServer.use(
+      http.post(`${DS}/mapping/activate`, async () => {
+        await gate.promise;
+        state.mapping = createMappingResponse({ status: 'active', updatedAt: versionAt(500) });
+        return HttpResponse.json(state.mapping);
+      }),
+    );
+    await user.click(screen.getByTestId('mapping-activate-button'));
+    await addUnsavedEntity(user);
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+
+    gate.release();
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+    await user.click(within(await screen.findByTestId('mapping-demote-confirm')).getByRole('button', { name: '초안으로 저장' }));
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(bodyOf(put.calls, 0).expectedUpdatedAt).toBe(versionAt(500));
+  });
+
   it('다시 읽은 매핑이 버전만 다르면 강등 확인 창을 닫지 않고, 새 버전을 기준으로 저장한다', async () => {
     const { user, put, ready, changeMapping } = renderWithExternal(createMappingResponse({ status: 'active' }));
     await ready();

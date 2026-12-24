@@ -130,7 +130,7 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
     // 컬럼 없는 픽스처 데이터셋(setUpDataset)으로도 저장·활성화된다. bind 는 데이터셋 실존을 확인하므로(WD-1329) 실제 행이 필요하다.
     MappingSpec emptySpec = new MappingSpec(List.of(), List.of());
     mappingService.save(datasetId, SaveMappingRequest.of(emptySpec), 1L);
-    MappingResponse activated = mappingService.activate(datasetId, 1L);
+    MappingResponse activated = mappingService.activate(datasetId, null, 1L);
     assertThat(activated.status()).isEqualTo("active");
 
     // 온톨로지를 archived로 전이 — 신규 바인딩(bind)만 막혀야 하고, 이미 active인 매핑 조회는 막히면 안 된다.

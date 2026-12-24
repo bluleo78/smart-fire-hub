@@ -1,6 +1,7 @@
 package com.smartfirehub.mapping.controller;
 
 import com.smartfirehub.global.security.RequirePermission;
+import com.smartfirehub.mapping.dto.ActivateMappingRequest;
 import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.service.MappingService;
@@ -38,11 +39,15 @@ public class MappingController {
     return mappingService.save(datasetId, request, userId);
   }
 
-  // 매핑 활성화(draft→active). 재검증 후 전환.
+  // 매핑 활성화(draft→active). 재검증 후 전환. 본문은 선택이다 — 기준 버전을 보냈는데 읽은 뒤 바뀌었으면 409 EDIT_CONFLICT(WD-1887).
   @PostMapping("/activate")
   @RequirePermission("dataset:write")
-  public MappingResponse activate(@PathVariable Long datasetId, Authentication authentication) {
+  public MappingResponse activate(
+      @PathVariable Long datasetId,
+      @RequestBody(required = false) ActivateMappingRequest request,
+      Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
-    return mappingService.activate(datasetId, userId);
+    return mappingService.activate(
+        datasetId, request == null ? null : request.expectedUpdatedAt(), userId);
   }
 }
