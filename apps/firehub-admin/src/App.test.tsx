@@ -11,6 +11,12 @@ vi.mock('@/api/platform-auth', () => ({
   },
 }));
 
+/** lazy 로 불러오는 화면의 첫 로드가 느려 첫 findBy* 에 넉넉한 시간을 준다 — 웹 test/renderPage.tsx 의 같은 이름과 같은 값. */
+const PAGE_LOAD_TIMEOUT = 20_000;
+
+/** 시험 제한 시간 — 기본 5초면 위의 기다림보다 먼저 끊긴다. 웹 vitest 의 testTimeout 과 같은 값. */
+const TEST_TIMEOUT = 30_000;
+
 describe('알림(토스트) 영역 이름 (WD-1884)', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -31,7 +37,7 @@ describe('알림(토스트) 영역 이름 (WD-1884)', () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByRole('button', { name: '로그인' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '로그인' }, { timeout: PAGE_LOAD_TIMEOUT })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: /^알림 / })).toBeInTheDocument();
-  });
+  }, TEST_TIMEOUT);
 });
