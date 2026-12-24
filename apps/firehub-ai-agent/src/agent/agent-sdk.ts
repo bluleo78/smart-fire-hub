@@ -303,6 +303,9 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
   let turnNumber = 1;
   let toolCallStart = 0;
   let lastToolName = '';
+  // WD-1846: 호출 id → 도구 이름. 도구를 함께 부르면 결과의 주인이 마지막 도구가 아닐 수 있어 id 로 찾는다.
+  // 결과가 턴 경계 뒤에 올 수도 있으므로 비우지 않고, 같은 id 는 나중 등록이 이긴다.
+  const toolNameById = new Map<string, string>();
   let firstTextReceived = false;
   let hasStreamedText = false;
   // #428: DESIGN 가드 subagent(pipeline-builder 등)가 이미 확인 질문으로 응답을 마쳤을 때
@@ -311,7 +314,7 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
   // #581: 사용자 원문을 넘겨 라우팅 어휘 치환의 예외(사용자가 직접 쓴 데이터 문맥)를 판정한다.
   const designGuardRelayState = createDesignGuardRelayState(Object.keys(subagents), message);
   let lastTurnContextTokens = 0;
-  // Tier2 강제중단용 연속 실패 트래커 (도구 이름은 lastToolName 재사용)
+  // Tier2 강제중단용 연속 실패 트래커 (WD-1846: 도구 이름은 결과의 호출 id 로 찾는다)
   const haltTracker = createTracker();
   // #277 소프트 알람: 턴별 토큰 누적 + 1회 emit 플래그
   let cumulativeTokens = 0;
@@ -395,24 +398,32 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
           }
           toolCallStart = Date.now();
           lastToolName = String(event.toolName || '');
+          if (typeof event.toolUseId === 'string') {
+            toolNameById.set(event.toolUseId, lastToolName);
+          }
         }
         if (event.type === 'tool_result') {
           hadToolResult = true;
+          // WD-1846: 결과의 호출 id 로 실제 도구를 찾는다. id 가 없거나 등록되지 않았으면 마지막 도구로 본다
+          // (tool_result 의 toolName 은 id 나 'unknown' 이라 도구 이름으로 쓰지 않는다).
+          const resultToolName =
+            (typeof event.toolUseId === 'string' ? toolNameById.get(event.toolUseId) : undefined) ??
+            lastToolName;
           if (toolCallStart) {
             const toolDuration = ((Date.now() - toolCallStart) / 1000).toFixed(1);
-            console.log(`${tag()} Tool ${lastToolName} completed in ${toolDuration}s`);
+            console.log(`${tag()} Tool ${resultToolName} completed in ${toolDuration}s`);
             toolCallStart = 0;
           }
-          // 연속 실패 기록 + halt 판정 (도구 이름은 lastToolName)
+          // 연속 실패 기록 + halt 판정 (WD-1846: 실제로 결과를 낸 도구 이름으로 센다)
           const resultText = String((event as { result?: unknown }).result ?? '');
           const { halt } = haltTracker.record(
-            lastToolName,
+            resultToolName,
             resultText,
             Boolean((event as { isError?: unknown }).isError),
           );
           if (halt) {
             haltNow = true;
-            haltMessage = buildHaltMessage(lastToolName, resultText);
+            haltMessage = buildHaltMessage(resultToolName, resultText);
           }
         }
         // init 이벤트에서 sessionId 확보 → 세션 귀속 표식 기록.

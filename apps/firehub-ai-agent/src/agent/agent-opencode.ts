@@ -675,6 +675,9 @@ export async function* executeOpenCodeAgent(
   // 현재 assistant 턴 누적 버퍼
   let assistantText = '';
   let assistantToolCalls: HistoryToolCall[] = [];
+  // WD-1846: 결과를 호출 id 로 찾기 위한 Map. 값은 assistantToolCalls 에 든 것과 같은 객체다.
+  // provider 가 턴마다 같은 id 를 다시 쓸 수 있어 나중 등록이 이긴다 — commitAssistant 에서 비우지 않는다.
+  const toolCallsById = new Map<string, HistoryToolCall>();
   const commitAssistant = () => {
     if (!assistantText && assistantToolCalls.length === 0) return;
     transcript.push({
@@ -921,9 +924,16 @@ export async function* executeOpenCodeAgent(
         if (ev.type === 'text') assistantText += String(ev.content ?? '');
         else if (ev.type === 'tool_use') {
           const name = String(ev.toolName ?? '');
-          assistantToolCalls.push({ name, input: transcriptToolInput(name, (ev.input as Record<string, unknown>) ?? {}) });
+          const toolCall: HistoryToolCall = { name, input: transcriptToolInput(name, (ev.input as Record<string, unknown>) ?? {}) };
+          assistantToolCalls.push(toolCall);
+          // WD-1846: id 는 저장 객체에 넣지 않고 Map 키로만 둔다(트랜스크립트 모양 유지).
+          if (typeof ev.toolUseId === 'string') toolCallsById.set(ev.toolUseId, toolCall);
         }
-        else if (ev.type === 'tool_result' && assistantToolCalls.length > 0) assistantToolCalls[assistantToolCalls.length - 1].result = String(ev.result ?? '');
+        else if (ev.type === 'tool_result') {
+          // WD-1846: id 가 있으면 그 호출에, 없으면 마지막 호출에 붙인다. 모르는 id 면 아무 데도 붙이지 않는다.
+          const resultCall = typeof ev.toolUseId === 'string' ? toolCallsById.get(ev.toolUseId) : assistantToolCalls.at(-1);
+          if (resultCall) resultCall.result = String(ev.result ?? '');
+        }
         else if (ev.type === 'turn') commitAssistant();
         else if (ev.type === 'done') { sawTerminal = true; await saveTranscript(); }
         // WD-55: 이미지를 첨부한 요청의 오류는 이미지 미지원 모델/공급자 거부일 수 있다 — 원문만

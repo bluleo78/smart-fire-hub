@@ -57,7 +57,8 @@ vi.mock('./subagent-loader.js', async () => {
   };
 });
 
-import { executeCliAgent } from './agent-cli.js';
+import { executeCliAgent, readCliTranscript } from './agent-cli.js';
+import { HALT_AT } from './failure-streak.js';
 import { loadSubagents } from './subagent-loader.js';
 import { TIBERO_SQL_GUIDE } from './tibero-sql-guide.js';
 
@@ -2487,5 +2488,133 @@ describe('executeCliAgent — tool_use/tool_result id·isError 전달 (WD-767)',
       { type: 'tool_result', toolName: 'toolu_w', result: 'boom', isError: true, toolUseId: 'toolu_w' },
       { type: 'tool_result', toolName: 'toolu_q', result: '[{"n":1234}]', isError: false, toolUseId: 'toolu_q' },
     ]);
+  });
+});
+
+describe('executeCliAgent — tool_result 를 호출 id 로 짝짓기 (WD-1846)', () => {
+  useTempHome('firehub-cli-pairing');
+
+  const TOOL_A = 'mcp__firehub__execute_analytics_query';
+  const TOOL_B = 'mcp__firehub__list_datasets';
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const use = (id: string, name: string) => ({ type: 'tool_use', id, name, input: {} });
+  const assistant = (...content: unknown[]) => JSON.stringify({ type: 'assistant', message: { content } });
+  const result = (id: string | undefined, content: string, isError = false) =>
+    JSON.stringify({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] },
+    });
+  const done = JSON.stringify({ type: 'result', subtype: 'success', result: '' });
+
+  /** 스트림을 끝까지 돌린 뒤, 이벤트가 아니라 **저장된 트랜스크립트 파일**을 다시 읽어 돌려준다. */
+  async function run(sessionId: string, lines: string[]) {
+    const child = makeFakeChildWithLines(lines);
+    spawnMock.mockReturnValue(child);
+    const events: Array<{ type: string; message?: unknown }> = [];
+    for await (const ev of executeCliAgent({
+      message: 'test',
+      tenantId: 7,
+      userId: 1,
+      sessionId,
+      useSubscription: false,
+      apiKey: 'sk-test',
+    } as never)) {
+      events.push(ev as { type: string; message?: unknown });
+    }
+    const loaded = await readCliTranscript(7, sessionId);
+    const assistants = (loaded?.transcript.messages ?? []).filter((m) => m.role === 'assistant');
+    return { child, events, assistants };
+  }
+
+  it('함께 부른 도구의 결과가 순서가 바뀌어 와도 각자의 호출에 저장된다', async () => {
+    const { assistants } = await run('pair-order', [
+      assistant(use('a', TOOL_A), use('b', TOOL_B)),
+      result('b', 'B 결과'),
+      result('a', 'A 결과'),
+      done,
+    ]);
+
+    // toEqual 이라 id 같은 필드가 저장 항목에 더해져도 실패한다
+    expect(assistants[0].toolCalls).toEqual([
+      { name: TOOL_A, input: {}, result: 'A 결과' },
+      { name: TOOL_B, input: {}, result: 'B 결과' },
+    ]);
+  });
+
+  it('턴이 기록된 뒤 늦게 온 결과는 원래 호출에 붙는다', async () => {
+    const { assistants } = await run('pair-late', [
+      assistant(use('a', TOOL_A)),
+      JSON.stringify({ type: 'turn' }),
+      assistant(use('b', TOOL_B)),
+      result('a', 'A 결과'),
+      result('b', 'B 결과'),
+      done,
+    ]);
+
+    expect(assistants.map((m) => m.toolCalls)).toEqual([
+      [{ name: TOOL_A, input: {}, result: 'A 결과' }],
+      [{ name: TOOL_B, input: {}, result: 'B 결과' }],
+    ]);
+  });
+
+  it('모르는 id 의 결과는 다른 호출의 결과를 덮지 않는다', async () => {
+    const { assistants } = await run('pair-unknown', [
+      assistant(use('a', TOOL_A)),
+      result('a', 'A 결과'),
+      result('zzz', '남의 결과'),
+      done,
+    ]);
+
+    expect(assistants[0].toolCalls).toEqual([{ name: TOOL_A, input: {}, result: 'A 결과' }]);
+  });
+
+  it('id 없는 결과는 지금처럼 마지막 호출에 붙는다', async () => {
+    const { assistants } = await run('pair-noid', [
+      assistant(use('a', TOOL_A), use('b', TOOL_B)),
+      result(undefined, 'X'),
+      done,
+    ]);
+
+    const calls = assistants[0].toolCalls ?? [];
+    expect(calls[0].result).toBeUndefined();
+    expect(calls[1].result).toBe('X');
+  });
+
+  it('함께 부른 도구 중 실패한 도구 이름으로 연속 실패를 세고 중단한다', async () => {
+    const lines: string[] = [];
+    for (let i = 0; i < HALT_AT; i++) {
+      lines.push(
+        assistant(use(`a${i}`, TOOL_A), use(`b${i}`, TOOL_B)),
+        result(`a${i}`, 'column "x" does not exist', true),
+        result(`b${i}`, 'ok'),
+      );
+    }
+    lines.push(done);
+
+    const { child, events } = await run('pair-streak', lines);
+
+    const errors = events.filter((e) => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0].message)).toContain('반복 실패');
+    expect(String(errors[0].message)).toContain(TOOL_A);
+    expect(String(errors[0].message)).not.toContain(TOOL_B);
+    expect(child.kill).toHaveBeenCalled();
+  });
+
+  it('모르는 id 의 실패는 마지막 도구 이름으로 센다(폭주 차단 유지)', async () => {
+    const strays = Array.from({ length: HALT_AT }, (_, i) => result(`zzz${i}`, 'column "x" does not exist', true));
+    const { events } = await run('pair-unknown-streak', [assistant(use('a', TOOL_A), use('b', TOOL_B)), ...strays, done]);
+
+    const errors = events.filter((e) => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0].message)).toContain(TOOL_B);
   });
 });
