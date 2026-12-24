@@ -180,6 +180,22 @@ describe('TableProjectionRuns', () => {
     expect(vi.mocked(removeStale).mock.calls.map((c) => c[0])).toEqual([7]);
   });
 
+  it('앞 온톨로지를 찾다 취소되면 다음 앞 온톨로지를 조회하지 않고 정리 실패 로그도 남기지 않는다', async () => {
+    let runId = '';
+    vi.mocked(findStale).mockImplementation(async (id, _d, _w, _u, _b, onBatch) => {
+      if (id === 7) runs.cancel(TENANT, runId);
+      onBatch?.();
+      return NO_STALE;
+    });
+    ({ runId } = await runs.start(TENANT, { ...input, graphOntologyIds: [OID, 7, 8] }));
+    await next(runId, rows(0, ['a'], false));
+    await next(runId, { kind: 'ontology', ontology });
+    await confirm(runId).catch(() => {});
+    await settle();
+    expect(vi.mocked(findStale).mock.calls.map((c) => c[0])).toEqual([OID, 7]);
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('정리 실패'), expect.anything());
+  });
+
   it('0행 표는 적재하지 않고 모두 정리한다', async () => {
     vi.mocked(findStale).mockResolvedValue(STALE);
     const { runId } = await toCleanup([]);

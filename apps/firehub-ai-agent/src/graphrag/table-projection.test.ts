@@ -1,7 +1,7 @@
 // rowToGraph / projectTableDataset 단위 테스트(Neo4j·API mock).
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { rowToGraph, projectTableDataset } from './table-projection.js';
+import { rowToGraph, projectTableDataset, RunStoppedError } from './table-projection.js';
 import type { DatasetMapping, MappingSpec } from './table-projection.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 import { entityKey } from './resolver.js';
@@ -779,6 +779,48 @@ describe('projectTableDataset 앞 온톨로지 정리(WD-1880)', () => {
       .toEqual({ nodesDeleted: 2, nodesDetached: 4, nodesKept: 10, edgesDeleted: 6, edgesDetached: 8, failed: true });
     expect(deps.cleanup.removeStale).toHaveBeenCalledTimes(1);
     expect(other.removeStale).toHaveBeenCalledWith(OLD);
+  });
+
+  // 취소·임대 상실은 정리 실패가 아니다 — 남은 앞 온톨로지를 조회하지도, 실패 로그를 남기지도 않는다.
+  it.each([
+    ['조회', 'findStale'],
+    ['지우기', 'removeStale'],
+  ] as const)('앞 온톨로지 %s 도중 멈추면 다음 것을 조회하지 않고 로그 없이 failed 로 끝낸다', async (_name, step) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stopped = false;
+    const previous = previousOf(OLD);
+    previous[step].mockImplementation(async () => {
+      stopped = true;
+      throw new RunStoppedError('취소');
+    });
+    const next = previousOf(OLD);
+    const deps = depsWith([previous, next]);
+    const assertActive = () => { if (stopped) throw new RunStoppedError('취소'); };
+    const summary = await project({ ...deps, cleanup: { ...deps.cleanup, assertActive } });
+    expect(next.findStale).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, failed: true });
+  });
+
+  it('멈춘 뒤에 드러난 저장소 오류는 로그에 남긴다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stopped = false;
+    const previous = previousOf(OLD);
+    const down = new Error('neo4j down');
+    previous.findStale.mockImplementation(async () => { stopped = true; throw down; });
+    const deps = depsWith([previous]);
+    const assertActive = () => { if (stopped) throw new RunStoppedError('취소'); };
+    await project({ ...deps, cleanup: { ...deps.cleanup, assertActive } });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('앞 온톨로지 정리 실패'), down);
+  });
+
+  it('첫 앞 온톨로지 전에 이미 멈췄으면 하나도 조회하지 않는다', async () => {
+    const previous = previousOf(OLD);
+    const deps = depsWith([previous]);
+    const assertActive = () => { throw new RunStoppedError('취소'); };
+    const summary = await project({ ...deps, cleanup: { ...deps.cleanup, assertActive } });
+    expect(previous.findStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, failed: true });
   });
 
   it('후보가 없는 앞 온톨로지의 removeStale 은 부르지 않는다', async () => {

@@ -97,6 +97,7 @@ export function tableProjectionDeps(
         findStale(ontologyId, datasetId, written, unwritten, undefined, onBatch, propertyNames),
       removeStale: (stale) => removeFrom(ontologyId, stale),
       readMapping: io.readMapping,
+      assertActive: () => guard.assertActive(),
       // 이번에 쓴 것이 없으므로 이 데이터셋 출처 전부가 후보다. 속성은 비우지 않는다(다른 출처의 노드는 출처만 뺀다).
       previous: previousOntologyIds(graphOntologyIds, ontologyId).map((previousId) => ({
         findStale: () => findStale(

@@ -172,6 +172,13 @@ describe('tableProjectionDeps 진행 알림', () => {
     expect(order).toEqual(['확인', '7/7']);
   });
 
+  it('정리의 멈춤 확인은 실행의 취소 표시를 따른다', () => {
+    const { state, deps } = setup([OID, 7]);
+    expect(() => deps.cleanup.assertActive()).not.toThrow();
+    state.cancelled = true;
+    expect(() => deps.cleanup.assertActive()).toThrow('취소');
+  });
+
   it('앞 온톨로지를 주지 않으면 정리할 앞 것이 없다', () => {
     expect(setup().deps.cleanup.previous).toEqual([]);
   });
