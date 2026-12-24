@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { PageHeading } from '@/components/PageHeading';
 import { FormField } from '@/components/ui/form-field';
 import { applyFieldErrors, extractApiError, isWrongCurrentPasswordError } from '@/lib/api-error';
+import { isFocusDropped } from '@/lib/focus-lost';
 
 import { usersApi } from '../api/users';
 import { PendingSubmitButton } from '../components/PendingSubmitButton';
@@ -80,26 +81,47 @@ export default function ProfilePage() {
 
   // 이메일 칸에 입력(변경 이벤트)이 있었는지 — 값 비교로는 「로그인 계정으로 채워진 채 그대로」와 「같은 값을 일부러 다시 입력」을
   // 가를 수 없고, dirtyFields 도 기본값과 같은 값이면 false 라 같은 한계가 있다. 그래서 입력 이벤트로 가린다(WD-1665 리뷰 후속).
-  // 「어느 user 로 채운 폼에서」 손댔는지를 함께 기억해, user 가 바뀌어 폼을 다시 채우면(저장 뒤 다시 읽기·세션 갱신) 저절로 「손대지 않음」이 된다.
-  const [emailEditedFor, setEmailEditedFor] = useState<typeof user | null>(null);
-  const emailEdited = emailEditedFor !== null && emailEditedFor === user;
+  // 폼 전체를 채울 때만 「손대지 않음」으로 되돌린다 — user 가 바뀌어도 쓰던 이메일은 남으므로 손댄 것도 그대로다 (WD-1856)
+  const emailEditedRef = useRef(false);
+  // 폼을 마지막으로 맞춘 사용자와 저장된 값 — 다시 조회됐을 때 쓰던 칸을 가른다 (WD-1856)
+  const filledRef = useRef<{ userId: number | undefined; values: UpdateProfileFormData } | null>(null);
+  const fillProfile = useCallback((userId: number | undefined, values: UpdateProfileFormData) => {
+    emailEditedRef.current = false;
+    filledRef.current = { userId, values };
+    resetProfile(values);
+  }, [resetProfile]);
 
+  // 사용자 정보가 다시 조회되면(저장 뒤 다시 읽기·소유권 이전 뒤 세션 갱신) 쓰던 칸은 두고 나머지만 새 값으로 바꾼다 (WD-1856).
+  // 폼 전체를 건너뛰지 않는 이유: 손대지 않은 칸이 옛 값으로 남아, 저장할 때 밖에서 바뀐 값을 되돌린다.
+  // 처음 채울 때와 다른 사용자로 바뀌었을 때는 모두 채운다.
+  const { getValues: getProfileValues, setValue: setProfileValue } = profileForm;
   useEffect(() => {
-    if (user) {
-      resetProfile(toProfileFormValues(user.name, user.email, user.username));
+    if (!user) return;
+    const saved = toProfileFormValues(user.name, user.email, user.username);
+    const filled = filledRef.current;
+    if (filled?.userId !== user.id) {
+      fillProfile(user.id, saved);
+      return;
     }
-  }, [user, resetProfile]);
+    const nameEdited = getProfileValues('name') !== filled.values.name;
+    filledRef.current = { userId: user.id, values: saved };
+    // 쓰던 칸의 커서와 오류를 건드리지 않게, 미저장 판정의 기준만 옮긴 뒤 손대지 않은 칸만 바꾼다
+    resetProfile(saved, { keepValues: true, keepErrors: true });
+    if (!nameEdited) setProfileValue('name', saved.name);
+    if (!emailEditedRef.current) setProfileValue('email', saved.email);
+  }, [user, fillProfile, resetProfile, getProfileValues, setProfileValue]);
 
-  // 저장이 끝나면 폼을 저장된 값으로 다시 채워 그동안 친 글은 사라진다 — 그래서 저장하는 동안 잠근다.
-  // disabled 는 초점을 잃으므로 readOnly 를 쓴다 (WD-1856)
-  const savingProfile = profileForm.formState.isSubmitting;
+  // 저장이 끝나면 폼을 저장된 값으로 다시 채워 그동안 친 글은 사라진다 — 그래서 요청이 도는 동안 잠근다.
+  // disabled 는 초점을 잃으므로 readOnly 를 쓴다. formState.isSubmitting 은 쓰지 않는다 — 요청을 보내지 않는 입력 검사 동안에도
+  // 켜져 오류 칸이 잠긴 채 초점을 받고, 폼을 다시 채우면(form.reset) 요청이 남아 있어도 꺼진다 (WD-1856)
+  const [savingProfile, setSavingProfile] = useState(false);
 
-  const onProfileSubmit = async (data: UpdateProfileFormData) => {
+  const saveProfile = async (data: UpdateProfileFormData) => {
     // 서버에 실제로 보내는 값 — 빈 칸은 ''(빈 문자열)로 보낸다. 서버는 email 을 생략하면 저장된 이메일을 유지하고 ''
     // 일 때만 지우므로, 사용자가 비운 뜻을 전하려면 생략이 아니라 ''를 보내야 한다(WD-1665). 저장 뒤 폼도 이 값 기준으로 맞춘다.
     // 저장된 이메일이 없어 칸이 로그인 계정으로 채워진 채 손대지 않았으면 email 을 보내지 않는다(생략=유지) — 이름만 바꿨는데 로그인
     // 계정이 이메일로 저장되고 감사에 「이메일 변경」이 남지 않게(WD-1665). 사용자가 칸을 고쳤으면 같은 값이어도 보낸다(리뷰 후속).
-    const untouchedFallback = !user?.email && !emailEdited;
+    const untouchedFallback = !user?.email && !emailEditedRef.current;
     const sent = { name: data.name, email: untouchedFallback ? undefined : (data.email ?? '') };
     // 원래 이메일이 있던 사용자가 비워 저장했을 때만 「삭제했다」고 안내한다 — 원래 없던(칸은 로그인 계정으로 채워짐) 사용자는 지운 것이 없다(WD-1665).
     const clearedEmail = sent.email === '' && !!user?.email;
@@ -120,8 +142,11 @@ export default function ProfilePage() {
       return;
     }
 
+    // 보낸 값이 이제 저장된 값이다 — 먼저 맞춰 둬야 위 effect 가 쓰던 글로 보지 않고 다시 읽은 user 로 폼을 맞춘다 (WD-1856)
+    fillProfile(user?.id, toProfileFormValues(sent.name, sent.email || null, user?.username));
+
     // 저장은 끝났다 — 다시 읽기 실패를 저장 실패로 안내하지 않는다(WD-654). 안내는 하나만:
-    // 성공이면 토스트(폼은 바뀐 user 로 위 effect 가 맞춘다), 실패면 보낸 값으로 맞추고 새로고침 안내.
+    // 성공이면 토스트(폼은 바뀐 user 로 위 effect 가 맞춘다), 실패면 보낸 값 그대로 두고 새로고침 안내.
     try {
       await refreshUser();
       toast.success(`프로필이 업데이트되었습니다.${clearedNote}`);
@@ -130,23 +155,35 @@ export default function ProfilePage() {
       // 인증 상태의 user 도 저장한 값으로 맞춘다(WD-665) — 폼만 바꾸면 헤더·아바타가 새로고침 전까지 예전 이름을 보였다.
       // 빈 칸은 ''로 보냈고 서버는 이메일을 지웠으므로 null 로 둔다(WD-1665). user 가 바뀌면 위 effect 가 폼도 같은 규칙으로 맞춘다.
       applySavedProfile({ name: sent.name, email: sent.email || null });
-      resetProfile(toProfileFormValues(sent.name, sent.email || null, user?.username));
       toast.success(`저장은 완료되었습니다.${clearedNote} 최신 정보는 새로고침하면 반영됩니다.`);
     }
   };
 
-  // 변경에 성공하면 폼을 비워 그동안 친 글이 사라지므로 비밀번호 칸도 바꾸는 동안 잠근다 (WD-1856)
-  const changingPassword = passwordForm.formState.isSubmitting;
-  // 잠긴 칸에 초점을 주면 낭독기가 「읽기 전용」으로 읽으므로, 틀린 비밀번호 칸으로는 잠금이 풀린 뒤에 옮긴다 (WD-1856)
+  const onProfileSubmit = async (data: UpdateProfileFormData) => {
+    setSavingProfile(true);
+    try {
+      await saveProfile(data);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  // 변경에 성공하면 폼을 비워 그동안 친 글이 사라지므로 비밀번호 칸도 요청이 도는 동안 잠근다 (WD-1856)
+  const [changingPassword, setChangingPassword] = useState(false);
+  // 잠긴 칸에 초점을 주면 낭독기가 「읽기 전용」으로 읽으므로, 틀린 비밀번호 칸으로는 잠금이 풀린 뒤에 옮긴다.
+  // 그동안 다른 칸(이름 등)에 쓰고 있었으면 빼앗지 않는다 — 초점이 이 폼 안에 있거나 아무 데도 없을 때만 (WD-1856)
+  const passwordFormRef = useRef<HTMLFormElement>(null);
   const focusCurrentPasswordRef = useRef(false);
   const { setFocus: focusPasswordField } = passwordForm;
   useEffect(() => {
     if (changingPassword || !focusCurrentPasswordRef.current) return;
     focusCurrentPasswordRef.current = false;
-    focusPasswordField('currentPassword');
+    const active = document.activeElement;
+    if (isFocusDropped(active) || passwordFormRef.current?.contains(active)) focusPasswordField('currentPassword');
   }, [changingPassword, focusPasswordField]);
 
   const onPasswordSubmit = async (data: ChangePasswordFormData) => {
+    setChangingPassword(true);
     try {
       passwordForm.clearErrors();
       await usersApi.changePassword({
@@ -164,8 +201,10 @@ export default function ProfilePage() {
         message: koreanOr(extractApiError(error, ''), '비밀번호를 변경하지 못했습니다. 잠시 후 다시 시도하세요.'),
       });
       // 현재 비밀번호가 틀린 경우에만 그 칸으로 포커스를 옮긴다(WD-572). 그 밖의 오류와 프로필 저장 실패는 다시 누를 버튼에 둔다.
-      // 이때는 칸이 아직 잠겨 있어 아래 effect 가 풀린 뒤에 옮긴다 (WD-1856)
+      // 이때는 칸이 아직 잠겨 있어 위 effect 가 풀린 뒤에 옮긴다 (WD-1856)
       focusCurrentPasswordRef.current = isWrongCurrentPasswordError(error);
+    } finally {
+      setChangingPassword(false);
     }
   };
 
@@ -230,7 +269,7 @@ export default function ProfilePage() {
                 readOnly={savingProfile}
                 className="read-only:opacity-50"
                 {...profileForm.register('email', {
-                  onChange: () => setEmailEditedFor(user),
+                  onChange: () => { emailEditedRef.current = true; },
                 })}
               />
             </FormField>
@@ -251,7 +290,7 @@ export default function ProfilePage() {
           <CardTitle>비밀번호 변경</CardTitle>
         </CardHeader>
         <CardContent>
-          <form onSubmit={submitPassword} className="space-y-4">
+          <form ref={passwordFormRef} onSubmit={submitPassword} className="space-y-4">
             <FormField
               label="현재 비밀번호"
               htmlFor="current-password"

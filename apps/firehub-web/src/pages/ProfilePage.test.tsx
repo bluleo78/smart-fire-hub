@@ -1,7 +1,7 @@
 /**
  * 프로필 화면 시험(WD-1440) — e2e/pages/auth/profile.spec.ts(이슈 #18·#26·#27·#70·#521, WD-125·270·275·538·605·640·654·665) 에서 브라우저가 필요 없는 검증을 옮겼다.
  * 실제 AuthProvider 위에 올려 저장(PUT) → 사용자 다시 읽기(GET /users/me) → 폼·헤더 반영까지 본다.
- * E2E 에 남긴 것: 대표 프로필 저장 흐름(@wiring), Enter 제출 중·실패 뒤 포커스 2건(@input, WD-572).
+ * E2E 에 남긴 것: 대표 프로필 저장 흐름(@wiring), Enter 제출 중·실패 뒤 포커스 2건(@input, WD-572), 입력 검사 실패 때 잠기지 않은 칸으로의 포커스 1건(@input, WD-1856).
  */
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
@@ -9,6 +9,7 @@ import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { AuthProvider } from '@/hooks/AuthContext';
+import { useAuth } from '@/hooks/useAuth';
 import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
 import { findGuardDialog, unloadBlocked } from '@/test/screenAssertions';
 
@@ -50,6 +51,12 @@ function meHandler(user = ME, state: { saved: boolean; failAfterSave: boolean; g
   };
 }
 
+/** 화면 밖에서 사용자 정보를 다시 읽는 흐름(워크스페이스 소유권 이전 등)을 흉내 내는 버튼 (WD-1856) */
+function RefreshUserButton() {
+  const { refreshUser } = useAuth();
+  return <button type="button" onClick={() => void refreshUser()}>밖에서 다시 읽기</button>;
+}
+
 /** 프로필 화면을 실제 AuthProvider 위에 올리고 폼이 사용자 값으로 채워질 때까지 기다린다 */
 async function renderProfile(handlers: RequestHandler[] = [], user = ME) {
   localStorage.setItem('hasSession', 'true');
@@ -58,6 +65,7 @@ async function renderProfile(handlers: RequestHandler[] = [], user = ME) {
     <AuthProvider>
       {/* 이탈 확인 시험이 쓰는 앱 안 이동 링크와 도착 화면 (WD-1801) */}
       <Link to="/other">다른 화면으로</Link>
+      <RefreshUserButton />
       <Routes>
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/other" element={<p>다른 화면</p>} />
@@ -79,6 +87,11 @@ async function fillPasswords(view: Awaited<ReturnType<typeof renderProfile>>, cu
   await fill(view.user, document.getElementById('new-password') as HTMLElement, next);
   await fill(view.user, document.getElementById('confirm-password') as HTMLElement, confirm);
 }
+/** 현재 비밀번호가 틀렸다는 서버 응답 */
+const wrongPasswordResponse = () =>
+  HttpResponse.json({ status: 400, error: 'Bad Request', code: 'WRONG_CURRENT_PASSWORD', message: '현재 비밀번호가 올바르지 않습니다' }, { status: 400 });
+/** id 로 입력 칸 찾기 — 비밀번호 칸은 역할로 찾을 수 없다 */
+const input = (id: string) => document.getElementById(id) as HTMLInputElement;
 const changeButton = () => screen.getByRole('button', { name: '비밀번호 변경' });
 
 /** 저장(PUT)이 성공한 뒤부터 사용자 다시 읽기(GET)를 500 으로 만든다 */
@@ -550,9 +563,7 @@ describe('비밀번호 변경', () => {
   /** 회귀 테스트 (이슈 #27): 400 응답을 UI 에러로 보인다 */
   it('잘못된 현재 비밀번호 → 에러 메시지가 폼에 표시되고 폼은 비워지지 않는다 (이슈 #27)', async () => {
     const view = await renderProfile([
-      http.put(`${API}/users/me/password`, () =>
-        HttpResponse.json({ status: 400, error: 'Bad Request', code: 'WRONG_CURRENT_PASSWORD', message: '현재 비밀번호가 올바르지 않습니다' }, { status: 400 }),
-      ),
+      http.put(`${API}/users/me/password`, wrongPasswordResponse),
     ]);
     await fillPasswords(view, 'wrongpassword', 'NewPass456!');
     await view.user.click(changeButton());
@@ -643,8 +654,6 @@ describe('비밀번호 변경', () => {
 
 /** 저장 뒤 폼을 저장된 값으로 다시 채우므로, 요청이 도는 동안 친 글은 사라진다 — 그동안 그 폼의 칸을 잠근다 (WD-1856) */
 describe('요청이 도는 동안 입력 잠금 (WD-1856)', () => {
-  const input = (id: string) => document.getElementById(id) as HTMLInputElement;
-
   it('저장하는 동안 이름·이메일이 잠기고, 다시 읽기까지 끝나면 풀린다', async () => {
     const putGate = createGate();
     const getGate = createGate();
@@ -795,5 +804,166 @@ describe('요청이 도는 동안 입력 잠금 (WD-1856)', () => {
     expect(await findToast('비밀번호가 변경되었습니다.')).toBeInTheDocument();
     expect(input('profile-name')).toHaveValue('고치는 중');
     expect(unloadBlocked()).toBe(true);
+  });
+
+  /** 잠긴 칸에 초점이 가면 낭독기가 「읽기 전용」으로 읽는다 — 그 칸이 한 번이라도 잠겼는지 지켜본다 */
+  function watchLock(id: string) {
+    const locks: boolean[] = [];
+    const observer = new MutationObserver(() => locks.push(input(id).readOnly));
+    observer.observe(input(id), { attributes: true, attributeFilter: ['readonly'] });
+    return { locks, stop: () => observer.disconnect() };
+  }
+
+  it('입력 검사에 걸려 요청을 보내지 않으면 칸을 잠그지 않는다', async () => {
+    const view = await renderProfile();
+    await view.user.clear(input('profile-name'));
+    const name = watchLock('profile-name');
+    const password = watchLock('current-password');
+
+    await view.user.click(saveButton());
+    await waitFor(() => expect(input('profile-name')).toHaveAttribute('aria-invalid', 'true'));
+    await view.user.click(changeButton());
+    await waitFor(() => expect(input('current-password')).toHaveAttribute('aria-invalid', 'true'));
+
+    expect(name.locks).toEqual([]);
+    expect(password.locks).toEqual([]);
+    name.stop();
+    password.stop();
+  });
+
+  /** 현재 비밀번호가 틀렸다는 응답을 문이 열릴 때까지 붙잡는다 */
+  const wrongPassword = (gate: ReturnType<typeof createGate>) =>
+    http.put(`${API}/users/me/password`, async () => {
+      await gate.promise;
+      return wrongPasswordResponse();
+    });
+
+  it('비밀번호를 바꾸는 동안 이름 칸에 쓰고 있으면 현재 비밀번호가 틀려도 초점을 빼앗지 않는다', async () => {
+    const gate = createGate();
+    const view = await renderProfile([wrongPassword(gate)]);
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!');
+    await view.user.click(changeButton());
+    await waitFor(() => expect(input('current-password')).toHaveAttribute('readonly'));
+    await view.user.type(input('profile-name'), ' 고');
+
+    gate.release();
+    expect(await screen.findByText('현재 비밀번호가 올바르지 않습니다')).toBeInTheDocument();
+    await waitFor(() => expect(input('current-password')).not.toHaveAttribute('readonly'));
+    expect(input('profile-name')).toHaveFocus();
+    await view.user.keyboard('침');
+    expect(input('profile-name')).toHaveValue(`${ME.name} 고침`);
+  });
+
+  it('초점이 아무 데도 없으면 틀린 현재 비밀번호 칸으로 옮긴다', async () => {
+    const gate = createGate();
+    const view = await renderProfile([wrongPassword(gate)]);
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!');
+    await view.user.click(changeButton());
+    await waitFor(() => expect(input('current-password')).toHaveAttribute('readonly'));
+    (document.activeElement as HTMLElement).blur();
+    expect(document.body).toHaveFocus();
+
+    gate.release();
+    await waitFor(() => expect(input('current-password')).toHaveFocus());
+  });
+});
+
+/** 저장과 상관없이 사용자 정보가 다시 조회돼도(워크스페이스 소유권 이전 등) 쓰던 글과 잠금을 지킨다 (WD-1856 리뷰 후속) */
+describe('쓰는 동안 사용자 정보가 다시 조회됨 (WD-1856)', () => {
+  /** 처음 뒤의 조회부터 later 를 돌려준다 */
+  function laterUser(first: typeof ME, later: typeof ME) {
+    let count = 0;
+    return http.get(`${API}/users/me`, () => {
+      count += 1;
+      return HttpResponse.json(count === 1 ? first : later);
+    });
+  }
+  const refreshOutside = (view: Awaited<ReturnType<typeof renderProfile>>) =>
+    view.user.click(screen.getByRole('button', { name: '밖에서 다시 읽기' }));
+
+  it('쓰던 이름은 남고 이탈할 때 묻는다', async () => {
+    const view = await renderProfile([laterUser(ME, { ...ME, username: 'renamed@example.com' })]);
+    await fill(view.user, input('profile-name'), '쓰는 중');
+    await refreshOutside(view);
+    await waitFor(() => expect(input('profile-username')).toHaveValue('renamed@example.com'));
+    expect(input('profile-name')).toHaveValue('쓰는 중');
+    expect(unloadBlocked()).toBe(true);
+  });
+
+  it('쓰던 칸만 두고 손대지 않은 칸은 새 값으로 바꿔, 저장할 때 옛 값으로 되돌리지 않는다', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler, laterUser(ME, { ...ME, email: 'changed@example.com' })]);
+    await fill(view.user, input('profile-name'), '쓰는 중');
+    await refreshOutside(view);
+    await waitFor(() => expect(input('profile-email')).toHaveValue('changed@example.com'));
+    expect(input('profile-name')).toHaveValue('쓰는 중');
+
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(save.calls[0].body).toEqual({ name: '쓰는 중', email: 'changed@example.com' });
+  });
+
+  it('로그인 계정과 같은 이메일을 일부러 다시 입력했으면 다시 조회된 뒤에도 보낸다', async () => {
+    const noEmail = { ...ME, email: null };
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler, laterUser(noEmail, { ...noEmail, name: '밖에서 바뀐 이름' })], noEmail);
+    await fill(view.user, input('profile-email'), ME.username);
+    await refreshOutside(view);
+    await waitFor(() => expect(input('profile-name')).toHaveValue('밖에서 바뀐 이름'));
+
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(save.calls[0].body).toEqual({ name: '밖에서 바뀐 이름', email: ME.username });
+  });
+
+  it('고친 것이 없으면 새 사용자 정보로 맞춘다', async () => {
+    const view = await renderProfile([laterUser(ME, { ...ME, name: '밖에서 바뀐 이름' })]);
+    await refreshOutside(view);
+    await waitFor(() => expect(input('profile-name')).toHaveValue('밖에서 바뀐 이름'));
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('저장된 이메일이 없던 사용자가 쓰던 이메일도 저장된다', async () => {
+    const noEmail = { ...ME, email: null };
+    const put = captureRequests('put', '/users/me');
+    const view = await renderProfile([put.handler, laterUser(noEmail, { ...noEmail, username: 'renamed@example.com' })], noEmail);
+    await fill(view.user, input('profile-email'), 'typed@example.com');
+    await refreshOutside(view);
+    await waitFor(() => expect(input('profile-username')).toHaveValue('renamed@example.com'));
+
+    await view.user.click(saveButton());
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({ name: ME.name, email: 'typed@example.com' });
+  });
+
+  it('저장하는 동안이면 칸이 잠긴 채 쓴 글이 남고, 저장이 끝나면 저장된 값으로 맞춘다', async () => {
+    const gate = createGate();
+    let saved = false;
+    let count = 0;
+    const view = await renderProfile([
+      http.put(`${API}/users/me`, async () => {
+        await gate.promise;
+        saved = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(`${API}/users/me`, () => {
+        count += 1;
+        if (saved) return HttpResponse.json({ ...ME, name: '서버가 다듬은 이름' });
+        return HttpResponse.json(count === 1 ? ME : { ...ME, username: 'renamed@example.com' });
+      }),
+    ]);
+    await fill(view.user, input('profile-name'), '새 이름');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(input('profile-name')).toHaveAttribute('readonly'));
+    await refreshOutside(view);
+    await waitFor(() => expect(input('profile-username')).toHaveValue('renamed@example.com'));
+    expect(input('profile-name')).toHaveAttribute('readonly');
+    expect(input('profile-name')).toHaveValue('새 이름');
+
+    gate.release();
+    expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(input('profile-name')).toHaveValue('서버가 다듬은 이름'));
+    expect(input('profile-name')).not.toHaveAttribute('readonly');
+    expect(unloadBlocked()).toBe(false);
   });
 });
