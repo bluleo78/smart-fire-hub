@@ -9,6 +9,7 @@ import type { ReleaseCell, UpdateOptions } from '@/hooks/queries/useOntologyElem
 import { useCanvasBackground } from '@/hooks/useCanvasBackground';
 import { isCoveredByInert } from '@/hooks/useOverlayEscape';
 import { afterNextPaint } from '@/lib/after-next-paint';
+import { isEditableTarget } from '@/lib/editable-target';
 import type { TypePalette } from '@/lib/ontology-colors';
 import {
   ONTOLOGY_NAME_MAX_LENGTH,
@@ -44,6 +45,8 @@ interface Props {
   selected?: SchemaGraphSelection | null;
   onSelectEntity?: (id: number) => void;
   onSelectRelation?: (id: number) => void;
+  /** 캔버스에서 눌렀지만 선택 알림은 늦췄을 때 누른 즉시 부른다 — 그사이 온 만들기 응답이 이 선택을 덮지 않게 한다(WD-1869). */
+  onCanvasPick?: () => void;
   // 캔버스 드래그 관계 생성(S3 Task 2) — 이 컴포넌트는 read 모드에서도 쓰이는 유일한 캔버스라 API
   // 계층(mutations)에 직접 결합시키지 않는다. 대신 제스처 감지·CanvasInlineInput 렌더·로컬 검증
   // (validateRelationName/validateTripleUniqueness, 이미 가진 schema prop으로 충분)까지만 이
@@ -104,8 +107,10 @@ interface Props {
   // WD-1722: 지금 보여 주는 온톨로지 식별자 — 바뀌면 «처음 채우기»로 다시 센다(큰 온톨로지로 전환할 때도 점진 채우기를 쓰도록).
   // 같은 온톨로지의 편집·재조회로 요소만 바뀌는 경우는 이 값이 그대로라 깜박임 없는 한 작업 경로를 유지한다. 생략하면 전환을 구분하지 않는다.
   ontologyId?: number | null;
-  /** 목록 펼침·만들기 폼처럼 선택 말고 옆 패널을 바꾸는 상태의 이름 — 바뀌면 아직 알리지 않은 캔버스 선택을 버린다(WD-1869). */
-  panelIntent?: string;
+  /** 열려 있는 만들기 폼(없으면 null) — 새로 열리면 아직 알리지 않은 캔버스 선택을 버린다(WD-1869). */
+  createForm?: 'entity' | 'relation' | null;
+  /** 좁은 본문에서 목록을 펼쳤는가 — 펼치거나 접으면 아직 알리지 않은 캔버스 선택을 버린다(WD-1869). */
+  outlineExpanded?: boolean;
   // 읽기 모드에서 상세 패널이 열려 있는 타입 이름 — 타입 목록의 그 항목을 펼침으로 알린다. null 이면 모두 접힘(WD-1806).
   detailType?: string | null;
   // 상세 패널 요소의 id — 펼침 항목의 aria-controls 가 이 패널을 가리킨다(WD-1806).
@@ -299,6 +304,7 @@ export default function SchemaGraph({
   selected,
   onSelectEntity,
   onSelectRelation,
+  onCanvasPick,
   onConnect,
   onRenameEntity,
   conflictOpen = false,
@@ -318,7 +324,8 @@ export default function SchemaGraph({
   typeSearch = '',
   relationSearch = '',
   ontologyId,
-  panelIntent,
+  createForm = null,
+  outlineExpanded = false,
   detailType,
   detailPanelId,
 }: Props) {
@@ -517,6 +524,7 @@ export default function SchemaGraph({
   const editingRef = useRef(editing);
   const onSelectEntityRef = useRef(onSelectEntity);
   const onSelectRelationRef = useRef(onSelectRelation);
+  const onCanvasPickRef = useRef(onCanvasPick);
   const onConnectRef = useRef(onConnect);
   const onRenameEntityRef = useRef(onRenameEntity);
   const onCreateEntityAtRef = useRef(onCreateEntityAt);
@@ -532,6 +540,7 @@ export default function SchemaGraph({
     editingRef.current = editing;
     onSelectEntityRef.current = onSelectEntity;
     onSelectRelationRef.current = onSelectRelation;
+    onCanvasPickRef.current = onCanvasPick;
     onConnectRef.current = onConnect;
     onRenameEntityRef.current = onRenameEntity;
     onCreateEntityAtRef.current = onCreateEntityAt;
@@ -546,6 +555,7 @@ export default function SchemaGraph({
     editing,
     onSelectEntity,
     onSelectRelation,
+    onCanvasPick,
     onConnect,
     onRenameEntity,
     onCreateEntityAt,
@@ -597,30 +607,75 @@ export default function SchemaGraph({
     [],
   );
 
-  // 옆에 패널이 없을 때 캔버스에서 누른 타입 — 아직 선택을 알리지 않은 id 와 그 예약(WD-1869). 바로 알리면 패널이 붙어
-  // 배치가 바뀌어 두 번 누르기의 두 번째 누름이 타입을 비낀다.
-  const waitingSelectRef = useRef<number | null>(null);
+  // 옆에 패널이 없을 때 캔버스에서 누른 타입·관계 — 아직 선택을 알리지 않은 대상과 그 예약(WD-1869). 바로 알리면 패널이 붙어
+  // 배치가 바뀌어 두 번 누르기의 두 번째 누름이 대상을 비낀다. focused 는 누를 때 초점이 있던 곳이다 — 캔버스를 눌러도 그 초점은
+  // 그대로 남으므로, 그 뒤 다른 칸으로 옮겨 갔는지를 이것과 견준다. 인라인 입력을 거쳤으면 null 이다.
+  const waitingSelectRef = useRef<{ target: SchemaGraphSelection; focused: Element | null } | null>(null);
   const selectTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dropWaitingSelect = useCallback(() => {
     clearTimeout(selectTimerRef.current);
     waitingSelectRef.current = null;
   }, []);
+  // 늦춘 선택을 버리고, 알리지 못한 누름의 눌린 표시를 지운다(WD-1869). shown 은 대신 표시할 선택이다.
+  const discardWaitingSelect = useCallback(
+    (shown: SchemaGraphSelection | null | undefined) => {
+      if (waitingSelectRef.current == null) return;
+      dropWaitingSelect();
+      if (cyRef.current) applySelection(cyRef.current, shown);
+    },
+    [dropWaitingSelect],
+  );
+  /** 캔버스에 표시할 선택 — 아직 알리지 않은 누름이 있으면 그것이다. 앞 선택이 풀리거나 다시 그려도 눌린 표시를 지킨다(WD-1869). */
+  const shownSelection = useCallback(() => waitingSelectRef.current?.target ?? selectedRef.current, []);
+  /** 캔버스에서 고른 타입·관계를 페이지에 알린다. */
+  const notifySelect = useCallback(({ kind, id }: SchemaGraphSelection) => {
+    if (kind === 'entity') onSelectEntityRef.current?.(id);
+    else onSelectRelationRef.current?.(id);
+  }, []);
+  // 늦춘 선택을 지금 알리고 그 대상을 돌려준다(WD-1869). 수정 모드가 꺼졌거나, 캔버스가 다른 온톨로지의 옛 그래프거나, 대상이
+  // 지워졌으면 버리고 null 이다. 캔버스 요소는 스키마보다 늦게 바뀌므로 지워졌는지는 스키마로 본다.
+  const flushWaitingSelect = useCallback(() => {
+    const target = waitingSelectRef.current?.target;
+    if (!target) return null;
+    const { entities, relations } = schemaRef.current;
+    const exists = (target.kind === 'entity' ? entities : relations).some((item) => item.id === target.id);
+    if (!editingRef.current || staleCanvasRef.current || !exists) {
+      discardWaitingSelect(selectedRef.current);
+      return null;
+    }
+    dropWaitingSelect();
+    notifySelect(target);
+    return target;
+  }, [discardWaitingSelect, dropWaitingSelect, notifySelect]);
   // 두 번 누르기 간격 뒤에 알린다(WD-1869). 그때 인라인 입력이 열려 있거나 캔버스를 누르고 있으면 들고만 있고,
   // 입력이 닫히거나(hasInlineInput effect) 손을 뗄 때(releasePress) 다시 예약한다.
   const scheduleSelect = useCallback(() => {
     clearTimeout(selectTimerRef.current);
     if (waitingSelectRef.current == null) return;
     selectTimerRef.current = setTimeout(() => {
-      const id = waitingSelectRef.current;
-      const cy = cyRef.current;
-      if (id == null || !cy) return;
-      if (hasAnyPendingInput() || pressViewRef.current) return;
-      waitingSelectRef.current = null;
-      // 그사이 캔버스가 다른 온톨로지의 옛 그래프가 됐거나 타입이 사라졌으면 버린다.
-      if (!editingRef.current || staleCanvasRef.current || cy.nodes(`[entityId = ${id}]`).empty()) return;
-      onSelectEntityRef.current?.(id);
+      const waiting = waitingSelectRef.current;
+      if (!waiting || hasAnyPendingInput() || pressViewRef.current) return;
+      // 누른 뒤 다른 칸(목록 검색 등)으로 옮겨 치는 중이면 버린다 — 선택하면 목록이 접혀 치던 글자와 초점이 사라진다.
+      const active = document.activeElement;
+      if (active !== waiting.focused && isEditableTarget(active)) discardWaitingSelect(selectedRef.current);
+      else flushWaitingSelect();
     }, REVEAL_SELECTED_DELAY_MS);
-  }, [hasAnyPendingInput]);
+  }, [discardWaitingSelect, flushWaitingSelect, hasAnyPendingInput]);
+  // 수정 모드에서 캔버스의 타입·관계를 눌렀다. 옆에 패널이 붙어 있으면 눌러도 배치가 그대로라 바로 알린다. 없으면 두 번 누르기
+  // 간격만큼 늦추고, 그사이 다시 누르면 마지막 것만 남긴다(WD-1869). 눌린 표시(:selected)는 cytoscape 가 바로 그린다.
+  const pickOnCanvas = useCallback(
+    (cy: cytoscape.Core, target: SchemaGraphSelection) => {
+      dropWaitingSelect();
+      if (dockedPanelWidth(cy.container()) > 0) {
+        notifySelect(target);
+        return;
+      }
+      waitingSelectRef.current = { target, focused: document.activeElement };
+      onCanvasPickRef.current?.();
+      scheduleSelect();
+    },
+    [dropWaitingSelect, notifySelect, scheduleSelect],
+  );
 
   // 늦추거나 못 한 이동을 마저 한다(WD-1829). 그사이 사용자가 끌거나 확대했으면(또는 다른 맞춤이 돌았으면) 그 화면을 지킨다.
   // 아직 누르고 있으면 뗄 때, 이름 입력이 떠 있으면 닫힐 때 다시 본다 — 입력은 옮기기 전 자리에 떠 있어 움직이면 타입에서 떨어진다.
@@ -866,20 +921,22 @@ export default function SchemaGraph({
     // 그때는 CanvasInlineInput의 onBlur 핸들러(`!committingRef.current && !disabled`일 때만 onCancel)가
     // 취소를 발동시키지 않으므로 pendingRename이 살아 있고, 그 상태에서 다른 노드를 tap하면 이 가드가
     // 없으면 리네임 응답을 기다리는 도중에 선택이 갈아치워진다.
+    // 막은 누름의 눌린 표시를 되돌린다(WD-1869) — cytoscape 는 tap 을 알린 뒤 같은 이벤트 안에서 누른 것을 스스로 :selected 로
+    // 만들므로 그 뒤에 한다. 두면 고르지 않은 것이 골라진 것처럼 보인다.
+    const undoPressedMark = () =>
+      queueMicrotask(() => {
+        if (editingRef.current && !cy.destroyed()) applySelection(cy, shownSelection());
+      });
     cy.on('tap', 'node', (evt) => {
-      if (hasAnyPendingInput() || staleCanvasRef.current) return;
+      if (staleCanvasRef.current) return;
+      if (hasAnyPendingInput()) {
+        undoPressedMark();
+        return;
+      }
       if (editingRef.current) {
         const entityId = evt.target.data('entityId') as number | undefined;
         if (entityId == null) return;
-        // 옆에 패널이 붙어 있으면 눌러도 배치가 그대로라 바로 알린다. 없으면 두 번 누르기 간격만큼 늦추고,
-        // 그사이 다시 누르면 마지막 타입만 남긴다(WD-1869). 눌린 표시(:selected)는 cytoscape 가 바로 그린다.
-        if (dockedPanelWidth(cy.container()) > 0) {
-          dropWaitingSelect();
-          onSelectEntityRef.current?.(entityId);
-        } else {
-          waitingSelectRef.current = entityId;
-          scheduleSelect();
-        }
+        pickOnCanvas(cy, { kind: 'entity', id: entityId });
         return;
       }
       // 드릴다운 소비자(OntologyPage.drillDown)는 타입 "이름"을 기대한다 — id() 대신 data('label')을
@@ -887,12 +944,16 @@ export default function SchemaGraph({
       onTypeClickRef.current?.(evt.target.data('label') as string);
     });
     // 관계 엣지 tap — 편집 모드에서만 의미가 있다(read 모드는 엣지에 상호작용이 없었다).
+    // 인라인 입력이 저장 중일 때의 규칙은 위 노드 tap 과 같다 — 선택이 바뀌면 패널이 붙어 입력이 타입에서 떨어진다(WD-1869).
     cy.on('tap', 'edge', (evt) => {
       if (!editingRef.current || staleCanvasRef.current) return;
+      if (hasAnyPendingInput()) {
+        undoPressedMark();
+        return;
+      }
       const relationId = evt.target.data('relationId') as number | undefined;
       if (relationId == null) return;
-      dropWaitingSelect(); // 관계를 골랐으면 늦춘 타입 선택은 버린다(WD-1869)
-      onSelectRelationRef.current?.(relationId);
+      pickOnCanvas(cy, { kind: 'relation', id: relationId });
     });
 
     // 노드 더블클릭 → 리네임 인라인 입력(S3 Task 3). 이벤트 이름은 추측이 아니라 cytoscape 소스
@@ -1086,7 +1147,7 @@ export default function SchemaGraph({
       cyRef.current = null;
     };
     // 생성은 1회만 — 요소/스타일은 별도 effect에서 갱신한다. 의존하는 함수들은 모두 참조가 바뀌지 않는다.
-  }, [dropWaitingSelect, handleResized, hasAnyPendingInput, layoutForView, readUserView, refitToView, resumeSkipped, scheduleSelect, untouchedView]);
+  }, [handleResized, hasAnyPendingInput, layoutForView, pickOnCanvas, readUserView, refitToView, resumeSkipped, scheduleSelect, shownSelection, untouchedView]);
 
   // Delete 키 삭제(S3 Task 4) — 캔버스는 aria-hidden canvas라 포커스 대상이 아니므로(cytoscape
   // tap으로 노드/엣지를 "선택"할 뿐 실제 DOM 포커스는 옮기지 않는다) 키 리스너를 document에 건다.
@@ -1139,14 +1200,9 @@ export default function SchemaGraph({
       // 포커스가 있으면 무시한다.
       const appRoot = document.getElementById('root');
       if (active && active !== document.body && appRoot && !appRoot.contains(active)) return;
-      // 방금 누른 타입의 선택 알림을 늦추는 중이면 눌린 표시가 있는 그 타입이 대상이다 — 옛 선택을 지우지 않게 먼저 알린다(WD-1869).
-      let sel = selectedRef.current;
-      const waitingId = waitingSelectRef.current;
-      if (waitingId != null) {
-        dropWaitingSelect();
-        onSelectEntityRef.current?.(waitingId);
-        sel = { kind: 'entity', id: waitingId };
-      }
+      // 방금 누른 것의 선택 알림을 늦추는 중이면 눌린 표시가 있는 그것이 대상이다 — 옛 선택을 지우지 않게 먼저 알린다(WD-1869).
+      // 그것이 그사이 지워졌으면(앞 삭제에 딸린 관계 등) 지울 것이 없다.
+      const sel = waitingSelectRef.current ? flushWaitingSelect() : selectedRef.current;
       if (!sel) return;
       // Backspace의 브라우저 기본 동작(뒤로 가기 등)이 여기까지 도달한 경우에만 막는다 — 위 가드를
       // 하나라도 못 넘기면 이 preventDefault 자체가 실행되지 않으므로 인스펙터 입력의 정상적인
@@ -1162,7 +1218,7 @@ export default function SchemaGraph({
     // 스코프 함수지만 그 내부도 ref만 읽는다)뿐이라 exhaustive-deps가 별도 경고를 내지 않는다 —
     // 다른 컴포넌트 스코프의 state/prop을 직접 참조하는 코드를 이 핸들러에 추가하면 그 값은
     // mount 시점 클로저에 고정되어(stale) 이 근거가 더 이상 성립하지 않는다.
-  }, [dropWaitingSelect, hasAnyPendingInput]);
+  }, [flushWaitingSelect, hasAnyPendingInput]);
 
   // 최신 isTypeActive 를 ref 로 읽는다 — 요소 effect 가 필터 변화에 다시 돌지 않게 deps 에서 뺀다(WD-1281).
   const isTypeActiveRef = useRef(isTypeActive);
@@ -1278,7 +1334,7 @@ export default function SchemaGraph({
           applyFilter(cy, isTypeActiveRef.current);
           layoutForView(cy);
           fitToView(cy);
-          applySelection(cy, selectedRef.current);
+          applySelection(cy, shownSelection());
           filledOntologyRef.current = ontologyId;
         }),
       );
@@ -1320,7 +1376,7 @@ export default function SchemaGraph({
       if (missedLayouts.has(cy) && cy.width() > 0) layoutForView(cy);
       fitToView(cy);
       release();
-      applySelection(cy, selectedRef.current);
+      applySelection(cy, shownSelection());
       filledOntologyRef.current = ontologyId;
       schedule((c) => reveal(c, REVEAL_START));
     };
@@ -1365,7 +1421,7 @@ export default function SchemaGraph({
       cancelStep?.();
       release();
     };
-  }, [elements, applyFilter, deferCanvasWork, ontologyId, layoutForView, fitToView]);
+  }, [elements, applyFilter, deferCanvasWork, ontologyId, layoutForView, fitToView, shownSelection]);
 
   // 필터 변경 → 숨김 클래스만 바꾸고 재배치. 첫 렌더·요소 변경과 같은 렌더에서는 요소 effect 의 예약이
   // 최신 필터를 읽어 적용하므로(layoutPendingRef) 여기서는 아무것도 하지 않는다(레이아웃 중복 방지).
@@ -1425,25 +1481,27 @@ export default function SchemaGraph({
     return () => clearTimeout(timer);
   }, [editing, selected, hasInlineInput, resumeSkipped, untouchedView]);
 
-  // 늦춘 선택 알림(WD-1869)은 인라인 입력이 닫히면 다시 예약한다.
+  // 늦춘 선택 알림(WD-1869)은 인라인 입력이 닫히면 다시 예약한다. 입력이 초점을 가져갔으므로 지금 다른 칸에 초점이 있으면 옮겨 간 것이다.
   useEffect(() => {
-    if (!hasInlineInput) scheduleSelect();
+    if (hasInlineInput || !waitingSelectRef.current) return;
+    waitingSelectRef.current.focused = null;
+    scheduleSelect();
   }, [hasInlineInput, scheduleSelect]);
-  // 늦춘 선택을 버리고, 알리지 못한 누름의 눌린 표시를 지운다(WD-1869). shown 은 대신 표시할 선택이다.
-  const discardWaitingSelect = useCallback(
-    (shown: SchemaGraphSelection | null | undefined) => {
-      if (waitingSelectRef.current == null) return;
-      dropWaitingSelect();
-      if (cyRef.current) applySelection(cyRef.current, shown);
-    },
-    [dropWaitingSelect],
-  );
-  // 다른 길(목록·관계)로 선택이 바뀌거나, 수정 모드가 꺼지거나, 온톨로지가 바뀌거나, 언마운트되면 버린다(WD-1869).
-  // 아래 autounselectify 가 켜지기 전에 도는 cleanup 이라 눌린 표시가 지워지고, 새 선택은 아래 선택 동기화가 표시한다.
-  useEffect(() => () => discardWaitingSelect(null), [selected, editing, ontologyId, discardWaitingSelect]);
-  // 만들기 폼을 열거나 목록을 펼치면 버린다(WD-1869) — 선택이 그대로라 위에서 걸리지 않는데, 늦은 선택이 그 폼을 닫거나
-  // 목록을 도로 접는다. 선택이 그대로이므로 눌린 표시는 지금 선택으로 되돌린다.
-  useEffect(() => () => discardWaitingSelect(selectedRef.current), [panelIntent, discardWaitingSelect]);
+  // 수정 모드가 꺼지거나, 온톨로지가 바뀌거나, 언마운트되면 버린다(WD-1869).
+  // 아래 autounselectify 가 켜지기 전에 도는 cleanup 이라 눌린 표시가 지워진다.
+  useEffect(() => () => discardWaitingSelect(null), [editing, ontologyId, discardWaitingSelect]);
+  // 다른 길(목록)로 새로 고르면 버린다(WD-1869) — 새 선택은 아래 선택 동기화가 표시한다. 선택이 풀린 것(앞서 고른 것의 삭제 응답)은
+  // 사용자가 다른 것을 고른 게 아니므로 늦춘 선택을 남긴다.
+  useEffect(() => {
+    if (selected) dropWaitingSelect();
+  }, [selected, dropWaitingSelect]);
+  // 만들기 폼을 열거나 목록을 펼치고 접으면 버린다(WD-1869) — 선택이 그대로라 위에서 걸리지 않는데, 늦은 선택이 그 폼을 닫거나
+  // 목록을 도로 접는다. 선택이 그대로이므로 눌린 표시는 지금 선택으로 되돌린다. 폼이 닫힌 것은 사용자가 다른 일을 시작한 것이
+  // 아니므로 남긴다 — 이 누름이 응답을 기다리던 폼을 닫을 수 있다(onCanvasPick).
+  useEffect(() => {
+    if (createForm) discardWaitingSelect(selectedRef.current);
+  }, [createForm, discardWaitingSelect]);
+  useEffect(() => () => discardWaitingSelect(selectedRef.current), [outlineExpanded, discardWaitingSelect]);
 
   // read 모드에서는 cy의 tap-자체선택을 꺼 둔다(리뷰 MIN-3) — cytoscape는 autounselectify가 꺼져
   // 있으면(기본값) tap만으로도 스스로 :selected를 건다. 노드는 read 모드에서 드릴다운으로 TabsContent가
@@ -1499,8 +1557,8 @@ export default function SchemaGraph({
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy || layoutPendingRef.current) return;
-    applySelection(cy, selected);
-  }, [selected]);
+    applySelection(cy, shownSelection());
+  }, [selected, shownSelection]);
 
   // 캔버스 텍스트 대체 목록(#326) — 타입별 인접 관계 수를 라벨에 담아 드릴다운을 키보드로도 가능하게 한다.
   // WD-1701: 목록은 activeEntities 대신 searchedEntities(칩 ∩ 타입 검색)로 만든다 — 라벨·낭독(요약 aria-label)이

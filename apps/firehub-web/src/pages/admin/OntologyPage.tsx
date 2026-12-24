@@ -322,7 +322,8 @@ interface ModelInspectorContentProps {
   // 표식을 지운다. 표식은 성공한 onCreated 가 여는 대기 사이클에서만 쓰는 것이어야 한다 — 남아 있으면 다음
   // 선택의 대기 사이클이 그것을 복구 근거로 읽어, 초점을 받지 않는 곳(캔버스 노드·빈 곳)을 눌렀는데도
   // 초점을 인스펙터 첫 편집 칸으로 빼앗는다(WD-1355 가 막으려던 초점 도둑질 재발).
-  onCreateFailed?: () => void;
+  // 실패한 제출의 토큰을 함께 받아, 그 폼이 더는 응답을 기다리지 않음을 안다(WD-1869).
+  onCreateFailed?: (submitToken?: number) => void;
   onEntityDirtyChange: ReportDirty;
   onRelationDirtyChange: ReportDirty;
 }
@@ -1610,6 +1611,15 @@ export default function OntologyPage() {
     createMarkPendingRef.current = false;
     markOwnerTokenRef.current = null;
   }, []);
+  // 생성이 실패하면 복구 표식을 지우고 그 폼의 제출 토큰도 비운다(WD-1869) — 고쳐서 다시 내려고 남은 폼이라, 응답이 무시될 폼만
+  // 닫는 closeStaleCreateForm 이 캔버스를 누를 때 닫으면 적어 둔 값이 사라진다.
+  const handleCreateFailed = useCallback((submitToken?: number) => {
+    clearInspectorFocusMark();
+    if (submitToken == null) return;
+    for (const formToken of [entityFormSubmitTokenRef, relationFormSubmitTokenRef]) {
+      if (formToken.current === submitToken) formToken.current = null;
+    }
+  }, [clearInspectorFocusMark]);
   // 취소하면 폼이 사라지며 초점이 body 로 떨어진다(WD-1384) — 폼을 연 트리거로 바로 돌려준다.
   // 동기로 옮기는 까닭: 취소로 인스펙터가 갈아치워지는 대기 사이클의 소비 effect 가 표식이 남아 있으면
   // isFocusLost() 를 물어 초점을 인스펙터로 빼앗으므로, 트리거에 먼저 초점을 줘 빼앗기지 않게 한다.
@@ -2328,6 +2338,16 @@ export default function OntologyPage() {
                         selected={modelSelected}
                         onSelectEntity={(id) => selectModelElement({ kind: 'entity', id })}
                         onSelectRelation={(id) => selectModelElement({ kind: 'relation', id })}
+                        // 선택 알림을 늦추는 사이 온 생성 응답이 방금 누른 것을 덮지 않게 누른 즉시 무효로 한다(WD-1420·WD-1869).
+                        // 늦춘 선택은 버려질 수도 있어, 응답이 무시될 폼은 여기서 닫는다 — 남으면 같은 이름을 다시 제출하게 된다.
+                        onCanvasPick={() => {
+                          invalidateCreations();
+                          closeStaleCreateForm('entity');
+                          closeStaleCreateForm('relation');
+                        }}
+                        // 늦춘 캔버스 선택이 방금 연 만들기 폼이나 목록을 닫지 않게 알린다(WD-1869)
+                        createForm={creatingEntity ? 'entity' : creatingRelation ? 'relation' : null}
+                        outlineExpanded={outlineExpanded}
                         // 캔버스 핸들 드래그 관계 생성(S3 Task 2) — SchemaGraph는 read 모드에도 쓰이는
                         // 유일한 캔버스라 API 계층에 직접 묶지 않는다(팀 확인, task-2-brief 설계 노트
                         // 논의). 제스처 감지·인라인 입력·로컬 검증은 SchemaGraph가 맡고, 실제 저장은
@@ -2410,8 +2430,6 @@ export default function OntologyPage() {
                         // 관계=즉시) 그 확인 다이얼로그도 API 계층 안에 있어 SchemaGraph는 요청만
                         // 올려보낸다. 실제 처리는 위 requestDeleteEntity/requestDeleteRelation(이
                         // 함수 스코프)이 맡는다.
-                        // 늦춘 캔버스 선택이 방금 연 만들기 폼이나 목록을 닫지 않게 알린다(WD-1869)
-                        panelIntent={`${creatingEntity}:${creatingRelation}:${outlineExpanded}`}
                         onRequestDeleteEntity={requestDeleteEntity}
                         onRequestDeleteRelation={requestDeleteRelation}
                         palette={typePalette}
@@ -2530,7 +2548,7 @@ export default function OntologyPage() {
                     onCancelRelation={cancelCreatingRelation}
                     onCancelEntity={cancelCreatingEntity}
                     onCreateRequestStart={rememberInspectorFocus}
-                    onCreateFailed={clearInspectorFocusMark}
+                    onCreateFailed={handleCreateFailed}
                     onEntityDirtyChange={makeModelDirtyReporter('entity')}
                     onRelationDirtyChange={makeModelDirtyReporter('relation')}
                   />

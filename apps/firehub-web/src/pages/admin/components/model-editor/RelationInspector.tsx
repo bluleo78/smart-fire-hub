@@ -46,7 +46,7 @@ interface Props {
   onCreateRequestStart?: () => void;
   // 생성 요청이 실패해 끝나지 않았을 때 호출(WD-1384 리뷰 지적 1) — 기억한 복구 표식은 성공한 onCreated 가
   // 여는 대기 사이클에서만 쓰이는 것이므로 실패하면 부모가 지운다(EntityInspector 와 같은 규칙).
-  onCreateFailed?: () => void;
+  onCreateFailed?: (submitToken?: number) => void;
   // 삭제 성공 시 호출 — 부모가 선택 상태를 비워 더 이상 존재하지 않는 관계를 계속 지목하지 않게 한다.
   onDeleted?: () => void;
   // 삭제 성공 시 포커스 복귀 폴백 대상(I-1, S2 최종 리뷰) — 닫히는 대화상자의 트리거가 onDeleted 로
@@ -147,7 +147,7 @@ function CreateRelationForm({
   onSubmitStart?: () => number;
   onCancel?: () => void;
   onCreateRequestStart?: () => void;
-  onCreateFailed?: () => void;
+  onCreateFailed?: (submitToken?: number) => void;
 }) {
   const entities = schema.entities.filter((e): e is typeof e & { id: number } => e.id != null);
   // 기본값을 entities[0]으로 미리 채우지 않는다(리뷰 M-2) — 그러면 주어=목적어=첫 타입인 자기 루프가
@@ -238,7 +238,7 @@ function CreateRelationForm({
       } else {
         // 실패 응답(400 등) — 뮤테이션 공통 실행기가 오류를 삼켜 여기까지 undefined 로 온다. 생성이 끝나지
         // 않았으니 제출 순간 남긴 복구 표식을 함께 지운다(WD-1384 리뷰 지적 1, EntityInspector 와 동일).
-        onCreateFailed?.();
+        onCreateFailed?.(submitToken);
       }
     } finally {
       setSubmitting(false);

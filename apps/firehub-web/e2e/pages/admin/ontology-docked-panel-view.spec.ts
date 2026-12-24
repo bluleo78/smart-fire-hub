@@ -2,11 +2,12 @@ import type { Page } from '@playwright/test';
 
 import type { OntologySchema } from '../../../src/types/ontology';
 import { createOntologySummaries } from '../../factories/mapping.factory';
-import { createOntologySchema } from '../../factories/ontology.factory';
+import { createEntityTypeDeletion, createEntityTypeMutation, createOntologySchema } from '../../factories/ontology.factory';
 import { setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit';
+import { holdRequests } from '../../fixtures/hold-api';
 import { evalCy, waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
@@ -758,6 +759,41 @@ test.describe('지식 모델 — 좁은 본문의 수정 모드 (WD-1869)', { ta
     expect(body).toBeLessThan(856);
   }
 
+  /** 캔버스 빈 자리를 누르고 있는다 — 그동안 늦춘 선택은 알리지 않으므로 「늦추는 사이 응답이 옴」을 시간에 기대지 않고 만든다. */
+  async function pressEmptyCanvas(page: Page) {
+    const canvas = (await page.getByTestId('schema-graph').boundingBox())!;
+    await page.mouse.move(canvas.x + 5, canvas.y + 5);
+    await page.mouse.down();
+  }
+
+  /** 목록을 펼쳐 만들기 폼을 열고 Sensor 타입을 제출한다. */
+  async function submitSensor(page: Page) {
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await page.getByRole('button', { name: '타입 추가' }).first().click();
+    await page.locator('#new-entity-type-name').fill('Sensor');
+    await page.keyboard.press('Enter');
+  }
+
+  /** 타입 이름 입력을 열어 두고 목록 검색칸으로 옮긴 뒤 목록을 접는다 — 늦춘 선택이 버려진다. */
+  async function leaveRenameForSearch(page: Page, type: string) {
+    const at = await nodeCenter(page, type);
+    await page.mouse.dblclick(at.x, at.y);
+    await expect(page.getByTestId('canvas-rename-input')).toBeVisible();
+    await page.getByRole('textbox', { name: '타입 검색' }).click();
+    await page.waitForTimeout(600);
+    await page.getByRole('button', { name: '목록 접기' }).click();
+    await expect(page.getByRole('button', { name: '목록 펼치기' })).toBeVisible();
+  }
+
+  /** 가장 오른쪽 타입에 이어진 관계 선의 가운데(화면 좌표)와 그 관계 id */
+  const rightmostEdge = (page: Page) =>
+    evalCy<{ id: number; x: number; y: number }>(page, (cy) => {
+      const edge = cy.nodes('[label = "Regulation"]').connectedEdges().first();
+      const rect = cy.container().getBoundingClientRect();
+      const mid = edge.renderedMidpoint();
+      return { id: edge.data('relationId'), x: rect.left + mid.x, y: rect.top + mid.y };
+    });
+
   test('확대해 둔 화면은 펼친 목록에서 타입을 골라도 배율을 지킨다', async ({ authenticatedPage: page }) => {
     await openNarrowEditing(page);
     await page.getByRole('button', { name: '목록 펼치기' }).click();
@@ -806,7 +842,8 @@ test.describe('지식 모델 — 좁은 본문의 수정 모드 (WD-1869)', { ta
       await openNarrowEditing(page);
       const at = await nodeCenter(page, type);
       await page.mouse.click(at.x, at.y);
-      await page.waitForTimeout(200);
+      // cytoscape 는 250ms 안의 두 번째 누름만 두 번 누르기로 본다 — 부하로 늦어져도 그 안에 들게 여유를 둔다.
+      await page.waitForTimeout(120);
       await page.mouse.click(at.x, at.y);
 
       const input = page.getByTestId('canvas-rename-input');
@@ -897,9 +934,7 @@ test.describe('지식 모델 — 좁은 본문의 수정 모드 (WD-1869)', { ta
   test('알릴 때 캔버스를 누르고 있으면 손을 뗀 뒤에 선택한다', async ({ authenticatedPage: page }) => {
     await openNarrowEditing(page);
     // 누름은 직접 내고, 마우스로는 빈 자리를 누르고 있는다 — 마우스로 두 번 누르면 두 번 누르기가 된다.
-    const canvas = (await page.getByTestId('schema-graph').boundingBox())!;
-    await page.mouse.move(canvas.x + 5, canvas.y + 5);
-    await page.mouse.down();
+    await pressEmptyCanvas(page);
     await tapType(page, LEFTMOST);
     await page.waitForTimeout(600);
     await expect(page.getByTestId('model-inspector')).toBeHidden();
@@ -966,5 +1001,140 @@ test.describe('지식 모델 — 좁은 본문의 수정 모드 (WD-1869)', { ta
     await page.waitForTimeout(600);
     await expect(inspectorName(page, RIGHTMOST)).toHaveValue(RIGHTMOST);
     expect(await evalCy<string>(page, (cy) => cy.$(':selected').data('label'))).toBe(RIGHTMOST);
+  });
+
+  test('이름 입력을 두고 목록 검색칸에서 치면 목록이 접히지 않고 친 글자가 남는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+    const at = await nodeCenter(page, LEFTMOST);
+    await page.mouse.dblclick(at.x, at.y);
+    await expect(page.getByTestId('canvas-rename-input')).toBeVisible();
+
+    const search = page.getByRole('textbox', { name: '타입 검색' });
+    await search.click();
+    await page.keyboard.type('Bui');
+    await page.waitForTimeout(600);
+    await expect(search).toHaveValue('Bui');
+    await expect(search).toBeFocused();
+    await expect(inspectorName(page, LEFTMOST)).toHaveCount(0);
+  });
+
+  test('늦추는 사이 앞서 고른 타입의 삭제 응답이 와도 방금 누른 타입을 고른다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    const path = `/api/v1/ontology/1/entity-types/${idOf(RIGHTMOST)}`;
+    await mockApi(page, 'DELETE', path, createEntityTypeDeletion());
+    const held = await holdRequests(page, path, 'DELETE');
+    await tapType(page, RIGHTMOST);
+    await expect(inspectorName(page, RIGHTMOST)).toBeVisible();
+    await page.keyboard.press('Delete');
+    await page.getByTestId('entity-delete-confirm').click();
+    await expect.poll(() => held.count()).toBe(1);
+    // 목록을 펼치면 고른 것이 있어도 편집 패널이 숨어 다음 누름이 늦춰진다
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+
+    await pressEmptyCanvas(page);
+    await tapType(page, LEFTMOST);
+    held.release();
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '5');
+    await page.mouse.up();
+    await expect(inspectorName(page, LEFTMOST)).toHaveValue(LEFTMOST);
+  });
+
+  test('늦추는 사이 온 만들기 응답이 방금 누른 타입을 덮지 않는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    const path = '/api/v1/ontology/1/entity-types';
+    const created = { id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] } as const;
+    await mockApi(page, 'POST', path, createEntityTypeMutation({ ...created, properties: [] }));
+    const held = await holdRequests(page, path, 'POST');
+    await submitSensor(page);
+    await expect.poll(() => held.count()).toBe(1);
+    await page.getByRole('button', { name: '편집 패널 닫기' }).click();
+    await settle(page);
+
+    await pressEmptyCanvas(page);
+    await tapType(page, LEFTMOST);
+    held.release();
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '7');
+    await page.mouse.up();
+    await expect(inspectorName(page, LEFTMOST)).toHaveValue(LEFTMOST);
+    await expect(page.locator('#entity-type-7')).toHaveCount(0);
+  });
+
+  test('만들기 응답을 기다리다 누른 타입의 선택이 버려져도 제출한 폼이 남지 않는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    const held = await holdRequests(page, '/api/v1/ontology/1/entity-types', 'POST');
+    await submitSensor(page);
+    await expect.poll(() => held.count()).toBe(1);
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+
+    await leaveRenameForSearch(page, LEFTMOST);
+    await expect(page.getByTestId('entity-inspector-create')).toHaveCount(0);
+  });
+
+  test('만들기에 실패해 고치려고 남은 폼은 캔버스를 눌러도 적은 값과 함께 남는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    await mockApi(page, 'POST', '/api/v1/ontology/1/entity-types', { status: 400, message: '만들 수 없습니다' }, { status: 400 });
+    await submitSensor(page);
+    await expect(page.getByText('만들 수 없습니다').first()).toBeVisible();
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+
+    await leaveRenameForSearch(page, LEFTMOST);
+    await expect(page.locator('#new-entity-type-name')).toHaveValue('Sensor');
+  });
+
+  test('타입을 누르고 곧바로 목록 검색칸으로 옮겨 치면 목록이 접히지 않는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await settle(page);
+    // 누름과 초점 이동을 한 번에 낸다 — 나눠 하면 느린 때 그사이 선택이 알려진다
+    await evalCy(page, (cy) => {
+      cy.nodes('[label = "Building"]').emit('tap');
+      (document.querySelector('[aria-label="타입 검색"]') as HTMLElement).focus();
+    });
+    await page.keyboard.type('Bui');
+    await page.waitForTimeout(600);
+    await expect(page.getByRole('textbox', { name: '타입 검색' })).toHaveValue('Bui');
+    await expect(inspectorName(page, LEFTMOST)).toHaveCount(0);
+  });
+
+  test('관계 선을 두 번 눌러도 두 번째 누름이 그 관계에 떨어진다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    // 편집 패널이 바로 붙으면 이 관계 선에서는 두 번째 누름이 패널이나 빈 곳에 떨어진다. 빈 곳에 떨어져 「타입 추가」 입력이
+    // 뜨는지는 다시 맞추는 때에 달려 있어, 누름이 닿은 대상을 적어 본다.
+    const edge = await rightmostEdge(page);
+    await evalCy(page, (cy, win) => {
+      win.__taps = [];
+      cy.on('tap', (evt: { target: { data?(key: string): unknown } }) => win.__taps.push(evt.target.data?.('relationId') ?? null));
+    });
+    await page.mouse.click(edge.x, edge.y);
+    await page.waitForTimeout(120);
+    await page.mouse.click(edge.x, edge.y);
+    await expect(page.getByTestId('relation-inspector')).toBeVisible();
+    expect(await evalCy<unknown[]>(page, (_cy, win) => win.__taps)).toEqual([edge.id, edge.id]);
+    await expect(page.getByTestId('canvas-create-input')).toHaveCount(0);
+    expect(await evalCy<number>(page, (cy) => cy.$(':selected').data('relationId'))).toBe(edge.id);
+  });
+
+  test('이름을 저장하는 중에 관계 선을 눌러도 입력이 그 타입에 남는다', async ({ authenticatedPage: page }) => {
+    await openNarrowEditing(page);
+    const held = await holdRequests(page, `/api/v1/ontology/1/entity-types/${idOf(LEFTMOST)}`, 'PATCH');
+    const at = await nodeCenter(page, LEFTMOST);
+    await page.mouse.dblclick(at.x, at.y);
+    const input = page.getByTestId('canvas-rename-input');
+    await input.fill('Tower');
+    await input.press('Enter');
+    await expect.poll(() => held.count()).toBe(1);
+
+    const edge = await rightmostEdge(page);
+    await page.mouse.click(edge.x, edge.y);
+    await page.waitForTimeout(600);
+    await expect(input).toBeVisible();
+    await expect(page.getByTestId('relation-inspector')).toHaveCount(0);
+    // 고르지 않은 관계가 골라진 것처럼 보이지 않는다
+    expect(await evalCy<string>(page, (cy) => cy.$(':selected').data('label'))).toBe(LEFTMOST);
   });
 });
