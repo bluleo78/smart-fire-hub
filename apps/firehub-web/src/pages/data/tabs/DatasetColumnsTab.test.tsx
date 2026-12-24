@@ -1052,6 +1052,22 @@ describe('필드 탭 — 필드 수정', () => {
     expect(update.calls[0].body).not.toHaveProperty('description');
   });
 
+  // 이 창에는 기본 키 칸이 없다 — 화면이 아는 값을 보내면 그사이 바뀐 기본 키를 옛 값으로 되돌린다
+  it.each([[true], [false]])('수정 요청에 기본 키를 넣지 않는다 — 화면이 아는 값 %s (WD-1923)', async (isPrimaryKey) => {
+    const dataset = createDatasetDetail({
+      id: 5,
+      columns: [createColumn({ id: 2, columnName: 'name', dataType: 'TEXT', isNullable: false, isPrimaryKey })],
+    });
+    const update = captureRequests('put', '/datasets/5/columns/2');
+    const { user, dialog } = await openEditDialog(dataset, 'name', [update.handler]);
+
+    await user.type(within(dialog).getByRole('textbox', { name: '설명' }), '새 설명');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(update.calls).toHaveLength(1));
+    expect(update.calls[0].body).not.toHaveProperty('isPrimaryKey');
+  });
+
   // WD-186: 매핑 속성 자료형과 맞지 않는 타입 변경도 서버가 409 로 막는다 — 편집 창에서 그 문구가 그대로 보여야 한다.
   it('매핑 속성과 맞지 않는 필드 수정 — 서버 409 문구가 그대로 보이고 편집 창은 닫히지 않는다 (WD-186)', async () => {
     const message =

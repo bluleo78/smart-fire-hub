@@ -102,9 +102,13 @@ export function ColumnDialog({
   const maxLengthLocked = mode === 'edit' && hasData;
   const typeLocked = mode === 'edit' && (hasData || isCurrentColumnGeometry);
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const validate = zodResolver(schema) as any;
   const form = useForm<AddColumnFormData>({
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    resolver: zodResolver(schema) as any,
+    // 길이 칸은 VARCHAR 일 때만 보인다 — 숨은 칸에 남은 NaN·범위 밖 값이 검증에 걸리면 안내 없이 제출이 막히므로
+    // 검증·전송에서는 없는 값으로 본다. 폼 값은 그대로 둬 VARCHAR 로 돌아오면 친 길이가 남는다 (WD-1923)
+    resolver: (values, context, options) =>
+      validate(values.dataType === 'VARCHAR' ? values : { ...values, maxLength: undefined }, context, options),
     defaultValues: DEFAULT_VALUES,
   });
 
@@ -205,6 +209,7 @@ export function ColumnDialog({
         // 설명 칸과 같은 훅으로 저장한다 — 재조회 전에 설명 칸을 열어도 고친 설명이 들어 있게 (WD-1803)
         // 서버는 없는 값을 「안 바꿈」, 빈 문자열을 「비우기」로 받는다 — 값이 있던 칸을 비웠으면 빈 문자열을 보내고,
         // 원래 비어 있던 칸은 넣지 않는다 (WD-1870)
+        // 기본 키는 이 창에 칸이 없다 — 넣으면 「기본 키 일괄 설정」이나 다른 사람이 바꾼 값을 옛 값으로 되돌린다 (WD-1923)
         await updateColumn.mutateAsync({
           datasetId,
           columnId: column.id,
@@ -215,7 +220,6 @@ export function ColumnDialog({
             maxLength: data.maxLength ?? undefined,
             isNullable: data.isNullable,
             isIndexed: data.isIndexed,
-            isPrimaryKey: data.isPrimaryKey,
             description: data.description || (column.description ? '' : undefined),
           },
         });

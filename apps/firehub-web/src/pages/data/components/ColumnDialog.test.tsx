@@ -11,8 +11,9 @@ import { describe, expect, it } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
 
-import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
+import { createColumn, createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
 import type { DataStoreCapabilities } from '../../../types/dataset';
+import { chooseOption } from '../../admin/adminShared.test-helpers';
 import { API, captureRequests, expectNoRequest, expectQueriesSettled, MYSQL_CAPS, PG_CAPS, TIBERO_CAPS } from '../dataTest.test-helpers';
 import { ColumnDialog } from './ColumnDialog';
 
@@ -102,5 +103,64 @@ describe('필드 추가 — GEOMETRY 타입 옵션은 저장소 기능 응답을
   it('postgres: 지오메트리 옵션이 있다(대조)', async () => {
     await openTypeOptions(PG_CAPS);
     expect(await screen.findByRole('option', { name: '지오메트리(좌표)' })).toBeInTheDocument();
+  });
+});
+
+/** (WD-1923) 길이 칸은 VARCHAR 일 때만 보인다 — 숨은 칸에 남은 값이 검증에 걸리면 버튼을 눌러도 요청도 안내도 없다 */
+describe('길이 칸이 사라진 타입에서는 길이를 보지 않는다 (WD-1923)', () => {
+  it.each([
+    ['비운', ''],
+    ['범위 밖(99999)', '99999'],
+  ])('추가: 길이를 %s 채 TEXT 로 바꾸면 길이 없이 추가한다', async (_label, length) => {
+    const { user, dialog, add, input } = await openAndFill(PG_CAPS, '100');
+    await user.clear(input);
+    if (length) await user.type(input, length);
+    await chooseOption(user, within(dialog).getByRole('combobox'), '텍스트');
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    await waitFor(() => expect(add.calls).toHaveLength(1));
+    expect(add.calls[0].body).toMatchObject({ columnName: 'memo', dataType: 'TEXT' });
+    expect(add.calls[0].body).not.toHaveProperty('maxLength');
+  });
+
+  it('추가: TEXT 를 거쳐 VARCHAR 로 돌아오면 친 길이가 남아 있다', async () => {
+    const { user, dialog } = await openAndFill(PG_CAPS, '100');
+    await chooseOption(user, within(dialog).getByRole('combobox'), '텍스트');
+    await chooseOption(user, within(dialog).getByRole('combobox'), '문자열(크기지정)');
+
+    expect(within(dialog).getByRole('spinbutton', { name: '최대 길이' })).toHaveValue(100);
+  });
+
+  it('추가: VARCHAR 인 채 길이를 비우면 길이 칸 아래에 안내하고 보내지 않는다', async () => {
+    const { user, dialog, add, input } = await openAndFill(PG_CAPS, '100');
+    await user.clear(input);
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    // 안내 문구는 고정하지 않는다 — 길이 칸 바로 아래에 있는지만 본다
+    await waitFor(() => expect(input.parentElement?.querySelector('p.text-destructive')).toBeInTheDocument());
+    await expectNoRequest(add.calls);
+  });
+
+  it('수정: VARCHAR 길이를 비우고 TEXT 로 바꾸면 길이 없이 수정한다', async () => {
+    const column = createColumn({ columnName: 'memo', dataType: 'VARCHAR', maxLength: 100, isPrimaryKey: false });
+    const update = captureRequests('put', `/datasets/1/columns/${column.id}`, () => HttpResponse.json(column));
+    const { user } = renderScreen(
+      <ColumnDialog mode="edit" datasetId={1} column={column} open onOpenChange={() => {}} />,
+      {
+        handlers: [
+          update.handler,
+          http.get(`${API}/data-store/capabilities`, () => HttpResponse.json(PG_CAPS)),
+          http.get(`${API}/datasets/1`, () => HttpResponse.json(createDatasetDetail({ id: 1 }))),
+        ],
+      },
+    );
+    const dialog = await screen.findByRole('dialog');
+    await user.clear(within(dialog).getByRole('spinbutton', { name: '최대 길이' }));
+    await chooseOption(user, within(dialog).getByRole('combobox'), '텍스트');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(update.calls).toHaveLength(1));
+    expect(update.calls[0].body).toMatchObject({ dataType: 'TEXT' });
+    expect(update.calls[0].body).not.toHaveProperty('maxLength');
   });
 });
