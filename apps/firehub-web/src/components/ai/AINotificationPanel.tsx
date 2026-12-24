@@ -1,10 +1,13 @@
 import { Bell, Bot, CheckCheck, ChevronLeft, ExternalLink, MessageCircle, X } from 'lucide-react';
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import ReportModal from '@/components/ai/ReportModal';
 import { RestrictedNotice } from '@/components/ui/restricted-notice';
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
+import { useSubmitGuard } from '@/hooks/useSubmitGuard';
+import { ARIA_DISABLED_CLASS } from '@/lib/ariaDisabled';
 
 import type { ProactiveMessage } from '../../api/proactive';
 import {
@@ -348,8 +351,13 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // 스크롤하지 않고 unreadOnly 서버 필터로 바로 골라볼 수 있도록 한다.
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
 
+  /** 「더 보기」를 누른 때 보이던 마지막 알림 id·건수와 스크롤 자리 — 받은 뒤 새 첫 알림을 찾고, 그사이 스크롤했는지 본다 (WD-1798) */
+  const loadMoreFromRef = useRef<{ lastId: number; count: number; scrollTop: number } | null>(null);
+
   // 필터를 바꾸면 이전 필터 기준으로 늘려둔 limit을 이어쓰지 않고 첫 페이지로 되돌린다.
   const handleFilterChange = (next: 'all' | 'unread') => {
+    // 받는 중이던 「더 보기」의 자리는 버린다 — 다른 필터 목록에서 초점을 옮기지 않게 (WD-1798)
+    loadMoreFromRef.current = null;
     setFilter(next);
     setLimit(PAGE_SIZE);
   };
@@ -358,6 +366,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     data: messages = [],
     isLoading,
     isFetching,
+    isPlaceholderData,
   } = useProactiveMessages({ limit, unreadOnly: filter === 'unread' });
   const markAsRead = useMarkAsRead();
   const markAllAsRead = useMarkAllAsRead();
@@ -365,8 +374,28 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // #351: 배지는 서버 전체 집계를 쓴다. 받아온 페이지 안에서만 세면 헤더 벨 배지(전체 수)와
   // 어긋난다(140 vs 50). 같은 지표를 두 방식으로 계산하지 않는다.
   const { data: unreadCount = 0 } = useUnreadCount();
+  // 「더 보기」를 받는 중 — limit 만 먼저 늘고 목록은 앞 페이지다. 필터를 바꾸면 limit 이 첫 페이지라 해당하지 않는다 (WD-1798)
+  const loadingMore = isPlaceholderData && limit > PAGE_SIZE;
   // 받아온 건수가 요청한 limit과 같으면 아직 더 남았을 수 있다.
-  const hasMore = messages.length >= limit;
+  // 받는 중에도 버튼을 남겨야 누른 초점이 떨어지지 않는다 (WD-1798)
+  const hasMore = loadingMore || messages.length >= limit;
+  const moreLocked = isFetching || loadingMore;
+
+  /** 「더 보기」 — 지금 보이는 끝을 적어 두고 한 페이지를 더 부른다 (WD-1798) */
+  const handleLoadMore = () => {
+    const last = messages.at(-1);
+    // aria-disabled 는 누름을 막지 않으므로 여기서 막는다 (WD-1798)
+    if (moreLocked || !last) return;
+    loadMoreFromRef.current = { lastId: last.id, count: messages.length, scrollTop: listRef.current?.scrollTop ?? 0 };
+    // 함수형 갱신이 아니라 지금 값 기준 — 다시 그려지기 전에 두 번 눌러도 한 페이지만 는다 (WD-1798)
+    setLimit(limit + PAGE_SIZE);
+  };
+
+  // 「전체 읽음」 중복 요청 잠금 — isPending 은 다시 그려진 뒤에야 바뀌고, aria-disabled 는 누름을 막지 않는다 (WD-1798)
+  const guardMarkAll = useSubmitGuard();
+  const handleMarkAll = guardMarkAll(async () => {
+    await markAllAsRead.mutateAsync();
+  });
 
   // Mount animation
   useEffect(() => {
@@ -431,6 +460,41 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     returnedRef.current = null;
     if (isFocusDropped()) panelRef.current?.focus({ preventScroll: true });
   }, [messages]);
+
+  // 「더 보기」로 받은 목록이 그려지면 새로 받은 첫 알림으로 초점을 옮긴다(없으면 마지막 알림).
+  // 사용자가 그사이 초점을 옮겼으면 빼앗지 않는다. 목록이 비었으면 아래 훅이 패널로 보낸다 (WD-1798)
+  useLayoutEffect(() => {
+    const from = loadMoreFromRef.current;
+    if (!from || isPlaceholderData) return;
+    loadMoreFromRef.current = null;
+    const list = listRef.current;
+    if (!list) return;
+    const active = document.activeElement;
+    const onButton = !!active?.hasAttribute('data-load-more');
+    if (!onButton && !isFocusDropped(active) && active?.isConnected) return;
+    const items = Array.from(list.querySelectorAll<HTMLElement>('[data-message-id]'));
+    // 그 사이 새 알림이 끼어 순번이 밀려도 맞도록 보던 마지막 알림 기준으로 찾고, 그 알림이 사라졌으면 건수로 찾는다
+    const lastIndex = items.findIndex((el) => el.dataset.messageId === String(from.lastId));
+    const item = items[lastIndex >= 0 ? lastIndex + 1 : from.count - 1] ?? items.at(-1);
+    if (!item) return;
+    const scrolled = list.scrollTop !== from.scrollTop;
+    // 스크롤은 목록만 옮긴다. 기다리는 사이 사용자가 스크롤했으면 보던 자리를 그대로 둔다
+    item.focus({ preventScroll: true });
+    if (!scrolled) scrollIntoViewNearest(list, item, 'y');
+  });
+
+  /**
+   * 누르고 있는 Enter 의 반복은 버튼을 누르지 않는다 — 「더 보기」 뒤 초점을 받은 새 알림이 저절로 열려 읽음 처리되거나,
+   * 초점이 남은 「전체 읽음」이 실패할 때마다 다시 요청하지 않게 (WD-1798)
+   */
+  const ignoreRepeatedEnter = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Enter' && e.repeat) e.preventDefault();
+  };
+
+  // 초점을 가진 「전체 읽음」·「더 보기」가 사라지면 패널이 받는다 — 이웃 「닫기」로 보내면 Enter 를 누르고 있을 때 패널이 닫힌다.
+  // 위 effect 보다 뒤에 불러야 「더 보기」는 새 알림이 먼저 받는다 (WD-1798)
+  const markAllFocus = useRemovedItemFocus({ selector: '[data-mark-all-read]', fallbackFocusRef: panelRef });
+  const loadMoreFocus = useRemovedItemFocus({ selector: '[data-load-more]', fallbackFocusRef: panelRef });
 
   /** 상세에서 목록으로 — 상세의 버튼이 사라져 포커스가 body 로 떨어지지 않게 패널로 옮긴다(WD-422). 연 알림이 목록에 있으면 위 effect 가 그리로 다시 옮긴다(WD-1765) */
   const backToList = useCallback(() => {
@@ -522,7 +586,7 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
         // List view
         <>
           {/* Panel header */}
-          <div className="flex items-center justify-between px-3 py-2.5 border-b shrink-0">
+          <div className="flex items-center justify-between px-3 py-2.5 border-b shrink-0" {...markAllFocus}>
             <div className="flex items-center gap-2">
               <Bell className="h-3.5 w-3.5" style={{ color: 'var(--primary)' }} />
               <span className="text-sm font-semibold text-foreground">AI 인사이트</span>
@@ -544,9 +608,13 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
               {unreadCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => markAllAsRead.mutate()}
-                  disabled={markAllAsRead.isPending}
-                  className="flex items-center gap-1 px-2 py-1 rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-50"
+                  // 실패해도 버튼이 남아 다시 누를 수 있으므로 거부는 삼킨다 (WD-1798)
+                  onClick={() => void handleMarkAll().catch(() => {})}
+                  onKeyDown={ignoreRepeatedEnter}
+                  // disabled 는 초점을 body 로 떨어뜨리므로 aria-disabled 로만 잠근다 (WD-1798)
+                  aria-disabled={markAllAsRead.isPending || undefined}
+                  data-mark-all-read
+                  className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors ${ARIA_DISABLED_CLASS}`}
                   // #351: 대상 범위가 "보이는 50건"이 아니라 서버 전량임을 문구로 명확히 한다.
                   aria-label={`안 읽은 알림 ${unreadCount}건 전체를 읽음 처리`}
                   title={`안 읽은 알림 ${unreadCount}건 전체를 읽음 처리합니다`}
@@ -608,6 +676,8 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
             style={{ minHeight: 0 }}
             role="list"
             aria-label="AI 인사이트 알림 목록"
+            onKeyDown={ignoreRepeatedEnter}
+            {...loadMoreFocus}
           >
             {isLoading ? (
               <div className="flex items-center justify-center py-10">
@@ -631,11 +701,13 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
                   <div className="p-2">
                     <button
                       type="button"
-                      onClick={() => setLimit((n) => n + PAGE_SIZE)}
-                      disabled={isFetching}
-                      className="w-full rounded py-1.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-50"
+                      onClick={handleLoadMore}
+                      // disabled 는 초점을 body 로 떨어뜨리므로 aria-disabled 로만 잠근다 (WD-1798)
+                      aria-disabled={moreLocked || undefined}
+                      data-load-more
+                      className={`w-full rounded py-1.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors ${ARIA_DISABLED_CLASS}`}
                     >
-                      {isFetching ? '불러오는 중…' : '더 보기'}
+                      {moreLocked ? '불러오는 중…' : '더 보기'}
                     </button>
                   </div>
                 )}
