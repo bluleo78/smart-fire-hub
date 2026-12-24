@@ -39,6 +39,7 @@ import { resolveTabParam } from '@/lib/tab-param';
 import { createProactiveJobSchema, numberedGoalTemplateName, type ProactiveJobFormValues, proactiveJobSchema } from '@/lib/validations/proactive-job';
 
 import { buildDefaultValues } from './buildDefaultValues';
+import type { EmailDraft } from './components/EmailTagInput';
 import { JobExecutionStatusLine, type JobExecutionView } from './components/JobExecutionStatusLine';
 import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
@@ -136,6 +137,14 @@ export default function ProactiveJobDetailPage() {
   const [customCronValue, setCustomCronValue] = useState<string | null>(null);
   if (customCronValue !== null && !isEditing) setCustomCronValue(null);
 
+  // 치던 외부 이메일(WD-1926) — 형식이 틀렸거나 이미 있는 주소는 폼에 들어가지 않으므로, 위와 같은 이유로 페이지가 든다.
+  const [emailDraft, setEmailDraft] = useState<EmailDraft>(null);
+  if (emailDraft !== null && !isEditing) setEmailDraft(null);
+  // 모니터링 탭의 커스텀 메트릭 창이 열려 있는가 — 뒤로 가기 판정(keepsEditsAcrossTabs)이 읽는다(WD-1926)
+  const [customMetricOpen, setCustomMetricOpen] = useState(false);
+  // 저장을 기다리는 사이 연 창이 다음 「편집」 때 저절로 다시 열리지 않게 한다
+  if (customMetricOpen && !isEditing) setCustomMetricOpen(false);
+
   // 사용자 상호작용 후 변경 여부 추적 (이슈 #59)
   // - 초기 로드(values 동기화)는 변경으로 간주하지 않기 위해 명시적으로 markDirty()를 호출
   // - 작업명/프롬프트/템플릿/트리거/주기/타임존/채널/이상 탐지 설정 등 편집 모드 입력 시 dirty=true
@@ -230,6 +239,8 @@ export default function ProactiveJobDetailPage() {
     setEditConflict(false);
     setLeaveDialogOpen(false);
     setCustomCronValue(null);
+    setEmailDraft(null);
+    setCustomMetricOpen(false);
   }
   // 상세의 토스트 「편집」은 같은 작업에 머문 채(라우트 그대로) startEditing 을 넘기기도 하므로 위 다시 잡기와 따로 켠다.
   // 편집 모드만 켠다 — 이미 쓰던 폼 값과 미저장 표시는 그대로 둔다. state 가 새로 온 렌더에서만 켠다:
@@ -343,16 +354,21 @@ export default function ProactiveJobDetailPage() {
   //   (leaveAction으로 back/cancel-edit을 구분해야 하므로 이 공용 훅으로 대체할 수 없음)
   // - 이슈 #59에서 커버하던 beforeunload도 이 훅이 함께 처리하므로 페이지 자체의 중복 리스너는 제거한다
   // 탭만 바뀌는 뒤로·앞으로 가기는 묻지 않는다(WD-1926) — 폼·미저장 표시를 페이지가 들고 있어 탭이 바뀌어도 편집이 남는다.
-  // 다만 외부 이메일처럼 blur 때에야 폼에 넣는 칸은 탭 패널이 언마운트되면 치던 값이 사라진다. 뒤로·앞으로 가기는 blur 를 내지
-  // 않으므로 이동 전에 직접 blur 해 탭 클릭과 같게 한다. 탭 버튼(초점 이동이 깨진다)과 편집 영역 밖의 칸은 건드리지 않는다.
+  // 다만 커스텀 메트릭 창이 열려 있으면 묻는다 — 탭만 바뀌고 창이 다른 탭 위에 남는다. 창에 치던 값은 폼의 미저장으로 잡히지
+  // 않으므로 창이 열린 것만으로도 가드를 켠다.
+  // 외부 이메일처럼 blur 때에야 폼에 넣는 칸은 뒤로·앞으로 가기가 blur 를 내지 않아 폼에 빠진 채 저장될 수 있다.
+  // 그래서 이동 전에 직접 blur 해 탭 클릭과 같게 한다. 탭 버튼(초점 이동이 깨진다)과 편집 영역 밖의 칸은 건드리지 않는다.
   const keepsEditsAcrossTabs = () => {
+    if (customMetricOpen) return true;
     const active = document.activeElement;
     if (active instanceof HTMLInputElement && editRegionRef.current?.contains(active)) active.blur();
     return false;
   };
   // 새 작업은 이력의 프리필이 폼을 다시 채우거나 목표 질문이 사라질 수 있어 지금처럼 계속 묻는다.
-  const { dialog: unsavedChangesDialog } = useUnsavedChangesGuard(isDirty, {
+  const { dialog: unsavedChangesDialog } = useUnsavedChangesGuard(isDirty || customMetricOpen, {
     interceptSamePathSearch: isNew ? undefined : keepsEditsAcrossTabs,
+    // 「이탈」해도 같은 작업의 탭만 바뀌면 페이지가 남으므로, 창을 닫아 다른 탭 위에 남지 않게 한다
+    onLeave: () => setCustomMetricOpen(false),
   });
 
   // 뒤로가기 버튼 클릭 핸들러 — dirty면 다이얼로그 표시, 아니면 즉시 이동 (이슈 #59)
@@ -584,6 +600,7 @@ export default function ProactiveJobDetailPage() {
       form.reset(buildDefaultValues(latest));
       // 내 변경을 버렸으니 「직접 입력」 선택도 버린다 — 최신 값이 내가 친 값과 같아도 저장된 주기대로 보인다(WD-962)
       setCustomCronValue(null);
+      setEmailDraft(null);
       setIsDirty(false);
       setEditConflict(false);
     } catch (err) {
@@ -1012,6 +1029,8 @@ export default function ProactiveJobDetailPage() {
             onChange={markDirty}
             customCronValue={customCronValue}
             onCustomCronValueChange={setCustomCronValue}
+            emailDraft={emailDraft}
+            onEmailDraftChange={setEmailDraft}
           />
         </TabsContent>
 
@@ -1027,6 +1046,8 @@ export default function ProactiveJobDetailPage() {
             jobId={jobId}
             onChange={markDirty}
             onIntegerValidityChange={handleIntegerValidity}
+            customMetricOpen={customMetricOpen}
+            onCustomMetricOpenChange={setCustomMetricOpen}
           />
         </TabsContent>
 

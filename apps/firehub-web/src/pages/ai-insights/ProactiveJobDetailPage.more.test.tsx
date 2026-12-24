@@ -1704,6 +1704,116 @@ describe('작업 상세 ↔ 새 작업 화면 재사용 (WD-996·WD-1042)', () =
     expect(await screen.findByRole('button', { name: 'typing@example.com 제거' })).toBeInTheDocument();
   });
 
+  const emailBox = () => screen.findByPlaceholderText('이메일 입력 후 Enter');
+
+  /** 이메일 채널이 켜진 두 작업(1·2)에서 1번 편집을 시작하고 탭을 왕복한다 — 뒤로 가면 개요 탭(이메일 칸)이 언마운트된다 */
+  async function editEmailAfterTabRoundTrip(typed: string) {
+    const config = { channels: [{ type: 'EMAIL', recipientUserIds: [], recipientEmails: ['dup@example.com'] }] };
+    const view = renderReuse({
+      path: '/ai-insights/jobs/2',
+      handlers: [1, 2].flatMap((id) => jobDetailHandlers(id, { job: createJob({ id, config }) })),
+    });
+    await screen.findByRole('button', { name: '편집' });
+    await pushHistoryEntry('/ai-insights/jobs/1');
+    await view.user.click(await screen.findByRole('button', { name: '편집' }));
+    await view.user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    await view.user.click(screen.getByRole('tab', { name: '개요' }));
+    await expectTabSelected('개요');
+    expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
+    await view.user.type(await emailBox(), typed);
+    return view;
+  }
+
+  it.each([
+    ['형식이 틀린', 'typing@', '올바른 이메일 형식이 아닙니다'],
+    ['이미 있는', 'dup@example.com', '이미 추가된 이메일입니다'],
+  ])('%s 외부 이메일만 치던 중에도 미저장으로 잡히고, 탭이 바뀌어도 글자와 오류가 남는다 (WD-1926 리뷰 후속)', async (_, typed, error) => {
+    const { user } = await editEmailAfterTabRoundTrip(typed);
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+
+    await goBack();
+    await expectTabSelected('모니터링');
+    expect(leaveDialog()).not.toBeInTheDocument();
+    await goForward();
+    await expectTabSelected('개요');
+
+    expect(await emailBox()).toHaveValue(typed);
+    expect(screen.getByText(error)).toBeInTheDocument();
+
+    // 탭 클릭도 같다
+    await user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    await user.click(screen.getByRole('tab', { name: '개요' }));
+    await expectTabSelected('개요');
+    expect(await emailBox()).toHaveValue(typed);
+  });
+
+  it('치던 외부 이메일은 편집을 취소하면 비워진다 (WD-1926 리뷰 후속)', async () => {
+    const { user } = await editEmailAfterTabRoundTrip('typing@');
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    expect(await emailBox()).toHaveValue('');
+  });
+
+  it('치던 외부 이메일은 다른 작업으로 옮기거나 이메일 채널을 끄면 비워진다 (WD-1926 리뷰 후속)', async () => {
+    const { user, location } = await editEmailAfterTabRoundTrip('typing@');
+    await user.click(screen.getByRole('checkbox', { name: '이메일' }));
+    await user.click(screen.getByRole('checkbox', { name: '이메일' }));
+    expect(await emailBox()).toHaveValue('');
+
+    await user.type(await emailBox(), 'typing@');
+    // 탭 기록 둘(모니터링·개요)을 지나 2번 작업으로 — 치던 글자가 있으니 떠날 때 묻는다
+    await goBack();
+    await expectTabSelected('모니터링');
+    await goBack();
+    await expectTabSelected('개요');
+    await goBack();
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(location()).toBe('/ai-insights/jobs/2'));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    expect(await emailBox()).toHaveValue('');
+  });
+
+  it('커스텀 메트릭 창이 열려 있으면 탭만 바뀌는 뒤로 가기도 묻는다 (WD-1926 리뷰 후속)', async () => {
+    const job = createJob({ id: 1, config: anomalyConfig([SYSTEM_METRIC]) });
+    const view = renderReuse({ path: '/ai-insights/jobs/1', handlers: tabHandlers(job) });
+    await editThenOpenMonitoring(view);
+    await view.user.click(screen.getByRole('button', { name: '커스텀 메트릭' }));
+    await view.user.type(await screen.findByLabelText('메트릭 이름'), '주문 수');
+
+    await goBack();
+
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(leaveDialog()).not.toBeInTheDocument());
+    expect(view.location()).toBe('/ai-insights/jobs/1?tab=monitoring');
+    expect(screen.getByLabelText('메트릭 이름')).toHaveValue('주문 수');
+
+    // 창을 닫으면 다시 묻지 않는다
+    await view.user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '취소' }));
+    await goBack();
+    await expectTabSelected('개요');
+    expect(leaveDialog()).not.toBeInTheDocument();
+  });
+
+  it('다른 변경 없이 커스텀 메트릭 창만 열었어도 묻고, 이탈하면 창을 닫고 탭을 옮긴다 (WD-1926 리뷰 후속)', async () => {
+    const job = createJob({ id: 1, config: anomalyConfig([SYSTEM_METRIC]) });
+    const { user } = renderReuse({ path: '/ai-insights/jobs/1', handlers: tabHandlers(job) });
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    await user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    await user.click(screen.getByRole('button', { name: '커스텀 메트릭' }));
+    await screen.findByLabelText('메트릭 이름');
+
+    await goBack();
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+
+    await expectTabSelected('개요');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(leaveDialog()).not.toBeInTheDocument();
+  });
+
   /** /jobs/2 → /jobs/1 로 온 뒤 편집하고 탭을 옮겼다가 묻지 않고 되돌아온다 — 한 번 더 뒤로 가면 다른 작업이다 */
   async function backToOtherJobAfterTabMove() {
     const view = renderReuse({ path: '/ai-insights/jobs/2', handlers: tabHandlers() });
