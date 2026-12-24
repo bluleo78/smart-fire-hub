@@ -89,9 +89,8 @@ export async function redirectCanonicalMap(
   const mergedKeys = new Set<string>();
   for (const members of groups.values()) {
     const targets = [...new Set(members.flatMap((m) => targetOf(m.key) ?? []))];
-    // 존치 노드가 없으면 묶은 그대로 둔다. 존치 이름 하나만 다른 표기(대소문자·공백)로 나온 묶음도 그대로 둬야
-    // 추출 표기가 적재에 넘어가 aliases 에 모인다(WD-1668).
-    if (targets.length === 0 || (members.length === 1 && !isMoved(merge, members[0].key))) {
+    // 존치 노드가 없으면 묶은 그대로 둔다.
+    if (targets.length === 0) {
       for (const m of members) canonicalMap.set(m.key, map.get(m.key)!);
       continue;
     }
@@ -106,7 +105,8 @@ export async function redirectCanonicalMap(
       let target = targetOf(m.key);
       if (target === undefined && targets.length === 1
         && !await rejected(keptEntity(targets[0], m.type).name, m.name, m.type)) target = targets[0];
-      canonicalMap.set(m.key, target !== undefined
+      // 존치 노드와 key 가 같은 표기(대소문자·공백만 다름)는 추출 표기를 넘겨야 적재가 aliases 에 모은다(WD-1668).
+      canonicalMap.set(m.key, target !== undefined && target !== m.key
         ? keptEntity(target, m.type)
         : { key: m.key, type: m.type, name: m.name });
     }
@@ -143,7 +143,7 @@ export function prepareForRedirect(
  * 동의어 판정(결정 조회·LLM·검수 등록)이 없앤 이름 대신 존치 이름을 보게 감싼다.
  * 두 이름이 같은 노드면 조회 없이 승인된 것으로 보고, 같은 쌍은 LLM 에 한 번만 묻는다.
  * 검수 등록은 모아 두었다가 돌려 쓴 뒤 flush 한다 — 이번 적재에서 같은 노드가 된 쌍은 검수할 것이 없고,
- * 존치 노드로 접힌 표기는 자기 노드가 없어 승인할 수 없으므로 존치 이름으로 올린다(WD-1915).
+ * 다른 노드로 접힌 표기는 자기 노드가 없어 승인할 수 없으므로 그 노드의 이름으로 올린다(WD-1915).
  */
 export function redirectSynonymFns(
   merge: NamedMergeRedirects, ontology: Ontology,
@@ -189,23 +189,32 @@ export function redirectSynonymFns(
     }),
     lookupDecision: decisionOf,
     recordPending: recordPending && (async (...args) => { pending.push(args); }),
-    flush: async ({ canonicalMap, finalKeyOf, foldedInto }) => {
+    flush: async ({ canonicalMap, finalKeyOf }) => {
       const storedName = (name: string, type: EntityType): string => {
         const key = rawKeyOf(name, type);
-        return foldedInto(key) ? canonicalMap.get(key)?.name ?? name : name;
+        return finalKeyOf(key) !== key ? canonicalMap.get(key)?.name ?? name : name;
       };
-      // 이름을 바꾸면 같아지는 쌍은 한 건으로 모으고 근거 청크를 합친다.
-      const pairs = new Map<string, Parameters<RecordFn>>();
+      // 이름을 바꾸면 같아지는 쌍은 한 건으로 모으고 근거 청크를 합친다. 유사도·판정 이유는 검수 화면에 보일 이름으로 잰 것이
+      // 맞으므로 이름을 바꾸지 않은 쌍의 것을 쓰고, 없으면 유사도가 높은 쪽을 쓴다.
+      const pairs = new Map<string, { args: Parameters<RecordFn>; renamed: boolean }>();
       for (const [a, b, type, similarity, rationale, datasetId, sourceChunkIds] of pending) {
-        if (finalKeyOf(rawKeyOf(a, type)) === finalKeyOf(rawKeyOf(b, type))) continue;
+        const finalKeys = [a, b].map((name) => finalKeyOf(rawKeyOf(name, type)));
+        if (finalKeys[0] === finalKeys[1]) continue;
         const [x, y] = [storedName(a, type), storedName(b, type)];
-        // 이름이 바뀐 쌍은 판정 때 조회한 쌍과 다르다 — 존치 이름으로 이미 결정했으면 다시 묻지 않는다(조회 실패는 결정 없음).
-        if ((x !== a || y !== b) && await decisionOf(x, y, type).catch(() => undefined) !== undefined) continue;
-        const pair = pairOf([x, y], type);
-        const chunkIds = [...new Set([...(pairs.get(pair)?.[6] ?? []), ...(sourceChunkIds ?? [])])];
-        pairs.set(pair, [x, y, type, similarity, rationale, datasetId, chunkIds]);
+        // 이름이 바뀐 쌍은 판정 때 조회한 쌍과 다르다 — 바뀐 이름으로 이미 거절했으면 다시 묻지 않는다(조회 실패는 결정 없음).
+        // 승인한 쌍은 여기서 아직 다른 노드이므로 올려 보낸다 — 다른 데이터셋의 승인이면 새 검수 항목이 되고,
+        // 같은 데이터셋이면 api 가 중복으로 무시한다(이 길로는 다시 합칠 수 없다).
+        const renamed = x !== a || y !== b;
+        if (renamed && await decisionOf(x, y, type).catch(() => undefined) === 'rejected') continue;
+        // 이름은 대소문자·공백이 다를 수 있어 노드 key 로 같은 쌍인지 본다.
+        const pair = finalKeys.sort().join('|');
+        const prev = pairs.get(pair);
+        const chunkIds = [...new Set([...(prev?.args[6] ?? []), ...(sourceChunkIds ?? [])])];
+        const wins = !prev || (prev.renamed !== renamed ? prev.renamed : similarity > prev.args[3]);
+        if (wins) pairs.set(pair, { args: [x, y, type, similarity, rationale, datasetId, chunkIds], renamed });
+        else prev.args[6] = chunkIds;
       }
-      for (const args of pairs.values()) {
+      for (const { args } of pairs.values()) {
         try {
           await recordPending!(...args);
         } catch (err) {

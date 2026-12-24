@@ -245,8 +245,9 @@ describe('ingestDataset — 합친 이름의 변형 표기', () => {
       return Array.from({ length: 8 }, (_, i) => (i === slots.indexOf(slot) ? 1 : 0));
     });
   }
-  const rejectPair = (x: string, y: string) => async (a: string, b: string) =>
-    [a, b].includes(x) && [a, b].includes(y) ? 'rejected' as const : undefined;
+  const decidePair = (x: string, y: string, decision: 'approved' | 'rejected') => async (a: string, b: string) =>
+    [a, b].includes(x) && [a, b].includes(y) ? decision : undefined;
+  const rejectPair = (x: string, y: string) => decidePair(x, y, 'rejected');
   const loadedKeys = (load: ReturnType<typeof vi.fn>) =>
     load.mock.calls.flatMap((c) => c[0].entities.map((e: { key: string }) => e.key));
 
@@ -503,4 +504,82 @@ describe('ingestDataset — 합친 이름의 변형 표기', () => {
     await run(deps);
     expect(recordPending).not.toHaveBeenCalled();
   });
+
+  // 남긴 노드 이름과 대소문자만 다른 표기로 나오는 문서용.
+  const CORP_KEY = entityKey(1, 'KEPCO Corp');
+  const CORP_MERGE: NamedMergeRedirects = {
+    redirects: new Map([[entityKey(1, 'KEPCO'), CORP_KEY]]), names: new Map([[CORP_KEY, 'KEPCO Corp']]),
+  };
+
+  it.each([
+    ['다른 청크', [doc('kepco corp'), doc('kepco co')]],
+    ['같은 청크', [{ entities: [...doc('kepco corp').entities, ...doc('kepco co').entities], relations: [] }]],
+  ])('존치 이름의 다른 표기가 비슷한 이름과 묶여도 추출 표기를 적재에 넘긴다 — %s(WD-1915)', async (_label, docs) => {
+    const { deps, load } = makeDeps(docs as ExtractionResult[], {
+      embed: embedSame(['kepco corp', 'kepco co']), loadRedirects: async () => CORP_MERGE,
+    });
+    await run(deps);
+    // 적재(loader)가 이 이름을 aliases 에 모은다.
+    expect(load.mock.calls[0][0].entities.find((e: { key: string }) => e.key === CORP_KEY)).toMatchObject({ name: 'kepco corp' });
+    expect(new Set(loadedKeys(load))).toEqual(new Set([CORP_KEY, FACILITY_KEY]));
+  });
+
+  const embedBy = (vectors: Record<string, number[]>) => async (texts: string[]) => texts.map((t) => vectors[t] ?? [0, 0, 1]);
+  const linkNames = async (a: string, b: string) => ({ same: true, rationale: `${a}/${b}` });
+  const LONGER2 = '한국전력공사 (KEPCO) 나주 본사';
+
+  it.each([
+    ['이름을 바꾸지 않은 쌍을 우선한다', [NEW, LONGER, NEAR], [0.7, -0.0167, 0.714], 0.55, NEW, [1, 2, 3]],
+    ['모두 바꾼 쌍이면 유사도가 높은 쪽을 남긴다', [NEW, LONGER, LONGER2, NEAR], [0.7, -0.714, 0], 0.7, LONGER, [2, 3, 4]],
+  ])('같아진 검수 쌍의 유사도·판정 이유 — %s(WD-1915)', async (_label, names, near, similarity, judged, chunkIds) => {
+    const recordPending = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps(names.map((n) => doc(n)), {
+      embed: embedBy({ [NEW]: [0.8, 0.6, 0], [LONGER]: [1, 0, 0], [LONGER2]: [0.98, 0.199, 0], [NEAR]: near }),
+      link: linkNames, recordPending,
+    });
+    await run(deps);
+    expect(recordPending).toHaveBeenCalledTimes(1);
+    const args = recordPending.mock.calls[0];
+    expect(args.slice(0, 2).sort()).toEqual([NEW, NEAR].sort());
+    expect(args[3]).toBeCloseTo(similarity, 1);
+    expect(args[4].split('/').sort()).toEqual([judged, NEAR].sort());
+    expect([...args[6]].sort()).toEqual(chunkIds);
+  });
+
+  it('합친 적 없는 묶음에서 접힌 짧은 이름의 동의어 검수는 대표 이름으로 올린다(WD-1915)', async () => {
+    const recordPending = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps([doc('소방본부'), doc('소방본부 상황실'), doc(NEAR)], {
+      embed: embedBy({ 소방본부: [1, 0, 0], '소방본부 상황실': [0.8, 0.6, 0], [NEAR]: [0.6, -0.8, 0] }),
+      link: linkNames, recordPending,
+    });
+    await run(deps);
+    expect(recordPending).toHaveBeenCalledTimes(1);
+    expect(recordPending.mock.calls[0].slice(0, 2).sort()).toEqual(['소방본부 상황실', NEAR].sort());
+  });
+
+  it('존치 이름이 다른 표기로 나와도 같은 노드 쌍의 동의어 검수는 한 건이다(WD-1915)', async () => {
+    const recordPending = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps([doc('kepco corp'), doc('kepco corporation'), doc(NEAR)], {
+      embed: embedBy({ 'kepco corp': [0.8, 0.6, 0], 'kepco corporation': [1, 0, 0], [NEAR]: [0.7, -0.0167, 0.714] }),
+      loadRedirects: async () => CORP_MERGE, link: linkNames, recordPending,
+    });
+    await run(deps);
+    expect(recordPending).toHaveBeenCalledTimes(1);
+    expect([...recordPending.mock.calls[0][6]].sort()).toEqual([1, 2, 3]);
+  });
+
+  // 승인했는데도 두 이름이 다른 노드면 올려 보낸다 — 새 항목이 될지는 api 가 데이터셋으로 가른다.
+  it.each([['approved', 1], ['rejected', 0]] as const)(
+    '대표 이름으로 이미 %s 한 쌍이 접힌 이름으로 나오면 검수 등록은 %i건이다(WD-1915)', async (decision, count) => {
+      const LONG = '소방본부 상황실';
+      const recordPending = vi.fn().mockResolvedValue(undefined);
+      const { deps } = makeDeps([doc('소방본부'), doc(LONG), doc(NEAR)], {
+        embed: embedBy({ 소방본부: [1, 0, 0], [LONG]: [0.8, 0.6, 0], [NEAR]: [0.6, -0.8, 0] }),
+        lookupDecision: decidePair(LONG, NEAR, decision),
+        link: linkNames, recordPending,
+      });
+      await run(deps);
+      expect(recordPending).toHaveBeenCalledTimes(count);
+    },
+  );
 });
