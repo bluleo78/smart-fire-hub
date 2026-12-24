@@ -22,11 +22,14 @@ import { createNameOverlay, type NameOverlay } from './graph-name-overlay';
 import GraphKeyboardList from './GraphKeyboardList';
 import {
   createHideAwareResize,
+  EXPAND_CUE_SIZE,
+  expandCueCenter,
   fitAboveSheet,
   fitVisibleWithoutNames,
   hasMissedFit,
   panAboveSheet,
   panByFraction,
+  panCueIntoView,
   sheetCoveredHeight,
   snapshotResize,
   viewportKeyAction,
@@ -1096,6 +1099,9 @@ export default function InstanceGraph(props: Props) {
       fisheye: false,
       animate: false,
       undoable: false,
+      // (WD-1896) 접기 버튼의 크기·자리를 panCueIntoView 의 계산과 한 값·한 식으로 쓴다
+      expandCollapseCueSize: EXPAND_CUE_SIZE,
+      expandCollapseCuePosition: expandCueCenter,
     });
     // (WD-377) 확장 큐로 메타노드 하나를 펼치거나 다시 접을 때도 합친 관계를 되돌리고 다시 합친다(mergeCollapsedEdges 주석).
     // 펼치거나 접기 직전에 모두 되돌리고, 끝나면 그때 화면 기준으로 다시 합친다(collapseAll 중에는 건너뛴다).
@@ -1142,7 +1148,12 @@ export default function InstanceGraph(props: Props) {
     cy.on('expandcollapse.afterexpand', 'node', (evt) => {
       if (cy.scratch(BULK_COLLAPSE_SCRATCH)) return;
       const bundle = evt.target as cytoscape.NodeSingular;
-      if (bundle.selected()) return; // 1) 큐로 펼침 — 펼친 번들 자신이 선택돼 있다(위 주석 1)
+      // 1) 큐로 펼침 — 펼친 번들 자신이 선택돼 있다(위 주석 1). 동기화는 하지 않고, 접기 버튼(펼친 상자의 왼쪽 위)이
+      // 화면 밖이거나 가려졌으면 보이는 만큼만 화면을 옮긴다(WD-1896) — 가장자리 번들도 곧바로 다시 접을 수 있게.
+      if (bundle.selected()) {
+        panCueIntoView(cy, bundle);
+        return;
+      }
       const key = selectedKeyRef.current;
       // 2) 서랍 닫힘 — 아래 syncCanvasSelection 의 !key 분기는 선택을 통째로 비운다(위 주석 2).
       if (!key) return;
