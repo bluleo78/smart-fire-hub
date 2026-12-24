@@ -1,6 +1,7 @@
 import { Download, Folder } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { toast } from 'sonner';
 
 import { PendingButton } from '../../../components/PendingButton';
 import { Button } from '../../../components/ui/button';
@@ -8,7 +9,8 @@ import { InlineBanner } from '../../../components/ui/inline-banner';
 import { SearchInput } from '../../../components/ui/search-input';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { type UploadResult, useObjectList, useUploadObjects } from '../../../hooks/queries/useObjects';
-import { extractApiError } from '../../../lib/api-error';
+import { useIsMounted } from '../../../hooks/useIsMounted';
+import { extractApiError, handleApiError } from '../../../lib/api-error';
 import { isFocusDropped } from '../../../lib/focus-lost';
 import {
   folderBreadcrumbs,
@@ -27,6 +29,11 @@ const SEARCH_DEBOUNCE_MS = 300;
 
 /** 목록 그리드 열 — 이름 / 크기 / (sm 이상)수정일 / 다운로드. 모바일(<sm)은 수정일 칸을 빼 이름 칸이 0폭으로 눌리지 않게 한다. */
 const ROW_GRID = 'grid-cols-[1fr_5rem_2.5rem] sm:grid-cols-[1fr_6rem_12rem_2.5rem]';
+
+/** 묶음에서 올리지 못한 파일 수 — PUT 실패와 서버 거부를 합친다 */
+const failedCountOf = (r: UploadResult) => r.total - r.succeeded;
+/** 묶음 실패 요약 — 탭 안의 배너와, 탭을 떠난 뒤의 토스트가 함께 쓴다 */
+const uploadFailureText = (r: UploadResult) => `${r.total}개 중 ${failedCountOf(r)}개 업로드 실패`;
 
 /**
  * 현재 폴더 경로 표시 — 「전체 › 제품 › Tibero7」(WD-761 A안).
@@ -122,6 +129,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
     if (!isError && isFocusDropped()) resultRegionRef.current?.focus({ preventScroll: true });
   }, [isRefetching, isError]);
   const upload = useUploadObjects(datasetId, path);
+  const isMounted = useIsMounted();
   const inputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -171,7 +179,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
   function startUpload(items: UploadItem[], opts?: { append?: boolean }) {
     const append = opts?.append ?? false;
     if (!append) setRejected(null);
-    upload.mutate(items, {
+    const done = upload.mutateAsync(items, {
       onSuccess: (r) => {
         // 새 거부가 없으면 기존 목록을 둔다(재시도는 그대로, 새 업로드는 위에서 이미 비웠다).
         if (r.rejectedItems.length === 0) return;
@@ -183,6 +191,15 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
         );
       },
     });
+    // 실패는 이 탭 안에 보이므로, 올리는 중에 데이터셋이나 탭을 옮겼으면 토스트로 알린다 — 모두 올라간 줄 알지 않게 (WD-1893)
+    done.then(
+      (r) => {
+        if (!isMounted() && failedCountOf(r) > 0) toast.error(uploadFailureText(r));
+      },
+      (error) => {
+        if (!isMounted()) handleApiError(error, '업로드에 실패했습니다.');
+      },
+    );
   }
 
   // 드롭 처리 — 폴더가 섞이면 FileSystemEntry로 재귀 순회해 하위 파일까지 상대경로로 수집한다.
@@ -206,7 +223,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
   const uploadResult = upload.data && upload.data.folderPath === path ? upload.data : undefined;
   const failedItems = uploadResult?.failedItems ?? [];
   // 마지막 묶음에서 실패한 수 — PUT 실패 + 서버가 거부한 파일(WD-776, 거부 파일은 재시도에서 빼고 아래 목록으로 따로 보인다).
-  const failedCount = uploadResult ? uploadResult.total - uploadResult.succeeded : 0;
+  const failedCount = uploadResult ? failedCountOf(uploadResult) : 0;
   // 거부 목록은 그 묶음을 올린 폴더를 보고 있을 때만 보인다(다른 폴더에서 엉뚱한 안내가 남지 않게).
   const rejectedItems = rejected && rejected.folderPath === path ? rejected.items : [];
 
@@ -304,7 +321,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
         <InlineBanner
           variant="destructive"
           data-testid="upload-failure"
-          title={`${uploadResult.total}개 중 ${failedCount}개 업로드 실패`}
+          title={uploadFailureText(uploadResult)}
           actions={
             failedItems.length > 0 ? (
               <Button variant="outline" size="sm" onClick={() => startUpload(failedItems, { append: true })}>

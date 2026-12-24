@@ -1,7 +1,7 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { Plus, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -23,7 +23,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { SecurityLevelBadge } from '../../../components/ui/SecurityLevelBadge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../../components/ui/table';
-import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
+import { datasetDetailKey, useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { useAccessGrants } from '../../../hooks/queries/useSecurityLevels';
 import { useAuth } from '../../../hooks/useAuth';
 import { useRecentDatasets } from '../../../hooks/useRecentDatasets';
@@ -48,6 +48,29 @@ function insufficientGrantTitle(g: AccessGrant, levelName: string): string {
 }
 
 /**
+ * 접근을 잃은 데이터셋의 `['datasets', id]` 접두 캐시(상세·허용 목록·데이터 등)를 지운다 — 남기면 다시 방문할 때 낡은 상세가 잠깐 보인다.
+ * 상세 쿼리를 보는 화면이 있는 동안 지우면 곧바로 다시 조회해 404 → 일반 "찾을 수 없습니다" 토스트가 뜨므로, 보는 화면이 없어진 뒤로 미룬다.
+ * 탭의 언마운트가 아니라 쿼리 구독으로 판정하는 이유: 응답 전에 탭이나 데이터셋을 바꾸면 이 탭은 이미 언마운트돼 있다 (WD-1893).
+ */
+function removeDatasetCacheWhenUnobserved(qc: QueryClient, datasetId: number) {
+  const remove = () => qc.removeQueries({ queryKey: datasetDetailKey(datasetId) });
+  const cache = qc.getQueryCache();
+  const detail = cache.find({ queryKey: datasetDetailKey(datasetId), exact: true });
+  if (!detail || detail.getObserversCount() === 0) {
+    remove();
+    return;
+  }
+  const unsubscribe = cache.subscribe((event) => {
+    if (event.query !== detail) return;
+    // 그 전에 다른 까닭(캐시 비우기 등)으로 지워졌으면 구독만 푼다
+    if (event.type === 'removed') unsubscribe();
+    if (event.type !== 'observerRemoved' || detail.getObserversCount() > 0) return;
+    unsubscribe();
+    remove();
+  });
+}
+
+/**
  * 「보안」 탭(목업 s2) — "무엇이 제한되나 / 누가 볼 수 있나". 모든 데이터셋 유형(표·문서·파일) 공통.
  * 잠김 방지 규칙(마지막 항목 제거 불가·본인 제거 확인)은 서버가 강제하고, 여기서는 미리 막거나 확인을 받아 놀라지 않게 한다.
  */
@@ -61,18 +84,6 @@ export function DatasetSecurityTab({ dataset }: { dataset: DatasetDetailResponse
   const { data: grants = [] } = useAccessGrants(dataset.id, !!level?.allowlistRequired);
   const [addOpen, setAddOpen] = useState(false);
   const [selfRemoval, setSelfRemoval] = useState<AccessGrant | null>(null);
-  // 접근을 잃어 목록으로 보낼 때 true — 언마운트 시점에 이 데이터셋의 캐시를 지운다(아래 effect).
-  const lostAccessRef = useRef(false);
-
-  // 접근을 잃었으면 언마운트(=목록으로 이동 완료) 때 ['datasets', id] 접두 캐시(상세·허용 목록·데이터 등)를 지운다.
-  // 마운트 중에 지우면 상세 쿼리가 곧바로 다시 조회해 404 → 일반 "찾을 수 없습니다" 토스트가 뜨므로 언마운트까지 미룬다.
-  // 지우지 않으면 다시 방문할 때 낡은 상세가 잠깐 보인다.
-  useEffect(
-    () => () => {
-      if (lostAccessRef.current) qc.removeQueries({ queryKey: ['datasets', dataset.id] });
-    },
-    [qc, dataset.id],
-  );
 
   /** 본인 사용자 항목이거나 본인이 가진 역할 항목인가 — 제거하면 본인이 잠길 수 있어 확인을 받는다. */
   const isOwnEntry = (g: AccessGrant) =>
@@ -80,7 +91,9 @@ export function DatasetSecurityTab({ dataset }: { dataset: DatasetDetailResponse
 
   const remove = useMutation({
     mutationFn: (grantId: number) => securityLevelsApi.removeGrant(dataset.id, grantId),
-    onSuccess: async () => {
+    // 누른 순간의 주소 — 응답이 왔을 때 아직 이 데이터셋을 보고 있는지 가린다 (WD-1893)
+    onMutate: () => ({ sourcePath: window.location.pathname }),
+    onSuccess: async (_data, _grantId, context) => {
       // 제거 뒤 여전히 볼 수 있는지 캐시 밖에서 확인한다. 숨김 데이터셋은 어디서나 404 라서,
       // 캐시된 상세를 그냥 무효화하면 페이지가 "찾을 수 없습니다" 오류로 튕겨 원인을 알 수 없다.
       // 관리자 우회·역할 항목 등으로 계속 보이면 그대로 머문다.
@@ -90,12 +103,15 @@ export function DatasetSecurityTab({ dataset }: { dataset: DatasetDetailResponse
         .catch((e: unknown) => (isAxiosError(e) && e.response?.status === 404 ? null : undefined));
       if (stillVisible === null) {
         // 마운트된 상세 쿼리가 404 로 재조회되지 않도록 refetch 없이 stale 표시만 하고 목록으로 보낸다.
-        // 이 데이터셋 캐시는 언마운트 때 지우고(lostAccessRef), 최근 본 데이터셋 바로가기에서도 뺀다.
-        lostAccessRef.current = true;
+        // 이 데이터셋 캐시는 상세를 보는 화면이 없어진 뒤에 지우고, 최근 본 데이터셋 바로가기에서도 뺀다.
         removeRecent(dataset.id);
         void qc.invalidateQueries({ queryKey: ['datasets'], refetchType: 'none' });
         toast.info('허용 목록에서 제거했습니다. 더 이상 이 데이터셋에 접근할 수 없습니다.');
-        navigate('/data/datasets');
+        // 다른 화면·데이터셋으로 옮겼으면 안내만 하고 끌고 가지 않는다 (WD-1893).
+        // 이 탭의 언마운트(useIsMounted)는 보지 않는다 — 같은 데이터셋의 다른 탭으로 바꾸거나 A→B→A 로 돌아온 경우는
+        // 탭이 새것이어도 접근을 잃은 상세를 보고 있으므로 목록으로 보내야 한다. 그래서 주소만으로 판정한다.
+        if (window.location.pathname === context.sourcePath) navigate('/data/datasets');
+        removeDatasetCacheWhenUnobserved(qc, dataset.id);
         return;
       }
       toast.success('허용 목록에서 제거했습니다');
