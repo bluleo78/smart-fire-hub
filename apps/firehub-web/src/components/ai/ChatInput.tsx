@@ -248,15 +248,20 @@ export function ChatInput({
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData.items);
-    const imageItems = items.filter(item => item.type.startsWith('image/'));
-    if (imageItems.length > 0) {
-      e.preventDefault();
-      const files = imageItems
-        .map(item => item.getAsFile())
-        .filter((f): f is File => f !== null);
-      addFiles(files);
-    }
+    const images = Array.from(e.clipboardData.items)
+      .filter(item => item.type.startsWith('image/'))
+      .map(item => item.getAsFile())
+      .filter((f): f is File => f !== null);
+    if (images.length === 0) return;
+    // 엑셀에서 셀을 복사하면 글과 그 모습을 그린 그림이 함께 온다 — 글이 있으면 막지 않고 글을 그대로 붙인다 (WD-1924 리뷰 후속).
+    // 다만 파일을 복사하면 글 자리에 파일 이름이나 경로가 올 수 있어, 글이 그것뿐이면 그림을 첨부한다.
+    // 맥은 한글 이름의 자모를 풀어 쓰기도 해 NFC 로 맞춰 견준다.
+    const baseName = (path: string) => path.normalize('NFC').split(/[\\/]/).at(-1)?.trim();
+    const names = new Set(Array.from(e.clipboardData.files, f => baseName(f.name)));
+    const lines = e.clipboardData.getData('text/plain').split(/[\r\n]+/).filter(line => line.trim());
+    if (lines.some(line => !names.has(baseName(line)))) return;
+    e.preventDefault();
+    addFiles(images);
   };
 
   const isDisabled = disabled || isStreaming || isUploading;

@@ -515,6 +515,34 @@ describe('ChatInput 첨부 형식 (WD-1924)', () => {
     });
     expect(info).toHaveBeenCalledExactlyOnceWith('파일을 올리는 중이라 잠시 뒤에 첨부할 수 있습니다.');
   });
+
+  /** 그림 하나와 글을 함께 붙여넣는다 — 기본 붙여넣기가 막히지 않았으면 true */
+  const pasteImage = (name: string, text: string) => {
+    const image = new File(['p'], name, { type: 'image/png' });
+    return fireEvent.paste(textarea(), {
+      clipboardData: {
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => image }],
+        files: [image],
+        getData: (type: string) => (type === 'text/plain' ? text : ''),
+      },
+    });
+  };
+
+  it('엑셀 셀처럼 글과 그림이 함께 오면 글 붙여넣기를 막지 않고 그림은 첨부하지 않는다', () => {
+    render(<ChatInput onSend={vi.fn()} />);
+    expect(pasteImage('image.png', '월\t매출\r\n1월\t100')).toBe(true);
+    expect(screen.queryByText('image.png')).toBeNull();
+  });
+
+  it.each([
+    ['화면 캡처(글 없음)', 'image.png', ''],
+    ['그림 파일 복사(글이 자모를 푼 파일 이름)', '사진.png', '사진.png'.normalize('NFD')],
+    ['그림 파일 복사(글이 파일 경로)', '사진.png', '/home/u/사진.png'],
+  ])('%s 는 그림을 첨부하고 글은 붙이지 않는다', (_label, name, text) => {
+    render(<ChatInput onSend={vi.fn()} />);
+    expect(pasteImage(name, text)).toBe(false);
+    expect(screen.getByText(name)).toBeInTheDocument();
+  });
 });
 
 describe('ChatInput 보내지 않은 입력 보관 (WD-1874)', () => {

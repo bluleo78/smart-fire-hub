@@ -3,7 +3,9 @@
  *
  * 왜: 브라우저가 주는 형식 이름은 컴퓨터 설정에 따라 비거나(.md) 다른 값(.csv → 엑셀)이 된다.
  * 붙일 때 한 번 「종류 + 서버가 아는 형식 이름」으로 정해, 고를 수 있는 형식은 보낼 수 있고 서버가 받지 않는 파일은 바로 거절한다.
- * 두 표는 서버 FileUploadService(ALLOWED_MIME_TYPES·MIME_TO_CATEGORY·resolveMimeType)와 같아야 한다.
+ * 두 표는 서버 FileUploadService 와 같아야 한다(ALLOWED_MIME_TYPES·MIME_TO_CATEGORY, resolveMimeType 의 확장자 표).
+ * 확장자를 보는 때는 다르다: 여기는 형식 이름이 비었거나 서버가 모르는 값이면 보고, 서버는 비었거나 octet-stream 일 때만 본다.
+ * 그래서 아래 resolveChatAttachment 가 정한 이름으로 파일을 다시 싸야 한다 — 빼면 엑셀 형식으로 온 .csv 를 서버가 거절한다.
  */
 
 export type ChatAttachmentCategory = 'IMAGE' | 'PDF' | 'TEXT' | 'DATA' | 'DOCUMENT';
