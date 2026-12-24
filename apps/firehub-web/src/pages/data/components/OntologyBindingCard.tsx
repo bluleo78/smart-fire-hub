@@ -47,8 +47,9 @@ export function OntologyBindingCard({ datasetId }: OntologyBindingCardProps) {
   const handleBind = async () => {
     if (!selected) return;
     try {
-      const result = await bindOntology.mutateAsync({ ontologyId: Number(selected) });
-      // WD-184: 다른 모델로 다시 연결해 이전 모델 기준 매핑이 지워졌으면 그 사실을 함께 알린다(이 카드는 보통 첫 연결이라 드물다).
+      // 「연결 없음」을 보고 누른 것이다 — 그사이 다른 온톨로지가 연결됐으면 덮지 않고 409 로 거절돼 최신 연결을 다시 읽는다(WD-1919).
+      const result = await bindOntology.mutateAsync({ ontologyId: Number(selected), base: { ontologyId: null } });
+      // 「변경」 창과 같은 문구 함수를 쓴다(WD-184) — 여기서는 다른 연결을 덮지 않으므로 보통 첫 문장만 나온다.
       toast.success(bindSuccessMessage(result));
     } catch (error) {
       handleApiError(error, '온톨로지 연결에 실패했습니다.');

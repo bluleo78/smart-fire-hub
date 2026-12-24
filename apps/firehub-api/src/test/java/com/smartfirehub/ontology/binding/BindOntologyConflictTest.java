@@ -13,6 +13,7 @@ import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.ontology.dto.BindOntologyResponse;
+import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.ontology.service.OntologyService;
 import com.smartfirehub.support.DatasetLinkTestSupport;
 import com.smartfirehub.support.IntegrationTestBase;
@@ -38,11 +39,15 @@ class BindOntologyConflictTest extends IntegrationTestBase {
   private static final String CONFLICT_MESSAGE =
       "온톨로지 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 온톨로지를 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.";
 
+  private static final String ALREADY_BOUND_MESSAGE =
+      "화면을 불러온 뒤 다른 곳에서 이 데이터셋에 온톨로지를 먼저 연결해 연결하지 않았습니다. 지금 연결된 온톨로지와 매핑을 확인하세요.";
+
   @Autowired private DatasetService datasetService;
   @Autowired private DatasetOntologyService datasetOntologyService;
   @Autowired private OntologyService ontologyService;
   @Autowired private MappingService mappingService;
   @Autowired private MappingRepository mappingRepository;
+  @Autowired private DatasetOntologyRepository datasetOntologyRepository;
   @Autowired private ObjectMapper objectMapper;
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder encoder;
@@ -111,7 +116,13 @@ class BindOntologyConflictTest extends IntegrationTestBase {
 
   /** B 로 바꾸면서 화면이 보던 연결(A)과 매핑 버전(또는 「없음」)을 싣는 요청. */
   private BindOntologyRequest toB(LocalDateTime expectedMappingUpdatedAt, Boolean expectedAbsent) {
-    return new BindOntologyRequest(ontologyB, ontologyA, expectedMappingUpdatedAt, expectedAbsent);
+    return new BindOntologyRequest(
+        ontologyB, ontologyA, null, expectedMappingUpdatedAt, expectedAbsent);
+  }
+
+  /** 「연결 없음」을 보인 첫 연결 카드의 요청. */
+  private static BindOntologyRequest firstBindTo(Long ontologyId) {
+    return new BindOntologyRequest(ontologyId, null, true, null, null);
   }
 
   private void assertRejected(BindOntologyRequest request) {
@@ -179,6 +190,42 @@ class BindOntologyConflictTest extends IntegrationTestBase {
     assertThat(stored()).isEqualTo(latest);
   }
 
+  // 첫 연결 카드는 「연결 없음」을 보고 보낸다 — 그사이 다른 사람이 연결하고 저장한 매핑을 덮으면 안 된다.
+  @Test
+  void 연결_없음으로_보였는데_연결이_생겼으면_거절되고_매핑이_남는다() {
+    MappingResponse latest = save("name");
+
+    assertThatThrownBy(() -> bind(firstBindTo(ontologyB)))
+        .isInstanceOf(EditConflictException.class)
+        .hasMessage(ALREADY_BOUND_MESSAGE);
+
+    assertThat(boundOntology()).isEqualTo(ontologyA);
+    assertThat(stored()).isEqualTo(latest);
+  }
+
+  // 응답을 잃고 다시 누르거나 둘이 같은 온톨로지를 고른 때 — 지울 것이 없으니 실패로 알리지 않는다.
+  @Test
+  void 연결_없음으로_보였어도_같은_온톨로지가_연결됐으면_성공하고_매핑이_남는다() {
+    MappingResponse latest = save("name");
+
+    BindOntologyResponse response = bind(firstBindTo(ontologyA));
+
+    assertThat(response.mappingRemoved()).isFalse();
+    assertThat(boundOntology()).isEqualTo(ontologyA);
+    assertThat(stored()).isEqualTo(latest);
+  }
+
+  @Test
+  void 연결_없음_그대로면_첫_연결된다() {
+    inTenantFixture(() -> datasetOntologyRepository.deleteByDataset(datasetId));
+
+    BindOntologyResponse response = bind(firstBindTo(ontologyB));
+
+    assertThat(response.previousOntologyId()).isNull();
+    assertThat(response.mappingRemoved()).isFalse();
+    assertThat(boundOntology()).isEqualTo(ontologyB);
+  }
+
   @Test
   void 기준이_없으면_비교하지_않는다() {
     save("name");
@@ -195,7 +242,7 @@ class BindOntologyConflictTest extends IntegrationTestBase {
   void 낡은_기준이면_온톨로지가_잘못돼도_충돌로_답한다() {
     MappingResponse latest = save("name");
 
-    assertRejected(new BindOntologyRequest(999_999_999L, ontologyA, null, true));
+    assertRejected(new BindOntologyRequest(999_999_999L, ontologyA, null, null, true));
 
     assertThat(boundOntology()).isEqualTo(ontologyA);
     assertThat(stored()).isEqualTo(latest);

@@ -761,7 +761,8 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     await user.click(screen.getByRole('button', { name: '연결' }));
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    expect(put.calls[0].body).toEqual({ ontologyId: 1 });
+    // 「연결 없음」을 보고 눌렀다는 기준을 싣는다(WD-1919)
+    expect(put.calls[0].body).toEqual({ ontologyId: 1, expectedOntologyAbsent: true });
     // 연결 성공 뒤 재조회가 「연결됨」을 받아 카드가 사라지고 연결된 온톨로지 이름이 보인다
     await waitFor(() => expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));

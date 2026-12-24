@@ -622,7 +622,7 @@ describe('useBindOntology', () => {
     const { queryClient, result } = setup(response);
     let returned: BindOntologyResponse | null = null;
     await act(async () => {
-      returned = await result.current.mutateAsync({ ontologyId: 2 });
+      returned = await result.current.mutateAsync({ ontologyId: 2, base: { ontologyId: 1 } });
     });
     expect(returned).toEqual(response);
     expect(queryClient.getQueryState(['datasets', 5, 'ontology-binding'])?.isInvalidated).toBe(true);
@@ -634,7 +634,7 @@ describe('useBindOntology', () => {
     const { queryClient, result } = setup(undefined);
     let returned: BindOntologyResponse | null | undefined;
     await act(async () => {
-      returned = await result.current.mutateAsync({ ontologyId: 1 });
+      returned = await result.current.mutateAsync({ ontologyId: 1, base: { ontologyId: 1 } });
     });
     expect(returned).toBeNull();
     expect(queryClient.getQueryState(['datasets', 5, 'ontology-binding'])?.isInvalidated).toBe(true);
@@ -647,7 +647,7 @@ describe('useBindOntology', () => {
   it('연결하면 다시 읽기를 기다리지 않고 새 연결을 캐시에 넣는다 — 응답 본문이 없어도 (WD-1892)', async () => {
     const { queryClient, result } = setup(undefined);
     await act(async () => {
-      await result.current.mutateAsync({ ontologyId: 2 });
+      await result.current.mutateAsync({ ontologyId: 2, base: { ontologyId: 1 } });
     });
     expect(queryClient.getQueryData(BINDING)).toEqual({ datasetId: 5, ontologyId: 2 });
     expect(queryClient.getQueryState(BINDING)?.isInvalidated).toBe(true);
@@ -657,7 +657,7 @@ describe('useBindOntology', () => {
     const { queryClient, result } = setup(undefined);
     queryClient.setQueryData(MAPPING, null);
     await act(async () => {
-      await result.current.mutateAsync({ ontologyId: 2 });
+      await result.current.mutateAsync({ ontologyId: 2, base: { ontologyId: 1 } });
     });
     expect(queryClient.getQueryState(MAPPING)?.isInvalidated).toBe(true);
     // 지워진 매핑이 있다는 표시가 없으면 사용처는 그대로다
@@ -674,7 +674,7 @@ describe('useBindOntology', () => {
       staleAtBind = queryClient.getQueryState(MAPPING)?.isInvalidated;
     });
     await act(async () => {
-      await result.current.mutateAsync({ ontologyId: 2 });
+      await result.current.mutateAsync({ ontologyId: 2, base: { ontologyId: 1 } });
     });
     unsubscribe();
     expect(staleAtBind).toBe(true);
@@ -698,7 +698,7 @@ describe('useBindOntology', () => {
       .mockRejectedValue(new Error('network'));
     act(() => void queryClient.invalidateQueries({ queryKey: BINDING }));
     await act(async () => {
-      await result.current.bind.mutateAsync({ ontologyId: 2 });
+      await result.current.bind.mutateAsync({ ontologyId: 2, base: { ontologyId: 1 } });
     });
     // 새 연결의 매핑은 이미 「없음」으로 확인했다
     queryClient.setQueryData(MAPPING, null);
@@ -715,7 +715,7 @@ describe('useBindOntology', () => {
     // 캐시된 「온톨로지를 연결하세요」 사유가 남으면 연결한 뒤에도 승인 버튼이 잠겨 보인다.
     queryClient.setQueryData([REVIEW_ITEMS_QUERY_KEY, 'pending'], []);
     await act(async () => {
-      await result.current.mutateAsync({ ontologyId: 1 });
+      await result.current.mutateAsync({ ontologyId: 1, base: { ontologyId: 1 } });
     });
     expect(queryClient.getQueryState([REVIEW_ITEMS_QUERY_KEY, 'pending'])?.isInvalidated).toBe(true);
   });
@@ -735,13 +735,13 @@ describe('useBindOntology — 기준과 편집 충돌(WD-1919)', () => {
   };
 
   it.each([
-    ['기준이 없으면 온톨로지만', undefined, { ontologyId: 2 }],
     [
       '알린 매핑이 있으면 그 updatedAt 을 글자 그대로',
       { ontologyId: 1, mapping: saved },
       { ontologyId: 2, expectedOntologyId: 1, expectedMappingUpdatedAt: '2026-12-24T01:00:00.123456' },
     ],
     ['「없음」을 알렸으면 expectedMappingAbsent 를', { ontologyId: 1, mapping: null }, { ontologyId: 2, expectedOntologyId: 1, expectedMappingAbsent: true }],
+    ['「연결 없음」을 보였으면 expectedOntologyAbsent 를', { ontologyId: null }, { ontologyId: 2, expectedOntologyAbsent: true }],
     ['매핑을 모르면 연결 기준만', { ontologyId: 1, mapping: undefined }, { ontologyId: 2, expectedOntologyId: 1 }],
   ])('%s 싣는다', async (_name, base, body) => {
     const { wrapper } = createQueryHarness();
@@ -775,7 +775,7 @@ describe('useBindOntology — 기준과 편집 충돌(WD-1919)', () => {
     });
 
     await act(async () => {
-      await expect(result.current.bind.mutateAsync({ ontologyId: 2 })).rejects.toBe(error);
+      await expect(result.current.bind.mutateAsync({ ontologyId: 2, base: { ontologyId: 1 } })).rejects.toBe(error);
     });
 
     expect(mappingApi.getMapping).toHaveBeenCalledTimes(reads);

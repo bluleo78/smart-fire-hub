@@ -23,6 +23,9 @@ public class DatasetOntologyService {
   private static final String EDIT_CONFLICT_MESSAGE =
       "온톨로지 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 온톨로지를 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.";
 
+  private static final String ALREADY_BOUND_MESSAGE =
+      "화면을 불러온 뒤 다른 곳에서 이 데이터셋에 온톨로지를 먼저 연결해 연결하지 않았습니다. 지금 연결된 온톨로지와 매핑을 확인하세요.";
+
   private final DatasetOntologyRepository bindingRepository;
   private final OntologyRepository ontologyRepository;
   // WD-184: 다른 모델로 재연결할 때 옛 모델 기준 매핑을 지우고, 그 동안 매핑 저장과 직렬화하는 데이터셋 행 잠금을 잡는다.
@@ -104,6 +107,13 @@ public class DatasetOntologyService {
     if (request.expectedOntologyId() != null
         && !request.expectedOntologyId().equals(previousOntologyId)) {
       throw new EditConflictException(EDIT_CONFLICT_MESSAGE);
+    }
+    // 「연결 없음」으로 보인 첫 연결 카드 — 그사이 다른 온톨로지가 연결됐으면 그 연결과 매핑을 덮지 않는다.
+    // 같은 온톨로지면 지울 것이 없으니 그대로 성공시킨다(응답을 잃고 다시 누른 때 등).
+    if (Boolean.TRUE.equals(request.expectedOntologyAbsent())
+        && previousOntologyId != null
+        && !previousOntologyId.equals(request.ontologyId())) {
+      throw new EditConflictException(ALREADY_BOUND_MESSAGE);
     }
     // 매핑 기준이 없으면 견줄 것이 없으니 매핑 행을 잠그지 않는다.
     if (request.expectedMappingUpdatedAt() == null
