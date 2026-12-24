@@ -110,28 +110,30 @@ export function isAnyUploading(state: UploadsByFolder): boolean {
 const fullPath = (folderPath: string, item: UploadItem) => (folderPath ? `${folderPath}/${item.path}` : item.path);
 
 /**
- * 어느 폴더에서든 이 묶음보다 뒤에 시작한 업로드가 올린 전체 경로 — 시도한 것 모두와, 그중 올라간 것.
- * id 는 시작한 순서라 폴더가 달라도 앞뒤를 가릴 수 있다.
+ * 어느 폴더에서든 이 묶음보다 뒤에 시작한 업로드가 맡은 전체 경로(covered)와, 그중 올라간 것(uploaded).
+ * 물러난(replaced) 묶음이 못 올린 파일은 맡은 것으로 치지 않는다 — 그 폴더에서도 재시도할 수 없어, 여기서까지 빼면
+ * 어느 폴더에도 재시도가 없는 파일이 된다. id 는 시작한 순서라 폴더가 달라도 앞뒤를 가릴 수 있다.
  */
 function laterUploads(state: UploadsByFolder, id: number) {
-  const attempted = new Set<string>();
+  const covered = new Set<string>();
   const uploaded = new Set<string>();
   for (const [folderPath, folder] of state) {
     for (const batch of folder.batches) {
       if (batch.id <= id) continue;
-      for (const item of batch.items) attempted.add(fullPath(folderPath, item));
+      if (!batch.replaced) for (const item of batch.items) covered.add(fullPath(folderPath, item));
       if (!batch.result) continue;
       const notUploaded = new Set([...batch.result.failedItems, ...batch.result.rejectedItems.map((r) => r.item)]);
       for (const item of batch.items) if (!notUploaded.has(item)) uploaded.add(fullPath(folderPath, item));
     }
   }
-  return { attempted, uploaded };
+  for (const path of uploaded) covered.add(path);
+  return { covered, uploaded };
 }
 
 /**
  * 끝난 묶음들의 실패를 합친다 — 도는 묶음을 기다리지 않는다(그동안 앞 실패가 안 보이면 안 된다).
  * 도는 묶음이 있으면 무엇을 다시 올릴지 아직 정해지지 않아 재시도 항목은 비운다.
- * 뒤에 시작한 업로드가 같은 파일을 다시 올렸으면 재시도에서 빼고(옛 파일이 새 파일을 덮지 않게), 그것이 올라갔으면
+ * 뒤에 시작한 업로드가 같은 파일을 맡았으면 재시도에서 빼고(옛 파일이 새 파일을 덮지 않게), 그것이 올라갔으면
  * 실패로도 세지 않는다(파일이 있는데 실패라고 하지 않게).
  */
 function summarizeFailure(state: UploadsByFolder, folderPath: string, batches: UploadBatch[]) {
@@ -145,7 +147,7 @@ function summarizeFailure(state: UploadsByFolder, folderPath: string, batches: U
     const { failedItems } = result;
     const later = laterUploads(state, id);
     failed += result.total - result.succeeded - failedItems.filter((it) => later.uploaded.has(fullPath(folderPath, it))).length;
-    retryItems.push(...failedItems.filter((it) => !later.attempted.has(fullPath(folderPath, it))));
+    retryItems.push(...failedItems.filter((it) => !later.covered.has(fullPath(folderPath, it))));
   }
   if (failed === 0) return null;
   return { total, failed, retryItems: hasPending(batches) ? [] : retryItems };
@@ -157,15 +159,17 @@ export function summarizeFolder(
   folderPath: string,
 ): {
   failure: { total: number; failed: number; retryItems: UploadItem[] } | null; // 끝난 묶음에 실패가 없으면 null
-  requestFailed: boolean; // 묶음이 하나뿐이고 발급 요청째 실패
+  requestFailed: boolean; // 보일 묶음이 모두 발급 요청째 실패했고, 아직 올라가지 않은 파일이 있음
   rejected: UploadResult['rejectedItems'];
 } {
   const folder = state.get(folderPath);
   const batches = liveBatches(state, folderPath);
-  // 혼자 발급 요청째 실패했으면 드롭존 문구도 바꾼다. 배너·재시도는 부분 실패와 똑같이 보인다(WD-1901).
-  const requestFailed = batches.length === 1 && batches[0].status === 'error';
+  const failure = summarizeFailure(state, folderPath, batches);
+  // 하나도 올리지 못하고 발급 요청째 실패했으면 드롭존 문구도 바꾼다. 배너·재시도는 부분 실패와 똑같이 보인다(WD-1901).
+  // failure 가 없으면 다른 폴더에서 이미 올린 것이라 실패라고 하지 않는다.
+  const requestFailed = failure !== null && batches.every((batch) => batch.status === 'error');
   return {
-    failure: summarizeFailure(state, folderPath, batches),
+    failure,
     requestFailed,
     rejected: folder?.rejected ?? [],
   };

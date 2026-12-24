@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/test/renderScreen';
 
 import type { ObjectItem, ObjectListResponse } from '../../../api/objects';
-import { createGate } from '../../admin/adminShared.test-helpers';
+import { createGate, sleep } from '../../admin/adminShared.test-helpers';
 import { API,dataBaseHandlers, expectNoRequest } from '../dataTest.test-helpers';
 import { DatasetObjectsTab } from './DatasetObjectsTab';
 
@@ -826,23 +826,21 @@ describe('FILE 오브젝트 탭 — 업로드 겹침 (WD-1905)', () => {
     expect(upload.payloads[2].path).toBe('제품');
   });
 
+  /** 디렉터리 dropped 를 zone 에 놓는다 — 읽기 결과는 readEntries 가 정한다 */
+  function dropFolder(zone: HTMLElement, readEntries: (ok: (entries: unknown[]) => void, fail: (e: Error) => void) => void) {
+    const dir = { isFile: false, isDirectory: true, name: 'dropped', createReader: () => ({ readEntries }) };
+    fireEvent.drop(zone, { dataTransfer: { items: [{ webkitGetAsEntry: () => dir }], files: [] } });
+  }
+
   /** 파일 1개(a.txt)가 든 디렉터리 dropped 를 zone 에 놓는다 — 돌려준 gate 를 풀기 전까지는 폴더를 읽는 중이다 */
   function dropSlowFolder(zone: HTMLElement) {
     const gate = createGate();
     const child = { isFile: true, isDirectory: false, name: 'a.txt', file: (ok: (f: File) => void) => ok(txt('a.txt')) };
     let reads = 0;
-    const dir = {
-      isFile: false,
-      isDirectory: true,
-      name: 'dropped',
-      createReader: () => ({
-        readEntries: (ok: (entries: unknown[]) => void) => {
-          if (reads++ === 0) void gate.promise.then(() => ok([child]));
-          else ok([]);
-        },
-      }),
-    };
-    fireEvent.drop(zone, { dataTransfer: { items: [{ webkitGetAsEntry: () => dir }], files: [] } });
+    dropFolder(zone, (ok) => {
+      if (reads++ === 0) void gate.promise.then(() => ok([child]));
+      else ok([]);
+    });
     return gate;
   }
 
@@ -874,6 +872,47 @@ describe('FILE 오브젝트 탭 — 업로드 겹침 (WD-1905)', () => {
 
     await waitFor(() => expect(upload.payloads).toHaveLength(1));
     expect(upload.payloads[0]).toEqual({ path: '제품', files: [{ filename: 'dropped/a.txt' }] });
+  });
+
+  it('놓은 폴더를 읽지 못하면 토스트로 알리고 아무것도 올리지 않는다', async () => {
+    const upload = uploadServer();
+    renderObjects('', [objectsServer().handler, ...upload.handlers]);
+    dropFolder(await dropzone(), (_ok, fail) => fail(new Error('NotReadableError')));
+
+    expect(await screen.findByText(/놓은 파일을 읽지 못해 업로드하지 않았습니다/)).toBeInTheDocument();
+    expect(upload.payloads).toHaveLength(0);
+  });
+
+  it('업로드가 요청째 실패해도 다른 폴더의 드롭존은 올라갈 폴더를 안내한다', async () => {
+    const upload = uploadServer({ urlsFail: () => true });
+    const view = renderObjects(q('제품'), [objectsServer().handler, ...upload.handlers]);
+    await chooseFiles(view, txt('lost.txt'));
+    expect(await screen.findByRole('button', { name: /업로드 실패 — 다시 시도하세요/ })).toBeInTheDocument();
+
+    await moveTo(view, '문서');
+    expect(await dropzone()).toHaveTextContent('문서 폴더에 파일·폴더를 드래그하거나 클릭하여 업로드');
+    expect(screen.queryByRole('button', { name: /업로드 실패/ })).not.toBeInTheDocument();
+  });
+
+  it('첫 목록 조회가 끝나기 전에 업로드가 끝나도 올린 파일이 목록에 보인다', async () => {
+    const gate = createGate();
+    const upload = uploadServer();
+    let lists = 0;
+    const list = http.get(API + '/datasets/' + DATASET_ID + '/objects', async () => {
+      // 첫 조회는 업로드 전 목록을 들고 늦게 온다
+      if (lists++ > 0) return HttpResponse.json(folderPage([], [file('new.txt')]) as unknown as Record<string, unknown>);
+      await gate.promise;
+      return HttpResponse.json(folderPage([], []) as unknown as Record<string, unknown>);
+    });
+    const view = renderObjects('', [list, ...upload.handlers]);
+    await chooseFiles(view, txt('new.txt'));
+    await waitFor(() => expect(upload.puts).toHaveLength(1));
+
+    expect(await within(await objectList()).findByRole('button', { name: 'new.txt' })).toBeInTheDocument();
+    // 취소한 첫 조회의 옛 응답이 뒤늦게 와도 덮지 않는다
+    gate.release();
+    await act(() => sleep(50));
+    expect(screen.getByRole('button', { name: 'new.txt' })).toBeInTheDocument();
   });
 });
 
