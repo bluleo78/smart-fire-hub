@@ -3,9 +3,10 @@
  * 컴포넌트 파일 밖에 둔 것은 react-refresh 규칙 때문이다.
  */
 import { useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { matchPath, useNavigate } from 'react-router-dom';
 
 import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
+import { parseRouteId } from '@/lib/route-id';
 import { resolveTabParam } from '@/lib/tab-param';
 
 import { navLocationKey } from './nav-location';
@@ -28,6 +29,15 @@ export function jobTabUrl(jobId: number, tab: JobTab): string {
 /** 지금 브라우저 주소의 탭 — 렌더 때 값이 옛 것일 수 있는 이벤트 처리기에서 쓴다 (WD-1768·WD-1779) */
 export function tabInUrl<T extends string>(tabs: readonly T[]) {
   return resolveTabParam(new URLSearchParams(window.location.search).get('tab'), tabs, 'overview' as T);
+}
+
+/**
+ * 지금 브라우저 주소가 그 작업의 상세인가 — 화면이 사라진 뒤에도 물을 수 있게 렌더 값이 아니라 주소를 본다.
+ * 화면 라우트와 같은 규칙(matchPath·parseRouteId)으로 견줘 끝에 / 가 붙은 주소도 같은 작업이다.
+ * 아래 토스트 이동은 이것을 쓰지 않는다 — 주소 글자가 다르면 저장 중 판정(movedAway)이 「떠남」으로 읽으므로 확인을 거쳐 옮긴다 (WD-1895)
+ */
+export function isAtJob(jobId: number): boolean {
+  return parseRouteId(matchPath('/ai-insights/jobs/:id', navLocationKey())?.params.id) === jobId;
 }
 
 /**
