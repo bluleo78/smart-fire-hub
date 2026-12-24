@@ -7,7 +7,7 @@
  * 서버는 MSW 로 모킹한다 — GET /objects?path=&q=&token=, POST upload-urls {path, files}, presign GET, MinIO PUT 계약만 따른다.
  * window.open 은 가짜 창(이동 주소·닫힘만 기록)으로 바꾼다 — 팝업 자체의 동작은 브라우저 소관이다(E2E 와 같은 전제).
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -79,7 +79,13 @@ type UploadBody = { path?: string; files: { filename: string }[] };
  * @param urlsFail n 번째(0부터) upload-urls 요청을 네트워크 오류로 통째로 실패시킨다(WD-1901)
  */
 function uploadServer(
-  options: { rejectReason?: (filename: string) => string | undefined; putStatus?: (n: number) => number; urlsFail?: (n: number) => boolean } = {},
+  options: {
+    rejectReason?: (filename: string) => string | undefined;
+    putStatus?: (n: number) => number;
+    urlsFail?: (n: number) => boolean;
+    /** n 번째(0부터) upload-urls 요청을 붙잡거나(promise) 요청째 실패(상태 코드)시킨다 — 겹친 업로드용 */
+    onRequest?: (n: number) => Promise<number | void>;
+  } = {},
 ) {
   const payloads: UploadBody[] = [];
   const puts: string[] = [];
@@ -88,6 +94,8 @@ function uploadServer(
     payloads.push(body);
     // 묶음 전체 실패(WD-1901) — 본문을 모은 뒤 끊어 재시도가 무엇을 보냈는지 볼 수 있게 한다
     if (options.urlsFail?.(payloads.length - 1)) return HttpResponse.error();
+    const failStatus = await options.onRequest?.(payloads.length - 1);
+    if (failStatus) return HttpResponse.json({ status: failStatus }, { status: failStatus });
     const base = body.path ? body.path + '/' : '';
     const targets = body.files.map((f, i) => {
       const error = options.rejectReason?.(f.filename);
@@ -702,6 +710,170 @@ describe('FILE 오브젝트 탭 — 업로드 전체 실패 (WD-1901)', () => {
     await view.user.upload(folder, txt('dir.txt'));
     expect(folder.value).toBe('');
     await waitFor(() => expect(upload.puts).toHaveLength(2));
+  });
+});
+
+describe('FILE 오브젝트 탭 — 업로드 겹침 (WD-1905)', () => {
+  /** 첫 upload-urls 요청만 gate 로 붙잡는 서버 — failStatus 를 주면 풀린 뒤 요청째 실패한다 */
+  function holdFirst(options: Parameters<typeof uploadServer>[0] = {}, failStatus?: number) {
+    const gate = createGate();
+    const upload = uploadServer({
+      ...options,
+      onRequest: async (n) => {
+        if (n > 0) return undefined;
+        await gate.promise;
+        return failStatus;
+      },
+    });
+    return { gate, upload };
+  }
+
+  /** 제품 폴더에서 first 를 올려 붙잡아 둔 채 second 를 또 올린다 */
+  async function uploadOverlapped(upload: ReturnType<typeof uploadServer>, first: File, second: File) {
+    const view = renderObjects(q('제품'), [objectsServer().handler, ...upload.handlers]);
+    await within(await objectList()).findByRole('button', { name: '개요.pdf' });
+    await chooseFiles(view, first);
+    await waitFor(() => expect(upload.payloads).toHaveLength(1));
+    // 올리는 중에는 드롭존 문구가 바뀌므로 인풋을 직접 찾는다
+    const input = screen.getByRole('button', { name: /업로드 중…/ }).querySelector('input[type="file"]');
+    await view.user.upload(input as HTMLElement, second);
+    await waitFor(() => expect(upload.payloads).toHaveLength(2));
+    return view;
+  }
+
+  /** 지금 폴더에서 경로 표시의 「전체」로 올라간 뒤 name 폴더로 들어간다 */
+  async function moveTo(view: ReturnType<typeof renderObjects>, name: string) {
+    await view.user.click(within(breadcrumb()).getByRole('button', { name: '전체' }));
+    await view.user.click(await screen.findByRole('button', { name }));
+    await waitFor(() => expect(queryOf(view, 'path')).toBe(name));
+  }
+
+  it('앞 업로드가 도는 중에 또 올리고 앞 것이 실패하면 배너로 알리고 재시도한다', async () => {
+    // 뒤 묶음의 PUT 이 먼저 간다 — 두 번째(n=1) PUT 이 앞 묶음 것이다
+    const { gate, upload } = holdFirst({ putStatus: (n) => (n === 1 ? 500 : 200) });
+    const view = await uploadOverlapped(upload, txt('first.txt'), txt('second.txt'));
+    await waitFor(() => expect(upload.puts).toHaveLength(1));
+    gate.release();
+
+    const banner = await screen.findByTestId('upload-failure');
+    expect(banner).toHaveTextContent('2개 중 1개 업로드 실패');
+    await view.user.click(within(banner).getByRole('button', { name: '실패건 재시도' }));
+    await waitFor(() => expect(upload.payloads).toHaveLength(3));
+    expect(upload.payloads[2].files.map((f) => f.filename)).toEqual(['first.txt']);
+    // 도는 동안 숨은 것이 아니라 재시도가 성공해 끝난 뒤에도 배너가 없어야 한다
+    await waitFor(() => expect(upload.puts).toHaveLength(3));
+    await dropzone();
+    expect(screen.queryByTestId('upload-failure')).not.toBeInTheDocument();
+  });
+
+  it('앞 업로드가 먼저 실패하면 뒤 업로드가 도는 중에도 배너로 알린다', async () => {
+    const gates = [createGate(), createGate()];
+    const upload = uploadServer({
+      putStatus: (n) => (n === 0 ? 500 : 200),
+      onRequest: async (n) => gates[n]?.promise,
+    });
+    await uploadOverlapped(upload, txt('first.txt'), txt('second.txt'));
+    gates[0].release();
+
+    const banner = await screen.findByTestId('upload-failure');
+    expect(banner).toHaveTextContent('1개 중 1개 업로드 실패');
+    // 다 끝나기 전에는 재시도 대상이 정해지지 않아 버튼을 두지 않는다
+    expect(within(banner).queryByRole('button', { name: '실패건 재시도' })).not.toBeInTheDocument();
+    gates[1].release();
+
+    expect(await screen.findByRole('button', { name: '실패건 재시도' })).toBeInTheDocument();
+    expect(screen.getByTestId('upload-failure')).toHaveTextContent('2개 중 1개 업로드 실패');
+  });
+
+  it('앞 업로드가 발급 요청째 실패해도(500) 뒤 것이 성공하면 배너로 알린다', async () => {
+    const { gate, upload } = holdFirst({}, 500);
+    await uploadOverlapped(upload, txt('first.txt'), txt('second.txt'));
+    await waitFor(() => expect(upload.puts).toHaveLength(1));
+    gate.release();
+
+    expect(await screen.findByTestId('upload-failure')).toHaveTextContent('2개 중 1개 업로드 실패');
+  });
+
+  it('겹친 업로드의 거부 파일이 모두 목록에 남는다', async () => {
+    const { gate, upload } = holdFirst({ rejectReason: () => '이름이 너무 깁니다' });
+    await uploadOverlapped(upload, txt('first.txt'), txt('second.txt'));
+    // 뒤 묶음의 거부가 먼저 그려진 뒤에 앞 것을 끝낸다
+    expect(await screen.findByTestId('upload-rejected')).toHaveTextContent('second.txt');
+    gate.release();
+
+    await waitFor(() => expect(screen.getByTestId('upload-rejected')).toHaveTextContent('올리지 못한 파일 2개'));
+    const list = screen.getByRole('list', { name: '올리지 못한 파일' });
+    expect(list).toHaveTextContent('first.txt');
+    expect(list).toHaveTextContent('second.txt');
+  });
+
+  it('다른 폴더에서 또 올리고 처음 폴더로 돌아와도 처음 업로드의 실패가 보인다', async () => {
+    const upload = uploadServer({ putStatus: (n) => (n === 0 ? 500 : 200) });
+    const view = renderObjects(q('제품'), [objectsServer().handler, ...upload.handlers]);
+    await within(await objectList()).findByRole('button', { name: '개요.pdf' });
+    await chooseFiles(view, txt('first.txt'));
+    expect(await screen.findByTestId('upload-failure')).toBeInTheDocument();
+
+    await moveTo(view, '문서');
+    await chooseFiles(view, txt('second.txt'));
+    await waitFor(() => expect(upload.puts).toHaveLength(2));
+    await moveTo(view, '제품');
+
+    const banner = await screen.findByTestId('upload-failure');
+    expect(banner).toHaveTextContent('1개 중 1개 업로드 실패');
+    await view.user.click(within(banner).getByRole('button', { name: '실패건 재시도' }));
+    await waitFor(() => expect(upload.payloads).toHaveLength(3));
+    expect(upload.payloads[2].path).toBe('제품');
+  });
+
+  /** 파일 1개(a.txt)가 든 디렉터리 dropped 를 zone 에 놓는다 — 돌려준 gate 를 풀기 전까지는 폴더를 읽는 중이다 */
+  function dropSlowFolder(zone: HTMLElement) {
+    const gate = createGate();
+    const child = { isFile: true, isDirectory: false, name: 'a.txt', file: (ok: (f: File) => void) => ok(txt('a.txt')) };
+    let reads = 0;
+    const dir = {
+      isFile: false,
+      isDirectory: true,
+      name: 'dropped',
+      createReader: () => ({
+        readEntries: (ok: (entries: unknown[]) => void) => {
+          if (reads++ === 0) void gate.promise.then(() => ok([child]));
+          else ok([]);
+        },
+      }),
+    };
+    fireEvent.drop(zone, { dataTransfer: { items: [{ webkitGetAsEntry: () => dir }], files: [] } });
+    return gate;
+  }
+
+  it('폴더를 놓고 읽는 동안 앞 업로드가 실패해도 그 실패가 지워지지 않는다', async () => {
+    const { gate, upload } = holdFirst({ putStatus: (n) => (n === 0 ? 500 : 200) });
+    const view = renderObjects(q('제품'), [objectsServer().handler, ...upload.handlers]);
+    await within(await objectList()).findByRole('button', { name: '개요.pdf' });
+    await chooseFiles(view, txt('first.txt'));
+    await waitFor(() => expect(upload.payloads).toHaveLength(1));
+
+    const reading = dropSlowFolder(screen.getByRole('button', { name: /업로드 중…/ }));
+    gate.release();
+    expect(await screen.findByTestId('upload-failure')).toHaveTextContent('1개 중 1개 업로드 실패');
+    reading.release();
+
+    await waitFor(() => expect(upload.puts).toHaveLength(2));
+    await dropzone();
+    expect(screen.getByTestId('upload-failure')).toHaveTextContent('2개 중 1개 업로드 실패');
+  });
+
+  it('폴더를 놓고 읽는 동안 다른 폴더로 옮겨도 놓은 폴더로 올라간다', async () => {
+    const upload = uploadServer();
+    const view = renderObjects(q('제품'), [objectsServer().handler, ...upload.handlers]);
+    await within(await objectList()).findByRole('button', { name: '개요.pdf' });
+    const gate = dropSlowFolder(await dropzone());
+
+    await moveTo(view, '문서');
+    gate.release();
+
+    await waitFor(() => expect(upload.payloads).toHaveLength(1));
+    expect(upload.payloads[0]).toEqual({ path: '제품', files: [{ filename: 'dropped/a.txt' }] });
   });
 });
 
