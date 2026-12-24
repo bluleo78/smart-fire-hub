@@ -149,6 +149,21 @@ describe('문서 적재의 병합 돌려 쓰기 (실 Neo4j)', () => {
     },
   );
 
+  it('없앤 이름 없이 존치 이름과 더 긴 표기가 나와도 속성·관계·근거가 존치 노드에 붙는다(WD-1915)', async () => {
+    const longer = 'ZZTEST_한국전력공사 (KEPCO) 본사';
+    const kept = await keeper(1, 'Organization');
+
+    await ingest([org('Organization', NEW, { 인원: 12 }), org('Organization', longer, { 예산: 5 })], [NEW, longer]);
+
+    expect(await nodeExists(entityKey(1, longer))).toBe(false);
+    const props = await nodeProps(kept);
+    expect(props.name).toBe(NEW);
+    expect(Number(props.인원)).toBe(12);
+    expect(Number(props.예산)).toBe(5);
+    expect(props.sourceChunkIds).toHaveLength(2);
+    expect(await edgeCount(kept, FACILITY_KEY)).toBe(1);
+  });
+
   it('합친 적 없는 임베딩 타입 이름의 속성도 저장한다', async () => {
     await ingest([org('Organization', 'ZZTEST_새조직', { 인원: 3 })]);
 

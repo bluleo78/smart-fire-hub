@@ -35,6 +35,8 @@ export function keptNameSeeds(entities: ResolvedEntity[], merge: NamedMergeRedir
  * 같은 존치 노드를 가리키는 묶음은 하나로 본다. 존치 노드가 하나면 묶음 전체가 그 노드로 가고,
  * 둘 이상이면 서로 합치지 않는다 — 각자 자기 노드로 가고, 어느 쪽도 아닌 변형은 추출 표기 그대로 둔다
  * (어느 쪽과 비슷해서 묶였는지 알 수 없어, 합치는 것보다 따로 두는 편이 안전하다).
+ * 없앤 이름이 나오지 않아도, 존치 이름과 비슷해 묶인 더 긴 표기는 존치 노드로 간다(WD-1915) —
+ * 그대로 두면 가장 긴 표기가 묶음의 대표가 되어 새 노드가 생긴다.
  * rejected: 사람이 「존치 이름 ↔ 변형」을 다르다고 결정했으면 true — 없앤 이름과 비슷해도 그 변형은 합치지 않는다.
  */
 export async function redirectCanonicalMap(
@@ -45,6 +47,8 @@ export async function redirectCanonicalMap(
   mergedKeys: Set<string>;
   // 추출 key 가 최종적으로 모이는 key — 엔티티가 없는 관계 끝점도 돌린다.
   finalKeyOf: (key: string) => string;
+  // 존치 노드로 접혀 자기 노드가 없는 key 인지 — 없앤 이름과, 비슷해서 그 노드로 간 변형.
+  foldedInto: (key: string) => boolean;
 }> {
   const keptEnds = new Set([...merge.redirects.keys()].map((k) => redirectKey(merge.redirects, k)));
   const byKey = new Map<string, ResolvedEntity>();
@@ -85,8 +89,9 @@ export async function redirectCanonicalMap(
   const mergedKeys = new Set<string>();
   for (const members of groups.values()) {
     const targets = [...new Set(members.flatMap((m) => targetOf(m.key) ?? []))];
-    const hasMoved = members.some((m) => isMoved(merge, m.key));
-    if (!hasMoved) {
+    // 존치 노드가 없으면 묶은 그대로 둔다. 존치 이름 하나만 다른 표기(대소문자·공백)로 나온 묶음도 그대로 둬야
+    // 추출 표기가 적재에 넘어가 aliases 에 모인다(WD-1668).
+    if (targets.length === 0 || (members.length === 1 && !isMoved(merge, members[0].key))) {
       for (const m of members) canonicalMap.set(m.key, map.get(m.key)!);
       continue;
     }
@@ -107,18 +112,20 @@ export async function redirectCanonicalMap(
     }
   }
   const finalKeyOf = (key: string): string => canonicalMap.get(key)?.key ?? redirectKey(merge.redirects, key);
-  return { canonicalMap, mergedKeys, finalKeyOf };
+  const foldedInto = (key: string): boolean => finalKeyOf(key) !== key && mergedKeys.has(finalKeyOf(key));
+  return { canonicalMap, mergedKeys, finalKeyOf, foldedInto };
 }
 
 /**
- * 병합으로 두 끝이 같은 노드가 되는 관계를 뺀 그래프를 만들고, 병합으로 돌아가는 엔티티를 앞에 둔다
+ * 병합으로 두 끝이 같은 노드가 되는 관계를 뺀 그래프를 만들고, 존치 노드로 접히는 엔티티를 앞에 둔다
  * (applyCanonicalMap 은 겹치는 속성에서 뒤 것이 이기므로 존치 이름 쪽이 우선한다).
+ * 없앤 이름뿐 아니라 존치 이름과 비슷해 접힌 더 긴 표기도 앞에 둔다(WD-1915).
  */
 export function prepareForRedirect(
   graph: ResolvedGraph, merge: NamedMergeRedirects,
-  { canonicalMap, mergedKeys, finalKeyOf }: Awaited<ReturnType<typeof redirectCanonicalMap>>,
+  { canonicalMap, mergedKeys, finalKeyOf, foldedInto }: Awaited<ReturnType<typeof redirectCanonicalMap>>,
 ): ResolvedGraph {
-  const order = (e: ResolvedEntity): number => (isMoved(merge, e.key) ? 0 : 1);
+  const order = (e: ResolvedEntity): number => (foldedInto(e.key) ? 0 : 1);
   return {
     entities: [...graph.entities].sort((a, b) => order(a) - order(b)),
     relations: graph.relations.flatMap((r) => {
@@ -135,7 +142,8 @@ export function prepareForRedirect(
 /**
  * 동의어 판정(결정 조회·LLM·검수 등록)이 없앤 이름 대신 존치 이름을 보게 감싼다.
  * 두 이름이 같은 노드면 조회 없이 승인된 것으로 보고, 같은 쌍은 LLM 에 한 번만 묻는다.
- * 검수 등록은 모아 두었다가 돌려 쓴 뒤 flush 한다 — 이번 적재에서 같은 노드가 된 쌍은 검수할 것이 없다.
+ * 검수 등록은 모아 두었다가 돌려 쓴 뒤 flush 한다 — 이번 적재에서 같은 노드가 된 쌍은 검수할 것이 없고,
+ * 존치 노드로 접힌 표기는 자기 노드가 없어 승인할 수 없으므로 존치 이름으로 올린다(WD-1915).
  */
 export function redirectSynonymFns(
   merge: NamedMergeRedirects, ontology: Ontology,
@@ -144,7 +152,7 @@ export function redirectSynonymFns(
   link?: LinkFn;
   lookupDecision: LookupFn;
   recordPending?: RecordFn;
-  flush: (finalKeyOf: (key: string) => string) => Promise<void>;
+  flush: (redirected: Awaited<ReturnType<typeof redirectCanonicalMap>>) => Promise<void>;
 } {
   const rawKeyOf = (name: string, type: EntityType) => entityKey(entityTypeId(ontology, type), name);
   const keyOf = (name: string, type: EntityType) => redirectKey(merge.redirects, rawKeyOf(name, type));
@@ -154,7 +162,7 @@ export function redirectSynonymFns(
   const pairOf = (names: string[], type: EntityType) => `${type}|${[...names].sort().join('|')}`;
   const verdicts = new Map<string, ReturnType<LinkFn>>();
   const decisions = new Map<string, ReturnType<LookupFn>>();
-  const pending = new Map<string, Parameters<RecordFn>>();
+  const pending: Parameters<RecordFn>[] = [];
   const { link, lookupDecision, recordPending } = fns;
   // 옛 이름과 존치 이름 시드가 같은 쌍을 묻게 되므로 한 번만 조회한다.
   const cachedDecision: LookupFn = (a, b, type) => {
@@ -162,6 +170,14 @@ export function redirectSynonymFns(
     const decision = decisions.get(pair) ?? lookupDecision!(a, b, type);
     decisions.set(pair, decision);
     return decision;
+  };
+  const decisionOf: LookupFn = async (a, b, type) => {
+    if (keyOf(a, type) === keyOf(b, type)) return 'approved';
+    if (!lookupDecision) return undefined;
+    const [x, y] = [keptName(a, type), keptName(b, type)];
+    const decision = await cachedDecision(x, y, type);
+    // 병합 전에 옛 이름으로 남긴 결정.
+    return decision ?? (x === a && y === b ? undefined : cachedDecision(a, b, type));
   };
   return {
     link: link && ((a, b, type) => {
@@ -171,24 +187,25 @@ export function redirectSynonymFns(
       verdicts.set(pair, verdict);
       return verdict;
     }),
-    lookupDecision: async (a, b, type) => {
-      if (keyOf(a, type) === keyOf(b, type)) return 'approved';
-      if (!lookupDecision) return undefined;
-      const [x, y] = [keptName(a, type), keptName(b, type)];
-      const decision = await cachedDecision(x, y, type);
-      // 병합 전에 옛 이름으로 남긴 결정.
-      return decision ?? (x === a && y === b ? undefined : cachedDecision(a, b, type));
-    },
-    recordPending: recordPending && (async (a, b, type, similarity, rationale, datasetId, sourceChunkIds) => {
-      const [x, y] = [keptName(a, type), keptName(b, type)];
-      const pair = pairOf([x, y], type);
-      const chunkIds = [...new Set([...(pending.get(pair)?.[6] ?? []), ...(sourceChunkIds ?? [])])];
-      pending.set(pair, [x, y, type, similarity, rationale, datasetId, chunkIds]);
-    }),
-    flush: async (finalKeyOf) => {
-      for (const args of pending.values()) {
-        const [a, b, type] = args;
+    lookupDecision: decisionOf,
+    recordPending: recordPending && (async (...args) => { pending.push(args); }),
+    flush: async ({ canonicalMap, finalKeyOf, foldedInto }) => {
+      const storedName = (name: string, type: EntityType): string => {
+        const key = rawKeyOf(name, type);
+        return foldedInto(key) ? canonicalMap.get(key)?.name ?? name : name;
+      };
+      // 이름을 바꾸면 같아지는 쌍은 한 건으로 모으고 근거 청크를 합친다.
+      const pairs = new Map<string, Parameters<RecordFn>>();
+      for (const [a, b, type, similarity, rationale, datasetId, sourceChunkIds] of pending) {
         if (finalKeyOf(rawKeyOf(a, type)) === finalKeyOf(rawKeyOf(b, type))) continue;
+        const [x, y] = [storedName(a, type), storedName(b, type)];
+        // 이름이 바뀐 쌍은 판정 때 조회한 쌍과 다르다 — 존치 이름으로 이미 결정했으면 다시 묻지 않는다(조회 실패는 결정 없음).
+        if ((x !== a || y !== b) && await decisionOf(x, y, type).catch(() => undefined) !== undefined) continue;
+        const pair = pairOf([x, y], type);
+        const chunkIds = [...new Set([...(pairs.get(pair)?.[6] ?? []), ...(sourceChunkIds ?? [])])];
+        pairs.set(pair, [x, y, type, similarity, rationale, datasetId, chunkIds]);
+      }
+      for (const args of pairs.values()) {
         try {
           await recordPending!(...args);
         } catch (err) {
