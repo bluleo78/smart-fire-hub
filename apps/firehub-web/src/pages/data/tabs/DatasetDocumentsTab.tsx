@@ -1,11 +1,15 @@
-import { FileText } from 'lucide-react';
-import { useState } from 'react';
+import { AlertTriangle, FileText } from 'lucide-react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { PendingButton } from '../../../components/PendingButton';
 import { Button } from '../../../components/ui/button';
+import { InlineBanner } from '../../../components/ui/inline-banner';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { useDeleteDocument, useDocuments, useUploadDocument } from '../../../hooks/queries/useDocuments';
 import { useBinding, useOntologyById } from '../../../hooks/queries/useMapping';
+import { offlineMessage, useOnlineStatus } from '../../../hooks/useOnlineStatus';
+import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
 import { extractApiError } from '../../../lib/api-error';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import { DocumentList } from '../components/DocumentList';
@@ -35,9 +39,23 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
   const { canImportData, canWriteDataset } = useDatasetPermissions();
   // 온톨로지 바인딩 — 미바인딩 데이터셋은 GraphRAG 적재(graphrag_ingest)가 거부되므로(#678),
   // TABLE 데이터셋의 매핑 탭(DatasetMappingTab)과 같은 패턴으로 이 탭에서도 먼저 연결을 유도한다.
-  const { data: binding, isLoading: bindingLoading } = useBinding(datasetId);
+  const { data: binding, error: bindingError, isError, errorUpdateCount, isPaused, isFetching, refetch: refetchBinding } = useBinding(datasetId);
+  // 조회 실패는 「연결 없음」이 아니라 「모름」이다 — 카드를 보이면 이미 연결된 데이터셋을 다시 연결하게 만든다 (WD-1886)
+  const bindingUnknown = binding === undefined;
   const ontologyId = binding?.ontologyId ?? null;
+  // 받아 둔 「없음」도 다시 읽기가 실패하면 믿을 수 없다(그 사이 연결됐을 수 있다). 받아 둔 「연결됨」은 그대로 보인다.
+  // 값이 있는 쿼리는 다시 읽는 동안에도 isError 가 남지만, 값이 없으면 pending 으로 돌아가 꺼지므로 실패 횟수로 안내를 남긴다 (WD-1886)
+  const bindingLoadFailed = ontologyId === null && (isError || (bindingUnknown && errorUpdateCount > 0));
+  // 오프라인으로 멈춘 조회는 실패도 「다시 시도 중」도 아니다 — 연결되면 저절로 다시 읽으므로 버튼 대신 연결 대기 안내를 보인다 (WD-1886)
+  const isOnline = useOnlineStatus();
+  const bindingOffline = isPaused && !isOnline;
+  // 다시 읽는 동안에는 error 도 비므로 마지막 오류를 들고 까닭에 쓴다 (WD-1886)
+  const [lastBindingError, setLastBindingError] = useState<Error | null>(null);
+  if (bindingError && bindingError !== lastBindingError) setLastBindingError(bindingError);
   const { data: ontology } = useOntologyById(ontologyId);
+  // 「다시 시도」가 성공해 배너째 버튼이 사라지면 초점을 연결 영역에 둔다 — body 로 떨어지지 않게 (WD-1886)
+  const bindingAreaRef = useRef<HTMLDivElement>(null);
+  const bindingBannerFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: bindingAreaRef });
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   // uploadKey가 바뀌면 FileUploadZone을 리마운트하여 내부 selectedFile 상태를 초기화한다.
   const [uploadKey, setUploadKey] = useState(0);
@@ -73,16 +91,46 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
     <div className="space-y-6">
       {/* 온톨로지 연결 — 미바인딩이면 GraphRAG 적재(graphrag_ingest)가 거부되므로(#678),
           업로드 전에 먼저 연결하도록 문서 업로드 섹션보다 위에 배치한다. */}
-      {bindingLoading ? null : ontologyId == null ? (
-        <OntologyBindingCard datasetId={datasetId} />
-      ) : (
-        // 이미 연결된 데이터셋은 이 줄 뒤의 「변경」으로 다른 활성 온톨로지로 다시 연결할 수 있다(WD-1694).
-        // 문서 탭에는 저장하지 않은 편집이 없어 dirty 를 넘기지 않는다. 권한 판정은 컨트롤 안에서 한다.
-        <div className="flex items-center text-sm text-muted-foreground" data-testid="ontology-bound-status">
-          연결된 온톨로지: {ontology?.domain ?? `#${ontologyId}`}
-          <OntologyChangeControl datasetId={datasetId} ontologyId={ontologyId} ontologyDomain={ontology?.domain ?? `#${ontologyId}`} />
-        </div>
-      )}
+      {/* 연결 영역 — 배너가 사라질 때 초점을 받는 자리라 늘 마운트해 두고, 비어 있으면 간격을 만들지 않게 숨긴다.
+          초점이 왔을 때 낭독기가 어디인지 읽도록 이름을 붙인다 (WD-1886) */}
+      <div
+        ref={bindingAreaRef}
+        tabIndex={-1}
+        role="group"
+        aria-label="온톨로지 연결"
+        className="outline-none empty:hidden"
+        data-testid="ontology-binding-area"
+      >
+        {/* 조회에 실패했거나 오프라인으로 멈췄으면 까닭을, 처음 읽는 중이면 아무것도 보이지 않는다 (WD-1886) */}
+        {bindingLoadFailed || (bindingUnknown && bindingOffline) ? (
+          <InlineBanner
+            variant="warning"
+            icon={<AlertTriangle />}
+            title="온톨로지 연결을 불러오지 못했습니다"
+            data-testid="ontology-binding-error"
+            {...bindingBannerFocus}
+            actions={
+              bindingOffline ? undefined : (
+                <PendingButton variant="outline" size="sm" pending={isFetching} onClick={() => void refetchBinding()}>
+                  {isFetching ? '다시 시도 중…' : '다시 시도'}
+                </PendingButton>
+              )
+            }
+          >
+            <p>{bindingOffline ? offlineMessage('온톨로지 연결을') : extractApiError(lastBindingError, '잠시 후 다시 시도해 주세요.')}</p>
+            {canWriteDataset && <p>불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.</p>}
+          </InlineBanner>
+        ) : bindingUnknown ? null : ontologyId == null ? (
+          <OntologyBindingCard datasetId={datasetId} />
+        ) : (
+          // 이미 연결된 데이터셋은 이 줄 뒤의 「변경」으로 다른 활성 온톨로지로 다시 연결할 수 있다(WD-1694).
+          // 문서 탭에는 저장하지 않은 편집이 없어 dirty 를 넘기지 않는다. 권한 판정은 컨트롤 안에서 한다.
+          <div className="flex items-center text-sm text-muted-foreground" data-testid="ontology-bound-status">
+            연결된 온톨로지: {ontology?.domain ?? `#${ontologyId}`}
+            <OntologyChangeControl datasetId={datasetId} ontologyId={ontologyId} ontologyDomain={ontology?.domain ?? `#${ontologyId}`} />
+          </div>
+        )}
+      </div>
 
       {canImportData && (
       <section>

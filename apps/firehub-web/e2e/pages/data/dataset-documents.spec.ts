@@ -1,6 +1,8 @@
 import type { Locator } from '@playwright/test';
 
 import { createDocuments } from '../../factories/document.factory';
+import { createBinding, createOntologySummaries } from '../../factories/mapping.factory';
+import { createOntologySchema } from '../../factories/ontology.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { simulateOverlongCompositionEnd } from '../../fixtures/base.fixture';
@@ -25,6 +27,27 @@ test.describe('문서 데이터셋 상세', () => {
     await expect(page.getByRole('tab', { name: '필드' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '데이터' })).toHaveCount(0);
     await expect(page.getByText('document_1.pdf')).toBeVisible();
+  });
+
+  test('연결 「다시 시도」를 키보드로 눌러 성공하면 초점이 연결 영역에 남는다 (WD-1886)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupDocumentDatasetMocks(page, DATASET_ID, createDocuments(1));
+    await mockApi(page, 'GET', '/api/v1/ontologies', createOntologySummaries());
+    await mockApi(page, 'GET', '/api/v1/ontology/1', createOntologySchema());
+    await mockApi(page, 'GET', `/api/v1/datasets/${DATASET_ID}/mapping`, { message: '매핑이 없습니다' }, { status: 404 });
+    const bindingPath = `/api/v1/datasets/${DATASET_ID}/ontology`;
+    await mockApi(page, 'GET', bindingPath, { message: '연결 조회 실패' }, { status: 500 });
+
+    await page.goto(`/data/datasets/${DATASET_ID}?tab=documents`);
+    const retry = page.getByTestId('ontology-binding-error').getByRole('button', { name: '다시 시도' });
+    await expect(retry).toBeVisible();
+    // 앱은 실패를 자동으로 다시 시도하므로, 배너가 보인 뒤에 성공 응답으로 바꾼다(나중에 등록한 mock 이 이긴다)
+    await mockApi(page, 'GET', bindingPath, createBinding(1));
+    await retry.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('ontology-bound-status')).toBeVisible();
+    // 누른 버튼이 배너와 함께 사라져도 초점이 body 로 떨어지지 않는다
+    await expect(page.getByTestId('ontology-binding-area')).toBeFocused();
   });
 
   test('검색어는 서버 상한(1,000자)을 넘겨 입력할 수 없다 (WD-600)', { tag: '@input' }, async ({ authenticatedPage: page }) => {

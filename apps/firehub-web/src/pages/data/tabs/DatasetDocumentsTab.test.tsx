@@ -6,7 +6,8 @@
  *  - platform-db-search-disabled.spec.ts 의 문서 검색 6건(Tibero 안내·모드 숨김·조회 실패/중). 임베딩 설정 2건은 settings-embedding.test.tsx 로 갔다.
  * 탭 단독 화면은 renderScreen, DOCUMENT 상세 화면(탭 목록·헤더)만 renderDatasetDetail 로 올린다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -33,6 +34,7 @@ const DOWN = { vectorSearch: true, trigramSearch: true, vectorStoreAvailable: fa
 const documentDataset = createDatasetDetail({ id: DATASET_ID, storageType: 'DOCUMENT', originType: 'SOURCE', columns: [], rowCount: null });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
 });
 
@@ -236,6 +238,156 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     // 이름은 모델 조회가 끝난 뒤에 채워진다(그 전에는 #id)
     await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
     expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+  });
+
+  const LOAD_ERROR_TITLE = '온톨로지 연결을 불러오지 못했습니다';
+  const LOAD_ERROR_LOCKED = '불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.';
+  const loadFailure = () => HttpResponse.json({ message: '연결 조회 실패' }, { status: 500 });
+
+  /** 연결 조회 응답을 시험 도중 바꿀 수 있게 문서 탭을 올린다 — 첫 응답은 500 이다 (WD-1886) */
+  function renderBindingFailure(permissions: string[] = DATASET_WRITE_PERMISSIONS) {
+    const source: { respond: () => Response | Promise<Response> } = { respond: loadFailure };
+    const binding = captureRequests('get', '/datasets/1/ontology', () => source.respond());
+    return { ...renderTab([binding.handler], { permissions }), binding, source };
+  }
+
+  const retryButton = () => screen.getByRole('button', { name: '다시 시도' });
+
+  it('연결 조회가 실패하면 연결 카드 대신 까닭과 「다시 시도」를 보이고, 문서는 계속 쓸 수 있다 (WD-1886)', async () => {
+    renderBindingFailure();
+    const banner = await screen.findByTestId('ontology-binding-error');
+    expect(banner).toHaveTextContent(LOAD_ERROR_TITLE);
+    expect(banner).toHaveTextContent('연결 조회 실패');
+    expect(banner).toHaveTextContent(LOAD_ERROR_LOCKED);
+    expect(within(banner).getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+    // 「모름」이므로 「없음」 카드도 「연결됨」 줄도 보이지 않는다
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-bound-status')).not.toBeInTheDocument();
+    // 연결 조회만 실패했으므로 업로드·목록·검색은 그대로다
+    expect(await screen.findByRole('cell', { name: 'document_1.pdf' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' })).toBeInTheDocument();
+    expect(await searchBox()).toBeInTheDocument();
+  });
+
+  it('「다시 시도」가 성공하면 연결된 온톨로지를 보인다 (WD-1886)', async () => {
+    const { user, source } = renderBindingFailure();
+    await screen.findByTestId('ontology-binding-error');
+    source.respond = () => HttpResponse.json(createBinding(1));
+    await user.click(retryButton());
+
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('화재조사 보고서'));
+    expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+  });
+
+  it('「다시 시도」로 연결이 없는 것을 확인하면 연결 카드를 보인다 (WD-1886)', async () => {
+    const { user, source } = renderBindingFailure();
+    await screen.findByTestId('ontology-binding-error');
+    source.respond = () => HttpResponse.json(createBinding(null));
+    await user.click(retryButton());
+
+    expect(await screen.findByTestId('ontology-binding-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
+  });
+
+  it('「다시 시도」하는 동안 버튼을 잠그고, 또 실패하면 안내가 남는다 (WD-1886)', async () => {
+    const { user, source, binding } = renderBindingFailure();
+    const banner = await screen.findByTestId('ontology-binding-error');
+    // 둘째 응답을 붙잡아 다시 읽는 중의 화면을 본다
+    const gate = createGate();
+    source.respond = async () => {
+      await gate.promise;
+      return loadFailure();
+    };
+    await user.click(retryButton());
+
+    const pending = await screen.findByRole('button', { name: '다시 시도 중…' });
+    expect(pending).toHaveAttribute('aria-disabled', 'true');
+    expect(banner).toHaveTextContent('연결 조회 실패');
+    gate.release();
+
+    expect(await screen.findByRole('button', { name: '다시 시도' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByTestId('ontology-binding-error')).toHaveTextContent('연결 조회 실패');
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+    expect(binding.calls).toHaveLength(2);
+  });
+
+  it('조회 전용 사용자에게는 연결할 수 없다는 줄 없이 안내한다 (WD-1886)', async () => {
+    renderBindingFailure(['dataset:read']);
+    const banner = await screen.findByTestId('ontology-binding-error');
+    expect(within(banner).getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+    expect(banner).not.toHaveTextContent(LOAD_ERROR_LOCKED);
+  });
+
+  const OFFLINE_REASON = '인터넷 연결이 없어 온톨로지 연결을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';
+
+  it('오프라인으로 첫 연결 조회가 멈추면 연결 대기 안내를 보이고, 연결되면 저절로 실제 상태를 보인다 (WD-1886)', async () => {
+    onlineManager.setOnline(false);
+    renderTab([], { permissions: DATASET_WRITE_PERMISSIONS });
+
+    const banner = await screen.findByTestId('ontology-binding-error');
+    expect(banner).toHaveTextContent(OFFLINE_REASON);
+    // 연결되면 저절로 다시 읽으므로 누를 것이 없다
+    expect(within(banner).queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByTestId('ontology-bound-status')).toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
+  });
+
+  it('실패한 뒤 오프라인에서 「다시 시도」를 누르면 「다시 시도 중」에 멈추지 않고 연결 대기 안내를 보인다 (WD-1886)', async () => {
+    const { user, source } = renderBindingFailure();
+    await screen.findByTestId('ontology-binding-error');
+    source.respond = () => HttpResponse.json(createBinding(1));
+    act(() => onlineManager.setOnline(false));
+    await user.click(retryButton());
+
+    await waitFor(() => expect(screen.getByTestId('ontology-binding-error')).toHaveTextContent(OFFLINE_REASON));
+    expect(screen.queryByRole('button', { name: '다시 시도 중…' })).not.toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByTestId('ontology-bound-status')).toBeInTheDocument();
+  });
+
+  /** 첫 조회는 성공하고, 연결 PUT 은 성공하지만 뒤이은 재확인이 실패하는 문서 탭을 올린다 (WD-1886) */
+  function renderRecheckFailure(initialOntologyId: number | null) {
+    const source: { respond: () => Response } = { respond: () => HttpResponse.json(createBinding(initialOntologyId)) };
+    const binding = captureRequests('get', '/datasets/1/ontology', () => source.respond());
+    const put = captureRequests('put', '/datasets/1/ontology', () => {
+      source.respond = loadFailure;
+      return new HttpResponse(null, { status: 204 });
+    });
+    return { ...renderTab([put.handler, binding.handler], { permissions: DATASET_WRITE_PERMISSIONS }), source };
+  }
+
+  /** 연결 쿼리에 다시 읽기 실패가 반영될 때까지 기다린다 — 화면이 그대로인 것을 볼 때 거짓 통과를 막는다 (WD-1886) */
+  const waitBindingError = (queryClient: ReturnType<typeof renderTab>['queryClient']) =>
+    waitFor(() => expect(queryClient.getQueryState(['datasets', DATASET_ID, 'ontology-binding'])?.status).toBe('error'));
+
+  it('「없음」을 받아 둔 뒤 다시 읽기가 실패하면 연결 카드 대신 안내를 보인다 (WD-1886)', async () => {
+    const { user, source } = renderRecheckFailure(null);
+    await screen.findByTestId('ontology-binding-card');
+    await chooseOption(user, screen.getByTestId('ontology-select'), '화재조사 보고서 (v1)');
+    await user.click(screen.getByRole('button', { name: '연결' }));
+
+    expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('연결 조회 실패');
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+
+    source.respond = () => HttpResponse.json(createBinding(1));
+    await user.click(retryButton());
+    expect(await screen.findByTestId('ontology-bound-status')).toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
+  });
+
+  it('연결됨을 받아 둔 뒤 다시 읽기가 실패해도 연결된 온톨로지가 그대로 보인다 (WD-1886)', async () => {
+    const { user, queryClient } = renderRecheckFailure(1);
+    await user.click(await screen.findByRole('button', { name: '변경' }));
+    await chooseOption(user, screen.getByTestId('ontology-change-select'), '건축물 대장 (v3)');
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '변경' }));
+
+    await waitBindingError(queryClient);
+    expect(screen.getByTestId('ontology-bound-status')).toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
   });
 });
 
