@@ -1215,6 +1215,12 @@ public class PostgresDataTableStore implements DataTableStore {
 
   private static final Set<String> NUMERIC_TYPES = Set.of("INTEGER", "DECIMAL");
 
+  /**
+   * 열 통계 표본 시드. 통계는 열마다 여러 쿼리를 따로 실행하므로, 시드 없이 표본을 뽑으면 쿼리마다 다른 행을 봐 Total 이 열마다 다르고 건수가 서로 어긋난다.
+   * 시드를 고정하면 테이블이 바뀌지 않는 한 모든 쿼리가 같은 행을 본다.
+   */
+  private static final int STATS_SAMPLE_SEED = 1872;
+
   @Override
   public List<ColumnStatsResponse> getColumnStats(
       String tableName, List<DatasetColumnResponse> columns) {
@@ -1227,7 +1233,11 @@ public class PostgresDataTableStore implements DataTableStore {
     long rowCount = countRowsInternal(tableName);
     boolean sampled = rowCount > 100_000;
     String qualifiedTable = DataSchema.qualify(tableName);
-    String fromClause = sampled ? qualifiedTable + " TABLESAMPLE BERNOULLI(10)" : qualifiedTable;
+    // 표본은 REPEATABLE 시드로 고정해 아래의 모든 통계 쿼리가 같은 행을 집계하게 한다(WD-1872).
+    String fromClause =
+        sampled
+            ? qualifiedTable + " TABLESAMPLE BERNOULLI(10) REPEATABLE (" + STATS_SAMPLE_SEED + ")"
+            : qualifiedTable;
 
     List<ColumnStatsResponse> result = new ArrayList<>();
 
