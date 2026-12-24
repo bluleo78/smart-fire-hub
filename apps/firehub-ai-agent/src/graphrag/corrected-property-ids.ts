@@ -21,9 +21,22 @@ export function correctedRefNameCypher(refVar: string): string {
   return `substring(${refVar}, size(split(${refVar}, ':')[0]) + 1)`;
 }
 
+/** entityKey 의 타입을 온톨로지에서 찾는다. 타입 id 가 없는 옛 키이거나 그 타입이 없으면 undefined. */
+function entityTypeOfKey(ontology: Ontology, entityKey: string): Ontology['entities'][number] | undefined {
+  const typeId = entityKeyTypeId(entityKey);
+  return typeId === undefined ? undefined : ontology.entities.find((e) => e.id === typeId);
+}
+
 /** entityKey 의 타입에서 propertyName 속성의 id 를 찾는다. 타입·속성·id 중 하나라도 없으면 undefined. */
 export function findPropertyId(ontology: Ontology, entityKey: string, propertyName: string): number | undefined {
-  const typeId = entityKeyTypeId(entityKey);
-  if (typeId === undefined) return undefined;
-  return ontology.entities.find((e) => e.id === typeId)?.properties?.find((p) => p.name === propertyName)?.id;
+  return entityTypeOfKey(ontology, entityKey)?.properties?.find((p) => p.name === propertyName)?.id;
+}
+
+/**
+ * entityKey 의 타입은 찾았는데 그 이름의 속성이 지금 없는가(WD-1920) — 낡은 이름으로 쓰면 지식 모델에 없는 속성이 노드에 생긴다.
+ * 타입을 못 찾으면(타입 id 가 없는 옛 키 포함) 판단할 근거가 없어 false 다. id 는 보지 않는다(번들 온톨로지에는 없다).
+ */
+export function isPropertyGone(ontology: Ontology, entityKey: string, propertyName: string): boolean {
+  const type = entityTypeOfKey(ontology, entityKey);
+  return type !== undefined && !type.properties?.some((p) => p.name === propertyName);
 }

@@ -94,6 +94,15 @@
        AND graph_review_item.status = 'pending'
   </select>
 
+  <!-- 속성 항목의 옛 이름 키 판정용(WD-1920) — findPendingByKey 와 같되 상태를 가리지 않는다. -->
+  <select id="findByKey" resultMap="reviewItemRecord">
+    SELECT <include refid="recordColumns"/>
+      FROM graph_review_item
+     WHERE graph_review_item.item_type = #{itemType}
+       AND graph_review_item.dedupe_key = #{dedupeKey}
+       AND graph_review_item.dataset_id = #{datasetId}
+  </select>
+
   <!-- 정리 API 용(WD-1764) — 가시성 조건이 없다(서비스가 requireView 뒤에만 부른다). -->
   <select id="findPendingByDataset" resultMap="reviewItemRecord">
     SELECT <include refid="recordColumns"/>

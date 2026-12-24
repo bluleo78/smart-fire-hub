@@ -327,6 +327,28 @@ describe('POST /agent/graph/set-property', () => {
     expect(setEntityPropertyMock).toHaveBeenCalledWith(42, '3:화재', '피해액', 'number', '1', 5, expect.objectContaining({ entities: expect.any(Array) }));
   });
 
+  // WD-1920: 검수 항목의 이름이 낡아 타입에 없는 속성이면 노드에 옛 이름을 만들지 않는다.
+  it.each([
+    ['지금 없는 속성 이름이면 409 이고 write하지 않는다', '피해액', 409],
+    ['지금 있는 속성 이름이면 204', '손해액', 204],
+  ])('%s (WD-1920)', async (_label, propertyName, status) => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValueOnce({
+      ontology: { ...boundOntology, entities: [{ id: 3, type: 'Incident', properties: [{ id: 5, name: '손해액' }] }] },
+      ontologyId: 42,
+    } as never);
+    const res = await request(app)
+      .post('/agent/graph/set-property')
+      .set(authHeader)
+      .send({ entityKey: '3:화재', propertyName, dataType: 'number', value: '1', datasetId: 900 });
+    expect(res.status).toBe(status);
+    if (status === 409) {
+      expect(res.body.message).toBe('지식 모델에 「피해액」 속성이 없어 정정할 수 없습니다. 잠시 후 다시 승인해 주세요.');
+      expect(setEntityPropertyMock).not.toHaveBeenCalled();
+    } else {
+      expect(setEntityPropertyMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('POST /agent/graph/set-property는 잘못된 body에 400', async () => {
     const res = await request(app)
       .post('/agent/graph/set-property')

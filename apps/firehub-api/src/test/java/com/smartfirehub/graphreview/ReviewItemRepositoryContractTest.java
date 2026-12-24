@@ -368,6 +368,26 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
   }
 
   @Test
+  void findByKey_returnsRowOfThatDataset_evenAfterDecision() {
+    long userId = insertDecider();
+    long datasetA = insertDataset("TestDsA" + System.nanoTime(), userId);
+    long datasetB = insertDataset("TestDsB" + System.nanoTime(), userId);
+    upsertRefreshFixture("TestRefresh|key", datasetA);
+    long id = findPending("TestRefresh|key", datasetA).orElseThrow().id();
+    repository().updateStatus(id, "rejected", userId);
+
+    ReviewItemRecord found =
+        repository().findByKey("synonym_merge", "TestRefresh|key", datasetA).orElseThrow();
+    assertThat(found.id()).isEqualTo(id);
+    assertThat(found.status()).isEqualTo("rejected");
+    // 다른 데이터셋이나 다른 키·타입이면 없다.
+    assertThat(repository().findByKey("synonym_merge", "TestRefresh|key", datasetB)).isEmpty();
+    assertThat(repository().findByKey("synonym_merge", "TestRefresh|none", datasetA)).isEmpty();
+    assertThat(repository().findByKey("synonym_merge_other", "TestRefresh|key", datasetA))
+        .isEmpty();
+  }
+
+  @Test
   void deletePending_removesOnlyThatRow_andKeyCanBeRegisteredAgain() {
     long userId = insertDecider();
     long datasetA = insertDataset("TestDsA" + System.nanoTime(), userId);

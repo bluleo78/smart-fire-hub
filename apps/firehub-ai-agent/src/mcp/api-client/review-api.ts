@@ -22,14 +22,14 @@ export function createReviewApi(client: AxiosInstance) {
         entityType, nameA, nameB, similarity, rationale, datasetId, sourceChunkIds,
       });
     },
-    // 정규화 실패 속성을 검수 대기열에 등록. entityKey는 canonical 최종 key, entityName 은 추출 원래 표기(선택, WD-1643), unit 은 number 속성의 단위(선택, WD-1900).
+    // 정규화 실패 속성을 검수 대기열에 등록. entityKey는 canonical 최종 key, entityName 은 추출 원래 표기(선택, WD-1643), unit 은 number 속성의 단위(선택, WD-1900), propertyId 는 속성 id(선택, WD-1920).
     async recordPropertyReview(
       datasetId: number, chunkId: number, entityKey: string, entityType: EntityType,
       propertyName: string, dataType: 'text' | 'number' | 'date', rawText: string,
-      entityName?: string, unit?: string,
+      entityName?: string, unit?: string, propertyId?: number,
     ): Promise<void> {
       await client.post('/graphrag/review-items/property/pending', {
-        datasetId, chunkId, entityKey, entityType, propertyName, dataType, rawText, entityName, unit,
+        datasetId, chunkId, entityKey, entityType, propertyName, dataType, rawText, entityName, unit, propertyId,
       });
     },
     // 저신뢰 엔티티 기존 검수 결정 조회. 없으면 undefined.

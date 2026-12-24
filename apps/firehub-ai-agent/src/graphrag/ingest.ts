@@ -57,6 +57,8 @@ export interface IngestDeps {
     entityName?: string,
     // number 속성의 단위(WD-1900, 선택).
     unit?: string,
+    // 속성 id(WD-1920, 선택) — 승인 때 이름이 바뀐 속성도 id 로 찾도록.
+    propertyId?: number,
   ): Promise<void>;
   // 저신뢰 엔티티 기존 검수 결정 조회 — approved면 적재, rejected면 조용히 보류(재큐잉 X), 없으면 보류+큐.
   lookupEntityDecision?(entityType: EntityType, name: string): Promise<'approved' | 'rejected' | undefined>;
@@ -411,7 +413,7 @@ export async function ingestDataset(
           const finalKey = finalKeyOf(localKey);
           try {
             // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
-            await recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName, c.unit);
+            await recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName, c.unit, c.propertyId);
             // 등록에 성공한 것만 — 검수에 올리지 못한 값은 사람이 되살릴 길이 없어 남긴다(WD-1864).
             if (!readsOf(c.propertyName, remapped.entities).some((r) => r.entityKey === finalKey)) {
               const readers = readsOf(c.propertyName, filtered.entities);

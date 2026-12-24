@@ -53,6 +53,7 @@ export interface PropertyReviewCandidate {
   dataType: 'text' | 'number' | 'date';
   rawText: string;          // 정규화하지 못한 원문 값.
   unit?: string;            // number 속성의 단위(WD-1900) — 정정값의 기준을 검수자에게 알린다. 그 밖에는 키가 없다.
+  propertyId?: number;      // 속성 id(WD-1920) — 등록 뒤 이름이 바뀌어도 승인이 지금 이름을 찾는다. id 를 모르면 키가 없다.
 }
 
 // 엔티티 타입 정의 — 설명 + 명명 규칙 + 해소(resolution) 정책 + (선택) 데이터 속성 정의.

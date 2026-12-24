@@ -399,10 +399,10 @@ describe('graphrag_ingest 도구 — 적재 마무리 맞추기 배선(WD-1657)'
   });
 
   // WD-1900: entityName·unit 은 선택 인자라 이 배선에서 빠져도 타입 오류가 나지 않는다 — 인자 전체를 본다.
-  it('정규화 실패 속성을 등록할 때 엔티티 이름과 단위까지 api 로 넘긴다', async () => {
+  it('정규화 실패 속성을 등록할 때 엔티티 이름·단위·속성 id 까지 api 로 넘긴다', async () => {
     vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: 42 as VerifiedOntologyId });
     vi.mocked(ingestDataset).mockImplementation(async (deps, datasetId) => {
-      await deps.recordPropertyReview!(datasetId, 7, '3:창고 화재', 'Incident', '피해액', 'number', '3천', '창고 화재', '만원');
+      await deps.recordPropertyReview!(datasetId, 7, '3:창고 화재', 'Incident', '피해액', 'number', '3천', '창고 화재', '만원', 8);
       return { datasetId, chunks: 1, entities: 1, relations: 0, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 } };
     });
     const recordPropertyReview = vi.fn().mockResolvedValue(undefined);
@@ -413,7 +413,7 @@ describe('graphrag_ingest 도구 — 적재 마무리 맞추기 배선(WD-1657)'
     const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
     await tools.find((t) => t.name === 'graphrag_ingest').handler({ datasetId: 1 });
 
-    expect(recordPropertyReview).toHaveBeenCalledWith(1, 7, '3:창고 화재', 'Incident', '피해액', 'number', '3천', '창고 화재', '만원');
+    expect(recordPropertyReview).toHaveBeenCalledWith(1, 7, '3:창고 화재', 'Incident', '피해액', 'number', '3천', '창고 화재', '만원', 8);
   });
 });
 

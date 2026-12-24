@@ -79,7 +79,7 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
     role = fx.createRole("rile_r_" + marker, fx.levelId("공개"), "dataset:read", "dataset:write");
     fx.assignRole(user, role);
     dataset = fx.createDatasetRow(marker, fx.levelId("공개"), user);
-    // 타입 Alpha 와 관계 NEAR 를 가진 온톨로지에 연결한다 — 정의 삭제 사유가 끼어들지 않게.
+    // 타입 Alpha(속성 amount)와 관계 NEAR 를 가진 온톨로지에 연결한다 — 정의 삭제 사유가 끼어들지 않게.
     SecurityContextHolder.getContext()
         .setAuthentication(new UsernamePasswordAuthenticationToken(user, null, List.of()));
     ontology =
@@ -87,7 +87,12 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
             new CreateOntologyRequest(
                 marker,
                 List.of(
-                    new OntologyResponse.EntityType("Alpha", "가", "표기 그대로", "exact", List.of())),
+                    new OntologyResponse.EntityType(
+                        "Alpha",
+                        "가",
+                        "표기 그대로",
+                        "exact",
+                        List.of(new OntologyResponse.Property("amount", "금액", "number", null)))),
                 List.of(new OntologyResponse.Triple("Alpha", "NEAR", "Alpha", "근처")),
                 "active"));
     SecurityContextHolder.clearContext();
@@ -290,8 +295,7 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
         () -> dsl.execute("delete from dataset_ontology where dataset_id = ?", dataset));
 
     String reason = reasons().get(id);
-    assertThat(reason)
-        .endsWith("은(는) 온톨로지에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.");
+    assertThat(reason).endsWith("은(는) 온톨로지에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.");
     // 연결이 없으면 다시 적재할 수도 없으므로 승인도 같은 안내를 한다.
     Decided approved = decide(id, "approve");
     assertThat(approved.status()).isEqualTo(409);
@@ -360,7 +364,10 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
       }
       case "property_normalization" -> {
         if (chunkIds.length > 0) body.put("chunkId", chunkIds[0]);
-        body.put("entityKey", "1:" + name).put("entityType", "Alpha").put("propertyName", "amount");
+        // 속성 항목은 키의 타입 id 와 속성 이름이 지식 모델에 있어야 처리할 수 있다(WD-1920).
+        body.put("entityKey", alphaTypeId() + ":" + name)
+            .put("entityType", "Alpha")
+            .put("propertyName", "amount");
         postPending("property", body.put("dataType", "number").put("rawText", "수천"));
       }
       case "entity_extraction" ->

@@ -448,8 +448,8 @@ export function registerGraphragTools(
             recordPending: (a, b, type, similarity, rationale, datasetId, sourceChunkIds) =>
               shareClient.recordPendingSynonym(type, a, b, similarity, rationale, datasetId, sourceChunkIds),
             // 정규화 실패 속성 검수 등록(교정형).
-            recordPropertyReview: (datasetId, chunkId, key, type, prop, dataType, raw, entityName, unit) =>
-              shareClient.recordPropertyReview(datasetId, chunkId, key, type, prop, dataType, raw, entityName, unit),
+            recordPropertyReview: (datasetId, chunkId, key, type, prop, dataType, raw, entityName, unit, propertyId) =>
+              shareClient.recordPropertyReview(datasetId, chunkId, key, type, prop, dataType, raw, entityName, unit, propertyId),
             // 엔티티 추출 검수: 저신뢰 엔티티 기존 결정 조회 + 보류 엔티티(+관계) 큐 등록.
             lookupEntityDecision: (type, name) => shareClient.lookupEntityDecision(type, name),
             recordPendingEntity: (item) => shareClient.recordPendingEntity(item),

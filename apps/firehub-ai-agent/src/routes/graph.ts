@@ -14,7 +14,7 @@ import {
 } from '../graphrag/graph-read-gate.js';
 import { mergeEntities } from '../graphrag/synonym-merge.js';
 import { setEntityProperty } from '../graphrag/property-mutation.js';
-import { findPropertyId } from '../graphrag/corrected-property-ids.js';
+import { findPropertyId, isPropertyGone } from '../graphrag/corrected-property-ids.js';
 import { syncEntityTypeNodes } from '../graphrag/entity-type-nodes.js';
 import { reconcileRelation } from '../graphrag/relation-reconcile.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
@@ -222,6 +222,11 @@ router.post('/graph/set-property', ...authedJsonBody({ afterAuth: [requireDelega
   try {
     const apiClient = delegationClient(res);
     const { ontology, ontologyId } = await resolveDatasetOntology(apiClient, parsed.data.datasetId);
+    // 검수 항목의 속성 이름이 그 사이 바뀌었거나 삭제됐으면 쓰지 않는다 — 옛 이름의 속성이 노드에 되살아난다(WD-1920).
+    if (isPropertyGone(ontology, parsed.data.entityKey, parsed.data.propertyName)) {
+      throw new GraphMutationRejectedError(
+        `지식 모델에 「${parsed.data.propertyName}」 속성이 없어 정정할 수 없습니다. 잠시 후 다시 승인해 주세요.`);
+    }
     // 지금 온톨로지의 속성 id 를 함께 남긴다 — 나중에 속성 이름이 바뀌어도 정정값이 따라가게(WD-1912).
     await setEntityProperty(ontologyId, parsed.data.entityKey, parsed.data.propertyName,
       parsed.data.dataType, parsed.data.value,

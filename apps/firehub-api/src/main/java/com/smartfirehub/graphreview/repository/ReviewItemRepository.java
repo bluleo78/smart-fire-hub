@@ -35,6 +35,12 @@ public interface ReviewItemRepository {
   Optional<ReviewItemRecord> findPendingByKey(String itemType, String dedupeKey, Long datasetId);
 
   /**
+   * 한 데이터셋의 (item_type, dedupe_key) 항목을 상태와 상관없이 읽는다(WD-1920). 속성 항목이 옛 이름 키를 이어 쓸지 정할 때 쓴다 — 거부된 옛
+   * 항목도 봐야 같은 값이 다시 올라오지 않는다. {@link #findPendingByKey} 와 같이 등록 경로 전용이라 가시성 필터가 없다.
+   */
+  Optional<ReviewItemRecord> findByKey(String itemType, String dedupeKey, Long datasetId);
+
+  /**
    * 한 데이터셋의 대기 항목 전부, 등록순(WD-1764). 근거를 잃은 항목을 정리할 때 쓴다. 가시성 필터가 없다 — 서비스가 데이터셋 조회 권한(requireView)을
    * 확인한 뒤에만 부른다.
    */
