@@ -17,12 +17,30 @@ function parseKoreanNumber(raw: string): number | null {
   return matched ? Math.round(total) : null;
 }
 
-// 날짜 표기를 'YYYY-MM-DD' 로 정규화한다. 실패 시 null.
-function parseDate(raw: string): string | null {
-  const m = raw.match(/(\d{4})\s*[-.년]\s*(\d{1,2})\s*[-.월]\s*(\d{1,2})/);
+// 날짜 표기의 모양만 읽어 'YYYY-MM-DD' 로 바꾼다. 실패 시 null. 달력에 있는 날짜인지는 보지 않는다 —
+// 검수 정정이 「형식 오류」와 「없는 날짜」를 나눠 안내하도록 isRealDate 와 따로 둔다.
+export function readDateShape(raw: string): string | null {
+  // 앞뒤에 숫자가 더 있으면 읽지 않는다 — '2024-02-290' 을 잘라 있는 날짜 2024-02-29 로 읽지 않게 한다.
+  const m = raw.match(/(?<!\d)(\d{4})\s*[-.년]\s*(\d{1,2})\s*[-.월]\s*(\d{1,2})(?!\d)/);
   if (!m) return null;
   const [, y, mo, d] = m;
   return `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
+}
+
+/** YYYY-MM-DD로 정규화된 날짜가 달력상 실재하는지 확인한다(2026-02-31 같은 논리적 무효 날짜 배제). */
+export function isRealDate(normalized: string): boolean {
+  const [y, m, d] = normalized.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  // 존재하지 않는 날짜는 JS Date가 다음 달로 굴려버리므로(2026-02-31 → 3-03) 구성요소 왕복으로 판별한다.
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+// 날짜 표기를 'YYYY-MM-DD' 로 정규화한다. 읽지 못하거나 달력에 없는 날짜면 null —
+// 없는 날짜를 저장하지 않고 원문을 검수 큐로 보내기 위해서다(WD-1860).
+function parseDate(raw: string): string | null {
+  const date = readDateShape(raw);
+  return date !== null && isRealDate(date) ? date : null;
 }
 
 // 정규화 결과 + 파싱 상태. status='failed'는 검수 큐(HITL) 탐지 트리거로 쓰인다.

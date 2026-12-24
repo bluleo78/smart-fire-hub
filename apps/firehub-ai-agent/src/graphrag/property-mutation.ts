@@ -4,7 +4,7 @@ import { getSession } from './neo4j-client.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { GraphMutationRejectedError, GraphTargetMissingError, affectedCount } from './graph-mutation-guard.js';
 import { RESERVED_NODE_KEYS } from './loader.js';
-import { normalizePropertyChecked } from './property-normalizer.js';
+import { isRealDate, readDateShape } from './property-normalizer.js';
 
 /** text 정정값 상한 — 속성값은 문장이 아니라 짧은 값이라는 전제. 초과분은 오추출/오입력으로 본다. */
 const MAX_TEXT_LENGTH = 1000;
@@ -18,15 +18,6 @@ export class PropertyValueInvalidError extends GraphMutationRejectedError {
     super(message);
     this.name = 'PropertyValueInvalidError';
   }
-}
-
-/** YYYY-MM-DD로 정규화된 날짜가 달력상 실재하는지 확인한다(2026-02-31 같은 논리적 무효 날짜 배제). */
-function isRealDate(normalized: string): boolean {
-  const [y, m, d] = normalized.split('-').map(Number);
-  if (m < 1 || m > 12 || d < 1) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  // 존재하지 않는 날짜는 JS Date가 다음 달로 굴려버리므로(2026-02-31 → 3-03) 구성요소 왕복으로 판별한다.
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
 /**
@@ -53,8 +44,10 @@ export function coercePropertyValue(dataType: 'text' | 'number' | 'date', value:
     return n;
   }
   if (dataType === 'date') {
-    const normalized = normalizePropertyChecked('date', undefined, trimmed).value;
-    if (typeof normalized !== 'string') {
+    // normalizePropertyChecked 는 모양 오류와 없는 날짜를 똑같이 null 로 돌려주므로 쓰지 않는다.
+    // 검수자에게 두 사유를 가려 안내하려고 모양 읽기와 달력 확인을 따로 부른다.
+    const normalized = readDateShape(trimmed);
+    if (normalized === null) {
       throw new PropertyValueInvalidError(`날짜 속성의 정정값은 YYYY-MM-DD 형식이어야 합니다(예: 2026-01-05). 입력값: "${value}"`);
     }
     if (!isRealDate(normalized)) {

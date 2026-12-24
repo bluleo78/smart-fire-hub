@@ -89,6 +89,11 @@ describe('coercePropertyValue', () => {
     expect(() => coercePropertyValue('date', '2026-13-01')).toThrow(PropertyValueInvalidError);
   });
 
+  // 모양은 맞는 없는 날짜에는 형식 안내가 아니라 없는 날짜 안내가 나가야 한다(WD-1860).
+  it.each(['2026-02-31', '2026.13.45'])('없는 날짜 %s 의 안내는 형식 오류와 구분한다', (raw) => {
+    expect(() => coercePropertyValue('date', raw)).toThrow(`존재하지 않는 날짜입니다: "${raw}"`);
+  });
+
   it('text는 앞뒤 공백을 없애고 연속 공백을 한 칸으로 접는다', () => {
     expect(coercePropertyValue('text', '  전기적   요인 ')).toBe('전기적 요인');
   });
