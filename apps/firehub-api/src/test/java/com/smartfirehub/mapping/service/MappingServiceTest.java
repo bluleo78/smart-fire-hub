@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -18,11 +19,13 @@ import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.MappingSpec;
+import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.repository.StoredMapping;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +43,7 @@ class MappingServiceTest {
   private MappingService service;
 
   private static final long DS = 5001L;
+  private static final Instant SAVED_AT = Instant.parse("2026-12-24T01:02:03.123456Z");
 
   @BeforeEach
   void setUp() {
@@ -60,10 +64,25 @@ class MappingServiceTest {
     // 기본 fixture: DS는 온톨로지 1에 바인딩, 온톨로지는 Incident/Building + OCCURRED_AT.
     // 속성은 dataType 축(number/date/text/미지정)별로 하나씩 두어 타입 conformance 검증을 커버한다.
     when(bindingRepository.findOntologyIdByDataset(DS)).thenReturn(Optional.of(1L));
-    // WD-1329: 기본 fixture 의 데이터셋은 존재한다 — 공유 잠금이 행을 잡는다(false 면 404).
-    when(datasetRepository.lockForShare(DS)).thenReturn(true);
+    // WD-1329: 기본 fixture 의 데이터셋은 존재한다 — 잠금이 행을 잡는다(false 면 404).
+    when(datasetRepository.lockForMappingWrite(DS)).thenReturn(true);
     // WD-1329: 잠그지 않는 존재 확인(findById)도 데이터셋이 있다고 답한다.
     when(datasetRepository.findById(DS)).thenReturn(Optional.of(mock(DatasetResponse.class)));
+    // WD-1887: 저장은 쓴 뒤 다시 읽어 답한다 — upsert 한 값이 그대로 조회되게 한다.
+    doAnswer(
+            call -> {
+              when(mappingRepository.findByDataset(DS))
+                  .thenReturn(
+                      Optional.of(
+                          new StoredMapping(
+                              call.getArgument(1),
+                              call.getArgument(2),
+                              call.getArgument(3),
+                              SAVED_AT)));
+              return null;
+            })
+        .when(mappingRepository)
+        .upsert(eq(DS), anyLong(), anyString(), anyString(), any());
     // activate()가 상태 가드에서 조회하는 값 — 기본 fixture는 운영 중(active)으로 둔다.
     when(ontologyRepository.findStatusById(1L)).thenReturn("active");
     when(ontologyRepository.findById(1L))
@@ -122,7 +141,7 @@ class MappingServiceTest {
 
   @Test
   void save_유효매핑은_draft로_저장하고_응답반환() {
-    MappingResponse res = service.save(DS, validSpec(), 42L);
+    MappingResponse res = service.save(DS, SaveMappingRequest.of(validSpec()), 42L);
     assertThat(res.status()).isEqualTo("draft");
     assertThat(res.ontologyId()).isEqualTo(1L);
     verify(mappingRepository).upsert(eq(DS), eq(1L), anyString(), eq("draft"), eq(42L));
@@ -132,7 +151,7 @@ class MappingServiceTest {
   // 비교된다.
   @Test
   void save_저장소로_넘기는_spec_JSON_원문이_고정이다() {
-    service.save(DS, validSpec(), 42L);
+    service.save(DS, SaveMappingRequest.of(validSpec()), 42L);
     org.mockito.ArgumentCaptor<String> spec = org.mockito.ArgumentCaptor.forClass(String.class);
     verify(mappingRepository).upsert(eq(DS), eq(1L), spec.capture(), eq("draft"), eq(42L));
     assertThat(spec.getValue())
@@ -146,7 +165,7 @@ class MappingServiceTest {
   // 순서가 뒤바뀌면(읽고 나서 잠금) 옛 스키마로 검증한 채 저장해 옛 이름이 남는다.
   @Test
   void save_스키마를_읽기_전에_온톨로지를_공유잠금한다() {
-    service.save(DS, validSpec(), 42L);
+    service.save(DS, SaveMappingRequest.of(validSpec()), 42L);
     var order = inOrder(ontologyRepository);
     order.verify(ontologyRepository).lockForShare(1L);
     order.verify(ontologyRepository).findById(1L);
@@ -160,45 +179,47 @@ class MappingServiceTest {
                 new StoredMapping(
                     1L,
                     "{\"entities\":[{\"entityType\":\"Building\",\"nameColumn\":\"bld\",\"properties\":[]}],\"relations\":[]}",
-                    "draft")));
+                    "draft",
+                    SAVED_AT)));
     service.activate(DS, 42L);
     var order = inOrder(ontologyRepository);
     order.verify(ontologyRepository).lockForShare(1L);
     order.verify(ontologyRepository).findById(1L);
   }
 
-  // WD-186: 필드 목록을 읽기 전에 데이터셋 행을 공유 잠금해야 진행 중인 필드 이름 변경·삭제가 끝난 뒤의 필드 목록으로 검증한다.
+  // WD-186: 필드 목록을 읽기 전에 데이터셋 행을 잠가야 진행 중인 필드 이름 변경·삭제가 끝난 뒤의 필드 목록으로 검증한다.
   // 잠금 순서는 온톨로지 행 → 데이터셋 행이다(필드 변경 경로와 같은 순서 — 뒤바뀌면 교착 위험).
   @Test
-  void save_필드_목록을_읽기_전에_온톨로지_다음_데이터셋을_공유잠금한다() {
-    service.save(DS, validSpec(), 42L);
+  void save_필드_목록을_읽기_전에_온톨로지_다음_데이터셋을_잠근다() {
+    service.save(DS, SaveMappingRequest.of(validSpec()), 42L);
     var order = inOrder(ontologyRepository, datasetRepository, columnRepository);
     order.verify(ontologyRepository).lockForShare(1L);
-    order.verify(datasetRepository).lockForShare(DS);
+    order.verify(datasetRepository).lockForMappingWrite(DS);
     order.verify(columnRepository).findByDatasetId(DS);
   }
 
   @Test
-  void activate_필드_목록을_읽기_전에_데이터셋을_공유잠금한다() {
+  void activate_필드_목록을_읽기_전에_데이터셋을_잠근다() {
     when(mappingRepository.findByDataset(DS))
         .thenReturn(
             Optional.of(
                 new StoredMapping(
                     1L,
                     "{\"entities\":[{\"entityType\":\"Building\",\"nameColumn\":\"bld\",\"properties\":[]}],\"relations\":[]}",
-                    "draft")));
+                    "draft",
+                    SAVED_AT)));
     service.activate(DS, 42L);
     var order = inOrder(ontologyRepository, datasetRepository, columnRepository);
     order.verify(ontologyRepository).lockForShare(1L);
-    order.verify(datasetRepository).lockForShare(DS);
+    order.verify(datasetRepository).lockForMappingWrite(DS);
     order.verify(columnRepository).findByDatasetId(DS);
   }
 
   // WD-1329: 잠금이 대기하는 사이 데이터셋이 삭제·커밋되면 잠금이 0행이다 — 「바인딩되지 않음」 400 이 아니라 404 로 끝난다.
   @Test
   void save_잠금_뒤_데이터셋이_없으면_404() {
-    when(datasetRepository.lockForShare(DS)).thenReturn(false);
-    assertThatThrownBy(() -> service.save(DS, validSpec(), 42L))
+    when(datasetRepository.lockForMappingWrite(DS)).thenReturn(false);
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(validSpec()), 42L))
         .isInstanceOf(com.smartfirehub.dataset.exception.DatasetNotFoundException.class);
     verify(mappingRepository, never())
         .upsert(anyLong(), anyLong(), anyString(), anyString(), any());
@@ -207,7 +228,7 @@ class MappingServiceTest {
   @Test
   void save_미바인딩_데이터셋은_400() {
     when(bindingRepository.findOntologyIdByDataset(DS)).thenReturn(Optional.empty());
-    assertThatThrownBy(() -> service.save(DS, validSpec(), 42L))
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(validSpec()), 42L))
         .isInstanceOf(IllegalArgumentException.class);
     verify(mappingRepository, never())
         .upsert(anyLong(), anyLong(), anyString(), anyString(), any());
@@ -218,7 +239,7 @@ class MappingServiceTest {
     MappingSpec bad =
         new MappingSpec(
             List.of(new MappingSpec.EntityMapping("NoSuch", "id", List.of())), List.of());
-    assertThatThrownBy(() -> service.save(DS, bad, 42L))
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(bad), 42L))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
@@ -228,7 +249,7 @@ class MappingServiceTest {
         new MappingSpec(
             List.of(new MappingSpec.EntityMapping("Incident", "nope", List.of())), List.of());
     // WD-186: 내부 키(nameColumn) 대신 사용자 말(필드)과 어느 매핑 항목인지를 싣는다.
-    assertThatThrownBy(() -> service.save(DS, bad, 42L))
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(bad), 42L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("데이터셋에 없는 필드입니다: nope (Incident 이름)");
   }
@@ -241,7 +262,8 @@ class MappingServiceTest {
                 new StoredMapping(
                     1L,
                     "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\",\"properties\":[{\"column\":\"memo\",\"propertyName\":\"비고\"}]}],\"relations\":[]}",
-                    "active")));
+                    "active",
+                    SAVED_AT)));
     assertThatThrownBy(() -> service.activate(DS, 42L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("데이터셋에 없는 필드입니다: memo (Incident.비고)");
@@ -256,7 +278,7 @@ class MappingServiceTest {
                 new MappingSpec.EntityMapping(
                     "Incident", "id", List.of(new MappingSpec.PropertyMapping("loss", "없는속성")))),
             List.of());
-    assertThatThrownBy(() -> service.save(DS, bad, 42L))
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(bad), 42L))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
@@ -271,7 +293,7 @@ class MappingServiceTest {
                 new MappingSpec.EntityMapping(
                     "Incident", "bld", List.of())), // 같은 타입, 다른 nameColumn
             List.of());
-    assertThatThrownBy(() -> service.save(DS, bad, 42L))
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(bad), 42L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("Incident");
     verify(mappingRepository, never())
@@ -287,7 +309,8 @@ class MappingServiceTest {
                     1L,
                     "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\",\"properties\":[]},"
                         + "{\"entityType\":\"Incident\",\"nameColumn\":\"bld\",\"properties\":[]}],\"relations\":[]}",
-                    "draft")));
+                    "draft",
+                    SAVED_AT)));
     assertThatThrownBy(() -> service.activate(DS, 44L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("Incident");
@@ -298,7 +321,8 @@ class MappingServiceTest {
 
   @Test
   void save_number속성에_문자열컬럼_연결시_400_메시지에_엔티티_속성_컬럼_명시() {
-    assertThatThrownBy(() -> service.save(DS, specWithProperty("email", "피해액"), 42L))
+    assertThatThrownBy(
+            () -> service.save(DS, SaveMappingRequest.of(specWithProperty("email", "피해액")), 42L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("Incident")
         .hasMessageContaining("피해액")
@@ -311,36 +335,47 @@ class MappingServiceTest {
 
   @Test
   void save_date속성에_숫자컬럼_연결시_400() {
-    assertThatThrownBy(() -> service.save(DS, specWithProperty("loss", "발생일시"), 42L))
+    assertThatThrownBy(
+            () -> service.save(DS, SaveMappingRequest.of(specWithProperty("loss", "발생일시")), 42L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("발생일시");
   }
 
   @Test
   void save_number속성에_숫자컬럼은_통과() {
-    assertThat(service.save(DS, specWithProperty("loss", "피해액"), 42L).status()).isEqualTo("draft");
+    assertThat(
+            service.save(DS, SaveMappingRequest.of(specWithProperty("loss", "피해액")), 42L).status())
+        .isEqualTo("draft");
   }
 
   @Test
   void save_date속성에_TIMESTAMP컬럼은_통과() {
-    assertThat(service.save(DS, specWithProperty("at", "발생일시"), 42L).status()).isEqualTo("draft");
+    assertThat(
+            service.save(DS, SaveMappingRequest.of(specWithProperty("at", "발생일시")), 42L).status())
+        .isEqualTo("draft");
   }
 
   @Test
   void save_text속성에는_숫자컬럼도_통과() {
     // text는 어떤 값이든 문자열화해 담을 수 있으므로 제한하지 않는다.
-    assertThat(service.save(DS, specWithProperty("loss", "비고"), 42L).status()).isEqualTo("draft");
+    assertThat(
+            service.save(DS, SaveMappingRequest.of(specWithProperty("loss", "비고")), 42L).status())
+        .isEqualTo("draft");
   }
 
   @Test
   void save_dataType_미지정속성은_타입검사_생략() {
-    assertThat(service.save(DS, specWithProperty("email", "미지정"), 42L).status()).isEqualTo("draft");
+    assertThat(
+            service.save(DS, SaveMappingRequest.of(specWithProperty("email", "미지정")), 42L).status())
+        .isEqualTo("draft");
   }
 
   @Test
   void save_미지_컬럼타입은_판정보류하고_통과() {
     // 알 수 없는 컬럼 타입까지 문자열로 단정하면 정상 매핑을 거부할 수 있어 과소차단을 택했다.
-    assertThat(service.save(DS, specWithProperty("weird", "피해액"), 42L).status()).isEqualTo("draft");
+    assertThat(
+            service.save(DS, SaveMappingRequest.of(specWithProperty("weird", "피해액")), 42L).status())
+        .isEqualTo("draft");
   }
 
   @Test
@@ -352,7 +387,8 @@ class MappingServiceTest {
                     1L,
                     "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\","
                         + "\"properties\":[{\"column\":\"email\",\"propertyName\":\"피해액\"}]}],\"relations\":[]}",
-                    "draft")));
+                    "draft",
+                    SAVED_AT)));
     assertThatThrownBy(() -> service.activate(DS, 44L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("피해액");
@@ -369,7 +405,7 @@ class MappingServiceTest {
             List.of(
                 new MappingSpec.RelationMapping(
                     1, "OCCURRED_AT", 0))); // Building-OCCURRED_AT->Incident 없음
-    assertThatThrownBy(() -> service.save(DS, bad, 42L))
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(bad), 42L))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
@@ -385,7 +421,7 @@ class MappingServiceTest {
             List.of(
                 new MappingSpec.RelationMapping(0, "OCCURRED_AT", 1),
                 new MappingSpec.RelationMapping(0, "OCCURRED_AT", 1))); // 완전 동일 트리플 2회
-    assertThatThrownBy(() -> service.save(DS, bad, 42L))
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(bad), 42L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("Incident")
         .hasMessageContaining("OCCURRED_AT")
@@ -405,7 +441,8 @@ class MappingServiceTest {
                         + "{\"entityType\":\"Building\",\"nameColumn\":\"bld\",\"properties\":[]}],"
                         + "\"relations\":[{\"subjectRef\":0,\"relation\":\"OCCURRED_AT\",\"objectRef\":1},"
                         + "{\"subjectRef\":0,\"relation\":\"OCCURRED_AT\",\"objectRef\":1}]}",
-                    "draft")));
+                    "draft",
+                    SAVED_AT)));
     assertThatThrownBy(() -> service.activate(DS, 44L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("OCCURRED_AT");
@@ -418,7 +455,7 @@ class MappingServiceTest {
         new MappingSpec(
             List.of(new MappingSpec.EntityMapping("Incident", "id", List.of())),
             List.of(new MappingSpec.RelationMapping(0, "OCCURRED_AT", 5))); // objectRef 범위 초과
-    assertThatThrownBy(() -> service.save(DS, bad, 42L))
+    assertThatThrownBy(() -> service.save(DS, SaveMappingRequest.of(bad), 42L))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
@@ -430,7 +467,8 @@ class MappingServiceTest {
                 new StoredMapping(
                     1L,
                     "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\",\"properties\":[]}],\"relations\":[]}",
-                    "draft")));
+                    "draft",
+                    SAVED_AT)));
     Optional<MappingResponse> res = service.get(DS);
     assertThat(res).isPresent();
     assertThat(res.get().spec().entities()).hasSize(1);
@@ -445,13 +483,12 @@ class MappingServiceTest {
 
   @Test
   void activate_재검증후_active로_전환() {
+    String spec =
+        "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\",\"properties\":[]}],\"relations\":[]}";
+    Optional<StoredMapping> draft = Optional.of(new StoredMapping(1L, spec, "draft", SAVED_AT));
+    // WD-1887: 존재 확인·잠금 뒤 읽기는 draft, 상태를 바꾼 뒤 읽기는 active.
     when(mappingRepository.findByDataset(DS))
-        .thenReturn(
-            Optional.of(
-                new StoredMapping(
-                    1L,
-                    "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\",\"properties\":[]}],\"relations\":[]}",
-                    "draft")));
+        .thenReturn(draft, draft, Optional.of(new StoredMapping(1L, spec, "active", SAVED_AT)));
     MappingResponse res = service.activate(DS, 44L);
     assertThat(res.status()).isEqualTo("active");
     verify(mappingRepository).updateStatus(DS, "active", 44L);
@@ -474,7 +511,8 @@ class MappingServiceTest {
                 new StoredMapping(
                     1L,
                     "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\",\"properties\":[]}],\"relations\":[]}",
-                    "draft")));
+                    "draft",
+                    SAVED_AT)));
     when(ontologyRepository.findStatusById(1L)).thenReturn("archived");
     assertThatThrownBy(() -> service.activate(DS, 44L)).isInstanceOf(IllegalStateException.class);
     verify(mappingRepository, never()).updateStatus(anyLong(), anyString(), any());

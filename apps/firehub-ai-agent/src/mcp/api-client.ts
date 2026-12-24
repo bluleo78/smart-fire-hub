@@ -350,18 +350,23 @@ export class FireHubApiClient {
     return this._datasets.getDatasetSearchIndex(id);
   }
   // 표→그래프 매핑 조회 위임. spec/status/ontologyId를 표 투영 툴에 노출한다.
-  async getDatasetMapping(id: number): Promise<{ spec: import('../graphrag/table-projection.js').MappingSpec; status: string; ontologyId: number }> {
+  // updatedAt 은 저장 기준 버전(WD-1887) — 추론 툴이 saveDatasetMapping 에 되돌려 보낸다.
+  async getDatasetMapping(id: number): Promise<{ spec: import('../graphrag/table-projection.js').MappingSpec; status: string; ontologyId: number; updatedAt?: string }> {
     const m = await this._datasets.getDatasetMapping(id);
-    return { spec: m.spec as import('../graphrag/table-projection.js').MappingSpec, status: m.status, ontologyId: m.ontologyId };
+    return { spec: m.spec as import('../graphrag/table-projection.js').MappingSpec, status: m.status, ontologyId: m.ontologyId, updatedAt: m.updatedAt };
   }
   // 데이터셋↔온톨로지 바인딩 조회 위임(추론 툴이 소비). ontologyId=null이면 미바인딩.
   async getDatasetOntology(id: number): Promise<{ datasetId: number; ontologyId: number | null }> {
     return this._datasets.getDatasetOntology(id);
   }
 
-  // 추론된 매핑 draft 저장 위임. spec은 MappingSpec.
-  async saveDatasetMapping(id: number, spec: import('../graphrag/table-projection.js').MappingSpec): Promise<void> {
-    await this._datasets.saveDatasetMapping(id, spec);
+  // 추론된 매핑 draft 저장 위임. spec은 MappingSpec, base 는 저장 기준(WD-1887).
+  async saveDatasetMapping(
+    id: number,
+    spec: import('../graphrag/table-projection.js').MappingSpec,
+    base?: import('./api-client/dataset-api.js').MappingSaveBase,
+  ): Promise<void> {
+    await this._datasets.saveDatasetMapping(id, spec, base);
   }
 
   // 데이터셋↔온톨로지 바인딩 설정 위임(구축 파이프라인 1단계). WD-184: 재연결로 지운 매핑이 있으면 결과가 알린다.

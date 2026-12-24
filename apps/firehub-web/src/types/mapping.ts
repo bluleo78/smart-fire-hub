@@ -25,7 +25,15 @@ export interface MappingResponse {
   ontologyId: number;
   spec: MappingSpec;
   status: MappingStatus;
+  /** 매핑의 버전(WD-1887) — 오프셋 없는 마이크로초 문자열. 저장 때 글자 그대로 돌려보낸다(Date 로 바꾸면 마이크로초가 잘린다). */
+  updatedAt: string;
 }
+
+/**
+ * 저장 본문(WD-1887) — spec 에 화면이 보고 있던 버전(expectedUpdatedAt) 또는 「없음」(expectedAbsent)을 싣는다.
+ * 서버의 매핑이 그와 다르면 409 EDIT_CONFLICT 로 거절된다.
+ */
+export type SaveMappingRequest = MappingSpec & { expectedUpdatedAt?: string; expectedAbsent?: true };
 
 /** 데이터셋↔온톨로지 바인딩. ontologyId가 null이면 미바인딩(매핑 저장·활성화 불가). */
 export interface DatasetOntologyResponse { datasetId: number; ontologyId: number | null; }

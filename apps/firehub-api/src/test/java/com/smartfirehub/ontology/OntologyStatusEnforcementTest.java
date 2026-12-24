@@ -9,6 +9,7 @@ import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.MappingSpec;
+import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.ontology.binding.DatasetOntologyService;
 import com.smartfirehub.ontology.dto.OntologyResponse;
@@ -128,7 +129,7 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
     // 엔티티/관계를 비운 최소 스펙 — conformance 검증이 데이터셋 컬럼 존재를 요구하지 않으므로
     // 컬럼 없는 픽스처 데이터셋(setUpDataset)으로도 저장·활성화된다. bind 는 데이터셋 실존을 확인하므로(WD-1329) 실제 행이 필요하다.
     MappingSpec emptySpec = new MappingSpec(List.of(), List.of());
-    mappingService.save(datasetId, emptySpec, 1L);
+    mappingService.save(datasetId, SaveMappingRequest.of(emptySpec), 1L);
     MappingResponse activated = mappingService.activate(datasetId, 1L);
     assertThat(activated.status()).isEqualTo("active");
 

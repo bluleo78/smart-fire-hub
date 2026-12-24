@@ -117,7 +117,7 @@ describe('mapping-spec', () => {
   });
 });
 
-// 컬럼↔속성 타입 호환(#324) — 서버 MappingService.validate()와 같은 규칙이어야 한다.
+// 컬럼↔속성 타입 호환(#324) — 서버 MappingService.validateSpec()와 같은 규칙이어야 한다.
 describe('propertyTypeMismatch', () => {
   it('문자열 컬럼은 number 속성에 연결할 수 없다', () => {
     expect(propertyTypeMismatch('VARCHAR', 'number')).toContain('숫자 속성');

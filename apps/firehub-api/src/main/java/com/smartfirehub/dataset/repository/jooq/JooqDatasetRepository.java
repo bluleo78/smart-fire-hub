@@ -430,8 +430,8 @@ public class JooqDatasetRepository implements DatasetRepository {
     return countQuery.where(condition).fetchOne(0, Long.class);
   }
 
-  // WD-186: 필드 이름 변경·타입 변경·삭제가 잡는 데이터셋 행 잠금. 매핑 저장·활성화(MappingService.validate — 이 행을 FOR SHARE
-  // 로 잡고 나서 필드 목록을 읽는다)와 직렬화해, "옛 필드 목록으로 검증한 매핑이 필드 변경 뒤에 저장되는" 틈을 없앤다.
+  // WD-186: 필드 이름 변경·타입 변경·삭제가 잡는 데이터셋 행 잠금. 매핑 저장·활성화(MappingService — lockForMappingWrite 로
+  // 잡고 나서 필드 목록을 읽는다)와 직렬화해, "옛 필드 목록으로 검증한 매핑이 필드 변경 뒤에 저장되는" 틈을 없앤다.
   // WD-666: FOR UPDATE 다 — 데이터 쓰기는 KEY SHARE 만 잡고, 그것과 충돌하는 모드는 FOR UPDATE 뿐이다.
   // 잠금 순서(교착 방지): 온톨로지 행 → 데이터셋 행 → 매핑 행. MappingReferenceService.lockForColumnChange 참고.
   @Override
@@ -480,9 +480,9 @@ public class JooqDatasetRepository implements DatasetRepository {
   }
 
   // WD-184: 지식 모델 연결·재연결(DatasetOntologyService.bind)이 잡는 데이터셋 행 잠금. 재연결은 "이전 연결 읽기 → 연결 갱신 → 옛 모델
-  // 기준 매핑 삭제"를 한 덩어리로 해야 하는데, 매핑 저장·활성화(MappingService.validate — 이 행을 FOR SHARE 로 잡는다)와 직렬화하지
+  // 기준 매핑 삭제"를 한 덩어리로 해야 하는데, 매핑 저장·활성화(MappingService — lockForMappingWrite)와 직렬화하지
   // 않으면 옛 모델로 검증한 매핑이 재연결 뒤에 저장돼 고아 매핑이 다시 생긴다.
-  // NO KEY UPDATE 인 이유: 매핑 저장의 SHARE 와는 충돌해 줄 서고, 키를 바꾸지 않으므로 FK 참조 삽입·데이터 쓰기(KEY SHARE)는 막지 않는다.
+  // NO KEY UPDATE 인 이유: 매핑 저장의 잠금과는 충돌해 줄 서고, 키를 바꾸지 않으므로 FK 참조 삽입·데이터 쓰기(KEY SHARE)는 막지 않는다.
   // 잠금 순서: 데이터셋 행 → 매핑 행(이 메서드는 온톨로지 행을 잡지 않는다 — 호출자 bind 가 먼저 온톨로지 행을 FOR SHARE 로 잡는다, WD-1419)
   // — 온톨로지 행 → 데이터셋 행 → 매핑 행 규약의 부분 순서다.
   @Override
@@ -490,11 +490,11 @@ public class JooqDatasetRepository implements DatasetRepository {
     return !dsl.select(DS_ID).from(DATASET).where(DS_ID.eq(id)).forNoKeyUpdate().fetch().isEmpty();
   }
 
-  // WD-186: 매핑 저장·활성화가 필드 목록을 읽기 전에 잡는 공유 잠금 — 진행 중인 필드 변경(lockForColumnChange)이 끝난 뒤의 필드
-  // 목록으로 검증하게 한다. 매핑 저장끼리는 서로 막지 않는다(SHARE 는 서로 호환).
+  // WD-186: 매핑 저장·활성화가 필드 목록을 읽기 전에 잡는 잠금 — 진행 중인 필드 변경(lockForColumnChange)이 끝난 뒤의 필드
+  // 목록으로 검증하게 한다. WD-1887: NO KEY UPDATE 라 매핑 저장끼리도 줄 선다(데이터 쓰기 KEY SHARE 는 막지 않는다).
   @Override
-  public boolean lockForShare(Long id) {
-    return !dsl.select(DS_ID).from(DATASET).where(DS_ID.eq(id)).forShare().fetch().isEmpty();
+  public boolean lockForMappingWrite(Long id) {
+    return !dsl.select(DS_ID).from(DATASET).where(DS_ID.eq(id)).forNoKeyUpdate().fetch().isEmpty();
   }
 
   // WD-583: 데이터셋 삭제의 배타 잠금. findById 와 같은 DATASET 테이블 참조를 쓴다.

@@ -30,6 +30,18 @@ import { DatasetMappingTab } from './DatasetMappingTab';
 
 const DS = `${API}/datasets/${MAPPING_DATASET_ID}`;
 const NOT_FOUND = { message: '매핑이 없습니다' };
+/** 팩토리 매핑의 버전 — 저장 본문이 이 글자 그대로 돌려보내야 한다(WD-1887) */
+const UPDATED_AT = createMappingResponse().updatedAt;
+/** 서버가 쓰기마다 새로 매기는 버전(마이크로초) */
+const versionAt = (n: number) => `2026-12-24T01:00:00.${String(n).padStart(6, '0')}`;
+/** 낡은 기준의 저장을 거절하는 서버 문구(WD-1887) */
+const EDIT_CONFLICT_MESSAGE =
+  '이 매핑은 편집을 시작한 뒤 다른 곳에서 변경되어 저장하지 않았습니다. 최신 매핑을 확인한 뒤 다시 저장하세요.';
+
+type SaveBody = MappingSpec & { expectedUpdatedAt?: string; expectedAbsent?: true };
+
+/** 저장 본문에서 spec 만 — 서버는 기준 필드를 저장하지 않는다 */
+const specOf = ({ entities, relations }: MappingSpec): MappingSpec => ({ entities, relations });
 
 /** 매핑 응답 — 'none' 이면 저장본 없음(404), 아니면 그 본문 */
 type MappingGet = ReturnType<typeof createMappingResponse> | 'none';
@@ -242,6 +254,7 @@ describe('매핑 탭 — 엔티티 매핑 편집', () => {
     await user.click(screen.getByRole('button', { name: '초안 저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(1));
     expect(put.calls[0].body).toEqual({
+      expectedAbsent: true,
       entities: [{ entityType: 'Damage', nameColumn: 'damage_name', properties: [{ column: 'damage_amount', propertyName: '피해액' }] }],
       relations: [],
     });
@@ -310,6 +323,7 @@ describe('매핑 탭 — 엔티티 매핑 편집', () => {
     await user.click(screen.getByRole('button', { name: '초안 저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(1));
     expect(put.calls[0].body).toEqual({
+      expectedAbsent: true,
       entities: [{ entityType: 'Damage', nameColumn: 'damage_name', properties: [{ column: 'damage_amount', propertyName: '피해액' }] }],
       relations: [],
     });
@@ -362,7 +376,7 @@ describe('매핑 탭 — 엔티티 매핑 편집', () => {
 
     await user.click(screen.getByRole('button', { name: '초안 저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    expect(put.calls[0].body).toEqual({ entities: [{ entityType: 'Incident', nameColumn: 'incident_name', properties: [] }], relations: [] });
+    expect(put.calls[0].body).toEqual({ expectedUpdatedAt: UPDATED_AT, entities: [{ entityType: 'Incident', nameColumn: 'incident_name', properties: [] }], relations: [] });
   });
 
   it('참조되는 엔티티를 삭제하면 관계 동반 삭제를 고지하고, 남은 관계는 재계산된 인덱스로 저장된다', async () => {
@@ -386,6 +400,7 @@ describe('매핑 탭 — 엔티티 매핑 편집', () => {
     await waitFor(() => expect(put.calls).toHaveLength(1));
     // Damage 는 인덱스 2 → 1 로 재계산돼야 한다
     expect(put.calls[0].body).toEqual({
+      expectedUpdatedAt: UPDATED_AT,
       entities: [
         { entityType: 'Incident', nameColumn: 'incident_name', properties: [] },
         { entityType: 'Damage', nameColumn: 'damage_name', properties: [] },
@@ -433,6 +448,7 @@ describe('매핑 탭 — 관계 매핑 편집', () => {
     await user.click(screen.getByRole('button', { name: '초안 저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(1));
     expect(put.calls[0].body).toEqual({
+      expectedUpdatedAt: UPDATED_AT,
       entities: [
         { entityType: 'Incident', nameColumn: 'incident_name', properties: [] },
         { entityType: 'Building', nameColumn: 'building_name', properties: [] },
@@ -556,6 +572,7 @@ describe('매핑 탭 — 저장·활성화', () => {
     await user.click(within(await screen.findByTestId('mapping-demote-confirm')).getByRole('button', { name: '초안으로 저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(1));
     expect(put.calls[0].body).toEqual({
+      expectedUpdatedAt: UPDATED_AT,
       entities: [
         { entityType: 'Incident', nameColumn: 'incident_name', properties: [] },
         { entityType: 'Building', nameColumn: 'building_name', properties: [] },
@@ -942,10 +959,19 @@ function renderWithExternal(initial: MappingGet = createMappingResponse()) {
     mappingGate?: ReturnType<typeof createGate>;
     putGate?: ReturnType<typeof createGate>;
   } = { ontologyId: MAPPING_ONTOLOGY_ID, mapping: initial };
-  // 실제 서버처럼 보낸 spec 을 지금 연결된 온톨로지의 초안으로 저장해 돌려준다
+  let writes = 0;
+  // 실제 서버처럼 기준 버전이 어긋나면 409(WD-1887), 맞으면 보낸 spec 을 지금 연결된 온톨로지의 초안으로 저장해 돌려준다.
+  // 비교는 요청이 닿은 때에 한다 — putGate 로 붙잡은 동안의 밖의 변경은 「내 저장 뒤의 변경」이다.
   const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/mapping`, async (call) => {
+    const body = call.body as SaveBody;
+    const current = state.mapping === 'none' ? null : state.mapping;
+    const stale =
+      (body.expectedAbsent && current !== null) ||
+      (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== current?.updatedAt);
     await state.putGate?.promise;
-    const saved = createMappingResponse({ ontologyId: state.ontologyId, spec: call.body as MappingSpec });
+    if (stale) return HttpResponse.json({ code: 'EDIT_CONFLICT', message: EDIT_CONFLICT_MESSAGE }, { status: 409 });
+    writes += 1;
+    const saved = createMappingResponse({ ontologyId: state.ontologyId, spec: specOf(body), updatedAt: versionAt(writes) });
     state.mapping = saved;
     return HttpResponse.json(saved);
   });
@@ -1658,7 +1684,7 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     mswServer.use(
       http.put(`${DS}/mapping`, async ({ request }) => {
         puts += 1;
-        const body = (await request.json()) as MappingSpec;
+        const body = specOf((await request.json()) as MappingSpec);
         await putGate.promise;
         return HttpResponse.json(createMappingResponse({ spec: body }));
       }),
@@ -1683,7 +1709,7 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     mswServer.use(
       http.put(`${DS}/mapping`, async ({ request }) => {
         puts += 1;
-        const body = (await request.json()) as MappingSpec;
+        const body = specOf((await request.json()) as MappingSpec);
         await putGate.promise;
         return HttpResponse.json(createMappingResponse({ spec: body }));
       }),
@@ -1789,5 +1815,182 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
     // 옮길 '추가' 버튼이 없으므로 제목이 포커스를 받는다
     expect(screen.getByRole('heading', { name: /지식그래프 매핑/ })).toHaveFocus();
+  });
+});
+
+describe('매핑 탭 — 화면이 모르는 변경을 덮어쓰지 않는다(WD-1887)', () => {
+  /** 밖에서 바꾼 매핑 — 화면은 아직 모른다 */
+  const outside = (overrides: Parameters<typeof createMappingResponse>[0] = {}) =>
+    createMappingResponse({ ...spec([INCIDENT]), updatedAt: versionAt(900), ...overrides });
+  const saveButton = () => screen.getByRole('button', { name: '초안 저장' });
+  const bodyOf = (calls: { body: unknown }[], index: number) => calls[index].body as SaveBody;
+
+  /** 편집한 뒤, 화면이 모르는 새 매핑이 서버에 있는 상태에서 저장해 409 를 받는다 */
+  async function saveIntoConflict(initial?: MappingGet, next: ReturnType<typeof createMappingResponse> = outside()) {
+    const view = renderWithExternal(initial);
+    const { user, state, ready } = view;
+    await ready();
+    await addUnsavedEntity(user);
+    state.mapping = next;
+    await user.click(saveButton());
+    await findToast(EDIT_CONFLICT_MESSAGE);
+    return view;
+  }
+
+  it('저장이 409 면 서버 문구를 알리고, 편집을 남긴 채 충돌 배너를 보인다', async () => {
+    await saveIntoConflict();
+    expect(await screen.findByTestId('mapping-conflict-banner')).toHaveTextContent(CONFLICT_TITLE);
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    expect(screen.queryByText('매핑을 초안으로 저장했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('배너를 보고 다시 저장하면 새로 읽은 값을 기준으로 저장된다', async () => {
+    const { user, put } = await saveIntoConflict();
+    await screen.findByTestId('mapping-conflict-banner');
+    await user.click(saveButton());
+
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(bodyOf(put.calls, 1).expectedUpdatedAt).toBe(versionAt(900));
+    await waitFor(() => expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument());
+    expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
+    expect(summaryText()).toBe('엔티티 3개 · 관계 1개');
+  });
+
+  it('「다시 불러오기」를 누르면 새 매핑이 보이고 편집은 사라진다', async () => {
+    const { user } = await saveIntoConflict();
+    await user.click(within(await screen.findByTestId('mapping-conflict-banner')).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(summaryText()).toBe('엔티티 1개 · 관계 0개'));
+    expect(screen.queryByTestId('entity-row-Damage')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+  });
+
+  it('배너를 보고 덮어쓰는 사이 또 바뀌었으면 다시 409 이고 편집이 남는다', async () => {
+    const { user, state, put } = await saveIntoConflict();
+    await screen.findByTestId('mapping-conflict-banner');
+    state.mapping = createMappingResponse({ ...spec([BUILDING]), updatedAt: versionAt(901) });
+    await user.click(saveButton());
+
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(await screen.findByTestId('mapping-conflict-banner')).toBeInTheDocument();
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    expect(screen.queryByText('매핑을 초안으로 저장했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('「없음」에서 편집해 저장했는데 그사이 매핑이 생겼으면 409 뒤 충돌 배너가 뜨고 편집이 남는다', async () => {
+    const { put } = await saveIntoConflict('none');
+    expect(bodyOf(put.calls, 0).expectedAbsent).toBe(true);
+    expect(await screen.findByTestId('mapping-conflict-banner')).toBeInTheDocument();
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+  });
+
+  it('밖에서 활성화만 했으면 배너 없이 배지가 「활성」이 되고, 다시 저장하면 초안 강등 확인을 묻는다', async () => {
+    const { user, put } = await saveIntoConflict(
+      createMappingResponse(),
+      createMappingResponse({ status: 'active', updatedAt: versionAt(900) }),
+    );
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성'));
+    expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    await user.click(saveButton());
+    await user.click(within(await screen.findByTestId('mapping-demote-confirm')).getByRole('button', { name: '초안으로 저장' }));
+
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(bodyOf(put.calls, 1).expectedUpdatedAt).toBe(versionAt(900));
+  });
+
+  it('409 뒤 다시 읽기까지 실패하면 편집을 남긴 채 저장을 막고, 「다시 시도」로 읽으면 풀린다', async () => {
+    const { user, state, ready } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    state.mapping = outside();
+    let failing = true;
+    mswServer.use(
+      http.get(`${DS}/mapping`, () =>
+        failing ? HttpResponse.json({ message: '서버 오류' }, { status: 500 }) : HttpResponse.json(state.mapping as object),
+      ),
+    );
+    await user.click(saveButton());
+
+    await findToast(EDIT_CONFLICT_MESSAGE);
+    const banner = await screen.findByTestId('mapping-mismatch-banner');
+    expect(banner).toHaveTextContent('서버 오류');
+    expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+    expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
+
+    failing = false;
+    await user.click(within(banner).getByRole('button', { name: '다시 시도' }));
+    expect(await screen.findByTestId('mapping-conflict-banner')).toBeInTheDocument();
+    expect(saveButton()).toBeEnabled();
+    expect(screen.queryByTestId('mapping-mismatch-banner')).not.toBeInTheDocument();
+  });
+
+  it('409 뒤 다시 읽기가 끝날 때까지 저장 중으로 남는다 — 옛 매핑 기준으로 다시 누를 수 없다', async () => {
+    const { user, state, ready } = renderWithExternal();
+    await ready();
+    await addUnsavedEntity(user);
+    state.mapping = outside();
+    state.mappingGate = createGate();
+    await user.click(saveButton());
+
+    await expectNoToast(200);
+    expect(screen.getByTestId('mapping-save-button')).toHaveTextContent('저장 중...');
+    expect(screen.getByTestId('mapping-save-button')).toBeDisabled();
+    state.mappingGate.release();
+    await findToast(EDIT_CONFLICT_MESSAGE);
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it('연달아 두 번 저장해도 앞 저장의 응답을 기준으로 보내 409 가 나지 않는다', async () => {
+    const { user, state, put, ready } = renderWithExternal('none');
+    await ready();
+    // 저장 뒤 다시 읽기에 기대지 않는지 보려고 그 뒤의 조회는 붙잡는다 — 기준은 응답에서 와야 한다
+    await addUnsavedEntity(user);
+    state.mappingGate = createGate();
+    await user.click(saveButton());
+    await waitFor(() => expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument());
+    await addUnsavedEntity(user, 'Incident', 'incident_name');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument());
+    expect(bodyOf(put.calls, 1).expectedUpdatedAt).toBe(versionAt(1));
+    expect(screen.queryByText(EDIT_CONFLICT_MESSAGE)).not.toBeInTheDocument();
+    state.mappingGate.release();
+  });
+
+  it('활성화한 뒤 편집해 저장하면 활성화 응답의 버전을 기준으로 보낸다', async () => {
+    const { user, state, put, ready } = renderWithExternal();
+    await ready();
+    mswServer.use(
+      http.post(`${DS}/mapping/activate`, () => {
+        state.mapping = createMappingResponse({ status: 'active', updatedAt: versionAt(500) });
+        return HttpResponse.json(state.mapping);
+      }),
+    );
+    await user.click(screen.getByTestId('mapping-activate-button'));
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성'));
+    await addUnsavedEntity(user);
+    await user.click(saveButton());
+    await user.click(within(await screen.findByTestId('mapping-demote-confirm')).getByRole('button', { name: '초안으로 저장' }));
+
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(bodyOf(put.calls, 0).expectedUpdatedAt).toBe(versionAt(500));
+  });
+
+  it('다시 읽은 매핑이 버전만 다르면 강등 확인 창을 닫지 않고, 새 버전을 기준으로 저장한다', async () => {
+    const { user, put, ready, changeMapping } = renderWithExternal(createMappingResponse({ status: 'active' }));
+    await ready();
+    await addUnsavedEntity(user);
+    await user.click(saveButton());
+    const confirm = await screen.findByTestId('mapping-demote-confirm');
+    await changeMapping(createMappingResponse({ status: 'active', updatedAt: versionAt(900) }));
+    await user.click(within(confirm).getByRole('button', { name: '초안으로 저장' }));
+
+    await findToast('매핑을 초안으로 저장했습니다.');
+    expect(bodyOf(put.calls, 0).expectedUpdatedAt).toBe(versionAt(900));
   });
 });

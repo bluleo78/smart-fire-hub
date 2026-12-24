@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import type { FireHubApiClient } from '../api-client.js';
+import { isEditConflictError } from '../api-errors.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
 
 /**
@@ -37,15 +38,6 @@ const triggerConfigSchema = z.looseObject({
 
 /** 조회 응답에서 수정에 필요한 부분만 본 모양. */
 type ExistingTrigger = { name?: unknown; config?: unknown; updatedAt?: unknown };
-
-/** 서버 편집 충돌 코드(WD-576) — firehub-api EditConflictException.CODE 와 같은 값. */
-const EDIT_CONFLICT_CODE = 'EDIT_CONFLICT';
-
-/** api-client 인터셉터가 던진 오류가 편집 충돌(409 + EDIT_CONFLICT)인가. */
-function isEditConflictError(error: unknown): boolean {
-  const e = error as { status?: unknown; response?: { data?: { code?: unknown } } } | undefined;
-  return e?.status === 409 && e?.response?.data?.code === EDIT_CONFLICT_CODE;
-}
 
 export function registerTriggerTools(
   apiClient: FireHubApiClient,

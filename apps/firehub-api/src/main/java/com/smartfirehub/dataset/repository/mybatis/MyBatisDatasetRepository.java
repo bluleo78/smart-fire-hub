@@ -174,10 +174,10 @@ public class MyBatisDatasetRepository implements DatasetRepository {
     return !mapper.lockIdNoKeyUpdate(id).isEmpty();
   }
 
-  /** WD-186: 매핑 저장의 공유 잠금 — PG SHARE, Tibero FOR UPDATE(매핑 저장끼리도 줄 선다 — 스펙 D2 의 대가). */
+  /** WD-186·WD-1887: 매핑 저장·활성화의 잠금 — PG NO KEY UPDATE, Tibero FOR UPDATE. 매핑 저장끼리도 줄 선다. */
   @Override
-  public boolean lockForShare(Long id) {
-    return !mapper.lockIdShare(id).isEmpty();
+  public boolean lockForMappingWrite(Long id) {
+    return !mapper.lockIdNoKeyUpdate(id).isEmpty();
   }
 
   /** WD-666: 데이터 쓰기 잠금 + 쓰기 대상 읽기 — PG KEY SHARE, Tibero FOR UPDATE. */

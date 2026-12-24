@@ -2,6 +2,9 @@ import type { AxiosInstance } from 'axios';
 
 import type { SearchMode } from './platform-db-api.js';
 
+/** 매핑 저장 기준(WD-1887) — 읽은 매핑의 updatedAt, 또는 「읽을 때 매핑이 없었다」. */
+export type MappingSaveBase = { expectedUpdatedAt?: string; expectedAbsent?: true };
+
 /**
  * 데이터셋 컬럼 추가/조회용 입력 타입.
  * 백엔드 `AddColumnRequest` 레코드와 동일한 필드 셋을 사용한다.
@@ -195,7 +198,10 @@ export function createDatasetApi(client: AxiosInstance) {
       return data;
     },
     // 데이터셋에 저장된 표→그래프 매핑 조회(GET /datasets/{id}/mapping). 표 투영이 소비.
-    async getDatasetMapping(id: number): Promise<{ datasetId: number; ontologyId: number; spec: unknown; status: string }> {
+    // updatedAt 은 저장 기준 버전(WD-1887) — 서버 문자열 그대로 둔다(Date 로 바꾸면 마이크로초가 잘린다).
+    async getDatasetMapping(
+      id: number,
+    ): Promise<{ datasetId: number; ontologyId: number; spec: unknown; status: string; updatedAt?: string }> {
       const response = await client.get(`/datasets/${id}/mapping`);
       return response.data;
     },
@@ -204,9 +210,10 @@ export function createDatasetApi(client: AxiosInstance) {
       const response = await client.get(`/datasets/${id}/ontology`);
       return response.data;
     },
-    // 추론된 매핑을 draft로 저장(PUT /datasets/{id}/mapping). body는 MappingSpec 그대로.
-    async saveDatasetMapping(id: number, spec: unknown): Promise<void> {
-      await client.put(`/datasets/${id}/mapping`, spec);
+    // 추론된 매핑을 draft로 저장(PUT /datasets/{id}/mapping). body는 MappingSpec 에 저장 기준(WD-1887)을 합친 한 객체.
+    // 기준을 주면 읽은 뒤 매핑이 바뀌었을 때 서버가 409 EDIT_CONFLICT 로 거절하고, 없으면 비교 없이 저장한다.
+    async saveDatasetMapping(id: number, spec: object, base?: MappingSaveBase): Promise<void> {
+      await client.put(`/datasets/${id}/mapping`, { ...spec, ...base });
     },
     // 데이터셋↔온톨로지 바인딩 설정(PUT /datasets/{id}/ontology, UPSERT).
     // 왜 필요한가: 매핑 추론(graphrag_infer_mapping)이 바인딩 없으면 거부하므로, 바인딩 수단이

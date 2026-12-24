@@ -4,13 +4,17 @@ import com.smartfirehub.dataset.dto.DatasetColumnResponse;
 import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.MappingSpec;
+import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.repository.StoredMapping;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -31,45 +35,48 @@ import tools.jackson.databind.ObjectMapper;
 @RequiredArgsConstructor
 public class MappingService {
 
+  private static final String EDIT_CONFLICT_MESSAGE =
+      "이 매핑은 편집을 시작한 뒤 다른 곳에서 변경되어 저장하지 않았습니다. 최신 매핑을 확인한 뒤 다시 저장하세요.";
+
   private final MappingRepository mappingRepository;
   private final DatasetOntologyRepository bindingRepository;
   private final OntologyRepository ontologyRepository;
   private final DatasetColumnRepository columnRepository;
-  // WD-186: 필드 목록을 읽기 전에 데이터셋 행을 공유 잠금해 필드 이름 변경·타입 변경·삭제와 직렬화한다(validate 주석).
+  // WD-186: 필드 목록을 읽기 전에 데이터셋 행을 잠가 필드 이름 변경·타입 변경·삭제와 직렬화한다(lockForWrite 주석).
   private final DatasetRepository datasetRepository;
   private final ObjectMapper objectMapper;
 
   // 매핑 저장(draft). conformance 검증 통과 시 JSONB로 직렬화해 upsert.
-  // RLS 가 걸린 dataset_column 을 validate()에서 읽는다 — 트랜잭션이 없으면 GUC 미설정으로 조용히 0행이 된다.
+  // RLS 가 걸린 dataset_column 을 validateSpec()에서 읽는다 — 트랜잭션이 없으면 GUC 미설정으로 조용히 0행이 된다.
   @Transactional
-  public MappingResponse save(long datasetId, MappingSpec spec, Long userId) {
-    long ontologyId = validate(datasetId, spec);
+  public MappingResponse save(long datasetId, SaveMappingRequest request, Long userId) {
+    long ontologyId = lockForWrite(datasetId);
+    // WD-1887: 비교는 잠금 뒤(비교와 저장 사이에 끼어들 틈이 없다), 검증 앞(낡은 화면의 저장이 400 으로 가려지지 않게).
+    checkNotChanged(request, mappingRepository.findByDataset(datasetId));
+    MappingSpec spec = request.spec();
+    validateSpec(datasetId, ontologyId, spec);
     mappingRepository.upsert(datasetId, ontologyId, serialize(spec), "draft", userId);
-    return new MappingResponse(datasetId, ontologyId, spec, "draft");
+    return reread(datasetId);
   }
 
   // 매핑 조회(없으면 empty).
   public Optional<MappingResponse> get(long datasetId) {
-    return mappingRepository
-        .findByDataset(datasetId)
-        .map(
-            m ->
-                new MappingResponse(
-                    datasetId, m.ontologyId(), deserialize(m.specJson()), m.status()));
+    return mappingRepository.findByDataset(datasetId).map(m -> toResponse(datasetId, m));
   }
 
   // draft→active 활성화. 존재 확인 + 재검증 후 상태 전환.
-  // RLS 가 걸린 dataset_column 을 validate()에서 읽는다 — 트랜잭션이 없으면 GUC 미설정으로 조용히 0행이 된다.
+  // RLS 가 걸린 dataset_column 을 validateSpec()에서 읽는다 — 트랜잭션이 없으면 GUC 미설정으로 조용히 0행이 된다.
   @Transactional
   public MappingResponse activate(long datasetId, Long userId) {
     // WD-1329: 삭제 커밋 뒤에 시작한 활성화는 매핑 행도 이미 지워져 「활성화할 매핑이 없습니다」 400 이 되므로, 존재부터 확인해 404 로 끝낸다.
     requireDatasetExists(datasetId);
-    StoredMapping stored =
-        mappingRepository
-            .findByDataset(datasetId)
-            .orElseThrow(() -> new IllegalArgumentException("활성화할 매핑이 없습니다: " + datasetId));
-    MappingSpec spec = deserialize(stored.specJson());
-    long ontologyId = validate(datasetId, spec); // 활성화 시점 스키마가 바뀌었을 수 있어 재검증
+    // 매핑이 없으면 연결 여부를 따지기 전에 「활성화할 매핑이 없습니다」로 끝낸다.
+    requireMapping(datasetId);
+    long ontologyId = lockForWrite(datasetId);
+    // WD-1887: 잠금 뒤에 다시 읽는다 — 기다리는 사이 저장된 새 spec 을 검증·응답해야 한다. 옛 spec 에 새 updatedAt 을 붙여 답하면 그 값을
+    // 기준으로 한 다음 저장이 남의 변경을 조용히 덮는다.
+    MappingSpec spec = deserialize(requireMapping(datasetId).specJson());
+    validateSpec(datasetId, ontologyId, spec); // 활성화 시점 스키마가 바뀌었을 수 있어 재검증
 
     // 대상 온톨로지가 운영 중이 아니면 매핑을 활성화하지 않는다. 바인딩 가드(DatasetOntologyService)와
     // 짝을 이뤄 "적재 경로에 들어가는 온톨로지는 active"를 보장한다. 상태 충돌이므로 409.
@@ -80,22 +87,55 @@ public class MappingService {
     }
 
     mappingRepository.updateStatus(datasetId, "active", userId);
-    return new MappingResponse(datasetId, ontologyId, spec, "active");
+    return reread(datasetId);
   }
 
-  // conformance 검증 — 위반 시 IllegalArgumentException(→400). 통과하면 바인딩 ontologyId 반환.
-  private long validate(long datasetId, MappingSpec spec) {
+  private StoredMapping requireMapping(long datasetId) {
+    return mappingRepository
+        .findByDataset(datasetId)
+        .orElseThrow(() -> new IllegalArgumentException("활성화할 매핑이 없습니다: " + datasetId));
+  }
+
+  // WD-1887: 쓴 뒤 같은 트랜잭션에서 다시 읽어 답한다 — updatedAt 은 DB 시계가 정한 값이어야 다음 저장의 기준이 된다.
+  private MappingResponse reread(long datasetId) {
+    return get(datasetId).orElseThrow();
+  }
+
+  private MappingResponse toResponse(long datasetId, StoredMapping m) {
+    return new MappingResponse(
+        datasetId, m.ontologyId(), deserialize(m.specJson()), m.status(), version(m));
+  }
+
+  // WD-1887: 응답에 싣는 버전과 비교에 쓰는 버전은 같은 변환(UTC, 마이크로초 보존)이어야 한다.
+  private static LocalDateTime version(StoredMapping m) {
+    return LocalDateTime.ofInstant(m.updatedAt(), ZoneOffset.UTC);
+  }
+
+  // WD-1887: 읽은 뒤 바뀐 매핑이면 409. 「없음」으로 읽었는데 생긴 것도, 읽은 매핑이 사라진 것도 바뀐 것이다.
+  private static void checkNotChanged(SaveMappingRequest request, Optional<StoredMapping> current) {
+    if (Boolean.TRUE.equals(request.expectedAbsent()) && current.isPresent()) {
+      throw new EditConflictException(EDIT_CONFLICT_MESSAGE);
+    }
+    EditConflictException.check(
+        request.expectedUpdatedAt(),
+        current.map(MappingService::version).orElse(null),
+        EDIT_CONFLICT_MESSAGE);
+  }
+
+  // 저장·활성화의 잠금 — 온톨로지 행(공유) → 데이터셋 행 순서로 잠그고 연결 온톨로지 id 를 돌려준다. 호출자의 트랜잭션이 끝날 때까지 유지된다.
+  private long lockForWrite(long datasetId) {
     requireDatasetExists(datasetId);
     long lockedOntologyId = boundOntologyId(datasetId);
     // WD-129: 스키마를 읽기 전에 온톨로지 행을 공유 잠금한다 — 진행 중인 요소 이름 변경·삭제(행을 배타 잠금)가 끝난 뒤의
-    // 스키마로 검증해야, 옛 이름을 저장하거나 방금 삭제 검사를 통과한 요소를 새로 참조하는 일이 없다. 호출자(save/activate)의
-    // 트랜잭션이 끝날 때까지 유지된다.
+    // 스키마로 검증해야, 옛 이름을 저장하거나 방금 삭제 검사를 통과한 요소를 새로 참조하는 일이 없다.
     ontologyRepository.lockForShare(lockedOntologyId);
-    // WD-186: 필드 목록을 읽기 전에 데이터셋 행도 공유 잠금한다 — 진행 중인 필드 이름 변경·타입 변경·삭제(DatasetService, 이 행을
-    // NO KEY UPDATE 로 잡는다)가 끝난 뒤의 필드 목록으로 검증해야, 방금 사라진(이름이 바뀐) 필드를 매핑에 저장하는 일이 없다. 잠금 순서는
+    // WD-186: 필드 목록을 읽기 전에 데이터셋 행도 잠근다 — 진행 중인 필드 이름 변경·타입 변경·삭제(DatasetService, 이 행을
+    // FOR UPDATE 로 잡는다)가 끝난 뒤의 필드 목록으로 검증해야, 방금 사라진(이름이 바뀐) 필드를 매핑에 저장하는 일이 없다. 잠금 순서는
     // 온톨로지 행 → 데이터셋 행 → 매핑 행(upsert)으로, 필드 변경 경로(MappingReferenceService.lockForColumnChange)와 같다.
+    // WD-1887: 모드는 NO KEY UPDATE 다 — 같은 데이터셋의 저장·활성화끼리도 줄 서야 「읽고 비교하고 쓰기」가 겹치지 않는다. 첫 저장은 잠글
+    // 매핑 행이 없어 데이터셋 행으로만 줄 세울 수 있다. 데이터 쓰기(KEY SHARE)는 막지 않는다.
     // 잠금 뒤 0행 = 기다리는 사이 데이터셋이 삭제·커밋됐다 — 「바인딩되지 않음」 400 이 아니라 404 다.
-    if (!datasetRepository.lockForShare(datasetId)) {
+    if (!datasetRepository.lockForMappingWrite(datasetId)) {
       throw new DatasetNotFoundException();
     }
     // WD-184: 연결 모델은 잠그기 전에 잠금 없이 읽었다. 그 사이 다른 모델로의 재연결(DatasetOntologyService.bind — 이 데이터셋 행을
@@ -103,7 +143,7 @@ public class MappingService {
     // 공유 잠금하고 그 스키마로 검증한다. 옛 모델로 검증해 저장하면 재연결이 지운 옛 모델 기준 매핑이 되살아난다(고아 매핑).
     // 순서가 데이터셋 → 온톨로지로 뒤집히지만 교착은 없다: 아직 매핑 행을 쥐지 않았고, 온톨로지를 배타로 쥘 수 있는 요소 편집은 데이터셋 행을
     // 기다리지 않는다(lockForColumnChange 와 같은 논리).
-    // Tibero 주의(WD-1419 리뷰 후속): 위 「교착 없음」은 PG 기준이다. Tibero 에는 공유 잠금이 없어 lockForShare 가 FOR
+    // Tibero 주의(WD-1419 리뷰 후속): 위 「교착 없음」은 PG 기준이다. Tibero 에는 공유 잠금이 없어 온톨로지 lockForShare 가 FOR
     // UPDATE(배타)라,
     // 같은 데이터셋을 동시에 재연결(DatasetOntologyService.bind)하는 쪽이 새 온톨로지 행을 쥔 채 데이터셋 행을 기다리고 이쪽이 데이터셋 행을
     // 쥔 채 그 온톨로지 행을 기다리는 3중 경합에서는 교착이 날 수 있다. 확률이 매우 낮아 허용하고(DB 교착 감지가 한쪽을 중단시킨다), 코드로 막지는 않는다.
@@ -112,6 +152,12 @@ public class MappingService {
     if (ontologyId != lockedOntologyId) {
       ontologyRepository.lockForShare(ontologyId);
     }
+    return ontologyId;
+  }
+
+  // conformance 검증 — 위반 시 IllegalArgumentException(→400). lockForWrite 로 잠근 뒤에 불러야 최신 스키마·필드 목록으로
+  // 본다.
+  private void validateSpec(long datasetId, long ontologyId, MappingSpec spec) {
     OntologyResponse ontology = ontologyRepository.findById(ontologyId);
 
     // 컬럼명→컬럼타입. 존재 확인뿐 아니라 속성 dataType 호환 검사에도 원본 타입이 필요하다.
@@ -198,13 +244,12 @@ public class MappingService {
             "중복된 관계 매핑: " + subjectType + "-" + rm.relation() + "->" + objectType + "가 이미 있습니다.");
       }
     }
-    return ontologyId;
   }
 
   // WD-1329: 데이터셋 삭제가 연결·매핑 행도 지우므로, 삭제 커밋 뒤 시작한 저장·활성화는 바인딩 조회에서 「연결되지 않음」 400 이 된다.
   // 그 전에 데이터셋이 있는지 본다 — 없으면 404. 일부러 잠그지 않는 평범한 SELECT 다: 여기서 데이터셋 행을 잠그면 문서화된 잠금 순서
   // (온톨로지 → 데이터셋 → 매핑)가 뒤집혀, 다른 온톨로지 편집이 온톨로지 행을 쥔 동안 이 저장이 데이터셋 행을 쥔 채 기다리며 데이터셋
-  // 삭제·bind 를 줄 세우고 교착 위험이 생긴다. 확인~잠금 사이에 삭제가 커밋되는 경우는 validate() 가 원래 순서에서 데이터셋 행을 잠글 때
+  // 삭제·bind 를 줄 세우고 교착 위험이 생긴다. 확인~잠금 사이에 삭제가 커밋되는 경우는 lockForWrite() 가 원래 순서에서 데이터셋 행을 잠글 때
   // 0행으로 드러나 같은 404 로 끝난다.
   private void requireDatasetExists(long datasetId) {
     if (datasetRepository.findById(datasetId).isEmpty()) {

@@ -2,7 +2,7 @@ package com.smartfirehub.mapping.controller;
 
 import com.smartfirehub.global.security.RequirePermission;
 import com.smartfirehub.mapping.dto.MappingResponse;
-import com.smartfirehub.mapping.dto.MappingSpec;
+import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.service.MappingService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -27,13 +27,15 @@ public class MappingController {
         .orElseGet(() -> ResponseEntity.notFound().build());
   }
 
-  // 매핑 저장(draft). conformance 위반 시 400.
+  // 매핑 저장(draft). conformance 위반 시 400, 읽은 뒤 바뀌었으면 409 EDIT_CONFLICT(WD-1887).
   @PutMapping
   @RequirePermission("dataset:write")
   public MappingResponse save(
-      @PathVariable Long datasetId, @RequestBody MappingSpec spec, Authentication authentication) {
+      @PathVariable Long datasetId,
+      @RequestBody SaveMappingRequest request,
+      Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
-    return mappingService.save(datasetId, spec, userId);
+    return mappingService.save(datasetId, request, userId);
   }
 
   // 매핑 활성화(draft→active). 재검증 후 전환.

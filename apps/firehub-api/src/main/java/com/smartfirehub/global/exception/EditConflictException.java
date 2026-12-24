@@ -23,8 +23,8 @@ public class EditConflictException extends CodedApiException {
   /**
    * 기준 버전과 현재 버전을 비교해 다르면 던진다.
    *
-   * @param expected 클라이언트가 편집을 시작할 때 읽은 수정 시각. null 이면 비교하지 않는다 — 기준을 보내지 않는 호출부(AI 도구 등)와 "내 변경으로
-   *     덮어쓰기" 재저장은 예전처럼 그대로 저장된다.
+   * @param expected 클라이언트가 편집을 시작할 때 읽은 수정 시각. null 이면 비교하지 않는다 — 기준을 보내지 않는 호출부(일부 AI 도구 등)와 "내
+   *     변경으로 덮어쓰기" 재저장은 예전처럼 그대로 저장된다.
    * @param current 지금 저장된 수정 시각(호출부가 행 잠금을 잡고 읽은 값이어야 비교와 저장 사이에 끼어들 틈이 없다)
    * @param message 리소스에 맞춘 한국어 안내 문구
    */

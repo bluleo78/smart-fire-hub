@@ -20,6 +20,7 @@ import com.smartfirehub.mapping.dto.MappingSpec.EntityMapping;
 import com.smartfirehub.mapping.dto.MappingSpec.PropertyMapping;
 import com.smartfirehub.mapping.dto.MappingSpec.RelationMapping;
 import com.smartfirehub.mapping.dto.OntologyMappingUsage;
+import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.service.MappingReferenceService;
 import com.smartfirehub.mapping.service.MappingService;
@@ -574,7 +575,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
 
   // ── 동시성: 요소 편집과 매핑 저장의 직렬화 ───────────────────────────────────────
 
-  // 매핑 저장(MappingService.validate 가 잡는 온톨로지 FOR SHARE)이 진행 중일 때 타입 삭제는 그 커밋을 기다렸다가, 방금 생긴 참조를
+  // 매핑 저장(MappingService.lockForWrite 가 잡는 온톨로지 FOR SHARE)이 진행 중일 때 타입 삭제는 그 커밋을 기다렸다가, 방금 생긴 참조를
   // 보고 409 로 막혀야 한다. 잠금이 없으면 삭제가 커밋 전 매핑을 못 본 채 통과해 매핑이 사라진 타입을 가리키게 된다.
   @Test
   void 진행_중인_매핑_저장이_끝날_때까지_타입_삭제가_기다렸다가_409로_막힌다() throws Exception {
@@ -915,7 +916,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
         .containsExactly(new PropertyMapping("memo", "amount"));
   }
 
-  // 매핑 저장(MappingService.validate 의 온톨로지 FOR SHARE)이 진행 중이면 자료형 변경은 그 커밋을 기다렸다가 방금 생긴 연결을 보고
+  // 매핑 저장(MappingService.lockForWrite 의 온톨로지 FOR SHARE)이 진행 중이면 자료형 변경은 그 커밋을 기다렸다가 방금 생긴 연결을 보고
   // 409 로 막혀야 한다 — 삭제 차단과 같은 잠금 순서(온톨로지 행 → 매핑)다.
   @Test
   void 진행_중인_매핑_저장이_끝날_때까지_자료형_변경이_기다렸다가_409로_막힌다() throws Exception {
@@ -1228,7 +1229,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
     assertThat(storedRow(ds).get(field(name("status"), String.class))).isEqualTo("active");
   }
 
-  // 매핑 저장(온톨로지·데이터셋 FOR SHARE 뒤 삽입)이 커밋 전일 때 필드 이름 변경은 그 커밋을 기다렸다가 방금 생긴 매핑까지 새 이름으로
+  // 매핑 저장(온톨로지 FOR SHARE·데이터셋 NO KEY UPDATE 뒤 삽입)이 커밋 전일 때 필드 이름 변경은 그 커밋을 기다렸다가 방금 생긴 매핑까지 새 이름으로
   // 맞춰야 한다. 데이터셋 행 잠금이 없으면 이름 변경이 커밋 전 매핑을 못 본 채 끝나고, 매핑은 사라진 옛 이름으로 남는다.
   @Test
   void 진행_중인_매핑_저장이_끝난_뒤_필드_이름_변경이_그_매핑까지_반영한다() throws Exception {
@@ -1242,7 +1243,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
             DEFAULT_TEST_TENANT_ID,
             () -> {
               ontologyRepository.lockForShare(ontologyId);
-              datasetRepository.lockForShare(ds);
+              datasetRepository.lockForMappingWrite(ds);
               dsl.insertInto(table(name("dataset_mapping")))
                   .set(field(name("dataset_id"), Long.class), ds)
                   .set(field(name("ontology_id"), Long.class), ontologyId)
@@ -1275,7 +1276,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
             DEFAULT_TEST_TENANT_ID,
             () -> {
               ontologyRepository.lockForShare(ontologyId);
-              datasetRepository.lockForShare(ds);
+              datasetRepository.lockForMappingWrite(ds);
               dsl.insertInto(table(name("dataset_mapping")))
                   .set(field(name("dataset_id"), Long.class), ds)
                   .set(field(name("ontology_id"), Long.class), ontologyId)
@@ -1339,7 +1340,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
   }
 
   // 반대 방향: 필드 이름 변경이 커밋 전일 때 매핑 저장은 그 커밋을 기다렸다가 바뀐 필드 목록으로 검증해, 사라진 옛 이름을 400 으로 거절해야
-  // 한다. 매핑 저장 쪽 데이터셋 잠금(MappingService.validate)이 없으면 커밋 전 필드 목록(옛 이름)으로 검증을 통과해 옛 이름을 저장한다.
+  // 한다. 매핑 저장 쪽 데이터셋 잠금(MappingService.lockForWrite)이 없으면 커밋 전 필드 목록(옛 이름)으로 검증을 통과해 옛 이름을 저장한다.
   @Test
   void 진행_중인_필드_이름_변경이_끝날_때까지_매핑_저장이_기다렸다가_옛_이름을_400으로_거절한다() throws Exception {
     addBuildingFieldProperties();
@@ -1352,7 +1353,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
             tx,
             DEFAULT_TEST_TENANT_ID,
             () -> datasetService.updateColumn(ds, memoId, rename("remark")),
-            () -> mappingService.save(ds, buildingFieldSpec(), userId));
+            () -> mappingService.save(ds, SaveMappingRequest.of(buildingFieldSpec()), userId));
 
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
@@ -1472,7 +1473,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
             tx,
             DEFAULT_TEST_TENANT_ID,
             () -> bindingService.bind(ds, b, userId),
-            () -> mappingService.save(ds, sensorBuildingSpec(), userId));
+            () -> mappingService.save(ds, SaveMappingRequest.of(sensorBuildingSpec()), userId));
 
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
