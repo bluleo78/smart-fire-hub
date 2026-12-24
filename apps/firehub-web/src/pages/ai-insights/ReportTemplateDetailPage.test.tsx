@@ -5,7 +5,7 @@
  * 500 같은 그 밖의 실패만 「정보를 불러오는 데 실패」 안내를 쓴다.
  */
 import { EditorView } from '@codemirror/view';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect } from 'react';
 import { Route, Routes, useNavigationType } from 'react-router-dom';
@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
+import { pressTabThenReturnFocus } from '@/test/tabPress';
 
 import { createTemplates } from '../../../e2e/factories/ai-insight.factory';
 import ReportTemplateDetailPage from './ReportTemplateDetailPage';
@@ -428,5 +429,34 @@ describe('ReportTemplateDetailPage JSON 구문 오류 (WD-1540)', () => {
     });
     expect(screen.getByRole('tab', { name: 'JSON', selected: true })).toBeInTheDocument();
     expect(alert).toBeInTheDocument();
+  });
+});
+
+describe('ReportTemplateDetailPage 탭 초점 가드 (WD-1902)', () => {
+  /** 새 양식 편집 화면을 띄우고 빌더·JSON 탭과 탭 목록 밖의 입력 칸을 돌려준다 */
+  async function openTabs() {
+    renderDetail('/ai-insights/templates/new');
+    const builder = await screen.findByRole('tab', { name: '빌더' });
+    const json = screen.getByRole('tab', { name: 'JSON' });
+    return { builder, json, outside: screen.getByPlaceholderText('리포트 양식 이름') };
+  }
+
+  it('토스트가 되돌린 초점이 누른 탭을 되돌리지 않는다 (WD-1902)', async () => {
+    const { builder, json, outside } = await openTabs();
+    pressTabThenReturnFocus(outside, json, builder);
+    expect(json).toHaveAttribute('aria-selected', 'true');
+    expect(json).toHaveFocus();
+  });
+
+  it('전환이 그려지기 전에 초점이 옛 탭으로 돌아와도 누른 탭으로 간다 (WD-1902)', async () => {
+    const { builder, json, outside } = await openTabs();
+    act(() => outside.focus());
+    // 일부러 act 하나로 묶는다 — 탭 전환(startTransition)이 그려지기 전에 초점이 오는 경우다
+    act(() => {
+      fireEvent.mouseDown(json, { button: 0 });
+      builder.focus();
+    });
+    expect(json).toHaveAttribute('aria-selected', 'true');
+    expect(json).toHaveFocus();
   });
 });

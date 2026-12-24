@@ -14,6 +14,8 @@ interface Window {
   /** 앱을 다시 띄웠으면 true, 문서가 바뀌어(#root 가 문서에서 떨어짐) 못 띄우면 false. */
   __e2eRemount?: (path: string, storage: E2EStorageSeed | null) => Promise<boolean>;
   __e2eUnmount?: () => void;
+  /** 앱의 sonner toast — E2E 가 실제 토스트를 띄울 때 쓴다(main.tsx 의 `__E2E__` 블록, WD-1902). */
+  __e2eToast?: typeof import('sonner').toast;
   /** 문서가 받은 사용자 입력(클릭·키·입력값) 수 — fixture 시작 스크립트가 세고 page.route 감싸기가 본다(다시 띄우면 0). */
   __e2eInputCount?: number;
   /** 테스트가 page.evaluate 로 window·document·html·body 에 단 리스너를 뗀다 — fixture 시작 스크립트가 만든다. */

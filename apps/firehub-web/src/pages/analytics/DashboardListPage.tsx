@@ -62,6 +62,7 @@ import { useLastPageInfo } from '../../hooks/useLastPageInfo';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { useSubmitGuard } from '../../hooks/useSubmitGuard';
+import { useTabFocusGuard } from '../../hooks/useTabFocusGuard';
 import { extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, listLoadErrorProps } from '../../lib/api-error';
 import { formatDateShort, formatRelativeTime } from '../../lib/formatters';
 import { getPageAfterDelete } from '../../lib/pagination';
@@ -543,6 +544,8 @@ export default function DashboardListPage() {
   const { canAdmin } = useCanAdminAnalytics();
   // 관리자 권한이 사라져 「워크스페이스 전체」 탭이 없어지면 「내 …」로 되돌린다 — 없는 탭이 패널에 남지 않게(WD-514)
   const tab: ListTab = selectedTab === 'workspace' && !canAdmin ? 'mine' : selectedTab;
+  // 토스트가 되돌린 초점이 탭을 고르지 않게 한다 (WD-1902)
+  const guardTab = useTabFocusGuard(() => tab);
   const workspaceView = tab === 'workspace';
   const [page, setPage] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
@@ -689,9 +692,9 @@ export default function DashboardListPage() {
       >
         {/* 탭 히트 영역 32px(WD-877)은 공용 tabs.tsx(가로 목록 h-10 + 트리거 min-h-8, WD-883)가 맡는다. */}
         <TabsList>
-          <TabsTrigger value="mine">내 대시보드</TabsTrigger>
-          <TabsTrigger value="shared">공유됨</TabsTrigger>
-          {canAdmin && <TabsTrigger value="workspace">워크스페이스 전체</TabsTrigger>}
+          <TabsTrigger value="mine" {...guardTab('mine')}>내 대시보드</TabsTrigger>
+          <TabsTrigger value="shared" {...guardTab('shared')}>공유됨</TabsTrigger>
+          {canAdmin && <TabsTrigger value="workspace" {...guardTab('workspace')}>워크스페이스 전체</TabsTrigger>}
         </TabsList>
 
         <TabsControlsContent value={tab} className="space-y-6">

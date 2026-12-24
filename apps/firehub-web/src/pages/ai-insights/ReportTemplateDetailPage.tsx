@@ -43,6 +43,7 @@ import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemp
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useTabFocusGuard } from '@/hooks/useTabFocusGuard';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError, isGoneError, isNotFoundError } from '@/lib/api-error';
 import { createWithUniqueCloneName } from '@/lib/clone-name';
@@ -273,6 +274,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 사용자가 마지막으로 고른 탭(전환이 아직 그려지기 전이라도) — Radix Tabs 는 지금 그려진 값(activeTab)과 같은 탭의 클릭을 무시하므로,
   // 전환이 끝나기 전에 원래 탭을 다시 누르면 그 클릭이 사라졌다(WD-1403 최종 리뷰). 이 ref 와 비교해 그런 클릭만 직접 처리한다.
   const requestedTabRef = useRef<'builder' | 'json'>('builder');
+  // 토스트가 되돌린 초점이 탭을 고르지 않게 한다(WD-1902). 전환이 그려지기 전에도 마지막으로 고른 탭이 지금 탭이라 ref 를 본다
+  const guardTab = useTabFocusGuard(() => requestedTabRef.current);
   // JSON 탭 내용을 감싼 요소 — 「JSON→빌더」 전환이 그려지기를 기다리는 동안 이 요소에 inert 를 달아 입력을 막는다(WD-1403 리뷰 후속).
   // React 상태로 두지 않는 까닭: 상태가 바뀌면 큰 페이지 전체가 클릭 처리 중 한 번 더 동기 렌더돼 전환의 이득이 깎인다(aria-busy 와 같은 이유).
   const jsonPaneRef = useRef<HTMLDivElement>(null);
@@ -1105,21 +1108,29 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                     Radix 가 「이미 선택됨」으로 보고 onValueChange 를 부르지 않으므로 여기서 직접 처리한다(WD-1403).
                     Radix 가 탭을 고르는 세 경로(마우스 mousedown·키보드 화살표로 초점 이동·Enter/Space)를 모두 덮는다(리뷰 후속).
                     다른 탭을 고르는 보통 동작은 Radix 가 handleTabChange 를 부르니 겹쳐 부르지 않게 옛 탭일 때만 본다. */}
-                {(['builder', 'json'] as const).map((tabValue) => (
-                  <TabsTrigger
-                    key={tabValue}
-                    value={tabValue}
-                    onMouseDown={(e) => {
-                      if (e.button === 0 && !e.ctrlKey) revertPendingTab(tabValue);
-                    }}
-                    onFocus={() => revertPendingTab(tabValue)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') revertPendingTab(tabValue);
-                    }}
-                  >
-                    {tabValue === 'builder' ? '빌더' : 'JSON'}
-                  </TabsTrigger>
-                ))}
+                {(['builder', 'json'] as const).map((tabValue) => {
+                  const guard = guardTab(tabValue);
+                  return (
+                    <TabsTrigger
+                      key={tabValue}
+                      value={tabValue}
+                      onMouseDown={(e) => {
+                        if (e.button === 0 && !e.ctrlKey) revertPendingTab(tabValue);
+                      }}
+                      {...guard}
+                      onFocus={(e) => {
+                        // 가드가 막은 초점(토스트가 되돌린 것)으로는 되돌리기도 하지 않는다(WD-1902)
+                        guard.onFocus(e);
+                        if (!e.defaultPrevented) revertPendingTab(tabValue);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') revertPendingTab(tabValue);
+                      }}
+                    >
+                      {tabValue === 'builder' ? '빌더' : 'JSON'}
+                    </TabsTrigger>
+                  );
+                })}
               </TabsList>
               <TabsContent value="builder" className="mt-4">
                 <SectionPropertyEditor

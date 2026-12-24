@@ -38,6 +38,7 @@ import { useIsOwner } from '../../hooks/useIsOwner';
 import { useLastPageInfo } from '../../hooks/useLastPageInfo';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
+import { useTabFocusGuard } from '../../hooks/useTabFocusGuard';
 import { handleApiError, isForbiddenError, listLoadErrorProps } from '../../lib/api-error';
 import { formatDateShort, formatRelativeTime } from '../../lib/formatters';
 import { getPageAfterDelete } from '../../lib/pagination';
@@ -57,6 +58,8 @@ export default function ChartListPage() {
   const { canAdmin } = useCanAdminAnalytics();
   // 관리자 권한이 사라져 「워크스페이스 전체」 탭이 없어지면 「내 …」로 되돌린다 — 없는 탭이 패널에 남지 않게(WD-514)
   const tab: ListTab = selectedTab === 'workspace' && !canAdmin ? 'mine' : selectedTab;
+  // 토스트가 되돌린 초점이 탭을 고르지 않게 한다 (WD-1902)
+  const guardTab = useTabFocusGuard(() => tab);
   const workspaceView = tab === 'workspace';
   const [page, setPage] = useState(0);
   const size = 10;
@@ -197,9 +200,9 @@ export default function ChartListPage() {
         {/* WD-890: 탭이 24~29px 로 낮아 누르기 빠듯했다 — 목록 높이를 h-10 으로 올리고 모든 탭(조건부 「워크스페이스 전체」 포함)에
             min-h-8(32px) 하한을 목록에서 한 번에 준다(대시보드 목록 WD-877 과 같은 방식) */}
         <TabsList className="group-data-[orientation=horizontal]/tabs:h-10 [&>[role=tab]]:min-h-8">
-          <TabsTrigger value="mine">내 차트</TabsTrigger>
-          <TabsTrigger value="shared">공유됨</TabsTrigger>
-          {canAdmin && <TabsTrigger value="workspace">워크스페이스 전체</TabsTrigger>}
+          <TabsTrigger value="mine" {...guardTab('mine')}>내 차트</TabsTrigger>
+          <TabsTrigger value="shared" {...guardTab('shared')}>공유됨</TabsTrigger>
+          {canAdmin && <TabsTrigger value="workspace" {...guardTab('workspace')}>워크스페이스 전체</TabsTrigger>}
         </TabsList>
 
         <TabsControlsContent value={tab} className="space-y-6">

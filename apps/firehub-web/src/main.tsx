@@ -29,6 +29,10 @@ installEscapeRepeatGuard();
 // 이벤트 디스패치 순서를 결정하므로). React 트리 렌더보다 먼저, 앱 부팅 시 1회 설치한다.
 installPopstateGuardInterceptor();
 
+// E2E 전용 — 토스트를 누른 뒤의 초점을 보는 시험이 화면의 Toaster 에 토스트를 띄울 수 있게 내놓는다(WD-1902).
+// dev 서버의 모듈 주소로 import 하면 preview 번들에서는 찾을 수 없어 앱이 가진 toast 를 그대로 준다. 앱 다시 띄우기와 무관해 그 블록 밖에 둔다.
+if (__E2E__) window.__e2eToast = toast
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {

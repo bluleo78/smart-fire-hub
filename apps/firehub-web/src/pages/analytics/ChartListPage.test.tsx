@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CHART_LIST_POLL_MS } from '@/hooks/queries/useAnalytics';
 import { renderScreen } from '@/test/renderScreen';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
+import { pressTabThenReturnFocus } from '@/test/tabPress';
 
 import { createChartListItem, createDeleteImpact } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
@@ -669,5 +670,16 @@ describe('차트 목록 — 행 편집 버튼 이름 (WD-1647)', () => {
     expect(within(second).getByRole('button', { name: '테스트 차트 2 편집' })).toBeInTheDocument();
     // 맨 「편집」 이름의 행 버튼은 없다 — 전체 일치 질의
     expect(screen.queryAllByRole('button', { name: '편집' })).toHaveLength(0);
+  });
+});
+
+describe('차트 목록 — 탭 초점 가드 (WD-1902)', () => {
+  it('토스트가 되돌린 초점이 누른 탭을 되돌리지 않는다 (WD-1902)', async () => {
+    renderList(chartListHandlers());
+    const mine = await screen.findByRole('tab', { name: '내 차트' });
+    const shared = screen.getByRole('tab', { name: '공유됨' });
+    pressTabThenReturnFocus(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), shared, mine);
+    expect(shared).toHaveAttribute('aria-selected', 'true');
+    expect(shared).toHaveFocus();
   });
 });

@@ -38,6 +38,7 @@ import { useInvalidateListsOnEntryNotFound } from '@/hooks/queries/useInvalidate
 import { PIPELINE_LIST_KEY, useCancelExecution, useExecutePipeline, useExecution, useExecutions,usePipeline, usePipelinePermissions } from '@/hooks/queries/usePipelines';
 import { useRefetchErrorToast } from '@/hooks/queries/useRefetchErrorToast';
 import { IntegerDraftContext, integerDraftStepPrefix, useIntegerDrafts } from '@/hooks/useIntegerDrafts';
+import { useTabFocusGuard } from '@/hooks/useTabFocusGuard';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, isNotFoundError } from '@/lib/api-error';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
@@ -105,6 +106,8 @@ function PipelineEditorPageContent({
 
   // 실행 상세 진입 시 실행 이력 탭, 그 외에는 앞에서 보던 탭(새 파이프라인은 탭이 없으므로 개요)
   const [activeTab, setActiveTab] = useState(executionId ? 'executions' : pipelineId ? initialTab : 'overview');
+  // 토스트가 되돌린 초점이 탭을 고르지 않게 한다 (WD-1902)
+  const guardTab = useTabFocusGuard(() => activeTab);
   useEffect(() => {
     onTabChange(activeTab);
   }, [activeTab, onTabChange]);
@@ -990,6 +993,7 @@ function PipelineEditorPageContent({
           <TabsList className="border-b justify-start px-4 shrink-0">
             <TabsTrigger
               value="overview"
+              {...guardTab('overview')}
               onPointerDown={() => {
                 if (executionId) {
                   navigate(`/pipelines/${pipelineId}`);
@@ -1000,6 +1004,7 @@ function PipelineEditorPageContent({
             </TabsTrigger>
             <TabsTrigger
               value="triggers"
+              {...guardTab('triggers')}
               onPointerDown={() => {
                 if (executionId) {
                   navigate(`/pipelines/${pipelineId}`);
@@ -1010,6 +1015,7 @@ function PipelineEditorPageContent({
             </TabsTrigger>
             <TabsTrigger
               value="executions"
+              {...guardTab('executions')}
               onPointerDown={() => {
                 if (executionId) {
                   navigate(`/pipelines/${pipelineId}`);

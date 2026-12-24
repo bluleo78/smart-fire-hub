@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authHandlers, shellHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
+import { pressTabThenReturnFocus } from '@/test/tabPress';
 
 import { createDashboard, createDashboardListItem } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
@@ -943,5 +944,16 @@ describe('대시보드 목록 — 행 편집·설정 버튼 이름 (WD-1647)', (
     // 맨 「편집」·「설정」 이름의 행 버튼은 없다 — 전체 일치 질의
     expect(screen.queryAllByRole('button', { name: '편집' })).toHaveLength(0);
     expect(screen.queryAllByRole('button', { name: '설정' })).toHaveLength(0);
+  });
+});
+
+describe('대시보드 목록 — 탭 초점 가드 (WD-1902)', () => {
+  it('토스트가 되돌린 초점이 누른 탭을 되돌리지 않는다 (WD-1902)', async () => {
+    renderList(dashboardListHandlers());
+    const mine = await screen.findByRole('tab', { name: '내 대시보드' });
+    const shared = screen.getByRole('tab', { name: '공유됨' });
+    pressTabThenReturnFocus(screen.getByPlaceholderText(/대시보드 검색/), shared, mine);
+    expect(shared).toHaveAttribute('aria-selected', 'true');
+    expect(shared).toHaveFocus();
   });
 });
