@@ -245,6 +245,8 @@ describe('ingestDataset — 합친 이름의 변형 표기', () => {
       return Array.from({ length: 8 }, (_, i) => (i === slots.indexOf(slot) ? 1 : 0));
     });
   }
+  const rejectPair = (x: string, y: string) => async (a: string, b: string) =>
+    [a, b].includes(x) && [a, b].includes(y) ? 'rejected' as const : undefined;
   const loadedKeys = (load: ReturnType<typeof vi.fn>) =>
     load.mock.calls.flatMap((c) => c[0].entities.map((e: { key: string }) => e.key));
 
@@ -349,8 +351,7 @@ describe('ingestDataset — 합친 이름의 변형 표기', () => {
   });
 
   it('존치 이름과 다르다고 결정한 변형은 없앤 이름과 비슷해도 합치지 않는다', async () => {
-    const lookupDecision = vi.fn(async (a: string, b: string) =>
-      [a, b].includes(NEW) && [a, b].includes(VARIANT) ? 'rejected' as const : undefined);
+    const lookupDecision = rejectPair(NEW, VARIANT);
     const { deps, load } = makeDeps([doc(OLD), doc(VARIANT)], { embed: embedSame([OLD, VARIANT]), lookupDecision });
     await run(deps);
     expect(loadedKeys(load)).toContain(entityKey(1, VARIANT));
@@ -396,5 +397,110 @@ describe('ingestDataset — 합친 이름의 변형 표기', () => {
     await run(deps);
     expect(recordPendingRelation).toHaveBeenCalledTimes(queued);
     expect(load.mock.calls.flatMap((c) => c[0].relations)).toHaveLength(loaded);
+  });
+
+  // 검수로 남긴 이름과 비슷한 더 긴 표기(WD-1915) — 없앤 이름이 문서에 없어도 남긴 노드로 가야 한다.
+  const LONGER = '한국전력공사 (KEPCO) 본사';
+  const LONGER_KEY = entityKey(1, LONGER);
+
+  it.each([[NEW, LONGER], [LONGER, NEW]])(
+    '없앤 이름 없이 %s 다음에 %s 가 나와도 존치 노드로 간다',
+    async (first, second) => {
+      const { deps, load } = makeDeps([doc(first), doc(second)], { embed: embedSame([NEW, LONGER]) });
+      await run(deps);
+      expect(new Set(loadedKeys(load))).toEqual(new Set([KEPT_KEY, FACILITY_KEY]));
+      expect(load.mock.calls.flatMap((c) => c[0].relations.map((r: { subjectKey: string }) => r.subjectKey)))
+        .toEqual([KEPT_KEY, KEPT_KEY]);
+    },
+  );
+
+  it('존치 이름과 다르다고 결정한 더 긴 표기만 따로 남는다', async () => {
+    const { deps, load } = makeDeps([doc(NEW), doc(LONGER), doc(VARIANT)], {
+      embed: embedSame([NEW, LONGER, VARIANT]), lookupDecision: rejectPair(NEW, LONGER),
+    });
+    await run(deps);
+    expect(new Set(loadedKeys(load))).toEqual(new Set([KEPT_KEY, LONGER_KEY, FACILITY_KEY]));
+  });
+
+  it('없앤 이름 없이 존치 노드 둘이 한 묶음이 되어도 서로 합치지 않는다', async () => {
+    const NEW_B = '한국수자원공사';
+    const keptB = entityKey(1, NEW_B);
+    const merge: NamedMergeRedirects = {
+      redirects: new Map([[OLD_KEY, KEPT_KEY], [entityKey(1, '수자원'), keptB]]),
+      names: new Map([[KEPT_KEY, NEW], [keptB, NEW_B]]),
+    };
+    const { deps, load } = makeDeps([doc(NEW), doc(NEW_B), doc(LONGER)], {
+      embed: embedSame([NEW, NEW_B, LONGER]), loadRedirects: async () => merge,
+    });
+    await run(deps);
+    expect(new Set(loadedKeys(load))).toEqual(new Set([KEPT_KEY, keptB, LONGER_KEY, FACILITY_KEY]));
+  });
+
+  it('합친 적 없는 이름끼리는 가장 긴 이름으로 묶인다', async () => {
+    const { deps, load } = makeDeps([doc('소방본부'), doc('소방본부 상황실')], {
+      embed: embedSame(['소방본부', '소방본부 상황실']),
+    });
+    await run(deps);
+    expect(new Set(loadedKeys(load))).toEqual(new Set([entityKey(1, '소방본부 상황실'), FACILITY_KEY]));
+  });
+
+  it('존치 이름만 다른 표기로 나오면 추출 표기를 그대로 적재에 넘긴다', async () => {
+    const merge: NamedMergeRedirects = {
+      redirects: new Map([[entityKey(1, 'KEPCO'), entityKey(1, 'KEPCO Corp')]]),
+      names: new Map([[entityKey(1, 'KEPCO Corp'), 'KEPCO Corp']]),
+    };
+    const { deps, load } = makeDeps([doc('kepco corp')], { loadRedirects: async () => merge });
+    await run(deps);
+    expect(load.mock.calls[0][0].entities[0]).toMatchObject({ key: entityKey(1, 'KEPCO Corp'), name: 'kepco corp' });
+  });
+
+  it('한 청크에서 속성이 겹치면 존치 이름의 값이 남는다(WD-1915)', async () => {
+    const extraction: ExtractionResult = {
+      entities: [
+        { type: 'Organization', name: NEW, properties: { 인원: 10 } },
+        { type: 'Organization', name: LONGER, properties: { 인원: 5, 예산: 7 } },
+      ],
+      relations: [],
+    };
+    const { deps, load } = makeDeps([extraction], { embed: embedSame([NEW, LONGER]) });
+    await run(deps);
+    expect(load.mock.calls[0][0].entities).toHaveLength(1);
+    expect(load.mock.calls[0][0].entities[0]).toMatchObject({ key: KEPT_KEY, name: NEW, properties: { 인원: 10, 예산: 7 } });
+  });
+
+  it('존치 이름과 더 긴 표기 사이의 관계는 자기 참조로 남지 않는다(WD-1915)', async () => {
+    const extraction: ExtractionResult = {
+      entities: [{ type: 'Organization', name: NEW }, { type: 'Organization', name: LONGER }],
+      relations: [{ subject: LONGER, type: 'MANAGES', object: NEW }],
+    };
+    const { deps, load } = makeDeps([extraction], { embed: embedSame([NEW, LONGER]) });
+    await run(deps);
+    expect(load.mock.calls[0][0].relations).toEqual([]);
+  });
+
+  // 더 긴 표기와만 근접한(0.6) 다른 이름 — 존치 이름과는 직교한다. 검수는 노드가 있는 이름으로 올라가야 승인할 수 있다.
+  const NEAR = '케이이피';
+  const nearLonger = async (texts: string[]) => texts.map((t) =>
+    (t === LONGER ? [1, 0, 0] : t === NEW ? [0.8, 0.6, 0] : t === NEAR ? [0.6, -0.8, 0] : [0, 0, 1]));
+
+  it('존치 노드로 접힌 더 긴 표기의 동의어 검수는 존치 이름으로 올린다(WD-1915)', async () => {
+    const recordPending = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps([doc(NEW), doc(LONGER), doc(NEAR)], {
+      embed: nearLonger, link: vi.fn().mockResolvedValue({ same: true, rationale: 'r' }), recordPending,
+    });
+    await run(deps);
+    expect(recordPending).toHaveBeenCalledTimes(1);
+    expect(recordPending.mock.calls[0].slice(0, 2).sort()).toEqual([NEW, NEAR].sort());
+    expect(recordPending.mock.calls[0][6]).toEqual([2, 3]);
+  });
+
+  it('존치 이름으로 이미 결정한 쌍은 더 긴 표기로 나와도 다시 올리지 않는다(WD-1915)', async () => {
+    const recordPending = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps([doc(NEW), doc(LONGER), doc(NEAR)], {
+      embed: nearLonger, link: vi.fn().mockResolvedValue({ same: true, rationale: 'r' }), recordPending,
+      lookupDecision: rejectPair(NEW, NEAR),
+    });
+    await run(deps);
+    expect(recordPending).not.toHaveBeenCalled();
   });
 });

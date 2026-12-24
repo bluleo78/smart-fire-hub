@@ -205,9 +205,9 @@ export async function ingestDataset(
       try { return await synonym.lookupDecision(keptName, variant, type) === 'rejected'; } catch { return false; }
     },
   );
-  const { canonicalMap, mergedKeys, finalKeyOf } = redirected;
+  const { canonicalMap, finalKeyOf, foldedInto } = redirected;
   const perChunk = extracted.map((c) => ({ ...c, graph: prepareForRedirect(c.graph, merge, redirected) }));
-  await synonym.flush(finalKeyOf);
+  await synonym.flush(redirected);
 
   // 검수 결정 폴백용 — 존치 노드로 옮겨 간 언급(없앤 이름과 접힌 변형)만 (최종 key·간선 → 원래 이름·양 끝 key) 를 기억하고,
   // 제 표기 그대로인 언급이 있었는지도 센다.
@@ -215,7 +215,6 @@ export async function ingestDataset(
   const currentKeys = new Set<string>();
   const originalEdges = new Map<string, [string, string][]>();
   const currentEdges = new Set<string>();
-  const foldedInto = (key: string): boolean => finalKeyOf(key) !== key && mergedKeys.has(finalKeyOf(key));
   for (const { graph } of extracted) {
     for (const e of graph.entities) {
       const finalKey = finalKeyOf(e.key);
