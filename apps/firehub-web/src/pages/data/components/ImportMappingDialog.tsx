@@ -16,6 +16,7 @@ interface ImportMappingDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   datasetId: number;
+  datasetName: string;
   datasetColumns: DatasetColumnResponse[];
 }
 

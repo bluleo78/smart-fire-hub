@@ -7,10 +7,11 @@
  *   업로드→SSE 완료 대표 흐름(@wiring).
  * 진행 SSE 는 fetch 스트림이라 MSW 가 text/event-stream 본문으로 돌려준다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { resetImportJobTrackingForTest } from '@/lib/import-job-tracking';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import type { ImportPreviewResponse, ImportSheetInfo } from '@/types/dataImport';
 
@@ -78,7 +79,7 @@ interface DialogOpts {
 /** 임포트 대화상자를 열린 채로 올린다 — 이력 조회 기본값(빈 목록)을 함께 깐다 */
 function renderDialog(opts: DialogOpts = {}): ScreenResult {
   const { handlers = [], columns = DATASET.columns, onOpenChange = () => {} } = opts;
-  return renderScreen(<ImportMappingDialog open onOpenChange={onOpenChange} datasetId={1} datasetColumns={columns} />, {
+  return renderScreen(<ImportMappingDialog open onOpenChange={onOpenChange} datasetId={1} datasetName="판매" datasetColumns={columns} />, {
     handlers: [...handlers, importsList()],
   });
 }
@@ -107,6 +108,10 @@ async function startImport(user: ScreenResult['user'], dialog: HTMLElement) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // 끝나지 않은 임포트를 두고 창이 사라지면 창 밖 추적이 이어진다 — 다음 시험의 요청 수에 섞이지 않게 끊는다 (WD-1893).
+  // 이 훅은 공통 설정의 cleanup 보다 먼저 돌므로 창을 먼저 내려 추적이 시작된 뒤에 끊는다
+  cleanup();
+  resetImportJobTrackingForTest();
 });
 
 describe('데이터 탭 — 임포트 진입점', () => {

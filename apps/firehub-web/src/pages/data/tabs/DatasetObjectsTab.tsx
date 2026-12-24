@@ -130,6 +130,11 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
   }, [isRefetching, isError]);
   const upload = useUploadObjects(datasetId, path);
   const isMounted = useIsMounted();
+  // 업로드 응답이 왔을 때 보고 있는 폴더 — 올린 폴더와 다르면 실패 배너가 보이지 않아 토스트로 알린다 (WD-1893)
+  const pathRef = useRef(path);
+  useEffect(() => {
+    pathRef.current = path;
+  }, [path]);
   const inputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -191,13 +196,15 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
         );
       },
     });
-    // 실패는 이 탭 안에 보이므로, 올리는 중에 데이터셋이나 탭을 옮겼으면 토스트로 알린다 — 모두 올라간 줄 알지 않게 (WD-1893)
+    // 실패는 올린 폴더를 볼 때만 이 탭 안에 보이므로, 올리는 중에 데이터셋·탭·폴더를 옮겼으면 토스트로 알린다 —
+    // 모두 올라간 줄 알지 않게 (WD-1893)
+    const leftFolder = () => !isMounted() || pathRef.current !== path;
     done.then(
       (r) => {
-        if (!isMounted() && failedCountOf(r) > 0) toast.error(uploadFailureText(r));
+        if (leftFolder() && failedCountOf(r) > 0) toast.error(uploadFailureText(r));
       },
       (error) => {
-        if (!isMounted()) handleApiError(error, '업로드에 실패했습니다.');
+        if (leftFolder()) handleApiError(error, '업로드에 실패했습니다.');
       },
     );
   }

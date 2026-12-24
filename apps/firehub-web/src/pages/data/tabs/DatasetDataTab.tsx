@@ -255,6 +255,10 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
     toast.success(`${selectedRows.length}개 행을 CSV로 내보냈습니다.`);
   }, [selectedRowIds, allRows, columns, dataset.name]);
 
+  // 고른 행이 모두 없어지면 확인 창도 닫는다 — 삭제가 도는 동안 같은 선택으로 다시 연 창이 「0개 행」을 묻지 않게 (WD-1893).
+  // 렌더 중에 맞춘다(React 권장 방식) — 열림 상태를 남기면 다음에 행을 고르는 순간 창이 저절로 뜬다
+  if (deleteDialogOpen && selectedCount === 0) setDeleteDialogOpen(false);
+
   // WD-1087: 서버 상한(1000행)을 넘는 선택은 확인 창에서 막는다 — 렌더 때 계산하므로 별도 state 가 필요 없다.
   const overDeleteLimit = selectedRowIds.size > MAX_DELETE_ROWS;
 
@@ -264,12 +268,16 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
     try {
       await deleteRows.mutateAsync(ids);
       toast.success(`${ids.length}개 행이 삭제되었습니다.`);
-      setSelectedRowIds(new Set());
+      // 지운 행만 선택에서 뺀다 — 응답을 기다리는 동안 새로 고른 행은 남긴다. 확인 창은 「삭제」를 누를 때 Radix 가 닫으므로
+      // 여기서 닫지 않는다(그사이 다시 연 확인 창까지 닫힌다) (WD-1893)
+      setSelectedRowIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
     } catch (err) {
       // WD-1087: 서버가 준 이유(검증 문구 등)를 보이고, 본문이 없으면 기본 문구를 쓴다.
       handleApiError(err, '삭제에 실패했습니다.');
-    } finally {
-      setDeleteDialogOpen(false);
     }
   }, [selectedRowIds, deleteRows, setSelectedRowIds]);
 
@@ -618,6 +626,7 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
             open={importDialogOpen}
             onOpenChange={setImportDialogOpen}
             datasetId={datasetId}
+            datasetName={dataset.name}
             datasetColumns={dataset.columns}
           />
         </Suspense>
