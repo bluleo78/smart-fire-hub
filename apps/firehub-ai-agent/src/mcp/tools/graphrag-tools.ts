@@ -8,6 +8,7 @@ import { ingestDataset } from '../../graphrag/ingest.js';
 import { extractGraph } from '../../graphrag/extractor.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
 import { loadGraph } from '../../graphrag/loader.js';
+import { loadNamedMergeRedirects } from '../../graphrag/merge-redirects.js';
 import { SKIPPED_LONG_NAMES_NOTICE } from '../../graphrag/long-names.js';
 import type { ResolvedGraph } from '../../graphrag/resolver.js';
 import { bootstrapConstraints } from '../../graphrag/neo4j-client.js';
@@ -422,6 +423,8 @@ export function registerGraphragTools(
             listChunks: (id) => shareClient.listDocumentChunks(id),
             extract: (text) => extractGraph(text, { complete, ontology }),
             load: tracker.wrap(loadGraph),
+            // 검수로 합친 이름은 존치 노드로 돌려 적재한다(WD-1909).
+            loadRedirects: () => loadNamedMergeRedirects(resolved.ontologyId),
             // 데이터셋 전역 시맨틱 엔티티 해소(semantic-resolver.ts)용 임베딩 — firehub-api 활성 provider 에 위임.
             embed: (texts) => shareClient.embed(texts),
             // 임베딩 임계값 미달 근접쌍(코사인 0.5~0.78)을 LLM으로 재판단해 의미적 동의어를 추가 병합.

@@ -17,6 +17,8 @@ const incidentKey = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), '사건')
 const row = (values: Record<string, unknown>) => ({ records: [{ get: (k: string) => values[k] }] });
 const NODE = row({ gone: 0, name: '누전' });
 const EDGE = row({ gone: 0 });
+// 시도마다 첫 질의와 마지막 질의는 병합 표 읽기다(WD-1909) — 합친 적이 없으면 빈 결과.
+const NO_MERGE = { records: [] };
 const add = () => addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
   entityType: 'Cause', name: '누전', sourceChunkIds: [1],
   relations: [{ relType: 'CAUSED_BY', direction: 'in', otherKey: incidentKey }],
@@ -26,29 +28,75 @@ describe('addEntity', () => {
   beforeEach(() => { runMock.mockReset(); executeWriteMock.mockClear(); });
 
   it('노드와 관계를 한 트랜잭션에 쓴다', async () => {
-    runMock.mockResolvedValueOnce(NODE).mockResolvedValueOnce(EDGE);
+    runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NODE).mockResolvedValueOnce(EDGE)
+      .mockResolvedValueOnce(NO_MERGE);
     await expect(add()).resolves.toEqual({ mergedIntoName: null, skippedRelations: 0 });
     expect(executeWriteMock).toHaveBeenCalledTimes(1);
-    expect(runMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('쓰던 노드가 지워졌으면 관계를 쓰지 않고 처음부터 다시 한다', async () => {
-    runMock.mockResolvedValueOnce(row({ gone: 1, name: null })).mockResolvedValueOnce(NODE).mockResolvedValueOnce(EDGE);
-    await expect(add()).resolves.toEqual({ mergedIntoName: null, skippedRelations: 0 });
-    expect(executeWriteMock).toHaveBeenCalledTimes(2);
-    expect(runMock).toHaveBeenCalledTimes(3);
-  });
-
-  it('쓰던 관계가 지워졌으면 노드부터 다시 한다', async () => {
-    runMock.mockResolvedValueOnce(NODE).mockResolvedValueOnce(row({ gone: 1 })).mockResolvedValueOnce(NODE).mockResolvedValueOnce(EDGE);
-    await add();
-    expect(executeWriteMock).toHaveBeenCalledTimes(2);
     expect(runMock).toHaveBeenCalledTimes(4);
   });
 
+  it('쓰던 노드가 지워졌으면 관계를 쓰지 않고 처음부터 다시 한다', async () => {
+    runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(row({ gone: 1, name: null }))
+      .mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NODE).mockResolvedValueOnce(EDGE).mockResolvedValueOnce(NO_MERGE);
+    await expect(add()).resolves.toEqual({ mergedIntoName: null, skippedRelations: 0 });
+    expect(executeWriteMock).toHaveBeenCalledTimes(2);
+    expect(runMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('쓰던 관계가 지워졌으면 노드부터 다시 한다', async () => {
+    runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NODE).mockResolvedValueOnce(row({ gone: 1 }))
+      .mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NODE).mockResolvedValueOnce(EDGE).mockResolvedValueOnce(NO_MERGE);
+    await add();
+    expect(executeWriteMock).toHaveBeenCalledTimes(2);
+    expect(runMock).toHaveBeenCalledTimes(7);
+  });
+
   it('이름이 없는 옛 노드는 지워진 것으로 보지 않는다', async () => {
-    runMock.mockResolvedValueOnce(row({ gone: 0, name: null })).mockResolvedValueOnce(EDGE);
+    runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(row({ gone: 0, name: null })).mockResolvedValueOnce(EDGE)
+      .mockResolvedValueOnce(NO_MERGE);
     await expect(add()).resolves.toEqual({ mergedIntoName: null, skippedRelations: 0 });
     expect(executeWriteMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('지워진 노드 때문에 다시 하면 병합 표를 다시 읽어 존치 key 로 쓰고, 건너뛴 관계는 중복해 세지 않는다 (WD-1909)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const causeTypeId = entityTypeId(CORE_ONTOLOGY, 'Cause');
+    const oldKey = entityKey(causeTypeId, '누전');
+    const keptKey = entityKey(causeTypeId, '전기 누전');
+    // 첫 시도 뒤에 병합이 커밋된 상황 — 두 번째 표에는 존치 노드가 없앤 이름을 alias 로 가진다.
+    const merged = row({ key: keptKey, name: '전기 누전', aliases: ['누전'] });
+    runMock
+      .mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(row({ gone: 1, name: null }))
+      .mockResolvedValueOnce(merged).mockResolvedValueOnce(row({ gone: 0, name: '전기 누전' })).mockResolvedValueOnce(EDGE)
+      .mockResolvedValueOnce(merged);
+
+    await expect(addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
+      entityType: 'Cause', name: '누전', sourceChunkIds: [1],
+      relations: [
+        { relType: 'CAUSED_BY', direction: 'in', otherKey: incidentKey },
+        { relType: 'CAUSED_BY', direction: 'in', otherKey: 'Incident:옛형식' },
+      ],
+    })).resolves.toEqual({ mergedIntoName: '전기 누전', skippedRelations: 1 });
+
+    expect(runMock.mock.calls[1][1]).toMatchObject({ key: oldKey });
+    expect(runMock.mock.calls[3][1]).toMatchObject({ key: keptKey, createName: '전기 누전', alias: '누전' });
+    expect(runMock.mock.calls[4][1]).toMatchObject({ key: keptKey, otherKey: incidentKey });
+    warn.mockRestore();
+  });
+
+  it('표를 읽은 뒤 쓰기 전에 병합이 커밋되면 다시 해 존치 key 로 쓴다 (WD-1909)', async () => {
+    const causeTypeId = entityTypeId(CORE_ONTOLOGY, 'Cause');
+    const keptKey = entityKey(causeTypeId, '전기 누전');
+    const merged = row({ key: keptKey, name: '전기 누전', aliases: ['누전'] });
+    runMock
+      .mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NODE).mockResolvedValueOnce(EDGE).mockResolvedValueOnce(merged)
+      .mockResolvedValueOnce(merged).mockResolvedValueOnce(row({ gone: 0, name: '전기 누전' })).mockResolvedValueOnce(EDGE)
+      .mockResolvedValueOnce(merged);
+
+    await expect(add()).resolves.toEqual({ mergedIntoName: '전기 누전', skippedRelations: 0 });
+
+    expect(executeWriteMock).toHaveBeenCalledTimes(2);
+    expect(runMock.mock.calls[5][1]).toMatchObject({ key: keptKey, createName: '전기 누전' });
+    expect(runMock.mock.calls[6][1]).toMatchObject({ key: keptKey, otherKey: incidentKey });
   });
 });

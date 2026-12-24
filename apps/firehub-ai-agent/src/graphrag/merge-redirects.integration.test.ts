@@ -3,7 +3,7 @@
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
 import { getSession, bootstrapConstraints, closeDriver } from './neo4j-client.js';
 import { cleanupMarked, makeNode } from './__fixtures__/neo4j.js';
-import { loadMergeRedirects } from './merge-redirects.js';
+import { loadMergeRedirects, loadNamedMergeRedirects, readNamedMergeRedirects } from './merge-redirects.js';
 import { entityKey } from './resolver.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 
@@ -30,6 +30,19 @@ describe('loadMergeRedirects (실 Neo4j)', () => {
     const redirects = await loadMergeRedirects(OID);
 
     expect([...redirects]).toEqual([[entityKey(1, 'ZZTEST_누전'), keeper]]);
+  });
+
+  it('존치 노드의 name 을 함께 돌려준다(트랜잭션으로도 읽는다)', async () => {
+    const keeper = await node('ZZTEST_Big Leak', OID, ['ZZTEST_누전']);
+    await node('ZZTEST_합친적없음', OID, []);
+
+    const loaded = await loadNamedMergeRedirects(OID);
+
+    expect([...loaded.redirects]).toEqual([[entityKey(1, 'ZZTEST_누전'), keeper]]);
+    expect([...loaded.names]).toEqual([[keeper, 'ZZTEST_Big Leak']]);
+    const session = getSession();
+    try { expect(await session.executeRead((tx) => readNamedMergeRedirects(tx, OID))).toEqual(loaded); }
+    finally { await session.close(); }
   });
 
   it('다른 온톨로지 노드는 넣지 않는다', async () => {

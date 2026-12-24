@@ -51,6 +51,11 @@ vi.mock('../../graphrag/relation-reconcile.js', () => ({
 vi.mock('../../graphrag/extractor.js', () => ({ extractGraph: vi.fn() }));
 vi.mock('../../graphrag/llm-completer.js', () => ({ createCompleter: vi.fn(() => vi.fn()) }));
 vi.mock('../../graphrag/loader.js', () => ({ loadGraph: vi.fn() }));
+// 문서 적재가 읽는 병합 표(WD-1909) — Neo4j 를 타지 않게 빈 표를 준다.
+vi.mock('../../graphrag/merge-redirects.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../graphrag/merge-redirects.js')>()),
+  loadNamedMergeRedirects: vi.fn(async () => ({ redirects: new Map(), names: new Map() })),
+}));
 
 import { retrieve } from '../../graphrag/retriever.js';
 import { registerGraphragTools } from './graphrag-tools.js';
@@ -58,6 +63,7 @@ import { ingestDataset } from '../../graphrag/ingest.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
 import { reconcileIngestedEdges } from '../../graphrag/relation-reconcile.js';
 import { loadGraph } from '../../graphrag/loader.js';
+import { loadNamedMergeRedirects } from '../../graphrag/merge-redirects.js';
 import { resolveDatasetOntology, resolveReadableOntologyById } from '../../graphrag/ontology-source.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
 import { FireHubApiClient } from '../api-client.js';
@@ -608,6 +614,8 @@ describe('graphrag_ingest 도구 — 사라진 근거 검수 항목 정리 배�
     const out = await tools.find((t) => t.name === 'graphrag_ingest')!.handler({ datasetId: 1 });
 
     expect(share.cleanupLostEvidence).toHaveBeenCalledWith(1, []);
+    // 병합 표는 데이터셋에 바인딩된 온톨로지의 것을 읽는다(WD-1909).
+    expect(loadNamedMergeRedirects).toHaveBeenCalledWith(42);
     expect(share.recordGraphIngest).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'SUCCESS' }));
     expect(JSON.parse(out.content[0].text).reviewCleanup).toEqual({ removed: 0, skippedReason: '정리 요청에 실패했습니다' });
     warn.mockRestore();
