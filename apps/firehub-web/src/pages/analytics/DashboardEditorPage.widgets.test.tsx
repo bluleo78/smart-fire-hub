@@ -5,7 +5,7 @@
  *
  * 옮기지 않은 것(E2E 에 판정 태그로 남음): 위젯 칸 위치·누르는 영역 크기·잘림(boundingBox·getComputedStyle, @layout), 키보드 배치·끌기(@input),
  * recharts 애니메이션 꺼짐(프레임마다 path 를 새로 꽂는지를 실제 브라우저 프레임으로 관찰, @layout), 가상화 표의 보이는 행 수·열 폭(@layout),
- * 429 를 자동 재시도하지 않는 전역 규칙(main.tsx 안에 인라인인 QueryClient 정책 — 시험 렌더러는 재시도를 꺼 두고 import 도 못 해 @platform).
+ * 429 를 자동 재시도하지 않는 전역 규칙(lib/query-client.ts 의 기본값 — 시험 렌더러가 재시도를 꺼 두어 E2E 에 @platform 으로 남겼다).
  * 위젯 카드 한 장의 단위 동작은 components/analytics/DashboardWidgetCard.test.tsx·ChartWidgetDisplay.test.tsx 가 맡고, 여기는 화면(여러 위젯·툴바·편집 모드)을 올려야 보이는 것만 둔다.
  */
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -528,7 +528,7 @@ describe('대시보드 위젯 — 조회 실패 안내 (WD-686)', () => {
     expect(within(cardB).queryByRole('alert')).toBeNull();
     expect(b).toHaveLength(2);
     expect(a).toHaveLength(1);
-    // 429 를 자동 재시도하지 않는 전역 규칙은 main.tsx 의 QueryClient 몫이라 E2E(@platform)가 본다 — 정책이 main.tsx 에 인라인이라 vitest 에서 쓸 수 없다
+    // 429 를 자동 재시도하지 않는 전역 규칙은 lib/query-client.ts 의 기본값 몫이고 E2E(@platform)가 본다 — 시험 렌더러는 재시도를 꺼 둔다
   });
 
   it('429 가 아닌 조회 실패(500)도 서버 문구와 「다시 시도」를 보이고, 문구가 없으면 일반 문구를 보인다', async () => {

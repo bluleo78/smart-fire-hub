@@ -49,7 +49,7 @@ import {
 const INVALID_IDS = [Number.NaN, 0, -1, 1.5];
 
 function makeClient() {
-  // 앱(main.tsx)과 같은 staleTime 30초 — 캐시가 「신선」해 다시 읽지 않는 상황을 재현한다
+  // 앱 기본값(lib/query-client.ts)과 같은 staleTime 30초 — 캐시가 「신선」해 다시 읽지 않는 상황을 재현한다
   return new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
 }
 

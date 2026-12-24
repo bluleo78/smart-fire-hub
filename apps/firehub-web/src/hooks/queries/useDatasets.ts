@@ -211,9 +211,6 @@ export function useDatasetReferences(id: number) {
 export function useAddColumn(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    // 기본값(online)이면 오프라인에서 추가가 안내 없이 멈췄다가, 창을 닫은 뒤에도 연결되면 뒤늦게 나간다.
-    // 바로 시도해 실패시켜 창이 오류를 알리고 입력을 남기게 한다 (WD-1882)
-    networkMode: 'always',
     mutationFn: (data: Parameters<typeof datasetsApi.addColumn>[1]) => datasetsApi.addColumn(datasetId, data),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] }),
   });
@@ -240,9 +237,6 @@ function patchCachedColumns(
 export function useUpdateColumn() {
   const queryClient = useQueryClient();
   return useMutation({
-    // 기본값(online)이면 오프라인에서 저장이 오류 없이 멈추고, 창을 닫은 뒤에도 연결되면 뒤늦게 나간다.
-    // 바로 시도해 실패시켜 창·칸이 오류를 알리고 고친 값을 다시 저장할 수 있게 한다 (WD-1803 리뷰 후속)
-    networkMode: 'always',
     mutationFn: ({ datasetId, columnId, data }: { datasetId: number; columnId: number; data: Parameters<typeof datasetsApi.updateColumn>[2] }) =>
       datasetsApi.updateColumn(datasetId, columnId, data),
     onSuccess: (_res, { datasetId, columnId, data }) => {
@@ -284,8 +278,6 @@ export function useReorderColumns(datasetId: number) {
   return useMutation({
     mutationKey: [REORDER_COLUMNS_MUTATION_KEY, datasetId],
     mutationFn: (columnIds: number[]) => datasetsApi.reorderColumns(datasetId, columnIds),
-    // 오프라인이어도 멈추지 않고 바로 실패시킨다 — 기본값이면 저장이 pending 인 채 잠금이 탭을 옮겨도 남고, 연결되면 뒤늦게 나간다 (WD-1816)
-    networkMode: 'always',
     onSuccess: (_res, columnIds) => {
       // 바꾼 순서도 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 설명을 저장하면 표가 옛 순서로
       // 돌아가고, 거기서 다시 옮기면 방금 저장한 순서를 덮어쓴다 (WD-1789)
@@ -332,9 +324,6 @@ export function useColumnStats(datasetId: number, enabled = true) {
 export function useDeleteColumn(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    // 기본값(online)이면 오프라인에서 삭제가 안내 없이 멈췄다가, 그만둔 뒤에도 연결되면 뒤늦게 나가 데이터까지 사라진다.
-    // 바로 시도해 실패시켜 알린다 (WD-1882)
-    networkMode: 'always',
     mutationFn: (columnId: number) => datasetsApi.deleteColumn(datasetId, columnId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });

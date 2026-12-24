@@ -100,8 +100,8 @@ test('위젯 새로고침 버튼은 24px 이상이다 (WD-423)', { tag: '@layout
   expect(box?.height).toBeGreaterThanOrEqual(24);
 });
 
-// 예외(@platform): 429 를 자동 재시도하지 않는 규칙은 main.tsx 안에 인라인으로 박힌 QueryClient retry 정책이라 import 하면 앱이 부팅된다(시험 렌더러는 재시도를 꺼 둠).
-// 정책만 떼어 내려면 제품 코드를 바꿔야 해 옮기지 않고, 앱의 실제 재시도 정책·실제 네트워크 타이밍으로 도는 E2E 로 남긴다.
+// 예외(@platform): 429 를 자동 재시도하지 않는 규칙은 앱 전역 QueryClient 의 retry 정책(src/lib/query-retry.ts)이고, vitest 시험 렌더러는 재시도를 꺼 둔다.
+// 그래서 옮기지 않고, 앱의 실제 재시도 정책·실제 네트워크 타이밍으로 도는 E2E 로 남긴다.
 test('위젯 단건 조회가 429 면 자동 재시도 없이 그 위젯 안에 상한 문구가 보인다 (WD-686)', { tag: '@platform' }, async ({
   authenticatedPage: page,
 }) => {

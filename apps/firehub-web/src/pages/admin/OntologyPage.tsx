@@ -105,7 +105,7 @@ import { noteSchemaVersion, schemaChangedAt } from './schemaChangeMemory';
 import { useGraphSchemaResync } from './useGraphSchemaResync';
 
 // 그래프 탐색 전용 조회 옵션(WD-1691) — staleTime 0 으로 재진입·온톨로지 왕복 때 캐시를 보이며 다시 받는다.
-// 창 포커스 재조회는 전역 기본(main.tsx)이 이미 꺼 두었다(낡음은 툴바 새로고침·승인 무효화·탭 전환 재조회로 다룬다).
+// 창 포커스 재조회는 전역 기본(lib/query-client.ts)이 이미 꺼 두었다(낡음은 툴바 새로고침·승인 무효화·탭 전환 재조회로 다룬다).
 // 그래프 탐색 탭에만 준다 — 지식 모델 탭은 범위 밖이고, 거기서 매번 다시 받으면 삭제 확인 창의 노드 수가 진입 직후
 // 「확인하지 못함」이 된다(WD-1691 리뷰). 탭만 바뀌어 옵션이 달라지면 TanStack 은 다시 받지 않으므로(같은 쿼리)
 // 탭이 그래프 탐색으로 바뀔 때는 아래 effect 가 직접 다시 받는다(WD-1691 리뷰 후속). 단 방금 받은 그래프는 다시 받지 않는다(WD-1741).

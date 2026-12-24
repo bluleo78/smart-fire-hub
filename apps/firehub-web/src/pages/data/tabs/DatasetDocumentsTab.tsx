@@ -70,13 +70,13 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
     try {
       await upload.mutateAsync(pendingFile);
       toast.success('업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.');
+      // 성공했을 때만 선택을 비운다 — 실패하면 고른 파일을 남겨 「업로드」를 다시 누를 수 있게 한다 (WD-1901)
+      setPendingFile(null);
+      setUploadKey((k) => k + 1);
     } catch (err) {
       // 백엔드 ErrorResponse.message(중복 등 구체적 사유)를 우선 표시하고, 없으면 폴백 메시지 사용
       handleApiError(err, '업로드에 실패했습니다.');
     }
-    // 실패 후에도 파일 선택 상태를 초기화하여 재시도 UX 개선
-    setPendingFile(null);
-    setUploadKey((k) => k + 1);
   };
 
   const handleDelete = async (documentId: number) => {

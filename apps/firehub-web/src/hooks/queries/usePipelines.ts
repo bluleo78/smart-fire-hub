@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
 import { pipelinesApi } from '../../api/pipelines';
-import { isNotFoundError } from '../../lib/api-error';
+import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { CreateTriggerRequest, PipelineExecutionResponse, UpdatePipelineRequest, UpdateTriggerRequest } from '../../types/pipeline';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
@@ -171,6 +171,7 @@ export function useCancelExecution(pipelineId: number) {
 
 // 증분 처리 스텝의 "처음부터 다시 만들기" 예약/취소 — 성공 시 파이프라인 상세를 무효화해
 // StepConfigPanel이 최신 lastRunAt/fullRebuildPending/warnings를 다시 조회하게 한다.
+// 실패하면 화면에 달라지는 것이 없어 토스트로 알린다. 화면을 벗어난 뒤에도 뜨도록 호출부가 아니라 훅에 둔다 (WD-1901).
 export function useReserveFullRebuild(pipelineId: number) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -178,6 +179,7 @@ export function useReserveFullRebuild(pipelineId: number) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['pipelines', pipelineId] });
     },
+    onError: (err) => handleApiError(err, '재생성 예약에 실패했습니다.'),
   });
 }
 
@@ -188,6 +190,7 @@ export function useCancelFullRebuild(pipelineId: number) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['pipelines', pipelineId] });
     },
+    onError: (err) => handleApiError(err, '예약 취소에 실패했습니다.'),
   });
 }
 

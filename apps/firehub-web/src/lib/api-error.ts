@@ -74,7 +74,7 @@ export class NameRetryExhaustedError extends Error {
 
 /**
  * 목록이 화면이 한 번에 읽는 상한을 넘음(WD-1321 리뷰 후속) — 쪽을 이어 읽다 상한에 닿아 목록을 모두 받지 못했다.
- * 다시 읽어도 같은 상한에 닿으므로 쿼리 자동 재시도(main.tsx)와 「다시 시도」(isRetryableLoadError)에서 빼고,
+ * 다시 읽어도 같은 상한에 닿으므로 쿼리 자동 재시도(lib/query-client.ts)와 「다시 시도」(isRetryableLoadError)에서 빼고,
  * extractApiError 가 일반 실패 문구 대신 이 message(몇 건을 넘었는지)를 그대로 보여 준다.
  */
 export class ListLimitExceededError extends Error {
@@ -235,7 +235,7 @@ export class EmptyResponseError extends Error {
 }
 
 /**
- * 빈 성공 응답 오류인가(WD-693) — 같은 요청을 곧바로 다시 보내도 같은 응답일 가능성이 커, 전역 쿼리 재시도(main.tsx)가 403·429 처럼 다시
+ * 빈 성공 응답 오류인가(WD-693) — 같은 요청을 곧바로 다시 보내도 같은 응답일 가능성이 커, 전역 쿼리 재시도(lib/query-client.ts)가 403·429 처럼 다시
  * 시도하지 않고 화면 안내(「다시 시도」)로 넘기는 데 쓴다.
  */
 export function isEmptyResponseError(error: unknown): boolean {
@@ -331,7 +331,7 @@ export function isClientError(error: unknown): boolean {
 
 /**
  * 요청이 너무 많음(429) 응답인가 (WD-686) — 화면 쿼리 동시 실행 상한(QUERY_CONCURRENCY_LIMIT)처럼 「실행 중인 것이 끝난 뒤」 다시 하라는
- * 거절이라, 곧바로 자동 재시도하면 같은 상한에 또 걸린다. 전역 쿼리 재시도(main.tsx)가 403 처럼 다시 시도하지 않는 데 쓴다.
+ * 거절이라, 곧바로 자동 재시도하면 같은 상한에 또 걸린다. 전역 쿼리 재시도(lib/query-client.ts)가 403 처럼 다시 시도하지 않는 데 쓴다.
  */
 export function isTooManyRequestsError(error: unknown): boolean {
   return axios.isAxiosError(error) && error.response?.status === 429;

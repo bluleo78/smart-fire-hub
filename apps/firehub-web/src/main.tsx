@@ -12,7 +12,7 @@ import { toast } from 'sonner'
 
 import App from './App.tsx'
 import { installEscapeRepeatGuard } from './lib/escape-repeat-guard'
-import { shouldRetryQuery } from './lib/query-retry'
+import { APP_QUERY_DEFAULTS } from './lib/query-client'
 import { installScrollbarAutoHide } from './lib/scrollbar-autohide'
 import { installPopstateGuardInterceptor } from './lib/unsaved-changes-guard-registry'
 
@@ -29,16 +29,8 @@ installEscapeRepeatGuard();
 // 이벤트 디스패치 순서를 결정하므로). React 트리 렌더보다 먼저, 앱 부팅 시 1회 설치한다.
 installPopstateGuardInterceptor();
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      // 재시도 판정과 그 까닭은 lib/query-retry.ts
-      retry: shouldRetryQuery,
-      staleTime: 30_000,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
+// 기본값과 그 까닭은 lib/query-client.ts — 시험용 클라이언트와 함께 쓴다 (WD-1901)
+const queryClient = new QueryClient({ defaultOptions: APP_QUERY_DEFAULTS });
 
 /** 앱 트리 — 처음 띄울 때와 E2E 의 다시 띄우기(아래)가 같은 트리를 쓴다. */
 const appTree = (

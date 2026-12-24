@@ -75,13 +75,18 @@ type UploadBody = { path?: string; files: { filename: string }[] };
  * upload-urls 와 MinIO PUT 을 모킹하고 요청 본문·PUT URL 을 모은다. 대상 키는 서버 계약대로 prefix + path/ + filename, PUT URL 은 묶음 안 순서(put/<i>)다.
  * @param rejectReason 파일 이름을 받아 서버가 그 파일만 거부할 사유를 준다(WD-776 — 그 자리는 key·uploadUrl 없이 error 만)
  * @param putStatus n 번째(0부터) MinIO PUT 의 응답 상태 — 기본 200
+ * @param urlsFail n 번째(0부터) upload-urls 요청을 네트워크 오류로 통째로 실패시킨다(WD-1901)
  */
-function uploadServer(options: { rejectReason?: (filename: string) => string | undefined; putStatus?: (n: number) => number } = {}) {
+function uploadServer(
+  options: { rejectReason?: (filename: string) => string | undefined; putStatus?: (n: number) => number; urlsFail?: (n: number) => boolean } = {},
+) {
   const payloads: UploadBody[] = [];
   const puts: string[] = [];
   const urls = http.post(API + '/datasets/' + DATASET_ID + '/objects/upload-urls', async ({ request }) => {
     const body = (await request.json()) as UploadBody;
     payloads.push(body);
+    // 묶음 전체 실패(WD-1901) — 본문을 모은 뒤 끊어 재시도가 무엇을 보냈는지 볼 수 있게 한다
+    if (options.urlsFail?.(payloads.length - 1)) return HttpResponse.error();
     const base = body.path ? body.path + '/' : '';
     const targets = body.files.map((f, i) => {
       const error = options.rejectReason?.(f.filename);
@@ -559,6 +564,104 @@ describe('FILE 오브젝트 탭 — 폴더 이름 보존·파일별 업로드 �
     await view.user.click(screen.getByRole('button', { name: '다시 불러오기' }));
     expect(await within(await objectList()).findByRole('button', { name: 'new.txt' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+describe('FILE 오브젝트 탭 — 업로드 전체 실패 (WD-1901)', () => {
+  const failure = () => screen.findByTestId('upload-failure');
+  const retryButton = async () => within(await failure()).getByRole('button', { name: '실패건 재시도' });
+  /** 실패 뒤에는 드롭존 문구가 바뀌어 dropzone() 으로 못 찾는다 — 첫 번째(드롭존) 파일 인풋을 직접 잡는다 */
+  const fileInput = () => document.querySelector('input[type="file"]') as HTMLInputElement;
+
+  it('upload-urls 가 통째로 실패하면 배너에 건수와 재시도를 보이고, 누르면 같은 파일을 같은 폴더로 다시 요청한다', async () => {
+    const upload = uploadServer({ urlsFail: (n) => n === 0 });
+    const view = renderObjects(q('제품'), [objectsServer().handler, ...upload.handlers]);
+    await chooseFiles(view, txt('lost.txt'));
+
+    expect(await failure()).toHaveTextContent('1개 중 1개 업로드 실패');
+    await view.user.click(await retryButton());
+
+    await waitFor(() => expect(upload.puts).toHaveLength(1));
+    expect(upload.payloads[1]).toEqual({ path: '제품', files: [{ filename: 'lost.txt' }] });
+    await waitFor(() => expect(screen.queryByTestId('upload-failure')).not.toBeInTheDocument());
+  });
+
+  it('서버가 사유를 주면 토스트로 알리고 배너는 그대로 남긴다', async () => {
+    const forbidden = http.post(API + '/datasets/' + DATASET_ID + '/objects/upload-urls', () =>
+      HttpResponse.json({ status: 403, message: '업로드 권한이 없습니다.' }, { status: 403 }),
+    );
+    const view = renderObjects('', [forbidden, objectsServer().handler]);
+    await chooseFiles(view, txt('lost.txt'));
+
+    expect(await screen.findByText('업로드 권한이 없습니다.')).toBeInTheDocument();
+    expect(await failure()).toHaveTextContent('1개 중 1개 업로드 실패');
+  });
+
+  it('재시도가 통째로 실패해도 배너와 재시도 버튼이 남는다', async () => {
+    const upload = uploadServer({ urlsFail: () => true });
+    const view = renderObjects('', [objectsServer().handler, ...upload.handlers]);
+    await chooseFiles(view, txt('lost.txt'));
+    await view.user.click(await retryButton());
+
+    await waitFor(() => expect(upload.payloads).toHaveLength(2));
+    expect(await failure()).toHaveTextContent('1개 중 1개 업로드 실패');
+    await view.user.click(await retryButton());
+    await waitFor(() => expect(upload.payloads).toHaveLength(3));
+    expect(upload.payloads[2]).toEqual({ files: [{ filename: 'lost.txt' }] });
+  });
+
+  it('부분 실패의 재시도가 통째로 실패해도 실패한 파일이 남는다', async () => {
+    const upload = uploadServer({ putStatus: (n) => (n === 0 ? 500 : 200), urlsFail: (n) => n === 1 });
+    const view = renderObjects('', [objectsServer().handler, ...upload.handlers]);
+    await chooseFiles(view, [txt('flaky.txt'), txt('ok.txt')]);
+    expect(await failure()).toHaveTextContent('2개 중 1개 업로드 실패');
+    await view.user.click(await retryButton());
+
+    await waitFor(() => expect(upload.payloads).toHaveLength(2));
+    await waitFor(async () => expect(await failure()).toHaveTextContent('1개 중 1개 업로드 실패'));
+    await view.user.click(await retryButton());
+    await waitFor(() => expect(upload.payloads).toHaveLength(3));
+    expect(upload.payloads[2].files).toEqual([{ filename: 'flaky.txt' }]);
+  });
+
+  it('다른 폴더에서는 배너를 숨기고, 돌아오면 다시 보인다', async () => {
+    const upload = uploadServer({ urlsFail: (n) => n === 0 });
+    const view = renderObjects(q('제품'), [objectsServer().handler, ...upload.handlers]);
+    await chooseFiles(view, txt('lost.txt'));
+    expect(await failure()).toBeInTheDocument();
+
+    await view.user.click(within(breadcrumb()).getByRole('button', { name: '전체' }));
+    await waitFor(() => expect(queryOf(view, 'path')).toBeNull());
+    expect(screen.queryByTestId('upload-failure')).not.toBeInTheDocument();
+
+    act(() => window.history.back());
+    await waitFor(() => expect(queryOf(view, 'path')).toBe('제품'));
+    expect(await failure()).toHaveTextContent('1개 중 1개 업로드 실패');
+  });
+
+  it('새 업로드를 시작하면 지난 실패 목록을 비운다', async () => {
+    const upload = uploadServer({ urlsFail: (n) => n === 0 });
+    const view = renderObjects('', [objectsServer().handler, ...upload.handlers]);
+    await chooseFiles(view, [txt('old1.txt'), txt('old2.txt')]);
+    expect(await failure()).toHaveTextContent('2개 중 2개 업로드 실패');
+
+    await view.user.upload(fileInput(), txt('new.txt'));
+    await waitFor(() => expect(upload.puts).toHaveLength(1));
+    expect(screen.queryByTestId('upload-failure')).not.toBeInTheDocument();
+  });
+
+  it('파일·폴더를 고른 뒤 입력을 비워 같은 것을 다시 골라도 change 가 나게 한다', async () => {
+    const upload = uploadServer();
+    const view = renderObjects('', [objectsServer().handler, ...upload.handlers]);
+    await dropzone();
+    const [files, folder] = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+
+    await view.user.upload(files, txt('same.txt'));
+    expect(files.value).toBe('');
+    await waitFor(() => expect(upload.puts).toHaveLength(1));
+    await view.user.upload(folder, txt('dir.txt'));
+    expect(folder.value).toBe('');
+    await waitFor(() => expect(upload.puts).toHaveLength(2));
   });
 });
 

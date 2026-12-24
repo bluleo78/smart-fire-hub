@@ -157,7 +157,7 @@ const focusIsOnBody = (page: Page) => page.evaluate(() => document.activeElement
 const confirm = (page: Page) => page.getByRole('alertdialog');
 
 /**
- * 시계를 staleTime(30초, main.tsx) 너머로 돌리고 망 끊김→다시 붙음을 보내 대화 목록을 다시 읽게 한다.
+ * 시계를 staleTime(30초, src/lib/query-client.ts) 너머로 돌리고 망 끊김→다시 붙음을 보내 대화 목록을 다시 읽게 한다.
  * page.clock.install() 을 한 시험에서만 쓴다 — 삭제 응답을 붙잡은 채 재조회가 먼저 오는 순서를 만든다.
  */
 async function refetchStaleSessions(page: Page) {

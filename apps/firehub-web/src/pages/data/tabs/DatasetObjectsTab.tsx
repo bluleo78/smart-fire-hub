@@ -121,7 +121,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
     retryPressedRef.current = false;
     if (!isError && isFocusDropped()) resultRegionRef.current?.focus({ preventScroll: true });
   }, [isRefetching, isError]);
-  const upload = useUploadObjects(datasetId, path);
+  const upload = useUploadObjects(datasetId);
   const inputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -156,9 +156,12 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
   }, []);
 
   // 파일/폴더 선택 공통 처리 — webkitRelativePath가 있으면 상대경로로, 없으면 파일명으로 업로드한다(지금 폴더 아래로).
-  const handleFiles = (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    startUpload(filesToItems(Array.from(files)));
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    // FileList 는 살아 있어 input 을 비우면 함께 비므로 배열로 먼저 복사한다.
+    const files = Array.from(e.target.files ?? []);
+    // 비워 두어야 같은 파일·폴더를 다시 골라도 onChange 가 난다 (WD-1901)
+    e.target.value = '';
+    if (files.length > 0) startUpload(filesToItems(files));
   };
 
   /**
@@ -171,7 +174,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
   function startUpload(items: UploadItem[], opts?: { append?: boolean }) {
     const append = opts?.append ?? false;
     if (!append) setRejected(null);
-    upload.mutate(items, {
+    upload.mutate({ items, folderPath: path }, {
       onSuccess: (r) => {
         // 새 거부가 없으면 기존 목록을 둔다(재시도는 그대로, 새 업로드는 위에서 이미 비웠다).
         if (r.rejectedItems.length === 0) return;
@@ -201,12 +204,18 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
     })();
   };
 
-  // 부분 실패한 항목 목록 — 있으면 배너 + 재시도(실패건만 재업로드)를 노출한다.
-  // 재시도는 훅의 현재 폴더로 올라가므로, 실패한 배치를 올린 폴더를 보고 있을 때만 띄운다(다른 폴더로 잘못 올라가지 않게).
+  // 실패한 항목 목록(부분·전체 실패) — 있으면 배너 + 재시도(실패건만 재업로드)를 노출한다.
+  // 재시도는 지금 보는 폴더로 올라가므로, 실패한 배치를 올린 폴더를 보고 있을 때만 띄운다(다른 폴더로 잘못 올라가지 않게).
   const uploadResult = upload.data && upload.data.folderPath === path ? upload.data : undefined;
-  const failedItems = uploadResult?.failedItems ?? [];
+  // 전체 실패(WD-1901)는 결과가 없으므로 시도한 묶음(variables)을 「모두 실패한 결과」로 맞춰, 부분 실패와 같은 배너·재시도를 쓴다.
+  const totalFailure = upload.isError && upload.variables.folderPath === path ? upload.variables : undefined;
+  const lastBatch = totalFailure
+    ? { total: totalFailure.items.length, succeeded: 0, failedItems: totalFailure.items }
+    : uploadResult;
+  const failedItems = lastBatch?.failedItems ?? [];
+  const attemptedCount = lastBatch?.total ?? 0;
   // 마지막 묶음에서 실패한 수 — PUT 실패 + 서버가 거부한 파일(WD-776, 거부 파일은 재시도에서 빼고 아래 목록으로 따로 보인다).
-  const failedCount = uploadResult ? uploadResult.total - uploadResult.succeeded : 0;
+  const failedCount = lastBatch ? lastBatch.total - lastBatch.succeeded : 0;
   // 거부 목록은 그 묶음을 올린 폴더를 보고 있을 때만 보인다(다른 폴더에서 엉뚱한 안내가 남지 않게).
   const rejectedItems = rejected && rejected.folderPath === path ? rejected.items : [];
 
@@ -276,7 +285,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
           type="file"
           multiple
           className="hidden"
-          onChange={(e) => handleFiles(e.target.files)}
+          onChange={handleInputChange}
         />
       </div>
 
@@ -294,17 +303,17 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
           type="file"
           multiple
           className="hidden"
-          onChange={(e) => handleFiles(e.target.files)}
+          onChange={handleInputChange}
         />
       </div>
 
-      {/* 부분 실패 배너: 마지막 묶음의 실패 건수 + PUT 이 실패한 파일만 재시도. 재시도 중엔 숨김.
+      {/* 실패 배너: 마지막 묶음의 실패 건수 + PUT 이 실패한 파일(전체 실패면 묶음 전체)만 재시도. 재시도 중엔 숨김.
           서버가 거부한 파일(WD-776)은 건수에 넣되 재시도에서 빼고 아래 「올리지 못한 파일」에 이유와 함께 보인다. */}
-      {!upload.isPending && uploadResult && failedCount > 0 && (
+      {!upload.isPending && failedCount > 0 && (
         <InlineBanner
           variant="destructive"
           data-testid="upload-failure"
-          title={`${uploadResult.total}개 중 ${failedCount}개 업로드 실패`}
+          title={`${attemptedCount}개 중 ${failedCount}개 업로드 실패`}
           actions={
             failedItems.length > 0 ? (
               <Button variant="outline" size="sm" onClick={() => startUpload(failedItems, { append: true })}>

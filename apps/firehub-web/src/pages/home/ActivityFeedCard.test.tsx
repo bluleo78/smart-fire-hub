@@ -393,7 +393,7 @@ describe('ActivityFeedCard — 페이지 사이 목록이 바뀌는 드리프트
     });
     const { queryClient } = renderFeed(api);
     await screen.findByText('활동 1');
-    // 실제 앱(main.tsx)처럼 실패한 조회를 1회 재시도하게 켠다 — 재시도로 isFetching 이 다시 오르내려야 무한 반복 결함이 드러난다(시험용 짧은 간격)
+    // 실제 앱(lib/query-client.ts 기본값)처럼 실패한 조회를 1회 재시도하게 켠다 — 재시도로 isFetching 이 다시 오르내려야 무한 반복 결함이 드러난다(시험용 짧은 간격)
     queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: 1, retryDelay: 20 } });
     setSentinelVisible(true);
     expect(await screen.findByText('활동 24')).toBeVisible();
