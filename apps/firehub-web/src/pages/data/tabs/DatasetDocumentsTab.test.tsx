@@ -11,6 +11,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { leaveTo } from '@/test/leaveTo';
 import { renderScreen } from '@/test/renderScreen';
 import type { DocumentFileResponse } from '@/types/document';
 
@@ -69,6 +70,13 @@ function searchCapture(hits: unknown[] = []) {
 }
 
 describe('문서 탭 — 목록·업로드·삭제', () => {
+  /** 이미 있는 문서를 골라 「업로드」를 누른다 — 서버가 거절하는 경우를 볼 때 쓴다 */
+  async function uploadDuplicate(user: ReturnType<typeof renderTab>['user']) {
+    const zone = await screen.findByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' });
+    await user.upload(zone.querySelector('input[type="file"]') as HTMLInputElement, new File(['%PDF-1.4 test'], 'duplicate.pdf', { type: 'application/pdf' }));
+    await user.click(screen.getByRole('button', { name: '업로드' }));
+  }
+
   it('완료/실패 상태 배지를 표시하고 작업 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async () => {
     const docs = [
       createDocument({ id: 1, originalName: 'done.pdf', status: 'COMPLETED' }),
@@ -101,13 +109,31 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
   it('업로드 실패 시 백엔드 사유(ErrorResponse.message)를 토스트로 표시한다 (#284)', async () => {
     const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.json({ message: '이미 업로드된 동일 문서입니다.', errors: null }, { status: 409 }));
     const { user } = renderTab([upload.handler], { documents: [] });
-    const zone = await screen.findByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' });
-    await user.upload(zone.querySelector('input[type="file"]') as HTMLInputElement, new File(['%PDF-1.4 test'], 'duplicate.pdf', { type: 'application/pdf' }));
-    await user.click(screen.getByRole('button', { name: '업로드' }));
+    await uploadDuplicate(user);
 
     // 일반 메시지 대신 백엔드 구체적 사유가 표시되어야 한다
     expect(await screen.findByText('이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
     expect(screen.queryByText('업로드에 실패했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('업로드하는 중에 탭을 떠나도 실패 사유를 토스트로 알린다 (WD-1886)', async () => {
+    const gate = createGate();
+    const upload = captureRequests('post', '/datasets/1/documents', async () => {
+      await gate.promise;
+      return HttpResponse.json({ message: '이미 업로드된 동일 문서입니다.' }, { status: 409 });
+    });
+    const { user } = renderDatasetDetail(DATASET_ID, {
+      path: '/data/datasets/1?tab=documents',
+      permissions: DATASET_WRITE_PERMISSIONS,
+      handlers: [upload.handler, ...datasetDetailHandlers(DATASET_ID, { detail: documentDataset }), ...tabHandlers()],
+    });
+    await uploadDuplicate(user);
+    await waitFor(() => expect(upload.calls).toHaveLength(1));
+
+    await user.click(screen.getByRole('tab', { name: '정보' }));
+    await waitFor(() => expect(screen.queryByTestId('document-list-section')).not.toBeInTheDocument());
+    gate.release();
+    expect(await screen.findByText('이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
   });
 
   it('문서를 삭제하면 DELETE 가 호출된다', async () => {
@@ -244,6 +270,16 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
   const LOAD_ERROR_LOCKED = '불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.';
   const loadFailure = () => HttpResponse.json({ message: '연결 조회 실패' }, { status: 500 });
 
+  /** 응답을 붙잡았다가 실패로 돌려주는 연결 조회 — 다시 읽는 중의 화면을 볼 때 쓴다 (WD-1886) */
+  function gatedFailure(message: string, status = 500) {
+    const gate = createGate();
+    const respond = async () => {
+      await gate.promise;
+      return HttpResponse.json({ message }, { status });
+    };
+    return { gate, respond };
+  }
+
   /** 연결 조회 응답을 시험 도중 바꿀 수 있게 문서 탭을 올린다 — 첫 응답은 500 이다 (WD-1886) */
   function renderBindingFailure(permissions: string[] = DATASET_WRITE_PERMISSIONS) {
     const source: { respond: () => Response | Promise<Response> } = { respond: loadFailure };
@@ -294,11 +330,8 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     const { user, source, binding } = renderBindingFailure();
     const banner = await screen.findByTestId('ontology-binding-error');
     // 둘째 응답을 붙잡아 다시 읽는 중의 화면을 본다
-    const gate = createGate();
-    source.respond = async () => {
-      await gate.promise;
-      return loadFailure();
-    };
+    const { gate, respond } = gatedFailure('연결 조회 실패');
+    source.respond = respond;
     await user.click(retryButton());
 
     const pending = await screen.findByRole('button', { name: '다시 시도 중…' });
@@ -317,6 +350,124 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     const banner = await screen.findByTestId('ontology-binding-error');
     expect(within(banner).getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
     expect(banner).not.toHaveTextContent(LOAD_ERROR_LOCKED);
+  });
+
+  it.each([403, 404])('다시 해도 같은 실패(%i)에는 「다시 시도」 없이 까닭만 보인다 (WD-1886)', async (status) => {
+    const { user, source } = renderBindingFailure();
+    await screen.findByTestId('ontology-binding-error');
+    // 다시 읽는 동안에는 마지막 오류(500)로 판정해 버튼이 남고, 새 실패가 오면 사라진다
+    const { gate, respond } = gatedFailure('연결을 볼 수 없습니다', status);
+    source.respond = respond;
+    await user.click(retryButton());
+    expect(await screen.findByRole('button', { name: '다시 시도 중…' })).toBeInTheDocument();
+    gate.release();
+
+    const banner = screen.getByTestId('ontology-binding-error');
+    await waitFor(() => expect(banner).toHaveTextContent('연결을 볼 수 없습니다'));
+    expect(within(banner).queryByRole('button')).not.toBeInTheDocument();
+    expect(banner).not.toHaveTextContent(LOAD_ERROR_LOCKED);
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+    // 누른 버튼이 사라져도 초점은 연결 영역에 남는다
+    expect(screen.getByTestId('ontology-binding-area')).toHaveFocus();
+  });
+
+  /** 상세 화면의 문서 탭을 올린다 — 탭을 떠났다가 다시 여는 시험용. 연결 조회 응답은 source.respond 로 바꾼다 (WD-1886) */
+  function renderBindingDetail(respond: () => Response | Promise<Response>) {
+    const source = { respond };
+    const binding = captureRequests('get', '/datasets/1/ontology', () => source.respond());
+    const view = renderDatasetDetail(DATASET_ID, {
+      path: '/data/datasets/1?tab=documents',
+      permissions: DATASET_WRITE_PERMISSIONS,
+      handlers: [binding.handler, ...datasetDetailHandlers(DATASET_ID, { detail: documentDataset }), ...tabHandlers()],
+    });
+    /** 받아 둔 연결을 다시 읽어 실패하게 한다 */
+    const failRefetch = () => {
+      source.respond = loadFailure;
+      act(() => void view.queryClient.invalidateQueries({ queryKey: ['datasets', DATASET_ID, 'ontology-binding'] }));
+    };
+    const leaveTab = async () => {
+      await view.user.click(screen.getByRole('tab', { name: '정보' }));
+      await waitFor(() => expect(screen.queryByTestId('ontology-binding-area')).not.toBeInTheDocument());
+    };
+    return { ...view, source, binding, failRefetch, leaveTab };
+  }
+
+  it.each([
+    ['값 없이 실패한', undefined],
+    ['「없음」을 받아 둔 뒤 실패한', null],
+  ])('%s 탭을 다시 열면 새 조회가 끝난 뒤에 안내를 보인다 (WD-1886)', async (_name, first) => {
+    const { user, source, binding, failRefetch, leaveTab } = renderBindingDetail(
+      first === undefined ? loadFailure : () => HttpResponse.json(createBinding(first)),
+    );
+    if (first === null) {
+      await screen.findByTestId('ontology-binding-card');
+      failRefetch();
+    }
+    expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('연결 조회 실패');
+
+    await leaveTab();
+    const { gate, respond } = gatedFailure('새 조회 실패');
+    source.respond = respond;
+    const before = binding.calls.length;
+    await user.click(screen.getByRole('tab', { name: '문서' }));
+
+    // 새로 읽는 중에는 안내도 카드도 보이지 않는다
+    await waitFor(() => expect(binding.calls).toHaveLength(before + 1));
+    expect(screen.getByTestId('ontology-binding-area')).toBeEmptyDOMElement();
+    gate.release();
+    expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('새 조회 실패');
+    expect(retryButton()).toBeInTheDocument();
+  });
+
+  it('실패한 탭을 오프라인에서 다시 열었다가 연결되면 누르지 않은 「다시 시도 중…」을 보이지 않는다 (WD-1886)', async () => {
+    const { user, source, binding, failRefetch, leaveTab } = renderBindingDetail(() => HttpResponse.json(createBinding(null)));
+    await screen.findByTestId('ontology-binding-card');
+    failRefetch();
+    await screen.findByTestId('ontology-binding-error');
+    await leaveTab();
+
+    act(() => onlineManager.setOnline(false));
+    await user.click(screen.getByRole('tab', { name: '문서' }));
+    expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('인터넷 연결이 없어');
+
+    const { gate, respond } = gatedFailure('새 조회 실패');
+    source.respond = respond;
+    const before = binding.calls.length;
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(binding.calls).toHaveLength(before + 1));
+    expect(screen.getByTestId('ontology-binding-area')).toBeEmptyDOMElement();
+    gate.release();
+    expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('새 조회 실패');
+  });
+
+  it('다른 데이터셋으로 옮기면 앞 데이터셋의 까닭을 보이지 않는다 (WD-1886)', async () => {
+    const OTHER_ID = 2;
+    const other: { respond: () => Response | Promise<Response> } = { respond: loadFailure };
+    const otherBinding = captureRequests('get', '/datasets/2/ontology', () => other.respond());
+    renderDatasetDetail(OTHER_ID, {
+      path: '/data/datasets/2?tab=documents',
+      permissions: DATASET_WRITE_PERMISSIONS,
+      handlers: [
+        otherBinding.handler,
+        http.get(API + '/datasets/1/ontology', () => HttpResponse.json({ message: '앞 데이터셋 실패' }, { status: 500 })),
+        http.get(API + '/datasets/2/documents', () => HttpResponse.json([])),
+        ...datasetDetailHandlers(OTHER_ID, { detail: { ...documentDataset, id: OTHER_ID } }),
+        ...datasetDetailHandlers(DATASET_ID, { detail: documentDataset }),
+        ...tabHandlers(),
+      ],
+    });
+    // 두 데이터셋을 한 번씩 열어 상세를 캐시에 둔다 — 그래야 옮길 때 로딩 화면 없이 탭이 이어진다
+    expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('연결 조회 실패');
+    leaveTo('/data/datasets/1?tab=documents');
+    await waitFor(() => expect(screen.getByTestId('ontology-binding-error')).toHaveTextContent('앞 데이터셋 실패'));
+
+    const { gate, respond } = gatedFailure('새 데이터셋 실패');
+    other.respond = respond;
+    leaveTo('/data/datasets/2?tab=documents');
+    await waitFor(() => expect(otherBinding.calls).toHaveLength(2));
+    expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
+    gate.release();
+    expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('새 데이터셋 실패');
   });
 
   const OFFLINE_REASON = '인터넷 연결이 없어 온톨로지 연결을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';

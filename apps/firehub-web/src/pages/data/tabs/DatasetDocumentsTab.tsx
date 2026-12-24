@@ -10,7 +10,7 @@ import { useDeleteDocument, useDocuments, useUploadDocument } from '../../../hoo
 import { useBinding, useOntologyById } from '../../../hooks/queries/useMapping';
 import { offlineMessage, useOnlineStatus } from '../../../hooks/useOnlineStatus';
 import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
-import { extractApiError } from '../../../lib/api-error';
+import { extractApiError, handleApiError, isRetryableLoadError } from '../../../lib/api-error';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import { DocumentList } from '../components/DocumentList';
 import { DocumentSearchPanel } from '../components/DocumentSearchPanel';
@@ -39,19 +39,22 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
   const { canImportData, canWriteDataset } = useDatasetPermissions();
   // 온톨로지 바인딩 — 미바인딩 데이터셋은 GraphRAG 적재(graphrag_ingest)가 거부되므로(#678),
   // TABLE 데이터셋의 매핑 탭(DatasetMappingTab)과 같은 패턴으로 이 탭에서도 먼저 연결을 유도한다.
-  const { data: binding, error: bindingError, isError, errorUpdateCount, isPaused, isFetching, refetch: refetchBinding } = useBinding(datasetId);
+  const { data: binding, error: bindingError, isError, isPaused, isFetching, fetchStatus, refetch: refetchBinding } = useBinding(datasetId);
   // 조회 실패는 「연결 없음」이 아니라 「모름」이다 — 카드를 보이면 이미 연결된 데이터셋을 다시 연결하게 만든다 (WD-1886)
   const bindingUnknown = binding === undefined;
   const ontologyId = binding?.ontologyId ?? null;
-  // 받아 둔 「없음」도 다시 읽기가 실패하면 믿을 수 없다(그 사이 연결됐을 수 있다). 받아 둔 「연결됨」은 그대로 보인다.
-  // 값이 있는 쿼리는 다시 읽는 동안에도 isError 가 남지만, 값이 없으면 pending 으로 돌아가 꺼지므로 실패 횟수로 안내를 남긴다 (WD-1886)
-  const bindingLoadFailed = ontologyId === null && (isError || (bindingUnknown && errorUpdateCount > 0));
+  // 받아 둔 「없음」도 다시 읽기가 실패하면 믿을 수 없다(그 사이 연결됐을 수 있다). 받아 둔 「연결됨」은 그대로 보인다 (WD-1886)
+  const bindingUnverified = bindingUnknown || (ontologyId === null && isError);
+  // 다시 읽는 동안에는 쿼리의 error 가 비므로, 이 화면에서 끝난 조회의 마지막 오류를 들고 안내와 까닭에 쓴다.
+  // 탭을 다시 열면 캐시에 지난 실패가 남아 있어도 새 조회가 끝난 뒤에(오프라인으로 멈춘 것도 끝난 것이 아니다) 담는다 — 누르지 않았는데 「다시 시도 중…」이 보이지 않게 (WD-1886)
+  const [lastBindingError, setLastBindingError] = useState<Error | null>(null);
+  if (bindingError && fetchStatus === 'idle' && bindingError !== lastBindingError) setLastBindingError(bindingError);
+  // 403·404 처럼 다시 해도 같은 실패에는 「다시 시도」를 두지 않고 까닭만 보인다 (WD-1886)
+  const canRetryBinding = isRetryableLoadError(lastBindingError);
   // 오프라인으로 멈춘 조회는 실패도 「다시 시도 중」도 아니다 — 연결되면 저절로 다시 읽으므로 버튼 대신 연결 대기 안내를 보인다 (WD-1886)
   const isOnline = useOnlineStatus();
   const bindingOffline = isPaused && !isOnline;
-  // 다시 읽는 동안에는 error 도 비므로 마지막 오류를 들고 까닭에 쓴다 (WD-1886)
-  const [lastBindingError, setLastBindingError] = useState<Error | null>(null);
-  if (bindingError && bindingError !== lastBindingError) setLastBindingError(bindingError);
+  const showBindingBanner = bindingUnverified && (bindingOffline || lastBindingError !== null);
   const { data: ontology } = useOntologyById(ontologyId);
   // 「다시 시도」가 성공해 배너째 버튼이 사라지면 초점을 연결 영역에 둔다 — body 로 떨어지지 않게 (WD-1886)
   const bindingAreaRef = useRef<HTMLDivElement>(null);
@@ -60,31 +63,31 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
   // uploadKey가 바뀌면 FileUploadZone을 리마운트하여 내부 selectedFile 상태를 초기화한다.
   const [uploadKey, setUploadKey] = useState(0);
 
-  const handleUpload = () => {
+  // 결과 알림은 mutate 콜백이 아니라 mutateAsync 로 띄운다 — 처리 중에 다른 데이터셋·탭으로 옮겨 이 탭이 내려가면
+  // mutate 에 넘긴 콜백은 불리지 않아 실패를 모르고 지나간다 (WD-1886)
+  const handleUpload = async () => {
     if (!pendingFile) return;
-    upload.mutate(pendingFile, {
-      onSuccess: () => {
-        toast.success('업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.');
-        setPendingFile(null);
-        setUploadKey((k) => k + 1);
-      },
-      onError: (err) => {
-        // 백엔드 ErrorResponse.message(중복 등 구체적 사유)를 우선 표시하고, 없으면 폴백 메시지 사용
-        toast.error(extractApiError(err, '업로드에 실패했습니다.'));
-        // 실패 후에도 파일 선택 상태를 초기화하여 재시도 UX 개선
-        setPendingFile(null);
-        setUploadKey((k) => k + 1);
-      },
-    });
+    try {
+      await upload.mutateAsync(pendingFile);
+      toast.success('업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.');
+    } catch (err) {
+      // 백엔드 ErrorResponse.message(중복 등 구체적 사유)를 우선 표시하고, 없으면 폴백 메시지 사용
+      handleApiError(err, '업로드에 실패했습니다.');
+    }
+    // 실패 후에도 파일 선택 상태를 초기화하여 재시도 UX 개선
+    setPendingFile(null);
+    setUploadKey((k) => k + 1);
   };
 
-  const handleDelete = (documentId: number) => {
+  const handleDelete = async (documentId: number) => {
     if (!window.confirm('이 문서를 삭제하시겠습니까? 관련 임베딩도 함께 삭제됩니다.')) return;
-    remove.mutate(documentId, {
-      onSuccess: () => toast.success('문서를 삭제했습니다.'),
+    try {
+      await remove.mutateAsync(documentId);
+      toast.success('문서를 삭제했습니다.');
+    } catch (err) {
       // 백엔드 ErrorResponse.message를 우선 표시하고, 없으면 폴백 메시지 사용
-      onError: (err) => toast.error(extractApiError(err, '삭제에 실패했습니다.')),
-    });
+      handleApiError(err, '삭제에 실패했습니다.');
+    }
   };
 
   return (
@@ -101,8 +104,8 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
         className="outline-none empty:hidden"
         data-testid="ontology-binding-area"
       >
-        {/* 조회에 실패했거나 오프라인으로 멈췄으면 까닭을, 처음 읽는 중이면 아무것도 보이지 않는다 (WD-1886) */}
-        {bindingLoadFailed || (bindingUnknown && bindingOffline) ? (
+        {/* 조회에 실패했거나 오프라인으로 멈췄으면 까닭을, 처음 읽는 중이거나 다시 열어 새로 확인하는 중이면 아무것도 보이지 않는다 (WD-1886) */}
+        {showBindingBanner ? (
           <InlineBanner
             variant="warning"
             icon={<AlertTriangle />}
@@ -110,17 +113,17 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
             data-testid="ontology-binding-error"
             {...bindingBannerFocus}
             actions={
-              bindingOffline ? undefined : (
+              bindingOffline || !canRetryBinding ? undefined : (
                 <PendingButton variant="outline" size="sm" pending={isFetching} onClick={() => void refetchBinding()}>
                   {isFetching ? '다시 시도 중…' : '다시 시도'}
                 </PendingButton>
               )
             }
           >
-            <p>{bindingOffline ? offlineMessage('온톨로지 연결을') : extractApiError(lastBindingError, '잠시 후 다시 시도해 주세요.')}</p>
-            {canWriteDataset && <p>불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.</p>}
+            <p>{bindingOffline ? offlineMessage('온톨로지 연결을') : extractApiError(lastBindingError, canRetryBinding ? '잠시 후 다시 시도해 주세요.' : '이 데이터셋의 온톨로지 연결을 볼 수 없습니다.')}</p>
+            {canWriteDataset && (bindingOffline || canRetryBinding) && <p>불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.</p>}
           </InlineBanner>
-        ) : bindingUnknown ? null : ontologyId == null ? (
+        ) : bindingUnverified ? null : ontologyId == null ? (
           <OntologyBindingCard datasetId={datasetId} />
         ) : (
           // 이미 연결된 데이터셋은 이 줄 뒤의 「변경」으로 다른 활성 온톨로지로 다시 연결할 수 있다(WD-1694).
@@ -144,7 +147,7 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
           promptText="PDF, Word, 텍스트 문서를 드래그하세요"
         />
         <div className="mt-3">
-          <Button type="button" disabled={!pendingFile || upload.isPending} onClick={handleUpload}>
+          <Button type="button" disabled={!pendingFile || upload.isPending} onClick={() => void handleUpload()}>
             {upload.isPending ? '업로드 중...' : '업로드'}
           </Button>
         </div>
@@ -168,7 +171,7 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
         ) : (
           <DocumentList
             documents={documents}
-            onDelete={canWriteDataset ? handleDelete : undefined}
+            onDelete={canWriteDataset ? (id) => void handleDelete(id) : undefined}
             deletingId={remove.isPending ? (remove.variables ?? null) : null}
           />
         )}

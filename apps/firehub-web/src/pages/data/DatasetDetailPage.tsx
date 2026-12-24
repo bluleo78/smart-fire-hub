@@ -943,7 +943,8 @@ export default function DatasetDetailPage() {
           <DatasetHistoryTab dataset={dataset} datasetId={datasetId} />
         </TabsContent>
         <TabsContent value="documents" className="mt-6">
-          <DatasetDocumentsTab dataset={dataset} datasetId={datasetId} />
+          {/* 데이터셋이 바뀌면 새로 마운트한다 — 옛 데이터셋의 연결 조회 실패 까닭이 새 데이터셋 위에 남지 않게(WD-1886) */}
+          <DatasetDocumentsTab key={datasetId} dataset={dataset} datasetId={datasetId} />
         </TabsContent>
         <TabsContent value="objects" className="mt-6">
           <DatasetObjectsTab datasetId={dataset.id} exportAllowed={dataset.exportAllowed === true} />
