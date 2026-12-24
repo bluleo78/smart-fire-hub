@@ -31,7 +31,7 @@ import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useTabReselect } from '@/hooks/useTabReselect';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { applyDuplicateNameError, extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, isUserSwitchedError, NameRetryExhaustedError } from '@/lib/api-error';
+import { applyDuplicateNameError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
 import { createWithNumberedName } from '@/lib/clone-name';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { parseRouteId } from '@/lib/route-id';
@@ -43,6 +43,7 @@ import { JobExecutionStatusLine, type JobExecutionView } from './components/JobE
 import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
+import { notifyJobAlreadyRunning, notifyJobFailure } from './job-action-toast';
 import { isAtJob, JOB_TABS, jobPath, jobTabUrl, moveStrandedTabFocus, NEW_JOB_TABS, tabInUrl, useOpenJobTab } from './job-tab-nav';
 import { navLocationKey } from './nav-location';
 import JobExecutionsTab from './tabs/JobExecutionsTab';
@@ -583,20 +584,6 @@ export default function ProactiveJobDetailPage() {
     }
   };
 
-  /**
-   * 이 작업에 한 요청의 실패를 알린다. 떠난 화면에서는 어느 작업인지 알 수 없어 이름을 붙이고, 서버 사유는 설명 줄로 보인다.
-   * 삭제·끄기·실행·복제가 함께 쓴다 (WD-1895)
-   */
-  const notifyFailure = (err: unknown, name: string, message: string) => {
-    if (isAtJob(jobId)) {
-      handleApiError(err, message);
-      return;
-    }
-    // 사용자가 바뀐 경우는 앞 사용자의 작업을 알리지 않는다 — handleApiError 와 같은 규칙 (WD-1895)
-    if (isUserSwitchedError(err)) return;
-    toast.error(`「${name}」 ${message}`, { description: extractApiError(err, '') || undefined });
-  };
-
   // 아래 넷(삭제·끄기·실행·복제)은 화면을 떠난 뒤에도 결과를 알려야 해 mutate 의 콜백(언마운트되면 불리지 않는다)이 아니라
   // mutateAsync 를 기다린다 (WD-1895)
   // 어느 화면에 있는지는 응답이 온 순간의 주소로 정한다 — 다시 마운트된 화면에서도 옛 처리기가 이동을 맡는다 (WD-1895)
@@ -606,7 +593,7 @@ export default function ProactiveJobDetailPage() {
     try {
       await deleteMutation.mutateAsync(jobId);
     } catch (err) {
-      notifyFailure(err, job.name, '작업 삭제에 실패했습니다.');
+      notifyJobFailure(err, job.name, '작업 삭제에 실패했습니다.', !isAtJob(jobId));
       return;
     }
     // 다른 화면에 있으면 끌고 가지 않는다 — 거기서 쓰던 값이 사라진다. 복제의 movedAway 를 쓰지 않는 것은
@@ -625,7 +612,7 @@ export default function ProactiveJobDetailPage() {
     try {
       await disableMutation.mutateAsync(jobId);
     } catch (err) {
-      notifyFailure(err, job.name, '작업을 끄지 못했습니다.');
+      notifyJobFailure(err, job.name, '작업을 끄지 못했습니다.', !isAtJob(jobId));
       return;
     }
     toast.success(isAtJob(jobId) ? '작업이 비활성화되었습니다.' : `「${job.name}」 작업이 비활성화되었습니다.`);
@@ -639,16 +626,12 @@ export default function ProactiveJobDetailPage() {
     try {
       execution = await executeMutation.mutateAsync(jobId);
     } catch (err) {
-      // 이미 실행 중(409)이면 목록 화면과 같은 안내에 「실행 이력」 탭 바로가기를 붙인다(WD-368)
-      // 실행이 도는 중이라 실패로 알리지 않고, 떠났으면 이름만 붙인다 (WD-1895)
+      // 이미 실행 중(409)은 목록 화면과 같은 안내로 알린다 (WD-368, WD-1904)
       if (isJobAlreadyRunning(err)) {
-        const running = extractApiError(err, '이미 실행 중인 작업입니다.');
-        toast.error(isAtJob(jobId) ? running : `「${job.name}」 ${running}`, {
-          action: { label: '실행 이력', onClick: openExecutions },
-        });
+        notifyJobAlreadyRunning(err, job.name, !isAtJob(jobId), openExecutions);
         return;
       }
-      notifyFailure(err, job.name, '실행에 실패했습니다.');
+      notifyJobFailure(err, job.name, '실행에 실패했습니다.', !isAtJob(jobId));
       return;
     }
     // 성공 응답의 실행 id 로 줄을 바로 옮긴다 — 재조회·폴링이 오기 전에도 새 실행이 보이고,
@@ -683,7 +666,7 @@ export default function ProactiveJobDetailPage() {
     try {
       created = await cloneMutation.mutateAsync(job);
     } catch (err) {
-      notifyFailure(err, job.name, '작업 복제에 실패했습니다.');
+      notifyJobFailure(err, job.name, '작업 복제에 실패했습니다.', !isAtJob(jobId));
       return;
     }
     toast.success(cloneSuccessMessage(created.name));

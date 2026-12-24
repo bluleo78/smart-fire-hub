@@ -249,7 +249,7 @@ export function useUpdateProactiveJob() {
   });
 }
 
-/** 작업 삭제 mutation 키 — useIsDeletingProactiveJob 이 진행 중인 삭제를 캐시에서 찾는 데 쓴다. 조회 키(KEYS)와 겹치지 않는다 (WD-1895) */
+/** 작업 삭제 mutation 키 — useDeletingProactiveJobIds 가 진행 중인 삭제를 캐시에서 찾는 데 쓴다. 조회 키(KEYS)와 겹치지 않는다 (WD-1895) */
 const DELETE_JOB_MUTATION_KEY = ['proactive', 'delete-job'] as const;
 
 export function useDeleteProactiveJob() {
@@ -265,17 +265,21 @@ export function useDeleteProactiveJob() {
 }
 
 /**
- * 그 작업의 삭제 요청이 진행 중인가 (WD-1895).
+ * 삭제 요청이 진행 중인 작업 id 들 — 목록은 행마다 이 목록에 있는지 본다 (WD-1904).
  * useMutation 의 isPending 은 그 화면이 언마운트되면 사라지므로, 목록에 갔다 와도 남는 mutation 캐시에서 읽는다.
- * jobId 는 필터가 아니라 렌더 중에 거른다 — useMutationState 는 필터가 바뀌어도 캐시에 다음 변화가 있을 때까지
+ * 작업 id 는 필터에 넣지 않고 쓰는 쪽이 렌더 중에 거른다 — useMutationState 는 필터가 바뀌어도 캐시에 다음 변화가 있을 때까지
  * 옛 결과를 돌려주므로, 필터에 넣으면 다른 작업으로 옮긴 직후의 화면이 앞 작업의 삭제 때문에 잠긴다.
  */
-export function useIsDeletingProactiveJob(jobId: number): boolean {
-  const pendingIds = useMutationState({
+export function useDeletingProactiveJobIds(): number[] {
+  return useMutationState({
     filters: { mutationKey: DELETE_JOB_MUTATION_KEY, status: 'pending' },
     select: (mutation) => mutation.state.variables as number,
   });
-  return pendingIds.includes(jobId);
+}
+
+/** 그 작업의 삭제 요청이 진행 중인가 — 상세 화면용 (WD-1895) */
+export function useIsDeletingProactiveJob(jobId: number): boolean {
+  return useDeletingProactiveJobIds().includes(jobId);
 }
 
 /**

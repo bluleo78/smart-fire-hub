@@ -27,6 +27,7 @@ import {
 import { datasetDetailKey, useDatasetPermissions, useUpdateDataset } from '../../../hooks/queries/useDatasets';
 import { useConflictReload } from '../../../hooks/useConflictReload';
 import { useEditModeFocus } from '../../../hooks/useEditModeFocus';
+import { useStillHere } from '../../../hooks/useStillHere';
 import { guardFormSubmit, useSubmitGuard } from '../../../hooks/useSubmitGuard';
 import { isEditConflict, isGoneError } from '../../../lib/api-error';
 import { formatDate, formatRelativeTime, getOriginTypeLabel, getStorageTypeLabel } from '../../../lib/formatters';
@@ -35,7 +36,6 @@ import { updateDatasetSchema } from '../../../lib/validations/dataset';
 import { MAX_DESCRIPTION_LENGTH } from '../../../lib/validations/description';
 import type { ErrorResponse } from '../../../types/auth';
 import type { CategoryResponse,DatasetDetailResponse } from '../../../types/dataset';
-import { useStillHere } from '../hooks/useStillHere';
 import { notifyFailureAfterLeaving } from '../notifyFailureAfterLeaving';
 
 interface DatasetInfoTabProps {

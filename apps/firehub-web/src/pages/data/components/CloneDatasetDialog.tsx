@@ -14,6 +14,7 @@ import { Label } from '../../../components/ui/label';
 import { Switch } from '../../../components/ui/switch';
 import { Textarea } from '../../../components/ui/textarea';
 import { useCloneDataset } from '../../../hooks/queries/useDatasets';
+import { useStillHere } from '../../../hooks/useStillHere';
 import { useGuardedSubmit } from '../../../hooks/useSubmitGuard';
 import { handleApiError } from '../../../lib/api-error';
 import { cloneName } from '../../../lib/clone-name';
@@ -27,7 +28,6 @@ import {
 } from '../../../lib/validations/dataset';
 import { MAX_DESCRIPTION_LENGTH } from '../../../lib/validations/description';
 import type { DatasetDetailResponse } from '../../../types/dataset';
-import { useStillHere } from '../hooks/useStillHere';
 import { notifyFailureAfterLeaving } from '../notifyFailureAfterLeaving';
 
 interface CloneDatasetDialogProps {

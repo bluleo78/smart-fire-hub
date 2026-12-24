@@ -3,7 +3,7 @@
  * 지금 화면의 미저장 편집을 확인 없이 버리지 않는지 상세·목록 라우트를 함께 올려 본다.
  * 늦게 온 「복제」·「삭제」 응답의 이동(WD-1848)도 같은 라우트에서 본다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -416,9 +416,7 @@ describe('복제 응답이 늦을 때 (WD-1848)', () => {
     const { view, release } = await pressCloneAndHold(LIST_PATH, SOURCE_NAME + ' 복제');
     await editOtherJob(view);
 
-    release();
-    // 목록은 언마운트돼 토스트가 없으므로 복제 요청(mutation)이 끝나기를 기다린다
-    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    await releaseAndFindToast(release);
 
     expect(view.location()).toBe('/ai-insights/jobs/2');
     expect(nameBox()).toHaveValue('고친 이름');
@@ -717,11 +715,12 @@ async function pressHeaderAndHold({ name, path, permissions }: HeaderAction, res
   return { view, release };
 }
 
+const REASON = '서버가 준 사유';
+/** 서버 사유가 든 500 응답 */
+const failure = () => HttpResponse.json({ status: 500, error: 'Internal Server Error', message: REASON }, { status: 500 });
+
 describe('끄기·실행·복제를 기다리며 화면을 떠났을 때 (WD-1895)', () => {
   afterEach(() => resetGuardRegistryForTest());
-
-  const REASON = '서버가 준 사유';
-  const failure = () => HttpResponse.json({ status: 500, error: 'Internal Server Error', message: REASON }, { status: 500 });
 
   it.each(HEADER_ACTIONS)('목록으로 떠난 뒤 「$name」가 실패하면 작업 이름과 사유를 알린다', async (action) => {
     const { view, release } = await pressHeaderAndHold(action, failure);
@@ -787,5 +786,109 @@ describe('지우는 중의 머리글 버튼 (WD-1895)', () => {
     release();
 
     await waitFor(() => expect(screen.getByRole('button', { name: '끄기' })).toBeEnabled());
+  });
+});
+
+/** 목록 행의 버튼 가운데 결과를 기다리는 둘 — 문구와 응답은 머리글의 같은 버튼과 같다 */
+const ROW_ACTIONS = HEADER_ACTIONS.filter(({ name }) => name !== '끄기');
+
+/** 목록의 작업 1 행 버튼을 누르고 응답은 release() 를 부를 때까지 붙잡아 둔다 */
+async function pressRowAndHold({ name, path }: HeaderAction, respond: () => Response) {
+  const { release, ...request } = holdRequest('post', path, respond);
+  const view = await openSource([request.handler, ...CLONABLE_HANDLERS], LIST_PATH);
+  await view.user.click(screen.getByRole('button', { name: `${SOURCE_NAME} ${name}` }));
+  await waitFor(() => expect(request.calls).toHaveLength(1));
+  return { view, release };
+}
+
+describe('목록에서 누른 복제·실행을 기다리며 떠났을 때 (WD-1904)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  it.each(ROW_ACTIONS)('다른 작업으로 떠난 뒤 「$name」이 실패하면 이름과 사유를 알리고 화면은 그대로다', async (action) => {
+    const { view, release } = await pressRowAndHold(action, failure);
+    await openOtherJob();
+
+    release();
+    const toast = await findToast(`「${SOURCE_NAME}」 ${action.failure}`);
+
+    expect(within(toast).getByText(REASON)).toBeInTheDocument();
+    expect(view.location()).toBe('/ai-insights/jobs/2');
+  });
+
+  it.each(ROW_ACTIONS)('다른 작업을 편집하던 중 「$name」이 성공하면 알림만 뜨고 쓰던 값이 남는다', async (action) => {
+    const { view, release } = await pressRowAndHold(action, action.succeed);
+    await editOtherJob(view);
+
+    release();
+    await findToast(action.awaySuccess);
+
+    expect(view.location()).toBe('/ai-insights/jobs/2');
+    expect(nameBox()).toHaveValue('고친 이름');
+  });
+
+  it.each(ROW_ACTIONS)('떠났다 목록으로 돌아온 뒤 「$name」이 실패해도 이름을 알린다', async (action) => {
+    const { release } = await pressRowAndHold(action, failure);
+    await openOtherJob();
+    await openList();
+
+    release();
+    await findToast(`「${SOURCE_NAME}」 ${action.failure}`);
+  });
+
+  it('떠났다 목록으로 돌아온 뒤 복제가 성공해도 복사본으로 옮기지 않는다', async () => {
+    const { view, release } = await pressRowAndHold(ROW_ACTIONS.find(({ name }) => name === '복제')!, () => HttpResponse.json(COPY_JOB));
+    await openOtherJob();
+    await openList();
+
+    await releaseAndFindToast(release);
+
+    expect(view.location()).toBe(LIST_PATH);
+  });
+
+  it('떠난 뒤 이미 실행 중(409)이면 이름과 함께 알리고 「실행 이력」으로 그 작업을 연다', async () => {
+    const { view, release } = await pressRowAndHold(EXECUTE_ACTION, EXECUTE_CASES[1][2]);
+    await openOtherJob();
+
+    release();
+    await pressToastButton(view, `「${SOURCE_NAME}」 ${RUNNING_MESSAGE}`, '실행 이력');
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1?tab=executions'));
+  });
+
+  it.each(ROW_ACTIONS)('목록에 머문 채 「$name」이 실패하면 지금 문구 그대로다', async (action) => {
+    const { release } = await pressRowAndHold(action, failure);
+
+    release();
+    const toast = await findToast(REASON);
+
+    expect(toast).not.toHaveTextContent(SOURCE_NAME);
+  });
+});
+
+describe('지우는 중인 작업의 목록 행 (WD-1904)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  /** 목록 행의 「복제」·「지금 실행」 버튼 */
+  const rowButtons = (jobName: string) =>
+    ['복제', '지금 실행'].map((action) => screen.getByRole('button', { name: `${jobName} ${action}` }));
+
+  it('상세에서 지우는 중이면 그 행의 두 버튼만 잠기고, 삭제가 실패하면 다시 눌린다', async () => {
+    const { view, release } = await confirmDeleteAndHold(500);
+    // 삭제 뒤에 목록을 새로 연다 — 나중에 마운트된 목록도 진행 중인 삭제를 읽어야 한다
+    await openList();
+
+    for (const button of rowButtons(SOURCE_NAME)) expect(button).toBeDisabled();
+    for (const button of rowButtons(OTHER_JOB.name)) expect(button).toBeEnabled();
+
+    // 잠긴 버튼은 pointer-events 가 꺼져 실제 클릭이 버튼을 감싼 칸에 닿는다 — 행 클릭으로 새어 지우는 작업을 열지 않는다
+    const buttonArea = rowButtons(SOURCE_NAME)[0].parentElement!;
+    fireEvent.click(buttonArea);
+    expect(view.location()).toBe(LIST_PATH);
+
+    release();
+
+    await waitFor(() => {
+      for (const button of rowButtons(SOURCE_NAME)) expect(button).toBeEnabled();
+    });
   });
 });
