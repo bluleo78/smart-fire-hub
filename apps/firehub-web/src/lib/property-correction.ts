@@ -8,7 +8,7 @@
 /** text 정정값 상한 — 서버 MAX_TEXT_LENGTH와 동일해야 한다. */
 const MAX_TEXT_LENGTH = 1000;
 
-/** 서버 property-normalizer.parseDate와 같은 관용 표기(2026-1-5 / 2026.1.5 / 2026년 1월 5일)를 받는다. */
+/** 서버 property-normalizer의 readDateShape와 같은 관용 표기(2026-1-5 / 2026.1.5 / 2026년 1월 5일)를 받는다. 서버와 달리 입력 전체가 날짜여야 한다. 달력 확인은 서버처럼 isRealDate가 한다. */
 const DATE_PATTERN = /^(\d{4})\s*[-.년]\s*(\d{1,2})\s*[-.월]\s*(\d{1,2})\s*일?$/;
 
 /** YYYY-MM-DD 구성요소가 달력상 실재하는지 확인한다(2026-02-31처럼 다음 달로 굴러가는 값 배제). */

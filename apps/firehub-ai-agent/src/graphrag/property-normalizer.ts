@@ -199,10 +199,15 @@ function parseKoreanNumber(raw: string, unit?: string): number | null {
 // 날짜 표기의 모양만 읽어 'YYYY-MM-DD' 로 바꾼다. 실패 시 null. 달력에 있는 날짜인지는 보지 않는다 —
 // 검수 정정이 「형식 오류」와 「없는 날짜」를 나눠 안내하도록 isRealDate 와 따로 둔다.
 export function readDateShape(raw: string): string | null {
-  // 앞뒤에 숫자가 더 있으면 읽지 않는다 — '2024-02-290' 을 잘라 있는 날짜 2024-02-29 로 읽지 않게 한다.
-  const m = raw.match(/(?<!\d)(\d{4})\s*[-.년]\s*(\d{1,2})\s*[-.월]\s*(\d{1,2})(?!\d)/);
+  // '24.3.5 ~ 2024.3.6' 처럼 범위면 앞 날짜만 본다 — 앞을 읽지 못했다고 끝 날짜를 저장하면 다른 날짜가 된다.
+  const [head] = raw.split(/[~∼〜～]/);
+  const text = /\d\s*[-./년월]/.test(head) ? head : raw;
+  // 자릿수가 넘쳐도 첫 날짜 모양으로 본다 — '2024-02-290, 2024-03-01' 에서 틀린 앞 날짜를 건너뛰지 않게 한다.
+  // 연도가 네 자리가 안 되는 '02-123-4567'·'1. 2024-03-05' 의 앞 숫자는 날짜가 아니라 지나간다.
+  const m = text.match(/(?<!\d)(\d{4,})\s*[-.년]\s*(\d{1,3})\s*[-.월]\s*(\d+)/);
   if (!m) return null;
   const [, y, mo, d] = m;
+  if (y.length !== 4 || mo.length > 2 || d.length > 2) return null;
   return `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
 }
 
