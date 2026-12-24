@@ -53,6 +53,16 @@ function tabHandlers(opts: { documents?: DocumentFileResponse[]; bound?: boolean
   ];
 }
 
+/** 응답을 붙잡았다가 실패로 돌려주는 조회 — 다시 읽는 중의 화면을 볼 때 쓴다 (WD-1886·WD-1897) */
+function gatedFailure(message: string, status = 500) {
+  const gate = createGate();
+  const respond = async () => {
+    await gate.promise;
+    return HttpResponse.json({ message }, { status });
+  };
+  return { gate, respond };
+}
+
 /** 문서 탭을 올린다 — 쓰기 진입점(업로드·삭제)은 데이터셋 쓰기 권한이 있을 때만 보인다(WD-139) */
 function renderTab(handlers: RequestHandler[] = [], opts: { permissions?: string[]; documents?: DocumentFileResponse[]; bound?: boolean } = {}) {
   return renderScreen(<DatasetDocumentsTab dataset={documentDataset} datasetId={DATASET_ID} />, {
@@ -182,6 +192,236 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
   });
 });
 
+describe('문서 탭 — 목록 조회 실패 (WD-1897)', () => {
+  const TITLE = '문서 목록을 불러오지 못했습니다';
+  const OFFLINE = '인터넷 연결이 없어 문서 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';
+  const DOCUMENTS_KEY = ['datasets', DATASET_ID, 'documents'];
+  /** 다른 곳의 변경처럼 목록을 다시 읽게 한다 */
+  const refetchList = (queryClient: ReturnType<typeof renderTab>['queryClient']) => act(() => void queryClient.invalidateQueries({ queryKey: DOCUMENTS_KEY }));
+  const listFailure = () => HttpResponse.json({ message: '목록 조회 실패' }, { status: 500 });
+  const listOk = (documents: DocumentFileResponse[]) => () => HttpResponse.json(documents);
+
+  /** 목록 조회 응답을 시험 도중 바꿀 수 있게 문서 탭을 올린다 — 기본 첫 응답은 500 이다 */
+  function renderList(respond: () => Response | Promise<Response> = listFailure) {
+    const source = { respond };
+    const list = captureRequests('get', '/datasets/1/documents', () => source.respond());
+    const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.json(createDocuments(1)[0], { status: 202 }));
+    return { ...renderTab([list.handler, upload.handler], { permissions: DATASET_WRITE_PERMISSIONS }), source, list };
+  }
+
+  /** 목록 영역 — 온톨로지 연결·검색과 섞이지 않게 단언은 이 안에서 한다 */
+  const section = () => within(screen.getByTestId('document-list-section'));
+  const findBanner = () => screen.findByTestId('documents-error');
+  const retryButton = () => section().getByRole('button', { name: '다시 시도' });
+
+  /** 업로드를 성공시켜 목록을 다시 읽게 하고, 그 다시 읽기가 500 으로 끝날 때까지 기다린다 */
+  async function uploadThenFailRefetch(view: ReturnType<typeof renderList>) {
+    view.source.respond = listFailure;
+    const zone = await screen.findByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' });
+    await view.user.upload(zone.querySelector('input[type="file"]') as HTMLInputElement, new File(['%PDF-1.4 test'], 'manual.pdf', { type: 'application/pdf' }));
+    await view.user.click(screen.getByRole('button', { name: '업로드' }));
+    // 화면이 그대로인 것을 볼 때 거짓 통과하지 않도록, 실패가 쿼리에 반영될 때까지 기다린다
+    await waitFor(() => expect(view.queryClient.getQueryState(DOCUMENTS_KEY)).toMatchObject({ status: 'error', fetchStatus: 'idle' }));
+  }
+
+  it('조회가 500 이면 빈 상태 대신 까닭과 「다시 시도」를 보이고, 업로드·검색은 그대로다', async () => {
+    renderList();
+    const banner = await findBanner();
+    expect(banner).toHaveTextContent(TITLE);
+    expect(banner).toHaveTextContent('목록 조회 실패');
+    expect(retryButton()).toBeInTheDocument();
+    expect(section().queryByTestId('documents-empty-state')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' })).toBeInTheDocument();
+    expect(await searchBox()).toBeInTheDocument();
+  });
+
+  it('「다시 시도」가 성공하면 실제 목록을 보이고 초점이 목록 영역에 있다', async () => {
+    const { user, source } = renderList();
+    await findBanner();
+    source.respond = listOk(createDocuments(1));
+    await user.click(retryButton());
+
+    expect(await section().findByRole('cell', { name: 'document_1.pdf' })).toBeInTheDocument();
+    expect(section().queryByTestId('documents-error')).not.toBeInTheDocument();
+    // 누른 버튼이 사라져도 초점은 이름 있는 목록 영역에 남는다
+    expect(screen.getByRole('region', { name: '문서 목록' })).toBe(screen.getByTestId('document-list-section'));
+    expect(screen.getByTestId('document-list-section')).toHaveFocus();
+  });
+
+  it('「다시 시도」가 0건이면 빈 상태를 보인다', async () => {
+    const { user, source } = renderList();
+    await findBanner();
+    source.respond = listOk([]);
+    await user.click(retryButton());
+
+    expect(await section().findByTestId('documents-empty-state')).toBeInTheDocument();
+    expect(section().queryByTestId('documents-error')).not.toBeInTheDocument();
+  });
+
+  it('다시 시도하는 동안 버튼을 잠그고, 또 실패하면 새 까닭이 남는다', async () => {
+    const { user, source, list } = renderList();
+    await findBanner();
+    const { gate, respond } = gatedFailure('또 실패');
+    source.respond = respond;
+    await user.click(retryButton());
+
+    const pending = await section().findByRole('button', { name: '다시 시도 중…' });
+    expect(pending).toHaveAttribute('aria-disabled', 'true');
+    expect(section().queryByText('불러오는 중...')).not.toBeInTheDocument();
+    await user.click(pending);
+    expect(list.calls).toHaveLength(2);
+    gate.release();
+    await waitFor(() => expect(section().getByTestId('documents-error')).toHaveTextContent('또 실패'));
+    expect(retryButton()).toBeInTheDocument();
+  });
+
+  it('403 이면 까닭만 보이고 「다시 시도」가 없다', async () => {
+    renderList(() => HttpResponse.json({ message: '권한이 없습니다' }, { status: 403 }));
+    expect(await findBanner()).toHaveTextContent('권한이 없습니다');
+    expect(section().queryByRole('button')).not.toBeInTheDocument();
+    expect(section().queryByTestId('documents-empty-state')).not.toBeInTheDocument();
+  });
+
+  it('처음부터 오프라인이면 연결 대기 안내를 보이고, 연결되면 저절로 목록을 보인다', async () => {
+    onlineManager.setOnline(false);
+    renderList(listOk(createDocuments(1)));
+    expect(await findBanner()).toHaveTextContent(OFFLINE);
+    expect(section().queryByRole('button')).not.toBeInTheDocument();
+    expect(section().queryByTestId('documents-empty-state')).not.toBeInTheDocument();
+
+    act(() => onlineManager.setOnline(true));
+    expect(await section().findByRole('cell', { name: 'document_1.pdf' })).toBeInTheDocument();
+    expect(section().queryByTestId('documents-error')).not.toBeInTheDocument();
+  });
+
+  it('실패한 뒤 오프라인에서 「다시 시도」를 누르면 연결 대기 안내를 보인다', async () => {
+    const { user, source } = renderList();
+    await findBanner();
+    source.respond = listOk(createDocuments(1));
+    act(() => onlineManager.setOnline(false));
+    await user.click(retryButton());
+
+    await waitFor(() => expect(section().getByTestId('documents-error')).toHaveTextContent(OFFLINE));
+    expect(section().queryByRole('button')).not.toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await section().findByRole('cell', { name: 'document_1.pdf' })).toBeInTheDocument();
+  });
+
+  it('받아 둔 목록은 다시 읽기가 실패해도 그대로 보인다', async () => {
+    const view = renderList(listOk(createDocuments(1)));
+    await section().findByRole('cell', { name: 'document_1.pdf' });
+    await uploadThenFailRefetch(view);
+
+    expect(section().getByRole('cell', { name: 'document_1.pdf' })).toBeInTheDocument();
+    expect(section().queryByTestId('documents-error')).not.toBeInTheDocument();
+  });
+
+  it('0건을 받아 둔 뒤 다시 읽기가 실패하면 빈 상태 대신 안내를 보인다', async () => {
+    const view = renderList(listOk([]));
+    await screen.findByTestId('documents-empty-state');
+    await uploadThenFailRefetch(view);
+
+    expect(section().getByTestId('documents-error')).toHaveTextContent('목록 조회 실패');
+    expect(section().queryByTestId('documents-empty-state')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['값 없이 실패한', false],
+    ['0건을 받아 둔 뒤 실패한', true],
+  ])('%s 탭을 다시 열면 누르지 않은 「다시 시도 중…」 대신 불러오는 중을 보인다', async (_name, cached) => {
+    const source: { respond: () => Response | Promise<Response> } = { respond: cached ? listOk([]) : listFailure };
+    const list = captureRequests('get', '/datasets/1/documents', () => source.respond());
+    const { user, queryClient } = renderDatasetDetail(DATASET_ID, {
+      path: '/data/datasets/1?tab=documents',
+      permissions: DATASET_WRITE_PERMISSIONS,
+      handlers: [list.handler, ...datasetDetailHandlers(DATASET_ID, { detail: documentDataset }), ...tabHandlers()],
+    });
+    if (cached) {
+      await screen.findByTestId('documents-empty-state');
+      source.respond = listFailure;
+      refetchList(queryClient);
+    }
+    await findBanner();
+
+    await user.click(screen.getByRole('tab', { name: '정보' }));
+    await waitFor(() => expect(screen.queryByTestId('document-list-section')).not.toBeInTheDocument());
+    const { gate, respond } = gatedFailure('새 조회 실패');
+    source.respond = respond;
+    const before = list.calls.length;
+    await user.click(screen.getByRole('tab', { name: '문서' }));
+
+    await waitFor(() => expect(list.calls).toHaveLength(before + 1));
+    expect(section().getByText('불러오는 중...')).toBeInTheDocument();
+    expect(section().queryByTestId('documents-error')).not.toBeInTheDocument();
+    expect(section().queryByTestId('documents-empty-state')).not.toBeInTheDocument();
+    gate.release();
+    expect(await findBanner()).toHaveTextContent('새 조회 실패');
+    expect(retryButton()).toBeInTheDocument();
+  });
+  it('0건을 받아 둔 뒤 다시 읽기가 오프라인으로 멈추면 빈 상태 대신 연결 대기 안내를 보인다 (WD-1897)', async () => {
+    const { source, queryClient } = renderList(listOk([]));
+    await screen.findByTestId('documents-empty-state');
+    source.respond = listOk(createDocuments(1));
+    act(() => onlineManager.setOnline(false));
+    refetchList(queryClient);
+
+    expect(await findBanner()).toHaveTextContent(OFFLINE);
+    expect(section().queryByTestId('documents-empty-state')).not.toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await section().findByRole('cell', { name: 'document_1.pdf' })).toBeInTheDocument();
+    expect(section().queryByTestId('documents-error')).not.toBeInTheDocument();
+  });
+
+  it('받아 둔 목록은 다시 읽기가 오프라인으로 멈춰도 배너 없이 보인다 (WD-1897)', async () => {
+    const { queryClient } = renderList(listOk(createDocuments(1)));
+    await section().findByRole('cell', { name: 'document_1.pdf' });
+    act(() => onlineManager.setOnline(false));
+    refetchList(queryClient);
+
+    // 거짓 통과를 막으려고 쿼리가 실제로 멈춘 뒤에 본다
+    await waitFor(() => expect(queryClient.getQueryState(DOCUMENTS_KEY)?.fetchStatus).toBe('paused'));
+    expect(section().getByRole('cell', { name: 'document_1.pdf' })).toBeInTheDocument();
+    expect(section().queryByTestId('documents-error')).not.toBeInTheDocument();
+  });
+
+  it('「다시 시도」 버튼은 배너 제목을 설명으로 가져 서로 구분된다 (WD-1897)', async () => {
+    const binding = http.get(API + '/datasets/1/ontology', () => HttpResponse.json({ message: '연결 조회 실패' }, { status: 500 }));
+    renderTab([binding, http.get(API + '/datasets/1/documents', listFailure)]);
+    await findBanner();
+    const bindingBanner = await screen.findByTestId('ontology-binding-error');
+
+    expect(retryButton()).toHaveAccessibleDescription(TITLE);
+    expect(within(bindingBanner).getByRole('button', { name: '다시 시도' })).toHaveAccessibleDescription('온톨로지 연결을 불러오지 못했습니다');
+  });
+
+  it('연결과 목록이 모두 실패했을 때 목록의 「다시 시도」는 목록만 다시 읽는다 (WD-1897)', async () => {
+    const binding = captureRequests('get', '/datasets/1/ontology', () => HttpResponse.json({ message: '연결 조회 실패' }, { status: 500 }));
+    const source: { respond: () => Response } = { respond: listFailure };
+    const list = captureRequests('get', '/datasets/1/documents', () => source.respond());
+    const { user } = renderTab([binding.handler, list.handler]);
+    await findBanner();
+    await screen.findByTestId('ontology-binding-error');
+    const bindingCalls = binding.calls.length;
+
+    source.respond = listOk(createDocuments(1));
+    await user.click(retryButton());
+
+    expect(await section().findByRole('cell', { name: 'document_1.pdf' })).toBeInTheDocument();
+    expect(section().queryByTestId('documents-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ontology-binding-error')).toHaveTextContent('연결 조회 실패');
+    expect(binding.calls).toHaveLength(bindingCalls);
+    expect(screen.getByTestId('document-list-section')).toHaveFocus();
+  });
+
+  it.each([
+    [500, '잠시 후 다시 시도해 주세요.'],
+    [403, '이 데이터셋의 문서 목록을 볼 수 없습니다.'],
+  ])('서버 메시지 없는 %i 실패는 폴백 문구를 보인다 (WD-1897)', async (status, fallback) => {
+    renderList(() => new HttpResponse(null, { status }));
+    expect(await findBanner()).toHaveTextContent(fallback);
+  });
+});
+
 describe('문서 탭 — 문서 검색', () => {
   it('의미검색 결과를 표시한다 — 데이터셋 한정 payload·파일명·청크·순위 표기', async () => {
     const hits = [
@@ -269,16 +509,6 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
   const LOAD_ERROR_TITLE = '온톨로지 연결을 불러오지 못했습니다';
   const LOAD_ERROR_LOCKED = '불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.';
   const loadFailure = () => HttpResponse.json({ message: '연결 조회 실패' }, { status: 500 });
-
-  /** 응답을 붙잡았다가 실패로 돌려주는 연결 조회 — 다시 읽는 중의 화면을 볼 때 쓴다 (WD-1886) */
-  function gatedFailure(message: string, status = 500) {
-    const gate = createGate();
-    const respond = async () => {
-      await gate.promise;
-      return HttpResponse.json({ message }, { status });
-    };
-    return { gate, respond };
-  }
 
   /** 연결 조회 응답을 시험 도중 바꿀 수 있게 문서 탭을 올린다 — 첫 응답은 500 이다 (WD-1886) */
   function renderBindingFailure(permissions: string[] = DATASET_WRITE_PERMISSIONS) {

@@ -1,22 +1,22 @@
-import { AlertTriangle, FileText } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { FileText } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import { PendingButton } from '../../../components/PendingButton';
 import { Button } from '../../../components/ui/button';
-import { InlineBanner } from '../../../components/ui/inline-banner';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { useDeleteDocument, useDocuments, useUploadDocument } from '../../../hooks/queries/useDocuments';
 import { useBinding, useOntologyById } from '../../../hooks/queries/useMapping';
-import { offlineMessage, useOnlineStatus } from '../../../hooks/useOnlineStatus';
+import { offlineListMessage, offlineMessage } from '../../../hooks/useOnlineStatus';
 import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
-import { extractApiError, handleApiError, isRetryableLoadError } from '../../../lib/api-error';
+import { handleApiError } from '../../../lib/api-error';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import { DocumentList } from '../components/DocumentList';
 import { DocumentSearchPanel } from '../components/DocumentSearchPanel';
 import { FileUploadZone } from '../components/FileUploadZone';
 import { OntologyBindingCard } from '../components/OntologyBindingCard';
 import { OntologyChangeControl } from '../components/OntologyChangeControl';
+import { LoadProblemBanner } from './LoadProblemBanner';
+import { useLoadProblem } from './useLoadProblem';
 
 interface DatasetDocumentsTabProps {
   dataset: DatasetDetailResponse;
@@ -32,29 +32,29 @@ const ACCEPT = '.pdf,.docx,.doc,.txt,.md';
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDocumentsTabProps) {
-  const { data: documents, isLoading } = useDocuments(datasetId);
+  const documentsQuery = useDocuments(datasetId);
+  const { data: documents } = documentsQuery;
+  // 조회 실패는 「문서 없음」이 아니라 「모름」이다. 받아 둔 0건도 다시 읽기가 실패하거나 멈추면 확인하지 못한 것이라 믿을 수 없다(그 사이 올라갔을 수 있다).
+  // 받아 둔 문서가 있으면 그대로 보인다 (WD-1897)
+  const documentsUnverified = documents === undefined || (documents.length === 0 && (documentsQuery.isError || documentsQuery.isPaused));
+  const documentsProblem = useLoadProblem(documentsQuery, documentsUnverified);
+  // 「다시 시도」가 성공해 배너째 버튼이 사라지면 초점을 목록 영역에 둔다 (WD-1897)
+  const listSectionRef = useRef<HTMLElement>(null);
+  const listHeadingId = useId();
+  const documentsBannerFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: listSectionRef });
   const upload = useUploadDocument(datasetId);
   const remove = useDeleteDocument(datasetId);
   // 업로드(POST 문서)는 data:import, 삭제(DELETE 문서)는 dataset:write 로 서버 권한이 다르다 — 각각 따로 연다 (WD-139).
   const { canImportData, canWriteDataset } = useDatasetPermissions();
   // 온톨로지 바인딩 — 미바인딩 데이터셋은 GraphRAG 적재(graphrag_ingest)가 거부되므로(#678),
   // TABLE 데이터셋의 매핑 탭(DatasetMappingTab)과 같은 패턴으로 이 탭에서도 먼저 연결을 유도한다.
-  const { data: binding, error: bindingError, isError, isPaused, isFetching, fetchStatus, refetch: refetchBinding } = useBinding(datasetId);
+  const bindingQuery = useBinding(datasetId);
+  const { data: binding, isError } = bindingQuery;
   // 조회 실패는 「연결 없음」이 아니라 「모름」이다 — 카드를 보이면 이미 연결된 데이터셋을 다시 연결하게 만든다 (WD-1886)
-  const bindingUnknown = binding === undefined;
   const ontologyId = binding?.ontologyId ?? null;
   // 받아 둔 「없음」도 다시 읽기가 실패하면 믿을 수 없다(그 사이 연결됐을 수 있다). 받아 둔 「연결됨」은 그대로 보인다 (WD-1886)
-  const bindingUnverified = bindingUnknown || (ontologyId === null && isError);
-  // 다시 읽는 동안에는 쿼리의 error 가 비므로, 이 화면에서 끝난 조회의 마지막 오류를 들고 안내와 까닭에 쓴다.
-  // 탭을 다시 열면 캐시에 지난 실패가 남아 있어도 새 조회가 끝난 뒤에(오프라인으로 멈춘 것도 끝난 것이 아니다) 담는다 — 누르지 않았는데 「다시 시도 중…」이 보이지 않게 (WD-1886)
-  const [lastBindingError, setLastBindingError] = useState<Error | null>(null);
-  if (bindingError && fetchStatus === 'idle' && bindingError !== lastBindingError) setLastBindingError(bindingError);
-  // 403·404 처럼 다시 해도 같은 실패에는 「다시 시도」를 두지 않고 까닭만 보인다 (WD-1886)
-  const canRetryBinding = isRetryableLoadError(lastBindingError);
-  // 오프라인으로 멈춘 조회는 실패도 「다시 시도 중」도 아니다 — 연결되면 저절로 다시 읽으므로 버튼 대신 연결 대기 안내를 보인다 (WD-1886)
-  const isOnline = useOnlineStatus();
-  const bindingOffline = isPaused && !isOnline;
-  const showBindingBanner = bindingUnverified && (bindingOffline || lastBindingError !== null);
+  const bindingUnverified = binding === undefined || (ontologyId === null && isError);
+  const bindingProblem = useLoadProblem(bindingQuery, bindingUnverified);
   const { data: ontology } = useOntologyById(ontologyId);
   // 「다시 시도」가 성공해 배너째 버튼이 사라지면 초점을 연결 영역에 둔다 — body 로 떨어지지 않게 (WD-1886)
   const bindingAreaRef = useRef<HTMLDivElement>(null);
@@ -105,24 +105,17 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
         data-testid="ontology-binding-area"
       >
         {/* 조회에 실패했거나 오프라인으로 멈췄으면 까닭을, 처음 읽는 중이거나 다시 열어 새로 확인하는 중이면 아무것도 보이지 않는다 (WD-1886) */}
-        {showBindingBanner ? (
-          <InlineBanner
-            variant="warning"
-            icon={<AlertTriangle />}
+        {bindingProblem ? (
+          <LoadProblemBanner
+            problem={bindingProblem}
             title="온톨로지 연결을 불러오지 못했습니다"
+            offlineText={offlineMessage('온톨로지 연결을')}
+            deniedText="이 데이터셋의 온톨로지 연결을 볼 수 없습니다."
+            focusProps={bindingBannerFocus}
             data-testid="ontology-binding-error"
-            {...bindingBannerFocus}
-            actions={
-              bindingOffline || !canRetryBinding ? undefined : (
-                <PendingButton variant="outline" size="sm" pending={isFetching} onClick={() => void refetchBinding()}>
-                  {isFetching ? '다시 시도 중…' : '다시 시도'}
-                </PendingButton>
-              )
-            }
           >
-            <p>{bindingOffline ? offlineMessage('온톨로지 연결을') : extractApiError(lastBindingError, canRetryBinding ? '잠시 후 다시 시도해 주세요.' : '이 데이터셋의 온톨로지 연결을 볼 수 없습니다.')}</p>
-            {canWriteDataset && (bindingOffline || canRetryBinding) && <p>불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.</p>}
-          </InlineBanner>
+            {canWriteDataset && (bindingProblem.offline || bindingProblem.canRetry) && <p>불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.</p>}
+          </LoadProblemBanner>
         ) : bindingUnverified ? null : ontologyId == null ? (
           <OntologyBindingCard datasetId={datasetId} />
         ) : (
@@ -154,11 +147,22 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
       </section>
       )}
 
-      <section data-testid="document-list-section">
-        <h2 className="text-lg font-semibold mb-3">문서 목록</h2>
-        {isLoading ? (
+      {/* 배너가 사라질 때 초점을 받는 자리 — 낭독기가 어디인지 읽도록 제목을 이름으로 붙인다 (WD-1897) */}
+      <section ref={listSectionRef} tabIndex={-1} aria-labelledby={listHeadingId} className="outline-none" data-testid="document-list-section">
+        <h2 id={listHeadingId} className="text-lg font-semibold mb-3">문서 목록</h2>
+        {documentsProblem ? (
+          <LoadProblemBanner
+            problem={documentsProblem}
+            title="문서 목록을 불러오지 못했습니다"
+            offlineText={offlineListMessage('문서')}
+            deniedText="이 데이터셋의 문서 목록을 볼 수 없습니다."
+            focusProps={documentsBannerFocus}
+            data-testid="documents-error"
+          />
+        ) : documentsUnverified ? (
+          // 처음 읽는 중이거나, 받아 둔 값을 믿을 수 없어 새로 확인하는 중 — 빈 상태를 먼저 보이지 않는다
           <p className="text-sm text-muted-foreground">불러오는 중...</p>
-        ) : !documents || documents.length === 0 ? (
+        ) : documents.length === 0 ? (
           /* 빈 상태: 아이콘 + 제목 + 안내 문구 — 다른 탭의 Empty State 패턴과 시각적 일관성 유지 */
           <div className="flex flex-col items-center py-8 text-center" data-testid="documents-empty-state">
             <FileText className="h-10 w-10 text-muted-foreground mb-3" />
