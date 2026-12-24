@@ -262,6 +262,16 @@ export function isRealDate(normalized: string): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
+/**
+ * 날짜 모양으로 읽히지만 달력에 없는 글자 값인가(WD-1864) — 검증(WD-1860) 전에 저장된 「2024-13-45」 같은 옛 값.
+ * 날짜 속성인지는 부르는 쪽이 본다. 날짜 모양이 아닌 글자와 글자가 아닌 값은 아니다.
+ */
+export function isImpossibleDate(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const date = readDateShape(value);
+  return date !== null && !isRealDate(date);
+}
+
 // 날짜 표기를 'YYYY-MM-DD' 로 정규화한다. 읽지 못하거나 달력에 없는 날짜면 null —
 // 없는 날짜를 저장하지 않고 원문을 검수 큐로 보내기 위해서다(WD-1860).
 function parseDate(raw: string): string | null {

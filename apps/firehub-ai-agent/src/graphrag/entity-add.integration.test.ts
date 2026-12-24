@@ -37,7 +37,7 @@ describe('addEntity (실 Neo4j)', () => {
   const typeId = entityTypeId(CORE_ONTOLOGY, 'Cause');
 
   it('as-extracted 타입/이름으로 노드를 MERGE한다', async () => {
-    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_노후배선', sourceChunkIds: [9], relations: [] });
+    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_노후배선', sourceChunkIds: [9], datasetId: 1, relations: [] });
     expect(await nodeExists(entityKey(typeId, 'ZZTEST_노후배선'))).toBe(true);
   });
 
@@ -51,7 +51,7 @@ describe('addEntity (실 Neo4j)', () => {
     } finally { await s.close(); }
   }
   const add = async (name: string, properties?: Record<string, number | string>) => {
-    const { mergedIntoName } = await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name, properties, sourceChunkIds: [1], relations: [] });
+    const { mergedIntoName } = await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name, properties, sourceChunkIds: [1], datasetId: 1, relations: [] });
     return { mergedIntoName };
   };
 
@@ -86,11 +86,11 @@ describe('addEntity (실 Neo4j)', () => {
 
   it('끝점이 존재하는 관계만 MERGE하고, 부재 끝점 관계는 스킵한다', async () => {
     // 상대 끝점(과부하)을 먼저 만들어 둔다.
-    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [1], relations: [] });
+    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [1], datasetId: 1, relations: [] });
     const otherKey = entityKey(typeId, 'ZZTEST_과부하');
     const missingKey = entityKey(typeId, 'ZZTEST_존재하지않음');
     const result = await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
-      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9],
+      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9], datasetId: 1,
       relations: [
         { relType: 'CAUSED_BY', direction: 'out', otherKey },      // 끝점 존재 → 생성
         { relType: 'CAUSED_BY', direction: 'out', otherKey: missingKey }, // 끝점 부재 → 스킵(정의는 있으니 건너뜀 카운트 아님)
@@ -104,18 +104,18 @@ describe('addEntity (실 Neo4j)', () => {
 
   // WD-1672 — 정의된 관계는 간선에 relationId 를 INTEGER 로 박는다(완료 기준 8의 승인 경로).
   it('정의된 관계는 간선에 relationId 를 INTEGER 로 쓴다(out/in 모두)', async () => {
-    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [1], relations: [] });
+    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [1], datasetId: 1, relations: [] });
     const causeKey = entityKey(typeId, 'ZZTEST_과부하');
     // out: 사건 -CAUSED_BY-> 원인(id 2)
     await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
-      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9],
+      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9], datasetId: 1,
       relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: causeKey }],
     });
     const incidentKey = entityKey(incidentTypeId, 'ZZTEST_사건');
     expect(await edgeRelationId(incidentKey, causeKey)).toEqual({ id: 2, t: expect.stringMatching(/^INTEGER/) });
     // in: 원인 쪽에서 승인 — 같은 간선을 목적어 입장에서 연결해도 같은 정의(id 2)
     await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
-      entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [9],
+      entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [9], datasetId: 1,
       relations: [{ relType: 'CAUSED_BY', direction: 'in', otherKey: incidentKey }],
     });
     expect(await edgeCount(incidentKey, causeKey)).toBe(1);
@@ -124,14 +124,14 @@ describe('addEntity (실 Neo4j)', () => {
 
   // 완료 기준 7 — 보류 시점엔 있던 관계 정의가 승인 시점엔 지워졌다: 엔티티는 적재, 그 관계 간선만 없고 건수로 알린다.
   it('관계 정의가 지워진 온톨로지로 승인하면 엔티티는 적재하고 그 관계만 건너뛴다', async () => {
-    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [1], relations: [] });
+    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [1], datasetId: 1, relations: [] });
     const causeKey = entityKey(typeId, 'ZZTEST_과부하');
     const withoutRelation: Ontology = {
       ...CORE_ONTOLOGY, relations: CORE_ONTOLOGY.relations.filter((r) => r.relation !== 'CAUSED_BY'),
     };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const result = await addEntity(withoutRelation, 9 as VerifiedOntologyId, {
-      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9],
+      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9], datasetId: 1,
       relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: causeKey }],
     });
     const incidentKey = entityKey(incidentTypeId, 'ZZTEST_사건');
@@ -155,7 +155,7 @@ describe('addEntity (실 Neo4j)', () => {
     const legacyKey = 'Cause:zztest_옛형식';               // 접두가 정수가 아닌 옛 형식
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const result = await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
-      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9],
+      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9], datasetId: 1,
       relations: [
         { relType: 'CAUSED_BY', direction: 'out', otherKey: orphanKey },
         { relType: 'CAUSED_BY', direction: 'out', otherKey: legacyKey },
@@ -172,7 +172,7 @@ describe('addEntity (실 Neo4j)', () => {
   });
 
   it('ontologyId를 노드에 INTEGER로 스탬프한다(#678)', async () => {
-    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_ontologyId스탬프', sourceChunkIds: [1], relations: [] });
+    await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_ontologyId스탬프', sourceChunkIds: [1], datasetId: 1, relations: [] });
     const s = getSession();
     try {
       const r = await s.run('MATCH (n:Entity {key:$key}) RETURN n.ontologyId AS id, valueType(n.ontologyId) AS t',
@@ -187,16 +187,16 @@ describe('addEntity (실 Neo4j)', () => {
   // 못해 조용히 사라지는 엣지가 된다).
   it('상대 끝점이 다른 온톨로지면 관계를 MERGE하지 않는다', async () => {
     // 남의 온톨로지(900023) 소속 상대 끝점을 실 적재 경로로 심는다.
-    await addEntity(CORE_ONTOLOGY, 900023 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_남의과부하', sourceChunkIds: [1], relations: [] });
+    await addEntity(CORE_ONTOLOGY, 900023 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_남의과부하', sourceChunkIds: [1], datasetId: 1, relations: [] });
     const foreignKey = entityKey(typeId, 'ZZTEST_남의과부하');
     await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
-      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9],
+      entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9], datasetId: 1,
       relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: foreignKey }],
     });
     expect(await edgeCount(entityKey(incidentTypeId, 'ZZTEST_사건'), foreignKey)).toBe(0);
     // 같은 스코프로 부르면 생성된다 — 술어가 스코프를 가르는 것이지 무조건 막는 게 아니다.
     await addEntity(CORE_ONTOLOGY, 900023 as VerifiedOntologyId, {
-      entityType: 'Incident', name: 'ZZTEST_남의사건', sourceChunkIds: [9],
+      entityType: 'Incident', name: 'ZZTEST_남의사건', sourceChunkIds: [9], datasetId: 1,
       relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: foreignKey }],
     });
     expect(await edgeCount(entityKey(incidentTypeId, 'ZZTEST_남의사건'), foreignKey)).toBe(1);
@@ -261,7 +261,7 @@ describe('addEntity (실 Neo4j)', () => {
       await keeper();
 
       const result = await addEntity(CORE_ONTOLOGY, OID, {
-        entityType: 'Cause', name: OLD, properties: { 설명: '승인한 값' }, sourceChunkIds: [7], relations: [],
+        entityType: 'Cause', name: OLD, properties: { 설명: '승인한 값' }, sourceChunkIds: [7], datasetId: 1, relations: [],
       });
 
       expect(result).toEqual({ mergedIntoName: KEPT, skippedRelations: 0 });
@@ -270,6 +270,8 @@ describe('addEntity (실 Neo4j)', () => {
       expect(props.name).toBe(KEPT);
       expect(props.설명).toBe('승인한 값');
       expect(props.sourceChunkIds).toHaveLength(1);
+      // 값의 출처도 존치 노드에 남는다(WD-1864).
+      expect(props.propertySources).toEqual(['c:1:7:설명']);
       expect(props.aliases).toEqual([OLD]);
     });
 
@@ -278,7 +280,7 @@ describe('addEntity (실 Neo4j)', () => {
       const incidentKey = entityKey(incidentTypeId, 'ZZTEST_사건');
 
       const result = await addEntity(CORE_ONTOLOGY, OID, {
-        entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9],
+        entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9], datasetId: 1,
         relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: oldKey }],
       });
 
@@ -293,7 +295,7 @@ describe('addEntity (실 Neo4j)', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       const became = await addEntity(CORE_ONTOLOGY, OID, {
-        entityType: 'Cause', name: OLD, sourceChunkIds: [1],
+        entityType: 'Cause', name: OLD, sourceChunkIds: [1], datasetId: 1,
         relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: keptKey }],
       });
       expect(became.skippedRelations).toBe(0);
@@ -301,7 +303,7 @@ describe('addEntity (실 Neo4j)', () => {
       expect(await edgeCount(keptKey, keptKey)).toBe(0);
 
       const original = await addEntity(CORE_ONTOLOGY, OID, {
-        entityType: 'Cause', name: OLD, sourceChunkIds: [1],
+        entityType: 'Cause', name: OLD, sourceChunkIds: [1], datasetId: 1,
         relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: oldKey }],
       });
       expect(original.skippedRelations).toBe(1);
@@ -311,7 +313,7 @@ describe('addEntity (실 Neo4j)', () => {
     it('합친 적 없는 이름은 새 노드를 만든다', async () => {
       await keeper();
 
-      await addEntity(CORE_ONTOLOGY, OID, { entityType: 'Cause', name: 'ZZTEST_합선', sourceChunkIds: [1], relations: [] });
+      await addEntity(CORE_ONTOLOGY, OID, { entityType: 'Cause', name: 'ZZTEST_합선', sourceChunkIds: [1], datasetId: 1, relations: [] });
 
       expect(await nodeExists(entityKey(typeId, 'ZZTEST_합선'))).toBe(true);
     });

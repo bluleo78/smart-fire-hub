@@ -33,7 +33,8 @@ describe('loadTableGraph', () => {
 
     const [nodeCypher, nodeParams] = runMock.mock.calls[0];
     expect(nodeCypher).toContain('n.sourceDatasetIds');
-    expect(nodeCypher).not.toContain('sourceChunkIds'); // 표 경로는 chunk provenance를 건드리지 않음
+    // 표 경로는 chunk provenance를 쓰지 않는다 — 속성 출처 판단(WD-1864)이 읽기만 한다.
+    expect(nodeCypher).not.toContain('SET n.sourceChunkIds');
     expect(nodeParams.datasetId).toBe(77);
     // #308: FLOAT 저장을 막기 위해 Integer로 바인딩한다.
     expect(neo4j.isInt(nodeParams.schemaVersion)).toBe(true);

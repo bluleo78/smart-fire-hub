@@ -20,7 +20,7 @@ import type { OntologySchema, OntologyStatus, Triple } from '@/types/ontology';
 // (WD-1879) ontologyId(적재가 스탬프하는 소속 온톨로지)·sourceDatasetIds(표 투영이 담는 출처 데이터셋)도 노드 필드라 예약.
 // 백엔드 OntologyRules.RESERVED_PROPERTY_NAMES와 동일한 집합(서비스 경계상 공유 불가, 수동 동기화).
 export const RESERVED_PROPERTY_NAMES = new Set([
-  'key', 'type', 'name', 'sourceChunkIds', 'sourceDatasetIds', 'schemaVersion', 'ontologyId', 'aliases', 'correctedProperties', 'mergeRevision',
+  'key', 'type', 'name', 'sourceChunkIds', 'sourceDatasetIds', 'schemaVersion', 'ontologyId', 'aliases', 'correctedProperties', 'mergeRevision', 'propertySources',
 ]);
 
 // 속성 dataType 허용값 — 백엔드 OntologyRules.DATA_TYPES(DB CHECK(text|number|date))와 동일.

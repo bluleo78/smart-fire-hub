@@ -10,9 +10,11 @@ import { buildCanonicalMap, applyCanonicalMap, EmbedFn, LookupFn, RecordFn } fro
 import { LinkFn } from './semantic-link.js';
 import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
 import { collectWrittenEdge, type WrittenEdge } from './relation-reconcile.js';
+import type { ChunkSource } from './loader.js';
 import type { ReviewCleanup } from '../mcp/api-client/review-api.js';
 import type { NamedMergeRedirects } from './merge-redirects.js';
 import { keptNameSeeds, prepareForRedirect, redirectCanonicalMap, redirectSynonymFns } from './ingest-redirects.js';
+import type { UnreadProperty } from './property-cleanup.js';
 import { createLongNameSkips, dropLongNames, skippedLongNamesPart, warnLongNameSkips, type SkippedLongNames } from './long-names.js';
 
 // 추출 신뢰도 임계값 — 집계(max) confidence가 이 미만이면 Neo4j 미적재·검수 보류(승인 시 적재).
@@ -39,7 +41,7 @@ export interface IngestDeps {
   listChunks(datasetId: number): Promise<{ chunkId: number; content: string }[]>;
   extract(text: string): Promise<ExtractionResult>;
   load(
-    graph: ResolvedGraph, chunkId: number, schemaVersion: number, ontologyId: number,
+    graph: ResolvedGraph, source: ChunkSource, schemaVersion: number, ontologyId: number,
   ): Promise<{ nodes: number; relations: number }>;
   embed: EmbedFn;
   // 근접쌍(코사인 0.5~0.78) LLM 재판단 — 생략 시 semantic-resolver.ts가 기존 임베딩-only 동작을 유지한다.
@@ -83,6 +85,11 @@ export interface IngestDeps {
   reconcile?: ReconcileDeps;
   // 근거가 사라진 검수 항목 정리(WD-1764) — 빠짐없이 성공했을 때만 부른다. 생략 시 정리하지 않는다.
   cleanupLostEvidence?(datasetId: number, chunkIds: number[]): Promise<ReviewCleanup>;
+  // 출처가 없어진 옛 속성값 지우기(WD-1864) — 생략 시 지우지 않는다. 둘 다 지운 속성 수를 돌려준다.
+  propertyCleanup?: {
+    removeUnread(items: UnreadProperty[]): Promise<number>;
+    removeVanished(chunkIds: number[]): Promise<number>;
+  };
 }
 export interface IngestSummary {
   datasetId: number;
@@ -96,14 +103,19 @@ export interface IngestSummary {
   reconciled: ReconcileCounts;
   // 근거가 사라진 검수 항목 정리 결과(WD-1764) — 정리 의존성이 없으면 키가 없다.
   reviewCleanup?: ReviewCleanup;
+  // 지운 옛 속성 수(WD-1864) — skippedReason 은 다 정리하지 못한 까닭. 정리 의존성이 없으면 키가 없다.
+  propertyCleanup?: { removed: number; skippedReason?: string };
 }
 
 // 정리를 건너뛰는 까닭(WD-1764) — 여럿이면 앞 단계 것 하나만 알린다. 모두 성공이면 undefined.
+// 적재에 「실패를 무시하고 계속」하는 단계를 더할 때는 그 실패가 정리를 막아야 하는지 함께 본다(WD-1864) —
+// 그 실패로 이번에 빠진 값·항목이 있으면, 정리가 문서에 그대로 있는 것을 없어진 것으로 보고 지운다.
 function cleanupSkipReason(
-  failedExtractions: number, linkFailures: number, recordFailures: number, reconcileFailed?: boolean,
+  failedExtractions: number, linkFailures: number, lookupFailures: number, recordFailures: number, reconcileFailed?: boolean,
 ): string | undefined {
   if (failedExtractions > 0) return `문장 묶음 ${failedExtractions}개의 추출에 실패해 정리하지 않았습니다`;
   if (linkFailures > 0) return `동의어 판정 ${linkFailures}건에 실패해 정리하지 않았습니다`;
+  if (lookupFailures > 0) return `검수 결정 조회 ${lookupFailures}건에 실패해 정리하지 않았습니다`;
   if (recordFailures > 0) return `검수 항목 등록 ${recordFailures}건에 실패해 정리하지 않았습니다`;
   if (reconcileFailed) return '적재 마무리에 실패해 정리하지 않았습니다';
   return undefined;
@@ -145,6 +157,7 @@ export async function ingestDataset(
   deps: IngestDeps, datasetId: number, ontology: Ontology, ontologyId: number,
 ): Promise<IngestSummary> {
   const chunks = await deps.listChunks(datasetId);
+  const datasetChunkIds = chunks.map((c) => c.chunkId);
 
   // 1단계(수집): 청크별 추출→로컬 해소. confidence는 resolveExtraction이 엔티티에 실어 온다.
   const extracted: { chunkId: number; graph: ResolvedGraph; candidates: PropertyReviewCandidate[] }[] = [];
@@ -172,6 +185,22 @@ export async function ingestDataset(
   // 판정·등록 실패 수(WD-1764) — 하나라도 있으면 이번에 다시 올라오지 못한 항목이 있을 수 있어 정리하지 않는다.
   let linkFailures = 0;
   let recordFailures = 0;
+  // 검수 결정 조회 실패 수(WD-1864) — 결정 없음으로 보고 계속하므로, 승인된 엔티티가 보류되거나 승인된 동의어가 안 합쳐졌을 수 있다.
+  // 관계 결정 조회는 세지 않는다 — 관계만 빠질 뿐 속성값과 그 출처는 그대로이고, 적재는 관계를 지우지 않는다.
+  let lookupFailures = 0;
+  // 동의어·엔티티 결정 조회는 이것으로 감싼다 — 세고 나서 다시 던진다. 결정 없음으로 삼키는 것은 부르는 쪽(semantic-resolver·
+  // redirectCanonicalMap·decisionWithFallback)이 맡으므로, 존치 이름과 없앤 이름 어느 쪽의 조회가 실패해도 여기서 세어진다.
+  const countedLookup = <A extends unknown[]>(lookup: ((...args: A) => Promise<Decision>) | undefined) =>
+    lookup && (async (...args: A): Promise<Decision> => {
+      try {
+        return await lookup.apply(deps, args);
+      } catch (err) {
+        lookupFailures += 1;
+        throw err;
+      }
+    });
+  const lookupDecision = countedLookup(deps.lookupDecision);
+  const lookupEntityDecision = countedLookup(deps.lookupEntityDecision);
   const link: LinkFn | undefined = deps.link && (async (a, b, type) => {
     const verdict = await deps.link!(a, b, type);
     if (verdict.failed) linkFailures += 1;
@@ -193,7 +222,7 @@ export async function ingestDataset(
   const recordPendingRelation = counted(deps.recordPendingRelation);
 
   // 2단계(전역 해소): 추출 표기 그대로 묶은 뒤 존치 노드로 돌린다(WD-1909).
-  const synonym = redirectSynonymFns(merge, ontology, { link, lookupDecision: deps.lookupDecision, recordPending });
+  const synonym = redirectSynonymFns(merge, ontology, { link, lookupDecision, recordPending });
   const clusterInput = [...allEntities, ...keptNameSeeds(allEntities, merge)];
   const resolvedMap = await buildCanonicalMap(
     clusterInput, deps.embed, ontology, undefined,
@@ -269,11 +298,11 @@ export async function ingestDataset(
   const queueKeys = new Set<string>();
   for (const agg of aggregated.values()) {
     if (agg.confidence >= CONFIDENCE_THRESHOLD) continue; // 고신뢰 — 정상 적재.
-    // 조회 실패 → none 취급(보류+큐).
-    const lookup = deps.lookupEntityDecision;
+    // 조회 실패 → none 취급(보류+큐). 존치 이름이든 옛 이름이든 실패는 세어져 정리를 막는다(WD-1864).
+    const lookup = lookupEntityDecision;
     const decision = lookup && await decisionWithFallback(
-      () => lookup.call(deps, agg.type, agg.name),
-      [...(originalNames.get(agg.key) ?? [])].map((name) => () => lookup.call(deps, agg.type, name)),
+      () => lookup(agg.type, agg.name),
+      [...(originalNames.get(agg.key) ?? [])].map((name) => () => lookup(agg.type, name)),
       !currentKeys.has(agg.key),
     );
     if (decision === 'approved') continue; // 승인됨 — 정상 적재(보류 안 함).
@@ -340,6 +369,9 @@ export async function ingestDataset(
     const arr = relByKey.get(k) ?? []; arr.push(rel); relByKey.set(k, arr);
   };
 
+  // 읽지 못해 검수에 올린 속성(WD-1864) — 모든 묶음을 쓴 뒤 옛 값을 지울 대상이다.
+  const unreadProperties: UnreadProperty[] = [];
+
   try {
     for (const { chunkId, graph, candidates } of perChunk) {
       const remapped = applyCanonicalMap(graph, canonicalMap);
@@ -353,7 +385,8 @@ export async function ingestDataset(
       for (const e of filtered.entities) distinctEntityKeys.add(e.key);
       // 간선도 같은 이유로 load 전에 모은다. 보류로 걸러진 간선은 filtered 에 없어 쓰이지 않았으니 맞출 대상도 아니다.
       for (const r of filtered.relations) collectWrittenEdge(writtenEdges, r);
-      await deps.load(filtered, chunkId, ontology.schemaVersion, ontologyId);
+      // 출처에는 이 데이터셋의 지금 묶음 전체를 함께 넘긴다 — 기록 없는 옛 값이 이 데이터셋에서만 왔는지 판단한다(WD-1864).
+      await deps.load(filtered, { datasetId, chunkId, datasetChunkIds }, ontology.schemaVersion, ontologyId);
 
       // 큐 등록 엔티티가 끌린 관계 수집(상대가 보류든 아니든 — 승인 시 끝점 존재하면 MERGE).
       for (const r of remapped.relations) {
@@ -366,6 +399,10 @@ export async function ingestDataset(
 
       // 정규화 실패 속성 검수(기존 동작 유지 — 보류 엔티티라도 그대로 등록, 승인 전엔 노드 없어 no-op 될 뿐).
       if (recordPropertyReview) {
+        // 같은 묶음이 같은 노드(표기가 달라도 합쳐진 뒤 같으면)의 그 속성을 읽었으면 옛 값을 지우지 않는다(WD-1864).
+        const readHere = new Set(remapped.entities.flatMap(
+          (e) => Object.keys(e.properties ?? {}).map((propertyName) => JSON.stringify([e.key, propertyName])),
+        ));
         for (const c of candidates) {
           const localKey = entityKey(entityTypeId(ontology, c.entityType), c.entityName);
           // 긴 이름으로 건너뛴 엔티티는 노드가 없으므로 속성 검수도 등록하지 않는다(WD-1726).
@@ -374,6 +411,10 @@ export async function ingestDataset(
           try {
             // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
             await recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName, c.unit);
+            // 등록에 성공한 것만 — 검수에 올리지 못한 값은 사람이 되살릴 길이 없어 남긴다(WD-1864).
+            if (!readHere.has(JSON.stringify([finalKey, c.propertyName]))) {
+              unreadProperties.push({ entityKey: finalKey, propertyName: c.propertyName, chunkId, dataType: c.dataType });
+            }
           } catch (err) {
             console.warn('[ingest] 속성 검수 등록 실패(무시하고 계속):', err);
           }
@@ -425,15 +466,30 @@ export async function ingestDataset(
   // 이름이 바뀌었으면 이번에 적재한 노드·간선(보류 제외)을 맞춘다. 실패해도 적재 결과는 그대로 돌려준다.
   const reconciled = await reconcileAfterWrite(deps.reconcile, distinctEntityKeys, writtenEdges.values(), ontology.schemaVersion, 'ingest');
 
+  // 5.5단계(읽지 못한 값, WD-1864): 모든 묶음의 값과 출처를 쓴 뒤 한 번 — 다른 묶음이 말한 값은 남는다.
+  // 다른 묶음의 추출이 실패한 회차에도 한다. 정리는 부가 작업이라 실패해도 적재 결과는 그대로 돌려준다.
+  let removedProperties = 0;
+  let propertyCleanupFailed = false;
+  const prune = async (run: () => Promise<number>) => {
+    try {
+      removedProperties += await run();
+    } catch (err) {
+      console.warn('[ingest] 옛 속성값 정리 실패(무시하고 계속):', err);
+      propertyCleanupFailed = true;
+    }
+  };
+  const propertyCleanup = deps.propertyCleanup;
+  if (propertyCleanup) await prune(() => propertyCleanup.removeUnread(unreadProperties));
+
   // 6단계(정리, WD-1764): 다시 올라올 항목이 모두 등록된 뒤에만, 근거가 사라진 옛 대기 항목을 지운다.
   let reviewCleanup: ReviewCleanup | undefined;
   if (deps.cleanupLostEvidence) {
-    const skippedReason = cleanupSkipReason(failedExtractions, linkFailures, recordFailures, reconciled.failed);
+    const skippedReason = cleanupSkipReason(failedExtractions, linkFailures, lookupFailures, recordFailures, reconciled.failed);
     if (skippedReason) {
       reviewCleanup = { removed: 0, skippedReason };
     } else {
       try {
-        reviewCleanup = await deps.cleanupLostEvidence(datasetId, chunks.map((c) => c.chunkId));
+        reviewCleanup = await deps.cleanupLostEvidence(datasetId, datasetChunkIds);
       } catch (err) {
         // 정리는 부가 작업이라 적재 결과는 그대로 돌려준다.
         console.warn('[ingest] 근거가 사라진 검수 항목 정리 실패(무시하고 계속):', err);
@@ -442,6 +498,13 @@ export async function ingestDataset(
     }
   }
 
+  // 7단계(빠진 값, WD-1864): 검수 항목 정리가 까닭 없이 끝난 회차에만 — 그래야 지금 묶음 목록을 믿고 지울 수 있다.
+  // 검수 항목 정리 의존성이 없으면 확인할 수 없으므로 지우지 않는다.
+  if (propertyCleanup && reviewCleanup && !reviewCleanup.skippedReason) {
+    await prune(() => propertyCleanup.removeVanished(datasetChunkIds));
+  }
+  const propertySkippedReason = propertyCleanupFailed ? '속성 정리에 실패했습니다' : reviewCleanup?.skippedReason;
+
   return {
     datasetId, chunks: chunks.length,
     entities: distinctEntityKeys.size, relations: writtenEdges.size,
@@ -449,5 +512,11 @@ export async function ingestDataset(
     ...skippedLongNamesPart(longNameSkips),
     reconciled,
     ...(reviewCleanup ? { reviewCleanup } : {}),
+    ...(propertyCleanup ? {
+      propertyCleanup: {
+        removed: removedProperties,
+        ...(propertySkippedReason ? { skippedReason: propertySkippedReason } : {}),
+      },
+    } : {}),
   };
 }

@@ -20,7 +20,7 @@ const EDGE = row({ gone: 0 });
 // 시도마다 첫 질의와 마지막 질의는 병합 표 읽기다(WD-1909) — 합친 적이 없으면 빈 결과.
 const NO_MERGE = { records: [] };
 const add = () => addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
-  entityType: 'Cause', name: '누전', sourceChunkIds: [1],
+  entityType: 'Cause', name: '누전', sourceChunkIds: [1], datasetId: 1,
   relations: [{ relType: 'CAUSED_BY', direction: 'in', otherKey: incidentKey }],
 });
 
@@ -71,7 +71,7 @@ describe('addEntity', () => {
       .mockResolvedValueOnce(merged);
 
     await expect(addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, {
-      entityType: 'Cause', name: '누전', sourceChunkIds: [1],
+      entityType: 'Cause', name: '누전', sourceChunkIds: [1], datasetId: 1,
       relations: [
         { relType: 'CAUSED_BY', direction: 'in', otherKey: incidentKey },
         { relType: 'CAUSED_BY', direction: 'in', otherKey: 'Incident:옛형식' },

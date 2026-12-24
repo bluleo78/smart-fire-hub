@@ -58,6 +58,7 @@ describe('mergeEntities', () => {
     expect(setCall?.[1]).toEqual({
       keeperKey: keyB, loserKey: keyA, ontologyId: SCOPE, reserved: expect.arrayContaining(['key', 'name']),
       aliases: ['누전'], mergeRevision: expect.any(String),
+      sources: null, // 속성이 없으면 출처 목록을 만들지 않는다(WD-1864).
     });
     expect(setCall?.[0]).toContain('k.ontologyId = $ontologyId AND l.ontologyId = $ontologyId');
     expect(setCall?.[0]).toContain('k.aliases = $aliases');

@@ -15,8 +15,8 @@ import {
 // 순서 회귀(#302)를 잡는 것이 핵심이므로 각 그룹은 "blank가 먼저"를 명시적으로 검증한다.
 
 describe('constants', () => {
-  it('예약어 집합은 Neo4j 노드 필드 10개다(백엔드와 동일, ontologyId·sourceDatasetIds 포함 — WD-1879)', () => {
-    expect(RESERVED_PROPERTY_NAMES).toEqual(new Set(['key', 'type', 'name', 'sourceChunkIds', 'sourceDatasetIds', 'schemaVersion', 'ontologyId', 'aliases', 'correctedProperties', 'mergeRevision']));
+  it('예약어 집합은 Neo4j 노드 필드 11개다(백엔드와 동일, ontologyId·sourceDatasetIds 포함 — WD-1879, propertySources — WD-1864)', () => {
+    expect(RESERVED_PROPERTY_NAMES).toEqual(new Set(['key', 'type', 'name', 'sourceChunkIds', 'sourceDatasetIds', 'schemaVersion', 'ontologyId', 'aliases', 'correctedProperties', 'mergeRevision', 'propertySources']));
   });
 
   it('DATA_TYPES/RESOLUTIONS는 백엔드 OntologyRules와 동일한 허용값이다', () => {

@@ -92,6 +92,15 @@ describe('근거가 사라진 검수 항목 안내 (WD-1764)', () => {
   });
 });
 
+// 지운 옛 속성 수를 모델이 도구 설명에서 읽는다(WD-1864).
+describe('옛 속성값 정리 안내 (WD-1864)', () => {
+  it.each(['POSTGRESQL', 'TIBERO', 'MYSQL'] as const)('%s 적재 도구 설명은 지운 속성 수와 까닭을 알리게 한다', (dialect) => {
+    expect(dump(dialect).graphrag_ingest.description).toContain(
+      '결과의 propertyCleanup.removed 는 원문에서 읽지 못했거나 문서에서 없어져 그래프에서 지운 속성 수다. skippedReason 이 있으면 정리를 다 하지 못한 까닭이니 사용자에게 알린다.',
+    );
+  });
+});
+
 describe('Tibero 도구 설명', () => {
   const t = dump('TIBERO');
   const text = (n: string) => JSON.stringify(t[n]);

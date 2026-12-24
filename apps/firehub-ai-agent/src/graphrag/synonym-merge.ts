@@ -8,12 +8,14 @@ import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { EntityType, Ontology, entityTypeId } from './ontology.js';
 import { collapseSpaces, entityKey } from './resolver.js';
 import { safeAliasesCypher, safeStringListCypher, toStringList } from './aliases-cypher.js';
-import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
+import { RESERVED_NODE_KEYS, userProps } from './reserved-node-keys.js';
 import { pickCanonicalName } from './semantic-resolver.js';
+import { PROPERTY_SOURCES_KEY, mergePropertySources, type PropertyNode } from './property-sources.js';
 import { GraphTargetMissingError, affectedCount, assertEntityTypeDefined } from './graph-mutation-guard.js';
 import { alreadyMerged, loadMergeRedirects } from './merge-redirects.js';
 
-interface EntityRow { key: string; name: string; aliases: string[]; }
+// node 는 속성 출처를 합치는 데 쓰는 속성·출처·정정 목록이다(WD-1864).
+interface EntityRow { key: string; name: string; aliases: string[]; node: PropertyNode; }
 // sourceChunkIds 는 속성이 없으면 null — 빈 목록(청크 없이 승인)과 구별해야 한다(WD-1832, unionChunksCypher).
 // relationId: 원래 간선의 관계 id(neo4j INTEGER, 옛 간선이면 null) — 재배선한 새 간선에 복사한다.
 interface RelRow { type: string; otherKey: string; sourceChunkIds: number[] | null; sourceDatasetIds: number[]; relationId: Integer | null; }
@@ -84,8 +86,13 @@ export async function mergeEntities(
       const nodeRes = await tx.run(LOCK_AND_READ, { keyA, keyB, ontologyId: ontologyIdInt });
       const nodes = new Map<string, EntityRow>();
       for (const r of nodeRes.records) {
+        const props = r.get('props');
         nodes.set(r.get('key'), {
           key: r.get('key'), name: r.get('name') ?? '', aliases: toStringList(r.get('aliases')),
+          node: {
+            props: userProps(props), sources: toStringList(props?.[PROPERTY_SOURCES_KEY]),
+            corrected: toStringList(props?.correctedProperties),
+          },
         });
       }
       const a = nodes.get(keyA);
@@ -107,16 +114,20 @@ export async function mergeEntities(
       // aliases 도 같은 SET 에서 쓴다(WD-1668) — 지워지는 쪽 표기가 keeper 의 「다른 표기」로 남아야 이름이 흔적 없이 사라지지 않는다.
       // 비면 null 을 써서 속성 자체를 만들지 않는다(그래프 응답에서 aliases 키가 없는 것과 같은 의미).
       const aliases = mergedAliases(keeper, loser);
+      // 속성 출처는 값을 옮기기 전(락을 잡고 읽은 값)을 기준으로 합친다(WD-1864) — 옮긴 뒤에는 존치 노드의 옛 값을 알 수 없다.
+      const sources = mergePropertySources(keeper.node, loser.node);
       // mergeRevision 은 병합마다 새 값이다(WD-1832) — 정리(table-cleanup)가 후보를 찾은 뒤 병합이 끼었는지 안다. 별칭은 같은 이름을
       // 다시 합치면 그대로라 표시로 쓸 수 없다.
       // 출처와 검수 정정도 여기서 옮긴다(WD-1832, CARRY_SOURCES·CARRY_CORRECTED) — 지워지는 노드의 값을 읽으므로 삭제보다 앞이어야 한다.
       await tx.run(
         'MATCH (k:Entity {key: $keeperKey}), (l:Entity {key: $loserKey}) '
           + 'WHERE k.ontologyId = $ontologyId AND l.ontologyId = $ontologyId '
-          + `${CARRY_SOURCES} ${CARRY_CORRECTED} SET k.aliases = $aliases, k.mergeRevision = $mergeRevision`,
+          + `${CARRY_SOURCES} ${CARRY_CORRECTED} SET k.aliases = $aliases, k.mergeRevision = $mergeRevision, `
+          + `k.${PROPERTY_SOURCES_KEY} = $sources`,
         {
           keeperKey: keeper.key, loserKey: loser.key, ontologyId: ontologyIdInt, reserved: [...RESERVED_NODE_KEYS],
           aliases: aliases.length > 0 ? aliases : null, mergeRevision: randomUUID(),
+          sources: sources.length > 0 ? sources : null,
         },
       );
       // 유일하게 술어를 중복으로 거는 곳 — 삭제는 되돌릴 수 없다(위 jsdoc 참고).
@@ -142,12 +153,12 @@ function targetMissing(name: string): GraphTargetMissingError {
 // 다시 승인하게 되므로, 락 대기·재시도로 이 시간을 넘겼으면 커밋하지 않고 되돌린다.
 const MERGE_TIME_LIMIT_MS = 25_000;
 
-// 두 노드의 쓰기 락을 key 순서로 잡고(병합끼리의 교착을 줄인다) 그 뒤의 이름·별칭을 읽는다(WD-1832) — 읽은 뒤 잡으면 그 사이에
+// 두 노드의 쓰기 락을 key 순서로 잡고(병합끼리의 교착을 줄인다) 그 뒤의 이름·별칭(WD-1832)과 속성·속성 출처·정정 목록(WD-1864)을 읽는다 — 읽은 뒤 잡으면 그 사이에
 // 들어온 별칭·정정·출처가 유실된다. 표시 속성은 바로 지운다(락은 커밋까지 남는다).
 const LOCK_AND_READ =
   'MATCH (n:Entity) WHERE n.key IN [$keyA, $keyB] AND n.ontologyId = $ontologyId '
   + 'WITH n ORDER BY n.key SET n._mergeLock = true REMOVE n._mergeLock '
-  + 'RETURN n.key AS key, n.name AS name, ' + safeAliasesCypher('n') + ' AS aliases';
+  + 'RETURN n.key AS key, n.name AS name, ' + safeAliasesCypher('n') + ' AS aliases, properties(n) AS props';
 
 // 두 출처 목록의 중복 없는 합집합 식.
 function unionCypher(a: string, b: string): string {

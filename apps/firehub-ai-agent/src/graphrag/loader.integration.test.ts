@@ -38,9 +38,9 @@ afterAll(async () => { await closeDriver(); });
 
 describe('loadGraph (integration)', () => {
   it('두 번 적재해도 노드/관계 수가 불변이다(멱등)', async () => {
-    await loadGraph(graph, 101, 1, 9 as VerifiedOntologyId);
+    await loadGraph(graph, { datasetId: 1, chunkId: 101, datasetChunkIds: [101] }, 1, 9 as VerifiedOntologyId);
     const n1 = await count('Entity'), r1 = await count('REL');
-    await loadGraph(graph, 101, 1, 9 as VerifiedOntologyId);
+    await loadGraph(graph, { datasetId: 1, chunkId: 101, datasetChunkIds: [101] }, 1, 9 as VerifiedOntologyId);
     expect(await count('Entity')).toBe(n1);
     expect(await count('REL')).toBe(r1);
     expect(n1).toBe(2);
@@ -65,13 +65,13 @@ describe('loadGraph 크로스 온톨로지 관계 차단', () => {
     await loadGraph({
       entities: [{ key: foreignKey, type: 'Cause' as const, name: 'ZZTEST_남의원인' }],
       relations: [],
-    }, 201, 1, OTHER_OID as VerifiedOntologyId);
+    }, { datasetId: 1, chunkId: 201, datasetChunkIds: [201] }, 1, OTHER_OID as VerifiedOntologyId);
 
     // 내 배치는 주어만 싣고, 목적어로 남의 노드 키를 참조한다.
     await loadGraph({
       entities: [{ key: subjectKey, type: 'Incident' as const, name: 'ZZTEST_적재사건' }],
       relations: [{ subjectKey, type: 'CAUSED_BY' as const, objectKey: foreignKey }],
-    }, 202, 1, MY_OID as VerifiedOntologyId);
+    }, { datasetId: 1, chunkId: 202, datasetChunkIds: [202] }, 1, MY_OID as VerifiedOntologyId);
 
     expect(await edgeCount(subjectKey, foreignKey)).toBe(0);
   });
@@ -81,12 +81,12 @@ describe('loadGraph 크로스 온톨로지 관계 차단', () => {
     await loadGraph({
       entities: [{ key: mineKey, type: 'Cause' as const, name: 'ZZTEST_내원인' }],
       relations: [],
-    }, 203, 1, MY_OID as VerifiedOntologyId);
+    }, { datasetId: 1, chunkId: 203, datasetChunkIds: [203] }, 1, MY_OID as VerifiedOntologyId);
 
     await loadGraph({
       entities: [{ key: subjectKey, type: 'Incident' as const, name: 'ZZTEST_적재사건' }],
       relations: [{ subjectKey, type: 'CAUSED_BY' as const, objectKey: mineKey }],
-    }, 204, 1, MY_OID as VerifiedOntologyId);
+    }, { datasetId: 1, chunkId: 204, datasetChunkIds: [204] }, 1, MY_OID as VerifiedOntologyId);
 
     expect(await edgeCount(subjectKey, mineKey)).toBe(1);
   });

@@ -1,5 +1,5 @@
 // ResolvedGraph를 Neo4j에 MERGE로 멱등 적재한다.
-// 모델: (:Entity {key,type,name,sourceChunkIds|sourceDatasetIds,schemaVersion})-[:REL {type,...}]->(:Entity)
+// 모델: (:Entity {key,type,name,sourceChunkIds|sourceDatasetIds,propertySources,schemaVersion})-[:REL {type,...}]->(:Entity)
 // 문서 파이프라인(loadGraph)은 provenance=sourceChunkIds, 표 투영(loadTableGraph)은 sourceDatasetIds.
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import neo4j from 'neo4j-driver';
@@ -11,6 +11,7 @@ import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
 import { appendAliasCypher, releaseOverwrittenCypher, safeStringListCypher } from './aliases-cypher.js';
 import { ResolvedGraph, collapseSpaces } from './resolver.js';
 import { assertNotRedirected, readNamedMergeRedirects, redirectResolvedGraph } from './merge-redirects.js';
+import { chunkSourcePrefix, recordSourcesCypher, tableSourcePrefix } from './property-sources.js';
 
 // 노드 정체성 필드 — 속성명이 이 중 하나면 `SET n += props`가 정체성 필드를 덮어써 노드가 깨진다.
 // api(OntologyRules.RESERVED_PROPERTY_NAMES)가 편집 시점에 막지만, 과거 데이터·직접 DB조작 등
@@ -49,18 +50,28 @@ function uniqueRelations(relations: ResolvedGraph['relations']): ResolvedGraph['
   return [...byEdge.values()];
 }
 
-// 문서/표 공통 MERGE 로직 — provenance 필드명(provField)과 파라미터명(provParam)이 다르고,
+// 적재 한 번의 출처 — 문서 묶음과 표는 provenance 필드명·파라미터와 속성 출처 접두가 다르다.
+// provField/provParam/ownNodeExpr 은 호출측(loadGraph/loadTableGraph)이 고정 리터럴로만 넘기는 코드 상수(사용자 입력 아님)라
+// Cypher 문자열에 안전하게 보간한다.
+interface Provenance {
+  provField: 'sourceChunkIds' | 'sourceDatasetIds';
+  provParam: 'chunkId' | 'datasetId';
+  provValue: number;
+  // 속성 출처 접두와, 기록 없는 같은 값을 이번 출처의 것으로 볼지 정하는 식(WD-1864, recordSourcesCypher).
+  sourcePrefix: string;
+  ownNodeExpr: string;
+  ownNodeParams: Record<string, unknown>;
+}
+
+// 문서/표 공통 MERGE 로직 — 출처(Provenance)가 다르고,
 // 표 적재만 검수로 정정한 속성을 지킨다(WD-1832). 문서 적재는 last-write-wins 그대로이고, 덮은 속성의 정정 표시만 지운다.
-// provField/provParam은 호출측(loadGraph/loadTableGraph)이 고정 리터럴로만 넘기는 코드 상수
-// (사용자 입력 아님)이라 Cypher 문자열에 안전하게 보간한다.
 async function mergeGraph(
   graph: ResolvedGraph,
-  provField: 'sourceChunkIds' | 'sourceDatasetIds',
-  provParam: 'chunkId' | 'datasetId',
-  provValue: number,
+  provenance: Provenance,
   schemaVersion: number,
   ontologyId: VerifiedOntologyId,
 ): Promise<{ nodes: number; relations: number }> {
+  const { provField, provParam, provValue, sourcePrefix, ownNodeExpr, ownNodeParams } = provenance;
   const session = getSession();
   try {
     // 노드 MERGE — key 기준. provenance(provField) 누적 + 정규화 속성 병합(예약키는 sanitizeProperties로 제거 후).
@@ -79,6 +90,10 @@ async function mergeGraph(
     const isTable = provField === 'sourceDatasetIds';
     const beforeProps = isTable ? KEEP_CORRECTED : releaseOverwrittenCypher('n', 'e.properties');
     const afterProps = isTable ? RESTORE_CORRECTED : '';
+    // WD-1864: 속성 출처는 값·정정 표시가 바뀌기 전, 이번 출처를 provField 에 더하기 전의 노드를 보고 적는다.
+    const recordSources = recordSourcesCypher('n', {
+      propsExpr: 'e.properties', prefixesExpr: '$sourcePrefixes', ownNodeExpr, keepsCorrected: isTable,
+    });
     // WD-1668: name 은 공백을 접은 alias 로 ON CREATE 때만 쓰고(처음 이름을 지킴), 같은 key 의 다른 표기는 aliases 에 한 번만 모은다.
     const nodeCypher =
       `UNWIND $entities AS e
@@ -86,6 +101,7 @@ async function mergeGraph(
        ON CREATE SET n.name = e.alias
        SET n.type = e.type, n.schemaVersion = $schemaVersion, n.ontologyId = $ontologyId
        SET ${appendAliasCypher('n', 'e.alias', 'e.name')}
+       ${recordSources}
        ${beforeProps}
        SET n += coalesce(e.properties, {})
        ${afterProps}
@@ -129,7 +145,8 @@ async function mergeGraph(
       const rels = current.relations.map((r) => ({
         ...r, relationId: r.relationId !== undefined ? neo4j.int(r.relationId) : null,
       }));
-      assertNoneGone(await tx.run(nodeCypher, { entities, ...common }), '노드');
+      const nodeParams = { entities, sourcePrefixes: [sourcePrefix], ...ownNodeParams, ...common };
+      assertNoneGone(await tx.run(nodeCypher, nodeParams), '노드');
       const relResult = await tx.run(relCypher, { rels, ...common });
       assertNoneGone(relResult, '관계');
       // 노드 MERGE 가 잠그지 않는 관계 끝점까지 보도록 관계를 쓴 뒤에 확인한다.
@@ -149,16 +166,33 @@ async function mergeGraph(
   } finally { await session.close(); }
 }
 
+/** 문서 적재의 출처 — 묶음 하나와, 그 데이터셋의 지금 묶음 전체(기록 없는 옛 값이 이 데이터셋에서만 왔는지 판단, WD-1864). */
+export interface ChunkSource { datasetId: number; chunkId: number; datasetChunkIds: number[] }
+
 // 문서 청크 → 그래프 적재(provenance=sourceChunkIds).
 export async function loadGraph(
-  graph: ResolvedGraph, sourceChunkId: number, schemaVersion: number, ontologyId: VerifiedOntologyId,
+  graph: ResolvedGraph, source: ChunkSource, schemaVersion: number, ontologyId: VerifiedOntologyId,
 ): Promise<{ nodes: number; relations: number }> {
-  return mergeGraph(graph, 'sourceChunkIds', 'chunkId', sourceChunkId, schemaVersion, ontologyId);
+  return mergeGraph(graph, {
+    provField: 'sourceChunkIds', provParam: 'chunkId', provValue: source.chunkId,
+    sourcePrefix: chunkSourcePrefix(source.datasetId, source.chunkId),
+    // 표 출처가 없고 청크 출처가 하나 이상이며 모두 이 데이터셋의 지금 묶음.
+    ownNodeExpr: 'size(coalesce(n.sourceDatasetIds, [])) = 0 AND size(coalesce(n.sourceChunkIds, [])) > 0 '
+      + 'AND all(c IN n.sourceChunkIds WHERE c IN $datasetChunkIds)',
+    ownNodeParams: { datasetChunkIds: source.datasetChunkIds },
+  }, schemaVersion, ontologyId);
 }
 
 // 표 행 → 그래프 결정적 투영(provenance=sourceDatasetIds). 문서 경로와 동일 exact-key MERGE.
 export async function loadTableGraph(
   graph: ResolvedGraph, datasetId: number, schemaVersion: number, ontologyId: VerifiedOntologyId,
 ): Promise<{ nodes: number; relations: number }> {
-  return mergeGraph(graph, 'sourceDatasetIds', 'datasetId', datasetId, schemaVersion, ontologyId);
+  return mergeGraph(graph, {
+    provField: 'sourceDatasetIds', provParam: 'datasetId', provValue: datasetId,
+    sourcePrefix: tableSourcePrefix(datasetId),
+    // 청크 출처 속성이 없고(빈 목록은 청크 없이 승인한 것) 표 출처가 이 데이터셋뿐.
+    ownNodeExpr: 'n.sourceChunkIds IS NULL AND size(coalesce(n.sourceDatasetIds, [])) > 0 '
+      + 'AND all(d IN n.sourceDatasetIds WHERE d = $datasetId)',
+    ownNodeParams: {},
+  }, schemaVersion, ontologyId);
 }

@@ -308,3 +308,36 @@ describe('applyCanonicalMap', () => {
     expect(result.entities).toEqual(graph.entities);
   });
 });
+
+// 속성은 묶음 자신의 언급에서 가져온다 (WD-1864) — canonical 의 속성을 쓰면 말하지 않은 묶음이 출처로 적히고, 말한 값이 빠진다.
+describe('applyCanonicalMap 속성 (WD-1864)', () => {
+  const canonicalKey = entityKey(equipmentId, '스프링클러 설비');
+  const canonical: ResolvedEntity = { key: canonicalKey, type: 'Equipment', name: '스프링클러 설비' };
+  const mention = (name: string, properties?: Record<string, number | string>): ResolvedEntity =>
+    ({ key: entityKey(equipmentId, name), type: 'Equipment', name, ...(properties ? { properties } : {}) });
+  const map = new Map([
+    [entityKey(equipmentId, '스프링클러'), canonical], [canonicalKey, canonical],
+  ]);
+  const apply = (...entities: ResolvedEntity[]) => applyCanonicalMap({ entities, relations: [] }, map).entities;
+
+  it('정체는 canonical 것을, 속성은 canonical 이 아니라 이 묶음의 언급에서 가져온다', () => {
+    const exact = new Map([[canonicalKey, { ...canonical, properties: { 수량: 1 } }]]);
+    const result = applyCanonicalMap({ entities: [mention('스프링클러 설비')], relations: [] }, exact).entities;
+    expect(result[0]).toMatchObject({ key: canonicalKey, name: '스프링클러 설비' });
+    expect(result[0].properties).toBeUndefined();
+    expect(apply(mention('스프링클러', { 수량: 2 }))[0]).toMatchObject({
+      key: canonicalKey, name: '스프링클러 설비', properties: { 수량: 2 },
+    });
+  });
+
+  it('표기가 달라 합쳐지는 언급은 속성을 합치고 겹치면 뒤 값이 이기며, 입력은 고치지 않는다', () => {
+    const first = mention('스프링클러', { 수량: 1, 층: 3 });
+    const second = mention('스프링클러 설비', { 수량: 2, 위치: '1층' });
+    const result = apply(first, second);
+    expect(result).toHaveLength(1);
+    expect(result[0].properties).toEqual({ 수량: 2, 층: 3, 위치: '1층' });
+    expect(first.properties).toEqual({ 수량: 1, 층: 3 });
+    expect(second.properties).toEqual({ 수량: 2, 위치: '1층' });
+    expect(canonical).not.toHaveProperty('properties');
+  });
+});

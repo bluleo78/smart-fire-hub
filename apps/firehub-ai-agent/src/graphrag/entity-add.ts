@@ -13,6 +13,7 @@ import { collapseSpaces, entityKey, entityKeyTypeId, entityTypeNameOfKey, findRe
 import { assertEntityNameLength, assertEntityTypeDefined } from './graph-mutation-guard.js';
 import { appendAliasCypher, releaseOverwrittenCypher } from './aliases-cypher.js';
 import { assertNotRedirected, keptNameOf, readNamedMergeRedirects, redirectKey, type MergeRedirects } from './merge-redirects.js';
+import { UNKNOWN_SOURCE_PREFIX, chunkSourcePrefix, recordSourcesCypher } from './property-sources.js';
 
 function sanitizeProperties(properties?: Record<string, number | string>): Record<string, number | string> {
   if (!properties) return {};
@@ -24,6 +25,8 @@ export interface AddEntityInput {
   name: string;
   properties?: Record<string, number | string>;
   sourceChunkIds: number[];
+  /** 승인 항목의 데이터셋 — 속성 출처(propertySources)에 적는다(WD-1864). */
+  datasetId: number;
   relations: { relType: RelationType; direction: 'out' | 'in'; otherKey: string }[];
 }
 
@@ -108,6 +111,14 @@ export async function addEntity(
   const schemaVersion = neo4j.int(ontology.schemaVersion);
   // ontologyId도 schemaVersion과 동일하게 last-write-wins로 스탬프한다(loader.ts와 동일 관용구, #678).
   const ontologyIdInt = ontologyIdParam(ontologyId);
+  // WD-1864: 어느 묶음이 어느 속성을 말했는지는 요청에 없어 속성마다 모든 묶음을 적는다. 묶음이 없으면 알 수 없음이다.
+  const sourcePrefixes = input.sourceChunkIds.length > 0
+    ? input.sourceChunkIds.map((c) => chunkSourcePrefix(input.datasetId, c))
+    : [UNKNOWN_SOURCE_PREFIX];
+  // 기록 없는 같은 값이 승인 항목에서만 왔는지는 알 수 없으므로 ownNodeExpr 은 늘 거짓이다.
+  const recordSources = recordSourcesCypher('n', {
+    propsExpr: '$props', prefixesExpr: '$sourcePrefixes', ownNodeExpr: 'false', keepsCorrected: false,
+  });
   const session = getSession();
   try {
     // 노드 MERGE(loader.ts 관용구) — 예약키 제거 속성 병합 + sourceChunkIds 누적(dedup).
@@ -132,11 +143,15 @@ export async function addEntity(
        ON CREATE SET n.name = $createName
        SET n.type = $type, n.schemaVersion = $schemaVersion, n.ontologyId = $ontologyId
        SET ${appendAliasCypher('n', '$alias', '$name')}
+       ${recordSources}
        ${releaseOverwrittenCypher('n', '$props')}
        SET n += $props
        SET n.sourceChunkIds = coalesce(n.sourceChunkIds, []) + [c IN $sourceChunkIds WHERE NOT c IN coalesce(n.sourceChunkIds, [])]
        RETURN n.name AS name, ${goneCountCypher('n.key')}`,
-        { key, type: input.entityType, name: input.name, alias, createName, schemaVersion, ontologyId: ontologyIdInt, props, sourceChunkIds: input.sourceChunkIds },
+        {
+          key, type: input.entityType, name: input.name, alias, createName, schemaVersion, ontologyId: ontologyIdInt, props,
+          sourceChunkIds: input.sourceChunkIds, sourcePrefixes,
+        },
       );
       assertNoneGone(nodeResult, '노드');
       for (const w of relations.writes) assertNoneGone(await tx.run(w.query, w.params), '관계');

@@ -358,6 +358,45 @@ describe('ingestDataset — 합친 이름의 변형 표기', () => {
     expect(loadedKeys(load)).toContain(entityKey(1, VARIANT));
   });
 
+  // 조회 실패는 「결정 없음」으로 넘어가지만, 승인된 것이 빠진 회차일 수 있어 옛 값·검수 항목을 지우면 안 된다(WD-1864).
+  const failOn = (...names: string[]) => async (...args: string[]) => {
+    if (names.every((n) => args.includes(n))) throw new Error('api down');
+    return undefined;
+  };
+  const near = async (texts: string[]) => texts.map((t) => (t === VARIANT ? [0.6, 0.8] : [1, 0]));
+  it.each<[string, ExtractionResult[], Partial<IngestDeps>]>([
+    ['존치 이름의 엔티티 결정', [doc(OLD, 0.3)], { lookupEntityDecision: failOn(NEW) }],
+    ['없앤 이름의 엔티티 결정', [doc(OLD, 0.3)], { lookupEntityDecision: failOn(OLD) }],
+    ['존치 이름과 변형의 동의어 결정', [doc(OLD), doc(VARIANT)],
+      { embed: embedSame([OLD, VARIANT]), lookupDecision: failOn(NEW, VARIANT) }],
+    ['없앤 이름과 변형의 동의어 결정', [doc(OLD), doc(VARIANT)],
+      { embed: near, link: async () => ({ same: false, rationale: '' }), lookupDecision: failOn(OLD, VARIANT) }],
+  ])('%s 조회에 실패한 회차에는 빠진 값과 검수 항목을 지우지 않는다', async (_label, extractions, over) => {
+    const cleanupLostEvidence = vi.fn().mockResolvedValue({ removed: 0 });
+    const removeVanished = vi.fn().mockResolvedValue(0);
+    const { deps } = makeDeps(extractions, {
+      ...over, cleanupLostEvidence, propertyCleanup: { removeUnread: async () => 0, removeVanished },
+    });
+    const summary = await run(deps);
+    expect(removeVanished).not.toHaveBeenCalled();
+    expect(cleanupLostEvidence).not.toHaveBeenCalled();
+    expect(summary.propertyCleanup?.skippedReason).toBe('검수 결정 조회 1건에 실패해 정리하지 않았습니다');
+  });
+
+  it('읽지 못한 값은 존치 노드의 key 로 넘기고, 같은 묶음이 존치 이름으로 읽었으면 넘기지 않는다', async () => {
+    const candidate = { entityType: 'Organization', entityName: OLD, propertyName: '인원', dataType: 'number' as const, rawText: '다수' };
+    const readAsKept: ExtractionResult = {
+      entities: [{ type: 'Organization', name: OLD }, { type: 'Organization', name: NEW, properties: { 인원: 10 } }],
+      relations: [], propertyReviewCandidates: [candidate],
+    };
+    const removeUnread = vi.fn().mockResolvedValue(0);
+    const { deps } = makeDeps([{ ...doc(OLD), propertyReviewCandidates: [candidate] }, readAsKept], {
+      recordPropertyReview: async () => {}, propertyCleanup: { removeUnread, removeVanished: async () => 0 },
+    });
+    await run(deps);
+    expect(removeUnread).toHaveBeenCalledWith([{ entityKey: KEPT_KEY, propertyName: '인원', chunkId: 1, dataType: 'number' }]);
+  });
+
   it('이번 적재에서 존치 노드가 된 변형은 동의어 검수에 올리지 않는다', async () => {
     // 없앤 이름~변형은 같고, 존치 이름~변형은 근접쌍(0.6).
     const embed = async (texts: string[]) => texts.map((t) => (t === NEW ? [0.6, 0.8] : [1, 0]));

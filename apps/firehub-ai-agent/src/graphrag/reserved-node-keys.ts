@@ -10,4 +10,11 @@ export const RESERVED_NODE_KEYS: ReadonlySet<string> = new Set([
   'correctedProperties',
   // WD-1832: 병합할 때마다 바뀌는 표시(정리가 병합이 끼었는지 알아본다 — 사용자 속성이 덮어쓰면 살아 있는 노드를 지울 수 있다).
   'mergeRevision',
+  // WD-1864: 속성값의 출처 목록(사용자 속성이 덮어쓰면 살아 있는 값을 지우거나 옛 값이 남는다).
+  'propertySources',
 ]);
+
+/** 예약 속성(식별·출처 표시)을 뺀 사용자 속성만 남긴다(WD-1864). */
+export function userProps(props: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(props ?? {}).filter(([name]) => !RESERVED_NODE_KEYS.has(name)));
+}

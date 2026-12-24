@@ -454,12 +454,12 @@ describe('mergeEntities (실 Neo4j)', () => {
     // 다른 통합 테스트(ontologyId 9 공유)의 간선이 맞추기 건수에 섞이지 않게 전용 온톨로지 id 를 쓴다.
     it('승인 적재한 간선이 동의어 병합으로 재배선돼도 ontologyId 를 갖고, 관계 삭제 맞추기가 그 간선을 지운다', async () => {
       const incidentTypeId = entityTypeId(CORE_ONTOLOGY, 'Incident');
-      await addEntity(CORE_ONTOLOGY, RECON_OID, { entityType: 'Cause', name: 'ZZTEST_누전', sourceChunkIds: [1], relations: [] });
-      await addEntity(CORE_ONTOLOGY, RECON_OID, { entityType: 'Cause', name: 'ZZTEST_분전반 누전', sourceChunkIds: [1], relations: [] });
+      await addEntity(CORE_ONTOLOGY, RECON_OID, { entityType: 'Cause', name: 'ZZTEST_누전', sourceChunkIds: [1], datasetId: 1, relations: [] });
+      await addEntity(CORE_ONTOLOGY, RECON_OID, { entityType: 'Cause', name: 'ZZTEST_분전반 누전', sourceChunkIds: [1], datasetId: 1, relations: [] });
       const loserKey = entityKey(causeId, 'ZZTEST_누전');
       const keeperKey = entityKey(causeId, 'ZZTEST_분전반 누전');
       await addEntity(CORE_ONTOLOGY, RECON_OID, {
-        entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [2],
+        entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [2], datasetId: 1,
         relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: loserKey }],
       });
       const incidentKey = entityKey(incidentTypeId, 'ZZTEST_사건');
@@ -648,7 +648,7 @@ describe('mergeEntities (실 Neo4j)', () => {
     const incidentKey = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'ZZTEST_사건');
     // 사건 -CAUSED_BY-> L 관계가 딸린 L 엔티티를 검수에서 승인한다.
     const approve = () => addEntity(CORE_ONTOLOGY, RACE_OID, {
-      entityType: 'Cause', name: LOSER, sourceChunkIds: [3],
+      entityType: 'Cause', name: LOSER, sourceChunkIds: [3], datasetId: 1,
       relations: [{ relType: 'CAUSED_BY', direction: 'in', otherKey: incidentKey }],
     });
 
@@ -959,7 +959,7 @@ describe('mergeEntities (실 Neo4j)', () => {
       ['존치 쪽', KEEPER],
     ])('%s이 청크 없이 승인됐으면 병합 뒤에도 속성이 남아 지워지지 않는다', async (_label, approved) => {
       await load(loser, keeper);
-      await addEntity(CORE_ONTOLOGY, OID, { entityType: 'Cause', name: approved, sourceChunkIds: [], relations: [] });
+      await addEntity(CORE_ONTOLOGY, OID, { entityType: 'Cause', name: approved, sourceChunkIds: [], datasetId: 1, relations: [] });
       await approveEdge(entityKey(causeId, approved));
 
       await merge();
@@ -971,6 +971,45 @@ describe('mergeEntities (실 Neo4j)', () => {
       expect(await cleanup()).toEqual({ nodesDeleted: 0, nodesDetached: 1, nodesKept: 1, edgesDeleted: 0, edgesDetached: 1 });
       expect(await nodeExists(keeper.key)).toBe(true);
       expect(await edgeCount(incident.key, keeper.key)).toBe(1);
+    });
+  });
+
+  // WD-1864 — 병합은 속성 출처도 값에 맞게 합쳐야 한다. 값을 말한 출처가 빠지면 다른 문서를 다시 적재할 때 살아 있는 값이 지워진다.
+  describe('속성 출처 합치기', () => {
+    const PROV_OID = 1864 as VerifiedOntologyId;
+    const LOSER = 'ZZTEST_1864_누전';
+    const KEEPER = 'ZZTEST_1864_분전반 누전'; // 더 긴 이름 = 존치
+    const loserKey = entityKey(causeId, LOSER);
+    const keeperKey = entityKey(causeId, KEEPER);
+    // 표 한 번 적재 — 원인 노드 하나에 피해액을 넣는다.
+    const load = (name: string, damage: number, datasetId: number) => loadTableGraph(
+      { entities: [{ key: entityKey(causeId, name), type: 'Cause', name, properties: { 피해액: damage } }], relations: [] },
+      datasetId, 1, PROV_OID,
+    );
+    const merge = () => mergeEntities(CORE_ONTOLOGY, PROV_OID, 'Cause', LOSER, KEEPER);
+
+    it('두 데이터셋이 같은 피해액을 넣은 두 노드를 합치면 존치 노드에 두 항목이 있다', async () => {
+      await load(LOSER, 3500, 186411);
+      await load(KEEPER, 3500, 186412);
+
+      await merge();
+
+      expect(await nodeExists(loserKey)).toBe(false);
+      expect([...(await nodeProps(keeperKey)).propertySources as string[]].sort())
+        .toEqual(['t:186411::피해액', 't:186412::피해액']);
+    });
+
+    it('옮겨진 정정값에 기록이 없으면 존치 노드의 옛 값 항목과 함께 속성이 없어진다', async () => {
+      await load(LOSER, 100, 186411);
+      await load(KEEPER, 3500, 186412);
+      // 값이 바뀌는 정정은 그 속성의 항목을 모두 뺀다.
+      await setEntityProperty(PROV_OID, loserKey, '피해액', 'number', '200');
+
+      await merge();
+
+      const props = await nodeProps(keeperKey);
+      expect(props.피해액).toBe(200);
+      expect(props).not.toHaveProperty('propertySources');
     });
   });
 });

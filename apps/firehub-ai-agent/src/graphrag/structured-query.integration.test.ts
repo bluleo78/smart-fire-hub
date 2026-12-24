@@ -24,7 +24,7 @@ beforeAll(async () => {
   await bootstrapConstraints();
   const s = getSession();
   try { await s.run('MATCH (n:Entity) DETACH DELETE n'); } finally { await s.close(); } // 테스트 격리
-  await loadGraph(graph, 777, 1, 9 as VerifiedOntologyId);
+  await loadGraph(graph, { datasetId: 1, chunkId: 777, datasetChunkIds: [777] }, 1, 9 as VerifiedOntologyId);
 });
 afterAll(async () => { await closeDriver(); });
 
@@ -64,7 +64,7 @@ describe('structuredQuery (integration) — 적재→구조질의 왕복', () =>
         name: '남의불-2026', properties: { 피해액: 900_000_000 },
       }],
       relations: [],
-    }, 778, 1, otherOntologyId as VerifiedOntologyId);
+    }, { datasetId: 1, chunkId: 778, datasetChunkIds: [778] }, 1, otherOntologyId as VerifiedOntologyId);
 
     // 내 온톨로지(9)로 질의하면 남의 노드는 조건(피해액>1e8)을 만족해도 나오지 않는다.
     const mine = await structuredQuery(CORE_ONTOLOGY, 9 as GraphReadableOntologyId, 'Incident',

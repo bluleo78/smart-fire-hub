@@ -1872,7 +1872,7 @@
     }
   },
   "graphrag_ingest": {
-    "description": "DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용. 결과에 skippedLongNames 가 있으면 이름이 500자를 넘어 적재하지 않은 엔티티(entities)·관계(relations) 수를 이유와 함께 사용자에게 알린다. 결과의 reviewCleanup.removed 는 원문이 모두 사라져 대기 목록에서 정리한 검수 항목 수다. 정리하지 않았으면 skippedReason 에 까닭이 있으니 사용자에게 알린다.",
+    "description": "DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용. 결과에 skippedLongNames 가 있으면 이름이 500자를 넘어 적재하지 않은 엔티티(entities)·관계(relations) 수를 이유와 함께 사용자에게 알린다. 결과의 reviewCleanup.removed 는 원문이 모두 사라져 대기 목록에서 정리한 검수 항목 수다. 정리하지 않았으면 skippedReason 에 까닭이 있으니 사용자에게 알린다. 결과의 propertyCleanup.removed 는 원문에서 읽지 못했거나 문서에서 없어져 그래프에서 지운 속성 수다. skippedReason 이 있으면 정리를 다 하지 못한 까닭이니 사용자에게 알린다.",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2016,7 +2016,7 @@
                   "properties": {
                     "name": {
                       "type": "string",
-                      "description": "속성명(key/type/name/sourceChunkIds/sourceDatasetIds/schemaVersion/ontologyId/aliases/correctedProperties/mergeRevision은 예약어라 불가)"
+                      "description": "속성명(key/type/name/sourceChunkIds/sourceDatasetIds/schemaVersion/ontologyId/aliases/correctedProperties/mergeRevision/propertySources은 예약어라 불가)"
                     },
                     "description": {
                       "type": "string"

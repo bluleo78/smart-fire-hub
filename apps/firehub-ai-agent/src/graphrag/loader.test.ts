@@ -43,7 +43,7 @@ describe('loadGraph', () => {
       ],
       relations: [],
     };
-    await loadGraph(graph, 1, 3, 5 as VerifiedOntologyId);
+    await loadGraph(graph, { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, 3, 5 as VerifiedOntologyId);
 
     // 두 번째 run 호출 = 노드 MERGE(첫 번째는 병합 표 읽기). Cypher에 속성 병합(coalesce)이 포함되어야 한다.
     const [nodeCypher, nodeParams] = runMock.mock.calls[1];
@@ -55,7 +55,7 @@ describe('loadGraph', () => {
 
   // WD-1832: 두 질의 사이에 병합이 끼어 관계가 빠지지 않도록 한 트랜잭션으로 돌린다.
   it('노드·관계 MERGE 를 executeWrite 하나로 돌린다', async () => {
-    await loadGraph({ entities: [], relations: [] }, 1, 1, 5 as VerifiedOntologyId);
+    await loadGraph({ entities: [], relations: [] }, { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, 1, 5 as VerifiedOntologyId);
     expect(executeWriteMock).toHaveBeenCalledTimes(1);
     // 표 읽기 → 노드 → 관계 → 표 다시 읽기.
     expect(runMock).toHaveBeenCalledTimes(4);
@@ -66,7 +66,7 @@ describe('loadGraph', () => {
     runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(counts(0)).mockResolvedValueOnce(counts(1))
       .mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(counts(0)).mockResolvedValueOnce(counts(0))
       .mockResolvedValueOnce(NO_MERGE);
-    await loadGraph({ entities: [], relations: [] }, 1, 1, 5 as VerifiedOntologyId);
+    await loadGraph({ entities: [], relations: [] }, { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, 1, 5 as VerifiedOntologyId);
     expect(executeWriteMock).toHaveBeenCalledTimes(2);
     expect(runMock).toHaveBeenCalledTimes(7);
   });
@@ -92,7 +92,7 @@ describe('loadGraph', () => {
       ],
       relations: [],
     };
-    await loadGraph(graph, 1, 3, 5 as VerifiedOntologyId);
+    await loadGraph(graph, { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, 3, 5 as VerifiedOntologyId);
 
     const [, nodeParams] = runMock.mock.calls[1];
     expect(nodeParams.entities[0].properties).toEqual({ 피해액: 120_000_000 });
@@ -109,7 +109,7 @@ describe('loadGraph', () => {
         { subjectKey: entityKey(incidentId, '사건'), type: 'CAUSED_BY', objectKey: entityKey(causeId, '원인') },
       ],
     };
-    await loadGraph(graph, 1, 5, 7 as VerifiedOntologyId);
+    await loadGraph(graph, { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, 5, 7 as VerifiedOntologyId);
 
     const [nodeCypher, nodeParams] = runMock.mock.calls[1];
     const [relCypher, relParams] = runMock.mock.calls[2];
@@ -135,7 +135,7 @@ describe('loadGraph', () => {
         { subjectKey: entityKey(incidentId, '사건'), type: 'CAUSED_BY', objectKey: entityKey(causeId, '원인') },
       ],
     };
-    await loadGraph(graph, 1, 5, 7 as VerifiedOntologyId);
+    await loadGraph(graph, { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, 5, 7 as VerifiedOntologyId);
 
     const [nodeCypher, nodeParams] = runMock.mock.calls[1];
     const [relCypher, relParams] = runMock.mock.calls[2];
@@ -159,7 +159,7 @@ describe('loadGraph', () => {
         { subjectKey: entityKey(causeId, '원인'), type: 'X', objectKey: entityKey(incidentId, '사건') },
       ],
     };
-    await loadGraph(graph, 1, 5, 7 as VerifiedOntologyId);
+    await loadGraph(graph, { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, 5, 7 as VerifiedOntologyId);
 
     const [relCypher, relParams] = runMock.mock.calls[2];
     expect(relCypher).toContain('x.relationId = coalesce(r.relationId, x.relationId)');
@@ -194,7 +194,7 @@ describe('loadGraph', () => {
     for (const result of [...firstAttempt, MERGED, written(), written(), MERGED]) runMock.mockResolvedValueOnce(result);
     const graph = chunkGraph();
 
-    await expect(loadGraph(graph, 1, 1, 5 as VerifiedOntologyId)).resolves.toEqual({ nodes: 2, relations: 1 });
+    await expect(loadGraph(graph, { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, 1, 5 as VerifiedOntologyId)).resolves.toEqual({ nodes: 2, relations: 1 });
 
     expect(executeWriteMock).toHaveBeenCalledTimes(2);
     const [nodeParams, relParams] = [runMock.mock.calls.at(-3)![1], runMock.mock.calls.at(-2)![1]];
