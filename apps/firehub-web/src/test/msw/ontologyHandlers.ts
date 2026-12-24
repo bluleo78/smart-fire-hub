@@ -13,7 +13,13 @@
  */
 import { http, type HttpHandler, HttpResponse } from 'msw';
 
-import type { GraphData, OntologyMappingUsage, OntologySchema, OntologySummary } from '@/types/ontology';
+import type {
+  GraphData,
+  GraphSyncStatus,
+  OntologyMappingUsage,
+  OntologySchema,
+  OntologySummary,
+} from '@/types/ontology';
 
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import {
@@ -42,6 +48,8 @@ export type OntologyRecord = {
   schemaIds?: number[];
   /** GET /ontology/{id}/graph 가 받은 pathname 목록(순서대로) */
   graphPaths?: string[];
+  /** GET /ontology/{id}/graph-syncs 호출 횟수 */
+  graphSyncCalls?: number;
 };
 
 export type OntologyHandlersOptions = {
@@ -53,6 +61,8 @@ export type OntologyHandlersOptions = {
   graph?: GraphData | OntologyErrorResponse | ((ontologyId: number) => GraphData | OntologyErrorResponse | typeof ONTOLOGY_FAIL);
   /** GET /ontology/{id}/mapping-usage — 기본 「사용처 없음」 */
   mappingUsage?: OntologyMappingUsage;
+  /** GET /ontology/{id}/graph-syncs — 표 데이터셋의 반영 상태. 기본 [] (배너 없음) */
+  graphSyncs?: OntologySource<GraphSyncStatus[], [number]>;
   /** 요청 기록 */
   record?: OntologyRecord;
 };
@@ -75,7 +85,7 @@ export function ontologyHandlers(opts: OntologyHandlersOptions = {}): HttpHandle
       const body = typeof source === 'function' ? source() : source;
       return body === ONTOLOGY_FAIL ? failure() : HttpResponse.json(body);
     }),
-    // 그래프·사용처 경로가 `/ontology/:id` 보다 구체적이라 따로 정의한다(MSW 는 경로 전체가 맞아야 매칭된다).
+    // 그래프·반영 상태·사용처 경로가 `/ontology/:id` 보다 구체적이라 따로 정의한다(MSW 는 경로 전체가 맞아야 매칭된다).
     http.get(`${API}/ontology/:id/graph`, ({ request, params }) => {
       const url = new URL(request.url);
       if (record) (record.graphPaths ??= []).push(url.pathname);
@@ -84,6 +94,12 @@ export function ontologyHandlers(opts: OntologyHandlersOptions = {}): HttpHandle
       if (body === ONTOLOGY_FAIL) return failure();
       if (isErrorResponse(body)) return HttpResponse.json(body.body as object, { status: body.status });
       return HttpResponse.json(body);
+    }),
+    http.get(`${API}/ontology/:id/graph-syncs`, ({ params }) => {
+      if (record) record.graphSyncCalls = (record.graphSyncCalls ?? 0) + 1;
+      const source = opts.graphSyncs ?? [];
+      const body = typeof source === 'function' ? source(Number(params.id)) : source;
+      return body === ONTOLOGY_FAIL ? failure() : HttpResponse.json(body);
     }),
     http.get(`${API}/ontology/:id/mapping-usage`, () => HttpResponse.json(opts.mappingUsage ?? createMappingUsage())),
     http.get(`${API}/ontology/:id`, ({ params }) => {

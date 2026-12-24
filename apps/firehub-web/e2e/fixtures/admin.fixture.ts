@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 
+import type { GraphSyncStatus } from '@/types/ontology';
 import type {
   AiClassifyCredentialResponse,
   AiClassifyCredentialUpsertPayload,
@@ -530,6 +531,21 @@ export async function mockOntologyGraph(
   return { requestedPaths };
 }
 
+/** 반영 상태 목록 경로 — GET /api/v1/ontology/{id}/graph-syncs. 술어로 두는 이유는 ONTOLOGY_GRAPH_PATH 와 같다. */
+const GRAPH_SYNCS_PATH = (url: URL) => /^\/api\/v1\/ontology\/[^/]+\/graph-syncs$/.test(url.pathname);
+
+/** 표 데이터 반영 상태(GET /api/v1/ontology/{id}/graph-syncs) 모킹 — 함수면 호출 때마다 평가해 상태 변화를 흉내 낸다. */
+export async function mockGraphSyncs(page: Page, body: GraphSyncStatus[] | (() => GraphSyncStatus[])) {
+  await page.route(GRAPH_SYNCS_PATH, (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(typeof body === 'function' ? body() : body),
+    });
+  });
+}
+
 /**
  * "처음 N회는 실패, 그 뒤 성공" 라우트. failCount 기본값이 2인 이유: TanStack Query 기본 retry:1
  * 때문에 최초 로드가 요청 + 자동 재시도로 2번 나가고, 그 둘을 모두 실패시켜야 에러 UI가 노출된다.
@@ -561,6 +577,8 @@ export async function mockFailThenSucceed(
 }
 
 export async function setupOntologyMocks(page: Page) {
+  // WD-1834: 그래프 탐색이 반영 상태를 묻는다 — 기본은 빈 목록(배너 없음).
+  await mockGraphSyncs(page, []);
   await mockApi(page, 'GET', '/api/v1/ontology', createOntologySchema());
   await mockOntologyGraph(page, createOntologyGraph());
   await mockApi(page, 'GET', '/api/v1/ontologies', createOntologySummaries());

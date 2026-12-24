@@ -39,6 +39,23 @@ export interface GraphNode {
 export interface GraphEdge { subjectKey: string; type: string; objectKey: string; }
 export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; }
 
+// 표 데이터셋의 변경이 그래프에 반영되는 상태(GET /api/v1/ontology/{id}/graph-syncs, WD-1833).
+export type GraphSyncState = 'SYNCING' | 'FAILED' | 'SYNCED';
+export interface GraphSyncStatus {
+  datasetId: number;
+  datasetName: string;
+  state: GraphSyncState;
+  // 마지막으로 반영을 마친 시각 — 한 번도 반영하지 못했으면 null. 이 값이 바뀌면 그래프를 다시 받는다.
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  rowCount: number | null;
+  progressRows: number;
+  attemptCount: number;
+  nextAttemptAt: string;
+  // 「다시 시도」를 할 권한(dataset:write)이 있는지.
+  canRetry: boolean;
+}
+
 // 다중 온톨로지 목록(GET /api/v1/ontologies). 관리 다이얼로그가 쓰는 카운트·수정일을 포함한다.
 export interface OntologySummary {
   id: number;
