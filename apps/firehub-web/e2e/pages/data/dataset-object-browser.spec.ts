@@ -2,7 +2,7 @@
  * FILE 데이터셋 오브젝트 탭 — 실제 브라우저가 필요한 것만 남긴 E2E (WD-761·WD-776, WD-1436 에서 줄임)
  *
  * - @wiring: 폴더 들어가기·경로 표시로 올라오기 대표 흐름 1건
- * - @input: 폴더(webkitdirectory) 선택 업로드, 「다시 불러오기」 버튼의 초점 유지와 오프라인을 거친 초점 이동(WD-1917)
+ * - @input: 폴더(webkitdirectory) 선택 업로드, 「다시 불러오기」 버튼의 초점 유지와 오프라인을 거친 초점 이동·「더 보기」 초점(WD-1917)
  * 요청 파라미터·검색·업로드 본문·파일별 실패·재조회 실패·다운로드 정책은 pages/data/tabs/DatasetObjectsTab.test.tsx(vitest)로 옮겼다.
  *
  * 서버(firehub-api)는 모킹한다 — 실제 서버 없이 API 계약(GET /objects?path=&q=&token=, POST upload-urls {path, files})만 따른다.
@@ -331,6 +331,29 @@ test.describe('FILE 오브젝트 탭 — 재조회 실패 뒤 초점 (WD-1443)',
     mode = 'filled';
     await page.context().setOffline(false);
     await expect(objectList(page).getByRole('button', { name: 'new.txt' })).toBeVisible();
+    await expect(objectList(page)).toBeFocused();
+  });
+
+  // 잠긴 동안 누른 버튼이 초점을 지키고, 마지막 쪽이라 버튼이 사라지면 목록이 초점을 받는다(WD-1917 리뷰 후속)
+  test('오프라인에서 「더 보기」를 누르면 버튼이 초점을 지키고, 연결돼 마지막 쪽이 오면 목록으로 옮겨진다 (WD-1917)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupFileDataset(page, {
+      tree: {
+        '': (token) =>
+          token === null ? folderPage([], [file('a.txt')], { hasMore: true, nextToken: 'a.txt' }) : folderPage([], [file('b.txt')]),
+      },
+    });
+    await page.goto(`/data/datasets/${DATASET_ID}?tab=objects`);
+    const more = page.getByRole('button', { name: '더 보기' });
+    await expect(more).toBeVisible();
+
+    await page.context().setOffline(true);
+    await more.focus();
+    await page.keyboard.press('Enter');
+    await expect(more).toHaveAttribute('aria-disabled', 'true');
+    await expect(more).toBeFocused();
+
+    await page.context().setOffline(false);
+    await expect(objectList(page).getByRole('button', { name: 'b.txt' })).toBeVisible();
     await expect(objectList(page)).toBeFocused();
   });
 });

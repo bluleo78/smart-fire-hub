@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { PendingButton } from '../../../components/PendingButton';
 import { Button } from '../../../components/ui/button';
 import { InlineBanner } from '../../../components/ui/inline-banner';
+import { LoadMoreOfflineNotice } from '../../../components/ui/load-more-failure';
 import { SearchInput } from '../../../components/ui/search-input';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { useObjectList, useUploadObjects } from '../../../hooks/queries/useObjects';
@@ -126,43 +127,19 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
     error,
     hasNextPage,
     fetchNextPage,
-    isFetchingNextPage,
     isFetchNextPageError,
     refetch,
     isRefetching,
   } = useObjectList(datasetId, listFilter);
+  // 다음 쪽·재조회를 새로 부를 수 없는 동안 — 다시 읽는 중에 다음 쪽을 부르면 그 조회가 취소되고, 멈춘 조회는 저절로 이어진다(WD-1917)
+  const listLocked = fetchStatus !== 'idle';
   // 목록을 확인하지 못한 상태는 빈 목록과 다르다(WD-1917) — 오프라인이면 연결 대기를 알리고, 연결된 뒤에는 응답이 올 때까지
   // 멈췄던 것을 붙들어(stalled) 「없음」이나 지난 오류가 잠깐 비치지 않게 한다.
   const isOnline = useOnlineStatus();
   const offline = isPaused && !isOnline;
-  const stalled = useHeldWhileFetching(isPaused, fetchStatus === 'idle', listKey);
-  // WD-1443 리뷰 후속: 빈 캐시 위 재조회 실패 상자의 「다시 불러오기」 초점 복구.
-  // 누른 버튼이 사라져 초점이 body 로 떨어졌을 때만 결과 영역으로 옮긴다 — 사용자가 다른 곳에 둔 초점은 빼앗지 않고, 누르지 않은 재조회는 건드리지 않는다.
-  // 누른 목록(key)을 함께 적어 두어, 그 사이 다른 폴더·검색으로 옮기면 버린다(WD-1917).
-  const pressedRetryRef = useRef<{ key: string; wentOffline: boolean } | null>(null);
-  const resultRegionRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const pressed = pressedRetryRef.current;
-    if (!pressed) return;
-    if (pressed.key !== listKey) {
-      pressedRetryRef.current = null;
-      return;
-    }
-    const focusResult = () => {
-      if (isFocusDropped()) resultRegionRef.current?.focus({ preventScroll: true });
-    };
-    // 누른 채 오프라인으로 멈추면 버튼이 사라지므로 안내 영역으로 옮긴다. 연결돼 목록이 오면 다시 옮기도록 ref 는 둔다(WD-1917).
-    if (offline) {
-      pressed.wentOffline = true;
-      focusResult();
-      return;
-    }
-    // 연결 직후에는 조회가 아직 멈춤일 수 있어, 끝날(idle) 때까지 기다린다(WD-1917).
-    if (fetchStatus !== 'idle') return;
-    pressedRetryRef.current = null;
-    // 실패했으면 누른 버튼이 그대로 있어 옮기지 않는다 — 오프라인을 거쳤을 때만 버튼이 새로 그려져 옮긴다.
-    if (!isError || pressed.wentOffline) focusResult();
-  }, [offline, fetchStatus, isError, listKey]);
+  const stalled = useHeldWhileFetching(isPaused, !listLocked, listKey);
+  // 무엇이 실패했는지는 조회가 끝났을 때만 정한다 — 다시 시도하는 동안 react-query 가 방향만 먼저 바꿔 다른 실패 문구로 바뀌지 않게(WD-1917)
+  const nextPageFailed = useHeldWhileFetching(!listLocked && isFetchNextPageError, !listLocked, listKey);
   const upload = useUploadObjects(datasetId);
   const isMounted = useIsMounted();
   // 업로드가 끝날 때 보고 있는 폴더 — 올린 폴더와 다르면 실패 배너가 보이지 않아 토스트로 알린다 (WD-1893)
@@ -282,6 +259,50 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
   // WD-1443: 「보이는 행이 있는가」 — 받아 둔 목록이 비어 있어도 data 는 있으므로, 오류 분기는 data 가 아니라 행 유무로 판정한다.
   // (캐시된 빈 목록 위 재조회가 실패했을 때 「없음」만 보여 실패를 거짓 안내하던 문제를 막는다.)
   const hasRows = folders.length + items.length > 0;
+  // 목록 자리에 무엇을 그리는가 — 보이는 행이 먼저이고, 오프라인 안내는 지난 오류·빈 목록보다 먼저다(WD-1917)
+  const view = hasRows
+    ? 'rows'
+    : offline
+      ? 'offline'
+      : isError && !stalled
+        ? 'error'
+        : data === undefined || stalled
+          ? 'loading'
+          : 'empty';
+  // WD-1443 리뷰 후속: 「다시 불러오기」·「더 보기」를 누른 뒤의 초점 복구.
+  // 누른 버튼이 사라져 초점이 body 로 떨어졌을 때만 결과 영역으로 옮긴다 — 사용자가 다른 곳에 둔 초점은 빼앗지 않고, 누르지 않은 재조회는 건드리지 않는다.
+  // 누른 목록(key)을 함께 적어 두어, 그 사이 다른 폴더·검색으로 옮기면 버린다(WD-1917).
+  const pressedRef = useRef<{ key: string; buttonGone: boolean } | null>(null);
+  const resultRegionRef = useRef<HTMLDivElement>(null);
+  const markPressed = () => {
+    pressedRef.current = { key: listKey, buttonGone: false };
+  };
+  const retryList = () => {
+    markPressed();
+    void refetch();
+  };
+  useEffect(() => {
+    const pressed = pressedRef.current;
+    if (!pressed) return;
+    if (pressed.key !== listKey) {
+      pressedRef.current = null;
+      return;
+    }
+    const focusResult = () => {
+      if (isFocusDropped()) resultRegionRef.current?.focus({ preventScroll: true });
+    };
+    if (listLocked) {
+      // 조회가 멈추면(오프라인·탭 숨김) 버튼 대신 안내가 보인다 — 안내가 바뀔 때마다 초점을 그 자리로 옮긴다(WD-1917)
+      if (view === 'offline' || view === 'loading') {
+        pressed.buttonGone = true;
+        focusResult();
+      }
+      return;
+    }
+    pressedRef.current = null;
+    // 실패했으면 누른 버튼이 그대로 있어 옮기지 않는다 — 중간에 사라졌을 때만 버튼이 새로 그려져 옮긴다.
+    if (!isError || pressed.buttonGone) focusResult();
+  }, [view, listLocked, isError, listKey]);
   // 검색이 요청당 훑는 상한에 닿아 일부만 찾았다 — 서버가 이어 보기(hasMore)를 끄므로 안내로 알린다.
   const truncated = isSearch && pages.some((p) => p.truncated ?? false);
 
@@ -422,7 +443,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
         </InlineBanner>
       )}
 
-      {!hasRows && offline ? (
+      {view === 'offline' ? (
         // 오프라인이라 목록을 확인하지 못했다 — 빈 목록·지난 오류보다 먼저 알린다. 연결되면 자동으로 다시 읽는다(WD-1917).
         <div key="offline" ref={resultRegionRef} tabIndex={-1} className="focus-visible:outline-none">
           <InlineBanner
@@ -434,7 +455,7 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
             {offlineListMessage('파일')}
           </InlineBanner>
         </div>
-      ) : isError && !hasRows && !stalled ? (
+      ) : view === 'error' ? (
         // 보이는 행이 없는데 조회가 실패했다(첫 조회 실패 또는 WD-1443 빈 캐시 위 재조회 실패).
         // 서버가 폴더 경로를 거부(400, 손으로 고친 ?path=../ 등)하거나 조회가 실패했다 — 빈 목록으로 오인시키지 않고 서버 문구를 보인다.
         // 경로 표시는 그대로 있어 「전체」로 빠져나올 수 있다.
@@ -454,22 +475,22 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
                 variant="outline"
                 size="sm"
                 pending={isRefetching}
-                onClick={() => {
-                  pressedRetryRef.current = { key: listKey, wentOffline: false };
-                  void refetch();
-                }}
+                onClick={retryList}
               >
                 {isRefetching ? '불러오는 중…' : '다시 불러오기'}
               </PendingButton>
             </div>
           )}
         </div>
-      ) : !hasRows && (data === undefined || stalled) ? (
-        // 아직 받은 목록이 없거나, 멈췄던 조회의 응답을 기다리는 중이다(WD-1917).
-        <div className="p-6 text-muted-foreground">불러오는 중…</div>
-      ) : !hasRows ? (
-        <div ref={resultRegionRef} tabIndex={-1} className="p-6 text-muted-foreground focus-visible:outline-none">
-          {emptyMessage}
+      ) : view === 'loading' || view === 'empty' ? (
+        // 불러오는 중 — 아직 받은 목록이 없거나, 멈췄던 조회의 응답을 기다린다(WD-1917). 없음 — 다 읽었는데 비었다.
+        <div
+          key={view}
+          ref={resultRegionRef}
+          tabIndex={-1}
+          className="p-6 text-muted-foreground focus-visible:outline-none"
+        >
+          {view === 'loading' ? '불러오는 중…' : emptyMessage}
         </div>
       ) : (
         <>
@@ -556,28 +577,39 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
           {isError && (
             <div role="alert" className="flex flex-col items-center gap-2 text-center text-sm text-destructive">
               <p>
-                {isFetchNextPageError
+                {nextPageFailed
                   ? '다음 목록을 불러오지 못했습니다. 다시 시도하세요.'
                   : '목록을 새로 불러오지 못했습니다. 다시 시도하세요.'}
               </p>
               <p className="text-xs empty:hidden">{extractApiError(error, '')}</p>
-              {!isFetchNextPageError && (
-                <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isRefetching}>
+              {!nextPageFailed && (
+                <PendingButton
+                  variant="outline"
+                  size="sm"
+                  pending={listLocked}
+                  onClick={retryList}
+                >
                   {isRefetching ? '불러오는 중…' : '다시 불러오기'}
-                </Button>
+                </PendingButton>
               )}
             </div>
           )}
           {hasNextPage && (
-            <button
-              type="button"
-              onClick={() => fetchNextPage()}
-              disabled={isFetchingNextPage}
-              className="mx-auto block rounded-md border px-4 py-2 text-sm hover:bg-accent"
+            <PendingButton
+              variant="outline"
+              pending={listLocked}
+              onClick={() => {
+                markPressed();
+                void fetchNextPage();
+              }}
+              className="mx-auto flex"
             >
-              {isFetchingNextPage ? '불러오는 중…' : '더 보기'}
-            </button>
+              {/* 목록을 다시 읽는 중에도 잠기므로 왜 눌리지 않는지 함께 보인다. 멈춤은 아래 연결 대기 안내가 알린다 */}
+              {fetchStatus === 'fetching' ? '불러오는 중…' : '더 보기'}
+            </PendingButton>
           )}
+          {/* 잠긴 버튼이 있을 때만 연결 대기를 알린다 — 누를 것이 없는 다 받은 목록의 재조회는 조용히 이어진다(WD-1917) */}
+          {(isError || hasNextPage) && <LoadMoreOfflineNotice waiting={listLocked} isPaused={isPaused} label="파일" />}
         </>
       )}
     </div>
