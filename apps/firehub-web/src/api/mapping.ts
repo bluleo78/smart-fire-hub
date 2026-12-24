@@ -11,9 +11,9 @@ export const mappingApi = {
   // 본문의 기준 버전이 서버와 어긋나면 409 EDIT_CONFLICT (WD-1887).
   saveMapping: (datasetId: number, body: SaveMappingRequest) =>
     client.put<MappingResponse>(`/datasets/${datasetId}/mapping`, body),
-  // 저장된 spec을 재검증한 뒤 active로 전환한다.
-  activateMapping: (datasetId: number) =>
-    client.post<MappingResponse>(`/datasets/${datasetId}/mapping/activate`),
+  // 저장된 spec을 재검증한 뒤 active로 전환한다. 기준 버전이 서버와 어긋나면 409 EDIT_CONFLICT (WD-1887).
+  activateMapping: (datasetId: number, expectedUpdatedAt: string) =>
+    client.post<MappingResponse>(`/datasets/${datasetId}/mapping/activate`, { expectedUpdatedAt }),
   getBinding: (datasetId: number) => client.get<DatasetOntologyResponse>(`/datasets/${datasetId}/ontology`),
   // upsert — 200 + 결과 본문. 같은 모델 재연결은 멱등이고, 다른 모델로 바꾸면 이전 모델 기준 매핑이 지워진다(WD-184).
   bindOntology: (datasetId: number, ontologyId: number) =>

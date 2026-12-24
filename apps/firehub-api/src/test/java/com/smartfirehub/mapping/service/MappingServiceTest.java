@@ -183,7 +183,7 @@ class MappingServiceTest {
                     "{\"entities\":[{\"entityType\":\"Building\",\"nameColumn\":\"bld\",\"properties\":[]}],\"relations\":[]}",
                     "draft",
                     SAVED_AT)));
-    service.activate(DS, 42L);
+    service.activate(DS, null, 42L);
     var order = inOrder(ontologyRepository);
     order.verify(ontologyRepository).lockForShare(1L);
     order.verify(ontologyRepository).findById(1L);
@@ -210,7 +210,7 @@ class MappingServiceTest {
                     "{\"entities\":[{\"entityType\":\"Building\",\"nameColumn\":\"bld\",\"properties\":[]}],\"relations\":[]}",
                     "draft",
                     SAVED_AT)));
-    service.activate(DS, 42L);
+    service.activate(DS, null, 42L);
     var order = inOrder(ontologyRepository, datasetRepository, columnRepository);
     order.verify(ontologyRepository).lockForShare(1L);
     order.verify(datasetRepository).lockForMappingWrite(DS);
@@ -266,7 +266,7 @@ class MappingServiceTest {
                     "{\"entities\":[{\"entityType\":\"Incident\",\"nameColumn\":\"id\",\"properties\":[{\"column\":\"memo\",\"propertyName\":\"비고\"}]}],\"relations\":[]}",
                     "active",
                     SAVED_AT)));
-    assertThatThrownBy(() -> service.activate(DS, 42L))
+    assertThatThrownBy(() -> service.activate(DS, null, 42L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("데이터셋에 없는 필드입니다: memo (Incident.비고)");
     verify(mappingRepository, never()).updateStatus(anyLong(), anyString(), any());
@@ -313,7 +313,7 @@ class MappingServiceTest {
                         + "{\"entityType\":\"Incident\",\"nameColumn\":\"bld\",\"properties\":[]}],\"relations\":[]}",
                     "draft",
                     SAVED_AT)));
-    assertThatThrownBy(() -> service.activate(DS, 44L))
+    assertThatThrownBy(() -> service.activate(DS, null, 44L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("Incident");
     verify(mappingRepository, never()).updateStatus(anyLong(), anyString(), any());
@@ -391,7 +391,7 @@ class MappingServiceTest {
                         + "\"properties\":[{\"column\":\"email\",\"propertyName\":\"피해액\"}]}],\"relations\":[]}",
                     "draft",
                     SAVED_AT)));
-    assertThatThrownBy(() -> service.activate(DS, 44L))
+    assertThatThrownBy(() -> service.activate(DS, null, 44L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("피해액");
     verify(mappingRepository, never()).updateStatus(anyLong(), anyString(), any());
@@ -445,7 +445,7 @@ class MappingServiceTest {
                         + "{\"subjectRef\":0,\"relation\":\"OCCURRED_AT\",\"objectRef\":1}]}",
                     "draft",
                     SAVED_AT)));
-    assertThatThrownBy(() -> service.activate(DS, 44L))
+    assertThatThrownBy(() -> service.activate(DS, null, 44L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("OCCURRED_AT");
     verify(mappingRepository, never()).updateStatus(anyLong(), anyString(), any());
@@ -491,7 +491,7 @@ class MappingServiceTest {
     // WD-1887: 존재 확인·잠금 뒤 읽기는 draft, 상태를 바꾼 뒤 읽기는 active.
     when(mappingRepository.findByDataset(DS))
         .thenReturn(draft, draft, Optional.of(new StoredMapping(1L, spec, "active", SAVED_AT)));
-    MappingResponse res = service.activate(DS, 44L);
+    MappingResponse res = service.activate(DS, null, 44L);
     assertThat(res.status()).isEqualTo("active");
     verify(mappingRepository).updateStatus(DS, "active", 44L);
   }
@@ -499,7 +499,7 @@ class MappingServiceTest {
   @Test
   void activate_매핑없으면_400() {
     when(mappingRepository.findByDataset(DS)).thenReturn(Optional.empty());
-    assertThatThrownBy(() -> service.activate(DS, 44L))
+    assertThatThrownBy(() -> service.activate(DS, null, 44L))
         .isInstanceOf(IllegalArgumentException.class);
     verify(mappingRepository, never()).updateStatus(anyLong(), anyString(), any());
   }
@@ -516,7 +516,8 @@ class MappingServiceTest {
                     "draft",
                     SAVED_AT)));
     when(ontologyRepository.findStatusById(1L)).thenReturn("archived");
-    assertThatThrownBy(() -> service.activate(DS, 44L)).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> service.activate(DS, null, 44L))
+        .isInstanceOf(IllegalStateException.class);
     verify(mappingRepository, never()).updateStatus(anyLong(), anyString(), any());
   }
 }

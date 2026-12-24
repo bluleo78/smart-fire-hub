@@ -299,12 +299,12 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
 
     fixtureTransactionTemplate.executeWithoutResult(
         tx -> {
-          mappingService.activate(id, userId);
+          mappingService.activate(id, null, userId);
           tx.setRollbackOnly();
         });
     assertThat(status(id)).isNull();
 
-    mappingService.activate(id, userId);
+    mappingService.activate(id, null, userId);
     assertThat(status(id)).isEqualTo("PENDING");
   }
 
@@ -313,7 +313,7 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
     long id = dataset(false);
     bindingRepository.bind(id, ontologyId, userId);
     mapping(id, "draft");
-    mappingService.activate(id, userId);
+    mappingService.activate(id, null, userId);
     inTenantFixture(
         () ->
             dsl.execute(
@@ -322,7 +322,7 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
                     + " where dataset_id = ?",
                 id));
 
-    mappingService.activate(id, userId);
+    mappingService.activate(id, null, userId);
 
     var row =
         inTenantFixture(
@@ -344,7 +344,7 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
     long id = dataset(false);
     bindingRepository.bind(id, ontologyId, userId);
     mapping(id, "draft");
-    mappingService.activate(id, userId);
+    mappingService.activate(id, null, userId);
     inTenantFixture(
         () ->
             dsl.execute(
@@ -353,7 +353,7 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
                     + " where dataset_id = ?",
                 id));
 
-    mappingService.activate(id, userId);
+    mappingService.activate(id, null, userId);
 
     var row =
         inTenantFixture(
@@ -645,7 +645,7 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
   void 매핑_없는_데이터셋의_매핑_활성화_실패는_등록하지_않는다() {
     long id = dataset(false);
 
-    assertThatThrownBy(() -> mappingService.activate(id, userId))
+    assertThatThrownBy(() -> mappingService.activate(id, null, userId))
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(status(id)).isNull();
   }

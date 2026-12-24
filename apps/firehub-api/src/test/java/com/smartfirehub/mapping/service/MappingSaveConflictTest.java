@@ -127,7 +127,7 @@ class MappingSaveConflictTest extends IntegrationTestBase {
   @Test
   void 다른_곳에서_활성화만_해도_거절되고_활성_상태가_남는다() {
     MappingResponse draft = save(SaveMappingRequest.of(spec("name")));
-    mappingService.activate(datasetId, userId);
+    mappingService.activate(datasetId, null, userId);
 
     assertThatThrownBy(() -> save(request(spec("memo"), draft.updatedAt(), null)))
         .isInstanceOf(EditConflictException.class);
@@ -214,13 +214,61 @@ class MappingSaveConflictTest extends IntegrationTestBase {
             fixtureTransactionTemplate,
             DEFAULT_TEST_TENANT_ID,
             () -> save(SaveMappingRequest.of(spec("memo"))),
-            () -> mappingService.activate(datasetId, userId));
+            () -> mappingService.activate(datasetId, null, userId));
 
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError()).isNull();
     assertThat(out.secondResult().spec()).isEqualTo(spec("memo"));
     assertThat(out.secondResult().status()).isEqualTo("active");
     assertThat(out.secondResult().updatedAt()).isEqualTo(stored().updatedAt());
+  }
+
+  @Test
+  void 읽은_버전으로_활성화하면_성공한다() {
+    MappingResponse draft = save(SaveMappingRequest.of(spec("name")));
+
+    MappingResponse activated = mappingService.activate(datasetId, draft.updatedAt(), userId);
+
+    assertThat(activated.status()).isEqualTo("active");
+    assertThat(activated).isEqualTo(stored());
+  }
+
+  @Test
+  void 옛_버전으로_활성화하면_거절되고_초안으로_남는다() {
+    MappingResponse old = save(SaveMappingRequest.of(spec("name")));
+    MappingResponse latest = save(SaveMappingRequest.of(spec("memo")));
+
+    assertThatThrownBy(() -> mappingService.activate(datasetId, old.updatedAt(), userId))
+        .isInstanceOf(EditConflictException.class)
+        .hasMessage("이 매핑은 화면에 불러온 뒤 다른 곳에서 변경되어 활성화하지 않았습니다. 최신 매핑을 확인한 뒤 다시 활성화하세요.");
+
+    assertThat(stored()).isEqualTo(latest);
+  }
+
+  // 보던 매핑이 재연결로 지워진 것도 바뀐 것이다 — 「활성화할 매핑이 없습니다」 400 이면 화면이 다시 읽지 않는다.
+  @Test
+  void 보던_매핑이_사라졌으면_활성화는_충돌로_답한다() {
+    assertThatThrownBy(
+            () -> mappingService.activate(datasetId, LocalDateTime.of(2026, 1, 1, 0, 0), userId))
+        .isInstanceOf(EditConflictException.class);
+  }
+
+  // 잠금 앞의 비교는 통과했어도 기다리는 사이 저장됐으면 잠금 뒤의 비교가 막는다.
+  @Test
+  void 저장을_기다린_활성화는_기준이_낡았으면_거절된다() throws Exception {
+    LocalDateTime base = save(SaveMappingRequest.of(spec("name"))).updatedAt();
+
+    PausedTransactionRace.Outcome<MappingResponse> out =
+        PausedTransactionRace.run(
+            fixtureTransactionTemplate,
+            DEFAULT_TEST_TENANT_ID,
+            () -> save(SaveMappingRequest.of(spec("memo"))),
+            () -> mappingService.activate(datasetId, base, userId));
+
+    assertThat(out.secondBlocked()).isTrue();
+    assertThat(out.secondError()).isInstanceOf(EditConflictException.class);
+    assertThat(stored().status()).isEqualTo("draft");
+    assertThat(stored().spec()).isEqualTo(spec("memo"));
   }
 
   // 재연결은 이전 모델 기준 매핑을 지운다 — 잠금 전의 존재 확인만 믿으면 사라진 매핑을 활성화하려 든다.
@@ -235,7 +283,7 @@ class MappingSaveConflictTest extends IntegrationTestBase {
               fixtureTransactionTemplate,
               DEFAULT_TEST_TENANT_ID,
               () -> datasetOntologyService.bind(datasetId, otherOntologyId, userId),
-              () -> mappingService.activate(datasetId, userId));
+              () -> mappingService.activate(datasetId, null, userId));
 
       assertThat(out.secondBlocked()).isTrue();
       assertThat(out.secondError())

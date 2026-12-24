@@ -44,7 +44,7 @@ export function useMapping(datasetId: number) {
 }
 
 /**
- * 저장·활성화가 밖의 변경과 겹쳤거나 저장이 편집 충돌로 거절돼(WD-1887) 캐시의 매핑이 최신인지 모르는 상태인가(WD-1845 리뷰 후속).
+ * 저장·활성화가 밖의 변경과 겹쳤거나 편집 충돌로 거절돼(WD-1887) 캐시의 매핑이 최신인지 모르는 상태인가(WD-1845 리뷰 후속).
  * 참인 동안 저장하면 밖에서 바뀐 매핑을 모르고 덮을 수 있다. 매핑을 새로 받으면(다시 읽기·다음 저장 응답) 저절로 풀린다.
  * 컴포넌트 상태가 아니라 캐시에 둬, 탭을 떠났다 돌아와도 남는다. 표시와 견줄 받은 횟수는 조회 결과에 없어 캐시에서 직접 구독한다.
  */
@@ -161,6 +161,20 @@ async function applyMappingResponse(
 }
 
 /**
+ * 저장·활성화가 화면이 모르는 변경 때문에 거절됐으면(409 EDIT_CONFLICT) 매핑과 연결을 다시 읽어 화면이 바뀐 매핑을 보이게 한다(WD-1887).
+ * 둘 다 기다린다 — 요청 중으로 남아야 옛 값으로 잠깐 풀리지 않는다. 재연결로 매핑이 지워진 경우 매핑의 「없음」이 연결보다 먼저 오면
+ * 옛 온톨로지 기준 편집의 저장이 풀린다. 다시 읽기가 실패해도 invalidateQueries 는 거부되지 않아 원래 409 가 그대로 전달된다.
+ * 다른 오류는 서버 상태가 그대로라 읽지 않는다.
+ */
+async function rereadOnEditConflict(queryClient: QueryClient, datasetId: number, error: unknown): Promise<void> {
+  if (!isEditConflict(error)) return;
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: bindingKey(datasetId) }),
+    rereadInDoubt(queryClient, datasetId),
+  ]);
+}
+
+/**
  * 초안 저장. 응답을 캐시에 직접 반영해 재조회 없이 상태 배지를 갱신하고, 다음 저장이 새 updatedAt 을 기준으로 삼게 한다.
  * base 는 저장을 누를 때 화면이 보고 있던 매핑(null = 「없음」) — 서버의 매핑이 그와 다르면 409 로 거절된다(WD-1887).
  */
@@ -181,26 +195,20 @@ export function useSaveMapping(datasetId: number) {
       // 매핑 다시 읽기가 늦어도 위 사용처 무효화는 밀리지 않게 마지막에 기다린다(WD-1845).
       await applyMappingResponse(queryClient, datasetId, data, before);
     },
-    // WD-1887: 화면이 모르는 변경이 있어 거절됐다 — 매핑과 연결을 다시 읽어 화면이 충돌을 보이게 한다.
-    // 둘 다 기다린다 — 저장 중으로 남아야 옛 값으로 잠깐 풀리지 않는다. 재연결로 매핑이 지워진 경우 매핑의 「없음」이 연결보다 먼저 오면
-    // 옛 온톨로지 기준 편집의 저장이 풀린다. 다시 읽기가 실패해도 invalidateQueries 는 거부되지 않아 원래 409 가 그대로 전달된다.
-    // 다른 오류는 서버 상태가 그대로라 읽지 않는다.
-    onError: async (error) => {
-      if (!isEditConflict(error)) return;
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: bindingKey(datasetId) }),
-        rereadInDoubt(queryClient, datasetId),
-      ]);
-    },
+    onError: (error) => rereadOnEditConflict(queryClient, datasetId, error),
   });
 }
 
-/** 활성화. 저장된 spec을 서버가 재검증하므로 실패(400)가 여기서 처음 드러날 수 있다. */
+/**
+ * 활성화. 저장된 spec을 서버가 재검증하므로 실패(400)가 여기서 처음 드러날 수 있다.
+ * base 는 활성화를 누를 때 화면이 보고 있던 매핑 — 서버의 매핑이 그와 다르면 보지 못한 매핑이 그래프에 반영되지 않게 409 로 거절된다(WD-1887).
+ */
 export function useActivateMapping(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => mappingApi.activateMapping(datasetId).then((r) => r.data),
+    mutationFn: (base: MappingResponse) => mappingApi.activateMapping(datasetId, base.updatedAt).then((r) => r.data),
     onMutate: () => queryClient.getQueryData<MappingResponse | null>(mappingKey(datasetId)),
     onSuccess: (data, _variables, before) => applyMappingResponse(queryClient, datasetId, data, before),
+    onError: (error) => rereadOnEditConflict(queryClient, datasetId, error),
   });
 }

@@ -176,7 +176,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const absenceRereadFailed = mapping === null && mappingFailed;
   // 「없음」 재확인 실패는 조회 전용 사용자도 배지가 '확인 중' 에 머무므로 권한과 무관하게 까닭과 다시 읽을 길을 준다(WD-1845).
   const mismatchRereadFailed = canEdit && mismatchedOntologyId !== null && rereadFailed;
-  // 저장과 겹쳤거나 저장을 거절시킨(WD-1887) 밖의 변경을 다시 읽지 못함(실패·오프라인으로 멈춤). 저장 결과와 다른 매핑이 보일 수 있어 풀릴 때까지 알린다(WD-1845 리뷰 후속).
+  // 저장과 겹쳤거나 저장·활성화를 거절시킨(WD-1887) 밖의 변경을 다시 읽지 못함(실패·오프라인으로 멈춤). 저장 결과와 다른 매핑이 보일 수 있어 풀릴 때까지 알린다(WD-1845 리뷰 후속).
   const doubtRereadStuck = mappingInDoubt && (mappingFailed || mappingFetchStatus === 'paused');
   const showRereadBanner = absenceRereadFailed || mismatchRereadFailed || doubtRereadStuck;
   const isOnline = useOnlineStatus();
@@ -297,12 +297,15 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
    * 어긋난다 — 먼저 저장하도록 막는다.
    */
   const handleActivate = async () => {
+    // 활성화할 매핑이 없으면 버튼이 잠겨 있다 — 타입을 좁히는 확인이다.
+    if (!currentMapping) return;
     if (dirty) {
       toast.error('저장되지 않은 변경이 있습니다. 먼저 저장하세요.');
       return;
     }
     try {
-      await activateMapping.mutateAsync();
+      // 화면이 보고 있던 매핑을 기준으로 보낸다 — 그사이 바뀌었으면 409 로 거절되고 다시 읽은 매핑이 보인다(WD-1887).
+      await activateMapping.mutateAsync(currentMapping);
       toast.success('매핑을 활성화했습니다.');
     } catch (error) {
       handleApiError(error, '매핑 활성화에 실패했습니다.');
@@ -432,7 +435,8 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
             onClick={handleSave}
             // 미변경 상태의 재저장은 status를 draft로 되돌리는 부작용만 남기므로 막는다.
             // 연결과 매핑의 온톨로지가 어긋나 다시 읽는 동안은 저장 매핑의 상태도 충돌도 알 수 없어 막는다(WD-1792 리뷰 후속).
-            disabled={!dirty || saveMapping.isPending || saveBlocked}
+            // 활성화 요청 중에도 막는다 — 활성화가 버전을 올리므로 그 전 버전으로 보낸 저장이 「다른 곳에서 변경」으로 거절된다(WD-1887 리뷰 후속).
+            disabled={!dirty || saveMapping.isPending || activateMapping.isPending || saveBlocked}
             data-testid="mapping-save-button"
           >
             {saveMapping.isPending ? '저장 중...' : '초안 저장'}

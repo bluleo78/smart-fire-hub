@@ -207,6 +207,48 @@ describe('useSaveMapping — 기준 버전과 편집 충돌(WD-1887)', () => {
   });
 });
 
+/** WD-1887 리뷰 후속: 활성화도 보고 있던 버전을 보내고, 거절되면 저장과 같이 다시 읽는다. */
+describe('useActivateMapping — 기준 버전과 편집 충돌(WD-1887)', () => {
+  type Reply = Awaited<ReturnType<typeof mappingApi.getMapping>>;
+  const base: MappingResponse = {
+    datasetId: 5,
+    ontologyId: 1,
+    spec: { entities: [], relations: [] },
+    status: 'draft',
+    updatedAt: '2026-12-24T01:00:00.123456',
+  };
+
+  it.each([
+    [409, 'EDIT_CONFLICT', 2],
+    [409, undefined, 1],
+    [400, undefined, 1],
+  ])('%s(%s) 로 실패하면 매핑·연결 조회는 모두 %s번이다', async (status, code, reads) => {
+    const { wrapper } = createQueryHarness();
+    vi.mocked(mappingApi.getMapping).mockResolvedValue({ data: base } as Reply);
+    vi.mocked(mappingApi.getBinding).mockResolvedValue({ data: { datasetId: 5, ontologyId: 1 } } as Awaited<
+      ReturnType<typeof mappingApi.getBinding>
+    >);
+    const error = { isAxiosError: true, response: { status, data: { code } } };
+    vi.mocked(mappingApi.activateMapping).mockRejectedValue(error);
+    const { result } = renderHook(
+      () => ({ binding: useBinding(5), mapping: useMapping(5), activate: useActivateMapping(5) }),
+      { wrapper },
+    );
+    await waitFor(() => {
+      expect(result.current.binding.data).toBeDefined();
+      expect(result.current.mapping.data).toBeDefined();
+    });
+
+    await act(async () => {
+      await expect(result.current.activate.mutateAsync(base)).rejects.toBe(error);
+    });
+
+    expect(mappingApi.activateMapping).toHaveBeenCalledWith(5, '2026-12-24T01:00:00.123456');
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(reads);
+    expect(mappingApi.getBinding).toHaveBeenCalledTimes(reads);
+  });
+});
+
 /** WD-1792 리뷰 후속: 저장·활성화 전에 떠난 조회가 응답보다 늦게 도착해도 옛 값이 응답을 덮으면 안 된다. */
 describe('저장·활성화 응답과 늦은 조회', () => {
   const body = (status: MappingResponse['status'], nameColumn: string): MappingResponse => ({
@@ -241,7 +283,7 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     act(() => void queryClient.invalidateQueries({ queryKey: ['datasets', 5, 'mapping'] }));
     await act(async () => {
       if (label === '저장') await result.current.save.mutateAsync({ spec: { entities: [], relations: [] }, base: null });
-      else await result.current.activate.mutateAsync();
+      else await result.current.activate.mutateAsync(body('draft', 'old'));
     });
     await act(async () => replyLate({ data: body('draft', 'old') } as Reply));
 
@@ -275,7 +317,7 @@ describe('저장·활성화 응답과 늦은 조회', () => {
       const pending =
         label === '저장'
           ? result.current.save.mutateAsync({ spec: { entities: [], relations: [] }, base: null })
-          : result.current.activate.mutateAsync();
+          : result.current.activate.mutateAsync(body('draft', 'old'));
       finished = pending.then((value) => {
         progress.done = true;
         progress.value = value;

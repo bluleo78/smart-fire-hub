@@ -9,6 +9,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -98,6 +100,24 @@ abstract class DatasetOntologyRepositoryContractTest extends TenantPairContractB
     assertThat(rows.get(0).boundBy()).isNull();
     assertThat(Duration.between(rows.get(0).boundAt(), fx.dbNow()).abs())
         .isLessThan(Duration.ofMinutes(1));
+  }
+
+  // WD-1887: 매핑 저장은 잠금 앞뒤로 같은 트랜잭션에서 연결을 두 번 읽는다 — 저장소가 앞 결과를 캐시해 돌려주면 옛 온톨로지로 저장한다.
+  @Test
+  @DisplayName("같은 트랜잭션에서 다시 읽으면 그사이 다른 트랜잭션이 커밋한 재바인딩이 보인다")
+  void 다시_읽으면_새로_커밋된_연결이_보인다() {
+    long datasetId = 999_010L;
+    runA(() -> repository().bind(datasetId, ontologyA1, 42L));
+    runA(
+        () -> {
+          assertThat(repository().findOntologyIdByDataset(datasetId)).contains(ontologyA1);
+          // 다른 스레드라야 이 트랜잭션에 합류하지 않고 따로 커밋한다.
+          CompletableFuture.runAsync(
+                  () -> runA(() -> repository().bind(datasetId, ontologyA2, 42L)))
+              .orTimeout(10, TimeUnit.SECONDS)
+              .join();
+          assertThat(repository().findOntologyIdByDataset(datasetId)).contains(ontologyA2);
+        });
   }
 
   @Test

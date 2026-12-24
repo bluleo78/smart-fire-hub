@@ -168,11 +168,26 @@ class MappingControllerTest extends WebMvcSliceTestBase {
   @Test
   void POST_activate는_dataset_write로_200() throws Exception {
     when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
-    when(mappingService.activate(700L, 1L)).thenReturn(resp("active"));
+    when(mappingService.activate(700L, null, 1L)).thenReturn(resp("active"));
     mockMvc
         .perform(
             post("/api/v1/datasets/700/mapping/activate")
                 .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("active"));
+  }
+
+  // WD-1887: 본문의 expectedUpdatedAt 이 서비스까지 그대로(마이크로초) 간다.
+  @Test
+  void POST_activate_기준_버전을_서비스에_넘긴다() throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
+    when(mappingService.activate(700L, UPDATED_AT, 1L)).thenReturn(resp("active"));
+    mockMvc
+        .perform(
+            post("/api/v1/datasets/700/mapping/activate")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"expectedUpdatedAt\":\"2026-12-24T01:02:03.123456\"}"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("active"));
   }
