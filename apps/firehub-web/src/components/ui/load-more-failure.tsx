@@ -47,7 +47,8 @@ export function LoadMoreFailure({ error, noun, announceKey, onRetry, pending = f
 
   const boxRef = useRef<HTMLDivElement>(null);
   // 다시 시도한 결과가 재시도 불가 오류면 초점을 가진 버튼이 사라져 body 로 빠지므로 안내 상자가 받는다 (WD-1878)
-  const retryFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: boxRef });
+  // 스크롤은 옮기지 않는다 — 기다리는 사이 사용자가 목록의 다른 곳을 보고 있을 수 있다
+  const retryFocus = useRemovedItemFocus({ selector: 'button', fallbackFocusRef: boxRef, preventScroll: true });
 
   return (
     <div

@@ -575,7 +575,8 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // 초점을 가진 「전체 읽음」·「더 보기」가 사라지면 패널이 받는다 — 이웃 「닫기」로 보내면 Enter 를 누르고 있을 때 패널이 닫힌다.
   // 위 effect 보다 뒤에 불러야 「더 보기」는 새 알림이 먼저 받는다 (WD-1798)
   const markAllFocus = useRemovedItemFocus({ selector: '[data-mark-all-read]', fallbackFocusRef: panelRef });
-  const loadMoreFocus = useRemovedItemFocus({ selector: LOAD_MORE_SELECTOR, fallbackFocusRef: panelRef });
+  // 「더 보기」 쪽은 스크롤을 옮기지 않는다 — 기다리는 사이 사용자가 목록의 다른 곳을 보고 있을 수 있다 (WD-1878)
+  const loadMoreFocus = useRemovedItemFocus({ selector: LOAD_MORE_SELECTOR, fallbackFocusRef: panelRef, preventScroll: true });
 
   /** 상세에서 목록으로 — 상세의 버튼이 사라져 포커스가 body 로 떨어지지 않게 패널로 옮긴다(WD-422). 연 알림이 목록에 있으면 위 effect 가 그리로 다시 옮긴다(WD-1765) */
   const backToList = useCallback(() => {

@@ -15,7 +15,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { LoadMoreFailure } from '@/components/ui/load-more-failure';
+import { LoadMoreFailure, LoadMoreOfflineNotice } from '@/components/ui/load-more-failure';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
@@ -322,19 +322,25 @@ export default function ReviewInboxPage() {
       ? { pageCount: data.pages.length, dataUpdatedAt, resetKey: reviewItemsPendingKey(filter).join('/'), isFetchNextPageError }
       : undefined,
   });
+  // 다음 쪽을 부를 수 없는 동안 — 재조회 중에 부르면 그 조회가 취소돼 방금 처리한 항목이 목록에 남고,
+  // 오프라인으로 멈춘 조회는 연결되면 저절로 이어진다 (WD-1878)
+  const loadMoreLocked = isFetching || isPaused;
   // 「더 보기」 실패 안내는 배경 재조회가 쿼리의 실패 표시를 지워도 다음 쪽이 붙거나 탭이 바뀔 때까지 남긴다 (WD-1878)
   const loadMoreFailure = useNextPageFailure({
-    isFetchNextPageError, settled: !isFetching && !isPaused, error, errorUpdatedAt,
+    isFetchNextPageError, settled: !loadMoreLocked, error, errorUpdatedAt,
     pageCount: data?.pages.length ?? 0, hasNextPage, resetKey: filterTab,
   });
   // 초점을 가진 「더 보기」·「다시 시도」·안내 상자가 사라지면(실패·성공·배경 재조회) 그 자리에 새로 온 버튼이나 안내가 받고,
-  // 자리째 없어지면(마지막 쪽) 첫 새 행의 첫 조작 요소가 받는다. 그 행이 없거나 창 렌더링으로 그려지지 않았으면 표(복귀 지점, #337)다.
+  // 누른 요청으로 마지막 쪽이 와서 자리째 없어지면 첫 새 행의 첫 조작 요소가 받는다. 누르지 않았는데 없어졌거나(배경 재조회),
+  // 새 행이 없거나 창 렌더링으로 그려지지 않았으면 표(복귀 지점, #337)다.
   // 사용자가 다른 곳으로 옮긴 초점은 훅이 빼앗지 않는다 (WD-1878)
-  const seenIdsRef = useRef<ReadonlySet<number>>(new Set());
+  const seenIdsRef = useRef<ReadonlySet<number> | null>(null);
   const loadMoreFocus = useRemovedItemFocus({
     selector: `button, ${LOAD_FAILURE_FOCUS_SELECTOR}`,
+    preventScroll: true, // 기다리는 사이 사용자가 스크롤한 자리를 지킨다
     fallbackFocusRef: () => {
-      const firstNew = pending?.find((r) => !seenIdsRef.current.has(r.id));
+      const seen = seenIdsRef.current;
+      const firstNew = seen && pending?.find((r) => !seen.has(r.id));
       return retryTableProps.ref.current?.querySelector<HTMLElement>(
         `[data-review-id="${firstNew?.id}"] :is(input, button:not(:disabled))`,
       ) ?? retryTableProps.ref.current;
@@ -345,6 +351,11 @@ export default function ReviewInboxPage() {
     seenIdsRef.current = new Set(pending?.map((r) => r.id));
     void fetchNextPage();
   };
+  // 누른 요청이 끝나면 적어 둔 행을 버린다 — 남겨 두면 나중의 배경 재조회가 초점을 엉뚱한 행으로 보낸다.
+  // 초점은 같은 커밋의 layout effect(useRemovedItemFocus)가 먼저 옮긴다. 오프라인으로 멈춘 요청은 아직 기다리는 중이다 (WD-1878)
+  useEffect(() => {
+    if (!isFetchingNextPage && !isPaused) seenIdsRef.current = null;
+  }, [isFetchingNextPage, isPaused]);
   const approve = useApproveReviewItem();
   const reject = useRejectReviewItem();
   const queryClient = useQueryClient();
@@ -684,20 +695,20 @@ export default function ReviewInboxPage() {
         {/* 「더 보기」 조회가 실패해도 이미 받은 행은 남는다(WD-956) — 실패를 알리고 「다시 시도」로 이어 받게 한다.
             여기서는 클릭해도 블록이 남아(성공해야 사라짐) 겹침 요청이 생길 수 있어 pending 으로 잠근다(초점 유지). */}
         {hasNextPage && (
-          <div {...loadMoreFocus}>
+          <div {...loadMoreFocus} className="space-y-2">
             {loadMoreFailure ? (
               <LoadMoreFailure
                 error={loadMoreFailure.error}
                 noun="AI 검수 항목"
                 announceKey={loadMoreFailure.errorUpdatedAt}
-                pending={isFetchingNextPage}
+                pending={loadMoreLocked}
                 onRetry={loadNextPage}
               />
             ) : (
               // 받는 동안 disabled 로 잠그면 초점이 body 로 떨어져 PendingButton(aria-disabled)을 쓴다 (WD-1878).
               // ghost 에 덧씌운 클래스는 예전 버튼의 테두리·크기·글자 모양을 그대로 두려는 것.
               <PendingButton
-                pending={isFetchingNextPage}
+                pending={loadMoreLocked}
                 variant="ghost"
                 className="mx-auto flex h-auto w-fit rounded-md border px-4 py-2 font-normal hover:bg-accent dark:hover:bg-accent"
                 onClick={loadNextPage}
@@ -705,6 +716,7 @@ export default function ReviewInboxPage() {
                 {isFetchingNextPage ? '불러오는 중…' : '더 보기'}
               </PendingButton>
             )}
+            <LoadMoreOfflineNotice waiting={loadMoreLocked} isPaused={isPaused} label="AI 검수" />
           </div>
         )}
         </TabsControlsContent>
