@@ -88,7 +88,9 @@ function App() {
               </Route>
             </Route>
           </Routes>
-          <Toaster />
+          {/* containerAriaLabel: 알림 영역 이름을 스크린 리더가 sonner 기본값 「Notifications」로 읽지 않게 한다
+              (WD-1884). web 의 App.tsx 와 같은 값이다. */}
+          <Toaster containerAriaLabel="알림" />
         </AuthProvider>
       </BrowserRouter>
     </ThemeProvider>

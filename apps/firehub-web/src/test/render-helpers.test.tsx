@@ -2,7 +2,7 @@
  * renderScreen·renderPage 자기 시험(WD-1429) — 도구가 MSW·라우터·인증 컨텍스트를 제대로 엮는지 본다.
  */
 import { useQuery } from '@tanstack/react-query';
-import { act, screen } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -98,6 +98,23 @@ describe('renderScreen 의 toastDuration (WD-1799)', () => {
 
   it('Infinity 를 주면 저절로 사라지지 않는다', () => {
     expect(toastAfterTenSeconds({ toastDuration: Infinity })).toBeInTheDocument();
+  });
+});
+
+/** 알림(토스트) 영역의 접근 가능한 이름 — sonner 기본값은 영어 「Notifications alt+T」다. 앱과 시험용 화면이 같은 한국어 이름을 쓰는지 본다. */
+describe('알림(토스트) 영역 이름 (WD-1884)', () => {
+  it('앱의 알림 영역 이름은 한국어다', async () => {
+    renderPage('/');
+    expect(await screen.findByRole('region', { name: /^알림 / }, { timeout: PAGE_LOAD_TIMEOUT })).toBeInTheDocument();
+  });
+
+  it('시험용 화면(renderScreen)도 앱과 같은 이름을 쓰고, 토스트는 그 영역 안에 뜬다', async () => {
+    renderScreen(<div />);
+    act(() => {
+      toast('저장했습니다');
+    });
+    const region = await screen.findByRole('region', { name: /^알림 / });
+    expect(await within(region).findByText('저장했습니다')).toBeInTheDocument();
   });
 });
 
