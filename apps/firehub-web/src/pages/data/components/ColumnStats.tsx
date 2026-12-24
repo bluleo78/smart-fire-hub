@@ -152,7 +152,7 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
             <span className="text-muted-foreground">Max</span>
             <span>{stats.maxValue ?? '-'}</span>
             <span className="text-muted-foreground">Avg</span>
-            <span>{formatColumnAverage(stats)}</span>
+            <span>{formatColumnAverage(stats.avgValue)}</span>
           </>
         )}
         {/* (WD-1831) 머리글의 날짜 범위는 말줄임되므로 창에서 전체 값을 보여 준다 — 값이 있는 쪽만 */}
@@ -315,7 +315,7 @@ export function ColumnExpandedStats({
             { label: '최댓값', value: stats.maxValue ?? '-' },
             {
               label: '평균값',
-              value: formatColumnAverage(stats),
+              value: formatColumnAverage(stats.avgValue),
             },
           ].map(({ label, value }) => (
             <div key={label} className="rounded-md border bg-card p-3 text-center">

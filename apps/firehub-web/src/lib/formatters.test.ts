@@ -597,23 +597,16 @@ describe('formatDate 포매터 재사용 (WD-1293)', () => {
 
 // 열 통계의 평균 — 작은 소수 열의 평균이 0.00 으로 보이지 않아야 한다
 describe('formatColumnAverage (WD-1881)', () => {
-  const format = (avgValue: number | null, minValue: string | null = null, maxValue: string | null = null) =>
-    formatColumnAverage({ avgValue, minValue, maxValue });
-
-  it('평균이 없으면 - 다', () => expect(format(null)).toBe('-'));
+  it('평균이 없으면 - 다', () => expect(formatColumnAverage(null)).toBe('-'));
+  // 서버는 NaN 평균을 null 로 비워 보내지만, 수가 아닌 값(JSON 에서는 문자열 "NaN")이 와도 화면이 멈추지 않아야 한다
+  it.each([NaN, Infinity, -Infinity, 'NaN' as unknown as number])('유한한 수가 아닌 %s 는 - 다', (value) =>
+    expect(formatColumnAverage(value)).toBe('-'),
+  );
   it.each([
-    [0, '0.00'], [0.1, '0.10'], [20.25, '20.25'], [305.5, '305.50'], [-3.14159, '-3.14'], [123456789012.5, '123456789012.50'],
-  ])('보통 크기 %s 는 소수 둘째 자리까지다', (value, text) => expect(format(value)).toBe(text));
+    [0, '0.00'], [0.1, '0.10'], [1 / 3, '0.33'], [20.25, '20.25'], [305.5, '305.50'], [-3.14159, '-3.14'], [123456789012.5, '123456789012.50'],
+  ])('보통 크기 %s 는 소수 둘째 자리까지다', (value, text) => expect(formatColumnAverage(value)).toBe(text));
   it.each([
     [0.004, '0.004'], [-0.004, '-0.004'], [0.05, '0.05'], [0.0123, '0.0123'], [0.0123456, '0.0123'], [0.09999, '0.10'], [0.0000004, '0.0000004'],
-  ])('0.1 보다 작은 %s 는 유효숫자 3자리까지 남긴다', (value, text) => expect(format(value)).toBe(text));
-  // MySQL 은 평균을 DOUBLE 로 구해, 합이 0 인 열에 값 크기에 비례하는 오차가 남는다
-  it.each([
-    [1.85e-17, '-0.300000', '0.200000'],
-    [-1.89e-14, '-1000.010000', '1234.560000'],
-    [1.017e-6, '-123456789012.300000', '123456789012.100000'],
-  ])('계산 오차 %s (최소 %s, 최대 %s)는 0.00 이다', (avg, min, max) => expect(format(avg, min, max)).toBe('0.00'));
-  it('값이 모두 작은 열의 아주 작은 평균은 오차로 보지 않는다', () => {
-    expect(format(5e-10, '0.000000', '0.000001')).toBe('0.0000000005');
-  });
+    [5e-10, '0.0000000005'],
+  ])('0.1 보다 작은 %s 는 유효숫자 3자리까지 남긴다', (value, text) => expect(formatColumnAverage(value)).toBe(text));
 });

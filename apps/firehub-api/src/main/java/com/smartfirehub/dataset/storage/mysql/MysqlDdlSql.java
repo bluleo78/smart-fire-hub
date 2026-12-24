@@ -251,7 +251,8 @@ public final class MysqlDdlSql {
   /**
    * 컬럼 통계 집계 쿼리: 총건수·NULL 수·고유값 수·최소/최대. MIN/MAX 는 컬럼의 실제 타입 순서로 집계한 뒤 문자열로 바꾼다(문자열로 먼저 바꾸면 사전순이
    * 된다). 논리 타입이 숫자(INTEGER·DECIMAL)면 {@code AVG_VAL} 평균 열을 더한다(타입이 null 이면 평균 없음) — MySQL 의
-   * 정수·DECIMAL 평균은 소수 4자리로 잘리므로 DOUBLE 로 바꿔 평균한다(PG 와 같은 정밀도). 결과 열 이름은 Tibero 와 같다.
+   * 평균은 열의 소수 자릿수보다 4자리만 더 남기고 자르므로, 소수 자릿수가 넉넉한 DECIMAL 로 바꿔 평균한다. DOUBLE 로 바꾸면 합이 0 인 열에도 계산 오차가
+   * 남는다(WD-1881). 정수부 35자리라 BIGINT·DECIMAL(18,6) 의 합도 넘치지 않는다. 결과 열 이름은 Tibero 와 같다.
    */
   public static String columnStats(String schema, String table, String column, String dataType) {
     String qc = MysqlNames.quote(column);
@@ -266,7 +267,7 @@ public final class MysqlDdlSql {
         + ") AS CHAR) AS MIN_VAL, CAST(MAX("
         + qc
         + ") AS CHAR) AS MAX_VAL"
-        + (isNumeric(dataType) ? ", AVG(CAST(" + qc + " AS DOUBLE)) AS AVG_VAL" : "")
+        + (isNumeric(dataType) ? ", AVG(CAST(" + qc + " AS DECIMAL(65,30))) AS AVG_VAL" : "")
         + " FROM "
         + MysqlNames.qualified(schema, table);
   }
