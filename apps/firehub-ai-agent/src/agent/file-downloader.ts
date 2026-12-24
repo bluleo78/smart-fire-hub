@@ -22,16 +22,42 @@ export interface AttachmentMeta {
   category: string;
 }
 
+/** 리눅스 파일 이름 한도(바이트). api 는 이름을 255'자'까지 받아 한글이면 이 값을 넘을 수 있다. */
+const MAX_FILENAME_BYTES = 255;
+
+/** 이보다 긴 "확장자"는 확장자로 보지 않는다 — 점 뒤가 길 때 이름 앞부분이 통째로 사라지지 않게 한다. */
+const MAX_EXTENSION_BYTES = 32;
+
 /**
- * 다운로드 파일명을 만든다 — 공백은 Claude CLI Read 도구를 깨므로 `_` 로 바꾸고, 경로 구분자는 버린다.
+ * UTF-8 로 maxBytes 이하가 되도록 뒤를 자른다. encodeInto 는 코드 포인트 중간에서 끊지 않아 깨진 바이트가
+ * 남지 않는다(조합형 한글은 마지막 음절의 받침이 빠질 수 있다).
+ */
+function truncateUtf8(text: string, maxBytes: number): string {
+  return text.slice(0, new TextEncoder().encodeInto(text, new Uint8Array(maxBytes)).read);
+}
+
+/** 파일 이름을 한도 안으로 줄인다 — AI 가 파일 종류를 알도록 확장자는 남기고 앞부분을 자른다. */
+function limitFilenameBytes(name: string): string {
+  const rawExt = path.extname(name);
+  const ext = Buffer.byteLength(rawExt) <= MAX_EXTENSION_BYTES ? rawExt : '';
+  const stem = name.slice(0, name.length - ext.length);
+  return truncateUtf8(stem, MAX_FILENAME_BYTES - Buffer.byteLength(ext)) + ext;
+}
+
+/**
+ * 다운로드 파일명을 만든다 — 경로 구분자는 버리고, 글자·숫자·`.`·`-`·`_` 밖의 문자는 `_` 로 바꾼다.
+ *
+ * <p>공백은 Claude CLI Read 도구를 깬다. 따옴표·`$()`·백틱 같은 셸 특수 문자는, 첨부 안내
+ * (system-prompt.ts)가 AI 에게 이 경로를 셸 명령에 넣게 하므로 명령을 깨거나 이름에 든 명령을 실행시킨다
+ * (WD-1928). 막을 문자를 늘어놓지 않고 남길 문자만 정하며, 한글(조합형 포함) 등 각 언어의 글자와 결합 문자는 남긴다.
  *
  * <p>WD-55: 원본 이름은 업로드한 사용자가 정한 값이다. `../../opencode.json` 같은 이름을 그대로 쓰면
  * 다운로드 디렉터리를 벗어나 작업 디렉터리의 opencode.json·AGENTS.md(opencode 가 설정·시스템 지시로
  * 읽는다)를 덮어쓸 수 있다. 마지막 세그먼트만 남기고, 그것도 쓸 수 없으면 `file-<id>` 로 대신한다.
  */
 function sanitizeFilename(name: string, fileId: number): string {
-  const base = (name.split(/[\\/]/).pop() ?? '').replace(/\s+/g, '_');
-  return base === '' || base === '.' || base === '..' ? `file-${fileId}` : base;
+  const base = (name.split(/[\\/]/).pop() ?? '').replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '_');
+  return base === '' || base === '.' || base === '..' ? `file-${fileId}` : limitFilenameBytes(base);
 }
 
 /**
