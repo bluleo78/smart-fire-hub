@@ -88,7 +88,8 @@ export function renderScreen(
       <BrowserRouter>
         <TooltipProvider delayDuration={0}>
           {route === undefined ? ui : <Routes><Route path={route} element={ui} /></Routes>}
-          <Toaster richColors duration={toastDuration} />
+          {/* App.tsx 의 Toaster 와 같은 설정으로 둔다 */}
+          <Toaster richColors duration={toastDuration} toastOptions={{ closeButtonAriaLabel: '알림 닫기' }} />
         </TooltipProvider>
       </BrowserRouter>
     </AuthContext.Provider>,

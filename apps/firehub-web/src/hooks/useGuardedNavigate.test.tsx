@@ -194,6 +194,15 @@ describe('useGuardedNavigate (WD-1776)', () => {
     expect(currentLocation()).toBe('/form');
   });
 
+  it('옵션이 함수면 그 함수가 이탈이라고 한 search 변경만 묻는다 (WD-1802)', () => {
+    renderGuard({ dirty: true, options: { interceptSamePathSearch: (url) => url.searchParams.get('x') !== '1' } });
+    go('search');
+    expect(dialogs()).toHaveLength(0);
+    expect(currentLocation()).toBe('/form?x=1');
+    go('same');
+    expect(dialogs()).toHaveLength(1);
+  });
+
   // 호출부(AI 도구 카드)는 이 값으로 「지금 이동했는가」를 판단한다 (WD-1786)
   it('막을 가드가 없으면 true, 있으면 false 를 돌려준다', () => {
     renderGuard({ dirty: true });

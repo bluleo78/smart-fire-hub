@@ -60,6 +60,7 @@ type PendingTarget = { to: string; state?: unknown } | { action: LeaveAction };
  *   // isDirty 대신 판정 함수(() => boolean)를 넘기면 이동 시도·beforeunload 때에만 불러 판정한다 (WD-642).
  *   // 두 번째 인자(선택) { onStay } 는 확인창에서 「취소」/Esc 로 남기를 고른 때 한 번, { onLeave } 는 「이탈」을 확정한 때 한 번 불린다 (WD-662·WD-1166).
  *   // { interceptSamePathSearch: true } — 같은 pathname 안에서 검색만 바뀌는 링크도 이탈로 본다(옵션을 켠 페이지만, 해시 링크는 통과) (WD-1377 리뷰 1).
+ *   // 함수를 넘기면 검색이 바뀌는 이동마다 갈 주소로 불러, true 를 돌려준 것만 이탈로 본다 (WD-1802).
  *   return <>{...page UI}{dialog}</>;
  *
  * - (이슈 #634) 위 (2)의 document click 캡처는 클릭 경로에 `<a href>`가 있을 때만 동작한다.
@@ -79,7 +80,8 @@ export function useUnsavedChangesGuard(
     onLeave?: () => void;
     // (WD-1377 리뷰 1) 켜면 같은 pathname 안에서 search 만 바뀌는 링크도 이탈로 본다 —
     // 래퍼가 검색까지 라우트 키로 다시 마운트하므로 확인 없이 넘기면 편집이 버려진다. 기본값 false(기존 동작 유지).
-    interceptSamePathSearch?: boolean;
+    // 검색이 바뀌어도 편집이 남는 이동이 섞인 페이지는 함수로 가른다 — 남는데 물으면 「이탈」 뒤에도 또 묻는다 (WD-1802).
+    interceptSamePathSearch?: boolean | ((url: URL) => boolean);
   },
 ) {
   const navigate = useNavigate();
@@ -203,7 +205,9 @@ export function useUnsavedChangesGuard(
     if (url.pathname !== locationRef.current.pathname) return true;
     // 옵션을 켠 페이지만 검색이 다른 같은 경로 이동을 이탈로 본다 —
     // 해시 이동(본문 건너뛰기 등)은 옵션을 켜도 통과시킨다(스크롤은 이탈이 아니다).
-    return !!interceptSamePathSearchRef.current && url.search !== locationRef.current.search;
+    if (url.search === locationRef.current.search) return false;
+    const intercept = interceptSamePathSearchRef.current;
+    return typeof intercept === 'function' ? intercept(url) : !!intercept;
   }, []);
 
   // (1) popstate 가로채기 — `unsaved-changes-guard-registry`의 전역 인터셉터(main.tsx에서 1회

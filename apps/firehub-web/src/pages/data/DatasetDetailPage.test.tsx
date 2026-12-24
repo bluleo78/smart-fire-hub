@@ -10,7 +10,7 @@
  */
 import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2125,8 +2125,8 @@ describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가�
     ['프로그램 이동', 'button', '바깥 이동'],
   ] as const;
 
-  /** 필드 탭으로 상세를 열고 바깥 링크·버튼을 함께 그린다 */
-  async function openColumns() {
+  /** tab 탭으로 상세를 열고 바깥 링크·버튼을 함께 그린다 */
+  async function openDetail(tabParam: 'columns' | 'info') {
     const view = renderScreen(
       <>
         <Routes>
@@ -2134,8 +2134,13 @@ describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가�
         </Routes>
         <Elsewhere />
       </>,
-      { path: `${TARGET}?tab=columns`, handlers: [...datasetDetailHandlers(1, { detail }), ...dataBaseHandlers()] },
+      { path: `${TARGET}?tab=${tabParam}`, handlers: [...datasetDetailHandlers(1, { detail }), ...dataBaseHandlers()] },
     );
+    await waitForHeading();
+    return view;
+  }
+  async function openColumns() {
+    const view = await openDetail('columns');
     await screen.findByText('제목 설명');
     return view;
   }
@@ -2188,11 +2193,23 @@ describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가�
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
-  const CLONE_NOTICE = '데이터셋은 이미 복제되었습니다. 저장하지 않은 변경을 정리한 뒤 복제본으로 이동하세요.';
+  // 탭이 바뀌지 않으면 편집이 버려지지 않는다 — 물으면 「이탈」해도 편집이 남아 다음 이동 때 또 묻는다 (리뷰 후속)
+  it.each(ways)('%s: 탭이 그대로인 주소로 옮기면 묻지 않고 편집이 남는다', async (_way, role, name) => {
+    const { user, location } = await openDetail('info');
+    await editInfo(user);
+
+    await user.click(screen.getByRole(role, { name }));
+
+    await waitFor(() => expect(location()).toBe(TARGET));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('설명')).toHaveValue('저장 안 한 설명');
+  });
+
+  const CLONE_NOTICE = '데이터셋은 이미 복제되었습니다.';
   const COPY_PATH = '/data/datasets/2';
 
   /** 복제 성공 응답(새 데이터셋 2)을 깔고 정보 탭을 연다 — 복제본으로 옮긴 뒤를 보려고 2번 조회도 둔다 */
-  async function openInfoForClone() {
+  async function openInfoForClone(handlers: RequestHandler[] = []) {
     const copy = createDatasetDetail({ id: 2, name: '테스트 데이터셋_copy', tableName: 'test_dataset_copy' });
     const clone = captureRequests('post', '/datasets/1/clone', () => HttpResponse.json(copy));
     const view = renderScreen(
@@ -2204,7 +2221,7 @@ describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가�
       </>,
       {
         path: TARGET,
-        handlers: [clone.handler, ...datasetDetailHandlers(1), ...datasetDetailHandlers(2, { detail: copy }), ...dataBaseHandlers()],
+        handlers: [...handlers, clone.handler, ...datasetDetailHandlers(1), ...datasetDetailHandlers(2, { detail: copy }), ...dataBaseHandlers()],
       },
     );
     await waitForHeading();
@@ -2249,6 +2266,29 @@ describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가�
     expect(screen.getByRole('button', { name: '복제본 보기' })).toBeInTheDocument();
   });
 
+  it('확인 창이 떠 있는 동안 저장이 끝나면 「취소」 안내에 변경을 정리하라는 말이 없고, 「복제본 보기」가 바로 옮긴다', async () => {
+    const gate = createGate();
+    const save = captureRequests('put', '/datasets/1', async () => {
+      await gate.promise;
+      return HttpResponse.json({});
+    });
+    const { user, location } = await openInfoForClone([save.handler]);
+    await editInfo(user);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    await cloneNow(user);
+    await findGuardDialog();
+
+    gate.release();
+    await screen.findByText('데이터셋 정보가 업데이트되었습니다.');
+    await answer(user, '취소');
+
+    // 글 전체가 같아야 찾는다 — 뒤에 변경을 정리하라는 말이 붙으면 실패한다
+    expect(await screen.findByText(CLONE_NOTICE)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '복제본 보기' }));
+    await waitFor(() => expect(location()).toBe(COPY_PATH));
+  });
+
   it('「복제본 보기」도 확인하고, 또 「취소」하면 안내가 다시 뜨며 「이탈」하면 복제본으로 간다', async () => {
     const { user, location } = await openInfoForClone();
     await editInfo(user);
@@ -2277,7 +2317,7 @@ describe('데이터셋 상세 — 같은 데이터셋 링크·복제 이탈 가�
     await cloneNow(user);
     await answer(user, '취소');
     await screen.findByText(CLONE_NOTICE);
-    await user.click(screen.getByRole('button', { name: 'Close toast' }));
+    await user.click(screen.getByRole('button', { name: '알림 닫기' }));
     await noticeGone();
 
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
