@@ -89,8 +89,9 @@ function App() {
             </Route>
           </Routes>
           {/* containerAriaLabel: 알림 영역 이름을 스크린 리더가 sonner 기본값 「Notifications」로 읽지 않게 한다
-              (WD-1884). web 의 App.tsx 와 같은 값이다. */}
-          <Toaster containerAriaLabel="알림" />
+              (WD-1884). web 의 App.tsx 와 같은 값이다.
+              richColors: 성공·정보·경고·오류 알림의 배경색을 종류마다 다르게 한다(WD-1907). 글자색은 ui/sonner.tsx 가 정한다. */}
+          <Toaster containerAriaLabel="알림" richColors />
         </AuthProvider>
       </BrowserRouter>
     </ThemeProvider>
