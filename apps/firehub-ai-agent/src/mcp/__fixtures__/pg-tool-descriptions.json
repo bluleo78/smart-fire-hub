@@ -1771,7 +1771,7 @@
           "description": "승인할 검수 항목 ID"
         },
         "correctedValue": {
-          "description": "속성 정규화 항목의 정정값(itemType=property 에서 필수)",
+          "description": "속성 정규화 항목의 정정값(itemType=property 에서 필수). number 속성은 속성에 정한 단위 기준 숫자 — 단위가 만원이면 3천만원은 3000",
           "type": "string"
         }
       },
@@ -2198,7 +2198,7 @@
                 "description": "비교 연산자"
               },
               "value": {
-                "description": "비교값(number 속성은 원 단위 정수)",
+                "description": "비교값(number 속성은 속성에 정한 단위 기준 숫자 — 단위는 graphrag_describe_ontology 의 filterableProperties[].unit. 예: 3천만원은 단위가 만원이면 3000, 원이거나 없으면 30000000)",
                 "type": [
                   "number",
                   "string"

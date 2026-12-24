@@ -839,7 +839,7 @@ export function registerGraphragTools(
         + 'itemType=property 항목은 정정값(correctedValue)이 반드시 필요하다.',
       {
         id: z.number().describe('승인할 검수 항목 ID'),
-        correctedValue: z.string().optional().describe('속성 정규화 항목의 정정값(itemType=property 에서 필수)'),
+        correctedValue: z.string().optional().describe('속성 정규화 항목의 정정값(itemType=property 에서 필수). number 속성은 속성에 정한 단위 기준 숫자 — 단위가 만원이면 3천만원은 3000'),
       },
       async (args: { id: number; correctedValue?: string }) => {
         // 항목 타입을 **먼저 확정**한 뒤 인자 정합성을 본다.
@@ -933,7 +933,7 @@ export function registerGraphragTools(
         filters: z.array(z.object({
           property: z.string().describe('온톨로지에 정의된 속성명(graphrag_describe_ontology 의 filterableProperties[].name)'),
           operator: z.enum(['gt', 'gte', 'lt', 'lte', 'eq', 'neq', 'contains']).describe('비교 연산자'),
-          value: z.union([z.number(), z.string()]).describe('비교값(number 속성은 원 단위 정수)'),
+          value: z.union([z.number(), z.string()]).describe('비교값(number 속성은 속성에 정한 단위 기준 숫자 — 단위는 graphrag_describe_ontology 의 filterableProperties[].unit. 예: 3천만원은 단위가 만원이면 3000, 원이거나 없으면 30000000)'),
         })).describe('AND 로 결합되는 술어 목록'),
       },
       async (args: { ontologyId: number; entityType: string; filters: Array<{ property: string; operator: Operator; value: number | string }> }) => {

@@ -64,8 +64,15 @@ const NOTE_CONDITION = /[당/\d조억만천백십]|기준/;
 
 // 값에서 뗄 단위. won 이면 앞에 붙은 'KRW'·'₩'도 뗀다.
 // notations 가 null 이면 단위 속 수 글자를 값과 가를 수 없어 수 글자가 든 값은 읽지 않는다.
+// scale 은 '만원'의 1만처럼 단위에 붙은 수의 크기다 — 저장 값은 이 단위 기준이다(WD-1863).
 // unitless 는 속성에 단위가 없다는 뜻이다.
-interface RemovableUnit { won: boolean; notations: string[] | null; unitless?: boolean; }
+interface RemovableUnit { won: boolean; notations: string[] | null; scale: number; unitless?: boolean; }
+
+// 단위 앞 수 글자('만'·'백만'·'십억')의 크기. 읽지 못하면 null.
+// 조·억·만은 앞에 수가 있어야 문법에 맞으므로 1을 붙여 읽는다('만' → '1만').
+function unitScale(prefix: string): number | null {
+  return readAmount(/^[조억만]/.test(prefix) ? `1${prefix}` : prefix);
+}
 
 // '조'를 1조로 읽어도 되는 단위인가. 세는 말 앞의 '조'는 '5조건'·'5조회'처럼 낱말의 일부이거나 팀 수다.
 function allowsTrillion(notation: string): boolean {
@@ -99,14 +106,18 @@ function splitCondition(notation: string): { base: string; per: string; note: st
 function removableUnit(unit: string | undefined, raw: string): RemovableUnit {
   const u = unitName(unit);
   // 단위가 없으면 원이나 세는 말로 본다. 다만 '₩5000명'처럼 원 표기가 있으면 세는 말은 떼지 않는다.
-  if (!u) return { won: true, unitless: true, notations: WON_MARK.test(raw) ? WON_NOTATIONS : [...WON_NOTATIONS, ...COUNT_UNITS] };
-  // '만원'·'만명'을 통째로 떼면 '3500만원'이 3500 이 되므로 '원'·'명'만 떼고 '만'은 값으로 읽는다.
+  if (!u) return { won: true, unitless: true, scale: 1, notations: WON_MARK.test(raw) ? WON_NOTATIONS : [...WON_NOTATIONS, ...COUNT_UNITS] };
+  // '만원'·'만명'은 '원'·'명'만 떼고 원문의 '만'은 값으로 읽은 뒤, 단위의 척도(1만)로 나눠 속성 단위 기준으로 맞춘다.
   const tail = u.replace(/^[조억만천백십]+/, '');
+  const prefix = u.slice(0, u.length - tail.length);
+  // 수 글자가 없으면 척도는 1. 읽지 못하는 척도('만만원')면 '원'·'₩'도 떼지 않아 숫자만 적힌 값 말고는 모두 검수로 간다.
+  const scale = prefix ? unitScale(prefix) : 1;
+  if (scale === null) return { won: false, scale: 1, notations: null };
   const { base, per, note } = splitCondition(tail);
   // '원/월'처럼 조건이 붙은 원 단위도 원문에는 보통 '50만원'으로 적힌다. '원(VAT)별도'처럼 괄호 뒤에 말이 더 있어도 같다.
   if (WON_UNIT.test(tail) || WON_UNIT.test(tail.replace(/[/(].*$/, ''))) {
     const withPer = per ? WON_NOTATIONS.map((n) => n + per) : [];
-    return { won: true, notations: [...WON_NOTATIONS, ...withPer, tail] };
+    return { won: true, scale, notations: [...WON_NOTATIONS, ...withPer, tail] };
   }
   const notations = [tail];
   // '(명)'처럼 괄호뿐이면 base 가 비고, '건(10만명당)/년'처럼 괄호 안이 조건이면 '건'만 적힌 값은 총건수라 단위 전체만 뗀다.
@@ -115,9 +126,10 @@ function removableUnit(unit: string | undefined, raw: string): RemovableUnit {
     // 조건을 빼고 적어도 같은 양일 때만 '명'만 뗀다.
     if (!per || (PER_PERIOD.test(per) && PERIOD_BASES.includes(base))) notations.push(base);
   }
-  if (tail === u) return { won: false, notations };
+  if (tail === u) return { won: false, scale: 1, notations };
   const known = u.startsWith('조') ? allowsTrillion(tail) : SCALABLE_UNITS.includes(base) || NON_HANGUL_UNIT.test(base || tail);
-  return { won: false, notations: known ? notations : null };
+  // 꼬리를 모르는 단위('조합'·'만족도')의 앞 글자는 척도가 아니라 낱말의 일부다.
+  return known ? { won: false, scale, notations } : { won: false, scale: 1, notations: null };
 }
 
 // 'krw'를 'KRW'로 맞춘다. 다른 단위는 대소문자가 다르면 다른 단위다('mW'와 'MW').
@@ -125,12 +137,16 @@ function upperKrw(s: string): string {
   return s.replace(/krw/gi, 'KRW');
 }
 
+// 문법에 넣을 문자열(amount)과 속성 단위의 척도. absolute 는 원문에 단위·원화 표기가 있어
+// 단위의 척도를 적용하지 않은 절대값이 적혔다는 뜻이다('3500만원', '₩3500').
+interface StrippedAmount { amount: string; scale: number; absolute: boolean; }
+
 // 값을 바꾸지 않는 덧말을 떼고 문법에 넣을 문자열로 만든다. 값의 경계가 사라질 상황이면 null.
-function stripAmountDecorations(raw: string, unit: string | undefined): string | null {
+function stripAmountDecorations(raw: string, unit: string | undefined): StrippedAmount | null {
   const s = upperKrw(raw).replace(THOUSANDS_GROUPED, (n) => n.replace(/,/g, '')).trim();
   // '3000 5000'·'1. 5천만원'(목록 번호)처럼 공백으로 떨어진 두 수는 붙이면 다른 수가 된다.
   if (/\d\.?\s+\.?\d/.test(s)) return null;
-  const { won, notations, unitless } = removableUnit(unit, s);
+  const { won, notations, scale, unitless } = removableUnit(unit, s);
   // '이상'·'미만' 같은 범위 표현은 떼지 않는다. '1억여원 상당'처럼 덧말은 겹칠 수 있다.
   const bare = s
     .replace(/\s/g, '')
@@ -151,17 +167,19 @@ function stripAmountDecorations(raw: string, unit: string | undefined): string |
   if (unitless && !found && !WON_MARK.test(s) && !/금|총액|상당/.test(s) && /^\d{0,3}[백십]?조$/.test(amount)) return null;
   // 값에 단위가 없으면 속성 단위로 본다(단위 없는 속성은 '원' — '1조 2천억'은 금액이다).
   const notation = found?.[1] ?? notations?.[0];
-  return notation && amount.includes('조') && !allowsTrillion(notation) ? null : amount;
+  if (notation && amount.includes('조') && !allowsTrillion(notation)) return null;
+  return { amount, scale, absolute: Boolean(found) || WON_MARK.test(s) };
 }
 
-// 한국어 수량 표현을 숫자로 환산한다. '1억 2천5백만원' → 125000000. 실패 시 null.
+// 수 글자 없이 숫자만 적힌 값.
+const PLAIN_NUMBER = /^\d+(\.\d+)?$/;
+
+// 덧말·단위를 뗀 수량 표현을 읽는다. '1억2천5백만' → 125000000. 반올림하지 않으며 실패 시 null.
 // 표기 전체가 문법에 맞을 때만 성공한다 — 일부만 맞아도 성공으로 돌리면 틀린 금액이
 // 검수 없이 저장되므로(WD-1858), 조금이라도 남으면 null 로 검수 큐에 보낸다.
-function parseUnsignedNumber(raw: string, unit?: string): number | null {
-  const s = stripAmountDecorations(raw, unit);
-  if (!s) return null;
+function readAmount(s: string): number | null {
   // 순수 숫자면 그대로.
-  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  if (PLAIN_NUMBER.test(s)) return Number(s);
   // 소수는 '1.5억'·'1.5천만'처럼 혼자일 때만 읽는다 — '1.2억 3천만'처럼 다른 항이 섞이면 뜻이 분명하지 않다.
   if (s.includes('.') && !/^\d+\.\d+[천백십]?[조억만]?$/.test(s)) return null;
   // 조 → 억 → 만 → 끝수 순서로 나눈다. 순서가 뒤집히거나 같은 단위가 두 번 나오면 맞지 않는다.
@@ -178,9 +196,27 @@ function parseUnsignedNumber(raw: string, unit?: string): number | null {
     if (count === null) return null;
     terms.push([count, unit]);
   }
-  const total = sumDescending(terms);
+  return sumDescending(terms);
+}
+
+// 한국어 수량 표현을 속성 단위 기준 숫자로 환산한다. 단위 '원'의 '1억 2천5백만원' → 125000000,
+// 단위 '만원'의 '3500만원' → 3500. 실패 시 null.
+function parseUnsignedNumber(raw: string, unit?: string): number | null {
+  const stripped = stripAmountDecorations(raw, unit);
+  if (!stripped?.amount) return null;
+  const { amount, scale, absolute } = stripped;
+  const total = readAmount(amount);
+  if (total === null) return null;
+  const plain = PLAIN_NUMBER.test(amount);
+  // 숫자만 적고 단위 표기가 없으면 이미 속성 단위 기준이다.
+  if (plain && (scale === 1 || !absolute)) return total;
   // '1.1억' 처럼 소수 단위를 곱할 때 생기는 부동소수점 찌꺼기를 없앤다.
-  return total === null ? null : Math.round(total);
+  if (scale === 1) return Math.round(total);
+  // 단위 '만원'의 '3천'은 3천원인지 3천만원인지 알 수 없어 검수한다. '5000억'처럼 억·조가 적힌 값은
+  // 단위 '조원'에서도 '5000억 조원'일 수 없어 절대값으로 읽는다.
+  if (!absolute && total < scale && !/[조억]/.test(amount)) return null;
+  // 나눈 값은 '5000원' → 0.5 만원처럼 소수일 수 있어, 정수 반올림 대신 찌꺼기만 없앤다.
+  return Number((total / scale).toPrecision(15));
 }
 
 // 맨 앞의 빼기 부호('-'·'−'). 수·원 표기·자릿말이 바로 붙어 있을 때만 부호로 본다.
