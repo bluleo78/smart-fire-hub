@@ -1029,7 +1029,7 @@ describe('데이터셋 상세 — 기본 정보 편집 미저장 변경 이탈 �
 
   it('카테고리만 바꾸고 떠나려 하면 확인을 묻는다', async () => {
     const { user, location } = await openCategoryEditing();
-    await chooseOption(user, screen.getByRole('combobox'), '옮길 카테고리');
+    await chooseOption(user, screen.getByRole('combobox', { name: '카테고리' }), '옮길 카테고리');
 
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
 
@@ -1039,8 +1039,8 @@ describe('데이터셋 상세 — 기본 정보 편집 미저장 변경 이탈 �
 
   it('카테고리를 바꿨다 되돌리면 묻지 않고 이동한다', async () => {
     const { user, location, original } = await openCategoryEditing();
-    await chooseOption(user, screen.getByRole('combobox'), '옮길 카테고리');
-    await chooseOption(user, screen.getByRole('combobox'), original);
+    await chooseOption(user, screen.getByRole('combobox', { name: '카테고리' }), '옮길 카테고리');
+    await chooseOption(user, screen.getByRole('combobox', { name: '카테고리' }), original);
 
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
 

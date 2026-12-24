@@ -9,7 +9,7 @@
  * 서버는 상태를 가진 모킹이다 — 기준이 지금 서버 값과 다르면 실제 서버처럼 409 를 돌려준다.
  *
  * WD-1436: expectedUpdatedAt 을 싣는 저장·충돌 안내·덮어쓰기·다음 저장 3건은 vitest(tabs/DatasetInfoTab.test.tsx)로 옮겼다.
- * 여기에는 충돌 창 진행 중 포커스 유지·Enter 중복 방지 2건(@input)만 남는다.
+ * 여기에는 충돌 창 진행 중 포커스 유지·Enter 중복 방지 2건과, 저장 중·실패 뒤 입력 칸 포커스 유지 1건(WD-1911)만 남는다(@input).
  */
 
 import type { Page, Route } from '@playwright/test';
@@ -20,7 +20,7 @@ import { createCategories, createDatasetDetail } from '../../factories/dataset.f
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
-import { expectLockedInFlight, expectSingleHeldRequest, holdRequests } from '../../fixtures/hold-api';
+import { expectLockedInFlight, expectSingleHeldRequest, holdApi, holdRequests } from '../../fixtures/hold-api';
 
 const conflictDialog = (page: Page) => page.getByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
 
@@ -180,5 +180,32 @@ test.describe('데이터셋 기본 정보 — 충돌 창 진행 중 포커스 �
     await expect(conflictDialog(page)).toBeHidden();
     await expect(page.getByText('데이터셋 정보가 업데이트되었습니다.')).toBeVisible();
     expect(server.state()).toMatchObject({ description: '내 설명' });
+  });
+});
+test.describe('데이터셋 기본 정보 — 저장 중 입력 잠금과 포커스 (WD-1911)', { tag: '@input' }, () => {
+  test('설명 칸에서 Enter 로 저장하면 진행 중에도 실패한 뒤에도 포커스가 그 칸에 남아 이어 칠 수 있다', async ({
+    authenticatedPage: page,
+  }) => {
+    await grantDatasetPermissions(page);
+    await mockDatasetInfoServer(page);
+    const held = await holdApi(page, 'PUT', '/api/v1/datasets/1', 500, { status: 500, message: '일시적인 서버 오류입니다.' });
+    await page.goto('/data/datasets/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    const description = page.getByLabel('설명');
+    await description.fill('내 설명');
+    await description.press('Enter');
+
+    // 진행 중: disabled 가 아니라 readonly 로 잠겨 포커스가 body 로 떨어지지 않는다
+    await expect.poll(() => held.requests.length).toBe(1);
+    await expect(description).toBeFocused();
+    await expect(description).toHaveAttribute('readonly');
+
+    held.release();
+    await expect(page.getByText('일시적인 서버 오류입니다.')).toBeVisible();
+    await expect(description).not.toHaveAttribute('readonly');
+    await expect(description).toBeFocused();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' 더 친 글');
+    await expect(description).toHaveValue('내 설명 더 친 글');
   });
 });

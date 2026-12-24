@@ -366,6 +366,32 @@ describe('데이터셋 기본 정보 — 편집·저장 중 다시 조회돼도 
     return { ...view, gate, put };
   }
 
+  /** 지금부터의 상세 조회를 붙잡는다 — release 하면 그때의 서버 값으로 답한다 */
+  function holdDetailGet(server: Server) {
+    const gate = createGate();
+    let gets = 0;
+    mswServer.use(
+      http.get(API + '/datasets/1', async () => {
+        gets += 1;
+        await gate.promise;
+        const { name, description, updatedAt } = server.state();
+        return HttpResponse.json(createDatasetDetail({ id: 1, name, description, updatedAt }));
+      }),
+    );
+    return { gets: () => gets, release: gate.release };
+  }
+
+  /** 저장은 알리고 닫혔지만 붙잡힌 재조회 동안 「수정」이 눌리지 않는지 본다 — 그 버튼을 돌려준다 */
+  async function expectSavedButLocked(user: ReturnType<typeof renderDatasetDetail>['user'], held: ReturnType<typeof holdDetailGet>) {
+    await waitFor(() => expect(held.gets()).toBeGreaterThan(0));
+    expect(await screen.findByText('데이터셋 정보가 업데이트되었습니다.')).toBeInTheDocument();
+    const editButton = await screen.findByRole('button', { name: '수정' });
+    expect(editButton).toHaveAttribute('aria-disabled', 'true');
+    await user.click(editButton);
+    expect(screen.queryByLabelText('설명')).not.toBeInTheDocument();
+    return editButton;
+  }
+
   /** 떠남을 볼 수 있게 목록 화면·목록 링크와 함께 상세를 올리고 「수정」에서 설명을 고친다 */
   async function editWithListRoute(server: Server, description: string) {
     const view = renderScreen(
@@ -459,24 +485,24 @@ describe('데이터셋 기본 정보 — 편집·저장 중 다시 조회돼도 
     expect(screen.getByLabelText('설명')).toHaveAttribute('readonly');
     await user.type(screen.getByLabelText('설명'), ' 더 친 글');
     expect(screen.getByLabelText('설명')).toHaveValue('쓰던 설명');
-    expect(screen.getByRole('combobox')).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: '카테고리' })).toBeDisabled();
 
     gate.release();
     expect(await screen.findByRole('button', { name: '수정' })).toBeInTheDocument();
   });
 
-  it('설명 칸에서 Enter 로 저장해 실패하면 초점이 그 칸에 남고 다시 고칠 수 있다', async () => {
+  // 초점이 그 칸에 남는지는 E2E(@input, dataset-info-edit-conflict.spec.ts)가 본다
+  it('저장이 실패하면 설명 칸의 잠금이 풀려 쓰던 글을 이어 고칠 수 있다', async () => {
     const { user, gate, put } = await openWithHeldSave(() => HttpResponse.json({ message: '서버 사유' }, { status: 500 }));
     await user.type(screen.getByLabelText('설명'), '{Enter}');
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    expect(screen.getByLabelText('설명')).toHaveFocus();
+    expect(screen.getByLabelText('설명')).toHaveAttribute('readonly');
 
     gate.release();
     expect(await screen.findByText('서버 사유')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByLabelText('설명')).not.toHaveAttribute('readonly'));
 
-    expect(screen.getByLabelText('설명')).toHaveFocus();
-    await user.keyboard(' 더 친 글');
+    await user.type(screen.getByLabelText('설명'), ' 더 친 글');
     expect(screen.getByLabelText('설명')).toHaveValue('쓰던 설명 더 친 글');
   });
 
@@ -497,25 +523,9 @@ describe('데이터셋 기본 정보 — 편집·저장 중 다시 조회돼도 
   it('저장 뒤 재조회가 늦어도 바로 알리고 닫되 「수정」은 잠그고, 다시 연 폼은 저장한 값이며 이어 저장해도 충돌하지 않는다', async () => {
     const server = mockDatasetInfoServer();
     const view = await openAndStartEditing('첫 저장', server, false);
-    // 저장 뒤의 상세 조회만 붙잡는다
-    const gate = createGate();
-    let gets = 0;
-    mswServer.use(
-      http.get(API + '/datasets/1', async () => {
-        gets += 1;
-        await gate.promise;
-        const { name, description, updatedAt } = server.state();
-        return HttpResponse.json(createDatasetDetail({ id: 1, name, description, updatedAt }));
-      }),
-    );
+    const gate = holdDetailGet(server);
     await view.user.click(screen.getByRole('button', { name: '저장' }));
-    await waitFor(() => expect(gets).toBeGreaterThan(0));
-
-    expect(await screen.findByText('데이터셋 정보가 업데이트되었습니다.')).toBeInTheDocument();
-    const editButton = screen.getByRole('button', { name: '수정' });
-    expect(editButton).toHaveAttribute('aria-disabled', 'true');
-    await view.user.click(editButton);
-    expect(screen.queryByLabelText('설명')).not.toBeInTheDocument();
+    const editButton = await expectSavedButLocked(view.user, gate);
 
     gate.release();
     await waitFor(() => expect(editButton).not.toHaveAttribute('aria-disabled'));
@@ -526,6 +536,26 @@ describe('데이터셋 기본 정보 — 편집·저장 중 다시 조회돼도 
 
     await waitFor(() => expect(infoValue('설명')).toHaveTextContent('이어서 저장'));
     expect(server.puts[1].expectedUpdatedAt).toBe('2026-01-01T09:00:01.654321');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('쓰는 중 남의 변경이 조회된 뒤 덮어써도 재조회가 끝날 때까지 「수정」이 잠겨, 다시 연 편집이 내 저장과 충돌하지 않는다', async () => {
+    const server = mockDatasetInfoServer();
+    const view = await openAndStartEditing('덮어쓴 설명', server, false);
+    await refetchRenamed(view, server);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await conflictDialog();
+    const gate = holdDetailGet(server);
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    const editButton = await expectSavedButLocked(view.user, gate);
+
+    gate.release();
+    await waitFor(() => expect(editButton).not.toHaveAttribute('aria-disabled'));
+    await view.user.click(editButton);
+    expect(screen.getByLabelText('설명')).toHaveValue('덮어쓴 설명');
+    await fill(view.user, screen.getByLabelText('설명'), '이어서 저장');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(infoValue('설명')).toHaveTextContent('이어서 저장'));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
