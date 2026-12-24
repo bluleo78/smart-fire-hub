@@ -177,6 +177,25 @@ describe('extractGraph 속성 추출', () => {
     expect(result.entities[0].properties?.피해액).toBeUndefined();
   });
 
+  it('달력에 없는 날짜는 속성에서 빼고 원문을 검수 후보로 넘긴다 (WD-1860)', async () => {
+    // 번들 온톨로지에는 date 속성이 없어, date 속성 하나를 가진 타입을 더해 쓴다.
+    const ontology = {
+      ...CORE_ONTOLOGY,
+      entities: [
+        { id: 999, type: 'Event', description: '사건', naming: '본문 표기 보존', resolution: 'exact' as const,
+          properties: [{ name: '발생일', description: '사건이 발생한 날', dataType: 'date' as const }] },
+      ],
+    };
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Event', name: '창고 화재', properties: { 발생일: '2024.13.45' } }], relations: [],
+    });
+    const res = await extractGraph('본문', { complete, ontology });
+    expect(res.entities).toEqual([{ type: 'Event', name: '창고 화재' }]);
+    expect(res.propertyReviewCandidates).toEqual([
+      { entityType: 'Event', entityName: '창고 화재', propertyName: '발생일', dataType: 'date', rawText: '2024.13.45' },
+    ]);
+  });
+
   it('엔티티 confidence/reason을 통과시키고 범위 밖 confidence는 버린다', async () => {
     const complete = async () => '```json\n{"entities":[' +
       '{"type":"Cause","name":"누전","confidence":0.3,"reason":"추론"},' +

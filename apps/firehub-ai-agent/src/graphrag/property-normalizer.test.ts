@@ -27,6 +27,19 @@ describe('normalizeProperty date', () => {
   it('파싱 불가 → null', () => {
     expect(normalizeProperty('date', undefined, '작년 봄')).toBeNull();
   });
+  it('윤년 2월 29일은 있는 날짜다', () => {
+    expect(normalizePropertyChecked('date', undefined, '2024-02-29')).toEqual({ value: '2024-02-29', status: 'ok' });
+  });
+  it('날짜 뒤에 시각이나 글자가 이어져도 읽는다', () => {
+    expect(normalizeProperty('date', undefined, '2024-03-05 14:30')).toBe('2024-03-05');
+    expect(normalizeProperty('date', undefined, '2024년 3월 5일경')).toBe('2024-03-05');
+  });
+  // 모양만 맞고 달력에 없는 날짜는 저장하지 않고 검수로 보낸다(WD-1860).
+  it.each(['2024.13.45', '2024-02-30', '2023-02-29', '2024-04-31', '2024-00-10', '2024-01-00', '2024년 2월 30일', '2024-02-290', '12024-01-10'])(
+    '없는 날짜 %s → 검수', (raw) => {
+      expect(normalizePropertyChecked('date', undefined, raw)).toEqual({ value: null, status: 'failed' });
+    },
+  );
 });
 
 describe('normalizeProperty text', () => {
