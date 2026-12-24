@@ -236,6 +236,9 @@ test.describe('리포트 양식 목록 페이지', () => {
     const before = calls;
     failing = true;
     await page.getByRole('tab', { name: '생성된 리포트' }).click();
+    // 탭은 주소가 바뀐 뒤 라우터 전환으로 늦게 그려진다. 그려지기 전에 돌아오면 마지막 누름이 이겨(WD-1823)
+    // 양식 탭이 내려가지 않고 재조회도 없다 — 떠난 것을 확인한 뒤 돌아온다(WD-1890).
+    await expect(page.getByRole('tab', { name: '생성된 리포트' })).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('tab', { name: '리포트 양식' }).click();
     // 재조회 + 앱의 1회 재시도까지 모두 실패 응답을 받은 뒤에 확인한다
     await expect.poll(() => calls, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
