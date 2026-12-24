@@ -836,6 +836,23 @@ describe('mergeEntities (실 Neo4j)', () => {
       expect(untyped.records[0].get('c').toNumber()).toBe(0);
     });
 
+    // 판정이 락을 잡기 전 값을 읽으면, 읽은 뒤 커밋된 다른 검수자의 정정을 옛 항목이 말없이 덮는다.
+    it('옛 항목을 승인하는 사이 존치 노드의 같은 속성이 정정되면 덮어쓰지 않고 거절한다 (WD-1913)', async () => {
+      const loser = await cause(LOSER, RACE_OID);
+      const keeper = await cause(KEEPER, RACE_OID);
+      await merge();
+
+      const [result] = await whileHeld(
+        "MATCH (n:Entity {key:$key}) SET n.설명 = '먼저 고친 값', n.correctedProperties = ['설명']", { key: keeper },
+        () => [setEntityProperty(RACE_OID, loser, '설명', 'text', '옛 항목의 값')],
+      );
+
+      expect((result as PromiseRejectedResult).reason).toBeInstanceOf(PropertyAlreadyCorrectedError);
+      const props = await nodeProps(keeper);
+      expect(props.설명).toBe('먼저 고친 값');
+      expect(props).not.toHaveProperty('_mergeLock');
+    });
+
     it('정정이 기다리던 노드를 병합이 지우면 실패로 알린다', async () => {
       const loser = await cause(LOSER, RACE_OID);
 

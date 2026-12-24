@@ -28,7 +28,7 @@ function mergeRecords(...nodes: { key: string; name: string; aliases: string[] }
 function mockGraph(updated = 1, redirectResult: unknown = mergeRecords(), conflict = false) {
   runMock.mockImplementation(async (cypher: string) => {
     if (cypher.includes('AS aliases')) return redirectResult;
-    if (cypher.includes('AS conflictKey')) return { records: conflict ? [{}] : [] };
+    if (cypher.includes('AS conflict')) return { records: [{ get: () => conflict }] };
     return updatedCount(updated);
   });
 }
@@ -94,6 +94,9 @@ describe('setEntityProperty', () => {
 
     await expect(set('3:큰불')).rejects.toThrow(PropertyAlreadyCorrectedError);
     expect(setCall()).toBeUndefined();
+    // 노드 락을 잡은 뒤에 판정해야 그사이 커밋된 정정을 놓치지 않는다.
+    const judge = runMock.mock.calls.map(([cypher]) => cypher as string).find((cypher) => cypher.includes('AS conflict'));
+    expect(judge).toMatch(/SET n\._mergeLock = true .*RETURN .*AS conflict/);
   });
 
   it('합치지 않은 key 는 이미 정정한 속성도 다시 정정한다', async () => {
@@ -122,7 +125,7 @@ describe('setEntityProperty', () => {
     runMock.mockImplementation(async (cypher: string, params: { key?: string }) => {
       // 첫 조회 때는 병합이 아직 커밋 전이다.
       if (cypher.includes('AS aliases')) return reads++ === 0 ? mergeRecords() : merged;
-      if (cypher.includes('AS conflictKey')) return { records: [] };
+      if (cypher.includes('AS conflict')) return { records: [{ get: () => false }] };
       // 옛 노드는 그사이 지워졌다.
       return updatedCount(params.key === '3:화재' ? 1 : 0);
     });
