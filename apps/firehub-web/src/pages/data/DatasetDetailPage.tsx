@@ -196,7 +196,8 @@ export default function DatasetDetailPage() {
     const path = clonedPathRef.current;
     if (!path) return;
     clonedPathRef.current = null;
-    toast.info('데이터셋은 이미 복제되었습니다. 저장하지 않은 변경을 정리한 뒤 복제본으로 이동하세요.', {
+    // 저장하지 않은 변경은 말하지 않는다 — 확인 창이나 이 안내가 떠 있는 동안 저장이 끝나면 없는 변경을 정리하라는 말이 된다 (WD-1802 리뷰 후속)
+    toast.info('데이터셋은 이미 복제되었습니다.', {
       id: CLONE_NOTICE_TOAST_ID,
       duration: Infinity,
       closeButton: true,
@@ -225,9 +226,11 @@ export default function DatasetDetailPage() {
   // 매핑 탭·기본 정보 탭·필드 설명 중 하나라도 dirty면 가드를 발동한다(#635, WD-1789).
   // 같은 데이터셋의 다른 탭 주소(검색만 다름)로 가는 링크·프로그램 이동도 이탈로 본다 — 탭이 바뀌며 편집 중인 탭이 unmount 되어
   // 확인 없이 버려지기 때문이다. 화면 자신의 탭 전환은 setSearchParams 라 이 가드를 거치지 않는다 (WD-1802).
+  // 탭이 그대로인 주소(?tab=info → 기본 주소 등)는 편집이 남으므로 묻지 않는다 — 물으면 「이탈」 뒤 다음 이동 때 또 묻는다 (WD-1802 리뷰 후속).
+  const changesTab = (url: URL) => resolveTabParam(url.searchParams.get('tab'), validTabs, 'info') !== activeTab;
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(
     mappingDirty || infoDirty || columnsDirty,
-    { interceptSamePathSearch: true, onStay: handleStay, onLeave: handleLeave },
+    { interceptSamePathSearch: changesTab, onStay: handleStay, onLeave: handleLeave },
   );
   requestNavigateRef.current = requestNavigate;
   // 자체 스크롤러를 가진 탭 — 페이지가 뷰포트 높이에 정확히 맞아야 이중 스크롤이 생기지 않는다.
