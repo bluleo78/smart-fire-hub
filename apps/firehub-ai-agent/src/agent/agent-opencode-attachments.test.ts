@@ -15,30 +15,13 @@ import { EventEmitter } from 'events';
 import { Readable } from 'stream';
 import { existsSync, readFileSync } from 'fs';
 import { rm } from 'fs/promises';
-import { join } from 'path';
+import { dirname, join } from 'path';
+import { files } from './attachment-api.fixture.js';
 import { useTempHome } from './temp-home.fixture.js';
 import type { ChatProviderOptions, SSEEvent } from '../providers/types.js';
 import type { OpenCodeCredentials } from './agent-opencode.js';
 
-/** fileId → 업로드된 파일. 없는 id 는 다운로드 실패(만료/삭제)로 취급한다. */
-const files = vi.hoisted(
-  () =>
-    new Map<number, { originalName: string; mimeType: string; fileCategory: string; content: Buffer }>(),
-);
-vi.mock('../mcp/api-client.js', () => ({
-  FireHubApiClient: class {
-    async getFileInfo(id: number) {
-      const f = files.get(id);
-      if (!f) throw new Error(`404 file ${id}`);
-      return { originalName: f.originalName, mimeType: f.mimeType, fileCategory: f.fileCategory, fileSize: f.content.length };
-    }
-    async downloadFile(id: number) {
-      const f = files.get(id);
-      if (!f) throw new Error(`404 file ${id}`);
-      return f.content;
-    }
-  },
-}));
+vi.mock('../mcp/api-client.js', () => import('./attachment-api.fixture.js'));
 
 const spawnMock = vi.fn();
 vi.mock('child_process', () => ({
@@ -197,6 +180,21 @@ describe('executeOpenCodeAgent — 채팅 첨부 파일 (WD-55)', () => {
     await gen.return(undefined);
     const [p] = fileArgs(spawned!.args);
     expect(existsSync(p)).toBe(false);
+  });
+
+  it('이름이 같은 파일 둘을 붙이면 --file 로 두 내용을 각각 넘기고, 끝나면 둘 다 지운다 (WD-1928)', async () => {
+    for (const [id, body] of [[21, 'first'], [22, 'second']] as const) {
+      files.set(id, { originalName: 'image.png', mimeType: 'image/png', fileCategory: 'IMAGE', content: Buffer.from(body) });
+    }
+
+    await run({ fileIds: [21, 22] });
+
+    const passed = fileArgs(spawned!.args);
+    expect(passed.map((p) => spawned!.contents[p])).toEqual(['first', 'second']);
+    for (const p of passed) {
+      expect(sentMessage()).toContain(p);
+      expect(existsSync(dirname(p))).toBe(false);
+    }
   });
 
   it('spawn 이 동기로 던져도 내려받은 첨부를 지운다', async () => {
