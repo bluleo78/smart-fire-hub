@@ -58,6 +58,8 @@ export interface AIMessage {
   attachments?: AIAttachment[];
   /** 화면이 붙이는 안내 카드 (WD-1876). 'run-unknown': 작업이 끝났는지 알 수 없다 */
   notice?: 'run-unknown';
+  /** 서버 기록만: 답변의 마지막 메시지가 정상으로 끝난 것인가. 공급자에 따라 없다 (WD-1876) */
+  finished?: boolean;
 }
 
 /** 서버 실행 상태 조회 응답 (WD-1876) */

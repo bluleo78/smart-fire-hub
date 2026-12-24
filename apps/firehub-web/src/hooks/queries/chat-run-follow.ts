@@ -94,6 +94,54 @@ export function isSinceRunStart(message: AIMessage, startedAt: string): boolean 
   return Date.parse(message.timestamp) >= Date.parse(startedAt) - 1000;
 }
 
+/** 이번 답변에서 결과를 못 받은 도구를 「확인 불가」로 둔다. replyStartedAt 은 글이 서버 기록일 때만 준다 (WD-1876) */
+export function markUnfinishedReply(messages: AIMessage[], replyStartedAt?: string): AIMessage[] {
+  return markMissingResults(messages, activeReplyStart(messages, { pendingUserMessage: false, replyStartedAt }));
+}
+
+/**
+ * 상태를 알 수 없는 작업의 답변이 기록에 끝까지 저장돼 있는가 (WD-1876). 서버는 끝난 결과를 1시간만 보관하므로
+ * 늦게 돌아온 화면은 기록으로 끝을 가린다. 끊긴 답변도 기록에 일부 남으므로, 글이 있고 모든 도구에 결과가 있으며
+ * 서버가 정상으로 끝났다고 적은 것(finished)만 끝난 것으로 본다. 그 값이 없는 기록은 도구를 부른 글이 마지막이면 끊긴
+ * 것이다 — 답변이 이어졌다면 마무리 글이 따로 저장된다.
+ * startedAt(서버 시각)을 모르면 마지막 질문으로 찾는다 — 같은 질문을 되풀이했을 때 앞 답변을 이번 것으로 보지 않게 수도 견준다.
+ */
+export function hasFinishedReply(history: AIMessage[], shown: AIMessage[], startedAt?: string): boolean {
+  let from: number;
+  if (startedAt) {
+    from = activeReplyStart(history, { pendingUserMessage: false, replyStartedAt: startedAt });
+  } else {
+    const questions = (messages: AIMessage[]) => messages.filter(m => m.role === 'user').map(m => m.content.trim());
+    const asked = questions(shown);
+    const saved = questions(history);
+    const question = asked.at(-1);
+    const count = (list: string[]) => list.filter(q => q === question).length;
+    if (question === undefined || saved.at(-1) !== question || count(saved) < count(asked)) return false;
+    from = activeReplyStart(history, { pendingUserMessage: false });
+  }
+  const reply = history.slice(from);
+  const last = reply.at(-1);
+  return last?.role === 'assistant' && !!last.content
+    && (last.finished ?? !last.toolCalls?.length)
+    && collectToolCalls(reply).every(call => call.result !== undefined);
+}
+
+/**
+ * 이 실행의 답변까지만 남긴다 — 그 뒤에 보낸 새 질문은 화면이 따로 갖고 있어 겹치지 않게 뺀다 (WD-1876).
+ * 새 질문은 실행이 끝난 뒤(서버 시각)에 저장된 것이다. 이미 화면에 읽어 둔 것(loadedIds)은 빼지 않는다.
+ */
+export function historyThroughRun(
+  history: AIMessage[],
+  { startedAt, elapsedMs }: AIRunStatus,
+  loadedIds: Set<string>,
+): AIMessage[] {
+  if (!startedAt || elapsedMs === undefined) return history;
+  // 끝난 실행의 elapsedMs 는 끝날 때 멈춘 값이다
+  const finishedAt = Date.parse(startedAt) + elapsedMs;
+  const cut = history.findIndex(m => m.role === 'user' && Date.parse(m.timestamp) > finishedAt && !loadedIds.has(m.id));
+  return cut < 0 ? history : history.slice(0, cut);
+}
+
 /** 확정된 글과 받는 중인 글의 도구 호출을 함께 모은다 (WD-1876) */
 export function collectToolCalls(messages: AIMessage[], streaming?: Partial<AIMessage> | null): AIToolCall[] {
   return [...messages.flatMap(m => m.toolCalls ?? []), ...(streaming?.toolCalls ?? [])];

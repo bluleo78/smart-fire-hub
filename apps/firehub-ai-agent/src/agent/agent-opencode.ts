@@ -44,6 +44,7 @@ import {
   toAttachmentMeta,
   type DownloadedFile,
 } from './file-downloader.js';
+import { markReplyFinished } from './transcript-reader.js';
 import type { HistoryMessage, HistoryToolCall } from './transcript-reader.js';
 import {
   MAX_BUDGET_USD,
@@ -690,8 +691,10 @@ export async function* executeOpenCodeAgent(
     assistantText = '';
     assistantToolCalls = [];
   };
-  const saveTranscript = async () => {
+  /** finished: 정상으로 끝나 저장하는가 (WD-1876). */
+  const saveTranscript = async (finished = false) => {
     commitAssistant();
+    markReplyFinished(transcript, finished);
     if (transcript.length <= 1) return;
     // opencodeSessionId 를 함께 저장해 재개 시 --session 에 활용
     await writeCliTranscript(tenantId, firehubSessionId, { messages: transcript, opencodeSessionId });
@@ -937,7 +940,7 @@ export async function* executeOpenCodeAgent(
           if (resultCall && ev.isError === true) resultCall.isError = true;
         }
         else if (ev.type === 'turn') commitAssistant();
-        else if (ev.type === 'done') { sawTerminal = true; await saveTranscript(); }
+        else if (ev.type === 'done') { sawTerminal = true; await saveTranscript(true); }
         // WD-55: 이미지를 첨부한 요청의 오류는 이미지 미지원 모델/공급자 거부일 수 있다 — 원문만
         // 내보내면 사용자는 왜 실패했는지 모른다. 원문은 앞에 그대로 두고 가능성을 덧붙인다.
         if (ev.type === 'error' && hasImage) {

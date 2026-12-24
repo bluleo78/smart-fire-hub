@@ -14,8 +14,8 @@ import { extractApiError, isClientError, isForbiddenError, isNotFoundError } fro
 import { isLeaveActionRunning, type LeaveAction, registerLeaveBlocker } from '../../lib/unsaved-changes-guard-registry';
 import type { AIAttachment, AIMessage, AIRunStatus, AISession, AIStreamEvent, AIToolCall, CanvasLayout, RunFollow } from '../../types/ai';
 import {
-  activeReplyStart, CANCEL_POLL_MS, CANCEL_SETTLE_MS, collectToolCalls, followChatRun, isFinalRejection, isSinceRunStart, markMissingResults,
-  RUN_POLL_MS, STREAM_SILENCE_MS,
+  activeReplyStart, CANCEL_POLL_MS, CANCEL_SETTLE_MS, collectToolCalls, followChatRun, hasFinishedReply, historyThroughRun, isFinalRejection,
+  isSinceRunStart, markUnfinishedReply, RUN_POLL_MS, STREAM_SILENCE_MS,
 } from './chat-run-follow';
 import { dashboardDetailKey } from './useAnalytics';
 import { datasetDetailKey } from './useDatasets';
@@ -110,8 +110,20 @@ interface FollowedRun {
   sessionId: string;
   /** 다시 연 대화에서만 — 기록에서 이번 답변의 자리를 찾는 서버 시각 */
   replyStartedAt?: string;
+  /** 서버가 알려 준 시작 시각 — 상태가 사라진 뒤 기록에서 이번 답변을 찾는다. 화면의 글은 브라우저 시각이라 견주지 않는다 */
+  serverStartedAt?: string;
   cancelling: boolean;
   stop: () => void;
+}
+
+/** 연 대화에 서버 작업이 있는지 한 번 묻는다. 일시 실패는 'retry', 거절은 null(없던 일) (WD-1876) */
+async function askRunStatus(sessionId: string) {
+  try {
+    const { data } = await aiApi.getChatStatus(sessionId);
+    return { ...data, startedAtMs: Date.now() - (data.elapsedMs ?? 0) };
+  } catch (error) {
+    return isFinalRejection(error) ? null : 'retry' as const;
+  }
 }
 
 /** toolUseId 가 같은 도구 호출의 자리 (WD-1793). 공급자가 id 를 다시 쓰면 나중 호출의 결과이므로 뒤에서부터 찾는다. */
@@ -297,6 +309,8 @@ export function useAIChat(options?: {
   const pendingCancelRef = useRef<Promise<void> | null>(null);
   /** 방금 연 대화에 도는 작업이 있는지 묻는 중 — 답이 오기 전에 보내면 앞 작업을 이어 볼 길을 잃으므로 전송이 기다린다 (WD-1876) */
   const openingRunRef = useRef<Promise<void> | null>(null);
+  /** 앞 대화 상태·취소를 기다리느라 아직 나가지 않은 전송 — 이때의 「중단」은 이 전송만 거둔다 (WD-1876) */
+  const waitingSendRef = useRef(false);
 
   // WD-1876: 이어 보는 중인 서버 실행. 콜백은 ref 로, 화면은 state 로 읽는다.
   const followRef = useRef<FollowedRun | null>(null);
@@ -451,6 +465,7 @@ export function useAIChat(options?: {
   const detachStream = useCallback((): boolean => {
     sendSeqRef.current += 1;
     activeSendRef.current = null;
+    waitingSendRef.current = false;
     // WD-1876: 새 대화·다른 대화·중단으로 떠나면 감시와 조회도 멈춘다
     stopWatching();
     const controller = abortControllerRef.current;
@@ -522,19 +537,24 @@ export function useAIChat(options?: {
   const finishFollow = useCallback(async (follow: FollowedRun, status: AIRunStatus) => {
     const isGone = () => followRef.current !== follow;
     let history: AIMessage[] | null = null;
-    if (status.status !== 'unknown') {
-      try {
-        const response = await aiApi.getSessionMessages(follow.sessionId, { timeout: RUN_HISTORY_TIMEOUT_MS });
-        history = response.data as AIMessage[];
-      } catch (error) {
-        if (isGone()) return;
-        if (!isFinalRejection(error)) throw error;
-      }
+    try {
+      const response = await aiApi.getSessionMessages(follow.sessionId, { timeout: RUN_HISTORY_TIMEOUT_MS });
+      history = response.data as AIMessage[];
+    } catch (error) {
+      if (isGone()) return;
+      if (!isFinalRejection(error)) throw error;
     }
     if (isGone()) return;
 
-    const { startedAt } = status;
-    const hasReply = history?.some(m => m.role === 'assistant' && (!startedAt || isSinceRunStart(m, startedAt))) ?? false;
+    const startedAt = status.startedAt ?? follow.serverStartedAt;
+    let hasReply = false;
+    if (history && status.status === 'unknown') {
+      // 끝난 지 1시간이 넘어 서버가 결과를 지웠을 수 있다 — 답변이 끝까지 저장돼 있으면 정상으로 끝난 것이다
+      const pending = pendingUserMessageObjRef.current;
+      hasReply = hasFinishedReply(history, pending ? [...messagesRef.current, pending] : messagesRef.current, startedAt);
+    } else if (history) {
+      hasReply = history.some(m => m.role === 'assistant' && (!startedAt || isSinceRunStart(m, startedAt)));
+    }
     const errorContent = status.status === 'failed' ? runErrorContent(status.message) : null;
     invalidateForTools(queryClient, status.toolCalls ?? visibleReplyCalls(follow));
 
@@ -542,20 +562,22 @@ export function useAIChat(options?: {
       history = keepImagePreviews(history);
       // 취소·실패로 끝났으면 결과 없는 도구는 끝나지 못한 것이다
       if (status.status !== 'succeeded') {
-        history = markMissingResults(history, activeReplyStart(history, { pendingUserMessage: false, replyStartedAt: startedAt }));
+        history = markUnfinishedReply(history, startedAt);
       }
       setMessages(errorContent ? [...history, errorReply(errorContent)] : history);
       const seq = loadSeqRef.current;
       loadImagePreviews(history, () => loadSeqRef.current !== seq || currentSessionIdRef.current !== follow.sessionId);
     } else {
-      // 기록에 이번 답변이 없다 — 보이던 질문·답변을 그대로 확정한다
+      // 기록에 이번 답변이 없다 — 보이던 질문·답변을 그대로 확정한다. 열 때 기록을 못 읽어 보이던 것이 없으면 기록을 채운다
+      const nothingShown = !messagesRef.current.length && !pendingUserMessageObjRef.current && !streamingContentRef.current;
+      const filled = history && nothingShown ? keepImagePreviews(history) : null;
       keepUnfinishedReply();
       // 실패는 오류 문구, 취소는 안내 없음, 그 밖(성공했다는데 답이 없음·확인 불가)은 확인 불가 카드
       // 기록을 읽을 수 없어도 서버가 알려 준 실패·취소는 그대로 믿는다
       const unknown = status.status === 'unknown' || status.status === 'succeeded';
       const notice = unknown ? runUnknownNotice() : errorContent ? errorReply(errorContent) : null;
       setMessages(prev => {
-        const kept = markMissingResults(prev, activeReplyStart(prev, { pendingUserMessage: false, replyStartedAt: follow.replyStartedAt }));
+        const kept = markUnfinishedReply(filled ?? prev, follow.replyStartedAt);
         return notice ? [...kept, notice] : kept;
       });
     }
@@ -566,7 +588,9 @@ export function useAIChat(options?: {
   const pollFollow = useCallback((follow: FollowedRun) => {
     follow.stop = followChatRun(follow.sessionId, {
       onRunning: (status) => {
-        if (followRef.current !== follow || status.elapsedMs === undefined) return;
+        if (followRef.current !== follow) return;
+        follow.serverStartedAt = status.startedAt ?? follow.serverStartedAt;
+        if (status.elapsedMs === undefined) return;
         const serverStartedAtMs = Date.now() - status.elapsedMs;
         // 응답 지연만큼의 흔들림으로 다시 그리지 않는다
         setRunFollow(prev => (prev && Math.abs(prev.startedAtMs - serverStartedAtMs) >= 1000
@@ -583,14 +607,89 @@ export function useAIChat(options?: {
     kind: RunFollow['kind'],
     startedAtMs: number,
     startedAt?: string,
+    /** 화면의 글이 서버 기록이면 startedAt 과 견줄 수 있다. 여기서 주고받은 글은 브라우저 시각이라 견주지 않는다 */
+    replyStartedAt?: string,
   ) => {
     if (!mountedRef.current) return;
-    const follow: FollowedRun = { sessionId, replyStartedAt: startedAt, cancelling: false, stop: () => {} };
+    const follow: FollowedRun = { sessionId, replyStartedAt, serverStartedAt: startedAt, cancelling: false, stop: () => {} };
     followRef.current = follow;
-    setRunFollow({ kind, startedAtMs, replyStartedAt: startedAt });
+    setRunFollow({ kind, startedAtMs, replyStartedAt });
     setIsStreaming(true);
     pollFollow(follow);
   }, [pollFollow]);
+
+  /**
+   * 다시 연 대화의 작업이 이미 끝나 있다 (WD-1876). 실패·취소면 끝나지 못한 도구와 오류를 바로 알리고,
+   * 처음 읽은 기록(loaded)이 끝나기 전의 것일 수 있어 한 번 더 읽어 빠진 답변을 채운다.
+   * 전송은 다시 읽기를 기다리지 않으므로, 그사이 보낸 질문과 답변은 뒤에 그대로 둔다.
+   */
+  const showFinishedRun = useCallback(async (
+    sessionId: string,
+    status: AIRunStatus,
+    loaded: AIMessage[],
+    isLeft: () => boolean,
+  ) => {
+    const { startedAt } = status;
+    const settle = (list: AIMessage[]) => (status.status === 'succeeded' ? list : markUnfinishedReply(list, startedAt));
+    if (status.status !== 'succeeded') {
+      const notice = status.status === 'failed' ? [errorReply(runErrorContent(status.message))] : [];
+      setMessages(prev => [...settle(prev), ...notice]);
+    }
+    try {
+      const { data } = await aiApi.getSessionMessages(sessionId, { timeout: RUN_HISTORY_TIMEOUT_MS });
+      if (isLeft()) return;
+      const loadedIds = new Set(loaded.map(m => m.id));
+      const reread = historyThroughRun(data as AIMessage[], status, loadedIds);
+      // 브라우저·서버 시계를 견주지 않고, 달라졌을 때만 바꾼다
+      if (JSON.stringify(reread) === JSON.stringify(loaded)) return;
+      const fresh = settle(keepImagePreviews(reread));
+      const freshIds = new Set(fresh.map(m => m.id));
+      setMessages(prev => [...fresh, ...prev.filter(m => !loadedIds.has(m.id) && !freshIds.has(m.id))]);
+      invalidateForTools(queryClient, status.toolCalls ?? []);
+      loadImagePreviews(fresh, isLeft);
+    } catch (error) {
+      console.warn('[AI] 끝난 작업의 기록 다시 읽기 실패', error);
+    }
+  }, [queryClient, keepImagePreviews, loadImagePreviews]);
+
+  /**
+   * 지금 연 대화에 서버 작업이 있는지 보고, 도는 중이면 이어 본다 (WD-1876). 대화를 열 때와 session_busy 로 거절됐을 때 부른다.
+   * 모르는 작업·거절이면 아무것도 하지 않는다. 답이 올 때까지 전송이 기다린다(openingRunRef).
+   * loaded 는 대화를 열 때 화면에 둔 서버 기록이다(못 읽었으면 빈 배열). 없으면 여기서 주고받던 대화라, 이미 끝났어도
+   * 이어 보기의 끝 처리로 결과를 보인다.
+   */
+  const resumeRun = useCallback((
+    sessionId: string,
+    request: ReturnType<typeof askRunStatus>,
+    loaded?: AIMessage[],
+  ) => {
+    const loadSeq = loadSeqRef.current;
+    const sendSeq = sendSeqRef.current;
+    const isLeft = () => !mountedRef.current || loadSeqRef.current !== loadSeq || currentSessionIdRef.current !== sessionId;
+    const isOutdated = () => isLeft() || sendSeqRef.current !== sendSeq;
+    const apply = (status: Awaited<typeof request>) => {
+      if (isOutdated() || !status) return;
+      if (status === 'retry') {
+        // 도는 작업이 끝난 것처럼 보인 채로 남지 않게 뒤에서 다시 묻는다. 전송은 이것까지 기다리지 않는다
+        void wait(RUN_POLL_MS).then(async () => {
+          if (!isOutdated()) apply(await askRunStatus(sessionId));
+        });
+        return;
+      }
+      if (status.status === 'unknown') return;
+      if (status.status !== 'running' && loaded) {
+        void showFinishedRun(sessionId, status, loaded, isLeft);
+        return;
+      }
+      messagesCommittedRef.current = false;
+      streamSessionIdRef.current = sessionId;
+      startFollow(sessionId, 'resumed', status.startedAtMs, status.startedAt, loaded && status.startedAt);
+    };
+    const opening = request.then(apply).finally(() => {
+      if (openingRunRef.current === opening) openingRunRef.current = null;
+    });
+    openingRunRef.current = opening;
+  }, [startFollow, showFinishedRun]);
 
   /**
    * 이어 보던 작업의 서버 취소가 성공한 뒤 (WD-1876). 서버는 취소를 받자마자 답하고 정리는 그 뒤에 하므로, 잠깐 끝나기를
@@ -618,7 +717,7 @@ export function useAIChat(options?: {
     if (!status || status.status === 'running' || status.status === 'unknown') {
       invalidateForTools(queryClient, visibleReplyCalls(follow));
       keepUnfinishedReply();
-      setMessages(prev => markMissingResults(prev, activeReplyStart(prev, { pendingUserMessage: false, replyStartedAt: follow.replyStartedAt })));
+      setMessages(prev => markUnfinishedReply(prev, follow.replyStartedAt));
       closeFollow();
       return;
     }
@@ -641,6 +740,14 @@ export function useAIChat(options?: {
     if (!followRef.current) return false;
     toast.info('앞 작업이 서버에서 계속되고 있습니다. 끝난 뒤 다시 보내 주세요.');
     return true;
+  }, []);
+
+  /** 기다리던 전송의 「보내는 중」 표시를 걷는다. 그사이 이어 보기가 시작됐으면 받는 중 상태는 둔다 (WD-1876) */
+  const clearWaitingSend = useCallback(() => {
+    waitingSendRef.current = false;
+    setPendingUserMessage(null);
+    setIsThinking(false);
+    if (!followRef.current) setIsStreaming(false);
   }, []);
 
   /** 보냈으면 true(스트리밍 시작), 어떤 이유로든 보내지 못했으면 false — 호출한 입력창이 글을 돌려주는 데 쓴다 (WD-1004). */
@@ -669,6 +776,14 @@ export function useAIChat(options?: {
     // 늦게 도착한 취소가 이 새 요청의 실행을 멈출 수 있다. (실패해도 진행 — 서버 가드가 겹침을 막는다)
     // WD-1876: 방금 연 대화의 작업 상태를 묻는 중이면 그 답도 기다린다 — 도는 작업이 있으면 아래에서 막는다
     if (pendingCancelRef.current || openingRunRef.current) {
+      // 기다리는 동안(최대 10초) 입력칸만 비어 보이지 않게 보내는 중임을 보인다. 이어 보는 중이면 그 표시를 둔다 (WD-1876)
+      const isShownWaiting = !followRef.current;
+      if (isShownWaiting) {
+        setPendingUserMessage(content);
+        setIsStreaming(true);
+        setIsThinking(true);
+        waitingSendRef.current = true;
+      }
       await Promise.all([pendingCancelRef.current, openingRunRef.current]);
       pendingCancelRef.current = null;
       // WD-1004: 취소를 기다리는 사이 다른 대화를 열거나 새 대화로 바꿨으면, 여기서 보내면 옛 대화로 가거나
@@ -678,6 +793,11 @@ export function useAIChat(options?: {
         release();
         return false;
       }
+      // 기다리는 사이 「중단」을 눌렀다 — 보내지 않고 글을 입력창에 돌려준다 (WD-1876)
+      if (activeSendRef.current !== token) return false;
+      // 이어 보기로 막히거나 파일 올리기가 실패해도 표시가 남지 않게 걷는다. 바로 보내면 아래에서 다시 켠다.
+      // 켜지 않았으면 걷지 않는다 — 이어 보던 질문까지 지워진다
+      if (isShownWaiting) clearWaitingSend();
     }
     // WD-1876: 중단이 성공했으면 여기를 지난다. 파일을 올리기 전에 막는다
     if (blockedByFollow()) {
@@ -925,6 +1045,8 @@ export function useAIChat(options?: {
         // WD-1876: init 으로 확인한 대화만 끊김 뒤에 이어 본다
         if (event.type === 'init' && event.sessionId) initSessionId = event.sessionId;
         watchSilence();
+        // WD-1876: 요약이 실패하면 completed 가 오지 않는다 — 답변이 이어지면 요약은 끝난 것이다
+        if (compactionStartedAtRef.current !== null && event.type !== 'compaction' && event.type !== 'ping') clearCompaction();
         switch (event.type) {
           case 'init':
             if (event.sessionId) {
@@ -1088,6 +1210,11 @@ export function useAIChat(options?: {
             setStreamingMessage(null);
             setPendingUserMessage(null);
             streamingContentRef.current = null;
+            // WD-1876: 화면이 모르던 앞 작업이 서버에서 돌고 있다 — 이어 본다. 이 전송의 늦은 종료가 끼어들지 않게 먼저 뗀다
+            if (event.code === 'session_busy' && currentSessionId) {
+              detachStream();
+              resumeRun(currentSessionId, askRunStatus(currentSessionId));
+            }
             break;
           }
         }
@@ -1139,7 +1266,7 @@ export function useAIChat(options?: {
     );
     abortControllerRef.current = controller;
     return true;
-  }, [currentSessionId, queryClient, createTrackedBlobUrl, clearCompaction, setCurrentSessionId, discardAutoNavigate, blockedByFollow, detachStream, startFollow]);
+  }, [currentSessionId, queryClient, createTrackedBlobUrl, clearCompaction, setCurrentSessionId, discardAutoNavigate, blockedByFollow, detachStream, startFollow, resumeRun, clearWaitingSend]);
 
   const stopStreaming = useCallback(() => {
     // WD-1876: 이어 보는 중에는 서버 취소가 성공해야 멈춘다 — 화면만 멈추고 서버는 도는 상태를 만들지 않는다
@@ -1157,6 +1284,12 @@ export function useAIChat(options?: {
           toast.error('연결되지 않아 작업을 중단하지 못했습니다. 연결된 뒤 다시 눌러 주세요.', { position: 'top-center' });
         },
       );
+      return;
+    }
+    // WD-1876: 아직 나가지 않은 전송만 거둔다 — 전송 번호를 올리면 묻고 있던 앞 작업의 상태까지 버려져 이어 보지 못한다
+    if (waitingSendRef.current) {
+      activeSendRef.current = null;
+      clearWaitingSend();
       return;
     }
     const sessionId = streamSessionIdRef.current;
@@ -1178,7 +1311,7 @@ export function useAIChat(options?: {
 
     setStreamingMessage(null);
     setPendingUserMessage(null);
-  }, [clearCompaction, discardAutoNavigate, detachStream, keepUnfinishedReply, stopCancelledFollow]);
+  }, [clearCompaction, discardAutoNavigate, detachStream, keepUnfinishedReply, stopCancelledFollow, clearWaitingSend]);
 
   const startNewSession = useCallback(() => {
     // 스트리밍 중 새 세션 시작 시 기존 전송을 화면에서 떼어 상태 오염 방지
@@ -1216,8 +1349,6 @@ export function useAIChat(options?: {
     // 이 요청의 번호 — 응답 때 최신 번호와 다르면 낡은 응답이다
     const seq = ++loadSeqRef.current;
     openingRunRef.current = null;
-    // 상태 응답을 기다리는 사이 새 질문을 보냈는지 가리는 데 쓴다 (WD-1876)
-    const sendSeq = sendSeqRef.current;
     // 새 로딩이 시작되면 이전 로딩 때 보관한 질문은 버리고 알린다. 단 같은 대화를 다시 여는 것이면 그 대화용 질문이므로 유지한다 (WD-1004)
     if (pendingAskRef.current?.sessionId !== sessionId) discardPendingAsk();
     const isStale = () => loadSeqRef.current !== seq || currentSessionIdRef.current !== sessionId;
@@ -1233,16 +1364,8 @@ export function useAIChat(options?: {
     setIsThinking(false);
     setContextTokens(null);
     clearCompaction();
-    // WD-1876: 서버 작업이 아직 도는 대화인지 기록과 함께 묻는다. 일시 실패는 'retry', 거절은 null(없던 일)
-    const askStatus = async () => {
-      try {
-        const { data } = await aiApi.getChatStatus(sessionId);
-        return { ...data, startedAtMs: Date.now() - (data.elapsedMs ?? 0) };
-      } catch (error) {
-        return isFinalRejection(error) ? null : 'retry' as const;
-      }
-    };
-    const statusRequest = askStatus();
+    // WD-1876: 서버 작업이 아직 도는 대화인지 기록과 함께 묻는다
+    const statusRequest = askRunStatus(sessionId);
     try {
       const response = await aiApi.getSessionMessages(sessionId);
       const msgs = response.data as AIMessage[];
@@ -1252,41 +1375,7 @@ export function useAIChat(options?: {
       setMessages(msgs);
       setLoadingHistory(false);
       loadImagePreviews(msgs, isStale);
-      // 도는 작업이면 이어 본다. 끝난 작업이면 기록을 다시 확인한다 — 모르는 작업·조회 실패는 아무것도 하지 않는다 (WD-1876)
-      const isOutdated = () => !mountedRef.current || isStale() || sendSeqRef.current !== sendSeq;
-      const applyStatus = async (status: Awaited<typeof statusRequest>): Promise<void> => {
-        if (isOutdated() || !status) return;
-        if (status === 'retry') {
-          // 도는 작업이 끝난 것처럼 보인 채로 남지 않게 뒤에서 다시 묻는다. 전송은 이것까지 기다리지 않는다
-          void wait(RUN_POLL_MS).then(async () => {
-            if (!isOutdated()) await applyStatus(await askStatus());
-          });
-          return;
-        }
-        if (status.status === 'unknown') return;
-        if (status.status === 'running') {
-          messagesCommittedRef.current = false;
-          streamSessionIdRef.current = sessionId;
-          startFollow(sessionId, 'resumed', status.startedAtMs, status.startedAt);
-          return;
-        }
-        // 위의 기록은 작업이 끝나기 전에, 상태는 끝난 뒤에 읽혔을 수 있어 답변이 빠진다. 브라우저·서버 시계를
-        // 견주지 않고 끝난 작업(서버가 1시간 보관)이면 한 번 더 읽어, 달라졌을 때만 바꾼다
-        try {
-          const reread = (await aiApi.getSessionMessages(sessionId, { timeout: RUN_HISTORY_TIMEOUT_MS })).data as AIMessage[];
-          if (isOutdated() || JSON.stringify(reread) === JSON.stringify(msgs)) return;
-          const fresh = keepImagePreviews(reread);
-          setMessages(fresh);
-          invalidateForTools(queryClient, status.toolCalls ?? []);
-          loadImagePreviews(fresh, isStale);
-        } catch (error) {
-          console.warn('[AI] 끝난 작업의 기록 다시 읽기 실패', error);
-        }
-      };
-      const opening = statusRequest.then(applyStatus).finally(() => {
-        if (openingRunRef.current === opening) openingRunRef.current = null;
-      });
-      openingRunRef.current = opening;
+      resumeRun(sessionId, statusRequest, msgs);
     } catch (error) {
       if (isStale()) return;
       // 세션 히스토리 로드 실패 시 사용자에게 에러 피드백 제공
@@ -1314,12 +1403,14 @@ export function useAIChat(options?: {
         // 5xx·네트워크 오류는 일시 장애일 수 있어 대화를 유지하고 보관 질문도 지금처럼 보낸다
         toast.error('대화 이력을 불러오지 못했습니다.');
         setMessages([]); // 빈 상태 명시적 처리
+        // 기록만 못 읽었을 수 있다 — 도는 작업이면 이어 보고, 끝나면 기록을 다시 읽어 채운다 (WD-1876)
+        resumeRun(sessionId, statusRequest, []);
       }
     } finally {
       // 버려진(다른 대화로 옮긴) 응답은 로딩 표시를 끄지 않는다 — 옮긴 대화가 아직 로딩 중일 때 빈 상태가 깜빡이지 않게 (WD-972)
       if (!isStale()) setLoadingHistory(false);
     }
-  }, [keepImagePreviews, loadImagePreviews, startFollow, clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, startNewSession, queryClient, discardAutoNavigate, detachStream]);
+  }, [loadImagePreviews, resumeRun, clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, startNewSession, queryClient, discardAutoNavigate, detachStream]);
 
   /** 결과를 받을 호출부가 없는 전송 — 보내지 못하면 onUnsent 로 글을 돌려준다 (WD-1842) */
   const sendOrReturn = useCallback((content: string) => {

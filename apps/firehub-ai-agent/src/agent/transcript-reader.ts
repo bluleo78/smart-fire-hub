@@ -28,8 +28,19 @@ export interface HistoryMessage {
   role: 'user' | 'assistant';
   content: string;
   toolCalls?: HistoryToolCall[];
+  /**
+   * WD-1876: 답변의 마지막 메시지에만 — 정상으로 끝났으면 true, 취소·오류로 끊겼으면 false. 웹이 상태를 알 수 없는
+   * 작업의 답변이 끝까지 온 것인지 가리는 데 쓴다. CLI·opencode 기록에만 있다(SDK 가 쓰는 JSONL 에는 둘 수 없다).
+   */
+  finished?: boolean;
   attachments?: HistoryAttachment[];
   timestamp: string;
+}
+
+/** WD-1876: 방금 저장하는 답변의 마지막 메시지에 정상으로 끝났는지 적는다. 이미 적었으면 그대로 둔다. */
+export function markReplyFinished(messages: HistoryMessage[], finished: boolean): void {
+  const last = messages.at(-1);
+  if (last?.role === 'assistant') last.finished ??= finished;
 }
 
 /**

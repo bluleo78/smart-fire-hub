@@ -190,6 +190,16 @@ describe('끊김을 알아챈다 (WD-1876)', () => {
     expect(aiApi.getChatStatus).not.toHaveBeenCalled();
   });
 
+  it('요약이 완료 없이 끝나도 답변이 이어지면 「요약하는 중」을 걷는다', async () => {
+    const { result } = await start();
+    emit([INIT, { type: 'compaction', status: 'started' }]);
+    expect(result.current.isCompacting).toBe(true);
+    emit([{ type: 'ping' }]);
+    expect(result.current.isCompacting).toBe(true);
+    emit([{ type: 'text', content: '답' }]);
+    expect(result.current.isCompacting).toBe(false);
+  });
+
   it('ping 이 30초마다 오면 5분이 지나도 끊김이 아니다', async () => {
     const { result } = await start();
     emit([INIT]);
@@ -308,6 +318,8 @@ describe('서버 작업이 끝나면 (WD-1876)', () => {
   it('unknown: 보이던 글을 확정하고 결과 없는 도구만 확인 불가로 두며 안내를 하나 붙인다', async () => {
     const { result } = await disconnected();
     invalidate.mockClear();
+    // 서버가 다시 시작돼 답변이 저장되지 않았다
+    vi.mocked(aiApi.getSessionMessages).mockImplementation(() => ok([HISTORY[0]]));
     serverStatus({ status: 'unknown' });
     await tick(RUN_POLL_MS);
 
@@ -319,7 +331,47 @@ describe('서버 작업이 끝나면 (WD-1876)', () => {
     expect(pending.resultUnknown).toBe(true);
     INGEST_KEYS.forEach(key => expect(invalidated(key)).toBe(1));
     expect(result.current.isStreaming).toBe(false);
-    expect(aiApi.getSessionMessages).not.toHaveBeenCalled();
+  });
+
+  it('unknown 이어도 기록에 답변이 끝까지 있으면 기록을 보인다 — 끝난 지 1시간이 넘은 작업', async () => {
+    const { result } = await disconnected();
+    serverStatus({ status: 'unknown' });
+    await tick(RUN_POLL_MS);
+
+    expect(contents(result.current.messages)).toEqual(['질문', '서버 답']);
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.runFollow).toBeNull();
+  });
+
+  it('unknown 이고 기록의 답변에 결과 없는 도구가 있으면 끝난 것으로 보지 않는다', async () => {
+    vi.mocked(aiApi.getSessionMessages).mockImplementation(() =>
+      ok([HISTORY[0], { ...HISTORY[1], toolCalls: [{ name: 'graphrag_ingest', input: {} }] }]));
+    const { result } = await disconnected();
+    serverStatus({ status: 'unknown' });
+    await tick(RUN_POLL_MS);
+
+    expect(contents(result.current.messages)).toEqual(['질문', '보이던 글', '작업 결과 확인 불가']);
+  });
+
+  it('unknown 이고 기록이 도구 결과에서 끊겼으면 끝난 것으로 보지 않는다 — 서버가 다시 시작된 경우', async () => {
+    vi.mocked(aiApi.getSessionMessages).mockImplementation(() =>
+      ok([HISTORY[0], { ...HISTORY[1], content: '확인해 볼게요', toolCalls: [{ name: 'list_datasets', input: {}, result: '[]' }] }]));
+    const { result } = await disconnected();
+    serverStatus({ status: 'unknown' });
+    await tick(RUN_POLL_MS);
+
+    expect(contents(result.current.messages)).toEqual(['질문', '보이던 글', '작업 결과 확인 불가']);
+  });
+
+  it('unknown 이고 기록 읽기가 일시 실패하면 단정하지 않고 다시 읽는다', async () => {
+    const { result } = await disconnected();
+    vi.mocked(aiApi.getSessionMessages).mockRejectedValueOnce(httpError(502));
+    serverStatus({ status: 'unknown' });
+    await tick(RUN_POLL_MS);
+    expect(result.current.runFollow).not.toBeNull();
+    await tick(RUN_POLL_MS);
+
+    expect(contents(result.current.messages)).toEqual(['질문', '서버 답']);
   });
 
   it('조회가 502 면 확인 불가로 단정하지 않고 계속 묻는다', async () => {
@@ -598,6 +650,9 @@ describe('이어 보는 중 새 질문 (WD-1876)', () => {
     expect(toast.info).toHaveBeenCalledWith(RUNNING_TOAST);
     expect(streams).toHaveLength(1);
     expect(result.current.runFollow?.kind).toBe('disconnected');
+    // 막힌 전송이 이어 보던 질문·답변까지 걷지 않는다
+    expect(result.current.pendingUserMessage).toBe('질문');
+    expect(result.current.streamingMessage?.content).toBe('보이던 글');
   });
 
   // WD-1842 가 답변 중의 전송을 막아, 올리는 사이 이어 보기는 도는 작업이 있는 대화를 열 때만 시작된다
@@ -698,7 +753,8 @@ describe('대화를 다시 열 때 (WD-1876)', () => {
       serverStatus(finishedStatus(status, { toolCalls: [{ name: 'graphrag_ingest', input: { datasetId: 1 } }] }));
       const { result } = await load();
 
-      expect(contents(result.current.messages)).toEqual(['질문', '서버 답']);
+      const notice = status === 'failed' ? ['오류: 알 수 없는 오류가 발생했습니다'] : [];
+      expect(contents(result.current.messages)).toEqual(['질문', '서버 답', ...notice]);
       expect(aiApi.getSessionMessages).toHaveBeenCalledTimes(2);
       INGEST_KEYS.forEach(key => expect(invalidated(key)).toBe(1));
       expect(result.current.isStreaming).toBe(false);
@@ -720,6 +776,83 @@ describe('대화를 다시 열 때 (WD-1876)', () => {
     const second = await load();
     expect(contents(second.result.current.messages)).toEqual(['질문']);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['failed', true, ['질문', '서버 답', '오류: 한도 초과']],
+    ['cancelled', true, ['질문', '서버 답']],
+    ['succeeded', undefined, ['질문', '서버 답']],
+  ] as const)('%s 로 끝난 작업을 다시 열면 결과 없는 도구의 확인 불가 표시는 %s', async (status, unknown, expected) => {
+    const ingest = { name: 'graphrag_ingest', input: {} };
+    const old = { id: 'old', role: 'assistant', content: '앞 답', toolCalls: [ingest], timestamp: at(-60_000) };
+    vi.mocked(aiApi.getSessionMessages).mockImplementation(() =>
+      ok([old, HISTORY[0], { ...HISTORY[1], toolCalls: [ingest] }]));
+    serverStatus(finishedStatus(status, { message: '한도 초과' }));
+    const { result } = await load();
+
+    const { messages } = result.current;
+    expect(contents(messages)).toEqual(['앞 답', ...expected]);
+    expect(messages[0].toolCalls![0].resultUnknown).toBeUndefined();
+    expect(messages[2].toolCalls![0].resultUnknown).toBe(unknown);
+  });
+
+  it('기록 읽기만 일시 실패해도 도는 작업이면 이어 보고, 끝나면 기록을 채운다', async () => {
+    vi.mocked(aiApi.getSessionMessages).mockRejectedValueOnce(httpError(500));
+    serverStatus({ status: 'running', startedAt: at(0), elapsedMs: 30_000 });
+    const { result } = await load();
+
+    expect(toast.error).toHaveBeenCalledWith('대화 이력을 불러오지 못했습니다.');
+    expect(result.current.runFollow?.kind).toBe('resumed');
+    expect(result.current.isStreaming).toBe(true);
+    serverStatus(finishedStatus('succeeded'));
+    await tick(RUN_POLL_MS);
+    expect(contents(result.current.messages)).toEqual(['질문', '서버 답']);
+  });
+
+  it('기록을 못 읽고 이어 본 작업이 답변 없이 끝나도 앞 대화는 채운다', async () => {
+    vi.mocked(aiApi.getSessionMessages)
+      .mockRejectedValueOnce(httpError(500))
+      .mockImplementation(() => ok([{ id: 'old', role: 'assistant', content: '앞 답', timestamp: at(-60_000) }, HISTORY[0]]));
+    serverStatus({ status: 'running', startedAt: at(0), elapsedMs: 30_000 });
+    const { result } = await load();
+    serverStatus(finishedStatus('failed', { message: '한도 초과' }));
+    await tick(RUN_POLL_MS);
+
+    expect(contents(result.current.messages)).toEqual(['앞 답', '질문', '오류: 한도 초과']);
+  });
+
+  it('끝난 작업의 기록 다시 읽기를 기다리지 않고 보내며, 늦게 온 기록은 새 질문 앞에 채운다', async () => {
+    let late!: (v: unknown) => void;
+    vi.mocked(aiApi.getSessionMessages)
+      .mockImplementationOnce(() => ok([HISTORY[0]]))
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }) as never);
+    serverStatus(finishedStatus('succeeded'));
+    const { result } = await load();
+    await act(async () => { await result.current.sendMessage('둘째 질문'); });
+    expect(streams).toHaveLength(1);
+    emit([INIT, { type: 'text', content: '둘째 답' }, { type: 'done' }]);
+    // 다시 읽은 기록에는 그사이 보낸 질문도 들어 있다
+    late({ data: [...HISTORY, { id: 'h3', role: 'user', content: '둘째 질문', timestamp: at(60_000) }] });
+    await tick();
+
+    expect(contents(result.current.messages)).toEqual(['질문', '서버 답', '둘째 질문', '둘째 답']);
+  });
+
+  it('끝난 작업과 같은 글을 다시 보내도 늦게 저장된 앞 질문과 답변을 채운다', async () => {
+    let late!: (v: unknown) => void;
+    // 첫 기록에는 이 작업의 질문이 아직 없다
+    vi.mocked(aiApi.getSessionMessages)
+      .mockImplementationOnce(() => ok([]))
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }) as never);
+    serverStatus(finishedStatus('succeeded'));
+    const { result } = await load();
+    await act(async () => { await result.current.sendMessage('질문'); });
+    emit([INIT, { type: 'text', content: '둘째 답' }, { type: 'done' }]);
+    // 다시 보낸 질문은 아직 저장되지 않았다
+    late({ data: HISTORY });
+    await tick();
+
+    expect(contents(result.current.messages)).toEqual(['질문', '서버 답', '질문', '둘째 답']);
   });
 
   it('기록으로 바꿔도 받아 둔 이미지 미리보기는 남고 다시 받지 않는다', async () => {
@@ -771,11 +904,99 @@ describe('대화를 다시 열 때 (WD-1876)', () => {
     act(() => { void result.current.sendMessage('둘째 질문').then(v => { sent = v; }); });
     await tick();
     expect(streams).toHaveLength(0);
+    // 기다리는 동안 보내는 중임을 보인다
+    expect(result.current.pendingUserMessage).toBe('둘째 질문');
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.isThinking).toBe(true);
     late({ data });
     await tick();
+    expect(result.current.pendingUserMessage).toBe(expected ? '둘째 질문' : null);
+    expect(result.current.isThinking).toBe(expected);
+    expect(result.current.isStreaming).toBe(true);
 
     expect(sent).toBe(expected);
     expect(streams).toHaveLength(expected ? 1 : 0);
     expect(result.current.runFollow?.kind).toBe(expected ? undefined : 'resumed');
+  });
+
+  it('상태 응답을 기다리는 동안 「중단」을 누르면 보내지 않고 글을 돌려준다', async () => {
+    let late!: (v: unknown) => void;
+    vi.mocked(aiApi.getChatStatus).mockImplementationOnce(() => new Promise(resolve => { late = resolve; }) as never);
+    const { result } = await load();
+    let sent: boolean | undefined;
+    act(() => { void result.current.sendMessage('둘째 질문').then(v => { sent = v; }); });
+    act(() => result.current.stopStreaming());
+    expect(result.current.pendingUserMessage).toBeNull();
+    expect(result.current.isStreaming).toBe(false);
+    late({ data: { status: 'running' } });
+    await tick();
+
+    expect(sent).toBe(false);
+    expect(streams).toHaveLength(0);
+    // 거둔 것은 이 전송뿐이다 — 묻고 있던 앞 작업은 이어 본다
+    expect(result.current.runFollow?.kind).toBe('resumed');
+    expect(aiApi.cancelChat).not.toHaveBeenCalled();
+  });
+});
+
+describe('session_busy 로 거절되면 앞 작업을 이어 본다 (WD-1876)', () => {
+  const BUSY: AIStreamEvent = { type: 'error', code: 'session_busy', message: '처리 중' };
+
+  /** 첫 상태 조회가 실패한 대화에서 보낸 질문이 거절된 훅 */
+  async function rejected() {
+    const onUnsent = vi.fn();
+    const hook = renderHook(() => useAIChat({ onUnsent }), { wrapper });
+    vi.mocked(aiApi.getChatStatus).mockRejectedValueOnce(httpError(502));
+    await act(async () => { await hook.result.current.loadSession('s1'); });
+    await tick();
+    await act(async () => { await hook.result.current.sendMessage('둘째 질문'); });
+    emit([BUSY]);
+    act(() => streams[0].onEnd());
+    await tick();
+    return { ...hook, onUnsent };
+  }
+
+  it('도는 작업이면 글을 돌려주고 이어 보다가 끝나면 기록을 보인다', async () => {
+    serverStatus({ status: 'running', startedAt: at(0), elapsedMs: 30_000 });
+    const { result, onUnsent } = await rejected();
+
+    expect(onUnsent).toHaveBeenCalledExactlyOnceWith('둘째 질문');
+    expect(result.current.runFollow?.kind).toBe('resumed');
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.pendingUserMessage).toBeNull();
+    serverStatus(finishedStatus('succeeded'));
+    await tick(RUN_POLL_MS);
+    expect(contents(result.current.messages)).toEqual(['질문', '서버 답']);
+    expect(result.current.isStreaming).toBe(false);
+  });
+
+  it('여기서 주고받던 글은 브라우저 시각이라 서버 시작 시각과 견주지 않는다', async () => {
+    const { result } = await start();
+    emit([INIT, ...TOOLS, { type: 'done' }]);
+    await act(async () => { await result.current.sendMessage('둘째 질문'); });
+    // 브라우저 시계가 10분 빠르다
+    serverStatus({ status: 'running', startedAt: at(-600_000), elapsedMs: 1000 });
+    emit([BUSY], 1);
+    await tick();
+
+    expect(result.current.runFollow).toEqual({ kind: 'resumed', startedAtMs: NOW - 1000, replyStartedAt: undefined });
+    expect(result.current.activeReplyFrom).toBe(1);
+  });
+
+  it('묻는 사이 끝난 작업이면 결과를 보인다', async () => {
+    serverStatus(finishedStatus('failed', { message: '한도 초과' }));
+    const { result } = await rejected();
+
+    expect(contents(result.current.messages)).toEqual(['질문', '서버 답', '오류: 한도 초과']);
+    expect(result.current.isStreaming).toBe(false);
+  });
+
+  it('모르는 작업이면 거절 안내만 한다', async () => {
+    serverStatus({ status: 'unknown' });
+    const { result } = await rejected();
+
+    expect(toast.error).toHaveBeenCalledWith('처리 중');
+    expect(result.current.runFollow).toBeNull();
+    expect(result.current.isStreaming).toBe(false);
   });
 });

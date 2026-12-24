@@ -382,9 +382,9 @@ public class AiAgentProxyService {
 
             // Pass through events from firehub-ai to frontend as-is
             // firehub-ai format matches frontend expectations:
-            // init, text, tool_use, tool_result, turn, done, error
+            // init, text, tool_use, tool_result, turn, compaction, ping, done, error
             switch (type) {
-              case "init", "text", "tool_use", "tool_result", "turn", "ping" -> {
+              case "init", "text", "tool_use", "tool_result", "turn", "ping", "compaction" -> {
                 emitter.send(SseEmitter.event().data(data));
                 if ("init".equals(type)) {
                   initRelayed[0] = true;

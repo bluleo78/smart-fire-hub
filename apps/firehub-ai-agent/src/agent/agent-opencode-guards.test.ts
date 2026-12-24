@@ -352,6 +352,15 @@ describe('executeOpenCodeAgent — 예산 상한·비용 알람·연속 실패 �
       ]);
     });
 
+    it.each([
+      ['정상으로 끝남', true, [text('마무리'), stepFinish('stop')]],
+      ['결과 없이 끊김', false, [text('잘린 글')]],
+    ])('finished 는 마지막 메시지에만 저장된다 — %s: %s (WD-1876)', async (_label, expected, end) => {
+      const assistants = await savedAssistants([toolOk('firehub_execute_sql', 'A 결과', 'a'), stepFinish('tool-calls'), ...end]);
+
+      expect(assistants.map((m) => m.finished)).toEqual([undefined, expected]);
+    });
+
     it('다음 턴이 같은 callID 를 다시 써도 각자의 결과가 저장된다', async () => {
       const assistants = await savedAssistants([
         toolOk('firehub_execute_sql', 'A 결과', 'call_0'),

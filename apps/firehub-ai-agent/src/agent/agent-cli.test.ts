@@ -2590,6 +2590,23 @@ describe('executeCliAgent — tool_result 를 호출 id 로 짝짓기 (WD-1846)'
     ]);
   });
 
+  // 웹은 이 값으로 끝까지 온 답변과 끊긴 답변을 가린다. finally 가 한 번 더 저장해도 바뀌지 않아야 한다
+  it.each([
+    ['정상으로 끝남', true, [done]],
+    ['예산 초과', false, [JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd' })]],
+    ['오류로 끝난 결과', false, [JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: 'boom' })]],
+    ['결과 없이 끊김', false, []],
+  ])('finished — %s: %s (WD-1876)', async (_label, expected, end) => {
+    const { assistants } = await run('finished', [
+      assistant({ type: 'text', text: '확인해 볼게요' }),
+      assistant(use('a', TOOL_A)),
+      result('a', 'A 결과'),
+      ...end,
+    ]);
+
+    expect(assistants.map((m) => m.finished)).toEqual([expected]);
+  });
+
   it('id 없는 결과는 지금처럼 마지막 호출에 붙는다', async () => {
     const { assistants } = await run('pair-noid', [
       assistant(use('a', TOOL_A), use('b', TOOL_B)),
