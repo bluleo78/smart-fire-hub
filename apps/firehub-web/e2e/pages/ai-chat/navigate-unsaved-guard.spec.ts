@@ -3,9 +3,12 @@
  *
  * 작성 중인 화면에서 AI 가 navigate_to 로 이동시키면 확인 창을 거쳐야 한다. AI 패널(앱 셸)과 쿼리 에디터를 넘나드는 흐름이라 E2E 다.
  */
+import type { Page } from '@playwright/test';
+
+import { chatInput, chip, fullscreenMarker, mockSessions } from '../../fixtures/ai-fullscreen';
 import { setupNewQueryEditorMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
-import { expect, test } from '../../fixtures/auth.fixture';
+import { expect, MOCK_TOKEN_RESPONSE, MOCK_USER_DETAIL, test } from '../../fixtures/auth.fixture';
 import { setupDatasetMocks } from '../../fixtures/dataset.fixture';
 
 /** SSE 이벤트 직렬화 */
@@ -13,41 +16,48 @@ function sseEvent(data: Record<string, unknown>): string {
   return `data: ${JSON.stringify(data)}\n\n`;
 }
 
+/**
+ * 새 쿼리의 SQL 을 고쳐 화면을 dirty 로 만든 뒤 AI 패널에서 메시지를 보낸다. 답변은 주어진 SSE 이벤트로 목킹한다.
+ * 반환값은 편집 내용이 남았는지 확인할 SQL 편집기.
+ */
+async function askWhileEditing(page: Page, sql: string, events: Record<string, unknown>[]) {
+  await setupNewQueryEditorMocks(page);
+  await setupDatasetMocks(page);
+  await page.route(
+    (url) => url.pathname === '/api/v1/ai/chat',
+    (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      return route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+        body: events.map(sseEvent).join(''),
+      });
+    },
+  );
+
+  await page.goto('/analytics/queries/new');
+  const editor = page.getByRole('textbox', { name: 'SQL 쿼리 편집' });
+  await editor.click();
+  await page.keyboard.type(sql);
+  await expect(editor).toContainText(sql);
+
+  await page.getByText('AI 어시스턴트').first().click();
+  await chatInput(page).fill('데이터셋 목록으로 이동해줘');
+  await chatInput(page).press('Enter');
+  return editor;
+}
+
 test.describe('AI 화면 이동의 이탈 확인 (WD-1776)', () => {
   test('작성 중인 쿼리에서 navigate_to — 취소하면 남고, 「이탈」하면 이동한다', { tag: '@flow' }, async ({
     authenticatedPage: page,
   }) => {
-    await setupNewQueryEditorMocks(page);
-    await setupDatasetMocks(page);
     await mockApi(page, 'GET', '/api/v1/ai/sessions', []);
-    await page.route(
-      (url) => url.pathname === '/api/v1/ai/chat',
-      (route) => {
-        if (route.request().method() !== 'POST') return route.fallback();
-        return route.fulfill({
-          status: 200,
-          headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
-          body: [
-            sseEvent({ type: 'init', sessionId: 'wd-1776' }),
-            sseEvent({ type: 'tool_use', toolName: 'navigate_to', input: { type: 'dataset', label: '데이터셋 목록' } }),
-            sseEvent({ type: 'text', content: '이동을 안내했습니다.' }),
-            sseEvent({ type: 'done', inputTokens: 10 }),
-          ].join(''),
-        });
-      },
-    );
-
-    // SQL 을 고쳐 화면을 dirty 로 만든다
-    await page.goto('/analytics/queries/new');
-    const editor = page.getByRole('textbox', { name: 'SQL 쿼리 편집' });
-    await editor.click();
-    await page.keyboard.type('SELECT 1776');
-    await expect(editor).toContainText('SELECT 1776');
-
-    await page.getByText('AI 어시스턴트').first().click();
-    const chatInput = page.getByPlaceholder('메시지를 입력하세요...');
-    await chatInput.fill('데이터셋 목록으로 이동해줘');
-    await chatInput.press('Enter');
+    const editor = await askWhileEditing(page, 'SELECT 1776', [
+      { type: 'init', sessionId: 'wd-1776' },
+      { type: 'tool_use', toolName: 'navigate_to', input: { type: 'dataset', label: '데이터셋 목록' } },
+      { type: 'text', content: '이동을 안내했습니다.' },
+      { type: 'done', inputTokens: 10 },
+    ]);
 
     const widgetButton = page.getByRole('button', { name: '데이터셋 목록' });
     const dialog = page.getByRole('alertdialog');
@@ -66,4 +76,50 @@ test.describe('AI 화면 이동의 이탈 확인 (WD-1776)', () => {
     await expect(page).toHaveURL(/\/data\/datasets$/);
     await expect(page.getByRole('heading', { name: '데이터셋 관리' })).toBeVisible();
   });
+
+  test(
+    '작성 중인 쿼리에서 답변 링크를 Ctrl·Cmd 클릭하면 새 탭으로 열리고, 전체 화면과 편집이 그대로다 (WD-1840)',
+    { tag: '@flow' },
+    async ({ authenticatedPage: page }) => {
+      await mockSessions(page);
+      // 새 탭에는 page.route 목이 걸리지 않는다 — 링크가 가리키는 화면이 열리도록 인증 응답만 컨텍스트에 건다
+      // (원래 탭은 page.route 가 먼저라 영향이 없다)
+      await page.context().route(
+        (url) => url.pathname === '/api/v1/auth/refresh',
+        (route) => route.fulfill({ json: MOCK_TOKEN_RESPONSE }),
+      );
+      await page.context().route(
+        (url) => url.pathname === '/api/v1/users/me',
+        (route) => route.fulfill({ json: MOCK_USER_DETAIL }),
+      );
+      const editor = await askWhileEditing(page, 'SELECT 1840', [
+        { type: 'init', sessionId: 'wd-1840' },
+        { type: 'text', content: '[데이터셋 목록](/data/datasets) 에서 확인하세요.' },
+        { type: 'done', inputTokens: 10 },
+      ]);
+      const link = page.getByRole('link', { name: '데이터셋 목록' });
+      await expect(link).toBeVisible();
+      await chip(page).click();
+      await expect(fullscreenMarker(page)).toBeVisible();
+
+      const opened = page.context().waitForEvent('page');
+      await link.click({ modifiers: ['ControlOrMeta'] });
+      const newTab = await opened;
+      await expect(newTab).toHaveURL(/\/data\/datasets$/);
+      await expect(newTab.getByRole('heading', { name: '데이터셋 관리' })).toBeVisible();
+      await newTab.close();
+
+      const dialog = page.getByRole('alertdialog');
+      await expect(page).toHaveURL(/\/analytics\/queries\/new$/);
+      await expect(dialog).toBeHidden();
+      await expect(fullscreenMarker(page)).toBeVisible();
+
+      // side 로 되돌리면 편집 내용이 남아 있고, 같은 링크를 그냥 클릭하면 이탈 확인을 거친다
+      await page.keyboard.press('Escape');
+      await expect(fullscreenMarker(page)).toBeHidden();
+      await expect(editor).toContainText('SELECT 1840');
+      await link.click();
+      await expect(dialog).toContainText('저장하지 않은 변경사항');
+    },
+  );
 });

@@ -5,7 +5,7 @@
  * 작성 중인(dirty) 화면에서는 세 곳 모두 확인 창을 먼저 거쳐야 한다. 가드·레지스트리·라우터는 실제 것을 쓰고
  * AI 상태(useAI)만 모킹한다.
  */
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { type ReactElement, useState } from 'react';
 import { Route, Routes } from 'react-router-dom';
@@ -169,6 +169,32 @@ describe('AI 답변의 내부 링크(MarkdownLink)', () => {
     await waitFor(() => expect(view.location()).toBe(TARGET));
     expect(ai.setMode).toHaveBeenCalledWith('side');
   });
+
+  it.each(['ctrlKey', 'metaKey', 'shiftKey', 'altKey'])(
+    '%s 를 누른 채 클릭하면 브라우저에 맡기고 지금 화면·모드를 그대로 둔다 (WD-1840)',
+    async (key) => {
+      const view = renderScreen(withDirtyPage(<MessageBubble message={linkMessage()} />), { path: '/form' });
+
+      const link = await screen.findByRole('link', { name: '목록 열기' });
+      // happy-dom 은 수정키를 보지 않고 앵커 기본 동작으로 지금 창을 옮긴다. React 핸들러 뒤(document 버블 단계)에서
+      // 앱이 기본 동작을 막았는지 적은 다음 직접 막는다 — 막혀 있었으면 브라우저의 새 탭 동작이 사라진 것이다.
+      let preventedByApp: boolean | undefined;
+      const record = (e: Event) => {
+        preventedByApp = e.defaultPrevented;
+        e.preventDefault();
+      };
+      document.addEventListener('click', record);
+      fireEvent.click(link, { [key]: true });
+      document.removeEventListener('click', record);
+
+      expect(preventedByApp).toBe(false);
+
+      expect(ai.setMode).not.toHaveBeenCalled();
+      expect(view.location()).toBe('/form');
+      expect(screen.getByText('폼 화면')).toBeInTheDocument();
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    },
+  );
 });
 
 /**
