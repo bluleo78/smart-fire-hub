@@ -364,6 +364,26 @@ class AdhocResultSerializationTest extends IntegrationTestBase {
     }
   }
 
+  // ---- WD-1908 numeric 비유한수 ----
+
+  @Test
+  void nonFiniteNumeric_isReturnedAsTextAndFiniteStaysBigDecimal() {
+    String sql =
+        "SELECT 'NaN'::numeric AS nan, 'Infinity'::numeric AS pinf, '-Infinity'::numeric AS ninf,"
+            + " 1.5::numeric AS v, NULL::numeric AS n";
+    for (var rows :
+        java.util.List.of(
+            analyticsService.execute(sql, 10, true).rows(),
+            dataTableQueryService.executeQuery(sql, 10).rows())) {
+      var row = rows.get(0);
+      assertThat(row.get("nan")).isEqualTo("NaN");
+      assertThat(row.get("pinf")).isEqualTo("Infinity");
+      assertThat(row.get("ninf")).isEqualTo("-Infinity");
+      assertThat(row.get("v")).isEqualTo(new java.math.BigDecimal("1.5"));
+      assertThat(row.get("n")).isNull();
+    }
+  }
+
   // ---- #776 PGobject(range·multirange·inet·macaddr·기하 타입) ----
 
   @Test
