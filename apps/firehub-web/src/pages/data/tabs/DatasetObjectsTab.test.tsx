@@ -122,6 +122,13 @@ function renderObjects(path: string, handlers: RequestHandler[], opts: { exportA
 }
 
 const objectList = () => screen.findByTestId('object-list');
+const LIST_URL = API + '/datasets/' + DATASET_ID + '/objects';
+const OBJECTS_KEY = ['datasets', DATASET_ID, 'objects'];
+const json = (body: ObjectListResponse) => HttpResponse.json(body as unknown as Record<string, unknown>);
+const serverError = () => HttpResponse.json({ status: 500 }, { status: 500 });
+const refetchList = (view: ReturnType<typeof renderObjects>) => view.queryClient.invalidateQueries({ queryKey: OBJECTS_KEY });
+const offline = () => act(() => onlineManager.setOnline(false));
+const online = () => act(() => onlineManager.setOnline(true));
 const breadcrumb = () => screen.getByRole('navigation', { name: '폴더 경로' });
 const crumbNames = () => within(breadcrumb()).getAllByRole('button').map((b) => b.textContent);
 const dropzone = () => screen.findByRole('button', { name: /파일·폴더를 드래그하거나 클릭하여 업로드/ });
@@ -979,16 +986,9 @@ describe('FILE 오브젝트 탭 — 목록을 확인하지 못함 (WD-1917)', ()
     act(() => onlineManager.setOnline(true));
   });
 
-  const offline = () => act(() => onlineManager.setOnline(false));
-  const online = () => act(() => onlineManager.setOnline(true));
   const notice = () => screen.findByTestId('objects-offline');
   const noNotice = () => expect(screen.queryByTestId('objects-offline')).not.toBeInTheDocument();
-  const LIST_URL = API + '/datasets/' + DATASET_ID + '/objects';
-  const json = (body: ObjectListResponse) => HttpResponse.json(body as unknown as Record<string, unknown>);
   const emptyServer = () => objectsServer({ tree: { '': folderPage([], []) } });
-  const serverError = () => HttpResponse.json({ status: 500 }, { status: 500 });
-  const OBJECTS_KEY = ['datasets', DATASET_ID, 'objects'];
-  const refetchList = (view: ReturnType<typeof renderObjects>) => view.queryClient.invalidateQueries({ queryKey: OBJECTS_KEY });
 
   /** 빈 목록을 받은 뒤 다시 읽기가 실패한 화면 — list 는 두 번째 조회부터 실패를 준다 */
   async function renderFailedRefetch(list: RequestHandler) {
@@ -1210,6 +1210,167 @@ describe('FILE 오브젝트 탭 — 목록을 확인하지 못함 (WD-1917)', ()
     await screen.findByRole('button', { name: '다시 불러오기' });
     await act(() => sleep(50));
     expect(document.body).toHaveFocus();
+  });
+
+  it('다시 불러오는 중에 탭이 숨어 재시도가 멈췄다가 또 실패하면 초점을 오류 상자로 돌려준다', async () => {
+    let lists = 0;
+    const list = http.get(LIST_URL, () => (lists++ === 0 ? undefined : serverError()));
+    const { view, retry } = await renderFailedRefetch(list);
+    view.queryClient.setDefaultOptions({ queries: { ...view.queryClient.getDefaultOptions().queries, retry: 1, retryDelay: 0 } });
+    // 바꾼 재시도 설정은 화면이 다시 그려질 때 조회에 실린다
+    fireEvent.dragOver(await dropzone());
+    try {
+      act(() => focusManager.setFocused(false));
+      await view.user.click(retry);
+      // 멈춘 동안 버튼이 사라진다 — 초점은 「불러오는 중…」 자리가 받는다
+      await waitFor(() => expect(screen.getByText('불러오는 중…')).toHaveFocus());
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    } finally {
+      act(() => focusManager.setFocused(undefined));
+    }
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveFocus());
+  });
+
+  it('연결된 뒤 응답이 올 때까지 초점이 「불러오는 중…」에 있고, 목록이 오면 목록으로 옮긴다', async () => {
+    const gate = createGate();
+    let lists = 0;
+    const list = http.get(LIST_URL, async () => {
+      if (lists++ === 0) return undefined;
+      if (lists === 2) return serverError();
+      await gate.promise;
+      return json(folderPage([], [file('new.txt')]));
+    });
+    const { view, retry } = await renderFailedRefetch(list);
+    offline();
+    await view.user.click(retry);
+    await notice();
+    online();
+    await waitFor(() => expect(screen.getByText('불러오는 중…')).toHaveFocus());
+
+    gate.release();
+    const objects = await objectList();
+    await waitFor(() => expect(objects).toHaveFocus());
+  });
+});
+
+describe('FILE 오브젝트 탭 — 받아 둔 목록 아래 버튼 (WD-1917 리뷰 후속)', () => {
+  afterEach(() => {
+    online();
+  });
+
+  const twoPages = () =>
+    objectsServer({
+      tree: {
+        '': (token) =>
+          token === null ? folderPage([], [file('a.txt')], { hasMore: true, nextToken: 'a.txt' }) : folderPage([], [file('b.txt')]),
+      },
+    });
+  const more = () => screen.findByRole('button', { name: '더 보기' });
+  /** 잠겼지만 초점은 지키는 버튼 — disabled 면 누른 초점이 body 로 떨어진다 */
+  const expectLocked = (button: HTMLElement) => {
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).not.toBeDisabled();
+  };
+
+  it('오프라인에서 「더 보기」를 누르면 연결 대기를 알리고 잠그며, 연결되면 이어 받는다', async () => {
+    const view = renderObjects('', [twoPages().handler]);
+    const button = await more();
+    offline();
+    expect(screen.queryByText(offlineListMessage('파일'))).not.toBeInTheDocument();
+    await view.user.click(button);
+    expect(await screen.findByText(offlineListMessage('파일'))).toBeInTheDocument();
+    expectLocked(button);
+    expect(button).toHaveFocus();
+
+    online();
+    expect(await screen.findByRole('button', { name: 'b.txt' })).toBeInTheDocument();
+    expect(screen.queryByText(offlineListMessage('파일'))).not.toBeInTheDocument();
+    // 마지막 쪽이라 누른 버튼이 사라졌다 — 초점은 목록이 받는다
+    await waitFor(async () => expect(await objectList()).toHaveFocus());
+  });
+
+  it('목록을 다시 읽는 중에는 「더 보기」가 잠겨 그 조회를 취소하지 않는다', async () => {
+    const gate = createGate();
+    let reads = 0;
+    const tokens: (string | null)[] = [];
+    let aborted = false;
+    const list = http.get(LIST_URL, async ({ request }) => {
+      tokens.push(new URL(request.url).searchParams.get('token'));
+      const names = reads++ === 0 ? ['a.txt'] : ['0-new.txt', 'a.txt'];
+      if (reads === 2) {
+        request.signal.addEventListener('abort', () => (aborted = true));
+        await gate.promise;
+      }
+      return json(folderPage([], names.map((n) => file(n)), { hasMore: true, nextToken: 'a.txt' }));
+    });
+    const view = renderObjects('', [list]);
+    const button = await more();
+    act(() => {
+      void refetchList(view);
+    });
+    await waitFor(() => expect(reads).toBe(2));
+    expectLocked(button);
+    expect(button).toHaveTextContent('불러오는 중…');
+    await view.user.click(button);
+    gate.release();
+
+    expect(await screen.findByRole('button', { name: '0-new.txt' })).toBeInTheDocument();
+    expect(aborted).toBe(false);
+    expect(tokens).toEqual([null, null]);
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+  });
+
+  it('재조회가 실패한 뒤 「더 보기」를 누르면 받는 동안 「다음 목록」 실패로 바뀌지 않는다', async () => {
+    const gate = createGate();
+    let reads = 0;
+    const list = http.get(LIST_URL, async ({ request }) => {
+      if (new URL(request.url).searchParams.get('token') !== null) {
+        await gate.promise;
+        return json(folderPage([], [file('b.txt')]));
+      }
+      if (reads++ === 1) return serverError();
+      return json(folderPage([], [file('a.txt')], { hasMore: true, nextToken: 'a.txt' }));
+    });
+    const view = renderObjects('', [list]);
+    const button = await more();
+    await act(() => refetchList(view));
+    expect(await screen.findByRole('alert')).toHaveTextContent('목록을 새로 불러오지 못했습니다');
+
+    await view.user.click(button);
+    await waitFor(() => expectLocked(button));
+    expect(screen.getByRole('alert')).toHaveTextContent('목록을 새로 불러오지 못했습니다');
+    gate.release();
+    expect(await screen.findByRole('button', { name: 'b.txt' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('목록 아래 「다시 불러오기」는 오프라인이면 연결 대기를 알리고, 진행 중에도 초점을 지키다 성공하면 목록으로 옮긴다', async () => {
+    const gate = createGate();
+    let reads = 0;
+    const list = http.get(LIST_URL, async () => {
+      reads++;
+      if (reads === 2) return serverError();
+      if (reads === 3) await gate.promise;
+      return json(folderPage([], [file('a.txt')]));
+    });
+    const view = renderObjects('', [list]);
+    await objectList();
+    await act(() => refetchList(view));
+    const retry = await screen.findByRole('button', { name: '다시 불러오기' });
+
+    offline();
+    await view.user.click(retry);
+    expect(await screen.findByText(offlineListMessage('파일'))).toBeInTheDocument();
+    expectLocked(retry);
+
+    online();
+    await waitFor(() => expect(reads).toBe(3));
+    expectLocked(retry);
+    expect(retry).toHaveFocus();
+
+    gate.release();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(await objectList()).toHaveFocus();
   });
 });
 
