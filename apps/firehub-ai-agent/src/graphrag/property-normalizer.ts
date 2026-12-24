@@ -42,38 +42,82 @@ const COUNT_UNITS = ['명', '인', '건', '개', '곳', '채', '회', '가구', 
 // 원과 같은 단위인가('KRW'·'원화'·'원(KRW)'·'(원)').
 const WON_UNIT = /^\(?(?:원화?|KRW|₩)\)?(?:\((?:원화?|KRW|₩)\))?$/;
 const WON_NOTATIONS = ['원', '원화', 'KRW', '₩', '원(KRW)'];
+// 값 어디에 있든 원화 금액임을 알려 주는 표지.
+const WON_MARK = /₩|KRW/;
 
 // 앞에 수 글자가 붙어 '만㎥'·'천마리'처럼 쓰일 수 있는 단위. 목록에 없는 말은 수로 읽지 않는다 —
 // '조합'·'백신'처럼 수 글자로 시작할 뿐인 말의 '5조합'이 5조로 저장되는 것보다 검수가 낫다.
-const CURRENCY_UNITS = ['달러', '유로', '엔', '위안'];
+const CURRENCY_UNITS = ['달러', '불', '유로', '엔', '위안'];
 const SCALABLE_UNITS = [
   ...COUNT_UNITS, ...CURRENCY_UNITS, '대', '동', '층', '호', '석', '권', '척', '주', '매', '개소', '마리', '필지',
-  '시간', '분', '초', '일', '년', '개월', '평', '톤', '배럴', '리터', '미터', '킬로미터', '그램', '킬로그램',
+  '그루', '배',
+  '시간', '분', '초', '일', '년', '개월', '평', '제곱미터', '세제곱미터', '헥타르', '톤', '배럴', '리터', '미터', '킬로미터', '그램', '킬로그램',
 ];
 // '㎥'·'kWh'처럼 한글이 없는 단위는 수 글자로 시작하는 낱말의 일부일 수 없다.
 const NON_HANGUL_UNIT = /^[^가-힣]+$/;
+// 기간 조건. '3천명/일'은 '하루 3천명'처럼 기간을 빼고 적기도 하지만, '명/㎢'에서 '명'만 적힌 값은 총수다.
+const PER_PERIOD = /^\/(?:일|주|월|개월|분기|반기|년|연|회)$/;
+// 기간을 빼고 적어도 되는 단위. '5m'·'3%'는 깊이·비율일 수 있어 'm/일'·'%/년'에서는 떼지 않는다.
+const PERIOD_BASES = [...COUNT_UNITS, ...CURRENCY_UNITS, '대', '마리', '톤', '배럴', '리터', '㎥', 'kWh'];
+// 괄호 설명에 있으면 재는 양이나 척도가 달라지는 말('10만명당', '/㎢', '인구 10만명 기준', '단위: 천건').
+const NOTE_CONDITION = /[당/\d조억만천백십]|기준/;
 
 // 값에서 뗄 단위. won 이면 앞에 붙은 'KRW'·'₩'도 뗀다.
 // notations 가 null 이면 단위 속 수 글자를 값과 가를 수 없어 수 글자가 든 값은 읽지 않는다.
-interface RemovableUnit { won: boolean; notations: string[] | null; }
+// unitless 는 속성에 단위가 없다는 뜻이다.
+interface RemovableUnit { won: boolean; notations: string[] | null; unitless?: boolean; }
 
 // '조'를 1조로 읽어도 되는 단위인가. 세는 말 앞의 '조'는 '5조건'·'5조회'처럼 낱말의 일부이거나 팀 수다.
 function allowsTrillion(notation: string): boolean {
-  return WON_UNIT.test(notation) || CURRENCY_UNITS.includes(notation) || NON_HANGUL_UNIT.test(notation);
+  const { base: name, per } = splitCondition(notation);
+  // '달러/배럴'의 '5조'는 단가가 아니라 총액일 것이라 기간 조건일 때만 앞 단위로 본다.
+  const base = name && (!per || PER_PERIOD.test(per)) ? name : notation;
+  return WON_UNIT.test(base) || CURRENCY_UNITS.includes(base) || NON_HANGUL_UNIT.test(base);
+}
+
+// 속성 단위의 표기를 맞춘다. '원 단위'·'(단위: 원)'의 '단위'는 단위 이름이 아니라 뗀다.
+// '행정단위'처럼 붙여 쓴 말과 '원/생산 단위'처럼 나누는 대상인 '단위'는 이름의 일부라 둔다.
+function unitName(unit: string | undefined): string {
+  return upperKrw(unit ?? '').trim()
+    .replace(/^\((.*단위.*)\)$/, '$1').trim()
+    .replace(/^단위\s*[:：]/, '').replace(/^([^/]*\S)\s+단위$/, '$1').replace(/\s/g, '');
+}
+
+// '원(VAT포함)/월'을 단위 '원'과 조건 '/월'로 나눈다. 괄호 설명은 원문에 거의 적히지 않아 버린다.
+// 괄호가 겹칠 수 있어('원(부가세(VAT)포함)') 안쪽부터 없어질 때까지 지우고, 닫히지 않은 괄호는 끝까지 지운다.
+function splitCondition(notation: string): { base: string; per: string; note: string } {
+  let plain = notation;
+  let note = '';
+  const drop = (s: string) => { note += s; return ''; };
+  while (/\([^()]*\)/.test(plain)) plain = plain.replace(/\([^()]*\)/g, drop);
+  plain = plain.replace(/\(.*$/, drop);
+  const slash = plain.indexOf('/');
+  return slash < 0 ? { base: plain, per: '', note } : { base: plain.slice(0, slash), per: plain.slice(slash), note };
 }
 
 // 속성 단위가 있으면 그것만 뗀다 — 인원 속성에 금액이 들어오면 다른 값을 잘못 추출한 것이라 검수로 가야 한다.
 function removableUnit(unit: string | undefined, raw: string): RemovableUnit {
-  const u = upperKrw(unit ?? '').replace(/\s/g, '');
+  const u = unitName(unit);
   // 단위가 없으면 원이나 세는 말로 본다. 다만 '₩5000명'처럼 원 표기가 있으면 세는 말은 떼지 않는다.
-  if (!u) return { won: true, notations: /₩|KRW/.test(raw) ? WON_NOTATIONS : [...WON_NOTATIONS, ...COUNT_UNITS] };
+  if (!u) return { won: true, unitless: true, notations: WON_MARK.test(raw) ? WON_NOTATIONS : [...WON_NOTATIONS, ...COUNT_UNITS] };
   // '만원'·'만명'을 통째로 떼면 '3500만원'이 3500 이 되므로 '원'·'명'만 떼고 '만'은 값으로 읽는다.
   const tail = u.replace(/^[조억만천백십]+/, '');
-  // '원/월'·'원(VAT 포함)'처럼 조건이 붙은 원 단위도 원문에는 보통 '50만원'으로 적힌다.
-  if (WON_UNIT.test(tail) || WON_UNIT.test(tail.replace(/[/(].*$/, ''))) return { won: true, notations: [...WON_NOTATIONS, tail] };
-  if (tail === u) return { won: false, notations: [u] };
-  const known = u.startsWith('조') ? allowsTrillion(tail) : SCALABLE_UNITS.includes(tail) || NON_HANGUL_UNIT.test(tail);
-  return { won: false, notations: known ? [tail] : null };
+  const { base, per, note } = splitCondition(tail);
+  // '원/월'처럼 조건이 붙은 원 단위도 원문에는 보통 '50만원'으로 적힌다. '원(VAT)별도'처럼 괄호 뒤에 말이 더 있어도 같다.
+  if (WON_UNIT.test(tail) || WON_UNIT.test(tail.replace(/[/(].*$/, ''))) {
+    const withPer = per ? WON_NOTATIONS.map((n) => n + per) : [];
+    return { won: true, notations: [...WON_NOTATIONS, ...withPer, tail] };
+  }
+  const notations = [tail];
+  // '(명)'처럼 괄호뿐이면 base 가 비고, '건(10만명당)/년'처럼 괄호 안이 조건이면 '건'만 적힌 값은 총건수라 단위 전체만 뗀다.
+  if (base && !NOTE_CONDITION.test(note)) {
+    if (per) notations.push(base + per);
+    // 조건을 빼고 적어도 같은 양일 때만 '명'만 뗀다.
+    if (!per || (PER_PERIOD.test(per) && PERIOD_BASES.includes(base))) notations.push(base);
+  }
+  if (tail === u) return { won: false, notations };
+  const known = u.startsWith('조') ? allowsTrillion(tail) : SCALABLE_UNITS.includes(base) || NON_HANGUL_UNIT.test(base || tail);
+  return { won: false, notations: known ? notations : null };
 }
 
 // 'krw'를 'KRW'로 맞춘다. 다른 단위는 대소문자가 다르면 다른 단위다('mW'와 'MW').
@@ -86,7 +130,7 @@ function stripAmountDecorations(raw: string, unit: string | undefined): string |
   const s = upperKrw(raw).replace(THOUSANDS_GROUPED, (n) => n.replace(/,/g, '')).trim();
   // '3000 5000'·'1. 5천만원'(목록 번호)처럼 공백으로 떨어진 두 수는 붙이면 다른 수가 된다.
   if (/\d\.?\s+\.?\d/.test(s)) return null;
-  const { won, notations } = removableUnit(unit, s);
+  const { won, notations, unitless } = removableUnit(unit, s);
   // '이상'·'미만' 같은 범위 표현은 떼지 않는다. '1억여원 상당'처럼 덧말은 겹칠 수 있다.
   const bare = s
     .replace(/\s/g, '')
@@ -94,11 +138,17 @@ function stripAmountDecorations(raw: string, unit: string | undefined): string |
     .replace(/\.$/, '')
     .replace(/원정$/, '원');
   // 단위는 맨 끝(뒤 덧말 앞 포함) 하나만 뗀다 — 안쪽 '원'을 지우면 '1억원 2천만원'이 한 금액이 된다.
-  // '%' 같은 단위가 정규식 문법으로 읽히지 않게 이스케이프한다.
-  const unitPattern = notations?.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  // '%' 같은 단위가 정규식 문법으로 읽히지 않게 이스케이프한다. '100만원'처럼 숫자로 시작하는 단위는
+  // 수에 이어진 자리에서 떼지 않는다 — '3100만원'이 3이 된다.
+  const unitPattern = notations
+    ?.map((n) => (/^\d/.test(n) ? '(?<![\\d.,조억만천백십])' : '') + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
   const found = unitPattern ? bare.match(new RegExp(`(${unitPattern})(?:여|정도|가량|상당|내외)*$`)) : null;
   const amount = (found ? bare.slice(0, found.index) : bare).replace(/(여|정도|가량|상당|내외)+$/, '');
   if (notations === null && /[조억만천백십]/.test(amount)) return null;
+  // 단위 없는 속성의 '5조'는 5조 원인지 팀 다섯인지 알 수 없다. 금액을 뜻하는 말이나 억·만·소수가 있거나
+  // 팀 수로는 너무 크면('1,200조') 금액이다.
+  if (unitless && !found && !WON_MARK.test(s) && !/금|총액|상당/.test(s) && /^\d{0,3}[백십]?조$/.test(amount)) return null;
   // 값에 단위가 없으면 속성 단위로 본다(단위 없는 속성은 '원' — '1조 2천억'은 금액이다).
   const notation = found?.[1] ?? notations?.[0];
   return notation && amount.includes('조') && !allowsTrillion(notation) ? null : amount;
