@@ -3107,6 +3107,36 @@ describe('데이터셋 상세 — 늦은 복제 응답과 앞 데이터셋의 �
     expect(nameInput()).toHaveValue('겹치는 이름');
   });
 
+  it('복제 중 다른 데이터셋으로 떠난 뒤 실패하면 그곳의 복제 창을 연 채여도 원본 이름으로 알린다 (WD-1894)', async () => {
+    const { user, gate, clone } = await open({ respond: conflict });
+    await openDialog();
+    await submit(clone.calls);
+    go('다른 데이터셋');
+    await waitForHeading('다른 데이터셋 3');
+    await openDialog();
+    await fill(user, nameInput(), '치던 이름');
+
+    gate.release();
+
+    expect(
+      await screen.findByText('데이터셋 「테스트 데이터셋」 복제에 실패했습니다 — 사유: 이미 있는 테이블명입니다'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(nameInput()).toHaveValue('치던 이름');
+  });
+
+  it('복제 중 목록으로 떠난 뒤 서버 사유 없이 실패하면 원본 이름만 알린다 (WD-1894)', async () => {
+    const { gate, clone } = await open({ respond: () => HttpResponse.error() });
+    await openDialog();
+    await submit(clone.calls);
+    go('목록 링크');
+    await screen.findByText('목록 화면');
+
+    gate.release();
+
+    expect(await screen.findByText('데이터셋 「테스트 데이터셋」 복제에 실패했습니다.')).toBeInTheDocument();
+  });
+
   it('창을 닫은 사이 실패하면 다시 열 때 친 값이 남고, 그 뒤로는 다시 기본값이다', async () => {
     const { user, gate, clone } = await open({ respond: conflict });
     await openDialog();

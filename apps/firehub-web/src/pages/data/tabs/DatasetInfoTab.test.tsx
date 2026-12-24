@@ -5,17 +5,21 @@
  * 충돌 창 진행 중 포커스 유지(WD-678) 2건은 포커스·키보드 시험이라 E2E(@input)에 남는다.
  * 정보 탭은 상세 화면 안에서 재조회(저장 뒤 updatedAt 갱신)까지 같이 봐야 해서 상세 화면 전체를 올린다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { Link, Route, Routes } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { server as mswServer } from '@/test/msw/server';
+import { renderScreen } from '@/test/renderScreen';
+import { findGuardDialog } from '@/test/screenAssertions';
 import type { UpdateDatasetRequest } from '@/types/dataset';
 
 import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
-import { fill } from '../../admin/adminShared.test-helpers';
-import { API,datasetDetailHandlers, renderDatasetDetail } from '../dataTest.test-helpers';
+import { createGate, fill } from '../../admin/adminShared.test-helpers';
+import DatasetDetailPage from '../DatasetDetailPage';
+import { API, captureRequests, dataBaseHandlers, datasetDetailHandlers, renderDatasetDetail } from '../dataTest.test-helpers';
 
 
 /** 이름·설명을 가진 가짜 데이터셋 서버(id 1) — 요청 본문을 puts 에 쌓는다 */
@@ -193,5 +197,104 @@ describe('데이터셋 기본 정보 — 동시 편집 충돌 (WD-575)', () => {
 
     expect(server.puts.map((p) => p.expectedUpdatedAt)).toEqual(['2026-01-01T09:00:00.123456', '2026-01-01T09:00:01.654321']);
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('데이터셋 기본 정보 — 떠난 뒤 실패한 저장 (WD-1894)', () => {
+  const CONFLICT_NOTICE = '데이터셋 「테스트 데이터셋」 정보가 저장되지 않았습니다 — 사유: 그사이 다른 곳에서 먼저 변경되었습니다.';
+  const conflict = () =>
+    HttpResponse.json(
+      { status: 409, code: 'EDIT_CONFLICT', message: '이 데이터셋은 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.' },
+      { status: 409 },
+    );
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** 1번 상세에서 설명을 고쳐 저장을 보낸 채로 둔다 — 응답은 gate 를 풀 때까지 붙잡는다. 3번은 옮겨 갈 다른 데이터셋 */
+  async function saveAndHold(respond: () => Response = conflict) {
+    const gate = createGate();
+    const put = captureRequests('put', '/datasets/1', async () => {
+      await gate.promise;
+      return respond();
+    });
+    const other = createDatasetDetail({ id: 3, name: '다른 데이터셋 3', tableName: 'other_table' });
+    const view = renderScreen(
+      <>
+        <Routes>
+          <Route path="/data/datasets/:id" element={<DatasetDetailPage />} />
+          <Route path="/data/datasets" element={<p>목록 화면</p>} />
+        </Routes>
+        <Link to="/data/datasets/1">원본 링크</Link>
+        <Link to="/data/datasets/3">다른 데이터셋</Link>
+        <Link to="/data/datasets">목록 링크</Link>
+      </>,
+      {
+        path: '/data/datasets/1',
+        handlers: [put.handler, ...datasetDetailHandlers(1), ...datasetDetailHandlers(3, { detail: other }), ...dataBaseHandlers()],
+      },
+    );
+    await view.user.click(await screen.findByRole('button', { name: '수정' }));
+    await fill(view.user, screen.getByLabelText('설명'), '저장할 설명');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    return { ...view, gate };
+  }
+
+  /** 링크를 누르고 미저장 확인 창에서 「이탈」을 고른다 */
+  async function leave(user: Awaited<ReturnType<typeof saveAndHold>>['user'], link: string) {
+    fireEvent.click(screen.getByText(link));
+    await user.click(within(await findGuardDialog()).getByRole('button', { name: '이탈' }));
+  }
+
+  it.each([
+    ['목록 링크', () => screen.findByText('목록 화면')],
+    ['다른 데이터셋', () => screen.findByRole('heading', { name: '다른 데이터셋 3' })],
+  ])('저장을 보내고 「이탈」로 떠난 뒤 충돌하면 이름과 저장되지 않았음을 알린다 — %s', async (link, arrived) => {
+    const { user, gate } = await saveAndHold();
+    await leave(user, link);
+    await arrived();
+
+    gate.release();
+
+    expect(await screen.findByText(CONFLICT_NOTICE)).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('저장을 보내고 같은 데이터셋의 다른 탭으로 바꾼 뒤 충돌해도 알린다', async () => {
+    // 탭 전환의 미저장 확인은 window.confirm 이다 — 「이동」을 고른다
+    vi.stubGlobal('confirm', () => true);
+    const { user, gate } = await saveAndHold();
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '필드' })).toHaveAttribute('data-state', 'active'));
+
+    gate.release();
+
+    expect(await screen.findByText(CONFLICT_NOTICE)).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('떠났다 돌아온 뒤 충돌하면 알림만 뜨고 새 화면에 충돌 창은 뜨지 않는다', async () => {
+    const { user, gate } = await saveAndHold();
+    await leave(user, '목록 링크');
+    await screen.findByText('목록 화면');
+    fireEvent.click(screen.getByText('원본 링크'));
+    await screen.findByRole('button', { name: '수정' });
+
+    gate.release();
+
+    expect(await screen.findByText(CONFLICT_NOTICE)).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('떠난 뒤 다른 까닭으로 실패하면 이름과 서버 사유를 알린다', async () => {
+    const { user, gate } = await saveAndHold(() => HttpResponse.json({ message: '서버 사유' }, { status: 500 }));
+    await leave(user, '목록 링크');
+    await screen.findByText('목록 화면');
+
+    gate.release();
+
+    expect(await screen.findByText('데이터셋 「테스트 데이터셋」 정보 저장에 실패했습니다 — 사유: 서버 사유')).toBeInTheDocument();
   });
 });
