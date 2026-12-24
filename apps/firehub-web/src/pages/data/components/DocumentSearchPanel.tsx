@@ -14,6 +14,7 @@ import {
   usePlatformDbFeatures,
 } from '../../../hooks/queries/usePlatformDbCapabilities';
 import { useImeSafeEnter } from '../../../hooks/useImeSafeEnter';
+import { useTabFocusGuard } from '../../../hooks/useTabFocusGuard';
 import { clampToMaxLength, MAX_SEARCH_QUERY_LENGTH } from '../../../lib/validations/search-query';
 import type { DocumentSearchHit, DocumentSearchMode } from '../../../types/document';
 
@@ -55,6 +56,8 @@ export function DocumentSearchPanel({ datasetId }: DocumentSearchPanelProps) {
   const effectiveMode: DocumentSearchMode = availableModes.includes(mode)
     ? mode
     : (availableModes[0] ?? mode);
+  // 토스트가 되돌린 초점이 검색 방식을 바꾸면 고른 것과 다른 방식으로 검색하므로 막는다 (WD-1902)
+  const guardTab = useTabFocusGuard(() => effectiveMode);
 
   /** 청크 accordion 토글 — 이미 열려 있으면 접고, 닫혀 있으면 펼친다. */
   const toggleChunk = (chunkId: number) => {
@@ -125,7 +128,7 @@ export function DocumentSearchPanel({ datasetId }: DocumentSearchPanelProps) {
       <Tabs className="gap-3" value={effectiveMode} onValueChange={(v) => setMode(v as DocumentSearchMode)}>
         <TabsList>
           {availableModes.map((m) => (
-            <TabsTrigger key={m} value={m}>
+            <TabsTrigger key={m} value={m} {...guardTab(m)}>
               {MODE_LABELS[m]}
             </TabsTrigger>
           ))}

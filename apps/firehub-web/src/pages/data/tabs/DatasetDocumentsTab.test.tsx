@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { leaveTo } from '@/test/leaveTo';
 import { renderScreen } from '@/test/renderScreen';
+import { pressTabThenReturnFocus } from '@/test/tabPress';
 import type { DocumentFileResponse } from '@/types/document';
 
 import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
@@ -450,6 +451,21 @@ describe('문서 탭 — 문서 검색', () => {
 
     await waitFor(() => expect(search.calls).toHaveLength(1));
     expect(search.calls[0].body).toMatchObject({ query: '소화 방식', mode: 'KEYWORD' });
+  });
+
+  it('토스트가 되돌린 초점이 누른 검색 모드를 되돌리지 않아 고른 모드로 검색한다 (WD-1902)', async () => {
+    const search = searchCapture();
+    const { user } = renderTab([search.handler]);
+    const box = await searchBox();
+    const keyword = screen.getByRole('tab', { name: '키워드' });
+    pressTabThenReturnFocus(box, keyword, screen.getByRole('tab', { name: '하이브리드' }));
+    expect(keyword).toHaveAttribute('aria-selected', 'true');
+    expect(keyword).toHaveFocus();
+    await user.type(box, '소화 방식');
+    await user.click(screen.getByRole('button', { name: '검색' }));
+
+    await waitFor(() => expect(search.calls).toHaveLength(1));
+    expect(search.calls[0].body).toMatchObject({ mode: 'KEYWORD' });
   });
 
   it('검색 결과 항목을 누르면 accordion 으로 펼쳐지고 다시 누르면 접힌다 (#291)', async () => {
