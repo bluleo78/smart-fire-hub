@@ -170,27 +170,36 @@ export function detachViewportHeight(iframe: HTMLIFrameElement, doc: Document): 
     }
 
     const style = appendStyle(doc, '');
-    const apply = (fill: { height: string; minHeight: string }) => {
-      const releases = followers.map(({ element, minHeight }) => {
+    /** 화면 높이 변수와 html·body 를 덮는 규칙을 쓴다 — 덮지 않으면 리포트가 vh 로 정한 높이가 창 높이 기준의 px 로 남는다 */
+    const write = (releases = '') => {
+      style.textContent = `@media screen{:root{--report-vh:${window.innerHeight / 100}px}${releases}}`;
+    };
+    const apply = (fill: { height: string; minHeight: string }, targets = followers) => {
+      const releases = targets.map(({ element, minHeight }) => {
         const min = minHeight ? `min-height:${fill.minHeight}!important` : '';
         return `${element.tagName.toLowerCase()}{height:${fill.height}!important;${min}}`;
       });
-      style.textContent = `@media screen{:root{--report-vh:${window.innerHeight / 100}px}${releases.join('')}}`;
+      write(releases.join(''));
     };
     // html·body 가 0 이면 안이 absolute 뿐이라 내용 높이로 잴 것이 없다
     const showsContent = (before: Map<HTMLElement, number>) =>
       followers.every(({ element }) => element.offsetHeight > 0) && !hasVanishedContent(before);
 
-    const released = { height: 'auto', minHeight: '0' };
-    apply(released);
+    apply({ height: 'auto', minHeight: '0' });
     if (filled && !readAtHeights(iframe, screen, () => showsContent(filled))[0]) {
       // 다 풀면 본문이 사라지는 리포트는 창 높이를 남긴다 — 앞의 것이 긴 내용을 덜 자른다
       const screenHeight = 'calc(100 * var(--report-vh))';
-      const kept = [{ height: 'auto', minHeight: screenHeight }, { height: screenHeight, minHeight: '0' }].some((fill) => {
+      const fixed = { height: screenHeight, minHeight: '0' };
+      const shown = [{ height: 'auto', minHeight: screenHeight }, fixed].some((fill) => {
         apply(fill);
         return readAtHeights(iframe, screen, () => showsContent(filled))[0];
       });
-      if (!kept) apply(released);
+      if (!shown) {
+        // 150vh 처럼 창보다 큰 body 는 창 높이로도 본문이 줄어든다 — 리포트가 정한 높이를 그대로 두고,
+        // 그래도 iframe 높이를 따라가는 것(%)만 창 높이로 둔다. 다 풀면 본문이 사라진다
+        write();
+        apply(fixed, findHeightFollowers(iframe, doc));
+      }
     }
 
     const [short, tall] = readAtHeights(iframe, EXTREMES, () => measureReportHeight(doc));
