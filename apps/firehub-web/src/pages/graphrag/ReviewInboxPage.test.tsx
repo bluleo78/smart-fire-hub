@@ -1137,6 +1137,39 @@ describe('속성 단위 표시 (WD-1900)', () => {
   });
 });
 
+describe('등록 뒤 바뀐 속성 정의 (WD-1920)', () => {
+  it('이름·단위가 바뀌었으면 화면·확인 창·입력칸 이름이 지금 이름과 단위를 보인다', async () => {
+    const item = createPropertyReviewItem({
+      payload: { entityKey: '3:창고 화재', entityType: 'Incident', propertyName: '피해액', dataType: 'number', rawText: '수천만원대', unit: '만원', sourceChunkIds: [7] },
+      currentProperty: { name: '손해액', dataType: 'number', unit: '원' },
+    });
+    const view = renderInbox([simpleList({ items: [item] }).handler]);
+    await fill(view.user, await screen.findByRole('textbox', { name: /^Incident\.손해액 .*단위 원$/ }), '30000000');
+    expect(table()).toHaveTextContent('Incident.손해액');
+    expect(table()).toHaveTextContent('단위: 원');
+    expect(table()).not.toHaveTextContent('피해액');
+    await view.user.click(verbButton('정정 적용'));
+    const dialog = screen.getByTestId('review-decide-confirm');
+    expect(dialog).toHaveTextContent('Incident.손해액 속성을');
+    expect(dialog).toHaveTextContent('이 속성의 단위는 원입니다.');
+    expect(dialog).not.toHaveTextContent('피해액');
+  });
+
+  it('타입이 날짜로 바뀌었으면 날짜로 검사하고 등록 때 단위를 보이지 않는다', async () => {
+    const item = createPropertyReviewItem({
+      payload: { entityKey: '3:창고 화재', entityType: 'Incident', propertyName: '피해액', dataType: 'number', rawText: '작년 겨울', unit: '만원', sourceChunkIds: [7] },
+      currentProperty: { name: '발생일', dataType: 'date' },
+    });
+    const view = renderInbox([simpleList({ items: [item] }).handler]);
+    const input = await screen.findByPlaceholderText('YYYY-MM-DD');
+    await fill(view.user, input, '3000');
+    expect(verbButton('정정 적용')).toBeDisabled();
+    await fill(view.user, input, '2026-01-05');
+    expect(verbButton('정정 적용')).toBeEnabled();
+    expect(screen.queryByText(/단위:/)).toBeNull();
+  });
+});
+
 describe('원문 근거 패널', () => {
   /** 근거를 여는 속성 항목(id 2) — 근거 URL 도 그 id 에서 만든다 */
   const ITEM = createPropertyReviewItem();

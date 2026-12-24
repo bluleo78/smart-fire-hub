@@ -205,6 +205,12 @@ abstract class OntologyElementRepositoryContractTest extends TenantPairContractB
         .containsExactly(p2, p3);
     assertThat(inA(() -> repository().findPropertyNames(a))).containsExactlyInAnyOrder("일자", "메모");
     assertThat(inA(() -> repository().findPropertyNames(b))).isEmpty();
+    // 정의 전부는 sort_order 순으로, 타입·단위·id 까지(WD-1920).
+    assertThat(inA(() -> repository().findProperties(a)))
+        .containsExactly(
+            new OntologyResponse.Property("일자", "발생 일자", "date", null, p2),
+            new OntologyResponse.Property("메모", "비고", "text", null, p3));
+    assertThat(inA(() -> repository().findProperties(b))).isEmpty();
     assertThat(inA(() -> repository().findPropertyName(a, p2))).isEqualTo("일자");
     assertThat(inA(() -> repository().findPropertyName(b, p2))).isNull();
     assertThat(inA(() -> repository().findPropertyName(a, p1))).isNull();

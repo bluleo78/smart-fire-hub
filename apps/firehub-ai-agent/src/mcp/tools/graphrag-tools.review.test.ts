@@ -127,6 +127,22 @@ describe('summarizeReviewItem — 속성 단위 (WD-1900)', () => {
     expect(out).not.toHaveProperty('unit');
   });
 
+  // WD-1920: 승인은 지금 정의로 저장하므로 요약도 등록 때 이름·타입·단위가 아니라 지금 것을 보인다.
+  it('등록 뒤 이름·단위가 바뀌었으면 지금 이름과 단위를 보인다', () => {
+    const payload = { ...ITEMS[1].payload, unit: '만원' };
+    const out = summarizeReviewItem({ ...ITEMS[1], payload, currentProperty: { name: '손해액', dataType: 'number', unit: '원' } });
+    expect(out.summary).toContain('Incident 손해액(number, 단위 원)');
+    expect(out.summary).not.toContain('피해액');
+    expect(out.unit).toBe('원');
+  });
+
+  it('지금 정의에 단위가 없으면 등록 때 단위를 보이지 않는다', () => {
+    const payload = { ...ITEMS[1].payload, unit: '만원' };
+    const out = summarizeReviewItem({ ...ITEMS[1], payload, currentProperty: { name: '손해액', dataType: 'number' } });
+    expect(out.summary).toContain('손해액(number)');
+    expect(out).not.toHaveProperty('unit');
+  });
+
   it('number 가 아닌 속성의 단위는 보이지 않는다', () => {
     const out = withPayload({ dataType: 'date', unit: '만원' });
     expect(out.summary).toContain('피해액(date)');

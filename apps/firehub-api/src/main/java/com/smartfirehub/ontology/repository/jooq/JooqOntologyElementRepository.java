@@ -3,6 +3,7 @@ package com.smartfirehub.ontology.repository.jooq;
 import static org.jooq.impl.DSL.*;
 
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
+import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreateEntityTypeRequest;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreatePropertyRequest;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreateRelationRequest;
@@ -211,6 +212,18 @@ public class JooqOntologyElementRepository implements OntologyElementRepository 
         .from(ENTITY_PROP)
         .where(EP_TYPE_ID.eq(entityTypeId))
         .fetch(r -> r.get(EP_NAME));
+  }
+
+  @Override
+  public List<OntologyResponse.Property> findProperties(long entityTypeId) {
+    return dsl.select(EP_NAME, EP_DESC, EP_DTYPE, EP_UNIT, EP_ID)
+        .from(ENTITY_PROP)
+        .where(EP_TYPE_ID.eq(entityTypeId))
+        .orderBy(EP_ORDER)
+        .fetch(
+            r ->
+                new OntologyResponse.Property(
+                    r.get(EP_NAME), r.get(EP_DESC), r.get(EP_DTYPE), r.get(EP_UNIT), r.get(EP_ID)));
   }
 
   // 속성이 지정한 타입에 실제로 속하는지 + 현재 이름. 소속이 다르면 null.

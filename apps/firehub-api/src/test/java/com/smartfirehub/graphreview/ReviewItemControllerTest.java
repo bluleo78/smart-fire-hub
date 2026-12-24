@@ -68,6 +68,7 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
         null,
         null,
         mergedIntoName,
+        null,
         null);
   }
 

@@ -14,12 +14,14 @@ import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.document.repository.DocumentChunkRepository;
 import com.smartfirehub.document.repository.DocumentFileRepository;
+import com.smartfirehub.graphreview.dto.CurrentProperty;
 import com.smartfirehub.graphreview.dto.EntityRelationRef;
 import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.graphreview.service.GraphMutationClient;
 import com.smartfirehub.graphreview.service.ReviewItemService;
+import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.access.Decision;
@@ -1190,7 +1192,9 @@ class ReviewItemServiceTest {
     Mockito.lenient().when(elementRepository.findRelationNames(5L)).thenReturn(List.of("NEAR"));
     // PROP(키 3:…)도 타입 3 과 속성 「피해액」이 남아 있어야 그래프 확인까지 간다(WD-1920).
     Mockito.lenient().when(elementRepository.findTypeName(anyLong(), eq(3L))).thenReturn("Place");
-    Mockito.lenient().when(elementRepository.findPropertyNames(3L)).thenReturn(List.of("피해액"));
+    Mockito.lenient()
+        .when(elementRepository.findProperties(3L))
+        .thenReturn(List.of(number(8L, "피해액")));
   }
 
   @Test
@@ -2506,6 +2510,51 @@ class ReviewItemServiceTest {
         .thenReturn(Optional.of(record("property_normalization", 99L, payload)));
   }
 
+  @Test
+  @DisplayName("근거를 잃은 옛 이름 키 항목은 새 등록으로 바뀔 때 속성 id 키로 옮겨진다(WD-1920 리뷰 후속)")
+  void recordPendingProperty_replacingLostNameKeyRow_movesToIdKey() {
+    existingByNameKey(IDLESS);
+    when(repo.findPendingByKey("property_normalization", "3:화재|피해액", 99L))
+        .thenReturn(Optional.of(record("property_normalization", 99L, IDLESS)));
+    when(repo.deletePending(1L)).thenReturn(true);
+
+    registerProperty("피해액", 8L);
+
+    verify(repo).deletePending(1L);
+    // 옮겨졌으므로 이름을 바꾼 뒤의 적재도 같은 id 키로 이 항목을 만난다.
+    assertThat(registeredPropertyKeys(1)).containsExactly("3:화재|id:8");
+  }
+
+  @Test
+  @DisplayName("옮겨 갈 id 키에도 근거를 잃은 대기 항목이 있으면 함께 지워 새 근거를 남긴다(WD-1920 리뷰 후속)")
+  void recordPendingProperty_movingToIdKey_dropsLostIdKeyRowToo() {
+    existingByNameKey(IDLESS);
+    when(repo.findPendingByKey("property_normalization", "3:화재|피해액", 99L))
+        .thenReturn(Optional.of(record("property_normalization", 99L, IDLESS)));
+    when(repo.findPendingByKey("property_normalization", "3:화재|id:8", 99L))
+        .thenReturn(Optional.of(item(2L, "property_normalization", RENAMED)));
+    when(repo.deletePending(anyLong())).thenReturn(true);
+
+    registerProperty("피해액", 8L);
+
+    verify(repo).deletePending(1L);
+    verify(repo).deletePending(2L);
+    assertThat(registeredPropertyKeys(1)).containsExactly("3:화재|id:8");
+  }
+
+  @Test
+  @DisplayName("바꾸려는 사이 옛 항목이 처리됐으면 이름 키를 그대로 써서 다시 올라오지 않는다(WD-1920 리뷰 후속)")
+  void recordPendingProperty_nameKeyRowDecidedMeanwhile_keepsNameKey() {
+    existingByNameKey(IDLESS);
+    when(repo.findPendingByKey("property_normalization", "3:화재|피해액", 99L))
+        .thenReturn(Optional.of(record("property_normalization", 99L, IDLESS)));
+    when(repo.deletePending(1L)).thenReturn(false);
+
+    registerProperty("피해액", 8L);
+
+    assertThat(registeredPropertyKeys(1)).containsExactly("3:화재|피해액");
+  }
+
   private void registerProperty(String name, Long propertyId) {
     service.recordPendingProperty(
         99L, 10L, "3:화재", "Incident", name, "number", "약 3천만", null, null, propertyId);
@@ -2541,6 +2590,11 @@ class ReviewItemServiceTest {
   private static final String RENAMED = propertyPayload("3:화재", "피해액", "\"propertyId\":8,");
   private static final String IDLESS = propertyPayload("3:화재", "피해액", "");
 
+  /** 단위 없는 숫자 속성 정의. */
+  private static OntologyResponse.Property number(long id, String name) {
+    return new OntologyResponse.Property(name, "", "number", null, id);
+  }
+
   /** 데이터셋 99 를 온톨로지 5 에 연결하고 타입 3 을 Incident 로 둔다. */
   private void incidentType() {
     when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
@@ -2574,7 +2628,7 @@ class ReviewItemServiceTest {
   @Test
   void approve_property_renamed_usesCurrentName() {
     incidentType();
-    when(elementRepository.findPropertyName(3L, 8L)).thenReturn("손해액");
+    when(elementRepository.findProperties(3L)).thenReturn(List.of(number(8L, "손해액")));
 
     assertPropertyApprovedAs(RENAMED, "3:화재", "손해액");
   }
@@ -2582,8 +2636,8 @@ class ReviewItemServiceTest {
   @Test
   void approve_property_swappedNames_followsEachId() {
     incidentType();
-    when(elementRepository.findPropertyName(3L, 8L)).thenReturn("손해액");
-    when(elementRepository.findPropertyName(3L, 9L)).thenReturn("피해액");
+    when(elementRepository.findProperties(3L))
+        .thenReturn(List.of(number(8L, "손해액"), number(9L, "피해액")));
     found(1L, RENAMED);
     found(2L, propertyPayload("3:화재", "손해액", "\"propertyId\":9,"));
 
@@ -2604,7 +2658,7 @@ class ReviewItemServiceTest {
   @Test
   void approve_property_withoutId_nameExists_appliesStoredName() {
     incidentType();
-    when(elementRepository.findPropertyNames(3L)).thenReturn(List.of("피해액"));
+    when(elementRepository.findProperties(3L)).thenReturn(List.of(number(8L, "피해액")));
 
     assertPropertyApprovedAs(IDLESS, "3:화재", "피해액");
   }
@@ -2612,7 +2666,7 @@ class ReviewItemServiceTest {
   @Test
   void approve_property_withoutId_nameMissing_saysChangedOrDeleted() {
     incidentType();
-    when(elementRepository.findPropertyNames(3L)).thenReturn(List.of("손해액"));
+    when(elementRepository.findProperties(3L)).thenReturn(List.of(number(8L, "손해액")));
 
     assertPropertyApproveRejected(IDLESS, "지식 모델에서 「피해액」 속성 정의가 바뀌었거나 삭제되었습니다. 거부로 정리해 주세요.");
   }
@@ -2661,6 +2715,7 @@ class ReviewItemServiceTest {
   void list_checkTargets_property_deletedById_blocked() {
     pending(item(1L, "property_normalization", RENAMED));
     incidentType();
+    when(elementRepository.findProperties(3L)).thenReturn(List.of());
 
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
         .isEqualTo("지식 모델에서 「피해액」 속성이 삭제되었습니다");
@@ -2681,13 +2736,13 @@ class ReviewItemServiceTest {
   void list_checkTargets_property_withoutId_blocked_readsNamesOnce() {
     pending(item(1L, "property_normalization", IDLESS), item(2L, "property_normalization", IDLESS));
     incidentType();
-    when(elementRepository.findPropertyNames(3L)).thenReturn(List.of("손해액"));
+    when(elementRepository.findProperties(3L)).thenReturn(List.of(number(8L, "손해액")));
 
     assertThat(service.list("pending", null, null, null, true))
         .extracting(r -> r.blockedReason())
         .containsExactly(
             "지식 모델에서 「피해액」 속성 정의가 바뀌었거나 삭제되었습니다", "지식 모델에서 「피해액」 속성 정의가 바뀌었거나 삭제되었습니다");
-    verify(elementRepository, Mockito.times(1)).findPropertyNames(3L);
+    verify(elementRepository, Mockito.times(1)).findProperties(3L);
     verify(mutationClient, never()).checkTargets(any());
   }
 
@@ -2695,13 +2750,73 @@ class ReviewItemServiceTest {
   void list_checkTargets_property_renamed_isCheckedNotBlocked() {
     pending(item(1L, "property_normalization", RENAMED));
     incidentType();
-    when(elementRepository.findPropertyName(3L, 8L)).thenReturn("손해액");
+    when(elementRepository.findProperties(3L)).thenReturn(List.of(number(8L, "손해액")));
     when(mutationClient.checkTargets(any())).thenReturn(List.of());
 
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
     assertThat(capturedRequests())
         .extracting(GraphMutationClient.TargetCheckRequest::ref)
         .containsExactly("1");
+  }
+
+  // 등록 뒤 이름·타입·단위가 모두 바뀐 속성 — 응답과 승인이 지금 정의를 따른다(WD-1920 리뷰 후속).
+  private void changedToDate() {
+    incidentType();
+    when(elementRepository.findProperties(3L))
+        .thenReturn(List.of(new OntologyResponse.Property("발생일", "", "date", "일", 8L)));
+  }
+
+  @Test
+  void approve_property_typeChanged_usesCurrentTypeAndReturnsCurrentDefinition() {
+    changedToDate();
+    found(1L, RENAMED);
+
+    var res = service.approve(1L, "2026-01-05", 1L);
+
+    verify(mutationClient).setProperty("3:화재", "발생일", "date", "2026-01-05", 99L);
+    assertThat(res.currentProperty()).isEqualTo(new CurrentProperty("발생일", "date", "일"));
+  }
+
+  @Test
+  void approve_property_storedTypeInvalid_currentTypeWins() {
+    incidentType();
+    when(elementRepository.findProperties(3L)).thenReturn(List.of(number(8L, "피해액")));
+
+    assertPropertyApprovedAs(
+        RENAMED.replace("\"dataType\":\"number\"", "\"dataType\":\"money\""), "3:화재", "피해액");
+  }
+
+  @Test
+  void list_property_carriesCurrentDefinition_withoutTargetCheck() {
+    // AI 의 승인·검수 대기 확인은 checkTargets 없이 읽는다 — 그때도 지금 정의가 실려야 한다.
+    pending(
+        item(1L, "property_normalization", RENAMED), item(2L, "property_normalization", IDLESS));
+    changedToDate();
+
+    var res = service.list("pending", null, null, null, false);
+
+    assertThat(res.get(0).currentProperty()).isEqualTo(new CurrentProperty("발생일", "date", "일"));
+    // id 없는 옛 항목은 그 이름의 속성이 지금 없으면 정의를 싣지 않는다(화면은 등록 때 이름을 보인다).
+    assertThat(res.get(1).currentProperty()).isNull();
+    verify(elementRepository, Mockito.times(1)).findProperties(3L);
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_approved_keepsRegisteredRecord() {
+    changedToDate();
+    when(repo.findByStatus(eq("approved"), any(), any(), any(), any()))
+        .thenReturn(List.of(withStatus(item(1L, "property_normalization", RENAMED), "approved")));
+
+    assertThat(service.list("approved", null, null, null, false).get(0).currentProperty()).isNull();
+  }
+
+  @Test
+  void reject_property_returnsCurrentDefinition() {
+    changedToDate();
+    found(1L, RENAMED);
+
+    assertThat(service.reject(1L, 1L).currentProperty().name()).isEqualTo("발생일");
   }
 
   // --- helpers ---

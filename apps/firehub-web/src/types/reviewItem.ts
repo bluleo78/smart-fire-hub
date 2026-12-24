@@ -67,6 +67,8 @@ export interface ReviewItemResponse {
   mergedIntoName?: string;
   /** (WD-1695) 승인할 수 없는 이유(그래프에 대상 노드 없음·지식 모델 정의 삭제) — 처리 가능하면 응답에서 빠진다. */
   blockedReason?: string;
+  /** (WD-1920) 속성 항목이 가리키는 속성의 지금 정의 — payload 는 등록 때 값이다. 지금 정의를 찾지 못하면(삭제·온톨로지 미연결) 빠진다. */
+  currentProperty?: { name: string; dataType: PropertyPayload['dataType']; unit?: string };
 }
 
 export interface EvidenceChunk {

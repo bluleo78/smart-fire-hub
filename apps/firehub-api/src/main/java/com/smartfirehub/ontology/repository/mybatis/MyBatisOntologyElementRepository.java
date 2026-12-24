@@ -1,6 +1,7 @@
 package com.smartfirehub.ontology.repository.mybatis;
 
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
+import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreateEntityTypeRequest;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreatePropertyRequest;
 import com.smartfirehub.ontology.element.dto.ElementDtos.CreateRelationRequest;
@@ -122,6 +123,13 @@ public class MyBatisOntologyElementRepository implements OntologyElementReposito
   @Override
   public List<String> findPropertyNames(long entityTypeId) {
     return mapper.selectPropertyNames(entityTypeId);
+  }
+
+  @Override
+  public List<OntologyResponse.Property> findProperties(long entityTypeId) {
+    return ontologyMapper.selectPropertiesOfType(entityTypeId).stream()
+        .map(MyBatisOntologyRepository::toProperty)
+        .toList();
   }
 
   @Override

@@ -30,6 +30,9 @@ public interface OntologyMapper {
   /** 이 온톨로지의 모든 타입의 속성((타입 id, sort_order) 순) — 타입당 조회(N+1)를 피한다. */
   List<PropertyRow> selectProperties(@Param("ontologyId") long ontologyId);
 
+  /** 한 타입의 속성(sort_order 순). */
+  List<PropertyRow> selectPropertiesOfType(@Param("entityTypeId") long entityTypeId);
+
   /** 이 온톨로지의 관계(sort_order 순). */
   List<RelationRow> selectRelations(@Param("ontologyId") long ontologyId);
 
