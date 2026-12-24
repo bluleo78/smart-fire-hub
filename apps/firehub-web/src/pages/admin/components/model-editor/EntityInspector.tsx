@@ -70,7 +70,7 @@ interface Props {
   // 생성 요청이 실패해 끝나지 않았을 때 호출(WD-1384 리뷰 지적 1) — 기억한 복구 표식은 성공한 onCreated 가
   // 여는 대기 사이클에서만 쓰이는 것이므로 실패하면 부모가 지운다. 남겨 두면 다음 선택의 대기 사이클이 그 표식을
   // 복구 근거로 읽어, 초점을 받지 않는 곳(캔버스 노드 등)을 눌렀는데도 초점을 인스펙터로 빼앗는다.
-  onCreateFailed?: () => void;
+  onCreateFailed?: (submitToken?: number) => void;
   // 타입 삭제 확인 다이얼로그 닫힘 시 포커스 복귀 폴백 대상(M-2, Task 6 리뷰) — 트리거가 닫힘과 함께
   // 사라질 수 있어 DeleteTypeConfirm.tsx로 그대로 전달한다. 삭제 성공 때의 초점 복귀는 부모의
   // clearModelSelection 이 "지운 요소가 아직 현재 선택일 때만" 조건부로 한다(WD-1376) — 이 ref 는
@@ -363,7 +363,7 @@ function CreateEntityTypeForm({
   onSubmitStart?: () => number;
   onCancel?: () => void;
   onCreateRequestStart?: () => void;
-  onCreateFailed?: () => void;
+  onCreateFailed?: (submitToken?: number) => void;
 }) {
   const existingTypeNames = schema.entities.map((e) => e.type);
   const [type, setType] = useState('');
@@ -407,7 +407,7 @@ function CreateEntityTypeForm({
         // 실패 응답(400 등) — 뮤테이션 공통 실행기가 오류를 삼켜 여기까지 undefined 로 온다. 생성이 끝나지
         // 않았으니 제출 순간 남긴 복구 표식을 함께 지운다(WD-1384 리뷰 지적 1) — 성공 경로의 대기 사이클이
         // 돌지 않아 표식이 남고, 다음 선택 때 초점을 인스펙터로 빼앗기기 때문이다.
-        onCreateFailed?.();
+        onCreateFailed?.(submitToken);
       }
     } finally {
       setSubmitting(false);
