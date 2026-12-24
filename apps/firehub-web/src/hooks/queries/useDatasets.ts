@@ -236,6 +236,9 @@ function patchCachedColumns(
 export function useUpdateColumn() {
   const queryClient = useQueryClient();
   return useMutation({
+    // 기본값(online)이면 오프라인에서 저장이 오류 없이 멈추고, 창을 닫은 뒤에도 연결되면 뒤늦게 나간다.
+    // 바로 시도해 실패시켜 창·칸이 오류를 알리고 고친 값을 다시 저장할 수 있게 한다 (WD-1803 리뷰 후속)
+    networkMode: 'always',
     mutationFn: ({ datasetId, columnId, data }: { datasetId: number; columnId: number; data: Parameters<typeof datasetsApi.updateColumn>[2] }) =>
       datasetsApi.updateColumn(datasetId, columnId, data),
     onSuccess: (_res, { datasetId, columnId, data }) => {
