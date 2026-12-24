@@ -306,6 +306,8 @@ describe('ChatInput 보내지 못한 글 되돌리기 (WD-1004)', () => {
 });
 
 describe('ChatInput 올리는 중 끌어다 놓기 (WD-1843)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   const drop = (isUploading: boolean) => {
     const { container } = render(<ChatInput onSend={vi.fn()} isUploading={isUploading} />);
     fireEvent.drop(container.firstElementChild!, {
@@ -313,14 +315,46 @@ describe('ChatInput 올리는 중 끌어다 놓기 (WD-1843)', () => {
     });
   };
 
-  it('올리는 중에는 받지 않는다 — 보내지 못한 첨부가 돌아올 자리를 빼앗는다', () => {
+  it('올리는 중에는 받지 않고 알린다', () => {
+    const info = vi.spyOn(toast, 'info');
     drop(true);
+    expect(info).toHaveBeenCalledExactlyOnceWith('파일을 올리는 중이라 잠시 뒤에 첨부할 수 있습니다.');
     expect(screen.queryByText('b.txt')).toBeNull();
   });
 
   it('올리는 중이 아니면 첨부한다', () => {
     drop(false);
     expect(screen.getByText('b.txt')).toBeInTheDocument();
+  });
+});
+
+describe('ChatInput 보내지 못한 첨부 돌려받기 (WD-1843)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const txt = (name: string) => new File([name], name, { type: 'text/plain' });
+
+  /** names 를 붙여 보내고, 결과를 기다리는 동안 late 를 끌어다 놓은 뒤 보내지 못한 것으로 끝낸다. */
+  const sendThenReject = async (names: string[], late: string) => {
+    let reject!: () => void;
+    const onSend = () => new Promise<boolean>((resolve) => { reject = () => resolve(false); });
+    const { container } = render(<ChatInput onSend={onSend} />);
+    const drop = (files: File[]) => fireEvent.drop(container.firstElementChild!, { dataTransfer: { files } });
+    drop(names.map(txt));
+    fireEvent.click(screen.getByRole('button', { name: '메시지 전송' }));
+    drop([txt(late)]);
+    await act(async () => reject());
+  };
+
+  it('기다리는 동안 놓은 파일이 있어도 처음 첨부가 앞에 돌아온다', async () => {
+    await sendThenReject(['a.txt'], 'b.txt');
+    expect(screen.getAllByText(/^[a-d]\.txt$/).map((el) => el.textContent)).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('합쳐 3개를 넘으면 처음 첨부를 남기고 빠진 파일을 알린다', async () => {
+    const error = vi.spyOn(toast, 'error');
+    await sendThenReject(['a.txt', 'b.txt', 'c.txt'], 'd.txt');
+    expect(screen.getAllByText(/^[a-d]\.txt$/).map((el) => el.textContent)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    expect(error).toHaveBeenCalledExactlyOnceWith('파일은 최대 3개까지 첨부할 수 있어 뺐습니다: d.txt');
   });
 });
 
