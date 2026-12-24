@@ -1,6 +1,5 @@
 // 출처: apps/firehub-web/src/components/ui/sonner.tsx 에서 복사(P7-c2a, R-2).
 // 공유 패키지로 추출하지 않는 것이 확정 결정이다. 원본을 고칠 일이 생기면 양쪽을 함께 본다.
-// 단, style 의 종류별 글자색 네 줄(--success-text 등)은 콘솔에만 있다(WD-1907).
 import {
   CircleCheckIcon,
   InfoIcon,

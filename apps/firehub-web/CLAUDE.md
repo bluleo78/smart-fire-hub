@@ -157,6 +157,7 @@ src/
   - 예외: `dialog.tsx` 의 `DialogContent` 는 높이 제한·세로 스크롤(WD-1110), 제목·닫기 X sticky 고정과 열 때·초점 이동 때의 초점 보정·대화상자 자체 focus-visible 링(WD-1120), 배경 inert(WD-1387), 한글 조합 중 Esc 에 닫지 않는 `onEscapeKeyDown` 처리(WD-1767, `alert-dialog.tsx` 의 `AlertDialogContent` 도 같다)를 직접 고쳤다 — shadcn 으로 다시 만들면 이 동작들과 `dialog.test.tsx`·`alert-dialog.test.tsx`·`e2e/pages/admin/audit-logs.spec.ts` 의 시험을 다시 맞춘다
   - 예외: `switch.tsx` 의 track 포커스 링(WD-924)·ring-offset 배경색 간격(WD-1630) — shadcn 으로 다시 만들면 다시 넣는다
   - 예외: `radio-group.tsx` 의 `RadioGroup` 화살표 키 선택 보정(Radix 가 keyup 이 포커스 이동보다 먼저 오면 선택하지 않음, WD-1632) — shadcn 으로 다시 만들면 다시 넣는다
+  - 예외: `sonner.tsx` 의 `style` 종류별 글자색 네 줄(`--success-text`·`--info-text`·`--warning-text`·`--error-text` — sonner 기본 글자색은 밝은 배경에서 대비 4.5:1 미만, WD-1910) — shadcn 으로 다시 만들면 다시 넣는다. admin 복사본도 같다
 - shadcn config: new-york style, neutral base color, Lucide icons, CSS variables enabled
 - Theming via `next-themes` (dark/light/system)
 - Toast notifications via Sonner (`toast.success()`, `toast.error()`)
