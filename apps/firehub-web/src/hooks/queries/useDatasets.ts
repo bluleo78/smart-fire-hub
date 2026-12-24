@@ -210,6 +210,9 @@ export function useDatasetReferences(id: number) {
 export function useAddColumn(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
+    // 기본값(online)이면 오프라인에서 추가가 안내 없이 멈췄다가, 창을 닫은 뒤에도 연결되면 뒤늦게 나간다.
+    // 바로 시도해 실패시켜 창이 오류를 알리고 입력을 남기게 한다 (WD-1882)
+    networkMode: 'always',
     mutationFn: (data: Parameters<typeof datasetsApi.addColumn>[1]) => datasetsApi.addColumn(datasetId, data),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] }),
   });
@@ -291,6 +294,9 @@ export function useColumnStats(datasetId: number, enabled = true) {
 export function useDeleteColumn(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
+    // 기본값(online)이면 오프라인에서 삭제가 안내 없이 멈췄다가, 그만둔 뒤에도 연결되면 뒤늦게 나가 데이터까지 사라진다.
+    // 바로 시도해 실패시켜 알린다 (WD-1882)
+    networkMode: 'always',
     mutationFn: (columnId: number) => datasetsApi.deleteColumn(datasetId, columnId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
