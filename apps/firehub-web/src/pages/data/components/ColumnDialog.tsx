@@ -82,12 +82,6 @@ export function ColumnDialog({
   // 다른 필드의 창을 거쳐 다시 연 창도 앞 저장과 재조회가 끝날 때까지 잠근다 — 추가 창은 필드가 없어 늘 풀려 있다 (WD-1870)
   const { pending: waitingForSave, reload, refetch } = useColumnSavePending(datasetId, column?.id);
 
-  // 저장소 상한이 바뀔 때만 스키마를 다시 만든다(WD-636) — 추가 스키마는 생성 폼 칼럼 스키마와 같다.
-  const schema = useMemo(
-    () => (mode === 'add' ? makeDatasetColumnSchema(maxVarcharLength) : makeUpdateColumnSchema(maxVarcharLength)),
-    [mode, maxVarcharLength],
-  );
-
   // PostgreSQL은 GEOMETRY ↔ 다른 타입 간 CAST를 지원하지 않아 백엔드가 항상 거부한다.
   // edit 모드에서는 애초에 성공할 수 없는 선택을 UI 단에서 막는다 (#539).
   const isCurrentColumnGeometry = mode === 'edit' && column?.dataType === 'GEOMETRY';
@@ -102,13 +96,27 @@ export function ColumnDialog({
   const maxLengthLocked = mode === 'edit' && hasData;
   const typeLocked = mode === 'edit' && (hasData || isCurrentColumnGeometry);
 
+  // 저장소 상한·길이 잠금이 바뀔 때만 스키마를 다시 만든다(WD-636) — 추가 스키마는 생성 폼 칼럼 스키마와 같다.
+  const schema = useMemo(
+    () =>
+      mode === 'add'
+        ? makeDatasetColumnSchema(maxVarcharLength)
+        : makeUpdateColumnSchema(maxVarcharLength, { lengthLocked: maxLengthLocked }),
+    [mode, maxVarcharLength, maxLengthLocked],
+  );
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const validate = zodResolver(schema) as any;
   const form = useForm<AddColumnFormData>({
     // 길이 칸은 VARCHAR 일 때만 보인다 — 숨은 칸에 남은 NaN·범위 밖 값이 검증에 걸리면 안내 없이 제출이 막히므로
     // 검증·전송에서는 없는 값으로 본다. 폼 값은 그대로 둬 VARCHAR 로 돌아오면 친 길이가 남는다 (WD-1923)
+    // 잠긴 길이 칸도 고칠 수 없으므로 같게 본다 — 서버는 없는 길이를 「안 바꿈」으로 받는다 (WD-1923)
     resolver: (values, context, options) =>
-      validate(values.dataType === 'VARCHAR' ? values : { ...values, maxLength: undefined }, context, options),
+      validate(
+        values.dataType === 'VARCHAR' && !maxLengthLocked ? values : { ...values, maxLength: undefined },
+        context,
+        options,
+      ),
     defaultValues: DEFAULT_VALUES,
   });
 
@@ -163,6 +171,12 @@ export function ColumnDialog({
       form.reset(DEFAULT_VALUES);
     }
   }, [column, open, mode, form]);
+
+  // 창을 연 사이 데이터가 들어와 길이 칸이 잠기면 친 길이를 저장된 값으로 되돌린다 — 잠긴 길이는 보내지 않으므로
+  // 그대로 두면 바뀌지 않은 길이가 바뀐 것처럼 보인 채 「수정되었습니다」로 끝난다. 위 채우기 effect 뒤에 있어야 한다 (WD-1923)
+  useEffect(() => {
+    if (open && maxLengthLocked) form.resetField('maxLength');
+  }, [column, open, maxLengthLocked, form]);
 
   const onSubmit = async (data: AddColumnFormData | UpdateColumnFormData) => {
     // 버튼은 aria-disabled 라 Enter 제출이 여기까지 온다 — 앞 저장이 끝나기 전에는 보내지 않는다 (WD-1870)

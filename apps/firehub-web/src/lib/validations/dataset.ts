@@ -72,12 +72,16 @@ export const DEFAULT_MAX_VARCHAR_LENGTH = 10000;
  */
 export const DEFAULT_VARCHAR_LENGTH = 255;
 
+/** VARCHAR 길이가 없을 때의 안내 — 값 없음과 빈 칸(NaN)이 같은 문구를 쓴다 (WD-1923) */
+const VARCHAR_LENGTH_REQUIRED_MESSAGE = 'VARCHAR 타입은 길이를 입력해야 합니다';
+
 /**
  * VARCHAR 길이 입력 규칙(WD-636) — 상한은 저장소마다 달라(PG 10000, Tibero 4000) GET /data-store/capabilities 의
  * maxVarcharLength 를 받는다. 예전에는 10000 고정이라 Tibero 에서 4001~10000 이 폼을 통과해 서버 400 토스트로만 알 수 있었다.
  */
 function varcharMaxLengthSchema(maxVarcharLength: number) {
-  return z.number().int().min(1, '최소 1').max(maxVarcharLength, `최대 ${maxVarcharLength}`).optional().nullable();
+  // 숫자 칸을 비우면 폼 값이 NaN 이라 타입 검사에서 걸린다 — zod 기본 영어 문구 대신 길이 필수 안내를 보인다 (WD-1923)
+  return z.number(VARCHAR_LENGTH_REQUIRED_MESSAGE).int().min(1, '최소 1').max(maxVarcharLength, `최대 ${maxVarcharLength}`).optional().nullable();
 }
 
 /** 칼럼 정의의 공통 필드(WD-636) — 추가·생성(기본 키 필수)과 수정(기본 키 선택)이 같은 정의를 쓴다. */
@@ -107,11 +111,14 @@ interface ColumnRuleFields {
   isPrimaryKey?: boolean;
 }
 
-/** 칼럼 간 규칙을 덧붙인다(WD-636) — 추가·생성·수정 스키마가 같은 규칙·문구를 쓰도록 한 곳에 둔다. */
-function withColumnRules<T extends z.ZodType<ColumnRuleFields>>(schema: T) {
+/**
+ * 칼럼 간 규칙을 덧붙인다(WD-636) — 추가·생성·수정 스키마가 같은 규칙·문구를 쓰도록 한 곳에 둔다.
+ * lengthLocked 면 길이 칸이 잠겨 고칠 수 없으므로 VARCHAR 길이를 요구하지 않는다 (WD-1923).
+ */
+function withColumnRules<T extends z.ZodType<ColumnRuleFields>>(schema: T, lengthLocked = false) {
   return schema
-    .refine((data) => data.dataType !== 'VARCHAR' || (data.maxLength != null && data.maxLength > 0), {
-      message: 'VARCHAR 타입은 길이를 입력해야 합니다',
+    .refine((data) => lengthLocked || data.dataType !== 'VARCHAR' || (data.maxLength != null && data.maxLength > 0), {
+      message: VARCHAR_LENGTH_REQUIRED_MESSAGE,
       path: ['maxLength'],
     })
     .refine((data) => !data.isPrimaryKey || !data.isNullable, {
@@ -188,9 +195,18 @@ export const updateDatasetSchema = z.object({
 
 export const addColumnSchema = datasetColumnSchema;
 
-/** 필드 수정 스키마를 VARCHAR 길이 상한과 함께 만든다(WD-636) — 칼럼 정의와 같고 기본 키만 선택 항목이다. */
-export function makeUpdateColumnSchema(maxVarcharLength: number = DEFAULT_MAX_VARCHAR_LENGTH) {
-  return withColumnRules(columnObject(maxVarcharLength).extend({ isPrimaryKey: z.boolean().optional() }));
+/**
+ * 필드 수정 스키마를 VARCHAR 길이 상한과 함께 만든다(WD-636) — 칼럼 정의와 같고 기본 키만 선택 항목이다.
+ * lengthLocked 는 데이터가 있어 길이 칸이 잠긴 수정이다 — 길이 없이 저장된 VARCHAR 필드도 다른 칸을 고칠 수 있게 한다 (WD-1923).
+ */
+export function makeUpdateColumnSchema(
+  maxVarcharLength: number = DEFAULT_MAX_VARCHAR_LENGTH,
+  { lengthLocked = false }: { lengthLocked?: boolean } = {},
+) {
+  return withColumnRules(
+    columnObject(maxVarcharLength).extend({ isPrimaryKey: z.boolean().optional() }),
+    lengthLocked,
+  );
 }
 
 /** 기본 상한(PG 10000)의 필드 수정 스키마 — 타입 추론용. */
