@@ -87,7 +87,9 @@ describe('저장·활성화 응답과 늦은 조회', () => {
     });
     await act(async () => replyLate({ data: body('draft', 'old') } as Reply));
 
-    expect(result.current.mapping.data).toEqual(body(status, 'new'));
+    // 늦은 응답이 캐시를 덮지 않았는지는 바로 보고, 화면 값은 구독 알림이 다음 타이머에 그려지므로 기다린다
+    expect(queryClient.getQueryData(['datasets', 5, 'mapping'])).toEqual(body(status, 'new'));
+    await waitFor(() => expect(result.current.mapping.data).toEqual(body(status, 'new')));
     // 끊은 조회가 더 새 값을 가져오던 것일 수 있으므로 다시 읽는다
     await act(async () => replyFresh({ data: body(status, 'newer') } as Reply));
     await waitFor(() => expect(result.current.mapping.data).toEqual(body(status, 'newer')));
