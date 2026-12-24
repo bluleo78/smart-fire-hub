@@ -451,3 +451,67 @@ test.describe('MessageBubble — 사용자 말풍선 줄바꿈 (WD-509)', () => 
     expect(bubbleBox!.width).toBeLessThan(rowBox!.width * 0.6);
   });
 });
+
+// WD-1874: 각주 번호·되돌아가기 링크는 누른 답변 안의 그 자리로 스크롤한다. 답변마다 각주 id 가 같아 다른 답변으로 가면 안 된다.
+test.describe('MessageBubble — 각주 링크 (WD-1874)', () => {
+  test('누른 답변의 각주로 갔다가 되돌아온다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    // 번호와 각주가 한 화면에 함께 들어오지 않게 본문을 길게 둔다
+    const longAnswer = (name: string) =>
+      [
+        `${name} 결론[^1]`,
+        ...Array.from({ length: 40 }, (_, i) => `${name} 설명 ${i + 1}번째 문단`),
+        `[^1]: ${name} 출처`,
+      ].join('\n\n');
+    const sse = (content: string) =>
+      [
+        'data: {"type":"init","sessionId":"test-session"}\n\n',
+        `data: ${JSON.stringify({ type: 'text', content })}\n\n`,
+        'data: {"type":"done","inputTokens":10}\n\n',
+      ].join('');
+
+    await sendMessageWithResponse(page, '첫 질문', sse(longAnswer('첫째')));
+    const panel = page.getByTestId('ai-side-panel');
+    await expect(panel.getByText('첫째 출처')).toBeAttached({ timeout: 10_000 });
+
+    // 둘째 답변 — 나중에 건 route 가 앞의 것보다 먼저 받는다
+    await page.route(
+      (url) => url.pathname === '/api/v1/ai/chat',
+      (route) => route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: sse(longAnswer('둘째')) }),
+    );
+    const chatInput = page.getByPlaceholder('메시지를 입력하세요...');
+    await expect(chatInput).toBeEnabled();
+    await chatInput.fill('둘째 질문');
+    await chatInput.press('Enter');
+    await expect(panel.getByText('둘째 출처')).toBeAttached({ timeout: 10_000 });
+
+    const url = page.url();
+    const firstRef = panel.getByRole('link', { name: '1', exact: true }).first();
+    await firstRef.click();
+
+    await expect(panel.getByText('첫째 출처')).toBeInViewport();
+    // 스스로 포커스를 받지 못하는 각주(li)로 포커스가 옮겨 가야 다음 Tab 이 그 자리에서 이어진다
+    await expect(panel.getByRole('listitem').filter({ hasText: '첫째 출처' })).toBeFocused();
+    await expect(panel.getByText('둘째 출처')).not.toBeInViewport();
+    await expect(firstRef).not.toBeInViewport();
+    expect(page.url()).toBe(url);
+
+    await panel.getByRole('link', { name: '본문의 각주 1 자리로 돌아가기' }).first().click();
+
+    await expect(firstRef).toBeInViewport();
+    expect(page.url()).toBe(url);
+
+    // 마지막 답변의 각주는 대화 목록 끝이라 가운데로 올 수 없다 — 그 몫만큼 앱 화면 전체가 밀리면 안 된다
+    const chip = page.getByRole('button', { name: /AI 상태/ });
+    const chipBefore = await chip.boundingBox();
+    await panel.getByRole('link', { name: '1', exact: true }).last().click();
+
+    await expect(panel.getByRole('listitem').filter({ hasText: '둘째 출처' })).toBeFocused();
+    await expect(panel.getByText('둘째 출처')).toBeInViewport();
+    expect(await chip.boundingBox()).toEqual(chipBefore);
+    // 칩은 떠 있어(fixed) 밀리지 않을 수 있다 — 스크롤되면 안 되는 틀이 밀렸는지도 직접 본다
+    const pushedFrames = await page.evaluate(
+      () => [...document.querySelectorAll('*')].filter((el) => el.scrollTop > 0 && getComputedStyle(el).overflowY === 'hidden').length,
+    );
+    expect(pushedFrames).toBe(0);
+  });
+});

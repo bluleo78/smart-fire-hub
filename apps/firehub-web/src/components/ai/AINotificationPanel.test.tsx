@@ -21,7 +21,7 @@ import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { AINotificationPanel } from './AINotificationPanel';
 
 // 리포트 창이 「실행 상세 보기」에서 AI 모드를 읽는다(WD-1841) — 이 시험은 AIProvider 없이 띄운다
-vi.mock('./AIProvider', () => ({ useAI: () => ({ isOpen: true, mode: 'side', setMode: vi.fn(), closeAI: vi.fn() }) }));
+vi.mock('./AIProvider', () => ({ useAI: () => ({ isOpen: true, mode: 'side', revealPage: vi.fn() }) }));
 
 const OFFLINE_TEXT = '인터넷 연결이 없어 알림 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';
 

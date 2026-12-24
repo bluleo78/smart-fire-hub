@@ -53,6 +53,7 @@ export function AIChatPanel({ showModeSwitch = true, showSessionSwitcher = true,
     openFocusOriginRef,
     restoreDraft,
     setRestoreDraft,
+    inputStore,
   } = useAI();
 
   const hasMessages = messages.length > 0 || pendingUserMessage || streamingMessage;
@@ -144,6 +145,8 @@ export function AIChatPanel({ showModeSwitch = true, showSessionSwitcher = true,
       {/* Input */}
       <div className="border-t p-3">
         <ChatInput
+          // 쓰던 글·첨부는 AI 가 닫히거나 모드가 바뀌어도 남는다(WD-1874)
+          draftStore={inputStore}
           onSend={sendMessage}
           onStop={stopStreaming}
           isStreaming={isStreaming}

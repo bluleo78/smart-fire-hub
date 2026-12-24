@@ -1,7 +1,6 @@
 import { Check, Copy, File as FileIcon, Image, ShieldAlert } from 'lucide-react';
 import { Suspense, useCallback, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import { useNavigate } from 'react-router-dom';
+import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import bash from 'react-syntax-highlighter/dist/esm/languages/prism/bash';
 import javascript from 'react-syntax-highlighter/dist/esm/languages/prism/javascript';
 import json from 'react-syntax-highlighter/dist/esm/languages/prism/json';
@@ -21,7 +20,9 @@ import { parsePolicyBlocked, policyBlockedLabel } from '../../lib/policy-blocked
 import { cn } from '../../lib/utils';
 import type { AIAttachment, AIMessage, AIToolCall } from '../../types/ai';
 import { useAI } from './AIProvider';
+import { goToAnswerAnchor } from './answer-anchor';
 import { CanvasPlaceholderCard } from './canvas/CanvasPlaceholderCard';
+import { isModifiedClick, useAppLinkClick } from './useAppLinkClick';
 import { WidgetErrorBoundary } from './widgets/WidgetErrorBoundary';
 import { getWidget } from './widgets/WidgetRegistry';
 import { WidgetSkeleton } from './widgets/WidgetSkeleton';
@@ -303,19 +304,48 @@ function AttachmentPreview({ attachment }: { attachment: AIAttachment }) {
 
 const REMARK_PLUGINS = [remarkGfm];
 
+// 각주 구역의 기본 영어 문구를 한국어로 바꾼다. 같은 각주를 여러 번 가리키면 「1-2」처럼 갈라 적는다(WD-1874).
+const REMARK_REHYPE_OPTIONS: React.ComponentProps<typeof ReactMarkdown>['remarkRehypeOptions'] = {
+  footnoteLabel: '각주',
+  footnoteBackLabel: (referenceIndex, rereferenceIndex) =>
+    `본문의 각주 ${referenceIndex + 1}${rereferenceIndex > 1 ? `-${rereferenceIndex}` : ''} 자리로 돌아가기`,
+};
+
 /**
  * 마크다운 내 앵커(`a`) 커스텀 렌더러 (#470)
  * - 이 앱은 BrowserRouter SPA이므로 기본 `<a href>` 클릭은 풀 페이지 리로드를 유발해
  *   채팅 세션 상태(스트리밍 상태, 미전송 첨부파일 등)를 초기화시킨다.
+ * - `#` 링크(각주·제목)는 주소를 바꾸지 않고 그 답변 안의 자리로 간다(WD-1874).
  * - 내부 경로(상대 경로 또는 같은 origin)는 `useNavigate()`로 클라이언트 사이드 전환하고,
  *   외부 URL은 새 탭에서 열리게 분기해 위젯의 `navigate_to` 도구(클라이언트 사이드 이동)와 경험을 통일한다.
  */
-function MarkdownLink({ href, children }: { href?: string; children?: React.ReactNode }) {
-  const navigate = useNavigate();
-  const { mode, setMode } = useAI();
+function MarkdownLink({
+  href,
+  children,
+  ...props
+}: React.ComponentProps<'a'> & ExtraProps) {
+  const openInApp = useAppLinkClick();
+  // react-markdown 의 node 는 DOM 에 넘기지 않는다
+  const rest = { ...props };
+  delete rest.node;
 
+  // rest(id·aria·data·className)를 넘겨야 각주 번호로 되돌아갈 자리가 남는다(WD-1874)
   if (!href) {
-    return <a>{children}</a>;
+    return <a {...rest}>{children}</a>;
+  }
+
+  // URL 해석보다 먼저 갈라야 한다 — 해석하면 「지금 주소 + #」 이동이 된다
+  if (href.startsWith('#')) {
+    const goInAnswer = (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (isModifiedClick(e)) return;
+      e.preventDefault();
+      goToAnswerAnchor(e.currentTarget, href);
+    };
+    return (
+      <a {...rest} href={href} onClick={goInAnswer}>
+        {children}
+      </a>
+    );
   }
 
   let isInternal = href.startsWith('/') && !href.startsWith('//');
@@ -333,25 +363,15 @@ function MarkdownLink({ href, children }: { href?: string; children?: React.Reac
   }
 
   if (isInternal) {
-    const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-      // 수정키 클릭(새 탭·새 창 등)은 브라우저에 맡긴다 — 이탈 확인 가드도 같은 네 키의 클릭은 통과시키므로,
-      // 여기서 지금 탭을 옮기면 저장하지 않은 편집이 확인 없이 사라진다(WD-1840).
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      e.preventDefault();
-      // fullscreen 모드에서는 이동 대상 화면을 보이게 side 모드로 축소 (RenderToolCall의 handleNavigate와 동일 규약).
-      // 작성 중(dirty)이면 가드의 캡처 단계가 클릭을 먼저 막아 여기는 돌지 않고, 「이탈」하면 AppLayout 이 줄인다(WD-1786).
-      if (mode === 'fullscreen') setMode('side');
-      navigate(internalPath);
-    };
     return (
-      <a href={internalPath} onClick={handleClick}>
+      <a {...rest} href={internalPath} onClick={openInApp(internalPath)}>
         {children}
       </a>
     );
   }
 
   return (
-    <a href={href} target="_blank" rel="noreferrer">
+    <a {...rest} href={href} target="_blank" rel="noreferrer">
       {children}
     </a>
   );
@@ -395,11 +415,15 @@ function MarkdownContent({ content, hasNeighbor }: { content: string; hasNeighbo
   return (
     // wrap-break-word: 답변 속 공백 없는 긴 URL·토큰도 말풍선 폭 안에서 줄바꿈한다(WD-509) — 말풍선은 overflow-hidden 이라 넘치면 잘린다.
     // break-word 는 최소 폭 계산에 영향을 주지 않아 표·코드 블록의 가로 스크롤 동작은 그대로다. 마크다운 본문에만 둬 도구 카드·차트에는 번지지 않는다.
-    <div className={cn(
+    <div data-ai-answer-block className={cn(
       'prose prose-sm dark:prose-invert max-w-none wrap-break-word prose-p:my-1 prose-headings:my-2 prose-ul:my-1 prose-ol:my-1 prose-li:my-0 prose-pre:my-2 prose-table:my-0',
       hasNeighbor && 'mt-2',
     )}>
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+        components={MARKDOWN_COMPONENTS}
+      >
         {content}
       </ReactMarkdown>
     </div>
@@ -554,7 +578,8 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
 
   return (
     <div className={cn('group flex w-full', isUser ? 'justify-end' : 'justify-start')}>
-      <div className={cn(
+      {/* data-ai-answer: # 링크의 대상을 이 답변 안에서만 찾는다(WD-1874) */}
+      <div data-ai-answer={isUser ? undefined : true} className={cn(
         'rounded-lg px-3 py-2 text-sm',
         isUser ? 'max-w-[85%] bg-primary text-primary-foreground' : cn('max-w-[85%] min-w-0 bg-muted overflow-hidden', hasToolCalls && 'w-full')
       )}>

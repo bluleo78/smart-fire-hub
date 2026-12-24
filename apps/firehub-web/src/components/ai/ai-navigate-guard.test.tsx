@@ -21,6 +21,7 @@ import { CanvasWidget } from './canvas/CanvasWidget';
 import { MessageBubble } from './MessageBubble';
 import { MessageList } from './MessageList';
 import ReportModal from './ReportModal';
+import { revealPageBehindAI } from './reveal-page';
 
 // liveInputs: 「이번 답변」에서 받은 호출 — 실제 useAIChat 처럼 자동 이동 권한을 한 번만 꺼낼 수 있다 (WD-1788)
 const ai = vi.hoisted(() => {
@@ -30,6 +31,8 @@ const ai = vi.hoisted(() => {
     mode: 'side',
     setMode: vi.fn(),
     closeAI: vi.fn(),
+    // 비키는 규칙은 실제 함수를 쓴다(WD-1874) — 부르는 순간의 모킹 값을 본다
+    revealPage: (): void => revealPageBehindAI(ai as Parameters<typeof revealPageBehindAI>[0]),
     isDesktop: true,
     isStreaming: true,
     liveInputs,
@@ -37,8 +40,6 @@ const ai = vi.hoisted(() => {
   };
 });
 vi.mock('./AIProvider', () => ({ useAI: () => ai }));
-// 화면 폭(lg 이상인지)은 시험마다 바꾼다 — 좁은 화면에서는 사이드 패널도 본문을 덮는다 (WD-1841)
-vi.mock('@/hooks/useMediaQuery', () => ({ useMediaQuery: () => ai.isDesktop }));
 
 const INPUT = { type: 'dataset', label: '데이터셋 목록' };
 const TARGET = '/data/datasets';
@@ -169,13 +170,37 @@ describe('AI 답변의 내부 링크(MarkdownLink)', () => {
     expect(view.location()).toBe('/form');
   });
 
-  it('변경이 없으면 side 로 바꾸고 이동한다', async () => {
+  it.each(['fullscreen', 'native'])('%s 모드에서 변경이 없으면 side 로 바꾸고 이동한다 (WD-1874)', async (mode) => {
+    ai.mode = mode;
     const view = renderScreen(<MessageBubble message={linkMessage()} />, { path: '/form' });
 
     await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
 
     await waitFor(() => expect(view.location()).toBe(TARGET));
     expect(ai.setMode).toHaveBeenCalledWith('side');
+    expect(ai.closeAI).not.toHaveBeenCalled();
+  });
+
+  it('좁은 화면에서는 덮고 있는 AI 를 닫고 이동한다 (WD-1874)', async () => {
+    ai.mode = 'side';
+    ai.isDesktop = false;
+    const view = renderScreen(<MessageBubble message={linkMessage()} />, { path: '/form' });
+
+    await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
+
+    await waitFor(() => expect(view.location()).toBe(TARGET));
+    expect(ai.closeAI).toHaveBeenCalledTimes(1);
+  });
+
+  it('native 에서 dirty 면 확인 창이 뜨고 모드를 바꾸지 않는다 (WD-1874)', async () => {
+    ai.mode = 'native';
+    const view = renderScreen(withDirtyPage(<MessageBubble message={linkMessage()} />), { path: '/form' });
+
+    await view.user.click(await screen.findByRole('link', { name: '목록 열기' }));
+
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(view.location()).toBe('/form');
   });
 
   it.each(['ctrlKey', 'metaKey', 'shiftKey', 'altKey'])(
@@ -203,6 +228,61 @@ describe('AI 답변의 내부 링크(MarkdownLink)', () => {
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     },
   );
+});
+
+/** 답변 안 # 링크(각주·제목)는 화면을 떠나지 않고 그 자리로 간다 — 모드·주소는 그대로고 이탈 확인도 없다 (WD-1874) */
+describe('AI 답변의 # 링크(각주)', () => {
+  const footnote = () => createAIMessage({ role: 'assistant', content: '본문[^1]\n\n[^1]: 출처' });
+  const note = () => document.getElementById('user-content-fn-1');
+
+  beforeEach(() => {
+    ai.mode = 'fullscreen';
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it('각주 번호를 누르면 각주로, 되돌아가기를 누르면 번호로 포커스가 간다 — dirty 화면에서도 묻지 않는다', async () => {
+    const view = renderScreen(withDirtyPage(<MessageBubble message={footnote()} />), { path: '/form' });
+    const ref = await screen.findByRole('link', { name: '1' });
+
+    await view.user.click(ref);
+
+    expect(note()).toHaveFocus();
+    expect(screen.getByRole('heading', { name: '각주' })).toBeInTheDocument();
+
+    await view.user.click(screen.getByRole('link', { name: '본문의 각주 1 자리로 돌아가기' }));
+
+    expect(ref).toHaveFocus();
+    expect(window.location.hash).toBe('');
+    expect(view.location()).toBe('/form');
+    expect(ai.setMode).not.toHaveBeenCalled();
+    expect(ai.closeAI).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('같은 각주를 두 번 가리키면 되돌아가기 이름이 번호로 갈린다', async () => {
+    renderScreen(<MessageBubble message={createAIMessage({ role: 'assistant', content: '가[^1] 나[^1]\n\n[^1]: 출처' })} />);
+
+    expect(await screen.findByRole('link', { name: '본문의 각주 1 자리로 돌아가기' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '본문의 각주 1-2 자리로 돌아가기' })).toBeInTheDocument();
+  });
+
+  it('Ctrl 클릭은 브라우저에 맡긴다', async () => {
+    renderScreen(<MessageBubble message={footnote()} />, { path: '/form' });
+    const ref = await screen.findByRole('link', { name: '1' });
+    expect(ref).toHaveAttribute('href', '#user-content-fn-1');
+
+    let preventedByApp: boolean | undefined;
+    const record = (e: Event) => {
+      preventedByApp = e.defaultPrevented;
+      e.preventDefault();
+    };
+    document.addEventListener('click', record);
+    fireEvent.click(ref, { ctrlKey: true });
+    document.removeEventListener('click', record);
+
+    expect(preventedByApp).toBe(false);
+    expect(note()).not.toHaveFocus();
+  });
 });
 
 /**

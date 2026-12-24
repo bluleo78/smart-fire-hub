@@ -239,6 +239,122 @@ describe('AI 전체 화면에서의 이탈 확인 (WD-1786)', () => {
     await expectSideAtHome(location);
   });
 
+  /** 앱 안 링크가 담긴 AI 답변 */
+  const homeLinkReply = () =>
+    http.post(`${API}/ai/chat`, () => {
+      const reply = [
+        { type: 'text', content: '[홈으로](/)' },
+        { type: 'done', inputTokens: 1 },
+      ];
+      return new HttpResponse(reply.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    });
+
+  it('네이티브 모드에서 답변의 화면 링크를 누르면 사이드로 바뀌며 옮겨 간 화면이 보인다 (WD-1874)', async () => {
+    localStorage.setItem('ai-mode', 'native');
+    const { user, location } = renderNewQuery([
+      homeLinkReply(),
+      ...homeHandlers(),
+    ]);
+    await screen.findByRole('heading', { level: 1, name: '새 쿼리' }, { timeout: PAGE_LOAD_TIMEOUT });
+
+    act(() => chip().focus());
+    await user.keyboard('{ArrowDown}');
+    await user.type(await screen.findByPlaceholderText('AI에게 질문하기...'), '안녕{Enter}');
+    await waitFor(expectHidden);
+
+    const link = await screen.findByRole('link', { name: '홈으로' }, { timeout: PAGE_LOAD_TIMEOUT });
+    // 네이티브 대화창은 답변이 끝나면 접힌다 — 입력창에 초점을 주어 펼치고, 쓰던 글을 둔 채 링크를 누른다
+    await user.type(await screen.findByRole('textbox', { name: '메시지 입력' }), '쓰던 글');
+    await user.click(link);
+
+    await expectSideAtHome(location);
+    // 사이드의 입력창은 새로 마운트되지만 글은 남는다
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: '메시지 입력', hidden: true })).toHaveValue('쓰던 글'),
+    );
+  });
+
+  /** 답변에 앱 안 링크를 담아 사이드 패널에서 받는다 */
+  async function askForHomeLink() {
+    const view = renderNewQuery([
+      homeLinkReply(),
+      ...homeHandlers(),
+    ]);
+    await typeSql();
+    await view.user.click(chip());
+    await view.user.type(
+      await screen.findByPlaceholderText('메시지를 입력하세요...', undefined, { timeout: PAGE_LOAD_TIMEOUT }),
+      '안녕{Enter}',
+    );
+    const link = await screen.findByRole('link', { name: '홈으로' }, { timeout: PAGE_LOAD_TIMEOUT });
+    return { ...view, link };
+  }
+
+  /** 좁은 화면에서 돌린다. matchMedia 를 흉내 내지 않고 창 폭 자체를 줄인다 — AI 패널의 좁은 화면 판정까지 같은 값을 본다 */
+  async function atNarrowWidth(run: () => Promise<void>) {
+    const { happyDOM } = window as unknown as { happyDOM: { setViewport: (size: { width: number }) => void } };
+    const width = window.innerWidth;
+    happyDOM.setViewport({ width: 800 });
+    try {
+      await run();
+    } finally {
+      happyDOM.setViewport({ width });
+    }
+  }
+
+  const panel = () => screen.queryByRole('button', { name: 'AI 어시스턴트 닫기', hidden: true });
+
+  it('좁은 화면에서 답변 링크의 「이탈」은 AI 를 닫고 새 화면을 보이며, 「취소」면 AI 가 남는다 (WD-1874)', () =>
+    atNarrowWidth(async () => {
+      const { user, location, link } = await askForHomeLink();
+
+      await user.click(link);
+      await leaveDialog();
+      await user.click(screen.getByRole('button', { name: '취소' }));
+      await noDialog();
+      expect(panel()).toBeInTheDocument();
+      expect(main()).toHaveAttribute('inert');
+      expect(location()).toBe('/analytics/queries/new');
+
+      await user.click(link);
+      await leaveDialog();
+      await user.click(screen.getByRole('button', { name: '이탈' }));
+
+      await waitFor(() => expect(location()).toBe('/'));
+      await waitFor(() => expect(panel()).not.toBeInTheDocument());
+      expect(main()).not.toHaveAttribute('inert');
+    }));
+
+  const chatInput = () => screen.findByRole('textbox', { name: '메시지 입력' }, { timeout: PAGE_LOAD_TIMEOUT });
+
+  it('좁은 화면에서 답변 링크로 AI 가 닫혀도 다시 열면 쓰던 글이 남는다 (WD-1874)', () =>
+    atNarrowWidth(async () => {
+      const { user, location, link } = await askForHomeLink();
+      await user.type(await chatInput(), '쓰던 글');
+
+      await user.click(link);
+      await leaveDialog();
+      await user.click(screen.getByRole('button', { name: '이탈' }));
+      await waitFor(() => expect(location()).toBe('/'));
+      await waitFor(() => expect(panel()).not.toBeInTheDocument());
+
+      await user.click(chip());
+      expect(await chatInput()).toHaveValue('쓰던 글');
+    }));
+
+  it('데스크톱 사이드 패널에서 「이탈」해도 AI 는 열린 채 사이드다 (WD-1874)', async () => {
+    const { user, location, link } = await askForHomeLink();
+
+    await user.click(link);
+    await leaveDialog();
+    await user.click(screen.getByRole('button', { name: '이탈' }));
+
+    await expectSideAtHome(location);
+    expect(panel()).toBeInTheDocument();
+  });
+
   it('변경이 없으면 확인 창 없이 사이드로 바뀌며 이동한다', async () => {
     const { user, location } = renderNewQuery(homeHandlers());
     await screen.findByRole('heading', { level: 1, name: '새 쿼리' }, { timeout: PAGE_LOAD_TIMEOUT });

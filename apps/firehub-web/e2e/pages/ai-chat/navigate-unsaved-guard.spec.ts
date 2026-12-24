@@ -6,7 +6,7 @@
 import type { Page } from '@playwright/test';
 
 import { chatInput, chip, fullscreenMarker, mockSessions } from '../../fixtures/ai-fullscreen';
-import { setupNewQueryEditorMocks } from '../../fixtures/analytics.fixture';
+import { setupChartListMocks, setupNewQueryEditorMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, MOCK_TOKEN_RESPONSE, MOCK_USER_DETAIL, test } from '../../fixtures/auth.fixture';
 import { setupDatasetMocks } from '../../fixtures/dataset.fixture';
@@ -120,6 +120,68 @@ test.describe('AI 화면 이동의 이탈 확인 (WD-1776)', () => {
       await expect(editor).toContainText('SELECT 1840');
       await link.click();
       await expect(dialog).toContainText('저장하지 않은 변경사항');
+    },
+  );
+});
+
+test.describe('차트 저장 알림 링크의 이탈 확인 (WD-1874)', () => {
+  test(
+    '작성 중인 쿼리에서 「Analytics에서 확인하기」 — 취소하면 남고, 「이탈」하면 문서를 새로 불러오지 않고 이동한다',
+    { tag: '@flow' },
+    async ({ authenticatedPage: page }) => {
+      await mockSessions(page);
+      await setupChartListMocks(page);
+      await page.route(
+        (url) => url.pathname === '/api/v1/analytics/queries',
+        (route) =>
+          route.request().method() === 'POST' ? route.fulfill({ status: 201, json: { id: 77 } }) : route.fallback(),
+      );
+      await page.route(
+        (url) => url.pathname === '/api/v1/analytics/charts',
+        (route) =>
+          route.request().method() === 'POST' ? route.fulfill({ status: 201, json: { id: 9 } }) : route.fallback(),
+      );
+      const editor = await askWhileEditing(page, 'SELECT 1874', [
+        { type: 'init', sessionId: 'wd-1874' },
+        {
+          type: 'tool_use',
+          toolName: 'mcp__firehub__show_chart',
+          input: {
+            title: '지역별 합계',
+            sql: 'SELECT area, sum FROM t',
+            chartType: 'BAR',
+            config: { xAxis: 'area', yAxis: ['sum'] },
+            columns: ['area', 'sum'],
+            rows: [{ area: '서울', sum: 120 }],
+          },
+        },
+        { type: 'done', inputTokens: 10 },
+      ]);
+
+      await page.getByTestId('ai-side-panel').getByRole('button', { name: '차트로 저장' }).click();
+      const saveDialog = page.getByRole('dialog');
+      await saveDialog.getByLabel(/차트 이름/).fill('지역별 합계');
+      await saveDialog.getByRole('button', { name: '저장', exact: true }).click();
+      const link = page.getByRole('link', { name: 'Analytics에서 확인하기' });
+      // 문서를 새로 불러오면 사라지는 표지
+      await page.evaluate(() => document.documentElement.setAttribute('data-wd-1874', 'kept'));
+      // 올려 둔 동안 알림은 사라지지 않는다
+      await link.hover();
+      await link.click();
+
+      const dialog = page.getByRole('alertdialog');
+      await expect(dialog).toContainText('저장하지 않은 변경사항');
+      await dialog.getByRole('button', { name: '취소' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page).toHaveURL(/\/analytics\/queries\/new$/);
+      await expect(editor).toContainText('SELECT 1874');
+
+      await link.click();
+      await dialog.getByRole('button', { name: '이탈' }).click();
+
+      await expect(page).toHaveURL(/\/analytics\/charts$/);
+      await expect(page.getByText('테스트 차트 1')).toBeVisible();
+      await expect(page.locator('html')).toHaveAttribute('data-wd-1874', 'kept');
     },
   );
 });
