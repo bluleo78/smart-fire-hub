@@ -2,6 +2,7 @@
 // 공유 dev/test Neo4j 보호: ZZTEST_ 접두 노드만 생성·정리하고, 이 이슈만 쓰는 ontologyId·datasetId(1864, 186401~)를 쓴다.
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import neo4j from 'neo4j-driver';
+import { CAUSE_PROPERTIES_ONTOLOGY } from './__fixtures__/ontology.js';
 import { cleanupMarked, nodeProps, waitUntilBlocked } from './__fixtures__/neo4j.js';
 import { addEntity } from './entity-add.js';
 import { loadGraph, loadTableGraph } from './loader.js';
@@ -26,7 +27,7 @@ const graph = (properties?: Props): ResolvedGraph => ({
 const loadDoc = (chunkId: number, properties?: Props, datasetId = DS, datasetChunkIds = [1, 2, 3]) =>
   loadGraph(graph(properties), { datasetId, chunkId, datasetChunkIds }, 1, OID);
 const loadTable = (properties: Props, datasetId = DS) => loadTableGraph(graph(properties), datasetId, 1, OID);
-const approve = (sourceChunkIds: number[], properties: Props) => addEntity(CORE_ONTOLOGY, OID, {
+const approve = (sourceChunkIds: number[], properties: Props) => addEntity(CAUSE_PROPERTIES_ONTOLOGY, OID, {
   entityType: 'Cause', name: NAME, properties, sourceChunkIds, datasetId: DS, relations: [],
 });
 

@@ -28,6 +28,7 @@ import com.smartfirehub.securitylevel.access.Decision;
 import com.smartfirehub.securitylevel.ai.AiCallContext;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -36,6 +37,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 class ReviewItemServiceTest {
@@ -403,6 +405,7 @@ class ReviewItemServiceTest {
         0.3,
         "추론",
         List.of(new EntityRelationRef("CAUSED_BY", "out", "3:과부하")),
+        null,
         null);
 
     ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
@@ -552,7 +555,8 @@ class ReviewItemServiceTest {
 
   @Test
   void recordPendingEntity_payload에_entityTypeId저장() {
-    service.recordPendingEntity(99L, "Cause", "노후배선", null, List.of(10L), 0.3, "추론", List.of(), 7L);
+    service.recordPendingEntity(
+        99L, "Cause", "노후배선", null, List.of(10L), 0.3, "추론", List.of(), 7L, null);
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo).upsertPending(any(), any(), eq(99L), any(), any(), any(), payload.capture());
     assertThat(payload.getValue()).contains("\"entityTypeId\":7");
@@ -2001,7 +2005,8 @@ class ReviewItemServiceTest {
               null,
               null);
       case "entity_extraction" ->
-          service.recordPendingEntity(99L, "Cause", "누전", null, chunks, 0.9, "새 사유", null, null);
+          service.recordPendingEntity(
+              99L, "Cause", "누전", null, chunks, 0.9, "새 사유", null, null, null);
       default ->
           service.recordPendingRelation(
               99L, "1:a", "NEAR", "2:b", "a", "b", chunks, 0.9, "새 사유", null);
@@ -2700,6 +2705,125 @@ class ReviewItemServiceTest {
 
   private void found(long id, String payload) {
     when(repo.findById(id)).thenReturn(Optional.of(record("property_normalization", 99L, payload)));
+  }
+
+  // ---- 엔티티 승인의 속성 이름(WD-1922) — 검수 대기 중 속성 이름이 바뀌거나 지워진 경우 ----
+
+  /** 타입 3(Incident) 의 보류 엔티티 항목 — propertiesJson·propertyIdsJson 은 payload 에 그대로 넣는다. */
+  private void foundEntity(String propertiesJson, String propertyIdsJson) {
+    String payload =
+        "{\"entityType\":\"Incident\",\"entityTypeId\":3,\"name\":\"화재\",\"properties\":"
+            + propertiesJson
+            + (propertyIdsJson == null ? "" : ",\"propertyIds\":" + propertyIdsJson)
+            + ",\"sourceChunkIds\":[10],\"relations\":[]}";
+    when(repo.findById(1L)).thenReturn(Optional.of(record("entity_extraction", 99L, payload)));
+  }
+
+  /** 승인하면 addEntity 에 넘어간 properties 가 expectedJson 과 정확히 같고 approved 가 된다. */
+  private void assertEntityApprovedWith(String expectedJson) {
+    service.approve(1L, null, 1L);
+
+    ArgumentCaptor<JsonNode> props = ArgumentCaptor.forClass(JsonNode.class);
+    verify(mutationClient)
+        .addEntity(eq("Incident"), eq("화재"), props.capture(), eq(List.of(10L)), any(), eq(99L));
+    assertThat(props.getValue()).isEqualTo(JsonMapper.builder().build().readTree(expectedJson));
+    verify(repo).updateStatus(1L, "approved", 1L);
+  }
+
+  private void currentProperties(OntologyResponse.Property... props) {
+    incidentType();
+    when(elementRepository.findProperties(3L)).thenReturn(List.of(props));
+  }
+
+  @Test
+  void approve_entity_renamedProperty_usesCurrentName() {
+    currentProperties(number(7L, "손해액"));
+    foundEntity("{\"피해액\":1000}", "{\"피해액\":7}");
+
+    assertEntityApprovedWith("{\"손해액\":1000}");
+  }
+
+  @Test
+  void approve_entity_swappedPropertyNames_followsEachId() {
+    currentProperties(number(7L, "복구비"), number(8L, "피해액"));
+    foundEntity("{\"피해액\":1,\"복구비\":2}", "{\"피해액\":7,\"복구비\":8}");
+
+    assertEntityApprovedWith("{\"복구비\":1,\"피해액\":2}");
+  }
+
+  @Test
+  void approve_entity_deletedProperty_dropsValueAndSucceeds() {
+    currentProperties();
+    foundEntity("{\"층수\":3}", "{\"층수\":9}");
+
+    assertEntityApprovedWith("{}");
+  }
+
+  @Test
+  void approve_entity_recreatedSameName_doesNotReceiveOldValue() {
+    currentProperties(number(12L, "층수"));
+    foundEntity("{\"층수\":3}", "{\"층수\":9}");
+
+    assertEntityApprovedWith("{}");
+  }
+
+  @Test
+  void approve_entity_collision_idResolvedValueWins() {
+    currentProperties(number(7L, "손해액"));
+    // id 없는 키를 뒤에 둔다 — 순서대로 덮어쓰는 구현이면 실패한다.
+    foundEntity("{\"피해액\":1000,\"손해액\":5}", "{\"피해액\":7}");
+
+    assertEntityApprovedWith("{\"손해액\":1000}");
+  }
+
+  @Test
+  void approve_entity_unchangedProperties_forwardedAsStored() {
+    currentProperties(number(7L, "피해액"));
+    foundEntity("{\"피해액\":1000,\"용도\":\"a\"}", "{\"피해액\":7}");
+
+    assertEntityApprovedWith("{\"피해액\":1000,\"용도\":\"a\"}");
+  }
+
+  @Test
+  void approve_entity_withoutPropertyIds_forwardedAsStored() {
+    incidentType();
+    foundEntity("{\"용도\":\"a\"}", null);
+
+    assertEntityApprovedWith("{\"용도\":\"a\"}");
+    verify(elementRepository, never()).findProperties(anyLong());
+  }
+
+  @Test
+  void approve_entity_unboundDataset_forwardsStoredProperties() {
+    foundEntity("{\"피해액\":1000}", "{\"피해액\":7}");
+
+    assertEntityApprovedWith("{\"피해액\":1000}");
+    verify(elementRepository, never()).findProperties(anyLong());
+  }
+
+  /** 등록이 저장한 payload. */
+  private JsonNode registeredEntityPayload(Map<String, Long> propertyIds) {
+    service.recordPendingEntity(
+        99L, "Cause", "노후배선", null, List.of(10L), 0.3, "추론", List.of(), 7L, propertyIds);
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo).upsertPending(any(), any(), eq(99L), any(), any(), any(), payload.capture());
+    return JsonMapper.builder().build().readTree(payload.getValue());
+  }
+
+  @Test
+  void recordPendingEntity_payload에_propertyIds저장() {
+    assertThat(registeredEntityPayload(Map.of("피해액", 7L)).path("propertyIds"))
+        .isEqualTo(JsonMapper.builder().build().readTree("{\"피해액\":7}"));
+  }
+
+  @Test
+  void recordPendingEntity_propertyIds가null이면_키없음() {
+    assertThat(registeredEntityPayload(null).has("propertyIds")).isFalse();
+  }
+
+  @Test
+  void recordPendingEntity_propertyIds가비면_키없음() {
+    assertThat(registeredEntityPayload(Map.of()).has("propertyIds")).isFalse();
   }
 
   private void assertPropertyApproveRejected(String payload, String message) {

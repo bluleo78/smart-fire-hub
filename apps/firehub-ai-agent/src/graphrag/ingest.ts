@@ -4,6 +4,7 @@
 // 2단계 구조인 이유: 임베딩 기반 클러스터링(semantic-resolver.ts)은 데이터셋 전체 엔티티를
 // 한 번에 봐야 청크를 넘나드는 표기 변형("스프링클러" vs "스프링클러 설비")을 병합할 수 있다.
 // 청크마다 즉시 적재하는 이전 방식은 청크 간 클러스터링이 불가능했다.
+import { findPropertyId } from './corrected-property-ids.js';
 import { ExtractionResult, Ontology, EntityType, RelationType, entityTypeId, PropertyReviewCandidate } from './ontology.js';
 import { resolveExtraction, ResolvedGraph, entityKey } from './resolver.js';
 import { buildCanonicalMap, applyCanonicalMap, EmbedFn, LookupFn, RecordFn } from './semantic-resolver.js';
@@ -67,6 +68,9 @@ export interface IngestDeps {
     // entityTypeId: 엔티티 타입 id — api 가 승인 때 이름이 바뀐 타입도 id 로 찾도록(WD-1672).
     datasetId: number; entityType: EntityType; entityTypeId: number; name: string;
     properties?: Record<string, number | string>; sourceChunkIds: number[];
+    // propertyIds: properties 의 이름 → 속성 정의 id — api 가 승인 때 이름이 바뀐 속성도 id 로 찾도록(WD-1922).
+    // id 를 모르는 속성은 빠지고, 하나도 없으면 키 자체가 없다.
+    propertyIds?: Record<string, number>;
     confidence: number; reason?: string;
     // relationId: 관계 정의 id — 정의를 못 찾으면 키 자체가 없다.
     relations: { relType: RelationType; direction: 'out' | 'in'; otherKey: string; relationId?: number }[];
@@ -438,10 +442,16 @@ export async function ingestDataset(
   if (recordPendingEntity) {
     for (const key of queueKeys) {
       const agg = aggregated.get(key)!;
+      // 등록 시점 타입 정의에서 속성 이름별 id 를 찾는다(WD-1922).
+      const propertyIds = Object.fromEntries(Object.keys(agg.properties).flatMap((name) => {
+        const id = findPropertyId(ontology, key, name);
+        return id === undefined ? [] : [[name, id]];
+      }));
       try {
         await recordPendingEntity({
           datasetId, entityType: agg.type, entityTypeId: entityTypeId(ontology, agg.type), name: agg.name,
           ...(Object.keys(agg.properties).length > 0 ? { properties: agg.properties } : {}),
+          ...(Object.keys(propertyIds).length > 0 ? { propertyIds } : {}),
           sourceChunkIds: agg.sourceChunkIds,
           confidence: agg.confidence, reason: agg.reason,
           relations: relByKey.get(key) ?? [],

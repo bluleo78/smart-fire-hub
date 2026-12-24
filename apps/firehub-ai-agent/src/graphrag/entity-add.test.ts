@@ -12,6 +12,7 @@ vi.mock('./neo4j-client.js', () => ({
 import { addEntity } from './entity-add.js';
 import { entityKey } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
+import { withCauseProperties } from './__fixtures__/ontology.js';
 
 const incidentKey = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), '사건');
 const row = (values: Record<string, unknown>) => ({ records: [{ get: (k: string) => values[k] }] });
@@ -98,5 +99,23 @@ describe('addEntity', () => {
     expect(executeWriteMock).toHaveBeenCalledTimes(2);
     expect(runMock.mock.calls[5][1]).toMatchObject({ key: keptKey, createName: '전기 누전' });
     expect(runMock.mock.calls[6][1]).toMatchObject({ key: keptKey, otherKey: incidentKey });
+  });
+
+  // WD-1922: 검수 대기 중 지운 속성의 옛 이름이 노드에 되살아나지 않게, 지금 타입 정의에 있는 속성만 쓴다.
+  it.each([
+    ['정의에 있는 속성만', [{ name: '손해액', description: '', dataType: 'number' as const }], { 손해액: 1 }],
+    ['속성 정의가 없는 타입은 아무것도', undefined, {}],
+  ])('%s 노드에 쓴다 (WD-1922)', async (_label, properties, expected) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const ontology = withCauseProperties(properties);
+    runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(NODE).mockResolvedValueOnce(NO_MERGE);
+
+    await expect(addEntity(ontology, 9 as VerifiedOntologyId, {
+      entityType: 'Cause', name: '누전', properties: { 손해액: 1, 피해액: 2 }, sourceChunkIds: [1], datasetId: 1, relations: [],
+    })).resolves.toEqual({ mergedIntoName: null, skippedRelations: 0 });
+
+    expect(runMock.mock.calls[1][1].props).toEqual(expected);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('피해액'));
+    warn.mockRestore();
   });
 });

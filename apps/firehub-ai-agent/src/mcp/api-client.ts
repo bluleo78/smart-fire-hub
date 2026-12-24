@@ -1038,6 +1038,8 @@ export class FireHubApiClient {
   recordPendingEntity(item: {
     datasetId: number; entityType: EntityType; entityTypeId: number; name: string;
     properties?: Record<string, number | string>; sourceChunkIds: number[];
+    // 속성 이름 → 속성 정의 id(WD-1922, 선택).
+    propertyIds?: Record<string, number>;
     confidence: number; reason?: string;
     relations: { relType: string; direction: 'out' | 'in'; otherKey: string; relationId?: number }[];
   }): Promise<void> {

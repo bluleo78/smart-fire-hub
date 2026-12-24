@@ -13,3 +13,13 @@ export function renamedOntology(names: Record<string, string>): Ontology {
     relations: CORE_ONTOLOGY.relations.map((r) => ({ ...r, subject: rename(r.subject), object: rename(r.object) })),
   };
 }
+
+/** Cause 타입의 속성 정의를 바꾼 CORE_ONTOLOGY — 승인 적재(addEntity)는 정의에 있는 속성만 쓴다(WD-1922). */
+export function withCauseProperties(properties: Ontology['entities'][number]['properties']): Ontology {
+  return { ...CORE_ONTOLOGY, entities: CORE_ONTOLOGY.entities.map((e) => (e.type === 'Cause' ? { ...e, properties } : e)) };
+}
+
+export const CAUSE_PROPERTIES_ONTOLOGY: Ontology = withCauseProperties([
+  { name: '피해액', description: '', dataType: 'number' },
+  { name: '설명', description: '', dataType: 'text' },
+]);

@@ -2,6 +2,7 @@
 // 공유 dev/test Neo4j 보호: ZZTEST_ 접두 노드만 생성·정리하고, 이 이슈만 쓰는 ontologyId·datasetId(1864, 186431~)를 쓴다.
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import neo4j from 'neo4j-driver';
+import { CAUSE_PROPERTIES_ONTOLOGY } from './__fixtures__/ontology.js';
 import { cleanupMarked, edgeCount, nodeExists, nodeProps, setAliases, waitUntilBlocked } from './__fixtures__/neo4j.js';
 import { addEntity } from './entity-add.js';
 import { ingestDataset, type IngestDeps } from './ingest.js';
@@ -175,7 +176,7 @@ describe('문서에서 빠진 값 지우기 (WD-1864)', () => {
   });
 
   it('정정한 값은 남기고, 승인으로 넣은 값은 지운다', async () => {
-    await addEntity(CORE_ONTOLOGY, OID, {
+    await addEntity(CAUSE_PROPERTIES_ONTOLOGY, OID, {
       entityType: 'Cause', name: NAME, properties: { 피해액: 100, 설명: '가' }, sourceChunkIds: [1], datasetId: DS, relations: [],
     });
     await setEntityProperty(OID, KEY, '설명', 'text', '가');

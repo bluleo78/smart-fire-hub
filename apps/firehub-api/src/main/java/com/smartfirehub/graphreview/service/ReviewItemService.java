@@ -383,7 +383,8 @@ public class ReviewItemService {
 
   /**
    * 저신뢰 엔티티 검수 등록 — dedupe_key는 as-extracted 정체성(entityType|정규화이름), signal_score=confidence.
-   * entityTypeId 는 승인 때 타입의 지금 이름을 찾는 열쇠라 payload 에 저장한다(null 이면 안 씀 — 옛 항목과 같은 모양).
+   * entityTypeId 는 승인 때 타입의 지금 이름을 찾는 열쇠라 payload 에 저장한다(null 이면 안 씀 — 옛 항목과 같은 모양). propertyIds(속성
+   * 이름 → 속성 id)는 승인 때 속성의 지금 이름을 찾는 열쇠다(null·빈 맵이면 안 씀, WD-1922).
    */
   @SneakyThrows
   public void recordPendingEntity(
@@ -395,13 +396,23 @@ public class ReviewItemService {
       Double confidence,
       String reason,
       List<EntityRelationRef> relations,
-      Long entityTypeId) {
+      Long entityTypeId,
+      Map<String, Long> propertyIds) {
     requireSource(datasetId, sourceChunkIds);
     ObjectNode payload = objectMapper.createObjectNode();
     payload.put("entityType", entityType);
     if (entityTypeId != null) payload.put("entityTypeId", entityTypeId.longValue());
     payload.put("name", name);
     if (properties != null && !properties.isNull()) payload.set("properties", properties);
+    // 승인 때 속성의 지금 이름을 찾는 열쇠 — id 가 하나도 없으면 키를 만들지 않는다(옛 항목과 같은 모양, WD-1922)
+    if (propertyIds != null) {
+      ObjectNode ids = objectMapper.createObjectNode();
+      propertyIds.forEach(
+          (propertyName, propertyId) -> {
+            if (propertyId != null) ids.put(propertyName, propertyId.longValue());
+          });
+      if (!ids.isEmpty()) payload.set("propertyIds", ids);
+    }
     if (sourceChunkIds != null && !sourceChunkIds.isEmpty()) {
       var arr = payload.putArray("sourceChunkIds");
       for (Long c : sourceChunkIds) if (c != null) arr.add(c.longValue());
@@ -756,6 +767,43 @@ public class ReviewItemService {
     }
     return new PropertyTarget(
         null, null, "지식 모델에서 「" + stored + (byId ? "」 속성이 삭제되었습니다" : "」 속성 정의가 바뀌었거나 삭제되었습니다"));
+  }
+
+  /**
+   * 엔티티 항목의 속성을 지금 이름으로 옮겨 담는다(WD-1922) — 검수 대기 중 속성 이름이 바뀌거나 지워질 수 있어 등록 때 이름을 그대로 적재하면 안 된다.
+   *
+   * <p>id 가 있는 값은 지금 이름으로 싣고, 그 정의가 지워졌으면 값을 버린다(같은 이름으로 다시 만든 속성에 옛 값이 들어가지 않게 저장 이름으로 되돌리지 않는다).
+   * id 가 없는 값은 저장 이름 그대로 싣되, 이름이 겹치면 id 로 찾은 값이 이긴다. 이름 맞바꿈에도 안전하도록 새 객체를 채운다. propertyIds 가 없는 옛
+   * 항목은 그대로 돌려준다.
+   */
+  private JsonNode currentPropertyNames(
+      long itemId, JsonNode properties, JsonNode propertyIds, long typeId) {
+    if (!properties.isObject() || propertyIds.isEmpty()) return properties;
+    Map<Long, String> names = new HashMap<>();
+    for (OntologyResponse.Property prop : elementRepository.findProperties(typeId)) {
+      names.put(prop.id(), prop.name());
+    }
+    ObjectNode out = objectMapper.createObjectNode();
+    for (var entry : properties.properties()) {
+      // id 없는 값은 비어 있을 때만 담아, 순서와 상관없이 id 로 찾은 값이 이긴다.
+      if (!propertyIds.hasNonNull(entry.getKey())) {
+        out.putIfAbsent(entry.getKey(), entry.getValue());
+        continue;
+      }
+      long propertyId = propertyIds.path(entry.getKey()).asLong(0L);
+      String name = names.get(propertyId);
+      if (name != null) {
+        out.set(name, entry.getValue());
+      } else {
+        // 버린 값은 ai-agent 까지 가지 않아 그쪽 경고에 남지 않는다 — 여기서 남긴다.
+        log.info(
+            "[review-items] 지워진 속성의 값을 적재하지 않는다(항목 {}, 속성 「{}」 id {})",
+            itemId,
+            entry.getKey(),
+            propertyId);
+      }
+    }
+    return out;
   }
 
   /** 그래프 키(`<타입id>:<이름>`)의 타입 id — 형식을 못 읽으면(옛 키 `Vehicle:x` 등) null. */
@@ -1220,6 +1268,8 @@ public class ReviewItemService {
                   typeDeleted(p.path("entityType").asString("")) + REJECT_HINT);
             }
             entityTypeName = current;
+            // 속성 이름도 검수 대기 중에 바뀌었을 수 있다(WD-1922).
+            props = currentPropertyNames(id, props, p.path("propertyIds"), typeId);
           }
         }
         mergedIntoName =

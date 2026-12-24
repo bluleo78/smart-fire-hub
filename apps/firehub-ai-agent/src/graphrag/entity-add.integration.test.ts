@@ -5,6 +5,7 @@
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getSession, closeDriver } from './neo4j-client.js';
+import { CAUSE_PROPERTIES_ONTOLOGY, withCauseProperties } from './__fixtures__/ontology.js';
 import { cleanupMarked, edgeCount, makeNode, nodeExists, nodeProps } from './__fixtures__/neo4j.js';
 import { addEntity } from './entity-add.js';
 import { setEntityProperty } from './property-mutation.js';
@@ -50,8 +51,8 @@ describe('addEntity (실 Neo4j)', () => {
       return { count: r.records.length, name: r.records[0].get('name'), aliases: r.records[0].get('aliases') ?? undefined };
     } finally { await s.close(); }
   }
-  const add = async (name: string, properties?: Record<string, number | string>) => {
-    const { mergedIntoName } = await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name, properties, sourceChunkIds: [1], datasetId: 1, relations: [] });
+  const add = async (name: string, properties?: Record<string, number | string>, ontology = CORE_ONTOLOGY) => {
+    const { mergedIntoName } = await addEntity(ontology, 9 as VerifiedOntologyId, { entityType: 'Cause', name, properties, sourceChunkIds: [1], datasetId: 1, relations: [] });
     return { mergedIntoName };
   };
 
@@ -78,7 +79,9 @@ describe('addEntity (실 Neo4j)', () => {
 
   it('사용자 속성 aliases 는 노드 aliases 를 덮지 않는다 (WD-1668)', async () => {
     await add('ZZTEST_동시적재A');
-    await add('ZZTEST_동시적재a', { aliases: 'X' });
+    // 정의에 없는 속성은 어차피 버려지므로(WD-1922), 예약키 방어를 보려면 타입이 aliases 를 정의해야 한다.
+    const aliasesDefined = withCauseProperties([{ name: 'aliases', description: '', dataType: 'text' }]);
+    await add('ZZTEST_동시적재a', { aliases: 'X' }, aliasesDefined);
     expect((await readNode('ZZTEST_동시적재A')).aliases).toEqual(['ZZTEST_동시적재a']);
   });
   // CORE_ONTOLOGY 의 정의된 트리플은 Incident -CAUSED_BY-> Cause 다(Cause -> Cause 는 정의 없음 — 아래 건너뜀 테스트).
@@ -224,9 +227,14 @@ describe('addEntity (실 Neo4j)', () => {
     await setEntityProperty(9 as VerifiedOntologyId, key, '설명', 'text', '고친 값');
     await setEntityProperty(9 as VerifiedOntologyId, key, '위치', 'text', '2층');
 
-    await add('ZZTEST_정정', { 설명: '승인한 값' });
+    // 승인 적재는 타입 정의에 있는 속성만 쓰므로(WD-1922) 두 속성을 정의한 온톨로지로 승인한다.
+    const defined = withCauseProperties([
+      { name: '설명', description: '', dataType: 'text' },
+      { name: '위치', description: '', dataType: 'text' },
+    ]);
+    await add('ZZTEST_정정', { 설명: '승인한 값' }, defined);
     expect(await readCorrected()).toEqual(['위치']);
-    await add('ZZTEST_정정', { 위치: '3층' });
+    await add('ZZTEST_정정', { 위치: '3층' }, defined);
     expect(await readCorrected()).toBeNull();
   });
 
@@ -260,7 +268,7 @@ describe('addEntity (실 Neo4j)', () => {
     it('없앤 이름을 승인하면 새 노드 없이 속성·sourceChunkIds 가 존치 노드에 붙고 존치 이름을 알린다', async () => {
       await keeper();
 
-      const result = await addEntity(CORE_ONTOLOGY, OID, {
+      const result = await addEntity(CAUSE_PROPERTIES_ONTOLOGY, OID, {
         entityType: 'Cause', name: OLD, properties: { 설명: '승인한 값' }, sourceChunkIds: [7], datasetId: 1, relations: [],
       });
 
