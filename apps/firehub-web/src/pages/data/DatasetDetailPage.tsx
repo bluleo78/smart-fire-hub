@@ -15,7 +15,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -89,6 +89,8 @@ import { DatasetSecurityTab } from './tabs/DatasetSecurityTab';
 const TAG_NAME_MAX_LENGTH = 50;
 /** 상태 노트 최대 길이(WD-381) — api UpdateStatusRequest.NOTE_MAX_LENGTH 와 같은 값. 머리에 보이는 짧은 사유라 길게 받지 않는다. */
 const STATUS_NOTE_MAX_LENGTH = 500;
+/** 「이미 복제되었습니다」 안내 토스트 id (WD-1802) — 같은 id 로 다시 띄워 겹치지 않게 하고, 데이터셋이 바뀌면 이 id 로 치운다 */
+const CLONE_NOTICE_TOAST_ID = 'dataset-detail-cloned-notice';
 // 서버(DatasetController.validateTagName)와 같은 허용 문자 — 한글·영문·숫자·밑줄·하이픈 (WD-145)
 const TAG_NAME_PATTERN = /^[a-zA-Z0-9가-힣_-]+$/;
 const TAG_NAME_HINT = '한글·영문·숫자·밑줄(_)·하이픈(-), 50자 이하';
@@ -180,11 +182,54 @@ export default function DatasetDetailPage() {
   // 탭 이탈 확인(매핑·기본 정보·필드 설명)을 방금 「취소」했는가 — Radix 탭은 한 번 눌러도 mousedown·focus 로 두 번 바꾸려 해서,
   // 같은 누름의 두 번째 시도는 다시 묻지 않고 막는다 (WD-1789, WD-1815)
   const leaveDeclinedRef = useRef(false);
+  // 확인 창이 복제본 이동 때문에 열려 있을 때만 그 경로를 든다 (WD-1802) — 다른 이탈을 「취소」할 때 복제 안내가 뜨지 않게
+  const clonedPathRef = useRef<string | null>(null);
+  // handleStay 는 가드 훅보다 앞서 정의해 onStay 로 넘기므로 requestNavigate 는 ref 로 부른다 (WD-1802)
+  const requestNavigateRef = useRef<((to: string) => boolean) | null>(null);
+  // 복제본으로 이동 — 미저장 편집이 있으면 가드가 먼저 확인한다 (WD-1802)
+  const goToClone = useCallback((path: string) => {
+    if (requestNavigateRef.current?.(path)) clonedPathRef.current = path;
+  }, []);
+  // 확인 창에서 「취소」로 남으면 복제는 이미 끝났음을 알리고 바로가기를 남긴다 (WD-1802) — 모르면 같은 데이터셋을 또 복제한다.
+  // 변경을 정리하는 데 시간이 걸리므로 닫을 때까지 둔다. 바로가기에서 또 「취소」해도 goToClone 이 표식을 다시 둬 안내가 다시 뜬다.
+  const handleStay = useCallback(() => {
+    const path = clonedPathRef.current;
+    if (!path) return;
+    clonedPathRef.current = null;
+    toast.info('데이터셋은 이미 복제되었습니다. 저장하지 않은 변경을 정리한 뒤 복제본으로 이동하세요.', {
+      id: CLONE_NOTICE_TOAST_ID,
+      duration: Infinity,
+      closeButton: true,
+      action: {
+        label: '복제본 보기',
+        onClick: (event) => {
+          goToClone(path);
+          // 확인 창이 열렸으면 토스트를 닫지 않는다 — sonner 는 action 을 누른 토스트를 200ms 뒤 id 로 지워,
+          // 그 안에 「취소」해 같은 id 로 다시 띄운 안내까지 사라진다
+          if (clonedPathRef.current) event.preventDefault();
+        },
+      },
+    });
+  }, [goToClone]);
+  const handleLeave = useCallback(() => {
+    clonedPathRef.current = null;
+  }, []);
+  // 이 화면은 데이터셋이 바뀌어도 언마운트되지 않으므로 id 가 바뀔 때도 옛 복제 안내를 치운다 (WD-1802)
+  useEffect(
+    () => () => {
+      toast.dismiss(CLONE_NOTICE_TOAST_ID);
+    },
+    [datasetId],
+  );
   // 사이드바 링크 클릭 등 SPA 라우트 이탈·브라우저 뒤로가기·새로고침/탭 닫기를 가드한다.
   // 매핑 탭·기본 정보 탭·필드 설명 중 하나라도 dirty면 가드를 발동한다(#635, WD-1789).
+  // 같은 데이터셋의 다른 탭 주소(검색만 다름)로 가는 링크·프로그램 이동도 이탈로 본다 — 탭이 바뀌며 편집 중인 탭이 unmount 되어
+  // 확인 없이 버려지기 때문이다. 화면 자신의 탭 전환은 setSearchParams 라 이 가드를 거치지 않는다 (WD-1802).
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(
     mappingDirty || infoDirty || columnsDirty,
+    { interceptSamePathSearch: true, onStay: handleStay, onLeave: handleLeave },
   );
+  requestNavigateRef.current = requestNavigate;
   // 자체 스크롤러를 가진 탭 — 페이지가 뷰포트 높이에 정확히 맞아야 이중 스크롤이 생기지 않는다.
   // 현재는 데이터 탭(가상 스크롤 테이블)뿐이다.
   const fillsHeight = activeTab === 'data';
@@ -872,6 +917,7 @@ export default function DatasetDetailPage() {
         open={cloneDialogOpen}
         onOpenChange={setCloneDialogOpen}
         dataset={dataset}
+        onCloned={(clonedId) => goToClone(`/data/datasets/${clonedId}`)}
       />
 
       {/* 보안 등급 변경 다이얼로그(dataset:classify 보유자만 마운트) — 등급이 바뀌면 key 로 새로 마운트해 초기 선택을 현재 등급에 맞춘다 */}
