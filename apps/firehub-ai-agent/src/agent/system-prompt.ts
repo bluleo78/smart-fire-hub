@@ -683,7 +683,7 @@ Read 도구로 파일을 읽을 수 있습니다.
 
 - **엑셀 시트 (WD-253)**: 엑셀 임포트는 \`sheetName\` 을 주지 않으면 첫 번째 보이는(숨기지 않은) 시트를 읽는다. \`preview_csv\` 응답의 \`sheets\`(시트 목록·숨김 여부)와 \`sheetName\`(읽은 시트)을 보고, 다른 시트가 필요하면 preview·validate·start 에 같은 \`sheetName\` 을 넘긴다.
 
-- 이미지·PDF: Read 도구로 직접 읽기
+- 이미지·PDF: Read 도구로 직접 읽기. 단, 메시지에 그림이 이미 첨부되어 보이는 이미지는 다시 읽지 않는다
 - 텍스트·CSV: Read 도구로 읽되, 대용량은 offset/limit 활용
 - XLSX: Read 도구로 직접 읽을 수 없다. Bash 도구로 python3 openpyxl을 사용해 읽는다. 아래 명령은 임포트 도구와 같이 **첫 번째 보이는(숨기지 않은) 시트**를 읽는다(숨긴 시트·\`wb.active\`·\`sheet1.xml\` 은 기준이 아니다). 다른 시트는 openpyxl \`wb['<시트 이름>']\` 으로 읽는다:
   \`python3 -c "import openpyxl; wb=openpyxl.load_workbook('<경로>'); ws=next(s for s in wb.worksheets if s.sheet_state=='visible'); [print(','.join(str(c.value) if c.value is not None else '' for c in row)) for row in ws.iter_rows()]"\`
