@@ -407,6 +407,14 @@ describe('handleLateApiError (WD-1889)', () => {
     expect(toast.error).toHaveBeenCalledWith('역할 "A" 생성에 실패했습니다.');
   });
 
+  it.each([
+    ['이름으로 끝나면 떼고', '이미 있습니다: A', '이미 있습니다'],
+    ['이름으로 끝나지 않으면 그대로', 'A: 처리 중입니다.', 'A: 처리 중입니다.'],
+  ])('대상 이름을 넘기면 서버 사유가 %s 알린다 (WD-1898)', (_, message, reason) => {
+    handleLateApiError(axiosErrorWithStatus(400, { status: 400, message }), FAILURE, 'A');
+    expect(toast.error).toHaveBeenCalledWith(`${FAILURE} — 사유: ${reason}`);
+  });
+
   it('다른 사용자로 바뀐 오류는 알리지 않는다', () => {
     handleLateApiError(new UserSwitchedError(), FAILURE);
     expect(toast.error).not.toHaveBeenCalled();
