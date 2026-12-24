@@ -16,6 +16,7 @@ vi.mock('@/hooks/queries/useProactiveMessages', () => ({
   },
   useAdminDisableProactiveJob: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useAdminDeleteProactiveJob: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useAdminDisablingProactiveJobIds: () => [],
   useDeletingProactiveJobIds: () => [],
 }));
 

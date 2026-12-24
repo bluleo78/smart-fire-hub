@@ -66,6 +66,9 @@ const KEYS = {
  */
 export const proactiveJobListKeys = { mine: KEYS.jobs, workspace: KEYS.workspaceJobs } as const;
 
+/** 같은 작업이 함께 들어 있을 수 있는 두 목록 — 변경 결과를 캐시에 먼저 반영할 때 둘 다 고친다 (WD-1904, WD-1918) */
+const JOB_LIST_KEYS = [KEYS.jobs, KEYS.workspaceJobs] as const;
+
 // ── Jobs ──────────────────────────────────────────────────────────────────────
 
 /**
@@ -203,15 +206,17 @@ export function useCreateProactiveJob(options?: { silentError?: boolean }) {
 }
 
 /**
- * 성공한 활성 전환을 내 작업 목록·작업 상세 캐시에 바로 반영한다(WD-511).
+ * 성공한 활성 전환을 두 목록(내 작업·워크스페이스 전체)과 작업 상세 캐시에 바로 반영한다(WD-511, WD-1918).
  * 재조회는 그대로 하지만, 그 재조회가 다른 전환에 취소되거나 실패해도 화면이 서버와 어긋난 옛 값으로 돌아가지 않게 한다.
  */
 function setCachedJobEnabled(queryClient: ReturnType<typeof useQueryClient>, id: number, enabled: boolean) {
-  // 접두사 일괄 갱신(setQueriesData)은 'jobs' 아래 다른 모양의 캐시(워크스페이스 요약 목록 등)까지 건드릴 수 있어,
-  // 스위치가 읽는 내 목록과 그 작업 상세만 정확히 고친다. 나머지는 아래 invalidate 재조회로 맞춘다.
-  queryClient.setQueryData<ProactiveJob[]>(KEYS.jobs, (old) =>
-    Array.isArray(old) ? old.map((j) => (j.id === id ? { ...j, enabled } : j)) : old,
-  );
+  // 접두사 일괄 갱신(setQueriesData)은 'jobs' 아래 다른 모양의 캐시까지 건드릴 수 있어,
+  // 활성 여부를 보이는 두 목록과 그 작업 상세만 정확히 고친다. 나머지는 아래 invalidate 재조회로 맞춘다.
+  for (const queryKey of JOB_LIST_KEYS) {
+    queryClient.setQueryData<{ id: number; enabled: boolean }[]>(queryKey, (old) =>
+      Array.isArray(old) ? old.map((j) => (j.id === id ? { ...j, enabled } : j)) : old,
+    );
+  }
   queryClient.setQueryData<ProactiveJob>(KEYS.job(id), (old) => (old ? { ...old, enabled } : old));
 }
 
@@ -256,6 +261,16 @@ export function useUpdateProactiveJob() {
 const DELETE_JOB_MUTATION_KEY = ['proactive', 'delete-job'] as const;
 const CLONE_JOB_MUTATION_KEY = ['proactive', 'clone-job'] as const;
 const EXECUTE_JOB_MUTATION_KEY = ['proactive', 'execute-job'] as const;
+const ADMIN_DISABLE_JOB_MUTATION_KEY = ['proactive', 'admin-disable-job'] as const;
+
+/**
+ * 진행 중인 두 목록 조회를 끊는다 (WD-1904, WD-1918).
+ * 변경 전에 떠난 조회가 늦게 도착해 방금 고친 캐시를 옛 값으로 덮지 않게 한다.
+ * 끊긴 조회는 비동기로 이전 값을 되돌려 놓으므로 다 끝난 뒤에 캐시를 고친다.
+ */
+function cancelJobListQueries(queryClient: QueryClient) {
+  return Promise.all(JOB_LIST_KEYS.map((queryKey) => queryClient.cancelQueries({ queryKey, exact: true })));
+}
 
 /**
  * 삭제에 성공한 작업을 두 목록 캐시에서 바로 뺀다 (WD-1904).
@@ -263,12 +278,9 @@ const EXECUTE_JOB_MUTATION_KEY = ['proactive', 'execute-job'] as const;
  * 캐시를 쓰면 무효화 표시가 풀리므로 무효화보다 먼저 부른다.
  */
 async function removeCachedJob(queryClient: QueryClient, id: number) {
+  await cancelJobListQueries(queryClient);
   // 접두사 일괄 갱신(setQueriesData)은 단건 캐시까지 건드리므로 두 목록만 정확히 고친다
-  const listKeys = [KEYS.jobs, KEYS.workspaceJobs];
-  // 삭제 전에 떠난 목록 조회가 늦게 도착해 지운 작업을 되살리지 않게 먼저 끊는다.
-  // 끊긴 조회는 비동기로 이전 값을 되돌려 놓으므로 다 끝난 뒤에 캐시를 고친다
-  await Promise.all(listKeys.map((queryKey) => queryClient.cancelQueries({ queryKey, exact: true })));
-  for (const queryKey of listKeys) {
+  for (const queryKey of JOB_LIST_KEYS) {
     queryClient.setQueryData<{ id: number }[]>(queryKey, (old) =>
       Array.isArray(old) ? old.filter((job) => job.id !== id) : old,
     );
@@ -324,6 +336,8 @@ export const useDeletingProactiveJobIds = () => usePendingJobIds(DELETE_JOB_MUTA
 export const useCloningProactiveJobIds = () => usePendingJobIds(CLONE_JOB_MUTATION_KEY);
 /** 「지금 실행」 요청이 진행 중인 작업 id 들 — 실행 자체가 아니라 시작 요청이다 (WD-1904) */
 export const useExecutingProactiveJobIds = () => usePendingJobIds(EXECUTE_JOB_MUTATION_KEY);
+/** 관리자 끄기 요청이 진행 중인 작업 id 들 (WD-1918) */
+export const useAdminDisablingProactiveJobIds = () => usePendingJobIds(ADMIN_DISABLE_JOB_MUTATION_KEY);
 
 /** 그 작업의 삭제 요청이 진행 중인가 — 상세 화면용 (WD-1895) */
 export function useIsDeletingProactiveJob(jobId: number): boolean {
@@ -363,8 +377,13 @@ export function useWorkspaceProactiveJobs(options?: { enabled?: boolean; refetch
 export function useAdminDisableProactiveJob() {
   const queryClient = useQueryClient();
   return useMutation({
+    // 떠났다 돌아온 표도 진행 중인 끄기를 찾아 그 행을 잠그게 한다 (WD-1918)
+    mutationKey: ADMIN_DISABLE_JOB_MUTATION_KEY,
     mutationFn: (id: number) => proactiveApi.adminDisableJob(id),
-    onSuccess: () => {
+    onSuccess: async (_data, id) => {
+      // 요청이 끝나면 잠금이 풀리므로, 재조회 전에 「끄기」가 다시 눌리지 않게 꺼진 값을 먼저 넣는다 (WD-1918)
+      await cancelJobListQueries(queryClient);
+      setCachedJobEnabled(queryClient, id, false);
       // 내 작업 목록·상세에도 같은 작업이 있을 수 있어 jobs 접두사 전체를 무효화한다
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
     },

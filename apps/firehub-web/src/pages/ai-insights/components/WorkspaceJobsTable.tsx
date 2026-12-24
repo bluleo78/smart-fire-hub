@@ -20,9 +20,11 @@ import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import {
   useAdminDeleteProactiveJob,
   useAdminDisableProactiveJob,
+  useAdminDisablingProactiveJobIds,
   useDeletingProactiveJobIds,
   useWorkspaceProactiveJobs,
 } from '@/hooks/queries/useProactiveMessages';
+import { hasVisibleRows, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
@@ -145,7 +147,7 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
  */
 export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {}) {
   // 보이는 탭일 때만 60초마다 다시 조회한다(WD-1608) — 관리자 탭은 forceMount 라 숨겨도 마운트돼 있어 active 로 가른다
-  const { data: jobsData, isLoading, isError, isPaused } = useWorkspaceProactiveJobs({
+  const { data: jobsData, isLoading, isPending, isFetching, isError, error, errorUpdatedAt, isPaused, refetch } = useWorkspaceProactiveJobs({
     refetchInterval: active ? LIST_SYNC_INTERVAL_MS : undefined,
   });
   const jobs = jobsData ?? [];
@@ -158,11 +160,24 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
   const now = useMinuteNow(jobs.length > 0);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「스마트 작업이 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data: jobsData, isPaused });
+  // 보던 행을 둔 채 재조회가 실패하면 「내 작업」 목록처럼 표 위 배너로 알린다 — 배너의 「다시 시도」와 초점은 훅이 맡는다 (WD-1918)
+  const { tableProps, staleBanner } = useListRetryFocus({
+    isPending,
+    isError,
+    isFetching,
+    isPaused,
+    data: jobsData,
+    error,
+    errorUpdatedAt,
+    refetch,
+  });
   const disableMutation = useAdminDisableProactiveJob();
   const deleteMutation = useAdminDeleteProactiveJob();
   // 상세에서 보냈거나 이 표를 떠나기 전에 보낸 삭제가 진행 중인 작업 — 위 mutation 의 isPending 은 모른다 (WD-1918).
   // 행(memo)에는 배열이 아니라 행별 boolean 을 넘긴다
   const deletingIds = useDeletingProactiveJobIds();
+  // 끄기도 같다 — 떠났다 돌아온 표에서 같은 작업을 또 끄면 같은 알림이 두 번 뜬다 (WD-1918)
+  const disablingIds = useAdminDisablingProactiveJobIds();
 
   // 늦게 온 응답이 이 표를 떠난 뒤인지 판정한다 — 「내 작업」 탭에 가려진 것도 떠남이다 (WD-1918)
   const markHere = useStillOnTab(active);
@@ -200,7 +215,8 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
     [deleteAsync, markHere],
   );
 
-  if (isError) {
+  // 보이는 행이 있으면 재조회가 실패해도 표를 그대로 둔다 — 한 번의 실패로 보던 목록과 열린 삭제 확인 창이 사라지지 않게 (WD-1918)
+  if (isError && !hasVisibleRows(jobsData)) {
     return (
       <div
         className="rounded-lg border border-dashed flex flex-col items-center justify-center py-16 gap-3 text-center"
@@ -220,8 +236,9 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
       <p className="text-sm text-muted-foreground">
         워크스페이스의 모든 스마트 작업입니다. 다른 사람의 작업은 끄거나 삭제만 할 수 있습니다.
       </p>
+      {staleBanner}
       <div className="rounded-md border">
-        <Table aria-label="워크스페이스 전체 스마트 작업">
+        <Table aria-label="워크스페이스 전체 스마트 작업" {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>작업명</TableHead>
@@ -246,7 +263,7 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
                   key={job.id}
                   job={job}
                   now={now}
-                  disablePending={disableMutation.isPending || deletingIds.includes(job.id)}
+                  disablePending={disableMutation.isPending || disablingIds.includes(job.id) || deletingIds.includes(job.id)}
                   deletePending={deleteMutation.isPending || deletingIds.includes(job.id)}
                   onDisable={handleDisable}
                   onDelete={handleDelete}
