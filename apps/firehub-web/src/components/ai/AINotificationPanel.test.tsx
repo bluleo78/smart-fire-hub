@@ -708,6 +708,13 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
   const all = Array.from({ length: 140 }, (_, i) => createMessage({ id: i + 1, title: '알림 ' + (i + 1), read: false }));
   const getPanel = () => screen.getByRole('dialog', { name: 'AI 인사이트 알림' });
   const getClose = () => screen.getByRole('button', { name: '알림 패널 닫기' });
+  /** 높이 100 인 목록에서 알림(높이 50)이 모두 top 자리에 있는 것으로 흉내 낸다 — happy-dom 은 배치를 재지 않는다 */
+  const mockItemTop = (top: number) =>
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.messageId !== undefined ? new DOMRect(0, top, 100, 50) : new DOMRect(0, 0, 100, 100);
+    });
+  // 단언이 실패해도 배치 흉내가 다음 시험으로 넘어가지 않게 한다
+  afterEach(() => vi.restoreAllMocks());
   const itemOf = (id: number) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
 
   /** 「전체 읽음」 요청을 잡아 두는 패널. status 가 200 이면 이후 안 읽음 수가 0 이 된다 */
@@ -789,9 +796,10 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
 
   /**
    * 첫 페이지는 바로, 그 뒤 「더 보기」 응답은 release 까지 잡아 두는 패널 — 「더 보기」에 초점을 둔 상태로 돌려준다.
-   * next 가 null 이면 400 으로 실패한다.
+   * next 가 null 이면 400 으로 실패한다. refetch 는 받은 뒤의 재조회가 다른 목록을 돌려주게 한다.
    */
   async function renderLoadMore(next: ProactiveMessage[] | null) {
+    let current = next;
     const gate = createGate();
     const limits: number[] = [];
     const view = renderPanel(all.slice(0, 50), [
@@ -801,13 +809,17 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
         limits.push(limit);
         if (limit === 50) return HttpResponse.json(all.slice(0, 50));
         await gate.promise;
-        return next ? HttpResponse.json(next) : HttpResponse.json({ message: '잘못된 요청' }, { status: 400 });
+        return current ? HttpResponse.json(current) : HttpResponse.json({ message: '잘못된 요청' }, { status: 400 });
       }),
       http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: 0 })),
     ]);
     const button = (await screen.findByText('더 보기')) as HTMLButtonElement;
     button.focus();
-    return { view, button, limits, release: gate.release };
+    const refetch = (messages: ProactiveMessage[]) => {
+      current = messages;
+      return act(() => view.queryClient.invalidateQueries({ queryKey: ['proactive', 'messages'] }));
+    };
+    return { view, button, limits, release: gate.release, refetch };
   }
 
   /** 「더 보기」를 Enter 로 누르고 요청 중 상태가 된 것까지 확인한다 */
@@ -863,6 +875,12 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     ['받는 사이 새 알림이 맨 위에 끼면 보던 마지막 알림의 다음으로', [createMessage({ id: 999, title: '새 알림' }), ...all.slice(0, 80)], 51],
     ['새 알림이 하나도 없으면 마지막 알림으로', all.slice(0, 50), 50],
     ['보던 마지막 알림이 사라졌으면 그 자리를 채운 알림으로', [...all.slice(0, 49), ...all.slice(50, 80)], 51],
+    ['보던 알림이 끝에서 여럿 사라져도 새 알림을 건너뛰지 않고 첫 새 알림으로', [...all.slice(0, 45), ...all.slice(50, 80)], 51],
+    [
+      '보던 마지막 알림이 사라지고 새 알림이 맨 위에 끼어도 이미 본 알림이 아닌 첫 새 알림으로',
+      [createMessage({ id: 999, title: '새 알림' }), ...all.slice(0, 49), ...all.slice(50, 80)],
+      51,
+    ],
   ])('%s 간다', async (_, next, expectedId) => {
     const panel = await renderLoadMore(next);
 
@@ -870,6 +888,31 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     panel.release();
 
     await waitFor(() => expect(itemOf(expectedId)).toHaveFocus());
+  });
+
+  it('「더 보기」로 초점을 받은 알림이 뒤이은 재조회로 사라지면 패널이 초점을 받는다', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+    await pressLoadMore(panel);
+    panel.release();
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+
+    await panel.refetch([...all.slice(0, 50), ...all.slice(51, 80)]);
+
+    await waitFor(() => expect(itemOf(51)).toBeNull());
+    expect(getPanel()).toHaveFocus();
+  });
+
+  it('「더 보기」 뒤 초점을 다른 곳으로 옮겼으면 그 알림이 사라져도 빼앗지 않는다', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+    await pressLoadMore(panel);
+    panel.release();
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+    getClose().focus();
+
+    await panel.refetch([...all.slice(0, 50), ...all.slice(51, 80)]);
+
+    await waitFor(() => expect(itemOf(51)).toBeNull());
+    expect(getClose()).toHaveFocus();
   });
 
   it('Enter 를 누르고 있어도 초점을 받은 새 알림이 저절로 열리지 않는다', async () => {
@@ -892,15 +935,33 @@ describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1
     await pressLoadMore(panel);
     list.scrollTop = scrolledTo;
     // happy-dom 은 배치를 재지 않으므로, 새 알림이 목록 아래로 500px 벗어난 것으로 둔다
-    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const isItem = this.dataset.messageId !== undefined;
-      return new DOMRect(0, isItem ? 500 : 0, 100, isItem ? 50 : 100);
-    });
+    mockItemTop(500);
     panel.release();
 
     await waitFor(() => expect(itemOf(51)).toHaveFocus());
-    rect.mockRestore();
-    expect(list.scrollTop !== scrolledTo).toBe(moves);
+    const settled = list.scrollTop;
+    expect(settled !== scrolledTo).toBe(moves);
+
+    // 뒤이은 재조회로 밀려나면 다시 보이게 하되, 사용자가 스크롤해 둔 자리는 그대로 둔다
+    await panel.refetch(all.slice(0, 79));
+    await waitFor(() => expect(itemOf(80)).toBeNull());
+    expect(list.scrollTop !== settled).toBe(moves);
+  });
+
+  it('받은 목록이 짧아져 스크롤이 저절로 줄었으면 사용자가 스크롤한 것으로 보지 않는다', async () => {
+    const panel = await renderLoadMore([...all.slice(0, 5), ...all.slice(50, 70)]);
+    const list = screen.getByRole('list', { name: 'AI 인사이트 알림 목록' });
+    list.scrollTop = 300;
+    await pressLoadMore(panel);
+    // 짧아진 목록의 끝(120)으로 브라우저가 스크롤을 당기고, 새 첫 알림은 보이는 자리 위로 벗어난 것으로 둔다
+    vi.spyOn(list, 'scrollHeight', 'get').mockReturnValue(220);
+    vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(100);
+    list.scrollTop = 120;
+    mockItemTop(-60);
+    panel.release();
+
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+    expect(list.scrollTop).toBeLessThan(120);
   });
 
   it('「더 보기」 조회가 실패해 목록이 비면 패널이 초점을 받는다', async () => {

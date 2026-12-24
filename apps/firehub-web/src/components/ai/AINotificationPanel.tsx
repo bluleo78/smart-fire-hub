@@ -351,8 +351,8 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // 스크롤하지 않고 unreadOnly 서버 필터로 바로 골라볼 수 있도록 한다.
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
 
-  /** 「더 보기」를 누른 때 보이던 마지막 알림 id·건수와 스크롤 자리 — 받은 뒤 새 첫 알림을 찾고, 그사이 스크롤했는지 본다 (WD-1798) */
-  const loadMoreFromRef = useRef<{ lastId: number; count: number; scrollTop: number } | null>(null);
+  /** 「더 보기」를 누른 때 보이던 알림 id 들과 스크롤 자리 — 받은 뒤 새 첫 알림을 찾고, 그사이 스크롤했는지 본다 (WD-1798) */
+  const loadMoreFromRef = useRef<{ seenIds: Set<string>; scrollTop: number } | null>(null);
 
   // 필터를 바꾸면 이전 필터 기준으로 늘려둔 limit을 이어쓰지 않고 첫 페이지로 되돌린다.
   const handleFilterChange = (next: 'all' | 'unread') => {
@@ -381,12 +381,14 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   const hasMore = loadingMore || messages.length >= limit;
   const moreLocked = isFetching || loadingMore;
 
-  /** 「더 보기」 — 지금 보이는 끝을 적어 두고 한 페이지를 더 부른다 (WD-1798) */
+  /** 「더 보기」 — 지금 보이는 알림을 적어 두고 한 페이지를 더 부른다 (WD-1798) */
   const handleLoadMore = () => {
-    const last = messages.at(-1);
     // aria-disabled 는 누름을 막지 않으므로 여기서 막는다 (WD-1798)
-    if (moreLocked || !last) return;
-    loadMoreFromRef.current = { lastId: last.id, count: messages.length, scrollTop: listRef.current?.scrollTop ?? 0 };
+    if (moreLocked) return;
+    loadMoreFromRef.current = {
+      seenIds: new Set(messages.map((m) => String(m.id))),
+      scrollTop: listRef.current?.scrollTop ?? 0,
+    };
     // 함수형 갱신이 아니라 지금 값 기준 — 다시 그려지기 전에 두 번 눌러도 한 페이지만 는다 (WD-1798)
     setLimit(limit + PAGE_SIZE);
   };
@@ -415,8 +417,11 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
   // 상세를 열면 목록이 언마운트돼 스크롤·초점 자리를 잃으므로 연 알림과 스크롤 위치를 적어 둔다 (WD-1765)
   const listRef = useRef<HTMLDivElement>(null);
   const returnToRef = useRef<{ id: number; scrollTop: number } | null>(null);
-  /** 돌아와 초점을 준 목록 항목과 그때의 스크롤 자리 — 뒤이은 재조회로 사라지거나 밀려나는지 지켜본다 */
-  const returnedRef = useRef<{ item: HTMLElement; scrollTop: number } | null>(null);
+  /**
+   * 상세에서 돌아오거나 「더 보기」로 초점을 준 목록 항목과 그때의 스크롤 자리 — 뒤이은 재조회로 사라지거나 밀려나는지 지켜본다.
+   * scrollTop 이 null 이면 사용자가 스크롤해 둔 자리라 밀려나도 스크롤을 옮기지 않는다
+   */
+  const returnedRef = useRef<{ item: HTMLElement; scrollTop: number | null } | null>(null);
 
   /** 알림 상세를 연다 — 돌아올 자리를 적어 둔다 (WD-1765) */
   const openMessage = (message: ProactiveMessage) => {
@@ -473,14 +478,18 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     const onButton = !!active?.hasAttribute('data-load-more');
     if (!onButton && !isFocusDropped(active) && active?.isConnected) return;
     const items = Array.from(list.querySelectorAll<HTMLElement>('[data-message-id]'));
-    // 그 사이 새 알림이 끼어 순번이 밀려도 맞도록 보던 마지막 알림 기준으로 찾고, 그 알림이 사라졌으면 건수로 찾는다
-    const lastIndex = items.findIndex((el) => el.dataset.messageId === String(from.lastId));
-    const item = items[lastIndex >= 0 ? lastIndex + 1 : from.count - 1] ?? items.at(-1);
+    // 그 사이 새 알림이 끼거나 보던 알림이 사라져 순번이 밀려도 맞도록, 보던 알림 가운데 남아 있는 마지막 것의 다음을 찾는다
+    const lastSeenIndex = items.map((el) => from.seenIds.has(el.dataset.messageId ?? '')).lastIndexOf(true);
+    const item = items[lastSeenIndex + 1] ?? items.at(-1);
     if (!item) return;
-    const scrolled = list.scrollTop !== from.scrollTop;
+    // 받은 목록이 전보다 짧으면 브라우저가 스크롤을 끝으로 당기므로, 그만큼 줄어든 것은 사용자의 스크롤로 보지 않는다
+    const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
+    const scrolled = Math.abs(list.scrollTop - Math.min(from.scrollTop, maxScrollTop)) > 1;
     // 스크롤은 목록만 옮긴다. 기다리는 사이 사용자가 스크롤했으면 보던 자리를 그대로 둔다
     item.focus({ preventScroll: true });
     if (!scrolled) scrollIntoViewNearest(list, item, 'y');
+    // 뒤이은 재조회로 이 알림이 사라지면 초점이 body 로 떨어지므로 위 effect 가 함께 지켜본다
+    returnedRef.current = { item, scrollTop: scrolled ? null : list.scrollTop };
   });
 
   /**
