@@ -3,7 +3,7 @@ import axios from 'axios';
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { mappingApi } from '@/api/mapping';
-import type { MappingResponse, MappingSpec } from '@/types/mapping';
+import type { DatasetOntologyResponse, MappingResponse, MappingSpec } from '@/types/mapping';
 
 import { MAPPING_USAGE_QUERY_PREFIX } from './useOntology';
 import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
@@ -68,11 +68,18 @@ function rereadInDoubt(queryClient: QueryClient, datasetId: number): Promise<voi
   return queryClient.invalidateQueries({ queryKey });
 }
 
+/** 옛 연결 기준이 된 캐시의 매핑(「없음」 포함)을 다시 읽는다 — 아직 값이 없는 첫 조회는 무효화만으로는 다시 떠나지 않아 먼저 끊는다. */
+async function rereadMapping(queryClient: QueryClient, datasetId: number): Promise<void> {
+  const queryKey = mappingKey(datasetId);
+  await queryClient.cancelQueries({ queryKey });
+  void queryClient.invalidateQueries({ queryKey });
+}
+
 /**
  * 데이터셋↔온톨로지 바인딩 조회. ontologyId가 null이면 미바인딩.
  * WD-1845: 온톨로지가 바로 전 캐시 값과 달라졌으면(다른 곳에서 다시 연결) 캐시된 매핑(「없음」 포함)은 옛 연결 기준이라 무효화한다.
  * 조회 함수 안에서 하면 새 연결이 화면에 보일 때 매핑은 이미 다시 읽는 중이고, 탭이 닫혀 있어도 낡음 표시가 남는다.
- * 무효화 전에 진행 중인 매핑 조회를 끊는다 — 아직 값이 없는 첫 조회는 무효화만으로는 다시 떠나지 않아 옛 연결의 답이 새 값으로 남는다.
+ * 읽는 사이 캐시의 연결이 바뀌었으면(이 화면에서 연결) 이 답은 버려진 옛 답이므로 견주지 않는다(WD-1892).
  */
 export function useBinding(datasetId: number) {
   const queryClient = useQueryClient();
@@ -80,12 +87,10 @@ export function useBinding(datasetId: number) {
   return useQuery({
     queryKey,
     queryFn: async () => {
+      const previous = queryClient.getQueryData<DatasetOntologyResponse>(queryKey);
       const { data } = await mappingApi.getBinding(datasetId);
-      const previous = queryClient.getQueryData<typeof data>(queryKey);
-      if (previous && previous.ontologyId !== data.ontologyId) {
-        await queryClient.cancelQueries({ queryKey: mappingKey(datasetId) });
-        void queryClient.invalidateQueries({ queryKey: mappingKey(datasetId) });
-      }
+      const superseded = queryClient.getQueryData(queryKey) !== previous;
+      if (previous && !superseded && previous.ontologyId !== data.ontologyId) await rereadMapping(queryClient, datasetId);
       return data;
     },
     enabled: !!datasetId,
@@ -93,7 +98,10 @@ export function useBinding(datasetId: number) {
 }
 
 /**
- * 온톨로지 연결. 성공 시 바인딩 쿼리를 무효화해 탭이 매핑 편집 상태로 전이한다.
+ * 온톨로지 연결. 성공하면 새 연결을 바인딩 캐시에 먼저 써넣고 무효화해 탭이 매핑 편집 상태로 전이한다 —
+ * 다시 읽기가 실패해도 옛 온톨로지가 남지 않게 한다. 요청 전에 떠난 연결 조회는 늦게 와서 덮지 않게 끊는다(WD-1892).
+ * 온톨로지가 바뀌었으면 캐시된 매핑(「없음」 포함)은 옛 연결 기준이라 무효화한다. 연결을 써넣은 뒤의 다시 읽기는 useBinding 이
+ * 바뀐 것을 알아채지 못하므로 여기서 직접, 새 연결이 화면에 보이기 전에 건다(WD-1892).
  * WD-184: 다른 모델로 다시 연결하면 백엔드가 이전 모델 기준 매핑을 지운다(mappingRemoved). 그때는 캐시된 옛 매핑이
  * 새 모델 아래에 남아 보이지 않게 매핑 쿼리와, 지식 모델 화면의 사용처 쿼리도 함께 무효화한다.
  * WD-1770: AI 검수 목록도 무효화한다 — 미연결 데이터셋의 항목은 「온톨로지를 연결하세요」 사유로 승인이 잠겨 있어, 안내대로 연결하고
@@ -104,11 +112,17 @@ export function useBindOntology(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (ontologyId: number) => mappingApi.bindOntology(datasetId, ontologyId).then((r) => r.data ?? null),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: bindingKey(datasetId) });
+    onSuccess: async (data, ontologyId) => {
+      const queryKey = bindingKey(datasetId);
+      // 끊은 조회의 되돌리기가 써넣은 값을 지우지 않게 끊기를 마친 뒤 쓴다(WD-1892).
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<DatasetOntologyResponse>(queryKey);
+      if (previous?.ontologyId !== ontologyId || data?.mappingRemoved) await rereadMapping(queryClient, datasetId);
+      queryClient.setQueryData<DatasetOntologyResponse>(queryKey, { datasetId, ontologyId });
+      // 다시 읽기는 기다리지 않는다 — 변경 창이 다시 읽기를 기다리지 않게 한다(WD-1892).
+      void queryClient.invalidateQueries({ queryKey });
       queryClient.invalidateQueries({ queryKey: [REVIEW_ITEMS_QUERY_KEY] });
       if (data?.mappingRemoved) {
-        queryClient.invalidateQueries({ queryKey: mappingKey(datasetId) });
         queryClient.invalidateQueries({ queryKey: [MAPPING_USAGE_QUERY_PREFIX] });
       }
     },

@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -18,7 +17,7 @@ import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Label } from '../../../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../components/ui/select';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
-import { mappingKey, useBindOntology, useMapping, useOntologyList } from '../../../hooks/queries/useMapping';
+import { useBindOntology, useMapping, useOntologyList } from '../../../hooks/queries/useMapping';
 import { handleApiError } from '../../../lib/api-error';
 import { bindSuccessMessage } from './OntologyBindingCard';
 
@@ -51,7 +50,6 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
   // 「없음」(null)을 다시 읽는 중에는 isLoading 이 거짓이지만 그사이 매핑이 생겼을 수 있어 아직 확인 중으로 본다(WD-1845).
   const isMappingUnverified = isMappingLoading || (mapping === null && mappingFetchStatus !== 'idle');
   const bindOntology = useBindOntology(datasetId);
-  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   // Select 는 문자열 값만 다루므로 id 를 문자열로 보관하고 전송 직전에 숫자로 바꾼다.
   const [selected, setSelected] = useState('');
@@ -79,9 +77,6 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
       const result = await bindOntology.mutateAsync(Number(selected));
       // 연결 카드와 같은 WD-184 문구를 쓴다.
       toast.success(bindSuccessMessage(result));
-      // 다른 모델로 바꾸면 이전 모델 기준 저장 매핑은 남지 않는다. 훅은 응답이 mappingRemoved 일 때만 매핑을 다시 읽으므로,
-      // 응답 본문이 없거나 그 표시가 빠져도 옛 매핑(상태 배지 등)이 새 모델 아래 남지 않게 여기서 한 번 더 무효화한다.
-      void queryClient.invalidateQueries({ queryKey: mappingKey(datasetId) });
       setOpen(false);
       onChanged?.();
     } catch (error) {

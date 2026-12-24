@@ -691,15 +691,25 @@ describe('매핑 탭 미저장 변경 — 상세 화면 가드', () => {
 const NEXT_ONTOLOGY_ID = 2;
 const NEXT_OPTION = '건축물 대장 (v3)';
 
+/** 변경 뒤 연결·매핑 다시 읽기에 줄 응답 */
+interface AfterChange {
+  binding: () => Response;
+  mapping: () => Response;
+}
+const nextBinding = () => HttpResponse.json(createBinding(NEXT_ONTOLOGY_ID));
+const noMapping = () => HttpResponse.json(NOT_FOUND, { status: 404 });
+
 /**
  * 온톨로지 변경 흐름의 핸들러 — PUT 이 성공하면 바인딩 재조회는 새 온톨로지를, 매핑 재조회는 404(저장본 없음)를 돌려준다.
  * 왜 상태를 두나: 서버는 다른 모델로 다시 연결하면 이전 모델 기준 매핑을 지우므로, 성공 뒤 재조회가 옛 응답을 돌려주면
  * 「화면이 옛 매핑을 보이지 않는다」는 단언이 실제 서버 동작과 어긋난다.
  * @param opts.mapping 변경 전 매핑 응답('none' 이면 404)
  * @param opts.respond PUT 응답 — 기본 204(본문 없음)
+ * @param opts.after 변경 뒤 다시 읽기 응답 — 부를 때마다 읽으므로 시험 도중 바꿀 수 있다
  */
-function changeFlow(opts: { mapping?: MappingGet; respond?: () => Response } = {}) {
+function changeFlow(opts: { mapping?: MappingGet; respond?: () => Response; after?: AfterChange } = {}) {
   const { mapping = createMappingResponse(), respond = () => new HttpResponse(null, { status: 204 }) } = opts;
+  const after = opts.after ?? { binding: nextBinding, mapping: noMapping };
   let changed = false;
   const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, () => {
     const res = respond();
@@ -708,10 +718,11 @@ function changeFlow(opts: { mapping?: MappingGet; respond?: () => Response } = {
   });
   const handlers: RequestHandler[] = [
     put.handler,
-    http.get(`${DS}/ontology`, () => HttpResponse.json(createBinding(changed ? NEXT_ONTOLOGY_ID : MAPPING_ONTOLOGY_ID))),
-    http.get(`${DS}/mapping`, () =>
-      changed || mapping === 'none' ? HttpResponse.json(NOT_FOUND, { status: 404 }) : HttpResponse.json(mapping),
-    ),
+    http.get(`${DS}/ontology`, () => (changed ? after.binding() : HttpResponse.json(createBinding(MAPPING_ONTOLOGY_ID)))),
+    http.get(`${DS}/mapping`, () => {
+      if (changed) return after.mapping();
+      return mapping === 'none' ? noMapping() : HttpResponse.json(mapping);
+    }),
     http.get(`${API}/ontology/${NEXT_ONTOLOGY_ID}`, () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 }))),
   ];
   return { put, handlers };
@@ -849,6 +860,50 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
     // WD-1792: 화면에서 직접 바꾼 것은 안내하지 않는다
     expectNoBanner();
+  });
+
+  /** PUT 은 성공하지만 뒤이은 다시 읽기를 시험이 정하는 흐름(WD-1892) — after 를 바꾸면 「다시 시도」가 받는 응답이 바뀐다 */
+  function renderRecheckAfterChange(after: AfterChange) {
+    return { ...renderMapping({ handlers: changeFlow({ after }).handlers }), after };
+  }
+
+  const readFailure = () => HttpResponse.json({ message: '서버 오류' }, { status: 500 });
+
+  /** 「변경」 창에서 2번 온톨로지로 바꾸고, 연결 다시 읽기가 실패한 것까지 기다린다 — 실패가 닿기 전 화면으로 거짓 통과하지 않게 (WD-1892) */
+  async function changeThenBindingFails({ user, queryClient }: ScreenResult) {
+    const dialog = await openChangeDialog(user);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await user.click(await within(dialog).findByRole('button', { name: '매핑 삭제 후 변경' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(queryClient.getQueryState(BINDING_KEY)?.status).toBe('error'));
+  }
+
+  it('온톨로지를 바꾼 직후 연결을 다시 읽지 못해도 새 온톨로지의 빈 매핑을 보이고 저장할 수 있다 (WD-1892)', async () => {
+    const view = renderRecheckAfterChange({ binding: readFailure, mapping: noMapping });
+    await changeThenBindingFails(view);
+
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음'));
+    await addUnsavedEntity(view.user);
+    expect(screen.getByRole('button', { name: '초안 저장' })).toBeEnabled();
+  });
+
+  it('온톨로지를 바꾼 직후 연결도 매핑도 다시 읽지 못하면 새 온톨로지를 보이되 저장할 수 없고, 다시 읽으면 풀린다 (WD-1892)', async () => {
+    const view = renderRecheckAfterChange({ binding: readFailure, mapping: readFailure });
+    const { user, after } = view;
+    await changeThenBindingFails(view);
+
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    const retry = await screen.findByRole('button', { name: '다시 시도' });
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개');
+    await addUnsavedEntity(user);
+    const save = screen.getByRole('button', { name: '초안 저장' });
+    expect(save).toBeDisabled();
+
+    after.binding = nextBinding;
+    after.mapping = noMapping;
+    await user.click(retry);
+    await waitFor(() => expect(save).toBeEnabled());
   });
 
   it('mappingRemoved 응답이면 이전 모델 이름을 담은 WD-184 토스트를 띄운다', async () => {
