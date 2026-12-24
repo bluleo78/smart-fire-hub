@@ -13,6 +13,7 @@ import { type ReactElement, useEffect, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AINotificationPanel } from '@/components/ai/AINotificationPanel';
+import { useDataset } from '@/hooks/queries/useDatasets';
 import { offlineMessage } from '@/hooks/useOnlineStatus';
 import { COMPOSING_ENTER, COMPOSING_ESCAPES, PLAIN_ENTER, pressEnterWhileComposing } from '@/test/ime';
 import { renderScreen } from '@/test/renderScreen';
@@ -104,6 +105,37 @@ function RowCountHost({ dataset }: { dataset: DatasetDetailResponse }) {
       <DatasetColumnsTab dataset={{ ...dataset, rowCount }} datasetId={dataset.id} />
     </>
   );
+}
+
+/** 상세 조회를 따라 다시 그리는 틀 — 순서 저장 뒤 재조회한 새 순서가 표에 반영되는지 보려면 필요하다 (WD-1853) */
+function LiveColumnsTab({ id }: { id: number }) {
+  const { data } = useDataset(id);
+  return data ? <DatasetColumnsTab dataset={data} datasetId={id} /> : null;
+}
+
+/**
+ * 순서 저장을 붙들 수 있는 상태 서버를 건 필드 탭 (WD-1853) — 저장이 성공하면 상세 재조회가 새 순서로 답한다.
+ * @param opts.status 순서 저장 응답 코드(기본 200)
+ * @returns release — 붙든 순서 저장을 푼다(그 뒤의 저장은 붙들지 않는다)
+ */
+async function renderReorderTab(opts: { status?: number } = {}) {
+  const { status = 200 } = opts;
+  let columns = DATASET_5.columns;
+  const gate = createGate();
+  const put = captureRequests('put', '/datasets/5/columns/reorder', async ({ body }) => {
+    await gate.promise;
+    if (status !== 200) return HttpResponse.json({ message: '순서 저장 실패' }, { status });
+    const { columnIds } = body as { columnIds: number[] };
+    columns = columnIds.map((id) => columns.find((c) => c.id === id)!);
+    return HttpResponse.json({});
+  });
+  const view = renderColumnsTab(DATASET_5, {
+    stats: STATS_5,
+    ui: <LiveColumnsTab id={5} />,
+    handlers: [put.handler, http.get(`${API}/datasets/5`, () => HttpResponse.json({ ...DATASET_5, columns }))],
+  });
+  await findColumnsHeading();
+  return { ...view, put, release: () => gate.release() };
 }
 
 /** 펼치기 버튼을 이름·펼침 상태로 찾는다 */
@@ -877,6 +909,68 @@ describe('필드 탭 — 필드 삭제·순서', () => {
     // 가드는 창이 열릴 때마다 새로 시작한다 — 다시 열면 확인 버튼이 켜져 있다.
     await user.click(trigger);
     expect(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' })).toBeEnabled();
+  });
+});
+
+describe('필드 탭 — 순서 이동 버튼의 초점 (WD-1853)', () => {
+  const up = () => screen.getByRole('button', { name: 'amount 위로 이동' });
+
+  it('키보드로 옮기면 저장 중에도 초점이 누른 버튼에 남고, 거듭 눌러도 요청은 하나다 (WD-1853)', async () => {
+    const { user, put, release, queryClient } = await renderReorderTab();
+
+    up().focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await waitFor(() => expect(up()).toHaveAttribute('aria-disabled', 'true'));
+    await user.keyboard('{Enter}');
+    await user.keyboard(' ');
+    await expectNoRequest(() => put.calls.slice(1));
+
+    expect(up()).toHaveFocus();
+    expect(up()).not.toBeDisabled();
+    release();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it('저장이 끝나면 이어 눌러 맨 위까지 옮기고, 맨 위에서도 초점이 남는다 (WD-1853)', async () => {
+    const { user, put, release, queryClient } = await renderReorderTab();
+
+    up().focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    release();
+    await waitFor(() => expect(within(rowOf('amount')).getAllByRole('cell')[1]).toHaveTextContent('2'));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(up()).not.toHaveAttribute('aria-disabled'));
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(put.calls.map((c) => c.body)).toEqual([{ columnIds: [1, 3, 2] }, { columnIds: [3, 1, 2] }]);
+    expect(within(rowOf('amount')).getAllByRole('cell')[1]).toHaveTextContent('1');
+    expect(up()).toHaveAttribute('aria-disabled', 'true');
+    expect(up()).not.toBeDisabled();
+    expect(up()).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    await expectNoRequest(() => put.calls.slice(2));
+  });
+
+  it('순서 변경이 실패해도 초점은 그 필드의 버튼에 남는다 (WD-1853)', async () => {
+    const { user, put, release } = await renderReorderTab({ status: 500 });
+
+    up().focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await waitFor(() => expect(up()).toHaveAttribute('aria-disabled', 'true'));
+    expect(up()).not.toBeDisabled();
+    release();
+
+    expect(await screen.findByText('순서 저장 실패')).toBeInTheDocument();
+    await waitFor(() => expect(up()).not.toHaveAttribute('aria-disabled'));
+    expect(within(rowOf('amount')).getAllByRole('cell')[1]).toHaveTextContent('3');
+    expect(up()).toHaveFocus();
   });
 });
 
