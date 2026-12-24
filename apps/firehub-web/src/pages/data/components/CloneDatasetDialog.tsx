@@ -28,6 +28,7 @@ import {
 import { MAX_DESCRIPTION_LENGTH } from '../../../lib/validations/description';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import { useStillHere } from '../hooks/useStillHere';
+import { notifyFailureAfterLeaving } from '../notifyFailureAfterLeaving';
 
 interface CloneDatasetDialogProps {
   dataset: DatasetDetailResponse;
@@ -114,6 +115,11 @@ export function CloneDatasetDialog({ dataset, onCloned }: CloneDatasetDialogProp
       onCloned(result, stillHere());
     } catch (error) {
       keepDraftRef.current = true;
+      // 원본을 떠났으면 다른 화면 위의 토스트가 그곳의 복제 실패로 읽히지 않게 원본 이름을 적는다 (WD-1894)
+      if (!stillHere()) {
+        notifyFailureAfterLeaving(error, `데이터셋 「${dataset.name}」 복제에 실패했습니다`);
+        return;
+      }
       handleApiError(error, '데이터셋 복제에 실패했습니다.');
     }
   };

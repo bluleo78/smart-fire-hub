@@ -34,6 +34,8 @@ import { updateDatasetSchema } from '../../../lib/validations/dataset';
 import { MAX_DESCRIPTION_LENGTH } from '../../../lib/validations/description';
 import type { ErrorResponse } from '../../../types/auth';
 import type { CategoryResponse,DatasetDetailResponse } from '../../../types/dataset';
+import { useStillHere } from '../hooks/useStillHere';
+import { notifyFailureAfterLeaving } from '../notifyFailureAfterLeaving';
 
 interface DatasetInfoTabProps {
   dataset: DatasetDetailResponse;
@@ -60,6 +62,8 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
   // 정보 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부됐는가(WD-575) — 참이면 EditConflictDialog 를 띄운다
   const [editConflict, setEditConflict] = React.useState(false);
   const { fetchLatest } = useConflictReload(editConflict);
+  // 저장 응답이 왔을 때 저장을 누른 화면을 아직 보고 있는지 가린다(WD-1894)
+  const captureHere = useStillHere();
 
   const infoForm = useForm<UpdateDatasetFormData>({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -96,6 +100,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
    */
   const onInfoSubmit = useCallback(
     async (data: UpdateDatasetFormData, overwrite = false) => {
+      const stillHere = captureHere();
       try {
         await updateDataset.mutateAsync({
           name: data.name,
@@ -108,6 +113,18 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
         toast.success('데이터셋 정보가 업데이트되었습니다.');
         setIsEditing(false);
       } catch (error) {
+        // 떠난 뒤의 실패는 충돌 창을 띄울 곳이 없어 어느 데이터셋의 저장이 실패했는지 토스트로 알린다(WD-1894).
+        // 이름은 고치던 값이 아니라 저장돼 있던 이름이다. 충돌의 서버 문구는 「이 데이터셋… 다시 불러온 뒤」라 다른 화면 위에서 맞지 않아 바꾼다.
+        if (!stillHere()) {
+          // 「저장되지 않았습니다」는 서버가 거부한 것이 분명한 충돌에만 적는다 — 응답을 못 받은 실패는 저장됐을 수도 있다.
+          const target = `데이터셋 「${dataset.name}」 정보`;
+          if (isEditConflict(error)) {
+            notifyFailureAfterLeaving(error, `${target}가 저장되지 않았습니다`, '그사이 다른 곳에서 먼저 변경되었습니다.');
+          } else {
+            notifyFailureAfterLeaving(error, `${target} 저장에 실패했습니다`);
+          }
+          return;
+        }
         // 편집 충돌은 토스트 대신 안내 창으로 — 다시 불러올지 덮어쓸지 고른다(WD-575)
         if (isEditConflict(error)) {
           setEditConflict(true);
@@ -121,7 +138,7 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
         }
       }
     },
-    [updateDataset, dataset.updatedAt]
+    [updateDataset, dataset.updatedAt, dataset.name, captureHere]
   );
 
   // 기본 저장과 충돌 창의 「덮어쓰기」가 같은 잠금을 쓴다(WD-683) — 한쪽이 진행 중일 때 다른 쪽이 PUT 을 또 보내지 않게
