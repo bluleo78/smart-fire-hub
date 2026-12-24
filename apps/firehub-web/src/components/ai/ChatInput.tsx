@@ -50,6 +50,14 @@ function joinDrafts(first: string, second: string): string {
   return second.trim() === '' ? first : `${first}\n${second}`;
 }
 
+/** 첨부의 이미지 미리보기 주소를 놓아준다 */
+function revokePreviews(files: PendingFile[]) {
+  files.forEach(f => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); });
+}
+
+/** 한 번에 붙일 수 있는 파일 수 — 서버 한도(max-files-per-request)와 같다 */
+const MAX_FILES = 3;
+
 interface ChatInputProps {
   /** 보내지 않은 글·첨부를 둘 보관소(WD-1874). 입력창이 새로 마운트돼도 이어진다. 미지정이면 이 입력창과 함께 사라진다. */
   draftStore?: ChatInputStore;
@@ -127,8 +135,11 @@ export function ChatInput({
   }, []);
 
   const addFiles = (newFiles: File[]) => {
-    // 올리는 중에는 받지 않는다 — 새 첨부가 있으면 보내지 못한 첨부를 돌려받지 못한다 (WD-1843)
-    if (isUploading) return;
+    // 올리는 중에는 입력칸·첨부 버튼처럼 받지 않는다. 끌어다 놓기만 막을 표시가 없어 이유를 알린다 (WD-1843)
+    if (isUploading) {
+      if (newFiles.length > 0) toast.info('파일을 올리는 중이라 잠시 뒤에 첨부할 수 있습니다.');
+      return;
+    }
     const valid: PendingFile[] = [];
     for (const file of newFiles) {
       const category = getCategory(file.type);
@@ -141,8 +152,8 @@ export function ChatInput({
         toast.error(`파일이 너무 큽니다: ${file.name} (최대 ${formatFileSize(limit)})`);
         continue;
       }
-      if (pendingFiles.length + valid.length >= 3) {
-        toast.error('파일은 최대 3개까지 첨부할 수 있습니다.');
+      if (pendingFiles.length + valid.length >= MAX_FILES) {
+        toast.error(`파일은 최대 ${MAX_FILES}개까지 첨부할 수 있습니다.`);
         break;
       }
       valid.push({
@@ -159,8 +170,7 @@ export function ChatInput({
   const removeFile = (index: number) => {
     setPendingFiles(prev => {
       const next = [...prev];
-      if (next[index].previewUrl) URL.revokeObjectURL(next[index].previewUrl!);
-      next.splice(index, 1);
+      revokePreviews(next.splice(index, 1));
       return next;
     });
   };
@@ -184,21 +194,26 @@ export function ChatInput({
     const result = onSend(trimmed, sentFiles.length > 0 ? sentFiles : undefined);
     setMessage('');
     setPendingFiles(prev => {
-      prev.forEach(f => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); });
+      revokePreviews(prev);
       return [];
     });
-    // 보내지 못했으면(false) 글·첨부를 되돌려 준다 (WD-1004). 그 사이 입력칸에 생긴 글은 지우지 않고 뒤에 잇고(WD-1842), 새 첨부가 있으면 덮지 않는다.
+    // 보내지 못했으면(false) 글·첨부를 되돌려 준다 (WD-1004). 그 사이 입력칸에 생긴 글은 지우지 않고 뒤에 잇고(WD-1842),
+    // 새 첨부도 뒤에 합친다. 3개를 넘어 빠지는 새 첨부는 이름을 알린다 (WD-1843).
     // 이미지 미리보기 URL 은 위에서 해제했으므로 되돌릴 때 File 로 다시 만든다.
     if (result) {
       void result.then(sent => {
         if (sent) return;
         // 업로드 중 거절된 다른 질문의 초안이 들어와 있을 수 있어 둘 다 남긴다. 첨부만 보냈으면 지금 글 그대로.
+        const returned = pendingFiles.map(f => (f.previewUrl ? { ...f, previewUrl: URL.createObjectURL(f.file) } : f));
+        const merged = [...returned, ...store.read().files];
+        const dropped = merged.slice(MAX_FILES);
+        revokePreviews(dropped);
+        if (dropped.length > 0) {
+          toast.error(`파일은 최대 ${MAX_FILES}개까지 첨부할 수 있어 뺐습니다: ${dropped.map(f => f.file.name).join(', ')}`);
+        }
         store.update(d => ({
           message: joinDrafts(trimmed, d.message),
-          files:
-            d.files.length > 0
-              ? d.files
-              : pendingFiles.map(f => (f.previewUrl ? { ...f, previewUrl: URL.createObjectURL(f.file) } : f)),
+          files: merged.slice(0, MAX_FILES),
         }));
       });
     }
@@ -337,7 +352,7 @@ export function ChatInput({
           variant="ghost"
           size="icon"
           className="shrink-0 h-[44px] w-[44px] text-muted-foreground hover:text-foreground"
-          disabled={isDisabled || pendingFiles.length >= 3}
+          disabled={isDisabled || pendingFiles.length >= MAX_FILES}
           onClick={() => fileInputRef.current?.click()}
           title="파일 첨부"
         >

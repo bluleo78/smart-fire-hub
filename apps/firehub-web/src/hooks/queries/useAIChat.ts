@@ -260,7 +260,8 @@ export function useAIChat(options?: {
   const sendSeqRef = useRef(0);
   // WD-1842: 진행 중인 전송의 자리. 한 번에 한 전송만 받아, 겹친 전송이 나오던 답변을 끊지 않게 한다.
   // state 와 달리 바로 읽히며, 놓을 때는 자기 token 일 때만 놓아 앞 전송의 늦은 종료가 새 전송의 자리를 풀지 않는다.
-  const activeSendRef = useRef<symbol | null>(null);
+  // WD-1843: 자리 자체가 올리기를 끊는 손잡이다 — 대화를 옮기면 끊어, 새 대화의 입력창이 버려질 올리기를 기다리지 않게 한다.
+  const activeSendRef = useRef<AbortController | null>(null);
   const setCurrentSessionId = useCallback((id: string | null) => {
     currentSessionIdRef.current = id;
     setCurrentSessionIdState(id);
@@ -467,6 +468,7 @@ export function useAIChat(options?: {
    */
   const detachStream = useCallback((): boolean => {
     sendSeqRef.current += 1;
+    activeSendRef.current?.abort();
     activeSendRef.current = null;
     waitingSendRef.current = false;
     // WD-1876: 새 대화·다른 대화·중단으로 떠나면 감시와 조회도 멈춘다
@@ -766,7 +768,7 @@ export function useAIChat(options?: {
       toast.info(OVERLAPPING_SEND_MESSAGE);
       return false;
     }
-    const token = Symbol();
+    const token = new AbortController();
     activeSendRef.current = token;
     const release = () => {
       if (activeSendRef.current === token) activeSendRef.current = null;
@@ -817,23 +819,26 @@ export function useAIChat(options?: {
     if (files && files.length > 0) {
       setIsUploading(true);
       try {
-        const uploaded = await uploadFiles(files);
+        const uploaded = await uploadFiles(files, token.signal);
         fileIds = uploaded.map(f => f.id);
-        attachments = uploaded.map(f => ({
+        // 미리보기는 순서로 짝짓는다 — 이름이 같은 이미지가 둘일 수 있다 (WD-1843)
+        attachments = uploaded.map((f, i) => ({
           id: f.id,
           name: f.originalName,
           mimeType: f.mimeType,
           fileSize: f.fileSize,
           category: f.fileCategory,
           previewUrl: f.mimeType.startsWith('image/')
-            ? createTrackedBlobUrl(files.find(file => file.name === f.originalName) ?? files[0])
+            ? createTrackedBlobUrl(files[i])
             : undefined,
         }));
       } catch {
-        toast.error('파일 업로드에 실패했습니다.');
-        setIsUploading(false);
-        release();
-        return false;
+        // 대화를 옮겨 끊은 것은 실패가 아니다 — 아래에서 대화가 바뀌었다고 알린다 (WD-1843)
+        if (!token.signal.aborted) {
+          toast.error('파일 업로드에 실패했습니다.');
+          release();
+          return false;
+        }
       } finally {
         setIsUploading(false);
       }
