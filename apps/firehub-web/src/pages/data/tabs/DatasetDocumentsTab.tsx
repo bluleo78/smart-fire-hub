@@ -14,7 +14,7 @@ import {
 import { useBinding, useOntologyById } from '../../../hooks/queries/useMapping';
 import { offlineListMessage, offlineMessage } from '../../../hooks/useOnlineStatus';
 import { useRemovedItemFocus } from '../../../hooks/useRemovedItemFocus';
-import { extractApiError, isUserSwitchedError } from '../../../lib/api-error';
+import { handleLateApiError } from '../../../lib/api-error';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import type { DocumentFileResponse } from '../../../types/document';
 import { DocumentList } from '../components/DocumentList';
@@ -32,14 +32,6 @@ interface DatasetDocumentsTabProps {
 
 /** 업로드 허용 확장자 — 텍스트 추출 가능한 문서 형식. */
 const ACCEPT = '.pdf,.docx,.doc,.txt,.md';
-
-/** 실패 알림 — 탭을 떠난 뒤에도 어느 파일인지 알도록 이름이 든 문구에 서버 사유를 붙인다 (WD-1898) */
-function toastFailure(error: unknown, message: string) {
-  // 다른 사용자 감지(WD-1122) — 화면이 곧 다시 열리므로 알리지 않는다
-  if (isUserSwitchedError(error)) return;
-  const reason = extractApiError(error, '');
-  toast.error(reason ? `${message} — 사유: ${reason}` : `${message}.`);
-}
 
 /**
  * DOCUMENT 데이터셋 전용 탭. 문서 업로드/목록/삭제를 제공한다.
@@ -94,7 +86,7 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
       setUploadKey((k) => k + 1);
     } catch (err) {
       // 백엔드 ErrorResponse.message(중복 등 구체적 사유)를 함께 보인다
-      toastFailure(err, `「${name}」 업로드에 실패했습니다`);
+      handleLateApiError(err, `「${name}」 업로드에 실패했습니다`, name);
     }
   };
 
@@ -104,7 +96,7 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
       await remove.mutateAsync(id);
       toast.success(`「${originalName}」 문서를 삭제했습니다.`);
     } catch (err) {
-      toastFailure(err, `「${originalName}」 문서 삭제에 실패했습니다`);
+      handleLateApiError(err, `「${originalName}」 문서 삭제에 실패했습니다`);
     }
   };
 

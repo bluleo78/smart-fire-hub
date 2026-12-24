@@ -121,12 +121,12 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
   });
 
   it('업로드 실패 시 백엔드 사유(ErrorResponse.message)를 토스트로 표시한다 (#284)', async () => {
-    const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.json({ message: '이미 업로드된 동일 문서입니다.', errors: null }, { status: 409 }));
+    const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.json({ message: '이미 업로드된 동일 문서입니다: duplicate.pdf', errors: null }, { status: 400 }));
     const { user } = renderTab([upload.handler], { documents: [] });
     await uploadFile(user, 'duplicate.pdf');
 
-    // 일반 메시지 대신 백엔드 구체적 사유가 표시되어야 한다
-    expect(await screen.findByText('「duplicate.pdf」 업로드에 실패했습니다 — 사유: 이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
+    // 일반 메시지 대신 백엔드 구체적 사유가 표시되어야 한다. 서버 사유 끝에도 파일 이름이 있지만 알림에는 한 번만 나온다
+    expect(await screen.findByText('「duplicate.pdf」 업로드에 실패했습니다 — 사유: 이미 업로드된 동일 문서입니다')).toBeInTheDocument();
     expect(screen.queryByText('「duplicate.pdf」 업로드에 실패했습니다.')).not.toBeInTheDocument();
   });
 
@@ -166,7 +166,7 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
     const gate = createGate();
     const upload = captureRequests('post', '/datasets/1/documents', async () => {
       await gate.promise;
-      return HttpResponse.json({ message: '이미 업로드된 동일 문서입니다.' }, { status: 409 });
+      return HttpResponse.json({ message: '이미 업로드된 동일 문서입니다: duplicate.pdf' }, { status: 400 });
     });
     const { user } = renderDatasetDetail(DATASET_ID, {
       path: '/data/datasets/1?tab=documents',
@@ -179,7 +179,7 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
     await user.click(screen.getByRole('tab', { name: '정보' }));
     await waitFor(() => expect(screen.queryByTestId('document-list-section')).not.toBeInTheDocument());
     gate.release();
-    expect(await screen.findByText('「duplicate.pdf」 업로드에 실패했습니다 — 사유: 이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
+    expect(await screen.findByText('「duplicate.pdf」 업로드에 실패했습니다 — 사유: 이미 업로드된 동일 문서입니다')).toBeInTheDocument();
   });
 
   it('문서를 삭제하면 DELETE 가 호출된다', async () => {
@@ -429,8 +429,6 @@ describe('문서 탭 — 진행 중 잠금과 이름 든 알림 (WD-1898)', () =
     const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.error());
     const del = captureRequests('delete', '/datasets/1/documents/1', () => HttpResponse.error());
     const { user, queryClient } = renderDocumentsDetail([upload.handler, del.handler]);
-    // 시험용 클라이언트는 mutation 이 networkMode 'always' 라 문제가 드러나지 않는다 — 앱처럼 기본값으로 되돌린다
-    queryClient.setDefaultOptions({ ...queryClient.getDefaultOptions(), mutations: undefined });
     await screen.findByRole('cell', { name: 'document_1.pdf' });
     act(() => onlineManager.setOnline(false));
     await uploadFile(user);

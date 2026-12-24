@@ -55,8 +55,6 @@ export function useUploadDocument(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation<DocumentFileResponse, unknown, File>({
     mutationKey: [UPLOAD_DOCUMENT_MUTATION_KEY, datasetId],
-    // 오프라인이어도 멈추지 않고 바로 실패시킨다 — 기본값이면 pending 인 채 잠금이 탭을 옮겨도 남고, 연결되면 뒤늦게 나간다 (WD-1898)
-    networkMode: 'always',
     mutationFn: (file) => documentsApi.uploadDocument(datasetId, file).then((r) => r.data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'documents'] });
@@ -68,8 +66,6 @@ export function useDeleteDocument(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation<void, unknown, number>({
     mutationKey: [DELETE_DOCUMENT_MUTATION_KEY, datasetId],
-    // 업로드와 같은 까닭 — 삭제가 뒤늦게 나가면 문서가 말없이 사라진다 (WD-1898)
-    networkMode: 'always',
     mutationFn: (documentId) => documentsApi.deleteDocument(datasetId, documentId).then((r) => r.data),
     onSuccess: (_data, documentId) => {
       const queryKey = ['datasets', datasetId, 'documents'];
