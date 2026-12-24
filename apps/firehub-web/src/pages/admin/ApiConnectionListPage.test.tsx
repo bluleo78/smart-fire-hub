@@ -1058,7 +1058,7 @@ describe('API 연결 목록 — 서버 Base URL 거절 칸 오류 (WD-1249)', ()
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    expect(await screen.findByText(DNS_MESSAGE)).toBeInTheDocument();
+    expect(await screen.findByText(staleFailedToast(DNS_MESSAGE))).toBeInTheDocument();
 
     await openCreateDialog(user);
     expect(baseUrlInput()).toHaveValue('');
@@ -1074,7 +1074,7 @@ describe('API 연결 목록 — 서버 Base URL 거절 칸 오류 (WD-1249)', ()
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await openCreateDialog(user);
 
-    expect(await screen.findByText(DNS_MESSAGE)).toBeInTheDocument();
+    expect(await screen.findByText(staleFailedToast(DNS_MESSAGE))).toBeInTheDocument();
     expect(baseUrlInput()).not.toHaveAttribute('aria-invalid', 'true');
     expect(document.querySelectorAll('p[id$="-error"]')).toHaveLength(0);
   });
@@ -1138,7 +1138,9 @@ function renderRouted(path: string, handlers: Handlers = []) {
 const makeList = (n: number) =>
   Array.from({ length: n }, (_, k) => createApiConnection({ id: k + 1, name: `연결 ${k + 1}`, baseUrl: `https://api${k + 1}.example.com` }));
 
-const CREATED_TOAST = 'API 연결이 생성되었습니다.';
+/** 닫힌 창의 요청이 끝났을 때의 알림 — 어느 연결인지 이름을 넣는다 (WD-1795) */
+const STALE_CREATED_TOAST = '"새 API 연결" 연결이 생성되었습니다.';
+const staleFailedToast = (reason: string) => `"새 API 연결" 연결 생성에 실패했습니다 — 사유: ${reason}`;
 
 /** 「새 연결」 창을 열어 검증을 통과하는 값으로 채운다 */
 async function openAndFill(user: ReturnType<typeof renderList>['user']) {
@@ -1208,7 +1210,7 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
 
     gates[0].release();
 
-    expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
+    expect(await screen.findByText(STALE_CREATED_TOAST)).toBeInTheDocument();
     await waitFor(() => expect(listRequests.length).toBeGreaterThan(before));
     await settleRender();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
@@ -1223,7 +1225,7 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
 
     gates[0].release();
 
-    expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
+    expect(await screen.findByText(STALE_CREATED_TOAST)).toBeInTheDocument();
     await openCreateDialog(user);
     expect(nameInput()).toHaveValue('');
   });
@@ -1446,12 +1448,13 @@ describe('API 연결 목록 — 만드는 중의 입력·다시 연 창 (WD-1795
     expect(nameInput()).toBeEnabled();
     expect(screen.queryByRole('button', { name: '만드는 중...' })).not.toBeInTheDocument();
     gates[0].release();
-    expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
+    expect(await screen.findByText(STALE_CREATED_TOAST)).toBeInTheDocument();
   });
 
   it.each([
-    ['성공', createdResponse, CREATED_TOAST],
-    ['실패(409)', () => failed(409, '이미 있는 연결 이름입니다.'), '이미 있는 연결 이름입니다.'],
+    ['성공', createdResponse, STALE_CREATED_TOAST],
+    ['실패(409)', () => failed(409, '이미 있는 연결 이름입니다.'), staleFailedToast('이미 있는 연결 이름입니다.')],
+    ['사유 없는 실패(네트워크)', () => HttpResponse.error(), '"새 API 연결" 연결 생성에 실패했습니다.'],
   ])('다시 연 창에서 만드는 동안 앞 요청이 %s 로 끝나도 지금 창은 계속 만드는 중이다', async (_label, first, toastText) => {
     const { user, gates, bodies } = renderHeldCreates(first, createdResponse);
     await openAndFill(user);
@@ -1495,7 +1498,7 @@ describe('API 연결 목록 — 만드는 중의 입력·다시 연 창 (WD-1795
     await settleRender();
     expect(bodies).toHaveLength(1);
     gates[0].release();
-    expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
+    expect(await screen.findByText(STALE_CREATED_TOAST)).toBeInTheDocument();
   });
 
   it('앞 요청이 실패로 끝나면 같은 이름으로 다시 만들 수 있다', async () => {
@@ -1503,12 +1506,64 @@ describe('API 연결 목록 — 만드는 중의 입력·다시 연 창 (WD-1795
     await createSameNameAgain(user);
 
     gates[0].release();
-    expect(await screen.findByText('서버 오류')).toBeInTheDocument();
+    expect(await screen.findByText(staleFailedToast('서버 오류'))).toBeInTheDocument();
     await user.click(createButton());
 
     await waitFor(() => expect(bodies).toHaveLength(2));
     gates[1].release();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('앞 요청이 끝나면 이름 칸의 「만드는 중」 안내가 사라진다', async () => {
+    const { user, gates } = renderHeldCreates(createdResponse);
+    await createSameNameAgain(user);
+    await waitFor(() => expect(nameInput()).toHaveAccessibleDescription(DUPLICATE_PENDING));
+
+    gates[0].release();
+
+    await waitFor(() => expect(screen.queryByText(DUPLICATE_PENDING)).not.toBeInTheDocument());
+    expect(nameInput()).not.toHaveAttribute('aria-invalid', 'true');
+    expect(nameInput()).toHaveValue('  새 api 연결  ');
+  });
+
+  it('앞 요청이 끝나도 그사이 이름 칸에 붙은 다른 오류는 남는다', async () => {
+    const { user, gates } = renderHeldCreates(createdResponse);
+    await createSameNameAgain(user);
+    await user.clear(nameInput());
+    await user.click(createButton());
+    await waitFor(() => expect(nameInput()).toHaveAttribute('aria-invalid', 'true'));
+    const other = nameInput().getAttribute('aria-describedby');
+
+    gates[0].release();
+
+    expect(await screen.findByText(STALE_CREATED_TOAST)).toBeInTheDocument();
+    await settleRender();
+    expect(nameInput()).toHaveAttribute('aria-invalid', 'true');
+    expect(nameInput()).toHaveAttribute('aria-describedby', other);
+  });
+
+  it('다른 이름의 요청이 먼저 끝나면 아직 만드는 중인 이름의 안내는 남는다', async () => {
+    const { user, gates, bodies } = renderHeldCreates(createdResponse, createdResponse);
+    await openAndFill(user);
+    await user.click(createButton());
+    await closeDialog(user);
+    await openCreateDialog(user);
+    await fillValidApiKeyForm(user, '두 번째 연결');
+    await user.click(createButton());
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    await closeDialog(user);
+    await openCreateDialog(user);
+    await fillValidApiKeyForm(user, '두 번째 연결');
+    await user.click(createButton());
+    await waitFor(() => expect(nameInput()).toHaveAccessibleDescription(DUPLICATE_PENDING));
+
+    gates[0].release();
+    expect(await screen.findByText(STALE_CREATED_TOAST)).toBeInTheDocument();
+    await settleRender();
+    expect(nameInput()).toHaveAccessibleDescription(DUPLICATE_PENDING);
+
+    gates[1].release();
+    await waitFor(() => expect(screen.queryByText(DUPLICATE_PENDING)).not.toBeInTheDocument());
   });
 
   it('만드는 중에 연결 테스트가 errors.baseUrl 400 으로 실패하면 잠긴 칸 대신 토스트로 알린다', async () => {

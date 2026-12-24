@@ -35,7 +35,14 @@ import {
   withoutKeys,
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
-import { handleApiError, isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
+import {
+  extractApiError,
+  handleApiError,
+  isForbiddenError,
+  isRetryableLoadError,
+  isUserSwitchedError,
+  listLoadErrorProps,
+} from '@/lib/api-error';
 import { useE2ERenderCount } from '@/lib/e2e-render-count';
 import { parseNonNegativeInt } from '@/lib/pagination';
 import { hasVisibleText } from '@/lib/text-rules';
@@ -90,6 +97,9 @@ import { ExtraHeadersFields } from './components/ExtraHeadersFields';
 const CREATE_FIELD_ORDER = ['name', 'baseUrl', 'healthCheckPath', ...AUTH_FIELD_KEYS] as const;
 type CreateFieldKey = (typeof CREATE_FIELD_ORDER)[number];
 type CreateFieldErrors = FieldErrors<CreateFieldKey>;
+
+/** 같은 이름의 만들기가 아직 진행 중일 때 이름 칸에 다는 안내 — 그 요청이 끝나면 지운다 (WD-1795) */
+const SAME_NAME_PENDING = '같은 이름의 연결을 만드는 중입니다. 잠시 뒤 다시 시도하세요.';
 
 /**
  * 저장 전 연결 테스트 한 번(WD-1784) — 시험한 값의 키와 그 결과를 한 덩어리로 둔다(result 가 null 이면 진행 중).
@@ -244,6 +254,8 @@ export default function ApiConnectionListPage() {
   // (WD-1795) 아직 끝나지 않은 만들기의 이름(서버 중복 판정에 맞춰 공백 제거·소문자) — 창을 닫았다 다시 열어 같은 연결을
   // 두 번 보내지 않게 한다. 닫힌 창의 요청도 끝날 때까지 남아야 하므로 resetForm 이 비우지 않고, 화면에 그리지 않아 ref 로 둔다.
   const creatingNamesRef = useRef<Set<string>>(new Set());
+  // (WD-1795) 이름 칸에 마지막으로 단 SAME_NAME_PENDING 이 가리키는 이름 — 그 요청이 끝날 때만 안내를 지운다.
+  const pendingNameErrorKeyRef = useRef<string | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [authType, setAuthType] = useState<ApiConnectionAuthType>('API_KEY');
@@ -489,7 +501,8 @@ export default function ApiConnectionListPage() {
     // (WD-1795) 같은 이름의 만들기가 아직 진행 중이면 보내지 않고 이름 칸에 알린다 — 「연결 테스트」는 막지 않는다
     const nameKey = name.trim().toLowerCase();
     if (!nextErrors.name && creatingNamesRef.current.has(nameKey)) {
-      nextErrors.name = '같은 이름의 연결을 만드는 중입니다. 잠시 뒤 다시 시도하세요.';
+      nextErrors.name = SAME_NAME_PENDING;
+      pendingNameErrorKeyRef.current = nameKey;
     }
 
     // 인증 칸은 지금 보이는 칸만 검사한다(유형·위치에 따라 칸이 바뀐다)
@@ -523,7 +536,8 @@ export default function ApiConnectionListPage() {
     creatingNamesRef.current.add(nameKey);
     try {
       await createMutation.mutateAsync(data);
-      toast.success('API 연결이 생성되었습니다.');
+      // (WD-1795) 닫힌 창의 요청이면 이름을 넣는다 — 지금 창에서 만드는 연결의 결과로 읽히지 않게
+      toast.success(request.isStale() ? `"${data.name}" 연결이 생성되었습니다.` : 'API 연결이 생성되었습니다.');
       // (WD-1784) 요청 뒤 창이 닫힌 적이 있으면 지금 창·입력은 이 요청의 것이 아니다 — 닫을 때 이미 폼을 비웠으므로 건드리지 않는다
       if (!request.isStale()) {
         setDialogOpen(false);
@@ -534,10 +548,20 @@ export default function ApiConnectionListPage() {
       // 닫힌 창의 늦은 실패는 지금 창의 진행 상태를 풀지 않는다.
       if (!request.isStale()) flushSync(() => setCreating(false));
       if (showServerFieldErrors(error, request)) return;
+      // (WD-1795) 닫힌 창의 실패에는 이름과 사유를 함께 알린다. 사용자 바뀜은 handleApiError 처럼 알리지 않는다(화면이 곧 다시 열린다)
+      if (request.isStale() && !isUserSwitchedError(error)) {
+        const reason = extractApiError(error, '');
+        toast.error(`"${data.name}" 연결 생성에 실패했습니다${reason ? ` — 사유: ${reason}` : '.'}`);
+        return;
+      }
       handleApiError(error, 'API 연결 생성에 실패했습니다.');
     } finally {
       // (WD-1795) 닫힌 창의 요청(stale)이어도 끝났으면 같은 이름을 다시 만들 수 있게 푼다
       creatingNamesRef.current.delete(nameKey);
+      // 이 요청 때문에 단 「만드는 중」 안내가 남아 있으면 지운다 — 그사이 붙은 다른 이름 오류는 그대로 둔다
+      if (pendingNameErrorKeyRef.current === nameKey) {
+        setErrors((prev) => (prev.name === SAME_NAME_PENDING ? withoutKeys(prev, 'name') : prev));
+      }
     }
   };
 
