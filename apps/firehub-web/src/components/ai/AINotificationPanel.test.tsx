@@ -1333,6 +1333,147 @@ describe('AINotificationPanel 필터를 바꾼 뒤 응답 전 (WD-1877)', () => 
   });
 });
 
+// WD-1877 리뷰 후속: 「안 읽음」을 받아 둔 뒤 「전체」에서 읽고 돌아가면, 재조회가 끝날 때까지 방금 읽은 알림이 안 읽은 모습으로 보였다
+describe('AINotificationPanel 읽음 처리한 뒤의 「안 읽음」 (WD-1877)', () => {
+  const unreadItem = (n: number) => screen.queryByRole('button', { name: `AI 인사이트: 알림 ${n} (안 읽음)` });
+
+  /** 읽음 상태를 기억하는 서버와 패널 — hold 뒤의 「안 읽음」 조회는 release 까지 잡아 둔다 */
+  async function renderReadable() {
+    const read = new Set<number>();
+    const gate = createGate();
+    const server = { held: false, heldRequests: 0 };
+    const list = () => [1, 2].map((id) => createMessage({ id, jobId: null, executionId: null, title: `알림 ${id}`, read: read.has(id) }));
+    const view = renderPanel([], [
+      http.get('/api/v1/proactive/messages', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('unreadOnly') !== 'true') return HttpResponse.json(list());
+        if (server.held) {
+          server.heldRequests += 1;
+          await gate.promise;
+        }
+        return HttpResponse.json(list().filter((m) => !m.read));
+      }),
+      http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: 2 - read.size })),
+      http.put('/api/v1/proactive/messages/read-all', () => {
+        [1, 2].forEach((id) => read.add(id));
+        return HttpResponse.json({});
+      }),
+      http.put('/api/v1/proactive/messages/:id/read', ({ params }) => {
+        read.add(Number(params.id));
+        return HttpResponse.json({});
+      }),
+    ]);
+    // 「안 읽음」을 한 번 받아 둔다
+    await screen.findByRole('button', { name: 'AI 인사이트: 알림 1 (안 읽음)' });
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await waitFor(() => expect(querySpinner()).toBeNull());
+    expect(unreadItem(1)).toBeInTheDocument();
+    server.held = true;
+    return { view, server, release: gate.release };
+  }
+
+  it.each([
+    ['알림 하나를 읽으면', '하나'],
+    ['「전체 읽음」을 누르면', '전체'],
+  ])('「전체」에서 %s 「안 읽음」으로 돌아가도 응답 전에 읽은 알림이 보이지 않는다', async (_, kind) => {
+    const { view, server, release } = await renderReadable();
+    await view.user.click(screen.getByRole('tab', { name: '전체' }));
+
+    if (kind === '하나') {
+      await view.user.click(screen.getByRole('button', { name: 'AI 인사이트: 알림 1 (안 읽음)' }));
+      await view.user.keyboard('{Escape}');
+    } else {
+      await view.user.click(screen.getByRole('button', { name: /전체를 읽음 처리/ }));
+    }
+    // 읽음 처리가 끝나 「전체」가 다시 받아질 때까지 기다린다
+    expect(await screen.findByRole('button', { name: 'AI 인사이트: 알림 1' })).toBeInTheDocument();
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await waitFor(() => expect(server.heldRequests).toBe(1));
+
+    // 남은 알림은 불러오는 중으로 바뀌지 않고 바로 보인다
+    const expectOnlyUnread = () => {
+      expect(unreadItem(1)).not.toBeInTheDocument();
+      expect(querySpinner()).toBeNull();
+      if (kind === '하나') expect(unreadItem(2)).toBeInTheDocument();
+      else expect(screen.getByText('안 읽은 알림이 없습니다')).toBeInTheDocument();
+    };
+    expectOnlyUnread();
+    release();
+    // 뺀 뒤에도 서버에서 다시 받는다
+    await waitFor(() => expect(view.queryClient.isFetching({ queryKey: ['proactive', 'messages'] })).toBe(0));
+    expectOnlyUnread();
+  });
+
+  it('「더 보기」를 기다리는 사이 하나를 읽고 「더 보기」가 실패해도 보던 목록이 남는다', async () => {
+    const all = Array.from({ length: 50 }, (_, i) => createMessage({ id: i + 1, jobId: null, executionId: null, title: `알림 ${i + 1}`, read: false }));
+    const gate = createGate();
+    let failing = false;
+    let failures = 0;
+    const view = renderPanel(all, [
+      http.get('/api/v1/proactive/messages', async () => {
+        if (!failing) return HttpResponse.json(all);
+        await gate.promise;
+        failures += 1;
+        return HttpResponse.json({}, { status: 400 });
+      }),
+    ]);
+    await screen.findByRole('button', { name: 'AI 인사이트: 알림 1 (안 읽음)' });
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    const more = await screen.findByText('더 보기');
+    await waitFor(() => expect(more).not.toHaveAttribute('aria-disabled'));
+    failing = true;
+    await view.user.click(more);
+    await view.user.click(unreadItem(1)!);
+    await view.user.keyboard('{Escape}');
+    // 읽음 처리가 끝나 앞 쪽 캐시에서 빠질 때까지 기다린다
+    await waitFor(() =>
+      expect(view.queryClient.getQueryData(['proactive', 'messages', { limit: 50, unreadOnly: true }])).toHaveLength(49),
+    );
+    gate.release();
+
+    await waitFor(() => expect(failures).toBeGreaterThan(1));
+    await waitFor(() => expect(view.queryClient.isFetching({ queryKey: ['proactive', 'messages'] })).toBe(0));
+    expect(unreadItem(2)).toBeInTheDocument();
+    expect(screen.queryByText('알림 목록을 불러오지 못했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('「안 읽음」을 보면서 읽으면 다시 받는 동안 보던 목록이 남는다', async () => {
+    const { view, server, release } = await renderReadable();
+
+    await view.user.click(unreadItem(1)!);
+    await view.user.keyboard('{Escape}');
+    await waitFor(() => expect(server.heldRequests).toBe(1));
+
+    expect(querySpinner()).toBeNull();
+    expect(unreadItem(2)).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(unreadItem(1)).not.toBeInTheDocument());
+    expect(unreadItem(2)).toBeInTheDocument();
+  });
+
+  it('필터를 바꿔 기다리는 동안 「알림을 불러오는 중」을 낭독하고, 받으면 거둔다', async () => {
+    const gate = createGate();
+    const message = createMessage({ id: 1, title: '알림 1', read: false });
+    const view = renderPanel([message], [
+      http.get('/api/v1/proactive/messages', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('unreadOnly') === 'true') await gate.promise;
+        return HttpResponse.json([message]);
+      }),
+    ]);
+    await screen.findByRole('button', { name: 'AI 인사이트: 알림 1 (안 읽음)' });
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+
+    // 낭독 지연(DelayedStatus) 뒤 숨기지 않은 노드로 문구가 드러난다
+    await waitFor(() => {
+      const text = screen.getByText('알림을 불러오는 중');
+      expect(text).not.toHaveAttribute('aria-hidden');
+      expect(text.closest('[role="status"]')).not.toBeNull();
+    });
+    gate.release();
+    await waitFor(() => expect(screen.queryByText('알림을 불러오는 중')).not.toBeInTheDocument());
+    expect(unreadItem(1)).toBeInTheDocument();
+  });
+});
+
 // WD-1857: 첫 조회 실패가 「새 알림이 없습니다」로 보였다 — 빈 상태가 아니라 실패로 알려야 한다
 describe('AINotificationPanel 조회·전체 읽음 실패 안내 (WD-1857)', () => {
   const LOAD_FAILURE_TEXT = '알림 목록을 불러오지 못했습니다.';

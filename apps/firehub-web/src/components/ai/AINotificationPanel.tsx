@@ -761,6 +761,8 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
             {isLoading || waiting ? (
               <div className="flex items-center justify-center py-10">
                 <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+                {/* 필터를 바꿀 때마다 목록 대신 스피너가 보이므로 낭독기에도 알린다. 바로 끝나는 조회는 낭독 지연 전에 사라져 읽지 않는다 (WD-1877) */}
+                <DelayedStatus className="sr-only">알림을 불러오는 중</DelayedStatus>
               </div>
             ) : offline ? (
               // 연결되면 저절로 다시 받으므로 「다시 시도」는 두지 않는다 (WD-1857)

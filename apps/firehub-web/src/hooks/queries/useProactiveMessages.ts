@@ -7,6 +7,7 @@ import type {
   ProactiveJob,
   ProactiveJobExecution,
   ProactiveJobExecutionSummary,
+  ProactiveMessage,
   ReportListItem,
   UpdateProactiveJobRequest,
   UpdateReportTemplateRequest,
@@ -614,14 +615,30 @@ export function useUnreadCount() {
   });
 }
 
+/**
+ * 읽음 처리 성공을 알림 캐시에 반영한다 — 하나 읽음·전체 읽음 공용 (WD-1877).
+ * 보고 있지 않은 「안 읽음」 목록은 무효화만 하면 다음에 열 때 재조회가 끝날 때까지 방금 읽은 알림이 보이므로 먼저 뺀다.
+ * 캐시를 통째로 지우지 않는 이유: 「더 보기」가 실패하면 앞 쪽 캐시로 돌아가는데, 그것까지 지우면 보던 목록이 실패 안내로 바뀐다.
+ * 지금 보고 있는 목록(active)은 빼지 않고 다시 받기만 한다 — 누른 알림이 그 자리에서 갑자기 사라지지 않게.
+ *
+ * @param isRead 이번에 읽음 처리한 알림인지
+ */
+function syncMessagesAfterRead(queryClient: QueryClient, isRead: (message: ProactiveMessage) => boolean) {
+  queryClient.setQueriesData<ProactiveMessage[]>(
+    // 키는 부분 일치라 limit 이 달라도 「안 읽음」 목록이면 모두 걸린다
+    { queryKey: [...KEYS.messages, { unreadOnly: true }], type: 'inactive' },
+    (old) => old?.filter((message) => !isRead(message)),
+  );
+  // 빼는 것이 무효화보다 먼저다 — 캐시를 쓰면 무효화 표시가 풀려 다음에 열 때 다시 받지 않는다
+  queryClient.invalidateQueries({ queryKey: KEYS.messages });
+  queryClient.invalidateQueries({ queryKey: KEYS.unreadCount });
+}
+
 export function useMarkAsRead() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: number) => proactiveApi.markAsRead(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: KEYS.messages });
-      queryClient.invalidateQueries({ queryKey: KEYS.unreadCount });
-    },
+    onSuccess: (_data, id) => syncMessagesAfterRead(queryClient, (message) => message.id === id),
   });
 }
 
@@ -629,10 +646,7 @@ export function useMarkAllAsRead() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => proactiveApi.markAllAsRead(),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: KEYS.messages });
-      queryClient.invalidateQueries({ queryKey: KEYS.unreadCount });
-    },
+    onSuccess: () => syncMessagesAfterRead(queryClient, () => true),
     // 실패하면 화면에 달라지는 것이 없어 눌리지 않은 듯 보이므로 토스트로 알린다 (WD-1857)
     onError: (err) => handleApiError(err, '전체 읽음 처리에 실패했습니다.'),
   });
