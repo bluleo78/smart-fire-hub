@@ -6,6 +6,7 @@ import { cleanupMarked, nodeProps } from './__fixtures__/neo4j.js';
 import { cleanImpossibleDates, findImpossibleDates, runCleanup } from './clean-impossible-dates.js';
 import { bootstrapConstraints, closeDriver, getSession } from './neo4j-client.js';
 import type { Ontology } from './ontology.js';
+import { entityKey } from './resolver.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 
 const OID = 1866 as VerifiedOntologyId;
@@ -99,6 +100,16 @@ describe('저장된 없는 날짜 정리 (WD-1864)', () => {
     expect((await nodeProps(keyOf(BAD))).발생일).toBe(change.발생일 ?? '2024-13-45');
   });
 
+  it('찾은 뒤 다른 노드로 합쳐졌으면 존치 노드에서 지운다', async () => {
+    // 찾을 때 있던 노드는 병합으로 없어졌고, 존치 노드의 별칭에 그 이름이 남아 있다.
+    const goneName = 'ZZTEST_합칠날짜';
+    await seed(BAD, { 발생일: '2024-13-45', aliases: [goneName] });
+    const list = [{ ...found(goneName), key: entityKey(1, goneName) }];
+
+    expect(await cleanImpossibleDates(OID, list)).toBe(1);
+    expect(await nodeProps(keyOf(BAD))).not.toHaveProperty('발생일');
+  });
+
   it('--apply 가 없으면 지우지 않고 건수와 실행 방법만 알린다', async () => {
     await seed(BAD, { 발생일: '2024-13-45' });
     const lines = await runCleanup(OID, await findImpossibleDates(ONTOLOGY, OID), false);
@@ -126,7 +137,7 @@ describe('저장된 없는 날짜 정리 (WD-1864)', () => {
     await seed(BAD, { correctedProperties: ['발생일'] });
     expect(await runCleanup(OID, list, true)).toEqual([
       '속성 1건을 지웠습니다',
-      '찾은 2건 중 일부는 그사이 바뀌어 남겼습니다 — 다시 미리보기로 확인하세요',
+      '찾은 2건과 수가 다릅니다 — 그사이 값이 바뀌었거나 노드가 합쳐졌을 수 있으니 다시 미리보기로 확인하세요',
     ]);
   });
 });

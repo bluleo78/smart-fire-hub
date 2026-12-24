@@ -2,15 +2,22 @@
 // 속성을 지우는 조건: 이번에 그 속성의 항목을 실제로 뺐고, 남은 항목이 없고, 사람이 정정한(correctedProperties) 값이 아니다.
 // 유일한 예외는 출처 기록이 없는 없는 날짜다. 노드·관계와 sourceChunkIds·sourceDatasetIds 는 건드리지 않는다.
 import { safeStringListCypher, toStringList } from './aliases-cypher.js';
-import { writeGraph } from './graph-write.js';
+import { WriteTargetGoneError, writeGraph } from './graph-write.js';
+import { readNamedMergeRedirects, redirectKey } from './merge-redirects.js';
 import { getSession } from './neo4j-client.js';
 import { isImpossibleDate } from './property-normalizer.js';
-import { PROPERTY_SOURCES_KEY, chunkSourcePrefix, parsePropertySource, sourceProperty } from './property-sources.js';
+import { PROPERTY_SOURCES_KEY, chunkSourcePrefix, parsePropertySource, sameValue, sourceProperty } from './property-sources.js';
 import { userProps } from './reserved-node-keys.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 
-/** 검수 등록까지 마친 「이 묶음에서 읽지 못한 속성」 하나. */
-export interface UnreadProperty { entityKey: string; propertyName: string; chunkId: number; dataType: 'text' | 'number' | 'date' }
+/**
+ * 검수 등록까지 마친 「이 묶음에서 읽지 못한 속성」 하나.
+ * readers 는 같은 묶음에서 그 속성을 읽어 적재한 다른 노드와 그 값이다 — 적재하는 사이 합쳐졌으면 읽은 값은 남아야 한다.
+ */
+export interface UnreadProperty {
+  entityKey: string; propertyName: string; chunkId: number; dataType: 'text' | 'number' | 'date';
+  readers?: { entityKey: string; value: number | string }[];
+}
 
 /** 지울지 판단할 때 보는 노드 — 락을 잡은 뒤의 값이다. props 는 예약 속성을 뺀 사용자 속성. */
 export interface PrunableNode {
@@ -23,6 +30,19 @@ export interface PrunableNode {
  * 사람이 정정한 속성은 어느 쪽으로도 값이 지워지지 않는다(applyDecision 이 뺀다).
  */
 export interface PruneDecision { dropSources: (entry: string) => boolean; dropProperties: string[] }
+
+/**
+ * 잠근 노드에서 뺄 것을 정한다. requested 는 부르는 쪽이 준 key 중 이 노드로 온 것(합쳐 없앤 key 포함),
+ * keptKeyOf 는 key 를 지금 병합 표로 존치 key 로 바꾼다. 트랜잭션을 다시 하면 또 불리므로 바깥 상태를 바꾸지 않는다.
+ */
+export type DecidePrune = (node: PrunableNode, requested: string[], keptKeyOf: (key: string) => string) => PruneDecision;
+
+/** 정리가 도중에 실패했다 — removed 는 실패하기 전에 커밋해 이미 지운 속성 수다. */
+export class PropertyPruneError extends Error {
+  constructor(readonly removed: number, cause: unknown) {
+    super(`옛 속성값 ${removed}건을 지운 뒤 실패했습니다.`, { cause });
+  }
+}
 
 /** 한 트랜잭션이 잠그는 노드 수 — 트랜잭션이 너무 커지지 않게 나눈다. */
 const PRUNE_BATCH = 1000;
@@ -70,10 +90,12 @@ function applyDecision(node: PrunableNode, { dropSources, dropProperties }: Prun
 
 /**
  * keys 의 노드 중 이 온톨로지의 것을 잠그고 읽어, decide 가 정한 출처 항목을 빼고 출처가 없어진 속성을 지운다.
- * batchSize 개씩 한 트랜잭션이며, 지운 속성 수를 돌려준다. 실패하면 던진다(커밋한 묶음은 남고, 다시 돌리면 이어진다).
+ * 그사이 병합으로 없앤 key 는 존치 노드로 돌린다. 옛 key 의 노드가 되살아나 있으면 그 노드도 함께 본다.
+ * batchSize 개씩 한 트랜잭션이며, 지운 속성 수를 돌려준다. 실패하면 커밋한 묶음에서 지운 수를 실은 PropertyPruneError 를
+ * 던진다(커밋한 묶음은 남고, 다시 돌리면 이어진다).
  */
 export async function pruneProperties(
-  ontologyId: VerifiedOntologyId, keys: string[], decide: (node: PrunableNode) => PruneDecision, batchSize = PRUNE_BATCH,
+  ontologyId: VerifiedOntologyId, keys: string[], decide: DecidePrune, batchSize = PRUNE_BATCH,
 ): Promise<number> {
   const sorted = [...new Set(keys)].sort();
   const scope = { ontologyId: ontologyIdParam(ontologyId) };
@@ -84,18 +106,33 @@ export async function pruneProperties(
       const batch = sorted.slice(i, i + batchSize);
       // writeGraph 는 work 를 다시 부를 수 있어 지운 수는 커밋된 결과로만 더한다.
       removed += await writeGraph(session, async (tx) => {
-        const locked = await tx.run(LOCK_AND_READ, { ...scope, keys: batch });
-        const updates = locked.records.flatMap((r) => {
-          // 락을 기다리는 사이 지워진 노드는 key 가 null 이다 — 지울 것이 없으니 넘어간다.
-          if (r.get('key') == null) return [];
-          const node = toPrunableNode(r.get('key'), r.get('type'), r.get('props'));
-          return applyDecision(node, decide(node)) ?? [];
-        });
+        const before = (await readNamedMergeRedirects(tx, ontologyId)).redirects;
+        // 잠글 노드 key → 그 노드로 온 요청 key.
+        const requestedBy = new Map<string, string[]>();
+        for (const key of batch) {
+          for (const target of new Set([key, redirectKey(before, key)])) {
+            requestedBy.set(target, [...(requestedBy.get(target) ?? []), key]);
+          }
+        }
+        const locked = await tx.run(LOCK_AND_READ, { ...scope, keys: [...requestedBy.keys()].sort() });
+        // 락을 기다리는 사이 커밋된 병합까지 보도록 표를 다시 읽는다. 잠그지 않은 노드로 돌아가게 됐으면 처음부터 다시 한다.
+        const { redirects } = await readNamedMergeRedirects(tx, ontologyId);
+        const keptKeyOf = (key: string) => redirectKey(redirects, key);
+        if (batch.some((key) => !requestedBy.has(keptKeyOf(key)))) {
+          throw new WriteTargetGoneError('정리하던 노드가 그사이 승인된 병합으로 합쳐졌습니다.');
+        }
+        // 락을 기다리는 사이 지워진 노드는 key 가 null 이다 — 지울 것이 없으니 넘어간다.
+        const nodes = locked.records.filter((r) => r.get('key') != null)
+          .map((r) => toPrunableNode(r.get('key'), r.get('type'), r.get('props')));
+        const updates = nodes.flatMap((node) =>
+          applyDecision(node, decide(node, requestedBy.get(node.key)!, keptKeyOf)) ?? []);
         if (updates.length > 0) await tx.run(APPLY_PRUNE, { updates });
         return updates.reduce((sum, u) => sum + u.deleted.length, 0);
       });
     }
     return removed;
+  } catch (err) {
+    throw new PropertyPruneError(removed, err);
   } finally {
     await session.close();
   }
@@ -103,15 +140,17 @@ export async function pruneProperties(
 
 /**
  * 읽지 못한 값: 그 (노드, 속성, 묶음)의 출처 항목을 뺀다. 출처 기록이 아예 없는 날짜 속성에 없는 날짜가 저장돼 있으면
- * 그 값도 지운다 — 표 출처가 있는 노드(표가 말했을 수 있다)는 빼고. 정정한 속성은 pruneProperties 가 지키므로 여기서 거르지 않는다.
+ * 그 값도 지운다 — 표 출처가 있는 노드(표가 말했을 수 있다)는 빼고. 적재하는 사이 이 노드로 합쳐진 상대가 같은 묶음에서 읽은 값과 같으면 남긴다.
+ * 정정한 속성은 pruneProperties 가 지키므로 여기서 거르지 않는다.
  */
 export async function removeUnreadProperties(
   ontologyId: VerifiedOntologyId, datasetId: number, items: UnreadProperty[],
 ): Promise<number> {
   const byKey = new Map<string, UnreadProperty[]>();
   for (const item of items) byKey.set(item.entityKey, [...(byKey.get(item.entityKey) ?? []), item]);
-  return pruneProperties(ontologyId, [...byKey.keys()], (node) => {
-    const mine = byKey.get(node.key)!;
+  return pruneProperties(ontologyId, [...byKey.keys()], (node, requested, keptKeyOf) => {
+    const mine = requested.flatMap((key) => byKey.get(key)!)
+      .filter((u) => !u.readers?.some((r) => keptKeyOf(r.entityKey) === node.key && sameValue(r.value, node.props[u.propertyName])));
     // 항목 전체를 맞춰 본다 — 속성명에 ':' 가 있어도 다른 속성의 항목을 건드리지 않는다.
     const entries = new Set(mine.map((u) => chunkSourcePrefix(datasetId, u.chunkId) + u.propertyName));
     const recorded = new Set(node.sources.map(sourceProperty));

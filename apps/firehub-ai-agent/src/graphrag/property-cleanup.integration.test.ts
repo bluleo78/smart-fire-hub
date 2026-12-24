@@ -2,15 +2,16 @@
 // 공유 dev/test Neo4j 보호: ZZTEST_ 접두 노드만 생성·정리하고, 이 이슈만 쓰는 ontologyId·datasetId(1864, 186431~)를 쓴다.
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import neo4j from 'neo4j-driver';
-import { cleanupMarked, edgeCount, nodeExists, nodeProps, waitUntilBlocked } from './__fixtures__/neo4j.js';
+import { cleanupMarked, edgeCount, nodeExists, nodeProps, setAliases, waitUntilBlocked } from './__fixtures__/neo4j.js';
 import { addEntity } from './entity-add.js';
 import { ingestDataset, type IngestDeps } from './ingest.js';
 import { loadGraph, loadTableGraph } from './loader.js';
 import { bootstrapConstraints, closeDriver, getSession } from './neo4j-client.js';
 import { CORE_ONTOLOGY, entityTypeId, type ExtractionResult } from './ontology.js';
-import { pruneProperties, removeUnreadProperties, removeVanishedProperties, type UnreadProperty } from './property-cleanup.js';
+import { PropertyPruneError, pruneProperties, removeUnreadProperties, removeVanishedProperties, type UnreadProperty } from './property-cleanup.js';
 import { setEntityProperty } from './property-mutation.js';
 import { entityKey, ResolvedGraph } from './resolver.js';
+import { mergeEntities } from './synonym-merge.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 
 const OID = 1864 as VerifiedOntologyId;
@@ -217,6 +218,26 @@ describe('겹친 쓰기 (WD-1864)', () => {
     expect(await sources()).toEqual(['c:186432:1:발생일']);
   });
 
+  it('기다리는 사이 다른 노드로 합쳐지면 다시 읽어 존치 노드에서 지운다', async () => {
+    await loadDoc(1, { 발생일: '2024-01-05' });
+    await loadDoc(1, { 발생일: '2024-01-05' }, { name: NAME2 });
+    await loadDoc(2, { 설명: '나' }, { name: NAME2 });
+    // 병합이 하는 일 중 여기서 보는 것(없앤 이름을 별칭으로 남기고 노드를 지움)을 락을 쥔 트랜잭션에서 한다.
+    const merge = `MATCH (k:Entity {key: '${KEY2}'}) SET k.aliases = ['${NAME}'] DETACH DELETE n`;
+    expect(await whileLocked(merge, () => removeUnreadProperties(OID, DS, [unread('발생일')]))).toBe(1);
+    expect(await nodeProps(KEY2)).not.toHaveProperty('발생일');
+    expect(await sources(KEY2)).toEqual(['c:186431:2:설명']);
+  });
+
+  it('기다리는 사이 읽은 상대가 이 노드로 합쳐지면 읽은 값을 남긴다', async () => {
+    await loadDoc(1, { 발생일: '2024-01-05' });
+    await loadDoc(1, { 발생일: '2024-01-05' }, { name: NAME2 });
+    const merge = `MATCH (l:Entity {key: '${KEY2}'}) SET n.aliases = ['${NAME2}'] DETACH DELETE l`;
+    const item = { ...unread('발생일'), readers: [{ entityKey: KEY2, value: '2024-01-05' }] };
+    expect(await whileLocked(merge, () => removeUnreadProperties(OID, DS, [item]))).toBe(0);
+    expect((await nodeProps(KEY)).발생일).toBe('2024-01-05');
+  });
+
   it('기다리던 노드가 지워져도 실패하지 않는다', async () => {
     await loadDoc(1, { 발생일: '2024-01-05' });
     expect(await whileLocked('DETACH DELETE n', () => removeVanishedProperties(OID, DS, []))).toBe(0);
@@ -243,6 +264,93 @@ describe('pruneProperties (WD-1864)', () => {
     expect(await nodeProps(KEY)).not.toHaveProperty('설명');
     expect(await nodeProps(KEY)).not.toHaveProperty('propertySources');
     expect(await nodeProps(KEY2)).not.toHaveProperty('propertySources');
+  });
+});
+
+describe('뒤 묶음에서 실패 (WD-1864)', () => {
+  it('앞 묶음에서 이미 지운 수와 원인을 오류에 싣고, 실패한 묶음의 값은 남긴다', async () => {
+    await loadDoc(1, { 발생일: '2024-01-05', 설명: '가' });
+    await loadDoc(1, { 설명: '나' }, { name: NAME2 });
+    const boom = new Error('neo4j down');
+    // key 순서(KEY → KEY2)로 한 노드씩 커밋하므로 두 번째 묶음에서 실패한다.
+    const err = await pruneProperties(OID, [KEY2, KEY], (node) => {
+      if (node.key === KEY2) throw boom;
+      return { dropSources: () => false, dropProperties: ['발생일', '설명'] };
+    }, 1).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(PropertyPruneError);
+    expect(err).toMatchObject({ removed: 2, cause: boom });
+    expect(await nodeProps(KEY)).not.toHaveProperty('설명');
+    expect((await nodeProps(KEY2)).설명).toBe('나');
+  });
+});
+
+describe('적재하는 사이 합친 노드 (WD-1864)', () => {
+  // 검수에서 두 원인을 합친 상태를 만든다. 이름이 긴 KEY2 가 남고 KEY 는 없어진다.
+  const mergeNodes = async () => {
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', NAME, NAME2);
+    expect(await nodeExists(KEY)).toBe(false);
+    expect(await nodeExists(KEY2)).toBe(true);
+  };
+
+  it('없앤 key 로 넘어온 읽지 못한 값은 존치 노드에서 지운다', async () => {
+    // 두 이름이 같은 묶음에서 같은 날짜로 저장돼 있었다 — 병합은 존치 노드의 값과 두 노드의 출처를 남긴다.
+    await loadDoc(1, { 발생일: '2024-01-05' });
+    await loadDoc(1, { 발생일: '2024-01-05' }, { name: NAME2 });
+    await loadDoc(2, { 설명: '나' }, { name: NAME2 });
+    await mergeNodes();
+    expect((await nodeProps(KEY2)).발생일).toBe('2024-01-05');
+
+    expect(await removeUnreadProperties(OID, DS, [unread('발생일')])).toBe(1);
+
+    expect(await nodeProps(KEY2)).not.toHaveProperty('발생일');
+    expect((await nodeProps(KEY2)).설명).toBe('나');
+    expect(await sources(KEY2)).toEqual(['c:186431:2:설명']);
+  });
+
+  const readBy2 = (value: string) => ({ ...unread('발생일'), readers: [{ entityKey: KEY2, value }] });
+
+  it('합친 상대를 같은 묶음에서 읽었고 그 값이 존치 노드에 있으면 남긴다', async () => {
+    await loadDoc(1, {});
+    await loadDoc(1, { 발생일: '2024-01-05' }, { name: NAME2 });
+    await mergeNodes();
+    expect(await removeUnreadProperties(OID, DS, [readBy2('2024-01-05')])).toBe(0);
+    expect((await nodeProps(KEY2)).발생일).toBe('2024-01-05');
+    expect(await sources(KEY2)).toEqual(['c:186431:1:발생일']);
+  });
+
+  // 병합은 존치 노드의 값을 두고 상대의 값을 버린다 — 읽은 값이 버려졌으면 남은 것은 문서가 더는 말하지 않는 옛 값이다.
+  it('합친 상대가 읽은 값이 존치 노드의 값과 다르면 옛 값을 지운다', async () => {
+    await loadDoc(1, {});
+    await loadDoc(1, { 발생일: '2024-01-05' }, { name: NAME2 });
+    await mergeNodes();
+    expect(await removeUnreadProperties(OID, DS, [readBy2('2024-02-02')])).toBe(1);
+    expect(await nodeProps(KEY2)).not.toHaveProperty('발생일');
+  });
+
+  it('합치지 않은 다른 노드가 읽은 것은 지우기를 막지 않는다', async () => {
+    await loadDoc(1, { 발생일: '2024-01-05' });
+    await loadDoc(1, { 발생일: '2024-01-05' }, { name: NAME2 });
+    expect(await removeUnreadProperties(OID, DS, [readBy2('2024-01-05')])).toBe(1);
+    expect((await nodeProps(KEY2)).발생일).toBe('2024-01-05');
+  });
+
+  it('존치 노드가 읽었어도 되살아난 옛 노드의 옛 값은 지운다', async () => {
+    await loadDoc(1, { 발생일: '2024-01-05' });
+    await loadDoc(1, { 발생일: '2024-01-05' }, { name: NAME2 });
+    await setAliases(KEY2, [NAME]);
+    expect(await removeUnreadProperties(OID, DS, [readBy2('2024-01-05')])).toBe(1);
+    expect(await nodeProps(KEY)).not.toHaveProperty('발생일');
+    expect((await nodeProps(KEY2)).발생일).toBe('2024-01-05');
+  });
+
+  it('병합 뒤 되살아난 옛 노드와 존치 노드에서 모두 지운다', async () => {
+    await loadDoc(1, { 발생일: '2024-01-05' });
+    await loadDoc(1, { 발생일: '2024-01-05' }, { name: NAME2 });
+    await setAliases(KEY2, [NAME]);
+    expect(await removeUnreadProperties(OID, DS, [unread('발생일')])).toBe(2);
+    expect(await nodeProps(KEY)).not.toHaveProperty('발생일');
+    expect(await nodeProps(KEY2)).not.toHaveProperty('발생일');
   });
 });
 

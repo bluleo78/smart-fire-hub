@@ -34,7 +34,7 @@ export interface PropertyNode { props: Record<string, unknown>; sources: string[
 
 // Cypher 의 = 처럼 값이 같은지 본다 — 저장된 INTEGER 3500(드라이버의 Integer 객체)과 숫자 3500 은 같다.
 // 속성 쓰기 경로(문서 적재·표 투영·승인·정정)는 숫자와 글자만 저장한다.
-function sameValue(a: unknown, b: unknown): boolean {
+export function sameValue(a: unknown, b: unknown): boolean {
   const plain = (v: unknown) => (neo4j.isInt(v) ? v.toNumber() : v);
   return plain(a) === plain(b);
 }
