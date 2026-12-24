@@ -325,6 +325,44 @@ test.describe('API 연결 페이지', () => {
     expect(associations.dangling).toEqual([]);
     expect(associations.duplicatedIds).toEqual([]);
   });
+
+  // @input — 잠금이 풀린 뒤의 포커스 이동: happy-dom 은 disabled 칸의 focus() 무시를 실제 브라우저처럼 재지 못한다
+  test('만드는 중 잠겼던 칸이 서버 400 뒤 풀리며 포커스를 받는다 (WD-1795)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupApiConnectionListMocks(page);
+    const message = '호스트 이름을 찾을 수 없습니다: api.example.com';
+    const held = await holdApi(page, 'POST', '/api/v1/api-connections', 400, {
+      status: 400,
+      error: 'Bad Request',
+      message,
+      errors: { baseUrl: message },
+    });
+    await page.goto('/admin/api-connections');
+    await page.getByRole('button', { name: '새 연결' }).click();
+    const dialog = page.getByRole('dialog');
+    const nameInput = dialog.getByLabel(/^연결 이름/);
+    const baseUrlInput = dialog.getByLabel(/^Base URL/);
+    await nameInput.fill('잠금 확인 연결');
+    await baseUrlInput.fill('https://api.example.com');
+    await dialog.getByLabel(/^헤더 이름/).fill('X-API-Key');
+    await dialog.getByLabel(/^키 값/).fill('test-api-key-12345');
+
+    await dialog.getByRole('button', { name: '만들기' }).click();
+    await expect(nameInput).toBeDisabled();
+    await expect(baseUrlInput).toBeDisabled();
+    // 인증 유형·위치 드롭다운은 disabled 로 보여도 pointerdown 에 열릴 수 있어(Radix 는 fieldset 의 잠금을 모른다) 실제 마우스로 눌러 본다
+    const selects = dialog.getByRole('combobox');
+    await expect(selects).toHaveCount(2);
+    for (const select of await selects.all()) {
+      await select.click({ force: true });
+      await expect(select).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.getByRole('option')).toHaveCount(0);
+    }
+    held.release();
+
+    await expect(baseUrlInput).toBeEnabled();
+    await expect(baseUrlInput).toBeFocused();
+    await expect(dialog.getByText(message)).toBeVisible();
+  });
 });
 
 /**

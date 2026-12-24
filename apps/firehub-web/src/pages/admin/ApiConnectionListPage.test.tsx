@@ -1138,13 +1138,48 @@ function renderRouted(path: string, handlers: Handlers = []) {
 const makeList = (n: number) =>
   Array.from({ length: n }, (_, k) => createApiConnection({ id: k + 1, name: `연결 ${k + 1}`, baseUrl: `https://api${k + 1}.example.com` }));
 
+const CREATED_TOAST = 'API 연결이 생성되었습니다.';
+
+/** 「새 연결」 창을 열어 검증을 통과하는 값으로 채운다 */
+async function openAndFill(user: ReturnType<typeof renderList>['user']) {
+  await openCreateDialog(user);
+  await fillValidApiKeyForm(user);
+}
+
+/** Escape 로 창을 닫고 사라질 때까지 기다린다 */
+async function closeDialog(user: ReturnType<typeof renderList>['user']) {
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+}
+
+/** 만들기 성공(201) 응답 */
+const createdResponse = () => HttpResponse.json({ id: 10, name: '새 API 연결', authType: 'API_KEY' }, { status: 201 });
+
+/**
+ * n번째 만들기 요청을 n번째 관문 뒤에 붙잡고, 풀리면 n번째 응답을 주는 화면.
+ * bodies 로 보낸 만들기 요청을, listRequests 로 성공 뒤 목록 재조회를 센다.
+ */
+function renderHeldCreates(...responses: (() => Response)[]) {
+  const gates = responses.map(() => createGate());
+  const bodies: unknown[] = [];
+  const listRequests: URL[] = [];
+  const rendered = renderList([
+    listHandler(createApiConnections(), { requests: listRequests }),
+    http.post(API_CONNECTIONS_PATH, async ({ request }) => {
+      const nth = bodies.push(await request.json()) - 1;
+      await gates[nth].promise;
+      return responses[nth]();
+    }),
+  ]);
+  return { ...rendered, gates, bodies, listRequests };
+}
+
 /**
  * 늦은 응답·옛 테스트 결과 (WD-1784) — 「새 연결」 창은 지금 입력과 상관없는 응답·테스트 결과를 화면에 반영하지 않는다.
  * 응답은 관문(createGate)으로 붙잡아 두고 시험이 원하는 순간에 푼다.
  */
 describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 결과 (WD-1784)', () => {
   const TEST_PATH = `${API_CONNECTIONS_PATH}/test`;
-  const CREATED_TOAST = 'API 연결이 생성되었습니다.';
 
   /** 연결 테스트 성공 응답 — latencyMs 로 어느 요청의 응답인지 가른다 */
   const testOk = (latencyMs: number) =>
@@ -1162,34 +1197,8 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
   const testButton = () => screen.getByRole('button', { name: '연결 테스트' });
   const successResult = () => screen.queryByText(/연결 성공/);
 
-  /** 「새 연결」 창을 열어 검증을 통과하는 값으로 채운다 */
-  async function openAndFill(user: ReturnType<typeof renderList>['user']) {
-    await openCreateDialog(user);
-    await fillValidApiKeyForm(user);
-  }
-
-  /** Escape 로 창을 닫고 사라질 때까지 기다린다 */
-  async function closeDialog(user: ReturnType<typeof renderList>['user']) {
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-  }
-
-  /** 만들기 응답을 관문 뒤에 붙잡은 화면 — listRequests 로 성공 뒤 목록 재조회를 센다 */
-  function renderHeldCreate() {
-    const gate = createGate();
-    const listRequests: URL[] = [];
-    const rendered = renderList([
-      listHandler(createApiConnections(), { requests: listRequests }),
-      http.post(API_CONNECTIONS_PATH, async () => {
-        await gate.promise;
-        return HttpResponse.json({ id: 10, name: '새 API 연결', authType: 'API_KEY' }, { status: 201 });
-      }),
-    ]);
-    return { ...rendered, gate, listRequests };
-  }
-
   it('만드는 중에 닫고 다시 열어 입력하면 앞 요청이 성공해도 창과 입력이 남고 성공 알림·목록 재조회는 그대로다', async () => {
-    const { user, gate, listRequests } = renderHeldCreate();
+    const { user, gates, listRequests } = renderHeldCreates(createdResponse);
     await openAndFill(user);
     await user.click(screen.getByRole('button', { name: '만들기' }));
     await closeDialog(user);
@@ -1197,7 +1206,7 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
     await fill(user, nameInput(), '두 번째 연결');
     const before = listRequests.length;
 
-    gate.release();
+    gates[0].release();
 
     expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
     await waitFor(() => expect(listRequests.length).toBeGreaterThan(before));
@@ -1207,12 +1216,12 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
   });
 
   it('만드는 중에 닫고 두면 성공 알림이 뜨고 나중에 연 창은 비어 있다', async () => {
-    const { user, gate } = renderHeldCreate();
+    const { user, gates } = renderHeldCreates(createdResponse);
     await openAndFill(user);
     await user.click(screen.getByRole('button', { name: '만들기' }));
     await closeDialog(user);
 
-    gate.release();
+    gates[0].release();
 
     expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
     await openCreateDialog(user);
@@ -1353,6 +1362,180 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
 
     expect(screen.queryByText(message)).not.toBeInTheDocument();
     expect(screen.getByText(/22ms/)).toBeInTheDocument();
+  });
+});
+
+/**
+ * 만드는 중의 입력·다시 연 창 (WD-1795) — 만드는 동안에는 지금 창의 입력을 잠그고,
+ * 닫았다 다시 연 창은 앞 요청의 진행·응답에 막히거나 풀리지 않는다.
+ */
+describe('API 연결 목록 — 만드는 중의 입력·다시 연 창 (WD-1795)', () => {
+  const createButton = () => screen.getByRole('button', { name: '만들기' });
+  const creatingButton = () => screen.getByRole('button', { name: '만드는 중...' });
+  const failed = (status: number, message: string, errors?: Record<string, string>) =>
+    HttpResponse.json(apiConnectionErrorBody(status, message, { errors }), { status });
+
+  it('만드는 동안 입력칸이 모두 잠기고, 성공하면 창이 닫힌다', async () => {
+    const { user, gates } = renderHeldCreates(createdResponse);
+    await openAndFill(user);
+    await user.click(createButton());
+
+    for (const field of [
+      nameInput(),
+      screen.getByLabelText('설명 (선택)'),
+      baseUrlInput(),
+      screen.getByPlaceholderText('/health'),
+      headerNameInput(),
+      apiKeyInput(),
+      ...screen.getAllByRole('combobox'),
+      screen.getByRole('button', { name: '헤더 추가' }),
+    ]) {
+      expect(field).toBeDisabled();
+    }
+    expect(screen.getAllByRole('combobox')).toHaveLength(2);
+    expect(creatingButton()).toBeDisabled();
+    await user.type(nameInput(), '덧붙임');
+    expect(nameInput()).toHaveValue('새 API 연결');
+
+    gates[0].release();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('errors.baseUrl 400 이면 잠금이 풀리고 그 칸에 오류·포커스가 간다', async () => {
+    const message = '호스트 이름을 찾을 수 없습니다: api.example.com';
+    const { user, gates } = renderHeldCreates(() => failed(400, message, { baseUrl: message }));
+    await openAndFill(user);
+    await user.click(createButton());
+
+    gates[0].release();
+
+    await waitFor(() => expect(baseUrlInput()).toHaveAttribute('aria-invalid', 'true'));
+    expect(baseUrlInput()).toBeEnabled();
+    expect(baseUrlInput()).toHaveFocus();
+  });
+
+  it('칸을 지목하지 않은 실패(409) 뒤 입력이 풀리고 값이 남아 고쳐 다시 만들 수 있다', async () => {
+    const { user, gates, bodies } = renderHeldCreates(() => failed(409, '이미 있는 연결 이름입니다.'), createdResponse);
+    await openAndFill(user);
+    await user.click(createButton());
+
+    gates[0].release();
+
+    expect(await screen.findByText('이미 있는 연결 이름입니다.')).toBeInTheDocument();
+    expect(nameInput()).toBeEnabled();
+    expect(nameInput()).toHaveValue('새 API 연결');
+    expect(apiKeyInput()).toHaveValue('test-api-key-12345');
+    await fill(user, nameInput(), '고친 이름');
+    await user.click(createButton());
+    gates[1].release();
+
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ name: '고친 이름' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('만드는 중에 닫고 다시 연 창은 입력·연결 테스트·만들기를 쓸 수 있다', async () => {
+    const { user, gates } = renderHeldCreates(createdResponse);
+    await openAndFill(user);
+    await user.click(createButton());
+    await closeDialog(user);
+    await openCreateDialog(user);
+
+    expect(createButton()).toBeEnabled();
+    expect(screen.getByRole('button', { name: '연결 테스트' })).toBeEnabled();
+    expect(nameInput()).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '만드는 중...' })).not.toBeInTheDocument();
+    gates[0].release();
+    expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['성공', createdResponse, CREATED_TOAST],
+    ['실패(409)', () => failed(409, '이미 있는 연결 이름입니다.'), '이미 있는 연결 이름입니다.'],
+  ])('다시 연 창에서 만드는 동안 앞 요청이 %s 로 끝나도 지금 창은 계속 만드는 중이다', async (_label, first, toastText) => {
+    const { user, gates, bodies } = renderHeldCreates(first, createdResponse);
+    await openAndFill(user);
+    await user.click(createButton());
+    await closeDialog(user);
+    await openCreateDialog(user);
+    await fillValidApiKeyForm(user, '두 번째 연결');
+    await user.click(createButton());
+    await waitFor(() => expect(bodies).toHaveLength(2));
+
+    gates[0].release();
+
+    expect(await screen.findByText(toastText)).toBeInTheDocument();
+    await settleRender();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(creatingButton()).toBeDisabled();
+    expect(nameInput()).toBeDisabled();
+    gates[1].release();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  const DUPLICATE_PENDING = '같은 이름의 연결을 만드는 중입니다. 잠시 뒤 다시 시도하세요.';
+
+  /** 만들기를 보낸 뒤 닫고, 다시 연 창에 대소문자·앞뒤 공백만 다른 이름을 채워 만들기를 누른다 */
+  async function createSameNameAgain(user: ReturnType<typeof renderList>['user']) {
+    await openAndFill(user);
+    await user.click(createButton());
+    await closeDialog(user);
+    await openCreateDialog(user);
+    await fillValidApiKeyForm(user, '  새 api 연결  ');
+    await user.click(createButton());
+  }
+
+  it('앞 요청이 끝나기 전에 다시 연 창에서 같은 이름으로 만들면 요청하지 않고 이름 칸에 알린다', async () => {
+    const { user, gates, bodies } = renderHeldCreates(createdResponse, createdResponse);
+    await createSameNameAgain(user);
+
+    await waitFor(() => expect(nameInput()).toHaveAttribute('aria-invalid', 'true'));
+    expect(nameInput()).toHaveAccessibleDescription(DUPLICATE_PENDING);
+    expect(nameInput()).toHaveFocus();
+    await settleRender();
+    expect(bodies).toHaveLength(1);
+    gates[0].release();
+    expect(await screen.findByText(CREATED_TOAST)).toBeInTheDocument();
+  });
+
+  it('앞 요청이 실패로 끝나면 같은 이름으로 다시 만들 수 있다', async () => {
+    const { user, gates, bodies } = renderHeldCreates(() => failed(500, '서버 오류'), createdResponse);
+    await createSameNameAgain(user);
+
+    gates[0].release();
+    expect(await screen.findByText('서버 오류')).toBeInTheDocument();
+    await user.click(createButton());
+
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    gates[1].release();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('만드는 중에 연결 테스트가 errors.baseUrl 400 으로 실패하면 잠긴 칸 대신 토스트로 알린다', async () => {
+    const message = '호스트 이름을 찾을 수 없습니다: api.example.com';
+    const testGate = createGate();
+    const createGateHeld = createGate();
+    const { user } = renderList([
+      http.post(`${API_CONNECTIONS_PATH}/test`, async () => {
+        await testGate.promise;
+        return failed(400, message, { baseUrl: message });
+      }),
+      http.post(API_CONNECTIONS_PATH, async () => {
+        await createGateHeld.promise;
+        return createdResponse();
+      }),
+    ]);
+    await openAndFill(user);
+    await user.click(screen.getByRole('button', { name: '연결 테스트' }));
+    await user.click(createButton());
+
+    testGate.release();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(baseUrlInput()).not.toHaveAttribute('aria-invalid', 'true');
+    expect(creatingButton()).toBeDisabled();
+    createGateHeld.release();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 });
 
