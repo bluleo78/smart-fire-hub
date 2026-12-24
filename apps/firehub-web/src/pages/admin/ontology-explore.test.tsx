@@ -2167,6 +2167,25 @@ describe('탭 잇달아 누르기 (WD-1757)', () => {
     });
     expectView('explore');
   });
+
+  // 토스트는 닫힐 때 초점을 누르기 전 자리(다른 탭일 수 있다)로 되돌린다
+  it('밖에서 돌아온 초점은 보던 탭을 바꾸지 않는다 (WD-1850)', async () => {
+    await openModel();
+    act(() => combobox().focus());
+    act(() => tabOf('그래프 탐색').focus());
+    expectView('model');
+    expect(tabOf('지식 모델')).toHaveFocus();
+  });
+
+  it('떠나는 중에 밖에서 돌아온 초점은 이동을 되돌리지 않는다 (WD-1850)', async () => {
+    const { location } = await openModel();
+    act(() => combobox().focus());
+    act(() => {
+      window.history.pushState(null, '', '/next-page');
+      tabOf('그래프 탐색').focus();
+    });
+    expect(location()).toBe('/next-page');
+  });
 });
 
 describe('온톨로지 선택과 탭을 잇달아 (WD-1822)', () => {

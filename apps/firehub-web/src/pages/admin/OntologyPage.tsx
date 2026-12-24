@@ -642,7 +642,17 @@ export default function OntologyPage() {
     });
   };
   // 누른 탭을 직접 반영한다(WD-1757 — 까닭은 useTabReselect). setTab 은 실제 주소와 같으면 넘긴다.
-  const { onListKeyDown: handleTabListKeyDown, tabReselectProps } = useTabReselect<'instance' | 'schema'>(setTab);
+  // 탭이 경로에 있어 지금 주소의 탭은 여기서 푼다(렌더의 tab 과 같은 규칙) — 밖에서 돌아온 초점을 거르는 데 쓴다(WD-1850)
+  const liveTab = () => {
+    const live = liveOntologyAddress(location, window.location);
+    if (live === null) return null;
+    return /\/model\/?$/.test(live.pathname) ? 'schema' : 'instance';
+  };
+  const { onListKeyDown: handleTabListKeyDown, tabReselectProps } = useTabReselect<'instance' | 'schema'>(
+    setTab,
+    undefined,
+    liveTab,
+  );
   // 타입 필터 상태 — null = 전체, 빈 Set = 0개 선택(아무 타입도 보이지 않음), 그 외 = 부분 선택.
   // WD-1641: 예전엔 빈 Set 이 「전체」라 마지막 칩을 끄면 전체로 튀어 0개를 고를 수 없었다 — 「전체」를 null 로 나눈다.
   const [activeTypes, setActiveTypes] = useState<Set<string> | null>(null);
