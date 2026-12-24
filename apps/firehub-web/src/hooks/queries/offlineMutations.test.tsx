@@ -81,7 +81,7 @@ describe('앱 mutation 기본값 (WD-1901)', () => {
     });
     const list = captureRequests('get', '/proactive/jobs', () => []);
     server.use(create.handler, list.handler);
-    const job = { name: '작업', prompt: 'p', templateId: null, cronExpression: '0 9 * * *', timezone: 'Asia/Seoul', triggerType: 'SCHEDULE' as const, config: {} };
+    const job = { id: 1, name: '작업', prompt: 'p', templateId: null, cronExpression: '0 9 * * *', timezone: 'Asia/Seoul', triggerType: 'SCHEDULE' as const, config: {} };
     const { queryClient, result } = renderMutation(() => probe(useCloneProactiveJob(), job));
     try {
       act(() => result.current.run());

@@ -1,5 +1,5 @@
-import { keepPreviousData, type QueryClient, skipToken, useMutation, useMutationState, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { keepPreviousData, notifyManager, type QueryClient, skipToken, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
+import { useCallback, useSyncExternalStore } from 'react';
 
 import type {
   CreateProactiveJobRequest,
@@ -249,33 +249,81 @@ export function useUpdateProactiveJob() {
   });
 }
 
-/** 작업 삭제 mutation 키 — useDeletingProactiveJobIds 가 진행 중인 삭제를 캐시에서 찾는 데 쓴다. 조회 키(KEYS)와 겹치지 않는다 (WD-1895) */
+/**
+ * 작업 mutation 키 — 진행 중인 요청을 mutation 캐시에서 찾는 데 쓴다. 조회 키(KEYS)와 겹치지 않는다 (WD-1895, WD-1904).
+ * 삭제 키는 작성자 삭제와 관리자 삭제가 함께 쓴다 — 어느 쪽에서 지우든 같은 작업의 버튼이 잠겨야 한다.
+ */
 const DELETE_JOB_MUTATION_KEY = ['proactive', 'delete-job'] as const;
+const CLONE_JOB_MUTATION_KEY = ['proactive', 'clone-job'] as const;
+const EXECUTE_JOB_MUTATION_KEY = ['proactive', 'execute-job'] as const;
 
-export function useDeleteProactiveJob() {
+/**
+ * 삭제에 성공한 작업을 두 목록 캐시에서 바로 뺀다 (WD-1904).
+ * 요청이 끝나면 삭제 잠금이 풀리므로, 재조회가 끝날 때까지 지워진 작업의 버튼이 다시 눌리는 틈을 없앤다.
+ * 캐시를 쓰면 무효화 표시가 풀리므로 무효화보다 먼저 부른다.
+ */
+async function removeCachedJob(queryClient: QueryClient, id: number) {
+  // 접두사 일괄 갱신(setQueriesData)은 단건 캐시까지 건드리므로 두 목록만 정확히 고친다
+  const listKeys = [KEYS.jobs, KEYS.workspaceJobs];
+  // 삭제 전에 떠난 목록 조회가 늦게 도착해 지운 작업을 되살리지 않게 먼저 끊는다.
+  // 끊긴 조회는 비동기로 이전 값을 되돌려 놓으므로 다 끝난 뒤에 캐시를 고친다
+  await Promise.all(listKeys.map((queryKey) => queryClient.cancelQueries({ queryKey, exact: true })));
+  for (const queryKey of listKeys) {
+    queryClient.setQueryData<{ id: number }[]>(queryKey, (old) =>
+      Array.isArray(old) ? old.filter((job) => job.id !== id) : old,
+    );
+  }
+}
+
+/** 작성자 삭제와 관리자 삭제의 공통 처리 — 요청 경로만 다르고 잠금 키와 캐시 정리는 같다 (WD-1904) */
+function useJobDeletion(deleteJob: (id: number) => Promise<unknown>) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: DELETE_JOB_MUTATION_KEY,
-    mutationFn: (id: number) => proactiveApi.deleteJob(id),
-    onSuccess: () => {
+    mutationFn: deleteJob,
+    onSuccess: async (_data, id) => {
+      await removeCachedJob(queryClient, id);
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
     },
     onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
   });
 }
 
-/**
- * 삭제 요청이 진행 중인 작업 id 들 — 목록은 행마다 이 목록에 있는지 본다 (WD-1904).
- * useMutation 의 isPending 은 그 화면이 언마운트되면 사라지므로, 목록에 갔다 와도 남는 mutation 캐시에서 읽는다.
- * 작업 id 는 필터에 넣지 않고 쓰는 쪽이 렌더 중에 거른다 — useMutationState 는 필터가 바뀌어도 캐시에 다음 변화가 있을 때까지
- * 옛 결과를 돌려주므로, 필터에 넣으면 다른 작업으로 옮긴 직후의 화면이 앞 작업의 삭제 때문에 잠긴다.
- */
-export function useDeletingProactiveJobIds(): number[] {
-  return useMutationState({
-    filters: { mutationKey: DELETE_JOB_MUTATION_KEY, status: 'pending' },
-    select: (mutation) => mutation.state.variables as number,
-  });
+export function useDeleteProactiveJob() {
+  return useJobDeletion((id) => proactiveApi.deleteJob(id));
 }
+
+/**
+ * 그 키의 요청이 진행 중인 작업 id 들 — 목록은 행마다 이 목록에 있는지 본다 (WD-1904).
+ * useMutation 의 isPending 은 그 화면이 언마운트되면 사라지므로, 목록에 갔다 와도 남는 mutation 캐시에서 읽는다.
+ * useMutationState 를 쓰지 않는 이유: 첫 렌더와 구독 사이에 끝난 요청을 놓쳐, 캐시에 다음 변화가 있을 때까지 버튼이 잠긴 채 남는다.
+ * useSyncExternalStore 는 구독 직후 값을 다시 읽는다. 스냅샷은 값으로 비교되게 문자열로 만든다.
+ */
+function usePendingJobIds(mutationKey: readonly unknown[]): number[] {
+  const mutationCache = useQueryClient().getMutationCache();
+  const subscribe = useCallback(
+    (onChange: () => void) => mutationCache.subscribe(notifyManager.batchCalls(onChange)),
+    [mutationCache],
+  );
+  const snapshot = useSyncExternalStore(subscribe, () =>
+    mutationCache
+      .findAll({ mutationKey, status: 'pending' })
+      .map((mutation) => {
+        // 복제는 작업 객체를, 삭제·실행은 id 를 변수로 받는다
+        const variables = mutation.state.variables as number | { id: number };
+        return typeof variables === 'number' ? variables : variables.id;
+      })
+      .join(','),
+  );
+  return snapshot ? snapshot.split(',').map(Number) : [];
+}
+
+/** 삭제 요청이 진행 중인 작업 id 들 (WD-1904) */
+export const useDeletingProactiveJobIds = () => usePendingJobIds(DELETE_JOB_MUTATION_KEY);
+/** 복제 요청이 진행 중인 원본 작업 id 들 (WD-1904) */
+export const useCloningProactiveJobIds = () => usePendingJobIds(CLONE_JOB_MUTATION_KEY);
+/** 「지금 실행」 요청이 진행 중인 작업 id 들 — 실행 자체가 아니라 시작 요청이다 (WD-1904) */
+export const useExecutingProactiveJobIds = () => usePendingJobIds(EXECUTE_JOB_MUTATION_KEY);
 
 /** 그 작업의 삭제 요청이 진행 중인가 — 상세 화면용 (WD-1895) */
 export function useIsDeletingProactiveJob(jobId: number): boolean {
@@ -326,19 +374,13 @@ export function useAdminDisableProactiveJob() {
 
 /** 관리자 삭제 (WD-192) — 남의 작업이라도 삭제한다. */
 export function useAdminDeleteProactiveJob() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (id: number) => proactiveApi.adminDeleteJob(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: KEYS.jobs });
-    },
-    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
-  });
+  return useJobDeletion((id) => proactiveApi.adminDeleteJob(id));
 }
 
 export function useExecuteProactiveJob() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: EXECUTE_JOB_MUTATION_KEY,
     mutationFn: (id: number) => proactiveApi.executeJob(id).then((r) => r.data),
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
@@ -374,8 +416,9 @@ export function cloneBlockedReason(job: Pick<ProactiveJob, 'cronExpression' | 't
 export function useCloneProactiveJob() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: CLONE_JOB_MUTATION_KEY,
     // 서버에 복제 API 가 없어 이름을 웹이 만든다 — 같은 이름이 이미 있으면(409 DUPLICATE_NAME) 「(복사본 2)」… 로 번호를 올려 다시 시도한다(WD-824)
-    mutationFn: (job: Pick<ProactiveJob, 'name' | 'prompt' | 'templateId' | 'cronExpression' | 'timezone' | 'triggerType' | 'config'>) =>
+    mutationFn: (job: Pick<ProactiveJob, 'id' | 'name' | 'prompt' | 'templateId' | 'cronExpression' | 'timezone' | 'triggerType' | 'config'>) =>
       createWithUniqueCloneName(job.name, '복사본', (name) =>
         proactiveApi.createJob({
           // 200자에 가까운 이름도 복제되게 접미사가 들어갈 만큼 원래 이름을 자른다(WD-430)
