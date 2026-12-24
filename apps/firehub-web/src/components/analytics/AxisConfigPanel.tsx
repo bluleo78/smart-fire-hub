@@ -1,5 +1,6 @@
 import { useId } from 'react';
 
+import { useTabFocusGuard } from '../../hooks/useTabFocusGuard';
 import type { ChartConfig, ChartType } from '../../types/analytics';
 import { Checkbox } from '../ui/checkbox';
 import { Label } from '../ui/label';
@@ -35,6 +36,9 @@ export function AxisConfigPanel({ chartType, columns, numericColumns, config, on
   // 향후 여러 곳(대시보드 위젯 편집 등)에서 동시에 열릴 수 있어 id 가 실제로 충돌한다.
   const baseId = useId();
   const update = (patch: Partial<ChartConfig>) => onChange({ ...config, ...patch });
+  // 지도 표시 모드(점/히트맵). 토스트가 되돌린 초점이 모드를 바꾸면 고른 색상·가중치 컬럼까지 지워지므로 막는다 (WD-1902)
+  const mapMode = config.mapDisplayMode ?? 'points';
+  const guardTab = useTabFocusGuard(() => mapMode);
 
   const showStackOption = chartType === 'BAR' || chartType === 'AREA';
   const showGroupBy = chartType === 'SCATTER';
@@ -212,12 +216,11 @@ export function AxisConfigPanel({ chartType, columns, numericColumns, config, on
   }
 
   if (isMap) {
-    const mode = config.mapDisplayMode ?? 'points';
     return (
       // 모드별 필드를 TabsControlsContent 로 그려 각 탭이 실제 패널을 가리킨다(WD-514). gap-4 는 이전 space-y-4 유지
       <Tabs
         className="gap-4"
-        value={mode}
+        value={mapMode}
         onValueChange={(next) =>
           update({
             mapDisplayMode: next as 'points' | 'heatmap',
@@ -241,8 +244,8 @@ export function AxisConfigPanel({ chartType, columns, numericColumns, config, on
             표시 모드
           </span>
           <TabsList className="h-8" aria-labelledby={`${baseId}-map-mode`}>
-            <TabsTrigger value="points" className="text-xs">점</TabsTrigger>
-            <TabsTrigger value="heatmap" className="text-xs">히트맵</TabsTrigger>
+            <TabsTrigger value="points" {...guardTab('points')} className="text-xs">점</TabsTrigger>
+            <TabsTrigger value="heatmap" {...guardTab('heatmap')} className="text-xs">히트맵</TabsTrigger>
           </TabsList>
         </div>
 

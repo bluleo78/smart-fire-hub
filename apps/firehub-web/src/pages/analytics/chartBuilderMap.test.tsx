@@ -4,9 +4,11 @@
  * maplibre-gl 은 WebGL 이 필요해 가짜로 막는다 — 지도 그림 자체는 이 시험의 대상이 아니다.
  * 옮기지 않은 것(E2E 에 @platform 으로 남음): 저장된 히트맵을 열면 서울 밖(부산) 데이터로 지도가 이동하는지 — 실제 WebGL 지도의 moveend 중심 좌표.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import type { RequestHandler } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
+
+import { pressTabThenReturnFocus } from '@/test/tabPress';
 
 import { createChart, createQueryResult } from '../../../e2e/factories/analytics.factory';
 import {
@@ -153,6 +155,23 @@ describe('차트 빌더 — MAP 히트맵 sub-mode (#119)', () => {
     await user.click(screen.getByRole('tab', { name: '히트맵' }));
     expect(screen.queryByText('색상 기준 (선택사항)')).not.toBeInTheDocument();
     expect(screen.getByText('가중치 컬럼 (선택사항)')).toBeInTheDocument();
+  });
+
+  it('토스트가 되돌린 초점이 누른 표시 모드를 되돌리지 않아 고른 색상 기준이 남는다 (WD-1902)', async () => {
+    const { user } = await openHeatmap();
+    const points = screen.getByRole('tab', { name: '점' });
+    const heatmap = screen.getByRole('tab', { name: '히트맵' });
+    pressTabThenReturnFocus(screen.getByRole('combobox', { name: '공간 컬럼' }), points, heatmap);
+    expect(points).toHaveAttribute('aria-selected', 'true');
+    expect(points).toHaveFocus();
+
+    // 색상 기준을 고른 뒤 초점만 히트맵 탭으로 돌아와도 고른 값이 지워지지 않는다
+    const colorBy = screen.getByRole('combobox', { name: '색상 기준 (선택사항)' });
+    await chooseOption(user, colorBy, 'name');
+    act(() => colorBy.focus());
+    act(() => heatmap.focus());
+    expect(points).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('combobox', { name: '색상 기준 (선택사항)' })).toHaveTextContent('name');
   });
 
   /** 선택된 탭의 aria-controls 가 존재하는 role=tabpanel 을 가리키고, 그 패널이 aria-labelledby 로 탭을 되가리키는지 확인하고 패널을 돌려준다 */

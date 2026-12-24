@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useTabFocusGuard } from '@/hooks/useTabFocusGuard';
 import { parseTemplateSections, SECTION_TYPES } from '@/lib/template-section-types';
 
 import { SectionPreview } from './SectionPreview';
@@ -41,12 +42,15 @@ function GuideTab() {
 
 export function TemplateSidePanel({ jsonValue }: TemplateSidePanelProps) {
   const sections = useMemo(() => parseTemplateSections(jsonValue), [jsonValue]);
+  // 토스트가 되돌린 초점이 탭을 고르지 않게 한다 — 지금 탭을 알아야 해서 상태로 든다 (WD-1902)
+  const [tab, setTab] = useState('guide');
+  const guardTab = useTabFocusGuard(() => tab);
 
   return (
-    <Tabs defaultValue="guide" className="h-full flex flex-col">
+    <Tabs value={tab} onValueChange={setTab} className="h-full flex flex-col">
       <TabsList className="w-full grid grid-cols-2 shrink-0">
-        <TabsTrigger value="guide">가이드</TabsTrigger>
-        <TabsTrigger value="preview">미리보기</TabsTrigger>
+        <TabsTrigger value="guide" {...guardTab('guide')}>가이드</TabsTrigger>
+        <TabsTrigger value="preview" {...guardTab('preview')}>미리보기</TabsTrigger>
       </TabsList>
       <TabsContent value="guide" className="flex-1 overflow-auto mt-4">
         <GuideTab />

@@ -14,9 +14,9 @@ import { useTabFocusGuard } from './useTabFocusGuard';
 /** onValueChange 가 불린 값을 모은다 — 가드가 막으면 비어 있어야 한다 */
 let changes: string[] = [];
 
-/** 탭이 상태에서 오는 화면 — 탭 목록 밖에 초점을 둘 버튼 하나. leaving 이면 지금 탭이 없다(떠나는 중) */
-function Screen({ leaving = false }: { leaving?: boolean }) {
-  const [value, setValue] = useState('a');
+/** 탭이 상태에서 오는 화면 — 탭 목록 밖에 초점을 둘 버튼 하나. leaving 이면 지금 탭이 없다(떠나는 중). initial 은 처음 탭 */
+function Screen({ leaving = false, initial = 'a' }: { leaving?: boolean; initial?: string }) {
+  const [value, setValue] = useState(initial);
   const guardTab = useTabFocusGuard(() => (leaving ? null : value));
   return (
     <>
@@ -94,5 +94,14 @@ describe('useTabFocusGuard', () => {
     act(() => tab('b').focus());
     expect(changes).toEqual([]);
     expect(tab('b')).toHaveFocus();
+  });
+
+  it('지금 탭이 목록에 없으면 초점이 온 탭을 고른다', () => {
+    render(<Screen initial="없는 탭" />);
+    act(() => outside().focus());
+    act(() => tab('b').focus());
+    expect(tab('b')).toHaveAttribute('aria-selected', 'true');
+    expect(tab('b')).toHaveFocus();
+    expect(changes).toEqual(['b']);
   });
 });
