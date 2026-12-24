@@ -3,7 +3,7 @@
  * 지금 화면의 미저장 편집을 확인 없이 버리지 않는지 상세·목록 라우트를 함께 올려 본다.
  * 늦게 온 「복제」·「삭제」 응답의 이동(WD-1848)도 같은 라우트에서 본다.
  */
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -983,23 +983,23 @@ describe('활성 스위치를 누르고 떠났을 때 (WD-1904)', () => {
   });
 });
 
+/** 첫 조회만 답하고 그 뒤의 재조회는 붙잡아 두는 목록 — 재조회가 끝나기 전의 화면을 본다 */
+function listThenHang(path: string, rows: unknown[]) {
+  let calls = 0;
+  return {
+    calls: () => calls,
+    handler: http.get(PROACTIVE + path, () => {
+      calls += 1;
+      return calls === 1 ? HttpResponse.json(rows) : new Promise<never>(() => {});
+    }),
+  };
+}
+
 describe('지우는 중인 작업의 목록 행 (WD-1904)', () => {
   afterEach(() => resetGuardRegistryForTest());
 
   /** 목록 행의 「복제」·「지금 실행」 버튼 */
   const rowButtons = (jobName: string) => ['복제', '지금 실행'].map((action) => rowButton(jobName, action));
-
-  /** 첫 조회만 답하고 그 뒤의 재조회는 붙잡아 두는 목록 — 재조회가 끝나기 전의 화면을 본다 */
-  function listThenHang(path: string, rows: unknown[]) {
-    let calls = 0;
-    return {
-      calls: () => calls,
-      handler: http.get(PROACTIVE + path, () => {
-        calls += 1;
-        return calls === 1 ? HttpResponse.json(rows) : new Promise<never>(() => {});
-      }),
-    };
-  }
 
   it('삭제가 성공하면 목록을 다시 읽기 전에 그 행이 사라진다', async () => {
     const list = listThenHang('/jobs', [SOURCE_JOB, OTHER_JOB]);
@@ -1216,5 +1216,115 @@ describe('지우는 중인 작업의 「워크스페이스 전체」 행 (WD-191
     await moveTo(WORKSPACE_PATH);
 
     await expectRowLockedUntilFailure(release);
+  });
+});
+
+describe('「워크스페이스 전체」에서 끄는 중이거나 막 끈 작업 (WD-1918 리뷰 후속)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  const disableAction = ADMIN_ACTIONS.find(({ name }) => name === '끄기')!;
+
+  /** 끄기를 보내고 표를 떠났다가 응답 전에 돌아온다 */
+  async function returnWhileDisabling(respond: () => Response) {
+    const held = await pressAdminAndHold(disableAction, respond);
+    await openOtherJob();
+    await moveTo(WORKSPACE_PATH);
+    await screen.findByTestId('workspace-job-1');
+    return held;
+  }
+
+  it('끄는 중에 떠났다 돌아오면 그 행의 「끄기」만 잠겨 있고, 실패하면 다시 눌린다', async () => {
+    const { release } = await returnWhileDisabling(failure);
+    expect(rowButton(SOURCE_NAME, '끄기')).toBeDisabled();
+    expect(rowButton('남의 작업', '끄기')).toBeEnabled();
+
+    release();
+
+    await waitFor(() => expect(rowButton(SOURCE_NAME, '끄기')).toBeEnabled());
+  });
+
+  it('끄기가 성공하면 목록을 다시 읽기 전에 「비활성」이 되고 「끄기」가 사라진다', async () => {
+    const workspace = listThenHang('/admin/jobs', [
+      createAdminJobRow({ id: 1, name: SOURCE_NAME, ownerName: '나' }),
+      createAdminJobRow({ id: 9, name: '남의 작업', ownerName: '홍길동' }),
+    ]);
+    const disable = captureRequests('post', disableAction.path, succeed);
+    const view = await openSource([disable.handler, workspace.handler], LIST_PATH, PROACTIVE_ADMIN);
+    await openWorkspaceTab(view);
+
+    await view.user.click(rowButton(SOURCE_NAME, '끄기'));
+    await findToast(disableAction.success);
+    await waitFor(() => expect(workspace.calls()).toBe(2));
+
+    const row = screen.getByTestId('workspace-job-1');
+    expect(within(row).getByText('비활성')).toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: `${SOURCE_NAME} 끄기` })).not.toBeInTheDocument();
+    expect(rowButton('남의 작업', '끄기')).toBeEnabled();
+  });
+
+  it('끄기 전에 떠난 목록 조회가 늦게 도착해도 「활성」으로 되돌아가지 않는다', async () => {
+    const gate = createGate();
+    let calls = 0;
+    // 두 번째 조회가 끄기 전에 떠나 옛 목록을 늦게 가져오고, 끈 뒤의 재조회는 끝나지 않는다
+    const list = http.get(PROACTIVE + '/admin/jobs', async () => {
+      calls += 1;
+      if (calls > 2) return new Promise<never>(() => {});
+      if (calls === 2) await gate.promise;
+      return HttpResponse.json([createAdminJobRow({ id: 1, name: SOURCE_NAME, ownerName: '나' })]);
+    });
+    const disable = captureRequests('post', disableAction.path, succeed);
+    const view = await openSource([disable.handler, list], LIST_PATH, PROACTIVE_ADMIN);
+    await openWorkspaceTab(view);
+    void view.queryClient.refetchQueries({ queryKey: proactiveJobListKeys.workspace, exact: true });
+    await waitFor(() => expect(calls).toBe(2));
+
+    await view.user.click(rowButton(SOURCE_NAME, '끄기'));
+    await findToast(disableAction.success);
+    gate.release();
+    await waitFor(() => expect(calls).toBe(3));
+
+    expect(within(screen.getByTestId('workspace-job-1')).getByText('비활성')).toBeInTheDocument();
+  });
+});
+
+describe('「워크스페이스 전체」 목록 조회가 실패했을 때 (WD-1918 리뷰 후속)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  /** 첫 조회는 rows 를 주고 그 뒤는 500 인 표를 연 뒤 재조회를 실패시킨다 */
+  async function openThenFailRefetch(rows: unknown[], beforeRefetch?: (view: View) => Promise<void>) {
+    let calls = 0;
+    const list = http.get(PROACTIVE + '/admin/jobs', () => {
+      calls += 1;
+      return calls === 1 ? HttpResponse.json(rows) : new HttpResponse(null, { status: 500 });
+    });
+    const view = await openSource([list], LIST_PATH, PROACTIVE_ADMIN);
+    await view.user.click(await screen.findByRole('tab', { name: WORKSPACE_TAB }));
+    await waitFor(() => expect(view.queryClient.getQueryData(proactiveJobListKeys.workspace)).toEqual(rows));
+    await beforeRefetch?.(view);
+    await act(async () => {
+      await view.queryClient.refetchQueries({ queryKey: proactiveJobListKeys.workspace, exact: true });
+      // 조회 알림은 타이머로 묶여 늦게 온다 — 실패가 화면에 반영된 뒤에 단언해야 「그대로 남는다」가 거짓 통과하지 않는다
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(view.queryClient.getQueryState(proactiveJobListKeys.workspace)?.status).toBe('error');
+    return view;
+  }
+
+  it('보던 행이 있으면 재조회가 실패해도 표와 열린 삭제 확인 창이 남고, 최신이 아닐 수 있다고 알린다', async () => {
+    await openThenFailRefetch([createAdminJobRow({ id: 1, name: SOURCE_NAME, ownerName: '나' })], async (view) => {
+      await view.user.click(await screen.findByRole('button', { name: `${SOURCE_NAME} 삭제` }));
+      await screen.findByRole('alertdialog');
+    });
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.getByTestId('workspace-job-1')).toBeInTheDocument();
+    expect(screen.getByText('목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.')).toBeInTheDocument();
+    expect(screen.queryByTestId('workspace-jobs-error')).not.toBeInTheDocument();
+  });
+
+  it('보일 행이 없으면 오류 문구를 보인다', async () => {
+    await openThenFailRefetch([]);
+
+    expect(screen.getByTestId('workspace-jobs-error')).toBeInTheDocument();
   });
 });
