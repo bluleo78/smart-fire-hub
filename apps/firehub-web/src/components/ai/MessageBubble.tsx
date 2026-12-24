@@ -334,6 +334,9 @@ function MarkdownLink({ href, children }: { href?: string; children?: React.Reac
 
   if (isInternal) {
     const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+      // 수정키 클릭(새 탭·새 창 등)은 브라우저에 맡긴다 — 이탈 확인 가드도 같은 네 키의 클릭은 통과시키므로,
+      // 여기서 지금 탭을 옮기면 저장하지 않은 편집이 확인 없이 사라진다(WD-1840).
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       // fullscreen 모드에서는 이동 대상 화면을 보이게 side 모드로 축소 (RenderToolCall의 handleNavigate와 동일 규약).
       // 작성 중(dirty)이면 가드의 캡처 단계가 클릭을 먼저 막아 여기는 돌지 않고, 「이탈」하면 AppLayout 이 줄인다(WD-1786).
