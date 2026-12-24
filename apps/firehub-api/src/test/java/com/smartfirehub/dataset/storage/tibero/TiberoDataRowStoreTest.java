@@ -354,6 +354,18 @@ class TiberoDataRowStoreTest {
   }
 
   @Test
+  void queryRowsAfter_bindsAfterIdAndSize() {
+    dml.onQuery(
+        "ROWNUM",
+        rs(new String[] {"ID", "NAME"}, new String[] {"LONG", "STR"}, new Object[][] {{8L, "a"}}));
+
+    List<Map<String, Object>> rows = store.queryRowsAfter("orders", List.of("name"), null, 7L, 200);
+
+    assertThat(rows).containsExactly(Map.of("id", 8L, "name", "a"));
+    assertThat(dml.last("ROWNUM").binds).containsEntry(1, 7L).containsEntry(2, 200L);
+  }
+
+  @Test
   void queryData_blankSearch_hasNoWhere() {
     store.queryData("orders", List.of("name"), "  ", 0, 5, null, null, null);
     Stmt st = dml.last("ROW_NUMBER");

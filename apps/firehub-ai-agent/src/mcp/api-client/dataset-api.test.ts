@@ -38,6 +38,45 @@ describe('datasetApi (via FireHubApiClient)', () => {
     expect(result).toEqual(mock);
   });
 
+  // WD-1833: 그래프 반영 임대 3개 — 경로·본문과, 걸린 호출이 도구를 붙들지 않게 하는 제한 시간.
+  describe('그래프 반영 임대', () => {
+    /** 실제로 나간 요청의 제한 시간을 잡는다. */
+    function timeouts(): (number | undefined)[] {
+      const seen: (number | undefined)[] = [];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (client as any).client.interceptors.request.use((config: { timeout?: number }) => {
+        seen.push(config.timeout);
+        return config;
+      });
+      return seen;
+    }
+
+    it('acquireGraphSyncLease', async () => {
+      const seen = timeouts();
+      const scope = nock(BASE_URL).post('/datasets/9/graph-sync/lease').reply(200, { token: 't1' });
+      await expect(client.acquireGraphSyncLease(9)).resolves.toEqual({ token: 't1' });
+      expect(scope.isDone()).toBe(true);
+      expect(seen).toEqual([10_000]);
+    });
+
+    it('heartbeatGraphSyncLease', async () => {
+      const seen = timeouts();
+      const scope = nock(BASE_URL).post('/datasets/9/graph-sync/lease/t1/heartbeat', { rowsDone: 40 }).reply(204);
+      await client.heartbeatGraphSyncLease(9, 't1', 40);
+      expect(scope.isDone()).toBe(true);
+      expect(seen).toEqual([10_000]);
+    });
+
+    it('finishGraphSyncLease', async () => {
+      const seen = timeouts();
+      const scope = nock(BASE_URL)
+        .post('/datasets/9/graph-sync/lease/t1/finish', { outcome: 'FAILED', error: '문구' }).reply(204);
+      await client.finishGraphSyncLease(9, 't1', { outcome: 'FAILED', error: '문구' });
+      expect(scope.isDone()).toBe(true);
+      expect(seen).toEqual([10_000]);
+    });
+  });
+
   it('getDataset calls GET /datasets/:id', async () => {
     const mock = { id: 1, name: '테스트 데이터셋' };
     nock(BASE_URL).get('/datasets/1').reply(200, mock);

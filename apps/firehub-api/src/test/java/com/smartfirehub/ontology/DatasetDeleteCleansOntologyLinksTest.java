@@ -98,7 +98,7 @@ class DatasetDeleteCleansOntologyLinksTest extends IntegrationTestBase {
 
   private int datasetCount() {
     return ontologyRepository.findAllSummaries(null).stream()
-        .filter(s -> s.id() == ontologyId)
+        .filter(s -> s.id().equals(ontologyId))
         .findFirst()
         .map(OntologySummary::datasetCount)
         .orElseThrow();

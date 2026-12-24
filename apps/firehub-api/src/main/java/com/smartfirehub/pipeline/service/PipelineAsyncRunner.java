@@ -19,6 +19,7 @@ import com.smartfirehub.dataset.storage.DataTableNames;
 import com.smartfirehub.dataset.storage.mysql.MysqlDataRowStore;
 import com.smartfirehub.global.json.JsonConversions;
 import com.smartfirehub.global.security.PermissionChecker;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.pipeline.dto.LoadStrategy;
 import com.smartfirehub.pipeline.dto.PipelineStepResponse;
 import com.smartfirehub.pipeline.dto.StepCursor;
@@ -178,6 +179,9 @@ public class PipelineAsyncRunner {
 
   /** MySQL 테넌트 MERGE 의 원본 키 중복 검사가 출력 PK 색인의 비교 규칙을 읽을 때 쓴다(WD-1620) — MySQL 방언에 넘긴다. */
   private final MysqlDataRowStore mysqlDataRowStore;
+
+  /** 스텝이 쓴 데이터셋의 그래프 반영 등록(WD-1833). */
+  private final TableGraphSyncRequester tableGraphSync;
 
   /**
    * 실행기(firehub-executor)의 Python 실행 시간 제한(초) — 실행기 {@code python_timeout} 과 같은 값이어야 한다. 기본값·환경 변수
@@ -585,6 +589,9 @@ public class PipelineAsyncRunner {
     // 열 구성이 바뀌어 다시 만든 러너 TEMP 의 되돌리기 재료(WD-238) — 옛 테이블이 보관본으로 옮겨져 있다. 출력이 커밋되면 보관본을 버리고, 실패·취소면
     // 아래 catch 가 되돌린다. 재생성은 커밋된 뒤 본 실행이 다른 연결·트랜잭션에서 돌아 한 트랜잭션으로 묶을 수 없기 때문이다.
     DatasetService.PipelineTempRebuild tempRebuild = null;
+    // 이 스텝의 출력(러너 TEMP 면 아래에서 정해진다)과 사용자 DML 의 쓰기 대상 — finally 의 그래프 반영 등록(WD-1833)이 함께 쓴다.
+    Long outputDatasetId = step.outputDatasetId();
+    Set<Long> dmlWriteTargets = Set.of();
 
     try {
       // 스텝 상태를 RUNNING으로 업데이트
@@ -602,8 +609,7 @@ public class PipelineAsyncRunner {
       // WD-30: 러너 TEMP 의 쓰기 후 허용 목록 확정 계획(출력 등급 처리가 채운다 — 허용 목록 필요 입력이 없거나 출력이 전부 교체되지 않으면 null).
       PipelineSecurityGate.OutputAllowlistPlan allowlistPlan = null;
 
-      // 출력 데이터셋 ID 및 테이블명 결정 (임시 데이터셋 포함)
-      Long outputDatasetId = step.outputDatasetId();
+      // 출력 데이터셋 ID(메서드 상단 outputDatasetId) 및 테이블명 결정 (임시 데이터셋 포함)
       // 이 스텝의 출력이 「이 스텝이 소유한 러너 TEMP」인가(WD-222). 스텝 조회(findByPipelineId)는 화면 표시·{{#N}} 참조를 위해 출력이
       // 비어 있으면 그 스텝의 TEMP id 를 채워(coalesce) 주고, 화면 저장은 그 id 를 명시 출력으로 되돌려 고정한다. 그래서 두 번째 실행부터는
       // 자동 생성(TEMP) 스텝도 출력 id 가 늘 채워져 있어, 아래 "출력 미지정 → TEMP 준비" 분기가 죽고 SELECT 열이 바뀌어도 TEMP 가 옛 열
@@ -758,6 +764,7 @@ public class PipelineAsyncRunner {
         // 선언 입력(inputDatasetIds)도 전파 입력이다(스펙 §4.5) — 판정 문자열(sql)과 별개로 VIEW 판정 후 등급만 합친다.
         // 사용자 SQL 만의 판정(sqlAccess)은 아래 자기 출력 판정(WD-426)이 따로 쓴다 — 선언 입력은 SQL 이 읽지 않으면 비워도 잃는 것이 없다.
         SqlAccessResult sqlAccess = pipelineSecurityGate.checkStepSqlForRun(runAs, sql);
+        dmlWriteTargets = sqlAccess.writeDatasetIds();
         SqlAccessResult access =
             pipelineSecurityGate.mergeDeclaredInputs(runAs, sqlAccess, step.inputDatasetIds());
         // REPLACE 가 비울 출력을 사용자 SQL 이 스스로 읽거나 고치는가(WD-426, 판정 규칙은 OutputSelfReference) — 저장 검증의 2차
@@ -1664,6 +1671,13 @@ public class PipelineAsyncRunner {
       if (incrementalLock != null) {
         incrementalLock.close();
       }
+      // WD-1833: 성공·실패·취소 모두 등록한다(실패한 스텝도 행을 썼을 수 있다). 이 메서드는 트랜잭션 밖이라 등록은 자기 트랜잭션에서 커밋되고,
+      // 실패는 로그만 남겨 스텝 결과를 바꾸지 않는다.
+      Set<Long> writtenDatasets = new HashSet<>(dmlWriteTargets);
+      if (outputDatasetId != null) {
+        writtenDatasets.add(outputDatasetId);
+      }
+      tableGraphSync.requestAllSafely(writtenDatasets, userId);
     }
   }
 

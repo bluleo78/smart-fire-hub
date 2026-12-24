@@ -5,7 +5,9 @@ import { rowToGraph, projectTableDataset } from './table-projection.js';
 import type { DatasetMapping, MappingSpec } from './table-projection.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 import { entityKey } from './resolver.js';
-import { edgeIdsOf, type CleanupCounts, type StaleItems, type WrittenItems } from './table-cleanup.js';
+import {
+  edgeIdsOf, type CleanupCounts, type StaleItems, type UnwrittenProperties, type WrittenItems,
+} from './table-cleanup.js';
 
 // CORE_ONTOLOGY에 존재하는 타입/속성/트리플로 매핑 구성(Incident.피해액 number, Incident-OCCURRED_AT->Building).
 const mapping: MappingSpec = {
@@ -224,7 +226,7 @@ describe('projectTableDataset 사라진 것 정리(WD-1832)', () => {
   type Row = Record<string, unknown>;
   const NO_COUNTS = { nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 };
   const COUNTS: CleanupCounts = { nodesDeleted: 1, nodesDetached: 2, nodesKept: 5, edgesDeleted: 3, edgesDetached: 4 };
-  const STALE: StaleItems = { nodes: [{ key: '1:zztest_옛것', revision: '' }], edges: [] };
+  const STALE: StaleItems = { nodes: [{ key: '1:zztest_옛것', revision: '' }], edges: [], properties: [] };
   const incidentKey = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), name);
   const buildingKey = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Building'), name);
   // id 순 행 n 개.
@@ -258,7 +260,7 @@ describe('projectTableDataset 사라진 것 정리(WD-1832)', () => {
     projectTableDataset(deps, 910, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
 
   it('후보가 없으면 표를 한 번만 읽고 removeStale 을 부르지 않는다', async () => {
-    const deps = depsWith(table(makeRows(2)), { nodes: [], edges: [] });
+    const deps = depsWith(table(makeRows(2)), { nodes: [], edges: [], properties: [] });
     const summary = await project(deps);
     expect(deps.fetchRows).toHaveBeenCalledTimes(1);
     expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
@@ -308,7 +310,7 @@ describe('projectTableDataset 사라진 것 정리(WD-1832)', () => {
   it('행이 0개면 쓴 것이 없는 채로 후보를 찾는다', async () => {
     const deps = depsWith(table([]));
     const summary = await project(deps);
-    expect(deps.cleanup.findStale).toHaveBeenCalledWith({ nodeKeys: new Set(), edgeIds: new Set() });
+    expect(deps.cleanup.findStale).toHaveBeenCalledWith({ nodeKeys: new Set(), edgeIds: new Set() }, expect.anything());
     expect(summary.cleanup).toEqual(COUNTS);
   });
 
@@ -343,7 +345,7 @@ describe('projectTableDataset 사라진 것 정리(WD-1832)', () => {
     const loadRedirects = vi.fn()
       .mockResolvedValueOnce(new Map())
       .mockResolvedValue(new Map([[incidentKey('A'), keeper]]));
-    const stale: StaleItems = { nodes: [{ key: keeper, revision: '' }, ...STALE.nodes], edges: [keeperEdge] };
+    const stale: StaleItems = { nodes: [{ key: keeper, revision: '' }, ...STALE.nodes], edges: [keeperEdge], properties: [] };
     const deps = { ...depsWith(table([{ id: 1, inc: 'A', bld: 'X' }]), stale), loadRedirects };
     const summary = await project(deps);
     expect(deps.cleanup.removeStale).toHaveBeenCalledWith(STALE);
@@ -423,5 +425,188 @@ describe('projectTableDataset 사라진 것 정리(WD-1832)', () => {
     expect(summary.rowCount).toBe(2);
     expect(summary.cleanup).toEqual({ ...NO_COUNTS, failed: true });
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 비운 칸(WD-1833): 이번 실행의 어느 행도 값을 쓰지 않은 온톨로지 속성만 지울 후보로 넘기고, 정리와 같은 조건에서만 지운다.
+describe('projectTableDataset 비운 칸의 옛 값 지우기(WD-1833)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  type Row = Record<string, unknown>;
+  const NO_COUNTS = { nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 };
+  const CLEARED: CleanupCounts = { ...NO_COUNTS, propertiesCleared: 1 };
+  const key = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), name);
+  const current: DatasetMapping = { spec: mapping, status: 'active', ontologyId: 5 };
+  const blank = (name: string) => ({ key: key(name), revision: 'r', names: ['피해액'] });
+
+  // 후보는 그대로 「그래프에 옛 값이 있다」고 답하는 정리 의존성. unwritten 에 넘어온 후보를 모은다.
+  function depsWith(rows: Row[], found: StaleItems = { nodes: [], edges: [], properties: [blank('A')] }) {
+    const unwritten: UnwrittenProperties[] = [];
+    return {
+      unwritten,
+      fetchRows: vi.fn(async () => ({ rows, totalPages: 1 })),
+      load: vi.fn().mockResolvedValue({ nodes: 0, relations: 0 }),
+      reconcile: {
+        refetchOntology: vi.fn(async () => CORE_ONTOLOGY),
+        reconcile: vi.fn(async () => ({ deleted: 0, renamed: 0 })),
+      },
+      loadRedirects: vi.fn(async (): Promise<Map<string, string>> => new Map()),
+      cleanup: {
+        findStale: vi.fn(async (_written: WrittenItems, items: Iterable<UnwrittenProperties>) => {
+          unwritten.push(...items);
+          return found;
+        }),
+        removeStale: vi.fn(async (_stale: StaleItems) => CLEARED),
+        readMapping: vi.fn(async (): Promise<DatasetMapping | null> => current),
+      },
+    };
+  }
+  const project = (deps: Parameters<typeof projectTableDataset>[0], spec = mapping, ontology = CORE_ONTOLOGY) =>
+    projectTableDataset(deps, 911, ontology, 5 as VerifiedOntologyId, spec);
+  const row = (inc: string, loss?: unknown): Row => ({ id: 1, inc, bld: 'X', loss });
+
+  it('비운 칸의 속성만 후보로 넘긴다 — 온톨로지 속성이 없는 타입의 노드는 넘기지 않는다', async () => {
+    const deps = depsWith([row('A', ' '), row('B', '10'), row('C', 0)]);
+    await project(deps);
+    expect(deps.unwritten).toEqual([{ key: key('A'), names: ['피해액'] }]);
+  });
+
+  it.each([['먼저', ['5', '']], ['나중에', ['', '5']]])('같은 노드를 쓰는 다른 행이 값을 %s 쓰면 후보가 아니다', async (_n, [first, second]) => {
+    const deps = depsWith([row('A', first), row('A', second)]);
+    await project(deps);
+    expect(deps.unwritten).toEqual([]);
+  });
+
+  // 다 쓴 노드는 지도에서 빠지고, 아무것도 쓰지 않은 노드는 타입 공용 값을 함께 쓴다(리뷰 D6) — 그래도 뜻은 같다.
+  it('여러 행이 속성을 나눠 써서 다 채운 노드는 뒤의 빈 행 때문에 다시 후보가 되지 않고, 다른 노드에 영향이 없다', async () => {
+    const spec: MappingSpec = {
+      ...mapping,
+      entities: [
+        { ...mapping.entities[0], properties: [...mapping.entities[0].properties, { column: 'memo', propertyName: '비고' }] },
+        mapping.entities[1],
+      ],
+    };
+    const ontology = {
+      ...CORE_ONTOLOGY,
+      entities: CORE_ONTOLOGY.entities.map((e) => (e.type !== 'Incident' ? e : {
+        ...e, properties: [...e.properties!, { name: '비고', description: '', dataType: 'text' as const }],
+      })),
+    };
+    const full = (inc: string, loss: string, memo: string): Row => ({ ...row(inc, loss), memo });
+    const deps = depsWith([
+      full('A', '5', ''), full('B', '', ''), full('A', '', 'm'), full('A', '', ''), full('C', '', 'm'), full('B', '', ''), full('D', '', ''),
+    ]);
+    await project(deps, spec, ontology);
+    expect(deps.unwritten).toEqual([
+      { key: key('B'), names: ['피해액', '비고'] },
+      { key: key('C'), names: ['피해액'] },
+      { key: key('D'), names: ['피해액', '비고'] },
+    ]);
+  });
+
+  it('한 행의 두 엔티티가 같은 노드를 가리키면 한쪽만 값을 써도 후보가 아니다', async () => {
+    const spec: MappingSpec = {
+      entities: [mapping.entities[0], { entityType: 'Incident', nameColumn: 'inc2', properties: [] }], relations: [],
+    };
+    const deps = depsWith([{ id: 1, inc: 'A', inc2: 'A', loss: '5' }, { id: 2, inc2: 'B' }]);
+    await project(deps, spec);
+    expect(deps.unwritten.map((u) => u.key)).toEqual([key('B')]);
+  });
+
+  it('매핑에서 뺀 속성도 후보다. 예약 속성명은 온톨로지에 있어도 후보가 아니다', async () => {
+    const spec: MappingSpec = { ...mapping, entities: [{ ...mapping.entities[0], properties: [] }, mapping.entities[1]] };
+    const ontology = {
+      ...CORE_ONTOLOGY,
+      entities: CORE_ONTOLOGY.entities.map((e) => (e.type !== 'Incident' ? e : {
+        ...e, properties: [...e.properties!, { name: 'aliases', description: '', dataType: 'text' as const }],
+      })),
+    };
+    const deps = depsWith([row('A', '5')]);
+    await project(deps, spec, ontology);
+    expect(deps.unwritten).toEqual([{ key: key('A'), names: ['피해액'] }]);
+  });
+
+  it('병합으로 돌려 쓴 노드는 존치 key 로 모아 판단한다', async () => {
+    const redirects = new Map([[key('옛이름'), key('존치')], [key('옛이름2'), key('존치2')]]);
+    const deps = depsWith([row('옛이름', '5'), row('존치', ''), row('옛이름2', '')]);
+    deps.loadRedirects.mockResolvedValue(redirects);
+    await project(deps);
+    expect(deps.unwritten).toEqual([{ key: key('존치2'), names: ['피해액'] }]);
+  });
+
+  it('긴 이름으로 건너뛴 노드는 쓰지 않았으므로 후보가 아니다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const deps = depsWith([row('가'.repeat(501), '')]);
+    await project(deps);
+    expect(deps.unwritten).toEqual([]);
+  });
+
+  it('사라진 노드가 없어도 비운 칸이 있으면 확인 읽기·매핑·온톨로지 확인을 거쳐 지운다', async () => {
+    const deps = depsWith([row('A', '')]);
+    const summary = await project(deps);
+    expect(deps.fetchRows).toHaveBeenCalledTimes(2);
+    expect(deps.cleanup.readMapping).toHaveBeenCalledTimes(1);
+    expect(deps.reconcile.refetchOntology).toHaveBeenCalledTimes(2); // 마무리 맞추기 + 지우기 직전
+    expect(deps.cleanup.removeStale).toHaveBeenCalledWith({ nodes: [], edges: [], properties: [blank('A')] });
+    expect(summary.cleanup).toEqual(CLEARED);
+  });
+
+  it('그래프에 옛 값이 없으면 확인 읽기도 지우기도 하지 않는다', async () => {
+    const deps = depsWith([row('A', '')], { nodes: [], edges: [], properties: [] });
+    const summary = await project(deps);
+    expect(deps.fetchRows).toHaveBeenCalledTimes(1);
+    expect(deps.cleanup.readMapping).not.toHaveBeenCalled();
+    expect(deps.reconcile.refetchOntology).toHaveBeenCalledTimes(1);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual(NO_COUNTS);
+  });
+
+  it('확인 읽기에서 비었던 칸이 채워져 있으면 지우지 않고 rows_changed', async () => {
+    const deps = depsWith([row('A', '')]);
+    deps.fetchRows.mockResolvedValueOnce({ rows: [row('A', '')], totalPages: 1 })
+      .mockResolvedValueOnce({ rows: [row('A', '7')], totalPages: 1 });
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, skipped: 'rows_changed' });
+  });
+
+  it('매핑이 바뀌었으면 지우지 않고 mapping_changed', async () => {
+    const deps = depsWith([row('A', '')]);
+    deps.cleanup.readMapping.mockResolvedValue({ ...current, status: 'draft' });
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, skipped: 'mapping_changed' });
+  });
+
+  it.each([['투영 도중', 1], ['확인 읽기 도중', 2]])('온톨로지가 %s 바뀌었으면 지우지 않고 ontology_changed', async (_n, changedAt) => {
+    const deps = depsWith([row('A', '')]);
+    let reads = 0;
+    deps.reconcile.refetchOntology.mockImplementation(async () => {
+      reads += 1;
+      return reads >= changedAt ? { ...CORE_ONTOLOGY, schemaVersion: CORE_ONTOLOGY.schemaVersion + 1 } : CORE_ONTOLOGY;
+    });
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, skipped: 'ontology_changed' });
+  });
+
+  it('지우기 직전 온톨로지를 읽지 못하면 failed 이고 지우지 않는다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const deps = depsWith([row('A', '')]);
+    deps.reconcile.refetchOntology.mockResolvedValueOnce(CORE_ONTOLOGY).mockRejectedValueOnce(new Error('api down'));
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).not.toHaveBeenCalled();
+    expect(summary.cleanup).toEqual({ ...NO_COUNTS, failed: true });
+  });
+
+  // 존치 노드(K)에 이제 돌려 쓰일 행(L)이 값을 가질 수 있다 — 이번 실행이 모은 것으로는 K 를 판단할 수 없다.
+  it('도중에 승인된 병합이 걸린 노드는 건너뛰고 mergeSkipped 로 센다', async () => {
+    const found: StaleItems = { nodes: [], edges: [], properties: [blank('K'), blank('A')] };
+    const deps = depsWith([row('K', ''), row('L', '5'), row('A', '')], found);
+    deps.loadRedirects.mockResolvedValueOnce(new Map()).mockResolvedValue(new Map([[key('L'), key('K')]]));
+    deps.cleanup.removeStale.mockResolvedValue({ ...CLEARED, mergeSkipped: 2 });
+    const summary = await project(deps);
+    expect(deps.cleanup.removeStale).toHaveBeenCalledWith({ nodes: [], edges: [], properties: [blank('A')] });
+    expect(summary.cleanup).toEqual({ ...CLEARED, mergeSkipped: 3 });
   });
 });

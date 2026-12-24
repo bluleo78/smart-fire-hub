@@ -127,6 +127,9 @@ class PipelineAsyncRunnerTest {
 
   @InjectMocks PipelineAsyncRunner runner;
 
+  /** 그래프 반영 등록(WD-1833) — 목이 없으면 생성자 주입이 null 을 넣는다. */
+  @Mock com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester tableGraphSync;
+
   /**
    * SQL probe 가 돌려줄 컬럼 목록을 고정한다.
    *
@@ -1143,7 +1146,8 @@ class PipelineAsyncRunnerTest {
   }
 
   /**
-   * WD-810 — 변환 자체가 maxResponseSizeMb 때문에 실패하면(int 초과·숫자 아님·소수 문자열) Jackson 원문 대신 한국어 스텝 오류를 남기고 호출 전에 실패한다.
+   * WD-810 — 변환 자체가 maxResponseSizeMb 때문에 실패하면(int 초과·숫자 아님·소수 문자열) Jackson 원문 대신 한국어 스텝 오류를 남기고 호출
+   * 전에 실패한다.
    */
   @Test
   void executeStep_apiCallMaxResponseSizeUnconvertible_failsWithKoreanMessage() {
@@ -1151,8 +1155,7 @@ class PipelineAsyncRunnerTest {
         .thenThrow(conversionFailureAt("maxResponseSizeMb"));
 
     String status =
-        runner.executeStep(
-            314L, apiStepWithMaxResponseSize("abc"), 21L, "TestPipeline", 2L, true);
+        runner.executeStep(314L, apiStepWithMaxResponseSize("abc"), 21L, "TestPipeline", 2L, true);
 
     assertThat(status).isEqualTo("FAILED");
     verifyRangeErrorRecorded(times(1), 314L);
@@ -1213,13 +1216,7 @@ class PipelineAsyncRunnerTest {
             any());
     verify(executionRepository, times(1))
         .updateStepExecution(
-            eq(316L),
-            eq("FAILED"),
-            isNull(),
-            isNull(),
-            eq(original.getMessage()),
-            isNull(),
-            any());
+            eq(316L), eq("FAILED"), isNull(), isNull(), eq(original.getMessage()), isNull(), any());
     verifyNoExternalCall();
   }
 
@@ -1234,7 +1231,9 @@ class PipelineAsyncRunnerTest {
     verifyRangeErrorRecorded(never(), 314L);
   }
 
-  /** Jackson 3 이 던지는 모양의 변환 실패: DatabindException(경로 끝 = 필드) — 러너는 JsonConversions 로 감싸 받는다(WD-793). */
+  /**
+   * Jackson 3 이 던지는 모양의 변환 실패: DatabindException(경로 끝 = 필드) — 러너는 JsonConversions 로 감싸 받는다(WD-793).
+   */
   private static tools.jackson.databind.DatabindException conversionFailureAt(String field) {
     tools.jackson.databind.DatabindException failure =
         tools.jackson.databind.DatabindException.from(
@@ -1244,8 +1243,9 @@ class PipelineAsyncRunnerTest {
   }
 
   /**
-   * WD-810 — 이미 저장돼 돌던 값은 범위 오류로 막지 않고 정상 호출 경로로 진행한다: 변환이 소수(10.5)를 10 으로, 빈 문자열을 null(기본값)로 바꾼 것과 저장 상한(100) 이전의
-   * 101~2047MB. 이후 흐름은 목에 맡기므로 여기서는 "범위 오류 문구로 실패하지 않는다"만 확인한다. 변환 규칙은 MaxResponseSizeJacksonCoercionTest 가 실제 매퍼로 고정한다.
+   * WD-810 — 이미 저장돼 돌던 값은 범위 오류로 막지 않고 정상 호출 경로로 진행한다: 변환이 소수(10.5)를 10 으로, 빈 문자열을 null(기본값)로 바꾼 것과
+   * 저장 상한(100) 이전의 101~2047MB. 이후 흐름은 목에 맡기므로 여기서는 "범위 오류 문구로 실패하지 않는다"만 확인한다. 변환 규칙은
+   * MaxResponseSizeJacksonCoercionTest 가 실제 매퍼로 고정한다.
    */
   @ParameterizedTest
   @MethodSource("legacyRunnableMaxResponseSizes")
@@ -1324,7 +1324,8 @@ class PipelineAsyncRunnerTest {
   void maxResponseSizeRunMessage_text() {
     assertThat(ApiCallErrorMessages.maxResponseSizeOutOfRange())
         .isEqualTo(
-            "응답 크기 한도(maxResponseSizeMb)가 잘못되었습니다. 1~100MB 로 고치거나 지우면 기본 10MB 를 씁니다 — AI 어시스턴트에게 이 스텝의 응답 크기 한도를 고쳐 달라고 요청하세요.");
+            "응답 크기 한도(maxResponseSizeMb)가 잘못되었습니다. 1~100MB 로 고치거나 지우면 기본 10MB 를 씁니다 — AI 어시스턴트에게 이"
+                + " 스텝의 응답 크기 한도를 고쳐 달라고 요청하세요.");
   }
 
   /**
@@ -1453,8 +1454,8 @@ class PipelineAsyncRunnerTest {
   }
 
   /**
-   * WD-986 ③ — 표준이 아닌 HTTP 메서드는 외부(Python) 실행기가 임시 테이블을 만든 뒤에 알아채지 않도록, 호출·임시 테이블 준비 전에 실패하고 저장
-   * 검증과 같은 문구를 실행 기록에 남긴다. 예전에는 잘못된 메서드가 요청 직전까지 진행돼 임시 테이블을 만든 뒤에 실패했다.
+   * WD-986 ③ — 표준이 아닌 HTTP 메서드는 외부(Python) 실행기가 임시 테이블을 만든 뒤에 알아채지 않도록, 호출·임시 테이블 준비 전에 실패하고 저장 검증과
+   * 같은 문구를 실행 기록에 남긴다. 예전에는 잘못된 메서드가 요청 직전까지 진행돼 임시 테이블을 만든 뒤에 실패했다.
    */
   @Test
   void executeStep_apiCallUnsupportedMethod_failsBeforeCall() {
@@ -2481,7 +2482,10 @@ class PipelineAsyncRunnerTest {
         null);
   }
 
-  /** WD-1447: 실행기를 끈 로컬 경로도 해석할 수 없는 로드 전략(예: upsert)을 교체로 읽지 않는다 — 운영(실행기 켬)과 같은 「명시적 REPLACE 만 교체」. */
+  /**
+   * WD-1447: 실행기를 끈 로컬 경로도 해석할 수 없는 로드 전략(예: upsert)을 교체로 읽지 않는다 — 운영(실행기 켬)과 같은 「명시적 REPLACE 만
+   * 교체」.
+   */
   @Test
   void 실행기_꺼진_PYTHON_해석불가_로드전략은_임시테이블없이_출력에_추가한다() {
     Long outputDatasetId = 741L;
@@ -2508,8 +2512,8 @@ class PipelineAsyncRunnerTest {
   }
 
   /**
-   * WD-1447: 같은 해석 불가 로드 전략(예: upsert)의 실행기 켠 경로 — 「명시적 REPLACE 만 교체」 판정을 로컬 경로와 같은 파일에서
-   * 고정한다. 교체가 아니면 실행기는 임시 테이블이 아닌 출력 테이블 자체를 적재 대상(output_table)으로 받는다.
+   * WD-1447: 같은 해석 불가 로드 전략(예: upsert)의 실행기 켠 경로 — 「명시적 REPLACE 만 교체」 판정을 로컬 경로와 같은 파일에서 고정한다. 교체가
+   * 아니면 실행기는 임시 테이블이 아닌 출력 테이블 자체를 적재 대상(output_table)으로 받는다.
    */
   @Test
   void 실행기_켜진_PYTHON_해석불가_로드전략은_임시테이블없이_출력에_적재한다() {
@@ -2711,8 +2715,9 @@ class PipelineAsyncRunnerTest {
             isNull(),
             isNull(),
             eq(
-                "Python 실행 실패: 스크립트 출력이 JSON 이 아니어서 결과를 적재하지 않았습니다. 출력 데이터셋을 쓰는 스크립트는 결과"
-                    + " JSON 한 번만 print 해야 합니다(디버그 출력은 sys.stderr 로). 출력 앞부분: \"start\n[{\"v\": 1}]\""),
+                "Python 실행 실패: 스크립트 출력이 JSON 이 아니어서 결과를 적재하지 않았습니다. 출력 데이터셋을 쓰는 스크립트는 결과 JSON 한 번만"
+                    + " print 해야 합니다(디버그 출력은 sys.stderr 로). 출력 앞부분: \"start\n"
+                    + "[{\"v\": 1}]\""),
             isNull(),
             any());
     verify(dataTableService).dropTempTable("out_nj", runTemp("out_nj"));
@@ -4352,8 +4357,8 @@ class PipelineAsyncRunnerTest {
   }
 
   /**
-   * 해석할 수 없는 저장값(오타·과거 값)은 REPLACE 로 폴백되지만, 증분 스텝에서는 그 폴백이 만든 「REPLACE 와 함께 쓸 수 없다」 오류가 원인을
-   * 잘못 가리킨다(WD-1483). 오류는 실제 저장값을 밝히고 REPLACE 를 탓하지 않아야 한다.
+   * 해석할 수 없는 저장값(오타·과거 값)은 REPLACE 로 폴백되지만, 증분 스텝에서는 그 폴백이 만든 「REPLACE 와 함께 쓸 수 없다」 오류가 원인을 잘못
+   * 가리킨다(WD-1483). 오류는 실제 저장값을 밝히고 REPLACE 를 탓하지 않아야 한다.
    */
   @Test
   void 해석할수없는_로드전략과_증분_조합은_저장값을_밝혀_실패한다() {

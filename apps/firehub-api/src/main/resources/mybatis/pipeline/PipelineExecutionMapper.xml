@@ -36,6 +36,13 @@
     </constructor>
   </resultMap>
 
+  <resultMap id="startedStepRow" type="com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows$StartedStepRow">
+    <constructor>
+      <arg column="script_type" javaType="java.lang.String"/>
+      <arg column="output_dataset_id" javaType="java.lang.Long"/>
+    </constructor>
+  </resultMap>
+
   <resultMap id="stepStartRow" type="com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows$StepStartRow">
     <constructor>
       <arg column="step_id" javaType="java.lang.Long"/>
@@ -131,6 +138,17 @@
      WHERE tenant_id = #{tenantId}
        AND status IN <include refid="activeStatuses"/>
        AND COALESCE(heartbeat_at, started_at, created_at) &lt; #{threshold}
+  </select>
+
+  <!-- 시작한 스텝의 종류·출력(WD-1833) — 지정 출력, 없으면 그 스텝의 러너 TEMP. 정의에서 지워진 스텝은 둘 다 NULL. -->
+  <select id="selectStartedSteps" resultMap="startedStepRow">
+    SELECT ps.script_type,
+           COALESCE(ps.output_dataset_id,
+                    (SELECT MIN(d.id) FROM dataset d WHERE d.source_pipeline_step_id = ps.id)) AS output_dataset_id
+      FROM pipeline_step_execution se
+      LEFT JOIN pipeline_step ps ON ps.id = se.step_id
+     WHERE se.execution_id = #{executionId}
+       AND se.started_at IS NOT NULL
   </select>
 
   <update id="failExecution">

@@ -27,7 +27,7 @@ vi.mock('../../graphrag/merge-redirects.js', async (importActual) => ({
 }));
 vi.mock('../../graphrag/table-cleanup.js', async (importActual) => ({
   ...(await importActual<typeof import('../../graphrag/table-cleanup.js')>()),
-  findStale: vi.fn().mockResolvedValue({ nodes: [], edges: [] }),
+  findStale: vi.fn().mockResolvedValue({ nodes: [], edges: [], properties: [] }),
   removeStale: vi.fn().mockResolvedValue({ nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 }),
 }));
 
@@ -69,6 +69,10 @@ function baseClient(overrides: Partial<any> = {}) {
     getOntologyById: vi.fn().mockResolvedValue(ontologyWire),
     queryDatasetData: vi.fn().mockResolvedValue({ rows: [{ c: 'A' }], totalPages: 1 }),
     recordGraphIngest: vi.fn().mockResolvedValue(undefined),
+    // WD-1833: 투영은 그래프 반영 임대를 얻고 돈다(임대 동작은 graphrag-tools.lease.test.ts).
+    acquireGraphSyncLease: vi.fn().mockResolvedValue({ token: 'tok' }),
+    heartbeatGraphSyncLease: vi.fn().mockResolvedValue(undefined),
+    finishGraphSyncLease: vi.fn().mockResolvedValue(undefined),
     // S3: 적재·추론 도구는 등록 시 withPurpose('share') 클라이언트를 만든다 — 목은 자기 자신을 돌려준다.
     withPurpose: vi.fn(function (this: unknown) {
       return this;
@@ -83,7 +87,7 @@ describe('graphrag_project_table', () => {
   it('active 매핑을 바인딩 온톨로지로 투영하고 이력을 기록한다', async () => {
     const client = baseClient();
     const summary = await findTool(client).handler({ datasetId: 900 });
-    expect(client.getOntologyById).toHaveBeenCalledWith(5); // 바인딩 온톨로지(id=1 아님)
+    expect(client.getOntologyById).toHaveBeenCalledWith(5, { bypassCache: true }); // 바인딩 온톨로지(id=1 아님)
     expect(summary.rowCount).toBe(1);
     expect(client.recordGraphIngest).toHaveBeenCalledTimes(1);
   });
@@ -185,7 +189,7 @@ describe('graphrag_project_table', () => {
     const summary = await findTool(client).handler({ datasetId: 900 });
     expect(client.withPurpose).toHaveBeenCalledWith('share');
     expect(share.getDatasetMapping).toHaveBeenCalledWith(900);
-    expect(share.getOntologyById).toHaveBeenCalledWith(5);
+    expect(share.getOntologyById).toHaveBeenCalledWith(5, { bypassCache: true });
     expect(share.queryDatasetData).toHaveBeenCalledWith(900, expect.objectContaining({ includeTotalCount: true }));
     expect(share.recordGraphIngest).toHaveBeenCalledTimes(1);
     expect(summary.rowCount).toBe(1);
@@ -250,21 +254,22 @@ describe('graphrag_project_table', () => {
   // WD-1832: 정리까지 끝나면 SUCCESS, 도구는 검증된 온톨로지 id·데이터셋 id 로 정리한다.
   it('사라진 것을 정리하고 정리 수를 싣고 이력을 SUCCESS 로 남긴다', async () => {
     const counts = { nodesDeleted: 1, nodesDetached: 0, nodesKept: 0, edgesDeleted: 2, edgesDetached: 0 };
-    const stale = { nodes: [{ key: '10:zztest_old', revision: '' }], edges: [] };
+    const stale = { nodes: [{ key: '10:zztest_old', revision: '' }], edges: [], properties: [] };
     vi.mocked(findStale).mockResolvedValueOnce(stale);
     vi.mocked(removeStale).mockResolvedValueOnce(counts);
     const client = baseClient();
     const summary = await findTool(client).handler({ datasetId: 900 });
 
     expect(loadMergeRedirects).toHaveBeenCalledWith(5);
-    expect(findStale).toHaveBeenCalledWith(5, 900, expect.anything());
-    expect(removeStale).toHaveBeenCalledWith(5, 900, stale);
+    expect(findStale).toHaveBeenCalledWith(5, 900, expect.anything(), expect.anything(), undefined, expect.any(Function));
+    // 찾고 지우는 묶음마다 임대를 확인하는 콜백을 넘긴다(WD-1833).
+    expect(removeStale).toHaveBeenCalledWith(5, 900, stale, undefined, expect.any(Function));
     expect(summary.cleanup).toEqual(counts);
     expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'SUCCESS' }));
   });
 
   it('정리하는 동안 병합이 끼어 건너뛴 것이 있으면 이력을 PARTIAL 로 남긴다', async () => {
-    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [] });
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [], properties: [] });
     vi.mocked(removeStale).mockResolvedValueOnce({
       nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0, mergeSkipped: 1,
     });
@@ -287,7 +292,7 @@ describe('graphrag_project_table', () => {
   });
 
   it('투영 도중 표가 바뀌면 cleanup.skipped 를 싣고 이력을 PARTIAL 로 남긴다', async () => {
-    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [] });
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [], properties: [] });
     const client = baseClient({
       queryDatasetData: vi.fn()
         .mockResolvedValueOnce({ rows: [{ c: 'A' }], totalPages: 1 })
@@ -305,10 +310,10 @@ describe('graphrag_project_table', () => {
     ['바뀌면', () => Promise.resolve({ spec: { entities: [], relations: [] }, status: 'active', ontologyId: 5 })],
     ['없어지면', () => Promise.reject(Object.assign(new Error('not found'), { status: 404 }))],
   ])('투영 도중 매핑이 %s cleanup.skipped=mapping_changed 로 이력을 PARTIAL 로 남긴다', async (_name, latest) => {
-    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [] });
+    vi.mocked(findStale).mockResolvedValueOnce({ nodes: [{ key: '10:zztest_old', revision: '' }], edges: [], properties: [] });
     const client = baseClient();
     const first = await client.getDatasetMapping();
-    client.getDatasetMapping = vi.fn().mockResolvedValueOnce(first).mockImplementationOnce(latest);
+    client.getDatasetMapping = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(first).mockImplementationOnce(latest);
     const summary = await findTool(client).handler({ datasetId: 900 });
 
     expect(summary.cleanup.skipped).toBe('mapping_changed');

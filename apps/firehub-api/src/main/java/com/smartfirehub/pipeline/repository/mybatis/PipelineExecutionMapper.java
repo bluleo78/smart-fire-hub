@@ -6,6 +6,7 @@ import com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows.Execut
 import com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows.ExecutionInsert;
 import com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows.ExecutionListRow;
 import com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows.StaleRow;
+import com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows.StartedStepRow;
 import com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows.StepExecutionInsert;
 import com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows.StepExecutionRow;
 import com.smartfirehub.pipeline.repository.mybatis.PipelineExecutionRows.StepStartRow;
@@ -43,6 +44,9 @@ public interface PipelineExecutionMapper {
 
   List<StaleRow> selectStale(
       @Param("tenantId") long tenantId, @Param("threshold") LocalDateTime threshold);
+
+  /** 실행에서 시작 시각이 있는 스텝들의 종류·출력(러너 TEMP 포함). */
+  List<StartedStepRow> selectStartedSteps(@Param("executionId") long executionId);
 
   /** 미완료 실행을 FAILED 로 닫는다(진 호출이면 0행). */
   int failExecution(

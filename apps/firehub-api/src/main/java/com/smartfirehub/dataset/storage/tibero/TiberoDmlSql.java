@@ -138,6 +138,21 @@ final class TiberoDmlSql {
   }
 
   /**
+   * id 키셋 조회(WD-1833). 바인드 순서: {@code ID > afterId}, {@code ROWNUM <= size}. 정렬한 뒤 자르려고 {@code
+   * ROWNUM} 은 바깥에 건다. 컬럼 목록이 비면 ID 만.
+   */
+  static String selectAfter(String schema, String table, List<String> columns) {
+    String list = columns.isEmpty() ? "\"ID\"" : "\"ID\", " + cols(columns);
+    return "SELECT "
+        + list
+        + " FROM (SELECT "
+        + list
+        + " FROM "
+        + tbl(schema, table)
+        + " WHERE \"ID\" > ? ORDER BY \"ID\") WHERE ROWNUM <= ?";
+  }
+
+  /**
    * 검색 조건에 맞는 행 수. 바인드: 검색 패턴.
    *
    * @param types {컬럼명(소문자) → 물리 타입}. 검색이 없으면 {@code Map.of()}

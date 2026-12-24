@@ -140,6 +140,9 @@ class PipelineAsyncRunnerTiberoTest {
 
   @InjectMocks PipelineAsyncRunner runner;
 
+  /** 그래프 반영 등록(WD-1833) — 목이 없으면 생성자 주입이 null 을 넣는다. */
+  @Mock com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester tableGraphSync;
+
   @BeforeEach
   void tiberoTenant() {
     // 운영에서는 pipelineExecutor 의 TenantContextTaskDecorator 가 승계하는 테넌트 — 여기서는 직접 세운다.

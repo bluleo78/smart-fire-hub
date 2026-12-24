@@ -46,6 +46,7 @@ import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.service.MappingReferenceService;
 import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.pipeline.service.PipelineService;
@@ -223,6 +224,9 @@ public class DatasetService {
 
   /** 문서 청크 색인 포트 — 데이터셋 삭제 때 그 문서들의 청크 색인을 명시적으로 지운다(ADR 0002 결정 6). */
   private final ChunkVectorIndex chunkVectorIndex;
+
+  /** 필드 타입 변경·삭제 뒤 그래프 반영 등록(WD-1833). */
+  private final TableGraphSyncRequester tableGraphSync;
 
   /** 파이프라인 전용 출처 필드를 일반 생성 경로에서 보냈을 때의 오류 코드. */
   public static final String ORIGIN_RESERVED_CODE = "DATASET_ORIGIN_RESERVED";
@@ -1362,6 +1366,10 @@ public class DatasetService {
 
     // 감사(WD-463) — 저장 전(column)과 저장 후 다시 읽은 값을 비교해 바뀐 항목 이름만 남긴다.
     auditColumnUpdate(userId, dataset, column);
+    // WD-1833: 타입·크기 변경은 저장된 값의 모양을 바꾸므로 그래프 반영을 등록한다(이름·설명만의 수정은 아니다).
+    if (typeChanging || sizeChanging) {
+      tableGraphSync.request(datasetId);
+    }
   }
 
   /** 필드 수정 감사의 바뀐 항목 키 → 설명용 라벨(WD-463). */
@@ -1586,6 +1594,7 @@ public class DatasetService {
         "FIELD_DELETE",
         "필드 삭제: " + dataset.name() + "." + column.columnName(),
         Map.of("columnId", column.id(), "columnName", column.columnName()));
+    tableGraphSync.request(datasetId);
   }
 
   /** 행위자 없는 내부·테스트 경로 — 감사는 행위자 "system" 으로 남는다. 사용자 요청은 userId 를 받는 오버로드로 들어온다. */

@@ -656,6 +656,18 @@ describe('SL-DM-GRAPHRAG: dataset-manager 지식그래프 구축 파이프라인
   });
 });
 
+// WD-1833: 표 그래프 자동 반영 안내 — 일반·Tibero dataset-manager 둘 다.
+describe('dataset-manager 의 표 자동 반영 안내 (WD-1833)', () => {
+  beforeEach(() => resetSubagentCache());
+  afterEach(() => resetSubagentCache());
+
+  it.each(['POSTGRESQL', 'TIBERO'] as const)('%s 프롬프트는 자동 반영과 already_running 처리를 알린다', (dialect) => {
+    const prompt = loadSubagents(undefined, dialect)['dataset-manager'].prompt;
+    expect(prompt).toContain('활성 매핑이면 표가 바뀔 때 자동으로 반영되고 사라진 행의 노드도 정리되므로');
+    expect(prompt).toMatch(/already_running`? 이면 다시 부르지 말고/);
+  });
+});
+
 // ── SL-16: Graceful degradation across multiple subagents ────────────────────
 
 describe('SL-16: graceful degradation', () => {

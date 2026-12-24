@@ -139,6 +139,18 @@ public class MyBatisPipelineExecutionRepository implements PipelineExecutionRepo
   }
 
   @Override
+  public List<StartedStep> findStartedSteps(long executionId) {
+    // MyBatis 는 모든 열이 NULL 인 행(정의에서 지워진 스텝)을 null 요소로 돌려준다.
+    return mapper.selectStartedSteps(executionId).stream()
+        .map(
+            r ->
+                r == null
+                    ? new StartedStep(null, null)
+                    : new StartedStep(r.scriptType(), r.outputDatasetId()))
+        .toList();
+  }
+
+  @Override
   public boolean failInterruptedAndCloseSteps(long executionId, LocalDateTime now, String message) {
     String truncated = TiberoTextLimits.truncateErrorMessage(message);
     if (mapper.failExecution(executionId, now, truncated) != 1) {

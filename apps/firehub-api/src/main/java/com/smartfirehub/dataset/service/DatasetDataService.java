@@ -23,6 +23,7 @@ import com.smartfirehub.dataset.repository.DatasetWriteTarget;
 import com.smartfirehub.dataset.repository.QueryHistoryRepository;
 import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.global.dto.PageResponse;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.pipeline.service.StoreTransactions;
 import com.smartfirehub.securitylevel.access.Clearance;
@@ -77,6 +78,9 @@ public class DatasetDataService {
   /** 화면 쿼리 동시 실행 상한(WD-599) — 트랜잭션·커넥션을 열기 전에 허가를 얻어, 기다리는 동안 풀을 쥐지 않는다. */
   private final InteractiveQueryConcurrencyGate interactiveQueryGate;
 
+  /** 행을 바꾼 데이터셋의 그래프 반영 등록(WD-1833) — 쓰기 본문 끝에서 불러 같은 트랜잭션으로 커밋한다. */
+  private final TableGraphSyncRequester tableGraphSync;
+
   /** 주입 생성자 — 필드를 그대로 받고, 이력 판정용 세이브포인트 템플릿만 쓰기 템플릿의 트랜잭션 매니저로 만든다. */
   public DatasetDataService(
       DatasetRepository datasetRepository,
@@ -90,7 +94,8 @@ public class DatasetDataService {
       TransactionTemplate tx,
       PipelineDataSchema pipelineDataSchema,
       DatasetAuditRecorder datasetAuditRecorder,
-      InteractiveQueryConcurrencyGate interactiveQueryGate) {
+      InteractiveQueryConcurrencyGate interactiveQueryGate,
+      TableGraphSyncRequester tableGraphSync) {
     this.datasetRepository = datasetRepository;
     this.columnRepository = columnRepository;
     this.dataTableService = dataTableService;
@@ -103,6 +108,7 @@ public class DatasetDataService {
     this.pipelineDataSchema = pipelineDataSchema;
     this.datasetAuditRecorder = datasetAuditRecorder;
     this.interactiveQueryGate = interactiveQueryGate;
+    this.tableGraphSync = tableGraphSync;
     this.historySavepoint = new TransactionTemplate(tx.getTransactionManager());
     this.historySavepoint.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
   }
@@ -146,6 +152,7 @@ public class DatasetDataService {
     rejectIfDocument(dataset.storageType(), "데이터 삭제");
     long rowCount = dataTableRowService.countRows(dataset.tableName());
     dataTableRowService.truncateTable(dataset.tableName());
+    tableGraphSync.request(datasetId);
     return new DataDeleteResponse((int) rowCount);
   }
 
@@ -181,6 +188,7 @@ public class DatasetDataService {
     // Atomic: truncate then insert in same transaction
     dataTableRowService.truncateTable(dataset.tableName());
     dataTableRowService.insertBatch(dataset.tableName(), columnNames, validatedRows, columnTypes);
+    tableGraphSync.request(datasetId);
 
     return new BatchRowDataResponse(validatedRows.size());
   }
@@ -209,6 +217,7 @@ public class DatasetDataService {
           "ROWS_DELETE",
           "행 일괄 삭제: " + dataset.name() + " (" + deletedCount + "건)",
           Map.of("count", deletedCount, "rowIds", DatasetAuditRecorder.cappedRowIds(rowIds)));
+      tableGraphSync.request(datasetId);
     }
     return new DataDeleteResponse(deletedCount);
   }
@@ -465,6 +474,7 @@ public class DatasetDataService {
         "ROW_ADD",
         "행 추가: " + dataset.name() + " (행 ID " + newId + ")",
         Map.of("count", 1, "rowIds", List.of(newId), "changedFields", filledFields));
+    tableGraphSync.request(datasetId);
 
     return new RowDataResponse(newId, data, createdAt);
   }
@@ -490,6 +500,7 @@ public class DatasetDataService {
     Map<String, String> columnTypes = buildColumnTypes(columns);
 
     dataTableRowService.insertBatch(dataset.tableName(), columnNames, validatedRows, columnTypes);
+    tableGraphSync.request(datasetId);
 
     return new BatchRowDataResponse(validatedRows.size());
   }
@@ -553,6 +564,7 @@ public class DatasetDataService {
             + String.join("·", requestedColumns)
             + ")",
         Map.of("count", 1, "rowIds", List.of(rowId), "changedFields", requestedColumns));
+    tableGraphSync.request(datasetId);
   }
 
   @Transactional(readOnly = true)

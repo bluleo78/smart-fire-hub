@@ -2,11 +2,13 @@
 // 「이 데이터셋 출처인데 이번에 쓰지 않은 것」에서 이 데이터셋 출처를 빼고, 다른 출처가 없으면 지운다.
 // 출처는 sourceDatasetIds(표)와 sourceChunkIds(문서·검수 승인)다. sourceChunkIds 는 빈 목록이어도 출처다 —
 // 청크 없이 승인하면 addEntity·addRelation 이 []를 남긴다.
+// 이번에 쓴 노드라도 비운 칸·매핑에서 뺀 속성의 옛 값은 지운다(WD-1833). 값의 출처는 속성마다 남지 않으므로 이 데이터셋만의 노드에서만 한다.
 // 언제 정리해도 되는지(두 번 읽어 같은지 등)는 호출부가 판단한다.
 import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
+import { safeStringListCypher } from './aliases-cypher.js';
 import type { WrittenEdge } from './relation-reconcile.js';
 
 /** 이번 투영이 쓴 것 — 노드 key 와 edgeIdsOf 가 만든 간선 이름. */
@@ -15,16 +17,25 @@ export interface WrittenItems { nodeKeys: ReadonlySet<string>; edgeIds: Readonly
 export interface StaleNode { key: string; revision: string }
 /** 후보 간선 — 양 끝 노드의 찾은 때 병합 표시를 함께 담는다. */
 export interface StaleEdge extends WrittenEdge { subjectRevision: string; objectRevision: string }
-/** 이 데이터셋 출처인데 이번에 쓰지 않은 것. 간선은 MERGE 키(주어, 타입, 목적어)로 지목한다. */
-export interface StaleItems { nodes: StaleNode[]; edges: StaleEdge[] }
+/** 이번에 쓴 노드 하나와, 그 타입의 온톨로지 속성 중 이번에 아무 행도 값을 쓰지 않은 이름들(WD-1833). */
+export interface UnwrittenProperties { key: string; names: string[] }
+/** 그중 그래프에 옛 값이 남아 있어 지울 후보 — revision 은 StaleNode 와 같다. */
+export interface StaleProperties extends UnwrittenProperties { revision: string }
+/**
+ * 이 데이터셋 출처인데 이번에 쓰지 않은 것. 간선은 MERGE 키(주어, 타입, 목적어)로 지목한다.
+ * properties 는 이번에 쓴 노드에 남은 옛 속성값이다.
+ */
+export interface StaleItems { nodes: StaleNode[]; edges: StaleEdge[]; properties: StaleProperties[] }
 /**
  * 정리 결과 — detached 는 다른 출처가 있어 이 데이터셋 출처만 뺀 수, nodesKept 는 다른 출처가 없지만
  * 다른 출처의 관계가 붙어 있어 그대로 둔 노드 수(사라진 행의 노드가 남았음을 알려야 한다).
- * mergeSkipped 는 찾은 뒤 다른 노드가 합쳐져 건너뛴 노드·간선 수 — 0 이면 싣지 않는다. 다시 투영해야 정리된다.
+ * mergeSkipped 는 찾은 뒤 다른 노드가 합쳐져 건너뛴 노드·간선과 속성을 비울 노드 수 — 0 이면 싣지 않는다. 다시 투영해야 정리된다.
+ * propertiesCleared 는 비운 칸·매핑에서 뺀 속성의 옛 값을 지운 수(WD-1833) — 0 이면 싣지 않는다.
  */
 export interface CleanupCounts {
   nodesDeleted: number; nodesDetached: number; nodesKept: number; edgesDeleted: number; edgesDetached: number;
   mergeSkipped?: number;
+  propertiesCleared?: number;
 }
 
 /** 정리가 Cypher 한 번에 처리하는 항목 수 — 한 트랜잭션이 너무 커지지 않게 나눈다. */
@@ -40,9 +51,10 @@ export function edgeIdsOf(e: WrittenEdge): string[] {
   return ids;
 }
 
-/** items 에서 이번에 쓴 것을 뺀다. */
+/** items 의 노드·간선에서 이번에 쓴 것을 뺀다. */
 export function withoutWritten(items: StaleItems, written: WrittenItems): StaleItems {
   return {
+    ...items,
     nodes: items.nodes.filter((node) => !written.nodeKeys.has(node.key)),
     edges: items.edges.filter((edge) => !edgeIdsOf(edge).some((id) => written.edgeIds.has(id))),
   };
@@ -58,12 +70,46 @@ function mergeRevisionCypher(v: string): string {
   return `coalesce(toStringOrNull(${v}.mergeRevision), '')`;
 }
 
+// 노드 v 의 출처가 $datasetId 하나뿐인가. sourceChunkIds 는 빈 목록이어도 다른 출처다(맨 위 주석).
+function onlyFromDataset(v: string): string {
+  return `${v}.sourceChunkIds IS NULL AND CASE WHEN ${v}.sourceDatasetIds IS :: LIST<ANY> `
+    + `THEN $datasetId IN ${v}.sourceDatasetIds AND all(d IN ${v}.sourceDatasetIds WHERE d = $datasetId) ELSE false END`;
+}
+
+// 항목 it.names 중 노드 v 에 값이 있고 검수로 정정하지 않은 이름 — 찾을 때와 지울 때 같은 조건을 쓴다.
+function clearableNames(v: string): string {
+  return `[p IN it.names WHERE ${v}[p] IS NOT NULL AND NOT p IN ${safeStringListCypher(v, 'correctedProperties')}]`;
+}
+
+// 비운 칸 후보 찾기 — 값은 읽어 오지 않고 key 와 속성 이름만 돌려준다.
+const FIND_PROPERTIES =
+  'UNWIND $items AS it MATCH (n:Entity {key: it.key}) '
+  + `WHERE n.ontologyId = $ontologyId AND ${onlyFromDataset('n')} `
+  + `WITH n, ${clearableNames('n')} AS names WHERE size(names) > 0 `
+  + `RETURN n.key AS key, names, ${mergeRevisionCypher('n')} AS revision`;
+
+// items 를 size 개씩 묶는다 — 후보가 표의 노드 수만큼일 수 있어 한 번에 보내거나 배열로 펼치지 않는다.
+function* batchesOf<T>(items: Iterable<T>, size: number): Generator<T[]> {
+  let batch: T[] = [];
+  for (const item of items) {
+    batch.push(item);
+    if (batch.length === size) {
+      yield batch;
+      batch = [];
+    }
+  }
+  if (batch.length > 0) yield batch;
+}
+
 /**
  * 이 온톨로지의 $datasetId 출처 노드·간선 중 이번에 쓰지 않은 것을 돌려준다.
  * 쓴 key 전체를 파라미터로 보내지 않고 출처로 읽은 뒤 여기서 뺀다. 간선의 온톨로지는 양 끝 노드로 판정한다(옛 간선엔 스탬프가 없다).
+ * unwritten(WD-1833)은 이번에 쓴 노드의 쓰지 않은 속성이다 — batchSize 노드씩 물어 옛 값이 남은 것만 properties 로 돌려준다.
+ * onBatch(선택)는 그 묶음 하나를 물을 때마다 부른다 — 큰 표에서 진행을 알리고, 던지면 다음 묶음을 묻지 않는다.
  */
 export async function findStale(
   ontologyId: VerifiedOntologyId, datasetId: number, written: WrittenItems,
+  unwritten: Iterable<UnwrittenProperties> = [], batchSize = CLEANUP_BATCH, onBatch?: () => void,
 ): Promise<StaleItems> {
   const params = { ontologyId: ontologyIdParam(ontologyId), datasetId: neo4j.int(datasetId) };
   const session = getSession();
@@ -90,13 +136,19 @@ export async function findStale(
         ...(relationId != null ? { relationId: Number(relationId) } : {}),
       };
     });
-    return withoutWritten({ nodes, edges }, written);
+    const properties: StaleProperties[] = [];
+    for (const items of batchesOf(unwritten, batchSize)) {
+      const res = await session.run(FIND_PROPERTIES, { ...params, items });
+      for (const r of res.records) properties.push({ key: r.get('key'), revision: r.get('revision'), names: r.get('names') });
+      onBatch?.();
+    }
+    return withoutWritten({ nodes, edges, properties }, written);
   } finally {
     await session.close();
   }
 }
 
-// 아래 두 문장(REMOVE_EDGES·REMOVE_NODES)의 공통 규칙:
+// 아래 세 문장(REMOVE_EDGES·REMOVE_NODES·CLEAR_PROPERTIES)의 공통 규칙:
 // - 먼저 써서 쓰기 락을 잡고, 그 뒤에 출처를 읽어 판단한다. 읽고 나서 쓰면 그 사이에 다른 데이터셋·문서가 더한 출처를
 //   못 보고 지우게 된다. 표시 속성은 바로 지운다(락은 커밋까지 남는다).
 // - 병합 표시가 찾은 때와 다르면 건너뛰고 changed 로만 센다(WD-1832) — 찾은 뒤 승인된 병합으로 살아 있는
@@ -136,12 +188,25 @@ const REMOVE_NODES =
   + 'RETURN sum(CASE WHEN gone THEN 1 ELSE 0 END) AS deleted, sum(CASE WHEN same AND NOT orphan THEN 1 ELSE 0 END) AS detached, '
   + 'sum(CASE WHEN orphan AND NOT gone THEN 1 ELSE 0 END) AS kept, sum(CASE WHEN same THEN 0 ELSE 1 END) AS changed';
 
+// 비운 칸(WD-1833): 락을 잡은 뒤에도 이 데이터셋만의 노드이고 정정하지 않은 속성일 때만 값을 지운다. 노드·관계·출처는 그대로 둔다.
+const CLEAR_PROPERTIES =
+  'UNWIND $items AS it '
+  + 'MATCH (n:Entity {key: it.key}) WHERE n.ontologyId = $ontologyId '
+  + 'SET n._cleanupLock = true REMOVE n._cleanupLock '
+  + `WITH DISTINCT n, it WHERE ${fromDataset('n')} `
+  + `WITH n, it, ${mergeRevisionCypher('n')} = it.revision AS same `
+  + `WITH n, same, CASE WHEN same AND ${onlyFromDataset('n')} THEN ${clearableNames('n')} ELSE [] END AS names `
+  + 'FOREACH (p IN names | SET n[p] = null) '
+  + 'RETURN sum(size(names)) AS deleted, sum(0) AS detached, sum(0) AS kept, sum(CASE WHEN same THEN 0 ELSE 1 END) AS changed';
+
 /**
- * findStale 이 찾은 것을 정리한다. 지우는 순간에 조건(데이터셋 출처·다른 출처·남은 관계)을 다시 확인한다.
+ * findStale 이 찾은 것을 정리한다. 지우는 순간에 조건(데이터셋 출처·다른 출처·남은 관계·정정한 속성)을 다시 확인한다.
  * 간선을 먼저 처리해야 함께 사라지는 노드에 관계가 남지 않는다. 묶음마다 커밋하며, 실패하면 던진다(다시 투영하면 이어 정리된다).
+ * onBatch(선택, WD-1833)는 묶음 하나를 커밋할 때마다 부른다 — 던지면 다음 묶음은 지우지 않는다.
  */
 export async function removeStale(
   ontologyId: VerifiedOntologyId, datasetId: number, stale: StaleItems, batchSize = CLEANUP_BATCH,
+  onBatch?: () => void,
 ): Promise<CleanupCounts> {
   const scope = { ontologyId: ontologyIdParam(ontologyId), datasetId: neo4j.int(datasetId) };
   const session = getSession();
@@ -155,17 +220,20 @@ export async function removeStale(
       total.detached += Number(result.records[0].get('detached'));
       total.kept += Number(result.records[0].get('kept'));
       total.changed += Number(result.records[0].get('changed'));
+      onBatch?.();
     }
     return total;
   };
   try {
     const edges = await drain(REMOVE_EDGES, stale.edges);
     const nodes = await drain(REMOVE_NODES, stale.nodes);
-    const mergeSkipped = nodes.changed + edges.changed;
+    const properties = await drain(CLEAR_PROPERTIES, stale.properties);
+    const mergeSkipped = nodes.changed + edges.changed + properties.changed;
     return {
       nodesDeleted: nodes.deleted, nodesDetached: nodes.detached, nodesKept: nodes.kept,
       edgesDeleted: edges.deleted, edgesDetached: edges.detached,
       ...(mergeSkipped > 0 ? { mergeSkipped } : {}),
+      ...(properties.deleted > 0 ? { propertiesCleared: properties.deleted } : {}),
     };
   } finally {
     await session.close();

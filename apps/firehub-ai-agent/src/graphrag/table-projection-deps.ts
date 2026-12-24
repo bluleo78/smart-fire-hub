@@ -1,0 +1,78 @@
+// 표 투영(projectTableDataset)의 의존성 조립 — 채팅 도구(graphrag_project_table)와 자동 반영 실행(table-projection-run,
+// WD-1833)이 함께 쓴다. 다른 것은 표·매핑·온톨로지를 「어디서 읽는가」뿐이라, 그 셋만 호출부가 주고 Neo4j 쪽은 여기서 잇는다.
+import type { ReconcileDeps } from './ingest-reconcile.js';
+import type { Ontology } from './ontology.js';
+import type { ProjectTableDeps } from './table-projection.js';
+import type { VerifiedOntologyId } from './verified-ontology-id.js';
+import { reconcileIngestedNodes } from './entity-type-nodes.js';
+import { reconcileIngestedEdges } from './relation-reconcile.js';
+import { loadTableGraph } from './loader.js';
+import { loadMergeRedirects } from './merge-redirects.js';
+import { findStale, removeStale } from './table-cleanup.js';
+
+/** 호출부가 주는 읽기 — 채팅은 api 를 요청자 권한으로 부르고, 자동 반영은 api 에 「요청」해 답을 받는다. */
+export interface TableProjectionIo {
+  fetchRows: ProjectTableDeps['fetchRows'];
+  /** 캐시를 우회해 지금의 온톨로지를 읽는다(마무리 맞추기). */
+  refetchOntology: ReconcileDeps['refetchOntology'];
+  /** 지금의 매핑 — 없어졌으면 null. 확인을 못 한 것은 던진다(정리 failed). */
+  readMapping: NonNullable<ProjectTableDeps['cleanup']>['readMapping'];
+}
+
+/** 투영을 멈춰야 하는지와 진행 — 채팅은 임대, 자동 반영은 취소 표시와 progress 를 잇는다. */
+export interface TableProjectionGuard {
+  /** 그래프 쓰기·병합 표 읽기·온톨로지 재조회 직전과 정리 묶음 사이 — 멈춰야 하면 던진다. */
+  assertActive(): void;
+  /** 지우기 직전 — 거부하면 지우지 않는다. */
+  beforeDelete(): void | Promise<void>;
+  /** 진행했다 — rows 는 그래프에 반영을 마친 행 수(확인 읽기·정리 묶음은 0). */
+  progressed(rows?: number): void;
+}
+
+/** 적재·투영 마무리 맞추기(WD-1657) 의존성. 맞추기는 테넌트 경계를 통과한 id 로만 한다. */
+export function reconcileDepsFor(
+  ontologyId: VerifiedOntologyId, refetchOntology: () => Promise<Ontology>,
+): ReconcileDeps {
+  return {
+    refetchOntology,
+    reconcile: (keys, cur) => reconcileIngestedNodes(ontologyId, keys, cur),
+    reconcileEdges: (edges, cur) => reconcileIngestedEdges(ontologyId, edges, cur),
+  };
+}
+
+/**
+ * 표 투영 의존성 — 적재·마무리 맞추기·병합한 이름 돌려 쓰기·사라진 것 정리(WD-1832)를 검증된 온톨로지와 이 데이터셋으로 묶는다.
+ * 쓰기 전 확인과 진행 알림(guard)을 여기 한 곳에서 감싼다 — 두 호출부가 따로 감싸면 한쪽에서 빠뜨린다.
+ */
+export function tableProjectionDeps(
+  ontologyId: VerifiedOntologyId, datasetId: number, io: TableProjectionIo, guard: TableProjectionGuard,
+) {
+  // 표를 끝까지 한 번 읽었는가 — 그 뒤의 행 쪽은 확인 읽기라 진행으로 친다(첫 읽기의 진행은 쪽을 다 쓴 때 알린다).
+  let firstReadDone = false;
+  // 정리 묶음 하나를 마쳤다 — 던지면 다음 묶음을 조회하거나 지우지 않는다.
+  const onBatch = () => {
+    guard.progressed();
+    guard.assertActive();
+  };
+  return {
+    fetchRows: async (id, page, size) => {
+      const data = await io.fetchRows(id, page, size);
+      if (firstReadDone) guard.progressed();
+      else if (page + 1 >= data.totalPages) firstReadDone = true;
+      return data;
+    },
+    load: async (...args: Parameters<typeof loadTableGraph>) => { guard.assertActive(); return loadTableGraph(...args); },
+    // 멈춘 뒤에는 오류 경로의 맞추기도 그래프에 쓰지 않게 재조회에서 막는다.
+    reconcile: reconcileDepsFor(ontologyId, async () => { guard.assertActive(); return io.refetchOntology(); }),
+    loadRedirects: async () => { guard.assertActive(); return loadMergeRedirects(ontologyId); },
+    cleanup: {
+      findStale: (written, unwritten) => findStale(ontologyId, datasetId, written, unwritten, undefined, onBatch),
+      removeStale: async (stale) => {
+        await guard.beforeDelete();
+        return removeStale(ontologyId, datasetId, stale, undefined, onBatch);
+      },
+      readMapping: io.readMapping,
+    },
+    onPageProjected: (rows) => guard.progressed(rows),
+  } satisfies ProjectTableDeps;
+}

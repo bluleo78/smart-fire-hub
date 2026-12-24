@@ -214,6 +214,17 @@ app:
     backlog-sweep-interval-ms: 300000
 
 firehub:
+  # 표 데이터 자동 그래프 반영 워커(WD-1833) — 활성 매핑 표의 변경(table_graph_sync)을 줄 2개(ANY·SMALL)가 ai-agent 로 반영한다.
+  table-graph-sync:
+    enabled: true
+    # 할 일이 없을 때 쉬는 시간(ms).
+    poll-interval-ms: 10000
+    # 이 행 수를 넘는 표는 ANY 줄만 처리한다.
+    large-row-threshold: 10000
+    # 진행이 이 시간 동안 없으면 실행을 취소하고 실패로 남긴다(초).
+    stall-seconds: 300
+    # 심장박동이 이 시간 넘게 끊긴 RUNNING 은 대기로 되돌린다(초).
+    lease-seconds: 180
   # 그래프 반영 작업 워커(WD-1670) — 타입 편집이 PG 에 남긴 graph_sync_job 을 커밋 뒤 집어 ai-agent 의 sync 끝점을 부른다.
   graph-sync:
     worker:

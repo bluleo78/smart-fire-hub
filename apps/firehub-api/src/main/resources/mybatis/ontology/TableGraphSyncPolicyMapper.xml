@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  표 그래프 반영 정책 문장(WD-1833) — JooqTableGraphSyncPolicyRepository 와 같은 의미.
+  ai_policy 규칙은 공용 조각 DatasetVisibility.aiPolicyAllowedDataset, share_policy 는 DatasetVisibility.visible 의 share 술어와 같다.
+  jOOQ 처럼 dataset.tenant_id 를 명시한다.
+-->
+<mapper namespace="com.smartfirehub.ontology.tablesync.repository.mybatis.TableGraphSyncPolicyMapper">
+
+  <select id="countAllowed" resultType="_long">
+    SELECT COUNT(*) FROM dataset d
+      JOIN security_level sl ON sl.id = d.security_level_id
+     WHERE d.id = #{datasetId}
+       AND d.tenant_id = #{tenantId}
+       AND sl.share_policy = #{sharePolicyAllow}
+       AND <include refid="com.smartfirehub.securitylevel.repository.mybatis.DatasetVisibility.aiPolicyAllowedDataset"><property name="datasetIdCol" value="d.id"/></include>
+  </select>
+
+</mapper>

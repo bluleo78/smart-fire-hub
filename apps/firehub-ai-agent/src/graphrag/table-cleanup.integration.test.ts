@@ -4,11 +4,14 @@ import neo4j from 'neo4j-driver';
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
 import { getSession, bootstrapConstraints, closeDriver } from './neo4j-client.js';
 import { cleanupMarked, makeNode, nodeExists, edgeCount, nodeProps, waitUntilBlocked } from './__fixtures__/neo4j.js';
-import { edgeIdsOf, findStale, removeStale, type StaleItems, type WrittenItems } from './table-cleanup.js';
+import {
+  edgeIdsOf, findStale, removeStale, type StaleItems, type StaleProperties, type WrittenItems,
+} from './table-cleanup.js';
 import { entityKey } from './resolver.js';
 import { addEntity } from './entity-add.js';
 import { addRelation } from './relation-add.js';
-import { loadTableGraph } from './loader.js';
+import { loadGraph, loadTableGraph } from './loader.js';
+import { setEntityProperty } from './property-mutation.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 
@@ -49,6 +52,7 @@ async function stale(written: WrittenItems = NOTHING): Promise<StaleItems> {
   return {
     nodes: found.nodes.filter((n) => mine(n.key)),
     edges: found.edges.filter((e) => mine(e.subjectKey) && mine(e.objectKey)),
+    properties: found.properties.filter((n) => mine(n.key)),
   };
 }
 
@@ -90,6 +94,7 @@ describe('findStale·removeStale (실 Neo4j)', () => {
     expect(found).toEqual({
       nodes: [{ key: gone, revision: '' }],
       edges: [{ subjectKey: written, type: '사라진관계', objectKey: gone, subjectRevision: '', objectRevision: '' }],
+      properties: [],
     });
   });
 
@@ -243,5 +248,116 @@ describe('findStale·removeStale (실 Neo4j)', () => {
     expect(counts).toEqual({ nodesDeleted: 0, nodesDetached: 1, nodesKept: 2, edgesDeleted: 2, edgesDetached: 1 });
     expect(await nodeExists(a)).toBe(true);
     expect((await nodeProps(c)).sourceDatasetIds).toEqual([8]);
+  });
+});
+
+describe('비운 칸의 옛 값 찾기·지우기 (실 Neo4j, WD-1833)', () => {
+  beforeAll(async () => { await bootstrapConstraints(); await cleanupMarked(); });
+  afterEach(async () => { await cleanupMarked(); });
+  afterAll(async () => { await closeDriver(); });
+
+  // 주어진 노드들에서 이번에 쓰지 않은 속성(p·q) 중 지울 것을 찾는다.
+  const find = async (keys: string[], batchSize?: number): Promise<StaleProperties[]> =>
+    (await findStale(OID, DATASET, NOTHING, keys.map((key) => ({ key, names: ['p', 'q'] })), batchSize)).properties;
+  const clear = (properties: StaleProperties[], batchSize?: number, onBatch?: () => void) =>
+    removeStale(OID, DATASET, { nodes: [], edges: [], properties }, batchSize, onBatch);
+  const NONE = { nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 };
+
+  it('이 데이터셋만의 노드에서 값이 있는 속성만 찾아 지우고, 노드·관계와 다른 속성은 남긴다', async () => {
+    const a = await node('ZZTEST_a', { sourceDatasetIds: [7], p: 1, 온톨로지밖: 'x' });
+    const b = await node('ZZTEST_b', { sourceDatasetIds: [7] });
+    await edge(a, b, '관계', { sourceDatasetIds: [7] });
+
+    const found = await find([a, b]);
+    expect(found).toEqual([{ key: a, revision: '', names: ['p'] }]);
+
+    expect(await clear(found)).toEqual({ ...NONE, propertiesCleared: 1 });
+    const props = await nodeProps(a);
+    expect(props).not.toHaveProperty('p');
+    expect(props).not.toHaveProperty('_cleanupLock');
+    expect(props).toMatchObject({ key: a, name: 'ZZTEST_a', type: 'Cause', sourceDatasetIds: [7], 온톨로지밖: 'x' });
+    expect(await edgeCount(a, b)).toBe(1);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['다른 데이터셋 출처', { sourceDatasetIds: [7, 8] }],
+    ['청크 출처', { sourceDatasetIds: [7], sourceChunkIds: [3] }],
+    ['빈 청크 출처', { sourceDatasetIds: [7], sourceChunkIds: [] }],
+    ['이 데이터셋 출처가 아님', { sourceDatasetIds: [8] }],
+    ['옛 스칼라 출처', { sourceDatasetIds: 7 }],
+    ['정정한 속성', { sourceDatasetIds: [7], correctedProperties: ['p'] }],
+  ])('%s 이면 찾지 않고, 찾은 뒤 그렇게 바뀌었어도 지우지 않는다', async (_name, sources) => {
+    const before = await node('ZZTEST_before', { ...sources, p: 1 });
+    expect(await find([before])).toEqual([]);
+
+    const after = await node('ZZTEST_after', { sourceDatasetIds: [7], p: 1 });
+    const found = await find([after]);
+    expect(found).toHaveLength(1);
+    await run('MATCH (n:Entity {key:$after}) SET n += $sources', { after, sources });
+    expect(await clear(found)).toEqual(NONE);
+    expect((await nodeProps(after)).p).toBe(1);
+  });
+
+  it('남의 온톨로지 노드는 찾지도 지우지도 않는다', async () => {
+    const other = await node('ZZTEST_남', { sourceDatasetIds: [7], p: 1 }, OTHER_OID);
+    expect(await find([other])).toEqual([]);
+    expect(await clear([{ key: other, revision: '', names: ['p'] }])).toEqual(NONE);
+    expect((await nodeProps(other)).p).toBe(1);
+  });
+
+  it('찾은 뒤 실제 정정·문서 적재가 끼면 그 값을 남긴다', async () => {
+    const a = await node('ZZTEST_a', { sourceDatasetIds: [7], p: 'old', q: 'old' });
+    const b = await node('ZZTEST_b', { sourceDatasetIds: [7], p: 'old' });
+    const found = await find([a, b]);
+    await setEntityProperty(OID, a, 'p', 'text', '정정');
+    await loadGraph({ entities: [{ key: b, type: 'Cause', name: 'ZZTEST_b', properties: { p: '문서' } }], relations: [] }, 31, 1, OID);
+
+    expect(await clear(found)).toEqual({ ...NONE, propertiesCleared: 1 });
+    expect((await nodeProps(a)).p).toBe('정정');
+    expect(await nodeProps(a)).not.toHaveProperty('q');
+    expect((await nodeProps(b)).p).toBe('문서');
+  });
+
+  // 조건은 락을 잡은 뒤의 값으로 봐야 한다 — 커밋 전의 정정·출처·병합도 놓치지 않는다.
+  it.each([
+    ['정정', "SET n.p = 2, n.correctedProperties = ['p']", {}],
+    ['다른 출처', 'SET n.sourceDatasetIds = [7.0, 8.0]', {}],
+    ['병합', "SET n.mergeRevision = 'r1'", { mergeSkipped: 1 }],
+  ])('%s 트랜잭션이 커밋되기 전에 시작해도 값을 남긴다', async (_name, change, counts) => {
+    const a = await node('ZZTEST_a', { sourceDatasetIds: [7], p: 1 });
+    const properties = await find([a]);
+    expect(await removeWhileHeld({ nodes: [], edges: [], properties }, `MATCH (n:Entity {key:$a}) ${change}`, { a }))
+      .toEqual({ ...NONE, ...counts });
+    expect((await nodeProps(a)).p).toBeDefined();
+  });
+
+  it('묶음 크기 1 로도 모두 찾아 지우고, 묶음마다 onBatch 를 부르며 던지면 멈춘다', async () => {
+    const keys = [];
+    for (const n of ['a', 'b', 'c']) keys.push(await node(`ZZTEST_${n}`, { sourceDatasetIds: [7], p: 1, q: 'x' }));
+    const found = await find(keys, 1);
+    expect(found.map((f) => f.key)).toEqual(keys);
+
+    let batches = 0;
+    await expect(clear(found, 1, () => { batches += 1; throw new Error('멈춤'); })).rejects.toThrow('멈춤');
+    expect(batches).toBe(1);
+    expect(await find(keys, 1)).toHaveLength(2);
+
+    expect(await clear(found, 1, () => { batches += 1; })).toEqual({ ...NONE, propertiesCleared: 4 });
+    expect(batches).toBe(4);
+    expect(await find(keys, 1)).toEqual([]);
+  });
+
+  it('후보를 찾는 묶음마다 onBatch 를 부르고, 던지면 다음 묶음을 조회하지 않는다', async () => {
+    const keys: string[] = [];
+    for (const n of ['a', 'b', 'c']) keys.push(await node(`ZZTEST_${n}`, { sourceDatasetIds: [7], p: 1 }));
+    let asked = 0;
+    const items = function* () { for (const key of keys) { asked += 1; yield { key, names: ['p'] }; } };
+    let batches = 0;
+    await findStale(OID, DATASET, NOTHING, items(), 1, () => { batches += 1; });
+    expect(batches).toBe(3);
+
+    asked = 0;
+    await expect(findStale(OID, DATASET, NOTHING, items(), 1, () => { throw new Error('멈춤'); })).rejects.toThrow('멈춤');
+    expect(asked).toBe(1);
   });
 });

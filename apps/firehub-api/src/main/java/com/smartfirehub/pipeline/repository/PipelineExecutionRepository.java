@@ -56,6 +56,15 @@ public interface PipelineExecutionRepository {
   record StaleExecution(long executionId, long pipelineId) {}
 
   /**
+   * 시작한 스텝 한 건의 종류와 출력(WD-1833). 정의에서 지워진 스텝은 둘 다 null 이고, 출력을 지정하지 않은 스텝의 출력은 그 스텝의 러너 TEMP 다(없으면
+   * null).
+   */
+  record StartedStep(String scriptType, Long outputDatasetId) {}
+
+  /** 실행에서 시작 시각이 있는(한 번이라도 돈) 스텝들 — 끊긴 실행이 무엇을 썼을 수 있는지 정리기가 가린다. */
+  List<StartedStep> findStartedSteps(long executionId);
+
+  /**
    * 하트비트가 {@code threshold} 보다 오래된 미완료 실행을 찾는다(WD-230). 하트비트가 없는 옛 행은 started_at, 그것도 없으면
    * created_at 으로 판단한다 — created_at 은 DB {@code NOW()} 기본값이라 하트비트가 생성 시 채워지는 지금은 거의 쓰이지 않는 마지막
    * 폴백이다. 테넌트 조건을 RLS 에 더해 명시한다(호출자는 그 테넌트 컨텍스트 안에서 불러야 한다).

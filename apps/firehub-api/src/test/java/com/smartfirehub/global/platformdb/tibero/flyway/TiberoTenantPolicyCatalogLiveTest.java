@@ -75,7 +75,10 @@ class TiberoTenantPolicyCatalogLiveTest {
             + policyTables.size()
             + "개");
     assertThat(policyTables).isEqualTo(tenantTables);
-    assertThat(policyTables).hasSize(59); // V162 vector_outbox(WD-721)·V176 graph_sync_job(WD-1670) 추가
+    assertThat(policyTables)
+        .hasSize(
+            60); // V162 vector_outbox(WD-721)·V176 graph_sync_job(WD-1670)·V179
+                 // table_graph_sync(WD-1833) 추가
   }
 
   @Test

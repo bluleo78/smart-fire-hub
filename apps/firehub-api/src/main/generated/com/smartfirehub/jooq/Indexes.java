@@ -66,6 +66,7 @@ import com.smartfirehub.jooq.tables.Role;
 import com.smartfirehub.jooq.tables.RolePermission;
 import com.smartfirehub.jooq.tables.SavedQuery;
 import com.smartfirehub.jooq.tables.SecurityLevel;
+import com.smartfirehub.jooq.tables.TableGraphSync;
 import com.smartfirehub.jooq.tables.TenantCanary;
 import com.smartfirehub.jooq.tables.TriggerEvent;
 import com.smartfirehub.jooq.tables.UploadedFiles;
@@ -223,6 +224,8 @@ public class Indexes {
     public static final Index IDX_SAVED_QUERY_TENANT = Internal.createIndex(DSL.name("idx_saved_query_tenant"), SavedQuery.SAVED_QUERY, new OrderField[] { SavedQuery.SAVED_QUERY.TENANT_ID }, false);
     public static final Index IDX_SECURITY_LEVEL_TENANT = Internal.createIndex(DSL.name("idx_security_level_tenant"), SecurityLevel.SECURITY_LEVEL, new OrderField[] { SecurityLevel.SECURITY_LEVEL.TENANT_ID }, false);
     public static final Index IDX_STEP_EXEC_EXECUTION = Internal.createIndex(DSL.name("idx_step_exec_execution"), PipelineStepExecution.PIPELINE_STEP_EXECUTION, new OrderField[] { PipelineStepExecution.PIPELINE_STEP_EXECUTION.EXECUTION_ID }, false);
+    public static final Index IDX_TABLE_GRAPH_SYNC_DATASET = Internal.createIndex(DSL.name("idx_table_graph_sync_dataset"), TableGraphSync.TABLE_GRAPH_SYNC, new OrderField[] { TableGraphSync.TABLE_GRAPH_SYNC.DATASET_ID }, false);
+    public static final Index IDX_TABLE_GRAPH_SYNC_PICK = Internal.createIndex(DSL.name("idx_table_graph_sync_pick"), TableGraphSync.TABLE_GRAPH_SYNC, new OrderField[] { TableGraphSync.TABLE_GRAPH_SYNC.TENANT_ID, TableGraphSync.TABLE_GRAPH_SYNC.STATUS, TableGraphSync.TABLE_GRAPH_SYNC.NEXT_ATTEMPT_AT }, false);
     public static final Index IDX_TENANT_CANARY_TENANT = Internal.createIndex(DSL.name("idx_tenant_canary_tenant"), TenantCanary.TENANT_CANARY, new OrderField[] { TenantCanary.TENANT_CANARY.TENANT_ID }, false);
     public static final Index IDX_TRIGGER_ENABLED_TYPE = Internal.createIndex(DSL.name("idx_trigger_enabled_type"), PipelineTrigger.PIPELINE_TRIGGER, new OrderField[] { PipelineTrigger.PIPELINE_TRIGGER.TRIGGER_TYPE }, false);
     public static final Index IDX_TRIGGER_EVENT_PIPELINE = Internal.createIndex(DSL.name("idx_trigger_event_pipeline"), TriggerEvent.TRIGGER_EVENT, new OrderField[] { TriggerEvent.TRIGGER_EVENT.PIPELINE_ID }, false);

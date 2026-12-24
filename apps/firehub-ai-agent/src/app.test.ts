@@ -286,6 +286,8 @@ describe('createApp — 모든 POST 라우트의 인증·본문 파서 순서 (W
     '/agent/graph/reconcile-relation',
     '/agent/graph/set-property',
     '/agent/graph/sync-type-nodes',
+    '/agent/graph/table-projections', // 표 자동 반영 투영 실행(WD-1833)
+    '/agent/graph/table-projections/:runId/next',
     '/agent/html-to-pdf',
     '/agent/proactive',
     '/agent/template-sections/generate',

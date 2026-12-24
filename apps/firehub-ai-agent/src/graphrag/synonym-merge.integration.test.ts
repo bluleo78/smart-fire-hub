@@ -854,6 +854,7 @@ describe('mergeEntities (실 Neo4j)', () => {
       return removeStale(OID, DATASET, {
         nodes: found.nodes.filter((n) => mine(n.key)),
         edges: found.edges.filter((e) => mine(e.subjectKey) && mine(e.objectKey)),
+        properties: [],
       });
     }
 

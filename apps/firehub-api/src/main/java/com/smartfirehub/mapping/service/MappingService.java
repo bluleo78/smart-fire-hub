@@ -13,6 +13,7 @@ import com.smartfirehub.mapping.repository.StoredMapping;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.HashSet;
@@ -45,6 +46,7 @@ public class MappingService {
   // WD-186: 필드 목록을 읽기 전에 데이터셋 행을 잠가 필드 이름 변경·타입 변경·삭제와 직렬화한다(lockForWrite 주석).
   private final DatasetRepository datasetRepository;
   private final ObjectMapper objectMapper;
+  private final TableGraphSyncRequester tableGraphSync;
 
   // 매핑 저장(draft). conformance 검증 통과 시 JSONB로 직렬화해 upsert.
   // RLS 가 걸린 dataset_column 을 validateSpec()에서 읽는다 — 트랜잭션이 없으면 GUC 미설정으로 조용히 0행이 된다.
@@ -87,6 +89,8 @@ public class MappingService {
     }
 
     mappingRepository.updateStatus(datasetId, "active", userId);
+    // WD-1833: 활성화한 매핑대로 표를 그래프에 반영하도록 등록한다(같은 트랜잭션).
+    tableGraphSync.requestNow(datasetId, userId);
     return reread(datasetId);
   }
 

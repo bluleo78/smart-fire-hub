@@ -92,6 +92,7 @@ import com.smartfirehub.jooq.tables.StHexagongrid;
 import com.smartfirehub.jooq.tables.StSquaregrid;
 import com.smartfirehub.jooq.tables.StSubdivide;
 import com.smartfirehub.jooq.tables.SystemSettings;
+import com.smartfirehub.jooq.tables.TableGraphSync;
 import com.smartfirehub.jooq.tables.Tenant;
 import com.smartfirehub.jooq.tables.TenantCanary;
 import com.smartfirehub.jooq.tables.TenantDataStore;
@@ -986,6 +987,11 @@ public class Tables {
      * The table <code>public.system_settings</code>.
      */
     public static final SystemSettings SYSTEM_SETTINGS = SystemSettings.SYSTEM_SETTINGS;
+
+    /**
+     * The table <code>public.table_graph_sync</code>.
+     */
+    public static final TableGraphSync TABLE_GRAPH_SYNC = TableGraphSync.TABLE_GRAPH_SYNC;
 
     /**
      * 테넌트(고객사 워크스페이스) — 전역, RLS 미적용

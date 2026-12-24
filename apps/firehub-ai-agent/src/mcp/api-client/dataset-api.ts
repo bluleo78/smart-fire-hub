@@ -83,6 +83,9 @@ export interface BindOntologyResult {
   previousOntologyName: string | null;
 }
 
+/** 임대 얻기·심장박동·끝내기의 호출 제한 시간. */
+const GRAPH_SYNC_TIMEOUT_MS = 10_000;
+
 export function createDatasetApi(client: AxiosInstance) {
   return {
     /**
@@ -204,6 +207,21 @@ export function createDatasetApi(client: AxiosInstance) {
     ): Promise<{ datasetId: number; ontologyId: number; spec: unknown; status: string; updatedAt?: string }> {
       const response = await client.get(`/datasets/${id}/mapping`);
       return response.data;
+    },
+    // 표 투영의 그래프 반영 임대(WD-1833) — 자동 반영과 겹치지 않게 투영 전에 얻는다. 409=이미 도는 중, 404=활성 매핑 없음.
+    async acquireGraphSyncLease(id: number): Promise<{ token: string }> {
+      const response = await client.post(`/datasets/${id}/graph-sync/lease`, undefined, { timeout: GRAPH_SYNC_TIMEOUT_MS });
+      return response.data;
+    },
+    // 임대 유지. 409=잃음. 걸린 호출이 다음 심장박동을 막지 않게 짧은 제한 시간을 둔다.
+    async heartbeatGraphSyncLease(id: number, token: string, rowsDone: number): Promise<void> {
+      await client.post(`/datasets/${id}/graph-sync/lease/${token}/heartbeat`, { rowsDone }, { timeout: GRAPH_SYNC_TIMEOUT_MS });
+    },
+    // 임대 끝내기 — error 는 저장돼 화면에 보이므로 정해 둔 사용자 문구만 넣는다.
+    async finishGraphSyncLease(
+      id: number, token: string, result: { outcome: import('../../graphrag/table-projection-run.js').ProjectionOutcome; error?: string },
+    ): Promise<void> {
+      await client.post(`/datasets/${id}/graph-sync/lease/${token}/finish`, result, { timeout: GRAPH_SYNC_TIMEOUT_MS });
     },
     // 데이터셋↔온톨로지 바인딩 조회(GET /datasets/{id}/ontology). ontologyId=null이면 미바인딩.
     async getDatasetOntology(id: number): Promise<{ datasetId: number; ontologyId: number | null }> {

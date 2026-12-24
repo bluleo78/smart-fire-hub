@@ -115,7 +115,8 @@ public final class TenantRlsTestSupport {
         tenantId,
         t ->
             t.execute(
-                "insert into security_level (tenant_id, rank, name, is_default) values (?, 2, '내부', true)",
+                "insert into security_level (tenant_id, rank, name, is_default) values (?, 2, '내부',"
+                    + " true)",
                 tenantId));
     return tenantId;
   }
@@ -471,6 +472,7 @@ public final class TenantRlsTestSupport {
     // ontology 를 참조하는 자식부터 지운다(ON DELETE CASCADE 가 있어도 명시적으로 지워야
     // 정책이 자식까지 스코프하는지가 정리 단계에서 드러난다).
     dsl.execute("delete from graph_sync_job where tenant_id = ?", tenantId);
+    dsl.execute("delete from table_graph_sync where tenant_id = ?", tenantId);
     dsl.execute("delete from ontology_relation where tenant_id = ?", tenantId);
     dsl.execute("delete from ontology_entity_property where tenant_id = ?", tenantId);
     dsl.execute("delete from ontology_entity_type where tenant_id = ?", tenantId);
@@ -677,7 +679,8 @@ public final class TenantRlsTestSupport {
         tenantId,
         t ->
             t.execute(
-                "insert into security_level (tenant_id, rank, name, is_default) values (?, 2, '내부', true)",
+                "insert into security_level (tenant_id, rank, name, is_default) values (?, 2, '내부',"
+                    + " true)",
                 tenantId));
   }
 

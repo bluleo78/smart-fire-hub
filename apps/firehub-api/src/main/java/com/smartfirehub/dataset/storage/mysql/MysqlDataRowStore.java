@@ -292,6 +292,29 @@ public class MysqlDataRowStore implements DataRowStore {
     return queryData(tableName, names, names, search, page, size, sortBy, sortDir, columnTypes);
   }
 
+  @Override
+  public List<Map<String, Object>> queryRowsAfter(
+      String tableName,
+      List<String> columns,
+      Map<String, String> columnTypes,
+      long afterId,
+      int size) {
+    Ctx c = enter("queryRowsAfter", tableName, columnTypes);
+    validateNames(columns, null);
+    return connections.withReadSeeingOwnWrites(
+        c.tenantId(),
+        conn -> {
+          try (PreparedStatement ps =
+              prepare(conn, MysqlDmlSql.selectAfter(c.schema(), tableName, columns))) {
+            ps.setLong(1, afterId);
+            ps.setLong(2, size);
+            try (ResultSet rs = ps.executeQuery()) {
+              return readAll(rs);
+            }
+          }
+        });
+  }
+
   // ---------- 행 수 ----------
 
   /** 공간 필터가 있으면 거부하고, 검색 조건 있는 {@link #countRows(String, List, String, Map)} 로 위임한다. */

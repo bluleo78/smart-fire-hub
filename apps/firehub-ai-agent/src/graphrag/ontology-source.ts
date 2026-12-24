@@ -2,7 +2,7 @@
 // "기본 온톨로지" 폴백은 존재하지 않는다: 바인딩이 없으면 이 함수는 명확히 실패하고, 호출부가
 // 그 실패를 그대로 사용자에게 전달해 "먼저 온톨로지를 연결하라"고 안내해야 한다(#678).
 import type { FireHubApiClient } from '../mcp/api-client.js';
-import { Ontology, deserializeOntology } from './ontology.js';
+import { Ontology, deserializeOntology, type SerializedOntology } from './ontology.js';
 import type { GraphReadVerdict } from './graph-read-gate.js';
 import { GraphReadableOntologyId, VerifiedOntologyId } from './verified-ontology-id.js';
 
@@ -52,12 +52,46 @@ type ReadableResolverClient = ResolverClient & Pick<FireHubApiClient, 'getOntolo
  * 쓰기·스키마 경로(적재·표 투영·추론·describe·검수 반영)용이라 읽기 판정(WD-28)은 하지 않는다 — 읽기 제한·판정 장애가
  * 쓰기를 막으면 안 된다(스펙 §6). 그래프를 읽는 지점은 resolveReadableOntologyById 를 쓴다.
  */
-export async function resolveOntologyById(apiClient: ResolverClient, ontologyId: number): Promise<ResolvedOntology> {
-  const ontology = deserializeOntology(await apiClient.getOntologyById(ontologyId));
+export async function resolveOntologyById(
+  apiClient: ResolverClient, ontologyId: number,
+  /** bypassCache: 클라이언트의 온톨로지 캐시를 건너뛰고 지금 것을 읽는다(임대를 얻은 뒤의 표 투영, WD-1833). */
+  opts?: { bypassCache?: boolean },
+): Promise<ResolvedOntology> {
+  const ontology = deserializeOntology(
+    await (opts ? apiClient.getOntologyById(ontologyId, opts) : apiClient.getOntologyById(ontologyId)));
   // 위 왕복이 RLS 경계다 — 남의 온톨로지면 여기까지 오지 못하고 예외가 난다.
-  // 이 파일이 브랜드를 만드는 **유일한** 곳이라, 그래프를 만지는 함수들은 이 경로를 거칠 수밖에 없다
+  // 브랜드는 이 파일에서만 만든다(여기와 아래 ontologyFromSystemRun) — 그래프를 만지는 함수들은 이 경로를 거칠 수밖에 없다
   // (근거는 verified-ontology-id.ts — 크로스테넌트 논거의 정본).
   return { ontology, ontologyId: ontologyId as VerifiedOntologyId };
+}
+
+/** 자동 반영 실행이 받은 온톨로지 문서를 쓸 수 없는 상태 — 끝점이 400 으로 돌린다(WD-1833). */
+export class SystemOntologyRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SystemOntologyRejectedError';
+  }
+}
+
+/** api 가 자동 반영 실행에 실어 보내는 문서 — 온톨로지 응답에 온톨로지 id 를 더한 것. */
+export type SystemOntologyDocument = SerializedOntology & { id?: number };
+
+/**
+ * 자동 반영 실행(WD-1833) 전용 해소 — 사용자 없이 도는 실행이라 ai-agent 가 되읽지 않고, api 가 **테넌트 범위에서 읽어**
+ * 보낸 문서를 그대로 쓴다. 테넌트 경계는 그 api 의 읽기(RLS)이며, 이 함수는 내부 토큰 끝점(/agent/graph/table-projections)만
+ * 부른다. 문서 id 가 매핑의 온톨로지와 다르면(또는 없으면) 다른 온톨로지의 정의로 쓰게 되므로 거절한다.
+ */
+export function ontologyFromSystemRun(doc: SystemOntologyDocument, expectedId: number): ResolvedOntology {
+  if (doc.id !== expectedId) {
+    throw new SystemOntologyRejectedError(
+      `온톨로지 문서의 id(${String(doc.id)})가 매핑의 온톨로지(${expectedId})와 다릅니다.`,
+    );
+  }
+  try {
+    return { ontology: deserializeOntology(doc), ontologyId: expectedId as VerifiedOntologyId };
+  } catch (e) {
+    throw new SystemOntologyRejectedError(`온톨로지 문서를 해석할 수 없습니다: ${(e as Error).message}`);
+  }
 }
 
 /**

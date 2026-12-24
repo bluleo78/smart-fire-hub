@@ -140,6 +140,16 @@ final class MysqlDmlSql {
         + " LIMIT ? OFFSET ?";
   }
 
+  /** id 키셋 조회(WD-1833). 바인드 순서: {@code id > afterId}, limit(size). 컬럼 목록이 비면 id 만. */
+  static String selectAfter(String schema, String table, List<String> columns) {
+    String list = columns.isEmpty() ? "`id`" : "`id`, " + cols(columns);
+    return "SELECT "
+        + list
+        + " FROM "
+        + tbl(schema, table)
+        + " WHERE `id` > ? ORDER BY `id` LIMIT ?";
+  }
+
   /**
    * 검색 조건에 맞는 행 수. 바인드: 검색 패턴.
    *

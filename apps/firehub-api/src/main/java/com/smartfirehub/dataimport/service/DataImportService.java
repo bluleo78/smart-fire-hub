@@ -25,6 +25,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.transaction.AfterCommitRunner;
 import com.smartfirehub.job.service.AsyncJobService;
 import com.smartfirehub.notification.service.NotificationService;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -99,6 +100,9 @@ public class DataImportService {
 
   /** DB 오류 판정 창구 — 진행 중 임포트 인덱스 충돌을 벤더 중립으로 알아본다(WD-486). */
   private final PlatformDbErrors platformDbErrors;
+
+  /** 적재한 데이터셋의 그래프 반영 등록(WD-1833). */
+  private final TableGraphSyncRequester tableGraphSync;
 
   // 메서드 레벨 트랜잭션을 두지 않는다 — 리포지토리가 자기 트랜잭션을 열어 GUC 를 보장하고,
   // 여기서 감싸면 파일 전송/외부 저장이 DB 커넥션을 잡은 채로 진행된다.
@@ -959,6 +963,7 @@ public class DataImportService {
         // 대상에 닿는 첫 문장이 TRUNCATE 라 격상 교착이 없다(WD-674, DatasetDataWriteLock 문서).
         writeToTarget(
             datasetId,
+            userId,
             () -> {
               try {
                 fileParserService.parseStreaming(
@@ -1021,6 +1026,7 @@ public class DataImportService {
           DataTableRowService.UpsertResult upsertResult =
               writeToTarget(
                   datasetId,
+                  userId,
                   () ->
                       dataWrite(
                           () ->
@@ -1047,6 +1053,7 @@ public class DataImportService {
           long replacedRows =
               writeToTarget(
                   datasetId,
+                  userId,
                   () ->
                       dataWrite(
                           () -> {
@@ -1377,8 +1384,17 @@ public class DataImportService {
    * 대상 테이블 쓰기를 한 트랜잭션으로 실행한다 — 첫 문장으로 데이터셋 행 쓰기 잠금(KEY SHARE)을 잡는다(WD-666, 공용 층 {@link
    * DatasetDataWriteLock#writeToDataset}, WD-672). 그 사이 데이터셋이 지워졌으면 사라진 테이블에 쓰지 않고 이유가 담긴 실패로 끝낸다.
    */
-  private <T> T writeToTarget(Long datasetId, Supplier<T> body) {
-    return writeLock.writeToDataset(datasetId, ON_DATASET_GONE, body);
+  private <T> T writeToTarget(Long datasetId, Long userId, Supplier<T> body) {
+    return writeLock.writeToDataset(
+        datasetId,
+        ON_DATASET_GONE,
+        () -> {
+          T result = body.get();
+          // WD-1833: 쓰기 본문이 끝난 뒤(커밋 직전) 같은 트랜잭션에서 그래프 반영을 등록한다 — 긴 적재가 작업 행 잠금을 쥐지 않고, 롤백되면 작업도
+          // 남지 않는다.
+          tableGraphSync.request(datasetId, userId);
+          return result;
+        });
   }
 
   /**

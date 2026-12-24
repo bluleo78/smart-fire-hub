@@ -30,6 +30,9 @@ export const CLASSIFY_BODY_LIMIT = '2mb';
 /** `/agent/html-to-pdf` 본문 한도 — 이미지가 인라인된 리포트 HTML 을 받는다 */
 export const PDF_BODY_LIMIT = '5mb';
 
+/** 표 자동 반영 투영(WD-1833) 본문 한도 — api 가 행 200개 쪽(16MB 넘으면 줄여서)과 온톨로지 문서를 실어 보낸다. */
+export const TABLE_PROJECTION_BODY_LIMIT = '32mb';
+
 /** 지정 한도(기본 1mb)의 JSON 파서를 만든다. strict 모드라 top-level null/문자열은 400 이 된다. */
 export function jsonBody(limit: string = JSON_BODY_LIMIT): RequestHandler {
   return express.json({ limit });

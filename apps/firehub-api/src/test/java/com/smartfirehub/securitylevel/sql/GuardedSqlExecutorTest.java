@@ -560,7 +560,8 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
             tibero,
             mock(MysqlQueryService.class),
             // 동시 실행 상한(WD-553)은 끈다 — 이 테스트는 Tibero·트랜잭션 경계만 본다.
-            new AnalyticsQueryConcurrencyGate(0, 0));
+            new AnalyticsQueryConcurrencyGate(0, 0),
+            mock(com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
     return new MetricSetup(gate, executor, db, tibero);
   }
 
@@ -708,7 +709,8 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
             tibero,
             mock(MysqlQueryService.class),
             // 동시 실행 상한(WD-553)은 끈다 — 이 테스트는 Tibero·트랜잭션 경계만 본다.
-            new AnalyticsQueryConcurrencyGate(0, 0));
+            new AnalyticsQueryConcurrencyGate(0, 0),
+            mock(com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
     return new AnalyticsTxSetup(gate, target, proxied, db, tibero, txSeen);
   }
 
@@ -795,7 +797,8 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
             mock(SecurityAuditRecorder.class),
             mock(TiberoQueryService.class),
             mysql,
-            concurrency);
+            concurrency,
+            mock(com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
     return new MysqlSetup(gate, analytics, executor, mysql, concurrency);
   }
 
@@ -866,6 +869,73 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
     verifyNoInteractions(m.executorClient());
   }
 
+  /** 분석 실행이 예외로 끝나도 쓰기 대상이 있으면 별도 트랜잭션으로 등록하고, 예외는 그대로 올린다(WD-1833). */
+  @Test
+  void analytics_dmlThrows_stillRegistersInNewTransaction() {
+    DatasetAccessGuard allowAll = mock(DatasetAccessGuard.class);
+    when(allowAll.judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE)))
+        .thenReturn(
+            new DatasetAccessGuard.SqlVerdict(
+                new SqlAccessResult(true, null, null, null, Set.of(), Set.of(7L), true), null));
+    AnalyticsQueryExecutionService analytics = mock(AnalyticsQueryExecutionService.class);
+    when(analytics.execute(any(NormalizedSql.class), anyInt(), anyBoolean()))
+        .thenThrow(new IllegalStateException("실행 중 끊김"));
+    var requester = mock(com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class);
+    GuardedSqlExecutor gate =
+        new GuardedSqlExecutor(
+            allowAll,
+            mock(DataTableQueryService.class),
+            analytics,
+            mock(ExecutorClient.class),
+            mock(SecurityAuditRecorder.class),
+            mock(TiberoQueryService.class),
+            mock(MysqlQueryService.class),
+            new AnalyticsQueryConcurrencyGate(0, 0),
+            requester);
+    var judgment = gate.judgeAnalytics(viewer, "DELETE FROM data.t");
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> gate.executeJudgedAnalytics(judgment, 100, false))
+        .hasMessage("실행 중 끊김");
+
+    verify(requester).requestAllInNewTransaction(Set.of(7L), viewer.userId());
+  }
+
+  /** 동시 실행 상한(429)으로 시작도 못 한 DML 은 아무것도 쓰지 않았으므로 등록하지 않는다(WD-1833). */
+  @Test
+  void analytics_dmlRejectedByConcurrencyLimit_doesNotRegister() {
+    DatasetAccessGuard allowAll = mock(DatasetAccessGuard.class);
+    when(allowAll.judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE)))
+        .thenReturn(
+            new DatasetAccessGuard.SqlVerdict(
+                new SqlAccessResult(true, null, null, null, Set.of(), Set.of(7L), true), null));
+    AnalyticsQueryExecutionService analytics = mock(AnalyticsQueryExecutionService.class);
+    var requester = mock(com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class);
+    AnalyticsQueryConcurrencyGate concurrency = new AnalyticsQueryConcurrencyGate(1, 1);
+    GuardedSqlExecutor gate =
+        new GuardedSqlExecutor(
+            allowAll,
+            mock(DataTableQueryService.class),
+            analytics,
+            mock(ExecutorClient.class),
+            mock(SecurityAuditRecorder.class),
+            mock(TiberoQueryService.class),
+            mock(MysqlQueryService.class),
+            concurrency,
+            requester);
+    var judgment = gate.judgeAnalytics(viewer, "DELETE FROM data.t");
+
+    try (var held = concurrency.acquire(viewer.userId())) {
+      assertThatThrownBy(() -> gate.executeJudgedAnalyticsGated(judgment, 100, false))
+          .isInstanceOf(CodedApiException.class)
+          .extracting(e -> ((CodedApiException) e).code())
+          .isEqualTo(AnalyticsQueryConcurrencyGate.LIMIT_CODE);
+    }
+
+    verify(analytics, never()).execute(any(NormalizedSql.class), anyInt(), anyBoolean());
+    verifyNoInteractions(requester);
+  }
+
   // ---------------------------------------------------------------------------------------------
   // 쿼리 이력 행 판정(WD-1409) — 데이터를 읽지 않는 값 판정이라 INTERACTIVE_SAVE 로 묻고(리포트 등급 기록·AI 정책 판정 없음),
   // 판정 중 예상 밖 예외가 나도 이력 전체를 깨지 않고 그 행만 가린다(fail-closed).
@@ -881,7 +951,8 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
         mock(SecurityAuditRecorder.class),
         mock(TiberoQueryService.class),
         mock(MysqlQueryService.class),
-        new AnalyticsQueryConcurrencyGate(0, 0));
+        new AnalyticsQueryConcurrencyGate(0, 0),
+        mock(com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
   }
 
   /** 이력 판정은 열람 전용 판정(canViewSqlReferences)으로 묻는다 — 실행 판정(judgeSql)을 부르면 쓰기 하향 DML 행까지 가려진다. */

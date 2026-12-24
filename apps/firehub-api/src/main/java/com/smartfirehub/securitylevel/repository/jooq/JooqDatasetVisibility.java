@@ -73,9 +73,7 @@ public final class JooqDatasetVisibility {
     // AI 문맥이면 이름·설명까지 LLM 으로 가므로 목록 단계에서 ai_policy(+공유 목적이면 share_policy)로 거른다.
     Condition aiOk = ai == null ? noCondition() : aiPolicyAllows(sl.AI_POLICY, ai.hosting());
     Condition shareOk =
-        ai != null && ai.share()
-            ? sl.SHARE_POLICY.eq(LevelPolicy.SharePolicy.ALLOW.name())
-            : noCondition();
+        ai != null && ai.share() ? sharePolicyAllows(sl.SHARE_POLICY) : noCondition();
     return exists(
         selectOne()
             .from(sl)
@@ -84,6 +82,14 @@ public final class JooqDatasetVisibility {
             .and(allowlistOk)
             .and(aiOk)
             .and(shareOk));
+  }
+
+  /**
+   * share_policy 컬럼 술어 — {@link
+   * com.smartfirehub.securitylevel.access.DatasetAccessPolicy#shareAllowedForLevel} 과 같은 규칙.
+   */
+  public static Condition sharePolicyAllows(Field<String> sharePolicyField) {
+    return sharePolicyField.eq(LevelPolicy.SharePolicy.ALLOW.name());
   }
 
   /**
