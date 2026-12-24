@@ -106,6 +106,71 @@ describe('mergeEntities (실 Neo4j)', () => {
     expect(await readAliases(longKey)).toBeNull();
   });
 
+  it('이미 합쳐진 두 이름을 다시 병합하면 그래프를 바꾸지 않고 성공한다 (WD-1888)', async () => {
+    await cause('ZZTEST_누전', OID);
+    const longKey = await cause('ZZTEST_분전반 누전', OID);
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+    const aliases = await readAliases(longKey);
+    const revision = (await nodeProps(longKey)).mergeRevision;
+
+    await expect(mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_분전반 누전', 'ZZTEST_누전')).resolves.toBeUndefined();
+
+    expect(await readAliases(longKey)).toEqual(aliases);
+    expect((await nodeProps(longKey)).mergeRevision).toBe(revision);
+  });
+
+  it('세 이름이 이어 합쳐져 둘 다 없어도 같은 노드에 합쳐졌으면 성공한다 (WD-1888)', async () => {
+    const a = await cause('ZZTEST_누전', OID);
+    const b = await cause('ZZTEST_합선', OID);
+    const c = await cause('ZZTEST_분전반 전기 누전', OID); // 가장 긴 이름 = 존치
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 전기 누전');
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_합선', 'ZZTEST_분전반 전기 누전');
+
+    await expect(mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_합선')).resolves.toBeUndefined();
+
+    expect(await nodeExists(a)).toBe(false);
+    expect(await nodeExists(b)).toBe(false);
+    expect(await nodeExists(c)).toBe(true);
+  });
+
+  // 적재·엔티티 승인은 병합 표를 보지 않아 합쳐 없앤 이름이 다시 자기 노드가 될 수 있다 — 성공이라 하면 그 노드가 조용히 따로 남는다.
+  it.each([['앞', 'ZZTEST_누전'], ['뒤', 'ZZTEST_합선']])(
+    '둘 다 같은 노드로 합쳐진 뒤 %s 이름이 다시 생겼으면 대상 없음으로 실패한다 (WD-1888)', async (_label, revived) => {
+      await cause('ZZTEST_누전', OID);
+      await cause('ZZTEST_합선', OID);
+      await cause('ZZTEST_분전반 전기 누전', OID);
+      await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 전기 누전');
+      await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_합선', 'ZZTEST_분전반 전기 누전');
+      const again = await cause(revived, OID);
+
+      await expect(mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_합선'))
+        .rejects.toThrow(GraphTargetMissingError);
+
+      expect(await nodeExists(again)).toBe(true);
+    },
+  );
+
+  it('한쪽만 다른 노드에 합쳐졌으면 대상 없음으로 실패한다 (WD-1888)', async () => {
+    await cause('ZZTEST_누전', OID);
+    await cause('ZZTEST_분전반 누전', OID);
+    await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+
+    await expect(mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_합선'))
+      .rejects.toThrow(GraphTargetMissingError);
+  });
+
+  it('요청을 받은 지 25초가 넘었으면 커밋하지 않고 되돌린다 (WD-1888)', async () => {
+    const shortKey = await cause('ZZTEST_누전', OID);
+    const longKey = await cause('ZZTEST_분전반 누전', OID);
+
+    await expect(mergeEntities(
+      CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전', Date.now() - 26_000,
+    )).rejects.toThrow('시간이 넘어');
+
+    expect(await nodeExists(shortKey)).toBe(true);
+    expect(await nodeExists(longKey)).toBe(true);
+  });
+
   // 핵심 — 추측 가능한 키 하나로 남의 온톨로지 노드를 지울 수 있으면 안 된다.
   it('한쪽이 다른 온톨로지면 병합하지 않고, 남의 노드를 지우지 않는다', async () => {
     const mine = await cause('ZZTEST_누전', OID);
@@ -606,6 +671,14 @@ describe('mergeEntities (실 Neo4j)', () => {
       expect(await edgeCount(incident, loser)).toBe(1);
     });
 
+    // 두 노드를 관계가 많은 노드로 만든다 — 관계가 적으면 Neo4j 가 관계 속성 커밋에도 노드 락을 요구해, 병합이 노드 락을
+    // 쥔 동안에는 끼어든 쓰기가 커밋되지 못하고 교착이 된다. 겹쳐서 근거를 잃는 것은 관계가 많은 노드에서다.
+    const makeDense = (a: string, b: string) => run(
+      "MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) UNWIND range(1, 100) AS i "
+        + "CREATE (f:Entity {key: 'zztest_채움' + i, name: 'ZZTEST_채움' + i}) CREATE (a)-[:REL {type:'채움'}]->(f), (b)-[:REL {type:'채움'}]->(f)",
+      { a, b },
+    );
+
     // 정리는 관계를 잠근 뒤 지운다. 관계가 많은 노드면 지울 때 노드 락이 필요 없어 교착으로 실패하지 않고, 기다리던 쓰기가 조용히 사라진다.
     it.each([
       ['적재', 'UNWIND $rels', LOSER, () => loadTableGraph({
@@ -620,12 +693,8 @@ describe('mergeEntities (실 Neo4j)', () => {
       const incident = await makeNode(incidentKey, 'ZZTEST_사건', 'Incident', RACE_OID);
       const goal = target === LOSER ? loser : await cause(target, RACE_OID);
       if (goal !== loser) await run("MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) CREATE (a)-[:REL {type:'CAUSED_BY'}]->(b)", { a: incident, b: loser });
-      await run(
-        "MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) CREATE (a)-[:REL {type:'CAUSED_BY'}]->(b) WITH a, b "
-          + "UNWIND range(1, 100) AS i CREATE (f:Entity {key: 'zztest_채움' + i, name: 'ZZTEST_채움' + i}) "
-          + "CREATE (a)-[:REL {type:'채움'}]->(f), (b)-[:REL {type:'채움'}]->(f)",
-        { a: incident, b: goal },
-      );
+      await run("MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) CREATE (a)-[:REL {type:'CAUSED_BY'}]->(b)", { a: incident, b: goal });
+      await makeDense(incident, goal);
       const edge = "MATCH (:Entity {key:$a})-[x:REL {type:'CAUSED_BY'}]->(:Entity {key:$b})";
 
       const [result] = await whileHeld<unknown>(
@@ -635,6 +704,64 @@ describe('mergeEntities (실 Neo4j)', () => {
 
       expect(result.status).toBe('fulfilled');
       expect(await edgeCount(incident, goal)).toBe(1);
+    });
+
+    // 승인은 관계 속성만 쓰므로 두 노드의 락과 겹치지 않는다 — 병합이 근거를 읽기 전에 관계 락을 잡아야 한다.
+    // 병합이 옮겨 쓰는 곳(존치 쪽 관계)도 다른 트랜잭션이 쥐게 해, 근거를 먼저 읽는 코드라면 읽은 뒤·쓰기 전에 승인이 커밋되게 한다.
+    it.each([['나가는', 'out'], ['들어오는', 'in']])(
+      '커밋 전인 승인이 %s 관계에 더한 근거를 병합이 잃지 않는다 (WD-1888)', async (_label, direction) => {
+        const loser = await cause(LOSER, RACE_OID);
+        const keeper = await cause(KEEPER, RACE_OID);
+        const neighbor = await cause('ZZTEST_이웃', RACE_OID);
+        const ends = (node: string) => (direction === 'out' ? { a: node, b: neighbor } : { a: neighbor, b: node });
+        const edge = "MATCH (:Entity {key:$a})-[x:REL {type:'CAUSED_BY'}]->(:Entity {key:$b})";
+        const create = "MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) CREATE (a)-[:REL {type:'CAUSED_BY', sourceChunkIds:$ids}]->(b)";
+        await run(create, { ...ends(loser), ids: [1] });
+        await run(create, { ...ends(keeper), ids: [3] });
+        await makeDense(loser, neighbor);
+
+        const keeperSession = getSession();
+        const approvalSession = getSession();
+        try {
+          const keeperHold = keeperSession.beginTransaction();
+          await keeperHold.run(`${edge} SET x._hold = true REMOVE x._hold`, ends(keeper));
+          const approval = approvalSession.beginTransaction();
+          await approval.run(`${edge} SET x.sourceChunkIds = [1, 2]`, ends(loser));
+          const merging = Promise.allSettled([merge()]);
+          await waitUntilBlocked("currentQuery CONTAINS '_mergeLock' OR currentQuery CONTAINS 'UNWIND $rels'");
+          await approval.commit();
+          await keeperHold.commit();
+
+          expect((await merging)[0].status).toBe('fulfilled');
+        } finally {
+          await approvalSession.close();
+          await keeperSession.close();
+        }
+        const moved = await run(`${edge} RETURN x.sourceChunkIds AS ids`, ends(keeper));
+        expect(moved.records).toHaveLength(1);
+        expect(moved.records[0].get('ids').map(Number).sort()).toEqual([1, 2, 3]);
+      },
+    );
+
+    it('관계 락을 기다리는 사이 그 관계가 지워지면 옮기지 않고 병합은 성공한다 (WD-1888)', async () => {
+      const loser = await cause(LOSER, RACE_OID);
+      const keeper = await cause(KEEPER, RACE_OID);
+      const neighbor = await cause('ZZTEST_이웃', RACE_OID);
+      await run("MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) CREATE (a)-[:REL {type:'CAUSED_BY'}]->(b)", { a: loser, b: neighbor });
+      // 병합이 노드 락을 쥔 채로도 그 관계를 지울 수 있어야 한다.
+      await makeDense(loser, neighbor);
+      const edge = "MATCH (:Entity {key:$a})-[x:REL {type:'CAUSED_BY'}]->(:Entity {key:$b})";
+
+      const [result] = await whileHeld(
+        `${edge} SET x._cleanupLock = true`, { a: loser, b: neighbor }, () => [merge()],
+        { blocked: "currentQuery CONTAINS '_mergeLock'", then: `${edge} DELETE x` },
+      );
+
+      expect(result.status).toBe('fulfilled');
+      expect(await nodeExists(loser)).toBe(false);
+      expect(await edgeCount(keeper, neighbor)).toBe(0);
+      const untyped = await run('MATCH (:Entity {key:$k})-[x:REL]-() WHERE x.type IS NULL RETURN count(x) AS c', { k: keeper });
+      expect(untyped.records[0].get('c').toNumber()).toBe(0);
     });
 
     it('정정이 기다리던 노드를 병합이 지우면 실패로 알린다', async () => {

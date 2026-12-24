@@ -182,6 +182,8 @@ const mergeBodySchema = z.object({
 // 사용자 세션이 없는 서비스 간 호출이라, on-behalf-of는 시스템 사용자(id=1)로 고정한다
 // (다른 백엔드 트리거 스크립트들과 동일한 관례 — migrate-entity-keys-to-id.ts, run-eval.ts 참고).
 router.post('/graph/merge-entities', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
+  // api 의 30초 대기는 요청을 보낼 때부터이므로, 병합 제한 시간도 온톨로지 해소 전부터 센다(WD-1888).
+  const startedAt = Date.now();
   const parsed = mergeBodySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'invalid request body', details: parsed.error.issues });
@@ -190,7 +192,7 @@ router.post('/graph/merge-entities', ...authedJsonBody({ afterAuth: [requireDele
   try {
     const apiClient = delegationClient(res);
     const { ontology, ontologyId } = await resolveDatasetOntology(apiClient, parsed.data.datasetId);
-    await mergeEntities(ontology, ontologyId, parsed.data.entityType as EntityType, parsed.data.nameA, parsed.data.nameB);
+    await mergeEntities(ontology, ontologyId, parsed.data.entityType as EntityType, parsed.data.nameA, parsed.data.nameB, startedAt);
     res.status(204).send();
   } catch (e) {
     respondMutationError(res, 'merge-entities', 'entity merge failed', e);

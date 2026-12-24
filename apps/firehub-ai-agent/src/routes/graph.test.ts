@@ -169,8 +169,26 @@ describe('POST /agent/graph/merge-entities', () => {
     expect(res.status).toBe(204);
     expect(mergeEntitiesMock).toHaveBeenCalledWith(
       boundOntology, 42,
-      'Cause', '전기적 요인', '분전반의 누전',
+      'Cause', '전기적 요인', '분전반의 누전', expect.any(Number),
     );
+  });
+
+  it('요청을 받은 때(온톨로지 해소 전)의 시각을 mergeEntities 에 넘긴다 (WD-1888)', async () => {
+    mergeEntitiesMock.mockResolvedValue(undefined);
+    let resolvedAt = 0;
+    vi.mocked(resolveDatasetOntology).mockImplementationOnce(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      resolvedAt = Date.now();
+      return { ontology: boundOntology as never, ontologyId: 42 as never };
+    });
+
+    await request(app)
+      .post('/agent/graph/merge-entities')
+      .set(authHeader)
+      .send({ entityType: 'Cause', nameA: 'a', nameB: 'b', datasetId: 900 });
+
+    const startedAt = mergeEntitiesMock.mock.calls[0][5] as number;
+    expect(startedAt).toBeLessThanOrEqual(resolvedAt - 20);
   });
 
   it('내부 토큰 없이 호출하면 401', async () => {
@@ -214,7 +232,7 @@ describe('POST /agent/graph/merge-entities', () => {
     expect(res.status).toBe(204);
     expect(resolveDatasetOntology).toHaveBeenCalledWith(expect.anything(), 900);
     // ontologyId 도 함께 넘겨야 한다 — mergeEntities 의 모든 MATCH/DETACH DELETE 가 이 값으로 스코프된다.
-    expect(mergeEntitiesMock).toHaveBeenCalledWith(boundOntology, 42, 'Cause', 'a', 'b');
+    expect(mergeEntitiesMock).toHaveBeenCalledWith(boundOntology, 42, 'Cause', 'a', 'b', expect.any(Number));
   });
 
   // 대행 헤더가 없으면 라우트는 api 역호출의 주체를 알 수 없다. 예전처럼 userId=1 로 폴백하면

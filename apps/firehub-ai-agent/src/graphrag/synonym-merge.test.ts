@@ -104,7 +104,8 @@ describe('mergeEntities', () => {
     await expect(mergeEntities(CORE_ONTOLOGY, TEST_ONTOLOGY_ID, 'Cause', '전기적 요인', '분전반의 누전'))
       .rejects.toThrow(GraphTargetMissingError);
 
-    expect(runMock).toHaveBeenCalledTimes(1); // 노드 조회 1회만, 그래프 변경 호출 없음.
+    expect(runMock).toHaveBeenCalledTimes(2); // 노드 조회와 병합 표 읽기(WD-1888)만, 그래프 변경 호출 없음.
+    expect(runMock.mock.calls[1][0]).toContain('AS aliases');
   });
 
   // 정규화 후 두 이름의 key가 같은 경우 — 재배선/삭제는 불필요하지만 "대상이 아예 없음"과는 구별해야 한다(#316).

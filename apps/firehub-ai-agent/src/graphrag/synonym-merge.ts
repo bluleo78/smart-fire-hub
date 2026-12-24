@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { type Integer, type ManagedTransaction } from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
-import { assertNoneGone, goneCountCypher, writeGraph } from './graph-write.js';
+import { WriteTargetGoneError, assertNoneGone, goneCountCypher, writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { EntityType, Ontology, entityTypeId } from './ontology.js';
 import { collapseSpaces, entityKey } from './resolver.js';
@@ -11,6 +11,7 @@ import { safeAliasesCypher, safeStringListCypher, toStringList } from './aliases
 import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
 import { pickCanonicalName } from './semantic-resolver.js';
 import { GraphTargetMissingError, affectedCount, assertEntityTypeDefined } from './graph-mutation-guard.js';
+import { alreadyMerged, loadMergeRedirects } from './merge-redirects.js';
 
 interface EntityRow { key: string; name: string; aliases: string[]; }
 // sourceChunkIds 는 속성이 없으면 null — 빈 목록(청크 없이 승인)과 구별해야 한다(WD-1832, unionChunksCypher).
@@ -38,6 +39,9 @@ function mergedAliases(keeper: EntityRow, loser: EntityRow): string[] {
  * 조용히 원복됨). 따라서 approval-time keeper는 반드시 향후 ingest가 수렴할 이름과 일치해야 한다.
  * 둘 중 하나라도 그래프에 아직 없으면(적재 전) 병합할 대상이 없다 — 예전에는 조용히 no-op했고 호출측이
  * 이를 성공으로 보고 검수 항목을 approved로 바꿔 병합 결정이 유실됐다(#310). 이제 실패로 전파한다.
+ * 단, 두 이름이 이미 한 노드로 합쳐졌으면 그래프를 바꾸지 않고 성공한다(WD-1888) — 커밋 뒤 api 가 시간 초과로
+ * 항목을 대기로 남겼을 때 다시 승인할 수 있어야 한다. 합쳐 없앤 이름이 다시 자기 노드로 생겼으면 실패한다.
+ * startedAt 은 MERGE_TIME_LIMIT_MS 를 세기 시작하는 시각(요청을 받은 때)이다.
  *
  * 스코프 규약(근거는 verified-ontology-id.ts): 입구인 노드 조회에서 keyA/keyB 가 이 온톨로지 소속인지
  * 확인하고, 그 뒤 keeper/loser 는 그 결과에서만 나오므로 구성상 스코프 안이다 — entity-add 가 자기 노드에
@@ -47,6 +51,7 @@ function mergedAliases(keeper: EntityRow, loser: EntityRow): string[] {
  */
 export async function mergeEntities(
   ontology: Ontology, ontologyId: VerifiedOntologyId, entityType: EntityType, nameA: string, nameB: string,
+  startedAt = Date.now(),
 ): Promise<void> {
   // WD-429: 대기 중에 타입 이름이 바뀌었거나 삭제된 항목은 일반 Error(→ 502)가 아니라 사유가 담긴 409 로 거절한다.
   assertEntityTypeDefined(ontology, entityType);
@@ -74,7 +79,6 @@ export async function mergeEntities(
 
     // 읽기 → 재배선 → 옮기기 → 삭제를 한 트랜잭션으로 묶는다(WD-1832) — 중간에 커밋하면 그 사이의 정리·병합이 노드나 별칭을
     // 잃게 한다. 겹친 쓰기로 실패하면 콜백을 처음부터 다시 하므로(writeGraph), 콜백은 바깥 상태를 바꾸지 않는다.
-    const startedAt = Date.now();
     await writeGraph(session, async (tx) => {
       // 락을 먼저 잡고 그 뒤의 값을 읽는다.
       const nodeRes = await tx.run(LOCK_AND_READ, { keyA, keyB, ontologyId: ontologyIdInt });
@@ -87,7 +91,11 @@ export async function mergeEntities(
       const a = nodes.get(keyA);
       const b = nodes.get(keyB);
       // 둘 중 하나가 그래프에 없음 — 병합할 수 없으므로 승인을 실패시켜 항목을 pending으로 남긴다.
-      if (!a || !b) throw targetMissing(!a ? nameA : nameB);
+      // 단, 앞선 승인(또는 커밋 응답이 끊겨 드라이버가 다시 한 콜백)이 이미 합쳤으면 바꿀 것 없이 성공이다(WD-1888).
+      if (!a || !b) {
+        if (alreadyMerged(await loadMergeRedirects(ontologyId), keyA, keyB, nodes)) return;
+        throw targetMissing(!a ? nameA : nameB);
+      }
 
       const canonicalName = pickCanonicalName([nameA, nameB]);
       const keeperKey = entityKey(typeId, canonicalName);
@@ -186,7 +194,7 @@ const COPY_RELATION_ID = 'SET x.relationId = coalesce(x.relationId, rel.relation
 // 영영 남는다 — 그래프 읽기는 끝점 노드의 ontologyId 로 걸러 계속 보여 주므로 사용자 눈에는 안 지워진 채 남는다.
 const STAMP_ONTOLOGY_ID = 'SET x.ontologyId = $ontologyId';
 
-// loser의 관계(direction 방향)를 조회해 keeper로 재배선한다. 자기참조(상대가 keeper 자신)는 제외한다.
+// loser의 관계(direction 방향)를 잠그고 조회해 keeper로 재배선한다. 자기참조(상대가 keeper 자신)는 제외한다.
 //
 // 방향별로 다른 것은 화살표뿐이라 패턴 조각만 갈라 쓴다 — 예전에는 질의 네 벌이 통째로 복제돼 있어,
 // 한쪽만 고치면 반대 방향이 조용히 어긋났다.
@@ -201,8 +209,11 @@ async function reconnectRelations(
   const loserPattern = direction === 'out'
     ? '(l:Entity {key: $loserKey})-[r:REL]->(o:Entity)'
     : '(o:Entity)-[r:REL]->(l:Entity {key: $loserKey})';
+  // 관계 락을 먼저 잡고 그 뒤의 값을 읽는다(WD-1888) — 관계가 많은 노드는 승인이 노드 락 없이 관계에 근거를 커밋할 수 있어,
+  // 먼저 읽으면 그 근거가 노드 삭제와 함께 사라진다. 상대 key, 관계 type 순으로 잠가 병합끼리의 교착을 줄인다.
   const res = await tx.run(
     `MATCH ${loserPattern} WHERE o.key <> $keeperKey AND o.ontologyId = $ontologyId `
+      + 'WITH r, o ORDER BY o.key, r.type SET r._mergeLock = true REMOVE r._mergeLock '
       + 'RETURN r.type AS type, o.key AS otherKey, r.sourceChunkIds AS sourceChunkIds, '
       + 'coalesce(r.sourceDatasetIds, []) AS sourceDatasetIds, r.relationId AS relationId',
     { loserKey, keeperKey, ontologyId },
@@ -214,6 +225,8 @@ async function reconnectRelations(
       sourceDatasetIds: r.get('sourceDatasetIds'), relationId: r.get('relationId') ?? null,
     }))
     .filter((r: RelRow) => r.otherKey !== keeperKey);
+  // 락을 기다리는 사이 지워진 관계는 type 이 null 로 읽힌다 — 옮기면 지운 것이 되살아나므로 병합을 처음부터 다시 한다(WD-1888).
+  if (rels.some((r) => r.type === null)) throw new WriteTargetGoneError('옮기려던 관계가 다른 그래프 쓰기로 지워졌습니다.');
 
   const keeperPattern = direction === 'out'
     ? '(k)-[x:REL {type: rel.type}]->(o)'
