@@ -1,0 +1,88 @@
+/**
+ * 지식 모델 캔버스 옆에 상세·편집 패널이 붙었을 때의 화면 계산 (WD-1829).
+ *
+ * 무엇을: 옆 패널이 차지한 폭 재기, 축소 한계를 둔 전체 맞춤, 노드를 보이는 자리로 옮기기를 cytoscape 인스턴스만 받는 순수 함수로 모았다.
+ * 왜: 패널이 붙어 좁아진 폭에 그대로 맞추면 타입 이름이 읽을 수 없게 줄어든다. 그래프 탐색 탭과 함께 쓰는 graphViewport.ts 는 바꾸지 않는다.
+ */
+import type cytoscape from 'cytoscape';
+
+/** 타입 이름이 읽히는 배율 — 이름 12px × 배율이 10px 가 되는 값 */
+export const READABLE_ZOOM = 10 / 12;
+
+/**
+ * 캔버스 옆에 붙은 패널이 차지한 폭(px) — 없으면 0.
+ * 캔버스 영역(OntologyPage 의 group/kg-canvas) 폭에서 container 를 품은 직계 칸의 폭을 뺀다.
+ * 겹쳐 뜨는 아래 시트는 칸 폭을 줄이지 않아 0 이 된다.
+ */
+export function dockedPanelWidth(container: HTMLElement | null): number {
+  const area = container?.closest('[class~="group/kg-canvas"]');
+  const column = area && Array.from(area.children).find((child) => child.contains(container));
+  if (!area || !column) return 0;
+  const columnWidth = column.getBoundingClientRect().width;
+  // 칸 폭 0 은 숨겨진 상태라 영역 전체를 패널 폭으로 세면 안 된다.
+  if (columnWidth === 0) return 0;
+  const docked = area.getBoundingClientRect().width - columnWidth;
+  // 1px 미만은 소수 폭의 반올림 차이로 본다.
+  return docked < 1 ? 0 : docked;
+}
+
+/**
+ * 화면 좌표 구간 [lo, hi] 를 [padding, size−padding] 안에 넣는 최소 이동량(이미 안이면 0).
+ * 구간이 그 자리보다 길면 다 넣을 수 없으므로 가운데에 둔다.
+ */
+function shiftInto(lo: number, hi: number, size: number, padding: number): number {
+  if (hi - lo > size - 2 * padding) return (size - lo - hi) / 2;
+  if (lo < padding) return padding - lo;
+  if (hi > size - padding) return size - padding - hi;
+  return 0;
+}
+
+/**
+ * eles 를 가운데에 맞추되, 패널 때문에 좁아졌다는 이유로는 READABLE_ZOOM 아래로 줄이지 않는다.
+ * 패널이 없는 폭(현재 폭 + docked)에서도 더 작던 그래프는 그 배율이 한계다(더 작아지지 않게).
+ * 한계 때문에 다 들어오지 않으면 고른 대상 target(타입, 또는 관계와 그 양 끝)이 보이도록 가로로만 민다.
+ * 전제: target 은 필터로 숨지 않은(eles 에 든) 요소다 — 숨은 요소를 넘기면 빈 곳 쪽으로 밀 수 있어, 호출부는 null 을 넘긴다.
+ * eles 가 비었거나 캔버스 폭이 0(숨김)이면 배율을 낼 수 없으므로 호출부가 부르지 않는다.
+ */
+export function fitBesidePanel(
+  cy: cytoscape.Core,
+  eles: cytoscape.CollectionReturnValue,
+  padding: number,
+  docked: number,
+  target: cytoscape.CollectionReturnValue | cytoscape.NodeSingular | null,
+): void {
+  cy.stop(true); // 진행 중인 이동 애니메이션이 맞춘 화면을 덮어쓰지 않게 멈춘다
+  const box = eles.boundingBox();
+  const width = cy.width();
+  const height = cy.height();
+  const fitted = (w: number) => Math.min((w - 2 * padding) / box.w, (height - 2 * padding) / box.h);
+  const floor = Math.min(READABLE_ZOOM, fitted(width + docked));
+  const zoom = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), fitted(width), floor));
+  const pan = { x: (width - zoom * (box.x1 + box.x2)) / 2, y: (height - zoom * (box.y1 + box.y2)) / 2 };
+  if (target) {
+    const goal = target.boundingBox();
+    pan.x += shiftInto(zoom * goal.x1 + pan.x, zoom * goal.x2 + pan.x, width, padding);
+  }
+  cy.viewport({ zoom, pan });
+}
+
+/**
+ * target(타입, 또는 관계와 그 양 끝)이 캔버스를 벗어난 축만 여백 안으로 들어올 만큼 옮긴다. 배율은 그대로 둔다.
+ * 옮기면 이동이 끝났을 때의 pan 을, 옮길 필요가 없으면 null 을 돌려준다(panAboveSheet 와 같은 약속).
+ */
+export function panIntoView(
+  cy: cytoscape.Core,
+  target: cytoscape.CollectionReturnValue | cytoscape.NodeSingular,
+  padding: number,
+): cytoscape.Position | null {
+  cy.stop(true); // 다른 이동이 진행 중이면 멈춘 자리에서 다시 잰다
+  const box = target.renderedBoundingBox();
+  const shift = (lo: number, hi: number, size: number) =>
+    lo >= 0 && hi <= size ? 0 : shiftInto(lo, hi, size, padding);
+  const dx = shift(box.x1, box.x2, cy.width());
+  const dy = shift(box.y1, box.y2, cy.height());
+  if (dx === 0 && dy === 0) return null;
+  const { x, y } = cy.pan();
+  cy.animate({ panBy: { x: dx, y: dy } }, { duration: 300 });
+  return { x: x + dx, y: y + dy };
+}
