@@ -220,18 +220,27 @@ export function useAddColumn(datasetId: number) {
 }
 
 /**
- * 상세 캐시의 필드 목록만 고친다 — 저장에 성공한 값을 재조회 전에 화면에 반영할 때 쓴다 (WD-1789).
+ * 상세 캐시를 고친다 — 저장에 성공한 값을 재조회 전에 화면에 반영할 때 쓴다 (WD-1789, WD-1906).
  * setQueryData 대신 setState 로 데이터만 바꾼다 — setQueryData 는 조회를 성공으로 되돌려, 재조회 실패로 낡은 화면에 남은 사용자에게
  * 같은 실패를 새 실패로 다시 알리고 목록으로 보내려 한다(WD-1174).
  */
+function patchCachedDetail(
+  queryClient: QueryClient,
+  datasetId: number,
+  patch: (detail: DatasetDetailResponse) => DatasetDetailResponse,
+) {
+  const detailQuery = queryClient.getQueryCache().find<DatasetDetailResponse>({ queryKey: datasetDetailKey(datasetId) });
+  const detail = detailQuery?.state.data;
+  if (detail) detailQuery.setState({ data: patch(detail) });
+}
+
+/** 상세 캐시의 필드 목록만 고친다 (WD-1789) */
 function patchCachedColumns(
   queryClient: QueryClient,
   datasetId: number,
   patch: (columns: DatasetColumnResponse[]) => DatasetColumnResponse[],
 ) {
-  const detailQuery = queryClient.getQueryCache().find<DatasetDetailResponse>({ queryKey: datasetDetailKey(datasetId) });
-  const detail = detailQuery?.state.data;
-  if (detail) detailQuery.setState({ data: { ...detail, columns: patch(detail.columns) } });
+  patchCachedDetail(queryClient, datasetId, (detail) => ({ ...detail, columns: patch(detail.columns) }));
 }
 
 // 데이터셋 id 와 필드 id 는 훅 인자가 아니라 mutate 변수로 받는다 — 진행 중 저장의 옵션(onSuccess)은 다시 렌더될 때마다
@@ -446,7 +455,15 @@ export function useUpdateStatus(id: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (data: Parameters<typeof datasetsApi.updateStatus>[1]) => datasetsApi.updateStatus(id, data),
-    onSuccess: () => {
+    onSuccess: (_res, { status, note }) => {
+      // 저장한 상태·노트는 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전에 다시 연 「상태 변경」 창이 옛 값으로
+      // 채워지지 않게. 서버는 보낸 값을 그대로 저장하므로 응답 본문 대신 보낸 값을 쓴다 (WD-1906)
+      patchCachedDetail(queryClient, id, (detail) => ({
+        ...detail,
+        // 요청 타입은 string 이지만 여기 오는 값은 「상태 변경」 창이 고른 세 상태뿐이다
+        status: status as DatasetDetailResponse['status'],
+        statusNote: note ?? null,
+      }));
       queryClient.invalidateQueries({ queryKey: ['datasets'] });
       queryClient.invalidateQueries({ queryKey: ['datasets', id] });
     },
