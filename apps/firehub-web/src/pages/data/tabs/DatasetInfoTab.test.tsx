@@ -200,7 +200,7 @@ describe('데이터셋 기본 정보 — 동시 편집 충돌 (WD-575)', () => {
   });
 });
 
-describe('데이터셋 기본 정보 — 떠난 뒤 실패한 저장 (WD-1894)', () => {
+describe('데이터셋 기본 정보 — 저장 응답을 기다리는 동안과 떠난 뒤 (WD-1894)', () => {
   const CONFLICT_NOTICE = '데이터셋 「테스트 데이터셋」 정보가 저장되지 않았습니다 — 사유: 그사이 다른 곳에서 먼저 변경되었습니다.';
   const conflict = () =>
     HttpResponse.json(
@@ -212,8 +212,8 @@ describe('데이터셋 기본 정보 — 떠난 뒤 실패한 저장 (WD-1894)',
     vi.unstubAllGlobals();
   });
 
-  /** 1번 상세에서 설명을 고쳐 저장을 보낸 채로 둔다 — 응답은 gate 를 풀 때까지 붙잡는다. 3번은 옮겨 갈 다른 데이터셋 */
-  async function saveAndHold(respond: () => Response = conflict) {
+  /** 1번 상세에서 설명(newName 을 주면 이름도)을 고쳐 저장을 보낸 채로 둔다 — 응답은 gate 를 풀 때까지 붙잡는다. 3번은 옮겨 갈 다른 데이터셋 */
+  async function saveAndHold(respond: () => Response = conflict, newName?: string) {
     const gate = createGate();
     const put = captureRequests('put', '/datasets/1', async () => {
       await gate.promise;
@@ -237,9 +237,10 @@ describe('데이터셋 기본 정보 — 떠난 뒤 실패한 저장 (WD-1894)',
     );
     await view.user.click(await screen.findByRole('button', { name: '수정' }));
     await fill(view.user, screen.getByLabelText('설명'), '저장할 설명');
+    if (newName) await fill(view.user, screen.getByRole('textbox', { name: '데이터셋 이름' }), newName);
     await view.user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    return { ...view, gate };
+    return { ...view, gate, put };
   }
 
   /** 링크를 누르고 미저장 확인 창에서 「이탈」을 고른다 */
@@ -296,5 +297,45 @@ describe('데이터셋 기본 정보 — 떠난 뒤 실패한 저장 (WD-1894)',
     gate.release();
 
     expect(await screen.findByText('데이터셋 「테스트 데이터셋」 정보 저장에 실패했습니다 — 사유: 서버 사유')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['설명만 고침', undefined, '테스트 데이터셋'],
+    // 저장에 성공했으니 목록에 보일 새 이름으로 말한다
+    ['이름도 고침', '새로 지은 이름', '새로 지은 이름'],
+  ])('떠난 뒤 저장에 성공하면 어느 데이터셋인지 이름으로 알린다 — %s', async (_case, newName, shown) => {
+    const { user, gate } = await saveAndHold(() => new HttpResponse(null, { status: 204 }), newName);
+    await leave(user, '다른 데이터셋');
+    await screen.findByRole('heading', { name: '다른 데이터셋 3' });
+
+    gate.release();
+
+    expect(await screen.findByText(`데이터셋 「${shown}」 정보가 업데이트되었습니다.`)).toBeInTheDocument();
+    expect(screen.queryByText('데이터셋 정보가 업데이트되었습니다.')).not.toBeInTheDocument();
+  });
+
+  it('저장 응답을 기다리는 동안 「취소」를 눌러도 편집이 그대로고, 충돌 뒤 덮어쓰기는 내가 고친 값을 보낸다', async () => {
+    const { user, gate, put } = await saveAndHold();
+    const cancel = screen.getByRole('button', { name: '취소' });
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    await user.click(cancel);
+    expect(screen.getByLabelText('설명')).toHaveValue('저장할 설명');
+
+    gate.release();
+
+    const dialog = await conflictDialog();
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toMatchObject({ description: '저장할 설명' });
+  });
+
+  it('저장이 실패하면 「취소」가 다시 눌려 편집을 닫는다', async () => {
+    const { user, gate } = await saveAndHold(() => HttpResponse.json({ message: '서버 사유' }, { status: 500 }));
+    gate.release();
+    expect(await screen.findByText('서버 사유')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '취소' }));
+
+    expect(await screen.findByRole('button', { name: '수정' })).toBeInTheDocument();
   });
 });

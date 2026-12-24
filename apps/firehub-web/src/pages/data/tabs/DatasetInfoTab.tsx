@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 
 import { datasetsApi } from '../../../api/datasets';
 import { EditConflictDialog } from '../../../components/EditConflictDialog';
+import { PendingButton } from '../../../components/PendingButton';
 import { PendingSubmitButton } from '../../../components/PendingSubmitButton';
 import { RequiredMark } from '../../../components/RequiredMark';
 import { Badge } from '../../../components/ui/badge';
@@ -110,7 +111,8 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
           ...(overwrite ? {} : { expectedUpdatedAt: dataset.updatedAt }),
         });
         setEditConflict(false);
-        toast.success('데이터셋 정보가 업데이트되었습니다.');
+        // 떠난 뒤에는 다른 화면 위에 뜨므로 어느 데이터셋인지 적는다. 저장에 성공했으니 새 이름이다(WD-1894)
+        toast.success(stillHere() ? '데이터셋 정보가 업데이트되었습니다.' : `데이터셋 「${data.name}」 정보가 업데이트되었습니다.`);
         setIsEditing(false);
       } catch (error) {
         // 떠난 뒤의 실패는 충돌 창을 띄울 곳이 없어 어느 데이터셋의 저장이 실패했는지 토스트로 알린다(WD-1894).
@@ -297,16 +299,18 @@ export const DatasetInfoTab = React.memo(function DatasetInfoTab({
               <PendingSubmitButton pending={infoForm.formState.isSubmitting}>
                 저장
               </PendingSubmitButton>
-              <Button
-                type="button"
+              {/* 저장 중엔 취소를 잠근다(WD-1894) — 폼을 옛 값으로 되돌린 뒤 충돌이 오면 「덮어쓰기」가 옛 값을 보내 남의 변경을 되돌리고,
+                  다시 연 편집은 늦게 끝난 저장이 닫아 쓰던 글이 사라진다 */}
+              <PendingButton
                 variant="outline"
+                pending={infoForm.formState.isSubmitting}
                 onClick={() => {
                   setIsEditing(false);
                   infoForm.reset();
                 }}
               >
                 취소
-              </Button>
+              </PendingButton>
             </div>
           </form>
         ) : (
