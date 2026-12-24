@@ -221,6 +221,29 @@ describe('fitVisibleWithoutNames (WD-1826)', () => {
     expect((a.x + b.x) / 2).toBeCloseTo(400);
     expect((a.y + b.y) / 2).toBeCloseTo(FREE / 2);
   });
+  // 시트 위 높이가 낮아 여백을 줄여도 가로는 줄이지 않는다 — 이름은 화면 고정 크기라 가로 여백이 이름 절반 폭의 자리다.
+  it('상세 시트가 열려 세로 여백을 줄여도 가로 여백은 그대로다', () => {
+    const graph = named('가', { x: 2000, y: 0 });
+    const { sheet } = openSheet(graph);
+    vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 80, 800, 520)); // 위로 80px 만 남는다
+    fitTwice(graph);
+    expect(graph.zoom()).toBeLessThan(1);
+    const box = graph.elements().not('.hidden').renderedBoundingBox({ includeLabels: false });
+    expect(box.x1).toBeCloseTo(40);
+    expect(box.x2).toBeCloseTo(760);
+  });
+  it('숨은 동안 헛돈 맞춤의 기록은 배율 1 로 두는 맞춤에서도 지워진다 (WD-1786)', () => {
+    const graph = named('이'.repeat(100), { x: 200, y: 0 });
+    vi.spyOn(graph, 'width').mockReturnValue(0);
+    vi.spyOn(graph, 'height').mockReturnValue(0);
+    fitVisibleWithoutNames(graph, 40, 'hidden');
+    expect(hasMissedFit(graph)).toBe(true);
+    vi.spyOn(graph, 'width').mockReturnValue(800);
+    vi.spyOn(graph, 'height').mockReturnValue(600);
+    fitVisibleWithoutNames(graph, 40, 'hidden');
+    expect(graph.zoom()).toBeCloseTo(1, 6); // 전제 — 배율 1 갈래다
+    expect(hasMissedFit(graph)).toBe(false);
+  });
   it('이름을 min-zoomed-font-size 로 감춰도 이름까지 넣은 상자는 같다', () => {
     const shown = named('이'.repeat(20));
     const hidden = named('이'.repeat(20), undefined, { 'min-zoomed-font-size': 9999 });
