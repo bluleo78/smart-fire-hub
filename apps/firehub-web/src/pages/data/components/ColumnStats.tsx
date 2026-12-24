@@ -125,7 +125,8 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
   const isNumeric = stats.dataType === 'INTEGER' || stats.dataType === 'DECIMAL';
   const isDate = stats.dataType === 'DATE' || stats.dataType === 'TIMESTAMP';
   return (
-    <div className="space-y-2 text-sm">
+    // (WD-1859) 창이 안에서 스크롤되므로 넘친 글은 가로 스크롤로 가려진다 — 긴 열 이름·숫자·시각이 모두 칸 안에서 줄을 바꾸게 여기서 한 번에 정한다
+    <div className="space-y-2 break-words text-sm">
       <div>
         <span className="font-semibold">{stats.columnName}</span>
         {/* WD-1769: 컬럼 이름과 타입이 붙어 읽히지 않게 공백 글자를 두고, 그 폭만큼 여백을 줄인다 */}
@@ -153,17 +154,17 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
             <span>{stats.avgValue != null ? stats.avgValue.toFixed(2) : '-'}</span>
           </>
         )}
-        {/* (WD-1831) 머리글의 날짜 범위는 말줄임되므로 창에서 전체 값을 보여 준다 — 값이 있는 쪽만, 칸보다 길면 줄을 바꾼다 */}
+        {/* (WD-1831) 머리글의 날짜 범위는 말줄임되므로 창에서 전체 값을 보여 준다 — 값이 있는 쪽만 */}
         {isDate && stats.minValue && (
           <>
             <span className="text-muted-foreground">Min</span>
-            <span className="break-words">{stats.minValue}</span>
+            <span>{stats.minValue}</span>
           </>
         )}
         {isDate && stats.maxValue && (
           <>
             <span className="text-muted-foreground">Max</span>
-            <span className="break-words">{stats.maxValue}</span>
+            <span>{stats.maxValue}</span>
           </>
         )}
       </div>
@@ -177,7 +178,7 @@ export function ColumnStatsPopoverContent({ stats }: { stats: ColumnStatsRespons
               const value = v.value ?? 'NULL';
               return (
                 <div key={i} className="flex justify-between text-xs">
-                  <span className="text-muted-foreground min-w-0 break-words line-clamp-3" title={value}>
+                  <span className="text-muted-foreground min-w-0 line-clamp-3" title={value}>
                     {value}
                   </span>
                   <span className="ml-2 shrink-0 font-mono">{v.count.toLocaleString()}</span>

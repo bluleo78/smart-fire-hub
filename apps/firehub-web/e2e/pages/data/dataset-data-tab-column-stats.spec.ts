@@ -193,6 +193,23 @@ test.describe('데이터셋 데이터 탭 — 열 머리글 통계 차트', () =
     await wheelUntilInViewport(page, dialog, lastCount);
   });
 
+  test('공백 없는 긴 열 이름과 긴 숫자도 통계 창에 가로 스크롤 없이 줄을 바꿔 다 보인다 (WD-1859)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    // PostgreSQL 이름 한도(63자)에 가까운 열 이름과, 격자 한 칸(약 104px)보다 긴 최소·최대·평균
+    const columnName = 'extremely_long_measurement_column_name_without_any_space_0001';
+    const numbers = { minValue: '-123456789012.123456', maxValue: '123456789012.123456', avgValue: 123456789012345680 };
+    await setup(page, {
+      columns: [createColumn({ id: 3, columnName, displayName: '금액', dataType: 'DECIMAL', isPrimaryKey: false, columnOrder: 2 })],
+      stats: [{ columnName, dataType: 'DECIMAL', totalCount: 3, nullCount: 0, nullPercent: 0, distinctCount: 3, ...numbers, topValues: [], sampled: false }],
+    });
+
+    await page.getByRole('button', { name: '금액 통계 보기' }).click();
+    const dialog = page.getByRole('dialog', { name: '금액 통계' });
+    for (const text of [columnName, numbers.minValue, numbers.maxValue, numbers.avgValue.toFixed(2)]) {
+      await expect(dialog.getByText(text, { exact: true })).toBeVisible();
+    }
+    await expectWrapped(dialog);
+  });
+
   test('그릴 값이 없는 열의 통계 버튼도 표시가 보이고 높이가 같다 (WD-1831)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setup(page, {
       columns: [createColumn({ id: 3, columnName: 'memo', displayName: '메모', dataType: 'TEXT', isPrimaryKey: false, columnOrder: 2 })],
