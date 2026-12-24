@@ -159,6 +159,18 @@ class ColumnMappingServiceTest {
     assertThat(result.get(0).confidence()).isEqualTo(0.0);
   }
 
+  /** 표시명을 비운 필드(빈 문자열)는 머리글이 비었거나 구분 기호뿐인 열과 맞지 않는다 (WD-1870) */
+  @Test
+  void suggestMappings_blankDisplayName_doesNotMatchBlankHeaders() {
+    List<String> headers = List.of("", " ", "-", "_");
+    List<DatasetColumnResponse> columns = List.of(col("title", ""), col("body", " "));
+
+    List<ColumnMappingDto> result = service.suggestMappings(headers, columns);
+
+    assertThat(result).hasSize(4);
+    assertThat(result).allMatch(m -> "NONE".equals(m.matchType()) && m.datasetColumn() == null);
+  }
+
   // -----------------------------------------------------------------------
   // 우선순위 검증: EXACT가 CASE_INSENSITIVE보다 우선
   // -----------------------------------------------------------------------

@@ -4,6 +4,7 @@ import com.smartfirehub.dataimport.dto.ColumnMappingDto;
 import com.smartfirehub.dataset.dto.DatasetColumnResponse;
 import java.util.*;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 @Service
 public class ColumnMappingService {
@@ -45,7 +46,8 @@ public class ColumnMappingService {
     // 3. Case-insensitive match on displayName
     for (DatasetColumnResponse col : datasetColumns) {
       if (!usedColumns.contains(col.columnName())
-          && col.displayName() != null
+          // 화면에서 비운 표시명은 null 이 아니라 빈 문자열로 저장된다 — 빈 머리글과 맞지 않게 함께 거른다 (WD-1870)
+          && StringUtils.hasText(col.displayName())
           && col.displayName().equalsIgnoreCase(fileHeader)) {
         return new ColumnMappingDto(fileHeader, col.columnName(), "DISPLAY_NAME", 0.8);
       }
@@ -53,6 +55,10 @@ public class ColumnMappingService {
 
     // 4. Normalized comparison
     String normalizedHeader = normalize(fileHeader);
+    // 머리글이 비었거나 구분 기호뿐이면 견줄 글자가 없다 — 같은 처지의 이름과 우연히 맞지 않게 여기서 끝낸다 (WD-1870)
+    if (normalizedHeader.isEmpty()) {
+      return new ColumnMappingDto(fileHeader, null, "NONE", 0.0);
+    }
     for (DatasetColumnResponse col : datasetColumns) {
       if (!usedColumns.contains(col.columnName())) {
         String normalizedColumnName = normalize(col.columnName());
