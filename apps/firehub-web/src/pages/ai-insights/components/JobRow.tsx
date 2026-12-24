@@ -231,7 +231,8 @@ export const JobRow = memo(function JobRow({
             복제(POST /proactive/jobs)·지금 실행(POST /execute)은 쓰기 권한이 있을 때만 보인다(WD-133).
             접근 이름에는 작업 이름을 앞에 넣어 스크린리더가 행마다 버튼을 구분하게 한다(WD-1629) — 보이는 툴팁 글은 그대로. */}
         {canWrite && (
-          <div className="flex items-center gap-1">
+          // 잠긴 버튼(disabled)은 클릭이 버튼을 지나 이 칸에 닿는다 — 행으로 새어 상세로 이동하지 않게 스위치 칸처럼 막는다 (WD-1904)
+          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>
             <Tooltip>
               <TooltipTrigger asChild>
                 {/* 히트 영역 32×32(size="icon-sm" = size-8, WD-924), 아이콘 24px — 디자인 최소 클릭 영역을 넘기고(WD-891) 아이콘은 버튼 안에서 오조작 없이 또렷하게 보이게 한다 */}

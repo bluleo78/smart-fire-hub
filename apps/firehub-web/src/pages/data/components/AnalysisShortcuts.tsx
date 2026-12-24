@@ -3,9 +3,9 @@ import { BarChart2, FileCode } from 'lucide-react';
 
 import { Button } from '../../../components/ui/button';
 import { schemaInfoQueryOptions } from '../../../hooks/queries/useAnalytics';
+import { useStillHere } from '../../../hooks/useStillHere';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import { previewQuery } from '../../analytics/components/schema-explorer-utils';
-import { useStillHere } from '../hooks/useStillHere';
 
 interface AnalysisShortcutsProps {
   dataset: DatasetDetailResponse;

@@ -32,8 +32,8 @@ import { handleApiError } from '@/lib/api-error';
 import { httpUrlError } from '@/lib/http-url';
 import type { DatasetColumnResponse } from '@/types/dataset';
 
+import { useStillHere } from '../../../hooks/useStillHere';
 import ApiCallPreview from '../../pipeline/components/ApiCallPreview';
-import { useStillHere } from '../hooks/useStillHere';
 
 interface ApiImportWizardProps {
   open: boolean;
