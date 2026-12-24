@@ -92,7 +92,8 @@ describe('표 투영 실행 끝점', () => {
     expect(await answer(rows)).toMatchObject({ need: 'ontology' });
     expect(await answer({ kind: 'ontology', ontology: body.ontology })).toMatchObject({ need: 'rows', page: 0 });
     expect(await answer(rows)).toMatchObject({ need: 'mapping' });
-    expect(await answer({ kind: 'mapping', mapping })).toMatchObject({
+    expect(await answer({ kind: 'mapping', mapping })).toMatchObject({ need: 'ontology' });
+    expect(await answer({ kind: 'ontology', ontology: body.ontology })).toMatchObject({
       state: 'done', outcome: 'SUCCESS', summary: { cleanup: { nodesDeleted: 1 } },
     });
     await call('delete', `${BASE}/${started.runId}`).expect(204);

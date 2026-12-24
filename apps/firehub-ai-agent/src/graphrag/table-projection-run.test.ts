@@ -33,7 +33,7 @@ const input = { datasetId: 70, mapping, ontology };
 const COUNTS: CleanupCounts = { nodesDeleted: 1, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 };
 const NO_STALE = { nodes: [], edges: [], properties: [] };
 const STALE = { nodes: [{ key: 'k', revision: '' }], edges: [], properties: [] };
-const BLANKS = { nodes: [], edges: [], properties: [{ key: 'k', revision: '', names: ['p'] }] };
+const BLANKS = { nodes: [], edges: [], properties: [{ key: 'k', revision: '', type: 'Cause', names: ['p'] }] };
 
 const rows = (page: number, names: string[], hasMore: boolean): ProjectionAnswer =>
   ({ kind: 'rows', page, rows: names.map((n, i) => ({ id: page * 100 + i + 1, cause: n })), hasMore });
@@ -64,12 +64,20 @@ describe('TableProjectionRuns', () => {
       .toEqual({ progress: 1, rowsDone: 2, state: 'need', need: 'rows', page: 1 });
     // 마무리 맞추기의 온톨로지 재조회
     expect(await next(runId, rows(1, ['c'], false))).toMatchObject({ progress: 2, rowsDone: 3, need: 'ontology' });
-    const done = await next(runId, { kind: 'ontology', ontology });
+    // 정리할 것이 없어도 매핑과 온톨로지 버전을 확인하고 끝낸다.
+    expect(await next(runId, { kind: 'ontology', ontology })).toMatchObject({ need: 'mapping' });
+    const done = await confirm(runId);
     expect(done).toMatchObject({ state: 'done', outcome: 'SUCCESS', summary: { datasetId: 70, rowCount: 3, nodeCount: 3 } });
     expect(loadTableGraph).toHaveBeenCalledTimes(2);
     // 끝난 결과는 다시 물어도 읽힌다(응답을 잃은 api 가 다시 부를 수 있다).
     expect(await next(runId)).toEqual(done);
   });
+
+  // 정리 전 확인 둘(매핑 → 온톨로지)에 답한다.
+  async function confirm(runId: string, latest: DatasetMapping = mapping) {
+    expect(await next(runId, { kind: 'mapping', mapping: latest })).toMatchObject({ need: 'ontology' });
+    return next(runId, { kind: 'ontology', ontology });
+  }
 
   // 첫 쪽(한 쪽짜리 표)과 온톨로지 재조회까지 답한다.
   async function toCleanup(first: string[] = ['a']) {
@@ -85,7 +93,7 @@ describe('TableProjectionRuns', () => {
     const { runId, reply } = await toCleanup();
     expect(reply).toEqual({ progress: 1, rowsDone: 1, state: 'need', need: 'rows', page: 0 });
     expect(await next(runId, rows(0, ['a'], false))).toEqual({ progress: 2, rowsDone: 1, state: 'need', need: 'mapping' });
-    const done = await next(runId, { kind: 'mapping', mapping });
+    const done = await confirm(runId);
     // 정리 묶음 하나를 지웠으므로 progress 가 하나 더 는다.
     expect(done).toMatchObject({ progress: 3, state: 'done', outcome: 'SUCCESS', summary: { cleanup: COUNTS } });
   });
@@ -97,7 +105,7 @@ describe('TableProjectionRuns', () => {
     await next(runId, rows(0, ['a'], false));
     await next(runId, { kind: 'ontology', ontology });
     await next(runId, rows(0, ['a'], false));
-    expect(await next(runId, { kind: 'mapping', mapping: nullMapping }))
+    expect(await confirm(runId, nullMapping))
       .toMatchObject({ state: 'done', outcome: 'SUCCESS' });
     expect(removeStale).toHaveBeenCalled();
   });
@@ -132,7 +140,7 @@ describe('TableProjectionRuns', () => {
       vi.mocked(removeStale).mockImplementation(impl);
       const { runId } = await toCleanup();
       await next(runId, rows(0, ['a'], false));
-      expect(await next(runId, { kind: 'mapping', mapping })).toMatchObject({ state: 'done', outcome });
+      expect(await confirm(runId)).toMatchObject({ state: 'done', outcome });
     }
   });
 
@@ -162,7 +170,7 @@ describe('TableProjectionRuns', () => {
     vi.mocked(findStale).mockResolvedValue(STALE);
     const { runId } = await toCleanup([]);
     await next(runId, rows(0, [], false));
-    const done = await next(runId, { kind: 'mapping', mapping });
+    const done = await confirm(runId);
     expect(done).toMatchObject({ state: 'done', outcome: 'SUCCESS', rowsDone: 0, summary: { rowCount: 0 } });
     expect(loadTableGraph).not.toHaveBeenCalled();
     expect(vi.mocked(findStale).mock.calls[0][2].nodeKeys.size).toBe(0);
@@ -287,7 +295,7 @@ describe('TableProjectionRuns', () => {
     });
     ({ runId } = await toCleanup());
     await next(runId, rows(0, ['a'], false));
-    await next(runId, { kind: 'mapping', mapping }).catch(() => {});
+    await confirm(runId).catch(() => {});
     await settle();
     expect(batches).toBe(1);
   });
@@ -372,6 +380,6 @@ describe('TableProjectionRuns', () => {
     await next(runId, rows(0, ['a'], false));
     await expect(next(runId, { kind: 'ontology', ontology: { ...ontology, id: OID + 1 } }))
       .rejects.toBeInstanceOf(SystemOntologyRejectedError);
-    expect(await next(runId, { kind: 'ontology', ontology })).toMatchObject({ state: 'done' });
+    expect(await next(runId, { kind: 'ontology', ontology })).toMatchObject({ need: 'mapping' });
   });
 });

@@ -35,8 +35,10 @@ public interface TableGraphSyncRepository {
   }
 
   /**
-   * 데이터셋의 반영을 등록한다. 쓰기 본문이 끝난 뒤(커밋 직전)에 부른다. 새 행은 데이터셋 행을 KEY SHARE 로 잡고 넣는다. RUNNING 이거나 실패로 대기
-   * 중이면 세대만 올리고, 언제나 row_count 를 비운다. 여러 건을 부를 때는 dataset_id 오름차순으로 부른다.
+   * 데이터셋의 반영을 등록한다. 쓰기 본문이 끝난 뒤(커밋 직전)에 부른다. 매핑 행을 공유 잠금(Tibero 는 FOR UPDATE)으로 읽어 활성화와 차례를 맞춘다 —
+   * 초안을 본 쓰기가 커밋할 때까지 활성화가 기다리고, 활성화 중이면 등록이 기다렸다가 active 를 본다. 작업 행이 없을 때만 데이터셋 행을 KEY SHARE 로 먼저
+   * 잡는다(있는데 잡으면 데이터셋 → 매핑 순서의 변경과 교착한다). RUNNING 이거나 실패로 대기 중이면 세대만 올리고, 언제나 row_count 를 비운다. 여러 건을
+   * 부를 때는 dataset_id 오름차순으로 부른다.
    *
    * @param changedBy 기록용 변경자(null 이면 적힌 값 유지)
    * @return 활성 매핑이 없으면 false
@@ -56,9 +58,14 @@ public interface TableGraphSyncRepository {
    */
   Optional<TableGraphSyncJob> claimDataset(long datasetId, Instant now, Instant staleBefore);
 
+  /** 임대 심장박동과 진행 행 수를 적는다. token 이 맞는 RUNNING 행이 아니면 false(임대를 잃음). */
   boolean heartbeat(long datasetId, String token, Instant now, long progressRows);
 
+  /** 표의 행 수를 적는다(줄 배정과 화면 표시용). 세기가 시간 제한을 넘었으면 「이보다 많음」의 하한값이다. 임대를 잃었으면 false. */
   boolean saveRowCount(long datasetId, String token, long rowCount);
+
+  /** {@link #saveRowCount} 의 읽은 행 수 판 — 집은 뒤 새 등록이 없었을 때만 쓴다(있었으면 그 수는 낡았다). */
+  boolean saveRowCountIfUnchanged(long datasetId, String token, long rowCount);
 
   /** 시도 횟수를 유지한 채 즉시 PENDING 으로 내려놓는다. */
   boolean release(long datasetId, String token, Instant now);
@@ -90,9 +97,10 @@ public interface TableGraphSyncRepository {
    */
   boolean retry(long datasetId, Instant now);
 
-  /** 현재 테넌트의 활성 매핑 데이터셋을 모두 등록하고 건수를 돌려준다. */
-  int requestAllActive(Instant now);
+  /** 현재 테넌트의 활성 매핑 데이터셋 id(오름차순) — 무엇을 썼는지 알 수 없을 때 하나씩 등록하는 데 쓴다. */
+  List<Long> findActiveMappingDatasetIds();
 
+  /** 데이터셋이 있고 활성 매핑이 있는가(잠그지 않는다). */
   boolean hasActiveMapping(long datasetId);
 
   /** 이 온톨로지에 활성 매핑이 있고 작업 행이 있는 데이터셋 중 볼 수 있는 것(dataset_id 순). */

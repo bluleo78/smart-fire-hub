@@ -21,22 +21,33 @@ export interface TableProjectionIo {
 
 /** 투영을 멈춰야 하는지와 진행 — 채팅은 임대, 자동 반영은 취소 표시와 progress 를 잇는다. */
 export interface TableProjectionGuard {
-  /** 그래프 쓰기·병합 표 읽기·온톨로지 재조회 직전과 정리 묶음 사이 — 멈춰야 하면 던진다. */
+  /** 그래프 쓰기·병합 표 읽기·온톨로지 재조회 직전과 맞추기·정리 묶음 사이 — 멈춰야 하면 던진다. */
   assertActive(): void;
   /** 지우기 직전 — 거부하면 지우지 않는다. */
   beforeDelete(): void | Promise<void>;
-  /** 진행했다 — rows 는 그래프에 반영을 마친 행 수(확인 읽기·정리 묶음은 0). */
+  /** 진행했다 — rows 는 그래프에 반영을 마친 행 수(확인 읽기·맞추기 묶음·정리 조회와 묶음은 0). */
   progressed(rows?: number): void;
 }
 
-/** 적재·투영 마무리 맞추기(WD-1657) 의존성. 맞추기는 테넌트 경계를 통과한 id 로만 한다. */
+/**
+ * 적재·투영 마무리 맞추기(WD-1657) 의존성. 맞추기는 테넌트 경계를 통과한 id 로만 한다.
+ * guard(선택, 표 투영 — WD-1833): 맞추기 전에 assertActive 로 확인하고 묶음마다 onBatch 를 부른다.
+ * 앞 단계의 취소 오류는 failed 로 삼켜지므로, 뒤 단계가 다시 확인해야 그래프에 더 쓰지 않는다.
+ */
 export function reconcileDepsFor(
   ontologyId: VerifiedOntologyId, refetchOntology: () => Promise<Ontology>,
+  guard?: { assertActive(): void; onBatch(): void },
 ): ReconcileDeps {
   return {
     refetchOntology,
-    reconcile: (keys, cur) => reconcileIngestedNodes(ontologyId, keys, cur),
-    reconcileEdges: (edges, cur) => reconcileIngestedEdges(ontologyId, edges, cur),
+    reconcile: async (keys, cur) => {
+      guard?.assertActive();
+      return reconcileIngestedNodes(ontologyId, keys, cur, guard?.onBatch);
+    },
+    reconcileEdges: async (edges, cur) => {
+      guard?.assertActive();
+      return reconcileIngestedEdges(ontologyId, edges, cur, guard?.onBatch);
+    },
   };
 }
 
@@ -49,7 +60,7 @@ export function tableProjectionDeps(
 ) {
   // 표를 끝까지 한 번 읽었는가 — 그 뒤의 행 쪽은 확인 읽기라 진행으로 친다(첫 읽기의 진행은 쪽을 다 쓴 때 알린다).
   let firstReadDone = false;
-  // 정리 묶음 하나를 마쳤다 — 던지면 다음 묶음을 조회하거나 지우지 않는다.
+  // 맞추기 묶음·정리 조회·정리 묶음 하나를 마쳤다 — 던지면 다음 것을 조회하거나 쓰지 않는다.
   const onBatch = () => {
     guard.progressed();
     guard.assertActive();
@@ -63,10 +74,14 @@ export function tableProjectionDeps(
     },
     load: async (...args: Parameters<typeof loadTableGraph>) => { guard.assertActive(); return loadTableGraph(...args); },
     // 멈춘 뒤에는 오류 경로의 맞추기도 그래프에 쓰지 않게 재조회에서 막는다.
-    reconcile: reconcileDepsFor(ontologyId, async () => { guard.assertActive(); return io.refetchOntology(); }),
+    reconcile: reconcileDepsFor(
+      ontologyId, async () => { guard.assertActive(); return io.refetchOntology(); },
+      { assertActive: () => guard.assertActive(), onBatch },
+    ),
     loadRedirects: async () => { guard.assertActive(); return loadMergeRedirects(ontologyId); },
     cleanup: {
-      findStale: (written, unwritten) => findStale(ontologyId, datasetId, written, unwritten, undefined, onBatch),
+      findStale: (written, unwritten, propertyNames) =>
+        findStale(ontologyId, datasetId, written, unwritten, undefined, onBatch, propertyNames),
       removeStale: async (stale) => {
         await guard.beforeDelete();
         return removeStale(ontologyId, datasetId, stale, undefined, onBatch);

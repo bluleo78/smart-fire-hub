@@ -103,6 +103,7 @@ public class TableGraphSyncService {
     }
   }
 
+  /** 활성 매핑이 없는 데이터셋의 404 — 다시 시도·채팅 임대가 같은 코드로 답한다. */
   private static CodedApiException noActiveMapping() {
     return new CodedApiException(
         HttpStatus.NOT_FOUND, "GRAPH_SYNC_NO_ACTIVE_MAPPING", "활성 매핑이 없는 데이터셋입니다.");

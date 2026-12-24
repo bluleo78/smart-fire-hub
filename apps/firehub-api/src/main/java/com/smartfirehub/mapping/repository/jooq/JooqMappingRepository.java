@@ -156,12 +156,14 @@ public class JooqMappingRepository implements MappingRepository {
   // 않는 다른 매핑 쓰기(예: 상태 전환)가 읽고-고쳐-쓰는 사이에 끼어 갱신이 유실되지 않게 하는 보조 장치다.
   // 데이터셋 존재 여부는 보지 않는다 — 이전 버전이 남긴 고아 매핑의 이름을 맞춰 두어도 해가 없다.
   public List<OntologyMappingRow> findByOntologyForUpdate(long ontologyId) {
-    return dsl.select(M_DATASET_ID, M_SPEC)
+    return dsl.select(M_DATASET_ID, M_SPEC, M_STATUS)
         .from(DATASET_MAPPING)
         .where(M_ONTOLOGY_ID.eq(ontologyId))
         .orderBy(M_DATASET_ID)
         .forUpdate()
-        .fetch(r -> new OntologyMappingRow(r.get(M_DATASET_ID), r.get(M_SPEC).data()));
+        .fetch(
+            r ->
+                new OntologyMappingRow(r.get(M_DATASET_ID), r.get(M_SPEC).data(), r.get(M_STATUS)));
   }
 
   @Override

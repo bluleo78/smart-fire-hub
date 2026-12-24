@@ -366,7 +366,8 @@ public class GuardedSqlExecutor {
         if (!completed
             || analyticsExecution.usesExecutor()
             || TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
-          registerWritesSeparately(judgment.clearance, r);
+          // 별도 트랜잭션. 행은 이미 다른 연결에서 커밋됐을 수 있어 몇 번 다시 시도하고, 그래도 실패하면 로그만 남겨 응답을 바꾸지 않는다.
+          tableGraphSync.requestAllSafely(r.writeDatasetIds(), judgment.clearance.userId());
         } else {
           registerWrites(judgment.clearance, r);
         }
@@ -399,17 +400,6 @@ public class GuardedSqlExecutor {
   private void registerWrites(Clearance c, SqlAccessResult r) {
     if (!r.writeDatasetIds().isEmpty()) {
       tableGraphSync.requestAll(r.writeDatasetIds(), c.userId());
-    }
-  }
-
-  /**
-   * {@link #registerWrites} 를 별도 트랜잭션에서 한다. 행은 이미 다른 연결에서 커밋됐을 수 있으므로 등록 실패는 로그만 남기고 응답을 바꾸지 않는다.
-   */
-  private void registerWritesSeparately(Clearance c, SqlAccessResult r) {
-    try {
-      tableGraphSync.requestAllInNewTransaction(r.writeDatasetIds(), c.userId());
-    } catch (RuntimeException e) {
-      log.warn("표 그래프 반영 등록 실패: datasetIds={}", r.writeDatasetIds(), e);
     }
   }
 

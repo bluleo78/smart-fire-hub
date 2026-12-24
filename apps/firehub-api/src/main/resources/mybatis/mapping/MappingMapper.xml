@@ -29,6 +29,7 @@
     <constructor>
       <arg column="dataset_id" javaType="_long"/>
       <arg column="spec" javaType="java.lang.String"/>
+      <arg column="status" javaType="java.lang.String"/>
     </constructor>
   </resultMap>
 
@@ -101,7 +102,7 @@
   </update>
 
   <select id="selectByOntologyForUpdate" resultMap="ontologyMappingRow">
-    SELECT dm.dataset_id, <include refid="specText"/>
+    SELECT dm.dataset_id, <include refid="specText"/>, dm.status
       FROM dataset_mapping dm
      WHERE dm.ontology_id = #{ontologyId}
      ORDER BY dm.dataset_id

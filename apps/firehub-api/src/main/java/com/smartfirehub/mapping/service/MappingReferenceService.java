@@ -12,6 +12,7 @@ import com.smartfirehub.mapping.repository.MappingRepository.OntologyMappingRow;
 import com.smartfirehub.mapping.repository.StoredMapping;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.OntologyRepository;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -85,6 +86,8 @@ public class MappingReferenceService {
   // WD-186: 필드 변경 경로의 데이터셋 행 잠금(lockForColumnChange).
   private final DatasetRepository datasetRepository;
   private final ObjectMapper objectMapper;
+  // WD-1833 리뷰 후속: 매핑을 고친 데이터셋은 같은 트랜잭션에서 그래프 반영을 등록한다.
+  private final TableGraphSyncRequester tableGraphSync;
 
   // ── 이름 변경 연쇄 ─────────────────────────────────────────────────────────
 
@@ -157,6 +160,23 @@ public class MappingReferenceService {
         });
   }
 
+  /** 속성 자료형이 바뀌면 그 속성을 쓰는 활성 매핑의 데이터셋을 다시 반영하도록 등록한다 — 그래프에 옛 자료형의 값이 남지 않게. */
+  public void requestSyncForProperty(long ontologyId, String typeName, String propertyName) {
+    for (OntologyMappingRow row : mappingRepository.findByOntologyForUpdate(ontologyId)) {
+      if (usesProperty(deserialize(row.specJson()), typeName, propertyName)) {
+        requestSyncIfActive(row);
+      }
+    }
+  }
+
+  // 활성 매핑만 등록한다. 초안까지 부르면 작업 행이 없어 데이터셋 행을 잠그는데, 매핑 행을 FOR UPDATE 로 쥔 채라
+  // 표 비우기·교체(데이터셋 FOR UPDATE → 등록)와 서로 기다린다. 초안은 반영 대상도 아니다.
+  private void requestSyncIfActive(OntologyMappingRow row) {
+    if ("active".equals(row.status())) {
+      tableGraphSync.request(row.datasetId());
+    }
+  }
+
   // 이 온톨로지의 매핑을 잠그고 읽어 변환하고, 실제로 바뀐 것만 다시 쓴다.
   // 바뀌지 않은 행까지 쓰면 updated_at 이 의미 없이 움직여 "누가 언제 매핑을 고쳤나"가 흐려진다.
   private void rewriteAll(long ontologyId, UnaryOperator<MappingSpec> transform) {
@@ -165,6 +185,8 @@ public class MappingReferenceService {
       MappingSpec after = transform.apply(before);
       if (!Objects.equals(before, after)) {
         mappingRepository.updateSpec(row.datasetId(), serialize(after));
+        // 그래프에는 옛 이름의 값이 남아 있다 — 새 이름으로 다시 반영한다(행은 dataset_id 순이라 잠금 순서가 같다).
+        requestSyncIfActive(row);
       }
     }
   }

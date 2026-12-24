@@ -187,6 +187,12 @@ public class DataTableRowService {
     return resolver.rowStore().countRows(tableName, columns, columnTypes, search, spatialFilter);
   }
 
+  /** 시간 제한을 건 전체 행 수 — 넘기면 빈 값. 호출자의 트랜잭션 안에서 부른다. */
+  public java.util.OptionalLong countRowsWithin(String tableName, java.time.Duration limit) {
+    DataTableNames.validate(tableName);
+    return resolver.rowStore().countRowsWithin(tableName, limit);
+  }
+
   public long countRows(String tableName) {
     return countRows(tableName, List.of(), null);
   }

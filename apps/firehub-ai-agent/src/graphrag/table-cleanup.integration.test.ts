@@ -269,7 +269,7 @@ describe('비운 칸의 옛 값 찾기·지우기 (실 Neo4j, WD-1833)', () => {
     await edge(a, b, '관계', { sourceDatasetIds: [7] });
 
     const found = await find([a, b]);
-    expect(found).toEqual([{ key: a, revision: '', names: ['p'] }]);
+    expect(found).toEqual([{ key: a, revision: '', type: 'Cause', names: ['p'] }]);
 
     expect(await clear(found)).toEqual({ ...NONE, propertiesCleared: 1 });
     const props = await nodeProps(a);
@@ -277,6 +277,63 @@ describe('비운 칸의 옛 값 찾기·지우기 (실 Neo4j, WD-1833)', () => {
     expect(props).not.toHaveProperty('_cleanupLock');
     expect(props).toMatchObject({ key: a, name: 'ZZTEST_a', type: 'Cause', sourceDatasetIds: [7], 온톨로지밖: 'x' });
     expect(await edgeCount(a, b)).toBe(1);
+  });
+
+  // 속성 이름을 바꾼 뒤의 옛 이름(WD-1833) — 타입의 온톨로지 속성에도 예약 속성에도 없는 이름.
+  it('타입 표를 주면 온톨로지에 없는 이름도 비운 칸과 합쳐 찾아 지운다. 표에 없는 타입과 정정한 이름은 남긴다', async () => {
+    const a = await node('ZZTEST_a', { sourceDatasetIds: [7], p: 1, 옛이름: 'x', 정정: 'y', correctedProperties: ['정정'], aliases: ['z'] });
+    const b = await node('ZZTEST_b', { sourceDatasetIds: [7], 옛이름: 'x' });
+    const shared = await node('ZZTEST_c', { sourceDatasetIds: [7], sourceChunkIds: [1], 옛이름: 'x' });
+    const items = [{ key: a, names: ['p'] }, { key: b, names: [] }, { key: shared, names: [] }];
+    const findWith = async (byType: Map<string, ReadonlySet<string>>) =>
+      (await findStale(OID, DATASET, NOTHING, items, undefined, undefined, byType)).properties;
+
+    expect(await findWith(new Map([['Other', new Set<string>()]]))).toEqual([{ key: a, revision: '', type: 'Cause', names: ['p'] }]);
+
+    // 속성이 하나도 없는 타입도 표에 있으면 옛 이름을 지운다.
+    const found = await findWith(new Map([['Cause', new Set<string>()]]));
+    expect(found).toEqual([
+      { key: a, revision: '', type: 'Cause', names: ['p', '옛이름'] },
+      { key: b, revision: '', type: 'Cause', names: ['옛이름'] },
+    ]);
+    expect(await clear(found)).toEqual({ ...NONE, propertiesCleared: 3 });
+    expect(await nodeProps(a)).toEqual(expect.objectContaining({ 정정: 'y', aliases: ['z'], name: 'ZZTEST_a', sourceDatasetIds: [7] }));
+    expect(await nodeProps(a)).not.toHaveProperty('옛이름');
+    expect((await nodeProps(shared)).옛이름).toBe('x');
+  });
+
+  // 다 채운 노드는 온톨로지에 없는 이름이 있을 때만 속성을 다시 묻는다 — onBatch 는 노드·간선 조회 둘과 속성 묶음마다 부른다.
+  it('다 채운 노드만 있고 옛 이름이 없으면 속성 조회를 하지 않고, 있으면 그 노드만 묻는다', async () => {
+    const a = await node('ZZTEST_a', { sourceDatasetIds: [7], p: 1 });
+    const b = await node('ZZTEST_b', { sourceDatasetIds: [7] });
+    const items = [{ key: a, names: [] }, { key: b, names: [] }];
+    const byType = new Map([['Cause', new Set(['p'])]]);
+    let batches = 0;
+    const findOnce = async () => {
+      batches = 0;
+      return (await findStale(OID, DATASET, NOTHING, items, 1, () => { batches += 1; }, byType)).properties;
+    };
+
+    expect(await findOnce()).toEqual([]);
+    expect(batches).toBe(2);
+
+    await run("MATCH (n:Entity {key:$b}) SET n.옛이름 = 'x'", { b });
+    expect(await findOnce()).toEqual([{ key: b, revision: '', type: 'Cause', names: ['옛이름'] }]);
+    expect(batches).toBe(3);
+  });
+
+  it('찾은 뒤 노드 타입이 바뀌었거나 이름을 정정했으면 지우지 않는다', async () => {
+    const a = await node('ZZTEST_a', { sourceDatasetIds: [7], 옛이름: 'x' });
+    const b = await node('ZZTEST_b', { sourceDatasetIds: [7], 옛이름: 'x' });
+    const found = (await findStale(
+      OID, DATASET, NOTHING, [{ key: a, names: [] }, { key: b, names: [] }], undefined, undefined,
+      new Map([['Cause', new Set<string>()]]),
+    )).properties;
+    await run("MATCH (n:Entity {key:$a}) SET n.type = 'Other'", { a });
+    await run("MATCH (n:Entity {key:$b}) SET n.correctedProperties = ['옛이름']", { b });
+    expect(await clear(found)).toEqual(NONE);
+    expect((await nodeProps(a)).옛이름).toBe('x');
+    expect((await nodeProps(b)).옛이름).toBe('x');
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -301,7 +358,7 @@ describe('비운 칸의 옛 값 찾기·지우기 (실 Neo4j, WD-1833)', () => {
   it('남의 온톨로지 노드는 찾지도 지우지도 않는다', async () => {
     const other = await node('ZZTEST_남', { sourceDatasetIds: [7], p: 1 }, OTHER_OID);
     expect(await find([other])).toEqual([]);
-    expect(await clear([{ key: other, revision: '', names: ['p'] }])).toEqual(NONE);
+    expect(await clear([{ key: other, revision: '', type: 'Cause', names: ['p'] }])).toEqual(NONE);
     expect((await nodeProps(other)).p).toBe(1);
   });
 
@@ -354,10 +411,13 @@ describe('비운 칸의 옛 값 찾기·지우기 (실 Neo4j, WD-1833)', () => {
     const items = function* () { for (const key of keys) { asked += 1; yield { key, names: ['p'] }; } };
     let batches = 0;
     await findStale(OID, DATASET, NOTHING, items(), 1, () => { batches += 1; });
-    expect(batches).toBe(3);
+    // 노드 조회 + 간선 조회 + 속성 묶음 셋.
+    expect(batches).toBe(5);
 
     asked = 0;
-    await expect(findStale(OID, DATASET, NOTHING, items(), 1, () => { throw new Error('멈춤'); })).rejects.toThrow('멈춤');
+    batches = 0;
+    const stopAtFirstItems = () => { batches += 1; if (batches === 3) throw new Error('멈춤'); };
+    await expect(findStale(OID, DATASET, NOTHING, items(), 1, stopAtFirstItems)).rejects.toThrow('멈춤');
     expect(asked).toBe(1);
   });
 });

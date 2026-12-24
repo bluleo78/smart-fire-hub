@@ -1,25 +1,56 @@
 package com.smartfirehub.ontology.tablesync.service;
 
 import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 표 데이터를 바꾸는 곳들이 그래프 반영을 등록하는 창구(WD-1833). 쓰기 본문이 끝난 뒤(커밋 직전)에 부른다 — 긴 쓰기가 작업 행 잠금을 오래 쥐지 않게. */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class TableGraphSyncRequester {
 
+  /** 등록이 실패했을 때 다시 시도하기 전 쉬는 시간 — 개수만큼 더 시도한다. */
+  private static final List<Duration> RETRY_DELAYS =
+      List.of(Duration.ofMillis(200), Duration.ofSeconds(1));
+
+  /** {@link #requestAllSafely} 가 이 시간을 넘겼으면 더 시도하지 않는다 — 요청 스레드·커넥션을 오래 쥐지 않게. */
+  private static final Duration RETRY_BUDGET = Duration.ofSeconds(5);
+
   private final TableGraphSyncRepository repository;
+  private final TransactionTemplate newTransaction;
+  private final List<Duration> retryDelays;
+  private final Duration retryBudget;
+
+  @Autowired
+  public TableGraphSyncRequester(
+      TableGraphSyncRepository repository, PlatformTransactionManager transactionManager) {
+    this(repository, transactionManager, RETRY_DELAYS, RETRY_BUDGET);
+  }
+
+  /** 시험이 간격과 상한을 바꿀 수 있게 따로 받는 생성자. */
+  TableGraphSyncRequester(
+      TableGraphSyncRepository repository,
+      PlatformTransactionManager transactionManager,
+      List<Duration> retryDelays,
+      Duration retryBudget) {
+    this.repository = repository;
+    this.newTransaction = new TransactionTemplate(transactionManager);
+    this.newTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.retryDelays = retryDelays;
+    this.retryBudget = retryBudget;
+  }
 
   /** 데이터셋 하나를 등록한다. null 은 무시하고, 활성 매핑이 없으면 저장소가 아무것도 하지 않는다. */
   public void request(Long datasetId) {
@@ -47,33 +78,50 @@ public class TableGraphSyncRequester {
   }
 
   /**
-   * {@link #requestAll} 의 로그만 남기는 판 — 이미 끝난 일(파이프라인 스텝)의 결과를 등록 실패가 바꾸지 않아야 하는 곳용. 호출자의 트랜잭션 밖에서만
-   * 쓴다(트랜잭션 안에서 SQL 오류를 삼키면 그 트랜잭션은 이미 깨져 있다). 한 건이 실패해도 나머지는 등록한다.
+   * {@link #requestAll} 의 로그만 남기는 판 — 이미 끝난 일(파이프라인 스텝, 다른 연결에서 커밋한 DML)의 결과를 등록 실패가 바꾸지 않아야 하는 곳용.
+   * 한 바퀴 돈 뒤 실패한 것만 간격을 두고 다시 돈다(최대 3바퀴, 시작한 지 5초를 넘기면 그만). 인터럽트되면 플래그를 되살리고 그만둔다.
    */
   public void requestAllSafely(Collection<Long> ids, Long changedBy) {
-    ordered(ids)
-        .forEach(
-            id -> {
-              try {
-                request(id, changedBy);
-              } catch (RuntimeException e) {
-                log.warn("데이터셋 {} 표 그래프 반영 등록 실패", id, e);
-              }
-            });
+    long started = System.nanoTime();
+    List<Long> failed = requestEach(ids, changedBy);
+    for (Duration delay : retryDelays) {
+      if (failed.isEmpty() || System.nanoTime() - started > retryBudget.toNanos()) break;
+      try {
+        Thread.sleep(delay.toMillis());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+      failed = requestEach(failed, changedBy);
+    }
+    if (!failed.isEmpty()) {
+      log.warn("표 그래프 반영을 등록하지 못했다: datasetIds={}", failed);
+    }
   }
 
   /**
-   * {@link #requestAll} 을 별도 트랜잭션에서 한다 — 행이 다른 연결에서 이미 커밋됐는데 호출자의 트랜잭션이 읽기 전용(차트 조회)이거나 실패로 끝나는 중일
-   * 때 쓴다. 실패는 던지므로 호출자가 트랜잭션 경계 밖에서 잡는다.
+   * 데이터셋마다 새 트랜잭션에서 한 번씩 등록한다(id 오름차순, 중복 제거). 한 건의 실패가 나머지를 막지 않고, 새 트랜잭션이라 호출자의 트랜잭션이 읽기 전용이거나
+   * 실패로 끝나는 중이어도 된다.
+   *
+   * @return 등록하지 못한 id
    */
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void requestAllInNewTransaction(Collection<Long> ids, Long changedBy) {
-    requestAll(ids, changedBy);
+  public List<Long> requestEach(Collection<Long> ids, Long changedBy) {
+    List<Long> failed = new ArrayList<>();
+    for (Long datasetId : ordered(ids)) {
+      try {
+        newTransaction.executeWithoutResult(
+            status -> repository.request(datasetId, changedBy, Instant.now()));
+      } catch (RuntimeException e) {
+        log.warn("데이터셋 {} 표 그래프 반영 등록 실패", datasetId, e);
+        failed.add(datasetId);
+      }
+    }
+    return failed;
   }
 
-  /** 현재 테넌트의 활성 매핑 데이터셋을 모두 등록한다(무엇을 썼는지 알 수 없을 때). */
-  public void requestAllActive() {
-    repository.requestAllActive(Instant.now());
+  /** 현재 테넌트의 활성 매핑 데이터셋 id(오름차순). */
+  public List<Long> activeMappingDatasetIds() {
+    return repository.findActiveMappingDatasetIds();
   }
 
   private static List<Long> ordered(Collection<Long> ids) {

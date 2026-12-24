@@ -161,9 +161,10 @@ export async function reconcileRelation(
  * - 정의가 있고 이름이 간선 type 과 다르다: 새 이름으로 바꾸되, 같은 (a,b) 에 새 이름 간선이 이미 있으면 옛 간선을 지운다.
  * 간선의 relationId 가 항목과 다른(다른 관계가 덮어쓴) 경우는 건드리지 않는다. 항목은 RELATION_RECONCILE_BATCH 개씩 UNWIND 한다.
  * 목록이 빈 쪽은 Cypher 를 보내지 않는다. 묶음 실패는 던지지 않고 그때까지의 건수에 failed 를 싣는다.
+ * onBatch(선택, WD-1833)는 묶음 하나를 커밋할 때마다 부른다 — 던지면 다음 묶음은 쓰지 않고 failed 로 돌려준다.
  */
 export async function reconcileIngestedEdges(
-  ontologyId: VerifiedOntologyId, edges: readonly WrittenEdge[], current: Ontology,
+  ontologyId: VerifiedOntologyId, edges: readonly WrittenEdge[], current: Ontology, onBatch?: () => void,
 ): Promise<EdgeReconcileCounts> {
   // relationId 는 UNWIND 항목 안의 값이라 INTEGER 로 미리 감싼다(plain number 는 FLOAT 로 가 relationId 비교가 거짓이 된다 #308).
   // 위 reconcileRelation 과 같은 이유로, id 를 믿을 수 없는 온톨로지로는 간선을 지우지 않는다(맞출 항목이 있을 때만 알린다).
@@ -214,6 +215,7 @@ export async function reconcileIngestedEdges(
         `${match} DELETE x RETURN count(*) AS deleted`, params(deleteItems.slice(i, i + RELATION_RECONCILE_BATCH)),
       ));
       counts.edgesDeleted += affectedCount(result, 'deleted');
+      onBatch?.();
     }
     // 이름 바꾸기는 충돌(새 이름 간선이 이미 있음) 삭제를 먼저 끝낸 뒤 바꾼다 — 섞으면 안 지운 충돌 간선이 이름을 바꿔 중복이 생긴다.
     for (let i = 0; i < renameItems.length; i += RELATION_RECONCILE_BATCH) {
@@ -222,6 +224,7 @@ export async function reconcileIngestedEdges(
         params(renameItems.slice(i, i + RELATION_RECONCILE_BATCH)),
       ));
       counts.edgesDeleted += affectedCount(result, 'deleted');
+      onBatch?.();
     }
     for (let i = 0; i < renameItems.length; i += RELATION_RECONCILE_BATCH) {
       const result = await writeGraph(session, (tx) => tx.run(
@@ -229,6 +232,7 @@ export async function reconcileIngestedEdges(
         params(renameItems.slice(i, i + RELATION_RECONCILE_BATCH)),
       ));
       counts.edgesRenamed += affectedCount(result, 'renamed');
+      onBatch?.();
     }
   } catch (err) {
     console.warn('[reconcile] 적재 간선 맞추기 — 묶음 실패, 그때까지 맞춘 수만 보고:', err);

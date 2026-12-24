@@ -34,11 +34,12 @@ public class MyBatisTableGraphSyncRepository implements TableGraphSyncRepository
 
   @Override
   public boolean request(long datasetId, Long changedBy, Instant now) {
-    if (!hasActiveMapping(datasetId)) return false;
+    // 잠금 순서와 까닭은 jOOQ 구현의 request 와 같다: (작업 행이 없을 때만) 데이터셋 → 매핑 → 작업 행.
+    if (mapper.countRow(datasetId) == 0 && mapper.lockDataset(datasetId) == null) return false;
+    // 상태를 SQL 에서 거르지 않는다 — 거르면 활성화 중인 행을 기다리지 않는다.
+    if (!"active".equals(mapper.lockMappingStatus(datasetId))) return false;
     TableGraphSyncMapper.LockedRow row = mapper.lockRow(datasetId);
     if (row == null) {
-      // 새 행 — 데이터셋 행을 먼저 잡는다(비우기·교체의 FOR UPDATE 와 거꾸로 기다리지 않게).
-      if (mapper.lockDataset(datasetId) == null) return false;
       // 세대 2: 세대 1 은 배포 시드 표지라, 편집으로 생긴 행이 시드 뒤로 밀리지 않게 한 번 올려 넣는다.
       if (insertIfAbsent(
           datasetId, 2, changedBy, now, TableGraphSyncRepository.debouncedNextAttempt(now, now))) {
@@ -47,15 +48,16 @@ public class MyBatisTableGraphSyncRepository implements TableGraphSyncRepository
       row = mapper.lockRow(datasetId); // 잠금을 기다리는 사이 다른 쓰기가 만들었다.
     }
     // 행은 위에서 잠겼으므로 상태 분기를 자바에서 정해도 사이에 바뀌지 않는다.
-    mapper.bumpOnRequest(datasetId, changedBy, utc(now));
-    if ("DONE".equals(row.status())) {
-      mapper.reopenDone(
-          datasetId, utc(now), utc(TableGraphSyncRepository.debouncedNextAttempt(now, now)));
+    // 갱신은 한 문장으로 한다 — 같은 트랜잭션에서 한 행을 두 번 고치면 PG 가 FK 를 다시 확인하며 데이터셋 행을 잠가 위의 잠금 순서가 깨진다.
+    boolean reopen = "DONE".equals(row.status());
+    OffsetDateTime nextAttemptAt = null;
+    if (reopen) {
+      nextAttemptAt = utc(TableGraphSyncRepository.debouncedNextAttempt(now, now));
     } else if ("PENDING".equals(row.status()) && row.lastError() == null) {
-      mapper.postpone(
-          datasetId,
-          utc(TableGraphSyncRepository.debouncedNextAttempt(now, row.firstRequestedAt())));
+      nextAttemptAt =
+          utc(TableGraphSyncRepository.debouncedNextAttempt(now, row.firstRequestedAt()));
     }
+    mapper.bumpOnRequest(datasetId, changedBy, utc(now), reopen, nextAttemptAt);
     return true;
   }
 
@@ -106,6 +108,11 @@ public class MyBatisTableGraphSyncRepository implements TableGraphSyncRepository
   @Override
   public boolean saveRowCount(long datasetId, String token, long rowCount) {
     return mapper.saveRowCount(datasetId, token, rowCount) > 0;
+  }
+
+  @Override
+  public boolean saveRowCountIfUnchanged(long datasetId, String token, long rowCount) {
+    return mapper.saveRowCountIfUnchanged(datasetId, token, rowCount) > 0;
   }
 
   @Override
@@ -176,12 +183,8 @@ public class MyBatisTableGraphSyncRepository implements TableGraphSyncRepository
   }
 
   @Override
-  public int requestAllActive(Instant now) {
-    int count = 0;
-    for (Long id : mapper.selectActiveDatasetIds()) {
-      if (request(id, null, now)) count++;
-    }
-    return count;
+  public List<Long> findActiveMappingDatasetIds() {
+    return mapper.selectActiveDatasetIds();
   }
 
   @Override

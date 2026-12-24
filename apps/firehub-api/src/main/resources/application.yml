@@ -152,6 +152,8 @@ app:
     heartbeat-interval: ${PIPELINE_HEARTBEAT_INTERVAL:PT1M}
     stale-sweep-interval: ${PIPELINE_STALE_SWEEP_INTERVAL:PT1M}
     stale-after: ${PIPELINE_STALE_AFTER:PT5M}
+    # 끊긴 실행을 닫기 전 그래프 반영 등록이 계속 실패할 때, 처음 실패한 때부터 이만큼 기다리고 마감한다(WD-1833).
+    graph-sync-register-grace: ${PIPELINE_GRAPH_SYNC_REGISTER_GRACE:PT5M}
     datasource:
       url: ${firehub.data-store.postgres.url}
       # username 키는 #681 에서 제거했다 — 읽는 코드가 하나도 남지 않았다. 파이프라인 실행 접속은
@@ -225,6 +227,8 @@ firehub:
     stall-seconds: 300
     # 심장박동이 이 시간 넘게 끊긴 RUNNING 은 대기로 되돌린다(초).
     lease-seconds: 180
+    # 행 수 세기의 시간 제한(초) — 임대보다 짧아야 한다. 넘으면 큰 표로 본다.
+    count-timeout-seconds: 60
   # 그래프 반영 작업 워커(WD-1670) — 타입 편집이 PG 에 남긴 graph_sync_job 을 커밋 뒤 집어 ai-agent 의 sync 끝점을 부른다.
   graph-sync:
     worker:

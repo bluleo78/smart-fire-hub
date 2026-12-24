@@ -274,4 +274,10 @@ public interface DataRowStore {
    * 은 그 서비스가 {@code data} 스키마를 직접 열거해 정리하므로 이 메서드를 쓰지 않는다(0 을 돌려준다).
    */
   int dropStaleStagingTables(long tenantId, Duration minAge);
+
+  /**
+   * 시간 제한 안에서 전체 행 수를 센다. 제한을 넘겨 문장이 취소되면 빈 값 — 무엇이 시간 초과인지는 저장소(벤더)마다 달라 각 구현이 알아본다. 호출자의 트랜잭션 안에서
+   * 부른다.
+   */
+  java.util.OptionalLong countRowsWithin(String tableName, java.time.Duration limit);
 }

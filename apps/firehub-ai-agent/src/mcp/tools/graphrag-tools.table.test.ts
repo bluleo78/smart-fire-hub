@@ -261,7 +261,9 @@ describe('graphrag_project_table', () => {
     const summary = await findTool(client).handler({ datasetId: 900 });
 
     expect(loadMergeRedirects).toHaveBeenCalledWith(5);
-    expect(findStale).toHaveBeenCalledWith(5, 900, expect.anything(), expect.anything(), undefined, expect.any(Function));
+    expect(findStale).toHaveBeenCalledWith(
+      5, 900, expect.anything(), expect.anything(), undefined, expect.any(Function), expect.any(Map),
+    );
     // 찾고 지우는 묶음마다 임대를 확인하는 콜백을 넘긴다(WD-1833).
     expect(removeStale).toHaveBeenCalledWith(5, 900, stale, undefined, expect.any(Function));
     expect(summary.cleanup).toEqual(counts);

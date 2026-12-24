@@ -15,6 +15,7 @@ import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.mapping.dto.MappingSpec;
 import com.smartfirehub.mapping.dto.MappingSpec.EntityMapping;
 import com.smartfirehub.mapping.dto.MappingSpec.PropertyMapping;
@@ -42,6 +43,11 @@ import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TestUsers;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.jooq.JSONB;
 import org.jooq.Record;
 import org.junit.jupiter.api.AfterEach;
@@ -297,6 +303,161 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
                 List.of(new OntologyResponse.Triple("Sensor", "INSTALLED_IN", "Building", "d")),
                 "draft"));
     return otherOntologyId;
+  }
+
+  // ── 그래프 반영 등록(WD-1833 리뷰 후속) ────────────────────────────────
+
+  // 반영을 끝낸 작업 행(DONE·세대 1).
+  private void syncedJob(long datasetId) {
+    inTenantFixture(
+        () ->
+            dsl.execute(
+                "insert into table_graph_sync (dataset_id, status, first_requested_at,"
+                    + " next_attempt_at, last_synced_at) values (?, 'DONE', now(), now(), now())",
+                datasetId));
+  }
+
+  // 작업 행의 「상태:세대」.
+  private String job(long datasetId) {
+    return inTenantFixture(
+        () ->
+            (String)
+                dsl.fetchValue(
+                    "select status || ':' || generation from table_graph_sync where dataset_id = ?",
+                    datasetId));
+  }
+
+  private long syncedMapping(String name, String status) {
+    long ds = dataset(name);
+    column(ds, "m1", "TEXT");
+    column(ds, "m2", "TEXT");
+    mapping(ds, ontologyId, sensorBuildingSpec(), status);
+    syncedJob(ds);
+    return ds;
+  }
+
+  private void updateSensorModel(String newName, String dataType) {
+    elementService.updateProperty(
+        ontologyId,
+        typeId("Sensor"),
+        propertyId("Sensor", "model"),
+        new UpdatePropertyRequest(newName, null, dataType, null, null));
+  }
+
+  @Test
+  void 타입_속성_관계_이름을_바꾸면_활성_매핑의_그래프_반영을_등록한다() {
+    addModelProperties();
+    long active = syncedMapping("active표", "active");
+    long draft = syncedMapping("draft표", "draft");
+
+    updateSensorModel("modelName", null);
+    assertThat(job(active)).isEqualTo("PENDING:2");
+
+    elementService.updateEntityType(
+        ontologyId, typeId("Sensor"), new UpdateEntityTypeRequest("Detector", null, null, null));
+    assertThat(job(active)).isEqualTo("PENDING:3");
+
+    elementService.updateRelation(
+        ontologyId,
+        relationId("Detector", "INSTALLED_IN", "Building"),
+        new UpdateRelationRequest("PLACED_IN", null, null));
+    assertThat(job(active)).isEqualTo("PENDING:4");
+    assertThat(job(draft)).isEqualTo("DONE:1");
+  }
+
+  @Test
+  void 속성_자료형을_바꾸면_그_속성을_쓰는_매핑만_등록하고_이름까지_바꿔도_한_번이다() {
+    addModelProperties();
+    long uses = syncedMapping("쓰는표", "active");
+    long unused = dataset("안쓰는표");
+    mapping(
+        unused,
+        ontologyId,
+        new MappingSpec(
+            List.of(new EntityMapping("Building", "building_id", List.of())), List.of()),
+        "active");
+    syncedJob(unused);
+
+    // 같은 값 재제출은 바뀐 것이 없어 등록하지 않는다.
+    updateSensorModel(null, "text");
+    assertThat(job(uses)).isEqualTo("DONE:1");
+
+    updateSensorModel("modelName", null);
+    assertThat(job(uses)).isEqualTo("PENDING:2");
+
+    elementService.updateProperty(
+        ontologyId,
+        typeId("Sensor"),
+        propertyId("Sensor", "modelName"),
+        new UpdatePropertyRequest("model", null, null, null, null));
+    assertThat(job(uses)).isEqualTo("PENDING:3");
+    assertThat(job(unused)).isEqualTo("DONE:1");
+  }
+
+  @Test
+  void 자료형만_바꿔도_등록하고_롤백되면_남지_않는다() {
+    addModelProperties();
+    long ds = dataset("숫자표");
+    column(ds, "m1", "INTEGER");
+    column(ds, "m2", "TEXT");
+    mapping(ds, ontologyId, sensorBuildingSpec(), "active");
+    syncedJob(ds);
+    // text 속성에 숫자 컬럼은 호환된다 — number 로 바꾸는 것도 허용된다.
+    tx.executeWithoutResult(
+        status -> {
+          updateSensorModel(null, "number");
+          status.setRollbackOnly();
+        });
+    assertThat(job(ds)).isEqualTo("DONE:1");
+
+    updateSensorModel(null, "number");
+
+    assertThat(job(ds)).isEqualTo("PENDING:2");
+  }
+
+  @Test
+  void 초안_매핑의_이름_변경은_데이터셋_행을_잠그지_않는다() throws Exception {
+    addModelProperties();
+    long ds = dataset("초안표");
+    mapping(ds, ontologyId, sensorBuildingSpec(), "draft");
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      // 표 비우기·교체처럼 데이터셋 행을 FOR UPDATE 로 쥔 트랜잭션.
+      Future<?> holder =
+          pool.submit(
+              () ->
+                  TenantContext.runScoped(
+                      DEFAULT_TEST_TENANT_ID,
+                      () ->
+                          tx.executeWithoutResult(
+                              s -> {
+                                dsl.fetch("select id from dataset where id = ? for update", ds);
+                                locked.countDown();
+                                try {
+                                  release.await(30, TimeUnit.SECONDS);
+                                } catch (InterruptedException e) {
+                                  Thread.currentThread().interrupt();
+                                }
+                              })));
+      assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+      Future<?> rename =
+          pool.submit(
+              () ->
+                  TenantContext.runScoped(
+                      DEFAULT_TEST_TENANT_ID, () -> updateSensorModel("modelName", null)));
+
+      rename.get(10, TimeUnit.SECONDS);
+      release.countDown();
+      holder.get(10, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+
+    assertThat(specOf(ds).entities().get(0).properties())
+        .containsExactly(new PropertyMapping("m1", "modelName"));
   }
 
   // ── 이름 변경 연쇄 ──────────────────────────────────────────────────────

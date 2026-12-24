@@ -72,6 +72,7 @@ export const RECONCILE_BATCH = 2000;
  *   버전이 다른 이유(속성 추가 등)로 renamed 가 부풀지 않는다.
  * 타입 id 를 읽을 수 없는 옛 형식 key 는 무시한다(이번 적재와 무관한 노드 보호). 목록이 빈 쪽은 Cypher 를 보내지 않고 0.
  * ontologyId 술어는 남의 온톨로지 노드를 건드리지 않게 하는 필수 장치다(삭제는 되돌릴 수 없다). 건수는 affectedCount 로 읽는다.
+ * onBatch(선택, WD-1833)는 묶음 하나를 커밋할 때마다 부른다 — 던지면 다음 묶음은 쓰지 않고 failed 로 돌려준다.
  *
  * 남는 경합 창(알고 둔 것 — 수 ms, 다음 이름 바꾸기·삭제나 다시 적재하면 맞춰진다):
  * - 재조회 뒤 이 Cypher 전에 이름이 또 바뀌면, WD-1646 이 새 이름으로 맞춘 노드를 여기서 재조회한 옛 이름으로 되돌릴 수 있다.
@@ -79,7 +80,7 @@ export const RECONCILE_BATCH = 2000;
  *   재조회가 옛 schemaVersion 을 봐 맞추기를 건너뛴다.
  */
 export async function reconcileIngestedNodes(
-  ontologyId: VerifiedOntologyId, keys: readonly string[], current: Ontology,
+  ontologyId: VerifiedOntologyId, keys: readonly string[], current: Ontology, onBatch?: () => void,
 ): Promise<NodeReconcileCounts> {
   // 지금 타입 id → 지금 이름. key 의 타입 id 가 여기 없으면 지워진 타입이다.
   const nameById = new Map<number, string>();
@@ -112,6 +113,7 @@ export async function reconcileIngestedNodes(
         { ontologyId: ontologyIdParam(ontologyId), keys: deleteKeys.slice(i, i + RECONCILE_BATCH) },
       );
       deleted += affectedCount(result, 'deleted');
+      onBatch?.();
     }
     for (let i = 0; i < renameItems.length; i += RECONCILE_BATCH) {
       const result = await session.run(
@@ -120,6 +122,7 @@ export async function reconcileIngestedNodes(
         { ontologyId: ontologyIdParam(ontologyId), items: renameItems.slice(i, i + RECONCILE_BATCH) },
       );
       renamed += affectedCount(result, 'renamed');
+      onBatch?.();
     }
   } catch (err) {
     console.warn('[reconcile] 적재 마무리 맞추기 — 묶음 실패, 그때까지 맞춘 수만 보고:', err);
