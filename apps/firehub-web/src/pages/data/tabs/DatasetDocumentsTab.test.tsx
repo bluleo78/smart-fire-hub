@@ -508,7 +508,9 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
       source.respond = loadFailure;
       return new HttpResponse(null, { status: 204 });
     });
-    return { ...renderTab([put.handler, binding.handler], { permissions: DATASET_WRITE_PERMISSIONS }), source };
+    // 연결을 바꾸면 다시 읽기가 실패해도 새 온톨로지의 스키마를 읽는다(WD-1892)
+    const schema = http.get(API + '/ontology/2', () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 })));
+    return { ...renderTab([put.handler, binding.handler, schema], { permissions: DATASET_WRITE_PERMISSIONS }), source };
   }
 
   /** 연결 쿼리에 다시 읽기 실패가 반영될 때까지 기다린다 — 화면이 그대로인 것을 볼 때 거짓 통과를 막는다 (WD-1886) */
@@ -516,10 +518,11 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     waitFor(() => expect(queryClient.getQueryState(['datasets', DATASET_ID, 'ontology-binding'])?.status).toBe('error'));
 
   it('「없음」을 받아 둔 뒤 다시 읽기가 실패하면 연결 카드 대신 안내를 보인다 (WD-1886)', async () => {
-    const { user, source } = renderRecheckFailure(null);
+    const { user, source, queryClient } = renderRecheckFailure(null);
     await screen.findByTestId('ontology-binding-card');
-    await chooseOption(user, screen.getByTestId('ontology-select'), '화재조사 보고서 (v1)');
-    await user.click(screen.getByRole('button', { name: '연결' }));
+    // 화면에서 연결하면 새 연결을 바로 알게 되므로(WD-1892), 「없음」인 채 다시 읽기만 실패시킨다
+    source.respond = loadFailure;
+    act(() => void queryClient.invalidateQueries({ queryKey: ['datasets', DATASET_ID, 'ontology-binding'] }));
 
     expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('연결 조회 실패');
     expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
@@ -530,14 +533,46 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
   });
 
-  it('연결됨을 받아 둔 뒤 다시 읽기가 실패해도 연결된 온톨로지가 그대로 보인다 (WD-1886)', async () => {
+  it('첫 연결 직후 다시 읽기가 실패해도 연결된 온톨로지를 보인다 (WD-1892)', async () => {
+    const { user, queryClient } = renderRecheckFailure(null);
+    await screen.findByTestId('ontology-binding-card');
+    await chooseOption(user, screen.getByTestId('ontology-select'), '화재조사 보고서 (v1)');
+    await user.click(screen.getByRole('button', { name: '연결' }));
+
+    await waitBindingError(queryClient);
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+  });
+
+  it('온톨로지를 바꾼 직후 다시 읽기가 실패해도 새 온톨로지를 보이고, 「변경」 창의 선택지에서 뺀다 (WD-1892)', async () => {
     const { user, queryClient } = renderRecheckFailure(1);
     await user.click(await screen.findByRole('button', { name: '변경' }));
     await chooseOption(user, screen.getByTestId('ontology-change-select'), '건축물 대장 (v3)');
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '변경' }));
 
     await waitBindingError(queryClient);
-    expect(screen.getByTestId('ontology-bound-status')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 건축물 대장'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // 다시 연 창은 새 온톨로지를 「현재」로 알고, 바꿀 대상에서 뺀다
+    await user.click(screen.getByRole('button', { name: '변경' }));
+    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    expect(dialog).toHaveTextContent('현재: 건축물 대장');
+    await user.click(within(dialog).getByTestId('ontology-change-select'));
+    expect(await screen.findByRole('option', { name: '화재조사 보고서 (v1)' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '건축물 대장 (v3)' })).not.toBeInTheDocument();
+  });
+
+  it('연결됨을 받아 둔 뒤 다시 읽기가 실패해도 연결된 온톨로지가 그대로 보인다 (WD-1886)', async () => {
+    const { source, queryClient } = renderRecheckFailure(1);
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    // 연결을 바꾸지 않고 다시 읽기만 실패하게 한다 — PUT 으로 일으키면 새 연결을 이미 알아 이 상황이 아니다 (WD-1892)
+    source.respond = loadFailure;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['datasets', DATASET_ID, 'ontology-binding'] }));
+
+    await waitBindingError(queryClient);
+    expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서');
     expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
   });
 });

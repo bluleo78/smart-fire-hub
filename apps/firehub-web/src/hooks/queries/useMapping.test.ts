@@ -426,6 +426,75 @@ describe('useBindOntology', () => {
     expect(queryClient.getQueryState(['datasets', 5, 'mapping'])?.isInvalidated).toBe(false);
   });
 
+  const BINDING = ['datasets', 5, 'ontology-binding'];
+  const MAPPING = ['datasets', 5, 'mapping'];
+
+  it('연결하면 다시 읽기를 기다리지 않고 새 연결을 캐시에 넣는다 — 응답 본문이 없어도 (WD-1892)', async () => {
+    const { queryClient, result } = setup(undefined);
+    await act(async () => {
+      await result.current.mutateAsync(2);
+    });
+    expect(queryClient.getQueryData(BINDING)).toEqual({ datasetId: 5, ontologyId: 2 });
+    expect(queryClient.getQueryState(BINDING)?.isInvalidated).toBe(true);
+  });
+
+  it('온톨로지가 바뀌면 본문이 없어도 매핑을 무효화한다 — 매핑이 없던(null) 데이터셋도 (WD-1892)', async () => {
+    const { queryClient, result } = setup(undefined);
+    queryClient.setQueryData(MAPPING, null);
+    await act(async () => {
+      await result.current.mutateAsync(2);
+    });
+    expect(queryClient.getQueryState(MAPPING)?.isInvalidated).toBe(true);
+    // 지워진 매핑이 있다는 표시가 없으면 사용처는 그대로다
+    expect(queryClient.getQueryState(mappingUsageQueryKey(1))?.isInvalidated).toBe(false);
+  });
+
+  it('새 연결이 캐시에 들어올 때 매핑은 이미 낡음으로 표시돼 있다 (WD-1892)', async () => {
+    const { queryClient, result } = setup(undefined);
+    // 연결 캐시가 처음 새 값이 된 순간의 매핑 상태를 적어 둔다
+    let staleAtBind: boolean | undefined;
+    const unsubscribe = queryClient.getQueryCache().subscribe(() => {
+      if (staleAtBind !== undefined) return;
+      if (queryClient.getQueryData<{ ontologyId: number }>(BINDING)?.ontologyId !== 2) return;
+      staleAtBind = queryClient.getQueryState(MAPPING)?.isInvalidated;
+    });
+    await act(async () => {
+      await result.current.mutateAsync(2);
+    });
+    unsubscribe();
+    expect(staleAtBind).toBe(true);
+  });
+
+  it('연결을 바꾸기 전에 떠난 연결 조회가 늦게 와도 새 연결을 덮지 않는다 (WD-1892)', async () => {
+    type Binding = Awaited<ReturnType<typeof mappingApi.getBinding>>;
+    const binding = (ontologyId: number) => ({ data: { datasetId: 5, ontologyId } }) as Binding;
+    const { queryClient, wrapper } = createQueryHarness();
+    vi.mocked(mappingApi.getBinding).mockResolvedValueOnce(binding(1));
+    vi.mocked(mappingApi.bindOntology).mockResolvedValue({ data: undefined } as unknown as Awaited<
+      ReturnType<typeof mappingApi.bindOntology>
+    >);
+    const { result } = renderHook(() => ({ binding: useBinding(5), bind: useBindOntology(5) }), { wrapper });
+    await waitFor(() => expect(result.current.binding.data?.ontologyId).toBe(1));
+
+    // 옛 답(1)을 줄 조회를 붙잡아 두고, 연결 뒤의 다시 읽기는 실패시킨다
+    let replyLate: (reply: Binding) => void = () => {};
+    vi.mocked(mappingApi.getBinding)
+      .mockReturnValueOnce(new Promise((resolve) => (replyLate = resolve)))
+      .mockRejectedValue(new Error('network'));
+    act(() => void queryClient.invalidateQueries({ queryKey: BINDING }));
+    await act(async () => {
+      await result.current.bind.mutateAsync(2);
+    });
+    // 새 연결의 매핑은 이미 「없음」으로 확인했다
+    queryClient.setQueryData(MAPPING, null);
+    await act(async () => replyLate(binding(1)));
+
+    await waitFor(() => expect(result.current.binding.isError).toBe(true));
+    expect(result.current.binding.data?.ontologyId).toBe(2);
+    // 버려진 옛 답과 새 연결의 차이를 「밖에서 바뀜」으로 보고 확인한 매핑을 다시 흔들지 않는다
+    expect(queryClient.getQueryState(MAPPING)?.isInvalidated).toBe(false);
+  });
+
   it('WD-1770: 연결하면 AI 검수 목록 캐시를 무효화한다 — 매핑이 지워지지 않은 첫 연결에서도', async () => {
     const { queryClient, result } = setup(undefined);
     // 캐시된 「온톨로지를 연결하세요」 사유가 남으면 연결한 뒤에도 승인 버튼이 잠겨 보인다.
