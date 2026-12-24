@@ -282,8 +282,12 @@ test.describe('AI 검수 인박스', () => {
     await page.goto('/knowledge-graph/explore');
     await page.locator('a[href^="/knowledge-graph/review"]').first().click();
     await page.getByRole('tab', { name: '속성' }).click();
+    // 탭 전환이 끝날 때까지 기다린다 — 전환 중에는 앞 탭의 입력 칸이 남아 있다 사라져, 그 칸에 넣은 글자가 버려진다(WD-1835)
+    await expect(page.getByRole('tab', { name: '속성' })).toHaveAttribute('aria-selected', 'true');
     const input = page.getByTestId('review-inbox-table').getByRole('textbox').first();
     await input.fill('30000000');
+    // 값이 실제로 들어가야 미저장 가드가 켜진다 — 확인하고 뒤로 간다
+    await expect(input).toHaveValue('30000000');
 
     await page.goBack();
 
