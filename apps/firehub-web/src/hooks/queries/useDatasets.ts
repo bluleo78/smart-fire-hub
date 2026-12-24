@@ -1,7 +1,8 @@
-import { type QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { dataImportsApi } from '../../api/dataImports';
 import { categoriesApi, type DatasetListParams, datasetsApi } from '../../api/datasets';
+import { handleApiError, isClientError } from '../../lib/api-error';
 import { applyColumnOrder } from '../../lib/column-order';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { ColumnMappingEntry, ImportMode,ImportResponse, ImportStartResponse } from '../../types/dataImport';
@@ -248,15 +249,48 @@ export function useUpdateColumn(datasetId: number, columnId: number) {
   });
 }
 
+/** 필드 순서 저장 mutation 키의 접두 — 뒤에 datasetId 가 붙는다. usePendingColumnOrder 가 저장 중인 순서를 찾는 데 쓴다 (WD-1816) */
+const REORDER_COLUMNS_MUTATION_KEY = 'reorder-columns';
+
+/**
+ * 그 데이터셋에서 저장 중인 필드 순서(id) — 없으면 null (WD-1816).
+ * useMutation 의 isPending 은 그 화면이 언마운트되면 사라지므로, 탭을 옮겼다 와도 남는 mutation 캐시에서 읽는다.
+ * datasetId 는 필터가 아니라 렌더 중에 거른다 — useMutationState 는 필터가 바뀌어도 캐시에 다음 변화가 있을 때까지
+ * 옛 결과를 돌려주므로, 필터에 넣으면 다른 데이터셋으로 옮긴 직후의 표가 앞 데이터셋의 저장 때문에 잠긴다.
+ */
+export function usePendingColumnOrder(datasetId: number): number[] | null {
+  const pending = useMutationState({
+    filters: { mutationKey: [REORDER_COLUMNS_MUTATION_KEY], status: 'pending' },
+    select: (mutation) => ({
+      datasetId: mutation.options.mutationKey?.[1] as number,
+      order: mutation.state.variables as number[],
+    }),
+  });
+  return pending.find((item) => item.datasetId === datasetId)?.order ?? null;
+}
+
 export function useReorderColumns(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: [REORDER_COLUMNS_MUTATION_KEY, datasetId],
     mutationFn: (columnIds: number[]) => datasetsApi.reorderColumns(datasetId, columnIds),
+    // 오프라인이어도 멈추지 않고 바로 실패시킨다 — 기본값이면 저장이 pending 인 채 잠금이 탭을 옮겨도 남고, 연결되면 뒤늦게 나간다 (WD-1816)
+    networkMode: 'always',
     onSuccess: (_res, columnIds) => {
       // 바꾼 순서도 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 설명을 저장하면 표가 옛 순서로
       // 돌아가고, 거기서 다시 옮기면 방금 저장한 순서를 덮어쓴다 (WD-1789)
       patchCachedColumns(queryClient, datasetId, (columns) => applyColumnOrder(columns, columnIds));
-      return queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
+    },
+    // 알림은 화면이 아니라 훅에 둔다 — 탭을 떠난 사이 실패해도 알리고, 재조회를 기다리지 않고 먼저 띄운다 (WD-1816)
+    onError: (error) => handleApiError(error, '필드 순서 변경에 실패했습니다.'),
+    // 서버가 거절해도 목록을 다시 받는다 — 옛 목록으로는 다음 순서 요청도 거절된다.
+    // 서버 장애·응답 없음이면 받지 않는다 — 재조회도 실패하기 쉽고, 그러면 상세 화면이 목록으로 떠난다(WD-1174). (WD-1816)
+    onSettled: (_res, error) => {
+      if (error && !isClientError(error)) return;
+      void queryClient.invalidateQueries({ queryKey: datasetDetailKey(datasetId) });
+      // 필드 목록이 든 상세만 돌려주어 그때까지 pending(잠금)으로 남긴다 — 느린 통계·데이터 조회까지 기다리지 않는다.
+      // cancelRefetch: false 면 위에서 시작한 상세 조회에 합류해 요청이 늘지 않는다.
+      return queryClient.refetchQueries({ queryKey: datasetDetailKey(datasetId), exact: true, type: 'active' }, { cancelRefetch: false });
     },
   });
 }

@@ -8,6 +8,7 @@
  *    dataset-detail-readonly.spec.ts(권한별 진입점 전부).
  * 상세는 데이터·검색·문서 탭까지 같은 화면이므로 화면당 파일 하나에 모은다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
@@ -1661,6 +1662,196 @@ describe('데이터셋 상세 — 필드 순서를 바꾼 뒤 설명 저장 (WD-
     const cached = queryClient.getQueryData<typeof detail>(datasetDetailKey(1));
     // 검색 탭은 배열 순서가 아니라 columnOrder 로 늘어놓는다
     expect(cached?.columns.map((c) => [c.columnName, c.columnOrder])).toEqual([['body', 0], ['title', 1]]);
+  });
+});
+
+/**
+ * 순서 저장이 끝나기 전에 필드 탭을 벗어나거나 다른 데이터셋으로 옮겨도, 저장 중인 순서와 잠금은 그 데이터셋의 것이어야 한다 (WD-1816).
+ * 옛 순서로 풀린 표에서 다시 옮기면 앞서 저장한 순서를 덮어쓴다.
+ */
+describe('데이터셋 상세 — 필드 순서 저장 중 화면 이동·실패 (WD-1816)', () => {
+  const column = (id: number, columnName: string, columnOrder: number) =>
+    createColumn({ id, columnName, displayName: `${columnName} 필드`, columnOrder, isPrimaryKey: false });
+  const detail = createDatasetDetail({ id: 1, columns: [column(1, 'a', 0), column(2, 'b', 1), column(3, 'c', 2)] });
+  /** 화면에 보이는 필드 순서 — 필드명 셀로 읽는다 */
+  const shownOrder = () => screen.getAllByText(/^(a|b|c|d|x|y)$/).map((el) => el.textContent);
+  /** 이동 버튼이 잠겼는지 — 잠그는 방식(disabled·aria-disabled)에 매이지 않게 둘 다 본다 */
+  const isLocked = (button: HTMLElement) => button.matches(':disabled, [aria-disabled="true"]');
+
+  it('순서 저장 중에 다른 탭에 갔다 와도 바꾼 순서가 보이고, 끝날 때까지 이동 버튼이 잠겨 있다', async () => {
+    const gate = createGate();
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', async () => {
+      await gate.promise;
+      return HttpResponse.json({});
+    });
+    // 저장이 끝난 뒤의 재조회는 새 순서(a, c, b)로 답한다
+    let saved = false;
+    const get = http.get(`${API}/datasets/1`, () =>
+      HttpResponse.json(saved ? { ...detail, columns: [column(1, 'a', 0), column(3, 'c', 1), column(2, 'b', 2)] } : detail),
+    );
+    const { user } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [get, reorderPut.handler] });
+    await user.click(await screen.findByRole('button', { name: 'c 위로 이동' }));
+    await waitFor(() => expect(reorderPut.calls).toHaveLength(1));
+
+    await user.click(screen.getByRole('tab', { name: '정보' }));
+    expect(screen.queryByRole('button', { name: 'c 위로 이동' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+
+    expect(shownOrder()).toEqual(['a', 'c', 'b']);
+    for (const button of screen.getAllByRole('button', { name: /(위|아래)로 이동$/ })) expect(isLocked(button)).toBe(true);
+
+    saved = true;
+    gate.release();
+    await waitFor(() => expect(isLocked(screen.getByRole('button', { name: 'c 위로 이동' }))).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'c 위로 이동' }));
+    await waitFor(() => expect(reorderPut.calls).toHaveLength(2));
+    // 옛 순서에서 만들었다면 [1, 3, 2] 다
+    expect(reorderPut.calls[1].body).toEqual({ columnIds: [3, 1, 2] });
+  });
+
+  it('순서 저장 중에 다른 데이터셋으로 옮기면 그 표는 잠기지 않고 자기 순서로 보인다', async () => {
+    const other = createDatasetDetail({ id: 2, columns: [column(11, 'x', 0), column(12, 'y', 1)] });
+    const gate = createGate();
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', async () => {
+      await gate.promise;
+      return HttpResponse.json({});
+    });
+    const { user, queryClient } = renderDetail({
+      detail,
+      path: '/data/datasets/1?tab=columns',
+      handlers: [reorderPut.handler, ...datasetDetailHandlers(2, { detail: other })],
+    });
+    // B 상세를 미리 캐시에 넣는다 — 필드 탭이 다시 마운트되지 않고 그대로 B 를 그리는 경로를 지난다
+    queryClient.setQueryData(datasetDetailKey(2), other);
+    await user.click(await screen.findByRole('button', { name: 'c 위로 이동' }));
+    await waitFor(() => expect(reorderPut.calls).toHaveLength(1));
+
+    act(() => {
+      window.history.pushState({}, '', '/data/datasets/2?tab=columns');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    await waitFor(() => expect(isLocked(screen.getByRole('button', { name: 'y 위로 이동' }))).toBe(false));
+    expect(shownOrder()).toEqual(['x', 'y']);
+    gate.release();
+    await expectQueriesSettled(queryClient);
+  });
+
+  it('순서 변경이 실패하면 바로 알리고, 다시 받은 목록으로 다음 순서를 보낸다', async () => {
+    const serverMessage = '필드 순서 요청이 데이터셋의 필드 목록과 일치하지 않습니다.';
+    let puts = 0;
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', () =>
+      ++puts === 1 ? HttpResponse.json({ message: serverMessage }, { status: 400 }) : HttpResponse.json({}),
+    );
+    // 실패 뒤의 재조회는 붙들었다가, 그사이 더해진 필드 d(맨 뒤)를 담아 답한다
+    const refetchGate = createGate();
+    const get = http.get(`${API}/datasets/1`, async () => {
+      if (puts === 0) return HttpResponse.json(detail);
+      await refetchGate.promise;
+      return HttpResponse.json({ ...detail, columns: [...detail.columns, column(4, 'd', 3)] });
+    });
+    const { user, queryClient } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [get, reorderPut.handler] });
+    await user.click(await screen.findByRole('button', { name: 'c 위로 이동' }));
+
+    // 오류는 재조회를 기다리지 않고 뜨고, 버튼은 재조회가 끝날 때까지 잠겨 있다
+    expect(await screen.findByText(serverMessage)).toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: /(위|아래)로 이동$/ })) expect(isLocked(button)).toBe(true);
+
+    refetchGate.release();
+    await waitFor(() => expect(isLocked(screen.getByRole('button', { name: 'd 위로 이동' }))).toBe(false));
+    expect(shownOrder()).toEqual(['a', 'b', 'c', 'd']);
+    await user.click(screen.getByRole('button', { name: 'd 위로 이동' }));
+    await waitFor(() => expect(reorderPut.calls).toHaveLength(2));
+    expect(reorderPut.calls[1].body).toEqual({ columnIds: [1, 2, 4, 3] });
+    await expectQueriesSettled(queryClient);
+  });
+
+  it('순서 변경이 실패한 뒤 잠금은 필드 목록만 기다린다 — 느린 필드 통계까지 기다리지 않는다', async () => {
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', () =>
+      HttpResponse.json({ message: '필드 순서를 바꿀 수 없습니다.' }, { status: 400 }),
+    );
+    const statsGate = createGate();
+    const statsRefetched = vi.fn();
+    const stats = http.get(`${API}/datasets/1/stats`, async () => {
+      if (reorderPut.calls.length > 0) {
+        statsRefetched();
+        await statsGate.promise;
+      }
+      return HttpResponse.json([]);
+    });
+    const withRows = { ...detail, rowCount: 10 };
+    const { user, queryClient } = renderDetail({ detail: withRows, path: '/data/datasets/1?tab=columns', handlers: [stats, reorderPut.handler] });
+    await screen.findByRole('button', { name: 'c 위로 이동' });
+    await expectQueriesSettled(queryClient);
+    await user.click(screen.getByRole('button', { name: 'c 위로 이동' }));
+
+    await waitFor(() => expect(statsRefetched).toHaveBeenCalled());
+    await waitFor(() => expect(isLocked(screen.getByRole('button', { name: 'c 위로 이동' }))).toBe(false));
+    expect(shownOrder()).toEqual(['a', 'b', 'c']);
+    statsGate.release();
+    await expectQueriesSettled(queryClient);
+  });
+
+  // 서버 장애 때 다시 받으면 재조회까지 실패해, 버튼 한 번에 상세 화면을 잃고 목록으로 밀려난다
+  it.each([
+    ['서버 장애(503)', () => HttpResponse.json({}, { status: 503 })],
+    ['응답 없음', () => HttpResponse.error()],
+  ])('%s로 순서 변경이 실패하면 목록을 다시 받지 않고 화면에 남아 다시 시도할 수 있다', async (_name, fail) => {
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', fail);
+    const refetch = vi.fn();
+    const get = http.get(`${API}/datasets/1`, () => {
+      if (reorderPut.calls.length === 0) return HttpResponse.json(detail);
+      refetch();
+      return fail();
+    });
+    const { user, queryClient, location } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [get, reorderPut.handler] });
+    await user.click(await screen.findByRole('button', { name: 'c 위로 이동' }));
+
+    expect(await screen.findByText('필드 순서 변경에 실패했습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(isLocked(screen.getByRole('button', { name: 'c 위로 이동' }))).toBe(false));
+    await expectQueriesSettled(queryClient);
+    expect(shownOrder()).toEqual(['a', 'b', 'c']);
+    expect(refetch).not.toHaveBeenCalled();
+    expect(location()).toBe('/data/datasets/1?tab=columns');
+  });
+
+  it('다른 탭에 있는 동안 순서 변경이 실패해도 알린다', async () => {
+    const gate = createGate();
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', async () => {
+      await gate.promise;
+      return HttpResponse.json({ message: '필드 순서를 바꿀 수 없습니다.' }, { status: 400 });
+    });
+    const { user, queryClient } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [reorderPut.handler] });
+    await user.click(await screen.findByRole('button', { name: 'c 위로 이동' }));
+    await waitFor(() => expect(reorderPut.calls).toHaveLength(1));
+
+    await user.click(screen.getByRole('tab', { name: '정보' }));
+    gate.release();
+
+    expect(await screen.findByText('필드 순서를 바꿀 수 없습니다.')).toBeInTheDocument();
+    await expectQueriesSettled(queryClient);
+  });
+
+  it('인터넷 연결이 없으면 순서 변경은 멈추지 않고 바로 실패하며, 연결돼도 뒤늦게 나가지 않는다', async () => {
+    const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', () => HttpResponse.error());
+    const { user, queryClient } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [reorderPut.handler] });
+    // 시험용 클라이언트는 mutation 이 networkMode 'always' 라 문제가 드러나지 않는다 — 앱처럼 기본값으로 되돌린다
+    queryClient.setDefaultOptions({ ...queryClient.getDefaultOptions(), mutations: undefined });
+    const moveUp = await screen.findByRole('button', { name: 'c 위로 이동' });
+    try {
+      act(() => onlineManager.setOnline(false));
+      await user.click(moveUp);
+
+      expect(await screen.findByText('필드 순서 변경에 실패했습니다.')).toBeInTheDocument();
+      await waitFor(() => expect(isLocked(screen.getByRole('button', { name: 'c 위로 이동' }))).toBe(false));
+      expect(shownOrder()).toEqual(['a', 'b', 'c']);
+      expect(queryClient.isMutating()).toBe(0);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await expectNoRequest(() => reorderPut.calls.slice(1));
+    expect(reorderPut.calls).toHaveLength(1);
+    await expectQueriesSettled(queryClient);
   });
 });
 

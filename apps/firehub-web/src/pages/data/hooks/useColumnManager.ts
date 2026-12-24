@@ -1,7 +1,7 @@
 import React, { useCallback } from 'react';
 import { toast } from 'sonner';
 
-import { useDeleteColumn, useReorderColumns } from '../../../hooks/queries/useDatasets';
+import { useDeleteColumn, usePendingColumnOrder, useReorderColumns } from '../../../hooks/queries/useDatasets';
 import { handleApiError } from '../../../lib/api-error';
 import { applyColumnOrder } from '../../../lib/column-order';
 import type { DatasetColumnResponse,DatasetDetailResponse } from '../../../types/dataset';
@@ -54,25 +54,23 @@ export function useColumnManager({
 
   // 순서 저장이 끝날 때까지 보여 줄 필드 순서(id) — 목록째 들지 않고 순서만 들어, 그사이 설명이 저장돼도 옮긴 순서와 새 설명이 함께 보인다.
   // 끝나면 성공했을 땐 상세 캐시가 이미 새 순서이고(useReorderColumns), 실패했을 땐 서버 순서로 돌아간다 (WD-1789)
-  const pendingOrder = reorderColumns.isPending ? reorderColumns.variables : null;
+  // 저장 중인 순서는 이 화면의 mutation 이 아니라 mutation 캐시에서 읽는다 — 탭을 옮겼다 와도 바꾼 순서와 잠금이 남는다 (WD-1816)
+  const pendingOrder = usePendingColumnOrder(datasetId);
   const localColumns = React.useMemo(
     () => (pendingOrder ? applyColumnOrder(dataset.columns, pendingOrder) : dataset.columns),
     [dataset.columns, pendingOrder],
   );
 
   const moveColumn = useCallback(
-    async (index: number, direction: 'up' | 'down') => {
+    (index: number, direction: 'up' | 'down') => {
       const newIndex = direction === 'up' ? index - 1 : index + 1;
       if (newIndex < 0 || newIndex >= localColumns.length) return;
 
       const order = localColumns.map((c) => c.id);
       [order[index], order[newIndex]] = [order[newIndex], order[index]];
 
-      try {
-        await reorderColumns.mutateAsync(order);
-      } catch (error) {
-        handleApiError(error, '필드 순서 변경에 실패했습니다.');
-      }
+      // 실패 알림과 재조회는 useReorderColumns 가 맡는다 (WD-1816)
+      reorderColumns.mutate(order);
     },
     [localColumns, reorderColumns]
   );
@@ -119,7 +117,7 @@ export function useColumnManager({
     deleteColumnOpen,
     setDeleteColumnOpen,
     setEditingColumnId,
-    isReorderPending: reorderColumns.isPending,
+    isReorderPending: pendingOrder !== null,
     handlers: {
       moveColumn,
       deleteColumn: deleteColumnHandler,
