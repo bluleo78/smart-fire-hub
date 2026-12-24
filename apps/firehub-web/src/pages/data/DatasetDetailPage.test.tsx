@@ -1436,17 +1436,11 @@ describe('데이터셋 상태 변경 창 — 최신 값과 늦은 저장 응답 
   }
 
   /** 첫 조회는 상태·노트가 없고, 그 뒤 조회는 다른 사람이 바꾼 값을 준다 */
-  function changedDetailGet() {
+  function changedDetailGet(changed: Parameters<typeof createDatasetDetail>[0] = { status: 'CERTIFIED', statusNote: '새 노트' }) {
     let gets = 0;
     return http.get(`${API}/datasets/1`, () => {
       gets += 1;
-      return HttpResponse.json(
-        createDatasetDetail({
-          id: 1,
-          status: gets > 1 ? 'CERTIFIED' : 'NONE',
-          statusNote: gets > 1 ? '새 노트' : null,
-        }),
-      );
+      return HttpResponse.json(createDatasetDetail({ id: 1, status: 'NONE', statusNote: null, ...(gets > 1 ? changed : {}) }));
     });
   }
 
@@ -1601,6 +1595,144 @@ describe('데이터셋 상태 변경 창 — 최신 값과 늦은 저장 응답 
     await cancelPopover(user);
 
     expect((await openStatusPopover(user)).note).toHaveValue('원래 노트');
+  });
+
+  /** 저장을 곧바로 500 으로 실패시킨다 */
+  const failingPut = () => captureRequests('put', '/datasets/1/status', () => HttpResponse.json({}, { status: 500 }));
+
+  /** 상태와 노트를 고쳐 저장하고 실패 알림을 기다린다 — 창은 열린 채다 */
+  async function failSave(user: ReturnType<typeof renderDetail>['user']) {
+    const { note, status } = await openStatusPopover(user);
+    await chooseOption(user, status, /사용 중단/);
+    await fill(user, note, '친 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('상태 변경에 실패했습니다.')).toBeInTheDocument();
+    return note;
+  }
+
+  const closeWithEscape = async (user: ReturnType<typeof renderDetail>['user']) => {
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
+  };
+
+  it.each<[string, (user: ReturnType<typeof renderDetail>['user']) => Promise<void>]>([
+    ['Esc', (user) => user.keyboard('{Escape}')],
+    ['바깥 클릭', (user) => user.click(document.body)],
+    ['「상태 변경」 버튼', (user) => user.click(screen.getByRole('button', { name: '상태 변경' }))],
+  ])('저장이 실패한 창을 %s 로 닫으면 더 고친 글까지 다시 열 때 보이고, 「취소」하면 버린다', async (_how, close) => {
+    const put = failingPut();
+    const { user } = renderDetail({ detail: createDatasetDetail({ id: 1, statusNote: '원래 노트' }), handlers: [put.handler] });
+    await waitForHeading();
+    await user.type(await failSave(user), ' 더');
+
+    await close(user);
+    await waitFor(() => expect(noteBox()).not.toBeInTheDocument());
+
+    const reopened = await openStatusPopover(user);
+    expect(reopened.note).toHaveValue('친 노트 더');
+    expect(reopened.status).toHaveTextContent('사용 중단');
+    await cancelPopover(user);
+    expect((await openStatusPopover(user)).note).toHaveValue('원래 노트');
+  });
+
+  it('저장 중에 더 치고 Esc 로 닫은 뒤 저장이 실패하면 더 친 글까지 다시 열 때 보인다', async () => {
+    const put = heldPut(500);
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+    const { note } = await openStatusPopover(user);
+    await fill(user, note, '첫 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.type(note, ' 더');
+    await closeWithEscape(user);
+    put.release();
+    expect(await screen.findByText('상태 변경에 실패했습니다.')).toBeInTheDocument();
+
+    expect((await openStatusPopover(user)).note).toHaveValue('첫 노트 더');
+  });
+
+  it('저장이 실패한 뒤 다른 사람이 상태를 바꿨으면 상태는 바뀐 값, 노트는 친 글로 열리고, 그 뒤 고른 상태는 다시 열어도 남는다', async () => {
+    const put = failingPut();
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet(), put.handler] });
+    await waitForHeading();
+    await failSave(user);
+    await closeWithEscape(user);
+    await refetchDetail(queryClient);
+
+    const reopened = await openStatusPopover(user);
+    expect(reopened.status).toHaveTextContent('인증됨');
+    expect(reopened.note).toHaveValue('친 노트');
+    await user.type(reopened.note, ' 더');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toEqual({ status: 'CERTIFIED', note: '친 노트 더' });
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeEnabled());
+    await chooseOption(user, screen.getByRole('combobox'), /사용 중단/);
+    await closeWithEscape(user);
+    expect((await openStatusPopover(user)).status).toHaveTextContent('사용 중단');
+  });
+
+  it('저장 중에 더 치고 「취소」한 뒤 저장이 실패하면 보낸 입력만 다시 열 때 보인다', async () => {
+    const put = heldPut(500);
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+    const { note } = await openStatusPopover(user);
+    await fill(user, note, '첫 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.type(note, ' 더');
+    await cancelPopover(user);
+    put.release();
+    expect(await screen.findByText('상태 변경에 실패했습니다.')).toBeInTheDocument();
+
+    expect((await openStatusPopover(user)).note).toHaveValue('첫 노트');
+  });
+
+  it('창을 연 동안 다른 사람이 상태를 바꾼 뒤 저장이 실패해도 다시 열면 바뀐 상태로 채운다', async () => {
+    const put = failingPut();
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet(), put.handler] });
+    await waitForHeading();
+    const { note } = await openStatusPopover(user);
+    await fill(user, note, '친 노트');
+    await refetchDetail(queryClient);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('상태 변경에 실패했습니다.')).toBeInTheDocument();
+    await closeWithEscape(user);
+
+    const reopened = await openStatusPopover(user);
+    expect(reopened.status).toHaveTextContent('인증됨');
+    expect(reopened.note).toHaveValue('친 노트');
+  });
+
+  it('저장이 실패한 창에서 바뀐 상태를 본 뒤 고른 상태는 다시 열어도 남고, 손대지 않은 노트는 새 값으로 채운다', async () => {
+    const put = failingPut();
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet(), put.handler] });
+    await waitForHeading();
+    const { status } = await openStatusPopover(user);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('상태 변경에 실패했습니다.')).toBeInTheDocument();
+    await refetchDetail(queryClient);
+    await chooseOption(user, status, /사용 중단/);
+    await closeWithEscape(user);
+
+    const reopened = await openStatusPopover(user);
+    expect(reopened.status).toHaveTextContent('사용 중단');
+    expect(reopened.note).toHaveValue('새 노트');
+  });
+
+  it('저장이 실패한 뒤 다른 사람이 노트만 바꿨으면 내가 고른 상태와 친 노트가 남는다', async () => {
+    const put = failingPut();
+    const { user, queryClient } = renderDetail({ handlers: [changedDetailGet({ statusNote: '남의 노트' }), put.handler] });
+    await waitForHeading();
+    await failSave(user);
+    await closeWithEscape(user);
+    await act(() => queryClient.invalidateQueries({ queryKey: datasetDetailKey(1) }));
+    expect(await screen.findByText(/남의 노트/)).toBeInTheDocument();
+
+    const reopened = await openStatusPopover(user);
+    expect(reopened.status).toHaveTextContent('사용 중단');
+    expect(reopened.note).toHaveValue('친 노트');
   });
 
   it('창을 연 채 데이터셋이 다시 읽혀도 치던 내용은 남는다', async () => {
