@@ -2399,6 +2399,8 @@ export default function OntologyPage() {
                         // 관계=즉시) 그 확인 다이얼로그도 API 계층 안에 있어 SchemaGraph는 요청만
                         // 올려보낸다. 실제 처리는 위 requestDeleteEntity/requestDeleteRelation(이
                         // 함수 스코프)이 맡는다.
+                        // 늦춘 캔버스 선택이 방금 연 만들기 폼이나 목록을 닫지 않게 알린다(WD-1869)
+                        panelIntent={`${creatingEntity}:${creatingRelation}:${outlineExpanded}`}
                         onRequestDeleteEntity={requestDeleteEntity}
                         onRequestDeleteRelation={requestDeleteRelation}
                         palette={typePalette}
