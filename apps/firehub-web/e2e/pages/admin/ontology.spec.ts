@@ -1293,15 +1293,24 @@ test.describe('지식그래프 시각화 페이지', () => {
       await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 30_000 });
 
       const id = 'grp:Incident';
+      type Point = { x: number; y: number };
       type EdgeCy = {
         $(s: string): { unselect(): void };
-        getElementById(id: string): { position(): { x: number; y: number }; data(k: string): number; select(): void };
+        getElementById(id: string): {
+          position(): Point;
+          data(k: string): number;
+          select(): void;
+          renderedBoundingBox(o: object): { x2: number };
+          boundingBox(): { x1: number; y1: number; w: number; h: number };
+          children(): { forEach(f: (n: { position(p?: Point): Point }) => void): void };
+        };
         expandCollapse(get: 'get'): { expand(n: unknown): void };
         viewport(o: { zoom: number; pan: { x: number; y: number } }): void;
         container(): HTMLElement;
         width(): number;
         height(): number;
-        pan(): { x: number; y: number };
+        pan(p?: Point): Point;
+        stop(): void;
         animated(): boolean;
       };
       // 이동(300ms)이 멈추고 큐가 지금 자리에 다시 그려졌는가 — 큐 가운데가 캔버스 안이고, 다른 요소에 가리지 않으며,
@@ -1351,6 +1360,8 @@ test.describe('지식그래프 시각화 페이지', () => {
         await expect.poll(cueUsable, { message: `${where} 번들을 펼친 뒤 접기 버튼` }).toBe(true);
         await clickCue(page, id);
         await expect.poll(() => collapsedCount(page), { message: `${where} 번들 접기` }).toBe(6);
+        // 접은 번들 쪽으로 화면이 옮겨질 수 있다 — 그 이동이 끝나고 펼치기 버튼이 보일 때까지 기다린다(리뷰 후속).
+        await expect.poll(cueUsable, { message: `${where} 번들을 접은 뒤 펼치기 버튼` }).toBe(true);
       };
 
       // 플러그인이 남긴 큐 왼쪽 위(화면 px)
@@ -1393,8 +1404,26 @@ test.describe('지식그래프 시각화 페이지', () => {
       expect(await panOf()).toEqual(before);
       const cueStart = await cueStartOf();
       await collapse('가운데');
+      expect(await panOf(), '접은 번들이 보이면 화면이 그대로다').toEqual(before);
       const collapsed = await bundleScreen();
       const offset = { x: cueStart.x - collapsed.x, y: cueStart.y - collapsed.y };
+
+      // (리뷰 후속) 접힌 번들이 오른쪽 끝에 바짝 붙어도 다 보이면 움직이지 않는다 — 접는 도중의 크기(펼친 상자의 안쪽 여백 포함)로
+      // 재면 화면 밖으로 잘못 본다. 접힌 번들의 오른쪽 변이 캔버스 끝에서 4px 안쪽에 오도록 펼친 채 화면을 옮겨 둔다.
+      const right = await page.evaluate((k) => {
+        const cy = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy;
+        return cy.getElementById(k).renderedBoundingBox({ includeLabels: false, includeOverlays: false }).x2;
+      }, id);
+      await expandAt({ x: width / 2, y: height / 2 });
+      const nearEdge = await page.evaluate((dx) => {
+        const cy = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy;
+        cy.stop();
+        const { x, y } = cy.pan();
+        cy.pan({ x: x + dx, y });
+        return { ...cy.pan() };
+      }, width - 4 - right);
+      await collapse('오른쪽 끝에 붙은');
+      expect(await panOf(), '끝에 붙어도 다 보이면 화면이 그대로다').toEqual(nearEdge);
 
       // 큐가 캔버스 안이지만 확대·축소 버튼 아래에 놓이는 경우 — 그 자리면 접힌 번들 자신은 화면 밖이라 클릭으로 펼칠 수 없어,
       // 큐로 펼칠 때와 같은 조건(번들이 선택된 채)으로 플러그인 API 를 부른다.
@@ -1415,6 +1444,29 @@ test.describe('지식그래프 시각화 페이지', () => {
       await expect.poll(cueUsable, { message: '확대·축소 버튼 아래 번들을 펼친 뒤 접기 버튼' }).toBe(true);
       expect(await panOf(), '버튼 묶음을 비켜 화면이 옮겨졌다').not.toEqual(placed);
       await collapse('확대·축소 버튼 아래');
+
+      // (리뷰 후속) 펼친 상자가 캔버스의 두 배보다 크면 접기 버튼(왼쪽 위)이 보여도 접힌 번들(상자 가운데)은 화면 밖이다 —
+      // 접은 뒤 번들의 펼치기 버튼이 보이고 다시 눌러 펼쳐지는지 본다. 노드 수를 늘리는 대신 펼친 자식을 벌려 상자를 키운다.
+      await expandAt({ x: width / 2, y: height / 2 });
+      await page.evaluate((k) => {
+        const cy = (window as unknown as { __ontologyCy: EdgeCy }).__ontologyCy;
+        const node = cy.getElementById(k);
+        const { w, h } = node.boundingBox();
+        const center = { ...node.position() };
+        const scale = { x: (cy.width() * 2.5) / w, y: (cy.height() * 2.5) / h };
+        node.children().forEach((n) => {
+          const p = n.position();
+          n.position({ x: center.x + (p.x - center.x) * scale.x, y: center.y + (p.y - center.y) * scale.y });
+        });
+        // 펼친 직후처럼 상자의 왼쪽 위(접기 버튼)가 화면 안에 오게 둔다
+        const box = node.boundingBox();
+        cy.pan({ x: 40 - box.x1, y: 40 - box.y1 });
+      }, id);
+      const spread = await panOf();
+      await collapse('큰 상자');
+      expect(await panOf(), '접힌 번들 쪽으로 화면이 옮겨졌다').not.toEqual(spread);
+      await clickCue(page, id);
+      await expect.poll(() => collapsedCount(page), { message: '큰 상자를 접은 뒤 다시 펼치기' }).toBe(5);
     },
   );
 

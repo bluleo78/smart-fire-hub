@@ -133,8 +133,8 @@ export function panAboveSheet(
 
 /** 접기·펼치기 버튼(expand-collapse 큐)의 크기(px) — 플러그인 옵션에도 같은 값을 넘겨 그림과 계산이 어긋나지 않게 한다 */
 export const EXPAND_CUE_SIZE = 12;
-/** 접기 버튼을 화면 안으로 옮길 때 가장자리·가림 요소와 두는 여백(px) */
-const CUE_MARGIN = 12;
+/** 접기 버튼·접은 번들을 화면 안으로 옮길 때 가장자리·가림 요소와 두는 여백(px) */
+const REVEAL_MARGIN = 12;
 
 /**
  * 접기·펼치기 버튼 가운데의 모델 좌표 — 노드 왼쪽 위 모서리 안쪽(플러그인의 'top-left' 자리와 같은 식).
@@ -196,26 +196,52 @@ function overlayRects(container: HTMLElement | null): Box[] {
  * panAboveSheet 와 같이, 옮기면 이동이 끝났을 때의 pan 을, 옮길 필요가 없으면 null 을 돌려준다.
  */
 export function panCueIntoView(cy: cytoscape.Core, bundle: cytoscape.NodeSingular): cytoscape.Position | null {
+  return panIntoView(cy, () => expandCueRect(cy, bundle));
+}
+
+/**
+ * 버튼으로 접은 번들이 화면 밖이거나 가려졌으면, 번들과 펼치기 버튼이 보이는 자리까지 가장 적게 화면을 옮긴다(WD-1896 리뷰 후속).
+ * 왜: 번들은 펼친 상자의 가운데로 접히는데, 상자가 캔버스보다 훨씬 크면 접기 버튼(왼쪽 위 모서리)이 보여도 가운데는 화면 밖이다.
+ * 많이 축소하면 화면 크기가 고정된 버튼이 번들보다 커지므로 둘을 합친 사각형으로 잰다. 그 사각형이 보일 자리가 없으면(확대했거나
+ * 시트 위가 낮을 때) 버튼이 있는 왼쪽 위라도 보이게 한다. 돌려주는 값은 panCueIntoView 와 같다.
+ */
+export function panBundleIntoView(cy: cytoscape.Core, bundle: cytoscape.NodeSingular): cytoscape.Position | null {
+  // 이름은 뺀다 — 긴 이름 때문에 잘 보이는 번들까지 옮기지 않게
+  return panIntoView(cy, () => {
+    const body = bundle.renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+    const cue = expandCueRect(cy, bundle);
+    return {
+      x1: Math.min(body.x1, cue.x1),
+      y1: Math.min(body.y1, cue.y1),
+      x2: Math.max(body.x2, cue.x2),
+      y2: Math.max(body.y2, cue.y2),
+    };
+  });
+}
+
+/** 화면 사각형이 캔버스 안에서 가려지지 않고 보이는 자리까지 옮긴다 — panCueIntoView·panBundleIntoView 가 함께 쓴다. */
+function panIntoView(cy: cytoscape.Core, measure: () => Box): cytoscape.Position | null {
   cy.stop(true); // 다른 이동이 진행 중이면 멈춘 자리에서 다시 잰다
-  const cue = expandCueRect(cy, bundle);
-  const { x1: x, y1: y } = cue;
-  const size = cue.x2 - x;
+  const { x1: x, y1: y, x2, y2 } = measure();
   const width = cy.width();
   const height = cy.height() - sheetCoveredHeight(cy.container());
+  // 보이는 영역보다 큰 대상은 버튼이 있는 왼쪽 위만 남겨 잰다 — 다 넣을 자리가 없어도 버튼이 가림 요소를 비켜 가게
+  const w = Math.min(x2 - x, width - 2 * REVEAL_MARGIN);
+  const h = Math.min(y2 - y, height - 2 * REVEAL_MARGIN);
   const overlays = overlayRects(cy.container());
   const visible = (left: number, top: number) =>
     left >= 0 &&
     top >= 0 &&
-    left + size <= width &&
-    top + size <= height &&
-    !overlays.some((r) => overlaps({ x1: left, y1: top, x2: left + size, y2: top + size }, r));
+    left + w <= width &&
+    top + h <= height &&
+    !overlays.some((r) => overlaps({ x1: left, y1: top, x2: left + w, y2: top + h }, r));
   if (visible(x, y)) return null;
 
   // 한 축의 후보 — 첫째는 벗어났을 때만 여백 안으로 넣은 자리, 나머지는 가림 요소의 양옆(위아래)
-  const inside = (at: number, limit: number) =>
-    at < 0 ? CUE_MARGIN : at + size > limit ? limit - CUE_MARGIN - size : at;
-  const xs = [inside(x, width), ...overlays.flatMap((r) => [r.x1 - CUE_MARGIN - size, r.x2 + CUE_MARGIN])];
-  const ys = [inside(y, height), ...overlays.flatMap((r) => [r.y1 - CUE_MARGIN - size, r.y2 + CUE_MARGIN])];
+  const inside = (at: number, size: number, limit: number) =>
+    at < 0 ? REVEAL_MARGIN : at + size > limit ? limit - REVEAL_MARGIN - size : at;
+  const xs = [inside(x, w, width), ...overlays.flatMap((r) => [r.x1 - REVEAL_MARGIN - w, r.x2 + REVEAL_MARGIN])];
+  const ys = [inside(y, h, height), ...overlays.flatMap((r) => [r.y1 - REVEAL_MARGIN - h, r.y2 + REVEAL_MARGIN])];
   const distance = (p: cytoscape.Position) => Math.abs(p.x - x) + Math.abs(p.y - y);
   const target = xs
     .flatMap((left) => ys.map((top) => ({ x: left, y: top })))
