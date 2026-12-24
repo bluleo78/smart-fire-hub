@@ -166,13 +166,22 @@ describe('extractGraph 속성 추출', () => {
 
   it('숫자로 답한 값을 정규화하지 못하면 글자 원문으로 검수에 넘긴다 (WD-1764)', async () => {
     const complete: CompleteFn = async () => JSON.stringify({
-      entities: [{ type: 'Incident', name: 'X', properties: { 피해액: -5000 } }], relations: [],
+      entities: [{ type: 'Incident', name: 'X', properties: { 피해액: 1e21 } }], relations: [],
     });
     const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
     expect(res.propertyReviewCandidates).toEqual([
-      { entityType: 'Incident', entityName: 'X', propertyName: '피해액', dataType: 'number', rawText: '-5000' },
+      { entityType: 'Incident', entityName: 'X', propertyName: '피해액', dataType: 'number', rawText: '1e+21' },
     ]);
     expect(res.failed).toBeUndefined();
+  });
+
+  it.each([-5000, '-5000'])('음수는 숫자로 답해도 글자로 답해도 음수로 저장한다 (WD-1868): %j', async (answered) => {
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Incident', name: 'X', properties: { 피해액: answered } }], relations: [],
+    });
+    const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
+    expect(res.entities[0].properties).toEqual({ 피해액: -5000 });
+    expect(res.propertyReviewCandidates).toBeUndefined();
   });
 
   // 글자·날짜 속성을 숫자로 답하면 글자로 쓰되, JSON 을 읽을 때 표기가 바뀌는 소수(1.10 → 1.1)와 긴 번호는 틀린 값이라 쓰지 않는다.
