@@ -622,7 +622,7 @@ describe('useBindOntology', () => {
     const { queryClient, result } = setup(response);
     let returned: BindOntologyResponse | null = null;
     await act(async () => {
-      returned = await result.current.mutateAsync(2);
+      returned = await result.current.mutateAsync({ ontologyId: 2 });
     });
     expect(returned).toEqual(response);
     expect(queryClient.getQueryState(['datasets', 5, 'ontology-binding'])?.isInvalidated).toBe(true);
@@ -634,7 +634,7 @@ describe('useBindOntology', () => {
     const { queryClient, result } = setup(undefined);
     let returned: BindOntologyResponse | null | undefined;
     await act(async () => {
-      returned = await result.current.mutateAsync(1);
+      returned = await result.current.mutateAsync({ ontologyId: 1 });
     });
     expect(returned).toBeNull();
     expect(queryClient.getQueryState(['datasets', 5, 'ontology-binding'])?.isInvalidated).toBe(true);
@@ -647,7 +647,7 @@ describe('useBindOntology', () => {
   it('연결하면 다시 읽기를 기다리지 않고 새 연결을 캐시에 넣는다 — 응답 본문이 없어도 (WD-1892)', async () => {
     const { queryClient, result } = setup(undefined);
     await act(async () => {
-      await result.current.mutateAsync(2);
+      await result.current.mutateAsync({ ontologyId: 2 });
     });
     expect(queryClient.getQueryData(BINDING)).toEqual({ datasetId: 5, ontologyId: 2 });
     expect(queryClient.getQueryState(BINDING)?.isInvalidated).toBe(true);
@@ -657,7 +657,7 @@ describe('useBindOntology', () => {
     const { queryClient, result } = setup(undefined);
     queryClient.setQueryData(MAPPING, null);
     await act(async () => {
-      await result.current.mutateAsync(2);
+      await result.current.mutateAsync({ ontologyId: 2 });
     });
     expect(queryClient.getQueryState(MAPPING)?.isInvalidated).toBe(true);
     // 지워진 매핑이 있다는 표시가 없으면 사용처는 그대로다
@@ -674,7 +674,7 @@ describe('useBindOntology', () => {
       staleAtBind = queryClient.getQueryState(MAPPING)?.isInvalidated;
     });
     await act(async () => {
-      await result.current.mutateAsync(2);
+      await result.current.mutateAsync({ ontologyId: 2 });
     });
     unsubscribe();
     expect(staleAtBind).toBe(true);
@@ -698,7 +698,7 @@ describe('useBindOntology', () => {
       .mockRejectedValue(new Error('network'));
     act(() => void queryClient.invalidateQueries({ queryKey: BINDING }));
     await act(async () => {
-      await result.current.bind.mutateAsync(2);
+      await result.current.bind.mutateAsync({ ontologyId: 2 });
     });
     // 새 연결의 매핑은 이미 「없음」으로 확인했다
     queryClient.setQueryData(MAPPING, null);
@@ -715,8 +715,70 @@ describe('useBindOntology', () => {
     // 캐시된 「온톨로지를 연결하세요」 사유가 남으면 연결한 뒤에도 승인 버튼이 잠겨 보인다.
     queryClient.setQueryData([REVIEW_ITEMS_QUERY_KEY, 'pending'], []);
     await act(async () => {
-      await result.current.mutateAsync(1);
+      await result.current.mutateAsync({ ontologyId: 1 });
     });
     expect(queryClient.getQueryState([REVIEW_ITEMS_QUERY_KEY, 'pending'])?.isInvalidated).toBe(true);
+  });
+});
+
+/** WD-1919: 「변경」 창이 알린 연결·매핑을 기준으로 보내고, 그사이 바뀌었으면(409 EDIT_CONFLICT) 다시 읽는다. */
+describe('useBindOntology — 기준과 편집 충돌(WD-1919)', () => {
+  type Reply = Awaited<ReturnType<typeof mappingApi.getMapping>>;
+  type Binding = Awaited<ReturnType<typeof mappingApi.getBinding>>;
+  type Bound = Awaited<ReturnType<typeof mappingApi.bindOntology>>;
+  const saved: MappingResponse = {
+    datasetId: 5,
+    ontologyId: 1,
+    spec: { entities: [], relations: [] },
+    status: 'draft',
+    updatedAt: '2026-12-24T01:00:00.123456',
+  };
+
+  it.each([
+    ['기준이 없으면 온톨로지만', undefined, { ontologyId: 2 }],
+    [
+      '알린 매핑이 있으면 그 updatedAt 을 글자 그대로',
+      { ontologyId: 1, mapping: saved },
+      { ontologyId: 2, expectedOntologyId: 1, expectedMappingUpdatedAt: '2026-12-24T01:00:00.123456' },
+    ],
+    ['「없음」을 알렸으면 expectedMappingAbsent 를', { ontologyId: 1, mapping: null }, { ontologyId: 2, expectedOntologyId: 1, expectedMappingAbsent: true }],
+    ['매핑을 모르면 연결 기준만', { ontologyId: 1, mapping: undefined }, { ontologyId: 2, expectedOntologyId: 1 }],
+  ])('%s 싣는다', async (_name, base, body) => {
+    const { wrapper } = createQueryHarness();
+    vi.mocked(mappingApi.bindOntology).mockResolvedValue({ data: undefined } as unknown as Bound);
+    const { result } = renderHook(() => useBindOntology(5), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({ ontologyId: 2, base });
+    });
+
+    expect(vi.mocked(mappingApi.bindOntology).mock.calls[0]).toStrictEqual([5, body]);
+  });
+
+  it.each([
+    [409, 'EDIT_CONFLICT', 2],
+    [409, 'OTHER', 1],
+    [500, undefined, 1],
+  ])('%s(%s) 로 실패하면 연결·매핑 조회는 모두 %s번이다', async (status, code, reads) => {
+    const { wrapper } = createQueryHarness();
+    vi.mocked(mappingApi.getMapping).mockResolvedValue({ data: saved } as Reply);
+    vi.mocked(mappingApi.getBinding).mockResolvedValue({ data: { datasetId: 5, ontologyId: 1 } } as Binding);
+    const error = { isAxiosError: true, response: { status, data: { code } } };
+    vi.mocked(mappingApi.bindOntology).mockRejectedValue(error);
+    const { result } = renderHook(
+      () => ({ binding: useBinding(5), mapping: useMapping(5), bind: useBindOntology(5) }),
+      { wrapper },
+    );
+    await waitFor(() => {
+      expect(result.current.binding.data).toBeDefined();
+      expect(result.current.mapping.data).toBeDefined();
+    });
+
+    await act(async () => {
+      await expect(result.current.bind.mutateAsync({ ontologyId: 2 })).rejects.toBe(error);
+    });
+
+    expect(mappingApi.getMapping).toHaveBeenCalledTimes(reads);
+    expect(mappingApi.getBinding).toHaveBeenCalledTimes(reads);
   });
 });

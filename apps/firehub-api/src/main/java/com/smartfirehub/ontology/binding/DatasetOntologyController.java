@@ -25,6 +25,7 @@ public class DatasetOntologyController {
   // 바인딩 설정/변경(UPSERT). 같은 모델 재연결은 멱등이지만 다른 모델로 바꾸면 옛 모델 기준 매핑이 지워진다.
   // WD-184: 204 대신 200 + 본문 — 호출자(웹·AI 도구)가 「이전 모델(○○) 기준 매핑을 삭제했습니다」를 알릴 수 있게
   // 삭제 여부와 이전 모델을 싣는다(매핑 저장 PUT 이 200 + 본문을 돌려주는 것과 같은 관례).
+  // WD-1919: 본문에 변경 기준을 실었는데 지금 연결·매핑과 다르면 409(EDIT_CONFLICT)이고 둘 다 그대로 남는다.
   @PutMapping
   @RequirePermission("dataset:write")
   public BindOntologyResponse bind(
@@ -32,6 +33,6 @@ public class DatasetOntologyController {
       @RequestBody BindOntologyRequest request,
       Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
-    return bindingService.bind(datasetId, request.ontologyId(), userId);
+    return bindingService.bind(datasetId, request, userId);
   }
 }

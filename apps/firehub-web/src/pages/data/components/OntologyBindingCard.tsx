@@ -47,7 +47,7 @@ export function OntologyBindingCard({ datasetId }: OntologyBindingCardProps) {
   const handleBind = async () => {
     if (!selected) return;
     try {
-      const result = await bindOntology.mutateAsync(Number(selected));
+      const result = await bindOntology.mutateAsync({ ontologyId: Number(selected) });
       // WD-184: 다른 모델로 다시 연결해 이전 모델 기준 매핑이 지워졌으면 그 사실을 함께 알린다(이 카드는 보통 첫 연결이라 드물다).
       toast.success(bindSuccessMessage(result));
     } catch (error) {

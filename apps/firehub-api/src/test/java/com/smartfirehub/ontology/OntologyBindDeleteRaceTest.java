@@ -6,6 +6,7 @@ import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.dataset.service.DatasetService;
+import com.smartfirehub.ontology.binding.BindOntologyRequest;
 import com.smartfirehub.ontology.binding.DatasetOntologyService;
 import com.smartfirehub.ontology.service.OntologyService;
 import com.smartfirehub.support.DatasetLinkTestSupport;
@@ -84,7 +85,8 @@ class OntologyBindDeleteRaceTest extends IntegrationTestBase {
             fixtureTransactionTemplate,
             DEFAULT_TEST_TENANT_ID,
             () -> ontologyService.changeStatus(ontologyId, "archived"),
-            () -> datasetOntologyService.bind(datasetId, ontologyId, userId));
+            () ->
+                datasetOntologyService.bind(datasetId, BindOntologyRequest.of(ontologyId), userId));
 
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
@@ -101,7 +103,8 @@ class OntologyBindDeleteRaceTest extends IntegrationTestBase {
         PausedTransactionRace.run(
             fixtureTransactionTemplate,
             DEFAULT_TEST_TENANT_ID,
-            () -> datasetOntologyService.bind(datasetId, ontologyId, userId),
+            () ->
+                datasetOntologyService.bind(datasetId, BindOntologyRequest.of(ontologyId), userId),
             () -> {
               ontologyService.changeStatus(ontologyId, "archived");
               return null;
@@ -121,7 +124,8 @@ class OntologyBindDeleteRaceTest extends IntegrationTestBase {
             fixtureTransactionTemplate,
             DEFAULT_TEST_TENANT_ID,
             () -> ontologyService.deleteOntology(ontologyId),
-            () -> datasetOntologyService.bind(datasetId, ontologyId, userId));
+            () ->
+                datasetOntologyService.bind(datasetId, BindOntologyRequest.of(ontologyId), userId));
 
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
@@ -138,7 +142,8 @@ class OntologyBindDeleteRaceTest extends IntegrationTestBase {
         PausedTransactionRace.run(
             fixtureTransactionTemplate,
             DEFAULT_TEST_TENANT_ID,
-            () -> datasetOntologyService.bind(datasetId, ontologyId, userId),
+            () ->
+                datasetOntologyService.bind(datasetId, BindOntologyRequest.of(ontologyId), userId),
             () -> {
               ontologyService.deleteOntology(ontologyId);
               return null;

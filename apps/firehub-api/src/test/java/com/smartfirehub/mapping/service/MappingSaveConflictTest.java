@@ -10,6 +10,7 @@ import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.MappingSpec;
 import com.smartfirehub.mapping.dto.SaveMappingRequest;
+import com.smartfirehub.ontology.binding.BindOntologyRequest;
 import com.smartfirehub.ontology.binding.DatasetOntologyService;
 import com.smartfirehub.ontology.service.OntologyService;
 import com.smartfirehub.support.DatasetLinkTestSupport;
@@ -70,7 +71,7 @@ class MappingSaveConflictTest extends IntegrationTestBase {
                 userId)
             .id();
     datasetIds.add(datasetId);
-    datasetOntologyService.bind(datasetId, ontologyId, userId);
+    datasetOntologyService.bind(datasetId, BindOntologyRequest.of(ontologyId), userId);
   }
 
   @AfterEach
@@ -282,7 +283,9 @@ class MappingSaveConflictTest extends IntegrationTestBase {
           PausedTransactionRace.run(
               fixtureTransactionTemplate,
               DEFAULT_TEST_TENANT_ID,
-              () -> datasetOntologyService.bind(datasetId, otherOntologyId, userId),
+              () ->
+                  datasetOntologyService.bind(
+                      datasetId, BindOntologyRequest.of(otherOntologyId), userId),
               () -> mappingService.activate(datasetId, null, userId));
 
       assertThat(out.secondBlocked()).isTrue();
@@ -292,7 +295,7 @@ class MappingSaveConflictTest extends IntegrationTestBase {
       assertThat(mappingService.get(datasetId)).isEmpty();
     } finally {
       // 연결을 되돌려야 이 온톨로지 행을 지울 수 있다.
-      datasetOntologyService.bind(datasetId, ontologyId, userId);
+      datasetOntologyService.bind(datasetId, BindOntologyRequest.of(ontologyId), userId);
       OntologyTestSupport.deleteRowAsDefaultTenant(
           fixtureTransactionTemplate, dsl, otherOntologyId);
     }

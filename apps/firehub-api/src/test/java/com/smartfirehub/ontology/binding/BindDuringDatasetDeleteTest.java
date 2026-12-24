@@ -81,7 +81,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
             fixtureTransactionTemplate,
             DEFAULT_TEST_TENANT_ID,
             () -> datasetService.deleteDataset(id),
-            () -> datasetOntologyService.bind(id, ontologyId, userId));
+            () -> datasetOntologyService.bind(id, BindOntologyRequest.of(ontologyId), userId));
 
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError()).isInstanceOf(DatasetNotFoundException.class);
@@ -90,7 +90,8 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
 
   @Test
   void bind_missingDataset_isNotFound() {
-    assertThatThrownBy(() -> datasetOntologyService.bind(-1L, ontologyId, userId))
+    assertThatThrownBy(
+            () -> datasetOntologyService.bind(-1L, BindOntologyRequest.of(ontologyId), userId))
         .isInstanceOf(DatasetNotFoundException.class);
     assertThat(rows("dataset_ontology", -1L)).isZero();
   }
@@ -98,7 +99,8 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
   // 없는 데이터셋 + 없는 온톨로지 — 데이터셋 존재 확인이 온톨로지 검사보다 먼저라 400 이 아니라 404 다.
   @Test
   void bind_missingDatasetAndMissingOntology_isNotFound() {
-    assertThatThrownBy(() -> datasetOntologyService.bind(-1L, 999_999_999L, userId))
+    assertThatThrownBy(
+            () -> datasetOntologyService.bind(-1L, BindOntologyRequest.of(999_999_999L), userId))
         .isInstanceOf(DatasetNotFoundException.class);
   }
 
@@ -106,7 +108,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
   @Test
   void saveMapping_afterConcurrentDatasetDelete_isNotFound_andLeavesNoMapping() throws Exception {
     long id = newDataset("maprace");
-    datasetOntologyService.bind(id, ontologyId, userId);
+    datasetOntologyService.bind(id, BindOntologyRequest.of(ontologyId), userId);
 
     PausedTransactionRace.Outcome<Object> out =
         PausedTransactionRace.run(
@@ -124,7 +126,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
   @Test
   void saveMapping_afterDatasetDeleteCommitted_isNotFound() {
     long id = newDataset("mapafter");
-    datasetOntologyService.bind(id, ontologyId, userId);
+    datasetOntologyService.bind(id, BindOntologyRequest.of(ontologyId), userId);
     datasetService.deleteDataset(id);
 
     assertThatThrownBy(() -> mappingService.save(id, emptyMapping(), userId))
@@ -135,7 +137,7 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
   @Test
   void activateMapping_afterDatasetDeleteCommitted_isNotFound() {
     long id = newDataset("actafter");
-    datasetOntologyService.bind(id, ontologyId, userId);
+    datasetOntologyService.bind(id, BindOntologyRequest.of(ontologyId), userId);
     mappingService.save(id, emptyMapping(), userId);
     datasetService.deleteDataset(id);
 

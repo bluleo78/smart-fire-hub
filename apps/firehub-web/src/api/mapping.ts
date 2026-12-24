@@ -1,4 +1,10 @@
-import type { BindOntologyResponse, DatasetOntologyResponse, MappingResponse, SaveMappingRequest } from '@/types/mapping';
+import type {
+  BindOntologyRequest,
+  BindOntologyResponse,
+  DatasetOntologyResponse,
+  MappingResponse,
+  SaveMappingRequest,
+} from '@/types/mapping';
 
 import { client } from './client';
 
@@ -16,6 +22,7 @@ export const mappingApi = {
     client.post<MappingResponse>(`/datasets/${datasetId}/mapping/activate`, { expectedUpdatedAt }),
   getBinding: (datasetId: number) => client.get<DatasetOntologyResponse>(`/datasets/${datasetId}/ontology`),
   // upsert — 200 + 결과 본문. 같은 모델 재연결은 멱등이고, 다른 모델로 바꾸면 이전 모델 기준 매핑이 지워진다(WD-184).
-  bindOntology: (datasetId: number, ontologyId: number) =>
-    client.put<BindOntologyResponse>(`/datasets/${datasetId}/ontology`, { ontologyId }),
+  // 본문의 기준 연결·매핑이 서버와 어긋나면 409 EDIT_CONFLICT (WD-1919).
+  bindOntology: (datasetId: number, body: BindOntologyRequest) =>
+    client.put<BindOntologyResponse>(`/datasets/${datasetId}/ontology`, body),
 };

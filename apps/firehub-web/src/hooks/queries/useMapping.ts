@@ -4,7 +4,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 
 import { mappingApi } from '@/api/mapping';
 import { isEditConflict } from '@/lib/api-error';
-import type { DatasetOntologyResponse, MappingResponse, MappingSpec } from '@/types/mapping';
+import type { BindOntologyRequest, DatasetOntologyResponse, MappingResponse, MappingSpec } from '@/types/mapping';
 
 import { MAPPING_USAGE_QUERY_PREFIX } from './useOntology';
 import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
@@ -117,6 +117,26 @@ export function useBinding(datasetId: number) {
   });
 }
 
+/** 연결 변경의 인자 — base 는 사용자에게 알린 것(WD-1919). 없으면 기준 없이 연결한다(첫 연결 카드). */
+interface BindOntologyVariables {
+  ontologyId: number;
+  base?: {
+    /** 창이 「현재」로 보인 온톨로지 */
+    ontologyId: number;
+    /** 창이 개수를 알린 매핑. null = 「없음」, undefined = 확인하지 못해 알리지 못함(매핑은 견주지 않는다) */
+    mapping: MappingResponse | null | undefined;
+  };
+}
+
+/** 알린 것을 PUT 본문의 기준 칸으로 옮긴다(WD-1919) — updatedAt 은 글자 그대로 돌려보낸다. */
+function bindRequest({ ontologyId, base }: BindOntologyVariables): BindOntologyRequest {
+  if (!base) return { ontologyId };
+  const request: BindOntologyRequest = { ontologyId, expectedOntologyId: base.ontologyId };
+  if (base.mapping === null) return { ...request, expectedMappingAbsent: true };
+  if (base.mapping) return { ...request, expectedMappingUpdatedAt: base.mapping.updatedAt };
+  return request;
+}
+
 /**
  * 온톨로지 연결. 성공하면 새 연결을 바인딩 캐시에 먼저 써넣고 무효화해 탭이 매핑 편집 상태로 전이한다 —
  * 다시 읽기가 실패해도 옛 온톨로지가 남지 않게 한다. 요청 전에 떠난 연결 조회는 늦게 와서 덮지 않게 끊는다(WD-1892).
@@ -131,8 +151,9 @@ export function useBinding(datasetId: number) {
 export function useBindOntology(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (ontologyId: number) => mappingApi.bindOntology(datasetId, ontologyId).then((r) => r.data ?? null),
-    onSuccess: async (data, ontologyId) => {
+    mutationFn: (variables: BindOntologyVariables) =>
+      mappingApi.bindOntology(datasetId, bindRequest(variables)).then((r) => r.data ?? null),
+    onSuccess: async (data, { ontologyId }) => {
       const queryKey = bindingKey(datasetId);
       // 끊은 조회의 되돌리기가 써넣은 값을 지우지 않게 끊기를 마친 뒤 쓴다(WD-1892).
       await queryClient.cancelQueries({ queryKey });
@@ -146,6 +167,8 @@ export function useBindOntology(datasetId: number) {
         queryClient.invalidateQueries({ queryKey: [MAPPING_USAGE_QUERY_PREFIX] });
       }
     },
+    // 알린 것과 달라 거절됐으면 다시 읽어, 창이 최신 연결·매핑으로 다시 알리게 한다(WD-1919).
+    onError: (error) => rereadOnEditConflict(queryClient, datasetId, error),
   });
 }
 
@@ -180,7 +203,7 @@ async function applyMappingResponse(
 }
 
 /**
- * 저장·활성화가 화면이 모르는 변경 때문에 거절됐으면(409 EDIT_CONFLICT) 매핑과 연결을 다시 읽어 화면이 바뀐 매핑을 보이게 한다(WD-1887).
+ * 저장·활성화·연결 변경이 화면이 모르는 변경 때문에 거절됐으면(409 EDIT_CONFLICT) 매핑과 연결을 다시 읽어 화면이 바뀐 것을 보이게 한다(WD-1887·WD-1919).
  * 둘 다 기다린다 — 요청 중으로 남아야 옛 값으로 잠깐 풀리지 않는다. 재연결로 매핑이 지워진 경우 매핑의 「없음」이 연결보다 먼저 오면
  * 옛 온톨로지 기준 편집의 저장이 풀린다. 다시 읽기가 실패해도 invalidateQueries 는 거부되지 않아 원래 409 가 그대로 전달된다.
  * 다른 오류는 서버 상태가 그대로라 읽지 않는다.

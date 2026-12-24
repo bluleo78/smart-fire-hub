@@ -25,6 +25,7 @@ import com.smartfirehub.mapping.dto.SaveMappingRequest;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.service.MappingReferenceService;
 import com.smartfirehub.mapping.service.MappingService;
+import com.smartfirehub.ontology.binding.BindOntologyRequest;
 import com.smartfirehub.ontology.binding.DatasetOntologyService;
 import com.smartfirehub.ontology.dto.BindOntologyResponse;
 import com.smartfirehub.ontology.dto.CreateOntologyRequest;
@@ -1564,14 +1565,14 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
     long b = rebindTarget();
     long ds = dataset("재연결표");
     long untouched = dataset("그대로표");
-    bindingService.bind(ds, ontologyId, userId);
-    bindingService.bind(untouched, ontologyId, userId);
+    bindingService.bind(ds, BindOntologyRequest.of(ontologyId), userId);
+    bindingService.bind(untouched, BindOntologyRequest.of(ontologyId), userId);
     mapping(ds, ontologyId, sensorBuildingSpec(), "active");
     mapping(untouched, ontologyId, sensorBuildingSpec(), "active");
     // 전제: 재연결 전에는 두 데이터셋 모두 모델 A 의 사용처다(아래 "빠진다" 단언이 공허하지 않게).
     assertThat(liveMappingDatasets(ontologyId)).contains(ds, untouched);
 
-    BindOntologyResponse res = bindingService.bind(ds, b, userId);
+    BindOntologyResponse res = bindingService.bind(ds, BindOntologyRequest.of(b), userId);
 
     assertThat(res.mappingRemoved()).isTrue();
     assertThat(res.ontologyId()).isEqualTo(b);
@@ -1590,10 +1591,10 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
   void 같은_모델로_다시_연결하면_매핑을_그대로_둔다() {
     activateFixtureOntology();
     long ds = dataset("같은모델재연결표");
-    bindingService.bind(ds, ontologyId, userId);
+    bindingService.bind(ds, BindOntologyRequest.of(ontologyId), userId);
     mapping(ds, ontologyId, sensorBuildingSpec(), "active");
 
-    BindOntologyResponse res = bindingService.bind(ds, ontologyId, userId);
+    BindOntologyResponse res = bindingService.bind(ds, BindOntologyRequest.of(ontologyId), userId);
 
     assertThat(res.mappingRemoved()).isFalse();
     assertThat(res.previousOntologyId()).isEqualTo(ontologyId);
@@ -1607,7 +1608,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
     activateFixtureOntology();
     long ds = dataset("첫연결표");
 
-    BindOntologyResponse res = bindingService.bind(ds, ontologyId, userId);
+    BindOntologyResponse res = bindingService.bind(ds, BindOntologyRequest.of(ontologyId), userId);
 
     assertThat(res.mappingRemoved()).isFalse();
     assertThat(res.previousOntologyId()).isNull();
@@ -1627,13 +1628,13 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
     column(ds, "m1", "TEXT");
     column(ds, "building_id", "TEXT");
     column(ds, "m2", "TEXT");
-    bindingService.bind(ds, ontologyId, userId);
+    bindingService.bind(ds, BindOntologyRequest.of(ontologyId), userId);
 
     PausedTransactionRace.Outcome<Object> out =
         PausedTransactionRace.run(
             tx,
             DEFAULT_TEST_TENANT_ID,
-            () -> bindingService.bind(ds, b, userId),
+            () -> bindingService.bind(ds, BindOntologyRequest.of(b), userId),
             () -> mappingService.save(ds, SaveMappingRequest.of(sensorBuildingSpec()), userId));
 
     assertThat(out.secondBlocked()).isTrue();

@@ -1122,6 +1122,20 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeInTheDocument();
   });
 
+  it('탭을 연 사이 다른 곳에서 온톨로지가 바뀌면 창을 열 때 새 온톨로지로 보인다 (WD-1919)', async () => {
+    let current = 1;
+    const binding = http.get(API + '/datasets/' + DATASET_ID + '/ontology', () => HttpResponse.json(createBinding(current)));
+    const schema = http.get(API + '/ontology/2', () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 })));
+    const { user } = renderTab([binding, schema], { permissions: ['dataset:read', 'dataset:write'] });
+    const button = await screen.findByRole('button', { name: '변경' });
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    // 화면은 아무것도 다시 읽지 않은 채 서버의 연결만 바뀐다
+    current = 2;
+    await user.click(button);
+    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    await waitFor(() => expect(dialog).toHaveTextContent('현재: 건축물 대장'));
+  });
+
   it('새 온톨로지를 고르고 실행하면 PUT 이 한 번 가고 줄이 새 온톨로지 이름으로 바뀐다', async () => {
     // 바인딩 조회는 서버처럼 상태를 따라간다 — PUT 뒤에는 2번 온톨로지를 돌려준다
     let changed = false;
@@ -1140,7 +1154,8 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     await user.click(submit);
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    expect(put.calls[0].body).toEqual({ ontologyId: 2 });
+    // WD-1919: 창이 알린 연결(1)과 「매핑 없음」을 기준으로 보낸다
+    expect(put.calls[0].body).toEqual({ ontologyId: 2, expectedOntologyId: 1, expectedMappingAbsent: true });
     await findToast('온톨로지를 연결했습니다.');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 건축물 대장'));
