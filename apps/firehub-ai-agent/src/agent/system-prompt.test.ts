@@ -566,6 +566,8 @@ describe('SYSTEM_PROMPT', () => {
       // 안내문의 fileId 값을 그대로 인자로 넘기도록 명시되어 있어야 한다
       expect(FILE_ATTACHMENT_PROMPT).toContain('fileId');
       expect(FILE_ATTACHMENT_PROMPT).toMatch(/preview_csv|validate_import|start_import/);
+      // WD-1929: SDK 경로는 그림을 메시지에 직접 넣고 경로도 알리므로, 같은 그림을 Read 로 다시 읽지 않게 한다
+      expect(FILE_ATTACHMENT_PROMPT).toContain('이미 첨부되어 보이는 이미지는 다시 읽지 않는다');
     });
   });
 

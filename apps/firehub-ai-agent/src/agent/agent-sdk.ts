@@ -199,7 +199,13 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
       // 이미지 파일: base64로 읽어 image content block 생성
       if (imageFiles.length > 0) {
         const blocks: Extract<SDKUserMessage['message']['content'], Array<unknown>> = [];
-        for (const img of imageFiles) {
+        // WD-1929: 이미지 블록에는 이름이 없어, 각 그림 바로 앞에 그 파일의 이름·fileId 줄을 끼운다.
+        // 줄을 한곳에 모으면 순서로 짝을 추측해야 하고 이름이 같은 그림은 구분할 수 없다.
+        // text 블록들을 이어 붙인 모양은 「[첨부 파일]\n…읽을 수 있습니다.\n\n<메시지>」로 지켜야 한다 —
+        // transcript-reader 의 stripFileMetadata 가 이 모양으로 대화 이력에서 원문만 되살린다.
+        for (const [index, img] of imageFiles.entries()) {
+          const header = index === 0 ? '[첨부 파일]\n' : '';
+          blocks.push({ type: 'text' as const, text: `${header}${formatAttachmentLine(img, false)}\n` });
           const data = await fs.readFile(img.localPath);
           blocks.push({
             type: 'image' as const,
@@ -211,15 +217,18 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
           });
         }
 
-        // 비이미지 파일 안내 + 사용자 메시지를 text block으로 추가
+        // 이미지 안내 + 비이미지 파일 안내 + 사용자 메시지를 마지막 text block으로 추가
         // fileId 포함은 formatAttachmentLine이 single source of truth (refs #264)
-        let textContent = message || '첨부된 파일을 분석해주세요.';
+        let textContent =
+          '각 그림은 바로 앞줄에 적힌 파일입니다. 이미 첨부되어 있어 Read 도구 없이 바로 읽을 수 있습니다.';
         if (nonImageFiles.length > 0) {
           const fileList = nonImageFiles
             .map((f) => formatAttachmentLine(f, true))
             .join('\n');
-          textContent = `[첨부 파일]\n${fileList}\nRead 도구로 읽을 수 있습니다.\n\n` + textContent;
+          textContent += `\n${fileList}\nRead 도구로 읽을 수 있습니다.`;
         }
+        // 공백뿐인 메시지도 기본 문구로 바꾼다 — 그대로 두면 이력에서 되살릴 원문이 없어 안내문·경로가 보인다.
+        textContent += `\n\n${message.trim() ? message : '첨부된 파일을 분석해주세요.'}`;
         blocks.push({ type: 'text' as const, text: textContent });
         imageContentBlocks = blocks;
       } else {
