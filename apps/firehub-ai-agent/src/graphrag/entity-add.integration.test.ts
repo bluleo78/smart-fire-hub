@@ -5,7 +5,7 @@
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getSession, closeDriver } from './neo4j-client.js';
-import { cleanupMarked, edgeCount, nodeExists } from './__fixtures__/neo4j.js';
+import { cleanupMarked, edgeCount, makeNode, nodeExists, nodeProps } from './__fixtures__/neo4j.js';
 import { addEntity } from './entity-add.js';
 import { setEntityProperty } from './property-mutation.js';
 import { entityKey } from './resolver.js';
@@ -239,5 +239,81 @@ describe('addEntity (실 Neo4j)', () => {
     expect(await add('ZZTEST_옛속성b')).toEqual({ mergedIntoName: 'ZZTEST_옛속성B' });
     const node = await readNode('ZZTEST_옛속성B');
     expect(node.aliases).toEqual(['ZZTEST_옛속성b']);
+  });
+
+  // WD-1909: 검수에서 합쳐 없앤 이름을 승인해도 없앤 노드를 되살리지 않는다.
+  describe('합친 이름의 승인 (WD-1909)', () => {
+    const OID = 9 as VerifiedOntologyId;
+    const OLD = 'ZZTEST_누전';
+    const KEPT = 'ZZTEST_분전반 누전';
+    const oldKey = entityKey(typeId, OLD);
+    const keptKey = entityKey(typeId, KEPT);
+
+    // 존치 노드를 심는다 — 병합이 남기는 모양(aliases 에 없앤 이름) 그대로.
+    async function keeper(): Promise<void> {
+      await makeNode(keptKey, KEPT, 'Cause', OID);
+      const s = getSession();
+      try { await s.run('MATCH (n:Entity {key:$key}) SET n.aliases = [$alias]', { key: keptKey, alias: OLD }); }
+      finally { await s.close(); }
+    }
+
+    it('없앤 이름을 승인하면 새 노드 없이 속성·sourceChunkIds 가 존치 노드에 붙고 존치 이름을 알린다', async () => {
+      await keeper();
+
+      const result = await addEntity(CORE_ONTOLOGY, OID, {
+        entityType: 'Cause', name: OLD, properties: { 설명: '승인한 값' }, sourceChunkIds: [7], relations: [],
+      });
+
+      expect(result).toEqual({ mergedIntoName: KEPT, skippedRelations: 0 });
+      expect(await nodeExists(oldKey)).toBe(false);
+      const props = await nodeProps(keptKey);
+      expect(props.name).toBe(KEPT);
+      expect(props.설명).toBe('승인한 값');
+      expect(props.sourceChunkIds).toHaveLength(1);
+      expect(props.aliases).toEqual([OLD]);
+    });
+
+    it('관계의 상대 key 가 없앤 key 면 존치 노드에 간선을 잇는다', async () => {
+      await keeper();
+      const incidentKey = entityKey(incidentTypeId, 'ZZTEST_사건');
+
+      const result = await addEntity(CORE_ONTOLOGY, OID, {
+        entityType: 'Incident', name: 'ZZTEST_사건', sourceChunkIds: [9],
+        relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: oldKey }],
+      });
+
+      expect(result.skippedRelations).toBe(0);
+      expect(await nodeExists(oldKey)).toBe(false);
+      expect(await edgeCount(incidentKey, keptKey)).toBe(1);
+    });
+
+    // Cause -> Cause 는 정의가 없으므로, 자기 참조를 먼저 거르지 않으면 건너뜀으로 센다.
+    it('돌린 뒤에야 자기 참조가 되는 관계는 만들지 않고 세지 않는다 — 원래 자기 참조는 센다', async () => {
+      await keeper();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const became = await addEntity(CORE_ONTOLOGY, OID, {
+        entityType: 'Cause', name: OLD, sourceChunkIds: [1],
+        relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: keptKey }],
+      });
+      expect(became.skippedRelations).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+      expect(await edgeCount(keptKey, keptKey)).toBe(0);
+
+      const original = await addEntity(CORE_ONTOLOGY, OID, {
+        entityType: 'Cause', name: OLD, sourceChunkIds: [1],
+        relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: oldKey }],
+      });
+      expect(original.skippedRelations).toBe(1);
+      warn.mockRestore();
+    });
+
+    it('합친 적 없는 이름은 새 노드를 만든다', async () => {
+      await keeper();
+
+      await addEntity(CORE_ONTOLOGY, OID, { entityType: 'Cause', name: 'ZZTEST_합선', sourceChunkIds: [1], relations: [] });
+
+      expect(await nodeExists(entityKey(typeId, 'ZZTEST_합선'))).toBe(true);
+    });
   });
 });

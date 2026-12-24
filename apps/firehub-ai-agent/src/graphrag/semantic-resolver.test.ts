@@ -225,6 +225,31 @@ describe('buildCanonicalMap', () => {
 });
 
 describe('applyCanonicalMap', () => {
+  // WD-1909: canonical 객체는 임베딩 타입이면 속성이 없고 exact 타입이면 첫 청크 것이라, 적재 속성은 이 그래프의 것을 써야 한다.
+  it('속성은 canonical 것이 아니라 이 그래프에서 그 key 로 모이는 엔티티들의 합집합이다', () => {
+    const a = entityKey(equipmentId, '스프링클러');
+    const b = entityKey(equipmentId, '스프링클러 설비');
+    const c = entityKey(equipmentId, '감지기');
+    const canon: ResolvedEntity = { key: b, type: 'Equipment', name: '스프링클러 설비' };
+    const map = new Map<string, ResolvedEntity>([
+      [a, canon], [b, canon],
+      [c, { key: c, type: 'Equipment', name: '감지기', properties: { 다른청크: 1 } }],
+    ]);
+    const graph: ResolvedGraph = {
+      entities: [
+        { key: a, type: 'Equipment', name: '스프링클러', properties: { 수량: 2 } },
+        { key: b, type: 'Equipment', name: '스프링클러 설비', properties: { 층: 3 } },
+        { key: c, type: 'Equipment', name: '감지기' },
+      ],
+      relations: [],
+    };
+
+    expect(applyCanonicalMap(graph, map).entities).toEqual([
+      { key: b, type: 'Equipment', name: '스프링클러 설비', properties: { 수량: 2, 층: 3 } },
+      { key: c, type: 'Equipment', name: '감지기' },
+    ]);
+  });
+
   it('엔티티/관계를 canonical 키로 재작성하고 중복을 제거한다', async () => {
     const eKey = entityKey(equipmentId, '스프링클러');
     const eFullKey = entityKey(equipmentId, '스프링클러 설비');

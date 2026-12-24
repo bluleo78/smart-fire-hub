@@ -1,6 +1,6 @@
 // merge-redirects 단위 테스트 — 순수 함수(key 돌려 쓰기)만 본다. Neo4j 조회는 통합 테스트가 맡는다.
 import { describe, it, expect } from 'vitest';
-import { alreadyMerged, redirectGraph, redirectKey } from './merge-redirects.js';
+import { alreadyMerged, redirectGraph, redirectKey, redirectResolvedGraph, type NamedMergeRedirects } from './merge-redirects.js';
 import type { ResolvedGraph } from './resolver.js';
 
 const graph: ResolvedGraph = {
@@ -76,5 +76,83 @@ describe('redirectGraph', () => {
 
   it('빈 맵이면 입력과 같은 내용이다', () => {
     expect(redirectGraph(graph, new Map())).toEqual(graph);
+  });
+});
+
+describe('redirectResolvedGraph', () => {
+  // 「한국전력」(1:한국전력)을 「한국전력공사」로 합친 상태.
+  const merge: NamedMergeRedirects = {
+    redirects: new Map([['1:한국전력', '1:한국전력공사']]),
+    names: new Map([['1:한국전력공사', '한국전력공사']]),
+  };
+  const only = (entities: ResolvedGraph['entities']): ResolvedGraph => ({ entities, relations: [] });
+
+  it('돌린 엔티티는 존치 key·name 을 쓰고 type 은 그대로다', () => {
+    const out = redirectResolvedGraph(only([{ key: '1:한국전력', type: 'Cause', name: '한국전력' }]), merge);
+    expect(out.entities).toEqual([{ key: '1:한국전력공사', type: 'Cause', name: '한국전력공사' }]);
+  });
+
+  it('같은 key 로 모인 엔티티는 하나로 합치고 돌리지 않은 쪽 값을 우선한다', () => {
+    const out = redirectResolvedGraph(only([
+      { key: '1:한국전력', type: 'Cause', name: '한국전력', properties: { a: 1, b: 1 }, confidence: 0.9, reason: '높음', sourceChunkIds: [1] },
+      { key: '1:한국전력공사', type: 'Cause', name: '한국전력공사', properties: { b: 2, c: 2 }, confidence: 0.4, reason: '낮음', sourceChunkIds: [1, 2] },
+    ]), merge);
+    expect(out.entities).toEqual([{
+      key: '1:한국전력공사', type: 'Cause', name: '한국전력공사',
+      properties: { a: 1, b: 2, c: 2 }, confidence: 0.9, reason: '높음', sourceChunkIds: [1, 2],
+    }]);
+  });
+
+  it('신뢰도 미신고는 1 로 보고 합친다(그 값의 사유를 쓴다)', () => {
+    const out = redirectResolvedGraph(only([
+      { key: '1:한국전력공사', type: 'Cause', name: '한국전력공사', confidence: 0.4, reason: '낮음' },
+      { key: '1:한국전력', type: 'Cause', name: '한국전력' },
+    ]), merge);
+    expect(out.entities).toEqual([{ key: '1:한국전력공사', type: 'Cause', name: '한국전력공사', confidence: 1 }]);
+  });
+
+  it('관계 양 끝을 돌리고, 병합으로 생긴 자기 참조는 빼고 원래 자기 참조는 남긴다', () => {
+    const out = redirectResolvedGraph({
+      entities: [],
+      relations: [
+        { subjectKey: '2:화재', type: 'CAUSED_BY', objectKey: '1:한국전력', relationId: 2 },
+        { subjectKey: '1:한국전력', type: 'CAUSED_BY', objectKey: '1:한국전력공사' },
+        { subjectKey: '1:한국전력', type: 'CAUSED_BY', objectKey: '1:한국전력' },
+      ],
+    }, merge);
+    expect(out.relations).toEqual([
+      { subjectKey: '2:화재', type: 'CAUSED_BY', objectKey: '1:한국전력공사', relationId: 2 },
+      { subjectKey: '1:한국전력공사', type: 'CAUSED_BY', objectKey: '1:한국전력공사' },
+    ]);
+  });
+
+  it('존치 name 이 없거나 그 이름의 key 가 존치 key 와 다르면 원래 name 을 두고 key 만 돌린다', () => {
+    const input = only([{ key: '1:한국전력', type: 'Cause', name: '한국전력' }]);
+    const expected = [{ key: '1:한국전력공사', type: 'Cause', name: '한국전력' }];
+    expect(redirectResolvedGraph(input, { redirects: merge.redirects, names: new Map() }).entities).toEqual(expected);
+    const stale = new Map([['1:한국전력공사', '다른 이름']]);
+    expect(redirectResolvedGraph(input, { redirects: merge.redirects, names: stale }).entities).toEqual(expected);
+  });
+
+  it('A→B→C 연쇄는 C 의 key·name 을 쓴다', () => {
+    const out = redirectResolvedGraph(only([{ key: '1:a', type: 'Cause', name: 'A' }]), {
+      redirects: new Map([['1:a', '1:b'], ['1:b', '1:c']]),
+      names: new Map([['1:b', 'B'], ['1:c', 'C']]),
+    });
+    expect(out.entities).toEqual([{ key: '1:c', type: 'Cause', name: 'C' }]);
+  });
+
+  it('입력은 바꾸지 않는다', () => {
+    const input = only([
+      { key: '1:한국전력공사', type: 'Cause', name: '한국전력공사', properties: { b: 2 }, confidence: 0.4 },
+      { key: '1:한국전력', type: 'Cause', name: '한국전력', properties: { a: 1 }, confidence: 0.9 },
+    ]);
+    const before = structuredClone(input);
+    redirectResolvedGraph(input, merge);
+    expect(input).toEqual(before);
+  });
+
+  it('돌릴 key 가 없으면 입력과 같은 내용이다', () => {
+    expect(redirectResolvedGraph(graph, { redirects: new Map(), names: new Map() })).toEqual(graph);
   });
 });

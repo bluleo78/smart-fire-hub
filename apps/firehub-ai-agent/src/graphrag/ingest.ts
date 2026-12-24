@@ -11,6 +11,7 @@ import { LinkFn } from './semantic-link.js';
 import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
 import { collectWrittenEdge, type WrittenEdge } from './relation-reconcile.js';
 import type { ReviewCleanup } from '../mcp/api-client/review-api.js';
+import { redirectKey, redirectResolvedGraph, type NamedMergeRedirects } from './merge-redirects.js';
 import { createLongNameSkips, dropLongNames, skippedLongNamesPart, warnLongNameSkips, type SkippedLongNames } from './long-names.js';
 
 // 추출 신뢰도 임계값 — 집계(max) confidence가 이 미만이면 Neo4j 미적재·검수 보류(승인 시 적재).
@@ -73,6 +74,8 @@ export interface IngestDeps {
     // relationId: 관계 정의 id — 정의를 못 찾으면 키 자체가 없다(WD-1672).
     relationId?: number;
   }): Promise<void>;
+  // 검수로 합친 이름을 존치 노드로 돌려 쓰는 표(WD-1909) — 생략 시 돌리지 않는다. 실패하면 적재를 멈춘다.
+  loadRedirects?(): Promise<NamedMergeRedirects>;
   // 적재 마무리 맞추기(WD-1657) — 생략 시 맞추지 않는다(하위호환).
   reconcile?: ReconcileDeps;
   // 근거가 사라진 검수 항목 정리(WD-1764) — 빠짐없이 성공했을 때만 부른다. 생략 시 정리하지 않는다.
@@ -103,12 +106,34 @@ function cleanupSkipReason(
   return undefined;
 }
 
+type Decision = 'approved' | 'rejected' | undefined;
+
+// 검수 결정 조회 — 존치 쪽에 결정이 없을 때만 합쳐 없앤 쪽의 결정을 본다(WD-1909): api 는 병합 때 결정의 key 를 옮기지 않는다.
+// 없앤 쪽이 여럿이면 approved 가 하나라도 있으면 approved, 아니면 rejected. 조회 실패는 결정 없음으로 본다.
+// 존치 쪽 조회가 실패하면 폴백하지 않는다 — 존치 쪽이 거절됐을 수 있는데 옛 승인으로 적재하면 안 되므로 보류·큐로 둔다.
+async function decisionWithFallback(current: () => Promise<Decision>, originals: (() => Promise<Decision>)[]): Promise<Decision> {
+  const safe = async (lookup: () => Promise<Decision>): Promise<Decision> => {
+    try { return await lookup(); } catch { return undefined; }
+  };
+  let own: Decision;
+  try { own = await current(); } catch { return undefined; }
+  if (own !== undefined) return own;
+  const found = await Promise.all(originals.map(safe));
+  return found.includes('approved') ? 'approved' : found.includes('rejected') ? 'rejected' : undefined;
+}
+
+// canonical 엣지의 정체성 — 결정 폴백용 기록과 신뢰도 집계가 같은 문자열을 써야 서로 찾는다.
+function edgeIdOf(subjectKey: string, relType: RelationType, objectKey: string): string {
+  return `${subjectKey}|${relType}|${objectKey}`;
+}
+
 export async function ingestDataset(
   deps: IngestDeps, datasetId: number, ontology: Ontology, ontologyId: number,
 ): Promise<IngestSummary> {
   const chunks = await deps.listChunks(datasetId);
 
   // 1단계(수집): 청크별 추출→로컬 해소. confidence는 resolveExtraction이 엔티티에 실어 온다.
+  const extracted: { chunkId: number; graph: ResolvedGraph; candidates: PropertyReviewCandidate[] }[] = [];
   const perChunk: { chunkId: number; graph: ResolvedGraph; candidates: PropertyReviewCandidate[] }[] = [];
   const allEntities: ResolvedEntity[] = [];
   const allRelations: (ResolvedRelation & { sourceChunkIds: number[] })[] = [];
@@ -123,12 +148,21 @@ export async function ingestDataset(
     if (extraction.failed) failedExtractions += 1;
     // 긴 이름은 전역 해소 전에 거른다(WD-1726) — 대표 이름 선정·임베딩·검수 큐에 끼지 않게.
     const graph = dropLongNames(resolveExtraction(extraction, ontology), longNameSkips);
-    perChunk.push({ chunkId: chunk.chunkId, graph, candidates: extraction.propertyReviewCandidates ?? [] });
-    // 출처 chunkId 스탬프(confidence/속성은 그대로 유지) → 2단계 전역 해소·집계까지 운반.
-    allEntities.push(...graph.entities.map((e) => ({ ...e, sourceChunkIds: [chunk.chunkId] })));
-    allRelations.push(...graph.relations.map((r) => ({ ...r, sourceChunkIds: [chunk.chunkId] })));
+    extracted.push({ chunkId: chunk.chunkId, graph, candidates: extraction.propertyReviewCandidates ?? [] });
   }
   warnLongNameSkips(longNameSkips, 'ingest');
+
+  // 1.5단계(WD-1909): 합친 이름을 존치 노드로 돌린다. 추출이 오래 걸리므로 그사이 승인된 병합까지 보도록 추출이 끝난 뒤에 읽는다.
+  // 읽기 실패는 그대로 던진다(표 투영과 같이) — 돌리지 않고 쓰면 합쳐 없앤 노드가 되살아난다.
+  const merge: NamedMergeRedirects = (await deps.loadRedirects?.()) ?? { redirects: new Map(), names: new Map() };
+  for (const { chunkId, graph: raw, candidates } of extracted) {
+    // 엔티티 key 가 겹치지 않는 청크 단위로 돌린다. 돌린 뒤 같아진 관계는 아래 적재·집계가 key 로 하나로 모은다.
+    const graph = redirectResolvedGraph(raw, merge);
+    perChunk.push({ chunkId, graph, candidates });
+    // 출처 chunkId 스탬프(confidence/속성은 그대로 유지) → 2단계 전역 해소·집계까지 운반.
+    allEntities.push(...graph.entities.map((e) => ({ ...e, sourceChunkIds: [chunkId] })));
+    allRelations.push(...graph.relations.map((r) => ({ ...r, sourceChunkIds: [chunkId] })));
+  }
 
   // 판정·등록 실패 수(WD-1764) — 하나라도 있으면 이번에 다시 올라오지 못한 항목이 있을 수 있어 정리하지 않는다.
   let linkFailures = 0;
@@ -154,9 +188,40 @@ export async function ingestDataset(
   const recordPendingRelation = counted(deps.recordPendingRelation);
 
   // 2단계(전역 해소): canonical map.
-  const canonicalMap = await buildCanonicalMap(
+  const resolvedMap = await buildCanonicalMap(
     allEntities, deps.embed, ontology, undefined, link, deps.lookupDecision, recordPending, datasetId,
   );
+  // 전역 해소는 이름으로 key 를 다시 만든다 — 존치 이름을 못 쓴 옛 노드는 없앤 key 가 되살아나므로 한 번 더 돌린다(WD-1909).
+  const canonicalMap = new Map([...resolvedMap].map(([from, canon]): [string, ResolvedEntity] =>
+    [from, { ...canon, key: redirectKey(merge.redirects, canon.key) }]));
+  // 추출된 key 가 최종적으로 모이는 key.
+  const finalKeyOf = (key: string): string => {
+    const redirected = redirectKey(merge.redirects, key);
+    return canonicalMap.get(redirected)?.key ?? redirected;
+  };
+
+  // 검수 결정 폴백용 — 돌려 쓴 것만 (최종 key·간선 → 추출 당시 이름·양 끝 key) 를 기억한다. 돌린 그래프엔 옛 이름이 없어 원본에서 모은다.
+  const originalNames = new Map<string, Set<string>>();
+  const originalEdges = new Map<string, [string, string][]>();
+  for (const { graph } of extracted) {
+    for (const e of graph.entities) {
+      if (redirectKey(merge.redirects, e.key) === e.key) continue;
+      const finalKey = finalKeyOf(e.key);
+      originalNames.set(finalKey, (originalNames.get(finalKey) ?? new Set()).add(e.name));
+    }
+    for (const r of graph.relations) {
+      const subjectMoved = redirectKey(merge.redirects, r.subjectKey) !== r.subjectKey;
+      const objectMoved = redirectKey(merge.redirects, r.objectKey) !== r.objectKey;
+      if (!subjectMoved && !objectMoved) continue;
+      const subjectKey = finalKeyOf(r.subjectKey);
+      const objectKey = finalKeyOf(r.objectKey);
+      const edgeId = edgeIdOf(subjectKey, r.type, objectKey);
+      // 옮겨지지 않은 끝은 예전 적재가 결정을 남긴 최종(클러스터 뒤) key 를 쓴다.
+      const pair: [string, string] = [subjectMoved ? r.subjectKey : subjectKey, objectMoved ? r.objectKey : objectKey];
+      const pairs = originalEdges.get(edgeId) ?? [];
+      if (!pairs.some(([s, o]) => s === pair[0] && o === pair[1])) originalEdges.set(edgeId, [...pairs, pair]);
+    }
+  }
 
   // 2.5단계(신뢰도 집계): 필터는 canonical 해소 "이후" 집계 엔티티 기준(어드바이저).
   // 저신뢰 mention이 고신뢰 클러스터에 병합되면 corroboration으로 flag 자동 해제(confidence=max),
@@ -185,11 +250,12 @@ export async function ingestDataset(
   const queueKeys = new Set<string>();
   for (const agg of aggregated.values()) {
     if (agg.confidence >= CONFIDENCE_THRESHOLD) continue; // 고신뢰 — 정상 적재.
-    let decision: 'approved' | 'rejected' | undefined;
-    if (deps.lookupEntityDecision) {
-      try { decision = await deps.lookupEntityDecision(agg.type, agg.name); }
-      catch { decision = undefined; } // 조회 실패 → none 취급(보류+큐).
-    }
+    // 조회 실패 → none 취급(보류+큐).
+    const lookup = deps.lookupEntityDecision;
+    const decision = lookup && await decisionWithFallback(
+      () => lookup.call(deps, agg.type, agg.name),
+      [...(originalNames.get(agg.key) ?? [])].map((name) => () => lookup.call(deps, agg.type, name)),
+    );
     if (decision === 'approved') continue; // 승인됨 — 정상 적재(보류 안 함).
     withheldKeys.add(agg.key);
     if (decision === undefined) queueKeys.add(agg.key); // rejected는 보류하되 큐 등록 안 함(조용히).
@@ -203,7 +269,7 @@ export async function ingestDataset(
     const co = canonicalMap.get(r.objectKey);
     const subjectKey = cs?.key ?? r.subjectKey;
     const objectKey = co?.key ?? r.objectKey;
-    const edgeId = `${subjectKey}|${r.type}|${objectKey}`;
+    const edgeId = edgeIdOf(subjectKey, r.type, objectKey);
     const conf = r.confidence ?? 1; // 미신고 = 고신뢰(1) → 하위호환.
     const prev = aggregatedRel.get(edgeId);
     if (!prev) {
@@ -226,11 +292,11 @@ export async function ingestDataset(
     if (agg.confidence >= CONFIDENCE_THRESHOLD) continue; // 고신뢰 — 정상 적재.
     // 끝점 우선: 끝점 엔티티가 슬라이스1로 보류된 관계는 여기서 다루지 않음(엔티티 승인 시 함께 적재).
     if (withheldKeys.has(agg.subjectKey) || withheldKeys.has(agg.objectKey)) continue;
-    let decision: 'approved' | 'rejected' | undefined;
-    if (deps.lookupRelationDecision) {
-      try { decision = await deps.lookupRelationDecision(agg.subjectKey, agg.relType, agg.objectKey); }
-      catch { decision = undefined; }
-    }
+    const lookup = deps.lookupRelationDecision;
+    const decision = lookup && await decisionWithFallback(
+      () => lookup.call(deps, agg.subjectKey, agg.relType, agg.objectKey),
+      (originalEdges.get(edgeId) ?? []).map(([s, o]) => () => lookup.call(deps, s, agg.relType, o)),
+    );
     if (decision === 'approved') continue; // 승인됨 — 정상 적재.
     relWithheldEdges.add(edgeId);
     if (decision === undefined) relQueueEdges.add(edgeId);
@@ -283,7 +349,7 @@ export async function ingestDataset(
           const localKey = entityKey(entityTypeId(ontology, c.entityType), c.entityName);
           // 긴 이름으로 건너뛴 엔티티는 노드가 없으므로 속성 검수도 등록하지 않는다(WD-1726).
           if (longNameSkips.entityKeys.has(localKey)) continue;
-          const finalKey = canonicalMap.get(localKey)?.key ?? localKey;
+          const finalKey = finalKeyOf(localKey);
           try {
             // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
             await recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName);

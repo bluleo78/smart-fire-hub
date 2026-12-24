@@ -5,7 +5,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // 관계 MERGE 는 `RETURN count(x) AS merged` 로 실제 반영 건수를 돌려받는다(무음 유실 방지) —
 // 목도 집계 행을 내놓아야 한다. 값은 이 테스트들이 단언하지 않으므로 0 으로 충분하다.
-const runMock = vi.fn().mockResolvedValue({ records: [{ get: () => 0 }] });
+// 병합 표 읽기(WD-1909)는 「AS aliases」로 가른다 — 합친 적이 없으면 빈 결과다.
+const COUNT_ROW = { records: [{ get: () => 0 }] };
+const NO_MERGE = { records: [] };
+const respond = (cypher: string) => Promise.resolve(cypher.includes('AS aliases') ? NO_MERGE : COUNT_ROW);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- 목 호출 인자를 자유롭게 들여다본다.
+const runMock = vi.fn(respond as (cypher: string, params: Record<string, any>) => Promise<unknown>);
 const closeMock = vi.fn().mockResolvedValue(undefined);
 
 // executeWrite 는 콜백에 같은 run 을 가진 트랜잭션을 건넨다 — 교착 재시도를 받는 경로인지도 이 호출로 확인한다(WD-1832).
@@ -16,7 +21,7 @@ vi.mock('./neo4j-client.js', () => ({
 }));
 
 import neo4j from 'neo4j-driver';
-import { loadGraph } from './loader.js';
+import { loadGraph, loadTableGraph } from './loader.js';
 import { entityKey } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 
@@ -25,7 +30,11 @@ const incidentId = entityTypeId(CORE_ONTOLOGY, 'Incident');
 const causeId = entityTypeId(CORE_ONTOLOGY, 'Cause');
 
 describe('loadGraph', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    runMock.mockReset();
+    runMock.mockImplementation(respond);
+  });
 
   it('노드에 속성 맵을 SET n += 로 저장', async () => {
     const graph = {
@@ -36,8 +45,8 @@ describe('loadGraph', () => {
     };
     await loadGraph(graph, 1, 3, 5 as VerifiedOntologyId);
 
-    // 첫 run 호출 = 노드 MERGE. Cypher에 속성 병합(coalesce)이 포함되어야 한다.
-    const [nodeCypher, nodeParams] = runMock.mock.calls[0];
+    // 두 번째 run 호출 = 노드 MERGE(첫 번째는 병합 표 읽기). Cypher에 속성 병합(coalesce)이 포함되어야 한다.
+    const [nodeCypher, nodeParams] = runMock.mock.calls[1];
     expect(nodeCypher).toContain('SET n += coalesce(e.properties, {})');
     // WD-1832: 정정 값을 담고 되돌리는 절(kept)은 표 적재 전용이다 — 문서 적재는 last-write-wins 그대로.
     expect(nodeCypher).not.toContain('kept');
@@ -48,16 +57,18 @@ describe('loadGraph', () => {
   it('노드·관계 MERGE 를 executeWrite 하나로 돌린다', async () => {
     await loadGraph({ entities: [], relations: [] }, 1, 1, 5 as VerifiedOntologyId);
     expect(executeWriteMock).toHaveBeenCalledTimes(1);
-    expect(runMock).toHaveBeenCalledTimes(2);
+    // 표 읽기 → 노드 → 관계 → 표 다시 읽기.
+    expect(runMock).toHaveBeenCalledTimes(4);
   });
 
   it('쓰던 관계가 지워졌으면 노드부터 다시 한다 (WD-1832)', async () => {
     const counts = (gone: number) => ({ records: [{ get: (k: string) => (k === 'gone' ? gone : 1) }] });
-    runMock.mockResolvedValueOnce(counts(0)).mockResolvedValueOnce(counts(1))
-      .mockResolvedValueOnce(counts(0)).mockResolvedValueOnce(counts(0));
+    runMock.mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(counts(0)).mockResolvedValueOnce(counts(1))
+      .mockResolvedValueOnce(NO_MERGE).mockResolvedValueOnce(counts(0)).mockResolvedValueOnce(counts(0))
+      .mockResolvedValueOnce(NO_MERGE);
     await loadGraph({ entities: [], relations: [] }, 1, 1, 5 as VerifiedOntologyId);
     expect(executeWriteMock).toHaveBeenCalledTimes(2);
-    expect(runMock).toHaveBeenCalledTimes(4);
+    expect(runMock).toHaveBeenCalledTimes(7);
   });
 
   // 5-2: 속성 CRUD로 예약어(key/type/name/sourceChunkIds/schemaVersion)와 겹치는 속성명이 편집 시점
@@ -83,7 +94,7 @@ describe('loadGraph', () => {
     };
     await loadGraph(graph, 1, 3, 5 as VerifiedOntologyId);
 
-    const [, nodeParams] = runMock.mock.calls[0];
+    const [, nodeParams] = runMock.mock.calls[1];
     expect(nodeParams.entities[0].properties).toEqual({ 피해액: 120_000_000 });
   });
 
@@ -100,8 +111,8 @@ describe('loadGraph', () => {
     };
     await loadGraph(graph, 1, 5, 7 as VerifiedOntologyId);
 
-    const [nodeCypher, nodeParams] = runMock.mock.calls[0];
-    const [relCypher, relParams] = runMock.mock.calls[1];
+    const [nodeCypher, nodeParams] = runMock.mock.calls[1];
+    const [relCypher, relParams] = runMock.mock.calls[2];
     expect(nodeCypher).toContain('n.schemaVersion = $schemaVersion');
     expect(relCypher).toContain('x.schemaVersion = $schemaVersion');
     // #308 회귀 가드: plain JS number를 바인딩하면 드라이버가 Cypher FLOAT(5.0)로 직렬화해
@@ -126,8 +137,8 @@ describe('loadGraph', () => {
     };
     await loadGraph(graph, 1, 5, 7 as VerifiedOntologyId);
 
-    const [nodeCypher, nodeParams] = runMock.mock.calls[0];
-    const [relCypher, relParams] = runMock.mock.calls[1];
+    const [nodeCypher, nodeParams] = runMock.mock.calls[1];
+    const [relCypher, relParams] = runMock.mock.calls[2];
     expect(nodeCypher).toContain('n.ontologyId = $ontologyId');
     expect(relCypher).toContain('x.ontologyId = $ontologyId');
     expect(neo4j.isInt(nodeParams.ontologyId)).toBe(true);
@@ -150,10 +161,54 @@ describe('loadGraph', () => {
     };
     await loadGraph(graph, 1, 5, 7 as VerifiedOntologyId);
 
-    const [relCypher, relParams] = runMock.mock.calls[1];
+    const [relCypher, relParams] = runMock.mock.calls[2];
     expect(relCypher).toContain('x.relationId = coalesce(r.relationId, x.relationId)');
     expect(neo4j.isInt(relParams.rels[0].relationId)).toBe(true);
     expect(relParams.rels[0].relationId.toNumber()).toBe(2);
     expect(relParams.rels[1].relationId).toBeNull();
+  });
+
+  // WD-1909: 적재 도중 승인된 병합 — 「누전」을 「전기 누전」으로 합친 표.
+  const oldKey = entityKey(causeId, '누전');
+  const keptKey = entityKey(causeId, '전기 누전');
+  const incidentKey = entityKey(incidentId, '사건');
+  const row = (values: Record<string, unknown>) => ({ records: [{ get: (k: string) => values[k] }] });
+  const MERGED = row({ key: keptKey, name: '전기 누전', aliases: ['누전'] });
+  const chunkGraph = () => ({
+    entities: [
+      { key: oldKey, type: 'Cause' as const, name: '누전' },
+      { key: keptKey, type: 'Cause' as const, name: '전기 누전' },
+      { key: incidentKey, type: 'Incident' as const, name: '사건' },
+    ],
+    relations: [
+      { subjectKey: incidentKey, type: 'CAUSED_BY', objectKey: oldKey },
+      { subjectKey: incidentKey, type: 'CAUSED_BY', objectKey: keptKey, relationId: 2 },
+    ],
+  });
+  const written = () => row({ gone: 0, merged: 1 });
+
+  it.each([
+    ['첫 시도에서 노드가 지워지면', [NO_MERGE, row({ gone: 1 })]],
+    ['읽기와 쓰기 사이에 병합이 커밋되면', [NO_MERGE, written(), written(), MERGED]],
+  ])('%s 새 표로 원본 그래프를 다시 돌려 존치 key 에 쓴다 (WD-1909)', async (_label, firstAttempt) => {
+    for (const result of [...firstAttempt, MERGED, written(), written(), MERGED]) runMock.mockResolvedValueOnce(result);
+    const graph = chunkGraph();
+
+    await expect(loadGraph(graph, 1, 1, 5 as VerifiedOntologyId)).resolves.toEqual({ nodes: 2, relations: 1 });
+
+    expect(executeWriteMock).toHaveBeenCalledTimes(2);
+    const [nodeParams, relParams] = [runMock.mock.calls.at(-3)![1], runMock.mock.calls.at(-2)![1]];
+    expect(nodeParams.entities.map((e: { key: string }) => e.key)).toEqual([keptKey, incidentKey]);
+    expect(relParams.rels).toEqual([
+      { subjectKey: incidentKey, type: 'CAUSED_BY', objectKey: keptKey, relationId: neo4j.int(2) },
+    ]);
+    expect(graph).toEqual(chunkGraph());
+  });
+
+  it('표 적재는 병합 표를 읽지 않고 받은 그래프를 그대로 쓴다 (WD-1909)', async () => {
+    await loadTableGraph(chunkGraph(), 1, 1, 5 as VerifiedOntologyId);
+    expect(runMock).toHaveBeenCalledTimes(2);
+    expect(runMock.mock.calls[0][1].entities).toHaveLength(3);
+    expect(runMock.mock.calls[1][1].rels).toHaveLength(2);
   });
 });
