@@ -1097,27 +1097,39 @@ public class ReviewItemService {
     } catch (GraphMutationClient.GraphTargetMissingException e) {
       // ai-agent 문구에는 내부 key 가 들어 있어 로그에만 남기고, 화면 이름 사유로 바꿔 안내한다(WD-1695).
       log.info("[review-items] 승인 대상 노드 없음(항목 {}): {}", id, e.getMessage());
-      // 대기 중인 엔티티를 먼저 승인하면 처리되는 항목에는 거부를 권하지 않는다(WD-1695 리뷰 후속).
-      String reason = recheckReason(id);
-      // 승인하는 사이에 원문이 사라졌으면 승인 전 확인과 같은 문구를 쓴다(WD-1764).
-      if (EVIDENCE_LOST.equals(reason)) throw new IllegalStateException(EVIDENCE_LOST_APPROVE);
-      // 온톨로지 미연결은 연결하면 처리할 수 있어 거부를 권하지 않고 사유 그대로 알린다(WD-1770).
-      if (reason.endsWith(UNBOUND_SUFFIX)) throw new IllegalStateException(reason);
-      throw new IllegalStateException(
-          reason.startsWith(WAITING_PREFIX) ? reason + "." : reason + REJECT_HINT);
+      throw rejection(id, "그래프에 처리할 대상 노드가 없습니다" + REJECT_HINT);
+    } catch (GraphMutationClient.GraphConformanceException e) {
+      // 지식 모델 위반도 목록 「처리 불가」와 같은 사유로 안내한다. 사유를 못 얻으면 ai-agent 문구를 그대로 쓴다(WD-1814).
+      log.info("[review-items] 승인이 지식 모델 위반으로 거절됨(항목 {}): {}", id, e.getMessage());
+      throw rejection(id, e.getMessage());
     }
   }
 
-  /** 대상 없음 409 뒤에 그 항목 하나를 목록 판정과 같은 규칙으로 다시 확인한다. 확인이 실패하거나 사유가 없으면 일반 문구. */
+  /**
+   * ai-agent 가 승인을 거절한 뒤 사용자에게 보일 409 를 만든다 — 목록 판정 사유가 있으면 그 사유(필요하면 거부 안내), 없으면 {@code fallback}
+   * 을 그대로 쓴다(WD-1814).
+   */
+  private IllegalStateException rejection(long id, String fallback) {
+    String reason = recheckReason(id);
+    if (reason == null) return new IllegalStateException(fallback);
+    // 승인하는 사이에 원문이 사라졌으면 승인 전 확인과 같은 문구를 쓴다(WD-1764).
+    if (EVIDENCE_LOST.equals(reason)) return new IllegalStateException(EVIDENCE_LOST_APPROVE);
+    // 온톨로지 미연결은 연결하면 처리할 수 있어 거부를 권하지 않고 사유 그대로 알린다(WD-1770).
+    if (reason.endsWith(UNBOUND_SUFFIX)) return new IllegalStateException(reason);
+    // 대기 중인 엔티티를 먼저 승인하면 처리되는 항목에는 거부를 권하지 않는다(WD-1695 리뷰 후속).
+    return new IllegalStateException(
+        reason.startsWith(WAITING_PREFIX) ? reason + "." : reason + REJECT_HINT);
+  }
+
+  /** 승인 거절(409) 뒤에 그 항목 하나를 목록 판정과 같은 규칙으로 다시 확인한다. 확인이 실패하거나 사유가 없으면 null. */
   private String recheckReason(long id) {
     try {
       ReviewItemRecord row = repo.findById(id).orElseThrow();
-      String reason = blockedReasons(List.of(row), new Definitions()).get(id);
-      if (reason != null) return reason;
+      return blockedReasons(List.of(row), new Definitions()).get(id);
     } catch (RuntimeException e) {
       log.warn("[review-items] 승인 실패 뒤 대상 재확인에 실패했다(항목 {})", id, e);
+      return null;
     }
-    return "그래프에 처리할 대상 노드가 없습니다";
   }
 
   private ReviewItemResponse doApprove(long id, String correctedValue, long userId) {

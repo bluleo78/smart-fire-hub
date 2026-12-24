@@ -26,9 +26,10 @@ export async function addRelation(
   sourceChunkIds: number[],
 ): Promise<void> {
   // 1차: 관계 타입 자체가 온톨로지에 존재하는가. 그래프를 건드리기 전에 거른다.
+  // 지식 모델이 그대로면 다시 승인해도 통과하지 못하므로 사유 끝에 거부 안내를 붙인다(WD-1814).
   if (!isRelationType(ontology, relType)) {
     throw new OntologyConformanceError(
-      `온톨로지에 정의되지 않은 관계 타입이라 관계를 적재할 수 없습니다(${relType}).`,
+      `온톨로지에 정의되지 않은 관계 타입이라 관계를 적재할 수 없습니다(${relType}). 거부로 정리해 주세요.`,
     );
   }
   // 끝점 조회와 MERGE 가 같은 값을 재사용한다(INTEGER 바인딩 근거는 ontologyIdParam 참고).
@@ -77,7 +78,7 @@ export async function addRelation(
       );
       if (!verdict.allowed) {
         throw new OntologyConformanceError(
-          `온톨로지가 허용하지 않는 관계라 적재할 수 없습니다(${verdict.subjectType} -${relType}-> ${verdict.objectType}).`,
+          `온톨로지가 허용하지 않는 관계라 적재할 수 없습니다(${verdict.subjectType} -${relType}-> ${verdict.objectType}). 거부로 정리해 주세요.`,
         );
       }
 

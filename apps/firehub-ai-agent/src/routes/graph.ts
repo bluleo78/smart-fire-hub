@@ -20,7 +20,7 @@ import { reconcileRelation } from '../graphrag/relation-reconcile.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
 import { addRelation } from '../graphrag/relation-add.js';
 import { EntityType, RelationType } from '../graphrag/ontology.js';
-import { GraphMutationRejectedError, GraphTargetMissingError, MAX_CHECK_TARGET_LENGTH } from '../graphrag/graph-mutation-guard.js';
+import { GraphMutationRejectedError, GraphTargetMissingError, MAX_CHECK_TARGET_LENGTH, OntologyConformanceError } from '../graphrag/graph-mutation-guard.js';
 import { checkTargets } from '../graphrag/target-check.js';
 import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
 import { FireHubApiClient } from '../mcp/api-client.js';
@@ -60,7 +60,8 @@ function delegationClient(res: Response): FireHubApiClient {
  * - GraphMutationRejectedError 계열: "지금 이 요청으로는 반영 불가"인 상태 → 409 + 사용자용 사유.
  *   대상 노드 부재(GraphTargetMissingError, #310)와 정정값 형식 위반(PropertyValueInvalidError, #311)이 여기 해당한다.
  *   데이터셋의 온톨로지 미연결(OntologyNotBoundError, WD-807)·온톨로지 위반(OntologyConformanceError)도 같다.
- *   firehub-api가 이 사유를 그대로 ErrorResponse.message로 올려 검수 UI 토스트에 노출하고, 항목은 pending으로 남는다.
+ *   firehub-api는 code 없는 거절의 사유를 그대로 ErrorResponse.message로 올려 검수 UI 토스트에 노출한다. code 가 있으면
+ *   목록 「처리 불가」와 같은 사유로 바꾸고, 못 얻으면 위반은 이 사유를 그대로 쓴다(WD-1814). 항목은 pending으로 남는다.
  * - 그 외: 진짜 장애 → 502(무로그 502 금지 #308 — 항상 로그를 남긴다).
  */
 function respondMutationError(res: import('express').Response, opLabel: string, fallback: string, e: unknown): void {
@@ -68,11 +69,15 @@ function respondMutationError(res: import('express').Response, opLabel: string, 
     // 사람이 고칠 거절은 예상된 결과라 장애 경보와 섞이지 않게 warn + 사유만 남긴다(스택 없음) — 같은 항목을 여러 번
     // 눌러도 error 스택이 쌓이지 않게.
     console.warn(`[graph] ${opLabel} 거절: ${e.message}`);
-    // 대상 노드 부재만 code 로 구분한다 — api 가 이 code 로 사용자 문구(화면 이름)를 새로 짓는다(WD-1695).
+    // 대상 노드 부재(WD-1695)와 온톨로지 위반(WD-1814)만 code 로 구분한다 — api 가 이 code 로 사용자 문구를 새로 짓는다.
+    // 나머지 거절은 code 없이 message 가 그대로 사용자에게 간다.
+    let code: string | undefined;
+    if (e instanceof GraphTargetMissingError) code = 'GRAPH_TARGET_MISSING';
+    else if (e instanceof OntologyConformanceError) code = 'ONTOLOGY_CONFORMANCE';
     res.status(409).json({
       error: 'graph mutation rejected',
       message: e.message,
-      ...(e instanceof GraphTargetMissingError ? { code: 'GRAPH_TARGET_MISSING' } : {}),
+      ...(code ? { code } : {}),
     });
     return;
   }

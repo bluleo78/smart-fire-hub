@@ -268,6 +268,24 @@ class GraphMutationClientTest {
   }
 
   @Test
+  @DisplayName("409 code ONTOLOGY_CONFORMANCE 는 GraphConformanceException 으로 구분된다(WD-1814)")
+  void addRelation_conformanceCode_isDistinguished() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/add-relation"))
+            .willReturn(
+                aResponse()
+                    .withStatus(409)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"error\":\"graph mutation rejected\",\"message\":\"허용 안 됨\","
+                            + "\"code\":\"ONTOLOGY_CONFORMANCE\"}")));
+
+    assertThatThrownBy(() -> client().addRelation("1:a", "R", "2:b", List.of(1L), 42L))
+        .isInstanceOf(GraphMutationClient.GraphConformanceException.class)
+        .hasMessage("허용 안 됨");
+  }
+
+  @Test
   @DisplayName("2xx는 정상 반환한다(호출자가 status를 approved로 갱신하는 경로)")
   void addRelation_success() {
     wireMock.stubFor(

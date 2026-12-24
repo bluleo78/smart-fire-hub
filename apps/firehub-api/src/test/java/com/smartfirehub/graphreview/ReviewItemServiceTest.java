@@ -2294,6 +2294,103 @@ class ReviewItemServiceTest {
         .isEqualTo("대기 중인 엔티티 「대구 동구」 항목을 먼저 승인하세요");
   }
 
+  // ── WD-1814 승인 409(온톨로지 위반)도 목록 사유로 안내 ────────────────────
+
+  private static final String CONFORMANCE_MESSAGE =
+      "온톨로지가 허용하지 않는 관계라 적재할 수 없습니다(Place -NEAR-> Agency). 거부로 정리해 주세요.";
+
+  /** 1번 항목(payload)을 승인하면 ai-agent 가 관계 적재를 온톨로지 위반으로 거절하게 한다. */
+  private void conformanceOnAddRelation(ReviewItemRecord row) {
+    when(repo.findById(1L)).thenReturn(Optional.of(row));
+    Mockito.doThrow(new GraphMutationClient.GraphConformanceException(CONFORMANCE_MESSAGE))
+        .when(mutationClient)
+        .addRelation(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void approve_conformance_usesListReason() {
+    bound();
+    conformanceOnAddRelation(item(1L, "relation_extraction", REL));
+    disallowed(List.of());
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(TRIPLE_MISSING + ". 거부로 정리해 주세요.");
+    verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
+  }
+
+  @Test
+  void approve_conformance_recheckFails_keepsAgentMessage() {
+    bound();
+    conformanceOnAddRelation(item(1L, "relation_extraction", REL));
+    when(mutationClient.checkTargets(any())).thenThrow(new RuntimeException("down"));
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(CONFORMANCE_MESSAGE);
+  }
+
+  // 관계 id 가 있는 항목은 목록 판정이 조합을 보지 않아 사유가 없다 — 「노드가 없습니다」로 지어내지 않는다.
+  @Test
+  void approve_conformance_noReason_keepsAgentMessage() {
+    bound();
+    conformanceOnAddRelation(
+        item(1L, "relation_extraction", "{\"relationId\":8," + REL.substring(1)));
+    when(elementRepository.findRelationName(5L, 8L)).thenReturn("NEAR");
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(CONFORMANCE_MESSAGE);
+  }
+
+  // 승인하는 사이에 온톨로지 연결이 풀리면 연결부터 안내하고 거부를 권하지 않는다.
+  @Test
+  void approve_conformance_unbound_noRejectHint() {
+    conformanceOnAddRelation(item(1L, "relation_extraction", REL, 99L, "미연결데이터셋"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("은(는) 온톨로지에 연결되어 있지 않습니다")
+        .hasMessageNotContaining("거부");
+  }
+
+  // 동의어 병합의 「타입 없음」 위반도 같은 길을 탄다.
+  @Test
+  void approve_conformance_synonymType_usesListReason() {
+    bound();
+    when(repo.findById(1L)).thenReturn(Optional.of(item(1L, "synonym_merge", SYN)));
+    Mockito.doThrow(new GraphMutationClient.GraphConformanceException("타입이 없습니다"))
+        .when(mutationClient)
+        .mergeEntities(any(), any(), any(), any());
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of(), List.of(), List.of("Place"))));
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("지식 모델에서 「Place」 타입 정의가 바뀌었거나 삭제되었습니다. 거부로 정리해 주세요.");
+    verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
+  }
+
+  // 타입 id 없는 엔티티의 「타입 없음」 위반도 같은 길을 탄다.
+  @Test
+  void approve_conformance_entityType_usesListReason() {
+    bound();
+    when(repo.findById(1L))
+        .thenReturn(
+            Optional.of(
+                item(1L, "entity_extraction", "{\"entityType\":\"Place\",\"name\":\"대구 서구\"}")));
+    when(elementRepository.findTypeNames(5L)).thenReturn(List.of("Agency"));
+    Mockito.doThrow(new GraphMutationClient.GraphConformanceException("타입이 없습니다"))
+        .when(mutationClient)
+        .addEntity(any(), any(), any(), any(), any(), any());
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("지식 모델에서 「Place」 타입 정의가 바뀌었거나 삭제되었습니다. 거부로 정리해 주세요.");
+  }
+
   // ── WD-1913 검수 병합으로 관계의 양 끝이 한 노드가 된 항목 ────────────────
 
   /** 1번 항목의 두 끝이 병합으로 모였다는 판정 — 타입 조합 판정(triple)과 없는 key 는 테스트가 고른다. */
