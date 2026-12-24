@@ -10,11 +10,15 @@ import neo4j from 'neo4j-driver';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
 import { getSession, bootstrapConstraints, closeDriver } from './neo4j-client.js';
-import { cleanupMarked, edgeCount, makeNode, nodeExists } from './__fixtures__/neo4j.js';
+import { cleanupMarked, edgeCount, makeNode, nodeExists, nodeProps, waitUntilBlocked } from './__fixtures__/neo4j.js';
 import { mergeEntities } from './synonym-merge.js';
+import { loadTableGraph } from './loader.js';
+import { setEntityProperty } from './property-mutation.js';
 import { addEntity } from './entity-add.js';
+import { addRelation } from './relation-add.js';
 import { reconcileRelation } from './relation-reconcile.js';
 import { GraphTargetMissingError } from './graph-mutation-guard.js';
+import { findStale, removeStale } from './table-cleanup.js';
 import { entityKey } from './resolver.js';
 import { pickCanonicalName } from './semantic-resolver.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
@@ -178,6 +182,93 @@ describe('mergeEntities (실 Neo4j)', () => {
     expect(await readAliases(keeperKey)).toEqual([loserName]);
   });
 
+  // WD-1832 — 표 투영의 「사라진 것 정리」가 출처를 보고 지우므로, 병합이 출처를 잃으면 안 된다.
+  describe('sourceDatasetIds 보존', () => {
+    // 간선 from -> to 의 sourceDatasetIds 와 속성 존재 여부.
+    async function edgeDatasets(from: string, to: string) {
+      const s = getSession();
+      try {
+        const r = await s.run(
+          'MATCH (:Entity {key:$a})-[x:REL]->(:Entity {key:$b}) '
+            + "RETURN x.sourceDatasetIds AS ids, 'sourceDatasetIds' IN keys(x) AS has",
+          { a: from, b: to },
+        );
+        return { ids: r.records[0].get('ids') as number[] | null, has: r.records[0].get('has') as boolean };
+      } finally { await s.close(); }
+    }
+    async function run(cypher: string, params: Record<string, unknown>) {
+      const s = getSession();
+      try { return await s.run(cypher, params); } finally { await s.close(); }
+    }
+
+    // 출처 값은 실 적재(loadTableGraph)가 저장하는 형태(FLOAT)로 심는다.
+    it('노드와 재배선 간선(out·in)의 sourceDatasetIds 가 합쳐진다', async () => {
+      const loser = await cause('ZZTEST_누전', OID);
+      const keeper = await cause('ZZTEST_분전반 누전', OID);
+      const outNeighbor = await cause('ZZTEST_나가는이웃', OID);
+      const inNeighbor = await cause('ZZTEST_들어오는이웃', OID);
+      await run('MATCH (n:Entity {key:$key}) SET n.sourceDatasetIds = [2.0]', { key: loser });
+      await run('MATCH (n:Entity {key:$key}) SET n.sourceDatasetIds = [1.0]', { key: keeper });
+      await run(
+        `MATCH (l:Entity {key:$l}), (k:Entity {key:$k}), (o:Entity {key:$o}), (i:Entity {key:$i})
+         CREATE (l)-[:REL {type:'CAUSED_BY', sourceDatasetIds:[2.0]}]->(o)
+         CREATE (k)-[:REL {type:'CAUSED_BY', sourceDatasetIds:[1.0]}]->(o)
+         CREATE (i)-[:REL {type:'CAUSED_BY', sourceDatasetIds:[2.0]}]->(l)`,
+        { l: loser, k: keeper, o: outNeighbor, i: inNeighbor },
+      );
+
+      await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+
+      const node = await run('MATCH (n:Entity {key:$key}) RETURN n.sourceDatasetIds AS ids', { key: keeper });
+      expect([...node.records[0].get('ids')].sort()).toEqual([1, 2]);
+      expect((await edgeDatasets(keeper, outNeighbor)).ids?.sort()).toEqual([1, 2]);
+      expect((await edgeDatasets(inNeighbor, keeper)).ids).toEqual([2]);
+    });
+
+    // 다른 표의 투영이 존치 노드에 출처를 더하고 아직 커밋하지 않은 사이에 병합이 노드를 읽은 경우.
+    it('병합 도중 다른 투영이 더한 출처를 지우지 않는다', async () => {
+      const loser = await cause('ZZTEST_누전', OID);
+      const keeper = await cause('ZZTEST_분전반 누전', OID);
+      await run('MATCH (n:Entity {key:$key}) SET n.sourceDatasetIds = [2.0]', { key: loser });
+      await run('MATCH (n:Entity {key:$key}) SET n.sourceDatasetIds = [1.0], n.sourceChunkIds = [11.0]', { key: keeper });
+
+      const session = getSession();
+      try {
+        const tx = session.beginTransaction();
+        await tx.run(
+          'MATCH (n:Entity {key:$key}) SET n.sourceDatasetIds = [1.0, 3.0], n.sourceChunkIds = [11.0, 12.0]', { key: keeper },
+        );
+        const merging = mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+        // 병합이 이 락을 기다리기 시작한 뒤에 커밋한다 — 먼저 커밋하면 확인하려는 순서가 아니다.
+        await waitUntilBlocked("currentQuery CONTAINS '_mergeLock'");
+        await tx.commit();
+        await merging;
+      } finally { await session.close(); }
+
+      const node = await run(
+        'MATCH (n:Entity {key:$key}) RETURN n.sourceDatasetIds AS datasets, n.sourceChunkIds AS chunks', { key: keeper },
+      );
+      expect([...node.records[0].get('datasets')].sort()).toEqual([1, 2, 3]);
+      expect([...node.records[0].get('chunks')].sort()).toEqual([11, 12]);
+    });
+
+    it('출처가 없으면 노드·간선에 sourceDatasetIds 속성을 만들지 않는다', async () => {
+      const loser = await cause('ZZTEST_누전', OID);
+      const keeper = await cause('ZZTEST_분전반 누전', OID);
+      const neighbor = await cause('ZZTEST_이웃', OID);
+      await run(
+        "MATCH (l:Entity {key:$l}), (o:Entity {key:$o}) CREATE (l)-[:REL {type:'CAUSED_BY'}]->(o)",
+        { l: loser, o: neighbor },
+      );
+
+      await mergeEntities(CORE_ONTOLOGY, OID, 'Cause', 'ZZTEST_누전', 'ZZTEST_분전반 누전');
+
+      const node = await run("MATCH (n:Entity {key:$key}) RETURN 'sourceDatasetIds' IN keys(n) AS has", { key: keeper });
+      expect(node.records[0].get('has')).toBe(false);
+      expect((await edgeDatasets(keeper, neighbor)).has).toBe(false);
+    });
+  });
+
   // WD-1672 — 재배선된 간선은 원래 간선의 relationId 를 이어받고, 이미 relationId 가 있는 대상 간선은 덮지 않는다.
   describe('relationId 복사', () => {
     // from -> to REL 간선의 relationId(없으면 null, 간선 없으면 undefined)와 저장 타입.
@@ -297,6 +388,325 @@ describe('mergeEntities (실 Neo4j)', () => {
       );
       expect(out).toEqual({ deleted: 1, renamed: 0 });
       expect(await edgeCount(incidentKey, keeperKey)).toBe(0);
+    });
+  });
+
+  // WD-1832 — 지워지는 이름의 표 행은 이후 존치 노드에 적재되므로, 병합이 검수 정정을 옮기지 않으면 표 값으로 되돌아간다.
+  describe('검수 정정 옮기기', () => {
+    const LOSER = 'ZZTEST_누전';
+    const KEEPER = 'ZZTEST_분전반 누전'; // 더 긴 이름 = 존치
+    const merge = () => mergeEntities(CORE_ONTOLOGY, OID, 'Cause', LOSER, KEEPER);
+
+    async function setProps(key: string, props: Record<string, unknown>): Promise<void> {
+      const s = getSession();
+      try { await s.run('MATCH (n:Entity {key:$key}) SET n += $props', { key, props }); }
+      finally { await s.close(); }
+    }
+    const correct = (key: string, name: string, value: string) => setEntityProperty(OID, key, name, 'text', value);
+    const loadKeeperRow = (key: string, properties: Record<string, string>) => loadTableGraph(
+      { entities: [{ key, type: 'Cause', name: KEEPER, properties }], relations: [] }, 901, 1, OID,
+    );
+
+    it('지워지는 쪽의 정정값만 옮긴다 — 정정하지 않은 속성은 옮기지 않고, 정정값은 존치 노드의 미정정 값을 이긴다', async () => {
+      const loser = await cause(LOSER, OID);
+      const keeper = await cause(KEEPER, OID);
+      await setProps(loser, { 미정정: '지워지는 값' });
+      await setProps(keeper, { 설명: '표 값' });
+      await correct(loser, '설명', '사람이 고친 값');
+      await correct(loser, '위치', '2층');
+
+      await merge();
+
+      const p = await nodeProps(keeper);
+      expect(p.설명).toBe('사람이 고친 값');
+      expect(p.위치).toBe('2층');
+      expect(p).not.toHaveProperty('미정정');
+      expect(p.correctedProperties).toEqual(['설명', '위치']);
+    });
+
+    it('양쪽이 같은 속성을 정정했으면 존치 노드의 값이 이기고, 목록은 중복 없는 합집합이다', async () => {
+      const loser = await cause(LOSER, OID);
+      const keeper = await cause(KEEPER, OID);
+      await correct(loser, '설명', '지워지는 쪽 정정');
+      await correct(loser, '위치', '2층');
+      await correct(keeper, '설명', '존치 쪽 정정');
+      await correct(keeper, '등급', '상');
+
+      await merge();
+
+      const p = await nodeProps(keeper);
+      expect(p.설명).toBe('존치 쪽 정정');
+      expect(p.위치).toBe('2층');
+      expect(p.등급).toBe('상');
+      expect(p.correctedProperties).toEqual(['설명', '등급', '위치']);
+    });
+
+    it('정정이 없으면 correctedProperties 를 만들지 않고 속성도 옮기지 않는다', async () => {
+      const loser = await cause(LOSER, OID);
+      const keeper = await cause(KEEPER, OID);
+      await setProps(loser, { 설명: '지워지는 값' });
+
+      await merge();
+
+      const p = await nodeProps(keeper);
+      expect(p).not.toHaveProperty('correctedProperties');
+      expect(p).not.toHaveProperty('설명');
+    });
+
+    it('병합 뒤 표를 다른 값으로 적재해도 옮긴 정정값이 유지된다', async () => {
+      const loser = await cause(LOSER, OID);
+      const keeper = await cause(KEEPER, OID);
+      await correct(loser, '설명', '사람이 고친 값');
+
+      await merge();
+      await loadKeeperRow(keeper, { 설명: '표 값' });
+
+      expect((await nodeProps(keeper)).설명).toBe('사람이 고친 값');
+    });
+
+    it('예약 속성명·값 없는 이름이 섞여 있으면 걸러내고 병합한다', async () => {
+      const loser = await cause(LOSER, OID);
+      const keeper = await cause(KEEPER, OID);
+      await setProps(loser, { correctedProperties: ['name', 'key', '없는속성', '설명'], 설명: '고친 값' });
+      await setProps(keeper, { correctedProperties: ['type'] });
+
+      await merge();
+
+      const p = await nodeProps(keeper);
+      expect(p.name).toBe(KEEPER);
+      expect(p.key).toBe(keeper);
+      expect(p.correctedProperties).toEqual(['설명']);
+    });
+
+    it('correctedProperties 가 배열이 아닌 옛 값이어도 병합·표 적재·정정이 깨지지 않는다', async () => {
+      const loser = await cause(LOSER, OID);
+      const keeper = await cause(KEEPER, OID);
+      await setProps(loser, { correctedProperties: '옛 값' });
+      await setProps(keeper, { correctedProperties: '옛 값' });
+
+      await merge();
+      expect(await nodeProps(keeper)).not.toHaveProperty('correctedProperties');
+
+      await setProps(keeper, { correctedProperties: '옛 값' });
+      await loadKeeperRow(keeper, { 설명: '표 값' });
+      await correct(keeper, '설명', '고친 값');
+      expect((await nodeProps(keeper)).correctedProperties).toEqual(['설명']);
+    });
+  });
+
+  // WD-1832 — 겹친 병합·정리가 노드와 별칭을 잃지 않는다. 끼어드는 순서는 다른 트랜잭션의 락과 호출 순서로 고정한다.
+  describe('겹친 쓰기', () => {
+    // 정리가 「이 온톨로지·데이터셋」 전부를 대상으로 하므로 다른 시험과 겹치지 않는 번호를 쓴다.
+    const RACE_OID = 900087 as VerifiedOntologyId;
+    const DATASET = 901834;
+    const LOSER = 'ZZTEST_누전';
+    const KEEPER = 'ZZTEST_분전반 누전 합선'; // 가장 긴 이름 = 존치
+    const merge = (loserName = LOSER) => mergeEntities(CORE_ONTOLOGY, RACE_OID, 'Cause', loserName, KEEPER);
+
+    async function run(cypher: string, params: Record<string, unknown>) {
+      const s = getSession();
+      try { return await s.run(cypher, params); } finally { await s.close(); }
+    }
+
+    // 기다리게 할 병합·적재·정정 질의를 알아보는 조건.
+    const WRITES = ['_mergeLock', '$keeperKey', 'UNWIND $entities', '$propertyName']
+      .map((part) => `currentQuery CONTAINS '${part}'`).join(' OR ');
+
+    // 다른 트랜잭션이 cypher 를 커밋하지 않고 쥔 상태에서 start 를 시작하고, 모두 락에서 멈추면 커밋한다.
+    async function whileHeld<T>(cypher: string, params: Record<string, unknown>, start: () => Promise<T>[]) {
+      const s = getSession();
+      try {
+        const tx = s.beginTransaction();
+        await tx.run(cypher, params);
+        const started = start();
+        const settled = Promise.allSettled(started);
+        await waitUntilBlocked(WRITES, started.length);
+        await tx.commit();
+        return await settled;
+      } finally { await s.close(); }
+    }
+
+    it.each([['존치', KEEPER], ['지워질', LOSER]])(
+      '병합이 락을 기다리는 동안 %s 노드가 지워지면 실패하고 상대 노드·관계·정정값은 남는다', async (_label, deleted) => {
+        const loser = await cause(LOSER, RACE_OID);
+        const keeper = await cause(KEEPER, RACE_OID);
+        const neighbor = await cause('ZZTEST_이웃', RACE_OID);
+        const survivor = deleted === KEEPER ? loser : keeper;
+        await run("MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) CREATE (a)-[:REL {type:'CAUSED_BY'}]->(b)",
+          { a: survivor, b: neighbor });
+        await setEntityProperty(RACE_OID, survivor, '설명', 'text', '고친 값');
+
+        const [result] = await whileHeld(
+          'MATCH (n:Entity {key:$key}) DETACH DELETE n', { key: entityKey(causeId, deleted) }, () => [merge()],
+        );
+
+        expect(result.status).toBe('rejected');
+        const reason = (result as PromiseRejectedResult).reason;
+        expect(reason).toBeInstanceOf(GraphTargetMissingError);
+        expect(reason.message).toContain('병합할 엔티티가 그래프에 없어 동의어를 병합할 수 없습니다(');
+        expect(await edgeCount(survivor, neighbor)).toBe(1);
+        expect((await nodeProps(survivor)).설명).toBe('고친 값');
+        expect((await nodeProps(survivor)).correctedProperties).toEqual(['설명']);
+      },
+    );
+
+    it('같은 존치 노드로 가는 두 병합이 겹쳐도 두 이름이 모두 aliases 에 남는다', async () => {
+      const other = 'ZZTEST_합선';
+      await cause(LOSER, RACE_OID);
+      await cause(other, RACE_OID);
+      const keeper = await cause(KEEPER, RACE_OID);
+
+      const results = await whileHeld(
+        'MATCH (n:Entity {key:$key}) SET n.name = n.name', { key: keeper }, () => [merge(), merge(other)],
+      );
+
+      expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect([...((await nodeProps(keeper)).aliases as string[])].sort()).toEqual([LOSER, other].sort());
+    });
+
+    // Neo4j 는 지워진 노드에 SET 해도 오류 없이 넘어가 적재가 조용히 사라진다 — 알아채고 다시 해 노드를 새로 만들어야 한다.
+    it('적재가 기다리던 노드를 병합이 지워도 그 노드와 관계가 적재된다', async () => {
+      const loser = await cause(LOSER, RACE_OID);
+      const incident = await cause('ZZTEST_사건', RACE_OID);
+
+      const [result] = await whileHeld('MATCH (n:Entity {key:$key}) DETACH DELETE n', { key: loser }, () => [
+        loadTableGraph({
+          entities: [{ key: loser, type: 'Cause', name: LOSER }],
+          relations: [{ subjectKey: incident, type: 'CAUSED_BY', objectKey: loser }],
+        }, DATASET, 1, RACE_OID),
+      ]);
+
+      expect(result.status).toBe('fulfilled');
+      expect((await nodeProps(loser)).sourceDatasetIds).toEqual([DATASET]);
+      expect(await edgeCount(incident, loser)).toBe(1);
+    });
+
+    it('정정이 기다리던 노드를 병합이 지우면 실패로 알린다', async () => {
+      const loser = await cause(LOSER, RACE_OID);
+
+      const [result] = await whileHeld('MATCH (n:Entity {key:$key}) DETACH DELETE n', { key: loser }, () => [
+        setEntityProperty(RACE_OID, loser, '설명', 'text', '고친 값'),
+      ]);
+
+      expect((result as PromiseRejectedResult).reason).toBeInstanceOf(GraphTargetMissingError);
+    });
+
+    // 살아 있는 행의 L 이 사라진 행의 K 로 합쳐지면, K 와 K 의 간선은 이 데이터셋 출처만 있어도 살아 있는 것이다.
+    it('findStale 뒤에 살아 있는 노드가 후보로 병합되면 그 노드·간선을 지우지 않는다', async () => {
+      const loser = { key: entityKey(causeId, LOSER), type: 'Cause', name: LOSER };
+      const keeper = { key: entityKey(causeId, KEEPER), type: 'Cause', name: KEEPER };
+      const incident = {
+        key: entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'ZZTEST_사건'), type: 'Incident', name: 'ZZTEST_사건',
+      };
+      const causedBy = (objectKey: string) => ({ subjectKey: incident.key, type: 'CAUSED_BY', objectKey });
+      await loadTableGraph(
+        { entities: [incident, loser, keeper], relations: [causedBy(loser.key), causedBy(keeper.key)] }, DATASET, 1, RACE_OID,
+      );
+      await setEntityProperty(RACE_OID, keeper.key, '설명', 'text', '고친 값');
+      // 사건과 L 의 행은 살아 있고 K 의 행만 사라졌다.
+      const stale = await findStale(RACE_OID, DATASET, {
+        nodeKeys: new Set([incident.key, loser.key]),
+        edgeIds: new Set([`${incident.key}|CAUSED_BY|${loser.key}`]),
+      });
+
+      await merge();
+      const counts = await removeStale(RACE_OID, DATASET, stale);
+
+      // 존치 노드와 그 간선을 건너뛰고 그 수를 알린다.
+      expect(counts).toEqual({
+        nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0, aliasChanged: 2,
+      });
+      const props = await nodeProps(keeper.key);
+      expect(props.설명).toBe('고친 값');
+      expect(props.aliases).toEqual([LOSER]);
+      expect(props.sourceDatasetIds).toEqual([DATASET]);
+      expect(await edgeCount(incident.key, keeper.key)).toBe(1);
+    });
+  });
+
+  // WD-1832 — 「청크 출처 속성이 있다」가 곧 승인·문서 출처다. 병합이 표 전용 항목에 빈 목록을 만들면 영영 정리되지 않는다.
+  describe('청크 출처 속성과 정리', () => {
+    const LOSER = 'ZZTEST_누전';
+    const KEEPER = 'ZZTEST_분전반 누전'; // 더 긴 이름 = 존치
+    const DATASET = 7;
+    const loser = { key: entityKey(causeId, LOSER), type: 'Cause', name: LOSER };
+    const keeper = { key: entityKey(causeId, KEEPER), type: 'Cause', name: KEEPER };
+    const incidentName = 'ZZTEST_사건';
+    const incident = {
+      key: entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), incidentName), type: 'Incident', name: incidentName,
+    };
+    const causedBy = (objectKey: string) => ({ subjectKey: incident.key, type: 'CAUSED_BY', objectKey });
+    const merge = () => mergeEntities(CORE_ONTOLOGY, OID, 'Cause', LOSER, KEEPER);
+    // 표 한 번 적재 — 사건에서 주어진 원인들로 관계를 긋는다.
+    const load = (...causes: (typeof loser)[]) => loadTableGraph(
+      { entities: [incident, ...causes], relations: causes.map((c) => causedBy(c.key)) }, DATASET, 1, OID,
+    );
+    // 청크 없이 승인한 것처럼 빈 sourceChunkIds 를 가진 간선으로 만든다(addRelation 이 실제로 남기는 형태).
+    const approveEdge = (objectKey: string) => addRelation(CORE_ONTOLOGY, OID, incident.key, 'CAUSED_BY', objectKey, []);
+
+    // 존치 노드와 (재배선된) 간선의 속성.
+    async function read(): Promise<{ node: Record<string, unknown>; edge: Record<string, unknown> }> {
+      const s = getSession();
+      try {
+        const r = await s.run(
+          'MATCH (:Entity {key:$i})-[x:REL]->(k:Entity {key:$k}) RETURN properties(k) AS node, properties(x) AS edge',
+          { i: incident.key, k: keeper.key },
+        );
+        return { node: r.records[0].get('node'), edge: r.records[0].get('edge') };
+      } finally { await s.close(); }
+    }
+
+    // 표의 행이 모두 사라진 뒤의 정리. 온톨로지 9 의 시험과 무관한 데이터는 건드리지 않게 ZZTEST_ 것만 남긴다.
+    async function cleanup() {
+      const found = await findStale(OID, DATASET, { nodeKeys: new Set(), edgeIds: new Set() });
+      const mine = (key: string) => key.toLowerCase().includes('zztest_');
+      return removeStale(OID, DATASET, {
+        nodes: found.nodes.filter((n) => mine(n.key)),
+        edges: found.edges.filter((e) => mine(e.subjectKey) && mine(e.objectKey)),
+      });
+    }
+
+    it('표 전용 두 노드를 합치면 sourceChunkIds 를 만들지 않아 정리에서 지워진다', async () => {
+      await load(loser, keeper);
+      // 존치 쪽에 간선이 없던 경우(새 재배선 간선)도 보려면 따로 지운다.
+      const s = getSession();
+      try { await s.run('MATCH (:Entity {key:$i})-[x:REL]->(:Entity {key:$k}) DELETE x', { i: incident.key, k: keeper.key }); }
+      finally { await s.close(); }
+
+      await merge();
+
+      const after = await read();
+      expect(after.node).not.toHaveProperty('sourceChunkIds');
+      expect(after.edge).not.toHaveProperty('sourceChunkIds');
+      expect(await cleanup()).toEqual({ nodesDeleted: 2, nodesDetached: 0, nodesKept: 0, edgesDeleted: 1, edgesDetached: 0 });
+      expect(await nodeExists(keeper.key)).toBe(false);
+    });
+
+    it('존치 쪽에 이미 있던 간선과 합쳐도 sourceChunkIds 를 만들지 않는다', async () => {
+      await load(loser, keeper);
+
+      await merge();
+
+      expect((await read()).edge).not.toHaveProperty('sourceChunkIds');
+    });
+
+    it.each([
+      ['지워지는 쪽', LOSER],
+      ['존치 쪽', KEEPER],
+    ])('%s이 청크 없이 승인됐으면 병합 뒤에도 속성이 남아 지워지지 않는다', async (_label, approved) => {
+      await load(loser, keeper);
+      await addEntity(CORE_ONTOLOGY, OID, { entityType: 'Cause', name: approved, sourceChunkIds: [], relations: [] });
+      await approveEdge(entityKey(causeId, approved));
+
+      await merge();
+
+      const after = await read();
+      expect(after.node.sourceChunkIds).toEqual([]);
+      expect(after.edge.sourceChunkIds).toEqual([]);
+      // 사건 노드는 승인된 간선이 남아 있어 그대로 둔다.
+      expect(await cleanup()).toEqual({ nodesDeleted: 0, nodesDetached: 1, nodesKept: 1, edgesDeleted: 0, edgesDetached: 1 });
+      expect(await nodeExists(keeper.key)).toBe(true);
+      expect(await edgeCount(incident.key, keeper.key)).toBe(1);
     });
   });
 });

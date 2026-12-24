@@ -7,14 +7,16 @@ import neo4j from 'neo4j-driver';
 
 const runMock = vi.fn();
 const closeMock = vi.fn().mockResolvedValue(undefined);
-vi.mock('./neo4j-client.js', () => ({ getSession: () => ({ run: runMock, close: closeMock }) }));
+vi.mock('./neo4j-client.js', () => ({ getSession: () => ({
+  run: runMock, executeWrite: (work: (tx: unknown) => unknown) => work({ run: runMock }), close: closeMock,
+}) }));
 
 import { addRelation } from './relation-add.js';
 import { GraphTargetMissingError, OntologyConformanceError } from './graph-mutation-guard.js';
 import { CORE_ONTOLOGY } from './ontology.js';
 import { renamedOntology } from './__fixtures__/ontology.js';
 
-// `RETURN count(x) AS merged` 결과 모킹 — 실제 드라이버는 Integer를 주지만 plain number도 허용된다.
+// `RETURN count(x.type) AS merged` 결과 모킹 — 실제 드라이버는 Integer를 주지만 plain number도 허용된다.
 function mergedCount(n: number) {
   return { records: [{ get: (k: string) => (k === 'merged' ? n : undefined) }] };
 }
@@ -45,7 +47,7 @@ describe('addRelation', () => {
 
     const mergeCall = runMock.mock.calls.find(([cypher]) => cypher.includes('MERGE'));
     // 반영 여부를 확인할 수 있도록 RETURN 절이 반드시 붙어 있어야 한다.
-    expect(mergeCall?.[0]).toContain('RETURN count(x) AS merged');
+    expect(mergeCall?.[0]).toContain('RETURN count(x.type) AS merged');
     expect(mergeCall?.[1].subjectKey).toBe(INCIDENT_KEY);
     expect(mergeCall?.[1].objectKey).toBe(CAUSE_KEY);
     expect(mergeCall?.[1].sourceChunkIds).toEqual([18]);

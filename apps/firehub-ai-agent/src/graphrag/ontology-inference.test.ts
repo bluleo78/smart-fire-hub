@@ -100,6 +100,7 @@ describe('filterProposal', () => {
     expect(r.entities.map((e) => e.type)).not.toContain('aliases');
     expect(r.entities[0].properties.map((p) => p.name)).not.toContain('aliases');
     expect(RESERVED_PROPERTY_NAMES).toContain('aliases');
+    expect(RESERVED_PROPERTY_NAMES).toContain('correctedProperties');
   });
 
   // WD-1187: 백엔드가 100자 넘는 이름 하나로 제안 전체를 400 으로 거부하므로 그 항목만 버린다(100자는 통과).

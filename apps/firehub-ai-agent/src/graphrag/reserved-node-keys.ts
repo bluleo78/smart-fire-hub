@@ -6,4 +6,6 @@ export const RESERVED_NODE_KEYS: ReadonlySet<string> = new Set([
   'key', 'type', 'name', 'sourceChunkIds', 'sourceDatasetIds', 'schemaVersion', 'ontologyId',
   // WD-1668: 같은 key 의 다른 표기 목록(사용자 속성 덮어쓰기 방지).
   'aliases',
+  // WD-1832: 검수로 정정한 속성 이름 목록(표 투영이 덮어쓰지 않을 속성의 표시 — 사용자 속성이 덮어쓰면 안 된다).
+  'correctedProperties',
 ]);

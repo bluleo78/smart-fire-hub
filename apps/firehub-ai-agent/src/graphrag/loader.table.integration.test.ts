@@ -4,6 +4,7 @@ import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { isInt } from 'neo4j-driver';
 import { loadGraph, loadTableGraph } from './loader.js';
+import { setEntityProperty } from './property-mutation.js';
 import { getSession, bootstrapConstraints, closeDriver } from './neo4j-client.js';
 import { ResolvedGraph } from './resolver.js';
 
@@ -134,5 +135,80 @@ describe('loadTableGraph (integration)', () => {
     await loadTableGraph(graph, 602, 1, 9 as VerifiedOntologyId); // relationId 없이 재적재
     const second = await read();
     expect(second.id.toNumber()).toBe(41);
+  });
+
+  // WD-1832: 검수로 정정한 속성은 노드에 이름을 표시해 두고, 표를 다시 투영해도 표 값으로 되돌리지 않는다.
+  const CORRECTED_KEY = '10:zztest_정정';
+  const corrected = (properties: Record<string, number | string>): ResolvedGraph => ({
+    entities: [{ key: CORRECTED_KEY, type: 'Incident', name: 'ZZTEST_정정', properties }],
+    relations: [],
+  });
+  const readCorrected = async () => {
+    const s = getSession();
+    try {
+      const r = await s.run('MATCH (n:Entity {key:$key}) RETURN properties(n) AS p', { key: CORRECTED_KEY });
+      return r.records[0].get('p') as Record<string, unknown>;
+    } finally { await s.close(); }
+  };
+
+  it('속성을 정정하면 correctedProperties 에 이름이 남고 같은 속성은 한 번만 남는다 (WD-1832)', async () => {
+    await loadTableGraph(corrected({ 피해액: 100 }), 901, 1, 9 as VerifiedOntologyId);
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '피해액', 'number', '200');
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '피해액', 'number', '300');
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '원인', 'text', '누전');
+    expect((await readCorrected()).correctedProperties).toEqual(['피해액', '원인']);
+  });
+
+  it('정정한 속성은 표를 다시 적재해도 그대로고, 정정하지 않은 속성은 새 값으로 바뀐다 (WD-1832)', async () => {
+    await loadTableGraph(corrected({ 피해액: 100, 원인: '방화', 층수: 3 }), 901, 1, 9 as VerifiedOntologyId);
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '피해액', 'number', '200');
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '원인', 'text', '누전');
+
+    await loadTableGraph(corrected({ 피해액: 100, 원인: '방화', 층수: 5 }), 901, 1, 9 as VerifiedOntologyId);
+
+    const p = await readCorrected();
+    expect(Number(p.피해액)).toBe(200);
+    expect(p.원인).toBe('누전');
+    expect(Number(p.층수)).toBe(5);
+  });
+
+  it('같은 key 가 한 묶음에 두 번 와도 정정한 속성은 그대로다 (WD-1832)', async () => {
+    await loadTableGraph(corrected({ 피해액: 100 }), 901, 1, 9 as VerifiedOntologyId);
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '피해액', 'number', '200');
+
+    const twice: ResolvedGraph = {
+      entities: [...corrected({ 피해액: 100 }).entities, ...corrected({ 피해액: 101, 층수: 7 }).entities],
+      relations: [],
+    };
+    await loadTableGraph(twice, 901, 1, 9 as VerifiedOntologyId);
+
+    const p = await readCorrected();
+    expect(Number(p.피해액)).toBe(200);
+    expect(Number(p.층수)).toBe(7);
+  });
+
+  it('문서 적재(loadGraph)는 정정한 속성도 지금처럼 덮어쓴다 (WD-1832)', async () => {
+    await loadTableGraph(corrected({ 피해액: 100 }), 901, 1, 9 as VerifiedOntologyId);
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '피해액', 'number', '200');
+    await loadGraph(corrected({ 피해액: 100 }), 902, 1, 9 as VerifiedOntologyId);
+    expect(Number((await readCorrected()).피해액)).toBe(100);
+  });
+
+  // 덮인 값은 더는 정정값이 아니다 — 표시를 남기면 문서 값이 정정으로 굳어 표를 다시 투영해도 바뀌지 않는다.
+  it('문서 적재가 다른 값으로 덮은 속성만 정정 표시에서 빠지고, 다음 표 적재가 그 속성을 바꾼다 (WD-1832)', async () => {
+    await loadTableGraph(corrected({ 피해액: 100, 원인: '방화', 층수: 3 }), 901, 1, 9 as VerifiedOntologyId);
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '피해액', 'number', '200');
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '원인', 'text', '누전');
+    await setEntityProperty(9 as VerifiedOntologyId, CORRECTED_KEY, '층수', 'number', '4');
+
+    // 피해액은 다른 값, 원인은 정정값과 같은 값, 층수는 문서에 없다.
+    await loadGraph(corrected({ 피해액: 150, 원인: '누전' }), 902, 1, 9 as VerifiedOntologyId);
+    expect((await readCorrected()).correctedProperties).toEqual(['원인', '층수']);
+
+    await loadTableGraph(corrected({ 피해액: 100, 원인: '방화', 층수: 3 }), 901, 1, 9 as VerifiedOntologyId);
+    const p = await readCorrected();
+    expect(Number(p.피해액)).toBe(100);
+    expect(p.원인).toBe('누전');
+    expect(Number(p.층수)).toBe(4);
   });
 });

@@ -8,8 +8,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const runMock = vi.fn().mockResolvedValue({ records: [{ get: () => 0 }] });
 const closeMock = vi.fn().mockResolvedValue(undefined);
 
+// executeWrite 는 콜백에 같은 run 을 가진 트랜잭션을 건넨다 — 교착 재시도를 받는 경로인지도 이 호출로 확인한다(WD-1832).
+const executeWriteMock = vi.fn((work: (tx: { run: typeof runMock }) => unknown) => work({ run: runMock }));
+
 vi.mock('./neo4j-client.js', () => ({
-  getSession: () => ({ run: runMock, close: closeMock }),
+  getSession: () => ({ run: runMock, executeWrite: executeWriteMock, close: closeMock }),
 }));
 
 import neo4j from 'neo4j-driver';
@@ -36,7 +39,16 @@ describe('loadGraph', () => {
     // 첫 run 호출 = 노드 MERGE. Cypher에 속성 병합(coalesce)이 포함되어야 한다.
     const [nodeCypher, nodeParams] = runMock.mock.calls[0];
     expect(nodeCypher).toContain('SET n += coalesce(e.properties, {})');
+    // WD-1832: 정정 값을 담고 되돌리는 절(kept)은 표 적재 전용이다 — 문서 적재는 last-write-wins 그대로.
+    expect(nodeCypher).not.toContain('kept');
     expect(nodeParams.entities[0].properties).toEqual({ 피해액: 120_000_000 });
+  });
+
+  // WD-1832: 두 질의 사이에 병합이 끼어 관계가 빠지지 않도록 한 트랜잭션으로 돌린다.
+  it('노드·관계 MERGE 를 executeWrite 하나로 돌린다', async () => {
+    await loadGraph({ entities: [], relations: [] }, 1, 1, 5 as VerifiedOntologyId);
+    expect(executeWriteMock).toHaveBeenCalledTimes(1);
+    expect(runMock).toHaveBeenCalledTimes(2);
   });
 
   // 5-2: 속성 CRUD로 예약어(key/type/name/sourceChunkIds/schemaVersion)와 겹치는 속성명이 편집 시점

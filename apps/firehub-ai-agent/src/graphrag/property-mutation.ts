@@ -1,9 +1,11 @@
 // HITL 승인된 정정 속성값을 Neo4j 엔티티 노드에 write한다(속성 정규화 검수 승인).
 // loader.ts와 동일한 예약키 방어 — 정체성 필드를 덮어써 노드를 깨뜨리지 않게 한다.
 import { getSession } from './neo4j-client.js';
+import { writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { GraphMutationRejectedError, GraphTargetMissingError, affectedCount } from './graph-mutation-guard.js';
 import { RESERVED_NODE_KEYS } from './loader.js';
+import { safeStringListCypher } from './aliases-cypher.js';
 import { normalizePropertyChecked } from './property-normalizer.js';
 
 /** text 정정값 상한 — 속성값은 문장이 아니라 짧은 값이라는 전제. 초과분은 오추출/오입력으로 본다. */
@@ -76,6 +78,7 @@ export function coercePropertyValue(dataType: 'text' | 'number' | 'date', value:
  * ontologyId 로 스코프된 entityKey 노드의 propertyName 속성값을 정정값으로 설정한다.
  * 정정값은 dataType 규약에 맞게 검증·정규화한 뒤 저장한다(#311 — 위반 시 PropertyValueInvalidError).
  * 예약 속성명은 거부한다.
+ * 정정한 속성 이름은 노드의 correctedProperties 에 한 번만 남긴다(WD-1832) — 표를 다시 투영해도 표 값으로 되돌리지 않는 표시.
  * 대상 노드가 없으면(MATCH 미스) 예전에는 조용히 no-op이었고, 호출측은 이를 성공으로 보고 검수 항목을
  * approved로 바꿔 정정 내용이 유실됐다(#310). 이제 반영 건수 0이면 실패로 전파한다.
  *
@@ -93,14 +96,20 @@ export async function setEntityProperty(
   const coerced = coercePropertyValue(dataType, value);
   // 예약키 방어를 통과한 propertyName만으로 병합 맵을 구성한다(동적 키를 JS측에서 안전하게 결정).
   const props: Record<string, number | string> = { [propertyName]: coerced };
+  // 옛 데이터의 비리스트 값은 빈 목록으로 보고 새 목록으로 바꾼다.
+  const corrected = safeStringListCypher('n', 'correctedProperties');
   const session = getSession();
   try {
     // loader.ts와 동일한 맵-병합 관용구(SET n += $props) — Neo4j 버전 무관, 주입 안전.
-    const result = await session.run(
+    // 병합·정리와 겹쳐 실패하면 다시 한다(WD-1832).
+    const result = await writeGraph(session, (tx) => tx.run(
       'MATCH (n:Entity {key: $key}) WHERE n.ontologyId = $ontologyId '
-        + 'SET n += $props RETURN count(n) AS updated',
-      { key: entityKey, ontologyId: ontologyIdParam(ontologyId), props },
-    );
+        + `SET n += $props, n.correctedProperties = CASE WHEN $propertyName IN ${corrected} `
+        + `THEN n.correctedProperties ELSE ${corrected} + $propertyName END `
+        // 락을 기다리는 사이 병합이 노드를 지웠으면 SET 은 오류 없이 넘어가고 key 가 null 이 된다 — 세지 않아 실패로 알린다(WD-1832).
+        + 'RETURN count(n.key) AS updated',
+      { key: entityKey, ontologyId: ontologyIdParam(ontologyId), props, propertyName },
+    ));
     // 판정 기준은 "MATCH가 노드를 찾았는가"다. 정정값이 기존 값과 같아 실제 write가 없어도 성공이어야 한다.
     if (affectedCount(result, 'updated') === 0) {
       throw new GraphTargetMissingError(

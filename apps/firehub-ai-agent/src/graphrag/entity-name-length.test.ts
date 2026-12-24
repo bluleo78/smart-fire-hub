@@ -5,7 +5,9 @@ import { VerifiedOntologyId } from './verified-ontology-id.js';
 
 const runMock = vi.fn();
 const closeMock = vi.fn().mockResolvedValue(undefined);
-vi.mock('./neo4j-client.js', () => ({ getSession: () => ({ run: runMock, close: closeMock }) }));
+vi.mock('./neo4j-client.js', () => ({ getSession: () => ({
+  run: runMock, executeWrite: (work: (tx: unknown) => unknown) => work({ run: runMock }), close: closeMock,
+}) }));
 
 import { addEntity } from './entity-add.js';
 import { assertEntityNameLength, EntityNameTooLongError, GraphMutationRejectedError } from './graph-mutation-guard.js';

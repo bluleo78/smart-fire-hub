@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getSession, closeDriver } from './neo4j-client.js';
 import { cleanupMarked, edgeCount, nodeExists } from './__fixtures__/neo4j.js';
 import { addEntity } from './entity-add.js';
+import { setEntityProperty } from './property-mutation.js';
 import { entityKey } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId, type Ontology } from './ontology.js';
 
@@ -208,6 +209,25 @@ describe('addEntity (실 Neo4j)', () => {
     expect(node.count).toBe(1);
     expect(node.name).toBe('ZZTEST_공백');
     expect(node.aliases).toBeUndefined();
+  });
+
+  // WD-1832: 승인한 값으로 덮인 속성은 더는 정정값이 아니다 — 표시가 남으면 표를 다시 투영해도 바뀌지 않는다.
+  it('승인이 다른 값으로 덮은 속성은 정정 표시에서 빠지고, 비면 속성을 없앤다 (WD-1832)', async () => {
+    const key = entityKey(typeId, 'ZZTEST_정정');
+    const readCorrected = async () => {
+      const s = getSession();
+      try {
+        return (await s.run('MATCH (n:Entity {key:$key}) RETURN n.correctedProperties AS c', { key })).records[0].get('c');
+      } finally { await s.close(); }
+    };
+    await add('ZZTEST_정정');
+    await setEntityProperty(9 as VerifiedOntologyId, key, '설명', 'text', '고친 값');
+    await setEntityProperty(9 as VerifiedOntologyId, key, '위치', 'text', '2층');
+
+    await add('ZZTEST_정정', { 설명: '승인한 값' });
+    expect(await readCorrected()).toEqual(['위치']);
+    await add('ZZTEST_정정', { 위치: '3층' });
+    expect(await readCorrected()).toBeNull();
   });
 
   // 옛 데이터: aliases 가 문자열인 노드에도 에러 없이 새 표기를 리스트로 남긴다.

@@ -7,8 +7,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const runMock = vi.fn().mockResolvedValue({ records: [{ get: () => 0 }] });
 const closeMock = vi.fn().mockResolvedValue(undefined);
 
+// executeWrite 는 콜백에 같은 run 을 가진 트랜잭션을 건넨다(WD-1832).
+const executeWriteMock = vi.fn((work: (tx: { run: typeof runMock }) => unknown) => work({ run: runMock }));
+
 vi.mock('./neo4j-client.js', () => ({
-  getSession: () => ({ run: runMock, close: closeMock }),
+  getSession: () => ({ run: runMock, executeWrite: executeWriteMock, close: closeMock }),
 }));
 
 import neo4j from 'neo4j-driver';
@@ -35,6 +38,19 @@ describe('loadTableGraph', () => {
     // #308: FLOAT 저장을 막기 위해 Integer로 바인딩한다.
     expect(neo4j.isInt(nodeParams.schemaVersion)).toBe(true);
     expect(nodeParams.schemaVersion.toNumber()).toBe(3);
+  });
+
+  // WD-1832: correctedProperties 는 검수 정정 표시라 표의 속성명이 같아도 덮어쓰지 못한다.
+  it('속성명이 correctedProperties 인 입력은 예약 키로 걸러진다', async () => {
+    const graph = {
+      entities: [{
+        key: entityKey(incidentId, 'A'), type: 'Incident' as const, name: 'A',
+        properties: { correctedProperties: '깨진값', 피해액: 1 },
+      }],
+      relations: [],
+    };
+    await loadTableGraph(graph, 77, 3, 9 as VerifiedOntologyId);
+    expect(runMock.mock.calls[0][1].entities[0].properties).toEqual({ 피해액: 1 });
   });
 
   it('관계에도 sourceDatasetIds를 쓴다', async () => {

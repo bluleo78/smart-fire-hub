@@ -6,6 +6,7 @@
 // loader.ts / entity-add.ts와 동일한 sourceChunkIds 누적 관용구를 재사용한다.
 import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
+import { writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { Ontology, RelationType, isRelationType } from './ontology.js';
 import { checkEndpointTriple } from './endpoint-triple.js';
@@ -65,7 +66,8 @@ export async function addRelation(
     const schemaVersion = ontology.schemaVersion;
     // 트리플 정의가 있으면 그 관계 id 를 간선에 쓴다. 타입 스탬프 없는 노드는 트리플을 만들 수 없어 SET 하지 않는다(null → coalesce 가 기존 값 유지).
     const defId = verdict.def?.id;
-    const result = await session.run(
+    // 병합·정리와 겹쳐 실패하면 다시 한다(WD-1832). 기다리던 간선이 지워졌으면 x.type 이 null 이라 세지 않는다 — 실패로 알린다.
+    const result = await writeGraph(session, (tx) => tx.run(
       // 위 끝점 조회가 이미 같은 술어로 걸렀지만 여기서도 건다 — 두 문장 사이에 동시 변경이
        // 끼어들 수 있는 TOCTOU 창이고, 이쪽이 실제로 엣지를 쓰는 문장이다.
        `MATCH (a:Entity {key: $subjectKey}), (b:Entity {key: $objectKey})
@@ -74,12 +76,12 @@ export async function addRelation(
        SET x.schemaVersion = $schemaVersion, x.ontologyId = $ontologyId
        SET x.relationId = coalesce($relationId, x.relationId)
        SET x.sourceChunkIds = coalesce(x.sourceChunkIds, []) + [c IN $sourceChunkIds WHERE NOT c IN coalesce(x.sourceChunkIds, [])]
-       RETURN count(x) AS merged`,
+       RETURN count(x.type) AS merged`,
       // schemaVersion도 INTEGER로 바인딩한다 — plain number는 FLOAT로 저장돼 읽기측이 깨진다(#308).
       // ontologyId 스탬프는 loader.ts/entity-add.ts와 동일한 last-write-wins 관용구다(#678).
       { subjectKey, objectKey, relType, schemaVersion: neo4j.int(schemaVersion), ontologyId: ontologyIdInt, sourceChunkIds,
         relationId: defId === undefined ? null : neo4j.int(defId) },
-    );
+    ));
     // 판정 기준은 "MATCH가 양 끝점을 바인딩했는가"(=MERGE가 실행됐는가)이지 "엣지가 새로 생겼는가"가 아니다.
     // 이미 같은 엣지가 있으면 relationshipsCreated는 0이지만 원하는 상태는 충족된 것이므로 성공이어야 한다.
     if (affectedCount(result, 'merged') === 0) {

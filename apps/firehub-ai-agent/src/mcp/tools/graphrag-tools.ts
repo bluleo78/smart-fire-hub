@@ -13,6 +13,8 @@ import type { ResolvedGraph } from '../../graphrag/resolver.js';
 import { bootstrapConstraints } from '../../graphrag/neo4j-client.js';
 import { retrieve } from '../../graphrag/retriever.js';
 import { projectTableDataset, DataPage } from '../../graphrag/table-projection.js';
+import { loadMergeRedirects } from '../../graphrag/merge-redirects.js';
+import { findStale, removeStale } from '../../graphrag/table-cleanup.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
 import { reconcileIngestedEdges } from '../../graphrag/relation-reconcile.js';
 import type { ReconcileDeps } from '../../graphrag/ingest-reconcile.js';
@@ -47,6 +49,14 @@ const ITEM_TYPE_TO_DB: Record<string, string> = {
 const ITEM_TYPE_FROM_DB: Record<string, string> = Object.fromEntries(
   Object.entries(ITEM_TYPE_TO_DB).map(([short, db]) => [db, short]),
 );
+/**
+ * api 가 404 로 답한 오류인가. api-client 인터셉터가 던지는 에러는 status를 직접 실어 보낸다(#423).
+ * response.status는 과거 형태/직접 axios 에러 호환을 위한 폴백.
+ */
+function isNotFound(err: unknown): boolean {
+  const e = err as { status?: number; response?: { status?: number } } | undefined;
+  return (e?.status ?? e?.response?.status) === 404;
+}
 /** LLM이 쓰는 짧은 itemType을 서버 필터 파라미터용 긴 이름으로 변환(모르는 값은 그대로 통과). */
 function toDbItemType(itemType?: string): string | undefined {
   return itemType == null ? itemType : (ITEM_TYPE_TO_DB[itemType] ?? itemType);
@@ -396,7 +406,12 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_project_table',
-      `TABLE 데이터셋의 행을 승인된(active) 매핑에 따라 지식 그래프(Neo4j)에 결정적으로 투영한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE}`,
+      `TABLE 데이터셋의 행을 승인된(active) 매핑에 따라 지식 그래프(Neo4j)에 결정적으로 투영한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE} `
+        // WD-1832: 사라진 것 정리 결과를 사용자에게 어떻게 알릴지.
+        + '지금 연결된 온톨로지 안에서, 이번에 나오지 않은 이 데이터셋의 노드·관계는 정리한다(다른 출처가 있으면 출처만 뺀다). cleanup.nodesKept 는 다른 출처의 관계가 붙어 있어 지우지 않고 그대로 둔 노드 수이니 0 보다 크면 알린다. '
+        + 'cleanup.skipped 가 있으면 투영하는 동안 표(rows_changed)나 매핑(mapping_changed)이 바뀌어 정리를 미룬 것이니 다시 투영하라고 알린다. cleanup.aliasChanged 는 정리하는 동안 다른 이름이 합쳐져 건너뛴 노드·관계 수이니 있으면 다시 투영하라고 알린다. '
+        + 'cleanup.failed 면 정리를 마치지 못했다고 알린다 — 일부는 이미 지워졌을 수 있고 이때의 정리 수 0 은 실제 값이 아니니 '
+        + '「하나도 지우지 않았다」고 말하지 않는다. 다시 투영하면 이어 정리된다.',
       { datasetId: z.number().describe('투영할 TABLE 데이터셋 ID') },
       async (args: { datasetId: number }) => {
         // Neo4j 제약 보장 → 매핑 조회(active 게이트) → 바인딩 온톨로지 로드 → 투영.
@@ -421,6 +436,17 @@ export function registerGraphragTools(
             onPageProjected: (rows) => { rowsDone += rows; },
             // 투영 마무리 맞추기(WD-1657): 적재와 같은 방식으로 캐시 우회 재조회 + 노드 맞추기.
             reconcile: reconcileDepsFor(ontologyId),
+            // WD-1832: 병합한 이름 돌려 쓰기와 사라진 것 정리 — 검증된 온톨로지·이 데이터셋으로 묶는다.
+            loadRedirects: () => loadMergeRedirects(ontologyId),
+            cleanup: {
+              findStale: (written) => findStale(ontologyId, args.datasetId, written),
+              removeStale: (stale) => removeStale(ontologyId, args.datasetId, stale),
+              // 404 는 「매핑이 없어졌다」는 답이고, 그 밖의 오류는 확인을 못 한 것이라 그대로 던진다(정리 failed).
+              readMapping: () => shareClient.getDatasetMapping(args.datasetId).catch((err: unknown) => {
+                if (isNotFound(err)) return null;
+                throw err;
+              }),
+            },
           },
           args.datasetId, ontology, ontologyId, mapping.spec,
         ).catch(async (err: unknown) => {
@@ -437,7 +463,10 @@ export function registerGraphragTools(
           schemaVersionAtIngest: ontology.schemaVersion,
           chunkCount: summary.rowCount, nodeCount: summary.nodeCount, edgeCount: summary.edgeCount,
           // 마무리 맞추기 실패는 그래프가 스키마와 어긋난 채 남을 수 있어 PARTIAL(WD-1657).
-          extractionFailures: 0, status: summary.reconciled.failed ? 'PARTIAL' : 'SUCCESS',
+          // 정리를 마치지 못한 것(WD-1832)도 사라진 노드가 남아 있을 수 있어 PARTIAL.
+          extractionFailures: 0,
+          status: summary.reconciled.failed || summary.cleanup.failed || summary.cleanup.skipped || summary.cleanup.aliasChanged
+            ? 'PARTIAL' : 'SUCCESS',
         }, '표 투영');
         return jsonResult(summary);
       },
@@ -456,12 +485,7 @@ export function registerGraphragTools(
         try {
           existing = await shareClient.getDatasetMapping(args.datasetId);
         } catch (err) {
-          // api-client 인터셉터가 던지는 에러는 status를 직접 실어 보낸다(#423).
-          // response.status는 과거 형태/직접 axios 에러 호환을 위한 폴백.
-          const status =
-            (err as { status?: number; response?: { status?: number } })?.status ??
-            (err as { response?: { status?: number } })?.response?.status;
-          if (status !== 404) throw err; // 404만 "매핑 없음"으로 취급, 그 외 에러는 전파
+          if (!isNotFound(err)) throw err; // 404만 "매핑 없음"으로 취급, 그 외 에러는 전파
         }
         if (existing?.status === 'active' && !args.force) {
           throw new Error(
