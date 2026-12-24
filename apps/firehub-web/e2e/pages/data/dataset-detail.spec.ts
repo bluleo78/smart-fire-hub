@@ -183,6 +183,8 @@ test.describe('데이터셋 상세 페이지', () => {
     await input.fill('화재');
     const add = page.getByRole('button', { name: '추가', exact: true });
 
+    const backgroundOf = () => add.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const restingBackground = await backgroundOf();
     const first = await holdPost(500, serverError);
     await add.focus();
     await page.keyboard.press('Enter');
@@ -192,6 +194,10 @@ test.describe('데이터셋 상세 페이지', () => {
     await add.click({ force: true });
     await expect(add).toBeFocused();
     await expectSingleHeldRequest(() => first.requests.length);
+    // 마우스가 위에 있어도 잠긴 동안은 누를 수 있는 것처럼 색이 바뀌지 않는다(리뷰 후속) — 위 누름이 마우스를 버튼에 두었다
+    expect(await add.evaluate((el) => el.matches(':hover'))).toBe(true);
+    await add.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished))); // 색 전환이 끝난 뒤에 잰다
+    expect(await backgroundOf()).toBe(restingBackground);
 
     first.release();
     await expect(page.getByText('서버 오류')).toBeVisible();

@@ -451,19 +451,47 @@ export function useUpdateStatus(id: number) {
   });
 }
 
+/** 태그 이름이 같은지 — 대소문자는 구분하지 않는다. "Test"와 "test"는 동일 태그로 취급 (#671) */
+export const isSameTag = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** 상세 캐시의 태그 목록만 고친다 — 다시 읽기 전에(또는 다시 읽기가 실패해도) 칩·추천·중복 검사가 바뀐 태그를 알게 한다 (WD-1778) */
+function patchCachedTags(queryClient: QueryClient, datasetId: number, patch: (tags: string[]) => string[]) {
+  patchCachedDetail(queryClient, datasetId, (detail) => ({ ...detail, tags: patch(detail.tags ?? []) }));
+}
+
+/** 태그가 바뀐 뒤 다시 읽을 것 — 상세·목록과, 추천이 쓰는 전체 태그 목록 (WD-1778) */
+function invalidateTagQueries(queryClient: QueryClient) {
+  queryClient.invalidateQueries({ queryKey: ['datasets'] });
+  queryClient.invalidateQueries({ queryKey: ['tags'] });
+}
+
+const addTagMutationKey = (datasetId: number) => ['add-tag', datasetId] as const;
+
+/**
+ * 부르는 순간 그 태그가 이미 붙어 있거나 추가 중인지 답하는 함수를 돌려준다 (WD-1778).
+ * 왜: 제거 토스트의 「되돌리기」는 토스트가 뜬 때의 값을 붙들고, 화면이 다른 데이터셋으로 바뀐 뒤에도 눌린다 — 렌더 값 대신 캐시를 읽는다.
+ */
+export function useIsTagTakenNow(datasetId: number) {
+  const queryClient = useQueryClient();
+  return (tag: string) => {
+    const attached = queryClient.getQueryData<DatasetDetailResponse>(datasetDetailKey(datasetId))?.tags ?? [];
+    const adding = queryClient
+      .getMutationCache()
+      .findAll({ mutationKey: addTagMutationKey(datasetId), status: 'pending' })
+      .map((mutation) => mutation.state.variables as string);
+    return [...attached, ...adding].some((t) => isSameTag(t, tag));
+  };
+}
+
 export function useAddTag(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: addTagMutationKey(datasetId),
     mutationFn: (tagName: string) => datasetsApi.addTag(datasetId, tagName),
     onSuccess: (_res, tagName) => {
-      // 다시 읽기 전에(또는 다시 읽기가 실패해도) 칩·추천·중복 검사가 추가한 태그를 알게 한다 — 추천에 남아 있으면 다시 눌러 중복 오류가 난다 (WD-1778)
-      patchCachedDetail(queryClient, datasetId, (detail) => {
-        const tags = detail.tags ?? [];
-        const exists = tags.some((t) => t.toLowerCase() === tagName.toLowerCase());
-        return exists ? detail : { ...detail, tags: [...tags, tagName] };
-      });
-      queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
-      queryClient.invalidateQueries({ queryKey: ['datasets'] });
+      // 추천에 남아 있으면 다시 눌러 중복 오류가 난다 (WD-1778)
+      patchCachedTags(queryClient, datasetId, (tags) => (tags.some((t) => isSameTag(t, tagName)) ? tags : [...tags, tagName]));
+      invalidateTagQueries(queryClient);
     },
   });
 }
@@ -472,11 +500,10 @@ export function useRemoveTag(datasetId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (tagName: string) => datasetsApi.removeTag(datasetId, tagName),
+    // 칩에 남아 있으면 같은 태그를 다시 넣을 때 「이미 추가된 태그입니다」로 막힌다 (WD-1778)
+    onSuccess: (_res, tagName) => patchCachedTags(queryClient, datasetId, (tags) => tags.filter((t) => !isSameTag(t, tagName))),
     // 실패해도 다시 읽는다 — 다른 탭에서 이미 지운 태그(404, WD-242)가 화면에 계속 남지 않게
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
-      queryClient.invalidateQueries({ queryKey: ['datasets'] });
-    },
+    onSettled: () => invalidateTagQueries(queryClient),
   });
 }
 
