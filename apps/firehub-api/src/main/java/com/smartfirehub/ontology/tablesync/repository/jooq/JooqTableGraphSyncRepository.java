@@ -66,11 +66,12 @@ class JooqTableGraphSyncRepository implements TableGraphSyncRepository {
 
   @Override
   public boolean request(long datasetId, Long changedBy, Instant now) {
-    if (!hasActiveMapping(datasetId)) return false;
+    // 잠금 순서: (작업 행이 없을 때만) 데이터셋 KEY SHARE → 매핑 공유 잠금 → 작업 행. 행이 있는데 데이터셋을 잡으면, 데이터셋을
+    // FOR UPDATE 로 쥐고 매핑을 고치는 필드 변경·삭제와 매핑 잠금을 쥔 이름 변경이 서로 기다린다. 존재 확인은 잠그지 않는다.
+    if (!rowExists(datasetId) && !lockDataset(datasetId)) return false;
+    if (!lockActiveMapping(datasetId)) return false;
     Locked row = lockRow(datasetId);
     if (row == null) {
-      // 새 행 — 데이터셋 행을 먼저 잡는다(비우기·교체의 FOR UPDATE 와 거꾸로 기다리지 않게).
-      if (!lockDataset(datasetId)) return false;
       // 세대 2: 세대 1 은 배포 시드 표지라, 편집으로 생긴 행이 시드 뒤로 밀리지 않게 한 번 올려 넣는다.
       if (insertIfAbsent(
           datasetId, 2, changedBy, now, TableGraphSyncRepository.debouncedNextAttempt(now, now))) {
@@ -103,6 +104,25 @@ class JooqTableGraphSyncRepository implements TableGraphSyncRepository {
     }
     step.where(TABLE_GRAPH_SYNC.DATASET_ID.eq(datasetId)).execute();
     return true;
+  }
+
+  private boolean rowExists(long datasetId) {
+    return dsl.fetchExists(
+        dsl.selectOne().from(TABLE_GRAPH_SYNC).where(TABLE_GRAPH_SYNC.DATASET_ID.eq(datasetId)));
+  }
+
+  /**
+   * 매핑 행을 공유 잠금으로 읽어 활성인지 본다 — 활성화와 차례를 맞춘다. 상태를 WHERE 로 거르지 않는 것은, 거르면 활성화 중(옛 값 draft)인 행을 기다리지
+   * 않고 지나치기 때문이다.
+   */
+  private boolean lockActiveMapping(long datasetId) {
+    String status =
+        dsl.select(M_STATUS)
+            .from(MAPPING)
+            .where(M_DATASET_ID.eq(datasetId))
+            .forShare()
+            .fetchOne(M_STATUS);
+    return "active".equals(status);
   }
 
   private Locked lockRow(long datasetId) {
@@ -257,6 +277,16 @@ class JooqTableGraphSyncRepository implements TableGraphSyncRepository {
   }
 
   @Override
+  public boolean saveRowCountIfUnchanged(long datasetId, String token, long rowCount) {
+    return dsl.update(TABLE_GRAPH_SYNC)
+            .set(TABLE_GRAPH_SYNC.ROW_COUNT, rowCount)
+            .where(owned(datasetId, token))
+            .and(TABLE_GRAPH_SYNC.GENERATION.eq(TABLE_GRAPH_SYNC.CLAIMED_GENERATION))
+            .execute()
+        > 0;
+  }
+
+  @Override
   public boolean release(long datasetId, String token, Instant now) {
     return finish(PENDING, now)
             .set(TABLE_GRAPH_SYNC.NEXT_ATTEMPT_AT, utc(now))
@@ -387,18 +417,12 @@ class JooqTableGraphSyncRepository implements TableGraphSyncRepository {
   }
 
   @Override
-  public int requestAllActive(Instant now) {
-    List<Long> ids =
-        dsl.select(M_DATASET_ID)
-            .from(MAPPING)
-            .where(M_STATUS.eq("active"))
-            .orderBy(M_DATASET_ID)
-            .fetch(M_DATASET_ID);
-    int count = 0;
-    for (Long id : ids) {
-      if (request(id, null, now)) count++;
-    }
-    return count;
+  public List<Long> findActiveMappingDatasetIds() {
+    return dsl.select(M_DATASET_ID)
+        .from(MAPPING)
+        .where(M_STATUS.eq("active"))
+        .orderBy(M_DATASET_ID)
+        .fetch(M_DATASET_ID);
   }
 
   @Override

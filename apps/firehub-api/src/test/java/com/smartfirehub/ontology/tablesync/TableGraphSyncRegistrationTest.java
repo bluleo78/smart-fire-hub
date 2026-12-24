@@ -7,6 +7,7 @@ import static org.jooq.impl.DSL.name;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
@@ -31,6 +32,7 @@ import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.ontology.service.OntologyService;
+import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
 import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
@@ -83,6 +85,7 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
   @Autowired private AnalyticsQueryExecutionService analyticsExecution;
   @MockitoBean private ExecutorClient executorClient;
   @MockitoSpyBean private TableGraphSyncRequester requester;
+  @MockitoSpyBean private TableGraphSyncRepository syncRepository;
 
   private Long userId;
   private Long ontologyId;
@@ -488,7 +491,9 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
     long target = mapped();
     seed(target);
     executorReturns(true);
-    doThrow(new IllegalStateException("등록 실패")).when(requester).requestAll(any(), any());
+    doThrow(new IllegalStateException("등록 실패"))
+        .when(syncRepository)
+        .request(anyLong(), any(), any());
 
     var response = withExecutor(() -> chartInReadOnlyTx(delete(target), false));
 
@@ -513,7 +518,9 @@ class TableGraphSyncRegistrationTest extends IntegrationTestBase {
     long target = mapped();
     seed(target);
     executorReturns(true);
-    doThrow(new IllegalStateException("등록 실패")).when(requester).requestAll(any(), any());
+    doThrow(new IllegalStateException("등록 실패"))
+        .when(syncRepository)
+        .request(anyLong(), any(), any());
 
     var response = withExecutor(() -> analyticsInRolledBackTx(delete(target)));
 

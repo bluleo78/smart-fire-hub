@@ -356,6 +356,19 @@ public class MysqlDataRowStore implements DataRowStore {
         });
   }
 
+  /** 행 문장에 이미 걸린 60초 queryTimeout 을 넘기면 빈 값({@code limit} 은 따로 걸지 않는다). */
+  @Override
+  public java.util.OptionalLong countRowsWithin(String tableName, java.time.Duration limit) {
+    try {
+      return java.util.OptionalLong.of(countRows(tableName, List.of(), null, null));
+    } catch (RuntimeException e) {
+      for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+        if (cause instanceof java.sql.SQLTimeoutException) return java.util.OptionalLong.empty();
+      }
+      throw e;
+    }
+  }
+
   // ---------- 행 수 통계(WD-80) ----------
 
   /**

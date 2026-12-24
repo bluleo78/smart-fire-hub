@@ -39,12 +39,16 @@ import com.smartfirehub.ontology.tablesync.TableGraphSyncRow;
 import com.smartfirehub.ontology.tablesync.TableGraphSyncState;
 import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
 import com.smartfirehub.ontology.tablesync.service.TableGraphSyncWorker.Lane;
+import com.smartfirehub.support.DataStoreTestConnections;
 import com.smartfirehub.support.DatasetLinkTestSupport;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.OntologyTestSupport;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TestUsers;
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -65,6 +69,7 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import tools.jackson.databind.JsonNode;
@@ -79,6 +84,7 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
       new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
 
   @Autowired private TableGraphSyncRepository repository;
+  @Autowired private TableGraphSyncRequester requester;
   @Autowired private TableGraphSyncSource source;
   @Autowired private TableGraphSyncPolicyGate realGate;
   @Autowired private TableGraphSyncWorker contextWorker;
@@ -91,6 +97,7 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
   @Autowired private DSLContext dsl;
   @Autowired @DataStoreDb private DSLContext dataDsl;
   @Autowired private PasswordEncoder encoder;
+  @Autowired private Environment env;
 
   private Long userId;
   private Long ontologyId;
@@ -399,6 +406,9 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
 
     assertThat(agent.getAllServeEvents()).isEmpty();
     assertThat(row(id).lastError()).isEqualTo("매핑이 쓰는 필드가 데이터셋에 없습니다: gone");
+    assertThat(ingestService.history(id))
+        .extracting(GraphIngestResponse::status)
+        .containsExactly("FAILED");
   }
 
   @Test
@@ -419,7 +429,7 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
   }
 
   @Test
-  void 정책이_불허면_호출_없이_실패_문구를_남긴다() {
+  void 정책이_불허면_호출_없이_실패_문구와_FAILED_이력을_남긴다() {
     long id = dataset(rows(1));
     Mockito.when(gate.allowed(id)).thenReturn(false);
 
@@ -428,6 +438,9 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
     assertThat(agent.getAllServeEvents()).isEmpty();
     assertThat(row(id).state()).isEqualTo(TableGraphSyncState.FAILED);
     assertThat(row(id).lastError()).isEqualTo("데이터셋 보안 등급이 AI 사용이나 공유를 막아 반영하지 못했습니다");
+    assertThat(ingestService.history(id))
+        .extracting(GraphIngestResponse::status, GraphIngestResponse::chunkCount)
+        .containsExactly(org.assertj.core.api.Assertions.tuple("FAILED", 0));
   }
 
   @Test
@@ -492,21 +505,43 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
   }
 
   @Test
-  void FAILED_와_failed_는_까닭을_남기고_이력은_없다() {
+  void FAILED_와_failed_는_까닭을_남기고_첫_실패만_FAILED_이력에_남긴다() {
     long outcome = dataset(rows(1));
     long failed = dataset(rows(1));
 
     script(done("FAILED", "원본에서 사라진 노드·관계를 정리하지 못했습니다."));
     run(outcome);
     agent.resetScenarios();
-    script(reply("\"state\":\"failed\",\"message\":\"그래프 저장소 오류로 반영하지 못했습니다.\""));
+    script(
+        "{\"progress\":0,\"rowsDone\":5,\"state\":\"failed\",\"message\":\"그래프 저장소 오류로 반영하지 못했습니다.\"}");
     run(failed);
 
     assertThat(row(outcome).lastError()).isEqualTo("원본에서 사라진 노드·관계를 정리하지 못했습니다.");
     assertThat(row(failed).lastError()).isEqualTo("그래프 저장소 오류로 반영하지 못했습니다.");
     assertThat(row(failed).attemptCount()).isEqualTo(1);
-    assertThat(ingestService.history(outcome)).isEmpty();
-    assertThat(ingestService.history(failed)).isEmpty();
+    // done 의 FAILED 는 요약의 노드·간선 수를, 요약 없는 failed 는 0 을 남긴다. 행 수는 마지막 응답의 rowsDone 이다.
+    assertThat(ingestService.history(outcome))
+        .singleElement()
+        .satisfies(
+            h -> {
+              assertThat(h.status()).isEqualTo("FAILED");
+              assertThat(h.nodeCount()).isEqualTo(2);
+              assertThat(h.edgeCount()).isEqualTo(1);
+            });
+    assertThat(ingestService.history(failed))
+        .singleElement()
+        .satisfies(
+            h -> {
+              assertThat(h.status()).isEqualTo("FAILED");
+              assertThat(h.chunkCount()).isEqualTo(5);
+              assertThat(h.nodeCount()).isZero();
+              assertThat(h.edgeCount()).isZero();
+            });
+
+    // 재시도의 실패는 이력에 쌓지 않는다.
+    run(failed);
+    assertThat(row(failed).attemptCount()).isEqualTo(2);
+    assertThat(ingestService.history(failed)).hasSize(1);
   }
 
   @Test
@@ -545,7 +580,7 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
                 id));
     Mockito.doAnswer(
             call -> {
-              new TableGraphSyncRequester(repository).requestNow(id, null);
+              requester.requestNow(id, null);
               return true;
             })
         .when(gate)
@@ -632,6 +667,7 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
             ingestService,
             10_000,
             Duration.ofMinutes(5),
+            Duration.ofSeconds(60),
             Clock.systemUTC())
         .process(claim(id), DEFAULT_TEST_TENANT_ID, Lane.ANY);
 
@@ -778,6 +814,93 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
   }
 
   @Test
+  void 행_수를_시간_안에_못_세면_SMALL_줄은_하한값을_적고_내려놓는다() {
+    long id = dataset(rows(1));
+    processor = quickCountProcessor(2);
+    Runnable unlock = lockTable(id);
+    try {
+      processor.process(claim(id), DEFAULT_TEST_TENANT_ID, Lane.SMALL);
+    } finally {
+      unlock.run();
+    }
+
+    assertThat(agent.getAllServeEvents()).isEmpty();
+    assertThat(status(id)).isEqualTo("PENDING");
+    assertThat(row(id).lastError()).isNull();
+    assertThat(row(id).rowCount()).isEqualTo(3);
+  }
+
+  @Test
+  void 행_수를_시간_안에_못_세면_ANY_줄은_반영하고_읽은_행_수로_고친다() {
+    long id = dataset(rows(1));
+    processor = quickCountProcessor(10_000);
+    Runnable unlock = lockTable(id);
+    // 세기 뒤의 정책 확인에서 잠금을 풀고 그때 적힌 행 수를 본다.
+    List<Long> counted = new ArrayList<>();
+    Mockito.doAnswer(
+            call -> {
+              counted.add(row(id).rowCount());
+              unlock.run();
+              return true;
+            })
+        .when(gate)
+        .allowed(id);
+    script(done("SUCCESS", null));
+
+    run(id);
+
+    assertThat(counted).containsExactly(10_001L);
+    assertThat(status(id)).isEqualTo("DONE");
+    assertThat(row(id).rowCount()).isEqualTo(3);
+  }
+
+  @Test
+  void ANY_줄은_큰_표로_이미_적혀_있으면_다시_세지_않고_읽은_행_수를_적는다() {
+    long id = dataset(rows(3));
+    TableGraphSyncSource counting =
+        Mockito.mock(TableGraphSyncSource.class, AdditionalAnswers.delegatesTo(source));
+    TableGraphSyncJob claimed = claim(id);
+    var known =
+        new TableGraphSyncJob(
+            claimed.id(), claimed.datasetId(), claimed.claimToken(), claimed.attemptCount(), 999L);
+    script(done("SUCCESS", null));
+
+    new TableGraphSyncProcessor(
+            repository,
+            counting,
+            gate,
+            new TableProjectionClient("http://localhost:" + agent.port(), "test-internal-token"),
+            ingestService,
+            2,
+            Duration.ofMinutes(5),
+            Duration.ofSeconds(60),
+            Clock.systemUTC())
+        .process(known, DEFAULT_TEST_TENANT_ID, Lane.ANY);
+
+    Mockito.verify(counting, Mockito.never())
+        .countRows(ArgumentMatchers.any(), ArgumentMatchers.any());
+    assertThat(status(id)).isEqualTo("DONE");
+    assertThat(row(id).rowCount()).isEqualTo(3);
+  }
+
+  @Test
+  void 시간_초과가_아닌_세기_실패는_실패로_남긴다() {
+    long id = dataset(rows(1));
+    String table = tables.get(id);
+    String qualified = DataSchema.qualify(table);
+    String renamed = DataSchema.qualify(table + "_x");
+    dataDsl.execute("ALTER TABLE " + qualified + " RENAME TO " + table + "_x");
+    try {
+      run(id);
+    } finally {
+      dataDsl.execute("ALTER TABLE " + renamed + " RENAME TO " + table);
+    }
+
+    assertThat(row(id).state()).isEqualTo(TableGraphSyncState.FAILED);
+    assertThat(row(id).rowCount()).isNull();
+  }
+
+  @Test
   void ANY_줄이_막힌_동안_SMALL_줄이_작은_표를_처리한다() throws InterruptedException {
     long big = dataset(rows(3));
     long small = dataset(rows(1));
@@ -856,7 +979,44 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
         ingestService,
         threshold,
         stall,
+        Duration.ofSeconds(60),
         clock);
+  }
+
+  /** 행 수 세기 제한이 1초인 처리기. */
+  private TableGraphSyncProcessor quickCountProcessor(long threshold) {
+    return new TableGraphSyncProcessor(
+        repository,
+        source,
+        gate,
+        new TableProjectionClient("http://localhost:" + agent.port(), "test-internal-token"),
+        ingestService,
+        threshold,
+        Duration.ofMinutes(5),
+        Duration.ofSeconds(1),
+        Clock.systemUTC());
+  }
+
+  /** 풀 밖 연결이 표를 배타 잠금한다 — 돌려준 함수를 부르면 풀린다(세기가 잠금을 기다리다 제한에 걸린다). */
+  private Runnable lockTable(long datasetId) {
+    try {
+      Connection holder = DataStoreTestConnections.openRuntime(env);
+      try (Statement lock = holder.createStatement()) {
+        lock.execute(
+            "LOCK TABLE "
+                + DataSchema.qualify(tables.get(datasetId))
+                + " IN ACCESS EXCLUSIVE MODE");
+      }
+      return () -> {
+        try (holder) {
+          holder.rollback();
+        } catch (SQLException e) {
+          throw new IllegalStateException(e);
+        }
+      };
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private TableGraphSyncWorker worker(long threshold, boolean enabled) {

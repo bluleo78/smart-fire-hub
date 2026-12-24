@@ -37,8 +37,12 @@ export interface ProjectTableDeps {
   loadRedirects?(): Promise<MergeRedirects>;
   // 원본에서 사라진 노드·관계 정리(WD-1832) — 생략 시 정리하지 않는다.
   cleanup?: {
-    // unwritten: 이번에 쓴 노드의 쓰지 않은 온톨로지 속성(WD-1833) — 비운 칸의 옛 값 후보.
-    findStale(written: WrittenItems, unwritten: Iterable<UnwrittenProperties>): Promise<StaleItems>;
+    // unwritten: 이번에 쓴 노드 전부와 그 쓰지 않은 온톨로지 속성(WD-1833) — 비운 칸의 옛 값 후보.
+    // propertyNames: 타입 → 온톨로지 속성 이름 — 여기에 없는 이름(바꾸기 전 이름)도 옛 값 후보다.
+    findStale(
+      written: WrittenItems, unwritten: Iterable<UnwrittenProperties>,
+      propertyNames?: ReadonlyMap<string, ReadonlySet<string>>,
+    ): Promise<StaleItems>;
     removeStale(stale: StaleItems): Promise<CleanupCounts>;
     // 지금의 매핑 — 없어졌으면 null. 삭제 직전에 읽어 투영 도중 매핑이 바뀌었는지 본다.
     readMapping(): Promise<DatasetMapping | null>;
@@ -46,7 +50,8 @@ export interface ProjectTableDeps {
 }
 /** 정리 결과 — skipped·failed 가 있으면 정리를 마치지 못한 것이다. failed 일 때의 0 은 「하나도 안 지웠다」가 아니다. */
 export interface ProjectionCleanup extends CleanupCounts {
-  // 투영하는 동안 표(rows_changed)·매핑(mapping_changed)·온톨로지(ontology_changed, 비운 칸을 지울 때만 본다)가 바뀌어 아무것도 지우지 않았다.
+  // 투영하는 동안 표(rows_changed)·매핑(mapping_changed)·온톨로지(ontology_changed)가 바뀌어 아무것도 지우지 않았다.
+  // 매핑·온톨로지는 정리할 것이 없어도 본다 — 옛 것으로 쓴 결과가 성공으로 끝나지 않게.
   skipped?: 'rows_changed' | 'mapping_changed' | 'ontology_changed';
   // 정리 도중 오류 — 앞 묶음은 이미 커밋됐을 수 있고 그 수는 돌아오지 않는다.
   failed?: true;
@@ -171,12 +176,17 @@ function protectedItems(seen: SeenInTable, redirects: MergeRedirects): WrittenIt
   return { nodeKeys, edgeIds };
 }
 
-// 엔티티 타입 → 이 온톨로지가 정의한 속성 이름(WD-1833). 예약 속성은 적재도 하지 않으므로(loader) 뺀다. 속성이 없는 타입은 담지 않는다.
+// 타입 → 온톨로지의 속성 이름(WD-1833). 옛 이름을 가려내는 표라 속성이 없는 타입도 담는다.
+function allPropertyNames(ontology: Ontology): Map<string, ReadonlySet<string>> {
+  return new Map(ontology.entities.map((def) => [def.type, new Set((def.properties ?? []).map((p) => p.name))]));
+}
+
+// 그중 값을 쓰는 이름 — 예약 속성은 적재도 하지 않으므로(loader) 빼고, 남는 것이 없는 타입은 담지 않는다.
 function propertyNamesByType(ontology: Ontology): Map<string, ReadonlySet<string>> {
   const byType = new Map<string, ReadonlySet<string>>();
-  for (const def of ontology.entities) {
-    const names = (def.properties ?? []).map((p) => p.name).filter((name) => !RESERVED_NODE_KEYS.has(name));
-    if (names.length > 0) byType.set(def.type, new Set(names));
+  for (const [type, all] of allPropertyNames(ontology)) {
+    const names = [...all].filter((name) => !RESERVED_NODE_KEYS.has(name));
+    if (names.length > 0) byType.set(type, new Set(names));
   }
   return byType;
 }
@@ -202,9 +212,11 @@ function collectUnwritten(
   else unwritten.delete(entity.key);
 }
 
-// 쓰지 않은 속성이 남은 노드를 하나씩 내준다.
-function* unwrittenItems(unwritten: Map<string, ReadonlySet<string>>): Generator<UnwrittenProperties> {
-  for (const [key, names] of unwritten) yield { key, names: [...names] };
+// 이번에 쓴 노드를 하나씩 내준다 — 다 쓴 노드도 옛 이름의 값이 남았을 수 있어 빈 목록으로 내준다.
+function* unwrittenItems(
+  keys: Iterable<string>, unwritten: Map<string, ReadonlySet<string>>,
+): Generator<UnwrittenProperties> {
+  for (const key of keys) yield { key, names: [...(unwritten.get(key) ?? [])] };
 }
 
 // 두 병합 표에서 가리키는 곳이 달라진 key 들(양쪽 존치 key). 투영 도중 병합된 노드는 이번에 모은 「쓴 속성」이
@@ -237,23 +249,23 @@ function sameMapping(latest: DatasetMapping | null, ontologyId: VerifiedOntology
 // 모든 쪽을 쓴 뒤 원본에서 사라진 것을 정리한다(WD-1832). 투영은 이미 끝났으므로 실패해도 던지지 않고 failed 로 알린다.
 async function cleanupStale(
   deps: ProjectTableDeps, seen: SeenInTable, unwritten: Iterable<UnwrittenProperties>, redirects: MergeRedirects,
-  unchanged: () => Promise<boolean>, ontologyId: VerifiedOntologyId, schemaVersion: number, mapping: MappingSpec,
+  unchanged: () => Promise<boolean>, ontologyId: VerifiedOntologyId, ontology: Ontology, mapping: MappingSpec,
 ): Promise<ProjectionCleanup> {
   if (!deps.cleanup) return { ...NOTHING_CLEANED };
   try {
-    const stale = await deps.cleanup.findStale(protectedItems(seen, redirects), unwritten);
-    if (stale.nodes.length === 0 && stale.edges.length === 0 && stale.properties.length === 0) return { ...NOTHING_CLEANED };
-    // 쪽을 OFFSET 으로 읽어, 도중에 행이 지워지면 뒤 행을 건너뛴다 — 다시 읽어 같을 때만 지운다.
-    if (!(await unchanged())) return { ...NOTHING_CLEANED, skipped: 'rows_changed' };
+    const stale = await deps.cleanup.findStale(protectedItems(seen, redirects), unwritten, allPropertyNames(ontology));
+    const nothing = stale.nodes.length === 0 && stale.edges.length === 0 && stale.properties.length === 0;
+    // 쪽을 OFFSET 으로 읽어, 도중에 행이 지워지면 뒤 행을 건너뛴다 — 다시 읽어 같을 때만 지운다(지울 것이 있을 때만).
+    if (!nothing && !(await unchanged())) return { ...NOTHING_CLEANED, skipped: 'rows_changed' };
     // 「쓰지 않은 것」은 시작 때의 매핑 기준이다 — 그사이 매핑이 바뀌었으면(이름 칸 rename 포함) 지우지 않는다.
     if (!sameMapping(await deps.cleanup.readMapping(), ontologyId, mapping)) {
       return { ...NOTHING_CLEANED, skipped: 'mapping_changed' };
     }
-    // 비운 칸은 시작 때의 온톨로지 속성 이름으로 판단했다(WD-1833) — 그사이 이름이 바뀌었을 수 있으면 지우지 않는다.
-    if (stale.properties.length > 0 && deps.reconcile
-      && (await deps.reconcile.refetchOntology()).schemaVersion !== schemaVersion) {
+    // 쓴 것도 지울 후보도 시작 때의 온톨로지 기준이다(WD-1833) — 그사이 바뀌었으면 지우지 않고 다시 돌게 한다.
+    if (deps.reconcile && (await deps.reconcile.refetchOntology()).schemaVersion !== ontology.schemaVersion) {
       return { ...NOTHING_CLEANED, skipped: 'ontology_changed' };
     }
+    if (nothing) return { ...NOTHING_CLEANED };
     // 투영이나 확인 읽기 도중 승인된 병합의 존치 노드·간선은 표에 남은 행이 옮겨 간 곳이다 — 병합 표를 다시 읽어 후보에서 뺀다.
     const latest = await readRedirects(deps);
     const { nodes, edges } = withoutWritten(stale, protectedItems(seen, latest));
@@ -341,7 +353,7 @@ export async function projectTableDataset(
       nodeKeys: [...distinctNodeKeys, ...longNameSkips.entityKeys],
       edges: [...writtenEdges.values(), ...longNameSkips.edges.values()],
     },
-    unwrittenItems(unwritten), redirects, unchanged, ontologyId, ontology.schemaVersion, mapping,
+    unwrittenItems(distinctNodeKeys, unwritten), redirects, unchanged, ontologyId, ontology, mapping,
   );
 
   return {

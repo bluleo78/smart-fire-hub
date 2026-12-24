@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,6 +70,10 @@ public class TableGraphSyncProcessor {
   private final GraphIngestService ingestService;
   private final long largeRowThreshold;
   private final Duration stallLimit;
+
+  /** 행 수 세기의 시간 제한 — 세는 동안은 심장박동이 없어 임대보다 짧아야 한다. */
+  private final Duration countTimeout;
+
   private final Clock clock;
 
   /** 앱 종료 중 — 도는 작업을 내려놓는다. */
@@ -82,7 +87,8 @@ public class TableGraphSyncProcessor {
       TableProjectionClient client,
       GraphIngestService ingestService,
       @Value("${firehub.table-graph-sync.large-row-threshold:10000}") long largeRowThreshold,
-      @Value("${firehub.table-graph-sync.stall-seconds:300}") long stallSeconds) {
+      @Value("${firehub.table-graph-sync.stall-seconds:300}") long stallSeconds,
+      @Value("${firehub.table-graph-sync.count-timeout-seconds:60}") long countTimeoutSeconds) {
     this(
         repository,
         source,
@@ -91,6 +97,7 @@ public class TableGraphSyncProcessor {
         ingestService,
         largeRowThreshold,
         Duration.ofSeconds(stallSeconds),
+        Duration.ofSeconds(countTimeoutSeconds),
         Clock.systemUTC());
   }
 
@@ -102,6 +109,7 @@ public class TableGraphSyncProcessor {
       GraphIngestService ingestService,
       long largeRowThreshold,
       Duration stallLimit,
+      Duration countTimeout,
       Clock clock) {
     this.repository = repository;
     this.source = source;
@@ -110,6 +118,7 @@ public class TableGraphSyncProcessor {
     this.ingestService = ingestService;
     this.largeRowThreshold = largeRowThreshold;
     this.stallLimit = stallLimit;
+    this.countTimeout = countTimeout;
     this.clock = clock;
   }
 
@@ -137,6 +146,15 @@ public class TableGraphSyncProcessor {
 
     /** ai-agent 에 살아 있는 실행 — 결과를 받았거나 버리면 null. */
     private String runId;
+
+    /** 읽기 기준 — 열기 전이거나 열지 못했으면 null. */
+    private TableGraphSyncSource.Snapshot snapshot;
+
+    /** 마지막으로 받은 응답 — 실패 이력의 진행 수에 쓴다. */
+    private Reply lastReply;
+
+    /** 지금 행 수를 세지 않았다(시간 초과 또는 큰 표로 이미 앎) — 성공하면 읽은 행 수를 적는다. */
+    private boolean rowCountUnknown;
 
     /** 쪽 번호 → 그 쪽을 읽기 시작할 id(앞 쪽의 마지막 id). 확인 읽기가 0 쪽부터 다시 읽으면 덮어쓴다. */
     private final Map<Integer, Long> cursors = new HashMap<>(Map.of(0, 0L));
@@ -192,7 +210,6 @@ public class TableGraphSyncProcessor {
     }
 
     private void sync(Lane lane) {
-      TableGraphSyncSource.Snapshot snapshot;
       try {
         snapshot = source.open(job.datasetId()).orElse(null);
       } catch (OntologyNotFoundException e) {
@@ -209,11 +226,11 @@ public class TableGraphSyncProcessor {
         return;
       }
 
-      long rowCount = source.countRows(snapshot);
-      if (!repository.saveRowCount(job.datasetId(), job.claimToken(), rowCount)) return;
-      if (lane == Lane.SMALL && rowCount > largeRowThreshold) {
-        // 큰 표는 ANY 줄 하나만 차지하게 내려놓는다(시도 횟수 유지).
-        repository.release(job.datasetId(), job.claimToken(), clock.instant());
+      // ANY 줄에서 큰 표로 이미 적혀 있으면 다시 세지 않는다 — 새 등록은 이 값을 비우므로 남아 있으면 그 뒤 변경이 없었다.
+      Long known = job.rowCount();
+      if (lane == Lane.ANY && known != null && known > largeRowThreshold) {
+        rowCountUnknown = true;
+      } else if (!countRows(lane)) {
         return;
       }
       if (!policyGate.allowed(job.datasetId())) {
@@ -231,14 +248,37 @@ public class TableGraphSyncProcessor {
       var started = client.start(tenantId, request);
       call = null;
       runId = started.runId();
-      drive(snapshot, started.reply());
+      drive(started.reply());
+    }
+
+    /**
+     * 행 수를 세어 적고 큰 표면 SMALL 줄에서 내려놓는다.
+     *
+     * @return 이 줄에서 계속 반영할 것이면 true
+     */
+    private boolean countRows(Lane lane) {
+      OptionalLong counted = source.countRows(snapshot, countTimeout);
+      if (counted.isEmpty()) {
+        // 시간 안에 못 세는 표는 큰 표로 본다. 적는 값은 「이보다 많음」의 하한값이고, 반영에 성공하면 읽은 행 수로 고친다.
+        log.warn("데이터셋 {} 의 행 수를 {} 안에 세지 못해 큰 표로 본다", job.datasetId(), countTimeout);
+        rowCountUnknown = true;
+      }
+      long rowCount = counted.orElse(largeRowThreshold + 1);
+      if (!repository.saveRowCount(job.datasetId(), job.claimToken(), rowCount)) return false;
+      if (lane == Lane.SMALL && rowCount > largeRowThreshold) {
+        // 큰 표는 ANY 줄 하나만 차지하게 내려놓는다(시도 횟수 유지).
+        repository.release(job.datasetId(), job.claimToken(), clock.instant());
+        return false;
+      }
+      return true;
     }
 
     /** 결과가 올 때까지 요청에 답한다. */
-    private void drive(TableGraphSyncSource.Snapshot snapshot, Reply reply) {
+    private void drive(Reply reply) {
       long progress = reply.progress();
       Instant progressedAt = clock.instant();
       while (true) {
+        lastReply = reply;
         if (stopping) {
           releaseForShutdown();
           return;
@@ -252,7 +292,7 @@ public class TableGraphSyncProcessor {
         switch (reply.state()) {
           // 쓰기가 0건이면 작업을 잃은 것이다 — runId 를 남겨 두어 빠져나갈 때 DELETE 한다.
           case "done" -> {
-            if (finish(snapshot, reply)) runId = null;
+            if (finish(reply)) runId = null;
             return;
           }
           case "failed" -> {
@@ -273,7 +313,7 @@ public class TableGraphSyncProcessor {
 
         Answer answer = null;
         if ("need".equals(reply.state())) {
-          answer = answer(snapshot, reply);
+          answer = answer(reply);
           if (answer == null) {
             // 행을 보내기 직전의 정책 판정에서 막혔다.
             cancelRun();
@@ -288,9 +328,9 @@ public class TableGraphSyncProcessor {
     }
 
     /** ai-agent 의 요청 하나를 읽어 답을 만든다. 정책이 행 전송을 막으면 null. */
-    private Answer answer(TableGraphSyncSource.Snapshot snapshot, Reply reply) {
+    private Answer answer(Reply reply) {
       return switch (reply.need()) {
-        case "rows" -> policyGate.allowed(job.datasetId()) ? rows(snapshot, reply.page()) : null;
+        case "rows" -> policyGate.allowed(job.datasetId()) ? rows(reply.page()) : null;
         case "mapping" -> {
           MappingResponse mapping = source.mapping(job.datasetId()).orElse(null);
           yield new MappingAnswer(mapping == null ? null : MappingDocument.of(mapping));
@@ -305,12 +345,12 @@ public class TableGraphSyncProcessor {
     }
 
     /** 한 쪽을 id 키셋으로 읽는다. 다음 쪽 유무를 알려고 한 행 더 읽고, 본문이 크면 반씩 줄인다. */
-    private RowsAnswer rows(TableGraphSyncSource.Snapshot snapshot, int page) {
+    private RowsAnswer rows(int page) {
       Long afterId = cursors.get(page);
       if (afterId == null) {
         throw new IllegalStateException("순서에 없는 쪽 요청: " + page);
       }
-      List<Map<String, Object>> read = read(snapshot, afterId);
+      List<Map<String, Object>> read = read(afterId);
       int size = Math.min(read.size(), PAGE_SIZE);
       RowsAnswer answer = new RowsAnswer(page, read.subList(0, size), read.size() > size);
       while (size > 1
@@ -328,7 +368,7 @@ public class TableGraphSyncProcessor {
      * 행을 읽는다. 읽지 못했는데 그사이 매핑이나 필드가 바뀌었으면 {@link SourceChangedException} — 시작할 때의 열 이름으로 물어 난 오류라
      * 실패로 치지 않는다. 바뀌었는지 확인하지 못하면 원래 오류를 던진다.
      */
-    private List<Map<String, Object>> read(TableGraphSyncSource.Snapshot snapshot, long afterId) {
+    private List<Map<String, Object>> read(long afterId) {
       try {
         return source.rowsAfter(snapshot, afterId, PAGE_SIZE + 1);
       } catch (RuntimeException e) {
@@ -347,18 +387,23 @@ public class TableGraphSyncProcessor {
      *
      * @return 상태를 썼으면 true
      */
-    private boolean finish(TableGraphSyncSource.Snapshot snapshot, Reply reply) {
+    private boolean finish(Reply reply) {
       switch (reply.outcome()) {
         case "SUCCESS" -> {
+          // 끝내기 전(임대를 쥔 동안)에 읽은 행 수를 적는다. 도는 중 새 등록이 있었으면 그 수는 낡았으니 적지 않는다.
+          if (rowCountUnknown) {
+            repository.saveRowCountIfUnchanged(
+                job.datasetId(), job.claimToken(), reply.summary().rowCount());
+          }
           boolean written = repository.complete(job.datasetId(), job.claimToken(), clock.instant());
-          if (written) recordIngest(snapshot, reply, "SUCCESS");
+          if (written) record("SUCCESS");
           return written;
         }
         case "RETRY" -> {
           boolean written =
               TableGraphSyncClosing.requeue(
                   repository, job.datasetId(), job.claimToken(), clock.instant());
-          if (written) recordIngest(snapshot, reply, "PARTIAL");
+          if (written) record("PARTIAL");
           return written;
         }
         default -> {
@@ -367,30 +412,51 @@ public class TableGraphSyncProcessor {
       }
     }
 
-    /** 이력은 최선 노력 — 작업은 이미 닫혔으므로 기록 실패가 상태를 바꾸지 않는다. */
-    private void recordIngest(TableGraphSyncSource.Snapshot snapshot, Reply reply, String status) {
+    private boolean fail(String error) {
+      boolean written =
+          TableGraphSyncClosing.fail(
+              repository,
+              job.datasetId(),
+              job.claimToken(),
+              clock.instant(),
+              error == null ? UNEXPECTED : error);
+      // 물러남이 시작되는 첫 실패만 이력에 남긴다 — 재시도마다 쌓이지 않게.
+      if (written && job.attemptCount() == 0) record("FAILED");
+      return written;
+    }
+
+    /**
+     * 이력을 남긴다 — 실패도 채팅 투영처럼 FAILED 로(행 수는 진행한 만큼, 노드·간선은 요약이 있을 때만). 지식 모델 버전을 알 수 없으면 남기지 않는다. 최선
+     * 노력이라 실패해도 작업 상태는 그대로다.
+     */
+    private void record(String status) {
       try {
+        Integer schemaVersion =
+            snapshot != null
+                ? Integer.valueOf(snapshot.ontology().schemaVersion())
+                : source
+                    .mapping(job.datasetId())
+                    .map(m -> source.ontology(m.ontologyId()).schemaVersion())
+                    .orElse(null);
+        if (schemaVersion == null) return;
+        var summary = lastReply == null ? null : lastReply.summary();
+        int rows =
+            !"FAILED".equals(status)
+                ? summary.rowCount()
+                : lastReply == null ? 0 : (int) lastReply.rowsDone();
         ingestService.record(
             job.datasetId(),
             new RecordGraphIngestRequest(
-                snapshot.ontology().schemaVersion(),
-                reply.summary().rowCount(),
-                reply.summary().nodeCount(),
-                reply.summary().edgeCount(),
+                schemaVersion,
+                rows,
+                summary == null ? 0 : summary.nodeCount(),
+                summary == null ? 0 : summary.edgeCount(),
                 0,
                 status));
       } catch (Exception e) {
-        log.warn("데이터셋 {} 표 그래프 반영 이력 기록 실패", job.datasetId(), e);
+        // 예외 메시지에는 매핑·행 값이 섞일 수 있어 종류만 남긴다.
+        log.warn("데이터셋 {} 표 그래프 반영 이력 기록 실패: {}", job.datasetId(), e.getClass().getName());
       }
-    }
-
-    private boolean fail(String error) {
-      return TableGraphSyncClosing.fail(
-          repository,
-          job.datasetId(),
-          job.claimToken(),
-          clock.instant(),
-          error == null ? UNEXPECTED : error);
     }
 
     /** 살아 있는 실행을 버린다(최선 노력). 인터럽트된 스레드에서도 요청이 나가도록 플래그를 잠시 내린다. */

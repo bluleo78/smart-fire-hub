@@ -38,7 +38,7 @@ import { FireHubApiClient } from '../api-client.js';
 
 const CLEAN = { nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 };
 const STALE = { nodes: [{ key: '10:zztest_old', revision: '' }], edges: [], properties: [] };
-const BLANKS = { nodes: [], edges: [], properties: [{ key: '10:a', revision: '', names: ['p'] }] };
+const BLANKS = { nodes: [], edges: [], properties: [{ key: '10:a', revision: '', type: 'Cause', names: ['p'] }] };
 const FIXED_FAILURE = '그래프에 반영하지 못했습니다.';
 const ontologyWire = {
   domain: 'd', schemaVersion: 1,

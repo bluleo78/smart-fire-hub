@@ -8,33 +8,43 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import com.smartfirehub.dataset.dto.CreateDatasetRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.global.tenant.TenantScopedRunner;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.ontology.service.OntologyService;
 import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.dto.PipelineStepRequest;
 import com.smartfirehub.pipeline.dto.PipelineStepResponse;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
+import com.smartfirehub.pipeline.repository.PipelineRepository;
 import com.smartfirehub.pipeline.repository.PipelineStepRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.OntologyTestSupport;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -46,6 +56,10 @@ class PipelineGraphSyncRegistrationTest extends IntegrationTestBase {
   @Autowired private PipelineExecutionSweeper sweeper;
   @Autowired private PipelineExecutionRepository executionRepository;
   @Autowired private PipelineStepRepository stepRepository;
+  @Autowired private PipelineRepository pipelineRepository;
+  @Autowired private PipelineExecutionRegistry registry;
+  @Autowired private TenantScopedRunner tenantScopedRunner;
+  @Autowired private TableGraphSyncRequester requester;
   @Autowired private PipelineService pipelineService;
   @Autowired private DatasetService datasetService;
   @Autowired private MappingRepository mappingRepository;
@@ -222,6 +236,21 @@ class PipelineGraphSyncRegistrationTest extends IntegrationTestBase {
     assertThat(status(out.id())).isNull();
   }
 
+  @Test
+  void 등록이_두_번_실패해도_다시_시도해_등록한다() {
+    Ds out = mapped();
+    long pipelineId = pipeline(sql("s", "SELECT 'a' AS name", out.id()));
+    doThrow(new IllegalStateException("등록 실패"))
+        .doThrow(new IllegalStateException("등록 실패"))
+        .doCallRealMethod()
+        .when(syncRepository)
+        .request(anyLong(), any(), any());
+
+    assertThat(run(pipelineId, ExecutionCancelCheckHolder.NONE)).isEqualTo("COMPLETED");
+
+    assertThat(status(out.id())).isEqualTo("PENDING");
+  }
+
   // ---------- 끊긴 실행 마감 ----------
 
   /** 주인이 죽은 실행을 심고 마감시킨다. started 인 스텝만 시작 시각을 갖는다. */
@@ -362,18 +391,93 @@ class PipelineGraphSyncRegistrationTest extends IntegrationTestBase {
   }
 
   @Test
-  void 일괄_등록이_실패해도_마감하지_않는다() {
-    Ds out = mapped();
+  void SQL_스텝_마감은_한_데이터셋의_등록이_실패해도_나머지를_등록한다() {
+    Ds broken = mapped();
+    Ds healthy = mapped();
     long executionId =
-        plantStaleExecution(pipeline(sql("a", "SELECT 'a' AS name", out.id())), true);
-    doThrow(new IllegalStateException("등록 실패")).when(syncRepository).requestAllActive(any());
+        plantStaleExecution(pipeline(sql("a", "SELECT 'a' AS name", broken.id())), true);
+    doThrow(new IllegalStateException("등록 실패"))
+        .when(syncRepository)
+        .request(eq(broken.id()), any(), any());
 
     sweep();
+
+    assertThat(status(healthy.id())).isEqualTo("PENDING");
     assertThat(executionStatus(executionId)).isEqualTo("RUNNING");
 
     reset(syncRepository);
     sweep();
     assertThat(executionStatus(executionId)).isEqualTo("FAILED");
-    assertThat(status(out.id())).isEqualTo("PENDING");
+    assertThat(status(broken.id())).isEqualTo("PENDING");
+  }
+
+  @Test
+  void 오래_전에_끊긴_실행도_첫_등록_실패로는_마감하지_않는다() {
+    Ds out = mapped();
+    long executionId = plantStaleExecution(pipeline(python("a", out.id())), new boolean[] {true});
+    doThrow(new IllegalStateException("등록 실패"))
+        .when(syncRepository)
+        .request(eq(out.id()), any(), any());
+
+    sweep();
+
+    assertThat(executionStatus(executionId)).isEqualTo("RUNNING");
+  }
+
+  @Test
+  void 처음_실패한_때부터_유예가_지나면_등록하지_못해도_마감한다() {
+    Ds out = mapped();
+    long executionId = plantStaleExecution(pipeline(python("a", out.id())), new boolean[] {true});
+    doThrow(new IllegalStateException("등록 실패"))
+        .when(syncRepository)
+        .request(eq(out.id()), any(), any());
+    AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
+    PipelineExecutionSweeper timed = sweeperAt(now);
+    Runnable timedSweep =
+        () ->
+            TenantContext.runScoped(
+                DEFAULT_TEST_TENANT_ID, () -> timed.sweepTenant(DEFAULT_TEST_TENANT_ID));
+
+    timedSweep.run();
+    now.set(now.get().plus(Duration.ofMinutes(4)));
+    timedSweep.run();
+    assertThat(executionStatus(executionId)).isEqualTo("RUNNING");
+
+    now.set(now.get().plus(Duration.ofMinutes(2)));
+    timedSweep.run();
+    assertThat(executionStatus(executionId)).isEqualTo("FAILED");
+    assertThat(status(out.id())).isNull();
+  }
+
+  /** 시험이 시각을 옮길 수 있는 정리기(유예 5분). */
+  private PipelineExecutionSweeper sweeperAt(AtomicReference<Instant> now) {
+    Clock clock = Mockito.mock(Clock.class);
+    Mockito.when(clock.instant()).thenAnswer(call -> now.get());
+    return new PipelineExecutionSweeper(
+        executionRepository,
+        pipelineRepository,
+        registry,
+        tenantScopedRunner,
+        applicationContext,
+        Duration.ofMinutes(5),
+        requester,
+        Duration.ofMinutes(5),
+        clock);
+  }
+
+  @Test
+  void 다음_순회는_남은_데이터셋만_등록한다() {
+    Ds broken = mapped();
+    Ds healthy = mapped();
+    plantStaleExecution(pipeline(sql("a", "SELECT 'a' AS name", broken.id())), true);
+    doThrow(new IllegalStateException("등록 실패"))
+        .when(syncRepository)
+        .request(eq(broken.id()), any(), any());
+
+    sweep();
+    sweep();
+
+    verify(syncRepository, times(1)).request(eq(healthy.id()), any(), any());
+    verify(syncRepository, times(2)).request(eq(broken.id()), any(), any());
   }
 }

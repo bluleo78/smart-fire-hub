@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import org.jooq.DSLContext;
 import org.jooq.Record;
@@ -686,16 +687,13 @@ public abstract class TableGraphSyncRepositoryContractTest extends IntegrationTe
   }
 
   @Test
-  void requestAllActive_활성_매핑_데이터셋만_등록한다() {
+  void findActiveMappingDatasetIds_는_활성_매핑_데이터셋만_id_순으로_준다() {
     long a = mappedDataset();
     long b = mappedDataset();
     long draft = insertDataset(tenantId);
     insertMapping(tenantId, draft, ontologyId, "draft");
 
-    assertThat(repository().requestAllActive(Instant.now())).isEqualTo(2);
-
-    assertThat(raw(a).status()).isEqualTo("PENDING");
-    assertThat(raw(b).status()).isEqualTo("PENDING");
+    assertThat(repository().findActiveMappingDatasetIds()).containsExactly(a, b);
     assertThat(raw(draft)).isNull();
   }
 
@@ -756,6 +754,165 @@ public abstract class TableGraphSyncRepositoryContractTest extends IntegrationTe
 
     TenantContext.set(tenantId);
     assertThat(repository().findByDataset(ds)).isPresent();
+  }
+
+  // ── 활성화와 행 쓰기의 차례(매핑 행 공유 잠금) ──
+
+  @Test
+  void request_초안을_본_쓰기가_커밋_전이면_활성화가_기다렸다가_등록한다() throws Exception {
+    long ds = insertDataset(tenantId);
+    insertMapping(tenantId, ds, ontologyId, "draft");
+
+    boolean activated =
+        secondWaitsForFirst(
+            () -> assertThat(repository().request(ds, userId, Instant.now())).isFalse(),
+            () -> {
+              activate(ds);
+              return repository().request(ds, userId, Instant.now());
+            });
+
+    assertThat(activated).isTrue();
+    assertThat(raw(ds).status()).isEqualTo("PENDING");
+  }
+
+  @Test
+  void request_활성화가_커밋_전이면_쓰기의_등록이_기다렸다가_등록한다() throws Exception {
+    long ds = insertDataset(tenantId);
+    insertMapping(tenantId, ds, ontologyId, "draft");
+
+    boolean registered =
+        secondWaitsForFirst(
+            () -> {
+              activate(ds);
+              assertThat(repository().request(ds, userId, Instant.now())).isTrue();
+            },
+            () -> repository().request(ds, userId, Instant.now()));
+
+    assertThat(registered).isTrue();
+    assertThat(raw(ds).generation()).isEqualTo(3);
+  }
+
+  @Test
+  void request_작업_행이_있고_다시_활성화하는_중이어도_쓰기의_등록이_기다린다() throws Exception {
+    long ds = mappedDataset();
+    repository().request(ds, userId, Instant.now());
+    inTenantFixture(
+        tenantId,
+        () -> dsl.execute("update dataset_mapping set status = 'draft' where dataset_id = ?", ds));
+
+    boolean registered =
+        secondWaitsForFirst(
+            () -> activate(ds), () -> repository().request(ds, userId, Instant.now()));
+
+    assertThat(registered).isTrue();
+    assertThat(raw(ds).generation()).isEqualTo(3);
+  }
+
+  @Test
+  void request_작업_행이_있으면_데이터셋_행을_잠그지_않는다() throws Exception {
+    long ds = mappedDataset();
+    repository().request(ds, userId, Instant.now());
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    try {
+      CompletableFuture<Void> holder =
+          CompletableFuture.runAsync(
+              () ->
+                  inTx(
+                      () -> {
+                        dsl.fetch("select id from dataset where id = ? for update", ds);
+                        locked.countDown();
+                        await(release);
+                        return null;
+                      }),
+              pool);
+      await(locked);
+      CompletableFuture<Boolean> request =
+          CompletableFuture.supplyAsync(
+              () ->
+                  TenantContext.runScopedGet(
+                      tenantId, () -> repository().request(ds, userId, Instant.now())),
+              pool);
+
+      assertThat(request.get(10, TimeUnit.SECONDS)).isTrue();
+      release.countDown();
+      holder.get(10, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  private void activate(long datasetId) {
+    dsl.execute("update dataset_mapping set status = 'active' where dataset_id = ?", datasetId);
+  }
+
+  private <T> T inTx(Supplier<T> body) {
+    return TenantContext.runScopedGet(tenantId, () -> tx.execute(s -> body.get()));
+  }
+
+  /**
+   * 첫 트랜잭션이 본문을 마치고 커밋하기 전에 둘째를 시작해, 둘째의 백엔드가 첫째에게 막힌 것을 DB 에서 확인한 뒤 커밋한다. 막히지 않고 끝나면 실패다. 시험 커넥션
+   * 풀이 작아 대기 확인도 첫째의 커넥션으로 한다.
+   */
+  private <T> T secondWaitsForFirst(Runnable first, Supplier<T> second) throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    CountDownLatch firstDone = new CountDownLatch(1);
+    AtomicInteger secondPid = new AtomicInteger();
+    try {
+      CompletableFuture<T> waiter =
+          CompletableFuture.supplyAsync(
+              () -> {
+                await(firstDone);
+                return inTx(
+                    () -> {
+                      secondPid.set((Integer) dsl.fetchValue("select pg_backend_pid()"));
+                      return second.get();
+                    });
+              },
+              pool);
+      CompletableFuture<Void> holder =
+          CompletableFuture.runAsync(
+              () ->
+                  inTx(
+                      () -> {
+                        first.run();
+                        firstDone.countDown();
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                        while (secondPid.get() == 0
+                            || !(Boolean)
+                                dsl.fetchValue(
+                                    "select pg_backend_pid() = any(pg_blocking_pids(?))",
+                                    secondPid.get())) {
+                          if (waiter.isDone() || System.nanoTime() > deadline) {
+                            throw new AssertionError("둘째 트랜잭션이 첫째를 기다리지 않았다");
+                          }
+                          pause(20);
+                        }
+                        return null;
+                      }),
+              pool);
+      holder.get(20, TimeUnit.SECONDS);
+      return waiter.get(20, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void saveRowCountIfUnchanged_는_도는_동안_새_등록이_없을_때만_쓴다() {
+    long ds = mappedDataset();
+    TableGraphSyncJob job = requestAndClaim(ds);
+
+    assertThat(repository().saveRowCountIfUnchanged(ds, job.claimToken(), 12)).isTrue();
+    assertThat(raw(ds).rowCount()).isEqualTo(12);
+    assertThat(repository().saveRowCountIfUnchanged(ds, "other", 13)).isFalse();
+
+    repository().request(ds, userId, Instant.now());
+
+    assertThat(repository().saveRowCountIfUnchanged(ds, job.claimToken(), 14)).isFalse();
+    assertThat(raw(ds).rowCount()).isNull();
   }
 
   private static void await(CountDownLatch latch) {

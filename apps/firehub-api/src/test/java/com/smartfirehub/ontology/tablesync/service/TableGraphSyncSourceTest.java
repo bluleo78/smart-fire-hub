@@ -150,7 +150,7 @@ class TableGraphSyncSourceTest extends IntegrationTestBase {
                 snapshot.columnTypes()));
     long firstId = ((Number) rows.get(0).get("id")).longValue();
     assertThat(source.rowsAfter(snapshot, firstId, 200)).containsExactly(rows.get(1));
-    assertThat(source.countRows(snapshot)).isEqualTo(2);
+    assertThat(source.countRows(snapshot, java.time.Duration.ofSeconds(60))).hasValue(2);
   }
 
   @Test

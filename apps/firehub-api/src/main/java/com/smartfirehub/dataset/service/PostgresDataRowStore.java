@@ -399,6 +399,23 @@ public class PostgresDataRowStore implements DataRowStore {
     return count != null ? count : 0L;
   }
 
+  /** PG 는 SET LOCAL statement_timeout 으로 DB 에서 도는 COUNT 를 실제로 취소한다(트랜잭션 끝에 풀린다). */
+  @Override
+  public java.util.OptionalLong countRowsWithin(String tableName, java.time.Duration limit) {
+    dsl.execute("SET LOCAL statement_timeout = " + limit.toMillis());
+    try {
+      return java.util.OptionalLong.of(countRows(tableName, List.of(), null, null));
+    } catch (RuntimeException e) {
+      // 57014 = 문장 취소(statement_timeout). 트랜잭션은 깨진 상태라 더 읽지 말고 끝내야 한다.
+      for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+        if (cause instanceof java.sql.SQLException sql && "57014".equals(sql.getSQLState())) {
+          return java.util.OptionalLong.empty();
+        }
+      }
+      throw e;
+    }
+  }
+
   private Object[] buildSearchWhereClause(
       StringBuilder sql, List<String> columns, String search, Map<String, String> columnTypes) {
     if (search == null || search.isBlank() || columns.isEmpty()) {

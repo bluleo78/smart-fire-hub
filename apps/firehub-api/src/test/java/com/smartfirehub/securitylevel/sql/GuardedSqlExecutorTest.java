@@ -898,7 +898,7 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
             () -> gate.executeJudgedAnalytics(judgment, 100, false))
         .hasMessage("실행 중 끊김");
 
-    verify(requester).requestAllInNewTransaction(Set.of(7L), viewer.userId());
+    verify(requester).requestAllSafely(Set.of(7L), viewer.userId());
   }
 
   /** 동시 실행 상한(429)으로 시작도 못 한 DML 은 아무것도 쓰지 않았으므로 등록하지 않는다(WD-1833). */

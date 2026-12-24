@@ -48,7 +48,7 @@ const projectWith = (fetchRows: ProjectTableDeps['fetchRows'], spec = mapping, o
     load: loadTableGraph,
     loadRedirects: () => loadMergeRedirects(OID),
     cleanup: {
-      findStale: (written, unwritten) => findStale(OID, DATASET, written, unwritten),
+      findStale: (written, unwritten, byType) => findStale(OID, DATASET, written, unwritten, undefined, undefined, byType),
       removeStale: (stale) => removeStale(OID, DATASET, stale),
       readMapping: async () => ({ spec, status: 'active', ontologyId: OID }),
     },
@@ -245,5 +245,38 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
     expect(await nodeExists(incident('화재 (창고)'))).toBe(true);
     expect(await nodeExists(incident('화재'))).toBe(false);
     expect(await edgeCount(incident('화재 (창고)'), cause('누전'))).toBe(1);
+  });
+
+  it('(14) 속성 이름을 바꿔 다시 투영하면 새 이름에 값이 있고 옛 이름은 없다. 문서와 함께 쓰는 노드·정정한 값·예약 속성·다른 데이터셋 노드는 남는다', async () => {
+    await project([row(1, '화재A', '누전', '100'), row(2, '화재B', '누전', '200'), row(3, '화재C', '누전', '300')]);
+    await loadGraph({ entities: [entity('Incident', '화재B')], relations: [] }, 31, 1, OID);
+    await setEntityProperty(OID, incident('화재C'), '피해액', 'number', '999');
+    await loadTableGraph(
+      { entities: [{ ...entity('Incident', '화재D'), properties: { 피해액: 400 } }], relations: [] }, OTHER_DATASET, 1, OID,
+    );
+    const renamed = {
+      ...CORE_ONTOLOGY,
+      schemaVersion: CORE_ONTOLOGY.schemaVersion + 1,
+      entities: CORE_ONTOLOGY.entities.map((e) => (e.type !== 'Incident' ? e : {
+        ...e, properties: e.properties!.map((p) => (p.name === '피해액' ? { ...p, name: '손해액' } : p)),
+      })),
+    };
+    const spec = {
+      ...mapping,
+      entities: [{ ...mapping.entities[0], properties: [{ column: 'loss', propertyName: '손해액' }] }, mapping.entities[1]],
+    };
+
+    const summary = await project(
+      [row(1, '화재A', '누전', '100'), row(2, '화재B', '누전', '200'), row(3, '화재C', '누전', '300')], spec, renamed,
+    );
+
+    expect(summary.cleanup.propertiesCleared).toBe(1);
+    const a = await nodeProps(incident('화재A'));
+    expect(a.손해액).toBe(100);
+    expect(a).not.toHaveProperty('피해액');
+    expect(a).toMatchObject({ name: 'ZZTEST_화재A', sourceDatasetIds: [DATASET] });
+    expect((await nodeProps(incident('화재B'))).피해액).toBe(200);
+    expect((await nodeProps(incident('화재C'))).피해액).toBe(999);
+    expect((await nodeProps(incident('화재D'))).피해액).toBe(400);
   });
 });

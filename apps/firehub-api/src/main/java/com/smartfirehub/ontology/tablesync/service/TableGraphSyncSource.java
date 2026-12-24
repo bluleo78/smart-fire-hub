@@ -11,12 +11,14 @@ import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.ontology.tablesync.exception.MappingColumnMissingException;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -126,10 +128,10 @@ public class TableGraphSyncSource {
     return rowService.queryRowsAfter(s.tableName(), s.columns(), s.columnTypes(), afterId, size);
   }
 
-  /** 표의 지금 행 수 — 큰 표를 ANY 줄로만 보내는 판단에 쓴다. */
+  /** 표의 지금 행 수 — 큰 표를 ANY 줄로만 보내는 판단에 쓴다. 저장소의 시간 제한을 넘겨 세지 못했으면 빈 값. */
   @Transactional(readOnly = true)
-  public long countRows(Snapshot s) {
-    return rowService.countRows(s.tableName());
+  public OptionalLong countRows(Snapshot s, Duration limit) {
+    return rowService.countRowsWithin(s.tableName(), limit);
   }
 
   /** 지금의 매핑(상태 무관) — 도는 중 초안으로 돌아가거나 지워진 것을 호출자가 알 수 있게 상태를 거르지 않는다. */

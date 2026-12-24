@@ -1,14 +1,20 @@
 package com.smartfirehub.ontology.tablesync.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -16,12 +22,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 
 /** 등록 창구(WD-1833) — 요청자 읽기, null·빈 목록 무시, 잠금 순서(id 오름차순)를 확인한다. */
 class TableGraphSyncRequesterTest {
 
   private final TableGraphSyncRepository repository = mock(TableGraphSyncRepository.class);
-  private final TableGraphSyncRequester requester = new TableGraphSyncRequester(repository);
+  private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
+  // 다시 시도 간격은 시험에서 0 으로 줄인다.
+  private final TableGraphSyncRequester requester =
+      new TableGraphSyncRequester(
+          repository, transactions, List.of(Duration.ZERO, Duration.ZERO), Duration.ofSeconds(5));
 
   @AfterEach
   void clearAuthentication() {
@@ -70,6 +82,7 @@ class TableGraphSyncRequesterTest {
     var order = inOrder(repository);
     order.verify(repository).request(eq(2L), eq(7L), any(Instant.class));
     order.verify(repository).request(eq(5L), eq(7L), any(Instant.class));
+    order.verify(repository, times(2)).request(eq(2L), eq(7L), any(Instant.class));
     order.verifyNoMoreInteractions();
   }
 
@@ -84,9 +97,67 @@ class TableGraphSyncRequesterTest {
   }
 
   @Test
-  void requestAllActive_는_저장소에_맡긴다() {
-    requester.requestAllActive();
+  void requestAllSafely_는_한_바퀴를_먼저_돌고_실패한_것만_새_트랜잭션에서_두_번_더_시도한다() {
+    doThrow(new IllegalStateException("x"))
+        .when(repository)
+        .request(eq(2L), eq(7L), any(Instant.class));
 
-    verify(repository).requestAllActive(any(Instant.class));
+    requester.requestAllSafely(List.of(2L, 5L), 7L);
+
+    var order = inOrder(repository);
+    order.verify(repository).request(eq(2L), eq(7L), any(Instant.class));
+    order.verify(repository).request(eq(5L), eq(7L), any(Instant.class));
+    order.verify(repository, times(2)).request(eq(2L), eq(7L), any(Instant.class));
+    order.verifyNoMoreInteractions();
+    verify(transactions, times(4))
+        .getTransaction(
+            argThat(
+                d -> d.getPropagationBehavior() == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+  }
+
+  @Test
+  void requestAllSafely_는_상한을_넘기면_다음_바퀴를_시작하지_않는다() {
+    var impatient =
+        new TableGraphSyncRequester(
+            repository, transactions, List.of(Duration.ZERO, Duration.ZERO), Duration.ZERO);
+    doThrow(new IllegalStateException("x"))
+        .when(repository)
+        .request(eq(2L), eq(7L), any(Instant.class));
+
+    impatient.requestAllSafely(List.of(2L, 5L), 7L);
+
+    verify(repository).request(eq(2L), eq(7L), any(Instant.class));
+    verify(repository).request(eq(5L), eq(7L), any(Instant.class));
+    verifyNoMoreInteractions(repository);
+  }
+
+  @Test
+  void requestEach_는_등록하지_못한_id_를_돌려준다() {
+    doThrow(new IllegalStateException("x"))
+        .when(repository)
+        .request(eq(2L), eq(7L), any(Instant.class));
+
+    assertThat(requester.requestEach(Arrays.asList(5L, null, 2L, 5L), 7L)).containsExactly(2L);
+  }
+
+  @Test
+  void requestAllSafely_는_쉬는_중_인터럽트되면_플래그를_되살리고_그만둔다() {
+    TableGraphSyncRequester slow =
+        new TableGraphSyncRequester(
+            repository, transactions, List.of(Duration.ofSeconds(30)), Duration.ofMinutes(5));
+    doAnswer(
+            call -> {
+              Thread.currentThread().interrupt();
+              throw new IllegalStateException("x");
+            })
+        .when(repository)
+        .request(eq(2L), eq(null), any(Instant.class));
+
+    slow.requestAllSafely(List.of(2L, 5L), null);
+
+    assertThat(Thread.interrupted()).isTrue();
+    verify(repository).request(eq(2L), eq(null), any(Instant.class));
+    verify(repository).request(eq(5L), eq(null), any(Instant.class));
+    verifyNoMoreInteractions(repository);
   }
 }

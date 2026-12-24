@@ -353,9 +353,10 @@ describe('graphrag_ingest 도구 — 적재 마무리 맞추기 배선(WD-1657)'
     const out = await tools.find((t) => t.name === 'graphrag_ingest').handler({ datasetId: 1 });
 
     expect(getOntologyById).toHaveBeenCalledWith(42, { bypassCache: true });
-    expect(reconcileIngestedNodes).toHaveBeenCalledWith(42, ['1:가'], expect.objectContaining({ schemaVersion: 4 }));
+    // 문서 적재는 진행 알림(onBatch)을 넘기지 않는다.
+    expect(reconcileIngestedNodes).toHaveBeenCalledWith(42, ['1:가'], expect.objectContaining({ schemaVersion: 4 }), undefined);
     expect(reconcileIngestedEdges).toHaveBeenCalledWith(
-      42, [{ subjectKey: '1:가', type: '담당', objectKey: '2:나', relationId: 7 }], expect.objectContaining({ schemaVersion: 4 }),
+      42, [{ subjectKey: '1:가', type: '담당', objectKey: '2:나', relationId: 7 }], expect.objectContaining({ schemaVersion: 4 }), undefined,
     );
     expect(JSON.parse(out.content[0].text).reconciled).toEqual({ deleted: 2, renamed: 1, edgesDeleted: 3, edgesRenamed: 4 });
   });

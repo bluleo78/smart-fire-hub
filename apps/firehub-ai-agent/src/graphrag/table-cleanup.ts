@@ -3,12 +3,14 @@
 // 출처는 sourceDatasetIds(표)와 sourceChunkIds(문서·검수 승인)다. sourceChunkIds 는 빈 목록이어도 출처다 —
 // 청크 없이 승인하면 addEntity·addRelation 이 []를 남긴다.
 // 이번에 쓴 노드라도 비운 칸·매핑에서 뺀 속성의 옛 값은 지운다(WD-1833). 값의 출처는 속성마다 남지 않으므로 이 데이터셋만의 노드에서만 한다.
+// 지식 모델에서 이름을 바꾸거나 뺀 속성(타입의 온톨로지 속성도 예약 속성도 아닌 이름)도 같은 조건에서 지운다.
 // 언제 정리해도 되는지(두 번 읽어 같은지 등)는 호출부가 판단한다.
 import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { safeStringListCypher } from './aliases-cypher.js';
+import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
 import type { WrittenEdge } from './relation-reconcile.js';
 
 /** 이번 투영이 쓴 것 — 노드 key 와 edgeIdsOf 가 만든 간선 이름. */
@@ -17,10 +19,13 @@ export interface WrittenItems { nodeKeys: ReadonlySet<string>; edgeIds: Readonly
 export interface StaleNode { key: string; revision: string }
 /** 후보 간선 — 양 끝 노드의 찾은 때 병합 표시를 함께 담는다. */
 export interface StaleEdge extends WrittenEdge { subjectRevision: string; objectRevision: string }
-/** 이번에 쓴 노드 하나와, 그 타입의 온톨로지 속성 중 이번에 아무 행도 값을 쓰지 않은 이름들(WD-1833). */
+/** 이번에 쓴 노드 하나와, 그 타입의 온톨로지 속성 중 이번에 아무 행도 값을 쓰지 않은 이름들(WD-1833, 없으면 빈 목록). */
 export interface UnwrittenProperties { key: string; names: string[] }
-/** 그중 그래프에 옛 값이 남아 있어 지울 후보 — revision 은 StaleNode 와 같다. */
-export interface StaleProperties extends UnwrittenProperties { revision: string }
+/**
+ * 그중 그래프에 옛 값이 남아 있어 지울 후보 — revision 은 StaleNode 와 같다.
+ * type 은 찾은 때의 노드 타입이다 — 이름 판단이 타입별 속성 기준이라, 지울 때 타입이 달라져 있으면 지우지 않는다.
+ */
+export interface StaleProperties extends UnwrittenProperties { revision: string; type: string }
 /**
  * 이 데이터셋 출처인데 이번에 쓰지 않은 것. 간선은 MERGE 키(주어, 타입, 목적어)로 지목한다.
  * properties 는 이번에 쓴 노드에 남은 옛 속성값이다.
@@ -76,17 +81,28 @@ function onlyFromDataset(v: string): string {
     + `THEN $datasetId IN ${v}.sourceDatasetIds AND all(d IN ${v}.sourceDatasetIds WHERE d = $datasetId) ELSE false END`;
 }
 
-// 항목 it.names 중 노드 v 에 값이 있고 검수로 정정하지 않은 이름 — 찾을 때와 지울 때 같은 조건을 쓴다.
-function clearableNames(v: string): string {
-  return `[p IN it.names WHERE ${v}[p] IS NOT NULL AND NOT p IN ${safeStringListCypher(v, 'correctedProperties')}]`;
+// 노드 v 의 타입이 $known(타입 → 온톨로지 속성 이름)에 있는데 그 목록에도 예약 속성에도 없는 key 가 있는가(WD-1833).
+function hasUnknownNames(v: string): string {
+  return `$known[${v}.type] IS NOT NULL AND any(p IN keys(${v}) WHERE NOT p IN $known[${v}.type] AND NOT p IN $reserved)`;
+}
+
+// 목록 list 중 노드 v 에 값이 있고 예약 속성도 검수로 정정한 것도 아닌 이름 — 찾을 때와 지울 때 같은 조건을 쓴다.
+function clearableNames(v: string, list: string): string {
+  return `[p IN ${list} WHERE ${v}[p] IS NOT NULL AND NOT p IN $reserved `
+    + `AND NOT p IN ${safeStringListCypher(v, 'correctedProperties')}]`;
 }
 
 // 비운 칸 후보 찾기 — 값은 읽어 오지 않고 key 와 속성 이름만 돌려준다.
+// orphans(WD-1833): $known(타입 → 온톨로지 속성 이름)에 타입이 있는 노드의, 그 목록에 없는 이름(바꾸기 전의 옛 이름).
+// 타입이 $known 에 없으면 keys(n) 을 거르는 조건이 거짓이라 건드리지 않는다.
 const FIND_PROPERTIES =
   'UNWIND $items AS it MATCH (n:Entity {key: it.key}) '
   + `WHERE n.ontologyId = $ontologyId AND ${onlyFromDataset('n')} `
-  + `WITH n, ${clearableNames('n')} AS names WHERE size(names) > 0 `
-  + `RETURN n.key AS key, names, ${mergeRevisionCypher('n')} AS revision`;
+  + 'WITH n, it, [p IN keys(n) WHERE $known[n.type] IS NOT NULL AND NOT p IN $known[n.type]] AS unknown '
+  + `WITH n, ${clearableNames('n', 'it.names')} AS blank, ${clearableNames('n', 'unknown')} AS orphans `
+  + 'WITH n, blank, [p IN orphans WHERE NOT p IN blank] AS extra '
+  + 'WITH n, blank + extra AS names WHERE size(names) > 0 '
+  + `RETURN n.key AS key, names, ${mergeRevisionCypher('n')} AS revision, n.type AS type`;
 
 // items 를 size 개씩 묶는다 — 후보가 표의 노드 수만큼일 수 있어 한 번에 보내거나 배열로 펼치지 않는다.
 function* batchesOf<T>(items: Iterable<T>, size: number): Generator<T[]> {
@@ -101,24 +117,36 @@ function* batchesOf<T>(items: Iterable<T>, size: number): Generator<T[]> {
   if (batch.length > 0) yield batch;
 }
 
+// 속성을 물어야 하는 항목만 내준다 — 비운 칸이 있거나 withUnknown 에 든 노드.
+function* askable(items: Iterable<UnwrittenProperties>, withUnknown: ReadonlySet<string>): Generator<UnwrittenProperties> {
+  for (const item of items) if (item.names.length > 0 || withUnknown.has(item.key)) yield item;
+}
+
 /**
  * 이 온톨로지의 $datasetId 출처 노드·간선 중 이번에 쓰지 않은 것을 돌려준다.
  * 쓴 key 전체를 파라미터로 보내지 않고 출처로 읽은 뒤 여기서 뺀다. 간선의 온톨로지는 양 끝 노드로 판정한다(옛 간선엔 스탬프가 없다).
  * unwritten(WD-1833)은 이번에 쓴 노드의 쓰지 않은 속성이다 — batchSize 노드씩 물어 옛 값이 남은 것만 properties 로 돌려준다.
- * onBatch(선택)는 그 묶음 하나를 물을 때마다 부른다 — 큰 표에서 진행을 알리고, 던지면 다음 묶음을 묻지 않는다.
+ * onBatch(선택)는 노드 조회·간선 조회 뒤와 속성 묶음 하나를 물을 때마다 부른다 — 큰 그래프에서 진행을 알리고, 던지면 다음을 묻지 않는다.
+ * propertyNames(선택)는 타입 → 온톨로지 속성 이름(속성 없는 타입 포함)이다. 주면 unwritten 노드의 목록에 없는 이름도 후보가 된다.
  */
 export async function findStale(
   ontologyId: VerifiedOntologyId, datasetId: number, written: WrittenItems,
   unwritten: Iterable<UnwrittenProperties> = [], batchSize = CLEANUP_BATCH, onBatch?: () => void,
+  propertyNames: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): Promise<StaleItems> {
   const params = { ontologyId: ontologyIdParam(ontologyId), datasetId: neo4j.int(datasetId) };
+  const propertyParams = {
+    ...params, reserved: [...RESERVED_NODE_KEYS],
+    known: Object.fromEntries([...propertyNames].map(([type, names]) => [type, [...names]])),
+  };
   const session = getSession();
   try {
     const nodeRes = await session.run(
       `MATCH (n:Entity) WHERE n.ontologyId = $ontologyId AND ${fromDataset('n')} `
-        + `RETURN n.key AS key, ${mergeRevisionCypher('n')} AS revision`,
-      params,
+        + `RETURN n.key AS key, ${mergeRevisionCypher('n')} AS revision, ${hasUnknownNames('n')} AS unknown`,
+      propertyParams,
     );
+    onBatch?.();
     const edgeRes = await session.run(
       'MATCH (a:Entity)-[x:REL]->(b:Entity) '
         + `WHERE a.ontologyId = $ontologyId AND b.ontologyId = $ontologyId AND ${fromDataset('x')} `
@@ -126,6 +154,7 @@ export async function findStale(
         + `${mergeRevisionCypher('a')} AS subjectRevision, ${mergeRevisionCypher('b')} AS objectRevision`,
       params,
     );
+    onBatch?.();
     const nodes = nodeRes.records.map((r): StaleNode => ({ key: r.get('key'), revision: r.get('revision') }));
     const edges = edgeRes.records.map((r): StaleEdge => {
       // relationId 는 INTEGER 객체이거나 옛 FLOAT 값이다 — Number 는 둘 다 수로 바꾼다.
@@ -137,9 +166,14 @@ export async function findStale(
       };
     });
     const properties: StaleProperties[] = [];
-    for (const items of batchesOf(unwritten, batchSize)) {
-      const res = await session.run(FIND_PROPERTIES, { ...params, items });
-      for (const r of res.records) properties.push({ key: r.get('key'), revision: r.get('revision'), names: r.get('names') });
+    // 비운 칸도 없고 온톨로지에 없는 이름도 없는 노드는 다시 묻지 않는다 — 흔한 경우에 쓴 노드 전부를 되묻지 않게.
+    const withUnknown = new Set<string>();
+    for (const r of nodeRes.records) if (r.get('unknown') === true) withUnknown.add(r.get('key'));
+    for (const items of batchesOf(askable(unwritten, withUnknown), batchSize)) {
+      const res = await session.run(FIND_PROPERTIES, { ...propertyParams, items });
+      for (const r of res.records) {
+        properties.push({ key: r.get('key'), revision: r.get('revision'), names: r.get('names'), type: r.get('type') });
+      }
       onBatch?.();
     }
     return withoutWritten({ nodes, edges, properties }, written);
@@ -188,14 +222,17 @@ const REMOVE_NODES =
   + 'RETURN sum(CASE WHEN gone THEN 1 ELSE 0 END) AS deleted, sum(CASE WHEN same AND NOT orphan THEN 1 ELSE 0 END) AS detached, '
   + 'sum(CASE WHEN orphan AND NOT gone THEN 1 ELSE 0 END) AS kept, sum(CASE WHEN same THEN 0 ELSE 1 END) AS changed';
 
-// 비운 칸(WD-1833): 락을 잡은 뒤에도 이 데이터셋만의 노드이고 정정하지 않은 속성일 때만 값을 지운다. 노드·관계·출처는 그대로 둔다.
+// 비운 칸·옛 이름(WD-1833): 락을 잡은 뒤에도 이 데이터셋만의 노드이고 타입이 찾은 때와 같으며 예약·정정 속성이 아닐 때만 값을 지운다.
+// 타입이 달라 건너뛴 노드는 changed(mergeSkipped)로 세지 않는다 — 타입 이름 변경은 온톨로지 버전을 올리고 api 가 매핑을 고치며
+// 다시 반영을 등록한다. 세면 「다른 이름이 합쳐졌다」는 틀린 사유로 RETRY 가 된다. 노드·관계·출처는 그대로 둔다.
 const CLEAR_PROPERTIES =
   'UNWIND $items AS it '
   + 'MATCH (n:Entity {key: it.key}) WHERE n.ontologyId = $ontologyId '
   + 'SET n._cleanupLock = true REMOVE n._cleanupLock '
   + `WITH DISTINCT n, it WHERE ${fromDataset('n')} `
   + `WITH n, it, ${mergeRevisionCypher('n')} = it.revision AS same `
-  + `WITH n, same, CASE WHEN same AND ${onlyFromDataset('n')} THEN ${clearableNames('n')} ELSE [] END AS names `
+  + `WITH n, same, CASE WHEN same AND n.type = it.type AND ${onlyFromDataset('n')} `
+  + `THEN ${clearableNames('n', 'it.names')} ELSE [] END AS names `
   + 'FOREACH (p IN names | SET n[p] = null) '
   + 'RETURN sum(size(names)) AS deleted, sum(0) AS detached, sum(0) AS kept, sum(CASE WHEN same THEN 0 ELSE 1 END) AS changed';
 
@@ -208,7 +245,7 @@ export async function removeStale(
   ontologyId: VerifiedOntologyId, datasetId: number, stale: StaleItems, batchSize = CLEANUP_BATCH,
   onBatch?: () => void,
 ): Promise<CleanupCounts> {
-  const scope = { ontologyId: ontologyIdParam(ontologyId), datasetId: neo4j.int(datasetId) };
+  const scope = { ontologyId: ontologyIdParam(ontologyId), datasetId: neo4j.int(datasetId), reserved: [...RESERVED_NODE_KEYS] };
   const session = getSession();
   // 항목을 batchSize 개씩 나눠 보내고 지운 수·출처만 뺀 수·그대로 둔 수·건너뛴 수를 더한다.
   const drain = async (cypher: string, items: readonly unknown[]) => {

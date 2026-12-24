@@ -50,6 +50,20 @@
     SELECT dataset_id FROM dataset_mapping WHERE status = 'active' ORDER BY dataset_id
   </select>
 
+  <select id="countRow" resultType="int" flushCache="true">
+    SELECT COUNT(*) FROM table_graph_sync WHERE dataset_id = #{datasetId}
+  </select>
+
+  <!-- 상태를 WHERE 로 거르지 않는다 — 활성화 중인 행(옛 값 draft)을 기다려 새 값을 읽어야 한다. -->
+  <select id="lockMappingStatus" resultType="java.lang.String" databaseId="postgresql" flushCache="true">
+    SELECT status FROM dataset_mapping WHERE dataset_id = #{datasetId} FOR SHARE
+  </select>
+
+  <!-- Tibero 에는 공유 행 잠금이 없어 FOR UPDATE 를 쓴다(lockDataset 과 같은 규칙). -->
+  <select id="lockMappingStatus" resultType="java.lang.String" databaseId="tibero" flushCache="true">
+    SELECT status FROM dataset_mapping WHERE dataset_id = #{datasetId} FOR UPDATE
+  </select>
+
   <!-- flushCache: 잠금 읽기는 같은 트랜잭션 안에서도 매번 DB 를 본다. -->
   <select id="lockRow" resultMap="lockedRow" flushCache="true">
     SELECT id, status, last_error, first_requested_at FROM table_graph_sync
@@ -79,22 +93,15 @@
     <include refid="insertRow"/>
   </insert>
 
+  <!-- 한 문장이어야 한다(구현 주석 참조). 시각 바인드는 CASE 대신 동적 절로 가른다. -->
   <update id="bumpOnRequest">
     UPDATE table_graph_sync
        SET generation = generation + 1, row_count = NULL,
            last_changed_by = COALESCE(#{changedBy,jdbcType=BIGINT}, last_changed_by),
+    <if test="reopen">status = 'PENDING', attempt_count = 0, first_requested_at = #{now},</if>
+    <if test="nextAttemptAt != null">next_attempt_at = #{nextAttemptAt},</if>
            updated_at = #{now}
      WHERE dataset_id = #{datasetId}
-  </update>
-
-  <update id="reopenDone">
-    UPDATE table_graph_sync
-       SET status = 'PENDING', attempt_count = 0, first_requested_at = #{now}, next_attempt_at = #{nextAttemptAt}
-     WHERE dataset_id = #{datasetId}
-  </update>
-
-  <update id="postpone">
-    UPDATE table_graph_sync SET next_attempt_at = #{nextAttemptAt} WHERE dataset_id = #{datasetId}
   </update>
 
   <!-- 배포 시드(반영한 적 없음·세대 1·오류 없음)는 맨 뒤. -->
@@ -146,6 +153,12 @@
 
   <update id="saveRowCount">
     UPDATE table_graph_sync SET row_count = #{rowCount} WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+  </update>
+
+  <update id="saveRowCountIfUnchanged">
+    UPDATE table_graph_sync SET row_count = #{rowCount}
+     WHERE dataset_id = #{datasetId} AND status = 'RUNNING' AND claim_token = #{token}
+       AND generation = claimed_generation
   </update>
 
   <update id="release">

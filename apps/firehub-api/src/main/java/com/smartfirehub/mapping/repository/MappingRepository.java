@@ -12,7 +12,7 @@ import java.util.Optional;
 public interface MappingRepository {
 
   /** 한 온톨로지에 묶인 매핑 한 건(이름 변경 연쇄 갱신용) — spec 은 raw JSON. */
-  record OntologyMappingRow(long datasetId, String specJson) {}
+  record OntologyMappingRow(long datasetId, String specJson, String status) {}
 
   /**
    * 데이터셋이 살아 있는 매핑 한 건(사용처 조회용). datasetName 은 조회자가 볼 수 없는 데이터셋이면 null 이다 — 보안 등급상 이름을 보여 줄 수 없는
