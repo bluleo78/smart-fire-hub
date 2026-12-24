@@ -43,6 +43,12 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
+/** 두 글을 줄을 바꿔 잇는다. 한쪽이 비었거나 공백뿐이면 다른 쪽만 남긴다 */
+function joinDrafts(first: string, second: string): string {
+  if (first.trim() === '') return second;
+  return second.trim() === '' ? first : `${first}\n${second}`;
+}
+
 interface PendingFile {
   file: File;
   previewUrl?: string;
@@ -100,7 +106,7 @@ export function ChatInput({
     if (appliedDraftRef.current === restoreDraft) return;
     appliedDraftRef.current = restoreDraft;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 제공자의 일회성 되돌림 값을 입력창 상태로 옮기는 것이라 effect 가 맞다
-    setMessage(cur => (cur.trim() === '' ? restoreDraft : `${cur}\n${restoreDraft}`));
+    setMessage(cur => joinDrafts(cur, restoreDraft));
     onRestoreDraftConsumed?.();
   }, [restoreDraft, onRestoreDraftConsumed]);
 
@@ -171,12 +177,13 @@ export function ChatInput({
       prev.forEach(f => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); });
       return [];
     });
-    // 보내지 못했으면(false) 글·첨부를 되돌려 준다 (WD-1004). 그 사이 새로 쓴 글/첨부가 있으면 덮지 않는다.
+    // 보내지 못했으면(false) 글·첨부를 되돌려 준다 (WD-1004). 그 사이 입력칸에 생긴 글은 지우지 않고 뒤에 잇고(WD-1842), 새 첨부가 있으면 덮지 않는다.
     // 이미지 미리보기 URL 은 위에서 해제했으므로 되돌릴 때 File 로 다시 만든다.
     if (result) {
       void result.then(sent => {
         if (sent) return;
-        setMessage(cur => (cur === '' ? trimmed : cur));
+        // 업로드 중 거절된 다른 질문의 초안이 들어와 있을 수 있어 둘 다 남긴다. 첨부만 보냈으면 지금 글 그대로.
+        setMessage(cur => joinDrafts(trimmed, cur));
         if (sentFiles.length > 0) {
           setPendingFiles(cur => {
             if (cur.length > 0) return cur;

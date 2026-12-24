@@ -6,9 +6,12 @@
  * 기대: 글로우는 클래스(shadow-[...])로, inline boxShadow 는 비어 있고 링 클래스가 함께 있다.
  */
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 let isStreaming = false;
+let isUploading = false;
+let isLoadingHistory = false;
+const sendMessage = vi.fn<(content: string) => Promise<boolean>>(() => Promise.resolve(true));
 
 // 칩 상태는 useAI 의 isStreaming 에서 나온다 — 공급자·알림 쿼리는 모킹한다.
 vi.mock('./AIProvider', () => ({
@@ -23,11 +26,12 @@ vi.mock('./AIProvider', () => ({
     currentSessionId: null,
     messages: [],
     streamingMessage: null,
-    sendMessage: vi.fn(),
+    sendMessage,
     sendAfterHistoryLoaded: vi.fn(),
     startNewSession: vi.fn(),
     contextTokens: 0,
-    isLoadingHistory: false,
+    isLoadingHistory,
+    isUploading,
     setRestoreDraft: vi.fn(),
   }),
 }));
@@ -94,5 +98,68 @@ describe('AIStatusChip 위 겹이 쓴 Escape (WD-1736)', () => {
     // true = preventDefault 되지 않음 → 위 겹이 그대로 받는다
     expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true);
     expect(chip).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+// WD-1842: 답변·업로드·이력 로딩 중에는 빠른 입력이 이유를 보이고 글을 남긴다
+describe('AIStatusChip 빠른 입력 막힘 안내 (WD-1842)', () => {
+  const STREAMING_HINT = '답변이 나오는 중이라 끝난 뒤에 보낼 수 있습니다.';
+  const HISTORY_HINT = '대화 이력을 불러오는 중이라 잠시 뒤에 보낼 수 있습니다.';
+
+  beforeEach(() => {
+    isStreaming = false;
+    isUploading = false;
+    isLoadingHistory = false;
+    sendMessage.mockClear();
+  });
+
+  /** 드롭다운을 키보드로 열고 빠른 입력에 글을 적는다 */
+  function typeQuestion() {
+    const view = render(<AIStatusChip />);
+    const chip = screen.getByRole('button', { name: /^AI 상태/ });
+    fireEvent.keyDown(chip, { key: 'ArrowDown' });
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '질문' } });
+    return { ...view, chip, input };
+  }
+
+  it.each([
+    ['답변 중', () => { isStreaming = true; }, STREAMING_HINT],
+    ['업로드 중', () => { isUploading = true; }, '파일을 올리는 중이라 잠시 뒤에 보낼 수 있습니다.'],
+    ['이력 로딩 중', () => { isLoadingHistory = true; }, HISTORY_HINT],
+  ])('%s 에는 보내지 않고 글과 이유를 남긴다', (_name, block, hint) => {
+    block();
+    const { chip, input } = typeQuestion();
+
+    expect(screen.getByRole('button', { name: '질문 보내기' })).toBeDisabled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(input).toHaveValue('질문');
+    expect(chip).toHaveAttribute('aria-expanded', 'true');
+    expect(input).toHaveAccessibleDescription(hint);
+  });
+
+  it('답변 중이 아니면 안내 없이 보낸다', () => {
+    const { input } = typeQuestion();
+
+    expect(input).not.toHaveAccessibleDescription();
+    expect(screen.queryByText(STREAMING_HINT)).not.toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(sendMessage).toHaveBeenCalledWith('질문');
+  });
+
+  it('답변이 끝나면 남은 글을 그대로 보낼 수 있다', () => {
+    isStreaming = true;
+    const { input, rerender } = typeQuestion();
+    expect(screen.getByText(STREAMING_HINT)).toBeInTheDocument();
+
+    isStreaming = false;
+    rerender(<AIStatusChip />);
+
+    expect(screen.queryByText(STREAMING_HINT)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '질문 보내기' })).toBeEnabled();
+    expect(input).toHaveValue('질문');
   });
 });

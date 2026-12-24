@@ -4,7 +4,8 @@
  * 결함: "응답 중단"이 브라우저 fetch 만 끊어 서버(ai-agent)는 작업을 계속했고, 곧바로 보낸 다음 메시지가
  * 같은 세션에서 겹쳐 실행돼 응답이 섞이거나 대화 기록의 턴이 유실됐다.
  * 수정: 중단 시 POST /api/v1/ai/chat/{sessionId}/cancel 로 서버 실행도 취소하고, 서버가 같은 세션의
- * 이전 응답 처리 중이라 거절하면(session_busy 오류 이벤트) 토스트로 안내하고 그 메시지를 대화에 남기지 않는다.
+ * 이전 응답 처리 중이라 거절하면(session_busy 오류 이벤트) 토스트로 안내하고 그 메시지를 대화에 남기지 않은 채
+ * 입력칸에 돌려준다(WD-1842).
  *
  * 프로젝트 E2E 컨벤션: API 모킹 기반, 로그인은 auth.fixture 의 authenticatedPage 사용.
  */
@@ -153,7 +154,7 @@ test.describe('AI 채팅 응답 중단 → 서버 취소 (WD-57)', () => {
 });
 
 test.describe('AI 채팅 같은 세션 동시 실행 거절 안내 (WD-57)', () => {
-  test('서버가 session_busy 로 거절하면 토스트로 안내하고 그 메시지는 대화에 남기지 않는다', async ({
+  test('서버가 session_busy 로 거절하면 토스트로 안내하고 그 메시지는 대화에 남기지 않고 입력칸에 돌려준다', async ({
     authenticatedPage: page,
   }) => {
     await mockSessionCreate(page);
@@ -182,8 +183,11 @@ test.describe('AI 채팅 같은 세션 동시 실행 거절 안내 (WD-57)', () 
 
     await send(page, '겹친 메시지 B');
     await expect(page.getByText('이전 응답을 처리 중입니다. 잠시 후 다시 시도해 주세요.')).toBeVisible();
-    // 처리되지 않은 메시지는 대화에 남지 않고, 일반 오류 문구("오류: ...")도 붙지 않는다
-    await expect(page.getByText('겹친 메시지 B')).toHaveCount(0);
+    // 처리되지 않은 메시지는 대화(말풍선의 p)에 남지 않고 입력칸으로 돌아오며, 일반 오류 문구("오류: ...")도 붙지 않는다
+    const bubbles = page.locator('p');
+    await expect(bubbles.filter({ hasText: '첫 질문' })).toHaveCount(1);
+    await expect(bubbles.filter({ hasText: '겹친 메시지 B' })).toHaveCount(0);
+    await expect(page.getByPlaceholder('메시지를 입력하세요...')).toHaveValue('겹친 메시지 B');
     await expect(page.getByText(/^오류:/)).toHaveCount(0);
     // 입력이 다시 가능하다
     await expect(page.getByRole('button', { name: '응답 중단' })).toBeHidden();

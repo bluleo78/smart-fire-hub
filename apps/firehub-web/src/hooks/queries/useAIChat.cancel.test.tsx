@@ -27,7 +27,7 @@ vi.mock('@/api/ai', () => ({
   aiApi: { createSession: vi.fn(), cancelChat: vi.fn() },
   streamAIChat: vi.fn(),
 }));
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
 type OnEvent = (e: AIStreamEvent) => void;
 
@@ -122,6 +122,111 @@ describe('useAIChat — 응답 중단 시 서버 취소 (WD-57)', () => {
     expect(streams[1].sessionId).toBe('sess-order');
   });
 
+  it('취소를 기다리는 전송이 있으면 그다음 질문은 거절된다 (WD-1842)', async () => {
+    let resolveCancel!: () => void;
+    vi.mocked(aiApi.cancelChat).mockReturnValue(
+      new Promise(resolve => {
+        resolveCancel = () => resolve({} as never);
+      }) as never,
+    );
+    const { result } = renderHook(() => useAIChat(), { wrapper });
+    await act(async () => {
+      await result.current.sendMessage('첫 질문');
+    });
+    act(() => streams[0].onEvent({ type: 'init', sessionId: 'sess-wait' }));
+    act(() => result.current.stopStreaming());
+
+    let first!: Promise<boolean>;
+    const second: boolean[] = [];
+    await act(async () => {
+      first = result.current.sendMessage('A');
+      void result.current.sendMessage('B').then(sent => second.push(sent));
+    });
+    // B 는 취소를 기다리지 않고 바로 거절된다
+    expect(second).toEqual([false]);
+
+    await act(async () => {
+      resolveCancel();
+      expect(await first).toBe(true);
+    });
+    expect(streams).toHaveLength(2);
+  });
+
+  it('첫 응답 전에 중단하면 id 를 받는 대로 서버 실행을 취소하고 연결을 끊는다 (WD-1842)', async () => {
+    vi.mocked(aiApi.cancelChat).mockResolvedValue({} as never);
+    const { result } = renderHook(() => useAIChat(), { wrapper });
+    await act(async () => {
+      await result.current.sendMessage('질문');
+    });
+
+    act(() => result.current.stopStreaming());
+    expect(result.current.isStreaming).toBe(false);
+    expect(streams[0].controller.signal.aborted).toBe(false);
+    expect(aiApi.cancelChat).not.toHaveBeenCalled();
+
+    act(() => streams[0].onEvent({ type: 'init', sessionId: 'sess-late' }));
+    expect(aiApi.cancelChat).toHaveBeenCalledTimes(1);
+    expect(aiApi.cancelChat).toHaveBeenCalledWith('sess-late');
+    expect(streams[0].controller.signal.aborted).toBe(true);
+    expect(aiApi.createSession).not.toHaveBeenCalled();
+    expect(result.current.currentSessionId).toBeNull();
+    expect(result.current.messages.map(m => m.content)).toEqual(['질문']);
+  });
+
+  it('첫 응답 전에 중단한 뒤 보낸 새 질문은 늦은 첫 응답의 영향을 받지 않는다 (WD-1842)', async () => {
+    vi.mocked(aiApi.cancelChat).mockResolvedValue({} as never);
+    const { result } = renderHook(() => useAIChat(), { wrapper });
+    await act(async () => {
+      await result.current.sendMessage('첫 질문');
+    });
+    act(() => result.current.stopStreaming());
+    await act(async () => {
+      expect(await result.current.sendMessage('새 질문')).toBe(true);
+    });
+
+    await act(async () => {
+      streams[1].onEvent({ type: 'init', sessionId: 'sess-new' });
+      streams[0].onEvent({ type: 'init', sessionId: 'sess-old' });
+    });
+
+    expect(result.current.currentSessionId).toBe('sess-new');
+    expect(vi.mocked(aiApi.cancelChat).mock.calls).toEqual([['sess-old']]);
+    expect(result.current.isStreaming).toBe(true);
+  });
+
+  it('새 대화의 첫 응답에서만 onSessionStarted 를 부른다 (WD-1842)', async () => {
+    vi.mocked(aiApi.cancelChat).mockResolvedValue({} as never);
+    const onSessionStarted = vi.fn();
+    const { result } = renderHook(() => useAIChat({ onSessionStarted }), { wrapper });
+
+    await act(async () => {
+      await result.current.sendMessage('첫 질문');
+    });
+    await act(async () => {
+      streams[0].onEvent({ type: 'init', sessionId: 's1' });
+      streams[0].onEvent({ type: 'done', inputTokens: 1 });
+    });
+    expect(onSessionStarted.mock.calls).toEqual([['s1']]);
+
+    await act(async () => {
+      await result.current.sendMessage('둘째 질문');
+    });
+    await act(async () => {
+      streams[1].onEvent({ type: 'init', sessionId: 's1' });
+      streams[1].onEvent({ type: 'done', inputTokens: 1 });
+    });
+    expect(onSessionStarted).toHaveBeenCalledTimes(1);
+
+    // 첫 응답 전에 중단한 전송의 늦은 init 은 새 대화를 열지 않는다
+    act(() => result.current.startNewSession());
+    await act(async () => {
+      await result.current.sendMessage('셋째 질문');
+    });
+    act(() => result.current.stopStreaming());
+    act(() => streams[2].onEvent({ type: 'init', sessionId: 's-late' }));
+    expect(onSessionStarted).toHaveBeenCalledTimes(1);
+  });
+
   it('스트리밍 중이 아니면 중단해도 서버 취소를 부르지 않는다', () => {
     const { result } = renderHook(() => useAIChat(), { wrapper });
     act(() => result.current.stopStreaming());
@@ -143,6 +248,28 @@ describe('useAIChat — 같은 세션 동시 실행 거절 안내 (WD-57)', () =
     expect(toast.error).toHaveBeenCalledWith('이전 응답을 처리 중입니다. 잠시 후 다시 시도해 주세요.');
     expect(result.current.messages).toEqual([]);
     expect(result.current.isStreaming).toBe(false);
+  });
+
+  it('session_busy 로 거절된 질문은 onUnsent 로 돌려준다 (WD-1842)', async () => {
+    const onUnsent = vi.fn();
+    const { result } = renderHook(() => useAIChat({ onUnsent }), { wrapper });
+
+    await act(async () => {
+      await result.current.sendMessage('A');
+    });
+    act(() => streams[0].onEvent({ type: 'error', code: 'session_busy', message: '처리 중' }));
+
+    expect(onUnsent).toHaveBeenCalledTimes(1);
+    expect(onUnsent).toHaveBeenCalledWith('A');
+    expect(toast.error).toHaveBeenCalledWith('처리 중');
+    expect(result.current.messages).toEqual([]);
+
+    // 글 없이 파일만 보낸 경우처럼 빈 글은 돌려줄 것이 없다
+    await act(async () => {
+      await result.current.sendMessage('');
+    });
+    act(() => streams[1].onEvent({ type: 'error', code: 'session_busy', message: '처리 중' }));
+    expect(onUnsent).toHaveBeenCalledTimes(1);
   });
 
   it('일반 오류는 기존처럼 사용자 메시지와 오류 안내를 대화에 남긴다', async () => {

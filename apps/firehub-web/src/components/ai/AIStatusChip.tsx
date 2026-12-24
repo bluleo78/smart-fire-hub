@@ -310,6 +310,7 @@ export function AIStatusChip() {
     startNewSession,
     contextTokens,
     isLoadingHistory,
+    isUploading,
     setRestoreDraft,
   } = useAI();
 
@@ -546,6 +547,7 @@ export function AIStatusChip() {
               }
             }}
             isLoadingHistory={isLoadingHistory}
+            isUploading={isUploading}
             messages={messages}
             isStreaming={isStreaming}
             isThinking={isThinking}

@@ -4,6 +4,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
 import React from 'react';
+import { toast } from 'sonner';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { aiApi, streamAIChat } from '@/api/ai';
@@ -223,34 +224,6 @@ describe('앞 전송의 연결이 늦게 끝날 때 (WD-1827)', () => {
     expect(result.current.messages).toEqual([]);
   });
 
-  it('답변 중에 새 질문을 보내면 앞 질문과 나오던 글이 대화에 남는다', async () => {
-    const result = await start('질문');
-    emit([{ type: 'text', content: '첫 글' }]);
-    await act(async () => {
-      await result.current.sendMessage('둘째 질문');
-    });
-    expect(result.current.messages.map(m => m.content)).toEqual(['질문', '첫 글']);
-
-    emit([{ type: 'text', content: '둘째 답' }, { type: 'done' }], 1);
-    expect(result.current.messages.map(m => m.content)).toEqual(['질문', '첫 글', '둘째 질문', '둘째 답']);
-  });
-
-  it('밀려난 전송의 init 은 대화만 저장하고 지금 대화를 바꾸지 않는다', async () => {
-    const result = await start('질문', '둘째 질문');
-
-    await act(async () => {
-      streams[1].onEvent({ type: 'init', sessionId: 's2' });
-      streams[0].onEvent({ type: 'init', sessionId: 's1' });
-    });
-
-    expect(result.current.currentSessionId).toBe('s2');
-    expect(aiApi.createSession).toHaveBeenCalledWith({ sessionId: 's1', title: '질문' });
-    // 중단은 지금 대화의 서버 실행을 취소해야 한다
-    vi.mocked(aiApi.cancelChat).mockResolvedValue({} as never);
-    act(() => result.current.stopStreaming());
-    expect(aiApi.cancelChat).toHaveBeenCalledWith('s2');
-  });
-
   it('파일을 올리는 동안 앞 전송이 끝나도 앞 질문이 되풀이되지 않는다', async () => {
     const result = await start('질문');
     emit([{ type: 'text', content: '첫 답' }, { type: 'done' }]);
@@ -273,5 +246,158 @@ describe('앞 전송의 연결이 늦게 끝날 때 (WD-1827)', () => {
       finishUpload();
       await sending;
     });
+  });
+});
+
+describe('답변 중에 겹쳐 보낼 때 (WD-1842)', () => {
+  const BUSY = '앞 질문의 답변이 아직 나오는 중이라 보내지 않았습니다. 답변이 끝나거나 중단한 뒤 다시 보내 주세요.';
+  type Result = Awaited<ReturnType<typeof start>>;
+
+  /** 질문 하나를 보내고 보냈는지를 돌려준다 */
+  async function send(result: Result, content: string, files?: File[]) {
+    let sent!: boolean;
+    await act(async () => {
+      sent = await result.current.sendMessage(content, files);
+    });
+    return sent;
+  }
+
+  /** 파일 올리기를 붙잡은 채 파일이 딸린 질문을 보낸다 */
+  function sendWhileUploading(result: Result) {
+    let finish!: () => void;
+    vi.mocked(uploadFiles).mockReturnValue(
+      new Promise(resolve => {
+        finish = () => resolve([]);
+      }),
+    );
+    let sending!: Promise<boolean>;
+    act(() => {
+      sending = result.current.sendMessage('파일 질문', [new File(['a'], 'a.txt')]);
+    });
+    return async () => {
+      let sent!: boolean;
+      await act(async () => {
+        finish();
+        sent = await sending;
+      });
+      return sent;
+    };
+  }
+
+  it('답변 중에 보낸 질문은 거절되고 앞 답변은 끝까지 나온다', async () => {
+    const result = await start('질문');
+    emit([{ type: 'init', sessionId: 's1' }, { type: 'text', content: '첫 글' }]);
+
+    expect(await send(result, '둘째 질문')).toBe(false);
+    expect(streams).toHaveLength(1);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(BUSY);
+    expect(result.current.isStreaming).toBe(true);
+
+    emit([{ type: 'text', content: ' 나머지' }, { type: 'done' }]);
+    expect(result.current.messages.map(m => m.content)).toEqual(['질문', '첫 글 나머지']);
+    expect(result.current.isStreaming).toBe(false);
+  });
+
+  it('거절된 뒤에도 앞 답변의 도구 결과가 목록을 새로 고친다', async () => {
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+    // 단언이 실패해도 prototype spy 가 다음 시험에 남지 않게 한다
+    try {
+      const result = await start('질문');
+      await send(result, '둘째 질문');
+
+      emit([
+        { type: 'tool_use', toolName: 'create_dataset', input: {} },
+        { type: 'tool_result', toolName: 'create_dataset', result: '{}' },
+      ]);
+
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['datasets'] });
+    } finally {
+      invalidate.mockRestore();
+    }
+  });
+
+  it('거절된 뒤 중단하면 앞 답변의 서버 실행을 취소한다', async () => {
+    vi.mocked(aiApi.cancelChat).mockResolvedValue({} as never);
+    const result = await start('질문');
+    emit([{ type: 'init', sessionId: 's1' }]);
+    await send(result, '둘째 질문');
+
+    act(() => result.current.stopStreaming());
+
+    expect(aiApi.cancelChat).toHaveBeenCalledWith('s1');
+  });
+
+  it.each<[string, (result: Result) => unknown]>([
+    ['done', () => emit([{ type: 'done' }])],
+    ['error 이벤트', () => emit([{ type: 'error', message: '실패' }])],
+    ['session_busy', () => emit([{ type: 'error', code: 'session_busy', message: '처리 중' }])],
+    ['onError', () => act(() => streams[0].onError(new Error('끊김')))],
+    ['onEnd', () => act(() => streams[0].onEnd())],
+    ['stopStreaming', result => act(() => result.current.stopStreaming())],
+    ['startNewSession', result => act(() => result.current.startNewSession())],
+    ['loadSession', result => act(() => result.current.loadSession('s2'))],
+  ])('%s 뒤에는 다음 질문을 보낼 수 있다', async (_label, finish) => {
+    const result = await start('질문');
+
+    await finish(result);
+
+    expect(await send(result, '다음 질문')).toBe(true);
+    expect(streams).toHaveLength(2);
+  });
+
+  it('업로드가 실패한 뒤에도 다음 질문을 보낼 수 있다', async () => {
+    vi.mocked(uploadFiles).mockRejectedValue(new Error('실패'));
+    const result = await start();
+
+    expect(await send(result, '파일 질문', [new File(['a'], 'a.txt')])).toBe(false);
+    expect(await send(result, '다음 질문')).toBe(true);
+  });
+
+  it('파일을 올리는 중에 보낸 질문은 거절된다', async () => {
+    const result = await start();
+    const finishUpload = sendWhileUploading(result);
+
+    expect(await send(result, '둘째 질문')).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith(BUSY);
+
+    expect(await finishUpload()).toBe(true);
+    expect(streams).toHaveLength(1);
+  });
+
+  it('앞 전송의 늦은 종료가 새 답변의 보호를 풀지 않는다', async () => {
+    const result = await start('질문');
+    emit([{ type: 'done' }]);
+    await send(result, '둘째 질문');
+
+    act(() => streams[0].onEnd());
+
+    expect(await send(result, '셋째 질문')).toBe(false);
+  });
+
+  it('올리는 사이 다른 대화의 답변이 끝났어도 새 전송의 첫 응답 전 중단은 그 대화를 취소하지 않는다', async () => {
+    vi.mocked(aiApi.cancelChat).mockResolvedValue({} as never);
+    const result = await start();
+    const finishUpload = sendWhileUploading(result);
+    act(() => result.current.startNewSession());
+    await send(result, '새 질문');
+    emit([{ type: 'init', sessionId: 's-other' }, { type: 'done' }]);
+    expect(await finishUpload()).toBe(true);
+
+    act(() => result.current.stopStreaming());
+
+    expect(aiApi.cancelChat).not.toHaveBeenCalledWith('s-other');
+  });
+
+  it('파일을 올리는 사이 새 대화에서 질문을 보냈으면 올린 질문은 보내지 않는다', async () => {
+    const result = await start();
+    const finishUpload = sendWhileUploading(result);
+    act(() => result.current.startNewSession());
+    expect(await send(result, '새 질문')).toBe(true);
+
+    expect(await finishUpload()).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith(BUSY);
+    expect(streams).toHaveLength(1);
+    expect(result.current.isStreaming).toBe(true);
   });
 });

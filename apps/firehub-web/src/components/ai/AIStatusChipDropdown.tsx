@@ -13,6 +13,8 @@ interface AIStatusChipDropdownProps {
   onSendMessage: (content: string) => Promise<void> | void;
   /** 대화 이력을 불러오는 중인지 — true 면 빠른 입력은 보내지 않고 글을 남긴다(WD-1004) */
   isLoadingHistory?: boolean;
+  /** 첨부 파일을 올리는 중인지 — 답변 중(isStreaming)과 같이 빠른 입력을 막는다(WD-1842) */
+  isUploading?: boolean;
   messages: AIMessage[];
   isStreaming: boolean;
   isThinking: boolean;
@@ -107,23 +109,23 @@ function QuickInput({
   onOpen,
   inputFocusedRef,
   onCloseDropdown,
-  sendBlocked = false,
+  blockedReason,
 }: {
   onSend: (content: string) => Promise<void> | void;
-  /** 이력 로딩 중 보내기 차단(WD-1004) — 입력란은 켜 두어 글이 남는다 */
-  sendBlocked?: boolean;
+  /** 지금 보낼 수 없는 이유(WD-1004·WD-1842), 없으면 null — 입력란은 켜 두어 글이 남는다 */
+  blockedReason: string | null;
   onOpen: () => void;
   inputFocusedRef: MutableRefObject<boolean>;
   onCloseDropdown: () => void;
 }) {
   const [value, setValue] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
-  // 이력 로딩 중 보내기 막힘 안내 id (WD-1004)
+  // 보내기 막힘 안내 id (WD-1004)
   const blockedHintId = useId();
 
   // 보낼 수 있는지 — 버튼 disabled 와 Enter 가 같은 조건을 쓴다.
-  // 이력 로딩 중에는 sendMessage 가 글을 버리므로 보내지도, 지우지도, 닫지도 않는다(WD-1004)
-  const canSend = !!value.trim() && !sendBlocked;
+  // 막힌 동안에는 sendMessage 가 글을 받지 않으므로 보내지도, 지우지도, 닫지도 않는다(WD-1004·WD-1842)
+  const canSend = !!value.trim() && !blockedReason;
 
   const handleSend = () => {
     if (!canSend) return;
@@ -153,7 +155,7 @@ function QuickInput({
           }
         }}
         placeholder="AI에게 질문하기..."
-        aria-describedby={sendBlocked ? blockedHintId : undefined}
+        aria-describedby={blockedReason ? blockedHintId : undefined}
         className="h-auto flex-1 rounded-lg px-3 py-1.5 text-xs text-foreground shadow-none md:text-xs focus-visible:border-primary/50 focus-visible:ring-1 focus-visible:ring-primary"
       />
       <button
@@ -170,10 +172,10 @@ function QuickInput({
         </svg>
       </button>
     </div>
-    {/* 이력 로딩 중 보내기 막힘 안내(WD-1004) — 입력란과 aria-describedby 로 잇는다 */}
-    {sendBlocked && (
+    {/* 보내기 막힘 안내(WD-1004·WD-1842) — 입력란과 aria-describedby 로 잇는다 */}
+    {blockedReason && (
       <p id={blockedHintId} className="text-[11px] text-muted-foreground">
-        대화 이력을 불러오는 중이라 잠시 뒤에 보낼 수 있습니다.
+        {blockedReason}
       </p>
     )}
     </div>
@@ -188,6 +190,7 @@ export function AIStatusChipDropdown({
   onNewSession,
   onSendMessage,
   isLoadingHistory = false,
+  isUploading = false,
   messages,
   isStreaming,
   isThinking,
@@ -210,6 +213,15 @@ export function AIStatusChipDropdown({
     const raf = requestAnimationFrame(() => setVisible(true));
     return () => cancelAnimationFrame(raf);
   }, []);
+
+  // 빠른 입력이 막힌 이유 — 이력 로딩, 업로드, 답변 순(WD-1842)
+  const blockedReason = isLoadingHistory
+    ? '대화 이력을 불러오는 중이라 잠시 뒤에 보낼 수 있습니다.'
+    : isUploading
+      ? '파일을 올리는 중이라 잠시 뒤에 보낼 수 있습니다.'
+      : isStreaming
+        ? '답변이 나오는 중이라 끝난 뒤에 보낼 수 있습니다.'
+        : null;
 
   const lastAssistantMessage = [...messages].reverse().find((m) => m.role === 'assistant');
   const lastPreview = lastAssistantMessage
@@ -268,7 +280,7 @@ export function AIStatusChipDropdown({
         {!isAIOpen && (
           <QuickInput
             onSend={onSendMessage}
-            sendBlocked={isLoadingHistory}
+            blockedReason={blockedReason}
             onOpen={onOpen}
             inputFocusedRef={inputFocusedRef}
             onCloseDropdown={onCloseDropdown}
