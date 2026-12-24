@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { ontologyApi } from '@/api/ontology';
 import { ontologyElementApi } from '@/api/ontology-element';
 import { useCloseGeneration } from '@/hooks/useCloseGeneration';
+import { useIsMounted } from '@/hooks/useIsMounted';
 import { extractApiError, handleApiError, isEditConflict, isNotFoundError, isRetryableLoadError } from '@/lib/api-error';
 import { isMappingInUseError, isMappingTypeConflictError } from '@/lib/ontology-mapping-usage';
 import { shouldRetryQuery } from '@/lib/query-retry';
@@ -534,6 +535,7 @@ export function useOntologyElementMutations(ontologyId: number) {
   // WD-1729: 「다시 불러오기」가 기다리는 사이 창이 닫혔는지 가른다. 창 정보 객체를 비교하지 않는 까닭은
   // 창이 열린 채 다른 칸의 409 가 합쳐지면 객체가 바뀌어, 닫지 않았는데 닫은 것으로 보이기 때문이다.
   const { capture: captureConflictClose } = useCloseGeneration(editConflict !== null);
+  const isMounted = useIsMounted();
   const updateEditConflict = useCallback((next: (prev: EditConflictInfo | null) => EditConflictInfo | null) => {
     editConflictRef.current = next(editConflictRef.current);
     setEditConflict(editConflictRef.current);
@@ -1454,6 +1456,14 @@ export function useOntologyElementMutations(ontologyId: number) {
     // WD-1729: 조회 중 Esc 로 닫으면 불러오기를 그만둔 것이다. 늦게 온 응답·실패는 입력·저장 상태는 물론 캐시에도 쓰지 않는다
     // (캐시만 바꿔도 손대지 않은 칸은 서버 값을 따라 바뀐다). 기다림이 끝날 때마다 다시 보며, 캐시를 쓴 직후 닫혔으면 고친 입력과 저장 상태만 지킨다.
     const { isStale: isDismissed } = captureConflictClose();
+    // WD-1861: 화면을 떠난 것도 닫힘이다. 받은 값을 캐시에 쓰기 전에 그만둘 때, 떠난 화면에는 지킬 입력이 없으므로
+    // 옛 값임을 아는 캐시를 낡음으로 표시해 다음에 열 때 다시 받게 한다(지금 바로 조회하지는 않는다).
+    // 목록도 함께 무효화한다 — 떠나지 않았으면 이름 변경·삭제(404)를 아래에서 목록에 반영했을 것이라, 다른 화면의 목록에 옛 이름이 남지 않게.
+    const giveUp = () => {
+      if (isMounted()) return;
+      void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+      void queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+    };
     // WD-1734: 누른 때까지 낸 요청만 버린다 — 불러오는 사이 새로 낸 저장은 버린 값이 아니다
     const reloadedAt = ++requestSeqRef.current;
     // 쿼리를 다시 돌리지 않고 API 를 직접 부른다(WD-1723) — refetchQueries 가 실패하면 쿼리가 오류 상태가 되어 화면이 편집기를
@@ -1464,7 +1474,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       // 서버 버전이 캐시보다 계속 낮으면(DB 복원 등) 끝나지 않으므로 RELOAD_CATCH_UP_LIMIT 번에서 그만두고 실패로 알린다.
       for (let attempt = 1; ; attempt++) {
         fresh = await fetchSchemaWithRetry(ontologyId, isDismissed);
-        if (isDismissed()) return;
+        if (isDismissed()) return giveUp();
         if ((queryClient.getQueryData<OntologySchema>(queryKey)?.schemaVersion ?? 0) <= fresh.schemaVersion) break;
         if (attempt >= RELOAD_CATCH_UP_LIMIT) {
           toast.error('최신 내용을 불러오지 못했습니다.');
@@ -1472,7 +1482,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         }
       }
     } catch (error) {
-      if (isDismissed()) return;
+      if (isDismissed()) return giveUp();
       // WD-1723 리뷰 후속: 조회 중 온톨로지가 바뀌었으면 앞 온톨로지의 실패를 지금 화면에 알리지 않는다.
       if (shownOntologyIdRef.current !== ontologyId) return;
       // 404 는 다른 세션이 지운 것일 수 있다 — 목록을 다시 받아 화면이 삭제를 알아채게 한다(runMutation 의 404 와 같게).
@@ -1483,7 +1493,7 @@ export function useOntologyElementMutations(ontologyId: number) {
     }
     // 진행 중인 옛 조회가 늦게 도착해 덮지 않게 취소하고, 그사이 더 새 버전이 캐시에 들어왔으면 그쪽을 남긴다.
     await queryClient.cancelQueries({ queryKey, exact: true });
-    if (isDismissed()) return;
+    if (isDismissed()) return giveUp();
     queryClient.setQueryData<OntologySchema>(queryKey, (cur) => (cur && cur.schemaVersion > fresh.schemaVersion ? cur : fresh));
     // 재조회 결과가 화면에 그려지고 effect 가 끝난 뒤 입력값을 맞춘다(옛 값으로 맞춰지는 틈을 없앤다).
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1504,7 +1514,7 @@ export function useOntologyElementMutations(ontologyId: number) {
     // 버린 칸의 오류 표시를 거둔다. 다른 칸의 실패나 진행 중인 저장이 있으면 칩은 그 상태를 보인다(WD-1720 리뷰 후속).
     clearSettledError();
     refreshChip('idle');
-  }, [captureConflictClose, editConflict, ontologyId, queryClient, queryKey, clearSettledError, isReverted, refreshChip, revertCell, updateEditConflict]);
+  }, [captureConflictClose, isMounted, editConflict, ontologyId, queryClient, queryKey, clearSettledError, isReverted, refreshChip, revertCell, updateEditConflict]);
   const overwriteConflict = useCallback(async () => {
     const info = editConflict;
     if (!info) return;

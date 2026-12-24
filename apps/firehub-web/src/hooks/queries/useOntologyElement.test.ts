@@ -9,6 +9,7 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ontologyApi } from '@/api/ontology';
 import { ontologyElementApi } from '@/api/ontology-element';
 import type { OntologySchema } from '@/types/ontology';
 
@@ -2120,5 +2121,56 @@ describe('useOntologyElementMutations — 칸별 실패(WD-1734)', () => {
 
       expect(result.current.canRetry).toBe(false);
     });
+  });
+});
+
+// WD-1861: 화면을 떠난 것도 닫힘이 되면서, 늦게 온 응답을 버릴 때 옛 값인 캐시는 낡음 표시를 해 둔다.
+describe('useOntologyElementMutations — 다시 불러오는 중 화면 떠나기(WD-1861)', () => {
+  /** 충돌 창을 열고 「다시 불러오기」를 눌러 응답을 기다리는 상태로 만든다 */
+  async function startReload() {
+    const { queryClient, wrapper } = createClient();
+    const { result, unmount } = renderHook(() => useOntologyElementMutations(ONTOLOGY_ID), { wrapper });
+    vi.mocked(ontologyElementApi.updateEntityType).mockRejectedValueOnce(makeAxiosError(409, 'EDIT_CONFLICT'));
+    await act(async () => {
+      await result.current.updateEntityType(1, { type: 'V', expected: { type: '건물' } });
+    });
+    expect(result.current.editConflict).not.toBeNull();
+    const fetched = deferred();
+    const get = vi.spyOn(ontologyApi, 'getOntologyById').mockReturnValueOnce(fetched.promise);
+    let reloading!: Promise<void>;
+    act(() => {
+      reloading = result.current.reloadConflict();
+    });
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    /** 응답(또는 실패)을 풀고 다시 불러오기가 끝날 때까지 기다린다 */
+    const settle = (release: () => void) =>
+      act(async () => {
+        release();
+        await reloading;
+      });
+    const succeed = () => settle(() => fetched.resolve({ data: { ...baseSchema(), domain: '서버 값', schemaVersion: 9 } }));
+    const fail = () => settle(() => fetched.reject(makeAxiosError(400)));
+    return { queryClient, result, unmount, succeed, fail };
+  }
+
+  it.each(['succeed', 'fail'] as const)('화면을 떠나면 응답(%s)을 쓰지 않고 캐시를 낡음으로 표시한다', async (end) => {
+    const reload = await startReload();
+    // 떠난 뒤 다른 화면이 읽을 목록 캐시 — 옛 이름·지워진 온톨로지가 남지 않게 함께 무효화돼야 한다
+    reload.queryClient.setQueryData(['ontologies'], []);
+    reload.unmount();
+    await reload[end]();
+
+    expect(reload.queryClient.getQueryData<OntologySchema>(QUERY_KEY)?.domain).toBe('화재 안전');
+    expect(reload.queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    expect(reload.queryClient.getQueryState(['ontologies'])?.isInvalidated).toBe(true);
+  });
+
+  it('창만 닫으면 캐시를 낡음으로 표시하지 않는다', async () => {
+    const reload = await startReload();
+    act(() => reload.result.current.dismissConflict());
+    await reload.succeed();
+
+    expect(reload.queryClient.getQueryData<OntologySchema>(QUERY_KEY)?.domain).toBe('화재 안전');
+    expect(reload.queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(false);
   });
 });

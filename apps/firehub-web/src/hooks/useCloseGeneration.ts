@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef } from 'react';
  * 대화상자 「닫힘 세대」 공용 훅 (WD-819).
  *
  * 무엇을: 대화상자가 닫힐 때마다(open 이 true→false 로 바뀔 때 — X·ESC·취소뿐 아니라 부모가 open 을 꺼서 닫는 경우도 포함)
- *   올라가는 세대 카운터와, 지금 열려 있는지를 ref 로 들고 있다. capture() 는 제출 시작 때 세대를 잡아
+ *   올라가는 세대 카운터와, 지금 열려 있는지를 ref 로 들고 있다. 화면을 떠나 언마운트되는 것도 닫힘으로 센다(WD-1861) —
+ *   그때는 open 이 false 로 바뀌지 않지만 응답이 건드릴 폼이 없기는 같다. 언마운트 뒤에는 「다시 열림」이 아니다.
+ *   capture() 는 제출 시작 때 세대를 잡아
  *   - isStale(): 그 뒤 닫힌 적이 있으면 true
  *   - isReopened(): isStale() 이면서 지금 열려 있으면 true (닫혔다가 다시 열림)
  *   를 돌려준다.
@@ -23,6 +25,16 @@ export function useCloseGeneration(open: boolean): {
     if (openRef.current && !open) genRef.current += 1;
     openRef.current = open;
   }, [open]);
+
+  // WD-1861: 언마운트도 닫힘이다. StrictMode 가 effect 를 정리했다 다시 걸 때는 위 effect 가 openRef 를 되돌리고,
+  // 세대는 capture 전에 올라간 것이라 판정에 남지 않는다.
+  useEffect(
+    () => () => {
+      genRef.current += 1;
+      openRef.current = false;
+    },
+    [],
+  );
 
   const capture = useCallback(() => {
     const gen = genRef.current;

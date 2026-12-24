@@ -11,8 +11,10 @@
  */
 import { act, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
+import { leaveTo } from '@/test/leaveTo';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
@@ -23,6 +25,8 @@ import {
   createOntologySchema,
   createSecondOntologySchema,
 } from '../../../e2e/factories/ontology.factory';
+import { createGate } from './adminShared.test-helpers';
+import OntologyCreateDialog from './components/OntologyCreateDialog';
 import OntologyPage from './OntologyPage';
 
 // 캔버스(Cytoscape)는 happy-dom 에서 그려지지 않는다 — 이 테스트는 캔버스를 쓰지 않으므로
@@ -172,5 +176,39 @@ describe('생성 POST 진행 중 같은 종류 폼을 다시 열면 앞 응답�
     expect(screen.getByTestId('outline-entity-7')).toHaveAttribute('aria-current', 'true');
     // 가드 2: 다른 선택이 남아 있지 않다 — Building 은 선택 표시가 없어야 한다
     expect(screen.getByTestId('outline-entity-2')).not.toHaveAttribute('aria-current', 'true');
+  });
+});
+
+// WD-1861: 화면을 떠나면 창은 닫히지 않은 채 언마운트된다 — 늦은 실패를 보이지 않는 칸에 쓰지 않고 토스트로 알린다.
+describe('새 온톨로지 만드는 중 화면 떠나기 (WD-1861)', () => {
+  it('떠난 뒤 온 409 실패를 토스트로 알린다', async () => {
+    const message = '이미 있는 도메인입니다.';
+    const gate = createGate();
+    let received = 0;
+    const { user } = renderScreen(
+      <Routes>
+        <Route path="/ontology" element={<OntologyCreateDialog open onOpenChange={() => {}} onCreated={() => {}} />} />
+        <Route path="/elsewhere" element={<p>다른 화면</p>} />
+      </Routes>,
+      {
+        path: '/ontology',
+        handlers: [
+          http.post(`${API}/ontologies`, async () => {
+            received += 1;
+            await gate.promise;
+            return HttpResponse.json({ status: 409, error: 'Conflict', message }, { status: 409 });
+          }),
+        ],
+      },
+    );
+    await user.type(await screen.findByLabelText(/^도메인/), '화재');
+    await user.click(screen.getByRole('button', { name: '만들기' }));
+    await waitFor(() => expect(received).toBe(1));
+    leaveTo('/elsewhere');
+    expect(await screen.findByText('다른 화면')).toBeInTheDocument();
+
+    gate.release();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
   });
 });

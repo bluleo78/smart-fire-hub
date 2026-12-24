@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { offlineListMessage } from '@/hooks/useOnlineStatus';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
+import { leaveTo } from '@/test/leaveTo';
 import { renderScreen } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
 
@@ -1079,6 +1080,31 @@ describe('API 연결 목록 — 서버 Base URL 거절 칸 오류 (WD-1249)', ()
     expect(document.querySelectorAll('p[id$="-error"]')).toHaveLength(0);
   });
 
+  // WD-1861: 만드는 중 화면을 떠나면 창은 닫히지 않은 채 언마운트된다 — 실패는 칸 대신 이름을 넣은 토스트로, 성공도 이름을 넣어 알린다.
+  it.each([
+    ['400 errors.baseUrl 실패', () => reject(DNS_MESSAGE), staleFailedToast(DNS_MESSAGE)],
+    ['성공', () => createdResponse(), STALE_CREATED_TOAST],
+  ])('만드는 중에 다른 화면으로 가면 %s 결과를 이름과 함께 알린다 (WD-1861)', async (_name, respond, expected) => {
+    const gate = createGate();
+    let received = 0;
+    const { user } = renderRouted('/admin/api-connections', [
+      listHandler(createApiConnections()),
+      http.post(API_CONNECTIONS_PATH, async () => {
+        received += 1;
+        await gate.promise;
+        return respond();
+      }),
+    ]);
+    await openAndFill(user);
+    await user.click(screen.getByRole('button', { name: '만들기' }));
+    await waitFor(() => expect(received).toBe(1));
+    leaveTo('/admin/api-connections/1');
+    expect(await screen.findByTestId('nav-state')).toBeInTheDocument();
+    gate.release();
+
+    expect(await screen.findByText(expected)).toBeInTheDocument();
+  });
+
   it('errors 없는 400 은 여전히 토스트, 칸 오류 없음', async () => {
     const { user } = renderList([http.post(API_CONNECTIONS_PATH, () => HttpResponse.json(apiConnectionErrorBody(400, '그 밖의 잘못된 요청입니다.', { error: 'Bad Request' }), { status: 400 }))]);
     await openAndFill(user);
@@ -1364,6 +1390,70 @@ describe('API 연결 목록 — 새 연결 창의 늦은 응답·옛 테스트 �
 
     expect(screen.queryByText(message)).not.toBeInTheDocument();
     expect(screen.getByText(/22ms/)).toBeInTheDocument();
+  });
+
+  // (WD-1861) 닫은 창의 테스트 실패는 지금 창(또는 목록 화면)에 섞이지 않는다
+  it.each([
+    ['다시 열어 다른 이름을 채웠으면', true],
+    ['닫은 채 두었으면', false],
+  ])('테스트 중에 창을 닫고 %s 옛 테스트가 errors.baseUrl 400 으로 실패해도 알리지 않는다', async (_label, reopen) => {
+    const message = '호스트 이름을 찾을 수 없습니다: api.example.com';
+    const gate = createGate();
+    let answered = false;
+    const { user } = renderList([
+      http.post(TEST_PATH, async () => {
+        await gate.promise;
+        answered = true;
+        return HttpResponse.json(
+          apiConnectionErrorBody(400, message, { error: 'Bad Request', errors: { baseUrl: message } }),
+          { status: 400 },
+        );
+      }),
+    ]);
+    await openAndFill(user);
+    await user.click(testButton());
+    await closeDialog(user);
+    if (reopen) {
+      await openCreateDialog(user);
+      await fill(user, nameInput(), '두 번째 연결');
+    }
+
+    gate.release();
+    await waitFor(() => expect(answered).toBe(true));
+    await settleRender();
+
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    if (reopen) {
+      expect(nameInput()).toHaveValue('두 번째 연결');
+      expect(baseUrlInput()).not.toHaveAttribute('aria-invalid', 'true');
+    }
+  });
+
+  it('테스트 중에 다른 화면으로 가면 늦은 실패를 그 화면에 알리지 않는다 (WD-1861)', async () => {
+    const message = '호스트 이름을 찾을 수 없습니다: api.example.com';
+    const gate = createGate();
+    let received = 0;
+    let answered = false;
+    const { user } = renderRouted('/admin/api-connections', [
+      listHandler(createApiConnections()),
+      http.post(TEST_PATH, async () => {
+        received += 1;
+        await gate.promise;
+        answered = true;
+        return HttpResponse.json(apiConnectionErrorBody(400, message, { error: 'Bad Request' }), { status: 400 });
+      }),
+    ]);
+    await openAndFill(user);
+    await user.click(testButton());
+    await waitFor(() => expect(received).toBe(1));
+    leaveTo('/admin/api-connections/1');
+    expect(await screen.findByTestId('nav-state')).toBeInTheDocument();
+
+    gate.release();
+    await waitFor(() => expect(answered).toBe(true));
+    await settleRender();
+
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
   });
 });
 
