@@ -115,6 +115,33 @@ describe('tableProjectionDeps 진행 알림', () => {
     expect(queries).toBe(2);
   });
 
+  // 정정값 이름 옮기기(WD-1912)도 같은 확인·진행 알림을 탄다.
+  it('정정값 옮기기는 묶음마다 진행을 알리고, 취소됐으면 그래프를 읽지도 않는다', async () => {
+    // 속성 이름이 '옛이름' 에서 '새이름' 으로 바뀐 정정 노드 하나를 돌려주는 세션.
+    const values: Record<string, unknown> = {
+      key: keys[0], type: 'Cause', corrected: ['옛이름'], refs: ['1:옛이름'], entries: [['옛이름', 'v']],
+    };
+    const run = vi.fn(async () => ({ records: [{ get: (name: string) => values[name] }] }));
+    vi.mocked(getSession).mockReturnValue({
+      run, executeWrite: (work: (tx: unknown) => unknown) => work({ run }), close: vi.fn(),
+    } as unknown as ReturnType<typeof getSession>);
+    const renamed: Ontology = {
+      ...CORE_ONTOLOGY,
+      entities: CORE_ONTOLOGY.entities.map((e) => ({
+        ...e, properties: [{ id: 1, name: '새이름', description: '', dataType: 'text' as const }],
+      })),
+    };
+    const { state, deps } = setup();
+    await deps.moveRenamedCorrections(renamed);
+    // 후보 조회, 락 잡고 다시 읽기, 쓰기
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(state.progress).toBe(1);
+
+    state.cancelled = true;
+    await expect(deps.moveRenamedCorrections(renamed)).rejects.toThrow('취소');
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
   it('후보를 찾는 노드 조회·간선 조회 뒤에도 진행을 알린다', async () => {
     const { state, deps } = setup();
     await deps.cleanup.findStale({ nodeKeys: new Set(), edgeIds: new Set() }, [], new Map());

@@ -16,7 +16,8 @@ export const RELATION_TYPES = [
 export type RelationType = string;
 
 // 엔티티 데이터 프로퍼티 정의 — 속성명·설명·데이터타입·단위. 추출/정규화/질의가 이 메타로 동작한다.
-export interface PropertyDef { name: string; description: string; dataType: 'text' | 'number' | 'date'; unit?: string; }
+// id(WD-1912): DB 속성 id — 이름이 바뀌어도 같은 속성임을 알아본다(번들 온톨로지에는 없다).
+export interface PropertyDef { name: string; description: string; dataType: 'text' | 'number' | 'date'; unit?: string; id?: number; }
 
 export interface ExtractedEntity {
   type: EntityType;
@@ -201,7 +202,7 @@ export function deserializeOntology(s: SerializedOntology): Ontology {
         properties: (e.properties ?? [])
           .filter((p) => ['text', 'number', 'date'].includes(p.dataType))
           // api wire 의 unit 은 nullable → JSON null 이 올 수 있으므로 undefined 로 정규화(타입 string|undefined 보존).
-          .map((p) => ({ name: p.name, description: p.description, dataType: p.dataType, unit: p.unit ?? undefined })),
+          .map((p) => ({ name: p.name, description: p.description, dataType: p.dataType, unit: p.unit ?? undefined, id: p.id ?? undefined })),
       };
     }),
     relations: s.relations

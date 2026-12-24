@@ -311,7 +311,20 @@ describe('POST /agent/graph/set-property', () => {
       .send({ entityKey: '3:화재', propertyName: '피해액', dataType: 'number', value: '30000000', datasetId: 900 });
     expect(res.status).toBe(204);
     expect(resolveDatasetOntology).toHaveBeenCalledWith(expect.anything(), 900);
-    expect(setEntityPropertyMock).toHaveBeenCalledWith(42, '3:화재', '피해액', 'number', '30000000');
+    expect(setEntityPropertyMock).toHaveBeenCalledWith(42, '3:화재', '피해액', 'number', '30000000', undefined);
+  });
+
+  it('온톨로지에 그 타입·속성의 id 가 있으면 setEntityProperty 에 넘긴다 (WD-1912)', async () => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValueOnce({
+      ontology: { ...boundOntology, entities: [{ id: 3, type: 'Incident', properties: [{ id: 5, name: '피해액' }] }] },
+      ontologyId: 42,
+    } as never);
+    const res = await request(app)
+      .post('/agent/graph/set-property')
+      .set(authHeader)
+      .send({ entityKey: '3:화재', propertyName: '피해액', dataType: 'number', value: '1', datasetId: 900 });
+    expect(res.status).toBe(204);
+    expect(setEntityPropertyMock).toHaveBeenCalledWith(42, '3:화재', '피해액', 'number', '1', 5);
   });
 
   it('POST /agent/graph/set-property는 잘못된 body에 400', async () => {

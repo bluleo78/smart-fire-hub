@@ -103,6 +103,34 @@ describe('projectTableDataset', () => {
   });
 });
 
+describe('projectTableDataset 정정값 이름 옮기기(WD-1912)', () => {
+  const rows = { rows: [{ inc: 'A', bld: 'X', loss: '1' }], totalPages: 1 };
+
+  it('첫 적재 전에 투영이 쓰는 온톨로지로 한 번 부른다', async () => {
+    const order: string[] = [];
+    const moveRenamedCorrections = vi.fn(async () => { order.push('move'); });
+    const deps = {
+      fetchRows: vi.fn(async () => { order.push('fetch'); return rows; }),
+      load: vi.fn(async () => { order.push('load'); return { nodes: 0, relations: 0 }; }),
+      moveRenamedCorrections,
+    };
+    await projectTableDataset(deps, 904, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
+    expect(order).toEqual(['move', 'fetch', 'load']);
+    expect(moveRenamedCorrections).toHaveBeenCalledWith(CORE_ONTOLOGY);
+  });
+
+  it('옮기기가 실패하면 적재하지 않고 투영이 실패한다', async () => {
+    const err = new Error('neo4j down');
+    const load = vi.fn();
+    const deps = {
+      fetchRows: vi.fn(async () => rows), load,
+      moveRenamedCorrections: vi.fn(async () => { throw err; }),
+    };
+    await expect(projectTableDataset(deps, 905, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping)).rejects.toBe(err);
+    expect(load).not.toHaveBeenCalled();
+  });
+});
+
 describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {
   it('버전이 올라가면 투영한 노드 key 집합으로 맞추고 요약에 reconciled 를 싣는다', async () => {
     const load = vi.fn().mockResolvedValue({ nodes: 0, relations: 0 });

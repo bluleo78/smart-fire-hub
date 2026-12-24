@@ -560,7 +560,34 @@ describe('mergeEntities (실 Neo4j)', () => {
 
       const p = await nodeProps(keeper);
       expect(p).not.toHaveProperty('correctedProperties');
+      expect(p).not.toHaveProperty('correctedPropertyIds');
       expect(p).not.toHaveProperty('설명');
+    });
+
+    it('정정 속성 id 항목도 옮긴다 — 같은 이름은 존치 쪽 항목이 남는다 (WD-1912)', async () => {
+      const loser = await cause(LOSER, OID);
+      const keeper = await cause(KEEPER, OID);
+      await setEntityProperty(OID, keeper, '설명', 'text', '존치 쪽 정정', 5);
+      await setEntityProperty(OID, loser, '설명', 'text', '지워지는 쪽 정정', 7);
+      await setEntityProperty(OID, loser, '위치', 'text', '2층', 6);
+
+      await merge();
+
+      expect((await nodeProps(keeper)).correctedPropertyIds).toEqual(['5:설명', '6:위치']);
+    });
+
+    it('존치 쪽 정정에 속성 id 가 없으면 지워지는 쪽의 id 를 이어받는다 (WD-1912)', async () => {
+      const loser = await cause(LOSER, OID);
+      const keeper = await cause(KEEPER, OID);
+      // id 를 남기기 전에 정정한 노드 — 하나뿐인 id 를 버리면 이름을 바꿀 때 정정이 따라가지 못한다.
+      await correct(keeper, '설명', '존치 쪽 정정');
+      await setEntityProperty(OID, loser, '설명', 'text', '지워지는 쪽 정정', 5);
+
+      await merge();
+
+      const p = await nodeProps(keeper);
+      expect(p.설명).toBe('존치 쪽 정정');
+      expect(p.correctedPropertyIds).toEqual(['5:설명']);
     });
 
     it('병합 뒤 표를 다른 값으로 적재해도 옮긴 정정값이 유지된다', async () => {

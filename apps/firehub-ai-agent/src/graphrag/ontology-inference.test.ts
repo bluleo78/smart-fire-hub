@@ -102,6 +102,7 @@ describe('filterProposal', () => {
     expect(RESERVED_PROPERTY_NAMES).toContain('aliases');
     expect(RESERVED_PROPERTY_NAMES).toContain('correctedProperties');
     expect(RESERVED_PROPERTY_NAMES).toContain('mergeRevision');
+    expect(RESERVED_PROPERTY_NAMES).toContain('correctedPropertyIds');
   });
 
   // WD-1879: 적재기가 노드에 스탬프하는 필드라 api 가 속성명을 거절한다 — 제안 전체가 거부되지 않게 먼저 거른다.

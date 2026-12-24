@@ -10,4 +10,6 @@ export const RESERVED_NODE_KEYS: ReadonlySet<string> = new Set([
   'correctedProperties',
   // WD-1832: 병합할 때마다 바뀌는 표시(정리가 병합이 끼었는지 알아본다 — 사용자 속성이 덮어쓰면 살아 있는 노드를 지울 수 있다).
   'mergeRevision',
+  // WD-1912: 정정한 속성의 "<속성 id>:<이름>" 목록(속성 이름을 바꿔도 정정값을 따라 옮기려는 표시).
+  'correctedPropertyIds',
 ]);
