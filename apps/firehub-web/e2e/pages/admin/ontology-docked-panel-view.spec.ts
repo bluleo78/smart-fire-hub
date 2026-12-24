@@ -327,6 +327,26 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
     expectSameView(await view(page), acted);
   });
 
+  test('타입을 연 직후 옮긴 화면은 옆 패널이 붙은 뒤에도 그대로고, 그 타입이 화면 밖이어도 되돌리지 않는다 (WD-1851)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openModel(page, 1280, 800);
+    // 패널이 붙어 줄어든 폭을 cytoscape 가 읽는 순간(미뤄 둔 타입 옮기기가 돌기 전) 그 타입이 벗어나게 끈다.
+    await evalCy(page, (cy, win) => {
+      cy.one('resize', () => {
+        cy.panBy({ x: 150, y: 0 });
+        win.__acted = { zoom: cy.zoom(), x: cy.pan().x, y: cy.pan().y };
+      });
+    });
+    await pick(page, RIGHTMOST);
+    const acted = await evalCy<View>(page, (_cy, win) => win.__acted);
+    expectSameView(await view(page), acted);
+    expect(await overflow(page, RIGHTMOST)).toBeGreaterThan(0); // 보였다면 옮길 까닭이 없어 덮는 결함을 재지 못한다
+
+    await closePanel(page);
+    expectSameView(await view(page), acted);
+  });
+
   test('열자마자 바로 닫으면 처음 화면 그대로다', async ({ authenticatedPage: page }) => {
     await openModel(page, 1280, 800);
     const before = await view(page);

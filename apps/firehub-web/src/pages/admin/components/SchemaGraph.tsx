@@ -482,7 +482,8 @@ export default function SchemaGraph({
         restoreAfterPanel(cy);
         return;
       }
-      if (!sameAround && movedAfterOpen) return;
+      // 창이 바뀌었거나 옮기기를 미룬 사이 사용자가 움직였으면 그 화면을 둔다. 미룬 것이 없으면(수정 모드 진입 등) 아래에서 가릴 때만 옮긴다.
+      if (movedAfterOpen && (!sameAround || owedView)) return;
       // 사용자가 움직여 둔 화면에 패널이 붙었거나 시트 위 높이가 바뀌었다 — 배율은 두고 고른 것이 가릴 때만 옮긴다(닫을 때 돌아갈 화면은 revealTarget 이 적는다).
       const target = focusedTarget(cy);
       if (target) revealTarget(cy, target);
