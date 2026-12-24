@@ -9,6 +9,8 @@ import { RESERVED_NODE_KEYS } from './loader.js';
 import { safeStringListCypher } from './aliases-cypher.js';
 import { recordSourcesCypher } from './property-sources.js';
 import { correctedRefNameCypher, formatCorrectedRef } from './corrected-property-ids.js';
+import { moveRenamedCorrectionsOf } from './corrected-rename.js';
+import type { Ontology } from './ontology.js';
 import { isRealDate, readDateShape } from './property-normalizer.js';
 import { assertNotRedirected, readNamedMergeRedirects, redirectKey } from './merge-redirects.js';
 
@@ -90,6 +92,7 @@ export function coercePropertyValue(dataType: 'text' | 'number' | 'date', value:
  * entityKey 가 검수에서 합쳐 없앤 노드면 존치 노드에 쓴다(WD-1913 — 병합 전에 등록된 검수 항목은 옛 key 를 쥐고 있다).
  * 단, 존치 노드에서 그 속성을 이미 다른 값으로 정정했으면 쓰지 않고 PropertyAlreadyCorrectedError 로 거절한다.
  * propertyId 를 주면 correctedPropertyIds 에 "<id>:<이름>"도 남긴다(WD-1912). 같은 이름의 옛 항목은 늘 지운다.
+ * ontology 를 주면 이름이 바뀐 속성의 앞선 정정값을 먼저 옮긴다 — 맞바꾼 이름에 써도 앞 정정이 덮이지 않는다(WD-1912).
  * 대상 노드가 없으면(MATCH 미스) 예전에는 조용히 no-op이었고, 호출측은 이를 성공으로 보고 검수 항목을
  * approved로 바꿔 정정 내용이 유실됐다(#310). 이제 반영 건수 0이면 실패로 전파한다.
  *
@@ -99,7 +102,7 @@ export function coercePropertyValue(dataType: 'text' | 'number' | 'date', value:
  */
 export async function setEntityProperty(
   ontologyId: VerifiedOntologyId, entityKey: string, propertyName: string,
-  dataType: 'text' | 'number' | 'date', value: string, propertyId?: number,
+  dataType: 'text' | 'number' | 'date', value: string, propertyId?: number, ontology?: Ontology,
 ): Promise<void> {
   if (RESERVED_NODE_KEYS.has(propertyName)) {
     throw new Error(`예약된 속성명은 변경할 수 없습니다: ${propertyName}`);
@@ -124,6 +127,7 @@ export async function setEntityProperty(
     await writeGraph(session, async (tx) => {
       const { redirects } = await readNamedMergeRedirects(tx, ontologyId);
       const key = redirectKey(redirects, entityKey);
+      if (ontology) await moveRenamedCorrectionsOf(tx, ontologyId, ontology, [key]);
       if (key !== entityKey) {
         // 노드 락을 먼저 잡고 그 뒤의 값으로 판정한다(synonym-merge.ts 의 LOCK_AND_READ 와 같은 방식) — 락 없이 읽으면 읽은 뒤
         // 커밋된 다른 정정을 아래 SET 이 말없이 덮는다. 표시 속성은 바로 지운다(락은 커밋까지 남는다).

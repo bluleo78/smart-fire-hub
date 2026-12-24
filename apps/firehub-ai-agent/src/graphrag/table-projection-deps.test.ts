@@ -119,7 +119,7 @@ describe('tableProjectionDeps 진행 알림', () => {
   it('정정값 옮기기는 묶음마다 진행을 알리고, 취소됐으면 그래프를 읽지도 않는다', async () => {
     // 속성 이름이 '옛이름' 에서 '새이름' 으로 바뀐 정정 노드 하나를 돌려주는 세션.
     const values: Record<string, unknown> = {
-      key: keys[0], type: 'Cause', corrected: ['옛이름'], refs: ['1:옛이름'], entries: [['옛이름', 'v']],
+      key: keys[0], type: 'Cause', corrected: ['옛이름'], refs: ['1:옛이름'], sources: [], entries: [['옛이름', 'v']],
     };
     const run = vi.fn(async () => ({ records: [{ get: (name: string) => values[name] }] }));
     vi.mocked(getSession).mockReturnValue({

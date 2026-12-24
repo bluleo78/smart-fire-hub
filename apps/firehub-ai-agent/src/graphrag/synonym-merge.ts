@@ -10,6 +10,7 @@ import { collapseSpaces, entityKey } from './resolver.js';
 import { safeAliasesCypher, safeStringListCypher, toStringList } from './aliases-cypher.js';
 import { RESERVED_NODE_KEYS, userProps } from './reserved-node-keys.js';
 import { correctedRefNameCypher } from './corrected-property-ids.js';
+import { moveRenamedCorrectionsOf } from './corrected-rename.js';
 import { pickCanonicalName } from './semantic-resolver.js';
 import { PROPERTY_SOURCES_KEY, mergePropertySources, type PropertyNode } from './property-sources.js';
 import { GraphTargetMissingError, affectedCount, assertEntityTypeDefined } from './graph-mutation-guard.js';
@@ -83,6 +84,8 @@ export async function mergeEntities(
     // 읽기 → 재배선 → 옮기기 → 삭제를 한 트랜잭션으로 묶는다(WD-1832) — 중간에 커밋하면 그 사이의 정리·병합이 노드나 별칭을
     // 잃게 한다. 겹친 쓰기로 실패하면 콜백을 처음부터 다시 하므로(writeGraph), 콜백은 바깥 상태를 바꾸지 않는다.
     await writeGraph(session, async (tx) => {
+      // 정정값과 속성 출처를 이름으로 견주므로, 이름이 바뀐 속성의 정정값을 먼저 지금 이름으로 옮긴다(WD-1912).
+      await moveRenamedCorrectionsOf(tx, ontologyId, ontology, [keyA, keyB]);
       // 락을 먼저 잡고 그 뒤의 값을 읽는다.
       const nodeRes = await tx.run(LOCK_AND_READ, { keyA, keyB, ontologyId: ontologyIdInt });
       const nodes = new Map<string, EntityRow>();

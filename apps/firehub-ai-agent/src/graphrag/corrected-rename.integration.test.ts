@@ -6,6 +6,10 @@ import { closeDriver, getSession } from './neo4j-client.js';
 import { cleanupMarked, nodeProps } from './__fixtures__/neo4j.js';
 import { moveRenamedCorrections } from './corrected-rename.js';
 import type { Ontology } from './ontology.js';
+import { addEntity } from './entity-add.js';
+import { loadGraph } from './loader.js';
+import { setEntityProperty } from './property-mutation.js';
+import { mergeEntities } from './synonym-merge.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 
 // 다른 통합 시험·개발 데이터와 겹치지 않는 번호를 쓴다.
@@ -37,7 +41,6 @@ const swapped = { A: 1, B: '글', correctedProperties: ['A', 'B'], correctedProp
 describe('moveRenamedCorrections (실 Neo4j)', () => {
   beforeAll(async () => { await cleanupMarked(); });
   afterEach(async () => { await cleanupMarked(); });
-  afterAll(async () => { await closeDriver(); });
 
   it('정정값과 두 목록을 지금 이름으로 옮기고, 다시 돌리면 0 이다. 남의 온톨로지 노드는 그대로다', async () => {
     await seed('a', swapped);
@@ -87,5 +90,79 @@ describe('moveRenamedCorrections (실 Neo4j)', () => {
     expect(await moveRenamedCorrections(OID, ontology, onBatch, 1)).toBe(2);
     expect(onBatch).toHaveBeenCalledTimes(2);
     for (const name of ['1', '2', '3']) expect(await nodeProps(keyOf(name))).toMatchObject({ B: 1, A: '글' });
+  });
+});
+
+// 이름을 바꾼 뒤 표가 다시 반영되기 전에 속성을 쓰는 다른 길들 — 쓰기 전에 정정값을 지금 이름으로 옮긴다.
+describe('표가 다시 반영되기 전의 쓰기 (실 Neo4j)', () => {
+  beforeAll(async () => { await cleanupMarked(); });
+  afterEach(async () => { await cleanupMarked(); });
+  afterAll(async () => { await closeDriver(); });
+
+  // 속성 5 의 이름이 A 에서 B 로 바뀐 온톨로지.
+  const renamed: Ontology = {
+    ...ontology,
+    entities: [{ ...ontology.entities[0], properties: [{ id: 5, name: 'B', description: '', dataType: 'number' }] }],
+  };
+  const corrected = { A: 5, correctedProperties: ['A'], correctedPropertyIds: ['5:A'] };
+  const load = (properties: Record<string, number>) => loadGraph(
+    { entities: [{ key: keyOf('a'), type: 'Incident', name: 'ZZTEST_a', properties }], relations: [] },
+    { datasetId: 1, chunkId: 1, datasetChunkIds: [1] }, renamed.schemaVersion, OID, renamed,
+  );
+
+  it('문서 적재가 새 이름에 쓴 값이 다음 표 반영 뒤에도 옛 정정값으로 바뀌지 않는다', async () => {
+    await seed('a', corrected);
+    await load({ B: 7 });
+    expect(await moveRenamedCorrections(OID, renamed)).toBe(0);
+    const props = await nodeProps(keyOf('a'));
+    expect(props.B).toBe(7);
+    expect(props).not.toHaveProperty('A');
+    expect(props).not.toHaveProperty('correctedProperties');
+  });
+
+  it('문서 적재가 그 속성을 말하지 않으면 정정값이 새 이름에 남는다', async () => {
+    await seed('a', corrected);
+    await load({});
+    expect(await nodeProps(keyOf('a'))).toMatchObject({ B: 5, correctedProperties: ['B'], correctedPropertyIds: ['5:B'] });
+  });
+
+  it('옮겨 온 정정값에는 그 이름에 있던 표 값의 출처를 남기지 않는다', async () => {
+    await seed('a', { ...corrected, B: 9, C: 1, propertySources: ['c:1:1:A', 't:1::B', 't:1::C'] });
+    await load({});
+    expect(await nodeProps(keyOf('a'))).toMatchObject({ B: 5, C: 1, propertySources: ['t:1::C'] });
+  });
+
+  it('엔티티 승인이 새 이름에 쓴 값이 다음 표 반영 뒤에도 옛 정정값으로 바뀌지 않는다', async () => {
+    await seed('a', corrected);
+    await addEntity(renamed, OID, {
+      entityType: 'Incident', name: 'ZZTEST_a', properties: { B: 7 }, sourceChunkIds: [1], datasetId: 1, relations: [],
+    });
+    expect(await moveRenamedCorrections(OID, renamed)).toBe(0);
+    const props = await nodeProps(keyOf('a'));
+    expect(props.B).toBe(7);
+    expect(props).not.toHaveProperty('A');
+  });
+
+  it('존치 노드는 옛 이름을, 없앨 노드는 새 이름을 정정했으면 존치 노드의 값이 남는다', async () => {
+    // 이름이 긴 쪽이 존치 노드다.
+    await seed('a_긴이름', { ...corrected, propertySources: ['c:1:1:A'] });
+    await seed('a', { B: 9, correctedProperties: ['B'], correctedPropertyIds: ['5:B'], propertySources: ['c:1:2:B'] });
+    await mergeEntities(renamed, OID, 'Incident', 'ZZTEST_a', 'ZZTEST_a_긴이름');
+    expect(await moveRenamedCorrections(OID, renamed)).toBe(0);
+    const props = await nodeProps(keyOf('a_긴이름'));
+    expect(props).toMatchObject({ B: 5, correctedProperties: ['B'], correctedPropertyIds: ['5:B'] });
+    expect(props).not.toHaveProperty('A');
+    // 버려진 값(9)의 출처도, 없어진 이름(A)의 출처도 남지 않는다.
+    expect(props).not.toHaveProperty('propertySources');
+  });
+
+  it('맞바꾼 이름에 새로 정정해도 앞선 정정이 옮겨 간다', async () => {
+    await seed('a', { A: 1, correctedProperties: ['A'], correctedPropertyIds: ['5:A'] });
+    // 지금 이름 A 는 속성 6 이다 — 앞 정정(속성 5)은 B 로 옮겨 간 뒤에 쓴다.
+    await setEntityProperty(OID, keyOf('a'), 'A', 'text', '글', 6, ontology);
+    const props = await nodeProps(keyOf('a'));
+    expect(props).toMatchObject({ A: '글', B: 1 });
+    expect(props.correctedProperties).toEqual(['B', 'A']);
+    expect(props.correctedPropertyIds).toEqual(['5:B', '6:A']);
   });
 });
