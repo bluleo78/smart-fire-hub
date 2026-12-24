@@ -3,6 +3,7 @@ import { ingestDataset, IngestDeps } from './ingest.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 import { PropertyPruneError } from './property-cleanup.js';
 import { entityKey } from './resolver.js';
+import { withCauseProperties } from './__fixtures__/ontology.js';
 
 // 이름 문자열을 그대로 결정적 벡터로 만드는 mock embed. 동일 이름은 항상 동일 벡터 →
 // 코사인 1.0으로 자기 자신과만 병합되고, 서로 다른 이름은 병합되지 않는다(순수 오케스트레이션 검증 목적).
@@ -365,6 +366,34 @@ describe('ingestDataset 저신뢰 보류', () => {
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({ entityType: 'Cause', name: '노후배선', confidence: 0.3, reason: '추론', datasetId: 122 });
     expect(pending[0].sourceChunkIds).toEqual([1]);
+  });
+
+  // WD-1922: 검수 대기 중 속성 이름이 바뀌어도 승인이 지금 이름을 찾도록 정의 id 를 함께 싣는다.
+  const withPropertyIds = (ids: { 피해액?: number }) => withCauseProperties([
+    { name: '피해액', description: '', dataType: 'number', ...(ids.피해액 ? { id: ids.피해액 } : {}) },
+    { name: '용도', description: '', dataType: 'text' },
+  ]);
+  const pendingWithProperties = async (ids: { 피해액?: number }) => {
+    const pending: PendingItem[] = [];
+    const deps = baseDeps({
+      extract: extractFrom({ c1: { entities: [
+        { type: 'Cause', name: '노후배선', confidence: 0.3, properties: { 피해액: '100', 용도: '주거' } },
+      ] } }),
+    }, [], pending);
+    await ingestDataset(deps, 122, withPropertyIds(ids), 99);
+    return pending[0];
+  };
+
+  it('검수 항목에 id 를 아는 속성의 propertyIds 만 싣는다 (WD-1922)', async () => {
+    const item = await pendingWithProperties({ 피해액: 7 });
+    expect(Object.keys(item.properties ?? {})).toEqual(['피해액', '용도']);
+    expect(item.propertyIds).toEqual({ 피해액: 7 });
+  });
+
+  it('id 를 아는 속성이 없으면 propertyIds 키 자체가 없다 (WD-1922)', async () => {
+    const item = await pendingWithProperties({});
+    expect(item.properties).toBeDefined();
+    expect('propertyIds' in item).toBe(false);
   });
 
   it('집계 confidence=max — 다른 청크의 고신뢰 mention이 flag를 해제한다(오름차순 0.4→0.9)', async () => {

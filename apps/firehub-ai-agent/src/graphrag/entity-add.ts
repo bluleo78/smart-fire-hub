@@ -14,11 +14,25 @@ import { assertEntityNameLength, assertEntityTypeDefined } from './graph-mutatio
 import { appendAliasCypher, releaseOverwrittenCypher } from './aliases-cypher.js';
 import { assertNotRedirected, keptNameOf, readNamedMergeRedirects, redirectKey, type MergeRedirects } from './merge-redirects.js';
 import { moveRenamedCorrectionsOf } from './corrected-rename.js';
+import { isPropertyGone } from './corrected-property-ids.js';
 import { UNKNOWN_SOURCE_PREFIX, chunkSourcePrefix, recordSourcesCypher } from './property-sources.js';
 
 function sanitizeProperties(properties?: Record<string, number | string>): Record<string, number | string> {
   if (!properties) return {};
   return Object.fromEntries(Object.entries(properties).filter(([k]) => !RESERVED_NODE_KEYS.has(k)));
+}
+
+/**
+ * 지금 타입 정의에 있는 속성만 남긴다(WD-1922) — 검수 대기 중 지웠거나 이름이 바뀐 속성(속성 id 없는 옛 항목은
+ * api 가 저장해 둔 이름 그대로 보낸다)의 옛 이름이 노드에 적재되지 않게 한다. 버린 이름은 경고로 남기고 엔티티는 적재한다.
+ */
+function keepDefinedProperties(
+  ontology: Ontology, key: string, properties: Record<string, number | string>,
+): Record<string, number | string> {
+  const dropped = Object.keys(properties).filter((k) => isPropertyGone(ontology, key, k));
+  if (dropped.length === 0) return properties;
+  console.warn(`[graph] 승인 엔티티의 속성을 건너뜀 — 엔티티=${key}, 속성=${dropped.join(', ')}, 사유=속성 정의 없음`);
+  return Object.fromEntries(Object.entries(properties).filter(([k]) => !dropped.includes(k)));
 }
 
 export interface AddEntityInput {
@@ -101,7 +115,7 @@ export async function addEntity(
   assertEntityTypeDefined(ontology, input.entityType);
   const typeId = entityTypeId(ontology, input.entityType);
   const originalKey = entityKey(typeId, input.name);
-  const props = sanitizeProperties(input.properties);
+  const props = keepDefinedProperties(ontology, originalKey, sanitizeProperties(input.properties));
   // 공백을 접은 표기 — 노드 name(ON CREATE)·aliases 후보와 반환 판정이 같은 값을 쓴다(WD-1668).
   const alias = collapseSpaces(input.name);
   // WD-1724: 상한을 넘는 이름은 그래프를 건드리기 전에 거절한다. 실제로 저장되는 표기(alias)로 재야
