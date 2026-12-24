@@ -12,7 +12,7 @@ import { toast } from 'sonner'
 
 import App from './App.tsx'
 import { installEscapeRepeatGuard } from './lib/escape-repeat-guard'
-import { shouldRetryQuery } from './lib/query-retry'
+import { APP_QUERY_DEFAULTS } from './lib/query-client'
 import { installScrollbarAutoHide } from './lib/scrollbar-autohide'
 import { installPopstateGuardInterceptor } from './lib/unsaved-changes-guard-registry'
 
@@ -33,16 +33,8 @@ installPopstateGuardInterceptor();
 // dev 서버의 모듈 주소로 import 하면 preview 번들에서는 찾을 수 없어 앱이 가진 toast 를 그대로 준다. 앱 다시 띄우기와 무관해 그 블록 밖에 둔다.
 if (__E2E__) window.__e2eToast = toast
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      // 재시도 판정과 그 까닭은 lib/query-retry.ts
-      retry: shouldRetryQuery,
-      staleTime: 30_000,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
+// 기본값과 그 까닭은 lib/query-client.ts — 시험용 클라이언트와 함께 쓴다 (WD-1901)
+const queryClient = new QueryClient({ defaultOptions: APP_QUERY_DEFAULTS });
 
 /** 앱 트리 — 처음 띄울 때와 E2E 의 다시 띄우기(아래)가 같은 트리를 쓴다. */
 const appTree = (

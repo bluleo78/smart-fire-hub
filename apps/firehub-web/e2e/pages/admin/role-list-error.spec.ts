@@ -7,7 +7,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * 역할 관리 목록 조회 실패 표시 (WD-1350)
  * - 오류 행·「다시 시도」·빈 목록 문구·캐시 재조회의 화면 로직은 vitest(RoleListPage.test.tsx)로 옮겼다(WD-1434).
  * - 여기에는 재시도가 또 실패했을 때 키보드 초점이 「다시 시도」로 돌아오는지(브라우저 포커스 동작)만 남긴다.
- * - 앱이 5xx 를 한 번 자동 재시도하므로(main.tsx) 요청 수는 절대값으로 맞추지 않는다.
+ * - 앱이 5xx 를 한 번 자동 재시도하므로(src/lib/query-client.ts) 요청 수는 절대값으로 맞추지 않는다.
  */
 const API = '/api/v1/roles';
 

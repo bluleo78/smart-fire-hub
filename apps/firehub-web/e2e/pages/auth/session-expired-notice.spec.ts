@@ -250,7 +250,7 @@ test.describe('사용 중 세션 만료 안내 (WD-830)', { tag: '@platform' }, 
     const dialogs = dismissDialogs(page);
     const refresh = watchRefresh(page);
     // 사용 중 만료 — 모든 API 401, refresh 도 401.
-    // 첫 refresh 401(=만료) 뒤로는 API 를 네트워크 오류로 끊는다. react-query 재시도(1회·1초 뒤, src/main.tsx)가
+    // 첫 refresh 401(=만료) 뒤로는 API 를 네트워크 오류로 끊는다. react-query 재시도(1회·1초 뒤, src/lib/query-client.ts)가
     // 다시 401→refresh 401 로 두 번째 자동 만료 이동을 일으키면, 가드를 푼 뒤 로그아웃을 누르기 전에
     // 그 이동이 먼저 /login 으로 보내 버리는 겨루기가 생긴다(WD-1078).
     let sessionGone = false;
@@ -323,7 +323,7 @@ test.describe('사용 중 세션 만료 안내 (WD-830)', { tag: '@platform' }, 
   test('역할 편집 화면에서 모든 GET 이 401 이어도 query 재시도로 떠나기 확인이 다시 뜨지 않는다 (WD-1142)', async ({
     authenticatedPage: page,
   }) => {
-    // 저장(PUT)이 아닌 GET 쿼리가 401 을 맞아도 react-query 가 재시도하지 않아야 한다(main.tsx — WD-1082, WD-1142) —
+    // 저장(PUT)이 아닌 GET 쿼리가 401 을 맞아도 react-query 가 재시도하지 않아야 한다(src/lib/query-retry.ts — WD-1082, WD-1142) —
     // 재시도하면 같은 화면에서 만료 이동·확인 창이 한 번 더 걸린다. 실제 dirty 폼으로 가드를 건다.
     await openRoleEditor(page);
     await roleNameInput(page).fill('EDITOR_X');

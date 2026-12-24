@@ -83,6 +83,7 @@ import {
   sanitizeFilename,
 } from '../../lib/chart-export';
 import { MAX_WIDGET_POSITION_Y } from '../../lib/dashboard-grid-limits';
+import { fetchQueryForSave } from '../../lib/query-client';
 import { parseRouteId } from '../../lib/route-id';
 import { newRunKey } from '../../lib/run-key';
 import { hasVisibleText } from '../../lib/text-rules';
@@ -683,7 +684,7 @@ export function AddToDashboardDialog({
     try {
       // 대상 대시보드의 기존 위젯 맨 아래(y+h 최댓값)에 넣는다. 상세 캐시를 공유하고, 오래된 값이면 다시 읽는다 —
       // 쿼리 옵션은 useDashboard 와 같은 한 곳에서 쓴다(키·조회 함수가 어긋나면 캐시를 못 나눠 읽는다)
-      const detail = await queryClient.fetchQuery({
+      const detail = await fetchQueryForSave(queryClient, {
         ...dashboardDetailQueryOptions(targetId),
         staleTime: 0,
       });

@@ -12,19 +12,21 @@ import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AuthContext, type AuthContextValue } from '@/hooks/auth-context-value';
+import { APP_QUERY_DEFAULTS } from '@/lib/query-client';
 
 import { server, startMswServer, trackQueryClient } from './msw/server';
 import { testAuthValue } from './testAuthValue';
 
 /**
- * 두 헬퍼 공통 QueryClient — main.tsx 의 재시도 규칙은 시험하지 않으므로 재시도를 끈다.
+ * 두 헬퍼 공통 QueryClient — 앱과 같은 기본값(lib/query-client.ts)을 쓰되, 재시도 규칙은 시험하지 않으므로 조회 재시도만 끈다
+ * (mutation 은 원래 재시도하지 않는다). mutation 기본값이 앱과 같아야 오프라인 결함이 시험에 드러난다 (WD-1901).
  * 만들면서 MSW 서버에 등록해, 테스트가 끝날 때 진행 중 쿼리를 settle() 이 끝내게 한다(WD-1429 리뷰 후속).
  */
 export function createTestQueryClient(): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
-      queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: false },
-      mutations: { retry: false, networkMode: 'always' },
+      queries: { ...APP_QUERY_DEFAULTS.queries, retry: false },
+      mutations: APP_QUERY_DEFAULTS.mutations,
     },
   });
   trackQueryClient(client);

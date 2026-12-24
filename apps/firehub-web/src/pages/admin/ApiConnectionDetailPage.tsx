@@ -755,7 +755,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   /**
    * 편집 중 연결이 다시 불러와지면 인증 칸을 칸별로 병합한다(WD-763·WD-777).
    * 연결은 기본 정보 저장·인증 저장 뒤 무효화(invalidateQueries — 저장 응답이 끝나도 재조회는 기다리지 않는다)와, 마운트 때 staleTime(30초)이
-   * 지난 캐시로 그린 뒤의 배경 재조회로 다시 불러와진다(창 포커스 재조회는 main.tsx 에서 꺼 두었다).
+   * 지난 캐시로 그린 뒤의 배경 재조회로 다시 불러와진다(창 포커스 재조회는 lib/query-client.ts 에서 꺼 두었다).
    * - 닫혀 있으면 채우지 않는다 — 읽기 보기는 connection 을 바로 그리고, 열 때(startAuthEdit) 그때의 연결로 채운다.
    * - 의존성은 연결 응답과 편집 여부뿐이다 — 타이핑(고친 칸을 기준 값으로 되돌림 등)으로 다시 채우지 않는다(WD-777 결함 4).
    * 다른 연결로 옮기면 페이지가 그 id 로 다시 마운트돼(바깥 ApiConnectionDetailPage 의 key) 편집이 닫히고 입력한 비밀도 사라진다.

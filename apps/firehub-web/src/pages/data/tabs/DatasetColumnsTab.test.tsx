@@ -1148,14 +1148,13 @@ describe('필드 삭제 확인 — 같은 틱 이중 클릭 가드 (WD-522)', ()
 
 /**
  * 기본값이면 오프라인의 추가·삭제가 안내 없이 멈췄다가, 그만둔 뒤에도 연결되면 뒤늦게 나간다 (WD-1882).
- * 시험용 클라이언트는 mutation 을 늘 바로 보내 문제가 드러나지 않으므로 앱(main.tsx)처럼 기본값으로 되돌린다.
+ * 바로 보내는 것은 앱 기본값(lib/query-client.ts)이고 시험용 클라이언트도 같은 값을 쓴다 (WD-1901).
  */
 describe('필드 탭 — 인터넷 연결이 없을 때의 추가·삭제 (WD-1882)', () => {
-  /** 앱과 같은 mutation 기본값으로 탭을 띄운다 — 이미 그려진 훅에는 다시 렌더될 때(여기서는 창을 열 때) 적용된다 */
+  /** 탭을 띄우고 필드 목록이 그려질 때까지 기다린다 */
   async function openTab(handler: RequestHandler) {
     const view = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [handler] });
     await findColumnsHeading();
-    view.queryClient.setDefaultOptions({ ...view.queryClient.getDefaultOptions(), mutations: undefined });
     return view;
   }
 

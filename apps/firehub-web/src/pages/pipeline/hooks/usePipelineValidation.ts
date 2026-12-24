@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { datasetsApi } from '@/api/datasets';
 import { ALL_DATASETS_QUERY_KEY, datasetDetailKey } from '@/hooks/queries/useDatasets';
 import { httpUrlError } from '@/lib/http-url';
+import { fetchQueryForSave } from '@/lib/query-client';
 import { iGa } from '@/lib/utils';
 import { editorPipelineSchema } from '@/lib/validations/pipeline';
 import type { DatasetResponse } from '@/types/dataset';
@@ -32,14 +33,14 @@ import {
  * API_CALL 스텝의 지정 출력 데이터셋 컬럼 이름을 가져온다(WD-154 — 대상 컬럼 존재 검사용).
  * 알 수 없으면 null 을 돌려 존재 검사를 건너뛴다 — 최종 판정은 서버가 한다:
  * - 편집기 데이터셋 목록(조회자가 볼 수 있는 전체)이 로드됐는데 그 id 가 없으면 볼 수 없는 출력이다. 상세를 조회하지 않는다(어차피 404).
- * - 조회 실패(권한·네트워크)도 저장을 막지 않는다.
+ * - 조회 실패(권한·네트워크)도 저장을 막지 않는다. 오프라인이면 기다리지 않고 건너뛰어, 저장 요청이 실패를 알린다(WD-1901).
  * 쿼리 키는 useDataset 과 같아 스텝 설정 패널이 이미 불러온 상세를 그대로 쓴다.
  */
 async function loadOutputColumns(queryClient: QueryClient, datasetId: number): Promise<string[] | null> {
   const visible = queryClient.getQueryData<DatasetResponse[]>(ALL_DATASETS_QUERY_KEY);
   if (visible && !visible.some((d) => d.id === datasetId)) return null;
   try {
-    const detail = await queryClient.fetchQuery({
+    const detail = await fetchQueryForSave(queryClient, {
       queryKey: datasetDetailKey(datasetId),
       queryFn: () => datasetsApi.getDatasetById(datasetId).then((r) => r.data),
       staleTime: 30_000,

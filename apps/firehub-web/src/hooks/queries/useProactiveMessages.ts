@@ -15,6 +15,7 @@ import type {
 import { proactiveApi } from '../../api/proactive';
 import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { createWithUniqueCloneName } from '../../lib/clone-name';
+import { fetchQueryForSave } from '../../lib/query-client';
 import { isValidId } from '../../lib/route-id';
 import { useConflictReload } from '../useConflictReload';
 import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
@@ -390,8 +391,8 @@ export function useCloneProactiveJob() {
         // 첫 409 뒤 기존 작업 이름을 한 번 읽어 이미 쓰인 사본 번호를 건너뛴다 — 목록 조회가 실패하면 순차 재시도로 이어진다(WD-834)
         // 작업 목록 화면이 이미 읽어 둔 캐시(KEYS.jobs)가 30초 안이면 그대로 쓴다 — 복제는 목록 화면에서 일어나 같은 목록을 또 읽을 까닭이 없다(WD-837)
         () =>
-          queryClient
-            .fetchQuery({ queryKey: KEYS.jobs, queryFn: fetchJobs, staleTime: 30_000 })
+          // 복제 저장이 기다리는 조회다. fetchQueryForSave 는 오프라인이면 거부하므로, 복제는 이름 번호를 하나씩 올려 시도하는 쪽으로 넘어간다(WD-1901)
+          fetchQueryForSave(queryClient, { queryKey: KEYS.jobs, queryFn: fetchJobs, staleTime: 30_000 })
             .then((jobs) => jobs.map((j) => j.name)),
       ),
     onSuccess: () => {
@@ -637,6 +638,9 @@ function syncMessagesAfterRead(queryClient: QueryClient, isRead: (message: Proac
 export function useMarkAsRead() {
   const queryClient = useQueryClient();
   return useMutation({
+    // 읽음 표시는 앱 기본값(always)을 따르지 않는다 — 늦게 보내도 사용자의 뜻과 어긋나지 않고 여러 번 보내도 같으며,
+    // 바로 실패시키면 알릴 곳 없이 읽음이 사라진다. 오프라인이면 멈춰 두었다가 연결되면 보낸다 (WD-1901)
+    networkMode: 'online',
     mutationFn: (id: number) => proactiveApi.markAsRead(id),
     onSuccess: (_data, id) => syncMessagesAfterRead(queryClient, (message) => message.id === id),
   });

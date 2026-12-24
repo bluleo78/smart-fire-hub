@@ -34,7 +34,7 @@ test.describe('AI 검수 인박스', () => {
     await expect(page.getByText(chunk.content)).toBeVisible();
   });
 
-  // WD-126: 403 은 재시도해도 소용없어 앱 전역 QueryClient(main.tsx)가 다시 요청하지 않는다 — vitest 의 시험 QueryClient 는 재시도를 꺼서 여기서만 잰다.
+  // WD-126: 403 은 재시도해도 소용없어 앱 전역 QueryClient(src/lib/query-retry.ts)가 다시 요청하지 않는다 — vitest 의 시험 QueryClient 는 재시도를 꺼서 여기서만 잰다.
   test('검수 항목 조회가 403 이면 앱 전역 재시도 없이 한 번만 요청한다 (WD-126)', { tag: '@wiring' }, async ({ authenticatedPage: page }) => {
     const capture = await mockApi(
       page,
@@ -360,7 +360,7 @@ test.describe('AI 검수 인박스', () => {
       const retryGate = new Promise<void>((resolve) => (releaseRetry = resolve));
       await page.route((url) => url.pathname === EVIDENCE_URL, async (route) => {
         calls += 1;
-        // 처음 2회(최초 + main.tsx 전역 retry 1회)는 500 — 전역 retry 횟수가 바뀌면 이 숫자도 바꾼다. 3번째가 수동 재시도다.
+        // 처음 2회(최초 + src/lib/query-client.ts 전역 retry 1회)는 500 — 전역 retry 횟수가 바뀌면 이 숫자도 바꾼다. 3번째가 수동 재시도다.
         if (calls <= 2) {
           return route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
         }

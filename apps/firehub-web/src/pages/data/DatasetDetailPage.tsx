@@ -619,6 +619,7 @@ export default function DatasetDetailPage() {
           <DatasetDocumentsTab key={datasetId} dataset={dataset} datasetId={datasetId} />
         </TabsContent>
         <TabsContent value="objects" className="mt-6">
+          {/* 데이터셋이 바뀌면 새로 마운트한다 — 옛 데이터셋의 실패한 업로드 파일을 새 데이터셋에 다시 올리지 않게(WD-1901) */}
           <DatasetObjectsTab key={datasetId} datasetId={dataset.id} exportAllowed={dataset.exportAllowed === true} />
         </TabsContent>
       </Tabs>

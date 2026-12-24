@@ -4,6 +4,7 @@
  * 기존 chart-builder-add-dialog.loading/.navigate-error.test.tsx(사용자 로딩 판정·이동 예외)는 대화상자 단독 시험이라 겹치지 않는다.
  * 요청 없음은 expectNoRequest 로 늦은 요청까지 본다. 시계(page.clock)로 하던 재조회 실패는 queryClient.invalidateQueries 로 같은 상태(캐시 있는 채 조회 실패)를 만든다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
@@ -149,6 +150,32 @@ const nameInput = () => screen.getByLabelText(/새 대시보드 이름/);
 const createAndAddButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: '만들고 추가' });
 const widget77Fail = (message: string, status: number) =>
   http.post(API + '/analytics/dashboards/77/widgets', () => HttpResponse.json({ message }, { status }));
+
+describe('차트 — 오프라인에서 대시보드에 추가 (WD-1901)', () => {
+  it('바로 실패를 알리고 대화상자·선택이 남으며, 연결 뒤에도 위젯을 넣지 않는다', async () => {
+    const widget = widgetPost(10);
+    const { user, location } = renderBuilder({ handlers: [listHandler([sales]), detailHandler(10), widget.handler] });
+    const dialog = await openDialog(user);
+    await pick(user, dialog, /영업 대시보드/);
+    try {
+      act(() => onlineManager.setOnline(false));
+      await user.click(addButton(dialog));
+
+      expect(await screen.findByText('대시보드에 차트 추가 실패')).toBeInTheDocument();
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: /영업 대시보드/ })).toHaveAttribute('aria-pressed', 'true');
+      act(() => onlineManager.setOnline(true));
+      // 멈춰 있던 조회가 되살아나 저장을 잇지 않아야 한다
+      await expectNoRequest(widget.calls);
+      expect(location()).toBe('/analytics/charts/1');
+
+      await user.click(within(dialog).getByRole('button', { name: '취소' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+});
 
 describe('대시보드가 없을 때 만들고 추가 (WD-1076)', () => {
   /** 만들기 입력이 있는 빈 목록 상태로 대화상자를 연다 */

@@ -126,6 +126,37 @@ describe('문서 탭 — 목록·업로드·삭제', () => {
     expect(screen.queryByText('업로드에 실패했습니다.')).not.toBeInTheDocument();
   });
 
+  it('업로드가 실패하면 고른 파일이 남아 다시 누르면 같은 파일을 보내고, 성공하면 비운다 (WD-1901)', async () => {
+    let fail = true;
+    const upload = captureRequests('post', '/datasets/1/documents', () =>
+      fail ? HttpResponse.error() : HttpResponse.json(createDocuments(1)[0], { status: 202 }),
+    );
+    const { user } = renderTab([upload.handler], { documents: [] });
+    await uploadDuplicate(user);
+
+    expect(await screen.findByText('업로드에 실패했습니다.')).toBeInTheDocument();
+    expect(screen.getByText(/duplicate\.pdf/)).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: '업로드' });
+    await waitFor(() => expect(button).toBeEnabled());
+
+    fail = false;
+    await user.click(button);
+    await waitFor(() => expect(upload.calls).toHaveLength(2));
+    expect(((upload.calls[1].body as FormData).get('file') as File).name).toBe('duplicate.pdf');
+    // 성공한 뒤에는 선택을 비운다
+    await waitFor(() => expect(screen.queryByText(/duplicate\.pdf/)).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: '업로드' })).toBeDisabled();
+  });
+
+  it('파일을 고른 뒤 파일 입력을 비워 같은 파일을 다시 골라도 change 가 나게 한다 (WD-1901)', async () => {
+    const { user } = renderTab([], { documents: [] });
+    const zone = await screen.findByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' });
+    const input = zone.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, new File(['%PDF-1.4'], 'again.pdf', { type: 'application/pdf' }));
+    expect(input.value).toBe('');
+    expect(screen.getByText(/again\.pdf/)).toBeInTheDocument();
+  });
+
   it('업로드하는 중에 탭을 떠나도 실패 사유를 토스트로 알린다 (WD-1886)', async () => {
     const gate = createGate();
     const upload = captureRequests('post', '/datasets/1/documents', async () => {

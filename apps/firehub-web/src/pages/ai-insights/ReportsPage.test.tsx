@@ -1,7 +1,7 @@
 /**
  * 리포트 화면(ReportsPage)의 「생성된 리포트」 「더 보기」 시험 — E2E load-more-error 중 happy-dom 으로 판정되는 부분을 옮겼다(WD-1438).
  * 포커스 이동·키보드·오프라인·시계 의존 시험(WD-1016·1032·1035·1036·1037)은 E2E 에 @input·@platform 태그로 남아 있다.
- * 시험 QueryClient 는 전역 재시도(main.tsx 의 1회)를 끄므로, 실패 한 번이 요청 한 번이다(E2E 는 요청+재시도 두 번으로 센다).
+ * 시험 QueryClient 는 전역 재시도(lib/query-client.ts 의 1회)를 끄므로, 실패 한 번이 요청 한 번이다(E2E 는 요청+재시도 두 번으로 센다).
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';

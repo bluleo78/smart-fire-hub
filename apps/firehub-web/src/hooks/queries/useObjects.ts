@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { type ObjectListParams, objectsApi, putToPresignedUrl } from '../../api/objects';
+import { handleApiError } from '../../lib/api-error';
 import type { UploadItem } from '../../lib/uploadTree';
 
 /** 목록 조회 조건 — 폴더(path)·검색어(q)·재귀 평면 목록(recursive). 서버 모드 결정은 ObjectListParams 참고(WD-761). */
@@ -37,9 +38,16 @@ export interface UploadResult {
   /** 서버가 파일별 검증에서 거부해 URL 이 없는 항목 + 사유(WD-776) — 다시 올려도 같으므로 재시도 대상이 아니다. */
   rejectedItems: { item: UploadItem; reason: string }[];
   /**
-   * 이 배치를 올린 폴더('' = 루트, WD-761). 재시도는 훅의 현재 폴더로 가므로, 화면은 이 값이 지금 폴더와 같을 때만
+   * 이 배치를 올린 폴더('' = 루트, WD-761). 재시도는 지금 보는 폴더로 가므로, 화면은 이 값이 지금 폴더와 같을 때만
    * 재시도를 띄워 실패분이 다른 폴더로 올라가지 않게 한다.
    */
+  folderPath: string;
+}
+
+/** 업로드 한 묶음 — 올릴 폴더를 항목과 함께 넘겨, 전체 실패 뒤에도 뮤테이션의 variables 만으로 어디에 무엇을 올리려 했는지 안다(WD-1901). */
+export interface UploadBatch {
+  items: UploadItem[];
+  /** 올릴 폴더('' = 루트) */
   folderPath: string;
 }
 
@@ -51,12 +59,12 @@ export interface UploadResult {
  * 실패한 항목만 모아 재시도할 수 있게 한다(전부-아니면-전무 방지). 서버가 파일별로 거부한 항목은 사유와 함께
  * rejectedItems 로 따로 모은다(WD-776 — 규칙은 서버 ObjectKeyGenerator.generateKey). upload-urls 발급 자체가
  * 실패하는 총 실패만 throw되어 mutation error(isError)로 전파된다.
- * folderPath 는 올릴 폴더(지금 보는 폴더, WD-761) — 루트('' 또는 생략)면 본문에 싣지 않아 예전 요청과 같다.
+ * folderPath 는 올릴 폴더(지금 보는 폴더, WD-761) — 루트('')면 본문에 싣지 않아 예전 요청과 같다.
  */
-export function useUploadObjects(datasetId: number, folderPath?: string) {
+export function useUploadObjects(datasetId: number) {
   const qc = useQueryClient();
-  return useMutation<UploadResult, Error, UploadItem[]>({
-    mutationFn: async (items) => {
+  return useMutation<UploadResult, Error, UploadBatch>({
+    mutationFn: async ({ items, folderPath }) => {
       // 상대경로(path)를 filename으로 보내면 앱이 "<prefix><폴더/><상대경로>" 키로 저장한다(폴더 구조 보존, S3 방식).
       const { data } = await objectsApi.requestUploadUrls(datasetId, {
         ...(folderPath ? { path: folderPath } : {}),
@@ -79,9 +87,11 @@ export function useUploadObjects(datasetId: number, folderPath?: string) {
         succeeded: data.targets.length - failedItems.length - rejectedItems.length,
         failedItems,
         rejectedItems,
-        folderPath: folderPath ?? '',
+        folderPath,
       };
     },
+    // 묶음 전체 실패는 까닭을 토스트로 알린다. 화면을 벗어난 뒤에도 뜨도록 호출부가 아니라 훅에 둔다 (WD-1901).
+    onError: (err) => handleApiError(err, '업로드에 실패했습니다.'),
     // onSettled: 성공/실패와 무관하게 목록을 무효화 — 부분 성공분이 즉시 노출되도록 한다.
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['datasets', datasetId, 'objects'] });

@@ -1410,6 +1410,64 @@ describe('데이터셋 변경 이력 탭 — 다른 데이터셋으로 이동 (W
   });
 });
 
+describe('데이터셋 상세 — 실패한 업로드 묶음은 데이터셋을 넘지 않는다 (WD-1901)', () => {
+  const fileDataset = (id: number) => createDatasetDetail({ id, storageType: 'FILE', columns: [], rowCount: null });
+  const objects = (id: number) =>
+    http.get(API + `/datasets/${id}/objects`, () =>
+      HttpResponse.json({
+        objects: [{ key: `d${id}/only-${id}.txt`, name: `only-${id}.txt`, size: 1, lastModified: '2026-07-20T00:00:00Z' }],
+        nextToken: null,
+        hasMore: false,
+      }),
+    );
+  /** 오브젝트 탭으로 옮겨 그 데이터셋의 목록이 보일 때까지 기다린다 */
+  const goToObjects = async (id: number) => {
+    spaNavigate(`/data/datasets/${id}?tab=objects`);
+    expect(await screen.findByText(`only-${id}.txt`)).toBeInTheDocument();
+  };
+  /**
+   * A(1)의 오브젝트 탭에서 파일 하나를 올린다. B(2)를 먼저 열어 상세를 캐시에 올린다 —
+   * 옮길 때 로딩 자리표시로 빠지지 않아 탭이 마운트된 채 남는 상황을 만든다.
+   */
+  const uploadOnA = async (uploadUrls: RequestHandler) => {
+    const { user } = renderDatasetDetail(2, {
+      path: '/data/datasets/2?tab=objects',
+      handlers: [
+        uploadUrls,
+        objects(1),
+        objects(2),
+        ...datasetDetailHandlers(1, { detail: fileDataset(1) }),
+        ...datasetDetailHandlers(2, { detail: fileDataset(2) }),
+      ],
+    });
+    expect(await screen.findByText('only-2.txt')).toBeInTheDocument();
+    await goToObjects(1);
+    await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, new File(['x'], 'mine.txt', { type: 'text/plain' }));
+  };
+
+  it('A 에서 업로드가 통째로 실패한 뒤 B 의 오브젝트 탭으로 옮기면 A 의 실패 배너가 보이지 않는다', async () => {
+    await uploadOnA(http.post(API + '/datasets/1/objects/upload-urls', () => HttpResponse.error()));
+    expect(await screen.findByTestId('upload-failure')).toBeInTheDocument();
+
+    await goToObjects(2);
+    expect(screen.queryByTestId('upload-failure')).not.toBeInTheDocument();
+  });
+
+  it('A 에서 올리는 중에 B 로 옮긴 뒤 실패해도 토스트로 알린다', async () => {
+    const gate = createGate();
+    const upload = captureRequests('post', '/datasets/1/objects/upload-urls', async () => {
+      await gate.promise;
+      return HttpResponse.error();
+    });
+    await uploadOnA(upload.handler);
+    await waitFor(() => expect(upload.calls).toHaveLength(1));
+
+    await goToObjects(2);
+    gate.release();
+    expect(await screen.findByText('업로드에 실패했습니다.')).toBeInTheDocument();
+  });
+});
+
 describe('데이터셋 상세 — 권한별 쓰기 진입점 노출 (WD-139, WD-977)', () => {
   /** 기본 USER 역할의 데이터셋 관련 권한 — 조회 전용 */
   const READ_ONLY = ['dataset:read', 'data:read'];
@@ -1979,8 +2037,6 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
   ] as const)('인터넷 연결이 없으면 %s의 저장은 멈추지 않고 바로 실패하며 글이 남는다', async (_name, via, message) => {
     const put = captureRequests('put', '/datasets/1/columns/1', () => HttpResponse.error());
     const { user, queryClient } = await openColumns(() => HttpResponse.json(detail), put);
-    // 시험용 클라이언트는 저장을 늘 바로 보낸다(networkMode always) — 앱(main.tsx)처럼 따로 정하지 않아야 멈춤이 드러난다
-    queryClient.setDefaultOptions({ ...queryClient.getDefaultOptions(), mutations: undefined });
     try {
       act(() => onlineManager.setOnline(false));
       if (via === 'cell') {
@@ -2324,8 +2380,6 @@ describe('데이터셋 상세 — 필드 순서 저장 중 화면 이동·실패
   it('인터넷 연결이 없으면 순서 변경은 멈추지 않고 바로 실패하며, 연결돼도 뒤늦게 나가지 않는다', async () => {
     const reorderPut = captureRequests('put', '/datasets/1/columns/reorder', () => HttpResponse.error());
     const { user, queryClient } = renderDetail({ detail, path: '/data/datasets/1?tab=columns', handlers: [reorderPut.handler] });
-    // 시험용 클라이언트는 mutation 이 networkMode 'always' 라 문제가 드러나지 않는다 — 앱처럼 기본값으로 되돌린다
-    queryClient.setDefaultOptions({ ...queryClient.getDefaultOptions(), mutations: undefined });
     const moveUp = await screen.findByRole('button', { name: 'c 위로 이동' });
     try {
       act(() => onlineManager.setOnline(false));

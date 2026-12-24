@@ -61,12 +61,12 @@ export function FileUploadZone({
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // 파일을 꺼낸 뒤 input 을 비워 같은 파일을 다시 골라도 onChange 가 나게 한다 (WD-1901)
+    e.target.value = '';
     if (file) {
       // 파일 선택 방식에서도 동일하게 검증 (input accept 는 힌트일 뿐, 강제하지 않음)
       if (!isFileAccepted(file, accept)) {
         toast.error(rejectionMessage);
-        // input 을 초기화하여 같은 잘못된 파일을 다시 선택해도 onChange 가 발생하도록 한다
-        e.target.value = '';
         return;
       }
       setSelectedFile(file);

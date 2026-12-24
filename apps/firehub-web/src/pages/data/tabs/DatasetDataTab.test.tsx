@@ -18,7 +18,8 @@
  * 표 폭·스크롤·툴팁 초점은 @layout·@input(dataset-data-tab-scroll·-scrollbar·-resize-tooltip).
  */
 import { EditorView } from '@codemirror/view';
-import { screen, waitFor, within } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -844,6 +845,27 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
       await confirmDelete(user);
 
       expect(await screen.findByText('삭제에 실패했습니다.')).toBeInTheDocument();
+    });
+
+    // 기본값(online)이면 삭제가 안내 없이 멈췄다가, 그만둔 뒤에도 연결되면 뒤늦게 나간다 (WD-1901)
+    it('인터넷 연결이 없으면 삭제는 바로 실패하고 행·선택이 남으며, 연결돼도 뒤늦게 나가지 않는다', async () => {
+      const { user, del, queryClient } = openWithRows(2, () => HttpResponse.error());
+      await screen.findByText('row1', { exact: true });
+      await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+      await user.click(barButton('삭제'));
+      try {
+        act(() => onlineManager.setOnline(false));
+        await confirmDelete(user);
+
+        expect(await screen.findByText('삭제에 실패했습니다.')).toBeInTheDocument();
+        expect(screen.getByText('row1', { exact: true })).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: '행 1 선택' })).toBeChecked();
+        expect(queryClient.isMutating()).toBe(0);
+      } finally {
+        act(() => onlineManager.setOnline(true));
+      }
+      expect(del.calls).toHaveLength(1);
+      await expectNoRequest(() => del.calls.slice(1));
     });
   });
 });

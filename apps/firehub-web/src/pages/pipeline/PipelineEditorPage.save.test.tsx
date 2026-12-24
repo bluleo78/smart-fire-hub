@@ -7,6 +7,7 @@
  * E2E 에 남긴 것: 저장 시작·실패·충돌 창 닫힘 뒤 포커스 복원과 CodeMirror 포커스(@input, lock-while-saving 의 나머지 test).
  * 기존 PipelineEditorPage.save-error.test.tsx(WD-1503 배너)와 겹치는 단언은 없다 — 이쪽은 요청 본문·충돌 창·잠금을 본다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
@@ -14,6 +15,7 @@ import { useEffect } from 'react';
 import { type NavigateFunction, useNavigate } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { datasetDetailKey } from '@/hooks/queries/useDatasets';
 import { holdNextGet, releaseAndProcess, releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { expectNoToast, findToast } from '@/test/screenAssertions';
 import type { PipelineDetailResponse, PipelineStepResponse, UpdatePipelineRequest } from '@/types/pipeline';
@@ -714,6 +716,40 @@ describe('편집기 저장 — 저장 중 편집 잠금 (pipeline-editor-lock-wh
     // 두 번째 저장이 늦게 나가 편집 충돌 창을 띄우는 일이 없다
     expect(screen.queryByRole('alertdialog')).toBeNull();
     await expectNoNewRequests(() => put.calls.length, 1);
+  });
+
+  it('오프라인에서 저장하면 컬럼 조회를 기다리지 않고 바로 실패를 알리며, 연결 뒤에도 다시 저장하지 않는다 (WD-1901)', async () => {
+    // 서버에 닿지 못하는 저장 — 시도는 기록하고 네트워크 오류로 끝낸다
+    const puts: unknown[] = [];
+    const put = http.put(`${API}/pipelines/1`, async ({ request }) => {
+      puts.push(await request.json());
+      return HttpResponse.error();
+    });
+    // API_CALL 스텝 패널이 부르는 연결 목록
+    const connections = http.get(`${API}/api-connections/selectable`, () => HttpResponse.json([]));
+    const { user, queryClient } = renderEditor(lockHandlers([put, connections], true));
+    await startEdit(user);
+    try {
+      // 끊긴 뒤에 API_CALL 스텝을 연다 — 패널의 출력 데이터셋 조회가 같은 키로 멈춰, 저장 전 조회가 거기 합류할 수 있다
+      act(() => onlineManager.setOnline(false));
+      await selectStepNode('s3');
+      await waitFor(() => expect(queryClient.getQueryState(datasetDetailKey(OUTPUT_DATASET_ID))?.fetchStatus).toBe('paused'));
+      await fill(user, await waitFor(() => {
+        expect(stepNameField()).not.toBeNull();
+        return stepNameField() as HTMLElement;
+      }), 's3-renamed');
+      await user.click(screen.getByRole('button', { name: '저장' }));
+
+      expect((await screen.findAllByText('파이프라인 저장에 실패했습니다.')).length).toBeGreaterThan(0);
+      expect(stepNameField()).toHaveValue('s3-renamed');
+      expect(stepNameField()).toBeEnabled();
+      expect(screen.getByText('미저장 변경사항')).toBeVisible();
+      expect(puts).toHaveLength(1);
+      act(() => onlineManager.setOnline(true));
+      await expectNoNewRequests(() => puts.length, 1);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
   });
 
   it('「저장 후 실행」의 저장이 실패하면 실행을 요청하지 않는다 (WD-953)', async () => {

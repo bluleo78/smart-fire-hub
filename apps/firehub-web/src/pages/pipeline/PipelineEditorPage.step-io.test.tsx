@@ -28,6 +28,7 @@ import {
   createGate,
   expectQueriesSettled,
   fill,
+  findToast,
   pagedDatasetsHandler,
   pipelineEditorReadHandlers,
   renderPipeline,
@@ -261,6 +262,48 @@ describe('스텝 입출력 — 증분 처리 섹션 (재생성 예약·경고)',
     await user.click(await screen.findByRole('button', { name: '예약 취소' }));
     await waitFor(() => expect(cancel.calls).toHaveLength(1));
     expect(cancel.calls[0].url.pathname).toBe('/api/v1/pipelines/1/steps/5/full-rebuild');
+  });
+
+  // WD-1901: 예약·취소가 실패하면 화면에 달라지는 것이 없어 눌리지 않은 듯 보인다 — 토스트로 알리는지 본다.
+  // 서버가 이유를 말한 응답(409 message)이면 그 문구가, 응답이 없는 망 오류면 동작별 문구가 보여야 한다.
+  const serverRefusal = () =>
+    HttpResponse.json({ status: 409, error: 'Conflict', message: '실행 중에는 바꿀 수 없습니다.' }, { status: 409 });
+
+  it.each([
+    { name: '망 오류', respond: () => HttpResponse.error(), message: '재생성 예약에 실패했습니다.' },
+    { name: '서버 409', respond: serverRefusal, message: '실행 중에는 바꿀 수 없습니다.' },
+  ])('재생성 예약이 $name 로 실패하면 알린다', async ({ respond, message }) => {
+    const reserve = captureRequests('post', '/pipelines/1/steps/5/full-rebuild', respond);
+    const { user } = renderIncremental(
+      incrementalStep({ fullRebuildPending: false, fullRebuildMode: 'REBUILD_OUTPUT' }),
+      pkColumns,
+      [reserve.handler],
+    );
+    await openStepForView();
+
+    await user.click(await screen.findByRole('button', { name: '처음부터 다시 만들기' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '예약' }));
+
+    expect(await findToast(message)).toBeInTheDocument();
+    expect(screen.queryByText('다음 실행 시 전체 재생성 예정')).toBeNull();
+  });
+
+  it.each([
+    { name: '망 오류', respond: () => HttpResponse.error(), message: '예약 취소에 실패했습니다.' },
+    { name: '서버 409', respond: serverRefusal, message: '실행 중에는 바꿀 수 없습니다.' },
+  ])('예약 취소가 $name 로 실패하면 알리고 예약 표시가 남는다', async ({ respond, message }) => {
+    const cancel = captureRequests('delete', '/pipelines/1/steps/5/full-rebuild', respond);
+    const { user } = renderIncremental(
+      incrementalStep({ fullRebuildPending: true, fullRebuildMode: 'REBUILD_OUTPUT' }),
+      pkColumns,
+      [cancel.handler],
+    );
+    await openStepForView();
+
+    await user.click(await screen.findByRole('button', { name: '예약 취소' }));
+
+    expect(await findToast(message)).toBeInTheDocument();
+    expect(screen.getByText('다음 실행 시 전체 재생성 예정')).toBeInTheDocument();
   });
 
   it('경고가 있으면 표시한다', async () => {

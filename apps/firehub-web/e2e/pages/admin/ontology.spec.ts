@@ -1679,7 +1679,7 @@ test.describe('지식그래프 시각화 페이지', () => {
   // WD-28: 출처 데이터셋 중 볼 수 없는 것이 있으면 서버가 403 GRAPH_READ_RESTRICTED 를 준다. 오류가 아니라 권한 상태이므로
   // 빈 그래프·빨간 오류·재시도·토스트 대신 muted 자물쇠 안내를 보여 준다(실행 기록 가림과 같은 시각 언어).
   // E2E 로 남기는 이유(@platform): 안내 문구 자체는 ontology-explore.test.tsx 가 보지만, 「403 은 재시도하지 않는다」는
-  // main.tsx 의 실제 QueryClient 설정(retry 판정)이라 retry:false 로 고정된 vitest 시험용 클라이언트로는 잴 수 없다.
+  // src/lib/query-retry.ts 의 실제 QueryClient 설정(retry 판정)이라 retry:false 로 고정된 vitest 시험용 클라이언트로는 잴 수 없다.
   test('그래프 읽기가 제한된 온톨로지는 오류 대신 자물쇠 안내를 보여 준다 @platform', async ({ authenticatedPage: page }) => {
     await setupOntologyMocks(page);
     const { requestedPaths } = await mockOntologyGraph(
