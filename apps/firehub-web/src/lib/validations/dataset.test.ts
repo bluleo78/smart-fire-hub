@@ -227,5 +227,20 @@ describe('필드 수정 스키마는 칼럼 정의와 같은 바탕이다 (WD-63
     const r2 = makeUpdateColumnSchema().safeParse({ ...base, isPrimaryKey: true, isNullable: true });
     expect(r2.success ? [] : r2.error.issues.map((i) => i.message)).toContain('기본 키 칼럼은 NULL을 허용할 수 없습니다');
   });
+
+  // (WD-1923) 숫자 칸을 비우면 폼 값이 NaN 이다 — zod 기본 영어 문구 대신 길이 필수 안내 하나만 나와야 한다
+  it('VARCHAR 길이가 빈 칸(NaN)이면 길이 필수 안내만 낸다', () => {
+    for (const schema of [makeUpdateColumnSchema(), makeDatasetColumnSchema()]) {
+      const r = schema.safeParse({ ...base, isPrimaryKey: false, dataType: 'VARCHAR', maxLength: NaN });
+      expect(r.success ? [] : r.error.issues.map((i) => i.message)).toEqual(['VARCHAR 타입은 길이를 입력해야 합니다']);
+    }
+  });
+
+  // (WD-1923) 길이 칸이 잠긴 수정은 길이를 고칠 수 없으므로 길이를 요구하지 않는다
+  it('길이가 잠긴 수정은 길이 없는 VARCHAR 를 통과시키고 다른 규칙은 그대로 본다', () => {
+    const locked = makeUpdateColumnSchema(undefined, { lengthLocked: true });
+    expect(locked.safeParse({ ...base, dataType: 'VARCHAR' }).success).toBe(true);
+    expect(locked.safeParse({ ...base, dataType: 'VARCHAR', isPrimaryKey: true }).success).toBe(false);
+  });
 });
 

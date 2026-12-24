@@ -5,14 +5,15 @@
  * GET /data-store/capabilities 의 maxVarcharLength 를 필드 추가 대화상자가 상한으로 쓴다. 예전에는 Tibero 에서도
  * 10000 까지 폼을 통과해 서버 400 토스트로만 알 수 있었다. 생성 폼 쪽은 DatasetCreatePage.test.tsx 에 있다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
 
 import { createColumn, createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
-import type { DataStoreCapabilities } from '../../../types/dataset';
+import type { DatasetColumnResponse, DataStoreCapabilities } from '../../../types/dataset';
 import { chooseOption } from '../../admin/adminShared.test-helpers';
 import { API, captureRequests, expectNoRequest, expectQueriesSettled, MYSQL_CAPS, PG_CAPS, TIBERO_CAPS } from '../dataTest.test-helpers';
 import { ColumnDialog } from './ColumnDialog';
@@ -39,6 +40,24 @@ async function openAndFill(caps: DataStoreCapabilities, length: string) {
   await user.click(input);
   await user.paste(length);
   return { user, dialog, add, input };
+}
+
+/** 수정 창이 열릴 때 읽는 저장소 기능·데이터셋 상세 응답 (WD-1923) */
+function editHandlers() {
+  return [
+    http.get(`${API}/data-store/capabilities`, () => HttpResponse.json(PG_CAPS)),
+    http.get(`${API}/datasets/1`, () => HttpResponse.json(createDatasetDetail({ id: 1 }))),
+  ];
+}
+
+/** 필드 수정 창을 열고 수정 요청을 잡는다 — hasData 면 필드명·타입·길이가 잠긴 창이다 (WD-1923) */
+async function openEdit(column: DatasetColumnResponse, hasData = false) {
+  const update = captureRequests('put', `/datasets/1/columns/${column.id}`, () => HttpResponse.json(column));
+  const { user } = renderScreen(
+    <ColumnDialog mode="edit" datasetId={1} column={column} hasData={hasData} open onOpenChange={() => {}} />,
+    { handlers: [update.handler, ...editHandlers()] },
+  );
+  return { user, dialog: await screen.findByRole('dialog'), update };
 }
 
 describe('필드 추가 — VARCHAR 길이 상한은 저장소 기능 응답을 따른다 (WD-636)', () => {
@@ -136,25 +155,16 @@ describe('길이 칸이 사라진 타입에서는 길이를 보지 않는다 (WD
     await user.clear(input);
     await user.click(within(dialog).getByRole('button', { name: '추가' }));
 
-    // 안내 문구는 고정하지 않는다 — 길이 칸 바로 아래에 있는지만 본다
-    await waitFor(() => expect(input.parentElement?.querySelector('p.text-destructive')).toBeInTheDocument());
+    // 문구와 자리(길이 칸 바로 아래)를 함께 본다
+    await waitFor(() =>
+      expect(input.parentElement?.querySelector('p.text-destructive')).toHaveTextContent('VARCHAR 타입은 길이를 입력해야 합니다'),
+    );
     await expectNoRequest(add.calls);
   });
 
   it('수정: VARCHAR 길이를 비우고 TEXT 로 바꾸면 길이 없이 수정한다', async () => {
     const column = createColumn({ columnName: 'memo', dataType: 'VARCHAR', maxLength: 100, isPrimaryKey: false });
-    const update = captureRequests('put', `/datasets/1/columns/${column.id}`, () => HttpResponse.json(column));
-    const { user } = renderScreen(
-      <ColumnDialog mode="edit" datasetId={1} column={column} open onOpenChange={() => {}} />,
-      {
-        handlers: [
-          update.handler,
-          http.get(`${API}/data-store/capabilities`, () => HttpResponse.json(PG_CAPS)),
-          http.get(`${API}/datasets/1`, () => HttpResponse.json(createDatasetDetail({ id: 1 }))),
-        ],
-      },
-    );
-    const dialog = await screen.findByRole('dialog');
+    const { user, dialog, update } = await openEdit(column);
     await user.clear(within(dialog).getByRole('spinbutton', { name: '최대 길이' }));
     await chooseOption(user, within(dialog).getByRole('combobox'), '텍스트');
     await user.click(within(dialog).getByRole('button', { name: '수정' }));
@@ -162,5 +172,47 @@ describe('길이 칸이 사라진 타입에서는 길이를 보지 않는다 (WD
     await waitFor(() => expect(update.calls).toHaveLength(1));
     expect(update.calls[0].body).toMatchObject({ dataType: 'TEXT' });
     expect(update.calls[0].body).not.toHaveProperty('maxLength');
+  });
+});
+
+/** (WD-1923) 데이터가 있으면 길이 칸이 잠긴다 — 고칠 수 없는 길이가 검증에 걸리면 설명도 고칠 수 없다 */
+describe('길이 칸이 잠긴 수정에서는 길이를 보지 않는다 (WD-1923)', () => {
+  it.each([
+    ['없이 저장된', null],
+    ['100 인', 100],
+  ])('길이 %s VARCHAR 필드의 설명을 고치면 길이 없이 수정한다', async (_label, maxLength) => {
+    const column = createColumn({ columnName: 'memo', dataType: 'VARCHAR', maxLength, isPrimaryKey: false });
+    const { user, dialog, update } = await openEdit(column, true);
+    expect(within(dialog).getByRole('spinbutton', { name: '최대 길이' })).toBeDisabled();
+    const description = within(dialog).getByRole('textbox', { name: '설명' });
+    await user.clear(description);
+    await user.type(description, '비고');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(update.calls).toHaveLength(1));
+    expect(update.calls[0].body).toMatchObject({ dataType: 'VARCHAR', description: '비고' });
+    expect(update.calls[0].body).not.toHaveProperty('maxLength');
+  });
+
+  it('창을 연 사이 데이터가 들어와 잠기면 친 길이를 저장된 값으로 되돌린다', async () => {
+    const column = createColumn({ columnName: 'memo', dataType: 'VARCHAR', maxLength: 100, isPrimaryKey: false });
+    // 같은 창을 둔 채 데이터 유무만 바꾸는 틀 — 버튼은 창 밖이라 창이 포인터를 막으므로 이벤트로 바로 누른다
+    function Harness() {
+      const [hasData, setHasData] = useState(false);
+      return (
+        <>
+          <button onClick={() => setHasData(true)}>데이터 들어옴</button>
+          <ColumnDialog mode="edit" datasetId={1} column={column} hasData={hasData} open onOpenChange={() => {}} />
+        </>
+      );
+    }
+    const { user } = renderScreen(<Harness />, { handlers: editHandlers() });
+    const input = within(await screen.findByRole('dialog')).getByRole('spinbutton', { name: '최대 길이' });
+    await user.clear(input);
+    await user.type(input, '200');
+    fireEvent.click(screen.getByText('데이터 들어옴'));
+
+    await waitFor(() => expect(input).toBeDisabled());
+    expect(input).toHaveValue(100);
   });
 });
