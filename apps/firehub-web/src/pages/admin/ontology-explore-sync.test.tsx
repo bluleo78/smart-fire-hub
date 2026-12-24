@@ -14,11 +14,12 @@ vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
 import { graphSyncsKey } from '@/hooks/queries/useGraphSyncs';
+import { ontologyGraphKey } from '@/hooks/queries/useOntology';
 import { ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
 import type { GraphSyncStatus } from '@/types/ontology';
 
 import { createGraphSyncStatus, createOntologyGraph } from '../../../e2e/factories/ontology.factory';
-import { createGate } from './adminShared.test-helpers';
+import { createGate, sleep } from './adminShared.test-helpers';
 import { expectNodeCount, nodeCountOf, renderOntology } from './ontologyTest.test-helpers';
 
 const GRAPH = createOntologyGraph();
@@ -86,19 +87,18 @@ describe('온톨로지 탐색 — 원본 데이터 변경 반영 상태(WD-1834)
     expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
   });
 
-  it('그래프를 받는 도중 반영이 끝나면 새로 요청하고, 늦게 온 옛 응답은 화면을 되돌리지 않는다', async () => {
-    const gate = createGate();
+  it('그래프를 받는 도중 반영이 끝나면 받던 것을 먼저 보이고, 끝난 뒤 한 번 더 받는다', async () => {
+    const first = createGate();
+    const second = createGate();
     let syncs: GraphSyncStatus[] = [SYNCING];
     let graphCalls = 0;
-    let oldAnswered = false;
-    renderOntology('explore', {
+    const { queryClient } = renderOntology('explore', {
       handlers: [
         http.get('/api/v1/ontology/:id/graph', async () => {
           graphCalls += 1;
-          if (graphCalls > 1) return HttpResponse.json(NEXT_GRAPH);
-          await gate.promise;
-          oldAnswered = true;
-          return HttpResponse.json(GRAPH);
+          const old = graphCalls === 1;
+          await (old ? first : second).promise;
+          return HttpResponse.json(old ? GRAPH : NEXT_GRAPH);
         }),
         ...ontologyHandlers({ graphSyncs: () => syncs }),
       ],
@@ -108,14 +108,70 @@ describe('온톨로지 탐색 — 원본 데이터 변경 반영 상태(WD-1834)
 
     syncs = [SYNCED_AGAIN];
     refocus();
+    await waitFor(() => expect(queryClient.getQueryData(graphSyncsKey(1))).toEqual([SYNCED_AGAIN]));
+    expect(graphCalls).toBe(1);
+
+    act(() => first.release());
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await waitFor(() => expect(graphCalls).toBe(2));
+    act(() => second.release());
     await expectNodeCount('instance-graph', NEXT_GRAPH.nodes.length);
     expect(graphCalls).toBe(2);
+  });
 
+  it('반영 뒤 그래프 받기가 실패하면 다음에 상태를 물을 때 다시 받는다', async () => {
+    let syncs: GraphSyncStatus[] = [SYNCING];
+    let graph: () => Response = () => HttpResponse.json(GRAPH);
+    const { queryClient } = renderOntology('explore', {
+      handlers: [
+        http.get('/api/v1/ontology/:id/graph', () => graph()),
+        ...ontologyHandlers({ graphSyncs: () => syncs }),
+      ],
+    });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await screen.findByTestId('graph-sync-syncing');
+
+    syncs = [SYNCED_AGAIN];
+    graph = () => HttpResponse.json({ message: '실패' }, { status: 500 });
+    refocus();
+    await waitFor(() => expect(queryClient.getQueryState(ontologyGraphKey(1))).toMatchObject({ status: 'error', fetchStatus: 'idle' }));
+
+    graph = () => HttpResponse.json(NEXT_GRAPH);
+    refocus();
+    await expectNodeCount('instance-graph', NEXT_GRAPH.nodes.length);
+  });
+
+  it('받는 도중 지식 모델 탭으로 가면 보이지 않는 그래프를 더 받지 않는다', async () => {
+    const gate = createGate();
+    let syncs: GraphSyncStatus[] = [SYNCING];
+    let graphCalls = 0;
+    const { user, queryClient } = renderOntology('explore', {
+      handlers: [
+        http.get('/api/v1/ontology/:id/graph', async () => {
+          graphCalls += 1;
+          await gate.promise;
+          return HttpResponse.json(GRAPH);
+        }),
+        ...ontologyHandlers({ graphSyncs: () => syncs }),
+      ],
+    });
+    await screen.findByTestId('graph-sync-syncing');
+    syncs = [SYNCED_AGAIN];
+    refocus();
+    await waitFor(() => expect(queryClient.getQueryData(graphSyncsKey(1))).toEqual([SYNCED_AGAIN]));
+
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    await screen.findByTestId('schema-graph');
     act(() => gate.release());
-    await waitFor(() => expect(oldAnswered).toBe(true));
-    // 옛 응답이 도착해 처리될 틈을 준 뒤에도 새 그래프 그대로다
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
-    expect(nodeCountOf('instance-graph')).toBe(String(NEXT_GRAPH.nodes.length));
+    await waitFor(() => expect(queryClient.getQueryState(ontologyGraphKey(1))?.status).toBe('success'));
+    await act(() => sleep(100));
+    expect(graphCalls).toBe(1);
+
+    // 돌아오면 반영 뒤의 그래프를 받는다
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(graphCalls).toBe(2));
+    await act(() => sleep(100));
+    expect(graphCalls).toBe(2);
   });
 
   it('지식 모델 탭에서는 상태를 묻지 않고 배너도 없다', async () => {
@@ -160,7 +216,7 @@ describe('온톨로지 탐색 — 원본 데이터 변경 반영 상태(WD-1834)
     });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     await waitFor(() => expect(asked).toBe(true));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await act(() => sleep(100));
     expect(nodeCountOf('instance-graph')).toBe(String(GRAPH.nodes.length));
     expect(banner()).not.toBeInTheDocument();
   });
@@ -199,13 +255,13 @@ describe('온톨로지 탐색 — 원본 데이터 변경 반영 상태(WD-1834)
     answerWith(500);
     refocus();
     await waitFor(() => expect(answers).toEqual([403, 500]));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await act(() => sleep(100));
     expect(banner()).not.toBeInTheDocument();
   });
 
   it('상태를 받은 뒤 조회가 500 이면 마지막 상태의 배너를 그대로 둔다', async () => {
     await failAfterSyncing(500);
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await act(() => sleep(100));
     expect(screen.getByTestId('graph-sync-syncing')).toBeInTheDocument();
   });
 
@@ -228,7 +284,7 @@ describe('온톨로지 탐색 — 원본 데이터 변경 반영 상태(WD-1834)
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(banner()).not.toBeInTheDocument());
     await waitFor(() => expect(queryClient.getQueryData(graphSyncsKey(2))).toEqual([SYNCED_AGAIN]));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await act(() => sleep(100));
     expect(record.graphPaths?.filter((p) => p === '/api/v1/ontology/2/graph')).toHaveLength(1);
   });
 });

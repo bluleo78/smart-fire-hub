@@ -25,6 +25,7 @@ import { RestrictedNotice } from '@/components/ui/restricted-notice';
 import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { graphRequestedAt } from '@/hooks/queries/graphRequestMemory';
 import { useGraphSyncs, useRetryGraphSyncs } from '@/hooks/queries/useGraphSyncs';
 import {
   DELETE_ONTOLOGY_MUTATION_KEY,
@@ -1120,14 +1121,17 @@ export default function OntologyPage() {
     ontologyId: effectiveOntologyId,
     // 캐시에 남은 옛 상태를 기준으로 삼으면 진입 때 그래프를 두 번 받으므로, 이 화면에서 새로 받은 것만 넘긴다
     // (조회가 실패하면 data 는 옛 상태로 남는다).
-    syncs: graphSyncs.isFetchedAfterMount && !graphSyncs.isError ? (graphSyncs.data ?? undefined) : undefined,
-    // 받는 중이면 곧 새 그래프가 오므로 옛 시각을 기준으로 삼지 않는다.
-    graphUpdatedAt: isGraphFetching ? undefined : graphDataUpdatedAt || undefined,
+    // 다른 탭에서는 보이지 않는 그래프를 받지 않게 넘기지 않는다.
+    syncs: graphSyncEnabled && graphSyncs.isFetchedAfterMount && !graphSyncs.isError ? (graphSyncs.data ?? undefined) : undefined,
+    syncsUpdatedAt: graphSyncs.dataUpdatedAt,
+    graphUpdatedAt: graphDataUpdatedAt,
+    graphRequestedAt: effectiveOntologyId == null ? 0 : graphRequestedAt(queryClient, effectiveOntologyId, graphDataUpdatedAt),
+    graphFetching: isGraphFetching,
+    // 보일 그래프가 없으면 되풀이하지 않는다 — 다시 받을 때마다 오류 안내가 스켈레톤으로 바뀌어 번쩍인다(「다시 시도」 단추가 있다).
+    canRetry: !!graph && !graphDenied,
     refetchGraph: () => {
       // 받은 데이터 없이 거절된 상태는 다시 받아도 같은 답이고, 안내 위에 스켈레톤이 번쩍인다.
       if (!graph && graphDenied) return;
-      // 진행 중인 요청은 반영이 끝나기 전에 출발했을 수 있어 합류하지 않고 버린 뒤 새로 받는다.
-      void queryClient.cancelQueries({ queryKey: ontologyGraphKey(effectiveOntologyId), exact: true });
       void refetchGraph({ cancelRefetch: false });
     },
   });

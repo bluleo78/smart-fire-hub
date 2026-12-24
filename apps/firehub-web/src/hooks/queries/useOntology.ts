@@ -7,6 +7,8 @@ import { useAuth } from '@/hooks/useAuth';
 import { handleApiError } from '@/lib/api-error';
 import type { CreateOntologyRequest, OntologyStatus } from '@/types/ontology';
 
+import { noteGraphRequest } from './graphRequestMemory';
+
 /**
  * 지식 모델(온톨로지) 편집 권한 — 서버 OntologyController·OntologyElementController 가 판정하는 `ontology:write` 와
  * 같은 기준이다(WD-128). 예전에는 역할 이름(isAdmin)으로만 판정해, 역할에 이 권한을 줘도 화면에서는 편집할 수 없었다.
@@ -52,7 +54,13 @@ export const useOntologyGraph = (ontologyId: number | null | undefined, options?
   useQuery({
     // id 가 없을 때도(조회 안 함) 접두사 키가 되지 않게 null 로 둔다
     queryKey: ontologyGraphKey(ontologyId ?? null),
-    queryFn: () => ontologyApi.getGraph(ontologyId as number).then((r) => r.data),
+    queryFn: async ({ client }) => {
+      // 반영이 끝난 뒤에 출발한 요청인지 가리려고 출발한 시각을 남긴다(WD-1834).
+      const requestedAt = Date.now();
+      const { data } = await ontologyApi.getGraph(ontologyId as number);
+      noteGraphRequest(client, ontologyId as number, requestedAt);
+      return data;
+    },
     enabled: ontologyId != null,
     staleTime: options?.staleTime ?? 5 * 60 * 1000,
     // 읽기 제한(403 GRAPH_READ_RESTRICTED, WD-28)은 다시 물어도 같은 답이다 — 전역 기본이 403 을 재시도하지 않는다(WD-126).
