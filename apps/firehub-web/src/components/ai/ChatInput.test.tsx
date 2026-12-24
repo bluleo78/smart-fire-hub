@@ -449,6 +449,74 @@ describe('ChatInput 첨부 사이즈 제한 (WD-1440)', () => {
   });
 });
 
+describe('ChatInput 첨부 형식 (WD-1924)', () => {
+  beforeEach(() => {
+    stubObjectUrl();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('형식 이름이 빈 .md 와 엑셀 형식으로 온 .csv 는 서버가 아는 형식 이름으로 보낸다', () => {
+    const onSend = vi.fn<(message: string, files?: File[]) => void>();
+    const { container } = render(<ChatInput onSend={onSend} />);
+    attach(container, new File(['# a'], '메모.md', { type: '' }));
+    attach(container, new File(['a,b'], '매출.csv', { type: 'application/vnd.ms-excel' }));
+    fireEvent.keyDown(textarea(), { key: 'Enter' });
+    expect(onSend.mock.calls[0][1]?.map((f) => [f.name, f.type])).toEqual([
+      ['메모.md', 'text/markdown'],
+      ['매출.csv', 'text/csv'],
+    ]);
+  });
+
+  it('svg·bmp 는 이름과 함께 거절하고 같이 고른 png 는 붙인다', () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const { container } = render(<ChatInput onSend={vi.fn()} />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(['<svg/>'], '로고.svg', { type: 'image/svg+xml' }),
+          new File(['b'], '그림.bmp', { type: 'image/bmp' }),
+          new File(['p'], '사진.png', { type: 'image/png' }),
+        ],
+      },
+    });
+    expect(error.mock.calls).toEqual([
+      ['지원하지 않는 파일 형식입니다: 로고.svg'],
+      ['지원하지 않는 파일 형식입니다: 그림.bmp'],
+    ]);
+    expect(screen.queryByText('로고.svg')).toBeNull();
+    expect(screen.queryByText('그림.bmp')).toBeNull();
+    expect(screen.getByText('사진.png')).toBeInTheDocument();
+  });
+
+  it('받는 확장자로 끝나는 폴더를 놓으면 이름과 함께 거절하고 같이 놓은 파일은 붙인다', () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const { container } = render(<ChatInput onSend={vi.fn()} />);
+    fireEvent.drop(container.firstElementChild!, {
+      dataTransfer: {
+        // 브라우저는 놓은 폴더도 형식 이름이 빈 File 로 준다
+        files: [new File([], '백업.csv'), new File(['a'], '메모.md')],
+        items: [true, false].map((isDirectory) => ({ kind: 'file', webkitGetAsEntry: () => ({ isDirectory }) })),
+      },
+    });
+    expect(error.mock.calls).toEqual([['폴더는 첨부할 수 없습니다: 백업.csv']]);
+    expect(screen.queryByText('백업.csv')).toBeNull();
+    expect(screen.getByText('메모.md')).toBeInTheDocument();
+  });
+
+  it('올리는 중에 폴더만 놓아도 올리는 중이라고 알린다', () => {
+    const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const { container } = render(<ChatInput onSend={vi.fn()} isUploading />);
+    fireEvent.drop(container.firstElementChild!, {
+      dataTransfer: {
+        files: [new File([], '백업')],
+        items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) }],
+      },
+    });
+    expect(info).toHaveBeenCalledExactlyOnceWith('파일을 올리는 중이라 잠시 뒤에 첨부할 수 있습니다.');
+  });
+});
+
 describe('ChatInput 보내지 않은 입력 보관 (WD-1874)', () => {
   const image = () => new File(['a'], 'a.png', { type: 'image/png' });
   beforeEach(() => {

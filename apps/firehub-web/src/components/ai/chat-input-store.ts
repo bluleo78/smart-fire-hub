@@ -1,8 +1,10 @@
+import type { ChatAttachmentCategory } from '../../lib/chat-attachment-type';
+
 /** 첨부 대기 중인 파일 */
 export interface PendingFile {
   file: File;
   previewUrl?: string;
-  category: 'IMAGE' | 'PDF' | 'TEXT' | 'DATA' | 'DOCUMENT';
+  category: ChatAttachmentCategory;
 }
 
 /** 보내지 않은 입력(글 + 첨부) */

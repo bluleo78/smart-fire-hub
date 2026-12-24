@@ -31,6 +31,7 @@ import org.springframework.web.multipart.MultipartFile;
 @Slf4j
 public class FileUploadService {
 
+  // 허용 형식은 웹 lib/chat-attachment-type.ts 와 같게 유지한다 (WD-1924).
   private static final Set<String> ALLOWED_MIME_TYPES =
       Set.of(
           "image/png",
@@ -50,6 +51,7 @@ public class FileUploadService {
           "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 
+  // 형식별 종류도 웹 lib/chat-attachment-type.ts 와 같게 유지한다 (WD-1924).
   private static final Map<String, String> MIME_TO_CATEGORY =
       Map.ofEntries(
           Map.entry("image/png", "IMAGE"),
@@ -220,7 +222,10 @@ public class FileUploadService {
     if (contentType != null
         && !contentType.isBlank()
         && !contentType.equals("application/octet-stream")) {
-      return contentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+      String mimeType = contentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+      // application/yaml 은 text/yaml 로 바꿔 저장한다(WD-1924) — 웹 lib/chat-attachment-type.ts
+      // 와 같은 별칭이고, AI 쪽은 text/* 를 본문으로 알아본다.
+      return mimeType.equals("application/yaml") ? "text/yaml" : mimeType;
     }
     // Fallback: 파일명 확장자로 MIME 을 추론한다. 공용 규칙(소문자 영숫자 1~10자)을 그대로 쓴다 — 아래 매핑 대상은 모두 이 형식이라
     // 정상 이름의 결과는 예전과 같고, 형식에 맞지 않는 꼬리는 어차피 어떤 case 에도 맞지 않아 default 로 떨어진다.
@@ -240,6 +245,7 @@ public class FileUploadService {
         case "yaml", "yml" -> "text/yaml";
         case "csv" -> "text/csv";
         case "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
         default -> contentType != null ? contentType : "application/octet-stream";
       };
     }

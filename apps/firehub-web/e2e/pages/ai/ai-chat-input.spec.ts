@@ -205,7 +205,7 @@ test.describe('ChatInput — 파일 첨부', () => {
     await openSidePanel(page);
 
     const fileInput = page.locator('input[type="file"]');
-    // .exe 파일은 getCategory() → null → toast.error() 호출
+    // .exe 파일은 resolveChatAttachment() → null → toast.error() 호출
     await fileInput.setInputFiles({
       name: 'malware.exe',
       mimeType: 'application/x-msdownload',
@@ -220,7 +220,7 @@ test.describe('ChatInput — 파일 첨부', () => {
     await openSidePanel(page);
 
     const fileInput = page.locator('input[type="file"]');
-    // application/yaml (IANA 표준) → getCategory() → 'TEXT' → 파일 카드 표시, toast 없음
+    // application/yaml (IANA 표준) → resolveChatAttachment() → 'TEXT' → 파일 카드 표시, toast 없음
     await fileInput.setInputFiles({
       name: 'config.yaml',
       mimeType: 'application/yaml',
@@ -240,7 +240,7 @@ test.describe('ChatInput — 파일 첨부', () => {
     await openSidePanel(page);
 
     const fileInput = page.locator('input[type="file"]');
-    // XLSX MIME → getCategory() → 'DATA' → 파일 카드 표시, toast 없음
+    // XLSX MIME → resolveChatAttachment() → 'DATA' → 파일 카드 표시, toast 없음
     await fileInput.setInputFiles({
       name: 'report.xlsx',
       mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

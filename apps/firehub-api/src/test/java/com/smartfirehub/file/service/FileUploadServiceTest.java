@@ -106,6 +106,47 @@ class FileUploadServiceTest extends IntegrationTestBase {
     assertThat(responses.get(0).fileCategory()).isEqualTo("TEXT");
   }
 
+  /**
+   * YAML 의 표준 이름(application/yaml)은 text/yaml 로 바꿔 받는다 — 확장자 추론이 아닌 별칭임을 인자 붙은 이름으로 확인 (WD-1924).
+   */
+  @Test
+  void uploadFiles_applicationYaml_success() throws IOException {
+    MockMultipartFile file =
+        new MockMultipartFile(
+            "files", "config", "Application/YAML; charset=utf-8", "a: 1".getBytes());
+
+    List<FileUploadResponse> responses = fileUploadService.uploadFiles(List.of(file), testUserId);
+
+    assertThat(responses.get(0).fileCategory()).isEqualTo("TEXT");
+    assertThat(responses.get(0).mimeType()).isEqualTo("text/yaml");
+  }
+
+  /** 형식 이름을 모르는 채(octet-stream) 온 docx 는 확장자로 판정한다 (WD-1924). */
+  @Test
+  void uploadFiles_docxWithoutType_success() throws IOException {
+    MockMultipartFile file =
+        new MockMultipartFile("files", "문서.docx", "application/octet-stream", "docx".getBytes());
+
+    List<FileUploadResponse> responses = fileUploadService.uploadFiles(List.of(file), testUserId);
+
+    assertThat(responses.get(0).fileCategory()).isEqualTo("DOCUMENT");
+    assertThat(responses.get(0).mimeType())
+        .isEqualTo("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  }
+
+  /** svg·bmp 는 image/* 라도 받지 않는다 — 웹의 거절 목록과 같게 고정한다 (WD-1924). */
+  @Test
+  void uploadFiles_svgAndBmp_throwsException() {
+    MockMultipartFile svg =
+        new MockMultipartFile("files", "a.svg", "image/svg+xml", "<svg/>".getBytes());
+    MockMultipartFile bmp = new MockMultipartFile("files", "a.bmp", "image/bmp", "BM".getBytes());
+
+    assertThatThrownBy(() -> fileUploadService.uploadFiles(List.of(svg), testUserId))
+        .isInstanceOf(UnsupportedUploadFileTypeException.class);
+    assertThatThrownBy(() -> fileUploadService.uploadFiles(List.of(bmp), testUserId))
+        .isInstanceOf(UnsupportedUploadFileTypeException.class);
+  }
+
   @Test
   void uploadFiles_unsupportedType_throwsException() {
     MockMultipartFile file =
