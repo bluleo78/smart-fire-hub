@@ -6,7 +6,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { StrictMode, useEffect, useRef } from 'react';
 import { MemoryRouter, type NavigateFunction, useNavigate } from 'react-router-dom';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { resetScrollPositionsForTest, useScrollRestoration } from './useScrollRestoration';
 
@@ -57,6 +57,12 @@ const go = (to: string | number) =>
     await (typeof to === 'number' ? nav(to) : nav(to));
   });
 
+/** 브라우저처럼 최대 스크롤을 넘는 값을 자른다 — happy-dom 은 배치를 계산하지 않아 자르지 않는다 */
+function clampScrollTop(el: HTMLElement, max: () => number) {
+  let top = 0;
+  Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.min(v, max())) });
+}
+
 describe('useScrollRestoration', () => {
   beforeEach(() => resetScrollPositionsForTest());
 
@@ -85,14 +91,36 @@ describe('useScrollRestoration', () => {
     scrollTo(300);
     hide();
     // 본문이 넓어져 최대 스크롤이 200 으로 줄었다 — 브라우저처럼 넘는 값을 200 으로 자른다
-    let top = 0;
-    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.min(v, 200)) });
+    clampScrollTop(el, () => 200);
     show();
     expect(el.scrollTop).toBe(200);
     input();
     el.scrollTop = 50;
     await new Promise((r) => setTimeout(r, 80));
     expect(el.scrollTop).toBe(50);
+  });
+
+  it.each([
+    ['input', [' ', 'ArrowDown'], 300],
+    ['textarea', [' ', 'ArrowDown', 'PageDown'], 300],
+    // 한 줄 입력칸의 PageDown 은 본문을 스크롤한다 — 복원이 끌어당기지 않아야 한다
+    ['input', ['PageDown'], 200],
+  ])('뒤로 온 화면이 자라는 동안 %s 에 %j 를 누르면 본문은 %i 이다 (WD-1786 리뷰 후속)', async (tag, keys, expected) => {
+    const { el, scrollTo } = setup();
+    scrollTo(300);
+    await go('/b');
+    // 뒤로 온 화면은 데이터가 올 때까지 짧다 — 최대 스크롤이 200 이다가 나중에 늘어난다
+    let max = 200;
+    clampScrollTop(el, () => max);
+    await go(-1);
+    expect(el.scrollTop).toBe(200);
+    const field = document.body.appendChild(document.createElement(tag));
+    onTestFinished(() => field.remove());
+    for (const key of keys) fireEvent.keyDown(field, { key });
+    max = 1000;
+    // 복원이 살아 있으면 다음 프레임에 300 으로 간다 — 멈춘 경우도 볼 수 있게 몇 프레임을 보낸 뒤 읽는다
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(el.scrollTop).toBe(expected);
   });
 
   it('숨은 동안 새 화면으로 옮겼으면 다시 보일 때 맨 위다 (WD-1786)', async () => {

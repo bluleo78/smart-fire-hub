@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 
+import { isEditableTarget } from '@/lib/editable-target';
+
 /**
  * 앱의 스크롤 컨테이너(`<main>`)에 대한 스크롤 위치 관리.
  *
@@ -86,8 +88,12 @@ export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>, h
       cancelAnimationFrame(raf);
       stopListening();
     };
+    // 글을 쓰는 칸(AI 입력창·검색)의 띄어쓰기·화살표는 본문을 스크롤하지 않으므로 복원을 멈추지 않는다(WD-1786 리뷰 후속).
+    // PageUp·PageDown 은 한 줄 입력칸이 쓰지 않아 본문이 스크롤되므로 멈춘다.
     const onKeyDown = (e: KeyboardEvent) => {
-      if (SCROLL_KEYS.has(e.key)) onUserScroll();
+      if (!SCROLL_KEYS.has(e.key)) return;
+      const pageKeyInInput = e.key.startsWith('Page') && e.target instanceof HTMLInputElement;
+      if (pageKeyInInput || !isEditableTarget(e.target)) onUserScroll();
     };
     // 키보드·스크롤바(pointerdown)도 듣는다 — 돌아온 본문이 짧아져 저장 위치에 닿지 못하면 시간 예산 내내 끌어당긴다(WD-1786)
     const stopListening = () => {
