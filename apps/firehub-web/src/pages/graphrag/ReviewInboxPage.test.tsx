@@ -613,7 +613,7 @@ describe('승인·거부·정정값 payload', () => {
     const approve = captureRequests('post', `${LIST}/2/approve`, () => createPropertyReviewItem({ status: 'approved' }));
     const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler, approve.handler]);
 
-    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '30000000');
     await view.user.click(verbButton('정정 적용'));
     // WD-13: 정정 적용은 삭제/제거가 아니다 — default 유지
     expect(confirmAction()).toHaveAttribute('data-variant', 'default');
@@ -763,9 +763,9 @@ describe('정정값 형식 검증 (#311)', () => {
     const approve = captureRequests('post', `${LIST}/2/approve`);
     const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler, approve.handler]);
 
-    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '삼천만원 정도');
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '삼천만원 정도');
 
-    expect(await screen.findByText('숫자만 입력할 수 있습니다(예: 30000000).')).toBeInTheDocument();
+    expect(await screen.findByText('쉼표·단위 없이 숫자만 입력할 수 있습니다.')).toBeInTheDocument();
     expect(verbButton('정정 적용')).toBeDisabled();
     await expectNoRequest(approve.calls);
   });
@@ -791,6 +791,48 @@ describe('정정값 형식 검증 (#311)', () => {
     expect(await screen.findByText('YYYY-MM-DD 형식의 날짜를 입력하세요(예: 2026-01-05).')).toBeInTheDocument();
     await view.user.click(verbButton('정정 적용'));
     expect(screen.queryByTestId('review-decide-confirm')).toBeNull();
+  });
+});
+
+describe('속성 단위 표시 (WD-1900)', () => {
+  /** 숫자 속성 검수 항목에 단위를 얹는다 — 기본 팩토리(unit 없음)는 옛 항목이다 */
+  const withUnit = (dataType: 'number' | 'date') => createPropertyReviewItem({
+    payload: { entityKey: '3:창고 화재', entityType: 'Incident', propertyName: '피해액', dataType, rawText: '수천만원대', unit: '만원', sourceChunkIds: [7] },
+  });
+  const BASE_NAME = 'Incident.피해액 (창고 화재) — 원문 “수천만원대” · 데이터셋: 소방서 현황 2025 — 정정값: ';
+
+  /** 정정값 3000 을 넣고 확인 창까지 연 뒤 확정해, 표·확인 창 글과 요청 본문을 돌려준다. 글은 행이 아직 있는 확정 전에 읽는다 */
+  async function correct(item: ReviewItemResponse, inputName: string) {
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => ({ ...item, status: 'approved' }));
+    const view = renderInbox([simpleList({ items: [item] }).handler, approve.handler]);
+    await fill(view.user, await screen.findByRole('textbox', { name: inputName }), '3000');
+    await view.user.click(verbButton('정정 적용'));
+    const dialogText = screen.getByTestId('review-decide-confirm').textContent;
+    const tableText = screen.getByTestId('review-inbox-table').textContent;
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    return { tableText, dialogText, body: approve.calls[0].body as { correctedValue?: string } };
+  }
+
+  it('단위가 있으면 화면·입력칸 이름·확인 창에 보이고, 정정값은 넣은 숫자 그대로 보낸다', async () => {
+    const { tableText, dialogText, body } = await correct(withUnit('number'), `${BASE_NAME}정정 숫자(쉼표·단위 없이), 단위 만원`);
+    expect(tableText).toContain('단위: 만원');
+    expect(dialogText).toContain('이 속성의 단위는 만원입니다.');
+    expect(body.correctedValue).toBe('3000');
+  });
+
+  it('단위가 없는 옛 항목은 단위 글 없이 정정할 수 있다', async () => {
+    const { tableText, dialogText, body } = await correct(createPropertyReviewItem(), `${BASE_NAME}정정 숫자(쉼표·단위 없이)`);
+    expect(tableText).toContain('수천만원대');
+    expect(tableText).not.toMatch(/단위:|undefined/);
+    expect(dialogText).not.toContain('단위는');
+    expect(body.correctedValue).toBe('3000');
+  });
+
+  it('날짜 속성은 unit 이 와도 단위를 보이지 않는다', async () => {
+    renderInbox([simpleList({ items: [withUnit('date')] }).handler]);
+    expect(await screen.findByRole('textbox', { name: `${BASE_NAME}YYYY-MM-DD` })).toBeInTheDocument();
+    expect(screen.queryByText(/단위:/)).toBeNull();
   });
 });
 
@@ -966,7 +1008,7 @@ describe('확정 전 확인 다이얼로그 (#315)', () => {
 
   it('속성 정정 다이얼로그는 원문과 입력한 정정값을 그대로 에코한다', async () => {
     const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler]);
-    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '30000000');
     await view.user.click(verbButton('정정 적용'));
 
     const dialog = await screen.findByTestId('review-decide-confirm');
@@ -1071,7 +1113,7 @@ describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
     expect(screen.getByRole('textbox', { name: 'Person.age (김철수) — 원문 “서른살” · 데이터셋: 소방서 현황 2025 — 정정값: 정정 텍스트' })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Person.age (이영희) — 원문 “스물다섯살” · 데이터셋: 소방서 현황 2025 — 정정값: 정정 텍스트' })).toBeInTheDocument();
     // 숫자 속성도 보이는 안내 문구가 이름에 그대로 들어간다(id 103 — 팩토리 기본값 Incident.피해액·number·“수천만원대”)
-    expect(screen.getByRole('textbox', { name: 'Incident.피해액 (창고 화재) — 원문 “수천만원대” · 데이터셋: 소방서 현황 2025 — 정정값: 정정 숫자(예: 30000000)' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Incident.피해액 (창고 화재) — 원문 “수천만원대” · 데이터셋: 소방서 현황 2025 — 정정값: 정정 숫자(쉼표·단위 없이)' })).toBeInTheDocument();
     // 같은 원문의 두 행은 거부 버튼 이름도 서로 다르다(행 버튼도 같은 대상 규칙)
     expect(screen.getByRole('button', { name: 'Person.age (홍길동) — 원문 “스물다섯살” · 데이터셋: 소방서 현황 2025 — 거부' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Person.age (이영희) — 원문 “스물다섯살” · 데이터셋: 소방서 현황 2025 — 거부' })).toBeInTheDocument();
@@ -1087,7 +1129,7 @@ describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
       createPropertyReviewItem({ id: 102 }),
     ] }).handler]);
     const labels = await screen.findAllByText('정정값:', { selector: 'label' });
-    const inputs = screen.getAllByPlaceholderText('정정 숫자(예: 30000000)');
+    const inputs = screen.getAllByPlaceholderText('정정 숫자(쉼표·단위 없이)');
     expect(labels).toHaveLength(2);
     expect(inputs[0].id).not.toBe(inputs[1].id);
     await view.user.click(labels[1]);
@@ -1219,7 +1261,7 @@ describe('검수함 — 종류 필터 탭 aria-controls (WD-514)', () => {
  * 저장하지 않은(공백 아닌) 값이 있으면 링크 이동 때 공용 확인 창이 뜬다.
  */
 describe('정정값 유지·떠날 때 확인 (WD-1655)', () => {
-  const NUM = '정정 숫자(예: 30000000)';
+  const NUM = '정정 숫자(쉼표·단위 없이)';
   const LEAVE_TEXT = '저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?';
   /** 링크 이동 뒤 검수 화면이 사라질 때까지 기다린다 — 그 뒤에야 창 부재 단언이 거짓 통과하지 않는다(WD-1663) */
   const leftInbox = () => waitFor(() => expect(screen.queryByRole('heading', { name: 'AI 검수' })).toBeNull());
@@ -1595,7 +1637,7 @@ describe('처리 불가 표시 (WD-1695)', () => {
     const item = createPropertyReviewItem({ blockedReason: '지식 모델에서 「Incident」 타입이 삭제되었습니다' });
     const view = renderInbox([simpleList({ items: [item] }).handler]);
 
-    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '30000000');
     expect(screen.getByRole('button', { name: /— 정정 적용 — 처리 불가: / })).toBeDisabled();
   });
 
@@ -1822,12 +1864,12 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     const holder = { items: [a, b] };
     const view = renderInbox([simpleList(holder).handler]);
 
-    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '30000000');
     holder.items = [b];
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
 
     await waitFor(() => expect(screen.queryByText('전기적 요인')).toBeNull());
-    expect(screen.getByPlaceholderText('정정 숫자(예: 30000000)')).toHaveValue('30000000');
+    expect(screen.getByPlaceholderText('정정 숫자(쉼표·단위 없이)')).toHaveValue('30000000');
   });
 
   // WD-1717 최종 리뷰 I1: 폴링으로 사라진 행의 정정값이 남아 보이지 않는 입력에 대한 이탈 확인 창이 뜨면 안 된다
@@ -1837,11 +1879,11 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     const holder = { items: [a, b] };
     const view = renderInbox([simpleList(holder).handler], { withLink: true });
 
-    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '30000000');
     // 다른 세션이 A 를 처리한 상황 — 60초 폴링이 A 를 조용히 뺀다
     holder.items = [b];
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(예: 30000000)')).toBeNull());
+    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(쉼표·단위 없이)')).toBeNull());
 
     await view.user.click(screen.getByRole('link', { name: '데이터셋' }));
     await waitFor(() => expect(view.location()).toBe('/data/datasets'));
@@ -1859,13 +1901,13 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     });
     const view = renderInbox([list.handler], { path: `${PATH}?type=property_normalization` });
 
-    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '30000000');
     await view.user.click(screen.getByRole('tab', { name: '엔티티' }));
     expect(await screen.findByText('노후 배선 추정')).toBeInTheDocument();
     // 엔티티 탭에서 폴링이 돌아도 속성 탭 행의 값은 건드리지 않는다
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     await view.user.click(screen.getByRole('tab', { name: '속성' }));
-    expect(await screen.findByPlaceholderText('정정 숫자(예: 30000000)')).toHaveValue('30000000');
+    expect(await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)')).toHaveValue('30000000');
   });
 
   // WD-1717 자체 리뷰: 초점이 든 행이 폴링으로 사라지면 초점이 body 로 떨어지지 않고 표(복귀 지점)로 간다(#337 과 같은 복귀)
@@ -1875,12 +1917,12 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     const holder = { items: [a, b] };
     renderInbox([simpleList(holder).handler]);
 
-    const input = await screen.findByPlaceholderText('정정 숫자(예: 30000000)');
+    const input = await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)');
     act(() => { input.focus(); });
     expect(input).toHaveFocus();
     holder.items = [b];
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(예: 30000000)')).toBeNull());
+    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(쉼표·단위 없이)')).toBeNull());
 
     await waitFor(() => expect(screen.getByTestId('review-inbox-table')).toHaveFocus());
   });
@@ -1942,7 +1984,7 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     const list = listHandler((url) => url.searchParams.has('afterId') ? [prop] : page0);
     const view = renderInbox([list.handler], { withLink: true });
 
-    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '30000000');
     // 다른 세션이 맨 앞에 새 항목을 등록 — 속성 항목은 다음 페이지로 밀린다
     page0 = [syn(900), ...head];
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
@@ -1959,11 +2001,11 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     const list = listHandler((url) => url.searchParams.has('afterId') ? [prop] : page0);
     renderInbox([list.handler]);
 
-    const input = await screen.findByPlaceholderText('정정 숫자(예: 30000000)');
+    const input = await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)');
     act(() => { input.focus(); });
     page0 = [syn(900), ...head];
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(예: 30000000)')).toBeNull());
+    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(쉼표·단위 없이)')).toBeNull());
 
     await waitFor(() => expect(table()).toHaveFocus());
   });
@@ -1976,7 +2018,7 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     const holder = { items: [a, b, c] };
     renderInbox([simpleList(holder).handler]);
 
-    const input = await screen.findByPlaceholderText('정정 숫자(예: 30000000)');
+    const input = await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)');
     act(() => { input.focus(); });
     holder.items = [b, c];
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });

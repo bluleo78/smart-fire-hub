@@ -65,6 +65,19 @@ describe('review-api', () => {
     await api.recordPropertyReview(7, 3, 'PERSON:홍길동', 'PERSON', '생년월일', 'date', '1990년 5월', 'Fire Station A');
     expect(scope.isDone()).toBe(true);
   });
+
+  it('recordPropertyReview 는 unit 을 POST body 에 담아 보낸다 (WD-1900)', async () => {
+    const scope = nock('http://api.test')
+      .post('/graphrag/review-items/property/pending', {
+        datasetId: 7, chunkId: 3, entityKey: '3:화재', entityType: 'Incident',
+        propertyName: '피해액', dataType: 'number', rawText: '수천만원대', entityName: '창고 화재', unit: '만원',
+      })
+      .reply(200);
+    const client = axios.create({ baseURL: 'http://api.test' });
+    const api = createReviewApi(client);
+    await api.recordPropertyReview(7, 3, '3:화재', 'Incident', '피해액', 'number', '수천만원대', '창고 화재', '만원');
+    expect(scope.isDone()).toBe(true);
+  });
 });
 
 describe('review-api — 검수 대기 기록의 타입 id·relationId (WD-1672)', () => {

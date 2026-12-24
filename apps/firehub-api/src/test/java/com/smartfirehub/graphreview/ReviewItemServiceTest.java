@@ -1004,7 +1004,7 @@ class ReviewItemServiceTest {
   @DisplayName("속성 등록 시 entityName 이 payload 에 저장되고 entityKey·dedupe 키는 그대로다")
   void recordPendingProperty_storesEntityName() throws Exception {
     service.recordPendingProperty(
-        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "Fire Station A");
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "Fire Station A", null);
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo)
@@ -1025,7 +1025,7 @@ class ReviewItemServiceTest {
   @DisplayName("entityName 의 앞뒤 공백은 다듬어 저장한다 (WD-1643 리뷰 후속)")
   void recordPendingProperty_stripsEntityName() throws Exception {
     service.recordPendingProperty(
-        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "\u00A0 Fire Station A\u0085 ");
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "\u00A0 Fire Station A\u0085 ", null);
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo).upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
@@ -1036,8 +1036,8 @@ class ReviewItemServiceTest {
   @Test
   @DisplayName("entityName 이 null·공백이면 payload 에 entityName 키를 넣지 않는다")
   void recordPendingProperty_blankEntityName_omitsField() throws Exception {
-    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null);
-    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "number", "넓음", "  ");
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null);
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "number", "넓음", "  ", null);
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo, Mockito.times(2))
@@ -1048,13 +1048,42 @@ class ReviewItemServiceTest {
     }
   }
 
+  // ── WD-1900: 숫자 정정값의 기준 단위(unit)를 검수 항목에 함께 저장한다.
+
+  @Test
+  @DisplayName("unit 은 앞뒤 공백을 다듬어 payload 에 저장한다 (WD-1900)")
+  void recordPendingProperty_storesStrippedUnit() throws Exception {
+    service.recordPendingProperty(
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, " 만원\u00A0");
+
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo).upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
+    var node = JsonMapper.builderWithJackson2Defaults().build().readTree(payload.getValue());
+    assertThat(node.get("unit").asText()).isEqualTo("만원");
+  }
+
+  @Test
+  @DisplayName("unit 이 null·공백이면 payload 에 unit 키를 넣지 않는다 (WD-1900)")
+  void recordPendingProperty_blankUnit_omitsField() throws Exception {
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null, null);
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "number", "넓음", null, "  ");
+
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo, Mockito.times(2))
+        .upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
+    var mapper = JsonMapper.builderWithJackson2Defaults().build();
+    for (String json : payload.getAllValues()) {
+      assertThat(mapper.readTree(json).has("unit")).isFalse();
+    }
+  }
+
   @Test
   @DisplayName("속성 등록의 dataType 이 대문자면 400 으로 거부하고 항목을 저장하지 않는다 (WD-1667)")
   void recordPendingProperty_uppercaseDataType_isRejected() {
     assertThatThrownBy(
             () ->
                 service.recordPendingProperty(
-                    99L, 10L, "3:화재", "Fire", "피해액", "TEXT", "약 3천만", null))
+                    99L, 10L, "3:화재", "Fire", "피해액", "TEXT", "약 3천만", null, null))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("text|number|date");
 
@@ -1066,7 +1095,8 @@ class ReviewItemServiceTest {
   void recordPendingProperty_nullDataType_isRejected() {
     assertThatThrownBy(
             () ->
-                service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", null, "약 3천만", null))
+                service.recordPendingProperty(
+                    99L, 10L, "3:화재", "Fire", "피해액", null, "약 3천만", null, null))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("text|number|date");
 
@@ -1947,6 +1977,7 @@ class ReviewItemServiceTest {
               "amount",
               "number",
               "약 3천만원",
+              null,
               null);
       case "entity_extraction" ->
           service.recordPendingEntity(99L, "Cause", "누전", null, chunks, 0.9, "새 사유", null, null);

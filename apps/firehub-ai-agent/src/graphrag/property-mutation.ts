@@ -41,7 +41,7 @@ export function coercePropertyValue(dataType: 'text' | 'number' | 'date', value:
   if (dataType === 'number') {
     const n = Number(trimmed);
     if (!Number.isFinite(n)) {
-      throw new PropertyValueInvalidError(`숫자 속성의 정정값은 숫자여야 합니다(예: 30000000). 입력값: "${value}"`);
+      throw new PropertyValueInvalidError(`숫자 속성의 정정값은 쉼표·단위 없이 숫자만 입력해 주세요. 입력값: "${value}"`);
     }
     return n;
   }

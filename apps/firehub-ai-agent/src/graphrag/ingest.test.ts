@@ -149,7 +149,7 @@ describe('ingestDataset', () => {
     // Incident는 exact 정책 → canonical=자기자신. 최종 key = entityKey(typeId, '창고 화재').
     const expectedKey = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), '창고 화재');
     // 마지막 인자 = 추출된 원래 표기(entityName, WD-1643) — 검수 화면 표시용.
-    expect(recordPropertyReview).toHaveBeenCalledWith(42, 7, expectedKey, 'Incident', '피해액', 'number', '수천만원대', '창고 화재');
+    expect(recordPropertyReview).toHaveBeenCalledWith(42, 7, expectedKey, 'Incident', '피해액', 'number', '수천만원대', '창고 화재', undefined);
   });
 
   it('후보의 추출 원래 표기(entityName)를 마지막 인자로 넘기되 entityKey 인자는 정규화 키 그대로다 (WD-1643)', async () => {
@@ -176,6 +176,26 @@ describe('ingestDataset', () => {
     expect(args[7]).toBe('Fire Station A');
     expect(args[2]).toBe(expectedKey);
     expect(args[2]).not.toBe('Fire Station A');
+  });
+
+  it('후보의 단위(unit)를 recordPropertyReview 의 마지막 인자로 넘긴다 (WD-1900)', async () => {
+    const recordPropertyReview = vi.fn().mockResolvedValue(undefined);
+    const deps: IngestDeps = {
+      listChunks: async () => [{ chunkId: 3, content: 'c' }],
+      extract: async () => ({
+        entities: [{ type: 'Incident', name: '창고 화재' }],
+        relations: [],
+        propertyReviewCandidates: [
+          { entityType: 'Incident', entityName: '창고 화재', propertyName: '피해액', dataType: 'number', rawText: '수천만원대', unit: '만원' },
+        ],
+      }),
+      load: async () => ({ nodes: 1, relations: 0 }),
+      embed: async (texts: string[]) => texts.map(() => [1, 0, 0]),
+      recordPropertyReview,
+    };
+    await ingestDataset(deps, 42, CORE_ONTOLOGY, 99);
+
+    expect(recordPropertyReview.mock.calls[0][8]).toBe('만원');
   });
 
   it('임베딩 클러스터링으로 canonical 이름이 원본과 달라져도(리매핑) recordPropertyReview는 canonical key로 호출된다', async () => {
@@ -212,8 +232,8 @@ describe('ingestDataset', () => {
 
     // 판별 포인트: finalKey(canonical, 긴 이름 기준)로 호출되어야 하고, localKey(원본 짧은 이름)로는 호출되면 안 된다.
     // entityName 은 리매핑 전 추출 원래 표기(짧은 이름) 그대로 전달된다(WD-1643).
-    expect(recordPropertyReview).toHaveBeenCalledWith(42, 5, canonicalKey, 'Equipment', '설치연도', 'number', '약 10년전', shortName);
-    expect(recordPropertyReview).not.toHaveBeenCalledWith(42, 5, localKey, 'Equipment', '설치연도', 'number', '약 10년전', shortName);
+    expect(recordPropertyReview).toHaveBeenCalledWith(42, 5, canonicalKey, 'Equipment', '설치연도', 'number', '약 10년전', shortName, undefined);
+    expect(recordPropertyReview).not.toHaveBeenCalledWith(42, 5, localKey, 'Equipment', '설치연도', 'number', '약 10년전', shortName, undefined);
   });
 
   it('recordPropertyReview 미주입 시 후보가 있어도 에러 없이 넘어간다(하위호환)', async () => {

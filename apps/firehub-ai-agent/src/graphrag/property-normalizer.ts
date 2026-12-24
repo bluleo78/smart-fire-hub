@@ -82,12 +82,18 @@ function allowsTrillion(notation: string): boolean {
   return WON_UNIT.test(base) || CURRENCY_UNITS.includes(base) || NON_HANGUL_UNIT.test(base);
 }
 
-// 속성 단위의 표기를 맞춘다. '원 단위'·'(단위: 원)'의 '단위'는 단위 이름이 아니라 뗀다.
+// 단위에서 '단위' 꾸밈말만 뗀다. '원 단위'·'(단위: 원)'의 '단위'는 단위 이름이 아니다.
 // '행정단위'처럼 붙여 쓴 말과 '원/생산 단위'처럼 나누는 대상인 '단위'는 이름의 일부라 둔다.
-function unitName(unit: string | undefined): string {
-  return upperKrw(unit ?? '').trim()
+// 검수 후보의 단위처럼 사람에게 보일 때도 쓰므로 나머지 표기는 바꾸지 않는다(WD-1900).
+export function stripUnitLabel(unit: string | undefined): string {
+  return (unit ?? '').trim()
     .replace(/^\((.*단위.*)\)$/, '$1').trim()
-    .replace(/^단위\s*[:：]/, '').replace(/^([^/]*\S)\s+단위$/, '$1').replace(/\s/g, '');
+    .replace(/^단위\s*[:：]/, '').replace(/^([^/]*\S)\s+단위$/, '$1').trim();
+}
+
+// 속성 단위의 표기를 값과 견줄 수 있게 맞춘다.
+function unitName(unit: string | undefined): string {
+  return stripUnitLabel(upperKrw(unit ?? '')).replace(/\s/g, '');
 }
 
 // '원(VAT포함)/월'을 단위 '원'과 조건 '/월'로 나눈다. 괄호 설명은 원문에 거의 적히지 않아 버린다.

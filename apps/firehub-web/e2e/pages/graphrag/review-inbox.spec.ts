@@ -559,6 +559,38 @@ test.describe('AI 검수 인박스', () => {
         return l.y + l.height <= i.y;
       }, { message: '라벨이 입력칸 윗줄' }).toBe(true);
     });
+
+    // WD-1900: 단위는 넓으면 입력칸 오른쪽 같은 줄, 좁으면 입력칸을 줄이지 않고 다음 줄이다(긴 단위도 칸 안에서 감긴다).
+    test('속성 단위는 넓은 화면에서 입력칸 오른쪽 같은 줄에 있고, 375px 에서 입력칸 폭을 줄이지 않는다 (WD-1900)', async ({ authenticatedPage: page }) => {
+      const item = (id: number, unit?: string) => createPropertyReviewItem({
+        id,
+        payload: { entityKey: '3:창고 화재', entityType: 'Incident', propertyName: '피해액', dataType: 'number', rawText: '수천만원대', unit, sourceChunkIds: [7] },
+      });
+      const longUnit = '제곱미터당킬로그램'.repeat(6);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await mockApi(page, 'GET', '/api/v1/graphrag/review-items', [item(1, '만원'), item(2), item(3, longUnit)]);
+      await page.goto('/knowledge-graph/review');
+
+      const inputs = page.getByTestId('review-inbox-table').getByRole('textbox');
+      const unit = page.getByText('단위: 만원', { exact: true });
+      await expect(unit).toBeVisible();
+      const wideInput = (await inputs.nth(0).boundingBox())!;
+      const wideUnit = (await unit.boundingBox())!;
+      expect(wideUnit.x, '단위가 입력칸 오른쪽').toBeGreaterThanOrEqual(wideInput.x + wideInput.width);
+      expect(wideUnit.y, '단위가 입력칸과 같은 줄').toBeGreaterThanOrEqual(wideInput.y);
+      expect(wideUnit.y + wideUnit.height, '단위가 입력칸과 같은 줄').toBeLessThanOrEqual(wideInput.y + wideInput.height);
+
+      await page.setViewportSize({ width: 375, height: 700 });
+      const width = async (n: number) => (await inputs.nth(n).boundingBox())!.width;
+      await expect.poll(async () => (await width(0)) - (await width(1)), { message: '단위가 있어도 입력칸 폭이 줄지 않는다' }).toBeGreaterThanOrEqual(-1);
+      expect((await width(2)) - (await width(1)), '긴 단위가 있어도 입력칸 폭이 줄지 않는다').toBeGreaterThanOrEqual(-1);
+      // 긴 단위는 입력칸 아래 줄에서 칸 안에 감긴다
+      const long = page.getByText(`단위: ${longUnit}`, { exact: true });
+      const longBox = (await long.boundingBox())!;
+      const longInput = (await inputs.nth(2).boundingBox())!;
+      expect(longBox.y, '긴 단위는 입력칸 아랫줄').toBeGreaterThanOrEqual(longInput.y + longInput.height);
+      expect(await long.evaluate((el) => el.scrollWidth - el.closest('td')!.clientWidth), '긴 단위가 칸을 넘치지 않음').toBeLessThanOrEqual(0);
+    });
   });
 
   // WD-1708: 첫 조회가 5xx 로 실패하면 표 실패 행의 「다시 시도」 로 재조회하고, 누른 버튼이 사라져도 초점이 body 로 떨어지지 않아야 한다(WCAG 2.4.3).

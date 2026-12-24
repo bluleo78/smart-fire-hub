@@ -6,7 +6,7 @@ import {
   isEntityType, isRelationType, isAllowedTriple, buildExtractionPrompt,
 } from './ontology.js';
 import type { CompleteFn } from './llm-completer.js';
-import { normalizePropertyChecked } from './property-normalizer.js';
+import { normalizePropertyChecked, stripUnitLabel } from './property-normalizer.js';
 import { completeOrNull } from './complete-or-null.js';
 
 export interface ExtractOptions { complete: CompleteFn; ontology: Ontology; }
@@ -92,8 +92,12 @@ export async function extractGraph(text: string, opts: ExtractOptions): Promise<
         if (value !== null) {
           props[def.name] = value;
         } else if (status === 'failed') {
+          // 단위는 number 정정값의 기준이라 number 에만 싣는다(WD-1900). 화면이 「단위: 」를 붙이므로
+          // '(단위: 만원)' 같은 꾸밈말은 떼고, 남는 것이 없으면 단위가 없는 것으로 본다.
+          const unit = def.dataType === 'number' ? stripUnitLabel(def.unit) : '';
           propertyReviewCandidates.push({
             entityType: e.type, entityName: e.name, propertyName: def.name, dataType: def.dataType, rawText: raw,
+            ...(unit ? { unit } : {}),
           });
         }
       }

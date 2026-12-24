@@ -283,7 +283,7 @@ public class ReviewItemService {
   /**
    * 속성 정규화 실패 등록 — entityKey는 canonical 재매핑 후 최종 key(정정 write 대상). entityName 은 검수 화면 표시용으로 payload
    * 에만 저장한다(null·공백이면 키 자체를 넣지 않아 구버전 payload 와 같은 모양을 유지). dedupe 키는 entityKey 기준 그대로라 이름이 달라도 같은
-   * 항목이다.
+   * 항목이다. unit 은 정정값의 기준 단위로 entityName 과 같은 방식(다듬어 저장, null·공백이면 키 없음)이며, 구버전 ai-agent 는 보내지 않는다.
    */
   @SneakyThrows
   public void recordPendingProperty(
@@ -294,7 +294,8 @@ public class ReviewItemService {
       String propertyName,
       String dataType,
       String rawText,
-      String entityName) {
+      String entityName,
+      String unit) {
     requireSource(datasetId, chunkId == null ? List.of() : List.of(chunkId));
     // 허용 밖 dataType 은 승인 때 그래프 쓰기(ai-agent 400)에서야 원인 모를 오류로 터지므로 등록 때 막는다.
     // 가시성 검사(requireSource) 뒤에 두어 권한 없는 호출이 값 검증 오류로 데이터셋 존재를 추측하지 못하게 한다. (WD-1667)
@@ -310,6 +311,8 @@ public class ReviewItemService {
     payload.put("rawText", rawText);
     // 앞뒤 공백(NBSP·NEL 포함, hasText 와 같은 판정)은 다듬어 저장한다 — 화면 괄호·접근 이름에 공백이 끼지 않게(WD-1643 리뷰 후속)
     if (TextRules.hasText(entityName)) payload.put("entityName", TextRules.strip(entityName));
+    // 단위도 같은 방식 — 받은 값을 다듬기만 하고 환산·타입 판정은 하지 않는다(WD-1900)
+    if (TextRules.hasText(unit)) payload.put("unit", TextRules.strip(unit));
     if (chunkId != null) payload.putArray("sourceChunkIds").add(chunkId);
     String dedupe = entityKey + "|" + propertyName;
     String reason = "'" + rawText + "' 값을 " + dataType + " 타입으로 정규화하지 못했습니다.";

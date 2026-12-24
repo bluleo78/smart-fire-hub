@@ -18,6 +18,8 @@ export interface PropertyPayload {
   rawText: string;
   /** 추출된 그대로의 엔티티 이름(원래 표기) — 옛 항목에는 없다(entityKey 의 정규화 이름으로 대체 표시). */
   entityName?: string;
+  /** 숫자 속성의 단위(예: 만원) — 정정값을 어떤 단위로 넣을지 알린다. 단위가 없는 속성·옛 항목에는 없다(WD-1900). */
+  unit?: string;
   sourceChunkIds?: number[];
 }
 

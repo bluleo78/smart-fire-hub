@@ -170,7 +170,7 @@ describe('extractGraph 속성 추출', () => {
     });
     const res = await extractGraph('...', { complete, ontology: CORE_ONTOLOGY });
     expect(res.propertyReviewCandidates).toEqual([
-      { entityType: 'Incident', entityName: 'X', propertyName: '피해액', dataType: 'number', rawText: '1e+21' },
+      { entityType: 'Incident', entityName: 'X', propertyName: '피해액', dataType: 'number', rawText: '1e+21', unit: '원' },
     ]);
     expect(res.failed).toBeUndefined();
   });
@@ -286,10 +286,39 @@ describe('extractGraph 속성 추출', () => {
     }));
     const result = await extractGraph('창고 화재 원문', { complete, ontology: CORE_ONTOLOGY });
     expect(result.propertyReviewCandidates).toEqual([
-      { entityType: 'Incident', entityName: '창고 화재', propertyName: '피해액', dataType: 'number', rawText: '수천만원대' },
+      { entityType: 'Incident', entityName: '창고 화재', propertyName: '피해액', dataType: 'number', rawText: '수천만원대', unit: '원' },
     ]);
     // 파싱 실패값은 노드 properties에는 실리지 않는다(기존 동작 유지).
     expect(result.entities[0].properties?.피해액).toBeUndefined();
+  });
+
+  // WD-1900: 검수 화면·AI 챗이 정정값의 기준을 알 수 있게 number 속성의 단위만 후보에 싣는다.
+  it.each([
+    ['number 속성에 단위가 있으면 다듬어 싣는다', 'number' as const, ' 만원 ', '수천만원대', '만원'],
+    ['number 속성에 단위가 없으면 키가 없다', 'number' as const, undefined, '수천만원대', undefined],
+    ['number 속성의 단위가 공백뿐이면 키가 없다', 'number' as const, '  ', '수천만원대', undefined],
+    ['「(단위: …)」 꾸밈말은 뗀다', 'number' as const, '(단위: 만원)', '수천만원대', '만원'],
+    ['「… 단위」 꾸밈말은 뗀다', 'number' as const, '원 단위', '수천만원대', '원'],
+    ['꾸밈말만 떼고 단위 속 공백·대소문자는 그대로 둔다', 'number' as const, '단위: 톤 krw', '수천만원대', '톤 krw'],
+    ['꾸밈말뿐이면 키가 없다', 'number' as const, '(단위: )', '수천만원대', undefined],
+    ['단위 이름의 일부인 「단위」는 둔다', 'number' as const, '원/생산 단위', '수천만원대', '원/생산 단위'],
+    ['date 속성에 단위가 있어도 키가 없다', 'date' as const, '만원', '2024.13.45', undefined],
+  ])('검수 후보의 단위 — %s (WD-1900)', async (_label, dataType, unit, raw, expected) => {
+    const ontology = {
+      ...CORE_ONTOLOGY,
+      entities: [
+        { id: 999, type: 'Event', description: '사건', naming: '본문 표기 보존', resolution: 'exact' as const,
+          properties: [{ name: '값', description: '값', dataType, unit }] },
+      ],
+    };
+    const complete: CompleteFn = async () => JSON.stringify({
+      entities: [{ type: 'Event', name: '창고 화재', properties: { 값: raw } }], relations: [],
+    });
+    const res = await extractGraph('본문', { complete, ontology });
+    expect(res.propertyReviewCandidates).toHaveLength(1);
+    const candidate = res.propertyReviewCandidates![0];
+    if (expected === undefined) expect(candidate).not.toHaveProperty('unit');
+    else expect(candidate.unit).toBe(expected);
   });
 
   it('달력에 없는 날짜는 속성에서 빼고 원문을 검수 후보로 넘긴다 (WD-1860)', async () => {

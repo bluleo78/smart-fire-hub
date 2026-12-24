@@ -62,7 +62,8 @@ public class ReviewItemController {
         req.propertyName(),
         req.dataType(),
         req.rawText(),
-        req.entityName());
+        req.entityName(),
+        req.unit());
   }
 
   // 저신뢰 엔티티 등록 — ai-agent ingest 중 호출.

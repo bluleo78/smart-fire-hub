@@ -51,6 +51,8 @@ export interface IngestDeps {
     datasetId: number, chunkId: number, entityKey: string, entityType: EntityType,
     propertyName: string, dataType: 'text' | 'number' | 'date', rawText: string,
     entityName?: string,
+    // number 속성의 단위(WD-1900, 선택).
+    unit?: string,
   ): Promise<void>;
   // 저신뢰 엔티티 기존 검수 결정 조회 — approved면 적재, rejected면 조용히 보류(재큐잉 X), 없으면 보류+큐.
   lookupEntityDecision?(entityType: EntityType, name: string): Promise<'approved' | 'rejected' | undefined>;
@@ -286,7 +288,7 @@ export async function ingestDataset(
           const finalKey = canonicalMap.get(localKey)?.key ?? localKey;
           try {
             // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
-            await recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName);
+            await recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName, c.unit);
           } catch (err) {
             console.warn('[ingest] 속성 검수 등록 실패(무시하고 계속):', err);
           }
