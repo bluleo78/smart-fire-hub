@@ -80,6 +80,18 @@ describe('문서 적재의 병합 돌려 쓰기 (실 Neo4j)', () => {
     expect(await edgeCount(kept, FACILITY_KEY)).toBe(1);
   });
 
+  it('없앤 이름과만 비슷한 변형 표기도 존치 노드에 붙는다', async () => {
+    const kept = await keeper(1, 'Organization');
+    const variant = 'ZZTEST_한국전력(KEPCO) 본사';
+
+    await ingest([org('Organization', OLD), org('Organization', variant)], [OLD, variant]);
+
+    expect(await nodeExists(entityKey(1, OLD))).toBe(false);
+    expect(await nodeExists(entityKey(1, variant))).toBe(false);
+    expect((await nodeProps(kept)).name).toBe(NEW);
+    expect((await nodeProps(kept)).sourceChunkIds).toHaveLength(2);
+  });
+
   it('비슷한 새 이름과 클러스터가 되어도 없앤 노드는 생기지 않는다', async () => {
     const kept = await keeper(1, 'Organization');
     // 대표 이름은 가장 긴 것이라, 없앤 이름보다 짧아야 돌리지 않으면 없앤 이름이 대표가 된다.

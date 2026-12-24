@@ -92,7 +92,7 @@ describe('ingestDataset — 합친 이름 돌려 쓰기', () => {
 
     await run(deps);
 
-    expect(recordPropertyReview).toHaveBeenCalledWith(7, 1, KEPT_KEY, 'Organization', '인원', 'number', '다수', OLD);
+    expect(recordPropertyReview).toHaveBeenCalledWith(7, 1, KEPT_KEY, 'Organization', '인원', 'number', '다수', OLD, undefined);
   });
 
   it.each(['approved', 'rejected'] as const)(
@@ -230,5 +230,171 @@ describe('ingestDataset — 합친 이름 돌려 쓰기', () => {
 
     await expect(run(deps)).rejects.toThrow('neo4j down');
     expect(load).not.toHaveBeenCalled();
+  });
+});
+
+// 리뷰 후속(WD-1909): 비슷한 이름은 추출 표기 그대로 묶은 뒤 돌리고, 옛 거절은 거절된 이름만 언급됐을 때만 따른다.
+describe('ingestDataset — 합친 이름의 변형 표기', () => {
+  const VARIANT = '한전 (KEPCO) 본사 조직';
+  // 적힌 이름끼리는 같은 벡터, 나머지는 서로 직교 — 어느 쌍이 비슷한지 시험마다 정한다.
+  function embedSame(...groups: string[][]) {
+    const slots: string[] = [];
+    return async (texts: string[]) => texts.map((t) => {
+      const slot = groups.find((g) => g.includes(t))?.[0] ?? t;
+      if (!slots.includes(slot)) slots.push(slot);
+      return Array.from({ length: 8 }, (_, i) => (i === slots.indexOf(slot) ? 1 : 0));
+    });
+  }
+  const loadedKeys = (load: ReturnType<typeof vi.fn>) =>
+    load.mock.calls.flatMap((c) => c[0].entities.map((e: { key: string }) => e.key));
+
+  it('없앤 이름과만 비슷한 변형은 존치 노드로 간다(다른 청크·더 긴 이름)', async () => {
+    const { deps, load } = makeDeps([doc(OLD), doc(VARIANT)], { embed: embedSame([OLD, VARIANT]) });
+    await run(deps);
+    expect(new Set(loadedKeys(load))).toEqual(new Set([KEPT_KEY, FACILITY_KEY]));
+  });
+
+  it('없앤 이름만 있어도 존치 이름과 비슷한 변형은 존치 노드로 간다', async () => {
+    const { deps, load } = makeDeps([doc(OLD), doc(VARIANT)], { embed: embedSame([NEW, VARIANT]) });
+    await run(deps);
+    expect(new Set(loadedKeys(load))).toEqual(new Set([KEPT_KEY, FACILITY_KEY]));
+  });
+
+  it('존치 노드가 둘 걸리는 묶음은 서로 합치지 않는다', async () => {
+    const OLD_B = '수자원';
+    const NEW_B = '한국수자원공사';
+    const keptB = entityKey(1, NEW_B);
+    const merge: NamedMergeRedirects = {
+      redirects: new Map([[OLD_KEY, KEPT_KEY], [entityKey(1, OLD_B), keptB]]),
+      names: new Map([[KEPT_KEY, NEW], [keptB, NEW_B]]),
+    };
+    const { deps, load } = makeDeps([doc(OLD), doc(OLD_B), doc(VARIANT)], {
+      embed: embedSame([OLD, OLD_B, VARIANT]), loadRedirects: async () => merge,
+    });
+    await run(deps);
+    expect(new Set(loadedKeys(load))).toEqual(new Set([KEPT_KEY, keptB, entityKey(1, VARIANT), FACILITY_KEY]));
+  });
+
+  it('변형과 없앤 이름 사이의 관계는 자기 참조로 남지 않는다', async () => {
+    const extraction: ExtractionResult = {
+      entities: [{ type: 'Organization', name: OLD }, { type: 'Organization', name: VARIANT }],
+      relations: [{ subject: VARIANT, type: 'MANAGES', object: OLD }],
+    };
+    const { deps, load } = makeDeps([extraction], { embed: embedSame([OLD, VARIANT]) });
+    await run(deps);
+    expect(load.mock.calls[0][0].relations).toEqual([]);
+  });
+
+  it('동의어 판정·검수 등록에는 없앤 이름이 나오지 않는다', async () => {
+    // 코사인 0.6 — 근접쌍(LLM 판정·검수 등록) 구간.
+    const embed = async (texts: string[]) => texts.map((t) => (t === VARIANT ? [0.6, 0.8] : [1, 0]));
+    const link = vi.fn().mockResolvedValue({ same: true, rationale: 'r' });
+    const recordPending = vi.fn().mockResolvedValue(undefined);
+    const extraction: ExtractionResult = {
+      entities: [{ type: 'Organization', name: OLD }, { type: 'Organization', name: VARIANT }],
+      relations: [],
+    };
+    const { deps } = makeDeps([extraction], { embed, link, recordPending });
+    await run(deps);
+    expect(recordPending).toHaveBeenCalledTimes(1);
+    expect(recordPending.mock.calls[0].slice(0, 2).sort()).toEqual([NEW, VARIANT].sort());
+    expect(link.mock.calls.flat()).not.toContain(OLD);
+  });
+
+  const onlyOldRejected = async (_t: string, name: string) => (name === OLD ? 'rejected' as const : undefined);
+
+  it('거절된 옛 이름과 존치 이름이 함께 나온 저신뢰 엔티티는 검수에 올린다', async () => {
+    const recordPendingEntity = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps([doc(OLD, 0.3), doc(NEW, 0.3)], {
+      lookupEntityDecision: onlyOldRejected, recordPendingEntity,
+    });
+    await run(deps);
+    expect(recordPendingEntity).toHaveBeenCalledTimes(1);
+    expect(recordPendingEntity.mock.calls[0][0]).toMatchObject({ name: NEW });
+  });
+
+  it('거절된 옛 이름과 존치 이름이 함께 나온 저신뢰 관계는 검수에 올린다', async () => {
+    const recordPendingRelation = vi.fn().mockResolvedValue(undefined);
+    const lookupRelationDecision = async (s: string) => (s === OLD_KEY ? 'rejected' as const : undefined);
+    const { deps } = makeDeps([doc(OLD, undefined, 0.3), doc(NEW, undefined, 0.3)], {
+      lookupRelationDecision, recordPendingRelation,
+    });
+    await run(deps);
+    expect(recordPendingRelation).toHaveBeenCalledTimes(1);
+  });
+
+  it('합친 두 이름 사이의 저신뢰 관계는 검수에 올리지 않는다', async () => {
+    const recordPendingRelation = vi.fn().mockResolvedValue(undefined);
+    const extraction: ExtractionResult = {
+      entities: [{ type: 'Organization', name: OLD }, { type: 'Organization', name: NEW }],
+      relations: [{ subject: OLD, type: 'MANAGES', object: NEW, confidence: 0.3 }],
+    };
+    const { deps } = makeDeps([extraction], { recordPendingRelation });
+    await run(deps);
+    expect(recordPendingRelation).not.toHaveBeenCalled();
+  });
+
+  it('검수 큐의 속성은 존치 이름 쪽이 이긴다', async () => {
+    const recordPendingEntity = vi.fn().mockResolvedValue(undefined);
+    const extraction: ExtractionResult = {
+      entities: [
+        { type: 'Organization', name: NEW, confidence: 0.3, properties: { 인원: 10 } },
+        { type: 'Organization', name: OLD, confidence: 0.3, properties: { 인원: 5 } },
+      ],
+      relations: [],
+    };
+    const { deps } = makeDeps([extraction], { recordPendingEntity });
+    await run(deps);
+    expect(recordPendingEntity.mock.calls[0][0].properties).toEqual({ 인원: 10 });
+  });
+
+  it('존치 이름과 다르다고 결정한 변형은 없앤 이름과 비슷해도 합치지 않는다', async () => {
+    const lookupDecision = vi.fn(async (a: string, b: string) =>
+      [a, b].includes(NEW) && [a, b].includes(VARIANT) ? 'rejected' as const : undefined);
+    const { deps, load } = makeDeps([doc(OLD), doc(VARIANT)], { embed: embedSame([OLD, VARIANT]), lookupDecision });
+    await run(deps);
+    expect(loadedKeys(load)).toContain(entityKey(1, VARIANT));
+  });
+
+  it('이번 적재에서 존치 노드가 된 변형은 동의어 검수에 올리지 않는다', async () => {
+    // 없앤 이름~변형은 같고, 존치 이름~변형은 근접쌍(0.6).
+    const embed = async (texts: string[]) => texts.map((t) => (t === NEW ? [0.6, 0.8] : [1, 0]));
+    const link = vi.fn().mockResolvedValue({ same: true, rationale: 'r' });
+    const recordPending = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps([doc(OLD), doc(VARIANT)], { embed, link, recordPending });
+    await run(deps);
+    expect(recordPending).not.toHaveBeenCalled();
+    expect(link.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  // 없앤 이름(OLD)과 접힌 변형(VARIANT)의 결정 — 둘 다 언급된 저신뢰 항목.
+  it.each([
+    ['둘 다 거절이면 조용히 보류한다', 'rejected', 'rejected', 0, false],
+    ['옛 이름만 거절이면 검수에 올린다', 'rejected', undefined, 1, false],
+    ['변형만 승인이면 적재한다', undefined, 'approved', 0, true],
+  ] as const)('존치 노드로 접힌 변형의 엔티티 결정 — %s', async (_label, old, variant, queued, loaded) => {
+    const recordPendingEntity = vi.fn().mockResolvedValue(undefined);
+    const { deps, load } = makeDeps([doc(OLD, 0.3), doc(VARIANT, 0.3)], {
+      embed: embedSame([OLD, VARIANT]), recordPendingEntity,
+      lookupEntityDecision: async (_t, name) => (name === OLD ? old : name === VARIANT ? variant : undefined),
+    });
+    await run(deps);
+    expect(recordPendingEntity).toHaveBeenCalledTimes(queued);
+    expect(loadedKeys(load).includes(KEPT_KEY)).toBe(loaded);
+  });
+
+  it.each([
+    ['둘 다 거절이면 조용히 보류한다', 'rejected', 'rejected', 0, 0],
+    ['옛 이름만 거절이면 검수에 올린다', 'rejected', undefined, 1, 0],
+    ['변형만 승인이면 적재한다', undefined, 'approved', 0, 2],
+  ] as const)('존치 노드로 접힌 변형의 관계 결정 — %s', async (_label, old, variant, queued, loaded) => {
+    const recordPendingRelation = vi.fn().mockResolvedValue(undefined);
+    const { deps, load } = makeDeps([doc(OLD, undefined, 0.3), doc(VARIANT, undefined, 0.3)], {
+      embed: embedSame([OLD, VARIANT]), recordPendingRelation,
+      lookupRelationDecision: async (s) => (s === OLD_KEY ? old : s === entityKey(1, VARIANT) ? variant : undefined),
+    });
+    await run(deps);
+    expect(recordPendingRelation).toHaveBeenCalledTimes(queued);
+    expect(load.mock.calls.flatMap((c) => c[0].relations)).toHaveLength(loaded);
   });
 });
