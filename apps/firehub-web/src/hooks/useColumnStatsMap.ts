@@ -11,11 +11,12 @@ export function useColumnStatsMap(
 
   return useMemo(() => {
     const map = new Map<string, ColumnStatsResponse>();
-    if (columnStats) {
+    // 꺼진 조회도 캐시의 옛 응답은 data 로 돌려주므로, 0건이 된 뒤 옛 통계가 보이지 않게 켜졌을 때만 채운다 (WD-1852)
+    if (enabled && columnStats) {
       for (const s of columnStats) {
         map.set(s.columnName, s);
       }
     }
     return map;
-  }, [columnStats]);
+  }, [columnStats, enabled]);
 }

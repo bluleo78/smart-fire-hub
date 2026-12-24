@@ -430,6 +430,27 @@ describe('필드 탭 — 목록·확장 통계', () => {
     expect(screen.queryByText('상위 빈도 값')).not.toBeInTheDocument();
   });
 
+  it('데이터가 0건이 되면 행과 머리에 옛 통계가 남지 않는다 (WD-1852)', async () => {
+    // name 은 전부 NULL — 「비어있음」 표식과 빈 열 개수까지 함께 확인한다
+    const stats = [{ ...STATS_5[0], nullCount: 100, nullPercent: 100 }, STATS_5[1]];
+    const { user } = renderColumnsTab(DATASET_5, { stats, ui: <RowCountHost dataset={DATASET_5} /> });
+    expect(await screen.findByTestId('empty-column-count')).toBeInTheDocument();
+    expect(screen.getByTestId('empty-column-row')).toBeInTheDocument();
+    expect(screen.getByText('비어있음')).toBeInTheDocument();
+    expect(within(rowOf('amount')).getByText('50')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '시험: 0건' }));
+
+    expect(screen.queryByTestId('empty-column-count')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('empty-column-row')).not.toBeInTheDocument();
+    expect(screen.queryByText('비어있음')).not.toBeInTheDocument();
+    expect(within(rowOf('amount')).queryByText('50')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '시험: 100건' }));
+
+    expect(screen.getByTestId('empty-column-count')).toBeInTheDocument();
+  });
+
   it('인터넷 연결이 없어 통계를 못 받으면 연결 안내를 보인다 (WD-1837)', async () => {
     const empty = { ...DATASET_5, rowCount: 0 };
     const { user } = renderColumnsTab(empty, { stats: STATS_5, ui: <RowCountHost dataset={empty} /> });
@@ -514,6 +535,110 @@ describe('필드 탭 — 목록·확장 통계', () => {
     );
 
     expect(await screen.findByText(/샘플링된 통계/)).toBeInTheDocument();
+  });
+});
+
+describe('필드 탭 — 통계 도착 알림 (WD-1852)', () => {
+  /** 통계 응답을 gate 로 붙잡고 탭을 올린다 — 「불러오는 중에 펼침」을 만든다 */
+  async function renderGated() {
+    const gate = createGate();
+    const view = renderColumnsTab(DATASET_5, {
+      handlers: [
+        http.get(`${API}/datasets/5/stats`, async () => {
+          await gate.promise;
+          return HttpResponse.json(STATS_5);
+        }),
+      ],
+    });
+    await findColumnsHeading();
+    return { ...view, gate };
+  }
+
+  /** 도착 알림 영역 */
+  const arrival = () => screen.getByTestId('column-stats-arrival');
+
+  it('불러오는 중에 펼치면 도착했을 때 같은 status 영역이 필드 이름으로 알린다 (WD-1852)', async () => {
+    const { user, gate } = await renderGated();
+    // 영역은 도착 전부터 떠 있어야 낭독된다(WD-815)
+    const region = arrival();
+    expect(region).toHaveAttribute('role', 'status');
+
+    await user.click(expandToggle('name', false));
+    expect(await screen.findByText('통계를 불러오는 중입니다.')).toBeInTheDocument();
+    expect(region).toBeEmptyDOMElement();
+
+    gate.release();
+
+    await waitFor(() => expect(region).toHaveTextContent('name 통계를 불러왔습니다.'));
+    expect(arrival()).toBe(region);
+  });
+
+  it('통계가 이미 있던 필드를 펼치면 알리지 않고, 알린 뒤 접었다 다시 펼쳐도 알리지 않는다 (WD-1852)', async () => {
+    const { user, gate } = await renderGated();
+    await user.click(expandToggle('name', false));
+    gate.release();
+    await waitFor(() => expect(arrival()).toHaveTextContent('name 통계를 불러왔습니다.'));
+
+    await user.click(expandToggle('name', true));
+    expect(arrival()).toBeEmptyDOMElement();
+    await user.click(expandToggle('name', false));
+    expect(arrival()).toBeEmptyDOMElement();
+
+    // 기다린 적 없이 펼친 다른 필드
+    await user.click(expandToggle('amount', false));
+    expect(arrival()).toBeEmptyDOMElement();
+  });
+
+  it('기다리다 접으면 도착해도 알리지 않는다 (WD-1852)', async () => {
+    const { user, gate } = await renderGated();
+    await user.click(expandToggle('name', false));
+    await user.click(expandToggle('name', true));
+
+    gate.release();
+
+    expect(await screen.findByText('5.0%')).toBeInTheDocument();
+    expect(arrival()).toBeEmptyDOMElement();
+  });
+
+  it('기다리다 다른 필드로 옮기면 지금 펼친 필드만 알린다 (WD-1852)', async () => {
+    const { user, gate } = await renderGated();
+    await user.click(expandToggle('name', false));
+    await user.click(expandToggle('amount', false));
+
+    gate.release();
+
+    await waitFor(() => expect(arrival().textContent).toBe('amount 통계를 불러왔습니다.'));
+  });
+
+  it('실패 뒤 「다시 시도」로 도착해도 알린다 (WD-1852)', async () => {
+    let calls = 0;
+    const { user } = renderColumnsTab(DATASET_5, {
+      handlers: [
+        http.get(`${API}/datasets/5/stats`, () => {
+          calls += 1;
+          return calls === 1 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(STATS_5);
+        }),
+      ],
+    });
+    await findColumnsHeading();
+    await user.click(expandToggle('name', false));
+    const retry = await screen.findByRole('button', { name: '다시 시도' });
+    expect(arrival()).toBeEmptyDOMElement();
+
+    await user.click(retry);
+
+    await waitFor(() => expect(arrival()).toHaveTextContent('name 통계를 불러왔습니다.'));
+  });
+
+  it('도착했는데 그 필드 통계만 없으면 「불러왔습니다」를 알리지 않는다 (WD-1852)', async () => {
+    // STATS_5 에는 id 의 통계가 없다
+    const { user, gate } = await renderGated();
+    await user.click(expandToggle('id', false));
+
+    gate.release();
+
+    expect(await screen.findByText('이 필드의 통계가 없습니다.')).toBeInTheDocument();
+    expect(arrival()).toBeEmptyDOMElement();
   });
 });
 

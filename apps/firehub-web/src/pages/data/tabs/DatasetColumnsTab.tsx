@@ -44,6 +44,7 @@ import { DataTypeBadge } from '../components/DataTypeBadge';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { MergeLoadPkWarning } from '../components/MergeLoadPkWarning';
 import { useColumnManager } from '../hooks/useColumnManager';
+import { useStatsArrivalMessage } from '../hooks/useStatsArrivalMessage';
 
 const ColumnDialog = lazy(() =>
   import('../components/ColumnDialog').then((m) => ({ default: m.ColumnDialog }))
@@ -105,6 +106,13 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
     handlers,
   } = useColumnManager({ dataset, datasetId });
 
+  // 불러오는 중에 펼쳐 기다리던 필드의 통계가 도착하면 스크린 리더에 알린다 (WD-1852)
+  const expandedColumn = localColumns.find((col) => col.id === expandedColumnId);
+  const arrivalMessage = useStatsArrivalMessage(
+    expandedColumn,
+    !!expandedColumn && statsMap.has(expandedColumn.columnName),
+  );
+
   // (#91) 100% NULL인 컬럼 수를 집계 — 헤더에 "값이 모두 비어 있는 필드 N개" 보조 메트릭으로 노출하고, 행도 시각 강조한다.
   // (WD-1084) 경고 문구가 h2 접근 이름(「필드 목록 (N개)」)에 섞이지 않도록 h2 밖 형제 요소로 두고, '이상'이라는 모호한 말 대신 뜻을 풀어 쓴다.
   // (WD-1084 리뷰) 10만 행을 넘는 데이터셋은 통계가 샘플이라 nullPercent 100 이 「샘플에서 모두 비어 있음」일 뿐이다 —
@@ -121,6 +129,11 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
 
   return (
     <div className="space-y-4">
+      {/* 통계 도착 알림 (WD-1852) — 도착 전부터 떠 있는 노드여야 낭독되므로(WD-815) 늘 그리고 글만 바꾼다 */}
+      <div role="status" className="sr-only" data-testid="column-stats-arrival">
+        {arrivalMessage}
+      </div>
+
       <div className="flex items-center justify-between">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <h2 className="text-xl leading-7 font-semibold">필드 목록 ({dataset.columns.length}개)</h2>
