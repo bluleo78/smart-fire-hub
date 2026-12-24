@@ -40,7 +40,6 @@ import {
   cleanupChatFiles,
   downloadChatFiles,
   formatAttachmentLine,
-  saveSessionAttachments,
   toAttachmentMeta,
   type DownloadedFile,
 } from './file-downloader.js';
@@ -671,7 +670,9 @@ export async function* executeOpenCodeAgent(
   }
   const transcript = saved.messages;
   const nowIso = () => new Date().toISOString();
-  transcript.push({ id: `user-${firehubSessionId}-${transcript.length}`, role: 'user', content: message || '', timestamp: nowIso() });
+  // WD-1933: 첨부는 다운로드가 끝난 뒤 이 객체에 적는다 — 다시 연 이력에서 보낸 메시지에 남아야 한다.
+  const userMessage: HistoryMessage = { id: `user-${firehubSessionId}-${transcript.length}`, role: 'user', content: message || '', timestamp: nowIso() };
+  transcript.push(userMessage);
 
   // 현재 assistant 턴 누적 버퍼
   let assistantText = '';
@@ -806,8 +807,9 @@ export async function* executeOpenCodeAgent(
     const { files, failed } = await downloadChatFiles(apiClient, fileIds, chatFilesDir);
     if (failed > 0) console.warn(`[OpenCode Agent] ${failed}개 파일 다운로드 실패 (만료/삭제됨)`);
     attachedFiles = files;
-    // 히스토리에서 첨부를 표시하기 위한 사이드카(CLI 경로와 동일, best-effort).
-    if (files.length > 0) saveSessionAttachments(tenantId, firehubSessionId, toAttachmentMeta(files)).catch(() => {});
+    // WD-1933: 이력에 보일 첨부는 user 메시지에만 적는다. 사이드카에도 남기면, 답 없이 끝나 저장되지 않은 턴의
+    // 첨부가 다음에 보낸 메시지에 붙는다.
+    if (files.length > 0) userMessage.attachments = toAttachmentMeta(files);
   }
   const hasImage = attachedFiles.some(isImageFile);
 

@@ -29,6 +29,9 @@ vi.mock('child_process', () => ({
 }));
 
 import { executeOpenCodeAgent } from './agent-opencode.js';
+import { writeCliTranscript } from './agent-cli.js';
+import { saveSessionAttachments } from './file-downloader.js';
+import { readSessionTranscript } from './transcript-reader.js';
 
 const SESSION = 'ses_test';
 
@@ -269,5 +272,99 @@ describe('executeOpenCodeAgent — 채팅 첨부 파일 (WD-55)', () => {
     expect(sentMessage()).toBe('이 파일 요약해줘');
     expect(spawned!.args).not.toContain('--file');
     expect(existsSync(chatFilesRoot())).toBe(false);
+  });
+
+  describe('다시 연 이력에서 첨부는 보낸 메시지에 남는다 (WD-1933)', () => {
+    const addText = (id: number) =>
+      files.set(id, { originalName: `f${id}.txt`, mimeType: 'text/plain', fileCategory: 'TEXT', content: Buffer.from('x') });
+
+    /** 다시 연 이력의 user 메시지별 [내용, 첨부 id]. */
+    const userAttachments = async (sessionId: string) =>
+      (await readSessionTranscript(3, sessionId))
+        .filter((m) => m.role === 'user')
+        .map((m) => [m.content, m.attachments?.map((a) => a.id)]);
+
+    it('대화를 이어 붙인 첨부가 보낸 메시지에 남는다', async () => {
+      addText(21);
+      addText(11);
+      const sessionId = String((await run({ message: '하나' }))[0].sessionId);
+      await run({ sessionId, message: '둘', fileIds: [21] });
+      await run({ sessionId, message: '셋', fileIds: [11] });
+
+      expect(await userAttachments(sessionId)).toEqual([
+        ['하나', undefined],
+        ['둘', [21]],
+        ['셋', [11]],
+      ]);
+    });
+
+    it('일부를 받지 못하면 받은 것만, 모두 못 받으면 attachments 가 없다', async () => {
+      addText(11);
+      const sessionId = String((await run({ message: '하나', fileIds: [11, 99] }))[0].sessionId);
+      await run({ sessionId, message: '둘', fileIds: [99] });
+
+      expect(await userAttachments(sessionId)).toEqual([
+        ['하나', [11]],
+        ['둘', undefined],
+      ]);
+      const second = (await readSessionTranscript(3, sessionId)).filter((m) => m.role === 'user')[1];
+      expect(second).not.toHaveProperty('attachments');
+    });
+
+    it('답 없이 실패한 턴의 첨부는 다음에 보낸 메시지에 붙지 않는다', async () => {
+      addText(21);
+      addText(22);
+      const failed = await run({ message: '하나', fileIds: [21] }, [{ type: 'error', error: { data: { message: 'boom' } } }]);
+      const sessionId = String(failed[0].sessionId);
+      await run({ sessionId, message: '첨부 없이 다시' });
+      await run({ sessionId, message: '다른 파일로', fileIds: [22] });
+
+      expect(await userAttachments(sessionId)).toEqual([
+        ['첨부 없이 다시', undefined],
+        ['다른 파일로', [22]],
+      ]);
+    });
+
+    it('메시지와 사이드카에 함께 남은 옛 첨부는 한 번만 보인다', async () => {
+      // 변경 전 CLI 방식은 같은 첨부를 두 곳에 저장했다.
+      const sessionId = 'cli-before-wd-1933';
+      const timestamp = new Date().toISOString();
+      const meta = { id: 7, name: 'old.txt', mimeType: 'text/plain', fileSize: 1, category: 'TEXT' };
+      await writeCliTranscript(3, sessionId, {
+        messages: [
+          { id: 'u0', role: 'user', content: '하나', timestamp },
+          { id: 'u1', role: 'user', content: '둘', attachments: [meta], timestamp },
+        ],
+      });
+      await saveSessionAttachments(3, sessionId, [meta]);
+
+      expect(await userAttachments(sessionId)).toEqual([
+        ['하나', undefined],
+        ['둘', [7]],
+      ]);
+    });
+
+    it('변경 전 대화의 첨부는 첫 메시지에 남는다', async () => {
+      // 변경 전 저장분: 메시지에는 첨부가 없고 사이드카 항목에는 messageId 가 없다.
+      const sessionId = 'oc-before-wd-1933';
+      const timestamp = new Date().toISOString();
+      await writeCliTranscript(3, sessionId, {
+        messages: [
+          { id: 'u0', role: 'user', content: '하나', timestamp },
+          { id: 'a1', role: 'assistant', content: '답', timestamp },
+        ],
+      });
+      await saveSessionAttachments(3, sessionId, [
+        { id: 5, name: 'old.txt', mimeType: 'text/plain', fileSize: 1, category: 'TEXT' },
+      ]);
+      addText(21);
+
+      await run({ sessionId, message: '둘', fileIds: [21] });
+
+      expect(await userAttachments(sessionId)).toEqual([
+        ['하나', [5]],
+        ['둘', [21]],
+      ]);
+    });
   });
 });
