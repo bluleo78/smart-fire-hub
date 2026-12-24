@@ -1198,6 +1198,38 @@ test.describe('지식그래프 시각화 페이지', () => {
         await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
       };
 
+      // 번들을 캔버스 가운데, 배율 1 로 두고 누른다 (WD-1849).
+      // 배치가 무작위라 번들이 가장자리에 놓이면, 펼친 상자의 왼쪽 위 모서리에 붙는 접기 큐가 캔버스 밖에 그려져 픽셀이 0 이다.
+      // 옮기기 전에 화면이 멈추기를 기다린다 — 서랍을 닫으면 캔버스 크기가 바뀌어 150ms 뒤 화면을 다시 맞추므로,
+      // 그 전에 읽은 좌표를 누르면 빗나간다.
+      const tapBundleAtCenter = async (id: string) => {
+        await page.evaluate(async (k) => {
+          const cy = (window as unknown as {
+            __ontologyCy: {
+              width(): number;
+              height(): number;
+              zoom(level?: number): number;
+              pan(): { x: number; y: number };
+              getElementById(id: string): unknown;
+              center(el: unknown): void;
+            };
+          }).__ontologyCy;
+          const view = () => JSON.stringify([cy.width(), cy.height(), cy.zoom(), cy.pan()]);
+          // 50ms 간격으로 8번 잇달아 그대로면 멈춘 것으로 본다 — 다시 맞춤(150ms)과 큐 캔버스 크기 조정(250ms)보다 길다.
+          // 지난 시간이 아니라 횟수로 센다. 부하로 화면이 한참 멎으면 한 번만 보고도 시간이 다 지나 버린다.
+          let last = view();
+          for (let same = 0; same < 8; ) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            const now = view();
+            same = now === last ? same + 1 : 0;
+            last = now;
+          }
+          cy.zoom(1);
+          cy.center(cy.getElementById(k));
+        }, id);
+        await tapNodeAt(page, id);
+      };
+
       // ① 서랍 열기 — 다른 번들(Equipment) 안의 실노드를 눌러 연다. 평탄 모드에서만 보인다.
       const b = graph.nodes.find((n) => n.name === '스프링클러설비')!;
       await tapNodeAt(page, b.key);
@@ -1210,7 +1242,7 @@ test.describe('지식그래프 시각화 페이지', () => {
 
       // ③ Building 번들만 큐 조건(선택 1개 + 접힘)으로 고른다 — 서랍은 b 그대로 유지된다(큐 대상
       //    조기 반환 덕에 재동기화가 선택을 되돌리지 않는다).
-      await tapNodeAt(page, 'grp:Building');
+      await tapBundleAtCenter('grp:Building');
       await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Building']);
       await expect(drawer).toContainText(b.name);
       await ensureCue();
@@ -1228,7 +1260,7 @@ test.describe('지식그래프 시각화 페이지', () => {
       // ⑤ 조건 ①(2차 반려 comment 28342) — 서랍(b)이 곧 큐로 펼칠 Equipment 번들 안 노드다. sync 가
       //    돌면 선택이 번들에서 b 로 옮겨가 큐 조건(선택 1개 + 부모/접힘)이 깨지고 접기 큐가 사라진다.
       //    큐로 펼치면 펼친 번들 자신이 선택돼 있으므로(위 ③) 그 선택으로 동기화를 건너뛰어야 한다.
-      await tapNodeAt(page, 'grp:Equipment'); // 메타노드 탭 — 서랍은 b 그대로 유지된다
+      await tapBundleAtCenter('grp:Equipment'); // 메타노드 탭 — 서랍은 b 그대로 유지된다
       await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Equipment']);
       await expect(drawer).toContainText(b.name);
       await ensureCue();
@@ -1243,7 +1275,7 @@ test.describe('지식그래프 시각화 페이지', () => {
       //    오늘날은 방어성이다. 가드가 전부 없으면 !key 분기가 선택을 통째로 비워 단언이 깨진다.
       await drawer.getByRole('button', { name: '닫기' }).click();
       await expect(drawer).toHaveCount(0); // 커밋·효과가 끝나고 나서 선택해야 한다
-      await tapNodeAt(page, 'grp:Incident');
+      await tapBundleAtCenter('grp:Incident');
       await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Incident']);
       await expect(drawer).toHaveCount(0); // 메타노드 탭이라 서랍은 닫힌 채
       await ensureCue();
