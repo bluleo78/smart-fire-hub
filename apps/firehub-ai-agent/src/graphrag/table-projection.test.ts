@@ -224,7 +224,7 @@ describe('projectTableDataset 사라진 것 정리(WD-1832)', () => {
   type Row = Record<string, unknown>;
   const NO_COUNTS = { nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0 };
   const COUNTS: CleanupCounts = { nodesDeleted: 1, nodesDetached: 2, nodesKept: 5, edgesDeleted: 3, edgesDetached: 4 };
-  const STALE: StaleItems = { nodes: [{ key: '1:zztest_옛것', aliases: [] }], edges: [] };
+  const STALE: StaleItems = { nodes: [{ key: '1:zztest_옛것', revision: '' }], edges: [] };
   const incidentKey = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), name);
   const buildingKey = (name: string) => entityKey(entityTypeId(CORE_ONTOLOGY, 'Building'), name);
   // id 순 행 n 개.
@@ -338,12 +338,12 @@ describe('projectTableDataset 사라진 것 정리(WD-1832)', () => {
   it('투영을 시작한 뒤 병합이 승인되면 존치 노드·간선을 후보에서 뺀다', async () => {
     const keeper = incidentKey('A 존치');
     const keeperEdge = {
-      subjectKey: keeper, type: 'OCCURRED_AT', objectKey: buildingKey('X'), subjectAliases: [], objectAliases: [],
+      subjectKey: keeper, type: 'OCCURRED_AT', objectKey: buildingKey('X'), subjectRevision: '', objectRevision: '',
     };
     const loadRedirects = vi.fn()
       .mockResolvedValueOnce(new Map())
       .mockResolvedValue(new Map([[incidentKey('A'), keeper]]));
-    const stale: StaleItems = { nodes: [{ key: keeper, aliases: [] }, ...STALE.nodes], edges: [keeperEdge] };
+    const stale: StaleItems = { nodes: [{ key: keeper, revision: '' }, ...STALE.nodes], edges: [keeperEdge] };
     const deps = { ...depsWith(table([{ id: 1, inc: 'A', bld: 'X' }]), stale), loadRedirects };
     const summary = await project(deps);
     expect(deps.cleanup.removeStale).toHaveBeenCalledWith(STALE);

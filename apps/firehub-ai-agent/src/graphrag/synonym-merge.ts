@@ -1,8 +1,9 @@
 // HITL 승인된 근접쌍을 Neo4j에서 병합한다 — 이미 별도 노드로 적재된 두 엔티티의 관계를 재배선하고
 // 중복 노드를 삭제한다(semantic-resolver.ts의 union-find는 노드 생성 "전" 메모리 병합이라 이 용도로 재사용 불가).
+import { randomUUID } from 'node:crypto';
 import { type Integer, type ManagedTransaction } from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
-import { writeGraph } from './graph-write.js';
+import { assertNoneGone, goneCountCypher, writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { EntityType, Ontology, entityTypeId } from './ontology.js';
 import { collapseSpaces, entityKey } from './resolver.js';
@@ -98,14 +99,16 @@ export async function mergeEntities(
       // aliases 도 같은 SET 에서 쓴다(WD-1668) — 지워지는 쪽 표기가 keeper 의 「다른 표기」로 남아야 이름이 흔적 없이 사라지지 않는다.
       // 비면 null 을 써서 속성 자체를 만들지 않는다(그래프 응답에서 aliases 키가 없는 것과 같은 의미).
       const aliases = mergedAliases(keeper, loser);
+      // mergeRevision 은 병합마다 새 값이다(WD-1832) — 정리(table-cleanup)가 후보를 찾은 뒤 병합이 끼었는지 안다. 별칭은 같은 이름을
+      // 다시 합치면 그대로라 표시로 쓸 수 없다.
       // 출처와 검수 정정도 여기서 옮긴다(WD-1832, CARRY_SOURCES·CARRY_CORRECTED) — 지워지는 노드의 값을 읽으므로 삭제보다 앞이어야 한다.
       await tx.run(
         'MATCH (k:Entity {key: $keeperKey}), (l:Entity {key: $loserKey}) '
           + 'WHERE k.ontologyId = $ontologyId AND l.ontologyId = $ontologyId '
-          + `${CARRY_SOURCES} ${CARRY_CORRECTED} SET k.aliases = $aliases`,
+          + `${CARRY_SOURCES} ${CARRY_CORRECTED} SET k.aliases = $aliases, k.mergeRevision = $mergeRevision`,
         {
           keeperKey: keeper.key, loserKey: loser.key, ontologyId: ontologyIdInt, reserved: [...RESERVED_NODE_KEYS],
-          aliases: aliases.length > 0 ? aliases : null,
+          aliases: aliases.length > 0 ? aliases : null, mergeRevision: randomUUID(),
         },
       );
       // 유일하게 술어를 중복으로 거는 곳 — 삭제는 되돌릴 수 없다(위 jsdoc 참고).
@@ -217,9 +220,12 @@ async function reconnectRelations(
     : '(o)-[x:REL {type: rel.type}]->(k)';
   if (rels.length === 0) return;
   // 관계가 많은 노드도 두 노드의 락을 오래 쥐지 않게 한 번에 보낸다(WD-1832).
-  await tx.run(
+  const moved = await tx.run(
     'UNWIND $rels AS rel MATCH (k:Entity {key: $keeperKey}), (o:Entity {key: rel.otherKey}) '
-      + `WHERE o.ontologyId = $ontologyId MERGE ${keeperPattern} ${COPY_RELATION_ID} ${STAMP_ONTOLOGY_ID} ${ACCUMULATE_CHUNKS} ${ACCUMULATE_DATASETS}`,
+      + `WHERE o.ontologyId = $ontologyId MERGE ${keeperPattern} ${COPY_RELATION_ID} ${STAMP_ONTOLOGY_ID} ${ACCUMULATE_CHUNKS} ${ACCUMULATE_DATASETS} `
+      + `RETURN ${goneCountCypher('x.type')}`,
     { keeperKey, ontologyId, rels },
   );
+  // 존치 쪽에 있던 관계가 그사이 정리로 지워졌으면 옮긴 것이 사라졌으므로 병합을 처음부터 다시 한다(WD-1832).
+  assertNoneGone(moved, '관계');
 }

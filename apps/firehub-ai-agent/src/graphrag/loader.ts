@@ -6,7 +6,7 @@ import neo4j from 'neo4j-driver';
 import { affectedCount } from './graph-mutation-guard.js';
 import { ontologyIdParam } from './verified-ontology-id.js';
 import { getSession } from './neo4j-client.js';
-import { WriteTargetGoneError, writeGraph } from './graph-write.js';
+import { assertNoneGone, goneCountCypher, writeGraph } from './graph-write.js';
 import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
 import { appendAliasCypher, releaseOverwrittenCypher, safeStringListCypher } from './aliases-cypher.js';
 import { ResolvedGraph, collapseSpaces } from './resolver.js';
@@ -82,7 +82,7 @@ async function mergeGraph(
        SET n.${provField} =
          CASE WHEN $${provParam} IN coalesce(n.${provField}, [])
               THEN n.${provField} ELSE coalesce(n.${provField}, []) + $${provParam} END
-       RETURN sum(CASE WHEN n.key IS NULL THEN 1 ELSE 0 END) AS gone`;
+       RETURN ${goneCountCypher('n.key')}`;
     // 관계 MERGE — (subjectKey)-[:REL {type}]->(objectKey). provenance(provField) 동일 누적.
     // 양 끝점에 ontologyId 술어를 건다: 이 배치에 함께 실린 노드는 바로 위에서 이 온톨로지로 스탬프됐으니
     // 무해하고, **배치에 없는 키**(다른 온톨로지의 기존 노드)로 엣지를 긋는 것만 막힌다. 그렇게 생긴
@@ -104,14 +104,15 @@ async function mergeGraph(
        SET x.${provField} =
          CASE WHEN $${provParam} IN coalesce(x.${provField}, [])
               THEN x.${provField} ELSE coalesce(x.${provField}, []) + $${provParam} END
-       RETURN count(x) AS merged`;
+       RETURN count(x) AS merged, ${goneCountCypher('x.type')}`;
     // 노드와 관계를 한 트랜잭션에 쓴다(WD-1832) — 따로 커밋하면 그 사이에 승인된 병합이 방금 쓴 노드를 지워 관계가 끝점을 못 찾고
-    // 조용히 빠진다. 기다리던 노드가 지워졌으면(gone) 쓴 것이 사라졌으므로 처음부터 다시 한다.
+    // 조용히 빠진다. 기다리던 노드나 관계가 지워졌으면(gone) 쓴 것이 사라졌으므로 처음부터 다시 한다.
     const common = { [provParam]: provValue, schemaVersion: schemaVersionInt, ontologyId: ontologyIdInt };
     const relResult = await writeGraph(session, async (tx) => {
-      const nodeResult = await tx.run(nodeCypher, { entities, ...common });
-      if (affectedCount(nodeResult, 'gone') > 0) throw new WriteTargetGoneError('적재하던 노드가 다른 그래프 쓰기로 지워졌습니다.');
-      return tx.run(relCypher, { rels: relsParam, ...common });
+      assertNoneGone(await tx.run(nodeCypher, { entities, ...common }), '노드');
+      const relations = await tx.run(relCypher, { rels: relsParam, ...common });
+      assertNoneGone(relations, '관계');
+      return relations;
     });
     // 요청한 건수가 아니라 **실제로 MERGE 된 건수**를 돌려준다. 끝점이 없거나(적재 순서) 다른
     // 온톨로지 소속이면 위 MATCH 가 그 행을 버리는데, 예전처럼 graph.relations.length 를 그대로

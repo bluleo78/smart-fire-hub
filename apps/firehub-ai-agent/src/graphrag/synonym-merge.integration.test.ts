@@ -508,19 +508,30 @@ describe('mergeEntities (실 Neo4j)', () => {
       try { return await s.run(cypher, params); } finally { await s.close(); }
     }
 
+    const incidentKey = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'ZZTEST_사건');
+    // 사건 -CAUSED_BY-> L 관계가 딸린 L 엔티티를 검수에서 승인한다.
+    const approve = () => addEntity(CORE_ONTOLOGY, RACE_OID, {
+      entityType: 'Cause', name: LOSER, sourceChunkIds: [3],
+      relations: [{ relType: 'CAUSED_BY', direction: 'in', otherKey: incidentKey }],
+    });
+
     // 기다리게 할 병합·적재·정정 질의를 알아보는 조건.
     const WRITES = ['_mergeLock', '$keeperKey', 'UNWIND $entities', '$propertyName']
       .map((part) => `currentQuery CONTAINS '${part}'`).join(' OR ');
 
-    // 다른 트랜잭션이 cypher 를 커밋하지 않고 쥔 상태에서 start 를 시작하고, 모두 락에서 멈추면 커밋한다.
-    async function whileHeld<T>(cypher: string, params: Record<string, unknown>, start: () => Promise<T>[]) {
+    // 다른 트랜잭션이 cypher 를 커밋하지 않고 쥔 상태에서 start 를 시작하고, 모두 락에서 멈추면 (then 을 돌린 뒤) 커밋한다.
+    async function whileHeld<T>(
+      cypher: string, params: Record<string, unknown>, start: () => Promise<T>[],
+      { blocked = WRITES, then }: { blocked?: string; then?: string } = {},
+    ) {
       const s = getSession();
       try {
         const tx = s.beginTransaction();
         await tx.run(cypher, params);
         const started = start();
         const settled = Promise.allSettled(started);
-        await waitUntilBlocked(WRITES, started.length);
+        await waitUntilBlocked(blocked, started.length);
+        if (then) await tx.run(then, params);
         await tx.commit();
         return await settled;
       } finally { await s.close(); }
@@ -581,6 +592,51 @@ describe('mergeEntities (실 Neo4j)', () => {
       expect(await edgeCount(incident, loser)).toBe(1);
     });
 
+    it('승인 엔티티가 기다리던 노드를 병합이 지워도 그 노드와 딸린 관계가 적재된다', async () => {
+      const loser = await cause(LOSER, RACE_OID);
+      const incident = await makeNode(incidentKey, 'ZZTEST_사건', 'Incident', RACE_OID);
+
+      const [result] = await whileHeld(
+        'MATCH (n:Entity {key:$key}) DETACH DELETE n', { key: loser }, () => [approve()],
+        { blocked: "currentQuery CONTAINS 'MERGE (n:Entity'" },
+      );
+
+      expect(result).toEqual({ status: 'fulfilled', value: { mergedIntoName: null, skippedRelations: 0 } });
+      expect((await nodeProps(loser)).sourceChunkIds).toEqual([3]);
+      expect(await edgeCount(incident, loser)).toBe(1);
+    });
+
+    // 정리는 관계를 잠근 뒤 지운다. 관계가 많은 노드면 지울 때 노드 락이 필요 없어 교착으로 실패하지 않고, 기다리던 쓰기가 조용히 사라진다.
+    it.each([
+      ['적재', 'UNWIND $rels', LOSER, () => loadTableGraph({
+        entities: [{ key: entityKey(causeId, LOSER), type: 'Cause', name: LOSER }],
+        relations: [{ subjectKey: incidentKey, type: 'CAUSED_BY', objectKey: entityKey(causeId, LOSER) }],
+      }, DATASET, 1, RACE_OID)],
+      ['승인 엔티티', '$otherKey', LOSER, () => approve()],
+      ['승인 관계', '$objectKey', LOSER, () => addRelation(CORE_ONTOLOGY, RACE_OID, incidentKey, 'CAUSED_BY', entityKey(causeId, LOSER), [3])],
+      ['병합', 'UNWIND $rels', KEEPER, () => merge()],
+    ])('%s: 기다리던 관계가 지워져도 그 관계가 남는다', async (_label, query, target, write) => {
+      const loser = await cause(LOSER, RACE_OID);
+      const incident = await makeNode(incidentKey, 'ZZTEST_사건', 'Incident', RACE_OID);
+      const goal = target === LOSER ? loser : await cause(target, RACE_OID);
+      if (goal !== loser) await run("MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) CREATE (a)-[:REL {type:'CAUSED_BY'}]->(b)", { a: incident, b: loser });
+      await run(
+        "MATCH (a:Entity {key:$a}), (b:Entity {key:$b}) CREATE (a)-[:REL {type:'CAUSED_BY'}]->(b) WITH a, b "
+          + "UNWIND range(1, 100) AS i CREATE (f:Entity {key: 'zztest_채움' + i, name: 'ZZTEST_채움' + i}) "
+          + "CREATE (a)-[:REL {type:'채움'}]->(f), (b)-[:REL {type:'채움'}]->(f)",
+        { a: incident, b: goal },
+      );
+      const edge = "MATCH (:Entity {key:$a})-[x:REL {type:'CAUSED_BY'}]->(:Entity {key:$b})";
+
+      const [result] = await whileHeld<unknown>(
+        `${edge} SET x._cleanupLock = true`, { a: incident, b: goal }, () => [write()],
+        { blocked: `currentQuery CONTAINS '${query}'`, then: `${edge} DELETE x` },
+      );
+
+      expect(result.status).toBe('fulfilled');
+      expect(await edgeCount(incident, goal)).toBe(1);
+    });
+
     it('정정이 기다리던 노드를 병합이 지우면 실패로 알린다', async () => {
       const loser = await cause(LOSER, RACE_OID);
 
@@ -592,7 +648,11 @@ describe('mergeEntities (실 Neo4j)', () => {
     });
 
     // 살아 있는 행의 L 이 사라진 행의 K 로 합쳐지면, K 와 K 의 간선은 이 데이터셋 출처만 있어도 살아 있는 것이다.
-    it('findStale 뒤에 살아 있는 노드가 후보로 병합되면 그 노드·간선을 지우지 않는다', async () => {
+    // 전에도 합친 적이 있으면 다시 합쳐도 별칭은 그대로라, 별칭이 아니라 병합마다 바뀌는 표시로 알아봐야 한다.
+    it.each([
+      ['처음', false],
+      ['다시', true],
+    ])('findStale 뒤에 살아 있는 노드가 후보로 %s 병합되면 그 노드·간선을 지우지 않는다', async (_label, mergedBefore) => {
       const loser = { key: entityKey(causeId, LOSER), type: 'Cause', name: LOSER };
       const keeper = { key: entityKey(causeId, KEEPER), type: 'Cause', name: KEEPER };
       const incident = {
@@ -603,6 +663,10 @@ describe('mergeEntities (실 Neo4j)', () => {
         { entities: [incident, loser, keeper], relations: [causedBy(loser.key), causedBy(keeper.key)] }, DATASET, 1, RACE_OID,
       );
       await setEntityProperty(RACE_OID, keeper.key, '설명', 'text', '고친 값');
+      if (mergedBefore) {
+        await merge();
+        await loadTableGraph({ entities: [incident, loser], relations: [causedBy(loser.key)] }, DATASET, 1, RACE_OID);
+      }
       // 사건과 L 의 행은 살아 있고 K 의 행만 사라졌다.
       const stale = await findStale(RACE_OID, DATASET, {
         nodeKeys: new Set([incident.key, loser.key]),
@@ -614,7 +678,7 @@ describe('mergeEntities (실 Neo4j)', () => {
 
       // 존치 노드와 그 간선을 건너뛰고 그 수를 알린다.
       expect(counts).toEqual({
-        nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0, aliasChanged: 2,
+        nodesDeleted: 0, nodesDetached: 0, nodesKept: 0, edgesDeleted: 0, edgesDetached: 0, mergeSkipped: 2,
       });
       const props = await nodeProps(keeper.key);
       expect(props.설명).toBe('고친 값');

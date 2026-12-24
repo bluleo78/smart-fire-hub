@@ -51,6 +51,15 @@ describe('loadGraph', () => {
     expect(runMock).toHaveBeenCalledTimes(2);
   });
 
+  it('쓰던 관계가 지워졌으면 노드부터 다시 한다 (WD-1832)', async () => {
+    const counts = (gone: number) => ({ records: [{ get: (k: string) => (k === 'gone' ? gone : 1) }] });
+    runMock.mockResolvedValueOnce(counts(0)).mockResolvedValueOnce(counts(1))
+      .mockResolvedValueOnce(counts(0)).mockResolvedValueOnce(counts(0));
+    await loadGraph({ entities: [], relations: [] }, 1, 1, 5 as VerifiedOntologyId);
+    expect(executeWriteMock).toHaveBeenCalledTimes(2);
+    expect(runMock).toHaveBeenCalledTimes(4);
+  });
+
   // 5-2: 속성 CRUD로 예약어(key/type/name/sourceChunkIds/schemaVersion)와 겹치는 속성명이 편집 시점
   // 검증을 우회해 들어와도, 적재 직전 sanitizeProperties가 걸러내 노드 정체성 필드를 덮어쓰지 않아야 한다.
   it('예약 노드 필드와 겹치는 속성명은 Cypher params에서 제거된다', async () => {

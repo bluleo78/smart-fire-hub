@@ -8,4 +8,6 @@ export const RESERVED_NODE_KEYS: ReadonlySet<string> = new Set([
   'aliases',
   // WD-1832: 검수로 정정한 속성 이름 목록(표 투영이 덮어쓰지 않을 속성의 표시 — 사용자 속성이 덮어쓰면 안 된다).
   'correctedProperties',
+  // WD-1832: 병합할 때마다 바뀌는 표시(정리가 병합이 끼었는지 알아본다 — 사용자 속성이 덮어쓰면 살아 있는 노드를 지울 수 있다).
+  'mergeRevision',
 ]);

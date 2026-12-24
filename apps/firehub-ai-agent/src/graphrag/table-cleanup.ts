@@ -7,25 +7,24 @@ import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
-import { safeAliasesCypher, toStringList } from './aliases-cypher.js';
 import type { WrittenEdge } from './relation-reconcile.js';
 
 /** 이번 투영이 쓴 것 — 노드 key 와 edgeIdsOf 가 만든 간선 이름. */
 export interface WrittenItems { nodeKeys: ReadonlySet<string>; edgeIds: ReadonlySet<string> }
-/** 후보 노드 — aliases 는 찾은 때의 값이다. 지울 때 달라져 있으면 그사이 다른 노드가 합쳐진 것이다. */
-export interface StaleNode { key: string; aliases: string[] }
-/** 후보 간선 — 양 끝 노드의 찾은 때 aliases 를 함께 담는다. */
-export interface StaleEdge extends WrittenEdge { subjectAliases: string[]; objectAliases: string[] }
+/** 후보 노드 — revision 은 찾은 때의 병합 표시다. 지울 때 달라져 있으면 그사이 다른 노드가 합쳐진 것이다. */
+export interface StaleNode { key: string; revision: string }
+/** 후보 간선 — 양 끝 노드의 찾은 때 병합 표시를 함께 담는다. */
+export interface StaleEdge extends WrittenEdge { subjectRevision: string; objectRevision: string }
 /** 이 데이터셋 출처인데 이번에 쓰지 않은 것. 간선은 MERGE 키(주어, 타입, 목적어)로 지목한다. */
 export interface StaleItems { nodes: StaleNode[]; edges: StaleEdge[] }
 /**
  * 정리 결과 — detached 는 다른 출처가 있어 이 데이터셋 출처만 뺀 수, nodesKept 는 다른 출처가 없지만
  * 다른 출처의 관계가 붙어 있어 그대로 둔 노드 수(사라진 행의 노드가 남았음을 알려야 한다).
- * aliasChanged 는 찾은 뒤 별칭이 달라져 건너뛴 노드·간선 수 — 0 이면 싣지 않는다. 다시 투영해야 정리된다.
+ * mergeSkipped 는 찾은 뒤 다른 노드가 합쳐져 건너뛴 노드·간선 수 — 0 이면 싣지 않는다. 다시 투영해야 정리된다.
  */
 export interface CleanupCounts {
   nodesDeleted: number; nodesDetached: number; nodesKept: number; edgesDeleted: number; edgesDetached: number;
-  aliasChanged?: number;
+  mergeSkipped?: number;
 }
 
 /** 정리가 Cypher 한 번에 처리하는 항목 수 — 한 트랜잭션이 너무 커지지 않게 나눈다. */
@@ -54,6 +53,11 @@ function fromDataset(v: string): string {
   return `CASE WHEN ${v}.sourceDatasetIds IS :: LIST<ANY> THEN $datasetId IN ${v}.sourceDatasetIds ELSE false END`;
 }
 
+// 노드 v 의 병합 표시(mergeEntities 가 병합할 때마다 새로 쓴다) — 합쳐진 적이 없거나 글자로 바꿀 수 없는 옛 값이면 빈 문자열.
+function mergeRevisionCypher(v: string): string {
+  return `coalesce(toStringOrNull(${v}.mergeRevision), '')`;
+}
+
 /**
  * 이 온톨로지의 $datasetId 출처 노드·간선 중 이번에 쓰지 않은 것을 돌려준다.
  * 쓴 key 전체를 파라미터로 보내지 않고 출처로 읽은 뒤 여기서 뺀다. 간선의 온톨로지는 양 끝 노드로 판정한다(옛 간선엔 스탬프가 없다).
@@ -66,23 +70,23 @@ export async function findStale(
   try {
     const nodeRes = await session.run(
       `MATCH (n:Entity) WHERE n.ontologyId = $ontologyId AND ${fromDataset('n')} `
-        + `RETURN n.key AS key, ${safeAliasesCypher('n')} AS aliases`,
+        + `RETURN n.key AS key, ${mergeRevisionCypher('n')} AS revision`,
       params,
     );
     const edgeRes = await session.run(
       'MATCH (a:Entity)-[x:REL]->(b:Entity) '
         + `WHERE a.ontologyId = $ontologyId AND b.ontologyId = $ontologyId AND ${fromDataset('x')} `
         + 'RETURN a.key AS subjectKey, x.type AS type, b.key AS objectKey, x.relationId AS relationId, '
-        + `${safeAliasesCypher('a')} AS subjectAliases, ${safeAliasesCypher('b')} AS objectAliases`,
+        + `${mergeRevisionCypher('a')} AS subjectRevision, ${mergeRevisionCypher('b')} AS objectRevision`,
       params,
     );
-    const nodes = nodeRes.records.map((r): StaleNode => ({ key: r.get('key'), aliases: toStringList(r.get('aliases')) }));
+    const nodes = nodeRes.records.map((r): StaleNode => ({ key: r.get('key'), revision: r.get('revision') }));
     const edges = edgeRes.records.map((r): StaleEdge => {
       // relationId 는 INTEGER 객체이거나 옛 FLOAT 값이다 — Number 는 둘 다 수로 바꾼다.
       const relationId = r.get('relationId');
       return {
         subjectKey: r.get('subjectKey'), type: r.get('type'), objectKey: r.get('objectKey'),
-        subjectAliases: toStringList(r.get('subjectAliases')), objectAliases: toStringList(r.get('objectAliases')),
+        subjectRevision: r.get('subjectRevision'), objectRevision: r.get('objectRevision'),
         ...(relationId != null ? { relationId: Number(relationId) } : {}),
       };
     });
@@ -95,7 +99,7 @@ export async function findStale(
 // 아래 두 문장(REMOVE_EDGES·REMOVE_NODES)의 공통 규칙:
 // - 먼저 써서 쓰기 락을 잡고, 그 뒤에 출처를 읽어 판단한다. 읽고 나서 쓰면 그 사이에 다른 데이터셋·문서가 더한 출처를
 //   못 보고 지우게 된다. 표시 속성은 바로 지운다(락은 커밋까지 남는다).
-// - 별칭이 찾은 때와 다르면(비교할 수 없는 null 포함) 건너뛰고 changed 로만 센다(WD-1832) — 찾은 뒤 승인된 병합으로 살아 있는
+// - 병합 표시가 찾은 때와 다르면 건너뛰고 changed 로만 센다(WD-1832) — 찾은 뒤 승인된 병합으로 살아 있는
 //   행의 노드·간선이 이 후보로 합쳐졌을 수 있다. 다음 반영에서 다시 판단한다.
 // - RETURN 은 집계만 둔다 — 상수 열은 묶음 기준이 되어, 모두 후보에서 빠지면 결과 행이 없어진다.
 
@@ -107,7 +111,7 @@ const REMOVE_EDGES =
   + 'SET x._cleanupLock = true REMOVE x._cleanupLock '
   + `WITH DISTINCT x, a, b, it WHERE ${fromDataset('x')} `
   + 'WITH x, [d IN x.sourceDatasetIds WHERE d <> $datasetId] AS rest, '
-  + `coalesce(${safeAliasesCypher('a')} = it.subjectAliases AND ${safeAliasesCypher('b')} = it.objectAliases, false) AS same `
+  + `${mergeRevisionCypher('a')} = it.subjectRevision AND ${mergeRevisionCypher('b')} = it.objectRevision AS same `
   + 'WITH x, rest, same, same AND size(rest) = 0 AND x.sourceChunkIds IS NULL AS gone '
   + 'FOREACH (_ IN CASE WHEN same AND NOT gone THEN [1] ELSE [] END | '
   + 'SET x.sourceDatasetIds = CASE WHEN size(rest) = 0 THEN null ELSE rest END) '
@@ -123,7 +127,7 @@ const REMOVE_NODES =
   + 'SET n._cleanupLock = true REMOVE n._cleanupLock '
   + `WITH DISTINCT n, it WHERE ${fromDataset('n')} `
   + 'WITH n, [d IN n.sourceDatasetIds WHERE d <> $datasetId] AS rest, '
-  + `coalesce(${safeAliasesCypher('n')} = it.aliases, false) AS same `
+  + `${mergeRevisionCypher('n')} = it.revision AS same `
   + 'WITH n, rest, same, same AND size(rest) = 0 AND n.sourceChunkIds IS NULL AS orphan '
   + 'WITH n, rest, same, orphan, orphan AND NOT EXISTS { (n)--() } AS gone '
   + 'FOREACH (_ IN CASE WHEN same AND NOT orphan THEN [1] ELSE [] END | '
@@ -157,11 +161,11 @@ export async function removeStale(
   try {
     const edges = await drain(REMOVE_EDGES, stale.edges);
     const nodes = await drain(REMOVE_NODES, stale.nodes);
-    const aliasChanged = nodes.changed + edges.changed;
+    const mergeSkipped = nodes.changed + edges.changed;
     return {
       nodesDeleted: nodes.deleted, nodesDetached: nodes.detached, nodesKept: nodes.kept,
       edgesDeleted: edges.deleted, edgesDetached: edges.detached,
-      ...(aliasChanged > 0 ? { aliasChanged } : {}),
+      ...(mergeSkipped > 0 ? { mergeSkipped } : {}),
     };
   } finally {
     await session.close();
