@@ -8,6 +8,7 @@
  *    dataset-detail-readonly.spec.ts(권한별 진입점 전부).
  * 상세는 데이터·검색·문서 탭까지 같은 화면이므로 화면당 파일 하나에 모은다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
@@ -1717,6 +1718,37 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
     expect(put.calls[0].body).not.toHaveProperty('description');
     expect(screen.getByText('옛 설명')).toBeInTheDocument();
     gate.release();
+  });
+
+  // 멈춘 저장은 오류 없이 기다리다가, 창을 닫은 뒤에도 연결되면 뒤늦게 나간다 (WD-1803 리뷰 후속)
+  it.each([
+    ['설명 칸', 'cell', '설명 저장에 실패했습니다.'],
+    ['필드 수정 창', 'dialog', '필드 수정에 실패했습니다.'],
+  ] as const)('인터넷 연결이 없으면 %s의 저장은 멈추지 않고 바로 실패하며 글이 남는다', async (_name, via, message) => {
+    const put = captureRequests('put', '/datasets/1/columns/1', () => HttpResponse.error());
+    const { user, queryClient } = await openColumns(() => HttpResponse.json(detail), put);
+    // 시험용 클라이언트는 저장을 늘 바로 보낸다(networkMode always) — 앱(main.tsx)처럼 따로 정하지 않아야 멈춤이 드러난다
+    queryClient.setDefaultOptions({ ...queryClient.getDefaultOptions(), mutations: undefined });
+    try {
+      act(() => onlineManager.setOnline(false));
+      if (via === 'cell') {
+        await user.click(screen.getByText('옛 설명'));
+        const input = screen.getByRole('textbox', { name: 'title 설명' });
+        await user.clear(input);
+        await user.type(input, '새 설명{Enter}');
+      } else {
+        await submitColumnDialog(user, '새 설명');
+      }
+
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: via === 'cell' ? 'title 설명' : '설명' })).toHaveValue('새 설명');
+      expect(queryClient.isMutating()).toBe(0);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    // 연결돼도 실패한 저장이 뒤늦게 나가지 않는다
+    expect(put.calls).toHaveLength(1);
+    await expectNoRequest(() => put.calls.slice(1));
   });
 });
 
