@@ -1439,7 +1439,7 @@ describe('양식 JSON 편집기 — 섹션 추가 형태 검사 (WD-1638)', () =
   });
 });
 
-describe('만들기·삭제를 기다리며 화면을 떠났을 때 (WD-1903)', () => {
+describe('만들기·삭제·복제·저장을 기다리며 화면을 떠났을 때 (WD-1903)', () => {
   const LIST_PATH = '/ai-insights/templates';
   // 이동을 부르면 사라지는 쿼리를 붙인 목록 주소 — 「주소 그대로」 단언이 목록→목록 이동도 잡게 한다
   const AWAY_PATH = LIST_PATH + '?from=leave';
@@ -1582,7 +1582,7 @@ describe('만들기·삭제를 기다리며 화면을 떠났을 때 (WD-1903)', 
 
   it.each([
     ['성공', created, '「새 월간 양식」 리포트 양식이 생성되었습니다.', ''],
-    ['이름 중복', failure(409, { code: 'DUPLICATE_NAME' }), '「새 월간 양식」 리포트 양식 생성에 실패했습니다.', '서버가 준 사유'],
+    ['이름 중복', failure(409, { code: 'DUPLICATE_NAME' }), '「새 월간 양식」 리포트 양식을 만들지 못했습니다 — 같은 이름의 양식이 이미 있습니다.', ''],
     ['칸 오류(400)', failure(400, { code: 'VALIDATION_FAILED', errors: { name: '이름이 너무 깁니다' } }), '「새 월간 양식」 리포트 양식 생성에 실패했습니다.', '이름이 너무 깁니다'],
   ] as const)('떠난 뒤 만들기 %s 는 이름을 넣어 알리고 옮기지 않는다', async (_case, respond, title, reason) => {
     const { view, release } = await pressCreateAndLeave(respond);
@@ -1604,6 +1604,100 @@ describe('만들기·삭제를 기다리며 화면을 떠났을 때 (WD-1903)', 
 
     await findToast('「새 월간 양식」 리포트 양식이 생성되었습니다.');
     expect(view.location()).toBe(LIST_PATH + '/new');
+    expect(nameInput()).toHaveValue('두 번째');
+  });
+
+  it('떠나지 않고 삭제하면 목록으로 replace 한다 — 뒤로 가기가 지운 양식으로 돌아가지 않는다', async () => {
+    const { view, release } = await pressDelete(noContent);
+    const before = window.history.length;
+
+    release();
+
+    await waitFor(() => expect(view.location()).toBe(LIST_PATH));
+    expect(window.history.length).toBe(before);
+  });
+
+  /** 양식 3 에서 「복제」를 누르고 응답은 붙잡아 둔다 */
+  async function pressClone(respond: () => Response) {
+    const post = holdRequest('post', '/proactive/templates', respond);
+    const view = open(LIST_PATH + '/3', post.handler);
+    await view.user.click(await screen.findByRole('button', { name: '복제' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    return { view, release: post.release };
+  }
+
+  const cloned = () => HttpResponse.json(createTemplate({ id: 4, name: '월간 양식 (복사본)', builtin: false }), { status: 201 });
+
+  it.each([
+    ['성공', cloned, '"월간 양식 (복사본)" 리포트 양식이 복제되었습니다.', ''],
+    ['실패(500)', failure(500), '「월간 양식」 리포트 양식 복제에 실패했습니다.', '서버가 준 사유'],
+  ] as const)('떠난 뒤 복제 %s 는 이름을 넣어 알리고 옮기지 않는다', async (_case, respond, title, reason) => {
+    const { view, release } = await pressClone(respond);
+    await leaveTo(view, AWAY_PATH);
+
+    release();
+
+    expect(await findToast(title)).toHaveTextContent(title + reason);
+    expect(view.location()).toBe(AWAY_PATH);
+  });
+
+  it('복제를 기다리는 동안 편집을 시작했으면 옮기지 않고 쓰던 값이 남는다', async () => {
+    const { view, release } = await pressClone(cloned);
+    await view.user.click(screen.getByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, nameInput(), '쓰는 중');
+
+    release();
+
+    await findToast('"월간 양식 (복사본)" 리포트 양식이 복제되었습니다.');
+    expect(view.location()).toBe(LIST_PATH + '/3');
+    expect(nameInput()).toHaveValue('쓰는 중');
+  });
+
+  /** 양식 3 의 이름을 고쳐 「저장」을 보내고 응답은 붙잡아 둔다 */
+  async function pressSave(respond: () => Response) {
+    const put = holdRequest('put', '/proactive/templates/3', respond);
+    const view = open(LIST_PATH + '/3', put.handler);
+    await view.user.click(await screen.findByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, nameInput(), '고친 양식');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    return { view, release: put.release };
+  }
+
+  const saved = () => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' });
+
+  it.each([
+    ['성공', saved, '「고친 양식」 리포트 양식이 수정되었습니다.', ''],
+    ['실패(500)', failure(500), '「월간 양식」 리포트 양식 수정에 실패했습니다.', '서버가 준 사유'],
+    ['편집 충돌', failure(409, { code: 'EDIT_CONFLICT' }), '「월간 양식」 리포트 양식을 저장하지 못했습니다 — 편집하는 동안 다른 곳에서 변경되었습니다.', ''],
+    ['404', failure(404), '「월간 양식」 ' + NOT_FOUND, ''],
+    ['이름 중복', failure(409, { code: 'DUPLICATE_NAME' }), '「월간 양식」 리포트 양식을 저장하지 못했습니다 — 「고친 양식」 양식이 이미 있습니다.', ''],
+  ] as const)('떠난 뒤 저장 %s 는 이름을 넣어 알리고 옮기지 않는다', async (_case, respond, title, reason) => {
+    const { view, release } = await pressSave(respond);
+    await leaveTo(view, AWAY_PATH);
+
+    release();
+
+    expect(await findToast(title)).toHaveTextContent(title + reason);
+    expect(view.location()).toBe(AWAY_PATH);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('저장을 보내고 떠났다 같은 양식을 다시 열어 고치는 중이면, 앞 저장이 404 여도 확인 창 없이 쓰던 값이 남는다', async () => {
+    const { view, release } = await pressSave(failure(404));
+    await leaveTo(view, LIST_PATH);
+    await leaveTo(view, LIST_PATH + '/3');
+    await view.user.click(await screen.findByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, nameInput(), '두 번째');
+
+    release();
+
+    await findToast('「월간 양식」 ' + NOT_FOUND);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(view.location()).toBe(LIST_PATH + '/3');
     expect(nameInput()).toHaveValue('두 번째');
   });
 });

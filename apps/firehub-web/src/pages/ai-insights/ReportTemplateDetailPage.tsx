@@ -1,11 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AlertTriangle, ArrowLeft, Copy, Pencil, Trash2 } from 'lucide-react';
-import { type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { matchPath, type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
-import { proactiveApi, type ReportTemplate, type ReportTemplateSummary } from '@/api/proactive';
+import { proactiveApi, type ReportTemplate, type ReportTemplateSummary, type UpdateReportTemplateRequest, type UpdateReportTemplateResponse } from '@/api/proactive';
 import { ConnectionWaitingNotice } from '@/components/ConnectionWaitingNotice';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
@@ -46,7 +46,7 @@ import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@
 import { useStillHere } from '@/hooks/useStillHere';
 import { useTabFocusGuard } from '@/hooks/useTabFocusGuard';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError, isGoneError, isNotFoundError } from '@/lib/api-error';
+import { applyDuplicateNameError, applyFieldErrors, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isNotFoundError } from '@/lib/api-error';
 import { createWithUniqueCloneName } from '@/lib/clone-name';
 import { parseUtcDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
@@ -267,6 +267,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const markHere = useStillHere();
 
   const [isEditing, setIsEditing] = useState(isNew);
+  // 복제 응답이 온 때의 편집 여부 — 누를 때의 클로저 값으로는 기다리는 동안 시작한 편집을 모른다 (WD-1903)
+  const isEditingRef = useRef(isEditing);
+  useLayoutEffect(() => {
+    isEditingRef.current = isEditing;
+  }, [isEditing]);
   // 「편집」으로 편집 폼이 열리면 첫 칸으로, 「취소」·「저장」 뒤에는 「편집」 버튼으로 포커스를 옮긴다(WD-415)
   const { editButtonRef, editRegionRef } = useEditModeFocus(isEditing);
   const [structureJson, setStructureJson] = useState(DEFAULT_STRUCTURE);
@@ -580,6 +585,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     } catch (err) {
       const away = !stillHere();
       if (!away && applyTemplateFieldErrors(err)) return;
+      // 서버의 이름 중복 문구(「다른 이름을 입력하세요」)는 떠난 화면의 이름 칸을 가리켜 쓰지 않는다
+      if (away && isDuplicateName(err)) {
+        toast.error(`「${payload.name}」 리포트 양식을 만들지 못했습니다 — 같은 이름의 양식이 이미 있습니다.`);
+        return;
+      }
       notifyActionFailure(err, payload.name, '리포트 양식 생성에 실패했습니다.', away);
       return;
     }
@@ -592,6 +602,66 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     setIsDirty(false);
     setIsEditing(false);
     navigate(`/ai-insights/templates/${created.id}`);
+  };
+
+  /** 떠난 뒤 온 수정 실패 알림 — 충돌 창·칸 오류를 보일 화면이 없어 이름을 넣은 토스트로만 알린다 (WD-1903) */
+  const notifyUpdateFailureAway = (err: unknown, savedName: string, newName: string) => {
+    if (isNotFoundError(err)) {
+      toast.error(`「${savedName}」 ${TEMPLATE_NOT_FOUND_MESSAGE}`);
+    } else if (isEditConflict(err)) {
+      // 서버 문구(「다시 불러온 뒤 저장하세요」)는 사라진 편집 화면을 가리켜 쓰지 않는다
+      toast.error(`「${savedName}」 리포트 양식을 저장하지 못했습니다 — 편집하는 동안 다른 곳에서 변경되었습니다.`);
+    } else if (isDuplicateName(err)) {
+      toast.error(`「${savedName}」 리포트 양식을 저장하지 못했습니다 — 「${newName}」 양식이 이미 있습니다.`);
+    } else {
+      notifyActionFailure(err, savedName, '리포트 양식 수정에 실패했습니다.', true);
+    }
+  };
+
+  /**
+   * 기존 양식 저장 — 만들기처럼 promise 를 기다려, 떠난 뒤에도 결과를 이름과 함께 알린다 (WD-1903).
+   * 실패는 여기서 모두 처리하고 던지지 않는다 — 충돌 창이 저장 끝까지 잠기게 호출부가 이 promise 를 기다린다(WD-678).
+   */
+  const updateTemplate = async (id: number, data: UpdateReportTemplateRequest & { name: string }) => {
+    const stillHere = markHere();
+    // 실패하면 서버에는 옛 이름이 남으므로 실패 알림은 누를 때의 저장된 이름으로 부른다
+    const savedName = template?.name ?? data.name;
+    let updated: UpdateReportTemplateResponse;
+    try {
+      updated = await updateMutation.mutateAsync({ id, data });
+    } catch (err) {
+      if (!stillHere()) {
+        notifyUpdateFailureAway(err, savedName, data.name);
+        return;
+      }
+      // 편집 충돌은 토스트 대신 안내 창으로 — 사용자가 다시 불러올지 덮어쓸지 고른다(WD-364)
+      if (isEditConflict(err)) {
+        setEditConflict(true);
+        return;
+      }
+      // 편집 중 다른 곳에서 지워진 양식(WD-1500) — 일반 실패 토스트로는 다시 눌러도 같은 실패만 반복된다.
+      // 찾을 수 없다고 알리고 떠나기 가드로 목록 이동을 묻는다. 「취소」로 남으면 배너·꺼진 저장이 상태를 알린다.
+      if (isNotFoundError(err)) {
+        setDeletedWhileEditing(true);
+        notifyGoneWhileEditing();
+        return;
+      }
+      if (applyTemplateFieldErrors(err)) return;
+      handleApiError(err, '리포트 양식 수정에 실패했습니다.');
+      return;
+    }
+    if (!stillHere()) {
+      toast.success(`「${data.name}」 리포트 양식이 수정되었습니다.`);
+      return;
+    }
+    // 새 버전을 바로 기준으로 삼는다 — 재조회를 기다리면 그 사이 다시 고쳐 저장할 때 자기 저장과 충돌한다.
+    // 본문이 없으면(옛 서버·204 모킹) null — 다음 저장은 비교 없이 나간다(자기 충돌보다 안전한 쪽)
+    setBaseUpdatedAt(updated?.updatedAt ?? null);
+    setEditConflict(false);
+    toast.success('리포트 양식이 수정되었습니다.');
+    // 수정 성공 → dirty 해제 후 읽기 모드로 복귀 (이슈 #58)
+    setIsDirty(false);
+    setIsEditing(false);
   };
 
   /** force: 기준 버전을 보내지 않아 서버가 비교하지 않는다 — 편집 충돌 뒤 「내 변경으로 덮어쓰기」(WD-364) */
@@ -633,39 +703,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         toast.error('양식 전체를 아직 불러오지 못해 저장할 수 없습니다.');
         return;
       }
-      // Promise 를 돌려 충돌 창이 저장 끝까지 잠기게 하고(WD-678), 거부는 콜백이 처리하므로 삼킨다(이 화면은 isSubmitSuccessful 을 읽지 않는다).
-      return updateMutation.mutateAsync(
-        // 편집 기준 버전(WD-364) — 그 사이 다른 곳에서 저장됐으면 서버가 409 EDIT_CONFLICT 로 거부한다
-        { id: templateId, data: force ? payload : { ...payload, expectedUpdatedAt: baseUpdatedAt } },
-        {
-          onSuccess: (res) => {
-            // 새 버전을 바로 기준으로 삼는다 — 재조회를 기다리면 그 사이 다시 고쳐 저장할 때 자기 저장과 충돌한다.
-            // 본문이 없으면(옛 서버·204 모킹) null — 다음 저장은 비교 없이 나간다(자기 충돌보다 안전한 쪽)
-            setBaseUpdatedAt(res?.updatedAt ?? null);
-            setEditConflict(false);
-            toast.success('리포트 양식이 수정되었습니다.');
-            // 수정 성공 → dirty 해제 후 읽기 모드로 복귀 (이슈 #58)
-            setIsDirty(false);
-            setIsEditing(false);
-          },
-          onError: (err) => {
-            // 편집 충돌은 토스트 대신 안내 창으로 — 사용자가 다시 불러올지 덮어쓸지 고른다(WD-364)
-            if (isEditConflict(err)) {
-              setEditConflict(true);
-              return;
-            }
-            // 편집 중 다른 곳에서 지워진 양식(WD-1500) — 일반 실패 토스트로는 다시 눌러도 같은 실패만 반복된다.
-            // 찾을 수 없다고 알리고 떠나기 가드로 목록 이동을 묻는다. 「취소」로 남으면 배너·꺼진 저장이 상태를 알린다.
-            if (isNotFoundError(err)) {
-              setDeletedWhileEditing(true);
-              notifyGoneWhileEditing();
-              return;
-            }
-            if (applyTemplateFieldErrors(err)) return;
-            handleApiError(err, '리포트 양식 수정에 실패했습니다.');
-          },
-        },
-      ).catch(() => undefined);
+      // 편집 기준 버전(WD-364) — 그 사이 다른 곳에서 저장됐으면 서버가 409 EDIT_CONFLICT 로 거부한다
+      return updateTemplate(templateId, force ? payload : { ...payload, expectedUpdatedAt: baseUpdatedAt });
     }
   });
   const handleSave = submitTemplate(false);
@@ -726,7 +765,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       return;
     }
     toast.success('리포트 양식이 삭제되었습니다.');
-    navigate('/ai-insights/templates');
+    // replace — push 면 뒤로 가기가 지운 양식 주소로 돌아가 「찾을 수 없습니다」가 뜬다 (WD-1903)
+    navigate('/ai-insights/templates', { replace: true });
   };
 
   /**
@@ -740,8 +780,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       toast.error('양식 전체를 아직 불러오지 못해 복제할 수 없습니다.');
       return;
     }
+    const stillHere = markHere();
+    let created: ReportTemplate;
     try {
-      const created = await createWithUniqueCloneName(template.name, '복사본', (name) =>
+      created = await createWithUniqueCloneName(template.name, '복사본', (name) =>
         createMutation.mutateAsync({
           name,
           description: template.description ?? undefined,
@@ -750,11 +792,13 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         }),
         proactiveApi.getAllTemplateNames,
       );
-      toast.success(`"${created.name}" 리포트 양식이 복제되었습니다.`);
-      navigate(`/ai-insights/templates/${created.id}`);
     } catch (err) {
-      handleApiError(err, '리포트 양식 복제에 실패했습니다.');
+      notifyActionFailure(err, template.name, '리포트 양식 복제에 실패했습니다.', !stillHere());
+      return;
     }
+    toast.success(`"${created.name}" 리포트 양식이 복제되었습니다.`);
+    // 떠났거나 기다리는 동안 편집을 시작했으면 끌고 가지 않는다 — 쓰던 값이 확인 없이 사라진다 (WD-1903)
+    if (stillHere() && !isEditingRef.current) navigate(`/ai-insights/templates/${created.id}`);
   };
 
   // 편집 취소 본 동작 — 폼/구조/스타일/탭 초기화 (이슈 #58: dirty 가드 분리)
