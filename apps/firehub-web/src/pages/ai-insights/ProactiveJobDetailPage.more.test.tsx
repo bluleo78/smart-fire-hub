@@ -1642,6 +1642,120 @@ describe('작업 상세 ↔ 새 작업 화면 재사용 (WD-996·WD-1042)', () =
     await view.user.click(createButton());
     await waitFor(() => expect(document.getElementById('job-name-error')).toHaveTextContent('이미 사용 중인 이름입니다.'));
   }, 20000);
+
+  /** 두 작업(1·2)의 상세 조회 */
+  const tabHandlers = (job = createJob({ id: 1 })) => [...jobDetailHandlers(1, { job }), ...jobDetailHandlers(2)];
+
+  const leaveDialog = () => screen.queryByRole('alertdialog');
+
+  /** 편집을 시작해 이름을 바꾸고 「모니터링」 탭으로 옮긴다 — 탭 클릭이 기록 항목을 하나 더 쌓는다 */
+  async function editThenOpenMonitoring({ user, location }: ReturnType<typeof renderReuse>) {
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    await user.clear(nameBox());
+    await user.type(nameBox(), '고친 이름');
+    await user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await waitFor(() => expect(location()).toBe('/ai-insights/jobs/1?tab=monitoring'));
+  }
+
+  it('편집 중 탭만 바뀌는 뒤로·앞으로 가기는 묻지 않고 편집이 남는다 (WD-1926)', async () => {
+    // 모니터링 탭의 쿨다운 칸은 이상 탐지가 켜진 작업에만 있다
+    const job = createJob({ id: 1, config: anomalyConfig([SYSTEM_METRIC]) });
+    const view = renderReuse({ path: '/ai-insights/jobs/1', handlers: tabHandlers(job) });
+    await editThenOpenMonitoring(view);
+    const cooldown = () => document.getElementById('cooldown') as HTMLInputElement;
+    await view.user.clear(cooldown());
+    await view.user.type(cooldown(), '45');
+
+    await goBack();
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1'));
+    await expectTabSelected('개요');
+    expect(leaveDialog()).not.toBeInTheDocument();
+    expect(nameBox()).toHaveValue('고친 이름');
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+
+    await goForward();
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1?tab=monitoring'));
+    await expectTabSelected('모니터링');
+    expect(leaveDialog()).not.toBeInTheDocument();
+    expect(cooldown()).toHaveValue('45');
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+  });
+
+  it('입력 중이던 외부 이메일은 Enter 없이 뒤로·앞으로 가도 남는다 (WD-1926)', async () => {
+    const job = createJob({ id: 1, config: { channels: [{ type: 'EMAIL', recipientUserIds: [], recipientEmails: [] }] } });
+    const view = renderReuse({ path: '/ai-insights/jobs/1', handlers: tabHandlers(job) });
+    await editThenOpenMonitoring(view);
+    // 개요로 돌아온 기록 바로 뒤에 모니터링 항목이 있게 한다 — 뒤로 가면 개요 탭(이메일 칸)이 언마운트된다
+    await view.user.click(screen.getByRole('tab', { name: '개요' }));
+    await expectTabSelected('개요');
+    await view.user.type(await screen.findByPlaceholderText('이메일 입력 후 Enter'), 'typing@example.com');
+
+    await goBack();
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1?tab=monitoring'));
+    await expectTabSelected('모니터링');
+    expect(leaveDialog()).not.toBeInTheDocument();
+
+    await goForward();
+
+    await expectTabSelected('개요');
+    expect(await screen.findByRole('button', { name: 'typing@example.com 제거' })).toBeInTheDocument();
+  });
+
+  /** /jobs/2 → /jobs/1 로 온 뒤 편집하고 탭을 옮겼다가 묻지 않고 되돌아온다 — 한 번 더 뒤로 가면 다른 작업이다 */
+  async function backToOtherJobAfterTabMove() {
+    const view = renderReuse({ path: '/ai-insights/jobs/2', handlers: tabHandlers() });
+    await screen.findByRole('button', { name: '편집' });
+    await pushHistoryEntry('/ai-insights/jobs/1');
+    await editThenOpenMonitoring(view);
+    await goBack();
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1'));
+    await expectTabSelected('개요');
+    expect(leaveDialog()).not.toBeInTheDocument();
+
+    await goBack();
+
+    return { ...view, dialog: await screen.findByRole('alertdialog') };
+  }
+
+  it('탭을 옮겨 온 뒤 다른 작업으로 뒤로 가면 묻고, 취소하면 주소와 편집이 남는다 (WD-1926)', async () => {
+    const { user, location, dialog } = await backToOtherJobAfterTabMove();
+
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+
+    await waitFor(() => expect(leaveDialog()).not.toBeInTheDocument());
+    await waitFor(() => expect(location()).toBe('/ai-insights/jobs/1'));
+    expect(nameBox()).toHaveValue('고친 이름');
+  });
+
+  it('같은 상황에서 이탈을 고르면 다른 작업으로 가고 편집을 버린다 (WD-1926)', async () => {
+    const { user, location, dialog } = await backToOtherJobAfterTabMove();
+
+    await user.click(within(dialog).getByRole('button', { name: '이탈' }));
+
+    await waitFor(() => expect(location()).toBe('/ai-insights/jobs/2'));
+    expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
+    expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
+  });
+
+  it('새 작업에서는 탭만 바뀌는 뒤로 가기도 지금처럼 묻는다 (WD-1926)', async () => {
+    const { user } = renderReuse({ path: '/ai-insights/jobs/new' });
+    await screen.findByRole('heading', { name: '새 스마트 작업' });
+    await user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    await user.click(screen.getByRole('tab', { name: '개요' }));
+    await expectTabSelected('개요');
+    await user.type(nameBox(), '쓰다 만 이름');
+
+    await goBack();
+
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(leaveDialog()).not.toBeInTheDocument());
+    expect(nameBox()).toHaveValue('쓰다 만 이름');
+  });
 });
 
 describe('새 작업 폼 — 다음 실행 서버 미리보기 (WD-391·WD-1363)', () => {

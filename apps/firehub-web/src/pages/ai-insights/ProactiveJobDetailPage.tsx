@@ -342,7 +342,18 @@ export default function ProactiveJobDetailPage() {
   // - 페이지 내 명시적 "뒤로가기"/"취소" 버튼은 아래 handleBackClick/handleCancelEdit이 별도로 처리한다
   //   (leaveAction으로 back/cancel-edit을 구분해야 하므로 이 공용 훅으로 대체할 수 없음)
   // - 이슈 #59에서 커버하던 beforeunload도 이 훅이 함께 처리하므로 페이지 자체의 중복 리스너는 제거한다
-  const { dialog: unsavedChangesDialog } = useUnsavedChangesGuard(isDirty);
+  // 탭만 바뀌는 뒤로·앞으로 가기는 묻지 않는다(WD-1926) — 폼·미저장 표시를 페이지가 들고 있어 탭이 바뀌어도 편집이 남는다.
+  // 다만 외부 이메일처럼 blur 때에야 폼에 넣는 칸은 탭 패널이 언마운트되면 치던 값이 사라진다. 뒤로·앞으로 가기는 blur 를 내지
+  // 않으므로 이동 전에 직접 blur 해 탭 클릭과 같게 한다. 탭 버튼(초점 이동이 깨진다)과 편집 영역 밖의 칸은 건드리지 않는다.
+  const keepsEditsAcrossTabs = () => {
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement && editRegionRef.current?.contains(active)) active.blur();
+    return false;
+  };
+  // 새 작업은 이력의 프리필이 폼을 다시 채우거나 목표 질문이 사라질 수 있어 지금처럼 계속 묻는다.
+  const { dialog: unsavedChangesDialog } = useUnsavedChangesGuard(isDirty, {
+    interceptSamePathSearch: isNew ? undefined : keepsEditsAcrossTabs,
+  });
 
   // 뒤로가기 버튼 클릭 핸들러 — dirty면 다이얼로그 표시, 아니면 즉시 이동 (이슈 #59)
   const handleBackClick = () => {
