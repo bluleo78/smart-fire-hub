@@ -462,30 +462,8 @@ class DataTableServiceGeometryTest extends IntegrationTestBase {
 
   @Test
   void getColumnStats_geometry() {
-    String tableName = "test_geom_stats";
-    tablesToCleanup.add(tableName);
+    ColumnStatsResponse stat = geometryStats("test_geom_stats", GEOJSON_POINT, GEOJSON_POLYGON);
 
-    List<DatasetColumnRequest> columns =
-        List.of(
-            new DatasetColumnRequest("location", "Location", "GEOMETRY", null, true, false, null));
-    dataTableService.createTable(tableName, columns);
-
-    Map<String, String> columnTypes = Map.of("location", "GEOMETRY");
-    dataTableRowService.insertBatch(
-        tableName,
-        List.of("location"),
-        List.of(Map.of("location", GEOJSON_POINT), Map.of("location", GEOJSON_POLYGON)),
-        Map.of("location", "GEOMETRY"));
-
-    List<DatasetColumnResponse> columnDefs =
-        List.of(
-            new DatasetColumnResponse(
-                1L, "location", "Location", "GEOMETRY", null, true, false, null, 0, false));
-
-    List<ColumnStatsResponse> stats = dataTableService.getColumnStats(tableName, columnDefs);
-
-    assertThat(stats).hasSize(1);
-    ColumnStatsResponse stat = stats.get(0);
     assertThat(stat.columnName()).isEqualTo("location");
     assertThat(stat.dataType()).isEqualTo("GEOMETRY");
     assertThat(stat.totalCount()).isEqualTo(2);
@@ -494,6 +472,74 @@ class DataTableServiceGeometryTest extends IntegrationTestBase {
     assertThat(stat.minValue()).isNotNull(); // ST_Extent result (bbox)
     // topValues holds geometry type distribution
     assertThat(stat.topValues()).isNotEmpty();
+  }
+
+  /** 고유값 수는 행 수가 아니라 서로 다른 도형 수여야 한다 — 같은 점 3개는 1개, NULL 은 세지 않는다(WD-1873). */
+  @Test
+  void getColumnStats_geometry_distinctCountsUniqueShapes() {
+    ColumnStatsResponse stat =
+        geometryStats("test_geom_distinct_same", GEOJSON_POINT, GEOJSON_POINT, GEOJSON_POINT, null);
+
+    assertThat(stat.distinctCount()).isEqualTo(1);
+    assertThat(stat.nullCount()).isEqualTo(1);
+    assertThat(stat.totalCount()).isEqualTo(4);
+  }
+
+  /** bbox 가 같아도 모양이 다르면 다른 값이다 — bbox 비교로 세는 구현을 막는다. */
+  @Test
+  void getColumnStats_geometry_distinctComparesShapeNotBbox() {
+    String square = "{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[2,0],[2,2],[0,2],[0,0]]]}";
+    String triangle = "{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[2,0],[2,2],[0,0]]]}";
+
+    ColumnStatsResponse stat = geometryStats("test_geom_distinct_bbox", square, triangle);
+
+    assertThat(stat.distinctCount()).isEqualTo(2);
+  }
+
+  /** 같은 영역이라도 좌표 순서(시작점)가 다르면 다른 값이다 — ST_Equals 로 묶는 구현을 막는다. */
+  @Test
+  void getColumnStats_geometry_distinctIsNotTopologicalEquality() {
+    String square = "{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[2,0],[2,2],[0,2],[0,0]]]}";
+    String rotated = "{\"type\":\"Polygon\",\"coordinates\":[[[2,0],[2,2],[0,2],[0,0],[2,0]]]}";
+
+    ColumnStatsResponse stat = geometryStats("test_geom_distinct_ring", square, rotated);
+
+    assertThat(stat.distinctCount()).isEqualTo(2);
+  }
+
+  /** 값이 전부 NULL 이면 고유값은 0개다. */
+  @Test
+  void getColumnStats_geometry_allNull() {
+    ColumnStatsResponse stat = geometryStats("test_geom_distinct_null", null, null);
+
+    assertThat(stat.distinctCount()).isZero();
+  }
+
+  /** GEOMETRY 열 하나짜리 테이블에 값(null 허용)을 넣고 그 열의 통계를 돌려준다. */
+  private ColumnStatsResponse geometryStats(String tableName, String... geoJsons) {
+    tablesToCleanup.add(tableName);
+    dataTableService.createTable(
+        tableName,
+        List.of(
+            new DatasetColumnRequest("location", "Location", "GEOMETRY", null, true, false, null)));
+
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (String geoJson : geoJsons) {
+      // Map.of 는 null 값을 받지 못해 HashMap 을 쓴다
+      Map<String, Object> row = new HashMap<>();
+      row.put("location", geoJson);
+      rows.add(row);
+    }
+    dataTableRowService.insertBatch(
+        tableName, List.of("location"), rows, Map.of("location", "GEOMETRY"));
+
+    return dataTableService
+        .getColumnStats(
+            tableName,
+            List.of(
+                new DatasetColumnResponse(
+                    1L, "location", "Location", "GEOMETRY", null, true, false, null, 0, false)))
+        .get(0);
   }
 
   // =========================================================================
