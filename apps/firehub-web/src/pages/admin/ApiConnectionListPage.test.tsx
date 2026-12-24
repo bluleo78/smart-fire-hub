@@ -1395,7 +1395,7 @@ describe('API 연결 목록 — 만드는 중의 입력·다시 연 창 (WD-1795
       expect(field).toBeDisabled();
     }
     expect(screen.getAllByRole('combobox')).toHaveLength(2);
-    expect(creatingButton()).toBeDisabled();
+    expect(creatingButton()).toHaveAttribute('aria-disabled', 'true');
     await user.type(nameInput(), '덧붙임');
     expect(nameInput()).toHaveValue('새 API 연결');
 
@@ -1470,7 +1470,7 @@ describe('API 연결 목록 — 만드는 중의 입력·다시 연 창 (WD-1795
     expect(await screen.findByText(toastText)).toBeInTheDocument();
     await settleRender();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(creatingButton()).toBeDisabled();
+    expect(creatingButton()).toHaveAttribute('aria-disabled', 'true');
     expect(nameInput()).toBeDisabled();
     gates[1].release();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -1588,7 +1588,7 @@ describe('API 연결 목록 — 만드는 중의 입력·다시 연 창 (WD-1795
 
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(baseUrlInput()).not.toHaveAttribute('aria-invalid', 'true');
-    expect(creatingButton()).toBeDisabled();
+    expect(creatingButton()).toHaveAttribute('aria-disabled', 'true');
     createGateHeld.release();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
