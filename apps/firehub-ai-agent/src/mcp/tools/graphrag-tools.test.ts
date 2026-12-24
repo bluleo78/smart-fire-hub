@@ -359,6 +359,24 @@ describe('graphrag_ingest 도구 — 적재 마무리 맞추기 배선(WD-1657)'
     );
     expect(JSON.parse(out.content[0].text).reconciled).toEqual({ deleted: 2, renamed: 1, edgesDeleted: 3, edgesRenamed: 4 });
   });
+
+  // WD-1900: entityName·unit 은 선택 인자라 이 배선에서 빠져도 타입 오류가 나지 않는다 — 인자 전체를 본다.
+  it('정규화 실패 속성을 등록할 때 엔티티 이름과 단위까지 api 로 넘긴다', async () => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: 42 as VerifiedOntologyId });
+    vi.mocked(ingestDataset).mockImplementation(async (deps, datasetId) => {
+      await deps.recordPropertyReview!(datasetId, 7, '3:창고 화재', 'Incident', '피해액', 'number', '3천', '창고 화재', '만원');
+      return { datasetId, chunks: 1, entities: 1, relations: 0, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 } };
+    });
+    const recordPropertyReview = vi.fn().mockResolvedValue(undefined);
+    const apiClient = { recordPropertyReview, recordGraphIngest: vi.fn().mockResolvedValue(undefined) } as unknown as FireHubApiClient;
+    withSelfPurpose(apiClient);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
+    await tools.find((t) => t.name === 'graphrag_ingest').handler({ datasetId: 1 });
+
+    expect(recordPropertyReview).toHaveBeenCalledWith(1, 7, '3:창고 화재', 'Incident', '피해액', 'number', '3천', '창고 화재', '만원');
+  });
 });
 
 describe('graphrag_ingest 도구 — 적재 실패 시 FAILED 이력(WD-1664)', () => {

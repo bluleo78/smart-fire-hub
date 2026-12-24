@@ -12,7 +12,9 @@ describe('validatePropertyCorrection', () => {
 
   it('number는 숫자만 통과시킨다', () => {
     expect(validatePropertyCorrection('number', '30000000')).toBeNull();
-    expect(validatePropertyCorrection('number', '삼천만원 정도')).toBe('숫자만 입력할 수 있습니다(예: 30000000).');
+    expect(validatePropertyCorrection('number', '삼천만원 정도')).toBe('쉼표·단위 없이 숫자만 입력할 수 있습니다.');
+    // WD-1900: 쉼표·단위를 붙인 값은 거절하고 무엇을 빼야 하는지 알린다
+    expect(validatePropertyCorrection('number', '30,000')).toBe('쉼표·단위 없이 숫자만 입력할 수 있습니다.');
   });
 
   it('date는 YYYY-MM-DD와 관용 표기를 통과시키고 그 외는 형식을 안내한다', () => {

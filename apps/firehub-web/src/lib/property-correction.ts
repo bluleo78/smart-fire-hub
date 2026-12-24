@@ -29,7 +29,7 @@ export function validatePropertyCorrection(dataType: 'text' | 'number' | 'date',
 
   if (dataType === 'number') {
     // Number('')는 0이므로 공백 검사를 먼저 통과시킨 뒤에만 숫자 판정한다.
-    return Number.isFinite(Number(trimmed)) ? null : '숫자만 입력할 수 있습니다(예: 30000000).';
+    return Number.isFinite(Number(trimmed)) ? null : '쉼표·단위 없이 숫자만 입력할 수 있습니다.';
   }
 
   if (dataType === 'date') {

@@ -72,6 +72,14 @@ describe('coercePropertyValue', () => {
     expect(() => coercePropertyValue('number', '삼천만원 정도')).toThrow(PropertyValueInvalidError);
   });
 
+  // WD-1900: 예시 숫자(30000000)는 속성 단위가 만원이면 틀린 값을 권하게 되어 뺐다.
+  it('number 형식 오류는 쉼표·단위 없이 숫자만 입력하라고 안내한다', () => {
+    expect(() => coercePropertyValue('number', '삼천만원')).toThrow('쉼표·단위 없이 숫자만');
+    expect(() => coercePropertyValue('number', '삼천만원')).toThrow(
+      expect.objectContaining({ message: expect.not.stringContaining('30000000') }),
+    );
+  });
+
   it('number에 공백만 오면 거절한다 — Number("")가 0이라 0이 조용히 적재되던 구멍', () => {
     expect(() => coercePropertyValue('number', '   ')).toThrow(PropertyValueInvalidError);
   });

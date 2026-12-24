@@ -51,6 +51,7 @@ export interface PropertyReviewCandidate {
   propertyName: string;
   dataType: 'text' | 'number' | 'date';
   rawText: string;          // 정규화하지 못한 원문 값.
+  unit?: string;            // number 속성의 단위(WD-1900) — 정정값의 기준을 검수자에게 알린다. 그 밖에는 키가 없다.
 }
 
 // 엔티티 타입 정의 — 설명 + 명명 규칙 + 해소(resolution) 정책 + (선택) 데이터 속성 정의.

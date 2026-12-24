@@ -110,6 +110,30 @@ describe('summarizeReviewItem', () => {
   });
 });
 
+// WD-1900: 정정값의 기준 단위를 모델이 알아야 사용자에게 올바르게 물을 수 있다.
+describe('summarizeReviewItem — 속성 단위 (WD-1900)', () => {
+  const withPayload = (extra: Record<string, unknown>) =>
+    summarizeReviewItem({ ...ITEMS[1], payload: { ...ITEMS[1].payload, ...extra } });
+
+  it('number 속성의 단위를 summary 와 unit 필드에 보인다', () => {
+    const out = withPayload({ unit: '만원' });
+    expect(out.summary).toContain('피해액(number, 단위 만원)');
+    expect(out.unit).toBe('만원');
+  });
+
+  it('단위가 없으면 summary 는 그대로이고 unit 키가 없다', () => {
+    const out = withPayload({});
+    expect(out.summary).toContain('피해액(number)');
+    expect(out).not.toHaveProperty('unit');
+  });
+
+  it('number 가 아닌 속성의 단위는 보이지 않는다', () => {
+    const out = withPayload({ dataType: 'date', unit: '만원' });
+    expect(out.summary).toContain('피해액(date)');
+    expect(out).not.toHaveProperty('unit');
+  });
+});
+
 describe('graphrag_list_review_items', () => {
   it('필터를 그대로 전달하고 정규화된 항목을 반환한다', async () => {
     const client = baseClient();
@@ -193,6 +217,21 @@ describe('graphrag_approve_review_item', () => {
       findTool(client, 'graphrag_approve_review_item').handler({ id: 2 }),
     ).rejects.toThrow(/약 1억 2천만원/);
     expect(client.approveReviewItem).not.toHaveBeenCalled();
+  });
+
+  it('단위 있는 항목을 정정값 없이 승인하면 기준 단위를 알린다 (WD-1900)', async () => {
+    const item = { ...RAW_ITEMS[1], payload: { ...RAW_ITEMS[1].payload, unit: '만원' } };
+    const client = baseClient({ listReviewItems: vi.fn().mockResolvedValue([item]) });
+    await expect(
+      findTool(client, 'graphrag_approve_review_item').handler({ id: 2 }),
+    ).rejects.toThrow('정정값은 만원 기준 숫자입니다');
+  });
+
+  it('단위 없는 항목의 누락 오류에는 기준 단위 안내가 없다 (WD-1900)', async () => {
+    const client = baseClient();
+    await expect(
+      findTool(client, 'graphrag_approve_review_item').handler({ id: 2 }),
+    ).rejects.toThrow(expect.objectContaining({ message: expect.not.stringContaining('기준 숫자') }));
   });
 
   it('property 항목도 정정값이 있으면 승인한다', async () => {

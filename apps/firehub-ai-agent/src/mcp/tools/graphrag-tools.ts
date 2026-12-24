@@ -80,13 +80,15 @@ export function summarizeReviewItem(item: {
 }): Record<string, unknown> {
   const p = item.payload ?? {};
   const s = (k: string) => (p[k] == null ? '' : String(p[k]));
+  // 속성 단위(WD-1900) — number 속성의 정정값 기준이므로 number 일 때만 보인다.
+  const unit = item.itemType === 'property' && s('dataType') === 'number' ? s('unit') : '';
   let summary: string;
   switch (item.itemType) {
     case 'synonym':
       summary = `동의어 병합 후보: ${s('entityType')} "${s('nameA')}" ↔ "${s('nameB')}"`;
       break;
     case 'property':
-      summary = `속성 정규화 실패: ${s('entityType')} ${s('propertyName')}(${s('dataType')}) 원문 "${s('rawText')}"`;
+      summary = `속성 정규화 실패: ${s('entityType')} ${s('propertyName')}(${s('dataType')}${unit ? `, 단위 ${unit}` : ''}) 원문 "${s('rawText')}"`;
       break;
     case 'entity':
       summary = `저신뢰 엔티티: ${s('entityType')} "${s('name')}"`;
@@ -102,6 +104,7 @@ export function summarizeReviewItem(item: {
     confidence: item.signalScore, reason: item.reason, createdAt: item.createdAt, summary,
     // 속성 항목 승인은 정정값이 필요하므로 원문을 별도 필드로도 노출한다.
     ...(item.itemType === 'property' ? { rawText: s('rawText') } : {}),
+    ...(unit ? { unit } : {}),
     // 처리 불가 사유 — 그대로 싣는다. 모델은 도구 설명대로 사유에 따라 엔티티 항목 먼저 승인·온톨로지 연결 먼저·다시 적재·거부 중 하나를 권한다(WD-1695 리뷰 후속).
     ...(item.blockedReason ? { blockedReason: item.blockedReason } : {}),
   };
@@ -366,8 +369,8 @@ export function registerGraphragTools(
             recordPending: (a, b, type, similarity, rationale, datasetId, sourceChunkIds) =>
               shareClient.recordPendingSynonym(type, a, b, similarity, rationale, datasetId, sourceChunkIds),
             // 정규화 실패 속성 검수 등록(교정형).
-            recordPropertyReview: (datasetId, chunkId, key, type, prop, dataType, raw, entityName) =>
-              shareClient.recordPropertyReview(datasetId, chunkId, key, type, prop, dataType, raw, entityName),
+            recordPropertyReview: (datasetId, chunkId, key, type, prop, dataType, raw, entityName, unit) =>
+              shareClient.recordPropertyReview(datasetId, chunkId, key, type, prop, dataType, raw, entityName, unit),
             // 엔티티 추출 검수: 저신뢰 엔티티 기존 결정 조회 + 보류 엔티티(+관계) 큐 등록.
             lookupEntityDecision: (type, name) => shareClient.lookupEntityDecision(type, name),
             recordPendingEntity: (item) => shareClient.recordPendingEntity(item),
@@ -860,7 +863,10 @@ export function registerGraphragTools(
           const summary = summarizeReviewItem(target);
           throw new Error(
             `속성 정규화 승인에는 정정값(correctedValue)이 필요합니다. 원문: "${summary.rawText ?? ''}" `
-              + `(${summary.summary}). 사용자에게 정정값을 확인한 뒤 다시 호출하세요.`,
+              + `(${summary.summary}). `
+              // 단위를 함께 알려야 모델이 원 단위로 환산한 값을 넣지 않는다(WD-1900).
+              + (summary.unit ? `정정값은 ${summary.unit} 기준 숫자입니다. ` : '')
+              + '사용자에게 정정값을 확인한 뒤 다시 호출하세요.',
           );
         }
         if (target.itemType !== 'property' && hasCorrected) {

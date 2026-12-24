@@ -133,6 +133,15 @@ function entityDisplayName(p: PropertyPayload): string {
 }
 
 /**
+ * 정정값 옆에 보일 속성 단위 — 숫자 속성에 단위가 있을 때만, 아니면 null(WD-1900).
+ * 화면과 확인 창이 같은 조건을 쓰도록 한 곳에 둔다. 옛 항목에는 unit 이 없다.
+ */
+function numberUnit(p: PropertyPayload): string | null {
+  const unit = stripEdgeSpace(p.unit ?? '');
+  return p.dataType === 'number' && hasVisibleText(unit) ? unit : null;
+}
+
+/**
  * 행의 출처 데이터셋 한 줄 — 데이터셋이 없으면 null(줄도 접미사도 내지 않는다).
  * 이름이 조회되지 않으면(삭제 등) 번호로 대체해 다른 데이터셋의 같은 행과 구분되게 한다(WD-1643).
  */
@@ -212,9 +221,11 @@ function buildConfirmCopy(target: ConfirmTarget): {
       const p = row.payload as PropertyPayload;
       // WD-1135: 정정값 끝소리에 맞춰 "로/으로"를 고르고, 조사는 따옴표 바로 뒤에 붙인다.
       const v = target.correctedValue ?? '';
+      // WD-1900: 값은 환산 없이 저장되므로 확정 전에 어떤 단위의 숫자인지 다시 알린다
+      const unit = numberUnit(p);
       return {
         title: '속성 정정값을 반영합니다',
-        body: `${p.entityType}.${p.propertyName} 속성을 원문 “${p.rawText}”에서 “${v}”${euroRo(v)} 정정해 그래프에 기록합니다.`,
+        body: `${p.entityType}.${p.propertyName} 속성을 원문 “${p.rawText}”에서 “${v}”${euroRo(v)} 정정해 그래프에 기록합니다.${unit ? ` 이 속성의 단위는 ${unit}입니다.` : ''}`,
         summary: null, confirmLabel, destructive: false,
       };
     }
@@ -921,7 +932,9 @@ function PropertyContent(props: {
   // 이름에 없어 음성조작이 지목하지 못한다(SC 2.4.6·2.5.3·4.1.2). 행 버튼과 같은 targetSummary 에 용도(정정값)와 보이는 문구를 이어 붙인다
   // — 날짜 행의 「YYYY-MM-DD」처럼 문구만으로는 입력칸 용도가 드러나지 않아서다(리뷰 후속).
   // 보이는 라벨 「정정값:」은 행마다 같아 이 이름을 대신하지 못한다(WD-1782).
-  const placeholder = payload.dataType === 'number' ? '정정 숫자(예: 30000000)' : payload.dataType === 'date' ? 'YYYY-MM-DD' : '정정 텍스트';
+  // WD-1900: 고정 예시 숫자는 단위가 다른 속성에서 오해를 부르므로 쓰지 않고, 단위는 입력칸 옆에 보이고 이름 끝에도 붙인다
+  const unit = numberUnit(payload);
+  const placeholder = payload.dataType === 'number' ? '정정 숫자(쉼표·단위 없이)' : payload.dataType === 'date' ? 'YYYY-MM-DD' : '정정 텍스트';
   return (
     <div className="space-y-1">
       {/* 엔티티 이름을 화면에도 보인다 — 종류·속성·원문이 같은 행을 눈으로·음성조작으로 구분하게(접근 이름과 같은 낱말, WD-1637 리뷰 후속) */}
@@ -937,9 +950,11 @@ function PropertyContent(props: {
           id={inputId}
           className="max-w-xs flex-1 basis-56" placeholder={placeholder}
           value={value} onChange={(e) => onChange(e.target.value)}
-          aria-invalid={error !== null} aria-label={`${targetSummary} — 정정값: ${placeholder}`}
+          aria-invalid={error !== null} aria-label={`${targetSummary} — 정정값: ${placeholder}${unit ? `, 단위 ${unit}` : ''}`}
           aria-describedby={error ? errorId : undefined}
         />
+        {/* WD-1900: 입력칸 뒤에 둬 좁으면 입력칸을 줄이지 않고 다음 줄로 간다. 긴 단위는 칸 폭 안에서 감긴다(감기 규칙은 TableCell 상속). */}
+        {unit && <span className="max-w-full shrink-0 text-sm text-muted-foreground">단위: {unit}</span>}
       </div>
       )}
       {/* role="alert": 입력 도중 뒤늦게 등장하는 오류라 포커스를 옮기지 않고도 즉시 고지되어야 한다. */}
