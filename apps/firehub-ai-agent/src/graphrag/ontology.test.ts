@@ -112,6 +112,18 @@ describe('온톨로지 속성', () => {
     ]);
   });
 
+  // WD-1912: 정정 승인이 속성 id 를 노드에 남기려면 역직렬화가 id 를 버리면 안 된다.
+  it('deserializeOntology 는 속성 id 를 보존한다', () => {
+    const wire: SerializedOntology = {
+      domain: 'd',
+      schemaVersion: 2,
+      entities: [{ id: 1, type: 'Incident', description: 'x', naming: 'y', resolution: 'exact',
+        properties: [{ id: 5, name: '피해액', description: 'z', dataType: 'number' }] }],
+      relations: [],
+    };
+    expect(deserializeOntology(wire).entities[0].properties?.[0].id).toBe(5);
+  });
+
   it('buildExtractionPrompt 는 속성 있는 타입엔 속성 줄을, 없는 타입엔 없음(회귀)', () => {
     const prompt = buildExtractionPrompt(CORE_ONTOLOGY);
     expect(prompt).toContain('피해액');       // Incident 속성 렌더

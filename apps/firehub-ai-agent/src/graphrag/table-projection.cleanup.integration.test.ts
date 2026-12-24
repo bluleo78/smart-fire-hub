@@ -12,6 +12,7 @@ import { addEntity } from './entity-add.js';
 import { addRelation } from './relation-add.js';
 import { mergeEntities } from './synonym-merge.js';
 import { setEntityProperty } from './property-mutation.js';
+import { moveRenamedCorrections } from './corrected-rename.js';
 import { entityKey } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId, type EntityType } from './ontology.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
@@ -46,6 +47,7 @@ const projectWith = (fetchRows: ProjectTableDeps['fetchRows'], spec = mapping, o
   {
     fetchRows,
     load: loadTableGraph,
+    moveRenamedCorrections: async (current) => { await moveRenamedCorrections(OID, current); },
     loadRedirects: () => loadMergeRedirects(OID),
     cleanup: {
       findStale: (written, unwritten, byType) => findStale(OID, DATASET, written, unwritten, undefined, undefined, byType),
@@ -278,5 +280,53 @@ describe('표 재투영 정리 완료 기준 (실 Neo4j)', () => {
     expect((await nodeProps(incident('화재B'))).피해액).toBe(200);
     expect((await nodeProps(incident('화재C'))).피해액).toBe(999);
     expect((await nodeProps(incident('화재D'))).피해액).toBe(400);
+  });
+
+  // (15)·(16) 의 온톨로지: Incident 의 속성에 id 를 매기고 이름을 준다(번들 온톨로지에는 id 가 없다).
+  const incidentProps = (version: number, loss: string, place: string) => ({
+    ...CORE_ONTOLOGY,
+    schemaVersion: CORE_ONTOLOGY.schemaVersion + version,
+    entities: CORE_ONTOLOGY.entities.map((e) => (e.type !== 'Incident' ? e : {
+      ...e, properties: [
+        { id: 5, name: loss, description: '', dataType: 'number' as const },
+        { id: 6, name: place, description: '', dataType: 'text' as const },
+      ],
+    })),
+  });
+  const specOf = (loss: string, place: string): MappingSpec => ({
+    ...mapping,
+    entities: [{
+      ...mapping.entities[0],
+      properties: [{ column: 'loss', propertyName: loss }, { column: 'place', propertyName: place }],
+    }, mapping.entities[1]],
+  });
+  const placed = [{ ...row(1, '화재A', '누전', '100'), place: '창고' }];
+
+  it('(15) 속성 이름을 바꿔 다시 투영하면 새 이름에 정정값이 있다. 정정하지 않은 속성은 표 값이다 (WD-1912)', async () => {
+    const key = incident('화재A');
+    await project(placed, specOf('피해액', '장소'), incidentProps(0, '피해액', '장소'));
+    await setEntityProperty(OID, key, '피해액', 'number', '999', 5);
+
+    await project(placed, specOf('손해액', '위치'), incidentProps(1, '손해액', '위치'));
+
+    const props = await nodeProps(key);
+    expect(props).toMatchObject({ 손해액: 999, 위치: '창고', correctedProperties: ['손해액'], correctedPropertyIds: ['5:손해액'] });
+    expect(props).not.toHaveProperty('피해액');
+    expect(props).not.toHaveProperty('장소');
+  });
+
+  it('(16) 항목 없는 옛 정정은 첫 투영이 항목을 채우고 그 뒤 이름 변경을 따라간다 (WD-1912)', async () => {
+    const key = incident('화재A');
+    const before = incidentProps(0, '피해액', '장소');
+    await project(placed, specOf('피해액', '장소'), before);
+    await setEntityProperty(OID, key, '피해액', 'number', '999');
+    expect(await nodeProps(key)).not.toHaveProperty('correctedPropertyIds');
+
+    await project(placed, specOf('피해액', '장소'), before);
+    expect((await nodeProps(key)).correctedPropertyIds).toEqual(['5:피해액']);
+
+    await project(placed, specOf('손해액', '장소'), incidentProps(1, '손해액', '장소'));
+    expect(await nodeProps(key)).toMatchObject({ 손해액: 999, correctedProperties: ['손해액'] });
+    expect(await nodeProps(key)).not.toHaveProperty('피해액');
   });
 });

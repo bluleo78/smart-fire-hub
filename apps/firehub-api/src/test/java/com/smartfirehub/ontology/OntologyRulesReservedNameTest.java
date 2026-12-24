@@ -23,7 +23,8 @@ class OntologyRulesReservedNameTest {
             "aliases",
             "correctedProperties",
             "mergeRevision",
-            "propertySources");
+            "propertySources",
+            "correctedPropertyIds");
   }
 
   /** aliases 는 ai-agent 가 같은 key 엔티티의 다른 표기를 담는 노드 필드라 사용자 속성이 덮어쓰면 안 된다(WD-1668). */
@@ -62,6 +63,14 @@ class OntologyRulesReservedNameTest {
   @Test
   void propertySources_isReservedPropertyName() {
     assertThatThrownBy(() -> OntologyRules.validatePropertyName("propertySources", "사람"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("예약어");
+  }
+
+  /** correctedPropertyIds 는 ai-agent 가 정정한 속성의 id 를 담는 노드 필드라 사용자 속성이 덮어쓰면 안 된다(WD-1912). */
+  @Test
+  void correctedPropertyIds_isReservedPropertyName() {
+    assertThatThrownBy(() -> OntologyRules.validatePropertyName("correctedPropertyIds", "사람"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("예약어");
   }

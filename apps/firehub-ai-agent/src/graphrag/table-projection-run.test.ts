@@ -2,6 +2,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('./neo4j-client.js', () => ({ bootstrapConstraints: vi.fn(), getSession: vi.fn() }));
+// 정정값 이름 옮기기(WD-1912)는 Neo4j 접근이라 목 — 실동작은 corrected-rename.integration.test.ts 가 본다.
+vi.mock('./corrected-rename.js', () => ({ moveRenamedCorrections: vi.fn().mockResolvedValue(0) }));
 vi.mock('./loader.js', () => ({ loadTableGraph: vi.fn() }));
 vi.mock('./merge-redirects.js', async (orig) => ({
   ...(await orig<typeof import('./merge-redirects.js')>()), loadMergeRedirects: vi.fn(),

@@ -14,6 +14,7 @@ import {
 } from '../graphrag/graph-read-gate.js';
 import { mergeEntities } from '../graphrag/synonym-merge.js';
 import { setEntityProperty } from '../graphrag/property-mutation.js';
+import { findPropertyId } from '../graphrag/corrected-property-ids.js';
 import { syncEntityTypeNodes } from '../graphrag/entity-type-nodes.js';
 import { reconcileRelation } from '../graphrag/relation-reconcile.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
@@ -220,9 +221,11 @@ router.post('/graph/set-property', ...authedJsonBody({ afterAuth: [requireDelega
   }
   try {
     const apiClient = delegationClient(res);
-    const { ontologyId } = await resolveDatasetOntology(apiClient, parsed.data.datasetId);
+    const { ontology, ontologyId } = await resolveDatasetOntology(apiClient, parsed.data.datasetId);
+    // 지금 온톨로지의 속성 id 를 함께 남긴다 — 나중에 속성 이름이 바뀌어도 정정값이 따라가게(WD-1912).
     await setEntityProperty(ontologyId, parsed.data.entityKey, parsed.data.propertyName,
-      parsed.data.dataType, parsed.data.value);
+      parsed.data.dataType, parsed.data.value,
+      findPropertyId(ontology, parsed.data.entityKey, parsed.data.propertyName));
     res.status(204).send();
   } catch (e) {
     respondMutationError(res, 'set-property', 'set property failed', e);

@@ -9,6 +9,7 @@ import { EntityType, Ontology, entityTypeId } from './ontology.js';
 import { collapseSpaces, entityKey } from './resolver.js';
 import { safeAliasesCypher, safeStringListCypher, toStringList } from './aliases-cypher.js';
 import { RESERVED_NODE_KEYS, userProps } from './reserved-node-keys.js';
+import { correctedRefNameCypher } from './corrected-property-ids.js';
 import { pickCanonicalName } from './semantic-resolver.js';
 import { PROPERTY_SOURCES_KEY, mergePropertySources, type PropertyNode } from './property-sources.js';
 import { GraphTargetMissingError, affectedCount, assertEntityTypeDefined } from './graph-mutation-guard.js';
@@ -185,10 +186,16 @@ const CARRY_SOURCES =
 // - 옮기는 것은 l 의 correctedProperties 에 있고 값이 있는 속성뿐이다(예약 속성명 제외).
 // - k 도 정정한 속성은 k 의 값이 이기고, k 의 정정하지 않은 값은 옮긴 정정값이 덮는다.
 // - 목록은 중복 없는 합집합이며 비면 null(속성 없음). 배열이 아닌 옛 값은 빈 목록으로 본다.
+// - 속성 id 항목(correctedPropertyIds, WD-1912)도 따라간다: k 의 항목이 이기고, k 에 항목이 없는 이름은 l 의 항목을 쓴다.
 const CARRY_CORRECTED =
   `WITH k, l, [p IN ${safeStringListCypher('k', 'correctedProperties')} WHERE NOT p IN $reserved] AS own, `
   + `[p IN ${safeStringListCypher('l', 'correctedProperties')} WHERE NOT p IN $reserved AND l[p] IS NOT NULL] AS moved `
   + 'FOREACH (p IN [x IN moved WHERE NOT x IN own OR k[x] IS NULL] | SET k[p] = l[p]) '
+  // 두 목록을 고쳐 쓰기 전에 항목을 고른다 — own·moved 가 아직 살아 있는 자리다.
+  + `WITH k, l, own, moved, [r IN ${safeStringListCypher('k', 'correctedPropertyIds')} WHERE ${correctedRefNameCypher('r')} IN own] AS kept `
+  + `WITH k, own, moved, kept + [r IN ${safeStringListCypher('l', 'correctedPropertyIds')} WHERE ${correctedRefNameCypher('r')} IN moved `
+  + `AND NOT ${correctedRefNameCypher('r')} IN [x IN kept | ${correctedRefNameCypher('x')}]] AS refs `
+  + 'SET k.correctedPropertyIds = CASE WHEN size(refs) = 0 THEN null ELSE refs END '
   + 'WITH k, reduce(acc = [], x IN own + moved | CASE WHEN x IN acc THEN acc ELSE acc + x END) AS corrected '
   + 'SET k.correctedProperties = CASE WHEN size(corrected) = 0 THEN null ELSE corrected END WITH k';
 

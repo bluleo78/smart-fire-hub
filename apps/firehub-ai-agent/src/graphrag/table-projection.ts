@@ -35,6 +35,8 @@ export interface ProjectTableDeps {
   onPageProjected?(rows: number): void;
   // 검수에서 병합한 이름 → 존치 key 표(WD-1832) — 생략 시 돌려 쓰지 않는다.
   loadRedirects?(): Promise<MergeRedirects>;
+  // 속성 이름을 바꾼 뒤의 검수 정정값을 지금 이름으로 옮긴다(WD-1912) — 첫 적재 전에 한 번. 생략 시 옮기지 않는다.
+  moveRenamedCorrections?(ontology: Ontology): Promise<void>;
   // 원본에서 사라진 노드·관계 정리(WD-1832) — 생략 시 정리하지 않는다.
   cleanup?: {
     // unwritten: 이번에 쓴 노드 전부와 그 쓰지 않은 온톨로지 속성(WD-1833) — 비운 칸의 옛 값 후보.
@@ -300,6 +302,8 @@ export async function projectTableDataset(
   const fingerprint = createFingerprint();
   // 검수에서 병합한 이름은 존치 key 로 돌려 쓴다(WD-1832) — 안 그러면 합쳐 없앤 노드가 되살아난다.
   const redirects = await readRedirects(deps);
+  // 정정값을 먼저 옮긴다(WD-1912) — 안 옮기고 적재하면 새 이름에 표 값이 들어간다. 실패하면 적재하지 않는다.
+  await deps.moveRenamedCorrections?.(ontology);
 
   try {
     for await (const rows of readPages(deps, datasetId)) {

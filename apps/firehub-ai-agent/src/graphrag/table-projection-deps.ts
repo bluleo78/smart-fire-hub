@@ -8,6 +8,7 @@ import { reconcileIngestedNodes } from './entity-type-nodes.js';
 import { reconcileIngestedEdges } from './relation-reconcile.js';
 import { loadTableGraph } from './loader.js';
 import { loadMergeRedirects } from './merge-redirects.js';
+import { moveRenamedCorrections } from './corrected-rename.js';
 import { findStale, removeStale } from './table-cleanup.js';
 
 /** 호출부가 주는 읽기 — 채팅은 api 를 요청자 권한으로 부르고, 자동 반영은 api 에 「요청」해 답을 받는다. */
@@ -52,7 +53,7 @@ export function reconcileDepsFor(
 }
 
 /**
- * 표 투영 의존성 — 적재·마무리 맞추기·병합한 이름 돌려 쓰기·사라진 것 정리(WD-1832)를 검증된 온톨로지와 이 데이터셋으로 묶는다.
+ * 표 투영 의존성 — 정정값 이름 옮기기(WD-1912)·적재·마무리 맞추기·병합한 이름 돌려 쓰기·사라진 것 정리(WD-1832)를 검증된 온톨로지와 이 데이터셋으로 묶는다.
  * 쓰기 전 확인과 진행 알림(guard)을 여기 한 곳에서 감싼다 — 두 호출부가 따로 감싸면 한쪽에서 빠뜨린다.
  */
 export function tableProjectionDeps(
@@ -79,6 +80,10 @@ export function tableProjectionDeps(
       { assertActive: () => guard.assertActive(), onBatch },
     ),
     loadRedirects: async () => { guard.assertActive(); return loadMergeRedirects(ontologyId); },
+    moveRenamedCorrections: async (ontology) => {
+      guard.assertActive();
+      await moveRenamedCorrections(ontologyId, ontology, onBatch);
+    },
     cleanup: {
       findStale: (written, unwritten, propertyNames) =>
         findStale(ontologyId, datasetId, written, unwritten, undefined, onBatch, propertyNames),

@@ -8,6 +8,7 @@ import { GraphMutationRejectedError, GraphTargetMissingError, affectedCount } fr
 import { RESERVED_NODE_KEYS } from './loader.js';
 import { safeStringListCypher } from './aliases-cypher.js';
 import { recordSourcesCypher } from './property-sources.js';
+import { correctedRefNameCypher, formatCorrectedRef } from './corrected-property-ids.js';
 import { isRealDate, readDateShape } from './property-normalizer.js';
 import { assertNotRedirected, readNamedMergeRedirects, redirectKey } from './merge-redirects.js';
 
@@ -88,6 +89,7 @@ export function coercePropertyValue(dataType: 'text' | 'number' | 'date', value:
  * 정정한 속성 이름은 노드의 correctedProperties 에 한 번만 남긴다(WD-1832) — 표를 다시 투영해도 표 값으로 되돌리지 않는 표시.
  * entityKey 가 검수에서 합쳐 없앤 노드면 존치 노드에 쓴다(WD-1913 — 병합 전에 등록된 검수 항목은 옛 key 를 쥐고 있다).
  * 단, 존치 노드에서 그 속성을 이미 다른 값으로 정정했으면 쓰지 않고 PropertyAlreadyCorrectedError 로 거절한다.
+ * propertyId 를 주면 correctedPropertyIds 에 "<id>:<이름>"도 남긴다(WD-1912). 같은 이름의 옛 항목은 늘 지운다.
  * 대상 노드가 없으면(MATCH 미스) 예전에는 조용히 no-op이었고, 호출측은 이를 성공으로 보고 검수 항목을
  * approved로 바꿔 정정 내용이 유실됐다(#310). 이제 반영 건수 0이면 실패로 전파한다.
  *
@@ -97,7 +99,7 @@ export function coercePropertyValue(dataType: 'text' | 'number' | 'date', value:
  */
 export async function setEntityProperty(
   ontologyId: VerifiedOntologyId, entityKey: string, propertyName: string,
-  dataType: 'text' | 'number' | 'date', value: string,
+  dataType: 'text' | 'number' | 'date', value: string, propertyId?: number,
 ): Promise<void> {
   if (RESERVED_NODE_KEYS.has(propertyName)) {
     throw new Error(`예약된 속성명은 변경할 수 없습니다: ${propertyName}`);
@@ -111,6 +113,9 @@ export async function setEntityProperty(
   const dropChangedSources = recordSourcesCypher('n', {
     propsExpr: '$props', prefixesExpr: '[]', ownNodeExpr: 'true', keepsCorrected: false,
   });
+  // WD-1912: 같은 이름의 옛 항목을 걷고 새 항목을 붙인다. id 를 모르면 옛 항목만 지운다.
+  const refs = `[r IN ${safeStringListCypher('n', 'correctedPropertyIds')} WHERE ${correctedRefNameCypher('r')} <> $propertyName] + $newRefs`;
+  const newRefs = propertyId === undefined ? [] : [formatCorrectedRef(propertyId, propertyName)];
   const session = getSession();
   try {
     // loader.ts와 동일한 맵-병합 관용구(SET n += $props) — Neo4j 버전 무관, 주입 안전.
@@ -136,10 +141,12 @@ export async function setEntityProperty(
           + 'SET n._writeLock = true REMOVE n._writeLock '
           + `${dropChangedSources} `
           + `SET n += $props, n.correctedProperties = CASE WHEN $propertyName IN ${corrected} `
-          + `THEN n.correctedProperties ELSE ${corrected} + $propertyName END `
+          + `THEN n.correctedProperties ELSE ${corrected} + $propertyName END, `
+          // 빈 목록은 null 로 써서 속성을 만들지 않는다(WD-1912).
+          + `n.correctedPropertyIds = CASE WHEN size(${refs}) = 0 THEN null ELSE ${refs} END `
           // 락을 기다리는 사이 병합이 노드를 지웠으면 SET 은 오류 없이 넘어가고 key 가 null 이 된다 — 세지 않아 실패로 알린다(WD-1832).
           + 'RETURN count(n.key) AS updated',
-        { key, ontologyId: ontologyIdParam(ontologyId), props, propertyName },
+        { key, ontologyId: ontologyIdParam(ontologyId), props, propertyName, newRefs },
       );
       // 판정 기준은 "MATCH가 노드를 찾았는가"다. 정정값이 기존 값과 같아 실제 write가 없어도 성공이어야 한다.
       if (affectedCount(result, 'updated') === 0) {

@@ -5,6 +5,7 @@ import { getSession, closeDriver } from './neo4j-client.js';
 import { setEntityProperty } from './property-mutation.js';
 import { GraphTargetMissingError } from './graph-mutation-guard.js';
 import { entityKey } from './resolver.js';
+import { nodeProps } from './__fixtures__/neo4j.js';
 
 // 테스트용 온톨로지 id — 모든 쓰기는 이 스코프 안에서만 일어나야 한다.
 const TEST_ONTOLOGY_ID = 9 as VerifiedOntologyId;
@@ -49,6 +50,30 @@ describe('setEntityProperty (integration)', () => {
       const r = await s.run('MATCH (n:Entity {key:$k}) RETURN n.피해액 AS v', { k: KEY });
       expect(r.records[0].get('v').toNumber?.() ?? r.records[0].get('v')).toBe(30000000);
     } finally { await s.close(); }
+  });
+
+  it('propertyId 를 주면 correctedPropertyIds 에 한 번만 남기고, 없이 정정하면 그 이름의 옛 항목을 지운다 (WD-1912)', async () => {
+    await setEntityProperty(TEST_ONTOLOGY_ID, KEY, '피해액', 'number', '1', 5);
+    await setEntityProperty(TEST_ONTOLOGY_ID, KEY, '피해액', 'number', '2', 5);
+    expect((await nodeProps(KEY)).correctedPropertyIds).toEqual(['5:피해액']);
+
+    await setEntityProperty(TEST_ONTOLOGY_ID, KEY, '피해액', 'number', '3');
+    expect(await nodeProps(KEY)).not.toHaveProperty('correctedPropertyIds');
+  });
+
+  it('다른 속성의 항목은 남는다 — 두 속성을 정정하고 하나를 다시 정정해도 둘 다 있다 (WD-1912)', async () => {
+    await setEntityProperty(TEST_ONTOLOGY_ID, KEY, '피해액', 'number', '1', 5);
+    await setEntityProperty(TEST_ONTOLOGY_ID, KEY, '원인', 'text', '누전', 6);
+    await setEntityProperty(TEST_ONTOLOGY_ID, KEY, '피해액', 'number', '2', 5);
+    expect((await nodeProps(KEY)).correctedPropertyIds).toEqual(expect.arrayContaining(['5:피해액', '6:원인']));
+    expect((await nodeProps(KEY)).correctedPropertyIds).toHaveLength(2);
+  });
+
+  it("이름에 ':' 가 있는 속성을 두 번 정정해도 항목은 하나다 (WD-1912)", async () => {
+    await setEntityProperty(TEST_ONTOLOGY_ID, KEY, 'a:b', 'text', '하나', 7);
+    await setEntityProperty(TEST_ONTOLOGY_ID, KEY, 'a:b', 'text', '둘', 7);
+    const refs = (await nodeProps(KEY)).correctedPropertyIds as string[];
+    expect(refs.filter((r) => r.startsWith('7:'))).toEqual(['7:a:b']);
   });
 
   // #311 — 형식을 벗어난 date 정정값이 실제로 노드에 남지 않는지 실 DB로 확인한다.

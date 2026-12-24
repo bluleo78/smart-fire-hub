@@ -1,5 +1,5 @@
 // 노드의 문자열 리스트 속성(prop)을 Cypher 에서 안전하게 읽는 식 — 문자열 리스트가 아니면(값이 null 이어도) 빈 리스트.
-// 예약어가 되기 전에 같은 이름의 사용자 속성이 문자열 등으로 남았을 수 있는 aliases·correctedProperties 에 쓴다.
+// 예약어가 되기 전에 같은 이름의 사용자 속성이 문자열 등으로 남았을 수 있는 aliases·correctedProperties·correctedPropertyIds 에 쓴다.
 export function safeStringListCypher(nodeVar: string, prop: string): string {
   return `coalesce(CASE WHEN ${nodeVar}.${prop} IS :: LIST<STRING NOT NULL> THEN ${nodeVar}.${prop} ELSE [] END, [])`;
 }

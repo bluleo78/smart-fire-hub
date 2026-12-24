@@ -9,6 +9,8 @@ vi.mock('../../graphrag/table-projection.js', async (importActual) => {
   const actual = await importActual<typeof import('../../graphrag/table-projection.js')>();
   return { ...actual, projectTableDataset: vi.fn(actual.projectTableDataset) };
 });
+// 정정값 이름 옮기기(WD-1912)는 Neo4j 접근이라 목 — 실동작은 corrected-rename.integration.test.ts 가 본다.
+vi.mock('../../graphrag/corrected-rename.js', () => ({ moveRenamedCorrections: vi.fn().mockResolvedValue(0) }));
 vi.mock('../../graphrag/loader.js', () => ({
   loadGraph: vi.fn().mockResolvedValue({ nodes: 0, relations: 0 }),
   loadTableGraph: vi.fn().mockResolvedValue({ nodes: 0, relations: 0 }),

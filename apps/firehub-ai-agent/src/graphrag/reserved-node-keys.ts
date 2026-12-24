@@ -12,6 +12,8 @@ export const RESERVED_NODE_KEYS: ReadonlySet<string> = new Set([
   'mergeRevision',
   // WD-1864: 속성값의 출처 목록(사용자 속성이 덮어쓰면 살아 있는 값을 지우거나 옛 값이 남는다).
   'propertySources',
+  // WD-1912: 정정한 속성의 "<속성 id>:<이름>" 목록(속성 이름을 바꿔도 정정값을 따라 옮기려는 표시).
+  'correctedPropertyIds',
 ]);
 
 /** 예약 속성(식별·출처 표시)을 뺀 사용자 속성만 남긴다(WD-1864). */

@@ -21,6 +21,7 @@ public final class OntologyRules {
   // aliases(WD-1668)는 같은 key 엔티티의 다른 표기를 담는 노드 필드라 사용자 속성이 덮어쓰면 표기 이력이 사라진다.
   // correctedProperties(WD-1832)는 검수로 정정한 속성 이름 목록이라 사용자 속성이 덮어쓰면 정정값 보호가 깨진다.
   // mergeRevision(WD-1832)은 ai-agent 가 병합할 때마다 바꾸는 표시라 사용자 속성이 덮어쓰면 표 정리가 살아 있는 노드를 지울 수 있다.
+  // correctedPropertyIds(WD-1912)는 정정한 속성의 id 목록이라 사용자 속성이 덮어쓰면 이름 변경 때 정정값을 잃는다.
   // sourceDatasetIds(WD-1879)는 표 투영이 출처 데이터셋을 담는 필드라, 같은 이름의 속성은 적재 때 조용히 버려진다.
   // propertySources(WD-1864)는 속성값의 출처 목록이라 사용자 속성이 덮어쓰면 살아 있는 값을 지우거나 옛 값이 남는다.
   public static final Set<String> RESERVED_PROPERTY_NAMES =
@@ -35,7 +36,8 @@ public final class OntologyRules {
           "aliases",
           "correctedProperties",
           "mergeRevision",
-          "propertySources");
+          "propertySources",
+          "correctedPropertyIds");
 
   // 속성 dataType 허용값 — DB CHECK(text|number|date)와 일치해야 한다.
   public static final List<String> DATA_TYPES = List.of("text", "number", "date");
