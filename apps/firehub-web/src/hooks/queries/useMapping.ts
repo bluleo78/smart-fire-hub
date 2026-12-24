@@ -1,4 +1,4 @@
-import { type QueryClient, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type FetchStatus, type QueryClient, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { useCallback, useSyncExternalStore } from 'react';
 
@@ -57,6 +57,25 @@ export function useMappingInDoubt(datasetId: number): boolean {
     () => queryClient.getQueryState(mappingKey(datasetId))?.dataUpdateCount,
   );
   return doubtedCount !== undefined && doubtedCount === receivedCount;
+}
+
+/** 화면의 매핑이 최신인지 — 확인됨 · 확인 중 · 오프라인 등으로 멈춤 · 읽지 못함(WD-1899) */
+export type MappingFreshness = 'verified' | 'checking' | 'paused' | 'failed';
+
+/**
+ * 매핑 조회 상태를 한 값으로 가른다(WD-1899). 매핑 탭의 「활성화」와 온톨로지 「변경」 창이 같은 판정을 쓰게 한 곳에 둔다.
+ * 위에서부터 처음 맞는 것이 이긴다 — 실패 뒤 다시 읽는 중이면 오류가 남아 있어도 「확인 중」이다.
+ * inDoubt 는 useMappingInDoubt 의 값이다. 값이 아직 없으면(첫 조회) 「없음」으로 보지 않고 확인 중으로 본다.
+ */
+export function mappingFreshness(
+  query: { data: MappingResponse | null | undefined; isError: boolean; fetchStatus: FetchStatus },
+  inDoubt: boolean,
+): MappingFreshness {
+  if (query.fetchStatus === 'paused') return 'paused';
+  if (query.fetchStatus === 'fetching') return 'checking';
+  if (query.isError || inDoubt) return 'failed';
+  if (query.data === undefined) return 'checking';
+  return 'verified';
 }
 
 /**
