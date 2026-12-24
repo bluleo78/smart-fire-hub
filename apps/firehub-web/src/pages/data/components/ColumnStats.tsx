@@ -280,8 +280,12 @@ export function ColumnExpandedStats({
   const maxTopCount = stats.topValues.length > 0 ? Math.max(...stats.topValues.map((v) => v.count)) : 1;
 
   // WD-755: 펼친 통계 면은 카드보다 한 단계 들어간 background — 안의 분포 트랙(bg-muted)이 보이고 요약 칸(bg-card)이 떠 보인다
+  // (WD-1871) 표 칸(TableCell) 안이라 whitespace-nowrap 을 물려받는다 — 긴 글이 표를 넓히지 않고 줄을 바꾸게 면 전체에서 푼다
   return (
-    <div className="p-4 bg-background space-y-4">
+    <div className="p-4 bg-background space-y-4 whitespace-normal">
+      {/* (WD-1871) NULL 줄의 뒤 숫자도 표본의 행 수라, 전체 값으로 읽지 않게 첫 숫자보다 먼저 알린다 */}
+      {stats.sampled && <SampledNotice />}
+
       {/* Common: null summary */}
       <div className="space-y-1">
         <div className="text-xs font-medium text-muted-foreground">
@@ -324,9 +328,14 @@ export function ColumnExpandedStats({
       {isText && stats.topValues.length > 0 && (
         <div className="space-y-1.5">
           <div className="text-xs font-medium text-muted-foreground">상위 빈도 값</div>
+          {/* (WD-1871) 말줄임하면 앞부분이 같은 값(파일 경로 등)이 구분되지 않는다 — 칸 폭 안에서 줄을 바꾸고,
+              아주 긴 값은 3줄에서 자른 뒤 title 로 전체를 보여 준다. 칸 폭이 고정이라 막대·건수 자리는 그대로다 */}
           {stats.topValues.slice(0, 5).map((tv) => (
             <div key={tv.value} className="flex items-center gap-2">
-              <span className="text-xs font-mono w-32 truncate text-right shrink-0">
+              <span
+                className="text-xs font-mono w-32 break-words line-clamp-3 text-right shrink-0"
+                title={tv.value}
+              >
                 {tv.value}
               </span>
               <div className="flex-1 h-4 bg-muted rounded overflow-hidden">
@@ -391,9 +400,6 @@ export function ColumnExpandedStats({
           })()}
         </div>
       )}
-
-      {/* Sampled notice */}
-      {stats.sampled && <SampledNotice />}
     </div>
   );
 }
