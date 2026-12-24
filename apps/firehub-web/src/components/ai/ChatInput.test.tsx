@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MAX_CHAT_MESSAGE_LENGTH } from '../../lib/ai-chat-limits';
 import { MAIN_CONTENT_ID } from '../../lib/focus-lost';
-import { createChatInputStore } from './chat-input-store';
+import { type ChatInputStore, createChatInputStore } from './chat-input-store';
 import { ChatInput } from './ChatInput';
 
 /** 실제 AIChatPanel 처럼 data-ai-chat-panel 경계 안에 ChatInput 을 둔다 */
@@ -22,6 +22,7 @@ function Panel(props: {
   focusOnOpen?: boolean;
   isStreaming?: boolean;
   focusOriginRef?: RefObject<Element | null>;
+  draftStore?: ChatInputStore;
 }) {
   return (
     <div>
@@ -457,5 +458,26 @@ describe('ChatInput 보내지 않은 입력 보관 (WD-1874)', () => {
     render(<ChatInput onSend={vi.fn()} draftStore={store} />);
     expect(textarea()).toHaveValue('');
     expect(screen.queryByText('a.png')).not.toBeInTheDocument();
+  });
+
+  it('남은 글이 있는 채 열리며 마운트되면 커서를 글 끝에 둔다 (WD-1875)', () => {
+    const store = createChatInputStore();
+    store.update((d) => ({ ...d, message: '쓰던 글' }));
+    render(<Panel focusOnOpen draftStore={store} />);
+    expect(textarea()).toHaveFocus();
+    expect((textarea() as HTMLTextAreaElement).selectionStart).toBe('쓰던 글'.length);
+  });
+
+  it('마운트된 채 다시 열리면 쓰던 커서 자리를 바꾸지 않는다 (WD-1875)', () => {
+    const store = createChatInputStore();
+    store.update((d) => ({ ...d, message: '쓰던 글' }));
+    const { rerender } = render(<Panel focusOnOpen draftStore={store} />);
+    const el = textarea() as HTMLTextAreaElement;
+    el.setSelectionRange(1, 1);
+    el.blur();
+    rerender(<Panel focusOnOpen={false} draftStore={store} />);
+    rerender(<Panel focusOnOpen draftStore={store} />);
+    expect(el).toHaveFocus();
+    expect(el.selectionStart).toBe(1);
   });
 });

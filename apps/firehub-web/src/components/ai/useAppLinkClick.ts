@@ -23,7 +23,7 @@ export function useAppLinkClick() {
     (path: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
       if (isModifiedClick(e)) return;
       e.preventDefault();
-      revealPage();
+      revealPage(path);
       // 이미 그 화면이면 이력을 겹쳐 쌓지 않는다(브라우저의 a 와 같다). 화면이 바뀐 뒤에도 눌리므로 누르는 순간의 주소로 본다.
       const { pathname, search, hash } = window.location;
       navigate(path, { replace: isSameLocationPath(path, pathname + search + hash) });

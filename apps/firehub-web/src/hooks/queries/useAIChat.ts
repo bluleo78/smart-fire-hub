@@ -177,6 +177,8 @@ export function useAIChat(options?: {
     autoNavigateInputsRef.current = new WeakSet();
     replyEndPathRef.current = null;
   }, []);
+  /** 이동으로 AI 창을 닫은 답변 — 남은 호출에는 권한을 주지 않아, 다시 열어도 저절로 이동하지 않는다 (WD-1875) */
+  const autoNavigateBlockedRef = useRef(false);
   // WD-1809: 도구 호출 id 의 번호. 캔버스가 id 로 중복 위젯을 가리므로 답변·턴·대화가 바뀌어도 되돌리지 않고 늘기만 한다.
   const toolCallSeqRef = useRef(0);
   const [streamingMessage, setStreamingMessage] = useState<Partial<AIMessage> | null>(null);
@@ -213,6 +215,14 @@ export function useAIChat(options?: {
    */
   const discardAutoNavigateAfterReply = useCallback(() => {
     if (messagesCommittedRef.current) discardAutoNavigate();
+  }, [discardAutoNavigate]);
+  /**
+   * 남은 자동 이동 권한을 버리고, 답변을 받는 중이면 그 답변의 뒤 호출에도 주지 않는다 (WD-1875).
+   * 받는 중이 아닐 때 켜져도 다음 답변·대화가 끄므로 해가 없다.
+   */
+  const blockAutoNavigateForReply = useCallback(() => {
+    discardAutoNavigate();
+    if (!messagesCommittedRef.current) autoNavigateBlockedRef.current = true;
   }, [discardAutoNavigate]);
   // 대화 이력 로딩 상태. sendMessage 가 클로저 없이 최신값을 읽도록 state 와 ref 를 함께 갱신한다 (WD-1004).
   const [isLoadingHistory, setIsLoadingHistoryState] = useState(false);
@@ -458,6 +468,8 @@ export function useAIChat(options?: {
     setIsStreaming(true);
     // WD-1788: 파일을 올리는 동안 다른 답변(대화를 바꿔 보낸 것)이 새로 얻은 자동 이동 권한도 새 답변을 시작할 때 버린다
     discardAutoNavigate();
+    // 새 답변은 다시 저절로 이동할 수 있다 (WD-1875)
+    autoNavigateBlockedRef.current = false;
     setIsThinking(true);
     // 이전 턴이 비정상 종료해 압축 표시가 남았더라도 새 턴에서 스스로 회복한다
     clearCompaction();
@@ -648,7 +660,7 @@ export function useAIChat(options?: {
             if (streamingContentRef.current) {
               // WD-1788: 메시지·캔버스로 넘어가는 바로 이 객체에 자동 이동 권한을 준다(객체 동일성이 키)
               const input = event.input || {};
-              autoNavigateInputsRef.current.add(input);
+              if (!autoNavigateBlockedRef.current) autoNavigateInputsRef.current.add(input);
               const newToolCalls = [
                 ...(streamingContentRef.current.toolCalls || []),
                 // WD-1809: 받는 자리에서 겹치지 않는 id 를 붙인다(답변 안 순번은 답변마다 되풀이된다)
@@ -838,6 +850,7 @@ export function useAIChat(options?: {
     detachStream();
     // WD-1809: 떠나는 대화의 남은 자동 이동 권한을 버린다
     discardAutoNavigate();
+    autoNavigateBlockedRef.current = false;
     setMessages([]);
     setCurrentSessionId(null);
     setStreamingMessage(null);
@@ -863,6 +876,7 @@ export function useAIChat(options?: {
     detachStream();
     // WD-1809: 떠나는 대화의 남은 자동 이동 권한을 버린다
     discardAutoNavigate();
+    autoNavigateBlockedRef.current = false;
     // 이 요청의 번호 — 응답 때 최신 번호와 다르면 낡은 응답이다
     const seq = ++loadSeqRef.current;
     // 새 로딩이 시작되면 이전 로딩 때 보관한 질문은 버리고 알린다. 단 같은 대화를 다시 여는 것이면 그 대화용 질문이므로 유지한다 (WD-1004)
@@ -1013,5 +1027,6 @@ export function useAIChat(options?: {
     handleSessionDeleted,
     claimAutoNavigate,
     discardAutoNavigateAfterReply,
+    blockAutoNavigateForReply,
   };
 }

@@ -2,7 +2,7 @@
 // WD-1426: tabindex=-1 인 main 에 초점이 가는지를 단언하는데 happy-dom 의 focus() 는 tabindex 를 따지지 않아 회귀를 못 잡으므로 jsdom 으로 고정한다.
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { focusMainContent, isFocusDropped, isFocusLost, isMainContent } from './focus-lost';
+import { focusMainContent, isFocusDropped, isFocusLost, isMainContent, returnFocusWhenLost } from './focus-lost';
 
 /** isFocusLost — body 뿐 아니라 건너뛰기 대상 main 으로 돌아온 포커스도 「잃음」으로 본다 (WD-968 리뷰 후속) */
 describe('isFocusLost', () => {
@@ -90,5 +90,34 @@ describe('focusMainContent', () => {
     focusMainContent(main);
     expect(main.getAttribute('tabindex')).toBe('-1');
     expect(document.activeElement).toBe(main);
+  });
+});
+
+/** returnFocusWhenLost — 사용자가 누르거나 키를 치면 그만둔다 (WD-1875) */
+describe('returnFocusWhenLost', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  const frames = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+  function makeTarget() {
+    document.body.innerHTML = '<button>칩</button>';
+    return document.querySelector('button')!;
+  }
+
+  it('초점을 잃었으면 대상으로 돌려준다', async () => {
+    const target = makeTarget();
+    returnFocusWhenLost(target, 50);
+    await frames();
+    expect(document.activeElement).toBe(target);
+  });
+
+  it.each(['pointerdown', 'keydown'])('%s 뒤에는 끌어오지 않는다', async (type) => {
+    const target = makeTarget();
+    returnFocusWhenLost(target, 50);
+    document.body.dispatchEvent(new Event(type, { bubbles: true }));
+    await frames();
+    expect(document.activeElement).toBe(document.body);
   });
 });

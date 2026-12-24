@@ -5,12 +5,13 @@
  * 응답 생성 중에는 Tab 초점 링이 보이지 않았다.
  * 기대: 글로우는 클래스(shadow-[...])로, inline boxShadow 는 비어 있고 링 클래스가 함께 있다.
  */
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let isStreaming = false;
 let isUploading = false;
 let isLoadingHistory = false;
+let navCloseCount = 0;
 const sendMessage = vi.fn<(content: string) => Promise<boolean>>(() => Promise.resolve(true));
 
 // 칩 상태는 useAI 의 isStreaming 에서 나온다 — 공급자·알림 쿼리는 모킹한다.
@@ -20,6 +21,7 @@ vi.mock('./AIProvider', () => ({
     mode: 'side',
     isStreaming,
     isThinking: false,
+    navCloseCount,
     openAI: vi.fn(),
     closeAI: vi.fn(),
     setMode: vi.fn(),
@@ -161,5 +163,78 @@ describe('AIStatusChip 빠른 입력 막힘 안내 (WD-1842)', () => {
     expect(screen.queryByText(STREAMING_HINT)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '질문 보내기' })).toBeEnabled();
     expect(input).toHaveValue('질문');
+  });
+});
+
+// WD-1875: 이동으로 AI 창이 닫히면 칩의 호버 타이머·드롭다운을 거둔다 — 드러난 화면을 드롭다운이 덮지 않게
+describe('AIStatusChip 이동으로 닫힘 (WD-1875)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    isStreaming = false;
+    navCloseCount = 0;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const advance = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+
+  function setup() {
+    const view = render(<AIStatusChip />);
+    const chip = screen.getByRole('button', { name: /^AI 상태/ });
+    /** 이동으로 창이 닫힌 것처럼 횟수를 올려 다시 그린다 */
+    const closeByNavigation = () => {
+      navCloseCount += 1;
+      view.rerender(<AIStatusChip />);
+    };
+    return { chip, closeByNavigation };
+  }
+
+  it('칩을 누른 뒤 3초가 지나 드롭다운이 떠 있어도 이동으로 닫히면 사라진다', () => {
+    const { chip, closeByNavigation } = setup();
+    fireEvent.click(chip);
+    advance(3100);
+    expect(chip).toHaveAttribute('aria-expanded', 'true');
+
+    closeByNavigation();
+
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('3초가 되기 전에 이동으로 닫히면 그 뒤에도 뜨지 않는다', () => {
+    const { chip, closeByNavigation } = setup();
+    fireEvent.mouseEnter(chip);
+    advance(1000);
+    closeByNavigation();
+    advance(5000);
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+
+    // 칩 클릭이 건 타이머(다음 프레임에 시작)도 거둔다
+    fireEvent.click(chip);
+    closeByNavigation();
+    advance(5000);
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('이동으로 닫힌 직후의 mouseenter 로는 뜨지 않고, mousemove 뒤에는 뜬다', () => {
+    const { chip, closeByNavigation } = setup();
+    closeByNavigation();
+
+    fireEvent.mouseEnter(chip);
+    advance(5000);
+    expect(chip).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.mouseMove(chip);
+    advance(3100);
+    expect(chip).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('이동으로 닫힌 뒤 마우스가 한 번 벗어나면 다음 mouseenter 로 다시 뜬다', () => {
+    const { chip, closeByNavigation } = setup();
+    closeByNavigation();
+
+    fireEvent.mouseLeave(chip);
+    fireEvent.mouseEnter(chip);
+    advance(3100);
+
+    expect(chip).toHaveAttribute('aria-expanded', 'true');
   });
 });

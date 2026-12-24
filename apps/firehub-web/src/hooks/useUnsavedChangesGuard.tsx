@@ -95,6 +95,8 @@ export function useUnsavedChangesGuard(
   // 「취소」 클릭이 onClick 과 Radix onOpenChange(false) 로 handleCancel 을 두 번 부르거나
   // 「이탈」 클릭 뒤 onOpenChange(false) 로 handleCancel 이 이어 불릴 때 이미 닫힌 뒤의 호출을 걸러 낸다.
   const openRef = useRef(false);
+  /** 「이탈」로 덮던 화면을 치웠는지 — 그때는 닫힌 확인 창의 초점 복귀를 하지 않는다(WD-1875) */
+  const skipFocusRestoreRef = useRef(false);
   const setOpenState = useCallback((next: boolean) => {
     openRef.current = next;
     setOpen(next);
@@ -372,7 +374,9 @@ export function useUnsavedChangesGuard(
     // (WD-1160) 확인은 한 번이고 확정하면 다른 dirty 폼도 버려지므로, 같은 화면의 모든 가드를 함께 떠나는 중으로 돌린다.
     // 클릭·popstate 두 경로 모두 해당한다.
     leavingRef.current = true;
-    const rearmAll = markAllGuardsLeaving();
+    const rearmAll = markAllGuardsLeaving(target?.to, () => {
+      skipFocusRestoreRef.current = true;
+    });
     if (target) {
       // 다이얼로그 닫힘 → 다음 tick에 navigate 호출 (애니메이션 충돌 방지)
       const { to, state } = target;
@@ -425,7 +429,14 @@ export function useUnsavedChangesGuard(
 
   const dialog = (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
-      <AlertDialogContent>
+      <AlertDialogContent
+        // 덮던 화면을 치운 「이탈」이면 살아남은 조상에 초점을 주지 않는다 — 새 화면 제목으로 옮길 수 있게(WD-1875)
+        onCloseAutoFocus={(e) => {
+          if (!skipFocusRestoreRef.current) return;
+          skipFocusRestoreRef.current = false;
+          e.preventDefault();
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>저장하지 않은 변경사항</AlertDialogTitle>
           <AlertDialogDescription>

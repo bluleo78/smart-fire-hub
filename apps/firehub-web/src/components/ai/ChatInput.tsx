@@ -119,6 +119,13 @@ export function ChatInput({
     target.style.height = `${Math.min(target.scrollHeight, 150)}px`;
   }, [message]);
 
+  // 남은 글이 있는 채 마운트되면 커서가 맨 앞이라 이어 친 글자가 앞에 끼므로 끝으로 옮긴다(WD-1875).
+  // 마운트 때 한 번만 — 마운트된 채 다시 열릴 때는 쓰던 커서 자리를 둔다.
+  useLayoutEffect(() => {
+    const target = textareaRef.current;
+    if (target?.value) target.setSelectionRange(target.value.length, target.value.length);
+  }, []);
+
   const addFiles = (newFiles: File[]) => {
     const valid: PendingFile[] = [];
     for (const file of newFiles) {

@@ -1,4 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AIProvider, useAI } from './AIProvider';
@@ -47,13 +49,20 @@ function setSession(id: string | null) {
   chat.ref.current = id;
 }
 
+/** 제공자는 지금 화면 경로를 읽으므로 라우터 안에 둔다 (WD-1875) */
+const Wrapper = ({ children }: { children: ReactNode }) => (
+  <MemoryRouter>
+    <AIProvider>{children}</AIProvider>
+  </MemoryRouter>
+);
+
 describe('AIProvider restoreDraft (WD-1050)', () => {
   beforeEach(() => {
     setSession('S1');
   });
 
   it('openAI 와 setRestoreDraft 를 같은 배치에서 해도 초안이 남는다', () => {
-    const { result } = renderHook(() => useAI(), { wrapper: AIProvider });
+    const { result } = renderHook(() => useAI(), { wrapper: Wrapper });
     act(() => {
       result.current.openAI();
       result.current.setRestoreDraft('글');
@@ -63,7 +72,7 @@ describe('AIProvider restoreDraft (WD-1050)', () => {
   });
 
   it('패널이 닫히면 초안이 비워지고 다시 열어도 null 이다', () => {
-    const { result } = renderHook(() => useAI(), { wrapper: AIProvider });
+    const { result } = renderHook(() => useAI(), { wrapper: Wrapper });
     act(() => result.current.openAI());
     act(() => result.current.setRestoreDraft('글'));
     expect(result.current.restoreDraft).toBe('글');
@@ -74,7 +83,7 @@ describe('AIProvider restoreDraft (WD-1050)', () => {
   });
 
   it('대화가 바뀌면 초안이 비워지고 원래 대화로 돌아와도 null 이다', () => {
-    const { result, rerender } = renderHook(() => useAI(), { wrapper: AIProvider });
+    const { result, rerender } = renderHook(() => useAI(), { wrapper: Wrapper });
     act(() => result.current.setRestoreDraft('글'));
     expect(result.current.restoreDraft).toBe('글');
     setSession('S2');
@@ -86,7 +95,7 @@ describe('AIProvider restoreDraft (WD-1050)', () => {
   });
 
   it('대화가 바뀌는 같은 배치에 새 대화로 묶인 초안이 들어오면 남는다 (WD-1050)', () => {
-    const { result, rerender } = renderHook(() => useAI(), { wrapper: AIProvider });
+    const { result, rerender } = renderHook(() => useAI(), { wrapper: Wrapper });
     // 훅은 ref 를 동기로 먼저 바꾸고 렌더는 나중에 따라온다 — 그 사이에 초안이 새 대화 S2 로 묶인다
     // 일부러 ref 만 먼저 바꾼다(렌더 값은 아직 S1) — setSession 을 쓰지 않는 이유
     chat.ref.current = 'S2';
@@ -97,14 +106,14 @@ describe('AIProvider restoreDraft (WD-1050)', () => {
   });
 
   it('onUnsent 로 돌아온 글이 초안이 된다 (WD-1842)', () => {
-    const { result } = renderHook(() => useAI(), { wrapper: AIProvider });
+    const { result } = renderHook(() => useAI(), { wrapper: Wrapper });
     act(() => chat.options?.onUnsent?.('글'));
     expect(result.current.restoreDraft).toBe('글');
   });
 
   it('새 대화가 id 를 받아도 초안이 남는다 (WD-1842)', () => {
     setSession(null);
-    const { result, rerender } = renderHook(() => useAI(), { wrapper: AIProvider });
+    const { result, rerender } = renderHook(() => useAI(), { wrapper: Wrapper });
     act(() => result.current.setRestoreDraft('글'));
     act(() => {
       chat.options?.onSessionStarted?.('S9');
@@ -116,7 +125,7 @@ describe('AIProvider restoreDraft (WD-1050)', () => {
 
   it('새 대화의 초안은 다른 대화를 열면 비워진다 (WD-1842)', () => {
     setSession(null);
-    const { result, rerender } = renderHook(() => useAI(), { wrapper: AIProvider });
+    const { result, rerender } = renderHook(() => useAI(), { wrapper: Wrapper });
     act(() => result.current.setRestoreDraft('글'));
     expect(result.current.restoreDraft).toBe('글');
     setSession('S2');
