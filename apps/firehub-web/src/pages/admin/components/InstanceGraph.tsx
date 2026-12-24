@@ -28,6 +28,7 @@ import {
   fitVisibleWithoutNames,
   hasMissedFit,
   panAboveSheet,
+  panBundleIntoView,
   panByFraction,
   panCueIntoView,
   sheetCoveredHeight,
@@ -1164,6 +1165,16 @@ export default function InstanceGraph(props: Props) {
       if (drawerNode.id() === bundle.id() || drawerNode.ancestors().contains(bundle)) {
         syncCanvasSelection();
       }
+    });
+    // (WD-1896 리뷰 후속) 접기 버튼으로 접은 번들(그 번들이 선택돼 있다)은 펼친 상자의 가운데에 놓인다 — 상자가 크면 화면 밖이라,
+    // 보일 만큼만 화면을 옮겨 곧바로 다시 펼칠 수 있게 한다. 모두 접기는 뒤이어 전체를 맞추므로 건너뛴다.
+    // 이 이벤트는 플러그인의 batch 안에서 와 접힌 모양·자리가 아직 적용되지 않았다(펼친 상자의 여백까지 재진다) — 접기가 끝난 뒤에 잰다.
+    cy.on('expandcollapse.aftercollapse', 'node', (evt) => {
+      if (cy.scratch(BULK_COLLAPSE_SCRATCH)) return;
+      const bundle = evt.target as cytoscape.NodeSingular;
+      queueMicrotask(() => {
+        if (!cy.destroyed() && bundle.inside() && bundle.selected()) panBundleIntoView(cy, bundle);
+      });
     });
     // 테스트/디버그용: canvas라 DOM 셀렉터가 없으므로 dev 서버와 E2E 빌드(preview 포함)에서만 cy를 노출한다(WD-257).
     if (import.meta.env.DEV || __E2E__) {

@@ -9,6 +9,7 @@ import {
   fitVisibleWithoutNames,
   hasMissedFit,
   panAboveSheet,
+  panBundleIntoView,
   panByFraction,
   panCueIntoView,
   sheetCoveredHeight,
@@ -492,6 +493,62 @@ describe('panCueIntoView (WD-1896)', () => {
     const end = run();
     expect(end.x).toBeCloseTo(12);
     expect(end.y).toBeCloseTo(300);
+  });
+
+  describe('panBundleIntoView — 접은 번들 (리뷰 후속)', () => {
+    let folded: cytoscape.NodeSingular;
+    beforeEach(() => {
+      graph.zoom(1); // headless 는 처음 배율이 0 에 가까워, 그대로 두면 번들 크기가 0 으로 재진다
+      folded = graph.add({ data: { id: 'f', label: '아주 긴 번들 이름' }, position: { x: 500, y: 500 } });
+      folded.style({ width: 60, height: 40, 'border-width': 0, label: 'data(label)' });
+    });
+    const box = () => folded.renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+    /** 번들의 왼쪽 위가 (x, y) 에 오도록 pan 을 둔다 */
+    const placeBundle = (x: number, y: number) => {
+      const at = box();
+      graph.pan({ x: graph.pan().x + x - at.x1, y: graph.pan().y + y - at.y1 });
+    };
+    const reveal = () => {
+      const end = panBundleIntoView(graph, folded);
+      expect(end).not.toBeNull();
+      graph.pan(end!);
+      return box();
+    };
+
+    it('번들이 보이면(이름이 잘려도) 움직이지 않는다', () => {
+      placeBundle(1, 555);
+      const pan = { ...graph.pan() };
+      expect(panBundleIntoView(graph, folded)).toBeNull();
+      expect(graph.animate).not.toHaveBeenCalled();
+      expect(graph.pan()).toEqual(pan);
+    });
+    it('오른쪽·아래로 멀리 벗어나면 번들 전체가 여백 12px 안에 온다', () => {
+      placeBundle(1500, 1200);
+      const end = reveal();
+      expect(end.x2).toBeCloseTo(788);
+      expect(end.y2).toBeCloseTo(588);
+    });
+    it('상세 시트에 가리면 세로만 옮겨 시트 위로 올린다', () => {
+      openSheet(graph);
+      placeBundle(300, 400);
+      const end = reveal();
+      expect(end.x1).toBeCloseTo(300);
+      expect(end.y2).toBeCloseTo(FREE - 12);
+    });
+    it('시트 위 자리가 번들보다 낮으면 펼치기 버튼이 있는 왼쪽 위를 남긴다', () => {
+      openSheet(graph);
+      graph.zoom(6); // 번들 높이 240 > 시트 위 210
+      placeBundle(300, 100);
+      const end = reveal();
+      expect(end.x1).toBeCloseTo(300);
+      expect(end.y1).toBeCloseTo(12);
+    });
+    it('많이 축소해 버튼이 번들보다 크면 버튼까지 들어오게 한다', () => {
+      graph.zoom(0.2); // 번들 12×8, 버튼은 그대로 12 — 번들 상자(cytoscape 가 사방 1 을 더한다) 왼쪽 위에서 0.4~12.4
+      placeBundle(300, 591); // 번들은 599.4 까지라 보이지만 버튼은 603.4 까지
+      const end = reveal();
+      expect(end.y1 + 12.4).toBeCloseTo(588);
+    });
   });
 });
 
