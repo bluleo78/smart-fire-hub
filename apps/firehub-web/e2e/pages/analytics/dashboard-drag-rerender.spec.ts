@@ -146,6 +146,20 @@ async function waitDropSettled(page: Page) {
   await waitTwoFrames(page);
 }
 
+/**
+ * 「완료」를 눌러 저장이 끝나고 편집이 닫힐 때까지 기다린다 — PUT 은 한 번만 나가야 한다.
+ * PUT 1건을 본 것만으로 끝내면 저장이 끝난 뒤 더 나가는 PUT 을 놓치므로, 편집 버튼이 돌아온 뒤 수를 다시 본다 (WD-1891)
+ */
+async function finishEditWithSinglePut(page: Page, saved: unknown[]) {
+  const toolbar = page.getByTestId('dashboard-toolbar');
+  await toolbar.getByRole('button', { name: '완료' }).click();
+  await expect.poll(() => saved.length).toBe(1);
+  // exact — 부분 일치면 편집 중에도 보이는 「편집 취소」에 걸려 편집 화면이 닫히기 전에 통과한다 (WD-1865)
+  await expect(toolbar.getByRole('button', { name: '편집', exact: true })).toBeVisible();
+  await waitTwoFrames(page);
+  expect(saved).toHaveLength(1);
+}
+
 /** 편집 모드로 들어가 20개 차트가 모두 그려지고 조용해진 기준선을 돌려준다 */
 async function enterEditAndBaseline(page: Page) {
   await page.goto('/analytics/dashboards/1');
@@ -237,14 +251,7 @@ test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트�
     await expect(gridItem(page, '위젯 20')).not.toHaveClass(/\breact-draggable-dragging\b/);
     await waitDropSettled(page);
 
-    const toolbar = page.getByTestId('dashboard-toolbar');
-    await toolbar.getByRole('button', { name: '완료' }).click();
-    await expect.poll(() => saved.length).toBe(1);
-    // 저장이 끝나 편집 버튼이 돌아온 뒤에도 PUT 이 더 나가지 않는다
-    // exact — 부분 일치면 편집 중에도 보이는 「편집 취소」에 걸려 편집 화면이 닫히기 전에 통과한다 (WD-1865)
-    await expect(toolbar.getByRole('button', { name: '편집', exact: true })).toBeVisible();
-    await waitTwoFrames(page);
-    expect(saved).toHaveLength(1);
+    await finishEditWithSinglePut(page, saved);
     // 빈 칸 (8,9) 로 옮겼으니 밀림·압축 없이 값이 정확하다
     expect(saved[0]).toEqual({ widgetId: '119', payload: { positionX: 8, positionY: 9, width: 2, height: 3 } });
   });
@@ -268,9 +275,7 @@ test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트�
       .poll(async () => (await item.boundingBox())!.width - ((await surface.boundingBox())?.width ?? 0))
       .toBeLessThanOrEqual(CARD_PADDING_SLACK_PX);
 
-    const toolbar = page.getByTestId('dashboard-toolbar');
-    await toolbar.getByRole('button', { name: '완료' }).click();
-    await expect.poll(() => saved.length).toBe(1);
+    await finishEditWithSinglePut(page, saved);
     expect(saved[0]).toEqual({ widgetId: '119', payload: { positionX: 2, positionY: 9, width: 4, height: 3 } });
   });
 });

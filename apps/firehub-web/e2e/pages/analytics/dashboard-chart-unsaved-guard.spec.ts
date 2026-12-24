@@ -102,6 +102,9 @@ test.describe('대시보드 편집 — 미저장 배치 이탈 확인 (WD-323)',
     await page.getByRole('button', { name: '편집' }).click();
     await shrinkWidget(page);
     await page.getByRole('button', { name: '완료' }).click();
+    // 저장이 끝나기 전에 나가면 바꾼 배치가 아직 남아 이탈 확인 창이 뜬다 — 편집 버튼이 돌아올 때까지 기다린다 (WD-1891)
+    // exact — 부분 일치면 편집 중에도 보이는 「편집 취소」에 걸려 편집 화면이 닫히기 전에 통과한다
+    await expect(page.getByRole('button', { name: '편집', exact: true })).toBeVisible();
     await sidebarLink(page, '/analytics/charts').click();
     await expect(page).toHaveURL('/analytics/charts');
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
