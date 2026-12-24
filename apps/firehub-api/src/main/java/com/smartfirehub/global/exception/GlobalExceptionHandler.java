@@ -66,6 +66,8 @@ import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.tomcat.util.http.InvalidParameterException;
+import org.apache.tomcat.util.http.fileupload.impl.FileCountLimitExceededException;
+import org.apache.tomcat.util.http.fileupload.impl.SizeException;
 import org.slf4j.MDC;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.MessageSourceResolvable;
@@ -968,19 +970,47 @@ public class GlobalExceptionHandler {
   }
 
   /**
-   * 업로드 파일 크기가 제한(256MB)을 초과했을 때 400 대신 명확한 메시지를 반환한다. Spring Boot 기본 동작은 500 또는 비구조화된 에러이므로 여기서
-   * 통일한다 (#137).
+   * 업로드가 multipart 한도에 걸리면 400 과 거절 까닭에 맞는 메시지를 반환한다. Spring Boot 기본 동작은 500 또는 비구조화된 에러이므로 여기서
+   * 통일한다 (#137). 크기 말고도 파일 이름(파트 헤더)·항목 수 한도가 같은 예외로 오므로 까닭을 가려 안내한다(WD-1930).
    */
   @ExceptionHandler(MaxUploadSizeExceededException.class)
   public ResponseEntity<ErrorResponse> handleMaxUploadSizeExceeded(
       MaxUploadSizeExceededException ex, HttpServletRequest request) {
     ErrorResponse response =
-        buildError(
-            HttpStatus.BAD_REQUEST,
-            "파일 크기가 허용 한도(256MB)를 초과했습니다. 더 작은 파일을 업로드해주세요.",
-            null,
-            request);
+        buildError(HttpStatus.BAD_REQUEST, maxUploadExceededMessage(ex), null, request);
     return json(HttpStatus.BAD_REQUEST, response);
+  }
+
+  /**
+   * 업로드 거절 문구를 정한다(WD-1930). Spring 예외의 한도는 대개 모름(-1)이라 원인 사슬에서 처음 만나는 Tomcat 예외로 까닭과 실제 한도를 얻는다.
+   */
+  static String maxUploadExceededMessage(MaxUploadSizeExceededException ex) {
+    for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
+      if (cause instanceof FileCountLimitExceededException) {
+        return "한 번에 올릴 수 있는 항목 수를 초과했습니다. 나누어 업로드해주세요.";
+      }
+      if (cause instanceof SizeException size) {
+        // 파트 헤더 초과(긴 파일 이름)와 요청 크기 초과는 같은 SizeLimitExceededException 이라 타입으로는 못 가른다.
+        // Tomcat 이 헤더 쪽에만 붙이는 「Header section」 머리말로 가른다.
+        if (size.getMessage() != null && size.getMessage().startsWith("Header section")) {
+          return "파일 이름이 너무 깁니다. 이름을 줄여 다시 업로드해주세요.";
+        }
+        return fileSizeExceededMessage(size.getPermittedSize());
+      }
+    }
+    return fileSizeExceededMessage(ex.getMaxUploadSize());
+  }
+
+  /**
+   * 크기 초과 문구. 요청 전체와 파일 하나의 한도가 같아 여러 파일의 합이 넘은 때도 여기로 오므로 「파일」이 아니라 「업로드」 크기라고 한다. 한도가 1MB
+   * 미만이거나 모름(-1)이면 「0MB」 같은 틀린 숫자 대신 숫자 없는 문구를 쓴다.
+   */
+  private static String fileSizeExceededMessage(long limitBytes) {
+    long limitMb = limitBytes / 1024 / 1024;
+    if (limitMb < 1) {
+      return "업로드 요청이 허용 한도를 초과했습니다.";
+    }
+    return "업로드 크기가 허용 한도(" + limitMb + "MB)를 초과했습니다. 파일을 줄이거나 나누어 업로드해주세요.";
   }
 
   @ExceptionHandler(PipelineNotFoundException.class)

@@ -29,9 +29,11 @@ import com.smartfirehub.support.IntegrationTestBase;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.apache.poi.hssf.usermodel.HSSFWorkbook;
+import org.jobrunr.jobs.Job;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +43,8 @@ import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Transactional
 class DataImportServiceTest extends IntegrationTestBase {
@@ -565,6 +569,35 @@ class DataImportServiceTest extends IntegrationTestBase {
 
     assertThat(savedDuringCall).isNotEmpty();
     assertThat(savedDuringCall).allSatisfy(p -> assertThat(p).doesNotExist());
+  }
+
+  /** WD-1930: 255자를 넘는 이름은 배경 잡에도 자른 이름으로 넘긴다 — 잡 행과 감사 로그가 같은 이름을 남기고 잡 페이로드가 커지지 않게. */
+  @Test
+  void importFile_overlongName_enqueuesTruncatedName() throws Exception {
+    // 잡을 저장소에 남기지 않고 넘어온 내용만 받는다.
+    ArgumentCaptor<Job> job = ArgumentCaptor.forClass(Job.class);
+    Mockito.doAnswer(inv -> inv.getArgument(0)).when(storageProviderSpy).save(job.capture());
+    MockMultipartFile file =
+        new MockMultipartFile(
+            "file",
+            "가".repeat(300) + ".csv",
+            "text/csv",
+            "name\nAlice\n".getBytes(StandardCharsets.UTF_8));
+
+    List<TransactionSynchronization> before =
+        TransactionSynchronizationManager.getSynchronizations();
+    dataImportService.importFile(
+        testDatasetId, file, null, testUserId, "Test User", "127.0.0.1", "TestAgent");
+    // 잡은 커밋 뒤에 등록되는데 이 테스트의 트랜잭션은 커밋되지 않는다 — 이번 호출이 건 커밋 뒤 작업만 직접 부른다.
+    for (TransactionSynchronization s : TransactionSynchronizationManager.getSynchronizations()) {
+      if (!before.contains(s)) {
+        s.afterCommit();
+      }
+    }
+
+    List<Object> args = Arrays.asList(job.getValue().getJobDetails().getJobParameterValues());
+    assertThat(args).contains("가".repeat(251) + ".csv");
+    java.nio.file.Files.deleteIfExists(java.nio.file.Path.of((String) args.get(2)));
   }
 
   // ── WD-369: 이름이 빈 열이 둘 이상이면 그 열은 매핑할 수 없다 ─────────────────────────

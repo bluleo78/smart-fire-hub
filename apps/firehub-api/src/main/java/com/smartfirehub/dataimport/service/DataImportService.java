@@ -491,7 +491,7 @@ public class DataImportService {
                         filePath,
                         finalMappingsPath,
                         parseOptsPath,
-                        originalFilename,
+                        safeFileName,
                         fileSize,
                         upperFileType,
                         userId,
