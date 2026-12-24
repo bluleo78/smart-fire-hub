@@ -65,16 +65,22 @@ test.describe('프로필 페이지', () => {
     await page.locator('#current-password').fill('wrongpassword');
     await page.locator('#new-password').fill('NewPass456!');
     await page.locator('#confirm-password').fill('NewPass456!');
+    // 잠긴 채 초점을 받으면 낭독기가 「읽기 전용」으로 읽는다 — 초점을 받는 순간의 잠금을 적어 둔다 (WD-1856)
+    await page.locator('#current-password').evaluate((el: HTMLInputElement) => {
+      el.addEventListener('focus', () => { el.dataset.lockedOnFocus = String(el.readOnly); });
+    });
     await page.getByRole('button', { name: '비밀번호 변경' }).focus();
     await page.keyboard.press('Enter');
 
     const pending = page.getByRole('button', { name: '변경 중...' });
     await expect(pending).toHaveAttribute('aria-disabled', 'true');
     await expect(pending).toBeFocused();
+    await expect(page.locator('#current-password')).not.toBeEditable();
     await page.keyboard.press('Enter');
 
     await expect(page.getByText('현재 비밀번호가 올바르지 않습니다').first()).toBeVisible({ timeout: 5000 });
     await expect(page.locator('#current-password')).toBeFocused();
+    await expect(page.locator('#current-password')).toHaveAttribute('data-locked-on-focus', 'false');
     expect(change.requests.length).toBe(1);
   });
 });
