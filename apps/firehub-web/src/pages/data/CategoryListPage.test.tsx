@@ -903,7 +903,7 @@ describe('카테고리 관리 — 수정 충돌 보호 (WD-1953)', () => {
     expect(nameInput(dialog)).toHaveValue('내 이름');
   });
 
-  it('저장 중 창을 닫고 다른 카테고리를 연 뒤 온 충돌은 창 없이 서버 문구 토스트만 띄운다', async () => {
+  it('저장 중 창을 닫고 다른 카테고리를 연 뒤 온 충돌은 창 없이 카테고리 이름을 넣은 토스트로 알린다', async () => {
     const server = fakeServer();
     const gate = createGate();
     server.state.putGate = gate.promise;
@@ -919,7 +919,8 @@ describe('카테고리 관리 — 수정 충돌 보호 (WD-1953)', () => {
 
     gate.release();
 
-    await findToast(CONFLICT_MESSAGE);
+    // 떠난 뒤 온 실패라 어느 카테고리인지 알림에 담는다 — 표에 남아 있는 원래 이름으로
+    await findToast(`「소방 데이터」 카테고리 수정에 실패했습니다 — 사유: ${CONFLICT_MESSAGE}`);
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(nameInput(second)).toHaveValue('통계 데이터');
   });

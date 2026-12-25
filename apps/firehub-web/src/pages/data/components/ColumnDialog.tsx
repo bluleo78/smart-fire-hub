@@ -15,7 +15,13 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
-import { datasetDetailKey, useAddColumn, useColumnSavePending, useUpdateColumn } from '../../../hooks/queries/useDatasets';
+import {
+  datasetDetailKey,
+  useAddColumn,
+  useColumnSavePending,
+  useOnColumnSaved,
+  useUpdateColumn,
+} from '../../../hooks/queries/useDatasets';
 import { useDataStoreFeatures } from '../../../hooks/queries/useDataStoreCapabilities';
 import { useCloseGeneration } from '../../../hooks/useCloseGeneration';
 import { useConflictReload } from '../../../hooks/useConflictReload';
@@ -23,6 +29,7 @@ import { useIsMounted } from '../../../hooks/useIsMounted';
 import { offlineMessage } from '../../../hooks/useOnlineStatus';
 import { guardFormSubmit, useSubmitGuard } from '../../../hooks/useSubmitGuard';
 import { handleApiError, isEditConflict, isGoneError } from '../../../lib/api-error';
+import { toColumnEditBase } from '../../../lib/column-edit-base';
 import type { AddColumnFormData, UpdateColumnFormData } from '../../../lib/validations/dataset';
 import {
   FIELD_NAME_DUPLICATE_MESSAGE,
@@ -69,21 +76,17 @@ const toFormValues = (column: DatasetColumnResponse): AddColumnFormData => ({
   description: column.description || '',
 });
 
-/** 필드 값에서 충돌 비교 기준 7칸만 뽑는다 (WD-1953) */
-const toEditBase = (column: DatasetColumnResponse): ColumnEditBase => ({
-  columnName: column.columnName,
-  displayName: column.displayName,
-  dataType: column.dataType,
-  maxLength: column.maxLength,
-  isNullable: column.isNullable,
-  isIndexed: column.isIndexed,
-  description: column.description,
-});
-
-/** next 를 새 기준으로 하되 keys 칸만 prev 의 값을 남긴다 (WD-1953) */
-const keepBaseFields = (next: ColumnEditBase, prev: ColumnEditBase, keys: string[]): ColumnEditBase => ({
+/**
+ * next 를 새 기준으로 하되 고친 칸(edited)만 prev 의 값을 남긴다 (WD-1953).
+ * 타입을 고쳤으면 길이도 남긴다 — VARCHAR 가 아니게 되면 길이 칸이 사라져, 그사이 남이 바꾼 길이를 못 본 채 지우게 된다
+ */
+const keepBaseFields = (next: ColumnEditBase, prev: ColumnEditBase, edited: string[]): ColumnEditBase => ({
   ...next,
-  ...Object.fromEntries(Object.entries(prev).filter(([key]) => keys.includes(key))),
+  ...Object.fromEntries(
+    Object.entries(prev).filter(
+      ([key]) => edited.includes(key) || (key === 'maxLength' && edited.includes('dataType')),
+    ),
+  ),
 });
 
 /** 저장은 됐지만 새 필드 값을 아직 받지 못해 수정이 잠긴 까닭 (WD-1870) */
@@ -173,9 +176,13 @@ export function ColumnDialog({
   const sentRef = useRef<AddColumnFormData | null>(null);
   // 열려 있는 이 창에 필드 값을 이미 채웠는지 — 채운 뒤 필드 값이 바뀌면 사용자가 고친 칸은 지킨다 (WD-1870)
   const filledRef = useRef(false);
-  // 저장할 때 expected 로 보낼 「이 창에서 본 값」. 앞 저장과 재조회가 끝나기 전에는 화면 값이 옛 값이라 비워 둔다 —
-  // 그 값을 기준으로 삼으면 내가 방금 저장한 값과 충돌한다. 그동안은 저장도 잠긴다 (WD-1953)
+  // 저장할 때 expected 로 보낼 「이 창에서 본 값」. 앞 저장의 재조회를 기다리는 동안은 화면 값이 옛 값이라 방금 저장한 값이
+  // 기준이다 — 옛 값이면 내 저장과 충돌하고, 재조회 값이면 그 틈에 남이 바꾼 값을 알림 없이 덮는다 (WD-1953)
   const baseRef = useRef<ColumnEditBase | null>(null);
+  // 이 창이든 설명 칸이든 내 저장이 바꾼 칸은 본 값이다
+  useOnColumnSaved(datasetId, column?.id, (changes) => {
+    if (baseRef.current) baseRef.current = { ...baseRef.current, ...changes };
+  });
   // 마지막 수정 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 띄운다 (WD-1953)
   const [editConflict, setEditConflict] = useState(false);
   const { fetchLatest } = useConflictReload(editConflict);
@@ -201,15 +208,12 @@ export function ColumnDialog({
     }
     if (mode === 'edit' && column && open) {
       const values = toFormValues(column);
-      // 충돌 비교 기준(WD-1953) — 새로 채우면 비워 아래 effect 가 잡게 하고, 열린 채 바뀌면 고친 칸만 처음 본 값을 남긴다.
-      // dirtyFields 는 아래 reset 전에 읽어야 한다.
-      if (!keepEdits) baseRef.current = null;
-      else if (baseRef.current) {
-        // dirtyFields 에는 고치지 않은 칸이 false 로 남아 있을 수 있어 값까지 본다
-        const dirty: Partial<Record<string, unknown>> = form.formState.dirtyFields;
-        const edited = Object.keys(dirty).filter((key) => dirty[key]);
-        baseRef.current = keepBaseFields(toEditBase(column), baseRef.current, edited);
-      }
+      // 충돌 비교 기준(WD-1953) — 새로 채우면 채운 값, 열린 채 바뀌면 고친 칸만 앞 기준을 남긴다.
+      // dirtyFields 는 아래 reset 전에 읽어야 한다. 고치지 않은 칸이 false 로 남아 있을 수 있어 값까지 본다
+      const dirty: Partial<Record<string, unknown>> = form.formState.dirtyFields;
+      const edited = Object.keys(dirty).filter((key) => dirty[key]);
+      const shown = toColumnEditBase(column);
+      baseRef.current = keepEdits && baseRef.current ? keepBaseFields(shown, baseRef.current, edited) : shown;
       // 고친 칸의 값을 남길 때는 그 칸의 오류도 남긴다 — 틀린 값만 남고 까닭이 사라지지 않게. 제출한 적이 있다는 상태도
       // 남겨야 바르게 고치는 즉시 오류가 사라진다 (WD-1870)
       form.reset(values, { keepDirtyValues: keepEdits, keepErrors: keepEdits, keepIsSubmitted: keepEdits });
@@ -217,11 +221,6 @@ export function ColumnDialog({
       form.reset(DEFAULT_VALUES);
     }
   }, [column, open, mode, form]);
-
-  // 화면 값이 최신이 된 첫 순간에 비교 기준을 잡는다 — 앞 저장이 없으면 창을 연 때다. 기준을 비우는 위 채우기 effect 뒤에 있어야 한다 (WD-1953)
-  useEffect(() => {
-    if (open && column && !waitingForSave && !column.awaitingRefetch && !baseRef.current) baseRef.current = toEditBase(column);
-  }, [column, open, waitingForSave]);
 
   // 창을 연 사이 데이터가 들어와 길이 칸이 잠기면 친 길이를 저장된 값으로 되돌린다 — 잠긴 길이는 보내지 않으므로
   // 그대로 두면 바뀌지 않은 길이가 바뀐 것처럼 보인 채 「수정되었습니다」로 끝난다. 위 채우기 effect 뒤에 있어야 한다 (WD-1923)
@@ -288,8 +287,6 @@ export function ColumnDialog({
         // 서버는 없는 값을 「안 바꿈」, 빈 문자열을 「비우기」로 받는다 — 값이 있던 칸을 비웠으면 빈 문자열을 보내고,
         // 원래 비어 있던 칸은 넣지 않는다 (WD-1870)
         // 기본 키는 이 창에 칸이 없다 — 넣으면 「기본 키 일괄 설정」이나 다른 사람이 바꾼 값을 옛 값으로 되돌린다 (WD-1923)
-        // 저장할 수 있는 때면 지금 필드 값은 최신이다 — 기준이 비어 비교 없이 덮는 일이 없게 그 값으로 채운다
-        const expected = force ? undefined : (baseRef.current ?? toEditBase(column));
         await updateColumn.mutateAsync({
           datasetId,
           columnId: column.id,
@@ -301,7 +298,7 @@ export function ColumnDialog({
             isNullable: data.isNullable,
             isIndexed: data.isIndexed,
             description: data.description || (column.description ? '' : undefined),
-            expected,
+            expected: force ? undefined : (baseRef.current ?? toColumnEditBase(column)),
           },
         });
       }
@@ -309,8 +306,6 @@ export function ColumnDialog({
       // 덮어쓰기가 성공했으면 충돌 창을 닫는다
       setEditConflict(false);
       if (editedAfterReopen()) {
-        // 남은 입력의 저장이 방금 내 저장과 충돌하지 않게 기준을 비운다 — 재조회 값이 오면 위 effect 가 다시 잡는다 (WD-1953)
-        baseRef.current = null;
         // 저장된 값을 새 기준으로 잡아 그 뒤에 고친 칸만 dirty 로 남긴다 — 옛 값으로 되돌린 칸도 재조회 값에 덮이지 않게 (WD-1870)
         const edits = form.getValues();
         form.reset(sentValues);
@@ -375,7 +370,7 @@ export function ColumnDialog({
         onOpenChange(false);
         return;
       }
-      baseRef.current = toEditBase(latest);
+      baseRef.current = toColumnEditBase(latest);
       form.reset(toFormValues(latest));
       toast.info('최신 내용을 불러왔습니다.');
     } catch (error) {

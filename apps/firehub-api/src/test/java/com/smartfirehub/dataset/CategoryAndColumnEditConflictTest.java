@@ -296,6 +296,34 @@ class CategoryAndColumnEditConflictTest extends IntegrationTestBase {
     assertThat(column().get("maxLength").asInt()).isEqualTo(200);
   }
 
+  /** 남이 길이를 바꾼 뒤 옛 화면에서 타입만 바꾸면 그 길이가 사라지므로 409 다 — 요청에 길이가 없어도 본다. */
+  @Test
+  void column_typeChangeDroppingOthersMaxLength_isConflict_andRowKept() throws Exception {
+    ok(saveColumn(Map.of("dataType", "VARCHAR", "maxLength", 100)));
+    Map<String, Object> base = columnExpected(column());
+    ok(saveColumn(Map.of("maxLength", 200)));
+
+    assertConflict(saveColumn(Map.of("dataType", "TEXT", "expected", base)), COLUMN_MESSAGE);
+
+    assertThat(column().get("dataType").asText()).isEqualTo("VARCHAR");
+    assertThat(column().get("maxLength").asInt()).isEqualTo(200);
+  }
+
+  /** 길이가 화면이 본 그대로면 타입을 바꿀 수 있고, 타입을 그대로 둔 저장은 길이가 달라져도 막지 않는다. */
+  @Test
+  void column_typeChangeWithSeenMaxLength_succeeds_andSameTypeIgnoresLength() throws Exception {
+    ok(saveColumn(Map.of("dataType", "VARCHAR", "maxLength", 100)));
+    Map<String, Object> base = columnExpected(column());
+    ok(saveColumn(Map.of("maxLength", 200)));
+
+    ok(saveColumn(Map.of("dataType", "VARCHAR", "displayName", "표시", "expected", base)));
+    assertThat(column().get("maxLength").asInt()).isEqualTo(200);
+
+    ok(saveColumn(Map.of("dataType", "TEXT", "expected", columnExpected(column()))));
+    assertThat(column().get("dataType").asText()).isEqualTo("TEXT");
+    assertThat(column().get("maxLength").isNull()).isTrue();
+  }
+
   /** 설명이 없는(null) 항목에 화면이 빈 문자열을 기준으로 새 설명을 저장해도 충돌이 아니다. */
   @Test
   void nullDescription_emptyExpected_acceptsNewDescription() throws Exception {

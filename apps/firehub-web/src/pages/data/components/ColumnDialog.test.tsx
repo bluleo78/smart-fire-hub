@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createColumn, createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
-import { useDataset } from '../../../hooks/queries/useDatasets';
+import { useDataset, useUpdateColumn } from '../../../hooks/queries/useDatasets';
 import type { DatasetColumnResponse, DataStoreCapabilities } from '../../../types/dataset';
 import { chooseOption } from '../../admin/adminShared.test-helpers';
 import { API, captureRequests, expectNoRequest, expectQueriesSettled, MYSQL_CAPS, PG_CAPS, TIBERO_CAPS } from '../dataTest.test-helpers';
@@ -266,9 +266,18 @@ describe('필드 수정 — 편집 충돌 보호 (WD-1953)', () => {
       useDataset(1);
       const [column, setColumn] = useState(original);
       const [open, setOpen] = useState(true);
+      const cellSave = useUpdateColumn();
+      const saveFromCell = () =>
+        cellSave.mutate({
+          datasetId: 1,
+          columnId: original.id,
+          data: { description: '칸 설명', expected: { description: original.description } },
+        });
       return (
         <>
           <button onClick={() => setOpen(true)}>다시 열기</button>
+          {/* 표의 설명 칸에서 보낸 내 저장 */}
+          <button onClick={saveFromCell}>칸에서 저장</button>
           {/* 재조회가 가져온 새 필드 값 — 창 밖 버튼이라 이벤트로 바로 누른다(초점은 그대로) */}
           <button onClick={() => setColumn((current) => ({ ...current, ...server.patch }))}>필드 바뀜</button>
           <ColumnDialog
@@ -482,19 +491,92 @@ describe('필드 수정 — 편집 충돌 보호 (WD-1953)', () => {
   it('저장 뒤 재조회 전의 옛 값으로 채운 창은 새 값이 오면 그 값을 본 값으로 삼는다 (내 저장과 충돌하지 않게)', async () => {
     const { user, server, change } = setup();
     await dialog();
-    // 앞 저장(NULL 허용 끔·인덱스 켬)의 재조회가 아직인 필드로 다시 연 상황 — 화면 값은 옛 것이다
-    await user.click(screen.getByRole('button', { name: '취소' }));
-    change({ awaitingRefetch: true });
+    // 앞 저장(인덱스 켬)의 재조회가 아직인 필드로 다시 연 상황 — 화면 값은 옛 것이다
+    await user.click(screen.getByRole('checkbox', { name: '인덱스 생성' }));
+    await user.click(save());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    change({ awaitingRefetch: { isIndexed: true } });
     await user.click(screen.getByRole('button', { name: '다시 열기' }));
     await user.click(screen.getByRole('checkbox', { name: '인덱스 생성' }));
     change({ awaitingRefetch: undefined, isIndexed: true, isNullable: false });
     await user.click(save());
 
-    await waitFor(() => expect(server.puts).toHaveLength(1));
-    expect(server.puts[0].expected).toStrictEqual({ ...originalBase, isIndexed: true, isNullable: false });
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1].expected).toStrictEqual({ ...originalBase, isIndexed: true, isNullable: false });
   });
 
-  it('앞 저장이 끝나기 전에 새로 만든 창에서 고치면 앞 저장의 값이 본 값이다 (내 저장과 충돌하지 않게)', async () => {
+  it('재조회를 기다리는 창에서 고친 칸을 그 틈에 남이 바꿨으면, 내가 저장한 값이 본 값이라 충돌로 가려진다', async () => {
+    const { user, server, change } = setup();
+    await dialog();
+    await typeInto(user, description(), '내 설명');
+    await user.click(save());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    change({ description: '내 설명', awaitingRefetch: { description: '내 설명' } });
+    await user.click(screen.getByRole('button', { name: '다시 열기' }));
+    await typeInto(user, description(), '더 쓴 설명');
+    change({ awaitingRefetch: undefined, description: '남의 설명', displayName: '남의 표시명' });
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1].description).toBe('더 쓴 설명');
+    // 고치지 않은 표시명은 화면이 새 값을 보이므로 그 값이 본 값이다
+    expect(server.puts[1].expected).toStrictEqual({ ...originalBase, description: '내 설명', displayName: '남의 표시명' });
+  });
+
+  it('저장 중 다시 열어 더 고친 칸을 재조회 전에 남이 바꿨으면, 앞서 보낸 값이 본 값이다', async () => {
+    const { user, server, change } = setup();
+    await dialog();
+    let release = () => {};
+    server.gate = new Promise<void>((resolve) => (release = resolve));
+    await typeInto(user, description(), '첫 설명');
+    await user.click(save());
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await user.click(screen.getByRole('button', { name: '다시 열기' }));
+    await typeInto(user, description(), '더 쓴 설명');
+    release();
+    await screen.findByText('「memo」 필드가 수정되었습니다.');
+    server.gate = null;
+    change({ description: '남의 설명' });
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1].expected).toStrictEqual({ ...originalBase, description: '첫 설명' });
+  });
+
+  it('설명 칸의 내 저장이 창을 고치는 사이 끝나면 바뀐 설명만 본 값이 되고, 그 틈에 남이 바꾼 표시명은 충돌로 가려진다', async () => {
+    const { user, server, change } = setup();
+    await dialog();
+    let release = () => {};
+    server.gate = new Promise<void>((resolve) => (release = resolve));
+    fireEvent.click(screen.getByText('칸에서 저장'));
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await typeInto(user, displayName(), '내 표시명');
+    await typeInto(user, description(), '내 설명');
+    server.latestColumns = [{ ...original, displayName: '남의 표시명' }];
+    change({ displayName: '남의 표시명' });
+    release();
+    server.gate = null;
+    await waitFor(() => expect(save()).not.toHaveAttribute('aria-disabled'));
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1].expected).toStrictEqual({ ...originalBase, description: '칸 설명' });
+  });
+
+  it('타입을 VARCHAR 에서 바꾸는 사이 남이 길이를 바꿨으면 처음 본 길이가 본 값이다 — 사라질 길이를 충돌로 가린다', async () => {
+    const { user, server, change } = setup();
+    await dialog();
+    await chooseOption(user, screen.getByRole('combobox'), '텍스트');
+    change({ maxLength: 200 });
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]).toMatchObject({ dataType: 'TEXT', expected: { ...originalBase, maxLength: 100 } });
+  });
+
+  // 재조회 값이 남이 고친 설명이어도 고친 칸의 본 값은 앞 저장이 보낸 값이다
+  it.each(['첫 설명', '남의 설명'])('앞 저장이 끝나기 전에 새로 만든 창에서 고치면 앞 저장의 값이 본 값이다 — 재조회한 설명 「%s」', async (refetched) => {
     const puts: PutBody[] = [];
     let columns: DatasetColumnResponse[] = [original];
     let release = () => {};
@@ -519,7 +601,7 @@ describe('필드 수정 — 편집 충돌 보호 (WD-1953)', () => {
           puts.push((await request.json()) as PutBody);
           if (puts.length === 1) {
             await gate;
-            columns = [{ ...original, isIndexed: true, description: '첫 설명' }];
+            columns = [{ ...original, isIndexed: true, description: refetched }];
           }
           return HttpResponse.json({});
         }),
