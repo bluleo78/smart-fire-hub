@@ -18,7 +18,6 @@ import { PendingSubmitButton } from '../../components/PendingSubmitButton';
 import { ResourceNotFound } from '../../components/ResourceNotFound';
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -33,6 +32,7 @@ import { Checkbox } from '../../components/ui/checkbox';
 import { FormField } from '../../components/ui/form-field';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
+import { OnceAlertDialogAction } from '../../components/ui/once-alert-dialog-action';
 import { Separator } from '../../components/ui/separator';
 import { Skeleton } from '../../components/ui/skeleton';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
@@ -56,6 +56,7 @@ import type { ErrorResponse } from '../../types/auth';
 import type { RoleDetailResponse } from '../../types/role';
 import type { PermissionResponse } from '../../types/role';
 import { RoleClearanceCard } from './components/RoleClearanceCard';
+import { keepPendingSelection } from './keepPendingSelection';
 import { PermissionsReadyGate } from './PermissionsReadyGate';
 
 /**
@@ -464,15 +465,19 @@ function RoleDetailView() {
   };
 
   /**
-   * 서버의 최신 역할·권한으로 체크를 다시 맞춘다 — 권한 저장 뒤와 충돌 안내의 「다시 불러오기」가 쓴다(내 체크 변경은 버린다).
+   * 서버의 최신 역할·권한으로 체크를 다시 맞춘다 — 권한 저장 뒤와 충돌 안내의 「다시 불러오기」가 쓴다.
+   * 저장 뒤에는 보낸 선택(submittedIds)을 받아 요청 뒤 더 바꾼 체크를 남기고 기준만 서버 값으로 바꾼다(WD-1974). 「다시 불러오기」는 내 체크 변경을 버린다.
    * 응답 전에 화면을 떠났거나 충돌 창을 닫았으면(isDismissed, WD-1740) 반영하지 않고 false 를 돌려준다 — 호출처도 뒤처리를 건너뛴다.
    */
-  const reloadPermissions = async (roleId: number, isDismissed?: () => boolean): Promise<boolean> => {
+  const reloadPermissions = async (
+    roleId: number,
+    { isDismissed, submittedIds }: { isDismissed?: () => boolean; submittedIds?: number[] } = {},
+  ): Promise<boolean> => {
     const { data: updatedRole } = await rolesApi.getRoleById(roleId);
     if (!isMounted() || isDismissed?.()) return false;
     setRole(updatedRole);
     const ids = updatedRole.permissions.map(p => p.id);
-    setSelectedPermissionIds(ids);
+    setSelectedPermissionIds(prev => (submittedIds ? keepPendingSelection(ids, submittedIds, prev) : ids));
     setPermissionBaselineIds(ids);
     return true;
   };
@@ -489,7 +494,7 @@ function RoleDetailView() {
         permissionIds: selectedPermissionIds,
         ...(overwrite ? {} : { expectedPermissionIds: permissionBaselineIds }),
       });
-      if (!(await reloadPermissions(role.id))) return;
+      if (!(await reloadPermissions(role.id, { submittedIds: selectedPermissionIds }))) return;
       setIsPermissionsConflictOpen(false);
       toast.success('권한이 저장되었습니다.');
     } catch (error) {
@@ -657,7 +662,7 @@ function RoleDetailView() {
           if (!role) return;
           const { isDismissed } = permissionsReload.capture();
           // 돌려준 Promise 로 창이 불러오기 동안 잠기고(WD-678), 떠난 뒤·적용되지 않은 결과는 창을 닫거나 알리지 않는다(WD-646)
-          return reloadPermissions(role.id, isDismissed)
+          return reloadPermissions(role.id, { isDismissed })
             .then(applied => {
               if (applied) setIsPermissionsConflictOpen(false);
             })
@@ -685,7 +690,8 @@ function RoleDetailView() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>취소</AlertDialogCancel>
-            <AlertDialogAction
+            {/* 닫히는 동안의 두 번째 클릭이 저장을 또 보내지 않게 한 번만 받는다(WD-1974) */}
+            <OnceAlertDialogAction
               variant="destructive"
               onClick={() => {
                 setIsClearPermissionsDialogOpen(false);
@@ -693,7 +699,7 @@ function RoleDetailView() {
               }}
             >
               권한 해제
-            </AlertDialogAction>
+            </OnceAlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
