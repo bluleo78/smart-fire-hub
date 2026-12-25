@@ -12,7 +12,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { DASHBOARD_LIST_KEY } from '@/hooks/queries/useAnalytics';
+import { DASHBOARD_LIST_KEY, dashboardDetailKey } from '@/hooks/queries/useAnalytics';
 import { testAuthValue } from '@/test/testAuthValue';
 import type { Dashboard, DashboardWidget } from '@/types/analytics';
 
@@ -717,6 +717,130 @@ describe('대시보드 편집 화면 — 서버 위젯 목록이 바뀌면 배�
 
     expect(position('테스트 차트')).toBe(editing);
     expect(widgetItem('테스트 차트').style.height).toBe(SAVED_HEIGHT);
+  });
+
+  it('편집 중 다른 곳에서 옮긴 위젯은 건드리지 않았으면 「완료」가 되돌려 저장하지 않는다', async () => {
+    const put1 = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const put3 = captureRequests('PUT', '/analytics/dashboards/1/widgets/3');
+    const rendered = renderServer([W1, W3], { handlers: [put1.handler, put3.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(rendered.user);
+    await moveRight(rendered.user, '셋째 차트');
+    await refetchWhileEditing(rendered, [{ ...W1, height: 6 }, W3]);
+
+    await rendered.user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('button', { name: '편집' });
+    // 내가 옮긴 셋째 위젯만 보내고, 다른 곳에서 키운 첫 위젯은 그 크기로 보인다
+    expect(put3.calls.map((c) => c.body)).toMatchObject([{ positionX: 1 }]);
+    expect(put1.calls).toHaveLength(0);
+    await waitFor(() => expect(widgetItem('테스트 차트').style.height).toBe('520px'));
+  });
+
+  it('편집 중 서버와 다시 맞출 때 건드리지 않은 위젯은 새 자리를 따르고, 바꾼 위젯만 「완료」가 보낸다', async () => {
+    const put1 = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const put3 = captureRequests('PUT', '/analytics/dashboards/1/widgets/3');
+    const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/2', () =>
+      HttpResponse.json(apiErrorBody(404, '위젯을 찾을 수 없습니다.'), { status: 404 }),
+    );
+    const { user, server } = renderServer([W1, W2, W3], { handlers: [put1.handler, put3.handler, del.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    await moveRight(user, '셋째 차트');
+
+    // 다른 곳에서 둘째를 지우고 첫째를 키웠다 — 둘째 삭제가 404 라 서버와 다시 맞춘다
+    server.current = dashboardOf([{ ...W1, height: 6 }, W3]);
+    const alert = await openRemoveConfirm(user, '둘째 차트');
+    await user.click(within(alert).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(widgetItem('테스트 차트').style.height).toBe('520px'));
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('button', { name: '편집' });
+    expect(put1.calls).toHaveLength(0);
+    expect(put3.calls.map((c) => c.body)).toMatchObject([{ positionX: 1 }]);
+  });
+
+  it('일부 저장이 실패하면 다시 「완료」할 때 실패한 위젯만 보낸다', async () => {
+    const put1 = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    let failing = true;
+    const put3 = captureRequests('PUT', '/analytics/dashboards/1/widgets/3', () =>
+      failing ? HttpResponse.json(apiErrorBody(500, '저장 실패'), { status: 500 }) : {},
+    );
+    const { user } = renderServer([W1, W3], { handlers: [put1.handler, put3.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    await moveRight(user, '테스트 차트');
+    await moveRight(user, '셋째 차트');
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await findToast(/위젯 2개 중 1개의 배치를 저장하지 못했습니다/);
+
+    failing = false;
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('button', { name: '편집' });
+    expect(put1.calls).toHaveLength(1);
+    expect(put3.calls).toHaveLength(2);
+  });
+
+  it('일부 저장이 실패한 사이 다른 곳에서 바꾼 자리를, 먼저 저장된 내 옛 자리로 덮어 보이지 않는다', async () => {
+    let failThird = () => {};
+    const thirdFailed = new Promise<void>((resolve) => { failThird = resolve; });
+    const handlers = [
+      http.put(API + '/analytics/dashboards/1/widgets/1', () => {
+        // 내 저장이 끝난 직후 다른 곳에서 첫째를 키웠다 — 재조회가 그 값을 받는다
+        server.current = dashboardOf([{ ...W1, height: 6 }, W3]);
+        return HttpResponse.json({});
+      }),
+      http.put(API + '/analytics/dashboards/1/widgets/3', async () => {
+        await thirdFailed;
+        return HttpResponse.json(apiErrorBody(500, '저장 실패'), { status: 500 });
+      }),
+    ];
+    const { user, server, queryClient } = renderServer([W1, W3], { handlers });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    await moveRight(user, '테스트 차트');
+    await moveRight(user, '셋째 차트');
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    const cachedHeight = () => queryClient.getQueryData<Dashboard>(dashboardDetailKey(1))?.widgets[0].height;
+    await waitFor(() => expect(cachedHeight()).toBe(6));
+
+    failThird();
+    await findToast(/위젯 2개 중 1개의 배치를 저장하지 못했습니다/);
+    expect(cachedHeight()).toBe(6);
+  });
+
+  it('바꾼 것 없이 「완료」하면 재조회에 실패해 있던 상세를 방금 받은 것처럼 바꾸지 않는다', async () => {
+    let failing = false;
+    const { user, queryClient } = renderServer([W1], {
+      respond: (d) => (failing ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(d)),
+    });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    failing = true;
+    const key = dashboardDetailKey(1);
+    await queryClient.invalidateQueries({ queryKey: key });
+    await waitFor(() => expect(queryClient.getQueryState(key)?.status).toBe('error'));
+    const before = queryClient.getQueryState(key)?.dataUpdatedAt;
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('button', { name: '편집' });
+    expect(queryClient.getQueryState(key)).toMatchObject({ status: 'error', dataUpdatedAt: before });
+  });
+
+  it('편집 중 다른 대시보드로 바로 가면 편집을 끝내고 그 대시보드의 위젯을 보인다', async () => {
+    const other = http.get(API + '/analytics/dashboards/2', () =>
+      HttpResponse.json(dashboardOf([W2], { id: 2, name: '둘째 대시보드' })),
+    );
+    const { user } = renderServer([W1], { handlers: [other] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+
+    navigateInApp('/analytics/dashboards/2');
+
+    await screen.findByText('둘째 차트', { exact: true });
+    expect(screen.getByRole('heading', { name: '둘째 대시보드' })).toBeVisible();
+    expect(screen.queryByText('테스트 차트', { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '완료' })).not.toBeInTheDocument();
+    expect(widgetItem('둘째 차트').style.height).toBe(SAVED_HEIGHT);
   });
 
   it('편집 중 다른 사람이 추가한 위젯은 바꾼 것 없이 「완료」한 뒤 저장된 크기로 보인다', async () => {
