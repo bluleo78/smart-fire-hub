@@ -443,12 +443,12 @@ class DataImportServiceTest extends IntegrationTestBase {
     Mockito.verify(asyncJobService, Mockito.never())
         .createJob(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
 
-    // 있는 시트(숨긴 시트 포함)를 지정하면 정상적으로 잡이 시작된다
+    // 있는 시트(숨긴 시트 포함)를 지정하면 정상적으로 잡이 시작된다. 숨긴 시트의 열(hidden_col)은 컬럼 이름과 달라 매핑을 준다(WD-1941).
     ImportStartResponse ok =
         dataImportService.importFile(
             testDatasetId,
             hiddenFirstXlsxUpload(),
-            null,
+            List.of(new ColumnMappingEntry("hidden_col", "name")),
             testUserId,
             "Test User",
             "127.0.0.1",
@@ -496,6 +496,81 @@ class DataImportServiceTest extends IntegrationTestBase {
         .createJob(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
   }
 
+  /** 열 이름이 데이터셋 컬럼(name·age·email)과 하나도 겹치지 않는 xlsx 업로드 파일(WD-1941). */
+  private static MockMultipartFile noMatchingXlsxUpload() throws Exception {
+    return new MockMultipartFile(
+        "file",
+        "nomatch.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        FileHeaderLimitsTest.xlsx(List.of("x", "y"), List.of("1")));
+  }
+
+  /** 내용을 그대로 담은 CSV 업로드 파일 — 열 이름을 테스트마다 정하기 위해서다(WD-1941). */
+  private static MockMultipartFile csvUpload(String content) {
+    return new MockMultipartFile(
+        "file", "test.csv", "text/csv", content.getBytes(StandardCharsets.UTF_8));
+  }
+
+  /**
+   * WD-1941: 데이터셋 컬럼에 들어갈 열이 하나도 없으면(매핑 없이 이름 불일치, 또는 모두 「가져오지 않음」) 시작 요청이 잡을 만들기 전에 400 으로 끝나야 한다.
+   * CSV·엑셀 모두 같다.
+   */
+  @Test
+  void importFile_noMatchingColumn_rejectedBeforeJobIsCreated() throws Exception {
+    List<ColumnMappingEntry> skipAll = List.of(new ColumnMappingEntry("name", null));
+    record Attempt(MockMultipartFile file, List<ColumnMappingEntry> mappings) {}
+    List<Attempt> attempts =
+        List.of(
+            new Attempt(csvUpload("x,y\n1,2\n"), null),
+            new Attempt(csvUpload("name,y\n1,2\n"), skipAll),
+            new Attempt(noMatchingXlsxUpload(), null));
+
+    for (Attempt attempt : attempts) {
+      assertThatThrownBy(
+              () ->
+                  dataImportService.importFile(
+                      testDatasetId,
+                      attempt.file(),
+                      attempt.mappings(),
+                      testUserId,
+                      "Test User",
+                      "127.0.0.1",
+                      "TestAgent"))
+          .isExactlyInstanceOf(InvalidFileHeaderException.class)
+          .hasMessage(DataImportService.NO_IMPORTABLE_COLUMN);
+    }
+    Mockito.verify(asyncJobService, Mockito.never())
+        .createJob(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+  }
+
+  /** WD-1941: 거절된 시작 요청은 잡을 남기지 않으므로 같은 데이터셋의 다음 가져오기가 409 로 막히지 않는다. */
+  @Test
+  void importFile_afterNoMatchingColumnRejection_nextImportStarts() throws Exception {
+    assertThatThrownBy(
+            () ->
+                dataImportService.importFile(
+                    testDatasetId,
+                    csvUpload("x,y\n1,2\n"),
+                    null,
+                    testUserId,
+                    "Test User",
+                    "127.0.0.1",
+                    "TestAgent"))
+        .isExactlyInstanceOf(InvalidFileHeaderException.class);
+
+    ImportStartResponse next =
+        dataImportService.importFile(
+            testDatasetId,
+            csvUpload("name,age,email\nAlice,30,alice@example.com\n"),
+            null,
+            testUserId,
+            "Test User",
+            "127.0.0.1",
+            "TestAgent");
+
+    assertThat(next.status()).isEqualTo("PENDING");
+  }
+
   /**
    * 시트 목록이 깨진 xlsb: 미리보기는 첫 시트로 떨어져 그 이름을 돌려주고, 화면·AI 는 그 이름을 검증·가져오기에 다시 보낸다. 그 이름으로 검증·가져오기가 되어야
    * 한다 — 예전에 가져와지던 파일이 계속 가져와지게(PR #792 리뷰).
@@ -520,11 +595,12 @@ class DataImportServiceTest extends IntegrationTestBase {
                 List.of(new ColumnMappingEntry("sheet", "name")),
                 sameSheet))
         .isNotNull();
+    // 시트의 열(sheet)은 컬럼 이름과 달라 검증과 같은 매핑을 준다(WD-1941).
     ImportStartResponse started =
         dataImportService.importFile(
             testDatasetId,
             upload.get(),
-            null,
+            List.of(new ColumnMappingEntry("sheet", "name")),
             testUserId,
             "Test User",
             "127.0.0.1",

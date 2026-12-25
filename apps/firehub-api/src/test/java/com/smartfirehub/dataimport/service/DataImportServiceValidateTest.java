@@ -114,6 +114,24 @@ class DataImportServiceValidateTest extends IntegrationTestBase {
     assertThat(res.errorRows()).isEqualTo(200);
   }
 
+  /** WD-1941: 데이터셋 컬럼에 들어갈 열이 하나도 없으면 사전 검증도 시작 요청과 같은 문구의 400 으로 거절한다. */
+  @Test
+  void validateImport_noMatchingColumn_rejected() {
+    MockMultipartFile file =
+        new MockMultipartFile(
+            "file", "nomatch.csv", "text/csv", "x\n1\n".getBytes(StandardCharsets.UTF_8));
+
+    assertThatThrownBy(
+            () ->
+                dataImportService.validateImport(
+                    testDatasetId, file, List.of(new ColumnMappingEntry("nope", "name"))))
+        .isExactlyInstanceOf(InvalidFileHeaderException.class)
+        .hasMessage(DataImportService.NO_IMPORTABLE_COLUMN);
+    assertThatThrownBy(() -> dataImportService.validateImport(testDatasetId, file, null))
+        .isExactlyInstanceOf(InvalidFileHeaderException.class)
+        .hasMessage(DataImportService.NO_IMPORTABLE_COLUMN);
+  }
+
   // ── WD-612: 헤더 크기 상한 — 미리보기·사전 검증이 같은 400 예외로 거절, 샘플 값은 표시용으로만 자른다 ──
 
   /** c1..cN 헤더 + 같은 너비 데이터 한 줄 CSV 업로드 파일. */

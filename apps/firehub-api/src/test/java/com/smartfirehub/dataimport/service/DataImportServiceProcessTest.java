@@ -86,10 +86,15 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
       String amount = (i == badRowIndex) ? "notanumber" : String.valueOf(1000 + i);
       csv.append("User").append(i).append(",").append(amount).append("\n");
     }
+    return writeRawCsv(csv.toString());
+  }
+
+  /** 헤더까지 직접 정한 CSV 임시 파일을 만든다 — 데이터셋 컬럼과 다른 열 이름도 쓸 수 있다. */
+  private Path writeRawCsv(String content) throws Exception {
     Path tempDir = Path.of(System.getProperty("java.io.tmpdir"), "firehub-test");
     Files.createDirectories(tempDir);
     Path tempFile = Files.createTempFile(tempDir, "process-test-", ".csv");
-    Files.writeString(tempFile, csv.toString(), StandardCharsets.UTF_8);
+    Files.writeString(tempFile, content, StandardCharsets.UTF_8);
     return tempFile;
   }
 
@@ -280,11 +285,17 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
   }
 
   private void runImport(String jobId, Long datasetId, Path csv, String mode) throws Exception {
+    runImport(jobId, datasetId, csv, "", mode);
+  }
+
+  /** 열 매핑 JSON 파일 경로(없으면 빈 문자열)까지 넘기는 형태. */
+  private void runImport(
+      String jobId, Long datasetId, Path csv, String mappingsPath, String mode) throws Exception {
     dataImportService.processImport(
         jobId,
         datasetId,
         csv.toString(),
-        "",
+        mappingsPath,
         "",
         "geom.csv",
         Files.size(csv),
@@ -804,5 +815,113 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
 
     Mockito.verify(asyncJobService).failJob(jobId, ColumnMappingEntry.INCOMPLETE_MAPPING_MESSAGE);
     assertThat(countRows(tableName)).isZero();
+  }
+
+  // ---- WD-1941: 파일에서 데이터셋으로 들어갈 열이 하나도 없는 임포트 ----
+
+  /** null 허용 name(TEXT)·cnt(INTEGER) 데이터셋을 만들고 기존 행 3개를 APPEND 로 넣어 둔다. */
+  private Long createSeededNameCntDataset(String tableName, boolean namePrimaryKey)
+      throws Exception {
+    Long datasetId =
+        datasetService
+            .createDataset(
+                new CreateDatasetRequest(
+                    "No Matching Column " + tableName,
+                    tableName,
+                    "WD-1941 맞는 열 없음 회귀",
+                    null,
+                    "TABLE",
+                    "SOURCE",
+                    List.of(
+                        new DatasetColumnRequest(
+                            "name",
+                            "Name",
+                            "TEXT",
+                            null,
+                            !namePrimaryKey,
+                            false,
+                            null,
+                            namePrimaryKey),
+                        new DatasetColumnRequest("cnt", "Cnt", "INTEGER", null, true, false, null)),
+                    null),
+                testUserId)
+            .id();
+    runImport(tableName + "-seed", datasetId, writeRawCsv("name,cnt\na,1\nb,2\nc,3\n"), "APPEND");
+    assertThat(countRows(tableName)).isEqualTo(3);
+    return datasetId;
+  }
+
+  /** 잡이 거절 문구로 실패했고 기존 행 3개가 그대로인지 본다. */
+  private void assertRejectedAndRowsKept(String jobId, String tableName) {
+    assertThat(countRows(tableName)).isEqualTo(3);
+    Mockito.verify(asyncJobService).failJob(jobId, DataImportService.NO_IMPORTABLE_COLUMN);
+  }
+
+  /** WD-1941 원 사례: 매핑 없는 REPLACE 에서 이름이 하나도 안 맞으면 기존 행을 지우지 않는다. */
+  @Test
+  void noMatchingColumn_replaceWithoutMappings_failsJobAndKeepsRows() throws Exception {
+    String tableName = "process_nomatch_replace";
+    Long datasetId = createSeededNameCntDataset(tableName, false);
+
+    runImport("nomatch-replace", datasetId, writeRawCsv("x,y\n1,2\n"), "REPLACE");
+
+    assertRejectedAndRowsKept("nomatch-replace", tableName);
+  }
+
+  /** 이름은 맞지만 모두 「가져오지 않음」으로 매핑한 REPLACE 도 기존 행을 지우지 않는다. */
+  @Test
+  void noMatchingColumn_replaceWithAllUnmapped_failsJobAndKeepsRows() throws Exception {
+    String tableName = "process_nomatch_unmapped";
+    Long datasetId = createSeededNameCntDataset(tableName, false);
+    Path csv = writeRawCsv("name,cnt\nz,9\n");
+    Path mappings = Files.createTempFile(csv.getParent(), "mappings-", ".json");
+    Files.writeString(
+        mappings,
+        "[{\"fileColumn\":\"name\",\"datasetColumn\":null},"
+            + "{\"fileColumn\":\"cnt\",\"datasetColumn\":null}]");
+
+    runImport("nomatch-unmapped", datasetId, csv, mappings.toString(), "REPLACE");
+
+    assertRejectedAndRowsKept("nomatch-unmapped", tableName);
+  }
+
+  /** PK 데이터셋도 필수 값 오류가 아니라 「맞는 열 없음」 사유로 끝나야 한다. */
+  @Test
+  void noMatchingColumn_replaceWithPrimaryKey_failsJobAndKeepsRows() throws Exception {
+    String tableName = "process_nomatch_pk";
+    Long datasetId = createSeededNameCntDataset(tableName, true);
+
+    runImport("nomatch-pk", datasetId, writeRawCsv("x,y\n1,2\n"), "REPLACE");
+
+    assertRejectedAndRowsKept("nomatch-pk", tableName);
+  }
+
+  /** APPEND 는 기존 행을 지우지 않지만 빈 행을 더하지도 않아야 한다. */
+  @Test
+  void noMatchingColumn_append_insertsNothing() throws Exception {
+    String tableName = "process_nomatch_append";
+    Long datasetId = createSeededNameCntDataset(tableName, false);
+
+    runImport("nomatch-append", datasetId, writeRawCsv("x,y\n1,2\n"), "APPEND");
+
+    assertRejectedAndRowsKept("nomatch-append", tableName);
+  }
+
+  /** 일부 열만 맞는 파일은 지금처럼 받는다 — 거절 규칙이 넓어지지 않게 고정한다. */
+  @Test
+  void oneMatchingColumn_replace_succeeds() throws Exception {
+    String tableName = "process_onematch_replace";
+    Long datasetId = createSeededNameCntDataset(tableName, false);
+
+    runImport("onematch-replace", datasetId, writeRawCsv("name,zzz\nz,9\n"), "REPLACE");
+
+    assertThat(countRows(tableName)).isEqualTo(1);
+    // 남은 한 행은 기존 행이 아니라 파일에서 가져온 행이어야 한다.
+    assertThat(
+            dataDsl.fetchValue(
+                "SELECT name FROM " + org.jooq.impl.DSL.name("data", tableName).toString()))
+        .isEqualTo("z");
+    Mockito.verify(asyncJobService, Mockito.never())
+        .failJob(Mockito.anyString(), Mockito.anyString());
   }
 }
