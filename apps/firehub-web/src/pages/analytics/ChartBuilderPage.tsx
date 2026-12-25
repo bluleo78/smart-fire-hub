@@ -16,7 +16,7 @@ import { ChartConfigWithheldNotice } from '../../components/analytics/ChartConfi
 import { MemoChartRenderer } from '../../components/analytics/ChartRenderer';
 import { ChartTableToggle } from '../../components/analytics/ChartTableToggle';
 import { ChartTypeSelector } from '../../components/analytics/ChartTypeSelector';
-import { hasMixedSignValues, isNonNumericValue, isNumericColumn, isScatterXNotNumeric, isWeightColumn } from '../../components/analytics/numeric-columns';
+import { hasMixedSignValues, isEmptyValue, isNonNumericValue, isNumericColumn, isScatterXNotNumeric, isWeightColumn } from '../../components/analytics/numeric-columns';
 import { SharedReadOnlyNotice } from '../../components/analytics/SharedReadOnlyNotice';
 import { EditConflictDialog } from '../../components/EditConflictDialog';
 import { DetailPageTitle } from '../../components/PageTitleSync';
@@ -117,14 +117,19 @@ function countDistinctKeys(cols: string[], rows: Record<string, unknown>[]): num
 }
 
 /**
- * 날짜 컬럼인가 — 앞 10행 중 하나라도 YYYY-MM-DD 를 담은 문자열이면 날짜로 본다.
- * 추천 타입(recommendChartType)과 선·영역의 기본 X축(buildDefaultConfig)이 같은 판정을 쓰게 함께 쓴다(WD-2023).
+ * 날짜 컬럼인가 — 비어 있지 않은 앞 10개 값 중 하나라도 YYYY-MM-DD 를 담은 문자열이면 날짜로 본다(앞쪽 행의 날짜가 비어 있어도 알아보게).
+ * 추천 타입(recommendChartType)과 시간 축 차트의 기본 X축(buildDefaultConfig)이 같은 판정을 쓰게 함께 쓴다(WD-2023).
  */
 function isDateColumn(col: string, rows: Record<string, unknown>[]): boolean {
-  return rows.slice(0, 10).some((r) => {
-    const v = r[col];
-    return typeof v === 'string' && /\d{4}-\d{2}-\d{2}/.test(v);
-  });
+  let seen = 0;
+  for (const row of rows) {
+    const v = row[col];
+    if (isEmptyValue(v)) continue;
+    if (typeof v === 'string' && /\d{4}-\d{2}-\d{2}/.test(v)) return true;
+    seen += 1;
+    if (seen === 10) break;
+  }
+  return false;
 }
 
 function recommendChartType(
@@ -189,6 +194,9 @@ function recommendChartType(
 /** X축도 숫자 축인 차트 타입 — 타입을 바꿀 때 문자 X축을 숫자 컬럼으로 바꾼다(WD-308) */
 const NUMERIC_X_AXIS_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['SCATTER', 'HISTOGRAM']);
 
+/** X축이 시간 흐름인 차트 타입 — 컬럼 순서와 상관없이 첫 날짜 컬럼을 기본 X축으로 잡는다(WD-2023) */
+const TIME_X_AXIS_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['LINE', 'AREA', 'CANDLESTICK']);
+
 // 「대시보드로 가기」 토스트 고정 id — 다시 띄우면 대체되고 언마운트·차트 변경 때 이 id 로 닫는다(WD-1148)
 const GUARD_CANCEL_TOAST_ID = 'chart-added-to-dashboard';
 
@@ -214,12 +222,15 @@ function buildDefaultConfig(
   const numericCols = candidates.filter(isNumeric);
   const nonNumericCols = candidates.filter((c) => !isNumeric(c));
   const categoryCols = nonNumericCols; // 날짜 포함 비수치 컬럼
+  // 시간 축 차트는 첫 날짜 컬럼, 그 밖이거나 날짜가 없으면 첫 비수치 컬럼을 X축으로 잡는다(WD-2023)
+  const dateCol = TIME_X_AXIS_TYPES.has(chartType) ? nonNumericCols.find((c) => isDateColumn(c, rows)) : undefined;
+  const defaultXAxis = dateCol ?? nonNumericCols[0] ?? fallbackCol;
 
   // CANDLESTICK: 시가/고가/저가/종가 컬럼을 자동 매핑
   if (chartType === 'CANDLESTICK') {
     const lowerMap = Object.fromEntries(columns.map((c) => [c.toLowerCase(), c]));
     return {
-      xAxis: nonNumericCols[0] ?? fallbackCol,
+      xAxis: defaultXAxis,
       yAxis: [],
       open: lowerMap['open'],
       high: lowerMap['high'],
@@ -261,17 +272,13 @@ function buildDefaultConfig(
     };
   }
 
-  // 선·영역은 시간 흐름을 그리므로 컬럼 순서와 상관없이 첫 날짜 컬럼을 X축으로 잡는다(WD-2023). 날짜가 없으면 첫 비수치 컬럼.
-  const dateCol =
-    chartType === 'LINE' || chartType === 'AREA' ? nonNumericCols.find((c) => isDateColumn(c, rows)) : undefined;
-  const xAxis = dateCol ?? nonNumericCols[0] ?? fallbackCol;
   const yAxis =
     chartType === 'PIE' || chartType === 'DONUT'
       ? numericCols.slice(0, 1)
       : numericCols.slice(0, 3);
 
   return {
-    xAxis,
+    xAxis: defaultXAxis,
     yAxis,
     showLegend: true,
     showGrid: true,
@@ -1032,6 +1039,10 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     showGrid: true,
     stacked: false,
   });
+  // 지금 X축이 어떻게 정해졌는가(WD-2023).
+  // - picked: 사용자가 정했다(직접 고름·저장된 차트). 거짓이면 자동으로 잡은 축이라 선·영역 등으로 바꿀 때 날짜로 옮겨도 된다.
+  // - dateSwap: 자동으로 날짜로 옮긴 앞·뒤 설정. 다른 타입으로 나갈 때 되돌려, 타입을 왕복하면 원래 설정과 같아지게 한다(「미저장 변경사항」이 남지 않게, WD-1191).
+  const xAxisSourceRef = useRef<{ picked: boolean; dateSwap?: { before: ChartConfig; after: ChartConfig } }>({ picked: false });
   const [queryColumns, setQueryColumns] = useState<string[]>([]);
   // 쿼리 응답이 돌아온 시점의 최신 차트 타입·컬럼 — handleRunQuery 는 await 로 응답을 기다리는 동안 사용자가
   // 타입을 바꿀 수 있어, 클릭 시점에 캡처된 값(클로저)을 쓰면 보이는 타입과 만들어진 설정이 어긋난다(WD-1212 후속).
@@ -1259,7 +1270,10 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     setSelectedQueryId(chart.savedQueryId);
     setChartType(chart.chartType);
     // 가려진 차트는 config 가 null 이다 — 기본 config 를 그대로 둬 렌더러가 null 에서 깨지지 않게 한다(WD-31②).
-    if (chart.config) setConfig(chart.config);
+    if (chart.config) {
+      setConfig(chart.config);
+      xAxisSourceRef.current = { picked: true }; // 저장된 축은 타입을 바꿔도 지킨다(WD-2023)
+    }
     saveDialogRef.current?.setForm({
       name: chart.name,
       description: chart.description ?? '',
@@ -1356,6 +1370,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
           const recommendedConfig = buildDefaultConfig(result.columns, result.rows, recommended);
           setChartType(recommended);
           setConfig(recommendedConfig);
+          xAxisSourceRef.current = { picked: false };
           // (WD-1191 리뷰 지적 1) 자동 추천은 markDirty 를 켜지 않으므로 기준이 추천 이전 상태로 남는다.
           // 그대로 두면 이후 타입 왕복으로 추천 상태에 돌아와도 기준과 달라 「미저장 변경사항」과 이탈 확인이
           // 남으므로, 아직 미저장 표시가 아닐 때만 추천 결과를 기준으로 다시 잡는다.
@@ -1373,6 +1388,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
             result.columns.some((col, i) => col !== previousColumns[i]);
           if (columnsChanged) {
             setConfig(buildDefaultConfig(result.columns, result.rows, chartTypeRef.current));
+            // 지도 설정에는 X축이 없다 — 지도에 맡겨 둔 설정의 축을 사용자가 골랐는지는 그대로 기억한다(WD-2023)
+            if (chartTypeRef.current !== 'MAP') xAxisSourceRef.current = { picked: false };
           }
         }
       }
@@ -1420,16 +1437,45 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     }
     if (queryColumns.length > 0 && (!config.xAxis || switchingToOrFromMap)) {
       setConfig(buildDefaultConfig(queryColumns, queryRows, type));
+      // 지도로 들어갈 때는 맡겨 둔 설정의 축을 사용자가 골랐는지 기억해 둔다 — 돌아올 때 되살린다(WD-2023)
+      if (type !== 'MAP') xAxisSourceRef.current = { picked: false };
       return;
     }
     applyTypeToConfig(config, type);
   };
 
+  /** 자동으로 잡힌 X축을 첫 날짜 컬럼으로 옮긴 설정 — 사용자가 고른 축이거나 날짜가 없으면 그대로 돌려준다(WD-2023) */
+  const moveXAxisToDate = (base: ChartConfig, type: ChartType): ChartConfig => {
+    if (xAxisSourceRef.current.picked) return base;
+    const defaults = buildDefaultConfig(queryColumns, queryRows, type);
+    if (defaults.xAxis === base.xAxis || !isDateColumn(defaults.xAxis, queryRows)) return base;
+    // 히트맵의 열처럼 날짜가 Y축에 있었으면 같은 컬럼이 두 축에 놓이므로 빼고, 남은 Y축이 없으면 기본 숫자 컬럼을 둔다
+    let yAxis = base.yAxis;
+    if (yAxis.includes(defaults.xAxis)) {
+      const restY = yAxis.filter((col) => col !== defaults.xAxis);
+      yAxis = restY.length > 0 ? restY : defaults.yAxis;
+    }
+    const after = { ...base, xAxis: defaults.xAxis, yAxis };
+    xAxisSourceRef.current = { picked: false, dateSwap: { before: base, after } };
+    return after;
+  };
+
+  /** 날짜로 옮겼던 축을 되돌린 설정 — X축을 직접 고르면 dateSwap 이 지워지고, 그사이 바꾼 Y축은 그대로 둔다(WD-2023) */
+  const undoDateSwap = (base: ChartConfig): ChartConfig => {
+    const swap = xAxisSourceRef.current.dateSwap;
+    if (!swap) return base;
+    xAxisSourceRef.current = { picked: false };
+    return { ...base, xAxis: swap.before.xAxis, yAxis: base.yAxis === swap.after.yAxis ? swap.before.yAxis : base.yAxis };
+  };
+
   // 타입에 맞게 설정을 보정해 반영한다 — base 가 현재 설정과 다르면(되살린 설정) 그것을 반영하고,
-  // 산점도·히스토그램은 X축도 숫자 축이라 문자 X축을 숫자 컬럼으로 바꾼다(WD-308)
+  // 산점도·히스토그램은 X축도 숫자 축이라 문자 X축을 숫자 컬럼으로 바꾼다(WD-308).
+  // 시간 축 차트(선·영역·캔들스틱)는 자동으로 잡힌 X축만 첫 날짜 컬럼으로 바꾸고, 나갈 때 되돌린다(WD-2023)
   const applyTypeToConfig = (base: ChartConfig, type: ChartType) => {
-    if (base !== config) setConfig(base);
-    const config_ = base;
+    const isTimeAxis = TIME_X_AXIS_TYPES.has(type);
+    const config_ = isTimeAxis ? moveXAxisToDate(base, type) : undoDateSwap(base);
+    if (config_ !== config) setConfig(config_);
+    if (isTimeAxis) return;
     // 산점도·히스토그램은 X축도 숫자 축이다 — 다른 타입에서 고른 문자 X축(예: city)이 남으면 아무것도 그려지지 않으므로,
     // 숫자 컬럼이 있으면 첫 숫자 컬럼으로 바꾼다(WD-308). 숫자 판단은 빈 값을 세지 않는 isWeightColumn 으로 — 드문드문 빈 측정값 컬럼을
     // 문자로 오인해 바꾸지 않게. 숫자 컬럼이 없으면 그대로 두고 미리보기가 안내한다.
@@ -1445,6 +1491,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
         // Y 를 채울 숫자 컬럼이 없으면 바꾸지 않는다 — 산점도는 어차피 못 그리고, 되돌아갈 때 원래 X·Y 만 잃는다(WD-1955)
         if (type === 'SCATTER' && yAxis.length === 0) return;
         setConfig({ ...config_, xAxis: numericX, yAxis });
+        // 자동으로 바꾼 숫자 축이다 — 선으로 바꿀 때 사용자가 고른 축으로 보지 않게 한다(WD-2023)
+        xAxisSourceRef.current = { picked: false };
       }
     }
   };
@@ -1452,6 +1500,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   // 축 설정 변경 — AxisConfigPanel에 전달
   const handleConfigChange = (next: ChartConfig) => {
     markDirty();
+    if (next.xAxis !== config.xAxis) xAxisSourceRef.current = { picked: true };
     setConfig(next);
   };
 
