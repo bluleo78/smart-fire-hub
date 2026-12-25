@@ -23,9 +23,17 @@ import java.util.Map;
  */
 public interface DashboardStatsRepository {
 
-  /** 최근 임포트 한 건 — 감사 결과값(SUCCESS/FAILURE)을 그대로 든다. 화면 상태값으로 바꾸는 것은 서비스가 한다. */
+  /**
+   * 최근 임포트 한 건 — 감사 결과값(SUCCESS/FAILURE)을 그대로 든다. 화면 상태값으로 바꾸는 것은 서비스가 한다. id 는 감사 로그 id,
+   * datasetId 는 임포트 대상 데이터셋이다(홈 행 링크, WD-1958).
+   */
   record RecentImportRow(
-      Long id, String datasetName, String fileName, String result, LocalDateTime actionTime) {}
+      Long id,
+      Long datasetId,
+      String datasetName,
+      String fileName,
+      String result,
+      LocalDateTime actionTime) {}
 
   /** 마지막 실행이 실패인 활성 파이프라인 한 건 — 마지막 실패·성공 시각으로 서비스가 심각도·설명을 정한다. */
   record FailedPipelineRow(

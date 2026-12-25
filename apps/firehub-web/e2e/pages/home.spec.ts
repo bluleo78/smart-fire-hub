@@ -432,6 +432,7 @@ test.describe('홈 페이지', () => {
       activePipelines: 3,
       recentImports: Array.from({ length: 5 }, (_, i) => ({
         id: i + 1,
+        datasetId: i + 1,
         datasetName: `데이터셋 ${i + 1}`,
         fileName: `file_${i + 1}.csv`,
         status: 'COMPLETED',
@@ -439,6 +440,7 @@ test.describe('홈 페이지', () => {
       })),
       recentExecutions: Array.from({ length: 5 }, (_, i) => ({
         id: i + 1,
+        pipelineId: i + 1,
         pipelineName: `파이프라인 ${i + 1}`,
         status: 'COMPLETED',
         createdAt: '2026-05-15T10:00:00',
@@ -497,10 +499,10 @@ test.describe('홈 페이지', () => {
       totalPipelines: 5,
       activePipelines: 3,
       recentImports: opts.imports
-        ? [{ id: 1, datasetName: '임포트 데이터셋', fileName: 'a.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' }]
+        ? [{ id: 1, datasetId: 1, datasetName: '임포트 데이터셋', fileName: 'a.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' }]
         : [],
       recentExecutions: opts.executions
-        ? [{ id: 1, pipelineName: '실행 파이프라인', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' }]
+        ? [{ id: 1, pipelineId: 1, pipelineName: '실행 파이프라인', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' }]
         : [],
     });
   }

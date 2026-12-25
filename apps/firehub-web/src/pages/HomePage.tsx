@@ -60,6 +60,12 @@ const HEALTH_METRIC_BUTTON_CLASS =
 // WD-1588: Tab 초점 때 브라우저 기본 1px 윤곽 대신 디자인 시스템 3px 링(rounded-md 로 링 모서리를 둥글게)
 const HOME_LINK_HIT_AREA = `inline-flex min-h-8 min-w-8 items-center justify-center -my-1.5 rounded-md ${FOCUS_RING}`;
 
+/** 「최근 …」 카드 네 개가 함께 쓰는 행 모양·hover (WD-1958) */
+const RECENT_ROW_CLASS = 'flex items-center justify-between py-1.5 px-1.5 -mx-1.5 rounded hover:bg-accent transition-colors';
+
+/** 「최근 임포트」·「최근 실행」 행 링크 클래스 (WD-1958) — 행 전체가 링크라 키보드 초점 링을 더한다. */
+const RECENT_ROW_LINK_CLASS = `${RECENT_ROW_CLASS} ${FOCUS_RING}`;
+
 
 /**
  * 건강 상태바 지표의 총계 「N개」와 뒤 배지와의 구분(WD-1205).
@@ -575,7 +581,7 @@ export default function HomePage() {
                   {dashboardsData.content.map((dashboard) => (
                     <button
                       key={dashboard.id}
-                      className="w-full text-left flex items-center justify-between py-1.5 px-1.5 -mx-1.5 rounded hover:bg-accent transition-colors group"
+                      className={`w-full text-left group ${RECENT_ROW_CLASS}`}
                       onClick={() => navigate(`/analytics/dashboards/${dashboard.id}`)}
                     >
                       {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
@@ -630,7 +636,7 @@ export default function HomePage() {
                   {datasetsData.content.map((ds) => (
                     <button
                       key={ds.id}
-                      className="w-full text-left flex items-center justify-between py-1.5 px-1.5 -mx-1.5 rounded hover:bg-accent transition-colors group"
+                      className={`w-full text-left group ${RECENT_ROW_CLASS}`}
                       onClick={() => navigate(`/data/datasets/${ds.id}`)}
                     >
                       <div className="flex items-center gap-2 min-w-0">
@@ -704,7 +710,8 @@ export default function HomePage() {
               <CardContent className="px-3 pt-1 pb-2">
                 <div>
                   {stats.recentImports.slice(0, 5).map((imp) => (
-                    <div key={imp.id} className="flex items-center justify-between py-1.5">
+                    // WD-1958: 행을 누르면 임포트한 데이터셋으로 — 링크라 새 탭 열기·키보드가 그대로 된다
+                    <Link key={imp.id} to={`/data/datasets/${imp.datasetId}`} className={RECENT_ROW_LINK_CLASS}>
                       <div className="min-w-0 flex-1">
                         {/* WD-1338: 말줄임된 이름·파일명을 hover 로 전체 확인 */}
                         <p className="truncate text-sm" title={imp.datasetName || undefined}>{imp.datasetName}</p>
@@ -716,7 +723,7 @@ export default function HomePage() {
                         </Badge>
                         <span className="text-xs text-muted-foreground">{timeAgo(imp.createdAt)}</span>
                       </div>
-                    </div>
+                    </Link>
                   ))}
                 </div>
               </CardContent>
@@ -739,7 +746,8 @@ export default function HomePage() {
               <CardContent className="px-3 pt-1 pb-2">
                 <div>
                   {stats.recentExecutions.slice(0, 5).map((exec) => (
-                    <div key={exec.id} className="flex items-center justify-between py-1.5">
+                    // WD-1958: 행을 누르면 그 실행 화면으로 — 같은 이름의 파이프라인이 있어도 id 로 간다
+                    <Link key={exec.id} to={`/pipelines/${exec.pipelineId}/executions/${exec.id}`} className={RECENT_ROW_LINK_CLASS}>
                       {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
                       <p className="truncate text-sm min-w-0 flex-1" title={exec.pipelineName || undefined}>{exec.pipelineName}</p>
                       <div className="flex items-center gap-1.5 shrink-0 ml-2">
@@ -748,7 +756,7 @@ export default function HomePage() {
                         </Badge>
                         <span className="text-xs text-muted-foreground">{timeAgo(exec.createdAt)}</span>
                       </div>
-                    </div>
+                    </Link>
                   ))}
                 </div>
               </CardContent>

@@ -8,6 +8,7 @@
 export const FOCUS_RING = 'outline-none focus-visible:ring-[3px] focus-visible:ring-ring';
 
 /**
- * 안쪽(inset) 초점 링 — 스크롤 영역(overflow) 가장자리에 붙어 바깥 링이 잘리는 요소(사이드바 링크·섹션 토글)에 쓴다.
+ * 안쪽(inset) 초점 링 — 스크롤 영역(overflow) 가장자리에 붙어 바깥 링이 잘리는 요소(사이드바 링크·섹션 토글·활동 피드 행)에 쓴다.
+ * 고대비(forced-colors)의 전역 outline 도 잘리지 않게 안쪽으로 당긴다 — 보통 모드에서는 outline 이 없어 보이는 차이가 없다(WD-1958).
  */
-export const FOCUS_RING_INSET = `${FOCUS_RING} focus-visible:ring-inset`;
+export const FOCUS_RING_INSET = `${FOCUS_RING} focus-visible:ring-inset focus-visible:-outline-offset-2`;

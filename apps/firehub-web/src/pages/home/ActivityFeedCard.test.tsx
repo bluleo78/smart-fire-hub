@@ -135,6 +135,53 @@ describe('ActivityFeedCard 행 제목 (WD-1534)', () => {
   });
 });
 
+/**
+ * 활동 행 링크 시험 (WD-1958)
+ *
+ * 행을 누르면 그 활동의 대상 화면으로 간다. PIPELINE 활동은 id 가 실행 id, entityId 가 파이프라인 id 라
+ * 두 값을 다르게 둬 뒤바뀜을 잡는다.
+ */
+describe('ActivityFeedCard 행 링크 (WD-1958)', () => {
+  it('행을 누르면 대상 화면으로 간다 (WD-1958)', async () => {
+    const items = [
+      createActivityItem({ id: 70, eventType: 'PIPELINE_COMPLETED', entityType: 'PIPELINE', entityId: 7, title: '실행 활동' }),
+      createActivityItem({ id: 90, entityType: 'DATASET', entityId: 9, title: '데이터셋 활동' }),
+    ];
+    const { user, location } = renderScreen(<ActivityFeedCard canReadPipeline canWritePipeline pipelineTotal={1} />, {
+      handlers: [http.get('/api/v1/dashboard/activity', () => HttpResponse.json(createActivityFeedResponse(items)))],
+    });
+    const execLink = await screen.findByRole('link', { name: /실행 활동/ });
+    const datasetLink = screen.getByRole('link', { name: /데이터셋 활동/ });
+    expect(execLink).toHaveAttribute('href', '/pipelines/7/executions/70');
+    expect(datasetLink).toHaveAttribute('href', '/data/datasets/9');
+    // 스크롤 상자가 바깥 링을 자르므로 안쪽 초점 링
+    expect(execLink).toHaveClass('focus-visible:ring-inset');
+
+    // 마우스 클릭
+    await user.click(execLink);
+    expect(location()).toBe('/pipelines/7/executions/70');
+    // 키보드 Enter
+    datasetLink.focus();
+    await user.keyboard('{Enter}');
+    expect(location()).toBe('/data/datasets/9');
+  });
+
+  it('초점을 가진 행이 배경 재조회로 사라지면 초점이 같은 자리의 이웃 행으로 간다 (WD-1958)', async () => {
+    // 첫 응답은 활동 1·2, 다시 조회하면 새 활동(0)이 앞에 끼어 활동 2 가 받은 범위 밖으로 밀린다
+    const api = activityApi((q) =>
+      createActivityFeedResponse(q.pageCall === 0 ? items(1, 2) : items(0, 1), { totalCount: 2, hasMore: false }),
+    );
+    const { queryClient } = renderFeed(api);
+    const last = await screen.findByRole('link', { name: /활동 2/ });
+    act(() => last.focus());
+    await act(() => queryClient.invalidateQueries({ queryKey: ['dashboard', 'activity'] }));
+
+    expect(await screen.findByRole('link', { name: /활동 0/ })).toBeInTheDocument();
+    expect(last).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /활동 1/ })).toHaveFocus();
+  });
+});
+
 /* ───────────────────────────────────────────────────────────────────────────
  * WD-1440 이전: 활동 피드 드리프트·필터 (E2E home-activity-feed-drift·home-activity-filter-inp)
  * ─────────────────────────────────────────────────────────────────────────── */

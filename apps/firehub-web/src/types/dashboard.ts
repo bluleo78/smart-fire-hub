@@ -1,5 +1,7 @@
 export interface RecentImportResponse {
   id: number;
+  /** 임포트 대상 데이터셋 id — id 는 감사 로그 id 라 이동에는 이 값을 쓴다 (WD-1958) */
+  datasetId: number;
   datasetName: string;
   fileName: string;
   status: string;
@@ -8,6 +10,8 @@ export interface RecentImportResponse {
 
 export interface RecentExecutionResponse {
   id: number;
+  /** 실행한 파이프라인 id — 실행 화면 주소에 쓴다 (WD-1958) */
+  pipelineId: number;
   pipelineName: string;
   status: string;
   createdAt: string;

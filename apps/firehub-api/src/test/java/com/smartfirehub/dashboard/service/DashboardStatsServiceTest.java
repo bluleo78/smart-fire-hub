@@ -219,6 +219,10 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
     boolean hasCompleted =
         imports.stream().anyMatch(imp -> imp.id() != null && "COMPLETED".equals(imp.status()));
     assertThat(hasCompleted).isTrue();
+    // WD-1958: 행 링크가 갈 데이터셋 id 는 감사 로그 id 가 아니라 임포트한 데이터셋이다
+    assertThat(imports)
+        .extracting(RecentImportResponse::datasetId)
+        .containsExactly(activeSourceDatasetId);
   }
 
   /** audit_log의 IMPORT FAILURE 결과가 recentImports에서 "FAILED"로 변환되는지 검증. */
@@ -352,6 +356,10 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
     if (execs.size() >= 2) {
       assertThat(execs.get(0).createdAt()).isAfterOrEqualTo(execs.get(1).createdAt());
     }
+    // WD-1958: 행 링크가 갈 파이프라인 id 는 그 실행의 파이프라인이다(최신이 앞)
+    assertThat(execs)
+        .extracting(com.smartfirehub.dashboard.dto.RecentExecutionResponse::pipelineId)
+        .containsExactly(sourcePipeline2Id, sourcePipeline1Id);
   }
 
   // ======================================================================

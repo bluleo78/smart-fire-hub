@@ -146,7 +146,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
     Condition visible = JooqDatasetVisibility.condition(visibility);
     Field<String> metadataFileName = field("audit_log.metadata->>'fileName'", String.class);
 
-    return dsl.select(AL_ID, D_NAME, metadataFileName, AL_RESULT, AL_ACTION_TIME)
+    // D_ID 는 홈 행 링크가 갈 데이터셋 id 다(WD-1958).
+    return dsl.select(AL_ID, D_ID, D_NAME, metadataFileName, AL_RESULT, AL_ACTION_TIME)
         .from(AUDIT_LOG)
         .join(DATASET)
         .on(AL_RESOURCE_ID_AS_LONG.eq(D_ID))
@@ -159,6 +160,7 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
             r ->
                 new RecentImportRow(
                     r.get(AL_ID),
+                    r.get(D_ID),
                     r.get(D_NAME),
                     r.get(metadataFileName),
                     r.get(AL_RESULT),
@@ -168,7 +170,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
   /** 최근 파이프라인 실행 상위 5건. */
   @Override
   public List<RecentExecutionResponse> findRecentExecutions() {
-    return dsl.select(PE_ID, P_NAME, PE_STATUS, PE_CREATED_AT)
+    // PE_PIPELINE_ID 는 홈 행 링크 주소에 쓴다(WD-1958).
+    return dsl.select(PE_ID, PE_PIPELINE_ID, P_NAME, PE_STATUS, PE_CREATED_AT)
         .from(PIPELINE_EXECUTION)
         .join(PIPELINE)
         .on(PE_PIPELINE_ID.eq(P_ID))
@@ -177,7 +180,11 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
         .fetch(
             r ->
                 new RecentExecutionResponse(
-                    r.get(PE_ID), r.get(P_NAME), r.get(PE_STATUS), r.get(PE_CREATED_AT)));
+                    r.get(PE_ID),
+                    r.get(PE_PIPELINE_ID),
+                    r.get(P_NAME),
+                    r.get(PE_STATUS),
+                    r.get(PE_CREATED_AT)));
   }
 
   // ---- 파이프라인 건강도 ----
