@@ -18,7 +18,7 @@ export const ROW_GAP = 64;
 /** 여러 줄로 놓을 때 단 사이 가로 간격 */
 const COLUMN_GAP = 90;
 /** 같은 단 안 세로 간격 — 한 줄 배치와 여러 줄 배치가 같다 */
-const NODE_GAP = 60;
+export const NODE_GAP = 60;
 /** 스텝 이름 글자 크기(StepNode)와, 「전체 보기」에서 읽히는 최소 크기 */
 const NAME_FONT_SIZE = 14;
 const MIN_NAME_SIZE = 10;

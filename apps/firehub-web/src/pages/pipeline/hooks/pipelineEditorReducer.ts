@@ -1,7 +1,13 @@
 import type { AiClassifyConfig, PipelineDetailResponse, PythonStepConfig } from '@/types/pipeline';
 
 import { wouldCreateCycle } from '../utils/cycle-detection';
-import { type CanvasSize, getLayoutedElements } from '../utils/dagre-layout';
+import {
+  type CanvasSize,
+  DEFAULT_NODE_HEIGHT,
+  DEFAULT_NODE_WIDTH,
+  getLayoutedElements,
+  NODE_GAP,
+} from '../utils/dagre-layout';
 import { firstFocusableErrorField } from './errorFieldOrder';
 
 const generateId = (): string =>
@@ -89,7 +95,15 @@ export interface PipelineEditorState {
   canvasSize?: CanvasSize | null;
   /** 서버 상세를 불러왔지만 아직 배치하지 않았다(WD-1969) — 캔버스 크기를 알게 되면 리듀서가 한 번 배치한다 */
   layoutPending?: boolean;
+  /**
+   * 스텝을 한꺼번에 다시 놓은 횟수(WD-1969) — 늘면 캔버스가 새 배치에 화면을 맞춘다. 스텝이 한꺼번에 옮겨지면 보던 자리가 뜻을 잃고
+   * 늘어난 줄이 화면 밖에 남기 때문이다. canvasSize 처럼 편집 내용이 아니라서 스냅샷 복원·재조회 반영에서도 지금 값을 잇는다.
+   */
+  layoutCount?: number;
 }
+
+/** 화면에 놓여 있던 배치 — 스텝(자리·연결)과 그때의 배치 횟수(WD-1969) */
+export type ShownLayout = Pick<PipelineEditorState, 'steps' | 'layoutCount'>;
 
 // === 액션 타입 ===
 
@@ -180,6 +194,7 @@ export function applyAutoLayout(state: PipelineEditorState): PipelineEditorState
   return {
     ...state,
     layoutPending: false,
+    layoutCount: (state.layoutCount ?? 0) + 1,
     steps: state.steps.map((step) => {
       const layouted = layoutedNodes.find((n) => n.id === step.tempId);
       return layouted ? { ...step, position: layouted.position } : step;
@@ -289,38 +304,87 @@ export function pipelineEditorReducer(
   if (action.type !== 'SET_CANVAS_SIZE' && next.canvasSize !== state.canvasSize) {
     next = { ...next, canvasSize: state.canvasSize };
   }
+  // 배치 횟수도 화면 값이라 줄어들지 않게 한다. 새로 불러온 상태(없음)는 지금 값을 잇고, 옛 배치 때의 자리로 되돌아가면
+  // (삽입·자동 정렬 뒤 취소) 그것도 한꺼번에 옮겨지는 것이므로 하나 늘려 화면을 맞춘다
+  if (state.layoutCount !== undefined && next.layoutCount !== state.layoutCount) {
+    if (next.layoutCount === undefined) next = { ...next, layoutCount: state.layoutCount };
+    else if (next.layoutCount < state.layoutCount) next = { ...next, layoutCount: state.layoutCount + 1 };
+  }
   // 배치를 기다리는 상태이고 캔버스 크기를 알면 그 자리에서 배치한다(WD-1969) — 상세를 반영하는 액션이 여럿이라 한곳에서 판단한다
   if (next.layoutPending && next.canvasSize !== undefined) next = applyAutoLayout(next);
   return dropStaleFocusRequest(next);
 }
 
 /**
- * 모든 스텝의 자리를 이미 알면 그 자리를 입히고 배치를 건너뛴다(WD-1969) — 재조회와 편집 취소가 함께 쓴다.
- * 모르는 스텝이 하나라도 있으면 그대로 돌려줘 겹치지 않게 새로 배치하게 한다.
+ * 새로 불러온 스텝(tempId 가 새로 생긴다)마다 known 의 같은 스텝을 찾는다 — 못 찾은 스텝은 담지 않는다.
+ * 서버 id 로 잇고, 안 되면 이름으로 잇는다(방금 저장한 새 스텝은 아직 id 가 없다). 저장이 이름의 앞뒤 공백을 떼므로 떼고 견준다(WD-1969).
  */
-export function withKnownPositions(
-  state: PipelineEditorState,
-  positionOf: (step: EditorStep) => EditorStep['position'] | undefined,
-): PipelineEditorState {
-  const steps: EditorStep[] = [];
-  for (const step of state.steps) {
-    const position = positionOf(step);
-    if (!position) return state;
-    steps.push({ ...step, position });
+function matchSteps(incoming: EditorStep[], known: EditorStep[]): Map<string, EditorStep> {
+  const incomingIds = new Set(incoming.map((s) => s.id));
+  const byId = new Map<number, EditorStep>();
+  // id 로 이어질 스텝은 이름 후보에서 뺀다 — 이름을 서로 바꾼 경우 두 스텝이 한 스텝에 이어지지 않게
+  const byName = new Map<string, EditorStep>();
+  for (const step of known) {
+    if (step.id !== undefined && incomingIds.has(step.id)) byId.set(step.id, step);
+    else byName.set(step.name.trim(), step);
   }
-  return { ...state, layoutPending: false, steps };
+  const matches = new Map<string, EditorStep>();
+  for (const step of incoming) {
+    const match = (step.id !== undefined ? byId.get(step.id) : undefined) ?? byName.get(step.name.trim());
+    if (match) matches.set(step.tempId, match);
+  }
+  return matches;
+}
+
+/**
+ * 새로 불러온 스텝이 모두 known 에 있고 연결도 같으면 그 자리(와 그때의 배치 횟수)를 입히고 배치를 건너뛴다(WD-1969) — 재조회와 편집 취소가 함께 쓴다.
+ * 모르는 스텝이 있거나 연결이 다르면 그대로 돌려줘 새로 배치하게 한다 — 연결이 바뀌었는데 옛 자리를 지키면 연결선이 거꾸로 그려진다.
+ * 스텝이 지워지기만 했으면 남은 자리를 지킨다(보던 화면이 움직이지 않게).
+ */
+export function withKnownPositions(state: PipelineEditorState, known: ShownLayout): PipelineEditorState {
+  const matches = matchSteps(state.steps, known.steps);
+  const isSame = (step: EditorStep) => {
+    const match = matches.get(step.tempId);
+    return (
+      match !== undefined &&
+      step.dependsOnTempIds.length === match.dependsOnTempIds.length &&
+      step.dependsOnTempIds.every((dep) => match.dependsOnTempIds.includes(matches.get(dep)?.tempId ?? ''))
+    );
+  };
+  if (!state.steps.every(isSame)) return state;
+  return {
+    ...state,
+    layoutPending: false,
+    layoutCount: known.layoutCount,
+    steps: state.steps.map((step) => ({ ...step, position: matches.get(step.tempId)!.position })),
+  };
 }
 
 /**
  * 같은 파이프라인을 다시 불러왔으면 지금 자리를 지킨다(WD-1969).
- * 배치가 캔버스 크기에 따라 달라지므로, 창 크기를 바꾼 뒤 저장·실행 완료의 재조회가 다시 배치하면
- * 화면은 그대로인데 줄 수만 바뀌어 스텝이 잘린다.
- * 선택 복원과 같이 이름으로 잇는다 — 방금 저장한 새 스텝은 아직 서버 id 가 없다.
+ * 배치가 캔버스 크기에 따라 달라지므로, 창 크기를 바꾼 뒤 저장·실행 완료의 재조회가 다시 배치하면 보던 화면이 까닭 없이 바뀐다.
  */
 function keepCurrentPositions(current: PipelineEditorState, incoming: PipelineEditorState): PipelineEditorState {
   if (current.layoutPending || current.pipelineId !== incoming.pipelineId) return incoming;
-  const known = new Map(current.steps.map((s) => [s.name, s.position]));
-  return withKnownPositions(incoming, (s) => known.get(s.name));
+  return withKnownPositions(incoming, current);
+}
+
+/** 새 스텝과 이미 있는 스텝이 이만큼(px)은 세로로 떨어져야 빈 자리로 본다 */
+const MIN_FREE_GAP = 20;
+
+/**
+ * x 열에서 y 와 가장 가까운 빈 자리를 찾는다(WD-1969) — 여러 줄 배치에서는 바로 오른쪽 열에 이미 스텝이 있을 수 있다.
+ * 막는 스텝의 바로 아래·위만 후보로 본다. 거리가 같으면 아래를 고른다.
+ */
+function findFreePosition(steps: EditorStep[], x: number, y: number): { x: number; y: number } {
+  const columnYs = steps.filter((s) => Math.abs(s.position.x - x) < DEFAULT_NODE_WIDTH).map((s) => s.position.y);
+  const isFree = (candidate: number) =>
+    columnYs.every((other) => Math.abs(other - candidate) >= DEFAULT_NODE_HEIGHT + MIN_FREE_GAP);
+  const step = DEFAULT_NODE_HEIGHT + NODE_GAP;
+  const candidates = [y, ...columnYs.map((other) => other + step), ...columnYs.map((other) => other - step)];
+  // 가장 아래 스텝의 아래는 늘 비어 있으므로 빈 자리가 꼭 있다
+  const freeYs = candidates.filter(isFree).sort((a, b) => Math.abs(a - y) - Math.abs(b - y) || b - a);
+  return { x, y: freeYs[0] };
 }
 
 function reduceEditorAction(
@@ -332,7 +396,8 @@ function reduceEditorAction(
       return { ...state, ...action.payload, isDirty: true, validationErrors: [] };
 
     case 'ADD_STEP': {
-      const newStep = createDefaultStep(action.payload.position);
+      const { x, y } = action.payload.position;
+      const newStep = createDefaultStep(findFreePosition(state.steps, x, y));
       return {
         ...state,
         steps: [...state.steps, newStep],
@@ -448,10 +513,9 @@ function reduceEditorAction(
       const { sourceTempId } = action.payload;
       const sourceStep = state.steps.find((s) => s.tempId === sourceTempId);
       if (!sourceStep) return state;
-      const newStep = createDefaultStep({
-        x: sourceStep.position.x + 320,
-        y: sourceStep.position.y,
-      });
+      const newStep = createDefaultStep(
+        findFreePosition(state.steps, sourceStep.position.x + 320, sourceStep.position.y),
+      );
       newStep.dependsOnTempIds = [sourceTempId];
       return {
         ...state,
@@ -542,12 +606,10 @@ function reduceEditorAction(
       // 미저장 변경이 있으면 서버 재조회가 사용자의 편집을 덮지 않는다.
       // 판단을 리듀서에서 하는 이유: 렌더 시점의 isDirty 로 판단하면 그 사이 입력된 변경을 덮을 수 있다.
       if (state.isDirty) return state;
-      // 재조회로 tempId 가 새로 만들어지므로 선택된 스텝은 이름으로 다시 찾아 패널이 닫히지 않게 한다
-      const selectedName = state.steps.find((s) => s.tempId === state.selectedStepId)?.name;
+      // 재조회로 tempId 가 새로 만들어지므로 선택된 스텝을 다시 찾아 패널이 닫히지 않게 한다
+      const matches = matchSteps(action.payload.steps, state.steps);
       const selectedStepId =
-        selectedName !== undefined
-          ? (action.payload.steps.find((s) => s.name === selectedName)?.tempId ?? null)
-          : null;
+        action.payload.steps.find((s) => matches.get(s.tempId)?.tempId === state.selectedStepId)?.tempId ?? null;
       return {
         ...keepCurrentPositions(state, action.payload),
         selectedStepId,
