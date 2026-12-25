@@ -19,4 +19,6 @@ public record ImportResponse(
     String importedBy,
     LocalDateTime startedAt,
     LocalDateTime completedAt,
-    LocalDateTime createdAt) {}
+    LocalDateTime createdAt,
+    // 이 이력을 남긴 임포트 작업 ID(WD-2025) — 화면이 방금 실패한 그 임포트의 오류 상세만 고르는 근거. 작업 ID 를 남기기 전의 옛 이력은 null.
+    String jobId) {}

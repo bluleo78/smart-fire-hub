@@ -25,6 +25,8 @@ export interface ImportResponse {
   startedAt: string | null;
   completedAt: string | null;
   createdAt: string;
+  // 이 이력을 만든 임포트 작업 ID (WD-2025). 옛 이력은 null 이고 옛 서버 응답에는 필드가 없다.
+  jobId?: string | null;
 }
 
 export interface ImportPreviewResponse {

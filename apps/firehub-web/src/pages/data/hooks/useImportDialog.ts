@@ -191,21 +191,17 @@ export function useImportDialog({
     };
   }, [jobId, datasetId, queryClient]);
 
-  // 현재 열려 있는 다이얼로그의 선택 파일과 이름이 같은 가장 최근 FAILED 이력에서
-  // 검증 오류 상세를 찾는다. jobId는 ImportResponse에 없어 직접 매칭할 수 없기 때문에
-  // fileName + 최신순(서버가 최신 순으로 준다 — WD-535)을 근사 매칭 기준으로 사용한다.
-  // 진행 상황을 확인할 수 없어 멈춘 경우(WD-203)는 이번 임포트의 실패가 아니므로 예전 실패 이력의 오류를 붙이지 않는다
+  // 검증 오류 상세는 이번 작업 ID 와 같은 이력에서만 읽는다 (WD-2025). 파일 이름으로 어림하면 이번 이력에 상세가 없거나
+  // 아직 기록되지 않았을 때 같은 이름의 지난 실패 오류가 이번 것처럼 보인다. 맞는 이력이 없으면 표를 두지 않는다.
+  // 이력은 끝날 때 한 번 다시 받는다 — 상세가 있는 실패는 서버가 이력을 남긴 뒤에 실패를 알리므로 그때 들어 있다.
+  // 진행 상황을 확인할 수 없어 멈춘 경우(WD-203)는 이번 임포트가 실패했다고 단정할 수 없어 표를 두지 않는다
   const progressUnobservable = importProgress?.unobservable === true;
   const failedErrors = useMemo(() => {
-    if (importProgress?.stage !== 'FAILED' || progressUnobservable || !imports) return null;
-    const candidates = imports
-      .filter((i) => i.status === 'FAILED' && (!selectedFile || i.fileName === selectedFile.name));
-    for (const candidate of candidates) {
-      const parsed = parseErrorDetails(candidate.errorDetails);
-      if (parsed) return parsed;
-    }
-    return null;
-  }, [importProgress?.stage, progressUnobservable, imports, selectedFile]);
+    // jobId 가 없으면 비교하지 않는다 — 작업 ID 가 null 인 옛 이력과 맞아떨어지지 않게 한다
+    if (importProgress?.stage !== 'FAILED' || progressUnobservable || !jobId) return null;
+    const current = imports?.find((i) => i.jobId === jobId);
+    return current ? parseErrorDetails(current.errorDetails) : null;
+  }, [importProgress?.stage, progressUnobservable, imports, jobId]);
 
   // Reset state when dialog closes
   useEffect(() => {

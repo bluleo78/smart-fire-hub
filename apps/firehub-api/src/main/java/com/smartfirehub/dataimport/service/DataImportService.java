@@ -739,8 +739,11 @@ public class DataImportService {
 
         String errorJson = objectMapper.writeValueAsString(Map.of("errors", errorsAccum));
 
+        // 작업 ID 를 함께 남긴다(WD-2025) — 화면이 이력에서 이번 임포트를 골라낸다. 아래 감사 로그들도 같다.
         Map<String, Object> metadata =
             Map.of(
+                "jobId",
+                jobId,
                 "fileName",
                 fileName,
                 "fileSize",
@@ -968,6 +971,8 @@ public class DataImportService {
             "FAILURE",
             "Primary key columns contain NULL values",
             Map.of(
+                "jobId",
+                jobId,
                 "fileName",
                 fileName,
                 "fileSize",
@@ -1047,6 +1052,7 @@ public class DataImportService {
       }
 
       Map<String, Object> metadata = new HashMap<>();
+      metadata.put("jobId", jobId); // WD-2025
       metadata.put("fileName", fileName);
       metadata.put("fileSize", fileSize);
       metadata.put("fileType", fileType);
@@ -1099,6 +1105,8 @@ public class DataImportService {
 
       Map<String, Object> metadata =
           Map.of(
+              "jobId",
+              jobId,
               "fileName",
               fileName,
               "fileSize",
@@ -1232,7 +1240,8 @@ public class DataImportService {
         auditLog.username(),
         null,
         auditLog.actionTime(),
-        auditLog.actionTime());
+        auditLog.actionTime(),
+        getMetaString(meta, "jobId"));
   }
 
   /**
