@@ -82,6 +82,20 @@ async function waitForDetail() {
   return screen.findByRole('heading', { name: 'API 연결 상세' });
 }
 
+/** 상세가 그려지면 「이 연결 삭제」를 열고 확정한다 — 쓰는 파이프라인이 없는 연결(기본 참조 응답)일 때 쓴다 */
+async function confirmDelete(user: View['user']) {
+  await waitForDetail();
+  await user.click(screen.getByRole('button', { name: '이 연결 삭제' }));
+  const dialog = await screen.findByRole('alertdialog');
+  await within(dialog).findByText('이 연결을 쓰는 파이프라인이 없습니다.');
+  await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+}
+
+/** 지워진 연결의 404 서버 문구 — 내부 번호가 있어 화면에 보이면 안 된다 */
+const SERVER_MESSAGE = 'API 연결을 찾을 수 없습니다: 1';
+/** 이미 지워진 연결에 대한 404 응답 */
+const gone = () => HttpResponse.json(apiConnectionErrorBody(404, SERVER_MESSAGE), { status: 404 });
+
 /**
  * 상태를 가진 연결 서버 — GET 은 conn 을, PUT 은 본문을 puts 에 쌓고 conn 을 돌려준다.
  * 재조회 시험이 「서버 값이 바뀐 뒤 다시 불러오기」를 만들려고 conn 을 바꾼다(E2E mockApi 를 나중에 다시 거는 것과 같다).
@@ -452,6 +466,46 @@ describe('API 연결 상세 — 목록 위치로 돌아가기 (WD-1557)', () => 
 
     await waitFor(() => expect(location()).toBe('/admin/api-connections?page=1'));
   });
+
+  // 상세 기록이 남으면 뒤로 가기가 지워진 상세를 열었다가 다시 목록으로 튕긴다(WD-2002 리뷰 후속).
+  // 시작 주소를 돌아가는 목록 주소(?page=1)와 다르게 둬, 뒤로 가기가 상세를 건너뛰었는지 주소로 가른다.
+  it.each<[string, Handlers, (user: View['user']) => Promise<unknown>]>([
+    ['상세 조회가 404', [http.get(PATH, gone)], async () => {}],
+    [
+      '「지금 확인」이 404',
+      [http.post(`${PATH}/test`, gone)],
+      async (user) => {
+        await waitForDetail();
+        await user.click(screen.getByRole('button', { name: '지금 확인' }));
+      },
+    ],
+    ['삭제가 404', [http.delete(PATH, gone)], confirmDelete],
+    ['삭제가 성공', [http.delete(PATH, () => new HttpResponse(null, { status: 204 }))], confirmDelete],
+  ])('%s해 목록으로 온 뒤 뒤로 가면 지워진 상세가 아니라 그 앞 화면이 나온다', async (_name, handlers, leave) => {
+    const { user, location } = renderFromList('/admin/api-connections?page=3', handlers);
+    await user.click(await screen.findByRole('link', { name: '상세로 가기' }));
+    await leave(user);
+    await waitFor(() => expect(location()).toBe('/admin/api-connections?page=1'));
+
+    act(() => window.history.back());
+    await waitFor(() => expect(location()).toBe('/admin/api-connections?page=3'));
+  });
+
+  it('상세 조회가 일시 장애(500)로 실패해 목록으로 왔으면 뒤로 가기로 그 상세를 다시 열 수 있다 (WD-2002)', async () => {
+    let down = true;
+    const { user, location } = renderFromList('/admin/api-connections?page=3', [
+      http.get(PATH, () =>
+        down ? HttpResponse.json(apiConnectionErrorBody(500, '서버 오류'), { status: 500 }) : HttpResponse.json(defaultConnection()),
+      ),
+    ]);
+    await user.click(await screen.findByRole('link', { name: '상세로 가기' }));
+    await waitFor(() => expect(location()).toBe('/admin/api-connections?page=1'));
+
+    down = false;
+    act(() => window.history.back());
+    await waitForDetail();
+    expect(location()).toBe('/admin/api-connections/1');
+  });
 });
 
 describe('API 연결 상세 — 삭제 (#647·WD-1334)', () => {
@@ -469,6 +523,35 @@ describe('API 연결 상세 — 삭제 (#647·WD-1334)', () => {
 
     await waitFor(() => expect(deleted.bodies).toHaveLength(1));
     await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+  });
+
+  it('삭제 응답이 오기 전에 다른 화면으로 떠났으면 성공해도 목록으로 끌고 오지 않는다 (WD-2002)', async () => {
+    const gate = createGate();
+    let deleted = false;
+    let getsAfterDelete = 0;
+    const { user, location } = renderDetail([
+      http.delete(PATH, async () => {
+        await gate.promise;
+        deleted = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      // 삭제 성공은 아직 남은 이 상세도 다시 읽는다 — 그 404 도 끌고 오지 않아야 한다
+      http.get(PATH, () => {
+        if (!deleted) return HttpResponse.json(defaultConnection());
+        getsAfterDelete += 1;
+        return gone();
+      }),
+    ]);
+    await confirmDelete(user);
+    // 라우터 모르게 주소만 바꿔 다른 화면에 있는 것으로 둔다 — 목록으로 끌려오면 주소가 바뀐다
+    window.history.pushState(null, '', '/data/datasets');
+    gate.release();
+
+    expect(await screen.findByText(`"${defaultConnection().name}" 연결이 삭제되었습니다.`)).toBeInTheDocument();
+    await waitFor(() => expect(getsAfterDelete).toBeGreaterThan(0));
+    await settle();
+    expect(location()).toBe('/data/datasets');
+    expect(screen.queryByText('연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).not.toBeInTheDocument();
   });
 
   it('파이프라인 1개가 쓰면 배너·링크를 보이고 확정이 꺼져 있다 (WD-1334)', async () => {
@@ -3157,9 +3240,6 @@ describe('API 연결 상세 — 설명 길이 상한 (WD-520)', () => {
  */
 describe('API 연결 상세 — 연 사이 다른 곳에서 삭제됨 (WD-2002)', () => {
   const GONE_MESSAGE = '연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
-  /** 뮤테이션 404 의 서버 문구 — 내부 번호가 있어 화면에 보이면 안 된다 */
-  const SERVER_MESSAGE = 'API 연결을 찾을 수 없습니다: 1';
-  const gone = () => HttpResponse.json(apiConnectionErrorBody(404, SERVER_MESSAGE), { status: 404 });
 
   /** 상세를 올리고 채워질 때까지 기다린다. 「지금 확인」의 404 응답을 붙들려면 testGate 를 준다 */
   async function renderThenDelete(testGate?: Promise<void>) {

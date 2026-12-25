@@ -46,6 +46,7 @@ import {
 import { missingSecretMessage } from '@/lib/api-connection-secret';
 import { handleApiError, isEditConflict, isGoneError, isNotFoundError } from '@/lib/api-error';
 import { formatDateTime } from '@/lib/formatters';
+import { isSameLocationPath } from '@/lib/location-path';
 import { parseRouteId } from '@/lib/route-id';
 import { stripEdgeSpace } from '@/lib/text-rules';
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
@@ -352,7 +353,8 @@ export default function ApiConnectionDetailPage() {
 function ApiConnectionDetailView({ connectionId }: { connectionId: number | null }) {
   const navigate = useNavigate();
   // 목록에서 넘겨준 그 목록의 page·검색어(?page=·?q=) — 돌아갈 때 보던 쪽으로 간다(WD-1557). 주소로 바로 들어오면 없다.
-  const listSearch = (useLocation().state as { listSearch?: string } | null)?.listSearch ?? '';
+  const location = useLocation();
+  const listSearch = (location.state as { listSearch?: string } | null)?.listSearch ?? '';
   const listPath = `/admin/api-connections${listSearch === '?' ? '' : listSearch}`;
   // 숫자가 아닌 id(WD-434)는 조회가 꺼져 로딩·오류·데이터가 모두 없는 빈 화면이 됐다 — 없는 id 와 같게 안내한다
   const isInvalidId = connectionId == null;
@@ -561,14 +563,19 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       return;
     }
     if (!isInvalidId && !(isError && (!hasConnection || isGone))) return;
+    // 이미 다른 화면으로 떠나는 중이면(주소는 바뀌었고 새 화면을 받는 동안 이 화면이 잠시 남음) 끌고 오지 않는다(WD-2002 리뷰 후속) —
+    // 삭제 성공이 이 상세까지 다시 읽어 받은 404 로, 떠난 사용자를 옮기거나 성공한 삭제에 오류 안내를 덧붙이지 않게 한다.
+    if (!isSameLocationPath(location.pathname, window.location.pathname)) return;
     // 숫자가 아닌 id 는 마운트 즉시 알린다 — 개발 모드 StrictMode 의 이중 실행에도 토스트가 하나만 남게 id 를 준다
     // 404 면 삭제 안내, 그 밖(403·잘못된 id)은 기존 실패 문구(WD-1607)
     toast.error(isNotFound ? NOT_FOUND_MESSAGE : LOAD_FAILED_MESSAGE, { id: NOT_FOUND_TOAST_ID });
     // 이미 받은 상세를 재조회했더니 404(다른 곳에서 삭제)·403(권한 사라짐)이면 첫 조회 404 와 달리 위 훅이 못 잡으니
     // 돌아갈 목록 캐시를 여기서 바로잡는다 — 둘 다 목록에서 보이는 것이 바뀌었을 수 있다(WD-1607)
     if (isGone && hasConnection) void queryClient.invalidateQueries({ queryKey: API_CONNECTION_LIST_KEY });
-    navigate(listPath);
-  }, [isError, hasConnection, isGone, isNotFound, isInvalidId, navigate, listPath, queryClient]);
+    // 다시 열어도 볼 수 없는 상세(404·403·잘못된 id)는 기록을 목록으로 바꾼다 — 쌓으면 목록에서 뒤로 갈 때 그 상세를 열었다가
+    // 다시 목록으로 튕긴다(WD-2002 리뷰 후속). 일시 장애(5xx·네트워크)는 쌓아 둬, 뒤로 가기로 다시 열어 볼 수 있게 한다.
+    navigate(listPath, { replace: isGone || isInvalidId });
+  }, [isError, hasConnection, isGone, isNotFound, isInvalidId, navigate, listPath, location.pathname, queryClient]);
 
   const markHere = useStillHere();
   /**
@@ -584,7 +591,8 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     const here = stillHere();
     // 떠난 뒤면 지금 보는 화면의 일로 읽히지 않게 연결 이름을 붙인다
     toast.error(here ? NOT_FOUND_MESSAGE : `"${connection?.name}" ${NOT_FOUND_MESSAGE}`, { id: NOT_FOUND_TOAST_ID });
-    if (here) navigate(listPath);
+    // 뒤로 가기가 지워진 상세로 돌아오지 않게 기록을 바꾼다 — 위 조회 실패 effect 와 같다
+    if (here) navigate(listPath, { replace: true });
     return true;
   };
 
@@ -1082,7 +1090,8 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     try {
       await deleteMutation.mutateAsync(connectionId);
       toast.success(`"${connection.name}" 연결이 삭제되었습니다.`);
-      navigate(listPath);
+      // 응답 전에 다른 화면으로 떠났으면 끌고 오지 않는다. 기록은 leaveIfDeleted 와 같은 까닭으로 바꾼다(WD-2002 리뷰 후속)
+      if (stillHere()) navigate(listPath, { replace: true });
     } catch (error) {
       if (leaveIfDeleted(error, stillHere)) return;
       handleApiError(error, 'API 연결 삭제에 실패했습니다.');
