@@ -4,11 +4,13 @@ import { lazy,Suspense, useCallback, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
+import { PendingButton } from '../../../components/PendingButton';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Card } from '../../../components/ui/card';
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { useExecuteQuery } from '../../../hooks/queries/useDatasets';
+import { ignoreEnterRepeat } from '../../../lib/ignoreEnterRepeat';
 import { RUN_SHORTCUT_LABEL } from '../../../lib/sql-run-shortcut-label';
 import type { ErrorResponse } from '../../../types/auth';
 import type { DatasetColumnResponse, SqlQueryResponse } from '../../../types/dataset';
@@ -33,7 +35,7 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
 
   const executeQuery = useExecuteQuery(datasetId);
 
-  // 실행 중 표시. 단축키 재입력·키 반복으로 같은 SQL 이 또 나가지 않게 막는다 — 버튼만 비활성이라 DML 이 두 번 적용될 수
+  // 실행 중 표시. 단축키 재입력·키 반복으로 같은 SQL 이 또 나가지 않게 막는다 — 버튼 잠금은 단축키를 막지 않아 DML 이 두 번 적용될 수
   // 있다(WD-87). isPending 은 다시 그려져야 바뀌어 빠른 연타를 놓치므로 렌더와 무관한 ref 로 판정한다.
   const runningRef = useRef(false);
 
@@ -85,10 +87,14 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
         <div className="flex-1" />
         {/* 단축키 안내는 플랫폼별(Cmd/Ctrl) — 분석 쿼리 편집기와 같은 문구(WD-87) */}
         <span className="text-xs text-muted-foreground">{RUN_SHORTCUT_LABEL}</span>
-        <Button
+        {/* (WD-2008) 실행 중 잠금은 pending(aria-disabled) — disabled 는 누른 버튼의 초점을 body 로 떨어뜨린다.
+            초점이 남으므로 누르고 있던 Enter 의 반복이 같은 SQL(특히 DML)을 또 실행하지 않게 버린다. */}
+        <PendingButton
           size="sm"
           onClick={handleExecute}
-          disabled={executeQuery.isPending || !sql.trim()}
+          onKeyDown={ignoreEnterRepeat}
+          pending={executeQuery.isPending}
+          disabled={!sql.trim()}
         >
           {executeQuery.isPending ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -96,7 +102,7 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
             <Play className="h-4 w-4" />
           )}
           실행
-        </Button>
+        </PendingButton>
       </div>
 
       {/* Editor */}
