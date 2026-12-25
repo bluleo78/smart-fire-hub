@@ -19,6 +19,7 @@ import { createEulerLayoutClient, type EulerLayoutClient } from './eulerLayoutCl
 import type { EulerLayoutRequest } from './eulerLayoutCompute';
 import { EULER_LAYOUT_OPTIONS } from './eulerLayoutOptions';
 import { createNameOverlay, type NameOverlay } from './graph-name-overlay';
+import { countRelationsByNode } from './graph-relation-count';
 import GraphKeyboardList from './GraphKeyboardList';
 import {
   createHideAwareResize,
@@ -928,11 +929,8 @@ export default function InstanceGraph(props: Props) {
   // 관계가 있는 노드도 검색 필터링만으로 "관계 0개"처럼 보이게 된다. filteredEdges는 캔버스에 실제로
   // 그릴 엣지 선정에만 쓴다(아래 cy.add 이펙트).
   const keyboardItems = useMemo(() => {
-    const degree = new Map<string, number>();
-    for (const e of graph.edges) {
-      degree.set(e.subjectKey, (degree.get(e.subjectKey) ?? 0) + 1);
-      degree.set(e.objectKey, (degree.get(e.objectKey) ?? 0) + 1);
-    }
+    // 자기 관계(양끝이 같은 노드)는 그 노드에 1로 센다(WD-1998).
+    const degree = countRelationsByNode(graph.edges, (e) => [e.subjectKey, e.objectKey]);
     return filteredNodes.map((n) => ({
       id: n.key,
       label: `${n.name} (${n.type}) — 관계 ${degree.get(n.key) ?? 0}개`,

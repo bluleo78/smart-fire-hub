@@ -89,6 +89,19 @@ describe('온톨로지 — 그래프 탐색 렌더', () => {
     // 캔버스 자체는 대체 텍스트가 없으므로 접근성 트리에서 제외된다
     expect(instanceGraph().querySelectorAll(':scope > div[aria-hidden="true"]')).toHaveLength(1);
   });
+
+  it('자기 자신을 잇는 관계는 대체 목록에서 한 번만 센다 (WD-1998)', async () => {
+    // incident-1 에는 자기 관계 1개와 건물로 가는 보통 관계 1개만 남긴다 — 합은 2(자기 관계를 두 번 세면 3)
+    const edge = (type: string, objectKey: string) => ({ ...GRAPH.edges[0], type, subjectKey: GRAPH.nodes[0].key, objectKey });
+    const building = GRAPH.nodes.find((n) => n.name === '강남타워')!;
+    const graph = createOntologyGraph({ edges: [edge('RELATED_TO', GRAPH.nodes[0].key), edge('OCCURRED_AT', building.key)] });
+    renderOntology('explore', { handlers: ontologyHandlers({ graph }) });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const items = [...screen.getByTestId('instance-graph-node-list').querySelectorAll('[data-graph-item]')];
+    const labels = items.map((i) => i.textContent);
+    expect(labels).toContain('강남구 오피스텔 화재(2026-03-02) (Incident) — 관계 2개');
+    expect(labels).toContain('강남타워 (Building) — 관계 1개');
+  });
 });
 
 describe('온톨로지 — 노드 상세 서랍(대체 목록 경로)', () => {

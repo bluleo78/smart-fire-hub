@@ -20,6 +20,7 @@ import {
 import type { OntologySchema } from '@/types/ontology';
 
 import { dockedPanelWidth, fitBesidePanel, panIntoView } from './dockedPanelView';
+import { countRelationsByNode } from './graph-relation-count';
 import GraphKeyboardList from './GraphKeyboardList';
 import { createHideAwareResize, fitVisible, panAboveSheet, sheetCoveredHeight, snapshotResize } from './graphViewport';
 import CanvasInlineInput from './model-editor/CanvasInlineInput';
@@ -1565,11 +1566,8 @@ export default function SchemaGraph({
   // 이미 검색 반영 개수를 쓰는데 목록만 칩 기준이면 검색어가 있을 때 "알린 개수와 실제 항목 수"가 어긋난다.
   // 관계 검색(relationSearch)은 이 목록을 줄이지 않는다 — 타입 검색만 목록을 줄인다(아웃라인의 두 검색이 독립이라).
   const keyboardItems = useMemo(() => {
-    const degree = new Map<string, number>();
-    for (const r of activeRelations) {
-      degree.set(r.subject, (degree.get(r.subject) ?? 0) + 1);
-      degree.set(r.object, (degree.get(r.object) ?? 0) + 1);
-    }
+    // 자기 관계(주어=목적어)는 그 타입에 한 번만 센다(WD-1998)
+    const degree = countRelationsByNode(activeRelations, (r) => [r.subject, r.object]);
     return searchedEntities.map((e) => ({
       id: e.type,
       label: `${e.type} — 관계 ${degree.get(e.type) ?? 0}개`,
