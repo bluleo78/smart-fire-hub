@@ -604,6 +604,8 @@ describe('타입 필터 0개 허용 (WD-1641)', () => {
     const panel = screen.getByTestId('type-filter-panel');
     await turnAllChipsOff(user);
     await user.click(within(panel).getByRole('button', { name: '전체' }));
+    // WD-1986: 사라진 「전체」 대신 같은 패널의 「타입 검색」 입력이 초점을 받는다.
+    expect(within(panel).getByRole('textbox', { name: '타입 검색' })).toHaveFocus();
     for (const chip of chips()) expect(chip).toHaveAttribute('aria-pressed', 'true');
     expect(within(panel).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
     await expectNodeCount('instance-graph', GRAPH.nodes.length);

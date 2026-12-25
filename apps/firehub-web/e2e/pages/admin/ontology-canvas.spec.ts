@@ -2069,3 +2069,30 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제의 매핑 사용처 �
     expect(deleted.called).toBe(false);
   });
 });
+
+// WD-1986: 「전체」는 필터가 걸린 동안만 그려져, 누르면 사라지며 초점이 body 로 빠졌다. 실제 브라우저의 초점·Tab 순서로 본다.
+test.describe('타입 필터 「전체」 뒤 초점', { tag: '@input' }, () => {
+  test('키보드로 「전체」를 누르면 초점이 「타입 검색」에 남고 Tab 은 타입 칩으로 간다 (WD-1986)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+
+    const panel = page.getByTestId('type-filter-panel');
+    const chip = panel.getByTestId('type-filter-list').getByRole('button').first();
+    await chip.focus();
+    await page.keyboard.press('Enter');
+    await expect(chip).toHaveAttribute('aria-pressed', 'false');
+
+    const reset = panel.getByRole('button', { name: '전체' });
+    await reset.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(reset).toHaveCount(0);
+    await expect(panel.getByRole('textbox', { name: '타입 검색' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(panel.locator('[data-type-chip]:focus')).toHaveCount(1);
+  });
+});

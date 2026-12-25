@@ -215,7 +215,16 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
       <div className="flex items-center justify-between px-4 pt-4 pb-2">
         <span className="text-xs font-medium uppercase text-muted-foreground">타입 필터</span>
         {activeTypes !== null && (
-          <button type="button" onClick={onReset} className="text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-ring focus-visible:ring-[3px]">
+          // WD-1986: 누르면 이 버튼이 사라져 초점이 body 로 빠지므로, 같은 패널의 「타입 검색」 입력으로 옮긴다
+          // (table-empty 의 ResetButton 과 같은 순서 — 초기화 뒤 focus).
+          <button
+            type="button"
+            onClick={() => {
+              onReset();
+              filterInputRef.current?.focus();
+            }}
+            className="text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
+          >
             전체
           </button>
         )}
