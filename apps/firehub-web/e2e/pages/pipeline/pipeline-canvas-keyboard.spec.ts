@@ -8,10 +8,21 @@
  */
 import type { Locator, Page } from '@playwright/test';
 
-import { createExecutionDetail, createStepExecution } from '../../factories/pipeline.factory';
+import {
+  createExecutionDetail,
+  createPipelineDetail,
+  createStep,
+  createStepExecution,
+} from '../../factories/pipeline.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { grantPipelinePermissions, setupPipelineEditorMocks } from '../../fixtures/pipeline.fixture';
+import { expectWithin, expectWrapped } from '../../fixtures/long-name-layout';
+import { expectNoHorizontalOverflow, LONG_UNBROKEN_NAME } from '../../fixtures/long-unbroken-name';
+import {
+  expectStepPanelSettled,
+  grantPipelinePermissions,
+  setupPipelineEditorMocks,
+} from '../../fixtures/pipeline.fixture';
 
 /** 이름으로 스텝 노드를 찾는다 */
 function stepNode(page: Page, name: string) {
@@ -332,5 +343,142 @@ test.describe('WD-1057 끄는 동안 노드가 포인터를 따라간다', { tag
     const aEnd = (await opened.boundingBox())!;
     expect(Math.abs(aEnd.x - a0.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(aEnd.y - a0.y)).toBeLessThanOrEqual(1);
+  });
+});
+
+/** 「데이터 변환」 노드에 초점을 두고 Enter 로 설정 패널을 연다 — 선행 스텝 칸과 알림 자리를 돌려준다 */
+async function openTransformPanelByKeyboard(page: Page) {
+  await stepNode(page, '데이터 변환').focus();
+  await page.keyboard.press('Enter');
+  await expectStepPanelSettled(page);
+  const panel = page.getByTestId('step-config-panel');
+  return {
+    addUpstream: panel.getByRole('combobox', { name: '선행 스텝 추가', exact: true }),
+    notice: panel.getByRole('status'),
+  };
+}
+
+test.describe('선행 스텝 추가 (WD-1950)', { tag: ['@input', '@layout'] }, () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+    await setupPipelineEditorMocks(page, 1);
+  });
+
+  test('키보드만으로 연결선을 끊고 설정 패널에서 다시 잇는다', async ({ authenticatedPage: page }) => {
+    await gotoEditMode(page);
+    await page.locator('.react-flow__edge').first().focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.react-flow__edge.selected')).toHaveCount(1);
+    await page.keyboard.press('Delete');
+    await expect(page.locator('.react-flow__edge')).toHaveCount(0);
+
+    const { addUpstream, notice } = await openTransformPanelByKeyboard(page);
+    await addUpstream.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('option', { name: '#1 데이터 추출' })).toBeVisible();
+    await page.keyboard.press('Enter');
+
+    await expect(page.locator('.react-flow__edge')).toHaveCount(1);
+    await expect(addUpstream).toBeFocused();
+    await expect(notice).toHaveText('「데이터 추출」 연결됨');
+
+    // 캔버스에서 그 연결을 다시 끊으면 「연결됨」이 사실과 달라지므로 알림이 비워진다
+    await page.locator('.react-flow__edge').first().focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Delete');
+    await expect(page.locator('.react-flow__edge')).toHaveCount(0);
+    await expect(notice).toBeEmpty();
+  });
+
+  test('키보드만으로 두 갈래를 한 스텝으로 모은다', async ({ authenticatedPage: page }) => {
+    const base = createPipelineDetail({ id: 1 });
+    // 연결되지 않은 스텝을 하나 더한다 — 뒤에 등록한 모킹이 앞선다
+    await mockApi(page, 'GET', '/api/v1/pipelines/1', {
+      ...base,
+      steps: [...base.steps, createStep({ id: 3, name: '병렬 추출', stepOrder: 2 })],
+    });
+    await gotoEditMode(page);
+    const { addUpstream, notice } = await openTransformPanelByKeyboard(page);
+
+    // 이미 이어진 #1 을 끊고 #1·#3 을 잇달아 고른다 — 고른 뒤 초점이 칸에 남아 Enter 로 바로 다시 열린다
+    await page.getByRole('button', { name: '데이터 추출 연결 끊기' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.react-flow__edge')).toHaveCount(0);
+    for (const [option, name, edges] of [
+      ['#1 데이터 추출', '데이터 추출', 1],
+      ['#3 병렬 추출', '병렬 추출', 2],
+    ] as const) {
+      await expect(addUpstream).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('option', { name: option })).toBeVisible();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.react-flow__edge')).toHaveCount(edges);
+      await expect(notice).toHaveText(`「${name}」 연결됨`);
+    }
+  });
+
+  test('패널의 연결 끊기 버튼을 Enter 로 누르면 초점이 칸으로 간다', async ({ authenticatedPage: page }) => {
+    await gotoEditMode(page);
+    const { addUpstream, notice } = await openTransformPanelByKeyboard(page);
+
+    await page.getByRole('button', { name: '데이터 추출 연결 끊기' }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.locator('.react-flow__edge')).toHaveCount(0);
+    await expect(addUpstream).toBeFocused();
+    await expect(notice).toHaveText('「데이터 추출」 연결 끊김');
+  });
+
+  test('폭 390px 에서 긴 이름의 후보가 화면 밖으로 나가지 않는다', async ({ authenticatedPage: page }) => {
+    const longName = LONG_UNBROKEN_NAME.slice(0, 60);
+    const base = createPipelineDetail({ id: 1 });
+    // 연결되지 않은 긴 이름 스텝을 하나 더해 「데이터 변환」 의 후보로 만든다 — 뒤에 등록한 모킹이 앞선다
+    await mockApi(page, 'GET', '/api/v1/pipelines/1', {
+      ...base,
+      steps: [...base.steps, createStep({ id: 3, name: longName, stepOrder: 2 })],
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await gotoEditMode(page);
+    const { addUpstream } = await openTransformPanelByKeyboard(page);
+
+    await addUpstream.focus();
+    await page.keyboard.press('Enter');
+    const popup = page.getByRole('dialog', { name: '선행 스텝 추가 검색' });
+    const option = popup.getByRole('option', { name: `#3 ${longName}` });
+    await expect(option).toBeVisible();
+    // 열림 애니메이션(축소 상태)에서 재면 실제보다 좁게 나와 거짓 통과한다
+    await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+
+    for (const [target, label] of [
+      [addUpstream, '선행 스텝 추가 칸'],
+      [popup, '후보 팝업'],
+    ] as const) {
+      const box = (await target.boundingBox())!;
+      expect(box.x, `${label} 왼쪽 끝`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${label} 오른쪽 끝`).toBeLessThanOrEqual(390);
+    }
+    await expectWrapped(popup.getByRole('listbox'));
+    // 긴 이름은 항목에서 한 줄 말줄임(…) — 말줄임표는 넘친 글자를 직접 담은 block 상자에만 붙으므로 그 조건까지 본다
+    const ellipsis = await option.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        display: style.display,
+        whiteSpace: style.whiteSpace,
+        overflowX: style.overflowX,
+        textOverflow: style.textOverflow,
+        ownsText: Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.length > 0),
+        clipped: el.scrollWidth > el.clientWidth,
+      };
+    });
+    expect(ellipsis).toEqual({
+      display: 'block',
+      whiteSpace: 'nowrap',
+      overflowX: 'hidden',
+      textOverflow: 'ellipsis',
+      ownsText: true,
+      clipped: true,
+    });
+    await expectWithin(option, popup);
+    await expectNoHorizontalOverflow(page, { checkMain: false });
   });
 });

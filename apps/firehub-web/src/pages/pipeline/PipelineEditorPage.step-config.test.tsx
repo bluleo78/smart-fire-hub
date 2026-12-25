@@ -1124,3 +1124,135 @@ describe('스텝 설정 패널 — Python stdout JSON 안내 (WD-210)', () => {
     expect(help).toHaveTextContent('sys.stderr');
   });
 });
+
+// ───────── 선행 스텝 추가(WD-1950) ─────────
+
+/** 수정 모드 의존성 절의 안내 문구 */
+const EDIT_DEPENDENCY_HINT = '캔버스에서 연결점 끌기로 연결, 연결선 선택 후 Delete 키로 끊기 가능';
+
+/** 저장 요청에서 이름이 맞는 스텝의 선행 이름 목록 */
+function savedStepDependencies(call: { body: unknown }, name: string): string[] | undefined {
+  return savedSteps(call).find((step) => step.name === name)?.dependsOnStepNames;
+}
+
+/** 지금 열린 스텝 설정 패널 */
+const stepPanel = () => screen.getByTestId('step-config-panel');
+/** 「선행 스텝 추가」 칸 — 없으면 null */
+const queryUpstreamBox = () => within(stepPanel()).queryByRole('combobox', { name: '선행 스텝 추가' });
+const upstreamBox = () => within(stepPanel()).getByRole('combobox', { name: '선행 스텝 추가' });
+const dependencies = () => within(stepPanel()).getByRole('group', { name: '의존성' });
+/** 연결·끊김 알림 영역 */
+const announcement = () => within(stepPanel()).getByRole('status');
+
+/** 칸을 열어 옵션 글자를 읽고 닫는다 */
+async function upstreamOptionTexts(user: UserEvent): Promise<string[]> {
+  await user.click(upstreamBox());
+  await screen.findByRole('dialog', { name: '선행 스텝 추가 검색' });
+  const texts = optionTexts(screen.queryAllByRole('option'));
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  return texts;
+}
+
+describe('스텝 설정 패널 — 선행 스텝 추가 (WD-1950)', () => {
+  it('끊은 연결을 다시 이으면 저장 요청에 선행이 들어간다', async () => {
+    const { user, put } = await openInputCandidateChain();
+    await openPanelOf('변환');
+
+    await user.click(within(dependencies()).getByRole('button', { name: '추출 연결 끊기' }));
+    expect(within(dependencies()).getByText('(없음)')).toBeInTheDocument();
+    expect(announcement()).toHaveTextContent('「추출」 연결 끊김');
+    expect(upstreamBox()).toHaveFocus();
+
+    await chooseOption(user, upstreamBox(), '#1 추출');
+    expect(within(dependencies()).getByText('→ 추출')).toBeInTheDocument();
+    expect(announcement()).toHaveTextContent('「추출」 연결됨');
+    await waitFor(() => expect(upstreamBox()).toHaveFocus());
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(savedStepDependencies(put.calls[0], '변환')).toEqual(['추출']);
+  });
+
+  it('스텝 둘을 이어서 선행으로 더한다', async () => {
+    const steps = [
+      createStep({ id: 1, name: '추출', outputDatasetId: 20 }),
+      createStep({ id: 2, name: '변환', stepOrder: 1, outputDatasetId: 30 }),
+      createStep({ id: 3, name: '병렬', stepOrder: 2, outputDatasetId: 10 }),
+    ];
+    const { user, put } = await openInputCandidateChain({ steps });
+    await openPanelOf('변환');
+
+    await chooseOption(user, upstreamBox(), '#1 추출');
+    await chooseOption(user, upstreamBox(), '#3 병렬');
+    expect(within(dependencies()).getByText('→ 추출')).toBeInTheDocument();
+    expect(within(dependencies()).getByText('→ 병렬')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(savedStepDependencies(put.calls[0], '변환')).toEqual(['추출', '병렬']);
+  });
+
+  it('후보에서 자기 자신·선행·뒤 스텝이 빠진다', async () => {
+    const steps = [
+      createStep({ id: 1, name: '추출', outputDatasetId: 20 }),
+      createStep({ id: 2, name: '변환', stepOrder: 1, outputDatasetId: 30, dependsOnStepNames: ['추출'] }),
+      createStep({ id: 3, name: '적재', stepOrder: 2, outputDatasetId: 10, dependsOnStepNames: ['변환'] }),
+    ];
+    const { user } = await openInputCandidateChain({ steps });
+
+    await openPanelOf('추출');
+    await user.click(upstreamBox());
+    expect(await screen.findByText('연결할 스텝 없음')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('스텝 검색')).toBeInTheDocument();
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await openPanelOf('적재');
+    expect(await upstreamOptionTexts(user)).toEqual(['#1 추출']);
+  });
+
+  it('이름 없는 스텝은 후보에 「스텝 #1」로 나온다', async () => {
+    const { user } = await openNewStep();
+    await clickAddStep(user);
+    await waitFor(() => expect(screen.getByTestId('step-config-panel-title')).toHaveTextContent(/^스텝 #2$/));
+    expect(await upstreamOptionTexts(user)).toEqual(['스텝 #1']);
+  });
+
+  it('다른 스텝을 열었다 돌아오면 알림이 비어 있다', async () => {
+    const { user } = await openInputCandidateChain();
+    await openPanelOf('변환');
+    await user.click(within(dependencies()).getByRole('button', { name: '추출 연결 끊기' }));
+    expect(announcement()).toHaveTextContent('「추출」 연결 끊김');
+
+    await openPanelOf('추출');
+    expect(announcement()).toBeEmptyDOMElement();
+    await openPanelOf('변환');
+    expect(announcement()).toBeEmptyDOMElement();
+  });
+
+  it('저장 뒤 보기 모드에는 칸과 옛 알림이 없다', async () => {
+    const { user } = await openInputCandidateChain();
+    await openPanelOf('변환');
+    await user.click(within(dependencies()).getByRole('button', { name: '추출 연결 끊기' }));
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await screen.findByRole('button', { name: '수정' });
+    await waitFor(() => expect(queryUpstreamBox()).toBeNull());
+    expect(screen.queryByText('「추출」 연결 끊김')).toBeNull();
+  });
+
+  it('보기 모드에는 칸이 없고 안내 문구는 그대로다', async () => {
+    await openInputCandidateChain({ viewOnly: true });
+    await openPanelOf('변환');
+    expect(queryUpstreamBox()).toBeNull();
+    expect(within(stepPanel()).getByText('앞 스텝의 출력이 이 스텝의 입력이 됩니다')).toBeInTheDocument();
+  });
+
+  it('수정 모드 안내 문구', async () => {
+    await openInputCandidateChain();
+    await openPanelOf('변환');
+    expect(within(stepPanel()).getByText(EDIT_DEPENDENCY_HINT)).toBeInTheDocument();
+  });
+});

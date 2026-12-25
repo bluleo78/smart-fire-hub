@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -44,6 +45,7 @@ import { isConfigMasked } from '../utils/config-mask';
 import { normalizeLoadStrategy } from '../utils/load-strategy';
 import { isUnnamedStep, stepDisplayName } from '../utils/step-display-name';
 import { collectAncestorTempIds, collectDescendantTempIds } from '../utils/step-graph';
+import { upstreamStepOptions } from '../utils/upstream-step-options';
 import DatasetCombobox from './DatasetCombobox';
 import { IncrementalProcessingSection } from './IncrementalProcessingSection';
 import { preloadScriptEditor } from './script-editor-loader';
@@ -147,9 +149,25 @@ function StepConfigPanelInner({
   // react-hooks 린트의 effect 내 setState 경고도 피한다). 보기 모드가 되는 순간 창을 닫아 이후 다시 수정해도 되살아나지 않는다.
   // 저장 중 잠금(WD-953) 뒤로는 저장 경로로 이 상황에 닿지 않아 방어용으로 남긴다.
   const [prevReadOnly, setPrevReadOnly] = useState(readOnly);
+  // 선행 연결·끊김 알림(WD-1950) — sourceTempId·connected 는 알림이 말하는 연결 상태다 — 캔버스에서 그 연결을 다시 바꾸면 사실과 달라지므로 그리지 않는다.
+  const [dependencyNotice, setDependencyNotice] = useState<{
+    text: string;
+    sourceTempId: string;
+    connected: boolean;
+  } | null>(null);
   if (prevReadOnly !== readOnly) {
     setPrevReadOnly(readOnly);
-    if (readOnly) setDeleteDialogOpen(false);
+    if (readOnly) {
+      setDeleteDialogOpen(false);
+      // 저장·취소로 보기 모드가 되면 옛 알림을 남기지 않는다(WD-1950)
+      setDependencyNotice(null);
+    }
+  }
+  // 선택 스텝이 바뀌면 알림을 비운다 — 다른 스텝에 갔다 돌아와도 되살아나지 않는다(WD-1950)
+  const [prevSelectedStepId, setPrevSelectedStepId] = useState(selectedStepId);
+  if (prevSelectedStepId !== selectedStepId) {
+    setPrevSelectedStepId(selectedStepId);
+    setDependencyNotice(null);
   }
 
   // MERGE 로드 전략의 PK 안내에 필요 — 출력 데이터셋의 컬럼 정의를 조회한다.
@@ -242,6 +260,12 @@ function StepConfigPanelInner({
   const loadStrategyHelpId = `${baseId}-load-strategy-help`;
   const loadStrategyMaskedId = `${baseId}-load-strategy-masked`;
   const dependenciesLabelId = `${baseId}-dependencies-label`;
+  const addUpstreamId = `${baseId}-add-upstream`;
+  // 「선행 스텝 추가」 후보(WD-1950) — 계산 규칙은 upstreamStepOptions (rules-of-hooks: early return 이전 선언)
+  const upstreamOptions = useMemo(
+    () => (selectedTempId ? upstreamStepOptions(state.steps, selectedTempId) : []),
+    [state.steps, selectedTempId],
+  );
 
   // WD-1074 — 스텝마다 datasets.find 하던 O(스텝×데이터셋)을 id→데이터셋 Map 한 번 조회로 줄인다.
   // 같은 id 가 중복되면 find 와 같이 첫 항목이 이기도록 먼저 들어간 것을 유지한다.
@@ -506,6 +530,32 @@ function StepConfigPanelInner({
     dispatch({ type: 'SELECT_STEP', payload: { tempId: null } });
     // 노드·버튼이 늦게 그려져도 기한까지 다시 찾고, 사용자가 이미 다른 곳을 잡았으면 빼앗지 않는다(WD-1051)
     focusWhenLost(targetSelector);
+  };
+
+  // 연결·끊김을 알린다(WD-1950)
+  const announceDependency = (sourceTempId: string, sourceName: string, connected: boolean) => {
+    const text = `「${sourceName}」 ${connected ? '연결됨' : '연결 끊김'}`;
+    setDependencyNotice({ text, sourceTempId, connected });
+  };
+  const noticeIsCurrent =
+    dependencyNotice != null &&
+    step.dependsOnTempIds.includes(dependencyNotice.sourceTempId) === dependencyNotice.connected;
+
+  // 고른 스텝을 이 스텝의 선행으로 잇는다(WD-1950) — 캔버스에서 점을 끌어 잇는 것과 같은 ADD_EDGE
+  const handleAddUpstream = (sourceTempId: string | undefined) => {
+    if (!sourceTempId) return;
+    const index = state.steps.findIndex((s) => s.tempId === sourceTempId);
+    if (index < 0) return;
+    dispatch({ type: 'ADD_EDGE', payload: { sourceTempId, targetTempId: step.tempId } });
+    announceDependency(sourceTempId, stepDisplayName(state.steps[index].name, index), true);
+  };
+
+  // 선행 연결을 끊는다. 누른 버튼은 목록에서 사라지므로, 사라지기 전에 늘 있는 「선행 스텝 추가」 칸으로 초점을 옮긴다(WD-1950).
+  // 마우스·터치(clickCount > 0)면 스크롤은 하지 않는다 — 모바일에서 여러 연결을 잇달아 끊을 때 보던 자리를 잃지 않게.
+  const handleRemoveUpstream = (sourceTempId: string, sourceName: string, clickCount: number) => {
+    dispatch({ type: 'REMOVE_EDGE', payload: { sourceTempId, targetTempId: step.tempId } });
+    announceDependency(sourceTempId, sourceName, false);
+    document.getElementById(addUpstreamId)?.focus({ preventScroll: clickCount > 0 });
   };
 
   const nameError = getFieldError('name');
@@ -975,8 +1025,14 @@ function StepConfigPanelInner({
 
           <Separator />
 
-          {/* Dependencies (read-only) */}
-          <div className="space-y-1.5">
+          {/* 의존성 — 선행 스텝 목록. 수정 모드에서는 여기서 잇고(WD-1950) 끊는다(WD-346) */}
+          <div className="relative space-y-1.5">
+            {/* 연결·끊김 알림 — 화면에는 보이지 않고 보조기기만 읽는다. 늘 그려 둬야 바뀐 글자를 읽는다.
+                첫 자식인 이유: 마지막에 두면 space-y 가 안내 문구 아래에 여백을 더한다 */}
+            {/* key: 이름이 같은 두 스텝을 잇달아 바꿔 글자가 같아도 새 노드로 그려 다시 읽히게 한다 */}
+            <div role="status" className="sr-only">
+              {noticeIsCurrent && <span key={dependencyNotice.sourceTempId}>{dependencyNotice.text}</span>}
+            </div>
             {/*
               읽기 전용 목록 제목이라 대응하는 입력 요소가 없다 — Label 컴포넌트 대신 span 으로 두고
               목록에 role="group" + aria-labelledby 로 이름을 준다 (#432).
@@ -1009,12 +1065,7 @@ function StepConfigPanelInner({
                           size="sm"
                           className="shrink-0 px-2 text-xs text-muted-foreground hover:text-destructive"
                           aria-label={`${depName} 연결 끊기`}
-                          onClick={() =>
-                            dispatch({
-                              type: 'REMOVE_EDGE',
-                              payload: { sourceTempId: depId, targetTempId: step.tempId },
-                            })
-                          }
+                          onClick={(e) => handleRemoveUpstream(depId, depName, e.detail)}
                         >
                           연결 끊기
                         </Button>
@@ -1024,10 +1075,25 @@ function StepConfigPanelInner({
                 })
               )}
             </div>
+            {/* 키보드로도 선행을 이을 수 있는 칸(WD-1950). 고른 값을 남기지 않으므로 value 를 주지 않는다 */}
+            {!readOnly && (
+              <SearchableSelect
+                id={addUpstreamId}
+                aria-label="선행 스텝 추가"
+                label="선행 스텝 추가"
+                placeholder="선행 스텝 추가"
+                searchPlaceholder="스텝 검색"
+                emptyText="연결할 스텝 없음"
+                options={upstreamOptions}
+                // 긴 스텝 이름은 한 줄 말줄임(…)으로 보인다. 항목은 flex 라 맨 텍스트에 말줄임표가 안 붙어 block 으로 바꾸고 체크 아이콘을 글자 줄에 맞춘다
+                contentClassName="[&_[cmdk-item]]:block [&_[cmdk-item]]:truncate [&_[cmdk-item]_svg]:mr-2 [&_[cmdk-item]_svg]:inline-block [&_[cmdk-item]_svg]:align-text-bottom"
+                onChange={handleAddUpstream}
+              />
+            )}
             <p className="text-xs text-muted-foreground">
               {readOnly
                 ? '앞 스텝의 출력이 이 스텝의 입력이 됩니다'
-                : '캔버스에서 스텝 오른쪽 점을 끌어 잇고, 연결선을 눌러 Delete 키나 「연결 끊기」로 끊습니다'}
+                : '캔버스에서 연결점 끌기로 연결, 연결선 선택 후 Delete 키로 끊기 가능'}
             </p>
           </div>
 
