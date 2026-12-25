@@ -272,7 +272,7 @@ API 연결 생성 시 다음 순서로 정보를 수집한다:
 
 **baseUrl 에 사용자 정보 금지**: `https://아이디:비밀번호@api.example.com` 처럼 baseUrl 에 사용자 정보를 넣지 않는다.
 아이디·비밀번호는 authType `BASIC` 의 authConfig `{ username, password }` 로 보낸다. API_KEY·BEARER 인데 baseUrl 에
-사용자 정보가 있으면 서버가 400 「baseUrl 에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요」로 거절한다.
+사용자 정보가 있으면 서버가 400 「Base URL에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요」로 거절한다.
 
 ## 1. authType별 authConfig 구조
 

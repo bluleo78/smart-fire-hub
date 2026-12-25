@@ -1288,7 +1288,7 @@ describe('API 연결 상세 — BASIC 인증과 baseUrl 사용자 정보 (WD-681
   });
 
   it('API Key 연결의 baseUrl 에 사용자 정보를 넣어 저장하면 서버 400 안내를 그대로 보인다', async () => {
-    const message = 'baseUrl 에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요';
+    const message = 'Base URL에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요';
     const saved = capture('put', PATH, { status: 400, error: 'Bad Request', message, errors: { baseUrl: message } }, 400);
     const { user } = renderDetail([saved.handler]);
     await waitFor(() => expect(baseUrlField()).toHaveValue('https://api.example.com'));
@@ -2312,7 +2312,7 @@ describe('API 연결 상세 저장 — 서버 필드 오류 칸 오류 (WD-1333)
   const DNS_MESSAGE = '호스트 이름을 찾을 수 없습니다: 33nonexistent.invalid';
   const BAD_URL = 'https://33nonexistent.invalid';
   const KEY_MESSAGE = 'API 키 형식이 올바르지 않습니다.';
-  const USERINFO_MESSAGE = 'baseUrl 에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요';
+  const USERINFO_MESSAGE = 'Base URL에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요';
   /** 재조회가 돌려줄, 다른 곳에서 바뀐 Base URL (리뷰 후속) */
   const CHANGED_URL = 'https://api.changed.example.com';
 

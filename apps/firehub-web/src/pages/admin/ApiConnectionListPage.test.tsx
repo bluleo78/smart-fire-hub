@@ -977,7 +977,7 @@ describe('API 연결 목록 — 서버 Base URL 거절 칸 오류 (WD-1249)', ()
   const DNS_MESSAGE = '호스트 이름을 찾을 수 없습니다: api.example.com';
   const LOOPBACK_MESSAGE = '내부망 주소는 호출할 수 없습니다(루프백): 127.0.0.1';
   /** 서버 USERINFO_NEEDS_BASIC_MESSAGE 와 같은 문구 — API 키 인증인데 주소에 user:pw@ 가 들었을 때 */
-  const USERINFO_MESSAGE = 'baseUrl 에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요';
+  const USERINFO_MESSAGE = 'Base URL에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요';
   /** 서버가 내려 주는 Base URL 거절 400 본문 모양 */
   const baseUrlRejection = (message: string) => apiConnectionErrorBody(400, message, { error: 'Bad Request', errors: { baseUrl: message } });
   const reject = (message: string) => HttpResponse.json(baseUrlRejection(message), { status: 400 });
