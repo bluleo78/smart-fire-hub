@@ -47,7 +47,7 @@ import { escapeInvisibleForDisplay, escapeInvisibleInText } from './audit-metada
 /**
  * 사용자 → 사용자 필터 옵션 (WD-1404·WD-1413).
  * 라벨은 숨은 글자를 \uXXXX 로 보이고(WD-1056), 검색은 원래 이름·아이디로도 되게 keywords 로 넘긴다(WD-1404 리뷰).
- * 서버는 이름·아이디·이메일로 찾지만 cmdk 가 라벨·keywords 로 한 번 더 걸러내므로 이메일도 keywords 에 넣는다(WD-1413).
+ * 서버는 이름·아이디·이메일로 찾지만 SearchableSelect 가 라벨·keywords 로 한 번 더 걸러내므로 이메일도 keywords 에 넣는다(WD-1413).
  */
 function toUserOption(u: UserResponse): SearchableSelectOption {
   return {
@@ -971,7 +971,7 @@ export default function AuditLogListPage() {
             value={userId || 'all'}
             onChange={handleUserChange}
             options={userOptions}
-            // WD-1413: 검색어를 서버로 보내 100명 밖 사용자도 찾는다(걸러내기는 cmdk 가 한 번 더 한다)
+            // WD-1413: 검색어를 서버로 보내 100명 밖 사용자도 찾는다(걸러내기는 SearchableSelect 가 한 번 더 한다)
             onSearchChange={handleUserSearchChange}
             loading={userSearching}
             // WD-1413 리뷰: 검색 실패(네트워크·5xx)를 「일치하는 사용자가 없습니다」로 보이지 않고 오류·다시 시도로 알린다

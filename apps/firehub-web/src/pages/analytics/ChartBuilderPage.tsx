@@ -1934,8 +1934,6 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                   aria-invalid={showQueryRequired ? true : undefined}
                   aria-describedby={showQueryRequired ? `${baseId}-saved-query-error` : undefined}
                   className="h-8"
-                  // 띄어쓰기 없는 긴 이름이 팝업 밖으로 잘리지 않게 줄을 바꾼다(상속 속성이라 항목에 적용된다)
-                  contentClassName="wrap-anywhere"
                 />
                 {sqlHandoff && (
                   // WD-1571: 넘어온 SQL 은 저장된 쿼리가 아니라 빌더에서 실행할 수 없다 — SQL 과 다음 할 일(편집기에서 저장)을 알린다
