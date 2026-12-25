@@ -370,6 +370,8 @@ public final class ApiCallAuth {
    *   <li>API_KEY 헤더 이름을 쓸 수 있는지(WD-647) — 저장 연결과 같은 규칙({@link
    *       AuthConfigValidator#headerNameProblem}). 인라인 key_name 은 저장 검사를 거치지 않아 Host 같은 예약 헤더·공백 든
    *       이름이 그대로 나갈 수 있었다.
+   *   <li>헤더로 보내는 API 키·Bearer 토큰에 줄바꿈·ASCII 밖 글자가 있는지(WD-1970 리뷰 후속) — {@link
+   *       AuthConfigValidator#headerSecretProblem}
    *   <li>추가 인증 헤더(WD-753) — 저장 연결과 같은 규칙({@link AuthConfigValidator#extraHeadersProblem}). 인라인 인증의
    *       추가 헤더도 저장 검사를 거치지 않아 여기서 막는다.
    * </ol>
@@ -421,6 +423,16 @@ public final class ApiCallAuth {
       if (problem != null) {
         String fixWhere = saved ? "API 연결 화면에서 이 연결의 헤더 이름을 고치세요." : fixStep;
         return owner + "API 키 헤더 이름을 쓸 수 없습니다(" + problem + ") — " + fixWhere;
+      }
+    }
+    // 헤더에 그대로 실리는 비밀(WD-1970 리뷰 후속) — NBSP 처럼 ASCII 밖 글자가 있으면 Java 로는 나가도 Python 실행기에서 실패한다. 저장 검사
+    // 전에 저장된 값·인라인 인증도 호출하지 않고 무엇이 문제인지 알린다.
+    if (auth.isHeaderApiKey() || auth.isBearer()) {
+      String problem = AuthConfigValidator.headerSecretProblem(auth.authType(), auth.secret());
+      if (problem != null) {
+        String subject = auth.isBearer() ? "Bearer 토큰을" : "API 키를";
+        String fixWhere = saved ? "API 연결 화면에서 이 연결의 인증 정보를 다시 입력하세요." : fixStep;
+        return owner + subject + " 쓸 수 없습니다(" + problem + ") — " + fixWhere;
       }
     }
     // 추가 인증 헤더(WD-753) — 원래 키 겹침(WD-753 리뷰)을 먼저, 이어서 메인 인증 헤더 이름과 겹치는지까지 본다. 고칠 곳은 저장 연결이면

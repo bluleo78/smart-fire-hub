@@ -649,6 +649,60 @@ class AuthConfigValidatorTest {
                 + " — API 연결 화면에서 이 연결의 추가 헤더를 다시 입력하세요.");
   }
 
+  /** ASCII 밖 글자 안내의 칸 이름 뒤 문구(WD-1970 리뷰 후속). */
+  private static final String NON_ASCII_SUFFIX =
+      "에는 영문·숫자·기호(ASCII)만 쓸 수 있습니다 — 한글·특수 공백(NBSP 등)·제어 문자는 넣을 수 없습니다";
+
+  /**
+   * 헤더로 보내는 API 키·Bearer 토큰에 NBSP 등 ASCII 밖 글자가 있으면 저장·보내는 값 검사가 같은 문구로 거절한다(WD-1970 리뷰 후속) — 웹
+   * 페이지에서 복사한 키의 NBSP 는 {@code strip()} 이 떼지 않아 Java 연결 테스트는 통과하고 Python 실행기만 실패했다.
+   */
+  @Test
+  void headerSecret_nonAscii_rejectedOnSaveAndSentValue() {
+    for (String value : List.of("\u00a0key-1234", "key-1234\u00a0", "키-1234", "key\u007f1234")) {
+      Map<String, String> apiKey = Map.of("authType", "API_KEY", "apiKey", value);
+      Map<String, String> bearer = Map.of("authType", "BEARER", "token", value);
+
+      assertThatThrownBy(() -> AuthConfigValidator.validateAndNormalize("API_KEY", apiKey))
+          .isInstanceOf(ApiConnectionException.class)
+          .hasMessage("API 키" + NON_ASCII_SUFFIX);
+      assertThatThrownBy(() -> AuthConfigValidator.validateAndNormalize("BEARER", bearer))
+          .isInstanceOf(ApiConnectionException.class)
+          .hasMessage("Bearer 토큰" + NON_ASCII_SUFFIX);
+      assertThat(AuthConfigValidator.describeSentValueProblem(ApiCallAuth.resolve(apiKey), apiKey))
+          .isEqualTo("API 키" + NON_ASCII_SUFFIX);
+      assertThat(AuthConfigValidator.describeSentValueProblem(ApiCallAuth.resolve(bearer), bearer))
+          .isEqualTo("Bearer 토큰" + NON_ASCII_SUFFIX);
+    }
+  }
+
+  /** 줄바꿈은 더 구체적인 줄바꿈 안내가 먼저이고, 가운데 탭·공백은 헤더로 보낼 수 있어 통과한다(WD-1970 리뷰 후속). */
+  @Test
+  void headerSecret_lineBreakMessageFirst_innerTabAllowed() {
+    assertThat(AuthConfigValidator.headerSecretProblem("BEARER", "토큰\nabc"))
+        .isEqualTo("Bearer 토큰에 줄바꿈을 넣을 수 없습니다 — 한 줄로 입력하세요");
+    assertThat(AuthConfigValidator.headerSecretProblem("API_KEY", "a\tb c~!")).isNull();
+  }
+
+  /** 쿼리로 보내는 키(퍼센트 인코딩)와 BASIC 비밀번호(Base64)는 ASCII 밖 글자도 그대로 받는다(WD-1970 리뷰 후속). */
+  @Test
+  void queryKeyAndBasicPassword_nonAscii_allowed() {
+    Map<String, String> query =
+        Map.of("authType", "API_KEY", "placement", "query", "paramName", "k", "apiKey", "키\u00a01");
+    Map<String, String> basic =
+        Map.of("authType", "BASIC", "username", "u", "password", "비밀\u00a01");
+
+    assertThat(AuthConfigValidator.validateAndNormalize("API_KEY", query))
+        .containsEntry("apiKey", "키\u00a01");
+    assertThat(AuthConfigValidator.validateAndNormalize("BASIC", basic))
+        .containsEntry("password", "비밀\u00a01");
+    for (Map<String, String> config : List.of(query, basic)) {
+      ApiCallAuth.ResolvedAuth auth = ApiCallAuth.resolve(config);
+      assertThat(AuthConfigValidator.describeSentValueProblem(auth, config)).isNull();
+      assertThat(ApiCallAuth.describeProblem(auth, config, null)).isNull();
+    }
+  }
+
   /** 접두어 거르기 공용 helper — 추가 헤더 키만 원래 키 그대로 키 정렬 순서로 담는다. null·null 키는 건너뛴다. */
   @Test
   void rawExtraHeaderEntries_keepsRawKeysSorted() {
