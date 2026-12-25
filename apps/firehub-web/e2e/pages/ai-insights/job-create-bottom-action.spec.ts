@@ -147,7 +147,7 @@ test.describe('리포트 양식 신규 폼 — 하단 제출 액션 바 (WD-1524
 });
 
 // 외부 이메일 칸의 오류는 blur 순간에 생긴다. 버튼을 누르는 mousedown 이 blur 를 일으키므로, 안내가 버튼을 옆으로 밀면
-// mouseup 이 빗나가 클릭이 사라진다(WD-1934). 새 작업은 칸 아래 오류 줄만큼 하단 바가 내려가는 것이 원래 동작이라 x 만 본다.
+// mouseup 이 빗나가 클릭이 사라진다(WD-1934). 새 작업의 하단 바는 칸 아래에 있어, 오류 때문에 칸의 높이가 바뀌어도 안 된다.
 test.describe('스마트 작업 — 외부 이메일 안내와 버튼 위치 (WD-1934)', () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await mockProactivePermissions(page);
@@ -223,6 +223,62 @@ test.describe('스마트 작업 — 외부 이메일 안내와 버튼 위치 (WD
         const hintBox = await hint.boundingBox();
         const tabs = await page.getByRole('tablist').boundingBox();
         expect(hintBox!.y + hintBox!.height).toBeLessThanOrEqual(tabs!.y);
+      },
+    );
+  }
+
+  test(
+    '새 작업: 받지 못한 외부 이메일을 친 채 하단 취소를 한 번 누르면 이탈 확인이 뜬다',
+    { tag: ['@layout'] },
+    async ({ authenticatedPage: page }) => {
+      await setupNewJobMocks(page);
+      await page.goto('/ai-insights/jobs/new');
+      await page.getByRole('checkbox', { name: '이메일' }).click();
+      await page.getByPlaceholder('이메일 입력 후 Enter').fill('boss@example');
+      const button = page.getByRole('button', { name: '취소', exact: true });
+      await button.scrollIntoViewIfNeeded();
+
+      // 버튼 위쪽 가장자리를 누른다 — 오류 줄 하나만큼만 내려가도 mouseup 이 버튼 밖에 떨어진다
+      const cancel = await boxOf(page, '취소');
+      await page.mouse.move(cancel.x + cancel.width / 2, cancel.y + 3);
+      await page.mouse.down();
+      // 누르고 있는 사이 오류가 그려진 것을 본 뒤에 뗀다
+      await expect(page.getByText('올바른 이메일 형식이 아닙니다')).toBeVisible();
+      await page.mouse.up();
+
+      await expectUnsavedChangesDialogOpen(page);
+    },
+  );
+
+  // 가장 긴 문구(등록 사용자 중복)가 좁은 폭에서도 한 줄이어야 높이가 그대로다
+  for (const [label, typed, message] of [
+    ['형식 오류', 'boss@example', '올바른 이메일 형식이 아닙니다'],
+    ['등록 사용자 중복', 'hana@example.com', '등록 사용자로 이미 선택된 주소입니다'],
+  ] as const) {
+    test(
+      `390px: ${label} 문구가 나타나도 그 아래 칸이 밀리지 않는다`,
+      { tag: ['@layout'] },
+      async ({ authenticatedPage: page }) => {
+        await page.setViewportSize({ width: 390, height: 800 });
+        await setupJobDetailMocks(page, 1);
+        const channels = [{ type: 'EMAIL', recipientUserIds: [28], recipientEmails: [] }];
+        await mockApi(page, 'GET', '/api/v1/proactive/jobs/1', createJob({ id: 1, config: { channels } }));
+        await mockApi(page, 'GET', '/api/v1/proactive/jobs/recipients', [
+          { userId: 28, name: '김하나', email: 'hana@example.com' },
+        ]);
+        await page.goto('/ai-insights/jobs/1');
+        await page.getByRole('button', { name: '편집' }).click();
+        await expect(page.getByText('김하나')).toBeVisible();
+        const emailBox = page.getByPlaceholder('이메일 입력 후 Enter');
+        await emailBox.fill(typed);
+
+        const pdf = page.getByRole('checkbox', { name: '리포트를 PDF로 첨부' });
+        // 스크롤에 흔들리지 않게 칸과의 간격으로 잰다
+        const gap = async () => (await pdf.boundingBox())!.y - (await emailBox.boundingBox())!.y;
+        const before = await gap();
+        await emailBox.blur();
+        await expect(page.getByText(message)).toBeVisible();
+        expect(Math.abs((await gap()) - before)).toBeLessThanOrEqual(1);
       },
     );
   }

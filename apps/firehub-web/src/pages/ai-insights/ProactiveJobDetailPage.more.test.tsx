@@ -2691,11 +2691,27 @@ describe('외부 이메일 칸에 받지 못한 주소가 남음 (WD-1934)', () 
   }
 
   /** 이메일 채널이 켜진 작업의 편집을 연다 */
-  async function openEdit(job = emailJob()) {
+  async function openEdit(job = emailJob(), handlers: RequestHandler[] = []) {
     const put = putCapture();
-    const { user } = renderDetail({ job, handlers: [put.handler] });
+    const { user } = renderDetail({ job, handlers: [put.handler, ...handlers] });
     await enterEdit(user);
     return { user, put };
+  }
+
+  const HANA = { userId: 28, name: '김하나', email: 'hana@example.com' };
+  const DURI = { userId: 29, name: '이두리', email: 'duri@example.com' };
+  const REGISTERED_ERROR = '등록 사용자로 이미 선택된 주소입니다';
+
+  /** 등록 사용자가 골라진 작업의 편집을 열고, 그중 김하나의 주소를 외부 이메일 칸에 쳐 중복 오류를 띄운다 */
+  async function openWithHanaTyped(users: (typeof HANA)[], respond: Parameters<typeof http.get>[1]) {
+    const channel = { type: 'EMAIL', recipientUserIds: users.map((u) => u.userId), recipientEmails: [] };
+    const job = createJob({ id: 1, config: { channels: [channel] } });
+    const view = await openEdit(job, [http.get(PROACTIVE + '/jobs/recipients', respond)]);
+    await screen.findByText(users[users.length - 1].name);
+    await view.user.type(await emailBox(), HANA.email);
+    await view.user.tab();
+    expect(await screen.findByText(REGISTERED_ERROR)).toBeInTheDocument();
+    return view;
   }
 
   it.each([
@@ -2760,6 +2776,93 @@ describe('외부 이메일 칸에 받지 못한 주소가 남음 (WD-1934)', () 
 
     expect(screen.getByRole('button', { name: 'dup@example.com 제거' })).toBeInTheDocument();
     expect(saveButton()).toBeEnabled();
+  });
+
+  it('중복 오류 뒤 원래 태그를 빼면 바로 오류가 풀리고, 칸의 주소까지 저장된다', async () => {
+    const { user, put } = await openEdit();
+    await user.type(await emailBox(), 'DUP@example.com');
+    await user.tab();
+    expect(screen.getByText('이미 추가된 이메일입니다')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'dup@example.com 제거' }));
+
+    expect(screen.queryByText('이미 추가된 이메일입니다')).not.toBeInTheDocument();
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument();
+    // 뺀 주소가 저절로 태그로 되살아나지 않는다 — 칸에만 남는다
+    expect(screen.queryByRole('button', { name: /example\.com 제거$/ })).not.toBeInTheDocument();
+    await user.click(saveButton());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(sentEmails(put.calls[0].body)).toEqual(['DUP@example.com']);
+  });
+
+  it('등록 사용자와 겹친 오류는 그 사용자를 빼면 풀리고, 남은 사용자를 조회하는 동안에는 풀리지 않는다', async () => {
+    const gate = createGate();
+    // 사용자를 한 명 빼면 남은 한 명을 다시 조회한다 — 그 응답만 붙잡아 둔다
+    const { user, put } = await openWithHanaTyped([HANA, DURI], async ({ request }) => {
+      const ids = new URL(request.url).search;
+      const found = [HANA, DURI].filter((u) => ids.includes(String(u.userId)));
+      if (found.length === 1) await gate.promise;
+      return HttpResponse.json(found);
+    });
+
+    // 겹치지 않는 사용자를 뺀다 — 조회 중에도, 끝난 뒤에도 오류가 남는다
+    await user.click(screen.getByRole('button', { name: '이두리 빼기' }));
+    await sleep(50);
+    expect(screen.getByText(REGISTERED_ERROR)).toBeInTheDocument();
+    gate.release();
+    await sleep(50);
+    expect(screen.getByText(REGISTERED_ERROR)).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+
+    // 겹치는 사용자를 뺀다
+    await user.click(screen.getByRole('button', { name: '김하나 빼기' }));
+    await waitFor(() => expect(screen.queryByText(REGISTERED_ERROR)).not.toBeInTheDocument());
+    await user.click(saveButton());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(sentEmails(put.calls[0].body)).toEqual(['hana@example.com']);
+  });
+
+  it('등록 사용자 조회가 실패하면 겹친 오류를 풀지 않는다', async () => {
+    let failed = 0;
+    const { user } = await openWithHanaTyped([HANA, DURI], ({ request }) => {
+      if (new URL(request.url).search.includes('29')) return HttpResponse.json([HANA, DURI]);
+      failed += 1;
+      return HttpResponse.json({ status: 500, message: '조회 실패' }, { status: 500 });
+    });
+
+    await user.click(screen.getByRole('button', { name: '이두리 빼기' }));
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    await sleep(50);
+    // 칸에 들어갔다 나와도 들어가지 않는다
+    await user.click(await emailBox());
+    await user.tab();
+
+    expect(screen.getByText(REGISTERED_ERROR)).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('겹친 등록 사용자를 뺐다가 다시 고르면 오류가 다시 보이고 저장이 막힌다', async () => {
+    const { user } = await openWithHanaTyped([HANA], () => HttpResponse.json([HANA]));
+
+    await user.click(screen.getByRole('button', { name: '김하나 빼기' }));
+    await waitFor(() => expect(screen.queryByText(REGISTERED_ERROR)).not.toBeInTheDocument());
+    await user.click(screen.getByRole('combobox', { name: '등록 사용자' }));
+    await user.type(await screen.findByPlaceholderText('이름 또는 이메일로 검색...'), '김');
+    await user.click(await screen.findByRole('option', { name: /김하나/ }));
+
+    expect(await screen.findByText(REGISTERED_ERROR)).toBeInTheDocument();
+  });
+
+  it('형식 오류는 다른 태그를 빼도 남는다', async () => {
+    const { user } = await openEdit();
+    await user.type(await emailBox(), 'boss@example');
+    await user.tab();
+    await user.click(screen.getByRole('button', { name: 'dup@example.com 제거' }));
+
+    expect(screen.getByText('올바른 이메일 형식이 아닙니다')).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
   });
 
   it('이메일 채널을 끄면 막힘이 풀린다', async () => {

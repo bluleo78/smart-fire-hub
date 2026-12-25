@@ -1898,7 +1898,7 @@ describe('ChannelRecipientEditor — 4채널 확장', () => {
       // 등록 사용자로 이미 고른 사람의 주소(대소문자도 다르게)
       await fill(user, input, 'QA267LOW@example.com');
       await user.type(input, '{Enter}');
-      expect(await section.findByText('이미 수신자에 있습니다 — 등록 사용자로 선택된 주소입니다')).toBeInTheDocument();
+      expect(await section.findByText('등록 사용자로 이미 선택된 주소입니다')).toBeInTheDocument();
 
       // 외부 이메일 태그는 처음 하나 그대로이고 받는 사람 수도 그대로다
       const external = within(screen.getByRole('group', { name: '외부 이메일' }));
