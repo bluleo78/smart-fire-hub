@@ -5,10 +5,10 @@ import { ResponsiveWrapper } from '@nivo/core';
 import { HeatMap } from '@nivo/heatmap';
 import { useMemo } from 'react';
 
-import { chartItemName } from '../chart-derived-data';
+import { chartItemName, EMPTY_CHART_NAME, isHeatmapMappingInvalid } from '../chart-derived-data';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
-import { isNonNumericValue } from '../numeric-columns';
+import { isNonNumericValue, toPlotNumber } from '../numeric-columns';
 import { NonNumericValueNotice } from '../recharts/NonNumericValueNotice';
 
 /** CSS 변수를 읽어 Nivo theme 객체를 생성 */
@@ -49,7 +49,7 @@ function toNivoFormat(
   colKey: string,
   valueKey: string,
 ) {
-  const rowMap = new Map<string, Map<string, number>>();
+  const rowMap = new Map<string, Map<string, number | null>>();
   const names = new Map<string, string>();
   // 원본 값의 키 — JSON 글자라 NULL(null)과 ''("")가 갈린다
   const keyOf = (d: Record<string, unknown>, column: string) => {
@@ -60,7 +60,8 @@ function toNivoFormat(
   data.forEach(d => {
     const row = keyOf(d, rowKey);
     const col = keyOf(d, colKey);
-    const val = Number(d[valueKey] ?? 0);
+    // 빈 값(null·''·공백)은 0 이 아니라 null — nivo 가 빈 칸으로 두고 색 눈금에서도 뺀다(WD-2021)
+    const val = toPlotNumber(d[valueKey]);
     if (!rowMap.has(row)) rowMap.set(row, new Map());
     rowMap.get(row)!.set(col, val);
   });
@@ -76,15 +77,15 @@ export function HeatmapChartView({ data, config, height }: ChartViewProps) {
   const theme = useNivoTheme();
   const rowKey = config.xAxis;
   const colKey = config.yAxis[0] ?? '';
-  const valueKey = config.valueColumn;
+  // 비었으면 아래 매핑 안내가 걸러 낸다
+  const valueKey = config.valueColumn ?? '';
 
   // #664: valueColumn이 비어 있거나 행/열 컬럼과 겹치면 열 카테고리와 값이 같은 컬럼을
   // 오용하게 되어 유효하지 않은 격자가 그려진다 — 조용히 렌더링하지 않고 안내를 표시한다.
-  const isMappingInvalid =
-    !rowKey || !colKey || !valueKey || rowKey === colKey || rowKey === valueKey || colKey === valueKey;
+  const isMappingInvalid = isHeatmapMappingInvalid(config);
 
   const { series: nivoData, names } = useMemo(
-    () => (isMappingInvalid ? { series: [], names: new Map<string, string>() } : toNivoFormat(data, rowKey, colKey, valueKey as string)),
+    () => (isMappingInvalid ? { series: [], names: new Map<string, string>() } : toNivoFormat(data, rowKey, colKey, valueKey)),
     [data, rowKey, colKey, valueKey, isMappingInvalid],
   );
 
@@ -128,6 +129,8 @@ export function HeatmapChartView({ data, config, height }: ChartViewProps) {
                 theme={theme}
                 margin={MARGIN}
                 colors={{ type: 'sequential', scheme: 'blues' }}
+                // nivo 의 빈 칸 기본색은 검정(#000000)이라 투명하게 둔다(WD-2021)
+                emptyColor="transparent"
                 axisTop={null}
                 axisLeft={{ tickSize: 5, tickPadding: 5, format: nameOf }}
                 axisBottom={{ tickSize: 5, tickPadding: 5, format: nameOf }}
@@ -138,10 +141,11 @@ export function HeatmapChartView({ data, config, height }: ChartViewProps) {
                     className="flex items-center whitespace-pre"
                     style={{ ...theme.tooltip.container, padding: '5px 9px' }}
                   >
-                    <span className="mr-2 block size-3" style={{ background: cell.color }} />
+                    {/* 빈 칸은 색이 없으므로 색 견본도 두지 않는다(WD-2021) */}
+                    {cell.formattedValue !== null && <span className="mr-2 block size-3" style={{ background: cell.color }} />}
                     <span>
                       {`${nameOf(cell.serieId)} - ${nameOf(cell.data.x)}: `}
-                      <strong>{cell.formattedValue}</strong>
+                      <strong>{cell.formattedValue ?? EMPTY_CHART_NAME}</strong>
                     </span>
                   </div>
                 )}

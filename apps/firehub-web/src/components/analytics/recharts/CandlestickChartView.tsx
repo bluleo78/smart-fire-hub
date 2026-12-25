@@ -3,7 +3,7 @@
 // ResizeObserver로 컨테이너 크기 감지 후 커스텀 SVG 렌더링.
 import { useEffect, useRef, useState } from 'react';
 
-import { chartItemName } from '../chart-derived-data';
+import { chartItemName, type Ohlc, type OhlcKeys, readOhlc } from '../chart-derived-data';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
 import { isNonNumericValue } from '../numeric-columns';
@@ -11,6 +11,33 @@ import { NonNumericValueNotice } from './NonNumericValueNotice';
 
 const MARGIN = { top: 20, right: 20, bottom: 40, left: 60 };
 const CANDLE_RATIO = 0.5;
+
+/** 봉 하나(꼬리 둘과 몸통) — 네 값이 모두 있는 행만 그린다(WD-2021) */
+function Candle({ ohlc, cx, width, toY }: { ohlc: Ohlc; cx: number; width: number; toY: (v: number) => number }) {
+  const bullish = ohlc.close >= ohlc.open;
+  // #375: 상승/하락은 시리즈가 아니라 의미(양/음)다 — 범주형 팔레트가 아닌 시맨틱 토큰을 쓴다.
+  const color = bullish ? 'var(--success)' : 'var(--destructive)';
+  const bodyTop = toY(Math.max(ohlc.open, ohlc.close));
+  const bodyBottom = toY(Math.min(ohlc.open, ohlc.close));
+  const bodyH = Math.max(bodyBottom - bodyTop, 1);
+  return (
+    <>
+      {/* 위 꼬리 */}
+      <line x1={cx} y1={toY(ohlc.high)} x2={cx} y2={bodyTop} stroke={color} strokeWidth={1.5} />
+      {/* 아래 꼬리 */}
+      <line x1={cx} y1={bodyBottom} x2={cx} y2={toY(ohlc.low)} stroke={color} strokeWidth={1.5} />
+      {/* 몸통 */}
+      <rect
+        x={cx - width / 2} y={bodyTop}
+        width={width} height={bodyH}
+        fill={color}
+        stroke={color}
+        strokeWidth={1}
+        fillOpacity={bullish ? 0.2 : 1}
+      />
+    </>
+  );
+}
 
 // height 가 없으면 부모를 채운다 — ChartViewProps 참고(WD-845)
 export function CandlestickChartView({ data, config, height }: ChartViewProps) {
@@ -49,8 +76,10 @@ export function CandlestickChartView({ data, config, height }: ChartViewProps) {
     );
   }
 
+  const keys: OhlcKeys = [openKey, highKey, lowKey, closeKey];
+
   // 네 컬럼 가운데 하나라도 문자가 있으면 축·좌표가 NaN 이 된다 — 그림 대신 안내한다(WD-2004)
-  if (data.some(d => [openKey, highKey, lowKey, closeKey].some(key => isNonNumericValue(d[key])))) {
+  if (data.some(d => keys.some(key => isNonNumericValue(d[key])))) {
     // 매핑 안내와 같은 이유로 containerRef 를 유지한다 — 떼면 숫자 컬럼으로 바꾼 뒤에도 크기를 재지 못한다
     return (
       <div ref={containerRef} style={{ width: '100%', height: height ?? '100%' }}>
@@ -59,13 +88,8 @@ export function CandlestickChartView({ data, config, height }: ChartViewProps) {
     );
   }
 
-  const candles = data.map(d => ({
-    label: chartItemName(d, config.xAxis),
-    open: Number(d[openKey] ?? 0),
-    high: Number(d[highKey] ?? 0),
-    low: Number(d[lowKey] ?? 0),
-    close: Number(d[closeKey] ?? 0),
-  }));
+  // 네 값 중 하나라도 빈 값이면 0 으로 채우지 않고 봉을 비운다 — 자리와 X 이름은 남긴다(WD-2021)
+  const candles = data.map(d => ({ label: chartItemName(d, config.xAxis), ohlc: readOhlc(d, keys) }));
 
   const containerH = height ?? dims.height;
   // WD-845: 측정 컨테이너는 height 미지정(fillParent)이면 부모를 채워야 ResizeObserver 가 부모 높이를 읽는다
@@ -76,7 +100,8 @@ export function CandlestickChartView({ data, config, height }: ChartViewProps) {
   // WD-846: 폭도 같은 이유 — 측정 폭이 좌우 여백 합 이하(아주 좁은 위젯)면 plotW 가 0 이하라 음수 폭이 되므로 그리지 않는다
   const canDraw = plotW > 0 && plotH > 0;
 
-  const allVals = candles.flatMap(c => [c.high, c.low]);
+  // 빈 봉은 세로축 범위에서도 뺀다(WD-2021)
+  const allVals = candles.flatMap(c => (c.ohlc ? [c.ohlc.high, c.ohlc.low] : []));
   // 빈 데이터: Math.min(...[]) = Infinity 로 SVG 좌표가 NaN이 되는 것을 방지
   if (allVals.length === 0) {
     return (
@@ -114,32 +139,14 @@ export function CandlestickChartView({ data, config, height }: ChartViewProps) {
                 </g>
               ))}
               {/* 캔들 */}
-              {candles.map((c, i) => {
+              {candles.map(({ label, ohlc }, i) => {
                 const cx = toX(i);
-                const bullish = c.close >= c.open;
-                // #375: 상승/하락은 시리즈가 아니라 의미(양/음)다 — 범주형 팔레트가 아닌 시맨틱 토큰을 쓴다.
-                const color = bullish ? 'var(--success)' : 'var(--destructive)';
-                const bodyTop = toY(Math.max(c.open, c.close));
-                const bodyBottom = toY(Math.min(c.open, c.close));
-                const bodyH = Math.max(bodyBottom - bodyTop, 1);
                 return (
                   <g key={i}>
-                    {/* 위 꼬리 */}
-                    <line x1={cx} y1={toY(c.high)} x2={cx} y2={bodyTop} stroke={color} strokeWidth={1.5} />
-                    {/* 아래 꼬리 */}
-                    <line x1={cx} y1={bodyBottom} x2={cx} y2={toY(c.low)} stroke={color} strokeWidth={1.5} />
-                    {/* 몸통 */}
-                    <rect
-                      x={cx - candleW / 2} y={bodyTop}
-                      width={candleW} height={bodyH}
-                      fill={color}
-                      stroke={color}
-                      strokeWidth={1}
-                      fillOpacity={bullish ? 0.2 : 1}
-                    />
-                    {/* X 라벨 */}
+                    {ohlc && <Candle ohlc={ohlc} cx={cx} width={candleW} toY={toY} />}
+                    {/* X 라벨 — 빈 봉도 어느 자리가 빠졌는지 알 수 있게 남긴다 */}
                     <text x={cx} y={plotH + 20} textAnchor="middle" fontSize={10}
-                      fill="var(--muted-foreground)">{c.label}</text>
+                      fill="var(--muted-foreground)">{label}</text>
                   </g>
                 );
               })}

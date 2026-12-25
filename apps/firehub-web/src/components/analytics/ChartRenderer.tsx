@@ -241,6 +241,7 @@ export function ChartRenderer({
   }
 
   // WD-1944: 값 컬럼이 모두 비면 게이지·트리맵·퍼널·워터폴은 0 을 잰 것처럼 그려지므로 그림(과 값 표) 대신 안내를 보인다.
+  // 히트맵은 빈 칸만, 캔들스틱(온전한 봉이 없을 때)은 빈 자리만 남으므로 같은 안내를 보인다(WD-2021).
   // 위 축 안내·0행 갈래가 먼저 걸러야 하므로(yAxis 가 빈 설정) 반드시 그 뒤에 둔다.
   if (hasNoValueToDraw(chartType, config, data)) {
     return (

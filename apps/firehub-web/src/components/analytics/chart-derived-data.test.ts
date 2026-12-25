@@ -566,4 +566,28 @@ describe('hasNoValueToDraw (WD-1944)', () => {
   it('행이 없으면 거짓', () => {
     expect(hasNoValueToDraw('GAUGE', config, [])).toBe(false);
   });
+
+  const heat = { xAxis: 'r', yAxis: ['c'], valueColumn: 'v' };
+  const heatRows = (vs: unknown[]) => vs.map((v, i) => ({ r: 'r' + i, c: 'c', v }));
+  it('히트맵: 값이 모두 비면 참, 0 이나 값이 하나라도 있으면 거짓 (WD-2021)', () => {
+    expect(hasNoValueToDraw('HEATMAP', heat, heatRows([null, '', ' ']))).toBe(true);
+    expect(hasNoValueToDraw('HEATMAP', heat, heatRows([null, 0]))).toBe(false);
+    expect(hasNoValueToDraw('HEATMAP', heat, heatRows([null, '서울']))).toBe(false);
+  });
+  it('히트맵: 매핑이 비었거나 겹치면 거짓 — 뷰의 매핑 안내가 먼저다 (WD-2021)', () => {
+    expect(hasNoValueToDraw('HEATMAP', { xAxis: 'r', yAxis: ['c'] }, heatRows([null]))).toBe(false);
+    expect(hasNoValueToDraw('HEATMAP', { ...heat, xAxis: 'v' }, heatRows([null]))).toBe(false);
+  });
+
+  const candle = { xAxis: 'd', yAxis: [], open: 'o', high: 'h', low: 'l', close: 'c' };
+  const ok = { d: '1', o: 10, h: 20, l: 5, c: 15 };
+  it('캔들스틱: 네 값이 다 있는 행이 하나도 없으면 참 (WD-2021)', () => {
+    expect(hasNoValueToDraw('CANDLESTICK', candle, [{ ...ok, l: null }, { ...ok, o: ' ' }])).toBe(true);
+    expect(hasNoValueToDraw('CANDLESTICK', candle, [{ ...ok, l: null }, ok])).toBe(false);
+    expect(hasNoValueToDraw('CANDLESTICK', candle, [{ d: '1', o: 0, h: 0, l: 0, c: 0 }])).toBe(false);
+  });
+  it('캔들스틱: 매핑이 비었거나 문자 값이 있으면 거짓 — 뷰의 안내가 먼저다 (WD-2021)', () => {
+    expect(hasNoValueToDraw('CANDLESTICK', { ...candle, low: undefined }, [{ ...ok, l: null }])).toBe(false);
+    expect(hasNoValueToDraw('CANDLESTICK', candle, [{ ...ok, l: null, h: '가' }])).toBe(false);
+  });
 });

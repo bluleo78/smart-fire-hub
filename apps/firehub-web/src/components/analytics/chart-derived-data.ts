@@ -231,7 +231,7 @@ export const PIE_SMALL_SLICE_DEGREES = 0.5;
 export const PIE_LEGEND_LIMIT = 50;
 
 /** 차트에서 이름이 빈 항목(조각·칸·단계·축 눈금)에 보이는 글자(WD-1945·WD-1981) */
-const EMPTY_CHART_NAME = '(비어 있음)';
+export const EMPTY_CHART_NAME = '(비어 있음)';
 
 /** 표 셀 한 칸에 담는 객체 값 글자의 최대 길이(초과분은 …로 줄인다) */
 const CELL_MAX_LENGTH = 80;
@@ -516,19 +516,64 @@ export function limitBarRows<T>(
 }
 
 /**
- * 게이지·트리맵·퍼널·워터폴의 값 컬럼(yAxis[0])에 그릴 값이 하나도 없는가(WD-1944).
- * 이 차트들은 빈 값(null·''·공백)을 0 으로 읽어, 모두 비어 있으면 0 을 잰 것처럼 그려지므로 그림 대신 안내를 보이려는 판정이다.
- * 게이지·퍼널·워터폴의 실제 0 은 값이다. 트리맵만 0 이하도 「그릴 것 없음」으로 센다 — recharts 가 음수 크기도 0 으로 읽어,
+ * 히트맵의 행·열·값 매핑이 그릴 수 없는가(#664) — 셋 중 하나라도 비었거나 둘이 같으면 참.
+ * 뷰의 매핑 안내와 hasNoValueToDraw 가 같은 판정을 써야 매핑 안내가 「그릴 값이 없습니다」보다 먼저 보인다(WD-2021).
+ */
+export function isHeatmapMappingInvalid(config: ChartConfig): boolean {
+  const rowKey = config.xAxis;
+  const colKey = config.yAxis[0];
+  const valueKey = config.valueColumn;
+  return !rowKey || !colKey || !valueKey || rowKey === colKey || rowKey === valueKey || colKey === valueKey;
+}
+
+/** 캔들스틱 봉 하나의 값 */
+export interface Ohlc {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+/** 시가·고가·저가·종가 컬럼 이름(이 순서) */
+export type OhlcKeys = [open: string, high: string, low: string, close: string];
+
+/**
+ * 한 행의 시가·고가·저가·종가 — 하나라도 숫자로 읽히지 않으면(빈 값 포함) null.
+ * 뷰가 봉을 건너뛰는 기준과 「그릴 값이 없습니다」 판정이 어긋나지 않게 함께 쓴다(WD-2021).
+ */
+export function readOhlc(row: Record<string, unknown>, keys: OhlcKeys): Ohlc | null {
+  const [open, high, low, close] = keys.map((key) => toPlotNumber(row[key]));
+  return open === null || high === null || low === null || close === null ? null : { open, high, low, close };
+}
+
+/**
+ * 게이지·트리맵·퍼널·워터폴의 값 컬럼(yAxis[0]), 히트맵의 값 컬럼(valueColumn), 캔들스틱의 네 값 컬럼에 그릴 값이 하나도 없는가(WD-1944·WD-2021).
+ * 게이지·트리맵·퍼널·워터폴은 빈 값(null·''·공백)을 0 으로 읽어 모두 비면 0 을 잰 것처럼 그려지고, 히트맵은 빈 칸만 남으므로
+ * 그림 대신 안내를 보이려는 판정이다. 캔들스틱은 네 값이 다 있는 행이 하나도 없으면 봉이 없으므로 같다.
+ * 게이지·퍼널·워터폴·히트맵의 실제 0 은 값이다. 트리맵만 0 이하도 「그릴 것 없음」으로 센다 — recharts 가 음수 크기도 0 으로 읽어,
  * 크기 합이 0 이면 한 칸이 전체처럼 보이기 때문이다(파이의 합 0 규칙과 같다). 숫자 아닌 값(문자)은 빈 값으로 보지 않는다.
- * 네 타입이 아니거나 행이 없으면 false.
+ * 히트맵·캔들스틱은 매핑이 틀리면 false 고, 캔들스틱은 문자 값이 하나라도 있어도 false 다(뷰의 안내가 먼저). 여섯 타입이 아니거나 행이 없으면 false.
  */
 export function hasNoValueToDraw(
   chartType: ChartType,
   config: ChartConfig,
   data: Record<string, unknown>[],
 ): boolean {
-  if (chartType !== 'GAUGE' && chartType !== 'TREEMAP' && chartType !== 'FUNNEL' && chartType !== 'WATERFALL') return false;
   if (data.length === 0) return false;
+  // 히트맵은 값 컬럼이 yAxis 가 아니라 valueColumn 이다 — 매핑이 맞을 때만 본다
+  if (chartType === 'HEATMAP') {
+    if (isHeatmapMappingInvalid(config)) return false;
+    const heatKey = config.valueColumn as string;
+    return data.every((row) => isEmptyValue(row[heatKey]));
+  }
+  if (chartType === 'CANDLESTICK') {
+    const { open, high, low, close } = config;
+    if (!open || !high || !low || !close) return false;
+    const keys: OhlcKeys = [open, high, low, close];
+    // 문자 값이 있으면 뷰의 숫자 컬럼 안내가 먼저라 false 다
+    return data.every((row) => readOhlc(row, keys) === null && !keys.some((key) => isNonNumericValue(row[key])));
+  }
+  if (chartType !== 'GAUGE' && chartType !== 'TREEMAP' && chartType !== 'FUNNEL' && chartType !== 'WATERFALL') return false;
   const valueKey = config.yAxis[0];
   // every 라 값이 있는 첫 행에서 바로 멈춘다
   return data.every((row) => {
