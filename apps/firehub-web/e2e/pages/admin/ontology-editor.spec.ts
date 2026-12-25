@@ -15,7 +15,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
 import { waitTwoFrames } from '../../fixtures/frames';
 import { expectMinHitTarget } from '../../fixtures/hit-target';
-import { expectSingleHeldRequest, holdApi, holdRequests } from '../../fixtures/hold-api';
+import { expectSingleHeldRequest, holdApi, holdRequests, submitAndRetryWhilePending } from '../../fixtures/hold-api';
 import { expectWrapped } from '../../fixtures/long-name-layout';
 import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
@@ -36,6 +36,19 @@ async function openEditMode(page: Page): Promise<Locator> {
   await gotoUntilReady(page, '/knowledge-graph/model', toggle);
   await toggle.click();
   return toggle;
+}
+
+/**
+ * 캔버스 노드를 마우스로 누른 것과 같게 만든다 — cytoscape 는 누를 때 지금 초점을 blur 하고(blurActiveDomElement) 노드는
+ * 초점을 받지 않으므로 초점이 body 에 남는다. tap 이벤트만 흘리면 blur 가 빠져 실제 누름과 달라진다(WD-1988).
+ */
+async function pressCanvasNode(page: Page, label: string): Promise<void> {
+  await page.evaluate((name) => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
+      .nodes(`[label = "${name}"]`)
+      .emit('tap');
+  }, label);
 }
 
 /**
@@ -149,8 +162,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await expect(nameInput).toBeFocused();
   });
 
-  // WD-1384: 「타입 만들기」 버튼으로 제출하면 버튼이 disabled 되며 초점이 body 로 먼저 떨어진다 —
-  // 인스펙터 대기가 켜질 때 초점이 이미 래퍼 밖이라 WD-1355 의 복구가 걸리지 않는다.
+  // WD-1384: 「타입 만들기」 버튼으로 제출해도(버튼은 폼과 함께 사라진다) 초점이 새 인스펙터로 이어진다.
   test('수정 모드에서 「타입 만들기」 버튼으로 만들면 초점이 새 타입 인스펙터의 이름 칸으로 옮겨 간다 (WD-1384)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
@@ -205,6 +217,50 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
     // 관계 편집 폼의 첫 포커스 대상 — 끝점은 읽기 전용 <p> 라 첫 칸은 관계명이다.
     await expect(page.getByLabel('관계명')).toBeFocused();
+  });
+
+  // WD-1988 리뷰 후속: 만드는 동안 버튼을 disabled 로 잠그면 누른 초점이 body 로 떨어지고, 실패해도 돌아오지 않았다.
+  // 입력칸 Enter 와 같은 제출(requestSubmit)도 요청을 더 보내지 않아야 한다.
+  test('「타입 만들기」를 Enter 로 눌러도 초점이 남고 요청은 한 번만 가며, 실패해도 초점이 남는다 (WD-1988)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    const held = await holdApi(page, 'POST', '/api/v1/ontology/1/entity-types', 500, { status: 500, message: '타입 서버 오류' });
+
+    await page.getByLabel('타입 이름').fill('Sensor');
+    const submit = page.getByRole('button', { name: '타입 만들기' });
+    await submitAndRetryWhilePending(page, submit, submit, held);
+
+    held.release();
+    await expect(page.getByText('타입 서버 오류')).toBeVisible();
+    await expect(submit).not.toHaveAttribute('aria-disabled');
+    await expect(submit).toBeFocused();
+  });
+
+  test('「관계 만들기」를 Enter 로 눌러도 초점이 남고 요청은 한 번만 가며, 실패해도 초점이 남는다 (WD-1988)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '관계 추가' }).click();
+    const held = await holdApi(page, 'POST', '/api/v1/ontology/1/relations', 500, { status: 500, message: '관계 서버 오류' });
+
+    await page.getByLabel('주어 타입').click();
+    await page.getByRole('option', { name: 'Damage' }).click();
+    await page.getByLabel('목적어 타입').click();
+    await page.getByRole('option', { name: 'Regulation' }).click();
+    await page.getByLabel('관계명').fill('REQUIRES');
+    const submit = page.getByRole('button', { name: '관계 만들기' });
+    await submitAndRetryWhilePending(page, submit, submit, held);
+
+    held.release();
+    await expect(page.getByText('관계 서버 오류')).toBeVisible();
+    await expect(submit).not.toHaveAttribute('aria-disabled');
+    await expect(submit).toBeFocused();
   });
 
   // WD-1384: 취소하면 폼이 사라지며 초점이 갈 곳 없이 body 로 떨어진다 — 폼을 연 트리거로 돌아가야 한다.
@@ -307,14 +363,9 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     // 실패 응답이 처리됐다는 신호 — 그 뒤 단언이 실패 이전 상태를 읽지 않게 한다.
     await expect(page.getByText('이미 존재하는 타입 이름입니다.')).toBeVisible();
 
-    // 캔버스 노드 탭(Building) — 이벤트를 흘려보내 초점은 그대로 body 에 남는다(실제 마우스 클릭과 같게
-    // 캔버스 노드 자체는 초점을 받지 않는다). 선택이 바뀌며 인스펙터 대기 사이클이 돌고, 표식이 남아 있으면
+    // 캔버스 노드 누름(Building) — 초점은 body 에 남는다(노드 자체는 초점을 받지 않는다). 선택이 바뀌며 인스펙터 대기 사이클이 돌고, 표식이 남아 있으면
     // 이 사이클의 소비 effect 가 초점을 인스펙터 첫 편집 칸으로 빼앗는다.
-    await page.evaluate(() => {
-      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
-        .nodes('[label = "Building"]')
-        .emit('tap');
-    });
+    await pressCanvasNode(page, 'Building');
     // 선택이 실제로 바뀌었다 — 대기 사이클이 돌았다는 뜻이다(인스펙터가 Building 편집 폼으로 갈아치워짐).
     await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
     await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
@@ -358,11 +409,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await page.keyboard.press('Enter');
     await expect(page.getByText('이미 존재하는 관계입니다.')).toBeVisible();
 
-    await page.evaluate(() => {
-      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
-        .nodes('[label = "Building"]')
-        .emit('tap');
-    });
+    await pressCanvasNode(page, 'Building');
     await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
     await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
     await waitTwoFrames(page);
@@ -417,11 +464,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
 
     // POST 진행 중 캔버스 노드 탭(Building) — 초점을 받지 않는 노드라 표식이 남아 있으면 이 선택의
     // 대기 사이클이 소비해 초점을 인스펙터 첫 편집 칸으로 빼앗는다.
-    await page.evaluate(() => {
-      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
-        .nodes('[label = "Building"]')
-        .emit('tap');
-    });
+    await pressCanvasNode(page, 'Building');
     // 선택이 실제로 바뀌었다 — 대기 사이클이 돌았다는 뜻이다(인스펙터가 Building 편집 폼으로 갈아치워짐).
     await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
     await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
@@ -967,6 +1010,27 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     await page.getByRole('alertdialog').getByRole('button', { name: '삭제' }).click();
     await expect(page.getByTestId('property-row-1')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Damage 속성 추가' })).toBeFocused();
+  });
+
+  // WD-1988 리뷰 후속: 삭제 응답이 오면 무조건 「속성 추가」로 옮겨, 그사이 다른 칸에 입력하던 사용자의 초점을 빼앗았다.
+  test('속성 삭제 중 다른 칸으로 옮기면 응답이 와도 초점을 빼앗지 않는다 (WD-1988)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openInspector(page, 4); // Damage.피해액(id=1)
+    const held = await holdApi(page, 'DELETE', '/api/v1/ontology/1/entity-types/4/properties/1', 200, createVersionOnly());
+
+    const deleteButton = page.getByTestId('property-row-1').getByLabel('Damage 속성 삭제');
+    await deleteButton.click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제' }).click();
+    await expect.poll(() => held.requests.length).toBe(1);
+    await expect(deleteButton).toBeFocused(); // 확인 창이 다 닫혀 초점이 행으로 돌아온 뒤에 옮긴다
+    const description = page.getByLabel('새 속성 설명');
+    await description.focus();
+    held.release();
+
+    await expect(page.getByTestId('property-row-1')).toHaveCount(0);
+    await waitTwoFrames(page);
+    await expect(description).toBeFocused();
   });
 
   // WD-1988: 추가 요청 동안 버튼을 네이티브 disabled 로 잠그면 누른 버튼의 초점이 body 로 떨어지고 끝나도 돌아오지 않았다.

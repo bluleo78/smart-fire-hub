@@ -204,9 +204,6 @@ describe('디자인 가이드라인 게이트', () => {
  */
 const LABEL_HTMLFOR_ALLOWLIST = new Set<string>([
   // "속성" 섹션 제목. 아래는 속성 행 목록 + "속성 추가" 버튼이라 짝지을 단일 컨트롤이 없다.
-  // 그런데 이 <Label> 은 `tabIndex={-1}` + ref 로 **속성 행 삭제 후 포커스 폴백 대상**이고,
-  // e2e/pages/admin/ontology-editor.spec.ts 가 `{ tag: 'LABEL', text: '속성' }` 로
-  // 태그 자체를 단언한다. <span> 으로 바꾸면 그 회귀 테스트가 깨지므로 현 형태를 유지한다.
   'pages/admin/components/model-editor/EntityInspector.tsx#속성',
 ]);
 
