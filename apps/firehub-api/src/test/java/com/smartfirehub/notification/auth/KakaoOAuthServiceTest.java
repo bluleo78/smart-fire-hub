@@ -2,17 +2,29 @@ package com.smartfirehub.notification.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentCaptor.forClass;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
+import com.smartfirehub.global.platformdb.PlatformLockWaitTimeoutException;
+import com.smartfirehub.global.platformdb.PlatformLocks;
+import com.smartfirehub.notification.BoundChannel.RefreshResult;
 import com.smartfirehub.notification.ChannelType;
+import com.smartfirehub.notification.TransientFailureReason;
 import com.smartfirehub.notification.channels.kakao.KakaoApiClient;
+import com.smartfirehub.notification.channels.kakao.KakaoInvalidGrantException;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import java.time.Instant;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -23,6 +35,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -42,6 +56,9 @@ class KakaoOAuthServiceTest {
   /** EncryptionService는 생성자가 package-private이므로 Mock으로 stub */
   @Mock private EncryptionService encryption;
 
+  @Mock private PlatformLocks locks;
+  @Mock private PlatformTransactionManager transactionManager;
+
   @InjectMocks private KakaoOAuthService kakaoOAuthService;
 
   private static final String TEST_CLIENT_ID = "test-client-id";
@@ -59,6 +76,9 @@ class KakaoOAuthServiceTest {
     ReflectionTestUtils.setField(kakaoOAuthService, "clientId", TEST_CLIENT_ID);
     ReflectionTestUtils.setField(kakaoOAuthService, "clientSecret", TEST_CLIENT_SECRET);
     ReflectionTestUtils.setField(kakaoOAuthService, "redirectUri", TEST_REDIRECT_URI);
+
+    // 잠금을 잡고 다시 읽은 행 — 기본은 그사이 바뀌지 않은 연결이다.
+    when(bindingRepo.findActive(42L, ChannelType.KAKAO)).thenReturn(Optional.of(expiredBinding()));
   }
 
   // =========================================================================
@@ -183,5 +203,250 @@ class KakaoOAuthServiceTest {
     ReflectionTestUtils.setField(kakaoOAuthService, "clientId", null);
 
     assertThat(kakaoOAuthService.isConfigured()).isFalse();
+  }
+
+  // =========================================================================
+  // refreshIfNeeded / refresh — 토큰 갱신 (WD-2024)
+  // =========================================================================
+
+  private static UserChannelBinding binding(String refreshEnc, Instant expiresAt) {
+    Instant now = Instant.now();
+    return new UserChannelBinding(
+        7L,
+        42L,
+        ChannelType.KAKAO,
+        null,
+        null,
+        null,
+        "enc:old-access",
+        refreshEnc,
+        expiresAt,
+        "ACTIVE",
+        null,
+        now,
+        now);
+  }
+
+  private static UserChannelBinding expiredBinding() {
+    return binding("enc:old-refresh", Instant.now().minusSeconds(60));
+  }
+
+  private static ObjectNode tokenResponse(String access, String refresh, Long expiresIn) {
+    ObjectNode node = JsonMapper.builder().build().createObjectNode();
+    if (access != null) node.put("access_token", access);
+    if (refresh != null) node.put("refresh_token", refresh);
+    if (expiresIn != null) node.put("expires_in", expiresIn);
+    return node;
+  }
+
+  private void stubDecrypt() {
+    when(encryption.decrypt(anyString()))
+        .thenAnswer(inv -> ((String) inv.getArgument(0)).substring("enc:".length()));
+  }
+
+  private void stubRefresh(ObjectNode response) {
+    stubDecrypt();
+    when(kakaoApiClient.refresh("old-refresh", TEST_CLIENT_ID, TEST_CLIENT_SECRET))
+        .thenReturn(response);
+  }
+
+  /** 만료 시각을 모르거나 5분보다 넉넉히 남았으면 갱신하지 않는다. */
+  @Test
+  void refreshIfNeeded_unknownOrFarExpiry_stillValid() {
+    assertThat(kakaoOAuthService.refreshIfNeeded(binding("enc:r", null)))
+        .isInstanceOf(RefreshResult.StillValid.class);
+    assertThat(kakaoOAuthService.refreshIfNeeded(binding("enc:r", Instant.now().plusSeconds(330))))
+        .isInstanceOf(RefreshResult.StillValid.class);
+    verifyNoInteractions(kakaoApiClient, bindingRepo);
+  }
+
+  /** 만료 5분 전부터는 갱신한다. */
+  @Test
+  void refreshIfNeeded_withinFiveMinutes_refreshes() {
+    stubRefresh(tokenResponse("new-access", null, 100L));
+    when(bindingRepo.updateTokens(anyLong(), any(), any(), any(), any())).thenReturn(true);
+
+    assertThat(
+            kakaoOAuthService.refreshIfNeeded(
+                binding("enc:old-refresh", Instant.now().plusSeconds(270))))
+        .isInstanceOf(RefreshResult.Refreshed.class);
+  }
+
+  /** 성공 — 새 access·refresh token 을 암호화해 읽은 값 조건부로 저장한다. */
+  @Test
+  void refresh_success_savesNewTokens() {
+    stubRefresh(tokenResponse("new-access", "new-refresh", 100L));
+    when(bindingRepo.updateTokens(anyLong(), any(), any(), any(), any())).thenReturn(true);
+    Instant before = Instant.now();
+
+    var result = kakaoOAuthService.refresh(expiredBinding());
+
+    var expiresAt = forClass(Instant.class);
+    verify(bindingRepo)
+        .updateTokens(
+            eq(7L),
+            eq("enc:old-access"),
+            eq("enc:new-access"),
+            eq("enc:new-refresh"),
+            expiresAt.capture());
+    assertThat(expiresAt.getValue())
+        .isBetween(before.plusSeconds(100), Instant.now().plusSeconds(100));
+    assertThat(result)
+        .isInstanceOfSatisfying(
+            RefreshResult.Refreshed.class,
+            r -> {
+              assertThat(r.binding().accessTokenEnc()).isEqualTo("enc:new-access");
+              assertThat(r.binding().refreshTokenEnc()).isEqualTo("enc:new-refresh");
+              assertThat(r.binding().tokenExpiresAt()).isEqualTo(expiresAt.getValue());
+            });
+  }
+
+  /** 응답에 refresh_token·expires_in 이 없으면 옛 refresh token 을 지키고 만료 시각은 비운다. */
+  @Test
+  void refresh_withoutRefreshTokenInResponse_keepsOldOne() {
+    stubRefresh(tokenResponse("new-access", null, null));
+    when(bindingRepo.updateTokens(anyLong(), any(), any(), any(), any())).thenReturn(true);
+
+    kakaoOAuthService.refresh(expiredBinding());
+
+    verify(bindingRepo)
+        .updateTokens(7L, "enc:old-access", "enc:new-access", "enc:old-refresh", null);
+  }
+
+  /** 응답의 refresh_token 이 빈 문자열이면 옛 값을 지키고, expires_in 이 0 이면 만료 시각을 비운다. */
+  @Test
+  void refresh_blankRefreshTokenAndZeroExpiresIn_keepsOldTokenAndUnknownExpiry() {
+    stubRefresh(tokenResponse("new-access", "", 0L));
+    when(bindingRepo.updateTokens(anyLong(), any(), any(), any(), any())).thenReturn(true);
+
+    kakaoOAuthService.refresh(expiredBinding());
+
+    verify(bindingRepo)
+        .updateTokens(7L, "enc:old-access", "enc:new-access", "enc:old-refresh", null);
+  }
+
+  /** invalid_grant 뒤 만료 표시가 DB 오류로 실패해도 예외를 던지지 않고 일시 실패다. */
+  @Test
+  void refresh_invalidGrantAndMarkExpiredThrows_failed() {
+    stubDecrypt();
+    when(kakaoApiClient.refresh(anyString(), anyString(), anyString()))
+        .thenThrow(new KakaoInvalidGrantException());
+    when(bindingRepo.markExpired(7L, "enc:old-access")).thenThrow(new RuntimeException("db"));
+
+    assertThat(kakaoOAuthService.refresh(expiredBinding()))
+        .isInstanceOf(RefreshResult.Failed.class);
+  }
+
+  /** invalid_grant 면 만료로 표시하고 다시 연결이 필요하다고 알린다. */
+  @Test
+  void refresh_invalidGrant_marksExpired() {
+    stubDecrypt();
+    when(kakaoApiClient.refresh(anyString(), anyString(), anyString()))
+        .thenThrow(new KakaoInvalidGrantException());
+    when(bindingRepo.markExpired(7L, "enc:old-access")).thenReturn(true);
+
+    assertThat(kakaoOAuthService.refresh(expiredBinding()))
+        .isInstanceOf(RefreshResult.NeedsReauth.class);
+    verify(bindingRepo).markExpired(7L, "enc:old-access");
+  }
+
+  /** refresh token 이 없으면(저장 안 됨·빈 값) 카카오를 부르지 않고 만료로 표시한다. */
+  @Test
+  void refresh_noRefreshToken_marksExpired() {
+    stubDecrypt();
+    when(bindingRepo.markExpired(7L, "enc:old-access")).thenReturn(true);
+
+    for (String refreshEnc : new String[] {null, "", "enc:"}) {
+      assertThat(kakaoOAuthService.refresh(binding(refreshEnc, Instant.now())))
+          .isInstanceOf(RefreshResult.NeedsReauth.class);
+    }
+    verify(bindingRepo, times(3)).markExpired(7L, "enc:old-access");
+    verifyNoInteractions(kakaoApiClient);
+  }
+
+  /** 일시 장애·복호화 실패·access_token 없는 응답은 상태를 바꾸지 않는다. */
+  @Test
+  void refresh_transientProblems_doNotTouchBinding() {
+    stubDecrypt();
+    when(kakaoApiClient.refresh(anyString(), anyString(), anyString()))
+        .thenThrow(WebClientResponseException.create(503, "Service Unavailable", null, null, null))
+        .thenThrow(WebClientResponseException.create(429, "Too Many Requests", null, null, null))
+        .thenThrow(WebClientResponseException.create(401, "Unauthorized", null, null, null))
+        .thenReturn(tokenResponse(null, null, 100L));
+    when(encryption.decrypt("broken")).thenThrow(new IllegalStateException("decrypt"));
+
+    // 사유 코드가 안내 문장을 가른다 — 앱 설정 오류(invalid_client)와 복호화 실패는 일시 장애와 다른 말로 알린다.
+    assertFailed(expiredBinding(), TransientFailureReason.TOKEN_REFRESH_FAILED);
+    assertFailed(expiredBinding(), TransientFailureReason.TOKEN_REFRESH_FAILED);
+    assertFailed(expiredBinding(), TransientFailureReason.TOKEN_REFRESH_REJECTED);
+    assertFailed(expiredBinding(), TransientFailureReason.TOKEN_REFRESH_FAILED);
+    assertFailed(binding("broken", Instant.now()), TransientFailureReason.TOKEN_UNREADABLE);
+    verify(bindingRepo, never()).updateTokens(anyLong(), any(), any(), any(), any());
+    verify(bindingRepo, never()).markExpired(anyLong(), any());
+  }
+
+  private void assertFailed(UserChannelBinding binding, String reason) {
+    assertThat(kakaoOAuthService.refresh(binding)).isEqualTo(new RefreshResult.Failed(reason));
+  }
+
+  /** 앞선 갱신을 기다리다 시간을 넘기면 카카오를 부르지 않고 일시 실패다. */
+  @Test
+  void refresh_lockWaitTimeout_failsWithoutCallingKakao() {
+    doThrow(new PlatformLockWaitTimeoutException("busy", null)).when(locks).xactLock(any(), any());
+
+    assertFailed(expiredBinding(), TransientFailureReason.TOKEN_REFRESH_FAILED);
+    verifyNoInteractions(kakaoApiClient);
+  }
+
+  /** 잠금을 기다리는 사이 다른 발송이 갱신을 마쳤으면 이미 쓴 refresh token 을 보내지 않고 새 토큰을 쓴다. */
+  @Test
+  void refresh_alreadyRefreshedByOther_usesCurrentWithoutCallingKakao() {
+    UserChannelBinding refreshed =
+        new UserChannelBinding(
+            7L,
+            42L,
+            ChannelType.KAKAO,
+            null,
+            null,
+            null,
+            "enc:newer-access",
+            "enc:newer-refresh",
+            Instant.now().plusSeconds(3600),
+            "ACTIVE",
+            null,
+            Instant.now(),
+            Instant.now());
+    when(bindingRepo.findActive(42L, ChannelType.KAKAO)).thenReturn(Optional.of(refreshed));
+
+    assertThat(kakaoOAuthService.refresh(expiredBinding()))
+        .isEqualTo(new RefreshResult.Refreshed(refreshed));
+    verifyNoInteractions(kakaoApiClient);
+  }
+
+  /** 갱신하는 사이 다시 연결한 경우 — 덮지 않고 새 연결을 돌려준다. */
+  @Test
+  void refresh_supersededByReconnect_returnsCurrentBinding() {
+    stubRefresh(tokenResponse("new-access", null, 100L));
+    UserChannelBinding reconnected = binding("enc:other", Instant.now().plusSeconds(3600));
+    when(bindingRepo.updateTokens(anyLong(), any(), any(), any(), any())).thenReturn(false);
+    when(bindingRepo.findActive(42L, ChannelType.KAKAO))
+        .thenReturn(Optional.of(expiredBinding()), Optional.of(reconnected));
+
+    assertThat(kakaoOAuthService.refresh(expiredBinding()))
+        .isEqualTo(new RefreshResult.Refreshed(reconnected));
+  }
+
+  /** 갱신하는 사이 연결을 해제한 경우 — ACTIVE 연결이 없으니 다시 연결 필요다. */
+  @Test
+  void refresh_supersededByDisconnect_needsReauth() {
+    stubDecrypt();
+    when(kakaoApiClient.refresh(anyString(), anyString(), anyString()))
+        .thenThrow(new KakaoInvalidGrantException());
+    when(bindingRepo.markExpired(anyLong(), any())).thenReturn(false);
+    when(bindingRepo.findActive(42L, ChannelType.KAKAO))
+        .thenReturn(Optional.of(expiredBinding()), Optional.empty());
+
+    assertThat(kakaoOAuthService.refresh(expiredBinding()))
+        .isInstanceOf(RefreshResult.NeedsReauth.class);
   }
 }

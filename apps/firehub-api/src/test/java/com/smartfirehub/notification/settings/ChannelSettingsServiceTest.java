@@ -12,13 +12,18 @@ import com.smartfirehub.audit.service.AuditLogService;
 import com.smartfirehub.notification.Channel;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.DeliveryResult;
+import com.smartfirehub.notification.TransientFailureReason;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
+import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import com.smartfirehub.notification.repository.UserChannelPreferenceRepository;
 import com.smartfirehub.notification.service.ChannelRegistry;
+import com.smartfirehub.notification.settings.dto.ChannelSettingResponse;
 import com.smartfirehub.notification.settings.dto.ChannelTestResult;
 import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.repository.UserRepository;
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,7 +32,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 /**
- * ChannelSettingsService#testChannel() 단위 검증 (이슈 #538).
+ * ChannelSettingsService 단위 검증 — testChannel()(이슈 #538)과 getSettings() 의 재연결 판정(WD-2024).
  *
  * <p>사용자가 명시적으로 비활성화한 채널은 프론트 disabled 우회(직접 API 호출) 시에도 실제 테스트 발송이 되지 않아야 한다.
  */
@@ -159,5 +164,71 @@ class ChannelSettingsServiceTest {
     assertThat(transientResult.message())
         .doesNotContain("발송 실패")
         .isEqualTo("채널 서버에 연결할 수 없습니다. 잠시 후 다시 시도해주세요.");
+  }
+
+  /** 토큰 갱신 실패는 채널 서버 장애와 다른 문장으로, 사유마다 할 일을 알려 준다(WD-2024). */
+  @Test
+  void testChannel_tokenRefreshFailures_haveTheirOwnMessages() {
+    when(preferenceRepo.isEnabled(USER_ID, ChannelType.EMAIL)).thenReturn(true);
+    when(userRepository.findById(USER_ID))
+        .thenReturn(
+            Optional.of(
+                new UserResponse(USER_ID, "user1", "user@example.com", "User", true, null)));
+    lenient().when(channelRegistry.get(ChannelType.EMAIL)).thenReturn(emailChannel);
+    var cause = new RuntimeException("cause");
+    when(emailChannel.deliver(any()))
+        .thenReturn(
+            new DeliveryResult.TransientFailure(TransientFailureReason.TOKEN_REFRESH_FAILED, cause))
+        .thenReturn(
+            new DeliveryResult.TransientFailure(
+                TransientFailureReason.TOKEN_REFRESH_REJECTED, cause))
+        .thenReturn(
+            new DeliveryResult.TransientFailure(TransientFailureReason.TOKEN_UNREADABLE, cause));
+
+    assertThat(service.testChannel(USER_ID, ChannelType.EMAIL).message())
+        .isEqualTo("카카오 연결을 갱신하지 못했습니다. 잠시 후 다시 시도해주세요.");
+    assertThat(service.testChannel(USER_ID, ChannelType.EMAIL).message()).contains("카카오 앱 설정");
+    assertThat(service.testChannel(USER_ID, ChannelType.EMAIL).message()).contains("「연결 해제」");
+  }
+
+  /** KAKAO 의 해당 상태 행만 있는(ACTIVE 없음) 사용자의 설정 응답. */
+  private ChannelSettingResponse settingWithOnly(ChannelType type, String status) {
+    Instant now = Instant.now();
+    when(userRepository.findById(USER_ID)).thenReturn(Optional.empty());
+    lenient().when(slackWorkspaceRepo.findFirstActive()).thenReturn(Optional.empty());
+    when(bindingRepo.findActive(eq(USER_ID), any())).thenReturn(Optional.empty());
+    when(bindingRepo.findByUser(USER_ID))
+        .thenReturn(
+            List.of(
+                new UserChannelBinding(
+                    1L, USER_ID, type, null, null, null, "a", "r", now, status, null, now, now)));
+    return service.getSettings(USER_ID).stream()
+        .filter(r -> r.channel().equals(type.name()))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  /** 만료된 카카오 연결은 「다시 연결 필요」다(WD-2024). */
+  @Test
+  void getSettings_kakaoTokenExpired_needsReauth() {
+    var kakao = settingWithOnly(ChannelType.KAKAO, "TOKEN_EXPIRED");
+
+    assertThat(kakao.connected()).isFalse();
+    assertThat(kakao.needsReauth()).isTrue();
+  }
+
+  /** 스스로 해제한 카카오 연결은 그냥 미연결이다. */
+  @Test
+  void getSettings_kakaoRevoked_isJustNotConnected() {
+    var kakao = settingWithOnly(ChannelType.KAKAO, "REVOKED");
+
+    assertThat(kakao.connected()).isFalse();
+    assertThat(kakao.needsReauth()).isFalse();
+  }
+
+  /** Slack 표시는 바꾸지 않는다. */
+  @Test
+  void getSettings_slackRevoked_stillNeedsReauth() {
+    assertThat(settingWithOnly(ChannelType.SLACK, "REVOKED").needsReauth()).isTrue();
   }
 }

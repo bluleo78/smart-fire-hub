@@ -14,12 +14,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * UserChannelBindingRepository 계약 테스트 — 공개 메서드 5 개 전부(WD-709). jOOQ·MyBatis 는 PG, TiberoMyBatis 는
+ * UserChannelBindingRepository 계약 테스트 — 공개 메서드 7 개 전부(WD-709). jOOQ·MyBatis 는 PG, TiberoMyBatis 는
  * Tibero 실서버(두 계정 RLS)다.
  *
- * <p>핵심 계약: workspace_id 가 있으면 (user, channel, workspace) 가 같은 upsert 는 한 행을 갱신하고,
- * NULL(EMAIL·KAKAO)이면 유일 제약이 NULL 을 서로 다른 값으로 보므로 두 번 upsert 하면 두 행이다(PG NULLS DISTINCT 와 같은 결과).
- * 토큰은 더미 암호문이다.
+ * <p>핵심 계약: workspace_id 가 있으면 (user, channel, workspace) 가, NULL(EMAIL·KAKAO)이면 (user, channel) 이
+ * 같은 upsert 는 한 행을 갱신한다(WD-2024). 토큰 갱신·만료 표시는 ACTIVE 이고 읽은 access token 이 그대로일 때만 된다. 토큰은 더미
+ * 암호문이다.
  */
 abstract class UserChannelBindingRepositoryContractTest extends TenantPairContractBase {
 
@@ -67,6 +67,16 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
 
   private void upsertInA(UserChannelBinding b) {
     runA(() -> repository().upsert(b));
+  }
+
+  /** A 테넌트에서 그 채널의 유일한 binding — 두 행 이상이면 실패한다. */
+  private UserChannelBinding only(ChannelType type) {
+    List<UserChannelBinding> rows =
+        inA(() -> repository().findByUser(user)).stream()
+            .filter(b -> b.channelType() == type)
+            .toList();
+    assertThat(rows).hasSize(1);
+    return rows.get(0);
   }
 
   private static void assertClose(Instant actual, Instant expected) {
@@ -126,47 +136,174 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
   }
 
   @Test
-  @DisplayName("workspace 가 NULL 인 EMAIL 을 두 번 upsert 하면 두 행이다(NULL 은 서로 다른 값)")
-  void upsert_nullWorkspace_insertsEachTime() {
-    upsertInA(binding(ChannelType.EMAIL, null, "e1", "acc-1", "ACTIVE", now()));
-    upsertInA(binding(ChannelType.EMAIL, null, "e1", "acc-2", "ACTIVE", now()));
+  @DisplayName(
+      "workspace 가 NULL 인 upsert 는 (user, channel) 당 한 행을 갱신하고 id·created_at 만 보존한다 (WD-2024)")
+  void upsert_nullWorkspace_keepsOneRow() {
+    Instant created = now().minus(Duration.ofDays(1));
+    upsertInA(binding(ChannelType.KAKAO, null, "k1", "acc-1", "TOKEN_EXPIRED", created));
+    UserChannelBinding first = only(ChannelType.KAKAO);
 
-    List<UserChannelBinding> all = inA(() -> repository().findByUser(user));
-    assertThat(all).hasSize(2);
-    assertThat(all).allSatisfy(b -> assertThat(b.workspaceId()).isNull());
+    upsertInA(binding(ChannelType.KAKAO, null, "k2", "acc-2", "ACTIVE", now()));
+
+    UserChannelBinding b = only(ChannelType.KAKAO);
+    assertThat(b.id()).isEqualTo(first.id());
+    assertThat(b.externalUserId()).isEqualTo("k2");
+    assertThat(b.displayAddress()).isEqualTo("addr-k2");
+    assertThat(b.accessTokenEnc()).isEqualTo("acc-2");
+    assertThat(b.refreshTokenEnc()).isEqualTo("refresh-acc-2");
+    assertThat(b.status()).isEqualTo("ACTIVE");
+    assertClose(b.tokenExpiresAt(), now().plus(Duration.ofHours(1)));
+    assertClose(b.lastVerifiedAt(), now());
+    assertClose(b.createdAt(), created);
+    assertThat(b.updatedAt()).isAfter(first.updatedAt());
+
+    // 다른 채널의 NULL workspace 는 따로 한 행이다.
+    upsertInA(binding(ChannelType.EMAIL, null, "e1", "acc-e", "ACTIVE", now()));
+    assertThat(only(ChannelType.EMAIL).accessTokenEnc()).isEqualTo("acc-e");
+    assertThat(inA(() -> repository().findByUser(user))).hasSize(2);
+  }
+
+  @Test
+  @DisplayName("다른 테넌트의 같은 (사용자, KAKAO, NULL) upsert 는 그 테넌트의 새 행이고 원래 행은 그대로다")
+  void upsert_nullWorkspaceInOtherTenant_isNewRowThere() {
+    upsertInA(binding(ChannelType.KAKAO, null, "ka", "acc-a", "ACTIVE", now()));
+    inB(
+        () -> {
+          repository().upsert(binding(ChannelType.KAKAO, null, "kb", "acc-b", "ACTIVE", now()));
+          return null;
+        });
+
+    assertThat(inB(() -> repository().findByUser(user)))
+        .singleElement()
+        .extracting(UserChannelBinding::accessTokenEnc)
+        .isEqualTo("acc-b");
+    assertThat(only(ChannelType.KAKAO).accessTokenEnc()).isEqualTo("acc-a");
+  }
+
+  @Test
+  @DisplayName("updateTokens 는 해제되지 않았고 읽은 access token 이 그대로일 때만 토큰을 바꾼다")
+  void updateTokens_onlyWhenNotRevokedAndUnchanged() {
+    upsertInA(binding(ChannelType.KAKAO, null, "k", "acc-1", "ACTIVE", now()));
+    UserChannelBinding first = only(ChannelType.KAKAO);
+    Instant expires = now().plus(Duration.ofHours(6));
+
+    assertThat(
+            inA(
+                () ->
+                    repository().updateTokens(first.id(), "acc-1", "acc-2", "refresh-2", expires)))
+        .isTrue();
+    UserChannelBinding updated = only(ChannelType.KAKAO);
+    assertThat(updated.accessTokenEnc()).isEqualTo("acc-2");
+    assertThat(updated.refreshTokenEnc()).isEqualTo("refresh-2");
+    assertClose(updated.tokenExpiresAt(), expires);
+    assertThat(updated.status()).isEqualTo("ACTIVE");
+    assertThat(updated.updatedAt()).isAfter(first.updatedAt());
+
+    // 그 사이 토큰이 바뀐 호출자(옛 access 값)는 덮지 못한다.
+    assertThat(inA(() -> repository().updateTokens(first.id(), "acc-1", "acc-3", "r-3", expires)))
+        .isFalse();
+    assertThat(only(ChannelType.KAKAO)).isEqualTo(updated);
+
+    // 해제한 연결은 되살아나지 않는다.
+    runA(() -> repository().revoke(user, ChannelType.KAKAO, null));
+    UserChannelBinding revoked = only(ChannelType.KAKAO);
+    assertThat(inA(() -> repository().updateTokens(first.id(), "acc-2", "acc-3", "r-3", expires)))
+        .isFalse();
+    assertThat(only(ChannelType.KAKAO)).isEqualTo(revoked);
+    assertThat(revoked.status()).isEqualTo("REVOKED");
+  }
+
+  @Test
+  @DisplayName("updateTokens 는 같은 토큰의 만료 표시를 ACTIVE 로 되돌리고, 다시 연결한 행은 덮지 않는다")
+  void updateTokens_revivesExpiredButNotReconnected() {
+    upsertInA(binding(ChannelType.KAKAO, null, "k", "acc-1", "ACTIVE", now()));
+    UserChannelBinding first = only(ChannelType.KAKAO);
+    Instant expires = now().plus(Duration.ofHours(6));
+
+    // 겹친 갱신의 진 쪽이 먼저 만료로 표시해도, 이긴 쪽의 새 토큰은 저장된다.
+    assertThat(inA(() -> repository().markExpired(first.id(), "acc-1"))).isTrue();
+    assertThat(inA(() -> repository().updateTokens(first.id(), "acc-1", "acc-2", "r-2", expires)))
+        .isTrue();
+    UserChannelBinding revived = only(ChannelType.KAKAO);
+    assertThat(revived.status()).isEqualTo("ACTIVE");
+    assertThat(revived.accessTokenEnc()).isEqualTo("acc-2");
+    assertThat(revived.refreshTokenEnc()).isEqualTo("r-2");
+
+    // 다시 연결해 access token 이 바뀐 행은 만료 상태여도 덮지 않는다.
+    upsertInA(binding(ChannelType.KAKAO, null, "k", "acc-new", "TOKEN_EXPIRED", now()));
+    UserChannelBinding reconnected = only(ChannelType.KAKAO);
+    assertThat(inA(() -> repository().updateTokens(first.id(), "acc-2", "acc-3", "r-3", expires)))
+        .isFalse();
+    assertThat(only(ChannelType.KAKAO)).isEqualTo(reconnected);
+  }
+
+  @Test
+  @DisplayName("markExpired 는 ACTIVE 이고 읽은 access token 이 그대로일 때만 TOKEN_EXPIRED 로 바꾼다")
+  void markExpired_onlyWhenActiveAndUnchanged() {
+    upsertInA(binding(ChannelType.KAKAO, null, "k", "acc-1", "ACTIVE", now()));
+    UserChannelBinding first = only(ChannelType.KAKAO);
+
+    // 토큰이 이미 바뀐 경우
+    assertThat(inA(() -> repository().markExpired(first.id(), "acc-old"))).isFalse();
+    assertThat(only(ChannelType.KAKAO)).isEqualTo(first);
+
+    assertThat(inA(() -> repository().markExpired(first.id(), "acc-1"))).isTrue();
+    UserChannelBinding expired = only(ChannelType.KAKAO);
+    assertThat(expired.status()).isEqualTo("TOKEN_EXPIRED");
+    assertThat(expired.accessTokenEnc()).isEqualTo("acc-1");
+    assertThat(expired.updatedAt()).isAfter(first.updatedAt());
+    assertThat(inA(() -> repository().findActive(user, ChannelType.KAKAO))).isEmpty();
+
+    runA(() -> repository().revoke(user, ChannelType.KAKAO, null));
+    assertThat(inA(() -> repository().markExpired(first.id(), "acc-1"))).isFalse();
+    assertThat(only(ChannelType.KAKAO).status()).isEqualTo("REVOKED");
+  }
+
+  @Test
+  @DisplayName("updateTokens·markExpired 는 다른 테넌트의 행을 바꾸지 못한다")
+  void tokenUpdates_areTenantScoped() {
+    upsertInA(binding(ChannelType.KAKAO, null, "k", "acc-1", "ACTIVE", now()));
+    UserChannelBinding first = only(ChannelType.KAKAO);
+
+    assertThat(inB(() -> repository().updateTokens(first.id(), "acc-1", "acc-2", "r-2", now())))
+        .isFalse();
+    assertThat(inB(() -> repository().markExpired(first.id(), "acc-1"))).isFalse();
+    assertThat(only(ChannelType.KAKAO)).isEqualTo(first);
   }
 
   @Test
   @DisplayName("findActive 는 ACTIVE 중 가장 최근 생성분이고 REVOKED·다른 채널은 건너뛴다")
   void findActive_newestActive() {
     Instant base = now().minus(Duration.ofHours(3));
-    upsertInA(binding(ChannelType.KAKAO, null, "k-old", "acc-old", "ACTIVE", base));
-    upsertInA(binding(ChannelType.KAKAO, null, "k-new", "acc-new", "ACTIVE", base.plusSeconds(60)));
+    String team3 = "T3" + team1.substring(2);
+    long wsA3 = fx.createSlackWorkspace(tenantA, team3, false);
+    upsertInA(binding(ChannelType.SLACK, wsA1, "s-old", "acc-old", "ACTIVE", base));
+    upsertInA(binding(ChannelType.SLACK, wsA2, "s-new", "acc-new", "ACTIVE", base.plusSeconds(60)));
     upsertInA(
-        binding(ChannelType.KAKAO, null, "k-rev", "acc-rev", "REVOKED", base.plusSeconds(120)));
+        binding(ChannelType.SLACK, wsA3, "s-rev", "acc-rev", "REVOKED", base.plusSeconds(120)));
 
     UserChannelBinding b =
-        inA(() -> repository().findActive(user, ChannelType.KAKAO)).orElseThrow();
-    assertThat(b.externalUserId()).isEqualTo("k-new");
-    assertThat(b.channelType()).isEqualTo(ChannelType.KAKAO);
+        inA(() -> repository().findActive(user, ChannelType.SLACK)).orElseThrow();
+    assertThat(b.externalUserId()).isEqualTo("s-new");
+    assertThat(b.channelType()).isEqualTo(ChannelType.SLACK);
     assertThat(inA(() -> repository().findActive(user, ChannelType.EMAIL))).isEmpty();
-    assertThat(inA(() -> repository().findActive(user + 987_654L, ChannelType.KAKAO))).isEmpty();
+    assertThat(inA(() -> repository().findActive(user + 987_654L, ChannelType.SLACK))).isEmpty();
   }
 
   @Test
   @DisplayName("findByUser 는 status 무관하게 채널 종류 오름차순, 같은 채널은 최근 생성순이다")
   void findByUser_order() {
     Instant base = now().minus(Duration.ofHours(3));
-    upsertInA(binding(ChannelType.SLACK, wsA1, "s", "acc-s", "REVOKED", base));
-    upsertInA(binding(ChannelType.KAKAO, null, "k-old", "acc-k1", "ACTIVE", base));
-    upsertInA(binding(ChannelType.KAKAO, null, "k-new", "acc-k2", "ACTIVE", base.plusSeconds(60)));
+    upsertInA(binding(ChannelType.SLACK, wsA1, "s-old", "acc-s", "REVOKED", base));
+    upsertInA(binding(ChannelType.SLACK, wsA2, "s-new", "acc-s2", "ACTIVE", base.plusSeconds(60)));
+    upsertInA(binding(ChannelType.KAKAO, null, "k", "acc-k", "ACTIVE", base));
     upsertInA(binding(ChannelType.EMAIL, null, "e", "acc-e", "ACTIVE", base));
 
     List<UserChannelBinding> all = inA(() -> repository().findByUser(user));
 
     assertThat(all)
         .extracting(UserChannelBinding::externalUserId)
-        .containsExactly("e", "k-new", "k-old", "s");
+        .containsExactly("e", "k", "s-new", "s-old");
     UserChannelBinding slack = all.get(3);
     assertThat(slack.status()).isEqualTo("REVOKED");
     assertThat(slack.accessTokenEnc()).isEqualTo("acc-s");

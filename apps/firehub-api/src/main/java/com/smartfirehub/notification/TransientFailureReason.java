@@ -18,5 +18,14 @@ public final class TransientFailureReason {
   /** firehub-channel이 HTTP 상태 코드로 응답한 실패. 실제 코드는 "CHANNEL_HTTP_{status}" 형태로 붙는다. */
   public static final String CHANNEL_HTTP_PREFIX = "CHANNEL_HTTP_";
 
+  /** 토큰 갱신의 일시 실패 — 인증 서버 장애·시간 초과·잠금 대기 초과 등. 연결은 그대로라 재시도로 풀릴 수 있다. */
+  public static final String TOKEN_REFRESH_FAILED = "TOKEN_REFRESH_FAILED";
+
+  /** 인증 서버가 앱 설정(client_id·secret 등) 문제로 갱신을 거절함 — 관리자가 설정을 고쳐야 풀린다. */
+  public static final String TOKEN_REFRESH_REJECTED = "TOKEN_REFRESH_REJECTED";
+
+  /** 저장된 refresh token 을 복호화할 수 없음 — 암호화 키가 바뀌었거나 값이 깨졌다. */
+  public static final String TOKEN_UNREADABLE = "TOKEN_UNREADABLE";
+
   private TransientFailureReason() {}
 }

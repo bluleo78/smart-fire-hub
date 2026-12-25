@@ -7,10 +7,13 @@ import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
+import org.jooq.impl.DSL;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,7 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
  * jOOQ 기반 user_channel_binding CRUD 구현.
  *
  * <p>findActive: status=ACTIVE인 binding을 1건 반환. upsert: ON CONFLICT ON CONSTRAINT uk_user_channel 시
- * 토큰·상태 갱신. findByUser: 사용자의 모든 binding 반환 (settings 화면용). revoke: status=REVOKED 업데이트.
+ * 토큰·상태 갱신(workspace NULL 은 uk_user_channel_no_workspace 충돌). updateTokens·markExpired: 조건부 UPDATE.
+ * findByUser: 사용자의 모든 binding 반환 (settings 화면용). revoke: status=REVOKED 업데이트.
  *
  * <p><b>클래스 레벨 {@code @Transactional} 이 왜 필요한가</b> — {@link
  * com.smartfirehub.global.tenant.TenantAwareTransactionManager} 의 "리포지토리에 클래스 레벨
@@ -49,6 +53,10 @@ class JooqUserChannelBindingRepository implements UserChannelBindingRepository {
 
   @Override
   public void upsert(UserChannelBinding binding) {
+    if (binding.workspaceId() == null) {
+      upsertWithoutWorkspace(binding);
+      return;
+    }
     // ON CONFLICT ON CONSTRAINT uk_user_channel: workspace_id NULL 포함 UNIQUE 제약 (V52)
     // 충돌 시 토큰·상태·만료시각·updated_at 갱신
     dsl.insertInto(USER_CHANNEL_BINDING)
@@ -93,6 +101,98 @@ class JooqUserChannelBindingRepository implements UserChannelBindingRepository {
                 : OffsetDateTime.ofInstant(binding.lastVerifiedAt(), java.time.ZoneOffset.UTC))
         .set(USER_CHANNEL_BINDING.UPDATED_AT, OffsetDateTime.now(java.time.ZoneOffset.UTC))
         .execute();
+  }
+
+  /**
+   * workspace 가 없는 binding 의 upsert — uk_user_channel 은 NULL 을 서로 다른 값으로 보므로 부분 색인
+   * uk_user_channel_no_workspace 를 충돌 대상으로 추론한다(WD-2024). 충돌은 다시 연결한 것이라 id·created_at 밖의 값을 모두
+   * 바꾼다.
+   */
+  private void upsertWithoutWorkspace(UserChannelBinding binding) {
+    dsl.insertInto(USER_CHANNEL_BINDING)
+        .set(USER_CHANNEL_BINDING.USER_ID, binding.userId())
+        .set(USER_CHANNEL_BINDING.CHANNEL_TYPE, binding.channelType().name())
+        .set(USER_CHANNEL_BINDING.EXTERNAL_USER_ID, binding.externalUserId())
+        .set(USER_CHANNEL_BINDING.DISPLAY_ADDRESS, binding.displayAddress())
+        .set(USER_CHANNEL_BINDING.ACCESS_TOKEN_ENC, binding.accessTokenEnc())
+        .set(USER_CHANNEL_BINDING.REFRESH_TOKEN_ENC, binding.refreshTokenEnc())
+        .set(USER_CHANNEL_BINDING.TOKEN_EXPIRES_AT, toUtc(binding.tokenExpiresAt()))
+        .set(USER_CHANNEL_BINDING.STATUS, binding.status())
+        .set(USER_CHANNEL_BINDING.LAST_VERIFIED_AT, toUtc(binding.lastVerifiedAt()))
+        .set(USER_CHANNEL_BINDING.CREATED_AT, toUtc(binding.createdAt()))
+        .set(USER_CHANNEL_BINDING.UPDATED_AT, toUtc(binding.updatedAt()))
+        .onConflict(
+            USER_CHANNEL_BINDING.TENANT_ID,
+            USER_CHANNEL_BINDING.USER_ID,
+            USER_CHANNEL_BINDING.CHANNEL_TYPE)
+        .where(USER_CHANNEL_BINDING.WORKSPACE_ID.isNull())
+        .doUpdate()
+        // 충돌 갱신은 삽입하려던 값(EXCLUDED)을 그대로 쓴다 — 값 목록을 두 벌 두지 않는다.
+        .set(
+            USER_CHANNEL_BINDING.EXTERNAL_USER_ID,
+            DSL.excluded(USER_CHANNEL_BINDING.EXTERNAL_USER_ID))
+        .set(
+            USER_CHANNEL_BINDING.DISPLAY_ADDRESS,
+            DSL.excluded(USER_CHANNEL_BINDING.DISPLAY_ADDRESS))
+        .set(
+            USER_CHANNEL_BINDING.ACCESS_TOKEN_ENC,
+            DSL.excluded(USER_CHANNEL_BINDING.ACCESS_TOKEN_ENC))
+        .set(
+            USER_CHANNEL_BINDING.REFRESH_TOKEN_ENC,
+            DSL.excluded(USER_CHANNEL_BINDING.REFRESH_TOKEN_ENC))
+        .set(
+            USER_CHANNEL_BINDING.TOKEN_EXPIRES_AT,
+            DSL.excluded(USER_CHANNEL_BINDING.TOKEN_EXPIRES_AT))
+        .set(USER_CHANNEL_BINDING.STATUS, DSL.excluded(USER_CHANNEL_BINDING.STATUS))
+        .set(
+            USER_CHANNEL_BINDING.LAST_VERIFIED_AT,
+            DSL.excluded(USER_CHANNEL_BINDING.LAST_VERIFIED_AT))
+        .set(USER_CHANNEL_BINDING.UPDATED_AT, OffsetDateTime.now(java.time.ZoneOffset.UTC))
+        .execute();
+  }
+
+  @Override
+  public boolean updateTokens(
+      long id,
+      String expectedAccessTokenEnc,
+      String accessTokenEnc,
+      String refreshTokenEnc,
+      Instant tokenExpiresAt) {
+    return dsl.update(USER_CHANNEL_BINDING)
+            .set(USER_CHANNEL_BINDING.ACCESS_TOKEN_ENC, accessTokenEnc)
+            .set(USER_CHANNEL_BINDING.REFRESH_TOKEN_ENC, refreshTokenEnc)
+            .set(USER_CHANNEL_BINDING.TOKEN_EXPIRES_AT, toUtc(tokenExpiresAt))
+            .set(USER_CHANNEL_BINDING.STATUS, "ACTIVE")
+            .set(USER_CHANNEL_BINDING.UPDATED_AT, OffsetDateTime.now(java.time.ZoneOffset.UTC))
+            .where(
+                unchanged(id, expectedAccessTokenEnc)
+                    .and(USER_CHANNEL_BINDING.STATUS.ne("REVOKED")))
+            .execute()
+        > 0;
+  }
+
+  @Override
+  public boolean markExpired(long id, String expectedAccessTokenEnc) {
+    return dsl.update(USER_CHANNEL_BINDING)
+            .set(USER_CHANNEL_BINDING.STATUS, "TOKEN_EXPIRED")
+            .set(USER_CHANNEL_BINDING.UPDATED_AT, OffsetDateTime.now(java.time.ZoneOffset.UTC))
+            .where(
+                unchanged(id, expectedAccessTokenEnc).and(USER_CHANNEL_BINDING.STATUS.eq("ACTIVE")))
+            .execute()
+        > 0;
+  }
+
+  /** 조건부 UPDATE 공통 술어 — 그 행의 access token 이 읽은 값 그대로일 때만(상태 조건은 호출자가 더한다). */
+  private static Condition unchanged(long id, String expectedAccessTokenEnc) {
+    return USER_CHANNEL_BINDING
+        .ID
+        .eq(id)
+        .and(USER_CHANNEL_BINDING.ACCESS_TOKEN_ENC.eq(expectedAccessTokenEnc));
+  }
+
+  /** Instant → UTC OffsetDateTime(null 은 그대로). */
+  private static OffsetDateTime toUtc(Instant instant) {
+    return instant == null ? null : OffsetDateTime.ofInstant(instant, java.time.ZoneOffset.UTC);
   }
 
   @Override

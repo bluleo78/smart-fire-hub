@@ -335,6 +335,8 @@ notification:
     client_id: ${KAKAO_CLIENT_ID:}
     client_secret: ${KAKAO_CLIENT_SECRET:}
     redirect_uri: ${KAKAO_REDIRECT_URI:https://app.smartfirehub.com/api/v1/oauth/kakao/callback}
+    # 토큰 발급·갱신 서버 — 시험·로컬 확인에서만 가짜 서버로 바꾼다.
+    auth_base_url: ${KAKAO_AUTH_BASE_URL:https://kauth.kakao.com}
   slack:
     client_id: ${SLACK_CLIENT_ID:}
     client_secret: ${SLACK_CLIENT_SECRET:}

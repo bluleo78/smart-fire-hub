@@ -8,7 +8,8 @@ package com.smartfirehub.notification.settings.dto;
  * @param channel 채널 종류 식별자 (CHAT | EMAIL | KAKAO | SLACK)
  * @param enabled 알림 수신 여부 (opt-out 여부; CHAT은 항상 true)
  * @param connected 외부 binding이 ACTIVE 상태이거나 이메일이 존재하면 true
- * @param needsReauth binding이 있으나 TOKEN_EXPIRED 상태일 때 true — 재인증 유도용
+ * @param needsReauth 재인증 유도용. KAKAO 는 ACTIVE binding 이 없고 TOKEN_EXPIRED 행이 있을 때, SLACK 은 ACTIVE 가
+ *     없고 TOKEN_EXPIRED·REVOKED 행이 있을 때 true
  * @param displayAddress 연결된 주소 표시 (이메일 주소 · Slack displayName · Kakao 닉네임 · "웹 인박스")
  * @param oauthStartUrl 미연결·재인증 시 프론트엔드가 새 창으로 열 OAuth 시작 URL. EMAIL/CHAT은 null
  * @param workspaceId SLACK 전용 — 워크스페이스 OAuth 설치가 완료되었으나 사용자 binding이 없을 때, 프론트엔드가 사용자 ID 매핑 입력 UI를

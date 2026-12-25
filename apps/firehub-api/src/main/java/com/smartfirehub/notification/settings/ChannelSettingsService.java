@@ -6,6 +6,7 @@ import com.smartfirehub.notification.DeliveryContext;
 import com.smartfirehub.notification.DeliveryResult;
 import com.smartfirehub.notification.Payload;
 import com.smartfirehub.notification.TransientFailureReason;
+import com.smartfirehub.notification.channels.KakaoChannel;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
@@ -116,13 +117,10 @@ public class ChannelSettingsService {
 
       case KAKAO -> {
         Optional<UserChannelBinding> binding = bindingRepo.findActive(userId, ChannelType.KAKAO);
-        // ACTIVE binding 없을 때도 REVOKED/TOKEN_EXPIRED 바인딩 존재 여부를 확인
         boolean connected = binding.isPresent();
-        boolean needsReauth = !connected && hasExpiredOrRevokedBinding(userId, ChannelType.KAKAO);
-        // TOKEN_EXPIRED인 active 바인딩도 needsReauth 처리
-        if (connected && "TOKEN_EXPIRED".equals(binding.get().status())) {
-          needsReauth = true;
-        }
+        // 갱신에 실패해 만료된 연결만 「다시 연결 필요」다. 스스로 해제한(REVOKED) 연결은 그냥 미연결이다(WD-2024).
+        boolean needsReauth =
+            !connected && hasBindingWithStatus(userId, ChannelType.KAKAO, "TOKEN_EXPIRED");
         String displayAddress =
             binding
                 .map(UserChannelBinding::displayAddress)
@@ -142,7 +140,9 @@ public class ChannelSettingsService {
       case SLACK -> {
         Optional<UserChannelBinding> binding = bindingRepo.findActive(userId, ChannelType.SLACK);
         boolean connected = binding.isPresent();
-        boolean needsReauth = !connected && hasExpiredOrRevokedBinding(userId, ChannelType.SLACK);
+        boolean needsReauth =
+            !connected
+                && hasBindingWithStatus(userId, ChannelType.SLACK, "TOKEN_EXPIRED", "REVOKED");
         if (connected && "TOKEN_EXPIRED".equals(binding.get().status())) {
           needsReauth = true;
         }
@@ -171,17 +171,11 @@ public class ChannelSettingsService {
     };
   }
 
-  /**
-   * ACTIVE가 아닌 이력 바인딩(REVOKED·TOKEN_EXPIRED)이 존재하는지 확인.
-   *
-   * <p>재인증 유도 배지(needsReauth)를 표시하기 위해 사용한다.
-   */
-  private boolean hasExpiredOrRevokedBinding(long userId, ChannelType channelType) {
+  /** 사용자에게 해당 채널의 binding 중 주어진 상태의 것이 있는지 — 재인증 유도 배지(needsReauth) 판정에 쓴다. */
+  private boolean hasBindingWithStatus(long userId, ChannelType channelType, String... statuses) {
+    List<String> wanted = List.of(statuses);
     return bindingRepo.findByUser(userId).stream()
-        .anyMatch(
-            b ->
-                b.channelType() == channelType
-                    && ("TOKEN_EXPIRED".equals(b.status()) || "REVOKED".equals(b.status())));
+        .anyMatch(b -> b.channelType() == channelType && wanted.contains(b.status()));
   }
 
   /**
@@ -369,6 +363,16 @@ public class ChannelSettingsService {
   private String friendlyTransientFailureReason(String reason) {
     if (TransientFailureReason.NETWORK_ERROR.equals(reason)) {
       return "채널 서버에 연결할 수 없습니다. 잠시 후 다시 시도해주세요.";
+    }
+    // 토큰 갱신 실패는 채널 서버와 무관하다 — 누가 무엇을 해야 하는지가 달라 문장을 따로 둔다(WD-2024).
+    if (TransientFailureReason.TOKEN_REFRESH_FAILED.equals(reason)) {
+      return "카카오 연결을 갱신하지 못했습니다. 잠시 후 다시 시도해주세요.";
+    }
+    if (TransientFailureReason.TOKEN_REFRESH_REJECTED.equals(reason)) {
+      return "카카오 앱 설정 문제로 연결을 갱신하지 못했습니다. 관리자에게 카카오 앱 설정 확인을 요청해주세요.";
+    }
+    if (TransientFailureReason.TOKEN_UNREADABLE.equals(reason)) {
+      return KakaoChannel.UNREADABLE_TOKEN_MESSAGE;
     }
     if (reason != null && reason.startsWith(TransientFailureReason.CHANNEL_HTTP_PREFIX)) {
       return "채널 서버에서 오류가 발생했습니다. 잠시 후 다시 시도해주세요.";

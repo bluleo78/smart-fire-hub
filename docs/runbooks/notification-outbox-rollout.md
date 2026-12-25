@@ -152,7 +152,7 @@ SLACK_REDIRECT_URI=https://app.smartfirehub.com/api/v1/oauth/slack/callback
 
 ### 8.6 이상 시 회귀
 
-- Kakao `access_token` 대량 만료 → `UserChannelBinding.status=TOKEN_EXPIRED` + `/settings/channels` "재인증 필요" 배지 → 사용자가 재연동. 채널 opt-out 또는 EMAIL/CHAT fallback으로 자동 유지.
+- Kakao `access_token` 만료는 저장한 refresh token 으로 자동 갱신한다(발송 직전 만료 임박 또는 401 수신 뒤). refresh token 이 거절(`invalid_grant`)되거나 없을 때만 `UserChannelBinding.status=TOKEN_EXPIRED` + `/settings/channels` "재인증 필요" 배지 → 사용자가 재연동. 채널 opt-out 또는 EMAIL/CHAT fallback으로 자동 유지.
 - Slack invalid_auth (봇 토큰 취소) → `slack_workspace` 재설치 필요. 즉시 조치: `DELETE /api/v1/oauth/slack/revoke` 후 관리자가 재설치.
 - 광범위 장애 시 특정 채널만 비활성화: `notification.channels.{kakao|slack}.enabled=false` flag 추가(향후) — 현재는 bindings DELETE + preference false.
 

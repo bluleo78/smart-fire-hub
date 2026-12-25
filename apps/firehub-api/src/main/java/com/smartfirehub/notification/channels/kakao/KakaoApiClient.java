@@ -2,29 +2,40 @@ package com.smartfirehub.notification.channels.kakao;
 
 import com.smartfirehub.global.json.JsonConversions;
 import com.smartfirehub.global.util.AppJsonWebClients;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
  * Kakao REST API WebClient 래퍼.
  *
- * <p>인증 서버(kauth.kakao.com)와 API 서버(kapi.kakao.com) 두 개의 WebClient를 관리한다. - authorization_code →
- * token 교환 - refresh_token → access_token 갱신 - 나에게 보내기 (memo/default/send)
+ * <p>인증 서버(kauth.kakao.com, 설정으로 바꿀 수 있다)와 API 서버(kapi.kakao.com) 두 개의 WebClient를 관리한다. -
+ * authorization_code → token 교환 - refresh_token → access_token 갱신 - 나에게 보내기 (memo/default/send)
  */
 @Component
 public class KakaoApiClient {
+
+  /** 토큰 갱신 응답을 기다리는 한도 — 발송 워커 한 스레드가 모든 테넌트를 차례로 처리하므로, 인증 서버가 멈춰도 뒤 알림이 밀리지 않게 짧게 둔다. */
+  public static final Duration REFRESH_TIMEOUT = Duration.ofSeconds(3);
 
   private final WebClient authClient; // kauth.kakao.com — 토큰 발급/갱신
   private final WebClient apiClient; // kapi.kakao.com  — 나에게 보내기 등 API 호출
   private final ObjectMapper objectMapper;
 
-  public KakaoApiClient(ObjectMapper objectMapper) {
-    this.authClient =
-        AppJsonWebClients.webClientBuilder().baseUrl("https://kauth.kakao.com").build();
+  /**
+   * @param authBaseUrl 인증 서버 주소. 시험·로컬 확인에서 가짜 서버를 붙일 수 있게 설정으로 받는다.
+   */
+  public KakaoApiClient(
+      ObjectMapper objectMapper,
+      @Value("${notification.kakao.auth_base_url:https://kauth.kakao.com}") String authBaseUrl) {
+    this.authClient = AppJsonWebClients.webClientBuilder().baseUrl(authBaseUrl).build();
     this.apiClient = AppJsonWebClients.webClientBuilder().baseUrl("https://kapi.kakao.com").build();
     this.objectMapper = objectMapper;
   }
@@ -66,6 +77,7 @@ public class KakaoApiClient {
    * @param clientId 카카오 앱 REST API 키
    * @param clientSecret 카카오 앱 Client Secret
    * @return 새 access_token 등 포함한 JSON 응답
+   * @throws KakaoInvalidGrantException 400/401 + error=invalid_grant — refresh token 이 더는 쓸 수 없다
    */
   public JsonNode refresh(String refreshToken, String clientId, String clientSecret) {
     var form = new LinkedMultiValueMap<String, String>();
@@ -73,14 +85,37 @@ public class KakaoApiClient {
     form.add("client_id", clientId);
     form.add("client_secret", clientSecret);
     form.add("refresh_token", refreshToken);
-    return authClient
-        .post()
-        .uri("/oauth/token")
-        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-        .bodyValue(form)
-        .retrieve()
-        .bodyToMono(JsonNode.class)
-        .block();
+    try {
+      return authClient
+          .post()
+          .uri("/oauth/token")
+          .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+          .bodyValue(form)
+          .retrieve()
+          .bodyToMono(JsonNode.class)
+          .timeout(REFRESH_TIMEOUT)
+          .block();
+    } catch (WebClientResponseException e) {
+      // 그 밖의 거절(앱 설정 오류 등)·서버 장애는 사용자의 연결 문제가 아니므로 그대로 던진다.
+      if (isInvalidGrant(e)) {
+        throw new KakaoInvalidGrantException();
+      }
+      throw e;
+    }
+  }
+
+  /** 400/401 응답 본문의 error 가 invalid_grant 인지. 본문이 JSON 이 아니면 false. */
+  private boolean isInvalidGrant(WebClientResponseException e) {
+    int status = e.getStatusCode().value();
+    if (status != 400 && status != 401) {
+      return false;
+    }
+    try {
+      JsonNode body = objectMapper.readTree(e.getResponseBodyAsString());
+      return "invalid_grant".equals(body.path("error").asString(""));
+    } catch (JacksonException notJson) {
+      return false;
+    }
   }
 
   /**

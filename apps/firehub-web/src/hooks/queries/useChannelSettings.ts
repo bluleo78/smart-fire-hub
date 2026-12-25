@@ -65,10 +65,17 @@ export function useDisconnectChannelMutation() {
  *
  * 응답은 200 OK이지만 success=false인 경우가 있으므로, 호출자가 응답을 검사해
  * 토스트(성공/실패)를 분기해야 한다 — SMTP 테스트와 동일한 처리 패턴.
+ *
+ * 발송하다 서버가 연결 만료를 알게 되면 설정이 바뀌므로(WD-2024) 성공·실패 어느 쪽이든 설정을 다시 읽는다.
+ * 재조회 promise 는 돌려주지 않아 「발송 중」은 발송 요청 동안만이다.
  */
 export function useTestChannelMutation() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (channel: ChannelType) => testChannel(channel),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+    },
   });
 }
 
