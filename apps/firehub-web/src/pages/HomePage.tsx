@@ -32,8 +32,9 @@ import {
 import { useDatasetPermissions, useDatasets } from '../hooks/queries/useDatasets';
 import { usePipelinePermissions } from '../hooks/queries/usePipelines';
 import { useAuth } from '../hooks/useAuth';
+import { useRemovedItemFocus } from '../hooks/useRemovedItemFocus';
 import { isFocusDropped } from '../lib/focus-lost';
-import { FOCUS_RING } from '../lib/focus-ring';
+import { FOCUS_RING, FOCUS_RING_INSET } from '../lib/focus-ring';
 import { getOriginTypeLabel, getStatusBadgeVariant, getStatusLabel, getStorageTypeLabel, timeAgo } from '../lib/formatters';
 import { cn } from '../lib/utils';
 import { ActivityFeedCard } from './home/ActivityFeedCard';
@@ -66,6 +67,14 @@ const RECENT_ROW_CLASS = 'flex items-center justify-between py-1.5 px-1.5 -mx-1.
 /** 「최근 임포트」·「최근 실행」 행 링크 클래스 (WD-1958) — 행 전체가 링크라 키보드 초점 링을 더한다. */
 const RECENT_ROW_LINK_CLASS = `${RECENT_ROW_CLASS} ${FOCUS_RING}`;
 
+/** 「최근 대시보드」·「최근 데이터셋」 행 버튼 클래스 (WD-1958) — 스크롤 상자가 바깥 링을 자르므로 안쪽 링을 쓴다. */
+const RECENT_ROW_BUTTON_CLASS = `w-full text-left group ${RECENT_ROW_CLASS} ${FOCUS_RING_INSET}`;
+
+/**
+ * 위 두 카드의 스크롤 상자 클래스. 행은 -mx-1.5 로 왼쪽으로 6px 나가는데 상자가 그만큼 잘라 초점 링의 왼쪽 변이 사라졌다 —
+ * 상자를 왼쪽으로 6px 넓히고 같은 만큼 안쪽 여백을 둬 글자 위치는 그대로 두고 잘리지 않게 한다 (WD-1958).
+ */
+const RECENT_ROW_SCROLL_CLASS = 'overflow-y-auto overscroll-contain max-h-[13rem] -ml-1.5 pl-1.5 pr-2';
 
 /**
  * 건강 상태바 지표의 총계 「N개」와 뒤 배지와의 구분(WD-1205).
@@ -265,6 +274,20 @@ export default function HomePage() {
   const showExecutionsCard =
     (canReadPipeline || isPermissionsUnknown) && !!stats && stats.recentExecutions.length > 0;
   const lastCardSpansTwo = showImportsCard !== showExecutionsCard;
+
+  // 최근 임포트·실행은 상위 5건만 보여, 초점을 둔 행이 재조회 뒤 밀려날 수 있다 — 같은 자리의 이웃 행으로 초점을 옮긴다.
+  // 카드째 사라지면 바로 앞에 늘 있는 「최근 데이터셋」의 「전체 보기」로 옮긴다 (WD-1958 리뷰 후속)
+  const datasetsLinkRef = useRef<HTMLAnchorElement>(null);
+  // 초점은 한 번에 한 카드에만 있고 훅이 그 카드를 기억하므로 두 카드가 한 벌을 함께 쓴다.
+  const recentRowFocus = useRemovedItemFocus({
+    selector: 'a',
+    fallbackFocusRef: () => {
+      // 다른 카드의 링크라 좁은 화면에서는 화면 밖일 수 있다 — 초점이 보이게 필요한 만큼만 스크롤한다
+      datasetsLinkRef.current?.scrollIntoView({ block: 'nearest' });
+      return datasetsLinkRef.current;
+    },
+    preventScroll: true,
+  });
 
   return (
     <div className="space-y-6">
@@ -595,11 +618,11 @@ export default function HomePage() {
               ) : dashboardsFailed ? (
                 <HomeLoadError message="대시보드를 불러오지 못했습니다." onRetry={() => void refetchDashboards()} className="py-1.5" />
               ) : dashboardsData?.content && dashboardsData.content.length > 0 ? (
-                <div className="overflow-y-auto overscroll-contain max-h-[13rem] pr-2">
+                <div className={RECENT_ROW_SCROLL_CLASS}>
                   {dashboardsData.content.map((dashboard) => (
                     <button
                       key={dashboard.id}
-                      className={`w-full text-left group ${RECENT_ROW_CLASS}`}
+                      className={RECENT_ROW_BUTTON_CLASS}
                       onClick={() => navigate(`/analytics/dashboards/${dashboard.id}`)}
                     >
                       {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
@@ -631,6 +654,7 @@ export default function HomePage() {
                     <span className="text-xs text-muted-foreground">총 {datasetsData.totalElements}개</span>
                   )}
                   <Link
+                    ref={datasetsLinkRef}
                     to="/data/datasets"
                     className={`${HOME_LINK_HIT_AREA} text-xs text-muted-foreground hover:text-foreground transition-colors`}
                   >
@@ -650,11 +674,11 @@ export default function HomePage() {
               ) : datasetsFailed ? (
                 <HomeLoadError message="데이터셋을 불러오지 못했습니다." onRetry={() => void refetchDatasets()} className="py-1.5" />
               ) : datasetsData?.content && datasetsData.content.length > 0 ? (
-                <div className="overflow-y-auto overscroll-contain max-h-[13rem] pr-2">
+                <div className={RECENT_ROW_SCROLL_CLASS}>
                   {datasetsData.content.map((ds) => (
                     <button
                       key={ds.id}
-                      className={`w-full text-left group ${RECENT_ROW_CLASS}`}
+                      className={RECENT_ROW_BUTTON_CLASS}
                       onClick={() => navigate(`/data/datasets/${ds.id}`)}
                     >
                       <div className="flex items-center gap-2 min-w-0">
@@ -726,7 +750,7 @@ export default function HomePage() {
               </CardHeader>
               <Separator />
               <CardContent className="px-3 pt-1 pb-2">
-                <div>
+                <div {...recentRowFocus}>
                   {stats.recentImports.slice(0, 5).map((imp) => (
                     // WD-1958: 행을 누르면 임포트한 데이터셋으로 — 링크라 새 탭 열기·키보드가 그대로 된다
                     <Link key={imp.id} to={`/data/datasets/${imp.datasetId}`} className={RECENT_ROW_LINK_CLASS}>
@@ -762,7 +786,7 @@ export default function HomePage() {
               </CardHeader>
               <Separator />
               <CardContent className="px-3 pt-1 pb-2">
-                <div>
+                <div {...recentRowFocus}>
                   {stats.recentExecutions.slice(0, 5).map((exec) => (
                     // WD-1958: 행을 누르면 그 실행 화면으로 — 같은 이름의 파이프라인이 있어도 id 로 간다
                     <Link key={exec.id} to={`/pipelines/${exec.pipelineId}/executions/${exec.id}`} className={RECENT_ROW_LINK_CLASS}>

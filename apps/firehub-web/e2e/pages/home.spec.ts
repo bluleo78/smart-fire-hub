@@ -1,11 +1,13 @@
 import type { Page } from '@playwright/test';
 
+import { createDashboardListItem } from '../factories/analytics.factory';
 import {
   createActivityFeedResponse,
   createActivityItem,
   createDashboardHealth,
   createDashboardStats,
 } from '../factories/dashboard.factory';
+import { createDataset } from '../factories/dataset.factory';
 import { createPageResponse, mockApi } from '../fixtures/api-mock';
 import { expect, test } from '../fixtures/auth.fixture';
 import { DATASET_WRITE_PERMISSIONS, grantDatasetPermissions } from '../fixtures/dataset.fixture';
@@ -333,7 +335,7 @@ test.describe('홈 페이지', () => {
       '/api/v1/dashboard/stats',
       createDashboardStats({
         recentImports: [
-          { id: 1, datasetName: '데이터셋 1', fileName: 'file_1.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
+          { id: 1, datasetId: 1, datasetName: '데이터셋 1', fileName: 'file_1.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
         ],
       }),
     );
@@ -893,6 +895,28 @@ test.describe('홈 페이지', () => {
       return 0;
     });
     expect(dsPadding).toBeGreaterThanOrEqual(6);
+  });
+
+  test('「최근 대시보드」·「최근 데이터셋」 행의 초점 링이 보이고 스크롤 상자에 잘리지 않는다 (WD-1958)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/analytics/dashboards', createPageResponse([createDashboardListItem({ name: '대시보드 1' })]));
+    await mockApi(page, 'GET', '/api/v1/datasets', createPageResponse([createDataset({ name: '데이터셋 1' })]));
+    await page.goto('/');
+
+    for (const name of [/^대시보드 1 위젯/, /^데이터셋 1/]) {
+      const row = page.getByRole('region', { name: '최근 사용' }).getByRole('button', { name });
+      // 키보드로 온 초점이어야 링이 보인다 — 바로 앞 「전체 보기」에서 Tab 으로 들어간다
+      await row.evaluate((el) => el.closest<HTMLElement>('[data-slot="card"]')!.querySelector('a')!.focus());
+      await page.keyboard.press('Tab');
+      await expect(row).toBeFocused();
+      await expect(row).toHaveCSS('box-shadow', /3px inset/);
+      // 행이 스크롤 상자 밖으로 나가면 그쪽 링이 잘린다 — 네 변이 모두 상자 안이어야 한다
+      const inside = await row.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const box = el.parentElement!.getBoundingClientRect();
+        return r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom;
+      });
+      expect(inside).toBe(true);
+    }
   });
 
   test('활동 피드 높이가 뷰포트에 연동된다 (고정 32rem 회귀 방지)', { tag: '@layout' }, async ({
