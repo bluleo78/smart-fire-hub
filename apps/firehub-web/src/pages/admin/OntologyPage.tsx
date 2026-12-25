@@ -319,7 +319,7 @@ interface ModelInspectorContentProps {
   onEntitySubmitStart: () => number;
   onCancelRelation: () => void;
   onCancelEntity: () => void;
-  // 생성 요청이 시작되는 순간 호출(WD-1384) — 제출 버튼이 disabled 되어 초점이 body 로 떨어지기 전에
+  // 생성 요청이 시작되는 순간 호출(WD-1384) — 응답을 기다리는 동안 초점이 움직이기 전에
   // 인스펙터 안 초점을 기억한다(rememberInspectorFocus). 생성 폼이 아닌 선택 인스펙터에는 쓰지 않는다.
   onCreateRequestStart?: () => void;
   // 생성 요청이 실패해 끝나지 않았을 때 호출(WD-1384 리뷰 지적 1) — rememberInspectorFocus 가 남긴 복구
@@ -1410,8 +1410,8 @@ export default function OntologyPage() {
   // 전환 블록이 표식과 그 주인 표시를 함께 지운다(WD-1420·WD-1384 손 머지).
   useLayoutEffect(() => {
     if (!inspectorPending) return;
-    // 생성 시작 때 이미 기억해 둔 초점이 있으면 덮지 않는다(WD-1384) — 그 사이 버튼이 disabled 되며
-    // 초점이 body 로 먼저 빠졌어도 그 기록이 복구 대상을 말해주기 때문이다.
+    // 생성 시작 때 이미 기억해 둔 초점이 있으면 덮지 않는다(WD-1384) — 응답을 기다리는 사이
+    // 초점이 body 로 빠졌어도 그 기록이 복구 대상을 말해주기 때문이다.
     if (inspectorFocusDroppedRef.current) return;
     const active = document.activeElement;
     inspectorFocusDroppedRef.current = !!active && !!inspectorContentRef.current?.contains(active);
@@ -1662,8 +1662,8 @@ export default function OntologyPage() {
     clearInspectorFocusMark();
     editorFocusRestoreRef.current?.focus();
   }, [clearInspectorFocusMark, editorFocusRestoreRef]);
-  // 생성을 시작하는 순간 초점이 인스펙터 안에 있었는지 기억한다(WD-1384) — 제출 버튼이 disabled 되며
-  // 브라우저가 초점을 body 로 먼저 빼기 전이라 이 시점에만 정확히 읽힌다. 표식의 주인도 이 생성으로
+  // 생성을 시작하는 순간 초점이 인스펙터 안에 있었는지 기억한다(WD-1384) — 응답을 기다리는 동안에는
+  // 초점이 움직일 수 있어 제출 시점에 읽는다(만들기 버튼은 aria-disabled 라 잠겨도 초점을 지킨다, WD-1988). 표식의 주인도 이 생성으로
   // 못박는다(createMarkPendingRef) — 그 생성이 끝난 대기 사이클에서만 소비되도록(WD-1384 리뷰 후속).
   const rememberInspectorFocus = useCallback(() => {
     const active = document.activeElement;

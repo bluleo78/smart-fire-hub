@@ -2,6 +2,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PendingButton } from '@/components/PendingButton';
+import { PendingSubmitButton } from '@/components/PendingSubmitButton';
 import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
@@ -15,7 +16,9 @@ import {
   useInspectorMappingUsage,
 } from '@/hooks/queries/useOntologyElement';
 import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
+import { useSubmitGuard } from '@/hooks/useSubmitGuard';
 import { type ReportDirty,useDirtyAggregator } from '@/hooks/useUnsavedChangesGuard';
+import { returnFocusWhenLost } from '@/lib/focus-lost';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countTypeNodes } from '@/lib/ontology-type-nodes';
 import {
@@ -68,7 +71,7 @@ interface Props {
   onSubmitStart?: () => number;
   // 생성 폼을 취소했을 때 호출 — 부모가 "생성 중" 상태를 끈다.
   onCancel?: () => void;
-  // 생성 요청이 시작되는 순간 호출(WD-1384) — 제출 버튼이 disabled 되며 초점이 body 로 떨어지기 전에
+  // 생성 요청이 시작되는 순간 호출(WD-1384) — 응답을 기다리는 동안 초점이 움직이기 전에
   // 부모(OntologyPage)가 인스펙터 안 초점을 기억해 두고, 지연 인스펙터 전환 뒤 그 초점으로 복구한다.
   onCreateRequestStart?: () => void;
   // 생성 요청이 실패해 끝나지 않았을 때 호출(WD-1384 리뷰 지적 1) — 기억한 복구 표식은 성공한 onCreated 가
@@ -388,6 +391,8 @@ function CreateEntityTypeForm({
   const [nameError, setNameError] = useState<string | null>(null);
   // 제출 중 버튼을 잠근다(RelationInspector M-5와 동일한 이유) — 연타 시 같은 이름으로 두 번
   // POST되면 두 번째는 첫 번째가 만든 타입과 이름이 충돌해 400이 뜬다.
+  // 버튼은 aria-disabled 로만 잠가 누른 초점을 지키고(WD-1988), 입력칸 Enter 로 하는 제출까지 guardSubmit 이 막는다.
+  const guardSubmit = useSubmitGuard();
   const [submitting, setSubmitting] = useState(false);
 
   const handleCreate = async () => {
@@ -403,8 +408,7 @@ function CreateEntityTypeForm({
       nameInputRef.current?.focus();
       return;
     }
-    // 제출 버튼이 disabled 되기 전 순간에만 인스펙터 안 초점을 읽을 수 있다(WD-1384) — setSubmitting(true)
-    // 뒤에는 브라우저가 비활성화된 버튼의 초점을 body 로 빼가 기록이 불가능하다.
+    // 제출 순간 초점이 인스펙터 안에 있었는지 부모가 기억한다(WD-1384) — 성공하면 새 인스펙터의 첫 칸으로 초점을 이어 준다.
     onCreateRequestStart?.();
     setSubmitting(true);
     // 제출 토큰을 이 요청 전용으로 잡는다 — 검증을 통과해 실제로 POST 가 나가는 순간에만 잡는다.
@@ -436,7 +440,7 @@ function CreateEntityTypeForm({
         className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
-          void handleCreate();
+          void guardSubmit(handleCreate)();
         }}
       >
         <div className="flex flex-col gap-1.5">
@@ -501,10 +505,10 @@ function CreateEntityTypeForm({
         </div>
 
         <div className="flex gap-1.5">
-          <Button type="submit" size="sm" className="gap-1.5" disabled={submitting}>
+          <PendingSubmitButton size="sm" className="gap-1.5" pending={submitting}>
             <Plus className="h-3.5 w-3.5" />
             타입 만들기
-          </Button>
+          </PendingSubmitButton>
           <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={submitting}>
             취소
           </Button>
@@ -662,8 +666,9 @@ function EditEntityForm({
         // 삭제 성공 시에만 옮긴다 — 실패하면 행이 그대로 남아 있으므로 포커스를 옮길
         // 이유가 없다(I-1, S2 최종 리뷰).
         if (!result) return;
-        // 「속성 추가」 버튼은 추가 중에도 aria-disabled 라 초점을 받는다(WD-1988).
-        addPropertyButtonRef.current?.focus();
+        // 지워진 행·닫히는 확인 창과 함께 초점을 잃었을 때만 옮긴다 — 응답을 기다리는 동안 사용자가 다른 칸으로
+        // 옮겼으면 빼앗지 않는다(WD-1988 리뷰 후속). 「속성 추가」 버튼은 추가 중에도 aria-disabled 라 초점을 받는다.
+        if (addPropertyButtonRef.current) returnFocusWhenLost(addPropertyButtonRef.current);
       }),
     [deleteProperty, entity.id],
   );

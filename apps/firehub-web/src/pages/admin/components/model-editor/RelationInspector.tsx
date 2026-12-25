@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { PendingSubmitButton } from '@/components/PendingSubmitButton';
 import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
@@ -8,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { type OntologyElementMutations, useInspectorMappingUsage } from '@/hooks/queries/useOntologyElement';
+import { useSubmitGuard } from '@/hooks/useSubmitGuard';
 import type { ReportDirty } from '@/hooks/useUnsavedChangesGuard';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countRelationEdges } from '@/lib/ontology-type-nodes';
@@ -41,7 +43,7 @@ interface Props {
   onSubmitStart?: () => number;
   // 생성 폼을 취소했을 때 호출 — 부모가 "생성 중" 상태를 끈다.
   onCancel?: () => void;
-  // 생성 요청이 시작되는 순간 호출(WD-1384) — 제출 버튼이 disabled 되며 초점이 body 로 떨어지기 전에
+  // 생성 요청이 시작되는 순간 호출(WD-1384) — 응답을 기다리는 동안 초점이 움직이기 전에
   // 부모(OntologyPage)가 인스펙터 안 초점을 기억해 두고, 지연 인스펙터 전환 뒤 그 초점으로 복구한다.
   onCreateRequestStart?: () => void;
   // 생성 요청이 실패해 끝나지 않았을 때 호출(WD-1384 리뷰 지적 1) — 기억한 복구 표식은 성공한 onCreated 가
@@ -166,6 +168,8 @@ function CreateRelationForm({
   const [nameError, setNameError] = useState<string | null>(null);
   // 제출 중 버튼을 잠근다(리뷰 M-5) — 없으면 연타 시 POST가 두 번 나가고 두 번째는 (첫 번째가 만든)
   // 같은 트리플과 충돌해 400이 뜬다.
+  // 버튼은 aria-disabled 로만 잠가 누른 초점을 지키고(WD-1988), 입력칸 Enter 로 하는 제출까지 guardSubmit 이 막는다.
+  const guardSubmit = useSubmitGuard();
   const [submitting, setSubmitting] = useState(false);
 
   // WD-1563: 검증 실패 때 오류 칸으로 초점을 옮기기 위한 참조 — 옮기지 않으면 초점이 「관계 만들기」 버튼에
@@ -217,8 +221,7 @@ function CreateRelationForm({
       nameInputRef.current?.focus(); // WD-1563: 위와 같은 이유 — 검증 실패 분기에서만
       return;
     }
-    // 제출 버튼이 disabled 되기 전 순간에만 인스펙터 안 초점을 읽을 수 있다(WD-1384) — setSubmitting(true)
-    // 뒤에는 브라우저가 비활성화된 버튼의 초점을 body 로 빼가 기록이 불가능하다.
+    // 제출 순간 초점이 인스펙터 안에 있었는지 부모가 기억한다(WD-1384) — 성공하면 새 인스펙터의 첫 칸으로 초점을 이어 준다.
     onCreateRequestStart?.();
     setSubmitting(true);
     // 제출 토큰을 이 요청 전용으로 잡는다 — 검증을 통과해 실제로 POST 가 나가는 순간에만 잡는다.
@@ -266,7 +269,7 @@ function CreateRelationForm({
           className="flex flex-col gap-4"
           onSubmit={(e) => {
             e.preventDefault();
-            void handleCreate();
+            void guardSubmit(handleCreate)();
           }}
         >
           <EndpointSelect
@@ -339,10 +342,10 @@ function CreateRelationForm({
           )}
 
           <div className="flex gap-1.5">
-            <Button type="submit" size="sm" className="gap-1.5" disabled={submitting}>
+            <PendingSubmitButton size="sm" className="gap-1.5" pending={submitting}>
               <Plus className="h-3.5 w-3.5" />
               관계 만들기
-            </Button>
+            </PendingSubmitButton>
             <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={submitting}>
               취소
             </Button>
