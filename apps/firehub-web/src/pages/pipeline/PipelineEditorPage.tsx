@@ -57,6 +57,7 @@ import { ExecutionStatusLine } from './components/ExecutionStatusLine';
 import { ExecutionStepPanel } from './components/ExecutionStepPanel';
 import { type InsertFocusOutcome, PipelineCanvas } from './components/PipelineCanvas';
 import { preloadScriptEditor } from './components/script-editor-loader';
+import { StaleExecutionBanner } from './components/StaleExecutionBanner';
 import StepConfigPanel from './components/StepConfigPanel';
 import TriggerTab from './components/TriggerTab';
 import { type EditorAction, usePipelineEditor } from './hooks/usePipelineEditor';
@@ -250,10 +251,12 @@ function PipelineEditorPageContent({
   const {
     data: executionData,
     isLoadingError: isExecutionLoadingError,
+    isRefetchError: isExecutionRefetchError,
     error: executionFetchError,
+    refetch: refetchExecution,
   } = useExecution(pipelineId!, executionId!);
   // 상세를 보여 줄 수 없는 경우만 — 첫 조회 실패(없는 실행 ID 등)와 보는 중의 404(삭제)·403(권한 회수).
-  // 이미 읽은 상세의 재조회가 잠깐 실패한 것(5xx·연결 오류)은 화면을 두고 폴링에 맡긴다 (WD-2037)
+  // 이미 읽은 상세의 재조회가 잠깐 실패한 것(5xx·연결 오류)은 화면을 두고 폴링에 맡기며, 상세 위 배너(StaleExecutionBanner)로 알린다 (WD-2037)
   const executionUnavailable = isExecutionLoadingError || isGoneError(executionFetchError);
   // 실행 상세 패널용 정의 — 실행이 도는 중에 만들어진 출력 데이터셋도 바로 나온다 (WD-1957)
   const executionPipeline = usePipelineWithRunOutputs(pipelineData, executionData);
@@ -370,7 +373,8 @@ function PipelineEditorPageContent({
     if (pipelineId === undefined || (!executionUnavailable && !isInvalidExecutionId)) return;
     // 숫자가 아닌 id 는 마운트 즉시 알린다 — 개발 모드 StrictMode 의 이중 실행에도 토스트가 하나만 남게 id 를 준다
     toast.error('실행 정보를 불러오는 데 실패했습니다.', { id: 'pipeline-execution-not-found' });
-    navigate(`/pipelines/${pipelineId}`);
+    // 볼 수 없는 실행 주소를 기록에 남기지 않는다 — 남으면 뒤로 가기가 그 주소로 돌아가 다시 내보내져 앞 화면으로 나가지 못한다(WD-2037 리뷰 후속)
+    navigate(`/pipelines/${pipelineId}`, { replace: true });
   }, [executionUnavailable, isInvalidExecutionId, navigate, pipelineId]);
 
   // 서버 상세를 받을 때마다(최초 로드 + 저장/실행 완료 후 재조회) 편집기에 반영한다 (#742).
@@ -1095,6 +1099,14 @@ function PipelineEditorPageContent({
             {/* 배너는 ScrollArea 밖(위)에 둬 길게 내려 본 목록에서도 보인다 — 빈 목록·표 분기가 한 곳을 공유한다(WD-1203 리뷰) */}
             <div className="flex h-full flex-col">
             {staleExecutionsBanner}
+            {executionId && (
+              <StaleExecutionBanner
+                key={executionId}
+                stale={isExecutionRefetchError && !executionUnavailable}
+                onRetry={refetchExecution}
+                headingRef={headingRef}
+              />
+            )}
             {executionId && executionData ? (
               /*
                 실행 상세 뷰: 캔버스 + 사이드패널. lg+ 는 가로 배치, 좁은 화면(모바일)은 DAG 를 위(고정 높이)·패널을 아래로
