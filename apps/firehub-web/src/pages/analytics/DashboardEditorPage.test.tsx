@@ -67,7 +67,7 @@ const widgetCount = () => document.querySelectorAll('.react-grid-item:not(.react
 
 /** 편집 모드에서 이름이 name 인 위젯의 「위젯 제거」를 눌러 삭제 확인 창을 연다 */
 async function openRemoveConfirm(user: ReturnType<typeof renderEditor>['user'], name: string) {
-  await user.click(within(widgetItem(name)).getByTitle('위젯 제거'));
+  await user.click(within(widgetItem(name)).getByTitle(`「${name}」 위젯 제거`));
   return screen.findByRole('alertdialog');
 }
 
@@ -83,7 +83,7 @@ describe('대시보드 편집 화면 — 보기·편집 전환', () => {
     expect(toolbar.querySelector('button[title="새로고침"]')).not.toBeNull();
     expect(within(toolbar).getByTitle('전체화면')).toBeVisible();
     // 보기 모드에는 위젯 제거 버튼이 없다
-    expect(document.querySelector('button[title="위젯 제거"]')).toBeNull();
+    expect(document.querySelector('button[title$="위젯 제거"]')).toBeNull();
   });
 
   it('「편집」을 누르면 「완료」·「차트 추가」·위젯 제거 버튼이 나타나고, 「완료」를 누르면 보기 모드로 돌아온다', async () => {
@@ -93,7 +93,7 @@ describe('대시보드 편집 화면 — 보기·편집 전환', () => {
     await enterDashboardEditMode(user);
     expect(screen.getByRole('button', { name: '완료' })).toBeVisible();
     expect(screen.getByRole('button', { name: '차트 추가' })).toBeVisible();
-    expect(document.querySelector('button[title="위젯 제거"]')).not.toBeNull();
+    expect(document.querySelector('button[title$="위젯 제거"]')).not.toBeNull();
 
     await user.click(screen.getByRole('button', { name: '완료' }));
     expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
@@ -201,6 +201,38 @@ describe('대시보드 편집 화면 — 위젯 삭제 (#133)', () => {
     await waitFor(() => expect(del.calls).toHaveLength(1));
     expect(del.calls[0].url.pathname).toBe('/api/v1/analytics/dashboards/1/widgets/1');
     expect(await findToast('위젯이 제거되었습니다.')).toBeVisible();
+  });
+
+  it('확인 창이 지울 위젯의 이름을 말하고, 취소 뒤 다른 위젯을 열면 그 이름과 id 로 바뀐다', async () => {
+    const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/:widgetId');
+    const { user } = renderEditor({ dashboard: dashboardOf([W1, W2]), handlers: [del.handler] });
+    await screen.findByText('둘째 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    const message = (name: string) => `「${name}」 위젯을 삭제하시겠습니까? 삭제 즉시 서버에 반영되며 되돌릴 수 없습니다.`;
+
+    const first = await openRemoveConfirm(user, '테스트 차트');
+    expect(first).toHaveAccessibleDescription(message('테스트 차트'));
+    await user.click(within(first).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    const second = await openRemoveConfirm(user, '둘째 차트');
+    expect(second).toHaveAccessibleDescription(message('둘째 차트'));
+    await user.click(within(second).getByRole('button', { name: '삭제' }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/analytics/dashboards/1/widgets/2');
+    await expectNoRequest(del.calls);
+    expect(del.calls).toHaveLength(1);
+  });
+
+  it('이름이 없는 위젯의 확인 창은 빈 「」 없이 「이 위젯」이라고 부른다 (WD-1994)', async () => {
+    const { user } = renderEditor({ dashboard: dashboardOf([createWidget({ id: 1, chartId: 1, chartName: null })]) });
+    await enterDashboardEditMode(user);
+
+    await user.click(await screen.findByRole('button', { name: '위젯 제거' }));
+    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
+      '이 위젯을 삭제하시겠습니까? 삭제 즉시 서버에 반영되며 되돌릴 수 없습니다.',
+    );
   });
 
   it('삭제 확인에서 「취소」하면 DELETE 가 나가지 않고 위젯이 남는다', async () => {

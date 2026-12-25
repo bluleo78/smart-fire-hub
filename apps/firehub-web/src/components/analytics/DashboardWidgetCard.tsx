@@ -17,6 +17,7 @@ import { chartSupportsValueTable } from './chart-a11y';
 import { chartNeedsRenderTurn } from './chart-render-turn';
 import { ChartRenderer } from './ChartRenderer';
 import { ChartTableToggle } from './ChartTableToggle';
+import { widgetDisplayTitle } from './widget-title';
 import { WidgetErrorBoundary } from './WidgetErrorBoundary';
 import { WidgetFreshnessBar } from './WidgetFreshnessBar';
 
@@ -236,9 +237,6 @@ function WidgetContent({ widget, chartData, dataLoading, dataFetching, dataError
   );
 }
 
-/** 볼 수 없는 차트 위젯의 제목 — 서버가 차트 이름을 싣지 않으므로(WD-195) 이름 대신 쓴다 */
-const INACCESSIBLE_TITLE = '볼 수 없는 차트';
-
 /**
  * 볼 수 없는 차트 위젯 본문(WD-195) — 조회자가 이 차트를 볼 수 없다(차트 주인이 공유하지 않았거나 비공개로 돌렸다).
  * 오류가 아니므로 빨간 오류·재시도·신선도 바 없이 차분한 안내만 보인다. 보안 등급 잠금(widget-denied, 차트는 보이고 원본 데이터만 못 봄)과
@@ -283,7 +281,9 @@ export const DashboardWidgetCard = memo(function DashboardWidgetCard({
   // 조회자가 볼 수 없는 차트의 위젯(WD-195) — 서버가 accessible=false 로 주고 이름을 싣지 않는다. 데이터·메타를 조회하면 404 라
   // 「새로고침 실패」로 깨져 보이므로 조회 자체를 하지 않는다. 필드가 없는 옛 응답은 볼 수 있는 것으로 다룬다.
   const inaccessible = widget.accessible === false;
-  const title = inaccessible ? INACCESSIBLE_TITLE : (widget.chartName ?? '');
+  const title = widgetDisplayTitle(widget);
+  // 제거 버튼 이름(WD-1994) — 어느 위젯을 지우는지 말한다. 이름이 비면 빈 괄호 없이 부른다
+  const removeLabel = title ? `「${title}」 위젯 제거` : '위젯 제거';
 
   // 대시보드 자동 새로고침 주기를 위젯 단건 쿼리의 refetchInterval 로 적용한다(기존 자동 새로고침 경로 유지)
   // 상한 전에 저장된 큰 값(예: 2500000초)도 24시간으로 줄여 쓴다(WD-327) — 그대로 넘기면 지터까지 곱한 지연이 브라우저 타이머 한도(2^31 ms)를
@@ -400,12 +400,13 @@ export const DashboardWidgetCard = memo(function DashboardWidgetCard({
                 e.stopPropagation();
                 onRemove(widget.id);
               }}
-              title="위젯 제거"
+              aria-label={removeLabel}
+              title={removeLabel}
               // 지운 뒤 초점이 옮겨 갈 자리(WD-1978) — 누르고 있는 Enter 가 옮겨 간 버튼을 다시 누르지 않게 반복을 버린다
               data-widget-remove={widget.id}
               onKeyDown={ignoreEnterRepeat}
             >
-              <X className="h-3 w-3" />
+              <X className="h-3 w-3" aria-hidden="true" />
             </Button>
           )}
         </div>
