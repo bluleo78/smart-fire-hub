@@ -199,6 +199,16 @@ public final class BaseUrlUserInfo {
   }
 
   /**
+   * 두 URL 문자열이 같은 주소(스킴·호스트·실제 포트)인지 — 한쪽이라도 {@code 스킴://} 모양이 아니면 false 다. {@link
+   * BaseUrlQuerySecrets} 가 저장된 쿼리 비밀을 다른 서버로 보내지 않으려고 같은 판정을 쓴다(WD-1999).
+   */
+  static boolean sameAddress(String a, String b) {
+    Optional<Parts> pa = split(a);
+    Optional<Parts> pb = split(b);
+    return pa.isPresent() && pb.isPresent() && sameAddress(pa.get(), pb.get());
+  }
+
+  /**
    * 두 URL 이 같은 주소(스킴·호스트·실제 포트)인지 — 호스트·포트는 {@link UrlAuthority} 로 읽어 밑줄 든 호스트도 받고, 포트가 없으면 스킴 기본
    * 포트로 본다. {@link UrlAuthority} 로 읽을 수 없는 주소면 예전처럼 {@code 호스트[:포트]} 글자를 대소문자 무시로 비교한다.
    */
@@ -230,9 +240,10 @@ public final class BaseUrlUserInfo {
 
   /**
    * 사용자 정보 조각을 퍼센트 디코딩한다 — {@code +} 는 URL 경로·사용자 정보에서 글자 그대로라 공백으로 바꾸지 않는다(URLDecoder 는 폼 규칙이라 미리
-   * {@code %2B} 로 바꾼다). 잘못된 % 시퀀스면 원문 그대로 쓴다.
+   * {@code %2B} 로 바꾼다). 잘못된 % 시퀀스면 원문 그대로 쓴다. {@link BaseUrlQuerySecrets} 도 쿼리 이름·값에 같은 규칙을
+   * 쓴다(WD-1999).
    */
-  private static String decode(String raw) {
+  static String decode(String raw) {
     try {
       return URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8);
     } catch (IllegalArgumentException e) {

@@ -112,11 +112,21 @@ public class ApiConnectionService {
   /** 헬스체크 HTTP 호출 타임아웃(초). 메시지 문구(「응답 시간 초과(N초) — …」)와 값이 어긋나지 않도록 한 곳에서 관리한다. */
   private static final int HEALTH_CHECK_TIMEOUT_SECONDS = 5;
 
+  /** 저장값이 없는 생성·저장 전 테스트에서 쿼리의 가린 값을 거절하는 문구(WD-1999). */
+  static final String QUERY_MASKED_VALUE_MESSAGE =
+      "Base URL 쿼리에 가려진 값(****)은 쓸 수 없습니다 — 실제 값을 입력하세요";
+
+  /** 수정에서 쿼리의 가린 값을 저장값으로 되돌릴 수 없을 때의 문구(WD-1999). */
+  static final String QUERY_MASKED_NOT_RESTORABLE_MESSAGE =
+      "Base URL 쿼리의 가려진 값(****)을 저장된 값으로 되돌릴 수 없습니다 — 주소(스킴·호스트·포트)나 가려진 항목의 이름·개수를 바꿨다면 실제 값을 다시"
+          + " 입력하세요";
+
   // ── 공개 API ────────────────────────────────────────────────────────────────
 
   @Transactional
   public ApiConnectionResponse create(CreateApiConnectionRequest request, Long userId) {
     validateAuthType(request.authType());
+    rejectMaskedQuery(request.baseUrl());
     // baseUrl 의 사용자 정보(아이디:비밀번호@) 규칙(WD-681) — BASIC 이면 인증 설정으로 옮기고 baseUrl 에서 뗀다, 그 밖의 방식이면 400.
     BaseUrlCandidate baseUrl = applyUserInfoRule(request.authType(), request.baseUrl(), false);
     // 저장값이 없으니 가린 값(****…)은 유지할 대상도 없다 — 그대로 저장되지 않게 거절한다(WD-179).
@@ -258,6 +268,14 @@ public class ApiConnectionService {
     // 입력한 값이 아니므로 인증 설정과 충돌로 보지 않는다(아래 putUserInfoIfAbsent).
     String requestedBaseUrl =
         request.baseUrl() != null && !request.baseUrl().isBlank() ? request.baseUrl() : null;
+    // 화면이 받은 가린 쿼리 값(****)을 되돌려 보내면 저장값으로 되살린다(WD-1999) — 주소나 가린 항목의 이름·개수가 바뀌었으면 저장된 비밀을
+    // 옮기지 않고 400. 사용자 정보 규칙보다 먼저 해 뒤의 판정·저장이 모두 되살린 값을 본다. baseUrl 을 보내지 않은 수정은 손대지 않는다.
+    if (requestedBaseUrl != null) {
+      requestedBaseUrl =
+          BaseUrlQuerySecrets.restoreStored(requestedBaseUrl, existing.baseUrl())
+              .orElseThrow(
+                  () -> ApiConnectionException.baseUrl(QUERY_MASKED_NOT_RESTORABLE_MESSAGE));
+    }
     boolean restoredStoredBaseUrl = false;
     if (requestedBaseUrl != null && BaseUrlUserInfo.hasUserInfo(requestedBaseUrl)) {
       java.util.Optional<String> restored =
@@ -457,11 +475,11 @@ public class ApiConnectionService {
   @Transactional(readOnly = true)
   public List<ApiConnectionSelectableResponse> findSelectable() {
     return repository.findAll().stream()
-        // baseUrl 은 사용자 정보의 비밀번호를 가린다(WD-681) — 이 목록은 일반 사용자(파이프라인 편집)에게도 나간다.
+        // baseUrl 은 사용자 정보의 비밀번호(WD-681)와 쿼리 비밀(WD-1999)을 가린다 — 이 목록은 일반 사용자(파이프라인 편집)에게도 나간다.
         .map(
             r ->
                 new ApiConnectionSelectableResponse(
-                    r.id(), r.name(), r.authType(), BaseUrlUserInfo.mask(r.baseUrl())))
+                    r.id(), r.name(), r.authType(), BaseUrlQuerySecrets.maskAll(r.baseUrl())))
         .toList();
   }
 
@@ -547,6 +565,7 @@ public class ApiConnectionService {
    */
   public TestConnectionResponse testConnectionPayload(CreateApiConnectionRequest request) {
     validateAuthType(request.authType());
+    rejectMaskedQuery(request.baseUrl());
     // baseUrl 의 사용자 정보는 생성과 같은 규칙이다(WD-681) — BASIC 이면 인증 설정으로 옮겨 Basic 헤더로 보내고, 그 밖의 방식이면 400.
     BaseUrlCandidate baseUrl = applyUserInfoRule(request.authType(), request.baseUrl(), false);
     // 저장 전 테스트도 가린 값(****…)을 인증 값으로 보내지 않는다 — 저장값이 없으니 유지할 것도 없다(WD-179).
@@ -595,16 +614,19 @@ public class ApiConnectionService {
    */
   private TestConnectionResponse callHealthCheck(
       String targetUrl, ApiCallAuth.ResolvedAuth auth, Map<String, String> rawConfig) {
-    // 응답 본문·헤더·오류 문구에서 가릴 값 — 실제로 보내는 비밀 전부다(쿼리 키뿐 아니라 헤더 키·Bearer 토큰, WD-657).
-    // BASIC 은 비밀번호와 Basic 헤더의 Base64 덩어리 둘 다 가린다(WD-681).
-    AuthQueryMasker.SentSecrets secret = auth.sentSecrets();
-    // 응답의 requestUrl 은 인증 쿼리 키를 가린 표시용 URL 이다(WD-177). URL 을 만들기 전에 실패하면 키 없는 기준 URL 을 보인다.
-    // 옛 연결의 baseUrl 사용자 정보는 비밀번호를 가린다(WD-681) — 이 값은 응답·화면·AI 챗으로 나간다.
     // WD-991 리뷰: 헬스체크 경로·쿼리의 공백·한글은 파이프라인 실행·테스트 호출과 같은 규칙(httpx 방식)으로 한 번만 인코딩한다 — 표시 URL 을
     // 이 뒤에 만들어 인증 문제·SSRF 차단 결과에도 인코딩된 같은 URL 이 보이게 한다. 이미 인코딩된 %XX 는 다시 인코딩하지 않는다.
     targetUrl = RequestUrlEncoding.encodePathAndQuery(targetUrl);
+    // 응답 본문·헤더·오류 문구에서 가릴 값 — 실제로 보내는 비밀 전부다(쿼리 키뿐 아니라 헤더 키·Bearer 토큰, WD-657).
+    // BASIC 은 비밀번호와 Basic 헤더의 Base64 덩어리 둘 다 가린다(WD-681).
+    // 주소(기준 URL·헬스체크 경로)의 쿼리 비밀 값도 더한다(WD-1999) — 대상이 요청 URL 을 본문·Location 에 되울리면 그대로 보였다.
+    // 이 결과는 화면에만 쓴다(실행기의 가림 규칙은 그대로).
+    AuthQueryMasker.SentSecrets secret =
+        auth.sentSecrets().withEchoedSecrets(BaseUrlQuerySecrets.echoedSecrets(targetUrl));
+    // 응답의 requestUrl 은 인증 쿼리 키를 가린 표시용 URL 이다(WD-177). URL 을 만들기 전에 실패하면 키 없는 기준 URL 을 보인다.
+    // 옛 연결의 baseUrl 사용자 정보 비밀번호(WD-681)와 주소에 직접 쓴 쿼리 비밀(WD-1999)을 가린다 — 이 값은 응답·화면·AI 챗으로 나간다.
     // 표시용 URL 은 미리보기와 같은 표시 규칙(WD-1000, toDisplayUrl) — 한글은 글자로, 숨은 글자는 %XX 로 보인다(WD-991 리뷰와 합침).
-    String displayUrl = RequestUrlEncoding.toDisplayUrl(BaseUrlUserInfo.mask(targetUrl));
+    String displayUrl = RequestUrlEncoding.toDisplayUrl(BaseUrlQuerySecrets.maskAll(targetUrl));
 
     long start = System.currentTimeMillis();
     // 이미 저장된 인증 값이 HTTP 요청에 쓸 수 없는 것이면(WD-392 전에 저장된 띄어쓰기 헤더 이름 등) 호출하지 않고 그 사유를 보인다 —
@@ -624,7 +646,7 @@ public class ApiConnectionService {
       // URL 을 만들 수 없어 실패해도 400 응답에 키가 실리지 않고 DOWN 결과(고정 문구)로 돌아가게 한다. 키 값은 인코딩 키·디코딩 키
       // 모두 공용 규칙(QueryApiKeyEncoding)으로 한 번만 인코딩된다(WD-182).
       // 쿼리 인증이 아니면 URL 을 손대지 않는다(정적 파라미터 없음 → null) — 공용 빌더(ResolvedAuth.buildUrls, WD-657).
-      // 표시용 URL 은 사용자 정보 비밀번호까지 가려져 나온다(WD-681, buildUrls).
+      // 표시용 URL 은 사용자 정보 비밀번호(WD-681)·주소의 쿼리 비밀(WD-1999)까지 가려져 나온다(buildUrls).
       AuthQueryMasker.AuthQueryUrls urls = auth.buildUrls(targetUrl, null);
       displayUrl = RequestUrlEncoding.toDisplayUrl(urls.displayUrl()); // 첫 대입과 같은 표시 규칙(WD-1000)
       // 응답 본문/헤더를 함께 받아 디버깅용으로 노출 (#76).
@@ -1366,6 +1388,13 @@ public class ApiConnectionService {
             + " 에 가려진 값(****…)은 저장할 수 없습니다. 바꾸려면 새 값을 입력하고, 그대로 두려면 authConfig 를 보내지 않거나"
             + " 조회한 가린 값을 바꾸지 말고 그대로 보내세요."
         : field + " 에 가려진 값(****…)은 인증 값으로 쓸 수 없습니다. 실제 값을 입력하세요.";
+  }
+
+  /** 되살릴 저장값이 없는 생성·저장 전 테스트에서 쿼리의 가린 값(****)이 실제 값으로 저장·전송되지 않게 거절한다(WD-1999). */
+  private static void rejectMaskedQuery(String baseUrl) {
+    if (BaseUrlQuerySecrets.hasMaskedValue(baseUrl)) {
+      throw ApiConnectionException.baseUrl(QUERY_MASKED_VALUE_MESSAGE);
+    }
   }
 
   private String serializeAndEncrypt(Map<String, String> authConfig) {

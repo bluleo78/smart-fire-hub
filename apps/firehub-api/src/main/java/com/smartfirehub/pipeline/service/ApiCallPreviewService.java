@@ -3,6 +3,7 @@ package com.smartfirehub.pipeline.service;
 import com.smartfirehub.apiconnection.dto.ApiConnectionResponse;
 import com.smartfirehub.apiconnection.service.ApiConnectionService;
 import com.smartfirehub.apiconnection.service.AuthQueryMasker;
+import com.smartfirehub.apiconnection.service.BaseUrlQuerySecrets;
 import com.smartfirehub.apiconnection.service.UrlUtils;
 import com.smartfirehub.pipeline.dto.ApiCallPreviewRequest;
 import com.smartfirehub.pipeline.dto.ApiCallPreviewResponse;
@@ -143,6 +144,10 @@ public class ApiCallPreviewService {
       String resolvedUrl = resolvePreviewUrl(request, conn);
       // 실행기(httpx)와 같은 URL 을 받도록 공백·한글을 한 번만 인코딩한다 — 검사·URI 조립이 공백에서 실패하지 않게(WD-936).
       resolvedUrl = RequestUrlEncoding.encodePathAndQuery(resolvedUrl);
+      // 주소 쿼리의 비밀 값은 대상이 응답에 되울릴 수 있어 화면용 가림에 더한다(WD-1999) — 인증 설정을 읽기 전의 오류 문구도 같이 가린다.
+      List<BaseUrlQuerySecrets.EchoedSecret> urlSecrets =
+          BaseUrlQuerySecrets.echoedSecrets(resolvedUrl);
+      authSecret = authSecret.withEchoedSecrets(urlSecrets);
 
       // 2. SSRF guard
       ssrfProtectionService.validateUrl(resolvedUrl);
@@ -153,7 +158,7 @@ public class ApiCallPreviewService {
       ApiCallAuth.ResolvedAuth auth = ApiCallAuth.resolve(conn, authConfig);
       // 응답 본문·오류 문구에서 가릴 값은 실제로 보내는 비밀 전부다(WD-647) — 예전에는 쿼리 키만 가려, 헤더 키·Bearer 토큰을 되울리는 대상이면
       // 화면·AI 챗으로 원문이 나갔다.
-      authSecret = auth.sentSecrets();
+      authSecret = auth.sentSecrets().withEchoedSecrets(urlSecrets);
 
       // 비밀이 비었거나(WD-639) 헤더 이름을 쓸 수 없으면(WD-647) 대상 서버를 부르지 않고 안내한다 — URL 조립보다 먼저 본다. 예전에는 URL
       // 조립 오류가 먼저 나 빈 비밀 안내가 가려졌다. 다른 실패처럼 표시 URL 도 돌려주되, 인코딩 뒤에도 만들 수 없는 경우(제어 문자·잘못된 %·주소 등)만

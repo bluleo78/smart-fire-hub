@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import json
 import socket
+from pathlib import Path
 
 import httpx
 import pytest
@@ -105,3 +107,29 @@ def test_data_path_and_load_literals_wd212():
     assert errors.unexpected_error_message() == (
         "API 호출 스텝 실행 중 예기치 못한 오류가 발생했습니다 — 잠시 후 다시 실행하고, 계속되면 관리자에게 문의하세요"
     )
+
+
+# ---------------------------------------------------------------------------
+# WD-1999: URL 쿼리·프래그먼트 비밀 가리기 — api 의 BaseUrlQuerySecretsTest 와 같은 공용 사례 표를 읽는다
+# ---------------------------------------------------------------------------
+
+_QUERY_SECRET_VECTORS = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "firehub-api/src/test/resources/fixtures/base-url-query-secret-vectors.json"
+    ).read_text(encoding="utf-8")
+)["mask"]
+
+
+def test_query_secret_fixture_has_vectors():
+    # 표가 비면 아래 파라미터 테스트가 공허하게 통과한다.
+    assert len(_QUERY_SECRET_VECTORS) >= 12
+
+
+@pytest.mark.parametrize("case", _QUERY_SECRET_VECTORS, ids=lambda c: c["name"])
+def test_mask_url_query_secrets_matches_vector(case):
+    assert errors.mask_url_query_secrets(case["url"]) == case["expected"]
+
+
+def test_mask_url_query_secrets_none():
+    assert errors.mask_url_query_secrets(None) is None

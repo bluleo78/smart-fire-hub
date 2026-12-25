@@ -1685,6 +1685,21 @@ def test_execution_log_scrubs_secret_in_url():
     assert "UrlKey657abc" not in result.execution_log
 
 
+def test_execution_log_masks_url_query_secret():
+    # WD-1999: 주소에 직접 적은 쿼리 토큰은 인증 설정(sent_secrets)에 없어 그대로 남았다 — 요약 줄에서는 가리고, 실제 요청은 원문으로 보낸다.
+    url = "http://public.example.com/api/data?access_token=T1999secret"
+    req = make_request(url=url)
+    conn, _ = make_conn()
+    client = _patched_client([mock_response({"items": []})])
+    with patch("app.services.api_call_executor.validate_url"), patch("httpx.Client", return_value=client):
+        result = execute_api_call(req, conn)
+
+    assert result.success is True
+    assert "access_token=****" in result.execution_log
+    assert "T1999secret" not in result.execution_log
+    assert client.request.call_args.kwargs["url"] == url
+
+
 # ---------------------------------------------------------------------------
 # WD-676: 다른 출처 307/308 리다이렉트에 POST 본문을 싣지 않는다(Java 와 같게)
 # ---------------------------------------------------------------------------

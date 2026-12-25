@@ -251,6 +251,8 @@ authConfig 구조:
 
 ### 1.4. 가려진 baseUrl(`아이디:****@`) — 옛 연결
 
+쿼리 값이 `?access_token=****` 처럼 가려진 baseUrl·URL 도 실제 값이 아니다. 가린 값을 스텝의 customUrl/url 에 복사하지 말고 연결(apiConnectionId)을 쓴다.
+
 예전에 baseUrl 에 사용자 정보를 넣어 저장한 연결은 조회 시 baseUrl 이 `https://아이디:****@host` 처럼 가려져 보인다.
 - 이것은 옛 연결에 저장된 사용자 정보이며 **그대로 동작한다**. 고치려 하지 않는다 — 사용자가 요청하지 않는 한 baseUrl 을 다시 보내거나 바꾸지 않는다.
 - 가려진 baseUrl 은 실제 URL 이 아니다. 파이프라인 customUrl 등 다른 곳에 옮겨 쓰지 않는다.

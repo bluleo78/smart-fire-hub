@@ -137,8 +137,9 @@ def _success_response(
     """성공 응답(요약 로그 맨 앞)을 만든다 — PG·Tibero 경로가 같은 모양을 쓴다. ``auth`` 는 실행 시작에 한 번 푼 인증(가릴 비밀)."""
     elapsed_ms = int((time.monotonic() - start_time) * 1000)
     # 주소의 사용자 정보(옛 연결의 아이디:비밀번호@)는 비밀번호를 가린다(WD-681) — Java 실행기 요약 줄과 같다.
+    # 주소 쿼리·프래그먼트에 직접 적은 토큰·키 값도 가린다(WD-1999) — 요청 자체는 원문으로 나간다.
     summary = (
-        f"url={errors.mask_url_userinfo(request.url)} method={request.method} "
+        f"url={errors.mask_url_query_secrets(errors.mask_url_userinfo(request.url))} method={request.method} "
         f"pages={total_pages} rows={total_rows} duration={elapsed_ms}ms"
     )
     # 실행 로그(실행 기록으로 저장)에서 보낸 비밀을 가린다(WD-657) — 주소에 직접 쓴 키 등. Java 실행기와 같은 가림 규칙이다.
