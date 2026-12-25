@@ -375,7 +375,9 @@ function StepConfigPanelInner({
         </div>
         <div className="lg:flex-1 lg:min-h-0">
           <ScrollArea className="lg:h-full">
-            <div className="p-4 space-y-4">
+            {/* WD-1965: 띄어쓰기 없는 긴 이름·설명(URL 등)이 패널 밖으로 잘리지 않도록 wrap-anywhere 를 본문 컨테이너에 둔다.
+                 상속으로 이름·설명·생성자 글자까지 감기며, 띄어쓰기 있는 짧은 이름은 그대로 한 줄이다. break-all 은 낱말 중간을 끊으므로 쓰지 않는다. */}
+            <div className="p-4 space-y-4 wrap-anywhere">
               {/* Name — 헤더의 Input이 단일 편집 진입점. 우측 패널은 읽기 전용으로만 표시하여
                   Ctrl+A 등으로 두 Input이 동시에 dispatch하는 중복 문자열 버그(#32) 방지. */}
               <div className="space-y-1.5">
