@@ -8,6 +8,7 @@ import com.smartfirehub.dashboard.dto.ActivityFeedResponse;
 import com.smartfirehub.dashboard.dto.ActivityFeedResponse.ActivityItem;
 import com.smartfirehub.dashboard.dto.DashboardStatsResponse;
 import com.smartfirehub.dashboard.dto.RecentImportResponse;
+import com.smartfirehub.dashboard.job.PipelineExecutionTtlJob;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -33,6 +34,8 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
   @Autowired private DashboardService dashboardService;
 
   @Autowired private DSLContext dsl;
+
+  @Autowired private PipelineExecutionTtlJob ttlJob;
 
   private Long testUserId;
   private Long sourcePipeline1Id;
@@ -689,6 +692,28 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
     assertThat(filteredFeed(null, "CRITICAL").items())
         .extracting(ActivityItem::isResolved)
         .containsExactly(false, true);
+  }
+
+  /**
+   * 복구된 뒤 90일 넘게 다시 돌지 않은 파이프라인도, 정리 작업이 (거듭) 돈 뒤 옛 실패가 해결로 남는다(WD-2014).
+   *
+   * <p>이 클래스는 {@code @Transactional} 이라 정리도 같은 트랜잭션에 합류한다. 잡의 테넌트·트랜잭션 배선은 {@code
+   * PipelineExecutionTtlJobTest} 가 본다.
+   */
+  @Test
+  void activityFeed_recoveredLongAgo_staysResolvedAfterTtlCleanup() {
+    LocalDateTime now = LocalDateTime.now();
+    insertExecution(sourcePipeline1Id, "FAILED", now.minusDays(102));
+    insertExecution(sourcePipeline1Id, "COMPLETED", now.minusDays(101));
+    insertExecution(sourcePipeline1Id, "COMPLETED", now.minusDays(100));
+
+    assertThat(ttlJob.runOnce()).isEqualTo(1);
+    assertThat(ttlJob.runOnce()).isZero();
+
+    assertThat(filteredFeed(null, "CRITICAL").items())
+        .singleElement()
+        .extracting(ActivityItem::isResolved)
+        .isEqualTo(true);
   }
 
   /** 최근 실패가 있어도 「정보」 필터에는 섞이지 않고, 진행 중·취소 실행과 성공 임포트만 나온다. */

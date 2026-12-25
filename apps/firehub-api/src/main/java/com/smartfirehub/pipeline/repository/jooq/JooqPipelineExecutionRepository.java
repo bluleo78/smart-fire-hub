@@ -645,9 +645,26 @@ public class JooqPipelineExecutionRepository implements PipelineExecutionReposit
 
   @Override
   public int deleteCompletedCreatedBefore(LocalDateTime cutoff) {
+    // 파이프라인마다 가장 늦은 성공(생성 시각, 같으면 큰 id)은 남긴다 — 활동 피드가 옛 실패의 해결 여부를 그 행으로 정한다(WD-2014).
+    // newer 는 같은 테이블의 별칭이고 PE_* 는 바깥(삭제 후보) 행이다. 안쪽에는 cutoff 를 걸지 않는다: 보존 기간 안의 성공도 더 늦은 성공이다.
+    Table<?> newer = PIPELINE_EXECUTION.as("newer");
+    Field<Long> newerId = field(name("newer", "id"), Long.class);
+    Field<Long> newerPipelineId = field(name("newer", "pipeline_id"), Long.class);
+    Field<String> newerStatus = field(name("newer", "status"), String.class);
+    Field<LocalDateTime> newerCreatedAt = field(name("newer", "created_at"), LocalDateTime.class);
     return dsl.deleteFrom(PIPELINE_EXECUTION)
         .where(PE_CREATED_AT.lt(cutoff))
         .and(PE_STATUS.eq("COMPLETED"))
+        .and(
+            exists(
+                selectOne()
+                    .from(newer)
+                    .where(newerPipelineId.eq(PE_PIPELINE_ID))
+                    .and(newerStatus.eq("COMPLETED"))
+                    .and(
+                        newerCreatedAt
+                            .gt(PE_CREATED_AT)
+                            .or(newerCreatedAt.eq(PE_CREATED_AT).and(newerId.gt(PE_ID))))))
         .execute();
   }
 }
