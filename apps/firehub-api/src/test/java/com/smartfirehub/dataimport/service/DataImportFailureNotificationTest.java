@@ -186,10 +186,10 @@ class DataImportFailureNotificationTest extends IntegrationTestBase {
     Path csv = writeCsv("code,name\nA001,ok\n");
     Mockito.doReturn(
             new DataValidationService.PkValidationResult(
-                List.of(new ValidationErrorDetail(1, "code", "", "기본키 컬럼은 비어 있을 수 없습니다")),
+                List.of(new ValidationErrorDetail(1, "code", "코드", "", "기본키 컬럼은 비어 있을 수 없습니다")),
                 List.of()))
         .when(validationService)
-        .validatePrimaryKeys(Mockito.anyList(), Mockito.anyList());
+        .validatePrimaryKeys(Mockito.anyList(), Mockito.anyList(), Mockito.anyList());
 
     runImport("notify-pkcheck-job", datasetId, csv.toString(), "UPSERT");
 

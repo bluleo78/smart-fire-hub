@@ -69,6 +69,8 @@ export interface ImportValidateResponse {
 export interface ValidationErrorDetail {
   rowNumber: number;
   columnName: string;
+  /** 사용자에게 보일 컬럼 라벨(표시명 기준, WD-1983). 그 전에 저장된 임포트 이력에는 없다. */
+  columnLabel?: string;
   value: string;
   error: string;
 }
