@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { countEmailRecipients, normalizeEmail } from './email-recipients';
+import { countEmailRecipients, externalEmailError, normalizeEmail } from './email-recipients';
 
 describe('email-recipients (WD-299)', () => {
   it('normalizeEmail 은 공백을 빼고 소문자로 맞춘다', () => {
@@ -24,5 +24,12 @@ describe('email-recipients (WD-299)', () => {
 
   it('수신자가 없으면 0', () => {
     expect(countEmailRecipients([], [], [])).toBe(0);
+  });
+
+  it('외부 이메일로 넣을 수 없는 이유를 알리고, 넣을 수 있으면 빈 문자열이다 (WD-1934)', () => {
+    expect(externalEmailError('boss@example', [], [])).toBe('올바른 이메일 형식이 아닙니다');
+    expect(externalEmailError(' A@x.com ', ['a@X.com'], [])).toBe('이미 추가된 이메일입니다');
+    expect(externalEmailError('A@x.com', [], ['a@x.com'])).toBe('등록 사용자로 이미 선택된 주소입니다');
+    expect(externalEmailError(' b@x.com ', ['a@x.com'], ['c@x.com'])).toBe('');
   });
 });

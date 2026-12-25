@@ -92,6 +92,8 @@ export default function ChannelRecipientEditor({
   const emailUserIds = getChannel('EMAIL')?.recipientUserIds ?? [];
   const { data: emailUsers } = useRecipientsByIds(emailUserIds);
   const registeredEmails = (emailUsers ?? []).map((u) => u.email).filter(Boolean);
+  // 「고른 사람이 없음」과 「아직 모름」(조회 중·실패)을 가린다 — 모를 때 빈 목록으로 다시 판정하면 겹친 주소의 오류가 풀린다(WD-1934)
+  const registeredEmailsKnown = emailUserIds.length === 0 || !!emailUsers;
 
   /**
    * 채널 토글 — CHAT은 항상 켜져 있어야 하므로 비활성화 불가
@@ -245,7 +247,7 @@ export default function ChannelRecipientEditor({
                 emails={channel.recipientEmails}
                 onChange={(emails) => updateChannel(type, { recipientEmails: emails })}
                 disabled={disabled}
-                registeredEmails={registeredEmails}
+                registeredEmails={registeredEmailsKnown ? registeredEmails : undefined}
                 draft={emailDraft}
                 onDraftChange={onEmailDraftChange}
               />

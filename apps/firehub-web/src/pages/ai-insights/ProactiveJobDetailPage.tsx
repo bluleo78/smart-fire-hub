@@ -33,6 +33,7 @@ import { useTabReselect } from '@/hooks/useTabReselect';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
 import { createWithNumberedName } from '@/lib/clone-name';
+import { externalEmailError } from '@/lib/email-recipients';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { parseRouteId } from '@/lib/route-id';
 import { resolveTabParam } from '@/lib/tab-param';
@@ -412,9 +413,31 @@ export default function ProactiveJobDetailPage() {
   };
 
 
+  /**
+   * 칸에 남은 외부 이메일을 저장 직전에 폼에 넣고 칸을 비운다 — 넣지 못한 주소가 남으면 true 를 돌려준다(WD-1934).
+   * 보통은 버튼을 누를 때의 blur 가 넣지만, 겹치던 태그·등록 사용자를 빼서 올바르게 된 주소는 칸에 포커스가 없어 blur 가 나지 않는다.
+   * 등록 사용자와의 중복은 칸이 이미 판정했다(남아 있으면 error). 놓친 것은 서버가 발송할 때 한 번만 보낸다.
+   */
+  const commitEmailDraft = () => {
+    const typed = emailDraft?.value.trim();
+    if (!typed) return false;
+    const channels = form.getValues('config.channels') ?? [];
+    const emailChannel = channels.find((c) => c.type === 'EMAIL');
+    if (emailDraft?.error || !emailChannel || externalEmailError(typed, emailChannel.recipientEmails, [])) return true;
+    form.setValue(
+      'config.channels',
+      channels.map((c) => (c === emailChannel ? { ...c, recipientEmails: [...c.recipientEmails, typed] } : c)),
+    );
+    setEmailDraft(null);
+    return false;
+  };
+
   // handleSubmit 을 렌더 중이 아니라 클릭 때 부른다 — 콜백이 isCreatingRef 를 읽기 때문이다(react-hooks/refs).
-  /** force: 기준 버전을 보내지 않아 서버가 비교하지 않는다 — 편집 충돌 뒤 「내 변경으로 덮어쓰기」(WD-364) */
-  const submitJob = (force: boolean) => (e?: React.BaseSyntheticEvent) => form.handleSubmit(async (values) => {
+  /**
+   * force: 기준 버전을 보내지 않아 서버가 비교하지 않는다 — 편집 충돌 뒤 「내 변경으로 덮어쓰기」(WD-364)
+   * unacceptedEmail: 외부 이메일 칸에 넣지 못한 주소가 남았다 — 보내지 않고 알린다(WD-1934)
+   */
+  const sendJob = (force: boolean, unacceptedEmail: boolean, e?: React.BaseSyntheticEvent) => form.handleSubmit(async (values) => {
     // 숫자 칸 오류가 보이는 채로는 저장하지 않는다 (버튼 외 경로 — 충돌 창의 「내 변경으로 덮어쓰기」 — 방어).
     // 말없이 끝나지 않게 이유를 알리고 오류 칸으로 초점을 옮긴다.
     if (integerInvalid) {
@@ -423,10 +446,10 @@ export default function ProactiveJobDetailPage() {
       return;
     }
     // 받지 못한 외부 이메일은 폼 값에 없어 저장하면 말없이 빠진다 — 칸에 남아 있으면 보내지 않고 알린다 (WD-1934).
-    // 버튼 조건(emailInvalid)과 달리 오류가 아직 없는 치던 주소도 막는다 —
+    // 버튼 조건(emailInvalid)과 달리 오류가 아직 없는 치던 주소도 본다 —
     // blur 없이 들어오는 길(충돌 창의 「내 변경으로 덮어쓰기」 등)에서도 치던 주소를 잃지 않게.
     // 공백만 있는 칸은 잃을 주소가 없으므로 막지 않는다 (WD-1934).
-    if (emailDraft?.value.trim()) {
+    if (unacceptedEmail) {
       toast.error('개요 탭의 외부 이메일 칸에 남은 주소를 고치거나 지운 뒤 저장하세요.', { id: 'job-email-invalid' });
       return;
     }
@@ -587,6 +610,8 @@ export default function ProactiveJobDetailPage() {
     // 오류는 각 분기의 try/catch 가 이미 잡으므로 여기까지 오는 것은 성공 후속(토스트·navigate) 예외다 —
     // 기록 없이 삼키지 않도록 콘솔에 남긴다(리뷰 후속 지적 2), 메시지는 콜백 전체를 가리키게 넓힌다.
     .catch((err) => console.error('스마트 작업 저장 처리 실패:', err));
+  // 칸에 남은 외부 이메일을 폼 검증보다 먼저 넣어야 이번 저장 값에 실린다
+  const submitJob = (force: boolean) => (e?: React.BaseSyntheticEvent) => sendJob(force, commitEmailDraft(), e);
   const handleSave = submitJob(false);
 
   /**

@@ -8,6 +8,25 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** 등록 사용자와 겹친 주소의 이유 — 등록 사용자를 조회하지 못한 동안에는 풀렸는지 알 수 없어 따로 가린다(WD-1934) */
+export const REGISTERED_EMAIL_ERROR = '등록 사용자로 이미 선택된 주소입니다';
+
+/**
+ * 외부 이메일로 넣을 수 없는 이유 — 넣을 수 있으면 빈 문자열.
+ * 입력 칸(넣을 때·목록이 바뀔 때)과 저장이 같은 판정을 쓰게 한 곳에 둔다(WD-1934).
+ * 문구는 좁은 화면에서도 한 줄이어야 한다 — 두 줄이 되면 칸의 높이가 바뀌어 아래 버튼이 밀린다.
+ */
+export function externalEmailError(raw: string, externalEmails: string[], registeredEmails: string[]): string {
+  if (!EMAIL_RE.test(raw.trim())) return '올바른 이메일 형식이 아닙니다';
+  // 대소문자만 다른 주소도 같은 받는 사람이다(WD-299)
+  const key = normalizeEmail(raw);
+  if (externalEmails.some((e) => normalizeEmail(e) === key)) return '이미 추가된 이메일입니다';
+  if (registeredEmails.some((e) => normalizeEmail(e) === key)) return REGISTERED_EMAIL_ERROR;
+  return '';
+}
+
 /**
  * 이메일 채널의 실제 받는 사람 수 — 등록 사용자 수에, 등록 사용자 주소와 겹치지 않는 외부 이메일 수를 더한다.
  * 외부 이메일끼리도 대소문자만 다르면 한 사람으로 센다.
