@@ -263,6 +263,8 @@ describe('모르는 차트 타입 (WD-831)', () => {
 
   it('getChartTypeLabel 은 아는 타입은 표시 이름, 모르는 타입·상속 이름은 키 그대로 돌려준다 (WD-831)', () => {
     expect(getChartTypeLabel('PIE')).toBe('파이 차트');
+    // 종류 선택 버튼·넘침 안내와 같은 이름이어야 한다(WD-1944 리뷰)
+    expect(getChartTypeLabel('WATERFALL')).toBe('폭포 차트');
     expect(getChartTypeLabel('toString')).toBe('toString');
     expect(getChartTypeLabel('constructor')).toBe('constructor');
     expect(getChartTypeLabel('SANKEY')).toBe('SANKEY');

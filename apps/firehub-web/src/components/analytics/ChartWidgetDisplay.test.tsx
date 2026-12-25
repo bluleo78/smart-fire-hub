@@ -234,7 +234,7 @@ describe('값 컬럼이 모두 비어 있으면 안내 (WD-1944)', () => {
     ['GAUGE', '게이지'],
     ['TREEMAP', '트리맵'],
     ['FUNNEL', '퍼널'],
-    ['WATERFALL', '워터폴'],
+    ['WATERFALL', '폭포'],
   ] as const)('%s: 그림 대신 「그릴 값이 없습니다」를 보인다', async (chartType, label) => {
     draw(chartType, null, null);
     expect((await emptyNotice()).textContent).toBe(label + ' 차트로 그릴 값이 없습니다.');
@@ -248,10 +248,25 @@ describe('값 컬럼이 모두 비어 있으면 안내 (WD-1944)', () => {
     expect(screen.queryByTestId('chart-empty-value')).not.toBeInTheDocument();
   });
 
-  it('문자 컬럼은 기존 컬럼 선택 안내를 보인다', async () => {
-    draw('FUNNEL', '서울');
-    await screen.findByTestId('chart-non-numeric-value', {}, { timeout: 5000 });
+  it.each([
+    ['FUNNEL', ['서울']],
+    ['TREEMAP', ['서울', '부산']],
+    ['WATERFALL', ['서울', '부산']],
+    // 첫 행이 비고 뒤 행만 문자여도 문자 컬럼이다
+    ['TREEMAP', [null, '부산']],
+    ['WATERFALL', [null, '부산']],
+  ] as const)('%s: 문자 컬럼(%j)은 그림 대신 숫자 컬럼 선택 안내를 보인다', async (chartType, values) => {
+    draw(chartType, ...values);
+    const notice = await screen.findByTestId('chart-non-numeric-value', {}, { timeout: 5000 });
+    expect(notice.textContent).toBe('숫자 값 컬럼을 선택하세요.');
     expect(screen.queryByTestId('chart-empty-value')).not.toBeInTheDocument();
+    expect(document.querySelector('.recharts-wrapper')).toBeNull();
+  });
+
+  it.each(['TREEMAP', 'WATERFALL'] as const)('%s: 문자열로 온 숫자(DECIMAL)는 그대로 그린다', async (chartType) => {
+    draw(chartType, '10.5', '20');
+    await findDrawnFigure();
+    expect(screen.queryByTestId('chart-non-numeric-value')).not.toBeInTheDocument();
   });
 
   it('표로 보기를 켜도 표 없이 안내만 보인다', async () => {

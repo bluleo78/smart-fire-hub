@@ -17,6 +17,8 @@ import {
 } from '../chart-styles';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
+import { isNonNumericValue } from '../numeric-columns';
+import { NonNumericValueNotice } from './NonNumericValueNotice';
 
 // height 가 없으면 부모를 채운다 — ChartViewProps 참고(WD-845)
 export function WaterfallChartView({ data, config, height }: ChartViewProps) {
@@ -35,6 +37,11 @@ export function WaterfallChartView({ data, config, height }: ChartViewProps) {
   // WD-1328: 단계가 수백~천 개면 SVG 로 다 그리다 UI 가 멈추므로 앞 WATERFALL_CHART_MAX_BARS 개만 그린다.
   // 누적은 앞에서부터 쌓이므로 앞 N개의 누적은 자르기 전과 같다. data 가 같으면 결과를 재사용한다.
   const { rows, total, truncated } = useMemo(() => limitBarRows(allRows, WATERFALL_CHART_MAX_BARS), [allRows]);
+
+  // WD-1944: 문자 컬럼을 값으로 고르면 증감이 모두 0 으로 읽혀 막대 없는 축만 그려졌다 — 퍼널·게이지처럼 숫자가 아닌 값이
+  // 하나라도 있으면 안내한다. 판정은 잘려 나가는 뒤쪽 행까지 포함한 전체 data 로 한다.
+  const hasNonNumeric = useMemo(() => data.some((d) => isNonNumericValue(d[valueKey])), [data, valueKey]);
+  if (hasNonNumeric) return <NonNumericValueNotice height={height} />;
 
   // WD-844: 누적이 유한하지 않으면 Infinity 막대·축 대신 안내만 보인다(파이 pie-empty-notice 와 같은 모양).
   // 그림이 없으므로 ChartDrawingArea 밖에 두어 스크린리더가 읽게 한다.

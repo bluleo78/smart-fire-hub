@@ -245,7 +245,8 @@ export function ChartRenderer({
   if (hasNoValueToDraw(chartType, config, data)) {
     return (
       <ChartMessage data-testid="chart-empty-value" height={height} fillParent={fillParent}>
-        {`${CHART_TYPE_LABELS[chartType]} 차트로 그릴 값이 없습니다.`}
+        {/* 「폭포 차트」처럼 이름이 이미 「차트」로 끝나면 겹쳐 쓰지 않는다 */}
+        {`${CHART_TYPE_LABELS[chartType].replace(/ 차트$/, '')} 차트로 그릴 값이 없습니다.`}
       </ChartMessage>
     );
   }
