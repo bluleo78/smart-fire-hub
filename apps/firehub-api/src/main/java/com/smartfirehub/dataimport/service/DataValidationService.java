@@ -116,8 +116,8 @@ public class DataValidationService {
    * 형식 목록을 순서대로 시도해 첫 성공 값을 돌려준다(WD-379). 모두 실패하면 null.
    *
    * <p>먼저 해석 없이(parseUnresolved) 글자 모양과 칸 값 범위를 본다 — 연도 1~9999·월 1~12·일 1~31·시 0~24·분/초 0~59 를 벗어나면
-   * 그 형식이 아닌 것으로 친다. uuuu 는 0년·음수 연도(-2026)도 읽지만 예전 yyyy(연대 연도)는 거부했고, 그대로 두면 JDBC 드라이버가
-   * 기원전 연도로 바꿔 저장하므로 형식 오류로 막는다. 칸 값이 범위 안인데 STRICT 해석이 실패하면(그 달 날수 초과·평년 2월 29일·24:00) 「존재하지 않는 날짜」로 기록한다 —
+   * 그 형식이 아닌 것으로 친다. uuuu 는 0년·음수 연도(-2026)도 읽지만 예전 yyyy(연대 연도)는 거부했고, 그대로 두면 JDBC 드라이버가 기원전 연도로 바꿔
+   * 저장하므로 형식 오류로 막는다. 칸 값이 범위 안인데 STRICT 해석이 실패하면(그 달 날수 초과·평년 2월 29일·24:00) 「존재하지 않는 날짜」로 기록한다 —
    * 「12345678」(56월) 같은 숫자는 날짜가 아니라 형식 오류로 알려야 하기 때문이다.
    */
   private static <T> T parseStrict(
@@ -536,7 +536,8 @@ public class DataValidationService {
    * 02/31 같은 없는 날짜를 그달 말일로 바꿔 조용히 저장한다.
    *
    * @param allowTime 시각부(HH:mm:ss) 허용 여부 — TIMESTAMP 만 true
-   * @return 이 형식이 아니면 null(호출자가 다른 형식을 시도). 두 칸이 모두 12 를 넘는 값도 null 로 돌려 기존 형식 오류 문구를 쓴다.
+   * @return 이 형식이 아니면 null(호출자가 다른 형식을 시도). 두 칸이 모두 12 를 넘거나 연도가 저장 범위 밖인 값도 null 로 돌려 기존 형식 오류 문구를
+   *     쓴다.
    * @throws Exception 섞인 열이거나 없는 날짜·시각일 때(한국어 사유)
    */
   private static LocalDateTime parseDayMonthLeading(
@@ -549,7 +550,8 @@ public class DataValidationService {
     int first = Integer.parseInt(m.group(1));
     int second = Integer.parseInt(m.group(3));
     int year = Integer.parseInt(m.group(4));
-    if (first > 12 && second > 12) {
+    // 연도 0 은 저장 때 기원전 1년으로 바뀐다 — 연도가 앞에 오는 형식과 같은 형식 오류가 되게 null 을 돌려준다(WD-1967).
+    if ((first > 12 && second > 12) || !ColumnPhysicalType.isStorableYear(year)) {
       return null;
     }
     DayMonthOrder evidence =

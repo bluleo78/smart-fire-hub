@@ -65,7 +65,7 @@ public final class ColumnPhysicalType {
    */
   public static final int MIN_YEAR = 1;
 
-  /** DATE·TIMESTAMP 로 받는 가장 늦은 연도 — 네 자리까지(행 API 와 파일 임포트의 연도가 앞에 오는 형식이 함께 쓴다). */
+  /** DATE·TIMESTAMP 로 받는 가장 늦은 연도 — 네 자리까지(행 API 와 파일 임포트가 함께 쓴다). */
   public static final int MAX_YEAR = 9999;
 
   /** 연도가 저장을 허용하는 범위({@link #MIN_YEAR}~{@link #MAX_YEAR}) 안인지. */
