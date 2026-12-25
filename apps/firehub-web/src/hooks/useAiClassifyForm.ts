@@ -128,8 +128,8 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
   // 되돌리는 이유: base 의 setAgentType 은 돌아올 때도 payload 를 비우므로(opencode 의 공급자·
   // 기본 URL), 모델만 복원하면 여전히 저장값과 다른 화면이 된다. 그래서 base 의 `reset` 을 쓴다 —
   // 그 안에서 모델 목록 세대도 함께 무효화된다(#721).
-  // 저장 후 재조회 실패 상태(`staleNotice`)는 예외다 — 그때의 savedModel·원본 스냅샷은 저장 전
-  // 값이라 복원하면 옛 값을 되살린다. 예전처럼 비우기만 한다.
+  // 저장 후 재조회 실패 상태(`staleNotice`)는 예외다 — 그때의 savedModel 은 저장 전 값이라
+  // 복원하면 옛 모델을 되살린다. 예전처럼 비우기만 한다.
   const setAgentType = useCallback(
     (next: AgentType) => {
       if (next === agentType) {
@@ -174,7 +174,8 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
       // 뜬다. 분류 전용 설정은 실제로 쓰였으므로 거짓말이 된다. 재조회가 성공하면
       // base.configured 가 true 가 되어 editing 이 그대로 유지되고, 접는 일은 clear()/
       // cancelEditing() 만 한다.
-      return await baseSave(overwrite ? { overwrite: true } : undefined);
+      // 기다리는 동안 모델을 고쳤으면 거부된 것은 옛 모델이다 — 충돌 창으로 덮어쓰기를 권하지 않게 한다(WD-2011).
+      return await baseSave({ ...(overwrite && { overwrite }), isStale: () => modelRef.current !== model });
     } finally {
       setIsSaving(false);
     }

@@ -50,11 +50,6 @@ export interface SettingsOverrideForm<F extends SettingsFormShape> {
    * 서버에 저장됐을 때 쓴다 — WD-778 부터 AI 탭은 `ai.model` 을 자격증명 PUT 에 실어 함께 저장한다.
    */
   commitSavedKey: (key: keyof F, value: string) => void;
-  /**
-   * 서버에서 다시 읽은 한 키의 값을 원본으로 삼고, 그 키를 고치지 않았으면 폼에도 채운다(WD-2011). 자격증명만 덮어쓴 뒤 다른
-   * 관리자가 바꿔 둔 모델을 화면에 맞출 때 쓴다.
-   */
-  adoptSavedKey: (key: keyof F, value: string) => void;
   refreshMeta: () => Promise<Record<string, ResolvedSettingResponse>>;
   /**
    * <b>`loadFailed` 종단 화면의 "다시 시도" 버튼 전용</b>이다. 이름이 `refetch` 가 아닌 이유:
@@ -213,14 +208,6 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
     setOriginal((prev) => ({ ...prev, [key]: value }) as F);
   }, []);
 
-  const adoptSavedKey = useCallback(
-    (key: keyof F, value: string) => {
-      setForm((prev) => (prev[key] === original[key] ? ({ ...prev, [key]: value } as F) : prev));
-      commitSavedKey(key, value);
-    },
-    [original, commitSavedKey],
-  );
-
   // dirty 판정도 저장 대상과 같은 기준(원본과 다른 키)을 쓴다.
   const hasChanges = (Object.keys(form) as (keyof F)[]).some((key) => form[key] !== original[key]);
 
@@ -238,7 +225,6 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
     buildChangedPayload,
     commitSaved,
     commitSavedKey,
-    adoptSavedKey,
     refreshMeta,
     retryInitialLoad: load,
     prepareReload,

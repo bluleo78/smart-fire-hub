@@ -237,7 +237,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o' });
+    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', isStale: expect.any(Function) });
     expect(mockedUpdate).not.toHaveBeenCalled();
     // 모델은 서버에 저장됐다 — 그 키의 저장 기준값만 확정한다.
     expect(behavior.commitSavedKey).toHaveBeenCalledWith('ai.model', 'openai/gpt-4o');
@@ -267,7 +267,11 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await waitFor(() => expect(mockedUpdate).toHaveBeenCalledOnce());
     expect(order).toEqual(['cred.save', 'settingsApi.update']);
     // 함께 보내려던 다른 키가 있으므로 거부되면 그 사실을 알리라는 안내도 넘긴다(성공하면 쓰이지 않는다).
-    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', failureNote: '다른 설정도 저장하지 않았습니다.' });
+    expect(cred.save).toHaveBeenCalledWith({
+      model: 'openai/gpt-4o',
+      isStale: expect.any(Function),
+      failureNote: '다른 설정도 저장하지 않았습니다.',
+    });
     expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.max_turns': '20' } });
     await waitFor(() => expect(behavior.commitSaved).toHaveBeenCalledOnce());
   });
@@ -309,7 +313,11 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     const { unmount } = renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', failureNote: '다른 설정도 저장하지 않았습니다.' });
+    expect(cred.save).toHaveBeenCalledWith({
+      model: 'openai/gpt-4o',
+      isStale: expect.any(Function),
+      failureNote: '다른 설정도 저장하지 않았습니다.',
+    });
     unmount();
 
     const modelOnly = makeCred({ agentType: 'opencode', hasUnsavedInput: true, save: vi.fn(async () => false) });
@@ -318,7 +326,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(modelOnly.save).toHaveBeenCalledOnce());
-    expect(modelOnly.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o' });
+    expect(modelOnly.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', isStale: expect.any(Function) });
   });
 
   /**
@@ -344,7 +352,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o' });
+    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', isStale: expect.any(Function) });
     expect(mockedUpdate).not.toHaveBeenCalled();
     expect(behavior.commitSavedKey).toHaveBeenCalledWith('ai.model', 'openai/gpt-4o');
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith('최대 턴 수을(를) 비워 둔 채로는 저장할 수 없습니다.');
@@ -376,7 +384,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith();
+    expect(cred.save).toHaveBeenCalledWith({ isStale: expect.any(Function) });
     expect(mockedUpdate).toHaveBeenCalledOnce();
     expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.max_turns': '20' } });
   });
@@ -391,7 +399,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith();
+    expect(cred.save).toHaveBeenCalledWith({ isStale: expect.any(Function) });
     expect(mockedUpdate).not.toHaveBeenCalled();
   });
 });

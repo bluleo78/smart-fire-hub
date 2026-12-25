@@ -1,12 +1,18 @@
 import axios from 'axios';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { settingsApi } from '../api/settings';
 import type { AgentType } from '../lib/ai-credential';
 import { AGENT_TYPES, CREDENTIAL_FIELDS } from '../lib/ai-credential';
 import { hasTypeChangedFromSaved, KEPT_SECRET_TARGET_NOTICE, lostSecretMessage } from '../lib/ai-credential-screen';
-import { extractApiError, handleApiError, isEditConflict, OVERWRITE_CONFLICT_MESSAGE } from '../lib/api-error';
+import {
+  extractApiError,
+  handleApiError,
+  isEditConflict,
+  OVERWRITE_CONFLICT_MESSAGE,
+  STALE_CONFLICT_MESSAGE,
+} from '../lib/api-error';
 import type { HostingLocation } from '../lib/hosting-location';
 import { isSameTransportTarget, normalizeHosting } from '../lib/hosting-location';
 import type {
@@ -61,6 +67,11 @@ export interface AiCredentialSaveOptions {
   failureNote?: string;
   /** 충돌 창의 「덮어쓰기」(WD-2011) — 기준을 보내지 않아 서버가 비교 없이 저장한다. */
   overwrite?: boolean;
+  /**
+   * 호출부가 함께 들고 있는 값(모델·동작 설정)이 저장을 누른 뒤 바뀌었는가(WD-2011) — 이 폼의 편집은 훅이 스스로 본다.
+   * 충돌로 거부됐을 때만 묻는다.
+   */
+  isStale?: () => boolean;
 }
 
 /** 저장 직후 서버가 확정한 값 — dirty 판정과 `canLoadModels` 의 "저장된 키" 가드에 쓴다. */
@@ -327,6 +338,12 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
   const [baseUrlError, setBaseUrlError] = useState<string | null>(null);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [original, setOriginal] = useState<OriginalSnapshot>(EMPTY_ORIGINAL);
+  // 저장을 누른 때의 편집과 지금 편집이 같은지 참조로 견준다(WD-2011) — 입력·되돌리기마다 새 참조가 된다.
+  const edits = useMemo(() => ({ agentType, payload, secretInputs }), [agentType, payload, secretInputs]);
+  const latestEditsRef = useRef(edits);
+  useLayoutEffect(() => {
+    latestEditsRef.current = edits;
+  }, [edits]);
   const [hostingDemoted, setHostingDemoted] = useState(false);
   const [baseline, setBaseline] = useState<Record<string, string>>({});
   const [conflictOpen, setConflictOpen] = useState(false);
@@ -652,6 +669,12 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
       saveWarning = response.data?.warning;
       // 기준을 저장 응답으로 먼저 옮긴다 — 아래 재조회가 실패해도 다음 저장이 자기 저장과 충돌하지 않는다.
       if (response.data?.updatedAtByKey) setBaseline(response.data.updatedAtByKey);
+      // 되돌리기의 기준도 보낸 값으로 옮긴다 — 재조회가 실패했을 때 「되돌리기」가 저장 전 값을 되살리고, 다음 저장이 방금
+      // 저장한 것을 알림 없이 되돌리지 않게. `configured` 는 서버가 답한 값만 담으므로 재조회에 맡긴다.
+      setOriginal((prev) => ({ ...prev, agentType, payload: payloadOut }));
+      // 비밀 이름도 새 문서의 것으로 맞춘다 — 유형을 바꿨으면 이전 유형의 비밀은 폐기됐다. 덮어썼으면 보내지 않은 비밀이 서버에
+      // 남아 있는지 모르므로(상대가 유형을 바꿨다면 이미 없다) 재조회가 확인해 줄 때까지 「설정됨」으로 보이지 않는다.
+      setSecretFieldNames([...(options?.overwrite ? [] : keptSecrets), ...Object.keys(secretOut)]);
       setConflictOpen(false);
       // 비밀을 새로 보냈으면 짝이 맞춰졌다. 아니면 이미 떠 있던 안내는 그대로 둔다.
       if (mismatched) setKeptSecretMismatch(true);
@@ -660,6 +683,13 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
       // 편집 충돌은 토스트 없이 창으로 알린다 — 편집은 두고 어느 쪽을 남길지 사용자가 고른다.
       // 덮어쓰기도 서버의 검사와 저장 사이에 다른 저장이 끼면 409 일 수 있어 창을 다시 연다.
       if (isEditConflict(err)) {
+        // 기다리는 동안 편집이 바뀌었으면(되돌리기 포함) 거부된 것은 옛 값이다 — 그대로 덮어쓰면 화면 검증과 유형 변경 확인을
+        // 거치지 않은 값이 나가거나 아무것도 나가지 않으므로, 덮어쓰기를 권하지 않고 다시 저장하게 한다.
+        if (latestEditsRef.current !== edits || options?.isStale?.()) {
+          setConflictOpen(false);
+          toast.info(STALE_CONFLICT_MESSAGE);
+          return false;
+        }
         if (options?.overwrite) toast.error(OVERWRITE_CONFLICT_MESSAGE);
         openConflict('save');
         return false;
@@ -702,6 +732,7 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     original.agentType,
     payload,
     secretInputs,
+    edits,
     secretFieldNames,
     baseline,
     fetchAndApply,

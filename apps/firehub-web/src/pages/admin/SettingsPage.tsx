@@ -1,5 +1,5 @@
 import { Bot, Boxes, Mail, RotateCcw, Save, Settings, ShieldCheck, Tags } from 'lucide-react';
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -51,6 +51,7 @@ import {
 import { AI_BEHAVIOR_SETTING_SUPPORT, type AiBehaviorRunSettingKey } from '../../lib/ai-credential';
 import {
   AI_BEHAVIOR_CONFLICT_NOTE,
+  AI_MODEL_CONFLICT_NOTE,
   AI_SECRET_CONFLICT_NOTE,
   CLAUDE_MODEL_OPTIONS,
   typeChangeConfirmDescription,
@@ -362,7 +363,6 @@ function AdminSettingsPage() {
     buildChangedPayload,
     commitSaved,
     commitSavedKey,
-    adoptSavedKey,
     refreshMeta,
   } = behavior;
 
@@ -453,6 +453,12 @@ function AdminSettingsPage() {
     }
   }, [cred.agentType, verifyAuth]);
 
+  /** 지금 화면의 동작 설정 — 저장을 누른 때의 값과 견줘, 응답을 기다리는 동안 바뀌었는지 안다(WD-2011). */
+  const latestFormRef = useRef(form);
+  useLayoutEffect(() => {
+    latestFormRef.current = form;
+  }, [form]);
+
   /**
    * 실제 저장 실행 — 확인 다이얼로그(필요한 경우)를 지난 뒤에만 호출된다.
    *
@@ -477,9 +483,12 @@ function AdminSettingsPage() {
    * 여부를 boolean 으로도 돌려준다(Ruling #42) — 이 함수는 그 값으로 `verifyAuth()` 호출을 가른다.
    *
    * `overwrite` 는 자격증명 충돌 창의 「덮어쓰기」다(WD-2011) — 같은 흐름을 다시 돌아 함께 바꾼 모델·나머지 동작 설정까지
-   * 저장하고, 자격증명 PUT 만 기준 없이 보낸다.
+   * 저장하고, 자격증명 PUT 만 기준 없이 보낸다. 이때 서버의 모델이 화면과 달라졌으면 화면의 모델을 함께 싣는다(1번 갈래) —
+   * 상대가 유형과 모델을 같이 바꿨으면 서버가 내 자격증명을 상대의 모델과 짝지어 거부하거나 어긋난 짝으로 저장하기 때문이다.
    */
   const performSave = useCallback(async (overwrite = false) => {
+    // 저장을 누른 뒤 동작 설정을 고치거나 되돌렸는가 — 그렇다면 충돌 창으로 덮어쓰기를 권하지 않는다(훅이 거부됐을 때 묻는다).
+    const isStale = () => latestFormRef.current !== form;
     setIsSaving(true);
     try {
       // 바뀐(빈 칸이 아닌) 동작 설정 키 — 빈 칸으로 지운 키는 buildChangedPayload 가 이미 뺐다.
@@ -494,7 +503,15 @@ function AdminSettingsPage() {
 
       // 1번 갈래(WD-778) — 자격증명과 모델을 함께 바꿨으면 모델을 동작 설정에서 떼어 자격증명 PUT 에 싣는다.
       // 빈 칸으로 지운 다른 키가 있어도 모델은 묶는다(위 javadoc) — 그 키들만 빠지고 나머지 동작 설정은 보내지 않는다.
-      const { 'ai.model': bundledModel, ...otherKeys }: Record<string, string> = changedPayload;
+      const { 'ai.model': changedModel, ...otherKeys }: Record<string, string> = changedPayload;
+      let bundledModel: string | undefined = changedModel;
+      const screenModel = form['ai.model'];
+      if (overwrite && bundledModel === undefined && screenModel.trim() !== '') {
+        // 서버의 모델이 그대로면 싣지 않는다 — 고르지 않은 기본값이 저장돼 이후 기본값 변경을 따라가지 못하게 된다.
+        // 최신 모델을 읽지 못하면 화면 값을 싣는다(상대 모델과 어긋난 짝으로 저장하는 것보다 낫다).
+        const latest = await refreshMeta().catch(() => null);
+        if (latest?.['ai.model']?.value !== screenModel) bundledModel = screenModel;
+      }
       // 보낼 동작 설정 — null 이면 보내지 않는다(변경 없음 또는 빈 칸으로 지운 키가 있음).
       let behaviorPayload: Record<string, string> | null =
         behaviorHasChanges && !hasDroppedKeys ? changedPayload : null;
@@ -505,6 +522,7 @@ function AdminSettingsPage() {
         const othersPending = !hasDroppedKeys && Object.keys(otherKeys).length > 0;
         const saved = await cred.save({
           model: bundledModel,
+          isStale,
           ...(overwrite && { overwrite }),
           ...(othersPending && { failureNote: '다른 설정도 저장하지 않았습니다.' }),
         });
@@ -521,8 +539,8 @@ function AdminSettingsPage() {
         } else {
           behaviorPayload = null;
           // 빈 칸 때문에 나머지 동작 설정을 보내지 않았으면 「설정이 저장되었습니다」는 띄우지 않는다 — 위의 「비워 둔 채로는
-          // 저장할 수 없습니다」와 어긋난다. 자격증명·모델 저장 성공은 훅의 토스트가 이미 알렸다.
-          if (!hasDroppedKeys) toast.success('설정이 저장되었습니다.');
+          // 저장할 수 없습니다」와 어긋난다. 자격증명·모델 저장 성공은 훅의 토스트가 이미 알렸다. 모델을 바꾸지 않은 덮어쓰기도 같다.
+          if (!hasDroppedKeys && changedModel !== undefined) toast.success('설정이 저장되었습니다.');
           void refreshBehaviorMeta();
         }
       }
@@ -542,25 +560,19 @@ function AdminSettingsPage() {
 
       // 3번 갈래 — 자격증명만(모델 없이). 실패하면 훅이 자체 토스트로 알렸다.
       if (!bundled && cred.hasUnsavedInput) {
-        const saved = overwrite ? await cred.save({ overwrite }) : await cred.save();
-        if (saved) {
-          afterCredentialSaved();
-          if (overwrite) {
-            // 상대가 자격증명과 함께 바꾼 모델은 서버에 그대로 남는다 — 옛 모델을 저장된 값처럼 보이지 않게 맞춘다(WD-2011).
-            const latestModel = (await refreshBehaviorMeta())?.['ai.model']?.value;
-            if (latestModel) adoptSavedKey('ai.model', latestModel);
-          }
-        }
+        const saved = await cred.save({ isStale, ...(overwrite && { overwrite }) });
+        if (saved) afterCredentialSaved();
       }
     } finally {
       setIsSaving(false);
     }
   }, [
+    form,
     behaviorHasChanges,
     buildChangedPayload,
     commitSaved,
     commitSavedKey,
-    adoptSavedKey,
+    refreshMeta,
     refreshBehaviorMeta,
     afterCredentialSaved,
     cred,
@@ -955,7 +967,9 @@ function AdminSettingsPage() {
             resourceLabel="AI 자격증명"
             note={
               // 모델을 함께 바꿔 묶음 저장이 거부되면 다른 동작 설정도 아직 저장되지 않았다
-              behaviorHasChanges ? `${AI_SECRET_CONFLICT_NOTE} ${AI_BEHAVIOR_CONFLICT_NOTE}` : AI_SECRET_CONFLICT_NOTE
+              [AI_SECRET_CONFLICT_NOTE, AI_MODEL_CONFLICT_NOTE, behaviorHasChanges && AI_BEHAVIOR_CONFLICT_NOTE]
+                .filter(Boolean)
+                .join(' ')
             }
             pending={isSaving}
             onReload={handleCredentialConflictReload}

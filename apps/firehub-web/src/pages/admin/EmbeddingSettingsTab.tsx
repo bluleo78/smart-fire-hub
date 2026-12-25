@@ -334,7 +334,13 @@ export default function EmbeddingSettingsTab({
         open={conflictOpen}
         onOpenChange={setConflictOpen}
         resourceLabel="임베딩 설정"
-        note="API 키 칸을 비워 두었다면 지금 저장된 키를 그대로 씁니다."
+        // 키를 쓰는 OpenAI 에서 칸을 비웠을 때만 뜻이 있다. 상대가 Provider·Base URL 을 바꿨으면 서버가 저장된 키를 쓰지 않아
+        // 덮어쓰기가 거부되므로, 키를 다시 넣어야 하는 경우를 함께 알린다.
+        note={
+          form.provider === 'OPENAI' && !form.apiKey
+            ? 'API 키 칸을 비워 두었다면 지금 저장된 키를 그대로 씁니다. 그사이 Provider 나 Base URL 이 바뀌었다면 저장된 키를 쓸 수 없으니, 「계속 편집」을 누르고 API 키를 다시 입력한 뒤 저장하세요.'
+            : undefined
+        }
         pending={busy || isSaving}
         onReload={handleConflictReload}
         onOverwrite={handleConflictOverwrite}
