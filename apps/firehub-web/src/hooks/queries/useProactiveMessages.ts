@@ -1,5 +1,5 @@
-import { keepPreviousData, notifyManager, type QueryClient, skipToken, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
-import { useCallback, useSyncExternalStore } from 'react';
+import { keepPreviousData, type QueryClient, skipToken, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
+import { useCallback } from 'react';
 
 import type {
   CreateProactiveJobRequest,
@@ -25,6 +25,7 @@ import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
 import type { ListSyncOptions } from './listSync';
 import { useInvalidateListsOnEntryNotFound } from './useInvalidateListsOnEntryNotFound';
 import { useMyPermissions } from './useMyPermissions';
+import { usePendingIds } from './usePendingIds';
 
 /**
  * 한 작업의 실행 목록만의 접두사(WD-667) — executionList(jobId) 는 끝에 params(undefined) 칸이 남아 접두사 비교에서
@@ -304,31 +305,6 @@ function useJobDeletion(deleteJob: (id: number) => Promise<unknown>) {
 
 export function useDeleteProactiveJob() {
   return useJobDeletion((id) => proactiveApi.deleteJob(id));
-}
-
-/**
- * 그 키의 요청이 진행 중인 대상(작업·양식) id 들 — 작업 목록은 행마다 이 목록에 있는지 본다 (WD-1904, WD-1903).
- * useMutation 의 isPending 은 그 화면이 언마운트되면 사라지므로, 목록에 갔다 와도 남는 mutation 캐시에서 읽는다.
- * useMutationState 를 쓰지 않는 이유: 첫 렌더와 구독 사이에 끝난 요청을 놓쳐, 캐시에 다음 변화가 있을 때까지 버튼이 잠긴 채 남는다.
- * useSyncExternalStore 는 구독 직후 값을 다시 읽는다. 스냅샷은 값으로 비교되게 문자열로 만든다.
- */
-function usePendingIds(mutationKey: readonly unknown[]): number[] {
-  const mutationCache = useQueryClient().getMutationCache();
-  const subscribe = useCallback(
-    (onChange: () => void) => mutationCache.subscribe(notifyManager.batchCalls(onChange)),
-    [mutationCache],
-  );
-  const snapshot = useSyncExternalStore(subscribe, () =>
-    mutationCache
-      .findAll({ mutationKey, status: 'pending' })
-      .map((mutation) => {
-        // 복제는 작업 객체를, 삭제·실행은 id 를 변수로 받는다(양식 삭제도 id). 양식 저장은 { id, data }
-        const variables = mutation.state.variables as number | { id: number };
-        return typeof variables === 'number' ? variables : variables.id;
-      })
-      .join(','),
-  );
-  return snapshot ? snapshot.split(',').map(Number) : [];
 }
 
 /** 삭제 요청이 진행 중인 작업 id 들 (WD-1904) */

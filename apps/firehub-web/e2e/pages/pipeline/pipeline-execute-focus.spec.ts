@@ -1,5 +1,5 @@
 /**
- * 파이프라인 「실행」·「재실행」 버튼 초점 (WD-1980)
+ * 파이프라인 「실행」·「재실행」·「실행 취소」 버튼 초점 (WD-1980·WD-2020)
  *
  * 결함: 「실행」·「재실행」이 요청 중 네이티브 disabled 가 되어 키보드로 누른 초점이 body 로 떨어지고, 성공·실패 뒤에도 돌아오지 않았다.
  * 이제 aria-disabled 로 잠가 버튼이 초점을 지킨다. 초점 이동은 happy-dom 이 재지 못해 E2E 로 본다(@input).
@@ -7,8 +7,8 @@
 
 import type { Locator, Page } from '@playwright/test';
 
-import { createExecutionDetail, createPipelineDetail, createStep } from '../../factories/pipeline.factory';
-import { mockApi } from '../../fixtures/api-mock';
+import { createExecution, createExecutionDetail, createPipelineDetail, createStep } from '../../factories/pipeline.factory';
+import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { waitTwoFrames } from '../../fixtures/frames';
 import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
@@ -330,6 +330,145 @@ test.describe('파이프라인 재실행 버튼 초점 (WD-1980)', { tag: '@inpu
     await dialog.getByRole('button', { name: '현재 설정으로 실행' }).press('Enter');
     await expect(dialog).toHaveCount(0);
     await expectMovedToNewExecution(page);
+  });
+});
+
+test.describe('실행 이력 행의 취소 초점 (WD-2020)', { tag: '@input' }, () => {
+  const LIST_PATH = '/api/v1/pipelines/1/executions';
+  const CANCEL_PATH = '/api/v1/pipelines/1/executions/2/cancel';
+  const REQUESTED_AT = '2026-10-31T10:00:30';
+  /** 목록 폴링(5초) 한 번을 기다려야 하는 확인의 시간 */
+  const POLL = { timeout: 10_000 };
+
+  /** 실행 이력 목록(2번 한 행)을 갈아 끼운다 — 나중에 등록한 모킹이 먼저 받는다 */
+  async function mockList(page: Page, overrides: Parameters<typeof createExecution>[0] = {}) {
+    const row = createExecution({ id: 2, pipelineId: 1, status: 'RUNNING', completedAt: null, ...overrides });
+    await mockApi(page, 'GET', LIST_PATH, createPageResponse([row]));
+  }
+
+  const rowCancel = (page: Page) => page.getByRole('button', { name: '실행 #2 실행 취소' });
+  const rowLink = (page: Page) => page.getByRole('link', { name: '2', exact: true });
+
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+    await mockEditor(page);
+    await mockList(page);
+    await page.goto('/pipelines/1');
+    await page.getByRole('tab', { name: '실행 이력' }).click();
+    await expect(rowCancel(page)).toBeVisible();
+  });
+
+  test('확정 뒤 초점이 행 버튼에 남고, 실행이 끝나면 그 행의 번호 링크로 간다', async ({ authenticatedPage: page }) => {
+    const hold = await holdApi(page, 'POST', CANCEL_PATH, 202, {
+      executionId: 2,
+      status: 'RUNNING',
+      cancelRequestedAt: REQUESTED_AT,
+    });
+    await rowCancel(page).press('Enter');
+    const dialog = page.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: '실행 취소' }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+
+    const cancelling = page.getByRole('button', { name: '실행 #2 취소 중' });
+    await expect(cancelling).toBeFocused();
+    await expect(cancelling).toHaveAttribute('aria-disabled', 'true');
+    // 잠긴 버튼의 Enter 는 확인 창을 다시 열지 않는다
+    await page.keyboard.press('Enter');
+    await waitTwoFrames(page);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+
+    await mockList(page, { cancelRequestedAt: REQUESTED_AT });
+    hold.release();
+    const requested = page.getByRole('button', { name: '실행 #2 취소 요청됨' });
+    await expect(requested).toBeFocused();
+    await expect(requested).toHaveAttribute('aria-disabled', 'true');
+
+    await mockList(page, { status: 'CANCELLED', completedAt: '2026-10-31T10:01:00', cancelRequestedAt: REQUESTED_AT });
+    await expect(rowLink(page)).toBeFocused(POLL);
+    await expect(page).toHaveURL(/\/pipelines\/1$/);
+    expect(hold.requests.length).toBe(1);
+  });
+
+  test('취소가 실패하면 초점이 「실행 취소」에 남고 잠금이 풀린다', async ({ authenticatedPage: page }) => {
+    const message = '이미 종료된 실행은 취소할 수 없습니다.';
+    const hold = await holdApi(page, 'POST', CANCEL_PATH, 409, { status: 409, message });
+    await rowCancel(page).press('Enter');
+    await page.getByRole('alertdialog').getByRole('button', { name: '실행 취소' }).press('Enter');
+    await expect.poll(() => hold.requests.length).toBe(1);
+
+    hold.release();
+    await expect(page.getByText(message)).toBeVisible();
+    await expect(rowCancel(page)).not.toHaveAttribute('aria-disabled');
+    await expect(rowCancel(page)).toBeFocused();
+  });
+
+  test('초점을 주지 않는 클릭(macOS Safari)으로 연 확인 창을 닫으면 초점이 누른 행 버튼으로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    await clickWithoutFocus(rowCancel(page));
+    const dialog = page.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: '계속 실행' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(rowCancel(page)).toBeFocused();
+  });
+
+  test('확인 창이 열린 사이 실행이 끝나면, 창을 닫은 뒤 초점이 번호 링크로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    await rowCancel(page).press('Enter');
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+    await mockList(page, { status: 'COMPLETED', completedAt: '2026-10-31T10:01:00' });
+    // 창 뒤의 표는 접근성 트리에서 빠져 있어 숨은 것까지 찾는다
+    await expect(page.getByRole('button', { name: '실행 #2 실행 취소', includeHidden: true })).toHaveCount(0, POLL);
+
+    await dialog.getByRole('button', { name: '계속 실행' }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(rowLink(page)).toBeFocused();
+  });
+
+  test('다른 곳에 초점이 있으면 실행이 끝나도 초점을 빼앗지 않는다', async ({ authenticatedPage: page }) => {
+    const back = page.getByRole('link', { name: '파이프라인 목록으로', exact: true });
+    await rowCancel(page).focus();
+    await back.focus();
+    await mockList(page, { status: 'COMPLETED', completedAt: '2026-10-31T10:01:00' });
+    await expect(rowCancel(page)).toHaveCount(0, POLL);
+    await expect(back).toBeFocused();
+  });
+});
+
+test.describe('실행 상세를 옮길 때의 취소 확인 창 (WD-2020)', { tag: '@input' }, () => {
+  test('확인 창을 연 채 뒤로 가면 창이 닫히고 초점이 화면 제목에 있다', async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+    await mockEditor(page);
+    for (const id of [2, 3]) {
+      await mockApi(
+        page,
+        'GET',
+        `/api/v1/pipelines/1/executions/${id}`,
+        // 두 상세는 생김새가 같아, 실행자 이름으로 어느 화면이 그려졌는지 가른다
+        createExecutionDetail({ id, pipelineId: 1, status: 'RUNNING', completedAt: null, executedBy: `runner-${id}` }),
+      );
+    }
+    const cancel = await holdApi(page, 'POST', '/api/v1/pipelines/1/executions/2/cancel', 202, {});
+    await page.goto('/pipelines/1/executions/3');
+    await expect(page.getByRole('button', { name: '실행 취소', exact: true })).toBeVisible();
+    // 같은 문서 안에서 2번 상세로 옮긴다 — 뒤로 가기가 앱 안 이동이 된다
+    await page.evaluate(() => {
+      window.history.pushState(null, '', '/pipelines/1/executions/2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    // 주소는 바로 바뀌어도 화면은 늦게 그려진다 — 2번 화면을 보고 누른다
+    await expect(page.getByText('runner-2')).toBeVisible();
+    await page.getByRole('button', { name: '실행 취소', exact: true }).press('Enter');
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('실행 #2');
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/executions\/3$/);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+    expect(cancel.requests.length).toBe(0);
   });
 });
 

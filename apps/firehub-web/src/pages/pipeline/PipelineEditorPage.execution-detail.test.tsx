@@ -27,11 +27,13 @@ import {
   createStep,
   createStepExecution,
 } from '../../../e2e/factories/pipeline.factory';
+import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import PipelineEditorPage from './PipelineEditorPage';
 import {
   advance,
   API,
   captureRequests,
+  createGate,
   errorResponse,
   executionDetailHandler,
   expectNoRequest,
@@ -738,6 +740,131 @@ describe('실행 상세 — 취소 확인과 결과 (pipeline-execution-cancel.s
     );
     expect(screen.getByTestId('execution-cancel-info')).toHaveTextContent('진행 중인 작업이 끝나는 대로 멈춥니다.');
     expect(screen.queryByTestId('cancel-applied-steps')).toBeNull();
+  });
+});
+
+describe('취소 상태는 요청한 실행에만 보인다 (WD-2020)', () => {
+  /** 진행 중 실행 2·3번을 두고 취소 POST 를 붙잡은 채 2번 상세를 연다 — 요청 상태가 화면을 옮겨도 남는지 본다 */
+  async function openRunningPair() {
+    // gate 를 요청마다 따로 둬 한쪽 응답만 풀 수 있게 한다
+    const gates = [createGate(), createGate()];
+    const held = [2, 3].map((id, index) =>
+      captureRequests('post', '/pipelines/1/executions/' + id + '/cancel', async () => {
+        await gates[index].promise;
+        return { executionId: id, status: 'CANCELLED', cancelRequestedAt: '2024-01-01T00:00:30Z' };
+      }),
+    );
+    const view = await openExecution(runningDetail({ id: 2 }), [
+      executionDetailHandler(() => runningDetail({ id: 3 }), 3).handler,
+      http.get(API + '/pipelines/1/executions', () =>
+        HttpResponse.json(createPageResponse([2, 3].map((id) => createExecution({ id, pipelineId: 1, status: 'RUNNING', completedAt: null })))),
+      ),
+      ...held.map((h) => h.handler),
+    ]);
+    const releaseAll = () => gates.forEach((gate) => gate.release());
+    return { ...view, gates, releaseAll, calls: held.map((h) => h.calls) };
+  }
+
+  /** 다른 실행의 상세로 옮긴다 — 머리글 취소 버튼은 두 화면이 똑같이 생겨 주소로 옮긴 것을 확인한다 */
+  async function goTo(location: () => string, id: number) {
+    leaveTo('/pipelines/1/executions/' + id);
+    await waitFor(() => expect(location()).toBe('/pipelines/1/executions/' + id));
+  }
+
+  /** 머리글 버튼이 「취소 중…」으로 잠겼다 */
+  async function expectHeaderCancelling() {
+    expect(await screen.findByRole('button', { name: '취소 중…' })).toHaveAttribute('aria-disabled', 'true');
+  }
+
+  it('2번 취소가 늦는 동안 3번을 열면 3번의 「실행 취소」는 잠기지 않는다', async () => {
+    const { user, location, releaseAll, calls } = await openRunningPair();
+    await confirmCancel(user);
+    await expectHeaderCancelling();
+    await waitFor(() => expect(calls[0]).toHaveLength(1));
+
+    await goTo(location, 3);
+    expect(await screen.findByRole('button', { name: '실행 취소' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.queryByRole('button', { name: '취소 중…' })).toBeNull();
+
+    await goTo(location, 2);
+    await expectHeaderCancelling();
+    releaseAll();
+  });
+
+  it('3번도 취소하면 2번·3번 둘 다 「취소 중…」으로 남는다 — 상세 머리글과 실행 이력 행', async () => {
+    const { user, location, gates, releaseAll, calls } = await openRunningPair();
+    await confirmCancel(user);
+    await expectHeaderCancelling();
+    await goTo(location, 3);
+    await screen.findByRole('button', { name: '실행 취소' });
+    await confirmCancel(user);
+    await expectHeaderCancelling();
+    await waitFor(() => expect(calls.map((c) => c.length)).toEqual([1, 1]));
+
+    await goTo(location, 2);
+    await expectHeaderCancelling();
+    await goTo(location, 3);
+    await expectHeaderCancelling();
+
+    leaveTo('/pipelines/1');
+    await user.click(await screen.findByRole('tab', { name: '실행 이력' }));
+    expect(await screen.findByRole('button', { name: '실행 #2 취소 중' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '실행 #3 취소 중' })).toBeVisible();
+
+    // 2번 응답만 풀면 2번 행은 풀리고 3번 행은 잠긴 채다
+    gates[0].release();
+    expect(await screen.findByRole('button', { name: '실행 #2 실행 취소' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('button', { name: '실행 #3 취소 중' })).toHaveAttribute('aria-disabled', 'true');
+    releaseAll();
+  });
+});
+
+describe('취소 확인 창은 실행이 바뀌면 닫힌다 (WD-2020)', () => {
+  /** 진행 중 실행 2·3번 — 3번 상세를 먼저 열어 캐시에 둔 뒤 2번 상세로 옮긴다(옮겨도 취소 버튼이 바로 보인다) */
+  async function openSecondAfterThird() {
+    const cancel = [2, 3].map((id) =>
+      captureRequests('post', '/pipelines/1/executions/' + id + '/cancel', () => ({ executionId: id, status: 'CANCELLED' })),
+    );
+    const view = await openExecution(runningDetail({ id: 3 }), [
+      executionDetailHandler(() => runningDetail({ id: 2 }), 2).handler,
+      executionDetailHandler(() => runningDetail({ id: 4 }), 4).handler,
+      http.get(API + '/pipelines/1/executions', () =>
+        HttpResponse.json(createPageResponse([createExecution({ id: 2, pipelineId: 1, status: 'RUNNING', completedAt: null })])),
+      ),
+      ...cancel.map((c) => c.handler),
+    ]);
+    leaveTo('/pipelines/1/executions/2');
+    await waitFor(() => expect(view.location()).toBe('/pipelines/1/executions/2'));
+    await view.user.click(await screen.findByRole('button', { name: '실행 취소' }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    return { ...view, calls: cancel.flatMap((c) => c.calls) };
+  }
+
+  it.each(['/pipelines/1/executions/3', '/pipelines/1'])(
+    '확인 창을 연 채 %s 로 옮기면 창이 닫히고 취소 요청이 나가지 않는다',
+    async (path) => {
+      const view = await openSecondAfterThird();
+      leaveTo(path);
+      await waitFor(() => expect(view.location()).toBe(path));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await expectNoRequest(view.calls);
+      await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+    },
+  );
+
+  it('실행 이력에서 연 창을 둔 채 실행 상세로 옮기면 창이 닫히고 초점은 화면 제목에 있다', async () => {
+    const view = await openSecondAfterThird();
+    await view.user.keyboard('{Escape}');
+    leaveTo('/pipelines/1');
+    await view.user.click(await screen.findByRole('tab', { name: '실행 이력' }));
+    await view.user.click(await screen.findByRole('button', { name: /실행 #\d+ 실행 취소/ }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+
+    // 처음 여는 실행(캐시 없음) — 상세를 읽는 동안 목록이 잠깐 남는 경우다
+    leaveTo('/pipelines/1/executions/4');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+    await expectNoRequest(view.calls);
   });
 });
 

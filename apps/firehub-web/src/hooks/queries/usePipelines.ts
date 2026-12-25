@@ -8,6 +8,7 @@ import type { CreateTriggerRequest, PipelineExecutionResponse, UpdatePipelineReq
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
 import type { ListSyncOptions } from './listSync';
 import { useMyPermissions } from './useMyPermissions';
+import { usePendingIds } from './usePendingIds';
 
 /**
  * 파이프라인 목록(추가·삭제)과 상세 화면(헤더·실행 이력·트리거 탭·증분 처리)의 쓰기 진입점을 보일지 정하는 권한 묶음 (WD-219).
@@ -152,6 +153,17 @@ export function useExecutePipeline(pipelineId: number) {
   });
 }
 
+/** 실행 취소 요청의 mutation 키 — 진행 중인 요청을 실행 id 별로 읽는 데 쓴다(WD-2020) */
+const CANCEL_EXECUTION_MUTATION_KEY = ['pipelines', 'cancel-execution'] as const;
+
+/**
+ * 취소 요청이 진행 중인 실행 id 들(WD-2020) — useCancelExecution 의 isPending 은 마지막 요청 하나라,
+ * 그대로 쓰면 다른 실행 화면까지 「취소 중…」으로 잠기고 먼저 취소한 실행은 풀린다. 실행 id 는 파이프라인을 넘어 유일하다.
+ */
+export function useCancellingExecutionIds(): number[] {
+  return usePendingIds(CANCEL_EXECUTION_MUTATION_KEY);
+}
+
 /**
  * 진행 중 실행 취소(WD-153) — 변수는 취소할 실행 id.
  *
@@ -162,6 +174,7 @@ export function useExecutePipeline(pipelineId: number) {
 export function useCancelExecution(pipelineId: number) {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: CANCEL_EXECUTION_MUTATION_KEY,
     mutationFn: (executionId: number) =>
       pipelinesApi.cancelExecution(pipelineId, executionId).then((r) => r.data),
     onSuccess: () =>
