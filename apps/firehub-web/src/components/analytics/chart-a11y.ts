@@ -16,6 +16,7 @@ import {
   splitScatterY,
   splitSeriesY,
   transformWaterfallData,
+  truncateCell,
 } from './chart-derived-data';
 import { getChartUsedColumns, normalizeYAxis } from './chart-missing-columns';
 import { toPlotNumber } from './numeric-columns';
