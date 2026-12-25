@@ -56,6 +56,24 @@ test.describe('테넌트 멤버 추가 (WD-750)', () => {
     await expect.poll(() => membersCapture.requests.length).toBeGreaterThan(before);
   });
 
+  // WD-1976: 고르거나 지우면 누른 버튼이 사라진다 — 대화상자 안에서도 초점이 칸에 남아야 한다.
+  test('키보드로 계정을 고르고 지워도 초점이 칸에 남는다 (WD-1976)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants/1', ACTIVE);
+    await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42, name: '박기존' })]);
+    await page.goto('/tenants/1');
+    await page.getByRole('button', { name: '멤버 추가' }).click();
+    const dialog = page.getByRole('dialog');
+    const input = dialog.getByRole('combobox');
+    await input.fill('박기');
+    await dialog.getByRole('option', { name: /박기존/ }).focus();
+    await page.keyboard.press('Enter');
+    const clear = dialog.getByRole('button', { name: '계정 선택 해제' });
+    await expect(clear).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(input).toBeFocused();
+  });
+
   test('이메일이 없는 계정도 골라 멤버로 추가한다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants/1', ACTIVE);
     await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);

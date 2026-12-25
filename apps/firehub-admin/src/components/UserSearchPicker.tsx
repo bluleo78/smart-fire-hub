@@ -1,10 +1,11 @@
 import { X } from 'lucide-react';
-import { type ReactNode, type Ref, useId } from 'react';
+import { type ReactNode, type Ref, useId, useLayoutEffect, useRef } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import type { PlatformUserSearch } from '@/hooks/usePlatformUserSearch';
+import { preventEnterRepeat } from '@/lib/key-repeat';
 import { MAX_QUERY_LENGTH, MAX_SEARCH_RESULTS } from '@/lib/search-limits';
 import type { PlatformUserResponse } from '@/types/platform';
 
@@ -79,9 +80,20 @@ export function UserSearchPicker({
   const inputId = useId();
   const labelId = useId();
   const listId = useId();
+  const pickedId = useId();
   // 오류 문구 <p> 의 id — 오류를 이 컴포넌트가 그리므로 id 도 여기서 만든다(입력 aria-describedby 가 가리킨다).
   const errorId = useId();
   const { enabled, results, showError, showResults } = search;
+  // 고르거나 지우면 누른 버튼이 사라져 초점이 화면 처음(body)으로 빠진다(WD-1976) — 다음 화면의 해제 버튼·검색 입력으로 옮긴다.
+  // 사용자가 누른 때만 옮긴다: 호출자가 value 를 바꾸는 경우(서버 거부·새 계정 생성)는 호출자가 초점을 정한다.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const focusAfterSwap = useRef(false);
+  // 그리기 전에 옮긴다 — 대화상자의 초점 가두기가 body 로 빠진 초점을 먼저 줍지 않게.
+  useLayoutEffect(() => {
+    if (!focusAfterSwap.current) return;
+    focusAfterSwap.current = false;
+    rootRef.current?.querySelector<HTMLElement>(value ? '[role="group"] button' : 'input')?.focus();
+  }, [value]);
   // 필수 칸 별표 — 고른 상태·검색 상태 두 Label 이 같이 쓴다. aria-hidden 이라 접근 가능 이름은 label 그대로.
   const requiredMark = required && (
     <span aria-hidden="true" className="text-destructive ml-0.5">
@@ -91,7 +103,7 @@ export function UserSearchPicker({
 
   if (value) {
     return (
-      <div className="space-y-1.5">
+      <div ref={rootRef} className="space-y-1.5">
         {/*
           `div` 는 labelable 요소가 아니라 `<Label htmlFor>` 로는 접근 가능 이름이 생기지 않는다.
           그래서 Label 에 id 를 주고 컨테이너가 role="group" + aria-labelledby 로 그것을 가리킨다 —
@@ -106,7 +118,7 @@ export function UserSearchPicker({
           aria-labelledby={labelId}
           className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm"
         >
-          <span className="min-w-0 break-all">
+          <span id={pickedId} className="min-w-0 break-all">
             {value.name} · {value.email ?? '이메일 없음'}
           </span>
           <Button
@@ -116,8 +128,13 @@ export function UserSearchPicker({
             size="icon-sm"
             className="ml-auto"
             aria-label={clearLabel}
+            // 고른 직후 초점이 이 버튼으로 온다 — 화면 읽기 프로그램이 누구를 골랐는지도 읽게 한다(WD-1976).
+            aria-describedby={pickedId}
             disabled={disabled}
+            // Enter 를 누르고 있을 때의 반복 입력 — 방금 고른 사용자가 바로 풀리지 않게 막는다. Tab 등 다른 키의 반복은 그대로 둔다.
+            onKeyDown={preventEnterRepeat}
             onClick={() => {
+              focusAfterSwap.current = true;
               onChange(null);
               onKeywordChange('');
             }}
@@ -131,7 +148,7 @@ export function UserSearchPicker({
   }
 
   return (
-    <div className="space-y-1.5">
+    <div ref={rootRef} className="space-y-1.5">
       <Label htmlFor={inputId}>
         {label}
         {requiredMark}
@@ -153,6 +170,8 @@ export function UserSearchPicker({
         maxLength={MAX_QUERY_LENGTH}
         value={keyword}
         onChange={(e) => onKeywordChange(e.target.value)}
+        // 해제 버튼에서 누른 Enter 가 반복돼 폼이 제출되지 않게 막는다(WD-1976).
+        onKeyDown={preventEnterRepeat}
       />
 
       {/*
@@ -174,7 +193,10 @@ export function UserSearchPicker({
                   role="option"
                   aria-selected={false}
                   className="w-full px-3 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
-                  onClick={() => onChange(u)}
+                  onClick={() => {
+                    focusAfterSwap.current = true;
+                    onChange(u);
+                  }}
                 >
                   {u.name} · {u.email ?? '이메일 없음'}
                 </button>
