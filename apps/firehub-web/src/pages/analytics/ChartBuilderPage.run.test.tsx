@@ -9,7 +9,7 @@
  * 이름을 쳐도 미리보기가 다시 그려지지 않음(WD-826)·칩을 연달아 눌러도 마지막 타입으로 수렴·칩 직후 저장(WD-1359) — memo·useDeferredValue 를 빼는 결함 주입으로도
  * 이 환경에서는 깨지지 않아(act 가 지연 렌더를 즉시 비운다) 거짓 통과 위험이라 실제 브라우저(@input)에 남겼다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 
@@ -781,5 +781,55 @@ describe('차트 빌더 미리보기 — 저장 대화상자·설정 변경 (WD-
     } finally {
       restore();
     }
+  });
+});
+
+describe('차트 빌더 — 실행 버튼 툴팁은 실행 중에만 열린다 (WD-1977)', () => {
+  it('실행 중이 아니면 hover·키보드 초점에도 aria-describedby 가 없다', async () => {
+    const { user } = renderBuilder('/analytics/charts/new');
+    await pickQuery(user, '저장 쿼리 1');
+
+    await user.hover(runButton());
+    await sleep(50);
+    expect(runButton()).not.toHaveAttribute('aria-describedby');
+    await user.unhover(runButton());
+
+    act(() => runButton().focus());
+    await sleep(50);
+    expect(runButton()).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('실행 중 hover 하면 있는 안내를 가리키고, 끝나면 연결이 사라지며 다음 실행에 저절로 열리지 않는다', async () => {
+    // 첫 실행과 다음 실행을 따로 붙잡는다
+    const gates = [createGate(), createGate()];
+    let calls = 0;
+    const { user } = renderBuilder('/analytics/charts/new', [
+      http.post(API + '/analytics/queries/1/execute', async () => {
+        await gates[calls++].promise;
+        return HttpResponse.json(NEW_RESULT);
+      }),
+    ]);
+    await pickQuery(user, '저장 쿼리 1');
+    await user.click(runButton());
+    await waitFor(() => expect(calls).toBe(1));
+    const button = runButton();
+
+    await user.unhover(button);
+    await user.hover(button);
+    await waitFor(() => expect(button).toHaveAttribute('aria-describedby'));
+    const described = document.getElementById(button.getAttribute('aria-describedby')!);
+    expect(described).toHaveTextContent('쿼리를 실행하는 중입니다.');
+
+    gates[0].release();
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    expect(button).not.toHaveAttribute('aria-describedby');
+
+    // 앞 실행에서 연 상태가 다음 실행으로 넘어가지 않는다
+    act(() => button.focus());
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
+    expect(button).not.toHaveAttribute('aria-describedby');
+    gates[1].release();
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
   });
 });

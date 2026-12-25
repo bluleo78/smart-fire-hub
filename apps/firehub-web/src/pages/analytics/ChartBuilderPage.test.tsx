@@ -1718,3 +1718,35 @@ describe('ChartBuilderPage 넘긴 SQL 안내 (WD-1571)', () => {
     expect(screen.getByTestId('probe').textContent).not.toContain('datasetId');
   });
 });
+
+describe('저장 창 제출 버튼의 초점 (WD-1977)', () => {
+  it('저장 중에는 disabled 가 아니라 aria-disabled 로 잠겨, 실패한 뒤에도 초점이 「저장」에 남는다', async () => {
+    const gate = createGate();
+    const put = captureRequests('PUT', '/analytics/charts/1', async () => {
+      await gate.promise;
+      return HttpResponse.json({ status: 500, error: 'Internal Server Error', message: '저장 실패' }, { status: 500 });
+    });
+    const { user } = renderExisting([put.handler]);
+    await screen.findByRole('heading', { name: '테스트 차트' });
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await screen.findByRole('dialog', { name: '차트 수정' });
+    const submit = within(dialog).getByRole('button', { name: '저장' });
+    act(() => submit.focus());
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(submit).toHaveAttribute('aria-disabled', 'true'));
+    expect(submit).not.toBeDisabled();
+    expect(submit).toHaveFocus();
+    // 잠긴 동안 다시 눌러도 두 번째 요청은 없다
+    await user.keyboard('{Enter}');
+
+    // 누르고 있는 Enter 의 자동 반복은 버린다
+    expect(fireEvent.keyDown(submit, { key: 'Enter', repeat: true })).toBe(false);
+
+    gate.release();
+    await findToast('저장 실패');
+    await waitFor(() => expect(submit).not.toHaveAttribute('aria-disabled'));
+    expect(submit).toHaveFocus();
+    expect(put.calls).toHaveLength(1);
+  });
+});

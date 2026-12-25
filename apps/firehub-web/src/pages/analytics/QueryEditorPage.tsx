@@ -512,10 +512,11 @@ function SaveDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             취소
           </Button>
-          <Button onClick={onSave} disabled={nameMissing || isSaving}>
+          {/* (WD-1977) 저장 중 잠금은 pending(aria-disabled) — disabled 면 누른 버튼의 초점이 body 로 떨어져 실패 뒤에도 안 돌아온다. */}
+          <PendingButton onClick={onSave} onKeyDown={ignoreEnterRepeat} pending={isSaving} disabled={nameMissing}>
             {isSaving && <Loader2 className="h-4 w-4 animate-spin" />}
             {isEdit ? '저장' : '만들기'}
-          </Button>
+          </PendingButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1240,12 +1241,14 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
           testId="query-shared-readonly"
           message={`${savedQuery.createdByName}님이 공유한 쿼리입니다 — 실행해 볼 수 있고, 고치려면 복제해서 내 쿼리로 만드세요.`}
           action={
-            <Button
+            // (WD-1977) 복제 중 잠금은 pending — 실패해도 초점이 「복제」에 남고, 누르고 있던 Enter 반복은 버린다
+            <PendingButton
               variant="outline"
               size="sm"
               className="gap-1.5"
               onClick={() => void handleClone()}
-              disabled={cloneSavedQuery.isPending}
+              onKeyDown={ignoreEnterRepeat}
+              pending={cloneSavedQuery.isPending}
             >
               {cloneSavedQuery.isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -1253,7 +1256,7 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
                 <Copy className="h-4 w-4" />
               )}
               복제
-            </Button>
+            </PendingButton>
           }
         />
       )}
