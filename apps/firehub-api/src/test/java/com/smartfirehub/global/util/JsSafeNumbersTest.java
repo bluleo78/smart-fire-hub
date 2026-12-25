@@ -100,6 +100,15 @@ class JsSafeNumbersTest {
         .isEqualTo("[[123456789012.123456,null],[2]]");
   }
 
+  /** WD-1993 리뷰 후속 — executor 의 jsonb 배열은 숫자와 문자열·객체가 섞인다. 원문도 올바른 JSON 이어야 한다. */
+  @Test
+  void exactText_mixedJsonArray_isValidJson() {
+    assertThat(
+            JsSafeNumbers.exactText(
+                List.of(9_007_199_254_740_993L, "a\"b", true, 1.0, Map.of("k", 1))))
+        .isEqualTo("[9007199254740993,\"a\\\"b\",true,1,{\"k\":1}]");
+  }
+
   @Test
   void exactValues_isSparseAndEmptyWhenNothingIsLossy() {
     Map<String, Object> safe = new HashMap<>();
