@@ -422,6 +422,14 @@ export default function ProactiveJobDetailPage() {
       focusFirstInvalidInteger();
       return;
     }
+    // 받지 못한 외부 이메일은 폼 값에 없어 저장하면 말없이 빠진다 — 칸에 남아 있으면 보내지 않고 알린다 (WD-1934).
+    // 버튼 조건(emailInvalid)과 달리 오류가 아직 없는 치던 주소도 막는다 —
+    // blur 없이 들어오는 길(충돌 창의 「내 변경으로 덮어쓰기」 등)에서도 치던 주소를 잃지 않게.
+    // 공백만 있는 칸은 잃을 주소가 없으므로 막지 않는다 (WD-1934).
+    if (emailDraft?.value.trim()) {
+      toast.error('개요 탭의 외부 이메일 칸에 남은 주소를 고치거나 지운 뒤 저장하세요.', { id: 'job-email-invalid' });
+      return;
+    }
     // 수정에서 저장값 그대로인 주기는 보내지 않는다 — 서버는 생략(null)이면 저장값을 그대로 둔다(WD-995).
     // 스키마가 이미 trim 한 값과 저장 원값을 그대로 비교하므로, 앞뒤 공백만 붙은 옛 주기는 잘린 값이 나가 정리된다.
     // 서버는 공백만 다른 값을 변경으로 보지 않아 감사에도 남지 않는다.
@@ -804,10 +812,21 @@ export default function ProactiveJobDetailPage() {
     );
   }
 
-  // 제출 힌트·버튼 한 벌 — 헤더(기존 작업 편집)와 신규 폼 하단 바가 같은 선언을 쓴다(WD-1524).
+  // 외부 이메일 칸에 받지 못한 주소(형식 오류·중복)가 남아 있는가 — 저장·만들기를 막는다 (WD-1934).
+  // 치는 중(오류 없음)에는 끄지 않는다: 올바른 주소를 쓰고 바로 누르는 저장은 blur 가 먼저 주소를 폼에 넣는다.
+  const emailInvalid = !!emailDraft?.error;
+  // 버튼이 꺼진 이유로 지금 보이는 안내들의 id — 둘 다 틀리면 둘 다 잇는다 (WD-1934)
+  const submitHintIds = [integerInvalid && 'job-integer-invalid-hint', emailInvalid && 'job-email-invalid-hint']
+    .filter(Boolean)
+    .join(' ');
+
+  // 제출 힌트·버튼 한 벌(submitHints·submitButton) — 헤더(기존 작업 편집)와 신규 폼 하단 바가 같은 선언을 쓴다(WD-1524).
   // 같은 블록을 두 곳에 붙여 그리면 「만들기」가 2개가 되고 id="job-integer-invalid-hint" 가 중복 렌더되어
   // aria-describedby 가 갈라진다 — 선언은 한 번만 하고 렌더는 한 곳에서만 한다.
-  const submitActions = (
+  // 안내와 버튼을 나눠 두는 이유(WD-1934): 외부 이메일 오류는 blur 순간에 생긴다. 버튼을 누르는 도중(mousedown) 안내가 나타나
+  // 버튼이 밀리면 mouseup 이 빗나가 클릭이 사라진다. 그래서 안내는 버튼을 밀지 않는 곳에 둔다 —
+  // 헤더(편집)에서는 배치 흐름 밖(헤더 아래 여백에 absolute), 왼쪽 정렬인 하단 바(새 작업)에서는 버튼들 뒤.
+  const submitHints = (
     <>
       {/* 폼이 유효하지 않으면(필수 필드 미입력 등) 저장/생성 버튼 비활성화 — #52 */}
       {/* 비활성 버튼은 title 툴팁이 뜨지 않으므로 이유를 버튼 옆에 보이는 문구로 둔다 */}
@@ -816,15 +835,22 @@ export default function ProactiveJobDetailPage() {
           모니터링 탭의 숫자 칸 오류를 고치세요
         </span>
       )}
-      <Button
-        size="sm"
-        onClick={handleSave}
-        disabled={isSaving || !form.formState.isValid || integerInvalid}
-        aria-describedby={integerInvalid ? 'job-integer-invalid-hint' : undefined}
-      >
-        {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
-      </Button>
+      {emailInvalid && (
+        <span id="job-email-invalid-hint" role="status" className="text-xs text-destructive">
+          개요 탭의 외부 이메일 칸 오류를 고치세요
+        </span>
+      )}
     </>
+  );
+  const submitButton = (
+    <Button
+      size="sm"
+      onClick={handleSave}
+      disabled={isSaving || !form.formState.isValid || integerInvalid || emailInvalid}
+      aria-describedby={submitHintIds || undefined}
+    >
+      {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
+    </Button>
   );
 
   // 실행 상태 줄에 넘길 실행 한 줄 계산 (WD-1550) — 「가상 런은 liveRun 이 서버 마지막 실행보다 더 새로울 때만」 쓴다.
@@ -861,7 +887,7 @@ export default function ProactiveJobDetailPage() {
       <DetailPageTitle name={job?.name} />
       {/* 헤더 — 좁은 화면에서 제목과 버튼 줄이 한 줄에 다 안 들어가면 버튼 줄이 아래로 내려가고, 버튼끼리도 줄바꿈해
           본문이 옆으로 밀리지 않게 한다(WD-295). */}
-      <header className="flex flex-wrap items-center justify-between gap-3">
+      <header className="relative flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <Button
             variant="ghost"
@@ -978,9 +1004,20 @@ export default function ProactiveJobDetailPage() {
                 <Button variant="outline" size="sm" onClick={handleCancelEdit}>
                   취소
                 </Button>
-                {submitActions}
+                {submitButton}
               </>
             )}
+          </div>
+        )}
+
+        {/* 편집의 저장 막힘 안내(WD-1934) — 버튼 줄에 순서를 바꿔 넣는 것으로는 부족하다: 머리글이 flex-wrap 이라 버튼 줄이
+            제목 아래로 내려가면 왼쪽 정렬이 되어 앞의 안내가 버튼을 밀고, 중간 폭에서는 안내의 폭 때문에 줄이 바뀐다.
+            흐름 안의 별도 줄은 본문 전체를 밀어 본문 클릭이 빗나간다. 그래서 흐름에서 빼 머리글 아래 여백
+            (space-y-6 = 24px)에 그린다 — 안내 하나(16px)는 탭과 겹치지 않는다. 둘이 좁은 폭에서
+            두 줄이 되면 아래와 조금 겹치므로, 아래 탭·링크의 클릭을 가로채지 않게 한다(pointer-events-none). */}
+        {!isNew && isEditing && (
+          <div className="pointer-events-none absolute top-full right-0 mt-0.5 flex max-w-full flex-wrap justify-end gap-x-2 leading-4">
+            {submitHints}
           </div>
         )}
       </header>
@@ -1060,17 +1097,19 @@ export default function ProactiveJobDetailPage() {
       </Tabs>
 
       {/* 신규 폼 하단 액션 바 — 헤더가 스크롤아웃돼 제출이 불가능하다(WD-1524) — 데이터셋 생성과 같은 하단 버튼 패턴.
-          힌트·만들기는 위 submitActions 를 그대로 그려 같은 블록이 두 곳에 렌더되지 않는다.
+          힌트·만들기는 위 submitHints·submitButton 을 그대로 그려 같은 선언이 두 곳에 렌더되지 않는다.
+          왼쪽 정렬이라 안내는 버튼들 뒤에 둔다 — 안내가 나타나도 버튼이 밀리지 않게(WD-1934).
           좁은 화면에서 줄바꿈·정렬을 잃지 않게(WD-1524 리뷰 지적) — 헤더가 WD-295 로 가졌던
           flex-wrap(줄바꿈)·items-center(힌트 span 세로 정렬)를 하단 바도 갖는다. */}
       {isNew && (
         <div className="flex flex-wrap items-center gap-2" data-testid="job-create-bottom-action">
-          {submitActions}
+          {submitButton}
           {/* 취소는 헤더 뒤로가기(aria-label 목록으로)와 같은 handleBackClick — 떠나기 가드를 그대로 지난다.
-              높이는 submitActions 의 만들기(size="sm")와 같도록 sm — 두 버튼이 다른 높이로 나란히 보이지 않게 */}
+              높이는 submitButton 의 만들기(size="sm")와 같도록 sm — 두 버튼이 다른 높이로 나란히 보이지 않게 */}
           <Button type="button" variant="outline" size="sm" onClick={handleBackClick}>
             취소
           </Button>
+          {submitHints}
         </div>
       )}
 

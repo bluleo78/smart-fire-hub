@@ -749,6 +749,27 @@ describe('스마트 작업 편집 — 동시 편집 충돌 (WD-364)', () => {
     expect(server.name()).toBe('내 이름');
   });
 
+  it('저장을 기다리는 사이 친 틀린 외부 이메일이 있으면 「내 변경으로 덮어쓰기」도 보내지 않고 이유를 알린다 (WD-1934)', async () => {
+    const gate = createGate();
+    const put = captureRequests('put', '/proactive/jobs/1', async () => {
+      await gate.promise;
+      return HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' }, { status: 409 });
+    });
+    const config = { channels: [{ type: 'EMAIL', recipientUserIds: [], recipientEmails: [] }] };
+    const { user } = renderDetail({ job: createJob({ id: 1, config }), handlers: [put.handler] });
+
+    await enterEdit(user);
+    await user.click(saveButton());
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.type(screen.getByPlaceholderText('이메일 입력 후 Enter'), 'boss@example');
+    await user.tab();
+    gate.release();
+    await user.click(within(await conflictDialog()).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await findToast('개요 탭의 외부 이메일 칸에 남은 주소를 고치거나 지운 뒤 저장하세요.');
+    expect(put.calls).toHaveLength(1); // 덮어쓰기 요청은 나가지 않았다
+  });
+
   it('편집 중 재조회로 다른 곳의 저장을 받아도 기준 버전이 멈춰 있다가 저장은 409 충돌 창으로 간다 (WD-1042 반려)', async () => {
     // 값 시드(폼 내용)는 멈추는데 기준 버전만 서버를 따라가면, 재조회로 받은 뒤 내 저장이 409 없이 남의 변경을 덮어쓴다(WD-364 무력화).
     // 실행 중 작업의 5초 폴링 대신 같은 재조회를 쿼리 무효화로 일으킨다(응답이 바뀐 상세를 새로 받는 경로는 같다).

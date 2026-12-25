@@ -9,9 +9,14 @@
  * 판정 태그 @layout — 스크롤 끝에서 뷰포트 안에 보이는지(뷰포트 기하)를 보는 시험이라 happy-dom 이 재지 못한다.
  */
 
+import type { Page } from '@playwright/test';
+
+import { createJob } from '../../factories/ai-insight.factory';
 import { mockProactivePermissions, setupJobDetailMocks, setupNewJobMocks } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { expectUnsavedChangesDialogOpen, unsavedChangesDialog } from '../../fixtures/dialog.fixture';
+import { scrollMainTo } from '../../fixtures/main-scroll';
 
 test.describe('스마트 작업 신규 폼 — 하단 제출 액션 바 (WD-1524)', () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
@@ -137,6 +142,109 @@ test.describe('리포트 양식 신규 폼 — 하단 제출 액션 바 (WD-1524
       // 헤더와 하단 바에 같은 블록을 그리면 2건이 되어 strict mode 단언이 깨진다(WD-1524)
       await expect(page.getByRole('button', { name: '만들기', exact: true })).toHaveCount(1);
       await expect(page.getByRole('button', { name: '취소', exact: true })).toHaveCount(1);
+    },
+  );
+});
+
+// 외부 이메일 칸의 오류는 blur 순간에 생긴다. 버튼을 누르는 mousedown 이 blur 를 일으키므로, 안내가 버튼을 옆으로 밀면
+// mouseup 이 빗나가 클릭이 사라진다(WD-1934). 새 작업은 칸 아래 오류 줄만큼 하단 바가 내려가는 것이 원래 동작이라 x 만 본다.
+test.describe('스마트 작업 — 외부 이메일 안내와 버튼 위치 (WD-1934)', () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await mockProactivePermissions(page);
+  });
+
+  /** 버튼의 화면 위치 */
+  const boxOf = async (page: Page, name: string) => {
+    const box = await page.getByRole('button', { name, exact: true }).boundingBox();
+    if (!box) throw new Error(`${name} 버튼이 화면에 없다`);
+    return box;
+  };
+
+  test(
+    '편집: 받지 못한 외부 이메일을 친 채 취소를 한 번 누르면 이탈 확인이 뜬다',
+    { tag: ['@layout'] },
+    async ({ authenticatedPage: page }) => {
+      await setupJobDetailMocks(page, 1);
+      await page.goto('/ai-insights/jobs/1');
+      await page.getByRole('button', { name: '편집' }).click();
+      await page.getByRole('checkbox', { name: '이메일' }).click();
+      // Enter·blur 없이 칸에 남겨 둔다 — blur 는 아래 마우스 누름이 일으킨다
+      await page.getByPlaceholder('이메일 입력 후 Enter').fill('boss@example');
+      // fill 이 칸을 보이려고 main 을 스크롤해 머리글이 화면 밖일 수 있다 — 포커스는 둔 채 맨 위로 올려야 마우스가 닿는다
+      await scrollMainTo(page, 0);
+      await expect(page.getByRole('button', { name: '취소', exact: true })).toBeInViewport();
+
+      const cancel = await boxOf(page, '취소');
+      const save = await boxOf(page, '저장');
+      await page.mouse.move(cancel.x + cancel.width / 2, cancel.y + cancel.height / 2);
+      await page.mouse.down();
+      await page.mouse.up();
+
+      await expectUnsavedChangesDialogOpen(page);
+      await expect(page.locator('#job-email-invalid-hint')).toHaveCount(1);
+      // 대화상자가 떠 있으면 배경 버튼은 접근성 트리에서 빠지므로 닫고 잰다
+      await unsavedChangesDialog(page).getByRole('button', { name: '취소', exact: true }).click();
+      await expect(unsavedChangesDialog(page)).toHaveCount(0);
+      expect(Math.abs((await boxOf(page, '취소')).x - cancel.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs((await boxOf(page, '저장')).x - save.x)).toBeLessThanOrEqual(1);
+    },
+  );
+
+  // 머리글은 flex-wrap 이라 버튼 줄이 제목 아래로 내려가면 왼쪽 정렬이 되고, 중간 폭에서는 안내의 폭 때문에 비로소 줄이
+  // 바뀔 수 있다 — 좁은 폭·중간 폭·넓은 폭에서 x·y 를 모두 잰다. 긴 이름은 1280px 에서 버튼 줄과 자리를 다투는 길이다.
+  for (const width of [390, 768, 1280]) {
+    test(
+      `편집 ${width}px: 안내가 나타나도 취소·저장이 그 자리에 있고 안내는 탭 위에 다 보인다`,
+      { tag: ['@layout'] },
+      async ({ authenticatedPage: page }) => {
+        const name = '매일 오전 운영 현황과 이상 징후를 정리해 담당자에게 보내는 리포트';
+        await page.setViewportSize({ width, height: 800 });
+        await setupJobDetailMocks(page, 1);
+        await mockApi(page, 'GET', '/api/v1/proactive/jobs/1', createJob({ id: 1, name }));
+        await page.goto('/ai-insights/jobs/1');
+        await expect(page.getByRole('heading', { name })).toBeVisible();
+        await page.getByRole('button', { name: '편집' }).click();
+        await page.getByRole('checkbox', { name: '이메일' }).click();
+        const emailBox = page.getByPlaceholder('이메일 입력 후 Enter');
+        await emailBox.fill('boss@example');
+        await scrollMainTo(page, 0);
+
+        const cancel = await boxOf(page, '취소');
+        const save = await boxOf(page, '저장');
+        await emailBox.blur();
+        const hint = page.locator('#job-email-invalid-hint');
+        await expect(hint).toBeInViewport({ ratio: 1 });
+
+        for (const [label, before] of [['취소', cancel], ['저장', save]] as const) {
+          const after = await boxOf(page, label);
+          expect(Math.abs(after.x - before.x), `${label} x`).toBeLessThanOrEqual(1);
+          expect(Math.abs(after.y - before.y), `${label} y`).toBeLessThanOrEqual(1);
+        }
+        const hintBox = await hint.boundingBox();
+        const tabs = await page.getByRole('tablist').boundingBox();
+        expect(hintBox!.y + hintBox!.height).toBeLessThanOrEqual(tabs!.y);
+      },
+    );
+  }
+
+  test(
+    '새 작업: 안내가 나타나도 만들기·취소의 x 좌표가 그대로다',
+    { tag: ['@layout'] },
+    async ({ authenticatedPage: page }) => {
+      await setupNewJobMocks(page);
+      await page.goto('/ai-insights/jobs/new');
+      await page.getByRole('checkbox', { name: '이메일' }).click();
+      const emailBox = page.getByPlaceholder('이메일 입력 후 Enter');
+      await emailBox.fill('boss@example');
+
+      const create = await boxOf(page, '만들기');
+      const cancel = await boxOf(page, '취소');
+      await emailBox.blur();
+
+      const bottomBar = page.getByTestId('job-create-bottom-action');
+      await expect(bottomBar.locator('#job-email-invalid-hint')).toHaveCount(1);
+      expect(Math.abs((await boxOf(page, '만들기')).x - create.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs((await boxOf(page, '취소')).x - cancel.x)).toBeLessThanOrEqual(1);
     },
   );
 });
