@@ -29,6 +29,13 @@ export function columnNameLengthError(name: string): string | undefined {
 export const COLUMN_NAME_DUPLICATE_MESSAGE = '이미 있는 컬럼명입니다';
 export const FIELD_NAME_DUPLICATE_MESSAGE = '이미 있는 필드명입니다';
 
+// 이름 칸의 빈 값·길이 초과 안내 — 중복 안내와 같이 각 화면의 입력 라벨을 따른다(생성 화면 「컬럼명」, 필드 대화상자 「필드명」).
+export const COLUMN_NAME_MESSAGES = { required: '컬럼명을 입력하세요', tooLong: COLUMN_NAME_MAX_MESSAGE };
+export const FIELD_NAME_MESSAGES = {
+  required: '필드명을 입력하세요',
+  tooLong: `필드명은 ${MAX_COLUMN_NAME_LENGTH}자 이하여야 합니다`,
+};
+
 // 시스템 예약 컬럼명 — 백엔드 DataTableStore.SYSTEM_COLUMN_NAMES(앱 예약어, 물리 테이블이 직접 쓰는 이름)와 같아야 한다.
 // 화면은 백엔드와 무관한 앱 예약어만 미리 검사한다. DB 별 예약어(PG 시스템 컬럼 xmin·ctid 등, WD-564)는 화면이 테넌트 저장소
 // 백엔드를 모르므로 여기 넣지 않는다 — 서버가 400 과 예약어 안내로 거부한다.
@@ -85,11 +92,11 @@ function varcharMaxLengthSchema(maxVarcharLength: number) {
 }
 
 /** 컬럼 정의의 공통 필드(WD-636) — 추가·생성(기본 키 필수)과 수정(기본 키 선택)이 같은 정의를 쓴다. */
-function columnObject(maxVarcharLength: number) {
+function columnObject(maxVarcharLength: number, nameMessages = COLUMN_NAME_MESSAGES) {
   return z.object({
     columnName: z.string()
-      .min(1, '컬럼명을 입력하세요')
-      .max(MAX_COLUMN_NAME_LENGTH, COLUMN_NAME_MAX_MESSAGE)
+      .min(1, nameMessages.required)
+      .max(MAX_COLUMN_NAME_LENGTH, nameMessages.tooLong)
       .regex(columnNameRegex, '영문 소문자, 숫자, 밑줄만 사용 가능합니다 (소문자로 시작)'),
     displayName: z.string().max(100, '표시 이름은 100자 이하여야 합니다').optional().or(z.literal('')),
     dataType: z.enum(['TEXT', 'VARCHAR', 'INTEGER', 'DECIMAL', 'BOOLEAN', 'DATE', 'TIMESTAMP', 'GEOMETRY'], {
@@ -128,8 +135,11 @@ function withColumnRules<T extends z.ZodType<ColumnRuleFields>>(schema: T, lengt
 }
 
 /** 컬럼 정의 스키마를 VARCHAR 길이 상한과 함께 만든다(WD-636) — 생성 폼·필드 추가 대화상자가 저장소 상한으로 쓴다. */
-export function makeDatasetColumnSchema(maxVarcharLength: number = DEFAULT_MAX_VARCHAR_LENGTH) {
-  return withColumnRules(columnObject(maxVarcharLength));
+export function makeDatasetColumnSchema(
+  maxVarcharLength: number = DEFAULT_MAX_VARCHAR_LENGTH,
+  nameMessages = COLUMN_NAME_MESSAGES,
+) {
+  return withColumnRules(columnObject(maxVarcharLength, nameMessages));
 }
 
 /** 기본 상한(PG 10000)의 컬럼 스키마 — 저장소와 무관한 호출부·타입 추론용. */
@@ -201,10 +211,13 @@ export const addColumnSchema = datasetColumnSchema;
  */
 export function makeUpdateColumnSchema(
   maxVarcharLength: number = DEFAULT_MAX_VARCHAR_LENGTH,
-  { lengthLocked = false }: { lengthLocked?: boolean } = {},
+  {
+    lengthLocked = false,
+    nameMessages = COLUMN_NAME_MESSAGES,
+  }: { lengthLocked?: boolean; nameMessages?: typeof COLUMN_NAME_MESSAGES } = {},
 ) {
   return withColumnRules(
-    columnObject(maxVarcharLength).extend({ isPrimaryKey: z.boolean().optional() }),
+    columnObject(maxVarcharLength, nameMessages).extend({ isPrimaryKey: z.boolean().optional() }),
     lengthLocked,
   );
 }

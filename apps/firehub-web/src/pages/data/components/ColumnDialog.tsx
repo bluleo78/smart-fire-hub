@@ -22,6 +22,7 @@ import { handleApiError } from '../../../lib/api-error';
 import type { AddColumnFormData, UpdateColumnFormData } from '../../../lib/validations/dataset';
 import {
   FIELD_NAME_DUPLICATE_MESSAGE,
+  FIELD_NAME_MESSAGES,
   makeDatasetColumnSchema,
   makeUpdateColumnSchema,
   reservedColumnNameError,
@@ -96,12 +97,15 @@ export function ColumnDialog({
   const maxLengthLocked = mode === 'edit' && hasData;
   const typeLocked = mode === 'edit' && (hasData || isCurrentColumnGeometry);
 
-  // 저장소 상한·길이 잠금이 바뀔 때만 스키마를 다시 만든다(WD-636) — 추가 스키마는 생성 폼 컬럼 스키마와 같다.
+  // 저장소 상한·길이 잠금이 바뀔 때만 스키마를 다시 만든다(WD-636) — 추가 규칙은 생성 폼 컬럼과 같고 이름 안내만 「필드명」이다.
   const schema = useMemo(
     () =>
       mode === 'add'
-        ? makeDatasetColumnSchema(maxVarcharLength)
-        : makeUpdateColumnSchema(maxVarcharLength, { lengthLocked: maxLengthLocked }),
+        ? makeDatasetColumnSchema(maxVarcharLength, FIELD_NAME_MESSAGES)
+        : makeUpdateColumnSchema(maxVarcharLength, {
+            lengthLocked: maxLengthLocked,
+            nameMessages: FIELD_NAME_MESSAGES,
+          }),
     [mode, maxVarcharLength, maxLengthLocked],
   );
 

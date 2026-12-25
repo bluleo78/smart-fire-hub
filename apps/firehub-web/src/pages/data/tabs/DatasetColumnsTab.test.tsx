@@ -924,7 +924,7 @@ describe('필드 탭 — 필드 추가', () => {
     await user.paste('c_' + 'x'.repeat(62));
     await user.click(within(dialog).getByRole('button', { name: '추가' }));
 
-    expect(await screen.findByText('컬럼명은 63자 이하여야 합니다')).toBeInTheDocument();
+    expect(await screen.findByText('필드명은 63자 이하여야 합니다')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     await expectNoRequest(add.calls);
   });
@@ -985,6 +985,18 @@ describe('필드 탭 — 필드 수정', () => {
 
     expect(await screen.findByText('설명은 255자 이하여야 합니다')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await expectNoRequest(update.calls);
+  });
+
+  // 수정 대화상자도 이름 칸 라벨(「필드명」)대로 안내해야 한다 (WD-1947 리뷰 후속)
+  it('필드명을 비우고 수정하면 「필드명을 입력하세요」가 표시되고 PUT 요청이 발생하지 않는다', async () => {
+    const update = captureRequests('put', '/datasets/5/columns/2');
+    const { user, dialog } = await openEditDialog({ ...DATASET_5, rowCount: 0 }, 'name', [update.handler]);
+
+    await user.clear(within(dialog).getByRole('textbox', { name: '필드명' }));
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    expect(await screen.findByText('필드명을 입력하세요')).toBeInTheDocument();
     await expectNoRequest(update.calls);
   });
 

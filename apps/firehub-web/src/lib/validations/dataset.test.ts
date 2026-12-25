@@ -7,6 +7,7 @@ import {
   columnNameLengthError,
   createDatasetSchema,
   FIELD_NAME_DUPLICATE_MESSAGE,
+  FIELD_NAME_MESSAGES,
   findDuplicateColumnIndexes,
   makeCreateDatasetSchema,
   makeDatasetColumnSchema,
@@ -78,6 +79,17 @@ describe('데이터셋 이름 길이 상한 (WD-95)', () => {
     const r = updateColumnSchema.safeParse(column(nameOf('c_', 64)));
     expect(r.success).toBe(false);
     expect(messageAt(r, 'columnName')).toBe('컬럼명은 63자 이하여야 합니다');
+  });
+
+  it('필드 대화상자 스키마는 빈 값·길이 초과를 「필드명」으로 안내한다', () => {
+    const schemas = [
+      makeDatasetColumnSchema(undefined, FIELD_NAME_MESSAGES),
+      makeUpdateColumnSchema(undefined, { nameMessages: FIELD_NAME_MESSAGES }),
+    ];
+    for (const schema of schemas) {
+      expect(messageAt(schema.safeParse(column('')), 'columnName')).toBe('필드명을 입력하세요');
+      expect(messageAt(schema.safeParse(column(nameOf('c_', 64))), 'columnName')).toBe('필드명은 63자 이하여야 합니다');
+    }
   });
 
   it('즉시 반영 입력용 columnNameLengthError 는 63자 경계에서 같은 문구를 돌려준다', () => {
