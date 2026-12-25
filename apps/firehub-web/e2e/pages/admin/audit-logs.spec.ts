@@ -8,6 +8,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
 import { simulateOverlongCompositionEnd } from '../../fixtures/base.fixture';
 import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
 import { enterWithListError } from '../../fixtures/list-retry';
+import { expectWrapped } from '../../fixtures/long-name-layout';
 import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
 
 /**
@@ -794,5 +795,16 @@ test.describe('감사 로그 필터 — 가벼운 선택 (WD-1414)', () => {
     await expect(page.getByRole('option', { name: '전체 리소스' })).toBeFocused();
     await page.keyboard.press('s');
     await expect(page.getByRole('option', { name: 'SMTP 설정' })).toBeFocused();
+  });
+
+  test('사용자 필터의 공백 없는 긴 이름은 팝업 안에서 줄바꿈된다 (WD-1968)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    const name = `Administrator_${'B'.repeat(36)}`;
+    await setupAuditLogMocks(page, 1);
+    await mockApi(page, 'GET', '/api/v1/users', createPageResponse([createUser({ id: 7, name, username: 'longname' })]));
+    await page.goto('/admin/audit-logs');
+
+    await page.getByRole('combobox', { name: '사용자 필터', exact: true }).click();
+
+    await expectWrapped(page.getByRole('option', { name: `${name} (longname)` }));
   });
 });

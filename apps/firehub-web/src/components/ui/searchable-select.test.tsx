@@ -420,3 +420,43 @@ describe('SearchableSelect 한글 조합 Esc (WD-1754)', () => {
     await waitFor(() => expect(input).not.toBeInTheDocument());
   });
 });
+
+describe('SearchableSelect 검색어를 지웠을 때 (WD-1968 리뷰 후속)', () => {
+  const FRUITS = [
+    { value: 'a', label: 'big banana apple' },
+    { value: 'b', label: 'apple' },
+    { value: 'c', label: 'cherry' },
+  ];
+
+  it('다 지우면 고른 값을 다시 강조해, Enter 가 선택을 풀지 않는다', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<SearchableSelect allowClear options={FRUITS} value="c" onChange={onChange} />);
+    await user.click(screen.getByRole('combobox'));
+    const input = screen.getByRole('combobox', { name: /검색/ });
+
+    await user.type(input, 'apple');
+    await user.clear(input);
+    await waitFor(() => expect(screen.getByRole('option', { name: 'cherry' })).toHaveAttribute('aria-selected', 'true'));
+    // 화면 읽기 프로그램이 따라가는 aria-activedescendant 도 같은 항목을 가리킨다
+    await waitFor(() => expect(input).toHaveAttribute('aria-activedescendant', screen.getByRole('option', { name: 'cherry' }).id));
+    await user.keyboard('{Enter}');
+
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('다 지우면 항목 순서가 원래대로 돌아온다', async () => {
+    const user = userEvent.setup();
+    render(<SearchableSelect allowClear options={FRUITS} onChange={vi.fn()} />);
+    await user.click(screen.getByRole('combobox'));
+    const input = screen.getByRole('combobox', { name: /검색/ });
+    const names = () => screen.getAllByRole('option').map((o) => o.textContent);
+
+    await user.type(input, 'apple');
+    // 더 잘 맞는 항목이 앞에 온다
+    expect(names()).toEqual(['apple', 'big banana apple']);
+    await user.clear(input);
+
+    expect(names()).toEqual(['선택 안 함', 'big banana apple', 'apple', 'cherry']);
+  });
+});

@@ -1,6 +1,6 @@
 import { defaultFilter } from 'cmdk';
 import { Check, ChevronsUpDown } from 'lucide-react';
-import { type Ref, useMemo, useRef, useState } from 'react';
+import { type Ref, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -26,7 +26,7 @@ export interface SearchableSelectOption {
   value: string;
   label: string;
   /**
-   * 검색에 함께 쓸 낱말(WD-1404) — 보이는 라벨을 가공한 경우(숨은 글자를 \uXXXX 로 보이는 등) 원래 값으로도 찾을 수 있게 cmdk 에 넘긴다.
+   * 검색에 함께 쓸 낱말(WD-1404) — 보이는 라벨을 가공한 경우(숨은 글자를 \uXXXX 로 보이는 등) 원래 값으로도 찾을 수 있게 검색 판정(searchOptions)에 쓴다.
    */
   keywords?: string[];
 }
@@ -67,8 +67,8 @@ interface SearchableSelectProps {
   contentClassName?: string;
   /**
    * 검색 칸 값이 바뀔 때마다 알린다(WD-1413) — 호출부가 입력한 검색어로 서버에서 옵션을 다시 불러오는 「서버 검색」용.
-   * 팝업이 닫혀 검색 칸이 비워질 때도 `''` 로 알린다. 안 주면 기존처럼 cmdk 가 옵션을 라벨·keywords 로만 걸러낸다.
-   * 걸러내기는 끄지 않으므로 서버 결과도 라벨·keywords 로 한 번 더 걸러진다(호출부가 keywords 를 알아서 맞춘다).
+   * 팝업이 닫혀 검색 칸이 비워질 때도 `''` 로 알린다. 안 주면 옵션을 라벨·keywords 로만 걸러낸다.
+   * 서버 결과도 이 컴포넌트가 라벨·keywords 로 한 번 더 걸러내고 정렬한다(호출부가 keywords 를 알아서 맞춘다).
    */
   onSearchChange?: (search: string) => void;
   /** 검색 칸 입력 길이 상한(WD-1413 리뷰) — 서버 검색어가 서버 상한을 넘어 400 이 되지 않게 호출부가 건다. 안 주면 제한 없음 */
@@ -92,6 +92,20 @@ interface SearchableSelectProps {
  * 「선택 안 함」 항목의 cmdk 값(WD-1404 리뷰 후속) — 옵션 값(고유 id)과 겹치지 않게 따로 둔다.
  */
 const CLEAR_ITEM_VALUE = '__searchable-select-clear__';
+
+/**
+ * 검색어에 맞는 옵션을 잘 맞는 순서로 돌려준다(점수가 같으면 원래 순서). 검색어가 없으면 원래 목록 그대로.
+ * 판정은 cmdk 의 것 — 라벨이 주 문구, keywords 는 보조 낱말.
+ * 왜 cmdk 에 맡기지 않나(WD-1968 리뷰 후속): cmdk 는 DOM 노드를 직접 옮겨 정렬해, 검색어를 지워도 순서가 돌아오지 않는다.
+ */
+function searchOptions(options: SearchableSelectOption[], search: string) {
+  if (!search) return options;
+  return options
+    .map((option) => ({ option, score: defaultFilter(option.label, search, option.keywords?.map((k) => k.trim())) }))
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(({ option }) => option);
+}
 
 export function SearchableSelect({
   value,
@@ -122,6 +136,7 @@ export function SearchableSelect({
   const [open, setOpen] = useState(false);
   // WD-1413: 검색 칸 값을 직접 쥔다 — 닫을 때 비우고 호출부에 알리기 위해(PopoverContent 는 닫히면 사라져 cmdk 내부 값만으로는 알 수 없다)
   const [search, setSearch] = useState('');
+  const listRef = useRef<HTMLDivElement>(null);
   // WD-1462: 「다시 시도」 후 초점을 되돌릴 검색 칸 — 검색 칸은 loading 으로 바뀌어도 남아 있다
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -132,8 +147,21 @@ export function SearchableSelect({
     inputRef.current?.focus();
   };
 
+  // 검색어를 다 지웠을 때 고른 값을 다시 강조한다 — 그대로 두면 첫 항목(해제 항목)이 강조돼 Enter 가 선택을 지운다.
+  // cmdk 가 검색어가 바뀔 때마다 첫 항목을 고르므로 그 렌더가 끝난 뒤(setTimeout)에 되돌린다.
+  // 되돌리기는 cmdk 의 마우스 올림 경로(pointermove)로 한다 — value prop 으로 쥐면 검색 칸의 aria-activedescendant 가 따라오지 않는다.
+  const restoreHighlight = (selected: string) => {
+    setTimeout(() => {
+      if (inputRef.current?.value !== '') return;
+      const item = listRef.current?.querySelector(`[cmdk-item][data-value="${CSS.escape(selected)}"]`);
+      item?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+      item?.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
   // 검색 칸 입력 — 내부 값을 갱신하고 호출부에 알린다
   const handleSearchChange = (next: string) => {
+    if (!next && search && options.some((o) => o.value === value)) restoreHighlight(value!.trim());
     setSearch(next);
     onSearchChange?.(next);
   };
@@ -149,20 +177,10 @@ export function SearchableSelect({
   // 현재 선택된 옵션의 라벨 — 트리거 버튼에 표시
   const selectedLabel = options.find((o) => o.value === value)?.label;
 
-  /**
-   * cmdk 검색 판정(WD-1404 리뷰 후속) — 항목 value 는 고유 옵션 값(id)이라 검색 문구로 쓰지 않고, 값→라벨 표로 라벨을 찾아
-   * 주 문구로 점수를 매긴다(keywords 는 보조 낱말 그대로). id 숫자로 엉뚱한 항목이 걸리지 않게.
-   * cmdk 는 항목 value 를 trim 해 넘기므로 표의 키도 trim 한다.
-   */
-  const filterByLabel = useMemo(() => {
-    const labelByValue = new Map(options.map((o) => [o.value.trim(), o.label]));
-    return (itemValue: string, search: string, keywords?: string[]) => {
-      // WD-1968: 해제 항목은 검색 대상이 아니다 — 검색어가 있으면 숨긴다. 남겨 두면 첫 항목이 돼 Enter 가 선택을 지우고,
-      // 일치 옵션이 없어도 emptyText 가 안 보인다(cmdk 는 검색어가 빈 동안에는 이 판정을 부르지 않는다).
-      if (itemValue === CLEAR_ITEM_VALUE) return search ? 0 : 1;
-      return defaultFilter(labelByValue.get(itemValue) ?? '', search, keywords);
-    };
-  }, [options]);
+  // WD-1968: 해제 항목은 검색 대상이 아니다 — 검색어가 있으면 숨긴다. 남겨 두면 첫 항목이 돼 Enter 가 선택을 지우고,
+  // 일치 옵션이 없어도 emptyText 가 안 보인다.
+  const showClear = allowClear && !search;
+  const visibleOptions = searchOptions(options, search);
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -194,14 +212,16 @@ export function SearchableSelect({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        className={cn('w-(--radix-popover-trigger-width) p-0', contentClassName)}
+        // 띄어쓰기 없는 긴 이름이 팝업 밖으로 잘리지 않게 줄을 바꾼다(WD-1968, 상속 속성이라 항목에 적용된다)
+        className={cn('w-(--radix-popover-trigger-width) p-0 wrap-anywhere', contentClassName)}
         align="start"
         aria-label={searchName}
         onEscapeKeyDown={keepOpenOnImeEscape}
       >
         {/* WD-1404: 열 때 지금 고른 항목을 강조해 시작한다(cmdk 기본은 첫 항목) — 고른 값이 없으면 기본 동작.
-            리뷰 후속: 항목 value 를 고유 옵션 값으로 둬, 라벨이 같거나 앞뒤 공백이 있어도 고른 항목 하나만 강조된다 */}
-        <Command label={searchName} defaultValue={value?.trim() /* cmdk 가 항목 value 를 trim 하므로 맞춘다 */} filter={filterByLabel}>
+            리뷰 후속: 항목 value 를 고유 옵션 값으로 둬, 라벨이 같거나 앞뒤 공백이 있어도 고른 항목 하나만 강조된다.
+            걸러내기·정렬은 위 searchOptions 가 한다 */}
+        <Command label={searchName} defaultValue={value?.trim() /* cmdk 가 항목 value 를 trim 하므로 맞춘다 */} shouldFilter={false}>
           <CommandInput ref={inputRef} placeholder={searchPlaceholder} value={search} onValueChange={handleSearchChange} maxLength={searchMaxLength} />
           {/* WD-1413 리뷰 후속: 불러오기 실패 알림(role=alert)과 「다시 시도」 버튼은 listbox(option·group 만 허용) 밖 — 검색 칸과
               목록 사이에 둔다. 목록 안에 두면 화면 읽기 프로그램이 건너뛰거나 키보드 순서가 어색해진다.
@@ -227,10 +247,11 @@ export function SearchableSelect({
               )}
             </div>
           )}
-          <CommandList>
+          <CommandList ref={listRef}>
             {!(error && !loading) && <CommandEmpty>{loading ? loadingText : emptyText}</CommandEmpty>}
-            <CommandGroup>
-              {allowClear && (
+            {/* 보일 항목이 없으면 그룹째 빼 빈 안내 아래에 여백이 남지 않게 한다 */}
+            {(showClear || visibleOptions.length > 0) && <CommandGroup>
+              {showClear && (
                 <CommandItem
                   value={CLEAR_ITEM_VALUE}
                   onSelect={() => {
@@ -248,11 +269,10 @@ export function SearchableSelect({
                   <span className="text-muted-foreground">{clearLabel}</span>
                 </CommandItem>
               )}
-              {options.map((opt) => (
+              {visibleOptions.map((opt) => (
                 <CommandItem
                   key={opt.value}
                   value={opt.value}
-                  keywords={opt.keywords}
                   onSelect={() => {
                     // WD-1404: 이미 고른 값을 다시 고르면 닫기만 한다 — Radix Select(onValueChange)처럼 값이 바뀔 때만 알린다.
                     // 호출부가 바뀜에 기대는 부수효과(첫 쪽으로 되돌리기 등)를 같은 값 재선택에서 일으키지 않게.
@@ -269,7 +289,7 @@ export function SearchableSelect({
                   {opt.label}
                 </CommandItem>
               ))}
-            </CommandGroup>
+            </CommandGroup>}
           </CommandList>
         </Command>
       </PopoverContent>
