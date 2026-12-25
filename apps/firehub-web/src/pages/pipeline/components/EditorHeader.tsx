@@ -88,6 +88,8 @@ export function EditorHeader({
   // 편집 중 이름이 비었으면(공백만도 비어 있음) 이름 칸 아래에 입력 안내를 보인다(WD-812).
   // 저장 버튼·「저장 후 실행」도 이 값으로 끈다 — 저장 검증과 같은 판정(isPipelineNameBlank)이라 안내·버튼·검증이 어긋나지 않는다(WD-1090)
   const showNameHint = !readOnly && isPipelineNameBlank(state.name);
+  // 이름 칸 옆(좁은 편집 화면에서는 둘째 줄)의 상태 줄을 그리는지 — 상태 줄과 Spacer 가 함께 쓴다(WD-1966)
+  const showStatusLine = showNameHint || state.isDirty;
 
   function handleExecuteClick() {
     if (state.isDirty) {
@@ -107,9 +109,16 @@ export function EditorHeader({
 
   return (
     // 모바일(375~430px)에서도 버튼이 화면 안에 들어오게 한다(WD-342) — 바깥 편집기 영역이 overflow-hidden 이라
-    // 머리글이 넘치면 「저장」·「수정」이 잘려 누를 수 없었다. 좁은 화면에서는 이름 칸이 줄어들고 버튼은 아이콘만 보인다
+    // 머리글이 넘치면 「저장」·「수정」이 잘려 누를 수 없었다. 좁은 화면에서는 버튼이 아이콘만 보인다
     // (글자는 sr-only 로 남겨 스크린리더·접근 이름은 그대로).
-    <header className="h-14 border-b flex items-center px-2 gap-2 sm:px-4 sm:gap-3">
+    // 640px 미만 편집 모드는 두 줄로 접는다(WD-1966) — 한 줄에 다 두면 이름 칸이 94px 까지 눌렸다. 첫 줄은 뒤로 가기·이름 칸,
+    // 둘째 줄은 상태 줄과 버튼이다. DOM 순서는 그대로라 Tab 순서가 보이는 순서와 같다. 조회 모드와 640px 이상은 56px 한 줄이다.
+    <header
+      className={cn(
+        'h-14 border-b flex items-center px-2 gap-2 sm:px-4 sm:gap-3',
+        !readOnly && 'max-sm:h-auto max-sm:flex-wrap max-sm:py-2',
+      )}
+    >
       {/* 뒤로 가기 — 목록으로 가는 링크 하나로 렌더링한다(WD-527). 예전엔 <a> 안에 <button> 을 중첩해(대화형 요소 중첩)
           같은 컨트롤에 Tab 이 두 번(링크 → 안쪽 버튼) 멈추고 스크린리더도 두 번 안내했다. asChild 로 버튼 모양만 링크에 입힌다. */}
       <Button asChild variant="ghost" size="icon">
@@ -126,7 +135,9 @@ export function EditorHeader({
         // 이름 칸과 상태 줄(미저장·이름 안내)을 한 줄에 나란히 둔다(WD-1224 리뷰 후속). 예전엔 상태 줄을 이름 칸 아래에
         // 쌓은 열을 통째로 가운데 정렬해, 상태 줄이 보이는 동안 이름 칸이 같은 줄 버튼보다 약 8px 위에 놓였다.
         // 56px 머리글에서 36px 칸 아래 남는 자리는 9px 라 12px 글자 줄을 칸 밑에 둘 수 없다 — 그래서 옆으로 옮긴다.
-        className="flex min-w-0 items-center gap-2"
+        // 640px 미만 편집 모드에서는 이 묶음을 풀어(contents) 이름 칸과 상태 줄이 머리글의 flex 항목으로 줄을 나눠 갖는다(WD-1966).
+        // 요소와 ref 는 그대로라 「수정」 뒤 이름 칸 포커스 이동(WD-415)은 바뀌지 않는다.
+        className={cn('flex min-w-0 items-center gap-2', !readOnly && 'max-sm:contents')}
       >
         {readOnly ? (
           // 긴 이름은 400px 에서 말줄임되고, 잘렸을 때만 title 로 전체 이름을 보인다(WD-663, WD-517 원칙)
@@ -136,9 +147,10 @@ export function EditorHeader({
           />
         ) : (
           // 이름 칸 오른쪽에 FormField 와 같은 모양의 작은 필수 표시(*)를 늘 둔다(WD-812 반려 수정).
-          // 머리글이 56px 라 보이는 라벨 줄은 달 수 없어 칸과 한 줄에 두어 높이를 그대로 지킨다.
+          // 머리글에 보이는 라벨 줄을 따로 두지 않아(640px 이상은 56px 한 줄) 칸과 한 줄에 둔다.
           // 표시는 장식이라 aria-hidden 으로 감추고, 필수임은 칸의 aria-required 로 스크린리더에 알린다.
-          <div className="flex min-w-0 items-center">
+          // 640px 미만에서는 뒤로 가기 버튼(36px)+간격(8px)을 뺀 첫 줄 전부를 차지해 나머지를 둘째 줄로 보낸다(WD-1966)
+          <div className="flex min-w-0 items-center max-sm:basis-[calc(100%-2.75rem)]">
             <Input
               value={state.name}
               // 저장 중에는 이름도 잠근다 — 저장 요청에 실리지 않은 입력이 응답 뒤 사라지지 않게(WD-953)
@@ -172,23 +184,26 @@ export function EditorHeader({
             </span>
           </div>
         )}
-        {(showNameHint || state.isDirty) && (
-          // 상태 표시는 이름 칸 오른쪽 같은 줄에 둔다(WD-1224 리뷰 후속 — 이름 칸이 버튼과 같은 세로 위치에 오게).
+        {showStatusLine && (
+          // 상태 표시는 640px 이상에서 이름 칸 오른쪽 같은 줄에 둔다(WD-1224 리뷰 후속 — 이름 칸이 버튼과 같은 세로 위치에 오게).
+          // 640px 미만 편집 모드에서는 둘째 줄의 버튼 왼쪽에 놓인다(WD-1966).
           // 이름이 비어도 편집 중이면 「미저장 변경사항」을 잃지 않게 표시를 앞에, 이름 안내를 뒤에 함께 그린다(WD-812).
           // aria-describedby 는 안내 글자만 가리키도록 안내를 자기 span(id)에 둔다.
-          // 좁은 화면(375px)에서 여러 줄로 접히면 머리글 밖으로 넘치므로(WD-812 반려 참고) 줄바꿈을 막고
+          // 좁은 화면에서 글자가 여러 줄로 접히면 머리글이 흐트러지므로(WD-812 반려 참고) 줄바꿈을 막고
           // 안내만 말줄임한다(최소 폭은 남긴다). 스크린리더는 aria-describedby 로 안내 전체를 읽는다.
           // 바깥 줄의 최소 폭을 상태에 맞춰 둔다 — 0 까지 줄면 점(●)이 반쯤 잘리고(라이브 375px), 최소 폭을 두지 않으면
-          // 안내 글자 전체 폭이 최소가 되어 이름 칸이 20px 안팎으로 눌린다. 점만이면 0.75rem, 안내가 있으면 점 + 안내 3rem.
+          // 안내 글자 전체 폭이 최소가 되어 같은 줄의 다른 항목을 밀어낸다. 점만이면 0.75rem, 안내가 있으면 점 + 안내 3rem.
+          // 640px 미만에서는 기준 폭 0 에서 남는 폭만큼 늘어난다(flex-1) — 긴 안내가 버튼을 셋째 줄로 밀지 않는다(WD-1966).
           <span
             className={cn(
               'text-xs text-muted-foreground flex items-center gap-1 overflow-hidden whitespace-nowrap',
               showNameHint ? 'min-w-16' : 'min-w-3',
+              !readOnly && 'max-sm:flex-1',
             )}
           >
             {state.isDirty && (
-              // 좁은 화면(sm 미만)에서는 점(●)만 보이고 「미저장 변경사항」은 sr-only 로 남긴다 — 375px 머리글에서 이름 칸과
-              // 상태 표시가 나눠 쓸 폭이 120px 안팎이라, 글자를 두면 이름 칸이 30~60px 로 눌린다(라이브 실측).
+              // 좁은 화면(sm 미만)에서는 점(●)만 보이고 「미저장 변경사항」은 sr-only 로 남긴다 — 버튼과 같은 줄이라
+              // 글자를 두면 함께 놓이는 이름 안내가 말줄임된다(WD-1966).
               // 점은 편집기 탭의 「저장 안 됨」 관례이고 title 로 전체 뜻을 보이며, 스크린리더는 전체 문구를 그대로 읽는다.
               <span className="shrink-0" title="미저장 변경사항">
                 <span className="text-muted-foreground" aria-hidden="true" data-testid="pipeline-dirty-dot">
@@ -212,8 +227,8 @@ export function EditorHeader({
         )}
       </div>
 
-      {/* Spacer */}
-      <div className="flex-1" />
+      {/* Spacer — 좁은 편집 화면에서 상태 줄이 보이는 동안은 숨긴다. 남는 폭을 상태 줄과 나누면 안내가 잘린다(WD-1966) */}
+      <div className={cn('flex-1', !readOnly && showStatusLine && 'max-sm:hidden')} />
 
       {/*
         재실행 버튼 — 실행 상세 모드에서 종료된 실행(FAILED/COMPLETED/CANCELLED)일 때만 표시.
