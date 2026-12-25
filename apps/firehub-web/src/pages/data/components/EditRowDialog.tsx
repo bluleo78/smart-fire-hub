@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Loader2 } from 'lucide-react';
-import { useEffect,useMemo } from 'react';
+import { type RefObject, useEffect, useMemo, useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 
@@ -31,6 +31,8 @@ interface EditRowDialogProps {
   initialData: Record<string, unknown>;
   /** 저장이 404(다른 곳에서 이미 지운 행)로 끝났을 때 — 부모가 그 행을 선택에서 뺀다 (WD-1996) */
   onRowGone?: (rowId: number) => void;
+  /** 그 404 뒤 창을 닫을 때 초점을 받을 요소 — 창을 연 행이 사라져 돌아갈 버튼이 없다 (WD-1996 리뷰 후속) */
+  rowGoneFocusRef?: RefObject<HTMLElement | null>;
 }
 
 // (#670) BOOLEAN 값이 NULL인 경우, NULL 허용 컬럼이면 NULL을 그대로 보존해야 한다.
@@ -46,7 +48,9 @@ function toFormValue(value: unknown, dataType: string, isNullable: boolean): unk
   return String(value);
 }
 
-export function EditRowDialog({ open, onOpenChange, datasetId, columns, rowId, initialData, onRowGone }: EditRowDialogProps) {
+export function EditRowDialog({ open, onOpenChange, datasetId, columns, rowId, initialData, onRowGone, rowGoneFocusRef }: EditRowDialogProps) {
+  // 저장이 404 로 끝났는지 — 창을 닫을 때 초점이 갈 곳을 가른다
+  const rowGoneRef = useRef(false);
   const editableColumns = useMemo(() => columns.filter((c) => !c.isPrimaryKey), [columns]);
   // (#672) 사용자 정의 PK(NOT NULL) 컬럼 — 편집 폼에서는 읽기 전용으로만 노출한다.
   const primaryKeyColumns = useMemo(() => columns.filter((c) => c.isPrimaryKey), [columns]);
@@ -111,7 +115,10 @@ export function EditRowDialog({ open, onOpenChange, datasetId, columns, rowId, i
       toast.success('행이 수정되었습니다.');
       onOpenChange(false);
     } catch (error) {
-      if (isNotFoundError(error)) onRowGone?.(rowId);
+      if (isNotFoundError(error)) {
+        rowGoneRef.current = true;
+        onRowGone?.(rowId);
+      }
       handleApiError(error, '행 수정에 실패했습니다.');
     }
   };
@@ -121,7 +128,16 @@ export function EditRowDialog({ open, onOpenChange, datasetId, columns, rowId, i
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* WD-1123: vh 는 모바일 주소창을 포함한 높이라 가려지므로 dvh(보이는 높이)로 맞춘다. */}
-      <DialogContent className="max-h-[80dvh] overflow-y-auto overscroll-contain">
+      <DialogContent
+        className="max-h-[80dvh] overflow-y-auto overscroll-contain"
+        // 표의 행은 순번으로 다시 쓰여, 행이 지워지면 창을 연 「수정」 버튼이 다음 행의 버튼이 된다. 기본 복귀에 맡기면
+        // 고르지 않은 행으로 초점이 가므로 막고 직접 옮긴다. 닫히는 동안 배경이 inert 일 수 있어 다음 프레임에 옮긴다 (WD-1996 리뷰 후속)
+        onCloseAutoFocus={(e) => {
+          if (!rowGoneRef.current || !rowGoneFocusRef) return;
+          e.preventDefault();
+          requestAnimationFrame(() => rowGoneFocusRef.current?.focus());
+        }}
+      >
         <DialogHeader>
           <DialogTitle>행 편집 (ID: {rowId})</DialogTitle>
           <DialogDescription className="sr-only">선택한 행의 데이터를 편집합니다.</DialogDescription>

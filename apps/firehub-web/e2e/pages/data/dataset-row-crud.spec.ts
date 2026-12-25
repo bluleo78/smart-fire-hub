@@ -152,6 +152,56 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await expect(aliceRow).not.toHaveAttribute('role', /.*/);
   });
 
+  // 표의 행은 순번으로 다시 쓰여, 초점을 기본 복귀에 맡기면 지워진 행의 버튼 자리에 온 다음 행 버튼으로 간다
+  for (const { name, remaining } of [
+    { name: '다음 행이 있을 때', remaining: [{ id: 2, name: 'Bob', amount: 20, price: 20.75 }] },
+    { name: '마지막 한 행이었을 때', remaining: [] },
+  ]) {
+    test(`(WD-1996) 이미 지워진 행의 수정 창을 닫으면 초점이 표 제목으로 간다 — ${name}`, { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await setupMocks(page);
+      // PUT 이 404 를 받은 뒤부터 행 조회는 그 행이 빠진 표를 준다
+      let deleted = false;
+      const rows = () => (deleted ? remaining : [{ id: 1, name: 'Alice', amount: 10, price: 12.5 }, ...remaining]);
+      await page.route(
+        (url) => url.pathname === '/api/v1/datasets/1/data',
+        (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ columns: datasetDetail.columns, rows: rows(), page: 0, size: 50, totalElements: rows().length, totalPages: 1 }),
+          }),
+      );
+      await page.route(
+        (url) => url.pathname === '/api/v1/datasets/1/data/rows/1',
+        (route) => {
+          deleted = true;
+          return route.fulfill({
+            status: 404,
+            contentType: 'application/json',
+            body: JSON.stringify({ status: 404, message: '행을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.' }),
+          });
+        },
+      );
+
+      await page.goto('/data/datasets/1');
+      await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
+      await page.getByRole('tab', { name: '데이터' }).click();
+      await page.getByRole('button', { name: '행 1 수정' }).focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog');
+      await page.locator('#edit-name').fill('Alice Kb');
+      await dialog.getByRole('button', { name: '저장' }).click();
+
+      // 창 뒤의 표에서 그 행이 빠진 뒤에 닫는다(창이 열린 동안 배경은 접근성 트리에서 빠져 글자로 찾는다)
+      await expect(page.getByText(`데이터 (${remaining.length}행)`)).toBeAttached();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: `데이터 (${remaining.length}행)` })).toBeFocused();
+    });
+  }
+
   test('(WD-977) 쓰기 권한이어도 표가 가로로 넘치지 않고, 행 수정 버튼에 초점이 가도 체크박스 열이 가려지지 않는다', { tag: '@layout' }, async ({
     authenticatedPage: page,
   }) => {
