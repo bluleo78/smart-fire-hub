@@ -40,8 +40,10 @@ import {
 import { TableEmptyRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuth } from '@/hooks/useAuth';
+import { ARIA_DISABLED_CLASS } from '@/lib/ariaDisabled';
 import { formatDateTimeMinute } from '@/lib/formatters';
 import { isForbidden, isNotFound, serverMessage } from '@/lib/http-errors';
+import { preventEnterRepeat } from '@/lib/key-repeat';
 import { NOT_FOUND_TITLE } from '@/lib/page-title';
 import { parseNonNegativeInt, patchSearchParams } from '@/lib/search-params';
 import { eulReul } from '@/lib/utils';
@@ -110,8 +112,9 @@ export default function TenantDetailPage() {
    * 정지/활성화 성공 후 무효화 대상 — 테넌트 상태(상세·목록)만 바뀐다. 멤버십 행은 그대로라 멤버 목록은 다시 읽지 않는다.
    */
   const invalidateTenant = () => {
-    void queryClient.invalidateQueries({ queryKey: ['platform-tenant', tenantId] });
     void queryClient.invalidateQueries({ queryKey: ['platform-tenants'] });
+    // WD-1975: 상세 재조회만 기다릴 수 있게 돌려준다(버튼 상태는 상세가 정하고, 목록은 이 화면과 무관).
+    return queryClient.invalidateQueries({ queryKey: ['platform-tenant', tenantId] });
   };
 
   /**
@@ -130,7 +133,7 @@ export default function TenantDetailPage() {
    * 화면을 위한 낭비 요청이 된다. 다음에 마운트될 때(다시 열기·계정 화면 진입) 낡은 쿼리라 다시 읽는다.
    */
   const invalidateAfterMemberAdd = (addedUserId: number) => {
-    invalidateTenant();
+    void invalidateTenant();
     // 지금 주소의 page — 재조회가 끝난 뒤 값이 달라졌으면 운영자가 그사이 직접 옮긴 것이다.
     const readUrlPage = () => parseNonNegativeInt(new URLSearchParams(window.location.search).get('page'), 0);
     const pageAtAdd = readUrlPage();
@@ -148,7 +151,8 @@ export default function TenantDetailPage() {
     mutationFn: () => tenantsApi.suspend(tenantId),
     onSuccess: () => {
       toast.success('테넌트를 정지했습니다.');
-      invalidateTenant();
+      // WD-1975: 재조회가 끝날 때까지 pending 을 유지한다 — 옛 상태의 버튼을 다시 눌러 요청이 겹치지 않게.
+      return invalidateTenant();
     },
     onError: () => toast.error('테넌트 정지에 실패했습니다.'),
   });
@@ -157,10 +161,14 @@ export default function TenantDetailPage() {
     mutationFn: () => tenantsApi.activate(tenantId),
     onSuccess: () => {
       toast.success('테넌트를 활성화했습니다.');
-      invalidateTenant();
+      // WD-1975: 재조회가 끝날 때까지 pending 을 유지한다 — 옛 상태의 버튼을 다시 눌러 요청이 겹치지 않게.
+      return invalidateTenant();
     },
     onError: () => toast.error('테넌트 활성화에 실패했습니다.'),
   });
+
+  // WD-1975: 버튼이 하나라 문구가 바뀌는 사이 다른 쪽 요청과 겹치지 않게 두 mutation 을 합쳐 본다.
+  const statusPending = suspendMutation.isPending || activateMutation.isPending;
 
   /**
    * 소유자 지정(WD-1132). 결과 처리는 훅 수준 onSuccess/onError 에 둔다 — 확인 창은 확인 즉시 닫히며 언마운트되는데,
@@ -266,23 +274,22 @@ export default function TenantDetailPage() {
 
         {hasPermission('platform:tenant:suspend') && (
           <div className="ml-auto shrink-0">
-            {isActive ? (
-              <Button
-                variant="destructive"
-                onClick={() => setIsSuspendDialogOpen(true)}
-                disabled={suspendMutation.isPending}
-              >
-                테넌트 정지
-              </Button>
-            ) : (
-              // 복구 방향이라 확인을 받지 않는다(D-2).
-              <Button
-                onClick={() => activateMutation.mutate()}
-                disabled={activateMutation.isPending}
-              >
-                테넌트 활성화
-              </Button>
-            )}
+            {/* WD-1975: 두 상태가 버튼 요소 하나를 같이 쓰고 문구·동작만 바꾼다 — 상태가 바뀌어도 키보드 초점이 그 자리에 남는다. */}
+            <Button
+              variant={isActive ? 'destructive' : 'default'}
+              // WD-1975: 처리 중에는 disabled 대신 aria-disabled + 클릭 가드 — disabled 는 초점을 body 로 떨어뜨린다.
+              aria-disabled={statusPending || undefined}
+              className={ARIA_DISABLED_CLASS}
+              onKeyDown={preventEnterRepeat}
+              onClick={() => {
+                if (statusPending) return;
+                // 활성화는 복구 방향이라 확인을 받지 않는다(D-2).
+                if (isActive) setIsSuspendDialogOpen(true);
+                else activateMutation.mutate();
+              }}
+            >
+              {isActive ? '테넌트 정지' : '테넌트 활성화'}
+            </Button>
           </div>
         )}
       </div>

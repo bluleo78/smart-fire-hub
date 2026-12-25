@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { createAccount, createAccountPage } from './factories/platform.factory';
 import { mockApi, mockApiFailable, revisitWithStaleCache } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
+import { mockStatusToggle } from './fixtures/status-toggle-mock';
 
 const KIM = createAccount({ id: 10, name: '김소방', username: 'kim@example.com', email: 'kim@example.com', active: true });
 
@@ -230,6 +231,98 @@ test.describe('계정 화면 (#784)', () => {
     await capture.waitForRequest();
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
     await expect(page.getByText('계정을 재활성화했습니다.')).toBeVisible();
+  });
+
+  /** 계정 1건의 활성 상태를 들고 있는 목록 모킹 (WD-1975) */
+  const mockStatefulAccount = (page: Page, initial: typeof KIM) =>
+    mockStatusToggle(page, {
+      getPath: '/api/platform/accounts',
+      actionPath: /^\/api\/platform\/accounts\/\d+\/(activate|deactivate)$/,
+      initial,
+      apply: (account, action) => ({ ...account, active: action === 'activate' }),
+      toBody: (account) => createAccountPage([account]),
+    });
+
+  test('재활성화를 키보드로 누르면 초점이 바뀐 「비활성화」 버튼에 남는다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const mock = await mockStatefulAccount(page, LEE);
+    await page.goto('/accounts');
+    const activate = page.getByRole('button', { name: '이정지 계정 재활성화' });
+    await activate.focus();
+    const releasePost = mock.holdPost();
+    const releaseGet = mock.holdGet();
+    try {
+      await page.keyboard.press('Enter');
+      await expect.poll(() => mock.posts.length).toBe(1);
+      await expect(activate).toBeFocused();
+      await expect(activate).toHaveAttribute('aria-disabled', 'true');
+
+      releasePost();
+      // 재조회가 실제로 나가 붙잡힌 구간에서 연타해도 요청이 더 나가지 않는다
+      await expect.poll(() => mock.heldGets()).toBe(1);
+      await expect(page.getByText('계정을 재활성화했습니다.')).toBeVisible();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await expect(activate).toBeFocused();
+    } finally {
+      releasePost();
+      releaseGet();
+    }
+
+    const deactivate = page.getByRole('button', { name: '이정지 계정 비활성화' });
+    await expect(deactivate).toBeFocused();
+    await expect(deactivate).not.toHaveAttribute('aria-disabled', /.*/);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    expect(mock.posts).toEqual(['activate']);
+  });
+
+  test('Enter 를 길게 눌러 재활성화해도 바뀐 「비활성화」가 이어 눌리지 않는다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const mock = await mockStatefulAccount(page, LEE);
+    await page.goto('/accounts');
+    await page.getByRole('button', { name: '이정지 계정 재활성화' }).focus();
+    await page.keyboard.down('Enter');
+    const deactivate = page.getByRole('button', { name: '이정지 계정 비활성화' });
+    await expect(deactivate).toBeFocused();
+    await expect(deactivate).not.toHaveAttribute('aria-disabled', /.*/);
+    // 떼지 않고 다시 down 하면 반복 입력(event.repeat)이 된다
+    await page.keyboard.down('Enter');
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await page.keyboard.up('Enter');
+
+    // 떼었다가 새로 누르면 확인 창이 열린다
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    expect(mock.posts).toEqual(['activate']);
+  });
+
+  test('재활성화가 실패해도 초점이 남고 다시 누를 수 있다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const mock = await mockStatefulAccount(page, LEE);
+    mock.setPostStatus(500);
+    await page.goto('/accounts');
+    const activate = page.getByRole('button', { name: '이정지 계정 재활성화' });
+    await activate.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('계정 재활성화에 실패했습니다.')).toBeVisible();
+    await expect(activate).not.toHaveAttribute('aria-disabled', /.*/);
+    await expect(activate).toBeFocused();
+
+    mock.setPostStatus(204);
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('계정을 재활성화했습니다.')).toBeVisible();
+    await expect(page.getByRole('button', { name: '이정지 계정 비활성화' })).toBeFocused();
+    expect(mock.posts).toEqual(['activate', 'activate']);
+  });
+
+  test('확인 창으로 비활성화한 뒤 초점이 바뀐 「재활성화」 버튼에 있다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await mockStatefulAccount(page, KIM);
+    await page.goto('/accounts');
+    await page.getByRole('button', { name: '김소방 계정 비활성화' }).focus();
+    await page.keyboard.press('Enter');
+    const confirm = page.getByRole('alertdialog').getByRole('button', { name: '비활성화' });
+    await confirm.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByText('계정을 비활성화했습니다.')).toBeVisible();
+    await expect(page.getByRole('button', { name: '김소방 계정 재활성화' })).toBeFocused();
   });
 
   test('운영자 행은 배지가 붙고 비활성화 버튼이 막혀 있다', async ({ authenticatedPage: page }) => {

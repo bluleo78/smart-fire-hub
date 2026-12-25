@@ -31,8 +31,10 @@ import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { PLATFORM_USER_SEARCH_KEY } from '@/hooks/usePlatformUserSearch';
 import { useClampUrlPage, useUrlPage } from '@/hooks/useUrlPage';
+import { ARIA_DISABLED_CLASS } from '@/lib/ariaDisabled';
 import { formatDateOnly } from '@/lib/formatters';
 import { isForbidden, listLoadErrorMessage, serverMessage } from '@/lib/http-errors';
+import { preventEnterRepeat } from '@/lib/key-repeat';
 import { listSyncInterval } from '@/lib/list-sync';
 import { MAX_QUERY_LENGTH } from '@/lib/search-limits';
 import { patchSearchParams } from '@/lib/search-params';
@@ -74,7 +76,7 @@ function CreateAccountAction() {
  */
 function useAccountMutation(
   fn: (id: number) => Promise<unknown>,
-  onDone: () => void,
+  onDone: () => Promise<unknown>,
   okMessage: string,
   failMessage: string,
   reasonStatuses?: number[],
@@ -83,7 +85,8 @@ function useAccountMutation(
     mutationFn: fn,
     onSuccess: () => {
       toast.success(okMessage);
-      onDone();
+      // WD-1975: 재조회가 끝날 때까지 pending 을 유지한다 — 옛 상태의 버튼을 다시 눌러 요청이 겹치지 않게.
+      return onDone();
     },
     onError: (error) => toast.error(serverMessage(error, reasonStatuses) ?? failMessage),
   });
@@ -170,8 +173,9 @@ export default function AccountListPage() {
    * 있으면 방금 비활성화한 계정을 테넌트 Owner 로 고를 수 있다(아무도 못 들어가는 테넌트).
    */
   const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: [PLATFORM_ACCOUNTS_KEY] });
     void queryClient.invalidateQueries({ queryKey: [PLATFORM_USER_SEARCH_KEY] });
+    // WD-1975: 계정 목록 재조회만 기다린다(Owner 검색은 이 화면의 버튼 상태와 무관).
+    return queryClient.invalidateQueries({ queryKey: [PLATFORM_ACCOUNTS_KEY] });
   };
 
   const deactivateMutation = useAccountMutation(
@@ -187,6 +191,8 @@ export default function AccountListPage() {
     '계정을 재활성화했습니다.',
     '계정 재활성화에 실패했습니다.',
   );
+  // WD-1975: 버튼이 하나라 문구가 바뀌는 사이 다른 쪽 요청과 겹치지 않게 두 mutation 을 합쳐 본다.
+  const pending = deactivateMutation.isPending || activateMutation.isPending;
 
   if (query.isError && isForbidden(query.error)) {
     return (
@@ -282,34 +288,31 @@ export default function AccountListPage() {
                   <TableCell className="tabular-nums">{formatDateOnly(a.createdAt)}</TableCell>
                   {canChange && (
                     <TableCell className="text-right">
-                      {a.active ? (
-                        <div className="flex flex-col items-end gap-1">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            aria-label={`${a.name} 계정 비활성화`}
-                            disabled={a.operator || deactivateMutation.isPending}
-                            onClick={() => setTarget(a)}
-                          >
-                            비활성화
-                          </Button>
-                          {/* 운영자 계정은 서버가 409 로 막는다 — 꺼진 이유를 눈에 보이게(WD-1527).
-                              비활성 버튼은 pointer-events: none 이라 title 툴팁이 뜨지 않는다. */}
-                          {a.operator && (
-                            <span className="text-xs text-muted-foreground">운영자 계정은 비활성화할 수 없습니다</span>
-                          )}
-                        </div>
-                      ) : (
+                      {/* WD-1975: 두 상태가 버튼 요소 하나를 같이 쓰고 문구·동작만 바꾼다 — 상태가 바뀌어도 키보드 초점이 그 자리에 남는다. */}
+                      <div className="flex flex-col items-end gap-1">
                         <Button
                           variant="outline"
                           size="sm"
-                          aria-label={`${a.name} 계정 재활성화`}
-                          disabled={activateMutation.isPending}
-                          onClick={() => activateMutation.mutate(a.id)}
+                          aria-label={`${a.name} 계정 ${a.active ? '비활성화' : '재활성화'}`}
+                          disabled={a.active && a.operator}
+                          // WD-1975: 처리 중에는 disabled 대신 aria-disabled + 클릭 가드 — disabled 는 초점을 body 로 떨어뜨린다.
+                          aria-disabled={pending || undefined}
+                          className={ARIA_DISABLED_CLASS}
+                          onKeyDown={preventEnterRepeat}
+                          onClick={() => {
+                            if (pending) return;
+                            if (a.active) setTarget(a);
+                            else activateMutation.mutate(a.id);
+                          }}
                         >
-                          재활성화
+                          {a.active ? '비활성화' : '재활성화'}
                         </Button>
-                      )}
+                        {/* 운영자 계정은 서버가 409 로 막는다 — 꺼진 이유를 눈에 보이게(WD-1527).
+                            비활성 버튼은 pointer-events: none 이라 title 툴팁이 뜨지 않는다. */}
+                        {a.active && a.operator && (
+                          <span className="text-xs text-muted-foreground">운영자 계정은 비활성화할 수 없습니다</span>
+                        )}
+                      </div>
                     </TableCell>
                   )}
                 </TableRow>

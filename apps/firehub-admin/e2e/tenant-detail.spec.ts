@@ -9,6 +9,7 @@ import {
 } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
+import { mockStatusToggle } from './fixtures/status-toggle-mock';
 
 const ACTIVE = createTenant({ id: 1, name: '한빛소방서', slug: 'hanbit', status: 'ACTIVE', memberCount: 12, createdAt: '2026-03-04T00:21:14Z' });
 const SUSPENDED = createTenant({ ...ACTIVE, status: 'SUSPENDED' });
@@ -219,6 +220,100 @@ test.describe('테넌트 상세', () => {
     await expect(page.getByRole('alertdialog')).not.toBeVisible();
     await capture.waitForRequest();
     await expect(page.getByText('테넌트를 활성화했습니다.')).toBeVisible();
+  });
+
+  /** 테넌트 1건의 상태를 들고 있는 상세 모킹 (WD-1975) */
+  const mockStatefulTenant = async (page: Page, initial: typeof ACTIVE) => {
+    await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);
+    return mockStatusToggle(page, {
+      getPath: '/api/platform/tenants/1',
+      actionPath: /^\/api\/platform\/tenants\/1\/(activate|suspend)$/,
+      initial,
+      apply: (tenant, action) => createTenant({ ...tenant, status: action === 'activate' ? 'ACTIVE' : 'SUSPENDED' }),
+      toBody: (tenant) => tenant,
+    });
+  };
+
+  test('활성화를 키보드로 누르면 초점이 바뀐 「테넌트 정지」 버튼에 남는다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const mock = await mockStatefulTenant(page, SUSPENDED);
+    await page.goto('/tenants/1');
+    const activate = page.getByRole('button', { name: '테넌트 활성화' });
+    await activate.focus();
+    const releasePost = mock.holdPost();
+    const releaseGet = mock.holdGet();
+    try {
+      await page.keyboard.press('Enter');
+      await expect.poll(() => mock.posts.length).toBe(1);
+      await expect(activate).toBeFocused();
+      await expect(activate).toHaveAttribute('aria-disabled', 'true');
+
+      releasePost();
+      // 재조회가 실제로 나가 붙잡힌 구간에서 연타해도 요청이 더 나가지 않는다
+      await expect.poll(() => mock.heldGets()).toBe(1);
+      await expect(page.getByText('테넌트를 활성화했습니다.')).toBeVisible();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await expect(activate).toBeFocused();
+    } finally {
+      releasePost();
+      releaseGet();
+    }
+
+    const suspend = page.getByRole('button', { name: '테넌트 정지' });
+    await expect(suspend).toBeFocused();
+    await expect(suspend).not.toHaveAttribute('aria-disabled', /.*/);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    expect(mock.posts).toEqual(['activate']);
+  });
+
+  test('Enter 를 길게 눌러 활성화해도 바뀐 「테넌트 정지」가 이어 눌리지 않는다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const mock = await mockStatefulTenant(page, SUSPENDED);
+    await page.goto('/tenants/1');
+    await page.getByRole('button', { name: '테넌트 활성화' }).focus();
+    await page.keyboard.down('Enter');
+    const suspend = page.getByRole('button', { name: '테넌트 정지' });
+    await expect(suspend).toBeFocused();
+    await expect(suspend).not.toHaveAttribute('aria-disabled', /.*/);
+    // 떼지 않고 다시 down 하면 반복 입력(event.repeat)이 된다
+    await page.keyboard.down('Enter');
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await page.keyboard.up('Enter');
+
+    // 떼었다가 새로 누르면 확인 창이 열린다
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    expect(mock.posts).toEqual(['activate']);
+  });
+
+  test('활성화가 실패해도 초점이 남고 다시 누를 수 있다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const mock = await mockStatefulTenant(page, SUSPENDED);
+    mock.setPostStatus(500);
+    await page.goto('/tenants/1');
+    const activate = page.getByRole('button', { name: '테넌트 활성화' });
+    await activate.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('테넌트 활성화에 실패했습니다.')).toBeVisible();
+    await expect(activate).not.toHaveAttribute('aria-disabled', /.*/);
+    await expect(activate).toBeFocused();
+
+    mock.setPostStatus(204);
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('테넌트를 활성화했습니다.')).toBeVisible();
+    await expect(page.getByRole('button', { name: '테넌트 정지' })).toBeFocused();
+    expect(mock.posts).toEqual(['activate', 'activate']);
+  });
+
+  test('확인 창으로 정지한 뒤 초점이 바뀐 「테넌트 활성화」 버튼에 있다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await mockStatefulTenant(page, ACTIVE);
+    await page.goto('/tenants/1');
+    await page.getByRole('button', { name: '테넌트 정지' }).focus();
+    await page.keyboard.press('Enter');
+    const confirm = page.getByRole('alertdialog').getByRole('button', { name: '정지', exact: true });
+    await confirm.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByText('테넌트를 정지했습니다.')).toBeVisible();
+    await expect(page.getByRole('button', { name: '테넌트 활성화' })).toBeFocused();
   });
 
   test('정지 실패는 토스트로 알린다', async ({ authenticatedPage: page }) => {
