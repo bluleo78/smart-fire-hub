@@ -36,6 +36,16 @@ public class MemberEligibility {
     NO_PERMISSION
   }
 
+  /** 사람 자체의 상태(권한은 보지 않는다). 까닭마다 안내 문구가 다른 호출자(Slack 인바운드, WD-2010)를 위해 가른다. */
+  public enum MemberState {
+    /** 계정이 활성이고 이 워크스페이스의 ACTIVE 멤버다. */
+    ACTIVE,
+    /** 계정 비활성(users.is_active=false) 또는 사용자 행이 없다. */
+    ACCOUNT_DEACTIVATED,
+    /** 계정은 활성인데 이 워크스페이스에서 정지·제거됐거나 워크스페이스 자체가 정지됐다. */
+    NOT_ACTIVE_MEMBER
+  }
+
   private final UserRepository userRepository;
   private final MembershipRepository membershipRepository;
   // 권한 조회는 자체 읽기 트랜잭션을 열어 현재 테넌트 GUC 아래(user_role RLS)에서만 본다 — 다른 워크스페이스의 권한으로 통과하지 않는다
@@ -63,14 +73,24 @@ public class MemberEligibility {
 
   /** 계정이 활성이고 이 워크스페이스의 ACTIVE 멤버인가. 알림 수신자 거르기(WD-169)에도 쓴다 — 정지·제거된 사람에게 그 워크스페이스 소식을 보내지 않게. */
   public boolean isActiveMember(Long userId, long tenantId) {
+    return memberState(userId, tenantId) == MemberState.ACTIVE;
+  }
+
+  /**
+   * {@link #isActiveMember} 와 같은 판정을 까닭까지 갈라 돌려준다(WD-2010). 계정 활성을 먼저 보므로 계정 비활성과 멤버십 정지가 겹치면 계정
+   * 비활성이다.
+   */
+  public MemberState memberState(Long userId, long tenantId) {
     // 1) 계정 활성 — 운영자가 전역 계정을 비활성화하면 어느 워크스페이스에서도 돌지 않는다
     boolean accountActive =
         userRepository.findById(userId).map(UserResponse::isActive).orElse(false);
     if (!accountActive) {
-      return false;
+      return MemberState.ACCOUNT_DEACTIVATED;
     }
     // 2) 이 워크스페이스의 ACTIVE 멤버 — 멤버십 정지(SUSPENDED)·제거(행 삭제)면 아니다
-    return membershipRepository.hasActiveMembership(userId, tenantId);
+    return membershipRepository.hasActiveMembership(userId, tenantId)
+        ? MemberState.ACTIVE
+        : MemberState.NOT_ACTIVE_MEMBER;
   }
 
   /**

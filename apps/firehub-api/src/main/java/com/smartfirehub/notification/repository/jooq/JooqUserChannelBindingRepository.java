@@ -125,9 +125,10 @@ class JooqUserChannelBindingRepository implements UserChannelBindingRepository {
   }
 
   @Override
-  public Optional<UserChannelBinding> findByExternalId(String teamId, String externalUserId) {
+  public List<UserChannelBinding> findAllByExternalId(String teamId, String externalUserId) {
     // SLACK_WORKSPACE JOIN으로 team_id 기준 워크스페이스 특정 후 외부 사용자 ID 매핑
-    return dsl.select(USER_CHANNEL_BINDING.fields())
+    return dsl
+        .select(USER_CHANNEL_BINDING.fields())
         .from(USER_CHANNEL_BINDING)
         .join(SLACK_WORKSPACE)
         .on(SLACK_WORKSPACE.ID.eq(USER_CHANNEL_BINDING.WORKSPACE_ID))
@@ -135,9 +136,11 @@ class JooqUserChannelBindingRepository implements UserChannelBindingRepository {
         .and(USER_CHANNEL_BINDING.CHANNEL_TYPE.eq("SLACK"))
         .and(USER_CHANNEL_BINDING.EXTERNAL_USER_ID.eq(externalUserId))
         .and(USER_CHANNEL_BINDING.STATUS.eq("ACTIVE"))
-        .limit(1)
-        .fetchOptionalInto(com.smartfirehub.jooq.tables.records.UserChannelBindingRecord.class)
-        .map(this::toRecord);
+        .orderBy(USER_CHANNEL_BINDING.ID.asc())
+        .fetchInto(com.smartfirehub.jooq.tables.records.UserChannelBindingRecord.class)
+        .stream()
+        .map(this::toRecord)
+        .toList();
   }
 
   /** jOOQ record → UserChannelBinding 도메인 객체 변환. */

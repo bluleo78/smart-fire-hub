@@ -1,13 +1,16 @@
 package com.smartfirehub.notification.inbound;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.ai.dto.AiSessionResponse;
@@ -18,6 +21,8 @@ import com.smartfirehub.ai.service.AiAgentBatchClient.ChatReply;
 import com.smartfirehub.ai.service.AiChatRequestBuilder;
 import com.smartfirehub.ai.service.AiChatRequestBuilder.Prepared;
 import com.smartfirehub.apiconnection.service.EncryptionService;
+import com.smartfirehub.global.security.MemberEligibility;
+import com.smartfirehub.global.security.MemberEligibility.MemberState;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.channels.SlackChannel;
@@ -30,6 +35,7 @@ import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -67,6 +73,7 @@ class SlackInboundServiceTest {
   @Mock private SlackChannel slackChannel;
   @Mock private EncryptionService encryption;
   @Mock private SlackInboundMetrics metrics;
+  @Mock private MemberEligibility memberEligibility;
 
   @InjectMocks private SlackInboundService service;
 
@@ -76,6 +83,10 @@ class SlackInboundServiceTest {
   private static final String TS = "123.456";
   private static final String THREAD_TS = "123.456";
   private static final long USER_ID = 42L;
+
+  /** 같은 Slack ID 를 나중에 연결한 다른 허브 계정(WD-2010). */
+  private static final long OTHER_USER_ID = 43L;
+
   private static final String AGENT_SESSION_ID = "agent-session-abc";
   private static final String BOT_TOKEN = "xoxb-test-token";
   private static final String BOT_TOKEN_ENC = "enc::" + BOT_TOKEN;
@@ -87,12 +98,20 @@ class SlackInboundServiceTest {
   /** 기존 세션 이어쓰기용 요청 바디. */
   private static final Map<String, Object> RESUME_BODY = Map.of("marker", "resume");
 
+  private static final String DEACTIVATED_NOTICE = "계정이 비활성화되어 AI 대화를 할 수 없습니다. 운영자에게 문의하세요.";
+
+  private static final String NOT_MEMBER_NOTICE =
+      "이 워크스페이스를 이용할 수 없는 상태라 AI 대화를 할 수 없습니다. 워크스페이스 관리자에게 문의하세요.";
+
   /** 기본 stub 세팅 — 각 테스트에서 필요에 따라 override. */
   @BeforeEach
   void setUp() {
     // 테넌트 해석 stub — permitAll 웹훅에는 컨텍스트가 없으므로 이것이 모든 처리의 전제다.
     when(tenantResolver.resolveByTeamId(TEAM_ID))
         .thenReturn(Optional.of(new SlackWorkspaceRef(1L, TENANT_ID)));
+
+    // 기본: 연결된 사용자는 계정 활성 + 활성 멤버(WD-2010)
+    when(memberEligibility.memberState(USER_ID, TENANT_ID)).thenReturn(MemberState.ACTIVE);
 
     // 워크스페이스 stub
     when(workspaceRepo.findByTeamId(TEAM_ID))
@@ -103,23 +122,8 @@ class SlackInboundServiceTest {
     when(encryption.decrypt(BOT_TOKEN_ENC)).thenReturn(BOT_TOKEN);
 
     // 사용자 binding stub
-    when(bindingRepo.findByExternalId(TEAM_ID, SLACK_USER))
-        .thenReturn(
-            Optional.of(
-                new UserChannelBinding(
-                    10L,
-                    USER_ID,
-                    ChannelType.SLACK,
-                    1L,
-                    SLACK_USER,
-                    "U123@TestWS",
-                    null,
-                    null,
-                    null,
-                    "ACTIVE",
-                    null,
-                    Instant.now(),
-                    Instant.now())));
+    when(bindingRepo.findAllByExternalId(TEAM_ID, SLACK_USER))
+        .thenReturn(List.of(bindingOf(10L, USER_ID)));
 
     // AI 세션 — 기본: 없음 (새로 생성)
     when(aiSessionRepo.findBySlackContext(TEAM_ID, CHANNEL, THREAD_TS))
@@ -131,6 +135,24 @@ class SlackInboundServiceTest {
         .thenReturn(new Prepared(RESUME_BODY, null));
     when(aiAgentClient.chat(NEW_BODY)).thenReturn(new ChatReply(AGENT_SESSION_ID, "AI 응답 텍스트"));
     when(aiAgentClient.chat(RESUME_BODY)).thenReturn(new ChatReply(AGENT_SESSION_ID, "AI 응답 텍스트"));
+  }
+
+  /** SLACK_USER 를 이 허브 사용자에게 이어 둔 연결. */
+  private static UserChannelBinding bindingOf(long id, long userId) {
+    return new UserChannelBinding(
+        id,
+        userId,
+        ChannelType.SLACK,
+        1L,
+        SLACK_USER,
+        "U123@TestWS",
+        null,
+        null,
+        null,
+        "ACTIVE",
+        null,
+        Instant.now(),
+        Instant.now());
   }
 
   /** 이벤트 JSON 생성 헬퍼. */
@@ -177,7 +199,7 @@ class SlackInboundServiceTest {
   @DisplayName("미연동 사용자 — ephemeral 안내 메시지 전송, chat/replyTo 미호출")
   void dispatch_unmappedUser_sendsEphemeralAndReturns() {
     // given: binding 없음
-    when(bindingRepo.findByExternalId(TEAM_ID, SLACK_USER)).thenReturn(Optional.empty());
+    when(bindingRepo.findAllByExternalId(TEAM_ID, SLACK_USER)).thenReturn(List.of());
 
     // when
     service.dispatch(TEAM_ID, makeEvent("hi"));
@@ -425,5 +447,119 @@ class SlackInboundServiceTest {
 
     // 가드가 막았으므로 RLS 대상 조회는 한 번도 일어나지 않아야 한다.
     verify(workspaceRepo, never()).findByTeamId(anyString());
+  }
+
+  @Test
+  @DisplayName("비활성 계정 — 본인에게만 안내하고 AI 를 부르지 않는다 (WD-2010)")
+  void dispatch_deactivatedAccount_postsNoticeWithoutCallingAgent() {
+    when(memberEligibility.memberState(USER_ID, TENANT_ID))
+        .thenReturn(MemberState.ACCOUNT_DEACTIVATED);
+
+    service.dispatch(TEAM_ID, makeEvent("hi"));
+
+    verify(slackApiClient).postEphemeral(BOT_TOKEN, CHANNEL, SLACK_USER, DEACTIVATED_NOTICE);
+    verifyNoInteractions(aiSessionRepo, chatRequestBuilder, aiAgentClient, slackChannel);
+  }
+
+  @Test
+  @DisplayName("활성 멤버가 아님 — 본인에게만 안내하고 AI 를 부르지 않는다 (WD-2010)")
+  void dispatch_notActiveMember_postsNoticeWithoutCallingAgent() {
+    when(memberEligibility.memberState(USER_ID, TENANT_ID))
+        .thenReturn(MemberState.NOT_ACTIVE_MEMBER);
+
+    service.dispatch(TEAM_ID, makeEvent("hi"));
+
+    verify(slackApiClient).postEphemeral(BOT_TOKEN, CHANNEL, SLACK_USER, NOT_MEMBER_NOTICE);
+    verifyNoInteractions(aiSessionRepo, chatRequestBuilder, aiAgentClient, slackChannel);
+  }
+
+  /** 막힌 사용자가 자기가 시작한 스레드에 다시 써도 앞 세션을 이어 쓰면 안 된다. */
+  @Test
+  @DisplayName("비활성 계정의 자기 스레드 — 앞 세션을 이어 쓰지 않는다 (WD-2010)")
+  void dispatch_deactivatedAccountInOwnThread_doesNotResumeSession() {
+    AiSessionResponse ownSession =
+        new AiSessionResponse(
+            5L,
+            USER_ID,
+            AGENT_SESSION_ID,
+            null,
+            null,
+            "Slack 대화",
+            LocalDateTime.now(),
+            LocalDateTime.now(),
+            "SLACK",
+            TEAM_ID,
+            CHANNEL,
+            THREAD_TS);
+    when(aiSessionRepo.findBySlackContext(TEAM_ID, CHANNEL, THREAD_TS))
+        .thenReturn(Optional.of(ownSession));
+    when(memberEligibility.memberState(USER_ID, TENANT_ID))
+        .thenReturn(MemberState.ACCOUNT_DEACTIVATED);
+
+    service.dispatch(TEAM_ID, makeEvent("hi"));
+
+    verify(slackApiClient).postEphemeral(BOT_TOKEN, CHANNEL, SLACK_USER, DEACTIVATED_NOTICE);
+    verify(aiAgentClient, never()).chat(any());
+    verifyNoInteractions(aiSessionRepo, chatRequestBuilder, slackChannel);
+  }
+
+  /** 옛 계정이 비활성화되고 새 계정으로 같은 Slack 을 연결한 사람 — 옛 연결 때문에 막히면 안 된다. */
+  @Test
+  @DisplayName("같은 Slack ID 의 옛 계정이 비활성 — 쓸 수 있는 새 계정으로 답한다 (WD-2010)")
+  void dispatch_sameSlackId_usesFirstActiveAccount() {
+    linkTwoAccounts(MemberState.ACCOUNT_DEACTIVATED, MemberState.ACTIVE);
+    when(chatRequestBuilder.prepare(TENANT_ID, OTHER_USER_ID, "", "hi", true))
+        .thenReturn(new Prepared(NEW_BODY, null));
+
+    service.dispatch(TEAM_ID, makeEvent("hi"));
+
+    verify(chatRequestBuilder).prepare(TENANT_ID, OTHER_USER_ID, "", "hi", true);
+    verify(aiAgentClient).chat(NEW_BODY);
+    verify(slackApiClient, never())
+        .postEphemeral(anyString(), anyString(), anyString(), anyString());
+  }
+
+  /** 연결할 때 Slack ID 의 주인인지 확인하지 않으므로, 나중에 같은 ID 를 적은 사람이 대화를 가져가면 안 된다. */
+  @Test
+  @DisplayName("같은 Slack ID 의 두 계정이 모두 활성 — 먼저 연결한 계정을 지킨다 (WD-2010)")
+  void dispatch_sameSlackId_keepsFirstLinkedAccount() {
+    linkTwoAccounts(MemberState.ACTIVE, MemberState.ACTIVE);
+
+    service.dispatch(TEAM_ID, makeEvent("hi"));
+
+    verify(chatRequestBuilder).prepare(TENANT_ID, USER_ID, "", "hi", true);
+    verify(chatRequestBuilder, never())
+        .prepare(anyLong(), eq(OTHER_USER_ID), anyString(), anyString(), anyBoolean());
+  }
+
+  @Test
+  @DisplayName("같은 Slack ID 의 두 계정을 모두 쓸 수 없음 — 먼저 연결한 계정의 까닭을 안내한다 (WD-2010)")
+  void dispatch_sameSlackId_noneActive_postsFirstReason() {
+    linkTwoAccounts(MemberState.ACCOUNT_DEACTIVATED, MemberState.NOT_ACTIVE_MEMBER);
+
+    service.dispatch(TEAM_ID, makeEvent("hi"));
+
+    verify(slackApiClient).postEphemeral(BOT_TOKEN, CHANNEL, SLACK_USER, DEACTIVATED_NOTICE);
+    verifyNoInteractions(aiSessionRepo, chatRequestBuilder, aiAgentClient, slackChannel);
+  }
+
+  /** USER_ID 가 먼저, OTHER_USER_ID 가 나중에 같은 Slack ID 를 연결한 상황. */
+  private void linkTwoAccounts(MemberState first, MemberState later) {
+    when(bindingRepo.findAllByExternalId(TEAM_ID, SLACK_USER))
+        .thenReturn(List.of(bindingOf(10L, USER_ID), bindingOf(11L, OTHER_USER_ID)));
+    when(memberEligibility.memberState(USER_ID, TENANT_ID)).thenReturn(first);
+    when(memberEligibility.memberState(OTHER_USER_ID, TENANT_ID)).thenReturn(later);
+  }
+
+  /** 판정을 못 하면 통과시키지 않는다(fail-closed). */
+  @Test
+  @DisplayName("상태 조회 실패 — AI 를 부르지 않고 예외도 밖으로 내지 않는다 (WD-2010)")
+  void dispatch_stateLookupFails_doesNotCallAgent() {
+    when(memberEligibility.memberState(USER_ID, TENANT_ID))
+        .thenThrow(new RuntimeException("db down"));
+
+    assertThatCode(() -> service.dispatch(TEAM_ID, makeEvent("hi"))).doesNotThrowAnyException();
+
+    verify(aiAgentClient, never()).chat(any());
   }
 }

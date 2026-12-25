@@ -221,23 +221,53 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
   }
 
   @Test
-  @DisplayName("findByExternalId 는 team_id 의 활성 SLACK binding 만 돌려주고 없는 조합·REVOKED 는 empty 이다")
-  void findByExternalId() {
+  @DisplayName("findAllByExternalId 는 team_id 의 활성 SLACK binding 만 돌려주고 없는 조합·REVOKED 는 empty 이다")
+  void findAllByExternalId() {
     upsertInA(binding(ChannelType.SLACK, wsA1, "UEXT1", "acc-1", "ACTIVE", now()));
     upsertInA(binding(ChannelType.SLACK, wsA2, "UEXT2", "acc-2", "ACTIVE", now()));
 
-    UserChannelBinding b = inA(() -> repository().findByExternalId(team1, "UEXT1")).orElseThrow();
+    UserChannelBinding b = inA(() -> repository().findAllByExternalId(team1, "UEXT1")).getFirst();
     assertThat(b.workspaceId()).isEqualTo(wsA1);
     assertThat(b.userId()).isEqualTo(user);
     assertThat(b.accessTokenEnc()).isEqualTo("acc-1");
 
     // 다른 팀의 외부 id 로는 맞지 않는다.
-    assertThat(inA(() -> repository().findByExternalId(team1, "UEXT2"))).isEmpty();
-    assertThat(inA(() -> repository().findByExternalId(team2 + "x", "UEXT2"))).isEmpty();
-    assertThat(inA(() -> repository().findByExternalId(team2, "UEXT2"))).isPresent();
+    assertThat(inA(() -> repository().findAllByExternalId(team1, "UEXT2"))).isEmpty();
+    assertThat(inA(() -> repository().findAllByExternalId(team2 + "x", "UEXT2"))).isEmpty();
+    assertThat(inA(() -> repository().findAllByExternalId(team2, "UEXT2"))).hasSize(1);
 
     runA(() -> repository().revoke(user, ChannelType.SLACK, wsA1));
-    assertThat(inA(() -> repository().findByExternalId(team1, "UEXT1"))).isEmpty();
+    assertThat(inA(() -> repository().findAllByExternalId(team1, "UEXT1"))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("같은 Slack ID 를 연결한 계정이 여럿이면 다시 연결해도 먼저 연결한 순으로 모두 돌려준다 (WD-2010)")
+  void findAllByExternalId_returnsAllInLinkOrder() {
+    long later = fx.createUser(prefix + "-later", null);
+    fx.createMembership(later, tenantA, "ACTIVE");
+    UserChannelBinding first = binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "ACTIVE", now());
+    upsertInA(first);
+    upsertInA(
+        new UserChannelBinding(
+            null,
+            later,
+            ChannelType.SLACK,
+            wsA1,
+            "USAME",
+            "USAME",
+            null,
+            null,
+            null,
+            "ACTIVE",
+            null,
+            now(),
+            now()));
+    // 먼저 연결한 행을 갱신해 물리 순서를 뒤로 민다 — 정렬이 없으면 순서가 뒤집힌다
+    upsertInA(first);
+
+    assertThat(inA(() -> repository().findAllByExternalId(team1, "USAME")))
+        .extracting(UserChannelBinding::userId)
+        .containsExactly(user, later);
   }
 
   @Test
@@ -248,7 +278,7 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
 
     assertThat(inB(() -> repository().findByUser(user))).isEmpty();
     assertThat(inB(() -> repository().findActive(user, ChannelType.KAKAO))).isEmpty();
-    assertThat(inB(() -> repository().findByExternalId(team1, "UEXT1"))).isEmpty();
+    assertThat(inB(() -> repository().findAllByExternalId(team1, "UEXT1"))).isEmpty();
 
     // B 에서의 revoke 는 A 의 행에 영향이 없다.
     inB(

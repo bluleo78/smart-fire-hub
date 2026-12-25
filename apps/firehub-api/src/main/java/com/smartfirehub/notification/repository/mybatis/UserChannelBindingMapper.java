@@ -64,7 +64,7 @@ public interface UserChannelBindingMapper {
       @Param("workspaceId") Long workspaceId,
       @Param("now") OffsetDateTime now);
 
-  /** team_id 의 워크스페이스에 속한 ACTIVE SLACK binding 1건 — 없으면 null. */
-  UserChannelBinding selectByExternalId(
+  /** team_id 의 워크스페이스에 속한 ACTIVE SLACK binding 전부 — 먼저 연결한 순(id). */
+  List<UserChannelBinding> selectAllByExternalId(
       @Param("teamId") String teamId, @Param("externalUserId") String externalUserId);
 }
