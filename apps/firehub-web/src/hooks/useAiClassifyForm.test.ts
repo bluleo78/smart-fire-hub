@@ -36,6 +36,7 @@ vi.mock('sonner', () => ({
 
 const mockedGet = vi.mocked(aiClassifyCredentialApi.get);
 const mockedPut = vi.mocked(aiClassifyCredentialApi.put);
+const mockedDelete = vi.mocked(aiClassifyCredentialApi.delete);
 
 /** GET 응답 픽스처. 기본값은 "분류 전용 설정이 없는 테넌트"다. */
 function makeResponse(overrides: Partial<AiClassifyCredentialResponse> = {}): AiClassifyCredentialResponse {
@@ -250,5 +251,92 @@ describe('useAiClassifyForm', () => {
     act(() => view.result.current.cred.setAgentType('cli-api'));
     act(() => view.result.current.cred.setAgentType('sdk'));
     expect(view.result.current.model).toBe('');
+  });
+});
+
+describe('useAiClassifyForm — 편집 충돌 (WD-2011)', () => {
+  const T1 = { 'ai.classify_credential': '2026-12-01T09:00:00.123456', 'ai.classify_model': '2026-12-01T09:00:00.654321' };
+  const conflictError = () =>
+    Object.assign(new Error('conflict'), {
+      isAxiosError: true,
+      response: { status: 409, data: { code: 'EDIT_CONFLICT', message: '충돌' } },
+    });
+  const configured = () =>
+    mockedGet.mockResolvedValue({
+      data: makeResponse({ configured: true, model: 'claude-haiku-4-5', updatedAtByKey: T1 }),
+    } as never);
+
+  it('해제도 기준을 보내고, 409 면 해제 충돌 창을 열며 「그래도 해제」는 기준 없이 지운다', async () => {
+    configured();
+    mockedDelete.mockRejectedValueOnce(conflictError()).mockResolvedValue({} as never);
+    const view = await renderActivated();
+
+    await act(() => view.result.current.clear());
+    expect(mockedDelete).toHaveBeenLastCalledWith(T1);
+    expect(view.result.current.cred.conflictOpen).toBe(true);
+    expect(view.result.current.cred.conflictAction).toBe('clear');
+
+    mockedGet.mockResolvedValue({ data: makeResponse({ updatedAtByKey: {} }) } as never);
+    await act(() => view.result.current.handleConflictOverwrite());
+    expect(mockedDelete).toHaveBeenLastCalledWith(undefined);
+    expect(view.result.current.cred.conflictOpen).toBe(false);
+    expect(view.result.current.editing).toBe(false);
+  });
+
+  it('저장 충돌의 덮어쓰기는 기준 없이 모델을 실어 저장한다', async () => {
+    configured();
+    mockedPut.mockRejectedValueOnce(conflictError()).mockResolvedValue({ data: { updatedAtByKey: T1 } } as never);
+    const view = await renderActivated();
+    act(() => view.result.current.setModel('claude-sonnet-5'));
+    await act(() => view.result.current.save());
+    expect(view.result.current.cred.conflictAction).toBe('save');
+
+    await act(() => view.result.current.handleConflictOverwrite());
+
+    expect(mockedPut.mock.calls[1][0]).not.toHaveProperty('expectedUpdatedAt');
+    expect(mockedPut.mock.calls[1][0].model).toBe('claude-sonnet-5');
+    expect(view.result.current.cred.conflictOpen).toBe(false);
+  });
+
+  it('「그래도 해제」 뒤 다시 읽기가 성공하면 낡음 안내를 지운다', async () => {
+    configured();
+    mockedPut.mockResolvedValue({ data: { updatedAtByKey: T1 } } as never);
+    mockedDelete.mockRejectedValueOnce(conflictError()).mockResolvedValue({} as never);
+    const view = await renderActivated();
+    act(() => view.result.current.setModel('claude-sonnet-5'));
+    mockedGet.mockRejectedValueOnce(new Error('network down'));
+    await act(() => view.result.current.save());
+    expect(view.result.current.cred.staleNotice).not.toBeNull();
+
+    await act(() => view.result.current.clear());
+    mockedGet.mockResolvedValue({ data: makeResponse({ updatedAtByKey: {} }) } as never);
+    await act(() => view.result.current.handleConflictOverwrite());
+
+    expect(view.result.current.cred.staleNotice).toBeNull();
+  });
+});
+
+/** 최종 리뷰(WD-2011) — 분류를 덮어썼는데 저장돼 있던 키가 사라진 경우(남이 해제하거나 유형을 바꿈). */
+describe('useAiClassifyForm — 저장 뒤 사라진 비밀 알림 (WD-2011)', () => {
+  const opencode = (secretFieldNames: string[]) =>
+    makeResponse({
+      agentType: 'opencode',
+      payload: { providerId: 'openai', baseURL: 'https://x.example/v1' },
+      configured: true,
+      model: 'openai/gpt-4o',
+      secretFieldNames,
+    });
+
+  it.each([
+    ['키가 사라지면 알린다', ['apiKey'], [], '저장된 API 키가 없습니다 — 다시 입력해 저장하세요'],
+    ['키가 남아 있으면 알리지 않는다', ['apiKey'], ['apiKey'], null],
+    ['원래 키가 없으면 알리지 않는다', [], [], null],
+  ])('%s', async (_name, before, after, notice) => {
+    mockedGet.mockResolvedValue({ data: opencode(before) } as never);
+    const view = await renderActivated();
+    act(() => view.result.current.setModel('openai/gpt-4.1'));
+    mockedGet.mockResolvedValue({ data: opencode(after) } as never);
+    await act(() => view.result.current.handleConflictOverwrite());
+    expect(view.result.current.cred.secretNotice).toBe(notice);
   });
 });

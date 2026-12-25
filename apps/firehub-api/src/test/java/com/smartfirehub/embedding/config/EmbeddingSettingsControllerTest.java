@@ -15,6 +15,8 @@ import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.support.WebMvcSliceTestBase;
+import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
@@ -94,6 +96,47 @@ class EmbeddingSettingsControllerTest extends WebMvcSliceTestBase {
             eq(
                 new EmbeddingConfigRequest(
                     "OLLAMA", "bge-m3", "http://host.docker.internal:11434", null, null)),
+            eq(1L));
+  }
+
+  /**
+   * 편집 충돌 계약(WD-2011) — 요청의 {@code expectedUpdatedAt} 이 서비스에 닿고 응답에 {@code updatedAtByKey} 가 실린다.
+   */
+  @Test
+  void putCarriesEditBaseline() throws Exception {
+    LocalDateTime before = LocalDateTime.of(2026, 12, 1, 9, 0, 0, 123_456_000);
+    when(settingsService.save(any(), eq(1L)))
+        .thenReturn(
+            new EmbeddingConfigView(
+                true,
+                "OLLAMA",
+                "bge-m3",
+                "http://h:11434",
+                1024,
+                "",
+                "EXTERNAL",
+                Map.of("embedding.config", before.plusHours(1))));
+    mockMvc
+        .perform(
+            put("/api/v1/settings/embedding")
+                .header("Authorization", "Bearer admin")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"provider\":\"OLLAMA\",\"model\":\"bge-m3\",\"baseUrl\":\"http://h:11434\","
+                        + "\"expectedUpdatedAt\":{\"embedding.config\":\"2026-12-01T09:00:00.123456\"}}"))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.updatedAtByKey['embedding.config']").value("2026-12-01T10:00:00.123456"));
+    verify(settingsService)
+        .save(
+            eq(
+                new EmbeddingConfigRequest(
+                    "OLLAMA",
+                    "bge-m3",
+                    "http://h:11434",
+                    null,
+                    null,
+                    Map.of("embedding.config", before))),
             eq(1L));
   }
 

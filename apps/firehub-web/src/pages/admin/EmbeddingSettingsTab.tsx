@@ -1,6 +1,9 @@
 import { Boxes, Info, PlugZap, RefreshCw, RotateCcw, Save } from 'lucide-react';
+import { useRef } from 'react';
 
 import { CardSectionHeading } from '@/components/CardSectionHeading';
+import { EditConflictDialog } from '@/components/EditConflictDialog';
+import { focusAfterConflictClose } from '@/lib/conflict-focus';
 
 import type { EmbeddingProviderType } from '../../api/embedding';
 import { HostingLocationField } from '../../components/admin/HostingLocationField';
@@ -103,7 +106,15 @@ export default function EmbeddingSettingsTab({
     confirmPendingSave,
     cancelPendingSave,
     handleReindexAll,
+    conflictOpen,
+    setConflictOpen,
+    handleConflictReload,
+    handleConflictOverwrite,
   } = state;
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  /** 충돌 창이 닫힌 뒤의 포커스 — 저장 버튼, 누를 수 없으면 Provider 칸. */
+  const focusAfterConflict = (event: Event) =>
+    focusAfterConflictClose(event, saveButtonRef.current, document.getElementById('embedding-provider'));
   // 플랫폼 DB 가 벡터 검색을 끈 설치본(WD-495). 조회 중·실패면 켜짐이라 PG 설치본은 지금 화면 그대로다.
   const { vectorSearch } = usePlatformDbFeatures();
 
@@ -285,7 +296,7 @@ export default function EmbeddingSettingsTab({
               <PlugZap className="h-4 w-4" />
               연결 테스트
             </Button>
-            <Button onClick={handleSave} disabled={busy || isSaving}>
+            <Button ref={saveButtonRef} onClick={handleSave} disabled={busy || isSaving}>
               <Save className="h-4 w-4" />
               저장
             </Button>
@@ -317,6 +328,18 @@ export default function EmbeddingSettingsTab({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* 저장 편집 충돌 안내(WD-2011) */}
+      <EditConflictDialog
+        open={conflictOpen}
+        onOpenChange={setConflictOpen}
+        resourceLabel="임베딩 설정"
+        note="API 키 칸을 비워 두었다면 지금 저장된 키를 그대로 씁니다."
+        pending={busy || isSaving}
+        onReload={handleConflictReload}
+        onOverwrite={handleConflictOverwrite}
+        onCloseAutoFocus={focusAfterConflict}
+      />
 
       {/* 재임베딩 — 현재 공간 기준 진행률 + 잡 상태 + 전체 재임베딩 실행 */}
       <Card className="card-hover">

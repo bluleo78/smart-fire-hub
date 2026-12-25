@@ -4,11 +4,11 @@ import static com.smartfirehub.settings.service.SettingsOverridePolicy.planeOf;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.global.exception.EditConflictException;
-import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.settings.dto.ResolvedSettingResponse;
 import com.smartfirehub.settings.dto.SettingResponse;
 import com.smartfirehub.settings.model.AiBehaviorDefaults;
+import com.smartfirehub.settings.model.AiCredentialSlot;
 import com.smartfirehub.settings.repository.SettingsRepository;
 import com.smartfirehub.settings.repository.TenantSettingsRepository;
 import com.smartfirehub.settings.repository.TenantSettingsRepository.StoredSetting;
@@ -61,14 +61,15 @@ public class SettingsService {
    */
   public static final String MSG_MODEL_BLANK = "모델은 비어있을 수 없습니다";
 
-  /** 편집 충돌(409 EDIT_CONFLICT) 문구(WD-1985). */
+  /** 편집 충돌(409 EDIT_CONFLICT) 문구(WD-1985) — 판정 부품의 문구를 그대로 가리킨다. */
   public static final String EDIT_CONFLICT_MESSAGE =
-      "다른 곳에서 이 설정을 먼저 바꿨습니다. 최신 내용을 확인한 뒤 다시 저장하세요.";
+      TenantSettingsVersionGuard.EDIT_CONFLICT_MESSAGE;
 
   private final SettingsRepository settingsRepository;
   private final EncryptionService encryptionService;
   private final TenantSettingsRepository tenantSettingsRepository;
-  private final PlatformLocks platformLocks;
+  // 저장 직렬화 잠금과 편집 충돌 판정(WD-1985·WD-2011).
+  private final TenantSettingsVersionGuard versionGuard;
   // AI 설정·SMTP 설정 변경 감사(WD-465) — 저장과 같은 트랜잭션에서 남긴다.
   private final SettingsAuditRecorder auditRecorder;
 
@@ -393,7 +394,7 @@ public class SettingsService {
       }
     }
     // 값 검증보다 먼저 — 오래된 화면의 저장이 다른 사유(400)로 가려지지 않게 한다(WD-1985).
-    lockTenantSettings();
+    versionGuard.lock();
     if (expectedUpdatedAt != null) checkVersions(settings.keySet(), expectedUpdatedAt);
 
     // 세 값 변환이 **맵 전체**를 지난다. 셋 다 키로 스스로 가드하므로(센티널은 SECRET_KEYS,
@@ -457,16 +458,8 @@ public class SettingsService {
   }
 
   /**
-   * 현재 테넌트의 설정 저장·해제를 한 번에 하나씩만 지나가게 한다(WD-1985, 트랜잭션 끝까지). 행 잠금이 아닌 이유: 처음 등록할 때는 잠글 행이 없어 동시에 들어온
-   * 둘이 모두 통과한다. 비교하지 않는 저장(덮어쓰기)도 잡아야 비교 중인 저장이 그 결과를 본다.
-   */
-  private void lockTenantSettings() {
-    platformLocks.xactLock("tenant-settings:" + TenantContext.require("tenant_settings 저장"));
-  }
-
-  /**
-   * 저장하거나 해제할 키와 기준 맵의 키를 지금의 수정 시각과 비교한다(WD-1985). {@link #lockTenantSettings} 뒤에 불러야 한다 — 잠금 아래에서
-   * 읽으므로 같은 기준의 동시 저장 둘 중 하나만 통과한다.
+   * 저장하거나 해제할 키와 기준 맵의 키를 지금의 수정 시각과 비교한다(WD-1985). {@link TenantSettingsVersionGuard#lock} 뒤에 불러야
+   * 한다 — 잠금 아래에서 읽으므로 같은 기준의 동시 저장 둘 중 하나만 통과한다. 기준 맵에서는 이 화면이 다루는(테넌트 오버라이드) 키만 본다.
    */
   private void checkVersions(
       Set<String> settingKeys, Map<String, LocalDateTime> expectedUpdatedAt) {
@@ -474,15 +467,7 @@ public class SettingsService {
     expectedUpdatedAt.keySet().stream()
         .filter(SettingsOverridePolicy::isTenantOverridable)
         .forEach(keys::add);
-    Map<String, StoredSetting> current = new HashMap<>();
-    prefixesOf(keys).forEach(prefix -> current.putAll(resolveStoredByPrefix(prefix)));
-    // EditConflictException.check 는 기준 null 을 "비교 안 함"으로 보므로 쓰지 않는다 — 여기서 null 은 "행이 없었다"이다.
-    for (String key : keys) {
-      StoredSetting row = current.get(key);
-      if (!Objects.equals(row == null ? null : row.updatedAt(), expectedUpdatedAt.get(key))) {
-        throw new EditConflictException(EDIT_CONFLICT_MESSAGE);
-      }
-    }
+    versionGuard.check(keys, expectedUpdatedAt);
   }
 
   /**
@@ -504,11 +489,19 @@ public class SettingsService {
    *
    * @param credential 저장할 자격증명(생략 secret=유지 등 병합 규칙은 {@link AiCredentialService#save} 그대로)
    * @param model 함께 저장할 {@code ai.model}. null 이면 자격증명만 저장한다
+   * @param expectedUpdatedAt 화면이 읽은 채팅 자격증명 행의 수정 시각(WD-2011) — 다르면 {@code ai.model} 도 저장하지 않고 편집 충돌로
+   *     거부한다. null 이면 비교하지 않고 덮어쓴다
    * @param userId 행위자(감사용)
+   * @return 저장 직후의 수정 시각 — 같은 트랜잭션에서 읽어 뒤이은 남의 저장이 섞이지 않는다
    */
   @Transactional
-  public void saveChatCredential(
-      AiCredentialService.AiCredentialUpsert credential, String model, Long userId) {
+  public Map<String, LocalDateTime> saveChatCredential(
+      AiCredentialService.AiCredentialUpsert credential,
+      String model,
+      Map<String, LocalDateTime> expectedUpdatedAt,
+      Long userId) {
+    versionGuard.lock();
+    aiCredentialService.pinVersions(AiCredentialSlot.CHAT, expectedUpdatedAt);
     aiCredentialService.save(credential, userId);
     if (model != null) {
       updateSettings(Map.of("ai.model", model), userId);
@@ -517,6 +510,7 @@ public class SettingsService {
       rejectIfPresent(
           aiCredentialService.storedChatModelProblemKeepingModel(effectiveChatModel(null)));
     }
+    return aiCredentialService.versions(AiCredentialSlot.CHAT);
   }
 
   /**
@@ -571,7 +565,7 @@ public class SettingsService {
   @Transactional
   public void clearSmtpSettings(Map<String, LocalDateTime> expectedUpdatedAt, Long userId) {
     // 저장과 같은 잠금을 먼저 잡는다 — 해제와 저장이 겹칠 때 서로의 중간 상태를 보지 않게 한다(WD-1985).
-    lockTenantSettings();
+    versionGuard.lock();
     // 지우기 전에 실제로 저장돼 있던 키를 모은다 — 이미 미설정이면 해제 감사를 남기지 않는다(WD-465).
     List<String> cleared = resolveStoredByPrefix("smtp").keySet().stream().sorted().toList();
     // 이미 해제돼 있으면 비교하지 않는다 — 잃을 것이 없고, 응답을 못 받아 다시 누른 해제도 성공이어야 한다(멱등).

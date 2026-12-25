@@ -1,4 +1,6 @@
 import type { AgentType } from './ai-credential';
+import { CREDENTIAL_FIELDS } from './ai-credential';
+import { iGa } from './utils';
 
 /**
  * `AiCredentialFieldset.tsx`(테넌트 AI 탭 화면)가 쓰는 <b>순수 로직</b>만 모은 파일.
@@ -9,6 +11,33 @@ import type { AgentType } from './ai-credential';
  * 저장 확인 다이얼로그를 실제로 열지 않고도 `typeChangeConfirmDescription` 문구를, 훅을 마운트하지
  * 않고도 `hasTypeChangedFromSaved` 의 경계값을 테스트할 수 있다는 이점도 겸한다.
  */
+
+/**
+ * 자격증명·분류 충돌 창에 덧붙이는 안내(WD-2011) — 덮어써도 빈 비밀 칸은 저장된 값을 지우지 않는다. 다만 상대가 유형을
+ * 바꾸거나 설정을 해제했으면 저장된 값이 이미 없어 빈 채로 저장된다.
+ */
+export const AI_SECRET_CONFLICT_NOTE =
+  'API 키·토큰 칸을 비워 두었다면 지금 저장된 값을 그대로 쓰고, 저장된 값이 없으면 비어 있게 됩니다.';
+
+/** 「설정됨」으로 보이던 비밀이 저장 뒤 사라졌을 때의 지속 안내(WD-2011) — 칸 라벨로 부른다. */
+export function lostSecretMessage(agentType: AgentType, names: string[]): string {
+  const labels = CREDENTIAL_FIELDS[agentType]
+    .filter((field) => names.includes(field.name))
+    .map((field) => field.label)
+    .join('·');
+  return `저장된 ${labels}${iGa(labels)} 없습니다 — 다시 입력해 저장하세요`;
+}
+
+/** AI 에이전트 탭에서 모델을 함께 바꿔 묶음 저장이 거부됐을 때 충돌 창에 덧붙이는 안내(WD-2011) — 다른 동작 설정도 저장 전이다. */
+export const AI_BEHAVIOR_CONFLICT_NOTE =
+  '함께 바꾼 다른 설정도 아직 저장되지 않았으며, 「다시 불러오기」를 누르면 그 편집도 버려집니다.';
+
+/**
+ * 상대가 접속 대상을 바꾼 뒤 키 칸을 비운 채 덮어썼을 때의 지속 안내(WD-2011) — 상대가 자기 주소에 맞춰 넣은 키가 내 주소와
+ * 짝지어졌을 수 있다. 키 값은 화면에 오지 않아 실제로 바뀌었는지는 알 수 없으므로 단정하지 않는다.
+ */
+export const KEPT_SECRET_TARGET_NOTICE =
+  '그사이 다른 관리자가 공급자나 기본 URL 을 바꿨습니다. 그때 저장된 API 키가 내 설정과 함께 쓰이고 있을 수 있습니다 — 이 주소에 맞는 키를 다시 입력해 저장하세요.';
 
 /** 유형 Select·확인 다이얼로그가 공유하는 사람이 읽는 유형 이름. */
 export const AGENT_TYPE_LABELS: Record<AgentType, string> = {

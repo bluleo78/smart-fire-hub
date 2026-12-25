@@ -5,16 +5,18 @@ import { toast } from 'sonner';
 import { settingsApi } from '../api/settings';
 import type { AgentType } from '../lib/ai-credential';
 import { AGENT_TYPES, CREDENTIAL_FIELDS } from '../lib/ai-credential';
-import { hasTypeChangedFromSaved } from '../lib/ai-credential-screen';
-import { extractApiError } from '../lib/api-error';
+import { hasTypeChangedFromSaved, KEPT_SECRET_TARGET_NOTICE, lostSecretMessage } from '../lib/ai-credential-screen';
+import { extractApiError, handleApiError, isEditConflict, OVERWRITE_CONFLICT_MESSAGE } from '../lib/api-error';
 import type { HostingLocation } from '../lib/hosting-location';
 import { isSameTransportTarget, normalizeHosting } from '../lib/hosting-location';
 import type {
   AiCredentialProbeRequest,
   AiCredentialProbeResponse,
   AiCredentialResponse,
+  AiCredentialSaveResponse,
   AiCredentialUpsertPayload,
 } from '../types/settings';
+import { useCloseGeneration } from './useCloseGeneration';
 
 /**
  * 최초 조회가 오기 전 화면이 잠깐 보여줄 기본값. `sdk` 인 이유는 백엔드
@@ -57,6 +59,8 @@ export interface AiCredentialSaveOptions {
    * 설정도 보내지 않으므로, 그 사실을 같은 토스트로 알린다(토스트를 하나 더 띄우면 거부 사유와 따로 읽힌다).
    */
   failureNote?: string;
+  /** 충돌 창의 「덮어쓰기」(WD-2011) — 기준을 보내지 않아 서버가 비교 없이 저장한다. */
+  overwrite?: boolean;
 }
 
 /** 저장 직후 서버가 확정한 값 — dirty 판정과 `canLoadModels` 의 "저장된 키" 가드에 쓴다. */
@@ -84,9 +88,8 @@ const EMPTY_ORIGINAL: OriginalSnapshot = {
  */
 export interface AiCredentialEndpoints<R extends AiCredentialResponse = AiCredentialResponse> {
   get: () => Promise<{ data: R }>;
-  // WD-52: 서버가 완전 검증은 못 했지만 저장은 한 경우 200 + {warning} 을 준다(무경고면 204,
-  // data 가 undefined) — save() 가 경고 유무를 분기할 수 있도록 응답을 버리지 않는다.
-  put: (data: AiCredentialUpsertPayload) => Promise<{ data?: { warning?: string } }>;
+  // 응답의 warning(WD-52)과 updatedAtByKey(다음 저장의 기준, WD-2011)를 save() 가 쓰므로 버리지 않는다.
+  put: (data: AiCredentialUpsertPayload) => Promise<{ data?: AiCredentialSaveResponse }>;
   probe: (data: AiCredentialProbeRequest) => Promise<{ data: AiCredentialProbeResponse }>;
 }
 
@@ -238,6 +241,12 @@ export interface UseAiCredentialFormResult {
    */
   staleNotice: string | null;
   /**
+   * 빈 비밀 칸으로 덮어쓴 뒤 비밀을 다시 넣어야 할 때의 지속 안내(WD-2011) — 상대가 유형을 바꾸거나 해제해 「설정됨」이던
+   * 비밀이 없어졌거나, 상대가 접속 대상을 바꾸며 넣은 키가 내 주소와 짝지어졌을 수 있는 경우다. 값이 다시 저장되거나 유형이
+   * 바뀌거나 설정이 해제될 때까지 남는다.
+   */
+  secretNotice: string | null;
+  /**
    * 로컬 편집(유형·payload·비밀 입력)을 마지막으로 <b>서버와 동기화된 상태</b>로
    * 되돌린다(Ruling #41, fix round 1) — 네트워크 호출 없이, `original` 스냅샷으로 되돌아간다.
    * "되돌리기" 버튼이 동작 설정 6키만 되돌리고 자격증명은 그대로 남겨두면, 사용자에게는 한
@@ -253,6 +262,22 @@ export interface UseAiCredentialFormResult {
    * 뒤처럼, 폼 밖의 쓰기가 서버 문서를 바꿨을 때 쓴다.
    */
   reload: () => Promise<void>;
+  /** 로딩 표시 없이 서버 상태로 다시 시드한다 — 충돌 창을 띄운 채 화면을 갱신할 때 쓴다. 실패는 던진다. */
+  refresh: () => Promise<void>;
+  /** 편집 충돌의 기준(WD-2011) — 마지막 GET·PUT 응답의 키별 수정 시각. 미설정이면 빈 객체다. */
+  baseline: Record<string, string>;
+  /** 저장·해제가 편집 충돌(409 EDIT_CONFLICT)로 거부돼 충돌 창이 열려 있는가. */
+  conflictOpen: boolean;
+  /** 마지막으로 충돌한 일 — 창의 문구와 덮어쓰기가 할 일을 가른다. 닫아도 남긴다(닫히는 동안 문구 유지). */
+  conflictAction: 'save' | 'clear';
+  setConflictOpen: (open: boolean) => void;
+  /** 거부된 일을 기억하고 충돌 창을 연다. */
+  openConflict: (action: 'save' | 'clear') => void;
+  /**
+   * 충돌 창 「다시 불러오기」 — 최신 값·기준을 받아 내 편집을 버리고 창을 닫는다. 실패하면 창을 둔 채 알린다.
+   * `alongside` 는 함께 갱신할 다른 자원의 조회다(반영 함수를 돌려준다). 둘 다 성공했을 때만 한꺼번에 반영한다.
+   */
+  handleConflictReload: (alongside?: () => Promise<() => void>) => Promise<void>;
 }
 
 /** 기본 URL 값 자체가 잘못돼 생기는 프로브 실패 종류 — 서버 `ProbeResult.Reason` 이름(WD-319). */
@@ -287,6 +312,11 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
   const [loadFailed, setLoadFailed] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
+  // 저장 뒤 사라진 비밀 필드와 그 유형 — 아직 다시 저장되지 않은 것만 남긴다.
+  const [lostSecrets, setLostSecrets] = useState<{ agentType: AgentType; names: string[] } | null>(null);
+
+  // 덮어쓰며 유지한 비밀이 상대가 바꾼 다른 접속 대상용일 수 있는가 — 비밀을 다시 저장할 때까지 남긴다.
+  const [keptSecretMismatch, setKeptSecretMismatch] = useState(false);
 
   const [agentType, setAgentTypeState] = useState<AgentType>(DEFAULT_AGENT_TYPE);
   const [payload, setPayloadState] = useState<Record<string, string>>({});
@@ -298,6 +328,15 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [original, setOriginal] = useState<OriginalSnapshot>(EMPTY_ORIGINAL);
   const [hostingDemoted, setHostingDemoted] = useState(false);
+  const [baseline, setBaseline] = useState<Record<string, string>>({});
+  const [conflictOpen, setConflictOpen] = useState(false);
+  const [conflictAction, setConflictAction] = useState<'save' | 'clear'>('save');
+  const openConflict = useCallback((action: 'save' | 'clear') => {
+    setConflictAction(action);
+    setConflictOpen(true);
+  }, []);
+  // 「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답·실패를 버린다(WD-2011)
+  const { capture: captureConflict } = useCloseGeneration(conflictOpen);
 
   /**
    * 모델 목록 세대(#721). `loadModels` 가 시작할 때 올리고 자기 번호를 기억했다가, 응답이 도착했을 때
@@ -345,6 +384,16 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     setPayloadState(nextPayload);
     setSecretInputsState({});
     setSecretFieldNames(data.secretFieldNames);
+    // 다시 채워졌거나 유형이 바뀌었거나 해제됐으면 「사라진 비밀」 안내는 더 이상 사실이 아니다.
+    setLostSecrets((prev) => {
+      if (!prev || !data.configured || data.agentType !== prev.agentType) return null;
+      const names = prev.names.filter((name) => !data.secretFieldNames.includes(name));
+      return names.length > 0 ? { ...prev, names } : null;
+    });
+    // 접속 대상은 opencode 에만 있다 — 다른 유형으로 바뀌었거나 해제됐으면 짝 어긋남 안내도 내린다.
+    if (!data.configured || data.agentType !== 'opencode') setKeptSecretMismatch(false);
+    // 시각은 받은 문자열 그대로 둔다 — Date 를 거치면 마이크로초가 잘려 늘 충돌한다.
+    setBaseline(data.updatedAtByKey ?? {});
     setHostingDemoted(false);
     invalidateModels();
     setOriginal({
@@ -354,15 +403,31 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     });
   }, [invalidateModels]);
 
+  /** 다시 읽은 문서 하나를 화면 전체에 반영한다 — 재조회와 충돌 「다시 불러오기」가 함께 쓴다. */
+  const applyFetched = useCallback(
+    (data: R) => {
+      applyResponse(data);
+      // 폼 문서 밖의 값(분류 모델 등)은 호출부가 받아 간다.
+      onResponse?.(data);
+      // 다시 읽는 데 성공했으면 「다시 읽지 못했습니다」 안내는 더 이상 사실이 아니다(저장·해제 뒤 재조회 모두).
+      setStaleNotice(null);
+    },
+    [applyResponse, onResponse],
+  );
+
   /** 순수 네트워크 호출 — 실패를 <b>호출자에게</b> 던진다. `load`(최초 조회)와 `save`(저장 후
    * 재조회)가 실패를 다르게 다뤄야 해서(전자는 `loadFailed`/`isLocked`, 후자는 `staleNotice`)
    * 상태 갱신과 오류 처리를 분리한다. */
   const fetchAndApply = useCallback(async () => {
     const { data } = await api.get();
-    applyResponse(data);
-    // 폼 문서 밖의 값(분류 모델 등)은 호출부가 받아 간다.
-    onResponse?.(data);
-  }, [api, applyResponse, onResponse]);
+    applyFetched(data);
+    return data;
+  }, [api, applyFetched]);
+
+  /** 밖으로 내주는 조용한 재조회 — 응답은 감춘다. 참조를 고정해 해제 콜백이 매 렌더 새로 생기지 않게 한다. */
+  const refresh = useCallback(async () => {
+    await fetchAndApply();
+  }, [fetchAndApply]);
 
   const load = useCallback(async () => {
     setIsLoading(true);
@@ -520,6 +585,26 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
       .some((field) => payloadFieldValue(payload, field.name) !== payloadFieldValue(original.payload, field.name)) ||
     Object.values(secretInputs).some((value) => value.trim() !== '');
 
+  /**
+   * 내가 연 뒤 다른 관리자가 접속 대상을 바꿨고, 그 대상이 지금 보낼 것과도 다른가(WD-2011). 최신 문서를 읽지 못하면 거짓이다 —
+   * 안내를 위한 조회라 덮어쓰기를 막지 않는다.
+   */
+  const wasTargetChangedByOther = useCallback(
+    async (outgoing: Record<string, string>) => {
+      try {
+        const { data } = await api.get();
+        if (data.agentType !== original.agentType) return false;
+        const latest = toStringPayload(data.payload);
+        const differs = (other: Record<string, string>) =>
+          TRANSPORT_TARGET_FIELDS.some((f) => !isSameTransportTarget(latest[f], other[f]));
+        return differs(original.payload) && differs(outgoing);
+      } catch {
+        return false;
+      }
+    },
+    [api, original],
+  );
+
   const save = useCallback(async (options?: AiCredentialSaveOptions): Promise<boolean> => {
     // 현재 유형의 필드만 골라 보낸다. 다른 유형의 필드가 로컬 상태에 남아 있어도(정상적으로는
     // setAgentType 이 비우므로 없어야 한다) 여기서 다시 한번 CREDENTIAL_FIELDS 로 걸러 싣지 않는다.
@@ -539,19 +624,46 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
         // 사라진다 — 이 폼에는 필드 단위 삭제 제스처가 없으므로 빈 문자열은 절대 보내지 않는다.
         if (typed && typed.trim() !== '') secretOut[field.name] = typed;
       });
+    // 화면이 「설정됨」으로 보였는데 이번에 보내지 않는 비밀 — 저장 뒤에도 남아 있어야 한다.
+    // 이 화면이 모르는 비밀 이름은 안내에 쓸 라벨이 없어 뺀다.
+    const keptSecrets = fields
+      .filter((field) => field.plane === 'secret' && !(field.name in secretOut))
+      .map((field) => field.name)
+      .filter((name) => agentType === original.agentType && secretFieldNames.includes(name));
     let saveWarning: string | undefined;
+    // 덮어쓰면 상대의 접속 대상은 사라지고 키만 남는다 — 사라지기 전에 읽어 내 주소와 어긋날 수 있는지 본다.
+    // 접속 대상은 opencode 에만 있어 다른 유형은 읽지 않는다.
+    const mismatched =
+      Boolean(options?.overwrite) &&
+      agentType === 'opencode' &&
+      keptSecrets.length > 0 &&
+      (await wasTargetChangedByOther(payloadOut));
     try {
       // 모델은 함께 저장하라고 받았을 때만 싣는다(WD-778) — 키 자체가 없으면 서버는 자격증명만 저장한다.
+      // 기준은 빈 객체여도 보낸다 — 필드를 빼면 서버가 비교 없이 덮어쓴다(WD-2011).
       const response = await api.put({
         agentType,
         payload: payloadOut,
         secret: secretOut,
         ...(options?.model !== undefined && { model: options.model }),
+        ...(!options?.overwrite && { expectedUpdatedAt: baseline }),
       });
-      // WD-52: 무경고 저장은 204(바디 없음)라 response.data 가 undefined 다 — 경고가 있을 때만
-      // 서버가 200 + {warning} 을 준다(PROVIDER_REJECTED 등 완전 검증은 못 했지만 저장은 한 경우).
+      // 경고는 완전 검증은 못 했지만 저장은 한 경우에만 온다(PROVIDER_REJECTED 등, WD-52).
       saveWarning = response.data?.warning;
+      // 기준을 저장 응답으로 먼저 옮긴다 — 아래 재조회가 실패해도 다음 저장이 자기 저장과 충돌하지 않는다.
+      if (response.data?.updatedAtByKey) setBaseline(response.data.updatedAtByKey);
+      setConflictOpen(false);
+      // 비밀을 새로 보냈으면 짝이 맞춰졌다. 아니면 이미 떠 있던 안내는 그대로 둔다.
+      if (mismatched) setKeptSecretMismatch(true);
+      else if (Object.keys(secretOut).length > 0) setKeptSecretMismatch(false);
     } catch (err) {
+      // 편집 충돌은 토스트 없이 창으로 알린다 — 편집은 두고 어느 쪽을 남길지 사용자가 고른다.
+      // 덮어쓰기도 서버의 검사와 저장 사이에 다른 저장이 끼면 409 일 수 있어 창을 다시 연다.
+      if (isEditConflict(err)) {
+        if (options?.overwrite) toast.error(OVERWRITE_CONFLICT_MESSAGE);
+        openConflict('save');
+        return false;
+      }
       // 서버 400(비밀 필수 규칙 등)의 한국어 메시지를 그대로 보여준다.
       const reason = extractApiError(err, '저장에 실패했습니다.');
       toast.error(options?.failureNote ? `${reason} ${options.failureNote}` : reason);
@@ -563,12 +675,17 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     // staleNotice 로만 알린다(Ruling #42, fix round 1: save() 는 "쓰기가 성공했는가"를
     // 보고하지 "화면이 최신인가"를 보고하지 않는다).
     try {
-      await fetchAndApply();
-      setStaleNotice(null);
+      const saved = await fetchAndApply();
+      const lost = keptSecrets.filter((name) => !saved.secretFieldNames.includes(name));
       // WD-52: 경고가 있으면 "저장했습니다" 로 뭉개지 않고 서버 메시지를 그대로 보여준다.
-      if (saveWarning) {
-        toast.warning(saveWarning);
-      } else {
+      if (saveWarning) toast.warning(saveWarning);
+      if (lost.length > 0) {
+        // 서버는 opencode 의 키 없는 저장을 받는다 — 성공으로만 알리면 AI 호출이 실패할 때에야 드러난다(WD-2011).
+        setLostSecrets({ agentType, names: lost });
+        toast.error(lostSecretMessage(agentType, lost));
+      } else if (mismatched) {
+        toast.error(KEPT_SECRET_TARGET_NOTICE);
+      } else if (!saveWarning) {
         toast.success('저장했습니다.');
       }
     } catch {
@@ -579,7 +696,37 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
       toast.error(message);
     }
     return true;
-  }, [api, agentType, payload, secretInputs, fetchAndApply]);
+  }, [
+    api,
+    agentType,
+    original.agentType,
+    payload,
+    secretInputs,
+    secretFieldNames,
+    baseline,
+    fetchAndApply,
+    openConflict,
+    wasTargetChangedByOther,
+  ]);
+
+  const handleConflictReload = useCallback(
+    async (alongside?: () => Promise<() => void>) => {
+      const { isStale } = captureConflict();
+      try {
+        // load() 를 쓰지 않는다 — isLoading 이 충돌 창을 언마운트한다.
+        const [{ data }, applyAlongside] = await Promise.all([api.get(), alongside?.()]);
+        if (isStale()) return;
+        applyFetched(data);
+        setKeptSecretMismatch(false);
+        applyAlongside?.();
+        setConflictOpen(false);
+      } catch (error) {
+        if (isStale()) return;
+        handleApiError(error, '최신 내용을 불러오지 못했습니다.');
+      }
+    },
+    [api, applyFetched, captureConflict],
+  );
 
   /**
    * 로컬 편집을 마지막 `original` 스냅샷으로 되돌린다(Ruling #41, fix round 1) — 인터페이스
@@ -619,8 +766,21 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     hasUnsavedInput,
     save,
     staleNotice,
+    secretNotice:
+      lostSecrets && lostSecrets.agentType === agentType
+        ? lostSecretMessage(lostSecrets.agentType, lostSecrets.names)
+        : keptSecretMismatch && agentType === original.agentType
+          ? KEPT_SECRET_TARGET_NOTICE
+          : null,
     reset,
     // 최초 조회와 같은 경로(`load`)를 그대로 내준다 — 실패 처리(loadFailed/isLocked)도 같다.
     reload: load,
+    refresh,
+    baseline,
+    conflictOpen,
+    conflictAction,
+    setConflictOpen,
+    openConflict,
+    handleConflictReload,
   };
 }

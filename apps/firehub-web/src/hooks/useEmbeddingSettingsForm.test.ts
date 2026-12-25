@@ -12,6 +12,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import React from 'react';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { embeddingApi, type EmbeddingConfigView } from '../api/embedding';
@@ -36,7 +37,7 @@ vi.mock('../api/platformDb', () => ({ getPlatformDbCapabilities: vi.fn() }));
 vi.mock('./useAuth', () => ({ useAuth: () => ({ isAuthenticated: true }) }));
 
 // 토스트는 이 훅의 계약이 아니다 — jsdom 에서 sonner 가 DOM 을 건드리지 않게 막는다.
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const mocked = vi.mocked(embeddingApi);
 
@@ -209,5 +210,184 @@ describe('useEmbeddingSettingsForm — 플랫폼 DB 벡터 꺼짐 시 현황 폴
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(mocked.getStatus.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+/** WD-2011 — 편집 충돌. 기준(updatedAtByKey)은 폼을 시드한 응답·저장 응답에서만 옮긴다. */
+describe('useEmbeddingSettingsForm — 편집 충돌 (WD-2011)', () => {
+  const T1 = { 'embedding.config': '2026-12-01T09:00:00.123456' };
+  const T2 = { 'embedding.config': '2026-12-02T09:00:00.654321' };
+  const withStamp = (model: string, updatedAtByKey: Record<string, string>) => ({ ...view(model), updatedAtByKey });
+  const conflict = () =>
+    Object.assign(new Error('conflict'), {
+      isAxiosError: true,
+      response: { status: 409, data: { code: 'EDIT_CONFLICT', message: '충돌' } },
+    });
+
+  /** T1 로 시드하고 모델을 고친 상태. 영향도는 `chunks` 로 확인 창 여부를 가른다. */
+  async function edited(chunks = 0) {
+    mocked.getConfig.mockResolvedValue(res(withStamp('bge-m3', T1)));
+    mocked.testConfig.mockResolvedValue(res({ dimension: 1024 }));
+    mocked.getImpact.mockResolvedValue(res({ chunks, datasets: 0, rowSearchIndexes: 0 }));
+    const rendered = setup();
+    await waitFor(() => expect(rendered.hook.result.current.form.model).toBe('bge-m3'));
+    act(() => rendered.hook.result.current.setField({ model: 'mine' }));
+    return rendered;
+  }
+  const save = (hook: Awaited<ReturnType<typeof edited>>['hook']) => act(() => hook.result.current.handleSave());
+
+  it('저장은 시드한 기준을 보내고 연결 테스트에는 싣지 않는다', async () => {
+    mocked.saveConfig.mockResolvedValue(res(withStamp('mine', T2)));
+    const { hook } = await edited();
+    await act(() => hook.result.current.handleTest());
+    await save(hook);
+    expect(mocked.saveConfig.mock.calls[0][0].expectedUpdatedAt).toEqual(T1);
+    for (const [request] of mocked.testConfig.mock.calls) expect(request).not.toHaveProperty('expectedUpdatedAt');
+  });
+
+  it('저장된 설정이 없던 화면도 빈 기준을 보낸다', async () => {
+    mocked.getConfig.mockResolvedValue(
+      res({ ...view('x'), configured: false, provider: null, model: null, updatedAtByKey: {} }),
+    );
+    mocked.testConfig.mockResolvedValue(res({ dimension: 1024 }));
+    mocked.getImpact.mockResolvedValue(res({ chunks: 0, datasets: 0, rowSearchIndexes: 0 }));
+    mocked.saveConfig.mockResolvedValue(res(withStamp('mine', T2)));
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.config).toBeDefined());
+    act(() => hook.result.current.setField({ model: 'mine', baseUrl: 'http://h:11434' }));
+    await save(hook);
+    expect(mocked.saveConfig.mock.calls[0][0].expectedUpdatedAt).toEqual({});
+  });
+
+  it('백그라운드 재조회로 시각이 바뀌어도 시드 때의 기준을 보낸다', async () => {
+    mocked.saveConfig.mockResolvedValue(res(withStamp('mine', T2)));
+    const { queryClient, hook } = await edited();
+    mocked.getConfig.mockResolvedValue(res(withStamp('server-changed', T2)));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: EMBEDDING_CONFIG_KEY });
+    });
+    await waitFor(() => expect(hook.result.current.config?.model).toBe('server-changed'));
+    await save(hook);
+    expect(mocked.saveConfig.mock.calls[0][0].expectedUpdatedAt).toEqual(T1);
+  });
+
+  it('연속 저장의 두 번째는 저장 응답의 기준을 보낸다', async () => {
+    mocked.saveConfig.mockResolvedValue(res(withStamp('mine', T2)));
+    const { hook } = await edited();
+    await save(hook);
+    act(() => hook.result.current.setField({ model: 'mine-2' }));
+    await save(hook);
+    expect(mocked.saveConfig.mock.calls[1][0].expectedUpdatedAt).toEqual(T2);
+  });
+
+  it('409 면 토스트 없이 충돌 창을 열고, 덮어쓰기는 probe 없이 기준을 뺀 PUT 한 번이다', async () => {
+    mocked.saveConfig.mockRejectedValueOnce(conflict()).mockResolvedValue(res(withStamp('mine', T2)));
+    const { hook } = await edited();
+    await save(hook);
+    expect(hook.result.current.conflictOpen).toBe(true);
+    expect(hook.result.current.form.model).toBe('mine');
+    expect(hook.result.current.hasChanges).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+
+    await act(() => hook.result.current.handleConflictOverwrite());
+
+    expect(mocked.saveConfig).toHaveBeenCalledTimes(2);
+    expect(mocked.saveConfig.mock.calls[1][0]).not.toHaveProperty('expectedUpdatedAt');
+    expect(mocked.saveConfig.mock.calls[1][0].model).toBe('mine');
+    expect(mocked.testConfig).toHaveBeenCalledTimes(1);
+    expect(mocked.getImpact).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.conflictOpen).toBe(false);
+    expect(hook.result.current.hasChanges).toBe(false);
+  });
+
+  it('덮어쓰기도 409 면 충돌 창을 둔 채 토스트로 알린다', async () => {
+    mocked.saveConfig.mockRejectedValue(conflict());
+    const { hook } = await edited();
+    await save(hook);
+    await act(() => hook.result.current.handleConflictOverwrite());
+    expect(hook.result.current.conflictOpen).toBe(true);
+    expect(toast.error).toHaveBeenCalledWith('그사이 또 바뀌었습니다 — 최신 내용을 확인하거나 다시 시도하세요');
+  });
+
+  it('확인 창 저장이 409 면 확인 창을 닫고 충돌 창을 연다', async () => {
+    mocked.saveConfig.mockRejectedValue(conflict());
+    const { hook } = await edited(5);
+    await save(hook);
+    expect(hook.result.current.pending).not.toBeNull();
+    await act(async () => hook.result.current.confirmPendingSave());
+    await waitFor(() => expect(hook.result.current.conflictOpen).toBe(true));
+    expect(hook.result.current.pending).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('PUT 중 입력을 고친 뒤 409 면 창 대신 재저장 안내를 띄운다', async () => {
+    let reject!: (e: unknown) => void;
+    mocked.saveConfig.mockReturnValue(new Promise((_, r) => (reject = r)) as never);
+    const { hook } = await edited();
+    let saving!: Promise<void>;
+    act(() => {
+      saving = hook.result.current.handleSave();
+    });
+    await waitFor(() => expect(mocked.saveConfig).toHaveBeenCalled());
+    act(() => hook.result.current.setField({ model: 'mine-2' }));
+    await act(async () => {
+      reject(conflict());
+      await saving;
+    });
+    expect(hook.result.current.conflictOpen).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith('저장 중 입력이 바뀌어 저장하지 않았습니다. 다시 저장하세요.');
+  });
+
+  it('다시 불러오기는 자체 호스팅 강등 안내와 칸 오류를 지운다', async () => {
+    mocked.saveConfig.mockRejectedValue(conflict());
+    mocked.getConfig.mockResolvedValue(res({ ...withStamp('bge-m3', T1), hosting: 'SELF_HOSTED' }));
+    mocked.testConfig.mockResolvedValue(res({ dimension: 1024 }));
+    mocked.getImpact.mockResolvedValue(res({ chunks: 0, datasets: 0, rowSearchIndexes: 0 }));
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.form.hosting).toBe('SELF_HOSTED'));
+    act(() => hook.result.current.setField({ baseUrl: 'http://other:11434' }));
+    await save(hook);
+    act(() => hook.result.current.setField({ model: '' }));
+    await save(hook);
+    expect(hook.result.current.hostingDemoted).toBe(true);
+    expect(hook.result.current.fieldErrors.model).toBeDefined();
+
+    await act(() => hook.result.current.handleConflictReload());
+
+    expect(hook.result.current.hostingDemoted).toBe(false);
+    expect(hook.result.current.fieldErrors).toEqual({});
+  });
+
+  it('다시 불러오기는 최신 값·기준으로 다시 시드하고 결과 줄을 지운다', async () => {
+    mocked.saveConfig.mockRejectedValueOnce(conflict()).mockResolvedValue(res(withStamp('server', T2)));
+    const { hook } = await edited();
+    await save(hook);
+    mocked.getConfig.mockResolvedValue(res(withStamp('server', T2)));
+
+    expect(hook.result.current.testState).not.toBeNull();
+
+    await act(() => hook.result.current.handleConflictReload());
+
+    expect(hook.result.current.conflictOpen).toBe(false);
+    expect(hook.result.current.form.model).toBe('server');
+    expect(hook.result.current.hasChanges).toBe(false);
+    expect(hook.result.current.testState).toBeNull();
+    await waitFor(() => expect(hook.result.current.config?.model).toBe('server'));
+    await save(hook);
+    expect(mocked.saveConfig.mock.calls[1][0].expectedUpdatedAt).toEqual(T2);
+  });
+
+  it('다시 불러오기가 실패하면 창과 편집을 둔 채 알린다', async () => {
+    mocked.saveConfig.mockRejectedValue(conflict());
+    const { hook } = await edited();
+    await save(hook);
+    mocked.getConfig.mockRejectedValue(new Error('down'));
+
+    await act(() => hook.result.current.handleConflictReload());
+
+    expect(hook.result.current.conflictOpen).toBe(true);
+    expect(hook.result.current.isError).toBe(false);
+    expect(hook.result.current.form.model).toBe('mine');
+    expect(toast.error).toHaveBeenCalledWith('최신 내용을 불러오지 못했습니다.');
   });
 });

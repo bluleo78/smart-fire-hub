@@ -1,7 +1,8 @@
 import { Info, RotateCcw, Save } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { CardSectionHeading } from '@/components/CardSectionHeading';
+import { EditConflictDialog } from '@/components/EditConflictDialog';
 
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader } from '../../components/ui/card';
@@ -11,7 +12,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Separator } from '../../components/ui/separator';
 import type { UseAiClassifyFormResult } from '../../hooks/useAiClassifyForm';
 import type { AgentType } from '../../lib/ai-credential';
-import { AGENT_TYPE_LABELS, CLAUDE_MODEL_OPTIONS, withPreservedValue } from '../../lib/ai-credential-screen';
+import {
+  AGENT_TYPE_LABELS,
+  AI_SECRET_CONFLICT_NOTE,
+  CLAUDE_MODEL_OPTIONS,
+  withPreservedValue,
+} from '../../lib/ai-credential-screen';
+import { focusAfterConflictClose } from '../../lib/conflict-focus';
 import type { HostingLocation } from '../../lib/hosting-location';
 import { AiCredentialFieldset, AiUnconfiguredNotice, OpencodeModelField } from './AiCredentialFieldset';
 import { ClearConfirmDialog } from './ClearConfirmDialog';
@@ -22,6 +29,9 @@ const HOSTING_LABELS: Record<HostingLocation, string> = { EXTERNAL: '외부 서�
 const CLEAR_LABEL = '분류 전용 설정 해제';
 const CLEAR_BODY =
   '분류 전용 인증·키·모델이 삭제되고, AI 분류는 AI 에이전트 설정으로 실행됩니다. 저장된 API 키는 복구할 수 없습니다.';
+// 해제가 편집 충돌로 거부됐을 때(WD-2011) — 아직 지우지 않았다는 사실부터 말한다.
+const CLEAR_CONFLICT_BODY =
+  '화면을 연 뒤 다른 사용자 또는 다른 탭에서 AI 분류 설정을 변경해 해제하지 않았습니다. 「다시 불러오기」는 최신 내용을 불러오고 저장하지 않은 편집을 버립니다. 「그래도 해제」는 먼저 저장된 변경까지 모두 삭제합니다.';
 
 /**
  * "AI 분류" 탭(#707) — AI_CLASSIFY 스텝 전용 인증·키·모델 묶음. **표현 전용**: 상태는
@@ -60,6 +70,19 @@ export default function AiClassifySettingsTab({
 }) {
   const { cred } = state;
   const [clearOpen, setClearOpen] = useState(false);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const clearButtonRef = useRef<HTMLButtonElement>(null);
+  const startButtonRef = useRef<HTMLButtonElement>(null);
+
+  /**
+   * 충돌 창이 닫힌 뒤의 포커스 — 거부된 일의 버튼, 누를 수 없으면 유형 칸, 요약 상태(남이 해제)면 「분류 전용 설정하기」다.
+   */
+  const focusAfterConflict = (event: Event) =>
+    focusAfterConflictClose(
+      event,
+      (cred.conflictAction === 'clear' ? clearButtonRef : saveButtonRef).current,
+      document.getElementById('ai-classify-agent-type') ?? startButtonRef.current,
+    );
 
   // `cred.isLoading` 은 조회가 시작되기 전에도 true 다 — 그래서 `activated` 를 먼저 본다(탭이
   // 열리기 전에는 조회 자체를 하지 않는다).
@@ -72,6 +95,7 @@ export default function AiClassifySettingsTab({
     if (cred.configured) {
       return (
         <Button
+          ref={clearButtonRef}
           type="button"
           variant="ghost"
           onClick={() => setClearOpen(true)}
@@ -99,6 +123,7 @@ export default function AiClassifySettingsTab({
       </CardHeader>
       <CardContent className="space-y-6">
         {cred.staleNotice && <InlineBanner variant="warning">{cred.staleNotice}</InlineBanner>}
+        {cred.secretNotice && <InlineBanner variant="warning">{cred.secretNotice}</InlineBanner>}
 
         {/* 조회 실패·권한 없음은 fieldset 이 스스로 그린다 — 요약은 서버가 조회를 마친 상태에서만
             그린다(모르는 상태를 "채팅 설정 사용 중"이라고 단정하지 않기 위해). 요약도 채팅 설정이
@@ -126,7 +151,7 @@ export default function AiClassifySettingsTab({
               <AiUnconfiguredNotice />
             )}
             {/* chatConfigured 가 undefined(모름)면 배너 없이 아래 버튼만 둔다 */}
-            <Button type="button" variant="outline" onClick={state.startEditing}>
+            <Button ref={startButtonRef} type="button" variant="outline" onClick={state.startEditing}>
               분류 전용 설정하기
             </Button>
           </div>
@@ -195,6 +220,7 @@ export default function AiClassifySettingsTab({
                       </Button>
                     )}
                     <Button
+                      ref={saveButtonRef}
                       type="button"
                       onClick={() => void state.save()}
                       disabled={state.isSaving || state.isClearing || !state.hasUnsavedInput}
@@ -217,6 +243,22 @@ export default function AiClassifySettingsTab({
         title={CLEAR_LABEL}
         description={CLEAR_BODY}
         onConfirm={() => void state.clear()}
+      />
+
+      {/* 저장·해제 편집 충돌 안내(WD-2011) — 해제가 거부됐으면 덮어쓰기 자리가 「그래도 해제」다. 요약·폼 분기 밖에 둔다. */}
+      <EditConflictDialog
+        open={cred.conflictOpen}
+        onOpenChange={cred.setConflictOpen}
+        resourceLabel="AI 분류 설정"
+        note={AI_SECRET_CONFLICT_NOTE}
+        pending={state.isSaving || state.isClearing}
+        {...(cred.conflictAction === 'clear' && {
+          overwriteLabel: '그래도 해제',
+          description: CLEAR_CONFLICT_BODY,
+        })}
+        onReload={state.handleConflictReload}
+        onOverwrite={state.handleConflictOverwrite}
+        onCloseAutoFocus={focusAfterConflict}
       />
     </Card>
   );

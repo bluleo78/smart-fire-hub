@@ -20,6 +20,11 @@ export interface EmbeddingConfigView {
   apiKeyMasked: string;
   /** 공급자 호스팅 위치 선언(S3 §5-5). 미설정이면 'EXTERNAL'. */
   hosting: HostingLocation;
+  /**
+   * 저장된 행의 수정 시각(키 → 시각, 행이 없으면 빈 객체) — 다음 저장의 편집 충돌 기준(WD-2011). Date 로 바꾸지 않고 받은
+   * 문자열을 그대로 되돌려 보낸다.
+   */
+  updatedAtByKey?: Record<string, string>;
 }
 
 /** 저장·연결 테스트 요청. apiKey 를 생략하면 저장된 키를 유지한다(Base URL 이 같을 때만). */
@@ -33,6 +38,11 @@ export interface EmbeddingConfigRequest {
    * 없게 항상 현재 선택값을 명시해 보낸다(전송 대상이 바뀌면 화면이 먼저 외부로 되돌리고 알린다).
    */
   hosting?: HostingLocation;
+  /**
+   * 편집 충돌 기준(WD-2011). 저장(PUT)에만 싣는다 — 생략하면 서버가 비교 없이 덮어쓰므로, 저장된 설정이 없던 화면도 빈
+   * 객체를 보낸다. 다르면 409 EDIT_CONFLICT.
+   */
+  expectedUpdatedAt?: Record<string, string>;
 }
 
 /** 연결 테스트 결과 — 실제 임베딩 1건으로 잰 차원. */

@@ -37,6 +37,10 @@ import { ADMIN_ROLES, LOAD, settingsHandlers } from './adminTest.test-helpers';
 import SettingsPage from './SettingsPage';
 import { ADMIN_AUTH, API } from './userTest.test-helpers';
 
+/** 저장·해제가 편집 충돌로 거부된 응답(409 EDIT_CONFLICT, WD-2011). */
+export const conflictResponse = () =>
+  HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+
 /**
  * 이 값을 돌려주면 해당 GET 이 500 으로 떨어진다 — E2E `admin.fixture.SETTINGS_FETCH_ERROR` 와 같은 규약.
  * (문자열 리터럴이라 소스 함수 안에서 `===` 비교로 분기할 수 있다.)
@@ -164,7 +168,7 @@ export function credentialUnavailableHandler(): RequestHandler {
 /**
  * `/settings/ai-credential`(GET/PUT/DELETE) 서버 — E2E `mockAiCredential` 과 같은 규약(WD-1435 Task 2).
  * `get` 은 고정값 또는 재평가 함수(저장 전/후 응답이 달라지는 시나리오 — 함수 안에서 반환값의 `puts` 를 참조할 수 있다).
- * PUT 은 본문을 `puts` 에 모으고 200 `{}`, DELETE 는 제거된 메서드라 405 로 답하되 `deleteCount()` 로 센다(#706 — 화면이 DELETE 를 보내지 않음을 단언).
+ * PUT 은 본문을 `puts` 에 모으고 200 `{updatedAtByKey}`, DELETE 는 제거된 메서드라 405 로 답하되 `deleteCount()` 로 센다(#706 — 화면이 DELETE 를 보내지 않음을 단언).
  * 시험이 PUT 응답을 바꾸고 싶으면(400·502·200+warning) 이 핸들러 <b>앞에</b> 자기 `http.put` 을 둔다.
  */
 export function aiCredentialServer(
@@ -179,7 +183,7 @@ export function aiCredentialServer(
       http.get(`${API}/settings/ai-credential`, () => HttpResponse.json(typeof get === 'function' ? get() : get)),
       http.put(`${API}/settings/ai-credential`, async ({ request }) => {
         puts.push((await request.json()) as AiCredentialUpsertPayload);
-        return HttpResponse.json({});
+        return HttpResponse.json({ updatedAtByKey: { 'ai.credential': '2026-12-02T09:00:00.111111' } });
       }),
       http.delete(`${API}/settings/ai-credential`, () => {
         deletes += 1;
@@ -249,7 +253,7 @@ export function aiAuthStatusServer(resolve: (call: number) => { valid: boolean; 
 
 /**
  * `/settings/ai-classify-credential`(GET/PUT/DELETE) + `/probe`(POST) 서버(#707) — E2E `mockAiClassifyCredential` 과 같은 규약.
- * PUT·DELETE 는 204. `get` 은 고정값 또는 재평가 함수. probe 는 `probeResponse` 를 주며 본문을 `probes` 에 모은다.
+ * PUT 은 200 `{updatedAtByKey}`(WD-2011), DELETE 는 204. `get` 은 고정값 또는 재평가 함수. probe 는 `probeResponse` 를 주며 본문을 `probes` 에 모은다.
  * 시험이 PUT·probe 응답을 바꾸려면 이 핸들러들 <b>앞에</b> 자기 핸들러를 둔다.
  */
 export function aiClassifyServer(
@@ -272,7 +276,12 @@ export function aiClassifyServer(
       http.get(`${API}/settings/ai-classify-credential`, () => HttpResponse.json(typeof get === 'function' ? get() : get)),
       http.put(`${API}/settings/ai-classify-credential`, async ({ request }) => {
         puts.push((await request.json()) as AiClassifyCredentialUpsertPayload);
-        return new HttpResponse(null, { status: 204 });
+        return HttpResponse.json({
+          updatedAtByKey: {
+            'ai.classify_credential': '2026-12-02T09:00:00.111111',
+            'ai.classify_model': '2026-12-02T09:00:00.222222',
+          },
+        });
       }),
       http.delete(`${API}/settings/ai-classify-credential`, () => {
         deletes += 1;

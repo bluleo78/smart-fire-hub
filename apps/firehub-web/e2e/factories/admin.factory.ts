@@ -166,6 +166,8 @@ export function createAiCredential(overrides?: Partial<AiCredentialResponse>): A
     payload: {},
     secretFieldNames: ['oauthToken', 'apiKey'],
     configured: true,
+    // 편집 충돌 기준(WD-2011) — 행이 있는 키만 온다. 미설정이면 빈 객체다. 마이크로초 문자열 그대로 되돌려 보내야 한다.
+    updatedAtByKey: overrides?.configured === false ? {} : { 'ai.credential': '2026-12-01T09:00:00.123456' },
     ...overrides,
   };
 }
@@ -177,7 +179,10 @@ export function createAiCredential(overrides?: Partial<AiCredentialResponse>): A
 export function createAiClassifyCredential(
   overrides?: Partial<AiClassifyCredentialResponse>,
 ): AiClassifyCredentialResponse {
-  return { agentType: 'sdk', payload: {}, secretFieldNames: [], configured: false, model: '', ...overrides };
+  const updatedAtByKey: Record<string, string> = overrides?.configured
+    ? { 'ai.classify_credential': '2026-12-01T09:00:00.123456', 'ai.classify_model': '2026-12-01T09:00:00.654321' }
+    : {};
+  return { agentType: 'sdk', payload: {}, secretFieldNames: [], configured: false, model: '', updatedAtByKey, ...overrides };
 }
 
 /**
@@ -217,6 +222,7 @@ export function createEmbeddingConfig(patch: Partial<EmbeddingConfigView> = {}):
     dimension: 1024,
     apiKeyMasked: '',
     hosting: 'EXTERNAL',
+    updatedAtByKey: { 'embedding.config': '2026-12-01T09:00:00.123456' },
     ...patch,
   };
 }
@@ -230,6 +236,7 @@ export const UNCONFIGURED_EMBEDDING: EmbeddingConfigView = {
   dimension: null,
   apiKeyMasked: '',
   hosting: 'EXTERNAL',
+  updatedAtByKey: {},
 };
 
 /** GET /admin/embedding/status 응답. */

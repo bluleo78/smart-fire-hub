@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 
 import { CardSectionHeading } from '@/components/CardSectionHeading';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
+import { focusAfterConflictClose } from '@/lib/conflict-focus';
 
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader } from '../../components/ui/card';
@@ -72,17 +73,13 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
     retryInitialLoad,
   } = state;
 
-  /**
-   * 충돌 창이 닫힌 뒤 포커스를 옮긴다(WD-1985) — 창을 연 버튼은 요청 중 disabled 가 되며 포커스를
-   * 잃어 Radix 가 돌려줄 곳이 없다. 그 버튼(저장·설정 해제)을 다시 누를 수 있으면 그 버튼, 아니면
-   * (비활성이거나 사라졌으면) 호스트 칸이다.
-   */
-  const focusAfterConflict = (event: Event) => {
-    event.preventDefault();
-    const button = (conflictAction === 'clear' ? clearButtonRef : saveButtonRef).current;
-    if (button && !button.disabled) button.focus();
-    else document.getElementById('smtp-host')?.focus();
-  };
+  /** 충돌 창이 닫힌 뒤의 포커스 — 거부된 일의 버튼(저장·설정 해제), 누를 수 없으면 호스트 칸. */
+  const focusAfterConflict = (event: Event) =>
+    focusAfterConflictClose(
+      event,
+      (conflictAction === 'clear' ? clearButtonRef : saveButtonRef).current,
+      document.getElementById('smtp-host'),
+    );
 
   const handleTest = () => {
     testMutation.mutate(undefined, {

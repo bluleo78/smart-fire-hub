@@ -4,6 +4,7 @@ import com.smartfirehub.global.security.RequirePermission;
 import com.smartfirehub.securitylevel.access.ProviderHosting;
 import com.smartfirehub.securitylevel.ai.HostingChangeAuditor;
 import com.smartfirehub.securitylevel.ai.HostingDeclarationPolicy;
+import com.smartfirehub.settings.dto.AiCredentialSaveResponse;
 import com.smartfirehub.settings.dto.AiCredentialUpsertRequest;
 import com.smartfirehub.settings.dto.OpencodeProbeRequest;
 import com.smartfirehub.settings.model.AiCredentialSlot;
@@ -13,6 +14,7 @@ import com.smartfirehub.settings.service.AiCredentialService.AiCredentialView;
 import com.smartfirehub.settings.service.OpencodeProbeService;
 import com.smartfirehub.settings.service.OpencodeProbeService.ProbeResult;
 import com.smartfirehub.settings.service.SettingsService;
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -72,6 +74,10 @@ public class AiCredentialController {
   @RequirePermission("ai:settings")
   public ResponseEntity<?> put(
       Authentication authentication, @RequestBody AiCredentialUpsertRequest request) {
+    // 편집 충돌은 형식 검증·프로브보다 먼저 본다(WD-2011). 고정한 시각은 저장에 다시 넘긴다 — 아래의 검증·호스팅 권한 판정 뒤에 끼어든
+    // 저장이 있으면 덮어쓰기 요청이어도 409 다.
+    Map<String, LocalDateTime> pinned =
+        aiCredentialService.pinVersions(AiCredentialSlot.CHAT, request.expectedUpdatedAt());
     String requestModel = request.model();
     if (requestModel != null && requestModel.isBlank()) {
       return ResponseEntity.badRequest().body(Map.of("message", SettingsService.MSG_MODEL_BLANK));
@@ -110,17 +116,17 @@ public class AiCredentialController {
     hostingDeclarationPolicy.requireChangeAllowed(
         userId, before, outcome.after(), outcome.targetChanged());
     // 자격증명(과 실린 경우 ai.model)을 한 트랜잭션으로 저장한다(WD-778).
-    settingsService.saveChatCredential(upsert, requestModel, userId);
+    Map<String, LocalDateTime> updatedAtByKey =
+        settingsService.saveChatCredential(upsert, requestModel, pinned, userId);
     // 저장이 성공한 뒤 저장된 값끼리 비교해 바뀌었을 때만 감사(R3) — 유형 변경으로 외부로 돌아가는 것도 변경이다.
     hostingChangeAuditor.recordIfChanged(
         userId,
         HostingChangeAuditor.Slot.CHAT,
         before,
         aiCredentialService.hosting(AiCredentialSlot.CHAT));
-    // WD-50: 경고가 있으면(/models 미지원 게이트웨이) 200 + warning 바디, 없으면 기존처럼 204.
-    return opencodeWarning
-        .<ResponseEntity<?>>map(warning -> ResponseEntity.ok(Map.of("warning", warning)))
-        .orElseGet(() -> ResponseEntity.noContent().build());
+    // 저장 직후의 시각을 돌려준다(WD-2011). WD-50: /models 미지원 게이트웨이면 warning 이 함께 실린다.
+    return ResponseEntity.ok(
+        new AiCredentialSaveResponse(opencodeWarning.orElse(null), updatedAtByKey));
   }
 
   /**

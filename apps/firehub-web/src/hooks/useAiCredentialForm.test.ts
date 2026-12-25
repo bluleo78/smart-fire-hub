@@ -12,6 +12,7 @@ import { toast } from 'sonner';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settingsApi } from '../api/settings';
+import { KEPT_SECRET_TARGET_NOTICE } from '../lib/ai-credential-screen';
 import type { AiCredentialResponse } from '../types/settings';
 import { useAiCredentialForm } from './useAiCredentialForm';
 
@@ -25,7 +26,7 @@ vi.mock('../api/settings', () => ({
 
 // 토스트는 이 훅의 계약이 아니다 — jsdom 에서 sonner 가 DOM 을 건드리지 않게 막는다.
 vi.mock('sonner', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
 const mockedGet = vi.mocked(settingsApi.getAiCredential);
@@ -438,6 +439,7 @@ describe('useAiCredentialForm', () => {
       agentType: 'sdk',
       payload: {},
       secret: { oauthToken: 'sk-ant-oat01-new' },
+      expectedUpdatedAt: {},
     });
     // 재조회가 서버의 configured:true 를 반영한다.
     expect(result.current.configured).toBe(true);
@@ -628,7 +630,12 @@ describe('useAiCredentialForm — 엔드포인트 주입(#707 분류 탭 재사�
     await act(async () => {
       await result.current.save();
     });
-    expect(api.put).toHaveBeenCalledWith({ agentType: 'sdk', payload: {}, secret: { apiKey: 'sk-x' } });
+    expect(api.put).toHaveBeenCalledWith({
+      agentType: 'sdk',
+      payload: {},
+      secret: { apiKey: 'sk-x' },
+      expectedUpdatedAt: {},
+    });
     expect(mockedPut).not.toHaveBeenCalled();
   });
 
@@ -653,6 +660,7 @@ describe('useAiCredentialForm — 엔드포인트 주입(#707 분류 탭 재사�
       payload: {},
       secret: { apiKey: 'sk-x' },
       model: 'claude-sonnet-5',
+      expectedUpdatedAt: {},
     });
 
     act(() => result.current.setSecretInput('apiKey', 'sk-y'));
@@ -774,5 +782,243 @@ describe('useAiCredentialForm — 호스팅 위치', () => {
     act(() => result.current.setSecretInput('apiKey', 'sk-ant'));
     await act(() => result.current.save());
     expect(mockedPut.mock.calls[0][0].payload).toEqual({});
+  });
+});
+
+/** 편집 충돌(WD-2011) — 409 EDIT_CONFLICT 응답 모양의 axios 오류 */
+const conflictError = () =>
+  Object.assign(new Error('conflict'), {
+    isAxiosError: true,
+    response: { status: 409, data: { code: 'EDIT_CONFLICT', message: '충돌' } },
+  });
+
+describe('useAiCredentialForm — 편집 충돌 (WD-2011)', () => {
+  const T1 = { 'ai.credential': '2026-12-01T09:00:00.123456' };
+  const T2 = { 'ai.credential': '2026-12-02T09:00:00.654321' };
+  const loaded = (updatedAtByKey: Record<string, string> = T1) =>
+    mockedGet.mockResolvedValue({ data: makeResponse({ updatedAtByKey }) } as never);
+
+  it('GET 이 준 시각 문자열을 그대로 기준으로 보내고, 빈 객체도 빼지 않는다', async () => {
+    loaded();
+    const view = await renderLoaded();
+    await act(() => view.result.current.save());
+    expect(mockedPut.mock.calls[0][0].expectedUpdatedAt).toEqual(T1);
+    view.unmount();
+
+    loaded({});
+    const { result } = await renderLoaded();
+    await act(() => result.current.save());
+    expect(mockedPut.mock.calls[1][0].expectedUpdatedAt).toEqual({});
+  });
+
+  it('409 는 토스트 없이 충돌 창을 열고 편집을 남긴다', async () => {
+    loaded();
+    mockedPut.mockRejectedValueOnce(conflictError());
+    const { result } = await renderLoaded();
+    act(() => result.current.setSecretInput('apiKey', 'sk-mine'));
+    let saved: boolean | undefined;
+    await act(async () => {
+      saved = await result.current.save();
+    });
+    expect(saved).toBe(false);
+    expect(result.current.conflictOpen).toBe(true);
+    expect(result.current.conflictAction).toBe('save');
+    expect(result.current.secretInputs).toEqual({ apiKey: 'sk-mine' });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('덮어쓰기는 기준 키 없이 보내고, 실패하면 창을 둔 채 토스트로 알리며, 성공하면 닫는다', async () => {
+    loaded();
+    mockedPut.mockRejectedValueOnce(conflictError()).mockRejectedValueOnce(new Error('boom'));
+    const { result } = await renderLoaded();
+    await act(() => result.current.save());
+
+    await act(() => result.current.save({ overwrite: true }));
+    expect(mockedPut.mock.calls[1][0]).not.toHaveProperty('expectedUpdatedAt');
+    expect(result.current.conflictOpen).toBe(true);
+    expect(toast.error).toHaveBeenCalledWith('저장에 실패했습니다.');
+
+    await act(() => result.current.save({ overwrite: true }));
+    expect(result.current.conflictOpen).toBe(false);
+  });
+
+  it('저장 뒤 재조회가 실패해도 다음 저장은 PUT 응답의 기준을 보낸다', async () => {
+    loaded();
+    mockedPut.mockResolvedValue({ data: { updatedAtByKey: T2 } } as never);
+    const { result } = await renderLoaded();
+    mockedGet.mockRejectedValueOnce(new Error('network down'));
+    await act(() => result.current.save());
+    expect(result.current.staleNotice).not.toBeNull();
+
+    await act(() => result.current.save());
+    expect(mockedPut.mock.calls[1][0].expectedUpdatedAt).toEqual(T2);
+  });
+
+  it('「다시 불러오기」는 최신 값과 기준을 받고 창을 닫는다', async () => {
+    loaded();
+    mockedPut.mockRejectedValueOnce(conflictError());
+    const { result } = await renderLoaded();
+    await act(() => result.current.save());
+    loaded(T2);
+
+    await act(() => result.current.handleConflictReload());
+
+    expect(result.current.conflictOpen).toBe(false);
+    expect(result.current.baseline).toEqual(T2);
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it('창을 닫은 뒤 온 「다시 불러오기」 응답은 버린다', async () => {
+    loaded();
+    mockedPut.mockRejectedValueOnce(conflictError());
+    const { result } = await renderLoaded();
+    await act(() => result.current.save());
+    act(() => result.current.setSecretInput('apiKey', 'sk-mine'));
+
+    let release!: (value: unknown) => void;
+    mockedGet.mockReturnValueOnce(new Promise((resolve) => (release = resolve)) as never);
+    let reloading!: Promise<void>;
+    act(() => {
+      reloading = result.current.handleConflictReload();
+    });
+    act(() => result.current.setConflictOpen(false));
+    await act(async () => {
+      release({ data: makeResponse({ updatedAtByKey: T2 }) });
+      await reloading;
+    });
+
+    expect(result.current.baseline).toEqual(T1);
+    expect(result.current.secretInputs).toEqual({ apiKey: 'sk-mine' });
+  });
+
+  it('함께 읽는 값이 실패하면 아무것도 바꾸지 않고 창을 둔다', async () => {
+    loaded();
+    mockedPut.mockRejectedValueOnce(conflictError());
+    const { result } = await renderLoaded();
+    await act(() => result.current.save());
+    loaded(T2);
+
+    await act(() => result.current.handleConflictReload(() => Promise.reject(new Error('boom'))));
+
+    expect(result.current.conflictOpen).toBe(true);
+    expect(result.current.baseline).toEqual(T1);
+    expect(toast.error).toHaveBeenCalled();
+  });
+});
+
+/** 최종 리뷰(WD-2011) — 빈 칸으로 저장했는데 저장돼 있던 비밀이 사라진 경우를 알린다. */
+describe('useAiCredentialForm — 저장 뒤 사라진 비밀 알림 (WD-2011)', () => {
+  const NOTICE = '저장된 API 키가 없습니다 — 다시 입력해 저장하세요';
+  const withKey = () => makeResponse({ secretFieldNames: ['apiKey'] });
+
+  /** 첫 PUT 은 409, 덮어쓰기는 성공. 그 뒤 조회는 `after` 를 돌려준다 */
+  async function overwriteAfterConflict(before: AiCredentialResponse, after: AiCredentialResponse, warning?: string) {
+    mockedGet.mockResolvedValue({ data: before } as never);
+    mockedPut.mockRejectedValueOnce(conflictError()).mockResolvedValue({ data: { warning } } as never);
+    const view = await renderLoaded();
+    await act(() => view.result.current.save());
+    mockedGet.mockResolvedValue({ data: after } as never);
+    await act(() => view.result.current.save({ overwrite: true }));
+    return view;
+  }
+
+  it('덮어쓴 뒤 저장된 키가 없으면 성공으로 끝내지 않고 알리며, 다음 저장에도 안내를 남긴다', async () => {
+    const { result } = await overwriteAfterConflict(withKey(), makeResponse());
+    expect(result.current.secretNotice).toBe(NOTICE);
+    expect(toast.error).toHaveBeenCalledWith(NOTICE);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    await act(() => result.current.save());
+    expect(result.current.secretNotice).toBe(NOTICE);
+
+    // 키를 다시 넣어 저장하면 안내가 내려간다
+    act(() => result.current.setSecretInput('apiKey', 'sk-new'));
+    mockedGet.mockResolvedValue({ data: withKey() } as never);
+    await act(() => result.current.save());
+    expect(result.current.secretNotice).toBeNull();
+  });
+
+  it('모델 목록 미지원 경고는 그대로 함께 띄운다', async () => {
+    await overwriteAfterConflict(withKey(), makeResponse(), '모델 목록 미지원');
+    expect(toast.warning).toHaveBeenCalledWith('모델 목록 미지원');
+    expect(toast.error).toHaveBeenCalledWith(NOTICE);
+  });
+
+  it('sdk 는 둘 중 하나만 사라져도 그 이름으로 알린다', async () => {
+    const sdk = (secretFieldNames: string[]) => makeResponse({ agentType: 'sdk', payload: {}, secretFieldNames });
+    const { result } = await overwriteAfterConflict(sdk(['oauthToken', 'apiKey']), sdk(['apiKey']));
+    expect(result.current.secretNotice).toBe('저장된 OAuth 토큰이 없습니다 — 다시 입력해 저장하세요');
+  });
+
+  it('키가 남아 있으면 알리지 않는다', async () => {
+    const { result } = await overwriteAfterConflict(withKey(), withKey());
+    expect(result.current.secretNotice).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith('저장했습니다.');
+  });
+
+  it('원래 키를 쓰지 않던 설정에는 알리지 않는다', async () => {
+    const { result } = await overwriteAfterConflict(makeResponse(), makeResponse());
+    expect(result.current.secretNotice).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith('저장했습니다.');
+  });
+
+  /** 상대가 기본 URL 을 바꾸며 자기 키를 넣은 뒤, 내가 키 칸을 비운 채 덮어쓴다 */
+  async function overwriteOverOtherTarget(theirPayload: Record<string, string>, mineBaseUrl?: string) {
+    mockedGet.mockResolvedValue({ data: withKey() } as never);
+    mockedPut.mockRejectedValueOnce(conflictError());
+    const view = await renderLoaded();
+    if (mineBaseUrl) act(() => view.result.current.setPayloadField('baseURL', mineBaseUrl));
+    await act(() => view.result.current.save());
+    // 덮어쓰기 직전 조회는 상대의 문서, 저장 뒤 조회는 내 문서다
+    mockedGet.mockResolvedValueOnce({ data: { ...withKey(), payload: theirPayload } } as never);
+    await act(() => view.result.current.save({ overwrite: true }));
+    return view;
+  }
+
+  it('상대가 접속 대상을 바꾼 뒤 키를 비워 덮어쓰면 키를 다시 넣으라고 알리고, 키를 저장할 때까지 남긴다', async () => {
+    const { result } = await overwriteOverOtherTarget({ providerId: 'openai', baseURL: 'https://other.example/v1' });
+    expect(result.current.secretNotice).toBe(KEPT_SECRET_TARGET_NOTICE);
+    expect(toast.error).toHaveBeenCalledWith(KEPT_SECRET_TARGET_NOTICE);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    await act(() => result.current.save());
+    expect(result.current.secretNotice).toBe(KEPT_SECRET_TARGET_NOTICE);
+
+    act(() => result.current.setSecretInput('apiKey', 'sk-new'));
+    await act(() => result.current.save());
+    expect(result.current.secretNotice).toBeNull();
+  });
+
+  it('상대가 접속 대상을 그대로 두었거나 내가 보내는 대상과 같으면 알리지 않는다', async () => {
+    // 끝 슬래시만 다른 주소는 같은 대상이다
+    const same = await overwriteOverOtherTarget({ providerId: 'openai', baseURL: 'https://x.example/v1/' });
+    expect(same.result.current.secretNotice).toBeNull();
+    same.unmount();
+
+    const url = 'https://other.example/v1';
+    const mine = await overwriteOverOtherTarget({ providerId: 'openai', baseURL: url }, url);
+    expect(mine.result.current.secretNotice).toBeNull();
+  });
+
+  it('덮어쓰기 직전 조회가 실패해도 저장은 그대로 한다', async () => {
+    mockedGet.mockResolvedValue({ data: withKey() } as never);
+    mockedPut.mockRejectedValueOnce(conflictError());
+    const { result } = await renderLoaded();
+    await act(() => result.current.save());
+    mockedGet.mockRejectedValueOnce(new Error('network down'));
+    await act(() => result.current.save({ overwrite: true }));
+    expect(mockedPut).toHaveBeenCalledTimes(2);
+    expect(result.current.secretNotice).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith('저장했습니다.');
+  });
+
+  it('덮어쓰기가 다시 409 면 창을 둔 채 토스트로 알린다', async () => {
+    mockedPut.mockRejectedValue(conflictError());
+    const { result } = await renderLoaded();
+    await act(() => result.current.save());
+    expect(toast.error).not.toHaveBeenCalled();
+    await act(() => result.current.save({ overwrite: true }));
+    expect(result.current.conflictOpen).toBe(true);
+    expect(toast.error).toHaveBeenCalledWith('그사이 또 바뀌었습니다 — 최신 내용을 확인하거나 다시 시도하세요');
   });
 });

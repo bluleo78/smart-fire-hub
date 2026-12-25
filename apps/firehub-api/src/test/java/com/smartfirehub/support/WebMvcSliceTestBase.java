@@ -123,6 +123,7 @@ import com.smartfirehub.securitylevel.ai.HostingChangeAuditor;
 import com.smartfirehub.securitylevel.ai.HostingDeclarationPolicy;
 import com.smartfirehub.securitylevel.service.SecurityAuditRecorder;
 import com.smartfirehub.securitylevel.sql.GuardedSqlExecutor;
+import com.smartfirehub.settings.controller.AiClassifyCredentialController;
 import com.smartfirehub.settings.controller.AiCredentialController;
 import com.smartfirehub.settings.controller.OpencodePutValidator;
 import com.smartfirehub.settings.controller.SettingsController;
@@ -156,6 +157,7 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 @WebMvcTest(
     controllers = {
+      AiClassifyCredentialController.class,
       AiController.class,
       AiCredentialController.class,
       AnalyticsDashboardController.class,

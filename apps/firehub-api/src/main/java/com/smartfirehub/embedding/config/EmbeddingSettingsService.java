@@ -19,6 +19,7 @@ import com.smartfirehub.securitylevel.ai.KnownPublicAiHosts;
 import com.smartfirehub.securitylevel.event.EmbeddingHostingChangedEvent;
 import com.smartfirehub.settings.service.AiCredentialService;
 import com.smartfirehub.settings.service.SettingsAuditRecorder;
+import com.smartfirehub.settings.service.TenantSettingsVersionGuard;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
@@ -27,8 +28,8 @@ import org.springframework.stereotype.Service;
 /**
  * 설정 화면의 세 동작(연결 테스트·영향도·저장)을 묶는다.
  *
- * <p><b>트랜잭션을 열지 않는다.</b> probe 는 외부 HTTP 라 DB 커넥션을 잡은 채 기다리면 안 된다. 저장은 저장소 자체 트랜잭션이 GUC 를 세운다. 서버
- * 저장은 클라이언트가 먼저 잰 차원을 믿지 않고 다시 probe 한다.
+ * <p><b>트랜잭션을 열지 않는다.</b> probe 는 외부 HTTP 라 DB 커넥션을 잡은 채 기다리면 안 된다. 저장 트랜잭션은 {@link
+ * EmbeddingConfigService#store} 에만 있다. 서버 저장은 클라이언트가 먼저 잰 차원을 믿지 않고 다시 probe 한다.
  */
 @Service
 @RequiredArgsConstructor
@@ -59,9 +60,18 @@ public class EmbeddingSettingsService {
    * (KnownPublicAiHosts — 채팅 자격증명과 같은 규칙).
    *
    * <p>저장된 문서는 처음에 <b>한 번만</b> 읽는다(스냅샷) — 호스팅·대상 변경·키 병합이 같은 시점의 값으로 판정되고, 같은 행을 여러 번 읽지 않는다.
+   *
+   * <p><b>편집 충돌(WD-2011).</b> 요청 기준({@code expectedUpdatedAt})은 스냅샷을 읽자마자 비교해 오래된 화면의 저장을 검증·probe
+   * 전에 끊는다. 저장에는 늘 스냅샷의 시각을 기준으로 넘긴다 — probe 가 도는 동안 끼어든 저장이 있으면 덮어쓰기 요청이어도 409 다(호스팅 판정·키 병합이 옛 값
+   * 기준이라 그대로 쓰면 안 된다).
    */
   public EmbeddingConfigView save(EmbeddingConfigRequest req, Long userId) {
-    Optional<EmbeddingConfigDocument.Parsed> snapshot = configService.readSnapshot();
+    EmbeddingConfigService.StoredDocument stored = configService.readStored();
+    if (req.expectedUpdatedAt() != null) {
+      TenantSettingsVersionGuard.requireSame(
+          EmbeddingConfigService.VERSION_KEYS, req.expectedUpdatedAt(), stored.updatedAtByKey());
+    }
+    Optional<EmbeddingConfigDocument.Parsed> snapshot = stored.document();
     ProviderHosting before = EmbeddingConfigService.hostingOf(snapshot);
     // 전송 대상(provider·Base URL)이 바뀌는가 — 자체 호스팅 선언은 그 목적지에 대한 것이므로 목적지가 바뀌면 유지하지 않는다.
     boolean targetChanged = EmbeddingConfigService.targetChanged(snapshot, req);
@@ -79,7 +89,8 @@ public class EmbeddingSettingsService {
     }
     EmbeddingConfig draft = configService.prepare(req, snapshot);
     EmbeddingDimension dimension = measure(draft);
-    configService.store(draft, dimension, after, userId);
+    EmbeddingConfigView saved =
+        configService.store(draft, dimension, after, stored.updatedAtByKey(), userId);
     // 설정 변경 감사(WD-469)는 저장이 성공한 뒤에만 남긴다 — 거부(400/403)·probe 실패는 위에서 던져 여기까지 오지 않는다. 비교 기준은 처음 읽은
     // 스냅샷이고, 바뀐 항목이 없으면(같은 값 재저장) 기록하지 않는다. 스냅샷이 없으면(미설정·손상) 처음 등록으로 본다.
     settingsAuditRecorder.embeddingSaved(
@@ -97,7 +108,8 @@ public class EmbeddingSettingsService {
     if (backlogService.hasWork(space)) {
       reembedJob.enqueue(TenantContext.require());
     }
-    return configService.view();
+    // 저장 트랜잭션에서 읽은 뷰를 돌려준다 — 뒤에 다시 읽으면 남의 저장 시각이 실려 다음 저장이 충돌을 놓친다.
+    return saved;
   }
 
   /** "EXTERNAL"/"SELF_HOSTED" 외 값은 400(채팅 자격증명과 같은 문구). */

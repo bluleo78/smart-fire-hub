@@ -70,7 +70,7 @@ function classifyHandlers(get = createAiClassifyCredential()) {
       http.get('/api/v1/settings/ai-classify-credential', () => HttpResponse.json(get)),
       http.put('/api/v1/settings/ai-classify-credential', async ({ request }) => {
         puts.push((await request.json()) as AiClassifyCredentialUpsertPayload);
-        return new HttpResponse(null, { status: 204 });
+        return HttpResponse.json({ updatedAtByKey: {} });
       }),
     ],
   };
@@ -129,6 +129,7 @@ describe('AI 공급자 호스팅 위치 선언 (S3 §5-5)', () => {
       agentType: 'opencode',
       payload: { providerId: 'openai', baseURL: 'http://10.0.0.5/v1', reasoningEffort: '', hosting: 'SELF_HOSTED' },
       secret: {},
+      expectedUpdatedAt: { 'ai.credential': '2026-12-01T09:00:00.123456' },
     });
   });
 
@@ -323,6 +324,7 @@ describe('AI 공급자 호스팅 위치 선언 (S3 §5-5)', () => {
         model: 'bge-m3',
         baseUrl: 'http://host.docker.internal:11434',
         hosting: 'SELF_HOSTED',
+        expectedUpdatedAt: createEmbeddingConfig().updatedAtByKey,
       });
     });
 

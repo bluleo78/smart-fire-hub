@@ -5,12 +5,15 @@ import com.smartfirehub.securitylevel.access.ProviderHosting;
 import com.smartfirehub.securitylevel.ai.HostingChangeAuditor;
 import com.smartfirehub.securitylevel.ai.HostingDeclarationPolicy;
 import com.smartfirehub.settings.dto.AiClassifyCredentialUpsertRequest;
+import com.smartfirehub.settings.dto.AiCredentialSaveResponse;
+import com.smartfirehub.settings.dto.ClearSettingsRequest;
 import com.smartfirehub.settings.dto.OpencodeProbeRequest;
 import com.smartfirehub.settings.model.AiCredentialSlot;
 import com.smartfirehub.settings.service.AiCredentialService;
 import com.smartfirehub.settings.service.AiCredentialService.AiClassifyCredentialView;
 import com.smartfirehub.settings.service.AiCredentialService.AiCredentialUpsert;
 import com.smartfirehub.settings.service.OpencodeProbeService;
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -59,6 +62,10 @@ public class AiClassifyCredentialController {
   @RequirePermission("ai:settings")
   public ResponseEntity<?> put(
       Authentication authentication, @RequestBody AiClassifyCredentialUpsertRequest request) {
+    // 편집 충돌은 형식 검증·프로브보다 먼저 본다(WD-2011). 고정한 시각은 저장에 다시 넘긴다 — 아래의 검증·호스팅 권한 판정 뒤에 끼어든
+    // 저장이 있으면 덮어쓰기 요청이어도 409 다.
+    Map<String, LocalDateTime> pinned =
+        aiCredentialService.pinVersions(AiCredentialSlot.CLASSIFY, request.expectedUpdatedAt());
     if (request.model() == null || request.model().isBlank()) {
       return ResponseEntity.badRequest()
           .body(Map.of("message", AiCredentialService.MSG_CLASSIFY_MODEL_REQUIRED));
@@ -85,25 +92,30 @@ public class AiClassifyCredentialController {
         aiCredentialService.previewHostingOutcome(AiCredentialSlot.CLASSIFY, upsert);
     hostingDeclarationPolicy.requireChangeAllowed(
         userId, before, outcome.after(), outcome.targetChanged());
-    aiCredentialService.saveClassify(upsert, request.model(), userId);
+    Map<String, LocalDateTime> updatedAtByKey =
+        aiCredentialService.saveClassify(upsert, request.model(), pinned, userId);
     // 저장 성공 뒤 저장된 값끼리 비교해 바뀌었을 때만 감사(R3).
     hostingChangeAuditor.recordIfChanged(
         userId,
         HostingChangeAuditor.Slot.CLASSIFY,
         before,
         aiCredentialService.hosting(AiCredentialSlot.CLASSIFY));
-    // WD-50: 경고가 있으면(/models 미지원 게이트웨이) 200 + warning 바디, 없으면 기존처럼 204.
-    return opencodeWarning
-        .<ResponseEntity<?>>map(warning -> ResponseEntity.ok(Map.of("warning", warning)))
-        .orElseGet(() -> ResponseEntity.noContent().build());
+    // 저장 직후의 시각을 돌려준다(WD-2011). WD-50: /models 미지원 게이트웨이면 warning 이 함께 실린다.
+    return ResponseEntity.ok(
+        new AiCredentialSaveResponse(opencodeWarning.orElse(null), updatedAtByKey));
   }
 
-  /** 설정 해제 — 두 키를 함께 지운다. 이미 미설정이어도 204(멱등). */
+  /**
+   * 설정 해제 — 두 키를 함께 지운다. 이미 미설정이어도 204(멱등). 본문에 {@code expectedUpdatedAt} 이 있으면 그사이 바뀐 설정은 지우지 않고
+   * 409 EDIT_CONFLICT 로 거부한다(WD-2011).
+   */
   @DeleteMapping
   @RequirePermission("ai:settings")
-  public ResponseEntity<Void> delete(Authentication authentication) {
+  public ResponseEntity<Void> delete(
+      Authentication authentication, @RequestBody(required = false) ClearSettingsRequest request) {
     // 행위자는 해제 감사(WD-465)에 남긴다.
-    aiCredentialService.clearClassify((Long) authentication.getPrincipal());
+    aiCredentialService.clearClassify(
+        request == null ? null : request.expectedUpdatedAt(), (Long) authentication.getPrincipal());
     return ResponseEntity.noContent().build();
   }
 

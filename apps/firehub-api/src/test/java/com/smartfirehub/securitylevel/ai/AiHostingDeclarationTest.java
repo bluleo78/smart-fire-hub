@@ -313,7 +313,7 @@ class AiHostingDeclarationTest extends IntegrationTestBase {
                 .header("Authorization", bearer(admin))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(sdkBody))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
     List<Record> audits = hostingAudits(admin);
     assertThat(audits).hasSize(1);
     assertThat(audits.get(0).get("resource_id", String.class)).isEqualTo("CHAT");
@@ -329,7 +329,7 @@ class AiHostingDeclarationTest extends IntegrationTestBase {
                 .header("Authorization", bearer(admin))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(sdkBody))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
     assertThat(hostingAudits(admin)).hasSize(1);
   }
 
@@ -346,7 +346,7 @@ class AiHostingDeclarationTest extends IntegrationTestBase {
                 .header("Authorization", bearer(admin))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(sdkBody))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
     List<Record> audits = hostingAudits(admin);
     assertThat(audits).hasSize(1);
     assertThat(audits.get(0).get("resource_id", String.class)).isEqualTo("CLASSIFY");
@@ -360,7 +360,7 @@ class AiHostingDeclarationTest extends IntegrationTestBase {
                 .header("Authorization", bearer(admin))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(sdkBody))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
     assertThat(hostingAudits(admin)).hasSize(1);
   }
 
@@ -448,7 +448,7 @@ class AiHostingDeclarationTest extends IntegrationTestBase {
                 .header("Authorization", bearer(sec))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(PUBLIC_OPENCODE_SELF_HOSTED + "}"))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
     // MockMvc 요청 필터가 끝나며 TenantContext 를 비우므로 다시 세운다 — 안 그러면 읽기가 "미설정"으로 공허하게 통과한다.
     TenantContext.set(DEFAULT_TEST_TENANT_ID);
     assertThat(resolver.chat()).isEqualTo(ProviderHosting.SELF_HOSTED);
@@ -499,7 +499,7 @@ class AiHostingDeclarationTest extends IntegrationTestBase {
   void chatTargetChange_hostingOmitted_downgradesToExternal_andIsAudited() throws Exception {
     long aiOnly = userWith("ai:settings");
     seedChatSelfHosted();
-    putChat(aiOnly, opencodeBody(OTHER_URL, "")).andExpect(status().isNoContent());
+    putChat(aiOnly, opencodeBody(OTHER_URL, "")).andExpect(status().isOk());
     TenantContext.set(DEFAULT_TEST_TENANT_ID);
     assertThat(resolver.chat()).as("목적지가 바뀌면 선언을 유지하지 않는다").isEqualTo(ProviderHosting.EXTERNAL);
     List<Record> audits = hostingAudits(aiOnly);
@@ -539,7 +539,7 @@ class AiHostingDeclarationTest extends IntegrationTestBase {
     // security:settings 가 있으면 새 목적지를 자체 호스팅으로 선언할 수 있다.
     long sec = userWith("ai:settings", "security:settings");
     putChat(sec, opencodeBody(OTHER_URL, ",\"hosting\":\"SELF_HOSTED\""))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
     TenantContext.set(DEFAULT_TEST_TENANT_ID);
     assertThat(resolver.chat()).isEqualTo(ProviderHosting.SELF_HOSTED);
   }
@@ -550,7 +550,7 @@ class AiHostingDeclarationTest extends IntegrationTestBase {
     seedChatSelfHosted();
     // 같은 목적지 전체 폼 재전송(끝 슬래시 차이 포함) + 목적지와 무관한 필드 변경은 선언을 유지한다.
     putChat(aiOnly, opencodeBody(SEED_URL + "/", ",\"reasoningEffort\":\"high\""))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
     TenantContext.set(DEFAULT_TEST_TENANT_ID);
     assertThat(resolver.chat()).isEqualTo(ProviderHosting.SELF_HOSTED);
     assertThat(hostingAudits(aiOnly)).isEmpty();

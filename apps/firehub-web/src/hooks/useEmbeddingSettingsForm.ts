@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -10,12 +11,13 @@ import {
   type EmbeddingStatus,
 } from '../api/embedding';
 import { type FieldErrors, focusFirstError, withoutKeys } from '../lib/api-connection-form';
-import { extractApiError } from '../lib/api-error';
+import { extractApiError, handleApiError, isEditConflict, OVERWRITE_CONFLICT_MESSAGE } from '../lib/api-error';
 import type { HostingLocation } from '../lib/hosting-location';
 import { isSameTransportTarget, normalizeHosting } from '../lib/hosting-location';
-import { useEmbeddingStatus, useReindexAllEmbeddings } from './queries/useEmbedding';
-import { useEmbeddingConfig, useSaveEmbeddingConfig } from './queries/useEmbeddingSettings';
+import { EMBEDDING_STATUS_KEY, useEmbeddingStatus, useReindexAllEmbeddings } from './queries/useEmbedding';
+import { EMBEDDING_CONFIG_KEY, useEmbeddingConfig, useSaveEmbeddingConfig } from './queries/useEmbeddingSettings';
 import { usePlatformDbFeatures } from './queries/usePlatformDbCapabilities';
+import { useConflictReload } from './useConflictReload';
 
 /** 임베딩 provider 폼 값. */
 export interface EmbeddingForm {
@@ -29,6 +31,18 @@ export interface EmbeddingForm {
 
 // 미설정 테넌트의 시작 폼. 기본값을 "적용 중인 값"처럼 보이지 않게 모델·주소는 비워 둔다. 호스팅은 기본 외부(fail-safe).
 const EMPTY: EmbeddingForm = { provider: 'OLLAMA', model: '', baseUrl: '', apiKey: '', hosting: 'EXTERNAL' };
+
+// 서버 설정 → 폼. 키는 값으로 내려오지 않으므로 항상 빈 칸에서 시작한다(비우면 유지).
+function toForm(config: EmbeddingConfigView): EmbeddingForm {
+  if (!config.configured) return EMPTY;
+  return {
+    provider: config.provider ?? 'OLLAMA',
+    model: config.model ?? '',
+    baseUrl: config.baseUrl ?? '',
+    apiKey: '',
+    hosting: normalizeHosting(config.hosting),
+  };
+}
 
 // 저장 요청 뒤 입력이 바뀌어 저장을 멈췄을 때의 안내(#716).
 const STALE_SAVE_MESSAGE = '저장 중 입력이 바뀌어 저장하지 않았습니다. 다시 저장하세요.';
@@ -93,6 +107,13 @@ export interface EmbeddingSettingsFormState {
   confirmPendingSave: () => void;
   cancelPendingSave: () => void;
   handleReindexAll: () => void;
+  /** 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부돼 충돌 창이 열려 있는가(WD-2011). */
+  conflictOpen: boolean;
+  setConflictOpen: (open: boolean) => void;
+  /** 충돌 창 「다시 불러오기」 — 최신 값·기준으로 다시 시드하고 내 편집을 버린다. 실패하면 창을 둔 채 알린다. */
+  handleConflictReload: () => Promise<void>;
+  /** 충돌 창 「덮어쓰기」 — 거부된 그 요청을 기준 없이 저장한다(연결 확인·재임베딩 확인은 이미 했다). */
+  handleConflictOverwrite: () => Promise<void>;
 }
 
 /**
@@ -121,8 +142,25 @@ export function useEmbeddingSettingsForm(): EmbeddingSettingsFormState {
   const [busy, setBusy] = useState(false);
   const [hostingDemoted, setHostingDemoted] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors<EmbeddingFieldKey>>({});
+  // 편집 충돌의 기준(WD-2011) — 폼을 시드한 응답과 저장 응답에서만 옮긴다. 백그라운드 재조회로 바뀐 `config` 의 시각을
+  // 쓰면 화면은 옛 값인데 기준만 새것이라 충돌을 놓친다.
+  const [baseline, setBaseline] = useState<Record<string, string>>({});
+  const [conflictOpen, setConflictOpen] = useState(false);
+  // 충돌로 거부된 저장 — 「덮어쓰기」가 같은 요청을 다시 보낸다.
+  const rejectedRef = useRef<{ request: EmbeddingConfigRequest; seq: number } | null>(null);
+  // 「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답·실패를 버린다
+  const { fetchLatest } = useConflictReload(conflictOpen);
+  const queryClient = useQueryClient();
 
-  // 서버 설정 → 폼. 키는 값으로 내려오지 않으므로 항상 빈 칸에서 시작한다(비우면 유지).
+  // 서버 응답 하나를 폼·dirty 기준·충돌 기준에 함께 반영한다 — 최초 시드와 충돌 「다시 불러오기」가 쓴다.
+  const applySnapshot = useCallback((snapshot: EmbeddingConfigView) => {
+    const seeded = toForm(snapshot);
+    setForm(seeded);
+    setOriginal(seeded);
+    // 시각은 받은 문자열 그대로 둔다 — Date 를 거치면 마이크로초가 잘려 늘 충돌한다.
+    setBaseline(snapshot.updatedAtByKey ?? {});
+  }, []);
+
   // 최초 성공 로드 때 한 번만 시드한다(useSmtpSettingsForm 의 didInitialLoad 와 같은 규칙) — config 가 바뀔
   // 때마다 시드하면 백그라운드 재조회(창 포커스·무효화)가 편집 중인 입력과 dirty 를 조용히 덮어쓴다. 저장 성공
   // 뒤의 폼·기준값은 commitSave 가 직접 갱신한다. 데이터가 있을 때만 표식을 세우므로 조회 실패 → 재시도로
@@ -131,18 +169,8 @@ export function useEmbeddingSettingsForm(): EmbeddingSettingsFormState {
   useEffect(() => {
     if (!config || didInitialLoad.current) return;
     didInitialLoad.current = true;
-    const seeded: EmbeddingForm = config.configured
-      ? {
-          provider: config.provider ?? 'OLLAMA',
-          model: config.model ?? '',
-          baseUrl: config.baseUrl ?? '',
-          apiKey: '',
-          hosting: normalizeHosting(config.hosting),
-        }
-      : EMPTY;
-    setForm(seeded);
-    setOriginal(seeded);
-  }, [config]);
+    applySnapshot(config);
+  }, [config, applySnapshot]);
 
   // 폼 값 세대(#716) — 입력이 바뀔 때마다 올린다. 연결 테스트·저장은 시작할 때의 세대를 기억했다가 응답이
   // 도착했을 때 세대가 달라졌으면(=요청 이후 사용자가 입력을 고쳤으면) 그 응답을 지금 폼의 결과로 쓰지 않는다.
@@ -246,9 +274,32 @@ export function useEmbeddingSettingsForm(): EmbeddingSettingsFormState {
    * 저장 PUT 을 보내고 dirty 기준값을 저장된 값으로 옮긴다.
    * @param seq 저장을 시작할 때의 폼 세대. PUT 이 도는 동안 사용자가 입력을 고쳤다면(세대 불일치) 기준값만
    *            옮기고 폼은 덮어쓰지 않는다 — 고친 입력이 조용히 사라지지 않고 미저장 편집으로 남게 한다(#716).
+   * @param overwrite 충돌 창의 「덮어쓰기」 — 기준을 보내지 않아 서버가 비교 없이 저장한다.
    */
-  const commitSave = async (request: EmbeddingConfigRequest, seq: number) => {
-    await save.mutateAsync(request);
+  const commitSave = async (request: EmbeddingConfigRequest, seq: number, overwrite = false) => {
+    let response: EmbeddingConfigView;
+    try {
+      // 기준은 빈 객체여도 보낸다 — 필드를 빼면 서버가 비교 없이 덮어쓴다(WD-2011).
+      response = await save.mutateAsync(overwrite ? request : { ...request, expectedUpdatedAt: baseline });
+    } catch (e) {
+      // 편집 충돌은 토스트 없이 창으로 알린다 — 덮어쓰기도 서버의 검사와 저장 사이에 다른 저장이 끼면 409 일 수 있다.
+      if (!isEditConflict(e)) throw e;
+      setPending(null);
+      // 요청 뒤 입력이 바뀌었으면 거부된 것은 옛 값이다 — 덮어쓰기를 권하지 않고 다시 저장하게 한다(#716).
+      if (seq !== formSeqRef.current) {
+        setConflictOpen(false);
+        toast.info(STALE_SAVE_MESSAGE);
+        return;
+      }
+      rejectedRef.current = { request, seq };
+      // 덮어쓰기까지 거부되면 창이 그대로라 토스트로 알린다(첫 충돌은 창만).
+      if (overwrite) toast.error(OVERWRITE_CONFLICT_MESSAGE);
+      setConflictOpen(true);
+      return;
+    }
+    // 다음 저장의 기준은 방금 저장한 응답의 것이다 — 재조회를 기다리면 자기 저장과 충돌할 수 있다.
+    setBaseline(response.updatedAtByKey ?? {});
+    setConflictOpen(false);
     toast.success('임베딩 설정을 저장했습니다');
     setPending(null);
     // 저장 성공 즉시 dirty 를 해제한다(재조회를 기다리지 않는다 — 재조회가 실패해도 이 사실은 참이다).
@@ -330,6 +381,38 @@ export function useEmbeddingSettingsForm(): EmbeddingSettingsFormState {
 
   const handleReindexAll = () => reindex.mutate();
 
+  const handleConflictOverwrite = async () => {
+    const rejected = rejectedRef.current;
+    if (!rejected) return;
+    try {
+      await commitSave(rejected.request, rejected.seq, true);
+    } catch (e) {
+      // 충돌이 아닌 실패는 창을 둔 채 알린다 — 다시 누르거나 편집으로 돌아갈 수 있다.
+      toast.error(extractApiError(e, '임베딩 설정을 저장하지 못했습니다.'));
+    }
+  };
+
+  const handleConflictReload = async () => {
+    let latest: EmbeddingConfigView | undefined;
+    try {
+      // react-query 의 refetch 를 쓰지 않는다 — 실패하면 isError 가 서서 탭이 조회 실패 화면으로 바뀌고 창과 편집이 사라진다.
+      latest = await fetchLatest(EMBEDDING_CONFIG_KEY, async () => (await embeddingApi.getConfig()).data);
+    } catch (e) {
+      handleApiError(e, '최신 내용을 불러오지 못했습니다.');
+      return;
+    }
+    // 조회 중 창을 닫았으면 폼을 건드리지 않는다
+    if (!latest) return;
+    // 다른 관리자가 모델을 바꿨으면 재임베딩 현황도 옛것이다
+    void queryClient.invalidateQueries({ queryKey: EMBEDDING_STATUS_KEY });
+    formSeqRef.current += 1;
+    applySnapshot(latest);
+    setTestState(null);
+    setFieldErrors({});
+    setHostingDemoted(false);
+    setConflictOpen(false);
+  };
+
   return {
     isLoading,
     isError,
@@ -352,5 +435,9 @@ export function useEmbeddingSettingsForm(): EmbeddingSettingsFormState {
     confirmPendingSave,
     cancelPendingSave,
     handleReindexAll,
+    conflictOpen,
+    setConflictOpen,
+    handleConflictReload,
+    handleConflictOverwrite,
   };
 }
