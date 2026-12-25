@@ -9,6 +9,7 @@ import com.smartfirehub.analytics.dto.*;
 import com.smartfirehub.analytics.exception.WidgetNotFoundException;
 import com.smartfirehub.analytics.service.AnalyticsDashboardService;
 import com.smartfirehub.global.dto.PageResponse;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.exception.GlobalExceptionHandler;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
@@ -361,6 +362,41 @@ class AnalyticsDashboardControllerTest extends WebMvcSliceTestBase {
                 .content(objectMapper.writeValueAsString(request)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.id").value(1));
+  }
+
+  /** WD-2001: 기준 배치가 낡았으면 409 + EDIT_CONFLICT — 웹은 이 코드로 충돌 창을 띄운다. */
+  @Test
+  void updateWidget_editConflict_returns409WithCode() throws Exception {
+    when(dashboardService.updateWidget(
+            anyLong(), anyLong(), any(UpdateWidgetRequest.class), anyLong()))
+        .thenThrow(new EditConflictException("다른 곳에서 변경되었습니다."));
+
+    mockMvc
+        .perform(
+            put("/api/v1/analytics/dashboards/1/widgets/2")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"positionX\":1,\"expected\":"
+                        + "{\"positionX\":0,\"positionY\":0,\"width\":6,\"height\":4}}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"));
+  }
+
+  /** WD-2001: 기준 배치는 네 값이 모두 있어야 한다 — 빠지면 400, 서비스 미호출. */
+  @Test
+  void updateWidget_expectedMissingWidth_returns400() throws Exception {
+    mockMvc
+        .perform(
+            put("/api/v1/analytics/dashboards/1/widgets/2")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"positionX\":1,\"expected\":"
+                        + "{\"positionX\":0,\"positionY\":0,\"height\":4}}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors['expected.width']").value("기준 너비(expected.width)는 필수입니다."));
+    verify(dashboardService, never()).updateWidget(anyLong(), anyLong(), any(), anyLong());
   }
 
   // ── DELETE /api/v1/analytics/dashboards/{id}/widgets/{wId} ────────────────

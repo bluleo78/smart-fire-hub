@@ -8,15 +8,17 @@
  * edit-layout-keep·edit-server-sync 의 끌기 시험), 전체화면 진입(@platform), 대화상자 초점 단언은 dashboardAddWidget.test.tsx 머리말 참고.
  * 대시보드 설정·공유·내보내기 툴바는 DashboardEditorPage.settings.test.tsx, 위젯 카드 안(차트 그림·표)은 ChartWidgetDisplay.test.tsx 가 맡는다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { analyticsApi } from '@/api/analytics';
 import { DASHBOARD_LIST_KEY, dashboardDetailKey } from '@/hooks/queries/useAnalytics';
 import { testAuthValue } from '@/test/testAuthValue';
 import type { Dashboard, DashboardWidget } from '@/types/analytics';
 
 import { createChartListItem, createDashboard, createWidget } from '../../../e2e/factories/analytics.factory';
+import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import {
   API,
   apiErrorBody,
@@ -586,54 +588,66 @@ describe('대시보드 편집 화면 — 위젯 새로고침 실패 (#566)', () 
   });
 });
 
-describe('대시보드 편집 화면 — 서버 위젯 목록이 바뀌면 배치를 맞춘다 (WD-1956)', () => {
-  /** 4행 위젯 칸의 높이 — 4×80 + 3×8. 배치에 없는 위젯은 react-grid-layout 기본 1×1(80px)이 된다 */
-  const SAVED_HEIGHT = '344px';
-  /** 다른 곳에서 자리·크기를 바꾼 W1 — 오른쪽 절반, 6행 */
-  const MOVED = { ...W1, positionX: 6, height: 6 };
+/** 4행 위젯 칸의 높이 — 4×80 + 3×8. 배치에 없는 위젯은 react-grid-layout 기본 1×1(80px)이 된다 */
+const SAVED_HEIGHT = '344px';
+/** 다른 곳에서 자리·크기를 바꾼 W1 — 오른쪽 절반, 6행 */
+const MOVED = { ...W1, positionX: 6, height: 6 };
 
-  // happy-dom 은 폭이 0 이라 보기 모드가 쌓기 보기가 된다 — 격자(.react-grid-item)를 보려면 넓은 폭을 알려야 한다
+/** happy-dom 은 폭이 0 이라 보기 모드가 쌓기 보기가 된다 — 격자(.react-grid-item)를 보려면 넓은 폭을 알려야 한다 */
+function useWideGrid() {
   let restoreSize = () => {};
   beforeEach(() => {
     restoreSize = mockOffsetSize(968, 600);
   });
   afterEach(() => restoreSize());
+}
 
-  /** 시험 중에 서버 상태(current)를 바꿀 수 있게 그린다 — respond 를 주면 상세 GET 응답(지연·실패)을 직접 만든다 */
-  function renderServer(
-    widgets: DashboardWidget[],
-    opts: {
-      respond?: (current: Dashboard) => Response | Promise<Response>;
-      handlers?: Parameters<typeof renderAnalytics>[1]['handlers'];
-    } = {},
-  ) {
-    const server = { current: dashboardOf(widgets) };
-    const respond = opts.respond ?? ((d: Dashboard) => HttpResponse.json(d));
-    const detail = http.get(API + '/analytics/dashboards/1', () => respond(server.current));
-    const rendered = renderEditor({ dashboard: () => server.current, handlers: [detail, ...(opts.handlers ?? [])] });
-    return { ...rendered, server };
-  }
+/** 시험 중에 서버 상태(current)를 바꿀 수 있게 그린다 — respond 를 주면 상세 GET 응답(지연·실패)을 직접 만든다 */
+function renderServer(
+  widgets: DashboardWidget[],
+  opts: {
+    respond?: (current: Dashboard) => Response | Promise<Response>;
+    handlers?: Parameters<typeof renderAnalytics>[1]['handlers'];
+  } = {},
+) {
+  const server = { current: dashboardOf(widgets) };
+  const respond = opts.respond ?? ((d: Dashboard) => HttpResponse.json(d));
+  const detail = http.get(API + '/analytics/dashboards/1', () => respond(server.current));
+  const rendered = renderEditor({ dashboard: () => server.current, handlers: [detail, ...(opts.handlers ?? [])] });
+  return { ...rendered, server };
+}
 
-  const toolbarRefresh = () =>
-    screen.getByTestId('dashboard-toolbar').querySelector<HTMLButtonElement>('button[title="새로고침"]')!;
-  /** 위젯 칸의 자리(translate) */
-  const position = (name: string) => widgetItem(name).style.transform;
-  /** 이동 손잡이에서 오른쪽 화살표 — 한 칸 옮겨 「바꾼 배치」를 만든다 */
-  async function moveRight(user: ReturnType<typeof renderEditor>['user'], name: string) {
-    screen.getByRole('button', { name: `「${name}」 위젯 이동·크기 조절` }).focus();
-    const before = position(name);
-    await user.keyboard('{ArrowRight}');
-    await waitFor(() => expect(position(name)).not.toBe(before));
-  }
-  /** 편집 중 재조회 — 이름을 함께 바꿔 새 응답이 화면에 반영됐는지 확인한다(위젯 목록은 편집 중 그려지지 않는다) */
-  async function refetchWhileEditing(
-    { server, queryClient }: ReturnType<typeof renderServer>,
-    widgets: DashboardWidget[],
-  ) {
-    server.current = dashboardOf(widgets, { name: '바뀐 대시보드' });
-    await queryClient.invalidateQueries({ queryKey: ['analytics', 'dashboards', 1] });
-    await screen.findByRole('heading', { name: '바뀐 대시보드' });
-  }
+const toolbarRefresh = () =>
+  screen.getByTestId('dashboard-toolbar').querySelector<HTMLButtonElement>('button[title="새로고침"]')!;
+/** 위젯 칸의 자리(translate) */
+const position = (name: string) => widgetItem(name).style.transform;
+/** 이동 손잡이에서 오른쪽 화살표 — 한 칸 옮겨 「바꾼 배치」를 만든다 */
+async function moveRight(user: ReturnType<typeof renderEditor>['user'], name: string) {
+  screen.getByRole('button', { name: `「${name}」 위젯 이동·크기 조절` }).focus();
+  const before = position(name);
+  await user.keyboard('{ArrowRight}');
+  await waitFor(() => expect(position(name)).not.toBe(before));
+}
+/** 편집 중 재조회 — 이름을 함께 바꿔 새 응답이 화면에 반영됐는지 확인한다(위젯 목록은 편집 중 그려지지 않는다) */
+async function refetchWhileEditing(
+  { server, queryClient }: ReturnType<typeof renderServer>,
+  widgets: DashboardWidget[],
+) {
+  server.current = dashboardOf(widgets, { name: '바뀐 대시보드' });
+  await queryClient.invalidateQueries({ queryKey: ['analytics', 'dashboards', 1] });
+  await screen.findByRole('heading', { name: '바뀐 대시보드' });
+}
+
+/** 이동 손잡이에서 위 화살표 — 바로 위 위젯과 자리를 바꾼다 */
+async function moveUp(user: ReturnType<typeof renderEditor>['user'], name: string) {
+  screen.getByRole('button', { name: `「${name}」 위젯 이동·크기 조절` }).focus();
+  const before = position(name);
+  await user.keyboard('{ArrowUp}');
+  await waitFor(() => expect(position(name)).not.toBe(before));
+}
+
+describe('대시보드 편집 화면 — 서버 위젯 목록이 바뀌면 배치를 맞춘다 (WD-1956)', () => {
+  useWideGrid();
 
   it('빈 대시보드로 먼저 그려진 뒤 재조회로 위젯이 들어오면 저장된 크기로 보인다', async () => {
     const { user, server } = renderServer([]);
@@ -904,6 +918,706 @@ describe('대시보드 편집 화면 — 서버 위젯 목록이 바뀌면 배�
     await screen.findByText('둘째 차트', { exact: true });
     expect(put.calls).toHaveLength(1);
     expect(widgetItem('둘째 차트').style.height).toBe(SAVED_HEIGHT);
+  });
+});
+
+/** happy-dom 에는 offsetParent 가 없어 react-grid-layout 이 끌기를 시작하지 못한다 — 부모를 알려 주고, 되돌리는 함수를 준다 */
+function mockOffsetParent() {
+  const proto = HTMLElement.prototype;
+  const original = Object.getOwnPropertyDescriptor(proto, 'offsetParent');
+  Object.defineProperty(proto, 'offsetParent', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.parentElement;
+    },
+  });
+  return () => {
+    if (original) Object.defineProperty(proto, 'offsetParent', original);
+    else Reflect.deleteProperty(proto, 'offsetParent');
+  };
+}
+
+/** 위젯을 손잡이로 잡아 오른쪽으로 한 칸 끈다(놓지 않는다) */
+function startDrag(name: string) {
+  fireEvent.mouseDown(widgetItem(name).querySelector('.drag-handle')!, { button: 0, clientX: 0, clientY: 0 });
+  fireEvent.mouseMove(document, { clientX: 40, clientY: 0 });
+  fireEvent.mouseMove(document, { clientX: 80, clientY: 0 });
+  expect(document.querySelector('.react-draggable-dragging')).not.toBeNull();
+}
+
+/** 위젯의 오른쪽 아래 손잡이를 잡아 한 칸 넓힌다(놓지 않는다) */
+function startResize(name: string) {
+  fireEvent.mouseDown(widgetItem(name).querySelector('.react-resizable-handle')!, { button: 0, clientX: 0, clientY: 0 });
+  fireEvent.mouseMove(document, { clientX: 40, clientY: 0 });
+  fireEvent.mouseMove(document, { clientX: 80, clientY: 0 });
+  expect(widgetItem(name)).toHaveClass('resizing');
+}
+
+describe('대시보드 편집 화면 — 다른 곳에서 바꾼 배치 (WD-2001)', () => {
+  useWideGrid();
+
+  const TITLE = '다른 곳에서 먼저 변경되었습니다';
+  const PUT1 = '/analytics/dashboards/1/widgets/1';
+  const PUT3 = '/analytics/dashboards/1/widgets/3';
+  const conflict = () =>
+    HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' }, { status: 409 });
+  /** 첫 요청만 충돌, 그 뒤는 성공 */
+  function conflictOnce(path: string) {
+    let calls = 0;
+    return captureRequests('PUT', path, () => ((calls += 1) === 1 ? conflict() : {}));
+  }
+  const done = () => screen.getByRole('button', { name: '완료' });
+  const noDialog = () => expect(screen.queryByRole('alertdialog')).toBeNull();
+
+  /** 화면을 열고 편집에 들어선다 */
+  async function startEdit(widgets: DashboardWidget[], handlers: Parameters<typeof renderServer>[1] = {}) {
+    const rendered = renderServer(widgets, handlers);
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(rendered.user);
+    return rendered;
+  }
+
+  it('손대지 않은 위젯은 다른 곳에서 바뀌었어도 「완료」 때 보내지 않는다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    const put3 = captureRequests('PUT', PUT3);
+    const rendered = await startEdit([W1, W3], { handlers: [put1.handler, put3.handler] });
+    await refetchWhileEditing(rendered, [W1, { ...W3, positionX: 6, width: 4 }]);
+    await moveRight(rendered.user, '테스트 차트');
+
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    expect(put1.calls).toHaveLength(1);
+    await expectNoRequest(put3.calls);
+  });
+
+  it('아무것도 옮기지 않았으면 다른 곳에서 바뀐 뒤에도 저장 요청 없이 끝난다', async () => {
+    const put = captureRequests('PUT', PUT1);
+    const rendered = await startEdit([W1], { handlers: [put.handler] });
+    await refetchWhileEditing(rendered, [MOVED]);
+
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    await expectNoRequest(put.calls);
+  });
+
+  it('아무것도 옮기지 않았으면 다른 곳에서 바뀐 뒤에도 이탈 확인 없이 이동한다', async () => {
+    const rendered = await startEdit([W1]);
+    await refetchWhileEditing(rendered, [MOVED]);
+
+    await rendered.user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await waitFor(() => expect(rendered.location()).toBe('/analytics/dashboards'));
+    noDialog();
+  });
+
+  it('바뀐 위젯은 편집을 시작한 때의 배치를 expected 로 함께 보낸다', async () => {
+    const put = captureRequests('PUT', PUT1);
+    const rendered = await startEdit([W1], { handlers: [put.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    expect(put.calls[0].body).toEqual({
+      positionX: 1,
+      positionY: 0,
+      width: 6,
+      height: 4,
+      expected: { positionX: 0, positionY: 0, width: 6, height: 4 },
+    });
+  });
+
+  it('같은 위젯을 다른 곳에서도 바꿨으면 충돌 창이 뜨고 편집과 내 배치가 남는다', async () => {
+    const put = captureRequests('PUT', PUT1, conflict);
+    const rendered = await startEdit([W1], { handlers: [put.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+    const mine = position('테스트 차트');
+
+    await rendered.user.click(done());
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByRole('heading', { name: TITLE })).toBeVisible();
+    expect(dialog).toHaveTextContent('위젯 배치는');
+    await expectNoToast();
+
+    await rendered.user.click(within(dialog).getByRole('button', { name: '계속 편집' }));
+    await waitFor(noDialog);
+    expect(position('테스트 차트')).toBe(mine);
+    await waitFor(() => expect(done()).toHaveFocus());
+  });
+
+  it('「내 변경으로 덮어쓰기」는 expected 없이 다시 보내고 편집을 끝낸다', async () => {
+    const put = conflictOnce(PUT1);
+    const rendered = await startEdit([W1], { handlers: [put.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+    await rendered.user.click(done());
+
+    await rendered.user.click(await screen.findByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    const edit = await screen.findByRole('button', { name: '편집' });
+    await waitFor(noDialog);
+    expect(put.calls).toHaveLength(2);
+    expect(put.calls[1].body).toEqual({ positionX: 1, positionY: 0, width: 6, height: 4 });
+    await waitFor(() => expect(edit).toHaveFocus());
+  });
+
+  it('「다시 불러오기」는 최신 배치를 보이고 편집을 이어 가며, 이어서 「완료」하면 저장 요청이 없다', async () => {
+    const put = captureRequests('PUT', PUT1, conflict);
+    const rendered = await startEdit([W1], { handlers: [put.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+    rendered.server.current = dashboardOf([MOVED]);
+    await rendered.user.click(done());
+
+    await rendered.user.click(await screen.findByRole('button', { name: '다시 불러오기' }));
+    await waitFor(noDialog);
+    // 6행 = 6×80 + 5×8
+    await waitFor(() => expect(widgetItem('테스트 차트').style.height).toBe('520px'));
+    await waitFor(() => expect(done()).toHaveFocus());
+
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    expect(put.calls).toHaveLength(1);
+  });
+
+  it('일부만 충돌하면 성공한 위젯은 다시 보내지 않는다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    const put3 = conflictOnce(PUT3);
+    const rendered = await startEdit([W1, W3], { handlers: [put1.handler, put3.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+    await moveRight(rendered.user, '셋째 차트');
+    await rendered.user.click(done());
+
+    await rendered.user.click(await screen.findByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await screen.findByRole('button', { name: '편집' });
+    expect(put1.calls).toHaveLength(1);
+    expect(put3.calls).toHaveLength(2);
+    expect(put3.calls[1].body).not.toHaveProperty('expected');
+  });
+
+  it('위아래를 바꾼 뒤 밀려난 쪽만 충돌해도 덮어쓰기는 그 위젯을 expected 없이 보낸다', async () => {
+    // 저장에 성공한 위젯의 기준만 올리면 기준끼리 겹쳐, 정렬한 기준이 충돌 위젯의 화면 자리와 같아진다 — 「정렬만 됨」으로 다시 보면 안 된다
+    const below = { ...W2, positionX: 0, positionY: 8 };
+    const put2 = captureRequests('PUT', '/analytics/dashboards/1/widgets/2');
+    const put3 = conflictOnce(PUT3);
+    const rendered = await startEdit([W1, below, W3], { handlers: [put2.handler, put3.handler] });
+    await moveUp(rendered.user, '둘째 차트');
+    await rendered.user.click(done());
+
+    await rendered.user.click(await screen.findByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await screen.findByRole('button', { name: '편집' });
+    expect(put2.calls).toHaveLength(1);
+    expect(put3.calls).toHaveLength(2);
+    expect(put3.calls[1].body).not.toHaveProperty('expected');
+  });
+
+  it('충돌과 다른 실패가 섞이면 실패 사유 토스트와 충돌 창이 함께 보인다', async () => {
+    const put1 = captureRequests('PUT', PUT1, () => new HttpResponse(null, { status: 500 }));
+    const put3 = captureRequests('PUT', PUT3, conflict);
+    const rendered = await startEdit([W1, W3], { handlers: [put1.handler, put3.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+    await moveRight(rendered.user, '셋째 차트');
+
+    await rendered.user.click(done());
+    expect(
+      await findToast('위젯 2개 중 1개의 배치를 저장하지 못했습니다 — 잠시 후 다시 시도해 주세요.'),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(TITLE);
+  });
+
+  it('격자 정렬로만 자리가 바뀐 위젯이 충돌이면 묻지 않고 편집을 끝낸다', async () => {
+    const put = captureRequests('PUT', PUT1, conflict);
+    // 보기 모드가 쌓기 보기(좁은 폭)여야 편집에 들어설 때 격자가 새로 떠 정렬된 배치를 알린다(머리말)
+    const restoreNarrow = mockOffsetSize(0, 600);
+    let current = dashboardOf([LOOSE]);
+    const rendered = renderEditor({ dashboard: () => current, handlers: [put.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(rendered.user);
+    current = dashboardOf([{ ...MOVED, chartName: '서버가 바꾼 차트' }]);
+
+    try {
+      await rendered.user.click(done());
+      await screen.findByRole('button', { name: '편집' });
+      noDialog();
+      expect(put.calls).toHaveLength(1);
+      // 서버 값이 남고, 상세를 다시 읽어 화면도 그것을 따른다(쌓기 보기라 높이로 크기를 본다, 6행 = 520px)
+      const title = await screen.findByText('서버가 바꾼 차트', { exact: true });
+      const cell = title.closest<HTMLElement>('[data-testid="dashboard-stacked"] > div')!;
+      await waitFor(() => expect(cell.style.height).toBe('520px'));
+    } finally {
+      restoreNarrow();
+    }
+  });
+
+  it('저장 직후 재조회가 끝나기 전에 다시 편집해 「완료」해도 저장 요청이 없다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    const put3 = captureRequests('PUT', PUT3);
+    let gate: ReturnType<typeof createGate> | null = null;
+    let held = 0;
+    const rendered = await startEdit([W1, W3], {
+      handlers: [put1.handler, put3.handler],
+      respond: async (d) => {
+        if (gate) {
+          held += 1;
+          await gate.promise;
+        }
+        return HttpResponse.json(d);
+      },
+    });
+    await moveRight(rendered.user, '테스트 차트');
+    gate = createGate();
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    await waitFor(() => expect(held).toBeGreaterThan(0));
+
+    await enterDashboardEditMode(rendered.user);
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    expect(put1.calls).toHaveLength(1);
+    await expectNoRequest(put3.calls);
+    gate.release();
+  });
+
+  /** 4행 6칸 위젯의 폭과 전체 폭(12칸) — 격자 폭 968px 기준 */
+  const HALF_WIDTH = '472px';
+  const FULL_WIDTH = '952px';
+
+  /** 편집 중 「새로고침」 — 새 응답이 왔는지는 함께 바꾼 이름으로 확인한다 */
+  async function refreshWhileEditing(rendered: ReturnType<typeof renderServer>, widgets: DashboardWidget[]) {
+    rendered.server.current = dashboardOf(widgets, { name: '바뀐 대시보드' });
+    await rendered.user.click(toolbarRefresh());
+    await screen.findByRole('heading', { name: '바뀐 대시보드' });
+  }
+
+  it('편집 중 「새로고침」을 누르면 손대지 않은 위젯은 다른 곳에서 바꾼 배치로 보이고, 「완료」해도 저장 요청이 없다', async () => {
+    const put = captureRequests('PUT', PUT1);
+    const rendered = await startEdit([W1], { handlers: [put.handler] });
+    const before = position('테스트 차트');
+    await refreshWhileEditing(rendered, [MOVED]);
+
+    await waitFor(() => expect(widgetItem('테스트 차트').style.height).toBe('520px'));
+    expect(position('테스트 차트')).not.toBe(before);
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    await expectNoRequest(put.calls);
+  });
+
+  it('편집 중 「새로고침」을 눌러도 내가 옮긴 위젯은 그대로고, 그 위젯도 다른 곳에서 바뀌었으면 「완료」가 옛 기준을 expected 로 보내 충돌로 알린다', async () => {
+    const put = captureRequests('PUT', PUT1, conflict);
+    const rendered = await startEdit([W1], { handlers: [put.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+    const mine = position('테스트 차트');
+    await refreshWhileEditing(rendered, [MOVED]);
+
+    expect(position('테스트 차트')).toBe(mine);
+    expect(widgetItem('테스트 차트').style.height).toBe(SAVED_HEIGHT);
+    await rendered.user.click(done());
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(TITLE);
+    expect(put.calls[0].body).toMatchObject({ positionX: 1, expected: { positionX: 0, positionY: 0, width: 6, height: 4 } });
+  });
+
+  it('차트를 추가해도 손대지 않은 위젯은 다른 곳에서 바꾼 너비로 보이고 「완료」가 그 위젯을 보내지 않는다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    const put3 = captureRequests('PUT', PUT3);
+    // 추가하는 사이 다른 곳에서 W1 을 전체 폭으로 넓혔다
+    const post = captureRequests('POST', '/analytics/dashboards/1/widgets', () => {
+      rendered.server.current = dashboardOf([{ ...W1, width: 12 }, W3]);
+      return W3;
+    });
+    const charts = http.get(API + '/analytics/charts', () =>
+      HttpResponse.json(createPageResponse([createChartListItem({ id: 3, name: '셋째 차트', chartType: 'BAR' })])),
+    );
+    const rendered = await startEdit([W1], { handlers: [put1.handler, put3.handler, post.handler, charts] });
+    expect(widgetItem('테스트 차트').style.width).toBe(HALF_WIDTH);
+
+    await rendered.user.click(screen.getByRole('button', { name: '차트 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    await rendered.user.click(await within(dialog).findByRole('button', { name: /셋째 차트/ }));
+    await rendered.user.click(within(dialog).getByRole('button', { name: '추가' }));
+    await screen.findByText('셋째 차트', { exact: true, selector: '.react-grid-item *' });
+
+    await waitFor(() => expect(widgetItem('테스트 차트').style.width).toBe(FULL_WIDTH));
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    await expectNoRequest(put1.calls);
+    expect(put3.calls).toHaveLength(0);
+  });
+
+  it('저장 중 「새로고침」은 편집 배치를 바꾸지 않는다', async () => {
+    const gate = createGate();
+    const put = captureRequests('PUT', PUT1, async () => {
+      await gate.promise;
+      return new HttpResponse(null, { status: 500 });
+    });
+    const rendered = await startEdit([W1, W3], { handlers: [put.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+    const third = position('셋째 차트');
+    await rendered.user.click(done());
+    await refreshWhileEditing(rendered, [W1, { ...W3, positionX: 6 }, W2]);
+
+    expect(position('셋째 차트')).toBe(third);
+    expect(screen.queryByText('둘째 차트', { exact: true })).toBeNull();
+    gate.release();
+    await findToast(/배치를 저장하지 못했습니다/);
+  });
+
+  it('새로고침 응답이 저장을 기다리는 사이에 도착해도 편집 배치를 바꾸지 않는다', async () => {
+    const put = captureRequests('PUT', PUT1, async () => {
+      await putGate.promise;
+      return new HttpResponse(null, { status: 500 });
+    });
+    const putGate = createGate();
+    let getGate: ReturnType<typeof createGate> | null = null;
+    const rendered = await startEdit([W1, W3], {
+      handlers: [put.handler],
+      respond: async (d) => {
+        if (getGate) await getGate.promise;
+        return HttpResponse.json(d);
+      },
+    });
+    await moveRight(rendered.user, '테스트 차트');
+    const third = position('셋째 차트');
+    getGate = createGate();
+    rendered.server.current = dashboardOf([W1, { ...W3, positionX: 6 }], { name: '바뀐 대시보드' });
+    await rendered.user.click(toolbarRefresh());
+    await rendered.user.click(done());
+    getGate.release();
+    await screen.findByRole('heading', { name: '바뀐 대시보드' });
+
+    expect(position('셋째 차트')).toBe(third);
+    putGate.release();
+    await findToast(/배치를 저장하지 못했습니다/);
+  });
+
+  it('밀려난 위젯만 충돌한 뒤 「새로고침」해도 그 위젯은 손댄 것으로 남아, 다시 「완료」가 옛 기준으로 보낸다', async () => {
+    // 성공한 위젯의 기준이 올라가면 정렬한 기준만으로는 충돌 위젯이 손대지 않은 것처럼 보인다
+    const below = { ...W2, positionX: 0, positionY: 8 };
+    const put2 = captureRequests('PUT', '/analytics/dashboards/1/widgets/2');
+    const put3 = captureRequests('PUT', PUT3, conflict);
+    const rendered = await startEdit([W1, below, W3], { handlers: [put2.handler, put3.handler] });
+    await moveUp(rendered.user, '둘째 차트');
+    await rendered.user.click(done());
+    await rendered.user.click(await screen.findByRole('button', { name: '계속 편집' }));
+    await waitFor(noDialog);
+
+    await refreshWhileEditing(rendered, [W1, { ...below, positionY: 4 }, { ...W3, positionY: 8, height: 5 }]);
+    await rendered.user.click(done());
+
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(TITLE);
+    expect(put3.calls).toHaveLength(2);
+    expect(put3.calls[1].body).toMatchObject({ expected: { positionY: 4, height: 4 } });
+  });
+
+  it('지워진 위젯(404)과 충돌이 섞인 뒤에도 충돌 위젯은 옛 기준을 남겨, 다시 「완료」하면 또 충돌로 알린다', async () => {
+    let deleted = false;
+    const put1 = captureRequests('PUT', PUT1, conflict);
+    const put3 = captureRequests('PUT', PUT3, () => {
+      deleted = true;
+      return HttpResponse.json(apiErrorBody(404, '위젯을 찾을 수 없습니다.'), { status: 404 });
+    });
+    const rendered = await startEdit([W1, W3], {
+      handlers: [put1.handler, put3.handler],
+      respond: (d) => HttpResponse.json(deleted ? dashboardOf([{ ...W1, height: 6 }]) : d),
+    });
+    await moveRight(rendered.user, '테스트 차트');
+    await moveRight(rendered.user, '셋째 차트');
+
+    await rendered.user.click(done());
+    await waitFor(() => expect(screen.queryByText('셋째 차트', { exact: true })).toBeNull());
+    await rendered.user.click(await screen.findByRole('button', { name: '계속 편집' }));
+    await waitFor(noDialog);
+    await rendered.user.click(done());
+
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(TITLE);
+    expect(put1.calls).toHaveLength(2);
+    expect(put1.calls[1].body).toMatchObject({ expected: { positionX: 0, positionY: 0, width: 6, height: 4 } });
+  });
+
+  it('일부만 저장된 뒤 다시 「완료」해 성공하면, 재조회가 늦어도 보기 모드에 먼저 저장한 위젯의 새 자리가 보인다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    let calls = 0;
+    const put3 = captureRequests('PUT', PUT3, () => ((calls += 1) === 1 ? new HttpResponse(null, { status: 500 }) : {}));
+    let gate: ReturnType<typeof createGate> | null = null;
+    const rendered = await startEdit([W1, W3], {
+      handlers: [put1.handler, put3.handler],
+      respond: async (d) => {
+        if (gate) await gate.promise;
+        return HttpResponse.json(d);
+      },
+    });
+    await moveRight(rendered.user, '테스트 차트');
+    await moveRight(rendered.user, '셋째 차트');
+    const first = position('테스트 차트');
+    const second = position('셋째 차트');
+    gate = createGate();
+
+    await rendered.user.click(done());
+    await findToast(/배치를 저장하지 못했습니다/);
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+
+    expect(position('테스트 차트')).toBe(first);
+    expect(position('셋째 차트')).toBe(second);
+    expect(put1.calls).toHaveLength(1);
+    gate.release();
+  });
+
+  it('「다시 불러오기」가 실패하면 오류를 알리고 충돌 창과 편집이 남는다', async () => {
+    let failing = false;
+    const put = captureRequests('PUT', PUT1, () => {
+      failing = true;
+      return conflict();
+    });
+    const rendered = await startEdit([W1], {
+      handlers: [put.handler],
+      respond: (d) => (failing ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(d)),
+    });
+    await moveRight(rendered.user, '테스트 차트');
+    const mine = position('테스트 차트');
+    await rendered.user.click(done());
+
+    await rendered.user.click(await screen.findByRole('button', { name: '다시 불러오기' }));
+    expect(await findToast('최신 내용을 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(TITLE);
+    expect(position('테스트 차트')).toBe(mine);
+    // 창이 열려 있는 동안 배경은 접근성 트리에서 빠진다
+    expect(screen.getByRole('button', { name: '완료', hidden: true })).toBeInTheDocument();
+  });
+
+  it('덮어쓰기는 손댄 위젯만 expected 를 빼고, 정렬로만 바뀐 위젯에는 남긴다', async () => {
+    const put1 = conflictOnce(PUT1);
+    const put3 = conflictOnce(PUT3);
+    // 셋째는 빈 줄 아래에 있어 편집에 들어서면 정렬로만 올라간다(위 LOOSE 와 같은 방식)
+    const restoreNarrow = mockOffsetSize(0, 600);
+    try {
+      const rendered = await startEdit([W1, { ...W3, positionY: 9 }], { handlers: [put1.handler, put3.handler] });
+      await moveRight(rendered.user, '테스트 차트');
+      await rendered.user.click(done());
+
+      await rendered.user.click(await screen.findByRole('button', { name: '내 변경으로 덮어쓰기' }));
+      await screen.findByRole('button', { name: '편집' });
+      expect(put1.calls[1].body).not.toHaveProperty('expected');
+      expect(put3.calls[1].body).toMatchObject({ positionY: 4, expected: { positionY: 9 } });
+    } finally {
+      restoreNarrow();
+    }
+  });
+
+  it('끌고 있는 도중 「새로고침」 응답이 오면 자리는 맞추지 않아, 「완료」가 끈 위젯만 보내고 상대 변경을 덮지 않는다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    const put2 = captureRequests('PUT', '/analytics/dashboards/1/widgets/2');
+    const put3 = captureRequests('PUT', PUT3);
+    const restoreOffsetParent = mockOffsetParent();
+    try {
+      const rendered = await startEdit([W1, W3], { handlers: [put1.handler, put2.handler, put3.handler] });
+      startDrag('테스트 차트');
+
+      // userEvent.click 은 mouseup 을 보내 끌기를 끝내므로 click 만 보낸다. 상대는 끌고 있는 첫째의 높이와 셋째의 자리를 바꾸고 둘째를 추가했다
+      rendered.server.current = dashboardOf(
+        [{ ...W1, height: 6 }, { ...W3, positionX: 6 }, { ...W2, positionY: 8, positionX: 0 }],
+        { name: '바뀐 대시보드' },
+      );
+      fireEvent.click(toolbarRefresh());
+      await screen.findByRole('heading', { name: '바뀐 대시보드' });
+      expect(document.querySelector('.react-draggable-dragging')).not.toBeNull();
+      fireEvent.mouseUp(document, { clientX: 80, clientY: 0 });
+
+      // 끌기 중에 들어온 위젯은 끝난 뒤 보이며 저장된 크기 그대로다(1×1 이 아니다)
+      await screen.findByText('둘째 차트', { exact: true });
+      await waitFor(() => expect(widgetItem('둘째 차트').style.width).toBe(HALF_WIDTH));
+      expect(widgetItem('둘째 차트').style.height).toBe(SAVED_HEIGHT);
+      await rendered.user.click(done());
+      await screen.findByRole('button', { name: '편집' });
+      // 끈 위젯은 옛 기준을 expected 로 보내 서버가 충돌을 알 수 있고, 손대지 않은 위젯은 보내지 않는다
+      expect(put1.calls).toHaveLength(1);
+      expect(put1.calls[0].body).toMatchObject({
+        positionX: 1,
+        height: 4,
+        expected: { positionX: 0, positionY: 0, width: 6, height: 4 },
+      });
+      await expectNoRequest(put3.calls);
+      expect(put2.calls).toHaveLength(0);
+    } finally {
+      restoreOffsetParent();
+    }
+  });
+
+  it('끌기가 끝난 뒤의 「새로고침」은 다시 손대지 않은 위젯의 자리를 맞춘다', async () => {
+    const restoreOffsetParent = mockOffsetParent();
+    try {
+      const rendered = await startEdit([W1, W3]);
+      startDrag('테스트 차트');
+      fireEvent.mouseUp(document, { clientX: 80, clientY: 0 });
+      const third = position('셋째 차트');
+
+      await refreshWhileEditing(rendered, [W1, { ...W3, positionX: 6 }]);
+
+      await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
+    } finally {
+      restoreOffsetParent();
+    }
+  });
+
+  it('옮긴 위젯이 다른 곳에서 지워진 것을 이미 알면 보내지 않고 편집을 끝낸다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    const rendered = await startEdit([W1, W3], { handlers: [put1.handler] });
+    await moveRight(rendered.user, '테스트 차트');
+    await refetchWhileEditing(rendered, [W3]);
+
+    await rendered.user.click(done());
+    await screen.findByRole('button', { name: '편집' });
+    await expectNoRequest(put1.calls);
+  });
+
+  it('크기 조절 도중의 「새로고침」은 자리를 맞추지 않고, 끝난 뒤의 「새로고침」은 맞춘다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    const put3 = captureRequests('PUT', PUT3);
+    const restoreOffsetParent = mockOffsetParent();
+    try {
+      const rendered = await startEdit([W1, W3], { handlers: [put1.handler, put3.handler] });
+      const third = position('셋째 차트');
+      startResize('테스트 차트');
+
+      rendered.server.current = dashboardOf([{ ...W1, height: 6 }, { ...W3, positionX: 6 }], { name: '조절 중 대시보드' });
+      fireEvent.click(toolbarRefresh());
+      await screen.findByRole('heading', { name: '조절 중 대시보드' });
+      expect(widgetItem('테스트 차트')).toHaveClass('resizing');
+      fireEvent.mouseUp(document, { clientX: 80, clientY: 0 });
+      await waitFor(() => expect(widgetItem('테스트 차트')).not.toHaveClass('resizing'));
+      expect(position('셋째 차트')).toBe(third);
+
+      await refreshWhileEditing(rendered, [{ ...W1, height: 6 }, { ...W3, positionX: 6 }]);
+      await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
+
+      await rendered.user.click(done());
+      await screen.findByRole('button', { name: '편집' });
+      // 조절한 위젯은 조절을 시작한 때의 기준을 보내 서버가 충돌을 알 수 있다
+      expect(put1.calls[0].body).toMatchObject({ width: 7, height: 4, expected: { width: 6, height: 4 } });
+      await expectNoRequest(put3.calls);
+    } finally {
+      restoreOffsetParent();
+    }
+  });
+
+  it('편집 중 「새로고침」은 이미 도는 조회에 합류하지 않고 새로 조회한다', async () => {
+    const gate = createGate();
+    let hold = false;
+    let held = 0;
+    const rendered = await startEdit([W1], {
+      respond: async (d) => {
+        if (hold) {
+          hold = false;
+          held += 1;
+          await gate.promise;
+        }
+        return HttpResponse.json(d);
+      },
+    });
+    hold = true;
+    void rendered.queryClient.invalidateQueries({ queryKey: ['analytics', 'dashboards', 1] });
+    await waitFor(() => expect(held).toBe(1));
+
+    // 앞 조회는 옛 배치를 들고 묶여 있다 — 합류하면 새 이름이 끝내 오지 않는다
+    await refreshWhileEditing(rendered, [MOVED]);
+    await waitFor(() => expect(widgetItem('테스트 차트').style.height).toBe('520px'));
+    gate.release();
+  });
+
+  describe('누른 키를 격자가 처리하는 사이에 새로고침 응답이 도착할 때', () => {
+    const actGlobal = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    afterEach(() => {
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+      vi.restoreAllMocks();
+    });
+
+    /**
+     * 「새로고침」 응답을 붙잡아 두고 화살표 키 keys 를 차례로 누른 바로 그 순간 응답을 놓는다.
+     * act 는 격자의 메아리(onLayoutChange)까지 한 번에 끝내 버려 이 순서를 만들 수 없으므로 끄고, 이벤트도 직접 보낸다.
+     */
+    async function pressThenRespond(
+      rendered: ReturnType<typeof renderServer>,
+      widgets: DashboardWidget[],
+      keys: string[],
+      afterRespond: () => void | Promise<void> = () => {},
+    ) {
+      type DetailResponse = Awaited<ReturnType<typeof analyticsApi.getDashboard>>;
+      let respond!: (response: DetailResponse) => void;
+      const get = vi
+        .spyOn(analyticsApi, 'getDashboard')
+        .mockImplementationOnce(() => new Promise<DetailResponse>((resolve) => (respond = resolve)));
+      await rendered.user.click(toolbarRefresh());
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+
+      const latest = dashboardOf(widgets, { name: '바뀐 대시보드' });
+      rendered.server.current = latest;
+      const handle = screen.getByRole('button', { name: '「테스트 차트」 위젯 이동·크기 조절' });
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+      for (const key of keys) {
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      }
+      respond({ data: latest } as DetailResponse);
+      await afterRespond();
+      await screen.findByRole('heading', { name: '바뀐 대시보드' });
+    }
+
+    for (const presses of [1, 2]) {
+      it(`오른쪽 키 ${presses}번이 모두 남고, 손대지 않은 위젯은 다른 곳에서 바꾼 자리로 보이며 「완료」가 보내지 않는다`, async () => {
+        const put1 = captureRequests('PUT', PUT1);
+        const put3 = captureRequests('PUT', PUT3);
+        const rendered = await startEdit([W1, W3], { handlers: [put1.handler, put3.handler] });
+        const third = position('셋째 차트');
+        await pressThenRespond(rendered, [W1, { ...W3, positionX: 6 }], Array(presses).fill('ArrowRight'));
+
+        await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
+        // 늦은 메아리가 되돌리지 않는지 잠시 뒤 다시 본다(안전장치 300ms 보다 길게)
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        expect(position('셋째 차트')).not.toBe(third);
+        actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+
+        await rendered.user.click(done());
+        await screen.findByRole('button', { name: '편집' });
+        expect(put1.calls).toHaveLength(1);
+        expect(put1.calls[0].body).toMatchObject({ positionX: presses, expected: { positionX: 0 } });
+        await expectNoRequest(put3.calls);
+      });
+    }
+
+    it('같은 응답에 새 위젯이 있어도 제 크기로 더해지고 누른 키가 남는다', async () => {
+      const put1 = captureRequests('PUT', PUT1);
+      const rendered = await startEdit([W1, W3], { handlers: [put1.handler] });
+      const added = { ...W3, id: 77, chartName: '새 위젯', positionX: 0, positionY: 4, width: 4, height: 4 };
+      await pressThenRespond(rendered, [W1, { ...W3, positionX: 6 }, added], ['ArrowRight', 'ArrowRight']);
+
+      await waitFor(() => expect(widgetItem('새 위젯')).toBeInTheDocument());
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(widgetItem('새 위젯').style.height).toBe(widgetItem('셋째 차트').style.height);
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+
+      // 새 위젯의 PUT 이 나가면 핸들러가 없어 시험이 실패한다
+      await rendered.user.click(done());
+      await screen.findByRole('button', { name: '편집' });
+      expect(put1.calls.map((c) => c.body)).toMatchObject([{ positionX: 2, expected: { positionX: 0 } }]);
+    });
+
+    it.each([
+      ['응답이 오자마자', 0],
+      ['맞추기가 남은 키를 기다리는 동안', 1],
+    ])('%s 「편집 취소」하면 편집을 되살리지 않고 서버 배치를 보인다', async (_when, delay) => {
+      const rendered = await startEdit([W1, W3]);
+      const first = position('테스트 차트');
+      const third = position('셋째 차트');
+      const cancel = screen.getByRole('button', { name: '편집 취소' });
+      // 오갈 때마다 메아리를 한 번씩 기다려, 취소할 때 아직 남은 키가 있다
+      const keys = Array.from({ length: 60 }, (_, i) => (i % 2 ? 'ArrowLeft' : 'ArrowRight'));
+      await pressThenRespond(rendered, [W1, { ...W3, positionX: 6 }], keys, async () => {
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        cancel.click();
+      });
+
+      await screen.findByRole('button', { name: '편집' });
+      await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
+      expect(position('테스트 차트')).toBe(first);
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+      // 편집 목록이 남아 있으면 보기 모드가 새 서버 목록을 따르지 않는다
+      rendered.server.current = dashboardOf([W1], { name: '바뀐 대시보드' });
+      await rendered.user.click(toolbarRefresh());
+      await waitFor(() => expect(screen.queryByText('셋째 차트', { exact: true })).toBeNull());
+    });
   });
 });
 

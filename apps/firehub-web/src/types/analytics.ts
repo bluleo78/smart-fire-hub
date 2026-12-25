@@ -388,6 +388,8 @@ export interface UpdateWidgetRequest {
   positionY?: number;
   width?: number;
   height?: number;
+  /** 편집을 시작한 때의 배치 — 서버 값이 이와 다르면 409 EDIT_CONFLICT, 없으면 비교하지 않는다(WD-2001) */
+  expected?: { positionX: number; positionY: number; width: number; height: number };
 }
 
 // ============================================================

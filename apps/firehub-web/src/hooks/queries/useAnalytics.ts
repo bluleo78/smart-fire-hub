@@ -597,13 +597,16 @@ export function useUpdateWidget(dashboardId: number) {
     mutationFn: ({ widgetId, data }: { widgetId: number; data: UpdateWidgetRequest }) =>
       analyticsApi.updateWidget(dashboardId, widgetId, data).then((r) => r.data),
     onSuccess: (_, { widgetId, data }) => {
+      // expected 는 충돌 비교용 요청 값이라 캐시의 위젯에 섞지 않는다(WD-2001)
+      const geometry = { ...data };
+      delete geometry.expected;
       // 저장한 좌표를 상세 캐시에 바로 적는다(WD-1956) — 재조회가 오기 전(또는 실패해도) 화면이 저장 전 좌표로 되돌아가지 않는다.
       // setQueryData 대신 setState 로 데이터만 바꾼다 — setQueryData 는 재조회에 실패해 있던 상세를 방금 받은 것처럼 바꾼다(WD-1174).
       const detailQuery = queryClient.getQueryCache().find<Dashboard>({ queryKey: dashboardDetailKey(dashboardId) });
       const detail = detailQuery?.state.data;
       if (detail) {
         detailQuery.setState({
-          data: { ...detail, widgets: detail.widgets.map((w) => (w.id === widgetId ? { ...w, ...data } : w)) },
+          data: { ...detail, widgets: detail.widgets.map((w) => (w.id === widgetId ? { ...w, ...geometry } : w)) },
         });
       }
       queryClient.invalidateQueries({ queryKey: dashboardDetailKey(dashboardId) });
