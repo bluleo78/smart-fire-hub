@@ -63,6 +63,7 @@ import {
 } from '../../hooks/queries/useAnalytics';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useRefetchErrorToast } from '../../hooks/queries/useRefetchErrorToast';
+import { useEditModeFocus } from '../../hooks/useEditModeFocus';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
@@ -84,6 +85,7 @@ import {
 } from '../../lib/dashboard-layout-keyboard';
 import { isFocusDropped } from '../../lib/focus-lost';
 import { formatDateTimeMinute } from '../../lib/formatters';
+import { ignoreEnterRepeat } from '../../lib/ignoreEnterRepeat';
 import { parseRouteId } from '../../lib/route-id';
 import type { ChartListItem, DashboardWidget } from '../../types/analytics';
 
@@ -781,6 +783,8 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
   const updateWidgetMutation = useUpdateWidget(dashboardId!);
 
   const [isEditing, setIsEditing] = useState(false);
+  // WD-1978: 「편집」「완료」「편집 취소」를 누르면 그 버튼이 사라져 초점이 body 로 빠졌다 — 편집에 들어가면 「차트 추가」, 나오면 「편집」으로 옮긴다
+  const { editButtonRef, editRegionRef } = useEditModeFocus(isEditing);
   // 비동기 재동기화가 끝났을 때 아직 편집 중인지 보려는 최신값(WD-367) — 그사이 「완료」·「편집 취소」로 편집이 끝났으면 편집 상태를 되살리지 않는다
   const isEditingRef = useRef(false);
   useEffect(() => {
@@ -1165,7 +1169,7 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
    * 바뀐 위젯만 보낸다 — 그대로인 위젯까지 보내면 실패할 요청만 늘어난다.
    */
   const handleSaveEdit = useCallback(async () => {
-    // 버튼 disabled 는 다시 그린 뒤에야 걸려, 그 전에 다시 불려도 같은 PUT 을 거듭 보내지 않게 ref 로 막는다
+    // 버튼 잠금(aria-disabled)은 다시 그린 뒤에야 걸려, 그 전에 다시 불려도 같은 PUT 을 거듭 보내지 않게 ref 로 막는다
     if (savingLayoutRef.current) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     if (!dashboard || !editingWidgets) {
@@ -1426,11 +1430,18 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
 
           {/* 편집 진입·차트 추가·완료·취소는 작성자에게만 보인다(WD-196) */}
           {!canEdit ? null : isEditing ? (
-            <>
+            // contents: 배치는 그대로 두고 초점을 옮길 영역만 만든다(WD-1978). 초점이 옮겨 온 버튼이 누르고 있는 Enter 에 다시 실행되지 않게 반복을 버린다
+            <div
+              ref={(el) => {
+                editRegionRef.current = el;
+              }}
+              className="contents"
+            >
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => setAddWidgetOpen(true)}
+                onKeyDown={ignoreEnterRepeat}
                 className="h-8"
                 disabled={savingLayout}
               >
@@ -1438,32 +1449,37 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
                 차트 추가
               </Button>
               {/* 완료: 로컬 변경사항(삭제·레이아웃)을 서버에 일괄 반영 */}
-              <Button
+              {/* 저장 중 잠금은 aria-disabled — disabled 는 초점을 body 로 떨어뜨려 저장 실패 뒤에도 돌아오지 않는다(WD-1978) */}
+              <PendingButton
                 size="sm"
+                pending={savingLayout}
                 onClick={() => void handleSaveEdit()}
+                onKeyDown={ignoreEnterRepeat}
                 className="h-8"
-                disabled={savingLayout}
               >
                 <Check className="h-3.5 w-3.5" />
                 완료
-              </Button>
+              </PendingButton>
               {/* 취소: 로컬 변경사항을 버리고 원래 상태로 복원. 저장 중에는 잠근다 — 늦게 끝난 저장이 새 편집을 닫지 않게(WD-823) */}
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={handleCancelEdit}
+                onKeyDown={ignoreEnterRepeat}
                 className="h-8"
                 title="편집 취소"
                 disabled={savingLayout}
               >
                 <X className="h-3.5 w-3.5" />
               </Button>
-            </>
+            </div>
           ) : (
             <Button
+              ref={editButtonRef}
               size="sm"
               variant="outline"
               onClick={handleStartEdit}
+              onKeyDown={ignoreEnterRepeat}
               className="h-8"
             >
               <Pencil className="h-3.5 w-3.5" />
@@ -1484,7 +1500,7 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
               <p className="text-sm text-muted-foreground mt-1">{emptyHint}</p>
             </div>
             {canEdit && !isEditing && (
-              <Button variant="outline" onClick={handleStartEdit}>
+              <Button variant="outline" onClick={handleStartEdit} onKeyDown={ignoreEnterRepeat}>
                 <Pencil className="h-4 w-4" />
                 편집
               </Button>
