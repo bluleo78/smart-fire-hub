@@ -909,20 +909,23 @@ public class ApiConnectionService {
   // 5곳 모두 field=baseUrl 로 던져 400 응답이 errors.baseUrl 을 싣는다(WD-1249) — 화면이 Base URL 칸 밑에 같은 문구를 보인다.
   private String validateAndNormalizeBaseUrl(String raw) {
     if (raw == null || raw.isBlank()) {
-      throw ApiConnectionException.baseUrl("baseUrl은 필수입니다");
+      throw ApiConnectionException.baseUrl("Base URL은 필수입니다");
     }
     try {
       URI uri = URI.create(raw);
       String scheme = uri.getScheme();
       if (scheme == null
           || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
-        throw ApiConnectionException.baseUrl("baseUrl은 http 또는 https 스킴이어야 합니다");
+        throw ApiConnectionException.baseUrl("Base URL은 http 또는 https 스킴이어야 합니다");
       }
       // 호스트는 UrlAuthority 로 읽는다(WD-676) — getHost() 는 밑줄 든 호스트(my_api.internal)에서 null 이라 거부했다.
       // 모호한 authority 는 여전히 호스트 없음으로 거부된다.
       String host = UrlAuthority.hostOrNull(uri);
       if (host == null || host.isBlank()) {
-        throw ApiConnectionException.baseUrl("baseUrl에 호스트가 없습니다");
+        // 한글 도메인은 URI 가 호스트를 못 읽을 뿐 주소는 있으므로, 「호스트 없음」 대신 퓨니코드 입력을 안내한다(WD-1971).
+        // 입력한 URL 은 사용자 정보가 들 수 있어 문구에 되비추지 않는다.
+        throw ApiConnectionException.baseUrl(
+            UrlAuthority.hasNonAsciiHost(uri) ? NON_ASCII_HOST_MESSAGE : "Base URL에 호스트가 없습니다");
       }
       // SSRF 방어: 사설 IP/예약 IP 차단 (DNS 해석 포함)
       ssrfProtectionService.validateUrl(raw);
@@ -934,13 +937,17 @@ public class ApiConnectionService {
     } catch (IllegalArgumentException e) {
       // URI 파서의 영어 원문(「Illegal character in authority at index …」)은 싣지 않고 고정 안내만 보낸다(WD-180).
       throw ApiConnectionException.baseUrl(
-          "baseUrl 형식이 올바르지 않습니다 — http(s)://호스트[:포트]/경로 형태로 입력하세요");
+          "Base URL 형식이 올바르지 않습니다 — http(s)://호스트[:포트]/경로 형태로 입력하세요");
     }
   }
 
   /** 편집을 시작한 뒤 다른 곳에서 먼저 바뀐 연결을 저장하려 할 때의 409 EDIT_CONFLICT 메시지(WD-1446). */
   public static final String EDIT_CONFLICT_MESSAGE =
       "이 API 연결은 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.";
+
+  /** Base URL 의 호스트에 한글 등 비ASCII 글자가 있을 때의 안내(WD-1971). */
+  static final String NON_ASCII_HOST_MESSAGE =
+      "Base URL에 한글 등 영문이 아닌 도메인은 쓸 수 없습니다 — xn-- 로 시작하는 형태(퓨니코드)로 바꿔 입력하세요 (예: 한글.kr → xn--bj0bj06e.kr)";
 
   /** API_KEY·BEARER 인데 baseUrl 에 사용자 정보가 새로 들어왔을 때의 안내(WD-681). */
   static final String USERINFO_NEEDS_BASIC_MESSAGE =

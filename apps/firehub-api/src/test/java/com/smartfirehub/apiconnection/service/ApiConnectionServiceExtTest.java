@@ -28,6 +28,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -110,42 +112,89 @@ class ApiConnectionServiceExtTest extends IntegrationTestBase {
 
   @Test
   void create_nullBaseUrl_throwsApiConnectionException() {
-    // null baseUrl → "baseUrl은 필수입니다"
+    // null baseUrl → "Base URL은 필수입니다"
     CreateApiConnectionRequest req =
         new CreateApiConnectionRequest(
             "Null URL", null, "BEARER", Map.of("token", "tok"), null, null);
 
     assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
         .isInstanceOf(ApiConnectionException.class)
-        .hasMessageContaining("baseUrl은 필수입니다");
+        .hasMessageContaining("Base URL은 필수입니다");
   }
 
   @Test
   void create_blankBaseUrl_throwsApiConnectionException() {
-    // blank baseUrl → "baseUrl은 필수입니다"
+    // blank baseUrl → "Base URL은 필수입니다"
     CreateApiConnectionRequest req =
         new CreateApiConnectionRequest(
             "Blank URL", null, "BEARER", Map.of("token", "tok"), "   ", null);
 
     assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
         .isInstanceOf(ApiConnectionException.class)
-        .hasMessageContaining("baseUrl은 필수입니다");
+        .hasMessageContaining("Base URL은 필수입니다");
   }
 
   // ── validateAndNormalizeBaseUrl: 호스트 없음 ────────────────────────────────
 
   @Test
   void create_baseUrlWithNoHost_throwsApiConnectionException() {
-    // "http://" — 호스트가 빈 문자열 → "baseUrl에 호스트가 없습니다"
+    // "http://" — 호스트가 빈 문자열 → "Base URL에 호스트가 없습니다"
     CreateApiConnectionRequest req =
         new CreateApiConnectionRequest(
             "No Host", null, "BEARER", Map.of("token", "tok"), "http://", null);
 
     assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
         .isInstanceOf(ApiConnectionException.class)
-        .hasMessageStartingWith("baseUrl 형식이 올바르지 않습니다")
+        .hasMessageStartingWith("Base URL 형식이 올바르지 않습니다")
         // URI 파서의 영어 원문(「Expected authority …」·「Illegal character …」)은 싣지 않는다(WD-180)
         .hasMessageNotContaining("at index");
+  }
+
+  // ── WD-1971: 한글 등 비ASCII 호스트 안내 ──────────────────────────────────
+
+  /** 한글·움라우트 도메인은 「호스트 없음」이 아니라 퓨니코드로 바꿔 입력하라고 Base URL 칸에 안내한다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"https://한글도메인.kr", "https://bücher.de", "https://한글도메인.kr:8443/v1"})
+  void create_nonAsciiHost_guidesPunycode(String baseUrl) {
+    assertThatThrownBy(() -> apiConnectionService.create(bearerReq(baseUrl), testUserId))
+        .isInstanceOf(ApiConnectionException.class)
+        .hasMessage(ApiConnectionService.NON_ASCII_HOST_MESSAGE)
+        .extracting(e -> ((ApiConnectionException) e).getField())
+        .isEqualTo(ApiConnectionException.FIELD_BASE_URL);
+  }
+
+  /** 수정도 같은 안내를 받고, 저장된 baseUrl 은 바뀌지 않는다. */
+  @Test
+  void update_nonAsciiHost_guidesPunycode() {
+    ApiConnectionResponse created =
+        apiConnectionService.create(bearerReq("https://old.example.com"), testUserId);
+    UpdateApiConnectionRequest updateReq =
+        new UpdateApiConnectionRequest(null, null, null, null, "https://한글도메인.kr", null);
+
+    assertThatThrownBy(() -> apiConnectionService.update(created.id(), updateReq, testUserId))
+        .isInstanceOf(ApiConnectionException.class)
+        .hasMessage(ApiConnectionService.NON_ASCII_HOST_MESSAGE)
+        .extracting(e -> ((ApiConnectionException) e).getField())
+        .isEqualTo(ApiConnectionException.FIELD_BASE_URL);
+    assertThat(apiConnectionService.getById(created.id()).baseUrl())
+        .isEqualTo("https://old.example.com");
+  }
+
+  /** 호스트가 정말 없는 주소는 「호스트가 없습니다」 그대로다. */
+  @Test
+  void create_missingHost_saysNoHost() {
+    assertThatThrownBy(() -> apiConnectionService.create(bearerReq("http:///path"), testUserId))
+        .isInstanceOf(ApiConnectionException.class)
+        .hasMessage("Base URL에 호스트가 없습니다");
+  }
+
+  /** 안내대로 퓨니코드로 입력한 주소는 그대로 저장된다. */
+  @Test
+  void create_punycodeHost_saves() {
+    ApiConnectionResponse created =
+        apiConnectionService.create(bearerReq("https://xn--bj0bj06e.kr"), testUserId);
+
+    assertThat(created.baseUrl()).isEqualTo("https://xn--bj0bj06e.kr");
   }
 
   // ── WD-676: 밑줄 든 호스트 ────────────────────────────────────────────────
@@ -188,14 +237,14 @@ class ApiConnectionServiceExtTest extends IntegrationTestBase {
   @Test
   void create_illegalArgumentBaseUrl_throwsApiConnectionException() {
     // URI.create()가 IllegalArgumentException을 던지도록 — 공백 포함 URL
-    // 고정 한국어 안내 「baseUrl 형식이 올바르지 않습니다 — …」(WD-180)
+    // 고정 한국어 안내 「Base URL 형식이 올바르지 않습니다 — …」(WD-180)
     CreateApiConnectionRequest req =
         new CreateApiConnectionRequest(
             "Illegal URL", null, "BEARER", Map.of("token", "tok"), "http://invalid url", null);
 
     assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
         .isInstanceOf(ApiConnectionException.class)
-        .hasMessageStartingWith("baseUrl 형식이 올바르지 않습니다")
+        .hasMessageStartingWith("Base URL 형식이 올바르지 않습니다")
         // URI 파서의 영어 원문(「Expected authority …」·「Illegal character …」)은 싣지 않는다(WD-180)
         .hasMessageNotContaining("at index");
   }
@@ -447,7 +496,7 @@ class ApiConnectionServiceExtTest extends IntegrationTestBase {
 
   @Test
   void create_ftpScheme_throwsApiConnectionException() {
-    // ftp:// → "baseUrl은 http 또는 https 스킴이어야 합니다" 분기 커버
+    // ftp:// → "Base URL은 http 또는 https 스킴이어야 합니다" 분기 커버
     CreateApiConnectionRequest req =
         new CreateApiConnectionRequest(
             "FTP Conn", null, "BEARER", Map.of("token", "tok"), "ftp://files.example.com", null);

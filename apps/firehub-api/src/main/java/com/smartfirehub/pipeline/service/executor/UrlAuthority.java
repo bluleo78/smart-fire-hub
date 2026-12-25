@@ -58,6 +58,19 @@ public record UrlAuthority(String host, int port) {
   }
 
   /**
+   * 호스트 자리에 ASCII 밖 글자(한글 도메인 등)가 있는지(WD-1971) — 「호스트 없음」 대신 퓨니코드 안내를 고르는 데만 쓴다. {@link #of} 의 해석
+   * 규칙(SSRF)은 바꾸지 않는다. raw authority 에서 마지막 {@code @} 뒤(사용자 정보 제외), 마지막 {@code :} 앞(포트 제외)만 본다.
+   */
+  public static boolean hasNonAsciiHost(URI uri) {
+    if (uri == null || uri.getRawAuthority() == null) return false;
+    String raw = uri.getRawAuthority();
+    String hostPort = raw.substring(raw.lastIndexOf('@') + 1);
+    int colon = hostPort.lastIndexOf(':');
+    String host = colon < 0 ? hostPort : hostPort.substring(0, colon);
+    return host.chars().anyMatch(c -> c > 0x7F);
+  }
+
+  /**
    * 이 서버의 HTTP 클라이언트(Reactor Netty)가 부를 수 있는 주소인지 요청 전에 본다(WD-676). Netty 는 getHost() 가 null 인 주소
    * (밑줄 든 호스트 등)를 거부하므로, 호스트는 읽히는데 getHost() 가 null 이면 호스트 이름을 담은 고정 문구로 미리 실패한다.
    *
