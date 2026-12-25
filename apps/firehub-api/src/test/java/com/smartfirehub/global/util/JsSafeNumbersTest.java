@@ -153,6 +153,52 @@ class JsSafeNumbersTest {
     assertThat(JsSafeNumbers.withLossyAsText(null)).isNull();
   }
 
+  /** WD-2027 — executor 의 jsonb 객체는 Map 으로 온다. 안쪽 값이 깎이면 그 칸도 깎인다(배열과 같은 규칙). */
+  @Test
+  void losesPrecision_looksInsideJsonObjects() {
+    Map<String, Object> nullOnly = new HashMap<>();
+    nullOnly.put("id", null);
+
+    assertThat(JsSafeNumbers.losesPrecision(Map.of("id", 9_007_199_254_740_993L))).isTrue();
+    assertThat(
+            JsSafeNumbers.losesPrecision(
+                Map.of("id", new BigInteger("123456789012345678901234567890"))))
+        .isTrue();
+    assertThat(JsSafeNumbers.losesPrecision(List.of(Map.of("id", 9_007_199_254_740_993L))))
+        .isTrue();
+    assertThat(
+            JsSafeNumbers.losesPrecision(
+                Map.of("a", List.of(Map.of("id", 9_007_199_254_740_993L)))))
+        .isTrue();
+    assertThat(
+            JsSafeNumbers.losesPrecision(
+                Map.of("id", 9_007_199_254_740_991L, "s", "9007199254740993")))
+        .isFalse();
+    assertThat(JsSafeNumbers.losesPrecision(Map.of())).isFalse();
+    assertThat(JsSafeNumbers.losesPrecision(nullOnly)).isFalse();
+  }
+
+  /** WD-2027 — 객체 칸은 화면 원문(exactValues)과 AI 대행 rows 모두 자릿수를 지키고, 안전한 객체는 그대로 둔다. */
+  @Test
+  void exactValues_andAiText_keepDigitsInsideJsonObjects() {
+    Map<String, Object> safeObject = Map.of("id", 1);
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("obj", Map.of("id", 9_007_199_254_740_993L));
+    row.put("arr", List.of(Map.of("id", 9_007_199_254_740_993L)));
+    row.put("safe", safeObject);
+    List<Map<String, Object>> rows = List.of(row);
+
+    assertThat(JsSafeNumbers.exactValues(rows))
+        .isEqualTo(
+            Map.of(
+                0,
+                Map.of("obj", "{\"id\":9007199254740993}", "arr", "[{\"id\":9007199254740993}]")));
+
+    Map<String, Object> changed = JsSafeNumbers.withLossyAsText(rows).get(0);
+    assertThat(changed.get("obj")).isEqualTo("{\"id\":9007199254740993}");
+    assertThat(changed.get("safe")).isSameAs(safeObject);
+  }
+
   @Test
   void exactValues_isSparseAndEmptyWhenNothingIsLossy() {
     Map<String, Object> safe = new HashMap<>();
