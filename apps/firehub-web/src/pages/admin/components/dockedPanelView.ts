@@ -69,7 +69,8 @@ function shiftToShow(
 /**
  * eles 를 가운데에 맞추되, 패널 때문에 좁아졌다는 이유로는 READABLE_ZOOM 아래로 줄이지 않는다.
  * 패널이 없는 폭(현재 폭 + docked)에서도 더 작던 그래프는 그 배율이 한계다(더 작아지지 않게).
- * 한계 때문에 다 들어오지 않으면 고른 대상 target(타입, 또는 관계와 그 양 끝)이 보이도록 가로로만 민다(세로는 늘 다 들어온다).
+ * 한계 때문에 도식이 캔버스 폭을 넘으면 고른 대상 target(타입, 또는 관계와 그 양 끝)이 보이도록 가로로만 민다(세로는 늘 다 들어온다).
+ * 여백은 못 지켜도 폭 안에 다 들면 가운데 그대로 둔다 — 밀면 반대쪽 끝이 잘린다(WD-1961).
  * 전제: target 은 필터로 숨지 않은(eles 에 든) 요소다 — 숨은 요소를 넘기면 빈 곳 쪽으로 밀 수 있어, 호출부는 null 을 넘긴다.
  * eles 가 비었거나 캔버스 폭이 0(숨김)이면 배율을 낼 수 없으므로 호출부가 부르지 않는다.
  */
@@ -88,7 +89,8 @@ export function fitBesidePanel(
   const floor = Math.min(READABLE_ZOOM, fitted(width + docked));
   const zoom = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), fitted(width), floor));
   const pan = { x: (width - zoom * (box.x1 + box.x2)) / 2, y: (height - zoom * (box.y1 + box.y2)) / 2 };
-  if (target) {
+  // 도식이 캔버스 폭을 넘을 때만 민다. 폭에 꼭 맞는 경계가 부동소수 오차로 뒤집히지 않게 0.5px 는 든 것으로 본다.
+  if (target && box.w * zoom > width + 0.5) {
     const toScreen = (ele: Measurable): Box => {
       const { x1, x2, y1, y2 } = ele.boundingBox();
       return { x1: zoom * x1 + pan.x, x2: zoom * x2 + pan.x, y1: zoom * y1 + pan.y, y2: zoom * y2 + pan.y };

@@ -43,6 +43,9 @@ interface Props {
   // 사라지지 않는 유일한 상주 트리거라, 취소하면 이 버튼으로 바로 돌려준다(위 addEntityTypeButtonRef와
   // 대칭). OntologyPage가 소유하고 여기서는 ref만 붙인다.
   addRelationButtonRef: React.RefObject<HTMLButtonElement | null>;
+  // 지금 고른 타입·관계의 목록 버튼에 붙는다(WD-1961) — 편집 패널을 닫을 때 OntologyPage 가 초점을 돌려준다.
+  // 고른 것이 없거나 검색으로 걸러져 안 그려졌으면 current 는 null.
+  selectedItemRef: React.RefObject<HTMLButtonElement | null>;
   // 도메인명 필드의 dirty(#484) — OntologyPage가 useDirtyAggregator로 다른 인스펙터 필드들과
   // OR-합산해 useUnsavedChangesGuard에 연결한다. 미전달 시(선택 안 함) 그냥 보고를 건너뛴다.
   onDirtyChange?: ReportDirty;
@@ -108,6 +111,7 @@ export default function ModelOutline({
   onAddEntityType,
   addEntityTypeButtonRef,
   addRelationButtonRef,
+  selectedItemRef,
   onDirtyChange,
   expanded,
   onExpandedChange,
@@ -302,6 +306,7 @@ export default function ModelOutline({
               return (
                 <button
                   key={e.id}
+                  ref={active ? selectedItemRef : undefined}
                   type="button"
                   onClick={() => onSelect({ kind: 'entity', id: e.id })}
                   aria-current={active ? 'true' : undefined}
@@ -357,6 +362,7 @@ export default function ModelOutline({
               return (
                 <button
                   key={r.id}
+                  ref={active ? selectedItemRef : undefined}
                   type="button"
                   onClick={() => onSelect({ kind: 'relation', id: r.id })}
                   aria-current={active ? 'true' : undefined}

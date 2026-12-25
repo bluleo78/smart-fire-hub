@@ -91,6 +91,28 @@ describe('fitBesidePanel', () => {
     expect(shownEnds(['left', 'right'])).toHaveLength(1);
   });
 
+  // 여백은 못 지켜도 도식이 캔버스 폭 안에 다 드는 상황 — 밀면 반대쪽 끝이 잘린다(WD-1961).
+  const FITS: Record<string, [number, number]> = { left: [0, 0], right: [430, 40] };
+
+  it.each([
+    ['여백을 침범하는', () => 480],
+    ['캔버스 폭에 꼭 맞는', () => box().w * READABLE_ZOOM],
+  ] as [string, () => number][])('%s 도식은 끝 타입을 골라도 그쪽으로 밀지 않는다', (_, widthOf) => {
+    make(480, FITS);
+    const width = widthOf();
+    vi.spyOn(cy, 'width').mockReturnValue(width);
+    // 전제: 읽히는 배율에서 도식이 여백 안보다는 넓고 캔버스 폭 안에는 든다
+    expect(box().w * READABLE_ZOOM).toBeGreaterThan(width - 2 * PAD);
+    expect(box().w * READABLE_ZOOM).toBeLessThanOrEqual(width);
+    fitBesidePanel(cy, cy.elements(), PAD, 320, null);
+    const centered = cy.pan().x;
+    for (const id of ['left', 'right']) {
+      fitBesidePanel(cy, cy.elements(), PAD, 320, node(id));
+      expect(cy.zoom()).toBe(READABLE_ZOOM);
+      expect(cy.pan().x).toBeCloseTo(centered);
+    }
+  });
+
   it('이미 다 보이는 node 는 가운데 맞춤을 흔들지 않는다', () => {
     make(480, WIDE);
     fitBesidePanel(cy, cy.elements(), PAD, 320, node('mid'));

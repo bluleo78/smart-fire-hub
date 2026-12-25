@@ -33,7 +33,7 @@ async function openModelEditor(page: Page, reserved: Record<number, string> = {}
   const toggle = page.getByRole('button', { name: '수정 모드' });
   await gotoUntilReady(page, '/knowledge-graph/model', toggle);
   await toggle.click();
-  await expect(page.getByTestId('model-inspector')).toBeVisible();
+  await expect(page.getByTestId('model-outline')).toBeVisible();
 }
 
 /**

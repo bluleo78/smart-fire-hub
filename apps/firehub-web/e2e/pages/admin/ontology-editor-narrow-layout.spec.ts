@@ -17,6 +17,7 @@ import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
  * 짓눌렀다(기준이 창 폭이라).
  * 수정: 기준을 지식 모델 본문 컨테이너 폭(@container/kg-body)으로 바꾸고, 856px(목록 256 + 캔버스 최소
  * 280 + 편집 320) 미만이면 목록은 접기 막대로, 편집 패널은 선택·생성 폼이 있을 때만 붙게 했다.
+ * WD-1961 부터 편집 패널의 「선택·생성 폼이 있을 때만」 규칙과 ✕ 는 넓은 본문에도 같다.
  *
  * 폭 단언은 bounding box로 한다 — toBeVisible()은 overflow-hidden 조상에 잘려 화면 밖으로 밀린
  * 요소도 통과시키므로, "편집 패널이 본문 안에 있고 캔버스가 280px 이상"을 동시에 숫자로 확인해야
@@ -148,6 +149,8 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
     // ✕ 편집 패널 닫기 — 패널이 사라지고 선택도 풀린다(캔버스에 선택 표시가 남지 않는다).
     await page.getByRole('button', { name: '편집 패널 닫기' }).click();
     await expect(page.getByTestId('model-inspector')).toBeHidden();
+    // WD-1961: 고른 목록 항목은 접혀 있으므로 초점은 「목록 펼치기」 막대로 간다(body 로 떨어지지 않는다).
+    await expect(page.getByRole('button', { name: '목록 펼치기' })).toBeFocused();
     const selectedCount = await page.evaluate(() => {
       const cy = (window as unknown as { __ontologySchemaCy?: { $(sel: string): { length: number } } })
         .__ontologySchemaCy;
@@ -157,14 +160,14 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
   });
 
   // WD-1355: 편집 패널은 긴급 값으로 붙고 본문(인스펙터)은 지연 값으로 그려진다. 좁은 본문에서 첫 선택·생성 폼 열기 직후
-  // 지연 렌더를 기다리는 동안 「왼쪽에서 타입 또는 관계를 선택하세요」가 보이면, 방금 고른 사용자에게 모순된 지시가 된다.
+  // 지연 렌더를 기다리는 동안 「선택하세요」·「찾을 수 없습니다」 같은 글이 보이면, 방금 고른 사용자에게 모순된 안내가 된다.
   // 클릭과 같은 작업에서 마이크로태스크를 흘린 뒤(긴급 커밋 직후, 지연 렌더 전) 한 번 보고, 새 내용이 그려질 때까지 프레임마다
-  // 안내 문구가 화면에 보인 적이 있는지 기록한다 — 패널은 붙어 있되 안내 문구는 한 번도 보이지 않아야 한다.
+  // 본문에 글이 보인 적이 있는지 기록한다 — 패널은 붙어 있되 본문은 비어 있어야 한다(WD-1961 에서 안내 문구 자체는 없어졌다).
   for (const scenario of [
     { name: '타입 선택', trigger: '[data-testid="outline-entity-2"]', ready: 'entity-inspector' },
     { name: '타입 추가(생성 폼)', trigger: 'button[aria-label="타입 추가"]', ready: 'entity-inspector-create' },
   ]) {
-    test(`1024px 창에서 ${scenario.name} 직후 편집 패널에 「왼쪽에서 … 선택하세요」가 비치지 않는다 (WD-1355)`, async ({
+    test(`1024px 창에서 ${scenario.name} 직후 새 내용이 그려지기 전 편집 패널 본문에 다른 글이 비치지 않는다 (WD-1355)`, async ({
       authenticatedPage: page,
     }) => {
       await setupAdminAuth(page);
@@ -177,23 +180,21 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
 
       const result = await page.evaluate(
         async ({ trigger, ready }) => {
-          const HINT = '왼쪽에서 타입 또는 관계를 선택하세요.';
-          // 안내 문구가 화면에 실제로 보이는가 — DOM 에 있어도 CSS 로 숨겨졌으면 보이지 않는 것으로 친다.
-          const hintVisible = () =>
-            [...document.querySelectorAll('[data-testid="model-inspector"] p')].some(
-              (el) => el.textContent?.trim() === HINT && el.checkVisibility(),
-            );
+          // 새 내용이 아직 없는데 본문에 보이는 글이 있는가 — innerText 라 CSS 로 숨긴 글은 세지 않는다.
+          const strayText = () =>
+            !document.querySelector(`[data-testid="${ready}"]`) &&
+            (document.querySelector<HTMLElement>('[data-testid="model-inspector-content"]')?.innerText.trim() ?? '') !== '';
           document.querySelector<HTMLElement>(trigger)?.click();
           await Promise.resolve();
           await Promise.resolve();
           const panel = document.querySelector<HTMLElement>('[data-testid="model-inspector"]');
-          const afterClick = { panelVisible: panel?.checkVisibility() ?? false, hintVisible: hintVisible() };
+          const afterClick = { panelVisible: panel?.checkVisibility() ?? false, strayText: strayText() };
           // 새 내용이 그려질 때까지 프레임마다 확인한다(최대 5초).
-          let everVisible = afterClick.hintVisible;
+          let everStray = afterClick.strayText;
           const deadline = performance.now() + 5000;
           await new Promise<void>((resolve) => {
             const check = () => {
-              if (hintVisible()) everVisible = true;
+              if (strayText()) everStray = true;
               if (document.querySelector(`[data-testid="${ready}"]`) || performance.now() > deadline) {
                 resolve();
                 return;
@@ -202,12 +203,12 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
             };
             requestAnimationFrame(check);
           });
-          return { afterClick, everVisible, ready: document.querySelector(`[data-testid="${ready}"]`) != null };
+          return { afterClick, everStray, ready: document.querySelector(`[data-testid="${ready}"]`) != null };
         },
         { trigger: scenario.trigger, ready: scenario.ready },
       );
-      // 클릭 직후 패널은 이미 붙었지만(긴급) 안내 문구는 보이지 않고, 새 내용이 그려질 때까지도 한 번도 보이지 않았다.
-      expect(result).toEqual({ afterClick: { panelVisible: true, hintVisible: false }, everVisible: false, ready: true });
+      // 클릭 직후 패널은 이미 붙었지만(긴급) 본문은 비어 있고, 새 내용이 그려질 때까지도 다른 글이 보인 적이 없다.
+      expect(result).toEqual({ afterClick: { panelVisible: true, strayText: false }, everStray: false, ready: true });
     });
   }
 
@@ -249,22 +250,22 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
     await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '수정 모드' }));
     await page.getByRole('button', { name: '수정 모드' }).click();
 
-    // 선택 전에도 편집 패널이 붙어 안내 문구를 보인다 — 넓을 때의 규칙은 바뀌지 않았다.
+    // 선택 전에는 편집 패널이 없고 목록·캔버스만 보인다(WD-1961).
     await expect(page.getByTestId('model-outline')).toBeVisible();
-    await expect(page.getByTestId('model-inspector')).toBeVisible();
-    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
-    // 좁을 때만 쓰는 조작(접기 막대·접기·닫기)은 넓을 때 나타나지 않는다.
-    await expect(page.getByTestId('model-outline-rail')).toBeHidden();
-    await expect(page.getByRole('button', { name: '목록 접기' })).toBeHidden();
-    await expect(page.getByRole('button', { name: '편집 패널 닫기' })).toBeHidden();
-    expect((await box(page, 'model-outline')).width).toBe(256);
-    expect((await box(page, 'model-inspector')).width).toBe(320);
-    expect(await canvasWidth(page)).toBeGreaterThan(280);
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
 
-    // 타입을 골라도 목록은 그대로 펼쳐져 있다(좁을 때의 "하나만" 규칙이 넓을 때 새지 않는다).
+    // 타입을 고르면 3칸이 된다. 목록은 그대로 펼쳐져 있다(좁을 때의 "하나만" 규칙이 넓을 때 새지 않는다).
     await page.getByTestId('outline-entity-2').click();
     await expect(page.getByLabel('타입 이름')).toHaveValue('Building');
     await expect(page.getByTestId('model-outline')).toBeVisible();
+    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    // 좁을 때만 쓰는 조작(접기 막대·접기)은 넓을 때 나타나지 않는다. ✕ 는 모든 폭에 있다.
+    await expect(page.getByTestId('model-outline-rail')).toBeHidden();
+    await expect(page.getByRole('button', { name: '목록 접기' })).toBeHidden();
+    await expect(page.getByRole('button', { name: '편집 패널 닫기' })).toBeVisible();
+    expect((await box(page, 'model-outline')).width).toBe(256);
+    expect((await box(page, 'model-inspector')).width).toBe(320);
+    expect(await canvasWidth(page)).toBeGreaterThan(280);
   });
 
   // 창 폭이 아니라 본문 폭이 기준임을 증명한다 — 같은 1440px 창에서 AI 챗 패널(380px)만 열어 본문을

@@ -39,7 +39,7 @@ import {
   createVersionOnly,
 } from '../../../e2e/factories/ontology.factory';
 import { createGate, expectNoRequest, fill, sleep } from './adminShared.test-helpers';
-import { field, openEntity, openRelation, saveChip } from './ontologyEditorTest.test-helpers';
+import { expectInspectorClosed, field, openEntity, openRelation, saveChip } from './ontologyEditorTest.test-helpers';
 import { captureOntologyWrite } from './ontologyTest.test-helpers';
 
 const ET = '/api/v1/ontology/1/entity-types';
@@ -282,8 +282,8 @@ describe('온톨로지 편집기 — 탭 왕복 때 편집 패널은 다음 페�
     expect(screen.getByRole('tab', { name: '지식 모델' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('model-inspector-restoring')).toBeInTheDocument();
     expect(screen.queryByTestId('entity-inspector')).not.toBeInTheDocument();
-    // 이미 고른 상태이므로 「선택하세요」 안내는 보이지 않는다
-    expect(screen.queryByText('왼쪽에서 타입 또는 관계를 선택하세요.')).not.toBeInTheDocument();
+    // 이미 고른 상태이므로 자리 표시를 보이는 동안에도 패널은 열려 있다
+    expect(screen.getByTestId('model-inspector')).not.toHaveClass('hidden');
     await release();
     expect(await screen.findByTestId('entity-inspector')).toBeInTheDocument();
     expect(field('타입 이름')).toHaveValue('Building');
@@ -684,8 +684,8 @@ describe('온톨로지 편집기 — 타입 삭제', () => {
     expect(affected).toHaveTextContent('Building → HAS_EQUIPMENT → Equipment');
     expect(screen.getByTestId('entity-delete-confirm')).toHaveAttribute('data-variant', 'destructive'); // WD-13
     await user.click(screen.getByTestId('entity-delete-confirm'));
-    // 삭제 성공 → 선택이 비워지고 인스펙터가 빈 안내 문구로 돌아간다
-    expect(await screen.findByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeInTheDocument();
+    // 삭제 성공 → 선택이 비워지고 편집 패널이 숨는다(WD-1961)
+    await waitFor(() => expectInspectorClosed());
     await waitFor(() => expect(del.requests).toHaveLength(1));
     expect(screen.queryByTestId('outline-entity-2')).not.toBeInTheDocument();
     expect(screen.queryByTestId('outline-relation-1')).not.toBeInTheDocument();
@@ -806,8 +806,8 @@ describe('온톨로지 편집기 — 관계 편집·삭제', () => {
     await user.click(screen.getByTestId('relation-delete-trigger'));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
     await waitFor(() => expect(del.requests).toHaveLength(1));
-    // 삭제 성공 → 빈 안내 문구 + 아웃라인에서도 사라진다
-    expect(await screen.findByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeInTheDocument();
+    // 삭제 성공 → 편집 패널이 숨고(WD-1961) 아웃라인에서도 사라진다
+    await waitFor(() => expectInspectorClosed());
     expect(screen.queryByTestId('outline-relation-4')).not.toBeInTheDocument();
     await expectDeletedStatus();
   });

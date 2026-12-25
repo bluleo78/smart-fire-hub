@@ -203,7 +203,7 @@ function restorePositions(cy: cytoscape.Core, positions: Map<string, cytoscape.P
 type CanvasSize = { canvasW: number; canvasH: number; bodyW: number; bodyH: number };
 /**
  * 캔버스 크기는 cytoscape 가 아는 값(resize 전까지 옛 값), 본문 크기는 지금 DOM 의 지식 모델 본문(목록+캔버스+패널) 값이다.
- * 캔버스 영역이 아니라 본문을 재는 까닭(WD-1869): 좁은 본문에서 목록이 접히거나 편집 패널이 붙는 것은 본문 안의 일이라
+ * 캔버스 영역이 아니라 본문을 재는 까닭(WD-1869): 편집 패널이 붙고 떨어지거나 좁은 본문에서 목록이 접히는 것은 본문 안의 일이라
  * 사용자가 확대해 둔 화면을 지켜야 하고, 본문 크기를 바꾸는 것은 창·AI 패널·사이드바뿐이다.
  * 캔버스가 숨어 있으면 본문이 보여도 0 으로 적는다 — 숨은 동안의 맞춤은 시트·패널을 재지 못해, 돌아오면 다시 맞춰야 한다.
  */

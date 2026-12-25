@@ -37,13 +37,13 @@ import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
  */
 
 // "수정 모드"를 켜고 3-pane 편집기가 뜨는지 확인한다 — ontology-canvas.spec.ts의 enterEditMode와
-// 같은 순서(캔버스 렌더 확인 → 토글 클릭 → 인스펙터 확인). 이 파일은 마우스 좌표를 쓰지 않으므로
+// 같은 순서(캔버스 렌더 확인 → 토글 클릭 → 목록 확인 — 고르기 전에는 편집 패널이 없다, WD-1961). 이 파일은 마우스 좌표를 쓰지 않으므로
 // 거기의 waitForCanvasIdle(뷰포트 안정 대기)은 필요 없다.
 async function enterEditMode(page: Page) {
   await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
   await waitForSchemaCanvas(page);
   await page.getByRole('button', { name: '수정 모드' }).click();
-  await expect(page.getByTestId('model-inspector')).toBeVisible();
+  await expect(page.getByTestId('model-outline')).toBeVisible();
 }
 
 // cy 노드의 label(타입 이름)로 tap 이벤트를 쏜다 — 실제 마우스 클릭 대신 emit으로 선택을 만든다.
@@ -113,7 +113,7 @@ test.describe('캔버스 삭제 응답 대기 — 응답 시점의 현재 선택
     // 응답 도착 직후·처리 전의 순간에 단언하면 결함이 반영되기 전 상태로 통과해 버릴 수 있다.
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '5');
     // 단언(브리프 Step 7): 선택이 Incident에 남아 인스펙터가 그대로 떠 있어야 한다. 고치기 전에는
-    // Building 선택이 지워져 entity-inspector가 사라지고 「왼쪽에서 타입 또는 관계를 선택하세요.」가 뜬다.
+    // Building 선택이 지워져 entity-inspector가 사라지고 편집 패널이 닫힌다.
     await expect(page.getByTestId('entity-inspector')).toBeVisible();
     await expect(page.getByLabel('타입 이름')).toHaveValue('Incident');
   });
@@ -148,7 +148,7 @@ test.describe('캔버스 삭제 응답 대기 — 응답 시점의 현재 선택
     // 위 테스트와 같은 이유로 응답 처리(엣지 제거 → 엣지 수 6→5)가 끝난 뒤에 단언한다.
     await expect.poll(() => getEdgeCount(page)).toBe(5);
     // 단언(브리프 Step 7): relation-inspector가 아니고 entity-inspector가 Cause를 보여야 한다.
-    // 고치기 전에는 선택이 풀려 인스펙터가 빈 안내 문구로 돌아간다.
+    // 고치기 전에는 선택이 풀려 편집 패널이 닫힌다.
     await expect(page.getByTestId('relation-inspector')).toHaveCount(0);
     await expect(page.getByTestId('entity-inspector')).toBeVisible();
     await expect(page.getByLabel('타입 이름')).toHaveValue('Cause');
@@ -319,7 +319,7 @@ test.describe('리뷰 후속 — 함께 지워진 관계와 인스펙터 밖 초
     // 인스펙터가 「선택한 요소를 찾을 수 없습니다」 를 보인다. 초점만 뺏지 않고 선택도 정리돼야 한다.
     await expect(page.getByTestId('entity-inspector')).toHaveCount(0);
     await expect(page.getByText('선택한 요소를 찾을 수 없습니다.')).toHaveCount(0);
-    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
   });
 
   test('삭제 응답을 기다리는 사이 지워질 타입 자신의 아웃라인 줄에 초점을 두면 응답 후 초점이 몸통으로 떨어지지 않는다', async ({
@@ -395,7 +395,7 @@ test.describe('리뷰 후속 — 함께 지워진 관계와 인스펙터 밖 초
     await expect(page.getByText('선택한 요소를 찾을 수 없습니다.')).toHaveCount(0);
     await expect(page.getByTestId('relation-inspector')).toHaveCount(0);
     await expect(page.getByTestId('entity-inspector')).toHaveCount(0);
-    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
   });
 
   test('지운 요소가 지금 선택이 아닐 때 초점만 그 요소의 아웃라인 줄에 있어도 응답 후 초점이 몸통으로 떨어지지 않는다', async ({
