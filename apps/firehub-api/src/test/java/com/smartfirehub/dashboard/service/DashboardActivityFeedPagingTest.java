@@ -2,6 +2,7 @@ package com.smartfirehub.dashboard.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dashboard.dto.ActivityFeedResponse;
@@ -54,8 +55,9 @@ class DashboardActivityFeedPagingTest extends IntegrationTestBase {
               "ds" + id,
               id));
     }
-    when(dashboardStatsRepository.findDatasetAuditActivities(any())).thenReturn(rows);
-    when(dashboardStatsRepository.findRecentExecutionsForFeed()).thenReturn(List.of());
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
+        .thenReturn(rows);
+    when(dashboardStatsRepository.findRecentExecutionsForFeed(any())).thenReturn(List.of());
   }
 
   /** 필터 없이 한 페이지를 읽는다 — 시험마다 page·size 만 다르게 주려고 묶었다. */

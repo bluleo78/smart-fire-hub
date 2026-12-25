@@ -2,6 +2,7 @@ package com.smartfirehub.dashboard.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dashboard.dto.ActivityFeedResponse;
@@ -9,6 +10,7 @@ import com.smartfirehub.dashboard.dto.ActivityFeedResponse.ActivityItem;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.AuditActivityRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.ExecutionRow;
+import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FeedOutcome;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.nio.charset.StandardCharsets;
@@ -17,6 +19,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -64,8 +67,9 @@ class DashboardActivityFeedListVersionTest extends IntegrationTestBase {
   /** 같은 데이터면 어느 페이지로 조회해도 지문이 같고 16자 소문자 hex 다. */
   @Test
   void sameData_samePagesSameVersion() {
-    when(dashboardStatsRepository.findDatasetAuditActivities(any())).thenReturn(audits(1, 25));
-    when(dashboardStatsRepository.findRecentExecutionsForFeed()).thenReturn(List.of());
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
+        .thenReturn(audits(1, 25));
+    when(dashboardStatsRepository.findRecentExecutionsForFeed(any())).thenReturn(List.of());
 
     String v0 = dashboardService.getActivityFeed(null, null, 0, 20, viewer()).listVersion();
     String v1 = dashboardService.getActivityFeed(null, null, 1, 20, viewer()).listVersion();
@@ -79,8 +83,9 @@ class DashboardActivityFeedListVersionTest extends IntegrationTestBase {
   /** 첫 페이지 안에서 앞에 추가·삭제가 있어도 총건수가 같지만 지문은 달라진다. */
   @Test
   void prependAndDeleteWithinFirstPage_sameTotal_versionDiffers() {
-    when(dashboardStatsRepository.findRecentExecutionsForFeed()).thenReturn(List.of());
-    when(dashboardStatsRepository.findDatasetAuditActivities(any())).thenReturn(audits(1, 25));
+    when(dashboardStatsRepository.findRecentExecutionsForFeed(any())).thenReturn(List.of());
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
+        .thenReturn(audits(1, 25));
     ActivityFeedResponse first = dashboardService.getActivityFeed(null, null, 0, 20, viewer());
 
     List<AuditActivityRow> second = new ArrayList<>();
@@ -90,7 +95,8 @@ class DashboardActivityFeedListVersionTest extends IntegrationTestBase {
         second.add(r);
       }
     }
-    when(dashboardStatsRepository.findDatasetAuditActivities(any())).thenReturn(second);
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
+        .thenReturn(second);
     ActivityFeedResponse next = dashboardService.getActivityFeed(null, null, 1, 20, viewer());
 
     assertThat(first.totalCount()).isEqualTo(25);
@@ -101,14 +107,18 @@ class DashboardActivityFeedListVersionTest extends IntegrationTestBase {
   /** 건수·순서가 같아도 isResolved 만 바뀌면 지문이 달라진다. */
   @Test
   void onlyResolvedChanges_versionDiffers() {
-    when(dashboardStatsRepository.findDatasetAuditActivities(any())).thenReturn(List.of());
-    when(dashboardStatsRepository.findRecentExecutionsForFeed())
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
+        .thenReturn(List.of());
+    // 「실패」 필터는 실패 행만 읽고, 해결 여부는 마지막 상태 조회가 정한다
+    when(dashboardStatsRepository.findRecentExecutionsForFeed(FeedOutcome.FAILED))
         .thenReturn(List.of(exec(10, 1, "FAILED", T)));
+    when(dashboardStatsRepository.findLatestExecutionStatuses(any()))
+        .thenReturn(Map.of(1L, "FAILED"));
     ActivityFeedResponse first =
         dashboardService.getActivityFeed(null, "CRITICAL", 0, 20, viewer());
 
-    when(dashboardStatsRepository.findRecentExecutionsForFeed())
-        .thenReturn(List.of(exec(11, 1, "COMPLETED", T.plusMinutes(1)), exec(10, 1, "FAILED", T)));
+    when(dashboardStatsRepository.findLatestExecutionStatuses(any()))
+        .thenReturn(Map.of(1L, "COMPLETED"));
     ActivityFeedResponse next = dashboardService.getActivityFeed(null, "CRITICAL", 0, 20, viewer());
 
     assertThat(first.totalCount()).isEqualTo(1);
@@ -123,8 +133,9 @@ class DashboardActivityFeedListVersionTest extends IntegrationTestBase {
   void filter_versionFollowsFilteredList() {
     List<ExecutionRow> execs =
         List.of(exec(2, 1, "COMPLETED", T), exec(1, 2, "COMPLETED", T.minusMinutes(1)));
-    when(dashboardStatsRepository.findRecentExecutionsForFeed()).thenReturn(execs);
-    when(dashboardStatsRepository.findDatasetAuditActivities(any())).thenReturn(audits(1, 3));
+    when(dashboardStatsRepository.findRecentExecutionsForFeed(any())).thenReturn(execs);
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
+        .thenReturn(audits(1, 3));
 
     String pipelineFiltered =
         dashboardService.getActivityFeed("PIPELINE", null, 0, 20, viewer()).listVersion();
@@ -132,7 +143,8 @@ class DashboardActivityFeedListVersionTest extends IntegrationTestBase {
         dashboardService.getActivityFeed("DATASET", null, 0, 20, viewer()).listVersion();
     String all = dashboardService.getActivityFeed(null, null, 0, 20, viewer()).listVersion();
 
-    when(dashboardStatsRepository.findDatasetAuditActivities(any())).thenReturn(List.of());
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
+        .thenReturn(List.of());
     String executionsOnly =
         dashboardService.getActivityFeed(null, null, 0, 20, viewer()).listVersion();
 
@@ -143,8 +155,9 @@ class DashboardActivityFeedListVersionTest extends IntegrationTestBase {
   /** 빈 목록은 빈 입력의 SHA-256 앞 16자로 고정되고 페이지와 무관하다. */
   @Test
   void emptyList_returnsDeterministicVersion() {
-    when(dashboardStatsRepository.findDatasetAuditActivities(any())).thenReturn(List.of());
-    when(dashboardStatsRepository.findRecentExecutionsForFeed()).thenReturn(List.of());
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
+        .thenReturn(List.of());
+    when(dashboardStatsRepository.findRecentExecutionsForFeed(any())).thenReturn(List.of());
 
     ActivityFeedResponse p0 = dashboardService.getActivityFeed(null, null, 0, 20, viewer());
     ActivityFeedResponse p3 = dashboardService.getActivityFeed(null, null, 3, 20, viewer());

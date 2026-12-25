@@ -4,6 +4,7 @@ import com.smartfirehub.dashboard.dto.RecentExecutionResponse;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -67,6 +68,18 @@ public interface DashboardStatsRepository {
       String datasetName,
       Long datasetId) {}
 
+  /**
+   * 피드에서 고른 결과. ALL 은 조건 없음(WD-1951).
+   *
+   * <p>실패의 정의(FAILED 실행·SUCCESS 가 아닌 임포트)는 서비스가 항목에 매기는 등급과 같아야 한다 — 어느 한쪽을 바꾸면 두 구현의 조건과 서비스를 함께
+   * 바꾼다. 어긋나면 「실패」 필터에서 항목이 빠지거나 섞인다.
+   */
+  enum FeedOutcome {
+    ALL,
+    FAILED,
+    NOT_FAILED
+  }
+
   /** 조회자가 볼 수 있는 데이터셋 수(통계 카드·건강도 공용). 임시(TEMP) 데이터셋은 제외한다(WD-1482). */
   long countDatasets(DatasetVisibility visibility);
 
@@ -82,7 +95,9 @@ public interface DashboardStatsRepository {
   /** 파이프라인 수 한 묶음(WD-733) — 통계 카드가 {@code pipeline} 표를 두 번 훑지 않고 한 번에 센다. */
   record PipelineCounts(long total, long active) {}
 
-  /** 조회자가 볼 수 있는 데이터셋의 전체·원천·파생 수를 한 번에 센다(통계 카드). 가시성 조건은 세 수에 공통이다. 임시(TEMP)는 전체 수에서도 뺀다(WD-1482). */
+  /**
+   * 조회자가 볼 수 있는 데이터셋의 전체·원천·파생 수를 한 번에 센다(통계 카드). 가시성 조건은 세 수에 공통이다. 임시(TEMP)는 전체 수에서도 뺀다(WD-1482).
+   */
   DatasetCounts countDatasetsByKind(DatasetVisibility visibility);
 
   /** 전체 파이프라인 수(건강도용 — 통계 카드는 {@link #countPipelineStats}). */
@@ -132,8 +147,8 @@ public interface DashboardStatsRepository {
    * 일자별 데이터셋 변경 이력 건수(#669·WD-1567) — {@code trendFrom} 이후.
    *
    * <p>숨김 데이터셋의 이력은 추이에서 뺀다(볼 수 있는 것만 집계). 데이터셋 행이 없는 이력(삭제된 데이터셋)은 기존처럼 센다 — 삭제된 데이터셋은 이름·존재를 드러낼
-   * 대상이 없다. 생성(CREATE)·임포트(IMPORT)만 센다 — 행 편집(UPDATE 등)도 resource=dataset 으로 감사에 남으므로(WD-463) 그 밖은 세면
-   * 행 편집 한 번마다 추이가 올라간다.
+   * 대상이 없다. 생성(CREATE)·임포트(IMPORT)만 센다 — 행 편집(UPDATE 등)도 resource=dataset 으로 감사에 남으므로(WD-463) 그 밖은
+   * 세면 행 편집 한 번마다 추이가 올라간다.
    */
   Map<LocalDate, Integer> countImportsByDay(DatasetVisibility visibility, LocalDateTime trendFrom);
 
@@ -143,8 +158,14 @@ public interface DashboardStatsRepository {
   /** {@code since} 이후 임포트 실패 — 조회자가 볼 수 있는 데이터셋만, 최신순. */
   List<FailedImportRow> findFailedImportsSince(DatasetVisibility visibility, LocalDateTime since);
 
-  /** 피드용 최근 파이프라인 실행(최대 500건, 생성 시각 최신순 — 서비스의 "파이프라인별 마지막 상태" 판정이 이 순서에 기댄다). */
-  List<ExecutionRow> findRecentExecutionsForFeed();
+  /**
+   * 피드용 최근 파이프라인 실행(최대 500건, 생성 시각 최신순). 「미해결」 판정은 이 목록이 아니라 {@link #findLatestExecutionStatuses} 로
+   * 한다.
+   *
+   * <p>결과 조건은 500건 상한보다 먼저 건다(WD-1951) — 상한 뒤에 거르면 앞선 실패가 목록에서 빠진다. FAILED 는 상태가 FAILED 인 실행,
+   * NOT_FAILED 는 그 밖의 모든 상태다.
+   */
+  List<ExecutionRow> findRecentExecutionsForFeed(FeedOutcome outcome);
 
   /**
    * 피드용 데이터셋 감사 이벤트(임포트·생성, 최대 500건, 최신순).
@@ -154,6 +175,16 @@ public interface DashboardStatsRepository {
    * <p>데이터셋이 있고 볼 수 있는 이력만 돌려준다 — 이름·id 는 null 이 아니다(WD-1184).
    *
    * <p>임시(TEMP) 데이터셋 행은 뺀다(WD-1528) — 같은 화면의 목록·카운트와 기준을 맞춘다.
+   *
+   * <p>유형·결과 조건도 상한보다 먼저 건다(WD-1951). {@code importsOnly} 면 임포트 행만 읽는다. FAILED 는 결과가 SUCCESS 가 아닌
+   * 임포트, NOT_FAILED 는 생성 또는 결과가 SUCCESS 인 행이다.
    */
-  List<AuditActivityRow> findDatasetAuditActivities(DatasetVisibility visibility);
+  List<AuditActivityRow> findDatasetAuditActivities(
+      DatasetVisibility visibility, boolean importsOnly, FeedOutcome outcome);
+
+  /**
+   * 파이프라인별 마지막 실행 상태(created_at DESC, id DESC 의 첫 행) — 피드의 「미해결」 판정용(WD-1951). 읽은 실행 목록과 상관없이 판정하려고
+   * 따로 조회한다. 실행 이력이 없는 파이프라인은 맵에 없다. 빈 입력이면 조회 없이 빈 맵(SQL {@code IN ()} 오류 방지).
+   */
+  Map<Long, String> findLatestExecutionStatuses(Collection<Long> pipelineIds);
 }

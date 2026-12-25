@@ -10,6 +10,7 @@ import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.repository.jooq.JooqDatasetVisibility;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -58,7 +59,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
       field(name("dataset", "storage_type"), String.class);
   private static final Field<String> D_ORIGIN_TYPE =
       field(name("dataset", "origin_type"), String.class);
-  // 임시(TEMP) 데이터셋 제외 조건 — DatasetMapper.xml 의 목록 숨김(WD-754)과 같은 기준. origin_type 은 NOT NULL 이라 단순 비교.
+  // 임시(TEMP) 데이터셋 제외 조건 — DatasetMapper.xml 의 목록 숨김(WD-754)과 같은 기준. origin_type 은 NOT NULL 이라 단순
+  // 비교.
   private static final Condition NOT_TEMP = D_ORIGIN_TYPE.ne("TEMP");
   private static final Field<LocalDateTime> D_CREATED_AT =
       field(name("dataset", "created_at"), LocalDateTime.class);
@@ -357,8 +359,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
    * 일자별 데이터셋 변경 이력 건수(#669·WD-1567) — {@code trendFrom} 이후.
    *
    * <p>숨김 데이터셋의 이력은 추이에서 뺀다(볼 수 있는 것만 집계). 데이터셋 행이 없는 이력(삭제된 데이터셋)은 기존처럼 센다 — 삭제된 데이터셋은 이름·존재를 드러낼
-   * 대상이 없다. 생성(CREATE)·임포트(IMPORT)만 센다 — 행 편집(UPDATE 등)도 resource=dataset 으로 감사에 남으므로(WD-463) 그 밖은 세면
-   * 행 편집 한 번마다 추이가 올라간다.
+   * 대상이 없다. 생성(CREATE)·임포트(IMPORT)만 센다 — 행 편집(UPDATE 등)도 resource=dataset 으로 감사에 남으므로(WD-463) 그 밖은
+   * 세면 행 편집 한 번마다 추이가 올라간다.
    */
   @Override
   public Map<LocalDate, Integer> countImportsByDay(
@@ -446,14 +448,19 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
 
   // ---- 활동 피드(getActivityFeed) ----
 
-  /** 피드용 최근 파이프라인 실행(최대 500건, 생성 시각 최신순 — 서비스의 "파이프라인별 마지막 상태" 판정이 이 순서에 기댄다). */
+  /**
+   * 피드용 최근 파이프라인 실행(최대 500건, 생성 시각 최신순). 「미해결」 판정은 이 목록이 아니라 findLatestExecutionStatuses 로
+   * 한다(WD-1951).
+   */
   @Override
-  public List<ExecutionRow> findRecentExecutionsForFeed() {
+  public List<ExecutionRow> findRecentExecutionsForFeed(FeedOutcome outcome) {
     return dsl.select(
             PE_ID, PE_PIPELINE_ID, P_NAME, PE_STATUS, PE_CREATED_AT, PE_COMPLETED_AT, PE_STARTED_AT)
         .from(PIPELINE_EXECUTION)
         .join(PIPELINE)
         .on(PE_PIPELINE_ID.eq(P_ID))
+        // 결과 조건은 상한보다 먼저 건다(WD-1951)
+        .where(executionOutcome(outcome))
         .orderBy(PE_CREATED_AT.desc(), PE_ID.desc())
         .limit(500) // 피드 조립용 상한
         .fetch(
@@ -476,7 +483,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
    * <p>임시(TEMP) 데이터셋 행은 뺀다(WD-1528) — 같은 화면의 목록·카운트와 기준을 맞춘다.
    */
   @Override
-  public List<AuditActivityRow> findDatasetAuditActivities(DatasetVisibility visibility) {
+  public List<AuditActivityRow> findDatasetAuditActivities(
+      DatasetVisibility visibility, boolean importsOnly, FeedOutcome outcome) {
     Condition visible = JooqDatasetVisibility.condition(visibility).and(NOT_TEMP);
     return dsl.select(
             AL_ID,
@@ -495,8 +503,12 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
         // 보안 등급: 조회자가 볼 수 없는 데이터셋 유래 활동은 뺀다. ON 이 아니라 WHERE 에 둔다 — ON 에 두면 숨김 행이
         // "dataset #id" 로 남아 id 가 새고, 자바 후처리면 LIMIT 500 이 볼 수 있는 행을 먼저 잘라 낸다. 데이터셋 행이
         // 없는 이력(삭제된 데이터셋·숫자 아닌 resource_id)은 감춘다(WD-1184) — LIMIT 전에 걸러 볼 수 있는 행이 잘리지 않게.
-        // 임시(TEMP) 데이터셋은 목록(WD-754)·표 이름(WD-1482)처럼 피드에서도 뺀다(WD-1528, 위 NOT_TEMP) — LIMIT 전에 걸러 다른 행이 밀리지 않게 한다
+        // 임시(TEMP) 데이터셋은 목록(WD-754)·표 이름(WD-1482)처럼 피드에서도 뺀다(WD-1528, 위 NOT_TEMP) — LIMIT 전에 걸러 다른
+        // 행이 밀리지 않게 한다
         .and(D_ID.isNotNull().and(visible))
+        // 유형·결과 조건도 상한보다 먼저 건다(WD-1951)
+        .and(importsOnly ? AL_ACTION_TYPE.eq("IMPORT") : noCondition())
+        .and(auditOutcome(outcome))
         .orderBy(AL_ACTION_TIME.desc(), AL_ID.desc())
         .limit(500)
         .fetch(
@@ -511,5 +523,47 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
                     r.get(AL_DESCRIPTION),
                     r.get(D_NAME),
                     r.get(D_ID)));
+  }
+
+  /** 파이프라인마다 생성 시각(같으면 id)이 가장 늦은 실행의 상태를 읽는다(WD-1951) — MyBatis 의 ROW_NUMBER 문장과 같은 뜻. */
+  @Override
+  public Map<Long, String> findLatestExecutionStatuses(Collection<Long> pipelineIds) {
+    // 빈 목록은 조회하지 않는다
+    if (pipelineIds.isEmpty()) {
+      return Map.of();
+    }
+    Field<Integer> rowNo =
+        rowNumber()
+            .over(partitionBy(PE_PIPELINE_ID).orderBy(PE_CREATED_AT.desc(), PE_ID.desc()))
+            .as("rn");
+    var ranked =
+        dsl.select(PE_PIPELINE_ID.as("pipeline_id"), PE_STATUS.as("status"), rowNo)
+            .from(PIPELINE_EXECUTION)
+            .where(PE_PIPELINE_ID.in(pipelineIds))
+            .asTable("ranked");
+    Field<Long> pipelineId = field(name("ranked", "pipeline_id"), Long.class);
+    Field<String> status = field(name("ranked", "status"), String.class);
+    return dsl.select(pipelineId, status)
+        .from(ranked)
+        .where(field(name("ranked", "rn"), Integer.class).eq(1))
+        .fetchMap(pipelineId, status);
+  }
+
+  /** 실행의 결과 조건 — 실패는 상태 FAILED, 실패 아님은 그 밖의 모든 상태(WD-1951). */
+  private static Condition executionOutcome(FeedOutcome outcome) {
+    return switch (outcome) {
+      case ALL -> noCondition();
+      case FAILED -> PE_STATUS.eq("FAILED");
+      case NOT_FAILED -> PE_STATUS.ne("FAILED");
+    };
+  }
+
+  /** 감사의 결과 조건 — 실패는 성공이 아닌 임포트, 실패 아님은 생성 또는 성공한 행(WD-1951). */
+  private static Condition auditOutcome(FeedOutcome outcome) {
+    return switch (outcome) {
+      case ALL -> noCondition();
+      case FAILED -> AL_ACTION_TYPE.eq("IMPORT").and(AL_RESULT.ne("SUCCESS"));
+      case NOT_FAILED -> AL_ACTION_TYPE.eq("CREATE").or(AL_RESULT.eq("SUCCESS"));
+    };
   }
 }

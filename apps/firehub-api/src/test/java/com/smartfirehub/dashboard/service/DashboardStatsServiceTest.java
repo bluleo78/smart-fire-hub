@@ -562,4 +562,135 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
     // 복구 실행 없으므로 isResolved=false
     assertThat(failedItems).allMatch(i -> !i.isResolved());
   }
+
+  // ======================================================================
+  // getActivityFeed() — 필터를 조회 상한(500)보다 먼저 적용(WD-1951)
+  // ======================================================================
+
+  /** 주어진 상태·시각의 실행 한 건을 만든다 — 상한 시험에서 많은 행을 넣으려고 묶었다. */
+  private void insertExecution(Long pipelineId, String status, LocalDateTime createdAt) {
+    dsl.insertInto(PIPELINE_EXECUTION)
+        .set(PIPELINE_EXECUTION.PIPELINE_ID, pipelineId)
+        .set(PIPELINE_EXECUTION.STATUS, status)
+        .set(PIPELINE_EXECUTION.EXECUTED_BY, testUserId)
+        .set(PIPELINE_EXECUTION.CREATED_AT, createdAt)
+        .execute();
+  }
+
+  /** 원천 데이터셋의 감사 한 건(임포트·생성)을 만든다. */
+  private void insertDatasetAudit(String actionType, String result, LocalDateTime actionTime) {
+    dsl.insertInto(AUDIT_LOG)
+        .set(AUDIT_LOG.USER_ID, testUserId)
+        .set(AUDIT_LOG.USERNAME, "statstest")
+        .set(AUDIT_LOG.ACTION_TYPE, actionType)
+        .set(AUDIT_LOG.RESOURCE, "dataset")
+        .set(AUDIT_LOG.RESOURCE_ID, activeSourceDatasetId.toString())
+        .set(AUDIT_LOG.RESULT, result)
+        .set(AUDIT_LOG.ACTION_TIME, actionTime)
+        .execute();
+  }
+
+  /** 첫 페이지를 크게 읽는다. */
+  private ActivityFeedResponse filteredFeed(String type, String severity) {
+    return dashboardService.getActivityFeed(type, severity, 0, 100);
+  }
+
+  /** 뒤에 성공이 500건을 넘게 쌓여도 「실패」 필터에는 앞선 실패가 나오고, 해결 여부는 실제 마지막 실행 상태를 따른다. */
+  @Test
+  void activityFeed_failedFilter_findsFailuresBeyondCap() {
+    LocalDateTime now = LocalDateTime.now();
+    Long recoveredPipelineId =
+        dsl.insertInto(PIPELINE)
+            .set(PIPELINE.NAME, "Recovered Pipeline C " + System.nanoTime())
+            .set(PIPELINE.IS_ACTIVE, true)
+            .set(PIPELINE.CREATED_BY, testUserId)
+            .returning(PIPELINE.ID)
+            .fetchOne()
+            .getId();
+    insertExecution(sourcePipeline1Id, "FAILED", now.minusDays(3));
+    insertExecution(recoveredPipelineId, "FAILED", now.minusDays(5));
+    insertExecution(recoveredPipelineId, "COMPLETED", now.minusDays(4));
+    insertDatasetAudit("IMPORT", "FAILURE", now.minusDays(4));
+    for (int i = 1; i <= 501; i++) {
+      insertExecution(sourcePipeline2Id, "COMPLETED", now.minusSeconds(i));
+      insertDatasetAudit("IMPORT", "SUCCESS", now.minusSeconds(i));
+    }
+
+    ActivityFeedResponse critical = filteredFeed(null, "CRITICAL");
+
+    assertThat(critical.totalCount()).isEqualTo(3);
+    ActivityItem first = critical.items().get(0);
+    assertThat(first.entityId()).isEqualTo(sourcePipeline1Id);
+    assertThat(first.isResolved()).isFalse();
+    // C 의 마지막 COMPLETED 는 「실패」 목록에 없지만 해결로 판정해야 한다
+    assertThat(critical.items())
+        .filteredOn(
+            i -> "PIPELINE".equals(i.entityType()) && recoveredPipelineId.equals(i.entityId()))
+        .singleElement()
+        .extracting(ActivityItem::isResolved)
+        .isEqualTo(true);
+    assertThat(critical.items()).extracting(ActivityItem::eventType).contains("IMPORT_FAILED");
+
+    assertThat(filteredFeed("PIPELINE", "CRITICAL").totalCount()).isEqualTo(2);
+    assertThat(filteredFeed("IMPORT", "CRITICAL").totalCount()).isEqualTo(1);
+    assertThat(filteredFeed("DATASET", "CRITICAL").totalCount()).isEqualTo(1);
+    assertThat(filteredFeed(null, "critical").totalCount()).isEqualTo(3);
+    assertThat(filteredFeed(null, "WARNING").totalCount()).isZero();
+    assertThat(filteredFeed("UNKNOWN", null).totalCount()).isZero();
+    // 「정보」는 실패가 아닌 것만
+    assertThat(filteredFeed(null, "INFO").items())
+        .isNotEmpty()
+        .extracting(ActivityItem::severity)
+        .containsOnly("INFO");
+  }
+
+  /** 실패 뒤 마지막 실행이 RUNNING·CANCELLED 면 아직 성공한 적이 없으므로 미해결이다. */
+  @Test
+  void activityFeed_failedThenRunning_staysUnresolved() {
+    LocalDateTime now = LocalDateTime.now();
+    insertExecution(sourcePipeline1Id, "FAILED", now.minusHours(2));
+    insertExecution(sourcePipeline1Id, "RUNNING", now.minusHours(1));
+    insertExecution(sourcePipeline2Id, "FAILED", now.minusHours(2));
+    insertExecution(sourcePipeline2Id, "CANCELLED", now.minusHours(1));
+
+    ActivityFeedResponse critical = filteredFeed(null, "CRITICAL");
+
+    assertThat(critical.items())
+        .hasSize(2)
+        .extracting(ActivityItem::isResolved)
+        .containsOnly(false);
+  }
+
+  /** 최근 실패가 있어도 「정보」 필터에는 섞이지 않고, 진행 중·취소 실행과 성공 임포트만 나온다. */
+  @Test
+  void activityFeed_infoFilter_excludesRecentFailures() {
+    LocalDateTime now = LocalDateTime.now();
+    insertExecution(sourcePipeline1Id, "FAILED", now.minusMinutes(1));
+    insertExecution(sourcePipeline1Id, "RUNNING", now.minusHours(1));
+    insertExecution(sourcePipeline2Id, "CANCELLED", now.minusHours(2));
+    insertDatasetAudit("IMPORT", "FAILURE", now.minusMinutes(1));
+    insertDatasetAudit("IMPORT", "SUCCESS", now.minusHours(3));
+
+    ActivityFeedResponse info = filteredFeed(null, "INFO");
+
+    assertThat(info.totalCount()).isEqualTo(3);
+    assertThat(info.items()).extracting(ActivityItem::severity).containsOnly("INFO");
+  }
+
+  /** 생성 감사가 500건 넘게 쌓여도 「임포트」 필터에는 앞선 임포트가 나온다. */
+  @Test
+  void activityFeed_importType_notPushedOutByCreates() {
+    LocalDateTime now = LocalDateTime.now();
+    insertDatasetAudit("IMPORT", "SUCCESS", now.minusDays(1));
+    for (int i = 1; i <= 501; i++) {
+      insertDatasetAudit("CREATE", "SUCCESS", now.minusSeconds(i));
+    }
+
+    ActivityFeedResponse imports = filteredFeed("IMPORT", null);
+
+    assertThat(imports.totalCount()).isEqualTo(1);
+    assertThat(imports.items())
+        .extracting(ActivityItem::eventType)
+        .containsExactly("IMPORT_COMPLETED");
+  }
 }

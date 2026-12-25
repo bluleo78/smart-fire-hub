@@ -2,12 +2,14 @@ package com.smartfirehub.dashboard.repository.mybatis;
 
 import com.smartfirehub.dashboard.dto.RecentExecutionResponse;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository;
+import com.smartfirehub.global.platformdb.mybatis.InChunks;
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.repository.mybatis.MyBatisDatasetVisibility;
 import com.smartfirehub.securitylevel.repository.mybatis.MyBatisDatasetVisibility.VisibilityParams;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,7 +17,7 @@ import java.util.Map;
 /**
  * DashboardStatsRepository 의 MyBatis 구현(WD-710) — {@code JooqDashboardStatsRepository} 와 같은 의미.
  *
- * <p>읽기 전용 집계 20개다. 가시성은 {@link MyBatisDatasetVisibility#params} 로 펼쳐 공유 조각({@code
+ * <p>읽기 전용 집계 21개다. 가시성은 {@link MyBatisDatasetVisibility#params} 로 펼쳐 공유 조각({@code
  * securitylevel/DatasetVisibility.xml} 의 {@code visible})에 넘긴다. 벤더 차이(날짜 버킷·metadata 필드·resource_id
  * 숫자 판정· {@code "RESOURCE"} 열·불리언·LIMIT)는 XML 조각이 맡는다.
  *
@@ -137,12 +139,27 @@ public class MyBatisDashboardStatsRepository implements DashboardStatsRepository
   }
 
   @Override
-  public List<ExecutionRow> findRecentExecutionsForFeed() {
-    return mapper.selectRecentExecutionsForFeed();
+  public List<ExecutionRow> findRecentExecutionsForFeed(FeedOutcome outcome) {
+    return mapper.selectRecentExecutionsForFeed(outcome);
   }
 
   @Override
-  public List<AuditActivityRow> findDatasetAuditActivities(DatasetVisibility visibility) {
-    return mapper.selectDatasetAuditActivities(vis(visibility));
+  public List<AuditActivityRow> findDatasetAuditActivities(
+      DatasetVisibility visibility, boolean importsOnly, FeedOutcome outcome) {
+    return mapper.selectDatasetAuditActivities(vis(visibility), importsOnly, outcome);
+  }
+
+  @Override
+  public Map<Long, String> findLatestExecutionStatuses(Collection<Long> pipelineIds) {
+    Map<Long, String> latest = new HashMap<>();
+    // 빈 목록은 조회하지 않는다(IN () 문법 오류 방지)
+    if (pipelineIds.isEmpty()) {
+      return latest;
+    }
+    for (DashboardStatsMapper.PipelineStatus row :
+        mapper.selectLatestExecutionStatuses(InChunks.of(pipelineIds))) {
+      latest.put(row.pipelineId(), row.status());
+    }
+    return latest;
   }
 }
