@@ -140,7 +140,8 @@ export function getNumberCheck(
 export interface ProactiveJobExecution {
   id: number;
   jobId: number;
-  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+  /** PENDING 은 실행 행이 만들어지고 RUNNING 이 되기 전의 짧은 상태다(WD-2009) */
+  status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
   result: Record<string, unknown> | null;
   deliveredChannels: string[];
   errorMessage: string | null;
@@ -376,8 +377,8 @@ export const proactiveApi = {
   getWorkspaceJobs: () => client.get<ProactiveJobAdminSummary[]>('/proactive/admin/jobs'),
   adminDisableJob: (id: number) => client.post(`/proactive/admin/jobs/${id}/disable`),
   adminDeleteJob: (id: number) => client.delete(`/proactive/admin/jobs/${id}`),
-  executeJob: (id: number) =>
-    client.post<ProactiveJobExecution>(`/proactive/jobs/${id}/execute`),
+  /** 지금 실행 — 본문 없는 202 다. 실행 행은 비동기 실행기가 나중에 만들므로 실행 id 를 돌려받지 못한다(WD-2009) */
+  executeJob: (id: number) => client.post<void>(`/proactive/jobs/${id}/execute`),
   getJobExecutions: (jobId: number, params?: { limit?: number; offset?: number }) =>
     client.get<ProactiveJobExecutionSummary[]>(`/proactive/jobs/${jobId}/executions`, { params }),
   /** 특정 작업의 이상 탐지 이벤트 이력 조회 */

@@ -21,7 +21,8 @@ const EXECUTE_LOCK_MS = 1000;
 /** 작업 1 의 실행 요청을 모킹하고 release() 까지 붙잡는다 — 진행 중 상태를 시간에 기대지 않고 본다 */
 async function mockExecute(page: Page, status: number) {
   await mockProactivePermissions(page);
-  return holdApi(page, 'POST', EXECUTE_PATH, status, status === 200 ? { id: 7 } : { message: SERVER_ERROR });
+  // 성공 응답은 실제 서버처럼 본문 없는 202 다(WD-2009)
+  return holdApi(page, 'POST', EXECUTE_PATH, status, status === 202 ? undefined : { message: SERVER_ERROR });
 }
 
 /** 실행 버튼이 있는 두 화면 — 목록 행 버튼과 상세 머리글 버튼 */
@@ -45,7 +46,7 @@ const SCREENS = [
 ];
 
 /** 화면을 열고 「지금 실행」에 초점을 둔 뒤 Enter 로 누른다 */
-async function pressExecute(page: Page, target: (typeof SCREENS)[number], status = 200) {
+async function pressExecute(page: Page, target: (typeof SCREENS)[number], status = 202) {
   await target.setup(page);
   const held = await mockExecute(page, status);
   await page.goto(target.path);
@@ -84,7 +85,7 @@ for (const target of SCREENS) {
 
     test('Enter 를 누르고 있어도 응답 뒤 실행이 또 나가지 않는다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
       await target.setup(page);
-      const held = await mockExecute(page, 200);
+      const held = await mockExecute(page, 202);
       await page.goto(target.path);
       const button = page.getByRole('button', { name: target.buttonName, exact: true });
       await button.focus();

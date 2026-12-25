@@ -137,6 +137,24 @@ describe('JobExecutionStatusLine — 스마트 작업 개요 실행 상태 줄',
     expect(screen.getByTestId('job-execution-reason')).not.toHaveClass('text-caution');
   });
 
+  it('번호를 모르는 실행은 「새 실행」과 실행중만 보이고 번호·링크가 없다', () => {
+    renderLine(viewFixture({ id: null }));
+
+    expect(screen.getByText('새 실행')).toBeInTheDocument();
+    expect(screen.getByText('실행중')).toBeInTheDocument();
+    expect(screen.queryByText(/#/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('번호 없던 실행이 끝난 채로 번호를 받으면 끝남을 안내한다', () => {
+    const { rerenderLine } = renderLine(viewFixture({ id: null }));
+    expect(screen.getByRole('status')).toHaveTextContent('');
+
+    rerenderLine(viewFixture({ id: 8, status: 'COMPLETED' }));
+
+    expect(screen.getByRole('status')).toHaveTextContent('실행 #8 완료');
+  });
+
   it('실행이 없으면 아무것도 그리지 않는다', () => {
     const { container } = renderLine(undefined);
 

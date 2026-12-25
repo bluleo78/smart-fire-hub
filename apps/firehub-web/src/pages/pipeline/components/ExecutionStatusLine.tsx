@@ -47,6 +47,8 @@ function terminalMessage(execution: Pick<ExecutionDetailResponse, 'id' | 'status
  * 그대로 재사용한다 — 끝남 안내를 「한 번만」 하는 규칙이 화면마다 갈라지지 않게 하기 위해서다.
  *
  * 전이 규칙(WD-1549 그대로):
+ * - 번호를 모르던 실행(id null, 상태 있음)에 번호가 생기면 같은 실행으로 이어 본다 — 끝난 상태로 왔으면
+ *   안내한다(WD-2009, 「지금 실행」 직후 첫 재조회에 이미 끝나 있을 수 있다).
  * - 새 실행 id 면 이전 안내를 지운다(99 완료 안내가 100 실행에 남지 않게). 첫 관찰은 전이가
  *   아니므로 끝난 채로 들어와도 안내하지 않는다 — 이미 끝난 실행을 열 때의 이중 낭독을 막는다.
  * - 상태가 바뀌었을 때만 기준값을 갱신하고, 끝남이면서 아직 안내가 없을 때만 문구를 채운다.
@@ -63,7 +65,7 @@ function terminalMessage(execution: Pick<ExecutionDetailResponse, 'id' | 'status
  * @param messageOf 끝남을 처음 관찰할 때 한 번 부를 문구 함수
  * @returns 끝남이 될 때까지 빈 문자열, 끝남을 처음 관찰하면 안내 문구 한 줄
  */
-export function useTerminalAnnounceWith<T extends { id: number; status: string }>(
+export function useTerminalAnnounceWith<T extends { id: number | null; status: string }>(
   execution: T | undefined,
   isTerminal: (status: T['status']) => boolean,
   messageOf: (execution: T) => string,
@@ -71,13 +73,15 @@ export function useTerminalAnnounceWith<T extends { id: number; status: string }
   const [state, setState] = useState<AnnounceState>({ id: null, status: null, announce: '' });
 
   let current = state;
-  if (execution === undefined || execution.id !== state.id) {
+  // 번호 없던 실행이 번호를 받은 것은 새 실행이 아니라 같은 실행의 전이다(WD-2009)
+  const wasUnnumbered = state.id === null && state.status !== null;
+  if (execution === undefined || (execution.id !== state.id && !wasUnnumbered)) {
     // 새 실행 id — 이전 런의 끝남 안내를 지운다(99 완료 안내가 100 실행에 남지 않게).
     // 첫 관찰은 전이가 아니므로 끝난 채로 들어와도 안내하지 않는다 — 이미 끝난 실행을 열 때의 이중 낭독을 막는다.
     current = { id: execution?.id ?? null, status: execution?.status ?? null, announce: '' };
-  } else if (execution.status !== state.status) {
+  } else if (execution.status !== state.status || execution.id !== state.id) {
     // 상태가 바뀌었다 — 기준값은 항상 갱신하고, 끝남이면서 아직 안내가 없을 때만 문구를 채운다.
-    current = { ...state, status: execution.status };
+    current = { ...state, id: execution.id, status: execution.status };
     if (isTerminal(execution.status) && state.announce === '') {
       current = { ...current, announce: messageOf(execution) };
     }

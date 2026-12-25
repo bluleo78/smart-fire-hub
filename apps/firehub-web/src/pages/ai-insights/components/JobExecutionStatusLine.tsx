@@ -14,11 +14,11 @@ import { DeliveryFailedBadge } from './DeliveryFailedBadge';
  * 같은 실행을 가리키되, 줄은 표시에 필요한 최소 정보만 의존하게 하기 위해서다.
  */
 export type JobExecutionView = {
-  /** 실행 id — 실행 상세 링크와 안내 문구의 번호 */
-  id: number;
+  /** 실행 id — 실행 상세 링크와 안내 문구의 번호. 「지금 실행」 직후 아직 모르면 null(WD-2009) */
+  id: number | null;
   /** 작업 id — 실행 상세 링크의 작업 경로 */
   jobId: number;
-  /** 서버가 준 실행 상태 — 건너뜀도 FAILED 로 오므로 화면 표시는 getExecutionDisplayStatus 로 바꿔 쓴다 */
+  /** 실행 상태(서버의 PENDING 은 화면이 RUNNING 으로 바꿔 넘긴다) — 건너뜀도 FAILED 로 오므로 화면 표시는 getExecutionDisplayStatus 로 바꿔 쓴다 */
   status: 'RUNNING' | 'COMPLETED' | 'FAILED';
   /** 실패·건너뜀 사유 — 없을 수 있다(정상 완료·실행중) */
   errorMessage: string | null;
@@ -28,7 +28,7 @@ export type JobExecutionView = {
    * 카드는 `isDeliveryFailed(job.lastExecution)` 로 채널까지 견주어 판정하는데, 이 값이 빠지면
    * 줄과 카드가 같은 실행을 다르게(줄: 발송 실패, 카드: 정상) 보여 준다 — 오늘 서버는 「전 채널 실패」에만
    * 사유를 남겨 결과가 같지만, 부분 실패에도 사유를 남기는 순간 한 화면 안에서 뱃지가 갈린다.
-   * 가상 실행(「지금 실행」 직후)은 아직 발송 결과가 없어 `null` 이다.
+   * 번호를 모르는 실행(「지금 실행」 직후)은 아직 발송 결과가 없어 `null` 이다.
    */
   deliveredChannels: string[] | null;
 };
@@ -71,7 +71,7 @@ interface JobExecutionStatusLineProps {
  */
 export function JobExecutionStatusLine({ execution }: JobExecutionStatusLineProps) {
   // 훅은 조건 밖에서 부른다 — hooks 규칙(실행이 없을 때는 빈 안내를 돌려준다).
-  // RUNNING 이 아닐 때를 끝남으로 본다: 스마트 작업 실행은 PENDING 을 쓰지 않고 시작 즉시 RUNNING 이다.
+  // RUNNING 이 아닐 때를 끝남으로 본다: 잠깐 거치는 PENDING 은 화면이 RUNNING 으로 바꿔 넘긴다(WD-2009).
   const announce = useTerminalAnnounceWith(execution, (status) => status !== 'RUNNING', jobAnnounceMessage);
   if (!execution) return null;
 
@@ -85,7 +85,8 @@ export function JobExecutionStatusLine({ execution }: JobExecutionStatusLineProp
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span className="font-medium">실행 #{execution.id}</span>
+      {/* 번호를 모르는 동안은 「새 실행」이고 상세 링크를 그리지 않는다 — 갈 곳이 아직 없다(WD-2009) */}
+      <span className="font-medium">{execution.id === null ? '새 실행' : `실행 #${execution.id}`}</span>
       <Badge variant={getStatusBadgeVariant(displayStatus)}>{getStatusLabel(displayStatus)}</Badge>
       {deliveryFailed && <DeliveryFailedBadge />}
       {/* break-words: 390 폭에서 긴 사유가 칸 밖으로 뻗지 않고 줄바꿈되게 한다(카드와 같은 처리) */}
@@ -94,12 +95,14 @@ export function JobExecutionStatusLine({ execution }: JobExecutionStatusLineProp
           {execution.errorMessage}
         </span>
       )}
-      <RouterLink
-        to={`/ai-insights/jobs/${execution.jobId}/executions/${execution.id}`}
-        className="text-primary underline-offset-4 hover:underline shrink-0"
-      >
-        실행 상세
-      </RouterLink>
+      {execution.id !== null && (
+        <RouterLink
+          to={`/ai-insights/jobs/${execution.jobId}/executions/${execution.id}`}
+          className="text-primary underline-offset-4 hover:underline shrink-0"
+        >
+          실행 상세
+        </RouterLink>
+      )}
       <span role="status" className="text-muted-foreground">
         {announce}
       </span>

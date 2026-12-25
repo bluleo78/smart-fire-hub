@@ -54,7 +54,7 @@ const RUNNING_MESSAGE = '이미 실행 중인 작업입니다.';
 
 /** 「지금 실행」이 띄우는 토스트 — [버튼, 문구, 실행 요청의 응답]. 상세·목록 시험이 같이 쓴다 */
 const EXECUTE_CASES = [
-  ['결과 보기', STARTED_MESSAGE, () => HttpResponse.json({ id: 7 })],
+  ['결과 보기', STARTED_MESSAGE, () => new HttpResponse(null, { status: 202 })],
   [
     '실행 이력',
     RUNNING_MESSAGE,
@@ -721,7 +721,7 @@ const EXECUTE_ACTION: HeaderAction = {
   path: '/proactive/jobs/1/execute',
   failure: '실행에 실패했습니다.',
   awaySuccess: STARTED_MESSAGE,
-  succeed: () => HttpResponse.json({ id: 7 }),
+  succeed: () => new HttpResponse(null, { status: 202 }),
 };
 const CLONE_ACTION: HeaderAction = {
   name: '복제',

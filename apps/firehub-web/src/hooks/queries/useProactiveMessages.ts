@@ -109,7 +109,22 @@ const RUN_POLL_MS = 5000;
  * 목록의 실패 표시와 상세 「마지막 실행 상태」가 실행 중이나 이전 결과로 멈춰 있게 된다 (WD-134).
  */
 function isRunInFlight(job: ProactiveJob): boolean {
-  return job.lastExecution?.status === 'RUNNING';
+  return isInFlightStatus(job.lastExecution?.status);
+}
+
+/** PENDING 도 진행 중이다 — 행이 막 만들어진 순간에 읽으면 「대기」에 멈춘다(WD-2009) */
+function isInFlightStatus(status: ProactiveJobExecution['status'] | undefined): boolean {
+  return status === 'PENDING' || status === 'RUNNING';
+}
+
+/**
+ * 「지금 실행」 뒤 새 실행이 아직 서버에 보이지 않는가 (WD-2009).
+ * 실행 API 는 실행 id 를 주지 않으므로, 요청 직전의 마지막 실행 id(afterId, 실행이 없었으면 null)보다
+ * 큰 id 가 올 때까지 기다린다. afterId 가 undefined 면 기다리는 실행이 없다.
+ */
+export function isAwaitingRun(job: ProactiveJob, afterId: number | null | undefined): boolean {
+  if (afterId === undefined) return false;
+  return (job.lastExecution?.id ?? 0) <= (afterId ?? 0);
 }
 
 /**
@@ -146,12 +161,16 @@ export function useProactiveJobs(options?: { enabled?: boolean; polling?: boolea
   });
 }
 
-export function useProactiveJob(id: number) {
+/** options.awaitRunAfter 를 주면 그 id 보다 새 실행이 올 때까지도 5초마다 다시 읽는다(WD-2009). */
+export function useProactiveJob(id: number, options?: { awaitRunAfter?: number | null }) {
   return useQuery({
     queryKey: KEYS.job(id),
     queryFn: () => proactiveApi.getJob(id).then((r) => r.data),
     enabled: !!id,
-    refetchInterval: (query) => (query.state.data && isRunInFlight(query.state.data) ? RUN_POLL_MS : false),
+    refetchInterval: (query) => {
+      const job = query.state.data;
+      return job && (isRunInFlight(job) || isAwaitingRun(job, options?.awaitRunAfter)) ? RUN_POLL_MS : false;
+    },
   });
 }
 
@@ -397,11 +416,28 @@ export function useAdminDeleteProactiveJob() {
   return useJobDeletion((id) => proactiveApi.adminDeleteJob(id));
 }
 
-export function useExecuteProactiveJob() {
+/**
+ * 「지금 실행」. options.readBaseline 이면 요청 직전의 마지막 실행 id 를 서버에서 새로 읽어
+ * previousExecutionId 로 돌려준다(WD-2009) — 창 포커스 재조회가 꺼져 있어 화면의 값은 낡을 수 있고,
+ * 낡은 기준이면 그사이 끝난 예약 실행을 새 실행으로 잘못 본다. 읽기가 실패해도 실행은 막지 않고 캐시 값을 쓴다.
+ */
+export function useExecuteProactiveJob(options?: { readBaseline?: boolean }) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: EXECUTE_JOB_MUTATION_KEY,
-    mutationFn: (id: number) => proactiveApi.executeJob(id).then((r) => r.data),
+    mutationFn: async (id: number) => {
+      let previousExecutionId: number | null = null;
+      if (options?.readBaseline) {
+        // 캐시에 쓰지 않고 읽기만 한다 — 화면 갱신은 아래 무효화 재조회가 맡는다
+        const job = await proactiveApi
+          .getJob(id)
+          .then((r) => r.data)
+          .catch(() => queryClient.getQueryData<ProactiveJob>(KEYS.job(id)));
+        previousExecutionId = job?.lastExecution?.id ?? null;
+      }
+      await proactiveApi.executeJob(id);
+      return { previousExecutionId };
+    },
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
       // 실행 직후 실행 이력 목록을 즉시 갱신하여 "실행 중" 상태가 바로 보이도록 한다.
@@ -567,7 +603,7 @@ export function useReports(
 
 /**
  * 단건 실행 조회 훅 — 실행 상세 페이지·리포트 모달에서 사용.
- * RUNNING 상태일 때 5초 간격으로 자동 폴링하여 완료를 감지한다.
+ * 진행 중(PENDING·RUNNING)일 때 5초 간격으로 자동 폴링하여 완료를 감지한다.
  * 두 id 중 하나라도 양의 정수가 아니면(null·undefined·0·NaN) skipToken 으로 조회하지 않는다(WD-661·WD-667).
  * options.enabled 는 화면별 추가 조건이다 — 닫힌 리포트 모달이 조회·폴링하지 않게(WD-667).
  */
@@ -583,18 +619,18 @@ export function useExecution(
     queryKey,
     queryFn: valid
       ? async () => {
-          // 직전 캐시가 RUNNING 이었는데 이번에 끝났으면 HTML 을 다시 읽게 한다(WD-667) — 실행 중에 연 모달·뷰어가
+          // 직전 캐시가 진행 중이었는데 이번에 끝났으면 HTML 을 다시 읽게 한다(WD-667) — 실행 중에 연 모달·뷰어가
           // 받아 둔 빈 HTML 이 완료 뒤에도 staleTime 동안 남지 않게. 관찰자마다가 아니라 조회 한 번에 한 번만 판단한다.
           const prevStatus = queryClient.getQueryData<ProactiveJobExecution>(queryKey)?.status;
           const data = await proactiveApi.getExecution(jobId, executionId).then((r) => r.data);
-          if (prevStatus === 'RUNNING' && data.status !== 'RUNNING') {
+          if (isInFlightStatus(prevStatus) && !isInFlightStatus(data.status)) {
             queryClient.invalidateQueries({ queryKey: KEYS.executionHtml(jobId, executionId), exact: true });
           }
           return data;
         }
       : skipToken,
     enabled: options?.enabled ?? true,
-    refetchInterval: (query) => (query.state.data?.status === 'RUNNING' ? 5000 : false),
+    refetchInterval: (query) => (isInFlightStatus(query.state.data?.status) ? 5000 : false),
   });
 }
 
