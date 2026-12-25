@@ -284,6 +284,7 @@ export interface SavedStep {
   loadStrategy?: string;
   outputDatasetId?: number | null;
   inputDatasetIds?: number[];
+  dependsOnStepNames?: string[];
   apiConnectionId?: number | null;
   apiConfig?: Record<string, unknown> & {
     path?: string;
