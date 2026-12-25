@@ -188,10 +188,11 @@ export default function ReportTemplatesTab() {
                     클릭은 카드 onClick 과 겹쳐 두 번 이동하지 않게 번지지 않게 막는다.
                     히트 영역(WD-891): inline-flex min-h-8 items-center py-1.5 로 세로를 32px 이상으로 유지한다.
                     min-w-8 은 이름이 짧아도(예: "테스트") 가로가 32px 미만으로 줄지 않게 최소 너비를 못 박는다. */}
-                  <CardTitle className="text-sm font-medium">
+                  {/* 띄어쓰기 없는 긴 이름이 「기본」 배지를 밀어내며 카드 밖으로 넘치지 않게 한다 — CustomTemplateCard 와 같다(WD-1991) */}
+                  <CardTitle className="min-w-0 text-sm font-medium">
                     <Link
                       to={`/ai-insights/templates/${t.id}`}
-                      className="inline-flex min-h-8 min-w-8 items-center py-1.5 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex min-h-8 min-w-8 items-center py-1.5 wrap-anywhere rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={(e) => e.stopPropagation()}
                     >
                       {t.name}
