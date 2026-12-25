@@ -1238,7 +1238,7 @@ describe('대시보드 편집 화면 — 다른 곳에서 바꾼 배치 (WD-2001
     expect(put3.calls).toHaveLength(0);
   });
 
-  it('저장 중 「새로고침」은 편집 배치를 바꾸지 않는다', async () => {
+  it('저장 중 「새로고침」은 편집 배치를 바꾸지 않고, 저장이 실패로 끝나면 그때 맞춘다', async () => {
     const gate = createGate();
     const put = captureRequests('PUT', PUT1, async () => {
       await gate.promise;
@@ -1252,11 +1252,15 @@ describe('대시보드 편집 화면 — 다른 곳에서 바꾼 배치 (WD-2001
 
     expect(position('셋째 차트')).toBe(third);
     expect(screen.queryByText('둘째 차트', { exact: true })).toBeNull();
+    const mine = position('테스트 차트');
     gate.release();
     await findToast(/배치를 저장하지 못했습니다/);
+    await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
+    expect(await screen.findByText('둘째 차트', { exact: true })).toBeVisible();
+    expect(position('테스트 차트')).toBe(mine);
   });
 
-  it('새로고침 응답이 저장을 기다리는 사이에 도착해도 편집 배치를 바꾸지 않는다', async () => {
+  it('새로고침 응답이 저장을 기다리는 사이에 도착해도 편집 배치를 바꾸지 않고, 저장이 실패로 끝나면 그때 맞춘다', async () => {
     const put = captureRequests('PUT', PUT1, async () => {
       await putGate.promise;
       return new HttpResponse(null, { status: 500 });
@@ -1282,6 +1286,40 @@ describe('대시보드 편집 화면 — 다른 곳에서 바꾼 배치 (WD-2001
     expect(position('셋째 차트')).toBe(third);
     putGate.release();
     await findToast(/배치를 저장하지 못했습니다/);
+    await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
+  });
+
+  it('저장 중에 보낸 새로고침의 응답이 저장 실패 뒤에 도착하면, 그 응답 대신 새로 읽은 배치로 맞춘다', async () => {
+    const putGate = createGate();
+    const put = captureRequests('PUT', PUT1, async () => {
+      await putGate.promise;
+      return new HttpResponse(null, { status: 500 });
+    });
+    let getGate: ReturnType<typeof createGate> | null = null;
+    let held = 0;
+    const rendered = await startEdit([W1, W3], {
+      handlers: [put.handler],
+      respond: async (d) => {
+        if (getGate) {
+          held += 1;
+          await getGate.promise;
+        }
+        return HttpResponse.json(d);
+      },
+    });
+    await moveRight(rendered.user, '테스트 차트');
+    const third = position('셋째 차트');
+    await rendered.user.click(done());
+    getGate = createGate();
+    await rendered.user.click(toolbarRefresh());
+    await waitFor(() => expect(held).toBe(1));
+    putGate.release();
+    await findToast(/배치를 저장하지 못했습니다/);
+
+    // 묶여 있던 응답은 옛 배치다 — 그 뒤 서버가 바뀌었다
+    rendered.server.current = dashboardOf([W1, { ...W3, positionX: 6 }]);
+    getGate.release();
+    await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
   });
 
   it('밀려난 위젯만 충돌한 뒤 「새로고침」해도 그 위젯은 손댄 것으로 남아, 다시 「완료」가 옛 기준으로 보낸다', async () => {
@@ -1453,6 +1491,39 @@ describe('대시보드 편집 화면 — 다른 곳에서 바꾼 배치 (WD-2001
     }
   });
 
+  it('끌던 터치가 끊기면 그 자리에 놓이고, 다음 「새로고침」이 손대지 않은 위젯의 자리를 맞춘다', async () => {
+    const put1 = captureRequests('PUT', PUT1);
+    const put3 = captureRequests('PUT', PUT3);
+    const restoreOffsetParent = mockOffsetParent();
+    try {
+      const rendered = await startEdit([W1, W3], { handlers: [put1.handler, put3.handler] });
+      const third = position('셋째 차트');
+      const handle = widgetItem('테스트 차트').querySelector('.drag-handle')!;
+      const touch = (clientX: number) => {
+        const point = { identifier: 0, target: handle, clientX, clientY: 0 };
+        return { targetTouches: [point], changedTouches: [point] };
+      };
+      fireEvent.touchStart(handle, touch(0));
+      fireEvent.touchMove(document, touch(40));
+      fireEvent.touchMove(document, touch(80));
+      expect(document.querySelector('.react-draggable-dragging')).not.toBeNull();
+      fireEvent.touchCancel(handle, { ...touch(80), targetTouches: [] });
+      await waitFor(() => expect(document.querySelector('.react-draggable-dragging')).toBeNull());
+
+      await refreshWhileEditing(rendered, [W1, { ...W3, positionX: 6 }]);
+      await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
+      // 다음 터치가 끊긴 끌기를 다시 끝내며 옛 배치로 되돌리지 않는다
+      fireEvent.touchEnd(document, { ...touch(80), targetTouches: [] });
+      await rendered.user.click(done());
+      await screen.findByRole('button', { name: '편집' });
+      expect(put1.calls).toHaveLength(1);
+      expect(put1.calls[0].body).toMatchObject({ positionX: 1 });
+      await expectNoRequest(put3.calls);
+    } finally {
+      restoreOffsetParent();
+    }
+  });
+
   it('옮긴 위젯이 다른 곳에서 지워진 것을 이미 알면 보내지 않고 편집을 끝낸다', async () => {
     const put1 = captureRequests('PUT', PUT1);
     const rendered = await startEdit([W1, W3], { handlers: [put1.handler] });
@@ -1520,6 +1591,8 @@ describe('대시보드 편집 화면 — 다른 곳에서 바꾼 배치 (WD-2001
 
   describe('누른 키를 격자가 처리하는 사이에 새로고침 응답이 도착할 때', () => {
     const actGlobal = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    /** 오갈 때마다 메아리를 한 번씩 기다려, 응답이 온 뒤에도 한동안 남은 키가 있다 */
+    const MANY_KEYS = Array.from({ length: 60 }, (_, i) => (i % 2 ? 'ArrowLeft' : 'ArrowRight'));
     afterEach(() => {
       actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
       vi.restoreAllMocks();
@@ -1594,6 +1667,28 @@ describe('대시보드 편집 화면 — 다른 곳에서 바꾼 배치 (WD-2001
       expect(put1.calls.map((c) => c.body)).toMatchObject([{ positionX: 2, expected: { positionX: 0 } }]);
     });
 
+    it('맞추기가 남은 키를 기다리는 동안 위젯이 삭제되면, 삭제 뒤 다시 맞춘다', async () => {
+      const gate = createGate();
+      const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/2', async () => {
+        await gate.promise;
+        return new HttpResponse(null, { status: 204 });
+      });
+      const rendered = await startEdit([W1, W2, W3], { handlers: [del.handler] });
+      const third = position('셋째 차트');
+      const confirm = await openRemoveConfirm(rendered.user, '둘째 차트');
+      await rendered.user.click(within(confirm).getByRole('button', { name: '삭제' }));
+      await waitFor(() => expect(del.calls).toHaveLength(1));
+
+      await pressThenRespond(rendered, [W1, { ...W3, positionX: 6 }], MANY_KEYS, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        gate.release();
+      });
+
+      await waitFor(() => expect(screen.queryByText('둘째 차트', { exact: true })).toBeNull());
+      await waitFor(() => expect(position('셋째 차트')).not.toBe(third));
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+    });
+
     it.each([
       ['응답이 오자마자', 0],
       ['맞추기가 남은 키를 기다리는 동안', 1],
@@ -1602,9 +1697,7 @@ describe('대시보드 편집 화면 — 다른 곳에서 바꾼 배치 (WD-2001
       const first = position('테스트 차트');
       const third = position('셋째 차트');
       const cancel = screen.getByRole('button', { name: '편집 취소' });
-      // 오갈 때마다 메아리를 한 번씩 기다려, 취소할 때 아직 남은 키가 있다
-      const keys = Array.from({ length: 60 }, (_, i) => (i % 2 ? 'ArrowLeft' : 'ArrowRight'));
-      await pressThenRespond(rendered, [W1, { ...W3, positionX: 6 }], keys, async () => {
+      await pressThenRespond(rendered, [W1, { ...W3, positionX: 6 }], MANY_KEYS, async () => {
         if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         cancel.click();
       });
