@@ -22,7 +22,10 @@ import org.springframework.web.servlet.HandlerInterceptor;
 @Component
 public class PermissionInterceptor implements HandlerInterceptor {
 
-  /** 운영자가 전역 계정을 비활성화한 사용자의 권한 필요 요청 — 권한 요청 대신 계정 상태를 알린다(WD-315). */
+  /**
+   * 운영자가 전역 계정을 비활성화한 사용자의 요청 — 권한 필요 요청에는 권한 요청 대신 계정 상태를 알리고(WD-315), 권한 표시가 없는 쓰기 요청도 이 코드로
+   * 막는다(WD-2000).
+   */
   public static final String ACCOUNT_DEACTIVATED = "ACCOUNT_DEACTIVATED";
 
   /**
@@ -37,9 +40,12 @@ public class PermissionInterceptor implements HandlerInterceptor {
   /** 워크스페이스 관리자가 멤버십을 정지한 사용자의 권한 필요 요청(WD-315). */
   public static final String MEMBERSHIP_SUSPENDED = "MEMBERSHIP_SUSPENDED";
 
+  /** 상태를 바꾸지 않는 메서드 — 이 밖의 메서드는 쓰기로 본다(WD-2000). */
+  private static final Set<String> READ_METHODS = Set.of("GET", "HEAD", "OPTIONS");
+
   /*
-   * 거부 사유 조회용 저장소. ObjectProvider 인 이유: @WebMvcTest 슬라이스(45개 클래스)는 이 인터셉터를 올리지만 저장소 빈은 없다 —
-   * 직접 주입하면 그 컨텍스트가 모두 깨진다. 빈이 없으면 사유 조회를 건너뛰고 지금처럼 권한 요청 안내를 낸다.
+   * 거부 사유 조회·비활성 계정 쓰기 차단용 저장소. ObjectProvider 인 이유: @WebMvcTest 슬라이스(45개 클래스)는 이 인터셉터를 올리지만 저장소 빈은 없다 —
+   * 직접 주입하면 그 컨텍스트가 모두 깨진다. 빈이 없으면 사유 조회를 건너뛰고 지금처럼 권한 요청 안내를 내며, 쓰기 차단도 하지 않는다.
    */
   private final ObjectProvider<UserRepository> userRepository;
   private final ObjectProvider<MembershipRepository> membershipRepository;
@@ -80,6 +86,8 @@ public class PermissionInterceptor implements HandlerInterceptor {
 
     RequirePermission annotation = methodAnnotation != null ? methodAnnotation : classAnnotation;
     if (annotation == null) {
+      // 권한 표시가 없는 API 는 권한 0 이어도 통과하므로, 비활성 계정의 쓰기는 여기서 따로 막는다(WD-2000).
+      rejectDeactivatedWrite(request, handlerMethod);
       return true;
     }
 
@@ -101,6 +109,39 @@ public class PermissionInterceptor implements HandlerInterceptor {
     }
 
     return true;
+  }
+
+  /**
+   * 비활성 계정이 살아 있는 access token 으로 권한 표시 없는 쓰기 API(본인 정보·비밀번호·채널 설정 등)를 부르면 거절한다(WD-2000). 핸들러마다
+   * 확인하지 않고 여기서 보는 이유는 앞으로 생길 API 도 같은 규칙을 받게 하려는 것이다. 예외는 {@link AllowedForDeactivatedAccount}.
+   *
+   * <p>요청에 권한이 하나라도 실려 있으면 DB 를 다시 보지 않는다 — 필터가 요청마다 캐시 없이 읽고, 그 조회가 활성 계정·ACTIVE 멤버십만 조인하므로 활성 계정이
+   * 확실하다. 운영자 평면·익명 요청은 대상이 아니다. 공개 경로(트리거·웹훅)도 비활성 계정의 토큰이 실려 있으면 막는다.
+   */
+  private void rejectDeactivatedWrite(HttpServletRequest request, HandlerMethod handlerMethod) {
+    if (READ_METHODS.contains(request.getMethod())
+        || handlerMethod.hasMethodAnnotation(AllowedForDeactivatedAccount.class)) {
+      return;
+    }
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    if (authentication == null
+        || authentication instanceof PlatformAuthentication
+        || !(authentication.getPrincipal() instanceof Long userId)
+        || !authentication.getAuthorities().isEmpty()) {
+      return;
+    }
+    UserRepository users = userRepository.getIfAvailable();
+    if (users != null) {
+      rejectIfDeactivated(users, userId);
+    }
+  }
+
+  /** 계정이 비활성화돼 있으면 그 사유의 403 을 던진다. */
+  private void rejectIfDeactivated(UserRepository users, Long userId) {
+    if (users.findById(userId).map(u -> !u.isActive()).orElse(false)) {
+      throw new CodedApiException(
+          HttpStatus.FORBIDDEN, ACCOUNT_DEACTIVATED, "계정이 비활성화되어 이 작업을 할 수 없습니다. 운영자에게 문의하세요.");
+    }
   }
 
   /**
@@ -129,10 +170,7 @@ public class PermissionInterceptor implements HandlerInterceptor {
     if (users == null || memberships == null) {
       return;
     }
-    if (users.findById(userId).map(u -> !u.isActive()).orElse(false)) {
-      throw new CodedApiException(
-          HttpStatus.FORBIDDEN, ACCOUNT_DEACTIVATED, "계정이 비활성화되어 이 작업을 할 수 없습니다. 운영자에게 문의하세요.");
-    }
+    rejectIfDeactivated(users, userId);
     Long tenantId = TenantContext.get();
     if (tenantId != null
         && memberships.findInTenant(userId, tenantId).map(m -> !m.isActive()).orElse(false)) {
