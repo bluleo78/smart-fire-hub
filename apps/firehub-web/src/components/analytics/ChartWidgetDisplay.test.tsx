@@ -305,6 +305,99 @@ describe.each(['PIE', 'DONUT'] as const)('%s 차트 — 빈 이름 (WD-1945)', (
   });
 });
 
+// ───────────────────────── 막대·꺾은선·트리맵 빈 이름 (WD-1981) ─────────────────────────
+
+/** 이름이 NULL·''·0·false 인 행 — 뒤 행이 NULL 행 때문에 밀리지 않는지도 함께 본다 */
+const EMPTY_NAME_ROWS: Row[] = [
+  { city: '서울', delta: 40 },
+  { city: null, delta: 25 },
+  { city: '', delta: 20 },
+  { city: 0, delta: 15 },
+  { city: false, delta: 10 },
+];
+/**
+ * recharts 는 눈금 글자 폭을 화면 밖 span 으로 재 겹치는 눈금을 숨긴다. mockChartSize 는 그 span 도 차트 크기(800px)로 알려
+ * 눈금이 하나만 남으므로, 그 span 만 작게 알린다.
+ * 되돌리기는 파일 공용 afterEach(restoreSize)가 같은 spy 를 풀면서 한다.
+ */
+function mockTickTextSize() {
+  const spy = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+  const chartSize = spy.getMockImplementation()!;
+  spy.mockImplementation(function (this: HTMLElement) {
+    if (this.id !== 'recharts_measurement_span') return chartSize.call(this);
+    return { width: 20, height: 14, top: 0, left: 0, right: 20, bottom: 14, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+  });
+}
+/** X축 눈금 글자 */
+const xTicks = () =>
+  Array.from(document.querySelectorAll('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value')).map(
+    (e) => e.textContent,
+  );
+
+describe.each(['BAR', 'LINE'] as const)('%s 차트 — 빈 이름 (WD-1981)', (chartType) => {
+  const marks = chartType === 'BAR' ? '.recharts-bar-rectangle' : '.recharts-line-dot';
+  // 마우스 위치는 요소의 offset 크기로 환산되는데 happy-dom 은 0 이라 늘 그림 밖이 되므로 함께 고정한다
+  let restoreOffset: (() => void) | undefined;
+  beforeEach(() => {
+    mockTickTextSize();
+    restoreOffset = mockOffsetSize(800, 400);
+  });
+  afterEach(() => restoreOffset?.());
+  const draw = (config: ChartConfig, columns: string[], rows: Row[]) =>
+    renderWidget({ chartType, config, result: result(columns, rows) });
+
+  it('NULL·빈 문자열 이름은 (비어 있음) 눈금으로, 0·false 는 그 값으로 보이고 행마다 제자리에 그린다', async () => {
+    draw(PIE_CONFIG, ['city', 'delta'], EMPTY_NAME_ROWS);
+    await waitFor(() => expect(xTicks()).toEqual(['서울', '(비어 있음)', '(비어 있음)', '0', 'false']), {
+      timeout: 5000,
+    });
+    // NULL 행이 빠지지 않는다
+    expect(document.querySelectorAll(marks)).toHaveLength(5);
+  });
+
+  // 보이는 글자가 같은 항목이 둘이어도(NULL 행·'' 행, 같은 이름 두 행) 툴팁은 마우스를 올린 그 행의 값이어야 한다 —
+  // recharts 는 축에 dataKey 가 있으면 이름으로 행을 찾아 늘 첫 행의 값을 보인다.
+  it.each([
+    ['NULL 행', 1, '(비어 있음)', '25'],
+    ["'' 행", 2, '(비어 있음)', '20'],
+    ['0 행', 3, '0', '15'],
+    ['이름이 겹친 두 번째 행', 5, '서울', '5'],
+  ])('%s 의 툴팁은 그 행의 이름과 값을 보인다', async (_label, index, name, value) => {
+    const rows = [...EMPTY_NAME_ROWS, { city: '서울', delta: 5 }];
+    draw(PIE_CONFIG, ['city', 'delta'], rows);
+    await waitFor(() => expect(xTicks()).toHaveLength(rows.length), { timeout: 5000 });
+    const tick = document.querySelectorAll('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value')[index];
+    const clientX = Number(tick.getAttribute('x'));
+    fireEvent.mouseMove(document.querySelector('.recharts-wrapper')!, { clientX, clientY: 200 });
+    await waitFor(() => expect(document.querySelector('.recharts-tooltip-item-value')?.textContent).toBe(value));
+    expect(document.querySelector('.recharts-tooltip-label')?.textContent).toBe(name);
+  });
+
+  it('X·Y 가 같은 컬럼이어도 값은 그대로이고 눈금만 (비어 있음) 이다', async () => {
+    draw({ xAxis: 'delta', yAxis: ['delta'] }, ['delta'], [{ delta: 5 }, { delta: null }, { delta: 7 }]);
+    await waitFor(() => expect(xTicks()).toEqual(['5', '(비어 있음)', '7']), { timeout: 5000 });
+    // null 값 자리에는 막대도 점도 그리지 않는다. 막대 path 는 애니메이션이 시작돼야 생겨 기다린다
+    const drawn = chartType === 'BAR' ? '.recharts-bar-rectangle path' : '.recharts-line-dot';
+    await waitFor(() => expect(document.querySelectorAll(drawn)).toHaveLength(2));
+  });
+});
+
+describe('트리맵 차트 — 빈 이름 (WD-1981)', () => {
+  it('NULL·빈 문자열 이름 칸은 (비어 있음), 0·false 는 그 값이 보인다', async () => {
+    // 칸 글자는 폭 60·높이 30 을 넘는 칸에만 나오므로 크기를 고르게 둔다
+    renderWidget({
+      chartType: 'TREEMAP',
+      config: PIE_CONFIG,
+      result: result(['city', 'delta'], EMPTY_NAME_ROWS.map((r) => ({ ...r, delta: 20 }))),
+    });
+    const labels = () =>
+      Array.from(document.querySelectorAll('.recharts-wrapper svg text')).map((e) => e.textContent);
+    await waitFor(() => expect(labels().sort()).toEqual(['(비어 있음)', '(비어 있음)', '0', 'false', '서울'].sort()), {
+      timeout: 5000,
+    });
+  });
+});
+
 describe('파이·도넛 차트 — 안내 문구 경계 (WD-303·WD-841·WD-838)', () => {
   it('음수가 1000행 이상이면 안내 개수에 천 단위 쉼표를 쓴다 (WD-841)', async () => {
     const rows: Row[] = Array.from({ length: 1000 }, (_, i) => ({ city: '음수' + i, delta: -1 }));

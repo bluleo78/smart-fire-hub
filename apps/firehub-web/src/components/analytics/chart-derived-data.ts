@@ -225,21 +225,35 @@ export const PIE_SMALL_SLICE_DEGREES = 0.5;
 /** 파이 범례에 싣는 최대 항목 수(큰 순) — 천 개 범례가 DOM 을 부풀리지 않게 한다(WD-852) */
 export const PIE_LEGEND_LIMIT = 50;
 
-/** 파이·도넛에서 이름이 빈 조각에 보이는 글자(WD-1945) */
-const PIE_EMPTY_NAME = '(비어 있음)';
+/** 차트에서 이름이 빈 항목(파이·도넛 조각, 트리맵 칸, 막대·꺾은선의 X축 눈금)에 보이는 글자(WD-1945·WD-1981) */
+const EMPTY_CHART_NAME = '(비어 있음)';
 
 /**
- * 파이·도넛 조각 이름이 비었으면(null·undefined·빈 문자열·공백뿐) PIE_EMPTY_NAME 을, 아니면 받은 값을 그대로 돌려준다(WD-1945).
- * recharts 는 falsy 이름을 값 컬럼 이름으로 대신해 범례·라벨·툴팁에 「cnt」 같은 글자가 뜨고, 직접 그리는 범례·대체 표는 빈 칸이 된다.
+ * 차트 항목 이름이 비었으면(null·undefined·빈 문자열·공백뿐) EMPTY_CHART_NAME 을, 아니면 받은 값을 그대로 돌려준다(WD-1945·WD-1981).
+ * 빈 이름을 그대로 넘기면 파이는 범례·라벨·툴팁에 값 컬럼 이름(「cnt」)이 뜨고, 트리맵 칸·축 눈금·대체 표는 빈 칸이 된다.
  * 숫자 0·false 는 값이 있는 이름이라 바꾸지 않는다. 행 데이터는 고치지 않고 이름을 보여 줄 때만 쓴다.
  */
-export function fillEmptyPieName(value: unknown): unknown {
-  return isEmptyValue(value) ? PIE_EMPTY_NAME : value;
+export function fillEmptyChartName(value: unknown): unknown {
+  return isEmptyValue(value) ? EMPTY_CHART_NAME : value;
 }
 
-/** 화면에 보이는 조각 이름 — 기본 범례·라벨·툴팁(뷰)과 묶은 범례(buildLegend)가 같은 글자를 쓰게 한 곳에 둔다(WD-1945) */
-export function pieSliceName(row: Record<string, unknown>, nameKey: string): string {
-  return String(fillEmptyPieName(row[nameKey]));
+/** 화면에 보이는 항목 이름(글자) — 파이의 범례·라벨·툴팁·묶은 범례와 트리맵 칸이 같은 글자를 쓰게 한 곳에 둔다(WD-1945·WD-1981) */
+export function chartItemName(row: Record<string, unknown>, nameKey: string): string {
+  return String(fillEmptyChartName(row[nameKey]));
+}
+
+/**
+ * 막대·꺾은선 X축의 행 순번을 보이는 이름으로 바꾸는 포매터(WD-1981) — 눈금(tickFormatter)과 툴팁 제목(labelFormatter)이 함께 쓴다.
+ * 두 차트는 XAxis 에 dataKey 를 주지 않는다. 그러면 recharts 가 이름 대신 행 순번을 범주로 쓴다. 이름을 범주로 쓰면
+ * null·불리언 행이 자리에서 빠져 뒤 행의 막대가 앞으로 밀리고, 툴팁은 이름으로 행을 찾아 같은 이름(「(비어 있음)」 둘 등)의
+ * 두 번째 항목에도 첫 행의 값을 보인다.
+ * @param rows - 차트에 넘긴 것과 같은 배열(잘라 그리면 자른 뒤의 행)
+ */
+export function axisNameFormatter(rows: Record<string, unknown>[], xAxis: string): (index: unknown) => string {
+  return (index) => {
+    const row = rows[Number(index)];
+    return row ? chartItemName(row, xAxis) : '';
+  };
 }
 
 /** 파이가 그릴 조각 하나 — colorIndex 는 팔레트 칸 번호(기타는 -1), isOther 는 묶음 조각 여부 */
@@ -356,7 +370,7 @@ function buildLegend(
   const sorted = [...candidates].sort((a, b) => (b.row[valueKey] as number) - (a.row[valueKey] as number));
   const shown = sorted.slice(0, PIE_LEGEND_LIMIT);
   const legend: PieLegendItem[] = shown.map((s) => ({
-    name: pieSliceName(s.row, nameKey),
+    name: chartItemName(s.row, nameKey),
     colorIndex: s.colorIndex,
     kind: 'slice',
   }));

@@ -2,6 +2,7 @@
 // 계층형 데이터를 크기 비율로 표현. config.xAxis = 라벨 컬럼, config.yAxis[0] = 크기 컬럼.
 import { ResponsiveContainer, Tooltip,Treemap } from 'recharts';
 
+import { chartItemName } from '../chart-derived-data';
 import {
   CHART_SERIES_COLORS,
   CHART_SERIES_LABEL_COLORS,
@@ -45,7 +46,8 @@ export function TreemapChartView({ data, config, height }: ChartViewProps) {
   if (data.some((d) => isNonNumericValue(d[config.yAxis[0]]))) return <NonNumericValueNotice height={height} />;
 
   const treeData = data.map(d => ({
-    name: String(d[config.xAxis] ?? ''),
+    // 빈 이름 칸은 「(비어 있음)」 — 파이·도넛과 같은 글자(WD-1981)
+    name: chartItemName(d, config.xAxis),
     size: Number(d[config.yAxis[0]] ?? 0),
   }));
 

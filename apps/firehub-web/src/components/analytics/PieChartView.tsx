@@ -11,10 +11,10 @@ import {
 
 import type { ChartConfig, ChartType } from '../../types/analytics';
 import {
+  chartItemName,
   groupSmallPieSlices,
   type PieLegendItem,
   type PieSlice,
-  pieSliceName,
   splitPieData,
 } from './chart-derived-data';
 import { HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
@@ -158,7 +158,7 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
   const pieRows = useMemo(
     () =>
       slices.map(({ row }) => ({
-        sliceName: pieSliceName(row, nameKey),
+        sliceName: chartItemName(row, nameKey),
         sliceValue: row[valueKey] as number,
       })),
     [slices, nameKey, valueKey],
