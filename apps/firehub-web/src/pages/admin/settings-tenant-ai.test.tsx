@@ -10,6 +10,7 @@
  * 버려지는 것이 기대 결과라 기다릴 양성 신호가 없다.
  */
 import { screen, waitFor, within } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
@@ -986,7 +987,7 @@ describe('설정 AI 에이전트 — 편집 충돌 (WD-2011)', () => {
   const T1 = '2026-12-01T09:00:00.123456';
 
   /** 첫 PUT 은 409, 그 뒤는 성공. 거부 뒤의 조회는 다른 관리자가 바꾼 모델·온도를 돌려준다 */
-  async function openConflicted({ editModel = true } = {}) {
+  async function openConflicted({ editModel = true, otherModel = 'claude-haiku-4-5' } = {}) {
     const puts: Record<string, unknown>[] = [];
     const auth = aiAuthStatusServer(() => ({ valid: true, email: 'tenant@example.com' }));
     const view = await openAi([
@@ -999,7 +1000,7 @@ describe('설정 AI 에이전트 — 편집 충돌 (WD-2011)', () => {
       settingsGetHandler({
         ai: () =>
           createAiSettings(
-            puts.length > 0 ? { 'ai.model': { value: 'claude-haiku-4-5' }, 'ai.max_turns': { value: '7' } } : {},
+            puts.length > 0 ? { 'ai.model': { value: otherModel }, 'ai.max_turns': { value: '7' } } : {},
           ),
       }),
       ...aiCredentialServer(SDK_CREDENTIAL).handlers,
@@ -1046,15 +1047,58 @@ describe('설정 AI 에이전트 — 편집 충돌 (WD-2011)', () => {
     expect(screen.queryByText('충돌')).toBeNull();
   });
 
-  it('자격증명만 덮어쓰면 상대가 함께 바꾼 모델을 화면에 보인다', async () => {
+  // 상대가 유형과 모델을 함께 바꿨으면, 모델 없이 보낸 내 자격증명은 상대의 모델과 짝지어져 거부되거나 어긋난 채 저장된다.
+  it('자격증명만 바꿨어도 상대가 모델을 바꿨으면 화면의 모델을 함께 덮어쓴다', async () => {
     const { view, dialog, puts } = await openConflicted({ editModel: false });
+    const shown = $id('ai-model').textContent;
+    expect(dialog).toHaveTextContent('덮어쓰면 모델도 지금 화면에 보이는 값으로 저장됩니다.');
     expect(dialog).not.toHaveTextContent('함께 바꾼 다른 설정');
 
     await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
 
-    await waitFor(() => expect($id('ai-model')).toHaveTextContent('Claude Haiku 4.5'), LOAD);
+    await waitFor(() => expect(puts).toHaveLength(2), LOAD);
+    expect(puts[0]).not.toHaveProperty('model');
+    expect(puts[1]).toMatchObject({ model: createAiSettings().find((s) => s.key === 'ai.model')?.value });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect($id('ai-model')).toHaveTextContent(shown ?? '');
+    await waitFor(() => expect(saveButton()).toBeDisabled(), LOAD);
+    // 모델을 바꾸지 않았으므로 자격증명 저장만 알린다
+    expect(screen.queryByText('설정이 저장되었습니다.')).toBeNull();
+  });
+
+  // 고르지 않은 기본 모델이 저장되면 이후 기본값 변경을 따라가지 못하고, 유형과 어긋난 모델이면 덮어쓰기가 거부된다.
+  it('상대가 모델을 바꾸지 않았으면 덮어쓸 때도 모델을 싣지 않는다', async () => {
+    const loaded = createAiSettings().find((s) => s.key === 'ai.model')?.value as string;
+    const { view, dialog, puts } = await openConflicted({ editModel: false, otherModel: loaded });
+
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(puts).toHaveLength(2), LOAD);
+    expect(puts[1]).not.toHaveProperty('expectedUpdatedAt');
     expect(puts[1]).not.toHaveProperty('model');
-    expect(saveButton()).toBeDisabled();
+  });
+
+  it.each([
+    ['되돌리기를 누르면', (user: UserEvent) => user.click(screen.getByRole('button', { name: '되돌리기' }))],
+    ['다른 설정을 고치면', (user: UserEvent) => fill(user, $id('ai-max-turns'), '999')],
+  ])('저장 응답을 기다리는 동안 %s 충돌 창 대신 다시 저장하라고 알린다', async (_name, change) => {
+    const gate = createGate();
+    const view = await openAi([
+      http.put(`${API}/settings/ai-credential`, async () => {
+        await gate.promise;
+        return conflictResponse();
+      }),
+      ...aiCredentialServer(SDK_CREDENTIAL).handlers,
+    ]);
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await view.user.click(saveButton());
+    await change(view.user);
+    gate.release();
+
+    expect(
+      await screen.findByText(/^저장 중 입력이 바뀌어 저장하지 않았습니다\. 그사이 다른 곳에서도/, {}, LOAD),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('「다시 불러오기」는 자격증명 칸·모델·동작 설정을 최신 값으로 바꾸고 인증 배지를 지운다', async () => {

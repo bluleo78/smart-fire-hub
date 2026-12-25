@@ -644,7 +644,8 @@ describe('설정 임베딩 — 편집 충돌 (WD-2011)', () => {
 
     const dialog = await conflictDialog();
     expect(dialog).toHaveTextContent('이 임베딩 설정은 편집을 시작한 뒤');
-    expect(dialog).toHaveTextContent('API 키 칸을 비워 두었다면 지금 저장된 키를 그대로 씁니다.');
+    // Ollama 는 키를 쓰지 않으므로 키 안내가 없다
+    expect(dialog).not.toHaveTextContent('API 키');
     // 충돌은 창으로만 알린다 — 저장 실패 토스트는 없다(다른 탭 자원의 조회 실패 토스트는 이 시험과 무관).
     expect(toastTexts().some((t) => /저장|충돌/.test(t))).toBe(false);
 
@@ -653,6 +654,25 @@ describe('설정 임베딩 — 편집 충돌 (WD-2011)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
     expect(model().value).toBe('other-admin-model');
     expect(statusLines()).toHaveLength(0);
+  });
+
+  it('OpenAI 키 칸을 비운 채 충돌하면 키를 다시 넣어야 하는 경우를 창에 알린다', async () => {
+    const config = createEmbeddingConfig({
+      provider: 'OPENAI',
+      model: 'text-embedding-3-small',
+      baseUrl: 'https://api.openai.com',
+      apiKeyMasked: '****ab12',
+    });
+    const view = await openEmbedding(embeddingServer({ config }), [
+      http.put(`${API}/settings/embedding`, () => conflictResponse()),
+    ]);
+    await waitFor(() => expect(model().value).toBe('text-embedding-3-small'));
+    await fill(view.user, model(), 'text-embedding-3-large');
+    await view.user.click(saveButton());
+
+    expect(await conflictDialog()).toHaveTextContent(
+      '그사이 Provider 나 Base URL 이 바뀌었다면 저장된 키를 쓸 수 없으니, 「계속 편집」을 누르고 API 키를 다시 입력한 뒤 저장하세요.',
+    );
   });
 
   it('저장 중 다른 탭으로 옮겨 가면 토스트로 알리고, 돌아오면 창이 있다', async () => {

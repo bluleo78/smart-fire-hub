@@ -28,6 +28,9 @@ export function lostSecretMessage(agentType: AgentType, names: string[]): string
   return `저장된 ${labels}${iGa(labels)} 없습니다 — 다시 입력해 저장하세요`;
 }
 
+/** AI 에이전트 탭 충돌 창에 덧붙이는 안내(WD-2011) — 자격증명만 바꿨어도 덮어쓰면 상대가 바꾼 모델도 화면 값이 된다. */
+export const AI_MODEL_CONFLICT_NOTE = '덮어쓰면 모델도 지금 화면에 보이는 값으로 저장됩니다.';
+
 /** AI 에이전트 탭에서 모델을 함께 바꿔 묶음 저장이 거부됐을 때 충돌 창에 덧붙이는 안내(WD-2011) — 다른 동작 설정도 저장 전이다. */
 export const AI_BEHAVIOR_CONFLICT_NOTE =
   '함께 바꾼 다른 설정도 아직 저장되지 않았으며, 「다시 불러오기」를 누르면 그 편집도 버려집니다.';

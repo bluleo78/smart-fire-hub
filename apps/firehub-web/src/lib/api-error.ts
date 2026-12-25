@@ -502,6 +502,13 @@ export function isEditConflict(error: unknown): boolean {
 /** 충돌 창의 「덮어쓰기」까지 409 일 때의 토스트(WD-2011) — 창이 그대로라 알리지 않으면 아무 일도 없던 것처럼 보인다. */
 export const OVERWRITE_CONFLICT_MESSAGE = '그사이 또 바뀌었습니다 — 최신 내용을 확인하거나 다시 시도하세요';
 
+/**
+ * 저장이 편집 충돌로 거부됐는데 기다리는 동안 입력도 바뀌었을 때의 토스트(WD-2011) — 거부된 것은 옛 값이라 덮어쓰기를 권하지 않는다.
+ * 되돌리기를 눌러 저장할 것이 없을 수도 있어, 화면 값이 이미 낡았다는 것도 함께 알린다.
+ */
+export const STALE_CONFLICT_MESSAGE =
+  '저장 중 입력이 바뀌어 저장하지 않았습니다. 그사이 다른 곳에서도 설정이 바뀌었습니다 — 새로고침해 확인하거나 다시 저장하세요.';
+
 /** 삭제된 역할 참조 코드(WD-1322) — api 사용자 역할 저장 409 의 code 와 같은 값. */
 const ROLE_REFERENCE_GONE_CODE = 'ROLE_REFERENCE_GONE';
 

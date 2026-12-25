@@ -31,7 +31,7 @@ vi.mock('../api/settings', () => ({
 
 // 토스트는 이 훅의 계약이 아니다 — jsdom 에서 sonner 가 DOM 을 건드리지 않게 막는다.
 vi.mock('sonner', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
 const mockedGet = vi.mocked(aiClassifyCredentialApi.get);
@@ -296,6 +296,25 @@ describe('useAiClassifyForm — 편집 충돌 (WD-2011)', () => {
     expect(mockedPut.mock.calls[1][0]).not.toHaveProperty('expectedUpdatedAt');
     expect(mockedPut.mock.calls[1][0].model).toBe('claude-sonnet-5');
     expect(view.result.current.cred.conflictOpen).toBe(false);
+  });
+
+  it('저장 응답을 기다리는 동안 모델을 고치면 409 에 덮어쓰기를 권하지 않는다', async () => {
+    configured();
+    const view = await renderActivated();
+    act(() => view.result.current.setModel('claude-sonnet-5'));
+    let reject!: (error: unknown) => void;
+    mockedPut.mockReturnValueOnce(new Promise((_resolve, fail) => (reject = fail)) as never);
+    let saving!: Promise<boolean>;
+    act(() => {
+      saving = view.result.current.save();
+    });
+    act(() => view.result.current.setModel('claude-opus-4-8'));
+    await act(async () => {
+      reject(conflictError());
+      await saving;
+    });
+    expect(view.result.current.cred.conflictOpen).toBe(false);
+    expect(view.result.current.model).toBe('claude-opus-4-8');
   });
 
   it('「그래도 해제」 뒤 다시 읽기가 성공하면 낡음 안내를 지운다', async () => {

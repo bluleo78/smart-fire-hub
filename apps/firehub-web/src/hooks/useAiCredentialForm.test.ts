@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settingsApi } from '../api/settings';
 import { KEPT_SECRET_TARGET_NOTICE } from '../lib/ai-credential-screen';
+import { STALE_CONFLICT_MESSAGE } from '../lib/api-error';
 import type { AiCredentialResponse } from '../types/settings';
 import { useAiCredentialForm } from './useAiCredentialForm';
 
@@ -26,7 +27,7 @@ vi.mock('../api/settings', () => ({
 
 // 토스트는 이 훅의 계약이 아니다 — jsdom 에서 sonner 가 DOM 을 건드리지 않게 막는다.
 vi.mock('sonner', () => ({
-  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
 const mockedGet = vi.mocked(settingsApi.getAiCredential);
@@ -852,6 +853,68 @@ describe('useAiCredentialForm — 편집 충돌 (WD-2011)', () => {
 
     await act(() => result.current.save());
     expect(mockedPut.mock.calls[1][0].expectedUpdatedAt).toEqual(T2);
+  });
+
+  // 리뷰 후속 — 예전에는 저장 전 값으로 돌아가, 다음 저장이 방금 저장한 것을 알림 없이 되돌렸다.
+  it('저장 뒤 재조회가 실패해도 reset() 은 저장한 값으로 돌아간다', async () => {
+    mockedGet.mockResolvedValue({
+      data: makeResponse({ agentType: 'sdk', payload: {}, secretFieldNames: ['oauthToken'], updatedAtByKey: T1 }),
+    } as never);
+    const { result } = await renderLoaded();
+    act(() => result.current.setAgentType('opencode'));
+    act(() => result.current.setPayloadField('providerId', 'openai'));
+    act(() => result.current.setPayloadField('baseURL', 'https://saved.example/v1'));
+    act(() => result.current.setSecretInput('apiKey', 'sk-new'));
+    mockedGet.mockRejectedValueOnce(new Error('network down'));
+    await act(() => result.current.save());
+    expect(result.current.staleNotice).not.toBeNull();
+    // 저장된 비밀 이름도 새 유형의 것만 남는다
+    expect(result.current.secretFieldNames).toEqual(['apiKey']);
+
+    act(() => result.current.setPayloadField('baseURL', 'https://typo.example/v1'));
+    act(() => result.current.reset());
+
+    expect(result.current.agentType).toBe('opencode');
+    expect(result.current.payload.baseURL).toBe('https://saved.example/v1');
+    expect(result.current.hasUnsavedInput).toBe(false);
+  });
+
+  it('덮어쓴 뒤 재조회가 실패하면 보내지 않은 비밀을 「설정됨」으로 보이지 않는다', async () => {
+    mockedGet.mockResolvedValue({ data: makeResponse({ secretFieldNames: ['apiKey'], updatedAtByKey: T1 }) } as never);
+    const { result } = await renderLoaded();
+    mockedGet.mockRejectedValue(new Error('network down'));
+    await act(() => result.current.save());
+    expect(result.current.secretFieldNames).toEqual(['apiKey']);
+
+    await act(() => result.current.save({ overwrite: true }));
+    expect(result.current.secretFieldNames).toEqual([]);
+  });
+
+  it.each([
+    ['입력을 고치면', (form: ReturnType<typeof useAiCredentialForm>) => form.setSecretInput('apiKey', 'sk-newer')],
+    ['되돌리면', (form: ReturnType<typeof useAiCredentialForm>) => form.reset()],
+  ])('저장 응답을 기다리는 동안 %s 409 에 창 대신 다시 저장하라고 알린다', async (_name, change) => {
+    loaded();
+    const { result } = await renderLoaded();
+    act(() => result.current.setSecretInput('apiKey', 'sk-mine'));
+    let reject!: (error: unknown) => void;
+    mockedPut.mockReturnValueOnce(new Promise((_resolve, fail) => (reject = fail)) as never);
+    let saving!: Promise<boolean>;
+    act(() => {
+      saving = result.current.save();
+    });
+    act(() => change(result.current));
+    let saved: boolean | undefined;
+    await act(async () => {
+      reject(conflictError());
+      saved = await saving;
+    });
+
+    expect(saved).toBe(false);
+    expect(result.current.conflictOpen).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith(STALE_CONFLICT_MESSAGE);
+    // 기준은 옛것 그대로라 다시 저장하면 충돌을 다시 알린다
+    expect(result.current.baseline).toEqual(T1);
   });
 
   it('「다시 불러오기」는 최신 값과 기준을 받고 창을 닫는다', async () => {
