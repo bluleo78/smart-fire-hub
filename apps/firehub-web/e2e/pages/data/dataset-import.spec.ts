@@ -7,6 +7,7 @@ import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures
 import { expectNoOuterScroll, wheelUntilInViewport } from '../../fixtures/dialog.fixture';
 import { DUPLICATE_WINDOW_MS, holdApi } from '../../fixtures/hold-api';
 import { readFocusStyle } from '../../fixtures/keyboard-focus';
+import { measureCellInnerWidth } from '../../fixtures/table-layout';
 
 /**
  * 데이터셋 임포트 E2E 테스트
@@ -169,6 +170,35 @@ test.describe('데이터셋 임포트 다이얼로그', () => {
 
     expect(cancelInViewport).toBe(true);
     expect(importInViewport).toBe(true);
+  });
+
+  test('「매칭」 배지가 칸 안쪽 폭을 넘지 않는다 (WD-1954)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupImportMocks(page);
+    // id 는 「정확 일치」, name 은 추천이 없어 직접 고르면 「직접 선택」 — 가장 넓은 두 배지를 함께 잰다
+    const preview = createPreviewResponse();
+    await mockApi(page, 'POST', `/api/v1/datasets/${DATASET_ID}/imports/preview`, {
+      ...preview,
+      suggestedMappings: [
+        preview.suggestedMappings[0],
+        { fileColumn: 'name', datasetColumn: null, matchType: 'NONE', confidence: 0 },
+      ],
+    });
+
+    await page.goto(`/data/datasets/${DATASET_ID}`);
+    await page.getByRole('tab', { name: '데이터' }).click();
+    await page.getByRole('button', { name: '임포트' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('input[type="file"]').setInputFiles(CSV_FILE);
+    await dialog.getByRole('combobox', { name: 'name 컬럼을 매핑할 데이터셋 컬럼' }).click();
+    // id 는 이미 쓰여 목록에서 빠지므로 마지막 선택지가 name 컬럼이다
+    await page.getByRole('option').last().click();
+
+    for (const label of ['정확 일치', '직접 선택']) {
+      const badge = dialog.getByRole('cell', { name: label, exact: true }).getByText(label);
+      const inner = await measureCellInnerWidth(badge);
+      const width = (await badge.boundingBox())!.width;
+      expect(width, `「${label}」 배지 폭(px)이 칸 안쪽 폭 ${inner}px 을 넘는다`).toBeLessThanOrEqual(inner + 0.5);
+    }
   });
 
   test('2단계에서 임포트 버튼 클릭 시 업로드 API가 호출되고 진행 화면(3단계)으로 이동한다', { tag: ['@wiring', '@smoke'] }, async ({ authenticatedPage: page }) => {

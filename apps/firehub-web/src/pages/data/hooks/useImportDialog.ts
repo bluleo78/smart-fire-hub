@@ -46,8 +46,8 @@ export function unmappableBlankColumns(fileColumns: string[]): boolean[] {
 }
 
 /**
- * index 위치의 매핑을 돌려준다(WD-369). 시트를 바꾼 직후처럼 매핑 상태가 아직 이전 미리보기 것이면 같은 위치라도 다른 열이므로, 열 이름이 맞을 때만
- * 돌려준다.
+ * index 위치의 매핑을 돌려준다(WD-369). 매핑과 미리보기는 늘 함께 바뀌지만(applyPreview), 따로 받는 호출부가 어긋난 값을 넘기면 같은
+ * 위치라도 다른 열이므로 열 이름이 맞을 때만 돌려준다.
  */
 export function mappingAt(
   mappings: ColumnMappingEntry[],
@@ -69,6 +69,18 @@ export function isEmptyPreview({ fileHeaders, sampleRows }: ImportPreviewRespons
     fileHeaders.every(isBlankColumnName) &&
     (sampleRows.length === 0 || unmappableBlankColumns(fileHeaders).every(Boolean))
   );
+}
+
+/**
+ * 서버 추천으로 시작할 매핑을 만든다. 매핑할 수 없는 빈 이름 열은 추천이 있더라도 미매핑으로 시작한다 — 서버가 매핑을 거절하기
+ * 때문이다 (WD-369)
+ */
+function initialMappingsOf(preview: ImportPreviewResponse): ColumnMappingEntry[] {
+  const unmappable = unmappableBlankColumns(preview.suggestedMappings.map((sm) => sm.fileColumn));
+  return preview.suggestedMappings.map((sm, i) => ({
+    fileColumn: sm.fileColumn,
+    datasetColumn: unmappable[i] ? null : sm.datasetColumn,
+  }));
 }
 
 interface UseImportDialogOptions {
@@ -209,20 +221,6 @@ export function useImportDialog({
     }
   }, [open]);
 
-  // Initialize mappings from preview data
-  useEffect(() => {
-    if (previewData) {
-      // 매핑할 수 없는 빈 이름 열은 추천이 있더라도 미매핑으로 시작한다 — 서버가 매핑을 거절하기 때문이다 (WD-369)
-      const unmappable = unmappableBlankColumns(previewData.suggestedMappings.map((sm) => sm.fileColumn));
-      const initialMappings: ColumnMappingEntry[] = previewData.suggestedMappings.map((sm, i) => ({
-        fileColumn: sm.fileColumn,
-        datasetColumn: unmappable[i] ? null : sm.datasetColumn,
-      }));
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- sync derived state from preview
-      setMappings(initialMappings);
-    }
-  }, [previewData]);
-
   /**
    * 미리보기를 받아 온다 — 파일을 처음 올릴 때와 시트를 바꿀 때(WD-253)가 함께 쓴다. 화면에 반영할지는 부른 쪽이 정한다(WD-1995).
    * 서버가 성공 상태로 빈 본문을 돌려주면(예전 IOException 처리 결함, WD-204) 화면이 비므로, 미리보기 내용(파일 컬럼 목록)이
@@ -248,6 +246,15 @@ export function useImportDialog({
     }
   };
 
+  /**
+   * 받은 미리보기를 화면에 반영한다. 매핑은 미리보기와 같은 렌더에 넣는다 — 뒤늦게 넣으면 「매칭」 배지가 한순간 「미매핑」이나
+   * 앞 시트의 상태로 보인다 (WD-1954)
+   */
+  const applyPreview = (preview: ImportPreviewResponse) => {
+    setMappings(initialMappingsOf(preview));
+    setPreviewData(preview);
+  };
+
   const handleFileSelect = async (file: File) => {
     setSelectedFile(file);
     // 앞 파일이 비어 있어 1단계에 남긴 미리보기와 배너를 지운다 (WD-1995)
@@ -258,14 +265,14 @@ export function useImportDialog({
       failed: '미리보기 로드에 실패했습니다.',
     });
     if (!preview) return;
-    setPreviewData(preview);
+    applyPreview(preview);
     // 데이터가 없고 고를 다른 시트도 없으면 매핑할 것이 없다 — 1단계에 머물며 다른 파일을 고르게 한다 (WD-1995)
     if (!isEmptyPreview(preview) || (preview.sheets?.length ?? 0) >= 2) setStep(2);
   };
 
   /**
    * 시트 선택 변경(WD-253) — 같은 파일로 고른 시트의 미리보기를 다시 받아 매핑·샘플을 갈아 끼운다.
-   * 2단계는 그대로 두고(setStep 호출 안 함) 내용만 바꾼다. 매핑은 previewData 효과가 새 추천값으로 초기화한다.
+   * 2단계는 그대로 두고(setStep 호출 안 함) 내용만 바꾼다. 매핑은 applyPreview 가 새 추천값으로 초기화한다.
    * 검증·임포트를 올리는 중에는 선택 상자가 잠겨 있어(ImportMappingDialog) 늦게 온 이전 시트의 검증 결과가 새 시트 화면에 섞이지 않고,
    * 보낸 임포트 요청과 다른 시트가 화면에 보이지 않는다 (WD-2012).
    */
@@ -276,7 +283,7 @@ export function useImportDialog({
       failed: '시트 미리보기 로드에 실패했습니다.',
     });
     if (preview) {
-      setPreviewData(preview);
+      applyPreview(preview);
       // 검증 결과는 이전 시트 기준이라 더는 맞지 않는다
       setValidationResult(null);
       setShowAllErrors(false);

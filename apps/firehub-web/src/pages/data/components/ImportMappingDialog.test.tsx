@@ -539,6 +539,18 @@ function mappingsOf(call: CapturedCall): { fileColumn: string; datasetColumn: st
   return JSON.parse(String((call.body as FormData).get('mappings')));
 }
 
+/** 파일 열과 서버 추천을 시험마다 정하는 한 행짜리 CSV 미리보기 응답 */
+function suggestedPreview(suggestedMappings: ImportPreviewResponse['suggestedMappings']): ImportPreviewResponse {
+  return {
+    fileHeaders: suggestedMappings.map((m) => m.fileColumn),
+    sampleRows: [Object.fromEntries(suggestedMappings.map((m, i) => [m.fileColumn, `v${i + 1}`]))],
+    suggestedMappings,
+    totalRows: 1,
+    sheetName: null,
+    sheets: null,
+  };
+}
+
 describe('임포트 대화상자 — 이름 없는 열이 여럿인 파일 (WD-369)', () => {
   const HINT = '이름 없는 열이 여러 개라 그 열들은 가져오지 않습니다. 가져오려면 열 이름을 넣은 뒤 다시 올려 주세요.';
   /** 필수 컬럼이 없는 데이터셋 — 한 열만 매핑해도 검증이 열린다 */
@@ -547,14 +559,8 @@ describe('임포트 대화상자 — 이름 없는 열이 여럿인 파일 (WD-3
     createColumn({ id: 2, columnName: 'cnt', displayName: '건수', isPrimaryKey: false, isNullable: true, columnOrder: 1 }),
   ];
   /** 파일 열 이름 그대로의 미리보기(추천 매핑은 모두 미매핑) */
-  const blankPreview = (fileHeaders: string[]): ImportPreviewResponse => ({
-    fileHeaders,
-    sampleRows: [Object.fromEntries(fileHeaders.map((h, i) => [h, `v${i + 1}`]))],
-    suggestedMappings: fileHeaders.map((h) => ({ fileColumn: h, datasetColumn: null, matchType: 'NONE', confidence: 0 })),
-    totalRows: 1,
-    sheetName: null,
-    sheets: null,
-  });
+  const blankPreview = (fileHeaders: string[]) =>
+    suggestedPreview(fileHeaders.map((h) => ({ fileColumn: h, datasetColumn: null, matchType: 'NONE', confidence: 0 })));
 
   it('빈 이름 열이 둘이면 그 열들의 선택 상자가 잠기고 안내가 보이며, 이름 있는 열은 매핑할 수 있다', async () => {
     const validate = validateOk();
@@ -605,6 +611,12 @@ describe('임포트 대화상자 — 이름 없는 열이 여럿인 파일 (WD-3
     const dialog = await toMappingStep(user);
     expect(within(dialog).getByRole('combobox', { name: '(이름 없음) 1번째 열 컬럼을 매핑할 데이터셋 컬럼' })).toHaveTextContent('매핑 안 함');
     expect(within(dialog).getByRole('combobox', { name: '(이름 없음) 2번째 열 컬럼을 매핑할 데이터셋 컬럼' })).toHaveTextContent('매핑 안 함');
+    // 추천이 있어도 잠긴 행은 「매핑 안 함」이므로 배지도 「미매핑」이다 (WD-1954)
+    for (const nth of [1, 2]) {
+      const row = within(dialog).getByRole('row', { name: new RegExp(`^\\(이름 없음\\) ${nth}번째 열 에 매핑`) });
+      expect(within(row).getByText('미매핑')).toBeInTheDocument();
+    }
+    expect(within(dialog).queryByText('유사')).not.toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('button', { name: '검증' }));
     await waitFor(() => expect(validate.calls).toHaveLength(1));
@@ -639,6 +651,42 @@ describe('임포트 대화상자 — 이름 없는 열이 여럿인 파일 (WD-3
       { fileColumn: 'amount', datasetColumn: null },
       { fileColumn: '', datasetColumn: 'cnt' },
     ]);
+  });
+});
+
+describe('임포트 대화상자 — 「매칭」 배지는 지금 고른 상태 (WD-1954)', () => {
+  const cols = [
+    createColumn({ id: 1, columnName: 'region', displayName: '권역', isPrimaryKey: false, isNullable: true }),
+    createColumn({ id: 2, columnName: 'cnt', displayName: '건수', isPrimaryKey: false, isNullable: true, columnOrder: 1 }),
+  ];
+
+  it('추천이 없던 열을 직접 고르면 「직접 선택」이 되고 다른 행은 그대로다', async () => {
+    const preview = suggestedPreview([
+      { fileColumn: '지역', datasetColumn: null, matchType: 'NONE', confidence: 0 },
+      { fileColumn: '수량', datasetColumn: null, matchType: 'NONE', confidence: 0 },
+    ]);
+    const { user } = renderDialog({ handlers: [previewOk(preview).handler], columns: cols });
+    const dialog = await toMappingStep(user);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: '지역 컬럼을 매핑할 데이터셋 컬럼' }), '권역');
+
+    const picked = within(dialog).getByRole('row', { name: /^지역/ });
+    expect(within(picked).getByText('직접 선택')).toBeInTheDocument();
+    expect(within(picked).queryByText('미매핑')).not.toBeInTheDocument();
+    expect(within(within(dialog).getByRole('row', { name: /^수량/ })).getByText('미매핑')).toBeInTheDocument();
+  });
+
+  it('자동 매핑된 열을 「매핑 안 함」으로 바꾸면 「미매핑」이 되고, 추천 컬럼을 다시 고르면 추천 배지로 돌아온다', async () => {
+    const preview = suggestedPreview([{ fileColumn: 'region', datasetColumn: 'region', matchType: 'EXACT', confidence: 1 }]);
+    const { user } = renderDialog({ handlers: [previewOk(preview).handler], columns: cols });
+    const dialog = await toMappingStep(user);
+    const select = within(dialog).getByRole('combobox', { name: 'region 컬럼을 매핑할 데이터셋 컬럼' });
+    const row = within(dialog).getByRole('row', { name: /^region/ });
+    expect(within(row).getByText('정확 일치')).toBeInTheDocument();
+
+    for (const [option, badge] of [['매핑 안 함', '미매핑'], ['건수', '직접 선택'], ['권역', '정확 일치']]) {
+      await chooseOption(user, select, option);
+      expect(within(row).getByText(badge)).toBeInTheDocument();
+    }
   });
 });
 
@@ -711,6 +759,22 @@ describe('임포트 대화상자 — 엑셀 시트 선택 (WD-253)', () => {
     expect(await within(dialog).findByRole('combobox', { name: 'memo 컬럼을 매핑할 데이터셋 컬럼' })).toBeInTheDocument();
     expect(within(dialog).getByText('숨김시트-memo')).toBeInTheDocument();
     expect(within(dialog).queryByText(/샘플 2행 검사 결과/)).not.toBeInTheDocument();
+  });
+
+  it('시트를 바꾸면 앞 시트에서 바꾼 매핑의 배지가 남지 않는다', async () => {
+    const preview = sheetPreview();
+    const { user } = renderDialog({ handlers: [preview.handler] });
+    const dialog = await toMappingStep(user, xlsxFile());
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: 'name 컬럼을 매핑할 데이터셋 컬럼' }), '매핑 안 함');
+    expect(within(within(dialog).getByRole('row', { name: /^name/ })).getByText('미매핑')).toBeInTheDocument();
+
+    const select = within(dialog).getByRole('combobox', { name: '가져올 시트' });
+    await chooseOption(user, select, '숨김시트 (숨김)');
+    await waitFor(() => expect(select).toHaveTextContent('숨김시트 (숨김)'));
+    // 새 시트의 추천으로 배지가 다시 시작한다 (WD-1954)
+    const row = within(dialog).getByRole('row', { name: /^name/ });
+    expect(within(row).getByText('정확 일치')).toBeInTheDocument();
+    expect(within(row).queryByText('미매핑')).not.toBeInTheDocument();
   });
 
   it('시트 재미리보기가 실패하면 서버 문구를 보이고 이전 시트가 선택된 채 남는다', async () => {
