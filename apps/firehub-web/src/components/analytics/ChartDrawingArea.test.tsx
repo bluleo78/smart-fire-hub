@@ -17,6 +17,16 @@ import { createResizeObserverStub, mockElementSize } from './test-element-size';
 /** 숨긴 영역 안에서 Tab 정지점이 될 수 있는 요소 */
 const TABBABLE = '[tabindex]:not([tabindex="-1"]), button, a[href], input, select, textarea';
 
+/** 이름 있는 figure·값 표가 없고, 안내문은 그대로 읽힌다 */
+function expectNoticeOnly(noticeText: string) {
+  expect(screen.queryByRole('figure')).toBeNull();
+  expect(screen.queryByRole('table')).toBeNull();
+  const figure = screen.getByTestId('chart-figure');
+  expect(figure).not.toHaveAttribute('aria-label');
+  expect(figure).toHaveAttribute('role', 'presentation');
+  expect(figure).toHaveTextContent(noticeText);
+}
+
 beforeAll(() => {
   // recharts ResponsiveContainer·커스텀 뷰가 마운트되도록 빈 구현이 필요하다 — jsdom 에는 없어 대역을 두고, 이미 있는 환경(happy-dom 은 빈 구현을 갖는다)은 그대로 쓴다
   if (!('ResizeObserver' in globalThis)) {
@@ -81,16 +91,6 @@ describe('ChartDrawingArea — 그림만 숨기고 안내문은 남긴다 (WD-82
  * 뷰가 그림 영역(ChartDrawingArea)을 마운트했을 때만 figure 가 이름·표를 내야 한다.
  */
 describe('ChartAccessibleFigure — 그림이 있을 때만 차트 이름·값 표 (WD-826)', () => {
-  /** 이름 있는 figure·값 표가 없고, 안내문은 그대로 읽힌다 */
-  function expectNoticeOnly(noticeText: string) {
-    expect(screen.queryByRole('figure')).toBeNull();
-    expect(screen.queryByRole('table')).toBeNull();
-    const figure = screen.getByTestId('chart-figure');
-    expect(figure).not.toHaveAttribute('aria-label');
-    expect(figure).toHaveAttribute('role', 'presentation');
-    expect(figure).toHaveTextContent(noticeText);
-  }
-
   it('게이지 값이 숫자가 아니면(안내만) figure 이름·값 표가 없다', () => {
     render(
       <ChartRenderer chartType="GAUGE" config={{ xAxis: 'area', yAxis: ['area'] }} data={[{ area: '서울' }]} columns={['area']} />,
@@ -223,5 +223,85 @@ describe('HIDDEN_CHART_ROOT_PROPS — 숨긴 recharts svg 는 role=application·
       expect(tabindex === null || tabindex === '-1').toBe(true);
     });
     expect(drawing!.querySelectorAll(TABBABLE)).toHaveLength(0);
+  });
+});
+
+/**
+ * 히트맵·캔들스틱의 값 컬럼이 문자면 안내만 보인다 (WD-2004)
+ * Number(문자) 가 NaN 인 채 그려지면 칸 값·축 좌표가 틀린 그림이 된다 — 다른 차트처럼 안내로 바꾼다.
+ */
+describe('히트맵·캔들스틱 — 문자 컬럼을 값으로 고르면 안내 (WD-2004)', () => {
+  let restoreSize: () => void;
+  beforeEach(() => {
+    restoreSize = mockElementSize(400, 300);
+  });
+  afterEach(() => {
+    restoreSize();
+  });
+
+  const HEATMAP = { xAxis: 'city', yAxis: ['day'], valueColumn: 'v' };
+  const CANDLE = { xAxis: 'day', yAxis: [], open: 'o', high: 'h', low: 'l', close: 'c' };
+  const HEAT_COLUMNS = ['city', 'day', 'v'];
+  const CANDLE_COLUMNS = ['day', 'o', 'h', 'l', 'c'];
+  const heatRows = (...values: unknown[]) => values.map((v, i) => ({ city: '도시' + i, day: '월', v }));
+  const OHLC = { day: '1일', o: 10, h: 20, l: 5, c: 15 };
+
+  /** 안내만 있고 그림·차트 이름·값 표가 없다 */
+  function expectNonNumericNotice() {
+    expect(screen.getByTestId('chart-non-numeric-value')).toBeInTheDocument();
+    expectNoticeOnly('숫자 값 컬럼을 선택하세요.');
+    const figure = screen.getByTestId('chart-figure');
+    expect(figure).not.toHaveTextContent('NaN');
+    expect(figure.querySelector('svg')).toBeNull();
+  }
+
+  /** 안내 없이 그림이 그려지고 NaN 이 글자·SVG 속성 어디에도 없다 */
+  function expectDrawing() {
+    expect(screen.queryByTestId('chart-non-numeric-value')).toBeNull();
+    const figure = screen.getByTestId('chart-figure');
+    expect(figure.querySelector('svg')).not.toBeNull();
+    expect(figure.innerHTML).not.toContain('NaN');
+  }
+
+  it.each([
+    { name: '모든 행이 문자', values: ['가', '나'] },
+    { name: '첫 행은 NULL 이고 뒤 행만 문자', values: [null, '나'] },
+    // 전에는 1·0 칸으로 그렸다 — 불리언은 숫자로 세지 않는 다른 차트의 규칙(WD-841)과 맞춘다
+    { name: '불리언', values: [true, false] },
+  ])('히트맵 값 컬럼 $name — 안내', ({ values }) => {
+    render(<ChartRenderer chartType="HEATMAP" config={HEATMAP} data={heatRows(...values)} columns={HEAT_COLUMNS} />);
+    expectNonNumericNotice();
+  });
+
+  it.each(['o', 'h', 'l', 'c'])('캔들스틱 %s 컬럼만 문자 — 안내', (key) => {
+    render(<ChartRenderer chartType="CANDLESTICK" config={CANDLE} data={[{ ...OHLC, [key]: '가' }]} columns={CANDLE_COLUMNS} />);
+    expectNonNumericNotice();
+  });
+
+  it('히트맵에 문자열 숫자와 NULL 이 섞이면 그림을 그린다', () => {
+    render(<ChartRenderer chartType="HEATMAP" config={HEATMAP} data={heatRows('10.5', null)} columns={HEAT_COLUMNS} />);
+    expectDrawing();
+  });
+
+  it('캔들스틱에 문자열 숫자와 NULL 이 섞이면 그림을 그린다', () => {
+    render(<ChartRenderer chartType="CANDLESTICK" config={CANDLE} data={[{ ...OHLC, h: '20.5', l: null }]} columns={CANDLE_COLUMNS} />);
+    expectDrawing();
+  });
+
+  it('캔들스틱 안내 뒤 숫자 데이터로 바뀌면 그림이 나온다', () => {
+    const { rerender } = render(
+      <ChartRenderer chartType="CANDLESTICK" config={CANDLE} data={[{ ...OHLC, h: '가' }]} columns={CANDLE_COLUMNS} />,
+    );
+    expectNonNumericNotice();
+    rerender(<ChartRenderer chartType="CANDLESTICK" config={CANDLE} data={[OHLC]} columns={CANDLE_COLUMNS} />);
+    expectDrawing();
+  });
+
+  it('히트맵에서 같은 컬럼을 두 자리에 고르면 매핑 안내가 먼저다', () => {
+    render(
+      <ChartRenderer chartType="HEATMAP" config={{ ...HEATMAP, valueColumn: 'city' }} data={heatRows(1)} columns={HEAT_COLUMNS} />,
+    );
+    expect(screen.getByText('행/열/값(색상 기준) 컬럼을 서로 다르게 선택하세요.')).toBeInTheDocument();
+    expect(screen.queryByTestId('chart-non-numeric-value')).toBeNull();
   });
 });

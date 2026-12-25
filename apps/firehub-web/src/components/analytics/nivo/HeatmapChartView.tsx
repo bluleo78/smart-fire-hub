@@ -8,6 +8,8 @@ import { useMemo } from 'react';
 import { chartItemName } from '../chart-derived-data';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
+import { isNonNumericValue } from '../numeric-columns';
+import { NonNumericValueNotice } from '../recharts/NonNumericValueNotice';
 
 /** CSS 변수를 읽어 Nivo theme 객체를 생성 */
 function useNivoTheme() {
@@ -93,6 +95,9 @@ export function HeatmapChartView({ data, config, height }: ChartViewProps) {
       </div>
     );
   }
+
+  // 값 컬럼에 문자가 하나라도 있으면 칸 값이 NaN 인 격자가 된다 — 전체 행을 훑어 그림 대신 안내한다(WD-2004)
+  if (data.some((d) => isNonNumericValue(d[valueKey]))) return <NonNumericValueNotice height={height} />;
 
   // 눈금·툴팁에는 키 대신 보이는 이름을 쓴다
   const nameOf = (key: string) => names.get(key) ?? '';
