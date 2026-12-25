@@ -152,3 +152,74 @@ test.describe('리포트 양식 저장 — 섹션 라벨·타입 검증 (WD-1625
     await expect(page.getByRole('tab', { name: 'JSON' })).toHaveAttribute('aria-selected', 'true');
   });
 });
+
+/**
+ * 저장이 막힌 섹션으로 데려가기 (WD-1992) — 접힌 그룹을 펴고 하위 행을 골라 Label 칸에 초점을 준다.
+ * 초점 이동과 「화면 안에 보임」은 실제 브라우저에서만 잴 수 있다. 두 열(1280)과 한 열(390) 모두 본다.
+ */
+test.describe('리포트 양식 저장 — 빈 Label 칸으로 초점 (WD-1992)', () => {
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    test(`접힌 그룹 안 빈 Label 로 간다 (${viewport.width}px)`, { tag: ['@input'] }, async ({ authenticatedPage: page }) => {
+      await page.setViewportSize(viewport);
+      const template = createTemplate({
+        id: 104,
+        name: '접힌 그룹 템플릿',
+        builtin: false,
+        sections: [
+          createTemplateSection({ key: 'summary', label: '요약' }),
+          createTemplateSection({ key: 'grp', type: 'group', label: '묶음', children: [createTemplateSection({ key: 'child', label: '' })] }),
+        ],
+      });
+      await mockApi(page, 'GET', '/api/v1/proactive/templates/104', template);
+      await mockApi(page, 'GET', '/api/v1/proactive/templates', [template]);
+      await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+      const putCapture = await mockApi(page, 'PUT', '/api/v1/proactive/templates/104', template, { capture: true });
+
+      await page.goto('/ai-insights/templates/104');
+      await expect(page.getByRole('heading', { name: '접힌 그룹 템플릿' })).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: '편집' }).click();
+      await page.getByRole('button', { name: '묶음 접기' }).click();
+      const rows = page.getByTestId('section-tree-item');
+      await expect(rows).toHaveCount(2);
+
+      await page.getByRole('button', { name: '저장', exact: true }).press('Enter');
+
+      // 그룹이 펴져 하위 행이 보이고, 그 행이 선택된다
+      await expect(rows).toHaveCount(3);
+      await expect(rows.nth(2)).toHaveAttribute('aria-pressed', 'true');
+      const labelInput = page.getByLabel('Label', { exact: true });
+      await expect(labelInput).toBeFocused();
+      await expect(labelInput).toBeInViewport();
+      await expect(labelInput).toHaveAttribute('aria-invalid', 'true');
+      await expect(page.locator('[data-sonner-toast]')).toHaveText(/이름\(label\)이 비어 있습니다/);
+      expect(putCapture.requests).toHaveLength(0);
+    });
+  }
+
+  test('섹션이 많으면 트리도 그 행이 보이게 스크롤한다 (1280px)', { tag: ['@input'] }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const template = createTemplate({
+      id: 105,
+      name: '긴 템플릿',
+      builtin: false,
+      sections: Array.from({ length: 40 }, (_, i) => createTemplateSection({ key: `s${i}`, label: i === 39 ? '' : `섹션 ${i}` })),
+    });
+    await mockApi(page, 'GET', '/api/v1/proactive/templates/105', template);
+    await mockApi(page, 'GET', '/api/v1/proactive/templates', [template]);
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+
+    await page.goto('/ai-insights/templates/105');
+    await expect(page.getByRole('heading', { name: '긴 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    const last = page.getByTestId('section-tree-item').nth(39);
+    await expect(last).not.toBeInViewport();
+
+    await page.getByRole('button', { name: '저장', exact: true }).press('Enter');
+
+    await expect(last).toHaveAttribute('aria-pressed', 'true');
+    await expect(last).toBeInViewport();
+    const labelInput = page.getByLabel('Label', { exact: true });
+    await expect(labelInput).toBeFocused();
+    await expect(labelInput).toBeInViewport();
+  });
+});

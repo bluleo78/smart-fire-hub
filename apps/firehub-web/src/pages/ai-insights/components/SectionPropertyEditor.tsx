@@ -1,5 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
-import { useId } from 'react';
+import { type Ref, useId } from 'react';
 
 import type { SectionType,TemplateSection } from '@/api/proactive';
 import { Button } from '@/components/ui/button';
@@ -22,7 +22,7 @@ import {
   formatUnsupportedValueHint,
   REPORT_NUMBER_SOURCE_GUIDE,
 } from '@/lib/report-instruction-hints';
-import { getSectionTypeDef,SECTION_TYPES } from '@/lib/template-section-types';
+import { getSectionTypeDef, isBlankSectionLabel, SECTION_TYPES } from '@/lib/template-section-types';
 
 import { rowIdOf } from '../hooks/sectionRowId';
 
@@ -37,9 +37,11 @@ const TEMPLATE_VARIABLES = [
 interface SectionPropertyEditorProps {
   section: TemplateSection | null;
   onUpdate: (patch: Partial<TemplateSection>) => void;
+  /** Label 칸 — 저장이 빈 이름으로 막히면 페이지가 여기로 초점을 옮긴다(WD-1992) */
+  labelInputRef?: Ref<HTMLInputElement>;
 }
 
-export function SectionPropertyEditor({ section, onUpdate }: SectionPropertyEditorProps) {
+export function SectionPropertyEditor({ section, onUpdate, labelInputRef }: SectionPropertyEditorProps) {
   // 접근성: 라벨↔입력 연결용 id 접두사 (#432).
   // 훅 규칙상 아래 early return 보다 반드시 위에서 호출해야 한다.
   const baseId = useId();
@@ -61,6 +63,9 @@ export function SectionPropertyEditor({ section, onUpdate }: SectionPropertyEdit
 
   // Key validation: snake_case
   const isValidKey = /^[a-z][a-z0-9_]*$/.test(section.key);
+
+  // 이름이 비면(공백만 포함) 옆 Key 칸처럼 틀린 동안 늘 칸 아래에 알린다 — 저장 검사와 같은 판정(WD-1992)
+  const isBlankLabel = isBlankSectionLabel(section.label);
 
   // 지시가 데이터에 없는 값을 요구할 때의 주의 문구 — 낱말·이유는 report-instruction-hints 참고 (WD-774).
   // 저장을 막는 검증이 아니라 가벼운 주의라 폼 검증과 엮지 않는다. 낱말이 없으면 빈 문자열이다.
@@ -86,9 +91,16 @@ export function SectionPropertyEditor({ section, onUpdate }: SectionPropertyEdit
             <Label htmlFor={`${baseId}-label`} className="text-sm font-medium">Label</Label>
             <Input
               id={`${baseId}-label`}
-              value={section.label}
+              ref={labelInputRef}
+              // JSON 에서 온 섹션은 label 이 없을 수 있다 — undefined 면 비제어 칸이 돼 앞서 고른 섹션의 이름이 남는다(WD-1992)
+              value={typeof section.label === 'string' ? section.label : ''}
               onChange={(e) => onUpdate({ label: e.target.value })}
+              aria-invalid={isBlankLabel}
+              aria-describedby={isBlankLabel ? `${baseId}-label-error` : undefined}
             />
+            {isBlankLabel && (
+              <p id={`${baseId}-label-error`} className="text-sm text-destructive">이름(label)을 입력하세요.</p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor={`${baseId}-key`} className="text-sm font-medium">Key</Label>

@@ -504,3 +504,37 @@ describe('useSectionTree 리뷰 후속 (WD-1265)', () => {
     expect(r.result.current.collapsedRowIds.size).toBe(1);
   });
 });
+
+describe('useSectionTree — expandAncestors (WD-1992)', () => {
+  const setup = () => {
+    const r = renderHook(() =>
+      useSectionTree([
+        {
+          key: 'a',
+          type: 'group',
+          label: 'A',
+          children: [{ key: 'b', type: 'group', label: 'B', children: [{ key: 'c', type: 'text', label: 'C' }] }],
+        },
+        { key: 'other', type: 'group', label: '무관', children: [{ key: 'd', type: 'text', label: 'D' }] },
+      ] as TemplateSection[]),
+    );
+    const [a, other] = r.result.current.sections;
+    const ids = { a: rowIdOf(a), b: rowIdOf(a.children![0]), other: rowIdOf(other) };
+    // 그룹 셋을 모두 접고 시작한다
+    act(() => Object.values(ids).forEach((id) => r.result.current.toggleCollapsed(id)));
+    return { r, ids };
+  };
+
+  it('그 행의 조상 그룹만 펴고 무관한 그룹은 접힌 채 둔다', () => {
+    const { r, ids } = setup();
+    act(() => r.result.current.expandAncestors([0, 0, 0]));
+    expect([...r.result.current.collapsedRowIds]).toEqual([ids.other]);
+    expect(r.result.current.flatItems.some((f) => f.section.label === 'C')).toBe(true);
+  });
+
+  it('그 행 자신은 펴지 않는다', () => {
+    const { r, ids } = setup();
+    act(() => r.result.current.expandAncestors([0, 0]));
+    expect(r.result.current.collapsedRowIds).toEqual(new Set([ids.b, ids.other]));
+  });
+});

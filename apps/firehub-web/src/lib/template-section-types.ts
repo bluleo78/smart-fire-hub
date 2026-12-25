@@ -571,6 +571,33 @@ export function validateSectionShape(sections: unknown[]): string | null {
   return error;
 }
 
+/** 섹션 이름(label)이 비었는가 — 공백만 있어도, 문자열이 아니어도 빈 것 */
+export function isBlankSectionLabel(label: unknown): boolean {
+  return typeof label !== 'string' || !label.trim();
+}
+
+/**
+ * 트리 순서(부모 → 하위)로 이름이 빈 첫 섹션을 찾는다 — 저장 오류 문구와 초점 이동이 같은 섹션을 가리키도록
+ * 순회를 한 곳에 둔다(WD-1992). 형태 검사(validateSectionShape)를 통과한 트리에만 부른다.
+ * @returns 그 섹션, 루트부터의 인덱스 경로, 조상 이름들. 없으면 null
+ */
+function findFirstBlankLabel(
+  items: TemplateSection[],
+  parentPath: number[] = [],
+  trail: string[] = [],
+): { section: TemplateSection; path: number[]; trail: string[] } | null {
+  for (let i = 0; i < items.length; i++) {
+    const section = items[i];
+    const path = [...parentPath, i];
+    if (isBlankSectionLabel(section.label)) return { section, path, trail };
+    if (section.children && section.children.length > 0) {
+      const found = findFirstBlankLabel(section.children, path, [...trail, section.label.trim()]);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 /**
  * 섹션 라벨·타입 검증 — 트리 전역으로 순회하며 라벨이 비었거나 알 수 없는 타입인 첫 섹션을 막는다.
  * 조용히 저장되면 안 되므로 저장 전 공통 한 곳에서 검사한다 (WD-1625).
@@ -581,28 +608,28 @@ export function validateSectionLabelAndType(sections: TemplateSection[]): string
   const shapeError = validateSectionShape(sections);
   if (shapeError) return shapeError;
 
-  let error: string | null = null;
+  const blank = findFirstBlankLabel(sections);
+  if (!blank) return null;
 
-  function walk(items: TemplateSection[], trail: string[]): void {
-    for (let i = 0; i < items.length; i++) {
-      if (error) return;
-      const item = items[i];
-      const where = ` (${trail.length > 0 ? `${trail.join(' > ')} 하위, ` : ''}${i + 1}번째 섹션)`;
-      const key = typeof item.key === 'string' ? item.key.trim() : '';
-      if (typeof item.label !== 'string' || !item.label.trim()) {
-        error = key
-          ? `섹션 "${key}"${where}의 이름(label)이 비어 있습니다.`
-          : `섹션 Key가 없습니다${where}.`;
-        return;
-      }
-      if (item.children && item.children.length > 0) {
-        walk(item.children, [...trail, item.label.trim()]);
-      }
-    }
+  const { section, path, trail } = blank;
+  const where = ` (${trail.length > 0 ? `${trail.join(' > ')} 하위, ` : ''}${path[path.length - 1] + 1}번째 섹션)`;
+  const key = typeof section.key === 'string' ? section.key.trim() : '';
+  return key ? `섹션 "${key}"${where}의 이름(label)이 비어 있습니다.` : `섹션 Key가 없습니다${where}.`;
+}
+
+/**
+ * 저장을 막는 이름 오류가 난 첫 섹션의 인덱스 경로(validateSectionLabelAndType 과 같은 순회).
+ * 저장 검사(checkSectionsForSave)가 형태 → 이름 → key 순이라는 데 기댄다 — 그 순서를 바꾸면 여기도 함께 바꾼다.
+ * 형태 오류가 먼저이거나 빈 이름이 없으면 null. 던지지 않는다 — 수만 단계 중첩의 RangeError 는 null 로 본다
+ * (그때 저장 안내는 SECTION_CHECK_FAILED_MESSAGE 라 데려갈 섹션이 없다).
+ */
+export function findBlankLabelPath(sections: TemplateSection[]): number[] | null {
+  try {
+    if (validateSectionShape(sections)) return null;
+    return findFirstBlankLabel(sections)?.path ?? null;
+  } catch {
+    return null;
   }
-
-  walk(sections, []);
-  return error;
 }
 
 /** checkSectionKeys·checkSectionLabelAndType 이 검사 중 예외(중첩이 너무 깊어 RangeError 등)를 만났을 때 보여줄 안내 문구 */

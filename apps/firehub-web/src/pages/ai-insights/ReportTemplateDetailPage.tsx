@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AlertTriangle, ArrowLeft, Copy, Pencil, Trash2 } from 'lucide-react';
 import { type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useForm, useWatch } from 'react-hook-form';
 import { matchPath, type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -53,6 +54,7 @@ import { parseRouteId } from '@/lib/route-id';
 import {
   checkSectionKeys,
   checkSectionsForSave,
+  findBlankLabelPath,
   getTemplateJsonParseError,
   parseTemplateSections,
   serializeTemplateStructure,
@@ -66,7 +68,8 @@ import { SectionPreview } from './components/SectionPreview';
 import { SectionPropertyEditor } from './components/SectionPropertyEditor';
 import { SectionTreeBuilder } from './components/SectionTreeBuilder';
 import { TemplateJsonEditor } from './components/TemplateJsonEditor';
-import { useSectionTree } from './hooks/useSectionTree';
+import { rowIdOf } from './hooks/sectionRowId';
+import { getAtPath, useSectionTree } from './hooks/useSectionTree';
 import { notifyActionFailure } from './job-action-toast';
 import { navLocationKey } from './nav-location';
 
@@ -336,6 +339,32 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     },
     [selectSection, isTwoColumn],
   );
+
+  // 빌더의 섹션 Label 칸 — 저장이 빈 이름으로 막힐 때 초점을 옮길 곳(WD-1992)
+  const labelInputRef = useRef<HTMLInputElement>(null);
+  // 섹션 구조 카드 — 두 열에서는 높이가 고정돼 안에서 스크롤하므로, 고른 행을 보이게 할 때 찾는다(WD-1992)
+  const treeCardRef = useRef<HTMLDivElement>(null);
+  const { expandAncestors } = tree;
+  /**
+   * 빌더에서 저장이 빈 이름으로 막히면 그 섹션으로 데려간다(WD-1992) — 접힌 조상 그룹을 펴고 행을 고른 뒤 Label 칸에 초점.
+   * key 는 겹칠 수 있어(#361) 경로로 찾은 행 id 로 고른다. 빈 이름이 막은 이유가 아니면 아무것도 하지 않는다.
+   */
+  const revealBlankLabel = () => {
+    const path = findBlankLabelPath(tree.sections);
+    const section = path && getAtPath(tree.sections, path);
+    if (!path || !section) return;
+    // 고른 섹션의 Label 칸이 그려진 뒤에 초점을 줘야 하므로 상태를 바로 반영한다
+    flushSync(() => {
+      expandAncestors(path);
+      handleSelectSection(rowIdOf(section));
+    });
+    // 두 열에서는 섹션이 많으면 고른 행이 목록 밖에 있을 수 있어 보이는 곳까지 스크롤한다
+    if (isTwoColumn) {
+      treeCardRef.current?.querySelector(`[data-row-path="${path.join('.')}"]`)?.scrollIntoView({ block: 'nearest' });
+    }
+    // 한 열 화면은 handleSelectSection 이 편집 칸으로 스크롤하므로 초점이 화면을 따로 움직이지 않게 한다
+    labelInputRef.current?.focus({ preventScroll: !isTwoColumn });
+  };
 
   // 이전 값 추적용 state (React 19 권장: 렌더링 중 state 조정 시 ref 대신 state 사용)
   // 초깃값을 지금 양식이 아니라 undefined 로 둔다(WD-364) — 상세 캐시가 있는 채로 다시 들어오면 첫 렌더의 양식이 초깃값과 같아
@@ -686,6 +715,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     const sectionError = checkSectionsForSave(resolvedSections);
     if (sectionError) {
       toast.error(sectionError);
+      // JSON 탭은 편집기 아래 안내가 그 역할이라 빌더 탭에서만 옮긴다
+      if (activeTab === 'builder') revealBlankLabel();
       return;
     }
 
@@ -1174,7 +1205,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           {/* Left column: meta + tree builder */}
           <div className="lg:col-span-2 space-y-4">
             {/* 고정 높이는 두 열일 때만 — 한 열에서는 섹션 수만큼만 차지해 빈 공간이 편집 칸을 밀어내지 않는다(WD-376) */}
-            <Card className="lg:h-[calc(100vh-320px)] lg:min-h-[400px]">
+            <Card ref={treeCardRef} className="lg:h-[calc(100vh-320px)] lg:min-h-[400px]">
               <SectionTreeBuilder
                 sections={tree.sections}
                 selectedRowId={tree.selectedRowId}
@@ -1234,6 +1265,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
               <TabsContent value="builder" className="mt-4">
                 <SectionPropertyEditor
                   section={tree.selectedSection}
+                  labelInputRef={labelInputRef}
                   onUpdate={(patch) => {
                     if (tree.selectedRowId) {
                       markDirty();
