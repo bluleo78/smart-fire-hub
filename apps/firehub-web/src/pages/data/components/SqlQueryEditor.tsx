@@ -14,6 +14,7 @@ import { ignoreEnterRepeat } from '../../../lib/ignoreEnterRepeat';
 import { RUN_SHORTCUT_LABEL } from '../../../lib/sql-run-shortcut-label';
 import type { ErrorResponse } from '../../../types/auth';
 import type { DatasetColumnResponse, SqlQueryResponse } from '../../../types/dataset';
+import { describeQueryResult } from '../../analytics/query-result-summary';
 import { SqlQueryHistory } from './SqlQueryHistory';
 
 // Lazy-loaded CodeMirror wrapper for code splitting
@@ -111,6 +112,12 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
         </PendingButton>
       </div>
 
+      {/* (WD-2038) 실행 결과 요약 낭독 — live region 은 처음부터 DOM 에 있어야 변경이 읽히므로 늘 그린다.
+          실행을 시작할 때 비워지므로 문장이 앞과 같아도 새 노드라 다시 읽힌다. 오류는 아래 alert 가 맡아 비운다. 마지막 자식이면 Card 의 space-y-3 가 앞 요소에 여백을 더해 화면이 바뀌므로 여기에 둔다. */}
+      <div role="status" className="sr-only">
+        {result && !error && <span>{describeQueryResult(result)}</span>}
+      </div>
+
       {/* Editor */}
       <Suspense
         fallback={
@@ -143,8 +150,10 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
         </InlineBanner>
       )}
 
+      {/* (WD-2038) 실행 오류는 스크린 리더가 바로 읽도록 alert. 실행 시작의 setExecution(null) 이 상자를 떼므로
+          같은 문구가 다시 와도 새 노드라 다시 낭독된다 — key 는 필요 없다. */}
       {error && (
-        <div className="flex items-start gap-2 p-3 rounded-md bg-destructive/10 text-destructive text-sm">
+        <div role="alert" className="flex items-start gap-2 p-3 rounded-md bg-destructive/10 text-destructive text-sm">
           <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0" />
           <pre className="whitespace-pre-wrap break-all font-mono text-xs">{error}</pre>
         </div>
@@ -201,7 +210,8 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
               )}
             </div>
           ) : (
-            <InlineBanner variant="success" icon={<CheckCircle2 />}>
+            /* (WD-2038) 위 요약이 낭독하므로 배너의 status 는 뗀다 — 두 번 읽지 않게 */
+            <InlineBanner variant="success" icon={<CheckCircle2 />} role={undefined} aria-live={undefined}>
               {result.affectedRows}행이 영향 받았습니다.
               <span className="text-muted-foreground ml-2">({result.executionTimeMs}ms)</span>
             </InlineBanner>
