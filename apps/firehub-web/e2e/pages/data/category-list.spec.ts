@@ -294,6 +294,37 @@ test.describe('카테고리가 많을 때 화면 근처 행만 그린다 (WD-198
     });
   }
 
+  // 고정 레이아웃의 열 몫이 글자 상한 몫과 어긋나면 30행을 넘는 순간 긴 값이 더 일찍 잘린다(리뷰 후속).
+  // 좁은 표·글자 상한이 rem 값에 닿는 넓은 표를 모두 본다
+  for (const width of [375, 1024, 1280, 1600]) {
+    test(`${width}px: 30행을 넘어도 긴 이름·설명이 보이는 폭이 줄지 않는다`, { tag: '@layout' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      const longRows = manyCategories().map((c) => ({ ...c, name: c.name.padEnd(50, '긴'), description: '설'.repeat(200) }));
+      /** 첫 행 이름·설명 글자가 실제로 보이는 폭 — 칸 밖으로 나간 만큼은 빼고 잰다 */
+      const shownWidths = async (count: number) => {
+        await openList(page, longRows.slice(0, count));
+        await expect(page.getByText(`${count}개`, { exact: true })).toBeVisible();
+        return dataRows(page)
+          .first()
+          .locator('td')
+          .evaluateAll((tds) =>
+            tds.slice(0, 2).map((td) => {
+              const text = td.firstElementChild!.getBoundingClientRect();
+              const cell = td.getBoundingClientRect();
+              const padding = parseFloat(getComputedStyle(td).paddingRight);
+              return Math.min(text.right, cell.right - padding) - text.left;
+            }),
+          );
+      };
+      const auto = await shownWidths(30);
+      const fixed = await shownWidths(31);
+      fixed.forEach((w, i) => expect(w, `${i === 0 ? '이름' : '설명'} 폭`).toBeGreaterThanOrEqual(auto[i] - 1));
+      await expectTableFits(dataRows(page).first().locator('td').last());
+    });
+  }
+
   test('가운데 행의 편집 창을 Esc 로 닫으면 초점이 그 편집 버튼으로 돌아온다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {

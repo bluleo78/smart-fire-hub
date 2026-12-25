@@ -2192,6 +2192,10 @@ describe('행 memo·가상화 (WD-1688)', () => {
     expect(dataRows().length).toBeLessThan(60);
     // 마지막 행은 표 아래 Shift+Tab 으로 닿도록 늘 그린다
     expect(screen.getByText('요인59')).toBeInTheDocument();
+    // 빈 줄이 스크롤 고정 기준이 되지 않아야 새 행이 그려질 때 본문이 밀리지 않는다(WD-1987)
+    const spacers = Array.from(table().querySelectorAll<HTMLElement>(':scope > tbody[aria-hidden="true"]'));
+    expect(spacers.length).toBeGreaterThan(0);
+    spacers.forEach((el) => expect(el.style.overflowAnchor).toBe('none'));
   });
 
   it('행이 30개 이하면 전부 DOM 에 있다', async () => {
