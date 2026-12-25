@@ -4187,7 +4187,7 @@
     }
   },
   "update_category": {
-    "description": "데이터셋 카테고리를 수정합니다",
+    "description": "데이터셋 카테고리의 이름·설명을 수정합니다. description 을 생략하면 기존 설명을 유지합니다. 설명을 지우는 것은 사용자가 비워 달라고 했을 때만 빈 문자열(\"\")로 합니다.",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4201,7 +4201,7 @@
           "description": "카테고리 이름"
         },
         "description": {
-          "description": "카테고리 설명",
+          "description": "카테고리 설명 (생략 시 유지, 빈 문자열 \"\" 이면 설명을 지움)",
           "type": "string"
         }
       },

@@ -33,4 +33,16 @@ describe('categoryApi (via FireHubApiClient)', () => {
     const result = await client.updateCategory(3, body);
     expect(result).toEqual(mock);
   });
+
+  it('updateCategory 는 편집 기준(expected)을 본문에 그대로 싣는다 (WD-2013)', async () => {
+    const body = {
+      name: '새 이름',
+      description: null,
+      expected: { name: '옛 이름', description: null },
+    };
+    const mock = { id: 3, name: body.name, description: null };
+    nock(BASE_URL).put('/dataset-categories/3', body).reply(200, mock);
+    const result = await client.updateCategory(3, body);
+    expect(result).toEqual(mock);
+  });
 });

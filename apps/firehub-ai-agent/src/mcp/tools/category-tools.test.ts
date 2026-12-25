@@ -73,8 +73,92 @@ describe('Category MCP Tools', () => {
 
     it('returns isError on failure', async () => {
       (client.updateCategory as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('API 오류'));
-      const result = await invokeTool(server, 'update_category', { id: 3, name: '카테고리' });
+      const result = await invokeTool(server, 'update_category', {
+        id: 3,
+        name: '카테고리',
+        description: '설명',
+      });
       expect(result.isError).toBe(true);
+    });
+
+    // WD-2013: PUT 이 전체 교체라 생략한 설명은 현재 값으로 채워 보낸다
+    describe('설명 보존 (WD-2013)', () => {
+      const listWith = (description: string | null) =>
+        (client.listCategories as ReturnType<typeof vi.fn>).mockResolvedValue([
+          { id: 5, name: '옛 이름', description },
+        ]);
+
+      it('설명을 생략하면 현재 설명과 기준값을 함께 보낸다', async () => {
+        listWith('기존 설명');
+        const result = await invokeTool(server, 'update_category', { id: 5, name: '새 이름' });
+        expect(client.updateCategory).toHaveBeenCalledWith(5, {
+          name: '새 이름',
+          description: '기존 설명',
+          expected: { name: '옛 이름', description: '기존 설명' },
+        });
+        expect(result.isError).toBeFalsy();
+      });
+
+      it('설명이 원래 없으면 null 그대로 보낸다', async () => {
+        listWith(null);
+        const result = await invokeTool(server, 'update_category', { id: 5, name: '새 이름' });
+        expect(client.updateCategory).toHaveBeenCalledWith(5, {
+          name: '새 이름',
+          description: null,
+          expected: { name: '옛 이름', description: null },
+        });
+        expect(result.isError).toBeFalsy();
+      });
+
+      it('빈 문자열이면 조회하지 않고 설명을 지운다', async () => {
+        await invokeTool(server, 'update_category', { id: 5, name: '새 이름', description: '' });
+        expect(client.listCategories).not.toHaveBeenCalled();
+        expect(client.updateCategory).toHaveBeenCalledWith(5, { name: '새 이름', description: '' });
+      });
+
+      it('설명을 주면 조회하지 않고 그대로 보낸다', async () => {
+        await invokeTool(server, 'update_category', {
+          id: 5,
+          name: '새 이름',
+          description: '새 설명',
+        });
+        expect(client.listCategories).not.toHaveBeenCalled();
+        expect(client.updateCategory).toHaveBeenCalledWith(5, {
+          name: '새 이름',
+          description: '새 설명',
+        });
+      });
+
+      it('목록에 없는 id 면 수정 요청 없이 오류를 돌려준다', async () => {
+        listWith('기존 설명');
+        const result = await invokeTool(server, 'update_category', { id: 99, name: '새 이름' });
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain('카테고리 99번을 찾을 수 없습니다');
+        expect(client.updateCategory).not.toHaveBeenCalled();
+      });
+
+      it('목록 조회가 실패하면 수정 요청을 보내지 않는다', async () => {
+        (client.listCategories as ReturnType<typeof vi.fn>).mockRejectedValue(
+          new Error('API 오류'),
+        );
+        const result = await invokeTool(server, 'update_category', { id: 5, name: '새 이름' });
+        expect(result.isError).toBe(true);
+        expect(client.updateCategory).not.toHaveBeenCalled();
+      });
+
+      it('편집 충돌(409 EDIT_CONFLICT)이면 다시 확인하라는 한국어 오류를 돌려준다', async () => {
+        listWith('기존 설명');
+        // api-client 인터셉터가 던지는 형태 — status 와 원본 response 를 보존한다
+        (client.updateCategory as ReturnType<typeof vi.fn>).mockRejectedValue(
+          Object.assign(new Error('API 오류 (409): 충돌'), {
+            status: 409,
+            response: { status: 409, data: { code: 'EDIT_CONFLICT', message: '충돌' } },
+          }),
+        );
+        const result = await invokeTool(server, 'update_category', { id: 5, name: '새 이름' });
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain('먼저 변경되어 수정하지 않았습니다');
+      });
     });
   });
 });
