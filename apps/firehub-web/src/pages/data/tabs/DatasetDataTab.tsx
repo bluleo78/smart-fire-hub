@@ -732,6 +732,8 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
           columns={dataset.columns}
           rowId={editRowState.rowId}
           initialData={editRowState.data}
+          // 표에서 사라질 행이 선택에 남으면 풀 수 없는 선택이 개수·「전체 선택」·삭제에 섞인다 (WD-1996)
+          onRowGone={(rowId) => handleSelectRow(rowId, false)}
         />
       )}
 
