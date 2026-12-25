@@ -8,6 +8,7 @@
  * 브라우저가 필요 없는 검증을 아래 두 describe 로 옮겼다. 무한 스크롤의 IntersectionObserver 는 가짜로 대신하고(시야 안 여부를 시험이 정한다),
  * 렌더 횟수는 행이 렌더 때마다 부르는 timeAgo 호출 수로 센다. 휠·스크롤 위치·오프라인·렌더 직후 한 틱의 화면은 E2E 에 남았다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1296,6 +1297,32 @@ describe('ActivityFeedCard 필터 결과 건수 낭독 (WD-1990)', () => {
       expectSilent('총 6건');
     } finally {
       gate.release();
+    }
+
+    await waitAnnounced('총 7건');
+  });
+
+  it('오프라인에서 앞서 본 조건으로 돌아가면 옛 건수를 낭독하지 않고, 연결된 뒤 받은 건수를 낭독한다 (리뷰 후속)', async () => {
+    let revisited = false;
+    const { user, queryClient } = renderFeed(
+      activityApi((q) => (revisited && q.type === null && q.severity === null ? createActivityFeedResponse(items(1, 7)) : respond(q))),
+    );
+    await screen.findByText('총 6건');
+    await user.click(screen.getByRole('button', { name: '데이터셋' }));
+    await waitAnnounced('총 3건');
+
+    try {
+      act(() => onlineManager.setOnline(false));
+      // 보고 있던 「데이터셋」을 뺀 나머지만 낡음 표시한다 — 「전체」로 돌아갈 때 재조회가 시작되지만 오프라인이라 멈춘다
+      await act(() => queryClient.invalidateQueries({ queryKey: ['dashboard', 'activity'], type: 'inactive', refetchType: 'none' }));
+      revisited = true;
+
+      await user.click(screen.getByRole('button', { name: '전체' }));
+      await screen.findByText('총 6건');
+      await passAnnounceDelay();
+      expectSilent('총 6건');
+    } finally {
+      act(() => onlineManager.setOnline(true));
     }
 
     await waitAnnounced('총 7건');
