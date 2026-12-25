@@ -7,7 +7,7 @@ import { setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit';
-import { holdRequests } from '../../fixtures/hold-api';
+import { holdApi, holdRequests } from '../../fixtures/hold-api';
 import { evalCy, waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
@@ -1242,5 +1242,70 @@ test.describe('수정 모드 — 고르기 전에는 편집 패널이 없다 (WD
     await expect.poll(gap).toBeLessThanOrEqual(2);
     await page.waitForTimeout(500); // 첫 누름의 선택이 뒤늦게 패널을 붙여 타입이 밀리지 않는지
     expect(await gap()).toBeLessThanOrEqual(2);
+  });
+
+  /** 타입을 두 번 눌러 새 이름을 저장하고, 응답이 붙잡힌 채로 둔다. 풀면 500 으로 실패한다. */
+  async function saveNameHeld(page: Page, type: string) {
+    const held = await holdApi(page, 'PATCH', `/api/v1/ontology/1/entity-types/${idOf(type)}`, 500, {
+      status: 500,
+      message: '저장하지 못했습니다',
+    });
+    const at = await nodeCenter(page, type);
+    await page.mouse.dblclick(at.x, at.y);
+    const input = page.getByTestId('canvas-rename-input');
+    await input.fill('NewName');
+    await input.press('Enter');
+    await expect.poll(() => held.requests.length).toBe(1);
+    return { input, held };
+  }
+
+  /** 입력 상자의 위쪽 가운데와 그 타입 중심의 거리(px) — 입력은 타입 중심에서 아래로 놓인다. */
+  const distance = async (page: Page, type: string) => {
+    const box = (await page.getByTestId('canvas-rename-input').boundingBox())!;
+    const node = await nodeCenter(page, type);
+    return Math.hypot(box.x + box.width / 2 - node.x, box.y - node.y);
+  };
+
+  test('1280px: 이름을 저장하는 중에 다른 타입을 골라 도식이 움직여도, 저장이 실패한 뒤에도 입력이 그 타입에 붙어 있다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openModel(page, 1280, 900);
+    await enterEditing(page);
+    const { input, held } = await saveNameHeld(page, MIDDLE);
+    const before = await nodeCenter(page, MIDDLE);
+
+    await item(page, LEFTMOST).click();
+    await expect(panel(page)).toBeVisible();
+    await settle(page);
+    // 도식이 실제로 움직였을 때만 뜻이 있는 시험이다
+    const after = await nodeCenter(page, MIDDLE);
+    expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeGreaterThan(20);
+    expect(await distance(page, MIDDLE)).toBeLessThanOrEqual(2);
+
+    held.release();
+    await expect(input).toBeEnabled();
+    await expect(input).toHaveValue('NewName');
+    await settle(page);
+    expect(await distance(page, MIDDLE)).toBeLessThanOrEqual(2);
+  });
+
+  test('1280px: 이름을 저장하는 중인 타입이 화면 밖으로 밀리면 입력은 가장자리에 온전히 보이고, ✕ 로 닫으면 그 타입으로 돌아온다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openModel(page, 1280, 900);
+    await enterEditing(page);
+    const { input } = await saveNameHeld(page, RIGHTMOST);
+
+    await item(page, LEFTMOST).click();
+    await expect(panel(page)).toBeVisible();
+    await settle(page);
+    expect(await overflow(page, RIGHTMOST)).toBeGreaterThan(0);
+    const box = (await input.boundingBox())!;
+    const canvas = (await page.getByTestId('schema-graph').boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(canvas.x - 0.5);
+    expect(box.x + box.width).toBeLessThanOrEqual(canvas.x + canvas.width + 0.5);
+
+    await closeEditPanel(page);
+    expect(await distance(page, RIGHTMOST)).toBeLessThanOrEqual(2);
   });
 });
