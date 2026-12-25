@@ -377,7 +377,7 @@ public class SettingsService {
    *
    * <p>{@code expectedUpdatedAt} 이 null 이 아니면 {@code settings} 의 키와 기준 맵의 키를 모두 비교해, 하나라도 지금의 수정
    * 시각(행이 없으면 null)과 다르면 {@link EditConflictException} 을 던진다. 기준 맵의 키까지 보는 이유: 화면은 고치지 않은 비밀번호를 보내지
-   * 않고, 그사이 해제된 설정은 행 자체가 없다. null 이면 비교하지 않는다(덮어쓰기·AI 동작 설정 저장).
+   * 않고, 그사이 해제된 설정은 행 자체가 없다. null 이면 비교하지 않는다(덮어쓰기).
    *
    * @return 저장한 키가 속한 묶음의 저장 직후 상태 — {@link #getResolvedByPrefix} 와 같은 행이다. 잠금을 쥔 같은 트랜잭션에서 읽으므로
    *     뒤이은 남의 저장이 섞이지 않고, 화면은 다시 조회하지 않고 값과 다음 저장의 기준을 맞춘다
@@ -489,10 +489,11 @@ public class SettingsService {
    *
    * @param credential 저장할 자격증명(생략 secret=유지 등 병합 규칙은 {@link AiCredentialService#save} 그대로)
    * @param model 함께 저장할 {@code ai.model}. null 이면 자격증명만 저장한다
-   * @param expectedUpdatedAt 화면이 읽은 채팅 자격증명 행의 수정 시각(WD-2011) — 다르면 {@code ai.model} 도 저장하지 않고 편집 충돌로
-   *     거부한다. null 이면 비교하지 않고 덮어쓴다
+   * @param expectedUpdatedAt 화면이 읽은 채팅 자격증명 행(과 {@code ai.model} 키가 있으면 그 행, WD-2029)의 수정
+   *     시각(WD-2011) — 다르면 둘 다 저장하지 않고 편집 충돌로 거부한다. null 이면 비교하지 않고 덮어쓴다
    * @param userId 행위자(감사용)
-   * @return 저장 직후의 수정 시각 — 같은 트랜잭션에서 읽어 뒤이은 남의 저장이 섞이지 않는다
+   * @return 저장 직후의 수정 시각({@code model} 을 실었으면 {@code ai.model} 포함) — 같은 트랜잭션에서 읽어 뒤이은 남의 저장이 섞이지
+   *     않는다
    */
   @Transactional
   public Map<String, LocalDateTime> saveChatCredential(
@@ -504,13 +505,13 @@ public class SettingsService {
     aiCredentialService.pinVersions(AiCredentialSlot.CHAT, expectedUpdatedAt);
     aiCredentialService.save(credential, userId);
     if (model != null) {
-      updateSettings(Map.of("ai.model", model), userId);
+      updateSettings(Map.of(AiCredentialService.CHAT_MODEL_KEY, model), userId);
     } else {
       // 모델을 고르지 않은 저장 — 저장된(미설정이면 기본) 모델과 대조하되 opencode 는 완화 규칙을 쓴다.
       rejectIfPresent(
           aiCredentialService.storedChatModelProblemKeepingModel(effectiveChatModel(null)));
     }
-    return aiCredentialService.versions(AiCredentialSlot.CHAT);
+    return aiCredentialService.chatVersions(model != null);
   }
 
   /**

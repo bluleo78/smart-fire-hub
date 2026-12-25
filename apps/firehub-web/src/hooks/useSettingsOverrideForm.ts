@@ -43,13 +43,18 @@ export interface SettingsOverrideForm<F extends SettingsFormShape> {
     payload: Record<string, string>;
     droppedChangedKeys: (keyof F)[];
   };
-  /** 저장 성공 후 `original` 을 현재 폼으로 확정한다. */
-  commitSaved: () => void;
+  /** 준 키의 편집 충돌 기준 시각(WD-2029) — 화면 값을 받아 왔을 때 저장 행이 없었으면 null. */
+  baselineOf: (keys: string[]) => Record<string, string | null>;
+  /**
+   * 저장 성공 후 `original` 을 현재 폼으로 확정하고, 이번 요청에 실어 보낸 칸(`sentKeys`)만 저장 응답 행의 시각으로 기준을 옮긴다.
+   * 본문 없는 응답(204)이면 기준은 그대로 둔다.
+   */
+  commitSaved: (rows: ResolvedSettingResponse[], sentKeys: string[]) => void;
   /**
    * 한 키의 `original` 만 주어진 값으로 확정한다(폼 값은 건드리지 않는다, #720). 다른 통로로 그 키 하나만
    * 서버에 저장됐을 때 쓴다 — WD-778 부터 AI 탭은 `ai.model` 을 자격증명 PUT 에 실어 함께 저장한다.
    */
-  commitSavedKey: (key: keyof F, value: string) => void;
+  commitSavedKey: (key: keyof F, value: string, updatedAt?: string) => void;
   refreshMeta: () => Promise<Record<string, ResolvedSettingResponse>>;
   /**
    * <b>`loadFailed` 종단 화면의 "다시 시도" 버튼 전용</b>이다. 이름이 `refetch` 가 아닌 이유:
@@ -93,6 +98,9 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
   const [form, setForm] = useState<F>(defaults);
   const [original, setOriginal] = useState<F>(defaults);
   const [errors, setErrors] = useState<Partial<Record<keyof F, string>>>({});
+  // 편집 충돌 기준(WD-2029). `settings`(메타)에서 끌어오지 않고 `original` 과 함께만 옮긴다 — 메타 재조회 때 옮기면
+  // 화면은 옛 값인데 기준만 새것이 돼 남의 변경을 놓친다. 시각은 받은 문자열 그대로 둔다.
+  const [baseline, setBaseline] = useState<Record<string, string | null>>({});
 
   // 콜백·상수를 effect 의존성에서 떼어 낸다 — 호출부의 참조가 바뀌어도 조회가 다시 돌지 않는다.
   const defaultsRef = useRef(defaults);
@@ -115,6 +123,7 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
       setSettings(byKey);
       setForm(values as F);
       setOriginal(values as F);
+      setBaseline(Object.fromEntries(data.map((r) => [r.key, r.updatedAt])));
       setErrors({});
       metaRefreshedRef.current?.();
     };
@@ -201,11 +210,22 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
     return { payload, droppedChangedKeys };
   };
 
-  const commitSaved = () => setOriginal({ ...form });
+  const baselineOf = (keys: string[]) => Object.fromEntries(keys.map((key) => [key, baseline[key] ?? null]));
+
+  const commitSaved = (rows: ResolvedSettingResponse[], sentKeys: string[]) => {
+    // 안 보낸 칸의 기준까지 옮기면 화면은 옛 값인데 기준만 새것이 된다. 응답에는 보내지 않은 키의 행도 온다 — 「화면 값이
+    // 바뀐 칸」으로 고르면, 자격증명과 함께 저장한 모델(호출 시점 값은 아직 바뀐 것으로 보인다)이 남의 시각을 가져온다.
+    if (Array.isArray(rows)) {
+      const moved = rows.filter((r) => sentKeys.includes(r.key));
+      setBaseline((prev) => ({ ...prev, ...Object.fromEntries(moved.map((r) => [r.key, r.updatedAt])) }));
+    }
+    setOriginal({ ...form });
+  };
 
   // 함수형 갱신이어야 한다 — 같은 저장 흐름에서 먼저 부른 `commitSaved` 의 결과 위에 얹힌다.
-  const commitSavedKey = useCallback((key: keyof F, value: string) => {
+  const commitSavedKey = useCallback((key: keyof F, value: string, updatedAt?: string) => {
     setOriginal((prev) => ({ ...prev, [key]: value }) as F);
+    if (updatedAt !== undefined) setBaseline((prev) => ({ ...prev, [key as string]: updatedAt }));
   }, []);
 
   // dirty 판정도 저장 대상과 같은 기준(원본과 다른 키)을 쓴다.
@@ -223,6 +243,7 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
     updateField,
     handleReset,
     buildChangedPayload,
+    baselineOf,
     commitSaved,
     commitSavedKey,
     refreshMeta,

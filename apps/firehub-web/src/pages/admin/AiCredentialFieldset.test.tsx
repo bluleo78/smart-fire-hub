@@ -65,6 +65,7 @@ function makeCred(overrides: Partial<UseAiCredentialFormResult> = {}): UseAiCred
     setConflictOpen: vi.fn(),
     openConflict: vi.fn(),
     handleConflictReload: vi.fn(async () => {}),
+    edits: {},
     savedAgentType: 'opencode',
     typeChanged: false,
     ...overrides,

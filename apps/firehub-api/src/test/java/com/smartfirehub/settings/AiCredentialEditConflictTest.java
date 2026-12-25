@@ -16,6 +16,7 @@ import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.support.ConcurrentCalls;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -42,6 +43,7 @@ class AiCredentialEditConflictTest extends IntegrationTestBase {
   private static final String CLASSIFY_KEY = AiCredentialSlot.CLASSIFY.key();
   private static final String MODEL_KEY = AiCredentialSlot.CLASSIFY_MODEL_KEY;
   private static final String HAIKU = "claude-haiku-4-5";
+  private static final String CHAT_MODEL_KEY = "ai.model";
 
   @Autowired private SettingsService settingsService;
   @Autowired private AiCredentialService aiCredentialService;
@@ -135,6 +137,78 @@ class AiCredentialEditConflictTest extends IntegrationTestBase {
       tenantSettingsRepository.delete(CHAT_KEY);
       assertOnlyOneSaved(Map.of(), "first" + i, "second" + i, false);
     }
+  }
+
+  // ---- 채팅 모델 (WD-2029) ----
+
+  @Test
+  void 채팅_모델_기준이_다르면_충돌이고_자격증명도_저장되지_않는다() {
+    Map<String, LocalDateTime> base = saveChat("sk-first", HAIKU, null);
+    saveModelElsewhere("claude-opus-4-8");
+
+    assertThatThrownBy(() -> saveChat("sk-mine", "claude-sonnet-5", base))
+        .isInstanceOf(EditConflictException.class);
+    assertThat(chatApiKey()).isEqualTo("sk-first");
+    assertThat(settingsService.getValue(CHAT_MODEL_KEY)).contains("claude-opus-4-8");
+  }
+
+  @Test
+  void 채팅_모델_기준이_null_인데_그사이_처음_저장되면_충돌이다() {
+    saveChat("sk-first", null, null);
+    Map<String, LocalDateTime> base = withoutModelRow();
+    saveModelElsewhere("claude-opus-4-8");
+
+    assertThatThrownBy(() -> saveChat("sk-mine", HAIKU, base))
+        .isInstanceOf(EditConflictException.class);
+    assertThat(chatApiKey()).isEqualTo("sk-first");
+    assertThat(settingsService.getValue(CHAT_MODEL_KEY)).contains("claude-opus-4-8");
+  }
+
+  @Test
+  void 채팅_모델_기준이_null_이고_여전히_행이_없으면_저장된다() {
+    saveChat("sk-first", null, null);
+
+    saveChat("sk-mine", HAIKU, withoutModelRow());
+
+    assertThat(chatApiKey()).isEqualTo("sk-mine");
+    assertThat(settingsService.getValue(CHAT_MODEL_KEY)).contains(HAIKU);
+  }
+
+  /** 컨트롤러가 검증 전에 고정한 맵에 「모델 행이 없었다」가 남아야, 검증하는 사이 처음 저장된 모델을 저장 때 잡는다. */
+  @Test
+  void 검증_전에_고정한_시각은_모델_행이_없던_것도_기억한다() {
+    saveChat("sk-first", null, null);
+    Map<String, LocalDateTime> pinned =
+        aiCredentialService.pinVersions(AiCredentialSlot.CHAT, withoutModelRow());
+    saveModelElsewhere("claude-opus-4-8");
+
+    assertThatThrownBy(() -> saveChat("sk-mine", HAIKU, pinned))
+        .isInstanceOf(EditConflictException.class);
+    assertThat(settingsService.getValue(CHAT_MODEL_KEY)).contains("claude-opus-4-8");
+  }
+
+  /** 열려 있던 옛 화면은 모델 기준을 보내지 않는다. */
+  @Test
+  void 채팅_기준에_모델_키가_없으면_모델은_비교하지_않는다() {
+    saveChat("sk-first", HAIKU, null);
+    Map<String, LocalDateTime> base = chatBaseline();
+    saveModelElsewhere("claude-opus-4-8");
+
+    saveChat("sk-mine", "claude-sonnet-5", base);
+
+    assertThat(chatApiKey()).isEqualTo("sk-mine");
+    assertThat(settingsService.getValue(CHAT_MODEL_KEY)).contains("claude-sonnet-5");
+  }
+
+  @Test
+  void 채팅_모델을_실은_저장은_모델의_새_시각도_돌려줘_이어서_저장된다() {
+    Map<String, LocalDateTime> first = saveChat("sk-1", HAIKU, Map.of());
+    assertThat(first).containsOnlyKeys(CHAT_KEY, CHAT_MODEL_KEY);
+
+    Map<String, LocalDateTime> second = saveChat("sk-2", "claude-sonnet-5", first);
+
+    assertThat(chatApiKey()).isEqualTo("sk-2");
+    assertThat(saveChat("sk-3", null, second)).containsOnlyKeys(CHAT_KEY);
   }
 
   // ---- 분류 ----
@@ -272,6 +346,18 @@ class AiCredentialEditConflictTest extends IntegrationTestBase {
         .singleElement()
         .isInstanceOf(EditConflictException.class);
     assertThat(classify ? classifyApiKey() : chatApiKey()).isEqualTo(saved.peek());
+  }
+
+  /** 다른 관리자가 동작 설정 탭에서 모델만 바꾼 상황. */
+  private void saveModelElsewhere(String model) {
+    settingsService.updateSettings(Map.of(CHAT_MODEL_KEY, model), null);
+  }
+
+  /** 모델 행이 없을 때 화면이 보내는 기준 — 키는 있고 값이 null. */
+  private Map<String, LocalDateTime> withoutModelRow() {
+    Map<String, LocalDateTime> base = new LinkedHashMap<>(chatBaseline());
+    base.put(CHAT_MODEL_KEY, null);
+    return base;
   }
 
   private static AiCredentialUpsert sdk(String apiKey) {

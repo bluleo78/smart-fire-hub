@@ -61,6 +61,9 @@ public class AiCredentialService {
    */
   static final String KEY = AiCredentialSlot.CHAT.key();
 
+  /** 채팅 모델 키 — 동작 설정이지만 자격증명과 함께 저장할 때는 편집 충돌도 함께 본다(WD-2029). */
+  static final String CHAT_MODEL_KEY = "ai.model";
+
   /** 분류 모델 공백 거부 문구. 컨트롤러·화면이 같은 문구를 보여야 해서 공개한다. */
   public static final String MSG_CLASSIFY_MODEL_REQUIRED = "분류 모델을 선택하세요";
 
@@ -225,9 +228,10 @@ public class AiCredentialService {
         : List.of(slot.key());
   }
 
-  /** {@code slot} 의 지금 수정 시각(행이 있는 키만). */
-  public Map<String, LocalDateTime> versions(AiCredentialSlot slot) {
-    return versionGuard.versions(versionKeys(slot));
+  /** 채팅 자격증명의 지금 수정 시각(행이 있는 키만). {@code withModel} 이면 채팅 모델 행도 담는다(WD-2029). */
+  public Map<String, LocalDateTime> chatVersions(boolean withModel) {
+    return versionGuard.versions(
+        withModel ? List.of(KEY, CHAT_MODEL_KEY) : versionKeys(AiCredentialSlot.CHAT));
   }
 
   /**
@@ -236,12 +240,19 @@ public class AiCredentialService {
    *
    * <p>컨트롤러는 검증·권한 판정 전에 이 값을 고정해 저장에 다시 넘긴다 — 덮어쓰기 요청(기준 없음)이라도 판정 뒤 끼어든 저장 위에 쓰면 그 판정이 무효가 되기
    * 때문이다.
+   *
+   * <p>채팅은 기준에 {@code ai.model} 키가 있으면 모델도 비교한다(WD-2029). 그때는 돌려주는 맵에도 그 키를 항상 담는다(행이 없으면 null) —
+   * 저장 트랜잭션이 이 맵으로 잠금 아래에서 다시 비교하기 때문이다.
    */
   public Map<String, LocalDateTime> pinVersions(
       AiCredentialSlot slot, Map<String, LocalDateTime> expected) {
-    Map<String, LocalDateTime> current = versions(slot);
+    boolean withChatModel =
+        slot == AiCredentialSlot.CHAT && expected != null && expected.containsKey(CHAT_MODEL_KEY);
+    List<String> keys = withChatModel ? List.of(KEY, CHAT_MODEL_KEY) : versionKeys(slot);
+    Map<String, LocalDateTime> current = versionGuard.versions(keys);
+    if (withChatModel) current.putIfAbsent(CHAT_MODEL_KEY, null);
     if (expected != null) {
-      TenantSettingsVersionGuard.requireSame(versionKeys(slot), expected, current);
+      TenantSettingsVersionGuard.requireSame(keys, expected, current);
     }
     return current;
   }
@@ -759,7 +770,7 @@ public class AiCredentialService {
         AiCredentialSlot.CLASSIFY,
         merged,
         modelBefore.equals(trimmedModel) ? List.of() : List.of("model"));
-    return versions(AiCredentialSlot.CLASSIFY);
+    return versionGuard.versions(versionKeys(AiCredentialSlot.CLASSIFY));
   }
 
   /**

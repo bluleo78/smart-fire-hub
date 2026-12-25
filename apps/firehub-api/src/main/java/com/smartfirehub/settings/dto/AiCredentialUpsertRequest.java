@@ -16,7 +16,8 @@ import java.util.Map;
  * 저장한다. 이유는 {@code SettingsService#saveChatCredential} 참고.
  *
  * <p>{@code expectedUpdatedAt}(선택, WD-2011) — 편집 충돌 판정의 기준(GET·저장 응답의 {@code updatedAtByKey}). 생략하면
- * 덮어쓰고, 맵에 키가 없으면 「그때 행이 없었다」다.
+ * 덮어쓰고, 맵에 키가 없으면 「그때 행이 없었다」다. 단 {@code ai.model} 은 키가 있을 때만 비교하며(값 null = 「그때 행이 없었다」), 키가 없으면
+ * 모델은 비교하지 않는다(WD-2029).
  */
 public record AiCredentialUpsertRequest(
     String agentType,
