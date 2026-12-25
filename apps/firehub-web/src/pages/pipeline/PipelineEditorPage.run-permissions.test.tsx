@@ -294,6 +294,21 @@ describe('읽기 전용 파이프라인 상세 — 라벨 연결 (pipeline-reado
   });
 });
 
+/** 실패한 실행 2번의 상세 — 「현재 설정으로 다시 실행」 이 보이는 화면 */
+const failedExecutionHandler = () =>
+  http.get(`${API}/pipelines/1/executions/2`, () =>
+    HttpResponse.json(
+      createExecutionDetail({
+        id: 2,
+        pipelineId: 1,
+        status: 'FAILED',
+        stepExecutions: [createStepExecution({ id: 1, stepName: '데이터 추출', status: 'FAILED' })],
+        startedAt: '2024-01-01T00:00:00Z',
+        completedAt: '2024-01-01T00:02:00Z',
+      }),
+    ),
+  );
+
 describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execute-double-click.spec, WD-208)', () => {
   const RUNNING_BODY = {
     id: 99,
@@ -324,8 +339,8 @@ describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execut
   }
 
   /**
-   * 한 act 안에서 클릭을 두 번 낸다 — 첫 클릭의 상태 변경(버튼 disabled)이 화면에 반영되기 전에 두 번째 클릭이 들어오는 경우다.
-   * 왜 user.dblClick 이 아닌가: user-event 는 클릭 사이에 다시 그리기를 흘려 두 번째 클릭이 이미 disabled 인 버튼에 닿아, 가드(ref)를 빼도 통과한다.
+   * 한 act 안에서 클릭을 두 번 낸다 — 첫 클릭의 상태 변경(버튼 잠금)이 화면에 반영되기 전에 두 번째 클릭이 들어오는 경우다.
+   * 왜 user.dblClick 이 아닌가: user-event 는 클릭 사이에 다시 그리기를 흘려 두 번째 클릭이 이미 잠긴 버튼에 닿아, 가드(ref)를 빼도 통과한다.
    */
   function doubleClickBeforeRerender(button: HTMLElement) {
     act(() => {
@@ -357,10 +372,45 @@ describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execut
     await user.click(executeBtn);
     await waitFor(() => expect(exec.state.count).toBe(1));
     exec.release();
-    // 첫 요청이 끝나 버튼이 다시 활성화되면 두 번째 실행이 정상적으로 나간다(플래그 해제 확인)
-    await waitFor(() => expect(screen.getByRole('button', { name: '실행' })).toBeEnabled());
+    // 첫 요청이 끝나 버튼 잠금이 풀리면 두 번째 실행이 정상적으로 나간다(플래그 해제 확인)
+    // aria-disabled 로 잠근 버튼은 toBeEnabled 를 늘 통과해 기다림이 헛돌므로 속성이 사라지는지를 기다린다(WD-1980)
+    await waitFor(() => expect(screen.getByRole('button', { name: '실행' })).not.toHaveAttribute('aria-disabled'));
     await user.click(screen.getByRole('button', { name: '실행' }));
     await waitFor(() => expect(exec.state.count).toBe(2));
+  });
+
+  it('「실행」 요청 중에는 disabled 가 아니라 aria-disabled 로 잠근다 (WD-1980)', async () => {
+    const exec = executeHandler();
+    const { user } = renderAt('/pipelines/1', [exec.handler, runningDetailHandler, ...pipelineEditorReadHandlers(1)], PIPELINE_PERMISSIONS);
+    const executeBtn = await screen.findByRole('button', { name: '실행' });
+
+    await user.click(executeBtn);
+    await waitFor(() => expect(exec.state.count).toBe(1));
+    // disabled 는 누른 버튼의 초점을 body 로 떨어뜨린다 — 잠금은 aria-disabled 로만 건다
+    expect(executeBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(executeBtn).not.toHaveAttribute('disabled');
+
+    exec.release();
+    await waitFor(() => expect(executeBtn).not.toHaveAttribute('aria-disabled'));
+  });
+
+  it('「재실행」 요청 중에는 disabled 가 아니라 aria-disabled 로 잠근다 (WD-1980)', async () => {
+    const exec = executeHandler();
+    const { user, location } = renderAt(
+      '/pipelines/1/executions/2',
+      [exec.handler, failedExecutionHandler(), runningDetailHandler, ...pipelineEditorReadHandlers(1)],
+      PIPELINE_PERMISSIONS,
+    );
+    const rerunBtn = await screen.findByRole('button', { name: '현재 설정으로 다시 실행' });
+
+    await user.click(rerunBtn);
+    await waitFor(() => expect(exec.state.count).toBe(1));
+    // disabled 는 누른 버튼의 초점을 body 로 떨어뜨린다 — 잠금은 aria-disabled 로만 건다
+    expect(rerunBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(rerunBtn).not.toHaveAttribute('disabled');
+
+    exec.release();
+    await waitFor(() => expect(location()).toMatch(/\/pipelines\/1\/executions\/99$/));
   });
 
   it('「재실행」 버튼을 더블클릭해도 실행 API 는 한 번만 호출된다', async () => {
@@ -369,18 +419,7 @@ describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execut
       '/pipelines/1/executions/2',
       [
         exec.handler,
-        http.get(`${API}/pipelines/1/executions/2`, () =>
-          HttpResponse.json(
-            createExecutionDetail({
-              id: 2,
-              pipelineId: 1,
-              status: 'FAILED',
-              stepExecutions: [createStepExecution({ id: 1, stepName: '데이터 추출', status: 'FAILED' })],
-              startedAt: '2024-01-01T00:00:00Z',
-              completedAt: '2024-01-01T00:02:00Z',
-            }),
-          ),
-        ),
+        failedExecutionHandler(),
         http.get(`${API}/pipelines/1/executions/99`, () =>
           HttpResponse.json(createExecutionDetail({ id: 99, pipelineId: 1, status: 'RUNNING', stepExecutions: [] })),
         ),
@@ -405,21 +444,6 @@ describe('파이프라인 실행 — 실패 안내 (pipeline-execute-error.spec,
   const RUNNING_MESSAGE = '이미 실행 중인 파이프라인입니다. 끝나면 실행 이력에서 결과를 확인하세요.';
   const RUNNING_409_BODY = { status: 409, error: 'Conflict', code: 'PIPELINE_ALREADY_RUNNING', message: RUNNING_MESSAGE };
   const DENIED = '이 파이프라인이 읽는 데이터셋의 보안 등급이 내 등급보다 높아 실행할 수 없습니다.';
-
-  /** 실패한 실행 2번의 상세 — 「현재 설정으로 다시 실행」 이 보이는 화면 */
-  const failedExecutionHandler = () =>
-    http.get(`${API}/pipelines/1/executions/2`, () =>
-      HttpResponse.json(
-        createExecutionDetail({
-          id: 2,
-          pipelineId: 1,
-          status: 'FAILED',
-          stepExecutions: [createStepExecution({ id: 1, stepName: '데이터 추출', status: 'FAILED' })],
-          startedAt: '2024-01-01T00:00:00Z',
-          completedAt: '2024-01-01T00:02:00Z',
-        }),
-      ),
-    );
 
   it('비활성 파이프라인을 실행하면 서버 사유가 토스트에 보인다', async () => {
     const exec = captureRequests('post', '/pipelines/1/execute', () =>

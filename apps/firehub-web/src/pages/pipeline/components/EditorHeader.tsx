@@ -2,6 +2,7 @@ import { ArrowLeft, Ban, Pencil, Play, RotateCcw, Save, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import { PendingButton } from '@/components/PendingButton';
 import { TruncatedTitle } from '@/components/TruncatedTitle';
 import {
   AlertDialog,
@@ -12,7 +13,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -30,7 +30,8 @@ interface EditorHeaderProps {
   dispatch: React.Dispatch<EditorAction>;
   readOnly: boolean;
   isEditing: boolean;
-  isExecutionMode: boolean;
+  /** 지금 보는 실행 id — 있으면 실행 상세 모드다. 다른 실행으로 옮기면 재실행 확인 창 상태를 버리는 키로도 쓴다(WD-1980) */
+  executionId?: number;
   /** 실행 상세 모드에서 현재 실행이 종료(FAILED/COMPLETED/CANCELLED)되었는지 — true일 때 재실행 버튼 노출 */
   canRerun?: boolean;
   /** 저장하고 성공 여부를 돌려준다(false 면 「저장 후 실행」이 실행하지 않는다) */
@@ -58,12 +59,154 @@ interface EditorHeaderProps {
 /** 재실행 버튼 이름 — 실제 동작(지금 저장된 설정으로 새 실행)을 그대로 말한다(WD-418) */
 const RERUN_LABEL = '현재 설정으로 다시 실행';
 
+/**
+ * 「재실행」 버튼과 확인 창.
+ * WD-1980: 「실행」과 같은 방식 — 버튼은 하나(PendingButton)이고 확인 창은 Trigger 없이 옆에 둔다. 요청 중 disabled 로 잠그면
+ * 누른 버튼의 초점이 body 로 떨어지고, 갈래마다 버튼을 따로 두면 조건이 바뀔 때 다시 마운트돼 초점을 잃는다.
+ * 열림 상태를 머리글이 아니라 여기에 두는 이유: 머리글은 파이프라인 id 로만 다시 마운트되므로, 머리글에 두면 창을 연 채 다른 화면으로
+ * 옮겼을 때 참으로 남아 나중에 연 실행 화면에서 누르지 않은 창이 뜬다. 버튼이 사라지면 창 상태도 함께 버려야 한다.
+ * 끝난 실행끼리 바로 옮기면(캐시에 있으면 버튼이 사라지지 않는다) 부모가 실행 id 를 key 로 주어 창을 닫는다.
+ */
+function RerunControl({
+  definitionChanged,
+  isExecuting,
+  onRerun,
+}: {
+  definitionChanged: boolean;
+  isExecuting: boolean;
+  onRerun?: () => void;
+}) {
+  const [dialogOpen, setDialogOpen] = useState(false);
+
+  /** 실행 뒤 파이프라인이 바뀌었으면 확인 창을 열고, 아니면 바로 재실행한다(WD-418) */
+  function handleClick() {
+    if (definitionChanged) {
+      setDialogOpen(true);
+    } else {
+      onRerun?.();
+    }
+  }
+
+  return (
+    <>
+      <PendingButton
+        variant="outline"
+        pending={isExecuting}
+        // 확인 창이 열리는 경우에만 스크린리더에 알린다
+        aria-haspopup={definitionChanged ? 'dialog' : undefined}
+        onClick={handleClick}
+        aria-label={RERUN_LABEL}
+        title={RERUN_LABEL}
+      >
+        <RotateCcw className="h-4 w-4" />
+        <span className="sr-only sm:not-sr-only">재실행</span>
+      </PendingButton>
+      <AlertDialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>이 실행 뒤에 파이프라인이 수정되었습니다</AlertDialogTitle>
+            <AlertDialogDescription>
+              재실행은 지금 저장된 파이프라인 설정으로 새로 실행합니다. 이 실행 당시의 SQL·설정을 그대로 재현하지
+              않으므로 결과가 다를 수 있습니다.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>취소</AlertDialogCancel>
+            <AlertDialogAction onClick={onRerun}>현재 설정으로 실행</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
+/**
+ * 「실행」 버튼과 「저장 후 실행」 확인 창 (WD-1980).
+ * 버튼은 미저장 여부와 상관없이 하나다 — 갈래마다 따로 두면 저장으로 isDirty 가 바뀔 때 다시 마운트돼 초점을 잃는다.
+ * 요청 중에는 disabled 대신 PendingButton(aria-disabled)으로 잠가 누른 버튼에 초점이 남게 하고,
+ * 확인 창은 Trigger 없이 옆에 두어 닫힐 때 alert-dialog 의 초점 복원이 이 버튼으로 돌려놓는다.
+ * 저장 중(isSaving)에도 잠근다 — 「저장 후 실행」의 저장이 도는 동안은 isExecuting 이 아직 거짓이고 isDirty 가 참이라,
+ * 다시 누르면 창이 또 열려 저장 뒤에도 낡은 문구로 남고 거기서 실행이 한 번 더 나갈 수 있었다.
+ * 열림 상태를 여기에 두는 이유는 RerunControl 과 같다 — 버튼이 사라지면 창 상태도 함께 버린다.
+ */
+function ExecuteControl({
+  isDirty,
+  showNameHint,
+  isExecuting,
+  isSaving,
+  onSave,
+  onExecute,
+}: Pick<EditorHeaderProps, 'isExecuting' | 'isSaving' | 'onSave' | 'onExecute'> & {
+  isDirty: boolean;
+  /** 이름이 비어 저장할 수 없는 상태 — 「저장 후 실행」을 끄고 이유를 창에 보인다(WD-1090) */
+  showNameHint: boolean;
+}) {
+  const [dialogOpen, setDialogOpen] = useState(false);
+
+  /** 저장하지 않은 변경이 있으면 확인 창을 열고, 없으면 바로 실행한다 */
+  function handleClick() {
+    if (isDirty) {
+      setDialogOpen(true);
+    } else {
+      onExecute();
+    }
+  }
+
+  async function handleSaveAndExecute() {
+    setDialogOpen(false);
+    // 저장이 실패하거나 무시되면(false) 실행하지 않는다 — 저장되지 않은 정의로 실행되던 결함 방지
+    const saved = await onSave();
+    if (saved === false) return;
+    onExecute();
+  }
+
+  return (
+    <>
+      <PendingButton
+        variant="outline"
+        pending={isExecuting || isSaving}
+        // 미저장일 때만 창이 열린다는 것을 스크린리더에 알린다
+        aria-haspopup={isDirty ? 'dialog' : undefined}
+        onClick={handleClick}
+      >
+        <Play className="h-4 w-4" />
+        <span className="sr-only sm:not-sr-only">실행</span>
+      </PendingButton>
+      <AlertDialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>저장하지 않은 변경사항</AlertDialogTitle>
+            <AlertDialogDescription>
+              저장하지 않은 변경사항이 있습니다. 저장 후 실행하시겠습니까?
+              {/* WD-1090: 「저장 후 실행」을 끄는 이유를 창 설명 안에 둔다 — 창이 열릴 때 설명과 함께 읽힌다 */}
+              {showNameHint && (
+                <span className="mt-2 block text-destructive">
+                  {PIPELINE_NAME_REQUIRED_MESSAGE}
+                </span>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>취소</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleSaveAndExecute}
+              disabled={showNameHint}
+            >
+              저장 후 실행
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
 export function EditorHeader({
   state,
   dispatch,
   readOnly,
   isEditing,
-  isExecutionMode,
+  executionId,
   canRerun = false,
   onSave,
   saveButtonRef,
@@ -79,7 +222,7 @@ export function EditorHeader({
   isExecuting,
   pipelineId,
 }: EditorHeaderProps) {
-  const [executeDialogOpen, setExecuteDialogOpen] = useState(false);
+  const isExecutionMode = !!executionId;
   // 권한이 없으면 실행·재실행·실행 취소·수정 버튼을 숨긴다(WD-219) — 예전엔 조회 전용 사용자에게도 보여 눌러야 403 을 받았다.
   // 데이터셋 상세(WD-139)·API 연결 목록과 같은 숨김 방식. 서버 근거는 usePipelinePermissions 주석 참고.
   const { canExecutePipeline, canWritePipeline } = usePipelinePermissions();
@@ -88,22 +231,6 @@ export function EditorHeader({
   // 편집 중 이름이 비었으면(공백만도 비어 있음) 이름 칸 아래에 입력 안내를 보인다(WD-812).
   // 저장 버튼·「저장 후 실행」도 이 값으로 끈다 — 저장 검증과 같은 판정(isPipelineNameBlank)이라 안내·버튼·검증이 어긋나지 않는다(WD-1090)
   const showNameHint = !readOnly && isPipelineNameBlank(state.name);
-
-  function handleExecuteClick() {
-    if (state.isDirty) {
-      setExecuteDialogOpen(true);
-    } else {
-      onExecute();
-    }
-  }
-
-  async function handleSaveAndExecute() {
-    setExecuteDialogOpen(false);
-    // 저장이 실패하거나 무시되면(false) 실행하지 않는다 — 저장되지 않은 정의로 실행되던 결함 방지
-    const saved = await onSave();
-    if (saved === false) return;
-    onExecute();
-  }
 
   return (
     // 모바일(375~430px)에서도 버튼이 화면 안에 들어오게 한다(WD-342) — 바깥 편집기 영역이 overflow-hidden 이라
@@ -223,40 +350,7 @@ export function EditorHeader({
         재현하지 않는다는 것을 먼저 확인받는다.
       */}
       {pipelineId !== null && isExecutionMode && canRerun && canExecutePipeline && (
-        rerunDefinitionChanged ? (
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button variant="outline" disabled={isExecuting} aria-label={RERUN_LABEL} title={RERUN_LABEL}>
-                <RotateCcw className="h-4 w-4" />
-                <span className="sr-only sm:not-sr-only">재실행</span>
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>이 실행 뒤에 파이프라인이 수정되었습니다</AlertDialogTitle>
-                <AlertDialogDescription>
-                  재실행은 지금 저장된 파이프라인 설정으로 새로 실행합니다. 이 실행 당시의 SQL·설정을 그대로 재현하지
-                  않으므로 결과가 다를 수 있습니다.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>취소</AlertDialogCancel>
-                <AlertDialogAction onClick={onRerun}>현재 설정으로 실행</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        ) : (
-          <Button
-            variant="outline"
-            disabled={isExecuting}
-            onClick={onRerun}
-            aria-label={RERUN_LABEL}
-            title={RERUN_LABEL}
-          >
-            <RotateCcw className="h-4 w-4" />
-            <span className="sr-only sm:not-sr-only">재실행</span>
-          </Button>
-        )
+        <RerunControl key={executionId} definitionChanged={rerunDefinitionChanged} isExecuting={isExecuting} onRerun={onRerun} />
       )}
 
       {/*
@@ -279,54 +373,14 @@ export function EditorHeader({
 
       {/* Execute button — 조회/편집 모두에서 표시 (실행 상세에서는 숨김). pipeline:execute 가 없으면 숨김(WD-219) */}
       {pipelineId !== null && !isExecutionMode && canExecutePipeline && (
-        <>
-          {state.isDirty ? (
-            <AlertDialog open={executeDialogOpen} onOpenChange={setExecuteDialogOpen}>
-              <AlertDialogTrigger asChild>
-                <Button
-                  variant="outline"
-                  disabled={isExecuting}
-                  onClick={handleExecuteClick}
-                >
-                  <Play className="h-4 w-4" />
-                  <span className="sr-only sm:not-sr-only">실행</span>
-                </Button>
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>저장하지 않은 변경사항</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    저장하지 않은 변경사항이 있습니다. 저장 후 실행하시겠습니까?
-                    {/* WD-1090: 「저장 후 실행」을 끄는 이유를 창 설명 안에 둔다 — 창이 열릴 때 설명과 함께 읽힌다 */}
-                    {showNameHint && (
-                      <span className="mt-2 block text-destructive">
-                        {PIPELINE_NAME_REQUIRED_MESSAGE}
-                      </span>
-                    )}
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>취소</AlertDialogCancel>
-                  <AlertDialogAction
-                    onClick={handleSaveAndExecute}
-                    disabled={showNameHint}
-                  >
-                    저장 후 실행
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          ) : (
-            <Button
-              variant="outline"
-              disabled={isExecuting}
-              onClick={onExecute}
-            >
-              <Play className="h-4 w-4" />
-              <span className="sr-only sm:not-sr-only">실행</span>
-            </Button>
-          )}
-        </>
+        <ExecuteControl
+          isDirty={state.isDirty}
+          showNameHint={showNameHint}
+          isExecuting={isExecuting}
+          isSaving={isSaving}
+          onSave={onSave}
+          onExecute={onExecute}
+        />
       )}
 
       {/* 수정 버튼 — 조회 모드에서만 표시 (실행 상세에서는 숨김). pipeline:write 가 없으면 숨김(WD-219) */}

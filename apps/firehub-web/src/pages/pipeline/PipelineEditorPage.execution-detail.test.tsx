@@ -11,6 +11,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { leaveTo } from '@/test/leaveTo';
 import type { ExecutionDetailResponse, UpdatePipelineRequest } from '@/types/pipeline';
 
 import {
@@ -149,6 +150,69 @@ describe('실행 상세 — 재실행 버튼 (pipeline-execution-detail.spec, �
     await waitFor(() => expect(location()).toBe('/pipelines/1/executions/99'));
     expect(await findToast('현재 설정으로 파이프라인을 다시 실행했습니다.')).toBeVisible();
     expect(execute.calls).toHaveLength(1);
+  });
+});
+
+describe('실행·재실행 확인 창은 버튼과 함께 사라진다 (WD-1980)', () => {
+  /** 파이프라인(01-02 에 수정됨)과 그 앞(2번)·뒤(3번)에 돈 끝난 실행 둘을 두고 주소 path 로 연다 */
+  function openRoutes(path: string) {
+    const finished = (id: number, createdAt: string) =>
+      executionDetailHandler(() => createExecutionDetail({ id, pipelineId: 1, status: 'FAILED', createdAt, stepExecutions: [] }), id).handler;
+    return renderEditorRoutes(PipelineEditorPage, {
+      path,
+      handlers: [
+        http.get(API + '/pipelines/1', () => HttpResponse.json(createPipelineDetail({ id: 1, updatedAt: '2024-01-02T00:00:00Z' }))),
+        finished(2, '2024-01-01T00:00:00Z'),
+        finished(3, '2024-01-03T00:00:00Z'),
+      ],
+      readPipelineId: 1,
+    });
+  }
+
+  it('재실행 창을 연 채 개요로 옮긴 뒤 끝난 실행을 다시 열어도 확인 창이 저절로 뜨지 않는다', async () => {
+    const { user } = openRoutes('/pipelines/1/executions/2');
+    await user.click(await screen.findByRole('button', { name: '현재 설정으로 다시 실행' }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+
+    leaveTo('/pipelines/1');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    leaveTo('/pipelines/1/executions/2');
+
+    expect(await screen.findByText('실행 정보')).toBeVisible();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('button', { name: '현재 설정으로 다시 실행' })).toBeVisible();
+  });
+
+  it('재실행 창을 연 채 이미 읽어 둔 다른 끝난 실행으로 바로 옮기면 창이 닫힌다', async () => {
+    // 3번을 먼저 열어 캐시에 둔다 — 그래야 2번에서 옮길 때 재실행 버튼이 사라지지 않고 이어진다
+    const { user, location } = openRoutes('/pipelines/1/executions/3');
+    expect(await screen.findByRole('button', { name: '현재 설정으로 다시 실행' })).toBeVisible();
+    leaveTo('/pipelines/1/executions/2');
+    await waitFor(() => expect(location()).toBe('/pipelines/1/executions/2'));
+    await user.click(await screen.findByRole('button', { name: '현재 설정으로 다시 실행' }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+
+    // 3번은 수정 뒤에 돈 실행이라 「이 실행 뒤에 수정되었습니다」 창이 남으면 틀린 안내다
+    leaveTo('/pipelines/1/executions/3');
+    await waitFor(() => expect(location()).toBe('/pipelines/1/executions/3'));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByRole('button', { name: '현재 설정으로 다시 실행' })).toBeVisible();
+  });
+
+  it('「저장 후 실행」 창을 연 채 실행 상세를 다녀와도 창이 저절로 뜨지 않는다', async () => {
+    const { user } = openRoutes('/pipelines/1');
+    await user.click(await screen.findByRole('button', { name: '수정' }));
+    await user.type(await screen.findByRole('textbox', { name: '파이프라인 이름' }), ' 고침');
+    await user.click(screen.getByRole('button', { name: '실행' }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+
+    leaveTo('/pipelines/1/executions/2');
+    expect(await screen.findByText('실행 정보')).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    leaveTo('/pipelines/1');
+
+    expect(await screen.findByRole('button', { name: '실행' })).toBeVisible();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });
 

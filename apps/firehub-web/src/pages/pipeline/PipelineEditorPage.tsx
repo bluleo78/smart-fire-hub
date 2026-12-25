@@ -686,7 +686,7 @@ function PipelineEditorPageContent({
 
   /**
    * 수동 실행 요청이 진행 중인지 표시하는 플래그(WD-208) — 「실행」·「재실행」·「저장 후 실행」이 함께 쓴다.
-   * 버튼의 disabled={isExecuting}(mutation isPending)은 다시 그려진 뒤에야 반영돼, 더블클릭의 두 번째 클릭이
+   * 버튼 잠금(PendingButton 의 aria-disabled, mutation isPending)은 다시 그려진 뒤에야 반영돼, 더블클릭의 두 번째 클릭이
    * 그 전에 들어오면 같은 초에 수동 실행이 2건 생기고 APPEND 출력 행이 두 배가 됐다. ref 는 클릭 즉시 바뀌므로
    * 요청이 끝날 때(성공·실패 모두)까지 들어온 클릭을 무시할 수 있다.
    */
@@ -955,7 +955,7 @@ function PipelineEditorPageContent({
         dispatch={dispatch}
         readOnly={readOnly}
         isEditing={isEditing}
-        isExecutionMode={!!executionId}
+        executionId={executionId}
         canRerun={canRerun}
         onSave={handleSave}
         saveButtonRef={saveButtonRef}
