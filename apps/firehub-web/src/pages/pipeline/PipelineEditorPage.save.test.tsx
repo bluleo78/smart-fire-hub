@@ -38,6 +38,7 @@ import {
   findStepNode,
   nodeButton,
   pipelineEditorReadHandlers,
+  previewOk,
   renderEditorRoutes,
   renderPipeline,
   selectStepNode,
@@ -79,6 +80,44 @@ async function openStep(name: string) {
 async function startEdit(user: UserEvent) {
   await user.click(await screen.findByRole('button', { name: '수정' }));
   await screen.findByRole('button', { name: '저장' });
+}
+
+/** 「취소」를 눌러 확인 창 없이 바로 보기 모드로 돌아가는지 본다 — 미저장 변경이 없다는 뜻이다 */
+async function cancelWithoutConfirm(user: UserEvent) {
+  await user.click(screen.getByRole('button', { name: '취소' }));
+  expect(await screen.findByRole('button', { name: '수정' })).toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+}
+
+/** 고급 설정의 숫자 칸 — 절이 접혀 있으면 편다 */
+async function advancedField(user: UserEvent, label: string) {
+  const toggle = await screen.findByRole('button', { name: /^고급 설정$/ });
+  if (!screen.queryByLabelText(label)) await user.click(toggle);
+  return screen.findByLabelText(label);
+}
+
+/**
+ * 실행 목록 폴링이 RUNNING → COMPLETED 를 보면 상세가 재조회된다(#733). 상세 응답은 첫 GET 인지에 따라 detailOf 가 정한다.
+ * 폴링 주기가 5초라 시험이 가짜 시계(fakeIntervals·advance)로 주기를 앞당긴다.
+ */
+function refetchAfterRun(
+  detailOf: (isFirst: boolean) => PipelineDetailResponse,
+  otherHandlers: RequestHandler[] = pipelineEditorReadHandlers(1),
+) {
+  let listCalls = 0;
+  let detailCalls = 0;
+  const handlers: RequestHandler[] = [
+    http.get(`${API}/pipelines/1/executions`, () => {
+      listCalls += 1;
+      return HttpResponse.json(createPageResponse([createExecution({ id: 475, status: listCalls === 1 ? 'RUNNING' : 'COMPLETED' })]));
+    }),
+    http.get(`${API}/pipelines/1`, () => {
+      detailCalls += 1;
+      return HttpResponse.json(detailOf(detailCalls === 1));
+    }),
+    ...otherHandlers,
+  ];
+  return { handlers, detailCalls: () => detailCalls };
 }
 
 /** 패널의 「스텝 삭제」 — 노드 모서리 X(아이콘만)와 구분하려고 글자가 있는 것만 거른다 */
@@ -174,30 +213,12 @@ describe('편집기 저장 — 취소 복원 기준 (pipeline-editor-cancel-base
     });
   }
 
-  /**
-   * 실행 목록 폴링이 RUNNING → COMPLETED 를 보면 상세가 재조회된다(#733). 재조회 응답에는 「다른 탭에서 바뀐」 sql1 설명이 담겨 있다.
-   * 첫 번째 상세 GET 만 옛 값, 이후는 새 값. 폴링 주기가 5초라 시험이 가짜 시계(fakeIntervals·advance)로 주기를 앞당긴다.
-   */
-  function refetchAfterRun() {
-    let listCalls = 0;
-    let detailCalls = 0;
-    const handlers: RequestHandler[] = [
-      http.get(`${API}/pipelines/1/executions`, () => {
-        listCalls += 1;
-        return HttpResponse.json(createPageResponse([createExecution({ id: 475, status: listCalls === 1 ? 'RUNNING' : 'COMPLETED' })]));
-      }),
-      http.get(`${API}/pipelines/1`, () => {
-        detailCalls += 1;
-        return HttpResponse.json(baselineDetail(detailCalls === 1 ? 'old-desc' : 'other-tab'));
-      }),
-      ...pipelineEditorReadHandlers(1),
-    ];
-    return { handlers, detailCalls: () => detailCalls };
-  }
+  /** 재조회 응답에는 「다른 탭에서 바뀐」 sql1 설명이 담겨 있다 */
+  const refetchSql1 = () => refetchAfterRun((isFirst) => baselineDetail(isFirst ? 'old-desc' : 'other-tab'));
 
   it('편집 중(미저장 변경 있음)에는 재조회가 입력을 덮지 않고, 취소하면 최신 서버 값으로 돌아간다', async () => {
     fakeIntervals();
-    const mock = refetchAfterRun();
+    const mock = refetchSql1();
     const { user, queryClient } = renderEditor(mock.handlers);
     await startEdit(user);
     expect(await openStep('sql1')).toHaveValue('old-desc');
@@ -218,7 +239,7 @@ describe('편집기 저장 — 취소 복원 기준 (pipeline-editor-cancel-base
 
   it('보기 모드에서는 재조회 결과가 열린 스텝 패널과 취소 기준에 반영된다', async () => {
     fakeIntervals();
-    const mock = refetchAfterRun();
+    const mock = refetchSql1();
     const { user } = renderEditor(mock.handlers);
     expect(await openStep('sql1')).toHaveValue('old-desc');
 
@@ -232,6 +253,186 @@ describe('편집기 저장 — 취소 복원 기준 (pipeline-editor-cancel-base
     await user.click(screen.getByRole('button', { name: '취소' }));
     await user.click(await screen.findByRole('button', { name: '변경사항 취소' }));
     expect(await openStep('sql1')).toHaveValue('other-tab');
+  });
+});
+
+// WD-2005 — 재조회가 스텝의 tempId 를 지키므로 API 호출 패널은 서버 설정이 달라졌을 때만 다시 마운트한다
+describe('편집기 저장 — 재조회와 API 호출 패널 (WD-2005)', () => {
+  /**
+   * 실행이 끝난 뒤의 상세 GET 은 설명이 바뀌고, 그 밖의 스텝 값은 first·refetched 로 정한다.
+   * 두 응답의 차이만 다시 마운트의 까닭이 된다.
+   */
+  function apiRefetch(first: Partial<PipelineStepResponse>, refetched: Partial<PipelineStepResponse>) {
+    const detail = (isFirst: boolean) => {
+      const step = createStep({
+        id: 11,
+        name: 'api1',
+        description: isFirst ? 'old-desc' : 'other-tab',
+        scriptType: 'API_CALL',
+        scriptContent: '',
+        ...(isFirst ? first : refetched),
+      });
+      return createPipelineDetail({ id: 1, steps: [step] });
+    };
+    return refetchAfterRun(detail, [
+      // API 호출 패널이 연결 콤보박스를 채우려고 조회한다
+      http.get(`${API}/api-connections/selectable`, () => HttpResponse.json([])),
+      // 출력이 지정되면 스텝 패널이 그 데이터셋의 PK 를 확인하려고 상세를 읽는다
+      http.get(`${API}/datasets/5`, () => HttpResponse.json(createDatasetDetail({ id: 5 }))),
+      ...pipelineEditorReadHandlers(1, { datasets: [{ id: 5, name: '지정 출력', tableName: 'designated' }] }),
+    ]).handlers;
+  }
+
+  /** 헤더 값만 다른 API 설정 */
+  const withHeader = (value: string): Partial<PipelineStepResponse> => ({
+    apiConfig: { customUrl: 'https://a.example/x', method: 'GET', headers: { 'X-A': value } },
+  });
+
+  /** 헤더 절은 접힌 채 시작한다 — 접혀 있으면 펴고 첫 줄의 값 칸을 준다(패널은 지연 로드라 절 버튼을 기다린다) */
+  async function headerValue(user: UserEvent) {
+    const toggle = await screen.findByRole('button', { name: '헤더' });
+    if (!screen.queryByPlaceholderText('application/json')) await user.click(toggle);
+    return screen.getByPlaceholderText('application/json');
+  }
+
+  async function openHeader(refetchedHeader: string) {
+    fakeIntervals();
+    const { user } = renderEditor(apiRefetch(withHeader('v1'), withHeader(refetchedHeader)));
+    await startEdit(user);
+    await openStep('api1');
+    const input = await headerValue(user);
+    expect(input).toHaveValue('v1');
+    return { user, input };
+  }
+
+  /** 폴링 주기만큼 앞당겨 재조회 결과(바뀐 설명)가 패널에 반영될 때까지 기다린다 */
+  async function refetch() {
+    await advance(POLL_MS);
+    await vi.waitFor(() => expect(descField()).toHaveValue('other-tab'));
+  }
+
+  it('다른 탭이 헤더를 바꿨으면 열어 둔 패널이 새 헤더를 보인다', async () => {
+    const { user } = await openHeader('v2');
+    await refetch();
+    expect(await headerValue(user)).toHaveValue('v2');
+  });
+
+  it('설정이 같은 재조회는 패널 안의 초점을 지킨다', async () => {
+    const { input } = await openHeader('v1');
+    act(() => input.focus());
+    await refetch();
+    expect(input).toHaveFocus();
+  });
+
+  // 패널이 남으면 출력 정책이 바뀐 것을 사용자의 변경으로 알고 대상 컬럼(id_1 → id)을 고쳐 미저장 상태가 된다
+  it('출력만 자동에서 지정으로 바뀐 재조회는 매핑을 고치지 않고 미저장 상태도 만들지 않는다', async () => {
+    fakeIntervals();
+    const apiConfig = {
+      customUrl: 'https://a.example/x',
+      method: 'GET',
+      fieldMappings: [{ sourceField: 'id', targetColumn: 'id_1' }],
+    };
+    const { user } = renderEditor(
+      apiRefetch(
+        { apiConfig, outputDatasetId: 900, outputAutoGenerated: true },
+        { apiConfig, outputDatasetId: 5, outputAutoGenerated: false },
+      ),
+    );
+    await startEdit(user);
+    await openStep('api1');
+    expect(await screen.findByLabelText('대상 컬럼 1')).toHaveValue('id_1');
+
+    await refetch();
+    expect(await screen.findByLabelText('대상 컬럼 1')).toHaveValue('id_1');
+    await cancelWithoutConfirm(user);
+  });
+
+  // 패널이 저장 뒤에도 남으므로, 늦게 온 응답이 빈 매핑을 채우면 보기 모드에서 미저장 상태가 된다
+  it('테스트 호출 도중 저장하면 늦게 온 응답이 매핑을 채우지 않고 미저장 상태도 만들지 않는다', async () => {
+    let description = 'old-desc';
+    let detailCalls = 0;
+    const gate = createGate();
+    const preview = captureRequests('post', '/pipelines/api-call/preview', async () => {
+      await gate.promise;
+      return previewOk({ rawJson: '[{"item_id":1}]', rows: [{ item_id: '1' }], columns: ['item_id'], totalExtractedRows: 1 });
+    });
+    const { user, queryClient } = renderEditor([
+      preview.handler,
+      http.get(`${API}/api-connections/selectable`, () => HttpResponse.json([])),
+      http.put(`${API}/pipelines/1`, async ({ request }) => {
+        description = ((await request.json()) as UpdatePipelineRequest).steps[0].description ?? '';
+        return HttpResponse.json({ updatedAt: V1 });
+      }),
+      http.get(`${API}/pipelines/1`, () => {
+        detailCalls += 1;
+        const step = createStep({ id: 11, name: 'api1', description, scriptType: 'API_CALL', scriptContent: '', ...withHeader('v1') });
+        return HttpResponse.json(createPipelineDetail({ id: 1, steps: [step] }));
+      }),
+      ...pipelineEditorReadHandlers(1),
+    ]);
+    await startEdit(user);
+    await openStep('api1');
+    await user.click(await screen.findByRole('button', { name: '테스트 호출' }));
+    await waitFor(() => expect(preview.calls).toHaveLength(1));
+
+    await fill(user, descField() as HTMLTextAreaElement, 'new-desc');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await screen.findByRole('button', { name: '수정' });
+    await waitFor(() => expect(detailCalls).toBeGreaterThanOrEqual(2));
+    await settled(queryClient);
+
+    gate.release();
+    // 응답 처리가 끝났다 — 패널이 남아 결과는 보인다
+    await screen.findByText('호출 URL');
+    expect(screen.queryByLabelText('응답 필드 1')).toBeNull();
+    await startEdit(user);
+    await cancelWithoutConfirm(user);
+  });
+
+  // 무효 원문은 저장되지 않아 미저장 변경으로 치지 않는다 — 재조회가 막히지 않는다
+  it.each([
+    ['다른 탭이 그 값을 바꿨으면 새 값을 보인다', 45_000, '45000'],
+    ['설정이 그대로면 치던 원문을 지킨다', 30_000, '1e'],
+  ])('API 호출 숫자 칸에 잘못된 값을 둔 채 재조회: %s', async (_label, refetched, shown) => {
+    fakeIntervals();
+    const withTimeout = (timeoutMs: number) => ({ apiConfig: { customUrl: 'https://a.example/x', method: 'GET', timeoutMs } });
+    const { user } = renderEditor(apiRefetch(withTimeout(30_000), withTimeout(refetched)));
+    await startEdit(user);
+    await openStep('api1');
+    await fill(user, await advancedField(user, '요청 타임아웃 (ms)'), '1e');
+    await refetch();
+    expect(await advancedField(user, '요청 타임아웃 (ms)')).toHaveValue(shown);
+  });
+
+  // 닫힌 스텝의 칸은 서버 값이 바뀐 것을 스스로 알 수 없다 — 다시 열 때 옛 원문을 읽지 않아야 한다
+  it('닫아 둔 AI 분류 스텝의 배치 크기를 다른 탭이 바꿨으면 옛 원문 대신 새 값을 보인다', async () => {
+    fakeIntervals();
+    const label = '배치 크기 (1~100)';
+    const mock = refetchAfterRun((isFirst) =>
+      createPipelineDetail({
+        id: 1,
+        steps: [
+          createStep({ id: 11, name: 'sql1', description: isFirst ? 'old-desc' : 'other-tab', scriptType: 'SQL', scriptContent: 'SELECT 1' }),
+          createStep({
+            id: 12,
+            name: 'ai1',
+            scriptType: 'AI_CLASSIFY',
+            scriptContent: undefined,
+            stepOrder: 1,
+            aiConfig: { prompt: '분류하세요', outputColumns: [{ name: 'label', type: 'TEXT' }], batchSize: isFirst ? 20 : 30 },
+          }),
+        ],
+      }),
+    );
+    const { user } = renderEditor(mock.handlers);
+    await startEdit(user);
+    await openStep('ai1');
+    await fill(user, await advancedField(user, label), '1e');
+    await openStep('sql1');
+    await vi.waitFor(() => expect(descField()).toHaveValue('old-desc'));
+    await refetch();
+    await openStep('ai1');
+    expect(await advancedField(user, label)).toHaveValue('30');
   });
 });
 
@@ -434,14 +635,10 @@ describe('편집기 저장 — 동시 편집 충돌 (pipeline-editor-edit-confli
   it('「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답이 입력 중인 숫자 칸의 무효 원문을 버리지 않는다 (WD-1740)', async () => {
     const server = versionedServer({ withAiStep: true });
     const { user } = renderEditor(server.handlers);
-    /** ai1 패널의 배치 크기 칸 — 고급 설정이 접혀 있으면 편다 */
+    /** ai1 패널의 배치 크기 칸 */
     async function openBatchSize() {
       await selectStepNode('ai1');
-      await screen.findByRole('button', { name: /^고급 설정$/ });
-      if (!screen.queryByLabelText('배치 크기 (1~100)')) {
-        await user.click(screen.getByRole('button', { name: /^고급 설정$/ }));
-      }
-      return screen.findByLabelText('배치 크기 (1~100)');
+      return advancedField(user, '배치 크기 (1~100)');
     }
 
     await editDesc(user, 'mine');

@@ -7,8 +7,13 @@
 
 import type { Locator, Page } from '@playwright/test';
 
-import { createExecutionDetail, createPipelineDetail, createStep } from '../../factories/pipeline.factory';
-import { mockApi } from '../../fixtures/api-mock';
+import {
+  createExecution,
+  createExecutionDetail,
+  createPipelineDetail,
+  createStep,
+} from '../../factories/pipeline.factory';
+import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { waitTwoFrames } from '../../fixtures/frames';
 import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
@@ -426,5 +431,55 @@ test.describe('파이프라인 실행 취소 버튼 초점 (WD-1980)', { tag: '@
     await mockExecution(page, { status: 'COMPLETED', completedAt: '2026-10-31T10:01:00' });
     await expect(rerunButton(page)).toBeVisible();
     await expect(back).toBeFocused();
+  });
+});
+
+test.describe('실행이 끝날 때의 스텝 카드 초점 (WD-2005)', { tag: '@input' }, () => {
+  const EXECUTIONS_PATH = '/api/v1/pipelines/1/executions';
+  /** 완료 뒤 상세에만 있는 설명 — 내용이 달라야 재조회가 화면에 반영됐는지 알 수 있다 */
+  const AFTER_RUN = '실행 뒤 설명';
+
+  test('실행이 끝나 상세를 다시 읽어도 초점이 같은 스텝 카드에 남는다', async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+    await setupPipelineEditorMocks(page, 1);
+
+    const mockDetail = (description: string) =>
+      mockApi(
+        page,
+        'GET',
+        '/api/v1/pipelines/1',
+        createPipelineDetail({
+          id: 1,
+          updatedAt: V1,
+          steps: [
+            createStep({ id: 11, name: 's1', description, scriptContent: 'SELECT 1', stepOrder: 0 }),
+            createStep({ id: 12, name: 's2', scriptContent: 'SELECT 2', stepOrder: 1 }),
+          ],
+        }),
+      );
+    const mockExecutions = (status: 'RUNNING' | 'COMPLETED') =>
+      mockApi(page, 'GET', EXECUTIONS_PATH, createPageResponse([createExecution({ id: 99, pipelineId: 1, status })]));
+    await mockDetail('');
+    await mockExecutions('RUNNING');
+    // RUNNING 목록을 먼저 받아야 「끝남」으로 바뀐 것을 편집기가 알아챈다 — 카드가 그려진 것만으로는 두 요청의 순서를 모른다
+    const runningList = page.waitForResponse((res) => new URL(res.url()).pathname === EXECUTIONS_PATH);
+    await page.goto('/pipelines/1');
+
+    const cards = page.locator('.react-flow__node');
+    await expect(cards).toHaveCount(2);
+    await runningList;
+    const second = cards.filter({ hasText: 's2' });
+    const dataId = await second.getAttribute('data-id');
+    await second.focus();
+    await expect(second).toBeFocused();
+
+    // 실행 목록이 COMPLETED 로 바뀌면 편집기가 상세를 다시 읽으므로 상세를 먼저 바꿔 둔다. 폴링 주기만큼 기다린다
+    await mockDetail(AFTER_RUN);
+    await mockExecutions('COMPLETED');
+    await expect(cards.filter({ hasText: AFTER_RUN })).toHaveCount(1, { timeout: 15_000 });
+    // 카드가 새로 만들어진다면 그 뒤에 초점이 빠지므로, 그려질 틈을 주고 본다
+    await waitTwoFrames(page);
+    await expect(second).toBeFocused();
+    await expect(second).toHaveAttribute('data-id', dataId!);
   });
 });

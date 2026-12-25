@@ -566,7 +566,7 @@ export function PipelineCanvas({
           ([id, size]) => prev.get(id)?.width !== size.width || prev.get(id)?.height !== size.height,
         );
         if (changed.length === 0) return prev;
-        // 재조회마다 tempId 가 새로 생기므로, 지금 steps 에 없는 id 는 버려 쌓이지 않게 한다
+        // 삭제·취소·다른 파이프라인으로 사라진 스텝의 id 는, 지금 steps 에 없으면 버려 쌓이지 않게 한다
         const stepIds = new Set(state.steps.map((s) => s.tempId));
         return new Map([...[...prev].filter(([id]) => stepIds.has(id)), ...changed]);
       });

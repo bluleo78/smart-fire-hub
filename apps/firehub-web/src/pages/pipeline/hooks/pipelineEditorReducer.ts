@@ -48,6 +48,11 @@ export interface EditorStep {
   aiConfig?: AiClassifyConfig;
   pythonConfig?: PythonStepConfig;
   apiConnectionId?: number | null;
+  /**
+   * 화면 전용(WD-2005) — 재조회한 서버 설정이 화면과 다를 때 오른다(기준은 inheritTempIds). 저장 요청에는 싣지 않는다.
+   * 오르면 API 호출 패널이 다시 마운트되고, 숫자 칸에 맡겨 둔 옛 무효 원문을 더는 읽지 않는다(integerDraftStepPrefix).
+   */
+  configVersion?: number;
 }
 
 export interface ValidationError {
@@ -316,7 +321,7 @@ export function pipelineEditorReducer(
 }
 
 /**
- * 새로 불러온 스텝(tempId 가 새로 생긴다)마다 known 의 같은 스텝을 찾는다 — 못 찾은 스텝은 담지 않는다.
+ * 새로 불러온 스텝(tempId 가 새로 만들어져 있다)마다 known 의 같은 스텝을 찾는다 — 못 찾은 스텝은 담지 않는다.
  * 서버 id 로 잇고, 안 되면 이름으로 잇는다(방금 저장한 새 스텝은 아직 id 가 없다). 저장이 이름의 앞뒤 공백을 떼므로 떼고 견준다(WD-1969).
  */
 function matchSteps(incoming: EditorStep[], known: EditorStep[]): Map<string, EditorStep> {
@@ -334,6 +339,43 @@ function matchSteps(incoming: EditorStep[], known: EditorStep[]): Map<string, Ed
     if (match) matches.set(step.tempId, match);
   }
   return matches;
+}
+
+/**
+ * 같은 파이프라인을 다시 불러온 상태(incoming)의 같은 스텝에 화면(current)의 tempId 를 물려준다(WD-2005).
+ * 캔버스 노드 id 가 tempId 라, 새 id 를 쓰면 카드가 모두 새로 만들어져 카드에 있던 키보드 초점이 body 로 빠진다.
+ * 이름으로도 잇기 때문에 물려받을 tempId 를 다른 스텝이 이미 쓰고 있을 수 있다(같은 이름 둘, 지운 스텝의 이름 재사용) — 그때는 자기 것을 둔다.
+ */
+function inheritTempIds(incoming: PipelineEditorState, current: PipelineEditorState): PipelineEditorState {
+  if (incoming.pipelineId !== current.pipelineId) return incoming;
+  const matches = matchSteps(incoming.steps, current.steps);
+  const used = new Set(incoming.steps.map((s) => s.tempId));
+  const renamed = new Map<string, string>();
+  for (const step of incoming.steps) {
+    const tempId = matches.get(step.tempId)?.tempId;
+    if (tempId === undefined || used.has(tempId)) continue;
+    used.add(tempId);
+    renamed.set(step.tempId, tempId);
+  }
+  const rename = (tempId: string) => renamed.get(tempId) ?? tempId;
+  return {
+    ...incoming,
+    steps: incoming.steps.map((step) => {
+      const match = matches.get(step.tempId);
+      const next = { ...step, tempId: rename(step.tempId), dependsOnTempIds: step.dependsOnTempIds.map(rename) };
+      if (!match) return next;
+      // 화면이 서버 설정을 다시 읽어야 하는지 — API 호출 패널이 마운트 때 기준으로 삼는 값 전부를 견줘, 하나라도 다를 때만 번호를 올린다.
+      // 설정 내용(헤더·쿼리 행), 연결(테스트 호출 결과), 출력 자동 여부(자동 채움 매핑 — 남은 패널은 서버의 변화를 사용자의 변경으로 안다).
+      // AI 분류 설정도 견준다 — 그 패널은 다시 마운트하지 않지만, 닫혀 있던 스텝의 숫자 칸이 옛 무효 원문으로 새 값을 가리지 않게 한다.
+      // 마운트 때 값을 붙드는 상태를 패널에 더하면 여기도 살펴야 한다. 연결 없음은 화면 편집이 null, 상세 변환이 undefined 다.
+      const changed =
+        JSON.stringify(step.apiConfig) !== JSON.stringify(match.apiConfig) ||
+        JSON.stringify(step.aiConfig) !== JSON.stringify(match.aiConfig) ||
+        (step.apiConnectionId ?? null) !== (match.apiConnectionId ?? null) ||
+        (step.outputDatasetId == null) !== (match.outputDatasetId == null);
+      return { ...next, configVersion: (match.configVersion ?? 0) + (changed ? 1 : 0) };
+    }),
+  };
 }
 
 /**
@@ -594,9 +636,9 @@ function reduceEditorAction(
       };
 
     case 'RESTORE_SNAPSHOT':
-      // 편집 취소 — 스냅샷을 그대로 복원하고 선택·검증 오류는 비운다(기존 취소 동작과 동일)
+      // 편집 취소 — 스냅샷 내용을 복원하고 선택·검증 오류는 비운다(기존 취소 동작과 동일). 같은 스텝의 tempId 는 화면 것을 지킨다(WD-2005)
       return {
-        ...action.payload,
+        ...inheritTempIds(action.payload, state),
         selectedStepId: null,
         isDirty: false,
         validationErrors: [],
@@ -606,12 +648,11 @@ function reduceEditorAction(
       // 미저장 변경이 있으면 서버 재조회가 사용자의 편집을 덮지 않는다.
       // 판단을 리듀서에서 하는 이유: 렌더 시점의 isDirty 로 판단하면 그 사이 입력된 변경을 덮을 수 있다.
       if (state.isDirty) return state;
-      // 재조회로 tempId 가 새로 만들어지므로 선택된 스텝을 다시 찾아 패널이 닫히지 않게 한다
-      const matches = matchSteps(action.payload.steps, state.steps);
-      const selectedStepId =
-        action.payload.steps.find((s) => matches.get(s.tempId)?.tempId === state.selectedStepId)?.tempId ?? null;
+      // 화면의 tempId 를 물려줘 카드가 다시 만들어지지 않게 한다(WD-2005). 선택한 스텝이 사라졌으면 선택을 비운다
+      const incoming = inheritTempIds(action.payload, state);
+      const selectedStepId = incoming.steps.find((s) => s.tempId === state.selectedStepId)?.tempId ?? null;
       return {
-        ...keepCurrentPositions(state, action.payload),
+        ...keepCurrentPositions(state, incoming),
         selectedStepId,
         isDirty: false,
         validationErrors: [],

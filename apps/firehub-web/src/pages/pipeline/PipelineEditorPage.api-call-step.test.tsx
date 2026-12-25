@@ -26,6 +26,7 @@ import {
   createGate,
   fill,
   pipelineEditorReadHandlers,
+  previewOk,
   renderPipeline,
   type SavedStep,
   savedSteps,
@@ -38,20 +39,6 @@ const CONNECTIONS: ApiConnectionSelectable[] = [
   { id: 1, name: '공공 데이터 API', authType: 'API_KEY', baseUrl: 'https://api.data.go.kr' },
   { id: 2, name: '내부 서비스 API', authType: 'BEARER', baseUrl: 'https://internal.example.com' },
 ];
-
-/** 미리보기 성공 응답 기본 틀 — 시험이 덮을 필드만 넘긴다 */
-function previewOk(overrides: Record<string, unknown> = {}) {
-  return {
-    success: true,
-    rawJson: '[]',
-    rows: [],
-    columns: [],
-    totalExtractedRows: 0,
-    errorMessage: null,
-    resolvedUrl: 'https://example.com/api',
-    ...overrides,
-  };
-}
 
 /**
  * 새 파이프라인 편집기를 열고 스텝 하나를 API 호출 유형으로 바꿔 설정 패널까지 연다.

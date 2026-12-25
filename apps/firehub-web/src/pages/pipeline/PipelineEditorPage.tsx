@@ -393,7 +393,7 @@ function PipelineEditorPageContent({
    * 바뀌는 커밋에서 표시를 무조건 지우고, 선택된 스텝이 그 묶음에 없을 때(= 실제로 새로 생긴 스텝)만 포커스를 준다.
    *
    * WD-672: 추가가 혼자 무시되면 리듀서가 같은 상태를 돌려줘 다시 그려지지 않고, 표시를 지울 effect 도 돌지 않았다 — 표시가 남아 있다가
-   * 나중의 서버 재조회(tempId 가 새로 만들어지고 선택이 이름으로 새 id 에 다시 붙는다)를 새 스텝으로 오인해 포커스를 뺏었다. 그래서 추가를
+   * 나중의 서버 재조회(그때는 tempId 가 새로 만들어졌다 — WD-2005 부터는 같은 스텝의 tempId 를 지킨다)를 새 스텝으로 오인해 포커스를 뺏었다. 그래서 추가를
    * 보낼 때 요청 번호(state)도 함께 올려, 추가가 반영됐든 무시됐든 그 커밋에서 effect 가 반드시 돌아 표시를 소비·제거하게 한다.
    * 「그때 있던 스텝」 묶음도 추가를 보낼 때만 만든다 — 예전처럼 매 커밋(이름 입력 한 글자마다)마다 Set 을 새로 만들지 않는다.
    */
@@ -533,7 +533,7 @@ function PipelineEditorPageContent({
     if (integerDrafts.size === 0) return ids;
     const keys = [...integerDrafts.keys()];
     for (const s of state.steps) {
-      const prefix = `${integerDraftStepPrefix(s.tempId, s.scriptType)}/`;
+      const prefix = `${integerDraftStepPrefix(s)}/`;
       if (keys.some((k) => k.startsWith(prefix))) ids.add(s.tempId);
     }
     return ids;

@@ -242,7 +242,7 @@ test.describe('파이프라인 에디터 — 스텝 추가 후 포커스 (WD-545
     await expect(stepName).not.toBeFocused();
   });
 
-  test('리듀서가 혼자 무시한 추가 뒤 서버 재조회로 선택이 새 id 로 바뀌어도 이름 입력으로 포커스를 끌어가지 않는다(WD-672)', async ({
+  test('리듀서가 혼자 무시한 추가 뒤 서버 재조회가 와도 이름 입력으로 포커스를 끌어가지 않는다(WD-672)', async ({
     authenticatedPage: page,
   }) => {
     // 실행 목록 폴링이 RUNNING → COMPLETED 를 보면 상세가 재조회된다(#733). 테스트가 completeRun 을 켜기 전까지는 RUNNING 만 준다 —
@@ -312,9 +312,9 @@ test.describe('파이프라인 에디터 — 스텝 추가 후 포커스 (WD-545
     expect(called).toBe(true);
     await expect(page.locator('.react-flow__node')).toHaveCount(2);
 
-    // 실행이 끝나 상세가 재조회되면 tempId 가 새로 만들어지고, 선택은 이름으로 새 id 에 다시 붙는다 —
-    // 남아 있던 포커스 표시가 이 「새 id 선택」을 새 스텝으로 오인해 이름 입력으로 포커스를 뺏으면 안 된다
-    // WD-674: 고정 대기 대신 조건으로 기다린다 — ① 재조회 내용이 화면에 반영됨, ② tempId 가 새로 만들어져 노드 data-id 가 바뀜,
+    // 실행이 끝나 상세가 재조회돼도 같은 스텝은 화면의 tempId 를 지킨다(WD-2005) —
+    // 남아 있던 포커스 표시가 이 반영을 새 스텝으로 오인해 이름 입력으로 포커스를 뺏으면 안 된다
+    // WD-674: 고정 대기 대신 조건으로 기다린다 — ① 재조회 내용이 화면에 반영됨, ② 노드 data-id 는 그대로,
     // ③ 반영 커밋의 effect(포커스 판정)가 끝남(두 프레임).
     const firstNode = page.locator('.react-flow__node').first();
     const nodeIdBeforeRefetch = await firstNode.getAttribute('data-id');
@@ -324,7 +324,7 @@ test.describe('파이프라인 에디터 — 스텝 추가 후 포커스 (WD-545
     await expect(firstNode).not.toContainText(REFETCHED_STEP_DESCRIPTION);
     completeRun = true;
     await expect(firstNode).toContainText(REFETCHED_STEP_DESCRIPTION, { timeout: 15_000 });
-    await expect(firstNode).not.toHaveAttribute('data-id', nodeIdBeforeRefetch as string);
+    await expect(firstNode).toHaveAttribute('data-id', nodeIdBeforeRefetch as string);
     await page.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     );
