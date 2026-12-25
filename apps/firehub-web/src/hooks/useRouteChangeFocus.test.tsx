@@ -273,4 +273,34 @@ describe('useRouteChangeFocus (WD-1542)', () => {
     });
     expect(document.activeElement).toBe(h1);
   }, ROUTE_FOCUS_DEADLINE_MS + 4000);
+
+  it('이동을 일으킨 키를 누르고 있어 반복이 와도 새 화면 h1 으로 옮긴다 (WD-2018)', async () => {
+    setup('/a');
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    await go('/late');
+    fireEvent.keyDown(document.body, { key: 'Enter', repeat: true });
+    const h1 = await screen.findByRole('heading', { name: 'B' });
+    await waitFor(() => expect(document.activeElement).toBe(h1));
+    // 옮긴 뒤 반복이 이어져도 그대로 둔다
+    fireEvent.keyDown(h1, { key: 'Enter', repeat: true });
+    await act(async () => { await wait(100); });
+    expect(document.activeElement).toBe(h1);
+  });
+
+  it('이동 뒤 새로 누른 키는 이어지는 반복이 있어도 존중해 옮기지 않는다 (WD-2018)', async () => {
+    setup('/a');
+    await go('/late');
+    fireEvent.keyDown(document.body, { key: 'ArrowDown' });
+    fireEvent.keyDown(document.body, { key: 'ArrowDown', repeat: true });
+    await act(async () => { await wait(500); });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('첫 진입에서 키 반복만 오면 입력이 없던 것으로 보고 리다이렉트에 옮기지 않는다 (WD-2018)', async () => {
+    setup('/a');
+    fireEvent.keyDown(document.body, { key: 'Enter', repeat: true });
+    await act(async () => { nav('/b', { replace: true }); });
+    await act(async () => { await wait(100); });
+    expect(document.activeElement).toBe(document.body);
+  });
 });
