@@ -6,6 +6,8 @@ import com.smartfirehub.notification.auth.OAuthStateService.ConnectionDenial;
 import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
 import com.smartfirehub.notification.auth.exception.SlackWorkspaceInstallDeniedException;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -42,7 +44,7 @@ final class OAuthCallbackPage {
   }
 
   /**
-   * 동의 뒤 처리(토큰 교환·저장)를 실행하고 결과를 안내 페이지로 끝낸다(WD-2016).
+   * state 를 확인한 뒤의 처리(자격 확인 → 토큰 교환·저장)를 실행하고 결과를 안내 페이지로 끝낸다(WD-2016).
    *
    * <p>예외를 전역 처리기로 넘기면 팝업에 JSON 원문이 남고 원래 화면은 결과를 못 받아 60초를 기다린다. 그래서 여기서 HTML 로 바꾸고 failed 를 알린다.
    * 문구는 상수뿐이다 — 제공자 오류 코드·예외 메시지·팀 ID 는 로그에만(또는 아예 안) 남긴다.
@@ -55,12 +57,21 @@ final class OAuthCallbackPage {
    * 결함까지 조용히 묻히므로, 그 밖의 예외는 500 과 ERROR 로그로 시끄럽게 남긴다.
    *
    * @param connectedMessage 성공 페이지 문구
+   * @param denialCheck 연결할 자격 확인 — 거절 까닭이 있으면 토큰을 교환하지 않는다
    * @param authorization 토큰 교환과 저장
-   * @return 200(성공), 409(교환 실패·설치 거절), 500(그 밖의 실패)
+   * @return 200(성공), 403(자격 없음), 409(교환 실패·설치 거절), 500(그 밖의 실패)
    */
   static ResponseEntity<String> complete(
-      ChannelType channel, String connectedMessage, Runnable authorization) {
+      ChannelType channel,
+      String connectedMessage,
+      Supplier<Optional<ConnectionDenial>> denialCheck,
+      Runnable authorization) {
     try {
+      // 자격 확인도 DB 를 읽으므로 여기서 실행한다 — 밖에 두면 그 오류만 JSON 으로 팝업에 남는다.
+      Optional<ConnectionDenial> denial = denialCheck.get();
+      if (denial.isPresent()) {
+        return denied(channel, denial.get());
+      }
       authorization.run();
     } catch (OAuthTokenExchangeException e) {
       // reason 은 짧은 코드뿐이다. 원인 예외에는 제공자 응답이 섞일 수 있어 스택을 남기지 않는다.
@@ -141,7 +152,7 @@ final class OAuthCallbackPage {
    *
    * @param denial 거절 까닭 — 까닭마다 안내 문구가 다르다
    */
-  static ResponseEntity<String> denied(ChannelType channel, ConnectionDenial denial) {
+  private static ResponseEntity<String> denied(ChannelType channel, ConnectionDenial denial) {
     String message =
         switch (denial) {
           case ACCOUNT_DEACTIVATED -> "계정이 비활성화되어 연결할 수 없습니다. 운영자에게 문의하세요. 이 창은 닫아도 됩니다.";

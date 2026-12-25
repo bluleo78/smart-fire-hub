@@ -130,6 +130,48 @@ class KakaoApiClientTest {
     }
   }
 
+  /** 거절 사유에 오류 코드를 더해 앱 설정 오류와 만료된 코드를 로그에서 가른다. 설명 문구는 싣지 않는다(WD-2016). */
+  @Test
+  void exchangeCode_rejected_reasonHasErrorCodesWithoutDescription() {
+    enqueue(
+        401,
+        "{\"error\":\"invalid_client\",\"error_description\":\"secret-detail\",\"error_code\":\"KOE010\"}");
+    enqueue(400, "{\"error\":\"invalid_grant\",\"error_code\":\"KOE320\"}");
+    enqueue(400, "{\"error\":\"invalid_grant\"}");
+    enqueue(400, "{\"error_code\":-401}");
+
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_401:invalid_client:KOE010");
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_400:invalid_grant:KOE320");
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_400:invalid_grant");
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_400:-401");
+  }
+
+  /** 코드 모양이 아닌 값(문장·줄바꿈·긴 글·객체)과 JSON 이 아닌 본문은 버리고 상태 코드만 남긴다 — 로그에 본문이 새지 않게. */
+  @Test
+  void exchangeCode_rejected_ignoresValuesThatAreNotShortCodes() {
+    enqueue(400, "{\"error\":\"a long sentence\",\"error_code\":\"X\\nWARN forged\"}");
+    enqueue(400, "{\"error\":\"" + "a".repeat(65) + "\",\"error_code\":{\"detail\":\"x\"}}");
+    enqueue(400, "[\"error\"]");
+    enqueue(502, "<html>upstream down</html>");
+    enqueue(500, "");
+
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_400");
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_400");
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_400");
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_502");
+    assertThat(exchangeFailure().getReason()).isEqualTo("http_500");
+  }
+
+  /** 교환을 한 번 부르고, 던져진 예외를 콜백이 로그에 쓰는 교환 실패로 바꾼다. */
+  private OAuthTokenExchangeException exchangeFailure() {
+    var thrown =
+        catchThrowableOfType(
+            WebClientResponseException.class,
+            () -> client.exchangeCode("code", "c", "s", "https://app/callback"));
+    assertThat(thrown).isNotNull();
+    return OAuthTokenExchangeException.fromCallFailure(thrown);
+  }
+
   /** 인증 서버의 일시 장애도 그대로 던진다. */
   @Test
   void refresh_serverError_isNotInvalidGrant() {

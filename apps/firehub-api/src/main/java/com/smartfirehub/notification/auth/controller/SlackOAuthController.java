@@ -4,7 +4,6 @@ import com.smartfirehub.global.security.RequirePermission;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.OAuthStateService;
-import com.smartfirehub.notification.auth.OAuthStateService.ConnectionDenial;
 import com.smartfirehub.notification.auth.SlackOAuthService;
 import com.smartfirehub.notification.repository.OAuthStateRepository.ConsumedState;
 import java.util.Map;
@@ -107,24 +106,20 @@ public class SlackOAuthController {
     }
 
     long installedByUserId = consumed.get().userId();
-    // 공개 경로라 인터셉터의 확인을 받지 않는다. 연결을 시작한 뒤 소속·권한을 잃었으면 토큰 교환 전에 거절한다(WD-2015).
-    Optional<ConnectionDenial> denial =
-        oAuthStateService.findConnectionDenial(consumed.get(), INSTALL_PERMISSION);
-    if (denial.isPresent()) {
-      return OAuthCallbackPage.denied(ChannelType.SLACK, denial.get());
-    }
-
     // 인증 필터를 거치지 않는 경로라 테넌트 컨텍스트가 없다. state 가 실어 온 테넌트(V106 [R7])로
     // 컨텍스트를 세운 뒤, slack_workspace upsert 를 포함한 나머지 전부를 그 안에서 수행한다.
     // 컨트롤러 경계에서 세우는 것이 중요하다 — TenantAwareTransactionManager.doBegin 은 트랜잭션이
     // 열리는 순간 GUC 를 심으므로, @Transactional 리포지토리 안쪽에서 세우면 이미 늦다.
     return TenantContext.runScopedGet(
         consumed.get().tenantId(),
-        // 성공·실패 모두 안내 페이지로 끝내고 원래 화면에 알린다(WD-2016).
+        // 성공·거절·실패 모두 안내 페이지로 끝내고 원래 화면에 알린다(WD-2016).
         () ->
             OAuthCallbackPage.complete(
                 ChannelType.SLACK,
                 "슬랙 워크스페이스 설치 완료. 창을 닫아주세요.",
+                // 공개 경로라 인터셉터의 확인을 받지 않는다. 연결을 시작한 뒤 소속·권한을 잃었으면 토큰 교환 전에
+                // 거절한다(WD-2015).
+                () -> oAuthStateService.findConnectionDenial(consumed.get(), INSTALL_PERMISSION),
                 () -> slackOAuthService.completeAuthorization(code, installedByUserId)));
   }
 

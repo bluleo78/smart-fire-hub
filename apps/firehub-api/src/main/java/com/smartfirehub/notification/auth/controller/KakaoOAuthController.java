@@ -4,7 +4,6 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.KakaoOAuthService;
 import com.smartfirehub.notification.auth.OAuthStateService;
-import com.smartfirehub.notification.auth.OAuthStateService.ConnectionDenial;
 import com.smartfirehub.notification.repository.OAuthStateRepository.ConsumedState;
 import java.util.Map;
 import java.util.Optional;
@@ -96,14 +95,6 @@ public class KakaoOAuthController {
     }
 
     long userId = consumed.get().userId();
-    // 공개 경로라 인터셉터의 확인을 받지 않는다. 연결을 시작한 뒤 소속을 잃었으면 토큰 교환 전에 거절한다(WD-2015).
-    // 카카오는 본인 계정 연동이라 요구 권한이 없다.
-    Optional<ConnectionDenial> denial =
-        oAuthStateService.findConnectionDenial(consumed.get(), null);
-    if (denial.isPresent()) {
-      return OAuthCallbackPage.denied(ChannelType.KAKAO, denial.get());
-    }
-
     // 인증 필터를 거치지 않는 경로라 테넌트 컨텍스트가 없다. state 가 실어 온 테넌트(V106 [R7])로
     // 컨텍스트를 세운 뒤 user_channel_binding upsert 를 그 안에서 수행한다. 컨트롤러 경계에서
     // 세우는 이유는 TenantAwareTransactionManager.doBegin 이 트랜잭션 시작 시점에 GUC 를 읽기
@@ -114,11 +105,14 @@ public class KakaoOAuthController {
     // 대안 식별자가 아예 없다. 이것이 oauth_state 를 이 밴드에 넣은 결정적 근거다.
     return TenantContext.runScopedGet(
         consumed.get().tenantId(),
-        // 성공·실패 모두 안내 페이지로 끝내고 원래 화면에 알린다(WD-2016).
+        // 성공·거절·실패 모두 안내 페이지로 끝내고 원래 화면에 알린다(WD-2016).
         () ->
             OAuthCallbackPage.complete(
                 ChannelType.KAKAO,
                 "카카오 연동 완료. 창을 닫아주세요.",
+                // 공개 경로라 인터셉터의 확인을 받지 않는다. 연결을 시작한 뒤 소속을 잃었으면 토큰 교환 전에
+                // 거절한다(WD-2015). 카카오는 본인 계정 연동이라 요구 권한이 없다.
+                () -> oAuthStateService.findConnectionDenial(consumed.get(), null),
                 () -> kakaoOAuthService.completeAuthorization(userId, code)));
   }
 }

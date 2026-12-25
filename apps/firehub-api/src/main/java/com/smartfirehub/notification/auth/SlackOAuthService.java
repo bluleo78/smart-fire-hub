@@ -113,7 +113,7 @@ public class SlackOAuthService {
    * @param code Slack OAuth 콜백의 authorization_code
    * @param installedByUserId 설치를 완료한 관리자 사용자 ID
    * @return 설치 결과 (팀 ID, 팀 이름, 워크스페이스 DB ID)
-   * @throws OAuthTokenExchangeException 호출 실패·ok=false·access_token 없음(WD-2016)
+   * @throws OAuthTokenExchangeException 호출 실패·ok=false·access_token 없음·팀 ID 없음(WD-2016)
    */
   public SlackWorkspaceInstalled completeAuthorization(String code, long installedByUserId) {
     // 교환 호출만 감싼다 — 뒤의 암호화·저장 실패는 우리 쪽 결함이라 500 으로 남아야 한다.
@@ -140,6 +140,10 @@ public class SlackOAuthService {
     // 빈 토큰을 저장하면 설치된 것처럼 보이므로 거절한다
     if (accessToken.isBlank()) {
       throw new OAuthTokenExchangeException("no_access_token");
+    }
+    // 팀 ID 가 없으면 어느 워크스페이스의 설치인지 알 수 없다 — 빈 team_id 로 「연결됨」이 되지 않게 거절한다
+    if (teamId.isBlank()) {
+      throw new OAuthTokenExchangeException("no_team_id");
     }
 
     // 봇 토큰을 AES-256-GCM으로 암호화하여 저장
