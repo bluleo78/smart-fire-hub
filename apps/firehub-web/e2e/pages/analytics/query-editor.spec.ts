@@ -344,4 +344,43 @@ test.describe('쿼리 에디터 페이지', () => {
     await expect(runButton).not.toHaveAttribute('aria-disabled');
     await expectSingleHeldRequest(() => held.requests.length);
   });
+
+  // @input — 키 반복(repeat)과 실제 초점·Tab 순서는 실제 브라우저에서만 잰다.
+  test('공유 쿼리의 「복제」를 Enter 로 누르고 있어도 복제본 제목으로 초점이 간다 (WD-2018)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupQueryEditorMocks(page, 1);
+    // 1번은 다른 사람이 공유한 쿼리 — 「복제」 안내가 뜬다
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/queries/1',
+      createSavedQuery({ id: 1, createdBy: 2, createdByName: '다른 사용자', isShared: true }),
+    );
+    const clone = createSavedQuery({ id: 2, name: '테스트 쿼리 (복사본)' });
+    const cloneRequests = await mockApi(page, 'POST', '/api/v1/analytics/queries/1/clone', clone, { capture: true });
+    // 복제본 조회를 붙들어, 제목이 그려지기 전에 키 반복이 오게 한다
+    const held = await holdApi(page, 'GET', '/api/v1/analytics/queries/2', 200, clone);
+    await page.goto('/analytics/queries/1');
+
+    const cloneButton = page.getByRole('button', { name: '복제' });
+    await cloneButton.focus();
+    await page.keyboard.down('Enter');
+    await expect(page).toHaveURL(/\/analytics\/queries\/2$/);
+    // 주소는 화면이 다시 그려지기 전에 먼저 바뀐다 — 새 화면이 복제본 조회를 낸 뒤(초점 루프 시작 뒤)에 반복을 보내야 결함이 재현된다
+    await expect.poll(() => held.requests.length).toBeGreaterThan(0);
+    // 떼지 않은 채 다시 down 하면 repeat 키 입력이 된다
+    await page.keyboard.down('Enter');
+    held.release();
+
+    const heading = page.getByRole('heading', { level: 1, name: clone.name });
+    await expect(heading).toBeFocused();
+    await page.keyboard.up('Enter');
+    await expect(heading).toBeFocused();
+    // 다음 Tab 은 화면 처음(사이드바)이 아니라 본문 안의 다음 자리로 간다
+    await page.keyboard.press('Tab');
+    await expect(heading).not.toBeFocused();
+    await expect(page.locator('main#main-content :focus')).toHaveCount(1);
+    expect(cloneRequests.requests).toHaveLength(1);
+  });
 });

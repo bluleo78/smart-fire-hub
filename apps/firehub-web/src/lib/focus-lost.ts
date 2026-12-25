@@ -72,6 +72,14 @@ export function focusAnchorTarget(target: HTMLElement): void {
 }
 
 /**
+ * 누르고 있는 키의 자동 반복인가 — 초점을 옮기는 쪽은 이것을 사용자의 새 조작으로 세지 않는다(WD-1978·WD-2018).
+ * 왜: Enter 를 누르고 있으면 초점을 옮기기 전에 반복이 와, 사용자가 다른 일을 시작한 것으로 보고 그만두게 된다.
+ */
+export function isKeyRepeat(e: Event): boolean {
+  return e instanceof KeyboardEvent && e.repeat;
+}
+
+/**
  * 포커스를 잃으면 target 으로 되돌린다 (WD-1875).
  *
  * focusWhenLost 와 다른 점: 지금 잃음이 아니어도 기한까지 계속 본다. 닫히는 중인 확인 창이 잠깐 초점을 쥐고 있다가
@@ -84,11 +92,10 @@ export function returnFocusWhenLost(target: HTMLElement, deadlineMs = 2000): voi
   const deadline = performance.now() + deadlineMs;
   const input = new AbortController();
   for (const type of ['pointerdown', 'keydown']) {
-    // 누르고 있는 키의 자동 반복은 새 조작이 아니다 — 확인 버튼에서 Enter 를 누르고 있으면 옮기기 전에 그만두게 된다(WD-1978)
     document.addEventListener(
       type,
       (e) => {
-        if (!(e instanceof KeyboardEvent && e.repeat)) input.abort();
+        if (!isKeyRepeat(e)) input.abort();
       },
       { capture: true, signal: input.signal },
     );

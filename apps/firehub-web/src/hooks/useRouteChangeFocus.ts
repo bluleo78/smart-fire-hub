@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 
-import { focusMainContent, isFocusLost } from '../lib/focus-lost';
+import { focusMainContent, isFocusLost, isKeyRepeat } from '../lib/focus-lost';
 
 /** 화면 이동 뒤 새 화면 제목(h1)을 기다리는 최대 시간(ms) — 지연 로딩·데이터 로딩 뒤에 그려지는 제목까지 잡는다 */
 export const ROUTE_FOCUS_DEADLINE_MS = 2000;
@@ -59,13 +59,15 @@ export function useRouteChangeFocus(mainRef: React.RefObject<HTMLElement | null>
    * 마지막 사용자 입력 시각(performance.now, 없으면 0) — 리스너 하나로 두 가지를 판정한다.
    *  - 0 이면 마운트 뒤 입력이 없었다: 첫 진입 리다이렉트와 사용자가 일으킨 replace 이동(새로 만들기 저장 뒤 상세 등)을 가른다.
    *  - 이동 시작 뒤의 입력이면 사용자가 무언가를 하고 있다: 루프를 끝내 사용자 행동과 다투지 않는다.
+   * 누르고 있는 키의 반복은 세지 않는다 — 이동 전에 시작된 입력의 연장이라, 새 입력으로 세면
+   * 「복제」를 Enter 로 누른 채일 때 루프가 끝나 초점이 body 에 남는다(WD-2018).
    */
   const lastInputAtRef = useRef(0);
 
   // 입력 시각을 늘 기록한다(캡처 단계 — 전파를 막는 요소가 있어도 놓치지 않게)
   useEffect(() => {
-    const mark = () => {
-      lastInputAtRef.current = performance.now();
+    const mark = (e: Event) => {
+      if (!isKeyRepeat(e)) lastInputAtRef.current = performance.now();
     };
     for (const type of USER_INPUT_EVENTS) document.addEventListener(type, mark, { capture: true, passive: true });
     return () => {
