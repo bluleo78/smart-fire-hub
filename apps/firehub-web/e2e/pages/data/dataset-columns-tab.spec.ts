@@ -189,7 +189,12 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await page.keyboard.press('Enter');
 
     await expect(input).toHaveCount(0);
-    expect(payloads).toEqual([{ description: '새 설명' }, { description: '새 설명 추가' }]);
+    // 실패한 저장은 본 설명(expected)을 올리지 않는다 (WD-1953)
+    const expected = { description: '기본 키' };
+    expect(payloads).toEqual([
+      { description: '새 설명', expected },
+      { description: '새 설명 추가', expected },
+    ]);
   });
 
   /** 필드 탭을 열고, 설명 칸을 눌러 글을 치는 도우미를 돌려준다 */

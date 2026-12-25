@@ -1810,7 +1810,7 @@ describe('필드 설명 칸 — 한글 조합 중 Enter (WD-1755)', () => {
 
     await waitFor(() => expect(input).not.toBeInTheDocument());
     await expectNoRequest(() => put.calls.slice(1));
-    expect(put.calls[0].body).toEqual({ description: '화재 출동' });
+    expect(put.calls[0].body).toEqual({ description: '화재 출동', expected: { description: '처음 설명' } });
   });
 
   it('조합이 아닌 Enter 는 그대로 한 번 저장한다 (WD-1755)', async () => {
@@ -1821,7 +1821,7 @@ describe('필드 설명 칸 — 한글 조합 중 Enter (WD-1755)', () => {
 
     await waitFor(() => expect(input).not.toBeInTheDocument());
     await expectNoRequest(() => put.calls.slice(1));
-    expect(put.calls[0].body).toEqual({ description: '화재 출' });
+    expect(put.calls[0].body).toEqual({ description: '화재 출', expected: { description: '처음 설명' } });
   });
 
   it('조합 중 Enter 는 기본 동작을 막지 않고 IME 에 맡긴다 (WD-1755)', async () => {
@@ -1891,7 +1891,7 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
 
     await waitFor(() => expect(input).not.toBeInTheDocument());
     expect(put.calls).toHaveLength(2);
-    expect(put.calls[1].body).toEqual({ description: '새 설명' });
+    expect(put.calls[1].body).toEqual({ description: '새 설명', expected: { description: '제목 설명' } });
   });
 
   it('조합 확정 Enter 저장이 실패해도 마지막 글자가 남고 다음 Enter 한 번이 저장한다 (WD-1771)', async () => {
@@ -1904,7 +1904,7 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
     fireEvent.keyDown(input, PLAIN_ENTER);
 
     await waitFor(() => expect(put.calls).toHaveLength(2));
-    expect(put.calls[1].body).toEqual({ description: '화재 출동' });
+    expect(put.calls[1].body).toEqual({ description: '화재 출동', expected: { description: '제목 설명' } });
   });
 
   it('저장 중 뒤따르는 Enter·keyup 이 오지 않고 실패해도 다음 Enter 한 번이 저장한다 (WD-1771)', async () => {
@@ -2074,7 +2074,7 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
     await waitFor(() => expect(titleBox()).not.toBeInTheDocument());
     expect(bodyBox()).toHaveValue('B 새 설명');
     expect(put.calls).toHaveLength(1);
-    expect(put.calls[0].body).toEqual({ description: '치던 글' });
+    expect(put.calls[0].body).toEqual({ description: '치던 글', expected: { description: '제목 설명' } });
   });
 
   it('남아 있는 칸에서 Esc 는 그 칸만 옛 설명으로 되돌린다 (WD-1803)', async () => {
@@ -2127,6 +2127,157 @@ describe('필드 설명 칸 — 저장 실패·겹친 편집 (WD-1771)', () => {
     expect(titleBox()).not.toBeInTheDocument();
     expect(screen.getByText('치던 글')).toBeInTheDocument();
     expect(bodyBox()).toBeInTheDocument();
+  });
+});
+
+/**
+ * 설명 칸의 편집 충돌 보호(WD-1953 리뷰 후속) — 고치기 시작할 때 본 설명을 expected 로 싣는다.
+ * 서버는 expected.description 이 지금 설명과 다르면 409 EDIT_CONFLICT 를 낸다. 화면은 상세 조회를 따라 다시 그린다.
+ */
+describe('필드 설명 칸 — 편집 충돌 보호 (WD-1953)', () => {
+  const CONFLICT_MESSAGE = '이 필드는 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.';
+  type PutBody = { description: string; expected?: { description: string | null } };
+
+  async function openCell() {
+    const server = { description: '처음 설명', detailStatus: 200, putGate: null as Promise<void> | null };
+    const detail = () =>
+      createDatasetDetail({
+        id: 5,
+        columns: [createColumn({ id: 1, columnName: 'title', displayName: '제목', dataType: 'TEXT', description: server.description, columnOrder: 0 })],
+      });
+    const put = captureRequests('put', '/datasets/5/columns/1', async ({ body }) => {
+      if (server.putGate) await server.putGate;
+      const { description, expected } = body as PutBody;
+      if (expected && (expected.description ?? '') !== server.description && description !== server.description) {
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message: CONFLICT_MESSAGE }, { status: 409 });
+      }
+      server.description = description;
+      return HttpResponse.json({});
+    });
+    const { user, queryClient } = renderColumnsTab(detail(), {
+      ui: <LiveColumnsTab id={5} />,
+      handlers: [
+        put.handler,
+        http.get(`${API}/datasets/5`, () =>
+          server.detailStatus === 200
+            ? HttpResponse.json(detail())
+            : HttpResponse.json({ message: '상세 조회 실패' }, { status: server.detailStatus }),
+        ),
+      ],
+    });
+    await findColumnsHeading();
+    await user.click(screen.getByText('처음 설명'));
+    const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'title 설명' });
+    return { server, put, user, queryClient, input };
+  }
+
+  const bodyOf = (put: Awaited<ReturnType<typeof openCell>>['put'], index: number) => put.calls[index].body as PutBody;
+
+  it('치는 사이 재조회가 새 설명을 가져와도 고치기 시작할 때 본 설명을 보낸다', async () => {
+    const { server, put, queryClient, input } = await openCell();
+    fireEvent.change(input, { target: { value: '내 설' } });
+    server.description = '남의 설명';
+    await act(() => queryClient.refetchQueries({ queryKey: ['datasets', 5] }));
+    fireEvent.change(input, { target: { value: '내 설명' } });
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(bodyOf(put, 0)).toEqual({ description: '내 설명', expected: { description: '처음 설명' } });
+    expect(server.description).toBe('남의 설명');
+  });
+
+  it('충돌이면 남이 바꾼 설명을 알리고 친 글을 남기며, 다시 Enter 를 누르면 저장된다', async () => {
+    const { server, put, input } = await openCell();
+    fireEvent.change(input, { target: { value: '내 설명' } });
+    server.description = '남의 설명';
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    expect(await screen.findByText(/「title」 설명이 다른 곳에서 먼저 바뀌었습니다.*남의 설명/)).toBeInTheDocument();
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'));
+    expect(input).toHaveValue('내 설명');
+    expect(server.description).toBe('남의 설명');
+
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(bodyOf(put, 1)).toEqual({ description: '내 설명', expected: { description: '남의 설명' } });
+    expect(server.description).toBe('내 설명');
+  });
+
+  it('「필드 수정」 창의 내 저장이 끝나기 전에 고치기 시작한 칸은 그 저장과 충돌하지 않는다', async () => {
+    const { server, put, user, input } = await openCell();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    const gate = createGate();
+    server.putGate = gate.promise;
+    await user.click(within(rowOf('title')).getByRole('button', { name: 'title 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '설명' }), { target: { value: '창에서 고친 설명' } });
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByText('처음 설명'));
+    const cell = screen.getByRole('textbox', { name: 'title 설명' });
+    fireEvent.change(cell, { target: { value: '칸에서 고친 설명' } });
+    server.putGate = null;
+    gate.release();
+    await screen.findByText('「title」 필드가 수정되었습니다.');
+
+    fireEvent.keyDown(cell, PLAIN_ENTER);
+
+    await waitFor(() => expect(cell).not.toBeInTheDocument());
+    expect(bodyOf(put, 1)).toEqual({ description: '칸에서 고친 설명', expected: { description: '창에서 고친 설명' } });
+  });
+
+  it('「필드 수정」 창의 내 저장이 설명을 바꾸지 않았으면, 치던 칸은 남이 바꾼 설명을 여전히 충돌로 가린다', async () => {
+    const { server, put, user, queryClient, input } = await openCell();
+    fireEvent.change(input, { target: { value: '내 설명' } });
+    server.description = '남의 설명';
+    await act(() => queryClient.refetchQueries({ queryKey: ['datasets', 5] }));
+    // 창은 남의 설명을 보인 채 인덱스만 바꿔 저장한다 — 고치지 않은 설명도 함께 실린다
+    await user.click(screen.getByRole('button', { name: 'title 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('checkbox', { name: '인덱스 생성' }));
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(bodyOf(put, 0).description).toBe('남의 설명');
+
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    await screen.findByText(/「title」 설명이 다른 곳에서 먼저 바뀌었습니다/);
+    expect(bodyOf(put, 1).expected).toEqual({ description: '처음 설명' });
+    expect(server.description).toBe('남의 설명');
+  });
+
+  it('충돌 안내 뒤 Esc 를 누르면 남이 바꾼 설명이 보인다', async () => {
+    const { server, input } = await openCell();
+    fireEvent.change(input, { target: { value: '내 설명' } });
+    server.description = '남의 설명';
+    fireEvent.keyDown(input, PLAIN_ENTER);
+    await screen.findByText(/먼저 바뀌었습니다/);
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'));
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(await screen.findByRole('button', { name: 'title 설명 편집: 남의 설명' })).toBeInTheDocument();
+  });
+
+  it('충돌 뒤 지금 설명을 못 읽으면 서버 문구로 알리고, 다시 저장해도 못 본 설명을 덮지 않는다', async () => {
+    const { server, put, input } = await openCell();
+    fireEvent.change(input, { target: { value: '내 설명' } });
+    server.description = '남의 설명';
+    server.detailStatus = 500;
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    expect(await screen.findByText(`「title」 설명 저장에 실패했습니다 — 사유: ${CONFLICT_MESSAGE}`)).toBeInTheDocument();
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'));
+    expect(input).toHaveValue('내 설명');
+    server.detailStatus = 200;
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(bodyOf(put, 1).expected).toEqual({ description: '처음 설명' });
+    expect(server.description).toBe('남의 설명');
   });
 });
 

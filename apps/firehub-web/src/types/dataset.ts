@@ -59,10 +59,11 @@ export interface DatasetColumnResponse {
   description: string | null;
   columnOrder: number;
   /**
-   * 서버 응답에는 없는 화면 전용 표시 — 저장에 성공했지만 상세 재조회가 아직 성공하지 않아 일부 값이 옛 것이다 (WD-1870).
+   * 서버 응답에는 없는 화면 전용 값 — 저장에 성공했지만 상세 재조회가 아직 성공하지 않아 일부 칸이 옛 값이다 (WD-1870).
+   * 있으면 그 필드의 수정 창을 잠근다. 값은 저장이 바꾼 칸들이고, 그때 연 창의 편집 기준이 된다(toColumnEditBase, WD-1953).
    * useUpdateColumn 이 상세 캐시에 달고, 재조회가 성공하면 필드가 통째로 바뀌며 사라진다.
    */
-  awaitingRefetch?: true;
+  awaitingRefetch?: Partial<ColumnEditBase>;
 }
 
 export interface DatasetDetailResponse {
@@ -150,8 +151,11 @@ export interface UpdateColumnRequest {
   isIndexed?: boolean;
   isPrimaryKey?: boolean;
   description?: string;
-  /** 수정 창에서 본 값(WD-1953) — 그사이 바뀌었으면 서버가 409 EDIT_CONFLICT. 없으면 비교하지 않는다(덮어쓰기) */
-  expected?: ColumnEditBase;
+  /**
+   * 화면에서 본 값(WD-1953) — 그사이 바뀌었으면 서버가 409 EDIT_CONFLICT. 없으면 비교하지 않는다(덮어쓰기).
+   * 서버는 요청에 실은 칸만 비교하므로 한 칸만 고치는 곳(설명 칸)은 그 칸만 싣는다
+   */
+  expected?: Partial<ColumnEditBase>;
 }
 
 /** 필드 수정의 충돌 비교 기준 7칸(WD-1953) — 「필드 수정」 창에서 고치거나 함께 보내는 값 */

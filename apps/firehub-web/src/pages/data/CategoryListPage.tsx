@@ -54,7 +54,7 @@ import { useConflictReload } from '../../hooks/useConflictReload';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { guardFormSubmit, useSubmitGuard } from '../../hooks/useSubmitGuard';
-import { handleApiError, isConflictError, isEditConflict, listLoadErrorProps } from '../../lib/api-error';
+import { handleApiError, handleLateApiError, isConflictError, isEditConflict, listLoadErrorProps } from '../../lib/api-error';
 import { iGa } from '../../lib/utils';
 import type { CategoryResponse } from '../../types/dataset';
 
@@ -287,7 +287,7 @@ export default function CategoryListPage() {
    * 카테고리 수정 핸들러. force 면 expected 를 빼고 보낸다 — 충돌 창의 「내 변경으로 덮어쓰기」(WD-1953).
    * - 편집 충돌(409 EDIT_CONFLICT)은 충돌 창으로 고르게 한다. 이름 중복 409 에는 code 가 없어 먼저 가른다.
    * - 409 Conflict(중복 이름) 오류 시 이름 칸 인라인 오류로 안내한다.
-   * - 그 외 오류와 수정 창을 떠난 뒤 온 오류는 범용 에러 핸들러(토스트)로 처리한다.
+   * - 수정 창을 떠난 뒤 온 오류는 어느 카테고리인지 알 수 있게 이름을 넣은 토스트로, 그 외 오류는 범용 에러 핸들러(토스트)로 알린다.
    */
   const handleUpdate = async (data: CategoryFormData, force: boolean) => {
     if (!editingCategory) return;
@@ -306,19 +306,22 @@ export default function CategoryListPage() {
       setEditingCategory(null);
       editForm.reset();
     } catch (error) {
-      if (!isStale()) {
-        if (isEditConflict(error)) {
-          focusOnConflictCloseRef.current = null;
-          setEditConflict(true);
-          return;
-        }
-        if (isConflictError(error) && isSameSubmittedName(editForm.getValues('name'), data.name)) {
-          // 덮어쓰기가 막힌 것이면 충돌 창을 닫아야 칸 오류가 보인다 — 포커스는 창이 닫힐 때 옮긴다
-          if (force) closeConflictForField('name');
-          // 토스트 대신 이름 칸 인라인 오류로 알리고 칸에 포커스한다(재입력 유도)
-          editForm.setError('name', { type: 'server', message: DUPLICATE_NAME_MESSAGE }, { shouldFocus: !force });
-          return;
-        }
+      if (isStale()) {
+        // 실패한 이름 바꾸기는 표에 옛 이름이 남아 있으므로 원래 이름으로 알린다
+        handleLateApiError(error, `「${name}」 카테고리 수정에 실패했습니다`);
+        return;
+      }
+      if (isEditConflict(error)) {
+        focusOnConflictCloseRef.current = null;
+        setEditConflict(true);
+        return;
+      }
+      if (isConflictError(error) && isSameSubmittedName(editForm.getValues('name'), data.name)) {
+        // 덮어쓰기가 막힌 것이면 충돌 창을 닫아야 칸 오류가 보인다 — 포커스는 창이 닫힐 때 옮긴다
+        if (force) closeConflictForField('name');
+        // 토스트 대신 이름 칸 인라인 오류로 알리고 칸에 포커스한다(재입력 유도)
+        editForm.setError('name', { type: 'server', message: DUPLICATE_NAME_MESSAGE }, { shouldFocus: !force });
+        return;
       }
       handleApiError(error, '카테고리 수정에 실패했습니다.');
     }

@@ -1399,12 +1399,26 @@ public class DatasetService {
             request.displayName(), expected.displayName(), current.displayName())
         || overwritesOthersChange(request.dataType(), expected.dataType(), current.dataType())
         || overwritesOthersChange(request.maxLength(), expected.maxLength(), current.maxLength())
+        || dropsOthersMaxLength(request, expected, current)
         || overwritesOthersChange(request.isNullable(), expected.isNullable(), current.isNullable())
         || overwritesOthersChange(request.isIndexed(), expected.isIndexed(), current.isIndexed())
         || overwritesOthersChange(
             request.description(), expected.description(), current.description())) {
       throw new EditConflictException(COLUMN_CONFLICT_MESSAGE);
     }
+  }
+
+  /**
+   * 타입을 VARCHAR 에서 다른 것으로 바꾸면 저장된 길이가 지워진다 — 요청에 길이가 없어도, 화면이 본 뒤 남이 바꾼 길이면 충돌이다(WD-1953 리뷰 후속).
+   */
+  private static boolean dropsOthersMaxLength(
+      UpdateColumnRequest request,
+      UpdateColumnRequest.Expected expected,
+      DatasetColumnResponse current) {
+    return request.dataType() != null
+        && !"VARCHAR".equals(request.dataType())
+        && "VARCHAR".equals(current.dataType())
+        && !Objects.equals(expected.maxLength(), current.maxLength());
   }
 
   /** 요청에 실린 값도 화면이 본 값도 지금 값과 다른가. null 과 빈 글은 같다. */

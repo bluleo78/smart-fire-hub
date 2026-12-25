@@ -7,10 +7,12 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
+import { useEffect, useEffectEvent } from 'react';
 
 import { dataImportsApi } from '../../api/dataImports';
 import { categoriesApi, type DatasetListParams, datasetsApi } from '../../api/datasets';
 import { handleApiError, isClientError, isEditConflict, isGoneError, isNotFoundError } from '../../lib/api-error';
+import { savedColumnChanges } from '../../lib/column-edit-base';
 import { applyColumnOrder } from '../../lib/column-order';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { ColumnMappingEntry, ImportMode,ImportResponse, ImportStartResponse } from '../../types/dataImport';
@@ -18,6 +20,7 @@ import type {
   ApiImportRequest,
   CategoryResponse,
   CloneDatasetRequest,
+  ColumnEditBase,
   DatasetColumnResponse,
   DatasetDetailResponse,
 } from '../../types/dataset';
@@ -267,6 +270,16 @@ type UpdateColumnVariables = {
   data: Parameters<typeof datasetsApi.updateColumn>[2];
 };
 
+/** 저장 mutation 의 변수가 그 필드의 것인가 */
+function isSaveOf(
+  variables: unknown,
+  datasetId: number,
+  columnId: number | undefined,
+): variables is UpdateColumnVariables {
+  const target = variables as UpdateColumnVariables | undefined;
+  return target?.datasetId === datasetId && target.columnId === columnId;
+}
+
 /**
  * 이 필드의 수정 저장과 그 뒤 상세 재조회가 아직 끝나지 않았는지 (WD-1870).
  * 재조회가 성공하기 전에는 캐시에 먼저 반영하지 않는 칸(타입·인덱스·NULL 허용 등)이 옛 값이라, 그때 연 창이 앞 저장을 되돌릴 수 있다.
@@ -277,14 +290,11 @@ export function useColumnSavePending(datasetId: number, columnId: number | undef
   const saving =
     useIsMutating({
       mutationKey: UPDATE_COLUMN_MUTATION_KEY,
-      predicate: (mutation) => {
-        const variables = mutation.state.variables as UpdateColumnVariables | undefined;
-        return variables?.datasetId === datasetId && variables.columnId === columnId;
-      },
+      predicate: (mutation) => isSaveOf(mutation.state.variables, datasetId, columnId),
     }) > 0;
   // enabled: false — 상태만 구독한다. 창이 조회를 새로 일으키지 않는다
   const { data, isError, error, fetchStatus, refetch } = useQuery({ ...datasetDetailQuery(datasetId), enabled: false });
-  const awaitingRefetch = data?.columns.find((column) => column.id === columnId)?.awaitingRefetch ?? false;
+  const awaitingRefetch = data?.columns.find((column) => column.id === columnId)?.awaitingRefetch !== undefined;
 
   const isOnline = useOnlineStatus();
   let reload: 'offline' | 'loading' | 'gone' | 'failed' | null = null;
@@ -295,6 +305,31 @@ export function useColumnSavePending(datasetId: number, columnId: number | undef
     else if (isError) reload = fetchStatus === 'fetching' ? 'loading' : isGoneError(error) ? 'gone' : 'failed';
   }
   return { pending: saving || awaitingRefetch, reload, refetch };
+}
+
+/**
+ * 이 필드에 보낸 내 저장이 끝날 때마다 그 저장이 바꾼 칸을 알린다 (WD-1953) — 설명 칸·「필드 수정」 창이 편집 기준을 올려, 다른 쪽에서 보낸
+ * 내 저장을 남의 변경으로 보지 않게 한다. 필드 값의 변화로 알지 않는 까닭: 재조회가 빠르면 저장한 값이 한 번도 그려지지 않은 채
+ * 그 뒤 남이 바꾼 값으로 바로 바뀌어, 둘을 가를 수 없다.
+ */
+export function useOnColumnSaved(
+  datasetId: number,
+  columnId: number | undefined,
+  onSaved: (changes: Partial<ColumnEditBase>) => void,
+) {
+  const queryClient = useQueryClient();
+  const onSavedEvent = useEffectEvent(onSaved);
+  useEffect(
+    () =>
+      queryClient.getMutationCache().subscribe((event) => {
+        if (event.type !== 'updated' || event.action.type !== 'success') return;
+        const { mutationKey } = event.mutation.options;
+        const variables = event.mutation.state.variables;
+        if (mutationKey?.[0] !== UPDATE_COLUMN_MUTATION_KEY[0] || !isSaveOf(variables, datasetId, columnId)) return;
+        onSavedEvent(savedColumnChanges(variables.data));
+      }),
+    [queryClient, datasetId, columnId],
+  );
 }
 
 // 데이터셋 id 와 필드 id 는 훅 인자가 아니라 mutate 변수로 받는다 — 진행 중 저장의 옵션(onSuccess)은 다시 렌더될 때마다
@@ -310,16 +345,25 @@ export function useUpdateColumn() {
       // 저장한 설명·표시명은 재조회를 기다리지 않고 상세 캐시에 먼저 반영한다 — 재조회 전·실패 뒤에 다시 연 칸·창이 옛 값을
       // 담아 방금 저장한 값을 덮어쓰지 않게 (WD-1789, 표시명은 WD-1870). 타입·PK 등 다른 속성은 서버가 바꿔 저장할 수 있어
       // 재조회에 맡기고, 그때까지 이 필드가 옛 값을 담고 있다고 표시해 수정 창을 잠근다(useColumnSavePending).
-      const { description, displayName, ...others } = data;
+      // expected 는 고친 값이 아니라 비교 기준이라 뺀다 — 넣으면 설명만 고친 저장에도 수정 창이 잠긴다 (WD-1953)
+      const { description, displayName, ...others } = { ...data, expected: undefined };
       // 보내지 않은 값(undefined)은 서버도 바꾸지 않으므로 캐시에도 덮지 않는다
       const saved = {
         ...(description !== undefined && { description }),
         ...(displayName !== undefined && { displayName }),
-        ...(Object.values(others).some((value) => value !== undefined) && { awaitingRefetch: true as const }),
       };
-      if (Object.keys(saved).length > 0) {
+      const hasStaleFields = Object.values(others).some((value) => value !== undefined);
+      if (hasStaleFields || Object.keys(saved).length > 0) {
         patchCachedColumns(queryClient, datasetId, (columns) =>
-          columns.map((column) => (column.id === columnId ? { ...column, ...saved } : column)),
+          columns.map((column) => {
+            if (column.id !== columnId) return column;
+            // 앞 저장의 재조회도 아직이면 설명만 저장했어도 그 위에 쌓는다 — 옛 설명이 편집 기준으로 남지 않게 (WD-1953)
+            const awaitingRefetch =
+              hasStaleFields || column.awaitingRefetch
+                ? { ...column.awaitingRefetch, ...savedColumnChanges(data) }
+                : undefined;
+            return { ...column, ...saved, awaitingRefetch };
+          }),
         );
       }
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });

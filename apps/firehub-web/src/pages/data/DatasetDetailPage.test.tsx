@@ -2668,13 +2668,16 @@ describe('데이터셋 상세 — 필드 설명 저장 직후 다시 열기 (WD-
 
   it('재조회가 끝나기 전에 같은 칸을 다시 열어도 저장한 설명이 들어 있다', async () => {
     const gate = createGate();
-    const { user } = await saveDescription(async () => {
+    const { user, queryClient } = await saveDescription(async () => {
       await gate.promise;
       return HttpResponse.json(detail);
     });
 
     await user.click(await screen.findByText('새 설명'));
     expect(screen.getByRole('textbox', { name: 'title 설명' })).toHaveValue('새 설명');
+    // 본 값(expected)은 고친 값이 아니다 — 설명만 저장했는데 「필드 수정」 창이 재조회까지 잠기면 안 된다 (WD-1953)
+    const cached = queryClient.getQueryData<typeof detail>(datasetDetailKey(1));
+    expect(cached?.columns[0].awaitingRefetch).toBeUndefined();
     gate.release();
   });
 
