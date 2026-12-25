@@ -38,6 +38,23 @@ describe('온톨로지 — 지식 모델 렌더', () => {
     expect(list.querySelector('[data-graph-item]')).toHaveTextContent('Incident — 관계 4개');
   });
 
+  it('자기 자신을 잇는 관계는 대체 목록에서 한 번만 센다 (WD-1998)', async () => {
+    const schema = createOntologySchema({
+      relations: [
+        { id: 1, subject: 'Incident', relation: 'RELATED_TO', object: 'Incident', description: '연관 사건', subjectTypeId: 1, objectTypeId: 1 },
+        { id: 2, subject: 'Incident', relation: 'OCCURRED_AT', object: 'Building', description: '사건이 발생한 장소', subjectTypeId: 1, objectTypeId: 2 },
+      ],
+    });
+    renderOntology('model', { handlers: ontologyHandlers({ schemas: { 1: schema } }) });
+    await expectNodeCount('schema-graph', 6);
+    const list = screen.getByTestId('schema-graph-type-list');
+    expect(list).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 2개');
+    const labels = [...list.querySelectorAll('[data-graph-item]')].map((el) => el.textContent);
+    expect(labels).toContain('Incident — 관계 2개');
+    expect(labels).toContain('Building — 관계 1개');
+    expect(labels).toContain('Cause — 관계 0개');
+  });
+
   it('스키마 탭에서도 타입 필터를 끄면 캔버스·대체 목록에서 그 타입이 사라지고 다시 켜면 복구된다(#411)', async () => {
     const { user } = renderOntology('model', { handlers: ontologyHandlers() });
     await expectNodeCount('schema-graph', 6);
