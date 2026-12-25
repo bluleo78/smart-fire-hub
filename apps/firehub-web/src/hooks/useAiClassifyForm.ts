@@ -196,7 +196,8 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
       // base.configured 가 true 가 되어 editing 이 그대로 유지되고, 접는 일은 clear()/
       // cancelEditing() 만 한다.
       // 기다리는 동안 모델을 고쳤으면 거부된 것은 옛 모델이다 — 충돌 창으로 덮어쓰기를 권하지 않게 한다(WD-2011).
-      return await baseSave({ ...(overwrite && { overwrite }), isStale: () => modelRef.current !== model });
+      const isModelEdited = () => modelRef.current !== model;
+      return await baseSave({ ...(overwrite && { overwrite }), isStale: isModelEdited, isModelEdited });
     } finally {
       submittedModelRef.current = null;
       setIsSaving(false);

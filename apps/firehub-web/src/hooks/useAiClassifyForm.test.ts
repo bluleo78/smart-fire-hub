@@ -502,6 +502,15 @@ describe('useAiClassifyForm — 저장 중 고친 입력 (WD-2034)', () => {
     expect(view.result.current.model).toBe('openai/new');
   });
 
+  it('저장 중 고친 주소가 남이 저장한 주소와 같으면 모델은 서버 것을 받는다', async () => {
+    const view = await saveOpencodeWhileEditing(opencode('https://c.example/v1', 'openai/theirs'), (form) =>
+      form.cred.setPayloadField('baseURL', 'https://c.example/v1'),
+    );
+
+    expect(view.result.current.model).toBe('openai/theirs');
+    expect(view.result.current.hasUnsavedInput).toBe(false);
+  });
+
   it('저장 중 모델만 고쳤는데 그사이 남이 다른 주소로 저장했으면 주소도 내 것을 남긴다', async () => {
     const view = await saveOpencodeWhileEditing(opencode('https://c.example/v1', 'other/theirs'), (form) =>
       form.setModel('openai/newer'),
