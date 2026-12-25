@@ -114,6 +114,26 @@ describe('NodeDetailDrawer', () => {
     expect(screen.getByTestId('node-schema-version')).not.toHaveTextContent('(구버전)');
   });
 
+  // 대체 목록의 「관계 N개」와 서랍의 줄 수가 같아야 한다 — 자기 관계는 주어이자 목적어라 양쪽에 걸린다(WD-1998).
+  it('자기 자신을 잇는 관계는 나가는 방향 한 줄로만 보인다 (WD-1998)', () => {
+    render(
+      <NodeDetailDrawer
+        {...drawerProps({ ...baseNode, schemaVersion: null, ontologyId: null }, () => {})}
+        edges={[
+          { subjectKey: 'k1', type: 'SELF', objectKey: 'k1' },
+          { subjectKey: 'k1', type: 'OUT', objectKey: 'k2' },
+          { subjectKey: 'k2', type: 'IN', objectKey: 'k1' },
+        ]}
+      />,
+    );
+
+    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      '→ SELF → k1',
+      '→ OUT → k2',
+      '← IN ← k2',
+    ]);
+  });
+
   // 초점 복원(WD-1681)·Esc 닫기(WD-1725) 두 묶음의 공통 props — node 만 다르고 나머지(간선·맵·팔레트)는 같다.
   const drawerProps = (
     node: ComponentProps<typeof NodeDetailDrawer>['node'],
