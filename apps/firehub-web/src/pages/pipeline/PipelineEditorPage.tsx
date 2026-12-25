@@ -42,7 +42,7 @@ import { IntegerDraftContext, integerDraftStepPrefix, useIntegerDrafts } from '@
 import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
 import { useTabFocusGuard } from '@/hooks/useTabFocusGuard';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { extractApiError, handleApiError, isNotFoundError } from '@/lib/api-error';
+import { extractApiError, handleApiError, isGoneError, isNotFoundError } from '@/lib/api-error';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { isFocusLost } from '@/lib/focus-lost';
 import { formatDate, getStatusBadgeVariant, getStatusLabel, parseUtcDate } from '@/lib/formatters';
@@ -247,8 +247,14 @@ function PipelineEditorPageContent({
   // 이미 불러온 파이프라인의 재조회 실패는 편집기를 두고 토스트로만 알린다 (WD-1233)
   useRefetchErrorToast(pipelineResult, '파이프라인 정보를 불러오지 못했습니다.');
   useInvalidateListsOnEntryNotFound({ isLoadingError: isPipelineLoadingError, error: pipelineFetchError }, PIPELINE_LIST_KEY);
-  // isError: 존재하지 않는 실행 ID(400 등) 접근 시 에러 상태를 감지한다.
-  const { data: executionData, isError: executionError } = useExecution(pipelineId!, executionId!);
+  const {
+    data: executionData,
+    isLoadingError: isExecutionLoadingError,
+    error: executionFetchError,
+  } = useExecution(pipelineId!, executionId!);
+  // 상세를 보여 줄 수 없는 경우만 — 첫 조회 실패(없는 실행 ID 등)와 보는 중의 404(삭제)·403(권한 회수).
+  // 이미 읽은 상세의 재조회가 잠깐 실패한 것(5xx·연결 오류)은 화면을 두고 폴링에 맡긴다 (WD-2037)
+  const executionUnavailable = isExecutionLoadingError || isGoneError(executionFetchError);
   // 실행 상세 패널용 정의 — 실행이 도는 중에 만들어진 출력 데이터셋도 바로 나온다 (WD-1957)
   const executionPipeline = usePipelineWithRunOutputs(pipelineData, executionData);
   const executeMutation = useExecutePipeline(pipelineId!);
@@ -358,14 +364,14 @@ function PipelineEditorPageContent({
     ? `상단의 「실행」 버튼으로 첫 실행을 시작할 수 있습니다.${canWriteTrigger ? ' 트리거를 추가하면 자동으로 실행됩니다.' : ''}`
     : '실행 권한이 있는 사용자가 실행하거나 트리거가 실행하면 이곳에 기록이 쌓입니다.';
 
-  /** 존재하지 않는 실행 ID 접근 시 toast 알림 후 파이프라인 페이지로 리다이렉트 — ApiConnectionDetailPage와 동일 패턴 */
+  /** 실행 상세를 보여 줄 수 없거나(executionUnavailable) id 가 틀리면 toast 알림 후 파이프라인 페이지로 리다이렉트 — ApiConnectionDetailPage와 동일 패턴 */
   useEffect(() => {
     // 파이프라인 id 부터 틀리면 아래 「파이프라인을 찾을 수 없습니다」가 맡는다(돌아갈 파이프라인이 없다)
-    if (pipelineId === undefined || (!executionError && !isInvalidExecutionId)) return;
+    if (pipelineId === undefined || (!executionUnavailable && !isInvalidExecutionId)) return;
     // 숫자가 아닌 id 는 마운트 즉시 알린다 — 개발 모드 StrictMode 의 이중 실행에도 토스트가 하나만 남게 id 를 준다
     toast.error('실행 정보를 불러오는 데 실패했습니다.', { id: 'pipeline-execution-not-found' });
     navigate(`/pipelines/${pipelineId}`);
-  }, [executionError, isInvalidExecutionId, navigate, pipelineId]);
+  }, [executionUnavailable, isInvalidExecutionId, navigate, pipelineId]);
 
   // 서버 상세를 받을 때마다(최초 로드 + 저장/실행 완료 후 재조회) 편집기에 반영한다 (#742).
   // 미저장 변경이 있으면 화면은 그대로 두고 취소 기준만 갱신한다(usePipelineEditor.loadFromApi 참고).
