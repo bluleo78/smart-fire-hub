@@ -924,7 +924,7 @@ describe('필드 탭 — 필드 추가', () => {
     await user.paste('c_' + 'x'.repeat(62));
     await user.click(within(dialog).getByRole('button', { name: '추가' }));
 
-    expect(await screen.findByText('칼럼명은 63자 이하여야 합니다')).toBeInTheDocument();
+    expect(await screen.findByText('컬럼명은 63자 이하여야 합니다')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     await expectNoRequest(add.calls);
   });

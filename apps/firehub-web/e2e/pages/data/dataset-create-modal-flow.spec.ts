@@ -19,10 +19,10 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
  *
  * 검증 범위 (입력 → API payload → UI 반영):
  * - 테이블 경로: 저장방식(테이블) → 출처(원본) → /new?storageType=TABLE&originType=SOURCE
- *   → 칼럼 정의 카드 + "테이블/원본" 유형 표시 → 폼 제출 시 storageType/originType payload 검증
+ *   → 컬럼 정의 카드 + "테이블/원본" 유형 표시 → 폼 제출 시 storageType/originType payload 검증
  *
  * WD-1436: 모달 단계 시험(문서 경로 이동·2단계 아이콘 WD-881·단계별 설명 WD-1368·다시 열면 1단계 WD-1379)은
- * vitest(src/pages/data/DatasetListPage.test.tsx)로, 문서 유형 생성 폼(테이블명·칼럼 숨김·payload)은 DatasetCreatePage.test.tsx 로 옮겼다.
+ * vitest(src/pages/data/DatasetListPage.test.tsx)로, 문서 유형 생성 폼(테이블명·컬럼 숨김·payload)은 DatasetCreatePage.test.tsx 로 옮겼다.
  * 여기에는 목록 → 모달 → 생성 폼 → 상세까지 이어지는 흐름(@flow)과, 닫힘 애니메이션 동안 제목이 1단계 문구로 비치지 않는 것(@platform —
  * happy-dom 은 CSS 애니메이션이 없어 닫힘 중 제목을 볼 수 없다)만 남긴다.
  */
@@ -74,8 +74,8 @@ test.describe('데이터셋 생성 — 2단계 유형 선택 모달 플로우', 
       await dialog.getByRole('button', { name: '원본' }).click();
       await expect(page).toHaveURL('/data/datasets/new?storageType=TABLE&originType=SOURCE');
 
-      // 테이블 유형이므로 칼럼 정의 카드가 표시된다
-      await expect(page.getByRole('heading', { name: '칼럼 정의' })).toBeVisible();
+      // 테이블 유형이므로 컬럼 정의 카드가 표시된다
+      await expect(page.getByRole('heading', { name: '컬럼 정의' })).toBeVisible();
       // 「저장 방식」·「출처」 분할 버튼에 "테이블"·"원본" 이 선택돼 보인다 (WD-1580)
       await expect(page.getByRole('radiogroup', { name: '저장 방식' }).getByRole('radio', { name: '테이블' })).toBeChecked();
       await expect(page.getByRole('radiogroup', { name: '출처' }).getByRole('radio', { name: '원본' })).toBeChecked();

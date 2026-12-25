@@ -1050,7 +1050,7 @@ describe('스텝 설정 패널 — API 호출 헤더·쿼리 파라미터 행 �
 
 // ───────── 출력 컬럼명 길이 상한(WD-95)·Python stdout 안내(WD-210) ─────────
 
-const LENGTH_MESSAGE = '칼럼명은 63자 이하여야 합니다';
+const LENGTH_MESSAGE = '컬럼명은 63자 이하여야 합니다';
 
 /** prefix 뒤를 'x' 로 채워 정확히 length 자인 이름을 만든다 */
 function nameOf(prefix: string, length: number): string {

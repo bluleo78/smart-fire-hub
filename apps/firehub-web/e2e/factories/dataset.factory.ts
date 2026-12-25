@@ -105,7 +105,7 @@ export function createFileDataset(overrides?: Partial<DatasetResponse>): Dataset
   });
 }
 
-/** FILE 유형 데이터셋 상세 응답 객체 생성 — 동적 칼럼/행이 없어 columns: [], rowCount: null */
+/** FILE 유형 데이터셋 상세 응답 객체 생성 — 동적 컬럼/행이 없어 columns: [], rowCount: null */
 export function createFileDatasetDetail(overrides?: Partial<DatasetDetailResponse>): DatasetDetailResponse {
   return createDatasetDetail({
     name: '파일 데이터셋',

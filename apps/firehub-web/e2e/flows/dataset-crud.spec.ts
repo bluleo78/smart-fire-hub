@@ -113,7 +113,7 @@ test.describe('데이터셋 CRUD 플로우', () => {
     await page.getByLabel('데이터셋 이름').fill('신규 데이터셋');
     await page.getByLabel('테이블명').fill('new_dataset');
 
-    // SchemaBuilder의 첫 번째 칼럼명 입력 (필수, 영문 소문자로 시작)
+    // SchemaBuilder의 첫 번째 컬럼명 입력 (필수, 영문 소문자로 시작)
     await page.getByPlaceholder('예: user_id').fill('col_name');
 
     // 생성 버튼 클릭

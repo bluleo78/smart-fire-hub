@@ -9,7 +9,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
 
 /**
  * FILE 유형 데이터셋 생성 E2E 테스트
- * - FILE 유형 선택 시 테이블명·칼럼 정의 카드 숨김
+ * - FILE 유형 선택 시 테이블명·컬럼 정의 카드 숨김
  * - tableName 자동 생성(file_<timestamp>), columns: [] payload 검증
  * - 저장 경로(prefix)는 서버가 datasets/<id>/ 로 만든다 — 입력 필드가 없고 payload 에도 실리지 않는다
  *   (클라이언트 지정 prefix 는 숨김·타 테넌트 데이터셋 경로를 덮을 수 있어 서버가 400 으로 거부한다)
@@ -26,8 +26,8 @@ test.describe('FILE 데이터셋', () => {
       // 파일 유형은 문서와 마찬가지로 모달에서 출처 단계를 건너뛰고 storageType=FILE 로 진입한다.
       await page.goto('/data/datasets/new?storageType=FILE&originType=SOURCE');
 
-      // 칼럼 정의 카드가 표시되지 않는지 확인 (FILE은 동적 칼럼 없음)
-      await expect(page.getByRole('heading', { name: '칼럼 정의' })).toHaveCount(0);
+      // 컬럼 정의 카드가 표시되지 않는지 확인 (FILE은 동적 컬럼 없음)
+      await expect(page.getByRole('heading', { name: '컬럼 정의' })).toHaveCount(0);
       // 테이블명 입력 필드도 숨겨진다 (자동 생성)
       await expect(page.getByLabel('테이블명')).toHaveCount(0);
       // 저장 경로(프리픽스) 입력 필드는 없다 — 서버 생성 전용

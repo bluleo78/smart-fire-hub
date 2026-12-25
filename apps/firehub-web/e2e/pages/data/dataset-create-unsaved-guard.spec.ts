@@ -12,10 +12,10 @@ import {
  *
  * 수정 전: DatasetCreatePage 가 useUnsavedChangesGuard 를 쓰지 않아, 이름·테이블명을 입력한 뒤
  * 사이드바 링크나 취소 버튼을 누르면 확인 없이 이동해 입력이 사라졌다.
- * 수정 후: 폼 isDirty(칼럼 추가·편집 포함)를 가드에 넘겨 사이드바 링크·취소 버튼·새로고침에서 확인 다이얼로그를 띄운다.
+ * 수정 후: 폼 isDirty(컬럼 추가·편집 포함)를 가드에 넘겨 사이드바 링크·취소 버튼·새로고침에서 확인 다이얼로그를 띄운다.
  * URL 쿼리(storageType/originType)만으로 연 경우와 생성 성공 후 상세 이동은 막지 않는다.
  *
- * WD-1436: 사이드바·취소 버튼·beforeunload 가드, 칼럼 추가·NULL 허용·카테고리·VARCHAR 되돌림 dirty 판정, 확인창이 떠 있는 동안의 응답,
+ * WD-1436: 사이드바·취소 버튼·beforeunload 가드, 컬럼 추가·NULL 허용·카테고리·VARCHAR 되돌림 dirty 판정, 확인창이 떠 있는 동안의 응답,
  * 이탈 뒤 실패 안내, VARCHAR 길이 기억 시험은 vitest(src/pages/data/DatasetCreatePage.test.tsx)로 옮겼다.
  * 여기에는 브라우저 이력(뒤로가기)·라우트 청크 로딩 틈(주소는 바뀌었는데 생성 화면이 아직 마운트된 구간)처럼 실제 라우터·번들이 있어야 보이는 시험만 남긴다.
  *  - @platform: 실제 브라우저 이력(goBack)이 필요한 것
@@ -35,7 +35,7 @@ async function clickSidebarHome(page: Page) {
   await page.getByRole('navigation').getByRole('link', { name: '홈' }).click();
 }
 
-/** 필수 입력(이름·테이블명·칼럼명)을 채운다. */
+/** 필수 입력(이름·테이블명·컬럼명)을 채운다. */
 async function fillRequired(page: Page, name: string, tableName: string) {
   await page.getByLabel('데이터셋 이름').fill(name);
   await page.getByLabel('테이블명').fill(tableName);

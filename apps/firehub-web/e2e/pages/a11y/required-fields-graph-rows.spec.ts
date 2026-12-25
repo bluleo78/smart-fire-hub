@@ -1,7 +1,7 @@
 /**
  * 그래프 매핑·행 편집·임포트 표 필수 칸 접근성 E2E (WD-964)
  *
- * 엔티티·관계 매핑 대화상자의 Select, 온톨로지 연결 Select, 행 추가 폼(NOT NULL 칼럼만), 임포트 매핑 표의
+ * 엔티티·관계 매핑 대화상자의 Select, 온톨로지 연결 Select, 행 추가 폼(NOT NULL 컬럼만), 임포트 매핑 표의
  * NOT NULL 표시가 별표 글자 대신 aria-required="true"·aria-hidden 별표·sr-only "필수" 로 알려지는지 고정한다.
  * native required 는 쓰지 않는다(WD-908·928).
  */
@@ -65,7 +65,7 @@ test.describe('그래프 매핑·행 편집·임포트 표 필수 칸 aria-requi
     await expectRequiredField(card.getByRole('combobox', { name: '온톨로지', exact: true }), '온톨로지');
   });
 
-  test('행 추가 폼 — NOT NULL 칼럼에만 aria-required', async ({ authenticatedPage: page }) => {
+  test('행 추가 폼 — NOT NULL 컬럼에만 aria-required', async ({ authenticatedPage: page }) => {
     await grantDatasetPermissions(page);
     const detail = createDatasetDetail({
       id: 1,

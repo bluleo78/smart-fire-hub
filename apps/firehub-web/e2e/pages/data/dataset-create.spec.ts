@@ -12,7 +12,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
 /**
  * 데이터셋 생성 페이지 E2E 테스트 (WD-1436 에서 줄임)
  *
- * 폼 렌더링·머리글 위계·유효성·취소·서버 오류·payload·TEMP 출처·테이블명 형식·칼럼 삭제 버튼·임시 데이터셋 중복 검사는
+ * 폼 렌더링·머리글 위계·유효성·취소·서버 오류·payload·TEMP 출처·테이블명 형식·컬럼 삭제 버튼·임시 데이터셋 중복 검사는
  * src/pages/data/DatasetCreatePage.test.tsx(vitest)로 옮겼다. 여기에는 브라우저가 필요한 두 가지만 남긴다.
  *  - @wiring: 라우트 → 페이지 → API → 상세 이동의 대표 정상 흐름 (payload 도 함께 본다)
  *  - @input : 검증 실패 때 첫 오류 필드로 포커스가 옮겨 가는 것 (happy-dom 은 실제 포커스 이동을 믿고 보일 수 없다)
@@ -51,7 +51,7 @@ test.describe('데이터셋 생성 페이지', () => {
     await page.getByLabel('데이터셋 이름').fill('신규 데이터셋');
     await page.getByLabel('테이블명').fill('new_dataset');
 
-    // SchemaBuilder의 첫 번째 칼럼명 입력 (필수, 영문 소문자로 시작)
+    // SchemaBuilder의 첫 번째 컬럼명 입력 (필수, 영문 소문자로 시작)
     await page.getByPlaceholder('예: user_id').fill('col_name');
 
     // 생성 버튼 클릭

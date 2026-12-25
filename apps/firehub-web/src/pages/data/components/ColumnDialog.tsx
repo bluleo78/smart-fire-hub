@@ -90,13 +90,13 @@ export function ColumnDialog({
   // 실패할 선택을 미리 막도록 추가 모드에서는 「NULL 허용」을 켠 채 잠근다(수정 모드의 데이터 보유 잠금과 같은 판정 = 행 수).
   const isNullableLockedForData = mode === 'add' && hasData;
 
-  // 수정 모드에서 데이터가 있으면 필드명·최대 길이가 잠기고, 타입은 GEOMETRY 칼럼일 때도 잠긴다.
+  // 수정 모드에서 데이터가 있으면 필드명·최대 길이가 잠기고, 타입은 GEOMETRY 컬럼일 때도 잠긴다.
   // disabled 와 aria-required 가 같은 변수에서 나오도록 한 곳에 둔다 — 잠긴 칸은 입력할 수 없으므로 필수로 알리지 않는다(WD-964)
   const nameLocked = mode === 'edit' && hasData;
   const maxLengthLocked = mode === 'edit' && hasData;
   const typeLocked = mode === 'edit' && (hasData || isCurrentColumnGeometry);
 
-  // 저장소 상한·길이 잠금이 바뀔 때만 스키마를 다시 만든다(WD-636) — 추가 스키마는 생성 폼 칼럼 스키마와 같다.
+  // 저장소 상한·길이 잠금이 바뀔 때만 스키마를 다시 만든다(WD-636) — 추가 스키마는 생성 폼 컬럼 스키마와 같다.
   const schema = useMemo(
     () =>
       mode === 'add'

@@ -992,7 +992,7 @@ export default function ApiCallStepConfig({
           )}
           {fieldMappings.map((mapping, i) => {
             // 행 오류 자리는 하나다 — 저장 시 검증 오류(빈 행 > 응답 필드 > 대상 컬럼, WD-154)가 있으면 그것을, 없으면 입력 중 길이 상한
-            // 안내를 보인다. 출력 데이터셋이 없으면 대상 컬럼이 임시 데이터셋의 칼럼명이 된다 — 길이 상한은 columnNameLengthError 참고.
+            // 안내를 보인다. 출력 데이터셋이 없으면 대상 컬럼이 임시 데이터셋의 컬럼명이 된다 — 길이 상한은 columnNameLengthError 참고.
             const rowError = fieldError?.(mappingRowField(i));
             const sourceError = fieldError?.(mappingSourceField(i));
             const targetError =

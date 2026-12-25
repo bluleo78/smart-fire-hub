@@ -53,7 +53,7 @@ export function RowFormFields({
         const fieldError = form.formState.errors[col.columnName];
         const errorId = `${idPrefix}-${col.columnName}-error`;
         const isChanged = changedFields?.has(col.columnName) ?? false;
-        // (WD-964) NOT NULL 칼럼의 입력에만 필수임을 알린다 — NULL 허용 칼럼은 비워도 되므로 속성을 주지 않는다.
+        // (WD-964) NOT NULL 컬럼의 입력에만 필수임을 알린다 — NULL 허용 컬럼은 비워도 되므로 속성을 주지 않는다.
         // (NOT NULL BOOLEAN Switch 는 늘 true/false 값을 가져 비울 수 없으므로 제외)
         const ariaRequired = !col.isNullable ? true : undefined;
 
