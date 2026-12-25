@@ -53,6 +53,7 @@ import { DatasetListRow, type DatasetListRowProps } from './components/DatasetLi
 import { DatasetPreviewSheet } from './components/DatasetPreviewSheet';
 import { DatasetTypeModal, type DatasetTypeSelection } from './components/DatasetTypeModal';
 import { ExportDialog } from './components/ExportDialog';
+import { WindowSpacerRow } from './components/WindowSpacerRow';
 import { DATASET_SEARCH_DEBOUNCE_MS } from './dataset-list-search';
 
 type SortKey = 'name' | 'createdAt';
@@ -119,12 +120,12 @@ function DatasetRowsWindow({
   return (
     <>
       {/* 첫 그린 행 위의 높이를 채운다 — 스크롤 길이·위치를 전체 행이 있을 때와 같게 유지 */}
-      {windowed.padTop > 0 && <WindowSpacerRow height={windowed.padTop} />}
+      {windowed.padTop > 0 && <WindowSpacerRow height={windowed.padTop} colSpan={8} />}
       {windowed.items.flatMap(({ index, gapBefore }) => {
         const dataset = datasets[index];
         return [
           // 초점 행을 범위 밖에 남긴 경우에만 그 사이 높이를 채운다
-          gapBefore > 0 && <WindowSpacerRow key={`gap-${dataset.id}`} height={gapBefore} />,
+          gapBefore > 0 && <WindowSpacerRow key={`gap-${dataset.id}`} height={gapBefore} colSpan={8} />,
           <DatasetListRow
             key={dataset.id}
             dataset={dataset}
@@ -141,20 +142,8 @@ function DatasetRowsWindow({
           />,
         ];
       })}
-      {windowed.padBottom > 0 && <WindowSpacerRow height={windowed.padBottom} />}
+      {windowed.padBottom > 0 && <WindowSpacerRow height={windowed.padBottom} colSpan={8} />}
     </>
-  );
-}
-
-/**
- * 행 가상화 빈 줄(WD-1415) — 그리지 않은 행들이 차지할 높이를 채워 스크롤 길이와 행 위치를 그대로 둔다.
- * 내용이 없는 자리 표시라 보조기술에는 숨기고(aria-hidden), 칸 여백·테두리 없이 높이만 갖는다.
- */
-function WindowSpacerRow({ height }: { height: number }) {
-  return (
-    <tr aria-hidden="true">
-      <td colSpan={8} style={{ height, padding: 0, border: 0 }} />
-    </tr>
   );
 }
 

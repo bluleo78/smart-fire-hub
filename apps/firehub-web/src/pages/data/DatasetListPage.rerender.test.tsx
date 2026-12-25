@@ -18,25 +18,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatasets } from '../../../e2e/factories/dataset.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import { DATASET_WRITE_PERMISSIONS } from '../../../e2e/fixtures/dataset.fixture';
-import { sleep } from '../admin/adminShared.test-helpers';
 import type { DatasetListRowProps } from './components/DatasetListRow';
-import { API, expectQueriesSettled, listCapture, renderDatasetList } from './dataTest.test-helpers';
+import { API, listCapture, renderDatasetList, waitForRowRendersSettled } from './dataTest.test-helpers';
 
 const ROW_COUNT = 30;
 
-/** 행 id 별 실제 행 렌더 횟수 — vi.mock 팩토리가 끌어올려져도 쓸 수 있게 vi.hoisted 로 둔다 */
-const rowRenders = vi.hoisted(() => {
-  const state = {
-    byId: {} as Record<number, number>,
-    total: 0,
-    /** 렌더 한 번을 센다 — 컴포넌트 안에서 바깥 변수를 직접 고치지 않게 함수로 감싼다 */
-    record(id: number) {
-      state.byId[id] = (state.byId[id] ?? 0) + 1;
-      state.total += 1;
-    },
-  };
-  return state;
-});
+/** 행 id 별 실제 행 렌더 횟수 — vi.mock 팩토리가 끌어올려져도 쓸 수 있게 vi.hoisted 안에서 만든다 */
+const rowRenders = await vi.hoisted(async () => (await import('./rowRenderCounter.test-helpers')).createRowRenderCounter());
 
 vi.mock('./components/DatasetListRow', async () => {
   const actual = await vi.importActual<typeof import('./components/DatasetListRow')>('./components/DatasetListRow');
@@ -50,19 +38,12 @@ vi.mock('./components/DatasetListRow', async () => {
 });
 
 afterEach(() => {
-  rowRenders.byId = {};
-  rowRenders.total = 0;
+  rowRenders.reset();
   vi.restoreAllMocks();
 });
 
-/** 지금까지의 행별 렌더 횟수 사본 — 전·후를 비교하려고 복사한다 */
-function snapshot() {
-  return { byId: { ...rowRenders.byId }, total: rowRenders.total };
-}
-
 /**
  * 30행 목록을 쓰기 권한으로 열고 행이 다 그려져 렌더가 가라앉을 때까지 기다린다.
- * 가라앉음 = 총 렌더 수가 이어서 두 번(사이에 이벤트 루프 한 바퀴) 같음 — 고정 대기가 아니라 상태 조건이다.
  * 즐겨찾기 PUT 이 오면 그 id 만 isFavorite=true 로 응답한다.
  */
 async function openList() {
@@ -81,21 +62,8 @@ async function openList() {
   });
   const view = renderDatasetList('/data/datasets?size=50', [list.handler, favorite], { permissions: DATASET_WRITE_PERMISSIONS });
   await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(ROW_COUNT + 1));
-  await settled(view.queryClient);
+  await waitForRowRendersSettled(rowRenders, view.queryClient);
   return { puts, view };
-}
-
-/** 조회가 모두 끝나고 렌더 수가 더 늘지 않을 때까지 기다린다 */
-async function settled(queryClient: { isFetching: () => number }) {
-  await expectQueriesSettled(queryClient);
-  let last = -1;
-  await waitFor(async () => {
-    const now = rowRenders.total;
-    const stable = now === last;
-    last = now;
-    await sleep(0);
-    expect(stable).toBe(true);
-  });
 }
 
 describe('데이터셋 목록 행 재렌더 없음 (WD-1394)', () => {
@@ -107,7 +75,7 @@ describe('데이터셋 목록 행 재렌더 없음 (WD-1394)', () => {
 
   it('「새 데이터셋」 모달 열기·닫기는 목록 행을 다시 그리지 않는다', async () => {
     const { view } = await openList();
-    const before = snapshot();
+    const before = rowRenders.snapshot();
     // 센 것이 전 행을 실제로 봤다 — 못 봤다면 아래 0 단언이 공허하다
     expect(Object.keys(before.byId)).toHaveLength(ROW_COUNT);
 
@@ -116,7 +84,7 @@ describe('데이터셋 목록 행 재렌더 없음 (WD-1394)', () => {
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    await settled(view.queryClient);
+    await waitForRowRendersSettled(rowRenders, view.queryClient);
 
     expect(rowRenders.total - before.total).toBe(0);
   });
@@ -124,25 +92,25 @@ describe('데이터셋 목록 행 재렌더 없음 (WD-1394)', () => {
   // 회귀 가드: Radix Select 는 열림 상태를 자기 안에 두어 수정 전에도 행이 다시 그려지지 않았다(WD-1394 최종 리뷰).
   it('「저장 방식」 필터를 열어도 목록 행을 다시 그리지 않는다', async () => {
     const { view } = await openList();
-    const before = snapshot();
+    const before = rowRenders.snapshot();
     expect(Object.keys(before.byId)).toHaveLength(ROW_COUNT);
 
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: '저장 방식 필터' }));
     expect(await screen.findByRole('option', { name: '전체 저장방식' })).toBeInTheDocument();
-    await settled(view.queryClient);
+    await waitForRowRendersSettled(rowRenders, view.queryClient);
 
     expect(rowRenders.total - before.total).toBe(0);
   });
 
   it('즐겨찾기 토글 응답이 오면 그 행만 다시 그린다', async () => {
     const { puts, view } = await openList();
-    const before = snapshot();
+    const before = rowRenders.snapshot();
 
     fireEvent.click(screen.getByRole('button', { name: '데이터셋 1 즐겨찾기 추가' }));
     // 목록 재조회 응답이 화면에 반영될 때까지 — 첫 행 별이 「해제」로 바뀐다
     expect(await screen.findByRole('button', { name: '데이터셋 1 즐겨찾기 해제' })).toBeInTheDocument();
-    await settled(view.queryClient);
+    await waitForRowRendersSettled(rowRenders, view.queryClient);
 
     // 원하는 상태(추가)를 보내는 PUT /datasets/1/favorite (WD-388)
     expect(puts).toEqual([{ method: 'PUT', path: '/api/v1/datasets/1/favorite' }]);

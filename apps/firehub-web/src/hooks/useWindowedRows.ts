@@ -79,12 +79,20 @@ export function useWindowedRows(
   const focusedKeyRef = useRef<number | string | null>(null);
   const keyOf = useCallback((i: number) => (getItemKey ? getItemKey(i) : i), [getItemKey]);
 
-  // 스크롤 조상을 찾는다 — 행 수가 바뀌면(쪽 크기 변경 등) 다시 찾는다. 페인트 전에 찾아야 첫 화면 행 위치가 튀지 않는다.
+  // 가상화 전에 그리고 있던 행 키 — 보는 동안 행이 늘어 가상화가 켜지는 첫 렌더에서 그 행들을 그대로 둔다(WD-1987).
+  // 내려갔다 다시 그려지면 행이 연 확인 창이 닫히고 행 버튼의 초점이 사라진다. 가상화 전 행에는 data-index 가 없어 키로 기억한다(30개 이하).
+  const carriedKeysRef = useRef<ReadonlySet<number | string>>(new Set());
   useLayoutEffect(() => {
-    if (!virtual || !tbody) return;
+    if (!virtual) carriedKeysRef.current = new Set(Array.from({ length: count }, (_, i) => keyOf(i)));
+  });
+
+  // 스크롤 조상을 찾는다 — 행 수가 바뀌면(쪽 크기 변경 등) 다시 찾는다. 페인트 전에 찾아야 첫 화면 행 위치가 튀지 않는다.
+  // 가상화 전에도 찾아 둔다 — 가상화가 켜지는 렌더에서 곧바로 지금 스크롤 위치·크기로 범위를 계산해야 한다(WD-1987).
+  useLayoutEffect(() => {
+    if (!tbody) return;
     const el = findScrollParent(tbody);
     setScrollEl((prev) => (prev === el ? prev : el));
-  }, [virtual, count, tbody]);
+  }, [count, tbody]);
 
   // 표 시작 오프셋(scrollMargin)을 잰다 — 렌더마다가 아니라 스크롤 상자·행 수가 바뀔 때와
   // 스크롤 상자 안 내용 크기가 바뀔 때(위쪽 필터·칩·최근 접근 줄 높이 변화)만 잰다. 값이 같으면 상태를 바꾸지 않는다.
@@ -133,6 +141,11 @@ export function useWindowedRows(
         }, 0);
       }
     };
+    // 듣기 전에 이미 초점이 든 행(가상화가 켜지기 전에 초점을 받은 행)은 focusin 이 오지 않으므로 지금 읽는다(WD-1987).
+    // 위 「가상화 전 행」은 첫 렌더 몫만 하므로 여기서 비운다 — 초점 행·대화상자를 연 행은 이제 data-index 로 지켜진다
+    const focused = document.activeElement?.closest('[data-index]');
+    if (focused && tbody.contains(focused)) focusedKeyRef.current = keyOf(Number(focused.getAttribute('data-index')));
+    carriedKeysRef.current = new Set();
     document.addEventListener('pointerdown', onPointerDown, true);
     tbody.addEventListener('focusin', onFocusIn);
     tbody.addEventListener('focusout', onFocusOut);
@@ -154,7 +167,7 @@ export function useWindowedRows(
         set.add(0);
         set.add(range.count - 1);
       }
-      const keep = new Set<number | string>(pinnedKeys ?? []);
+      const keep = new Set<number | string>([...(pinnedKeys ?? []), ...carriedKeysRef.current]);
       if (focusedKeyRef.current !== null) keep.add(focusedKeyRef.current);
       // 행 안의 삭제 확인 같은 대화상자를 연 행 — 트리거가 aria-expanded=true 인 동안 그린다(초점이 없어도 지킨다)
       tbody?.querySelectorAll('[data-index] [aria-haspopup="dialog"][aria-expanded="true"]').forEach((el) => {
@@ -176,6 +189,14 @@ export function useWindowedRows(
     count: virtual ? count : 0,
     enabled: virtual,
     getScrollElement: () => scrollEl,
+    // 가상화가 켜지는 첫 렌더는 스크롤 상자를 아직 구독하기 전이라, 지금 위치·크기를 직접 준다(WD-1987).
+    // 없으면 크기 0 이라 행을 하나도 그리지 않고(행이 모두 내려감), 위치 0 이라 본문을 맨 위로 스크롤한다.
+    // 크기는 보이는 높이(client)를 쓴다 — 문서 스크롤 상자의 offsetHeight 는 내용 전체라 모든 행을 그리게 된다.
+    initialOffset: () => scrollEl?.scrollTop ?? 0,
+    initialRect:
+      virtual && scrollEl
+        ? { width: scrollEl.clientWidth || window.innerWidth, height: scrollEl.clientHeight || window.innerHeight }
+        : undefined,
     estimateSize: () => ESTIMATE_ROW_HEIGHT,
     overscan: OVERSCAN,
     scrollMargin,
