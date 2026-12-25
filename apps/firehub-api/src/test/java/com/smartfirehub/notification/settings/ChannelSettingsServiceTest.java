@@ -8,6 +8,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.smartfirehub.audit.service.AuditLogService;
 import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.notification.Channel;
@@ -31,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 /**
  * ChannelSettingsService 단위 검증 — testChannel()(이슈 #538)과 getSettings() 의 재연결 판정(WD-2024).
@@ -210,6 +215,40 @@ class ChannelSettingsServiceTest {
         .filter(r -> r.channel().equals(type.name()))
         .findFirst()
         .orElseThrow();
+  }
+
+  /** 발송 중 예외의 원문은 결과에 담지 않고, 채널·사용자와 함께 로그로 남긴다(WD-2031). */
+  @Test
+  void testChannel_deliverThrows_hidesMessageAndLogs() {
+    RuntimeException failure = new IllegalStateException("Decryption failed");
+    when(preferenceRepo.isEnabled(USER_ID, ChannelType.EMAIL)).thenReturn(true);
+    when(userRepository.findById(USER_ID))
+        .thenReturn(Optional.of(new UserResponse(USER_ID, "u", "u@example.com", "u", true, null)));
+    when(channelRegistry.get(ChannelType.EMAIL)).thenReturn(emailChannel);
+    when(emailChannel.deliver(any())).thenThrow(failure);
+    Logger logger = (Logger) LoggerFactory.getLogger(ChannelSettingsService.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+
+    ChannelTestResult result;
+    try {
+      result = service.testChannel(USER_ID, ChannelType.EMAIL);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertThat(result.success()).isFalse();
+    assertThat(result.message()).isEqualTo("예기치 않은 오류가 발생했습니다. 잠시 후 다시 시도하고, 계속되면 관리자에게 문의하세요.");
+    assertThat(appender.list)
+        .singleElement()
+        .satisfies(
+            event -> {
+              assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+              assertThat(event.getFormattedMessage())
+                  .contains("userId=" + USER_ID, "channel=EMAIL");
+              assertThat(event.getThrowableProxy().getMessage()).isEqualTo("Decryption failed");
+            });
   }
 
   /** 만료된 카카오 연결은 「다시 연결 필요」다(WD-2024). */

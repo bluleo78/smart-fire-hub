@@ -416,6 +416,17 @@ describe('채널 설정 — 연결 해제', () => {
     expect(within(dialog).getByRole('button', { name: '취소' })).toHaveAttribute('data-variant', 'outline');
   });
 
+  it('연결 해제 403 거절 — 토스트에 서버 문구를 보인다 (WD-2031)', async () => {
+    const denied = '비활성화된 계정입니다.';
+    const del = captureRequests('delete', '/channels/settings/KAKAO', () => errorResponse(403, denied));
+    const { user } = await openChannels({ settings: kakaoConnected, handlers: [del.handler] });
+
+    await user.click(screen.getByRole('button', { name: '연결 해제' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '연결 해제' }));
+
+    await findToast(denied);
+  });
+
   it('연결 해제 성공 뒤 재조회가 500 이면 「최신이 아닐 수 있음」 안내가 뜨고, 다시 불러오기로 맞춰진다 (WD-1169 리뷰)', async () => {
     const del = captureRequests('delete', '/channels/settings/KAKAO', () => new Response(null, { status: 204 }));
     let mode: 'connected' | 'fail' | 'disconnected' = 'connected';
