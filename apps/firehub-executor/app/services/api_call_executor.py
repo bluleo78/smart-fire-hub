@@ -1109,7 +1109,8 @@ def _convert_value(value: Any, rm: _ResolvedMapping) -> Any:
         # Default: return as-is
         return value
 
-    except (ValueError, InvalidOperation, TypeError) as e:
+    except (ValueError, InvalidOperation, TypeError, OverflowError) as e:
+        # OverflowError 는 시간대를 UTC 로 바꾼 뒤 연도가 1~9999 를 벗어난 경우다(WD-2003).
         # 원인(파서 영어 원문)은 사용자 문구에 싣지 않고 로그(debug)에만 남긴다. 행·필드는 _parse_and_map 이 붙인다.
         logger.debug("Type conversion failed for field '%s' type=%s: %s", fm.source_field, data_type, e)
         raise vc.ConversionFailed() from e

@@ -22,6 +22,7 @@ import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.UncategorizedSQLException;
@@ -77,6 +78,32 @@ class LocalPythonOutputLoaderTiberoTest {
     verify(rowService).insertTempBatch(eq(STG), anyList(), captor.capture(), isNull());
     // JVM 시간대(맥은 KST)와 무관하게 UTC 벽시계 — db-executor LoadValues 와 같은 순간.
     assertThat(captor.getValue().get(0).get("ts")).isEqualTo(LocalDateTime.of(2026, 10, 24, 0, 30));
+  }
+
+  /** WD-2003: 연도 확인도 저장과 같은 UTC 로 한다 — JVM 이 KST 여도 UTC 로 9999년인 값은 받고 UTC 로 0년이 되는 값은 막는다. */
+  @Test
+  void loadStaging_yearCheckUsesUtc_notJvmZone() {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"));
+      loader.loadStaging(STG, "[{\"ts\": \"9999-12-31T20:00:00Z\"}]", Map.of("ts", "TIMESTAMP"));
+      ArgumentCaptor<List<Map<String, Object>>> captor = rowsCaptor();
+      verify(rowService).insertTempBatch(eq(STG), anyList(), captor.capture(), isNull());
+      assertThat(captor.getValue().get(0).get("ts"))
+          .isEqualTo(LocalDateTime.of(9999, 12, 31, 20, 0));
+
+      assertThatThrownBy(
+              () ->
+                  loader.loadStaging(
+                      STG,
+                      "[{\"ts\": \"0001-01-01T00:00:00+08:00\"}]",
+                      Map.of("ts", "TIMESTAMP")))
+          .isInstanceOf(ScriptExecutionException.class)
+          .hasMessageContaining("1번째 행 'ts' 값 '0001-01-01T00:00:00+08:00' 을(를)");
+      verifyNoMoreInteractions(rowService);
+    } finally {
+      TimeZone.setDefault(original);
+    }
   }
 
   @Test

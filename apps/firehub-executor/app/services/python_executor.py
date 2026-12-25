@@ -748,12 +748,17 @@ def _convert_single(value: Any, dtype: str) -> Any:
         if dtype_upper in ("TIMESTAMP", "DATETIME"):
             if isinstance(value, datetime):
                 return value
-            return datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                # WD-2003: db 세션이 UTC 라 저장될 값은 UTC 환산 값이다 — 연도 1~9999 를 벗어나면 OverflowError 로 실패한다.
+                # 환산은 확인용이고 돌려주는 값은 원래 값이다.
+                parsed.astimezone(timezone.utc)
+            return parsed
 
         # Default: return as-is
         return value
 
-    except (ValueError, InvalidOperation, TypeError) as e:
+    except (ValueError, InvalidOperation, TypeError, OverflowError) as e:
         # 원인(파서 영어 원문)은 사용자 문구에 싣지 않는다 — 문구는 행·키·값·타입만으로 충분하다.
         raise vc.ConversionFailed() from e
 

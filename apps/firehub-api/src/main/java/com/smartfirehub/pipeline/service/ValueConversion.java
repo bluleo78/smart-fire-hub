@@ -3,6 +3,9 @@ package com.smartfirehub.pipeline.service;
 import com.smartfirehub.dataset.service.ColumnPhysicalType;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.DateTimeException;
+import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAccessor;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -147,6 +150,20 @@ public final class ValueConversion {
       // toExactBigint 의 형식·범위 오류(IllegalArgumentException), 지수가 int 를 넘는 문자열(NumberFormatException)
       throw new Failed();
     }
+  }
+
+  /**
+   * 날짜·시각 값의 연도가 저장할 수 있는 범위({@link ColumnPhysicalType#isStorableYear})인지 확인한다(WD-2003). DB 는 범위 밖
+   * 연도도 받아들이거나 다른 오류를 내므로 적재 전에 값 변환 실패로 막는다.
+   *
+   * @return 받은 값 그대로
+   * @throws DateTimeException 범위 밖 — 두 적재기의 기존 catch 가 {@link Failed} 로 바꾼다
+   */
+  public static <T extends TemporalAccessor> T requireStorableYear(T value) {
+    if (!ColumnPhysicalType.isStorableYear(value.get(ChronoField.YEAR))) {
+      throw new DateTimeException("Year out of storable range: " + value);
+    }
+    return value;
   }
 
   /** 문구에 넣을 값 — {@link #VALUE_EXCERPT_MAX} 코드 포인트를 넘으면 잘라 「…」을 붙인다. */

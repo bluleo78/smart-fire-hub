@@ -1442,3 +1442,21 @@ def test_fallback_mode_does_not_check_egress(egress_ready):
         mock_run.return_value = make_completed_process(stdout="", returncode=0)
         execute_python("print(1)", None, settings, tenant_id=1, read_slot=2)
     egress_ready.assert_not_called()
+
+
+# WD-2003: UTC 로 바꾼 뒤(db 세션 시간대) 연도가 1~9999 밖이면 변환 실패
+@pytest.mark.parametrize("raw", ["0001-01-01T00:00:00+09:00", "9999-12-31T23:00:00-05:00"])
+def test_convert_single_timestamp_outside_year_range_after_utc_fails(raw):
+    with pytest.raises(ConversionFailed):
+        _convert_single(raw, "TIMESTAMP")
+
+
+def test_convert_single_year_zero_date_fails():
+    with pytest.raises(ConversionFailed):
+        _convert_single("0000-01-01", "DATE")
+
+
+# WD-2003: 경계 값은 그대로 받고, UTC 환산은 확인용이라 돌려주는 값은 원래 값이다
+@pytest.mark.parametrize("raw", ["0001-01-01T00:00:00+00:00", "9999-12-31T23:59:59+00:00", "2024-01-02T03:04:05+09:00"])
+def test_convert_single_timestamp_in_range_returns_original(raw):
+    assert _convert_single(raw, "TIMESTAMP").isoformat() == raw

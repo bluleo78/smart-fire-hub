@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -317,13 +318,14 @@ class LocalPythonOutputLoaderTest {
     List<Map<String, Object>> rows = new ArrayList<>();
     rows.add(new LinkedHashMap<>(Map.of("a", 1)));
     rows.add(new LinkedHashMap<>(Map.of("b", 2)));
-    assertThatThrownBy(() -> LocalPythonOutputLoader.applyTypeConversion(rows, Map.of()))
+    assertThatThrownBy(
+            () -> LocalPythonOutputLoader.applyTypeConversion(rows, Map.of(), ZoneOffset.UTC))
         .hasMessageContaining("'a'");
 
     List<Map<String, Object>> extra = new ArrayList<>();
     extra.add(new LinkedHashMap<>(Map.of("a", 1)));
     extra.add(new LinkedHashMap<>(Map.of("a", 2, "z", 3)));
-    LocalPythonOutputLoader.applyTypeConversion(extra, Map.of("a", "TEXT"));
+    LocalPythonOutputLoader.applyTypeConversion(extra, Map.of("a", "TEXT"), ZoneOffset.UTC);
     assertThat(extra.get(1).get("a")).isEqualTo("2");
   }
 
@@ -484,5 +486,44 @@ class LocalPythonOutputLoaderTest {
         .isEqualTo("Python 실행 실패: 실행 시간 제한(300초)을 넘어 스크립트를 중단했습니다.");
     assertThat(PythonStepErrorMessages.unexpectedError())
         .isEqualTo("Python 실행 실패: 스크립트 실행 중 예기치 못한 오류가 발생했습니다. 잠시 후 다시 실행하고, 계속되면 관리자에게 문의해 주세요.");
+  }
+
+  /** WD-2003: 연도 1~9999 밖의 날짜·시각은 변환 실패, 경계 값은 그대로 받는다. */
+  @Test
+  void temporal_yearOutsideStorableRange_fails() {
+    fails("0000-01-01", "DATE");
+    fails("00000101", "DATE");
+    fails("0000-W10-1", "DATE");
+    fails("9999-W52-7", "DATE");
+    fails("0000-01-01", "TIMESTAMP");
+    fails("0000-01-01T00:00:00", "TIMESTAMP");
+    fails("0000-01-01T00:00:00Z", "TIMESTAMP");
+    assertThat(c("0001-01-01", "DATE")).isEqualTo(LocalDate.of(1, 1, 1));
+    assertThat(c("9999-12-31", "DATE")).isEqualTo(LocalDate.of(9999, 12, 31));
+    assertThat(convertFailure("DATE", "\"0000-01-01\""))
+        .contains("'v' 값 '0000-01-01' 을(를) 날짜(DATE)로 변환할 수 없습니다.");
+  }
+
+  /** WD-2003: 오프셋 시각은 적재 직전 세션(JVM) 시간대로 바꾼 뒤의 연도도 본다 — 결과가 흔들리지 않게 UTC 로 고정해 확인한다. */
+  @Test
+  void timestamp_yearOutsideRangeAfterZoneConversion_fails() {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+      assertThat(convertFailure("TIMESTAMP", "\"0001-01-01T00:00:00+18:00\""))
+          .contains("'v' 값 '0001-01-01T00:00:00+18:00' 을(를) 날짜시간(TIMESTAMP)으로 변환할 수 없습니다.");
+      assertThat(convertFailure("TIMESTAMP", "\"9999-12-31T23:59:59-18:00\""))
+          .contains("'v' 값 '9999-12-31T23:59:59-18:00' 을(를)");
+      // 경계 값은 그대로 받는다.
+      long loaded =
+          loaderWith(mock(DataTableRowService.class))
+              .load(
+                  "t",
+                  "[{\"v\": \"0001-01-01T00:00:00Z\"}, {\"v\": \"9999-12-31T23:59:59Z\"}]",
+                  Map.of("v", "TIMESTAMP"));
+      assertThat(loaded).isEqualTo(2);
+    } finally {
+      TimeZone.setDefault(original);
+    }
   }
 }

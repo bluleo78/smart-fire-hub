@@ -13,6 +13,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -288,32 +289,35 @@ public class JsonResponseParser {
 
   private LocalDate toLocalDate(Object value, ResolvedMapping rm) {
     String s = value.toString();
-    return rm.formatter() != null ? LocalDate.parse(s, rm.formatter()) : LocalDate.parse(s);
+    LocalDate date =
+        rm.formatter() != null ? LocalDate.parse(s, rm.formatter()) : LocalDate.parse(s);
+    return ValueConversion.requireStorableYear(date);
   }
 
   private LocalDateTime toLocalDateTime(Object value, ResolvedMapping rm) {
     String s = value.toString();
     DateTimeFormatter formatter = rm.formatter();
+    ZonedDateTime zoned = null;
 
-    if (formatter != null) {
-      try {
-        // Try parsing as ZonedDateTime first (if format includes zone)
-        return ZonedDateTime.parse(s, formatter).withZoneSameInstant(UTC).toLocalDateTime();
-      } catch (Exception ignored) {
-        // Fall through to LocalDateTime parse
-      }
-      LocalDateTime ldt = LocalDateTime.parse(s, formatter);
-      return ZonedDateTime.of(ldt, rm.zone()).withZoneSameInstant(UTC).toLocalDateTime();
-    }
-
-    // No format specified — try ISO formats
+    // 시간대가 든 값(ZonedDateTime)으로 먼저 읽고, 아니면 원본 시간대의 LocalDateTime 으로 읽는다.
+    // 연도 확인은 이 try 밖에서 한다 — 안에서 던지면 삼켜져 시간대를 무시한 파싱으로 떨어진다(WD-2003).
     try {
-      return ZonedDateTime.parse(s).withZoneSameInstant(UTC).toLocalDateTime();
+      zoned = formatter != null ? ZonedDateTime.parse(s, formatter) : ZonedDateTime.parse(s);
     } catch (Exception ignored) {
-      // Fall through
+      // Fall through to LocalDateTime parse
     }
-    LocalDateTime ldt = LocalDateTime.parse(s);
-    return ZonedDateTime.of(ldt, rm.zone()).withZoneSameInstant(UTC).toLocalDateTime();
+    if (zoned == null) {
+      LocalDateTime ldt =
+          formatter != null ? LocalDateTime.parse(s, formatter) : LocalDateTime.parse(s);
+      zoned = ZonedDateTime.of(ldt, rm.zone());
+    }
+    // 적은 값의 연도와 UTC 로 바꾼 뒤(저장값)의 연도를 각각 확인한다(WD-2003).
+    ValueConversion.requireStorableYear(zoned);
+    LocalDateTime utc =
+        ValueConversion.requireStorableYear(zoned.withZoneSameInstant(UTC).toLocalDateTime());
+    // DB 는 마이크로초까지만 담고 그 아래는 반올림한다 — 9999-12-31T23:59:59.9999999 가 확인을 통과한 뒤 10000년으로 저장되지 않게
+    // 여기서 버린다. Python 출력 적재와 실행기도 6자리로 자른다(WD-2003).
+    return utc.truncatedTo(ChronoUnit.MICROS);
   }
 
   /**
