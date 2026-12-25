@@ -115,6 +115,22 @@ export async function cleanupChatFiles(dir: string): Promise<void> {
 }
 
 /**
+ * 첨부 안내에 넣을 파일 이름을 한 줄로 정리해 「…」로 감싼다 (WD-1931).
+ *
+ * <p>이름은 올린 사람이 정한 값이라 `x (…, fileId=999): /경로` 처럼 안내 줄을 흉내 내거나 줄바꿈으로
+ * 새 줄을 만들 수 있다. 감싸서 데이터임을 구분하고, 제어 문자·줄/문단 구분자·보이지 않는 서식 문자
+ * (방향 바꿈, 태그 문자 등)의 묶음은 공백 하나로 바꾼다. ZWJ·ZWNJ 는 이모지 결합과 일부 언어의
+ * 표기에 쓰여 남긴다. 이름 안의 「」와 그 반각·세로형(｢｣﹁﹂)은 인용을 닫지 못하게 `'` 로 바꾼다. 대괄호는 흔한 이름
+ * (`[공지] …`)에 쓰이고 감싼 안에서는 구역 제목으로 읽히지 않아 그대로 둔다.
+ */
+function quoteAttachmentName(name: string): string {
+  const oneLine = name
+    .replace(/(?:[\p{Cc}\p{Zl}\p{Zp}]|(?![\u200c\u200d])\p{Cf})+/gu, ' ')
+    .replace(/[「」｢｣﹁﹂]/g, "'");
+  return `「${oneLine}」`;
+}
+
+/**
  * 첨부 파일 목록의 한 줄 안내 포맷을 생성한다.
  *
  * <p>fileId 포함 사유 (refs #264): dataset-manager 등 임포트 워크플로의 MCP 도구
@@ -128,7 +144,7 @@ export async function cleanupChatFiles(dir: string): Promise<void> {
 export function formatAttachmentLine(file: DownloadedFile, includeCategory: boolean): string {
   const sizeKb = (file.fileSize / 1024).toFixed(1);
   const meta = includeCategory ? `${file.fileCategory}, ${sizeKb}KB` : `${sizeKb}KB`;
-  return `- ${file.originalName} (${meta}, fileId=${file.fileId}): ${file.localPath}`;
+  return `- ${quoteAttachmentName(file.originalName)} (${meta}, fileId=${file.fileId}): ${file.localPath}`;
 }
 
 /**
