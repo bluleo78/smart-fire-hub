@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import { DurationText } from '@/components/pipeline/DurationText';
 import { Badge } from '@/components/ui/badge';
@@ -10,8 +11,9 @@ import { Separator } from '@/components/ui/separator';
 import { formatDate, getStatusBadgeVariant, getStatusLabel } from '@/lib/formatters';
 import type { ExecutionDetailResponse, PipelineStepResponse, StepExecutionResponse } from '@/types/pipeline';
 
-import { deletedStepExecutions, findStepExecution } from '../utils/step-execution';
+import { deletedStepExecutions, findStepDefinition, findStepExecution } from '../utils/step-execution';
 // 개요 상태 줄과 같은 파일의 끝남 안내 훅 — 규칙(전이 때 한 번만)이 두 화면에서 갈라지지 않게 한 곳에서 쓴다(WD-1549)
+import { RestrictedLabel } from './DatasetCombobox';
 import { useTerminalAnnounce } from './ExecutionStatusLine';
 
 interface ExecutionStepPanelProps {
@@ -23,10 +25,16 @@ interface ExecutionStepPanelProps {
   selectedStep?: { id?: number; name: string };
   onClose: () => void;
   /**
-   * 현재 파이프라인 정의의 스텝(WD-209) — 취소된 실행 요약에서 「취소 전에 완료된 스텝」의 출력 데이터셋 이름을 찾는 데 쓴다.
+   * 현재 파이프라인 정의의 스텝(WD-209) — 취소된 실행 요약의 「취소 전에 완료된 스텝」 출력 데이터셋 이름과,
+   * 완료된 스텝 상세의 「데이터셋」 줄(WD-1957)을 찾는 데 쓴다.
    * 스텝 실행 기록에는 출력 데이터셋이 남지 않아(스냅샷 없음) 기록의 stepId 로 정의를 찾아 붙인다. 없으면 스텝 이름만 보인다.
    */
   pipelineSteps?: PipelineStepResponse[];
+  /**
+   * 이 실행 뒤에 파이프라인이 수정됐는지(WD-1957) — 실행 기록에는 출력 데이터셋이 남지 않아 「데이터셋」 줄은 지금 정의의 것이라,
+   * 옛 실행이 쓴 데이터셋과 다를 수 있음을 알리는 데 쓴다.
+   */
+  definitionChanged?: boolean;
 }
 
 /**
@@ -124,13 +132,57 @@ function CancelledStepNotice({ step }: { step: StepExecutionResponse }) {
   );
 }
 
+/**
+ * 완료된 스텝의 결과 「데이터셋」 줄(WD-1957) — 실행 화면에서 바로 데이터셋 상세로 간다.
+ * 이름이 null 이면 조회자가 볼 수 없는 데이터셋이라 이름도 id 도 화면·링크에 드러내지 않는다(WD-1306).
+ * 실행 뒤 정의가 바뀌었으면 링크 아래에 지금 설정의 데이터셋이라고 알린다 — 권한이 없으면 보여 주는 데이터셋이 없으므로 안내하지 않는다.
+ */
+function StepOutputDataset({
+  definition,
+  definitionChanged,
+}: {
+  definition: PipelineStepResponse;
+  definitionChanged?: boolean;
+}) {
+  return (
+    <div className="flex items-start gap-2" data-testid="step-output-dataset">
+      <span className="text-muted-foreground w-16 shrink-0">데이터셋</span>
+      {/* 긴 데이터셋 이름은 패널 폭 안에서 여러 줄로 접는다 */}
+      <div className="min-w-0 break-words">
+        {definition.outputDatasetName != null ? (
+          <>
+            <Link to={`/data/datasets/${definition.outputDatasetId}`} className="underline underline-offset-2 hover:text-primary">
+              {definition.outputDatasetName}
+            </Link>
+            {definitionChanged && (
+              <p className="text-xs text-muted-foreground break-keep">
+                실행 뒤 파이프라인이 수정되어, 지금 설정의 출력 데이터셋을 보여 줍니다.
+              </p>
+            )}
+          </>
+        ) : (
+          <span className="flex items-center gap-1 text-muted-foreground">
+            <RestrictedLabel />
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function StepDetails({
   step,
   executionStatus,
+  definition,
+  definitionChanged,
 }: {
   step: StepExecutionResponse;
   /** 이 스텝이 속한 실행의 상태 — 가려진 SKIPPED 가 취소 때문인지 판별하는 데 쓴다(WD-153). */
   executionStatus?: ExecutionDetailResponse['status'];
+  /** 현재 정의에서 찾은 이 스텝(WD-1957) — 실행 뒤 삭제된 스텝이면 없다. */
+  definition?: PipelineStepResponse;
+  /** 실행 뒤 파이프라인이 수정됐는지(WD-1957) — 「데이터셋」 줄의 안내에 쓴다. */
+  definitionChanged?: boolean;
 }) {
   return (
     <div className="flex-1 min-h-0">
@@ -163,6 +215,11 @@ function StepDetails({
           <span className="text-muted-foreground w-16 shrink-0">출력행</span>
           <span>{step.outputRows != null ? step.outputRows.toLocaleString() : '-'}</span>
         </div>
+
+        {/* 결과가 확정된 완료 스텝이고 출력 데이터셋이 있을 때만(WD-1957) */}
+        {step.status === 'COMPLETED' && definition?.outputDatasetId != null && (
+          <StepOutputDataset definition={definition} definitionChanged={definitionChanged} />
+        )}
 
         {isCancelSkipped(step, executionStatus) ? (
           <CancelSkippedStepNotice />
@@ -294,7 +351,7 @@ function appliedStepsBeforeCancel(
     .filter((se) => se.status === 'COMPLETED')
     .sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''))
     .map((se) => {
-      const def = se.stepId !== null ? pipelineSteps?.find((ps) => ps.id === se.stepId) : undefined;
+      const def = findStepDefinition(pipelineSteps, se.stepId);
       return { id: se.id, stepName: se.stepName, outputDatasetName: def?.outputDatasetName ?? null };
     });
 }
@@ -520,12 +577,15 @@ export function ExecutionStepPanel({
   selectedStep,
   onClose,
   pipelineSteps,
+  definitionChanged,
 }: ExecutionStepPanelProps) {
   // 스텝을 선택하지 않은 경우(null)와, 선택했지만 해당 스텝의 실행 레코드가 아예 없는 경우
   // (undefined — 스텝 실행 전 파이프라인이 실패했거나, 이 실행 이후 새로 추가된 스텝)를 명확히 구분한다(#517).
   // 이전에는 둘 다 "요약 화면"으로 뭉뚱그려져, 헤더는 "스텝: {name}"인데 본문은 전체 요약이
   // 반복 표시되는 모순된 UX였다. 기록은 스텝 id 로 찾는다(WD-108 — 이름이 바뀌어도 같은 스텝, 삭제된 동명 스텝과 섞이지 않음).
   const step = findStepExecution(execution.stepExecutions, selectedStep?.id);
+  // 기록에는 출력 데이터셋이 남지 않아 stepId 로 현재 정의를 찾는다(WD-1957) — null(삭제된 스텝)이면 찾지 않는다
+  const definition = step && findStepDefinition(pipelineSteps, step.stepId);
 
   // 요약의 「삭제된 스텝」 목록에서 고른 기록(DAG 노드가 없어 편집기 선택 상태로는 표현할 수 없다). DAG 선택이 우선한다.
   const [deletedSelectionId, setDeletedSelectionId] = useState<number | null>(null);
@@ -567,7 +627,12 @@ export function ExecutionStepPanel({
           <ExecutionSummary execution={execution} onSelectDeleted={setDeletedSelectionId} pipelineSteps={pipelineSteps} />
         )
       ) : step ? (
-        <StepDetails step={step} executionStatus={execution.status} />
+        <StepDetails
+          step={step}
+          executionStatus={execution.status}
+          definition={definition}
+          definitionChanged={definitionChanged}
+        />
       ) : (
         <StepNotExecuted execution={execution} />
       )}

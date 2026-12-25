@@ -1,4 +1,4 @@
-import type { StepExecutionResponse } from '@/types/pipeline';
+import type { PipelineStepResponse, StepExecutionResponse } from '@/types/pipeline';
 
 /**
  * 편집기 스텝(현재 정의)에 해당하는 실행 기록을 찾는다(WD-108).
@@ -13,6 +13,14 @@ export function findStepExecution(
 ): StepExecutionResponse | undefined {
   if (stepId === undefined || !stepExecutions) return undefined;
   return stepExecutions.find((se) => se.stepId === stepId);
+}
+
+/** 실행 기록에 해당하는 현재 정의의 스텝을 찾는다 — 삭제된 스텝의 기록(stepId=null)은 이름이 같아도 찾지 않는다(위와 같은 이유). */
+export function findStepDefinition(
+  pipelineSteps: PipelineStepResponse[] | undefined,
+  stepId: number | null,
+): PipelineStepResponse | undefined {
+  return pipelineSteps?.find((ps) => ps.id === stepId);
 }
 
 /** 실행 이후 정의에서 삭제된 스텝의 기록(stepId=null) — DAG 에 노드가 없으므로 실행 정보 패널에 따로 보여 준다. */
