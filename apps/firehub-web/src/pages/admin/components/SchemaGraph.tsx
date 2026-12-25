@@ -19,12 +19,13 @@ import {
 } from '@/lib/ontology-validation';
 import type { OntologySchema } from '@/types/ontology';
 
+import AnchoredInlineInput from './AnchoredInlineInput';
 import { dockedPanelWidth, fitBesidePanel, panIntoView } from './dockedPanelView';
 import GraphKeyboardList from './GraphKeyboardList';
 import { createHideAwareResize, fitVisible, panAboveSheet, sheetCoveredHeight, snapshotResize } from './graphViewport';
-import CanvasInlineInput from './model-editor/CanvasInlineInput';
 import { buildStylesheet, FILTERED_OUT, SCHEMA_FILLING } from './schema-graph-stylesheet';
 import { computeSchemaBreadthfirst, LAYOUT_PADDING, LAYOUT_SPACING } from './schemaBreadthfirst';
+import { type CanvasAnchor, nodeAnchor } from './useCanvasAnchor';
 
 // cytoscape.use는 확장을 cytoscape 모듈 자체에 등록한다(인스턴스가 아니라 라이브러리 전역) —
 // 컴포넌트 effect 안에서 부르면 마운트할 때마다 같은 확장을 중복 등록해 "already registered" 류
@@ -117,7 +118,7 @@ interface Props {
   detailPanelId?: string;
 }
 
-// 드래그로 막 이어진 두 타입 — 관계명을 아직 입력하지 않은 상태. CanvasInlineInput을 이 좌표에 띄운다.
+// 드래그로 막 이어진 두 타입 — 관계명을 아직 입력하지 않은 상태. CanvasInlineInput을 목적어 타입(anchor)에 띄운다.
 // subjectName/objectName은 드롭 시점(ehcomplete)에 schema.entities에서 미리 조회해 둔다(리뷰 N-5) —
 // 렌더 시점에 매번 다시 찾으면 그 사이 schema가 바뀌어 못 찾을 때 ''로 폴백하기 쉽고, 빈 문자열은
 // validateTripleUniqueness의 비교를 전부 무력화해(둘 다 ''면 항상 매치) 서버 UNIQUE 제약 문구가
@@ -127,8 +128,7 @@ interface PendingConnection {
   objectTypeId: number;
   subjectName: string;
   objectName: string;
-  x: number;
-  y: number;
+  anchor: CanvasAnchor;
 }
 
 // 더블클릭으로 리네임 중인 노드 — 커밋 시 값이 currentName과 같으면(브리프 설계 노트) 요청 없이
@@ -136,14 +136,7 @@ interface PendingConnection {
 interface PendingRename {
   entityTypeId: number;
   currentName: string;
-  x: number;
-  y: number;
-}
-
-// 빈 캔버스 더블클릭으로 만드는 중인 타입 — 좌표만 있으면 된다(이름은 아직 모른다).
-interface PendingCreate {
-  x: number;
-  y: number;
+  anchor: CanvasAnchor;
 }
 
 // WD-1722: 첫 채우기를 작업마다 나누는 기준 노드 수.
@@ -575,7 +568,8 @@ export default function SchemaGraph({
   // 열려 있는 동안 다른 캔버스 제스처가 개입하지 않게 하라) mount 시 1회 바인딩되는 dbltap
   // 핸들러들은 아래 pendingAnyRef로 셋을 한꺼번에 확인한다.
   const [pendingRename, setPendingRename] = useState<PendingRename | null>(null);
-  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
+  // 만드는 중인 타입은 자리만 있으면 된다(이름은 아직 모른다).
+  const [pendingCreate, setPendingCreate] = useState<CanvasAnchor | null>(null);
   // WD-1734: 이름 입력이 낸 저장을 놓는 함수. 'reverted'(취소)는 그 칸의 실패·충돌을 거두고, 'unmounted' 는 실패를 칩 「재시도」에 남긴다.
   const renameReleaseRef = useRef<ReleaseCell | null>(null);
   const ownRenameInputRef = useRef<HTMLInputElement>(null);
@@ -678,7 +672,7 @@ export default function SchemaGraph({
   );
 
   // 늦추거나 못 한 이동을 마저 한다(WD-1829). 그사이 사용자가 끌거나 확대했으면(또는 다른 맞춤이 돌았으면) 그 화면을 지킨다.
-  // 아직 누르고 있으면 뗄 때, 이름 입력이 떠 있으면 닫힐 때 다시 본다 — 입력은 옮기기 전 자리에 떠 있어 움직이면 타입에서 떨어진다.
+  // 아직 누르고 있으면 뗄 때, 이름 입력이 떠 있으면 닫힐 때 다시 본다 — 이름을 치는 동안 도식과 입력이 저절로 움직이지 않게.
   const resumeSkipped = useCallback(
     (cy: cytoscape.Core) => {
       const skippedAt = skippedAtRef.current;
@@ -944,7 +938,7 @@ export default function SchemaGraph({
       onTypeClickRef.current?.(evt.target.data('label') as string);
     });
     // 관계 엣지 tap — 편집 모드에서만 의미가 있다(read 모드는 엣지에 상호작용이 없었다).
-    // 인라인 입력이 저장 중일 때의 규칙은 위 노드 tap 과 같다 — 선택이 바뀌면 패널이 붙어 입력이 타입에서 떨어진다(WD-1869).
+    // 인라인 입력이 저장 중일 때의 규칙은 위 노드 tap 과 같다 — 선택이 바뀌면 패널이 붙어 저장을 기다리는 도식과 입력이 움직인다(WD-1869).
     cy.on('tap', 'edge', (evt) => {
       if (!editingRef.current || staleCanvasRef.current) return;
       if (hasAnyPendingInput()) {
@@ -976,15 +970,12 @@ export default function SchemaGraph({
       // 폴백 노드(`name:` 접두사, id 없음)는 리네임 대상 API(entityTypeId)가 없다 — 애초에 열지 않는다.
       if (entityId == null) return;
       const label = evt.target.data('label') as string;
-      const position = evt.target.renderedPosition();
-      setPendingRename({ entityTypeId: entityId, currentName: label, x: position.x, y: position.y });
+      setPendingRename({ entityTypeId: entityId, currentName: label, anchor: nodeAnchor(evt.target) });
     });
 
     // 빈 캔버스 더블클릭 → 타입 추가 인라인 입력(S3 Task 3). 셀렉터 없이 core에 바인딩하면 노드
     // dbltap도 버블링돼 함께 들어오므로 evt.target === cy(배경 자체)일 때만 반응한다 — 흔한 cytoscape
-    // "배경 클릭" 판별 패턴. evt.renderedPosition은 Event 클래스가 evt.position(모델 좌표)으로부터
-    // zoom/pan을 적용해 자동 계산해 준다(cytoscape.cjs.js Event.prototype.recycle) — 노드의
-    // renderedPosition()과 같은 좌표계라 CanvasInlineInput에 그대로 넘길 수 있다.
+    // "배경 클릭" 판별 패턴. evt.position은 누른 곳의 모델 좌표다 — 화면 좌표는 AnchoredInlineInput이 그때그때 잰다.
     cy.on('dbltap', (evt) => {
       if (!editingRef.current) return;
       if (evt.target !== cy) return;
@@ -992,7 +983,7 @@ export default function SchemaGraph({
       // onCreateEntityAt이 없는 소비자에서는 애초에 pendingCreate를 세우지 않는다(리뷰 M-6, 위
       // 노드 dbltap 핸들러와 동일한 이유).
       if (!onCreateEntityAtRef.current) return;
-      setPendingCreate({ x: evt.renderedPosition.x, y: evt.renderedPosition.y });
+      setPendingCreate({ point: { ...evt.position } });
     });
 
     // 드래그 관계 연결(S3 Task 2) — cy 인스턴스당 1회만 만든다(effect 자체가 mount 시 1회이므로
@@ -1032,8 +1023,7 @@ export default function SchemaGraph({
       // 여기서는 관계명을 아직 모른다(CanvasInlineInput 커밋 시점에야 정해진다) — onConnect는
       // "저장" 콜백이라 이 시점엔 부르지 않는다. 다른 패널을 닫는 등의 부수효과가 필요하면
       // OntologyPage가 onConnect의 성공 경로 안에서 처리한다(브리프 설계 노트).
-      const position = targetNode.renderedPosition();
-      setPendingConnection({ subjectTypeId, objectTypeId, subjectName, objectName, x: position.x, y: position.y });
+      setPendingConnection({ subjectTypeId, objectTypeId, subjectName, objectName, anchor: nodeAnchor(targetNode) });
     });
 
     cyRef.current = cy;
@@ -1462,7 +1452,7 @@ export default function SchemaGraph({
 
   // WD-1829: 수정 모드에서 편집 패널이 이미 붙어 있어 폭이 그대로일 때, 고른 타입·관계가 가려 있으면 보이게 옮긴다
   // (패널이 새로 붙는 경우는 크기 반영이 맡는다). 두 번 누르기(이름 고치기)의 두 번째 누름이 움직인 노드를 비껴
-  // 빈 곳에 떨어지지 않게 늦춰 옮기고, 그사이 인라인 입력이 떴으면 옮기지 않는다(입력은 옮기기 전 자리에 떠 있다). 입력이 닫히면 다시 본다.
+  // 빈 곳에 떨어지지 않게 늦춰 옮기고, 그사이 인라인 입력이 떴으면 옮기지 않는다(치는 동안 화면이 저절로 움직이지 않게). 입력이 닫히면 다시 본다.
   // 한 번 고를 때 한 번만 본다 — 이미 본 선택이면 다른 자리의 입력을 닫아도 다시 옮기지 않는다. 고른 뒤 사용자가 끌거나 확대했으면
   // 그 화면을 지킨다(resumeSkipped). 앞선 이동이 아직 도는 중이면 그 끝 화면을 기준으로 삼는다 — 그 움직임은 사용자가 한 것이 아니다.
   const hasInlineInput = pendingConnection !== null || pendingRename !== null || pendingCreate !== null;
@@ -1718,10 +1708,10 @@ export default function SchemaGraph({
           비워 주지만, 렌더 조건에서도 한 번 더 막아 두 겹으로 방어한다(사용자 조작 없이 editing이
           꺼지는 경로가 있다 — canEdit이 폴링/무효화로 바뀔 수 있다). */}
       {editing && pendingConnection && (
-        <CanvasInlineInput
+        <AnchoredInlineInput
           maxLength={ONTOLOGY_NAME_MAX_LENGTH}
-          x={pendingConnection.x}
-          y={pendingConnection.y}
+          cyRef={cyRef}
+          anchor={pendingConnection.anchor}
           label="관계명"
           placeholder="관계명"
           disabled={submitting}
@@ -1740,10 +1730,10 @@ export default function SchemaGraph({
           프리필해 더블클릭 직후 바로 전체 선택 상태로 편집을 시작할 수 있게 한다(CanvasInlineInput의
           mount 시 select() 재사용). */}
       {editing && pendingRename && (
-        <CanvasInlineInput
+        <AnchoredInlineInput
           maxLength={ONTOLOGY_NAME_MAX_LENGTH}
-          x={pendingRename.x}
-          y={pendingRename.y}
+          cyRef={cyRef}
+          anchor={pendingRename.anchor}
           initialValue={pendingRename.currentName}
           label="타입 이름"
           placeholder="타입 이름"
@@ -1768,10 +1758,10 @@ export default function SchemaGraph({
           않는다 — 새 타입이라 제외할 자기 자신이 없다(CreateEntityTypeForm의 validateEntityTypeName
           호출과 동일). */}
       {editing && pendingCreate && (
-        <CanvasInlineInput
+        <AnchoredInlineInput
           maxLength={ONTOLOGY_NAME_MAX_LENGTH}
-          x={pendingCreate.x}
-          y={pendingCreate.y}
+          cyRef={cyRef}
+          anchor={pendingCreate}
           label="새 타입 이름"
           placeholder="타입 이름"
           disabled={submitting}
