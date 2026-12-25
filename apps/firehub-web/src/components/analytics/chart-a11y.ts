@@ -4,6 +4,7 @@ import { findPresentBoxplotStats, toBoxStats } from './boxplot-stats';
 import {
   binHistogramValues,
   computeGaugeReading,
+  fillEmptyPieName,
   getHistogramBinCount,
   getScatterGroupLabel,
   getScatterUsedY,
@@ -202,7 +203,8 @@ function buildDerivedTable(
         pieData.length,
         // 표에 실을 행(CHART_SR_TABLE_ROW_LIMIT)만 문자열로 바꾼다 — 합계는 전체로 구한다
         pieData.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((r) => [
-          cell(r[config.xAxis]),
+          // 빈 이름은 빈 칸 대신 화면 범례와 같은 글자로 싣는다(WD-1945)
+          cell(fillEmptyPieName(r[config.xAxis])),
           cell(r[yKey]),
           `${((valueOf(r) / total) * 100).toFixed(1)}%`,
         ]),

@@ -299,6 +299,17 @@ describe('대체 표 — 파이 비율·산점도 거르기·숫자 셀 형식 (
     ]);
   });
 
+  it.each(['PIE', 'DONUT'] as const)('%s: 빈 이름 칸은 (비어 있음), 0·객체 이름은 그대로 싣는다(WD-1945)', (type) => {
+    const t = table(type, { xAxis: 'k', yAxis: ['v'] }, [
+      { k: null, v: 40 },
+      { k: '', v: 30 },
+      { k: 0, v: 20 },
+      { k: { type: 'Point' }, v: 10 },
+    ]);
+    expect(t.rows.map((r) => r[0])).toEqual(['(비어 있음)', '(비어 있음)', '0', '{"type":"Point"}']);
+    expect(t.rows.map((r) => r[2])).toEqual(['40.0%', '30.0%', '20.0%', '10.0%']);
+  });
+
   it('파이 합이 0 이하면 행을 싣지 않는다 — 예전엔 비율 칸만 비웠다(WD-841)', () => {
     const t = table('PIE', { xAxis: 'k', yAxis: ['v'] }, [
       { k: 'A', v: 0 },

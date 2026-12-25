@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { toBoxStats } from './boxplot-stats';
 import {
   computeGaugeReading,
+  fillEmptyPieName,
   getScatterUsedY,
   groupSmallPieSlices,
   isScatterPoint,
@@ -287,6 +288,17 @@ describe('computeGaugeReading 범위 판정 (WD-848)', () => {
   });
 });
 
+// WD-1945: recharts 는 falsy 이름을 값 컬럼 이름으로 대신하므로, 빈 이름만 「(비어 있음)」으로 바꾸는지 검증한다.
+describe('fillEmptyPieName (WD-1945)', () => {
+  it.each([null, undefined, '', '   '])('빈 이름 %j 은 (비어 있음)', (v) => {
+    expect(fillEmptyPieName(v)).toBe('(비어 있음)');
+  });
+
+  it.each([0, false, '서울', ' 서울 '])('값이 있는 이름 %j 은 그대로', (v) => {
+    expect(fillEmptyPieName(v)).toBe(v);
+  });
+});
+
 // WD-852: 천 개 가까운 범주의 파이에서 눈에 안 보이는 작은 조각을 「기타」 한 조각으로 묶고 범례를 상위 항목으로 줄인다.
 describe('groupSmallPieSlices (WD-852)', () => {
   /** 기본 팔레트 크기 — 조각 colorIndex 는 이 크기로 나눈 칸 번호다 */
@@ -443,6 +455,12 @@ describe('groupSmallPieSlices (WD-852)', () => {
     expect(r.slices[0].row.name).toBe('기타');
     expect(r.slices[0].isOther).toBe(false);
     expect(r.slices[1].isOther).toBe(true);
+  });
+
+  it('빈 이름은 범례에 (비어 있음) 으로 싣는다 (WD-1945)', () => {
+    const data = [{ name: null, v: 30 }, { name: '', v: 20 }, { name: 0, v: 10 }];
+    const r = groupSmallPieSlices(data, 'name', 'v', 60, SIZE);
+    expect(r.legend.map((l) => l.name)).toEqual(['(비어 있음)', '(비어 있음)', '0']);
   });
 
   it('total 0 이면 그대로', () => {
