@@ -11,6 +11,7 @@ import {
   buildStateFromDetail,
   createDefaultStep,
   type EditorAction,
+  type EditorStep,
   initialState,
   pipelineEditorReducer,
   type PipelineEditorState,
@@ -40,7 +41,10 @@ const { layoutMock } = vi.hoisted(() => ({
     return { nodes: nodes.map((n, i) => ({ ...n, position: { x: i * 100, y: 0 } })) };
   }),
 }));
-vi.mock('../utils/dagre-layout', () => ({ getLayoutedElements: layoutMock }));
+vi.mock('../utils/dagre-layout', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/dagre-layout')>()),
+  getLayoutedElements: layoutMock,
+}));
 
 function dispatch(state: PipelineEditorState, action: EditorAction): PipelineEditorState {
   return pipelineEditorReducer(state, action);
@@ -430,6 +434,19 @@ describe('pipelineEditorReducer', () => {
       expect(newStep.dependsOnTempIds).toEqual([a.tempId]);
       expect(newStep.position.x).toBe(420);
       expect(next.selectedStepId).toBe(newStep.tempId);
+    });
+
+    // WD-1969 — 여러 줄 배치의 다음 열은 x+310 이라 x+320 에 그대로 놓으면 그 스텝을 거의 덮는다
+    it.each([
+      ['다음 열이 차 있으면 그 아래', [[310, 0]], 160],
+      ['아래도 차 있고 위가 비었으면 더 가까운 위', [[310, 0], [310, 160]], -160],
+      ['두 줄이 모두 차 있으면 가장 가까운 빈 자리', [[310, 0], [310, 164], [310, -164]], 324],
+      ['열이 겹치지 않으면 같은 높이', [[560, 0], [0, 164]], 0],
+    ])('%s에 놓는다', (_name, others, y) => {
+      const source = createDefaultStep({ x: 0, y: 0 });
+      const steps = [source, ...others.map(([ox, oy]) => createDefaultStep({ x: ox, y: oy }))];
+      const next = dispatch({ ...state, steps }, { type: 'ADD_STEP_AFTER', payload: { sourceTempId: source.tempId } });
+      expect(next.steps.at(-1)!.position).toEqual({ x: 320, y });
     });
 
     it('존재하지 않는 source면 state 변경 없음', () => {
@@ -962,6 +979,62 @@ describe('캔버스 크기와 배치 대기 (WD-1969)', () => {
     expect(layoutMock).toHaveBeenCalledTimes(1);
     pipelineEditorReducer(first, { type: 'SYNC_FROM_SERVER', payload: { ...loaded(), pipelineId: -1 } });
     expect(layoutMock).toHaveBeenCalledTimes(2);
+  });
+
+  /** 이름이 a → b 로 이어진 두 스텝을 불러온 상태. 재조회처럼 부를 때마다 tempId 가 새로 생긴다 */
+  const chainOf = (steps: Partial<EditorStep>[], linked = true): PipelineEditorState => {
+    const built = steps.map((step) => ({ ...createDefaultStep({ x: 0, y: 0 }), ...step }));
+    if (linked) built[1].dependsOnTempIds = [built[0].tempId];
+    return { ...loaded(), steps: built };
+  };
+  /** a·b 가 이미 놓인 화면 */
+  const shownChain = (steps: Partial<EditorStep>[], linked = true): PipelineEditorState => ({
+    ...chainOf(steps.map((step, i) => ({ ...step, position: { x: 70 + i, y: 80 } })), linked),
+    canvasSize: size,
+    layoutPending: false,
+    layoutCount: 1,
+  });
+
+  it('저장이 이름의 앞뒤 공백을 떼도 재조회에서 자리와 선택을 지킨다', () => {
+    const chain = shownChain([{ name: 'a ' }, { name: ' b' }]);
+    const shown = { ...chain, selectedStepId: chain.steps[1].tempId };
+    const next = pipelineEditorReducer(shown, { type: 'SYNC_FROM_SERVER', payload: chainOf([{ id: 1, name: 'a' }, { id: 2, name: 'b' }]) });
+    expect(positions(next)).toEqual(positions(shown));
+    expect(next.layoutCount).toBe(1);
+    expect(next.selectedStepId).toBe(next.steps[1].tempId);
+  });
+
+  it('다시 불러온 상세의 연결이 다르면 새로 배치한다', () => {
+    const steps = [{ id: 1, name: 'a' }, { id: 2, name: 'b' }];
+    const shown = shownChain(steps);
+    const reversed = chainOf(steps, false);
+    reversed.steps[0].dependsOnTempIds = [reversed.steps[1].tempId];
+    for (const payload of [chainOf(steps, false), reversed]) {
+      const next = pipelineEditorReducer(shown, { type: 'SYNC_FROM_SERVER', payload });
+      expect(positions(next)).not.toEqual(positions(shown));
+      expect(next.layoutCount).toBe(2);
+    }
+  });
+
+  it('다른 곳에서 두 스텝의 이름을 맞바꿔도 서버 id 로 이어 한 자리에 겹치지 않는다', () => {
+    const shown = shownChain([{ id: 1, name: 'a' }, { id: 2, name: 'b' }]);
+    const next = pipelineEditorReducer(shown, { type: 'SYNC_FROM_SERVER', payload: chainOf([{ id: 1, name: 'b' }, { id: 2, name: 'a' }]) });
+    expect(positions(next)).toEqual(positions(shown));
+  });
+
+  // 캔버스는 layoutCount 가 늘 때 화면을 맞춘다
+  it('보이던 그래프를 다시 배치하면 layoutCount 가 늘고, 자리를 지키거나 스텝만 옮기면 그대로다', () => {
+    const shown = shownChain([{ id: 1, name: 'a' }, { id: 2, name: 'b' }]);
+    const [a, b] = shown.steps.map((s) => s.tempId);
+    const count = (action: EditorAction) => pipelineEditorReducer(shown, action).layoutCount;
+    expect(count({ type: 'AUTO_LAYOUT' })).toBe(2);
+    expect(count({ type: 'INSERT_STEP_BETWEEN', payload: { sourceTempId: a, targetTempId: b } })).toBe(2);
+    expect(count({ type: 'RESTORE_SNAPSHOT', payload: chainOf([{ id: 1, name: 'a' }, { id: 2, name: 'b' }]) })).toBe(2);
+    // 옛 배치 때의 자리로 되돌아가는 것도 한꺼번에 옮겨지는 것이다. 그 뒤로 배치한 적이 없으면 그대로다
+    expect(count({ type: 'RESTORE_SNAPSHOT', payload: { ...shown, layoutCount: 0 } })).toBe(2);
+    expect(count({ type: 'RESTORE_SNAPSHOT', payload: shown })).toBe(1);
+    expect(count({ type: 'SYNC_FROM_SERVER', payload: chainOf([{ id: 1, name: 'a' }, { id: 2, name: 'b' }]) })).toBe(1);
+    expect(count({ type: 'UPDATE_NODE_POSITION', payload: { tempId: a, position: { x: 1, y: 1 } } })).toBe(1);
   });
 
   it('AUTO_LAYOUT 은 canvasSize 를 배치에 넘긴다', () => {

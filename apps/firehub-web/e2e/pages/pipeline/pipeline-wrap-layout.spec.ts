@@ -40,8 +40,9 @@ function graph(deps: number[][]): PipelineStepResponse[] {
 }
 
 /** 직렬로 이어지는 스텝 count 개 */
-const chain = (count: number) =>
-  graph(Array.from({ length: count }, (_, i) => (i === 0 ? [] : [i])));
+const chainDeps = (count: number) =>
+  Array.from({ length: count }, (_, i) => (i === 0 ? [] : [i]));
+const chain = (count: number) => graph(chainDeps(count));
 
 /** 갈라졌다 모이는 스텝 12개 — 단이 8개라 여러 줄로 나뉜다 */
 const BRANCHED = [
@@ -349,6 +350,75 @@ test.describe("파이프라인 캔버스 줄 바꿔 놓기 (WD-1969)", () => {
       expect(`${source}-${target}`).toBe(id);
     },
   );
+
+  // 삽입하면 모든 스텝이 다시 놓이고 줄이 늘 수 있다 — 맞추지 않으면 새 줄이 캔버스 밖에 남는다
+  for (const count of [10, 12]) {
+    test(
+      `${count}개 스텝에서 「스텝 삽입」으로 다시 배치되면 새 배치가 모두 보이게 화면을 맞춘다`,
+      { tag: "@layout" },
+      async ({ authenticatedPage: page }) => {
+        await openPipeline(page, chain(count));
+        const id = await editAndPickLaneEdge(page);
+        await page
+          .locator(`.react-flow__edge[data-id="${id}"]`)
+          .getByRole("button", { name: "스텝 삽입" })
+          .click();
+        await expect(page.locator(".react-flow__node")).toHaveCount(count + 1);
+        // 삽입 직후의 설정 패널 바뀜까지 끝난 뒤에도 잘린 스텝이 없어야 한다
+        await expect(
+          page.getByTestId("step-config-panel-region").locator("input:focus"),
+        ).toBeVisible();
+        await waitFrames(page, 30);
+        await expect(async () =>
+          expect(await clippedNodes(page)).toEqual([]),
+        ).toPass({ timeout: 3000 });
+      },
+    );
+  }
+
+  // 버튼은 나가는 연결이 없는 스텝에만 있다
+  for (const { title, deps, source } of [
+    { title: "마지막", deps: chainDeps(12), source: 12 },
+    // 3번이 끝 스텝이고 2 → 4 로 줄기가 이어져, 3번의 다음 열에 이미 스텝이 있다
+    {
+      title: "다음 열이 차 있는",
+      deps: chainDeps(12).map((from, i) => (i === 3 ? [2] : from)),
+      source: 3,
+    },
+  ]) {
+    test(
+      `${title} 스텝에 「다음 스텝 추가」로 더한 스텝은 다른 스텝을 덮지 않고 캔버스 안에 보인다`,
+      { tag: "@layout" },
+      async ({ authenticatedPage: page }) => {
+        await openPipeline(page, graph(deps));
+        await page.getByRole("button", { name: "수정" }).click();
+        const nodes = page.locator(".react-flow__node");
+        await nodes
+          .nth(source - 1)
+          .getByRole("button", { name: "다음 스텝 추가" })
+          .click();
+        await expect(nodes).toHaveCount(13);
+        await waitFrames(page, 30);
+        await expect(async () =>
+          expect(await clippedNodes(page)).toEqual([]),
+        ).toPass({ timeout: 3000 });
+        const covered = await nodes.evaluateAll((els) => {
+          const boxes = els.map((el) => el.getBoundingClientRect());
+          const added = boxes[boxes.length - 1];
+          return boxes
+            .slice(0, -1)
+            .filter(
+              (box) =>
+                added.left < box.right &&
+                added.right > box.left &&
+                added.top < box.bottom &&
+                added.bottom > box.top,
+            ).length;
+        });
+        expect(covered).toBe(0);
+      },
+    );
+  }
 
   test(
     "줄이 바뀌는 연결선을 키보드로 골라 「연결 끊기」로 끊는다",

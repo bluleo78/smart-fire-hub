@@ -136,6 +136,61 @@ describe('usePipelineEditor — 취소가 되돌아갈 자리 (WD-1969)', () => 
     expect(distinct(positions())).toBe(2);
   });
 
+  // 캔버스는 layoutCount 가 늘 때 화면을 맞춘다 — 삽입에 맞춘 화면으로 옛 자리를 보면 스텝이 잘린다
+  it('취소가 편집 중의 재배치를 되돌리면 layoutCount 가 늘고, 스텝만 옮겼으면 그대로다', () => {
+    const { result, positions, move } = setup();
+    const before = positions();
+    const count = () => result.current.state.layoutCount!;
+    const start = count();
+
+    act(() => result.current.beginEdit());
+    move(500, 500);
+    act(() => result.current.cancelEdit());
+    expect(count()).toBe(start);
+
+    act(() => result.current.beginEdit());
+    const [source, target] = result.current.state.steps.map((s) => s.tempId);
+    act(() => result.current.dispatch({ type: 'INSERT_STEP_BETWEEN', payload: { sourceTempId: source, targetTempId: target } }));
+    const inserted = count();
+    act(() => result.current.cancelEdit());
+    expect(positions()).toEqual(before);
+    expect(count()).toBeGreaterThan(inserted);
+  });
+
+  it('새 스텝을 저장하고 재조회 전에 수정을 시작해도 취소하면 놓은 자리로 돌아간다', async () => {
+    const withNew = {
+      ...detail,
+      steps: [...detail.steps, createStep({ id: 13, name: 'c', stepOrder: 13, dependsOnStepNames: ['b'] })],
+      updatedAt: '2026-01-02T00:00:00Z',
+    };
+    server.use(http.put('/api/v1/pipelines/1', () => HttpResponse.json({ updatedAt: withNew.updatedAt })));
+    const { result, positions, move } = setup();
+    act(() => result.current.beginEdit());
+    act(() => result.current.dispatch({ type: 'ADD_STEP_AFTER', payload: { sourceTempId: result.current.state.steps[1].tempId } }));
+    act(() =>
+      result.current.dispatch({
+        type: 'UPDATE_STEP',
+        // 이름 끝 공백은 저장이 뗀다
+        payload: { tempId: result.current.state.steps[2].tempId, changes: { name: 'c ', scriptContent: 'SELECT 1' } },
+      }),
+    );
+    move(300, 300);
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+    const saved = positions();
+
+    // 재조회가 오기 전이라 새 스텝에는 서버 id 가 없다. 편집 중에 온 재조회는 취소 기준만 바꾼다
+    act(() => result.current.beginEdit());
+    act(() => result.current.dispatch({ type: 'SET_META', payload: { name: 'q' } }));
+    act(() => result.current.loadFromApi(withNew));
+    move(700, 700);
+    act(() => result.current.cancelEdit());
+
+    expect(result.current.state.steps.map((s) => s.id)).toEqual([11, 12, 13]);
+    expect(positions()).toEqual(saved);
+  });
+
   it('「다시 불러오기」 뒤 취소는 수정 시작 때 자리가 아니라 불러온 내용의 배치다', async () => {
     server.use(http.get('/api/v1/pipelines/1', () => HttpResponse.json(detail)));
     const { result, positions, move } = setup();

@@ -655,13 +655,10 @@ export function PipelineCanvas({
     });
   };
 
-  /** 「자동 정렬」을 누른 횟수 — 아래 FitAfterAutoLayout 이 새 배치를 그린 뒤 화면을 맞춘다(WD-1969) */
-  const [autoLayoutCount, setAutoLayoutCount] = useState(0);
   const handleAutoLayout = () => {
     // 창을 바꾼 직후 눌러도 지금 크기로 배치하게, 미뤄 둔 크기 알림을 먼저 보낸다
     reportCanvasSize();
     dispatch({ type: 'AUTO_LAYOUT' });
-    setAutoLayoutCount((count) => count + 1);
   };
 
   /**
@@ -785,7 +782,8 @@ export function PipelineCanvas({
             />
             {!fitByProp && <InitialFit nodes={nodes} done={revealDone} fitOptions={fitOptions} />}
             <FitAfterReveal done={revealDone} fitAfterRevealRef={fitAfterRevealRef} fitOptions={fitOptions} />
-            <FitAfterAutoLayout request={autoLayoutCount} done={revealDone} fitOptions={fitOptions} />
+            <FitWhenAddedHidden steps={state.steps} selectedStepId={state.selectedStepId} fitOptions={fitOptions} />
+            <FitAfterLayout layoutCount={state.layoutCount ?? 0} done={revealDone} fitOptions={fitOptions} />
           </ReactFlow>
         )}
 
@@ -945,22 +943,56 @@ function FitAfterReveal({ done, fitAfterRevealRef, fitOptions }: { done: boolean
 }
 
 /**
- * 「자동 정렬」로 다시 놓은 배치에 화면을 맞춘다(WD-1969). request 가 늘 때만 맞추므로 저장·재조회·창 크기 변화에는 화면이 그대로다.
+ * 방금 더한 스텝이 캔버스 밖에 놓이면 화면을 전체에 맞춘다(WD-1969) — 여러 줄 배치에서는 빈 자리가 맨 윗줄 위나 맨 아랫줄 아래일 수 있어,
+ * 그대로면 설정 패널만 열리고 스텝이 안 보인다. 보이는 자리면 화면을 건드리지 않는다.
+ * 추가 액션은 새 스텝을 목록 끝에 붙이고 선택하므로, 하나 늘고 그 끝 스텝이 선택됐으면 방금 더한 것이다.
+ */
+function FitWhenAddedHidden({
+  steps,
+  selectedStepId,
+  fitOptions,
+}: {
+  steps: PipelineEditorState['steps'];
+  selectedStepId: string | null;
+  fitOptions: FitOptions;
+}) {
+  const { fitView, getViewport } = useReactFlow();
+  const width = useStore((s) => s.width);
+  const height = useStore((s) => s.height);
+  const prevCountRef = useRef(steps.length);
+  useEffect(() => {
+    const added = steps.length === prevCountRef.current + 1 ? steps[steps.length - 1] : undefined;
+    prevCountRef.current = steps.length;
+    if (!added || added.tempId !== selectedStepId) return;
+    const { x, y, zoom } = getViewport();
+    const left = added.position.x * zoom + x;
+    const top = added.position.y * zoom + y;
+    const hidden =
+      left < 0 || top < 0 || left + DEFAULT_NODE_WIDTH * zoom > width || top + DEFAULT_NODE_HEIGHT * zoom > height;
+    // 새 노드가 xyflow 에 들어간 뒤 맞추도록 다음 프레임에 부른다
+    if (hidden) requestAnimationFrame(() => void fitView(fitOptions));
+  }, [steps, selectedStepId, width, height, fitView, getViewport, fitOptions]);
+  return null;
+}
+
+/**
+ * 보이던 그래프를 리듀서가 다시 배치하면 화면을 새 배치에 맞춘다(WD-1969) — 「자동 정렬」·「스텝 삽입」·「다시 불러오기」,
+ * 스텝이나 연결이 달라진 재조회·취소. 배치 횟수가 늘 때만 맞추므로 자리를 지킨 재조회·저장·창 크기 변화에는 화면이 그대로다.
  * 노드를 나눠 공개하는 중이면 보인 노드만 맞춰지지 않게 공개가 끝난 뒤(done) 맞춘다.
  */
-function FitAfterAutoLayout({ request, done, fitOptions }: { request: number; done: boolean; fitOptions: FitOptions }) {
+function FitAfterLayout({ layoutCount, done, fitOptions }: { layoutCount: number; done: boolean; fitOptions: FitOptions }) {
   const { fitView } = useReactFlow();
-  // 다시 뜬 캔버스(재조회 뒤)가 지난 요청을 또 처리하지 않게, 처음 값은 처리한 것으로 본다
-  const handledRef = useRef(request);
+  // 캔버스가 뜰 때의 첫 맞춤은 fitView prop·InitialFit 이 하므로, 처음 값은 처리한 것으로 본다
+  const handledRef = useRef(layoutCount);
   useEffect(() => {
-    if (!done || request === handledRef.current) return;
+    if (!done || layoutCount === handledRef.current) return;
     // 새 자리가 xyflow 에 반영된 뒤 맞추도록 다음 프레임에 부른다
     const frame = requestAnimationFrame(() => {
-      handledRef.current = request;
+      handledRef.current = layoutCount;
       void fitView(fitOptions);
     });
     return () => cancelAnimationFrame(frame);
-  }, [request, done, fitView, fitOptions]);
+  }, [layoutCount, done, fitView, fitOptions]);
   return null;
 }
 
