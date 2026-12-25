@@ -57,6 +57,11 @@ describe('UserSearchPicker 오류', () => {
     expect(input).toHaveAttribute('aria-describedby', errorNode.id);
   });
 
+  it('오류 문구는 role="alert" 로 화면 읽기 프로그램에 알린다', () => {
+    renderPicker({ error: ERROR });
+    expect(screen.getByRole('alert')).toHaveTextContent(ERROR);
+  });
+
   it('오류가 없으면 aria-invalid·aria-describedby 가 없고 오류 p 도 없다', () => {
     renderPicker();
     const input = screen.getByRole('combobox');

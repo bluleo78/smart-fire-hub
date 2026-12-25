@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { FormProvider, useForm } from 'react-hook-form';
+import { Controller, FormProvider, useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -101,9 +101,7 @@ export default function TenantCreatePage() {
     if (user) {
       setValue('ownerUserId', user.id, { shouldValidate: true });
     } else {
-      // 해제도 `setValue` 로 쓴다. `resetField` 는 등록된 필드에만 동작하고
-      // (`react-hook-form` 구현이 `_fields[name]` 존재를 먼저 검사한다) `ownerUserId` 는
-      // register 대상이 아니라 setValue 로만 쓰이므로 무동작이 된다.
+      // 해제도 선택과 같이 `setValue` 로 쓴다(`resetField` 는 오류·touched 상태까지 되돌린다).
       // shouldValidate 는 false 다 — 해제 직후가 아니라 제출 시점에 오류를 띄운다.
       setValue('ownerUserId', undefined as unknown as number, { shouldValidate: false });
     }
@@ -270,13 +268,22 @@ export default function TenantCreatePage() {
             <Separator />
 
             {/* 오류 문구의 출처는 zod 하나다 — 별도 ownerError state 는 두지 않는다. */}
-            <OwnerPicker
-              value={owner}
-              onChange={handleOwnerChange}
-              error={errors.ownerUserId?.message}
-              key={ownerRevealSignal}
-              autoFocusInput={ownerRevealSignal > 0}
-              canCreateAccount={hasPermission('platform:tenant:create')}
+            {/* Owner 를 폼에 등록해 제출 오류 초점을 react-hook-form 이 화면 순서대로 주게 한다(WD-1976) — 이미 떠 있는 오류는 alert 가
+                반복되지 않아 초점이 알림이다. 등록 순서가 곧 초점 순서라 useController 를 페이지 본문에서 부르지 않는다. */}
+            <Controller
+              name="ownerUserId"
+              control={form.control}
+              render={({ field }) => (
+                <OwnerPicker
+                  value={owner}
+                  onChange={handleOwnerChange}
+                  error={errors.ownerUserId?.message}
+                  key={ownerRevealSignal}
+                  autoFocusInput={ownerRevealSignal > 0}
+                  canCreateAccount={hasPermission('platform:tenant:create')}
+                  inputRef={field.ref}
+                />
+              )}
             />
 
             <Separator />

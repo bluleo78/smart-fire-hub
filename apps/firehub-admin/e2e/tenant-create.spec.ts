@@ -171,6 +171,37 @@ test.describe('테넌트 생성', () => {
     expect(help!.y).toBeLessThan(ownerError!.y);
   });
 
+  // 이미 떠 있는 Owner 오류는 다시 제출해도 alert 가 반복되지 않는다 — 초점을 옮겨 알린다(WD-1976).
+  test('Owner 만 남은 채 다시 제출하면 초기 Owner 검색 입력으로 초점이 간다 (WD-1976)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await page.goto('/tenants/new');
+    const submit = page.getByRole('button', { name: '테넌트 생성' });
+    await submit.click();
+    await expect(page.getByText('Owner 사용자를 선택하세요.')).toBeVisible();
+
+    await page.getByLabel('이름').fill('한빛소방서');
+    await page.getByLabel('식별자').fill('hanbit');
+    await submit.click();
+
+    await expect(page.getByRole('combobox', { name: '초기 Owner', exact: true })).toBeFocused();
+  });
+
+  // 오류 초점은 화면 순서를 따른다 — 아래쪽 저장소 칸도 틀렸어도 위에 있는 초기 Owner 가 먼저 받는다(WD-1976).
+  test('Owner 와 저장소 칸이 함께 틀리면 초기 Owner 검색 입력으로 초점이 간다 (WD-1976)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants/data-store/backends', [{ backend: 'TIBERO', available: true }]);
+    await page.goto('/tenants/new');
+    await page.getByLabel('이름').fill('한빛소방서');
+    await page.getByLabel('식별자').fill('hanbit');
+    await page.getByRole('combobox', { name: '저장소 종류' }).click();
+    await page.getByRole('option', { name: 'Tibero' }).click();
+
+    const submit = page.getByRole('button', { name: '테넌트 생성' });
+    await submit.click();
+    await expect(page.getByText('호스트를 올바르게 입력하세요.')).toBeVisible();
+    await submit.click();
+
+    await expect(page.getByRole('combobox', { name: '초기 Owner', exact: true })).toBeFocused();
+  });
+
   test('Owner 를 골랐다가 해제하면 제출이 다시 막힌다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
     const capture = await mockApi(page, 'POST', '/api/platform/tenants', createTenant(), { capture: true });
@@ -190,7 +221,8 @@ test.describe('테넌트 생성', () => {
     await page.getByRole('button', { name: '테넌트 생성' }).click();
 
     // 해제가 폼 값을 실제로 비우지 않으면 낡은 id 로 POST 가 나간다 — 조용한 오기록이다.
-    await expect(page.getByText('Owner 사용자를 선택하세요.')).toBeVisible();
+    // 화면 읽기 프로그램에도 알려야 하므로 alert 역할로 잡혀야 한다(WD-1976).
+    await expect(page.getByRole('alert').filter({ hasText: 'Owner 사용자를 선택하세요.' })).toBeVisible();
     await page.waitForTimeout(300);
     expect(capture.lastRequest()).toBeUndefined();
   });
