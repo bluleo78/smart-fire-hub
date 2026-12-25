@@ -6,7 +6,9 @@ import { useEffect, useRef, useState } from 'react';
 import { chartItemName, type Ohlc, type OhlcKeys, readOhlc } from '../chart-derived-data';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
+import { ChartValueTableOnly } from '../ChartValueTableOnly';
 import { isNonNumericValue } from '../numeric-columns';
+import { EmptyValueNotice } from './EmptyValueNotice';
 import { NonNumericValueNotice } from './NonNumericValueNotice';
 
 const MARGIN = { top: 20, right: 20, bottom: 40, left: 60 };
@@ -102,12 +104,13 @@ export function CandlestickChartView({ data, config, height }: ChartViewProps) {
 
   // 빈 봉은 세로축 범위에서도 뺀다(WD-2021)
   const allVals = candles.flatMap(c => (c.ohlc ? [c.ohlc.high, c.ohlc.low] : []));
-  // 빈 데이터: Math.min(...[]) = Infinity 로 SVG 좌표가 NaN이 되는 것을 방지
+  // 온전한 봉이 하나도 없으면(예: 저가 컬럼 전체가 NULL) 그림 자리에 안내를 보인다 — Math.min(...[]) = Infinity 로 좌표가 NaN 이 되는 것도 막는다.
+  // 일부 값은 있으므로 figure 가 값 표(「표로 보기」·화면 낭독용)는 내게 한다(WD-2021).
   if (allVals.length === 0) {
     return (
-      <div ref={containerRef} style={{ width: '100%', height: containerCss }}
-        className="flex items-center justify-center text-sm text-muted-foreground">
-        데이터 없음
+      <div ref={containerRef} style={{ width: '100%', height: containerCss }}>
+        <EmptyValueNotice chartType="CANDLESTICK" />
+        <ChartValueTableOnly />
       </div>
     );
   }

@@ -2,12 +2,7 @@ import { AlertTriangle } from 'lucide-react';
 import { memo, useMemo } from 'react';
 
 import { useE2ERenderCount } from '../../lib/e2e-render-count';
-import {
-  type AnalyticsQueryResult,
-  CHART_TYPE_LABELS,
-  type ChartConfig,
-  type ChartType,
-} from '../../types/analytics';
+import type { AnalyticsQueryResult, ChartConfig, ChartType } from '../../types/analytics';
 import { AreaChartView } from './AreaChartView';
 import { BarChartView } from './BarChartView';
 import { buildChartAccessibleName, buildChartDataTable, chartSupportsValueTable } from './chart-a11y';
@@ -22,6 +17,7 @@ import { isScatterXNotNumeric } from './numeric-columns';
 import { PieChartView } from './PieChartView';
 import { BoxPlotChartView } from './recharts/BoxPlotChartView';
 import { CandlestickChartView } from './recharts/CandlestickChartView';
+import { EmptyValueNotice } from './recharts/EmptyValueNotice';
 import { FunnelChartView } from './recharts/FunnelChartView';
 import { GaugeChartView } from './recharts/GaugeChartView';
 import { HistogramChartView } from './recharts/HistogramChartView';
@@ -241,15 +237,10 @@ export function ChartRenderer({
   }
 
   // WD-1944: 값 컬럼이 모두 비면 게이지·트리맵·퍼널·워터폴은 0 을 잰 것처럼 그려지므로 그림(과 값 표) 대신 안내를 보인다.
-  // 히트맵은 빈 칸만, 캔들스틱(온전한 봉이 없을 때)은 빈 자리만 남으므로 같은 안내를 보인다(WD-2021).
+  // 히트맵은 빈 칸만, 캔들스틱은 빈 자리만 남으므로 같은 안내를 보인다(WD-2021). 캔들스틱에 일부 값이 있으면 뷰가 값 표와 함께 안내한다.
   // 위 축 안내·0행 갈래가 먼저 걸러야 하므로(yAxis 가 빈 설정) 반드시 그 뒤에 둔다.
   if (hasNoValueToDraw(chartType, config, data)) {
-    return (
-      <ChartMessage data-testid="chart-empty-value" height={height} fillParent={fillParent}>
-        {/* 「폭포 차트」처럼 이름이 이미 「차트」로 끝나면 겹쳐 쓰지 않는다 */}
-        {`${CHART_TYPE_LABELS[chartType].replace(/ 차트$/, '')} 차트로 그릴 값이 없습니다.`}
-      </ChartMessage>
-    );
+    return <EmptyValueNotice chartType={chartType} height={fillParent ? undefined : height} />;
   }
 
   let chart: React.ReactNode;

@@ -581,8 +581,11 @@ describe('hasNoValueToDraw (WD-1944)', () => {
 
   const candle = { xAxis: 'd', yAxis: [], open: 'o', high: 'h', low: 'l', close: 'c' };
   const ok = { d: '1', o: 10, h: 20, l: 5, c: 15 };
-  it('캔들스틱: 네 값이 다 있는 행이 하나도 없으면 참 (WD-2021)', () => {
-    expect(hasNoValueToDraw('CANDLESTICK', candle, [{ ...ok, l: null }, { ...ok, o: ' ' }])).toBe(true);
+  it('캔들스틱: 네 컬럼이 모든 행에서 비면 참, 값이 하나라도 있으면 거짓 — 값 표를 보여야 한다 (WD-2021)', () => {
+    const blank = { d: '1', o: null, h: '', l: ' ', c: undefined };
+    expect(hasNoValueToDraw('CANDLESTICK', candle, [blank, blank])).toBe(true);
+    expect(hasNoValueToDraw('CANDLESTICK', candle, [blank, { ...blank, c: 0 }])).toBe(false);
+    expect(hasNoValueToDraw('CANDLESTICK', candle, [{ ...ok, l: null }, { ...ok, o: ' ' }])).toBe(false);
     expect(hasNoValueToDraw('CANDLESTICK', candle, [{ ...ok, l: null }, ok])).toBe(false);
     expect(hasNoValueToDraw('CANDLESTICK', candle, [{ d: '1', o: 0, h: 0, l: 0, c: 0 }])).toBe(false);
   });

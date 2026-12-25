@@ -63,7 +63,9 @@ function toNivoFormat(
     // 빈 값(null·''·공백)은 0 이 아니라 null — nivo 가 빈 칸으로 두고 색 눈금에서도 뺀다(WD-2021)
     const val = toPlotNumber(d[valueKey]);
     if (!rowMap.has(row)) rowMap.set(row, new Map());
-    rowMap.get(row)!.set(col, val);
+    const cols = rowMap.get(row)!;
+    // 같은 칸에 행이 여럿이면 마지막 값이 이기되, 빈 값은 이미 있는 값을 가리지 않는다(WD-2021)
+    if (val !== null || !cols.has(col)) cols.set(col, val);
   });
   const series = Array.from(rowMap.entries()).map(([id, cols]) => ({
     id,

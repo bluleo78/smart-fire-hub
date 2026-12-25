@@ -379,13 +379,15 @@ describe('히트맵 — 빈 값은 0 이 아니라 빈 칸 (WD-2021)', () => {
     expectNoNaN();
   });
 
-  it('같은 칸에 행이 여럿이면 마지막 행이 NULL 일 때 빈 칸이다', () => {
-    renderHeatmap([
-      { city: '서울', day: '월', v: 5 },
-      { city: '서울', day: '월', v: null },
-    ]);
-    expect(cellOf('서울').textContent).toBe('');
-    expect(fillOf('서울')).toBe('transparent');
+  it.each([
+    { name: '뒤의 행이 NULL', values: [5, null], shown: '5' },
+    { name: '앞의 행이 NULL', values: [null, 5], shown: '5' },
+    { name: '실제 0 뒤의 행이 공백', values: [0, ' '], shown: '0' },
+    { name: '값끼리 겹치고 끝이 NULL', values: [5, 7, null], shown: '7' },
+  ])('같은 칸에 행이 여럿이면 빈 값은 앞의 값을 가리지 않고, 값은 마지막 행이 이긴다 — $name', ({ values, shown }) => {
+    renderHeatmap(values.map((v) => ({ city: '서울', day: '월', v })));
+    expect(cellOf('서울').textContent).toBe(shown);
+    expect(fillOf('서울')).not.toBe('transparent');
     expectNoNaN();
   });
 
@@ -417,8 +419,9 @@ describe('캔들스틱 — 값이 빠진 봉은 그리지 않는다 (WD-2021)', 
   const day1 = { day: '1일', o: 50000, h: 51000, l: 49000, c: 50500 };
   const day2 = { day: '2일', o: 50500, h: 51500, l: 50000, c: 51000 };
   const day3 = { day: '3일', o: 50500, h: 52000, l: 50000, c: 51500 };
-  const candleChart = (data: Record<string, unknown>[]) => (
+  const candleChart = (data: Record<string, unknown>[], view: 'chart' | 'table' = 'chart') => (
     <ChartRenderer
+      view={view}
       chartType="CANDLESTICK"
       config={{ xAxis: 'day', yAxis: [], open: 'o', high: 'h', low: 'l', close: 'c' }}
       data={data}
@@ -479,11 +482,33 @@ describe('캔들스틱 — 값이 빠진 봉은 그리지 않는다 (WD-2021)', 
     expect(textsOf('end')).toContain('0.00');
   });
 
-  it('모든 봉이 빠지면 그림 대신 안내한다', () => {
-    render(candleChart([{ ...day1, l: null }, { ...day2, o: '' }]));
+  it('네 컬럼이 모두 비면 값 표 없이 안내만 보인다', () => {
+    const blank = { o: null, h: '', l: ' ', c: null };
+    render(candleChart([{ ...day1, ...blank }, { ...day2, ...blank }]));
     expect(screen.getByTestId('chart-empty-value')).toHaveTextContent('캔들스틱 차트로 그릴 값이 없습니다.');
     expect(screen.queryByTestId('chart-figure')).toBeNull();
     expect(document.querySelector('svg')).toBeNull();
+  });
+
+  it.each(['chart', 'table'] as const)('온전한 봉이 없어도 일부 값이 있으면 안내와 함께 값 표를 낸다 (view=%s)', (view) => {
+    render(candleChart([{ ...day1, l: null }, { ...day2, l: null }], view));
+    const notice = screen.getByTestId('chart-empty-value');
+    expect(notice).toHaveTextContent('캔들스틱 차트로 그릴 값이 없습니다.');
+    // 안내는 숨긴 그림 영역 밖이라 보조기술도 읽는다
+    expect(notice.closest('[aria-hidden="true"]')).toBeNull();
+    expect(document.querySelector('svg')).toBeNull();
+    const table = within(screen.getByRole('figure')).getByRole('table');
+    expect(within(table).getAllByRole('row')).toHaveLength(3);
+    expect(within(table).getByRole('cell', { name: '51500' })).toBeInTheDocument();
+    // 「표로 보기」면 표가 화면에 보이는 스크롤 영역 안에 있고, 아니면 화면 낭독용이다
+    expect(screen.queryAllByRole('region')).toHaveLength(view === 'table' ? 1 : 0);
+  });
+
+  it('온전한 봉이 생기면 안내가 사라지고 봉을 그린다', () => {
+    const { rerender } = render(candleChart([{ ...day1, l: null }]));
+    rerender(candleChart([day1]));
+    expect(screen.queryByTestId('chart-empty-value')).toBeNull();
+    expect(bodyXs()).toHaveLength(1);
   });
 
   it('한 컬럼이 모두 비고 다른 컬럼이 문자면 숫자 컬럼 안내다', () => {

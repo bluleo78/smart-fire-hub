@@ -539,7 +539,7 @@ export type OhlcKeys = [open: string, high: string, low: string, close: string];
 
 /**
  * 한 행의 시가·고가·저가·종가 — 하나라도 숫자로 읽히지 않으면(빈 값 포함) null.
- * 뷰가 봉을 건너뛰는 기준과 「그릴 값이 없습니다」 판정이 어긋나지 않게 함께 쓴다(WD-2021).
+ * 뷰는 null 인 행의 봉을 건너뛰고, 모든 행이 null 이면 그림 자리에 안내를 보인다(WD-2021).
  */
 export function readOhlc(row: Record<string, unknown>, keys: OhlcKeys): Ohlc | null {
   const [open, high, low, close] = keys.map((key) => toPlotNumber(row[key]));
@@ -549,10 +549,11 @@ export function readOhlc(row: Record<string, unknown>, keys: OhlcKeys): Ohlc | n
 /**
  * 게이지·트리맵·퍼널·워터폴의 값 컬럼(yAxis[0]), 히트맵의 값 컬럼(valueColumn), 캔들스틱의 네 값 컬럼에 그릴 값이 하나도 없는가(WD-1944·WD-2021).
  * 게이지·트리맵·퍼널·워터폴은 빈 값(null·''·공백)을 0 으로 읽어 모두 비면 0 을 잰 것처럼 그려지고, 히트맵은 빈 칸만 남으므로
- * 그림 대신 안내를 보이려는 판정이다. 캔들스틱은 네 값이 다 있는 행이 하나도 없으면 봉이 없으므로 같다.
+ * 그림 대신 안내를 보이려는 판정이다. 캔들스틱은 네 컬럼이 모든 행에서 비었을 때만 참이다 — 일부 값이 있으면 온전한 봉이
+ * 없어도 값 표는 보여야 하므로 뷰가 안내와 표를 함께 낸다.
  * 게이지·퍼널·워터폴·히트맵의 실제 0 은 값이다. 트리맵만 0 이하도 「그릴 것 없음」으로 센다 — recharts 가 음수 크기도 0 으로 읽어,
  * 크기 합이 0 이면 한 칸이 전체처럼 보이기 때문이다(파이의 합 0 규칙과 같다). 숫자 아닌 값(문자)은 빈 값으로 보지 않는다.
- * 히트맵·캔들스틱은 매핑이 틀리면 false 고, 캔들스틱은 문자 값이 하나라도 있어도 false 다(뷰의 안내가 먼저). 여섯 타입이 아니거나 행이 없으면 false.
+ * 히트맵·캔들스틱은 매핑이 틀리면 false 다(뷰의 안내가 먼저). 여섯 타입이 아니거나 행이 없으면 false.
  */
 export function hasNoValueToDraw(
   chartType: ChartType,
@@ -569,9 +570,7 @@ export function hasNoValueToDraw(
   if (chartType === 'CANDLESTICK') {
     const { open, high, low, close } = config;
     if (!open || !high || !low || !close) return false;
-    const keys: OhlcKeys = [open, high, low, close];
-    // 문자 값이 있으면 뷰의 숫자 컬럼 안내가 먼저라 false 다
-    return data.every((row) => readOhlc(row, keys) === null && !keys.some((key) => isNonNumericValue(row[key])));
+    return data.every((row) => [open, high, low, close].every((key) => isEmptyValue(row[key])));
   }
   if (chartType !== 'GAUGE' && chartType !== 'TREEMAP' && chartType !== 'FUNNEL' && chartType !== 'WATERFALL') return false;
   const valueKey = config.yAxis[0];
