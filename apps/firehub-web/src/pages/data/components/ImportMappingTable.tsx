@@ -20,6 +20,8 @@ interface ImportMappingTableProps {
   getAvailableDatasetColumns: (index: number) => DatasetColumnResponse[];
   /** 파일 열 위치별로 매핑할 수 없는 빈 이름 열인지 — 그 행의 선택 상자를 잠그고 안내한다 (WD-369) */
   unmappableColumns?: boolean[];
+  /** 검증·임포트 요청이 도는 동안 모든 행의 선택 상자를 잠근다 (WD-2012) */
+  disabled: boolean;
   onMappingChange: (index: number, datasetColumn: string | null) => void;
 }
 
@@ -43,6 +45,7 @@ export function ImportMappingTable({
   unmappedRequired,
   getAvailableDatasetColumns,
   unmappableColumns = [],
+  disabled,
   onMappingChange,
 }: ImportMappingTableProps) {
   const blankColumnsLocked = unmappableColumns.some(Boolean);
@@ -117,7 +120,7 @@ export function ImportMappingTable({
                   <TableCell className="px-2 py-1.5">
                     <Select
                       value={locked ? '__none__' : currentMapping?.datasetColumn || '__none__'}
-                      disabled={locked}
+                      disabled={locked || disabled}
                       onValueChange={(value) => onMappingChange(index, value === '__none__' ? null : value)}
                     >
                       {/*

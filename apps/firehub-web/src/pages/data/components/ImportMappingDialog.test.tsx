@@ -368,7 +368,8 @@ describe('임포트 대화상자 — 검증·매핑 차단', () => {
     const { user } = renderDialog({ handlers: [previewOk(header).handler, validateOk({ sampleSize: 0, validRows: 0, errorRows: 0, sampled: true, errors: [] }).handler] });
     const dialog = await toMappingStep(user);
     await user.click(within(dialog).getByRole('button', { name: '검증' }));
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: '임포트' })).toBeDisabled());
+    // 초점이 여기 있는 채로 잠길 수 있어 disabled 가 아니라 aria-disabled 로 잠근다 (WD-2012)
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '임포트' })).toHaveAttribute('aria-disabled', 'true'));
   });
 
   it('#128 validRows > 0 이면 임포트 버튼이 활성화된다', async () => {
@@ -561,6 +562,12 @@ describe('임포트 대화상자 — 이름 없는 열이 여럿인 파일 (WD-3
       { fileColumn: '', datasetColumn: null },
       { fileColumn: 'amount', datasetColumn: 'cnt' },
     ]);
+
+    // 검증 동안의 잠금이 풀려도 원래 잠긴 빈 이름 열은 잠긴 채다 (WD-2012)
+    await within(dialog).findByText('검증 성공');
+    expect(amount).toBeEnabled();
+    expect(blank1).toBeDisabled();
+    expect(blank2).toBeDisabled();
   });
 
   it('서버가 빈 이름 열에 추천 매핑을 줘도 시작은 미매핑이고 검증 요청에도 null 로 실린다', async () => {
@@ -764,6 +771,63 @@ describe('임포트 대화상자 — 엑셀 시트 선택 (WD-253)', () => {
     gate.release();
     await waitFor(() => expect(select).toBeEnabled());
     expect(select).toHaveTextContent('데이터');
+    expect(await within(dialog).findByText(/샘플 2행 검사 결과/)).toBeInTheDocument();
+  });
+
+  it('임포트를 올리는 동안 시트·매핑·모드를 잠그고, 실패하면 고른 값 그대로 풀린다 (WD-2012)', async () => {
+    const gate = createGate();
+    const up = captureRequests('POST', '/datasets/1/imports', async () => {
+      await gate.promise;
+      return HttpResponse.json({ status: 500, error: 'Internal Server Error', message: '임포트를 시작하지 못했습니다', errors: null }, { status: 500 });
+    });
+    // 기본 키가 없는 데이터셋 — 원래 막힌 「업서트」가 실패 뒤 잠금을 풀 때 함께 열리지 않는지도 본다
+    const columns = DATASET.columns.map((c) => ({ ...c, isPrimaryKey: false }));
+    const { user } = renderDialog({ handlers: [sheetPreview().handler, up.handler], columns });
+    const dialog = await toMappingStep(user, xlsxFile());
+    const sheet = within(dialog).getByRole('combobox', { name: '가져올 시트' });
+    const mapping = within(dialog).getByRole('combobox', { name: 'id 컬럼을 매핑할 데이터셋 컬럼' });
+    const append = within(dialog).getByRole('radio', { name: '추가 (Append)' });
+    const upsert = within(dialog).getByRole('radio', { name: '업서트 (Upsert)' });
+    const replace = within(dialog).getByRole('radio', { name: '교체 (Replace)' });
+    const mappedText = mapping.textContent;
+    await user.click(replace);
+    await startImport(user, dialog);
+    await waitFor(() => expect(up.calls).toHaveLength(1));
+
+    // 올리는 중: 이미 보낸 요청과 화면이 어긋나지 않게 아무것도 바꿀 수 없다
+    for (const control of [sheet, mapping, append, upsert, replace]) expect(control).toBeDisabled();
+
+    gate.release();
+    expect(await screen.findByText('임포트를 시작하지 못했습니다')).toBeInTheDocument();
+    await waitFor(() => expect(sheet).toBeEnabled());
+    expect(mapping).toBeEnabled();
+    expect(append).toBeEnabled();
+    expect(replace).toBeEnabled();
+    expect(upsert).toBeDisabled();
+    expect(sheet).toHaveTextContent('데이터');
+    expect(mapping.textContent).toBe(mappedText);
+    expect(mapping).toHaveTextContent('ID');
+    expect(replace).toBeChecked();
+  });
+
+  it('검증 중에는 매핑 선택을 잠가 옛 매핑의 결과가 고친 매핑의 결과로 보이지 않게 한다 (WD-2012)', async () => {
+    const gate = createGate();
+    const validate = captureRequests('POST', '/datasets/1/imports/validate', async () => {
+      await gate.promise;
+      return HttpResponse.json(VALIDATE_OK);
+    });
+    const { user } = renderDialog({ handlers: [sheetPreview().handler, validate.handler] });
+    const dialog = await toMappingStep(user, xlsxFile());
+    const mapping = within(dialog).getByRole('combobox', { name: 'id 컬럼을 매핑할 데이터셋 컬럼' });
+    await user.click(within(dialog).getByRole('button', { name: '검증' }));
+    await waitFor(() => expect(validate.calls).toHaveLength(1));
+
+    expect(mapping).toBeDisabled();
+    // 임포트 모드는 검증 결과에 영향이 없어 잠그지 않는다
+    for (const radio of within(dialog).getAllByRole('radio')) expect(radio).toBeEnabled();
+
+    gate.release();
+    await waitFor(() => expect(mapping).toBeEnabled());
     expect(await within(dialog).findByText(/샘플 2행 검사 결과/)).toBeInTheDocument();
   });
 

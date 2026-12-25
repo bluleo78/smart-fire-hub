@@ -8,9 +8,11 @@ interface ImportModeSelectorProps {
   importMode: ImportMode;
   hasPrimaryKey: boolean;
   onModeChange: (mode: ImportMode) => void;
+  /** 임포트를 올리는 동안 모드 전체를 잠근다 — 기본 키가 없어 막힌 「업서트」는 이와 상관없이 막힌다 (WD-2012) */
+  disabled: boolean;
 }
 
-export function ImportModeSelector({ importMode, hasPrimaryKey, onModeChange }: ImportModeSelectorProps) {
+export function ImportModeSelector({ importMode, hasPrimaryKey, onModeChange, disabled }: ImportModeSelectorProps) {
   return (
     <div className="space-y-2">
       <h3 className="text-sm font-semibold">임포트 모드</h3>
@@ -18,6 +20,7 @@ export function ImportModeSelector({ importMode, hasPrimaryKey, onModeChange }: 
         value={importMode}
         onValueChange={(value) => onModeChange(value as ImportMode)}
         className="space-y-2"
+        disabled={disabled}
       >
         <div className="flex items-start space-x-3 rounded-md border p-3">
           <RadioGroupItem value="APPEND" id="mode-append" className="mt-0.5" />
