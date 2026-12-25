@@ -58,6 +58,10 @@ class ApiCallAuthVectorsTest {
     return cases("headerName");
   }
 
+  static Stream<Arguments> apiKey() throws IOException {
+    return cases("apiKey");
+  }
+
   static Stream<Arguments> scrub() throws IOException {
     return cases("scrub");
   }
@@ -98,7 +102,8 @@ class ApiCallAuthVectorsTest {
             "basicScrub",
             "redirectFollow",
             "scrubUrlUserInfo",
-            "extraHeaders")) {
+            "extraHeaders",
+            "apiKey")) {
       assertThat(section(name).size()).as(name).isGreaterThanOrEqualTo(4);
     }
   }
@@ -118,6 +123,14 @@ class ApiCallAuthVectorsTest {
     ApiCallAuth.ResolvedAuth auth =
         ApiCallAuth.resolve(Map.of("authType", "BEARER", "token", c.get("raw").asText()));
     assertThat(auth.secret()).isEqualTo(c.get("expected").asText());
+  }
+
+  /** API 키는 앞뒤 공백을 떼어 보낸다(WD-1970) — 가운데 공백·「Bearer」 글자는 그대로이고, 공백만인 값은 골라서 빈 값이 된다. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("apiKey")
+  void apiKey_matchesVector(String name, JsonNode c) {
+    Map<String, String> auth = MAPPER.convertValue(c.get("auth"), new TypeReference<>() {});
+    assertThat(ApiCallAuth.resolve(auth).secret()).isEqualTo(c.get("expected").asText());
   }
 
   /** 헤더 이름 기본값만 두 언어의 대소문자가 달라(X-API-Key·x-api-key) 대소문자를 무시하고 비교한다 — HTTP 헤더 이름은 대소문자를 가리지 않는다. */

@@ -40,6 +40,7 @@ def test_fixture_is_loaded():
         "redirectFollow",
         "scrubUrlUserInfo",
         "extraHeaders",
+        "apiKey",
     ):
         assert len(_DATA[section]) >= 4, section
 
@@ -53,6 +54,12 @@ def test_same_auth_origin_matches_vector(case):
 def test_bearer_token_matches_vector(case):
     resolved = api_call_executor._resolve_auth({"authType": "BEARER", "token": case["raw"]})
     assert resolved.secret == case["expected"]
+
+
+@pytest.mark.parametrize("case", _DATA["apiKey"], ids=_ids("apiKey"))
+def test_api_key_matches_vector(case):
+    # API 키 앞뒤 공백 정리(WD-1970) — 가운데 공백·「Bearer」 글자는 그대로, 공백만인 값은 골라서 빈 값이 된다.
+    assert api_call_executor._resolve_auth(case["auth"]).secret == case["expected"]
 
 
 @pytest.mark.parametrize("case", _DATA["headerName"], ids=_ids("headerName"))

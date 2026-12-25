@@ -57,8 +57,8 @@ public final class ApiCallAuth {
    * @param placement 대문자 위치(HEADER·QUERY). 없으면 HEADER
    * @param headerName API_KEY 헤더 이름(빈 값이면 기본 헤더)
    * @param paramName API_KEY 쿼리 파라미터 이름(빈 값이면 api_key)
-   * @param secret 보낼 비밀 — BEARER 는 정리한 토큰(「Bearer 」 접두어·앞뒤 공백 뗌), API_KEY 는 원문, BASIC 은 비밀번호
-   *     원문(WD-681). 어느 키에도 없으면 빈 문자열
+   * @param secret 보낼 비밀 — BEARER 는 정리한 토큰(「Bearer 」 접두어·앞뒤 공백 뗌), API_KEY 는 앞뒤 공백을 뗀 키(WD-1970),
+   *     BASIC 은 비밀번호 원문(WD-681). 어느 키에도 없으면 빈 문자열
    * @param username BASIC 아이디 원문(WD-681). BASIC 이 아니거나 없으면 빈 문자열
    * @param basicCredentials Basic 인증 헤더 값의 Base64 덩어리 — {@code base64(utf8(아이디:비밀번호))}(RFC 7617,
    *     WD-681). Python 실행기({@code _basic_credentials})와 같은 바이트다. 풀 때 한 번만 계산해 헤더·가림이 같은 값을 쓴다.
@@ -185,7 +185,7 @@ public final class ApiCallAuth {
 
     /**
      * 인증 헤더를 붙인다 — Java 실행기·미리보기가 같은 규칙을 따로 들고 있지 않도록 한 곳에 둔다. API_KEY 헤더는 정한 이름(비면 기본 헤더, WD-639)에
-     * 키 원문, BEARER 는 정리한 토큰이다(WD-647). 쿼리 인증·인증 없음이면 아무것도 붙이지 않는다.
+     * 앞뒤 공백을 뗀 키(WD-1970), BEARER 는 정리한 토큰이다(WD-647). 쿼리 인증·인증 없음이면 아무것도 붙이지 않는다.
      *
      * @param header 헤더 이름·값을 받아 요청에 붙이는 함수(예: {@code spec::header})
      */
@@ -303,12 +303,12 @@ public final class ApiCallAuth {
    *       — 방식과 상관없이 모은다. 접두어는 대소문자를 가리지 않고 값은 앞뒤 공백을 떼어 보낸다(WD-772 — 정리 전에 저장된 값도)
    * </ul>
    *
-   * <p>비밀은 Python {@code or} 와 똑같이 null·빈 문자열만 건너뛰어 고른 뒤, BEARER 면 저장 검사와 같은 정리({@link
-   * AuthConfigValidator#normalizeBearerToken})를 거친 값을 돌려준다 — 빈 비밀 검사도 이 값으로 하므로 「검사는 통과했는데 Bearer
-   * Bearer abc 가 나가는」 일이 없다. 공백 값({@code " "})은 건너뛰지 않고 골라 빈 비밀 검사가 막게 둔다(건너뛰면 Python 과 다른 키를 고르게
-   * 된다). 이름·방식·위치는 공백뿐이면 없는 것으로 보고 다음 키·기본값을 쓴다 — Python 도 같은 공백 판정으로 맞췄다. 저장 데이터를 표준 키로 옮기지 않고 읽는
-   * 쪽이 대체 키를 함께 받는 이유는, AI 에이전트 create_pipeline 등이 {@code {"authType":"BEARER","value":"…"}} 로 저장한
-   * 파이프라인이 이미 Python 실행기로 돌고 있어서다.
+   * <p>비밀은 Python {@code or} 와 똑같이 null·빈 문자열만 건너뛰어 고른 뒤, 저장 검사와 같은 정리({@link
+   * AuthConfigValidator#normalizeSecret} — BEARER 는 접두어·앞뒤 공백, API_KEY 는 앞뒤 공백, WD-1970)를 거친 값을
+   * 돌려준다 — 빈 비밀 검사도 이 값으로 하므로 「검사는 통과했는데 Bearer Bearer abc 가 나가는」 일이 없다. 공백 값({@code " "})은 건너뛰지 않고
+   * 골라 빈 비밀 검사가 막게 둔다(건너뛰면 Python 과 다른 키를 고르게 된다). 이름·방식·위치는 공백뿐이면 없는 것으로 보고 다음 키·기본값을 쓴다 — Python
+   * 도 같은 공백 판정으로 맞췄다. 저장 데이터를 표준 키로 옮기지 않고 읽는 쪽이 대체 키를 함께 받는 이유는, AI 에이전트 create_pipeline 등이 {@code
+   * {"authType":"BEARER","value":"…"}} 로 저장한 파이프라인이 이미 Python 실행기로 돌고 있어서다.
    *
    * <p>저장 전 연결 테스트처럼 연결 행은 없고 방식만 따로 정해진 경우(WD-657)에도 이것을 직접 부른다 — 방식을 저장 연결의 auth_type 컬럼처럼 본다.
    *
@@ -328,8 +328,7 @@ public final class ApiCallAuth {
     String secret;
     String username = null;
     if ("BEARER".equals(authType)) {
-      String raw = firstNonEmpty(a, "token", "value");
-      secret = raw != null ? AuthConfigValidator.normalizeBearerToken(raw) : null;
+      secret = firstNonEmpty(a, "token", "value");
     } else if ("BASIC".equals(authType)) {
       // BASIC(WD-681) — 저장 연결·인라인 인증 모두 username·password 키만 읽는다(대체 키 없음, Python 과 같다).
       secret = firstNonEmpty(a, AuthConfigValidator.BASIC_PASSWORD_KEY);
@@ -337,6 +336,9 @@ public final class ApiCallAuth {
     } else {
       secret = firstNonEmpty(a, "apiKey", "key_value", "value");
     }
+    // 고른 뒤 방식별로 정리한다(WD-1970) — BEARER 는 접두어·공백, API_KEY 는 앞뒤 공백을 떼고 BASIC 등은 원문이다. 저장 정리와 같은
+    // 규칙(normalizeSecret)이라 정리 전에 공백이 든 채 저장된 키·인라인 인증도 다시 저장하지 않고 정리한 값이 나간다.
+    secret = AuthConfigValidator.normalizeSecret(authType, secret);
     return new ResolvedAuth(
         authType,
         placement != null ? placement : "HEADER",

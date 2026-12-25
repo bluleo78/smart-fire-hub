@@ -105,6 +105,34 @@ public final class AuthConfigValidator {
   }
 
   /**
+   * 인증 방식의 비밀 값 하나를 정리한다(WD-1970) — BEARER 는 {@link #normalizeBearerToken}, API_KEY 는 앞뒤 공백({@link
+   * String#strip})만 뗀다. API 키는 「Bearer」 글자를 떼지 않고 가운데 공백도 그대로다. BASIC 비밀번호·방식 없음·모르는 방식은 원문 그대로다.
+   *
+   * <p>API 키를 붙여 넣을 때 딸려 온 앞뒤 공백 때문에 인증이 실패했다. 저장 정리·변경 비교·빈 값 판정·전송이 어긋나지 않게 이 메서드 하나를 쓴다.
+   *
+   * @return 정리한 값. value 가 null 이면 null
+   */
+  public static String normalizeSecret(String authType, String value) {
+    if (value == null) return null;
+    if ("BEARER".equals(authType)) return normalizeBearerToken(value);
+    if ("API_KEY".equals(authType)) return value.strip();
+    return value;
+  }
+
+  /**
+   * authConfig 의 비밀 필드를 {@link #normalizeSecret} 으로 바꿔 쓴다(WD-1970). 저장 정리와 변경 비교가 함께 쓴다.
+   *
+   * @param config 바꿔 쓸 수정 가능한 Map. null 이거나 비밀 필드가 정해지지 않은 방식이면 아무것도 하지 않는다
+   */
+  private static void normalizeSecretField(String authType, Map<String, String> config) {
+    // Map.of 는 null 키 조회에 NPE 를 던지므로 방식이 없으면 먼저 돌려보낸다.
+    if (config == null || authType == null) return;
+    String key = REQUIRED_SECRET_BY_AUTH_TYPE.get(authType);
+    if (key == null) return;
+    config.computeIfPresent(key, (k, value) -> normalizeSecret(authType, value));
+  }
+
+  /**
    * 추가 인증 헤더 키의 접두어(WD-753) — authConfig 의 {@code extraHeader:<헤더 이름>} 키가 그 이름으로 함께 보낼 비밀 헤더다. 네이버
    * API HUB 처럼 헤더 둘(키 ID·키)이 필요한 API 를 연결 하나로 인증하려고 둔다. authConfig 는 암호화된 평평한 Map 이라 접두어 키로 두면
    * 저장·암호화·가림· Python 전달 구조를 바꾸지 않고 기존 키 단위 규칙을 그대로 탄다. 콜론은 헤더 이름(HTTP 토큰)에 쓸 수 없어 접두어와 이름의 경계가 깨지지
@@ -172,8 +200,8 @@ public final class AuthConfigValidator {
    *
    * <ul>
    *   <li>{@code authType} 키는 뺀다(저장값 조회가 덧붙이고, 화면은 authConfig 에도 싣는다. 방식은 컬럼으로 따로 비교한다).
-   *   <li>BEARER 토큰은 저장 정리와 같이 「Bearer 」·앞뒤 공백을 뗀다 — 정리 규칙 전에 저장된 옛 토큰에 가린 값을 되돌려 보내면 저장값만 정리된 형태로
-   *       다시 쓰일 뿐 사용자가 비밀을 바꾼 것이 아니다.
+   *   <li>비밀 값은 저장 정리와 같이 맞춘다({@link #normalizeSecret}) — BEARER 토큰은 「Bearer 」·앞뒤 공백을, API 키는 앞뒤
+   *       공백을 뗀다(WD-1970). 정리 규칙 전에 저장된 옛 값에 가린 값을 되돌려 보내면 저장값만 정리된 형태로 다시 쓰일 뿐 사용자가 비밀을 바꾼 것이 아니다.
    *   <li>API_KEY 의 placement(header)·headerName(X-API-Key) 기본값을 채운다 — 화면은 기본값을 명시해 보내지만 AI 챗·API 로
    *       만든 연결은 빠져 있을 수 있다. 호출은 같은 기본값을 쓰므로 같은 설정이다.
    * </ul>
@@ -187,9 +215,8 @@ public final class AuthConfigValidator {
     // 접두어 대소문자)나 앞뒤 공백 값을 같은 값으로 다시 저장하면 모양만 바뀔 뿐 보내는 헤더는 같다(전송도 같은 정리를 거친다).
     stripExtraHeaderValues(copy);
     normalizeExtraHeaderKeys(copy);
-    if ("BEARER".equals(authType)) {
-      copy.computeIfPresent("token", (k, token) -> normalizeBearerToken(token));
-    } else if ("API_KEY".equals(authType)) {
+    normalizeSecretField(authType, copy);
+    if ("API_KEY".equals(authType)) {
       copy.putIfAbsent("placement", "header");
       if ("header".equals(copy.get("placement"))) {
         copy.putIfAbsent("headerName", DEFAULT_API_KEY_HEADER);
@@ -219,7 +246,7 @@ public final class AuthConfigValidator {
    */
   public static boolean isSecretValueMissing(String authType, String value) {
     if (authType == null || !REQUIRED_SECRET_BY_AUTH_TYPE.containsKey(authType)) return false;
-    String normalized = "BEARER".equals(authType) ? normalizeBearerToken(value) : value;
+    String normalized = normalizeSecret(authType, value);
     return normalized == null || normalized.isBlank();
   }
 
@@ -284,15 +311,14 @@ public final class AuthConfigValidator {
    *
    * @param authType 검증을 마친 인증 방식(API_KEY·BEARER·BASIC)
    * @param config 가린 값을 저장 원문으로 채운 authConfig. null 이면 비밀 필드 없음으로 거절한다
-   * @return 정리한 새 Map — BEARER 토큰 앞의 「Bearer 」 를 떼고, 추가 인증 헤더 키를 정식 모양으로·값의 앞뒤 공백을 뗀다(요청 Map 은 불변일
-   *     수 있어 건드리지 않는다)
+   * @return 정리한 새 Map — BEARER 토큰 앞의 「Bearer 」 를 떼고, API 키의 앞뒤 공백을 떼고(WD-1970), 추가 인증 헤더 키를 정식
+   *     모양으로·값의 앞뒤 공백을 뗀다(요청 Map 은 불변일 수 있어 건드리지 않는다)
    */
   public static Map<String, String> validateAndNormalize(
       String authType, Map<String, String> config) {
     Map<String, String> normalized = config != null ? new HashMap<>(config) : null;
-    if (normalized != null && "BEARER".equals(authType)) {
-      normalized.computeIfPresent("token", (k, token) -> normalizeBearerToken(token));
-    }
+    // 비밀 값(Bearer 토큰·API 키)은 검사 전에 정리한다 — 끝 줄바꿈처럼 정리로 사라지는 것은 거절하지 않는다(WD-1970).
+    normalizeSecretField(authType, normalized);
     // 추가 인증 헤더 값의 앞뒤 공백을 잘라 저장한다(WD-772) — 그대로 두면 연결 확인(Java)은 통과하고 Python 실행기(httpx)만
     // 헤더 값 오류(Illegal header value)로 실패했다. HTTP 도 헤더 값 앞뒤 공백(OWS)은 값이 아니다. 자른 뒤 빈 값은 아래 검사가
     // 「값을 입력하세요」 로 거절한다.
