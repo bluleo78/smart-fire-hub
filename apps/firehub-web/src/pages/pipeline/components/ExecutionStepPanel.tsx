@@ -460,22 +460,24 @@ function ExecutionSummary({
 
           <Separator />
 
+          {/* 스텝 현황 점은 배지와 같은 뜻의 상태 색을 쓴다 — 완료=성공, 실패=위험, 실행 중=정보(WD-1948).
+              대기·건너뜀·취소됨 같은 중립 상태는 배지처럼 중립 회색을 유지한다. */}
           <div className="space-y-2">
             <p className="text-muted-foreground text-xs font-medium">스텝 현황</p>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-foreground" />
+                <span className="h-2 w-2 rounded-full bg-success" />
                 <span>완료 {completed}/{total}</span>
               </div>
               {failed > 0 && (
                 <div className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-muted-foreground" />
+                  <span className="h-2 w-2 rounded-full bg-destructive" />
                   <span>실패 {failed}</span>
                 </div>
               )}
               {running > 0 && (
                 <div className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-muted-foreground/80" />
+                  <span className="h-2 w-2 rounded-full bg-info" />
                   <span>실행 중 {running}</span>
                 </div>
               )}
