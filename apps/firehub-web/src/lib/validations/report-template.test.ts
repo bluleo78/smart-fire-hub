@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { numberedCloneName } from '../clone-name';
 import { reportTemplateSchema } from './report-template';
 
 /**
@@ -27,8 +28,18 @@ describe('reportTemplateSchema.name', () => {
     expect(reportTemplateSchema.parse({ name: '주간 리포트', description: '' }).name).toBe('주간 리포트');
   });
 
-  it('100자는 통과하고 101자는 실패한다', () => {
-    expect(nameError('가'.repeat(100))).toBeUndefined();
-    expect(nameError('가'.repeat(101))).toBe('100자 이내로 입력해주세요.');
+  // 서버 @Size·DB varchar(200)·복제 이름과 같은 한도여야 저장할 수 있다 (WD-1991)
+  it('200자는 통과하고 201자는 실패한다', () => {
+    expect(nameError('가'.repeat(200))).toBeUndefined();
+    expect(nameError('가'.repeat(201))).toBe('200자 이내로 입력해주세요.');
+  });
+
+  // 복제가 만든 이름이 검증에 걸리면 사용자는 복사본을 고쳐 저장할 수 없다 — 긴 원본·두 자리 번호·이모지(UTF-16 2단위)를 본다
+  it('복제로 만든 이름은 늘 통과한다 (WD-1991)', () => {
+    for (const original of ['가'.repeat(96), '가'.repeat(100), '가'.repeat(200), '😀'.repeat(100)]) {
+      for (const attempt of [1, 10]) {
+        expect(nameError(numberedCloneName(original, '복사본', attempt))).toBeUndefined();
+      }
+    }
   });
 });

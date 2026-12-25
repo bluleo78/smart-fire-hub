@@ -323,6 +323,33 @@ describe('양식 복제·삭제 (template-detail)', () => {
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/11'));
   });
 
+  // 복제·API 로 생긴 100자 넘는 이름도 이름을 건드리지 않고 저장할 수 있어야 한다 — 서버 한도는 200자다
+  it.each([
+    ['102자 복사본', `${'가'.repeat(96)} (복사본)`],
+    ['200자', '가'.repeat(200)],
+  ])('이름이 %s인 양식도 설명만 고쳐 저장된다 (WD-1991)', async (_label, name) => {
+    const put = captureRequests('put', '/proactive/templates/5', () => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' }));
+    const { user } = await openEditor(5, name, {}, { handlers: [put.handler] });
+
+    await fill(user, descInput(), '고친 설명');
+
+    const save = screen.getByRole('button', { name: '저장' });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.queryByText(/이내로 입력해주세요/)).not.toBeInTheDocument();
+    await user.click(save);
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ name, description: '고친 설명' });
+  });
+
+  it('이름이 201자면 칸 아래 안내가 뜨고 저장이 꺼진다 (WD-1991)', async () => {
+    const { user } = await openEditor(5, '월간 양식');
+
+    await fill(user, nameInput(), '가'.repeat(201));
+
+    expect(await screen.findByText('200자 이내로 입력해주세요.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeDisabled());
+  });
+
   it('삭제를 누르면 확인 창이 열리고, 확인하면 DELETE 가 나간다', async () => {
     const del = captureRequests('delete', '/proactive/templates/3');
     const { user } = await openCustom(3, '삭제 대상 템플릿', {}, { handlers: [del.handler] });
