@@ -5,10 +5,12 @@ import type { ReactElement } from 'react';
 import { Link } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
+import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
 import { createGate } from '@/pages/admin/adminShared.test-helpers';
 import { releaseAndProcess } from '@/test/heldReload';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
+import { findGuardDialog } from '@/test/screenAssertions';
 
 import { createJob, createTemplate, createTemplates } from '../../../../e2e/factories/ai-insight.factory';
 import { createCronPreview } from '../../../../e2e/factories/cron-preview.factory';
@@ -341,18 +343,23 @@ describe('목표 기반 양식 생성 — 탭 왕복 (WD-1942)', () => {
 
   it('생성 중 모니터링 탭에서 다른 프리필로 다시 들어오면 앞 목표·생성이 남지 않고 프리필 그대로다', async () => {
     const generation = holdGeneration();
-    // AI 챗 옆 패널의 리포트 「저장」 — 새 작업 화면에 머문 채 같은 주소로 다시 들어온다
+    // AI 챗 옆 패널의 리포트 「저장」 — 새 작업 화면에 머문 채 같은 주소로 다시 들어온다. 쓰던 초안이 있어 확인을 거친다
     const prefill = { name: '리포트 제목', prompt: '리포트 질문' };
+    const SaveReport = () => {
+      const go = useGuardedNavigate();
+      return <button onClick={() => go('/ai-insights/jobs/new', prefill)}>리포트 저장</button>;
+    };
     const { user } = await startGeneration([generation.handler], {
       ui: (
         <>
-          <Link to="/ai-insights/jobs/new" state={prefill}>프리필 링크</Link>
+          <SaveReport />
           <ProactiveJobDetailPage />
         </>
       ),
     });
     await user.click(screen.getByRole('tab', { name: '모니터링' }));
-    await user.click(screen.getByRole('link', { name: '프리필 링크' }));
+    await user.click(screen.getByRole('button', { name: '리포트 저장' }));
+    await user.click(within(await findGuardDialog()).getByRole('button', { name: '이탈' }));
 
     await waitFor(() => expect(screen.getByRole('radio', { name: '직접 설정' })).toBeChecked());
     await generation.releaseLate();

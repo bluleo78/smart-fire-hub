@@ -25,4 +25,18 @@ describe('focusFirstEditField (WD-1942)', () => {
     expect(focusFirstEditField(screen.getByTestId('region'))).toBe(false);
     expect(document.body).toHaveFocus();
   });
+
+  it('fieldsOnly 면 앞선 일반 버튼을 건너뛰고, 스위치처럼 값을 고치는 버튼은 칸으로 본다', () => {
+    render(
+      <div data-testid="region">
+        <button>더 보기</button>
+        <button role="switch" aria-checked="false">알림</button>
+      </div>,
+    );
+    const region = screen.getByTestId('region');
+    expect(focusFirstEditField(region)).toBe(true);
+    expect(screen.getByRole('button', { name: '더 보기' })).toHaveFocus();
+    expect(focusFirstEditField(region, true)).toBe(true);
+    expect(screen.getByRole('switch', { name: '알림' })).toHaveFocus();
+  });
 });
