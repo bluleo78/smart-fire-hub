@@ -30,6 +30,7 @@ import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneP
 import { focusFirstEditField, useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
 import { useTabReselect } from '@/hooks/useTabReselect';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
@@ -37,6 +38,7 @@ import { createWithNumberedName } from '@/lib/clone-name';
 import { isEditableTarget } from '@/lib/editable-target';
 import { externalEmailError } from '@/lib/email-recipients';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
+import { ignoreEnterRepeat } from '@/lib/ignoreEnterRepeat';
 import { parseRouteId } from '@/lib/route-id';
 import { resolveTabParam } from '@/lib/tab-param';
 import { cn } from '@/lib/utils';
@@ -360,6 +362,11 @@ export default function ProactiveJobDetailPage() {
   const [liveRun, setLiveRun] = useState<{ jobId: number; id: number } | null>(null);
   const cloneMutation = useCloneProactiveJob();
   const tabListRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // 「끄기」는 성공하면 버튼이 사라져 초점이 body 로 떨어진다 — 그때 작업 제목으로 옮긴다 (WD-1979).
+  // 옆에 남는 「삭제」로 보내지 않는 것은 이어 누른 Enter 가 삭제 확인을 열지 않게 하기 위해서다
+  const disableButtonFocus = useRemovedItemFocus({ selector: '[data-job-disable]', fallbackFocusRef: headingRef, preventScroll: true });
 
   // 토스트 버튼이나 브라우저 뒤로 가기로 탭이 바뀌면 포커스가 옛 탭에 남는다 (WD-1779).
   // 주소가 이미 다음 탭으로 갔으면(화살표 키를 빠르게 누름) 곧 다시 그려지므로 앞선 포커스를 되돌리지 않게 넘긴다.
@@ -960,7 +967,11 @@ export default function ProactiveJobDetailPage() {
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div className="min-w-0">
-            <PageHeading className="break-words">
+            <PageHeading
+              ref={headingRef}
+              tabIndex={-1}
+              className="break-words focus-visible:outline-2 focus-visible:outline-ring"
+            >
               {isNew ? '새 스마트 작업' : (job?.name ?? '-')}
             </PageHeading>
             <div className="flex flex-wrap items-center gap-2 mt-1">
@@ -987,24 +998,28 @@ export default function ProactiveJobDetailPage() {
         {/* 신규 폼의 제출은 하단 바가 맡는다(WD-1524) — 신규일 때는 이 버튼 줄 자체를 그리지 않아
             의미 없이 빈 div 가 머리글에 남지 않게 한다. */}
         {!isNew && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2" {...disableButtonFocus}>
             {/* 복제(POST)·지금 실행·편집(PUT)·삭제(DELETE)는 모두 쓰기 권한이 있을 때만 보인다(WD-133) */}
             {!isEditing && canWrite && (
               <>
-                <Button
+                {/* 복제·실행·끄기 요청 중에는 disabled 대신 pending 으로 잠근다 — 누른 버튼의 초점이 body 로 떨어지지 않게 (WD-1979).
+                    초점이 남는 만큼, 누르고 있던 Enter 가 응답 뒤 요청을 또 보내지 않게 자동 반복은 버린다 */}
+                <PendingButton
                   variant="outline"
                   size="sm"
                   onClick={handleClone}
-                  disabled={cloneMutation.isPending || isDeletingJob}
+                  onKeyDown={ignoreEnterRepeat}
+                  pending={cloneMutation.isPending}
+                  disabled={isDeletingJob}
                 >
                   <Copy className="h-3.5 w-3.5" />
                   복제
-                </Button>
-                {/* 실행 요청 중에는 disabled 대신 pending 으로 잠근다 — 누른 버튼의 초점이 body 로 떨어지지 않게 (WD-1979) */}
+                </PendingButton>
                 <PendingButton
                   variant="outline"
                   size="sm"
                   onClick={handleExecuteSafe}
+                  onKeyDown={ignoreEnterRepeat}
                   pending={executeMutation.isPending}
                   disabled={isDeletingJob}
                 >
@@ -1041,14 +1056,17 @@ export default function ProactiveJobDetailPage() {
             {!isEditing && !isPermissionsLoading && !canWrite && job && (
               <>
                 {job.enabled && (
-                  <Button
+                  <PendingButton
+                    data-job-disable
                     variant="outline"
                     size="sm"
                     onClick={handleDisable}
-                    disabled={disableMutation.isPending || isDeletingJob}
+                    onKeyDown={ignoreEnterRepeat}
+                    pending={disableMutation.isPending}
+                    disabled={isDeletingJob}
                   >
                     끄기
-                  </Button>
+                  </PendingButton>
                 )}
                 <DeleteConfirmDialog
                   entityName="스마트 작업"

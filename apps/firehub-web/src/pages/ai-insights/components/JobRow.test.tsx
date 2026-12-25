@@ -51,9 +51,9 @@ function Parent({ requestedEnabled, row = job }: { requestedEnabled?: boolean; r
               now={FIXED_NOW}
               canWrite
               requestedEnabled={requestedEnabled}
-              cloneDisabled={false}
+              clonePending={false}
               executePending={false}
-              executeDisabled={false}
+              deleting={false}
               {...handlers}
             />
           </TableBody>

@@ -5,13 +5,13 @@ import { useNavigate } from 'react-router-dom';
 import type { ProactiveJob } from '@/api/proactive';
 import { PendingButton } from '@/components/PendingButton';
 import { TruncatedLink } from '@/components/TruncatedLink';
-import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
 import { parseUtcDate, timeAgo } from '@/lib/formatters';
+import { ignoreEnterRepeat } from '@/lib/ignoreEnterRepeat';
 import { formatNextRunShortWithZone, isUnscheduledJob } from '@/lib/next-run';
 import { rowClickProps } from '@/lib/row-click';
 import { CHANNEL_TYPE_LABELS, channelTypeLabel, NON_DELIVERING_CHANNELS } from '@/lib/validations/proactive-job';
@@ -83,11 +83,11 @@ interface JobRowProps {
   canWrite: boolean;
   /** 활성 전환 요청 중이면 요청한 값, 아니면 undefined — 행마다 다른 파생값을 부모가 계산해 원시값으로 넘긴다 */
   requestedEnabled: boolean | undefined;
-  cloneDisabled: boolean;
-  /** 지금 실행 요청 진행 중 — 초점을 지키려 aria-disabled 로만 잠근다 (WD-1979) */
+  /** 복제·지금 실행 요청 진행 중 — 초점을 지키려 aria-disabled 로만 잠근다 (WD-1979) */
+  clonePending: boolean;
   executePending: boolean;
-  /** 지우는 중 — 사라질 행이라 네이티브 disabled 로 잠근다 */
-  executeDisabled: boolean;
+  /** 지우는 중 — 사라질 행이라 복제·지금 실행을 네이티브 disabled 로 잠근다 */
+  deleting: boolean;
   onToggle: (job: ProactiveJob, enabled: boolean) => void;
   onClone: (e: React.MouseEvent, job: ProactiveJob) => void;
   onExecute: (e: React.MouseEvent, job: ProactiveJob) => void;
@@ -105,9 +105,9 @@ export const JobRow = memo(function JobRow({
   now,
   canWrite,
   requestedEnabled,
-  cloneDisabled,
+  clonePending,
   executePending,
-  executeDisabled,
+  deleting,
   onToggle,
   onClone,
   onExecute,
@@ -241,29 +241,33 @@ export const JobRow = memo(function JobRow({
             <Tooltip>
               <TooltipTrigger asChild>
                 {/* 히트 영역 32×32(size="icon-sm" = size-8, WD-924), 아이콘 24px — 디자인 최소 클릭 영역을 넘기고(WD-891) 아이콘은 버튼 안에서 오조작 없이 또렷하게 보이게 한다 */}
-                <Button
+                {/* 요청 중에는 disabled 대신 pending 으로 잠근다 — 누른 버튼의 초점이 body 로 떨어지지 않게 (WD-1979).
+                    초점이 남는 만큼, 누르고 있던 Enter 가 응답 뒤 요청을 또 보내지 않게 자동 반복은 버린다. 아래 「지금 실행」도 같다 */}
+                <PendingButton
                   size="icon-sm"
                   variant="ghost"
                   aria-label={`${job.name} 복제`}
                   onClick={(e) => onClone(e, job)}
-                  disabled={cloneDisabled}
+                  onKeyDown={ignoreEnterRepeat}
+                  pending={clonePending}
+                  disabled={deleting}
                 >
                   <Copy className="size-6" />
-                </Button>
+                </PendingButton>
               </TooltipTrigger>
               <TooltipContent>복제</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
                 {/* 히트 영역 32×32, 아이콘 24px — 디자인 최소 클릭 영역을 넘긴다(WD-891) */}
-                {/* 실행 요청 중에는 disabled 대신 pending 으로 잠근다 — 누른 버튼의 초점이 body 로 떨어지지 않게 (WD-1979) */}
                 <PendingButton
                   size="icon-sm"
                   variant="ghost"
                   aria-label={`${job.name} 지금 실행`}
                   onClick={(e) => onExecute(e, job)}
+                  onKeyDown={ignoreEnterRepeat}
                   pending={executePending}
-                  disabled={executeDisabled}
+                  disabled={deleting}
                 >
                   <Play className="size-6" />
                 </PendingButton>
