@@ -829,6 +829,159 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
         .isEqualTo("ANOMALY");
   }
 
+  // ── 실행될 날이 없는 주기 (WD-1946) ───────────────────────────────────────────────
+
+  /** 2월 30일 — 형식은 맞지만 실행될 날이 없는 주기. */
+  private static final String NEVER_FIRING_CRON = "0 0 30 2 *";
+
+  private static final String NEVER_FIRING_MESSAGE = "다음 실행 시각이 없는 cron 표현식입니다: \"0 0 30 2 *\"";
+
+  /** 켜진 작업을 만든 뒤 저장 주기만 2월 30일로 덮는다 — 이 검사 이전에 저장된 옛 행을 흉내 낸다. */
+  private ProactiveJobResponse createJobWithStoredNeverFiringCron(String name, String trigger) {
+    ProactiveJobResponse created =
+        proactiveJobService.createJob(
+            createRequest(name, "0 9 * * *", "Asia/Seoul", trigger), testUserId);
+    dsl.update(PROACTIVE_JOB)
+        .set(PROACTIVE_JOB.CRON_EXPRESSION, NEVER_FIRING_CRON)
+        .where(PROACTIVE_JOB.ID.eq(created.id()))
+        .execute();
+    return created;
+  }
+
+  /** [WD-1946] 정기 실행(SCHEDULE·BOTH)은 실행될 날이 없는 주기를 저장하지 못한다. */
+  @Test
+  void createJob_withNeverFiringCron_rejected() {
+    for (String trigger : List.of("SCHEDULE", "BOTH")) {
+      assertThatThrownBy(
+              () ->
+                  proactiveJobService.createJob(
+                      createRequest("2월 30일 " + trigger, NEVER_FIRING_CRON, "Asia/Seoul", trigger),
+                      testUserId))
+          .as("trigger=%s", trigger)
+          .isInstanceOf(ProactiveJobException.class)
+          .hasMessage(NEVER_FIRING_MESSAGE);
+    }
+  }
+
+  /** [WD-1946] 2월 29일처럼 드물게라도 실행되는 주기는 저장된다. */
+  @Test
+  void createJob_withLeapDayCron_accepted() {
+    ProactiveJobResponse created =
+        proactiveJobService.createJob(
+            createRequest("윤일 주기", "0 0 29 2 *", "Asia/Seoul", "SCHEDULE"), testUserId);
+
+    assertThat(created.cronExpression()).isEqualTo("0 0 29 2 *");
+  }
+
+  /** [WD-1946] ANOMALY 전용은 주기를 쓰지 않으므로 실행될 날이 없어도 저장된다. */
+  @Test
+  void createJob_anomalyWithNeverFiringCron_accepted() {
+    ProactiveJobResponse created =
+        proactiveJobService.createJob(
+            createRequest("이상 탐지 2월 30일", NEVER_FIRING_CRON, "Asia/Seoul", "ANOMALY"), testUserId);
+
+    assertThat(created.cronExpression()).isEqualTo(NEVER_FIRING_CRON);
+  }
+
+  /** [WD-1946] 수정이 거절되면 저장된 주기가 그대로 남는다. */
+  @Test
+  void updateJob_withNeverFiringCron_rejectedAndKeepsStored() {
+    ProactiveJobResponse created =
+        proactiveJobService.createJob(
+            createRequest("주기 바꾸기", "0 9 * * *", "Asia/Seoul", "SCHEDULE"), testUserId);
+
+    assertThatThrownBy(
+            () ->
+                proactiveJobService.updateJob(
+                    created.id(),
+                    new UpdateProactiveJobRequest(
+                        null, null, null, NEVER_FIRING_CRON, null, null, null, null),
+                    testUserId))
+        .isInstanceOf(ProactiveJobException.class)
+        .hasMessage(NEVER_FIRING_MESSAGE);
+    assertThat(proactiveJobService.getJob(created.id(), testUserId).cronExpression())
+        .isEqualTo("0 9 * * *");
+  }
+
+  /** [WD-1946] 주기를 다시 보내지 않아도 SCHEDULE 로 바꾸면 저장 주기를 검사한다. */
+  @Test
+  void updateJob_switchingToScheduleWithNeverFiringStoredCron_rejected() {
+    ProactiveJobResponse created =
+        proactiveJobService.createJob(
+            createRequest("전환 2월 30일", NEVER_FIRING_CRON, "Asia/Seoul", "ANOMALY"), testUserId);
+
+    assertThatThrownBy(
+            () ->
+                proactiveJobService.updateJob(
+                    created.id(),
+                    new UpdateProactiveJobRequest(
+                        null, null, null, null, null, null, "SCHEDULE", null),
+                    testUserId))
+        .isInstanceOf(ProactiveJobException.class)
+        .hasMessage(NEVER_FIRING_MESSAGE);
+    assertThat(proactiveJobService.getJob(created.id(), testUserId).triggerType())
+        .isEqualTo("ANOMALY");
+  }
+
+  /** [WD-1946] 이미 저장된 2월 30일 정기 작업은 끌 수 있지만 켤 수 없다. */
+  @Test
+  void toggleJob_neverFiringStoredCron_enableRejected_disableAllowed() {
+    ProactiveJobResponse created = createJobWithStoredNeverFiringCron("저장된 2월 30일", "SCHEDULE");
+
+    proactiveJobService.toggleJob(created.id(), testUserId, false);
+    assertThat(proactiveJobService.getJob(created.id(), testUserId).enabled()).isFalse();
+
+    assertThatThrownBy(() -> proactiveJobService.toggleJob(created.id(), testUserId, true))
+        .isInstanceOf(ProactiveJobException.class)
+        .hasMessage(NEVER_FIRING_MESSAGE);
+  }
+
+  /** [WD-1946] 화면의 켜기(enabled 만 보내는 수정)도 저장된 2월 30일 SCHEDULE 작업을 거절한다. 끄기는 된다. */
+  @Test
+  void updateJob_enablingScheduleWithNeverFiringStoredCron_rejected_disableAllowed() {
+    assertEnableByUpdateRejectedForNeverFiringStoredCron("SCHEDULE");
+  }
+
+  /** [WD-1946] BOTH 도 정기 실행이라 화면의 켜기가 저장된 2월 30일 주기를 거절한다. 끄기는 된다. */
+  @Test
+  void updateJob_enablingBothWithNeverFiringStoredCron_rejected_disableAllowed() {
+    assertEnableByUpdateRejectedForNeverFiringStoredCron("BOTH");
+  }
+
+  /** 켜진 작업의 저장 주기를 2월 30일로 바꾼 뒤, enabled 만 보내는 수정으로 끄기는 성공하고 다시 켜기는 거절됨을 확인한다. */
+  private void assertEnableByUpdateRejectedForNeverFiringStoredCron(String trigger) {
+    ProactiveJobResponse created =
+        createJobWithStoredNeverFiringCron("켜기 2월 30일 " + trigger, trigger);
+
+    proactiveJobService.updateJob(
+        created.id(),
+        new UpdateProactiveJobRequest(null, null, null, null, null, false, null, null),
+        testUserId);
+    assertThat(proactiveJobService.getJob(created.id(), testUserId).enabled()).isFalse();
+
+    assertThatThrownBy(
+            () ->
+                proactiveJobService.updateJob(
+                    created.id(),
+                    new UpdateProactiveJobRequest(null, null, null, null, null, true, null, null),
+                    testUserId))
+        .isInstanceOf(ProactiveJobException.class)
+        .hasMessage(NEVER_FIRING_MESSAGE);
+    assertThat(proactiveJobService.getJob(created.id(), testUserId).enabled()).isFalse();
+  }
+
+  /** [WD-1946] 시간대도 틀리면 시간대 문구가 먼저다 — 계산 실패를 「실행 시각 없음」으로 안내하지 않는다. */
+  @Test
+  void createJob_neverFiringCronWithInvalidTimezone_reportsTimezone() {
+    assertThatThrownBy(
+            () ->
+                proactiveJobService.createJob(
+                    createRequest("2월 30일 잘못된 시간대", NEVER_FIRING_CRON, "Not/AZone", "SCHEDULE"),
+                    testUserId))
+        .isInstanceOf(ProactiveJobException.class)
+        .hasMessageStartingWith("유효하지 않은 timezone");
+  }
+
   /** 존재하지 않는 IANA timezone 으로 생성을 시도하면 ProactiveJobException(→400) 이 발생해야 한다 (#221). */
   @Test
   void createJob_withInvalidTimezone_throws() {
