@@ -44,6 +44,7 @@ import {
   cleanupChatFiles,
   toAttachmentMeta,
   formatAttachmentLine,
+  attachmentNameRule,
 } from './file-downloader.js';
 import { DISALLOWED_TOOLS, checkToolPolicy } from './tool-policy.js';
 import { createTracker, buildHaltMessage } from './failure-streak.js';
@@ -331,7 +332,8 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
       const imageFiles = files.filter((f) => f.mimeType.startsWith('image/'));
       const nonImageFiles = files.filter((f) => !f.mimeType.startsWith('image/'));
 
-      const parts: string[] = ['[첨부 파일]'];
+      // 이름 규칙은 첨부 종류와 무관하게 한 번만 둔다 — 첨부 없이 이어 말할 때도 대화에 남아 있게 (WD-1931)
+      const parts: string[] = [`[첨부 파일]\n${attachmentNameRule('fileId 와 경로는')}`];
 
       // formatAttachmentLine이 fileId 포함 포맷의 single source of truth (refs #264)
       if (imageFiles.length > 0) {
