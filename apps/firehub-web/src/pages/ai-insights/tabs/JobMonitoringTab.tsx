@@ -80,6 +80,9 @@ interface JobMonitoringTabProps {
   onChange?: () => void;
   /** 숫자 칸(쿨다운·폴링 주기) 중 하나라도 유효하지 않으면 false — 상위가 저장을 막는 데 쓴다 (WD-906 후속) */
   onIntegerValidityChange?: (valid: boolean) => void;
+  /** 커스텀 메트릭 창이 열려 있는가 — 열린 채 뒤로 가면 페이지가 이탈을 물어야 해 페이지가 든다(WD-1926) */
+  customMetricOpen: boolean;
+  onCustomMetricOpenChange: (open: boolean) => void;
 }
 
 /** 이상 탐지 이력 섹션 컴포넌트 */
@@ -148,7 +151,7 @@ function AnomalyHistorySection({ jobId }: { jobId: number }) {
   );
 }
 
-export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange, onIntegerValidityChange }: JobMonitoringTabProps) {
+export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange, onIntegerValidityChange, customMetricOpen, onCustomMetricOpenChange }: JobMonitoringTabProps) {
   const { watch, setValue } = form;
   const anomalyConfig: AnomalyConfig = (watch('config.anomaly') as AnomalyConfig | undefined) ?? DEFAULT_ANOMALY_CONFIG;
 
@@ -173,8 +176,6 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
   // 시스템 메트릭 Select 리셋용 키 — 메트릭 추가 후 값을 초기화하기 위해 증가시킨다
   const [selectKey, setSelectKey] = useState(0);
 
-  // 커스텀 메트릭 모달 표시 여부
-  const [showCustomModal, setShowCustomModal] = useState(false);
   // 커스텀 메트릭 폼 상태
   const [customForm, setCustomForm] = useState<CustomMetricForm>(DEFAULT_CUSTOM_FORM);
 
@@ -233,7 +234,7 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
       ],
     });
     // 모달 닫기 및 폼 초기화
-    setShowCustomModal(false);
+    onCustomMetricOpenChange(false);
     setCustomForm(DEFAULT_CUSTOM_FORM);
   };
 
@@ -447,7 +448,7 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                     variant="outline"
                     size="sm"
                     className="h-8 text-xs gap-1"
-                    onClick={() => setShowCustomModal(true)}
+                    onClick={() => onCustomMetricOpenChange(true)}
                   >
                     <Database className="h-3 w-3" />
                     커스텀 메트릭
@@ -522,7 +523,7 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
       {jobId > 0 && <AnomalyHistorySection jobId={jobId} />}
 
       {/* 커스텀 메트릭 추가 모달 */}
-      <Dialog open={showCustomModal} onOpenChange={setShowCustomModal}>
+      <Dialog open={customMetricOpen} onOpenChange={onCustomMetricOpenChange}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -603,7 +604,7 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
               type="button"
               variant="outline"
               onClick={() => {
-                setShowCustomModal(false);
+                onCustomMetricOpenChange(false);
                 setCustomForm(DEFAULT_CUSTOM_FORM);
               }}
             >

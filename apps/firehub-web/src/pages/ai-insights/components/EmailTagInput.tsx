@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { type KeyboardEvent,useState } from 'react';
+import type { KeyboardEvent } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -7,12 +7,18 @@ import { normalizeEmail } from '@/lib/email-recipients';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** 아직 폼에 넣지 않은 입력 — 치던 글자와 그 오류. 비었으면 null */
+export type EmailDraft = { value: string; error: string } | null;
+
 interface EmailTagInputProps {
   emails: string[];
   onChange: (emails: string[]) => void;
   disabled?: boolean;
   /** 「등록 사용자」로 이미 고른 사람의 주소 — 같은 사람에게 리포트가 두 번 가지 않게 외부 이메일로 다시 넣는 것을 막는다(WD-299) */
   registeredEmails?: string[];
+  /** 치던 글자는 부모가 든다 — 탭이 바뀌어 이 칸이 언마운트돼도 글자와 오류가 남는다(WD-1926) */
+  draft: EmailDraft;
+  onDraftChange: (draft: EmailDraft) => void;
 }
 
 export default function EmailTagInput({
@@ -20,9 +26,13 @@ export default function EmailTagInput({
   onChange,
   disabled,
   registeredEmails = [],
+  draft,
+  onDraftChange,
 }: EmailTagInputProps) {
-  const [inputValue, setInputValue] = useState('');
-  const [error, setError] = useState('');
+  const inputValue = draft?.value ?? '';
+  const error = draft?.error ?? '';
+  // 받지 못한 주소는 글자를 그대로 두고 이유만 붙인다
+  const setError = (message: string) => onDraftChange({ value: inputValue, error: message });
 
   const addEmail = (raw: string) => {
     const email = raw.trim();
@@ -42,8 +52,7 @@ export default function EmailTagInput({
       return;
     }
     onChange([...emails, email]);
-    setInputValue('');
-    setError('');
+    onDraftChange(null);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -82,8 +91,8 @@ export default function EmailTagInput({
           <Input
             value={inputValue}
             onChange={(e) => {
-              setInputValue(e.target.value);
-              if (error) setError('');
+              const { value } = e.target;
+              onDraftChange(value ? { value, error: '' } : null);
             }}
             onKeyDown={handleKeyDown}
             onBlur={() => addEmail(inputValue)}

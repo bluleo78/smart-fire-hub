@@ -55,6 +55,7 @@ import {
 import { isAnomalyTrigger } from '../anomaly-trigger';
 import ChannelRecipientEditor from '../components/ChannelRecipientEditor';
 import { DeliveryFailedBadge } from '../components/DeliveryFailedBadge';
+import type { EmailDraft } from '../components/EmailTagInput';
 import { SectionPreview } from '../components/SectionPreview';
 import { hasNoDeliverableChannel, hasUnsupportedChannel, resolveChannelList } from '../default-channels';
 
@@ -102,6 +103,9 @@ interface JobOverviewTabProps {
   /** 「직접 입력」 칸에 사용자가 넣은 값 — 고르지 않았으면 null(WD-962) */
   customCronValue: string | null;
   onCustomCronValueChange: (value: string | null) => void;
+  /** 폼에 넣기 전의 치던 외부 이메일 — 탭이 바뀌어도 남게 페이지가 든다(WD-1926) */
+  emailDraft: EmailDraft;
+  onEmailDraftChange: (draft: EmailDraft) => void;
 }
 
 function ReadonlyCard({ label, value }: { label: string; value: React.ReactNode }) {
@@ -154,6 +158,7 @@ function generateAutoTemplate(question: string): TemplateSection[] {
 
 export default function JobOverviewTab({
   job, baseJob, isNew, isEditing, form, templates, templatesPaused, templatesLoadError, onChange, customCronValue, onCustomCronValueChange,
+  emailDraft, onEmailDraftChange,
 }: JobOverviewTabProps) {
   const { register, watch, setValue, getValues, formState: { errors } } = form;
   const { isAdmin } = useAuth();
@@ -972,6 +977,12 @@ export default function JobOverviewTab({
         )}
         <ChannelRecipientEditor
           channels={channels}
+          emailDraft={emailDraft}
+          onEmailDraftChange={(draft) => {
+            // 폼에 넣기 전의 글자도 잃으면 안 되는 입력이라 미저장으로 잡는다(WD-1926)
+            markDirty();
+            onEmailDraftChange(draft);
+          }}
           onChange={(updated) => {
             markDirty();
             // 미지원 채널(Slack·카카오)이 남아 있던 경우에만 바로 다시 검증해, 해제하면 저장 버튼이 풀리게 한다 —

@@ -15,12 +15,15 @@ import {
   UNSUPPORTED_DELIVERY_CHANNELS,
 } from '@/lib/validations/proactive-job';
 
-import EmailTagInput from './EmailTagInput';
+import EmailTagInput, { type EmailDraft } from './EmailTagInput';
 
 interface ChannelRecipientEditorProps {
   channels: ChannelConfigValues[];
   onChange: (channels: ChannelConfigValues[]) => void;
   disabled?: boolean;
+  /** 치던 외부 이메일 — 페이지가 든다(WD-1926) */
+  emailDraft: EmailDraft;
+  onEmailDraftChange: (draft: EmailDraft) => void;
 }
 
 /** 채널별 표시 정보 */
@@ -71,6 +74,8 @@ export default function ChannelRecipientEditor({
   channels,
   onChange,
   disabled,
+  emailDraft,
+  onEmailDraftChange,
 }: ChannelRecipientEditorProps) {
   // 접근성: 그룹 라벨↔위젯 연결용 id 접두사 (#432)
   const baseId = useId();
@@ -99,6 +104,8 @@ export default function ChannelRecipientEditor({
       onChange([...channels, { type, recipientUserIds: [], recipientEmails: [] }]);
     } else {
       onChange(channels.filter((c) => c.type !== type));
+      // 채널을 끄면 치던 주소도 버린다 — 다시 켰을 때 되살아나지 않게(WD-1926)
+      if (type === 'EMAIL') onEmailDraftChange(null);
     }
   };
 
@@ -239,6 +246,8 @@ export default function ChannelRecipientEditor({
                 onChange={(emails) => updateChannel(type, { recipientEmails: emails })}
                 disabled={disabled}
                 registeredEmails={registeredEmails}
+                draft={emailDraft}
+                onDraftChange={onEmailDraftChange}
               />
             </div>
 
