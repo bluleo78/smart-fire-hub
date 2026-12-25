@@ -16,6 +16,11 @@ public interface UserRepository {
 
   Optional<UserResponse> findById(Long id);
 
+  /** 운영자가 비활성화한 계정인지(WD-2000). 없는 사용자는 false — 비활성 안내가 아니라 각 경로의 원래 거절을 받게 한다. */
+  default boolean isDeactivated(Long id) {
+    return findById(id).map(user -> !user.isActive()).orElse(false);
+  }
+
   /**
    * 로그인 입력을 저장된 username 으로 해석한다(WD-269). 찾지 못하면 소문자로 정규화한 입력을 돌려준다.
    *

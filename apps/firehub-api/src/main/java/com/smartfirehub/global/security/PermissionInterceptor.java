@@ -66,6 +66,14 @@ public class PermissionInterceptor implements HandlerInterceptor {
     return "이 작업을 할 권한이 없습니다. 관리자에게 권한을 요청하세요. (필요 권한: " + permission + ")";
   }
 
+  /**
+   * 비활성 계정 거절 403. 인터셉터가 읽기로 보는 GET 이 실제로는 쓰기인 곳(OAuth state 발급)도 같은 코드·문구로 거절하게 한 곳에 둔다(WD-2000).
+   */
+  public static CodedApiException accountDeactivated() {
+    return new CodedApiException(
+        HttpStatus.FORBIDDEN, ACCOUNT_DEACTIVATED, "계정이 비활성화되어 이 작업을 할 수 없습니다. 운영자에게 문의하세요.");
+  }
+
   @Override
   public boolean preHandle(
       @NonNull HttpServletRequest request,
@@ -138,9 +146,8 @@ public class PermissionInterceptor implements HandlerInterceptor {
 
   /** 계정이 비활성화돼 있으면 그 사유의 403 을 던진다. */
   private void rejectIfDeactivated(UserRepository users, Long userId) {
-    if (users.findById(userId).map(u -> !u.isActive()).orElse(false)) {
-      throw new CodedApiException(
-          HttpStatus.FORBIDDEN, ACCOUNT_DEACTIVATED, "계정이 비활성화되어 이 작업을 할 수 없습니다. 운영자에게 문의하세요.");
+    if (users.isDeactivated(userId)) {
+      throw accountDeactivated();
     }
   }
 
