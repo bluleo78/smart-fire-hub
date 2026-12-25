@@ -15,6 +15,7 @@ import com.smartfirehub.analytics.dto.UpdateWidgetRequest;
 import com.smartfirehub.analytics.exception.DashboardNotFoundException;
 import com.smartfirehub.analytics.exception.WidgetNotFoundException;
 import com.smartfirehub.global.dto.PageResponse;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.util.List;
 import java.util.Map;
@@ -346,6 +347,111 @@ class AnalyticsDashboardServiceExtTest extends IntegrationTestBase {
                     dashboard.id(), 999999L, new UpdateWidgetRequest(0, 0, 4, 4), ownerUserId))
         .isInstanceOf(WidgetNotFoundException.class) // WD-367: 400 이 아니라 404
         .hasMessage(WidgetNotFoundException.MESSAGE); // WD-196·WD-240: 한국어·번호 없음
+  }
+
+  // ── WD-2001: 기준 배치(expected) 확인 ────────────────────────────────────
+
+  /** 편집을 시작할 때의 배치 — addWidgetFor 가 넣는 값과 같다. */
+  private static final UpdateWidgetRequest.ExpectedLayout BASE_LAYOUT =
+      new UpdateWidgetRequest.ExpectedLayout(0, 0, 6, 4);
+
+  /** WD-2001: 기준 배치가 현재 값과 같으면 저장한다. */
+  @Test
+  void updateWidget_expectedMatches_updates() {
+    Long widgetId = addWidgetFor(ownerUserId, "WD2001 Match");
+
+    dashboardService.updateWidget(
+        dashboardIdOf(widgetId),
+        widgetId,
+        new UpdateWidgetRequest(1, 0, 6, 4, BASE_LAYOUT),
+        ownerUserId);
+
+    assertThat(widgetLayout(widgetId)).containsExactly(1, 0, 6, 4);
+  }
+
+  /** WD-2001: 편집을 시작한 뒤 다른 곳에서 바뀐 위젯은 덮지 않고 편집 충돌로 거절한다. */
+  @Test
+  void updateWidget_changedElsewhere_throwsEditConflictAndKeepsValue() {
+    Long widgetId = addWidgetFor(ownerUserId, "WD2001 Conflict");
+    Long dashboardId = dashboardIdOf(widgetId);
+    dashboardService.updateWidget(
+        dashboardId, widgetId, new UpdateWidgetRequest(0, 0, 12, 4), ownerUserId);
+
+    assertThatThrownBy(
+            () ->
+                dashboardService.updateWidget(
+                    dashboardId,
+                    widgetId,
+                    new UpdateWidgetRequest(1, 0, 6, 4, BASE_LAYOUT),
+                    ownerUserId))
+        .isInstanceOf(EditConflictException.class);
+
+    assertThat(widgetLayout(widgetId)).containsExactly(0, 0, 12, 4);
+  }
+
+  /** WD-2001: 다른 곳과 내가 같은 값으로 바꿨으면 잃는 것이 없으므로 충돌이 아니다. */
+  @Test
+  void updateWidget_changedElsewhereToSameValue_succeeds() {
+    Long widgetId = addWidgetFor(ownerUserId, "WD2001 Same");
+    Long dashboardId = dashboardIdOf(widgetId);
+    dashboardService.updateWidget(
+        dashboardId, widgetId, new UpdateWidgetRequest(3, 0, 6, 4), ownerUserId);
+
+    dashboardService.updateWidget(
+        dashboardId, widgetId, new UpdateWidgetRequest(3, 0, 6, 4, BASE_LAYOUT), ownerUserId);
+
+    assertThat(widgetLayout(widgetId)).containsExactly(3, 0, 6, 4);
+  }
+
+  /** WD-2001: 부분 수정의 null 칸은 현재 값으로 본다 — 저장 결과가 현재와 같으면 기준이 낡아도 충돌이 아니다. */
+  @Test
+  void updateWidget_partialRequestWithoutEffect_succeeds() {
+    Long widgetId = addWidgetFor(ownerUserId, "WD2001 Partial");
+    Long dashboardId = dashboardIdOf(widgetId);
+    dashboardService.updateWidget(
+        dashboardId, widgetId, new UpdateWidgetRequest(0, 0, 12, 4), ownerUserId);
+
+    dashboardService.updateWidget(
+        dashboardId,
+        widgetId,
+        new UpdateWidgetRequest(null, 0, null, null, BASE_LAYOUT),
+        ownerUserId);
+
+    assertThat(widgetLayout(widgetId)).containsExactly(0, 0, 12, 4);
+  }
+
+  /** WD-2001: 기준 배치를 보내지 않는 호출부(AI 도구·덮어쓰기)는 예전처럼 그대로 저장한다. */
+  @Test
+  void updateWidget_withoutExpected_overwrites() {
+    Long widgetId = addWidgetFor(ownerUserId, "WD2001 Overwrite");
+    Long dashboardId = dashboardIdOf(widgetId);
+    dashboardService.updateWidget(
+        dashboardId, widgetId, new UpdateWidgetRequest(0, 0, 12, 4), ownerUserId);
+
+    dashboardService.updateWidget(
+        dashboardId, widgetId, new UpdateWidgetRequest(1, 0, 6, 4), ownerUserId);
+
+    assertThat(widgetLayout(widgetId)).containsExactly(1, 0, 6, 4);
+  }
+
+  /** WD-2001: 남의 대시보드에 낡은 기준을 보내도 409 가 아니라 404 — 존재가 드러나지 않는다. */
+  @Test
+  void updateWidget_expectedFromOtherUser_throwsNotFound() {
+    Long widgetId = addWidgetFor(ownerUserId, "WD2001 Foreign");
+    Long dashboardId = dashboardIdOf(widgetId);
+    dashboardService.updateWidget(
+        dashboardId, widgetId, new UpdateWidgetRequest(0, 0, 12, 4), ownerUserId);
+
+    assertThatThrownBy(
+            () ->
+                dashboardService.updateWidget(
+                    dashboardId,
+                    widgetId,
+                    new UpdateWidgetRequest(1, 0, 6, 4, BASE_LAYOUT),
+                    otherUserId))
+        .isInstanceOf(DashboardNotFoundException.class);
+
+    assertThat(widgetLayout(widgetId)).containsExactly(0, 0, 12, 4);
   }
 
   // =========================================================================

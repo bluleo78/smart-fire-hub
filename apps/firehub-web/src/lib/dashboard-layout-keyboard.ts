@@ -82,6 +82,11 @@ export function describeLayoutItem(title: string, item: Pick<LayoutItem, 'x' | '
   return `「${title}」 위치 ${item.x + 1}열 ${item.y + 1}행, 크기 너비 ${item.w}칸 높이 ${item.h}칸`;
 }
 
+/** 두 항목의 자리·크기(x·y·w·h)가 같은가 */
+export function sameGeometry(a: LayoutItem, b: LayoutItem): boolean {
+  return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
+
 /**
  * 두 배치가 기하(i·x·y·w·h)상 같은지 비교한다. 순서와 moved·static·minW 같은 나머지 필드는 무시한다.
  * RGL 이 되돌려주는 배치는 순서·moved 플래그가 달라질 수 있어 값 전체 비교가 아닌 위치·크기만 본다(WD-823).
@@ -92,7 +97,7 @@ export function sameLayoutGeometry(a: readonly LayoutItem[], b: readonly LayoutI
   const byId = new Map(b.map((it) => [it.i, it] as const));
   return a.every((it) => {
     const other = byId.get(it.i);
-    return !!other && other.x === it.x && other.y === it.y && other.w === it.w && other.h === it.h;
+    return !!other && sameGeometry(it, other);
   });
 }
 

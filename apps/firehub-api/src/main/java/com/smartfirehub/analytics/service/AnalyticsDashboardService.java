@@ -714,6 +714,10 @@ public class AnalyticsDashboardService {
     return getById(dashboardId, userId);
   }
 
+  /** 위젯 배치 편집 충돌 안내 문구(WD-2001). */
+  private static final String WIDGET_EDIT_CONFLICT_MESSAGE =
+      "이 위젯의 배치는 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.";
+
   // 위젯 단건 수정은 위치·크기만 바꾼다(UpdateWidgetRequest 에 chartId 가 없다) — 차트가 바뀌지 않으므로 공유 처리가 필요 없다(WD-195).
   @Transactional
   public DashboardResponse updateWidget(
@@ -721,11 +725,42 @@ public class AnalyticsDashboardService {
     dashboardRepository
         .findByIdForOwner(dashboardId, userId)
         .orElseThrow(() -> new DashboardNotFoundException());
+    // 비교와 쓰기 사이에 다른 저장이 끼지 않게 대시보드 행을 잠근다(WD-2001). 기준 없는 덮어쓰기도 잠가야 남의 비교~쓰기 사이에 끼지 않는다.
+    // 소유자 확인(404) 뒤에 비교해야 남의 대시보드가 409 로 드러나지 않는다.
+    dashboardRepository
+        .lockUpdatedAtById(dashboardId)
+        .orElseThrow(() -> new DashboardNotFoundException());
 
-    widgetRepository.findById(widgetId, dashboardId).orElseThrow(WidgetNotFoundException::new);
+    DashboardResponse.DashboardWidgetResponse widget =
+        widgetRepository.findById(widgetId, dashboardId).orElseThrow(WidgetNotFoundException::new);
+    requireUnchangedSinceEditStart(widget, req);
 
     widgetRepository.update(widgetId, req);
     return getById(dashboardId, userId);
+  }
+
+  /**
+   * 기준 배치 확인(WD-2001) — 현재 배치가 기준과 다르고, 이번 저장이 그 값을 실제로 바꿀 때만 편집 충돌이다. 다른 곳과 같은 값으로 바꾼 것은 잃는 것이
+   * 없으므로 통과한다.
+   */
+  private static void requireUnchangedSinceEditStart(
+      DashboardResponse.DashboardWidgetResponse widget, UpdateWidgetRequest req) {
+    if (req.expected() == null) {
+      return;
+    }
+    var current =
+        new UpdateWidgetRequest.ExpectedLayout(
+            widget.positionX(), widget.positionY(), widget.width(), widget.height());
+    // 요청대로 저장한 결과 — null 인 칸은 바꾸지 않으므로 현재 값이다.
+    var saved =
+        new UpdateWidgetRequest.ExpectedLayout(
+            Objects.requireNonNullElse(req.positionX(), current.positionX()),
+            Objects.requireNonNullElse(req.positionY(), current.positionY()),
+            Objects.requireNonNullElse(req.width(), current.width()),
+            Objects.requireNonNullElse(req.height(), current.height()));
+    if (!current.equals(req.expected()) && !current.equals(saved)) {
+      throw new EditConflictException(WIDGET_EDIT_CONFLICT_MESSAGE);
+    }
   }
 
   @Transactional

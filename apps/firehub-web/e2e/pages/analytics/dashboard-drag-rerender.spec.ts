@@ -252,8 +252,11 @@ test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트�
     await waitDropSettled(page);
 
     await finishEditWithSinglePut(page, saved);
-    // 빈 칸 (8,9) 로 옮겼으니 밀림·압축 없이 값이 정확하다
-    expect(saved[0]).toEqual({ widgetId: '119', payload: { positionX: 8, positionY: 9, width: 2, height: 3 } });
+    // 빈 칸 (8,9) 로 옮겼으니 밀림·압축 없이 값이 정확하다. expected 는 편집을 시작한 때의 배치다(WD-2001)
+    expect(saved[0]).toEqual({
+      widgetId: '119',
+      payload: { positionX: 8, positionY: 9, width: 2, height: 3, expected: { positionX: 2, positionY: 9, width: 2, height: 3 } },
+    });
   });
 
   test('크기 조절하면 차트가 새 폭으로 다시 맞춰지고 저장 크기가 맞다', async ({ authenticatedPage: page }) => {
@@ -276,6 +279,10 @@ test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트�
       .toBeLessThanOrEqual(CARD_PADDING_SLACK_PX);
 
     await finishEditWithSinglePut(page, saved);
-    expect(saved[0]).toEqual({ widgetId: '119', payload: { positionX: 2, positionY: 9, width: 4, height: 3 } });
+    // expected 는 편집을 시작한 때의 배치다(WD-2001)
+    expect(saved[0]).toEqual({
+      widgetId: '119',
+      payload: { positionX: 2, positionY: 9, width: 4, height: 3, expected: { positionX: 2, positionY: 9, width: 2, height: 3 } },
+    });
   });
 });
