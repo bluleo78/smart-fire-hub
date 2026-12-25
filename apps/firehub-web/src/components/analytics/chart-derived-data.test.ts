@@ -5,6 +5,7 @@ import {
   computeGaugeReading,
   getScatterUsedY,
   groupSmallPieSlices,
+  hasNoValueToDraw,
   isScatterPoint,
   limitBarRows,
   readHistogramValues,
@@ -480,5 +481,41 @@ describe('limitBarRows', () => {
     expect(r.rows).toHaveLength(100);
     expect(r.rows[0]).toBe(data[0]);
     expect(r.rows[99]).toBe(data[99]);
+  });
+});
+
+// WD-1944: 값 컬럼이 모두 비어 그릴 것이 없는지 판정한다.
+describe('hasNoValueToDraw (WD-1944)', () => {
+  const config = { xAxis: 'n', yAxis: ['v'] };
+  const rows = (vs: unknown[]) => vs.map((v) => ({ n: 'a', v }));
+
+  it.each(['GAUGE', 'TREEMAP', 'FUNNEL', 'WATERFALL'] as const)('%s: 값이 모두 비었으면 참', (type) => {
+    expect(hasNoValueToDraw(type, config, rows([null, undefined, '', '  ']))).toBe(true);
+  });
+
+  it.each(['GAUGE', 'TREEMAP', 'FUNNEL', 'WATERFALL'] as const)('%s: 일부 행만 비었으면 거짓', (type) => {
+    expect(hasNoValueToDraw(type, config, rows([null, 5]))).toBe(false);
+  });
+
+  it.each(['GAUGE', 'FUNNEL', 'WATERFALL'] as const)('%s: 실제 0 은 값으로 본다', (type) => {
+    expect(hasNoValueToDraw(type, config, rows([0, null]))).toBe(false);
+  });
+
+  it('트리맵은 0 이하와 빈 값뿐이면 참, 양수가 하나라도 있으면 거짓', () => {
+    expect(hasNoValueToDraw('TREEMAP', config, rows([0, '0', null]))).toBe(true);
+    expect(hasNoValueToDraw('TREEMAP', config, rows([-5, '-3', null]))).toBe(true);
+    expect(hasNoValueToDraw('TREEMAP', config, rows([-5, 0, 2]))).toBe(false);
+  });
+
+  it('숫자 아닌 값은 빈 값이 아니다', () => {
+    expect(hasNoValueToDraw('TREEMAP', config, rows(['서울']))).toBe(false);
+  });
+
+  it.each(['BAR', 'PIE'] as const)('%s 는 판정 대상이 아니다', (type) => {
+    expect(hasNoValueToDraw(type, config, rows([null]))).toBe(false);
+  });
+
+  it('행이 없으면 거짓', () => {
+    expect(hasNoValueToDraw('GAUGE', config, [])).toBe(false);
   });
 });

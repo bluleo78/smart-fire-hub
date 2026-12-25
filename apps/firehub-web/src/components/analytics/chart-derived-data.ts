@@ -6,9 +6,9 @@
  * 뷰와 대체 표가 같은 함수를 쓰도록 뷰 안에 있던 변환을 여기로 옮겼다 — 한쪽만 바뀌어 표와 그림이 어긋나지 않게.
  * recharts 를 가져오지 않는 순수 함수만 둔다.
  */
-import type { ChartConfig } from '../../types/analytics';
+import type { ChartConfig, ChartType } from '../../types/analytics';
 import { BAR_CHART_MAX_BARS } from './chart-styles';
-import { isNonNumericValue, toPlotNumber } from './numeric-columns';
+import { isEmptyValue, isNonNumericValue, toPlotNumber } from './numeric-columns';
 
 /** 히스토그램 구간 하나 — 라벨은 구간 시작값(소수 1자리), count 는 그 구간에 든 값 수 */
 export interface HistogramBin {
@@ -435,4 +435,29 @@ export function limitBarRows<T>(
 ): { rows: T[]; total: number; truncated: boolean } {
   const truncated = data.length > max;
   return { rows: truncated ? data.slice(0, max) : data, total: data.length, truncated };
+}
+
+/**
+ * 게이지·트리맵·퍼널·워터폴의 값 컬럼(yAxis[0])에 그릴 값이 하나도 없는가(WD-1944).
+ * 이 차트들은 빈 값(null·''·공백)을 0 으로 읽어, 모두 비어 있으면 0 을 잰 것처럼 그려지므로 그림 대신 안내를 보이려는 판정이다.
+ * 게이지·퍼널·워터폴의 실제 0 은 값이다. 트리맵만 0 이하도 「그릴 것 없음」으로 센다 — recharts 가 음수 크기도 0 으로 읽어,
+ * 크기 합이 0 이면 한 칸이 전체처럼 보이기 때문이다(파이의 합 0 규칙과 같다). 숫자 아닌 값(문자)은 빈 값으로 보지 않는다.
+ * 네 타입이 아니거나 행이 없으면 false.
+ */
+export function hasNoValueToDraw(
+  chartType: ChartType,
+  config: ChartConfig,
+  data: Record<string, unknown>[],
+): boolean {
+  if (chartType !== 'GAUGE' && chartType !== 'TREEMAP' && chartType !== 'FUNNEL' && chartType !== 'WATERFALL') return false;
+  if (data.length === 0) return false;
+  const valueKey = config.yAxis[0];
+  // every 라 값이 있는 첫 행에서 바로 멈춘다
+  return data.every((row) => {
+    const value = row[valueKey];
+    if (isEmptyValue(value)) return true;
+    if (chartType !== 'TREEMAP') return false;
+    const size = toPlotNumber(value);
+    return size !== null && size <= 0;
+  });
 }
