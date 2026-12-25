@@ -337,7 +337,8 @@ export default function NodeDetailDrawer({
 
   // 이 노드가 주어(subject)/목적어(object)인 관계를 각각 수집한다.
   const outgoing = edges.filter((e) => e.subjectKey === node.key);
-  const incoming = edges.filter((e) => e.objectKey === node.key);
+  // 자기 관계(양끝이 이 노드)는 나가는 쪽에 이미 있으므로 뺀다 — 넣으면 관계 하나가 두 줄로 보여 목록의 「관계 N개」와 어긋난다(WD-1998).
+  const incoming = edges.filter((e) => e.objectKey === node.key && e.subjectKey !== node.key);
   // 출처 데이터셋·속성은 응답에 없을 수 있다(문서 노드·속성 없는 노드) — 빈 값으로 맞춰 아래 분기를 단순하게 둔다(WD-382)
   const sourceDatasetIds = node.sourceDatasetIds ?? [];
   const propertyEntries = Object.entries(node.properties ?? {});
