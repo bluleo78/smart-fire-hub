@@ -373,7 +373,8 @@ export default function ModelOutline({
                     active && 'bg-accent text-accent-foreground',
                   )}
                 >
-                  <span className="min-w-0 flex-1 truncate">
+                  {/* WD-1962: 말줄임하면 도착 타입이 잘려 관계를 구별할 수 없어 줄바꿈한다(공백 없는 긴 이름 포함) */}
+                  <span className="min-w-0 flex-1 wrap-anywhere">
                     {r.subject} → {r.relation} → {r.object}
                   </span>
                 </button>
