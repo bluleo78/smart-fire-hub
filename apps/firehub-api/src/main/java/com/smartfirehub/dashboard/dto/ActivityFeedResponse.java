@@ -19,7 +19,7 @@ public record ActivityFeedResponse(
       // (가시성 판정 없이 비공개 대시보드 생성이 모두에게 보이게 되므로)
       String title,
       String description,
-      String severity, // INFO, WARNING, CRITICAL
+      String severity, // INFO, CRITICAL — 실패 항목은 모두 CRITICAL(WD-1938)
       String entityType, // PIPELINE, DATASET
       Long entityId,
       LocalDateTime occurredAt,

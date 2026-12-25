@@ -414,16 +414,7 @@ class DashboardHealthTest extends IntegrationTestBase {
 
   @Test
   void getAttentionItems_failedImportWithin24h_appearsAsWarning() {
-    // Insert a failed import for the fresh dataset (within 24h)
-    dsl.insertInto(AUDIT_LOG)
-        .set(AUDIT_LOG.USER_ID, testUserId)
-        .set(AUDIT_LOG.USERNAME, "dashtest")
-        .set(AUDIT_LOG.ACTION_TYPE, "IMPORT")
-        .set(AUDIT_LOG.RESOURCE, "dataset")
-        .set(AUDIT_LOG.RESOURCE_ID, freshDatasetId.toString())
-        .set(AUDIT_LOG.RESULT, "FAILURE")
-        .set(AUDIT_LOG.ACTION_TIME, LocalDateTime.now().minusHours(1))
-        .execute();
+    insertFailedImport();
 
     List<AttentionItemResponse> items = dashboardService.getAttentionItems();
 
@@ -517,6 +508,74 @@ class DashboardHealthTest extends IntegrationTestBase {
     ActivityFeedResponse feed = dashboardService.getActivityFeed(null, "CRITICAL", 0, 50);
 
     assertThat(feed.items()).allMatch(item -> "CRITICAL".equals(item.severity()));
+  }
+
+  /** freshDataset 에 1시간 전 임포트 실패 감사 행을 넣는다 — 주의 항목·피드 「실패」 필터 시험이 함께 쓴다. */
+  private void insertFailedImport() {
+    insertFreshDatasetAudit("IMPORT", "FAILURE", LocalDateTime.now().minusHours(1));
+  }
+
+  /** freshDataset 에 감사 행 하나를 넣는다. */
+  private void insertFreshDatasetAudit(String actionType, String result, LocalDateTime actionTime) {
+    dsl.insertInto(AUDIT_LOG)
+        .set(AUDIT_LOG.USER_ID, testUserId)
+        .set(AUDIT_LOG.USERNAME, "dashtest")
+        .set(AUDIT_LOG.ACTION_TYPE, actionType)
+        .set(AUDIT_LOG.RESOURCE, "dataset")
+        .set(AUDIT_LOG.RESOURCE_ID, freshDatasetId.toString())
+        .set(AUDIT_LOG.RESULT, result)
+        .set(AUDIT_LOG.ACTION_TIME, actionTime)
+        .execute();
+  }
+
+  /** 응답 항목이 freshDataset 의 CRITICAL 임포트 실패인지 — 피드 「실패」 필터 시험의 공통 판정. */
+  private boolean isFreshFailedImport(ActivityItem item) {
+    return "IMPORT_FAILED".equals(item.eventType())
+        && freshDatasetId.equals(item.entityId())
+        && "CRITICAL".equals(item.severity());
+  }
+
+  /** WD-1938 — 화면이 실패로 보이는 임포트 실패는 「실패」(CRITICAL) 필터에서 나와야 한다(유형 「데이터셋」 조합 포함). */
+  @Test
+  void getActivityFeed_severityFilterCritical_includesFailedImport() {
+    insertFailedImport();
+    // 생성 행도 있어야 아래 「섞이지 않는다」가 실제로 걸린다(성공 임포트 행은 setUp 이 넣는다)
+    insertFreshDatasetAudit("CREATE", "SUCCESS", LocalDateTime.now());
+
+    ActivityFeedResponse all = dashboardService.getActivityFeed(null, "CRITICAL", 0, 50);
+    ActivityFeedResponse datasetOnly =
+        dashboardService.getActivityFeed("DATASET", "CRITICAL", 0, 50);
+
+    assertThat(all.items()).anyMatch(this::isFreshFailedImport);
+    assertThat(datasetOnly.items()).anyMatch(this::isFreshFailedImport);
+    // 임포트 성공·데이터셋 생성은 「실패」에 섞이지 않는다
+    assertThat(datasetOnly.items()).allMatch(i -> "IMPORT_FAILED".equals(i.eventType()));
+  }
+
+  /** WD-1938 — 임포트 실패는 CRITICAL 하나로만 분류돼 WARNING 요청에 겹쳐 나오지 않는다. */
+  @Test
+  void getActivityFeed_severityFilterWarning_excludesFailedImport() {
+    insertFailedImport();
+
+    ActivityFeedResponse feed = dashboardService.getActivityFeed(null, "WARNING", 0, 50);
+
+    assertThat(feed.items()).noneMatch(i -> "IMPORT_FAILED".equals(i.eventType()));
+  }
+
+  /** WD-1938 — 파이프라인 조회 권한이 없어도 「실패」에서 임포트 실패는 보인다. */
+  @Test
+  void getActivityFeed_withoutPipelineRead_criticalStillIncludesFailedImport() {
+    insertFailedImport();
+    // 같은 사용자를 권한 없이 다시 인증한다 — 정리는 clearAuthentication 이 맡는다
+    org.springframework.security.core.context.SecurityContextHolder.getContext()
+        .setAuthentication(
+            new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                testUserId, null, List.of()));
+
+    ActivityFeedResponse feed = dashboardService.getActivityFeed(null, "CRITICAL", 0, 50);
+
+    assertThat(feed.items()).anyMatch(this::isFreshFailedImport);
+    assertThat(feed.items()).noneMatch(i -> "PIPELINE".equals(i.entityType()));
   }
 
   @Test

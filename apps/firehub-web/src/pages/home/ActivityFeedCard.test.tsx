@@ -722,6 +722,16 @@ describe('ActivityFeedCard — 필터 전환 중 이전 행 유지·렌더 횟�
     await waitFor(() => expect(datasetPage(1)).toHaveLength(1));
   });
 
+  it('상태 선택지는 피드에 있는 전체·실패·정보만 둔다', async () => {
+    // 서버 피드는 CRITICAL·INFO 만 내므로 고르면 늘 0건인 「경고」가 선택지에 남지 않아야 한다 (WD-1938)
+    const api = activityApi(defaultRespond);
+    const { user } = renderFeed(api);
+    await screen.findByText('전체 활동 1');
+    await user.click(screen.getByRole('combobox', { name: '상태' }));
+    const options = await screen.findAllByRole('option');
+    expect(options.map((o) => o.textContent)).toEqual(['전체', '실패', '정보']);
+  });
+
   it('상태 필터 변경도 이전 행을 유지하고 page=0 부터 새 severity 로 요청한다', async () => {
     const gate = createGate();
     const api = activityApi(defaultRespond, (q) => (q.severity === 'CRITICAL' ? gate.promise : undefined));
