@@ -39,6 +39,23 @@ async function openEditMode(page: Page): Promise<Locator> {
 }
 
 /**
+ * 온톨로지 1의 타입 하나를 공백 없는 100자 영문 이름(서버 상한)으로 바꿔 돌려준다(나중 등록이 앞선다). 한글은 글자 사이에서
+ * 저절로 꺾여 회귀를 못 잡는다. 관계의 주어·목적어도 같은 이름으로 맞춰 관계 목록·삭제 영향 목록의 넘침까지 볼 수 있다.
+ */
+async function mockLongTypeName(page: Page, entityId: number): Promise<string> {
+  const longName = 'A'.repeat(100);
+  const schema = createOntologySchema();
+  const oldName = schema.entities.find((e) => e.id === entityId)!.type;
+  const rename = (n: string) => (n === oldName ? longName : n);
+  await mockApi(page, 'GET', '/api/v1/ontology/1', {
+    ...schema,
+    entities: schema.entities.map((e) => (e.id === entityId ? { ...e, type: longName } : e)),
+    relations: schema.relations.map((r) => ({ ...r, subject: rename(r.subject), object: rename(r.object) })),
+  });
+  return longName;
+}
+
+/**
  * 요소 단위 지식 모델 편집기(S2) — 편집 모드 셸(모드 토글 + 아웃라인 + 캔버스 + 인스펙터 자리) E2E.
  * 전체 문서를 왕복시키던 모달(OntologyEditDialog, "편집" 버튼)은 Task 6에서 제거됐다 — "수정 모드"
  * 버튼이 유일한 편집 진입점이다(라벨은 "편집"을 포함하지 않는다 — Playwright getByRole 이름 매칭이
@@ -878,15 +895,22 @@ test.describe('ModelOutline — 타입/관계 검색', () => {
 
 /**
  * ModelOutline — 클릭 타겟(WD-1509). 관계 행이 text-xs 로 28px(최소 32×32px 클릭 타겟 미달)이라
- * 같은 패널의 타입 행(32px)과 높이가 어긋났다. 행 높이는 실제 브라우저 기하라 happy-dom 이 재지 못해
+ * 같은 패널의 타입 행(32px)과 높이가 어긋났다. 관계 행은 도착 타입까지 보이도록 긴 글을 줄바꿈하므로(WD-1962)
+ * 타입 행과 높이가 같아야 하는 것은 한 줄짜리 관계 행뿐이다. 행 높이는 실제 브라우저 기하라 happy-dom 이 재지 못해
  * E2E 에 남기고 @layout 태그를 단다(「테스트 종류 판정」).
  */
 test.describe('ModelOutline — 클릭 타겟 (WD-1509)', () => {
-  // 관계 행 6개 전부가 32px 이상이고 타입 행과 높이가 같다는 것을 기하로 고정한다 —
+  // 관계 행 6개 전부가 32px 이상이고 한 줄 관계 행은 타입 행과 높이가 같다는 것을 기하로 고정한다 —
   // 첫 행만 재고 나머지를 놓치면 부분 회귀가 통과하고, 두 목록 높이가 어긋나도 잡히지 않는다.
-  test('수정 모드 개요의 관계 행은 32px 이상이고 타입 행과 같은 높이다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+  test('수정 모드 개요의 관계 행은 32px 이상이고 한 줄 관계 행은 타입 행과 같은 높이다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
+    // 기본 목의 관계는 글이 길어 줄바꿈될 수 있어, 글꼴과 무관하게 한 줄인 짧은 관계를 하나 둔다(나중 등록이 앞선다).
+    const schema = createOntologySchema();
+    await mockApi(page, 'GET', '/api/v1/ontology/1', {
+      ...schema,
+      relations: schema.relations.map((r) => (r.id === 1 ? { ...r, subject: 'Cause', subjectTypeId: 3, relation: 'IN', object: 'Damage', objectTypeId: 4 } : r)),
+    });
     await openEditMode(page);
     // 수정 모드 토글 직후 바로 evaluate 하면 행이 아직 그려지지 않은 채 잴 수 있어(오패일)
     // 관계 행이 6개 다 뜬 것을 expect 게이트로 먼저 확인한다(기존 시험과 같은 관례).
@@ -898,9 +922,31 @@ test.describe('ModelOutline — 클릭 타겟 (WD-1509)', () => {
     });
     expect(sizes.rel).toHaveLength(6);
     expect(sizes.rel.every((h) => h >= 32)).toBe(true);
-    // 두 목록의 행 높이가 전부 같은지 한 집합으로 본다 — 첫 쌍만 비교하면 2~6행이 달라져도 통과한다.
+    // 타입 행 높이는 전부 같고, 가장 낮은(한 줄) 관계 행이 그 높이와 같아야 한다.
     expect(sizes.ent.length).toBeGreaterThan(0);
-    expect(new Set([...sizes.rel, ...sizes.ent]).size).toBe(1);
+    expect(new Set(sizes.ent).size).toBe(1);
+    expect(Math.min(...sizes.rel)).toBe(sizes.ent[0]);
+  });
+
+  test('관계 행은 긴 이름도 출발·이름·도착이 잘리지 않고 모두 보인다 (WD-1962)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    // 줄바꿈 기회가 없는 긴 이름을 관계 끝점에 둬, 그런 글도 패널 밖으로 넘치지 않는지 본다.
+    const longName = await mockLongTypeName(page, 3);
+    await openEditMode(page);
+    const rows = page.getByTestId('model-outline-relations').getByRole('button');
+    await expect(rows).toHaveCount(6);
+    await expect(rows.filter({ hasText: longName })).toHaveCount(1);
+    for (const row of await rows.all()) {
+      const label = row.locator('span');
+      await expectWrapped(label);
+      await expectWrapped(row);
+      // 줄 수 제한(line-clamp)이나 고정 높이로 아랫줄이 가려져도 도착 타입을 못 읽는다 — 세로 잘림도 본다.
+      expect(await label.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+    }
+    const label = rows.filter({ hasText: 'HAS_EQUIPMENT' }).locator('span');
+    await expect(label).toHaveText('Building → HAS_EQUIPMENT → Equipment');
+    await expect(label).not.toHaveCSS('text-overflow', 'ellipsis');
   });
 });
 
@@ -1115,17 +1161,8 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
   test('긴 타입 이름도 삭제 확인 대화상자 안에서 줄바꿈된다 (WD-1187)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
-    // 공백 없는 100자 영문 타입 이름(한글은 글자 사이에서 저절로 꺾여 회귀를 못 잡는다) — 줄바꿈 기회가 없어 줄바꿈 처리가 없으면 대화상자 밖으로 넘친다(나중 등록이 앞선다).
-    const longName = 'A'.repeat(100);
-    const schema = createOntologySchema();
-    const oldName = schema.entities.find((e) => e.id === 2)!.type;
-    const rename = (n: string) => (n === oldName ? longName : n);
-    // 관계의 주어·목적어도 같은 긴 이름으로 바꿔 「함께 삭제되는 관계」 목록까지 넘침을 본다.
-    await mockApi(page, 'GET', '/api/v1/ontology/1', {
-      ...schema,
-      entities: schema.entities.map((e) => (e.id === 2 ? { ...e, type: longName } : e)),
-      relations: schema.relations.map((r) => ({ ...r, subject: rename(r.subject), object: rename(r.object) })),
-    });
+    // 줄바꿈 기회가 없는 긴 이름이라 줄바꿈 처리가 없으면 대화상자 밖으로 넘친다. 「함께 삭제되는 관계」 목록까지 본다.
+    const longName = await mockLongTypeName(page, 2);
     await openEditMode(page);
     await page.getByTestId('outline-entity-2').click();
     await page.getByTestId('entity-delete-trigger').click();
