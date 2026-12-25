@@ -70,6 +70,15 @@ describe('빈 값 규칙 통일 (WD-841)', () => {
     expect(isNumericColumn('c', [{ c: '' }, { c: '' }, { c: '1' }])).toBe(true);
   });
 
+  it('isNumericColumn: 앞 20행이 비어 있어도 뒤의 값으로 판정하고, 값은 앞 20개만 본다(WD-1955)', () => {
+    const blanks = Array.from({ length: 30 }, () => ({ c: null }));
+    expect(isNumericColumn('c', [...blanks, { c: '3' }, { c: 4 }])).toBe(true);
+    expect(isNumericColumn('c', [...blanks, { c: '서울' }])).toBe(false);
+    const numbers = Array.from({ length: 20 }, (_, i) => ({ c: i }));
+    const texts = Array.from({ length: 30 }, () => ({ c: '서울' }));
+    expect(isNumericColumn('c', [...numbers, ...texts])).toBe(true);
+  });
+
   it('isNumericColumn: 빈 값은 분자·분모에서 뺀다(WD-841)', () => {
     const blanks = Array.from({ length: 7 }, () => ({ c: '' }));
     const fives = Array.from({ length: 13 }, () => ({ c: '5' }));

@@ -306,6 +306,80 @@ describe('자동 추천·기본 축 후보 — ChartBuilderPage (WD-1955)', () =
     expect(typeButton('테이블')).toHaveAttribute('data-variant', 'default');
   });
 
+  it('같은 지역이 여러 행이면 파이가 아니라 테이블이 추천된다', async () => {
+    await run(rawResult(['region', 'amount'], ['서울', '부산', '서울'].map((region, i) => ({ region, amount: i + 1 }))));
+    expect(typeButton('테이블')).toHaveAttribute('data-variant', 'default');
+  });
+
+  it.each([
+    ['겹치지 않으면 히트맵', ['1분기', '2분기'], '히트맵'],
+    ['겹치면 테이블', ['1분기', '1분기'], '테이블'],
+  ])('행·열 조합이 %s 이 추천된다', async (_, quarters, expected) => {
+    await run(rawResult(['region', 'quarter', 'amount'], quarters.map((quarter, i) => ({ region: '서울', quarter, amount: i + 1 }))));
+    expect(typeButton(expected)).toHaveAttribute('data-variant', 'default');
+  });
+
+  // 히트맵의 행·열은 날짜까지 포함한 앞의 두 비수치 컬럼이다 — 문자 두 컬럼의 조합이 달라도 그려질 칸이 겹치면 추천하지 않는다
+  it('날짜 컬럼이 행이 되어 칸이 겹치면 히트맵이 추천되지 않는다', async () => {
+    await run(result(['day', 'region', 'quarter', 'amount'], [
+      { day: '2026-12-24', region: '서울', quarter: '1분기', amount: 1 },
+      { day: '2026-12-24', region: '서울', quarter: '2분기', amount: 2 },
+    ]));
+    expect(typeButton('테이블')).toHaveAttribute('data-variant', 'default');
+  });
+
+  it('숫자 컬럼이 하나면 산점도에 다녀와도 원래 X·Y 를 잃지 않는다', async () => {
+    const created = createChart({ id: 102, name: '되돌린 차트' });
+    const create = captureRequests('POST', '/analytics/charts', () => created);
+    const rows = [{ region: '서울', amount: 10 }, { region: '부산', amount: 20 }];
+    const { user } = await run(rawResult(['region', 'amount'], rows), [create.handler, chartDetail(created)]);
+    for (const name of ['막대 차트', '산점도', '막대 차트']) await user.click(typeButton(name));
+    await saveNew(user, '되돌린 차트');
+    await waitFor(() => expect(create.calls).toHaveLength(1));
+    expect(create.calls[0].body).toMatchObject({ chartType: 'BAR', config: { xAxis: 'region', yAxis: ['amount'] } });
+  });
+
+  it('X축이 문자로 남은 산점도는 그릴 수 없으므로 저장을 막는다', async () => {
+    const create = captureRequests('POST', '/analytics/charts');
+    const rows = [{ region: '서울', amount: 10 }, { region: '부산', amount: 20 }];
+    const { user } = await run(rawResult(['region', 'amount'], rows), [create.handler]);
+    await user.click(typeButton('산점도'));
+    await saveNew(user, '그릴 수 없는 산점도');
+    await findToastText('산점도의 X축은 숫자 컬럼이어야 합니다');
+    await expectNoRequest(create.calls);
+  });
+
+  it('X축 값이 이번 결과에서 모두 비어 있는 산점도는 저장된다', async () => {
+    const chart = createChart({ id: 1, chartType: 'SCATTER', config: { xAxis: 'height', yAxis: ['amount'] } });
+    const update = captureRequests('PUT', '/analytics/charts/1', () => chart);
+    const { user } = renderBuilder('/analytics/charts/1', [update.handler], {
+      chart,
+      result: result(['height', 'amount'], [{ height: null, amount: 10 }, { height: ' ', amount: 20 }]),
+    });
+    await user.click(await screen.findByRole('button', { name: '쿼리 실행' }));
+    await screen.findAllByText(/행 로드됨/);
+    await saveExisting(user);
+    await waitFor(() => expect(update.calls).toHaveLength(1));
+    expect(update.calls[0].body).toMatchObject({ config: { xAxis: 'height', yAxis: ['amount'] } });
+  });
+
+  it('앞 20행이 빈 숫자 컬럼도 숫자로 보고 추천한다', async () => {
+    const rows = Array.from({ length: 24 }, (_, i) => ({ region: `지역${i}`, amount: i < 21 ? null : i }));
+    await run(rawResult(['region', 'amount'], rows));
+    expect(typeButton('막대 차트')).toHaveAttribute('data-variant', 'default');
+  });
+
+  it.each([
+    ['max 하나', ['max'], '파이 차트'],
+    ['박스 통계 다섯', ['min', 'q1', 'median', 'q3', 'max'], '박스 플롯'],
+    ['close 하나', ['close'], '파이 차트'],
+    ['시가·고가·저가·종가', ['open', 'high', 'low', 'close'], '캔들스틱'],
+  ])('이름이 %s 인 숫자 컬럼 — 통계가 모두 있을 때만 전용 차트가 추천된다', async (_, cols, expected) => {
+    const rows = ['서울', '부산'].map((region, i) => ({ region, ...Object.fromEntries(cols.map((c, j) => [c, i * 10 + j + 1])) }));
+    await run(result(['region', ...cols], rows));
+    expect(typeButton(expected)).toHaveAttribute('data-variant', 'default');
+  });
+
   it('산점도로 바꿔도 내부 번호 id 를 X축으로 고르지 않는다', async () => {
     const { user } = await run(textOnly);
     await user.click(typeButton('산점도'));
