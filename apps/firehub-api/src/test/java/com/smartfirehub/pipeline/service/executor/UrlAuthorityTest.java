@@ -65,6 +65,33 @@ class UrlAuthorityTest {
     assertThat(UrlAuthority.hostOrNull(URI.create("http://a@b@c_d/"))).isNull();
   }
 
+  // --- hasNonAsciiHost ---
+
+  /** 호스트 자리의 비ASCII 만 본다(WD-1971) — 사용자 정보·경로의 한글이나 포트는 판정에 넣지 않는다. */
+  @Test
+  void hasNonAsciiHost_looksOnlyAtHostPart() {
+    for (String url :
+        new String[] {
+          "https://한글도메인.kr",
+          "https://bücher.de/v1",
+          "https://한글도메인.kr:8443/v1",
+          "https://user:pw@한글도메인.kr"
+        }) {
+      assertThat(UrlAuthority.hasNonAsciiHost(URI.create(url))).as(url).isTrue();
+    }
+    for (String url :
+        new String[] {
+          "https://xn--bj0bj06e.kr",
+          "https://my_api.internal",
+          "http:///path",
+          "https://한글:pw@a%20b",
+          "https://api.example.com/한글"
+        }) {
+      assertThat(UrlAuthority.hasNonAsciiHost(URI.create(url))).as(url).isFalse();
+    }
+    assertThat(UrlAuthority.hasNonAsciiHost(null)).isFalse();
+  }
+
   // --- requireClientSupportedHost ---
 
   /** getHost() 가 null 인데 호스트를 읽을 수 있으면(밑줄) 호스트 이름을 담은 고정 문구로 실패한다. 보통 호스트·문법 오류 문자열은 통과시킨다. */

@@ -438,8 +438,7 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
     String token = "tr" + System.nanoTime();
     apiConnectionService.create(validReq("https://a.example.com", "기상청 " + token), testUserId);
 
-    PageResponse<ApiConnectionResponse> plain =
-        apiConnectionService.getPage(0, 20, "기상청 " + token);
+    PageResponse<ApiConnectionResponse> plain = apiConnectionService.getPage(0, 20, "기상청 " + token);
     PageResponse<ApiConnectionResponse> padded =
         apiConnectionService.getPage(0, 20, "  기상청 " + token + "  ");
 
@@ -530,8 +529,8 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * 8진 표기 주소만 mock 이 아닌 실제 검사를 타게 한다(WD-1309). 문구를 mock 에 심으면 서비스 배관만 확인되므로, 실제 SsrfProtectionService 의 거부 판정과 문구가
-   * 저장·수정·테스트 경로까지 전달되는지를 함께 고정한다.
+   * 8진 표기 주소만 mock 이 아닌 실제 검사를 타게 한다(WD-1309). 문구를 mock 에 심으면 서비스 배관만 확인되므로, 실제
+   * SsrfProtectionService 의 거부 판정과 문구가 저장·수정·테스트 경로까지 전달되는지를 함께 고정한다.
    */
   private void rejectOctalLoopback() {
     doCallRealMethod()
@@ -540,8 +539,8 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * 실제 SSRF 검사의 비표준 IPv4 거부 문구가 ApiConnectionException 으로 전달됐는지 본다(WD-1309). 저장·수정 경로는 baseUrl
-   * 필드 오류로 와야 하므로 {@code baseUrlField} 로 필드까지 확인한다.
+   * 실제 SSRF 검사의 비표준 IPv4 거부 문구가 ApiConnectionException 으로 전달됐는지 본다(WD-1309). 저장·수정 경로는 baseUrl 필드
+   * 오류로 와야 하므로 {@code baseUrlField} 로 필드까지 확인한다.
    */
   private void assertNonCanonicalIpv4Rejected(
       org.assertj.core.api.ThrowableAssert.ThrowingCallable call, boolean baseUrlField) {
@@ -1470,7 +1469,7 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
             () ->
                 apiConnectionService.create(validReq("ftp://wd623.example.com", taken), testUserId))
         .isExactlyInstanceOf(ApiConnectionException.class)
-        .hasMessage("baseUrl은 http 또는 https 스킴이어야 합니다");
+        .hasMessage("Base URL은 http 또는 https 스킴이어야 합니다");
     assertThatThrownBy(
             () ->
                 apiConnectionService.update(
@@ -1479,7 +1478,7 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
                         taken, null, null, null, "ftp://wd623.example.com", null),
                     testUserId))
         .isExactlyInstanceOf(ApiConnectionException.class)
-        .hasMessage("baseUrl은 http 또는 https 스킴이어야 합니다");
+        .hasMessage("Base URL은 http 또는 https 스킴이어야 합니다");
   }
 
   // ── 생성·수정·삭제 감사 로그(WD-181) ───────────────────────────────────────────
