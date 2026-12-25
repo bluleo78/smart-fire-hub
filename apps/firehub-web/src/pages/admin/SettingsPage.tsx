@@ -504,6 +504,8 @@ function AdminSettingsPage() {
   const performSave = useCallback(async (overwrite = false) => {
     // 저장을 누른 뒤 동작 설정을 고치거나 되돌렸는가 — 그렇다면 충돌 창으로 덮어쓰기를 권하지 않는다(훅이 거부됐을 때 묻는다).
     const isStale = () => latestRef.current.form !== form;
+    // 그중 모델을 고쳤는가 — 모델은 접속 대상의 짝이라 훅이 따로 묻는다(WD-2034).
+    const isModelEdited = () => latestRef.current.form['ai.model'] !== form['ai.model'];
     setIsSaving(true);
     try {
       // 바뀐(빈 칸이 아닌) 동작 설정 키 — 빈 칸으로 지운 키는 buildChangedPayload 가 이미 뺐다.
@@ -539,6 +541,7 @@ function AdminSettingsPage() {
         const saved = await cred.save({
           model,
           isStale,
+          isModelEdited,
           modelVersion: {
             expected: baselineOf(['ai.model'])['ai.model'],
             // 모델은 서버에 저장됐다 — 이 키의 저장 기준값(값·시각)만 확정한다. 나머지 키는 아래 PUT 결과로 정한다.
@@ -601,7 +604,7 @@ function AdminSettingsPage() {
 
       // 3번 갈래 — 자격증명만(모델 없이). 실패하면 훅이 자체 토스트로 알렸다.
       if (!bundled && cred.hasUnsavedInput) {
-        const saved = await cred.save({ isStale, ...(overwrite && { overwrite }) });
+        const saved = await cred.save({ isStale, isModelEdited, ...(overwrite && { overwrite }) });
         if (saved) afterCredentialSaved();
         else setConflictScope('tab');
       }

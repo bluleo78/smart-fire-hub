@@ -123,6 +123,7 @@ const mockedVerifyAuthStatus = vi.mocked(settingsApi.verifyAuthStatus);
 /** 묶음 저장이 훅에 늘 함께 넘기는 인자 — 기준 값 자체는 settings-tenant-ai.test.tsx 가 실제 요청으로 본다. */
 const BUNDLE_OPTIONS = {
   isStale: expect.any(Function),
+  isModelEdited: expect.any(Function),
   modelVersion: { expected: undefined, onSaved: expect.any(Function) },
 };
 
@@ -255,6 +256,31 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     // 모델은 서버에 저장됐다 — 그 키의 저장 기준값만 확정한다.
     expect(behavior.commitSavedKey).toHaveBeenCalledWith('ai.model', 'openai/gpt-4o', undefined);
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith('설정이 저장되었습니다.');
+  });
+
+  /** 모델은 접속 대상의 짝이라 훅이 따로 묻는다(WD-2034) — 온도만 고친 것을 모델 변경으로 알리면 내 옛 주소·키가 되살아난다. */
+  it.each([
+    ['온도만', { 'ai.temperature': '0.9' }, false],
+    ['모델을', { 'ai.model': 'openai/newer' }, true],
+  ])('저장을 기다리는 동안 %s 고치면 isStale 은 참, isModelEdited 는 모델일 때만 참이다', async (_name, edit, modelEdited) => {
+    const user = userEvent.setup();
+    let options!: AiCredentialSaveOptions;
+    const save = vi.fn((passed?: AiCredentialSaveOptions) => {
+      options = passed!;
+      return new Promise<boolean>(() => {}); // 저장 응답을 기다리는 상태로 둔다
+    });
+    mockedUseAiCredentialForm.mockReturnValue(makeCred({ hasUnsavedInput: true, save }));
+    const behavior = makeBehavior();
+    mockedUseSettingsOverrideForm.mockReturnValue(behavior);
+    const view = renderPage();
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect([options.isStale?.(), options.isModelEdited?.()]).toEqual([false, false]);
+
+    mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior({ form: { ...behavior.form, ...edit } as never }));
+    view.rerender(<SettingsPage />);
+
+    expect([options.isStale?.(), options.isModelEdited?.()]).toEqual([true, modelEdited]);
   });
 
   /** 모델 말고 다른 동작 설정도 바꿨으면 묶음 저장 뒤 그 나머지 키만 `PUT /settings` 로 보낸다(모델은 싣지 않는다). */
@@ -397,7 +423,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith({ isStale: expect.any(Function) });
+    expect(cred.save).toHaveBeenCalledWith({ isStale: expect.any(Function), isModelEdited: expect.any(Function) });
     expect(mockedUpdate).toHaveBeenCalledOnce();
     expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.max_turns': '20' }, expectedUpdatedAt: {} });
   });
@@ -412,7 +438,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith({ isStale: expect.any(Function) });
+    expect(cred.save).toHaveBeenCalledWith({ isStale: expect.any(Function), isModelEdited: expect.any(Function) });
     expect(mockedUpdate).not.toHaveBeenCalled();
   });
 });

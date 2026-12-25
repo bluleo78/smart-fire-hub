@@ -83,6 +83,11 @@ export interface AiCredentialSaveOptions {
    */
   isStale?: () => boolean;
   /**
+   * 호출부가 들고 있는 모델이 저장을 누른 뒤 바뀌었는가(WD-2034). 모델은 접속 대상의 짝이라, 그사이 남이 대상을 바꿨으면 내 대상도
+   * 남긴다. `isStale` 로 대신하지 않는다 — 온도처럼 대상과 무관한 설정만 고쳐도 참이다.
+   */
+  isModelEdited?: () => boolean;
+  /**
    * 함께 저장하는 모델의 편집 충돌 기준(WD-2029) — `expected` 는 그때 저장 행이 없었으면 null 이다. 저장에 성공하면
    * 새 시각을 `onSaved` 로 돌려준다(본문 없는 응답이면 undefined). 모델 기준은 호출부가 들고 있는다.
    */
@@ -118,8 +123,8 @@ interface SubmittedEdits {
   secretInputs: Record<string, string>;
   original: OriginalSnapshot;
   updatedAtByKey?: Record<string, string>;
-  /** 호출부가 들고 있는 값(모델 등)을 누른 뒤 고쳤는가 — 모델도 접속 대상의 짝이다. */
-  callerEdited: boolean;
+  /** 호출부가 들고 있는 모델을 누른 뒤 고쳤는가 — 모델도 접속 대상의 짝이다. */
+  modelEdited: boolean;
   /** 누른 뒤 지금 접속 대상에 호스팅을 직접 골랐는가 — 저장 전 대상으로 돌아왔어도 그 선언은 새것이다. */
   hostingChosen: boolean;
 }
@@ -160,18 +165,19 @@ interface MergedEdits {
 function mergeEditsAfterSave(
   current: { agentType: AgentType; payload: Record<string, string>; secretInputs: Record<string, string> },
   submitted: SubmittedEdits,
-  saved: { agentType: AgentType; payload: Record<string, string> },
+  saved: { agentType: AgentType; payload: Record<string, string>; secretFieldNames: string[] },
 ): MergedEdits {
   const isEdited = (name: string) =>
     payloadFieldValue(current.payload, name) !== payloadFieldValue(submitted.payload, name);
-  const isTypeMixed = current.agentType !== submitted.agentType || submitted.agentType !== saved.agentType;
+  const isTypeEdited = current.agentType !== submitted.agentType;
+  const isTypeMixed = isTypeEdited || submitted.agentType !== saved.agentType;
   const isTargetEdited = TRANSPORT_TARGET_FIELDS.some(isEdited);
 
   // 화면은 저장 전 문서와 견줘 자체 호스팅을 강등하므로, 저장 중 저장 전 대상으로 되돌아온 선언만 강등하지 못했다. 다른 대상의
-  // 자체 호스팅이나 돌아온 뒤 직접 고른 것은 사용자의 새 선언이라 남긴다.
+  // 자체 호스팅이나 돌아온 뒤 직접 고른 것은 사용자의 새 선언이라 남긴다. 유형·대상을 내가 바꾼 적이 없으면 방금 저장한 선언이다.
   const isStaleDeclaration =
     !submitted.hostingChosen &&
-    (isTypeMixed || isTargetEdited) &&
+    (isTypeEdited || isTargetEdited) &&
     normalizeHosting(current.payload.hosting) === 'SELF_HOSTED' &&
     differsFromDocument(current.agentType, current.payload, saved) &&
     !differsFromDocument(current.agentType, current.payload, submitted.original);
@@ -198,10 +204,13 @@ function mergeEditsAfterSave(
     Object.entries(current.secretInputs).filter(([name, value]) => value !== (submitted.secretInputs[name] ?? '')),
   );
 
-  const isTargetChangedByOther = differsInTarget(saved.payload, submitted.payload);
   // 비밀을 지우기만 했으면 남길 비밀이 없어 고친 것으로 보지 않는다.
   const hasNewSecret = hasTypedSecret(editedSecrets);
-  if (isTargetEdited || (isTargetChangedByOther && (isEdited('hosting') || hasNewSecret || submitted.callerEdited))) {
+  // 내 대상이 서버의 것과 같으면(남이 같은 주소로 저장했을 때 포함) 서버의 비밀·호스팅·모델이 그 대상의 것이라 묶음을 남기지 않는다.
+  if (
+    differsInTarget(current.payload, saved.payload) &&
+    (isTargetEdited || isEdited('hosting') || hasNewSecret || submitted.modelEdited)
+  ) {
     TRANSPORT_TARGET_FIELDS.forEach((name) => {
       payload[name] = current.payload[name] ?? '';
     });
@@ -209,15 +218,22 @@ function mergeEditsAfterSave(
     return {
       payload,
       // 남이 대상을 바꿨으면 서버의 비밀은 그 대상용이다 — 보낸 비밀도 다시 보내도록 남긴다.
-      secretInputs: isTargetChangedByOther ? current.secretInputs : editedSecrets,
+      secretInputs: differsInTarget(saved.payload, submitted.payload) ? current.secretInputs : editedSecrets,
       hostingDemoted,
       keptMine: true,
     };
   }
+  // 대상은 같아도 서버에 없는 비밀은(남이 키 없이 저장) 보낸 것을 남긴다 — 비우면 키가 안내 없이 사라진다.
+  const isSameTarget = !differsInTarget(current.payload, saved.payload);
+  const unsavedSecrets = Object.fromEntries(
+    Object.entries(current.secretInputs).filter(
+      ([name]) => name in editedSecrets || !saved.secretFieldNames.includes(name),
+    ),
+  );
   // 주소를 쳤다가 되돌려도 강등된 hosting 은 남으므로, hosting 이 보낸 값과 다르면 안내도 둔다.
   return {
     payload,
-    secretInputs: editedSecrets,
+    secretInputs: isSameTarget ? unsavedSecrets : editedSecrets,
     hostingDemoted: isEdited('hosting') ? null : false,
     keptMine: false,
   };
@@ -289,6 +305,8 @@ export interface UseAiCredentialFormResult {
    * 새로 받은 것만 넣는다"). 이름이 겹치는 필드(`apiKey`)가 있어도 예외 없이 비운다 —
    * `Sdk.apiKey`(Anthropic)와 `Opencode.apiKey`(OpenAI 호환)는 이름만 같고 다른 비밀이라,
    * 남겨두면 화면이 "이어지는 값"처럼 보여주는 거짓 신호가 된다.
+   *
+   * 저장을 기다리는 동안 보낸 유형으로 돌아온 것이면 비우지 않고 보낸 값을 복원한다(`restoreSubmitted`, WD-2034).
    */
   setAgentType: (agentType: AgentType) => void;
   /** 현재 유형의 `payload`(평문) 필드 값. 서버 필드명을 그대로 키로 쓴다. */
@@ -408,6 +426,7 @@ export interface UseAiCredentialFormResult {
   /**
    * 저장을 기다리는 동안 보낸 유형으로 돌아왔을 때 보낸 유형·payload·비밀을 복원한다(WD-2034) — `reset` 은 저장 전 값으로 돌아가,
    * 저장이 끝나면 저장 전 값이 변경으로 남는다. 저장 중이 아니거나 보낸 유형이 아니면 아무것도 하지 않고 false 다.
+   * `setAgentType` 도 안에서 부른다 — 직접 부르는 것은 모델까지 함께 복원해야 하는 분류 훅뿐이다.
    */
   restoreSubmitted: (agentType: AgentType) => boolean;
   /**
@@ -496,8 +515,10 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
   const [baseline, setBaseline] = useState<Record<string, string>>({});
   // `baseline` 시각의 payload — 저장 중 편집을 남기면 기준은 내 저장인데 `original` 은 더 새 문서라 둘이 다르다(WD-2034).
   const baselinePayloadRef = useRef<Record<string, string>>({});
-  // 저장 중일 때만 보낸 유형·payload·비밀을 담는다(WD-2034).
-  const submittedRef = useRef<Pick<SubmittedEdits, 'agentType' | 'payload' | 'secretInputs'> | null>(null);
+  // 저장 중일 때만 보낸 유형·payload·비밀과 강등 안내를 담는다(WD-2034).
+  const submittedRef = useRef<
+    (Pick<SubmittedEdits, 'agentType' | 'payload' | 'secretInputs'> & { hostingDemoted: boolean }) | null
+  >(null);
   // 저장을 누르거나 접속 대상을 바꾼 뒤 호스팅을 직접 골랐는가(WD-2034).
   const hostingChosenRef = useRef(false);
   const [conflictOpen, setConflictOpen] = useState(false);
@@ -566,6 +587,7 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
       const merged = mergeEditsAfterSave(current, submitted, {
         agentType: nextAgentType,
         payload: nextPayload,
+        secretFieldNames: data.secretFieldNames,
       });
       keptMine = merged.keptMine;
       setPayloadState(merged.payload);
@@ -654,11 +676,25 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     void load();
   }, [enabled, load]);
 
+  const restoreSubmitted = useCallback((next: AgentType) => {
+    const submitted = submittedRef.current;
+    if (submitted?.agentType !== next) return false;
+    setAgentTypeState(submitted.agentType);
+    setPayloadState(submitted.payload);
+    // 저장이 거부될 수 있으므로 보낸 비밀도 되살린다 — 비우면 다시 저장할 때 옛 비밀이 새 주소와 짝지어진다. 성공하면 재조회가 비운다.
+    setSecretInputsState(submitted.secretInputs);
+    setHostingDemoted(submitted.hostingDemoted);
+    invalidateModels();
+    return true;
+  }, [invalidateModels]);
+
   const setAgentType = useCallback(
     (next: AgentType) => {
       // 같은 값을 다시 고른 것이면 아무 일도 하지 않는다 — Select 가 같은 옵션을 다시 선택해
       // onChange 를 쏘는 경우까지 payload/secret 을 지울 이유가 없다.
       if (next === agentType) return;
+      // 저장 중 보낸 유형으로 돌아온 것이면 보낸 값으로 — 비우면 저장이 끝난 뒤 빈 칸이 변경으로 남는다(WD-2034).
+      if (restoreSubmitted(next)) return;
       setAgentTypeState(next);
       // 유형이 바뀌면 payload/secret 모두 새로 시작한다 — 위 인터페이스 setAgentType 주석 참고.
       setPayloadState({});
@@ -666,7 +702,7 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
       setHostingDemoted(false);
       invalidateModels();
     },
-    [agentType, invalidateModels],
+    [agentType, restoreSubmitted, invalidateModels],
   );
 
   /**
@@ -819,10 +855,12 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
       .map((field) => field.name)
       .filter((name) => agentType === original.agentType && secretFieldNames.includes(name));
     // 저장을 누른 뒤 이 폼이나 호출부의 값이 바뀌었는가 — 409 응답과 저장 성공 뒤 재조회가 함께 묻는다.
-    const changedWhileSaving = () => latestEditsRef.current !== edits || Boolean(options?.isStale?.());
+    const changedWhileSaving = () =>
+      latestEditsRef.current !== edits || Boolean(options?.isStale?.() || options?.isModelEdited?.());
     let saveWarning: string | undefined;
     let savedUpdatedAt: Record<string, string> | undefined;
-    submittedRef.current = { agentType, payload: payloadOut, secretInputs: secretOut };
+    const sent = { agentType, payload: payloadOut, secretInputs: secretOut };
+    submittedRef.current = { ...sent, hostingDemoted };
     hostingChosenRef.current = false;
     // 덮어쓰면 상대의 접속 대상은 사라지고 키만 남는다 — 사라지기 전에 읽어 내 주소와 어긋날 수 있는지 본다.
     // 접속 대상은 opencode 에만 있어 다른 유형은 읽지 않는다.
@@ -896,12 +934,10 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
       const saved = await fetchAndApply(() =>
         changedWhileSaving()
           ? {
-              agentType,
-              payload: payloadOut,
-              secretInputs: secretOut,
+              ...sent,
               original,
               updatedAtByKey: savedUpdatedAt,
-              callerEdited: Boolean(options?.isStale?.()),
+              modelEdited: Boolean(options?.isModelEdited?.()),
               hostingChosen: hostingChosenRef.current,
             }
           : undefined,
@@ -937,6 +973,7 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     original,
     payload,
     secretInputs,
+    hostingDemoted,
     edits,
     secretFieldNames,
     baseline,
@@ -1001,18 +1038,6 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     setHostingDemoted(false);
     invalidateModels();
   }, [original, invalidateModels]);
-
-  const restoreSubmitted = useCallback((next: AgentType) => {
-    const submitted = submittedRef.current;
-    if (submitted?.agentType !== next) return false;
-    setAgentTypeState(submitted.agentType);
-    setPayloadState(submitted.payload);
-    // 저장이 거부될 수 있으므로 보낸 비밀도 되살린다 — 비우면 다시 저장할 때 옛 비밀이 새 주소와 짝지어진다. 성공하면 재조회가 비운다.
-    setSecretInputsState(submitted.secretInputs);
-    setHostingDemoted(false);
-    invalidateModels();
-    return true;
-  }, [invalidateModels]);
 
   return {
     isLoading,

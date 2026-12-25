@@ -1287,6 +1287,45 @@ describe('useAiCredentialForm — 저장 중 고친 입력 (WD-2034)', () => {
     expect(result.current.secretInputs).toEqual({ apiKey: 'sk-ant' });
   });
 
+  it('저장 중 유형을 바꿨다 보낸 유형으로 돌아오면 보낸 주소·키가 복원되고 저장 뒤 변경이 없다', async () => {
+    const next = 'https://b.example/v1';
+    const { result, finish, edit } = await startSave([typeUrl(next), typeKey('sk-b')]);
+    edit((form) => form.setAgentType('sdk'));
+    edit((form) => form.setAgentType('opencode'));
+    expect(result.current.payload.baseURL).toBe(next);
+    expect(result.current.secretInputs).toEqual({ apiKey: 'sk-b' });
+    mockedGet.mockResolvedValue({
+      data: savedDoc({ payload: { providerId: 'openai', baseURL: next, reasoningEffort: 'medium' } }),
+    } as never);
+    await finish();
+
+    expect(result.current.payload.baseURL).toBe(next);
+    expect(result.current.secretInputs).toEqual({});
+    expect(result.current.hasUnsavedInput).toBe(false);
+  });
+
+  it('저장 중 유형을 바꿨다 돌아와도 자체 호스팅 강등 안내는 남는다', async () => {
+    const payload = { providerId: 'openai', baseURL: URL, hosting: 'SELF_HOSTED' };
+    const { result, edit } = await startSave(typeUrl('https://b.example/v1'), { payload });
+    edit((form) => form.setAgentType('sdk'));
+    expect(result.current.hostingDemoted).toBe(false);
+    edit((form) => form.setAgentType('opencode'));
+
+    expect(result.current.payload.hosting).toBe('EXTERNAL');
+    expect(result.current.hostingDemoted).toBe(true);
+  });
+
+  it('저장이 끝난 뒤에는 유형을 바꿨다 돌아와도 옛 저장 값을 되살리지 않는다', async () => {
+    const { result, finish, edit } = await startSave(typeKey('sk-a'));
+    mockedGet.mockResolvedValue({ data: savedDoc() } as never);
+    await finish();
+    edit((form) => form.setAgentType('sdk'));
+    edit((form) => form.setAgentType('opencode'));
+
+    expect(result.current.payload).toEqual({});
+    expect(result.current.secretInputs).toEqual({});
+  });
+
   it('재조회를 기다리는 동안 고친 입력도 남는다', async () => {
     const { result, put, edit, saving } = await startSave(typeKey('sk-a'));
     const get = deferred();
@@ -1482,6 +1521,64 @@ describe('useAiCredentialForm — 저장 중 고친 입력 (WD-2034)', () => {
 
       expect(result.current.payload.baseURL).toBe('https://c.example/v1');
       expect(result.current.hasUnsavedInput).toBe(false);
+    });
+
+    it.each([
+      ['모델 밖의 설정만 고쳤으면 서버 값을 받는다', false, 'https://c.example/v1', {}],
+      ['모델을 고쳤으면 내 주소와 보낸 키를 남긴다', true, MINE, { apiKey: 'sk-b' }],
+    ])('호출부에서 %s', async (_name, modelEdited, baseURL, secretInputs) => {
+      const { result } = await renderLoaded();
+      act(() => typeUrl(MINE)(result.current));
+      act(() => typeKey('sk-b')(result.current));
+      mockedPut.mockResolvedValueOnce({ data: { updatedAtByKey: T2 } } as never);
+      mockedGet.mockResolvedValue({ data: theirs() } as never);
+      await act(() => result.current.save({ isStale: () => true, isModelEdited: () => modelEdited }));
+
+      expect(result.current.payload.baseURL).toBe(baseURL);
+      expect(result.current.secretInputs).toEqual(secretInputs);
+    });
+
+    it('내가 고친 주소가 남이 저장한 주소와 같으면 옛 주소로 보낸 키는 비운다 — 서버에 그 주소의 키가 있다', async () => {
+      const { result, finish, edit } = await startSave([typeUrl(MINE), typeKey('sk-b')]);
+      edit(typeUrl('https://c.example/v1'));
+      mockedGet.mockResolvedValue({ data: theirs() } as never);
+      await finish();
+
+      expect(result.current.payload.baseURL).toBe('https://c.example/v1');
+      expect(result.current.secretInputs).toEqual({});
+      expect(result.current.hasUnsavedInput).toBe(false);
+    });
+
+    it('내가 고친 주소가 남이 저장한 주소와 같아도 서버에 키가 없으면 보낸 키를 남긴다', async () => {
+      const { result, finish, edit } = await startSave([typeUrl(MINE), typeKey('sk-b')]);
+      edit(typeUrl('https://c.example/v1'));
+      mockedGet.mockResolvedValue({ data: { ...theirs(), secretFieldNames: [] } } as never);
+      await finish();
+
+      expect(result.current.secretInputs).toEqual({ apiKey: 'sk-b' });
+      expect(result.current.hasUnsavedInput).toBe(true);
+    });
+
+    it('내가 고친 주소가 남이 저장한 주소와 같으면 고치지 않은 호스팅은 그 주소의 서버 선언을 받는다', async () => {
+      const { result, finish, edit } = await startSave([typeUrl(MINE), typeKey('sk-b')]);
+      edit(typeUrl('https://c.example/v1'));
+      mockedGet.mockResolvedValue({ data: theirs('SELF_HOSTED') } as never);
+      await finish();
+
+      expect(result.current.payload.hosting).toBe('SELF_HOSTED');
+      expect(result.current.hasUnsavedInput).toBe(false);
+    });
+
+    it('남이 유형만 바꿨으면 건드리지 않은 내 자체 호스팅 선언은 내려가지 않는다', async () => {
+      const payload = { providerId: 'openai', baseURL: URL, hosting: 'SELF_HOSTED' };
+      const { result, finish, edit } = await startSave(typeKey('sk-a'), { payload });
+      edit(typeKey('sk-b'));
+      mockedGet.mockResolvedValue({ data: savedDoc({ agentType: 'sdk', payload: {}, updatedAtByKey: T3 }) } as never);
+      await finish();
+
+      expect(result.current.agentType).toBe('opencode');
+      expect(result.current.payload).toMatchObject(payload);
+      expect(result.current.hostingDemoted).toBe(false);
     });
 
     it('키를 새로 넣지 않고 덮어쓰면 남의 키가 내 주소와 짝지어졌을 수 있다고 알린다', async () => {
