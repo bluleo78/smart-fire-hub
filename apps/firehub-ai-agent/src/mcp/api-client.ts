@@ -1,6 +1,6 @@
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import { API_ERROR_PREFIX, INPUT_VALIDATION_FAILED_MARKER } from '../constants.js';
-import { createCategoryApi } from './api-client/category-api.js';
+import { createCategoryApi, type CategoryUpdateBody } from './api-client/category-api.js';
 import {
   type BindOntologyResult,
   createDatasetApi,
@@ -310,7 +310,7 @@ export class FireHubApiClient {
   createCategory(data: { name: string; description?: string }) {
     return this._categories.createCategory(data);
   }
-  updateCategory(id: number, data: { name: string; description?: string }) {
+  updateCategory(id: number, data: CategoryUpdateBody) {
     return this._categories.updateCategory(id, data);
   }
 
