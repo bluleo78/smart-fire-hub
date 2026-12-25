@@ -59,12 +59,16 @@ export function mappingAt(
 }
 
 /**
- * 가져올 것이 없는 미리보기인지 — 열 이름이 모두 비었고(열이 0개인 경우 포함) 샘플 행도 없다. 0바이트·빈 줄뿐인 파일·빈 시트가 여기에
- * 해당하고, 머리글만 있는 파일은 해당하지 않는다. 첫 행만 빈 파일도 서버가 똑같이 답할 수 있어 가려낼 수 없다 — 안내는 두 경우에 모두
- * 맞는 문구여야 한다. (WD-1995)
+ * 가져올 것이 없는 미리보기인지 (WD-1995) — 열 이름이 모두 비었고(열이 0개인 경우 포함), 샘플 행이 없거나 매핑할 수 있는 열이 없다.
+ * - 샘플 행이 없음: 0바이트·빈 줄뿐인 파일·빈 시트. 첫 행만 빈 파일도 서버가 똑같이 답할 수 있어 가려낼 수 없다.
+ * - 매핑할 열이 없음: 첫 행이 빈 칸 여러 개(`,,`)인 파일. 아래 행에 내용이 있어도 가져올 수 없다.
+ * 머리글만 있는 파일과, 이름 없는 열이 하나뿐이고 행이 있는 파일은 해당하지 않는다. 안내는 위 경우에 모두 맞는 문구여야 한다.
  */
-export function isEmptyPreview(preview: ImportPreviewResponse): boolean {
-  return preview.fileHeaders.every(isBlankColumnName) && preview.sampleRows.length === 0;
+export function isEmptyPreview({ fileHeaders, sampleRows }: ImportPreviewResponse): boolean {
+  return (
+    fileHeaders.every(isBlankColumnName) &&
+    (sampleRows.length === 0 || unmappableBlankColumns(fileHeaders).every(Boolean))
+  );
 }
 
 interface UseImportDialogOptions {
@@ -222,7 +226,8 @@ export function useImportDialog({
   /**
    * 미리보기를 받아 온다 — 파일을 처음 올릴 때와 시트를 바꿀 때(WD-253)가 함께 쓴다. 화면에 반영할지는 부른 쪽이 정한다(WD-1995).
    * 서버가 성공 상태로 빈 본문을 돌려주면(예전 IOException 처리 결함, WD-204) 화면이 비므로, 미리보기 내용(파일 컬럼 목록)이
-   * 없으면 오류로 안내한다. 실패하면 previewData 가 그대로라 이전 미리보기(·선택 시트)가 남는다.
+   * 없으면 오류로 안내한다. 실패해도 previewData 는 건드리지 않는다 — 시트를 바꿀 때는 이전 미리보기(·선택 시트)가 남고, 파일을 고를 때는
+   * 부른 쪽이 먼저 지워 두어 남는 것이 없다.
    * @returns 받은 미리보기, 실패하면 null
    */
   const loadPreview = async (

@@ -826,6 +826,16 @@ describe('임포트 대화상자 — 엑셀 시트 선택 (WD-253)', () => {
       await waitFor(() => expect(within(dialog).getByRole('button', { name: '임포트' })).toBeEnabled());
     });
 
+    it('첫 행이 빈 칸 여러 개인 시트는 아래에 내용이 있어도 시트 선택 상자와 배너만 보인다', async () => {
+      const preview = sheetPreview(() => ({ body: excelPreview('데이터', MULTI, ['', '', '']) }));
+      const { user } = renderDialog({ handlers: [preview.handler] });
+      const dialog = await upload(user, xlsxFile());
+
+      expect(await within(dialog).findByText(SHEET_TITLE)).toBeInTheDocument();
+      expect(within(dialog).getByRole('combobox', { name: '가져올 시트' })).toHaveTextContent('데이터');
+      expect(within(dialog).queryByRole('heading', { name: '컬럼 매핑' })).not.toBeInTheDocument();
+    });
+
     it('내용 있는 시트에서 빈 시트로 바꾸면 배너가 보이고 선택 상자는 빈 시트 이름을 보인다', async () => {
       const preview = sheetPreview((s) => ({ body: s === '숨김시트' ? emptySheet('숨김시트', MULTI) : excelPreview('데이터', MULTI) }));
       const { user } = renderDialog({ handlers: [preview.handler] });
@@ -866,6 +876,16 @@ describe('임포트 대화상자 — 빈 파일 (WD-1995)', () => {
     {
       name: '빈 줄뿐',
       body: { ...EMPTY, fileHeaders: [''], suggestedMappings: [{ fileColumn: '', datasetColumn: null, matchType: 'NONE', confidence: 0 }] },
+    },
+    {
+      name: '첫 행이 빈 칸 여러 개이고 아래에 내용이 있는',
+      body: {
+        ...EMPTY,
+        fileHeaders: ['', '', ''],
+        sampleRows: [{ '': '다' }],
+        suggestedMappings: ['', '', ''].map((fileColumn) => ({ fileColumn, datasetColumn: null, matchType: 'NONE', confidence: 0 })),
+        totalRows: 1,
+      },
     },
   ])('$name 파일은 1단계에 머물며 까닭을 알린다', async ({ body }) => {
     const { user } = renderDialog({ handlers: [previewOk(body).handler] });
@@ -926,6 +946,7 @@ describe('임포트 대화상자 — 빈 파일 (WD-1995)', () => {
   it.each([
     { name: '머리글만 있는 파일', headers: ['id', 'name'], rows: [] as Record<string, string>[] },
     { name: '이름 없는 열 하나에 행이 있는 파일', headers: [''], rows: [{ '': 'x' }] as Record<string, string>[] },
+    { name: '이름 없는 열이 여럿이어도 이름 있는 열이 있는 파일', headers: ['', '', 'nm'], rows: [{ '': 'x', nm: 'y' }] as Record<string, string>[] },
   ])('$name은 빈 파일이 아니다', async ({ headers, rows }) => {
     const body: ImportPreviewResponse = {
       ...EMPTY,
