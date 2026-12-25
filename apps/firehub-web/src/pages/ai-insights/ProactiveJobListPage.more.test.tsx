@@ -244,7 +244,7 @@ describe('스마트 작업 목록 — 켜기·끄기·실행·복제 요청', ()
     const gate = createGate();
     const execute = captureRequests('post', '/proactive/jobs/1/execute', async () => {
       await gate.promise;
-      return { id: 7 };
+      return new HttpResponse(null, { status: 202 });
     });
     const { user, location } = renderJobs([execute.handler, jobsList(createJobs(1))]);
 
@@ -264,7 +264,7 @@ describe('스마트 작업 목록 — 켜기·끄기·실행·복제 요청', ()
   });
 
   it('「지금 실행」은 실행 POST 를 한 번 보낸다', async () => {
-    const execute = captureRequests('post', '/proactive/jobs/1/execute');
+    const execute = captureRequests('post', '/proactive/jobs/1/execute', () => new HttpResponse(null, { status: 202 }));
     const { user } = renderJobs([execute.handler, jobsList([createJob({ id: 1, name: '잡 1', enabled: true })])]);
 
     await user.click(await screen.findByRole('button', { name: '잡 1 지금 실행' }));

@@ -519,7 +519,7 @@ describe('작업 상세 — 삭제·지금 실행·복제 요청', () => {
     const gate = createGate();
     const run = captureRequests('post', '/proactive/jobs/1/execute', async () => {
       await gate.promise;
-      return { id: 7 };
+      return new HttpResponse(null, { status: 202 });
     });
     const { user } = renderDetail({ handlers: [run.handler] });
 
@@ -527,6 +527,8 @@ describe('작업 상세 — 삭제·지금 실행·복제 요청', () => {
     await user.click(button);
     await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
     expect(button).not.toHaveAttribute('disabled');
+    // POST 앞에 기준 실행을 읽는 GET 이 먼저 나가므로 POST 가 닿은 뒤에 다시 누른다(WD-2009)
+    await waitFor(() => expect(run.calls).toHaveLength(1));
 
     fireEvent.click(button);
     await sleep(100);
@@ -537,7 +539,7 @@ describe('작업 상세 — 삭제·지금 실행·복제 요청', () => {
   });
 
   it('「지금 실행」은 실행 POST 를 한 번 보낸다', async () => {
-    const run = captureRequests('post', '/proactive/jobs/1/execute');
+    const run = captureRequests('post', '/proactive/jobs/1/execute', () => new HttpResponse(null, { status: 202 }));
     const { user } = renderDetail({ handlers: [run.handler] });
 
     await user.click(await screen.findByRole('button', { name: '지금 실행' }));
@@ -2269,7 +2271,7 @@ describe('작업 상세 — 토스트 버튼은 누르는 순간의 주소를 �
     {
       button: '결과 보기',
       message: '"매일 현황 리포트" 실행이 시작되었습니다.',
-      respond: () => HttpResponse.json({ id: 7 }),
+      respond: () => new HttpResponse(null, { status: 202 }),
     },
     {
       button: '실행 이력',
@@ -2458,7 +2460,7 @@ describe('작업 상세 — 토스트 버튼은 누르는 순간의 주소를 �
 
   // 돌아온 포커스를 막는 처리가 마우스 클릭의 포커스까지 막으면 Radix 의 클릭 표시가 남아, 다음 Tab 진입이 탭 목록 상자에서 멈춘다 (WD-1779)
   it('탭을 마우스로 누른 뒤 다른 곳에 갔다가 Tab 으로 돌아와도 화살표 키로 탭을 옮긴다', async () => {
-    const view = await openDetail(() => HttpResponse.json({ id: 7 }));
+    const view = await openDetail(() => new HttpResponse(null, { status: 202 }));
     const monitoring = screen.getByRole('tab', { name: '모니터링' });
     await view.user.click(monitoring);
     await expectTabSelected('모니터링');

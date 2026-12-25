@@ -5,9 +5,9 @@
  * enabled 가 true 로 남아, 저장 payload 가 「스케줄 작업인데 이상 탐지 켜짐」 모순이 됐다.
  * 이 시험은 그 되돌림의 저장 payload 를 실제 요청(MSW)으로 잡아 enabled=false·메트릭 유지를 고정한다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { UNSUPPORTED_CHANNEL_SAVE_MESSAGE } from '@/lib/validations/proactive-job';
 import { authHandlers } from '@/test/msw/baseHandlers';
@@ -40,7 +40,7 @@ const savedJob = createJob({
 });
 
 /** 상세 화면을 주어진 작업으로 띄운다 — 이 파일의 두 묶음이 같은 MSW 구성을 쓴다.
- *  extraHandlers 는 시험마다 다른 응답(지금 실행 성공·409 등)을 뒤에 덧붙여 받는다(WD-1550). */
+ *  extraHandlers 는 시험마다 다른 응답(지금 실행 성공·409 등)을 받아 기본 응답보다 먼저 적용한다(WD-1550). */
 function renderDetail(
   job: ReturnType<typeof createJob>,
   onPut?: (body: Record<string, unknown>) => void,
@@ -50,6 +50,8 @@ function renderDetail(
     path: '/ai-insights/jobs/1',
     route: '/ai-insights/jobs/:id',
     handlers: [
+      // 시험 전용 핸들러를 맨 앞에 둔다 — 앞의 것이 이겨, 아래 기본 응답을 덮을 수 있다(WD-2009)
+      ...extraHandlers,
       // 쓰기 권한 — 편집 버튼이 보이려면 proactive:write 가 있어야 한다
       ...authHandlers({ permissions: ['proactive:read', 'proactive:write'] }),
       http.get(`${API}/proactive/jobs/1`, () => HttpResponse.json(job)),
@@ -64,8 +66,6 @@ function renderDetail(
         onPut?.((await request.json()) as Record<string, unknown>);
         return HttpResponse.json({ updatedAt: '2026-12-12T00:00:00' });
       }),
-      // 시험 전용 핸들러(지금 실행 POST 등)를 마지막에 붙인다
-      ...extraHandlers,
     ],
   });
 }
@@ -355,9 +355,9 @@ describe('ProactiveJobDetailPage 편집 저장 채팅 보정 (WD-1488)', () => {
 });
 
 /**
- * 실행 상태 줄 연결 (WD-1550) — 「지금 실행」 직후 폴링(5초) 응답 오기 전에 새 실행 id 로 줄이 바로 바뀌는지,
- * 실행 요청 실패(409) 때 줄이 이전 실행을 그대로 가리키는지, 마지막 실행이 없는 작업에는 줄이 없는지,
- * 서버가 더 새로운 실행을 이미 돌려준 뒤에는 가상 실행중 대신 서버 실행이 보이는지를 본다.
+ * 실행 상태 줄 연결 (WD-1550, WD-2009) — 「지금 실행」 직후에는 번호 없는 「새 실행」이 보이고 서버가 새 실행을
+ * 돌려주면 번호·상태·링크로 바뀌는지, 실행 요청 실패(409) 때 줄이 이전 실행을 그대로 가리키는지,
+ * 마지막 실행이 없는 작업에는 줄이 없는지를 본다. 실행 API 는 실제처럼 본문 없는 202 로 답한다.
  */
 describe('ProactiveJobDetailPage 실행 상태 줄 (WD-1550)', () => {
   beforeEach(() => {
@@ -384,45 +384,180 @@ describe('ProactiveJobDetailPage 실행 상태 줄 (WD-1550)', () => {
   /** 지금 실행 POST — 성공·실패 응답을 시험마다 바꿔 받는다 */
   const executeHandler = (respond: () => Response) => http.post(`${API}/proactive/jobs/1/execute`, respond);
 
-  it('지금 실행 후 응답 id 로 줄이 바로 바뀐다', async () => {
-    const execute = executeHandler(() =>
-      HttpResponse.json(createJobExecution({ id: 6, jobId: 1, status: 'RUNNING', completedAt: null })),
-    );
-    const { user } = renderDetail(jobWithLastRun(), undefined, [execute]);
+  /** 실제 서버의 성공 응답 — 본문 없는 202 */
+  const accepted = () => new HttpResponse(null, { status: 202 });
 
-    // 폴링 전 — 마지막 실행(5, 완료)이 줄에 보인다
+  const run = (id: number, status: 'PENDING' | 'RUNNING' | 'COMPLETED' = 'RUNNING') =>
+    createJobExecution({ id, jobId: 1, status, completedAt: status === 'COMPLETED' ? '2024-01-01T09:01:00Z' : null });
+
+  /** 5초 폴링을 즉시 흘린다 — setInterval 만 가짜다(렌더 전에 켜야 폴링 타이머가 가짜로 잡힌다) */
+  const nextPoll = () =>
+    act(async () => {
+      vi.advanceTimersByTime(5_500);
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 진행 중 조회가 끝날 때까지 — setInterval 이 가짜라 DOM 이 안 바뀌면 waitFor 가 다시 보지 않아 직접 돈다 */
+  async function settle(queryClient: ReturnType<typeof renderScreen>['queryClient']) {
+    while (queryClient.isFetching() > 0) await act(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+  }
+
+  /** 「지금 실행」을 누르고 실행 시작 토스트까지 기다린다 */
+  async function pressExecute(user: ReturnType<typeof renderScreen>['user']) {
+    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+    await findToast('실행이 시작되었습니다.');
+  }
+
+  it.each([
+    ['한 번도 실행하지 않은 작업', null, 1],
+    ['마지막 실행이 #6 인 작업', 6, 7],
+  ])('%s — 「새 실행」으로 보이다가 서버가 새 실행을 주면 번호와 링크가 생긴다', async (_name, lastId, newId) => {
+    const job = createJob({
+      id: 1,
+      triggerType: 'SCHEDULE',
+      cronExpression: '0 9 * * *',
+      lastExecution: lastId === null ? null : run(lastId, 'COMPLETED'),
+    });
+    const { user, queryClient } = renderDetail(job, undefined, [executeHandler(accepted)]);
+
+    await pressExecute(user);
+
+    expect(await screen.findByText('새 실행')).toBeInTheDocument();
+    expect(screen.getByText('실행중')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '실행 상세' })).not.toBeInTheDocument();
+    expect(document.querySelector('a[href*="executions/undefined"]')).toBeNull();
+
+    // 첫 폴링에도 실행 행이 없으면 계속 「새 실행」이다
+    await settle(queryClient);
+    await nextPoll();
+    await settle(queryClient);
+    expect(screen.getByText('새 실행')).toBeInTheDocument();
+
+    job.lastExecution = run(newId);
+    await nextPoll();
+
+    expect(await screen.findByText(`실행 #${newId}`)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '실행 상세' })).toHaveAttribute(
+      'href',
+      `/ai-insights/jobs/1/executions/${newId}`,
+    );
+    expect(screen.queryByText('새 실행')).not.toBeInTheDocument();
+  });
+
+  it('화면이 낡아 서버 마지막이 #7(완료)이면 #7 을 새 실행으로 보지 않는다', async () => {
+    const job = jobWithLastRun();
+    const { user, queryClient } = renderDetail(job, undefined, [executeHandler(accepted)]);
     expect(await screen.findByText('실행 #5')).toBeInTheDocument();
 
-    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+    // 화면을 열어 둔 사이 예약 실행 #7 이 끝났다 — 요청 직전 읽기가 이를 기준으로 잡아야 한다
+    job.lastExecution = run(7, 'COMPLETED');
+    await pressExecute(user);
 
-    // 작업 조회(KEYS.job) 응답은 계속 id 5 를 주는데도, 실행 응답 id(6) + 실행중 으로 폴링 없이 즉시 바뀐다
-    expect(await screen.findByText('실행 #6')).toBeInTheDocument();
-    expect(screen.getByText('실행중')).toBeInTheDocument();
-    expect(screen.queryByText('실행 #5')).not.toBeInTheDocument();
+    expect(await screen.findByText('새 실행')).toBeInTheDocument();
+    expect(screen.queryByText('실행 #7')).not.toBeInTheDocument();
+
+    await settle(queryClient);
+    job.lastExecution = run(8);
+    await nextPoll();
+    expect(await screen.findByText('실행 #8')).toBeInTheDocument();
+  });
+
+  it('새 실행이 PENDING 으로 와도 실행중으로 보이고 다시 읽어 끝남까지 따라간다', async () => {
+    const job = jobWithLastRun();
+    // 실행 요청과 함께 행이 만들어져, 바로 이어지는 재조회가 PENDING 을 받는다
+    const execute = executeHandler(() => {
+      job.lastExecution = run(8, 'PENDING');
+      return accepted();
+    });
+    const { user, queryClient } = renderDetail(job, undefined, [execute]);
+    expect(await screen.findByText('실행 #5')).toBeInTheDocument();
+
+    await pressExecute(user);
+
+    expect(await screen.findByText('실행 #8')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '실행 상세' })).toHaveAttribute('href', '/ai-insights/jobs/1/executions/8');
+    // 카드(마지막 실행 상태)는 「대기」일 수 있어 줄의 글자만 본다
+    const line = screen.getByText('실행 #8').parentElement as HTMLElement;
+    expect(within(line).getByText('실행중')).toBeInTheDocument();
+
+    await settle(queryClient);
+    job.lastExecution = run(8, 'COMPLETED');
+    await nextPoll();
+
+    await waitFor(() => expect(within(line).getByRole('status')).toHaveTextContent('실행 #8 완료'));
+  });
+
+  it('기준 읽기가 500 이어도 실행 요청은 나간다', async () => {
+    let failRead = false;
+    let executed = 0;
+    const job = jobWithLastRun();
+    const read = http.get(`${API}/proactive/jobs/1`, () => {
+      if (!failRead) return HttpResponse.json(job);
+      // 누른 직후의 첫 읽기(기준 읽기)만 실패시킨다
+      failRead = false;
+      return HttpResponse.json({ status: 500, message: '서버 오류' }, { status: 500 });
+    });
+    const execute = executeHandler(() => {
+      executed += 1;
+      return accepted();
+    });
+    const { user } = renderDetail(job, undefined, [read, execute]);
+    expect(await screen.findByText('실행 #5')).toBeInTheDocument();
+
+    failRead = true;
+    await pressExecute(user);
+
+    // 캐시의 #5 를 기준으로 삼는다
+    expect(await screen.findByText('새 실행')).toBeInTheDocument();
+    expect(failRead).toBe(false);
+    expect(executed).toBe(1);
+  });
+
+  it('새 실행이 끝내 생기지 않으면 10분 뒤 마지막 실행으로 돌아간다', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    let giveUp: (() => void) | undefined;
+    try {
+      const { user } = renderDetail(jobWithLastRun(), undefined, [executeHandler(accepted)]);
+      await pressExecute(user);
+      expect(await screen.findByText('새 실행')).toBeInTheDocument();
+      // 10분을 기다리는 대신 상한 타이머의 콜백을 직접 부른다
+      giveUp = setTimeoutSpy.mock.calls.find(([, delay]) => delay === 600_000)?.[0] as () => void;
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+    act(() => giveUp?.());
+
+    // 이전 실행의 끝남을 방금 끝난 것처럼 안내하지 않는다
+    const line = screen.getByText('실행 #5').parentElement as HTMLElement;
+    expect(within(line).getByRole('status')).toBeEmptyDOMElement();
+    expect(screen.queryByText('새 실행')).not.toBeInTheDocument();
   });
 
   it('서버가 더 새로운 실행을 만들면 서버 실행을 보여준다', async () => {
-    // 「지금 실행」 응답(liveRun id 6)이 도착할 무렵, 서버 쪽 스케줄이 이미 더 새로운 실행(7)을 만들어 둔 상황 —
-    // 작업 조회(KEYS.job) 무효화 재조회가 이 값을 받아오도록 POST 핸들러에서 먼저 바꿔 둔다(핸들러는 같은 작업 객체를
-    // 닫아 쓰므로 이후 GET 은 직렬화 시점에 id 7 을 싣는다).
+    // 요청 직전에는 #5, 요청과 함께 서버에 #7(수동·예약 어느 쪽이든)이 생긴다 — 재조회가 그 실행을 보여야 한다
     const job = jobWithLastRun();
     const execute = executeHandler(() => {
-      job.lastExecution = createJobExecution({ id: 7, jobId: 1, status: 'RUNNING', completedAt: null });
-      return HttpResponse.json(createJobExecution({ id: 6, jobId: 1, status: 'RUNNING', completedAt: null }));
+      job.lastExecution = run(7);
+      return accepted();
     });
     const { user } = renderDetail(job, undefined, [execute]);
 
     expect(await screen.findByText('실행 #5')).toBeInTheDocument();
 
-    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+    await pressExecute(user);
 
-    // 서버 추월 — 재조회가 id 7 을 주면 가상 실행중(6)은 폐기되고 서버 실행이 이긴다(폴링이 못 따라온 「지금 실행」은 id 7 > 6 이 아니므로)
     expect(await screen.findByText('실행 #7')).toBeInTheDocument();
-    expect(screen.queryByText('실행 #6')).not.toBeInTheDocument();
+    expect(screen.queryByText('새 실행')).not.toBeInTheDocument();
     expect(screen.queryByText('실행 #5')).not.toBeInTheDocument();
   });
 
-  it('실행 요청이 실패하면 liveExecId 가 바뀌지 않는다', async () => {
+  it('실행 요청이 실패하면 이전 실행 줄이 그대로다', async () => {
     const message = '이미 실행 중인 작업입니다. 끝나면 실행 이력에서 결과를 확인하세요';
     const execute = executeHandler(() =>
       HttpResponse.json(
@@ -439,7 +574,7 @@ describe('ProactiveJobDetailPage 실행 상태 줄 (WD-1550)', () => {
     // 기존 isJobAlreadyRunning 흐름 — 오류 토스트만 뜨고 줄의 실행 id 는 그대로다(WD-1550 리뷰 초점)
     await findToast(message);
     expect(screen.getByText('실행 #5')).toBeInTheDocument();
-    expect(screen.queryByText('실행 #6')).not.toBeInTheDocument();
+    expect(screen.queryByText('새 실행')).not.toBeInTheDocument();
   });
 
   it('마지막 실행이 없는 작업에는 줄이 없다', async () => {
