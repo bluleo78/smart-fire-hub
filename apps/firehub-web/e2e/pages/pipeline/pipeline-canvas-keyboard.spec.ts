@@ -158,6 +158,9 @@ test.describe('파이프라인 캔버스 — 노드 Enter/Space (WD-1046)', { ta
     await stepNode(page, '데이터 변환').getByRole('button', { name: '다음 스텝 추가' }).click();
     await expect(page.locator('.react-flow__node')).toHaveCount(3);
     const third = page.locator('.react-flow__node').nth(2);
+    // 새 노드는 xyflow 가 크기를 재기 전까지 숨겨져(visibility: hidden) 있어 그 사이의 focus() 는 조용히 무시된다 —
+    // 그러면 Enter·화살표가 노드에 가지 않으므로 보일 때까지 기다린다(WD-2019)
+    await expect(third).toBeVisible();
 
     await third.focus();
     await page.keyboard.press('Enter');

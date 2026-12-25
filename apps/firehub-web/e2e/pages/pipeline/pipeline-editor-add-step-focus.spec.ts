@@ -6,10 +6,68 @@
  * 포커스가 옮겨져야 하고, 기존 스텝 카드를 클릭해 선택만 바꿀 때는 포커스를 끌어가지 않아야 한다.
  */
 
+import type { ElementHandle, Locator, Page } from '@playwright/test';
+
 import { createExecution, createPipelineDetail } from '../../factories/pipeline.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { clickToolbarAddStep, grantPipelinePermissions, setupPipelineEditorMocks } from '../../fixtures/pipeline.fixture';
+import { waitTwoFrames } from '../../fixtures/frames';
+import {
+  clickToolbarAddStep,
+  expectStepPanelSettled,
+  grantPipelinePermissions,
+  setupPipelineEditorMocks,
+} from '../../fixtures/pipeline.fixture';
+import { markReusedPageDirty } from '../../fixtures/reuse-app';
+
+/**
+ * CPU 를 늦춘 채 추가 버튼을 누르고, 설정 패널이 따라오는 중에 사용자가 초점을 옮긴 상황을 만든다(WD-2019).
+ * 옮길 곳은 target 요소이고, 없으면 새로 생긴 노드다. 추가·초점 이동·aria-busy 확인을 한 번의 evaluate 에서 해
+ * 그 사이 왕복 동안 패널이 먼저 따라잡는 일을 막는다.
+ * @returns 초점을 옮긴 순간 패널 영역의 aria-busy 값(초점을 끝내 못 옮기면 'never-focused')
+ */
+async function addThenMoveFocusWhilePending(
+  page: Page,
+  addButton: Locator,
+  target: ElementHandle<Element> | null = null,
+): Promise<string | null> {
+  const beforeIds = await page
+    .locator('.react-flow__node')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-id') ?? ''));
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 8 });
+  try {
+    return await page.evaluate(
+      ({ knownIds, given, add }) =>
+        new Promise<string | null>((resolve) => {
+          // 프레임 상한 — 회귀 때 30초 시간 초과 대신 값으로 바로 실패한다
+          let frames = 0;
+          const tick = () => {
+            if (++frames > 600) return resolve('never-focused');
+            const nodes = Array.from(document.querySelectorAll<HTMLElement>('.react-flow__node'));
+            if (nodes.length === knownIds.length + 1) {
+              const el = (given ?? nodes.find((n) => !knownIds.includes(n.getAttribute('data-id') ?? ''))) as HTMLElement;
+              el.focus();
+              // 새 노드가 측정 전(visibility: hidden)이면 focus() 가 먹지 않으므로 다음 프레임에 다시 시도한다
+              if (document.activeElement === el) {
+                return resolve(
+                  document.querySelector('[data-testid="step-config-panel-region"]')?.getAttribute('aria-busy') ?? null,
+                );
+              }
+            }
+            requestAnimationFrame(tick);
+          };
+          // 실제 클릭처럼 버튼에 초점을 둔 채 누른다
+          add.focus();
+          add.click();
+          tick();
+        }),
+      { knownIds: beforeIds, given: target, add: (await addButton.elementHandle()) as ElementHandle<HTMLElement> },
+    );
+  } finally {
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  }
+}
 
 test.describe('파이프라인 에디터 — 스텝 추가 후 포커스 (WD-545)', { tag: ['@input'] }, () => {
   // 수정·추가 버튼은 권한이 있을 때만 보인다(WD-219) — 모든 파이프라인 권한을 준다.
@@ -79,6 +137,62 @@ test.describe('파이프라인 에디터 — 스텝 추가 후 포커스 (WD-545
     await expect(page.locator('.react-flow__node')).toHaveCount(3);
     await expect(page.locator('#step-name')).toBeFocused();
     await expect(page.locator('#step-name')).toHaveValue('');
+  });
+
+  test('「다음 스텝 추가」 직후 패널이 따라오는 중 새 노드로 옮긴 초점을 이름 입력이 뺏지 않는다(WD-2019)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 패널이 늦게 따라오는 상황은 이 문서에서 설정 패널을 처음 그리는 비용에 기대므로 새 문서에서 연다(WD-1431)
+    markReusedPageDirty(page);
+    await setupPipelineEditorMocks(page);
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    await expect(page.locator('.react-flow__node')).toHaveCount(2);
+
+    const busyWhenMoved = await addThenMoveFocusWhilePending(
+      page,
+      page.getByRole('button', { name: '다음 스텝 추가' }).first(),
+    );
+    // 새 노드는 측정이 끝나야 초점을 받아, 그 전에 패널이 먼저 따라잡을 때도 있다 — 여기서 'true' 를 요구하면 시험이 흔들린다.
+    // 어느 쪽이 먼저든 초점은 노드에 남아야 한다. 따라오는 중에 옮기는 순서는 아래 파이프라인 이름 칸 시험이 늘 지킨다.
+    expect(busyWhenMoved).not.toBe('never-focused');
+    const target = page.locator(':focus');
+    const movedId = await target.getAttribute('data-id');
+    await expectStepPanelSettled(page);
+    await expect(page.locator('#step-name')).toHaveValue('');
+    // 따라잡은 커밋의 초점 효과(passive effect)가 비워지도록 두 프레임을 기다린 뒤 본다
+    await waitTwoFrames(page);
+    await expect(page.locator(`.react-flow__node[data-id="${movedId}"]`)).toBeFocused();
+
+    // 화살표는 이름 칸이 아니라 노드로 가고, 뒤의 카드 클릭도 초점을 이름 칸으로 끌어가지 않는다
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByTestId('canvas-move-announcement')).toContainText('「스텝 #3」 스텝을 오른쪽(으)로');
+    await page.locator('.react-flow__node').first().click();
+    await expect(page.locator('#step-name')).toHaveValue('데이터 추출');
+    await expect(page.locator('#step-name')).not.toBeFocused();
+  });
+
+  test('툴바 「스텝 추가」 직후 패널이 따라오는 중 파이프라인 이름 칸으로 옮긴 초점을 이름 입력이 뺏지 않는다(WD-2019)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 위 테스트와 같은 이유로 새 문서에서 연다
+    markReusedPageDirty(page);
+    await setupPipelineEditorMocks(page);
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    await expect(page.locator('.react-flow__node')).toHaveCount(2);
+
+    const target = page.getByRole('textbox', { name: '파이프라인 이름' });
+    const busyWhenMoved = await addThenMoveFocusWhilePending(
+      page,
+      page.getByRole('button', { name: '스텝 추가', exact: true }),
+      await target.elementHandle(),
+    );
+    expect(busyWhenMoved).toBe('true'); // 전제: 옮긴 순간 패널이 아직 따라오는 중
+    await expectStepPanelSettled(page);
+    await expect(page.locator('#step-name')).toHaveValue('');
+    await waitTwoFrames(page);
+    await expect(target).toBeFocused();
   });
 
   test('기존 스텝 카드를 클릭해 선택하면 이름 입력으로 포커스를 끌어가지 않는다(회귀)', async ({
