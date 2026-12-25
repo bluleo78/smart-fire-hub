@@ -313,12 +313,14 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     fallbackFocusRef: () => {
       // 초점을 받는 동안만 tabindex 를 둔다 — 늘 -1 이면 브라우저가 스크롤 상자에 주는 Tab 초점이 없어진다
       activityScrollRef.current?.setAttribute('tabindex', '-1');
-      return activityScrollRef.current;
+      // 목록이 비어 상자째 사라졌으면 행과 같은 자리(유형 「전체」)가 받는다 (WD-1958)
+      return activityScrollRef.current ?? typeAllButtonRef.current;
     },
   });
   // 행이 링크라 초점을 가진다 — 배경 재조회로 그 행이 받은 범위 밖으로 밀려 사라지면 같은 자리의 이웃 행으로 옮긴다 (WD-1958).
   // 실패 안내와 선택자를 나눈다 — 안내가 사라졌을 때 행이 아니라 스크롤 상자로 가는 동작(WD-1878)을 지키려고.
-  const rowFocus = useRemovedItemFocus({ selector: '[data-activity-row]', preventScroll: true });
+  // 목록이 비면 이웃이 없으므로 늘 있는 유형 「전체」 버튼이 받는다(「필터 초기화」 뒤와 같은 자리)
+  const rowFocus = useRemovedItemFocus({ selector: '[data-activity-row]', fallbackFocusRef: typeAllButtonRef, preventScroll: true });
 
   // 본문 분기 조건에 이름을 붙인다 — 동작은 그대로, 아래 삼항이 이름으로 읽히게 한다 (WD-1392)
   // 새 조건의 placeholder 가 0건인 상태: 응답 전에 「조건에 맞는 활동이 없습니다」를 잘못 알리지 않도록 Skeleton 으로 가린다.

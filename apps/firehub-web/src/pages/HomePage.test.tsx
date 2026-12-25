@@ -9,12 +9,12 @@
  *   ActivityFeedCard.test.tsx 로 갔다. 초점 이동·측정·오프라인 전환은 해당 E2E 에 남았다.
  * 기존 HomePage.*.test.tsx·ActivityFeedCard.test.tsx 는 건드리지 않는다. 시험 파일은 화면당 하나라 여기에 describe 로 더한다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDashboardListItem } from '../../e2e/factories/analytics.factory';
-import { createActivityFeedResponse, createActivityItem } from '../../e2e/factories/dashboard.factory';
+import { createActivityFeedResponse, createActivityItem, createDashboardStats } from '../../e2e/factories/dashboard.factory';
 import { createDataset } from '../../e2e/factories/dataset.factory';
 import { createPageResponse } from '../../e2e/fixtures/api-mock';
 import { useDashboardStats } from '../hooks/queries/useDashboard';
@@ -319,6 +319,44 @@ describe('홈 — 주의 필요·퀵 액션·최근 카드 (E2E home.spec 이전
     // 홈은 라우트 밖에 그대로 있어 이동 뒤에도 다른 행을 누를 수 있다
     await user.click(execLink);
     expect(location()).toBe('/pipelines/4/executions/41');
+  });
+
+  // 통계를 다시 조회하면 초점을 둔 행이 상위 5건에서 밀려나거나(밀림) 카드째 사라진다(빔) — 두 카드가 같은 규칙이다
+  it.each([
+    { card: '최근 임포트', field: 'recentImports', name: (id: number) => `자료 ${id}` },
+    { card: '최근 실행', field: 'recentExecutions', name: (id: number) => `흐름 ${id}` },
+  ])('$card — 초점을 둔 행이 사라지면 이웃 행, 카드가 사라지면 「최근 데이터셋」 「전체 보기」로 초점이 간다 (WD-1958)', async ({ card, field, name }) => {
+    /** ids 순서대로 행을 만든 통계 응답 — 행에 두 카드의 필드를 모두 채워 한 모양으로 쓴다 */
+    const stats = (ids: number[]) => createDashboardStats({
+      [field]: ids.map((id) => ({
+        id,
+        datasetId: id,
+        datasetName: name(id),
+        fileName: `${id}.csv`,
+        pipelineId: id,
+        pipelineName: name(id),
+        status: 'COMPLETED',
+        createdAt: '2026-12-09T00:00:00Z',
+      })),
+    });
+    let body = stats([5, 4, 3, 2, 1]);
+    const { queryClient } = renderHome({ handlers: [http.get(API + '/dashboard/stats', () => HttpResponse.json(body))] });
+    const refetch = () => act(() => queryClient.invalidateQueries({ queryKey: ['dashboard', 'stats'] }));
+    const row = (id: number) => screen.findByRole('link', { name: new RegExp(name(id)) });
+
+    // 새 행이 앞에 끼어 마지막 행(1)이 밀려난다 → 그 자리에 온 행(2)
+    const last = await row(1);
+    act(() => last.focus());
+    body = stats([6, 5, 4, 3, 2]);
+    await refetch();
+    await waitFor(() => expect(last).not.toBeInTheDocument());
+    expect(await row(2)).toHaveFocus();
+
+    // 기록이 모두 없어져 카드가 사라진다 → 늘 있는 앞 카드의 「전체 보기」
+    body = stats([]);
+    await refetch();
+    await waitFor(() => expect(screen.queryByRole('heading', { level: 3, name: card })).toBeNull());
+    expect(within(recentCard('최근 데이터셋')).getByRole('link', { name: '전체 보기' })).toHaveFocus();
   });
 
   it('최근 대시보드와 데이터셋이 카드에 표시된다', async () => {

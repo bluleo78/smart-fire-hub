@@ -180,6 +180,17 @@ describe('ActivityFeedCard 행 링크 (WD-1958)', () => {
     expect(last).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /활동 1/ })).toHaveFocus();
   });
+
+  it('초점을 가진 행이 사라지며 목록이 비면 초점이 유형 「전체」 버튼으로 간다 (WD-1958)', async () => {
+    const api = activityApi((q) => createActivityFeedResponse(q.pageCall === 0 ? items(1, 1) : [], { hasMore: false }));
+    const { queryClient } = renderFeed(api);
+    const row = await screen.findByRole('link', { name: /활동 1/ });
+    act(() => row.focus());
+    await act(() => queryClient.invalidateQueries({ queryKey: ['dashboard', 'activity'] }));
+
+    expect(await screen.findByText('활동 내역이 없습니다.')).toBeInTheDocument();
+    expect(within(screen.getByRole('group', { name: '유형' })).getByRole('button', { name: '전체' })).toHaveFocus();
+  });
 });
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -926,9 +937,11 @@ describe('ActivityFeedCard 다음 쪽 실패 안내 (WD-1878)', () => {
   async function renderFailingFeed(status: () => number) {
     const requests: number[] = [];
     let hasMore = true;
+    let empty = false;
     const handler = http.get(API + '/dashboard/activity', ({ request }) => {
       const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
       requests.push(page);
+      if (empty) return HttpResponse.json(createActivityFeedResponse([], { hasMore: false }));
       return page === 0
         ? HttpResponse.json(createActivityFeedResponse(items(1, 20), { totalCount: hasMore ? 40 : 20, hasMore }))
         : errorResponse(status(), '조회 실패');
@@ -939,7 +952,9 @@ describe('ActivityFeedCard 다음 쪽 실패 안내 (WD-1878)', () => {
     const moreCalls = () => requests.filter((page) => page === 1);
     /** 더 받을 쪽이 없어진 것으로 만든다 */
     const endFeed = () => { hasMore = false; };
-    return { view, moreCalls, endFeed };
+    /** 활동이 모두 없어진 것으로 만든다 */
+    const clearFeed = () => { empty = true; };
+    return { view, moreCalls, endFeed, clearFeed };
   }
 
   /** page=1 이 처음에는 500, 다시 시도에는 release 뒤 성공하는 카드 — 「다시 시도」가 보이는 상태로 돌려준다 */
@@ -1019,6 +1034,18 @@ describe('ActivityFeedCard 다음 쪽 실패 안내 (WD-1878)', () => {
 
     await waitFor(() => expect(failureBox()).toBeNull());
     expect(screen.getByTestId('activity-feed-scroll')).toHaveFocus();
+  });
+
+  it('안내에 초점이 있는데 배경 재조회로 목록이 비면 초점이 유형 「전체」 버튼으로 간다 (WD-1958)', async () => {
+    const { view, clearFeed } = await renderFailingFeed(() => 500);
+    const retry = await screen.findByRole('button', { name: '다시 시도' });
+    act(() => retry.focus());
+    clearFeed();
+
+    await refetchInBackground(view.queryClient);
+
+    expect(await screen.findByText('활동 내역이 없습니다.')).toBeInTheDocument();
+    expect(within(screen.getByRole('group', { name: '유형' })).getByRole('button', { name: '전체' })).toHaveFocus();
   });
 
   it('배경 재조회 뒤 「다시 시도」가 성공하면 안내가 사라지고 초점이 목록 상자로 간다', async () => {
