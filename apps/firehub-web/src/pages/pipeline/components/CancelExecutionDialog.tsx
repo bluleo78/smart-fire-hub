@@ -17,6 +17,8 @@ interface CancelExecutionDialogProps {
   onConfirm: () => void;
   /** 취소할 실행 id — 제목 아래에 표시해 어떤 실행을 멈추는지 분명히 한다. */
   executionId: number | null;
+  /** 창을 연 버튼이 그사이 사라졌을 때(실행이 끝남) 초점을 돌려줄 자리 (WD-1980) */
+  restoreFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 /**
@@ -42,13 +44,13 @@ interface CancelExecutionDialogProps {
  * 닫기 버튼을 「취소」 대신 「계속 실행」으로 둔 이유: 확정 버튼 「실행 취소」 옆에 「취소」가 있으면 어느 쪽이 실행을
  * 멈추는지 헷갈린다.
  */
-export function CancelExecutionDialog({ open, onOpenChange, onConfirm, executionId }: CancelExecutionDialogProps) {
+export function CancelExecutionDialog({ open, onOpenChange, onConfirm, executionId, restoreFocusRef }: CancelExecutionDialogProps) {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       {/* 창 안 click 이 행 클릭(상세 이동)으로 번지지 않도록 Content 에서만 막는다. 배경(overlay) click 은 막지 못하므로 이
           방식은 클릭 가능한 조상이 없는 페이지 최상위에 렌더할 때만 충분하다 — 클릭 가능한 조상 안에 두면 배경 click 이 샌다(WD-943).
           DeleteConfirmDialog 는 배경까지 부품 안에서 막는다. */}
-      <AlertDialogContent onClick={(e) => e.stopPropagation()}>
+      <AlertDialogContent restoreFocusRef={restoreFocusRef} onClick={(e) => e.stopPropagation()}>
         <AlertDialogHeader>
           <AlertDialogTitle>실행을 취소할까요?</AlertDialogTitle>
           {/* 목록을 담으므로 <p> 대신 <div> 로 렌더한다(asChild) — <p> 안의 <ul> 은 잘못된 중첩이다 */}

@@ -5,7 +5,7 @@
  * 이제 aria-disabled 로 잠가 버튼이 초점을 지킨다. 초점 이동은 happy-dom 이 재지 못해 E2E 로 본다(@input).
  */
 
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { createExecutionDetail, createPipelineDetail, createStep } from '../../factories/pipeline.factory';
 import { mockApi } from '../../fixtures/api-mock';
@@ -38,6 +38,33 @@ async function mockEditor(page: Page) {
 /** 헤더 「실행」 버튼 */
 function runButton(page: Page) {
   return page.getByRole('button', { name: '실행', exact: true });
+}
+
+/** 초점을 옮기지 않고 누른다 — macOS Safari 는 마우스 클릭이 버튼에 초점을 주지 않는다. 앞서 있던 초점도 비운다 */
+async function clickWithoutFocus(button: Locator) {
+  await expect(button).toBeVisible();
+  await button.evaluate((el: HTMLButtonElement) => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    el.click();
+  });
+}
+
+/**
+ * Enter 를 떼지 않은 채 요청이 끝난 뒤에도 키 반복이 들어오는 상황 — 초점이 버튼에 남으므로 막지 않으면 실행이 또 나간다.
+ * 요청이 실패·성공해 잠금이 풀린 버튼에 반복 keydown(두 번째 down 부터 repeat=true)을 보내고 요청이 1회인지 본다.
+ */
+async function expectEnterRepeatIgnored(page: Page, button: Locator, hold: Awaited<ReturnType<typeof holdApi>>) {
+  await button.focus();
+  await page.keyboard.down('Enter');
+  await expect.poll(() => hold.requests.length).toBe(1);
+  hold.release();
+  await expect(page.locator('[data-sonner-toast]')).toBeVisible();
+  await expect(button).not.toHaveAttribute('aria-disabled');
+  await expect(button).toBeFocused();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await expectSingleHeldRequest(() => hold.requests.length, '누르고 있는 Enter 는 실행을 다시 보내지 않아야 한다');
+  await page.keyboard.up('Enter');
 }
 
 /** 수정 모드에서 이름을 바꾼 뒤 「실행」을 키보드로 눌러 「저장하지 않은 변경사항」 창을 연다 */
@@ -142,6 +169,26 @@ test.describe('파이프라인 실행 버튼 초점 (WD-1980)', { tag: '@input' 
     expect(exec.requests.length).toBe(1);
   });
 
+  test('Enter 를 누른 채로 있어도(키 반복) 실행은 한 번만 나간다', async ({ authenticatedPage: page }) => {
+    const hold = await holdApi(page, 'POST', EXECUTE_PATH, 200, STARTED);
+    await page.goto('/pipelines/1');
+    await expectEnterRepeatIgnored(page, runButton(page), hold);
+  });
+
+  test('초점을 주지 않는 클릭(macOS Safari)으로 연 확인 창도 취소하면 초점이 「실행」으로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    await page.getByLabel('파이프라인 이름').fill('renamed');
+
+    await clickWithoutFocus(runButton(page));
+    const dialog = page.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: '취소' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(runButton(page)).toBeFocused();
+  });
+
   test('확인 창을 취소하면 초점이 「실행」으로 돌아온다', async ({ authenticatedPage: page }) => {
     await page.goto('/pipelines/1');
 
@@ -228,6 +275,27 @@ test.describe('파이프라인 재실행 버튼 초점 (WD-1980)', { tag: '@inpu
     await expect(rerun).toBeFocused();
   });
 
+  test('Enter 를 누른 채로 있어도(키 반복) 재실행은 한 번만 나간다', async ({ authenticatedPage: page }) => {
+    await mockFailedExecution(page, AFTER_V1);
+    // 실패 응답이라야 화면을 떠나지 않고 잠금이 풀린 버튼이 초점을 지닌 채 남는다
+    const hold = await holdApi(page, 'POST', EXECUTE_PATH, 403, { status: 403, message: DENIED_MESSAGE });
+    await page.goto('/pipelines/1/executions/2');
+    await expectEnterRepeatIgnored(page, rerunButton(page), hold);
+  });
+
+  test('초점을 주지 않는 클릭(macOS Safari)으로 연 확인 창도 취소하면 초점이 「재실행」으로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockFailedExecution(page, BEFORE_V1);
+    await page.goto('/pipelines/1/executions/2');
+
+    await clickWithoutFocus(rerunButton(page));
+    const dialog = page.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: '취소' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(rerunButton(page)).toBeFocused();
+  });
+
   test('실행 뒤 파이프라인이 바뀌었으면 확인 창에서 확정한 뒤에도, 취소한 뒤에도 초점이 「재실행」으로 돌아온다', async ({
     authenticatedPage: page,
   }) => {
@@ -262,5 +330,101 @@ test.describe('파이프라인 재실행 버튼 초점 (WD-1980)', { tag: '@inpu
     await dialog.getByRole('button', { name: '현재 설정으로 실행' }).press('Enter');
     await expect(dialog).toHaveCount(0);
     await expectMovedToNewExecution(page);
+  });
+});
+
+test.describe('파이프라인 실행 취소 버튼 초점 (WD-1980)', { tag: '@input' }, () => {
+  const CANCEL_PATH = '/api/v1/pipelines/1/executions/2/cancel';
+  const REQUESTED_AT = '2026-10-31T10:00:30';
+
+  /** 실행 2번의 상세 응답을 갈아 끼운다 — 나중에 등록한 모킹이 먼저 받아, 다음 폴링(3초)부터 새 상태가 보인다 */
+  async function mockExecution(page: Page, overrides: Parameters<typeof createExecutionDetail>[0]) {
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/pipelines/1/executions/2',
+      createExecutionDetail({ id: 2, pipelineId: 1, status: 'RUNNING', completedAt: null, ...overrides }),
+    );
+  }
+
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+    await mockEditor(page);
+    await mockExecution(page, {});
+    await page.goto('/pipelines/1/executions/2');
+  });
+
+  /** 키보드로 「실행 취소」를 눌러 확인 창을 연다 */
+  async function openCancelDialog(page: Page) {
+    await page.getByRole('button', { name: '실행 취소', exact: true }).press('Enter');
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+    return dialog;
+  }
+
+  test('취소를 요청하는 동안 초점이 버튼에 남고, 실행이 끝나 버튼이 사라지면 화면 제목으로 옮겨 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    const hold = await holdApi(page, 'POST', CANCEL_PATH, 202, {
+      executionId: 2,
+      status: 'RUNNING',
+      cancelRequestedAt: REQUESTED_AT,
+    });
+    const dialog = await openCancelDialog(page);
+    await dialog.getByRole('button', { name: '실행 취소' }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+
+    const cancelling = page.getByRole('button', { name: '취소 중…' });
+    await expect(cancelling).toBeFocused();
+    await expect(cancelling).toHaveAttribute('aria-disabled', 'true');
+    // 잠긴 버튼의 Enter 는 확인 창을 다시 열지 않는다
+    await page.keyboard.press('Enter');
+    await waitTwoFrames(page);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+
+    await mockExecution(page, { cancelRequestedAt: REQUESTED_AT });
+    hold.release();
+    const requested = page.getByRole('button', { name: '취소 요청됨' });
+    await expect(requested).toBeFocused();
+    await expect(requested).toHaveAttribute('aria-disabled', 'true');
+
+    await mockExecution(page, { status: 'CANCELLED', completedAt: '2026-10-31T10:01:00', cancelRequestedAt: REQUESTED_AT });
+    await expect(rerunButton(page)).toBeVisible();
+    // 「재실행」으로 옮기면 그 순간 누른 Enter 가 새 실행을 보낸다 — 눌러도 아무 일이 없는 제목이어야 한다
+    await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+    expect(hold.requests.length).toBe(1);
+  });
+
+  test('취소 확인 창이 열린 사이 실행이 끝나면, 창을 닫은 뒤 초점이 화면 제목으로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    const dialog = await openCancelDialog(page);
+    await mockExecution(page, { status: 'COMPLETED', completedAt: '2026-10-31T10:01:00' });
+    // 창 뒤의 버튼은 접근성 트리에서 빠져 있어 숨은 것까지 찾는다
+    await expect(page.getByRole('button', { name: '현재 설정으로 다시 실행', includeHidden: true })).toBeAttached();
+
+    await dialog.getByRole('button', { name: '계속 실행' }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+  });
+
+  test('초점을 주지 않는 클릭(macOS Safari)으로 연 취소 확인 창도 닫으면 초점이 「실행 취소」로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    const cancel = page.getByRole('button', { name: '실행 취소', exact: true });
+    await clickWithoutFocus(cancel);
+    const dialog = page.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: '계속 실행' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(cancel).toBeFocused();
+  });
+
+  test('다른 곳에 초점이 있으면 실행이 끝나도 초점을 빼앗지 않는다', async ({ authenticatedPage: page }) => {
+    const back = page.getByRole('link', { name: '파이프라인 목록으로', exact: true });
+    await expect(page.getByRole('button', { name: '실행 취소', exact: true })).toBeVisible();
+    await back.focus();
+    await mockExecution(page, { status: 'COMPLETED', completedAt: '2026-10-31T10:01:00' });
+    await expect(rerunButton(page)).toBeVisible();
+    await expect(back).toBeFocused();
   });
 });

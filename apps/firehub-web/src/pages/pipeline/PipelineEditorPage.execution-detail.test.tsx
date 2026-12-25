@@ -534,7 +534,7 @@ describe('실행 상세 — 취소 확인과 결과 (pipeline-execution-cancel.s
 
     // 요청이 나갈 시간을 준 뒤에도 0건이어야 한다
     await expectNoRequest(cancel.calls);
-    expect(screen.getByRole('button', { name: '실행 취소' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '실행 취소' })).not.toHaveAttribute('aria-disabled');
   });
 
   it('요청만 기록된 RUNNING 응답이면 「취소 요청됨」 비활성으로 바뀌고, 3초 폴링으로 CANCELLED 전이를 잡는다', async () => {
@@ -567,7 +567,7 @@ describe('실행 상세 — 취소 확인과 결과 (pipeline-execution-cancel.s
       expect(toast?.textContent ?? '').toContain('취소를 요청했습니다. 진행 중인 작업이 끝나는 대로 멈춥니다.');
     });
     // 요청 기록 상태: 버튼은 「취소 요청됨」 비활성, 패널은 「취소 요청됨」 안내
-    await vi.waitFor(() => expect(screen.getByRole('button', { name: '취소 요청됨' })).toBeDisabled());
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: '취소 요청됨' })).toHaveAttribute('aria-disabled', 'true'));
     expect(screen.getByTestId('execution-cancel-info')).toHaveTextContent('홍길동님이');
     expect(screen.getByTestId('execution-cancel-info')).toHaveTextContent('진행 중인 작업이 끝나는 대로 멈춥니다.');
     await settled(view.queryClient);
@@ -592,7 +592,7 @@ describe('실행 상세 — 취소 확인과 결과 (pipeline-execution-cancel.s
 
   it('PENDING 은 취소 버튼이 보이고 재실행은 없다', async () => {
     await openExecution(runningDetail({ status: 'PENDING', startedAt: null }));
-    expect(screen.getByRole('button', { name: '실행 취소' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '실행 취소' })).not.toHaveAttribute('aria-disabled');
     expect(screen.queryByRole('button', { name: '현재 설정으로 다시 실행' })).toBeNull();
   });
 
