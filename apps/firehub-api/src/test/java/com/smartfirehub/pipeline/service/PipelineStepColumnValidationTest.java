@@ -262,7 +262,7 @@ class PipelineStepColumnValidationTest extends IntegrationTestBase {
         Arguments.of(
             "Python 출력 컬럼 이름 64자",
             pythonStep(null, List.of(outputColumn("a".repeat(64)))),
-            "스텝 '파이썬': 칼럼명은 63자 이하여야 합니다"),
+            "스텝 '파이썬': 컬럼명은 63자 이하여야 합니다"),
         Arguments.of(
             "Python 출력 컬럼 예약어",
             pythonStep(null, List.of(outputColumn("created_at"))),

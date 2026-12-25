@@ -320,7 +320,7 @@ export default function AiClassifyStepConfig({
               <span></span>
             </div>
             {outputColumns.map((col, i) => {
-              // 출력 컬럼은 임시 데이터셋의 칼럼명이 된다 — 길이 상한은 columnNameLengthError 참고.
+              // 출력 컬럼은 임시 데이터셋의 컬럼명이 된다 — 길이 상한은 columnNameLengthError 참고.
               // 저장 시 검증 오류(빈 이름·형식·중복, WD-154)가 있으면 그것을 먼저 보인다(행당 오류 자리 하나).
               const nameError =
                 fieldError?.(aiOutputColumnNameField(i)) ?? columnNameLengthError(col.name);

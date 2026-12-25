@@ -28,7 +28,7 @@ import { SegmentedRadioGroup } from './components/SegmentedRadioGroup';
 /** 만든 뒤 남았을 때의 「상세 보기」 안내 토스트 id (WD-1174 리뷰 후속) — 다시 띄우면 하나로 바꾸고, 화면을 떠나면 닫는다. */
 const CREATED_NOTICE_TOAST_ID = 'dataset-create-created-notice';
 
-/** 빈 칼럼 한 줄 (WD-1580) — 처음 기본값과, 문서·파일에서 테이블로 돌아올 때 보관본이 없을 때의 되살림이 함께 쓴다. */
+/** 빈 컬럼 한 줄 (WD-1580) — 처음 기본값과, 문서·파일에서 테이블로 돌아올 때 보관본이 없을 때의 되살림이 함께 쓴다. */
 function blankColumn(): CreateDatasetFormData['columns'][number] {
   return {
     columnName: '',
@@ -73,13 +73,13 @@ export default function DatasetCreatePage() {
     const o = searchParams.get('originType');
     return o === 'DERIVED' ? o : 'SOURCE';
   })() as 'SOURCE' | 'DERIVED';
-  // DOCUMENT/FILE 유형 여부 — 칼럼·테이블명 UI 토글에 사용 (URL에서 파생되며, 유형을 바꾸면 URL 이 먼저 바뀐다)
+  // DOCUMENT/FILE 유형 여부 — 컬럼·테이블명 UI 토글에 사용 (URL에서 파생되며, 유형을 바꾸면 URL 이 먼저 바뀐다)
   const isDocument = storageType === 'DOCUMENT';
   const isFile = storageType === 'FILE';
   // 동적 테이블/컬럼이 없는 스키마리스 유형 통합 플래그
   const isSchemaless = isDocument || isFile;
 
-  // WD-636: 칼럼 VARCHAR 길이 상한은 저장소 기능 응답을 따른다(PG 10000, Tibero 4000 — 조회 전·실패 시 10000).
+  // WD-636: 컬럼 VARCHAR 길이 상한은 저장소 기능 응답을 따른다(PG 10000, Tibero 4000 — 조회 전·실패 시 10000).
   // 응답이 폼 생성 뒤에 와도 react-hook-form 은 매 렌더의 resolver 를 쓰므로 새 상한이 다음 제출부터 적용된다.
   const { maxVarcharLength } = useDataStoreFeatures();
   const formSchema = useMemo(() => makeCreateDatasetSchema(maxVarcharLength), [maxVarcharLength]);
@@ -173,7 +173,7 @@ export default function DatasetCreatePage() {
   // 미저장 입력 판정 (WD-642) — 가드가 물을 때만 현재 값을 기본값과 직접 비교한다(useRhfDirtyReader 참고).
   // shouldDirty 를 빠뜨린 setValue 도 잡히고, URL 쿼리(storageType/originType)로 정해진 초기값만으로는 dirty 가 되지 않는다.
   // (WD-676) 저장값 기준선은 훅이 갖는다 — 저장 뒤 폼 초기화는 form.reset 대신 resetToSaved 로 해야 기준선이 함께 바뀐다.
-  // (WD-1580) 유형 전환은 입력이 아니므로 비교 전에 유형을 빼고, 문서·파일 쪽 값(자동 테이블명·빈 칼럼)은 테이블 보관본(없으면 기본값)으로 바꿔 본다.
+  // (WD-1580) 유형 전환은 입력이 아니므로 비교 전에 유형을 빼고, 문서·파일 쪽 값(자동 테이블명·빈 컬럼)은 테이블 보관본(없으면 기본값)으로 바꿔 본다.
   // 그래야 문서로 열어 테이블로 바꿔도 입력이 없으면 dirty 가 아니고, 이름 등 실제 입력이 있으면 dirty 다.
   // 보관함에는 출처도 넣는다(WD-1580 리뷰) — 문서·파일은 출처가 원본으로 고정되므로, 테이블로 돌아올 때 앞서 고른 「파생」을 되살린다.
   const tableStashRef = useRef<{
@@ -197,7 +197,7 @@ export default function DatasetCreatePage() {
   });
 
   // 저장 방식·출처 바꾸기 (WD-1580) — 입력을 잃지 않고 그 자리에서 유형을 고친다.
-  // 테이블→문서·파일은 테이블명·칼럼을 보관했다 되살리고, 숨는 칼럼 오류는 지워 저장을 막지 않게 한다.
+  // 테이블→문서·파일은 테이블명·컬럼을 보관했다 되살리고, 숨는 컬럼 오류는 지워 저장을 막지 않게 한다.
   const changeType = (nextStorage: 'TABLE' | 'DOCUMENT' | 'FILE', nextOrigin: 'SOURCE' | 'DERIVED') => {
     // 문서·파일은 출처가 항상 원본이다. 문서·파일 → 테이블이면 보관해 둔 출처를 되살린다 (WD-1580 리뷰)
     const restoringTable = nextStorage === 'TABLE' && storageType !== 'TABLE';
@@ -238,7 +238,7 @@ export default function DatasetCreatePage() {
     );
   };
 
-  // 미저장 입력 이탈 가드 (WD-577) — 이름·테이블명·설명·카테고리 입력이나 칼럼 추가·삭제·편집이 있으면
+  // 미저장 입력 이탈 가드 (WD-577) — 이름·테이블명·설명·카테고리 입력이나 컬럼 추가·삭제·편집이 있으면
   // 사이드바 링크·브라우저 뒤로가기·새로고침/탭 닫기·취소 버튼에서 확인 다이얼로그를 띄운다.
   // (WD-662) 확인창에서 남기를 고르면 handleStay 가 그 사이 끝난 저장의 상세로 보낸다.
   const { dialog: unsavedChangesDialog, requestNavigate, isDialogOpen } = useUnsavedChangesGuard(readIsDirty, {
@@ -554,10 +554,10 @@ export default function DatasetCreatePage() {
             </div>
           </Card>
 
-          {/* DOCUMENT/FILE 유형은 동적 칼럼이 없으므로 칼럼 정의 카드를 숨긴다 */}
+          {/* DOCUMENT/FILE 유형은 동적 컬럼이 없으므로 컬럼 정의 카드를 숨긴다 */}
           {!isSchemaless && (
             <Card className="p-6">
-              <h2 className="text-xl leading-7 font-semibold mb-4">칼럼 정의</h2>
+              <h2 className="text-xl leading-7 font-semibold mb-4">컬럼 정의</h2>
               <SchemaBuilder />
             </Card>
           )}

@@ -19,9 +19,9 @@ export function SchemaBuilder() {
   // (WD-642) 부모 페이지의 이탈 가드는 폼 값 전체를 기본값과 직접 비교해 dirty 를 판단한다.
   // 그래서 여기 setValue 들은 shouldDirty 를 줄 필요가 없고, 빠뜨려도 가드가 조용히 꺼지지 않는다.
   const { control, register, setValue, getValues, watch, formState: { errors } } = useFormContext<CreateDatasetFormData>();
-  // VARCHAR 를 벗어날 때 지운 최대 길이를 칼럼별로 기억해 두는 곳 (WD-642).
-  // 키는 index 가 아니라 useFieldArray 의 field.id — 앞 칼럼을 지워 index 가 당겨져도 길이가 엉뚱한 칼럼으로 옮겨가지 않는다.
-  // 칼럼 삭제 때 해당 항목을 지운다. form.reset 은 새 field.id 를 발급하므로 옛 항목은 다시 쓰이지 않아 남아도 무해하다.
+  // VARCHAR 를 벗어날 때 지운 최대 길이를 컬럼별로 기억해 두는 곳 (WD-642).
+  // 키는 index 가 아니라 useFieldArray 의 field.id — 앞 컬럼을 지워 index 가 당겨져도 길이가 엉뚱한 컬럼으로 옮겨가지 않는다.
+  // 컬럼 삭제 때 해당 항목을 지운다. form.reset 은 새 field.id 를 발급하므로 옛 항목은 다시 쓰이지 않아 남아도 무해하다.
   const stashedVarcharLengthRef = useRef(new Map<string, number>());
   const { fields, append, remove } = useFieldArray({
     control,
@@ -37,7 +37,7 @@ export function SchemaBuilder() {
       isIndexed: false,
       isPrimaryKey: false,
       description: '',
-      // 페이지 기본 칼럼과 같은 모양(maxLength 키 포함)으로 추가한다 (WD-577).
+      // 페이지 기본 컬럼과 같은 모양(maxLength 키 포함)으로 추가한다 (WD-577).
       maxLength: undefined,
     });
   };
@@ -47,20 +47,20 @@ export function SchemaBuilder() {
       {fields.map((field, index) => (
         <Card key={field.id} className="p-4">
           <div className="flex items-start justify-between mb-3">
-            {/* h2「칼럼 정의」 아래 머리글 단계를 건너뛰지 않으려 h3 를 쓴다 (WD-1259) */}
-            <h3 className="text-sm font-medium">칼럼 {index + 1}</h3>
+            {/* h2「컬럼 정의」 아래 머리글 단계를 건너뛰지 않으려 h3 를 쓴다 (WD-1259) */}
+            <h3 className="text-sm font-medium">컬럼 {index + 1}</h3>
             <Button
               type="button"
               variant="ghost"
               size="sm"
               onClick={() => {
-                // 지운 칼럼의 기억된 VARCHAR 길이도 함께 버린다 (WD-642)
+                // 지운 컬럼의 기억된 VARCHAR 길이도 함께 버린다 (WD-642)
                 stashedVarcharLengthRef.current.delete(field.id);
                 remove(index);
               }}
               disabled={fields.length === 1}
-              // 아이콘(×)뿐인 버튼이라 접근 이름이 없다 — 카드 제목 「칼럼 N」과 같은 번호로 이름을 준다(WD-512)
-              aria-label={`칼럼 ${index + 1} 삭제`}
+              // 아이콘(×)뿐인 버튼이라 접근 이름이 없다 — 카드 제목 「컬럼 N」과 같은 번호로 이름을 준다(WD-512)
+              aria-label={`컬럼 ${index + 1} 삭제`}
             >
               <X className="h-4 w-4" />
             </Button>
@@ -69,14 +69,14 @@ export function SchemaBuilder() {
           <div className="grid gap-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor={`columns.${index}.columnName`}><span>칼럼명 <RequiredMark /></span></Label>
+                <Label htmlFor={`columns.${index}.columnName`}><span>컬럼명 <RequiredMark /></span></Label>
                 <Input
                   id={`columns.${index}.columnName`}
                   // 필수 칸은 aria-required 로 알린다(WD-964)
                   aria-required="true"
                   {...register(`columns.${index}.columnName`)}
                   placeholder="예: user_id"
-                  // 오류 문구를 입력과 연결해 스크린 리더가 어느 칼럼의 오류인지 읽게 한다(WD-515)
+                  // 오류 문구를 입력과 연결해 스크린 리더가 어느 컬럼의 오류인지 읽게 한다(WD-515)
                   aria-invalid={!!errors.columns?.[index]?.columnName}
                   aria-describedby={errors.columns?.[index]?.columnName ? `columns.${index}.columnName-error` : undefined}
                 />
@@ -108,7 +108,7 @@ export function SchemaBuilder() {
                 onChange={(value) => {
                   // (WD-577) maxLength 입력은 VARCHAR 일 때만 보이지만 숨겨진 뒤에도 등록 값이 남는다.
                   // 그대로 두면 폼이 계속 dirty 이고 낡은 길이가 제출되므로, VARCHAR 가 아니면 기본값(undefined)으로 되돌린다.
-                  // (WD-642) 다만 지우기 전 값을 칼럼별로 기억해 두었다가 다시 VARCHAR 로 오면 되살린다 —
+                  // (WD-642) 다만 지우기 전 값을 컬럼별로 기억해 두었다가 다시 VARCHAR 로 오면 되살린다 —
                   // 타입을 잠깐 바꿔 본 것만으로 사용자가 넣은 길이를 잃지 않게 한다.
                   // 저장 직전까지 값을 그대로 두지 않는 이유: 숨은 입력에 남은 NaN(입력 후 지움) 등이
                   // 보이지 않는 필드의 검증 오류로 제출을 막고, 폼도 계속 dirty 로 남기 때문이다.
@@ -234,7 +234,7 @@ export function SchemaBuilder() {
               <Input
                 id={`columns.${index}.description`}
                 {...register(`columns.${index}.description`)}
-                placeholder="칼럼 설명"
+                placeholder="컬럼 설명"
               />
             </div>
           </div>
@@ -247,7 +247,7 @@ export function SchemaBuilder() {
 
       <Button type="button" variant="outline" onClick={addColumn} className="w-full">
         <Plus className="h-4 w-4" />
-        칼럼 추가
+        컬럼 추가
       </Button>
     </div>
   );

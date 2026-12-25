@@ -2621,7 +2621,7 @@ public class PipelineService {
         switch (violation.kind()) {
           case FORMAT -> INVALID_COLUMN_NAME_MESSAGE + name;
           // 63자를 넘으면 TEMP 생성·적재가 실행 시점에 실패한다 — 저장 시점에 같은 상한으로 막는다(WD-352, 화면 문구와 같다)
-          case LENGTH -> "칼럼명은 " + DataTableService.MAX_COLUMN_NAME_LENGTH + "자 이하여야 합니다";
+          case LENGTH -> "컬럼명은 " + DataTableService.MAX_COLUMN_NAME_LENGTH + "자 이하여야 합니다";
           // 예약어는 테넌트 백엔드마다 다르다 — TEMP 를 만들 저장소와 같은 규칙·문구(PG 는 xmin 등 포함, WD-564)
           case RESERVED -> violation.reservedMessage();
         };

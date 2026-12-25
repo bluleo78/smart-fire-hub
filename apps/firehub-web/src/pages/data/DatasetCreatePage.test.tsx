@@ -7,7 +7,7 @@
  * 맨 아래 「VARCHAR 길이 상한」 묶음(WD-636)은 e2e/pages/data/varchar-length-limit.spec.ts 의 생성 폼 4건을 옮긴 것이다.
  * (같은 spec 의 필드 추가 대화상자 2건은 components/ColumnDialog.test.tsx 로 갔고, spec 은 비어 삭제했다.)
  *
- * 맨 아래 「칼럼명 중복」·「데이터 타입 라벨」 묶음(WD-99·WD-398)은 e2e/pages/data/dataset-column-name-duplicate.spec.ts 의 생성 화면 2건을 옮긴 것이다.
+ * 맨 아래 「컬럼명 중복」·「데이터 타입 라벨」 묶음(WD-99·WD-398)은 e2e/pages/data/dataset-column-name-duplicate.spec.ts 의 생성 화면 2건을 옮긴 것이다.
  * (같은 spec 의 필드 탭 5건은 tabs/DatasetColumnsTab.test.tsx 로 갔고, spec 은 비어 삭제했다.)
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -45,7 +45,7 @@ async function renderAndFill(createHandler: ReturnType<typeof http.post>) {
   const { user } = view;
   await user.type(await screen.findByLabelText(/데이터셋 이름/), '새 데이터셋');
   await user.type(screen.getByLabelText(/테이블명/), 'new_dataset');
-  await user.type(screen.getByLabelText(/칼럼명/), 'id');
+  await user.type(screen.getByLabelText(/컬럼명/), 'id');
   return view;
 }
 
@@ -109,7 +109,7 @@ describe('데이터셋 만들기 서버 거절 사유 (WD-1491)', () => {
 describe('VARCHAR 길이 상한은 저장소 기능 응답을 따른다 (WD-636)', () => {
 
   /**
-   * 저장소 기능 응답(또는 실패)을 주고 화면을 올려, 첫 칼럼을 VARCHAR(length) 로 채운다.
+   * 저장소 기능 응답(또는 실패)을 주고 화면을 올려, 첫 컬럼을 VARCHAR(length) 로 채운다.
    * 응답이 정착한 뒤에 입력해야 그 상한으로 만든 검증이 쓰이므로 기능 조회가 끝나길 기다린다.
    */
   async function fillWithVarchar(caps: DataStoreCapabilities | null, length: string) {
@@ -121,7 +121,7 @@ describe('VARCHAR 길이 상한은 저장소 기능 응답을 따른다 (WD-636)
     const { user } = view;
     await user.type(await screen.findByLabelText(/데이터셋 이름/), '길이 상한');
     await user.type(screen.getByLabelText(/테이블명/), 'varchar_limit');
-    await user.type(screen.getByLabelText(/칼럼명/), 'title');
+    await user.type(screen.getByLabelText(/컬럼명/), 'title');
     await waitFor(() => expect(capsCall.calls.length).toBeGreaterThan(0));
     await expectQueriesSettled(view.queryClient);
     // 유형 선택 칸 — 이름 대신 현재 값(텍스트)으로 고른다
@@ -177,18 +177,18 @@ describe('VARCHAR 길이 상한은 저장소 기능 응답을 따른다 (WD-636)
 });
 
 /**
- * WD-99: 같은 이름 칼럼을 두 번 쓰는 흔한 실수를 화면이 먼저 한국어로 안내하고 요청 자체를 보내지 않아야 한다.
+ * WD-99: 같은 이름 컬럼을 두 번 쓰는 흔한 실수를 화면이 먼저 한국어로 안내하고 요청 자체를 보내지 않아야 한다.
  * (예전엔 서버의 영어 원문 「Data integrity violation: duplicate entry」만 떴다.)
  */
 describe('데이터셋 생성 — 필드 목록 이름 중복 (WD-99)', () => {
-  const DUPLICATE_MESSAGE = '이미 있는 칼럼명입니다';
+  const DUPLICATE_MESSAGE = '이미 있는 컬럼명입니다';
 
-  it('같은 이름 칼럼 두 개는 뒤 칸에 안내가 뜨고 요청을 보내지 않으며, 고치면 생성 요청을 보낸다', async () => {
+  it('같은 이름 컬럼 두 개는 뒤 칸에 안내가 뜨고 요청을 보내지 않으며, 고치면 생성 요청을 보낸다', async () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 99 }));
     const { user } = renderScreen(<DatasetCreatePage />, { path: '/data/datasets/new', handlers: [create.handler, ...readHandlers] });
-    await user.type(await screen.findByLabelText(/데이터셋 이름/), '중복 칼럼');
+    await user.type(await screen.findByLabelText(/데이터셋 이름/), '중복 컬럼');
     await user.type(screen.getByLabelText(/테이블명/), 'dup_columns');
-    await user.click(screen.getByRole('button', { name: '칼럼 추가' }));
+    await user.click(screen.getByRole('button', { name: '컬럼 추가' }));
     const columnInputs = screen.getAllByPlaceholderText('예: user_id');
     await user.type(columnInputs[0], 'code');
     await user.type(columnInputs[1], 'code');
@@ -259,7 +259,7 @@ function renderCreate(opts: { path?: string; route?: string; handlers?: RequestH
 
 type CreateView = ReturnType<typeof renderCreate>;
 
-/** 이름·테이블명·첫 칼럼명을 채운다(칼럼은 하나만 있는 초기 화면 기준) */
+/** 이름·테이블명·첫 컬럼명을 채운다(컬럼은 하나만 있는 초기 화면 기준) */
 async function fillRequired(user: CreateView['user'], name: string, tableName: string, column = 'col_name') {
   await fill(user, await screen.findByLabelText(/데이터셋 이름/), name);
   await fill(user, screen.getByLabelText(/테이블명/), tableName);
@@ -316,7 +316,7 @@ function holdCreate() {
   };
 }
 
-/** 첫 칼럼의 「데이터 타입」 상자에서 타입을 고른다 */
+/** 첫 컬럼의 「데이터 타입」 상자에서 타입을 고른다 */
 async function chooseColumnType(user: CreateView['user'], optionName: string) {
   await chooseOption(user, screen.getByRole('combobox', { name: '데이터 타입' }), optionName);
 }
@@ -333,18 +333,18 @@ describe('데이터셋 만들기 — 화면 구성·검증·이동', () => {
     expect(screen.getByRole('button', { name: '만들기' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '취소' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '기본 정보' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '칼럼 정의' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '컬럼 정의' })).toBeInTheDocument();
   });
 
-  it('칼럼 정의 아래 칼럼 머리글은 h3 로 위계가 이어진다 (WD-1259)', async () => {
+  it('컬럼 정의 아래 컬럼 머리글은 h3 로 위계가 이어진다 (WD-1259)', async () => {
     const { user } = renderCreate();
     await screen.findByRole('heading', { name: '새 데이터셋' });
     const texts = (level: number) => screen.queryAllByRole('heading', { level }).map((h) => h.textContent);
-    expect(texts(2)).toEqual(['기본 정보', '칼럼 정의']);
-    expect(texts(3)).toEqual(['칼럼 1']);
+    expect(texts(2)).toEqual(['기본 정보', '컬럼 정의']);
+    expect(texts(3)).toEqual(['컬럼 1']);
 
-    await user.click(screen.getByRole('button', { name: '칼럼 추가' }));
-    expect(texts(3)).toEqual(['칼럼 1', '칼럼 2']);
+    await user.click(screen.getByRole('button', { name: '컬럼 추가' }));
+    expect(texts(3)).toEqual(['컬럼 1', '컬럼 2']);
     // 페이지 전체에 h4 는 남지 않는다(h2 → h4 로 단계가 건너뛰던 회귀 방지)
     expect(texts(4)).toEqual([]);
   });
@@ -357,7 +357,7 @@ describe('데이터셋 만들기 — 화면 구성·검증·이동', () => {
 
     expect(await screen.findByText('데이터셋 이름을 입력하세요')).toBeInTheDocument();
     expect(screen.getByText('테이블명을 입력하세요')).toBeInTheDocument();
-    expect(screen.getByText('칼럼명을 입력하세요')).toBeInTheDocument();
+    expect(screen.getByText('컬럼명을 입력하세요')).toBeInTheDocument();
     // 중복 토스트는 없다(인라인 에러로 충분 — #69 회귀 방지)
     expect(screen.queryByText('입력값을 확인해주세요. 필수 항목이 누락되었거나 형식이 올바르지 않습니다.')).not.toBeInTheDocument();
     await expectNoRequest(create.calls);
@@ -397,7 +397,7 @@ describe('데이터셋 만들기 — 화면 구성·검증·이동', () => {
     expect(await screen.findByText('서버 내부 오류가 발생했습니다.')).toBeInTheDocument();
   });
 
-  it('정상 입력은 payload(이름·테이블명·유형·칼럼)로 전달되고 생성된 데이터셋 상세로 이동한다', async () => {
+  it('정상 입력은 payload(이름·테이블명·유형·컬럼)로 전달되고 생성된 데이터셋 상세로 이동한다', async () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 99, name: '신규 데이터셋' }));
     const { user, location } = renderCreate({ handlers: [create.handler] });
     await fillRequired(user, '신규 데이터셋', 'new_dataset');
@@ -453,21 +453,21 @@ describe('데이터셋 만들기 — 화면 구성·검증·이동', () => {
     expect(await screen.findByText('사용 가능한 테이블명입니다.')).toBeInTheDocument();
   });
 
-  it('칼럼 삭제 버튼은 「칼럼 N 삭제」 이름을 갖고, 칼럼이 하나면 비활성이다 (WD-512)', async () => {
+  it('컬럼 삭제 버튼은 「컬럼 N 삭제」 이름을 갖고, 컬럼이 하나면 비활성이다 (WD-512)', async () => {
     const { user } = renderCreate();
-    // 칼럼이 하나뿐이면 삭제할 수 없다
-    expect(await screen.findByRole('button', { name: '칼럼 1 삭제' })).toBeDisabled();
+    // 컬럼이 하나뿐이면 삭제할 수 없다
+    expect(await screen.findByRole('button', { name: '컬럼 1 삭제' })).toBeDisabled();
 
-    await user.click(screen.getByRole('button', { name: '칼럼 추가' }));
-    expect(screen.getByRole('heading', { name: '칼럼 2', level: 3 })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '칼럼 2 삭제' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: '칼럼 1 삭제' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: '컬럼 추가' }));
+    expect(screen.getByRole('heading', { name: '컬럼 2', level: 3 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '컬럼 2 삭제' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '컬럼 1 삭제' })).toBeEnabled();
 
-    // 첫 칼럼을 지우면 카드가 하나만 남고, 남은 칼럼의 삭제 버튼은 다시 비활성이다
-    await user.click(screen.getByRole('button', { name: '칼럼 1 삭제' }));
-    expect(screen.getAllByRole('heading', { name: /^칼럼 \d+$/ })).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: '칼럼 2 삭제' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '칼럼 1 삭제' })).toBeDisabled();
+    // 첫 컬럼을 지우면 카드가 하나만 남고, 남은 컬럼의 삭제 버튼은 다시 비활성이다
+    await user.click(screen.getByRole('button', { name: '컬럼 1 삭제' }));
+    expect(screen.getAllByRole('heading', { name: /^컬럼 \d+$/ })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: '컬럼 2 삭제' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '컬럼 1 삭제' })).toBeDisabled();
   });
 });
 
@@ -546,7 +546,7 @@ describe('데이터셋 만들기 — 유형(URL 쿼리)', () => {
     expect(create.calls[0].body).toMatchObject({ storageType: 'TABLE', originType: 'DERIVED' });
   });
 
-  it('문서 유형은 칼럼 정의·테이블명 칸이 없고, 이름만 넣어 columns 빈 배열·자동 테이블명(doc_숫자)으로 만든다', async () => {
+  it('문서 유형은 컬럼 정의·테이블명 칸이 없고, 이름만 넣어 columns 빈 배열·자동 테이블명(doc_숫자)으로 만든다', async () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 10, name: '문서 데이터셋' }));
     const { user, location } = renderCreate({
       path: '/data/datasets/new?storageType=DOCUMENT&originType=SOURCE',
@@ -554,8 +554,8 @@ describe('데이터셋 만들기 — 유형(URL 쿼리)', () => {
     });
     await fill(user, await screen.findByLabelText(/데이터셋 이름/), '문서 데이터셋');
 
-    // 칼럼 정의 카드·테이블명 입력은 숨겨진다(테이블명은 자동 생성)
-    expect(screen.queryByRole('heading', { name: '칼럼 정의' })).not.toBeInTheDocument();
+    // 컬럼 정의 카드·테이블명 입력은 숨겨진다(테이블명은 자동 생성)
+    expect(screen.queryByRole('heading', { name: '컬럼 정의' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument();
     expect(within(screen.getByRole('radiogroup', { name: '저장 방식' })).getByRole('radio', { name: '문서' })).toHaveAttribute('aria-checked', 'true');
 
@@ -591,7 +591,7 @@ describe('데이터셋 만들기 — GEOMETRY 타입 기본 키 비활성화 (#1
     expect(pk()).toBeDisabled();
   });
 
-  it('GEOMETRY 칼럼으로 만들면 isPrimaryKey 가 false 로 전달된다', async () => {
+  it('GEOMETRY 컬럼으로 만들면 isPrimaryKey 가 false 로 전달된다', async () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 99 }));
     const { user } = renderCreate({ handlers: [create.handler] });
     await fillRequired(user, '지오 데이터셋', 'geo_dataset', 'location');
@@ -604,8 +604,8 @@ describe('데이터셋 만들기 — GEOMETRY 타입 기본 키 비활성화 (#1
   });
 });
 
-/** WD-95 — PG 는 식별자를 63바이트에서 자르므로 테이블명은 56자, 칼럼명은 63자까지만 허용하고 넘으면 제출 단계에서 막는다. */
-describe('데이터셋 만들기 — 테이블명·칼럼명 길이 상한 (WD-95)', () => {
+/** WD-95 — PG 는 식별자를 63바이트에서 자르므로 테이블명은 56자, 컬럼명은 63자까지만 허용하고 넘으면 제출 단계에서 막는다. */
+describe('데이터셋 만들기 — 테이블명·컬럼명 길이 상한 (WD-95)', () => {
   /** prefix 뒤를 'x' 로 채워 정확히 length 자인 이름을 만든다 */
   const nameOf = (prefix: string, length: number) => prefix + 'x'.repeat(length - prefix.length);
 
@@ -626,7 +626,7 @@ describe('데이터셋 만들기 — 테이블명·칼럼명 길이 상한 (WD-9
     await expectNoRequest(create.calls);
   });
 
-  it('56자 테이블명과 63자 칼럼명은 통과해 생성 요청을 그대로 보낸다', async () => {
+  it('56자 테이블명과 63자 컬럼명은 통과해 생성 요청을 그대로 보낸다', async () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 99 }));
     const { user } = renderCreate({ handlers: [create.handler] });
     const tableName = nameOf('ok_', 56);
@@ -640,16 +640,16 @@ describe('데이터셋 만들기 — 테이블명·칼럼명 길이 상한 (WD-9
     await waitFor(() => expect(create.calls).toHaveLength(1));
     expect(create.calls[0].body).toMatchObject({ tableName, columns: [expect.objectContaining({ columnName })] });
     expect(screen.queryByText('테이블명은 56자 이하여야 합니다')).not.toBeInTheDocument();
-    expect(screen.queryByText('칼럼명은 63자 이하여야 합니다')).not.toBeInTheDocument();
+    expect(screen.queryByText('컬럼명은 63자 이하여야 합니다')).not.toBeInTheDocument();
   });
 
-  it('64자 칼럼명은 메시지가 보이고 생성 요청을 보내지 않는다', async () => {
+  it('64자 컬럼명은 메시지가 보이고 생성 요청을 보내지 않는다', async () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 99 }));
     const { user } = renderCreate({ handlers: [create.handler] });
-    await fillRequired(user, '긴 칼럼명', 'short_table', nameOf('c_', 64));
+    await fillRequired(user, '긴 컬럼명', 'short_table', nameOf('c_', 64));
     await submit(user);
 
-    expect(await screen.findByText('칼럼명은 63자 이하여야 합니다')).toBeInTheDocument();
+    expect(await screen.findByText('컬럼명은 63자 이하여야 합니다')).toBeInTheDocument();
     await expectNoRequest(create.calls);
   });
 });
@@ -679,7 +679,7 @@ describe('데이터셋 만들기 — 이름 공백 검증 (WD-502)', () => {
 });
 
 /**
- * WD-577·WD-642·WD-662 — 미저장 입력 이탈 가드. 사이드바 링크·취소 버튼·beforeunload 가 입력(칼럼 추가·카테고리·NULL 허용 포함)을 dirty 로 보고
+ * WD-577·WD-642·WD-662 — 미저장 입력 이탈 가드. 사이드바 링크·취소 버튼·beforeunload 가 입력(컬럼 추가·카테고리·NULL 허용 포함)을 dirty 로 보고
  * 확인창을 띄우는지, 요청 중·확인창이 열린 동안의 응답이 이동한 화면을 건드리지 않는지, VARCHAR 길이 기억이 맞는지 본다.
  * 사이드바는 화면 옆에 둔 링크 하나로 흉내 낸다. 브라우저 뒤로가기·라우트 청크 로딩 틈은 E2E 에 남겼다(dataset-create-unsaved-guard.spec.ts).
  */
@@ -713,9 +713,9 @@ describe('데이터셋 만들기 — 미저장 입력 이탈 가드 (WD-577)', (
     await waitFor(() => expect(location()).toBe('/'));
   });
 
-  it('칼럼만 추가해도 dirty 로 보고 확인창을 띄운다', async () => {
+  it('컬럼만 추가해도 dirty 로 보고 확인창을 띄운다', async () => {
     const { user, location } = renderCreate();
-    await user.click(await screen.findByRole('button', { name: '칼럼 추가' }));
+    await user.click(await screen.findByRole('button', { name: '컬럼 추가' }));
 
     await clickSidebarHome(user);
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
@@ -768,7 +768,7 @@ describe('데이터셋 만들기 — 미저장 입력 이탈 가드 (WD-577)', (
     expect(beforeUnloadPrevented()).toBe(true);
   });
 
-  it('칼럼의 NULL 허용 체크박스만 바꿔도 확인창을 띄운다', async () => {
+  it('컬럼의 NULL 허용 체크박스만 바꿔도 확인창을 띄운다', async () => {
     const { user, location } = renderCreate();
     // 기본값 true → 클릭으로 false (setValue 에 shouldDirty 가 없으면 dirty 로 잡히지 않던 경로)
     const nullable = await screen.findByRole('checkbox', { name: 'NULL 허용' });
@@ -1116,7 +1116,7 @@ describe('데이터셋 만들기 — 만든 뒤 다른 가드가 dirty 일 때 �
 describe('데이터셋 만들기 설명 길이 상한 (WD-520)', () => {
   it('설명 입력란이 2,000자에서 잘린다', async () => {
     const { user } = renderScreen(<DatasetCreatePage />, { path: '/data/datasets/new', handlers: readHandlers });
-    // 화면에 「설명」 라벨이 칼럼 설명 칸과 함께 있어 id 로 데이터셋 설명 칸을 집는다
+    // 화면에 「설명」 라벨이 컬럼 설명 칸과 함께 있어 id 로 데이터셋 설명 칸을 집는다
     await screen.findByLabelText(/데이터셋 이름/);
     await expectCappedAt(user, document.getElementById('description') as HTMLElement);
   });
@@ -1127,7 +1127,7 @@ describe('데이터셋 만들기 설명 길이 상한 (WD-520)', () => {
  * (입력 중 오류가 사라져도 포커스가 입력에 남는지는 실제 포커스라 E2E @input 에 남았다.)
  */
 describe('데이터셋 만들기 폼 오류 접근성 연결 (WD-515)', () => {
-  it('이름·테이블명·칼럼명 오류가 각 입력과 연결되고 alert 로 알려지며, 이름을 고치면 이름 칸의 연결만 풀린다', async () => {
+  it('이름·테이블명·컬럼명 오류가 각 입력과 연결되고 alert 로 알려지며, 이름을 고치면 이름 칸의 연결만 풀린다', async () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({}, { status: 201 }));
     const { user } = renderScreen(<DatasetCreatePage />, { path: '/data/datasets/new', handlers: [...readHandlers, create.handler] });
     await user.click(await screen.findByRole('button', { name: '만들기' }));
@@ -1142,7 +1142,7 @@ describe('데이터셋 만들기 폼 오류 접근성 연결 (WD-515)', () => {
     expect(tableName).toHaveAttribute('aria-describedby', 'tableName-error');
     expect(document.getElementById('tableName-error')).toHaveAttribute('role', 'alert');
 
-    // 칼럼명 입력(첫 칼럼)도 오류 문구와 연결된다 — 예전에는 aria-invalid 조차 없었다
+    // 컬럼명 입력(첫 컬럼)도 오류 문구와 연결된다 — 예전에는 aria-invalid 조차 없었다
     const columnName = document.getElementById('columns.0.columnName') as HTMLElement;
     expect(columnName).toHaveAttribute('aria-invalid', 'true');
     const columnError = document.getElementById('columns.0.columnName-error') as HTMLElement;
@@ -1183,7 +1183,7 @@ describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)',
     expect(within(storageGroup()).getByRole('radio', { name: '테이블' })).toHaveAttribute('aria-checked', 'true');
   });
 
-  it('② 파일로 바꾸면 주소가 고쳐지고 이름은 남으며 테이블명·출처·칼럼 정의가 사라진다', async () => {
+  it('② 파일로 바꾸면 주소가 고쳐지고 이름은 남으며 테이블명·출처·컬럼 정의가 사라진다', async () => {
     const { user, location } = renderCreate({ path: '/data/datasets/new?storageType=TABLE&originType=DERIVED' });
     await fill(user, await screen.findByLabelText(/데이터셋 이름/), '화재 출동 기록');
     await pick(user, storageGroup(), '파일');
@@ -1195,7 +1195,7 @@ describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)',
       expect(nameInput()).toHaveValue('화재 출동 기록');
       expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument();
       expect(screen.queryByRole('radiogroup', { name: '출처' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('heading', { name: '칼럼 정의' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: '컬럼 정의' })).not.toBeInTheDocument();
       expect(within(storageGroup()).getByRole('radio', { name: '파일' })).toHaveAttribute('aria-checked', 'true');
     });
   });
@@ -1224,11 +1224,11 @@ describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)',
     expect(create.calls[0].body).toMatchObject({ originType: 'DERIVED', tableName: 'fire_log' });
   });
 
-  it('③-b 칼럼 칸 검증 오류가 난 뒤 문서로 바꿔도 저장이 막히지 않는다', async () => {
+  it('③-b 컬럼 칸 검증 오류가 난 뒤 문서로 바꿔도 저장이 막히지 않는다', async () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 6 }));
     const { user } = renderCreate({ handlers: [create.handler] });
     await fill(user, await screen.findByLabelText(/데이터셋 이름/), '문서 모음');
-    await submit(user); // 테이블명·칼럼명 오류
+    await submit(user); // 테이블명·컬럼명 오류
     await waitFor(() => expect(screen.getByLabelText(/테이블명/)).toHaveAttribute('aria-invalid', 'true'));
 
     await pick(user, storageGroup(), '문서');

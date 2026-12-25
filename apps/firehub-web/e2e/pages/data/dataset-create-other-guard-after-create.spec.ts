@@ -57,7 +57,7 @@ const guardDialog = unsavedChangesDialog;
 const createdNotice = (page: Page) =>
   page.locator('[data-sonner-toast]').filter({ hasText: '데이터셋은 이미 만들어졌습니다' });
 
-/** 이름·테이블명·칼럼 하나를 채우고 다른 dirty 가드를 등록한 뒤 「만들기」를 눌러, 상세 이동을 묻는 확인 창이 열릴 때까지 간다. */
+/** 이름·테이블명·컬럼 하나를 채우고 다른 dirty 가드를 등록한 뒤 「만들기」를 눌러, 상세 이동을 묻는 확인 창이 열릴 때까지 간다. */
 async function createWithOtherDirtyGuard(page: Page) {
   await mockApi(page, 'POST', '/api/v1/datasets', { id: 99, name: '신규 데이터셋' });
   await setupDatasetDetailMocks(page, 99);

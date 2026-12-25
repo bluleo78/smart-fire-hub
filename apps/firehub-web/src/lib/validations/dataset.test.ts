@@ -20,7 +20,7 @@ import {
 } from './dataset';
 
 /**
- * 테이블명·칼럼명 길이 상한 (WD-95) — 백엔드 DataTableService 의 상한(56/63)과 같은지, 경계에서 정확히 갈리는지 고정한다.
+ * 테이블명·컬럼명 길이 상한 (WD-95) — 백엔드 DataTableService 의 상한(56/63)과 같은지, 경계에서 정확히 갈리는지 고정한다.
  */
 
 /** prefix 뒤를 'x' 로 채워 정확히 length 자인 이름을 만든다. */
@@ -64,33 +64,33 @@ describe('데이터셋 이름 길이 상한 (WD-95)', () => {
     expect(messageAt(r, 'tableName')).toBe('테이블명은 56자 이하여야 합니다');
   });
 
-  it('생성 폼 칼럼명 63자는 통과, 64자는 거부된다', () => {
+  it('생성 폼 컬럼명 63자는 통과, 64자는 거부된다', () => {
     expect(createDatasetSchema.safeParse(dataset('t1', nameOf('c_', 63))).success).toBe(true);
     const r = createDatasetSchema.safeParse(dataset('t1', nameOf('c_', 64)));
     expect(r.success).toBe(false);
-    expect(messageAt(r, 'columnName')).toBe('칼럼명은 63자 이하여야 합니다');
+    expect(messageAt(r, 'columnName')).toBe('컬럼명은 63자 이하여야 합니다');
   });
 
-  it('칼럼 추가·수정 스키마도 63자 경계를 따른다', () => {
+  it('컬럼 추가·수정 스키마도 63자 경계를 따른다', () => {
     expect(addColumnSchema.safeParse(column(nameOf('c_', 63))).success).toBe(true);
     expect(addColumnSchema.safeParse(column(nameOf('c_', 64))).success).toBe(false);
     expect(updateColumnSchema.safeParse(column(nameOf('c_', 63))).success).toBe(true);
     const r = updateColumnSchema.safeParse(column(nameOf('c_', 64)));
     expect(r.success).toBe(false);
-    expect(messageAt(r, 'columnName')).toBe('칼럼명은 63자 이하여야 합니다');
+    expect(messageAt(r, 'columnName')).toBe('컬럼명은 63자 이하여야 합니다');
   });
 
   it('즉시 반영 입력용 columnNameLengthError 는 63자 경계에서 같은 문구를 돌려준다', () => {
     expect(columnNameLengthError(nameOf('c_', 63))).toBeUndefined();
     expect(columnNameLengthError(nameOf('c_', 64))).toBe(COLUMN_NAME_MAX_MESSAGE);
-    expect(COLUMN_NAME_MAX_MESSAGE).toBe('칼럼명은 63자 이하여야 합니다');
+    expect(COLUMN_NAME_MAX_MESSAGE).toBe('컬럼명은 63자 이하여야 합니다');
   });
 });
 
 /**
  * 생성 폼 필드 목록의 이름 중복 (WD-99) — 서버의 영어 「duplicate entry」 대신 뒤에 나온 칸에 한국어 안내가 뜨고 제출이 막혀야 한다.
  */
-describe('생성 폼 칼럼명 중복 (WD-99)', () => {
+describe('생성 폼 컬럼명 중복 (WD-99)', () => {
   const withColumns = (...names: string[]) => ({
     ...dataset('t1'),
     columns: names.map((n) => column(n)),
@@ -130,8 +130,8 @@ describe('생성 폼 칼럼명 중복 (WD-99)', () => {
 });
 
 describe('이름 안내 문구·예약어 (WD-99)', () => {
-  it('중복 문구는 화면 라벨을 따른다(생성=칼럼명, 다이얼로그=필드명)', () => {
-    expect(COLUMN_NAME_DUPLICATE_MESSAGE).toBe('이미 있는 칼럼명입니다');
+  it('중복 문구는 화면 라벨을 따른다(생성=컬럼명, 다이얼로그=필드명)', () => {
+    expect(COLUMN_NAME_DUPLICATE_MESSAGE).toBe('이미 있는 컬럼명입니다');
     expect(FIELD_NAME_DUPLICATE_MESSAGE).toBe('이미 있는 필드명입니다');
   });
 
@@ -213,7 +213,7 @@ describe('VARCHAR 길이 상한은 저장소 값을 받는다 (WD-636)', () => {
   });
 });
 
-describe('필드 수정 스키마는 칼럼 정의와 같은 바탕이다 (WD-636)', () => {
+describe('필드 수정 스키마는 컬럼 정의와 같은 바탕이다 (WD-636)', () => {
   const base = { columnName: 'title', dataType: 'TEXT' as const, isNullable: true, isIndexed: false };
 
   it('기본 키는 수정에서만 생략할 수 있다', () => {
@@ -221,11 +221,11 @@ describe('필드 수정 스키마는 칼럼 정의와 같은 바탕이다 (WD-63
     expect(makeDatasetColumnSchema().safeParse(base).success).toBe(false);
   });
 
-  it('칼럼 간 규칙(VARCHAR 길이 필수·기본 키 NOT NULL)은 수정에도 그대로 적용된다', () => {
+  it('컬럼 간 규칙(VARCHAR 길이 필수·기본 키 NOT NULL)은 수정에도 그대로 적용된다', () => {
     const r1 = makeUpdateColumnSchema().safeParse({ ...base, dataType: 'VARCHAR', maxLength: null });
     expect(r1.success ? [] : r1.error.issues.map((i) => i.message)).toContain('VARCHAR 타입은 길이를 입력해야 합니다');
     const r2 = makeUpdateColumnSchema().safeParse({ ...base, isPrimaryKey: true, isNullable: true });
-    expect(r2.success ? [] : r2.error.issues.map((i) => i.message)).toContain('기본 키 칼럼은 NULL을 허용할 수 없습니다');
+    expect(r2.success ? [] : r2.error.issues.map((i) => i.message)).toContain('기본 키 컬럼은 NULL을 허용할 수 없습니다');
   });
 
   // (WD-1923) 숫자 칸을 비우면 폼 값이 NaN 이다 — zod 기본 영어 문구 대신 길이 필수 안내 하나만 나와야 한다
