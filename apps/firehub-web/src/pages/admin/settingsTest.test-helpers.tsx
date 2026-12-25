@@ -83,6 +83,7 @@ export function settingsGetHandler(
 
 /**
  * `PUT /api/v1/settings` 캡처 — 보낸 `settings` 맵을 `puts` 에 모은다.
+ * 성공 응답은 실제 서버처럼 저장 직후의 SMTP 행이다(WD-1985) — 보낸 값을 기본 행에 얹고 비밀번호는 마스크로 바꾼다.
  * @param response 주면 그 응답(본문·상태)으로 답한다 — 서버 400 거부 시나리오용.
  */
 export function captureSettingsPut(response?: { status?: number; body?: unknown }): {
@@ -95,7 +96,15 @@ export function captureSettingsPut(response?: { status?: number; body?: unknown 
     handler: http.put(`${API}/settings`, async ({ request }) => {
       const body = (await request.json()) as { settings: Record<string, string> };
       puts.push(body.settings);
-      return HttpResponse.json((response?.body ?? {}) as object, { status: response?.status ?? 200 });
+      const rows = createSmtpSettings(
+        Object.fromEntries(
+          Object.entries(body.settings).map(([key, value]) => [
+            key,
+            { value: key === 'smtp.password' && value !== '' ? '****' : value },
+          ]),
+        ),
+      );
+      return HttpResponse.json((response?.body ?? rows) as object, { status: response?.status ?? 200 });
     }),
   };
 }

@@ -25,6 +25,10 @@ interface EditConflictDialogProps {
   onReload: ConflictAction;
   /** 기준 버전 없이 다시 저장해 먼저 저장된 변경을 내 변경으로 바꾼다 */
   onOverwrite: ConflictAction;
+  /** 덮어쓰기 버튼 문구 — 저장이 아닌 일(예: 설정 해제)이 거부됐을 때 그 일의 이름으로 바꾼다 */
+  overwriteLabel?: string;
+  /** 안내 문구 — 저장이 아닌 일이 거부됐을 때 통째로 바꾼다. 없으면 저장 충돌 문구다 */
+  description?: string;
   /** 다른 곳에서 시작한 저장·불러오기가 진행 중이면 버튼을 막는다(창 안 잠금과 합쳐 본다) */
   pending?: boolean;
   /** 창이 닫힌 뒤 포커스 복귀 훅 — preventDefault 하면 Radix 기본 복귀(이전 포커스) 대신 호출측이 옮긴다 */
@@ -51,6 +55,8 @@ export function EditConflictDialog({
   resourceLabel,
   onReload,
   onOverwrite,
+  overwriteLabel = '내 변경으로 덮어쓰기',
+  description,
   pending = false,
   onCloseAutoFocus,
 }: EditConflictDialogProps) {
@@ -77,8 +83,12 @@ export function EditConflictDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>다른 곳에서 먼저 변경되었습니다</AlertDialogTitle>
           <AlertDialogDescription>
-            이 {resourceLabel}{eunNeun(resourceLabel)} 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다.
-            「다시 불러오기」는 최신 내용을 불러오고 내 변경을 버립니다. 「내 변경으로 덮어쓰기」는 먼저 저장된 변경을 내 변경으로 바꿉니다.
+            {description ?? (
+              <>
+                이 {resourceLabel}{eunNeun(resourceLabel)} 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다.
+                「다시 불러오기」는 최신 내용을 불러오고 내 변경을 버립니다. 「내 변경으로 덮어쓰기」는 먼저 저장된 변경을 내 변경으로 바꿉니다.
+              </>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -93,7 +103,7 @@ export function EditConflictDialog({
             다시 불러오기
           </PendingButton>
           <PendingButton variant="destructive" pending={busy} onClick={() => runLocked(onOverwrite)}>
-            내 변경으로 덮어쓰기
+            {overwriteLabel}
           </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>

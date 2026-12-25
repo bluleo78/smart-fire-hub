@@ -612,7 +612,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
     saveTenantCredential("sdk", null, "sk-ant-tenant");
     long userId = tenantUserWithAiSettings();
 
-    putAiModel(userId, "claude-sonnet-4").andExpect(status().isNoContent());
+    putAiModel(userId, "claude-sonnet-4").andExpect(status().isOk());
   }
 
   /**
@@ -643,7 +643,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
     saveTenantCredential("opencode", "https://api.openai.com/v1", "sk-tenant");
     long userId = tenantUserWithAiSettings();
 
-    putAiModel(userId, "openai/gpt-4o-mini").andExpect(status().isNoContent());
+    putAiModel(userId, "openai/gpt-4o-mini").andExpect(status().isOk());
 
     assertThat(storedTenantAiModel()).isEqualTo("openai/gpt-4o-mini");
   }
@@ -653,7 +653,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
   void PUT_settings_는_자격증명이_없으면_모델을_검사하지_않는다() throws Exception {
     long userId = tenantUserWithAiSettings();
 
-    putAiModel(userId, "anthropic/claude-sonnet-4").andExpect(status().isNoContent());
+    putAiModel(userId, "anthropic/claude-sonnet-4").andExpect(status().isOk());
   }
 
   // -------------------------------------------------------------------------

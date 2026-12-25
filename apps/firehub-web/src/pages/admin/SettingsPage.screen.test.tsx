@@ -408,21 +408,7 @@ describe('설정 — 이메일(SMTP) 저장 상태 (#712 워크스페이스 전�
 
   it('미설정에서 입력해 저장하면 6키가 한 벌로 PUT 되고 설정된 상태로 바뀐다', async () => {
     const put = captureSettingsPut();
-    // 저장 전에는 미설정, 저장이 한 번이라도 나간 뒤의 재조회는 서버가 저장한 값(비밀번호는 마스크)이다.
-    const view = await openEmail([
-      settingsGetHandler({
-        smtp: () =>
-          put.puts.length === 0
-            ? []
-            : createSmtpSettings({
-                'smtp.host': { value: 'smtp.ourcompany.com' },
-                'smtp.username': { value: 'mailer' },
-                'smtp.password': { value: '****cret' },
-                'smtp.from_address': { value: 'noreply@ourcompany.com' },
-              }),
-      }),
-      put.handler,
-    ]);
+    const view = await openEmail([settingsGetHandler({ smtp: [] }), put.handler]);
 
     await fill(view.user, document.getElementById('smtp-host')!, 'smtp.ourcompany.com');
     await fill(view.user, document.getElementById('smtp-username')!, 'mailer');
@@ -444,7 +430,7 @@ describe('설정 — 이메일(SMTP) 저장 상태 (#712 워크스페이스 전�
     });
 
     expect(await screen.findByText('설정이 저장되었습니다.', {}, LOAD)).toBeInTheDocument();
-    // 재조회로 설정된 상태가 된다 — 안내가 사라지고 해제 버튼이 생기며, 평문 비밀번호는 칸에서 지워지고
+    // 저장 응답으로 설정된 상태가 된다 — 안내가 사라지고 해제 버튼이 생기며, 평문 비밀번호는 칸에서 지워지고
     // "저장됨" 안내로 바뀐다(마스크는 입력에 들어가지 않는다).
     await waitFor(() => expect(screen.getByRole('button', { name: '설정 해제' })).toBeInTheDocument(), LOAD);
     expect(within(emailPanel()).queryByText(/SMTP 서버가 설정되지 않았습니다/)).toBeNull();
@@ -622,19 +608,7 @@ describe('설정 — 이메일(SMTP) 형식 검증 (#728·WD-906)', () => {
 
   it('호스트·발신자 주소의 앞뒤 공백은 떼어 보내고, 저장 뒤 폼은 clean 이다', async () => {
     const put = captureSettingsPut();
-    // 저장 뒤 재조회는 서버가 저장한(다듬어진) 값을 돌려준다.
-    const view = await openEmail([
-      settingsGetHandler({
-        smtp: () =>
-          put.puts.length === 0
-            ? createSmtpSettings()
-            : createSmtpSettings({
-                'smtp.host': { value: 'smtp.ourcompany.com' },
-                'smtp.from_address': { value: 'alerts@ourcompany.com' },
-              }),
-      }),
-      put.handler,
-    ]);
+    const view = await openEmail([put.handler]);
 
     await fill(view.user, document.getElementById('smtp-host')!, '  smtp.ourcompany.com ');
     await fill(view.user, document.getElementById('smtp-from')!, ' alerts@ourcompany.com  ');
@@ -805,27 +779,26 @@ describe('설정 — SMTP 해제·조회 실패', () => {
     expect(screen.getByRole('button', { name: '저장' })).toBeVisible();
   });
 
-  it('저장 후 재조회가 실패하면 저장 성공과 별개로 화면이 낡았다고 알린다', async () => {
-    let refetchFails = false;
+  // WD-1985 리뷰 후속: 저장 뒤 재조회에 기대면 그 조회만 실패했을 때 다음 저장이 자기 저장과 충돌한다.
+  it('저장 뒤 설정 조회가 안 되는 상태여도 저장 응답으로 화면을 맞추고 다시 조회하지 않는다', async () => {
+    let fetchFails = false;
+    const counts: Record<string, number> = {};
     const put = captureSettingsPut();
     const view = await openEmail([
-      settingsGetHandler({ smtp: () => (refetchFails ? SETTINGS_FETCH_ERROR : createSmtpSettings()) }),
+      settingsGetHandler({ smtp: () => (fetchFails ? SETTINGS_FETCH_ERROR : createSmtpSettings()) }, counts),
       put.handler,
     ]);
-    // 최초 조회가 끝난 뒤에만 재조회를 실패시킨다.
-    refetchFails = true;
+    // 최초 조회가 끝난 뒤에만 조회를 실패시킨다.
+    fetchFails = true;
 
     await fill(view.user, document.getElementById('smtp-host')!, 'smtp.ourcompany.com');
     await view.user.click(screen.getByRole('button', { name: '저장' }));
 
-    // 저장 성공은 성공대로 말한다 — "저장 실패"로 뭉뚱그리면 사용자가 저장된 값을 되돌리려 든다.
     expect(await screen.findByText('설정이 저장되었습니다.', {}, LOAD)).toBeInTheDocument();
-    // 화면이 낡았다는 사실은 지속 안내로 남긴다(토스트만으로는 사라진다) — 토스트와 구별되도록 패널 안에서 찾는다.
-    expect(await within(emailPanel()).findByText(/화면을 다시 읽지 못했습니다/, {}, LOAD)).toBeInTheDocument();
-    // 보낸 값은 그대로 남고 dirty 는 풀린다(저장은 실제로 됐다).
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeDisabled(), LOAD);
     expect(inputValue('smtp-host')).toBe('smtp.ourcompany.com');
-    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
     expect(put.puts).toHaveLength(1);
+    expect(counts['smtp']).toBe(1);
   });
 });
 
@@ -869,6 +842,57 @@ describe('설정 — 이메일(SMTP) 편집 충돌 (WD-1985)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
     expect(inputValue('smtp-port')).toBe('2525');
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '저장' })), LOAD);
+  });
+});
+
+describe('설정 — 이메일 설정 해제 편집 충돌 (WD-1985 리뷰 후속)', () => {
+  /** 기준이 실린 해제는 409, 기준 없는 해제는 204 — 보낸 본문을 순서대로 모은다 */
+  async function openClearConflicted() {
+    const bodies: string[] = [];
+    const view = await openEmail([
+      http.delete('/api/v1/settings/smtp', async ({ request }) => {
+        const body = await request.text();
+        bodies.push(body);
+        return body.includes('expectedUpdatedAt')
+          ? HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 })
+          : new HttpResponse(null, { status: 204 });
+      }),
+    ]);
+    await view.user.click(screen.getByRole('button', { name: '설정 해제' }));
+    const confirm = await screen.findByRole('alertdialog', { name: 'SMTP 설정 해제' }, LOAD);
+    await view.user.click(within(confirm).getByRole('button', { name: '설정 해제' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' }, LOAD);
+    return { view, dialog, bodies };
+  }
+
+  it('그사이 바뀐 설정은 지우지 않고 해제 문구의 충돌 창을 띄우며, 「그래도 해제」는 기준 없이 지운다', async () => {
+    const { view, dialog, bodies } = await openClearConflicted();
+    expect(Object.keys(JSON.parse(bodies[0]).expectedUpdatedAt)).toContain('smtp.password');
+    expect(dialog).toHaveTextContent('이메일 설정을 변경해 해제하지 않았습니다.');
+    expect(dialog).toHaveTextContent('「그래도 해제」는 먼저 저장된 변경까지 모두 삭제합니다.');
+    expect(within(dialog).queryByRole('button', { name: '내 변경으로 덮어쓰기' })).toBeNull();
+    expect(inputValue('smtp-host')).toBe('smtp.gmail.com');
+
+    await view.user.click(within(dialog).getByRole('button', { name: '그래도 해제' }));
+
+    expect(await screen.findByText('SMTP 설정을 해제했습니다.', {}, LOAD)).toBeInTheDocument();
+    expect(bodies).toHaveLength(2);
+    expect(inputValue('smtp-host')).toBe('');
+    // 해제 버튼이 사라졌으므로 포커스는 호스트 칸으로 간다
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('smtp-host')), LOAD);
+  });
+
+  it('「계속 편집」은 설정을 두고 포커스를 설정 해제 버튼에 돌려준다', async () => {
+    const { view, dialog, bodies } = await openClearConflicted();
+
+    await view.user.click(within(dialog).getByRole('button', { name: '계속 편집' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect(bodies).toHaveLength(1);
+    await waitFor(
+      () => expect(document.activeElement).toBe(screen.getByRole('button', { name: '설정 해제' })),
+      LOAD,
+    );
   });
 });
 

@@ -137,7 +137,7 @@ class SettingsControllerTest extends WebMvcSliceTestBase {
                 .header("Authorization", "Bearer valid-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(body)))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
 
     verify(settingsService).updateSettings(Map.of("ai.max_turns", "10"), null, 1L);
   }
@@ -153,7 +153,7 @@ class SettingsControllerTest extends WebMvcSliceTestBase {
                 .header("Authorization", "Bearer valid-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"settings\":{\"smtp.host\":\"smtp.example.com\"}}"))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
 
     verify(settingsService).updateSettings(Map.of("smtp.host", "smtp.example.com"), null, 1L);
   }
@@ -173,12 +173,38 @@ class SettingsControllerTest extends WebMvcSliceTestBase {
                     {"settings":{"smtp.host":"smtp.example.com"},
                      "expectedUpdatedAt":{"smtp.host":"2026-12-25T10:11:12.123456","smtp.port":null}}
                     """))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
 
     Map<String, LocalDateTime> expected = new HashMap<>();
     expected.put("smtp.host", LocalDateTime.parse("2026-12-25T10:11:12.123456"));
     expected.put("smtp.port", null);
     verify(settingsService).updateSettings(Map.of("smtp.host", "smtp.example.com"), expected, 1L);
+  }
+
+  /** 저장 응답은 저장 직후의 행을 싣는다 — 화면이 재조회 없이 값과 다음 저장의 기준을 맞춘다(WD-1985). */
+  @Test
+  void updateSettings_returnsSavedRows() throws Exception {
+    mockAuth("ai:settings");
+    when(settingsService.updateSettings(Map.of("smtp.host", "smtp.example.com"), null, 1L))
+        .thenReturn(
+            List.of(
+                new ResolvedSettingResponse(
+                    "smtp.host",
+                    "smtp.example.com",
+                    null,
+                    LocalDateTime.parse("2026-12-25T10:11:12.123456"),
+                    true,
+                    true)));
+
+    mockMvc
+        .perform(
+            put("/api/v1/settings")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"settings\":{\"smtp.host\":\"smtp.example.com\"}}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].key").value("smtp.host"))
+        .andExpect(jsonPath("$[0].updatedAt").value("2026-12-25T10:11:12.123456"));
   }
 
   /** 편집 충돌은 409 + EDIT_CONFLICT 코드로 나간다 — 웹은 이 코드로 충돌 안내 창을 띄운다(WD-1985). */
@@ -236,7 +262,26 @@ class SettingsControllerTest extends WebMvcSliceTestBase {
 
     // verify 로 호출 자체를 고정한다. 204 만 단언하면 핸들러에서 서비스 호출을 통째로 지워도
     // (=기능이 컨트롤러에서 사라져도) 통과한다.
-    verify(settingsService).clearSmtpSettings(1L);
+    verify(settingsService).clearSmtpSettings(null, 1L);
+  }
+
+  /** 해제 본문의 기준은 서비스까지 전달되고, 충돌이면 409 + EDIT_CONFLICT 로 나간다(WD-1985). */
+  @Test
+  void clearSmtpSettings_editConflict_returns409WithCode() throws Exception {
+    mockAuth("ai:settings");
+    doThrow(new EditConflictException(SettingsService.EDIT_CONFLICT_MESSAGE))
+        .when(settingsService)
+        .clearSmtpSettings(
+            Map.of("smtp.host", LocalDateTime.parse("2026-12-25T10:11:12.123456")), 1L);
+
+    mockMvc
+        .perform(
+            delete("/api/v1/settings/smtp")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"expectedUpdatedAt\":{\"smtp.host\":\"2026-12-25T10:11:12.123456\"}}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value(EditConflictException.CODE));
   }
 
   /**
@@ -254,7 +299,7 @@ class SettingsControllerTest extends WebMvcSliceTestBase {
     mockMvc
         .perform(delete("/api/v1/settings/smtp").header("Authorization", "Bearer valid-token"))
         .andExpect(status().isForbidden());
-    verify(settingsService, never()).clearSmtpSettings(any());
+    verify(settingsService, never()).clearSmtpSettings(any(), any());
   }
 
   /**

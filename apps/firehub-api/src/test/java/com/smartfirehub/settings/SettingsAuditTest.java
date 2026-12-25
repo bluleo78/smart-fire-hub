@@ -278,8 +278,8 @@ class SettingsAuditTest extends IntegrationTestBase {
     settingsService.updateSettings(smtp(MARKER + "-pw1"), actor);
     settingsService.updateSettings(Map.of("smtp.password", "****"), actor);
     settingsService.updateSettings(Map.of("smtp.password", MARKER + "-pw2"), actor);
-    settingsService.clearSmtpSettings(actor);
-    settingsService.clearSmtpSettings(actor); // 이미 미설정 — 멱등 해제
+    settingsService.clearSmtpSettings(null, actor);
+    settingsService.clearSmtpSettings(null, actor); // 이미 미설정 — 멱등 해제
 
     List<Audit> rows = audits("smtp_settings");
     assertThat(rows).extracting(Audit::action).containsExactly("CREATE", "UPDATE", "DELETE");
