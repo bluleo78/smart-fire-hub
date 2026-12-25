@@ -127,6 +127,9 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
   // 「파이프라인」 필터는 조회 권한이 있을 때만 있다 — 권한이 빠진 뒤 남은 선택값은 「전체」로 본다(WD-272)
   const typeFilter = selectedTypeFilter === 'PIPELINE' && !canReadPipeline ? '' : selectedTypeFilter;
   const [severityFilter, setSeverityFilter] = useState('');
+  // 필터를 바꾼 결과로 낭독할 건수 — 'pending' 은 새 조건의 조회가 끝나기를 기다리는 중, null 은 낭독할 것이 없음.
+  // 사용자가 바꾼 결과만 한 번 알린다: 홈 첫 로드와 배경 갱신으로 달라진 건수까지 읽으면 다른 카드를 보는 중에 끼어든다 (WD-1990)
+  const [countToAnnounce, setCountToAnnounce] = useState<number | 'pending' | null>(null);
   // 활동 피드 필터의 이름 연결용 id — 하드코딩 id 는 충돌할 수 있어 useId 로 만든다(WD-339)
   const activityFilterId = useId();
   const {
@@ -231,12 +234,24 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
   function applyFilter(type: string, severity: string) {
     if (type !== typeFilter || severity !== severityFilter) {
       if (activityScrollRef.current) activityScrollRef.current.scrollTop = 0;
+      setCountToAnnounce('pending');
     }
     setTypeFilter(type);
     setSeverityFilter(severity);
   }
 
   const feedStale = isPlaceholderData || listLagging;
+
+  // 낭독할 건수 정하기 — 조회가 끝난 뒤의 값으로 정한다. 캐시된 조건으로 돌아가면 옛 건수가 먼저 보이고 다시 조회되므로,
+  // 도는 중에 읽으면 틀린 건수에 이어 고친 건수까지 두 번 들린다. 정한 뒤 건수가 달라지면(배경 갱신) 낭독을 거둔다.
+  // 렌더 중 setState 는 React 공식 파생 패턴(아래 timeTick 과 같다) (WD-1990)
+  if (countToAnnounce !== null && activityTotalCount != null && !feedStale) {
+    if (countToAnnounce === 'pending') {
+      if (!isActivityFetching) setCountToAnnounce(activityTotalCount);
+    } else if (countToAnnounce !== activityTotalCount) {
+      setCountToAnnounce(null);
+    }
+  }
 
   // 흐린 이전 목록은 휠로 스크롤할 수 있어(pointer-events 를 막지 않는다) applyFilter 의 맨 위 되돌림이 새 조건 응답 전에
   // 사용자가 다시 내린 스크롤로 무효가 될 수 있다. 새 조건의 목록이 처음 보이는 순간(stale → 아님)에 한 번 더 맨 위로 맞춘다 —
@@ -345,7 +360,16 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
           </CardTitle>
           {/* placeholder 동안의 총 건수는 이전 조건의 값이라 숨긴다 (WD-1392) */}
           {activityTotalCount != null && !feedStale && (
-            <span className="text-xs text-muted-foreground">총 {activityTotalCount}건</span>
+            // WD-1990: 필터를 바꾼 결과 건수는 role=status 영역에 그려 화면 낭독기에 몇 건인지 알린다.
+            // 0건은 영역 밖에 둔다 — 그때는 아래 빈 상태 안내가 낭독되므로 두 번 읽히지 않게.
+            // 필터를 바꿀 때마다 pending 을 거쳐 영역이 다시 마운트되므로 건수가 같아도 새로 낭독된다.
+            countToAnnounce === activityTotalCount && activityTotalCount > 0 ? (
+              <DelayedStatus className="text-xs text-muted-foreground">
+                총 {activityTotalCount}건
+              </DelayedStatus>
+            ) : (
+              <span className="text-xs text-muted-foreground">총 {activityTotalCount}건</span>
+            )
           )}
         </div>
         {/* Filters */}
