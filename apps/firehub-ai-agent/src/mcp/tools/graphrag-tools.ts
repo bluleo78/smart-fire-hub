@@ -1,7 +1,7 @@
 // GraphRAG 적재/질의 MCP 도구. register 규약: (apiClient, safeTool, jsonResult) => Tool[]
 import { z } from 'zod/v4';
 import type { FireHubApiClient } from '../api-client.js';
-import type { ReviewItem } from '../api-client/review-api.js';
+import type { PropertyDefinition, ReviewItem } from '../api-client/review-api.js';
 import type { SafeToolFn, JsonResultFn, GraphragCredentials } from '../firehub-mcp-server.js';
 import { policyBlockedOf } from '../policy-blocked.js';
 import { searchDisabledResult } from '../api-client/platform-db-api.js';
@@ -96,7 +96,8 @@ export function summarizeReviewItem(item: {
   const p = currentPayload(item);
   const s = (k: string) => (p[k] == null ? '' : String(p[k]));
   // 속성 단위(WD-1900) — number 속성의 정정값 기준이므로 number 일 때만 보인다.
-  const unit = item.itemType === 'property' && s('dataType') === 'number' ? s('unit') : '';
+  // 타입은 api 처럼 대소문자 구분 없이 본다 — 옛 항목의 단위를 빠뜨리면 보인 정의가 어긋나 승인이 막힌다(WD-1927).
+  const unit = item.itemType === 'property' && s('dataType').toLowerCase() === 'number' ? s('unit') : '';
   let summary: string;
   switch (item.itemType) {
     case 'synonym':
@@ -118,7 +119,15 @@ export function summarizeReviewItem(item: {
     id: item.id, itemType: item.itemType, status: item.status, datasetId: item.datasetId,
     confidence: item.signalScore, reason: item.reason, createdAt: item.createdAt, summary,
     // 속성 항목 승인은 정정값이 필요하므로 원문을 별도 필드로도 노출한다.
-    ...(item.itemType === 'property' ? { rawText: s('rawText') } : {}),
+    // property 는 승인 때 shownProperty 로 그대로 옮겨 보낼 속성 정의다(WD-1927).
+    ...(item.itemType === 'property'
+      ? {
+        rawText: s('rawText'),
+        property: {
+          name: s('propertyName'), dataType: s('dataType'), ...(unit ? { unit } : {}),
+        } satisfies PropertyDefinition,
+      }
+      : {}),
     ...(unit ? { unit } : {}),
     // 처리 불가 사유 — 그대로 싣는다. 모델은 도구 설명대로 사유에 따라 엔티티 항목 먼저 승인·온톨로지 연결 먼저·다시 적재·거부 중 하나를 권한다(WD-1695 리뷰 후속).
     ...(item.blockedReason ? { blockedReason: item.blockedReason } : {}),
@@ -947,12 +956,17 @@ export function registerGraphragTools(
       '검수 항목을 승인해 지식 그래프에 실제로 반영한다(엔티티 병합·속성 설정·엔티티/관계 적재). '
         + '⚠️ 그래프 변경은 되돌릴 수 없으며 거부(reject)로 취소되지 않는다. '
         + '항목마다 사용자의 별도 확인을 받은 뒤 1건씩 호출하라 — 여러 건 일괄 승인 금지. '
-        + 'itemType=property 항목은 정정값(correctedValue)이 반드시 필요하다.',
+        + 'itemType=property 항목은 정정값(correctedValue)과 사용자에게 보인 속성 정의(shownProperty)가 반드시 필요하다. '
+        // WD-1927: 서버 409 — 옛 단위로 받은 정정값을 새 정의에 그대로 저장하지 않게 한다.
+        + '속성 정의가 바뀌었다는 오류면 graphrag_list_review_items 를 다시 조회해 새 정의를 사용자에게 보이고 정정값을 다시 확인받은 뒤 호출하라.',
       {
         id: z.number().describe('승인할 검수 항목 ID'),
         correctedValue: z.string().optional().describe('속성 정규화 항목의 정정값(itemType=property 에서 필수). number 속성은 속성에 정한 단위 기준 숫자 — 단위가 만원이면 3천만원은 3000'),
+        shownProperty: z.object({ name: z.string(), dataType: z.string(), unit: z.string().optional() }).optional()
+          .describe('속성 정규화 항목에서 필수. graphrag_list_review_items 의 property 중 사용자에게 보여 확인받은 값을 그대로 옮긴다. '
+            + '승인 직전에 목록을 다시 읽어 바뀐 값으로 채우지 않는다'),
       },
-      async (args: { id: number; correctedValue?: string }) => {
+      async (args: { id: number; correctedValue?: string; shownProperty?: PropertyDefinition }) => {
         // 항목 타입을 **먼저 확정**한 뒤 인자 정합성을 본다.
         // 조건부로만 검사하면, correctedValue 를 들고 synonym 항목을 승인하는 경우
         // 백엔드가 그 값을 조용히 무시한 채 엔티티를 병합해 버린다(비가역 오적재).
@@ -974,7 +988,8 @@ export function registerGraphragTools(
               + `(${summary.summary}). `
               // 단위를 함께 알려야 모델이 원 단위로 환산한 값을 넣지 않는다(WD-1900).
               + (summary.unit ? `정정값은 ${summary.unit} 기준 숫자입니다. ` : '')
-              + '사용자에게 정정값을 확인한 뒤 다시 호출하세요.',
+              // 이 오류에는 지금 정의가 실린다 — 사용자에게 보이지 않고 shownProperty 로 옮겨 적지 않게 한다(WD-1927).
+              + '이 속성 정의를 사용자에게 보이고 정정값을 확인받은 뒤, 보인 정의를 shownProperty 로 함께 넘겨 다시 호출하세요.',
           );
         }
         if (target.itemType !== 'property' && hasCorrected) {
@@ -983,7 +998,17 @@ export function registerGraphragTools(
               + '(백엔드가 값을 무시한 채 그대로 반영하므로 오적재 위험). 정정값 없이 다시 호출하세요.',
           );
         }
-        const decided = await apiClient.approveReviewItem(args.id, args.correctedValue);
+        // 방금 읽은 target 의 정의로 채우지 않는다 — 사용자가 보지 않은 정의가 실리면 서버 비교가 무의미해진다(WD-1927).
+        // 같은 이유로 오류에도 지금 정의를 싣지 않고 목록을 다시 보게 한다.
+        if (target.itemType === 'property' && !args.shownProperty) {
+          throw new Error(
+            '속성 정규화 승인에는 사용자에게 보인 속성 정의(shownProperty)가 필요합니다. '
+              + 'graphrag_list_review_items 로 항목을 다시 조회해 property 를 사용자에게 보이고, 정정값을 확인받은 뒤 그 값을 shownProperty 로 넘기세요.',
+          );
+        }
+        const decided = await apiClient.approveReviewItem(
+          args.id, args.correctedValue, target.itemType === 'property' ? args.shownProperty : undefined,
+        );
         return jsonResult(summarizeReviewItem(normalizeReviewItem(decided)));
       },
     ),

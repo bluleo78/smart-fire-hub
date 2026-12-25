@@ -59,7 +59,7 @@ import {
 } from './api-client/dataset-search-api.js';
 import { createGraphSourceApi, type ChunkContent } from './api-client/graph-source-api.js';
 import { createPlatformDbApi, type PlatformDbCapabilities, type SearchMode } from './api-client/platform-db-api.js';
-import { createReviewApi } from './api-client/review-api.js';
+import { createReviewApi, type PropertyDefinition } from './api-client/review-api.js';
 import {
   createFileObjectApi,
   type ObjectItem,
@@ -1076,8 +1076,8 @@ export class FireHubApiClient {
   }
 
   /** 검수 승인 — 그래프를 실제로 변경한다(비가역). */
-  approveReviewItem(id: number, correctedValue?: string) {
-    return this._review.approveReviewItem(id, correctedValue);
+  approveReviewItem(id: number, correctedValue?: string, shownProperty?: PropertyDefinition) {
+    return this._review.approveReviewItem(id, correctedValue, shownProperty);
   }
 
   /** 검수 거부 — 그래프 변경 없이 상태만 갱신. */

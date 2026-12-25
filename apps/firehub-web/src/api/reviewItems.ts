@@ -1,4 +1,4 @@
-import type { EvidenceChunk, ReviewItemResponse, ReviewItemType } from '../types/reviewItem';
+import type { EvidenceChunk, PropertyDefinition, ReviewItemResponse, ReviewItemType } from '../types/reviewItem';
 import { client } from './client';
 
 /** 키셋 커서 — 직전 페이지 마지막 행의 (createdAt, id). createdAt 은 서버 문자열 그대로 되돌려 보낸다(WD-1721). */
@@ -17,8 +17,9 @@ export const reviewItemsApi = {
         ...(size != null ? { size, ...after } : {}),
       },
     }),
-  approve: (id: number, correctedValue?: string) =>
-    client.post<ReviewItemResponse>(`/graphrag/review-items/${id}/approve`, { correctedValue }),
+  // (WD-1927) shownProperty 는 속성 항목에서 사람이 본 정의 — 지금 정의와 다르면 서버가 저장하지 않고 409 로 알린다
+  approve: (id: number, correctedValue?: string, shownProperty?: PropertyDefinition) =>
+    client.post<ReviewItemResponse>(`/graphrag/review-items/${id}/approve`, { correctedValue, shownProperty }),
   reject: (id: number) => client.post<ReviewItemResponse>(`/graphrag/review-items/${id}/reject`),
   getEvidence: (id: number) => client.get<EvidenceChunk[]>(`/graphrag/review-items/${id}/evidence`),
 };

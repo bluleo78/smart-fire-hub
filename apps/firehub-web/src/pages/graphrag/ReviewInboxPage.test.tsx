@@ -1276,6 +1276,100 @@ describe('등록 뒤 바뀐 속성 정의 (WD-1920)', () => {
   });
 });
 
+describe('확인하는 사이 바뀐 속성 정의 (WD-1927)', () => {
+  const PAYLOAD = { entityKey: '3:창고 화재', entityType: 'Incident', propertyName: '피해액', dataType: 'number' as const, rawText: '수천만원대', unit: '만원', sourceChunkIds: [7] };
+
+  /** 정정값 3000 을 넣고 확인 창을 거쳐 확정한다 */
+  async function confirmCorrection(user: ReturnType<typeof renderInbox>['user']) {
+    await fill(user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '3000');
+    await user.click(verbButton('정정 적용'));
+    await user.click(confirmAction());
+  }
+
+  /** 항목 하나를 정정 적용하고 승인 요청 본문을 돌려준다 */
+  async function approvedBody(item: ReviewItemResponse) {
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => ({ ...item, status: 'approved' }));
+    const view = renderInbox([simpleList({ items: [item] }).handler, approve.handler]);
+    await confirmCorrection(view.user);
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    return approve.calls[0].body;
+  }
+
+  it('정정 적용은 확인 창에 보인 정의를 함께 보낸다', async () => {
+    const body = await approvedBody(createPropertyReviewItem({
+      payload: PAYLOAD,
+      currentProperty: { name: '손해액', dataType: 'number', unit: '원' },
+    }));
+    expect(body).toEqual({ correctedValue: '3000', shownProperty: { name: '손해액', dataType: 'number', unit: '원' } });
+  });
+
+  it('지금 정의가 없는 옛 항목은 등록 때 정의를 보낸다', async () => {
+    const body = await approvedBody(createPropertyReviewItem({ payload: PAYLOAD }));
+    expect(body).toEqual({ correctedValue: '3000', shownProperty: { name: '피해액', dataType: 'number', unit: '만원' } });
+  });
+
+  it('대문자 타입의 옛 숫자 항목도 단위를 보이고 그 정의를 보낸다', async () => {
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => createPropertyReviewItem({ status: 'approved' }));
+    const item = createPropertyReviewItem({ payload: { ...PAYLOAD, dataType: 'NUMBER' as 'number' } });
+    const view = renderInbox([simpleList({ items: [item] }).handler, approve.handler]);
+    await waitFor(() => expect(table()).toHaveTextContent('단위: 만원'));
+    await confirmCorrection(view.user);
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    expect(approve.calls[0].body).toEqual({ correctedValue: '3000', shownProperty: { name: '피해액', dataType: 'number', unit: '만원' } });
+  });
+
+  it('정의가 바뀌었다는 409 면 문구를 알리고 새 정의와 입력값을 보인다', async () => {
+    const message = '확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다. 지금 정의는 「손해액」(숫자, 단위 원)입니다. 정정값을 다시 확인해 주세요.';
+    const holder = { items: [createPropertyReviewItem({ payload: PAYLOAD, currentProperty: { name: '손해액', dataType: 'number', unit: '만원' } })] };
+    let count = 0;
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => {
+      count += 1;
+      if (count > 1) return createPropertyReviewItem({ status: 'approved' });
+      holder.items = [createPropertyReviewItem({ payload: PAYLOAD, currentProperty: { name: '손해액', dataType: 'number', unit: '원' } })];
+      return errorResponse(409, message);
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler]);
+
+    await confirmCorrection(view.user);
+    await findToast(message);
+    await waitFor(() => expect(table()).toHaveTextContent('단위: 원'));
+    expect(screen.getByPlaceholderText('정정 숫자(쉼표·단위 없이)')).toHaveValue('3000');
+
+    // 새 정의를 본 뒤 다시 확정하면 그 정의가 실린다
+    await view.user.click(verbButton('정정 적용'));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(2));
+    expect(approve.calls[1].body).toEqual({ correctedValue: '3000', shownProperty: { name: '손해액', dataType: 'number', unit: '원' } });
+  });
+
+  it('확인 창을 연 사이 목록의 정의가 바뀌어도 창에 보인 정의를 보낸다', async () => {
+    const holder = { items: [createPropertyReviewItem({ payload: PAYLOAD, currentProperty: { name: '손해액', dataType: 'number', unit: '만원' } })] };
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => createPropertyReviewItem({ status: 'approved' }));
+    const view = renderInbox([simpleList(holder).handler, approve.handler]);
+
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '3000');
+    await view.user.click(verbButton('정정 적용'));
+    holder.items = [createPropertyReviewItem({ payload: PAYLOAD, currentProperty: { name: '손해액', dataType: 'number', unit: '원' } })];
+    await act(() => view.queryClient.invalidateQueries());
+    await waitFor(() => expect(table()).toHaveTextContent('단위: 원'));
+
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    expect(approve.calls[0].body).toEqual({ correctedValue: '3000', shownProperty: { name: '손해액', dataType: 'number', unit: '만원' } });
+  });
+
+  it('속성이 아닌 항목은 정의를 보내지 않는다', async () => {
+    const approve = captureRequests('post', `${LIST}/3/approve`, () => createEntityReviewItem({ status: 'approved' }));
+    const view = renderInbox([simpleList({ items: [createEntityReviewItem()] }).handler, approve.handler]);
+
+    expect(await screen.findByText('노후 배선 추정')).toBeInTheDocument();
+    await view.user.click(verbButton('적재'));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    expect(approve.calls[0].body ?? {}).not.toHaveProperty('shownProperty');
+  });
+});
+
 describe('원문 근거 패널', () => {
   /** 근거를 여는 속성 항목(id 2) — 근거 URL 도 그 id 에서 만든다 */
   const ITEM = createPropertyReviewItem();

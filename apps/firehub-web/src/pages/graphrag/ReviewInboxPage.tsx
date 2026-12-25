@@ -41,7 +41,7 @@ import { validatePropertyCorrection } from '@/lib/property-correction';
 import { hasVisibleText, stripEdgeSpace } from '@/lib/text-rules';
 import { eulReul, euroRo, waGwa } from '@/lib/utils';
 import type {
-  EntityPayload, PropertyPayload, RelationPayload, ReviewItemResponse, ReviewItemType, SynonymPayload,
+  EntityPayload, PropertyDefinition, PropertyPayload, RelationPayload, ReviewItemResponse, ReviewItemType, SynonymPayload,
 } from '@/types/reviewItem';
 
 // signal_type(DB enum) → 검수자용 한국어 레이블(#314).
@@ -138,12 +138,24 @@ function entityDisplayName(p: PropertyPayload): string {
  * 속성 행이 보일 payload — 이름·타입·단위는 등록 때 값이 아니라 지금 지식 모델의 값이다(WD-1920).
  * 승인은 지금 정의로 저장하므로, 등록 때 이름을 보이면 두 속성의 이름을 맞바꾼 경우 확인한 것과 다른 속성에 저장된다.
  * 지금 정의를 찾지 못한 항목(삭제·온톨로지 미연결)은 등록 때 값 그대로다.
+ * 타입은 소문자로 맞춘다 — 서버는 옛 항목의 'NUMBER' 도 숫자로 보고 단위를 견주므로, 화면도 숫자로 보여야 단위가 가려지지 않는다(WD-1927).
  */
 function propertyPayload(row: ReviewItemResponse): PropertyPayload {
   const p = row.payload as PropertyPayload;
   const cur = row.currentProperty;
+  const dataType = (cur ?? p).dataType?.toLowerCase() as PropertyPayload['dataType'];
   // 단위가 없어졌으면 등록 때 단위가 남지 않게 undefined 로 덮는다
-  return cur ? { ...p, propertyName: cur.name, dataType: cur.dataType, unit: cur.unit } : p;
+  return cur ? { ...p, propertyName: cur.name, dataType, unit: cur.unit } : { ...p, dataType };
+}
+
+/**
+ * 승인 요청에 실을 「사람이 본 속성 정의」 — 속성 항목이 아니면 없음(WD-1927).
+ * 화면·확인 창과 같은 propertyPayload 에서 뽑아, 보인 것과 보내는 것이 갈라지지 않게 한다.
+ */
+function shownDefinition(row: ReviewItemResponse): PropertyDefinition | undefined {
+  if (row.itemType !== 'property_normalization') return undefined;
+  const p = propertyPayload(row);
+  return { name: p.propertyName, dataType: p.dataType, unit: p.unit };
 }
 
 /**
@@ -574,10 +586,10 @@ export default function ReviewInboxPage() {
     }
   };
 
-  const doApprove = (id: number, correctedValue?: string) =>
+  const doApprove = (id: number, correctedValue?: string, shownProperty?: PropertyDefinition) =>
     runDecision(id, async () => {
       try {
-        const result = await approve.mutateAsync({ id, correctedValue });
+        const result = await approve.mutateAsync({ id, correctedValue, shownProperty });
         // 성공 응답 뒤에 지운다 — 요청 전에 지우면 실패 때 입력이 유실된다(WD-1655)
         clearCorrection(id);
         // (WD-1668) 이름이 다른 기존 노드에 합쳐졌으면(mergedIntoName) 새 노드가 생기지 않았음을 알려 「적재했는데 안 보임」 혼동을 막는다.
@@ -602,7 +614,8 @@ export default function ReviewInboxPage() {
     const target = confirmTarget;
     if (!target) return;
     setConfirmTarget(null);
-    if (target.action === 'approve') void doApprove(target.row.id, target.correctedValue);
+    // (WD-1927) 정의는 확인 창을 연 때의 행에서 뽑는다 — 최신 목록에서 다시 찾으면 사람이 보지 않은 정의가 실린다
+    if (target.action === 'approve') void doApprove(target.row.id, target.correctedValue, shownDefinition(target.row));
     else void doReject(target.row.id);
   };
 

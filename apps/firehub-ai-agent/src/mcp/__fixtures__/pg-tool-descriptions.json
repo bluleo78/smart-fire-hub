@@ -1761,7 +1761,7 @@
     }
   },
   "graphrag_approve_review_item": {
-    "description": "검수 항목을 승인해 지식 그래프에 실제로 반영한다(엔티티 병합·속성 설정·엔티티/관계 적재). ⚠️ 그래프 변경은 되돌릴 수 없으며 거부(reject)로 취소되지 않는다. 항목마다 사용자의 별도 확인을 받은 뒤 1건씩 호출하라 — 여러 건 일괄 승인 금지. itemType=property 항목은 정정값(correctedValue)이 반드시 필요하다.",
+    "description": "검수 항목을 승인해 지식 그래프에 실제로 반영한다(엔티티 병합·속성 설정·엔티티/관계 적재). ⚠️ 그래프 변경은 되돌릴 수 없으며 거부(reject)로 취소되지 않는다. 항목마다 사용자의 별도 확인을 받은 뒤 1건씩 호출하라 — 여러 건 일괄 승인 금지. itemType=property 항목은 정정값(correctedValue)과 사용자에게 보인 속성 정의(shownProperty)가 반드시 필요하다. 속성 정의가 바뀌었다는 오류면 graphrag_list_review_items 를 다시 조회해 새 정의를 사용자에게 보이고 정정값을 다시 확인받은 뒤 호출하라.",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1773,6 +1773,26 @@
         "correctedValue": {
           "description": "속성 정규화 항목의 정정값(itemType=property 에서 필수). number 속성은 속성에 정한 단위 기준 숫자 — 단위가 만원이면 3천만원은 3000",
           "type": "string"
+        },
+        "shownProperty": {
+          "description": "속성 정규화 항목에서 필수. graphrag_list_review_items 의 property 중 사용자에게 보여 확인받은 값을 그대로 옮긴다. 승인 직전에 목록을 다시 읽어 바뀐 값으로 채우지 않는다",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "dataType": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "dataType"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

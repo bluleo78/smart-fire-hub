@@ -13,6 +13,7 @@ import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
+import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.ontology.OntologyRules;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
@@ -32,6 +33,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -1175,13 +1177,16 @@ public class ReviewItemService {
    * <p>이 트랜잭션은 ai-agent 를 부르는 동안 DB 연결을 쥐므로 {@link ReviewApprovalGate} 허가를 <b>트랜잭션을 열기 전에</b>
    * 받는다(WD-1888) — 안에서 기다리면 기다리는 승인도 연결을 쥐어 풀이 마른다. 같은 이유로 이 메서드를 트랜잭션 안에서 부르지 않는다. 자리가 없으면 429.
    */
-  public ReviewItemResponse approve(long id, String correctedValue, long userId) {
+  public ReviewItemResponse approve(
+      long id, String correctedValue, CurrentProperty shownProperty, long userId) {
     try {
       // 트랜잭션은 doApprove 구간만 — 예외가 나면 롤백되고 행 잠금도 풀린 뒤 아래 재확인을 한다.
       // 기다려야 하면 이미 처리됐거나 볼 수 없는 항목을 먼저 걸러 바로 409·404 를 준다(WD-1888). 확정은 잠금 뒤 다시 한다.
       return approvalGate.run(
           () -> getPendingOrThrow(id),
-          () -> transactionTemplate.execute(status -> doApprove(id, correctedValue, userId)));
+          () ->
+              transactionTemplate.execute(
+                  status -> doApprove(id, correctedValue, shownProperty, userId)));
     } catch (GraphMutationClient.GraphTargetMissingException e) {
       // ai-agent 문구에는 내부 key 가 들어 있어 로그에만 남기고, 화면 이름 사유로 바꿔 안내한다(WD-1695).
       log.info("[review-items] 승인 대상 노드 없음(항목 {}): {}", id, e.getMessage());
@@ -1220,7 +1225,8 @@ public class ReviewItemService {
     }
   }
 
-  private ReviewItemResponse doApprove(long id, String correctedValue, long userId) {
+  private ReviewItemResponse doApprove(
+      long id, String correctedValue, CurrentProperty shownProperty, long userId) {
     ReviewItemRecord row = lockPendingOrThrow(id);
     JsonNode p = parse(row.payloadJson());
     // 네 타입 모두 datasetId가 필수다(사유는 requireDatasetId 문서 참고).
@@ -1273,6 +1279,12 @@ public class ReviewItemService {
               "이 검수 항목의 데이터 타입(dataType="
                   + rawDataType
                   + ")이 text|number|date 가 아니어서 그래프에 반영할 수 없습니다. 거부로 처리해 주세요.");
+        }
+        // 정정값은 사람이 본 정의를 보고 쓴 값이라, 그 사이 정의가 바뀌었으면 저장하지 않는다(WD-1927). 연결이 없으면 견줄 지금 정의가 없다.
+        if (ontologyId.isPresent()) {
+          String unit =
+              writtenProperty == null ? p.path("unit").asString("") : writtenProperty.unit();
+          requireShownDefinition(shownProperty, new CurrentProperty(propertyName, dataType, unit));
         }
         mutationClient.setProperty(
             p.path("entityKey").asString(""),
@@ -1344,6 +1356,30 @@ public class ReviewItemService {
     }
     repo.updateStatus(id, "approved", userId);
     return toResponse(repo.findById(id).orElseThrow(), mergedIntoName, null, writtenProperty);
+  }
+
+  /**
+   * 사람이 본 속성 정의(shown)와 지금 정의(now)가 다르면 409(WD-1927). 단위가 만원에서 원으로 바뀐 속성에 옛 단위로 쓴 값이 조용히 저장되는 일을 막는다.
+   * shown 이 없는 요청은 비교하지 않는다. now 는 저장에 쓸 값 그대로다 — 지금 정의를 찾지 못하는 옛 형식 키는 화면에도 등록 때 값이 보이므로 그 값이 온다. 단위는
+   * 지금 타입이 number 일 때만 보고(다른 타입은 화면에 단위가 없다), 빈 값·공백은 없음과 같다.
+   */
+  private static void requireShownDefinition(CurrentProperty shown, CurrentProperty now) {
+    if (shown == null) return;
+    boolean number = "number".equals(now.dataType());
+    String unit = number ? TextRules.textOrNull(TextRules.strip(now.unit())) : null;
+    if (now.name().equals(shown.name())
+        && now.dataType().equalsIgnoreCase(shown.dataType())
+        && (!number
+            || Objects.equals(unit, TextRules.textOrNull(TextRules.strip(shown.unit()))))) {
+      return;
+    }
+    throw new IllegalStateException(
+        "확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다. 지금 정의는 「"
+            + now.name()
+            + "」("
+            + MappingService.koreanTypeName(now.dataType())
+            + (unit == null ? "" : ", 단위 " + unit)
+            + ")입니다. 정정값을 다시 확인해 주세요.");
   }
 
   /**

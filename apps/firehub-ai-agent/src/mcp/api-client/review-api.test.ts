@@ -176,6 +176,15 @@ describe('review-api — 검수 인박스 소비', () => {
     expect(out.status).toBe('approved');
   });
 
+  it('approveReviewItem 은 shownProperty 를 본문에 싣는다 (WD-1927)', async () => {
+    const shownProperty = { name: '피해액', dataType: 'number', unit: '만원' };
+    const scope = nock('http://api.test')
+      .post('/graphrag/review-items/8/approve', { correctedValue: '3000', shownProperty })
+      .reply(200, { id: 8, status: 'approved' });
+    await api().approveReviewItem(8, '3000', shownProperty);
+    expect(scope.isDone()).toBe(true);
+  });
+
   it('rejectReviewItem 은 본문 없이 POST /{id}/reject 를 호출한다', async () => {
     nock('http://api.test').post('/graphrag/review-items/8/reject').reply(200, { id: 8, status: 'rejected' });
     expect((await api().rejectReviewItem(8)).status).toBe('rejected');

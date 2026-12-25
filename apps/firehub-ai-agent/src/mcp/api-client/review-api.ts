@@ -93,8 +93,9 @@ export function createReviewApi(client: AxiosInstance) {
       return data;
     },
     // 승인 — 그래프를 실제로 변경한 뒤 status 갱신(속성 항목은 correctedValue 필수).
-    async approveReviewItem(id: number, correctedValue?: string): Promise<ReviewItem> {
-      const { data } = await client.post(`/graphrag/review-items/${id}/approve`, { correctedValue });
+    // shownProperty 는 사용자에게 보인 속성 정의 — 지금 정의와 다르면 서버가 저장하지 않고 409 로 알린다(WD-1927).
+    async approveReviewItem(id: number, correctedValue?: string, shownProperty?: PropertyDefinition): Promise<ReviewItem> {
+      const { data } = await client.post(`/graphrag/review-items/${id}/approve`, { correctedValue, shownProperty });
       return data;
     },
     // 거부 — 그래프 변경 없이 status 만 rejected.
@@ -131,5 +132,12 @@ export interface ReviewItem {
   /** 승인할 수 없는 사유(그래프 대상 없음·지식 모델 정의 삭제·이름 길이 초과·병합으로 관계의 양 끝이 같아짐). 판정 요청 시 pending 항목에만 붙는다. */
   blockedReason?: string;
   /** 속성 항목이 가리키는 속성의 지금 이름·타입·단위(WD-1920) — payload 는 등록 때 값이다. 지금 정의를 찾지 못했거나 끝난 항목 목록이면 없다. */
-  currentProperty?: { name: string; dataType: string; unit?: string };
+  currentProperty?: PropertyDefinition;
+}
+
+/** 속성 정의(이름·타입·단위) — 응답의 지금 정의이자, 승인할 때 사용자에게 보인 정의로 되돌려 보내는 모양(WD-1927). */
+export interface PropertyDefinition {
+  name: string;
+  dataType: string;
+  unit?: string;
 }

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { type ReviewItemCursor, reviewItemsApi } from '../../api/reviewItems';
-import type { ReviewItemResponse, ReviewItemType } from '../../types/reviewItem';
+import type { PropertyDefinition, ReviewItemResponse, ReviewItemType } from '../../types/reviewItem';
 import { type ListSyncOptions, shouldPauseListPolling } from './listSync';
 import { ontologyGraphKey } from './useOntology';
 
@@ -115,8 +115,8 @@ export function useReviewItemEvidence(id: number, enabled: boolean) {
 export function useApproveReviewItem() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, correctedValue }: { id: number; correctedValue?: string }) =>
-      reviewItemsApi.approve(id, correctedValue).then((r) => r.data),
+    mutationFn: ({ id, correctedValue, shownProperty }: { id: number; correctedValue?: string; shownProperty?: PropertyDefinition }) =>
+      reviewItemsApi.approve(id, correctedValue, shownProperty).then((r) => r.data),
     // 승인(적재·정정 적용)은 Neo4j 노드를 만든다 — 그래프 탐색 캐시(['ontology','graph',id])도 낡으므로 함께 무효화한다(WD-1691).
     // 거부는 그래프를 바꾸지 않아 아래 useRejectReviewItem 은 검수 목록만 무효화한다.
     // 그래프 무효화는 기다리지 않는다 — 그래프 조회가 살아 있으면 수 MB 를 다시 받는 동안 승인 버튼이 바쁨으로 남는다.

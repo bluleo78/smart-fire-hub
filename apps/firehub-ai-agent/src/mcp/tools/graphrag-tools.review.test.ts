@@ -150,6 +150,36 @@ describe('summarizeReviewItem — 속성 단위 (WD-1900)', () => {
   });
 });
 
+// WD-1927: 승인에 "사용자가 본 정의"를 실어 보내야 하므로 요약이 그 정의를 구조화해 노출한다.
+describe('summarizeReviewItem — 속성 정의 property (WD-1927)', () => {
+  const payload = { ...ITEMS[1].payload, unit: '만원' };
+
+  it('지금 정의가 있으면 지금 정의를 싣는다', () => {
+    const out = summarizeReviewItem({ ...ITEMS[1], payload, currentProperty: { name: '손해액', dataType: 'number', unit: '원' } });
+    expect(out.property).toStrictEqual({ name: '손해액', dataType: 'number', unit: '원' });
+  });
+
+  it('지금 정의가 없으면 등록 때 값을 싣는다', () => {
+    const out = summarizeReviewItem({ ...ITEMS[1], payload });
+    expect(out.property).toStrictEqual({ name: '피해액', dataType: 'number', unit: '만원' });
+  });
+
+  it('숫자가 아니면 unit 키가 없다', () => {
+    const out = summarizeReviewItem({ ...ITEMS[1], payload: { ...payload, dataType: 'date' } });
+    expect(out.property).toStrictEqual({ name: '피해액', dataType: 'date' });
+  });
+
+  // api 는 타입을 대소문자 구분 없이 견주고 숫자면 단위도 본다 — 옛 항목에서 단위를 빠뜨리면 승인이 계속 막힌다.
+  it('대문자 타입의 옛 숫자 항목도 단위를 싣는다', () => {
+    const out = summarizeReviewItem({ ...ITEMS[1], payload: { ...payload, dataType: 'NUMBER' } });
+    expect(out.property).toStrictEqual({ name: '피해액', dataType: 'NUMBER', unit: '만원' });
+  });
+
+  it('속성이 아닌 항목에는 property 키가 없다', () => {
+    for (const item of [ITEMS[0], ITEMS[2], ITEMS[3]]) expect(summarizeReviewItem(item)).not.toHaveProperty('property');
+  });
+});
+
 describe('graphrag_list_review_items', () => {
   it('필터를 그대로 전달하고 정규화된 항목을 반환한다', async () => {
     const client = baseClient();
@@ -220,7 +250,7 @@ describe('graphrag_approve_review_item', () => {
   it('비-property 항목은 정정값 없이 승인한다', async () => {
     const client = baseClient();
     const out = await findTool(client, 'graphrag_approve_review_item').handler({ id: 1 });
-    expect(client.approveReviewItem).toHaveBeenCalledWith(1, undefined);
+    expect(client.approveReviewItem).toHaveBeenCalledWith(1, undefined, undefined);
     // 승인 내부의 대상 확인 조회는 판정(checkTargets)을 켜지 않는다 — 인자 둘만.
     expect(client.listReviewItems).toHaveBeenCalledWith('pending');
     expect(out.status).toBe('approved');
@@ -240,7 +270,7 @@ describe('graphrag_approve_review_item', () => {
     const client = baseClient({ listReviewItems: vi.fn().mockResolvedValue([item]) });
     await expect(
       findTool(client, 'graphrag_approve_review_item').handler({ id: 2 }),
-    ).rejects.toThrow('정정값은 만원 기준 숫자입니다');
+    ).rejects.toThrow(/정정값은 만원 기준 숫자입니다.*사용자에게 보이고.*shownProperty/);
   });
 
   it('단위 없는 항목의 누락 오류에는 기준 단위 안내가 없다 (WD-1900)', async () => {
@@ -250,10 +280,49 @@ describe('graphrag_approve_review_item', () => {
     ).rejects.toThrow(expect.objectContaining({ message: expect.not.stringContaining('기준 숫자') }));
   });
 
-  it('property 항목도 정정값이 있으면 승인한다', async () => {
+  it('property 항목도 정정값과 보인 정의가 있으면 승인한다', async () => {
     const client = baseClient();
-    await findTool(client, 'graphrag_approve_review_item').handler({ id: 2, correctedValue: '120000000' });
-    expect(client.approveReviewItem).toHaveBeenCalledWith(2, '120000000');
+    const shownProperty = { name: '피해액', dataType: 'number' };
+    await findTool(client, 'graphrag_approve_review_item').handler({ id: 2, correctedValue: '120000000', shownProperty });
+    expect(client.approveReviewItem).toHaveBeenCalledWith(2, '120000000', shownProperty);
+  });
+
+  // WD-1927: 방금 읽은 목록의 정의로 채우면 사용자가 보지 않은 정의가 실려 서버 비교가 무의미해진다.
+  it('지금 정의가 달라도 사용자에게 보인 정의를 그대로 보낸다 (WD-1927)', async () => {
+    const item = { ...RAW_ITEMS[1], currentProperty: { name: '피해액', dataType: 'number', unit: '원' } };
+    const client = baseClient({ listReviewItems: vi.fn().mockResolvedValue([item]) });
+    const shownProperty = { name: '피해액', dataType: 'number' };
+    await findTool(client, 'graphrag_approve_review_item').handler({ id: 2, correctedValue: '120000000', shownProperty });
+    expect(client.approveReviewItem).toHaveBeenCalledWith(2, '120000000', shownProperty);
+  });
+
+  it('property 항목에 shownProperty 가 없으면 저장하지 않고 목록을 다시 보라고 한다 (WD-1927)', async () => {
+    const client = baseClient();
+    const approval = findTool(client, 'graphrag_approve_review_item').handler({ id: 2, correctedValue: '120000000' });
+    await expect(approval).rejects.toThrow(/shownProperty.*graphrag_list_review_items/);
+    // 오류에 정의를 실으면 모델이 사용자 확인 없이 옮겨 적는다.
+    await expect(approval).rejects.toThrow(expect.objectContaining({ message: expect.not.stringContaining('"dataType"') }));
+    expect(client.approveReviewItem).not.toHaveBeenCalled();
+  });
+
+  it('property 가 아닌 항목의 shownProperty 는 보내지 않는다 (WD-1927)', async () => {
+    const client = baseClient();
+    await findTool(client, 'graphrag_approve_review_item').handler({ id: 1, shownProperty: { name: 'x', dataType: 'text' } });
+    expect(client.approveReviewItem).toHaveBeenCalledWith(1, undefined, undefined);
+  });
+
+  it('서버의 정의 변경 409 는 그대로 던진다 (WD-1927)', async () => {
+    const conflict = new Error('확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다.');
+    const client = baseClient({ approveReviewItem: vi.fn().mockRejectedValue(conflict) });
+    await expect(findTool(client, 'graphrag_approve_review_item').handler({
+      id: 2, correctedValue: '120000000', shownProperty: { name: '피해액', dataType: 'number' },
+    })).rejects.toBe(conflict);
+  });
+
+  it('도구 설명에 shownProperty 와 정정값 재확인 안내가 있다 (WD-1927)', () => {
+    const { description } = findTool(baseClient(), 'graphrag_approve_review_item');
+    expect(description).toContain('shownProperty');
+    expect(description).toContain('정정값을 다시 확인');
   });
 
   it('공백만 있는 정정값은 누락으로 취급한다', async () => {
