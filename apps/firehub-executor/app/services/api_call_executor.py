@@ -620,7 +620,7 @@ def _collect_extra_headers(auth: dict) -> Dict[str, str]:
 
 
 def _resolve_auth(auth: Optional[dict]) -> _ResolvedAuth:
-    """인증 설정을 푼다 — 키·우선순위는 Java ``ApiCallAuth.resolve`` 와 같다(WD-647).
+    """인증 설정을 푼다 — 키·우선순위·비밀 정리는 Java ``ApiCallAuth.resolve`` 와 같다(WD-647, API 키 공백은 WD-1970).
 
     헤더 이름은 앞뒤 공백(Java 공백 판정)을 뗀다(WD-657) — 인라인 key_name 끝 공백 때문에 실행 전 검사(Java)로 막히거나 공백 든 헤더를
     만들지 않게 한다.
@@ -640,8 +640,11 @@ def _resolve_auth(auth: Optional[dict]) -> _ResolvedAuth:
         username = a.get("username") or ""
         basic_credentials = base64.b64encode(f"{username}:{secret}".encode("utf-8")).decode("ascii")
     else:
-        # API 키는 원문 그대로 보낸다(Java ApiCallAuth.resolve 와 같다).
         secret = a.get("apiKey") or a.get("key_value") or a.get("value") or ""
+        if auth_type == "API_KEY":
+            # API 키는 고른 뒤 앞뒤 공백(Java 공백 판정)을 떼어 보낸다(WD-1970, Java ApiCallAuth.resolve 와 같다) — 공백만인 값도
+            # 골라서 빈 값이 된다. 인라인 설정은 숫자일 수 있어 문자열로 바꾼 뒤 뗀다. 「Bearer」 글자는 키의 일부라 그대로 둔다.
+            secret = str(secret).strip(_JAVA_WHITESPACE)
     return _ResolvedAuth(
         auth_type, placement, header_name, param_name, secret, username, basic_credentials, _collect_extra_headers(a)
     )
@@ -774,7 +777,7 @@ def _apply_resolved_auth(
     """푼 인증(``_resolve_auth``)을 요청 헤더·쿼리에 붙인다 — 실행기는 실행마다 한 번 푼 값을 이것으로 붙인다(WD-657).
 
     키·우선순위·정리는 Java ``ApiCallAuth.resolve`` 와 같다(WD-647). 쿼리 인증(API_KEY + placement=query)은 ``params`` 에
-    넣지 않고 ``(파라미터 이름, 키 원문)`` 을 돌려준다(WD-182) — ``params`` 는 httpx 식으로 인코딩되므로, 키는
+    넣지 않고 ``(파라미터 이름, 인코딩 전 키)`` 를 돌려준다(WD-182) — ``params`` 는 httpx 식으로 인코딩되므로, 키는
     ``_build_request_url`` 이 공용 규칙으로 따로 붙인다. 같은 이름의 정적 파라미터가 있으면 ``params`` 에서 지운다(Java 처럼 그
     이름으로는 키 하나만 나간다 — 위치는 맨 끝). 그 밖에는 None. 추가 인증 헤더(WD-753)는 방식과 상관없이 메인 인증 뒤에 ``headers`` 에 붙는다.
     """

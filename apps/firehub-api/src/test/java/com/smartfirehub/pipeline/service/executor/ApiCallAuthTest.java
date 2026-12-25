@@ -107,9 +107,9 @@ class ApiCallAuthTest {
         .isEqualTo("abc");
     assertThat(ApiCallAuth.resolve(Map.of("authType", "BEARER", "token", "Bearer")).secret())
         .isEmpty();
-    // API 키는 원문 그대로(Python 과 같다)
+    // API 키도 앞뒤 공백을 뗀 값을 보낸다(WD-1970, Python 과 같다)
     assertThat(ApiCallAuth.resolve(Map.of("authType", "API_KEY", "apiKey", " k ")).secret())
-        .isEqualTo(" k ");
+        .isEqualTo("k");
   }
 
   /**

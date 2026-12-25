@@ -919,5 +919,66 @@
         "X-Only": "only-extra-5678"
       }
     }
+  ],
+  "apiKey": [
+    {
+      "name": "leading space stripped",
+      "auth": {
+        "authType": "API_KEY",
+        "apiKey": " abc"
+      },
+      "expected": "abc"
+    },
+    {
+      "name": "both sides stripped for query placement",
+      "auth": {
+        "authType": "API_KEY",
+        "placement": "query",
+        "paramName": "k",
+        "apiKey": " abc\t"
+      },
+      "expected": "abc"
+    },
+    {
+      "name": "inner space kept",
+      "auth": {
+        "authType": "API_KEY",
+        "apiKey": " a b "
+      },
+      "expected": "a b"
+    },
+    {
+      "name": "alternate key stripped",
+      "auth": {
+        "authType": "API_KEY",
+        "key_value": " kv "
+      },
+      "expected": "kv"
+    },
+    {
+      "name": "blank value is chosen then empty",
+      "auth": {
+        "authType": "API_KEY",
+        "apiKey": " ",
+        "value": "v"
+      },
+      "expected": ""
+    },
+    {
+      "name": "bearer word kept",
+      "auth": {
+        "authType": "API_KEY",
+        "apiKey": "Bearer abc"
+      },
+      "expected": "Bearer abc"
+    },
+    {
+      "name": "nbsp is not a java space, kept",
+      "auth": {
+        "authType": "API_KEY",
+        "apiKey": "\u00a0abc"
+      },
+      "expected": "\u00a0abc"
+    }
   ]
 }

@@ -20,6 +20,7 @@ from app.services.api_call_executor import (
     _resolve_mapping,
     _has_next_page,
     _parse_and_map,
+    _resolve_auth,
     execute_api_call,
 )
 from app.services.db_utils import insert_batch
@@ -645,11 +646,16 @@ def test_auth_whitespace_only_names_are_absent():
     ) == ("svc", "k")
 
 
-def test_auth_api_key_value_is_not_stripped():
-    # API 키는 Java 처럼 원문 그대로 보낸다(정리는 BEARER 만).
+def test_auth_api_key_value_is_stripped():
+    # API 키는 Java 처럼 앞뒤 공백을 떼어 보낸다(WD-1970) — 공백이 든 채 저장된 키·인라인 인증도 정리한 값이 나간다.
     headers: Dict[str, str] = {}
     apply_auth({"authType": "API_KEY", "apiKey": " k "}, headers, {})
-    assert headers == {"x-api-key": " k "}
+    assert headers == {"x-api-key": "k"}
+
+
+def test_auth_numeric_api_key_is_sent_as_string():
+    # 인라인 설정의 API 키가 숫자여도 공백 정리에서 예외를 내지 않는다(WD-1970).
+    assert _resolve_auth({"authType": "API_KEY", "apiKey": 1234}).secret == "1234"
 
 
 # ---------------------------------------------------------------------------

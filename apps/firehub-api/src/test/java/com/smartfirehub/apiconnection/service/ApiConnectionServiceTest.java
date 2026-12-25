@@ -2037,6 +2037,23 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
     assertThat(connectionAudits("UPDATE", id)).isEmpty();
   }
 
+  /**
+   * 정리 규칙(WD-1970) 전에 앞뒤 공백째 저장된 API 키에 가린 값을 그대로 되돌려 보내면, 저장값은 공백을 뗀 키로 다시 쓰이지만 보내는 키는 같으므로 「인증 정보
+   * 변경」이 아니다.
+   */
+  @Test
+  void update_maskedEchoOfLegacyPaddedApiKey_isNotCredentialsChange() throws Exception {
+    Long id = saveLegacy("API_KEY", Map.of("headerName", "X-Key", "apiKey", " wd1970-legacy-key "));
+    Map<String, String> masked = apiConnectionService.getById(id).maskedAuthConfig();
+
+    apiConnectionService.update(
+        id, new UpdateApiConnectionRequest(null, null, "API_KEY", masked, null, null), testUserId);
+
+    assertThat(apiConnectionService.getDecryptedAuthConfig(id).get("apiKey"))
+        .isEqualTo("wd1970-legacy-key");
+    assertThat(connectionAudits("UPDATE", id)).isEmpty();
+  }
+
   /** 실제로 새 토큰을 넣으면 여전히 「인증 정보 변경」이다(회귀) — 비교 정리가 진짜 변경을 가리지 않는다. */
   @Test
   void update_realTokenChange_stillCredentialsChange() throws Exception {

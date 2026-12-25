@@ -358,8 +358,8 @@ public class ApiConnectionService {
       Map<String, String> resolved =
           AuthConfigValidator.validateAndNormalize(effectiveAuthType, base);
       encryptedConfig = serializeAndEncrypt(resolved);
-      // 비교는 메모리 안에서만 한다 — 값은 어디에도 남기지 않고 true/false 만 감사에 싣는다. 양쪽을 같은 규칙(authType 키 빼기·토큰 정리·
-      // API_KEY 기본값)으로 맞춰 비교해 뜻이 같은 저장을 변경으로 오판하지 않는다(WD-639).
+      // 비교는 메모리 안에서만 한다 — 값은 어디에도 남기지 않고 true/false 만 감사에 싣는다. 양쪽을 같은 규칙(authType 키 빼기·비밀
+      // 값 정리(토큰·API 키)·API_KEY 기본값)으로 맞춰 비교해 뜻이 같은 저장을 변경으로 오판하지 않는다(WD-639).
       // 저장값을 읽을 수 없었으면(stored == null, WD-772 리뷰) 비교할 수 없다 — 읽을 수 없던 인증 정보를 새 값으로 덮은 것이므로 「바뀜」으로
       // 남긴다(실제 변경을 감사에서 빠뜨리는 쪽보다 낫다). 수정 자체는 막지 않는다.
       credentialsChanged =

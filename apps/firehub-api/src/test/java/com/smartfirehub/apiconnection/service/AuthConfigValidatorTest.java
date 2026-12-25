@@ -63,14 +63,59 @@ class AuthConfigValidatorTest {
     assertThat(normalized).containsEntry("token", expected);
   }
 
-  /** API_KEY 의 키 값은 정리 대상이 아니다 — 「Bearer」 문자열이라도 그대로 둔다. */
+  /** API 키에서는 「Bearer」 글자를 떼지 않는다 — 앞뒤 공백만 정리하고(WD-1970), 「Bearer」 문자열은 키 값 자체로 둔다. */
   @Test
-  void apiKeyValue_notTouched() {
+  void apiKeyValue_bearerWordKept() {
     Map<String, String> normalized =
         AuthConfigValidator.validateAndNormalize(
             "API_KEY", Map.of("headerName", "X-Key", "apiKey", "Bearer"));
 
     assertThat(normalized).containsEntry("apiKey", "Bearer");
+  }
+
+  // ── WD-1970: API 키 앞뒤 공백 정리 ─────────────────────────────────────────────
+
+  /** API 키의 앞뒤 공백은 헤더·쿼리 위치 모두 떼고 저장한다(WD-1970) — 붙여 넣을 때 딸려 온 공백 때문에 인증이 실패하지 않게. */
+  @ParameterizedTest
+  @ValueSource(strings = {" abc", "abc ", " abc ", "\tabc\n"})
+  void apiKeyValue_surroundingSpacesStripped(String raw) {
+    for (Map<String, String> place :
+        List.of(Map.of("headerName", "X-Key"), Map.of("placement", "query", "paramName", "k"))) {
+      Map<String, String> config = new HashMap<>(place);
+      config.put("apiKey", raw);
+      assertThat(AuthConfigValidator.validateAndNormalize("API_KEY", config))
+          .containsEntry("apiKey", "abc");
+    }
+  }
+
+  /** 가운데 공백은 키의 일부라 그대로 두고, 공백만인 키와 가운데 줄바꿈은 거절한다(WD-1970). */
+  @Test
+  void apiKeyValue_innerSpaceKept_blankAndInnerLineBreakRejected() {
+    assertThat(AuthConfigValidator.validateAndNormalize("API_KEY", Map.of("apiKey", " a b ")))
+        .containsEntry("apiKey", "a b");
+    assertThatThrownBy(
+            () -> AuthConfigValidator.validateAndNormalize("API_KEY", Map.of("apiKey", "  ")))
+        .isExactlyInstanceOf(ApiConnectionException.class)
+        .hasMessage("API 키를 입력하세요 (authConfig.apiKey)");
+    assertThatThrownBy(
+            () -> AuthConfigValidator.validateAndNormalize("API_KEY", Map.of("apiKey", "a\nb")))
+        .isExactlyInstanceOf(ApiConnectionException.class)
+        .hasMessage("API 키에 줄바꿈을 넣을 수 없습니다 — 한 줄로 입력하세요");
+  }
+
+  /** 공백이 든 채 저장된 키를 정리한 같은 값으로 다시 저장해도 인증 정보 변경이 아니다(WD-1970). */
+  @Test
+  void comparableConfig_apiKeySpacesAreSameConfig() {
+    assertThat(AuthConfigValidator.comparableConfig("API_KEY", Map.of("apiKey", " k ")))
+        .isEqualTo(AuthConfigValidator.comparableConfig("API_KEY", Map.of("apiKey", "k")));
+  }
+
+  /** BASIC 비밀번호·방식 없음은 원문 그대로, 값이 없으면 null 이다(WD-1970). */
+  @Test
+  void normalizeSecret_basicAndUnknownKeptAsIs() {
+    assertThat(AuthConfigValidator.normalizeSecret("BASIC", " p ")).isEqualTo(" p ");
+    assertThat(AuthConfigValidator.normalizeSecret(null, " p ")).isEqualTo(" p ");
+    assertThat(AuthConfigValidator.normalizeSecret("API_KEY", null)).isNull();
   }
 
   /** 비밀 필드가 비면(정리한 뒤 기준) 헤더 이름·줄바꿈 등 다른 사유보다 「… 입력하세요」 가 먼저다(WD-623). config 가 null 이어도 같다. */
