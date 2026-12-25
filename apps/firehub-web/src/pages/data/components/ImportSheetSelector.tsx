@@ -13,6 +13,8 @@ interface ImportSheetSelectorProps {
   /** 미리보기 재요청·검증 중이면 선택을 막는다 */
   disabled: boolean;
   onSheetChange: (sheetName: string) => void;
+  /** 마운트 때 켜져 있으면 선택 상자에 초점을 한 번 준다 — 빈 시트로 2단계에 들어온 경우 (WD-1995) */
+  focusOnMount?: boolean;
 }
 
 /**
@@ -22,14 +24,17 @@ interface ImportSheetSelectorProps {
  * - 시트가 1장: 읽기 전용 안내 한 줄
  * - CSV(시트 정보 없음): 표시하지 않음
  */
-export function ImportSheetSelector({ sheets, sheetName, disabled, onSheetChange }: ImportSheetSelectorProps) {
+export function ImportSheetSelector({ sheets, sheetName, disabled, onSheetChange, focusOnMount = false }: ImportSheetSelectorProps) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const wasDisabled = useRef(disabled);
+  const pendingMountFocus = useRef(focusOnMount);
 
   // 미리보기 재요청 동안 트리거가 비활성화되면 포커스가 body(건너뛰기 뒤면 본문 main — isFocusLost, WD-968)로 빠진다 — 끝나면 트리거로 돌려 놓아
   // 키보드·스크린리더 사용자가 위치를 잃지 않게 한다. (다른 곳으로 포커스를 옮긴 경우는 건드리지 않는다)
+  // focusOnMount 의 초점도 여기서 준다 — 미리보기 직후에는 잠깐 비활성으로 뜰 수 있어, 처음으로 활성이 되는 때를 기다린다 (WD-1995)
   useEffect(() => {
-    if (wasDisabled.current && !disabled && isFocusLost()) {
+    if (!disabled && (pendingMountFocus.current || (wasDisabled.current && isFocusLost()))) {
+      pendingMountFocus.current = false;
       triggerRef.current?.focus();
     }
     wasDisabled.current = disabled;

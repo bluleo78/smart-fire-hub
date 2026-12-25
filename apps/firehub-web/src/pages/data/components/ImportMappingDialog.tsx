@@ -1,7 +1,8 @@
-import { Loader2 } from 'lucide-react';
+import { AlertTriangle, Loader2 } from 'lucide-react';
 
 import { Button } from '../../../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
+import { InlineBanner } from '../../../components/ui/inline-banner';
 import type { DatasetColumnResponse } from '../../../types/dataset';
 import { useImportDialog } from '../hooks/useImportDialog';
 import { FileUploadZone } from './FileUploadZone';
@@ -54,6 +55,11 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
           // WD-1123: 낮은 뷰포트에서 업로드 영역이 잘리지 않게 매핑 단계처럼 안쪽에서 스크롤한다.
           <div className="relative min-h-24 flex-1 space-y-4 overflow-y-auto">
             <FileUploadZone onFileSelect={handlers.fileSelect} disabled={status.isPreviewing} />
+            {derived.isFileEmpty && (
+              <InlineBanner icon={<AlertTriangle />} title="가져올 데이터를 찾지 못했습니다">
+                파일이나 그 첫 행이 비어 있습니다. 첫 행에 열 이름이 있는 다른 파일을 골라 주세요.
+              </InlineBanner>
+            )}
             {status.isPreviewing && (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -74,6 +80,7 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
               {/*
                * 엑셀이면 어느 시트를 가져오는지 맨 위에 보여 준다(WD-253). 시트를 바꿔 미리보기를 다시 받는 동안에도
                * 아래 매핑 표를 언마운트하지 않는다 — 표가 다시 마운트되면 제목으로 포커스를 끌어가기 때문(#330).
+               * 빈 시트는 예외다: 표가 없으므로, 빈 시트에서 내용 있는 시트로 바꾸면 처음 들어올 때처럼 제목이 포커스를 받는다 (WD-1995).
                */}
               <ImportSheetSelector
                 sheets={previewData.sheets}
@@ -81,42 +88,53 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
                 // 검증 중에도 잠근다 — 검증 응답이 시트를 바꾼 뒤에 도착해 새 시트 화면에 이전 시트 결과가 섞이지 않게 한다
                 disabled={status.isPreviewing || status.isValidating}
                 onSheetChange={handlers.sheetChange}
+                // 빈 시트에는 초점을 받을 「컬럼 매핑」 제목이 없어 선택 상자가 대신 받는다 (WD-1995)
+                focusOnMount={derived.isSheetEmpty}
               />
 
-              <ImportMappingTable
-                suggestedMappings={previewData.suggestedMappings}
-                mappings={mappings}
-                hasUnmappedRequired={derived.hasUnmappedRequired}
-                hasAnyMapping={derived.hasAnyMapping}
-                unmappedRequired={derived.unmappedRequired}
-                getAvailableDatasetColumns={derived.getAvailableDatasetColumns}
-                unmappableColumns={derived.unmappableColumns}
-                onMappingChange={handlers.mappingChange}
-              />
+              {/* 빈 시트는 매핑할 것이 없어 시트 선택과 안내만 남긴다 (WD-1995) */}
+              {derived.isSheetEmpty ? (
+                <InlineBanner icon={<AlertTriangle />} title="이 시트에서 가져올 데이터를 찾지 못했습니다">
+                  시트나 그 첫 행이 비어 있습니다. 다른 시트를 고르거나, 창을 닫고 첫 행에 열 이름이 있는 파일을 올려 주세요.
+                </InlineBanner>
+              ) : (
+                <>
+                  <ImportMappingTable
+                    suggestedMappings={previewData.suggestedMappings}
+                    mappings={mappings}
+                    hasUnmappedRequired={derived.hasUnmappedRequired}
+                    hasAnyMapping={derived.hasAnyMapping}
+                    unmappedRequired={derived.unmappedRequired}
+                    getAvailableDatasetColumns={derived.getAvailableDatasetColumns}
+                    unmappableColumns={derived.unmappableColumns}
+                    onMappingChange={handlers.mappingChange}
+                  />
 
-              <ImportModeSelector
-                importMode={importMode}
-                hasPrimaryKey={derived.hasPrimaryKey}
-                onModeChange={setImportMode}
-              />
+                  <ImportModeSelector
+                    importMode={importMode}
+                    hasPrimaryKey={derived.hasPrimaryKey}
+                    onModeChange={setImportMode}
+                  />
 
-              <ImportSamplePreview
-                previewData={previewData}
-                mappings={mappings}
-                datasetColumns={props.datasetColumns}
-              />
+                  <ImportSamplePreview
+                    previewData={previewData}
+                    mappings={mappings}
+                    datasetColumns={props.datasetColumns}
+                  />
 
-              <ImportValidationSection
-                validationResult={validationResult}
-                showAllErrors={showAllErrors}
-                displayedErrors={derived.displayedErrors}
-                hasUnmappedRequired={derived.hasUnmappedRequired}
-                hasAnyMapping={derived.hasAnyMapping}
-                isValidating={status.isValidating}
-                isPreviewing={status.isPreviewing}
-                onValidate={handlers.validate}
-                onShowAllErrors={setShowAllErrors}
-              />
+                  <ImportValidationSection
+                    validationResult={validationResult}
+                    showAllErrors={showAllErrors}
+                    displayedErrors={derived.displayedErrors}
+                    hasUnmappedRequired={derived.hasUnmappedRequired}
+                    hasAnyMapping={derived.hasAnyMapping}
+                    isValidating={status.isValidating}
+                    isPreviewing={status.isPreviewing}
+                    onValidate={handlers.validate}
+                    onShowAllErrors={setShowAllErrors}
+                  />
+                </>
+              )}
             </div>
 
             {/*

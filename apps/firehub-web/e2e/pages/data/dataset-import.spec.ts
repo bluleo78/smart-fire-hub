@@ -20,6 +20,8 @@ const DATASET_ID = 1;
 /** E2E 픽스처 디렉토리에 있는 실제 CSV 파일 경로 */
 const CSV_FILE = path.join(fileURLToPath(new URL('.', import.meta.url)), '../../fixtures/fire-incidents-sample.csv');
 
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
 /** 임포트 미리보기 응답 — suggestedMappings 가 매핑 테이블에 렌더링된다 */
 function createPreviewResponse() {
   return {
@@ -288,6 +290,44 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
     // 수정 전에는 다이얼로그 컨테이너 <div>에 포커스가 남아 내용 교체가 고지되지 않았다.
     const heading = page.getByRole('dialog').getByRole('heading', { name: '컬럼 매핑' });
     await expect(heading).toBeFocused();
+  });
+
+  test('WD-1995 빈 시트에는 제목이 없어 2단계 진입 포커스가 시트 선택 상자로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupImportMocks(page);
+    const sheets = [
+      { name: '빈 시트', hidden: false },
+      { name: '데이터', hidden: false },
+    ];
+    const empty = { fileHeaders: [], sampleRows: [], suggestedMappings: [], totalRows: 0, sheetName: '빈 시트', sheets };
+    const filled = { ...createPreviewResponse(), sheetName: '데이터', sheets };
+    // 요청 본문의 시트 이름으로 응답을 고른다 — 처음 올릴 때는 시트 이름이 없고 서버가 첫 시트를 준다
+    await page.route(
+      (url) => url.pathname === `/api/v1/datasets/${DATASET_ID}/imports/preview`,
+      (route) => {
+        const wantsData = (route.request().postDataBuffer()?.toString('utf8') ?? '').includes('데이터');
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(wantsData ? filled : empty) });
+      },
+    );
+
+    await page.goto(`/data/datasets/${DATASET_ID}`);
+    await page.getByRole('tab', { name: '데이터' }).click();
+    await page.getByRole('button', { name: '임포트' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog
+      .locator('input[type="file"]')
+      .setInputFiles({ name: 'sheets.xlsx', mimeType: XLSX_TYPE, buffer: Buffer.from('xlsx') });
+
+    const banner = dialog.getByText('이 시트에서 가져올 데이터를 찾지 못했습니다');
+    const select = dialog.getByRole('combobox', { name: '가져올 시트' });
+    await expect(banner).toBeVisible();
+    await expect(select).toBeFocused();
+
+    await select.click();
+    await page.getByRole('option', { name: '데이터' }).click();
+    await expect(dialog.getByRole('heading', { name: '컬럼 매핑' })).toBeFocused();
+    await expect(banner).toBeHidden();
   });
 
   test('WD-949 고대비: 「컬럼 매핑」 제목(tabindex=-1)은 바깥 outline 이라 글자를 덮지 않는다', async ({

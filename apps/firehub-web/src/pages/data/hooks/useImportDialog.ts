@@ -58,6 +58,15 @@ export function mappingAt(
   return m && m.fileColumn === fileColumn ? m : undefined;
 }
 
+/**
+ * 가져올 것이 없는 미리보기인지 — 열 이름이 모두 비었고(열이 0개인 경우 포함) 샘플 행도 없다. 0바이트·빈 줄뿐인 파일·빈 시트가 여기에
+ * 해당하고, 머리글만 있는 파일은 해당하지 않는다. 첫 행만 빈 파일도 서버가 똑같이 답할 수 있어 가려낼 수 없다 — 안내는 두 경우에 모두
+ * 맞는 문구여야 한다. (WD-1995)
+ */
+export function isEmptyPreview(preview: ImportPreviewResponse): boolean {
+  return preview.fileHeaders.every(isBlankColumnName) && preview.sampleRows.length === 0;
+}
+
 interface UseImportDialogOptions {
   datasetId: number;
   /** 창이 사라진 뒤 결과를 알릴 때 쓰는 이름 (WD-1893) */
@@ -100,6 +109,10 @@ interface UseImportDialogReturn {
     /** 파일 열 위치별로 매핑할 수 없는 빈 이름 열인지 (WD-369) */
     unmappableColumns: boolean[];
     displayedErrors: ValidationErrorDetail[];
+    /** 방금 고른 파일에 데이터가 없어 1단계에 머무는지 (WD-1995) */
+    isFileEmpty: boolean;
+    /** 2단계에서 보고 있는 시트에 데이터가 없는지 (WD-1995) */
+    isSheetEmpty: boolean;
   };
   status: {
     isUploading: boolean;
@@ -207,38 +220,42 @@ export function useImportDialog({
   }, [previewData]);
 
   /**
-   * 미리보기를 받아 화면에 반영한다 — 파일을 처음 올릴 때와 시트를 바꿀 때(WD-253)가 함께 쓴다.
+   * 미리보기를 받아 온다 — 파일을 처음 올릴 때와 시트를 바꿀 때(WD-253)가 함께 쓴다. 화면에 반영할지는 부른 쪽이 정한다(WD-1995).
    * 서버가 성공 상태로 빈 본문을 돌려주면(예전 IOException 처리 결함, WD-204) 화면이 비므로, 미리보기 내용(파일 컬럼 목록)이
-   * 없으면 반영하지 않고 오류로 안내한다. 실패하면 previewData 가 그대로라 이전 미리보기(·선택 시트)가 남는다.
-   * @returns 반영했으면 true
+   * 없으면 오류로 안내한다. 실패하면 previewData 가 그대로라 이전 미리보기(·선택 시트)가 남는다.
+   * @returns 받은 미리보기, 실패하면 null
    */
   const loadPreview = async (
     file: File,
     sheetName: string | undefined,
     messages: { empty: string; failed: string }
-  ): Promise<boolean> => {
+  ): Promise<ImportPreviewResponse | null> => {
     try {
       const preview = await previewImport.mutateAsync({ file, sheetName });
       if (!preview || !Array.isArray(preview.fileHeaders)) {
         toast.error(messages.empty);
-        return false;
+        return null;
       }
-      setPreviewData(preview);
-      return true;
+      return preview;
     } catch (error) {
       handleApiError(error, messages.failed);
-      return false;
+      return null;
     }
   };
 
   const handleFileSelect = async (file: File) => {
     setSelectedFile(file);
+    // 앞 파일이 비어 있어 1단계에 남긴 미리보기와 배너를 지운다 (WD-1995)
+    setPreviewData(null);
     // 처음 올릴 때는 시트를 지정하지 않는다 — 서버가 첫 번째 보이는 시트를 골라 응답의 sheetName 으로 알려 준다
-    const loaded = await loadPreview(file, undefined, {
+    const preview = await loadPreview(file, undefined, {
       empty: '파일 내용을 읽지 못했습니다. 파일을 확인한 뒤 다시 올려 주세요.',
       failed: '미리보기 로드에 실패했습니다.',
     });
-    if (loaded) setStep(2);
+    if (!preview) return;
+    setPreviewData(preview);
+    // 데이터가 없고 고를 다른 시트도 없으면 매핑할 것이 없다 — 1단계에 머물며 다른 파일을 고르게 한다 (WD-1995)
+    if (!isEmptyPreview(preview) || (preview.sheets?.length ?? 0) >= 2) setStep(2);
   };
 
   /**
@@ -248,11 +265,12 @@ export function useImportDialog({
    */
   const handleSheetChange = async (sheetName: string) => {
     if (!selectedFile || sheetName === previewData?.sheetName) return;
-    const loaded = await loadPreview(selectedFile, sheetName, {
+    const preview = await loadPreview(selectedFile, sheetName, {
       empty: '시트 내용을 읽지 못했습니다. 다른 시트를 고르거나 파일을 확인해 주세요.',
       failed: '시트 미리보기 로드에 실패했습니다.',
     });
-    if (loaded) {
+    if (preview) {
+      setPreviewData(preview);
       // 검증 결과는 이전 시트 기준이라 더는 맞지 않는다
       setValidationResult(null);
       setShowAllErrors(false);
@@ -396,6 +414,9 @@ export function useImportDialog({
       getAvailableDatasetColumns,
       unmappableColumns,
       displayedErrors,
+      // 내용이 있는 미리보기를 받으면 바로 2단계로 가므로, 1단계에 미리보기가 남았으면 빈 파일이다 (WD-1995)
+      isFileEmpty: step === 1 && previewData !== null,
+      isSheetEmpty: previewData !== null && isEmptyPreview(previewData),
     },
     status: {
       isUploading: uploadFile.isPending,
