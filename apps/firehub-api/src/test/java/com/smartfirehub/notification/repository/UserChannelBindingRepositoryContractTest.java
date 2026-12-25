@@ -65,6 +65,24 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
         created);
   }
 
+  /** 다른 사용자가 연결한 Slack binding — 토큰 없이 연결 시각만 정한다. */
+  private UserChannelBinding slackLink(long userId, String slackId, Instant at) {
+    return new UserChannelBinding(
+        null,
+        userId,
+        ChannelType.SLACK,
+        wsA1,
+        slackId,
+        slackId,
+        null,
+        null,
+        null,
+        "ACTIVE",
+        null,
+        at,
+        at);
+  }
+
   private void upsertInA(UserChannelBinding b) {
     runA(() -> repository().upsert(b));
   }
@@ -74,8 +92,7 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
   }
 
   @Test
-  @DisplayName(
-      "workspace 가 있는 upsert 는 한 행을 갱신하고 external_user_id·display_address·created_at 은 보존한다")
+  @DisplayName("workspace 가 있는 upsert 는 한 행을 갱신하고, Slack ID 가 바뀌면 표시 주소·연결 시각도 새것이 된다 (WD-2010)")
   void upsert_withWorkspace_updatesSameRow() {
     Instant created = now().minus(Duration.ofDays(1));
     upsertInA(binding(ChannelType.SLACK, wsA1, "U1", "acc-1", "ACTIVE", created));
@@ -83,6 +100,7 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
         inA(() -> repository().findActive(user, ChannelType.SLACK)).orElseThrow();
 
     Instant expires = now().plus(Duration.ofHours(5));
+    Instant relinked = now();
     UserChannelBinding second =
         new UserChannelBinding(
             null,
@@ -96,8 +114,8 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
             expires,
             "TOKEN_EXPIRED",
             null,
-            now(),
-            now());
+            relinked,
+            relinked);
     upsertInA(second);
 
     List<UserChannelBinding> all = inA(() -> repository().findByUser(user));
@@ -109,11 +127,24 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
     assertClose(b.tokenExpiresAt(), expires);
     assertThat(b.status()).isEqualTo("TOKEN_EXPIRED");
     assertThat(b.lastVerifiedAt()).isNull();
-    assertThat(b.externalUserId()).isEqualTo("U1");
-    assertThat(b.displayAddress()).isEqualTo("addr-U1");
-    assertClose(b.createdAt(), created);
+    assertThat(b.externalUserId()).isEqualTo("U-OTHER");
+    assertThat(b.displayAddress()).isEqualTo("addr-other");
+    assertClose(b.createdAt(), relinked);
     assertThat(b.updatedAt()).isAfter(first.updatedAt().minusSeconds(1));
     assertThat(b.workspaceId()).isEqualTo(wsA1);
+  }
+
+  @Test
+  @DisplayName("같은 Slack ID 로 다시 연결하면 처음 연결한 시각을 지킨다 (WD-2010)")
+  void upsert_sameExternalId_keepsCreatedAt() {
+    Instant created = now().minus(Duration.ofDays(1));
+    upsertInA(binding(ChannelType.SLACK, wsA1, "U1", "acc-1", "ACTIVE", created));
+    upsertInA(binding(ChannelType.SLACK, wsA1, "U1", "acc-2", "ACTIVE", now()));
+
+    UserChannelBinding b =
+        inA(() -> repository().findActive(user, ChannelType.SLACK)).orElseThrow();
+    assertThat(b.accessTokenEnc()).isEqualTo("acc-2");
+    assertClose(b.createdAt(), created);
   }
 
   @Test
@@ -247,27 +278,47 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
     fx.createMembership(later, tenantA, "ACTIVE");
     UserChannelBinding first = binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "ACTIVE", now());
     upsertInA(first);
-    upsertInA(
-        new UserChannelBinding(
-            null,
-            later,
-            ChannelType.SLACK,
-            wsA1,
-            "USAME",
-            "USAME",
-            null,
-            null,
-            null,
-            "ACTIVE",
-            null,
-            now(),
-            now()));
+    upsertInA(slackLink(later, "USAME", now()));
     // 먼저 연결한 행을 갱신해 물리 순서를 뒤로 민다 — 정렬이 없으면 순서가 뒤집힌다
     upsertInA(first);
 
     assertThat(inA(() -> repository().findAllByExternalId(team1, "USAME")))
         .extracting(UserChannelBinding::userId)
         .containsExactly(user, later);
+  }
+
+  @Test
+  @DisplayName("끊었다가 같은 Slack ID 로 다시 연결해도 먼저 연결한 순서를 지킨다 (WD-2010)")
+  void findAllByExternalId_reconnectedLinkKeepsOrder() {
+    long other = fx.createUser(prefix + "-other", null);
+    fx.createMembership(other, tenantA, "ACTIVE");
+    Instant base = now().minus(Duration.ofDays(2));
+    upsertInA(binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "ACTIVE", base));
+    runA(() -> repository().revoke(user, ChannelType.SLACK, wsA1));
+    upsertInA(slackLink(other, "USAME", base.plus(Duration.ofDays(1))));
+
+    upsertInA(binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "ACTIVE", now()));
+
+    assertThat(inA(() -> repository().findAllByExternalId(team1, "USAME")))
+        .extracting(UserChannelBinding::userId)
+        .containsExactly(user, other);
+  }
+
+  /** 오래전에 만든 연결을 남의 Slack ID 로 바꿔 「먼저 연결한 쪽」이 되면 그 사람의 대화를 가져간다. */
+  @Test
+  @DisplayName("옛 연결의 Slack ID 를 남의 것으로 바꿔도 먼저 연결한 사람보다 앞서지 않는다 (WD-2010)")
+  void findAllByExternalId_repointedLinkComesLast() {
+    long owner = fx.createUser(prefix + "-owner", null);
+    fx.createMembership(owner, tenantA, "ACTIVE");
+    Instant base = now().minus(Duration.ofDays(2));
+    upsertInA(binding(ChannelType.SLACK, wsA1, "UMINE", "acc-1", "ACTIVE", base));
+    upsertInA(slackLink(owner, "UOWNER", base.plus(Duration.ofDays(1))));
+
+    upsertInA(binding(ChannelType.SLACK, wsA1, "UOWNER", "acc-1", "ACTIVE", now()));
+
+    assertThat(inA(() -> repository().findAllByExternalId(team1, "UOWNER")))
+        .extracting(UserChannelBinding::userId)
+        .containsExactly(owner, user);
   }
 
   @Test

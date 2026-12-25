@@ -72,11 +72,19 @@
      #{lastVerifiedAt,jdbcType=TIMESTAMP}, #{createdAt}, #{updatedAt})
   </sql>
 
+  <!--
+    WD-2010: 다른 Slack ID 로 바꾸면 새 연결이므로 created_at 도 새로 잡는다(두 DB 공통). 옛 시각을 두면
+    selectAllByExternalId 에서 그 ID 를 먼저 연결한 사람보다 앞선다. SET 오른쪽의 열 값은 갱신 전 값이라 순서와 상관없다.
+  -->
   <insert id="upsert" databaseId="postgresql">
     INSERT INTO user_channel_binding <include refid="insertColumns"/>
     VALUES <include refid="insertValues"><property name="u" value="#{userId}"/><property name="c" value="#{channelType}"/><property name="w" value="#{workspaceId,jdbcType=BIGINT}"/></include>
     ON CONFLICT ON CONSTRAINT uk_user_channel DO UPDATE
-       SET access_token_enc = EXCLUDED.access_token_enc,
+       SET created_at = CASE WHEN user_channel_binding.external_user_id = EXCLUDED.external_user_id
+                             THEN user_channel_binding.created_at ELSE EXCLUDED.created_at END,
+           external_user_id = EXCLUDED.external_user_id,
+           display_address = EXCLUDED.display_address,
+           access_token_enc = EXCLUDED.access_token_enc,
            refresh_token_enc = EXCLUDED.refresh_token_enc,
            token_expires_at = EXCLUDED.token_expires_at,
            status = EXCLUDED.status,
@@ -89,7 +97,11 @@
     USING (SELECT #{userId} AS u, #{channelType} AS c, CAST(#{workspaceId,jdbcType=BIGINT} AS NUMBER(19)) AS w FROM DUAL) s
        ON (t.user_id = s.u AND t.channel_type = s.c AND t.workspace_id = s.w)
     WHEN MATCHED THEN UPDATE
-       SET t.access_token_enc = #{accessTokenEnc,jdbcType=VARCHAR},
+       SET t.created_at = CASE WHEN t.external_user_id = #{externalUserId,jdbcType=VARCHAR}
+                               THEN t.created_at ELSE #{createdAt} END,
+           t.external_user_id = #{externalUserId,jdbcType=VARCHAR},
+           t.display_address = #{displayAddress,jdbcType=VARCHAR},
+           t.access_token_enc = #{accessTokenEnc,jdbcType=VARCHAR},
            t.refresh_token_enc = #{refreshTokenEnc,jdbcType=VARCHAR},
            t.token_expires_at = #{tokenExpiresAt,jdbcType=TIMESTAMP},
            t.status = #{status},
@@ -122,7 +134,7 @@
        AND ucb.channel_type = 'SLACK'
        AND ucb.external_user_id = #{externalUserId,jdbcType=VARCHAR}
        AND ucb.status = 'ACTIVE'
-     ORDER BY ucb.id
+     ORDER BY ucb.created_at, ucb.id
   </select>
 
 </mapper>

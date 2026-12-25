@@ -112,6 +112,8 @@ class SlackInboundServiceTest {
 
     // 기본: 연결된 사용자는 계정 활성 + 활성 멤버(WD-2010)
     when(memberEligibility.memberState(USER_ID, TENANT_ID)).thenReturn(MemberState.ACTIVE);
+    // 기본: 웹 채팅과 같은 AI 권한이 있다
+    when(memberEligibility.hasPermission(anyLong(), eq("ai:write"))).thenReturn(true);
 
     // 워크스페이스 stub
     when(workspaceRepo.findByTeamId(TEAM_ID))
@@ -470,6 +472,20 @@ class SlackInboundServiceTest {
     service.dispatch(TEAM_ID, makeEvent("hi"));
 
     verify(slackApiClient).postEphemeral(BOT_TOKEN, CHANNEL, SLACK_USER, NOT_MEMBER_NOTICE);
+    verifyNoInteractions(aiSessionRepo, chatRequestBuilder, aiAgentClient, slackChannel);
+  }
+
+  /** 웹 채팅은 ai:write 를 요구한다 — Slack 으로 돌아가면 안 된다. */
+  @Test
+  @DisplayName("AI 권한이 없는 활성 멤버 — 본인에게만 안내하고 AI 를 부르지 않는다 (WD-2010)")
+  void dispatch_withoutAiPermission_postsNoticeWithoutCallingAgent() {
+    when(memberEligibility.hasPermission(USER_ID, "ai:write")).thenReturn(false);
+
+    service.dispatch(TEAM_ID, makeEvent("hi"));
+
+    verify(slackApiClient)
+        .postEphemeral(
+            BOT_TOKEN, CHANNEL, SLACK_USER, "AI 대화를 할 권한이 없습니다. 워크스페이스 관리자에게 권한을 요청하세요.");
     verifyNoInteractions(aiSessionRepo, chatRequestBuilder, aiAgentClient, slackChannel);
   }
 

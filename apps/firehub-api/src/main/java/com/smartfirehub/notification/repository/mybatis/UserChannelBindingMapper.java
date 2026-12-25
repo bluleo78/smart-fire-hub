@@ -24,7 +24,7 @@ public interface UserChannelBindingMapper {
 
   /**
    * workspace_id 가 있는 binding 의 upsert(PG ON CONFLICT ON CONSTRAINT uk_user_channel, Tibero MERGE).
-   * 충돌 시 토큰·만료·상태·검증 시각·updated_at 만 갱신한다.
+   * 충돌 시 외부 사용자 ID·표시 주소·토큰·만료·상태·검증 시각·updated_at 을 갱신하고, 외부 사용자 ID 가 바뀌면 created_at 도 새로 잡는다.
    */
   int upsert(
       @Param("userId") long userId,
@@ -64,7 +64,7 @@ public interface UserChannelBindingMapper {
       @Param("workspaceId") Long workspaceId,
       @Param("now") OffsetDateTime now);
 
-  /** team_id 의 워크스페이스에 속한 ACTIVE SLACK binding 전부 — 먼저 연결한 순(id). */
+  /** team_id 의 워크스페이스에 속한 ACTIVE SLACK binding 전부 — 먼저 연결한 순(created_at, id). */
   List<UserChannelBinding> selectAllByExternalId(
       @Param("teamId") String teamId, @Param("externalUserId") String externalUserId);
 }

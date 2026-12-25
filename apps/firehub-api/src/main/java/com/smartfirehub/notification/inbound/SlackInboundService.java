@@ -35,7 +35,7 @@ import tools.jackson.databind.JsonNode;
  *   <li>워크스페이스 조회 + 봇 토큰 복호화
  *   <li>reactions.add(:eyes:) — 처리 중 표시 (실패 무시)
  *   <li>user 매핑 — findAllByExternalId로 Smart Fire Hub 사용자 특정
- *   <li>자격 확인 — 비활성 계정이거나 이 워크스페이스의 활성 멤버가 아니면 본인에게만 안내하고 종료(WD-2010)
+ *   <li>자격 확인 — 비활성 계정이거나 이 워크스페이스의 활성 멤버가 아니거나 AI 권한이 없으면 본인에게만 안내하고 종료(WD-2010)
  *   <li>ai_session 조회 — 동일 스레드 재진입 시 기존 세션 재사용, 새 스레드면 빈 sessionId
  *   <li>테넌트 AI 자격증명 해석 — 미설정이면 안내 문구를 본인에게만 보이고 종료
  *   <li>ai-agent chat 호출 (SSE 를 done 까지 읽는다, 최대 5분)
@@ -261,6 +261,15 @@ public class SlackInboundService {
             case ACTIVE -> throw new IllegalStateException("활성 사용자는 거절 대상이 아니다");
           };
       slackApiClient.postEphemeral(botToken, channel, slackUserId, notice);
+      return;
+    }
+
+    // 3-2. 웹 채팅(AiController.chat)과 같은 권한을 요구한다(WD-2010) — 권한을 회수한 사람이 Slack 으로 돌아가지 못하게.
+    //      계정을 고른 뒤에 본다: 권한이 없다고 다음 계정으로 넘어가면 같은 Slack ID 를 적은 다른 사람이 대화를 받는다.
+    if (!memberEligibility.hasPermission(userId, "ai:write")) {
+      log.info("slack inbound — AI 권한이 없는 사용자라 거절 (team={}, user={})", teamId, userId);
+      slackApiClient.postEphemeral(
+          botToken, channel, slackUserId, "AI 대화를 할 권한이 없습니다. 워크스페이스 관리자에게 권한을 요청하세요.");
       return;
     }
 
