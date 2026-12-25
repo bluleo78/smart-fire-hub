@@ -356,10 +356,11 @@ function SaveDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             취소
           </Button>
-          <Button onClick={onSave} disabled={!hasVisibleText(name) || isSaving}>
+          {/* (WD-1977) 저장 중 잠금은 pending(aria-disabled) — disabled 면 누른 버튼의 초점이 body 로 떨어져 실패 뒤에도 안 돌아온다. */}
+          <PendingButton onClick={onSave} onKeyDown={ignoreEnterRepeat} pending={isSaving} disabled={!hasVisibleText(name)}>
             {isSaving && <Loader2 className="h-4 w-4 animate-spin" />}
             {isEdit ? '저장' : '만들기'}
-          </Button>
+          </PendingButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1026,6 +1027,9 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   // 저장을 누른 횟수를 세어 두는 값이다(0 = 아직 안 눌렀거나 선택으로 지움) — 눌릴 때마다 오류 줄을 다시 마운트해(key)
   // 스크린리더가 두 번째 저장에서도 role="alert" 를 다시 읽게 한다. 같은 글자의 오류 줄이 그대로 있으면 다시 읽히지 않는다.
   const [queryRequiredAttempt, setQueryRequiredAttempt] = useState(0);
+  // (WD-1977) 「쿼리 실행」 툴팁을 연 실행의 순번. 실행과 묶어 두어야 실행 중이 아닐 때 열림 상태가 되지 않고
+  // (내용 없는 곳을 aria-describedby 가 가리킨다), 앞 실행에서 연 상태가 다음 실행에 되살아나지 않는다.
+  const [runTipSeq, setRunTipSeq] = useState<number | null>(null);
   // 오류를 낸 「저장된 쿼리」 칸으로 포커스를 옮기기 위한 ref (디자인 가이드 09 E절: 제출 시 첫 오류 칸 포커스)
   const savedQueryTriggerRef = useRef<HTMLButtonElement>(null);
   // 대시보드 추가 다이얼로그 상태 (#97)
@@ -1986,7 +1990,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
               {/* 비활성「쿼리 실행」에 다운로드와 같은 사유 툴팁을 단다(WD-1536) —
                   트리거 span 이 버튼 폭(w-full)을 잃지 않게 triggerClassName 을 넘긴다.
                   차단이 아닐 때는 실행 전·중·뒤의 트리 모양이 같아야 버튼이 다시 만들어지지 않아 초점이 남는다(WD-1977) —
-                  항상 Tooltip 으로 감싸고 실행 중에만 내용을 그린다. */}
+                  항상 Tooltip 으로 감싸고, 열림은 실행 중에만 허용한다. */}
               {runBlocked ? (
                 <ExportBlockedTooltip
                   blocked
@@ -2004,7 +2008,10 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                 </ExportBlockedTooltip>
               ) : (
                 <TooltipProvider>
-                  <Tooltip>
+                  <Tooltip
+                    open={runningSeq !== null && runTipSeq === runningSeq}
+                    onOpenChange={(next) => setRunTipSeq(next ? runningSeq : null)}
+                  >
                     <TooltipTrigger asChild>{runButtonElement}</TooltipTrigger>
                     {isRunning && (
                       <TooltipContent collisionPadding={16} className="max-w-xs break-keep">

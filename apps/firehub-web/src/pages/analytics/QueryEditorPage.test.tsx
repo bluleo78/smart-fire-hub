@@ -1520,6 +1520,31 @@ describe('저장하지 않은 편집 보호 (WD-1761)', () => {
       await waitFor(() => expect(unsaved()).not.toBeInTheDocument());
     });
 
+    it('복제 중에는 aria-disabled 로 잠겨, 실패한 뒤에도 초점이 「복제」에 남는다 (WD-1977)', async () => {
+      const gate = createGate();
+      const clonePost = captureRequests('POST', '/analytics/queries/3/clone', async () => {
+        await gate.promise;
+        return HttpResponse.json({ status: 500, error: 'Internal Server Error', message: '복제 실패' }, { status: 500 });
+      });
+      const { user } = await openShared([clonePost.handler]);
+      const button = screen.getByRole('button', { name: '복제' });
+      act(() => button.focus());
+      await user.keyboard('{Enter}');
+
+      await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
+      expect(button).not.toBeDisabled();
+      expect(button).toHaveFocus();
+
+      // 누르고 있는 Enter 의 자동 반복은 버린다
+      expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+
+      gate.release();
+      await findToast('복제 실패');
+      await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+      expect(button).toHaveFocus();
+      expect(clonePost.calls).toHaveLength(1);
+    });
+
     it('고친 채 복제한 뒤 나가려 하면 이탈 확인을 띄운다', async () => {
       const { user } = await openShared();
       await edit({ append: ' -- mine' });
@@ -1898,5 +1923,38 @@ describe('실행 버튼 초점 유지 (WD-1977)', () => {
     expect(run.calls).toHaveLength(1);
     // 누르고 있던 Enter 의 반복은 기본 동작(click)을 취소한다
     expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+  });
+});
+
+describe('저장 창 제출 버튼의 초점 (WD-1977)', () => {
+  it('저장 중에는 disabled 가 아니라 aria-disabled 로 잠겨, 실패한 뒤에도 초점이 「만들기」에 남는다', async () => {
+    const gate = createGate();
+    const post = captureRequests('POST', '/analytics/queries', async () => {
+      await gate.promise;
+      return HttpResponse.json({ status: 500, error: 'Internal Server Error', message: '저장 실패' }, { status: 500 });
+    });
+    const { user } = renderNew({ sql: 'SELECT 1', handlers: [post.handler] });
+    await screen.findByRole('heading', { level: 1, name: '새 쿼리' });
+    await user.click(toolbarSave());
+    const dialog = await screen.findByRole('dialog', { name: '새 쿼리' });
+    await user.type(within(dialog).getByRole('textbox', { name: '이름' }), '내 쿼리');
+    const submit = within(dialog).getByRole('button', { name: '만들기' });
+    act(() => submit.focus());
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(submit).toHaveAttribute('aria-disabled', 'true'));
+    expect(submit).not.toBeDisabled();
+    expect(submit).toHaveFocus();
+    // 잠긴 동안 다시 눌러도 두 번째 요청은 없다
+    await user.keyboard('{Enter}');
+
+    // 누르고 있는 Enter 의 자동 반복은 버린다
+    expect(fireEvent.keyDown(submit, { key: 'Enter', repeat: true })).toBe(false);
+
+    gate.release();
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('저장 실패');
+    await waitFor(() => expect(submit).not.toHaveAttribute('aria-disabled'));
+    expect(submit).toHaveFocus();
+    expect(post.calls).toHaveLength(1);
   });
 });
