@@ -189,6 +189,34 @@ describe('트리거 탭 — 켜기/끄기·삭제 (pipeline-triggers.spec)', () 
     expect(await findToast('트리거 "삭제 대상 트리거"가 삭제되었습니다.')).toBeVisible();
   });
 
+  it('삭제 응답이 늦을 때 연 다른 트리거의 삭제 창은 앞 삭제가 끝나도 남고, 그 트리거를 지운다 (WD-1982)', async () => {
+    const gate = createGate();
+    const first = captureRequests('delete', '/pipelines/1/triggers/7', async () => {
+      await gate.promise;
+      return noContent();
+    });
+    const second = captureRequests('delete', '/pipelines/1/triggers/8', () => noContent());
+    const { user } = renderTab({
+      triggers: [createTrigger({ id: 7, name: '먼저 지운 트리거' }), createTrigger({ id: 8, name: '다음 트리거' })],
+      handlers: [first.handler, second.handler],
+    });
+
+    await pickMenuItem(user, '먼저 지운 트리거', '삭제');
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(first.calls).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    await pickMenuItem(user, '다음 트리거', '삭제');
+    await screen.findByRole('alertdialog');
+    gate.release();
+    expect(await findToast('트리거 "먼저 지운 트리거"가 삭제되었습니다.')).toBeVisible();
+
+    const confirm = screen.getByRole('alertdialog');
+    expect(within(confirm).getByText(/"다음 트리거" 트리거를 정말 삭제하시겠습니까/)).toBeVisible();
+    await user.click(within(confirm).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(second.calls).toHaveLength(1));
+  });
+
   it('켜진 트리거를 「비활성화」하면 enabled=false 를 PATCH 로 보낸다 (WD-435)', async () => {
     const toggle = captureRequests('patch', '/pipelines/1/triggers/8/toggle', () => noContent());
     const { user } = renderTab({ triggers: [createTrigger({ id: 8, name: '토글 대상', isEnabled: true })], handlers: [toggle.handler] });
