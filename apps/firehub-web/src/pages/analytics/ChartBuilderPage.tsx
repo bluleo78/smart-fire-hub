@@ -109,10 +109,22 @@ function isGeoJsonColumn(col: string, rows: Record<string, unknown>[]): boolean 
 
 /**
  * 이름으로 쓰는 컬럼(들)의 값 조합이 몇 가지인가(WD-1955) — 파이는 행마다 조각을 하나씩 그리고 히트맵은 같은 칸을 마지막 값으로 덮으므로,
- * 행 수보다 적으면 데이터가 되풀이되거나 사라진다. 값은 차트가 읽는 방식(String, 빈 값은 '')대로 견준다.
+ * 행 수보다 적으면 데이터가 되풀이되거나 사라진다. 막대·선도 행마다 X 값을 하나씩 놓으므로 겹치면 같은 X 가 되풀이된다(WD-2023).
+ * 값은 차트가 읽는 방식(String, 빈 값은 '')대로 견준다.
  */
 function countDistinctKeys(cols: string[], rows: Record<string, unknown>[]): number {
   return new Set(rows.map((row) => JSON.stringify(cols.map((col) => String(row[col] ?? ''))))).size;
+}
+
+/**
+ * 날짜 컬럼인가 — 앞 10행 중 하나라도 YYYY-MM-DD 를 담은 문자열이면 날짜로 본다.
+ * 추천 타입(recommendChartType)과 선·영역의 기본 X축(buildDefaultConfig)이 같은 판정을 쓰게 함께 쓴다(WD-2023).
+ */
+function isDateColumn(col: string, rows: Record<string, unknown>[]): boolean {
+  return rows.slice(0, 10).some((r) => {
+    const v = r[col];
+    return typeof v === 'string' && /\d{4}-\d{2}-\d{2}/.test(v);
+  });
 }
 
 function recommendChartType(
@@ -127,13 +139,7 @@ function recommendChartType(
 
   const isNumeric = (col: string): boolean => isNumericColumn(col, rows);
 
-  const isDate = (col: string): boolean => {
-    const sample = rows.slice(0, 10).map((r) => r[col]);
-    return sample.some((v) => {
-      if (typeof v !== 'string') return false;
-      return /\d{4}-\d{2}-\d{2}/.test(v);
-    });
-  };
+  const isDate = (col: string): boolean => isDateColumn(col, rows);
 
   // WD-1955: 지도 판정 뒤로는 축 후보(빈 컬럼·시스템 컬럼 제외)만 본다
   const candidates = chartAxisCandidates(columns, rows);
@@ -167,13 +173,17 @@ function recommendChartType(
     if (hasMixedSignValues(numericCols[0], rows)) return 'WATERFALL';
   }
 
-  if (dateCols.length > 0) return 'LINE';
+  // 선 차트는 실제로 그려질 X축(첫 날짜 컬럼)의 값이 행마다 달라야 한다 — 겹치면 같은 X 위치가 되풀이되므로 표로 보여 준다(WD-2023)
+  if (dateCols.length > 0) {
+    const { xAxis } = buildDefaultConfig(columns, rows, 'LINE');
+    return countDistinctKeys([xAxis], rows) === rows.length ? 'LINE' : 'TABLE';
+  }
   if (numericCols.length >= 2) return 'SCATTER';
-  // 여기까지 오면 숫자 1개와 카테고리 여럿이다 — 첫 카테고리의 가짓수로 원형·막대를 가른다
-  const uniqueVals = countDistinctKeys([categoryCols[0]], rows);
-  if (uniqueVals > 5) return 'BAR';
-  // 같은 카테고리가 여러 행이면 파이에 같은 조각이 되풀이되므로 표로 보여 준다(WD-1955)
-  return uniqueVals === rows.length ? 'PIE' : 'TABLE';
+  // 여기까지 오면 숫자 1개와 카테고리 여럿이다
+  // 같은 카테고리가 여러 행이면 파이 조각·막대가 되풀이되므로 표로 보여 준다(WD-1955·WD-2023)
+  if (countDistinctKeys([categoryCols[0]], rows) !== rows.length) return 'TABLE';
+  // 겹치지 않으면 행 수가 곧 카테고리 가짓수다 — 5가지까지는 원형, 더 많으면 막대
+  return rows.length > 5 ? 'BAR' : 'PIE';
 }
 
 /** X축도 숫자 축인 차트 타입 — 타입을 바꿀 때 문자 X축을 숫자 컬럼으로 바꾼다(WD-308) */
@@ -251,7 +261,10 @@ function buildDefaultConfig(
     };
   }
 
-  const xAxis = nonNumericCols[0] ?? fallbackCol;
+  // 선·영역은 시간 흐름을 그리므로 컬럼 순서와 상관없이 첫 날짜 컬럼을 X축으로 잡는다(WD-2023). 날짜가 없으면 첫 비수치 컬럼.
+  const dateCol =
+    chartType === 'LINE' || chartType === 'AREA' ? nonNumericCols.find((c) => isDateColumn(c, rows)) : undefined;
+  const xAxis = dateCol ?? nonNumericCols[0] ?? fallbackCol;
   const yAxis =
     chartType === 'PIE' || chartType === 'DONUT'
       ? numericCols.slice(0, 1)
