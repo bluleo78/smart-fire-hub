@@ -29,7 +29,8 @@ interface SqlQueryEditorProps {
 export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
   const navigate = useNavigate();
   const [sql, setSql] = useState('');
-  const [result, setResult] = useState<SqlQueryResponse | null>(null);
+  // 결과에 그 결과를 낸 SQL 을 함께 둔다 — 실행 뒤 편집기를 고쳐도 아래 두 링크가 화면의 결과와 같은 SQL 을 넘기게 한다(WD-2008)
+  const [result, setResult] = useState<(SqlQueryResponse & { sql: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
 
@@ -51,7 +52,7 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
     runningRef.current = true;
     try {
       const data = await executeQuery.mutateAsync({ sql: trimmed });
-      setResult(data);
+      setResult({ ...data, sql: trimmed });
       if (data.error) {
         setError(data.error);
       }
@@ -199,7 +200,7 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
               size="sm"
               onClick={() =>
                 navigate(
-                  `/analytics/queries/new?datasetId=${datasetId}&sql=${encodeURIComponent(sql)}`
+                  `/analytics/queries/new?datasetId=${datasetId}&sql=${encodeURIComponent(result.sql)}`
                 )
               }
             >
@@ -212,7 +213,7 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
                 size="sm"
                 onClick={() =>
                   navigate(
-                    `/analytics/charts/new?queryId=adhoc&sql=${encodeURIComponent(sql)}&datasetId=${datasetId}`
+                    `/analytics/charts/new?queryId=adhoc&sql=${encodeURIComponent(result.sql)}&datasetId=${datasetId}`
                   )
                 }
               >
