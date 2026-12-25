@@ -86,6 +86,7 @@ interface ParsedAssistant {
 /**
  * AI에게 전달되는 첨부 파일 메타데이터 prefix를 제거하여 원본 사용자 메시지만 반환한다.
  * 패턴: "[첨부 파일]\n..." 로 시작하는 텍스트에서 파일 안내 부분을 제거.
+ * 이름 규칙(attachmentNameRule, WD-1931)은 안내 문장 앞에 있어 함께 떨어진다.
  * SDK 이미지 경로는 그림마다 이름 줄이 따로 text 블록이라, 그 블록들을 이어 붙인 글이 이 모양이 된다(WD-1929).
  */
 function stripFileMetadata(text: string): string {
