@@ -1,9 +1,10 @@
 import type { Page } from '@playwright/test';
 
-import { createQueryResult } from '../../factories/analytics.factory';
+import { createQueryResult, createSavedQueryListItem } from '../../factories/analytics.factory';
 import { setupNewChartBuilderMocks } from '../../fixtures/analytics.fixture';
-import { mockApi } from '../../fixtures/api-mock';
+import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { expectWrapped } from '../../fixtures/long-name-layout';
 
 /**
  * 차트 빌더 페이지 E2E 테스트 (WD-1437 이후)
@@ -146,5 +147,56 @@ test.describe('차트 빌더 페이지', () => {
     expect(buttonBox).not.toBeNull();
     expect(tooltipBox).not.toBeNull();
     expect(Math.abs(tooltipBox!.y - buttonBox!.y)).toBeLessThan(200);
+  });
+
+  // WD-1968: 쿼리가 많으면 목록을 훑어서는 못 찾는다 — 이름으로 검색해 고른다. 거르기·안내 문구는 vitest 가 맡는다.
+  // @layout — 긴 이름이 팝업·트리거 밖으로 넘치지 않는지는 happy-dom 이 재지 못한다. @input — 검색 칸에 타이핑해 고른다.
+  test('새 차트: 「저장된 쿼리」를 검색해 고른 id 로 실행하고, 긴 이름도 넘치지 않는다 (WD-1968)', { tag: ['@input', '@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    const longName = `ZZ_${'x'.repeat(120)}`;
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/queries',
+      createPageResponse([
+        createSavedQueryListItem({ id: 1, name: '월별 화재 건수' }),
+        createSavedQueryListItem({ id: 2, name: '지역별 출동 시간' }),
+        createSavedQueryListItem({ id: 3, name: '지역별 출동 시간' }),
+        createSavedQueryListItem({ id: 4, name: longName }),
+      ]),
+    );
+    const executeCapture = await mockApi(page, 'POST', '/api/v1/analytics/queries/3/execute', createQueryResult(), {
+      capture: true,
+    });
+    await page.goto('/analytics/charts/new');
+
+    const trigger = page.getByRole('combobox', { name: '저장된 쿼리', exact: true });
+    await trigger.click();
+    const search = page.getByPlaceholder('쿼리 이름 검색...');
+
+    // 긴 이름은 팝업 안에서 줄을 바꿔 다 보인다(가로로 잘리지 않는다)
+    await search.fill('ZZ_');
+    const longOption = page.getByRole('option', { name: longName });
+    await expectWrapped(longOption);
+
+    // 고르면 트리거에 이름이 보이고, 트리거는 잘려 넘치지 않는다
+    await longOption.click();
+    await expect(trigger).toHaveText(longName);
+    await expectWrapped(trigger);
+
+    // 「쿼리 선택」(해제) 항목을 고르면 선택이 지워져 실행할 수 없다
+    await trigger.click();
+    await page.getByRole('option', { name: '쿼리 선택' }).click();
+    await expect(trigger).toHaveText('쿼리 선택');
+    await expect(page.getByRole('button', { name: '쿼리 실행' })).toBeDisabled();
+
+    // 이름이 같은 두 쿼리 중 두 번째를 고르면 그 id 로 실행 요청이 나간다
+    await trigger.click();
+    await search.fill('출동');
+    await page.getByRole('option', { name: '지역별 출동 시간' }).nth(1).click();
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await executeCapture.waitForRequest();
   });
 });

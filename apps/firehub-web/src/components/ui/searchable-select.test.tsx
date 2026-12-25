@@ -5,7 +5,7 @@
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { createRef, useState } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { COMPOSING_ESCAPES, expectKeptOnComposingEscape } from '@/test/ime';
@@ -44,6 +44,18 @@ describe('SearchableSelect (WD-1404)', () => {
     render(<SearchableSelect options={OPTIONS} value="a" onChange={vi.fn()} />);
     expect(screen.getByRole('combobox').querySelector('span')).toHaveTextContent('가');
     expect(screen.getByText('가')).toHaveClass('truncate');
+  });
+
+  // WD-1968: 차트 빌더의 「저장된 쿼리」 칸이 저장 오류 때 초점·오류 연결을 받아야 한다
+  it('triggerRef·aria-invalid·aria-describedby 를 트리거에 넘긴다(WD-1968)', () => {
+    const triggerRef = createRef<HTMLButtonElement>();
+    render(
+      <SearchableSelect triggerRef={triggerRef} aria-invalid aria-describedby="err-id" options={OPTIONS} onChange={vi.fn()} />,
+    );
+    const trigger = screen.getByRole('combobox');
+    expect(triggerRef.current).toBe(trigger);
+    expect(trigger).toHaveAttribute('aria-invalid', 'true');
+    expect(trigger).toHaveAttribute('aria-describedby', 'err-id');
   });
 
   it('contentClassName 을 팝업에 붙인다', async () => {
@@ -160,6 +172,57 @@ describe('SearchableSelect (WD-1404)', () => {
     await user.click(screen.getByRole('option', { name: '선택 안 함' }));
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith(undefined);
+  });
+});
+
+describe('SearchableSelect 해제 항목·방향키 (WD-1968)', () => {
+  // 해제 항목은 검색 대상이 아니다 — 검색 뒤 Enter 가 선택을 지우면 안 되고, 결과가 없으면 안내가 보여야 한다
+  it('검색어가 있으면 해제 항목을 숨기고 Enter 는 일치하는 옵션을 고른다', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <SearchableSelect
+        allowClear
+        clearLabel="쿼리 선택"
+        options={[
+          { value: '1', label: '월별' },
+          { value: '2', label: '화재 쿼리' },
+        ]}
+        value="1"
+        onChange={onChange}
+      />,
+    );
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox', { name: /검색/ }), '쿼리');
+    expect(screen.queryByRole('option', { name: '쿼리 선택' })).not.toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(onChange).toHaveBeenCalledWith('2');
+  });
+
+  it('해제 항목 라벨로 검색해도 일치 옵션이 없으면 emptyText 를 보이고, 검색어를 지우면 해제 항목이 돌아온다', async () => {
+    const user = userEvent.setup();
+    render(
+      <SearchableSelect allowClear clearLabel="쿼리 선택" emptyText="결과 없음" options={OPTIONS} onChange={vi.fn()} />,
+    );
+    await user.click(screen.getByRole('combobox'));
+    const input = screen.getByRole('combobox', { name: /검색/ });
+    await user.type(input, '선택');
+    expect(screen.queryByRole('option')).not.toBeInTheDocument();
+    expect(screen.getByText('결과 없음')).toBeInTheDocument();
+    await user.clear(input);
+    expect(screen.getByRole('option', { name: '쿼리 선택' })).toBeInTheDocument();
+  });
+
+  // 바꾸기 전의 shadcn Select 처럼 닫힌 칸에서 방향키로 연다
+  it.each(['{ArrowDown}', '{ArrowUp}'])('닫힌 트리거에서 %s 를 누르면 팝업이 열린다', async (key) => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<SearchableSelect options={OPTIONS} value="a" onChange={onChange} />);
+    screen.getByRole('combobox').focus();
+    await user.keyboard(key);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /검색/ })).toHaveFocus();
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
 

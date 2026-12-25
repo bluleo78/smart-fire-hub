@@ -25,6 +25,7 @@ import {
   createDashboardListItem,
   createQueryResult,
   createSavedQueryList,
+  createSavedQueryListItem,
 } from '../../../e2e/factories/analytics.factory';
 import {
   analyticsBaseHandlers,
@@ -232,6 +233,32 @@ describe('차트 빌더 — 화면 기본', () => {
     expect(typeButton('막대 차트')).toHaveAttribute('data-variant', 'outline');
     await user.click(typeButton('파이 차트'));
     expect(typeButton('파이 차트')).toHaveAttribute('data-variant', 'default');
+  });
+});
+
+describe('차트 빌더 — 저장된 쿼리 검색 (WD-1968)', () => {
+  const queries = [
+    createSavedQueryListItem({ id: 1, name: '월별 화재 건수' }),
+    createSavedQueryListItem({ id: 2, name: '지역별 출동 시간' }),
+    createSavedQueryListItem({ id: 3, name: '지역별 출동 시간' }),
+  ];
+
+  it('이름으로 거르고, 일치가 없으면 안내한다', async () => {
+    const { user } = renderBuilder('/analytics/charts/new', [], { queries });
+    await screen.findByRole('combobox', { name: '저장된 쿼리' });
+    await waitFor(() => expect(queryCombobox()).toBeEnabled());
+    await user.click(queryCombobox());
+    const search = screen.getByPlaceholderText('쿼리 이름 검색...');
+
+    // 같은 이름의 쿼리 둘은 각각 남는다
+    await user.type(search, '출동');
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['지역별 출동 시간', '지역별 출동 시간']);
+
+    // 해제 항목 라벨(「쿼리 선택」)에 걸리는 검색어도 일치 없음이다
+    await user.clear(search);
+    await user.type(search, '선택');
+    expect(screen.queryByRole('option')).not.toBeInTheDocument();
+    expect(screen.getByText('일치하는 쿼리가 없습니다.')).toBeInTheDocument();
   });
 });
 

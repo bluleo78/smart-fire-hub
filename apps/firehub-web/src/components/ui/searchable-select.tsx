@@ -1,6 +1,6 @@
 import { defaultFilter } from 'cmdk';
 import { Check, ChevronsUpDown } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { type Ref, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -54,6 +54,12 @@ interface SearchableSelectProps {
    * 없으면 aria-label 을 붙이지 않아 기존 화면(보이는 라벨·선택값으로 이름이 정해지는 곳)은 그대로다.
    */
   'aria-label'?: string;
+  /** 트리거 Button 의 ref(WD-1968) — 제출 오류 때 호출부가 이 칸으로 초점을 옮긴다 */
+  triggerRef?: Ref<HTMLButtonElement>;
+  /** 트리거 Button 에 그대로 넘긴다(WD-1968) — 폼 오류 때 빨간 테두리(Button 의 aria-invalid 스타일) */
+  'aria-invalid'?: boolean;
+  /** 트리거 Button 에 그대로 넘긴다(WD-1968) — 오류 문구의 id 연결 */
+  'aria-describedby'?: string;
   /**
    * 팝업(PopoverContent)에 덧붙일 className(WD-1404) — 기본은 트리거 폭인데, 좁은 칸에서 긴 항목이 잘리지 않게 넓히는 데 쓴다.
    * cn(tailwind-merge) 으로 기본값 뒤에 붙으므로 뒤에 오는 폭 클래스가 이긴다.
@@ -101,6 +107,9 @@ export function SearchableSelect({
   className,
   label,
   'aria-label': ariaLabel,
+  triggerRef,
+  'aria-invalid': ariaInvalid,
+  'aria-describedby': ariaDescribedBy,
   contentClassName,
   onSearchChange,
   searchMaxLength,
@@ -147,21 +156,33 @@ export function SearchableSelect({
    */
   const filterByLabel = useMemo(() => {
     const labelByValue = new Map(options.map((o) => [o.value.trim(), o.label]));
-    labelByValue.set(CLEAR_ITEM_VALUE, clearLabel);
-    return (itemValue: string, search: string, keywords?: string[]) =>
-      defaultFilter(labelByValue.get(itemValue) ?? '', search, keywords);
-  }, [options, clearLabel]);
+    return (itemValue: string, search: string, keywords?: string[]) => {
+      // WD-1968: 해제 항목은 검색 대상이 아니다 — 검색어가 있으면 숨긴다. 남겨 두면 첫 항목이 돼 Enter 가 선택을 지우고,
+      // 일치 옵션이 없어도 emptyText 가 안 보인다(cmdk 는 검색어가 빈 동안에는 이 판정을 부르지 않는다).
+      if (itemValue === CLEAR_ITEM_VALUE) return search ? 0 : 1;
+      return defaultFilter(labelByValue.get(itemValue) ?? '', search, keywords);
+    };
+  }, [options]);
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           id={id}
           type="button"
           variant="outline"
           role="combobox"
           aria-expanded={open}
           aria-label={ariaLabel}
+          aria-invalid={ariaInvalid}
+          aria-describedby={ariaDescribedBy}
+          // WD-1968: 닫힌 칸에서 방향키 위·아래로 연다 — shadcn(Radix) Select 와 같은 조작. 페이지가 스크롤되지 않게 기본 동작은 막는다
+          onKeyDown={(e) => {
+            if (open || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+            e.preventDefault();
+            handleOpenChange(true);
+          }}
           disabled={disabled}
           className={cn('w-full min-w-0 justify-between font-normal', className)}
         >
