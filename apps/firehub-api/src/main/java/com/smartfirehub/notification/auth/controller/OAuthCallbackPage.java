@@ -78,8 +78,7 @@ final class OAuthCallbackPage {
     String message =
         switch (denial) {
           case ACCOUNT_DEACTIVATED -> "계정이 비활성화되어 연결할 수 없습니다. 운영자에게 문의하세요. 이 창은 닫아도 됩니다.";
-          case NOT_ACTIVE_MEMBER ->
-              "이 워크스페이스를 이용할 수 없는 상태라 연결할 수 없습니다. 워크스페이스 관리자나 운영자에게 문의하세요. 이 창은 닫아도 됩니다.";
+          case NOT_ACTIVE_MEMBER -> OAuthStateService.NOT_ACTIVE_MEMBER_MESSAGE + " 이 창은 닫아도 됩니다.";
           case NO_PERMISSION -> "이 연결을 할 권한이 없습니다. 워크스페이스 관리자에게 권한을 요청하세요. 이 창은 닫아도 됩니다.";
         };
     return ResponseEntity.status(HttpStatus.FORBIDDEN)

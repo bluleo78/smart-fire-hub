@@ -74,6 +74,14 @@ public class PermissionInterceptor implements HandlerInterceptor {
         HttpStatus.FORBIDDEN, ACCOUNT_DEACTIVATED, "계정이 비활성화되어 이 작업을 할 수 없습니다. 운영자에게 문의하세요.");
   }
 
+  /** 워크스페이스를 고르지 않은 토큰의 거절 403. 권한 표시 없이 소속을 직접 보는 곳(채널 연결)도 같은 코드·문구를 쓴다(WD-2015). */
+  public static CodedApiException tenantNotSelected() {
+    return new CodedApiException(
+        HttpStatus.FORBIDDEN,
+        TENANT_NOT_SELECTED,
+        "워크스페이스를 선택해야 이 작업을 할 수 있습니다. 워크스페이스를 고른 뒤 다시 시도하세요. (API: POST /api/v1/auth/select-tenant)");
+  }
+
   @Override
   public boolean preHandle(
       @NonNull HttpServletRequest request,
@@ -188,10 +196,7 @@ public class PermissionInterceptor implements HandlerInterceptor {
     }
     if (Boolean.TRUE.equals(request.getAttribute(TENANT_NOT_SELECTED_ATTR))
         && !memberships.findActiveByUser(userId).isEmpty()) {
-      throw new CodedApiException(
-          HttpStatus.FORBIDDEN,
-          TENANT_NOT_SELECTED,
-          "워크스페이스를 선택해야 이 작업을 할 수 있습니다. 워크스페이스를 고른 뒤 다시 시도하세요. (API: POST /api/v1/auth/select-tenant)");
+      throw tenantNotSelected();
     }
   }
 }

@@ -136,12 +136,15 @@ public class SlackOAuthController {
    *
    * @param request workspaceId + slackUserId
    * @param authentication Spring Security 인증 객체
-   * @return 204 No Content
+   * @return 204 No Content, 403 (계정 비활성·워크스페이스 이용 불가)
    */
   @PostMapping("/link-user")
   public ResponseEntity<Void> linkUser(
       @RequestBody LinkUserRequest request, Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
+    // 본인 계정 연동이라 요구 권한이 없어, 소속이 정지·제거된 사용자의 남은 토큰도 여기까지 온다.
+    // 확인 DM 을 보내거나 연동을 저장하기 전에 소속을 본다(WD-2015 리뷰 후속).
+    oAuthStateService.requireActiveMember(userId);
     slackOAuthService.linkUser(userId, request.workspaceId(), request.slackUserId());
     return ResponseEntity.noContent().build();
   }
