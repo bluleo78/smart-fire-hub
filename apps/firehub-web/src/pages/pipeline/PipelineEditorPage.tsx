@@ -263,8 +263,6 @@ function PipelineEditorPageContent({
   const headingRef = useRef<HTMLHeadingElement>(null);
   // 취소 확인 창을 연 자리(누른 버튼과, 실행 이력에서 열었으면 그 행) — 실행 id 가 바뀌면 버린다(WD-2020)
   const cancelOriginRef = useRef<{ button: HTMLElement; row: HTMLTableRowElement | null } | null>(null);
-  // 창이 닫힐 때 초점을 돌려줄 자리 — 닫는 순간에 고른다(handleCancelDialogCloseAutoFocus)
-  const cancelRestoreRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     cancelOriginRef.current = null;
   }, [executionId]);
@@ -274,19 +272,18 @@ function PipelineEditorPageContent({
     setCancelTargetExecId(targetExecId);
   };
   /**
-   * 취소 확인 창이 닫힐 때 돌아갈 자리를 고른다: 누른 버튼 → (실행이 끝나 버튼이 사라졌으면) 그 행의 번호 링크 → 화면 제목(WD-2020).
+   * 취소 확인 창이 닫힐 때 초점을 직접 돌려준다: 누른 버튼 → (실행이 끝나 버튼이 사라졌으면) 그 행의 번호 링크 → 화면 제목(WD-2020).
+   * 공용 초점 복원에 맡기지 않는 까닭: macOS Safari 는 마우스로 누른 버튼 대신 탭 패널에 초점을 줘, 공용 복원이 그 패널로 되돌린다.
    * 실행 id 가 바뀌어 닫힌 창은 곧바로 새 화면 제목으로 보낸다 — 상세를 읽는 동안 남아 있는 앞 화면의 버튼으로 돌아가면
    * 그 버튼이 사라질 때 초점이 body 로 떨어진다.
    */
   const handleCancelDialogCloseAutoFocus = (event: Event) => {
+    event.preventDefault();
     const origin = cancelOriginRef.current;
-    if (!origin) {
-      event.preventDefault();
-      headingRef.current?.focus({ preventScroll: true });
-      return;
-    }
-    const rowLink = origin.row?.isConnected ? origin.row.querySelector('a') : null;
-    cancelRestoreRef.current = origin.button.isConnected ? origin.button : (rowLink ?? headingRef.current);
+    const rowLink = origin?.row?.isConnected ? origin.row.querySelector('a') : null;
+    const target = origin?.button.isConnected ? origin.button : (rowLink ?? headingRef.current);
+    // 공용 복원처럼 스크롤하지 않는다 — 가로로 밀어 둔 표가 번호 링크 쪽으로 튀지 않게
+    target?.focus({ preventScroll: true });
   };
   // 서버 목록 상한(100)을 넘어도 전부 보이도록 전 페이지를 모은다 (#732)
   const { data: allDatasets } = useAllDatasets();
@@ -786,7 +783,7 @@ function PipelineEditorPageContent({
    * 실행 취소 확정(WD-153) — 확인 창에서 「실행 취소」를 눌렀을 때만 호출된다.
    * 202 CANCELLED(대기 중이라 즉시 취소)와 RUNNING(요청 기록, 진행 중 작업이 끝나면 멈춤)을 다른 문구로 알린다 —
    * RUNNING 은 화면 상태가 바로 바뀌지 않으므로 "곧 멈춘다"는 것을 알려야 사용자가 다시 누르지 않는다.
-   * 409(이미 끝난 실행) 등은 서버 사유를 그대로 보여 준다.
+   * 409(이미 끝난 실행) 등의 실패 사유는 useCancelExecution 이 알린다.
    */
   const handleConfirmCancelExecution = async () => {
     const targetId = cancelTargetExecId;
@@ -799,8 +796,8 @@ function PipelineEditorPageContent({
       } else {
         toast.success('취소를 요청했습니다. 진행 중인 작업이 끝나는 대로 멈춥니다.');
       }
-    } catch (error) {
-      handleApiError(error, '실행 취소에 실패했습니다.');
+    } catch {
+      // 실패 안내는 useCancelExecution 의 onError 가 이미 했다
     }
   };
 
@@ -989,7 +986,6 @@ function PipelineEditorPageContent({
         }}
         onConfirm={handleConfirmCancelExecution}
         executionId={cancelTargetExecId}
-        restoreFocusRef={cancelRestoreRef}
         onCloseAutoFocus={handleCancelDialogCloseAutoFocus}
       />
       {/* 상위 경로 표시용 breadcrumb (#101) — 캔버스가 화면을 가득 채우는 에디터에서도 위치 인지를 돕는다 */}
