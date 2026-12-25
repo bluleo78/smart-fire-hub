@@ -777,6 +777,30 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     await waitFor(() => expect(execute.calls).toHaveLength(2));
   });
 
+  // 실행 뒤 편집기를 고치면 화면의 결과와 다른 SQL 이 열렸다 — 결과를 낸 SQL 을 넘긴다
+  it.each([
+    ['분석 쿼리로 열기', '/analytics/queries/new'],
+    ['차트로 만들기', '/analytics/charts/new'],
+  ])('실행 뒤 SQL 을 고쳐도 「%s」는 실행한 SQL 을 넘긴다 (WD-2008)', async (name, path) => {
+    const execute = captureRequests('post', '/datasets/1/query', () =>
+      HttpResponse.json({ queryType: 'SELECT', columns: ['price'], rows: [{ price: 7 }], affectedRows: 0, executionTimeMs: 4, error: null }),
+    );
+    const { user, location } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
+    await screen.findByText('Alice');
+    await user.click(screen.getByRole('button', { name: /SQL/ }));
+    await fillSqlEditor('SELECT price FROM t');
+    await user.click(screen.getByRole('button', { name: '실행' }));
+    await screen.findByText('1행 반환');
+
+    // 편집기 맨 앞에 글자를 더해 실행한 SQL 과 다르게 만든다
+    await fillSqlEditor('-- 고친 뒤\n');
+    await user.click(screen.getByRole('button', { name }));
+
+    const url = new URL(location(), 'http://localhost');
+    expect(url.pathname).toBe(path);
+    expect(url.searchParams.get('sql')).toBe('SELECT price FROM t');
+  });
+
   // WD-1087: 서버는 한 번에 1000행까지만 지우는데 확인 창은 그대로 열려 400 이 났고, 토스트도 서버 이유 없이 「삭제에 실패했습니다.」였다.
   describe('행 삭제 상한·서버 이유 (WD-1087)', () => {
     /** 행 n개를 한 응답으로 주는 화면 + 삭제 POST 붙잡기 */

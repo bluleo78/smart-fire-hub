@@ -1,8 +1,12 @@
+import type { Page } from '@playwright/test';
+
+import type { SqlQueryResponse } from '../../../src/types/dataset';
 import { createQueryResult } from '../../factories/analytics.factory';
 import { setupQueryEditorMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
+import { expectSingleHeldRequest } from '../../fixtures/hold-api';
 
 // 테스트 브라우저는 Desktop Chrome(Windows UA)이라 CodeMirror 의 Mod 가 Ctrl 이고 안내도 "Ctrl+Enter로 실행" 이다.
 // ControlOrMeta 는 실행 호스트(macOS)를 따라 Meta 를 눌러 바인딩에 닿지 않으므로 Control 을 직접 누른다.
@@ -68,6 +72,61 @@ test.describe('SQL 편집기 실행 단축키 (WD-87)', { tag: '@input' }, () =>
     expect(request.payload).toMatchObject({ sql: 'SELECT 1 AS x' });
     await expect(page.locator('.cm-line')).toHaveCount(1);
   });
+
+  // 결과가 온 뒤에도 키를 떼지 않으면 자동 반복이 같은 SQL(특히 DML)을 또 보냈다 — 두 편집기가 같은 확장을 쓰므로 둘 다 본다
+  for (const editor of [
+    {
+      name: '분석 쿼리 편집기',
+      api: '/api/v1/analytics/queries/execute',
+      body: createQueryResult(),
+      open: async (page: Page) => {
+        await setupQueryEditorMocks(page, 1);
+        await page.goto('/analytics/queries/1');
+        await expect(page.getByText('테스트 쿼리')).toBeVisible();
+        await page.locator('.cm-content').click();
+      },
+      shown: (page: Page) => page.getByRole('columnheader', { name: 'id' }),
+    },
+    {
+      name: '데이터셋 SQL 편집기',
+      api: '/api/v1/datasets/1/query',
+      body: { queryType: 'UPDATE', columns: [], rows: [], affectedRows: 3, executionTimeMs: 3, error: null } satisfies SqlQueryResponse,
+      open: async (page: Page) => {
+        await setupDatasetDetailMocks(page, 1);
+        await page.goto('/data/datasets/1');
+        await page.getByRole('tab', { name: '데이터' }).click();
+        await page.getByRole('button', { name: 'SQL' }).click();
+        await page.locator('.cm-content').click();
+        await page.keyboard.type('UPDATE t SET a = 1');
+        await page.keyboard.press('Escape');
+      },
+      shown: (page: Page) => page.getByText('3행이 영향 받았습니다.'),
+    },
+  ]) {
+    test(`${editor.name} — 단축키를 누르고 있어도 한 번만 실행되고 빈 줄이 들어가지 않는다 (WD-2008)`, async ({
+      authenticatedPage: page,
+    }) => {
+      const execute = await mockApi(page, 'POST', editor.api, editor.body, { capture: true });
+      await editor.open(page);
+      const lines = page.locator('.cm-line');
+      const linesBefore = await lines.count();
+
+      await page.keyboard.down('Control');
+      await page.keyboard.down('Enter');
+      await expect(editor.shown(page)).toBeVisible();
+      // 떼지 않은 채 다시 down 하면 repeat 키 입력이 된다
+      for (let i = 0; i < 5; i += 1) await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      await expect(lines).toHaveCount(linesBefore);
+      // 늦게 나가는 요청까지 기다려 본다
+      await expectSingleHeldRequest(() => execute.requests.length);
+
+      // 떼고 새로 누르면 다시 실행한다
+      await page.keyboard.press('Enter');
+      await page.keyboard.up('Control');
+      await expect.poll(() => execute.requests.length).toBe(2);
+    });
+  }
 
   test('실행 중에 단축키를 다시 눌러도 같은 SQL 을 한 번만 보낸다', async ({ authenticatedPage: page }) => {
     await setupQueryEditorMocks(page, 1);
