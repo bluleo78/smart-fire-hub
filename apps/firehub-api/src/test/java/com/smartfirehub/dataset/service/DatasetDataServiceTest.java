@@ -15,6 +15,8 @@ import java.util.Map;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
@@ -602,6 +604,109 @@ class DatasetDataServiceTest extends IntegrationTestBase {
                     dataset.id(), new RowDataRequest(Map.of("ts", 1234567890L))))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("날짜시간 형식이 아닙니다");
+  }
+
+  // 연도 범위(WD-1967) — JDBC 드라이버가 0000년을 기원전 1년으로 바꿔 저장하므로 1~9999 밖은 형식 오류로 막는다.
+
+  /** 예외: DATE 의 연도 0·음수·5자리 이상은 형식 오류로 거절한다 */
+  @ParameterizedTest
+  @ValueSource(strings = {"0000-01-01", "-0001-01-01", "+12345-01-01"})
+  void addRow_dateType_yearOutOfRange_throwsIllegalArgument(String input) {
+    DatasetDetailResponse dataset =
+        createSingleColumnDataset("type_date_year", "d", "DATE", null, true);
+
+    assertThatThrownBy(
+            () -> datasetDataService.addRow(dataset.id(), new RowDataRequest(Map.of("d", input))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("날짜 형식이 아닙니다 (yyyy-MM-dd)");
+  }
+
+  /** 예외: TIMESTAMP 의 연도 0·음수·5자리 이상은 형식 오류로 거절한다 */
+  @ParameterizedTest
+  @ValueSource(strings = {"0000-01-01T00:00:00", "-0001-01-01T00:00:00", "+12345-01-01T00:00:00"})
+  void addRow_timestampType_yearOutOfRange_throwsIllegalArgument(String input) {
+    DatasetDetailResponse dataset =
+        createSingleColumnDataset("type_timestamp_year", "ts", "TIMESTAMP", null, true);
+
+    assertThatThrownBy(
+            () -> datasetDataService.addRow(dataset.id(), new RowDataRequest(Map.of("ts", input))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("날짜시간 형식이 아닙니다 (yyyy-MM-ddTHH:mm:ss)");
+  }
+
+  /** 정상: 경계 연도 1·9999 는 저장되고, 저장된 값이 넣은 값과 같다(BC 표기 없음) */
+  @Test
+  void addRow_dateAndTimestamp_yearBoundaries_success() {
+    DatasetDetailResponse dataset =
+        datasetService.createDataset(
+            new CreateDatasetRequest(
+                "year_bounds",
+                "year_bounds",
+                null,
+                null,
+                "TABLE",
+                "SOURCE",
+                List.of(
+                    new DatasetColumnRequest("d", "d", "DATE", null, true, false, null),
+                    new DatasetColumnRequest("ts", "ts", "TIMESTAMP", null, true, false, null)),
+                null),
+            testUserId);
+
+    RowDataResponse min =
+        datasetDataService.addRow(
+            dataset.id(),
+            new RowDataRequest(Map.of("d", "0001-01-01", "ts", "0001-01-01T00:00:00")));
+    RowDataResponse max =
+        datasetDataService.addRow(
+            dataset.id(),
+            new RowDataRequest(Map.of("d", "9999-12-31", "ts", "9999-12-31T23:59:59")));
+
+    // JDBC 날짜 변환을 거치지 않도록 PG 가 저장한 값을 글자로 읽는다
+    String table = dataset.tableName();
+    assertThat(readRawText(table, "d", min.id())).isEqualTo("0001-01-01");
+    assertThat(readRawText(table, "ts", min.id())).isEqualTo("0001-01-01 00:00:00");
+    assertThat(readRawText(table, "d", max.id())).isEqualTo("9999-12-31");
+    assertThat(readRawText(table, "ts", max.id())).isEqualTo("9999-12-31 23:59:59");
+  }
+
+  /** 예외: 행 수정에서도 연도 0 은 거절하고 기존 값을 그대로 둔다 */
+  @Test
+  void updateRow_dateType_yearZero_throwsIllegalArgument() {
+    DatasetDetailResponse dataset =
+        createSingleColumnDataset("type_date_year_update", "d", "DATE", null, true);
+    RowDataResponse added =
+        datasetDataService.addRow(dataset.id(), new RowDataRequest(Map.of("d", "2024-01-15")));
+
+    assertThatThrownBy(
+            () ->
+                datasetDataService.updateRow(
+                    dataset.id(), added.id(), new RowDataRequest(Map.of("d", "0000-01-01"))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("날짜 형식이 아닙니다 (yyyy-MM-dd)");
+
+    assertThat(readRawText(dataset.tableName(), "d", added.id())).isEqualTo("2024-01-15");
+  }
+
+  /** 예외: 전체 바꾸기에 연도 0 인 행이 섞이면 행 번호와 함께 거절하고, 기존 행을 지우지 않는다 */
+  @Test
+  void replaceDatasetData_yearZero_keepsExistingRows() {
+    DatasetDetailResponse dataset =
+        createSingleColumnDataset("type_date_year_replace", "d", "DATE", null, true);
+    datasetDataService.addRow(dataset.id(), new RowDataRequest(Map.of("d", "2024-01-15")));
+
+    List<Map<String, Object>> rows = List.of(Map.of("d", "2024-02-01"), Map.of("d", "0000-01-01"));
+    assertThatThrownBy(
+            () ->
+                datasetDataService.replaceDatasetData(dataset.id(), new BatchRowDataRequest(rows)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("2번째 행: ")
+        .hasMessageContaining("날짜 형식이 아닙니다 (yyyy-MM-dd)");
+
+    assertThat(
+            dataDsl
+                .fetch("SELECT d::text AS d FROM data.\"" + dataset.tableName() + "\"")
+                .getValues("d", String.class))
+        .containsExactly("2024-01-15");
   }
 
   /** 정상: GEOMETRY 타입 — 유효한 Point GeoJSON 저장 성공 */

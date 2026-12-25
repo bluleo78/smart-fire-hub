@@ -116,8 +116,8 @@ public class DataValidationService {
    * 형식 목록을 순서대로 시도해 첫 성공 값을 돌려준다(WD-379). 모두 실패하면 null.
    *
    * <p>먼저 해석 없이(parseUnresolved) 글자 모양과 칸 값 범위를 본다 — 연도 1~9999·월 1~12·일 1~31·시 0~24·분/초 0~59 를 벗어나면
-   * 그 형식이 아닌 것으로 친다. uuuu 는 0년·음수 연도(-2026)도 읽지만 예전 yyyy(연대 연도)는 거부했고 PG 범위 밖이라 INSERT 에서 실패하므로 형식
-   * 오류로 막는다. 칸 값이 범위 안인데 STRICT 해석이 실패하면(그 달 날수 초과·평년 2월 29일·24:00) 「존재하지 않는 날짜」로 기록한다 —
+   * 그 형식이 아닌 것으로 친다. uuuu 는 0년·음수 연도(-2026)도 읽지만 예전 yyyy(연대 연도)는 거부했고, 그대로 두면 JDBC 드라이버가
+   * 기원전 연도로 바꿔 저장하므로 형식 오류로 막는다. 칸 값이 범위 안인데 STRICT 해석이 실패하면(그 달 날수 초과·평년 2월 29일·24:00) 「존재하지 않는 날짜」로 기록한다 —
    * 「12345678」(56월) 같은 숫자는 날짜가 아니라 형식 오류로 알려야 하기 때문이다.
    */
   private static <T> T parseStrict(
@@ -146,7 +146,7 @@ public class DataValidationService {
   /** 해석 전 칸 값이 각 칸의 범위 안인지(WD-379). 24시는 24:00:00 정각일 때만 「달력에 없는 시각」 후보로 본다. */
   private static boolean hasPlausibleFields(TemporalAccessor raw) {
     boolean plausible =
-        inRange(raw, ChronoField.YEAR, 1, 9999)
+        inRange(raw, ChronoField.YEAR, ColumnPhysicalType.MIN_YEAR, ColumnPhysicalType.MAX_YEAR)
             && inRange(raw, ChronoField.MONTH_OF_YEAR, 1, 12)
             && inRange(raw, ChronoField.DAY_OF_MONTH, 1, 31)
             && inRange(raw, ChronoField.HOUR_OF_DAY, 0, 24)

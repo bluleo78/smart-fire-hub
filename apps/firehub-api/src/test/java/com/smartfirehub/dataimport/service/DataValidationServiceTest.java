@@ -1164,7 +1164,7 @@ class DataValidationServiceTest {
 
   @Test
   void yearZeroAndNegativeYears_areRejectedAsFormatError() {
-    // uuuu 는 0년·음수 연도를 읽지만 예전 yyyy 는 거부했고 PG 범위 밖이라 INSERT 에서 실패한다(WD-379)
+    // uuuu 는 0년·음수 연도를 읽지만 예전 yyyy 는 거부했고, 그대로 두면 드라이버가 기원전 연도로 바꿔 저장한다(WD-379)
     for (String value : List.of("0000-01-01", "-2026-01-01", "00000101", "0000/01/01")) {
       assertThatThrownBy(() -> service.convertValue(value, "DATE"))
           .as(value)
