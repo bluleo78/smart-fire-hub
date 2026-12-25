@@ -79,6 +79,8 @@ interface SectionTreeBuilderProps {
   /** 삭제 — 중복 key로 인한 오삭제를 막기 위해 인덱스 경로로 전달한다 (#361) */
   onRemove: (path: number[]) => void;
   onToggleCollapse: (rowId: string) => void;
+  /** 저장·만들기를 기다리는 중 — 집어 둔 섹션을 놓아도 옮기지 않는다 (WD-1932) */
+  locked: boolean;
 }
 
 export function SectionTreeBuilder({
@@ -91,6 +93,7 @@ export function SectionTreeBuilder({
   onAdd,
   onRemove,
   onToggleCollapse,
+  locked,
 }: SectionTreeBuilderProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
   // 지금 가리키는 놓을 자리 — 마우스·키보드 모두 이 값이 onMove 의 근거다(over 는 쓰지 않는다)
@@ -255,6 +258,12 @@ export function SectionTreeBuilder({
   }
 
   function handleDragEnd(event: DragEndEvent) {
+    // 키보드 끌기는 문서의 keydown 을 들어 화면의 inert 잠금을 지나친다. 저장 중에 옮기면 보낸 내용에 없어
+    // 저장이 끝날 때 말없이 사라지므로 취소로 다룬다(WD-1932)
+    if (locked) {
+      handleDragCancel(event);
+      return;
+    }
     const target = dropTargetRef.current;
     const activeIdx = rowIds.indexOf(String(event.active.id));
     resetDrag();

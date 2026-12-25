@@ -4,6 +4,7 @@ import { createJob, createTemplate, createTemplateSection } from '../../factorie
 import { mockProactivePermissions, setupTemplateDetailMocks } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { holdApi } from '../../fixtures/hold-api';
 
 /**
  * 리포트 템플릿 상세 페이지 E2E 테스트
@@ -83,6 +84,57 @@ test.describe('리포트 템플릿 상세 페이지', () => {
     }
   });
 
+});
+
+/**
+ * WD-1932 — 저장을 기다리는 동안의 잠금. 입력 readOnly·취소 잠금은 vitest(ReportTemplateDetailPage.more.test.tsx)가 보고,
+ * 여기는 happy-dom 이 흉내 내지 못하는 inert 의 클릭 차단·Tab 건너뛰기와 초점 유지만 본다.
+ */
+test.describe('WD-1932 — 저장 중 섹션 영역 잠금', () => {
+  test('저장을 기다리는 동안 섹션 영역은 눌리지 않고 초점은 저장 버튼에 남으며, 실패하면 이어서 고칠 수 있다 (WD-1932)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const template = createTemplate({ id: 62, name: '저장 잠금 템플릿', builtin: false });
+    await mockApi(page, 'GET', '/api/v1/proactive/templates/62', template);
+    await mockApi(page, 'GET', '/api/v1/proactive/templates', [template]);
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs', []);
+    // 저장(PUT)은 release() 를 부를 때까지 붙잡았다가 500 으로 돌려준다
+    const { release } = await holdApi(page, 'PUT', '/api/v1/proactive/templates/62', 500, { status: 500, message: '저장 실패' });
+
+    await page.goto('/ai-insights/templates/62');
+    await page.getByRole('button', { name: '편집' }).click();
+    const builderTab = page.getByRole('tab', { name: '빌더' });
+    const jsonTab = page.getByRole('tab', { name: 'JSON' });
+    await expect(jsonTab).toBeVisible({ timeout: 10000 });
+
+    await page.getByRole('button', { name: '저장' }).click();
+    const saving = page.getByRole('button', { name: '저장 중...' });
+    await expect(saving).toBeFocused();
+
+    // 잠긴 JSON 탭의 가운데를 실제 마우스로 눌러도 탭이 눌리지 않는다(locator.click 은 잠긴 요소를 기다려 쓰지 않는다)
+    await jsonTab.scrollIntoViewIfNeeded();
+    const box = await jsonTab.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    // 눌렸다면 mousedown 에서 탭이 초점을 받는다 — 탭 전환은 전환(transition)이라 data-state 만 바로 보면 놓칠 수 있다
+    await expect(jsonTab).not.toBeFocused();
+    await expect(builderTab).toHaveAttribute('data-state', 'active');
+
+    // Tab 으로도 잠긴 섹션 영역에는 들어가지 않는다
+    // inert 속성이 아니라 섹션 영역(탭을 품은 두 열 격자) 자체로 본다 — 잠금이 빠져도 잡힌다
+    const sectionArea = builderTab.locator('xpath=ancestor::div[contains(@class, "lg:grid-cols-5")][1]');
+    await saving.focus();
+    for (let i = 0; i < 6; i += 1) {
+      await page.keyboard.press('Tab');
+      expect(await sectionArea.evaluate((el) => el.contains(document.activeElement))).toBe(false);
+    }
+
+    release();
+    await expect(page.getByRole('button', { name: '저장', exact: true })).toBeVisible();
+    await jsonTab.click();
+    await expect(jsonTab).toHaveAttribute('data-state', 'active');
+  });
 });
 
 /**

@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AlertTriangle, ArrowLeft, Copy, Pencil, Trash2 } from 'lucide-react';
-import { type ReactNode, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { matchPath, type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -39,7 +39,7 @@ import { Label } from '@/components/ui/label';
 import { DelayedStatus } from '@/components/ui/table-empty';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemplate, useFetchLatestProactiveTemplate, useInvalidateTemplateListOnEntryNotFound, useIsDeletingProactiveTemplate, useProactiveJobs, useProactiveTemplate, useProactiveTemplates, useUpdateProactiveTemplate } from '@/hooks/queries/useProactiveMessages';
+import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemplate, useFetchLatestProactiveTemplate, useInvalidateTemplateListOnEntryNotFound, useIsDeletingProactiveTemplate, useIsSavingProactiveTemplate, useProactiveJobs, useProactiveTemplate, useProactiveTemplates, useUpdateProactiveTemplate } from '@/hooks/queries/useProactiveMessages';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
@@ -57,6 +57,7 @@ import {
   parseTemplateSections,
   serializeTemplateStructure,
 } from '@/lib/template-section-types';
+import { cn } from '@/lib/utils';
 import { type ReportTemplateFormValues, reportTemplateSchema } from '@/lib/validations/report-template';
 
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
@@ -264,14 +265,18 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const deleteMutation = useDeleteProactiveTemplate();
   // 지우는 중인 양식은 떠났다 다시 열어도 잠근다 — mutation 의 isPending 은 언마운트되면 사라진다 (WD-1903)
   const isDeleting = useIsDeletingProactiveTemplate(templateId);
+  // 저장 중인 양식도 같다 — 다시 연 화면이 옛 버전으로 편집을 열면 자기 저장과 충돌한다 (WD-1932)
+  const isSavingTemplate = useIsSavingProactiveTemplate(templateId);
+  // 저장·만들기를 기다리는 동안 화면을 잠그는 기준(WD-1932). 복제도 createMutation 을 쓰므로 기존 양식에는 합치지 않는다 — 복제 중 시작한 편집은 잠기지 않는다
+  const isSaving = isNew ? createMutation.isPending : isSavingTemplate;
+  // 저장·삭제를 기다리는 양식에는 복제·편집·삭제를 새로 시작하지 않는다
+  const isEntryLocked = isDeleting || isSavingTemplate;
   const markHere = useStillHere();
 
   const [isEditing, setIsEditing] = useState(isNew);
-  // 복제 응답이 온 때의 편집 여부 — 누를 때의 클로저 값으로는 기다리는 동안 시작한 편집을 모른다 (WD-1903)
-  const isEditingRef = useRef(isEditing);
-  useLayoutEffect(() => {
-    isEditingRef.current = isEditing;
-  }, [isEditing]);
+  // 복제를 누른 뒤 편집을 연 적이 있는지 — 누를 때의 클로저 값으로는 기다리는 동안 시작한 편집을 모른다 (WD-1903).
+  // 지금 편집 중인지만 보면 그사이 저장까지 마친 사람을 복제본으로 끌고 간다 (WD-1932)
+  const editedSinceCloneRef = useRef(false);
   // 「편집」으로 편집 폼이 열리면 첫 칸으로, 「취소」·「저장」 뒤에는 「편집」 버튼으로 포커스를 옮긴다(WD-415)
   const { editButtonRef, editRegionRef } = useEditModeFocus(isEditing);
   const [structureJson, setStructureJson] = useState(DEFAULT_STRUCTURE);
@@ -781,6 +786,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       return;
     }
     const stillHere = markHere();
+    editedSinceCloneRef.current = false;
     let created: ReportTemplate;
     try {
       created = await createWithUniqueCloneName(template.name, '복사본', (name) =>
@@ -798,7 +804,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     }
     toast.success(`"${created.name}" 리포트 양식이 복제되었습니다.`);
     // 떠났거나 기다리는 동안 편집을 시작했으면 끌고 가지 않는다 — 쓰던 값이 확인 없이 사라진다 (WD-1903)
-    if (stillHere() && !isEditingRef.current) navigate(`/ai-insights/templates/${created.id}`);
+    if (stillHere() && !editedSinceCloneRef.current) navigate(`/ai-insights/templates/${created.id}`);
   };
 
   // 편집 취소 본 동작 — 폼/구조/스타일/탭 초기화 (이슈 #58: dirty 가드 분리)
@@ -838,8 +844,6 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       performCancelEdit();
     }
   };
-
-  const isSaving = createMutation.isPending || updateMutation.isPending;
 
   // 훅은 조건부 return 이전에 반드시 호출해야 한다 (Rules of Hooks 준수)
   const isBuiltin = template?.builtin ?? false;
@@ -913,14 +917,16 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 선언은 한 번만 두고 isNew 로 렌더 자리를 갈라, 한 화면에 항상 1개만 그린다.
   // isValid: 이름 필드가 비어 있으면 생성/저장 버튼 비활성화(WD-812)
   const submitActions = (
-    <Button
+    // 진행 중 잠금은 pending — disabled 면 누른 버튼의 초점이 body 로 떨어진다(WD-1932)
+    <PendingButton
       variant="default"
       size="sm"
       onClick={handleSave}
-      disabled={isSaving || !form.formState.isValid || isGone}
+      pending={isSaving}
+      disabled={!form.formState.isValid || isGone}
     >
       {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
-    </Button>
+    </PendingButton>
   );
 
   return (
@@ -966,7 +972,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           {/* 복제(POST)·편집(PUT)·삭제(DELETE)는 모두 쓰기 권한이 있을 때만 보인다(WD-133) — 기본 템플릿의 복제도 마찬가지 */}
           {!isNew && !isEditing && canWrite && (
             <>
-              <Button variant="outline" size="sm" onClick={handleClone} disabled={createMutation.isPending || isSummaryOnly || isDeleting}>
+              <Button variant="outline" size="sm" onClick={handleClone} disabled={createMutation.isPending || isSummaryOnly || isEntryLocked}>
                 <Copy className="h-3.5 w-3.5" />
                 복제
               </Button>
@@ -983,9 +989,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                       // 클릭 중 한 번 더 동기 렌더돼 이득이 깎인다(184~224ms 측정). 버튼은 편집이 켜지면 언마운트되므로 되돌릴 필요가 없고,
                       // 취소·저장 뒤 다시 그려진 새 버튼에는 속성이 없다.
                       e.currentTarget.setAttribute('aria-busy', 'true');
+                      editedSinceCloneRef.current = true;
                       startTransition(() => setIsEditing(true));
                     }}
-                    disabled={isSummaryOnly || isGone || isDeleting}
+                    disabled={isSummaryOnly || isGone || isEntryLocked}
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     편집
@@ -994,7 +1001,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                     variant="destructive"
                     size="sm"
                     onClick={() => setDeleteDialogOpen(true)}
-                    disabled={isDeleting}
+                    disabled={isEntryLocked}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     삭제
@@ -1007,9 +1014,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
               「만들기」가 헤더·하단 두 곳에 렌더되지 않는다(중복이면 strict mode 단언이 깨진다). */}
           {isEditing && !isNew && (
             <>
-              <Button variant="ghost" size="sm" onClick={handleCancelEdit}>
+              {/* 저장 중에는 취소도 잠근다 — 보낸 요청은 되돌릴 수 없다(WD-1932) */}
+              <PendingButton variant="ghost" size="sm" pending={isSaving} onClick={handleCancelEdit}>
                 취소
-              </Button>
+              </PendingButton>
               {submitActions}
             </>
           )}
@@ -1121,6 +1129,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                     onChange: markDirty,
                   })}
                   placeholder="리포트 양식 이름"
+                  // 저장·만들기 중에 쓴 값은 응답 뒤 말없이 사라진다 — 읽기 전용으로 잠근다(초점 유지, WD-1932)
+                  readOnly={isSaving}
+                  className="read-only:opacity-50"
                 />
               </FormField>
               <div className="space-y-2">
@@ -1131,6 +1142,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                     onChange: markDirty,
                   })}
                   placeholder="리포트 양식 설명을 입력하세요"
+                  readOnly={isSaving}
+                  className="read-only:opacity-50"
                 />
                 {form.formState.errors.description && (
                   <p className="text-sm text-destructive">{form.formState.errors.description.message}</p>
@@ -1144,6 +1157,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                   onChange={(e) => handleStyleTextChange(e.target.value)}
                   placeholder="AI가 리포트를 작성할 때의 스타일을 기술하세요 (예: 경영진 보고서 스타일, 기술 분석 스타일 등)"
                   rows={2}
+                  readOnly={isSaving}
+                  className="read-only:opacity-50"
                 />
               </div>
             </div>
@@ -1153,7 +1168,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
 
       {/* 본문: 편집 모드 = 빌더 2-column, 읽기 모드 = 미리보기 */}
       {isEditing ? (
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+        // 저장·만들기 중에는 섹션 영역 전체를 누르지도 초점이 들어가지도 않게 한다(WD-1932).
+        // 흐림에 `inert:` 변형을 쓰지 않는다 — 조상이 inert 여도 걸려, 확인 창만 열어도 흐려진다
+        <div className={cn('grid grid-cols-1 lg:grid-cols-5 gap-6', isSaving && 'opacity-50')} inert={isSaving}>
           {/* Left column: meta + tree builder */}
           <div className="lg:col-span-2 space-y-4">
             {/* 고정 높이는 두 열일 때만 — 한 열에서는 섹션 수만큼만 차지해 빈 공간이 편집 칸을 밀어내지 않는다(WD-376) */}
@@ -1177,6 +1194,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                   tree.removeSection(...args);
                 }}
                 onToggleCollapse={tree.toggleCollapsed}
+                locked={isSaving}
               />
             </Card>
           </div>
@@ -1290,9 +1308,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           {submitActions}
           {/* 취소는 헤더 뒤로가기(aria-label 목록으로)와 같은 handleBackClick — 떠나기 가드를 그대로 지난다.
               높이는 submitActions 의 만들기(size="sm")와 같도록 sm — 두 버튼이 다른 높이로 나란히 보이지 않게 */}
-          <Button type="button" variant="outline" size="sm" onClick={handleBackClick}>
+          <PendingButton variant="outline" size="sm" pending={isSaving} onClick={handleBackClick}>
             취소
-          </Button>
+          </PendingButton>
         </div>
       )}
 
@@ -1339,7 +1357,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>취소</Button>
-            <Button variant="destructive" onClick={handleDelete} disabled={isDeleting}>
+            <Button variant="destructive" onClick={handleDelete} disabled={isEntryLocked}>
               삭제
             </Button>
           </DialogFooter>

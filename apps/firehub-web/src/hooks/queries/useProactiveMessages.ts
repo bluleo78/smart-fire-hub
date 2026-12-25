@@ -9,6 +9,7 @@ import type {
   ProactiveJobExecutionSummary,
   ProactiveMessage,
   ReportListItem,
+  ReportTemplate,
   UpdateProactiveJobRequest,
   UpdateReportTemplateRequest,
 } from '../../api/proactive';
@@ -321,7 +322,7 @@ function usePendingIds(mutationKey: readonly unknown[]): number[] {
     mutationCache
       .findAll({ mutationKey, status: 'pending' })
       .map((mutation) => {
-        // 복제는 작업 객체를, 삭제·실행은 id 를 변수로 받는다(양식 삭제도 id)
+        // 복제는 작업 객체를, 삭제·실행은 id 를 변수로 받는다(양식 삭제도 id). 양식 저장은 { id, data }
         const variables = mutation.state.variables as number | { id: number };
         return typeof variables === 'number' ? variables : variables.id;
       })
@@ -787,12 +788,33 @@ export function useInvalidateTemplateListOnEntryNotFound(query: { isLoadingError
   useInvalidateListsOnEntryNotFound(query, KEYS.templates, { exact: true });
 }
 
+const UPDATE_TEMPLATE_MUTATION_KEY = ['proactive', 'update-template'] as const;
+
+/** 그 양식의 저장 요청이 진행 중인가 — 떠났다 다시 연 상세도 잠근다. 새 양식(null)은 늘 아니다 (WD-1932) */
+export function useIsSavingProactiveTemplate(templateId: number | null): boolean {
+  const savingIds = usePendingIds(UPDATE_TEMPLATE_MUTATION_KEY);
+  return templateId != null && savingIds.includes(templateId);
+}
+
 export function useUpdateProactiveTemplate() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: UPDATE_TEMPLATE_MUTATION_KEY,
     mutationFn: ({ id, data }: { id: number; data: UpdateReportTemplateRequest }) =>
       proactiveApi.updateTemplate(id, data).then((r) => r.data),
-    onSuccess: (_data, variables) => {
+    onSuccess: async (data, variables) => {
+      // 저장이 끝나면 잠금이 풀리므로, 재조회 전에 연 편집이 옛 값·옛 버전을 쓰지 않게 상세 캐시를 먼저 새 버전으로 바꾼다 (WD-1932)
+      // 본문이 없으면(옛 서버·204) 새 버전을 몰라 무효화만 한다
+      const updatedAt = data?.updatedAt;
+      if (updatedAt) {
+        const queryKey = KEYS.template(variables.id);
+        // 저장 전에 떠난 조회가 늦게 도착해 덮지 않게 끊는다
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        const sent = { ...variables.data };
+        delete sent.expectedUpdatedAt; // 요청에만 쓰는 값이라 캐시에 넣지 않는다
+        queryClient.setQueryData<ReportTemplate>(queryKey, (old) => old && { ...old, ...sent, updatedAt });
+      }
+      // 캐시를 쓰면 무효화 표시가 풀리므로 무효화는 뒤에 한다
       queryClient.invalidateQueries({ queryKey: KEYS.templates });
       queryClient.invalidateQueries({ queryKey: KEYS.template(variables.id) });
     },

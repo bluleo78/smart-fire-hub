@@ -757,16 +757,21 @@ describe('양식 편집 — 동시 편집 충돌(낙관적 잠금) (WD-364)', ()
   const V1 = '2026-10-30T10:00:00.123456';
 
   /** 버전을 가진 가짜 양식 서버. PUT 의 기준 버전이 다르면 409 EDIT_CONFLICT, 같거나 없으면 반영하고 새 버전만 돌려준다 */
-  function versionedServer() {
+  function versionedServer(gates: { put?: Promise<void>; getAfterSave?: Promise<void> } = {}) {
     const state = { version: V1, seq: 1, description: 'base-desc', style: 'base-style', puts: [] as UpdateReportTemplateRequest[] };
     const detail = () => createTemplate({ id: 210, name: '버전 양식', builtin: false, description: state.description, style: state.style, updatedAt: state.version });
     const handlers = [
-      http.get(PROACTIVE + '/templates/210', () => HttpResponse.json(detail())),
+      http.get(PROACTIVE + '/templates/210', async () => {
+        // 저장이 반영된 뒤의 단건 재조회만 붙잡는다(WD-1932)
+        if (state.seq > 1) await gates.getAfterSave;
+        return HttpResponse.json(detail());
+      }),
       http.get(PROACTIVE + '/templates', () => HttpResponse.json([detail()])),
       http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
       http.put(PROACTIVE + '/templates/210', async ({ request }) => {
         const body = (await request.json()) as UpdateReportTemplateRequest;
         state.puts.push(body);
+        await gates.put;
         if ('expectedUpdatedAt' in body && body.expectedUpdatedAt !== state.version) {
           return HttpResponse.json(
             { status: 409, code: 'EDIT_CONFLICT', message: '이 리포트 양식은 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.' },
@@ -805,6 +810,72 @@ describe('양식 편집 — 동시 편집 충돌(낙관적 잠금) (WD-364)', ()
     await fill(view.user, descInput(), value);
     return view;
   }
+
+  /** 저장 뒤 단건 재조회가 붙잡힌 채 「편집」을 눌러 다시 고쳐 저장하고, 첫 저장의 버전을 기준으로 보냈는지 본다 (WD-1932) */
+  async function saveAgainBeforeRefetch(
+    view: ReturnType<typeof renderAiInsight>,
+    server: ReturnType<typeof versionedServer>,
+    afterFirst: string,
+  ) {
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    expect(descInput()).toHaveValue('first');
+    await fill(view.user, descInput(), 'second');
+    await view.user.click(save());
+    await waitFor(() => expect(server.state.puts).toHaveLength(2));
+    expect(server.state.puts[1].expectedUpdatedAt).toBe(afterFirst);
+    await screen.findByRole('button', { name: '편집' });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  }
+
+  const editButton = () => screen.getByRole('button', { name: '편집' });
+
+  it('저장을 보내고 떠났다 다시 연 양식을 저장이 끝나자마자 고쳐 저장해도 자기 저장과 충돌하지 않는다 (WD-1932)', async () => {
+    const put = createGate();
+    const get = createGate();
+    const server = versionedServer({ put: put.promise, getAfterSave: get.promise });
+    const view = renderAiInsight(
+      <Routes>
+        <Route path="/ai-insights/templates" element={<ReportTemplatesTab />} />
+        <Route path={DETAIL_ROUTE} element={<ReportTemplateDetailPage />} />
+      </Routes>,
+      { path: '/ai-insights/templates/210', handlers: server.handlers },
+    );
+    try {
+      await view.user.click(await screen.findByRole('button', { name: '편집' }));
+      await screen.findByPlaceholderText('리포트 양식 이름');
+      await fill(view.user, descInput(), 'first');
+      await view.user.click(save());
+      await waitFor(() => expect(server.state.puts).toHaveLength(1));
+      await leaveTo(view, '/ai-insights/templates');
+      await leaveTo(view, '/ai-insights/templates/210');
+      expect(await screen.findByRole('button', { name: '편집' })).toBeDisabled();
+
+      put.release();
+      await waitFor(() => expect(editButton()).toBeEnabled());
+      const afterFirst = server.state.version;
+      await view.user.click(editButton());
+      await saveAgainBeforeRefetch(view, server, afterFirst);
+    } finally {
+      put.release();
+      get.release();
+    }
+  });
+
+  it('저장 뒤 재조회가 끝나기 전에 편집을 열었다 취소해도 기준 버전이 옛것으로 돌아가지 않는다 (WD-1932)', async () => {
+    const get = createGate();
+    const server = versionedServer({ getAfterSave: get.promise });
+    try {
+      const view = await openAndEdit(server, 'first');
+      await view.user.click(save());
+      await view.user.click(await screen.findByRole('button', { name: '편집' }));
+      const afterFirst = server.state.version;
+      await view.user.click(await screen.findByRole('button', { name: '취소' }));
+      await view.user.click(await screen.findByRole('button', { name: '편집' }));
+      await saveAgainBeforeRefetch(view, server, afterFirst);
+    } finally {
+      get.release();
+    }
+  });
 
   it('저장 요청이 상세의 updatedAt 을 그대로 싣고, 응답의 새 버전으로 이어 저장해도 충돌하지 않는다', async () => {
     const server = versionedServer();
@@ -1439,6 +1510,18 @@ describe('양식 JSON 편집기 — 섹션 추가 형태 검사 (WD-1638)', () =
   });
 });
 
+/** status 로 실패하는 응답 — extra 로 code 등을 더한다 */
+const failure = (status: number, extra: Record<string, unknown> = {}) => () =>
+  HttpResponse.json({ status, message: '서버가 준 사유', ...extra }, { status });
+
+/** 다른 화면으로 옮긴다 — 미저장 폼이면 뜨는 이탈 확인에서 「이탈」을 누른다 */
+async function leaveTo(view: ReturnType<typeof renderAiInsight>, url: string) {
+  await moveTo(url);
+  const guard = screen.queryByRole('alertdialog');
+  if (guard) await view.user.click(within(guard).getByRole('button', { name: '이탈' }));
+  await waitFor(() => expect(view.location()).toBe(url));
+}
+
 describe('만들기·삭제·복제·저장을 기다리며 화면을 떠났을 때 (WD-1903)', () => {
   const LIST_PATH = '/ai-insights/templates';
   // 이동을 부르면 사라지는 쿼리를 붙인 목록 주소 — 「주소 그대로」 단언이 목록→목록 이동도 잡게 한다
@@ -1448,9 +1531,6 @@ describe('만들기·삭제·복제·저장을 기다리며 화면을 떠났을 
   const monthly = createTemplate({ id: 3, name: '월간 양식', builtin: false });
   const other = createTemplate({ id: 4, name: '다른 양식', builtin: false });
   const noContent = () => new HttpResponse(null, { status: 204 });
-  const failure = (status: number, extra: Record<string, unknown> = {}) => () =>
-    HttpResponse.json({ status, message: '서버가 준 사유', ...extra }, { status });
-
   /** 목록·상세 라우트를 함께 올린다(새 양식은 상세 라우트의 id=new) */
   function open(path: string, handler: RequestHandler) {
     return renderAiInsight(
@@ -1480,16 +1560,6 @@ describe('만들기·삭제·복제·저장을 기다리며 화면을 떠났을 
     await view.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '삭제' }));
     await waitFor(() => expect(del.calls).toHaveLength(1));
     return { view, release: del.release };
-  }
-
-  type View = ReturnType<typeof open>;
-
-  /** 다른 화면으로 옮긴다 — 미저장 폼이면 뜨는 이탈 확인에서 「이탈」을 누른다 */
-  async function leaveTo(view: View, url: string) {
-    await moveTo(url);
-    const guard = screen.queryByRole('alertdialog');
-    if (guard) await view.user.click(within(guard).getByRole('button', { name: '이탈' }));
-    await waitFor(() => expect(view.location()).toBe(url));
   }
 
   const headerButtons = () => ['복제', '편집', '삭제'].map((name) => screen.getByRole('button', { name }));
@@ -1685,19 +1755,152 @@ describe('만들기·삭제·복제·저장을 기다리며 화면을 떠났을 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
-  it('저장을 보내고 떠났다 같은 양식을 다시 열어 고치는 중이면, 앞 저장이 404 여도 확인 창 없이 쓰던 값이 남는다', async () => {
-    const { view, release } = await pressSave(failure(404));
-    await leaveTo(view, LIST_PATH);
-    await leaveTo(view, LIST_PATH + '/3');
-    await view.user.click(await screen.findByRole('button', { name: '편집' }));
-    await screen.findByPlaceholderText('리포트 양식 이름');
-    await fill(view.user, nameInput(), '두 번째');
+  /** 저장을 보내고 목록에 갔다가 같은 양식으로 돌아온다 — 저장 중이라 버튼이 잠겨 있다 (WD-1932) */
+  async function pressSaveAndReturn(respond: () => Response) {
+    const pressed = await pressSave(respond);
+    await leaveTo(pressed.view, LIST_PATH);
+    await leaveTo(pressed.view, LIST_PATH + '/3');
+    await screen.findByRole('button', { name: '편집' });
+    for (const button of headerButtons()) expect(button).toBeDisabled();
+    return pressed;
+  }
 
-    release();
+  it.each([
+    ['500', failure(500), '「월간 양식」 리포트 양식 수정에 실패했습니다.'],
+    ['404', failure(404), '「월간 양식」 ' + NOT_FOUND],
+  ] as const)(
+    '저장을 보내고 떠났다 같은 양식을 다시 열면 저장하는 동안 잠기고, 실패(%s)하면 알리고 풀린다 (WD-1932)',
+    async (_case, respond, title) => {
+      const { view, release } = await pressSaveAndReturn(respond);
 
-    await findToast('「월간 양식」 ' + NOT_FOUND);
+      release();
+
+      await findToast(title);
+      await waitFor(() => {
+        for (const button of headerButtons()) expect(button).toBeEnabled();
+      });
+      expect(view.location()).toBe(LIST_PATH + '/3');
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    },
+  );
+});
+
+describe('저장·만들기를 기다리는 동안 입력 잠금 (WD-1932)', () => {
+  /** 섹션 영역(트리·빌더·JSON)을 감싼 inert 요소 — 잠기지 않았으면 null */
+  const sectionArea = () => screen.getByRole('tab', { name: '빌더' }).closest('[inert]');
+
+  /** 이름·설명·작성 스타일·섹션 영역·취소가 모두 잠겼는가(또는 모두 풀렸는가) */
+  function expectLocked(locked: boolean) {
+    for (const field of [nameInput(), descInput(), styleInput()]) {
+      if (locked) expect(field).toHaveAttribute('readonly');
+      else expect(field).not.toHaveAttribute('readonly');
+    }
+    if (locked) expect(sectionArea()).not.toBeNull();
+    else expect(sectionArea()).toBeNull();
+    const cancel = screen.getByRole('button', { name: '취소' });
+    if (locked) expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    else expect(cancel).not.toHaveAttribute('aria-disabled');
+  }
+
+  /** 양식 5 를 편집으로 열고, 저장(PUT) 응답은 붙잡아 둔다 */
+  async function openHeldSave(respond: () => Response) {
+    const put = holdRequest('put', '/proactive/templates/5', respond);
+    const view = await openEditor(5, '월간 양식', {}, { handlers: [put.handler] });
+    return { view, put };
+  }
+
+  /** 「저장」을 누르고 요청이 나갈 때까지 기다린다 */
+  async function pressSave({ view, put }: Awaited<ReturnType<typeof openHeldSave>>) {
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+  }
+
+  it('저장하는 동안 입력·섹션·취소가 잠기고, 성공하면 읽기 모드로 돌아온다', async () => {
+    const opened = await openHeldSave(() => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' }));
+    const { view, put } = opened;
+    expectLocked(false);
+    await pressSave(opened);
+
+    expectLocked(true);
+    const before = descInput().value;
+    await view.user.type(descInput(), '그사이 쓴 값');
+    expect(descInput()).toHaveValue(before);
+    await view.user.click(screen.getByRole('button', { name: '취소' }));
+    expect(nameInput()).toBeInTheDocument();
+
+    put.release();
+
+    await findToast('리포트 양식이 수정되었습니다.');
+    expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
+  });
+
+  it('저장이 이름 중복으로 실패하면 이름 칸 아래에 알리고, 풀린 칸에 쓰던 값이 남는다', async () => {
+    const opened = await openHeldSave(failure(409, { code: 'DUPLICATE_NAME', message: '이미 있는 이름입니다.' }));
+    const { view, put } = opened;
+    await fill(view.user, nameInput(), '겹치는 이름');
+    await pressSave(opened);
+    await view.user.click(screen.getByRole('button', { name: '취소' }));
+
+    put.release();
+
+    expect(await screen.findByText('이미 있는 이름입니다.')).toBeInTheDocument();
+    await waitFor(() => expectLocked(false));
+    expect(nameInput()).toHaveValue('겹치는 이름');
+  });
+
+  it('바꾼 것 없이 저장한 뒤 404 가 와도 기다리는 동안 쓴 값이 생기지 않는다', async () => {
+    const opened = await openHeldSave(failure(404));
+    const { view, put } = opened;
+    await pressSave(opened);
+    expectLocked(true);
+    const before = descInput().value;
+    await view.user.type(descInput(), '그사이 쓴 값');
+    expect(descInput()).toHaveValue(before);
+
+    put.release();
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-    expect(view.location()).toBe(LIST_PATH + '/3');
-    expect(nameInput()).toHaveValue('두 번째');
+  });
+
+  it('만드는 동안 입력·섹션·취소가 잠기고, 실패(500)하면 풀려 쓰던 값이 남는다', async () => {
+    const post = holdRequest('post', '/proactive/templates', failure(500));
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, nameInput(), '새 양식');
+    await view.user.click(screen.getByRole('button', { name: '만들기' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+
+    expectLocked(true);
+
+    post.release();
+
+    await waitFor(() => expectLocked(false));
+    expect(nameInput()).toHaveValue('새 양식');
+  });
+
+  it('복제를 기다리는 동안 시작한 편집은 잠기지 않고, 저장까지 마쳐도 복제본으로 옮기지 않는다', async () => {
+    const post = holdRequest('post', '/proactive/templates', () =>
+      HttpResponse.json(createTemplate({ id: 6, name: '월간 양식 (복사본)', builtin: false }), { status: 201 }),
+    );
+    const put = captureRequests('put', '/proactive/templates/5', () => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' }));
+    const view = await openCustom(5, '월간 양식', {}, { handlers: [post.handler, put.handler] });
+    await view.user.click(await screen.findByRole('button', { name: '복제' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    await view.user.click(screen.getByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+
+    expectLocked(false);
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeEnabled());
+    expect(screen.getByRole('button', { name: '저장' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.queryByText('저장 중...')).not.toBeInTheDocument();
+    const location = view.location();
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    // 저장이 먼저 끝나 읽기 모드로 돌아온 뒤 복제가 끝난다
+    expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
+
+    post.release();
+    await findToast('"월간 양식 (복사본)" 리포트 양식이 복제되었습니다.');
+    expect(view.location()).toBe(location);
   });
 });
