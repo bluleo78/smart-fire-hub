@@ -11,7 +11,7 @@ import { Label } from '../../../components/ui/label';
 import { useUpdateRow } from '../../../hooks/queries/useDatasets';
 import { useDataStoreFeatures } from '../../../hooks/queries/useDataStoreCapabilities';
 import { useGuardedSubmit } from '../../../hooks/useSubmitGuard';
-import { handleApiError } from '../../../lib/api-error';
+import { handleApiError, isNotFoundError } from '../../../lib/api-error';
 import type { DatasetColumnResponse } from '../../../types/dataset';
 import {
   buildRowZodSchema,
@@ -29,6 +29,8 @@ interface EditRowDialogProps {
   columns: DatasetColumnResponse[];
   rowId: number;
   initialData: Record<string, unknown>;
+  /** 저장이 404(다른 곳에서 이미 지운 행)로 끝났을 때 — 부모가 그 행을 선택에서 뺀다 (WD-1996) */
+  onRowGone?: (rowId: number) => void;
 }
 
 // (#670) BOOLEAN 값이 NULL인 경우, NULL 허용 컬럼이면 NULL을 그대로 보존해야 한다.
@@ -44,7 +46,7 @@ function toFormValue(value: unknown, dataType: string, isNullable: boolean): unk
   return String(value);
 }
 
-export function EditRowDialog({ open, onOpenChange, datasetId, columns, rowId, initialData }: EditRowDialogProps) {
+export function EditRowDialog({ open, onOpenChange, datasetId, columns, rowId, initialData, onRowGone }: EditRowDialogProps) {
   const editableColumns = useMemo(() => columns.filter((c) => !c.isPrimaryKey), [columns]);
   // (#672) 사용자 정의 PK(NOT NULL) 컬럼 — 편집 폼에서는 읽기 전용으로만 노출한다.
   const primaryKeyColumns = useMemo(() => columns.filter((c) => c.isPrimaryKey), [columns]);
@@ -109,6 +111,7 @@ export function EditRowDialog({ open, onOpenChange, datasetId, columns, rowId, i
       toast.success('행이 수정되었습니다.');
       onOpenChange(false);
     } catch (error) {
+      if (isNotFoundError(error)) onRowGone?.(rowId);
       handleApiError(error, '행 수정에 실패했습니다.');
     }
   };

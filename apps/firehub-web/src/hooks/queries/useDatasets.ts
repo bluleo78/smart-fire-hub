@@ -10,7 +10,7 @@ import {
 
 import { dataImportsApi } from '../../api/dataImports';
 import { categoriesApi, type DatasetListParams, datasetsApi } from '../../api/datasets';
-import { handleApiError, isClientError, isEditConflict, isGoneError } from '../../lib/api-error';
+import { handleApiError, isClientError, isEditConflict, isGoneError, isNotFoundError } from '../../lib/api-error';
 import { applyColumnOrder } from '../../lib/column-order';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { ColumnMappingEntry, ImportMode,ImportResponse, ImportStartResponse } from '../../types/dataImport';
@@ -632,6 +632,11 @@ export function useUpdateRow(datasetId: number) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'data'] });
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
+    },
+    // 404 는 다른 곳에서 이미 지운 행(또는 데이터셋)이다 — 다시 읽지 않으면 그 행이 표에 남아 같은 404 를 되풀이한다 (WD-1996).
+    // 접두 일치라 행·통계·상세가 함께 다시 읽힌다. 안내는 창이 띄우므로 Promise 를 돌려주지 않아 재조회를 기다리지 않게 한다.
+    onError: (error) => {
+      if (isNotFoundError(error)) void queryClient.invalidateQueries({ queryKey: ['datasets', datasetId] });
     },
   });
 }

@@ -20,7 +20,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createColumn, createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
-import { API, captureRequests, expectNoRequest, expectQueriesSettled,renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
+import { API, captureRequests, expectNoRequest, expectQueriesSettled, findToast, renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
 
 
 let restoreSize: () => void;
@@ -217,6 +217,69 @@ describe('행 편집 (PUT /data/rows/:id)', () => {
       await expectNoRequest(put.calls);
     },
   );
+
+  /**
+   * 행 조회와 실패하는 PUT 을 붙잡는다 (WD-1996) — 행 조회는 PUT 이 나간 뒤에는 Alice 가 지워진 서버 상태(Bob 만)를 돌려준다.
+   */
+  function captureFailingUpdate(status: number, message: string) {
+    const put = captureRequests('put', '/datasets/1/data/rows/1', () => HttpResponse.json({ status, message }, { status }));
+    const get = captureRequests('get', '/datasets/1/data', () => {
+      const rows = put.calls.length > 0 ? basicRows.slice(1) : basicRows;
+      return HttpResponse.json({ columns: basicDataset.columns, rows, page: 0, size: 50, totalElements: rows.length, totalPages: 1 });
+    });
+    return { put, get };
+  }
+
+  it('(WD-1996) 다른 곳에서 지운 행을 저장하면(404) 안내와 함께 표를 다시 읽어 그 행이 사라지고, 창의 입력값은 남는다', async () => {
+    const message = '행을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
+    const { put, get } = captureFailingUpdate(404, message);
+    const { user } = renderDataTabScreen(basicDataset, basicRows, { handlers: [put.handler, get.handler] });
+    await openEditRow(user, 'Alice');
+
+    fill('edit-name', 'Alice Updated');
+    await user.click(submit('저장'));
+
+    await findToast(message);
+    await waitFor(() => expect(screen.queryByText('Alice')).not.toBeInTheDocument());
+    expect(screen.getByText('Bob')).toBeInTheDocument();
+    expect(screen.getByText('데이터 (1행)')).toBeInTheDocument();
+    expect(dialog()).toBeInTheDocument();
+    expect(field('edit-name')).toHaveValue('Alice Updated');
+  });
+
+  it('(WD-1996) 선택해 둔 행이 다른 곳에서 지워졌으면(404) 선택에서도 빠진다', async () => {
+    const { put, get } = captureFailingUpdate(404, '행을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.');
+    const { user } = renderDataTabScreen(basicDataset, basicRows, { handlers: [put.handler, get.handler] });
+    await screen.findByText('Alice');
+    await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+    expect(screen.getByRole('checkbox', { name: '행 1 선택' })).toBeChecked();
+    await openEditRow(user, 'Alice');
+
+    fill('edit-name', 'Alice Updated');
+    await user.click(submit('저장'));
+    await waitFor(() => expect(screen.queryByText('Alice')).not.toBeInTheDocument());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // 선택이 남으면 개수만 맞아 Bob 을 고르지 않았는데도 머리글 「전체 선택」이 켜진다
+    expect(screen.getByText('Bob')).toBeInTheDocument();
+    for (const box of screen.getAllByRole('checkbox')) expect(box).not.toBeChecked();
+  });
+
+  it('(WD-1996) 404 가 아닌 실패(500)는 표를 다시 읽지 않는다', async () => {
+    const { put, get } = captureFailingUpdate(500, '서버 오류');
+    const { user } = renderDataTabScreen(basicDataset, basicRows, { handlers: [put.handler, get.handler] });
+    await openEditRow(user, 'Alice');
+    const before = get.calls.length;
+
+    fill('edit-name', 'Alice Updated');
+    await user.click(submit('저장'));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await findToast('서버 오류');
+    await expectNoRequest(() => get.calls.slice(before));
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+  });
 });
 
 describe('BOOLEAN 컬럼 (#670)', () => {
