@@ -7,8 +7,9 @@
  * E2E 에 남긴 것: 실행 탭에서 행을 눌러 요약이 뜨는 대표 흐름(@wiring), 실행 번호 링크로 Tab·Enter 이동(@input),
  *   취소 확정 → 「취소됨」 전환 대표 흐름(@flow), 가림 블록 스크린샷 증빙(@layout).
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
+import { Route } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { leaveTo } from '@/test/leaveTo';
@@ -794,13 +795,14 @@ describe('실행 상세 — 취소 확인과 결과 (pipeline-execution-cancel.s
 describe('실행 상세 — 재조회 실패 (WD-2037)', () => {
   const PATH = '/pipelines/1/executions/' + EXEC_ID;
   const FAILED_TOAST = '실행 정보를 불러오는 데 실패했습니다.';
+  const STALE_TEXT = '실행 정보를 새로 받지 못했습니다. 표시된 실행 상태가 최신이 아닐 수 있습니다.';
 
   /** 실행 상세 응답을 시험이 도중에 바꿀 수 있게 연다 — 처음 응답은 first, 나간 요청 수는 count() */
-  function openWithResponse(first: () => Response) {
+  function openWithResponse(first: () => Response | Promise<Response>) {
     let respond = first;
     const detail = captureRequests('get', PATH, () => respond());
     const view = renderEditorRoutes(PipelineEditorPage, { path: PATH, handlers: [detail.handler], readPipelineId: 1 });
-    return { ...view, count: () => detail.calls.length, setResponse: (next: () => Response) => (respond = next) };
+    return { ...view, count: () => detail.calls.length, setResponse: (next: () => Response | Promise<Response>) => (respond = next) };
   }
 
   /** RUNNING 상세를 읽은 뒤 응답을 failure 로 바꿔 폴링 한 번이 실패할 때까지 기다린다 */
@@ -821,16 +823,51 @@ describe('실행 상세 — 재조회 실패 (WD-2037)', () => {
   it.each([
     ['500', () => errorResponse(500, '서버 오류')],
     ['연결 오류', () => HttpResponse.error()],
-  ])('이미 읽은 상세는 재조회가 %s로 실패해도 그대로 있고, 서버가 돌아오면 새 상태를 보인다', async (_label, failure) => {
+  ])('이미 읽은 상세는 재조회가 %s로 실패해도 안내 배너와 함께 그대로 있고, 서버가 돌아오면 새 상태를 보인다', async (_label, failure) => {
     const view = await failRefetch(failure);
     await expectNoToast();
     expect(view.location()).toBe(PATH);
     expect(screen.getByText('실행 정보')).toBeVisible();
+    // 지속 안내라 role=status 다 — 옛 상태의 「실행 취소」는 그대로 둔다
+    expect(screen.getByText(STALE_TEXT).closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: '실행 취소' })).toBeVisible();
 
     // 폴링이 이어져 서버가 돌아오면 새 상태가 보인다
     view.setResponse(() => HttpResponse.json(cancelledDetail()));
     await advance(3_000);
     await vi.waitFor(() => expect(screen.getByTestId('execution-cancel-info')).toHaveTextContent('취소했습니다.'));
+    expect(screen.queryByText(STALE_TEXT)).toBeNull();
+  });
+
+  it('재조회가 실패하지 않으면 안내 배너가 없다', async () => {
+    await openExecution(runningDetail());
+    expect(screen.queryByText(STALE_TEXT)).toBeNull();
+  });
+
+  it('배너의 「다시 시도」는 누른 재시도 중에만 초점을 지킨 채 잠기고, 성공하면 배너가 사라지며 초점이 화면 제목으로 간다', async () => {
+    const view = await failRefetch(() => errorResponse(500, '서버 오류'));
+    const retry = () => screen.getByRole('button', { name: '다시 시도' });
+    const gate = createGate();
+    await vi.waitFor(() => expect(retry()).toBeVisible());
+    // 다시 시도가 또 실패하면 배너가 남고 다시 누를 수 있다
+    const before = view.count();
+    await view.user.click(retry());
+    await vi.waitFor(() => expect(view.count()).toBe(before + 1));
+    await settled(view.queryClient);
+    await vi.waitFor(() => expect(retry()).not.toHaveAttribute('aria-disabled'));
+    expect(screen.getByText(STALE_TEXT)).toBeVisible();
+
+    view.setResponse(async () => {
+      await gate.promise;
+      return HttpResponse.json(runningDetail());
+    });
+    await view.user.click(retry());
+    await vi.waitFor(() => expect(retry()).toHaveAttribute('aria-disabled', 'true'));
+    expect(retry()).toHaveFocus();
+    gate.release();
+    await vi.waitFor(() => expect(screen.queryByText(STALE_TEXT)).toBeNull());
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
+    expect(view.location()).toBe(PATH);
   });
 
   it.each([
@@ -840,6 +877,26 @@ describe('실행 상세 — 재조회 실패 (WD-2037)', () => {
     const view = await failRefetch(failure);
     await vi.waitFor(() => expect(view.location()).toBe('/pipelines/1'));
     await vi.waitFor(() => expect(document.querySelector('[data-sonner-toast]')?.textContent ?? '').toContain(FAILED_TOAST));
+  });
+
+  it.each([
+    ['지워진 실행', PATH],
+    ['숫자가 아닌 실행 id', '/pipelines/1/executions/abc'],
+  ])('%s 주소에서 내보내진 뒤 뒤로 가면 들어오기 전 화면으로 간다', async (_label, target) => {
+    const detail = captureRequests('get', PATH, () => errorResponse(404, '실행을 찾을 수 없습니다.'));
+    const view = renderEditorRoutes(PipelineEditorPage, {
+      path: '/before',
+      handlers: [detail.handler],
+      readPipelineId: 1,
+      extraRoutes: <Route path="/before" element={<p>들어오기 전 화면</p>} />,
+    });
+    leaveTo(target);
+    await waitFor(() => expect(view.location()).toBe('/pipelines/1'));
+    expect(await findToast(FAILED_TOAST)).toBeVisible();
+
+    act(() => window.history.back());
+    expect(await screen.findByText('들어오기 전 화면')).toBeVisible();
+    expect(view.location()).toBe('/before');
   });
 
   it('첫 조회가 500 으로 실패하면 알리고 파이프라인 화면으로 보낸다', async () => {
