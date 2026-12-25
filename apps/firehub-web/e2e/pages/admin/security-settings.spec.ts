@@ -177,6 +177,58 @@ test.describe('설정 › 데이터 보안', () => {
     await expect(down).toBeFocused();
   });
 
+  /** WD-1973 리뷰 후속: 안내 줄의 「되돌리기」·「적용」은 누르면 줄과 함께 사라진다 — 초점이 body 로 빠지지 않고 마지막으로 옮긴 행에 남아야 한다. */
+  test('순서를 되돌리거나 적용하면 초점이 마지막으로 누른 이동 버튼으로 간다 (WD-1973)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'POST', '/api/v1/security-levels/reorder/preview', { roles: [] });
+    await mockApi(page, 'PUT', '/api/v1/security-levels/reorder', {});
+    await openTab(page);
+    const rows = page.getByTestId('security-level-row');
+    const up = page.getByRole('button', { name: '민감 위로' });
+    const unsaved = page.getByText('저장되지 않은 순서 변경');
+
+    await up.press('Enter');
+    await expect(unsaved).toBeVisible();
+    await page.getByRole('button', { name: '되돌리기' }).press('Enter');
+    await expect(unsaved).toBeHidden();
+    await expect(rows).toContainText(['공개', '내부', '민감', '기밀']);
+    await expect(up).toBeFocused();
+
+    await up.press('Enter');
+    await page.getByRole('button', { name: '적용' }).press('Enter');
+    // 적용 뒤 다시 받는 목록은 새 순서다
+    const [a, b, c, d] = createLevels();
+    await mockApi(page, 'GET', '/api/v1/security-levels', [a, c, b, d].map((l, i) => ({ ...l, rank: i + 1 })));
+    await page.getByRole('alertdialog').getByRole('button', { name: '적용' }).press('Enter');
+    await expect(page.getByText('등급 순서를 적용했습니다')).toBeVisible();
+    await expect(unsaved).toBeHidden();
+    await expect(rows).toContainText(['공개', '민감', '내부', '기밀']);
+    await expect(up).toBeFocused();
+  });
+
+  /** WD-1973 리뷰 후속: React 는 옮긴 행의 초점을 되돌리지만 스크롤은 그대로 둔다 — 낮은 화면에서 누른 버튼이 화면 밖으로 나갔다. */
+  test('낮은 화면에서 키보드로 여러 번 옮겨도 누른 버튼이 화면 안에 있다 (WD-1973)', { tag: ['@input', '@layout'] }, async ({ authenticatedPage: page }) => {
+    const [base] = createLevels();
+    await mockApi(page, 'GET', '/api/v1/security-levels',
+      Array.from({ length: 16 }, (_, i) => ({ ...base, id: i + 1, name: `등급${i + 1}`, rank: i + 1 })));
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await openTab(page);
+    const badges = page.getByTestId('security-level-row').getByTestId('security-level-badge');
+    for (const [name, dir, block] of [['등급5', 1, 'end'], ['등급12', -1, 'start']] as const) {
+      const button = page.getByRole('button', { name: `${name} ${dir > 0 ? '아래로' : '위로'}`, exact: true });
+      const from = Number(name.slice(2)) - 1;
+      // 움직이는 쪽 화면 끝에 두고 시작한다 — 몇 번만 옮겨도 스크롤 없이는 화면 밖으로 나간다
+      await button.evaluate((el, b) => el.scrollIntoView({ block: b }), block);
+      await button.focus();
+      for (let n = 1; n <= 5; n += 1) {
+        await page.keyboard.press('Enter');
+        await expect(badges.nth(from + dir * n)).toHaveText(name);
+      }
+      await expect(button).toBeFocused();
+      await expect(button).toBeInViewport({ ratio: 1 });
+      await page.getByRole('button', { name: '되돌리기' }).click();
+    }
+  });
+
   /** WD-902: 등급 행의 위로·아래로·펼치기·메뉴 아이콘 버튼은 클릭 대상이 28×28 이라 작았다 — 모두 32×32 이상이어야 한다. */
   test('등급 행의 위로·아래로·펼치기·메뉴 버튼이 모두 32×32 이상 (WD-902)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });

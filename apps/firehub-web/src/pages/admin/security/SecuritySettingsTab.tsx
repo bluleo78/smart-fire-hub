@@ -1,10 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { Plus } from 'lucide-react';
-import { useId, useMemo, useRef, useState } from 'react';
+import { type MouseEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { CardSectionHeading } from '@/components/CardSectionHeading';
+import { PendingButton } from '@/components/PendingButton';
 
 import { securityLevelsApi } from '../../../api/security-levels';
 import { EditConflictDialog } from '../../../components/EditConflictDialog';
@@ -43,6 +44,7 @@ import {
 } from '../../../hooks/queries/useSecurityLevels';
 import { useConflictReload } from '../../../hooks/useConflictReload';
 import { handleApiError, isEditConflict } from '../../../lib/api-error';
+import { isFocusDropped } from '../../../lib/focus-lost';
 import type {
   ReorderPreview,
   SecurityLevel,
@@ -62,6 +64,16 @@ const isNameDuplicate = (e: unknown) =>
 /** 델타 표기 — 음수는 유니코드 마이너스(목업 "−4"). */
 const formatDelta = (n: number) => (n > 0 ? `+${n}` : `−${Math.abs(n)}`);
 
+/** 저장된 순서를 등급 목록에 입힌다 — 서버처럼 rank 를 1부터 다시 매기고, 순서에 없는 등급(그사이 추가됨)은 끝에 둔다. */
+const applyOrder = (levels: SecurityLevel[], ids: number[]): SecurityLevel[] => {
+  const byId = new Map(levels.map((l) => [l.id, l]));
+  const ordered = ids.flatMap((id) => byId.get(id) ?? []);
+  return [
+    ...ordered.map((l, i) => ({ ...l, rank: i + 1 })),
+    ...levels.filter((l) => !ids.includes(l.id)),
+  ];
+};
+
 /**
  * 설정 › 데이터 보안 탭(화면 1). 등급 목록(rank 오름차순 = 화면 위→아래), 순서 변경은 로컬에서 바꾼 뒤 "적용" 확인 단계(영향 수치)를 거친다.
  */
@@ -75,7 +87,8 @@ export default function SecuritySettingsTab() {
   } = useSecurityLevelUsage(true);
   // 로컬에서 바꾼 순서. null 이면 서버 순서 그대로(이펙트로 동기화하지 않고 파생한다 — 적용·되돌리기 후엔 null 로).
   const [localOrder, setLocalOrder] = useState<number[] | null>(null);
-  const [reorderPreview, setReorderPreview] = useState<ReorderPreview | null>(
+  // ids 는 영향을 확인한 순서 — 창이 열린 사이 목록이 바뀌어도 확인한 그대로 저장한다
+  const [reorderPreview, setReorderPreview] = useState<(ReorderPreview & { ids: number[] }) | null>(
     null,
   );
   const [pendingAllowlist, setPendingAllowlist] = useState<{
@@ -119,7 +132,36 @@ export default function SecuritySettingsTab() {
     () => new Map((usage ?? []).map((u) => [u.levelId, u])),
     [usage],
   );
-  const dirtyOrder = order.join(',') !== serverOrder.join(',');
+  const orderKey = order.join(',');
+  const dirtyOrder = orderKey !== serverOrder.join(',');
+  // 서버와 같아진 로컬 순서(제자리로 되돌림·다시 받은 목록이 따라옴)는 버린다 — 남겨 두면 다른 관리자가 바꾼 순서를 덮어쓴다 (WD-1973)
+  if (localOrder && !dirtyOrder) setLocalOrder(null);
+
+  // 마지막으로 누른 이동 버튼. scroll 은 키보드로 눌러 아직 화면 안으로 옮기지 않았다는 표시다 (WD-1973)
+  const lastMove = useRef<{ button: HTMLButtonElement; scroll: boolean } | null>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const applyButton = useRef<HTMLButtonElement>(null);
+  // 키보드로 여러 번 옮기면 초점 있는 버튼이 화면 밖으로 나간다 — 순서가 바뀐 뒤 초점이 아직 그 버튼에 있을 때만 따라간다.
+  // 한 번 쓰면 끈다. DatasetColumnsTab 의 필드 이동과 같은 처리다 (WD-1853)
+  useLayoutEffect(() => {
+    const move = lastMove.current;
+    if (!move?.scroll) return;
+    move.scroll = false;
+    if (move.button === document.activeElement) move.button.scrollIntoView({ block: 'nearest' });
+  }, [orderKey]);
+  /** 순서 변경 안내 줄과 함께 사라진 버튼의 초점을 마지막으로 누른 이동 버튼에 준다 — 그 행이 없어졌으면 「등급 추가」 */
+  const focusLastMove = () => {
+    const button = lastMove.current?.button;
+    const target = button?.isConnected ? button : addButton.current;
+    target?.focus({ preventScroll: true });
+    // 마우스로 눌렀을 때는 화면을 움직이지 않는다
+    if (target?.matches(':focus-visible')) target.scrollIntoView({ block: 'nearest' });
+  };
+  // 「되돌리기」·「적용」으로 안내 줄이 사라져 초점이 body 로 떨어졌을 때만 옮긴다 (WD-1973)
+  useLayoutEffect(() => {
+    if (!dirtyOrder && lastMove.current && isFocusDropped()) focusLastMove();
+  }, [dirtyOrder]);
+
   const invalidate = () =>
     qc.invalidateQueries({ queryKey: ['security-levels'] });
 
@@ -147,14 +189,23 @@ export default function SecuritySettingsTab() {
   });
   const reorder = useMutation({
     mutationFn: (ids: number[]) => securityLevelsApi.reorder(ids),
-    onSuccess: () => {
+    onSuccess: (_d, ids) => {
       toast.success('등급 순서를 적용했습니다');
       setReorderPreview(null);
+      // 새 목록을 받기 전에 옛 순서가 보이거나 그 위에서 이동해 저장한 순서를 되돌리지 않게, 적용한 순서를 먼저 반영한다 (WD-1973)
+      qc.setQueryData<SecurityLevel[]>(['security-levels'], (old) => old && applyOrder(old, ids));
       setLocalOrder(null);
       void invalidate();
     },
     onError: (e) => handleApiError(e, '순서 적용에 실패했습니다.'),
   });
+  const previewReorder = useMutation({
+    mutationFn: (ids: number[]) => securityLevelsApi.previewReorder(ids),
+    onSuccess: ({ data }, ids) => setReorderPreview({ ...data, ids }),
+    onError: (e) => handleApiError(e, '순서 변경 영향을 확인하지 못했습니다.'),
+  });
+  // 영향 확인·적용 요청 중에는 순서를 바꾸지 못하게 잠근다 — 확인한 영향과 다른 순서를 저장하거나, 응답이 그사이의 이동을 지우지 않게 (WD-1973)
+  const orderLocked = previewReorder.isPending || reorder.isPending;
   const remove = useMutation({
     mutationFn: ({
       id,
@@ -227,20 +278,12 @@ export default function SecuritySettingsTab() {
     save.mutate({ id: level.id, req });
   };
 
-  const move = (index: number, delta: -1 | 1) =>
-    setLocalOrder(() => {
-      const next = [...order];
-      [next[index], next[index + delta]] = [next[index + delta], next[index]];
-      return next;
-    });
-
-  const openReorderConfirm = async () => {
-    try {
-      const { data } = await securityLevelsApi.previewReorder(order);
-      setReorderPreview(data);
-    } catch (e) {
-      handleApiError(e, '순서 변경 영향을 확인하지 못했습니다.');
-    }
+  const move = (event: MouseEvent<HTMLButtonElement>, index: number, delta: -1 | 1) => {
+    // detail 0 은 키보드 — 마우스로 누르면 버튼이 이미 보이므로 스크롤하지 않는다
+    lastMove.current = { button: event.currentTarget, scroll: event.detail === 0 };
+    const next = [...order];
+    [next[index], next[index + delta]] = [next[index + delta], next[index]];
+    setLocalOrder(next);
   };
 
   if (isLoading || !levels) return <Skeleton className="h-64 w-full" />;
@@ -257,16 +300,22 @@ export default function SecuritySettingsTab() {
           title="저장되지 않은 순서 변경"
           actions={
             <>
-              <Button
+              <PendingButton
+                pending={orderLocked}
                 variant="outline"
                 size="sm"
                 onClick={() => setLocalOrder(null)}
               >
                 되돌리기
-              </Button>
-              <Button size="sm" onClick={() => void openReorderConfirm()}>
+              </PendingButton>
+              <PendingButton
+                ref={applyButton}
+                pending={orderLocked}
+                size="sm"
+                onClick={() => previewReorder.mutate(order)}
+              >
                 적용
-              </Button>
+              </PendingButton>
             </>
           }
         />
@@ -274,7 +323,7 @@ export default function SecuritySettingsTab() {
       <Card className="card-hover">
         <CardHeader className="flex flex-row items-center justify-between">
           <CardSectionHeading>보안 등급</CardSectionHeading>
-          <Button size="sm" variant="outline" onClick={() => setAddOpen(true)}>
+          <Button ref={addButton} size="sm" variant="outline" onClick={() => setAddOpen(true)}>
             <Plus className="h-4 w-4" />
             등급 추가
           </Button>
@@ -288,10 +337,10 @@ export default function SecuritySettingsTab() {
                 key={`${level.id}-${rowResets[level.id] ?? 0}`}
                 level={level}
                 usage={usageById.get(level.id)}
-                isFirst={i === 0}
-                isLast={i === order.length - 1}
-                onMoveUp={() => move(i, -1)}
-                onMoveDown={() => move(i, 1)}
+                upLocked={i === 0 || orderLocked}
+                downLocked={i === order.length - 1 || orderLocked}
+                onMoveUp={(e) => move(e, i, -1)}
+                onMoveDown={(e) => move(e, i, 1)}
                 onSave={(req, was) => void handleSave(level, req, was)}
                 onSetDefault={() => setDefault.mutate(level.id)}
                 onDelete={(menuButton) => {
@@ -386,7 +435,14 @@ export default function SecuritySettingsTab() {
         open={!!reorderPreview}
         onOpenChange={(o) => !o && setReorderPreview(null)}
       >
-        <AlertDialogContent>
+        <AlertDialogContent
+          // 창이 닫히기 전에 적용이 끝나면 초점을 돌려줄 「적용」 버튼이 이미 없다 (WD-1973)
+          onCloseAutoFocus={(e) => {
+            if (applyButton.current) return;
+            e.preventDefault();
+            focusLastMove();
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>순서를 적용할까요?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -411,7 +467,7 @@ export default function SecuritySettingsTab() {
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>취소</AlertDialogCancel>
-            <AlertDialogAction onClick={() => reorder.mutate(order)}>
+            <AlertDialogAction onClick={() => reorderPreview && reorder.mutate(reorderPreview.ids)}>
               적용
             </AlertDialogAction>
           </AlertDialogFooter>
