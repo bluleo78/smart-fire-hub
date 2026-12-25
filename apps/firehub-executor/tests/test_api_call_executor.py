@@ -2139,3 +2139,23 @@ def test_redirect_to_noncanonical_ipv4_not_followed():
     assert "비표준 IP 표기 주소로 리다이렉트해" in result.error
     assert "010.8.8.8" in result.error
     assert client.request.call_count == 1
+
+
+# WD-2003: UTC 로 바꾼 뒤 연도가 1~9999 밖이거나 적은 연도가 0 이면 변환 실패
+@pytest.mark.parametrize(
+    "raw,dtype",
+    [
+        ("0001-01-01T00:00:00+09:00", "TIMESTAMP"),
+        ("9999-12-31T23:00:00-05:00", "TIMESTAMP"),
+        ("0000-01-01", "DATE"),
+    ],
+)
+def test_convert_value_outside_year_range_fails(raw, dtype):
+    with pytest.raises(ConversionFailed):
+        _conv(raw, _fm("d", "d", dtype))
+
+
+# WD-2003: 경계 연도(1·9999)는 그대로 받는다
+@pytest.mark.parametrize("raw", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_convert_value_boundary_years_pass(raw):
+    assert _conv(raw + "Z", _fm("d", "d", "TIMESTAMP")).isoformat() == raw

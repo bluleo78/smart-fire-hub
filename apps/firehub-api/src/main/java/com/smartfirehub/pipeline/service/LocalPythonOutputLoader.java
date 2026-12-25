@@ -139,7 +139,7 @@ public class LocalPythonOutputLoader {
     try {
       // 컬럼 존재·행 키 확인은 DB 에 닿기 전에 한다 — SQL 오류 문자열을 파싱하지 않고 어느 키가 문제인지 정확히 짚는다(WD-211).
       requireKnownColumns(rows.get(0), columnTypeMap);
-      applyTypeConversion(rows, columnTypeMap);
+      applyTypeConversion(rows, columnTypeMap, ZoneId.systemDefault());
     } catch (OutputRowsException e) {
       throw new ScriptExecutionException(e.getMessage(), e);
     }
@@ -228,7 +228,7 @@ public class LocalPythonOutputLoader {
       requireKnownColumns(rows.get(0), columnTypeMap);
       // SELECT * 모양 출력의 시스템 컬럼 키는 스테이징에 없다 — PG 처럼 적재되게 빼고 넣는다(코드리뷰 1, 실행기 켠 경로와 같다).
       removeSystemKeys(rows);
-      applyTypeConversion(rows, columnTypeMap);
+      applyTypeConversion(rows, columnTypeMap, ZoneOffset.UTC);
     } catch (OutputRowsException e) {
       throw new ScriptExecutionException(e.getMessage(), e);
     } catch (IllegalArgumentException e) {
@@ -412,8 +412,13 @@ public class LocalPythonOutputLoader {
    * 첫 행의 키가 모든 행에 있는지 확인한 뒤(WD-211) 컬럼 타입 맵에 따라 행 값을 제자리 변환한다(WD-431). 키 확인 → 변환 순서는 실행기({@code
    * _run_script})와 같다. 첫 번째 변환 실패(행 순서 → 키 순서)를 행 번호·키·값·타입을 짚는 {@link OutputRowsException} 으로 던진다
    * — DB 에 닿기 전이라 아무것도 적재하지 않는다.
+   *
+   * @param storeZone 오프셋 시각을 저장할 때 쓰는 시간대 — PG 는 세션 시간대({@link #toSessionLocalTimestamps}), Tibero·MySQL
+   *     스테이징은 UTC({@link #toTiberoStagingValues}). 그 시간대로 바꾼 연도가 1~9999 밖이면 변환 실패다. 적재 직전 단계는
+   *     행·칸을 짚지 못해 여기서 본다(WD-2003)
    */
-  static void applyTypeConversion(List<Map<String, Object>> rows, Map<String, String> typeMap) {
+  static void applyTypeConversion(
+      List<Map<String, Object>> rows, Map<String, String> typeMap, ZoneId storeZone) {
     Set<String> columns = rows.get(0).keySet();
     for (int i = 0; i < rows.size(); i++) {
       for (String column : columns) {
@@ -444,8 +449,12 @@ public class LocalPythonOutputLoader {
           continue;
         }
         try {
-          e.setValue(convert(e.getValue(), dtype));
-        } catch (ValueConversion.Failed failed) {
+          Object converted = convert(e.getValue(), dtype);
+          if (converted instanceof OffsetDateTime odt) {
+            ValueConversion.requireStorableYear(odt.atZoneSameInstant(storeZone));
+          }
+          e.setValue(converted);
+        } catch (ValueConversion.Failed | DateTimeException failed) {
           // 값은 Python str() 표기로 인용한다 — 실행기 켠 경로와 문구가 글자 단위로 같아야 한다.
           throw new OutputRowsException(
               PythonStepErrorMessages.valueConversion(
@@ -534,6 +543,12 @@ public class LocalPythonOutputLoader {
 
   /** Python 3.12 date.fromisoformat — YYYY-MM-DD, YYYYMMDD, YYYY-Www[-D]/YYYYWww[D]. */
   static LocalDate parseIsoDate(String s) {
+    // 세 형식 모두 연도 1~9999 만 받는다(WD-2003).
+    return ValueConversion.requireStorableYear(parseAnyIsoDate(s));
+  }
+
+  /** 세 날짜 형식을 읽기만 한다 — 연도 범위는 {@link #parseIsoDate} 가 보므로 직접 부르지 않는다. */
+  private static LocalDate parseAnyIsoDate(String s) {
     if (s.matches("\\d{4}-\\d{2}-\\d{2}")) {
       return LocalDate.parse(s, EXTENDED_DATE);
     }

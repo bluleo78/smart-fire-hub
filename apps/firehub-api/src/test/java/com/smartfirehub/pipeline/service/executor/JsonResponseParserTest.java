@@ -3,10 +3,13 @@ package com.smartfirehub.pipeline.service.executor;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -101,5 +104,63 @@ class JsonResponseParserTest {
   @Test
   void parseAndMap_nullMappingsEmptyItems_returnsNoRows() {
     assertThat(parser.parseAndMap("{\"d\":[]}", "$.d", null, null, 0)).isEmpty();
+  }
+
+  /** WD-2003: 날짜·시각 필드 하나(d)만 매핑해 파싱한다. */
+  private Object parseTemporal(String value, String type, String format, String zone) {
+    List<ApiCallConfig.FieldMapping> temporal =
+        List.of(new ApiCallConfig.FieldMapping("d", "d", type, format, null, zone));
+    return parser
+        .parseAndMap("[{\"d\":\"" + value + "\"}]", "$", temporal, Map.of("d", type), 0)
+        .get(0)
+        .get("d");
+  }
+
+  /** WD-2003: 적은 연도나 UTC 로 바꾼 뒤의 연도가 1~9999 밖이면 값 변환 실패다. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      quoteCharacter = '"',
+      nullValues = "-",
+      value = {
+        "0000-01-01 | DATE | - | -",
+        "-0001-01-01 | DATE | - | -",
+        "+12345-01-01 | DATE | - | -",
+        "0000-01-01 | DATE | uuuu-MM-dd | -",
+        "0000-01-01T00:00:00 | TIMESTAMP | - | -",
+        "0000-12-31T23:00:00-05:00 | TIMESTAMP | - | -",
+        "0001-01-01T00:00:00+09:00 | TIMESTAMP | - | -",
+        "9999-12-31T23:00:00-05:00 | TIMESTAMP | - | -",
+        "0001-01-01T00:00:00+09:00 | TIMESTAMP | uuuu-MM-dd'T'HH:mm:ssXXX | -",
+        "0001-01-01T00:00:00 | TIMESTAMP | - | Asia/Seoul",
+      })
+  void 저장할_수_없는_연도는_변환_실패(String value, String type, String format, String zone) {
+    assertThatThrownBy(() -> parseTemporal(value, type, format, zone))
+        .isInstanceOf(ApiCallException.class)
+        .hasMessageContaining(value)
+        .hasMessageContaining("(" + type + ")")
+        .hasMessageContaining("변환할 수 없습니다");
+  }
+
+  /** WD-2003: 0001·9999 경계 값은 그대로 받는다. */
+  @Test
+  void 경계_연도는_그대로_받는다() {
+    assertThat(parseTemporal("0001-01-01", "DATE", null, null)).isEqualTo(LocalDate.of(1, 1, 1));
+    assertThat(parseTemporal("9999-12-31", "DATE", null, null))
+        .isEqualTo(LocalDate.of(9999, 12, 31));
+    assertThat(parseTemporal("0001-01-01T00:00:00Z", "TIMESTAMP", null, null))
+        .isEqualTo(LocalDateTime.of(1, 1, 1, 0, 0));
+    assertThat(parseTemporal("9999-12-31T23:59:59", "TIMESTAMP", null, null))
+        .isEqualTo(LocalDateTime.of(9999, 12, 31, 23, 59, 59));
+  }
+
+  /** WD-2003: 마이크로초 아래는 버린다 — DB 가 반올림하면 확인을 통과한 9999년 끝 값이 10000년으로 저장된다. */
+  @Test
+  void 마이크로초_아래는_반올림하지_않고_버린다() {
+    LocalDateTime lastMicro = LocalDateTime.of(9999, 12, 31, 23, 59, 59, 999_999_000);
+    assertThat(parseTemporal("9999-12-31T23:59:59.9999999", "TIMESTAMP", null, null))
+        .isEqualTo(lastMicro);
+    assertThat(parseTemporal("9999-12-31T23:59:59.9999999Z", "TIMESTAMP", null, null))
+        .isEqualTo(lastMicro);
   }
 }
