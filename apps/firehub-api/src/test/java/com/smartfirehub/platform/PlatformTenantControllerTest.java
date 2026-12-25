@@ -310,6 +310,9 @@ class PlatformTenantControllerTest extends IntegrationTestBase {
     createdTenant = tenantIdBySlug(slug);
 
     assertThat(auditCount("TENANT_CREATE", createdTenant)).isEqualTo(1L);
+    String ownerUsername =
+        dsl.fetchOne("select username from \"user\" where id = ?", ownerUserId)
+            .get(0, String.class);
     mockMvc
         .perform(
             authed(get("/api/platform/audit-logs"))
@@ -319,7 +322,11 @@ class PlatformTenantControllerTest extends IntegrationTestBase {
         .andExpect(jsonPath("$.totalElements").value(1))
         .andExpect(jsonPath("$.content[0].resourceId").value(String.valueOf(createdTenant)))
         .andExpect(jsonPath("$.content[0].metadata.plane").value("platform"))
-        .andExpect(jsonPath("$.content[0].metadata.tenantSlug").value(slug));
+        .andExpect(jsonPath("$.content[0].metadata.tenantSlug").value(slug))
+        // WD-1959: 설명에는 내부 번호가 아니라 아이디가 남고, 번호·아이디는 metadata 로 확인할 수 있다.
+        .andExpect(jsonPath("$.content[0].description").value("테넌트 생성(소유자 " + ownerUsername + ")"))
+        .andExpect(jsonPath("$.content[0].metadata.ownerUserId").value(ownerUserId.intValue()))
+        .andExpect(jsonPath("$.content[0].metadata.ownerUsername").value(ownerUsername));
   }
 
   /** 정지·활성화는 상태가 실제로 바뀔 때만 감사한다 — 같은 요청 재전송이 로그를 부풀리지 않는다. */
