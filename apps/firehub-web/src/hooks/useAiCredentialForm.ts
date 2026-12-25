@@ -72,6 +72,11 @@ export interface AiCredentialSaveOptions {
    * 충돌로 거부됐을 때만 묻는다.
    */
   isStale?: () => boolean;
+  /**
+   * 함께 저장하는 모델의 편집 충돌 기준(WD-2029) — `expected` 는 그때 저장 행이 없었으면 null 이다. 저장에 성공하면
+   * 새 시각을 `onSaved` 로 돌려준다(본문 없는 응답이면 undefined). 모델 기준은 호출부가 들고 있는다.
+   */
+  modelVersion?: { expected: string | null; onSaved: (updatedAt: string | undefined) => void };
 }
 
 /** 저장 직후 서버가 확정한 값 — dirty 판정과 `canLoadModels` 의 "저장된 키" 가드에 쓴다. */
@@ -235,6 +240,8 @@ export interface UseAiCredentialFormResult {
    * 페이지의 "저장" 활성화·dirty 보고·이탈 가드와 "인증 확인" 버튼 잠금에 쓴다.
    */
   hasUnsavedInput: boolean;
+  /** 유형·payload·비밀 입력이 바뀔 때마다 새 참조가 된다 — 저장 중 편집 여부를 호출부가 견줄 때 쓴다(WD-2029). */
+  edits: object;
   /**
    * 쓰기(PUT)가 실제로 성공했는지 알려준다(Ruling #42, fix round 1). 재조회
    * (`fetchAndApply`)가 실패해도 쓰기 자체가 성공했으면 `true` 다 — 호출자가 알아야 하는 것은
@@ -287,8 +294,13 @@ export interface UseAiCredentialFormResult {
   /**
    * 충돌 창 「다시 불러오기」 — 최신 값·기준을 받아 내 편집을 버리고 창을 닫는다. 실패하면 창을 둔 채 알린다.
    * `alongside` 는 함께 갱신할 다른 자원의 조회다(반영 함수를 돌려준다). 둘 다 성공했을 때만 한꺼번에 반영한다.
+   * `alongsideOnly` 면 자격증명은 읽지도 바꾸지도 않는다(WD-2029) — 충돌한 것이 그 다른 자원뿐이면 자격증명 조회 실패가
+   * 다시 불러오기를 막거나, 그대로인 비밀의 불일치 안내가 사라지면 안 된다.
    */
-  handleConflictReload: (alongside?: () => Promise<() => void>) => Promise<void>;
+  handleConflictReload: (
+    alongside?: () => Promise<() => void>,
+    options?: { alongsideOnly?: boolean },
+  ) => Promise<void>;
 }
 
 /** 기본 URL 값 자체가 잘못돼 생기는 프로브 실패 종류 — 서버 `ProbeResult.Reason` 이름(WD-319). */
@@ -663,12 +675,19 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
         payload: payloadOut,
         secret: secretOut,
         ...(options?.model !== undefined && { model: options.model }),
-        ...(!options?.overwrite && { expectedUpdatedAt: baseline }),
+        ...(!options?.overwrite && {
+          expectedUpdatedAt: options?.modelVersion
+            ? { ...baseline, 'ai.model': options.modelVersion.expected }
+            : baseline,
+        }),
       });
       // 경고는 완전 검증은 못 했지만 저장은 한 경우에만 온다(PROVIDER_REJECTED 등, WD-52).
       saveWarning = response.data?.warning;
       // 기준을 저장 응답으로 먼저 옮긴다 — 아래 재조회가 실패해도 다음 저장이 자기 저장과 충돌하지 않는다.
-      if (response.data?.updatedAtByKey) setBaseline(response.data.updatedAtByKey);
+      // `ai.model` 시각은 떼어 낸다 — 이 기준에 섞이면 이후 자격증명만 저장할 때도 남의 모델 변경에 거부된다(WD-2029).
+      const { 'ai.model': modelUpdatedAt, ...ownUpdatedAt } = response.data?.updatedAtByKey ?? {};
+      if (response.data?.updatedAtByKey) setBaseline(ownUpdatedAt);
+      options?.modelVersion?.onSaved(modelUpdatedAt);
       // 되돌리기의 기준도 보낸 값으로 옮긴다 — 재조회가 실패했을 때 「되돌리기」가 저장 전 값을 되살리고, 다음 저장이 방금
       // 저장한 것을 알림 없이 되돌리지 않게. `configured` 는 서버가 답한 값만 담으므로 재조회에 맡긴다.
       setOriginal((prev) => ({ ...prev, agentType, payload: payloadOut }));
@@ -741,14 +760,16 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
   ]);
 
   const handleConflictReload = useCallback(
-    async (alongside?: () => Promise<() => void>) => {
+    async (alongside?: () => Promise<() => void>, options?: { alongsideOnly?: boolean }) => {
       const { isStale } = captureConflict();
       try {
         // load() 를 쓰지 않는다 — isLoading 이 충돌 창을 언마운트한다.
-        const [{ data }, applyAlongside] = await Promise.all([api.get(), alongside?.()]);
+        const [fetched, applyAlongside] = await Promise.all([options?.alongsideOnly ? null : api.get(), alongside?.()]);
         if (isStale()) return;
-        applyFetched(data);
-        setKeptSecretMismatch(false);
+        if (fetched) {
+          applyFetched(fetched.data);
+          setKeptSecretMismatch(false);
+        }
         applyAlongside?.();
         setConflictOpen(false);
       } catch (error) {
@@ -795,6 +816,7 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
     canLoadModels,
     isLoadingModels,
     hasUnsavedInput,
+    edits,
     save,
     staleNotice,
     secretNotice:

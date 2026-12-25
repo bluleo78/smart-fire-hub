@@ -14,6 +14,7 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { server as mswServer } from '@/test/msw/server';
 import type { AiCredentialResponse } from '@/types/settings';
 
 import { createAiCredential, createAiSettings } from '../../../e2e/factories/admin.factory';
@@ -1037,8 +1038,9 @@ describe('설정 AI 에이전트 — 편집 충돌 (WD-2011)', () => {
   it('409 면 토스트 없이 창을 띄우고 편집을 남기며, 받은 시각 문자열을 그대로 기준으로 보낸다', async () => {
     const { dialog, puts } = await openConflicted();
 
-    expect(puts[0].expectedUpdatedAt).toEqual({ 'ai.credential': T1 });
-    expect(dialog).toHaveTextContent('이 AI 자격증명은 편집을 시작한 뒤');
+    // 모델도 함께 바꿨으므로 모델 기준(저장 행이 없었으면 null)도 싣는다(WD-2029)
+    expect(puts[0].expectedUpdatedAt).toEqual({ 'ai.credential': T1, 'ai.model': null });
+    expect(dialog).toHaveTextContent('이 AI 에이전트 설정은 편집을 시작한 뒤');
     expect(dialog).toHaveTextContent(
       'API 키·토큰 칸을 비워 두었다면 지금 저장된 값을 그대로 쓰고, 저장된 값이 없으면 비어 있게 됩니다.',
     );
@@ -1144,7 +1146,7 @@ describe('설정 AI 에이전트 — 편집 충돌 (WD-2011)', () => {
 
     expect(
       await screen.findByText(
-        'AI 자격증명이 저장되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — AI 에이전트 탭에서 확인하세요.',
+        'AI 에이전트 설정이 저장되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — AI 에이전트 탭에서 확인하세요.',
         {},
         LOAD,
       ),
@@ -1152,5 +1154,274 @@ describe('설정 AI 에이전트 — 편집 충돌 (WD-2011)', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
     await view.user.click(screen.getByRole('tab', { name: 'AI 에이전트' }));
     expect(await screen.findByRole('alertdialog', { name: CONFLICT_TITLE }, LOAD)).toBeVisible();
+  });
+});
+
+describe('설정 AI 에이전트 — 동작 설정 편집 충돌 (WD-2029)', () => {
+  const T1 = '2026-12-01T09:00:00.123456';
+  const T2 = '2026-12-02T09:00:00.234567';
+  const T3 = '2026-12-03T09:00:00.345678';
+  const BEHAVIOR_ONLY_NOTE = '덮어써도 내가 바꾸지 않은 칸은 지금 저장된 값 그대로 남습니다.';
+  type SettingsBody = { settings: Record<string, string>; expectedUpdatedAt?: Record<string, string | null> };
+
+  /**
+   * 동작 설정·자격증명 서버. `rows` 는 GET 과 PUT 응답이 함께 쓰는 저장 행이라 시험이 「남이 먼저 바꿈」을 고쳐 넣는다.
+   * 모델만 저장 행이 있고(T1) 나머지는 없다. `conflictSettings` 는 앞에서부터 몇 번의 `PUT /settings` 를 409 로 거부할지다.
+   */
+  async function openBehavior({ conflictSettings = 0, gate }: { conflictSettings?: number; gate?: Promise<void> } = {}) {
+    const rows: Record<string, { value: string; updatedAt: string | null }> = {
+      'ai.model': { value: 'claude-sonnet-5', updatedAt: T1 },
+    };
+    const settingsPuts: SettingsBody[] = [];
+    const credentialPuts: Record<string, unknown>[] = [];
+    const view = await openAi([
+      settingsGetHandler({ ai: () => createAiSettings(rows) }),
+      http.put(`${API}/settings`, async ({ request }) => {
+        const body = (await request.json()) as SettingsBody;
+        settingsPuts.push(body);
+        await gate;
+        if (settingsPuts.length <= conflictSettings) return conflictResponse();
+        for (const [key, value] of Object.entries(body.settings)) rows[key] = { value, updatedAt: T2 };
+        return HttpResponse.json(createAiSettings(rows));
+      }),
+      http.put(`${API}/settings/ai-credential`, async ({ request }) => {
+        const body = (await request.json()) as { model?: string };
+        credentialPuts.push(body as Record<string, unknown>);
+        if (body.model !== undefined) rows['ai.model'] = { value: body.model, updatedAt: T3 };
+        return HttpResponse.json({
+          updatedAtByKey: { 'ai.credential': T2, ...(body.model !== undefined && { 'ai.model': T3 }) },
+        });
+      }),
+      ...aiCredentialServer(SDK_CREDENTIAL).handlers,
+      aiAuthStatusServer(() => ({ valid: true })).handler,
+    ]);
+    return { view, rows, settingsPuts, credentialPuts };
+  }
+  type View = Awaited<ReturnType<typeof openAi>>;
+
+  const pickModel = (view: View, label: string) => chooseOption(view.user, $id('ai-model'), label);
+  const conflictDialog = () => screen.findByRole('alertdialog', { name: CONFLICT_TITLE }, LOAD);
+  const noDialog = () => waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+  /** 저장을 누르고 편집이 모두 확정될 때까지(버튼이 꺼질 때까지) 기다린다 */
+  async function saveAndSettle(view: View) {
+    await view.user.click(saveButton());
+    await waitFor(() => expect(saveButton()).toBeDisabled(), LOAD);
+  }
+
+  it('모델만 바꾼 저장은 그 칸의 시각만 기준으로 보낸다', async () => {
+    const { view, settingsPuts } = await openBehavior();
+
+    await pickModel(view, 'Claude Opus 4.8');
+    await saveAndSettle(view);
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await saveAndSettle(view);
+
+    expect(settingsPuts[0]).toEqual({ settings: { 'ai.model': 'claude-opus-4-8' }, expectedUpdatedAt: { 'ai.model': T1 } });
+    // 저장 행이 없던 칸은 null 이다 — 남이 처음 저장했으면 충돌한다
+    expect(settingsPuts[1]).toEqual({ settings: { 'ai.max_turns': '20' }, expectedUpdatedAt: { 'ai.max_turns': null } });
+  });
+
+  it('409 면 토스트 없이 창을 띄우고 편집을 남긴다', async () => {
+    const { view } = await openBehavior({ conflictSettings: 1 });
+
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await view.user.click(saveButton());
+    const dialog = await conflictDialog();
+
+    expect(dialog).toHaveTextContent('이 AI 에이전트 설정은 편집을 시작한 뒤');
+    expect(dialog).toHaveTextContent(BEHAVIOR_ONLY_NOTE);
+    expect(dialog).not.toHaveTextContent('API 키·토큰 칸을');
+    expect($id('ai-max-turns').value).toBe('20');
+    expect(screen.queryByText('다른 관리자가 먼저 바꿨습니다', { exact: false })).toBeNull();
+  });
+
+  it('덮어쓰기는 기준 없이 바꾼 칸만 다시 보내고 창을 닫는다', async () => {
+    const { view, settingsPuts, credentialPuts } = await openBehavior({ conflictSettings: 1 });
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await view.user.click(saveButton());
+
+    await view.user.click(within(await conflictDialog()).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await noDialog();
+    expect(settingsPuts).toHaveLength(2);
+    expect(settingsPuts[1]).toEqual({ settings: { 'ai.max_turns': '20' } });
+    expect(credentialPuts).toHaveLength(0);
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('다시 불러오기는 최신 값과 새 기준으로 바꾼다', async () => {
+    const { view, rows, settingsPuts } = await openBehavior({ conflictSettings: 1 });
+    await fill(view.user, $id('ai-max-turns'), '20');
+    rows['ai.max_turns'] = { value: '7', updatedAt: T3 };
+    await view.user.click(saveButton());
+
+    await view.user.click(within(await conflictDialog()).getByRole('button', { name: '다시 불러오기' }));
+    await noDialog();
+    expect($id('ai-max-turns').value).toBe('7');
+    await fill(view.user, $id('ai-max-turns'), '30');
+    await saveAndSettle(view);
+
+    expect(settingsPuts[1].expectedUpdatedAt).toEqual({ 'ai.max_turns': T3 });
+  });
+
+  it('이어서 저장하면 저장 응답의 시각을 기준으로 보낸다', async () => {
+    const { view, settingsPuts } = await openBehavior();
+
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await saveAndSettle(view);
+    await fill(view.user, $id('ai-max-turns'), '30');
+    await saveAndSettle(view);
+
+    expect(settingsPuts[1].expectedUpdatedAt).toEqual({ 'ai.max_turns': T2 });
+  });
+
+  it('동작 설정이 충돌하면 자격증명은 보내지 않고, 덮어쓰기는 둘 다 기준 없이 보낸다', async () => {
+    const { view, settingsPuts, credentialPuts } = await openBehavior({ conflictSettings: 1 });
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await view.user.click(saveButton());
+
+    const dialog = await conflictDialog();
+    expect(dialog).toHaveTextContent('API 키·토큰 칸을 비워 두었다면');
+    expect(dialog).toHaveTextContent('함께 바꾼 다른 설정도 아직 저장되지 않았으며');
+    expect(credentialPuts).toHaveLength(0);
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(credentialPuts).toHaveLength(1), LOAD);
+    await noDialog();
+    expect(settingsPuts[1]).not.toHaveProperty('expectedUpdatedAt');
+    expect(credentialPuts[0]).not.toHaveProperty('expectedUpdatedAt');
+  });
+
+  it('모델을 자격증명과 함께 저장하면 모델 기준도 싣고, 그 뒤 모델만 저장하면 응답의 새 시각을 보낸다', async () => {
+    const { view, settingsPuts, credentialPuts } = await openBehavior();
+
+    await pickModel(view, 'Claude Opus 4.8');
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await saveAndSettle(view);
+    await pickModel(view, 'Claude Haiku 4.5');
+    await saveAndSettle(view);
+
+    expect(credentialPuts[0].expectedUpdatedAt).toEqual({ 'ai.credential': T1, 'ai.model': T1 });
+    expect(settingsPuts[0].expectedUpdatedAt).toEqual({ 'ai.model': T3 });
+  });
+
+  // PUT /settings 는 ai.* 행을 모두 돌려준다 — 두 요청 사이에 남이 저장한 모델 시각을 내 기준으로 삼으면 충돌을 놓친다.
+  it('묶음 저장 뒤의 PUT /settings 응답에 남의 모델 시각이 있어도 모델 기준은 옮기지 않는다', async () => {
+    const OTHER = '2026-12-04T09:00:00.456789';
+    const gate = createGate();
+    const { view, rows, settingsPuts } = await openBehavior({ gate: gate.promise });
+
+    await pickModel(view, 'Claude Opus 4.8');
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(settingsPuts).toHaveLength(1), LOAD);
+    rows['ai.model'] = { value: 'claude-haiku-4-5', updatedAt: OTHER };
+    gate.release();
+    await waitFor(() => expect(saveButton()).toBeDisabled(), LOAD);
+
+    await pickModel(view, 'Claude Sonnet 5');
+    await saveAndSettle(view);
+
+    expect(settingsPuts[1].expectedUpdatedAt).toEqual({ 'ai.model': T3 });
+  });
+
+  it('묶음 저장이 성공한 뒤 나머지 설정이 충돌하면 다시 저장 안내가 아니라 창을 띄운다', async () => {
+    const { view, settingsPuts, credentialPuts } = await openBehavior({ conflictSettings: 1 });
+    await pickModel(view, 'Claude Opus 4.8');
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await view.user.click(saveButton());
+
+    const dialog = await conflictDialog();
+    expect(dialog).toHaveTextContent(BEHAVIOR_ONLY_NOTE);
+    expect(screen.queryByText(/^저장 중 입력이 바뀌어/)).toBeNull();
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await noDialog();
+    expect(settingsPuts[1]).toEqual({ settings: { 'ai.max_turns': '20' } });
+    expect(credentialPuts).toHaveLength(1);
+  });
+
+  it.each([
+    ['동작 설정', () => $id('ai-max-turns'), '30'],
+    ['자격증명 칸', () => $id('ai-cred-oauth-token'), 'sk-late'],
+  ])('응답을 기다리는 동안 %s을 고치면 창 대신 다시 저장하라고 알린다', async (_name, field, value) => {
+    const gate = createGate();
+    const { view, credentialPuts } = await openBehavior({ conflictSettings: 1, gate: gate.promise });
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await view.user.click(saveButton());
+    await fill(view.user, field(), value);
+    gate.release();
+
+    expect(await screen.findByText(/^저장 중 입력이 바뀌어 저장하지 않았습니다/, {}, LOAD)).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(credentialPuts).toHaveLength(0);
+  });
+
+  it('동작 설정만 충돌했으면 자격증명을 읽지 못해도 다시 불러오고 인증 표시를 남긴다', async () => {
+    const { view, rows } = await openBehavior({ conflictSettings: 1 });
+    await view.user.click(screen.getAllByRole('button', { name: '인증 확인' })[0]);
+    await waitFor(() => expect(within(aiPanel()).queryAllByText(/✓ 인증됨/).length).toBeGreaterThan(0), LOAD);
+    await fill(view.user, $id('ai-max-turns'), '20');
+    rows['ai.max_turns'] = { value: '7', updatedAt: T3 };
+    await view.user.click(saveButton());
+    const dialog = await conflictDialog();
+    mswServer.use(http.get(`${API}/settings/ai-credential`, () => HttpResponse.json({ message: 'boom' }, { status: 500 })));
+
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    await noDialog();
+    expect($id('ai-max-turns').value).toBe('7');
+    expect(within(aiPanel()).queryAllByText(/✓ 인증됨/).length).toBeGreaterThan(0);
+  });
+
+  it('묶음 저장이 성공한 뒤 입력을 고쳤으면 나머지 설정만 저장하지 않았다고 알린다', async () => {
+    const gate = createGate();
+    const { view, settingsPuts } = await openBehavior({ conflictSettings: 1, gate: gate.promise });
+    await pickModel(view, 'Claude Opus 4.8');
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(settingsPuts).toHaveLength(1), LOAD);
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-late');
+    gate.release();
+
+    expect(
+      await screen.findByText(/^자격증명과 모델은 저장했지만, 저장 중 입력이 바뀌어 나머지 설정은 저장하지 않았습니다/, {}, LOAD),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('묶음 저장이 성공한 뒤 다른 탭에 있으면 나머지 설정만 저장되지 않았다고 알린다', async () => {
+    const gate = createGate();
+    const { view, settingsPuts } = await openBehavior({ conflictSettings: 1, gate: gate.promise });
+    await pickModel(view, 'Claude Opus 4.8');
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(settingsPuts).toHaveLength(1), LOAD);
+    await view.user.click(screen.getByRole('tab', { name: '이메일' }));
+    gate.release();
+
+    expect(await screen.findByText(/^나머지 AI 에이전트 설정이 저장되지 않았습니다/, {}, LOAD)).toBeInTheDocument();
+  });
+
+  it('다른 탭에 있으면 토스트로 알린다', async () => {
+    const gate = createGate();
+    const { view } = await openBehavior({ conflictSettings: 1, gate: gate.promise });
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await view.user.click(saveButton());
+    await view.user.click(screen.getByRole('tab', { name: '이메일' }));
+    gate.release();
+
+    expect(
+      await screen.findByText(
+        'AI 에이전트 설정이 저장되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — AI 에이전트 탭에서 확인하세요.',
+        {},
+        LOAD,
+      ),
+    ).toBeInTheDocument();
   });
 });

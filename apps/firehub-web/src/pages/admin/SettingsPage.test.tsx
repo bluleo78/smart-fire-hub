@@ -31,7 +31,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settingsApi } from '../../api/settings';
 import type { UseAiClassifyFormResult } from '../../hooks/useAiClassifyForm';
-import type { UseAiCredentialFormResult } from '../../hooks/useAiCredentialForm';
+import type { AiCredentialSaveOptions, UseAiCredentialFormResult } from '../../hooks/useAiCredentialForm';
 import { useAiCredentialForm } from '../../hooks/useAiCredentialForm';
 import { useSettingsOverrideForm } from '../../hooks/useSettingsOverrideForm';
 import SettingsPage from './SettingsPage';
@@ -120,6 +120,12 @@ const mockedUseSettingsOverrideForm = vi.mocked(useSettingsOverrideForm);
 const mockedUpdate = vi.mocked(settingsApi.update);
 const mockedVerifyAuthStatus = vi.mocked(settingsApi.verifyAuthStatus);
 
+/** 묶음 저장이 훅에 늘 함께 넘기는 인자 — 기준 값 자체는 settings-tenant-ai.test.tsx 가 실제 요청으로 본다. */
+const BUNDLE_OPTIONS = {
+  isStale: expect.any(Function),
+  modelVersion: { expected: undefined, onSaved: expect.any(Function) },
+};
+
 /** `UseAiCredentialFormResult` 조립기 — `AiCredentialFieldset.test.tsx` 의 것과 같은 계약. */
 function makeCred(overrides: Partial<UseAiCredentialFormResult> = {}): UseAiCredentialFormResult {
   return {
@@ -144,7 +150,11 @@ function makeCred(overrides: Partial<UseAiCredentialFormResult> = {}): UseAiCred
     canLoadModels: false,
     isLoadingModels: false,
     hasUnsavedInput: false,
-    save: vi.fn(async () => true),
+    // 실제 훅처럼 성공하면 모델의 새 시각을 돌려준다(본문 없는 응답 = undefined)
+    save: vi.fn(async (options?: AiCredentialSaveOptions) => {
+      options?.modelVersion?.onSaved(undefined);
+      return true;
+    }),
     staleNotice: null,
     secretNotice: null,
     reset: vi.fn(),
@@ -156,6 +166,7 @@ function makeCred(overrides: Partial<UseAiCredentialFormResult> = {}): UseAiCred
     setConflictOpen: vi.fn(),
     openConflict: vi.fn(),
     handleConflictReload: vi.fn(async () => {}),
+    edits: {},
     savedAgentType: 'sdk',
     typeChanged: false,
     ...overrides,
@@ -183,6 +194,7 @@ function makeBehavior(overrides: Partial<ReturnType<typeof useSettingsOverrideFo
     updateField: vi.fn(),
     handleReset: vi.fn(),
     buildChangedPayload: vi.fn(() => ({ payload: {}, droppedChangedKeys: [] })),
+    baselineOf: vi.fn(() => ({})),
     commitSaved: vi.fn(),
     commitSavedKey: vi.fn(),
     refreshMeta: vi.fn().mockResolvedValue({}),
@@ -237,10 +249,10 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', isStale: expect.any(Function) });
+    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', ...BUNDLE_OPTIONS });
     expect(mockedUpdate).not.toHaveBeenCalled();
     // 모델은 서버에 저장됐다 — 그 키의 저장 기준값만 확정한다.
-    expect(behavior.commitSavedKey).toHaveBeenCalledWith('ai.model', 'openai/gpt-4o');
+    expect(behavior.commitSavedKey).toHaveBeenCalledWith('ai.model', 'openai/gpt-4o', undefined);
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith('설정이 저장되었습니다.');
   });
 
@@ -269,10 +281,10 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     // 함께 보내려던 다른 키가 있으므로 거부되면 그 사실을 알리라는 안내도 넘긴다(성공하면 쓰이지 않는다).
     expect(cred.save).toHaveBeenCalledWith({
       model: 'openai/gpt-4o',
-      isStale: expect.any(Function),
+      ...BUNDLE_OPTIONS,
       failureNote: '다른 설정도 저장하지 않았습니다.',
     });
-    expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.max_turns': '20' } });
+    expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.max_turns': '20' }, expectedUpdatedAt: {} });
     await waitFor(() => expect(behavior.commitSaved).toHaveBeenCalledOnce());
   });
 
@@ -315,7 +327,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
     expect(cred.save).toHaveBeenCalledWith({
       model: 'openai/gpt-4o',
-      isStale: expect.any(Function),
+      ...BUNDLE_OPTIONS,
       failureNote: '다른 설정도 저장하지 않았습니다.',
     });
     unmount();
@@ -326,7 +338,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(modelOnly.save).toHaveBeenCalledOnce());
-    expect(modelOnly.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', isStale: expect.any(Function) });
+    expect(modelOnly.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', ...BUNDLE_OPTIONS });
   });
 
   /**
@@ -352,9 +364,9 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
-    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', isStale: expect.any(Function) });
+    expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', ...BUNDLE_OPTIONS });
     expect(mockedUpdate).not.toHaveBeenCalled();
-    expect(behavior.commitSavedKey).toHaveBeenCalledWith('ai.model', 'openai/gpt-4o');
+    expect(behavior.commitSavedKey).toHaveBeenCalledWith('ai.model', 'openai/gpt-4o', undefined);
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith('최대 턴 수을(를) 비워 둔 채로는 저장할 수 없습니다.');
     // 빈 칸 때문에 동작 설정은 저장하지 않았다 — 「설정이 저장되었습니다」로 뭉개지 않는다.
     expect(vi.mocked(toast.success)).not.toHaveBeenCalledWith('설정이 저장되었습니다.');
@@ -370,7 +382,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(mockedUpdate).toHaveBeenCalledOnce());
-    expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.model': 'claude-opus-4' } });
+    expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.model': 'claude-opus-4' }, expectedUpdatedAt: {} });
     expect(cred.save).not.toHaveBeenCalled();
   });
 
@@ -386,7 +398,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
     expect(cred.save).toHaveBeenCalledWith({ isStale: expect.any(Function) });
     expect(mockedUpdate).toHaveBeenCalledOnce();
-    expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.max_turns': '20' } });
+    expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.max_turns': '20' }, expectedUpdatedAt: {} });
   });
 
   it('동작 설정에 변경이 없으면 settingsApi.update 를 부르지 않고 자격증명만(모델 없이) 저장한다', async () => {
@@ -703,6 +715,6 @@ describe('SettingsPage — 시스템 프롬프트 길이 상한(WD-536)', () => 
 
     expect(behavior.setErrors).toHaveBeenCalledWith({});
     await waitFor(() => expect(mockedUpdate).toHaveBeenCalledOnce());
-    expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.system_prompt': prompt } });
+    expect(mockedUpdate.mock.calls[0][0]).toEqual({ settings: { 'ai.system_prompt': prompt }, expectedUpdatedAt: {} });
   });
 });

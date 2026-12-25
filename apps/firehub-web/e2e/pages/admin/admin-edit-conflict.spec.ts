@@ -193,6 +193,24 @@ test.describe('설정 AI 탭 — 동시 편집 충돌 창의 포커스 (WD-2011)
     await expect(save).toBeFocused();
   });
 
+  test('AI 에이전트 — 모델만 바꾼 저장의 충돌 창을 Escape 로 닫으면 저장 버튼에 포커스가 돌아온다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await rejectPut(page, '/api/v1/settings');
+    await page.goto('/admin/settings');
+    await page.locator('#ai-model').click();
+    await page.getByRole('option', { name: 'Claude Opus 4.8' }).click();
+    const save = page.getByRole('button', { name: '저장', exact: true });
+    await save.focus();
+    await page.keyboard.press('Enter');
+    await expect(conflictDialog(page)).toBeVisible();
+
+    await page.keyboard.press('Escape');
+
+    await expect(conflictDialog(page)).toBeHidden();
+    await expect(save).toBeFocused();
+  });
+
   test('AI 분류 — 충돌 창을 Escape 로 닫으면 저장 버튼에 포커스가 돌아온다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {

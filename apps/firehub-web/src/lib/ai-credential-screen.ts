@@ -19,6 +19,13 @@ import { iGa } from './utils';
 export const AI_SECRET_CONFLICT_NOTE =
   'API 키·토큰 칸을 비워 두었다면 지금 저장된 값을 그대로 쓰고, 저장된 값이 없으면 비어 있게 됩니다.';
 
+/** AI 에이전트 탭에서 동작 설정만 바꾼 저장이 충돌했을 때의 안내(WD-2029) — 덮어쓰기는 바꾼 칸만 보낸다. */
+export const AI_BEHAVIOR_ONLY_CONFLICT_NOTE = '덮어써도 내가 바꾸지 않은 칸은 지금 저장된 값 그대로 남습니다.';
+
+/** 자격증명·모델은 저장된 뒤 이어진 나머지 설정이 충돌했고 기다리는 동안 입력도 바뀌었을 때의 토스트(WD-2029). */
+export const AI_REST_STALE_CONFLICT_MESSAGE =
+  '자격증명과 모델은 저장했지만, 저장 중 입력이 바뀌어 나머지 설정은 저장하지 않았습니다. 그사이 다른 곳에서도 설정이 바뀌었습니다 — 새로고침해 확인하거나 다시 저장하세요.';
+
 /** 「설정됨」으로 보이던 비밀이 저장 뒤 사라졌을 때의 지속 안내(WD-2011) — 칸 라벨로 부른다. */
 export function lostSecretMessage(agentType: AgentType, names: string[]): string {
   const labels = CREDENTIAL_FIELDS[agentType]

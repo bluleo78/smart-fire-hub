@@ -51,13 +51,15 @@ import {
 import { AI_BEHAVIOR_SETTING_SUPPORT, type AiBehaviorRunSettingKey } from '../../lib/ai-credential';
 import {
   AI_BEHAVIOR_CONFLICT_NOTE,
+  AI_BEHAVIOR_ONLY_CONFLICT_NOTE,
   AI_MODEL_CONFLICT_NOTE,
+  AI_REST_STALE_CONFLICT_MESSAGE,
   AI_SECRET_CONFLICT_NOTE,
   CLAUDE_MODEL_OPTIONS,
   typeChangeConfirmDescription,
   withPreservedValue,
 } from '../../lib/ai-credential-screen';
-import { extractApiError } from '../../lib/api-error';
+import { extractApiError, isEditConflict, STALE_CONFLICT_MESSAGE } from '../../lib/api-error';
 import { focusAfterConflictClose } from '../../lib/conflict-focus';
 import { HOSTING_DECLARE_PERMISSION } from '../../lib/hosting-location';
 import { isDecimalSyntax, isIntegerSyntax } from '../../lib/settings-number';
@@ -361,6 +363,7 @@ function AdminSettingsPage() {
     updateField,
     handleReset,
     buildChangedPayload,
+    baselineOf,
     commitSaved,
     commitSavedKey,
     refreshMeta,
@@ -453,11 +456,19 @@ function AdminSettingsPage() {
     }
   }, [cred.agentType, verifyAuth]);
 
-  /** 지금 화면의 동작 설정 — 저장을 누른 때의 값과 견줘, 응답을 기다리는 동안 바뀌었는지 안다(WD-2011). */
-  const latestFormRef = useRef(form);
+  /**
+   * 지금 화면의 동작 설정·자격증명 편집 — 저장을 누른 때의 값과 견줘, 응답을 기다리는 동안 바뀌었는지 안다(WD-2011).
+   * 자격증명은 `PUT /settings` 가 거부됐을 때 본다(WD-2029).
+   */
+  const latestRef = useRef({ form, edits: cred.edits, credDirty: cred.hasUnsavedInput });
   useLayoutEffect(() => {
-    latestFormRef.current = form;
-  }, [form]);
+    latestRef.current = { form, edits: cred.edits, credDirty: cred.hasUnsavedInput };
+  }, [form, cred.edits, cred.hasUnsavedInput]);
+  /**
+   * 충돌 창이 다루는 범위(WD-2029) — 창을 연 때의 것을 기억해, 닫히는 동안 안내 문구가 바뀌지 않게 한다.
+   * `tab` = 자격증명 편집이 걸려 있다, `behavior` = 동작 설정뿐, `rest` = 자격증명·모델은 저장됐고 나머지 동작 설정만 남았다.
+   */
+  const [conflictScope, setConflictScope] = useState<'tab' | 'behavior' | 'rest'>('tab');
 
   /**
    * 실제 저장 실행 — 확인 다이얼로그(필요한 경우)를 지난 뒤에만 호출된다.
@@ -483,12 +494,16 @@ function AdminSettingsPage() {
    * 여부를 boolean 으로도 돌려준다(Ruling #42) — 이 함수는 그 값으로 `verifyAuth()` 호출을 가른다.
    *
    * `overwrite` 는 자격증명 충돌 창의 「덮어쓰기」다(WD-2011) — 같은 흐름을 다시 돌아 함께 바꾼 모델·나머지 동작 설정까지
-   * 저장하고, 자격증명 PUT 만 기준 없이 보낸다. 이때 서버의 모델이 화면과 달라졌으면 화면의 모델을 함께 싣는다(1번 갈래) —
+   * 저장하고, 기준 없이 보낸다. 이때 서버의 모델이 화면과 달라졌으면 화면의 모델을 함께 싣는다(1번 갈래) —
    * 상대가 유형과 모델을 같이 바꿨으면 서버가 내 자격증명을 상대의 모델과 짝지어 거부하거나 어긋난 짝으로 저장하기 때문이다.
+   *
+   * 편집 충돌(WD-2029): `PUT /settings` 는 보내는 칸의 수정 시각을, 묶음 저장은 모델의 수정 시각을 기준으로 싣는다.
+   * `PUT /settings` 가 충돌하면 자격증명 충돌 창을 열고 거기서 멈춘다(자격증명도 보내지 않는다). 기다리는 동안 입력이
+   * 바뀌었으면 창 대신 다시 저장하라고 알린다.
    */
   const performSave = useCallback(async (overwrite = false) => {
     // 저장을 누른 뒤 동작 설정을 고치거나 되돌렸는가 — 그렇다면 충돌 창으로 덮어쓰기를 권하지 않는다(훅이 거부됐을 때 묻는다).
-    const isStale = () => latestFormRef.current !== form;
+    const isStale = () => latestRef.current.form !== form;
     setIsSaving(true);
     try {
       // 바뀐(빈 칸이 아닌) 동작 설정 키 — 빈 칸으로 지운 키는 buildChangedPayload 가 이미 뺐다.
@@ -520,19 +535,24 @@ function AdminSettingsPage() {
         // 묶음이 거부되면 함께 보내려던 다른 동작 설정(온도 등)도 보내지 않는다 — 사용자가 그 사실을 알 수 있게
         // 거부 토스트에 덧붙인다. 빈 칸 때문에 어차피 보내지 않는 경우는 위 토스트가 이미 알렸다.
         const othersPending = !hasDroppedKeys && Object.keys(otherKeys).length > 0;
+        const model = bundledModel;
         const saved = await cred.save({
-          model: bundledModel,
+          model,
           isStale,
+          modelVersion: {
+            expected: baselineOf(['ai.model'])['ai.model'],
+            // 모델은 서버에 저장됐다 — 이 키의 저장 기준값(값·시각)만 확정한다. 나머지 키는 아래 PUT 결과로 정한다.
+            onSaved: (updatedAt) => commitSavedKey('ai.model', model, updatedAt),
+          },
           ...(overwrite && { overwrite }),
           ...(othersPending && { failureNote: '다른 설정도 저장하지 않았습니다.' }),
         });
         if (!saved) {
+          setConflictScope('tab');
           // 서버가 자격증명·모델 어느 쪽도 저장하지 않았다(한 트랜잭션). 거부 사유는 훅이 이미 토스트로
           // 알렸다 — 나머지 동작 설정도 보내지 않고 멈춘다. 폼 편집은 그대로 남아 고친 뒤 다시 저장할 수 있다.
           return;
         }
-        // 모델은 서버에 저장됐다 — 이 키의 저장 기준값(original)만 확정한다. 나머지 키는 아래 PUT 결과로 정한다.
-        commitSavedKey('ai.model', bundledModel);
         afterCredentialSaved();
         if (othersPending) {
           behaviorPayload = otherKeys;
@@ -547,11 +567,32 @@ function AdminSettingsPage() {
 
       if (behaviorPayload) {
         try {
-          await settingsApi.update({ settings: behaviorPayload });
-          commitSaved();
+          const sentKeys = Object.keys(behaviorPayload);
+          const { data } = await settingsApi.update({
+            settings: behaviorPayload,
+            ...(!overwrite && { expectedUpdatedAt: baselineOf(sentKeys) }),
+          });
+          commitSaved(data, sentKeys);
+          // 덮어쓰기에서 이어 보낼 자격증명이 없으면 여기서 창을 닫는다(있으면 훅이 저장에 성공하며 닫는다).
+          if (overwrite && !cred.hasUnsavedInput) cred.setConflictOpen(false);
           toast.success('설정이 저장되었습니다.');
           void refreshBehaviorMeta();
         } catch (err) {
+          if (isEditConflict(err)) {
+            // 묶음 저장이 성공했으면 훅이 다시 읽으며 `edits` 를 새로 만든다 — 그때는 새로 입력한 것이 있어야 바뀐 것이다.
+            const credChanged = latestRef.current.edits !== cred.edits && (!bundled || latestRef.current.credDirty);
+            if (isStale() || credChanged) {
+              cred.setConflictOpen(false);
+              toast.info(bundled ? AI_REST_STALE_CONFLICT_MESSAGE : STALE_CONFLICT_MESSAGE);
+            } else {
+              // 묶음이면 자격증명은 방금 저장됐다 — 다시 그려지기 전이라 미저장으로 보일 수 있어 저장 갈래로 정한다.
+              setConflictScope(bundled ? 'rest' : cred.hasUnsavedInput ? 'tab' : 'behavior');
+              cred.openConflict('save');
+            }
+            // 묶음으로 저장된 모델의 기본값 힌트를 맞춘다 — 폼 값과 충돌 기준은 건드리지 않는다.
+            if (bundled) void refreshBehaviorMeta();
+            return;
+          }
           // 동작 설정 저장 실패 — 자격증명만 바꾼 경우(3번 갈래)는 별도 자원이라 아래에서 계속 시도한다.
           // 서버가 알려준 거부 사유를 그대로 보여준다(#727).
           toast.error(extractApiError(err, '설정 저장에 실패했습니다.'));
@@ -562,6 +603,7 @@ function AdminSettingsPage() {
       if (!bundled && cred.hasUnsavedInput) {
         const saved = await cred.save({ isStale, ...(overwrite && { overwrite }) });
         if (saved) afterCredentialSaved();
+        else setConflictScope('tab');
       }
     } finally {
       setIsSaving(false);
@@ -570,6 +612,7 @@ function AdminSettingsPage() {
     form,
     behaviorHasChanges,
     buildChangedPayload,
+    baselineOf,
     commitSaved,
     commitSavedKey,
     refreshMeta,
@@ -600,9 +643,13 @@ function AdminSettingsPage() {
   };
 
   const saveButtonRef = useRef<HTMLButtonElement>(null);
-  /** 자격증명 충돌 창 「다시 불러오기」 — 동작 설정(모델 포함)도 함께 되돌리고, 옛 자격증명의 인증 배지를 지운다. */
-  const handleCredentialConflictReload = () =>
-    cred.handleConflictReload(async () => {
+  /**
+   * 충돌 창 「다시 불러오기」 — 동작 설정(모델 포함)도 함께 되돌리고, 옛 자격증명의 인증 배지를 지운다. 동작 설정만 충돌했으면
+   * 자격증명과 인증 상태는 그대로라 동작 설정만 다시 읽는다(WD-2029).
+   */
+  const handleCredentialConflictReload = () => {
+    if (conflictScope !== 'tab') return cred.handleConflictReload(behavior.prepareReload, { alongsideOnly: true });
+    return cred.handleConflictReload(async () => {
       const applyBehavior = await behavior.prepareReload();
       return () => {
         applyBehavior();
@@ -611,6 +658,7 @@ function AdminSettingsPage() {
         setIsVerifying(false);
       };
     });
+  };
   /** 충돌 창이 닫힌 뒤의 포커스 — 저장 버튼, 누를 수 없으면 유형 칸. */
   const focusAfterCredentialConflict = (event: Event) =>
     focusAfterConflictClose(event, saveButtonRef.current, document.getElementById('ai-cred-agent-type'));
@@ -625,7 +673,11 @@ function AdminSettingsPage() {
    */
   const smtp = useSmtpSettingsForm();
   useHiddenConflictToast(smtp.conflictOpen && tab !== 'email', '이메일 설정이', '이메일', smtp.conflictAction);
-  useHiddenConflictToast(cred.conflictOpen && tab !== 'ai', 'AI 자격증명이', 'AI 에이전트');
+  useHiddenConflictToast(
+    cred.conflictOpen && tab !== 'ai',
+    conflictScope === 'rest' ? '나머지 AI 에이전트 설정이' : 'AI 에이전트 설정이',
+    'AI 에이전트',
+  );
   useHiddenConflictToast(
     classify.cred.conflictOpen && tab !== 'ai-classify',
     'AI 분류 설정이',
@@ -960,16 +1012,18 @@ function AdminSettingsPage() {
             </Button>
           </div>
 
-          {/* 자격증명 저장 편집 충돌 안내(WD-2011) — 탭 안에 둔다(다른 탭 화면을 가리지 않게) */}
+          {/* 자격증명·동작 설정 저장 편집 충돌 안내(WD-2011·WD-2029) — 탭 안에 둔다(다른 탭 화면을 가리지 않게) */}
           <EditConflictDialog
             open={cred.conflictOpen}
             onOpenChange={cred.setConflictOpen}
-            resourceLabel="AI 자격증명"
+            resourceLabel="AI 에이전트 설정"
             note={
-              // 모델을 함께 바꿔 묶음 저장이 거부되면 다른 동작 설정도 아직 저장되지 않았다
-              [AI_SECRET_CONFLICT_NOTE, AI_MODEL_CONFLICT_NOTE, behaviorHasChanges && AI_BEHAVIOR_CONFLICT_NOTE]
-                .filter(Boolean)
-                .join(' ')
+              // 자격증명 편집이 걸린 충돌에만 비밀·모델 안내를 붙인다. 동작 설정도 바꿨으면 그것도 아직 저장되지 않았다.
+              conflictScope === 'tab'
+                ? [AI_SECRET_CONFLICT_NOTE, AI_MODEL_CONFLICT_NOTE, behaviorHasChanges && AI_BEHAVIOR_CONFLICT_NOTE]
+                    .filter(Boolean)
+                    .join(' ')
+                : AI_BEHAVIOR_ONLY_CONFLICT_NOTE
             }
             pending={isSaving}
             onReload={handleCredentialConflictReload}

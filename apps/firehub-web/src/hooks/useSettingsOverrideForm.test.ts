@@ -148,3 +148,77 @@ describe('useSettingsOverrideForm', () => {
     expect(result.current.form).toEqual(DEMO_DEFAULTS);
   });
 });
+
+/** WD-2029 — 편집 충돌 기준(칸별 수정 시각)은 화면 값(original)과 함께만 움직인다. */
+describe('useSettingsOverrideForm — 칸별 기준 시각 (WD-2029)', () => {
+  const T1 = '2026-12-01T09:00:00.123456';
+  const T2 = '2026-12-02T09:00:00.654321';
+  const KEYS = ['ai.temperature', 'ai.max_turns'];
+  const DEFAULTS = { 'ai.temperature': '', 'ai.max_turns': '' };
+  const rows = (temperatureAt: string | null, maxTurnsAt: string | null) => [
+    { ...row('ai.temperature', '0.5'), updatedAt: temperatureAt },
+    { ...row('ai.max_turns', '10'), updatedAt: maxTurnsAt },
+  ];
+
+  async function renderLoaded(data = rows(T1, T1)) {
+    mockedGet.mockResolvedValueOnce({ data } as never);
+    const view = renderHook(() => useSettingsOverrideForm({ prefix: 'ai', defaults: DEFAULTS }));
+    await waitFor(() => expect(view.result.current.isLoading).toBe(false));
+    return view;
+  }
+
+  it('메타 재조회는 기준을 옮기지 않는다', async () => {
+    const { result } = await renderLoaded();
+    mockedGet.mockResolvedValue({ data: rows(T2, T2) } as never);
+    await act(async () => {
+      await result.current.refreshMeta();
+    });
+    expect(result.current.baselineOf(['ai.temperature'])).toEqual({ 'ai.temperature': T1 });
+  });
+
+  it('commitSaved 는 보낸 칸의 기준만 옮긴다', async () => {
+    const { result } = await renderLoaded();
+    act(() => result.current.updateField('ai.max_turns', '20'));
+    act(() => result.current.commitSaved(rows(T2, T2), ['ai.max_turns']));
+    expect(result.current.baselineOf(KEYS)).toEqual({ 'ai.temperature': T1, 'ai.max_turns': T2 });
+    expect(result.current.hasChanges).toBe(false);
+  });
+
+  // 묶음 저장 뒤의 PUT /settings 는 모델을 보내지 않는데 응답에는 모델 행도 온다 — 그사이 남이 바꾼 시각을 가져오면 안 된다.
+  it('화면 값이 달라도 보내지 않은 칸의 기준은 옮기지 않는다', async () => {
+    const { result } = await renderLoaded();
+    act(() => result.current.updateField('ai.temperature', '0.7'));
+    act(() => result.current.updateField('ai.max_turns', '20'));
+    act(() => result.current.commitSaved(rows(T2, T2), ['ai.max_turns']));
+    expect(result.current.baselineOf(KEYS)).toEqual({ 'ai.temperature': T1, 'ai.max_turns': T2 });
+  });
+
+  it('본문 없는 저장 응답이면 기준을 그대로 둔다', async () => {
+    const { result } = await renderLoaded();
+    act(() => result.current.updateField('ai.max_turns', '20'));
+    act(() => result.current.commitSaved('' as never, ['ai.max_turns']));
+    expect(result.current.baselineOf(KEYS)).toEqual({ 'ai.temperature': T1, 'ai.max_turns': T1 });
+    expect(result.current.hasChanges).toBe(false);
+  });
+
+  it('저장한 적 없는 칸의 기준은 null', async () => {
+    const { result } = await renderLoaded([{ ...row('ai.temperature', '1.0'), updatedAt: null }]);
+    expect(result.current.baselineOf(KEYS)).toEqual({ 'ai.temperature': null, 'ai.max_turns': null });
+  });
+
+  it('prepareReload 를 반영하면 기준도 새 시각이다', async () => {
+    const { result } = await renderLoaded();
+    mockedGet.mockResolvedValueOnce({ data: rows(T2, T2) } as never);
+    await act(async () => {
+      (await result.current.prepareReload())();
+    });
+    expect(result.current.baselineOf(KEYS)).toEqual({ 'ai.temperature': T2, 'ai.max_turns': T2 });
+  });
+
+  it('commitSavedKey 에 시각을 주면 그 칸 기준이 바뀌고, 안 주면 그대로다', async () => {
+    const { result } = await renderLoaded();
+    act(() => result.current.commitSavedKey('ai.max_turns', '20', T2));
+    act(() => result.current.commitSavedKey('ai.temperature', '0.7'));
+    expect(result.current.baselineOf(KEYS)).toEqual({ 'ai.temperature': T1, 'ai.max_turns': T2 });
+  });
+});

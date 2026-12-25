@@ -812,6 +812,39 @@ describe('useAiCredentialForm — 편집 충돌 (WD-2011)', () => {
     expect(mockedPut.mock.calls[1][0].expectedUpdatedAt).toEqual({});
   });
 
+  it('modelVersion 을 주면 ai.model 기준을 함께 보내고 새 시각을 onSaved 로 준다 (WD-2029)', async () => {
+    loaded();
+    mockedPut.mockResolvedValue({ data: { updatedAtByKey: { ...T2, 'ai.model': 'M2' } } } as never);
+    const { result } = await renderLoaded();
+    const onSaved = vi.fn();
+    await act(() => result.current.save({ model: 'gpt-4o', modelVersion: { expected: null, onSaved } }));
+    expect(mockedPut.mock.calls[0][0].expectedUpdatedAt).toEqual({ ...T1, 'ai.model': null });
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith('M2');
+  });
+
+  it('응답의 ai.model 시각은 자격증명 기준에 섞이지 않는다 (WD-2029)', async () => {
+    loaded();
+    mockedPut.mockResolvedValue({ data: { updatedAtByKey: { ...T2, 'ai.model': 'M2' } } } as never);
+    const { result } = await renderLoaded();
+    // 재조회를 실패시켜 PUT 응답에서 옮긴 기준이 그대로 남게 한다
+    mockedGet.mockRejectedValueOnce(new Error('network down'));
+    await act(() => result.current.save({ model: 'gpt-4o', modelVersion: { expected: 'M1', onSaved: vi.fn() } }));
+    await act(() => result.current.save());
+    expect(mockedPut.mock.calls[1][0].expectedUpdatedAt).toEqual(T2);
+  });
+
+  it('덮어쓰기는 modelVersion 을 줘도 expectedUpdatedAt 이 없다 (WD-2029)', async () => {
+    loaded();
+    const { result } = await renderLoaded();
+    const onSaved = vi.fn();
+    await act(() =>
+      result.current.save({ model: 'gpt-4o', overwrite: true, modelVersion: { expected: 'M1', onSaved } }),
+    );
+    expect(mockedPut.mock.calls[0][0]).not.toHaveProperty('expectedUpdatedAt');
+    // 본문 없는 응답이면 새 시각을 모른다
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
   it('409 는 토스트 없이 충돌 창을 열고 편집을 남긴다', async () => {
     loaded();
     mockedPut.mockRejectedValueOnce(conflictError());
@@ -952,6 +985,22 @@ describe('useAiCredentialForm — 편집 충돌 (WD-2011)', () => {
 
     expect(result.current.baseline).toEqual(T1);
     expect(result.current.secretInputs).toEqual({ apiKey: 'sk-mine' });
+  });
+
+  // 동작 설정만 충돌했을 때(WD-2029) — 그대로인 자격증명의 기준·입력은 건드리지 않는다
+  it('alongsideOnly 면 자격증명은 읽지 않고 함께 읽는 값만 반영한 뒤 창을 닫는다', async () => {
+    loaded();
+    const { result } = await renderLoaded();
+    act(() => result.current.openConflict('save'));
+    mockedGet.mockClear();
+    const apply = vi.fn();
+
+    await act(() => result.current.handleConflictReload(async () => apply, { alongsideOnly: true }));
+
+    expect(mockedGet).not.toHaveBeenCalled();
+    expect(apply).toHaveBeenCalledOnce();
+    expect(result.current.conflictOpen).toBe(false);
+    expect(result.current.baseline).toEqual(T1);
   });
 
   it('함께 읽는 값이 실패하면 아무것도 바꾸지 않고 창을 둔다', async () => {
