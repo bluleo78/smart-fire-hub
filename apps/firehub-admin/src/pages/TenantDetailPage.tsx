@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, UserPlus } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -8,7 +8,9 @@ import { PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
 import { TENANT_MEMBERS_KEY, tenantsApi } from '@/api/tenants';
 import { CardSectionHeading } from '@/components/CardSectionHeading';
 import { DetailPageTitle, PageTitleOverride } from '@/components/PageTitleSync';
+import { PendingButton } from '@/components/PendingButton';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
+import { StaleDataBanner } from '@/components/StaleDataBanner';
 import { AddTenantMemberDialog } from '@/components/tenant/AddTenantMemberDialog';
 import { AssignTenantOwnerDialog } from '@/components/tenant/AssignTenantOwnerDialog';
 import { TenantDataStoreCard } from '@/components/tenant/TenantDataStoreCard';
@@ -40,13 +42,13 @@ import {
 import { TableEmptyRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuth } from '@/hooks/useAuth';
-import { ARIA_DISABLED_CLASS } from '@/lib/ariaDisabled';
+import { useFocusTargetAfterRemoval } from '@/hooks/useFocusTargetAfterRemoval';
+import { HEADING_FOCUS_RETURN_CLASS } from '@/lib/focus-after-removal';
 import { formatDateTimeMinute } from '@/lib/formatters';
 import { isForbidden, isNotFound, serverMessage } from '@/lib/http-errors';
-import { preventEnterRepeat } from '@/lib/key-repeat';
 import { NOT_FOUND_TITLE } from '@/lib/page-title';
 import { parseNonNegativeInt, patchSearchParams } from '@/lib/search-params';
-import { eulReul } from '@/lib/utils';
+import { cn, eulReul } from '@/lib/utils';
 import type { TenantMemberResponse } from '@/types/platform';
 
 /**
@@ -74,6 +76,9 @@ export default function TenantDetailPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { hasPermission } = useAuth();
+  // WD-1975: 재조회 실패 배너가 사라질 때 「다시 시도」에 있던 초점을 받을 자리.
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const staleRetryRef = useFocusTargetAfterRemoval(titleRef);
   const [isSuspendDialogOpen, setIsSuspendDialogOpen] = useState(false);
   const [isAddMemberOpen, setIsAddMemberOpen] = useState(false);
   // 「소유자로 지정」 확인 창의 대상 멤버. null 이면 닫혀 있다.
@@ -226,7 +231,8 @@ export default function TenantDetailPage() {
     );
   }
 
-  if (tenantQuery.isError || !tenantQuery.data) {
+  // WD-1975: 받아 둔 값이 있으면 여기로 오지 않는다 — 재조회만 실패한 것이라 화면과 초점을 두고 아래 배너로 알린다.
+  if (!tenantQuery.data) {
     return (
       <div className="space-y-4">
         {/* TenantListPage 의 조회 실패 문구와 같은 어휘를 쓴다. */}
@@ -265,7 +271,14 @@ export default function TenantDetailPage() {
           <ArrowLeft className="h-4 w-4" />
         </Button>
         {/* WD-1204: flex 자식은 min-width:auto 라 공백 없는 긴 이름이 페이지를 넓힌다 — min-w-0 + wrap-break-word 로 줄바꿈한다(자르지 않음). */}
-        <h1 className="min-w-0 text-[28px] leading-[36px] font-semibold tracking-tight wrap-break-word">
+        <h1
+          ref={titleRef}
+          tabIndex={-1}
+          className={cn(
+            'min-w-0 text-[28px] leading-[36px] font-semibold tracking-tight wrap-break-word',
+            HEADING_FOCUS_RETURN_CLASS,
+          )}
+        >
           {tenant.name}
         </h1>
         <span className="shrink-0">
@@ -275,24 +288,29 @@ export default function TenantDetailPage() {
         {hasPermission('platform:tenant:suspend') && (
           <div className="ml-auto shrink-0">
             {/* WD-1975: 두 상태가 버튼 요소 하나를 같이 쓰고 문구·동작만 바꾼다 — 상태가 바뀌어도 키보드 초점이 그 자리에 남는다. */}
-            <Button
+            <PendingButton
               variant={isActive ? 'destructive' : 'default'}
-              // WD-1975: 처리 중에는 disabled 대신 aria-disabled + 클릭 가드 — disabled 는 초점을 body 로 떨어뜨린다.
-              aria-disabled={statusPending || undefined}
-              className={ARIA_DISABLED_CLASS}
-              onKeyDown={preventEnterRepeat}
+              pending={statusPending}
               onClick={() => {
-                if (statusPending) return;
                 // 활성화는 복구 방향이라 확인을 받지 않는다(D-2).
                 if (isActive) setIsSuspendDialogOpen(true);
                 else activateMutation.mutate();
               }}
             >
               {isActive ? '테넌트 정지' : '테넌트 활성화'}
-            </Button>
+            </PendingButton>
           </div>
         )}
       </div>
+
+      {tenantQuery.isError && (
+        <StaleDataBanner
+          message="테넌트 정보를 새로 불러오지 못했습니다."
+          retryPending={tenantQuery.isFetching || tenantQuery.isPaused}
+          onRetry={() => void tenantQuery.refetch()}
+          retryRef={staleRetryRef}
+        />
+      )}
 
       <Card>
         <CardHeader>

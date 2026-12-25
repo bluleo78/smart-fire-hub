@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { accountsApi, PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
 import { AccountStatusBadge } from '@/components/AccountStatusBadge';
 import { CreateAccountDialog } from '@/components/CreateAccountDialog';
+import { PendingButton } from '@/components/PendingButton';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
 import { TableErrorRow } from '@/components/TableErrorRow';
 import {
@@ -31,10 +32,8 @@ import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { PLATFORM_USER_SEARCH_KEY } from '@/hooks/usePlatformUserSearch';
 import { useClampUrlPage, useUrlPage } from '@/hooks/useUrlPage';
-import { ARIA_DISABLED_CLASS } from '@/lib/ariaDisabled';
 import { formatDateOnly } from '@/lib/formatters';
 import { isForbidden, listLoadErrorMessage, serverMessage } from '@/lib/http-errors';
-import { preventEnterRepeat } from '@/lib/key-repeat';
 import { listSyncInterval } from '@/lib/list-sync';
 import { MAX_QUERY_LENGTH } from '@/lib/search-limits';
 import { patchSearchParams } from '@/lib/search-params';
@@ -290,23 +289,19 @@ export default function AccountListPage() {
                     <TableCell className="text-right">
                       {/* WD-1975: 두 상태가 버튼 요소 하나를 같이 쓰고 문구·동작만 바꾼다 — 상태가 바뀌어도 키보드 초점이 그 자리에 남는다. */}
                       <div className="flex flex-col items-end gap-1">
-                        <Button
+                        <PendingButton
                           variant="outline"
                           size="sm"
                           aria-label={`${a.name} 계정 ${a.active ? '비활성화' : '재활성화'}`}
                           disabled={a.active && a.operator}
-                          // WD-1975: 처리 중에는 disabled 대신 aria-disabled + 클릭 가드 — disabled 는 초점을 body 로 떨어뜨린다.
-                          aria-disabled={pending || undefined}
-                          className={ARIA_DISABLED_CLASS}
-                          onKeyDown={preventEnterRepeat}
+                          pending={pending}
                           onClick={() => {
-                            if (pending) return;
                             if (a.active) setTarget(a);
                             else activateMutation.mutate(a.id);
                           }}
                         >
                           {a.active ? '비활성화' : '재활성화'}
-                        </Button>
+                        </PendingButton>
                         {/* 운영자 계정은 서버가 409 로 막는다 — 꺼진 이유를 눈에 보이게(WD-1527).
                             비활성 버튼은 pointer-events: none 이라 title 툴팁이 뜨지 않는다. */}
                         {a.active && a.operator && (

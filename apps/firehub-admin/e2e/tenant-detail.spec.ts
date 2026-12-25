@@ -9,7 +9,7 @@ import {
 } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
-import { mockStatusToggle } from './fixtures/status-toggle-mock';
+import { createGate, mockStatusToggle } from './fixtures/status-toggle-mock';
 
 const ACTIVE = createTenant({ id: 1, name: '한빛소방서', slug: 'hanbit', status: 'ACTIVE', memberCount: 12, createdAt: '2026-03-04T00:21:14Z' });
 const SUSPENDED = createTenant({ ...ACTIVE, status: 'SUSPENDED' });
@@ -316,6 +316,37 @@ test.describe('테넌트 상세', () => {
     await expect(page.getByRole('button', { name: '테넌트 활성화' })).toBeFocused();
   });
 
+  test('활성화 뒤 상세 재조회가 실패하면 받아 둔 화면과 초점을 두고 배너로 알린다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    const mock = await mockStatefulTenant(page, SUSPENDED);
+    await page.goto('/tenants/1');
+    const activate = page.getByRole('button', { name: '테넌트 활성화' });
+    await activate.focus();
+    mock.setGetStatus(500);
+    await page.keyboard.press('Enter');
+
+    const banner = page.getByRole('status').filter({ hasText: '테넌트 정보를 새로 불러오지 못했습니다.' });
+    await expect(banner).toBeVisible();
+    await expect(page.getByRole('heading', { name: '한빛소방서' })).toBeVisible();
+    await expect(page.getByText('kim@example.com')).toBeVisible();
+    await expect(activate).toBeFocused();
+    await expect(activate).not.toHaveAttribute('aria-disabled', /.*/);
+
+    // 다시 시도가 또 실패해도 배너와 초점이 그대로다
+    const retry = banner.getByRole('button', { name: '다시 시도' });
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    await expect(retry).not.toHaveAttribute('aria-disabled', /.*/);
+    await expect(retry).toBeFocused();
+
+    // 성공하면 배너가 사라지고, 그 버튼에 있던 초점은 테넌트 이름 제목으로 간다
+    mock.setGetStatus(200);
+    await page.keyboard.press('Enter');
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '테넌트 정지' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '한빛소방서' })).toBeFocused();
+  });
+
   test('정지 실패는 토스트로 알린다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants/1', ACTIVE);
     await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);
@@ -582,6 +613,129 @@ test.describe('테넌트 상세', () => {
       await expect(dialog).toHaveCount(0);
       await expect(card.getByRole('listitem')).toHaveCount(0);
       await expect(card).not.toContainText('다음 계정을 확인하지 못했습니다.');
+    });
+
+    /** 「연결 확인」이 성공하면 READY 로 바뀌는 저장소 모킹 — 확인 POST 와 재조회 실패를 시험이 조절한다 (WD-1975) */
+    async function mockVerifiableStore(page: Page) {
+      const verifyGate = createGate();
+      const state = { ready: false, getStatus: 200, verifyCount: 0, releaseVerify: verifyGate.release };
+      await openDetail(page, createTiberoDataStore({ status: 'PENDING', mode: 'SCRIPT' }));
+      // 첫 조회가 끝난 뒤에 재조회용 모킹으로 바꾼다 — 카드 틀은 불러오는 중에도 보인다
+      await expect(page.getByRole('button', { name: '연결 확인' })).toBeVisible();
+      await page.route(
+        (url) => url.pathname === '/api/platform/tenants/1/data-store',
+        (route) =>
+          route.fulfill({
+            status: state.getStatus,
+            json:
+              state.getStatus === 200
+                ? createTiberoDataStore({ status: state.ready ? 'READY' : 'PENDING', mode: 'SCRIPT' })
+                : { status: state.getStatus, error: 'Error' },
+          }),
+      );
+      await page.route(
+        (url) => url.pathname === '/api/platform/tenants/1/data-store/verify',
+        async (route) => {
+          state.verifyCount += 1;
+          await verifyGate.opened;
+          state.ready = true;
+          await route.fulfill({
+            json: { status: 'READY', result: 'READY', checks: [{ username: 'GENIA_T7', ok: true, message: null }] },
+          });
+        },
+      );
+      return state;
+    }
+
+    test('「연결 확인」을 키보드로 누르면 처리 중 초점이 남고, 확인되면 카드 제목으로 간다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      const state = await mockVerifiableStore(page);
+      const card = page.getByTestId('data-store-card');
+      const verify = card.getByRole('button', { name: '연결 확인' });
+      await verify.focus();
+      await page.keyboard.press('Enter');
+      await expect(verify).toHaveAttribute('aria-disabled', 'true');
+      await expect(verify).toBeFocused();
+      // 처리 중 연타해도 요청이 더 나가지 않는다
+      await page.keyboard.press('Enter');
+      state.releaseVerify();
+
+      await expect(card).toContainText('사용 가능');
+      await expect(verify).toHaveCount(0);
+      await expect(card.getByRole('heading', { name: '데이터셋 저장소' })).toBeFocused();
+      expect(state.verifyCount).toBe(1);
+    });
+
+    test('Enter 를 길게 눌러도 실패한 「연결 확인」이 되풀이되지 않는다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await openDetail(page, createTiberoDataStore({ status: 'PENDING', mode: 'SCRIPT' }));
+      const verifyCalls = await mockApi(
+        page,
+        'POST',
+        '/api/platform/tenants/1/data-store/verify',
+        { status: 'PENDING', result: 'FAILED', checks: [{ username: 'GENIA_T7', ok: false, message: '계정이 아직 없습니다.' }] },
+        { capture: true },
+      );
+      const verify = page.getByRole('button', { name: '연결 확인' });
+      await verify.focus();
+      await page.keyboard.down('Enter');
+      await expect(page.getByText('계정이 아직 없습니다.')).toBeVisible();
+      await expect(verify).not.toHaveAttribute('aria-disabled', /.*/);
+      // 떼지 않고 다시 down 하면 반복 입력(event.repeat)이 된다
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      expect(verifyCalls.requests.length).toBe(1);
+
+      // 떼었다가 새로 누르면 다시 확인한다
+      await page.keyboard.press('Enter');
+      await expect.poll(() => verifyCalls.requests.length).toBe(2);
+    });
+
+    test('연결 확인 뒤 재조회가 실패하면 저장소 정보와 초점을 두고 배너로 알린다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      const state = await mockVerifiableStore(page);
+      state.getStatus = 500;
+      state.releaseVerify();
+      const card = page.getByTestId('data-store-card');
+      const verify = card.getByRole('button', { name: '연결 확인' });
+      await verify.focus();
+      await page.keyboard.press('Enter');
+
+      const banner = card.getByRole('status').filter({ hasText: '저장소 정보를 새로 불러오지 못했습니다.' });
+      await expect(banner).toBeVisible();
+      await expect(card).toContainText('192.168.179.80:8629/tibero');
+      await expect(verify).toBeFocused();
+
+      state.getStatus = 200;
+      await banner.getByRole('button', { name: '다시 시도' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(card).toContainText('사용 가능');
+      await expect(card.getByRole('heading', { name: '데이터셋 저장소' })).toBeFocused();
+    });
+
+    test('「스크립트 재발급」을 키보드로 누르면 처리 중과 대화상자를 닫은 뒤에 초점이 버튼에 있다 (WD-1975)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await openDetail(page, createTiberoDataStore({ status: 'PENDING', mode: 'SCRIPT' }));
+      const gate = createGate();
+      let count = 0;
+      await page.route(
+        (url) => url.pathname === '/api/platform/tenants/1/data-store/script',
+        async (route) => {
+          count += 1;
+          await gate.opened;
+          await route.fulfill({ json: { script: 'CREATE USER "GENIA_T7" IDENTIFIED BY "new";' } });
+        },
+      );
+      const reissue = page.getByRole('button', { name: '스크립트 재발급' });
+      await reissue.focus();
+      await page.keyboard.press('Enter');
+      await expect(reissue).toHaveAttribute('aria-disabled', 'true');
+      await expect(reissue).toBeFocused();
+      await page.keyboard.press('Enter');
+      gate.release();
+
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: '확인' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(dialog).toHaveCount(0);
+      await expect(reissue).toBeFocused();
+      expect(count).toBe(1);
     });
 
     test('READY 에서는 재발급 버튼이 없다', async ({ authenticatedPage: page }) => {

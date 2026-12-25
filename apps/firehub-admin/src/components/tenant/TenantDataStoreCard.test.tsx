@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { tenantsApi } from '@/api/tenants';
@@ -38,11 +38,12 @@ function renderCard(response: TenantDataStoreResponse) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <TenantDataStoreCard tenantId={7} canManage={false} />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 describe('TenantDataStoreCard 저장소 정보(WD-1514)', () => {
@@ -65,5 +66,20 @@ describe('TenantDataStoreCard 저장소 정보(WD-1514)', () => {
     expect(await screen.findByText('db.example.com:8629/tibero')).toBeInTheDocument();
     expect(screen.getByText('테이블스페이스')).toBeInTheDocument();
     expect(screen.getByText('USR')).toBeInTheDocument();
+  });
+});
+
+describe('받아 둔 저장소 정보의 재조회 실패 (WD-1975)', () => {
+  it.each([
+    [500, /새로 불러오지 못했습니다/, true],
+    [404, '저장소 정보를 불러오지 못했습니다.', false],
+    [403, '저장소 정보를 조회할 권한이 없습니다.', false],
+  ])('%i 이면 안내를 보이고, 받아 둔 정보는 500 일 때만 남긴다', async (status, message, kept) => {
+    const client = renderCard(store({}));
+    await screen.findByText('db.example.com:8629/tibero');
+    vi.mocked(tenantsApi.dataStore).mockRejectedValue({ isAxiosError: true, response: { status, data: {} } });
+    await act(() => client.invalidateQueries());
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText('db.example.com:8629/tibero') !== null).toBe(kept);
   });
 });

@@ -1,17 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { tenantsApi } from '@/api/tenants';
 import { CardSectionHeading } from '@/components/CardSectionHeading';
+import { PendingButton } from '@/components/PendingButton';
+import { StaleDataBanner } from '@/components/StaleDataBanner';
 import { DataStoreScriptDialog } from '@/components/tenant/DataStoreScriptDialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { InlineBanner } from '@/components/ui/inline-banner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatusBadge } from '@/components/ui/status-badge';
+import { useFocusTargetAfterRemoval } from '@/hooks/useFocusTargetAfterRemoval';
 import { BACKEND_LABELS, MODE_LABELS } from '@/lib/data-store-labels';
-import { isForbidden, serverMessage } from '@/lib/http-errors';
+import { HEADING_FOCUS_RETURN_CLASS } from '@/lib/focus-after-removal';
+import { isForbidden, isNotFound, serverMessage } from '@/lib/http-errors';
 import type { AccountCheck } from '@/types/platform';
 
 /**
@@ -31,6 +35,9 @@ export function TenantDataStoreCard({
   canManage: boolean;
 }) {
   const queryClient = useQueryClient();
+  // WD-1975: 연결이 확인되면 두 버튼이 사라진다 — 초점을 가진 버튼이 사라질 때 카드 제목으로 옮겨 자리를 잃지 않게 한다.
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const actionRef = useFocusTargetAfterRemoval(headingRef);
   const [failedChecks, setFailedChecks] = useState<AccountCheck[]>([]);
   const [reissuedScript, setReissuedScript] = useState<string | null>(null);
 
@@ -52,8 +59,8 @@ export function TenantDataStoreCard({
         setFailedChecks([]);
         toast.success('저장소 연결을 확인했습니다.');
         // 카드 상태(READY)·버튼 노출을 서버 값으로 다시 그린다.
-        void queryClient.invalidateQueries({ queryKey: ['platform-tenant-data-store', tenantId] });
-        return;
+        // WD-1975: 재조회가 끝날 때까지 pending 을 유지한다 — 곧 사라질 버튼을 다시 눌러 확인이 겹치지 않게.
+        return queryClient.invalidateQueries({ queryKey: ['platform-tenant-data-store', tenantId] });
       }
       setFailedChecks(res.checks.filter((c) => !c.ok));
     },
@@ -81,19 +88,21 @@ export function TenantDataStoreCard({
   return (
     <Card data-testid="data-store-card">
       <CardHeader>
-        <CardSectionHeading>데이터셋 저장소</CardSectionHeading>
+        <CardSectionHeading ref={headingRef} tabIndex={-1} className={HEADING_FOCUS_RETURN_CLASS}>
+          데이터셋 저장소
+        </CardSectionHeading>
       </CardHeader>
       <CardContent className="space-y-3">
         {query.isLoading ? (
           <Skeleton className="h-20 w-full" />
         ) : query.isError && isForbidden(query.error) ? (
           <InlineBanner variant="info">저장소 정보를 조회할 권한이 없습니다.</InlineBanner>
-        ) : query.isError || !store ? (
+        ) : !store || (query.isError && isNotFound(query.error)) ? (
           // 못 불러온 것을 "PostgreSQL" 로 보여 주면 안 된다 — 다른 DB 를 쓰는 테넌트를 오인하게 된다.
           <InlineBanner
             variant="caution"
             actions={
-              <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+              <Button ref={actionRef} variant="outline" size="sm" onClick={() => void query.refetch()}>
                 다시 시도
               </Button>
             }
@@ -102,6 +111,15 @@ export function TenantDataStoreCard({
           </InlineBanner>
         ) : (
           <>
+            {/* WD-1975: 받아 둔 정보가 있으면 재조회가 실패해도 지우지 않고 배너로만 알린다. */}
+            {query.isError && (
+              <StaleDataBanner
+                message="저장소 정보를 새로 불러오지 못했습니다."
+                retryPending={query.isFetching || query.isPaused}
+                onRetry={() => void query.refetch()}
+                retryRef={actionRef}
+              />
+            )}
             <div className="grid grid-cols-[120px_1fr] gap-2 text-sm">
               <span className="text-muted-foreground">저장소</span>
               <span>{BACKEND_LABELS[store.backend] ?? store.backend}</span>
@@ -136,23 +154,25 @@ export function TenantDataStoreCard({
 
             {isPending && canManage && (
               <div className="flex gap-2">
-                <Button
+                <PendingButton
+                  ref={actionRef}
                   variant="outline"
                   size="sm"
+                  pending={verifyMutation.isPending}
                   onClick={() => verifyMutation.mutate()}
-                  disabled={verifyMutation.isPending}
                 >
                   연결 확인
-                </Button>
+                </PendingButton>
                 {store.mode === 'SCRIPT' && (
-                  <Button
+                  <PendingButton
+                    ref={actionRef}
                     variant="outline"
                     size="sm"
+                    pending={reissueMutation.isPending}
                     onClick={() => reissueMutation.mutate()}
-                    disabled={reissueMutation.isPending}
                   >
                     스크립트 재발급
-                  </Button>
+                  </PendingButton>
                 )}
               </div>
             )}
