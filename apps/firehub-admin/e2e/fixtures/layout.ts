@@ -7,12 +7,15 @@ import { expect } from '@playwright/test';
  */
 export const VIEWPORT_WIDTH = 1440;
 
-/** 요소가 가로로 뷰포트 안에 완전히 들어와 있어 마우스로 누를 수 있는지 단언하고, 이어 쓸 수 있게 상자를 돌려준다. */
-export async function expectInsideViewport(locator: Locator) {
+/**
+ * 요소가 가로로 뷰포트 안에 완전히 들어와 있어 마우스로 누를 수 있는지 단언하고, 이어 쓸 수 있게 상자를 돌려준다.
+ * 좁은 화면 시험(WD-1997)은 그 화면 폭을 width 로 넘긴다.
+ */
+export async function expectInsideViewport(locator: Locator, width = VIEWPORT_WIDTH) {
   const box = await locator.boundingBox();
   expect(box).not.toBeNull();
   expect(box!.x).toBeGreaterThanOrEqual(0);
-  expect(box!.x + box!.width).toBeLessThanOrEqual(VIEWPORT_WIDTH);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(width);
   return box!;
 }
 
