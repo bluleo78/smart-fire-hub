@@ -12,8 +12,8 @@ import { formatDate, getStatusBadgeVariant, getStatusLabel } from '@/lib/formatt
 import type { ExecutionDetailResponse, PipelineStepResponse, StepExecutionResponse } from '@/types/pipeline';
 
 import { deletedStepExecutions, findStepDefinition, findStepExecution } from '../utils/step-execution';
-// 개요 상태 줄과 같은 파일의 끝남 안내 훅 — 규칙(전이 때 한 번만)이 두 화면에서 갈라지지 않게 한 곳에서 쓴다(WD-1549)
 import { RestrictedLabel } from './DatasetCombobox';
+// 개요 상태 줄과 같은 파일의 끝남 안내 훅 — 규칙(전이 때 한 번만)이 두 화면에서 갈라지지 않게 한 곳에서 쓴다(WD-1549)
 import { useTerminalAnnounce } from './ExecutionStatusLine';
 
 interface ExecutionStepPanelProps {
