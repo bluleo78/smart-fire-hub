@@ -5,7 +5,7 @@
  * createRoot + flushSync 로 그린다 — flushSync 는 급한 렌더만 커밋하고 useDeferredValue 의 뒤 렌더는 남겨 둔다.
  */
 import { waitFor } from '@testing-library/react';
-import type { RefObject } from 'react';
+import { type RefObject, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -171,5 +171,59 @@ describe('TypeFilterPanel — 타입별 개수 (WD-1748)', () => {
 
     search('밸');
     expect(reads).toBeGreaterThan(first);
+  });
+});
+
+describe('TypeFilterPanel — 「전체」 뒤 초점 (WD-1986)', () => {
+  /** 「전체」를 누르면 실제 화면처럼 activeTypes 가 null 이 되어 버튼이 사라지는 래퍼. */
+  function Harness({ searchInputRef }: { searchInputRef?: RefObject<HTMLInputElement | null> }) {
+    const [activeTypes, setActiveTypes] = useState<Set<string> | null>(new Set(['Type1']));
+    return (
+      <TypeFilterPanel
+        entities={makeEntities(3)}
+        activeTypes={activeTypes}
+        onToggle={noop}
+        onReset={() => setActiveTypes(null)}
+        collapsed={false}
+        palette={palette}
+        searchInputRef={searchInputRef}
+      />
+    );
+  }
+
+  const resetButton = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent === '전체');
+  const searchInput = () => container.querySelector<HTMLInputElement>('input[aria-label="타입 검색"]')!;
+  /** 키보드 사용자처럼 「전체」에 초점을 둔 채 누른다. */
+  function pressReset() {
+    const button = resetButton()!;
+    button.focus();
+    flushSync(() => button.click());
+  }
+
+  it('버튼이 사라져도 초점은 「타입 검색」 입력에 남는다(자체 ref)', () => {
+    flushSync(() => root.render(<Harness />));
+
+    pressReset();
+
+    expect(resetButton()).toBeUndefined();
+    expect(document.activeElement).toBe(searchInput());
+  });
+
+  it('검색어는 그대로 두고 호출부가 넘긴 ref 의 입력으로 초점을 옮긴다', async () => {
+    const ref: RefObject<HTMLInputElement | null> = { current: null };
+    flushSync(() => root.render(<Harness searchInputRef={ref} />));
+    // act 환경을 끈 파일이라 React 가 알아채도록 네이티브 setter 로 값을 넣고 input 이벤트를 낸다.
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    flushSync(() => {
+      setValue.call(searchInput(), 'Type1');
+      searchInput().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await waitFor(() => expect(chips()).toHaveLength(1));
+
+    pressReset();
+
+    expect(resetButton()).toBeUndefined();
+    expect(searchInput().value).toBe('Type1');
+    expect(document.activeElement).toBe(ref.current);
   });
 });
