@@ -230,7 +230,7 @@ class SmtpSettingsServiceTest extends IntegrationTestBase {
   @Test
   void clearSmtpSettings_afterStarttlsSaved_removesIt() {
     settingsService.updateSettings(Map.of("smtp.starttls", "false"), null);
-    settingsService.clearSmtpSettings(null);
+    settingsService.clearSmtpSettings(null, null);
     assertThat(settingsService.getSmtpConfig()).doesNotContainKey("smtp.starttls");
   }
 }

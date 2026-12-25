@@ -62,7 +62,7 @@ async function renderLoaded() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockedGet.mockResolvedValue({ data: CONFIGURED } as never);
-  mockedUpdate.mockResolvedValue({} as never);
+  mockedUpdate.mockResolvedValue({ data: CONFIGURED } as never);
   mockedClear.mockResolvedValue({} as never);
 });
 
@@ -123,7 +123,7 @@ describe('useSmtpSettingsForm', () => {
     expect(result.current.configured).toBe(false);
   });
 
-  it('저장은 손대지 않은 키까지 6키를 한 벌로 보내고, 재조회로 설정됨·새 마스크를 반영한다', async () => {
+  it('저장은 손대지 않은 키까지 6키를 한 벌로 보내고, 저장 응답으로 설정됨·새 마스크를 반영한다', async () => {
     mockedGet.mockResolvedValueOnce({ data: [] } as never);
     const { result } = await renderLoaded();
 
@@ -132,7 +132,7 @@ describe('useSmtpSettingsForm', () => {
       result.current.updateField('smtp.password', 'app-secret');
       result.current.updateField('smtp.from_address', 'noreply@ourcompany.com');
     });
-    mockedGet.mockResolvedValue({
+    mockedUpdate.mockResolvedValue({
       data: [
         saved('smtp.host', 'smtp.ourcompany.com'),
         saved('smtp.port', '587'),
@@ -308,9 +308,15 @@ describe('useSmtpSettingsForm', () => {
       // 음성 대조군: 선택 칸의 빈 값 의미(#661)를 건드리지 않으려고 다듬지 않는다.
       result.current.updateField('smtp.username', ' mailer ');
     });
-    // 재조회가 실패해도(서버 값으로 덮어 주지 않아도) 칸과 원본이 보낸 값으로 맞아야 한다 —
-    // 다듬기 전 문자열이 칸에 남으면 저장 직후에도 dirty 로 남는다.
-    mockedGet.mockRejectedValue(new Error('boom'));
+    // 칸과 원본이 저장된 값으로 맞아야 한다 — 다듬기 전 문자열이 칸에 남으면 저장 직후에도 dirty 로 남는다.
+    const stored: Record<string, string> = {
+      'smtp.host': 'smtp.ourcompany.com',
+      'smtp.from_address': 'noreply@ourcompany.com',
+      'smtp.username': ' mailer ',
+    };
+    mockedUpdate.mockResolvedValue({
+      data: CONFIGURED.map((r) => saved(r.key, stored[r.key] ?? r.value)),
+    } as never);
     await act(async () => {
       await result.current.handleSave();
     });
@@ -336,19 +342,30 @@ describe('useSmtpSettingsForm', () => {
     expect(result.current.errors['smtp.port']).toBe('1~65535 사이의 정수를 입력하세요');
   });
 
-  it('저장 후 재조회가 실패하면 보낸 값을 확정하고(dirty 해제) 낡음 안내를 세운다', async () => {
+  it('저장 요청이 도는 사이 다시 고친 칸은 저장 응답이 덮지 않는다', async () => {
     const { result } = await renderLoaded();
+    let respond = () => {};
+    mockedUpdate.mockReturnValue(
+      new Promise((resolve) => {
+        respond = () => resolve({ data: CONFIGURED } as never);
+      }),
+    );
 
-    act(() => result.current.updateField('smtp.host', 'smtp.ourcompany.com'));
-    mockedGet.mockRejectedValue(new Error('boom'));
+    act(() => result.current.updateField('smtp.port', '465'));
+    let saving: Promise<void> = Promise.resolve();
+    act(() => {
+      saving = result.current.handleSave();
+    });
+    act(() => result.current.updateField('smtp.host', 'smtp.later.example.com'));
     await act(async () => {
-      await result.current.handleSave();
+      respond();
+      await saving;
     });
 
-    expect(mockedUpdate).toHaveBeenCalledTimes(1);
-    expect(result.current.hasChanges).toBe(false);
-    expect(result.current.form['smtp.host']).toBe('smtp.ourcompany.com');
-    expect(result.current.staleNotice).toContain('화면을 다시 읽지 못했습니다');
+    expect(result.current.form['smtp.host']).toBe('smtp.later.example.com');
+    // 양성 대조군: 보낸 값 그대로인 칸은 응답 값으로 맞는다
+    expect(result.current.form['smtp.port']).toBe('2525');
+    expect(result.current.hasChanges).toBe(true);
   });
 
   it('해제는 clearSmtp 한 번으로 6키를 지우고 미설정 빈 폼으로 돌아간다(미저장 편집 포함)', async () => {
@@ -414,6 +431,7 @@ describe('useSmtpSettingsForm — 편집 충돌 (WD-1985)', () => {
 
   beforeEach(() => {
     mockedGet.mockResolvedValue({ data: stamped(FIRST) } as never);
+    mockedUpdate.mockResolvedValue({ data: stamped(FIRST) } as never);
   });
 
   /** 호스트를 고쳐 저장한다 */
@@ -455,14 +473,32 @@ describe('useSmtpSettingsForm — 편집 충돌 (WD-1985)', () => {
     expect(sent.settings).not.toHaveProperty('smtp.password');
   });
 
-  it('저장 후 재조회의 새 시각이 다음 저장의 기준이 된다', async () => {
+  it('저장 응답의 새 시각이 다음 저장의 기준이 되고 다시 조회하지 않는다 — 자기 저장과 충돌하지 않는다', async () => {
     const { result } = await renderLoaded();
-    mockedGet.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+    mockedUpdate.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+    mockedGet.mockRejectedValue(new Error('boom'));
 
     await editAndSave(result, 'smtp.mine.example.com');
     await editAndSave(result, 'smtp.next.example.com');
 
     expect(mockedUpdate.mock.calls[1][0].expectedUpdatedAt).toEqual(baselineOf(SECOND));
+    expect(mockedGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('처음 등록한 뒤 이어서 저장해도 방금 등록한 비밀번호를 지우지 않는다', async () => {
+    mockedGet.mockResolvedValue({ data: [] } as never);
+    const { result } = await renderLoaded();
+    mockedUpdate.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+
+    act(() => {
+      result.current.updateField('smtp.password', 'app-secret');
+      result.current.updateField('smtp.from_address', 'noreply@example.com');
+    });
+    await editAndSave(result, 'smtp.mine.example.com');
+    expect(result.current.passwordSaved).toBe(true);
+
+    await editAndSave(result, 'smtp.next.example.com');
+    expect(mockedUpdate.mock.calls[1][0].settings).not.toHaveProperty('smtp.password');
   });
 
   it('409 EDIT_CONFLICT 면 토스트 없이 충돌 창을 열고 편집을 남긴다', async () => {
@@ -557,7 +593,7 @@ describe('useSmtpSettingsForm — 편집 충돌 (WD-1985)', () => {
 
   it('그사이 설정이 해제돼 비밀번호 없이 덮어썼으면 다시 입력하라고 지속 안내와 토스트로 알린다', async () => {
     const { result } = await renderConflicted();
-    mockedGet.mockResolvedValue({
+    mockedUpdate.mockResolvedValue({
       data: stamped(SECOND, 'smtp.mine.example.com').filter((row) => row.key !== 'smtp.password'),
     } as never);
 
@@ -567,21 +603,36 @@ describe('useSmtpSettingsForm — 편집 충돌 (WD-1985)', () => {
 
     expect(mockedUpdate.mock.calls[1][0].settings).not.toHaveProperty('smtp.password');
     expect(result.current.passwordSaved).toBe(false);
-    expect(result.current.staleNotice).toContain('저장된 비밀번호가 없습니다');
-    expect(toast.error).toHaveBeenCalledWith(result.current.staleNotice);
+    expect(result.current.passwordNotice).toContain('저장된 비밀번호가 없습니다');
+    expect(toast.error).toHaveBeenCalledWith(result.current.passwordNotice);
   });
 
   it('그사이 다른 관리자가 비밀번호를 바꿨으면 덮어쓴 뒤 내 비밀번호를 다시 입력하라고 알린다', async () => {
     const { result } = await renderConflicted();
-    mockedGet.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+    mockedUpdate.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
 
     await act(async () => {
       await result.current.handleConflictOverwrite();
     });
 
     expect(result.current.passwordSaved).toBe(true);
-    expect(result.current.staleNotice).toContain('다른 관리자가 비밀번호를 바꿨습니다');
-    expect(toast.error).toHaveBeenCalledWith(result.current.staleNotice);
+    expect(result.current.passwordNotice).toContain('다른 관리자가 비밀번호를 바꿨습니다');
+    expect(toast.error).toHaveBeenCalledWith(result.current.passwordNotice);
+  });
+
+  it('비밀번호 안내는 비밀번호 없이 다시 저장해도 남고, 비밀번호를 넣어 저장하면 사라진다', async () => {
+    const { result } = await renderConflicted();
+    mockedUpdate.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+    await act(async () => {
+      await result.current.handleConflictOverwrite();
+    });
+
+    await editAndSave(result, 'smtp.next.example.com');
+    expect(result.current.passwordNotice).toContain('다른 관리자가 비밀번호를 바꿨습니다');
+
+    act(() => result.current.updateField('smtp.password', 'my-secret'));
+    await editAndSave(result, 'smtp.next.example.com');
+    expect(result.current.passwordNotice).toBeNull();
   });
 
   it('비밀번호가 그대로면 덮어쓴 뒤 비밀번호 안내를 하지 않는다', async () => {
@@ -591,7 +642,7 @@ describe('useSmtpSettingsForm — 편집 충돌 (WD-1985)', () => {
       await result.current.handleConflictOverwrite();
     });
 
-    expect(result.current.staleNotice).toBeNull();
+    expect(result.current.passwordNotice).toBeNull();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -605,5 +656,135 @@ describe('useSmtpSettingsForm — 편집 충돌 (WD-1985)', () => {
 
     expect(result.current.conflictOpen).toBe(true);
     expect(toast.error).toHaveBeenCalledWith('설정 저장에 실패했습니다.');
+  });
+
+  it('새 비밀번호를 넣어 덮어썼으면 비밀번호 안내를 하지 않는다', async () => {
+    const { result } = await renderConflicted();
+    mockedUpdate.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+    act(() => result.current.updateField('smtp.password', 'new-secret'));
+
+    await act(async () => {
+      await result.current.handleConflictOverwrite();
+    });
+
+    expect(mockedUpdate.mock.calls[1][0].settings['smtp.password']).toBe('new-secret');
+    expect(result.current.passwordNotice).toBeNull();
+  });
+
+  describe('비밀번호가 없던 화면의 덮어쓰기 (리뷰 후속)', () => {
+    /** 비밀번호 행이 없는 설정을 연 화면에서 저장이 충돌한 상태 */
+    async function renderConflictedWithoutPassword() {
+      mockedGet.mockResolvedValue({
+        data: stamped(FIRST).filter((row) => row.key !== 'smtp.password'),
+      } as never);
+      const hook = await renderConflicted();
+      // 양성 대조군: 비교하는 첫 저장은 「비밀번호 없음」을 빈 값으로 보낸다
+      expect(mockedUpdate.mock.calls[0][0].settings['smtp.password']).toBe('');
+      return hook;
+    }
+
+    it('손대지 않은 빈 비밀번호는 보내지 않고, 남이 등록한 비밀번호가 쓰인다고 알린다', async () => {
+      const { result } = await renderConflictedWithoutPassword();
+      mockedUpdate.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+
+      await act(async () => {
+        await result.current.handleConflictOverwrite();
+      });
+
+      expect(mockedUpdate.mock.calls[1][0].settings).not.toHaveProperty('smtp.password');
+      expect(result.current.passwordSaved).toBe(true);
+      expect(result.current.passwordNotice).toContain('다른 관리자가 비밀번호를 바꿨습니다');
+    });
+
+    it('사용자 이름이 없으면 인증을 하지 않으므로 비밀번호 안내를 하지 않는다', async () => {
+      const { result } = await renderConflictedWithoutPassword();
+      act(() => result.current.updateField('smtp.username', ''));
+      mockedUpdate.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+
+      await act(async () => {
+        await result.current.handleConflictOverwrite();
+      });
+
+      expect(result.current.passwordNotice).toBeNull();
+    });
+
+    it('여전히 비밀번호가 없으면 지워졌다는 안내를 하지 않는다', async () => {
+      const { result } = await renderConflictedWithoutPassword();
+      mockedUpdate.mockResolvedValue({
+        data: stamped(SECOND).filter((row) => row.key !== 'smtp.password'),
+      } as never);
+
+      await act(async () => {
+        await result.current.handleConflictOverwrite();
+      });
+
+      expect(result.current.passwordNotice).toBeNull();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('설정 해제 (리뷰 후속)', () => {
+    async function renderClearConflicted() {
+      mockedClear.mockRejectedValueOnce(conflict409('EDIT_CONFLICT'));
+      const hook = await renderLoaded();
+      act(() => hook.result.current.updateField('smtp.username', 'someone-else'));
+      await act(async () => {
+        await hook.result.current.handleClear();
+      });
+      return hook;
+    }
+
+    it('해제도 기준을 보내고, 409 EDIT_CONFLICT 면 화면과 편집을 둔 채 해제 충돌 창을 연다', async () => {
+      const { result } = await renderClearConflicted();
+
+      expect(mockedClear).toHaveBeenCalledWith(baselineOf(FIRST));
+      expect(result.current.conflictOpen).toBe(true);
+      expect(result.current.conflictAction).toBe('clear');
+      expect(result.current.configured).toBe(true);
+      expect(result.current.form['smtp.username']).toBe('someone-else');
+      expect(result.current.isClearing).toBe(false);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('해제 충돌 창의 덮어쓰기는 저장이 아니라 기준 없는 해제다', async () => {
+      const { result } = await renderClearConflicted();
+
+      await act(async () => {
+        await result.current.handleConflictOverwrite();
+      });
+
+      expect(mockedClear).toHaveBeenLastCalledWith(undefined);
+      expect(mockedUpdate).not.toHaveBeenCalled();
+      expect(result.current.conflictOpen).toBe(false);
+      expect(result.current.configured).toBe(false);
+    });
+
+    it('기준 없는 해제가 실패하면 창을 둔 채 토스트로 알린다', async () => {
+      const { result } = await renderClearConflicted();
+      mockedClear.mockRejectedValueOnce(new Error('boom'));
+
+      await act(async () => {
+        await result.current.handleConflictOverwrite();
+      });
+
+      expect(result.current.conflictOpen).toBe(true);
+      expect(result.current.configured).toBe(true);
+      expect(toast.error).toHaveBeenCalledWith('SMTP 설정 해제에 실패했습니다.');
+    });
+
+    it('해제 충돌 뒤 저장이 충돌하면 덮어쓰기는 다시 저장이다', async () => {
+      const { result } = await renderClearConflicted();
+      act(() => result.current.setConflictOpen(false));
+      mockedUpdate.mockRejectedValueOnce(conflict409('EDIT_CONFLICT'));
+      await editAndSave(result, 'smtp.mine.example.com');
+      expect(result.current.conflictAction).toBe('save');
+
+      await act(async () => {
+        await result.current.handleConflictOverwrite();
+      });
+
+      expect(mockedUpdate).toHaveBeenCalledTimes(2);
+      expect(mockedClear).toHaveBeenCalledTimes(1);
+    });
   });
 });

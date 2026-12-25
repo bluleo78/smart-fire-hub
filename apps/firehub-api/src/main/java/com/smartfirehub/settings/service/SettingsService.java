@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -376,9 +377,12 @@ public class SettingsService {
    * <p>{@code expectedUpdatedAt} 이 null 이 아니면 {@code settings} 의 키와 기준 맵의 키를 모두 비교해, 하나라도 지금의 수정
    * 시각(행이 없으면 null)과 다르면 {@link EditConflictException} 을 던진다. 기준 맵의 키까지 보는 이유: 화면은 고치지 않은 비밀번호를 보내지
    * 않고, 그사이 해제된 설정은 행 자체가 없다. null 이면 비교하지 않는다(덮어쓰기·AI 동작 설정 저장).
+   *
+   * @return 저장한 키가 속한 묶음의 저장 직후 상태 — {@link #getResolvedByPrefix} 와 같은 행이다. 잠금을 쥔 같은 트랜잭션에서 읽으므로
+   *     뒤이은 남의 저장이 섞이지 않고, 화면은 다시 조회하지 않고 값과 다음 저장의 기준을 맞춘다
    */
   @Transactional
-  public void updateSettings(
+  public List<ResolvedSettingResponse> updateSettings(
       Map<String, String> settings, Map<String, LocalDateTime> expectedUpdatedAt, Long userId) {
     rejectNullValues(settings);
     for (String key : settings.keySet()) {
@@ -443,6 +447,13 @@ public class SettingsService {
     // 한 요청에 AI·SMTP 키가 섞여 오면 묶음별로 한 행씩 남긴다(바뀐 것이 없는 묶음은 기록하지 않는다).
     auditRecorder.aiSettingsUpdated(userId, aiChanged);
     auditRecorder.smtpSaved(userId, !smtpExisted, smtpChanged);
+
+    return prefixesOf(settings.keySet()).flatMap(p -> getResolvedByPrefix(p).stream()).toList();
+  }
+
+  /** 키들이 속한 묶음 이름(점 앞 프리픽스, 예 {@code smtp})을 중복 없이 준다. */
+  private static Stream<String> prefixesOf(Set<String> keys) {
+    return keys.stream().map(key -> key.substring(0, key.indexOf('.'))).distinct();
   }
 
   /**
@@ -454,8 +465,8 @@ public class SettingsService {
   }
 
   /**
-   * 저장할 키와 기준 맵의 키를 지금의 수정 시각과 비교한다(WD-1985). {@link #lockTenantSettings} 뒤에 불러야 한다 — 잠금 아래에서 읽으므로
-   * 같은 기준의 동시 저장 둘 중 하나만 통과한다.
+   * 저장하거나 해제할 키와 기준 맵의 키를 지금의 수정 시각과 비교한다(WD-1985). {@link #lockTenantSettings} 뒤에 불러야 한다 — 잠금 아래에서
+   * 읽으므로 같은 기준의 동시 저장 둘 중 하나만 통과한다.
    */
   private void checkVersions(
       Set<String> settingKeys, Map<String, LocalDateTime> expectedUpdatedAt) {
@@ -464,10 +475,7 @@ public class SettingsService {
         .filter(SettingsOverridePolicy::isTenantOverridable)
         .forEach(keys::add);
     Map<String, StoredSetting> current = new HashMap<>();
-    keys.stream()
-        .map(key -> key.substring(0, key.indexOf('.')))
-        .distinct()
-        .forEach(prefix -> current.putAll(tenantSettingsRepository.findStoredByPrefix(prefix)));
+    prefixesOf(keys).forEach(prefix -> current.putAll(resolveStoredByPrefix(prefix)));
     // EditConflictException.check 는 기준 null 을 "비교 안 함"으로 보므로 쓰지 않는다 — 여기서 null 은 "행이 없었다"이다.
     for (String key : keys) {
       StoredSetting row = current.get(key);
@@ -556,14 +564,20 @@ public class SettingsService {
    *
    * <p><b>멱등</b> — 행이 하나도 없어도 성공이다. {@code @Transactional} 이 필수다 — {@code tenant_settings} 는 RLS
    * 테이블이라 GUC 가 트랜잭션이 열릴 때만 주입된다 ({@link #updateSettings} javadoc 과 같은 이유).
+   *
+   * @param expectedUpdatedAt 편집 충돌 판정의 기준(WD-1985) — null 이 아니면 6키를 비교해, 남이 그사이 바꾼 설정과 복구할 수 없는
+   *     비밀번호를 모르고 지우지 않게 {@link EditConflictException} 으로 거부한다. null 이면 비교 없이 지운다
    */
   @Transactional
-  public void clearSmtpSettings(Long userId) {
+  public void clearSmtpSettings(Map<String, LocalDateTime> expectedUpdatedAt, Long userId) {
     // 저장과 같은 잠금을 먼저 잡는다 — 해제와 저장이 겹칠 때 서로의 중간 상태를 보지 않게 한다(WD-1985).
     lockTenantSettings();
     // 지우기 전에 실제로 저장돼 있던 키를 모은다 — 이미 미설정이면 해제 감사를 남기지 않는다(WD-465).
-    List<String> cleared =
-        SettingsOverridePolicy.smtpKeys().stream().sorted().filter(this::hasTenantValue).toList();
+    List<String> cleared = resolveStoredByPrefix("smtp").keySet().stream().sorted().toList();
+    // 이미 해제돼 있으면 비교하지 않는다 — 잃을 것이 없고, 응답을 못 받아 다시 누른 해제도 성공이어야 한다(멱등).
+    if (expectedUpdatedAt != null && !cleared.isEmpty()) {
+      checkVersions(SettingsOverridePolicy.smtpKeys(), expectedUpdatedAt);
+    }
     // 6키를 한 문장으로 지운다 — 키마다 DELETE 를 보내면 왕복만 늘고 원자성은 트랜잭션이 이미 준다.
     tenantSettingsRepository.deleteAll(SettingsOverridePolicy.smtpKeys());
     auditRecorder.smtpDeleted(userId, cleared);

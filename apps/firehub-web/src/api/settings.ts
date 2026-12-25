@@ -16,12 +16,15 @@ export const settingsApi = {
   getByPrefix: (prefix: string) =>
     client.get<ResolvedSettingResponse[]>('/settings', { params: { prefix } }),
 
+  // 저장한 묶음의 저장 직후 행을 조회와 같은 모양으로 돌려준다(WD-1985) — 다시 조회하지 않고 값과 다음 저장의 기준을 맞춘다.
   update: (data: UpdateSettingsRequest) =>
-    client.put('/settings', data),
+    client.put<ResolvedSettingResponse[]>('/settings', data),
 
   // 워크스페이스 SMTP 설정 해제(#712) — 6키(발신자 주소 포함)를 한 번에 지운다. 멱등(204).
   // 해제 뒤에는 미설정 상태가 되어 이메일 발송이 실패한다(되돌아갈 다른 값이 없다).
-  clearSmtp: () => client.delete('/settings/smtp'),
+  // 기준(expectedUpdatedAt)을 주면 그사이 바뀐 설정은 지우지 않고 409 EDIT_CONFLICT 로 거부한다(WD-1985).
+  clearSmtp: (expectedUpdatedAt?: UpdateSettingsRequest['expectedUpdatedAt']) =>
+    client.delete('/settings/smtp', expectedUpdatedAt && { data: { expectedUpdatedAt } }),
 
   verifyAuthStatus: () =>
     client.get<{ valid: boolean; email?: string; subscriptionType?: string }>('/ai/auth-status'),

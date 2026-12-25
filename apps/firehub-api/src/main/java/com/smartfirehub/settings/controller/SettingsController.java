@@ -1,6 +1,7 @@
 package com.smartfirehub.settings.controller;
 
 import com.smartfirehub.global.security.RequirePermission;
+import com.smartfirehub.settings.dto.ClearSmtpSettingsRequest;
 import com.smartfirehub.settings.dto.ResolvedSettingResponse;
 import com.smartfirehub.settings.dto.UpdateSettingsRequest;
 import com.smartfirehub.settings.service.SettingsService;
@@ -47,12 +48,13 @@ public class SettingsController {
 
   @PutMapping
   @RequirePermission("ai:settings")
-  public ResponseEntity<Void> updateSettings(
+  public ResponseEntity<List<ResolvedSettingResponse>> updateSettings(
       Authentication authentication, @Valid @RequestBody UpdateSettingsRequest request) {
     Long userId = (Long) authentication.getPrincipal();
     // expectedUpdatedAt 이 있으면 그사이 바뀐 설정은 409 EDIT_CONFLICT 로 거부한다(WD-1985).
-    settingsService.updateSettings(request.settings(), request.expectedUpdatedAt(), userId);
-    return ResponseEntity.noContent().build();
+    // 저장 직후의 행을 GET 과 같은 모양으로 돌려준다 — 화면이 다시 조회하다 실패해 자기 저장과 충돌하는 일이 없게 한다.
+    return ResponseEntity.ok(
+        settingsService.updateSettings(request.settings(), request.expectedUpdatedAt(), userId));
   }
 
   /**
@@ -61,12 +63,18 @@ public class SettingsController {
    *
    * <p>이 자리에 있던 {@code DELETE /overrides/{key}}(키 하나를 지워 플랫폼 값으로 되돌리기)는 삭제했다. SMTP 에 플랫폼 값이 없어져
    * "되돌리기"가 성립하지 않고, 유일한 다른 대상이던 AI 동작 키는 화면에서 키별 해제를 부르지 않는다(사용처 0). 묶음 해제는 이 엔드포인트 하나로 한다.
+   *
+   * <p>본문에 {@code expectedUpdatedAt} 이 있으면 저장과 같게 비교해, 그사이 바뀐 설정은 지우지 않고 409 EDIT_CONFLICT 로
+   * 거부한다(WD-1985).
    */
   @DeleteMapping("/smtp")
   @RequirePermission("ai:settings")
-  public ResponseEntity<Void> clearSmtpSettings(Authentication authentication) {
+  public ResponseEntity<Void> clearSmtpSettings(
+      Authentication authentication,
+      @RequestBody(required = false) ClearSmtpSettingsRequest request) {
     // 행위자는 해제 감사(WD-465)에 남긴다.
-    settingsService.clearSmtpSettings((Long) authentication.getPrincipal());
+    settingsService.clearSmtpSettings(
+        request == null ? null : request.expectedUpdatedAt(), (Long) authentication.getPrincipal());
     return ResponseEntity.noContent().build();
   }
 

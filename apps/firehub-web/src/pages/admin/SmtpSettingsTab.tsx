@@ -23,6 +23,9 @@ const CLEAR_TITLE = 'SMTP 설정 해제';
 // 6개 항목을 이름으로 나열한다 — 발신자 주소까지 함께 지워진다는 사실을 누르기 전에 알린다.
 const CLEAR_BODY =
   'SMTP 호스트, 포트, 사용자 이름, 비밀번호, STARTTLS, 발신자 주소 6개 항목이 모두 삭제됩니다. 해제하면 이 워크스페이스의 이메일 알림과 리포트 메일이 발송되지 않으며, 저장된 비밀번호는 복구할 수 없습니다.';
+// 해제가 편집 충돌로 거부됐을 때(WD-1985) — 아직 지우지 않았다는 사실부터 말한다.
+const CLEAR_CONFLICT_BODY =
+  '화면을 연 뒤 다른 사용자 또는 다른 탭에서 이메일 설정을 변경해 해제하지 않았습니다. 「다시 불러오기」는 최신 내용을 불러오고 저장하지 않은 편집을 버립니다. 「그래도 해제」는 먼저 저장된 변경까지 모두 삭제합니다.';
 // STARTTLS 스위치 설명(WD-627) — 알림·리포트 메일·연결 테스트가 같은 규칙(api SmtpTlsPolicy)으로 접속하므로 그 규칙을 그대로 적는다.
 // E2E(settings.spec.ts)가 스위치의 접근 가능한 설명으로 이 문구를 확인한다.
 const STARTTLS_DESCRIPTION =
@@ -44,6 +47,7 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
   const testMutation = useTestSmtpSettings();
   const [clearOpen, setClearOpen] = useState(false);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const clearButtonRef = useRef<HTMLButtonElement>(null);
   const {
     isLoading,
     loadFailed,
@@ -54,13 +58,14 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
     hasChanges,
     isSaving,
     isClearing,
-    staleNotice,
+    passwordNotice,
     testNotice,
     updateField,
     handleReset,
     handleSave,
     handleClear,
     conflictOpen,
+    conflictAction,
     setConflictOpen,
     handleConflictReload,
     handleConflictOverwrite,
@@ -68,13 +73,14 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
   } = state;
 
   /**
-   * 충돌 창이 닫힌 뒤 포커스를 옮긴다(WD-1985) — 창을 연 저장 버튼은 저장 중 disabled 가 되며 포커스를
-   * 잃어 Radix 가 돌려줄 곳이 없다. 편집이 남았으면 저장 버튼, 아니면(버튼 비활성) 호스트 칸이다.
+   * 충돌 창이 닫힌 뒤 포커스를 옮긴다(WD-1985) — 창을 연 버튼은 요청 중 disabled 가 되며 포커스를
+   * 잃어 Radix 가 돌려줄 곳이 없다. 그 버튼(저장·설정 해제)을 다시 누를 수 있으면 그 버튼, 아니면
+   * (비활성이거나 사라졌으면) 호스트 칸이다.
    */
   const focusAfterConflict = (event: Event) => {
     event.preventDefault();
-    const saveButton = saveButtonRef.current;
-    if (saveButton && !saveButton.disabled) saveButton.focus();
+    const button = (conflictAction === 'clear' ? clearButtonRef : saveButtonRef).current;
+    if (button && !button.disabled) button.focus();
     else document.getElementById('smtp-host')?.focus();
   };
 
@@ -126,9 +132,9 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
         </CardSectionHeading>
       </CardHeader>
       <CardContent className="space-y-6">
-        {/* "지금 화면을 믿지 말고 다시 읽어라" 안내 — 사용자가 다시 조작해야 하는 상태라 사라지는
+        {/* "비밀번호를 다시 입력하라" 안내 — 사용자가 다시 조작해야 하는 상태라 사라지는
             토스트가 아니라 지속 배너로 둔다. */}
-        {staleNotice && <InlineBanner variant="warning">{staleNotice}</InlineBanner>}
+        {passwordNotice && <InlineBanner variant="warning">{passwordNotice}</InlineBanner>}
 
         {configured ? (
           <p className="text-sm text-muted-foreground">
@@ -258,7 +264,13 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
             배치다. 미설정이면 좌측을 빈 자리로 채워 저장이 오른쪽에 남게 한다(justify-between). */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           {configured ? (
-            <Button type="button" variant="ghost" onClick={() => setClearOpen(true)} disabled={busy}>
+            <Button
+              ref={clearButtonRef}
+              type="button"
+              variant="ghost"
+              onClick={() => setClearOpen(true)}
+              disabled={busy}
+            >
               {CLEAR_LABEL}
             </Button>
           ) : (
@@ -303,12 +315,16 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
         onConfirm={() => void handleClear()}
       />
 
-      {/* 저장 편집 충돌 안내(WD-1985) */}
+      {/* 저장·해제 편집 충돌 안내(WD-1985) — 해제가 거부됐으면 덮어쓰기 자리가 「그래도 해제」다 */}
       <EditConflictDialog
         open={conflictOpen}
         onOpenChange={setConflictOpen}
         resourceLabel="이메일 설정"
-        pending={isSaving}
+        pending={busy}
+        {...(conflictAction === 'clear' && {
+          overwriteLabel: '그래도 해제',
+          description: CLEAR_CONFLICT_BODY,
+        })}
         onReload={handleConflictReload}
         onOverwrite={handleConflictOverwrite}
         onCloseAutoFocus={focusAfterConflict}

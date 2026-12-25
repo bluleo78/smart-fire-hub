@@ -92,7 +92,7 @@ class SmtpSettingsEditConflictTest extends IntegrationTestBase {
   void 설정이_해제된_뒤_옛_기준으로_저장하면_충돌이다() {
     settingsService.updateSettings(sixKeys(), null);
     Map<String, LocalDateTime> stale = baseline();
-    settingsService.clearSmtpSettings(null);
+    settingsService.clearSmtpSettings(null, null);
 
     assertThatThrownBy(() -> settingsService.updateSettings(sixKeys(), stale, null))
         .isInstanceOf(EditConflictException.class);
@@ -128,6 +128,72 @@ class SmtpSettingsEditConflictTest extends IntegrationTestBase {
     assertThat(settingsService.getSmtpConfig()).containsEntry("smtp.port", "465");
   }
 
+  /** 화면은 저장 뒤 다시 조회하지 않고 저장 응답으로 값과 기준을 맞춘다(리뷰 후속). */
+  @Test
+  void 저장은_지금_행을_조회와_같게_돌려주고_그_시각이_다음_저장의_기준이_된다() {
+    settingsService.updateSettings(sixKeys(), null);
+    // 보내지 않은 비밀번호 행도 돌려줘야 다음 저장의 기준이 온전하다.
+    Map<String, String> partial = sixKeys();
+    partial.remove("smtp.password");
+    partial.put("smtp.username", "");
+
+    List<ResolvedSettingResponse> returned =
+        settingsService.updateSettings(partial, baseline(), null);
+
+    assertThat(returned).isEqualTo(settingsService.getResolvedByPrefix("smtp"));
+    assertThat(returned)
+        .extracting(ResolvedSettingResponse::key)
+        .contains("smtp.password")
+        .doesNotContain("smtp.username");
+    assertThat(returned)
+        .extracting(ResolvedSettingResponse::value)
+        .contains("****")
+        .doesNotContain("secret-password");
+    partial.put("smtp.port", "2525");
+    settingsService.updateSettings(partial, baselineOf(returned), null);
+    assertThat(settingsService.getSmtpConfig()).containsEntry("smtp.port", "2525");
+  }
+
+  @Test
+  void 그사이_바뀐_설정은_옛_기준으로_해제되지_않는다() {
+    settingsService.updateSettings(sixKeys(), null);
+    Map<String, LocalDateTime> stale = baseline();
+    settingsService.updateSettings(Map.of("smtp.password", "changed-by-other"), null);
+
+    assertThatThrownBy(() -> settingsService.clearSmtpSettings(stale, null))
+        .isInstanceOf(EditConflictException.class);
+    assertThat(settingsService.getSmtpConfig())
+        .hasSize(6)
+        .containsEntry("smtp.password", "changed-by-other");
+
+    settingsService.clearSmtpSettings(baseline(), null);
+    assertThat(settingsService.getSmtpConfig()).isEmpty();
+  }
+
+  @Test
+  void 이미_해제된_설정은_옛_기준으로_다시_해제해도_성공이다() {
+    settingsService.updateSettings(sixKeys(), null);
+    Map<String, LocalDateTime> stale = baseline();
+    settingsService.clearSmtpSettings(stale, null);
+
+    settingsService.clearSmtpSettings(stale, null);
+
+    assertThat(settingsService.getSmtpConfig()).isEmpty();
+  }
+
+  @Test
+  void 화면을_읽은_뒤_새로_생긴_칸이_있어도_해제는_충돌이다() {
+    Map<String, String> values = sixKeys();
+    values.remove("smtp.password");
+    settingsService.updateSettings(values, null);
+    Map<String, LocalDateTime> stale = baseline();
+    settingsService.updateSettings(Map.of("smtp.password", "added-by-other"), null);
+
+    assertThatThrownBy(() -> settingsService.clearSmtpSettings(stale, null))
+        .isInstanceOf(EditConflictException.class);
+    assertThat(settingsService.getSmtpConfig()).containsEntry("smtp.password", "added-by-other");
+  }
+
   @Test
   void 기준이_없으면_비교하지_않고_덮어쓴다() {
     settingsService.updateSettings(sixKeys(), null);
@@ -154,7 +220,7 @@ class SmtpSettingsEditConflictTest extends IntegrationTestBase {
   @Test
   void 처음_등록이_동시에_들어와도_하나만_성공한다() throws Exception {
     for (int i = 0; i < ROUNDS; i++) {
-      settingsService.clearSmtpSettings(null);
+      settingsService.clearSmtpSettings(null, null);
       assertOnlyOneSaved("first" + i + ".example.com", "second" + i + ".example.com", Map.of());
     }
   }
@@ -195,8 +261,12 @@ class SmtpSettingsEditConflictTest extends IntegrationTestBase {
 
   /** 화면이 GET 응답에서 만드는 기준 — 저장 행이 있는 키의 수정 시각. */
   private Map<String, LocalDateTime> baseline() {
+    return baselineOf(settingsService.getResolvedByPrefix("smtp"));
+  }
+
+  private static Map<String, LocalDateTime> baselineOf(List<ResolvedSettingResponse> rows) {
     Map<String, LocalDateTime> base = new LinkedHashMap<>();
-    for (ResolvedSettingResponse row : settingsService.getResolvedByPrefix("smtp")) {
+    for (ResolvedSettingResponse row : rows) {
       assertThat(row.updatedAt()).as(row.key()).isNotNull();
       base.put(row.key(), row.updatedAt());
     }
