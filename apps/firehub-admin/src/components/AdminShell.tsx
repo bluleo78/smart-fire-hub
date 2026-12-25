@@ -29,8 +29,11 @@ const NAV_REVEAL_GAP = 4;
 function revealInNav(nav: HTMLElement, link: Element) {
   const navBox = nav.getBoundingClientRect();
   const linkBox = link.getBoundingClientRect();
-  if (linkBox.right > navBox.right) nav.scrollLeft += linkBox.right - navBox.right + NAV_REVEAL_GAP;
-  else if (linkBox.left < navBox.left) nav.scrollLeft -= navBox.left - linkBox.left + NAV_REVEAL_GAP;
+  // 다 보여도 경계에 여유보다 가까이 붙어 있으면 초점 윤곽선이 잘리므로, 여유까지 들어오게 옮긴다.
+  const hiddenRight = linkBox.right + NAV_REVEAL_GAP - navBox.right;
+  const hiddenLeft = navBox.left - (linkBox.left - NAV_REVEAL_GAP);
+  if (hiddenRight > 0) nav.scrollLeft += hiddenRight;
+  else if (hiddenLeft > 0) nav.scrollLeft -= hiddenLeft;
 }
 
 /**
@@ -47,10 +50,17 @@ export function AdminShell() {
   const { pathname } = useLocation();
 
   // 화면을 열거나 옮길 때 지금 화면의 메뉴가 가려져 있지 않게 한다(WD-1997) — 320px 에서 /audit-logs 를 바로 열면 활성 메뉴가 잘린 채 시작했다.
+  // 창을 줄이거나 기기를 돌려 메뉴 영역이 좁아져도 가려지므로 크기가 바뀔 때도 다시 본다. 관찰을 시작할 때 한 번 불려 처음 맞춤도 겸한다.
   useEffect(() => {
     const nav = navRef.current;
-    const current = nav?.querySelector('[aria-current="page"]');
-    if (nav && current) revealInNav(nav, current);
+    if (!nav) return;
+    const observer = new ResizeObserver(() => {
+      // 키보드로 메뉴를 옮겨 다니는 중이면 초점 링크가 먼저다 — 지금 화면의 메뉴로 되돌리면 초점이 화면 밖으로 밀린다.
+      const link = nav.querySelector(':focus-visible') ?? nav.querySelector('[aria-current="page"]');
+      if (link) revealInNav(nav, link);
+    });
+    observer.observe(nav);
+    return () => observer.disconnect();
   }, [pathname]);
 
   /**

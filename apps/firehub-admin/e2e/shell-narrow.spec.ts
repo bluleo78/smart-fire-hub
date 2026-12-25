@@ -50,6 +50,8 @@ test.describe('운영자 콘솔 상단 바 — 좁은 화면 (WD-1997)', { tag: 
         // 한 줄이면 링크 높이는 40px 미만이다 — 글자가 세로로 쌓이면 넘는다.
         expect((await boxOf(link)).height).toBeLessThan(40);
         await expectInsideViewport(link, 390);
+        // 화면 안이어도 메뉴 영역이 링크를 자를 수 있다.
+        expect(await overhang(mainNav(page), link)).toBeLessThanOrEqual(0);
       }
       await expectInsideViewport(account, 390);
 
@@ -182,6 +184,66 @@ test.describe('운영자 콘솔 상단 바 — 좁은 화면 (WD-1997)', { tag: 
     const link = nav.getByRole('link', { name: '감사 로그' });
     await expect(link).toHaveAttribute('aria-current', 'page');
     await expect.poll(async () => overhang(nav, link)).toBeLessThanOrEqual(0);
+  });
+
+  test('넓은 화면에서 연 뒤 창을 320px 로 줄여도 활성 메뉴가 다 보인다', async ({ authenticatedPage: page }) => {
+    await mockLists(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/audit-logs');
+    const nav = mainNav(page);
+    const link = nav.getByRole('link', { name: '감사 로그' });
+    await expect(link).toHaveAttribute('aria-current', 'page');
+
+    await page.setViewportSize({ width: 320, height: 800 });
+    // 전제: 줄인 폭에서는 메뉴가 다 들어가지 않는다.
+    await expect.poll(() => nav.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+    await expect.poll(async () => overhang(nav, link)).toBeLessThanOrEqual(0);
+  });
+
+  test('키보드로 옮겨 다니는 중에 창 폭이 바뀌어도 초점 링크가 메뉴 영역 안에 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockLists(page);
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto('/tenants');
+    const nav = mainNav(page);
+    const link = nav.getByRole('link', { name: '감사 로그' });
+    await nav.getByRole('link', { name: '계정' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(link).toBeFocused();
+
+    const width = await nav.evaluate((el) => el.clientWidth);
+    await page.setViewportSize({ width: 310, height: 800 });
+    await expect.poll(() => nav.evaluate((el) => el.clientWidth)).toBeLessThan(width);
+    // 크기 알림은 다음 프레임에 온다 — 지난 뒤에도 초점 링크가 보여야 한다.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await overhang(nav, link)).toBeLessThanOrEqual(0);
+  });
+
+  test('320px 메뉴 영역 끝에 바짝 붙은 링크도 초점을 받으면 윤곽선 여유(4px)를 얻는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockLists(page);
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto('/tenants');
+    const nav = mainNav(page);
+    const link = nav.getByRole('link', { name: '감사 로그' });
+    await nav.getByRole('link', { name: '계정' }).focus();
+    // 끝까지 민 자리에서 2px 되돌려, 링크는 다 보이지만 여유가 2px 뿐인 상태를 만든다.
+    // 처음 맞춤(크기 관찰의 첫 알림)이 뒤늦게 돌면 자리가 되돌아가므로, 자리가 잡힐 때까지 다시 놓는다.
+    await expect(async () => {
+      await nav.evaluate(async (el) => {
+        el.scrollLeft = el.scrollWidth - el.clientWidth - 2;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      const before = await overhang(nav, link);
+      expect(before).toBeLessThanOrEqual(0);
+      expect(before).toBeGreaterThan(-3);
+    }).toPass();
+
+    await page.keyboard.press('Tab');
+    await expect(link).toBeFocused();
+    await expect.poll(async () => overhang(nav, link)).toBeLessThanOrEqual(-3.5);
   });
 
   test('390px 메뉴 권한이 없어도 계정 버튼은 오른쪽 끝에 있다', async ({ page }) => {
