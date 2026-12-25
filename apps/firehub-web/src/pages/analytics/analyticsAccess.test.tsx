@@ -574,6 +574,28 @@ describe('차트 빌더 — 남이 공유한 차트는 저장할 수 없다 (WD-
     expect(within(dialog).queryByText('남의 공유 대시보드')).not.toBeInTheDocument();
   });
 
+  it('설정이 잠긴 공유 차트의 안내는 설정을 바꿔 볼 수 있다고 말하지 않는다 (WD-1952)', async () => {
+    const chart = createChart({ id: 2, name: '공유 차트', isShared: true, createdBy: OTHER_USER_ID, createdByName: OWNER_NAME, config: null, configWithheld: true });
+    renderAnalytics(chartBuilderRoutes(ChartBuilderPage), {
+      path: '/analytics/charts/2',
+      handlers: chartBuilderHandlers({ chart }),
+    });
+    expect(await screen.findByTestId('chart-config-withheld')).toHaveTextContent('설정 잠김');
+    expect(screen.getByTestId('chart-shared-readonly').textContent).toBe(
+      OWNER_NAME + '님이 공유한 차트입니다 — 저장·이름 변경은 작성자만 할 수 있습니다.',
+    );
+  });
+
+  it('작성자가 연 잠긴 차트에는 공유 안내가 없다 (WD-1952)', async () => {
+    const chart = createChart({ id: 1, name: '내 잠긴 차트', isShared: true, config: null, configWithheld: true });
+    renderAnalytics(chartBuilderRoutes(ChartBuilderPage), {
+      path: '/analytics/charts/1',
+      handlers: chartBuilderHandlers({ chart }),
+    });
+    await screen.findByTestId('chart-config-withheld');
+    expect(screen.queryByTestId('chart-shared-readonly')).not.toBeInTheDocument();
+  });
+
   it('내 차트는 지금처럼 저장 버튼이 있고 안내가 없다(양성 대조)', async () => {
     renderAnalytics(chartBuilderRoutes(ChartBuilderPage), {
       path: '/analytics/charts/1',
