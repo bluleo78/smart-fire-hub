@@ -74,3 +74,35 @@ describe('추가 헤더 행 라벨 (WD-1538)', () => {
     expect(screen.getByLabelText('이름')).toHaveAttribute('aria-invalid', 'true');
   });
 });
+
+// 삭제한 버튼이 사라지면 초점이 body 로 떨어져 키보드 사용자가 위치를 잃는다 — 이웃 버튼으로 옮겨야 한다
+describe('추가 헤더 행 삭제 뒤 초점 (WD-1984)', () => {
+  /** count 개의 빈 행을 그리고, n 번째 삭제 버튼에 초점을 둔 뒤 Enter 로 지운다 */
+  async function removeByKeyboard(count: number, n: number) {
+    const user = userEvent.setup();
+    render(<StatefulRows rows={Array.from({ length: count }, () => newExtraHeaderRow())} />);
+    screen.getByRole('button', { name: `추가 헤더 ${n} 삭제` }).focus();
+    await user.keyboard('{Enter}');
+  }
+
+  /** 남아 있는 행의 삭제 버튼들 */
+  const removeButtons = () => screen.queryAllByRole('button', { name: /^추가 헤더 \d+ 삭제$/ });
+
+  it('가운데 행을 지우면 같은 순번이 된 다음 행의 삭제 버튼에 초점이 간다', async () => {
+    await removeByKeyboard(3, 2);
+    expect(removeButtons()).toHaveLength(2);
+    expect(screen.getByRole('button', { name: '추가 헤더 2 삭제' })).toHaveFocus();
+  });
+
+  it('마지막 행을 지우면 새 마지막 행의 삭제 버튼에 초점이 간다', async () => {
+    await removeByKeyboard(2, 2);
+    expect(removeButtons()).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '추가 헤더 1 삭제' })).toHaveFocus();
+  });
+
+  it('하나뿐인 행을 지우면 「헤더 추가」에 초점이 간다', async () => {
+    await removeByKeyboard(1, 1);
+    expect(removeButtons()).toHaveLength(0);
+    expect(screen.getByRole('button', { name: '헤더 추가' })).toHaveFocus();
+  });
+});
