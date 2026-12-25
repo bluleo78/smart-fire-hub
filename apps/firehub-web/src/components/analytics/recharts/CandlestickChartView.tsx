@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from 'react';
 import { chartItemName } from '../chart-derived-data';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
+import { isNonNumericValue } from '../numeric-columns';
+import { NonNumericValueNotice } from './NonNumericValueNotice';
 
 const MARGIN = { top: 20, right: 20, bottom: 40, left: 60 };
 const CANDLE_RATIO = 0.5;
@@ -43,6 +45,16 @@ export function CandlestickChartView({ data, config, height }: ChartViewProps) {
         className="flex items-center justify-center text-sm text-muted-foreground"
       >
         시가/고가/저가/종가 컬럼을 선택하세요.
+      </div>
+    );
+  }
+
+  // 네 컬럼 가운데 하나라도 문자가 있으면 축·좌표가 NaN 이 된다 — 그림 대신 안내한다(WD-2004)
+  if (data.some(d => [openKey, highKey, lowKey, closeKey].some(key => isNonNumericValue(d[key])))) {
+    // 매핑 안내와 같은 이유로 containerRef 를 유지한다 — 떼면 숫자 컬럼으로 바꾼 뒤에도 크기를 재지 못한다
+    return (
+      <div ref={containerRef} style={{ width: '100%', height: height ?? '100%' }}>
+        <NonNumericValueNotice />
       </div>
     );
   }
