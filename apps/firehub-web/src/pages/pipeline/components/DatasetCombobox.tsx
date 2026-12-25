@@ -69,7 +69,7 @@ type DatasetComboboxProps = SingleProps | MultiProps;
  * 여기는 FK 로 연결된 데이터셋이 존재함을 알아 "권한 없음"으로 단정할 수 있다.
  * 존재는 알리되 이름은 숨긴다: 값이 있는데 아무것도 안 보이면 사용자가 설정이 빠졌다고 오해해 덮어쓴다. 오류색·토스트 없음.
  */
-function RestrictedLabel({ count = 1 }: { count?: number }) {
+export function RestrictedLabel({ count = 1 }: { count?: number }) {
   return (
     <>
       <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />

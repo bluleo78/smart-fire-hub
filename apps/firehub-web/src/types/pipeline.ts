@@ -30,7 +30,8 @@ export interface PipelineStepResponse {
   scriptContent: string | null;
   /** 조회자가 볼 수 없는 데이터셋을 다뤄 서버가 스크립트(와 경고)를 가렸는지(WD-1306). 없으면 false 로 본다 */
   scriptMasked?: boolean;
-  outputDatasetId: number;
+  /** 출력 데이터셋 id — 스텝에 출력이 없으면 null(WD-1957). 볼 수 없는 데이터셋은 id 는 오고 이름만 null 이다(WD-1306). */
+  outputDatasetId: number | null;
   /** 조회자가 볼 수 없는 출력 데이터셋이면 null(보안 등급 — id 는 그대로 온다, 편집기는 받은 id 를 저장 시 되돌려 보낸다) */
   outputDatasetName: string | null;
   /**

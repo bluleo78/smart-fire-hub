@@ -57,6 +57,7 @@ import { preloadScriptEditor } from './components/script-editor-loader';
 import StepConfigPanel from './components/StepConfigPanel';
 import TriggerTab from './components/TriggerTab';
 import { type EditorAction, usePipelineEditor } from './hooks/usePipelineEditor';
+import { usePipelineWithRunOutputs } from './hooks/usePipelineWithRunOutputs';
 import { getExecutionCancelState } from './utils/execution-cancel';
 
 /**
@@ -238,6 +239,8 @@ function PipelineEditorPageContent({
   useInvalidateListsOnEntryNotFound({ isLoadingError: isPipelineLoadingError, error: pipelineFetchError }, PIPELINE_LIST_KEY);
   // isError: 존재하지 않는 실행 ID(400 등) 접근 시 에러 상태를 감지한다.
   const { data: executionData, isError: executionError } = useExecution(pipelineId!, executionId!);
+  // 실행 상세 패널용 정의 — 실행이 도는 중에 만들어진 출력 데이터셋도 바로 나온다 (WD-1957)
+  const executionPipeline = usePipelineWithRunOutputs(pipelineData, executionData);
   const executeMutation = useExecutePipeline(pipelineId!);
   // 개요에서 「실행」한 라이브 실행(WD-1549) — 성공 응답의 data.id 로만 채운다(요청 실패 때는 줄이 생기지 않는다).
   // 라우트의 executionId(실행 상세)와는 다른 쿼리 키라 두 조회가 섞이지 않고, 닫기 버튼이 null 로 지우면 폴링도 멈춘다.
@@ -759,13 +762,14 @@ function PipelineEditorPageContent({
 
   /** 종료 상태(FAILED/COMPLETED/CANCELLED)에서만 재실행 버튼 노출 — RUNNING/PENDING은 진행 중이므로 제외 */
   /**
-   * 이 실행 뒤에 파이프라인이 수정됐는지(WD-418) — 재실행은 지금 저장된 정의로 돌기 때문에,
-   * 파이프라인 수정 시각이 실행 생성 시각보다 뒤면 「그때 설정을 재현하지 않는다」고 먼저 확인받는다.
+   * 이 실행 뒤에 파이프라인이 수정됐는지 — 파이프라인 수정 시각이 실행 생성 시각보다 뒤면 참이다. 두 곳에서 쓴다.
+   * 재실행(WD-418)은 지금 저장된 정의로 돌기 때문에 「그때 설정을 재현하지 않는다」고 먼저 확인받고,
+   * 실행 스텝 패널(WD-1957)은 결과 데이터셋이 지금 설정의 것이라고 알린다.
    */
-  const rerunDefinitionChanged =
+  const definitionChangedSinceRun =
     !!executionData &&
-    !!pipelineData?.updatedAt &&
-    parseUtcDate(pipelineData.updatedAt).getTime() > parseUtcDate(executionData.createdAt).getTime();
+    !!executionPipeline?.updatedAt &&
+    parseUtcDate(executionPipeline.updatedAt).getTime() > parseUtcDate(executionData.createdAt).getTime();
   const canRerun =
     !!executionData &&
     (executionData.status === 'FAILED' ||
@@ -963,7 +967,7 @@ function PipelineEditorPageContent({
         onEdit={() => setIsEditing(true)}
         onExecute={handleExecute}
         onRerun={handleRerun}
-        rerunDefinitionChanged={rerunDefinitionChanged}
+        rerunDefinitionChanged={definitionChangedSinceRun}
         cancelState={executionData ? getExecutionCancelState(executionData) : 'hidden'}
         onCancelExecution={() => executionData && setCancelTargetExecId(executionData.id)}
         isCancelling={cancelExecutionMutation.isPending}
@@ -1057,7 +1061,8 @@ function PipelineEditorPageContent({
                   }
                   onClose={() => dispatch({ type: 'SELECT_STEP', payload: { tempId: null } })}
                   /* 서버가 준 저장된 정의 — 편집 중인 미저장 상태가 아니라 저장본에서 출력 데이터셋 이름을 찾는다(WD-209) */
-                  pipelineSteps={pipelineData?.steps}
+                  pipelineSteps={executionPipeline?.steps}
+                  definitionChanged={definitionChangedSinceRun}
                 />
               </div>
             ) : showExecutionsError ? (
