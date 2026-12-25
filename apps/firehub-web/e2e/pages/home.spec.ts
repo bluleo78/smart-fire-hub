@@ -9,6 +9,7 @@ import {
 import { createPageResponse, mockApi } from '../fixtures/api-mock';
 import { expect, test } from '../fixtures/auth.fixture';
 import { DATASET_WRITE_PERMISSIONS, grantDatasetPermissions } from '../fixtures/dataset.fixture';
+import { expectNoOverflowWithin } from '../fixtures/long-unbroken-name';
 import { grantPipelinePermissions } from '../fixtures/pipeline.fixture';
 
 /** 홈의 파이프라인 요약·바로가기를 보는 권한(WD-272) — 조회 + 실행(WD-1506 뒤 빈 상태 버튼은 조회·쓰기로 갈린다) */
@@ -127,6 +128,9 @@ test.describe('홈 페이지', () => {
     await page.evaluate(() => document.fonts.ready);
     const size = await page.locator('main').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
     expect(size.scroll).toBeLessThanOrEqual(size.client);
+
+    // 요약 줄은 overflow-x-clip 이라 안의 내용이 넘쳐 잘려도 main 은 넓어지지 않는다 — 줄 자체의 넘침을 따로 본다(WD-1964)
+    await expectNoOverflowWithin(summaryRow(page), '요약 줄');
   });
 
   // WD-1205 반려: 총계와 구분점은 한 묶음 — 좁은 폭(320px)에서 점이 줄 머리에 혼자 오지 않고 총계와 같은 줄에 있다
@@ -271,20 +275,11 @@ test.describe('홈 페이지', () => {
     await expect(page.getByText('127 빈 데이터', { exact: true })).toBeVisible();
     await expect(page.getByText('120 비활성', { exact: true })).toBeVisible();
 
-    const main = page.locator('main');
-    const size = await main.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    const size = await page.locator('main').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
     expect(size.scroll).toBeLessThanOrEqual(size.client);
 
-    // 요약 버튼 오른쪽 끝이 main 안에 있다 — 넘친 요소를 직접 확인한다.
-    const mainBox = await main.boundingBox();
-    for (const name of [/파이프라인/, /데이터셋/]) {
-      const box = await page
-        .getByRole('region', { name: '시스템 건강 상태' })
-        .getByRole('button', { name })
-        .first()
-        .boundingBox();
-      expect(box!.x + box!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width);
-    }
+    // 요약 줄은 overflow-x-clip 이라 안의 내용이 넘쳐 잘려도 main 은 넓어지지 않는다 — 줄 자체의 넘침을 따로 본다(WD-1964)
+    await expectNoOverflowWithin(summaryRow(page), '요약 줄');
 
     // 낱말은 여전히 한 덩어리 — 「빈 데이터」가 글자 단위로 깨지지 않는다(이슈 #60 회귀 방지).
     const emptyBox = await page.getByText('127 빈 데이터', { exact: true }).boundingBox();
