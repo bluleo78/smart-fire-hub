@@ -38,6 +38,12 @@ public final class ExportValues {
   /** Excel 이 숫자를 정확히 보여 주고 편집해도 바뀌지 않는 유효 숫자 자릿수(Excel 사양의 15자리). */
   static final int EXCEL_MAX_DIGITS = 15;
 
+  /** Excel 이 숫자 셀에 담을 수 있는 가장 큰 절댓값(Excel 사양의 최대 양수) — 넘으면 파일에서 오류 셀이 된다(WD-2026). */
+  private static final BigDecimal EXCEL_MAX_MAGNITUDE = new BigDecimal("9.99999999999999E307");
+
+  /** 0 이 아닌 값의 가장 작은 절댓값(가장 작은 정규 double) — 더 작으면 Excel 이 0 으로 읽는다(WD-2026). */
+  private static final BigDecimal EXCEL_MIN_MAGNITUDE = BigDecimal.valueOf(Double.MIN_NORMAL);
+
   private static final DateTimeFormatter DATE_TIME =
       DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
@@ -85,8 +91,15 @@ public final class ExportValues {
   }
 
   /**
-   * Excel 숫자 셀로 써도 값이 그대로인지 — 유효 숫자 15자리 이하인 정수·소수만 숫자 셀로 쓴다. 넘는 값(NUMERIC(18,6) 의 큰 값, 2^50 같은
-   * BIGINT)은 double 로 깎여 다른 값으로 보이므로 문자열 셀로 쓴다.
+   * Excel 숫자 셀로 써도 값이 그대로인지 — 그렇지 않으면 문자열 셀로 써야 한다.
+   *
+   * <ul>
+   *   <li>정수·소수는 유효 숫자 15자리 이하만 — 넘는 값(NUMERIC(18,6) 의 큰 값, 2^50 같은 BIGINT)은 double 로 깎여 다른 값으로
+   *       보인다.
+   *   <li>소수·double·real 은 Excel 수 범위({@link #inExcelRange}) 안만(WD-2026). NaN·Infinity 는 수가 아니라
+   *       제외한다.
+   *   <li>double 은 15자리를 넘어도 숫자 셀로 둔다 — 셀에 같은 double 이 저장돼 값이 바뀌지 않고, 계산 결과(평균 등)의 합계·정렬이 된다.
+   * </ul>
    */
   static boolean fitsExcelNumber(Number number) {
     if (number instanceof Integer || number instanceof Short || number instanceof Byte) {
@@ -99,11 +112,38 @@ public final class ExportValues {
       return new BigDecimal(bi).precision() <= EXCEL_MAX_DIGITS;
     }
     if (number instanceof BigDecimal decimal) {
-      return decimal.signum() == 0 || decimal.stripTrailingZeros().precision() <= EXCEL_MAX_DIGITS;
+      return decimal.signum() == 0
+          || (decimal.stripTrailingZeros().precision() <= EXCEL_MAX_DIGITS
+              && inExcelRange(decimal));
     }
     if (number instanceof Double || number instanceof Float) {
-      return JsSafeNumbers.isFinite(number);
+      // 유한 여부를 먼저 본다 — NaN·Infinity 는 BigDecimal 로 바꿀 수 없다
+      return JsSafeNumbers.isFinite(number)
+          && inExcelRange(BigDecimal.valueOf(excelNumber(number)));
     }
     return false;
+  }
+
+  /**
+   * 숫자 셀에 쓸 double 값(WD-2026).
+   *
+   * <p>왜: real(Float)을 {@code doubleValue()} 로 넓히면 1.1 이 1.100000023841858 로 드러나 화면·CSV 와 달라진다.
+   * Float 는 가장 짧은 10진 표기({@code toString()})를 다시 읽어 화면과 같은 값을 쓴다.
+   */
+  static double excelNumber(Number number) {
+    return number instanceof Float ? Double.parseDouble(number.toString()) : number.doubleValue();
+  }
+
+  /**
+   * Excel 수 범위 안인지 — 0 이거나 절댓값이 {@link #EXCEL_MIN_MAGNITUDE} 이상 {@link #EXCEL_MAX_MAGNITUDE} 이하.
+   * double 로 바꾸면 범위 밖 값이 Infinity·0 이 되므로 BigDecimal 로 비교한다.
+   */
+  private static boolean inExcelRange(BigDecimal value) {
+    if (value.signum() == 0) {
+      return true;
+    }
+    BigDecimal magnitude = value.abs();
+    return magnitude.compareTo(EXCEL_MIN_MAGNITUDE) >= 0
+        && magnitude.compareTo(EXCEL_MAX_MAGNITUDE) <= 0;
   }
 }

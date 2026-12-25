@@ -129,8 +129,10 @@ public class ExcelExportWriter implements ExportWriter {
    * 값의 Java 타입대로 셀을 쓴다(WD-159). 예전에는 모두 문자열 셀이라 「텍스트로 저장된 숫자」 경고가 뜨고 SUM·정렬·날짜 필터가 동작하지 않았다.
    *
    * <ul>
-   *   <li>숫자 → 숫자 셀. 유효 숫자 15자리를 넘으면 Excel 이 다른 값으로 보이므로 문자열 셀({@link
-   *       ExportValues#fitsExcelNumber})
+   *   <li>숫자 → 숫자 셀(값은 {@link ExportValues#excelNumber} — real 도 화면·CSV 와 같은 값). 정수·소수(NUMERIC)가 유효
+   *       숫자 15자리를 넘으면 Excel 이 다른 값으로 보이고, Excel 수 범위(절댓값 {@code
+   *       Double.MIN_NORMAL}~9.99999999999999E307, 그리고 0) 밖이면 오류 셀이나 0 이 되므로 문자열 셀({@link
+   *       ExportValues#fitsExcelNumber}, WD-2026)
    *   <li>참거짓 → 참거짓 셀
    *   <li>날짜·시각 → 날짜 셀(yyyy-mm-dd / yyyy-mm-dd hh:mm:ss[.000]). Excel 이 나타낼 수 없는 범위(1900-03-01
    *       전·9999년 뒤)와 밀리초보다 잘게 나뉜 시각은 문자열 셀 — 1900년 전은 Excel 날짜 체계 밖이고, 1900-01~02 는 Excel 의 1900
@@ -146,7 +148,7 @@ public class ExcelExportWriter implements ExportWriter {
     } else if (value instanceof Boolean b) {
       cell.setCellValue(b);
     } else if (value instanceof Number n && ExportValues.fitsExcelNumber(n)) {
-      cell.setCellValue(n.doubleValue());
+      cell.setCellValue(ExportValues.excelNumber(n));
     } else if (value instanceof java.sql.Timestamp ts) {
       writeDateTime(cell, ts.toLocalDateTime(), value);
     } else if (value instanceof LocalDateTime ldt) {
