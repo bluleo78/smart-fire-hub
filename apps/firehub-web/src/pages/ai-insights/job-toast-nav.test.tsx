@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cloneSuccessMessage, proactiveJobListKeys } from '@/hooks/queries/useProactiveMessages';
 import { resetGuardRegistryForTest } from '@/lib/unsaved-changes-guard-registry';
 import { createGate } from '@/pages/admin/adminShared.test-helpers';
-import { captureRequests, expectQueriesSettled, findGuardDialog, findToast } from '@/test/screenAssertions';
+import { captureRequests, expectQueriesSettled, findGuardDialog, findToast, sleep } from '@/test/screenAssertions';
 
 import { createAdminJobRow, createJob } from '../../../e2e/factories/ai-insight.factory';
 import AiInsightJobsPage from './AiInsightJobsPage';
@@ -237,6 +237,51 @@ describe('작업 상세에서 띄운 토스트 (WD-1799)', () => {
     expect(nameBox()).toHaveValue('고친 이름');
     // 버튼이 아무것도 하지 않아도 위 단언은 통과하므로 주소로 이동을 확인한다
     await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1?tab=overview'));
+  });
+
+  it('저장을 기다리는 동안 누르면 칸이 풀린 뒤에 첫 칸으로 초점이 간다 (WD-1936)', async () => {
+    const put = holdRequest('put', '/proactive/jobs/1', () =>
+      HttpResponse.json({ status: 500, message: '서버 오류' }, { status: 500 }),
+    );
+    const view = await openSource([put.handler]);
+    await raiseBlockedToast(view);
+    await editName(view, '고친 이름');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+
+    await pressToastButton(view, BLOCKED_MESSAGE, '편집');
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1?tab=overview'));
+    // 초점은 다음 프레임에 옮기므로 몇 프레임을 보낸 뒤 본다 — 시험 환경은 inert 칸에도 초점을 주어, 미리 옮기면 여기서 걸린다
+    await act(() => sleep(100));
+    expect(nameBox()).not.toHaveFocus();
+
+    put.release();
+    await findToast('서버 오류');
+    await waitFor(() => expect(nameBox()).toHaveFocus());
+    expect(nameBox()).toHaveValue('고친 이름');
+  });
+
+  it('칸이 풀리기를 기다리는 사이 폼 밖의 칸에 글을 쓰고 있으면 초점을 빼앗지 않는다 (WD-1936)', async () => {
+    const put = holdRequest('put', '/proactive/jobs/1', () =>
+      HttpResponse.json({ status: 500, message: '서버 오류' }, { status: 500 }),
+    );
+    const view = await openSource([put.handler]);
+    await raiseBlockedToast(view);
+    await editName(view, '고친 이름');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await pressToastButton(view, BLOCKED_MESSAGE, '편집');
+    // AI 챗처럼 폼 밖에 있는 입력 칸
+    const outside = document.body.appendChild(document.createElement('textarea'));
+    try {
+      outside.focus();
+      put.release();
+      await findToast('서버 오류');
+      await act(() => sleep(100));
+      expect(outside).toHaveFocus();
+    } finally {
+      outside.remove();
+    }
   });
 });
 

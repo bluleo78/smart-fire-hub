@@ -11,7 +11,7 @@ import { Link, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
-import { captureRequests, expectNoRequest, findToast, sleep } from '@/test/screenAssertions';
+import { captureRequests, expectNoRequest, findGuardDialog, findToast, sleep } from '@/test/screenAssertions';
 
 import {
   createJob,
@@ -2207,6 +2207,39 @@ describe('저장·만들기를 기다리는 동안 입력 잠금 (WD-1936)', () 
 
     gate.release();
     expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
+  });
+
+  it('저장 중 뒤로 가기로 연 이탈 확인 창은 저장이 성공하면 닫힌다', async () => {
+    const put = holdRequest('put', '/proactive/jobs/1', () => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' }));
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await enterEdit(user);
+    await fill(user, nameBox(), '고친 이름');
+    await user.click(saveButton());
+    await user.click(screen.getByRole('button', { name: '목록으로' }));
+    await findGuardDialog();
+
+    put.release();
+    await findToast('작업이 저장되었습니다.');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: '편집' })).toBeInTheDocument();
+  });
+
+  it('저장 중 뒤로 가기로 연 이탈 확인 창은 편집 충돌이면 닫히고 충돌 창만 남는다', async () => {
+    const put = holdRequest('put', '/proactive/jobs/1', () =>
+      HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' }, { status: 409 }),
+    );
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await enterEdit(user);
+    await fill(user, nameBox(), '고친 이름');
+    await user.click(saveButton());
+    await user.click(screen.getByRole('button', { name: '목록으로' }));
+    await findGuardDialog();
+
+    put.release();
+    await conflictDialog();
+    // 뒤에 가려진 창은 접근성 트리에서 숨겨지므로 hidden 까지 센다
+    expect(screen.getAllByRole('alertdialog', { hidden: true })).toHaveLength(1);
+    expect(screen.getByRole('textbox', { name: '작업 이름', hidden: true })).toHaveValue('고친 이름');
   });
 
   it('만들기 중 잠기고, 실패하면 쓰던 값 그대로 풀린다', async () => {

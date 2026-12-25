@@ -233,6 +233,12 @@ export default function JobOverviewTab({
     setGenerationError(null);
   }, []);
 
+  /** 생성이 폼에 채운 구성·프롬프트를 비운다 — 프롬프트가 비면 「만들기」가 막혀, 화면에서 사라진 구성으로 작업이 만들어지지 않는다(WD-297, WD-1936). */
+  const clearGeneratedFields = useCallback(() => {
+    setValue('generatedSections', null);
+    setValue('prompt', '', { shouldValidate: true });
+  }, [setValue]);
+
   const handleGenerateTemplate = useCallback(async () => {
     const question = businessQuestion.trim();
     // WD-1114: 폭 없는 문자만인 질문은 빈 질문 — 프롬프트·자동 이름에 실리면 폼이 곧바로 막힌다
@@ -241,6 +247,8 @@ export default function JobOverviewTab({
     setIsGenerating(true);
     setAutoSections(null);
     setGenerationError(null);
+    // 다시 생성하는 동안 앞 구성으로 만들 수 없게 비운다 — 끝나면 아래에서 새 값으로 채운다(WD-1936)
+    clearGeneratedFields();
 
     // AI 로 질문에 맞는 섹션 구성을 만든다(WD-455). 서버가 양식 섹션 검사(WD-298)를 통과한 구성만 돌려주므로 그대로 저장할 수 있다.
     // 실패(AI 미설정·타임아웃·규칙 위반 등)하면 고정 4개 구성으로 대신하고 그 사실을 알린다 — 목표 기반 작업 생성 자체는 막지 않는다.
@@ -278,7 +286,7 @@ export default function JobOverviewTab({
     }
     // Clear template selection since we're using auto-generated structure
     setValue('templateId', null);
-  }, [businessQuestion, setValue, watch]);
+  }, [businessQuestion, clearGeneratedFields, setValue, watch]);
 
   // 「직접 입력」 칸에 사용자가 넣은 값(customCronValue)으로 칸을 유지한다(WD-962). 값이 프리셋과 같은지로만 칸을 보이면
   // `0 9 * * 1,3` 을 치다 `0 9 * * 1`(프리셋)이 되는 순간 칸이 사라져 초점이 풀린다.
@@ -576,8 +584,7 @@ export default function JobOverviewTab({
                 // 생성 중에 고쳐도 늦게 온 응답이 이전 질문의 구성을 채우지 않게 함께 무효로 한다(WD-455).
                 if (autoSections || isGenerating) {
                   discardGenerated();
-                  setValue('generatedSections', null);
-                  setValue('prompt', '', { shouldValidate: true });
+                  clearGeneratedFields();
                 }
               }}
             />
