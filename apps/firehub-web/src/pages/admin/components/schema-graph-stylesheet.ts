@@ -69,6 +69,12 @@ export function buildStylesheet(isDark: boolean, background?: string): cytoscape
         'min-zoomed-font-size': 4,
       },
     },
+    // WD-1960: 겹치는 관계 이름은 선을 따라 옮긴다 — 값은 SchemaGraph 의 arrangeEdgeLabels 가 정하고, 없는 관계는 한가운데 그대로다.
+    // 타입 정의는 숫자만 받지만 cytoscape 는 data() 매핑 문자열을 받는다.
+    {
+      selector: 'edge[labelDx]',
+      style: { 'text-margin-x': 'data(labelDx)' as unknown as number, 'text-margin-y': 'data(labelDy)' as unknown as number },
+    },
     // 편집 모드 선택 강조 — cytoscape 내장 :selected 상태를 그대로 쓴다(InstanceGraph와 동일 패턴).
     // read 모드는 selected를 절대 넘기지 않으므로(.select()가 호출되지 않으므로) 이 규칙은 조용히 무관하다.
     { selector: 'node:selected', style: { 'border-color': c.ring, 'border-width': 3 } },

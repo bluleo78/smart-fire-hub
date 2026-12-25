@@ -21,6 +21,7 @@ import type { OntologySchema } from '@/types/ontology';
 
 import AnchoredInlineInput from './AnchoredInlineInput';
 import { dockedPanelWidth, fitBesidePanel, panIntoView } from './dockedPanelView';
+import { type EdgeLabel, placeEdgeLabels } from './edge-label-layout';
 import { countRelationsByNode } from './graph-relation-count';
 import GraphKeyboardList from './GraphKeyboardList';
 import { createHideAwareResize, fitVisible, panAboveSheet, sheetCoveredHeight, snapshotResize } from './graphViewport';
@@ -190,6 +191,8 @@ function canvasSignature(cy: cytoscape.Core) {
 /** 0 크기에서 낸 좌표를 버리고 숨기기 전 좌표로 되돌린다(WD-1786) — 구성이 같을 때만 부른다. */
 function restorePositions(cy: cytoscape.Core, positions: Map<string, cytoscape.Position>) {
   cy.nodes().positions((n) => positions.get(n.id()) ?? n.position());
+  // 0 크기 좌표로 정한 관계 이름 자리도 되돌린 좌표로 다시 정한다(WD-1960).
+  arrangeEdgeLabels(cy);
   missedLayouts.delete(cy);
 }
 
@@ -226,7 +229,7 @@ function isResizePending(cy: cytoscape.Core, fitted: CanvasSize | null) {
  * 되풀이하면 간격이 점점 벌어지고 배율이 하한(minZoom)에 걸린다.
  * height 는 상세 시트가 가린 만큼 뺀 높이다 — 캔버스 전체 높이로 벌려 놓으면 낮은 창에서 맞춘 배율이 하한에 걸려 아래쪽이 시트에 걸친다.
  */
-function layoutUnfiltered(cy: cytoscape.Core, height: number) {
+function layoutUnfiltered(cy: cytoscape.Core, height: number, arrangeLabels = true) {
   // ':visible' 로 고르지 않는다 — 점진 채우기(WD-1722) 도중의 노드는 아직 가려져 있어(visibility:hidden) 빠진다.
   const eles = cy.elements().not(`.${FILTERED_OUT}`);
   const nodes = eles.nodes();
@@ -251,6 +254,46 @@ function layoutUnfiltered(cy: cytoscape.Core, height: number) {
       fit: false,
     } as unknown as cytoscape.LayoutOptions)
     .run();
+  if (arrangeLabels) arrangeEdgeLabels(cy);
+}
+
+/**
+ * 겹치는 관계 이름을 선을 따라 비켜 놓는다(WD-1960) — 좌표가 정해진 뒤에 부른다.
+ * 보이는 관계·타입만 보고 정하므로 타입 필터가 바뀌면 남은 것으로 다시 정한다. 옮긴 거리는 data(labelDx·labelDy)에 둔다.
+ */
+function arrangeEdgeLabels(cy: cytoscape.Core) {
+  const eles = cy.elements().not(`.${FILTERED_OUT}`);
+  const edges = eles.edges();
+  // 타입마다 보이는 관계 수 — 선이 몰리는 끝에서 멀어지는 쪽으로 옮긴다.
+  const degrees = countRelationsByNode(edges.toArray(), (e) => [e.source().id(), e.target().id()]);
+
+  const labels: EdgeLabel[] = [];
+  const boxes = eles.nodes().map((n) => n.boundingBox({ includeLabels: false }));
+  edges.forEach((e) => {
+    const box = e.boundingBox({ includeNodes: false, includeEdges: false, includeLabels: true, includeOverlays: false });
+    // 자기 관계의 이름은 옮길 수 없으므로 타입 상자처럼 다른 이름이 피할 장애물로 둔다.
+    if (e.isLoop()) {
+      boxes.push(box);
+      return;
+    }
+    const mid = e.midpoint();
+    const from = e.sourceEndpoint();
+    const to = e.targetEndpoint();
+    // cytoscape 가 자리를 못 주는 선(양 끝 타입이 겹친 경우 등)은 건너뛴다.
+    if (![from, mid, to].every((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return;
+    const prefer = (degrees.get(e.target().id()) ?? 0) > (degrees.get(e.source().id()) ?? 0) ? 'source' : 'target';
+    labels.push({ id: e.id(), from, mid, to, width: box.w, height: box.h, prefer });
+  });
+  const moved = placeEdgeLabels(labels, boxes);
+
+  // 다 읽은 뒤 한 번에 쓴다 — 값이 그대로인 관계는 건드리지 않아 스타일을 다시 계산하지 않게 한다.
+  // 제자리로 돌아오는 이름은 값을 지우지 않고 0 을 쓴다 — removeData 는 스타일을 다시 계산하지 않아 옛 자리에 그려진 채 남는다.
+  runBatch(cy, () => {
+    edges.forEach((e) => {
+      const { dx, dy } = moved.get(e.id()) ?? { dx: 0, dy: 0 };
+      if ((e.data('labelDx') ?? 0) !== dx || (e.data('labelDy') ?? 0) !== dy) e.data({ labelDx: dx, labelDy: dy });
+    });
+  });
 }
 
 /**
@@ -361,10 +404,10 @@ export default function SchemaGraph({
   // 본문이 숨은 동안에는 배치·화면 기록을 그대로 둔다 — 배치·맞춤이 헛돌고 시트가 가린 높이도 0 으로 읽혀, 덮어쓰면 돌아와 시트를 닫아도 다시 맞지 않는다(WD-1786).
   // 배치·화면 맞춤은 모두 아래 함수들을 거친다. cy 인스턴스를 만드는 effect 가 쓰므로 참조가 바뀌지 않아야 한다.
   // 배치에 쓴 가린 높이를 돌려준다(점진 채우기가 맞춤 때 다시 견준다).
-  const layoutForView = useCallback((cy: cytoscape.Core) => {
+  const layoutForView = useCallback((cy: cytoscape.Core, arrangeLabels = true) => {
     const covered = sheetCoveredHeight(cy.container());
     if (isShown(cy)) compactLayoutRef.current = covered > 0;
-    layoutUnfiltered(cy, cy.height() - covered);
+    layoutUnfiltered(cy, cy.height() - covered, arrangeLabels);
     return covered;
   }, []);
   // 패널이 보여 주는 타입의 노드, 관계면 그 선과 양 끝 타입 — 없거나 필터로 숨었으면 null.
@@ -1276,7 +1319,8 @@ export default function SchemaGraph({
   //      남겨, 채우는 동안 빈 캔버스가 비치지 않게 한다. 그 뒤 첫 드러내기까지 몇 프레임만 빈다.
   //   ② 배치: 이전 그래프 제거, 필터 적용·좌표 계산·적용. 배치 전에 보이는 새 노드는 0.
   //   ③ 화면 맞춤: 배치와 나눠 fit 의 경계 계산이 따로 돈다. 여기까지 오면 「다 채움」이고 선택·필터 effect 가 다시 일한다.
-  //   ④ 드러내기: 페인트마다 조금씩 클래스를 벗긴다.
+  //   ④ 이름 자리: 겹치는 관계 이름을 비켜 놓는다(WD-1960). 다른 경로는 배치와 함께 한다.
+  //   ⑤ 드러내기: 페인트마다 조금씩 클래스를 벗긴다.
   // cy.batch 를 여러 작업에 걸쳐 열어 두는 대안은 기각했다 — batch 안에서는 스타일 계산이 미뤄져 첫 그리기가 396ms 로 커졌다(측정).
   // 편집으로 요소가 바뀌는 경우(이미 한 번 다 채움)와 작은 스키마는 깜박임 없이 지금처럼 한 작업으로 돈다.
   // 지금 캔버스에 배치·맞춤까지 마친 그래프가 올라와 있는 온톨로지(없으면 NOT_FILLED) — 현재 ontologyId 와 같으면 「이미 다 채움」이다.
@@ -1342,7 +1386,7 @@ export default function SchemaGraph({
       cancelStep = deferCanvasWork(guarded(step));
     };
 
-    // ④ 드러내기 — 아직 「채우는 중」인 노드 count 개의 클래스를 벗기고, 양 끝이 드러난 엣지도 벗긴다. 칩으로 끈 요소는
+    // ⑤ 드러내기 — 아직 「채우는 중」인 노드 count 개의 클래스를 벗기고, 양 끝이 드러난 엣지도 벗긴다. 칩으로 끈 요소는
     // filtered-out(다른 클래스)이라 여기서 건드리지 않는다. 직전 드러내기부터 지금까지(그 사이 그리기 포함)가 짧았을 때만 개수를 늘린다.
     const reveal = (cy: cytoscape.Core, count: number, previousAt?: number) => {
       const now = performance.now();
@@ -1364,11 +1408,18 @@ export default function SchemaGraph({
         return;
       }
       // 배치는 숨은 채 했는데 맞추기 전에 돌아왔으면 좌표부터 다시 낸다(WD-1786). 아직 숨어 있으면 돌아올 때 ResizeObserver 가 맡는다.
-      if (missedLayouts.has(cy) && cy.width() > 0) layoutForView(cy);
+      if (missedLayouts.has(cy) && cy.width() > 0) layoutForView(cy, false);
       fitToView(cy);
       release();
       applySelection(cy, shownSelection());
       filledOntologyRef.current = ontologyId;
+      schedule(nameEdges);
+    };
+
+    // ④ 이름 자리 — 겹치는 관계 이름 비켜 놓기(WD-1960)를 배치와 나눠 긴 작업을 늘리지 않는다. 아직 아무것도 드러나지 않아
+    // 이름이 옮겨 가는 모습은 보이지 않는다.
+    const nameEdges = (cy: cytoscape.Core) => {
+      arrangeEdgeLabels(cy);
       schedule((c) => reveal(c, REVEAL_START));
     };
 
@@ -1377,7 +1428,7 @@ export default function SchemaGraph({
       removeShown(cy);
       const isActive = isTypeActiveRef.current;
       applyFilter(cy, isActive);
-      const covered = layoutForView(cy);
+      const covered = layoutForView(cy, false);
       schedule((c) => fit(c, isActive, covered));
     };
 
