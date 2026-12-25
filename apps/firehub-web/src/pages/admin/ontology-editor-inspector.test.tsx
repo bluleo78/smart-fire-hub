@@ -430,10 +430,11 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     await fill(user, screen.getByLabelText('새 속성 이름'), '진화시간');
     const addButton = screen.getByRole('button', { name: 'Damage 속성 추가' });
     await user.click(addButton);
-    await waitFor(() => expect(addButton).toBeDisabled());
+    // 진행 중 잠금은 aria-disabled 다(WD-1988) — 네이티브 disabled 는 초점을 빼앗는다
+    await waitFor(() => expect(addButton).toHaveAttribute('aria-disabled', 'true'));
     await user.click(addButton);
     act(() => gate.release());
-    await waitFor(() => expect(addButton).toBeEnabled());
+    await waitFor(() => expect(addButton).not.toHaveAttribute('aria-disabled'));
     expect(add.requests).toHaveLength(1);
   });
 
