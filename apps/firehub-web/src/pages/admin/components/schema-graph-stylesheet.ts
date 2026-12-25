@@ -69,7 +69,7 @@ export function buildStylesheet(isDark: boolean, background?: string): cytoscape
         'min-zoomed-font-size': 4,
       },
     },
-    // WD-1960: 겹치는 관계 이름은 선을 따라 옮긴다 — 값은 SchemaGraph 의 arrangeEdgeLabels 가 정하고, 없는 관계는 한가운데 그대로다.
+    // WD-1960: 겹치는 관계 이름은 선을 따라(자기 관계는 타입 바깥쪽으로) 옮긴다 — 값은 SchemaGraph 의 arrangeEdgeLabels 가 정하고, 없는 관계는 한가운데 그대로다.
     // 타입 정의는 숫자만 받지만 cytoscape 는 data() 매핑 문자열을 받는다.
     {
       selector: 'edge[labelDx]',
