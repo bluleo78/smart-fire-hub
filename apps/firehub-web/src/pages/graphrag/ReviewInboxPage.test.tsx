@@ -1358,6 +1358,108 @@ describe('확인하는 사이 바뀐 속성 정의 (WD-1927)', () => {
     expect(approve.calls[0].body).toEqual({ correctedValue: '3000', shownProperty: { name: '손해액', dataType: 'number', unit: '만원' } });
   });
 
+  describe('입력한 뒤 재조회로 바뀐 정의 (리뷰 후속)', () => {
+    const NOTICE = /정정값을 입력한 뒤 속성 정의가 바뀌었습니다/;
+    const withDefinition = (currentProperty: ReviewItemResponse['currentProperty']) =>
+      createPropertyReviewItem({ payload: PAYLOAD, currentProperty });
+    const WON10K = { name: '피해액', dataType: 'number' as const, unit: '만원' };
+    const correctionInput = () => screen.getByRole('textbox', { name: /정정값:/ });
+
+    /** 만원을 보고 value 를 입력한 뒤, 목록 재조회로 정의가 next 로 바뀐 화면을 만든다 */
+    async function typeThenChange(next: ReviewItemResponse['currentProperty'], value = '3000') {
+      const holder = { items: [withDefinition(WON10K)] };
+      const approve = captureRequests('post', `${LIST}/2/approve`, () => createPropertyReviewItem({ status: 'approved' }));
+      const view = renderInbox([simpleList(holder).handler, approve.handler]);
+      await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), value);
+      const change = async (def: ReviewItemResponse['currentProperty']) => {
+        holder.items = [withDefinition(def)];
+        await act(() => view.queryClient.invalidateQueries());
+      };
+      await change(next);
+      return { ...view, approve, change };
+    }
+
+    it.each([
+      ['단위가 바뀌면', { ...WON10K, unit: '원' }, '단위 만원 → 원'],
+      ['단위가 없어지면', { name: '피해액', dataType: 'number' as const }, '단위 만원 → 없음'],
+      ['타입이 바뀌면', { ...WON10K, dataType: 'text' as const }, '타입 숫자 → 텍스트, 단위 만원 → 없음'],
+      ['이름이 바뀌면', { ...WON10K, name: '손해액' }, '이름 피해액 → 손해액'],
+    ])('%s 행과 확인 창이 무엇이 바뀌었는지 알리고, 다시 확인하면 새 정의로 저장한다', async (_when, next, changes) => {
+      const { user, approve } = await typeThenChange(next);
+      const text = `정정값을 입력한 뒤 속성 정의가 바뀌었습니다: ${changes}. 값이 맞는지 다시 확인해 주세요.`;
+
+      expect(await screen.findByText(text)).toHaveAttribute('role', 'status');
+      expect(correctionInput()).toHaveValue('3000');
+      expect(correctionInput()).toHaveAccessibleDescription(text);
+
+      await user.click(verbButton('정정 적용'));
+      const dialog = await screen.findByRole('alertdialog', { name: '바뀐 속성 정의로 정정값을 반영합니다' });
+      expect(dialog).toHaveTextContent(text);
+      expect(approve.calls).toHaveLength(0);
+
+      await user.click(confirmAction());
+      await waitFor(() => expect(approve.calls).toHaveLength(1));
+      expect(approve.calls[0].body).toEqual({ correctedValue: '3000', shownProperty: next });
+    });
+
+    it('타입이 날짜로 바뀌어 값이 형식에 맞지 않으면 오류와 알림을 함께 입력칸에 잇는다', async () => {
+      await typeThenChange({ name: '피해액', dataType: 'date' });
+      await screen.findByText(NOTICE);
+      expect(correctionInput()).toHaveAccessibleDescription(/YYYY-MM-DD.*타입 숫자 → 날짜/);
+      expect(verbButton('정정 적용')).toBeDisabled();
+    });
+
+    it('바뀐 뒤 값을 고쳐도 알림이 남고, 칸을 비우고 다시 입력하면 사라진다', async () => {
+      const { user } = await typeThenChange({ ...WON10K, unit: '원' });
+      await screen.findByText(NOTICE);
+      await user.type(correctionInput(), '0');
+      expect(correctionInput()).toHaveValue('30000');
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+
+      await user.clear(correctionInput());
+      expect(screen.queryByText(NOTICE)).toBeNull();
+      await user.type(correctionInput(), '30000000');
+      expect(screen.queryByText(NOTICE)).toBeNull();
+      await user.click(verbButton('정정 적용'));
+      expect(await screen.findByRole('alertdialog', { name: '속성 정정값을 반영합니다' })).toBeInTheDocument();
+    });
+
+    it('정의가 입력할 때로 돌아오면 알림이 사라진다', async () => {
+      const { change } = await typeThenChange({ ...WON10K, unit: '원' });
+      await screen.findByText(NOTICE);
+      await change(WON10K);
+      await waitFor(() => expect(screen.queryByText(NOTICE)).toBeNull());
+    });
+
+    it('바뀐 정의를 보고 값을 고친 뒤 정의가 되돌아오면 다시 알린다', async () => {
+      const { user, change } = await typeThenChange({ ...WON10K, unit: '원' });
+      await screen.findByText(/단위 만원 → 원/);
+      await user.type(correctionInput(), '0000');
+      await change(WON10K);
+      expect(await screen.findByText(/단위 원 → 만원/)).toBeInTheDocument();
+      await user.click(verbButton('정정 적용'));
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent(/단위 원 → 만원/);
+    });
+
+    it('속성이 삭제돼 처리 불가가 된 행은 정의 변경을 알리지 않는다', async () => {
+      const holder = { items: [withDefinition({ ...WON10K, name: '손해액' })] };
+      const view = renderInbox([simpleList(holder).handler]);
+      await fill(view.user, await screen.findByPlaceholderText('정정 숫자(쉼표·단위 없이)'), '3000');
+      holder.items = [{ ...withDefinition(undefined), blockedReason: '속성이 삭제되었습니다.' }];
+      await act(() => view.queryClient.invalidateQueries());
+      expect(await screen.findByText('속성이 삭제되었습니다.')).toBeInTheDocument();
+      expect(screen.queryByText(NOTICE)).toBeNull();
+    });
+
+    it('재조회해도 정의가 그대로면 알리지 않는다', async () => {
+      const { user } = await typeThenChange({ ...WON10K });
+      expect(screen.queryByText(NOTICE)).toBeNull();
+      await user.click(verbButton('정정 적용'));
+      const dialog = await screen.findByRole('alertdialog', { name: '속성 정정값을 반영합니다' });
+      expect(dialog).not.toHaveTextContent(NOTICE);
+    });
+  });
+
   it('속성이 아닌 항목은 정의를 보내지 않는다', async () => {
     const approve = captureRequests('post', `${LIST}/3/approve`, () => createEntityReviewItem({ status: 'approved' }));
     const view = renderInbox([simpleList({ items: [createEntityReviewItem()] }).handler, approve.handler]);

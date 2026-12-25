@@ -104,7 +104,15 @@ type ConfirmTarget = {
   action: 'approve' | 'reject';
   /** 다이얼로그를 연 시점의 정정값 스냅샷 — 사용자가 그래프에 무엇을 쓰는지 그대로 에코하고, 확정 시에도 이 값을 보낸다. */
   correctedValue?: string;
+  /** 행에 보이던 정의 변경 알림 — 확인 창도 같은 문구로 다시 확인받는다. 바뀐 것이 없으면 null(WD-1927 리뷰 후속). */
+  definitionNotice?: string | null;
 };
+
+/**
+ * 행 하나의 정정값과, 빈 칸에서 시작해 지금 값이 되기까지 고칠 때마다 보이던 속성 정의들(오래된 순, WD-1927 리뷰 후속).
+ * 하나만 들면 만원 → 원(값을 고침) → 만원처럼 정의가 되돌아왔을 때 원 기준으로 고친 값을 놓친다.
+ */
+type Correction = { value: string; definitions: PropertyDefinition[] };
 
 /** 행에서 누른 동사를 확인 버튼 라벨로 그대로 재사용한다(중립어 '확인' 금지 — 오클릭 방지 어포던스). */
 function actionVerb(row: ReviewItemResponse, action: 'approve' | 'reject'): string {
@@ -153,16 +161,52 @@ function propertyPayload(row: ReviewItemResponse): PropertyPayload {
  * 화면·확인 창과 같은 propertyPayload 에서 뽑아, 보인 것과 보내는 것이 갈라지지 않게 한다.
  */
 function shownDefinition(row: ReviewItemResponse): PropertyDefinition | undefined {
-  if (row.itemType !== 'property_normalization') return undefined;
-  const p = propertyPayload(row);
+  return row.itemType === 'property_normalization' ? definitionOf(propertyPayload(row)) : undefined;
+}
+
+/** 화면에 보이는 속성 payload 에서 정의(이름·타입·단위)만 꺼낸다 */
+function definitionOf(p: PropertyPayload): PropertyDefinition {
   return { name: p.propertyName, dataType: p.dataType, unit: p.unit };
+}
+
+/** 정의가 바뀐 것을 알릴 때 쓰는 타입 이름 — 서버 409 문구와 같은 낱말이다 */
+const DATA_TYPE_LABEL: Record<string, string> = { text: '텍스트', number: '숫자', date: '날짜' };
+
+/**
+ * 두 정의에서 다른 것만 [항목, 앞, 뒤] 로 — 같으면 빈 배열.
+ * 단위는 화면에 보이던 것(숫자 속성의 단위)끼리 견줘, 보인 적 없는 차이는 넣지 않는다.
+ */
+function definitionChanges(before: PropertyDefinition, after: PropertyDefinition): string[][] {
+  const typeLabel = (d: PropertyDefinition) => DATA_TYPE_LABEL[d.dataType] ?? d.dataType;
+  return [
+    ['이름', before.name, after.name],
+    ['타입', typeLabel(before), typeLabel(after)],
+    ['단위', numberUnit(before) ?? '없음', numberUnit(after) ?? '없음'],
+  ].filter(([, a, b]) => a !== b);
+}
+
+/**
+ * 입력할 때의 정의(typed)에서 지금 정의로 무엇이 바뀌었는지 알리는 문구 — 바뀐 것이 없으면 null(WD-1927 리뷰 후속).
+ * 「만원」을 보고 넣은 3000 이 재조회로 「원」이 된 행에 남으면, 확인 창도 서버 비교도 새 정의로 맞아
+ * 3000원이 저장된다. 그래서 입력할 때의 정의와 지금 정의를 견줘 무엇이 바뀌었는지 보인다.
+ */
+function definitionChangeNotice(typed: PropertyDefinition, now: PropertyDefinition): string | null {
+  const changes = definitionChanges(typed, now);
+  if (changes.length === 0) return null;
+  const list = changes.map(([label, before, after]) => `${label} ${before} → ${after}`).join(', ');
+  return `정정값을 입력한 뒤 속성 정의가 바뀌었습니다: ${list}. 값이 맞는지 다시 확인해 주세요.`;
+}
+
+/** 입력하는 동안 보인 정의들 가운데 지금 정의와 다른 가장 최근 것으로 만든 알림 — 모두 같으면 null(WD-1927 리뷰 후속) */
+function correctionNotice(typed: readonly PropertyDefinition[], now: PropertyDefinition): string | null {
+  return typed.map((d) => definitionChangeNotice(d, now)).filter((n) => n !== null).at(-1) ?? null;
 }
 
 /**
  * 정정값 옆에 보일 속성 단위 — 숫자 속성에 단위가 있을 때만, 아니면 null(WD-1900).
  * 화면과 확인 창이 같은 조건을 쓰도록 한 곳에 둔다. 옛 항목에는 unit 이 없다.
  */
-function numberUnit(p: PropertyPayload): string | null {
+function numberUnit(p: Pick<PropertyDefinition, 'dataType' | 'unit'>): string | null {
   const unit = stripEdgeSpace(p.unit ?? '');
   return p.dataType === 'number' && hasVisibleText(unit) ? unit : null;
 }
@@ -249,9 +293,11 @@ function buildConfirmCopy(target: ConfirmTarget): {
       const v = target.correctedValue ?? '';
       // WD-1900: 값은 환산 없이 저장되므로 확정 전에 어떤 단위의 숫자인지 다시 알린다
       const unit = numberUnit(p);
+      // WD-1927 리뷰 후속: 입력한 뒤 정의가 바뀌었으면 제목과 첫 문장으로 알려 값을 다시 확인받는다
+      const notice = target.definitionNotice;
       return {
-        title: '속성 정정값을 반영합니다',
-        body: `${p.entityType}.${p.propertyName} 속성을 원문 “${p.rawText}”에서 “${v}”${euroRo(v)} 정정해 그래프에 기록합니다.${unit ? ` 이 속성의 단위는 ${unit}입니다.` : ''}`,
+        title: notice ? '바뀐 속성 정의로 정정값을 반영합니다' : '속성 정정값을 반영합니다',
+        body: `${notice ? `${notice} ` : ''}${p.entityType}.${p.propertyName} 속성을 원문 “${p.rawText}”에서 “${v}”${euroRo(v)} 정정해 그래프에 기록합니다.${unit ? ` 이 속성의 단위는 ${unit}입니다.` : ''}`,
         summary: null, confirmLabel, destructive: false,
       };
     }
@@ -397,9 +443,16 @@ export default function ReviewInboxPage() {
   const [processingIds, setProcessingIds] = useState<ReadonlySet<number>>(() => new Set());
   // WD-1655: 속성 정정값(행 id → 입력값)을 행이 아니라 페이지가 든다. 행은 탭을 옮기면 언마운트돼
   // 행 안 state 로는 탭 왕복에 입력이 사라졌다. 값은 처리 성공·이미 처리됨(409)·항목 없음(404)으로 행이 사라질 때만 지운다.
-  const [corrections, setCorrections] = useState<Record<number, string>>({});
+  const [corrections, setCorrections] = useState<Record<number, Correction>>({});
   // 행에 내려주는 콜백은 참조가 바뀌지 않게 useCallback — 행이 memo 라 인라인 콜백이면 매번 모든 행이 다시 그려진다(WD-1688)
-  const setCorrection = useCallback((id: number, value: string) => setCorrections((prev) => ({ ...prev, [id]: value })), []);
+  // 정의는 빈 칸에서 입력을 시작할 때 새로 기억하고, 고치는 동안 달라졌으면 덧붙인다 — 바꿔치기하면 한 글자만 고쳐도 알림이 사라진다(WD-1927 리뷰 후속)
+  const setCorrection = useCallback((id: number, value: string, definition: PropertyDefinition) => setCorrections((prev) => {
+    const cur = prev[id];
+    const seen = cur && cur.value.trim() !== '' ? cur.definitions : [];
+    const last = seen.at(-1);
+    const definitions = last && definitionChanges(last, definition).length === 0 ? seen : [...seen, definition];
+    return { ...prev, [id]: { value, definitions } };
+  }), []);
   // WD-1688: 근거 펼침도 페이지가 행 id 집합으로 든다 — 가상화로 화면 밖 행이 언마운트됐다 돌아와도 펼친 채 남게(정정값과 같은 이유)
   const [openEvidence, setOpenEvidence] = useState<ReadonlySet<number>>(() => new Set());
   const toggleEvidence = useCallback((id: number) => setOpenEvidence((prev) => {
@@ -420,7 +473,7 @@ export default function ReviewInboxPage() {
   });
   // 공백만 든 칸은 사실상 입력이 없으므로 가드 대상이 아니다. 형식 위반 값은 입력한 것이라 가드 대상이다.
   // interceptSamePathSearch 는 넘기지 않는다 — 탭 전환(?type=)은 확인 없이 바뀌어야 한다(정정값은 상태로 남는다).
-  const isDirty = Object.values(corrections).some((v) => v.trim() !== '');
+  const isDirty = Object.values(corrections).some((c) => c.value.trim() !== '');
   const { dialog: leaveDialog } = useUnsavedChangesGuard(isDirty);
   // WD-1717: 폴링이 다른 세션이 처리한 행을 조용히 빼면 그 행의 정정값·근거 펼침이 보이지 않는 채 남아
   // 이탈 확인 창(isDirty)을 띄운다. 같은 탭 필터에서 직전 성공 목록에 있다가 새 목록에서 빠진 id 만 지운다.
@@ -796,10 +849,10 @@ function ReviewRowsWindow(props: {
   /** 요청 중인 항목 id 집합(WD-1719) */
   processingIds: ReadonlySet<number>;
   canDecide: boolean;
-  corrections: Record<number, string>;
+  corrections: Record<number, Correction>;
   openEvidence: ReadonlySet<number>;
   onRequestConfirm: (target: ConfirmTarget) => void;
-  onCorrectedValueChange: (id: number, value: string) => void;
+  onCorrectedValueChange: (id: number, value: string, definition: PropertyDefinition) => void;
   onToggleEvidence: (id: number) => void;
 }) {
   const { rows, table, pinnedIds, processingIds, canDecide, corrections, openEvidence } = props;
@@ -819,7 +872,8 @@ function ReviewRowsWindow(props: {
           <ReviewRow
             key={row.id} row={row} processing={processingIds.has(row.id)} canDecide={canDecide}
             onRequestConfirm={props.onRequestConfirm}
-            correctedValue={corrections[row.id] ?? ''}
+            correctedValue={corrections[row.id]?.value ?? ''}
+            typedDefinitions={corrections[row.id]?.definitions}
             onCorrectedValueChange={props.onCorrectedValueChange}
             showEvidence={openEvidence.has(row.id)}
             onToggleEvidence={props.onToggleEvidence}
@@ -855,7 +909,9 @@ const ReviewRow = memo(function ReviewRow(props: {
   onRequestConfirm: (target: ConfirmTarget) => void;
   /** 정정값 입력 — 탭 왕복에 남도록 페이지가 들고 내려준다(WD-1655). */
   correctedValue: string;
-  onCorrectedValueChange: (id: number, value: string) => void;
+  /** 정정값을 입력하는 동안 보인 속성 정의들 — 아직 입력한 적이 없으면 없음(WD-1927 리뷰 후속) */
+  typedDefinitions?: PropertyDefinition[];
+  onCorrectedValueChange: (id: number, value: string, definition: PropertyDefinition) => void;
   /** 근거 펼침 — 페이지가 든다(화면 밖으로 나갔다 와도 유지, WD-1688). */
   showEvidence: boolean;
   onToggleEvidence: (id: number) => void;
@@ -863,7 +919,7 @@ const ReviewRow = memo(function ReviewRow(props: {
   windowIndex?: number;
   measureRow?: (el: Element | null) => void;
 }) {
-  const { row, processing, canDecide, onRequestConfirm, correctedValue, onCorrectedValueChange, showEvidence, onToggleEvidence, windowIndex, measureRow } = props;
+  const { row, processing, canDecide, onRequestConfirm, correctedValue, typedDefinitions, onCorrectedValueChange, showEvidence, onToggleEvidence, windowIndex, measureRow } = props;
   const isProperty = row.itemType === 'property_normalization';
   // 정정값 형식 검증(#311) — 위반이면 [정정 적용]을 막고 사유를 인라인으로 알린다.
   // 서버 왕복 후 실패 토스트로 알던 것을 입력 시점으로 당긴다. 아직 아무것도 입력하지 않은 상태에서는
@@ -871,6 +927,10 @@ const ReviewRow = memo(function ReviewRow(props: {
   const property = isProperty ? propertyPayload(row) : null;
   const propertyDataType = property?.dataType ?? null;
   const correctionError = propertyDataType ? validatePropertyCorrection(propertyDataType, correctedValue) : null;
+  // 입력한 값이 있을 때만 알린다 — 빈 칸은 새 정의를 보고 처음부터 입력하므로 다시 확인할 값이 없다(WD-1927 리뷰 후속).
+  // 처리 불가 행은 승인할 수 없고, 속성이 삭제됐으면 등록 때 정의로 보여 「바뀌었다」가 사실이 아니므로 사유만 보인다.
+  const definitionNotice = property && typedDefinitions && correctedValue.trim() !== '' && !row.blockedReason
+    ? correctionNotice(typedDefinitions, definitionOf(property)) : null;
   const isSynonym = row.itemType === 'synonym_merge';
   const isEntity = row.itemType === 'entity_extraction';
   const isRelation = row.itemType === 'relation_extraction';
@@ -909,8 +969,8 @@ const ReviewRow = memo(function ReviewRow(props: {
             <PropertyContent
               itemId={row.id} targetSummary={targetSummary}
               payload={property} reason={row.reason} datasetText={dsLine}
-              value={correctedValue} onChange={(v) => onCorrectedValueChange(row.id, v)} editable={canDecide}
-              error={correctedValue.trim() === '' ? null : correctionError}
+              value={correctedValue} onChange={(v) => onCorrectedValueChange(row.id, v, definitionOf(property))} editable={canDecide}
+              error={correctedValue.trim() === '' ? null : correctionError} notice={definitionNotice}
             />
           )}
           {isEntity && <EntityContent payload={row.payload as EntityPayload} reason={row.reason} datasetText={dsLine} />}
@@ -949,7 +1009,7 @@ const ReviewRow = memo(function ReviewRow(props: {
               시각 라벨(승인/적재/정정 적용/거부)은 유지하고 aria-label로만 대상 요약을 덧붙인다. */}
           <Button size="sm" disabled={processing || !!blockedReason || (isProperty && correctionError !== null)}
             aria-label={approveLabel}
-            onClick={() => onRequestConfirm({ row, action: 'approve', correctedValue: isProperty ? correctedValue : undefined })}>
+            onClick={() => onRequestConfirm({ row, action: 'approve', ...(isProperty && { correctedValue, definitionNotice }) })}>
             {approveVerb}
           </Button>
           <Button size="sm" variant="outline" disabled={processing}
@@ -992,15 +1052,20 @@ function PropertyContent(props: {
   /** 오류 노드 id를 행 단위로 유일화하기 위해 필요 — 같은 표에 여러 행이 동시에 렌더된다(#340). */
   itemId: number;
   payload: PropertyPayload; reason: string | null; datasetText: string | null; value: string; onChange: (v: string) => void; error: string | null;
+  /** 입력한 뒤 속성 정의가 바뀌었다는 알림 — 없으면 null(WD-1927 리뷰 후속) */
+  notice: string | null;
   /** 정정값 입력은 적용 권한이 있을 때만 그린다 — 적용할 수 없는 입력칸은 할 수 있는 일처럼 보인다 (WD-127). */
   editable: boolean;
   /** 행 대상 요약(엔티티.속성 — 원문 “…”) — 버튼 aria-label 과 같은 규칙으로 입력칸 이름에 붙인다 (WD-1637). */
   targetSummary: string;
 }) {
-  const { itemId, payload, reason, datasetText, value, onChange, error, editable, targetSummary } = props;
+  const { itemId, payload, reason, datasetText, value, onChange, error, notice, editable, targetSummary } = props;
   // aria-invalid만으로는 "유효하지 않음"까지만 낭독된다. 사유 노드에 id를 주고 aria-describedby로 묶어야
   // 무엇이 잘못됐는지가 전달된다(#340, SC 3.3.1/1.3.1). #300 매핑 다이얼로그와 같은 배선 패턴.
   const errorId = `review-correction-error-${itemId}`;
+  const noticeId = `review-correction-notice-${itemId}`;
+  // 오류와 정의 변경 알림이 함께 보일 수 있어(예: 숫자 → 날짜) 있는 것만 모두 잇는다
+  const describedBy = [error && errorId, notice && noticeId].filter(Boolean).join(' ') || undefined;
   // 보이는 라벨(htmlFor)과 입력칸을 잇는 id — 여러 행이 동시에 있어 itemId 로 유일화한다(WD-1782).
   const inputId = `review-correction-${itemId}`;
   // WD-1637: 이름이 속성명만이면 같은 속성 행이 여럿일 때 이름이 겹치고, 보이는 안내 문구(placeholder)가
@@ -1026,7 +1091,7 @@ function PropertyContent(props: {
           className="max-w-xs flex-1 basis-56" placeholder={placeholder}
           value={value} onChange={(e) => onChange(e.target.value)}
           aria-invalid={error !== null} aria-label={`${targetSummary} — 정정값: ${placeholder}${unit ? `, 단위 ${unit}` : ''}`}
-          aria-describedby={error ? errorId : undefined}
+          aria-describedby={describedBy}
         />
         {/* WD-1900: 입력칸 뒤에 둬 좁으면 입력칸을 줄이지 않고 다음 줄로 간다. 긴 단위는 칸 폭 안에서 감긴다(감기 규칙은 TableCell 상속). */}
         {unit && <span className="max-w-full shrink-0 text-sm text-muted-foreground">단위: {unit}</span>}
@@ -1034,6 +1099,8 @@ function PropertyContent(props: {
       )}
       {/* role="alert": 입력 도중 뒤늦게 등장하는 오류라 포커스를 옮기지 않고도 즉시 고지되어야 한다. */}
       {error && <div id={errorId} role="alert" className="text-xs text-destructive">{error}</div>}
+      {/* role="status": 재조회로 뒤늦게 나타나는 알림이라 하던 입력을 끊지 않고 차례가 되면 낭독한다. */}
+      {notice && <div id={noticeId} role="status" className="text-xs text-caution">{notice}</div>}
     </div>
   );
 }
