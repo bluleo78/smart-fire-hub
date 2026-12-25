@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { Breadcrumb } from '@/components/layout/Breadcrumb';
 import { DetailPageTitle } from '@/components/PageTitleSync';
+import { PendingButton } from '@/components/PendingButton';
 import { DurationText } from '@/components/pipeline/DurationText';
 import { ResourceEntryFailure } from '@/components/ResourceEntryFailure';
 import {
@@ -35,15 +36,17 @@ import {
 import { Tabs, TabsContent,TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAllDatasets } from '@/hooks/queries/useDatasets';
 import { useInvalidateListsOnEntryNotFound } from '@/hooks/queries/useInvalidateListsOnEntryNotFound';
-import { PIPELINE_LIST_KEY, useCancelExecution, useExecutePipeline, useExecution, useExecutions,usePipeline, usePipelinePermissions } from '@/hooks/queries/usePipelines';
+import { PIPELINE_LIST_KEY, useCancelExecution, useCancellingExecutionIds, useExecutePipeline, useExecution, useExecutions,usePipeline, usePipelinePermissions } from '@/hooks/queries/usePipelines';
 import { useRefetchErrorToast } from '@/hooks/queries/useRefetchErrorToast';
 import { IntegerDraftContext, integerDraftStepPrefix, useIntegerDrafts } from '@/hooks/useIntegerDrafts';
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
 import { useTabFocusGuard } from '@/hooks/useTabFocusGuard';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, isNotFoundError } from '@/lib/api-error';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { isFocusLost } from '@/lib/focus-lost';
 import { formatDate, getStatusBadgeVariant, getStatusLabel, parseUtcDate } from '@/lib/formatters';
+import { ignoreEnterRepeat } from '@/lib/ignoreEnterRepeat';
 import { parseRouteId } from '@/lib/route-id';
 import { rowClickProps } from '@/lib/row-click';
 import type { PipelineExecutionResponse } from '@/types/pipeline';
@@ -113,10 +116,16 @@ function PipelineEditorPageContent({
     onTabChange(activeTab);
   }, [activeTab, onTabChange]);
 
+  // 실행 취소 확인 창의 대상 실행 id(WD-153) — null 이면 닫힘. 상세 헤더·실행 이력 행이 같은 창을 쓴다.
+  // (미저장 변경 취소 확인 showCancelConfirm 과는 별개다.)
+  const [cancelTargetExecId, setCancelTargetExecId] = useState<number | null>(null);
+
   // 실행 상세 진입 시 수정 모드 해제 (render-time state adjustment)
   const [prevExecutionId, setPrevExecutionId] = useState(executionId);
   if (prevExecutionId !== executionId) {
     setPrevExecutionId(executionId);
+    // 앞 화면에서 연 취소 확인 창은 닫는다 — 남으면 다른 화면에서 앞 실행을 취소하게 된다(WD-2020)
+    setCancelTargetExecId(null);
     if (executionId) {
       setIsEditing(false);
       setActiveTab('executions');
@@ -248,16 +257,37 @@ function PipelineEditorPageContent({
   const [liveExecId, setLiveExecId] = useState<number | null>(null);
   const liveExecution = useExecution(pipelineId ?? 0, liveExecId ?? 0);
   const cancelExecutionMutation = useCancelExecution(pipelineId!);
-  // 실행 취소 확인 창의 대상 실행 id(WD-153) — null 이면 닫힘. 상세 헤더·실행 이력 행이 같은 창을 쓴다.
-  // (미저장 변경 취소 확인 showCancelConfirm 과는 별개다.)
-  const [cancelTargetExecId, setCancelTargetExecId] = useState<number | null>(null);
+  // 「취소 중…」은 요청한 실행에만 보인다 — 상세 머리글·이력 행 모두 이 목록으로 판정한다(WD-2020)
+  const cancellingExecutionIds = useCancellingExecutionIds();
   // 화면 제목 — 실행이 끝나 「실행 취소」 버튼이 사라질 때 초점을 받는다(WD-1980)
   const headingRef = useRef<HTMLHeadingElement>(null);
-  // 취소 확인 창이 닫힐 때 초점을 돌려줄 자리 — 「실행 취소」 버튼, 창이 열린 사이 실행이 끝나 버튼이 사라졌으면 화면 제목(WD-1980)
-  const cancelRestoreRef = useRef<HTMLElement>(null);
-  const setCancelButton = useCallback((button: HTMLButtonElement | null) => {
-    cancelRestoreRef.current = button ?? headingRef.current;
-  }, []);
+  // 취소 확인 창을 연 자리(누른 버튼과, 실행 이력에서 열었으면 그 행) — 실행 id 가 바뀌면 버린다(WD-2020)
+  const cancelOriginRef = useRef<{ button: HTMLElement; row: HTMLTableRowElement | null } | null>(null);
+  // 창이 닫힐 때 초점을 돌려줄 자리 — 닫는 순간에 고른다(handleCancelDialogCloseAutoFocus)
+  const cancelRestoreRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    cancelOriginRef.current = null;
+  }, [executionId]);
+  /** 누른 자리를 기억하고 취소 확인 창을 연다 — 상세 머리글과 실행 이력 행이 함께 쓴다 */
+  const openCancelDialog = (targetExecId: number, button: HTMLElement) => {
+    cancelOriginRef.current = { button, row: button.closest('tr') };
+    setCancelTargetExecId(targetExecId);
+  };
+  /**
+   * 취소 확인 창이 닫힐 때 돌아갈 자리를 고른다: 누른 버튼 → (실행이 끝나 버튼이 사라졌으면) 그 행의 번호 링크 → 화면 제목(WD-2020).
+   * 실행 id 가 바뀌어 닫힌 창은 곧바로 새 화면 제목으로 보낸다 — 상세를 읽는 동안 남아 있는 앞 화면의 버튼으로 돌아가면
+   * 그 버튼이 사라질 때 초점이 body 로 떨어진다.
+   */
+  const handleCancelDialogCloseAutoFocus = (event: Event) => {
+    const origin = cancelOriginRef.current;
+    if (!origin) {
+      event.preventDefault();
+      headingRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const rowLink = origin.row?.isConnected ? origin.row.querySelector('a') : null;
+    cancelRestoreRef.current = origin.button.isConnected ? origin.button : (rowLink ?? headingRef.current);
+  };
   // 서버 목록 상한(100)을 넘어도 전부 보이도록 전 페이지를 모은다 (#732)
   const { data: allDatasets } = useAllDatasets();
   // 실행 이력 탭의 현재 페이지(WD-532) — 이력을 한 번에 다 받지 않고 페이지로 나눠 받는다.
@@ -959,8 +989,8 @@ function PipelineEditorPageContent({
         }}
         onConfirm={handleConfirmCancelExecution}
         executionId={cancelTargetExecId}
-        // 실행 이력 목록에서 연 창은 누른 행 버튼으로 돌아간다 — 앞서 본 상세의 자리가 끼어들지 않게 한다
-        restoreFocusRef={executionId ? cancelRestoreRef : undefined}
+        restoreFocusRef={cancelRestoreRef}
+        onCloseAutoFocus={handleCancelDialogCloseAutoFocus}
       />
       {/* 상위 경로 표시용 breadcrumb (#101) — 캔버스가 화면을 가득 채우는 에디터에서도 위치 인지를 돕는다 */}
       <div className="px-4 pt-3">
@@ -991,9 +1021,8 @@ function PipelineEditorPageContent({
         onRerun={handleRerun}
         rerunDefinitionChanged={definitionChangedSinceRun}
         cancelState={executionData ? getExecutionCancelState(executionData) : 'hidden'}
-        onCancelExecution={() => executionData && setCancelTargetExecId(executionData.id)}
-        isCancelling={cancelExecutionMutation.isPending}
-        cancelButtonRef={setCancelButton}
+        onCancelExecution={(button) => executionData && openCancelDialog(executionData.id, button)}
+        isCancelling={executionId !== undefined && cancellingExecutionIds.includes(executionId)}
         headingRef={headingRef}
         isSaving={isSaving}
         isExecuting={executeMutation.isPending}
@@ -1188,9 +1217,10 @@ function PipelineEditorPageContent({
                         <TableCell className="text-right">
                           <ExecutionRowCancelButton
                             state={canExecutePipeline ? getExecutionCancelState(exec) : 'hidden'}
-                            pending={cancelExecutionMutation.isPending && cancelExecutionMutation.variables === exec.id}
+                            pending={cancellingExecutionIds.includes(exec.id)}
                             executionId={exec.id}
-                            onClick={() => setCancelTargetExecId(exec.id)}
+                            headingRef={headingRef}
+                            onClick={(button) => openCancelDialog(exec.id, button)}
                           />
                         </TableCell>
                       </TableRow>
@@ -1221,48 +1251,65 @@ function PipelineEditorPageContent({
 /**
  * 실행 이력 행의 「실행 취소」 버튼(WD-153) — 진행 중(PENDING/RUNNING) 실행에만 보인다.
  * 행 전체가 상세 이동 링크라 클릭 전파를 막아야 버튼을 눌렀을 때 상세로 넘어가지 않는다.
- * 취소 요청이 이미 기록됐으면 「취소 요청됨」으로 비활성 표시한다(실행기가 멈출 때까지 다시 보내지 않게).
- * 비활성(「취소 요청됨」·「취소 중…」) 상태의 클릭이 행으로 번져 상세로 이동하지 않게 버튼을 span 으로 감싼다(WD-1441).
+ * 취소 요청이 이미 기록됐으면 「취소 요청됨」으로 잠가 표시한다(실행기가 멈출 때까지 다시 보내지 않게).
+ * 잠금은 disabled 가 아니라 aria-disabled(PendingButton) — 누른 버튼의 초점을 지킨다(WD-2020).
+ * 잠긴(「취소 요청됨」·「취소 중…」) 상태의 클릭이 행으로 번져 상세로 이동하지 않게 버튼을 span 으로 감싼다(WD-1441).
+ * 실행이 끝나 초점이 있던 버튼이 사라지면 그 행의 실행 번호 링크로 초점을 옮긴다(WD-2020).
  */
 function ExecutionRowCancelButton({
   state,
   pending,
   executionId,
+  headingRef,
   onClick,
 }: {
   state: ReturnType<typeof getExecutionCancelState>;
   pending: boolean;
   executionId: number;
-  onClick: () => void;
+  /** 행을 찾지 못할 때 초점을 받을 화면 제목 */
+  headingRef: React.RefObject<HTMLElement | null>;
+  onClick: (button: HTMLButtonElement) => void;
 }) {
-  if (state === 'hidden') return null;
-  const disabled = state === 'requested' || pending;
+  const boxRef = useRef<HTMLDivElement>(null);
+  const removedFocus = useRemovedItemFocus({
+    selector: '[data-cancel-execution]',
+    fallbackFocusRef: () => boxRef.current?.closest('tr')?.querySelector('a') ?? headingRef.current,
+    preventScroll: true,
+  });
+  const locked = state === 'requested' || pending;
   return (
-    // WD-1441: 비활성 버튼은 disabled:pointer-events-none 이라 클릭이 버튼이 아니라 아래 칸·행에 닿아 상세로 이동했다.
-    // 이벤트가 닿는 바깥 span 에서 왼쪽 클릭(onClick)을 끊어 행 이동을 막는다. onAuxClick 은 예방용이다 — 지금 행은 click 만 듣지만
-    // 가운데 클릭을 새 탭으로 여는 행 클릭 판정(WD-1290)이 들어오면 같은 누수가 생기므로 미리 막는다. cursor-default 는 행의
-    // cursor-pointer 가 상속돼 눌러도 아무 일 없는 비활성 버튼 위에서 손가락 모양이 뜨지 않게 한다 — 활성 버튼은 Button 자체
-    // 커서(손가락)를 그대로 쓰도록 비활성일 때만 붙인다(WD-1441 리뷰 후속).
-    <span className={disabled ? 'inline-flex cursor-default' : 'inline-flex'} onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={disabled}
-        aria-label={
-          state === 'requested'
-            ? `실행 #${executionId} 취소 요청됨`
-            : pending
-              ? `실행 #${executionId} 취소 중`
-              : `실행 #${executionId} 실행 취소`
-        }
-        onClick={(e) => {
-          e.stopPropagation();
-          onClick();
-        }}
-      >
-        <Ban className="h-3.5 w-3.5" />
-        {state === 'requested' ? '취소 요청됨' : pending ? '취소 중…' : '실행 취소'}
-      </Button>
-    </span>
+    // 버튼이 사라져도 남아 초점을 지켜보는 상자 — contents 라 칸의 배치에는 끼어들지 않는다
+    <div ref={boxRef} className="contents" {...removedFocus}>
+      {state !== 'hidden' && (
+        // WD-1441: 이벤트가 닿는 바깥 span 에서 왼쪽 클릭(onClick)을 끊어 행 이동을 막는다. onAuxClick 은 예방용이다 — 지금 행은 click 만
+        // 듣지만 가운데 클릭을 새 탭으로 여는 행 클릭 판정(WD-1290)이 들어오면 같은 누수가 생기므로 미리 막는다. cursor-default 는 행의
+        // cursor-pointer 가 상속돼 눌러도 아무 일 없는 잠긴 버튼 위에서 손가락 모양이 뜨지 않게 한다 — 활성 버튼은 Button 자체
+        // 커서(손가락)를 그대로 쓰도록 잠겼을 때만 붙인다(WD-1441 리뷰 후속).
+        <span className={locked ? 'inline-flex cursor-default' : 'inline-flex'} onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>
+          <PendingButton
+            data-cancel-execution
+            variant="outline"
+            size="sm"
+            aria-haspopup="dialog"
+            pending={locked}
+            onKeyDown={ignoreEnterRepeat}
+            aria-label={
+              state === 'requested'
+                ? `실행 #${executionId} 취소 요청됨`
+                : pending
+                  ? `실행 #${executionId} 취소 중`
+                  : `실행 #${executionId} 실행 취소`
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onClick(e.currentTarget);
+            }}
+          >
+            <Ban className="h-3.5 w-3.5" />
+            {state === 'requested' ? '취소 요청됨' : pending ? '취소 중…' : '실행 취소'}
+          </PendingButton>
+        </span>
+      )}
+    </div>
   );
 }

@@ -489,9 +489,9 @@ describe('편집기 실행 이력 — 행의 「실행 취소」 (pipeline-execu
     await openExecutionsTab(user);
     await idLink(16);
 
-    expect(within(rowOf(11)).getByRole('button', { name: '실행 #11 실행 취소' })).toBeEnabled();
-    expect(within(rowOf(12)).getByRole('button', { name: '실행 #12 실행 취소' })).toBeEnabled();
-    expect(within(rowOf(13)).getByRole('button', { name: '실행 #13 취소 요청됨' })).toBeDisabled();
+    expect(within(rowOf(11)).getByRole('button', { name: '실행 #11 실행 취소' })).not.toHaveAttribute('aria-disabled');
+    expect(within(rowOf(12)).getByRole('button', { name: '실행 #12 실행 취소' })).not.toHaveAttribute('aria-disabled');
+    expect(within(rowOf(13)).getByRole('button', { name: '실행 #13 취소 요청됨' })).toHaveAttribute('aria-disabled', 'true');
     for (const id of [14, 15, 16]) {
       expect(within(rowOf(id)).queryAllByRole('button')).toHaveLength(0);
     }
@@ -528,8 +528,8 @@ describe('편집기 실행 이력 — 행의 「실행 취소」 (pipeline-execu
     await idLink(14);
 
     const button = within(rowOf(13)).getByRole('button', { name: '실행 #13 취소 요청됨' });
-    expect(button).toBeDisabled();
-    // 비활성 버튼은 이벤트를 받지 못해 클릭이 아래 칸에 닿는다 — 그 칸(감싼 span)에서 끊겨 행으로 번지지 않아야 한다
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    // 비활성 버튼 칸의 클릭(버튼 옆 여백 포함)은 감싼 span 에서 끊겨 행으로 번지지 않아야 한다
     const wrapper = button.parentElement as HTMLElement;
     fireEvent.click(wrapper);
     middleClick(wrapper);
@@ -561,7 +561,7 @@ describe('편집기 실행 이력 — 행의 「실행 취소」 (pipeline-execu
 
       // 응답이 붙잡힌 동안 버튼은 「취소 중…」 비활성이다
       const button = await screen.findByRole('button', { name: '실행 #11 취소 중' });
-      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-disabled', 'true');
       const wrapper = button.parentElement as HTMLElement;
       fireEvent.click(wrapper);
       middleClick(wrapper);

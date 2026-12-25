@@ -49,12 +49,10 @@ interface EditorHeaderProps {
   rerunDefinitionChanged?: boolean;
   /** 실행 상세 모드에서 현재 실행의 취소 버튼 상태(WD-153) — 진행 중일 때만 버튼이 보인다. */
   cancelState?: ExecutionCancelState;
-  /** 「실행 취소」 클릭 — 확인 창을 연다(실제 취소는 창에서 확정할 때). */
-  onCancelExecution?: () => void;
+  /** 「실행 취소」 클릭 — 확인 창을 연다(실제 취소는 창에서 확정할 때). 누른 버튼은 창이 닫힐 때 초점을 돌려줄 자리다(WD-2020) */
+  onCancelExecution?: (button: HTMLButtonElement) => void;
   /** 취소 요청을 보내는 중 — 중복 클릭 방지 */
   isCancelling?: boolean;
-  /** 「실행 취소」 버튼 — 취소 확인 창이 닫힐 때 초점을 돌려줄 자리로 페이지가 쓴다(WD-1980) */
-  cancelButtonRef?: React.Ref<HTMLButtonElement>;
   /** 화면 제목 — 실행이 끝나 「실행 취소」 버튼이 사라질 때 초점을 받는다(WD-1980) */
   headingRef?: React.RefObject<HTMLElement | null>;
   isSaving: boolean;
@@ -255,7 +253,6 @@ export function EditorHeader({
   cancelState = 'hidden',
   onCancelExecution,
   isCancelling = false,
-  cancelButtonRef,
   headingRef,
   isSaving,
   isExecuting,
@@ -418,13 +415,12 @@ export function EditorHeader({
           */}
           {cancelState !== 'hidden' && (
             <PendingButton
-              ref={cancelButtonRef}
               data-cancel-execution
               variant="outline"
               aria-haspopup="dialog"
               pending={cancelState === 'requested' || isCancelling}
               onKeyDown={ignoreEnterRepeat}
-              onClick={onCancelExecution}
+              onClick={(e) => onCancelExecution?.(e.currentTarget)}
             >
               <Ban className="h-4 w-4" />
               <span className="sr-only sm:not-sr-only">
