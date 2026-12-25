@@ -1,5 +1,5 @@
 import { ArrowLeft, Ban, Pencil, Play, RotateCcw, Save, X } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { PendingButton } from '@/components/PendingButton';
@@ -18,6 +18,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { usePipelinePermissions } from '@/hooks/queries/usePipelines';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
+import { ignoreEnterRepeat } from '@/lib/ignoreEnterRepeat';
 import { syncOverflowTitle } from '@/lib/overflow-title';
 import { cn } from '@/lib/utils';
 
@@ -51,6 +53,10 @@ interface EditorHeaderProps {
   onCancelExecution?: () => void;
   /** 취소 요청을 보내는 중 — 중복 클릭 방지 */
   isCancelling?: boolean;
+  /** 「실행 취소」 버튼 — 취소 확인 창이 닫힐 때 초점을 돌려줄 자리로 페이지가 쓴다(WD-1980) */
+  cancelButtonRef?: React.Ref<HTMLButtonElement>;
+  /** 화면 제목 — 실행이 끝나 「실행 취소」 버튼이 사라질 때 초점을 받는다(WD-1980) */
+  headingRef?: React.RefObject<HTMLElement | null>;
   isSaving: boolean;
   isExecuting: boolean;
   pipelineId: number | null;
@@ -65,7 +71,7 @@ const RERUN_LABEL = '현재 설정으로 다시 실행';
  * 누른 버튼의 초점이 body 로 떨어지고, 갈래마다 버튼을 따로 두면 조건이 바뀔 때 다시 마운트돼 초점을 잃는다.
  * 열림 상태를 머리글이 아니라 여기에 두는 이유: 머리글은 파이프라인 id 로만 다시 마운트되므로, 머리글에 두면 창을 연 채 다른 화면으로
  * 옮겼을 때 참으로 남아 나중에 연 실행 화면에서 누르지 않은 창이 뜬다. 버튼이 사라지면 창 상태도 함께 버려야 한다.
- * 끝난 실행끼리 바로 옮기면(캐시에 있으면 버튼이 사라지지 않는다) 부모가 실행 id 를 key 로 주어 창을 닫는다.
+ * 끝난 실행끼리 바로 옮기면(캐시에 있으면 버튼이 사라지지 않는다) ExecutionActionSlot 의 key(실행 id)가 창을 닫는다.
  */
 function RerunControl({
   definitionChanged,
@@ -77,6 +83,7 @@ function RerunControl({
   onRerun?: () => void;
 }) {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
 
   /** 실행 뒤 파이프라인이 바뀌었으면 확인 창을 열고, 아니면 바로 재실행한다(WD-418) */
   function handleClick() {
@@ -90,8 +97,11 @@ function RerunControl({
   return (
     <>
       <PendingButton
+        ref={buttonRef}
         variant="outline"
         pending={isExecuting}
+        // 요청이 끝나도 초점이 버튼에 남아, 누르고 있는 Enter 가 실행을 또 보내지 않게 한다
+        onKeyDown={ignoreEnterRepeat}
         // 확인 창이 열리는 경우에만 스크린리더에 알린다
         aria-haspopup={definitionChanged ? 'dialog' : undefined}
         onClick={handleClick}
@@ -102,7 +112,8 @@ function RerunControl({
         <span className="sr-only sm:not-sr-only">재실행</span>
       </PendingButton>
       <AlertDialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <AlertDialogContent>
+        {/* 마우스 클릭이 버튼에 초점을 주지 않는 브라우저(macOS Safari)에서도 닫힌 뒤 누른 버튼으로 돌아온다 */}
+        <AlertDialogContent restoreFocusRef={buttonRef}>
           <AlertDialogHeader>
             <AlertDialogTitle>이 실행 뒤에 파이프라인이 수정되었습니다</AlertDialogTitle>
             <AlertDialogDescription>
@@ -117,6 +128,29 @@ function RerunControl({
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/**
+ * 실행 상세의 동작 자리 — 진행 중이면 「실행 취소」, 끝났으면 「재실행」 하나만 담는다.
+ * WD-1980: 실행이 끝나 초점이 있던 「실행 취소」 버튼이 사라지면 초점을 화면 제목으로 옮긴다. 같은 자리의 「재실행」으로 옮기지 않는
+ * 이유: 폴링으로 끝남을 아는 순간 사용자가 누른 Enter 가 취소 대신 새 실행을 보내게 된다(정의가 그대로면 확인 창도 없다).
+ * 부모가 실행 id 를 key 로 주어, 다른 실행으로 옮길 때는 초점 기억과 재실행 확인 창을 버린다
+ * (새 화면의 초점은 useRouteChangeFocus 가 제목으로 옮긴다).
+ */
+function ExecutionActionSlot({
+  headingRef,
+  children,
+}: {
+  headingRef?: React.RefObject<HTMLElement | null>;
+  children: React.ReactNode;
+}) {
+  const removedFocus = useRemovedItemFocus({ selector: '[data-cancel-execution]', fallbackFocusRef: headingRef });
+  return (
+    // contents — 초점만 지켜보는 상자라 머리글의 배치에는 끼어들지 않는다
+    <div className="contents" {...removedFocus}>
+      {children}
+    </div>
   );
 }
 
@@ -142,6 +176,7 @@ function ExecuteControl({
   showNameHint: boolean;
 }) {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
 
   /** 저장하지 않은 변경이 있으면 확인 창을 열고, 없으면 바로 실행한다 */
   function handleClick() {
@@ -163,8 +198,10 @@ function ExecuteControl({
   return (
     <>
       <PendingButton
+        ref={buttonRef}
         variant="outline"
         pending={isExecuting || isSaving}
+        onKeyDown={ignoreEnterRepeat}
         // 미저장일 때만 창이 열린다는 것을 스크린리더에 알린다
         aria-haspopup={isDirty ? 'dialog' : undefined}
         onClick={handleClick}
@@ -173,7 +210,7 @@ function ExecuteControl({
         <span className="sr-only sm:not-sr-only">실행</span>
       </PendingButton>
       <AlertDialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent restoreFocusRef={buttonRef}>
           <AlertDialogHeader>
             <AlertDialogTitle>저장하지 않은 변경사항</AlertDialogTitle>
             <AlertDialogDescription>
@@ -218,6 +255,8 @@ export function EditorHeader({
   cancelState = 'hidden',
   onCancelExecution,
   isCancelling = false,
+  cancelButtonRef,
+  headingRef,
   isSaving,
   isExecuting,
   pipelineId,
@@ -357,33 +396,43 @@ export function EditorHeader({
       {/* Spacer — 좁은 편집 화면에서 상태 줄이 보이는 동안은 숨긴다. 남는 폭을 상태 줄과 나누면 안내가 잘린다(WD-1966) */}
       <div className={cn('flex-1', !readOnly && showStatusLine && 'max-sm:hidden')} />
 
-      {/*
-        재실행 버튼 — 실행 상세 모드에서 종료된 실행(FAILED/COMPLETED/CANCELLED)일 때만 표시.
-        클릭 시 같은 파이프라인을 다시 실행하고, 새 실행 ID로 라우팅한다 (이슈 #84).
-        WD-418: 실행 이력에는 정의 스냅샷이 없어 서버는 **지금** 저장된 정의로 실행한다 — 예전 이름(「같은 입력으로
-        다시 실행」)은 그때 실행을 재현하는 것처럼 읽혀, 이름을 실제 동작대로 바꾸고 실행 뒤 파이프라인이 바뀌었으면
-        재현하지 않는다는 것을 먼저 확인받는다.
-      */}
-      {pipelineId !== null && isExecutionMode && canRerun && canExecutePipeline && (
-        <RerunControl key={executionId} definitionChanged={rerunDefinitionChanged} isExecuting={isExecuting} onRerun={onRerun} />
-      )}
-
-      {/*
-        실행 취소 버튼(WD-153) — 실행 상세 모드에서 진행 중(PENDING/RUNNING)인 실행에만 표시. 재실행과 자리를 나눠 쓴다
-        (재실행은 종료된 실행에만 보이므로 둘이 동시에 보이지 않는다). 취소 요청이 이미 기록됐으면 실행기가 멈출 때까지
-        「취소 요청됨」으로 비활성 표시해 같은 요청을 다시 보내지 않게 한다.
-      */}
-      {pipelineId !== null && isExecutionMode && cancelState !== 'hidden' && canExecutePipeline && (
-        <Button
-          variant="outline"
-          disabled={cancelState === 'requested' || isCancelling}
-          onClick={onCancelExecution}
-        >
-          <Ban className="h-4 w-4" />
-          <span className="sr-only sm:not-sr-only">
-            {cancelState === 'requested' ? '취소 요청됨' : isCancelling ? '취소 중…' : '실행 취소'}
-          </span>
-        </Button>
+      {pipelineId !== null && isExecutionMode && canExecutePipeline && (
+        <ExecutionActionSlot key={executionId} headingRef={headingRef}>
+          {/*
+            재실행 버튼 — 종료된 실행(FAILED/COMPLETED/CANCELLED)일 때만 표시.
+            클릭 시 같은 파이프라인을 다시 실행하고, 새 실행 ID로 라우팅한다 (이슈 #84).
+            WD-418: 실행 이력에는 정의 스냅샷이 없어 서버는 **지금** 저장된 정의로 실행한다 — 예전 이름(「같은 입력으로
+            다시 실행」)은 그때 실행을 재현하는 것처럼 읽혀, 이름을 실제 동작대로 바꾸고 실행 뒤 파이프라인이 바뀌었으면
+            재현하지 않는다는 것을 먼저 확인받는다.
+          */}
+          {canRerun && (
+            <RerunControl
+              definitionChanged={rerunDefinitionChanged}
+              isExecuting={isExecuting}
+              onRerun={onRerun}
+            />
+          )}
+          {/*
+            실행 취소 버튼(WD-153) — 진행 중(PENDING/RUNNING)인 실행에만 표시. 취소 요청이 이미 기록됐으면 실행기가 멈출 때까지
+            「취소 요청됨」으로 잠가 같은 요청을 다시 보내지 않게 한다. disabled 로 잠그면 누른 버튼의 초점을 잃는다(WD-1980).
+          */}
+          {cancelState !== 'hidden' && (
+            <PendingButton
+              ref={cancelButtonRef}
+              data-cancel-execution
+              variant="outline"
+              aria-haspopup="dialog"
+              pending={cancelState === 'requested' || isCancelling}
+              onKeyDown={ignoreEnterRepeat}
+              onClick={onCancelExecution}
+            >
+              <Ban className="h-4 w-4" />
+              <span className="sr-only sm:not-sr-only">
+                {cancelState === 'requested' ? '취소 요청됨' : isCancelling ? '취소 중…' : '실행 취소'}
+              </span>
+            </PendingButton>
+          )}
+        </ExecutionActionSlot>
       )}
 
       {/* Execute button — 조회/편집 모두에서 표시 (실행 상세에서는 숨김). pipeline:execute 가 없으면 숨김(WD-219) */}

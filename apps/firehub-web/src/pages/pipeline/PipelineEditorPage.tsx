@@ -251,6 +251,13 @@ function PipelineEditorPageContent({
   // 실행 취소 확인 창의 대상 실행 id(WD-153) — null 이면 닫힘. 상세 헤더·실행 이력 행이 같은 창을 쓴다.
   // (미저장 변경 취소 확인 showCancelConfirm 과는 별개다.)
   const [cancelTargetExecId, setCancelTargetExecId] = useState<number | null>(null);
+  // 화면 제목 — 실행이 끝나 「실행 취소」 버튼이 사라질 때 초점을 받는다(WD-1980)
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // 취소 확인 창이 닫힐 때 초점을 돌려줄 자리 — 「실행 취소」 버튼, 창이 열린 사이 실행이 끝나 버튼이 사라졌으면 화면 제목(WD-1980)
+  const cancelRestoreRef = useRef<HTMLElement>(null);
+  const setCancelButton = useCallback((button: HTMLButtonElement | null) => {
+    cancelRestoreRef.current = button ?? headingRef.current;
+  }, []);
   // 서버 목록 상한(100)을 넘어도 전부 보이도록 전 페이지를 모은다 (#732)
   const { data: allDatasets } = useAllDatasets();
   // 실행 이력 탭의 현재 페이지(WD-532) — 이력을 한 번에 다 받지 않고 페이지로 나눠 받는다.
@@ -903,7 +910,9 @@ function PipelineEditorPageContent({
 
   return (
     <div className="h-[calc(100vh-64px)] w-full overflow-hidden flex flex-col">
-      <h1 className="sr-only">{headingText}</h1>
+      <h1 ref={headingRef} tabIndex={-1} className="sr-only">
+        {headingText}
+      </h1>
       {/* 탭 제목에 서버에서 불러온 저장된 이름을 붙인다 (WD-534) */}
       <DetailPageTitle name={pipelineData?.name} />
 
@@ -945,6 +954,8 @@ function PipelineEditorPageContent({
         }}
         onConfirm={handleConfirmCancelExecution}
         executionId={cancelTargetExecId}
+        // 실행 이력 목록에서 연 창은 누른 행 버튼으로 돌아간다 — 앞서 본 상세의 자리가 끼어들지 않게 한다
+        restoreFocusRef={executionId ? cancelRestoreRef : undefined}
       />
       {/* 상위 경로 표시용 breadcrumb (#101) — 캔버스가 화면을 가득 채우는 에디터에서도 위치 인지를 돕는다 */}
       <div className="px-4 pt-3">
@@ -977,6 +988,8 @@ function PipelineEditorPageContent({
         cancelState={executionData ? getExecutionCancelState(executionData) : 'hidden'}
         onCancelExecution={() => executionData && setCancelTargetExecId(executionData.id)}
         isCancelling={cancelExecutionMutation.isPending}
+        cancelButtonRef={setCancelButton}
+        headingRef={headingRef}
         isSaving={isSaving}
         isExecuting={executeMutation.isPending}
         pipelineId={state.pipelineId}

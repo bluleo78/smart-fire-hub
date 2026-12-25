@@ -353,7 +353,8 @@ describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execut
     const exec = executeHandler();
     renderAt('/pipelines/1', [exec.handler, runningDetailHandler, ...pipelineEditorReadHandlers(1)], PIPELINE_PERMISSIONS);
     const executeBtn = await screen.findByRole('button', { name: '실행' });
-    await waitFor(() => expect(executeBtn).toBeEnabled());
+    // 잠금은 aria-disabled 로만 걸려 toBeEnabled 는 늘 통과한다 — 속성으로 풀림을 본다
+    await waitFor(() => expect(executeBtn).not.toHaveAttribute('aria-disabled'));
 
     doubleClickBeforeRerender(executeBtn);
     await waitFor(() => expect(exec.state.count).toBeGreaterThanOrEqual(1));
@@ -428,7 +429,7 @@ describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execut
       PIPELINE_PERMISSIONS,
     );
     const rerunBtn = await screen.findByRole('button', { name: '현재 설정으로 다시 실행' });
-    await waitFor(() => expect(rerunBtn).toBeEnabled());
+    await waitFor(() => expect(rerunBtn).not.toHaveAttribute('aria-disabled'));
 
     doubleClickBeforeRerender(rerunBtn);
     await waitFor(() => expect(exec.state.count).toBeGreaterThanOrEqual(1));
