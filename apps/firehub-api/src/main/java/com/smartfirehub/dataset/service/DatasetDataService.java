@@ -30,14 +30,18 @@ import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.sql.GuardedSqlExecutor;
 import java.math.BigDecimal;
+import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -718,6 +722,24 @@ public class DatasetDataService {
         convertFormat(col, value), col.dataType(), col.maxLength(), backend);
   }
 
+  /**
+   * 문자열을 날짜·날짜시간으로 읽는다. parse 는 0년·음수·5자리 연도도 읽으므로 저장 범위 밖 연도도 파싱 실패와 같은 형식 오류로 막는다(WD-1967).
+   */
+  private static <T extends TemporalAccessor> T parseStorable(
+      Object value, Function<String, T> parser, String errorMessage) {
+    if (value instanceof String s) {
+      try {
+        T parsed = parser.apply(s);
+        if (ColumnPhysicalType.isStorableYear(parsed.get(ChronoField.YEAR))) {
+          return parsed;
+        }
+      } catch (DateTimeException e) {
+        // 파싱 실패는 아래의 형식 오류로 알린다.
+      }
+    }
+    throw new IllegalArgumentException(errorMessage);
+  }
+
   /** 요청 값의 형식만 컬럼 타입에 맞춰 변환한다 — 물리 한도 검사는 {@link #convertValue} 가 이어서 한다. */
   private Object convertFormat(DatasetColumnResponse col, Object value) {
     return switch (col.dataType()) {
@@ -735,26 +757,9 @@ public class DatasetDataService {
         }
         throw new IllegalArgumentException("참/거짓(true/false) 값이어야 합니다");
       }
-      case "DATE" -> {
-        if (value instanceof String s) {
-          try {
-            yield LocalDate.parse(s);
-          } catch (Exception e) {
-            throw new IllegalArgumentException("날짜 형식이 아닙니다 (yyyy-MM-dd)");
-          }
-        }
-        throw new IllegalArgumentException("날짜 형식이 아닙니다 (yyyy-MM-dd)");
-      }
-      case "TIMESTAMP" -> {
-        if (value instanceof String s) {
-          try {
-            yield LocalDateTime.parse(s);
-          } catch (Exception e) {
-            throw new IllegalArgumentException("날짜시간 형식이 아닙니다 (yyyy-MM-ddTHH:mm:ss)");
-          }
-        }
-        throw new IllegalArgumentException("날짜시간 형식이 아닙니다 (yyyy-MM-ddTHH:mm:ss)");
-      }
+      case "DATE" -> parseStorable(value, LocalDate::parse, "날짜 형식이 아닙니다 (yyyy-MM-dd)");
+      case "TIMESTAMP" ->
+          parseStorable(value, LocalDateTime::parse, "날짜시간 형식이 아닙니다 (yyyy-MM-ddTHH:mm:ss)");
       case "GEOMETRY" -> {
         if (!(value instanceof String s)) {
           throw new IllegalArgumentException("GeoJSON 문자열이어야 합니다");

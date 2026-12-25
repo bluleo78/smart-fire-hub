@@ -59,6 +59,20 @@ public final class ColumnPhysicalType {
   /** DECIMAL 정수부 허용 자릿수(18 - 6 = 12). */
   public static final int DECIMAL_INTEGER_DIGITS = DECIMAL_PRECISION - DECIMAL_SCALE;
 
+  /**
+   * DATE·TIMESTAMP 로 받는 가장 이른 연도(WD-1967). 연도 0 은 PG JDBC 드라이버가 기원전 1년으로 바꿔 보내 오류 없이 저장되고, 넣은 값과
+   * 저장된 값이 달라지므로 받지 않는다.
+   */
+  public static final int MIN_YEAR = 1;
+
+  /** DATE·TIMESTAMP 로 받는 가장 늦은 연도 — 네 자리까지(행 API 와 파일 임포트의 연도가 앞에 오는 형식이 함께 쓴다). */
+  public static final int MAX_YEAR = 9999;
+
+  /** 연도가 저장을 허용하는 범위({@link #MIN_YEAR}~{@link #MAX_YEAR}) 안인지. */
+  public static boolean isStorableYear(int year) {
+    return year >= MIN_YEAR && year <= MAX_YEAR;
+  }
+
   /** PostgreSQL 텍스트 타입이 담을 수 없는 NUL(U+0000) 문자 — 바인딩/INSERT 가 22021 로 실패한다. */
   public static final char NUL = '\u0000';
 
