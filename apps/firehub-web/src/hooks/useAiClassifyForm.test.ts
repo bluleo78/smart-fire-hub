@@ -359,3 +359,182 @@ describe('useAiClassifyForm — 저장 뒤 사라진 비밀 알림 (WD-2011)', (
     expect(view.result.current.cred.secretNotice).toBe(notice);
   });
 });
+
+/** 저장 응답을 기다리는 동안 고친 입력은 저장 성공 뒤 재조회에 지워지지 않는다. */
+describe('useAiClassifyForm — 저장 중 고친 입력 (WD-2034)', () => {
+  const sdk = (model: string) => makeResponse({ configured: true, secretFieldNames: ['oauthToken'], model });
+
+  type Edits = ((form: ReturnType<typeof useAiClassifyForm>) => void)[];
+
+  /** 저장을 누르고, PUT 을 붙잡아 둔 채 `edits` 를 차례로(하나가 렌더 하나) 한 뒤 응답을 준다. `error` 를 주면 저장이 실패한다. */
+  async function saveHeld(view: Awaited<ReturnType<typeof renderActivated>>, edits: Edits, error?: Error) {
+    let settle!: () => void;
+    mockedPut.mockReturnValueOnce(
+      new Promise((resolve, reject) => (settle = () => (error ? reject(error) : resolve({ data: {} })))) as never,
+    );
+    let saving!: Promise<boolean>;
+    act(() => {
+      saving = view.result.current.save();
+    });
+    edits.forEach((change) => act(() => change(view.result.current)));
+    await act(async () => {
+      settle();
+      await saving;
+    });
+  }
+
+  /** 모델을 claude-sonnet-5 로 바꿔 저장하고, PUT 응답을 붙잡아 둔 채 `edits` 를 차례로 한 뒤 응답을 흘려 보낸다. */
+  async function saveWhileEditing(...edits: Edits) {
+    mockedGet.mockResolvedValue({ data: sdk('claude-haiku-4-5') } as never);
+    const view = await renderActivated();
+    act(() => view.result.current.setModel('claude-sonnet-5'));
+    mockedGet.mockResolvedValue({ data: sdk('claude-sonnet-5') } as never);
+    await saveHeld(view, edits);
+    return view;
+  }
+
+  it('저장 중 고친 모델이 남고 저장되지 않은 변경으로 보인다', async () => {
+    const view = await saveWhileEditing((form) => form.setModel('claude-opus-4-8'));
+    expect(view.result.current.model).toBe('claude-opus-4-8');
+    expect(view.result.current.hasUnsavedInput).toBe(true);
+
+    // 되돌리기의 기준은 방금 저장한 모델이다.
+    act(() => view.result.current.revert());
+    expect(view.result.current.model).toBe('claude-sonnet-5');
+    expect(view.result.current.hasUnsavedInput).toBe(false);
+  });
+
+  it('저장 중 키만 고치면 모델은 저장한 값이고 키가 남는다', async () => {
+    const view = await saveWhileEditing((form) => form.cred.setSecretInput('oauthToken', 'sk-ant-oat01-new'));
+    expect(view.result.current.model).toBe('claude-sonnet-5');
+    expect(view.result.current.cred.secretInputs).toEqual({ oauthToken: 'sk-ant-oat01-new' });
+    expect(view.result.current.hasUnsavedInput).toBe(true);
+  });
+
+  it('저장 중 모델을 비워 생긴 상태도 지우지 않는다', async () => {
+    const view = await saveWhileEditing((form) => form.setModel(''));
+    expect(view.result.current.model).toBe('');
+    expect(view.result.current.hasUnsavedInput).toBe(true);
+  });
+
+  it('저장 중 고친 뒤 다시 저장하면 새 모델이 가고 변경이 없어진다', async () => {
+    const view = await saveWhileEditing((form) => form.setModel('claude-opus-4-8'));
+    mockedGet.mockResolvedValue({ data: sdk('claude-opus-4-8') } as never);
+    await act(() => view.result.current.save());
+
+    expect(mockedPut.mock.calls[1][0].model).toBe('claude-opus-4-8');
+    expect(view.result.current.model).toBe('claude-opus-4-8');
+    expect(view.result.current.hasUnsavedInput).toBe(false);
+  });
+
+  // 누른 때의 모델은 저장 중에만 담는다 — 남으면 뒤의 「다시 불러오기」가 고친 모델을 버리지 못한다.
+  it('저장이 끝난 뒤 고친 모델은 「다시 불러오기」가 서버 값으로 바꾼다', async () => {
+    const view = await saveWhileEditing(() => {});
+    act(() => view.result.current.setModel('claude-opus-4-8'));
+    await act(() => view.result.current.handleConflictReload());
+
+    expect(view.result.current.model).toBe('claude-sonnet-5');
+    expect(view.result.current.hasUnsavedInput).toBe(false);
+  });
+
+  it('재조회를 기다리는 동안 유형을 바꿨다 돌아오면 방금 저장한 모델이 복원된다', async () => {
+    mockedGet.mockResolvedValue({ data: sdk('claude-haiku-4-5') } as never);
+    const view = await renderActivated();
+    act(() => view.result.current.setModel('claude-sonnet-5'));
+    let resolve!: (value: unknown) => void;
+    mockedGet.mockReturnValueOnce(new Promise((done) => (resolve = done)) as never);
+    let saving!: Promise<boolean>;
+    await act(async () => {
+      saving = view.result.current.save();
+    });
+    act(() => view.result.current.cred.setAgentType('cli-api'));
+    act(() => view.result.current.cred.setAgentType('sdk'));
+    await act(async () => {
+      resolve({ data: sdk('claude-sonnet-5') });
+      await saving;
+    });
+
+    expect(view.result.current.model).toBe('claude-sonnet-5');
+    expect(view.result.current.hasUnsavedInput).toBe(false);
+  });
+
+  it('PUT 을 기다리는 동안 유형을 바꿨다 돌아오면 저장 전이 아니라 보낸 모델이 복원된다', async () => {
+    const view = await saveWhileEditing((form) => {
+      form.cred.setAgentType('cli-api');
+    }, (form) => form.cred.setAgentType('sdk'));
+
+    expect(view.result.current.model).toBe('claude-sonnet-5');
+    expect(view.result.current.hasUnsavedInput).toBe(false);
+  });
+
+  /** opencode 주소 A 를 B 로 바꿔 저장하고, 응답 전에 `edits` 를 한 뒤 `latest` 를 다시 읽는다. */
+  async function saveOpencodeWhileEditing(
+    latest: AiClassifyCredentialResponse,
+    ...edits: Edits
+  ) {
+    mockedGet.mockResolvedValue({ data: opencode('https://a.example/v1', 'openai/old') } as never);
+    const view = await renderActivated();
+    act(() => view.result.current.cred.setPayloadField('baseURL', 'https://b.example/v1'));
+    act(() => view.result.current.setModel('openai/new'));
+    mockedGet.mockResolvedValue({ data: latest } as never);
+    await saveHeld(view, edits);
+    return view;
+  }
+  const opencode = (baseURL: string, model: string) =>
+    makeResponse({
+      agentType: 'opencode',
+      configured: true,
+      payload: { providerId: 'openai', baseURL },
+      secretFieldNames: ['apiKey'],
+      model,
+    });
+
+  it('PUT 을 기다리는 동안 유형을 바꿨다 돌아오면 보낸 주소도 복원된다', async () => {
+    const view = await saveOpencodeWhileEditing(
+      opencode('https://b.example/v1', 'openai/new'),
+      (form) => form.cred.setAgentType('sdk'),
+      (form) => form.cred.setAgentType('opencode'),
+      (form) => form.cred.setSecretInput('apiKey', 'sk-new'),
+    );
+
+    expect(view.result.current.cred.payload.baseURL).toBe('https://b.example/v1');
+    expect(view.result.current.cred.secretInputs).toEqual({ apiKey: 'sk-new' });
+    expect(view.result.current.model).toBe('openai/new');
+  });
+
+  it('저장 중 모델만 고쳤는데 그사이 남이 다른 주소로 저장했으면 주소도 내 것을 남긴다', async () => {
+    const view = await saveOpencodeWhileEditing(opencode('https://c.example/v1', 'other/theirs'), (form) =>
+      form.setModel('openai/newer'),
+    );
+
+    expect(view.result.current.model).toBe('openai/newer');
+    expect(view.result.current.cred.payload.baseURL).toBe('https://b.example/v1');
+  });
+
+  it('PUT 을 기다리는 동안 유형을 바꿨다 돌아온 뒤 저장이 실패하면 보낸 키가 남아 있다', async () => {
+    mockedGet.mockResolvedValue({ data: opencode('https://a.example/v1', 'openai/old') } as never);
+    const view = await renderActivated();
+    act(() => view.result.current.cred.setPayloadField('baseURL', 'https://b.example/v1'));
+    act(() => view.result.current.cred.setSecretInput('apiKey', 'sk-b'));
+    await saveHeld(
+      view,
+      [(form) => form.cred.setAgentType('sdk'), (form) => form.cred.setAgentType('opencode')],
+      new Error('network'),
+    );
+
+    expect(view.result.current.cred.payload.baseURL).toBe('https://b.example/v1');
+    expect(view.result.current.cred.secretInputs).toEqual({ apiKey: 'sk-b' });
+  });
+
+  it.each([
+    ['다른 유형', sdk('claude-haiku-4-5')],
+    ['다른 주소', opencode('https://c.example/v1', 'other/theirs')],
+  ])('저장 중 키를 고쳤는데 그사이 남이 %s(으)로 저장했으면 모델도 내 것을 남긴다', async (_name, latest) => {
+    const view = await saveOpencodeWhileEditing(latest, (form) => form.cred.setSecretInput('apiKey', 'sk-new'));
+
+    expect(view.result.current.cred.agentType).toBe('opencode');
+    expect(view.result.current.cred.payload.baseURL).toBe('https://b.example/v1');
+    expect(view.result.current.model).toBe('openai/new');
+    expect(view.result.current.hasUnsavedInput).toBe(true);
+  });
+});
