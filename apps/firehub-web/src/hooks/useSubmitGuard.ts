@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react';
 import { useRef } from 'react';
-import type { FieldValues, UseFormHandleSubmit } from 'react-hook-form';
+import type { FieldErrors, FieldValues, UseFormHandleSubmit } from 'react-hook-form';
 
 /**
  * 잠금을 거친 제출의 결과(WD-688).
@@ -71,14 +71,16 @@ type ValidSubmit<T> = (data: T) => unknown;
  * 검증 실패로 onValid 가 안 불려도 handleSubmit 이 끝나면 잠금이 풀린다.
  * 돌려준 함수의 결과는 useSubmitGuard 와 같다 — 다른 경로의 제출이 진행 중이라 무시됐으면 `{ ignored: true }`(WD-688).
  * (검증 실패도 「무시」가 아니라 실제로 처리한 제출이므로 `{ ignored: false }` 다.)
+ * onInvalid 는 검증에 걸렸을 때 부른다 — 충돌 창의 덮어쓰기처럼 칸 오류가 가려지는 제출이 창을 닫는 데 쓴다(WD-1953).
  */
 export function guardFormSubmit<TFieldValues extends FieldValues, TTransformedValues = TFieldValues>(
   guard: SubmitGuard,
   handleSubmit: UseFormHandleSubmit<TFieldValues, TTransformedValues>,
   onValid: ValidSubmit<TTransformedValues>,
+  onInvalid?: (errors: FieldErrors<TFieldValues>) => void,
 ) {
   // 제출 이벤트는 두 번째 인자로 넘기지 않는다 — 값만 받는 처리 함수의 다른 매개변수로 잘못 읽히지 않게
-  return guard(handleSubmit((data) => onValid(data)));
+  return guard(handleSubmit((data) => onValid(data), onInvalid && ((errors) => onInvalid(errors))));
 }
 
 /**

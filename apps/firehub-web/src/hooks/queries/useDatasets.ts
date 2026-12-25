@@ -14,7 +14,13 @@ import { handleApiError, isClientError, isEditConflict, isGoneError, isNotFoundE
 import { applyColumnOrder } from '../../lib/column-order';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { ColumnMappingEntry, ImportMode,ImportResponse, ImportStartResponse } from '../../types/dataImport';
-import type { ApiImportRequest, CloneDatasetRequest, DatasetColumnResponse, DatasetDetailResponse } from '../../types/dataset';
+import type {
+  ApiImportRequest,
+  CategoryResponse,
+  CloneDatasetRequest,
+  DatasetColumnResponse,
+  DatasetDetailResponse,
+} from '../../types/dataset';
 import { useOnlineStatus } from '../useOnlineStatus';
 import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
@@ -473,11 +479,29 @@ export function useCreateCategory() {
   });
 }
 
-export function useUpdateCategory(id: number) {
+/**
+ * 카테고리 수정. id 를 변수로 받는다 — 저장이 도는 사이 다른 카테고리의 수정 창을 열어도 보낸 행을 고치게 (WD-1953).
+ */
+export function useUpdateCategory() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: Parameters<typeof categoriesApi.updateCategory>[1]) => categoriesApi.updateCategory(id, data),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['categories'] }),
+    mutationFn: ({ id, data }: { id: number; data: Parameters<typeof categoriesApi.updateCategory>[1] }) =>
+      categoriesApi.updateCategory(id, data),
+    onSuccess: (_res, { id, data }) => {
+      // 저장한 값을 재조회 전에 목록 캐시에 반영한다 — 바로 다시 연 창이 옛 값을 expected 로 보내 내 저장과 충돌하지 않게 (WD-1953).
+      // setQueryData 대신 setState 를 쓰는 이유는 patchCachedDetail 과 같다
+      const listQuery = queryClient.getQueryCache().find<CategoryResponse[]>({ queryKey: ['categories'], exact: true });
+      const list = listQuery?.state.data;
+      if (list) {
+        listQuery.setState({
+          data: list.map((c) =>
+            c.id === id ? { ...c, name: data.name, description: data.description ?? null } : c,
+          ),
+        });
+      }
+      // 재조회를 기다리지 않는다 — 캐시가 이미 새 값이라 창을 바로 닫는다
+      void queryClient.invalidateQueries({ queryKey: ['categories'] });
+    },
   });
 }
 

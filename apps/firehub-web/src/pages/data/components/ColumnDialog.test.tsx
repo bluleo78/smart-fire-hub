@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createColumn, createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
+import { useDataset } from '../../../hooks/queries/useDatasets';
 import type { DatasetColumnResponse, DataStoreCapabilities } from '../../../types/dataset';
 import { chooseOption } from '../../admin/adminShared.test-helpers';
 import { API, captureRequests, expectNoRequest, expectQueriesSettled, MYSQL_CAPS, PG_CAPS, TIBERO_CAPS } from '../dataTest.test-helpers';
@@ -214,5 +215,422 @@ describe('길이 칸이 잠긴 수정에서는 길이를 보지 않는다 (WD-19
 
     await waitFor(() => expect(input).toBeDisabled());
     expect(input).toHaveValue(100);
+  });
+});
+
+/**
+ * 필드 수정 창의 편집 충돌 보호(WD-1953) — 창에서 본 값을 expected 로 싣고, 서버가 409 EDIT_CONFLICT 를 내면 고르게 한다.
+ * column prop 은 바깥 틀의 상태라 「창을 연 채 재조회가 새 값을 가져온 것」을 흉내 낼 수 있다.
+ */
+describe('필드 수정 — 편집 충돌 보호 (WD-1953)', () => {
+  const CONFLICT_MESSAGE = '이 필드는 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.';
+  const CONFLICT_TITLE = '다른 곳에서 먼저 변경되었습니다';
+  const original = createColumn({
+    columnName: 'memo',
+    displayName: '메모',
+    dataType: 'VARCHAR',
+    maxLength: 100,
+    isNullable: true,
+    isIndexed: false,
+    isPrimaryKey: false,
+    description: '처음 설명',
+  });
+  /** 창에서 본 7칸 — 기본 키는 없다 */
+  const originalBase = {
+    columnName: 'memo',
+    displayName: '메모',
+    dataType: 'VARCHAR',
+    maxLength: 100,
+    isNullable: true,
+    isIndexed: false,
+    description: '처음 설명',
+  };
+
+  type PutBody = Record<string, unknown> & { expected?: Record<string, unknown> };
+
+  /** conflicts 만큼은 expected 가 실린 PUT 을 409 로 거부한다. gate 가 있으면 응답을 붙잡는다 */
+  function setup({ conflicts = 0, existingColumns = [] as Pick<DatasetColumnResponse, 'id' | 'columnName'>[] } = {}) {
+    const server = {
+      conflicts,
+      gate: null as Promise<void> | null,
+      latestColumns: [original] as DatasetColumnResponse[],
+      /** 상세 조회 응답 상태 — 200 이 아니면 실패 */
+      detailStatus: 200,
+      detailCalls: 0,
+      puts: [] as PutBody[],
+      closed: 0,
+      patch: {} as Partial<DatasetColumnResponse>,
+    };
+    function Harness() {
+      // 실제 화면처럼 상세를 구독한다 — 404 뒤의 「상세를 다시 읽기」는 켜져 있는 조회가 있어야 일어난다
+      useDataset(1);
+      const [column, setColumn] = useState(original);
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>다시 열기</button>
+          {/* 재조회가 가져온 새 필드 값 — 창 밖 버튼이라 이벤트로 바로 누른다(초점은 그대로) */}
+          <button onClick={() => setColumn((current) => ({ ...current, ...server.patch }))}>필드 바뀜</button>
+          <ColumnDialog
+            mode="edit"
+            datasetId={1}
+            column={column}
+            open={open}
+            onOpenChange={(next) => {
+              if (!next) server.closed += 1;
+              setOpen(next);
+            }}
+            existingColumns={existingColumns}
+          />
+        </>
+      );
+    }
+    const { user } = renderScreen(<Harness />, {
+      handlers: [
+        http.get(`${API}/data-store/capabilities`, () => HttpResponse.json(PG_CAPS)),
+        http.get(`${API}/datasets/1`, () => {
+          server.detailCalls += 1;
+          if (server.detailStatus !== 200) {
+            return HttpResponse.json({ message: '상세 조회 실패' }, { status: server.detailStatus });
+          }
+          return HttpResponse.json(createDatasetDetail({ id: 1, columns: server.latestColumns }));
+        }),
+        http.put(`${API}/datasets/1/columns/${original.id}`, async ({ request }) => {
+          const body = (await request.json()) as PutBody;
+          server.puts.push(body);
+          if (server.gate) await server.gate;
+          if (server.conflicts > 0 && body.expected) {
+            server.conflicts -= 1;
+            return HttpResponse.json({ code: 'EDIT_CONFLICT', message: CONFLICT_MESSAGE }, { status: 409 });
+          }
+          return HttpResponse.json({});
+        }),
+      ],
+    });
+    const change = (patch: Partial<DatasetColumnResponse>) => {
+      server.patch = patch;
+      fireEvent.click(screen.getByText('필드 바뀜'));
+    };
+    return { user, server, change };
+  }
+
+  const dialog = () => screen.findByRole('dialog');
+  const displayName = () => screen.getByRole('textbox', { name: '표시명' });
+  const description = () => screen.getByRole('textbox', { name: '설명' });
+  const save = () => screen.getByRole('button', { name: '수정' });
+
+  async function typeInto(user: ReturnType<typeof setup>['user'], input: HTMLElement, text: string) {
+    await user.clear(input);
+    await user.type(input, text);
+  }
+
+  /** 표시명을 고쳐 저장해 충돌 창까지 */
+  async function reachConflict(options: Parameters<typeof setup>[0] = {}) {
+    const context = setup({ conflicts: 1, ...options });
+    await dialog();
+    await typeInto(context.user, displayName(), '내 표시명');
+    await context.user.click(save());
+    await screen.findByRole('alertdialog', { name: CONFLICT_TITLE });
+    return context;
+  }
+
+  it('저장 본문의 expected 는 창을 열 때 본 7칸이다', async () => {
+    const { user, server } = setup();
+    await dialog();
+    await typeInto(user, displayName(), '내 표시명');
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0].expected).toStrictEqual(originalBase);
+  });
+
+  it('추가 모드 본문에는 expected 가 없다', async () => {
+    const { user, dialog: addDialog, add } = await openAndFill(PG_CAPS, '100');
+    await user.click(within(addDialog).getByRole('button', { name: '추가' }));
+
+    await waitFor(() => expect(add.calls).toHaveLength(1));
+    expect(add.calls[0].body).not.toHaveProperty('expected');
+  });
+
+  it('고치지 않은 칸이 새 값으로 바뀌면 그 값이 본 값이고, 고친 칸은 처음 본 값이다', async () => {
+    const { user, server, change } = setup();
+    await dialog();
+    await typeInto(user, displayName(), '내 표시명');
+    change({ description: '남의 설명', displayName: '남의 표시명' });
+    await waitFor(() => expect(description()).toHaveValue('남의 설명'));
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]).toMatchObject({ displayName: '내 표시명', description: '남의 설명' });
+    expect(server.puts[0].expected).toStrictEqual({ ...originalBase, description: '남의 설명' });
+  });
+
+  it('고치는 중인 칸을 남이 바꿔도 본 값은 처음 값이라 충돌로 가려진다', async () => {
+    const { user, server, change } = setup();
+    await dialog();
+    await typeInto(user, description(), '내 설명');
+    change({ description: '남의 설명' });
+    // 두 번 바뀌어도 그대로다
+    change({ description: '남의 설명 2' });
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0].description).toBe('내 설명');
+    expect(server.puts[0].expected).toStrictEqual(originalBase);
+  });
+
+  it('EDIT_CONFLICT 는 충돌 창을 띄우고 토스트를 내지 않는다 — 다시 불러오면 최신 값이 새 기준이다', async () => {
+    const { user, server } = await reachConflict();
+    expect(screen.queryByText(CONFLICT_MESSAGE)).not.toBeInTheDocument();
+    server.latestColumns = [{ ...original, displayName: '남의 표시명', description: '남의 설명' }];
+
+    await user.click(screen.getByRole('button', { name: '다시 불러오기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(displayName()).toHaveValue('남의 표시명');
+    expect(description()).toHaveValue('남의 설명');
+
+    await user.click(save());
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1].expected).toStrictEqual({
+      ...originalBase,
+      displayName: '남의 표시명',
+      description: '남의 설명',
+    });
+  });
+
+  it('다시 불러올 때 필드가 사라졌으면 안내하고 창을 닫는다', async () => {
+    const { user, server } = await reachConflict();
+    server.latestColumns = [];
+
+    await user.click(screen.getByRole('button', { name: '다시 불러오기' }));
+
+    expect(await screen.findByText('필드를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('덮어쓰기는 expected 없이 다시 보내고 성공하면 닫는다', async () => {
+    const { user, server } = await reachConflict();
+
+    await user.click(screen.getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(server.puts).toHaveLength(2);
+    expect(server.puts[1]).not.toHaveProperty('expected');
+    expect(server.puts[1].displayName).toBe('내 표시명');
+  });
+
+  it('덮어쓰기가 중복 이름 검사에 걸리면 충돌 창을 닫아 이름 칸 오류를 보인다', async () => {
+    const context = setup({ conflicts: 1, existingColumns: [{ id: original.id + 1, columnName: 'taken' }] });
+    const { user, server, change } = context;
+    await dialog();
+    await typeInto(user, displayName(), '내 표시명');
+    await user.click(save());
+    await screen.findByRole('alertdialog', { name: CONFLICT_TITLE });
+    // 충돌 창이 떠 있는 사이 재조회가 와 이름이 다른 필드의 것과 겹치게 됐다
+    change({ columnName: 'taken' });
+
+    await user.click(screen.getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    const name = screen.getByRole('textbox', { name: '필드명' });
+    expect(name.parentElement?.querySelector('p.text-destructive')).toBeInTheDocument();
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(server.puts).toHaveLength(1);
+  });
+
+  it('저장 중 닫은 창의 EDIT_CONFLICT 는 충돌 창 없이 필드 이름을 넣은 토스트로 알린다', async () => {
+    const { user, server } = setup({ conflicts: 1 });
+    await dialog();
+    let release = () => {};
+    server.gate = new Promise<void>((resolve) => (release = resolve));
+    await typeInto(user, displayName(), '내 표시명');
+    await user.click(save());
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    release();
+
+    expect(await screen.findByText(`「memo」 필드 수정에 실패했습니다 — 사유: ${CONFLICT_MESSAGE}`)).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('저장 중 닫았다 다시 열어 더 고치면 다음 저장의 expected 는 앞 저장 뒤 재조회한 값이다', async () => {
+    const { user, server, change } = setup();
+    await dialog();
+    let release = () => {};
+    server.gate = new Promise<void>((resolve) => (release = resolve));
+    await typeInto(user, displayName(), '첫 표시명');
+    await user.click(save());
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await user.click(screen.getByRole('button', { name: '다시 열기' }));
+    await typeInto(user, description(), '더 쓴 설명');
+    release();
+    await screen.findByText('「memo」 필드가 수정되었습니다.');
+    server.gate = null;
+    // 앞 저장 뒤 재조회가 가져온 값
+    change({ displayName: '첫 표시명' });
+
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts[1].expected).toStrictEqual({ ...originalBase, displayName: '첫 표시명' });
+  });
+
+  it('저장 뒤 재조회 전의 옛 값으로 채운 창은 새 값이 오면 그 값을 본 값으로 삼는다 (내 저장과 충돌하지 않게)', async () => {
+    const { user, server, change } = setup();
+    await dialog();
+    // 앞 저장(NULL 허용 끔·인덱스 켬)의 재조회가 아직인 필드로 다시 연 상황 — 화면 값은 옛 것이다
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    change({ awaitingRefetch: true });
+    await user.click(screen.getByRole('button', { name: '다시 열기' }));
+    await user.click(screen.getByRole('checkbox', { name: '인덱스 생성' }));
+    change({ awaitingRefetch: undefined, isIndexed: true, isNullable: false });
+    await user.click(save());
+
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0].expected).toStrictEqual({ ...originalBase, isIndexed: true, isNullable: false });
+  });
+
+  it('앞 저장이 끝나기 전에 새로 만든 창에서 고치면 앞 저장의 값이 본 값이다 (내 저장과 충돌하지 않게)', async () => {
+    const puts: PutBody[] = [];
+    let columns: DatasetColumnResponse[] = [original];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    // 다른 필드의 창을 거쳐 다시 연 것처럼 창을 새로 만든다 — 필드 값은 실제 화면처럼 상세 캐시에서 온다
+    function Harness() {
+      const { data } = useDataset(1);
+      const [instance, setInstance] = useState(0);
+      if (!data) return null;
+      return (
+        <>
+          <button onClick={() => setInstance((n) => n + 1)}>새 창</button>
+          <ColumnDialog key={instance} mode="edit" datasetId={1} column={data.columns[0]} open onOpenChange={() => {}} />
+        </>
+      );
+    }
+    const { user } = renderScreen(<Harness />, {
+      handlers: [
+        http.get(`${API}/data-store/capabilities`, () => HttpResponse.json(PG_CAPS)),
+        http.get(`${API}/datasets/1`, () => HttpResponse.json(createDatasetDetail({ id: 1, columns }))),
+        http.put(`${API}/datasets/1/columns/${original.id}`, async ({ request }) => {
+          puts.push((await request.json()) as PutBody);
+          if (puts.length === 1) {
+            await gate;
+            columns = [{ ...original, isIndexed: true, description: '첫 설명' }];
+          }
+          return HttpResponse.json({});
+        }),
+      ],
+    });
+    await dialog();
+    await user.click(screen.getByRole('checkbox', { name: '인덱스 생성' }));
+    await typeInto(user, description(), '첫 설명');
+    await user.click(save());
+    await waitFor(() => expect(puts).toHaveLength(1));
+    fireEvent.click(screen.getByText('새 창'));
+    await user.click(await screen.findByRole('checkbox', { name: '인덱스 생성' }));
+    await typeInto(user, description(), '더 쓴 설명');
+    release();
+    await waitFor(() => expect(save()).not.toHaveAttribute('aria-disabled'));
+    await user.click(save());
+
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1].description).toBe('더 쓴 설명');
+    expect(puts[1].expected).toStrictEqual({ ...originalBase, isIndexed: true, description: '첫 설명' });
+  });
+
+  it('앞 저장이 실패한 뒤에는 남이 바꾼 값을 다시 충돌로 가린다', async () => {
+    const puts: PutBody[] = [];
+    let columns: DatasetColumnResponse[] = [original];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    function Harness() {
+      const { data, refetch } = useDataset(1);
+      const [instance, setInstance] = useState(0);
+      if (!data) return null;
+      return (
+        <>
+          <button onClick={() => setInstance((n) => n + 1)}>새 창</button>
+          <button onClick={() => void refetch()}>재조회</button>
+          <ColumnDialog key={instance} mode="edit" datasetId={1} column={data.columns[0]} open onOpenChange={() => {}} />
+        </>
+      );
+    }
+    const { user } = renderScreen(<Harness />, {
+      handlers: [
+        http.get(`${API}/data-store/capabilities`, () => HttpResponse.json(PG_CAPS)),
+        http.get(`${API}/datasets/1`, () => HttpResponse.json(createDatasetDetail({ id: 1, columns }))),
+        http.put(`${API}/datasets/1/columns/${original.id}`, async ({ request }) => {
+          puts.push((await request.json()) as PutBody);
+          if (puts.length > 1) return HttpResponse.json({});
+          await gate;
+          return HttpResponse.json({ message: '저장 실패' }, { status: 500 });
+        }),
+      ],
+    });
+    await dialog();
+    await typeInto(user, description(), '첫 설명');
+    await user.click(save());
+    await waitFor(() => expect(puts).toHaveLength(1));
+    fireEvent.click(screen.getByText('새 창'));
+    await screen.findByRole('dialog');
+    await typeInto(user, description(), '더 쓴 설명');
+    release();
+    await waitFor(() => expect(save()).not.toHaveAttribute('aria-disabled'));
+    // 그 뒤 남이 설명과 표시명을 바꿨다
+    columns = [{ ...original, description: '남의 설명', displayName: '남의 표시명' }];
+    fireEvent.click(screen.getByText('재조회'));
+    await waitFor(() => expect(displayName()).toHaveValue('남의 표시명'));
+    await user.click(save());
+
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1].expected).toStrictEqual({ ...originalBase, displayName: '남의 표시명' });
+  });
+
+  it('저장 중에 필드명을 비운 뒤 온 충돌에서 덮어쓰면 충돌 창이 닫히고 필드명 칸에 오류와 포커스가 간다', async () => {
+    const { user, server } = setup({ conflicts: 1 });
+    await dialog();
+    let release = () => {};
+    server.gate = new Promise<void>((resolve) => (release = resolve));
+    await typeInto(user, displayName(), '내 표시명');
+    await user.click(save());
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const name = screen.getByRole('textbox', { name: '필드명' });
+    await user.clear(name);
+    release();
+    await screen.findByRole('alertdialog', { name: CONFLICT_TITLE });
+    server.gate = null;
+
+    await user.click(screen.getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(name.parentElement?.querySelector('p.text-destructive')).toBeInTheDocument();
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(server.puts).toHaveLength(1);
+  });
+
+  it('「다시 불러오기」 조회가 500 이면 토스트로 알리고 충돌 창이 남는다', async () => {
+    const { user, server } = await reachConflict();
+    server.detailStatus = 500;
+
+    await user.click(screen.getByRole('button', { name: '다시 불러오기' }));
+
+    expect(await screen.findByText('상세 조회 실패')).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it('「다시 불러오기」 조회가 404 면 상세를 다시 읽는다', async () => {
+    const { user, server } = await reachConflict();
+    server.detailStatus = 404;
+    const before = server.detailCalls;
+
+    await user.click(screen.getByRole('button', { name: '다시 불러오기' }));
+
+    expect(await screen.findByText('상세 조회 실패')).toBeInTheDocument();
+    // 다시 불러오기 1번 + 상세 재조회 1번
+    await waitFor(() => expect(server.detailCalls).toBe(before + 2));
   });
 });

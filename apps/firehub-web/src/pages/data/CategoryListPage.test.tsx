@@ -747,6 +747,321 @@ describe('낡은 목록 배너 — 카테고리 (WD-1393)', () => {
 });
 
 /**
+ * 수정 창의 편집 충돌 보호(WD-1953) — 상태를 가진 가짜 서버로 「창을 연 사이 남이 바꾼 값」을 흉내 낸다.
+ * 서버는 expected 가 지금 값과 다르면 409 EDIT_CONFLICT, 다른 카테고리와 이름이 같으면 code 없는 409 를 낸다.
+ */
+describe('카테고리 관리 — 수정 충돌 보호 (WD-1953)', () => {
+  const CONFLICT_MESSAGE = '이 카테고리는 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.';
+  const CONFLICT_TITLE = '다른 곳에서 먼저 변경되었습니다';
+  const DUP = '이미 사용 중인 카테고리 이름입니다.';
+
+  type PutBody = { name: string; description?: string; expected?: { name: string; description: string | null } };
+
+  function fakeServer() {
+    const state = {
+      rows: createCategories(),
+      puts: [] as PutBody[],
+      /** 있으면 PUT 응답을 붙잡는다 */
+      putGate: null as Promise<void> | null,
+      /** 있으면 목록 응답을 붙잡는다 */
+      listGate: null as Promise<void> | null,
+      listCalls: 0,
+      /** 참이면 목록 조회가 500 */
+      listFails: false,
+    };
+    const handlers = [
+      http.get(`${API}/dataset-categories`, async () => {
+        state.listCalls += 1;
+        if (state.listFails) return HttpResponse.json({ message: '목록 조회 실패' }, { status: 500 });
+        const rows = state.rows;
+        if (state.listGate) await state.listGate;
+        return HttpResponse.json(rows);
+      }),
+      http.put(`${API}/dataset-categories/:id`, async ({ params, request }) => {
+        const body = (await request.json()) as PutBody;
+        state.puts.push(body);
+        if (state.putGate) await state.putGate;
+        const id = Number(params.id);
+        const current = state.rows.find((c) => c.id === id);
+        const { expected } = body;
+        if (current && expected && (expected.name !== current.name || expected.description !== current.description)) {
+          return HttpResponse.json({ code: 'EDIT_CONFLICT', message: CONFLICT_MESSAGE }, { status: 409 });
+        }
+        if (state.rows.some((c) => c.id !== id && c.name === body.name)) {
+          return HttpResponse.json({ status: 409, message: 'Category name already exists' }, { status: 409 });
+        }
+        state.rows = state.rows.map((c) =>
+          c.id === id ? { ...c, name: body.name, description: body.description ?? null } : c,
+        );
+        return HttpResponse.json({});
+      }),
+    ];
+    /** 다른 세션이 1번 카테고리를 바꾼다 */
+    const otherEdits = (name = '남이 바꾼 이름', description = '남이 바꾼 설명') => {
+      state.rows = state.rows.map((c) => (c.id === 1 ? { ...c, name, description } : c));
+    };
+    return { state, handlers, otherEdits };
+  }
+
+  async function openEdit(user: ScreenResult['user'], name = '소방 데이터') {
+    await user.click(await screen.findByRole('button', { name: `${name} 편집` }));
+    return screen.findByRole('dialog');
+  }
+  const nameInput = (dialog: HTMLElement) => within(dialog).getByLabelText(/^이름/);
+  const descInput = (dialog: HTMLElement) => within(dialog).getByLabelText('설명');
+  const save = (user: ScreenResult['user'], dialog: HTMLElement) =>
+    user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+  /** 열고 → 남이 바꾸고 → 이름을 고쳐 저장 → 충돌 창까지 */
+  async function reachConflict(myName = '내 이름') {
+    const server = fakeServer();
+    const view = renderCategories(server.handlers);
+    const dialog = await openEdit(view.user);
+    server.otherEdits();
+    await fill(view.user, nameInput(dialog), myName);
+    await save(view.user, dialog);
+    const alert = await screen.findByRole('alertdialog');
+    return { ...server, ...view, dialog, alert };
+  }
+
+  it('저장 본문의 expected 는 창을 열 때 본 값이다 — 그 뒤 목록이 새 값을 받아 와도 그대로다', async () => {
+    const server = fakeServer();
+    const { user, queryClient } = renderCategories(server.handlers);
+    const dialog = await openEdit(user);
+    server.otherEdits();
+    await queryClient.refetchQueries({ queryKey: ['categories'] });
+    await fill(user, nameInput(dialog), '내 이름');
+    await save(user, dialog);
+
+    await waitFor(() => expect(server.state.puts).toHaveLength(1));
+    expect(server.state.puts[0]).toEqual({
+      name: '내 이름',
+      description: '소방 관련 데이터 카테고리',
+      expected: { name: '소방 데이터', description: '소방 관련 데이터 카테고리' },
+    });
+  });
+
+  it('EDIT_CONFLICT 409 면 충돌 창을 띄우고 이름 칸 오류·토스트는 없다', async () => {
+    const { alert, dialog } = await reachConflict();
+
+    expect(within(alert).getByText(CONFLICT_TITLE)).toBeInTheDocument();
+    expect(nameInput(dialog)).not.toHaveAttribute('aria-invalid', 'true');
+    await expectNoToast();
+  });
+
+  it('「다시 불러오기」는 창을 연 채 최신 값을 채우고, 이어 저장하면 새 값이 expected 로 간다', async () => {
+    const { alert, dialog, user, state } = await reachConflict();
+    await user.click(within(alert).getByRole('button', { name: '다시 불러오기' }));
+
+    await findToast('최신 내용을 불러왔습니다.');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(nameInput(dialog)).toHaveValue('남이 바꾼 이름');
+    expect(descInput(dialog)).toHaveValue('남이 바꾼 설명');
+
+    await fill(user, nameInput(dialog), '다시 고친 이름');
+    await save(user, dialog);
+    await waitFor(() => expect(state.puts).toHaveLength(2));
+    expect(state.puts[1].expected).toEqual({ name: '남이 바꾼 이름', description: '남이 바꾼 설명' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('「다시 불러오기」 때 카테고리가 지워졌으면 안내하고 두 창을 닫는다', async () => {
+    const { alert, user, state } = await reachConflict();
+    state.rows = state.rows.filter((c) => c.id !== 1);
+    await user.click(within(alert).getByRole('button', { name: '다시 불러오기' }));
+
+    await findToast('카테고리를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('「내 변경으로 덮어쓰기」는 expected 없이 저장하고 두 창을 닫는다', async () => {
+    const { alert, user, state } = await reachConflict();
+    await user.click(within(alert).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await findToast('카테고리가 수정되었습니다.');
+    expect(state.puts).toHaveLength(2);
+    expect(state.puts[1]).not.toHaveProperty('expected');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('덮어쓰기가 이름 중복이면 충돌 창이 닫히고 이름 칸에 오류와 포커스가 간다', async () => {
+    const { alert, dialog, user } = await reachConflict('통계 데이터');
+    await user.click(within(alert).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(DUP);
+    await waitFor(() => expect(nameInput(dialog)).toHaveFocus());
+  });
+
+  it('「계속 편집」은 입력을 남긴다', async () => {
+    const { alert, dialog, user } = await reachConflict();
+    await user.click(within(alert).getByRole('button', { name: '계속 편집' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(nameInput(dialog)).toHaveValue('내 이름');
+  });
+
+  it('저장 중 창을 닫고 다른 카테고리를 연 뒤 온 충돌은 창 없이 서버 문구 토스트만 띄운다', async () => {
+    const server = fakeServer();
+    const gate = createGate();
+    server.state.putGate = gate.promise;
+    const { user } = renderCategories(server.handlers);
+    const first = await openEdit(user);
+    server.otherEdits();
+    await fill(user, nameInput(first), '내 이름');
+    await save(user, first);
+    await waitFor(() => expect(server.state.puts).toHaveLength(1));
+    await user.click(within(first).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const second = await openEdit(user, '통계 데이터');
+
+    gate.release();
+
+    await findToast(CONFLICT_MESSAGE);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(nameInput(second)).toHaveValue('통계 데이터');
+  });
+
+  it('저장 중 다른 카테고리를 연 뒤 온 성공은 새 창을 닫지 않고 저장한 행만 고친다', async () => {
+    const server = fakeServer();
+    const gate = createGate();
+    server.state.putGate = gate.promise;
+    const { user } = renderCategories(server.handlers);
+    const first = await openEdit(user);
+    await fill(user, nameInput(first), '내 이름');
+    await save(user, first);
+    await waitFor(() => expect(server.state.puts).toHaveLength(1));
+    await user.click(within(first).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const second = await openEdit(user, '통계 데이터');
+    // 재조회를 붙잡아 캐시에 먼저 반영한 값만 본다
+    const listGate = createGate();
+    server.state.listGate = listGate.promise;
+
+    gate.release();
+
+    await findToast('카테고리가 수정되었습니다.');
+    expect(nameInput(second)).toHaveValue('통계 데이터');
+    expect(await screen.findByRole('cell', { name: '내 이름', hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '통계 데이터', hidden: true })).toBeInTheDocument();
+    listGate.release();
+  });
+
+  it('저장 뒤 목록 재조회가 멈춰 있어도 다시 연 창에 저장한 값이 있고 expected 도 그 값이다', async () => {
+    const server = fakeServer();
+    const { user } = renderCategories(server.handlers);
+    const dialog = await openEdit(user);
+    const listGate = createGate();
+    server.state.listGate = listGate.promise;
+    await fill(user, nameInput(dialog), '내 이름');
+    await fill(user, descInput(dialog), '내 설명');
+    await save(user, dialog);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const again = await openEdit(user, '내 이름');
+    expect(nameInput(again)).toHaveValue('내 이름');
+    expect(descInput(again)).toHaveValue('내 설명');
+    await save(user, again);
+    await waitFor(() => expect(server.state.puts).toHaveLength(2));
+    expect(server.state.puts[1].expected).toEqual({ name: '내 이름', description: '내 설명' });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    listGate.release();
+  });
+
+  it('저장 중 닫고 같은 카테고리를 다시 연 뒤 앞 저장이 성공하면 기준을 저장한 값으로 올린다', async () => {
+    const server = fakeServer();
+    const gate = createGate();
+    server.state.putGate = gate.promise;
+    const { user } = renderCategories(server.handlers);
+    const first = await openEdit(user);
+    await fill(user, nameInput(first), '첫 이름');
+    await save(user, first);
+    await waitFor(() => expect(server.state.puts).toHaveLength(1));
+    await user.click(within(first).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const again = await openEdit(user);
+    await fill(user, descInput(again), '더 쓴 설명');
+
+    gate.release();
+    await findToast('카테고리가 수정되었습니다.');
+    server.state.putGate = null;
+
+    // 고치지 않은 이름 칸은 저장한 값, 고친 설명 칸은 그대로
+    await waitFor(() => expect(nameInput(again)).toHaveValue('첫 이름'));
+    expect(descInput(again)).toHaveValue('더 쓴 설명');
+    await save(user, again);
+
+    await waitFor(() => expect(server.state.puts).toHaveLength(2));
+    expect(server.state.puts[1]).toEqual({
+      name: '첫 이름',
+      description: '더 쓴 설명',
+      expected: { name: '첫 이름', description: '소방 관련 데이터 카테고리' },
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('저장 중에도 「수정」 버튼이 초점을 지킨다 — 충돌 창이 닫힐 때 돌아갈 자리', async () => {
+    const server = fakeServer();
+    const gate = createGate();
+    server.state.putGate = gate.promise;
+    const { user } = renderCategories(server.handlers);
+    const dialog = await openEdit(user);
+    server.otherEdits();
+    await fill(user, nameInput(dialog), '내 이름');
+    const submit = within(dialog).getByRole('button', { name: '수정' });
+    submit.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(server.state.puts).toHaveLength(1));
+
+    await waitFor(() => expect(submit).toHaveAttribute('aria-disabled', 'true'));
+    expect(submit).toBeEnabled();
+    expect(submit).toHaveFocus();
+    // 잠긴 동안 다시 눌러도 보내지 않는다
+    await user.keyboard('{Enter}');
+    gate.release();
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '계속 편집' }));
+
+    await waitFor(() => expect(submit).toHaveFocus());
+    expect(server.state.puts).toHaveLength(1);
+  });
+
+  it('저장 중에 이름을 비운 뒤 온 충돌에서 덮어쓰면 충돌 창이 닫히고 이름 칸에 오류와 포커스가 간다', async () => {
+    const server = fakeServer();
+    const gate = createGate();
+    server.state.putGate = gate.promise;
+    const { user } = renderCategories(server.handlers);
+    const dialog = await openEdit(user);
+    server.otherEdits();
+    await fill(user, nameInput(dialog), '내 이름');
+    await save(user, dialog);
+    await waitFor(() => expect(server.state.puts).toHaveLength(1));
+    await user.clear(nameInput(dialog));
+    gate.release();
+    const alert = await screen.findByRole('alertdialog');
+
+    await user.click(within(alert).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('카테고리 이름을 입력해주세요.');
+    await waitFor(() => expect(nameInput(dialog)).toHaveFocus());
+    expect(server.state.puts).toHaveLength(1);
+  });
+
+  it('「다시 불러오기」 조회가 실패하면 토스트로 알리고 충돌 창이 남는다', async () => {
+    const { alert, dialog, user, state } = await reachConflict();
+    state.listFails = true;
+    await user.click(within(alert).getByRole('button', { name: '다시 불러오기' }));
+
+    await findToast('목록 조회 실패');
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(nameInput(dialog)).toHaveValue('내 이름');
+  });
+});
+
+/**
  * 머무는 동안의 동기화(WD-1600) — 다른 세션이 만든 카테고리가 화면을 떠나지 않고도 60초 안팎에 보여야 한다.
  * fake timers 는 이 describe 안에서만 켠다(shouldAdvanceTime — MSW·Testing Library 의 실제 대기가 멈추지 않게). 끝나면 실제 시계로 되돌린다.
  */

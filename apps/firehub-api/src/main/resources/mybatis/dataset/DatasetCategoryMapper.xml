@@ -24,6 +24,11 @@
     SELECT c.id, c.name, c.description FROM dataset_category c WHERE c.id = #{id}
   </select>
 
+  <!-- WD-1953: 편집 기준 비교용 행 잠금. flushCache — 같은 트랜잭션에서 다시 불러도 잠금 문장이 나간다. -->
+  <select id="lockById" resultType="java.lang.Long" flushCache="true">
+    SELECT c.id FROM dataset_category c WHERE c.id = #{id} FOR UPDATE
+  </select>
+
   <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
     INSERT INTO dataset_category (name, description)
     VALUES (#{name}, #{description,jdbcType=VARCHAR})

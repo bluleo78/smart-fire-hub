@@ -150,11 +150,21 @@ export interface UpdateColumnRequest {
   isIndexed?: boolean;
   isPrimaryKey?: boolean;
   description?: string;
+  /** 수정 창에서 본 값(WD-1953) — 그사이 바뀌었으면 서버가 409 EDIT_CONFLICT. 없으면 비교하지 않는다(덮어쓰기) */
+  expected?: ColumnEditBase;
 }
+
+/** 필드 수정의 충돌 비교 기준 7칸(WD-1953) — 「필드 수정」 창에서 고치거나 함께 보내는 값 */
+export type ColumnEditBase = Pick<
+  DatasetColumnResponse,
+  'columnName' | 'displayName' | 'dataType' | 'maxLength' | 'isNullable' | 'isIndexed' | 'description'
+>;
 
 export interface CategoryRequest {
   name: string;
   description?: string;
+  /** 수정 창을 열 때 본 값(WD-1953) — 그사이 바뀌었으면 서버가 409 EDIT_CONFLICT. 없으면 비교하지 않는다(덮어쓰기) */
+  expected?: { name: string; description: string | null };
 }
 
 export interface DataQueryResponse {

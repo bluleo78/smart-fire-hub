@@ -55,6 +55,11 @@
     SELECT <include refid="columnList"/> FROM dataset_column c WHERE c.id = #{id}
   </select>
 
+  <!-- WD-1953: 편집 기준 비교용 행 잠금. flushCache — 같은 트랜잭션에서 다시 불러도 잠금 문장이 나간다. -->
+  <select id="lockById" resultType="java.lang.Long" flushCache="true">
+    SELECT c.id FROM dataset_column c WHERE c.id = #{id} FOR UPDATE
+  </select>
+
   <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
     INSERT INTO dataset_column
       (dataset_id, column_name, display_name, data_type, max_length, is_nullable, is_indexed, description, column_order, is_primary_key)

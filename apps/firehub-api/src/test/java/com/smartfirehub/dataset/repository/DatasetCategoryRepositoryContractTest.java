@@ -62,6 +62,16 @@ public abstract class DatasetCategoryRepositoryContractTest extends TenantPairCo
   }
 
   @Test
+  @DisplayName("lockById — 있는 행은 true, 없거나 다른 테넌트 행은 false(WD-1953)")
+  void lockById() {
+    CategoryResponse c = inA(() -> repository().save(prefix + "-lock", null));
+
+    assertThat(inA(() -> repository().lockById(c.id()))).isTrue();
+    assertThat(inA(() -> repository().lockById(-1L))).isFalse();
+    assertThat(inB(() -> repository().lockById(c.id()))).isFalse();
+  }
+
+  @Test
   @DisplayName("같은 이름을 두 번 저장하면 DuplicateKeyException")
   void save_duplicateName_throwsDuplicateKey() {
     inA(() -> repository().save(prefix + "-dup", null));

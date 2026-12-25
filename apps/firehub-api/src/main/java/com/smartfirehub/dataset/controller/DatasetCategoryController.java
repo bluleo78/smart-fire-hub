@@ -44,7 +44,11 @@ public class DatasetCategoryController {
       @Valid @RequestBody CategoryRequest request,
       Authentication authentication) {
     categoryService.updateCategory(
-        id, request.name(), request.description(), (Long) authentication.getPrincipal());
+        id,
+        request.name(),
+        request.description(),
+        request.expected(),
+        (Long) authentication.getPrincipal());
     return ResponseEntity.noContent().build();
   }
 

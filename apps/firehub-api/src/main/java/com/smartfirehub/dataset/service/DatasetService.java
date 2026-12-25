@@ -1148,6 +1148,12 @@ public class DatasetService {
       writeLock.lockStructure(dataset.tableName());
     }
 
+    // WD-1953: 편집 기준이 있으면 필드 행을 잠근 뒤 읽는다 — 설명·표시명만 고치는 저장은 데이터셋 행을 잠그지 않으므로 필드 행에서 줄
+    // 세운다. 잠금 전에는 이 필드를 읽지 않는다(MyBatis 로컬 캐시). 없는 필드는 아래 조회가 알린다.
+    if (request.expected() != null) {
+      columnRepository.lockById(columnId);
+    }
+
     DatasetColumnResponse column =
         columnRepository
             .findById(columnId)
@@ -1161,6 +1167,9 @@ public class DatasetService {
     if (!columnDatasetId.equals(datasetId)) {
       throw new IllegalArgumentException("이 데이터셋의 필드가 아닙니다: " + columnId);
     }
+
+    // WD-1953: 타입·중복 이름·데이터 유무 검증보다 앞 — 옛 화면의 저장은 검증 오류가 아니라 충돌로 알린다.
+    requireExpectedColumn(request, column);
 
     // WD-636: 생성·추가와 같은 정준 타입 집합·예외·문구(400) — 입력값의 제어·서식 문자는 지우고, 빈 타입("")은 「데이터 타입을
     // 입력하세요」로 안내한다(이 요청은 모든 항목이 선택이라 @NotBlank 를 걸 수 없다). 정준 타입은 요청 record 가 이미 대문자로 맞췄다.
@@ -1370,6 +1379,41 @@ public class DatasetService {
     if (typeChanging || sizeChanging) {
       tableGraphSync.request(datasetId);
     }
+  }
+
+  /** 필드 편집 충돌 문구(WD-1953). */
+  private static final String COLUMN_CONFLICT_MESSAGE =
+      "이 필드는 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.";
+
+  /**
+   * 저장이 바꾸려는 칸을 화면이 본 뒤 남도 바꿨으면 409(WD-1953). 요청에 싣지 않은(null) 칸은 바꾸지 않으므로 건너뛴다. 기준이 없으면 비교하지 않는다.
+   */
+  private static void requireExpectedColumn(
+      UpdateColumnRequest request, DatasetColumnResponse current) {
+    UpdateColumnRequest.Expected expected = request.expected();
+    if (expected == null) {
+      return;
+    }
+    if (overwritesOthersChange(request.columnName(), expected.columnName(), current.columnName())
+        || overwritesOthersChange(
+            request.displayName(), expected.displayName(), current.displayName())
+        || overwritesOthersChange(request.dataType(), expected.dataType(), current.dataType())
+        || overwritesOthersChange(request.maxLength(), expected.maxLength(), current.maxLength())
+        || overwritesOthersChange(request.isNullable(), expected.isNullable(), current.isNullable())
+        || overwritesOthersChange(request.isIndexed(), expected.isIndexed(), current.isIndexed())
+        || overwritesOthersChange(
+            request.description(), expected.description(), current.description())) {
+      throw new EditConflictException(COLUMN_CONFLICT_MESSAGE);
+    }
+  }
+
+  /** 요청에 실린 값도 화면이 본 값도 지금 값과 다른가. null 과 빈 글은 같다. */
+  private static boolean overwritesOthersChange(Object requested, Object seen, Object current) {
+    if (requested == null) {
+      return false;
+    }
+    String now = Objects.toString(current, "");
+    return !requested.toString().equals(now) && !Objects.toString(seen, "").equals(now);
   }
 
   /** 필드 수정 감사의 바뀐 항목 키 → 설명용 라벨(WD-463). */

@@ -23,6 +23,9 @@ public interface DatasetColumnMapper {
   /** 생성 키는 {@link ColumnInsert#setId} 로 돌려받는다. */
   int insert(ColumnInsert row);
 
+  /** 컬럼 행을 FOR UPDATE 로 잠그고 id 를 돌려준다. 없으면 null. */
+  Long lockById(@Param("id") Long id);
+
   /**
    * 부분 수정. null 인 항목은 기존 값을 보존한다. {@code clearMaxLength} 가 true 면 max_length 를 NULL 로 만든다(VARCHAR →
    * TEXT 등 — 값이 함께 와도 NULL 이 이긴다, jOOQ 구현과 같다).

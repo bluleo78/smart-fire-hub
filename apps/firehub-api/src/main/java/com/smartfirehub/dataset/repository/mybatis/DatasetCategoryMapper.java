@@ -19,6 +19,9 @@ public interface DatasetCategoryMapper {
   /** id 로 카테고리 한 건. 없으면 null. */
   CategoryResponse selectById(@Param("id") Long id);
 
+  /** 카테고리 행을 FOR UPDATE 로 잠그고 id 를 돌려준다. 없으면 null. */
+  Long lockById(@Param("id") Long id);
+
   /** 카테고리를 넣고 생성된 id 를 {@code insert.id} 에 채운다. */
   int insert(CategoryInsert insert);
 

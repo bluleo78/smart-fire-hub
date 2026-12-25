@@ -17,6 +17,14 @@ public interface DatasetCategoryRepository {
   /** id 로 카테고리 한 건을 조회한다. 없으면 빈 값. */
   Optional<CategoryResponse> findById(Long id);
 
+  /**
+   * 카테고리 행을 트랜잭션 끝까지 잠근다(FOR UPDATE, WD-1953) — 편집 기준 비교와 저장 사이에 다른 저장이 끼어들지 못하게 한다. 호출자 트랜잭션 안에서
+   * 불러야 한다.
+   *
+   * @return 행이 없으면(또는 다른 테넌트면) false
+   */
+  boolean lockById(Long id);
+
   /** 카테고리를 새로 저장하고 저장된 행을 돌려준다. */
   CategoryResponse save(String name, String description);
 

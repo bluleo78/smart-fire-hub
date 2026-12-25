@@ -54,6 +54,16 @@ public class JooqDatasetCategoryRepository implements DatasetCategoryRepository 
   }
 
   @Override
+  public boolean lockById(Long id) {
+    return dsl.select(DC_ID)
+        .from(DATASET_CATEGORY)
+        .where(DC_ID.eq(id))
+        .forUpdate()
+        .fetchOptional()
+        .isPresent();
+  }
+
+  @Override
   public CategoryResponse save(String name, String description) {
     return dsl.insertInto(DATASET_CATEGORY)
         .set(DC_NAME, name)
