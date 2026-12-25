@@ -14,8 +14,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * pipeline_execution 90일 이상 누적된 COMPLETED 행을 자동 정리.
  *
  * <p>- 매일 자정 (KST) 실행. 둘 다 env override 가능. - 정책: created_at < (now - retentionDays) AND status =
- * 'COMPLETED'. - FAILED 는 보존 — 디버깅·재시도 단서. - 자식 trigger_event 는 FK ON DELETE CASCADE (V59) 로 자동 정리.
- * - 운영자가 손으로 DELETE 치는 작업을 제거 (#223).
+ * 'COMPLETED'. 단, 파이프라인마다 가장 늦은 COMPLETED 하나는 보존 — 활동 피드가 옛 실패의 해결 여부를 이 행으로 정한다(WD-2014). - FAILED
+ * 는 보존 — 디버깅·재시도 단서. - 자식 trigger_event 는 FK ON DELETE CASCADE (V59) 로 자동 정리. - 운영자가 손으로 DELETE 치는
+ * 작업을 제거 (#223).
  */
 @Slf4j
 @Component

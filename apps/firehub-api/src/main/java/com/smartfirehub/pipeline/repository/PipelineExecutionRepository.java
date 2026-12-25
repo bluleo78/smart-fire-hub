@@ -235,8 +235,10 @@ public interface PipelineExecutionRepository {
   /**
    * 보존 기간이 지난 COMPLETED 실행 행을 지운다(TTL 정리 잡용).
    *
-   * <p>정책: created_at &lt; cutoff AND status = 'COMPLETED'. FAILED 는 디버깅·재시도 단서라 남긴다. 자식
-   * trigger_event 는 FK ON DELETE CASCADE 로 함께 정리된다. 호출자(PipelineExecutionTtlJob)가
+   * <p>정책: created_at &lt; cutoff AND status = 'COMPLETED'. FAILED 는 디버깅·재시도 단서라 남긴다. 단, 파이프라인마다
+   * 가장 늦은 COMPLETED(생성 시각, 같으면 큰 id — {@code DashboardStatsRepository.LatestSuccess} 와 같은 순서)
+   * 하나는 오래돼도 남긴다. 활동 피드가 옛 실패의 해결 여부를 그 뒤의 성공으로 정하므로, 마지막 성공을 지우면 해결된 실패가 다시 미해결이 된다(WD-2014).
+   * 자식 trigger_event 는 FK ON DELETE CASCADE 로 함께 정리된다. 호출자(PipelineExecutionTtlJob)가
    * TransactionTemplate 으로 연 트랜잭션에 합류한다.
    *
    * @param cutoff 이 시각보다 먼저 만들어진 행이 대상

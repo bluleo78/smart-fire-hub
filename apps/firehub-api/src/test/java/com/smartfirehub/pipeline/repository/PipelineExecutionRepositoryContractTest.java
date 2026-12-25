@@ -1014,10 +1014,16 @@ public abstract class PipelineExecutionRepositoryContractTest extends TenantPair
     long oldStep = step(oldDone, "COMPLETED");
     long oldFailed = exec(pipelineA, "FAILED", now(), now());
     fx.setExecutionField(oldFailed, "created_at", old);
+    // 더 늦은 성공이 있는 최근 행 — 마지막 성공이라서가 아니라 기준 시각 때문에 남는지 본다(WD-2014).
     long recentDone = exec(pipelineA, "COMPLETED", now(), now());
-    fx.setExecutionField(recentDone, "created_at", now());
+    fx.setExecutionField(recentDone, "created_at", now().minusHours(2));
+    long latestDone = exec(pipelineA, "COMPLETED", now(), now());
+    fx.setExecutionField(latestDone, "created_at", now());
+    // 다른 테넌트에도 더 늦은 성공을 둔다 — 옛 행이 테넌트 격리 때문에 남는지 본다.
     long otherOld = exec(pipelineB, "COMPLETED", now(), now());
     fx.setExecutionField(otherOld, "created_at", old);
+    long otherLatest = exec(pipelineB, "COMPLETED", now(), now());
+    fx.setExecutionField(otherLatest, "created_at", now());
 
     int deleted = inA(() -> repository().deleteCompletedCreatedBefore(now().minusDays(1)));
     assertThat(deleted).isEqualTo(1);
@@ -1025,6 +1031,39 @@ public abstract class PipelineExecutionRepositoryContractTest extends TenantPair
     assertThat(fx.stepExecutionStored(oldStep)).as("스텝 실행은 FK CASCADE 로 함께 지워진다").isNull();
     assertThat(stored(oldFailed)).isNotNull();
     assertThat(stored(recentDone)).isNotNull();
+    assertThat(stored(latestDone)).isNotNull();
     assertThat(stored(otherOld)).isNotNull();
+  }
+
+  @Test
+  @DisplayName(
+      "deleteCompletedCreatedBefore — 파이프라인마다 가장 늦은 성공(생성 시각, 같으면 큰 id) 하나는 오래돼도 남긴다 (WD-2014)")
+  void deleteCompletedCreatedBefore_keepsLatestSuccessPerPipeline() {
+    LocalDateTime old = now().minusDays(10);
+    // pipelineA: 늦은 성공이 id 는 더 작다 — 생성 시각이 이긴다. 뒤의 실패·진행 중은 성공을 대신하지 않는다.
+    long latest = exec(pipelineA, "COMPLETED", now(), now());
+    fx.setExecutionField(latest, "created_at", old);
+    long earlier = exec(pipelineA, "COMPLETED", now(), now());
+    fx.setExecutionField(earlier, "created_at", old.minusDays(1));
+    long laterFailed = exec(pipelineA, "FAILED", now(), now());
+    fx.setExecutionField(laterFailed, "created_at", old.plusDays(1));
+    long laterRunning = exec(pipelineA, "RUNNING", now(), now());
+    fx.setExecutionField(laterRunning, "created_at", old.plusDays(2));
+    // 같은 테넌트의 둘째 파이프라인: 생성 시각이 같으면 id 가 큰 것이 남는다.
+    long pipelineA2 = fx.createPipeline(tenantA, prefix + "-pa2", true);
+    long tieLow = exec(pipelineA2, "COMPLETED", now(), now());
+    fx.setExecutionField(tieLow, "created_at", old);
+    long tieHigh = exec(pipelineA2, "COMPLETED", now(), now());
+    fx.setExecutionField(tieHigh, "created_at", old);
+
+    int deleted = inA(() -> repository().deleteCompletedCreatedBefore(now().minusDays(1)));
+
+    assertThat(deleted).isEqualTo(2);
+    assertThat(stored(latest)).isNotNull();
+    assertThat(stored(earlier)).isNull();
+    assertThat(stored(laterFailed)).isNotNull();
+    assertThat(stored(laterRunning)).isNotNull();
+    assertThat(stored(tieLow)).isNull();
+    assertThat(stored(tieHigh)).isNotNull();
   }
 }

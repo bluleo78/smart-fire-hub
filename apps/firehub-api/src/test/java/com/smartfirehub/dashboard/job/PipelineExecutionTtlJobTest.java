@@ -65,6 +65,10 @@ class PipelineExecutionTtlJobTest extends IntegrationTestBase {
                   .returning(PIPELINE.ID)
                   .fetchOne()
                   .getId();
+
+          // 더 늦은 성공을 늘 하나 둔다 — 파이프라인의 마지막 성공은 오래돼도 남으므로(WD-2014), 이것이 없으면 시험할 행이
+          // 보존 기간과 상관없이 남는다.
+          insertExecution(LocalDateTime.now().minusDays(1), "COMPLETED");
         });
   }
 

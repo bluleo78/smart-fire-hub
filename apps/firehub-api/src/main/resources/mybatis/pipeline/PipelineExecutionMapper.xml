@@ -301,10 +301,16 @@
      ORDER BY pse.id ASC
   </select>
 
+  <!-- 파이프라인마다 가장 늦은 성공(생성 시각, 같으면 큰 id)은 남긴다 — 활동 피드가 옛 실패의 해결 여부를 그 행으로 정한다(WD-2014). jOOQ 와 같다. -->
   <delete id="deleteCompletedCreatedBefore">
     DELETE FROM pipeline_execution
      WHERE created_at &lt; #{cutoff}
        AND status = 'COMPLETED'
+       AND EXISTS (SELECT 1 FROM pipeline_execution newer
+                    WHERE newer.pipeline_id = pipeline_execution.pipeline_id
+                      AND newer.status = 'COMPLETED'
+                      AND (newer.created_at &gt; pipeline_execution.created_at
+                           OR (newer.created_at = pipeline_execution.created_at AND newer.id &gt; pipeline_execution.id)))
   </delete>
 
 </mapper>

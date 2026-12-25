@@ -275,6 +275,9 @@ class CleanupSchedulerTenantTest extends IntegrationTestBase {
         inTenant(tenantA, () -> insertExecution(pipelineA, userA, daysAgo(100), "COMPLETED"));
     Long oldB =
         inTenant(tenantB, () -> insertExecution(pipelineB, userB, daysAgo(100), "COMPLETED"));
+    // 마지막 성공은 남기므로, 만료 행이 마지막이 아니도록 더 늦은 성공을 둔다(프로브를 켜기 전에 심는다).
+    inTenant(tenantA, () -> insertExecution(pipelineA, userA, daysAgo(1), "COMPLETED"));
+    inTenant(tenantB, () -> insertExecution(pipelineB, userB, daysAgo(1), "COMPLETED"));
 
     ReflectionTestUtils.setField(pipelineExecutionTtlJob, "retentionDays", 90);
     probe.arm();
@@ -287,6 +290,8 @@ class CleanupSchedulerTenantTest extends IntegrationTestBase {
 
     Long freshA =
         inTenant(tenantA, () -> insertExecution(pipelineA, userA, daysAgo(1), "COMPLETED"));
+    // 더 늦은 성공을 둔다 — freshA 가 마지막 성공이라서가 아니라 보존 기간 안이라서 남는지 본다(WD-2014).
+    inTenant(tenantA, () -> insertExecution(pipelineA, userA, daysAgo(0), "COMPLETED"));
     pipelineExecutionTtlJob.runScheduled();
     assertThat(executionExists(tenantA, freshA)).as("보존 기간 내 실행은 남아야 한다").isTrue();
   }
