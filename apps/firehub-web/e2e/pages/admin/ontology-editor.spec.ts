@@ -1006,7 +1006,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
       },
     );
 
-    await page.getByTestId('property-row-1').getByLabel('Damage 속성 삭제').click();
+    await page.getByTestId('property-row-1').getByLabel('Damage.피해액 속성 삭제').click();
     await page.getByRole('alertdialog').getByRole('button', { name: '삭제' }).click();
     await expect(page.getByTestId('property-row-1')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Damage 속성 추가' })).toBeFocused();
@@ -1019,7 +1019,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     await openInspector(page, 4); // Damage.피해액(id=1)
     const held = await holdApi(page, 'DELETE', '/api/v1/ontology/1/entity-types/4/properties/1', 200, createVersionOnly());
 
-    const deleteButton = page.getByTestId('property-row-1').getByLabel('Damage 속성 삭제');
+    const deleteButton = page.getByTestId('property-row-1').getByLabel('Damage.피해액 속성 삭제');
     await deleteButton.click();
     await page.getByRole('alertdialog').getByRole('button', { name: '삭제' }).click();
     await expect.poll(() => held.requests.length).toBe(1);
@@ -1105,7 +1105,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
   }) => {
     await openInspector(page, 4); // Damage.피해액(id=1)
 
-    const button = page.getByTestId('property-row-1').getByRole('button', { name: 'Damage 속성 삭제' });
+    const button = page.getByTestId('property-row-1').getByRole('button', { name: 'Damage.피해액 속성 삭제' });
     // 처음 열 때(창을 새로 만든다)와 다시 열 때 모두 돌아와야 한다
     for (let i = 0; i < 2; i += 1) {
       await button.click();
@@ -1137,9 +1137,9 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     );
 
     const row = page.getByTestId('property-row-1');
-    await row.getByRole('button', { name: 'Damage 속성 삭제' }).focus();
+    await row.getByRole('button', { name: 'Damage.피해액 속성 삭제' }).focus();
     await page.keyboard.press('Tab');
-    await expect(row.getByRole('combobox', { name: 'Damage 속성 타입' })).toBeFocused();
+    await expect(row.getByRole('combobox', { name: 'Damage.피해액 속성 타입' })).toBeFocused();
     await page.keyboard.press('d');
     await expect.poll(() => payload).toEqual({ dataType: 'date', expected: { dataType: 'number' } });
   });
@@ -1163,7 +1163,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
 
     // 그 사이 기존 속성(id=1)을 즉시 응답으로 삭제한다.
     await mockApi(page, 'DELETE', '/api/v1/ontology/1/entity-types/4/properties/1', createVersionOnly());
-    await page.getByTestId('property-row-1').getByLabel('Damage 속성 삭제').click();
+    await page.getByTestId('property-row-1').getByLabel('Damage.피해액 속성 삭제').click();
     await page.getByRole('alertdialog').getByRole('button', { name: '삭제' }).click();
     await expect(page.getByTestId('property-row-1')).toHaveCount(0);
 
@@ -1241,7 +1241,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     };
 
     await page.getByTestId('outline-entity-4').click();
-    await page.getByTestId('property-row-1').getByLabel(`${longType} 속성 삭제`).click();
+    await page.getByTestId('property-row-1').getByLabel(`${longType}.${longProp} 속성 삭제`).click();
     await expect(page.getByRole('alertdialog')).toContainText(longProp);
     await expectNoOverflow();
     await page.getByRole('alertdialog').getByRole('button', { name: '취소' }).click();
@@ -1387,13 +1387,13 @@ test.describe('EntityInspector — 속성 행 폭(WD-188)', () => {
 
     // 기존 속성 행 — 이름 전체가 글자 영역 안에 들어가고, 자료형 「number」가 잘리지 않는다.
     const row = page.getByTestId('property-row-1');
-    const nameInput = row.getByLabel('Damage 속성 이름');
+    const nameInput = row.getByLabel('Damage.construction_year 속성 이름');
     await expect(nameInput).toHaveValue('construction_year');
     const name = await textFits(nameInput);
     expect(name.textWidth).toBeLessThanOrEqual(name.contentWidth);
     expect(name.scrollWidth).toBeLessThanOrEqual(name.clientWidth);
 
-    const typeValue = row.getByLabel('Damage 속성 타입').locator('[data-slot="select-value"]');
+    const typeValue = row.getByLabel('Damage.construction_year 속성 타입').locator('[data-slot="select-value"]');
     await expect(typeValue).toHaveText('number');
     const type = await textFits(typeValue);
     expect(type.textWidth).toBeLessThanOrEqual(type.contentWidth);

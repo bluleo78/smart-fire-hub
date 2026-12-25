@@ -324,12 +324,12 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
       expect(screen.getByLabelText('새 속성 이름')).toHaveValue('');
     });
 
-    await fill(user, within(row()).getByLabelText('Damage 속성 이름'), '피해액수정');
+    await fill(user, within(row()).getByLabelText('Damage.피해액 속성 이름'), '피해액수정');
     await user.tab();
     await waitFor(() => expect(update.requests).toHaveLength(1));
     expect(update.requests[0]).toEqual({ name: '피해액수정', expected: { name: '피해액' } });
 
-    await user.click(within(row()).getByLabelText('Damage 속성 삭제'));
+    await user.click(await within(row()).findByLabelText('Damage.피해액수정 속성 삭제'));
     // #419 — 속성 삭제도 확인 다이얼로그를 거친 뒤에만 요청이 나간다 — 창이 뜬 뒤 늦게 나가는 요청까지 본다(동기 0건 단언은 늦은 요청을 놓친다)
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
     await expectNoRequest(del.requests);
@@ -342,7 +342,7 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
 
   it('속성 삭제 버튼은 확인 창을 여는 버튼으로 알려지고, 취소 뒤 다시 열 수 있다(WD-1742)', async () => {
     const { user } = await openEntity(4);
-    const button = within(screen.getByTestId('property-row-1')).getByRole('button', { name: 'Damage 속성 삭제' });
+    const button = within(screen.getByTestId('property-row-1')).getByRole('button', { name: 'Damage.피해액 속성 삭제' });
     expect(button).toHaveAttribute('aria-haspopup', 'dialog');
     expect(button).toHaveAttribute('aria-expanded', 'false');
     await user.click(button);
@@ -357,7 +357,7 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
 
   it('자료형 칸은 초점을 받기 전에는 목록을 만들지 않지만 값은 보인다(WD-1742)', async () => {
     const { user } = await openEntity(4);
-    const trigger = within(screen.getByTestId('property-row-1')).getByRole('combobox', { name: 'Damage 속성 타입' });
+    const trigger = within(screen.getByTestId('property-row-1')).getByRole('combobox', { name: 'Damage.피해액 속성 타입' });
     expect(trigger).toHaveTextContent('number');
     // 아래 「새 속성」 폼의 목록만 있다 — 속성 행의 목록은 아직 없다
     expect(mountedSelectItems.get('date')).toBe(1);
@@ -441,7 +441,7 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
   it('속성 단위를 비우면 unit: ""가 나간다(null 아님)', async () => {
     const patch = captureOntologyWrite('patch', `${PROP}/1`, { body: createPropertyMutation({ id: 1, name: '피해액', description: '추정 재산 피해액(원)', dataType: 'number', unit: null }) });
     const { user } = await openEntity(4, [patch.handler]);
-    await fill(user, within(row()).getByLabelText('Damage 속성 단위'), '');
+    await fill(user, within(row()).getByLabelText('Damage.피해액 속성 단위'), '');
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(1));
     // null 이면 PATCH 의미론상 「변경 없음」이라 서버가 지우지 않는다 — 반드시 빈 문자열이어야 한다
@@ -451,7 +451,7 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
   it('예약어 속성명은 API 호출 없이 로컬에서 차단되고 aria-invalid + aria-describedby 가 붙는다', async () => {
     const patch = captureOntologyWrite('patch', `${PROP}/1`, { body: createPropertyMutation({ id: 1, name: 'type', description: '', dataType: 'number', unit: null }) });
     const { user } = await openEntity(4, [patch.handler]);
-    const input = within(row()).getByLabelText('Damage 속성 이름');
+    const input = within(row()).getByLabelText('Damage.피해액 속성 이름');
     await fill(user, input, 'type'); // Neo4j 예약 필드
     await user.tab();
     await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
@@ -472,18 +472,18 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
   // WD-1879: 예약 전에 저장된 이름은 오류가 아니지만 값이 버려지므로 행에 안내를 보이고, 이름을 바꾸면 사라진다.
   it('예약 이름으로 저장돼 있던 속성은 저장을 막지 않는 안내를 보인다', async () => {
     const { patch, user } = await openReserved('ontologyId');
-    const input = within(row()).getByLabelText('Damage 속성 이름');
+    const input = within(row()).getByLabelText('Damage.ontologyId 속성 이름');
     expect(input).toHaveAccessibleDescription(/값이 적재되지 않습니다/);
     expect(input).not.toHaveAttribute('aria-invalid');
     // 이름이 아닌 칸의 저장은 그대로 나간다
-    await fill(user, within(row()).getByLabelText('Damage 속성 단위'), '천원');
+    await fill(user, within(row()).getByLabelText('Damage.ontologyId 속성 단위'), '천원');
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(1));
   });
 
   it('예약 이름 속성의 이름을 바꿔 저장하면 안내가 사라진다', async () => {
     const { patch, user } = await openReserved('피해코드');
-    await fill(user, within(row()).getByLabelText('Damage 속성 이름'), '피해코드');
+    await fill(user, within(row()).getByLabelText('Damage.ontologyId 속성 이름'), '피해코드');
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(1));
     await waitFor(() => expect(within(row()).queryByText(/값이 적재되지 않습니다/)).not.toBeInTheDocument());
@@ -955,7 +955,7 @@ describe('온톨로지 편집기 — 데이터셋 매핑 사용처 삭제 차단
       }),
     });
     await settled(view);
-    await view.user.click(within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 삭제'));
+    await view.user.click(within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 삭제'));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByTestId('delete-mapping-usage')).toHaveTextContent(
       '이 속성은 「화재사건표」 데이터셋과 볼 수 없는 데이터셋 1개의 매핑에서 사용 중이라 삭제할 수 없습니다. 매핑에서 먼저 빼 주세요.',
@@ -985,7 +985,7 @@ describe('온톨로지 편집기 — 데이터셋 매핑 사용처 삭제 차단
       body: { status: 409, error: 'Conflict', code: 'ONTOLOGY_ELEMENT_IN_USE_BY_MAPPING', message },
     });
     const view = await openEntity(4, [del.handler]);
-    await view.user.click(within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 삭제'));
+    await view.user.click(within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 삭제'));
     await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByTestId('property-row-1')).toBeInTheDocument(); // 속성은 그대로 남는다
@@ -1002,7 +1002,7 @@ describe('온톨로지 편집기 — 데이터셋 매핑 사용처 삭제 차단
       body: { status: 409, error: 'Conflict', code: 'ONTOLOGY_PROPERTY_TYPE_CONFLICTS_WITH_MAPPING', message },
     });
     const view = await openEntity(4, [patch.handler]);
-    const typeSelect = within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 타입');
+    const typeSelect = within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 타입');
     expect(typeSelect).toHaveTextContent('number');
     await view.user.click(typeSelect);
     await view.user.click(await screen.findByRole('option', { name: 'date' }));
@@ -1042,7 +1042,7 @@ describe('온톨로지 편집기 — 매핑 사용처는 캐시하고 삭제 확
 
   it.each([
     ['타입', openEntity, 2, () => screen.getByTestId('entity-delete-trigger')],
-    ['속성', openEntity, 4, () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 삭제')],
+    ['속성', openEntity, 4, () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 삭제')],
     ['관계', openRelation, 4, () => screen.getByTestId('relation-delete-trigger')],
   ])('%s 삭제 확인 창을 열면 사용처를 다시 묻는다', async (_kind, opener, id, trigger) => {
     const usage = countingUsage();
@@ -1095,7 +1095,7 @@ describe('온톨로지 편집기 — 인스펙터 오류 role=alert(WD-1683)', (
 
   it('속성 이름을 예약어로 바꾸면 오류가 role=alert 로 알려진다', async () => {
     const { user } = await openEntity(4);
-    const input = within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 이름');
+    const input = within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 이름');
     await fill(user, input, 'type');
     await user.tab();
     expect(await screen.findByRole('alert')).toHaveTextContent('예약어');
@@ -1141,12 +1141,12 @@ describe('온톨로지 편집기 — 속성 칸의 보이는 라벨(WD-1780)', (
     await openEntity(4, [], { schemas: { 1: schema } });
 
     const roots: HTMLElement[] = [];
-    for (const { id } of properties) {
+    for (const { id, name } of properties) {
       const row = screen.getByTestId(`property-row-${id}`);
-      expectLabelled(row, '이름', `property-name-${id}`, 'Damage 속성 이름');
-      expectLabelled(row, '타입', `property-type-${id}`, 'Damage 속성 타입');
-      expectLabelled(row, '단위', `property-unit-${id}`, 'Damage 속성 단위');
-      expectLabelled(row, '설명', `property-description-${id}`, 'Damage 속성 설명');
+      expectLabelled(row, '이름', `property-name-${id}`, `Damage.${name} 속성 이름`);
+      expectLabelled(row, '타입', `property-type-${id}`, `Damage.${name} 속성 타입`);
+      expectLabelled(row, '단위', `property-unit-${id}`, `Damage.${name} 속성 단위`);
+      expectLabelled(row, '설명', `property-description-${id}`, `Damage.${name} 속성 설명`);
       roots.push(row);
     }
 
@@ -1172,12 +1172,12 @@ describe('온톨로지 편집기 — 속성 칸의 보이는 라벨(WD-1780)', (
 
     const row = screen.getByTestId('property-row-11');
     const form = screen.getByTestId('add-property-form');
-    await user.clear(within(row).getByLabelText('Damage 속성 이름'));
+    await user.clear(within(row).getByLabelText('Damage.피해액 속성 이름'));
     await user.tab();
     await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
 
     for (const [root, name] of [
-      [row, 'Damage 속성 이름'],
+      [row, 'Damage.피해액 속성 이름'],
       [form, '새 속성 이름'],
     ] as const) {
       const input = within(root).getByLabelText(name);
@@ -1187,8 +1187,56 @@ describe('온톨로지 편집기 — 속성 칸의 보이는 라벨(WD-1780)', (
       expect(line.nextElementSibling).toBe(alert);
       expect(input).toHaveAttribute('aria-describedby', alert.id);
     }
-    expect(within(row).getByRole('button', { name: 'Damage 속성 삭제' }).parentElement).toBe(
-      within(row).getByLabelText('Damage 속성 이름').parentElement,
+    expect(within(row).getByRole('button', { name: 'Damage.피해액 속성 삭제' }).parentElement).toBe(
+      within(row).getByLabelText('Damage.피해액 속성 이름').parentElement,
     );
+  });
+});
+
+// WD-1989: 속성이 여럿이면 접근 이름만으로 어느 속성의 칸·삭제 버튼인지 가려야 한다.
+describe('온톨로지 편집기 — 속성 행의 접근 이름(WD-1989)', () => {
+  const properties = [
+    { id: 11, name: 'severity', description: '', dataType: 'text' as const, unit: null },
+    { id: 12, name: 'origin', description: '', dataType: 'text' as const, unit: null },
+  ];
+  const base = createOntologySchema();
+  const schema = { ...base, entities: base.entities.map((e) => (e.id === 3 ? { ...e, properties } : e)) };
+
+  /** 루트 안에 그 대상(타입.속성)의 네 칸과 삭제 버튼이 접근 이름으로 있는지 본다. */
+  const expectNamed = (root: HTMLElement, target: string) => {
+    const scope = within(root);
+    for (const label of ['이름', '단위', '설명']) expect(scope.getByRole('textbox', { name: `${target} 속성 ${label}` })).toBeInTheDocument();
+    expect(scope.getByRole('combobox', { name: `${target} 속성 타입` })).toBeInTheDocument();
+    expect(scope.getByRole('button', { name: `${target} 속성 삭제` })).toBeInTheDocument();
+  };
+
+  it('속성이 둘이면 칸과 삭제 버튼의 접근 이름이 속성마다 다르다', async () => {
+    await openEntity(3, [], { schemas: { 1: schema } });
+    const inspector = screen.getByTestId('entity-inspector');
+    for (const { name } of properties) expectNamed(inspector, `Cause.${name}`);
+  });
+
+  it('이름을 고치는 동안에는 저장된 이름으로, 저장한 뒤에는 새 이름으로 불린다', async () => {
+    const gate = createGate();
+    const patch = captureOntologyWrite('patch', `${ET}/3/properties/11`, {
+      body: createPropertyMutation({ id: 11, name: 'level', description: '', dataType: 'text', unit: null }),
+      gate: gate.promise,
+    });
+    const { user } = await openEntity(3, [patch.handler], { schemas: { 1: schema } });
+    const row = screen.getByTestId('property-row-11');
+    const input = within(row).getByRole('textbox', { name: 'Cause.severity 속성 이름' });
+    const expectStoredName = () => expect(within(row).getByRole('button', { name: 'Cause.severity 속성 삭제' })).toBeInTheDocument();
+
+    await user.clear(input);
+    expectStoredName();
+    await user.type(input, 'level');
+    expectStoredName();
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+    expectStoredName();
+
+    gate.release();
+    await waitFor(() => expectNamed(row, 'Cause.level'));
+    expectNamed(screen.getByTestId('property-row-12'), 'Cause.origin');
   });
 });

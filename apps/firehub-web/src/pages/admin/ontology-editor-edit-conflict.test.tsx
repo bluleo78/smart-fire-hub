@@ -638,7 +638,7 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     ]);
     await fill(user, field('설명'), '타입 설명 새로');
     await user.tab();
-    const propDesc = within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 설명');
+    const propDesc = within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 설명');
     await fill(user, propDesc, '속성 설명 새로');
     await user.tab();
     await waitFor(() => expect(gates).toHaveLength(2));
@@ -664,7 +664,7 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     await user.tab();
     await waitFor(() => expect(reqs).toHaveLength(1));
     expect(reqs[0]).toEqual({ naming: '새 규칙', expected: { naming } });
-    const desc = within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 설명') as HTMLInputElement;
+    const desc = within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 설명') as HTMLInputElement;
     const before = desc.value;
     await fill(user, desc, '새 속성 설명');
     await user.tab();
@@ -2536,7 +2536,7 @@ describe('온톨로지 편집기 — 사라진 요소와 선택 상자의 실패
       return HttpResponse.json({ message: '실패' }, { status: 503 });
     });
     const { user } = await openEntity(4, [patch]);
-    const select = () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 타입');
+    const select = () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 타입');
     await chooseOption(user, select(), 'date');
     await screen.findByRole('button', { name: '재시도' });
     expect(select()).toHaveTextContent('date');
@@ -2587,7 +2587,7 @@ describe('온톨로지 편집기 — 사라진 요소와 선택 상자의 실패
   const typeRejected = () =>
     HttpResponse.json({ code: 'ONTOLOGY_PROPERTY_TYPE_CONFLICTS_WITH_MAPPING', message: '매핑과 맞지 않음' }, { status: 409 });
   const PROP1 = '/api/v1/ontology/1/entity-types/4/properties/1';
-  const dataType = () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 타입');
+  const dataType = () => within(screen.getByTestId('property-row-1')).getByLabelText('Damage.피해액 속성 타입');
 
   it('충돌 창의 덮어쓰기가 매핑 자료형 409 면 선택 상자가 원래 자료형으로 돌아간다', async () => {
     const patch = http.patch(PROP1, async ({ request }) =>
