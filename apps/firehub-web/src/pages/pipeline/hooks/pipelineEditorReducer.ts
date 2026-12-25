@@ -1,7 +1,7 @@
 import type { AiClassifyConfig, PipelineDetailResponse, PythonStepConfig } from '@/types/pipeline';
 
 import { wouldCreateCycle } from '../utils/cycle-detection';
-import { getLayoutedElements } from '../utils/dagre-layout';
+import { type CanvasSize, getLayoutedElements } from '../utils/dagre-layout';
 import { firstFocusableErrorField } from './errorFieldOrder';
 
 const generateId = (): string =>
@@ -82,6 +82,13 @@ export interface PipelineEditorState {
    * 타이밍(rAF 재시도) 대신 상태로 두어, 패널이 대상 필드를 실제로 렌더한 뒤(지연 로드되는 스크립트 편집기 포함) 소비한다.
    */
   focusRequest?: FocusRequest | null;
+  /**
+   * 캔버스가 마지막으로 알린 화면 크기(WD-1969) — 배치가 줄 수를 고르는 기준. undefined 는 아직 모름.
+   * 선택 필드라 기존 상태 리터럴·스냅샷은 그대로 둔다. 스냅샷 복원·재조회 반영에서도 지금 값을 지킨다.
+   */
+  canvasSize?: CanvasSize | null;
+  /** 서버 상세를 불러왔지만 아직 배치하지 않았다(WD-1969) — 캔버스 크기를 알게 되면 리듀서가 한 번 배치한다 */
+  layoutPending?: boolean;
 }
 
 // === 액션 타입 ===
@@ -103,6 +110,8 @@ export type EditorAction =
     }
   | { type: 'UPDATE_NODE_POSITION'; payload: { tempId: string; position: { x: number; y: number } } }
   | { type: 'AUTO_LAYOUT' }
+  // 캔버스가 잰 화면 크기(WD-1969) — 자리·변경 표시는 바꾸지 않고, 대기 중인 첫 배치만 하게 한다
+  | { type: 'SET_CANVAS_SIZE'; payload: CanvasSize }
   | { type: 'LOAD_FROM_API'; payload: PipelineDetailResponse }
   // updatedAt: 저장 응답의 새 버전(WD-353) — 재조회를 기다리지 않고 다음 저장의 기준으로 쓴다
   | { type: 'MARK_SAVED'; payload?: { pipelineId?: number; updatedAt?: string | null } }
@@ -148,7 +157,7 @@ export function createDefaultStep(position: { x: number; y: number }): EditorSte
 }
 
 export function applyAutoLayout(state: PipelineEditorState): PipelineEditorState {
-  if (state.steps.length === 0) return state;
+  if (state.steps.length === 0) return state.layoutPending ? { ...state, layoutPending: false } : state;
 
   const nodes = state.steps.map((step) => ({
     id: step.tempId,
@@ -165,10 +174,12 @@ export function applyAutoLayout(state: PipelineEditorState): PipelineEditorState
     })),
   );
 
-  const { nodes: layoutedNodes } = getLayoutedElements(nodes, edges);
+  // 노드 크기는 기본값 그대로(undefined), 캔버스 크기를 넘겨 이름이 읽히는 줄 수를 고르게 한다(WD-1969)
+  const { nodes: layoutedNodes } = getLayoutedElements(nodes, edges, 'LR', undefined, undefined, state.canvasSize);
 
   return {
     ...state,
+    layoutPending: false,
     steps: state.steps.map((step) => {
       const layouted = layoutedNodes.find((n) => n.id === step.tempId);
       return layouted ? { ...step, position: layouted.position } : step;
@@ -195,7 +206,8 @@ function normalizeLegacyApiUrl(
 }
 
 /**
- * 서버 상세 응답을 편집기 상태로 변환한다 (의존 관계는 스텝 이름 → tempId 로 다시 잇고 자동 배치한다).
+ * 서버 상세 응답을 편집기 상태로 변환한다 (의존 관계는 스텝 이름 → tempId 로 다시 잇는다).
+ * 배치는 여기서 하지 않고 layoutPending 으로 남긴다 — 캔버스 크기를 알아야 줄 수를 정할 수 있고, dagre 를 한 번만 돌리기 위해서다(WD-1969).
  * LOAD_FROM_API 와, 취소 기준 스냅샷을 만드는 usePipelineEditor 가 함께 쓴다 (#742).
  */
 export function buildStateFromDetail(detail: PipelineDetailResponse): PipelineEditorState {
@@ -246,9 +258,10 @@ export function buildStateFromDetail(detail: PipelineDetailResponse): PipelineEd
     isDirty: false,
     validationErrors: [],
     baseUpdatedAt: detail.updatedAt,
+    layoutPending: true,
   };
 
-  return applyAutoLayout(newState);
+  return newState;
 }
 
 // === 리듀서 ===
@@ -271,7 +284,43 @@ export function pipelineEditorReducer(
   state: PipelineEditorState,
   action: EditorAction,
 ): PipelineEditorState {
-  return dropStaleFocusRequest(reduceEditorAction(state, action));
+  let next = reduceEditorAction(state, action);
+  // 캔버스 크기는 편집 내용이 아니라 지금 화면 값이다 — 상태를 통째로 바꾸는 액션(불러오기·되돌리기)에서도 지킨다(WD-1969)
+  if (action.type !== 'SET_CANVAS_SIZE' && next.canvasSize !== state.canvasSize) {
+    next = { ...next, canvasSize: state.canvasSize };
+  }
+  // 배치를 기다리는 상태이고 캔버스 크기를 알면 그 자리에서 배치한다(WD-1969) — 상세를 반영하는 액션이 여럿이라 한곳에서 판단한다
+  if (next.layoutPending && next.canvasSize !== undefined) next = applyAutoLayout(next);
+  return dropStaleFocusRequest(next);
+}
+
+/**
+ * 모든 스텝의 자리를 이미 알면 그 자리를 입히고 배치를 건너뛴다(WD-1969) — 재조회와 편집 취소가 함께 쓴다.
+ * 모르는 스텝이 하나라도 있으면 그대로 돌려줘 겹치지 않게 새로 배치하게 한다.
+ */
+export function withKnownPositions(
+  state: PipelineEditorState,
+  positionOf: (step: EditorStep) => EditorStep['position'] | undefined,
+): PipelineEditorState {
+  const steps: EditorStep[] = [];
+  for (const step of state.steps) {
+    const position = positionOf(step);
+    if (!position) return state;
+    steps.push({ ...step, position });
+  }
+  return { ...state, layoutPending: false, steps };
+}
+
+/**
+ * 같은 파이프라인을 다시 불러왔으면 지금 자리를 지킨다(WD-1969).
+ * 배치가 캔버스 크기에 따라 달라지므로, 창 크기를 바꾼 뒤 저장·실행 완료의 재조회가 다시 배치하면
+ * 화면은 그대로인데 줄 수만 바뀌어 스텝이 잘린다.
+ * 선택 복원과 같이 이름으로 잇는다 — 방금 저장한 새 스텝은 아직 서버 id 가 없다.
+ */
+function keepCurrentPositions(current: PipelineEditorState, incoming: PipelineEditorState): PipelineEditorState {
+  if (current.layoutPending || current.pipelineId !== incoming.pipelineId) return incoming;
+  const known = new Map(current.steps.map((s) => [s.name, s.position]));
+  return withKnownPositions(incoming, (s) => known.get(s.name));
 }
 
 function reduceEditorAction(
@@ -460,6 +509,13 @@ function reduceEditorAction(
     case 'LOAD_FROM_API':
       return buildStateFromDetail(action.payload);
 
+    case 'SET_CANVAS_SIZE': {
+      const { width, height } = action.payload;
+      // 같은 크기면 같은 참조를 돌려 다시 그리지 않는다
+      if (state.canvasSize?.width === width && state.canvasSize.height === height) return state;
+      return { ...state, canvasSize: { width, height } };
+    }
+
     case 'MARK_SAVED':
       return {
         ...state,
@@ -475,7 +531,12 @@ function reduceEditorAction(
 
     case 'RESTORE_SNAPSHOT':
       // 편집 취소 — 스냅샷을 그대로 복원하고 선택·검증 오류는 비운다(기존 취소 동작과 동일)
-      return { ...action.payload, selectedStepId: null, isDirty: false, validationErrors: [] };
+      return {
+        ...action.payload,
+        selectedStepId: null,
+        isDirty: false,
+        validationErrors: [],
+      };
 
     case 'SYNC_FROM_SERVER': {
       // 미저장 변경이 있으면 서버 재조회가 사용자의 편집을 덮지 않는다.
@@ -487,7 +548,12 @@ function reduceEditorAction(
         selectedName !== undefined
           ? (action.payload.steps.find((s) => s.name === selectedName)?.tempId ?? null)
           : null;
-      return { ...action.payload, selectedStepId, isDirty: false, validationErrors: [] };
+      return {
+        ...keepCurrentPositions(state, action.payload),
+        selectedStepId,
+        isDirty: false,
+        validationErrors: [],
+      };
     }
 
     case 'SET_VALIDATION_ERRORS':

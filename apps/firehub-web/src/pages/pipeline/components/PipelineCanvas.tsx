@@ -36,7 +36,8 @@ import { isFocusLost } from '@/lib/focus-lost';
 import type { ExecutionDetailResponse } from '@/types/pipeline';
 
 import type { EditorAction,PipelineEditorState } from '../hooks/usePipelineEditor';
-import { DEFAULT_NODE_HEIGHT, DEFAULT_NODE_WIDTH } from '../utils/dagre-layout';
+import { DEFAULT_NODE_HEIGHT, DEFAULT_NODE_WIDTH, fitPadding } from '../utils/dagre-layout';
+import { computeEdgeLanes } from '../utils/edge-lane';
 import { applyNodeOverrides } from '../utils/node-overrides';
 import { isUnnamedStep, stepDisplayName } from '../utils/step-display-name';
 import { findStepExecution } from '../utils/step-execution';
@@ -65,6 +66,9 @@ const NO_EDGES: ReadonlySet<string> = new Set();
  * 체인이 새로 띄워져도 한 예약 전체가 이 한도로 막힌다.
  */
 const MAX_FOCUS_ATTEMPTS = 30;
+
+/** 캔버스 크기 변화가 멎었다고 보는 시간(ms) — 이 뒤에 한 번만 상태에 알린다(WD-1969) */
+const RESIZE_SETTLE_MS = 150;
 
 /** 초점 이동 예약 하나 — 대상 노드 id 와, 이 예약이 쓴 재시도 횟수를 함께 든다(WD-1034) */
 interface PendingNodeFocus {
@@ -228,6 +232,14 @@ export function PipelineCanvas({
   const nodes = useMemo<StepNodeType[]>(
     () => applyNodeOverrides(baseNodes, state.selectedStepId, liveDragOverride),
     [baseNodes, state.selectedStepId, liveDragOverride],
+  );
+
+  /**
+   * React Flow 가 잰 스텝 크기(WD-1969) — nodes 를 state.steps 로 제어해 node.measured 가 우리 객체에 남지 않으므로,
+   * onNodesChange 의 크기 변경을 따로 모아 연결선의 빈 길 계산에 쓴다.
+   */
+  const [measuredSizes, setMeasuredSizes] = useState<ReadonlyMap<string, { width: number; height: number }>>(
+    () => new Map(),
   );
 
   /**
@@ -476,12 +488,34 @@ export function PipelineCanvas({
     );
   }, [state.steps, executionData, readOnly, onInsertBetween, onRemoveEdge, selectedEdgeIds]);
 
-  /** 공개된 노드끼리만 잇는 연결선 — 공개가 끝나면 edges 그대로 넘긴다 */
+  /**
+   * 줄이 바뀌거나 다른 스텝을 지나는 연결선에만 빈 길을 넣는다(WD-1969) — 끄는 중 자리까지 반영된 nodes 로 계산한다.
+   * 길이 없는 연결선은 객체를 그대로 둔다.
+   */
+  const routedEdges = useMemo(() => {
+    const lanes = computeEdgeLanes(
+      nodes.map((n) => ({
+        id: n.id,
+        x: n.position.x,
+        y: n.position.y,
+        width: measuredSizes.get(n.id)?.width ?? DEFAULT_NODE_WIDTH,
+        height: measuredSizes.get(n.id)?.height ?? DEFAULT_NODE_HEIGHT,
+      })),
+      edges,
+    );
+    if (lanes.size === 0) return edges;
+    return edges.map((e) => {
+      const lane = lanes.get(e.id);
+      return lane ? { ...e, data: { ...e.data, lane } } : e;
+    });
+  }, [nodes, edges, measuredSizes]);
+
+  /** 공개된 노드끼리만 잇는 연결선 — 공개가 끝나면 routedEdges 그대로 넘긴다 */
   const visibleEdges = useMemo(() => {
-    if (visibleCount >= nodes.length) return edges;
+    if (visibleCount >= nodes.length) return routedEdges;
     const ids = new Set(visibleNodes.map((n) => n.id));
-    return edges.filter((e) => ids.has(e.source) && ids.has(e.target));
-  }, [edges, nodes.length, visibleCount, visibleNodes]);
+    return routedEdges.filter((e) => ids.has(e.source) && ids.has(e.target));
+  }, [routedEdges, nodes.length, visibleCount, visibleNodes]);
 
   const onNodeClick: NodeMouseHandler = (_event, node) => {
     // SELECT_STEP is allowed in readOnly mode (non-destructive, enables ExecutionStepPanel)
@@ -524,6 +558,19 @@ export function PipelineCanvas({
    * 저장·알림은 하지 않는다 — 저장은 onNodeDragStop 이 끈 노드 하나만 한다.
    */
   const onNodesChange: OnNodesChange<StepNodeType> = (changes) => {
+    // 잰 크기는 보기 모드에서도 필요하므로 읽기 전용 검사보다 먼저 모은다(WD-1969). 달라진 것이 없으면 상태를 그대로 둔다
+    const resized = changes.flatMap((c) => (c.type === 'dimensions' && c.dimensions ? [[c.id, c.dimensions] as const] : []));
+    if (resized.length > 0) {
+      setMeasuredSizes((prev) => {
+        const changed = resized.filter(
+          ([id, size]) => prev.get(id)?.width !== size.width || prev.get(id)?.height !== size.height,
+        );
+        if (changed.length === 0) return prev;
+        // 재조회마다 tempId 가 새로 생기므로, 지금 steps 에 없는 id 는 버려 쌓이지 않게 한다
+        const stepIds = new Set(state.steps.map((s) => s.tempId));
+        return new Map([...[...prev].filter(([id]) => stepIds.has(id)), ...changed]);
+      });
+    }
     // 읽기 전용으로 바뀌면 끝나지 않은 끌기 id 가 남지 않게 비운다
     if (readOnly) {
       draggingIdsRef.current.clear();
@@ -608,9 +655,57 @@ export function PipelineCanvas({
     });
   };
 
+  /** 「자동 정렬」을 누른 횟수 — 아래 FitAfterAutoLayout 이 새 배치를 그린 뒤 화면을 맞춘다(WD-1969) */
+  const [autoLayoutCount, setAutoLayoutCount] = useState(0);
   const handleAutoLayout = () => {
+    // 창을 바꾼 직후 눌러도 지금 크기로 배치하게, 미뤄 둔 크기 알림을 먼저 보낸다
+    reportCanvasSize();
     dispatch({ type: 'AUTO_LAYOUT' });
+    setAutoLayoutCount((count) => count + 1);
   };
+
+  /**
+   * 캔버스 크기를 재서 알린다(WD-1969) — 불러온 파이프라인은 크기를 알아야 배치한다.
+   * 첫 측정은 레이아웃 effect 안에서 보내 화면이 그려지기 전에 배치가 끝난다. 크기를 못 재는 환경(0)도 그대로 알려 대기를 푼다.
+   * 스텝이 없으면 캔버스 div 가 없으므로, 생길 때 다시 단다.
+   */
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const reportCanvasSize = useCallback(() => {
+    const el = canvasRef.current;
+    if (el) dispatch({ type: 'SET_CANVAS_SIZE', payload: { width: el.clientWidth, height: el.clientHeight } });
+  }, [dispatch]);
+  const hasSteps = state.steps.length > 0;
+  useLayoutEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    reportCanvasSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    // 창·옆 패널을 끄는 동안 매 프레임 페이지를 다시 그리지 않게, 크기 변화가 멎은 뒤 한 번만 알린다
+    let timer: number | undefined;
+    const observer = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(reportCanvasSize, RESIZE_SETTLE_MS);
+    });
+    observer.observe(el);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [hasSteps, reportCanvasSize]);
+
+  /**
+   * 전체 보기 여백(WD-1969) — 배치의 줄 수 계산과 같은 FIT_PADDING 이되, 최소 배율로도 여백 안에 다 못 넣는 축은 0 이다(fitPadding 참고).
+   * 값이 바뀔 때만 새 객체를 만든다.
+   */
+  const { top, right, bottom, left } = fitPadding(
+    state.steps.map((s) => s.position),
+    state.canvasSize,
+    FIT_ZOOM.minZoom,
+  );
+  const fitOptions = useMemo<FitOptions>(
+    () => ({ ...FIT_ZOOM, padding: { top: `${top}px`, right: `${right}px`, bottom: `${bottom}px`, left: `${left}px` } }),
+    [top, right, bottom, left],
+  );
 
   // 읽기 전용이 되거나 대상 스텝이 사라지면(저장 완료·재조회) 창을 닫고 요청도 버린다 —
   // 남겨 두면 다시 열리거나, 닫히는 창의 「삭제」가 먹는다(WD-952)
@@ -618,7 +713,7 @@ export function PipelineCanvas({
   const canConfirmDelete = !readOnly && state.steps.some((s) => s.tempId === pendingDeleteId);
   if (pendingDeleteId !== null && !canConfirmDelete) setPendingDeleteId(null);
 
-  if (state.steps.length === 0) {
+  if (!hasSteps) {
     return (
       <div className="relative flex h-full w-full flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed border-border bg-muted">
         <p className="text-muted-foreground">첫 번째 스텝을 추가하세요</p>
@@ -641,53 +736,58 @@ export function PipelineCanvas({
 
   return (
     <>
-      <div className="relative h-full w-full [&_.react-flow]:text-sm" onKeyDown={handleCanvasKeyDown}>
-        <ReactFlow
-          nodes={visibleNodes}
-          edges={visibleEdges}
-          nodeTypes={nodeTypes as never}
-          edgeTypes={edgeTypes}
-          defaultEdgeOptions={defaultEdgeOptions}
-          onNodeClick={onNodeClick}
-          onNodeDrag={onNodeDrag}
-          onNodeDragStop={onNodeDragStop}
-          onNodesChange={onNodesChange}
-          onConnect={onConnect}
-          onEdgesChange={onEdgesChange}
-          deleteKeyCode={null}
-          onPaneClick={() => {
-            clearEdgeSelection();
-            dispatch({ type: 'SELECT_STEP', payload: { tempId: null } });
-          }}
-          nodesDraggable={!readOnly}
-          nodesConnectable={!readOnly}
-          elementsSelectable={!readOnly}
-          maxZoom={1}
-          // 좁은 화면(375px)에서 기본 최소 배율 0.5 에 걸려 「전체 보기」로도 스텝 세 개가 한 화면에 들어오지 않았다(WD-456)
-          minZoom={0.2}
-          // 처음 뜰 때 한 묶음(25개) 이하면 예전처럼 fitView prop 이 맞춘다(xyflow 가 측정 뒤로 미뤄 맞춤).
-          // 그보다 많으면 prop 은 첫 묶음만 보고 맞춰 점진 공개와 어긋나므로 끄고 InitialFit 이 맡는다(WD-1293)
-          fitView={fitByProp}
-          fitViewOptions={FIT_OPTIONS}
-          // 사용자가 직접 화면을 옮기면 공개 뒤 다시 맞추기 요청을 거둔다(WD-1293 리뷰 후속)
-          onMoveStart={handleMoveStart}
-          proOptions={{ hideAttribution: true }}
-          ariaLabelConfig={readOnly ? KO_ARIA_LABEL_CONFIG_VIEW : KO_ARIA_LABEL_CONFIG_EDIT}
-          // WD-918: 스크린리더가 캔버스 영역을 영문 기본값 대신 한국어 이름으로 읽게 한다
-          aria-label="파이프라인 다이어그램"
-        >
-          <Background color={resolvedTheme === 'dark' ? 'oklch(1 0 0 / 8%)' : undefined} />
-          {/* WD-883: 확대·축소·전체 보기 버튼 크기는 index.css 의 .react-flow__controls-button 규칙(32×32)으로 키운다 */}
-          <Controls
-            showInteractive={!readOnly}
-            // 공개 중 「전체 보기」는 보인 노드만 맞추므로 공개가 끝나면 전체로 다시 맞추게 표시한다(WD-1293 리뷰 후속)
-            onFitView={handleControlsFitView}
-            onZoomIn={cancelFitAfterReveal}
-            onZoomOut={cancelFitAfterReveal}
-          />
-          {!fitByProp && <InitialFit nodes={nodes} done={revealDone} />}
-          <FitAfterReveal done={revealDone} fitAfterRevealRef={fitAfterRevealRef} />
-        </ReactFlow>
+      <div ref={canvasRef} className="relative h-full w-full [&_.react-flow]:text-sm" onKeyDown={handleCanvasKeyDown}>
+        {/* 배치 전에는 ReactFlow 를 띄우지 않는다(WD-1969) — 배치 전 자리가 잠깐 보이거나, 첫 맞춤이 그 자리를 읽지 않게 */}
+        {!state.layoutPending && (
+          <ReactFlow
+            nodes={visibleNodes}
+            edges={visibleEdges}
+            nodeTypes={nodeTypes as never}
+            edgeTypes={edgeTypes}
+            defaultEdgeOptions={defaultEdgeOptions}
+            onNodeClick={onNodeClick}
+            onNodeDrag={onNodeDrag}
+            onNodeDragStop={onNodeDragStop}
+            onNodesChange={onNodesChange}
+            onConnect={onConnect}
+            onEdgesChange={onEdgesChange}
+            deleteKeyCode={null}
+            onPaneClick={() => {
+              clearEdgeSelection();
+              dispatch({ type: 'SELECT_STEP', payload: { tempId: null } });
+            }}
+            nodesDraggable={!readOnly}
+            nodesConnectable={!readOnly}
+            elementsSelectable={!readOnly}
+            maxZoom={1}
+            // 좁은 화면(375px)에서 기본 최소 배율 0.5 에 걸려 「전체 보기」로도 스텝 세 개가 한 화면에 들어오지 않았다(WD-456)
+            minZoom={0.2}
+            // 처음 뜰 때 한 묶음(25개) 이하면 예전처럼 fitView prop 이 맞춘다(xyflow 가 측정 뒤로 미뤄 맞춤).
+            // 그보다 많으면 prop 은 첫 묶음만 보고 맞춰 점진 공개와 어긋나므로 끄고 InitialFit 이 맡는다(WD-1293)
+            fitView={fitByProp}
+            fitViewOptions={fitOptions}
+            // 사용자가 직접 화면을 옮기면 공개 뒤 다시 맞추기 요청을 거둔다(WD-1293 리뷰 후속)
+            onMoveStart={handleMoveStart}
+            proOptions={{ hideAttribution: true }}
+            ariaLabelConfig={readOnly ? KO_ARIA_LABEL_CONFIG_VIEW : KO_ARIA_LABEL_CONFIG_EDIT}
+            // WD-918: 스크린리더가 캔버스 영역을 영문 기본값 대신 한국어 이름으로 읽게 한다
+            aria-label="파이프라인 다이어그램"
+          >
+            <Background color={resolvedTheme === 'dark' ? 'oklch(1 0 0 / 8%)' : undefined} />
+            {/* WD-883: 확대·축소·전체 보기 버튼 크기는 index.css 의 .react-flow__controls-button 규칙(32×32)으로 키운다 */}
+            <Controls
+              showInteractive={!readOnly}
+              fitViewOptions={fitOptions}
+              // 공개 중 「전체 보기」는 보인 노드만 맞추므로 공개가 끝나면 전체로 다시 맞추게 표시한다(WD-1293 리뷰 후속)
+              onFitView={handleControlsFitView}
+              onZoomIn={cancelFitAfterReveal}
+              onZoomOut={cancelFitAfterReveal}
+            />
+            {!fitByProp && <InitialFit nodes={nodes} done={revealDone} fitOptions={fitOptions} />}
+            <FitAfterReveal done={revealDone} fitAfterRevealRef={fitAfterRevealRef} fitOptions={fitOptions} />
+            <FitAfterAutoLayout request={autoLayoutCount} done={revealDone} fitOptions={fitOptions} />
+          </ReactFlow>
+        )}
 
         {/* 화살표 이동 알림 — xyflow 영문 알림 대신 한국어로 읽히게 하는 자체 알림 영역(WD-1046) */}
         <div role="status" aria-live="polite" className="sr-only" data-testid="canvas-move-announcement">
@@ -750,8 +850,10 @@ export function PipelineCanvas({
   );
 }
 
-/** 첫 화면 전체 보기 옵션 — 기존 fitView prop 과 같은 값 */
-const FIT_OPTIONS = { maxZoom: 1, minZoom: 0.2, padding: 0.3 } as const;
+/** 전체 보기의 배율 범위 */
+const FIT_ZOOM = { maxZoom: 1, minZoom: 0.2 } as const;
+/** 전체 보기 옵션 — 첫 화면·「전체 보기」 버튼·공개 뒤 맞춤이 같은 값을 쓴다 */
+type FitOptions = typeof FIT_ZOOM & { padding: Record<'top' | 'right' | 'bottom' | 'left', `${number}px`> };
 /** 미리 잡은 화면과 지금 화면이 같은지 볼 때의 허용 오차(px·배율) — 부동소수 오차만 흡수한다 */
 const VIEWPORT_EPSILON = 0.5;
 /** 미리 잡은 화면과 지금 화면의 배율이 같은지 볼 때의 허용 오차 */
@@ -766,7 +868,7 @@ const ZOOM_EPSILON = 0.005;
  * 맞추기는 이 캔버스가 뜬 뒤 첫 공개에서만 한다 — 이후 늘어남이 사용자가 옮긴 화면을 되돌리지 않게 한다.
  * ReactFlow 자식이라 useReactFlow 를 별도 Provider 없이 쓸 수 있다.
  */
-function InitialFit({ nodes, done }: { nodes: StepNodeType[]; done: boolean }) {
+function InitialFit({ nodes, done, fitOptions }: { nodes: StepNodeType[]; done: boolean; fitOptions: FitOptions }) {
   const { fitView, setViewport, getViewport } = useReactFlow();
   const width = useStore((s) => s.width);
   const height = useStore((s) => s.height);
@@ -791,13 +893,13 @@ function InitialFit({ nodes, done }: { nodes: StepNodeType[]; done: boolean }) {
       { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
       width,
       height,
-      FIT_OPTIONS.minZoom,
-      FIT_OPTIONS.maxZoom,
-      FIT_OPTIONS.padding,
+      fitOptions.minZoom,
+      fitOptions.maxZoom,
+      fitOptions.padding,
     );
     presetViewportRef.current = viewport;
     void setViewport(viewport);
-  }, [nodes, total, width, height, setViewport]);
+  }, [nodes, total, width, height, setViewport, fitOptions]);
 
   // 점진 공개가 끝나면 한 번 정밀 보정한다
   useEffect(() => {
@@ -815,10 +917,10 @@ function InitialFit({ nodes, done }: { nodes: StepNodeType[]; done: boolean }) {
           Math.abs(cur.y - preset.y) > VIEWPORT_EPSILON ||
           Math.abs(cur.zoom - preset.zoom) > ZOOM_EPSILON);
       // 공개 중 「전체 보기」로 바뀐 화면은 여기서 건너뛰어도 FitAfterReveal 이 전체로 다시 맞춘다
-      if (!moved) void fitView(FIT_OPTIONS);
+      if (!moved) void fitView(fitOptions);
     });
     return () => cancelAnimationFrame(frame);
-  }, [done, fitView, getViewport]);
+  }, [done, fitView, getViewport, fitOptions]);
   return null;
 }
 
@@ -827,7 +929,7 @@ function InitialFit({ nodes, done }: { nodes: StepNodeType[]; done: boolean }) {
  * 공개 중 「전체 보기」는 그때까지 보인 노드만 맞추고, InitialFit 은 그 화면 변화를 사용자 이동으로 보아 최종 맞춤을 건너뛴다.
  * 처음 열 때뿐 아니라 되돌리기 등으로 나중에 묶음보다 많이 늘어 공개할 때도 같다.
  */
-function FitAfterReveal({ done, fitAfterRevealRef }: { done: boolean; fitAfterRevealRef: React.MutableRefObject<boolean> }) {
+function FitAfterReveal({ done, fitAfterRevealRef, fitOptions }: { done: boolean; fitAfterRevealRef: React.MutableRefObject<boolean>; fitOptions: FitOptions }) {
   const { fitView } = useReactFlow();
   useEffect(() => {
     if (!done || !fitAfterRevealRef.current) return;
@@ -835,10 +937,30 @@ function FitAfterReveal({ done, fitAfterRevealRef }: { done: boolean; fitAfterRe
     const frame = requestAnimationFrame(() => {
       if (!fitAfterRevealRef.current) return;
       fitAfterRevealRef.current = false;
-      void fitView(FIT_OPTIONS);
+      void fitView(fitOptions);
     });
     return () => cancelAnimationFrame(frame);
-  }, [done, fitView, fitAfterRevealRef]);
+  }, [done, fitView, fitAfterRevealRef, fitOptions]);
+  return null;
+}
+
+/**
+ * 「자동 정렬」로 다시 놓은 배치에 화면을 맞춘다(WD-1969). request 가 늘 때만 맞추므로 저장·재조회·창 크기 변화에는 화면이 그대로다.
+ * 노드를 나눠 공개하는 중이면 보인 노드만 맞춰지지 않게 공개가 끝난 뒤(done) 맞춘다.
+ */
+function FitAfterAutoLayout({ request, done, fitOptions }: { request: number; done: boolean; fitOptions: FitOptions }) {
+  const { fitView } = useReactFlow();
+  // 다시 뜬 캔버스(재조회 뒤)가 지난 요청을 또 처리하지 않게, 처음 값은 처리한 것으로 본다
+  const handledRef = useRef(request);
+  useEffect(() => {
+    if (!done || request === handledRef.current) return;
+    // 새 자리가 xyflow 에 반영된 뒤 맞추도록 다음 프레임에 부른다
+    const frame = requestAnimationFrame(() => {
+      handledRef.current = request;
+      void fitView(fitOptions);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [request, done, fitView, fitOptions]);
   return null;
 }
 

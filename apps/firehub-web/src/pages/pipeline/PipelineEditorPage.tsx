@@ -132,6 +132,7 @@ function PipelineEditorPageContent({
     editConflict,
     dismissEditConflict,
     loadFromApi,
+    beginEdit,
     cancelEdit,
     isSaving,
     saveError,
@@ -337,7 +338,7 @@ function PipelineEditorPageContent({
   // 같은 응답 객체를 다시 반영하지 않도록 마지막으로 반영한 참조를 기억한다 — react-query 는 내용이
   // 같으면 같은 참조를 돌려주므로(structural sharing) 실제로 바뀐 재조회만 반영된다.
   const appliedDataRef = useRef<typeof pipelineData>(undefined);
-  // 첫 반영(dagre 자동 배치 — 스텝 수에 비례해 오래 걸린다)이 끝났는지 — 미룬 사이에 빈 편집기 상태가 「스텝 없음」으로 비치지 않게 막는 용도(WD-1293)
+  // 첫 반영(상세를 편집기 상태로 옮김)이 끝났는지. dagre 자동 배치는 이 반영이 아니라 캔버스가 크기를 알릴 때 리듀서에서 돈다(WD-1969) — 미룬 사이에 빈 편집기 상태가 「스텝 없음」으로 비치지 않게 막는 용도(WD-1293)
   const [firstDetailApplied, setFirstDetailApplied] = useState(false);
   // 미룬 첫 반영이 던진 오류 — 타이머 콜백의 throw 는 오류 경계에 닿지 않아 스켈레톤이 영영 남으므로 상태에 담아 렌더에서 다시 던진다
   const [firstApplyError, setFirstApplyError] = useState<{ error: unknown } | null>(null);
@@ -350,7 +351,8 @@ function PipelineEditorPageContent({
       loadFromApi(pipelineData);
       return;
     }
-    // 첫 반영만 다음 작업으로 미룬다 — 조회 응답·셸 그리기와 dagre 가 한 작업에 묶여 진입 긴 작업이 되던 것을 둘로 나눈다(WD-1293).
+    // 첫 반영만 다음 작업으로 미룬다 — 조회 응답·셸 그리기와 상세 반영(이어지는 캔버스 크기 측정·dagre 배치, WD-1969)이
+    // 한 작업에 묶여 진입 긴 작업이 되던 것을 둘로 나눈다(WD-1293).
     // StrictMode 의 effect 이중 실행에서는 cleanup 이 첫 타이머를 지우므로, 되살리려면 기록한 참조를 되돌려 둘째 실행이 다시 예약하게 한다.
     let fired = false;
     const timer = setTimeout(() => {
@@ -964,7 +966,11 @@ function PipelineEditorPageContent({
         onSave={handleSave}
         saveButtonRef={saveButtonRef}
         onCancelEdit={handleCancelEdit}
-        onEdit={() => setIsEditing(true)}
+        onEdit={() => {
+          // 취소가 돌아갈 스텝 자리를 수정 시작 시점으로 기억한다(WD-1969)
+          beginEdit();
+          setIsEditing(true);
+        }}
         onExecute={handleExecute}
         onRerun={handleRerun}
         rerunDefinitionChanged={definitionChangedSinceRun}
