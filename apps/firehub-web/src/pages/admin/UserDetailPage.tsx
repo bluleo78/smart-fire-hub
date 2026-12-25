@@ -11,6 +11,7 @@ import { rolesApi } from '../../api/roles';
 import { usersApi } from '../../api/users';
 import { EditConflictDialog } from '../../components/EditConflictDialog';
 import { DetailPageTitle } from '../../components/PageTitleSync';
+import { PendingButton } from '../../components/PendingButton';
 import { ResourceNotFound } from '../../components/ResourceNotFound';
 import {
   AlertDialog,
@@ -612,9 +613,10 @@ function UserDetailView() {
               );
               })}
             </div>
-            <Button onClick={() => void handleSaveRoles()} disabled={isSavingRoles}>
+            {/* 저장 중에는 disabled 대신 pending — 누른 버튼의 초점이 body 로 떨어지지 않게 한다(WD-1974). */}
+            <PendingButton pending={isSavingRoles} onClick={() => void handleSaveRoles()}>
               {isSavingRoles ? '저장 중...' : '역할 저장'}
-            </Button>
+            </PendingButton>
           </CardContent>
         </Card>
       ) : (
