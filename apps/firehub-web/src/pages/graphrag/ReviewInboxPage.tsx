@@ -888,10 +888,13 @@ function ReviewRowsWindow(props: {
   );
 }
 
-/** 가상화 빈 줄 — 그리지 않은 항목의 높이만 채운다. 보조기술에는 숨긴다. */
+/**
+ * 가상화 빈 줄 — 그리지 않은 항목의 높이만 채운다. 보조기술에는 숨긴다.
+ * overflow-anchor: none — 브라우저가 빈 줄을 스크롤 고정 기준으로 삼아 새 행이 그려질 때 본문을 밀지 않게 한다(WD-1987, WindowSpacerRow 와 같다).
+ */
 function ReviewSpacer({ height, colSpan }: { height: number; colSpan: number }) {
   return (
-    <tbody aria-hidden="true">
+    <tbody aria-hidden="true" style={{ overflowAnchor: 'none' }}>
       <tr>
         <td colSpan={colSpan} style={{ height, padding: 0, border: 0 }} />
       </tr>

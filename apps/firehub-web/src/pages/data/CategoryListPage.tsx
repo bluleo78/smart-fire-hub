@@ -541,8 +541,9 @@ export default function CategoryListPage() {
         >
           <TableHeader>
             <TableRow aria-rowindex={virtualRows ? 1 : undefined}>
-              {/* WD-1987: 고정 레이아웃의 이름 열 몫 — 긴 값 상한 몫(이름 0.32 : 설명 0.68)과 맞춘다 */}
-              <TableHead className={virtualRows ? 'w-[32%]' : undefined}>이름</TableHead>
+              {/* WD-1987: 고정 레이아웃의 이름 열 폭 = 이름 글자 상한(--k 를 뺀 폭의 0.32) + 칸 여백 1rem.
+                  표 전체의 32% 로 잡으면 「작업」 열 몫까지 가져가 설명이 상한보다 먼저 잘린다 */}
+              <TableHead className={virtualRows ? 'w-[calc((100cqw_-_var(--k))_*_0.32_+_1rem)]' : undefined}>이름</TableHead>
               <TableHead>설명</TableHead>
               {showActions && <TableHead className="w-[7.5rem]">작업</TableHead>}
             </TableRow>
