@@ -264,7 +264,8 @@ const insightCases = [
     name: '워크스페이스 스마트 작업 목록',
     path: '/ai-insights/jobs?view=workspace',
     apiPath: '/api/v1/proactive/admin/jobs',
-    errorText: '불러오지 못했습니다',
+    // 표 안 실패 행은 서버 사유를 그대로 보인다(WD-1925) — failUntilOk 가 돌려주는 사유
+    errorText: '서버 오류',
     leaveTab: '내 작업',
     returnTab: '워크스페이스 전체',
     label: '워크스페이스 스마트 작업',
