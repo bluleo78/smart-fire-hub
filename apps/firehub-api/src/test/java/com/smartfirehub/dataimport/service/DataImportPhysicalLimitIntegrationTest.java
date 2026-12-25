@@ -270,6 +270,39 @@ class DataImportPhysicalLimitIntegrationTest extends IntegrationTestBase {
             });
   }
 
+  /** 매핑 없이 시작한 임포트도 오류를 문장이 아니라 상세로 남겨야 이력의 오류 표가 행·칸·값을 그린다(WD-1983). */
+  @Test
+  void 매핑_없이_시작한_임포트의_검증_실패도_행과_칸을_상세로_남긴다() throws Exception {
+    Path csvPath = writeTemp("code,amount\nOK,1\n1234567890123,2\n", ".csv");
+
+    String jobId = "wd1983-no-mapping-" + UUID.randomUUID();
+    runImport(jobId, csvPath, "APPEND", "");
+
+    assertThat(capturedFailMessage(jobId))
+        .isEqualTo("검증 실패로 한 행도 적재되지 않았습니다 (오류 1건) — 예: 2행 '코드' 컬럼 - 최대 10자까지 입력할 수 있습니다(입력 13자)");
+    assertThat((String) latestImport().errorDetails())
+        .isEqualTo(
+            "{\"errors\":[{\"rowNumber\":2,\"columnName\":\"code\",\"columnLabel\":\"코드\",\"value\":\"1234567890123\",\"error\":\"최대 10자까지 입력할 수 있습니다(입력 13자)\"}]}");
+  }
+
+  /** 매핑 없는 사전 검증도 오류 건수만이 아니라 어느 행·칸인지 돌려준다(WD-1983). */
+  @Test
+  void 매핑_없는_사전검증도_오류_상세를_돌려준다() throws Exception {
+    MockMultipartFile file =
+        new MockMultipartFile(
+            "file",
+            "wd1983.csv",
+            "text/csv",
+            "code,amount\nOK,1\n1234567890123,2\n".getBytes(StandardCharsets.UTF_8));
+
+    ImportValidateResponse res = dataImportService.validateImport(datasetId, file, null);
+
+    assertThat(res.errorRows()).isEqualTo(1);
+    assertThat(res.errors())
+        .extracting(ValidationErrorDetail::rowNumber, ValidationErrorDetail::columnLabel)
+        .containsExactly(tuple(2, "코드"));
+  }
+
   // ------------------------------------------------------------------ //
   // DB 단계 데이터 오류 — 원문 대신 한국어 사유 (실제 예외 래핑 체인)
   // ------------------------------------------------------------------ //
@@ -318,11 +351,17 @@ class DataImportPhysicalLimitIntegrationTest extends IntegrationTestBase {
 
   private void runImport(String jobId, Path csvPath, String mode) throws Exception {
     Path mappingsPath = writeTemp(objectMapper.writeValueAsString(identityMappings()), ".json");
+    runImport(jobId, csvPath, mode, mappingsPath.toString());
+  }
+
+  /** 매핑 파일 경로가 빈 문자열이면 매핑 없이 시작한 임포트다(AI 도구 start_import 가 이렇게 시작할 수 있다). */
+  private void runImport(String jobId, Path csvPath, String mode, String mappingsPath)
+      throws Exception {
     dataImportService.processImport(
         jobId,
         datasetId,
         csvPath.toString(),
-        mappingsPath.toString(),
+        mappingsPath,
         "",
         csvPath.getFileName().toString(),
         Files.size(csvPath),

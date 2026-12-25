@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { InlineBanner } from '@/components/ui/inline-banner';
 import type { ImportProgress } from '@/hooks/queries/useImportProgress';
 import { getFailedPhase } from '@/hooks/queries/useImportProgress';
-import type { ValidationErrorDetail } from '@/types/dataImport';
+import type { StoredImportError } from '@/types/dataImport';
 
 import { ValidationErrorTable } from './ValidationErrorTable';
 
@@ -12,7 +12,7 @@ interface ImportProgressViewProps {
   progress: ImportProgress | null;
   onClose: () => void;
   /** FAILED 시 이력(ImportResponse)에서 조회해 전달하는 검증 오류 상세 — 없으면 테이블을 렌더하지 않는다 */
-  failedErrors?: ValidationErrorDetail[] | null;
+  failedErrors?: StoredImportError[] | null;
 }
 
 type Stage = ImportProgress['stage'];

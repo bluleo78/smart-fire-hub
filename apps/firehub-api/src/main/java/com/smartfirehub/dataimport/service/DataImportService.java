@@ -276,29 +276,16 @@ public class DataImportService {
               tempFile, fileType, SAMPLE_VALIDATION_ROWS, parseOptions);
 
       // 임포트 잡 배치 검증과 동일한 로직 재사용. rowIndexBase=0 (샘플은 파일 선두).
-      List<ValidationErrorDetail> errors;
-      int validCount;
-      int errorCount;
-      int roundedDecimalValues;
-      if (mappings != null && !mappings.isEmpty()) {
-        DataValidationService.ValidationResultWithDetails vr =
-            validationService.validateWithMapping(sample, columns, mappings, 0);
-        errors = vr.errors();
-        validCount = vr.validCount();
-        errorCount = vr.errorCount();
-        roundedDecimalValues = vr.roundedDecimalCount();
-      } else {
-        DataValidationService.ValidationResult vr = validationService.validate(sample, columns, 0);
-        // ValidationResult.errors()는 List<String>이므로 상세 필드로 매핑 불가 → 상세 없음 처리.
-        // (매핑 없는 경로는 기존에도 상세 컬럼 정보를 제공하지 않음)
-        errors = List.of();
-        validCount = vr.validCount();
-        errorCount = vr.errorCount();
-        roundedDecimalValues = vr.roundedDecimalCount();
-      }
+      DataValidationService.ValidationResultWithDetails vr =
+          validationService.validateWithMapping(sample, columns, mappings, 0);
 
       return new ImportValidateResponse(
-          sample.size(), validCount, errorCount, true, errors, roundedDecimalValues);
+          sample.size(),
+          vr.validCount(),
+          vr.errorCount(),
+          true,
+          vr.errors(),
+          vr.roundedDecimalCount());
     } finally {
       // 검증 완료 후 임시 파일 정리 — 누적 방지
       Files.deleteIfExists(tempFile);
@@ -624,7 +611,6 @@ public class DataImportService {
       } catch (IllegalArgumentException e) {
         throw new ImportProcessingException(e.getMessage(), e);
       }
-      boolean hasMappings = mappings != null && !mappings.isEmpty();
       List<ColumnMappingEntry> mappingsFinal = mappings;
 
       ImportMode importMode =
@@ -675,8 +661,8 @@ public class DataImportService {
       int[] validCount = {0};
       int[] errorCount = {0};
       int[] outerProcessed = {0}; // 실제 INSERT/staging에 반영된 행 수 누적 — progress 40~100% 분자
-      List<ValidationErrorDetail> detailErrorsAccum = new ArrayList<>();
-      List<String> simpleErrorsAccum = new ArrayList<>();
+      // 매핑이 있든 없든 같은 상세 모양으로 모은다 — 문자열로 저장하면 이력의 오류 표가 빈칸이 된다(WD-1983)
+      List<ValidationErrorDetail> errorsAccum = new ArrayList<>();
       boolean[] anyValueFound = {false}; // 데이터셋 컬럼에 들어갈 비어 있지 않은 값이 하나라도 나왔는가(WD-1941)
       boolean[] pkNullFound = {false};
       List<ValidationErrorDetail> pkErrorsAccum = new ArrayList<>();
@@ -691,28 +677,14 @@ public class DataImportService {
       // 배치 로컬이 아닌 파일 전역 기준이 되게 한다(validateImport와 동일 패턴).
       Consumer<List<Map<String, String>>> validateBatch =
           batch -> {
-            if (hasMappings) {
-              DataValidationService.ValidationResultWithDetails vr =
-                  validationService.validateWithMapping(
-                      batch, columns, mappingsFinal, processedSoFar[0], dateOrders);
-              validCount[0] += vr.validCount();
-              errorCount[0] += vr.errorCount();
-              anyValueFound[0] = anyValueFound[0] || hasAnyValue(vr.validRows());
-              if (detailErrorsAccum.size() < 100) {
-                int remaining = 100 - detailErrorsAccum.size();
-                detailErrorsAccum.addAll(vr.errors().stream().limit(remaining).toList());
-              }
-            } else {
-              DataValidationService.ValidationResult vr =
-                  validationService.validate(batch, columns, processedSoFar[0], dateOrders);
-              validCount[0] += vr.validCount();
-              errorCount[0] += vr.errorCount();
-              anyValueFound[0] = anyValueFound[0] || hasAnyValue(vr.validRows());
-              if (simpleErrorsAccum.size() < 100) {
-                int remaining = 100 - simpleErrorsAccum.size();
-                simpleErrorsAccum.addAll(vr.errors().stream().limit(remaining).toList());
-              }
-            }
+            DataValidationService.ValidationResultWithDetails vr =
+                validationService.validateWithMapping(
+                    batch, columns, mappingsFinal, processedSoFar[0], dateOrders);
+            validCount[0] += vr.validCount();
+            errorCount[0] += vr.errorCount();
+            anyValueFound[0] = anyValueFound[0] || hasAnyValue(vr.validRows());
+            // 상세는 앞 100건까지만 저장한다
+            errorsAccum.addAll(vr.errors().stream().limit(100 - errorsAccum.size()).toList());
             processedSoFar[0] += batch.size();
 
             // fail-fast: 검증 오류가 하나라도 나오면 즉시 스트림을 중단한다(부분 적재 방지, Task2).
@@ -758,23 +730,14 @@ public class DataImportService {
         // fail-fast: 검증 오류가 하나라도 있으면 전량 미적재. 첫 불량 행 상세를 메시지에 실어 원인 파악을 돕는다.
         // 한국어 UI와 문구를 맞춘다(#309). 행/컬럼/값/사유의 정보 구조는 그대로 유지해 사용자가 어디를 고칠지 알 수 있게 한다.
         String sampleError =
-            hasMappings
-                ? (detailErrorsAccum.isEmpty()
-                    ? null
-                    : detailErrorsAccum.get(0).rowNumber()
-                        + "행 '"
-                        + detailErrorsAccum.get(0).columnLabel()
-                        + "' 컬럼 - "
-                        + detailErrorsAccum.get(0).error())
-                : (simpleErrorsAccum.isEmpty() ? null : simpleErrorsAccum.get(0));
+            errorsAccum.isEmpty() ? null : DataValidationService.summaryOf(errorsAccum.get(0));
         String failMessage =
             "검증 실패로 한 행도 적재되지 않았습니다 (오류 "
                 + errorCountFinal
                 + "건)"
                 + (sampleError != null ? " — 예: " + sampleError : "");
 
-        Object errorsForJson = hasMappings ? detailErrorsAccum : simpleErrorsAccum;
-        String errorJson = objectMapper.writeValueAsString(Map.of("errors", errorsForJson));
+        String errorJson = objectMapper.writeValueAsString(Map.of("errors", errorsAccum));
 
         Map<String, Object> metadata =
             Map.of(
@@ -1079,9 +1042,8 @@ public class DataImportService {
 
       // Log success to audit_log
       String errorJson = null;
-      List<?> errorsForJson = hasMappings ? detailErrorsAccum : simpleErrorsAccum;
-      if (!errorsForJson.isEmpty()) {
-        errorJson = objectMapper.writeValueAsString(Map.of("errors", errorsForJson));
+      if (!errorsAccum.isEmpty()) {
+        errorJson = objectMapper.writeValueAsString(Map.of("errors", errorsAccum));
       }
 
       Map<String, Object> metadata = new HashMap<>();

@@ -50,6 +50,17 @@ describe('변경 이력 탭 — 임포트 이력', () => {
     expect(dup[0]).toHaveTextContent('파일 안 같은 키 2행은 건너뛰고 키마다 마지막 행만 반영');
   });
 
+  it('매핑 없이 시작한 예전 임포트의 문장 오류도 문구가 보인다 (WD-1983)', async () => {
+    const sentence = "3행 'n' 컬럼 - 정수 형식이 아닙니다: x";
+    const detail = { rowNumber: 4, columnName: 'n', columnLabel: '번호', value: 'y', error: '정수 형식이 아닙니다: y' };
+    renderHistory([
+      { ...RECORD, status: 'FAILED', successRows: 0, errorRows: 2, errorDetails: JSON.stringify({ errors: [sentence, detail] }) },
+    ]);
+    expect(await screen.findByRole('cell', { name: sentence, hidden: true })).toBeInTheDocument();
+    // 상세로 저장된 오류는 지금처럼 칸마다 나뉜다
+    expect(screen.getByRole('cell', { name: '번호', hidden: true })).toBeInTheDocument();
+  });
+
   it('임포트 이력이 없으면 데이터셋 생성 이벤트만 표시된다', async () => {
     renderHistory([]);
     expect(await screen.findByText('testuser님이 데이터셋을 생성했습니다')).toBeInTheDocument();

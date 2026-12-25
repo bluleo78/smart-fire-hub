@@ -68,7 +68,7 @@ public class DataValidationService {
           // dd-MM-yyyy HH:mm:ss·dd/MM/yyyy HH:mm:ss 는 parseDayMonthLeading 이 열 단위 순서로 해석한다(WD-246).
           strict("uuuuMMddHHmmss"));
 
-  // 필수값 누락 사유 문구. validate()가 요약 문자열을 조립할 때 이 값과 동일한지 비교해 문구를 분기하므로,
+  // 필수값 누락 사유 문구. summaryOf()가 요약 문자열을 조립할 때 이 값과 동일한지 비교해 문구를 분기하므로,
   // 리터럴을 여러 곳에 흩뿌리지 않고 상수 하나로 묶어 두 곳이 어긋나지 않게 한다.
   static final String REQUIRED_FIELD_EMPTY = "필수 값이 비어 있습니다";
 
@@ -260,7 +260,7 @@ public class DataValidationService {
     }
   }
 
-  public ValidationResult validate(
+  public ValidationResultWithDetails validate(
       List<Map<String, String>> rows, List<DatasetColumnResponse> columns) {
     // 단일 파일 전체를 한 번에 검증하는 기존 호출 경로 — 오프셋 없이(0) 위임
     return validate(rows, columns, 0);
@@ -271,7 +271,7 @@ public class DataValidationService {
    *
    * @param rowIndexBase 이번 배치 이전까지 이미 처리된 행 수(전역 오프셋). 파일 처음부터 검증하면 0.
    */
-  public ValidationResult validate(
+  public ValidationResultWithDetails validate(
       List<Map<String, String>> rows, List<DatasetColumnResponse> columns, int rowIndexBase) {
     // 이 호출 하나(샘플·단일 배치)만 보고 열의 일·월 순서를 정한다 — 여러 배치에 걸친 임포트 잡은 아래 오버로드로 상태를 넘긴다.
     return validate(rows, columns, rowIndexBase, new DateOrderContext());
@@ -282,46 +282,21 @@ public class DataValidationService {
    * 전체에서 열 순서를 하나로 정하고, 삽입({@link #toRows(List, List, List, DateOrderContext)})에도 같은 상태를
    * 쓴다(WD-246).
    */
-  public ValidationResult validate(
+  public ValidationResultWithDetails validate(
       List<Map<String, String>> rows,
       List<DatasetColumnResponse> columns,
       int rowIndexBase,
       DateOrderContext dateOrders) {
-    List<List<Object>> validRows = new ArrayList<>();
-    List<String> errors = new ArrayList<>();
-    // 소수점 아래 6자리를 넘어 저장 때 반올림되는 값의 수 — 검증 결과로 알린다(WD-371)
-    RoundingTally rounding = new RoundingTally();
-    // 길이 미지정 VARCHAR 한도를 정할 현재 테넌트 저장소 — 이 호출의 모든 행에 같은 값을 쓴다(WD-659).
-    DataStoreBackend backend = dataStoreResolver.currentBackend();
-    int rowIndex = rowIndexBase;
+    return validateWithMapping(rows, columns, null, rowIndexBase, dateOrders);
+  }
 
-    for (Map<String, String> row : rows) {
-      rowIndex++;
-
-      // 매핑 없는 경로도 매핑 경로(validateWithMapping/toRows)와 동일한 셀 변환 로직(convertRowOrNull)을
-      // 공유한다 — 별도 인라인 변환 루프를 유지하면 두 경로가 갈라져 "검증 통과 == 값 변환 성공"이 어긋나는
-      // 미묘한 버그(Task2 핵심 위험)가 생긴다. 에러는 기존과 동일한 "행/컬럼/사유" 구조의 String 메시지로 조립한다.
-      List<ValidationErrorDetail> rowErrors = new ArrayList<>();
-      List<Object> convertedRow =
-          convertRowOrNull(row, columns, rowIndex, rowErrors, dateOrders, rounding, backend);
-
-      if (convertedRow != null) {
-        validRows.add(convertedRow);
-      } else {
-        for (ValidationErrorDetail detail : rowErrors) {
-          // 한국어 UI와 문구를 맞추기 위해 요약 문자열도 한국어로 조립한다(#309).
-          // 필수값 누락은 값 자체가 없으므로 "값: ..."을 붙이지 않고 사유만 표기한다.
-          String suffix =
-              REQUIRED_FIELD_EMPTY.equals(detail.error())
-                  ? REQUIRED_FIELD_EMPTY
-                  : "- " + detail.error();
-          errors.add(detail.rowNumber() + "행 '" + detail.columnLabel() + "' 컬럼 " + suffix);
-        }
-      }
-    }
-
-    return new ValidationResult(
-        validRows, errors, rows.size(), validRows.size(), errors.size(), rounding.count);
+  /**
+   * 오류 하나를 「3행 '번호' 컬럼 - 사유」 한 문장으로 만든다(#309) — 매핑이 있든 없든 실패 요약 문구가 같은 모양이 되게 한 곳에 둔다. 필수값 누락은 사유가
+   * 컬럼에 바로 이어지는 말이라 「-」를 넣지 않는다.
+   */
+  static String summaryOf(ValidationErrorDetail detail) {
+    String separator = REQUIRED_FIELD_EMPTY.equals(detail.error()) ? "" : "- ";
+    return detail.rowNumber() + "행 '" + detail.columnLabel() + "' 컬럼 " + separator + detail.error();
   }
 
   /** 컬럼 데이터타입이 DATE 또는 TIMESTAMP인지 판정한다. 무의미한 날짜없음 표식 정규화는 이 두 타입에 한정한다. */
@@ -607,7 +582,12 @@ public class DataValidationService {
     return validateWithMapping(rows, columns, mappings, rowIndexBase, new DateOrderContext());
   }
 
-  /** {@link #validateWithMapping(List, List, List, int)} 와 같되 열의 일·월 순서 판정 상태를 호출자가 넘긴다(WD-246). */
+  /**
+   * {@link #validateWithMapping(List, List, List, int)} 와 같되 열의 일·월 순서 판정 상태를 호출자가 넘긴다(WD-246).
+   *
+   * @param mappings 열 매핑. null 이거나 빈 목록이면 파일의 열 이름을 그대로 컬럼 이름으로 본다 — 매핑 유무로 검증 루프가 두 벌로 갈라지면 오류 모양이
+   *     달라져 이력의 오류 표가 빈칸이 된다(WD-1983).
+   */
   public ValidationResultWithDetails validateWithMapping(
       List<Map<String, String>> rows,
       List<DatasetColumnResponse> columns,
@@ -615,8 +595,10 @@ public class DataValidationService {
       int rowIndexBase,
       DateOrderContext dateOrders) {
 
+    boolean hasMappings = mappings != null && !mappings.isEmpty();
     // Build mapping lookup: fileColumn -> datasetColumn
     Map<String, String> columnMapping = buildColumnMapping(mappings);
+    Map<String, String> labels = ImportColumnLabels.labelsOf(columns);
 
     List<List<Object>> validRows = new ArrayList<>();
     List<ValidationErrorDetail> errors = new ArrayList<>();
@@ -630,12 +612,13 @@ public class DataValidationService {
       rowIndex++;
 
       // Remap row using column mappings
-      Map<String, String> remappedRow = remapRow(row, columnMapping);
+      Map<String, String> effectiveRow = hasMappings ? remapRow(row, columnMapping) : row;
 
       // Pass1(검증)과 Pass2(삽입의 toRows)가 동일한 변환 로직(convertRowOrNull)을 호출한다 —
       // 두 벌로 갈라지면 "검증 통과 == 값 변환 성공"이 어긋나는 미묘한 버그가 생긴다(Task2 핵심 위험).
       List<Object> convertedRow =
-          convertRowOrNull(remappedRow, columns, rowIndex, errors, dateOrders, rounding, backend);
+          convertRowOrNull(
+              effectiveRow, columns, labels, rowIndex, errors, dateOrders, rounding, backend);
       if (convertedRow != null) {
         validRows.add(convertedRow);
       }
@@ -660,11 +643,7 @@ public class DataValidationService {
     // 이 배치만 보고 열 순서를 정한다 — 먼저 배치 전체를 훑어 근거 값을 모은 뒤 변환해, 근거 값보다 앞의 모호한 행도 같은 순서로
     // 해석한다. 임포트 잡은 Pass1 이 파일 전체로 정한 상태를 아래 오버로드로 넘긴다.
     DateOrderContext dateOrders = new DateOrderContext();
-    if (mappings != null && !mappings.isEmpty()) {
-      validateWithMapping(rows, columns, mappings, 0, dateOrders);
-    } else {
-      validate(rows, columns, 0, dateOrders);
-    }
+    validateWithMapping(rows, columns, mappings, 0, dateOrders);
     return toRows(rows, columns, mappings, dateOrders);
   }
 
@@ -680,6 +659,7 @@ public class DataValidationService {
     boolean hasMappings = mappings != null && !mappings.isEmpty();
     Map<String, String> columnMapping = hasMappings ? buildColumnMapping(mappings) : Map.of();
     List<ValidationErrorDetail> discardedErrors = new ArrayList<>();
+    Map<String, String> labels = ImportColumnLabels.labelsOf(columns);
     // Pass1 검증과 같은 저장소 한도로 변환해야 "검증 통과 == 변환 성공"이 유지된다(WD-659) — 같은 테넌트 스코프에서 같은 값이 나온다.
     DataStoreBackend backend = dataStoreResolver.currentBackend();
 
@@ -690,7 +670,7 @@ public class DataValidationService {
       Map<String, String> effectiveRow = hasMappings ? remapRow(row, columnMapping) : row;
       List<Object> convertedRow =
           convertRowOrNull(
-              effectiveRow, columns, rowIndex, discardedErrors, dateOrders, null, backend);
+              effectiveRow, columns, labels, rowIndex, discardedErrors, dateOrders, null, backend);
       if (convertedRow == null) {
         // Pass1(검증)을 통과한 행이 Pass2(삽입)에서 변환 실패하는 것은 불변식 위반이다.
         // 조용히 빈 행을 삽입하면 데이터 정합성이 깨지므로 즉시 실패시킨다.
@@ -758,11 +738,13 @@ public class DataValidationService {
    * 전체 무효). {@link #validate}, {@link #validateWithMapping}, {@link #toRows} 세 경로 모두 이 메서드를 공유해 변환
    * 로직이 하나로 유지되게 한다(Task2 핵심 위험 3) — 두 벌로 갈라지면 "검증 통과 == 값 변환 성공"이 어긋나는 미묘한 버그가 생긴다.
    *
+   * @param labels 오류에 적을 컬럼 라벨 표({@link ImportColumnLabels#labelsOf}) — 호출자가 검증 한 번에 한 번만 만들어 넘긴다
    * @param backend 값이 들어갈 테넌트 저장소 — 길이 미지정 VARCHAR 의 한도(PG 255, Tibero 4000)를 정한다(WD-659)
    */
   private List<Object> convertRowOrNull(
       Map<String, String> row,
       List<DatasetColumnResponse> columns,
+      Map<String, String> labels,
       int rowIndex,
       List<ValidationErrorDetail> errorSink,
       DateOrderContext dateOrders,
@@ -788,7 +770,7 @@ public class DataValidationService {
             new ValidationErrorDetail(
                 rowIndex,
                 column.columnName(),
-                ImportColumnLabels.labelOf(column, columns),
+                labels.get(column.columnName()),
                 rawValue != null ? rawValue : "",
                 REQUIRED_FIELD_EMPTY));
         rowValid = false;
@@ -823,7 +805,7 @@ public class DataValidationService {
             new ValidationErrorDetail(
                 rowIndex,
                 column.columnName(),
-                ImportColumnLabels.labelOf(column, columns),
+                labels.get(column.columnName()),
                 LegacyExcelDataFormatter.toDisplay(rawValue),
                 e.getMessage()));
         rowValid = false;
@@ -869,6 +851,8 @@ public class DataValidationService {
     List<String> warnings = new ArrayList<>();
     List<ValidationErrorDetail> errors = new ArrayList<>();
 
+    Map<String, String> labels = ImportColumnLabels.labelsOf(columns);
+
     // Track composite keys seen so far to detect duplicates within the file
     Set<String> seenKeys = new HashSet<>();
 
@@ -881,12 +865,7 @@ public class DataValidationService {
         String value = row.get(pkCol);
         if (value == null || value.trim().isEmpty()) {
           // 컬럼 목록에 없는 이름이면 내부명을 그대로 라벨로 쓴다
-          String label =
-              columns.stream()
-                  .filter(c -> c.columnName().equals(pkCol))
-                  .findFirst()
-                  .map(c -> ImportColumnLabels.labelOf(c, columns))
-                  .orElse(pkCol);
+          String label = labels.getOrDefault(pkCol, pkCol);
           errors.add(
               new ValidationErrorDetail(
                   rowIndex, pkCol, label, value != null ? value : "", "기본키 컬럼은 비어 있을 수 없습니다"));
@@ -959,16 +938,9 @@ public class DataValidationService {
   /** dedupeByPrimaryKeysLastWins 결과: 중복 제거된 행 목록과 제거 건수. */
   public record DedupResult(List<Map<String, Object>> rows, int removedCount) {}
 
-  public record ValidationResult(
-      List<List<Object>> validRows,
-      List<String> errors,
-      int totalRows,
-      int validCount,
-      int errorCount,
-      int roundedDecimalCount) {}
-
   /**
-   * 매핑 경로 검증 결과. {@code roundedDecimalCount} 는 유효 행 중 소수점 아래 6자리를 넘어 저장 때 반올림되는 소수 값의 수(WD-371).
+   * 검증 결과(매핑 있는 경로·없는 경로 공통). 오류를 같은 상세 모양으로 돌려주어 이력의 오류 표가 어느 경로든 그대로 그린다(WD-1983). {@code
+   * roundedDecimalCount} 는 유효 행 중 소수점 아래 6자리를 넘어 저장 때 반올림되는 소수 값의 수(WD-371).
    */
   public record ValidationResultWithDetails(
       List<List<Object>> validRows,

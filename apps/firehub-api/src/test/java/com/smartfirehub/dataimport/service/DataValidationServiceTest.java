@@ -49,6 +49,11 @@ class DataValidationServiceTest {
   // convertValue — TEXT / VARCHAR
   // -----------------------------------------------------------------------
 
+  /** 오류 상세를 사용자가 보는 요약 문장으로 바꾼다 — 행·컬럼·사유를 한 번에 견준다. */
+  private static List<String> sentences(DataValidationService.ValidationResultWithDetails result) {
+    return result.errors().stream().map(DataValidationService::summaryOf).toList();
+  }
+
   @Test
   void convertValue_text_returnsStringAsIs() throws Exception {
     assertThat(service.convertValue("hello world", "TEXT")).isEqualTo("hello world");
@@ -283,14 +288,14 @@ class DataValidationServiceTest {
             Map.of("age", "30") // valid
             );
 
-    DataValidationService.ValidationResult result = service.validate(rows, columns);
+    DataValidationService.ValidationResultWithDetails result = service.validate(rows, columns);
 
     assertThat(result.totalRows()).isEqualTo(3);
     assertThat(result.validCount()).isEqualTo(2);
     assertThat(result.errorCount()).isEqualTo(1);
     assertThat(result.validRows()).hasSize(2);
     assertThat(result.errors()).hasSize(1);
-    assertThat(result.errors().get(0)).contains("age").contains("정수 형식이 아닙니다");
+    assertThat(sentences(result).get(0)).contains("age").contains("정수 형식이 아닙니다");
   }
 
   /** WD-1983: 매핑 없는 경로의 문자열 오류도 내부명이 아니라 표시명으로 컬럼을 가리킨다. */
@@ -301,10 +306,10 @@ class DataValidationServiceTest {
             new DatasetColumnResponse(
                 1L, "n", "번호", "INTEGER", null, false, false, null, 0, false));
 
-    DataValidationService.ValidationResult result =
+    DataValidationService.ValidationResultWithDetails result =
         service.validate(List.of(Map.of("n", "x")), columns);
 
-    assertThat(result.errors().get(0)).startsWith("1행 '번호' 컬럼");
+    assertThat(sentences(result).get(0)).startsWith("1행 '번호' 컬럼");
   }
 
   @Test
@@ -319,11 +324,11 @@ class DataValidationServiceTest {
             Map.of("name", "") // empty value for required field
             );
 
-    DataValidationService.ValidationResult result = service.validate(rows, columns);
+    DataValidationService.ValidationResultWithDetails result = service.validate(rows, columns);
 
     assertThat(result.validCount()).isEqualTo(0);
     assertThat(result.errorCount()).isEqualTo(1);
-    assertThat(result.errors().get(0)).contains("name").contains("필수 값이 비어 있습니다");
+    assertThat(sentences(result).get(0)).contains("name").contains("필수 값이 비어 있습니다");
   }
 
   @Test
@@ -338,7 +343,7 @@ class DataValidationServiceTest {
             Map.of("nickname", "") // empty value for nullable field
             );
 
-    DataValidationService.ValidationResult result = service.validate(rows, columns);
+    DataValidationService.ValidationResultWithDetails result = service.validate(rows, columns);
 
     assertThat(result.validCount()).isEqualTo(1);
     assertThat(result.errorCount()).isEqualTo(0);
@@ -356,7 +361,7 @@ class DataValidationServiceTest {
     // (a) DATE nullable 컬럼 "0" → 빈 값과 동일하게 null 저장(에러 없음)
     List<DatasetColumnResponse> columns = List.of(col("event_date", "DATE", true));
 
-    DataValidationService.ValidationResult result =
+    DataValidationService.ValidationResultWithDetails result =
         service.validate(List.of(Map.of("event_date", "0")), columns);
 
     assertThat(result.errorCount()).isEqualTo(0);
@@ -369,12 +374,12 @@ class DataValidationServiceTest {
     // (b) DATE non-null 컬럼 "0" → "필수 값이 비어 있습니다" 계열 에러 ("날짜 형식이 아닙니다" 아님)
     List<DatasetColumnResponse> columns = List.of(col("event_date", "DATE", false));
 
-    DataValidationService.ValidationResult result =
+    DataValidationService.ValidationResultWithDetails result =
         service.validate(List.of(Map.of("event_date", "0")), columns);
 
     assertThat(result.errorCount()).isEqualTo(1);
-    assertThat(result.errors().get(0)).contains("필수 값이 비어 있습니다");
-    assertThat(result.errors().get(0)).doesNotContain("날짜 형식이 아닙니다");
+    assertThat(sentences(result).get(0)).contains("필수 값이 비어 있습니다");
+    assertThat(sentences(result).get(0)).doesNotContain("날짜 형식이 아닙니다");
   }
 
   @Test
@@ -382,9 +387,9 @@ class DataValidationServiceTest {
     // (c) all-zero 변형("0000-00-00", "00000000") → null 저장
     List<DatasetColumnResponse> columns = List.of(col("event_date", "DATE", true));
 
-    DataValidationService.ValidationResult result1 =
+    DataValidationService.ValidationResultWithDetails result1 =
         service.validate(List.of(Map.of("event_date", "0000-00-00")), columns);
-    DataValidationService.ValidationResult result2 =
+    DataValidationService.ValidationResultWithDetails result2 =
         service.validate(List.of(Map.of("event_date", "00000000")), columns);
 
     assertThat(result1.errorCount()).isEqualTo(0);
@@ -398,7 +403,7 @@ class DataValidationServiceTest {
     // 타임스탬프 전용 all-zero 변형("00000000000000")도 동일하게 null 처리
     List<DatasetColumnResponse> columns = List.of(col("event_ts", "TIMESTAMP", true));
 
-    DataValidationService.ValidationResult result =
+    DataValidationService.ValidationResultWithDetails result =
         service.validate(List.of(Map.of("event_ts", "00000000000000")), columns);
 
     assertThat(result.errorCount()).isEqualTo(0);
@@ -410,9 +415,9 @@ class DataValidationServiceTest {
     // (d) 정상 날짜("2020-03-16") 및 yyyyMMdd("20200316") 회귀 — 절대 무의미값으로 오검출되면 안 됨
     List<DatasetColumnResponse> columns = List.of(col("event_date", "DATE", false));
 
-    DataValidationService.ValidationResult isoResult =
+    DataValidationService.ValidationResultWithDetails isoResult =
         service.validate(List.of(Map.of("event_date", "2020-03-16")), columns);
-    DataValidationService.ValidationResult compactResult =
+    DataValidationService.ValidationResultWithDetails compactResult =
         service.validate(List.of(Map.of("event_date", "20200316")), columns);
 
     assertThat(isoResult.errorCount()).isEqualTo(0);
@@ -426,7 +431,7 @@ class DataValidationServiceTest {
     // (e) NUMERIC("DECIMAL") "0"은 정규화 대상이 아니며 숫자 0으로 정상 변환된다
     List<DatasetColumnResponse> columns = List.of(col("amount", "DECIMAL", false));
 
-    DataValidationService.ValidationResult result =
+    DataValidationService.ValidationResultWithDetails result =
         service.validate(List.of(Map.of("amount", "0")), columns);
 
     assertThat(result.errorCount()).isEqualTo(0);
@@ -451,10 +456,11 @@ class DataValidationServiceTest {
             Map.of("age", "abc") // invalid
             );
 
-    DataValidationService.ValidationResult result = service.validate(rows, columns, 1000);
+    DataValidationService.ValidationResultWithDetails result =
+        service.validate(rows, columns, 1000);
 
     assertThat(result.errorCount()).isEqualTo(1);
-    assertThat(result.errors().get(0)).contains("1002행");
+    assertThat(sentences(result).get(0)).contains("1002행");
     // totalRows는 이번 호출(배치)의 행수만 반영 — 누적은 컨트롤러 책임
     assertThat(result.totalRows()).isEqualTo(2);
   }
@@ -469,10 +475,11 @@ class DataValidationServiceTest {
             Map.of("age", "abc") // invalid — 내부 인덱스 2 (1-based)
             );
 
-    DataValidationService.ValidationResult withoutBase = service.validate(rows, columns);
-    DataValidationService.ValidationResult withZeroBase = service.validate(rows, columns, 0);
+    DataValidationService.ValidationResultWithDetails withoutBase = service.validate(rows, columns);
+    DataValidationService.ValidationResultWithDetails withZeroBase =
+        service.validate(rows, columns, 0);
 
-    assertThat(withoutBase.errors().get(0)).contains("2행");
+    assertThat(sentences(withoutBase).get(0)).contains("2행");
     assertThat(withoutBase.errors()).isEqualTo(withZeroBase.errors());
   }
 
@@ -626,7 +633,7 @@ class DataValidationServiceTest {
 
     // 매핑 없는 경로와 삽입 변환(Pass2)도 같은 한도
     List<Map<String, String>> rows = List.of(Map.of("code", v300));
-    DataValidationService.ValidationResult plain = tibero.validate(rows, List.of(code));
+    DataValidationService.ValidationResultWithDetails plain = tibero.validate(rows, List.of(code));
     assertThat(plain.validCount()).isEqualTo(1);
     assertThat(plain.errors()).isEmpty();
     assertThat(tibero.toRows(rows, List.of(code), null)).containsExactly(List.of(v300));
@@ -738,9 +745,9 @@ class DataValidationServiceTest {
     row.put("code", "abcd");
 
     // 매핑 없는 경로 — 요약 문자열에 행·칸·사유
-    DataValidationService.ValidationResult plain =
+    DataValidationService.ValidationResultWithDetails plain =
         service.validate(List.of(row), List.of(code), 249);
-    assertThat(plain.errors()).containsExactly("250행 'code' 컬럼 - 최대 3자까지 입력할 수 있습니다(입력 4자)");
+    assertThat(sentences(plain)).containsExactly("250행 'code' 컬럼 - 최대 3자까지 입력할 수 있습니다(입력 4자)");
 
     // 삽입 변환(toRows)은 검증을 통과한 행만 받으므로, 제약 위반 행이 오면 조용히 넣지 않고 불변식 위반으로 실패한다.
     assertThatThrownBy(() -> service.toRows(List.of(row), List.of(code), null))
@@ -851,10 +858,10 @@ class DataValidationServiceTest {
     }
     Map<String, String> row = new HashMap<>();
     row.put("err", marker);
-    DataValidationService.ValidationResult result =
+    DataValidationService.ValidationResultWithDetails result =
         service.validate(List.of(row), List.of(col("err", "TEXT", true)));
     assertThat(result.errorCount()).isEqualTo(1);
-    assertThat(result.errors().get(0))
+    assertThat(sentences(result).get(0))
         .startsWith("1행 'err' 컬럼")
         .contains("엑셀 오류 값(#DIV/0!)")
         .doesNotContain("\u0000");
@@ -876,10 +883,10 @@ class DataValidationServiceTest {
     }
     Map<String, String> row = new HashMap<>();
     row.put("n", marker);
-    DataValidationService.ValidationResult result =
+    DataValidationService.ValidationResultWithDetails result =
         service.validate(List.of(row), List.of(col("n", "DECIMAL", true)));
     assertThat(result.errorCount()).isEqualTo(1);
-    assertThat(result.errors().get(0))
+    assertThat(sentences(result).get(0))
         .startsWith("1행 'n' 컬럼")
         .contains("수식 결과가 저장되지 않은 셀")
         .doesNotContain("\u0000");
@@ -921,7 +928,7 @@ class DataValidationServiceTest {
   private List<Object> importColumn(List<DatasetColumnResponse> columns, String... values) {
     DataValidationService.DateOrderContext ctx = new DataValidationService.DateOrderContext();
     List<Map<String, String>> rows = dateRows(columns.get(0).columnName(), values);
-    DataValidationService.ValidationResult vr = service.validate(rows, columns, 0, ctx);
+    DataValidationService.ValidationResultWithDetails vr = service.validate(rows, columns, 0, ctx);
     assertThat(vr.errors()).isEmpty();
     return service.toRows(rows, columns, null, ctx).stream().map(r -> r.get(0)).toList();
   }
@@ -947,10 +954,10 @@ class DataValidationServiceTest {
   void dayMonthLeading_mixedColumn_isRejectedInKoreanWithBothExamples() {
     // t2 재현 — 같은 열에 31/12(일/월)와 12/31(월/일)이 함께 있으면 섞인 열로 거부한다
     List<DatasetColumnResponse> columns = List.of(col("dt", "DATE", true));
-    DataValidationService.ValidationResult vr =
+    DataValidationService.ValidationResultWithDetails vr =
         service.validate(dateRows("dt", "31/12/2026", "01/02/2026", "12/31/2026"), columns);
     assertThat(vr.validCount()).isEqualTo(2);
-    assertThat(vr.errors())
+    assertThat(sentences(vr))
         .singleElement()
         .asString()
         .startsWith("3행 'dt' 컬럼 - 같은 열에 일/월/연도와 월/일/연도 형식이 섞여 있습니다")
@@ -994,7 +1001,7 @@ class DataValidationServiceTest {
     // 앞 배치가 일/월로 정한 열에 뒤 배치의 월/일 값이 나오면 그 행에서 거부(전역 행 번호)
     DataValidationService.DateOrderContext ctx2 = new DataValidationService.DateOrderContext();
     assertThat(service.validate(dateRows("dt", "31/12/2026"), columns, 0, ctx2).errors()).isEmpty();
-    assertThat(service.validate(dateRows("dt", "12/31/2026"), columns, 2000, ctx2).errors())
+    assertThat(sentences(service.validate(dateRows("dt", "12/31/2026"), columns, 2000, ctx2)))
         .singleElement()
         .asString()
         .startsWith("2001행 'dt' 컬럼 - 같은 열에 일/월/연도와 월/일/연도 형식이 섞여 있습니다")
@@ -1041,9 +1048,9 @@ class DataValidationServiceTest {
             LocalDateTime.of(2026, 1, 2, 10, 30, 0),
             LocalDateTime.of(2026, 12, 31, 0, 0, 0),
             LocalDateTime.of(2026, 5, 6, 7, 8, 9));
-    DataValidationService.ValidationResult mixed =
+    DataValidationService.ValidationResultWithDetails mixed =
         service.validate(dateRows("ts", "31/12/2026 01:00:00", "12/31/2026"), columns);
-    assertThat(mixed.errors()).singleElement().asString().contains("섞여 있습니다");
+    assertThat(sentences(mixed)).singleElement().asString().contains("섞여 있습니다");
   }
 
   @Test
@@ -1262,7 +1269,8 @@ class DataValidationServiceTest {
             Map.of("name", "COMMA", "price", "1,234.5678901"),
             Map.of("name", "", "price", "9.99999999"));
 
-    DataValidationService.ValidationResult plain = service.validate(rows, List.of(name, price));
+    DataValidationService.ValidationResultWithDetails plain =
+        service.validate(rows, List.of(name, price));
     assertThat(plain.validCount()).isEqualTo(4);
     assertThat(plain.roundedDecimalCount()).isEqualTo(2);
 

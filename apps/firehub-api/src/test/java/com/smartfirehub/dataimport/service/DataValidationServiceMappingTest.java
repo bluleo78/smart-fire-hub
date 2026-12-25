@@ -94,7 +94,8 @@ class DataValidationServiceMappingTest {
         .hasMessageStartingWith("좌표 범위를 벗어났습니다");
     // double 범위를 넘는 좌표(1e400)도 예외로 새지 않고 범위 밖으로 거부한다(WD-793 — Jackson 3 asDouble 예외 회귀)
     assertThatThrownBy(
-            () -> service.convertValue("{\"type\":\"Point\",\"coordinates\":[1e400,0]}", "GEOMETRY"))
+            () ->
+                service.convertValue("{\"type\":\"Point\",\"coordinates\":[1e400,0]}", "GEOMETRY"))
         .hasMessageStartingWith("좌표 범위를 벗어났습니다");
     // 숫자가 아닌 좌표는 범위 검사를 피하지 못하게 형식 오류로 거부한다
     assertThatThrownBy(
@@ -359,7 +360,7 @@ class DataValidationServiceMappingTest {
             Map.of("name", "Alice", "age", "30", "score", "88.5"),
             Map.of("name", "Bob", "age", "25", "score", "91.2"));
 
-    DataValidationService.ValidationResult vr = service.validate(rows, columns);
+    ValidationResultWithDetails vr = service.validate(rows, columns);
     List<List<Object>> converted = service.toRows(rows, columns, null);
 
     assertThat(vr.errorCount()).isZero();
@@ -381,12 +382,18 @@ class DataValidationServiceMappingTest {
             Map.of("name", "", "age", "25"), // 필수값(name) 누락
             Map.of("name", "Carl", "age", "not-a-number")); // 타입 변환 실패
 
-    DataValidationService.ValidationResult vr = service.validate(rows, columns);
+    ValidationResultWithDetails vr = service.validate(rows, columns);
 
     assertThat(vr.validRows()).hasSize(1);
     assertThat(vr.errorCount()).isEqualTo(2);
-    assertThat(vr.errors().get(0)).contains("2행").contains("name").contains("필수 값이 비어 있습니다");
-    assertThat(vr.errors().get(1)).contains("3행").contains("age").contains("정수 형식이 아닙니다");
+    assertThat(DataValidationService.summaryOf(vr.errors().get(0)))
+        .contains("2행")
+        .contains("name")
+        .contains("필수 값이 비어 있습니다");
+    assertThat(DataValidationService.summaryOf(vr.errors().get(1)))
+        .contains("3행")
+        .contains("age")
+        .contains("정수 형식이 아닙니다");
   }
 
   // -----------------------------------------------------------------------

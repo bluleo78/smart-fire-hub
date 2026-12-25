@@ -19,7 +19,7 @@ class ImportColumnLabelsTest {
   void 표시명이_있으면_표시명을_쓴다() {
     DatasetColumnResponse n = col("n", "번호");
 
-    assertThat(ImportColumnLabels.labelOf(n, List.of(n))).isEqualTo("번호");
+    assertThat(ImportColumnLabels.labelsOf(List.of(n))).containsEntry("n", "번호");
   }
 
   @Test
@@ -27,7 +27,7 @@ class ImportColumnLabelsTest {
     for (String blank : new String[] {null, "", "  "}) {
       DatasetColumnResponse n = col("n", blank);
 
-      assertThat(ImportColumnLabels.labelOf(n, List.of(n))).isEqualTo("n");
+      assertThat(ImportColumnLabels.labelsOf(List.of(n))).containsEntry("n", "n");
     }
   }
 
@@ -35,7 +35,7 @@ class ImportColumnLabelsTest {
   void 표시명_앞뒤_공백은_뺀다() {
     DatasetColumnResponse n = col("n", " 번호 ");
 
-    assertThat(ImportColumnLabels.labelOf(n, List.of(n))).isEqualTo("번호");
+    assertThat(ImportColumnLabels.labelsOf(List.of(n))).containsEntry("n", "번호");
   }
 
   @Test
@@ -44,8 +44,8 @@ class ImportColumnLabelsTest {
     DatasetColumnResponse n2 = col("n2", " 번호");
     List<DatasetColumnResponse> columns = List.of(n, n2);
 
-    assertThat(ImportColumnLabels.labelOf(n, columns)).isEqualTo("번호 (n)");
-    assertThat(ImportColumnLabels.labelOf(n2, columns)).isEqualTo("번호 (n2)");
+    assertThat(ImportColumnLabels.labelsOf(columns)).containsEntry("n", "번호 (n)");
+    assertThat(ImportColumnLabels.labelsOf(columns)).containsEntry("n2", "번호 (n2)");
   }
 
   @Test
@@ -54,7 +54,7 @@ class ImportColumnLabelsTest {
     DatasetColumnResponse x = col("x", "n");
     List<DatasetColumnResponse> columns = List.of(n, x);
 
-    assertThat(ImportColumnLabels.labelOf(n, columns)).isEqualTo("n");
-    assertThat(ImportColumnLabels.labelOf(x, columns)).isEqualTo("n (x)");
+    assertThat(ImportColumnLabels.labelsOf(columns)).containsEntry("n", "n");
+    assertThat(ImportColumnLabels.labelsOf(columns)).containsEntry("x", "n (x)");
   }
 }
