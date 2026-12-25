@@ -265,19 +265,20 @@ describe('graphrag_approve_review_item', () => {
     expect(client.approveReviewItem).not.toHaveBeenCalled();
   });
 
-  it('단위 있는 항목을 정정값 없이 승인하면 기준 단위를 알린다 (WD-1900)', async () => {
-    const item = { ...RAW_ITEMS[1], payload: { ...RAW_ITEMS[1].payload, unit: '만원' } };
+  // WD-1927 리뷰 후속: 오류에 정의를 실으면 모델이 사용자에게 보이지 않고 shownProperty 로 옮겨 적는다.
+  it('정정값 누락 오류는 속성 정의를 싣지 않고 목록을 다시 보라고 한다 (WD-1927)', async () => {
+    const item = {
+      ...RAW_ITEMS[1],
+      payload: { ...RAW_ITEMS[1].payload, unit: '천달러' },
+      currentProperty: { name: '손해액', dataType: 'number', unit: '백유로' },
+    };
     const client = baseClient({ listReviewItems: vi.fn().mockResolvedValue([item]) });
-    await expect(
-      findTool(client, 'graphrag_approve_review_item').handler({ id: 2 }),
-    ).rejects.toThrow(/정정값은 만원 기준 숫자입니다.*사용자에게 보이고.*shownProperty/);
-  });
-
-  it('단위 없는 항목의 누락 오류에는 기준 단위 안내가 없다 (WD-1900)', async () => {
-    const client = baseClient();
-    await expect(
-      findTool(client, 'graphrag_approve_review_item').handler({ id: 2 }),
-    ).rejects.toThrow(expect.objectContaining({ message: expect.not.stringContaining('기준 숫자') }));
+    const message = await findTool(client, 'graphrag_approve_review_item').handler({ id: 2 })
+      .then(() => '', (e: Error) => e.message);
+    expect(message).toMatch(/correctedValue.*graphrag_list_review_items.*사용자에게 보이고.*shownProperty/);
+    // 등록 때 정의든 지금 정의든 이름·타입·단위가 하나도 없어야 한다
+    for (const leaked of ['피해액', '손해액', 'number', '천달러', '백유로']) expect(message).not.toContain(leaked);
+    expect(client.approveReviewItem).not.toHaveBeenCalled();
   });
 
   it('property 항목도 정정값과 보인 정의가 있으면 승인한다', async () => {

@@ -196,6 +196,13 @@ async function sampleTableRows(
   return { columns, rows };
 }
 
+/**
+ * 속성 승인 인자가 빠졌을 때의 공통 안내 — 지금 정의를 알려 주는 대신 목록을 다시 조회해 사용자에게 보이게 한다.
+ * 정의를 알려 주면 모델이 사용자 확인 없이 shownProperty 로 옮겨 적을 수 있다(WD-1927 리뷰 후속).
+ */
+const SHOW_PROPERTY_FIRST = 'graphrag_list_review_items 로 항목을 다시 조회해 property 를 사용자에게 보이고, '
+  + '정정값을 확인받은 뒤 correctedValue 와 그 property 를 shownProperty 로 함께 넘기세요.';
+
 // 데이터셋 1건에서 온톨로지 추론용 근거를 모은다.
 // TABLE 은 컬럼 프로파일(infer_mapping 과 동일 표본 규모), DOCUMENT 는 청크 표본,
 // FILE 등은 근거로 쓸 수 없어 { skipReason } 을 돌려 호출부가 skipped 에 기록하게 한다.
@@ -981,15 +988,11 @@ export function registerGraphragTools(
         const hasCorrected = args.correctedValue != null && args.correctedValue.trim() !== '';
         // 백엔드도 property+정정값 누락을 400 으로 막지만, 여기서 먼저 걸러야
         // 모델이 "무엇이 부족한지"를 같은 턴에 알고 사용자에게 정정값을 물을 수 있다.
+        // 지금 속성 정의(이름·타입·단위)는 싣지 않고 원문만 남긴다 — 이유는 SHOW_PROPERTY_FIRST(WD-1927 리뷰 후속).
         if (target.itemType === 'property' && !hasCorrected) {
-          const summary = summarizeReviewItem(target);
           throw new Error(
-            `속성 정규화 승인에는 정정값(correctedValue)이 필요합니다. 원문: "${summary.rawText ?? ''}" `
-              + `(${summary.summary}). `
-              // 단위를 함께 알려야 모델이 원 단위로 환산한 값을 넣지 않는다(WD-1900).
-              + (summary.unit ? `정정값은 ${summary.unit} 기준 숫자입니다. ` : '')
-              // 이 오류에는 지금 정의가 실린다 — 사용자에게 보이지 않고 shownProperty 로 옮겨 적지 않게 한다(WD-1927).
-              + '이 속성 정의를 사용자에게 보이고 정정값을 확인받은 뒤, 보인 정의를 shownProperty 로 함께 넘겨 다시 호출하세요.',
+            `속성 정규화 승인에는 정정값(correctedValue)이 필요합니다. 원문: "${summarizeReviewItem(target).rawText ?? ''}". `
+              + SHOW_PROPERTY_FIRST,
           );
         }
         if (target.itemType !== 'property' && hasCorrected) {
@@ -1002,8 +1005,7 @@ export function registerGraphragTools(
         // 같은 이유로 오류에도 지금 정의를 싣지 않고 목록을 다시 보게 한다.
         if (target.itemType === 'property' && !args.shownProperty) {
           throw new Error(
-            '속성 정규화 승인에는 사용자에게 보인 속성 정의(shownProperty)가 필요합니다. '
-              + 'graphrag_list_review_items 로 항목을 다시 조회해 property 를 사용자에게 보이고, 정정값을 확인받은 뒤 그 값을 shownProperty 로 넘기세요.',
+            `속성 정규화 승인에는 사용자에게 보인 속성 정의(shownProperty)가 필요합니다. ${SHOW_PROPERTY_FIRST}`,
           );
         }
         const decided = await apiClient.approveReviewItem(
