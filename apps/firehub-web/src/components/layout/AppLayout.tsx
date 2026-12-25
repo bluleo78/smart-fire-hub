@@ -293,8 +293,7 @@ function AppLayoutInner() {
   const {
     isOpen: aiOpen,
     mode: aiMode,
-    setMode: setAIMode,
-    closeAI,
+    recoverUnloadedAI,
     revealPage,
     openFocusOriginRef: aiOpenFocusOriginRef,
   } = useAI();
@@ -489,14 +488,7 @@ function AppLayoutInner() {
     };
   }, [aiOpen, aiMode]);
 
-  /** AI 를 닫고 열었던 자리(칩 등)로 초점을 돌려준다 — 패널이 뜨지 못해 AISidePanel 의 복귀가 돌지 않는다 */
-  const closeAIAfterChunkError = () => {
-    const opener = aiOpenFocusOriginRef.current;
-    closeAI();
-    if (opener instanceof HTMLElement && opener !== document.body) returnFocusWhenLost(opener);
-  };
-
-  /** 열려던 AI 화면을 못 받음 — 알리고, 직전에 떠 있던 AI 화면이 있으면 그 대화로 돌아가고 없으면 닫는다 */
+  /** 열려던 AI 화면을 못 받음 — 알리고, 직전에 떠 있던 AI 화면으로 돌아가거나 닫는다(recoverUnloadedAI 가 정한다) */
   const handleAIScreenChunkError = (screen: 'side' | 'fullscreen' | 'native', error: unknown) => {
     console.error('[AppLayout] AI 화면 청크를 받지 못했습니다', error);
     aiScreens[screen].reset();
@@ -506,9 +498,7 @@ function AppLayoutInner() {
       if (!aiOpen) return;
     }
     toastAIChunkError(error);
-    const previous = previousAIModeRef.current;
-    if (previous) setAIMode(previous);
-    else closeAIAfterChunkError();
+    recoverUnloadedAI(previousAIModeRef.current);
   };
 
   // 건너뛰기 링크(WD-530)는 본문이 보일 때만 그린다 — 모바일(lg 미만) AI 사이드 패널은 fixed inset-0 덮개라 본문을 가리고,
