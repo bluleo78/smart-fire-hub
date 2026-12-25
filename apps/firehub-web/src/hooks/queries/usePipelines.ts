@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
 import { pipelinesApi } from '../../api/pipelines';
-import { handleApiError, isNotFoundError } from '../../lib/api-error';
+import { handleApiError, isConflictError, isNotFoundError } from '../../lib/api-error';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { CreateTriggerRequest, PipelineExecutionResponse, UpdatePipelineRequest, UpdateTriggerRequest } from '../../types/pipeline';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
@@ -167,18 +167,26 @@ export function useCancellingExecutionIds(): number[] {
 /**
  * 진행 중 실행 취소(WD-153) — 변수는 취소할 실행 id.
  *
- * 성공 시 실행 목록·상세(['pipelines', id, 'executions', ...] prefix)를 무효화한다. 무효화 Promise 를 돌려줘
- * 재조회가 끝날 때까지 isPending 을 유지한다 — 그러지 않으면 서버의 cancelRequestedAt 이 도착하기 전 잠깐
+ * 성공하면 실행 목록·상세(['pipelines', id, 'executions', ...] prefix)를 무효화한다. 무효화 Promise 를 돌려줘
+ * 재조회가 끝날 때까지 요청 중 상태를 유지한다 — 그러지 않으면 서버의 cancelRequestedAt 이 도착하기 전 잠깐
  * 「실행 취소」 버튼이 다시 눌릴 수 있게 된다. RUNNING 으로 응답하면 상세/목록 폴링이 이어져 CANCELLED 전이를 잡는다.
+ * 이미 끝난 실행이라 거절되면(409) 화면이 낡은 것이라 똑같이 다시 읽는다 — 두면 다음 폴링까지 버튼이 남는다(WD-2020).
+ * 그 밖의 실패(5xx·연결 끊김)는 실행이 그대로라 다시 읽지 않는다 — 재조회까지 늦어지면 다시 취소할 수 없이 잠긴다.
+ * 실패 안내는 여기서 한다 — mutateAsync 의 거절은 재조회가 끝난 뒤에야 와서 호출부에서 알리면 늦는다.
  */
 export function useCancelExecution(pipelineId: number) {
   const queryClient = useQueryClient();
+  const refreshExecutions = () =>
+    queryClient.invalidateQueries({ queryKey: ['pipelines', pipelineId, 'executions'] });
   return useMutation({
     mutationKey: CANCEL_EXECUTION_MUTATION_KEY,
     mutationFn: (executionId: number) =>
       pipelinesApi.cancelExecution(pipelineId, executionId).then((r) => r.data),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ['pipelines', pipelineId, 'executions'] }),
+    onSuccess: refreshExecutions,
+    onError: (err) => {
+      handleApiError(err, '실행 취소에 실패했습니다.');
+      return isConflictError(err) ? refreshExecutions() : undefined;
+    },
   });
 }
 

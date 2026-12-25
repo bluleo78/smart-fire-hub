@@ -592,6 +592,53 @@ describe('실행 상세 — 취소 확인과 결과 (pipeline-execution-cancel.s
     expect(cancel.calls).toHaveLength(1);
   });
 
+  it('409 로 거절되면 사유를 바로 알리고, 폴링을 기다리지 않고 상세를 다시 읽는 동안 버튼을 잠근다 (WD-2020)', async () => {
+    fakeIntervals(); // 3초 폴링을 멈춰, 상태가 바뀌면 거절 뒤의 재조회 덕분임을 가린다
+    let finished = false;
+    const gate = createGate();
+    const detail = captureRequests('get', '/pipelines/1/executions/' + EXEC_ID, async () => {
+      if (!finished) return runningDetail();
+      await gate.promise;
+      return createExecutionDetail({ id: EXEC_ID, pipelineId: 1, status: 'COMPLETED' });
+    });
+    const cancel = captureRequests('post', '/pipelines/1/executions/' + EXEC_ID + '/cancel', () => {
+      finished = true;
+      return errorResponse(409, '이미 끝난 실행은 취소할 수 없습니다');
+    });
+    const { user } = renderEditorRoutes(PipelineEditorPage, { path: '/pipelines/1/executions/' + EXEC_ID, handlers: [detail.handler, cancel.handler], readPipelineId: 1 });
+    await vi.waitFor(() => expect(screen.getByText('실행 정보')).toBeVisible());
+    await user.click(screen.getByRole('button', { name: '실행 취소' }));
+    await vi.waitFor(() => expect(screen.getByRole('alertdialog')).toBeVisible());
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '실행 취소' }));
+
+    // 재조회가 늦어도 사유는 먼저 보이고, 버튼은 다시 눌리지 않는다
+    await vi.waitFor(() => expect(document.querySelector('[data-sonner-toast]')?.textContent ?? '').toContain('이미 끝난 실행은 취소할 수 없습니다'));
+    expect(screen.getByRole('button', { name: '취소 중…' })).toHaveAttribute('aria-disabled', 'true');
+
+    gate.release();
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: '현재 설정으로 다시 실행' })).toBeVisible());
+    expect(headerCancelButton()).toBeNull();
+    expect(cancel.calls).toHaveLength(1);
+  });
+
+  it('서버 오류(500)로 실패하면 상세를 다시 읽지 않고 바로 다시 취소할 수 있다 (WD-2020)', async () => {
+    fakeIntervals(); // 폴링이 섞이면 조회 횟수로 재조회 여부를 가릴 수 없다
+    const cancel = captureRequests('post', '/pipelines/1/executions/' + EXEC_ID + '/cancel', () => errorResponse(500, '서버 오류'));
+    const detail = executionDetailHandler(() => runningDetail(), EXEC_ID);
+    const { user, queryClient } = renderEditorRoutes(PipelineEditorPage, { path: '/pipelines/1/executions/' + EXEC_ID, handlers: [detail.handler, cancel.handler], readPipelineId: 1 });
+    await vi.waitFor(() => expect(screen.getByText('실행 정보')).toBeVisible());
+    await user.click(screen.getByRole('button', { name: '실행 취소' }));
+    await vi.waitFor(() => expect(screen.getByRole('alertdialog')).toBeVisible());
+    const before = detail.calls.length;
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '실행 취소' }));
+
+    await vi.waitFor(() => expect(cancel.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(headerCancelButton()).not.toBeNull());
+    expect(headerCancelButton()).not.toHaveAttribute('aria-disabled');
+    await settled(queryClient);
+    expect(detail.calls).toHaveLength(before);
+  });
+
   it('PENDING 은 취소 버튼이 보이고 재실행은 없다', async () => {
     await openExecution(runningDetail({ status: 'PENDING', startedAt: null }));
     expect(screen.getByRole('button', { name: '실행 취소' })).not.toHaveAttribute('aria-disabled');

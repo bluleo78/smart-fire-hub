@@ -45,6 +45,17 @@ function runButton(page: Page) {
   return page.getByRole('button', { name: '실행', exact: true });
 }
 
+/**
+ * 탭 패널에 초점을 둔 채 버튼을 누른다 — macOS Safari 는 마우스로 누른 버튼 대신 초점을 받을 수 있는 가장 가까운 조상(탭 패널)에 초점을 준다.
+ */
+async function clickWithPanelFocused(button: Locator) {
+  await expect(button).toBeVisible();
+  await button.evaluate((el: HTMLButtonElement) => {
+    el.closest<HTMLElement>('[role="tabpanel"]')!.focus();
+    el.click();
+  });
+}
+
 /** 초점을 옮기지 않고 누른다 — macOS Safari 는 마우스 클릭이 버튼에 초점을 주지 않는다. 앞서 있던 초점도 비운다 */
 async function clickWithoutFocus(button: Locator) {
   await expect(button).toBeVisible();
@@ -415,6 +426,32 @@ test.describe('실행 이력 행의 취소 초점 (WD-2020)', { tag: '@input' },
     await dialog.getByRole('button', { name: '계속 실행' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(rowCancel(page)).toBeFocused();
+  });
+
+  test('초점이 탭 패널에 있는 채(macOS Safari 클릭) 연 확인 창을 닫아도 초점이 누른 행 버튼으로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    await clickWithPanelFocused(rowCancel(page));
+    const dialog = page.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: '계속 실행' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(rowCancel(page)).toBeFocused();
+  });
+
+  test('이미 끝난 실행이라 취소가 거절되면(409) 목록을 다시 읽어 버튼이 사라지고 초점이 번호 링크로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    const message = '이미 종료된 실행은 취소할 수 없습니다.';
+    const hold = await holdApi(page, 'POST', CANCEL_PATH, 409, { status: 409, message });
+    await rowCancel(page).press('Enter');
+    await page.getByRole('alertdialog').getByRole('button', { name: '실행 취소' }).press('Enter');
+    await expect.poll(() => hold.requests.length).toBe(1);
+
+    await mockList(page, { status: 'COMPLETED', completedAt: '2026-10-31T10:01:00' });
+    hold.release();
+    await expect(page.getByText(message)).toBeVisible();
+    await expect(rowCancel(page)).toHaveCount(0);
+    await expect(rowLink(page)).toBeFocused();
   });
 
   test('확인 창이 열린 사이 실행이 끝나면, 창을 닫은 뒤 초점이 번호 링크로 간다', async ({
