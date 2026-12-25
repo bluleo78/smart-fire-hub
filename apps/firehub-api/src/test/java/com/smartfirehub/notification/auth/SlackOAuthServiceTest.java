@@ -7,16 +7,20 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.SlackOAuthService.SlackWorkspaceInstalled;
+import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
 import com.smartfirehub.notification.channels.slack.SlackApiClient;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository.SlackWorkspace;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
+import java.net.ConnectException;
+import java.net.URI;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,7 +31,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -137,22 +145,82 @@ class SlackOAuthServiceTest {
   // completeAuthorization — 실패 케이스
   // =========================================================================
 
-  /** ok=false 응답 시 IllegalStateException을 던져야 한다. 에러 메시지에 Slack 에러 코드가 포함되어야 한다. */
+  /** ok=false 응답은 교환 실패 예외 — 사유는 Slack 의 error 코드이고 저장하지 않는다(WD-2016). */
   @Test
   void completeAuthorization_oauthFailureThrows() {
-    // given
     ObjectNode oauthResp = MAPPER.createObjectNode();
     oauthResp.put("ok", false);
     oauthResp.put("error", "invalid_code");
-
     when(slackApiClient.oauthV2Access(anyString(), anyString(), anyString(), anyString()))
         .thenReturn(oauthResp);
 
-    // when/then
-    assertThatThrownBy(() -> slackOAuthService.completeAuthorization("bad-code", 1L))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("slack oauth failed")
-        .hasMessageContaining("invalid_code");
+    assertExchangeFailure("invalid_code");
+  }
+
+  /** 제공자의 HTTP 오류는 상태 코드를 사유로 남긴다. */
+  @Test
+  void completeAuthorization_httpError_throwsExchangeFailure() {
+    when(slackApiClient.oauthV2Access(anyString(), anyString(), anyString(), anyString()))
+        .thenThrow(WebClientResponseException.create(503, "Service Unavailable", null, null, null));
+
+    assertExchangeFailure("http_503");
+  }
+
+  /** 제공자에 닿지 못하면 가장 안쪽 원인의 클래스 이름이 사유다. */
+  @Test
+  void completeAuthorization_connectionFailure_throwsExchangeFailure() {
+    when(slackApiClient.oauthV2Access(anyString(), anyString(), anyString(), anyString()))
+        .thenThrow(
+            new WebClientRequestException(
+                new ConnectException("refused"),
+                HttpMethod.POST,
+                URI.create("https://slack.com/api/oauth.v2.access"),
+                HttpHeaders.EMPTY));
+
+    assertExchangeFailure("ConnectException");
+  }
+
+  /** 본문이 빈 200 응답 — 토큰이 없으므로 교환 실패다. */
+  @Test
+  void completeAuthorization_emptyBody_throwsExchangeFailure() {
+    when(slackApiClient.oauthV2Access(anyString(), anyString(), anyString(), anyString()))
+        .thenReturn(null);
+
+    assertExchangeFailure("no_access_token");
+  }
+
+  /** ok=true 여도 access_token 이 없으면 빈 토큰을 저장하지 않는다. */
+  @Test
+  void completeAuthorization_okWithoutToken_throwsExchangeFailure() {
+    ObjectNode oauthResp = MAPPER.createObjectNode();
+    oauthResp.put("ok", true);
+    oauthResp.putObject("team").put("id", "T1");
+    when(slackApiClient.oauthV2Access(anyString(), anyString(), anyString(), anyString()))
+        .thenReturn(oauthResp);
+
+    assertExchangeFailure("no_access_token");
+  }
+
+  /** 교환 뒤의 암호화 실패는 우리 쪽 결함이라 교환 실패로 감싸지 않는다 — 콜백이 500 으로 남긴다. */
+  @Test
+  void completeAuthorization_encryptFailure_isNotExchangeFailure() {
+    ObjectNode oauthResp = MAPPER.createObjectNode();
+    oauthResp.put("ok", true);
+    oauthResp.put("access_token", "xoxb-token");
+    when(slackApiClient.oauthV2Access(anyString(), anyString(), anyString(), anyString()))
+        .thenReturn(oauthResp);
+    var failure = new IllegalStateException("key missing");
+    when(encryption.encrypt(anyString())).thenThrow(failure);
+
+    assertThatThrownBy(() -> slackOAuthService.completeAuthorization("code", 1L)).isSameAs(failure);
+  }
+
+  /** 교환 실패 예외의 사유를 확인하고, 워크스페이스가 저장되지 않았는지 본다. */
+  private void assertExchangeFailure(String reason) {
+    assertThatThrownBy(() -> slackOAuthService.completeAuthorization("code", 1L))
+        .isInstanceOfSatisfying(
+            OAuthTokenExchangeException.class, e -> assertThat(e.getReason()).isEqualTo(reason));
+    verifyNoInteractions(slackWorkspaceRepo);
   }
 
   // =========================================================================

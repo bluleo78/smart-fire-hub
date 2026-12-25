@@ -3,6 +3,7 @@ package com.smartfirehub.notification.channels.kakao;
 import com.smartfirehub.global.json.JsonConversions;
 import com.smartfirehub.global.util.AppJsonWebClients;
 import java.time.Duration;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -25,16 +26,30 @@ public class KakaoApiClient {
   /** 토큰 갱신 응답을 기다리는 한도 — 발송 워커 한 스레드가 모든 테넌트를 차례로 처리하므로, 인증 서버가 멈춰도 뒤 알림이 밀리지 않게 짧게 둔다. */
   public static final Duration REFRESH_TIMEOUT = Duration.ofSeconds(3);
 
+  /**
+   * 연결할 때 토큰 교환 응답을 기다리는 한도. 제공자가 응답하지 않아도 실패를 곧 알리려는 것이다(WD-2016). 사용자가 기다리는 요청이라 워커용 {@link
+   * #REFRESH_TIMEOUT} 보다 길게 둔다.
+   */
+  static final Duration EXCHANGE_TIMEOUT = Duration.ofSeconds(10);
+
   private final WebClient authClient; // kauth.kakao.com — 토큰 발급/갱신
   private final WebClient apiClient; // kapi.kakao.com  — 나에게 보내기 등 API 호출
   private final ObjectMapper objectMapper;
+  private final Duration exchangeTimeout;
 
   /**
    * @param authBaseUrl 인증 서버 주소. 시험·로컬 확인에서 가짜 서버를 붙일 수 있게 설정으로 받는다.
    */
+  @Autowired
   public KakaoApiClient(
       ObjectMapper objectMapper,
       @Value("${notification.kakao.auth_base_url:https://kauth.kakao.com}") String authBaseUrl) {
+    this(objectMapper, authBaseUrl, EXCHANGE_TIMEOUT);
+  }
+
+  /** 테스트용 생성자 — 교환 제한 시간을 짧게 주입해 시험이 실제 한도를 기다리지 않게 한다. */
+  KakaoApiClient(ObjectMapper objectMapper, String authBaseUrl, Duration exchangeTimeout) {
+    this.exchangeTimeout = exchangeTimeout;
     this.authClient = AppJsonWebClients.webClientBuilder().baseUrl(authBaseUrl).build();
     this.apiClient = AppJsonWebClients.webClientBuilder().baseUrl("https://kapi.kakao.com").build();
     this.objectMapper = objectMapper;
@@ -64,6 +79,7 @@ public class KakaoApiClient {
         .bodyValue(form)
         .retrieve()
         .bodyToMono(JsonNode.class)
+        .timeout(exchangeTimeout)
         .block();
   }
 

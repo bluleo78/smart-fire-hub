@@ -3,7 +3,12 @@ package com.smartfirehub.notification.auth.controller;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.OAuthStateService;
 import com.smartfirehub.notification.auth.OAuthStateService.ConnectionDenial;
+import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
+import com.smartfirehub.notification.auth.exception.SlackWorkspaceInstallDeniedException;
 import java.nio.charset.StandardCharsets;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -25,13 +30,75 @@ final class OAuthCallbackPage {
   /** 원래 화면이 듣는 BroadcastChannel 이름 — 웹 OAuthConnectButton 의 OAUTH_RESULT_CHANNEL 과 같은 값. */
   static final String BROADCAST_CHANNEL = "firehub-oauth";
 
+  private static final Logger log = LoggerFactory.getLogger(OAuthCallbackPage.class);
+
   private static final MediaType HTML = new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8);
 
   private OAuthCallbackPage() {}
 
   /** 연결 성공 — 원래 화면에 connected 를 알리고 창을 닫는다. */
-  static ResponseEntity<String> connected(ChannelType channel, String message) {
+  private static ResponseEntity<String> connected(ChannelType channel, String message) {
     return ResponseEntity.ok().contentType(HTML).body(page(channel, message, "connected", true));
+  }
+
+  /**
+   * 동의 뒤 처리(토큰 교환·저장)를 실행하고 결과를 안내 페이지로 끝낸다(WD-2016).
+   *
+   * <p>예외를 전역 처리기로 넘기면 팝업에 JSON 원문이 남고 원래 화면은 결과를 못 받아 60초를 기다린다. 그래서 여기서 HTML 로 바꾸고 failed 를 알린다.
+   * 문구는 상수뿐이다 — 제공자 오류 코드·예외 메시지·팀 ID 는 로그에만(또는 아예 안) 남긴다.
+   *
+   * <p><b>설치 거절 문구가 일반적이어야 하는 까닭 — 지우지 말 것.</b> "이미 다른 테넌트가 이 Slack 팀을 설치했다"고 알려 주면, 아무나 팀 ID 만 넣어
+   * 보고 <b>다른 테넌트의 설치 여부를 조회하는 오라클</b>이 된다(팀 ID 는 워크스페이스 관리자면 누구나 안다). 그래서 응답에는 원인·team_id·상대 테넌트를
+   * 일절 싣지 않고 진단 정보는 WARN 로그에만 남긴다(#313 과 같은 원칙). "메시지가 불친절하다"며 구체화하지 않는다.
+   *
+   * <p>{@code 42501} 전반이 아니라 <b>OAuth 설치 경로에서 변환된 전용 예외</b>만 409 로 받는다. RLS 거부를 통째로 4xx 로 바꾸면 배선
+   * 결함까지 조용히 묻히므로, 그 밖의 예외는 500 과 ERROR 로그로 시끄럽게 남긴다.
+   *
+   * @param connectedMessage 성공 페이지 문구
+   * @param authorization 토큰 교환과 저장
+   * @return 200(성공), 409(교환 실패·설치 거절), 500(그 밖의 실패)
+   */
+  static ResponseEntity<String> complete(
+      ChannelType channel, String connectedMessage, Runnable authorization) {
+    try {
+      authorization.run();
+    } catch (OAuthTokenExchangeException e) {
+      // reason 은 짧은 코드뿐이다. 원인 예외에는 제공자 응답이 섞일 수 있어 스택을 남기지 않는다.
+      log.warn("OAuth token exchange failed: channel={} reason={}", channel, e.getReason());
+      return failed(HttpStatus.CONFLICT, channel, incompleteMessage(channel));
+    } catch (SlackWorkspaceInstallDeniedException e) {
+      logInstallDenied(e);
+      return failed(HttpStatus.CONFLICT, channel, "Slack 워크스페이스를 설치할 수 없습니다. 이 창은 닫아도 됩니다.");
+    } catch (RuntimeException e) {
+      log.error("OAuth callback failed: channel={}", channel, e);
+      return failed(HttpStatus.INTERNAL_SERVER_ERROR, channel, incompleteMessage(channel));
+    }
+    return connected(channel, connectedMessage);
+  }
+
+  /** 다시 시도하라는 일반 실패 문구. */
+  private static String incompleteMessage(ChannelType channel) {
+    return displayName(channel)
+        + " 연결을 완료하지 못했습니다. 이 창을 닫고 원래 화면에서 다시 시도해 주세요. 계속 실패하면 관리자에게 문의하세요.";
+  }
+
+  /** 실패 안내 — 원래 화면에 failed 를 알리고, 사용자가 문구를 읽도록 창은 닫지 않는다. */
+  private static ResponseEntity<String> failed(
+      HttpStatus status, ChannelType channel, String message) {
+    return ResponseEntity.status(status)
+        .contentType(HTML)
+        .body(page(channel, message, "failed", false));
+  }
+
+  /** 설치 거절 진단 로그 — 운영자가 원인을 짚도록 team_id·원인을 남긴다. correlationId 는 MDC 로만 나른다. */
+  private static void logInstallDenied(SlackWorkspaceInstallDeniedException e) {
+    try (var ignored = MDC.putCloseable("correlationId", "slack-install-denied-" + e.getTeamId())) {
+      log.warn(
+          "Slack workspace install denied (team owned by another tenant; cause={}): teamId={}",
+          e.getCause() == null ? "none" : e.getCause().getClass().getSimpleName(),
+          e.getTeamId(),
+          e);
+    }
   }
 
   /**
@@ -81,9 +148,7 @@ final class OAuthCallbackPage {
           case NOT_ACTIVE_MEMBER -> OAuthStateService.NOT_ACTIVE_MEMBER_MESSAGE + " 이 창은 닫아도 됩니다.";
           case NO_PERMISSION -> "이 연결을 할 권한이 없습니다. 워크스페이스 관리자에게 권한을 요청하세요. 이 창은 닫아도 됩니다.";
         };
-    return ResponseEntity.status(HttpStatus.FORBIDDEN)
-        .contentType(HTML)
-        .body(page(channel, message, "failed", false));
+    return failed(HttpStatus.FORBIDDEN, channel, message);
   }
 
   /** 화면 문구용 채널 이름. */

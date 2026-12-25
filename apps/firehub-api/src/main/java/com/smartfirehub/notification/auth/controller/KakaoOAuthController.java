@@ -69,7 +69,7 @@ public class KakaoOAuthController {
    * @param state CSRF 방어용 state (OAuthStateService.issue로 발급)
    * @param error 제공자가 돌려보낸 오류 코드 (예: 동의 취소 access_denied) — 있으면 code 대신 온다
    * @return 200 HTML (결과 알림·창 닫기 스크립트 포함) 또는 400 (유효하지 않은 state, code·state 누락), 403 (연결 시작 뒤 계정
-   *     비활성·워크스페이스 이용 불가)
+   *     비활성·워크스페이스 이용 불가), 409 (토큰 교환 실패), 500 (그 밖의 처리 실패)
    */
   @GetMapping("/callback")
   public ResponseEntity<String> callback(
@@ -114,11 +114,11 @@ public class KakaoOAuthController {
     // 대안 식별자가 아예 없다. 이것이 oauth_state 를 이 밴드에 넣은 결정적 근거다.
     return TenantContext.runScopedGet(
         consumed.get().tenantId(),
-        () -> {
-          kakaoOAuthService.completeAuthorization(userId, code);
-
-          // 연동 완료 — 원래 화면에 알리고 팝업 창 닫기
-          return OAuthCallbackPage.connected(ChannelType.KAKAO, "카카오 연동 완료. 창을 닫아주세요.");
-        });
+        // 성공·실패 모두 안내 페이지로 끝내고 원래 화면에 알린다(WD-2016).
+        () ->
+            OAuthCallbackPage.complete(
+                ChannelType.KAKAO,
+                "카카오 연동 완료. 창을 닫아주세요.",
+                () -> kakaoOAuthService.completeAuthorization(userId, code)));
   }
 }

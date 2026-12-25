@@ -1,6 +1,7 @@
 package com.smartfirehub.notification.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentCaptor.forClass;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -19,10 +20,13 @@ import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.notification.BoundChannel.RefreshResult;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.TransientFailureReason;
+import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
 import com.smartfirehub.notification.channels.kakao.KakaoApiClient;
 import com.smartfirehub.notification.channels.kakao.KakaoInvalidGrantException;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
+import java.net.ConnectException;
+import java.net.URI;
 import java.time.Instant;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,8 +38,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -154,6 +161,71 @@ class KakaoOAuthServiceTest {
     // tokenExpiresAt는 현재 시각 + expiresIn 초 이후여야 함
     assertThat(tokenExpiresAt).isAfter(before.plusSeconds(expiresIn - 5));
     assertThat(tokenExpiresAt).isBefore(before.plusSeconds(expiresIn + 5));
+  }
+
+  // =========================================================================
+  // completeAuthorization — 실패 케이스 (WD-2016)
+  // =========================================================================
+
+  /** 제공자의 HTTP 오류는 상태 코드를 사유로 남긴다. */
+  @Test
+  void completeAuthorization_httpError_throwsExchangeFailure() {
+    when(kakaoApiClient.exchangeCode(anyString(), anyString(), anyString(), anyString()))
+        .thenThrow(WebClientResponseException.create(401, "Unauthorized", null, null, null));
+
+    assertExchangeFailure("http_401");
+  }
+
+  /** 제공자에 닿지 못하면 가장 안쪽 원인의 클래스 이름이 사유다. */
+  @Test
+  void completeAuthorization_connectionFailure_throwsExchangeFailure() {
+    when(kakaoApiClient.exchangeCode(anyString(), anyString(), anyString(), anyString()))
+        .thenThrow(
+            new WebClientRequestException(
+                new ConnectException("refused"),
+                HttpMethod.POST,
+                URI.create("https://kauth.kakao.com/oauth/token"),
+                HttpHeaders.EMPTY));
+
+    assertExchangeFailure("ConnectException");
+  }
+
+  /** 본문이 빈 200 응답 — 토큰이 없으므로 교환 실패다. */
+  @Test
+  void completeAuthorization_emptyBody_throwsExchangeFailure() {
+    when(kakaoApiClient.exchangeCode(anyString(), anyString(), anyString(), anyString()))
+        .thenReturn(null);
+
+    assertExchangeFailure("no_access_token");
+  }
+
+  /** access_token 이 없는 응답 — 빈 토큰을 「연결됨」으로 저장하지 않는다. */
+  @Test
+  void completeAuthorization_noAccessToken_throwsExchangeFailure() {
+    when(kakaoApiClient.exchangeCode(anyString(), anyString(), anyString(), anyString()))
+        .thenReturn(tokenResponse(null, null, null));
+
+    assertExchangeFailure("no_access_token");
+  }
+
+  /** 교환 뒤의 암호화 실패는 우리 쪽 결함이라 교환 실패로 감싸지 않는다 — 콜백이 500 으로 남긴다. */
+  @Test
+  void completeAuthorization_encryptFailure_isNotExchangeFailure() {
+    when(kakaoApiClient.exchangeCode(anyString(), anyString(), anyString(), anyString()))
+        .thenReturn(tokenResponse("access", "refresh", 100L));
+    var failure = new IllegalStateException("key missing");
+    when(encryption.encrypt(anyString())).thenThrow(failure);
+
+    assertThatThrownBy(() -> kakaoOAuthService.completeAuthorization(42L, "code"))
+        .isSameAs(failure);
+  }
+
+  /** 교환 실패 예외의 사유를 확인하고, 연결이 저장되지 않았는지 본다. */
+  private void assertExchangeFailure(String reason) {
+    assertThatThrownBy(() -> kakaoOAuthService.completeAuthorization(42L, "code"))
+        .isInstanceOfSatisfying(
+            OAuthTokenExchangeException.class, e -> assertThat(e.getReason()).isEqualTo(reason));
+    verify(bindingRepo, never()).upsert(any());
   }
 
   // =========================================================================

@@ -4,6 +4,7 @@ import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
+import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
 import com.smartfirehub.notification.auth.exception.SlackWorkspaceInstallDeniedException;
 import com.smartfirehub.notification.channels.slack.SlackApiClient;
 import com.smartfirehub.notification.repository.SlackTeamOwnedByAnotherTenantException;
@@ -106,26 +107,40 @@ public class SlackOAuthService {
   /**
    * OAuth 콜백의 code를 봇 토큰으로 교환하고 워크스페이스를 저장.
    *
-   * <p>응답의 ok=false 이면 IllegalStateException을 던진다. 봇 토큰은 AES-256-GCM으로 암호화하여 DB에 upsert한다. 이미 설치된
-   * 워크스페이스라면 ON CONFLICT로 갱신(재설치)한다.
+   * <p>교환이 실패하면 아무것도 저장하지 않는다. 봇 토큰은 AES-256-GCM으로 암호화하여 DB에 upsert한다. 이미 설치된 워크스페이스라면 ON CONFLICT로
+   * 갱신(재설치)한다.
    *
    * @param code Slack OAuth 콜백의 authorization_code
    * @param installedByUserId 설치를 완료한 관리자 사용자 ID
    * @return 설치 결과 (팀 ID, 팀 이름, 워크스페이스 DB ID)
+   * @throws OAuthTokenExchangeException 호출 실패·ok=false·access_token 없음(WD-2016)
    */
   public SlackWorkspaceInstalled completeAuthorization(String code, long installedByUserId) {
-    JsonNode resp = slackApiClient.oauthV2Access(code, clientId, clientSecret, redirectUri);
+    // 교환 호출만 감싼다 — 뒤의 암호화·저장 실패는 우리 쪽 결함이라 500 으로 남아야 한다.
+    JsonNode resp;
+    try {
+      resp = slackApiClient.oauthV2Access(code, clientId, clientSecret, redirectUri);
+    } catch (RuntimeException e) {
+      throw OAuthTokenExchangeException.fromCallFailure(e);
+    }
 
+    // 본문 없는 응답 — 토큰이 없는 것과 같다
+    if (resp == null) {
+      throw new OAuthTokenExchangeException("no_access_token");
+    }
     // Slack API는 HTTP 200 + ok=false로 실패를 전달한다
     if (!resp.path("ok").asBoolean(false)) {
-      String error = resp.path("error").asString("unknown");
-      throw new IllegalStateException("slack oauth failed: " + error);
+      throw new OAuthTokenExchangeException(resp.path("error").asString("unknown"));
     }
 
     String teamId = resp.path("team").path("id").asString("");
     String teamName = resp.path("team").path("name").asString("");
     String botUserId = resp.path("bot_user_id").asString("");
     String accessToken = resp.path("access_token").asString("");
+    // 빈 토큰을 저장하면 설치된 것처럼 보이므로 거절한다
+    if (accessToken.isBlank()) {
+      throw new OAuthTokenExchangeException("no_access_token");
+    }
 
     // 봇 토큰을 AES-256-GCM으로 암호화하여 저장
     String botTokenEnc = encryption.encrypt(accessToken);
