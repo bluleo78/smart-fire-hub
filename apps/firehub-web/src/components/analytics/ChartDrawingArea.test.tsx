@@ -5,7 +5,7 @@
  * 숫자 아닌 값 안내)은 화면에 보이는 정보라 figure 안에서 스크린리더에 그대로 노출돼야 하고,
  * 숨긴 그림 안에는 Tab 으로 닿는 요소가 없어야 한다(WCAG 4.1.2, axe aria-hidden-focus).
  */
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -284,7 +284,8 @@ describe('히트맵·캔들스틱 — 문자 컬럼을 값으로 고르면 안�
   });
 
   it('캔들스틱에 문자열 숫자와 NULL 이 섞이면 그림을 그린다', () => {
-    render(<ChartRenderer chartType="CANDLESTICK" config={CANDLE} data={[{ ...OHLC, h: '20.5', l: null }]} columns={CANDLE_COLUMNS} />);
+    // 값이 빠진 봉만 있으면 「그릴 값 없음」 안내라 온전한 행을 함께 둔다(WD-2021)
+    render(<ChartRenderer chartType="CANDLESTICK" config={CANDLE} data={[{ ...OHLC, h: '20.5' }, { ...OHLC, l: null }]} columns={CANDLE_COLUMNS} />);
     expectDrawing();
   });
 
@@ -303,5 +304,191 @@ describe('히트맵·캔들스틱 — 문자 컬럼을 값으로 고르면 안�
     );
     expect(screen.getByText('행/열/값(색상 기준) 컬럼을 서로 다르게 선택하세요.')).toBeInTheDocument();
     expect(screen.queryByTestId('chart-non-numeric-value')).toBeNull();
+  });
+});
+
+/**
+ * 히트맵의 빈 값(null·''·공백)은 0 이 아니다 (WD-2021)
+ * 색·글자 없는 빈 칸으로 두고 툴팁만 「(비어 있음)」으로 알린다. 실제 0 은 0 그대로다.
+ */
+describe('히트맵 — 빈 값은 0 이 아니라 빈 칸 (WD-2021)', () => {
+  let restoreSize: () => void;
+  beforeEach(() => {
+    restoreSize = mockElementSize(400, 300);
+  });
+  afterEach(() => {
+    restoreSize();
+  });
+
+  const rows = (empty: unknown) => [
+    { city: '서울', day: '월', v: 0 },
+    { city: '부산', day: '월', v: empty },
+    { city: '대구', day: '월', v: 5 },
+  ];
+  const renderHeatmap = (data: Record<string, unknown>[]) =>
+    render(
+      <ChartRenderer
+        chartType="HEATMAP"
+        config={{ xAxis: 'city', yAxis: ['day'], valueColumn: 'v' }}
+        data={data}
+        columns={['city', 'day', 'v']}
+      />,
+    );
+  /** nivo 칸 — data-testid 는 cell.<행 키>.<열 키>, 키는 원본 값의 JSON 글자다 */
+  const cellOf = (city: string) => screen.getByTestId(`cell.${JSON.stringify(city)}."월"`);
+  const fillOf = (city: string) => cellOf(city).querySelector('rect')!.getAttribute('fill');
+  const tooltipOf = (city: string) => {
+    fireEvent.mouseEnter(cellOf(city));
+    return screen.getByTestId('heatmap-tooltip').textContent;
+  };
+  const expectNoNaN = () => expect(screen.getByTestId('chart-figure').innerHTML).not.toContain('NaN');
+
+  it.each([
+    { name: 'NULL', empty: null },
+    { name: '빈 문자열', empty: '' },
+    { name: '공백', empty: '  ' },
+  ])('$name 칸은 색·글자 없이 비고 실제 0 은 0 이다', ({ empty }) => {
+    renderHeatmap(rows(empty));
+    expect(cellOf('부산').textContent).toBe('');
+    expect(fillOf('부산')).toBe('transparent');
+    expect(cellOf('서울').textContent).toBe('0');
+    expect(cellOf('대구').textContent).toBe('5');
+    expect(fillOf('서울')).not.toBe('transparent');
+    expect(fillOf('대구')).not.toBe('transparent');
+    expectNoNaN();
+  });
+
+  it('툴팁은 빈 칸을 「(비어 있음)」, 실제 0 을 0 으로 알린다', () => {
+    renderHeatmap(rows(null));
+    expect(tooltipOf('부산')).toBe('부산 - 월: (비어 있음)');
+    expect(tooltipOf('서울')).toBe('서울 - 월: 0');
+    // 색 견본은 값이 있는 칸에만 있다
+    expect(screen.getByTestId('heatmap-tooltip').querySelector('span.size-3')).not.toBeNull();
+    tooltipOf('부산');
+    expect(screen.getByTestId('heatmap-tooltip').querySelector('span.size-3')).toBeNull();
+  });
+
+  it('값이 하나뿐이고 나머지가 NULL 이어도 그 칸만 보인다', () => {
+    renderHeatmap([
+      { city: '서울', day: '월', v: 5 },
+      { city: '부산', day: '월', v: null },
+    ]);
+    expect(cellOf('서울').textContent).toBe('5');
+    expect(fillOf('서울')).not.toBe('transparent');
+    expect(fillOf('부산')).toBe('transparent');
+    expectNoNaN();
+  });
+
+  it('같은 칸에 행이 여럿이면 마지막 행이 NULL 일 때 빈 칸이다', () => {
+    renderHeatmap([
+      { city: '서울', day: '월', v: 5 },
+      { city: '서울', day: '월', v: null },
+    ]);
+    expect(cellOf('서울').textContent).toBe('');
+    expect(fillOf('서울')).toBe('transparent');
+    expectNoNaN();
+  });
+
+  it('값이 모두 NULL 이면 그림 대신 안내한다', () => {
+    renderHeatmap([
+      { city: '서울', day: '월', v: null },
+      { city: '부산', day: '월', v: null },
+    ]);
+    expect(screen.getByTestId('chart-empty-value')).toHaveTextContent('히트맵 차트로 그릴 값이 없습니다.');
+    // 렌더러가 figure 없이 안내만 낸다
+    expect(screen.queryByTestId('chart-figure')).toBeNull();
+    expect(document.querySelector('svg')).toBeNull();
+  });
+});
+
+/**
+ * 캔들스틱에서 네 값 중 하나라도 빈 봉은 0 으로 그리지 않는다 (WD-2021)
+ * 자리와 X 이름만 남기고 세로축 범위에서도 뺀다. 실제 0 은 값이다.
+ */
+describe('캔들스틱 — 값이 빠진 봉은 그리지 않는다 (WD-2021)', () => {
+  let restoreSize: () => void;
+  beforeEach(() => {
+    restoreSize = mockElementSize(400, 300);
+  });
+  afterEach(() => {
+    restoreSize();
+  });
+
+  const day1 = { day: '1일', o: 50000, h: 51000, l: 49000, c: 50500 };
+  const day2 = { day: '2일', o: 50500, h: 51500, l: 50000, c: 51000 };
+  const day3 = { day: '3일', o: 50500, h: 52000, l: 50000, c: 51500 };
+  const candleChart = (data: Record<string, unknown>[]) => (
+    <ChartRenderer
+      chartType="CANDLESTICK"
+      config={{ xAxis: 'day', yAxis: [], open: 'o', high: 'h', low: 'l', close: 'c' }}
+      data={data}
+      columns={['day', 'o', 'h', 'l', 'c']}
+    />
+  );
+  const svg = () => screen.getByTestId('chart-figure').querySelector('svg')!;
+  /** 봉 하나는 몸통 rect 하나 — 몸통들의 가로 자리 */
+  const bodyXs = () => Array.from(svg().querySelectorAll('rect'), (r) => r.getAttribute('x'));
+  /** 그림 속 글자만 본다 — 대체 표에도 같은 날짜 이름이 있다 */
+  const textsOf = (anchor: 'middle' | 'end') =>
+    Array.from(svg().querySelectorAll(`text[text-anchor="${anchor}"]`), (t) => t.textContent);
+  /** 세 행이 모두 정상일 때의 몸통 자리 */
+  const fullXs = () => {
+    const view = render(candleChart([day1, day2, day3]));
+    const xs = bodyXs();
+    view.unmount();
+    return xs;
+  };
+
+  it('빈 봉은 몸통 없이 이름만 남고 세로축에 0 이 끼지 않는다', () => {
+    const full = fullXs();
+    render(candleChart([day1, { ...day2, l: null }, day3]));
+    expect(bodyXs()).toEqual([full[0], full[2]]);
+    // 봉마다 위·아래 꼬리 둘 — 눈금선(y1 없음)은 세지 않는다
+    expect(svg().querySelectorAll('line[y1]')).toHaveLength(4);
+    expect(textsOf('middle')).toEqual(['1일', '2일', '3일']);
+    expect(textsOf('end')[0]).toBe('49000.00');
+    expect(textsOf('end')).not.toContain('0.00');
+    expect(svg().outerHTML).not.toContain('NaN');
+  });
+
+  it.each([
+    { name: '첫 봉', data: [{ ...day1, l: null }, day2, day3], left: [1, 2] },
+    { name: '끝 봉', data: [day1, day2, { ...day3, l: null }], left: [0, 1] },
+  ])('$name이 빠져도 나머지 봉의 자리는 그대로다', ({ data, left }) => {
+    const full = fullXs();
+    render(candleChart(data));
+    expect(bodyXs()).toEqual(left.map((i) => full[i]));
+    expect(textsOf('middle')).toEqual(['1일', '2일', '3일']);
+  });
+
+  it.each([
+    { name: '시가가 NULL', blank: { o: null } },
+    { name: '종가가 빈 문자열', blank: { c: '' } },
+    { name: '고가가 공백', blank: { h: ' ' } },
+  ])('$name 인 봉만 빠진다', ({ blank }) => {
+    const full = fullXs();
+    render(candleChart([day1, { ...day2, ...blank }, day3]));
+    expect(bodyXs()).toEqual([full[0], full[2]]);
+    expect(textsOf('end')).not.toContain('0.00');
+    expect(svg().outerHTML).not.toContain('NaN');
+  });
+
+  it('실제 0 이 든 봉은 그리고 세로축에도 0 이 있다', () => {
+    render(candleChart([{ day: '1일', o: 0, h: 10, l: 0, c: 5 }]));
+    expect(bodyXs()).toHaveLength(1);
+    expect(textsOf('end')).toContain('0.00');
+  });
+
+  it('모든 봉이 빠지면 그림 대신 안내한다', () => {
+    render(candleChart([{ ...day1, l: null }, { ...day2, o: '' }]));
+    expect(screen.getByTestId('chart-empty-value')).toHaveTextContent('캔들스틱 차트로 그릴 값이 없습니다.');
+    expect(screen.queryByTestId('chart-figure')).toBeNull();
+    expect(document.querySelector('svg')).toBeNull();
+  });
+
+  it('한 컬럼이 모두 비고 다른 컬럼이 문자면 숫자 컬럼 안내다', () => {
+    render(candleChart([{ ...day1, l: null, h: '가' }, { ...day2, l: null }]));
+    expect(screen.getByTestId('chart-non-numeric-value')).toBeInTheDocument();
+    expect(screen.queryByTestId('chart-empty-value')).toBeNull();
   });
 });
