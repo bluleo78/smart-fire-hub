@@ -448,10 +448,7 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
 
   // ---- 활동 피드(getActivityFeed) ----
 
-  /**
-   * 피드용 최근 파이프라인 실행(최대 500건, 생성 시각 최신순). 「미해결」 판정은 이 목록이 아니라 findLatestExecutionStatuses 로
-   * 한다(WD-1951).
-   */
+  /** 피드용 최근 파이프라인 실행(최대 500건, 생성 시각 최신순). 「미해결」 판정은 이 목록이 아니라 findLatestSuccesses 로 한다(WD-1951). */
   @Override
   public List<ExecutionRow> findRecentExecutionsForFeed(FeedOutcome outcome) {
     return dsl.select(
@@ -525,9 +522,9 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
                     r.get(D_ID)));
   }
 
-  /** 파이프라인마다 생성 시각(같으면 id)이 가장 늦은 실행의 상태를 읽는다(WD-1951) — MyBatis 의 ROW_NUMBER 문장과 같은 뜻. */
+  /** 파이프라인마다 생성 시각(같으면 id)이 가장 늦은 성공 실행을 읽는다(WD-1951) — MyBatis 의 ROW_NUMBER 문장과 같은 뜻. */
   @Override
-  public Map<Long, String> findLatestExecutionStatuses(Collection<Long> pipelineIds) {
+  public Map<Long, LatestSuccess> findLatestSuccesses(Collection<Long> pipelineIds) {
     // 빈 목록은 조회하지 않는다
     if (pipelineIds.isEmpty()) {
       return Map.of();
@@ -537,16 +534,23 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
             .over(partitionBy(PE_PIPELINE_ID).orderBy(PE_CREATED_AT.desc(), PE_ID.desc()))
             .as("rn");
     var ranked =
-        dsl.select(PE_PIPELINE_ID.as("pipeline_id"), PE_STATUS.as("status"), rowNo)
+        dsl.select(
+                PE_PIPELINE_ID.as("pipeline_id"),
+                PE_ID.as("id"),
+                PE_CREATED_AT.as("created_at"),
+                rowNo)
             .from(PIPELINE_EXECUTION)
-            .where(PE_PIPELINE_ID.in(pipelineIds))
+            .where(PE_PIPELINE_ID.in(pipelineIds).and(PE_STATUS.eq("COMPLETED")))
             .asTable("ranked");
     Field<Long> pipelineId = field(name("ranked", "pipeline_id"), Long.class);
-    Field<String> status = field(name("ranked", "status"), String.class);
-    return dsl.select(pipelineId, status)
+    Field<Long> executionId = field(name("ranked", "id"), Long.class);
+    Field<LocalDateTime> createdAt = field(name("ranked", "created_at"), LocalDateTime.class);
+    return dsl.select(pipelineId, executionId, createdAt)
         .from(ranked)
         .where(field(name("ranked", "rn"), Integer.class).eq(1))
-        .fetchMap(pipelineId, status);
+        .fetchMap(
+            pipelineId,
+            r -> new LatestSuccess(r.get(pipelineId), r.get(executionId), r.get(createdAt)));
   }
 
   /** 실행의 결과 조건 — 실패는 상태 FAILED, 실패 아님은 그 밖의 모든 상태(WD-1951). */

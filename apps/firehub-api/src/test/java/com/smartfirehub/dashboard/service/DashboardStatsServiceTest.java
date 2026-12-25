@@ -14,6 +14,8 @@ import java.util.List;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -501,8 +503,7 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
   /**
    * FAILED 파이프라인 실행 이후 COMPLETED가 오면 isResolved=true로 표시되는지 검증.
    *
-   * <p>latestStatusByPipeline 맵은 가장 최신 실행을 유지하므로 FAILED 다음 COMPLETED가 있으면 FAILED 이벤트도
-   * isResolved=true여야 한다.
+   * <p>그 실패보다 뒤에 만든 COMPLETED 실행이 있으면 FAILED 이벤트도 isResolved=true여야 한다.
    */
   @Test
   void getActivityFeed_failedPipelineWithLaterSuccess_isResolved() {
@@ -595,7 +596,7 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
     return dashboardService.getActivityFeed(type, severity, 0, 100);
   }
 
-  /** 뒤에 성공이 500건을 넘게 쌓여도 「실패」 필터에는 앞선 실패가 나오고, 해결 여부는 실제 마지막 실행 상태를 따른다. */
+  /** 뒤에 성공이 500건을 넘게 쌓여도 「실패」 필터에는 앞선 실패가 나오고, 해결 여부는 그 뒤의 성공 실행을 따른다. */
   @Test
   void activityFeed_failedFilter_findsFailuresBeyondCap() {
     LocalDateTime now = LocalDateTime.now();
@@ -644,7 +645,7 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
         .containsOnly("INFO");
   }
 
-  /** 실패 뒤 마지막 실행이 RUNNING·CANCELLED 면 아직 성공한 적이 없으므로 미해결이다. */
+  /** 실패 뒤에 RUNNING·CANCELLED 만 있으면 아직 성공한 적이 없으므로 미해결이다. */
   @Test
   void activityFeed_failedThenRunning_staysUnresolved() {
     LocalDateTime now = LocalDateTime.now();
@@ -659,6 +660,35 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
         .hasSize(2)
         .extracting(ActivityItem::isResolved)
         .containsOnly(false);
+  }
+
+  /** 성공으로 복구된 실패는 그 뒤에 다시 돌거나 취소돼도 해결로 남는다(WD-1951 리뷰 후속). */
+  @ParameterizedTest
+  @ValueSource(strings = {"RUNNING", "CANCELLED"})
+  void activityFeed_recoveredThenRunAgain_staysResolved(String laterStatus) {
+    LocalDateTime now = LocalDateTime.now();
+    insertExecution(sourcePipeline1Id, "FAILED", now.minusHours(3));
+    insertExecution(sourcePipeline1Id, "COMPLETED", now.minusHours(2));
+    insertExecution(sourcePipeline1Id, laterStatus, now.minusHours(1));
+
+    assertThat(filteredFeed(null, "CRITICAL").items())
+        .singleElement()
+        .extracting(ActivityItem::isResolved)
+        .isEqualTo(true);
+  }
+
+  /** 성공 뒤에 새로 실패하면 새 실패만 미해결이고, 성공으로 복구된 옛 실패는 해결로 남는다. */
+  @Test
+  void activityFeed_failedAgainAfterSuccess_onlyNewFailureUnresolved() {
+    LocalDateTime now = LocalDateTime.now();
+    insertExecution(sourcePipeline1Id, "FAILED", now.minusHours(3));
+    insertExecution(sourcePipeline1Id, "COMPLETED", now.minusHours(2));
+    insertExecution(sourcePipeline1Id, "FAILED", now.minusHours(1));
+
+    // 미해결이 위로 오므로 새 실패가 먼저다
+    assertThat(filteredFeed(null, "CRITICAL").items())
+        .extracting(ActivityItem::isResolved)
+        .containsExactly(false, true);
   }
 
   /** 최근 실패가 있어도 「정보」 필터에는 섞이지 않고, 진행 중·취소 실행과 성공 임포트만 나온다. */

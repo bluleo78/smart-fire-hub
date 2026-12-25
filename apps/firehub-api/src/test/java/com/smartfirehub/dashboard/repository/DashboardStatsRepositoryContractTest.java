@@ -8,6 +8,7 @@ import com.smartfirehub.dashboard.repository.DashboardStatsRepository.ExecutionR
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedImportRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedPipelineRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FeedOutcome;
+import com.smartfirehub.dashboard.repository.DashboardStatsRepository.LatestSuccess;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.RecentImportRow;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
@@ -22,8 +23,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * DashboardStatsRepository 계약 테스트 — 공개 메서드 21개 전부를 구현마다 하위 클래스로 실행한다(WD-485·WD-710). jOOQ·MyBatis 는
- * PG, TiberoMyBatis 는 Tibero 실서버(두 계정 RLS)다.
+ * DashboardStatsRepository 계약 테스트 — 공개 메서드 전부를 구현마다 하위 클래스로 실행한다(WD-485·WD-710). jOOQ·MyBatis 는 PG,
+ * TiberoMyBatis 는 Tibero 실서버(두 계정 RLS)다.
  *
  * <p>무엇을: 홈 대시보드 집계는 테넌트 전체를 세므로 시험마다 새 테넌트 둘(A·B)을 만들어 값을 정확히 단언한다. 데이터셋 가시성 조각을 쓰는 12개 메서드는 모두 「안
  * 보이는 등급(rank 5) 데이터셋이 rank 2 자격의 집계에서 빠진다」를 함께 본다. 다른 테넌트(B) 행은 A 의 어떤 집계에도 들어가지 않는다.
@@ -332,8 +333,7 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
         .isEqualTo(new RecentImportRow(tieLow, v, prefix + "-v", null, "FAILURE", BASE));
     assertThat(visible.get(2))
         .isEqualTo(
-            new RecentImportRow(
-                older, v, prefix + "-v", "a.csv", "SUCCESS", BASE.minusHours(1)));
+            new RecentImportRow(older, v, prefix + "-v", "a.csv", "SUCCESS", BASE.minusHours(1)));
 
     List<RecentImportRow> all = inA(() -> repository().findRecentImports(ALL));
     assertThat(all).hasSize(5).extracting(RecentImportRow::datasetName).containsOnly(prefix + "-h");
@@ -617,24 +617,48 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
   }
 
   @Test
-  @DisplayName("파이프라인별 마지막 상태는 생성 시각이 가장 늦은 실행(같으면 큰 id)이고, 요청한 자기 테넌트 파이프라인만 담는다 (WD-1951)")
-  void latestExecutionStatuses_byCreatedAtThenId() {
-    // pA: 생성 시각이 가장 늦은 실행이 id 는 더 작다 → 그것이 이긴다.
+  @DisplayName(
+      "파이프라인별 가장 늦은 성공은 COMPLETED 중 생성 시각이 가장 늦은 실행(같으면 큰 id)이고, 요청한 자기 테넌트 파이프라인만 담는다 (WD-1951)")
+  void latestSuccesses_byCreatedAtThenId() {
+    // pA: 생성 시각이 가장 늦은 성공이 id 는 더 작다 → 그것이 이긴다. 그 뒤의 RUNNING·CANCELLED·FAILED 는 보지 않는다.
     long pA = fx.createPipeline(tenantA, prefix + "-pa", true);
-    exec(pA, "COMPLETED", BASE);
-    exec(pA, "FAILED", BASE.minusHours(1));
+    long latestA = exec(pA, "COMPLETED", BASE);
+    exec(pA, "COMPLETED", BASE.minusHours(1));
+    exec(pA, "RUNNING", BASE.plusHours(1));
+    exec(pA, "CANCELLED", BASE.plusHours(2));
+    exec(pA, "FAILED", BASE.plusHours(3));
     // pB: 같은 시각 → 큰 id. 비활성 파이프라인도 포함한다.
     long pB = fx.createPipeline(tenantA, prefix + "-pb", false);
     exec(pB, "COMPLETED", BASE);
-    exec(pB, "RUNNING", BASE);
-    long noExec = fx.createPipeline(tenantA, prefix + "-pn", true);
+    long latestB = exec(pB, "COMPLETED", BASE);
+    long neverSucceeded = fx.createPipeline(tenantA, prefix + "-pn", true);
+    exec(neverSucceeded, "FAILED", BASE);
     long notAsked = fx.createPipeline(tenantA, prefix + "-po", true);
-    exec(notAsked, "FAILED", BASE);
+    exec(notAsked, "COMPLETED", BASE);
     long other = fx.createPipeline(tenantB, prefix + "-px", true);
-    exec(other, "FAILED", BASE);
+    exec(other, "COMPLETED", BASE);
 
-    assertThat(inA(() -> repository().findLatestExecutionStatuses(List.of(pA, pB, noExec, other))))
-        .isEqualTo(Map.of(pA, "COMPLETED", pB, "RUNNING"));
-    assertThat(inA(() -> repository().findLatestExecutionStatuses(List.of()))).isEmpty();
+    assertThat(inA(() -> repository().findLatestSuccesses(List.of(pA, pB, neverSucceeded, other))))
+        .isEqualTo(
+            Map.of(
+                pA, new LatestSuccess(pA, latestA, BASE),
+                pB, new LatestSuccess(pB, latestB, BASE)));
+    assertThat(inA(() -> repository().findLatestSuccesses(List.of()))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("성공이 실패보다 뒤인지는 생성 시각으로, 같은 시각이면 id 로 가른다 (WD-1951)")
+  void latestSuccess_isAfter_byCreatedAtThenId() {
+    LatestSuccess success = new LatestSuccess(1L, 10L, BASE);
+
+    assertThat(success.isAfter(failure(11L, BASE.minusSeconds(1)))).isTrue();
+    assertThat(success.isAfter(failure(9L, BASE.plusSeconds(1)))).isFalse();
+    assertThat(success.isAfter(failure(9L, BASE))).isTrue();
+    assertThat(success.isAfter(failure(11L, BASE))).isFalse();
+  }
+
+  /** 비교용 실패 실행 — 순서에 쓰는 id·생성 시각만 뜻이 있다. */
+  private ExecutionRow failure(long id, LocalDateTime createdAt) {
+    return new ExecutionRow(id, 1L, "p", "FAILED", createdAt, null, null);
   }
 }

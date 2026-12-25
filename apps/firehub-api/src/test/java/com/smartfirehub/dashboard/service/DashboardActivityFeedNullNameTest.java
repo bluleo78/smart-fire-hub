@@ -60,7 +60,7 @@ class DashboardActivityFeedNullNameTest extends IntegrationTestBase {
     dashboardService.getActivityFeed(null, "CRITICAL", 0, 20, viewer);
 
     verify(dashboardStatsRepository, never()).findRecentExecutionsForFeed(any());
-    verify(dashboardStatsRepository, never()).findLatestExecutionStatuses(any());
+    verify(dashboardStatsRepository, never()).findLatestSuccesses(any());
   }
 
   /** 모르는 유형·상태 값은 조회 없이 빈 목록이다(WD-1951). */

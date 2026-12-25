@@ -11,6 +11,7 @@ import com.smartfirehub.dashboard.repository.DashboardStatsRepository;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.AuditActivityRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.ExecutionRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FeedOutcome;
+import com.smartfirehub.dashboard.repository.DashboardStatsRepository.LatestSuccess;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.nio.charset.StandardCharsets;
@@ -109,16 +110,15 @@ class DashboardActivityFeedListVersionTest extends IntegrationTestBase {
   void onlyResolvedChanges_versionDiffers() {
     when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
         .thenReturn(List.of());
-    // 「실패」 필터는 실패 행만 읽고, 해결 여부는 마지막 상태 조회가 정한다
+    // 「실패」 필터는 실패 행만 읽고, 해결 여부는 가장 늦은 성공 조회가 정한다
     when(dashboardStatsRepository.findRecentExecutionsForFeed(FeedOutcome.FAILED))
         .thenReturn(List.of(exec(10, 1, "FAILED", T)));
-    when(dashboardStatsRepository.findLatestExecutionStatuses(any()))
-        .thenReturn(Map.of(1L, "FAILED"));
+    when(dashboardStatsRepository.findLatestSuccesses(any())).thenReturn(Map.of());
     ActivityFeedResponse first =
         dashboardService.getActivityFeed(null, "CRITICAL", 0, 20, viewer());
 
-    when(dashboardStatsRepository.findLatestExecutionStatuses(any()))
-        .thenReturn(Map.of(1L, "COMPLETED"));
+    when(dashboardStatsRepository.findLatestSuccesses(any()))
+        .thenReturn(Map.of(1L, new LatestSuccess(1L, 11L, T.plusMinutes(1))));
     ActivityFeedResponse next = dashboardService.getActivityFeed(null, "CRITICAL", 0, 20, viewer());
 
     assertThat(first.totalCount()).isEqualTo(1);

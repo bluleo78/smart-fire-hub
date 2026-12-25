@@ -90,10 +90,11 @@
     </constructor>
   </resultMap>
 
-  <resultMap id="pipelineStatus" type="com.smartfirehub.dashboard.repository.mybatis.DashboardStatsMapper$PipelineStatus">
+  <resultMap id="latestSuccess" type="com.smartfirehub.dashboard.repository.DashboardStatsRepository$LatestSuccess">
     <constructor>
       <arg column="pipeline_id" javaType="java.lang.Long"/>
-      <arg column="status" javaType="java.lang.String"/>
+      <arg column="id" javaType="java.lang.Long"/>
+      <arg column="created_at" javaType="java.time.LocalDateTime"/>
     </constructor>
   </resultMap>
 
@@ -373,15 +374,16 @@
   </select>
 
   <!--
-    파이프라인마다 마지막 실행의 상태(WD-1951) — 생성 시각이 가장 늦은 것, 같으면 id 가 큰 것(jOOQ 와 같다). 위 latestExecution(MAX(id))과
+    파이프라인마다 가장 늦은 성공 실행(WD-1951) — 성공 중 생성 시각이 가장 늦은 것, 같으면 id 가 큰 것(jOOQ 와 같다). 위 latestExecution(MAX(id))과
     기준이 다르다. 비활성 파이프라인도 담는다. 호출자는 빈 목록을 넘기지 않는다.
   -->
-  <select id="selectLatestExecutionStatuses" resultMap="pipelineStatus">
-    SELECT ranked.pipeline_id, ranked.status
-      FROM (SELECT pe.pipeline_id, pe.status,
+  <select id="selectLatestSuccesses" resultMap="latestSuccess">
+    SELECT ranked.pipeline_id, ranked.id, ranked.created_at
+      FROM (SELECT pe.pipeline_id, pe.id, pe.created_at,
                    ROW_NUMBER() OVER (PARTITION BY pe.pipeline_id ORDER BY pe.created_at DESC, pe.id DESC) AS rn
               FROM pipeline_execution pe
-             WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="pe.pipeline_id"/></include>) ranked
+             WHERE pe.status = 'COMPLETED'
+               AND <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="pe.pipeline_id"/></include>) ranked
      WHERE ranked.rn = 1
   </select>
 
