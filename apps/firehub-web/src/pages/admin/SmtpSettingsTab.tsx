@@ -1,8 +1,9 @@
 import { Info, Mail, RotateCcw, Save, Send } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { CardSectionHeading } from '@/components/CardSectionHeading';
+import { EditConflictDialog } from '@/components/EditConflictDialog';
 
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader } from '../../components/ui/card';
@@ -42,6 +43,7 @@ const STARTTLS_DESCRIPTION =
 export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormState }) {
   const testMutation = useTestSmtpSettings();
   const [clearOpen, setClearOpen] = useState(false);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
   const {
     isLoading,
     loadFailed,
@@ -58,8 +60,23 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
     handleReset,
     handleSave,
     handleClear,
+    conflictOpen,
+    setConflictOpen,
+    handleConflictReload,
+    handleConflictOverwrite,
     retryInitialLoad,
   } = state;
+
+  /**
+   * 충돌 창이 닫힌 뒤 포커스를 옮긴다(WD-1985) — 창을 연 저장 버튼은 저장 중 disabled 가 되며 포커스를
+   * 잃어 Radix 가 돌려줄 곳이 없다. 편집이 남았으면 저장 버튼, 아니면(버튼 비활성) 호스트 칸이다.
+   */
+  const focusAfterConflict = (event: Event) => {
+    event.preventDefault();
+    const saveButton = saveButtonRef.current;
+    if (saveButton && !saveButton.disabled) saveButton.focus();
+    else document.getElementById('smtp-host')?.focus();
+  };
 
   const handleTest = () => {
     testMutation.mutate(undefined, {
@@ -263,7 +280,7 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
               <Send className="h-4 w-4" />
               {testMutation.isPending ? '테스트 중...' : '연결 테스트'}
             </Button>
-            <Button onClick={() => void handleSave()} disabled={!hasChanges || busy}>
+            <Button ref={saveButtonRef} onClick={() => void handleSave()} disabled={!hasChanges || busy}>
               <Save className="h-4 w-4" />
               {isSaving ? '저장 중...' : '저장'}
             </Button>
@@ -284,6 +301,17 @@ export default function SmtpSettingsTab({ state }: { state: SmtpSettingsFormStat
         description={CLEAR_BODY}
         confirmLabel={CLEAR_LABEL}
         onConfirm={() => void handleClear()}
+      />
+
+      {/* 저장 편집 충돌 안내(WD-1985) */}
+      <EditConflictDialog
+        open={conflictOpen}
+        onOpenChange={setConflictOpen}
+        resourceLabel="이메일 설정"
+        pending={isSaving}
+        onReload={handleConflictReload}
+        onOverwrite={handleConflictOverwrite}
+        onCloseAutoFocus={focusAfterConflict}
       />
     </Card>
   );

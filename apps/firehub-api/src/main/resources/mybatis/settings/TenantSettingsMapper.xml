@@ -9,21 +9,23 @@
 -->
 <mapper namespace="com.smartfirehub.settings.repository.mybatis.TenantSettingsMapper">
 
-  <resultMap id="entry" type="com.smartfirehub.settings.repository.mybatis.TenantSettingsMapper$Entry">
+  <resultMap id="storedEntry" type="com.smartfirehub.settings.repository.mybatis.TenantSettingsMapper$StoredEntry">
     <constructor>
       <arg column="key" javaType="java.lang.String"/>
       <arg column="value" javaType="java.lang.String"/>
+      <arg column="updated_at" javaType="java.time.LocalDateTime"/>
     </constructor>
   </resultMap>
 
-  <select id="selectValue" resultType="java.lang.String">
-    SELECT s.value FROM tenant_settings s WHERE s.key = #{key}
-  </select>
-
-  <select id="selectByPattern" resultMap="entry">
-    SELECT s.key, s.value FROM tenant_settings s
+  <!-- 값과 수정 시각을 한 문장으로(WD-1985) — 나눠 읽으면 옛 값에 새 시각이 붙는다. -->
+  <select id="selectStoredByPattern" resultMap="storedEntry">
+    SELECT s.key, s.value, s.updated_at FROM tenant_settings s
      WHERE s.key LIKE #{pattern} ESCAPE '\'
      ORDER BY s.key ASC
+  </select>
+
+  <select id="selectValue" resultType="java.lang.String">
+    SELECT s.value FROM tenant_settings s WHERE s.key = #{key}
   </select>
 
   <!-- PG: PK (tenant_id, key) 충돌이면 갱신. tenant_id 는 GUC DEFAULT 가 채운다. -->

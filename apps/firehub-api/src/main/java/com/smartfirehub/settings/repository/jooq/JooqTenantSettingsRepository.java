@@ -7,6 +7,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.util.LikePatternUtils;
 import com.smartfirehub.settings.repository.TenantSettingsRepository;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -72,12 +73,20 @@ public class JooqTenantSettingsRepository implements TenantSettingsRepository {
     // LinkedHashMap + ORDER BY key: 이 맵의 키가 getResolvedByPrefix 응답 뒤에 그대로
     // 덧붙으므로, HashMap 이면 오버라이드 전용 키의 순서가 호출마다 달라진다.
     Map<String, String> result = new LinkedHashMap<>();
-    dsl.select(KEY, VALUE)
+    findStoredByPrefix(prefix).forEach((key, stored) -> result.put(key, stored.value()));
+    return result;
+  }
+
+  @Override
+  public Map<String, StoredSetting> findStoredByPrefix(String prefix) {
+    // 값과 시각을 한 문장으로 읽는다(WD-1985 — 인터페이스 javadoc).
+    Map<String, StoredSetting> result = new LinkedHashMap<>();
+    dsl.select(KEY, VALUE, UPDATED_AT)
         .from(TENANT_SETTINGS)
         .where(KEY.like(LikePatternUtils.settingKeyPrefixPattern(prefix), '\\'))
         .orderBy(KEY)
         .fetch()
-        .forEach(r -> result.put(r.get(KEY), r.get(VALUE)));
+        .forEach(r -> result.put(r.get(KEY), new StoredSetting(r.get(VALUE), r.get(UPDATED_AT))));
     return result;
   }
 
@@ -110,7 +119,7 @@ public class JooqTenantSettingsRepository implements TenantSettingsRepository {
   }
 
   @Override
-  public int deleteAll(java.util.Collection<String> keys) {
+  public int deleteAll(Collection<String> keys) {
     long tenantId = TenantContext.require("tenant_settings 묶음 삭제");
     if (keys.isEmpty()) return 0;
     return dsl.deleteFrom(TENANT_SETTINGS)

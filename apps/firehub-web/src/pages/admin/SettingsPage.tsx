@@ -558,6 +558,16 @@ function AdminSettingsPage() {
    * 언마운트하므로 탭이 상태를 갖고 있으면 탭 전환이 미저장 편집을 죽인다.
    */
   const smtp = useSmtpSettingsForm();
+  // 충돌 창은 이메일 탭 안에 있어, 저장 중 다른 탭으로 옮기면 거부된 사실이 보이지 않는다 — 그때는 토스트로
+  // 알리고, 창은 이메일 탭으로 돌아오면 뜬다(WD-1985).
+  const conflictHidden = smtp.conflictOpen && tab !== 'email';
+  useEffect(() => {
+    if (conflictHidden) {
+      toast.error(
+        '이메일 설정이 저장되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — 이메일 탭에서 확인하세요.',
+      );
+    }
+  }, [conflictHidden]);
 
   /**
    * 임베딩 탭도 같은 이유로 페이지가 소유한다(#713 리뷰 fix round 1) — 편집 가능한 폼이 된

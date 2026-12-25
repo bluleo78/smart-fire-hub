@@ -1,6 +1,7 @@
 package com.smartfirehub.settings.repository.mybatis;
 
 import com.smartfirehub.global.platformdb.mybatis.PlatformMapper;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.apache.ibatis.annotations.Param;
 
@@ -11,13 +12,13 @@ import org.apache.ibatis.annotations.Param;
 @PlatformMapper
 public interface TenantSettingsMapper {
 
-  /** 키·값 한 쌍(프리픽스 조회의 한 줄). */
-  record Entry(String key, String value) {}
+  /** 키·값·수정 시각(프리픽스 조회의 한 줄 — 시각은 편집 충돌 기준, WD-1985). */
+  record StoredEntry(String key, String value, LocalDateTime updatedAt) {}
 
   String selectValue(@Param("key") String key);
 
   /** LIKE 패턴(이스케이프 문자 {@code \})에 맞는 행, 키 오름차순. */
-  List<Entry> selectByPattern(@Param("pattern") String pattern);
+  List<StoredEntry> selectStoredByPattern(@Param("pattern") String pattern);
 
   /** 현재 테넌트 행을 넣거나(신규) 값·수정자·수정 시각을 바꾼다(기존). */
   int upsert(@Param("key") String key, @Param("value") String value, @Param("userId") Long userId);

@@ -170,6 +170,29 @@ public abstract class TenantSettingsRepositoryContractTest extends AccessContrac
     assertThat(inA(() -> repository().findValue(key))).contains(longValue + "!");
   }
 
+  @Test
+  @DisplayName("findStoredByPrefix 는 값과 수정 시각을 키 오름차순으로 주고, 다시 쓰면 시각이 바뀐다")
+  void findStoredByPrefix_valueAndUpdatedAt() {
+    run(
+        tenantA,
+        () -> {
+          repository().upsert(prefix + ".b", "2", null);
+          repository().upsert(prefix + ".a", "1", null);
+        });
+
+    var first = inA(() -> repository().findStoredByPrefix(prefix));
+    assertThat(first.keySet()).containsExactly(prefix + ".a", prefix + ".b");
+    assertThat(first.get(prefix + ".a").value()).isEqualTo("1");
+    assertThat(first.get(prefix + ".a").updatedAt()).isNotNull();
+
+    run(tenantA, () -> repository().upsert(prefix + ".a", "1", null));
+
+    assertThat(inA(() -> repository().findStoredByPrefix(prefix)).get(prefix + ".a").updatedAt())
+        .isAfter(first.get(prefix + ".a").updatedAt());
+    assertThat(fx.inTenant(tenantB, () -> repository().findStoredByPrefix(prefix))).isEmpty();
+    assertThat(fx.noTenant(() -> repository().findStoredByPrefix(prefix))).isEmpty();
+  }
+
   /**
    * 빈 문자열(리뷰 포인트 2, controller Ruling) — value 는 NOT NULL 이다. PG 는 {@code ""} 를 그대로 저장·조회하고, Tibero
    * 는 {@code ''} 를 NULL 로 보아 거절한다(DataIntegrityViolationException 계열). 변환하지 않는다.

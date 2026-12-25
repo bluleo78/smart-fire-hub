@@ -12,8 +12,11 @@
  * - `overridden`: 지금 보이는 값이 워크스페이스 저장값에서 왔는지(AI 탭의 "기본값" 힌트에 쓴다).
  * - `tenantEditable`: 이 키를 워크스페이스가 바꿀 수 있는지(저장 여부와 무관한 키 고유 성질).
  *
- * `value`/`description`/`updatedAt` 이 null 일 수 있는 이유: 플랫폼 행 없이 워크스페이스 값만
- * 존재하는 키는 설명·갱신시각을 줄 시스템 설정 행이 없다.
+ * `value`/`description` 이 null 일 수 있는 이유: 플랫폼 행 없이 워크스페이스 값만 존재하는 키는
+ * 설명을 줄 시스템 설정 행이 없다.
+ *
+ * 워크스페이스 저장 행이 있는 키의 `updatedAt` 은 그 행의 수정 시각이다(SMTP 편집 충돌 기준, WD-1985). 마이크로초까지
+ * 담긴 문자열이라 `Date` 를 거치지 말고 받은 그대로 되돌려 보낸다.
  */
 export interface ResolvedSettingResponse {
   key: string;
@@ -26,6 +29,11 @@ export interface ResolvedSettingResponse {
 
 export interface UpdateSettingsRequest {
   settings: Record<string, string>;
+  /**
+   * 편집을 시작할 때 본 키별 수정 시각(WD-1985). 저장된 값과 다르면 서버가 409 EDIT_CONFLICT 로 거부한다.
+   * 키가 없거나 null 이면 "그때는 행이 없었다"는 뜻이다. 필드 자체를 생략하면 비교하지 않는다(덮어쓰기).
+   */
+  expectedUpdatedAt?: Record<string, string | null>;
 }
 
 /**

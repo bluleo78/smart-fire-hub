@@ -1,5 +1,6 @@
 package com.smartfirehub.settings.repository;
 
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
 
@@ -19,6 +20,16 @@ public interface TenantSettingsRepository {
    * 이스케이프한다.
    */
   Map<String, String> findByPrefix(String prefix);
+
+  /** 저장된 값과 그 행의 수정 시각 한 쌍 — 편집 충돌 판정의 기준(WD-1985). */
+  record StoredSetting(String value, LocalDateTime updatedAt) {}
+
+  /**
+   * {@link #findByPrefix} 와 같은 행을 수정 시각과 함께 {@code key → (value, updatedAt)} 맵(키 오름차순)으로
+   * 반환한다(WD-1985). <b>값과 시각을 한 문장으로 읽는다</b> — 두 문장으로 나누면 그 사이의 저장 때문에 옛 값에 새 시각이 붙어, 그 화면의 다음 저장이
+   * 충돌을 놓친다.
+   */
+  Map<String, StoredSetting> findStoredByPrefix(String prefix);
 
   /**
    * 현재 테넌트의 오버라이드를 세팅(신규 삽입 또는 갱신)한다. PK 는 {@code (tenant_id, key)} 이므로 같은 키를 다시 쓰면 행이 늘지 않고 갱신된다.

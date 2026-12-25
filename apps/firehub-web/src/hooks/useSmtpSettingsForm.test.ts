@@ -10,6 +10,8 @@
  * - 해제는 `DELETE /settings/smtp` 한 번이고, 성공했을 때만 화면을 미설정으로 바꾼다.
  */
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { AxiosError, type AxiosResponse } from 'axios';
+import { toast } from 'sonner';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settingsApi } from '../api/settings';
@@ -153,6 +155,8 @@ describe('useSmtpSettingsForm', () => {
         'smtp.starttls': 'true',
         'smtp.from_address': 'noreply@ourcompany.com',
       },
+      // 미설정 화면에서 저장하면 빈 기준을 보낸다 — 그사이 남이 먼저 등록했으면 서버가 충돌로 안다(WD-1985).
+      expectedUpdatedAt: {},
     });
     expect(result.current.configured).toBe(true);
     // 평문은 폼에 남지 않는다 — 칸이 비워지고 "저장됨"으로 바뀌며 dirty 도 풀린다.
@@ -387,5 +391,219 @@ describe('useSmtpSettingsForm', () => {
     });
     expect(result.current.loadFailed).toBe(false);
     expect(result.current.form['smtp.host']).toBe('smtp.gmail.com');
+  });
+});
+
+describe('useSmtpSettingsForm — 편집 충돌 (WD-1985)', () => {
+  /** 서버가 준 수정 시각 — 마이크로초까지 문자열 그대로 되돌려 보내야 한다 */
+  const stamped = (at: string, host = 'smtp.gmail.com'): ResolvedSettingResponse[] =>
+    CONFIGURED.map((r) => ({
+      ...r,
+      value: r.key === 'smtp.host' ? host : r.value,
+      updatedAt: at,
+    }));
+  const FIRST = '2026-12-25T01:02:03.123456';
+  const SECOND = '2026-12-25T04:05:06.654321';
+  const baselineOf = (at: string) => Object.fromEntries(CONFIGURED.map((r) => [r.key, at]));
+
+  const conflict409 = (code: string) =>
+    new AxiosError('conflict', 'ERR_BAD_REQUEST', undefined, undefined, {
+      status: 409,
+      data: { status: 409, code, message: '충돌 사유' },
+    } as AxiosResponse);
+
+  beforeEach(() => {
+    mockedGet.mockResolvedValue({ data: stamped(FIRST) } as never);
+  });
+
+  /** 호스트를 고쳐 저장한다 */
+  async function editAndSave(result: Awaited<ReturnType<typeof renderLoaded>>['result'], host: string) {
+    act(() => result.current.updateField('smtp.host', host));
+    await act(async () => {
+      await result.current.handleSave();
+    });
+  }
+
+  /** 첫 저장이 409 EDIT_CONFLICT 로 거부돼 충돌 창이 열린 상태 */
+  async function renderConflicted() {
+    mockedUpdate.mockRejectedValueOnce(conflict409('EDIT_CONFLICT'));
+    const hook = await renderLoaded();
+    await editAndSave(hook.result, 'smtp.mine.example.com');
+    expect(hook.result.current.conflictOpen).toBe(true);
+    return hook;
+  }
+
+  it('덮어쓰기 때 입력값이 틀렸으면 PUT 을 보내지 않고 창을 닫아 칸 오류를 보인다', async () => {
+    const { result } = await renderConflicted();
+    act(() => result.current.updateField('smtp.host', ''));
+    await act(async () => {
+      await result.current.handleConflictOverwrite();
+    });
+
+    expect(mockedUpdate).toHaveBeenCalledTimes(1);
+    expect(result.current.conflictOpen).toBe(false);
+    expect(result.current.errors['smtp.host']).toBeTruthy();
+  });
+
+  it('저장은 스냅숏의 updatedAt 을 기준으로 보낸다 — 보내지 않는 비밀번호 키도 기준에는 있다', async () => {
+    const { result } = await renderLoaded();
+
+    await editAndSave(result, 'smtp.mine.example.com');
+
+    const sent = mockedUpdate.mock.calls[0][0];
+    expect(sent.expectedUpdatedAt).toEqual(baselineOf(FIRST));
+    expect(sent.settings).not.toHaveProperty('smtp.password');
+  });
+
+  it('저장 후 재조회의 새 시각이 다음 저장의 기준이 된다', async () => {
+    const { result } = await renderLoaded();
+    mockedGet.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+
+    await editAndSave(result, 'smtp.mine.example.com');
+    await editAndSave(result, 'smtp.next.example.com');
+
+    expect(mockedUpdate.mock.calls[1][0].expectedUpdatedAt).toEqual(baselineOf(SECOND));
+  });
+
+  it('409 EDIT_CONFLICT 면 토스트 없이 충돌 창을 열고 편집을 남긴다', async () => {
+    const { result } = await renderConflicted();
+
+    expect(result.current.form['smtp.host']).toBe('smtp.mine.example.com');
+    expect(result.current.hasChanges).toBe(true);
+    expect(result.current.isSaving).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('코드가 다른 409 는 창 없이 토스트로 알린다', async () => {
+    mockedUpdate.mockRejectedValueOnce(conflict409('OTHER'));
+    const { result } = await renderLoaded();
+
+    await editAndSave(result, 'smtp.mine.example.com');
+
+    expect(result.current.conflictOpen).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith('충돌 사유');
+  });
+
+  it('다시 불러오기는 최신 값으로 바꾸고 편집을 버린 뒤 창을 닫으며, 다음 저장은 새 기준을 보낸다', async () => {
+    const { result } = await renderConflicted();
+    mockedGet.mockResolvedValue({ data: stamped(SECOND, 'smtp.new.example.com') } as never);
+
+    await act(async () => {
+      await result.current.handleConflictReload();
+    });
+
+    expect(result.current.form['smtp.host']).toBe('smtp.new.example.com');
+    expect(result.current.hasChanges).toBe(false);
+    expect(result.current.conflictOpen).toBe(false);
+
+    await editAndSave(result, 'smtp.next.example.com');
+    expect(mockedUpdate.mock.calls[1][0].expectedUpdatedAt).toEqual(baselineOf(SECOND));
+  });
+
+  it('다시 불러오기가 실패하면 창과 편집을 남기고 알린다', async () => {
+    const { result } = await renderConflicted();
+    mockedGet.mockRejectedValue(new Error('boom'));
+
+    await act(async () => {
+      await result.current.handleConflictReload();
+    });
+
+    expect(result.current.conflictOpen).toBe(true);
+    expect(result.current.form['smtp.host']).toBe('smtp.mine.example.com');
+    expect(toast.error).toHaveBeenCalledWith('최신 내용을 불러오지 못했습니다.');
+  });
+
+  it.each(['성공', '실패'])('다시 불러오기 조회 중 창을 닫으면 늦은 %s 는 무시한다', async (outcome) => {
+    const { result } = await renderConflicted();
+    let settle = () => {};
+    mockedGet.mockReturnValue(
+      new Promise((resolve, reject) => {
+        settle = () =>
+          outcome === '성공'
+            ? resolve({ data: stamped(SECOND, 'smtp.new.example.com') } as never)
+            : reject(new Error('boom'));
+      }),
+    );
+
+    let reloading: Promise<void> = Promise.resolve();
+    act(() => {
+      reloading = result.current.handleConflictReload();
+    });
+    act(() => result.current.setConflictOpen(false));
+    await act(async () => {
+      settle();
+      await reloading;
+    });
+
+    expect(result.current.form['smtp.host']).toBe('smtp.mine.example.com');
+    expect(result.current.hasChanges).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('덮어쓰기는 기준 키 없이 같은 값을 보내고 창을 닫는다', async () => {
+    const { result } = await renderConflicted();
+
+    await act(async () => {
+      await result.current.handleConflictOverwrite();
+    });
+
+    const sent = mockedUpdate.mock.calls[1][0];
+    expect(sent).not.toHaveProperty('expectedUpdatedAt');
+    expect(sent.settings).toEqual(mockedUpdate.mock.calls[0][0].settings);
+    expect(result.current.conflictOpen).toBe(false);
+    expect(toast.success).toHaveBeenCalledWith('설정이 저장되었습니다.');
+  });
+
+  it('그사이 설정이 해제돼 비밀번호 없이 덮어썼으면 다시 입력하라고 지속 안내와 토스트로 알린다', async () => {
+    const { result } = await renderConflicted();
+    mockedGet.mockResolvedValue({
+      data: stamped(SECOND, 'smtp.mine.example.com').filter((row) => row.key !== 'smtp.password'),
+    } as never);
+
+    await act(async () => {
+      await result.current.handleConflictOverwrite();
+    });
+
+    expect(mockedUpdate.mock.calls[1][0].settings).not.toHaveProperty('smtp.password');
+    expect(result.current.passwordSaved).toBe(false);
+    expect(result.current.staleNotice).toContain('저장된 비밀번호가 없습니다');
+    expect(toast.error).toHaveBeenCalledWith(result.current.staleNotice);
+  });
+
+  it('그사이 다른 관리자가 비밀번호를 바꿨으면 덮어쓴 뒤 내 비밀번호를 다시 입력하라고 알린다', async () => {
+    const { result } = await renderConflicted();
+    mockedGet.mockResolvedValue({ data: stamped(SECOND, 'smtp.mine.example.com') } as never);
+
+    await act(async () => {
+      await result.current.handleConflictOverwrite();
+    });
+
+    expect(result.current.passwordSaved).toBe(true);
+    expect(result.current.staleNotice).toContain('다른 관리자가 비밀번호를 바꿨습니다');
+    expect(toast.error).toHaveBeenCalledWith(result.current.staleNotice);
+  });
+
+  it('비밀번호가 그대로면 덮어쓴 뒤 비밀번호 안내를 하지 않는다', async () => {
+    const { result } = await renderConflicted();
+
+    await act(async () => {
+      await result.current.handleConflictOverwrite();
+    });
+
+    expect(result.current.staleNotice).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('덮어쓰기가 실패하면 창을 둔 채 토스트로 알린다', async () => {
+    const { result } = await renderConflicted();
+    mockedUpdate.mockRejectedValueOnce(new Error('boom'));
+
+    await act(async () => {
+      await result.current.handleConflictOverwrite();
+    });
+
+    expect(result.current.conflictOpen).toBe(true);
+    expect(toast.error).toHaveBeenCalledWith('설정 저장에 실패했습니다.');
   });
 });

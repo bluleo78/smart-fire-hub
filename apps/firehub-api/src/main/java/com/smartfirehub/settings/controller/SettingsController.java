@@ -50,7 +50,8 @@ public class SettingsController {
   public ResponseEntity<Void> updateSettings(
       Authentication authentication, @Valid @RequestBody UpdateSettingsRequest request) {
     Long userId = (Long) authentication.getPrincipal();
-    settingsService.updateSettings(request.settings(), userId);
+    // expectedUpdatedAt 이 있으면 그사이 바뀐 설정은 409 EDIT_CONFLICT 로 거부한다(WD-1985).
+    settingsService.updateSettings(request.settings(), request.expectedUpdatedAt(), userId);
     return ResponseEntity.noContent().build();
   }
 

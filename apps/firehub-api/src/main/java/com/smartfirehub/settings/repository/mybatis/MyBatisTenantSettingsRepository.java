@@ -50,9 +50,17 @@ public class MyBatisTenantSettingsRepository implements TenantSettingsRepository
   public Map<String, String> findByPrefix(String prefix) {
     // LinkedHashMap + ORDER BY key: 응답 뒤에 그대로 덧붙으므로 순서가 호출마다 같아야 한다(jOOQ 구현과 같다).
     Map<String, String> result = new LinkedHashMap<>();
+    findStoredByPrefix(prefix).forEach((key, stored) -> result.put(key, stored.value()));
+    return result;
+  }
+
+  @Override
+  public Map<String, StoredSetting> findStoredByPrefix(String prefix) {
+    // 값과 시각을 한 문장으로 읽는다(WD-1985 — 인터페이스 javadoc).
+    Map<String, StoredSetting> result = new LinkedHashMap<>();
     mapper
-        .selectByPattern(LikePatternUtils.settingKeyPrefixPattern(prefix))
-        .forEach(e -> result.put(e.key(), e.value()));
+        .selectStoredByPattern(LikePatternUtils.settingKeyPrefixPattern(prefix))
+        .forEach(r -> result.put(r.key(), new StoredSetting(r.value(), r.updatedAt())));
     return result;
   }
 
