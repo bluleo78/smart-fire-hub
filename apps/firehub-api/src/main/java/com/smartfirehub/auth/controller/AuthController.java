@@ -9,6 +9,7 @@ import com.smartfirehub.auth.dto.TokenResponse;
 import com.smartfirehub.auth.service.AuthService;
 import com.smartfirehub.auth.service.LoginIpGate;
 import com.smartfirehub.global.security.AllowedDuringPasswordChange;
+import com.smartfirehub.global.security.AllowedForDeactivatedAccount;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.tenant.dto.MembershipResponse;
 import com.smartfirehub.user.dto.UserResponse;
@@ -47,6 +48,7 @@ public class AuthController {
 
   @PostMapping("/signup")
   @AllowedDuringPasswordChange
+  @AllowedForDeactivatedAccount // 새 계정을 만드는 요청이라 호출자의 계정 상태와 무관하다(WD-2000).
   public ResponseEntity<UserResponse> signup(@Valid @RequestBody SignupRequest request) {
     UserResponse user = authService.signup(request);
     return ResponseEntity.status(HttpStatus.CREATED).body(user);
@@ -61,6 +63,7 @@ public class AuthController {
 
   @PostMapping("/login")
   @AllowedDuringPasswordChange
+  @AllowedForDeactivatedAccount // 계정 상태는 서비스가 직접 본다(WD-2000).
   public ResponseEntity<TokenResponse> login(
       @Valid @RequestBody LoginRequest request, HttpServletResponse response) {
     // 같은 IP 키 줄 세우기는 트랜잭션 밖 LoginIpGate 가 한다(WD-630).
@@ -73,6 +76,7 @@ public class AuthController {
 
   @PostMapping("/refresh")
   @AllowedDuringPasswordChange
+  @AllowedForDeactivatedAccount // 계정 상태는 서비스가 직접 본다(WD-2000).
   public ResponseEntity<TokenResponse> refresh(
       @CookieValue(name = REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
       HttpServletResponse response) {
@@ -88,6 +92,7 @@ public class AuthController {
 
   @PostMapping("/logout")
   @AllowedDuringPasswordChange
+  @AllowedForDeactivatedAccount // 막힌 계정도 로그아웃은 할 수 있어야 한다(WD-2000).
   public ResponseEntity<Void> logout(Authentication authentication, HttpServletResponse response) {
     Long userId = (Long) authentication.getPrincipal();
     authService.logout(userId);
@@ -102,6 +107,7 @@ public class AuthController {
    */
   @PostMapping("/logout/session")
   @AllowedDuringPasswordChange
+  @AllowedForDeactivatedAccount // 막힌 계정도 이 기기의 세션은 끝낼 수 있어야 한다(WD-2000).
   public ResponseEntity<Void> logoutSession(
       @CookieValue(name = REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
       @RequestBody(required = false) LogoutSessionRequest request,
@@ -150,6 +156,7 @@ public class AuthController {
    */
   @PostMapping("/select-tenant")
   @AllowedDuringPasswordChange
+  @AllowedForDeactivatedAccount // 계정 상태는 서비스가 직접 본다(WD-2000).
   public ResponseEntity<TokenResponse> selectTenant(
       Authentication authentication,
       @Valid @RequestBody SelectTenantRequest request,
