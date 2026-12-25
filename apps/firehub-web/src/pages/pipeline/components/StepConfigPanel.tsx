@@ -228,16 +228,13 @@ function StepConfigPanelInner({
   const [scriptEditorHandle, setScriptEditorHandle] = useState<ScriptEditorHandle | null>(null);
   const focusRequest = state.focusRequest;
   const selectedTempId = step?.tempId;
-  // 숫자 칸 무효 원문 보관소를 「이 스텝·이 종류」 범위로 좁혀 스텝 설정에 내려 준다 (WD-906 후속).
+  // 숫자 칸 무효 원문 보관소를 「이 스텝·이 종류·이 설정 번호」 범위로 좁혀 스텝 설정에 내려 준다 (WD-906 후속).
   // 편집기가 들고 있으므로 스텝을 옮기거나 절을 접어 칸이 사라져도 원문·저장 차단이 남는다. (rules-of-hooks: early return 이전 선언)
   const parentIntegerDrafts = useIntegerDraftStore();
-  const selectedScriptType = step?.scriptType;
+  const integerDraftPrefix = step ? integerDraftStepPrefix(step) : null;
   const stepIntegerDrafts = useMemo(
-    () =>
-      selectedTempId && selectedScriptType
-        ? scopeIntegerDrafts(parentIntegerDrafts, integerDraftStepPrefix(selectedTempId, selectedScriptType))
-        : null,
-    [parentIntegerDrafts, selectedTempId, selectedScriptType],
+    () => (integerDraftPrefix ? scopeIntegerDrafts(parentIntegerDrafts, integerDraftPrefix) : null),
+    [parentIntegerDrafts, integerDraftPrefix],
   );
   // 이 스텝의 요청일 때만 처리한다(WD-633).
   // 잠긴(readOnly) 동안에는 보류한다(WD-953) — 저장 전 검사가 도는 동안 패널이 잠겨 있어, 검증 실패로 요청이 생기는 순간 칸이
@@ -680,13 +677,14 @@ function StepConfigPanelInner({
               <Separator />
               <Suspense fallback={<Skeleton className="h-[200px]" />}>
                 {/*
-                 * key={step.tempId}로 스텝이 변경될 때마다 ApiCallStepConfig를 재마운트한다.
+                 * 스텝이 바뀌거나 재조회한 서버 설정이 달라질 때 ApiCallStepConfig를 재마운트한다 —
+                 * 재조회는 tempId 를 지키므로(WD-2005) 설정 변화는 configVersion 으로 알린다.
                  * 재마운트 없이는 useState 지연 초기화(lazy initializer)가 마운트 시 1회만 실행되어
                  * headerPairs/queryParamPairs가 이전 스텝의 값으로 고정되는 stale 상태가 발생한다.
                  */}
                 <IntegerDraftContext.Provider value={stepIntegerDrafts}>
                   <ApiCallStepConfig
-                    key={step.tempId}
+                    key={`${step.tempId}:${step.configVersion ?? 0}`}
                     apiConfig={(step.apiConfig ?? {}) as Record<string, unknown>}
                     apiConnectionId={step.apiConnectionId ?? null}
                     onChange={(config) => handleUpdateStep({ apiConfig: config })}

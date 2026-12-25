@@ -25,8 +25,8 @@ export function useIntegerDraftStore(): IntegerDraftStore | null {
 }
 
 /**
- * 키 앞에 접두사(예: 「스텝 tempId/스텝 종류」)를 붙이는 범위 보관소를 만든다.
- * 스텝 설정 컴포넌트는 자기 칸 이름(timeoutMs 등)만 알면 되고, 편집기는 접두사로 어느 스텝·어느 종류의 칸인지 가린다.
+ * 키 앞에 접두사(예: 「스텝 tempId/스텝 종류/설정 번호」)를 붙이는 범위 보관소를 만든다.
+ * 스텝 설정 컴포넌트는 자기 칸 이름(timeoutMs 등)만 알면 되고, 편집기는 접두사로 어느 스텝·어느 종류·어느 설정 번호의 칸인지 가린다.
  */
 export function scopeIntegerDrafts(parent: IntegerDraftStore | null, prefix: string): IntegerDraftStore | null {
   if (!parent) return null;
@@ -38,11 +38,12 @@ export function scopeIntegerDrafts(parent: IntegerDraftStore | null, prefix: str
 }
 
 /**
- * 파이프라인 스텝 범위 접두사 — 「스텝 tempId/스텝 종류」. 종류를 넣는 이유: 스텝 종류를 바꾸면(API 호출 → SQL) 그 칸은 저장되지 않으므로
+ * 파이프라인 스텝 범위 접두사 — 「스텝 tempId/스텝 종류/설정 번호」. 종류를 넣는 이유: 스텝 종류를 바꾸면(API 호출 → SQL) 그 칸은 저장되지 않으므로
  * 편집기가 지금 종류와 맞는 원문만 저장 차단에 세야 한다(종류를 되돌리면 원문이 다시 보인다).
+ * 설정 번호(configVersion)도 넣는다 — 재조회가 tempId 를 지키므로, 다른 곳에서 바뀐 설정이 오면 번호가 올라 옛 원문이 새 값을 가리지 않는다(WD-2005).
  */
-export function integerDraftStepPrefix(tempId: string, scriptType: string): string {
-  return `${tempId}/${scriptType}`;
+export function integerDraftStepPrefix(step: { tempId: string; scriptType: string; configVersion?: number }): string {
+  return `${step.tempId}/${step.scriptType}/${step.configVersion ?? 0}`;
 }
 
 /**

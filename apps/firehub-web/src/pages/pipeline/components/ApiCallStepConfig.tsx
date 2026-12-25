@@ -455,13 +455,14 @@ export default function ApiCallStepConfig({
 
   // 항상 가장 최근에 렌더된 설정 — await 이후(미리보기 응답)에 부르는 콜백은 호출을 시작한 렌더의 클로저를 쥐고 있어
   // 그 사이 사용자가 고친 값을 옛 값으로 덮어쓴다(WD-935). 응답 시점에는 이 ref 로 최신 값을 읽는다.
+  // readOnly 도 담는다 — 호출 중 저장·취소로 잠기면 응답이 매핑을 채우지 않아야 한다(WD-2005).
   // autoOutput(출력 데이터셋 자동 생성 여부)도 함께 담는다 — 미리보기 도중 출력 데이터셋을 바꾸면
   // 예약어 회피 정책이 갈리는데, 옛 클로저 값을 쓰면 저장 검증(WD-1464)과 다른 기준으로 채워져 저장이 다시 막힌다.
   // 렌더 중 ref 대입은 린트(react-hooks) 규칙에 어긋나므로 layout effect 로 갱신한다(페인트 전에 반영).
-  const latestRef = useRef({ apiConfig, apiConnectionId, autoOutput });
+  const latestRef = useRef({ apiConfig, apiConnectionId, autoOutput, readOnly });
   useLayoutEffect(() => {
-    latestRef.current = { apiConfig, apiConnectionId, autoOutput };
-  }, [apiConfig, apiConnectionId, autoOutput]);
+    latestRef.current = { apiConfig, apiConnectionId, autoOutput, readOnly };
+  }, [apiConfig, apiConnectionId, autoOutput, readOnly]);
   // 마운트 여부 — 이 패널은 스텝마다 key 로 재마운트되므로, 호출 중 다른 스텝에 갔다 오면 옛 인스턴스의 응답 처리기가
   // 새 인스턴스에서 고친 값을 덮을 수 있다. 언마운트된 인스턴스는 응답 뒤 쓰기를 하지 않는다(WD-935).
   const isMounted = useIsMounted();
@@ -647,9 +648,11 @@ export default function ApiCallStepConfig({
 
       // 응답이 비어 있던 매핑을 자동으로 채운다 — 단, 호출 시작 값이 아니라 응답 시점의 최신 설정 기준으로 판단한다(WD-935):
       // 호출 대상이 바뀌었거나 사용자가 그 사이 매핑을 직접 채웠으면 건너뛰고, 채울 때도 최신 설정에 병합해 다른 필드 수정을 보존한다.
+      // 그 사이 저장해 잠겼으면 채우지 않는다 — 패널이 재조회 뒤에도 남으므로, 채우면 보기 모드에서 사용자가 하지 않은 미저장 변경이 생긴다(WD-2005).
       const latest = latestRef.current;
       const latestMappings = getConfig<FieldMapping[]>(latest.apiConfig, 'fieldMappings', []);
       if (
+        !latest.readOnly &&
         data.success &&
         data.columns.length > 0 &&
         latestMappings.every((m) => !m.sourceField) &&

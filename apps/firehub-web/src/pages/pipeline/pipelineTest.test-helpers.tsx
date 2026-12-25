@@ -403,6 +403,20 @@ export async function expectNoNewRequests(count: () => number, from: number, ms 
   await expectNoRequest(() => Array.from({ length: count() }), ms, { from });
 }
 
+/** 테스트 호출(미리보기) 성공 응답 기본 틀 — 시험이 덮을 필드만 넘긴다 */
+export function previewOk(overrides: Record<string, unknown> = {}) {
+  return {
+    success: true,
+    rawJson: '[]',
+    rows: [],
+    columns: [],
+    totalExtractedRows: 0,
+    errorMessage: null,
+    resolvedUrl: 'https://example.com/api',
+    ...overrides,
+  };
+}
+
 /**
  * setInterval 만 가짜 타이머로 바꾼다 — 재조회 주기(react-query refetchInterval)만 시계로 앞당기고, 응답·waitFor 가 쓰는 setTimeout 은 실제로 둔다.
  * 반드시 화면을 올리기 전에 부른다(주기는 마운트 때 걸린다). 시험이 끝나면 vi.useRealTimers() 로 되돌려야 한다(afterEach).
