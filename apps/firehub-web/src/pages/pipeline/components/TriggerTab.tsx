@@ -25,6 +25,7 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { useDeleteTrigger, usePipelinePermissions, useToggleTrigger,useTriggers } from '@/hooks/queries/usePipelines';
+import { useRemovedItemFocus } from '@/hooks/useRemovedItemFocus';
 import { extractApiError, isNotFoundError } from '@/lib/api-error';
 import { formatDate, parseUtcDate } from '@/lib/formatters';
 import { browserTimeZone, timeZoneLabel } from '@/lib/next-run';
@@ -81,11 +82,25 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
   const [editTrigger, setEditTrigger] = useState<TriggerResponse | null>(null);
   const [deletingTrigger, setDeletingTrigger] = useState<TriggerResponse | null>(null);
   // WD-407: ⋯ 메뉴 항목으로 편집·삭제 창을 열면 메뉴가 닫히며 항목이 사라져, 창을 닫을 때 Radix 가 포커스를 돌려줄 요소를 잃고
-  // body 로 떨어진다. 행마다 ⋯ 버튼을 기억해 두었다가 창이 닫힌 뒤 그 버튼으로 포커스를 돌려준다.
-  const menuButtonRefs = useRef(new Map<number, HTMLElement>());
-  const restoreFocusId = useRef<number | null>(null);
+  // body 로 떨어진다. 어느 행에서 열었는지 기억해 두었다가 창이 닫힌 뒤 그 행의 ⋯ 버튼으로 포커스를 돌려준다.
+  // WD-1982: 지운 뒤에는 그 행이 없으므로 id 와 함께 순번도 기억해 같은 자리의 이웃을 찾는다.
+  const restoreFocusRow = useRef<{ id: number; index: number } | null>(null);
+  // WD-1982: 남은 트리거가 없을 때의 자리 — 「새 트리거」, 그 버튼이 없으면(쓰기 권한 없음·파이프라인 없음) 섹션 제목.
+  const listRef = useRef<HTMLDivElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const focusFallback = () => addButtonRef.current ?? headingRef.current;
+  // WD-1982: 삭제 응답이 늦으면 확인 창이 먼저 닫혀 ⋯ 버튼으로 돌아간 뒤 행이 사라진다 — 그때도 이웃으로 옮긴다.
+  const removedMenuFocus = useRemovedItemFocus({ selector: '[data-trigger-menu]', fallbackFocusRef: focusFallback });
   const restoreMenuFocus = (event: Event) => {
-    const el = restoreFocusId.current != null ? menuButtonRefs.current.get(restoreFocusId.current) : undefined;
+    const row = restoreFocusRow.current;
+    if (!row) return;
+    // WD-1982: 창이 닫힐 때 이미 행이 없으면 같은 순번의 ⋯ 버튼(마지막이었으면 새 마지막), 없으면 대체 자리로 보낸다.
+    const buttons = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-trigger-menu]') ?? []);
+    const el =
+      buttons.find((button) => button.dataset.triggerMenu === String(row.id)) ??
+      buttons[Math.min(row.index, buttons.length - 1)] ??
+      focusFallback();
     if (!el) return;
     event.preventDefault();
     el.focus();
@@ -133,9 +148,10 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
         {/* Header — 페이지 h1 바로 아래 단계라 h2 (h3 이면 h1→h3 로 단계를 건너뜀, WCAG 1.3.1, WD-1226) */}
         <div className="flex items-center justify-between">
           {/* WD-1223: 에디터 페이지 머리글 이름(18px) 아래 섹션이므로 heading-group 16px — 제목이 위에서 아래로 작아지게 */}
-          <h2 className="text-base leading-6 font-semibold">트리거</h2>
+          {/* WD-1982: 트리거를 모두 지우고 「새 트리거」도 없을 때 초점을 받는 자리라 tabIndex={-1} */}
+          <h2 ref={headingRef} tabIndex={-1} className="text-base leading-6 font-semibold outline-none">트리거</h2>
           {canWriteTrigger && !pipelineMissing && (
-            <Button size="sm" onClick={() => setAddDialogOpen(true)}>
+            <Button ref={addButtonRef} size="sm" onClick={() => setAddDialogOpen(true)}>
               <Plus className="h-4 w-4" />
               새 트리거
             </Button>
@@ -171,8 +187,9 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
         ) : (
           // 열을 minmax(0,1fr) 하나로 고정한다(WD-406) — 열 지정이 없으면 암시적 열이 카드 내용의 최소 폭(이름·배지·⋯ 버튼)만큼 커져
           // 휴대폰 폭에서 카드가 목록보다 넓어지고, 오른쪽 끝의 ⋯ 메뉴 버튼이 잘려 누를 수 없었다.
-          <div className="grid grid-cols-1 gap-3">
-            {triggers.map((trigger) => (
+          // WD-1982: 초점을 가진 ⋯ 버튼의 행이 사라지면 이웃으로 옮길 수 있게 목록에서 초점을 지켜본다.
+          <div ref={listRef} {...removedMenuFocus} className="grid grid-cols-1 gap-3">
+            {triggers.map((trigger, index) => (
               <Card key={trigger.id}>
                 <CardContent className="flex items-center justify-between gap-2 p-4">
                   <div className="flex items-center gap-3 min-w-0">
@@ -228,10 +245,7 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button
-                          ref={(el: HTMLButtonElement | null) => {
-                            if (el) menuButtonRefs.current.set(trigger.id, el);
-                            else menuButtonRefs.current.delete(trigger.id);
-                          }}
+                          data-trigger-menu={trigger.id}
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 shrink-0"
@@ -242,7 +256,7 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         {canWriteTrigger && (
-                          <DropdownMenuItem onClick={() => { restoreFocusId.current = trigger.id; setEditTrigger(trigger); }}>
+                          <DropdownMenuItem onClick={() => { restoreFocusRow.current = { id: trigger.id, index }; setEditTrigger(trigger); }}>
                             <Pencil className="h-4 w-4" />
                             편집
                           </DropdownMenuItem>
@@ -262,7 +276,7 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
                         {canDeleteTrigger && (
                           <DropdownMenuItem
                             className="text-destructive"
-                            onClick={() => { restoreFocusId.current = trigger.id; setDeletingTrigger(trigger); }}
+                            onClick={() => { restoreFocusRow.current = { id: trigger.id, index }; setDeletingTrigger(trigger); }}
                           >
                             <Trash2 className="h-4 w-4" />
                             삭제
