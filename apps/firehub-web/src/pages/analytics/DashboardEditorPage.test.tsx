@@ -21,6 +21,7 @@ import {
   API,
   apiErrorBody,
   captureRequests,
+  createGate,
   dashboardEditorHandlers,
   dashboardEditorRoutes,
   enterDashboardEditMode,
@@ -408,7 +409,7 @@ describe('대시보드 편집 화면 — 「완료」 배치 저장 (WD-330·WD-
     await waitFor(() => expect(put.calls).toHaveLength(1));
     expect(await findToast('배치를 저장하지 못했습니다 — 이 작업을 수행할 권한이 없습니다.')).toBeVisible();
     // 편집 모드가 유지돼 다시 「완료」를 누르거나 「편집 취소」로 되돌릴 수 있다
-    expect(screen.getByRole('button', { name: '완료' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '완료' })).not.toHaveAttribute('aria-disabled');
     expect(screen.getByRole('button', { name: '편집 취소' })).toBeVisible();
   });
 
@@ -448,7 +449,8 @@ describe('대시보드 편집 화면 — 「완료」 배치 저장 (WD-330·WD-
     expect(await findToast(/배치를 저장하지 못했습니다 — 위젯을 찾을 수 없습니다/)).toBeVisible();
     // 서버 목록으로 맞춰 지워진 위젯이 빠지고, 편집은 이어진다
     await waitFor(() => expect(screen.queryByText('둘째 차트', { exact: true })).toBeNull());
-    expect(screen.getByRole('button', { name: '완료' })).toBeVisible();
+    // 저장이 실패해도 초점은 누른 「완료」에 남는다 (WD-1978)
+    expect(screen.getByRole('button', { name: '완료' })).toHaveFocus();
 
     // 다시 「완료」하면 지워진 위젯은 보내지 않고 편집이 끝난다
     await user.click(screen.getByRole('button', { name: '완료' }));
@@ -558,5 +560,69 @@ describe('대시보드 편집 화면 — 공유 대시보드 배지', () => {
     expect(await screen.findByRole('heading', { name: '공유 대시보드' })).toBeVisible();
     expect(screen.getByText('공유', { exact: true })).toBeVisible();
     expect(screen.getByText(/30초/)).toBeVisible();
+  });
+});
+
+describe('대시보드 편집 화면 — 편집 전환의 초점 (WD-1978)', () => {
+  const toolbarEdit = () => within(screen.getByTestId('dashboard-toolbar')).getByRole('button', { name: '편집' });
+
+  /** 키보드로만 누른다 — 버튼에 초점을 두고 Enter */
+  async function pressEnterOn(user: ReturnType<typeof renderEditor>['user'], button: HTMLElement) {
+    button.focus();
+    await user.keyboard('{Enter}');
+  }
+
+  async function openView(extra: Parameters<typeof renderEditor>[0] = {}) {
+    const rendered = renderEditor(extra);
+    await screen.findByText('테스트 차트', { exact: true });
+    return rendered;
+  }
+
+  it('「편집」 뒤에는 「차트 추가」에, 「완료」 뒤에는 「편집」에 초점이 놓인다', async () => {
+    const { user } = await openView();
+
+    await pressEnterOn(user, toolbarEdit());
+    await waitFor(() => expect(screen.getByRole('button', { name: '차트 추가' })).toHaveFocus());
+
+    await pressEnterOn(user, screen.getByRole('button', { name: '완료' }));
+    await waitFor(() => expect(toolbarEdit()).toHaveFocus());
+  });
+
+  it('「편집 취소」 뒤에는 「편집」에 초점이 놓인다', async () => {
+    const { user } = await openView();
+    await pressEnterOn(user, toolbarEdit());
+
+    await pressEnterOn(user, screen.getByRole('button', { name: '편집 취소' }));
+    await waitFor(() => expect(toolbarEdit()).toHaveFocus());
+  });
+
+  it('저장 중과 저장 실패(500) 뒤에는 「완료」에 초점이 남는다', async () => {
+    const gate = createGate();
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1', async () => {
+      await gate.promise;
+      return new HttpResponse(null, { status: 500 });
+    });
+    const { user } = await openView({ dashboard: dashboardOf([LOOSE]), handlers: [put.handler] });
+    await pressEnterOn(user, toolbarEdit());
+    const done = screen.getByRole('button', { name: '완료' });
+
+    await pressEnterOn(user, done);
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(done).toHaveFocus();
+    expect(done).toHaveAttribute('aria-disabled', 'true');
+    expect(done).not.toHaveAttribute('disabled');
+
+    gate.release();
+    expect(await findToast('배치를 저장하지 못했습니다 — 잠시 후 다시 시도해 주세요.')).toBeVisible();
+    await waitFor(() => expect(done).not.toHaveAttribute('aria-disabled'));
+    expect(done).toHaveFocus();
+  });
+
+  it('빈 대시보드의 본문 「편집」으로 들어가도 「차트 추가」에 초점이 놓인다', async () => {
+    const { user } = renderEditor({ dashboard: dashboardOf([]) });
+    const empty = await screen.findByTestId('dashboard-empty-state');
+
+    await pressEnterOn(user, within(empty).getByRole('button', { name: '편집' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '차트 추가' })).toHaveFocus());
   });
 });
