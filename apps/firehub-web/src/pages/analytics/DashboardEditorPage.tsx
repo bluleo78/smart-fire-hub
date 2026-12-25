@@ -25,6 +25,7 @@ import { useNavigate,useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { DashboardWidgetCard } from '../../components/analytics/DashboardWidgetCard';
+import { widgetDisplayTitle } from '../../components/analytics/widget-title';
 import { DetailPageTitle } from '../../components/PageTitleSync';
 import { PendingButton } from '../../components/PendingButton';
 import { ResourceEntryFailure } from '../../components/ResourceEntryFailure';
@@ -803,8 +804,10 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [addWidgetOpen, setAddWidgetOpen] = useState(false);
 
-  // 위젯 삭제 확인 다이얼로그 상태 — null이면 닫힘, 숫자면 삭제 대기 중인 widgetId
-  const [deleteConfirmWidgetId, setDeleteConfirmWidgetId] = useState<number | null>(null);
+  // 위젯 삭제 확인 창의 대상(WD-1994) — 창을 열 때의 id·이름을 함께 고정한다. 닫을 때도 남겨 둬 닫히는 동안 문구가 바뀌지 않는다
+  const [removeTarget, setRemoveTarget] = useState<{ id: number; title: string } | null>(null);
+  // 확인 창 열림 여부 — 대상과 따로 둔다(위 주석)
+  const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
 
   // 편집 중 로컬 위젯 목록 — 편집을 시작한(또는 서버와 다시 맞춘) 때의 위젯. null이면 편집 중이 아님
   // 좌표는 「내가 바꾼 위젯」을 가리는 기준이다(WD-1956) — 최신 서버 값과 견주면 다른 곳에서 옮긴 위젯까지 내 변경으로 보여 되돌려 저장했다
@@ -1016,7 +1019,10 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
   const handleRemoveWidget = useCallback(
     (widgetId: number) => {
       if (savingLayoutRef.current) return;
-      setDeleteConfirmWidgetId(widgetId);
+      // 어느 위젯을 지우는지 말하려고 이름을 함께 고정한다(WD-1994). 목록은 latestRef 로 읽어 콜백 참조를 안정하게 둔다(카드 memo, WD-1396)
+      const widget = latestRef.current.editingWidgets?.find((w) => w.id === widgetId);
+      setRemoveTarget({ id: widgetId, title: widget ? widgetDisplayTitle(widget) : '' });
+      setRemoveConfirmOpen(true);
     },
     []
   );
@@ -1053,9 +1059,10 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
   const handleConfirmDelete = useCallback(async () => {
     // 저장 중에는 편집을 바꾸는 입력을 모두 막는다 — 키·삭제 버튼·취소와 같은 가드(WD-823)
     if (savingLayoutRef.current) return;
-    if (deleteConfirmWidgetId === null) return;
-    const id = deleteConfirmWidgetId;
-    setDeleteConfirmWidgetId(null);
+    // 닫히는 중인 창의 「삭제」를 다시 눌러도 DELETE 를 거듭 보내지 않는다
+    if (!removeConfirmOpen || removeTarget === null) return;
+    const { id } = removeTarget;
+    setRemoveConfirmOpen(false);
     try {
       await removeWidgetMutation.mutateAsync(id);
       // 서버 DELETE 성공 후 로컬 editingWidgets에서도 제거하여 UI 동기화
@@ -1080,7 +1087,7 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
         handleApiError(error, '위젯 제거에 실패했습니다.');
       }
     }
-  }, [deleteConfirmWidgetId, removeWidgetMutation, syncEditingWithServer, resetKeyboardLayoutFlight]);
+  }, [removeConfirmOpen, removeTarget, removeWidgetMutation, syncEditingWithServer, resetKeyboardLayoutFlight]);
 
   const handleAddWidget = useCallback(
     async (chartId: number, chartType?: string) => {
@@ -1537,14 +1544,15 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
 
       {/* 위젯 삭제 확인 다이얼로그 — 실수 삭제 방지 */}
       <AlertDialog
-        open={deleteConfirmWidgetId !== null}
-        onOpenChange={(open) => { if (!open) setDeleteConfirmWidgetId(null); }}
+        open={removeConfirmOpen}
+        onOpenChange={setRemoveConfirmOpen}
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>위젯 삭제</AlertDialogTitle>
             <AlertDialogDescription>
-              이 위젯을 삭제하시겠습니까? 삭제 즉시 서버에 반영되며 되돌릴 수 없습니다.
+              {/* 이름이 없는 위젯은 빈 「」 대신 「이 위젯」으로 부른다(WD-1994) */}
+              {removeTarget?.title ? `「${removeTarget.title}」 위젯` : '이 위젯'}을 삭제하시겠습니까? 삭제 즉시 서버에 반영되며 되돌릴 수 없습니다.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

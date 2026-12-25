@@ -223,8 +223,31 @@ describe('DashboardWidgetCard — 볼 수 없는 차트 위젯 (WD-195)', () => 
     const onRemove = vi.fn();
     render(<DashboardWidgetCard widget={inaccessibleWidget} isEditing onRemove={onRemove} />);
 
-    fireEvent.click(screen.getByTitle('위젯 제거'));
+    fireEvent.click(screen.getByRole('button', { name: '「볼 수 없는 차트」 위젯 제거' }));
     expect(onRemove).toHaveBeenCalledWith(9);
+  });
+});
+
+describe('DashboardWidgetCard — 제거 버튼 이름 (WD-1994)', () => {
+  beforeEach(() => {
+    useChartMock.mockReturnValue({ data: chart, isLoading: false });
+    useChartDataMock.mockReturnValue(chartDataState({ data: { chart, queryResult: queryResult() } }));
+  });
+
+  it('제거 버튼 이름에 위젯 이름이 들어간다', () => {
+    const onRemove = vi.fn();
+    render(<DashboardWidgetCard widget={{ ...widget, chartName: '월별 매출' }} isEditing onRemove={onRemove} />);
+
+    const button = screen.getByRole('button', { name: '「월별 매출」 위젯 제거' });
+    expect(button).toHaveAttribute('title', '「월별 매출」 위젯 제거');
+    fireEvent.click(button);
+    expect(onRemove).toHaveBeenCalledWith(widget.id);
+  });
+
+  it('이름이 빈 위젯의 제거 버튼은 「위젯 제거」다', () => {
+    render(<DashboardWidgetCard widget={{ ...widget, chartName: null }} isEditing onRemove={vi.fn()} />);
+
+    expect(screen.getByRole('button', { name: '위젯 제거' })).toHaveAttribute('title', '위젯 제거');
   });
 });
 

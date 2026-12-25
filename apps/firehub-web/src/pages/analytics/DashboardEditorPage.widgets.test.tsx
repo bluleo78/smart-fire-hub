@@ -291,8 +291,9 @@ describe('대시보드 위젯 — 볼 수 없는 차트 (WD-195)', () => {
     await screen.findByTestId('widget-inaccessible');
     await enterDashboardEditMode(user);
 
-    await user.click(within(hiddenCard()).getByTitle('위젯 제거'));
+    await user.click(within(hiddenCard()).getByTitle('「볼 수 없는 차트」 위젯 제거'));
     const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveAccessibleDescription(/^「볼 수 없는 차트」 위젯을/);
     await user.click(within(dialog).getByRole('button', { name: '삭제' }));
 
     await waitFor(() => expect(del.calls).toHaveLength(1));
