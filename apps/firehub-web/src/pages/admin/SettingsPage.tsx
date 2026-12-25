@@ -521,7 +521,7 @@ function AdminSettingsPage() {
       const { 'ai.model': changedModel, ...otherKeys }: Record<string, string> = changedPayload;
       let bundledModel: string | undefined = changedModel;
       const screenModel = form['ai.model'];
-      if (overwrite && bundledModel === undefined && screenModel.trim() !== '') {
+      if (overwrite && cred.hasUnsavedInput && bundledModel === undefined && screenModel.trim() !== '') {
         // 서버의 모델이 그대로면 싣지 않는다 — 고르지 않은 기본값이 저장돼 이후 기본값 변경을 따라가지 못하게 된다.
         // 최신 모델을 읽지 못하면 화면 값을 싣는다(상대 모델과 어긋난 짝으로 저장하는 것보다 낫다).
         const latest = await refreshMeta().catch(() => null);
@@ -644,21 +644,23 @@ function AdminSettingsPage() {
 
   const saveButtonRef = useRef<HTMLButtonElement>(null);
   /**
-   * 충돌 창 「다시 불러오기」 — 동작 설정(모델 포함)도 함께 되돌리고, 옛 자격증명의 인증 배지를 지운다. 동작 설정만 충돌했으면
-   * 자격증명과 인증 상태는 그대로라 동작 설정만 다시 읽는다(WD-2029).
+   * 충돌 창 「다시 불러오기」 — 동작 설정(모델 포함)도 함께 되돌리고, 자격증명이 바뀌었으면 옛 자격증명의 인증 배지를 지운다.
+   * 동작 설정만 충돌했어도 자격증명을 함께 읽는다(WD-2029) — 상대가 유형과 모델을 같이 바꿨으면 새 모델이 옛 유형과 짝지어 보인다.
    */
-  const handleCredentialConflictReload = () => {
-    if (conflictScope !== 'tab') return cred.handleConflictReload(behavior.prepareReload, { alongsideOnly: true });
-    return cred.handleConflictReload(async () => {
-      const applyBehavior = await behavior.prepareReload();
-      return () => {
-        applyBehavior();
-        verifySeqRef.current += 1;
-        setAuthStatus(null);
-        setIsVerifying(false);
-      };
-    });
-  };
+  const handleCredentialConflictReload = () =>
+    cred.handleConflictReload(
+      async () => {
+        const applyBehavior = await behavior.prepareReload();
+        return (credentialChanged) => {
+          applyBehavior();
+          if (!credentialChanged) return;
+          verifySeqRef.current += 1;
+          setAuthStatus(null);
+          setIsVerifying(false);
+        };
+      },
+      { alongsideConflict: conflictScope !== 'tab' },
+    );
   /** 충돌 창이 닫힌 뒤의 포커스 — 저장 버튼, 누를 수 없으면 유형 칸. */
   const focusAfterCredentialConflict = (event: Event) =>
     focusAfterConflictClose(event, saveButtonRef.current, document.getElementById('ai-cred-agent-type'));

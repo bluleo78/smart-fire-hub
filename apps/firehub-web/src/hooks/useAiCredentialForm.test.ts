@@ -987,20 +987,61 @@ describe('useAiCredentialForm — 편집 충돌 (WD-2011)', () => {
     expect(result.current.secretInputs).toEqual({ apiKey: 'sk-mine' });
   });
 
-  // 동작 설정만 충돌했을 때(WD-2029) — 그대로인 자격증명의 기준·입력은 건드리지 않는다
-  it('alongsideOnly 면 자격증명은 읽지 않고 함께 읽는 값만 반영한 뒤 창을 닫는다', async () => {
-    loaded();
-    const { result } = await renderLoaded();
-    act(() => result.current.openConflict('save'));
-    mockedGet.mockClear();
-    const apply = vi.fn();
+  // 동작 설정만 충돌했을 때(WD-2029)
+  describe('alongsideConflict 다시 불러오기', () => {
+    async function reload(prepareGet: () => void) {
+      loaded();
+      const { result } = await renderLoaded();
+      act(() => result.current.setSecretInput('apiKey', 'sk-mine'));
+      act(() => result.current.openConflict('save'));
+      prepareGet();
+      const apply = vi.fn();
+      await act(() => result.current.handleConflictReload(async () => apply, { alongsideConflict: true }));
+      expect(apply).toHaveBeenCalledOnce();
+      expect(result.current.conflictOpen).toBe(false);
+      return { result, apply };
+    }
 
-    await act(() => result.current.handleConflictReload(async () => apply, { alongsideOnly: true }));
+    it('자격증명 시각이 그대로면 자격증명은 건드리지 않는다', async () => {
+      const { result, apply } = await reload(() => loaded());
 
-    expect(mockedGet).not.toHaveBeenCalled();
-    expect(apply).toHaveBeenCalledOnce();
-    expect(result.current.conflictOpen).toBe(false);
-    expect(result.current.baseline).toEqual(T1);
+      expect(apply).toHaveBeenCalledWith(false);
+      expect(result.current.secretInputs).toEqual({ apiKey: 'sk-mine' });
+      expect(result.current.staleNotice).toBeNull();
+    });
+
+    it('그사이 자격증명도 바뀌었으면 함께 반영한다', async () => {
+      const { result, apply } = await reload(() => loaded(T2));
+
+      expect(apply).toHaveBeenCalledWith(true);
+      expect(result.current.baseline).toEqual(T2);
+      expect(result.current.secretInputs).toEqual({});
+    });
+
+    it('시각이 그대로여도 저장 뒤 재조회가 실패해 낡아 있었으면 맞추고 안내를 지운다', async () => {
+      loaded();
+      const { result } = await renderLoaded();
+      act(() => result.current.setSecretInput('apiKey', 'sk-mine'));
+      mockedPut.mockResolvedValueOnce({ data: { updatedAtByKey: T2 } } as never);
+      mockedGet.mockRejectedValueOnce(new Error('boom'));
+      await act(() => result.current.save());
+      expect(result.current.staleNotice).not.toBeNull();
+      expect(result.current.secretInputs).toEqual({});
+      act(() => result.current.openConflict('save'));
+      loaded(T2);
+
+      await act(() => result.current.handleConflictReload(async () => () => {}, { alongsideConflict: true }));
+
+      expect(result.current.staleNotice).toBeNull();
+    });
+
+    it('자격증명만 읽지 못하면 함께 읽은 값은 반영하고 낡았을 수 있다고 알린다', async () => {
+      const { result, apply } = await reload(() => mockedGet.mockRejectedValueOnce(new Error('boom')));
+
+      expect(apply).toHaveBeenCalledWith(false);
+      expect(result.current.baseline).toEqual(T1);
+      expect(result.current.staleNotice).toContain('자격증명을 다시 읽지 못했습니다');
+    });
   });
 
   it('함께 읽는 값이 실패하면 아무것도 바꾸지 않고 창을 둔다', async () => {
