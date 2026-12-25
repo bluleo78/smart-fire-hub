@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
 /** 바깥에서 풀 때까지 기다리게 하는 문 */
-function createGate() {
+export function createGate() {
   let release: () => void = () => {};
   const opened = new Promise<void>((resolve) => { release = resolve; });
   return { opened, release };
@@ -27,6 +27,7 @@ export async function mockStatusToggle<T>(
 ) {
   let current = options.initial;
   let postStatus = 204;
+  let getStatus = 200;
   let postGate: Promise<void> | null = null;
   let getGate: Promise<void> | null = null;
   let heldGets = 0;
@@ -38,6 +39,10 @@ export async function mockStatusToggle<T>(
       if (getGate) {
         heldGets += 1;
         await getGate;
+      }
+      if (getStatus !== 200) {
+        await route.fulfill({ status: getStatus, json: { status: getStatus, error: 'Error' } });
+        return;
       }
       await route.fulfill({ json: options.toBody(current) });
     },
@@ -64,6 +69,10 @@ export async function mockStatusToggle<T>(
     heldGets: () => heldGets,
     setPostStatus: (status: number) => {
       postStatus = status;
+    },
+    /** 지금부터 GET 이 줄 상태 코드 — 200 이 아니면 실패 응답을 준다 */
+    setGetStatus: (status: number) => {
+      getStatus = status;
     },
     /** 지금부터 POST 응답을 붙잡는다. 돌려준 함수를 부르면 풀린다 */
     holdPost: () => {

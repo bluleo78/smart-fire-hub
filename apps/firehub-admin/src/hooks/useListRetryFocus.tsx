@@ -1,13 +1,12 @@
 // 출처: apps/firehub-web/src/hooks/useListRetryFocus.tsx 에서 포팅(WD-1351).
 // WD-1351 수정: AccountListPage·AuditLogPage 가 keepPreviousData 를 쓰므로 isPlaceholderData 는 pending 판단에만 쓴다(흐림·inert 는 두지 않는다).
 // 또 0건을 받아 둔 채 실패해도 오류 행을 보이도록 hasRows 를 받는다.
-import { AlertTriangle } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
+import { StaleDataBanner } from '@/components/StaleDataBanner';
 import { Button } from '@/components/ui/button';
-import { InlineBanner } from '@/components/ui/inline-banner';
 import { ARIA_DISABLED_CLASS } from '@/lib/ariaDisabled';
-import { isFocusLost } from '@/lib/focus-lost';
+import { restoreFocusAfterRemoval } from '@/lib/focus-after-removal';
 import { isForbidden } from '@/lib/http-errors';
 import { cn } from '@/lib/utils';
 
@@ -142,13 +141,10 @@ export function useListRetryFocus({
     refetch();
   };
 
-  // 제거되는 버튼이 초점을 가졌는지 확인해 표로 옮긴다 (재시도 버튼·배너 버튼 공통).
-  // effect 는 버튼이 DOM 에서 빠진 뒤(초점이 이미 body)에 돌아 누가 초점을 가졌는지 모르므로, 노드를 떼기 직전의 ref 정리 함수에서 확인한다.
-  // StrictMode 는 ref 를 한 번 떼었다 다시 붙이므로(노드는 그대로) 커밋 뒤(마이크로태스크) 노드가 실제로 빠졌고 초점이 잃어졌을 때만 옮긴다.
+  // 제거되는 버튼이 초점을 가졌는지 확인해 표로 옮긴다 (재시도 버튼·배너 버튼 공통). 판정은 restoreFocusAfterRemoval 이 한다.
   const focusAfterActionRemoval = useCallback((node: HTMLButtonElement, restoreFocus: () => void) => {
-    if (document.activeElement !== node) return;
-    queueMicrotask(() => {
-      if (!node.isConnected && isFocusLost() && tableRef.current?.isConnected) restoreFocus();
+    restoreFocusAfterRemoval(node, () => {
+      if (tableRef.current?.isConnected) restoreFocus();
     });
   }, []);
 
@@ -230,28 +226,12 @@ export function useListRetryFocus({
 
   // 표 위에 둘 「낡은 목록」 배너 (조건이 아니면 null). 버튼은 오류 행의 「다시 시도」와 같은 가드로 클릭만 막는다 (WD-1393)
   // 403 이면 버튼만 뺀다 — 버튼이 초점을 가진 채 사라져도 staleRetryRef 정리 함수가 초점을 표로 옮긴다(body 로 떨어지지 않게)
-  const staleRetryButton = staleForbidden ? undefined : (
-    <Button
-      ref={staleRetryRef}
-      size="sm"
-      variant="outline"
-      className={ARIA_DISABLED_CLASS}
-      aria-disabled={retryBlocked || undefined}
-      onClick={retryList}
-    >
-      다시 시도
-    </Button>
-  );
   const staleBanner = staleError ? (
-    <InlineBanner
-      variant="warning"
-      icon={<AlertTriangle />}
-      title={
-        staleForbidden
-          ? '목록을 새로 불러올 권한이 없습니다. 보이는 내용이 최신이 아닐 수 있습니다.'
-          : '목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.'
-      }
-      actions={staleRetryButton}
+    <StaleDataBanner
+      message={staleForbidden ? '목록을 새로 불러올 권한이 없습니다.' : '목록을 새로 불러오지 못했습니다.'}
+      retryPending={retryBlocked}
+      onRetry={staleForbidden ? undefined : retryList}
+      retryRef={staleRetryRef}
     />
   ) : null;
 
