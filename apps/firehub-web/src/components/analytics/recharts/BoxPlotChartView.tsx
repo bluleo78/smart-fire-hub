@@ -110,7 +110,8 @@ export function BoxPlotChartView({ data, config, height }: ChartViewProps) {
                 const x1 = cx - boxW / 2;
                 const x2 = cx + boxW / 2;
                 return (
-                  <g key={s.category}>
+                  // 빈 이름 여럿은 같은 글자라 이름이 아니라 순번을 key 로 쓴다(WD-1981)
+                  <g key={i}>
                     {/* 위 수염 (median → max) */}
                     <line x1={cx} y1={toY(s.q3)} x2={cx} y2={toY(s.max)}
                       stroke="var(--chart-1)" strokeWidth={1.5} />

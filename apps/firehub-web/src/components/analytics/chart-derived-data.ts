@@ -81,7 +81,7 @@ export function transformWaterfallData(
   let minBound = 0;
   const rows: WaterfallRow[] = [];
   for (const d of data) {
-    const name = String(d[xKey] ?? '');
+    const name = chartItemName(d, xKey);
     // 읽을 수 없는 증감은 0 — NaN 이 누적에 번져 뒤 단계가 모두 NaN 이 되지 않게 한다(WD-831)
     const value = toPlotNumber(d[yKey]) ?? 0;
     const prev = cumulative;
@@ -225,34 +225,62 @@ export const PIE_SMALL_SLICE_DEGREES = 0.5;
 /** 파이 범례에 싣는 최대 항목 수(큰 순) — 천 개 범례가 DOM 을 부풀리지 않게 한다(WD-852) */
 export const PIE_LEGEND_LIMIT = 50;
 
-/** 차트에서 이름이 빈 항목(파이·도넛 조각, 트리맵 칸, 막대·꺾은선의 X축 눈금)에 보이는 글자(WD-1945·WD-1981) */
+/** 차트에서 이름이 빈 항목(조각·칸·단계·축 눈금)에 보이는 글자(WD-1945·WD-1981) */
 const EMPTY_CHART_NAME = '(비어 있음)';
 
+/** 표 셀 한 칸에 담는 객체 값 글자의 최대 길이(초과분은 …로 줄인다) */
+const CELL_MAX_LENGTH = 80;
+
 /**
- * 차트 항목 이름이 비었으면(null·undefined·빈 문자열·공백뿐) EMPTY_CHART_NAME 을, 아니면 받은 값을 그대로 돌려준다(WD-1945·WD-1981).
- * 빈 이름을 그대로 넘기면 파이는 범례·라벨·툴팁에 값 컬럼 이름(「cnt」)이 뜨고, 트리맵 칸·축 눈금·대체 표는 빈 칸이 된다.
- * 숫자 0·false 는 값이 있는 이름이라 바꾸지 않는다. 행 데이터는 고치지 않고 이름을 보여 줄 때만 쓴다.
+ * 표 셀에 넣을 값을 문자열로 바꾼다(WD-826).
+ *
+ * null/undefined 는 빈 칸, 0·false 와 문자열은 값을 그대로 보존한다. 객체(GEOMETRY 등)만 JSON 으로 쓰되
+ * 80자를 넘으면 잘라 …를 붙인다.
  */
-export function fillEmptyChartName(value: unknown): unknown {
-  return isEmptyValue(value) ? EMPTY_CHART_NAME : value;
-}
-
-/** 화면에 보이는 항목 이름(글자) — 파이의 범례·라벨·툴팁·묶은 범례와 트리맵 칸이 같은 글자를 쓰게 한 곳에 둔다(WD-1945·WD-1981) */
-export function chartItemName(row: Record<string, unknown>, nameKey: string): string {
-  return String(fillEmptyChartName(row[nameKey]));
+export function formatChartCellValue(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  // 문자열·숫자 등 원시 값은 자르지 않는다 — 긴 카테고리 라벨이 잘리면 값을 구분할 수 없다
+  // 단, 소수는 유효숫자 15자리로 다듬어 부동소수 잡음(0.30000000000000004 → 0.3)을 없앤다(WD-831).
+  // 정수는 다듬지 않는다 — 16~17자리 정수(타임스탬프·ID, 1731999999123456)를 toPrecision(15) 하면 끝자리가 바뀐다.
+  // 천 단위 구분(toLocaleString)은 쓰지 않는다 — 연도·ID 같은 라벨 숫자가 축(2024)과 달리 2,024 로 읽히고 보는 사람 로캘에 따라 바뀐다.
+  // 작은 소수(0.0004)도 그대로 남는다. NaN·Infinity 는 그대로 문자열화한다.
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || Number.isInteger(value)) return String(value);
+    return String(roundFloatNoise(value));
+  }
+  if (typeof value !== 'object') return String(value);
+  // 객체(GEOMETRY 등)만 JSON 으로 쓰고, 표가 비대해지지 않도록 80자를 넘으면 …로 줄인다
+  let text: string;
+  try {
+    text = JSON.stringify(value) ?? '';
+  } catch {
+    text = String(value);
+  }
+  return text.length > CELL_MAX_LENGTH ? `${text.slice(0, CELL_MAX_LENGTH)}…` : text;
 }
 
 /**
- * 막대·꺾은선 X축의 행 순번을 보이는 이름으로 바꾸는 포매터(WD-1981) — 눈금(tickFormatter)과 툴팁 제목(labelFormatter)이 함께 쓴다.
- * 두 차트는 XAxis 에 dataKey 를 주지 않는다. 그러면 recharts 가 이름 대신 행 순번을 범주로 쓴다. 이름을 범주로 쓰면
+ * 화면에 보이는 항목 이름(글자) — 차트의 이름과 대체 표의 이름 칸이 같은 글자를 쓰게 한 곳에 둔다(WD-1945·WD-1981). 산점도 그룹만 따로다(getScatterGroupLabel).
+ * 이름이 비었으면(null·undefined·빈 문자열·공백뿐) EMPTY_CHART_NAME 이다. 그대로 넘기면 파이는 범례·라벨·툴팁에 값 컬럼 이름(「cnt」)이
+ * 뜨고, 트리맵 칸·축 눈금·대체 표는 빈 칸이 된다. 숫자 0·false 는 값이 있는 이름이라 바꾸지 않는다.
+ * 표 셀과 같은 규칙(formatChartCellValue)을 써 이름이 객체(위치·JSON 컬럼)여도 「[object Object]」 가 되지 않는다.
+ */
+export function chartItemName(row: Record<string, unknown>, nameKey: string): string {
+  const value = row[nameKey];
+  return isEmptyValue(value) ? EMPTY_CHART_NAME : formatChartCellValue(value);
+}
+
+/**
+ * 막대·꺾은선·영역·폭포의 X축과 레이더 각도 축의 행 순번을 보이는 이름으로 바꾸는 포매터(WD-1981) — 눈금(tickFormatter)과 툴팁 제목(labelFormatter)이 함께 쓴다.
+ * 이 차트들은 축에 dataKey 를 주지 않는다. 그러면 recharts 가 이름 대신 행 순번을 범주로 쓴다. 이름을 범주로 쓰면
  * null·불리언 행이 자리에서 빠져 뒤 행의 막대가 앞으로 밀리고, 툴팁은 이름으로 행을 찾아 같은 이름(「(비어 있음)」 둘 등)의
  * 두 번째 항목에도 첫 행의 값을 보인다.
  * @param rows - 차트에 넘긴 것과 같은 배열(잘라 그리면 자른 뒤의 행)
  */
-export function axisNameFormatter(rows: Record<string, unknown>[], xAxis: string): (index: unknown) => string {
+export function axisNameFormatter(rows: readonly object[], xAxis: string): (index: unknown) => string {
   return (index) => {
     const row = rows[Number(index)];
-    return row ? chartItemName(row, xAxis) : '';
+    return row ? chartItemName(row as Record<string, unknown>, xAxis) : '';
   };
 }
 

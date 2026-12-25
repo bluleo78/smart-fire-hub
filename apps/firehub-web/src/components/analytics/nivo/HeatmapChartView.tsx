@@ -5,6 +5,7 @@ import { ResponsiveWrapper } from '@nivo/core';
 import { HeatMap } from '@nivo/heatmap';
 import { useMemo } from 'react';
 
+import { chartItemName } from '../chart-derived-data';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
 
@@ -35,7 +36,11 @@ function useNivoTheme() {
 // 히트맵 여백 — HeatMap margin 과 낮은 위젯 가드가 같은 값을 쓴다(WD-845)
 const MARGIN = { top: 40, right: 60, bottom: 40, left: 80 };
 
-/** 평탄한 행 데이터 → Nivo HeatMap 형식 변환 */
+/**
+ * 평탄한 행 데이터 → Nivo HeatMap 형식 변환.
+ * 행·열은 보이는 이름이 아니라 원본 값의 키로 묶는다(WD-1981) — NULL·''·공백은 모두 「(비어 있음)」으로 보여, 이름으로 묶으면
+ * 서로 다른 칸이 한 칸으로 겹쳐 앞 값이 사라진다. 키를 보이는 이름으로 바꾸는 표(names)를 함께 돌려준다.
+ */
 function toNivoFormat(
   data: Record<string, unknown>[],
   rowKey: string,
@@ -43,17 +48,25 @@ function toNivoFormat(
   valueKey: string,
 ) {
   const rowMap = new Map<string, Map<string, number>>();
+  const names = new Map<string, string>();
+  // 원본 값의 키 — JSON 글자라 NULL(null)과 ''("")가 갈린다
+  const keyOf = (d: Record<string, unknown>, column: string) => {
+    const key = JSON.stringify(d[column] ?? null);
+    names.set(key, chartItemName(d, column));
+    return key;
+  };
   data.forEach(d => {
-    const row = String(d[rowKey] ?? '');
-    const col = String(d[colKey] ?? '');
+    const row = keyOf(d, rowKey);
+    const col = keyOf(d, colKey);
     const val = Number(d[valueKey] ?? 0);
     if (!rowMap.has(row)) rowMap.set(row, new Map());
     rowMap.get(row)!.set(col, val);
   });
-  return Array.from(rowMap.entries()).map(([id, cols]) => ({
+  const series = Array.from(rowMap.entries()).map(([id, cols]) => ({
     id,
     data: Array.from(cols.entries()).map(([x, y]) => ({ x, y })),
   }));
+  return { series, names };
 }
 
 // height 가 없으면 부모를 채운다 — ChartViewProps 참고(WD-845)
@@ -68,8 +81,8 @@ export function HeatmapChartView({ data, config, height }: ChartViewProps) {
   const isMappingInvalid =
     !rowKey || !colKey || !valueKey || rowKey === colKey || rowKey === valueKey || colKey === valueKey;
 
-  const nivoData = useMemo(
-    () => (isMappingInvalid ? [] : toNivoFormat(data, rowKey, colKey, valueKey as string)),
+  const { series: nivoData, names } = useMemo(
+    () => (isMappingInvalid ? { series: [], names: new Map<string, string>() } : toNivoFormat(data, rowKey, colKey, valueKey as string)),
     [data, rowKey, colKey, valueKey, isMappingInvalid],
   );
 
@@ -80,6 +93,9 @@ export function HeatmapChartView({ data, config, height }: ChartViewProps) {
       </div>
     );
   }
+
+  // 눈금·툴팁에는 키 대신 보이는 이름을 쓴다
+  const nameOf = (key: string) => names.get(key) ?? '';
 
   if (nivoData.length === 0) {
     return (
@@ -108,8 +124,22 @@ export function HeatmapChartView({ data, config, height }: ChartViewProps) {
                 margin={MARGIN}
                 colors={{ type: 'sequential', scheme: 'blues' }}
                 axisTop={null}
-                axisLeft={{ tickSize: 5, tickPadding: 5 }}
-                axisBottom={{ tickSize: 5, tickPadding: 5 }}
+                axisLeft={{ tickSize: 5, tickPadding: 5, format: nameOf }}
+                axisBottom={{ tickSize: 5, tickPadding: 5, format: nameOf }}
+                // 기본 툴팁은 키를 그대로 보이므로 같은 모양(색 · 행 - 열: 값)으로 이름을 보인다
+                tooltip={({ cell }) => (
+                  <div
+                    data-testid="heatmap-tooltip"
+                    className="flex items-center whitespace-pre"
+                    style={{ ...theme.tooltip.container, padding: '5px 9px' }}
+                  >
+                    <span className="mr-2 block size-3" style={{ background: cell.color }} />
+                    <span>
+                      {`${nameOf(cell.serieId)} - ${nameOf(cell.data.x)}: `}
+                      <strong>{cell.formattedValue}</strong>
+                    </span>
+                  </div>
+                )}
                 labelTextColor={{ from: 'color', modifiers: [['darker', 2]] }}
                 animate={false}
               />

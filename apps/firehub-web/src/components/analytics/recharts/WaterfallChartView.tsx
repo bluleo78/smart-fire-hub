@@ -7,7 +7,7 @@ Bar, CartesianGrid, Cell,   ComposedChart, ReferenceLine,
   ResponsiveContainer, Tooltip,
 XAxis, YAxis, } from 'recharts';
 
-import { limitBarRows, transformWaterfallData, type WaterfallRow } from '../chart-derived-data';
+import { axisNameFormatter, limitBarRows, transformWaterfallData, type WaterfallRow } from '../chart-derived-data';
 import { ChartFigureContext, HIDDEN_CHART_ROOT_PROPS } from '../chart-figure-context';
 import {
   chartAnimationActive,
@@ -37,6 +37,10 @@ export function WaterfallChartView({ data, config, height }: ChartViewProps) {
   // WD-1328: 단계가 수백~천 개면 SVG 로 다 그리다 UI 가 멈추므로 앞 WATERFALL_CHART_MAX_BARS 개만 그린다.
   // 누적은 앞에서부터 쌓이므로 앞 N개의 누적은 자르기 전과 같다. data 가 같으면 결과를 재사용한다.
   const { rows, total, truncated } = useMemo(() => limitBarRows(allRows, WATERFALL_CHART_MAX_BARS), [allRows]);
+
+  // WD-1981: X축은 dataKey 없이 행 순번을 범주로 쓰고 이름은 포매터로 보인다 — 까닭(빈 이름·같은 이름의 자리와 툴팁)은
+  // axisNameFormatter 참고. 훅은 아래 조기 반환보다 앞에 둔다.
+  const formatName = useMemo(() => axisNameFormatter(rows, 'name'), [rows]);
 
   // WD-1944: 문자 컬럼을 값으로 고르면 증감이 모두 0 으로 읽혀 막대 없는 축만 그려졌다 — 퍼널·게이지처럼 숫자가 아닌 값이
   // 하나라도 있으면 안내한다. 판정은 잘려 나가는 뒤쪽 행까지 포함한 전체 data 로 한다.
@@ -82,10 +86,11 @@ export function WaterfallChartView({ data, config, height }: ChartViewProps) {
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart {...HIDDEN_CHART_ROOT_PROPS} data={rows} barCategoryGap="30%">
               <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-              <XAxis dataKey="name" tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
+              <XAxis tickFormatter={formatName} tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
               <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
               <ReferenceLine y={0} stroke="var(--border)" />
               <Tooltip
+                labelFormatter={formatName}
                 contentStyle={TOOLTIP_CONTENT_STYLE}
                 itemStyle={TOOLTIP_ITEM_STYLE}
                 formatter={(_: unknown, __: string | undefined, props: { payload?: WaterfallRow }) => [

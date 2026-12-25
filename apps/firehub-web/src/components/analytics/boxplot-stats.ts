@@ -6,6 +6,7 @@
  * 뷰(안내)·빌더(저장 차단)가 같은 규칙을 쓰도록 여기 한 곳에 둔다.
  */
 
+import { chartItemName } from './chart-derived-data';
 import { toPlotNumber } from './numeric-columns';
 
 /** 통계 항목별로 받아들이는 컬럼 이름 — 뷰가 읽는 순서와 같다(앞 이름이 우선). */
@@ -63,7 +64,7 @@ function readStat(row: Record<string, unknown>, keys: readonly string[]): number
  */
 export function toBoxStats(data: Record<string, unknown>[], xKey: string): BoxStat[] {
   return data.map((d) => {
-    const stat = { category: String(d[xKey] ?? '') } as BoxStat;
+    const stat = { category: chartItemName(d, xKey) } as BoxStat;
     for (const { label, keys } of BOXPLOT_STAT_KEYS) stat[label] = readStat(d, keys);
     return stat;
   });

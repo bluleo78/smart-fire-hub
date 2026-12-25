@@ -3,7 +3,7 @@
 import { useContext, useMemo } from 'react';
 import { Cell,Funnel, FunnelChart, LabelList, ResponsiveContainer, Tooltip } from 'recharts';
 
-import { limitBarRows } from '../chart-derived-data';
+import { chartItemName, limitBarRows } from '../chart-derived-data';
 import { ChartFigureContext, HIDDEN_CHART_ROOT_PROPS } from '../chart-figure-context';
 import { CHART_SEQ_LABEL_COLOR, FUNNEL_CHART_MAX_STAGES, seqColor, TOOLTIP_CONTENT_STYLE, TOOLTIP_ITEM_STYLE } from '../chart-styles';
 import type { ChartViewProps } from '../chart-view-props';
@@ -37,7 +37,7 @@ export function FunnelChartView(props: ChartViewProps) {
   const funnelData = useMemo(
     () =>
       limited.map((d, i) => ({
-        name: String(d[config.xAxis] ?? ''),
+        name: chartItemName(d, config.xAxis),
         // 빈 값(null·''·공백만)은 기존처럼 0 으로 본다
         value: toPlotNumber(d[valueKey]) ?? 0,
         fill: seqColor(i),

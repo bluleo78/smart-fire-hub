@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildChartAccessibleName,
   buildChartDataTable,
-  formatChartCellValue,
 } from './chart-a11y';
+import { formatChartCellValue } from './chart-derived-data';
 import { getChartUsedColumns } from './chart-missing-columns';
 
 describe('buildChartAccessibleName (WD-826)', () => {
@@ -91,7 +91,7 @@ describe('buildChartDataTable (WD-826)', () => {
     });
   });
 
-  it.each(['BAR', 'LINE', 'TREEMAP'] as const)('%s: 빈 이름 칸은 (비어 있음), 값 칸은 그대로 (WD-1981)', (type) => {
+  it.each(['BAR', 'LINE', 'AREA', 'RADAR', 'TREEMAP', 'FUNNEL'] as const)('%s: 빈 이름 칸은 (비어 있음), 값 칸은 그대로 (WD-1981)', (type) => {
     const data = [
       { k: null, v: 4 },
       { k: '', v: null },
@@ -107,6 +107,28 @@ describe('buildChartDataTable (WD-826)', () => {
       ['0', '2'],
       ['false', '1'],
     ]);
+  });
+
+  it('히트맵은 행·열 이름 칸을 모두 채우고 값 칸은 그대로 둔다 (WD-1981)', () => {
+    const data = [{ r: null, c: '월', v: null }, { r: '09시', c: '', v: 3 }];
+    const t = buildChartDataTable('HEATMAP', { xAxis: 'r', yAxis: ['c'], valueColumn: 'v' }, ['r', 'c', 'v'], data, 'N');
+    expect(t.rows).toEqual([['(비어 있음)', '월', ''], ['09시', '(비어 있음)', '3']]);
+  });
+
+  it('캔들·폭포·박스 플롯의 빈 이름 칸도 (비어 있음) (WD-1981)', () => {
+    const ohlc = buildChartDataTable(
+      'CANDLESTICK',
+      { xAxis: 'k', yAxis: [], open: 'o', high: 'h', low: 'l', close: 'c' },
+      ['k', 'o', 'h', 'l', 'c'],
+      [{ k: null, o: 1, h: 4, l: 1, c: 3 }],
+      'N',
+    );
+    expect(ohlc.rows).toEqual([['(비어 있음)', '1', '4', '1', '3']]);
+    const steps = buildChartDataTable('WATERFALL', { xAxis: 'k', yAxis: ['v'] }, ['k', 'v'], [{ k: '', v: 5 }], 'N');
+    expect(steps.rows).toEqual([['(비어 있음)', '5', '5']]);
+    const box = { min: 1, q1: 2, median: 3, q3: 4, max: 5 };
+    const stats = buildChartDataTable('BOXPLOT', { xAxis: 'k', yAxis: [] }, ['k', ...Object.keys(box)], [{ k: null, ...box }], 'N');
+    expect(stats.rows).toEqual([['(비어 있음)', '1', '2', '3', '4', '5']]);
   });
 
   it('100행을 넘으면 잘라 내고 캡션에 알린다', () => {
