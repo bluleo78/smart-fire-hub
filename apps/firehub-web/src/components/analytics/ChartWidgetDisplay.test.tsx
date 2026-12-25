@@ -156,6 +156,10 @@ describe.each([
   });
 });
 
+/** React 가 「key 가 겹친다」고 알리지 않았는지 본다 — consoleError 는 console.error 의 spy */
+const expectNoDuplicateKey = (consoleError: { mock: { calls: unknown[][] } }) =>
+  expect(consoleError.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+
 describe.each(['PIE', 'DONUT'] as const)('%s 차트 — 빈 이름 (WD-1945)', (chartType) => {
   it('이름이 NULL·빈 문자열인 조각은 범례·라벨에 (비어 있음) 으로 보인다', async () => {
     pieWidget(chartType, [
@@ -289,7 +293,7 @@ describe.each(['PIE', 'DONUT'] as const)('%s 차트 — 빈 이름 (WD-1945)', (
       pieWidget(chartType, Array.from({ length: 60 }, () => ({ city: null, delta: 10 })));
       await screen.findByTestId('pie-many-categories-notice', {}, { timeout: 5000 });
       await waitFor(() => expect(legendTexts().filter((t) => t === '(비어 있음)')).toHaveLength(50), { timeout: 5000 });
-      expect(consoleError.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+      expectNoDuplicateKey(consoleError);
     } finally {
       consoleError.mockRestore();
     }
@@ -305,7 +309,7 @@ describe.each(['PIE', 'DONUT'] as const)('%s 차트 — 빈 이름 (WD-1945)', (
   });
 });
 
-// ───────────────────────── 막대·꺾은선·트리맵 빈 이름 (WD-1981) ─────────────────────────
+// ───────────────────────── 파이 밖 차트의 빈 이름 (WD-1981) ─────────────────────────
 
 /** 이름이 NULL·''·0·false 인 행 — 뒤 행이 NULL 행 때문에 밀리지 않는지도 함께 본다 */
 const EMPTY_NAME_ROWS: Row[] = [
@@ -334,8 +338,14 @@ const xTicks = () =>
     (e) => e.textContent,
   );
 
-describe.each(['BAR', 'LINE'] as const)('%s 차트 — 빈 이름 (WD-1981)', (chartType) => {
-  const marks = chartType === 'BAR' ? '.recharts-bar-rectangle' : '.recharts-line-dot';
+/** 그림의 한 자리에 마우스를 올리면 툴팁이 그 행의 이름과 값을 보이는지 본다 */
+const expectTooltipAt = async (clientX: number, clientY: number, name: string, value: string) => {
+  fireEvent.mouseMove(document.querySelector('.recharts-wrapper')!, { clientX, clientY });
+  await waitFor(() => expect(document.querySelector('.recharts-tooltip-item-value')?.textContent).toBe(value));
+  expect(document.querySelector('.recharts-tooltip-label')?.textContent).toBe(name);
+};
+
+describe.each(['BAR', 'LINE', 'AREA', 'WATERFALL'] as const)('%s 차트 — 빈 이름 (WD-1981)', (chartType) => {
   // 마우스 위치는 요소의 offset 크기로 환산되는데 happy-dom 은 0 이라 늘 그림 밖이 되므로 함께 고정한다
   let restoreOffset: (() => void) | undefined;
   beforeEach(() => {
@@ -351,8 +361,9 @@ describe.each(['BAR', 'LINE'] as const)('%s 차트 — 빈 이름 (WD-1981)', (c
     await waitFor(() => expect(xTicks()).toEqual(['서울', '(비어 있음)', '(비어 있음)', '0', 'false']), {
       timeout: 5000,
     });
-    // NULL 행이 빠지지 않는다
-    expect(document.querySelectorAll(marks)).toHaveLength(5);
+    // NULL 행이 빠지지 않는다 — 영역·폭포는 행마다 세기 좋은 표식이 없어 눈금 수와 아래 툴팁 값으로 본다
+    if (chartType === 'BAR') expect(document.querySelectorAll('.recharts-bar-rectangle')).toHaveLength(5);
+    if (chartType === 'LINE') expect(document.querySelectorAll('.recharts-line-dot')).toHaveLength(5);
   });
 
   // 보이는 글자가 같은 항목이 둘이어도(NULL 행·'' 행, 같은 이름 두 행) 툴팁은 마우스를 올린 그 행의 값이어야 한다 —
@@ -368,17 +379,85 @@ describe.each(['BAR', 'LINE'] as const)('%s 차트 — 빈 이름 (WD-1981)', (c
     await waitFor(() => expect(xTicks()).toHaveLength(rows.length), { timeout: 5000 });
     const tick = document.querySelectorAll('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value')[index];
     const clientX = Number(tick.getAttribute('x'));
-    fireEvent.mouseMove(document.querySelector('.recharts-wrapper')!, { clientX, clientY: 200 });
-    await waitFor(() => expect(document.querySelector('.recharts-tooltip-item-value')?.textContent).toBe(value));
-    expect(document.querySelector('.recharts-tooltip-label')?.textContent).toBe(name);
+    await expectTooltipAt(clientX, 200, name, value);
   });
 
   it('X·Y 가 같은 컬럼이어도 값은 그대로이고 눈금만 (비어 있음) 이다', async () => {
     draw({ xAxis: 'delta', yAxis: ['delta'] }, ['delta'], [{ delta: 5 }, { delta: null }, { delta: 7 }]);
     await waitFor(() => expect(xTicks()).toEqual(['5', '(비어 있음)', '7']), { timeout: 5000 });
+    if (chartType === 'AREA' || chartType === 'WATERFALL') return;
     // null 값 자리에는 막대도 점도 그리지 않는다. 막대 path 는 애니메이션이 시작돼야 생겨 기다린다
     const drawn = chartType === 'BAR' ? '.recharts-bar-rectangle path' : '.recharts-line-dot';
     await waitFor(() => expect(document.querySelectorAll(drawn)).toHaveLength(2));
+  });
+});
+
+describe('레이더 차트 — 빈 이름 (WD-1981)', () => {
+  let restoreOffset: (() => void) | undefined;
+  beforeEach(() => {
+    restoreOffset = mockOffsetSize(800, 400);
+  });
+  afterEach(() => restoreOffset?.());
+
+  it('빈 이름은 (비어 있음) 눈금이고, 툴팁은 마우스를 올린 그 행의 이름과 값을 보인다', async () => {
+    // 네 행이면 축이 위·오른쪽·아래·왼쪽에 온다(중심 400,200)
+    renderWidget({
+      chartType: 'RADAR',
+      config: PIE_CONFIG,
+      result: result(['city', 'delta'], EMPTY_NAME_ROWS.slice(0, 4)),
+    });
+    const ticks = () =>
+      Array.from(document.querySelectorAll('.recharts-polar-angle-axis-tick-value')).map((e) => e.textContent);
+    await waitFor(() => expect(ticks()).toEqual(['서울', '(비어 있음)', '(비어 있음)', '0']), { timeout: 5000 });
+    await expectTooltipAt(450, 200, '(비어 있음)', '25');
+    await expectTooltipAt(400, 250, '(비어 있음)', '20');
+  });
+});
+
+describe('퍼널·캔들·박스 플롯·히트맵 — 빈 이름 (WD-1981)', () => {
+  const box = { min: 1, q1: 2, median: 3, q3: 4, max: 5 };
+  const ohlc = { o: 1, h: 4, l: 1, c: 3 };
+  const names = [null, '', 0];
+  const HEATMAP_CONFIG = { xAxis: 'city', yAxis: ['day'], valueColumn: 'delta' };
+  it.each([
+    ['FUNNEL', PIE_CONFIG, { delta: 20 }, ['(비어 있음): 20', '(비어 있음): 20', '0: 20']],
+    ['CANDLESTICK', { xAxis: 'city', yAxis: [], open: 'o', high: 'h', low: 'l', close: 'c' }, ohlc, ['(비어 있음)', '(비어 있음)', '0']],
+    ['BOXPLOT', { xAxis: 'city', yAxis: [] }, box, ['(비어 있음)', '(비어 있음)', '0']],
+    // 히트맵은 행 이름 셋에 빈 열 이름 하나가 더 있다
+    ['HEATMAP', HEATMAP_CONFIG, { day: null, delta: 7 }, ['(비어 있음)', '(비어 있음)', '(비어 있음)', '0']],
+  ] as const)('%s: 이름이 비면 (비어 있음), 0 은 그대로', async (chartType, config, values, expected) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const rows: Row[] = names.map((city) => ({ city, ...values }));
+      renderWidget({ chartType, config, result: result(Object.keys(rows[0]), rows) });
+      // 축의 숫자 눈금(1.00 등)은 빼고 이름 글자만 본다
+      const texts = () =>
+        Array.from(document.querySelectorAll('svg text'))
+          .map((e) => e.textContent ?? '')
+          .filter((t) => t.startsWith('(비어') || t === '0' || t.startsWith('0:'));
+      await waitFor(() => expect(texts().sort()).toEqual([...expected].sort()), { timeout: 5000 });
+      expectNoDuplicateKey(consoleError);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('히트맵: NULL·빈 문자열·공백 행이 한 칸으로 겹치지 않고 툴팁은 이름을 보인다', async () => {
+    renderWidget({
+      chartType: 'HEATMAP',
+      config: HEATMAP_CONFIG,
+      result: result(['city', 'day', 'delta'], [
+        { city: null, day: '월', delta: 7 },
+        { city: '', day: '월', delta: 13 },
+        { city: '  ', day: '월', delta: 20 },
+      ]),
+    });
+    const cells = () => Array.from(document.querySelectorAll('svg text')).map((e) => e.textContent);
+    await waitFor(() => expect(cells()).toEqual(expect.arrayContaining(['7', '13', '20'])), { timeout: 5000 });
+    // 칸 글자는 그 칸의 rect 와 한 묶음(g)이고, 마우스 처리는 rect 가 한다
+    const label = Array.from(document.querySelectorAll('svg text')).find((e) => e.textContent === '13')!;
+    fireEvent.mouseEnter(label.parentElement!.querySelector('rect')!, { clientX: 300, clientY: 200 });
+    expect((await screen.findByTestId('heatmap-tooltip')).textContent).toBe('(비어 있음) - 월: 13');
   });
 });
 

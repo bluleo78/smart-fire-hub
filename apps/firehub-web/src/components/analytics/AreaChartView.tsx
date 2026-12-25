@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import {
   Area,
   AreaChart,
@@ -10,7 +11,7 @@ import {
 } from 'recharts';
 
 import { CHART_TYPE_LABELS, type ChartConfig } from '../../types/analytics';
-import { splitSeriesY } from './chart-derived-data';
+import { axisNameFormatter, splitSeriesY } from './chart-derived-data';
 import { HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
 import {
   CHART_SERIES_COLORS,
@@ -33,6 +34,9 @@ export function AreaChartView({ config, data, height }: AreaChartViewProps) {
   const palette = colors?.length ? colors : CHART_SERIES_COLORS;
   const animate = chartAnimationActive(data.length);
 
+  // WD-1981: X축은 dataKey 없이 행 순번을 범주로 쓰고 이름은 포매터로 보인다 — 까닭(빈 이름·같은 이름의 자리와 툴팁)은
+  // axisNameFormatter 참고. 훅은 아래 조기 반환보다 앞에 둔다.
+  const formatName = useMemo(() => axisNameFormatter(data, xAxis), [data, xAxis]);
   // Y 축 컬럼을 「그려지는 계열 / 안 그려지는 계열」로 갈라 둔다 — 산점도(WD-1518)와 같은 규칙(WD-1531):
   // 한 행이라도 숫자로 읽히는 Y 만 그리고, 전부 문자인 Y 는 범례에서 빠진다. data 가 비면 분리하지 않아
   // 설정 계열이 범례에서 사라지지 않는다. 빈 계열을 그대로 그리면 빈 그래프에 이유 없이 남고 범례에도 그대로 뜬다.
@@ -58,7 +62,7 @@ export function AreaChartView({ config, data, height }: AreaChartViewProps) {
         <AreaChart {...HIDDEN_CHART_ROOT_PROPS} data={data} margin={{ top: 8, right: 16, left: 8, bottom: 8 }}>
           {showGrid && <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />}
           <XAxis
-            dataKey={xAxis}
+            tickFormatter={formatName}
             tick={{ fontSize: 12, fill: 'var(--muted-foreground)' }}
             tickLine={false}
             axisLine={{ stroke: 'var(--border)' }}
@@ -80,7 +84,12 @@ export function AreaChartView({ config, data, height }: AreaChartViewProps) {
                 : undefined
             }
           />
-          <Tooltip contentStyle={TOOLTIP_CONTENT_STYLE} itemStyle={TOOLTIP_ITEM_STYLE} cursor={LINE_CURSOR_STYLE} />
+          <Tooltip
+            labelFormatter={formatName}
+            contentStyle={TOOLTIP_CONTENT_STYLE}
+            itemStyle={TOOLTIP_ITEM_STYLE}
+            cursor={LINE_CURSOR_STYLE}
+          />
           {showLegend && <Legend wrapperStyle={{ fontSize: 12 }} />}
           {/* 그려지는 계열만 렌더 — recharts 범례가 자동으로 빈 계열을 뺀다(WD-1531) */}
           {drawnY.map((col, i) => {

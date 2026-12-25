@@ -3,14 +3,14 @@ import { CHART_TYPE_LABELS } from '../../types/analytics';
 import { findPresentBoxplotStats, toBoxStats } from './boxplot-stats';
 import {
   binHistogramValues,
+  chartItemName,
   computeGaugeReading,
-  fillEmptyChartName,
+  formatChartCellValue,
   getHistogramBinCount,
   getScatterGroupLabel,
   getScatterUsedY,
   isScatterPoint,
   readHistogramValues,
-  roundFloatNoise,
   splitPieData,
   splitScatterY,
   splitSeriesY,
@@ -26,9 +26,6 @@ import { toPlotNumber } from './numeric-columns';
  * chart-styles.test.ts 가 같은 값인지 고정한다.
  */
 export const CHART_SR_TABLE_ROW_LIMIT = 100;
-
-/** 표 셀 한 칸에 담는 값 문자열의 최대 길이(초과분은 …로 줄인다) */
-const CELL_MAX_LENGTH = 80;
 
 /** 게이지 범위가 잘못된 이유별 캡션 꼬리(WD-848) — 뷰의 안내와 같은 갈래로 나눈다 */
 const GAUGE_INVALID_TAILS: Record<'non-finite' | 'not-increasing', string> = {
@@ -61,34 +58,6 @@ export interface ChartDataTable {
   caption: string;
   headers: string[];
   rows: string[][];
-}
-
-/**
- * 표 셀에 넣을 값을 문자열로 바꾼다(WD-826).
- *
- * null/undefined 는 빈 칸, 0·false 와 문자열은 값을 그대로 보존한다. 객체(GEOMETRY 등)만 JSON 으로 쓰되
- * 80자를 넘으면 잘라 …를 붙인다.
- */
-export function formatChartCellValue(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  // 문자열·숫자 등 원시 값은 자르지 않는다 — 긴 카테고리 라벨이 잘리면 값을 구분할 수 없다
-  // 단, 소수는 유효숫자 15자리로 다듬어 부동소수 잡음(0.30000000000000004 → 0.3)을 없앤다(WD-831).
-  // 정수는 다듬지 않는다 — 16~17자리 정수(타임스탬프·ID, 1731999999123456)를 toPrecision(15) 하면 끝자리가 바뀐다.
-  // 천 단위 구분(toLocaleString)은 쓰지 않는다 — 연도·ID 같은 라벨 숫자가 축(2024)과 달리 2,024 로 읽히고 보는 사람 로캘에 따라 바뀐다.
-  // 작은 소수(0.0004)도 그대로 남는다. NaN·Infinity 는 그대로 문자열화한다.
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || Number.isInteger(value)) return String(value);
-    return String(roundFloatNoise(value));
-  }
-  if (typeof value !== 'object') return String(value);
-  // 객체(GEOMETRY 등)만 JSON 으로 쓰고, 표가 비대해지지 않도록 80자를 넘으면 …로 줄인다
-  let text: string;
-  try {
-    text = JSON.stringify(value) ?? '';
-  } catch {
-    text = String(value);
-  }
-  return text.length > CELL_MAX_LENGTH ? `${text.slice(0, CELL_MAX_LENGTH)}…` : text;
 }
 
 /**
@@ -204,7 +173,7 @@ function buildDerivedTable(
         // 표에 실을 행(CHART_SR_TABLE_ROW_LIMIT)만 문자열로 바꾼다 — 합계는 전체로 구한다
         pieData.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((r) => [
           // 빈 이름은 빈 칸 대신 화면 범례와 같은 글자로 싣는다(WD-1945)
-          cell(fillEmptyChartName(r[config.xAxis])),
+          chartItemName(r, config.xAxis),
           cell(r[yKey]),
           `${((valueOf(r) / total) * 100).toFixed(1)}%`,
         ]),
@@ -273,17 +242,13 @@ export function buildChartDataTable(
       captionTail = `Y축 ${omitted.join(', ')} 표시 안 함 — 숫자 아님`;
     }
   }
-  // 막대·꺾은선·트리맵은 그림이 빈 이름을 「(비어 있음)」 으로 보이므로 표의 이름(X) 칸도 같은 글자로 싣는다(WD-1981). 값 칸은 그대로다 —
-  // X·Y 가 같은 컬럼이면 칸이 하나뿐이라 축 눈금과 같은 글자를 싣는다
-  const fillsName = chartType === 'BAR' || chartType === 'LINE' || chartType === 'TREEMAP';
+  // 그림이 빈 이름을 「(비어 있음)」 으로 보이므로 표의 이름 칸도 같은 글자로 싣는다(WD-1981). 값 칸은 그대로다 —
+  // X·Y 가 같은 컬럼이면 칸이 하나뿐이라 축 눈금과 같은 글자를 싣는다. 히트맵은 열(yAxis[0])도 이름이다.
+  const nameColumns = [config.xAxis, ...(chartType === 'HEATMAP' ? config.yAxis.slice(0, 1) : [])];
   // 원본 표는 실을 행만 문자열로 바꾼다(수천 행 결과에서 버릴 행까지 바꾸지 않게)
   const rows = data
     .slice(0, CHART_SR_TABLE_ROW_LIMIT)
-    .map((row) =>
-      headers.map((h) =>
-        formatChartCellValue(fillsName && h === config.xAxis ? fillEmptyChartName(row[h]) : row[h]),
-      ),
-    );
+    .map((row) => headers.map((h) => (nameColumns.includes(h) ? chartItemName(row, h) : formatChartCellValue(row[h]))));
   return toLimitedTable(headers, data.length, rows, accessibleName, captionTail);
 }
 

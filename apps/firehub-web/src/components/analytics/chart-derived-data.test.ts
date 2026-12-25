@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { toBoxStats } from './boxplot-stats';
 import {
   axisNameFormatter,
+  chartItemName,
   computeGaugeReading,
-  fillEmptyChartName,
   getScatterUsedY,
   groupSmallPieSlices,
   hasNoValueToDraw,
@@ -291,13 +291,19 @@ describe('computeGaugeReading 범위 판정 (WD-848)', () => {
 });
 
 // WD-1945: recharts 는 falsy 이름을 값 컬럼 이름으로 대신하므로, 빈 이름만 「(비어 있음)」으로 바꾸는지 검증한다.
-describe('fillEmptyChartName (WD-1945)', () => {
+describe('chartItemName (WD-1945·WD-1981)', () => {
   it.each([null, undefined, '', '   '])('빈 이름 %j 은 (비어 있음)', (v) => {
-    expect(fillEmptyChartName(v)).toBe('(비어 있음)');
+    expect(chartItemName({ k: v }, 'k')).toBe('(비어 있음)');
   });
 
-  it.each([0, false, '서울', ' 서울 '])('값이 있는 이름 %j 은 그대로', (v) => {
-    expect(fillEmptyChartName(v)).toBe(v);
+  it.each([0, false, '서울', ' 서울 '])('값이 있는 이름 %j 은 그 값의 글자', (v) => {
+    expect(chartItemName({ k: v }, 'k')).toBe(String(v));
+  });
+
+  it('이름이 객체(위치·JSON 컬럼)면 표 셀과 같이 JSON 글자로 보인다', () => {
+    const point = { type: 'Point', coordinates: [127, 37] };
+    expect(chartItemName({ k: point }, 'k')).toBe('{"type":"Point","coordinates":[127,37]}');
+    expect(chartItemName({ k: { v: 'x'.repeat(200) } }, 'k')).toMatch(/…$/);
   });
 });
 

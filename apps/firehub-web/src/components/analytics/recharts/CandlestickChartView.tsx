@@ -3,6 +3,7 @@
 // ResizeObserver로 컨테이너 크기 감지 후 커스텀 SVG 렌더링.
 import { useEffect, useRef, useState } from 'react';
 
+import { chartItemName } from '../chart-derived-data';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
 
@@ -47,7 +48,7 @@ export function CandlestickChartView({ data, config, height }: ChartViewProps) {
   }
 
   const candles = data.map(d => ({
-    label: String(d[config.xAxis] ?? ''),
+    label: chartItemName(d, config.xAxis),
     open: Number(d[openKey] ?? 0),
     high: Number(d[highKey] ?? 0),
     low: Number(d[lowKey] ?? 0),
