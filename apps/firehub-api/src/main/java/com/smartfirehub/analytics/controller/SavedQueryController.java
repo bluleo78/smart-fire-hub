@@ -48,7 +48,7 @@ public class SavedQueryController {
   /** 실행 기록 id 기반 쿼리 결과 내보내기(스펙 §4.4). */
   private final QueryResultExportService queryResultExportService;
 
-  /** AI 대행 호출 판별 — 결과 표 원문(exactValues)은 웹 결과 표 경로에만 싣는다(WD-105). */
+  /** AI 대행 호출 판별 — 웹에는 원문 맵(exactValues)을, AI 에는 깎이는 칸을 글자로 준다(WD-105·WD-1972). */
   private final AiCallContext aiCallContext;
 
   /** 저장 쿼리 실행 취소 등록부(WD-1245) — 실행 키 헤더가 있는 실행을 등록해 취소 요청이 끊을 수 있게 한다. */
@@ -115,8 +115,8 @@ public class SavedQueryController {
     AnalyticsQueryResponse r = guardedSqlExecutor.executeAnalytics(c, request.sql(), maxRows, true);
     // 성공한 사용자 SELECT 만 실행 기록을 남긴다 — 내보내기는 이 id 로 서버가 다시 판정·실행한다(스펙 §4.4). AI 대행은 남기지 않는다.
     r = queryResultExportService.attachRun(c, request.sql(), maxRows, r);
-    // 웹 결과 표 경로 — 깎이는 NUMERIC·BIGINT 칸만 원문을 exactValues 로 함께 싣는다(WD-105).
-    return ResponseEntity.ok(withTableExactValues(r));
+    // 깎이는 NUMERIC·BIGINT 칸 보존 — 웹은 exactValues, AI 대행은 rows 안 글자(WD-105·WD-1972).
+    return ResponseEntity.ok(forCaller(r));
   }
 
   /**
@@ -240,20 +240,20 @@ public class SavedQueryController {
       Long id, int maxRows, Long userId) {
     // #178 analytics:read 권한만 요구하는 엔드포인트이므로 클라이언트 readOnly 값을 무시하고
     // 항상 readOnly=true 강제 — INSERT/UPDATE/DELETE 등 쓰기 SQL 우회 차단.
-    // 저장 쿼리 실행 결과도 쿼리 편집기 결과 표로 넘어가므로(QueryListPage → location.state) 같은 원문을 싣는다(WD-105).
-    return ResponseEntity.ok(
-        withTableExactValues(savedQueryService.executeById(id, maxRows, true, userId)));
+    // 저장 쿼리 실행 결과도 쿼리 편집기 결과 표로 넘어가므로(QueryListPage → location.state) 같은 원문을 싣는다(WD-105). AI 대행은
+    // 글자로(WD-1972).
+    return ResponseEntity.ok(forCaller(savedQueryService.executeById(id, maxRows, true, userId)));
   }
 
   /**
-   * 웹 결과 표 경로 응답에 원문을 싣는다(WD-105) — 브라우저 double 로 깎이는 NUMERIC·BIGINT 칸만 exactValues 로, rows 는 숫자
-   * 그대로.
+   * 호출자에 맞춰 큰 수를 보존한다(WD-105·WD-1972). 웹에는 브라우저 double 로 깎이는 NUMERIC·BIGINT 칸만 원문을 exactValues 로 싣고
+   * rows 는 숫자 그대로 둔다.
    *
-   * <p>AI 대행 호출(ai-agent MCP 도구)은 같은 엔드포인트를 쓰지만 결과 표가 아니다. ai-agent 는 응답을 통째로 LLM 에 넘기고 토큰 한도에 맞춰
-   * rows 만 잘라 내므로, 실으면 토큰만 늘고 잘린 rows 와 행 인덱스가 어긋난다 — 실행 기록(attachRun)과 같은 기준으로 뺀다.
+   * <p>AI 대행 호출(ai-agent MCP 도구)은 같은 엔드포인트를 쓴다. ai-agent 는 JSON 숫자를 읽는 순간 값이 깎이고, 토큰 한도에 맞춰 rows 만
+   * 잘라 내 LLM 에 넘긴다. 원문 맵을 따로 실으면 토큰이 늘고 잘린 rows 와 행 인덱스가 어긋나므로, 깎이는 칸만 rows 안에서 글자로 준다.
    */
-  private AnalyticsQueryResponse withTableExactValues(AnalyticsQueryResponse r) {
-    return aiCallContext.current().isPresent() ? r : r.withExactValues();
+  private AnalyticsQueryResponse forCaller(AnalyticsQueryResponse r) {
+    return aiCallContext.current().isPresent() ? r.withLossyAsText() : r.withExactValues();
   }
 
   @PostMapping("/{id}/clone")

@@ -6,6 +6,7 @@
  * 뷰와 대체 표가 같은 함수를 쓰도록 뷰 안에 있던 변환을 여기로 옮겼다 — 한쪽만 바뀌어 표와 그림이 어긋나지 않게.
  * recharts 를 가져오지 않는 순수 함수만 둔다.
  */
+import { canonicalDecimal, PLAIN_DECIMAL_RE } from '../../lib/plain-decimal';
 import type { ChartConfig, ChartType } from '../../types/analytics';
 import { BAR_CHART_MAX_BARS } from './chart-styles';
 import { isEmptyValue, isNonNumericValue, toPlotNumber } from './numeric-columns';
@@ -173,6 +174,7 @@ export function computeGaugeReading(data: Record<string, unknown>[], config: Cha
  * recharts Pie 는 숫자 타입만 값으로 세고 문자열('30', DB NUMERIC)은 0 으로 그려, 표의 비율과 그림이 어긋났다(WD-831).
  * nonNumericCount 는 빠진 결측 중 값이 비어 있지 않은데 숫자가 아닌 행('서울' 등, WD-838) — missingCount 의 부분집합이다.
  * 뷰가 「값 컬럼 전체가 숫자 아님」(그릴 행·음수 없이 nonNumericCount > 0)을 가려 컬럼 선택 안내를 내는 데 쓴다.
+ * sourceRows 는 pieData 와 같은 순서의 받은 행이다(WD-1972) — 값 대체 표가 빠진 행과 상관없이 제 행의 원문을 찾는 데 쓴다.
  * total 은 그릴 행(pieData) 값의 합이다(WD-841) — 뷰의 「그릴 것 없음」 판정과 대체 표의 비율·빈 표 판정이 같은 합을 쓰게 여기서 한 번 낸다.
  * emptyReason(WD-841)은 그릴 것이 없는 이유다 — 뷰(안내)와 스크린리더 표(캡션)가 둘 다 이 값을 읽으므로 판정이 서로 어긋나지 않는다.
  * 'overflow'(WD-843)는 각 값은 유한한데 합이 Infinity 로 넘친 경우다 — 비율을 낼 수 없어 'nothing' 과 따로 알린다.
@@ -183,6 +185,7 @@ export function splitPieData(
   valueKey: string,
 ): {
   pieData: Record<string, unknown>[];
+  sourceRows: Record<string, unknown>[];
   negativeCount: number;
   missingCount: number;
   nonNumericCount: number;
@@ -190,6 +193,7 @@ export function splitPieData(
   emptyReason: 'nonNumeric' | 'nothing' | 'overflow' | null;
 } {
   const pieData: Record<string, unknown>[] = [];
+  const sourceRows: Record<string, unknown>[] = [];
   let negativeCount = 0;
   let missingCount = 0;
   let nonNumericCount = 0;
@@ -204,6 +208,7 @@ export function splitPieData(
     } else if (n < 0) negativeCount++;
     else {
       pieData.push({ ...row, [valueKey]: n });
+      sourceRows.push(row);
       total += n;
     }
   }
@@ -217,7 +222,7 @@ export function splitPieData(
         : total <= 0
           ? 'nothing'
           : null;
-  return { pieData, negativeCount, missingCount, nonNumericCount, total, emptyReason };
+  return { pieData, sourceRows, negativeCount, missingCount, nonNumericCount, total, emptyReason };
 }
 
 /** 이 각도(°)보다 작은 파이 조각은 눈에 보이지 않아 「기타」 한 조각으로 묶는다(WD-852) */
@@ -256,6 +261,11 @@ export function formatChartCellValue(value: unknown): string {
   } catch {
     text = String(value);
   }
+  return truncateCell(text);
+}
+
+/** 객체·배열 칸의 글자를 CELL_MAX_LENGTH 에서 자른다 — 값 표가 원문을 덮은 배열 칸(WD-1972)도 같은 길이로 맞춘다 */
+export function truncateCell(text: string): string {
   return text.length > CELL_MAX_LENGTH ? `${text.slice(0, CELL_MAX_LENGTH)}…` : text;
 }
 
@@ -308,6 +318,15 @@ export interface PieLegendItem {
  */
 export function roundFloatNoise(n: number): number {
   return Number.isInteger(n) ? n : Number(n.toPrecision(15));
+}
+
+/**
+ * 10진 글자를 숫자로 바꿔 값 표에 실으면 자릿수를 잃는지(WD-1972) — 2^53 밖 정수와 유효숫자 15자리를 넘는 소수.
+ * 값 표가 숫자에 하는 다듬기(roundFloatNoise)까지 거친 값과 견준다. "1.50"·"007" 처럼 값이 같은 글자는 잃는 것이 아니다.
+ */
+export function losesDigitsInTable(text: string): boolean {
+  if (!PLAIN_DECIMAL_RE.test(text)) return false;
+  return canonicalDecimal(text) !== canonicalDecimal(String(roundFloatNoise(Number(text))));
 }
 
 /** 「기타 (n개)」 라벨 — 기타 조각 행과 범례 항목이 같은 문구를 쓰도록 한 곳에서 만든다(WD-852) */

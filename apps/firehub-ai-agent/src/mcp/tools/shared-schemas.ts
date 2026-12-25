@@ -28,3 +28,7 @@ export function descriptionParam(asset: string) {
     .optional()
     .describe(`${asset} 설명 (최대 2,000자)`);
 }
+
+// 조회 결과의 따옴표 붙은 큰 수를 표·차트 rows 로 옮길 때의 안내(WD-1972) — 숫자로 쓰면 JSON 을 읽는 쪽에서 끝자리가 깎인다.
+export const QUOTED_NUMBER_NOTE =
+  '조회 결과에 따옴표가 붙은 숫자("9007199254740993")는 숫자로 바꾸지 말고 따옴표째 그대로 옮긴다 — 숫자로 쓰면 끝자리가 달라진다';

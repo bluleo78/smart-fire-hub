@@ -2,8 +2,10 @@ package com.smartfirehub.global.util;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -109,6 +111,28 @@ public final class JsSafeNumbers {
       }
     }
     return exact;
+  }
+
+  /**
+   * 깎이는 칸만 원문 글자({@link #exactText})로 바꾼 rows(WD-1972) — JSON 을 읽는 쪽이 따로 원문 맵을 짝지을 수 없는 AI 대행 응답용.
+   * 깎이지 않는 칸은 그대로 둔다.
+   *
+   * <p>받은 rows 는 대시보드 공유 캐시의 것일 수 있어 제자리에서 바꾸지 않는다 — 바뀌는 행만 칸 순서를 지킨 새 Map 으로 만들고, 깎이는 칸이 하나도 없으면
+   * 받은 목록을 그대로 돌려준다(null 이면 null).
+   */
+  public static List<Map<String, Object>> withLossyAsText(List<Map<String, Object>> rows) {
+    Map<Integer, Map<String, String>> exact = exactValues(rows);
+    if (exact.isEmpty()) {
+      return rows;
+    }
+    List<Map<String, Object>> result = new ArrayList<>(rows);
+    exact.forEach(
+        (index, cells) -> {
+          Map<String, Object> copy = new LinkedHashMap<>(rows.get(index));
+          copy.putAll(cells);
+          result.set(index, copy);
+        });
+    return result;
   }
 
   /**

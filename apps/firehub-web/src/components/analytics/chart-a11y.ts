@@ -1,6 +1,6 @@
-import type { ChartConfig, ChartType } from '../../types/analytics';
+import type { AnalyticsQueryResult, ChartConfig, ChartType } from '../../types/analytics';
 import { CHART_TYPE_LABELS } from '../../types/analytics';
-import { findPresentBoxplotStats, toBoxStats } from './boxplot-stats';
+import { findPresentBoxplotStats, findStatSourceKey, toBoxStats } from './boxplot-stats';
 import {
   binHistogramValues,
   chartItemName,
@@ -10,6 +10,7 @@ import {
   getScatterGroupLabel,
   getScatterUsedY,
   isScatterPoint,
+  losesDigitsInTable,
   readHistogramValues,
   splitPieData,
   splitScatterY,
@@ -93,6 +94,36 @@ function toLimitedTable(
 }
 
 /**
+ * 숫자로 바꾼 값을 싣는 칸의 글자(WD-1972) — 행의 그 칸이 숫자로 실으면 자릿수를 잃는 글자면 원문, 아니면 fallback(계산에 쓴 숫자·이름).
+ * 글자는 서버 원문을 덮은 칸(overlayExactValues)이거나 처음부터 글자로 온 칸(executor 의 NUMERIC, AI 챗 rows)이다.
+ */
+function exactText(row: Record<string, unknown> | undefined, key: string | undefined, fallback: unknown): string {
+  const raw = row && key !== undefined ? row[key] : undefined;
+  return typeof raw === 'string' && losesDigitsInTable(raw) ? raw : formatChartCellValue(fallback);
+}
+
+/**
+ * 값 표 전용 행 목록 — 원문이 있는 행만 새 객체로 덮어, 받은 행(그림이 숫자로 그리는 data)은 바꾸지 않는다(WD-1972).
+ * 배열·객체 칸의 원문은 덮기 전과 같은 길이에서 자른다 — 글자가 되면 formatChartCellValue 가 자르지 않는다.
+ * 원문 글자는 숫자로 읽으면 깎인 값과 같으므로 그 밖의 계산(누적·비율·범위·점 판정)은 달라지지 않는다.
+ */
+function overlayExactValues(
+  data: Record<string, unknown>[],
+  exactValues: AnalyticsQueryResult['exactValues'],
+): Record<string, unknown>[] {
+  if (!exactValues) return data;
+  return data.map((row, i) => {
+    const exact = exactValues[i];
+    if (!exact) return row;
+    const overlaid = { ...row };
+    for (const [column, text] of Object.entries(exact)) {
+      overlaid[column] = typeof row[column] === 'object' ? truncateCell(text) : text;
+    }
+    return overlaid;
+  });
+}
+
+/**
  * 원본 행이 아니라 변환한 값을 그리는 차트의 표 — 차트가 실제로 보여 주는 값을 전한다(WCAG 1.1.1 동등한 목적).
  * 변환은 뷰와 같은 함수(chart-derived-data·boxplot-stats)를 써서 표와 그림이 어긋나지 않게 한다.
  * 해당하지 않는 타입이면 null(원본 행 표를 쓴다).
@@ -118,9 +149,11 @@ function buildDerivedTable(
       // 뷰는 넘침 시 ChartDrawingArea 없이 안내만 렌더하므로 이 빈 표·캡션은 지금은 figure 에 나오지 않는다(WD-843 파이 넘침과 같음).
       // buildDerivedTable 이 Infinity/NaN 셀을 돌려주지 않고, 호출처가 렌더해도 일관되도록 갈래를 남겨 둔다
       if (overflow) return toLimitedTable([config.xAxis, yKey, '누적'], 0, [], accessibleName, '누적 합계가 너무 큼');
-      return toTable(
+      return toLimitedTable(
         [config.xAxis, yKey, '누적'],
-        steps.map((r) => [r.name, cell(r.value), cell(r.cumulative)]),
+        steps.length,
+        // 단계는 행과 순서·수가 같다 — 증감 칸은 그 행의 원문, 누적은 계산값(WD-1972)
+        steps.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((r, i) => [r.name, exactText(data[i], yKey, r.value), cell(r.cumulative)]),
         accessibleName,
       );
     }
@@ -130,7 +163,8 @@ function buildDerivedTable(
       const { value, min, max, invalidRange } = computeGaugeReading(data, config);
       // 비유한 범위는 NaN·Infinity 글자를 표에 싣지 않고 - 로 둔다
       const rangeCell = (n: number) => (invalidRange === 'non-finite' ? '-' : cell(n));
-      const gaugeRows = [[cell(value), rangeCell(min), rangeCell(max)]];
+      // 값은 첫 행의 원문(WD-1972), 범위는 계산값
+      const gaugeRows = [[exactText(data[0], config.yAxis[0], value), rangeCell(min), rangeCell(max)]];
       const gaugeHeaders = [config.yAxis[0] ?? '값', '최솟값', '최댓값'];
       // 범위가 잘못되면(WD-848) 뷰는 게이지 대신 안내를 보이므로, 값 행은 그대로 두고 캡션 꼬리에 이유를 싣는다
       return toLimitedTable(gaugeHeaders, 1, gaugeRows, accessibleName, invalidRange ? GAUGE_INVALID_TAILS[invalidRange] : '');
@@ -139,9 +173,14 @@ function buildDerivedTable(
       // 박스 플롯은 X 카테고리별 통계(min·q1·median·q3·max)를 그린다 — 결과에 있는 통계 항목을 뷰가 읽는 값으로 준다
       const statLabels = data.length > 0 ? findPresentBoxplotStats(Object.keys(data[0])) : [];
       const stats = toBoxStats(data, config.xAxis);
-      return toTable(
+      return toLimitedTable(
         [config.xAxis, ...statLabels],
-        stats.map((s) => [s.category, ...statLabels.map((label) => cell(s[label]))]),
+        stats.length,
+        // 통계 칸은 뷰가 읽은 컬럼(별칭 포함)의 원문을 싣는다(WD-1972)
+        stats.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((s, i) => [
+          s.category,
+          ...statLabels.map((label) => exactText(data[i], findStatSourceKey(data[i], label), s[label])),
+        ]),
         accessibleName,
       );
     }
@@ -149,7 +188,7 @@ function buildDerivedTable(
     case 'DONUT': {
       // 파이는 음수·결측을 빼고(splitPieData, 뷰와 같은 함수) 남은 값의 비율로 조각 크기를 정한다 — 값과 비율을 함께 준다(WD-831)
       const yKey = config.yAxis[0] ?? '';
-      const { pieData, negativeCount, missingCount, total, emptyReason } = splitPieData(data, yKey);
+      const { pieData, sourceRows, negativeCount, missingCount, total, emptyReason } = splitPieData(data, yKey);
       const tableHeaders = [config.xAxis, yKey, '비율'];
       // WD-841: 그릴 것이 없는 이유는 뷰와 같은 emptyReason 으로 한 번만 가른다 — 값 컬럼 전체가 숫자 아님이면 뺀 행 수 없이 그 이유만 적는다
       if (emptyReason === 'nonNumeric') return toLimitedTable(tableHeaders, 0, [], accessibleName, '숫자 값 컬럼 아님');
@@ -171,10 +210,12 @@ function buildDerivedTable(
         tableHeaders,
         pieData.length,
         // 표에 실을 행(CHART_SR_TABLE_ROW_LIMIT)만 문자열로 바꾼다 — 합계는 전체로 구한다
-        pieData.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((r) => [
+        pieData.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((r, i) => [
           // 빈 이름은 빈 칸 대신 화면 범례와 같은 글자로 싣는다(WD-1945)
-          chartItemName(r, config.xAxis),
-          cell(r[yKey]),
+          // X 와 Y 가 같은 컬럼이면 이름도 숫자로 바뀌어 있어 원본 행의 원문을 먼저 본다(WD-1972)
+          exactText(sourceRows[i], config.xAxis, chartItemName(r, config.xAxis)),
+          // 값은 그 조각이 나온 행의 원문(WD-1972), 비율은 숫자로 계산한다
+          exactText(sourceRows[i], yKey, valueOf(r)),
           `${((valueOf(r) / total) * 100).toFixed(1)}%`,
         ]),
         accessibleName,
@@ -215,6 +256,7 @@ function buildDerivedTable(
  * 히스토그램·폭포·게이지·박스 플롯·파이·산점도는 차트가 그리는 변환 값(구간 빈도·누적·값과 범위·통계)으로 표를 만든다.
  * 그 외 타입의 열은 차트가 실제로 읽는 컬럼(getChartUsedColumns)이고, 설정이 비어 있으면(자동 추론 차트·TABLE) 결과 컬럼 전체를 쓴다.
  * 시리즈 4종(막대·꺾은선·영역·레이더)은 숫자가 아닌 Y 를 뷰와 같은 판정(splitSeriesY)으로 머리글에서 빼고 캡션에 이유를 적는다(WD-1531).
+ * exactValues(WD-1972)가 있으면 브라우저 double 로 깎이는 칸을 서버 원문으로 싣는다 — 표만 바꾸고 그림의 값은 그대로다.
  * 행은 CHART_SR_TABLE_ROW_LIMIT 까지만 싣고, 잘렸으면 캡션에 전체 행 수를 밝혀 정보가 빠졌음을 알린다.
  */
 export function buildChartDataTable(
@@ -223,8 +265,10 @@ export function buildChartDataTable(
   columns: string[],
   data: Record<string, unknown>[],
   accessibleName: string,
+  exactValues?: AnalyticsQueryResult['exactValues'],
 ): ChartDataTable {
-  const derived = buildDerivedTable(chartType, config, data, accessibleName);
+  const tableData = overlayExactValues(data, exactValues);
+  const derived = buildDerivedTable(chartType, config, tableData, accessibleName);
   if (derived) return derived;
   const used = getChartUsedColumns(chartType, config);
   let headers = used.length > 0 ? used : columns;
@@ -233,7 +277,7 @@ export function buildChartDataTable(
   // 뷰(안내 줄·범례)와 같은 판정(splitSeriesY)을 써야 표와 화면이 같은 계열을 같은 기준으로 여긴다(WD-1531).
   // data 가 비면 splitSeriesY 가 분리하지 않아(설정 계열이 범례에서 사라지지 않게) 기존과 같다.
   if (chartType === 'BAR' || chartType === 'LINE' || chartType === 'AREA' || chartType === 'RADAR') {
-    const { blankY } = splitSeriesY(data, normalizeYAxis(config).yAxis);
+    const { blankY } = splitSeriesY(tableData, normalizeYAxis(config).yAxis);
     // X 와 같은 이름의 빈 Y 는 빼지 않는다 — 범주 축은 화면에 실제로 남으므로 머리글과 캡션 꼬리에서 다 제외한다(WD-1531 리뷰 초점).
     const omitted = blankY.filter((y) => y !== config.xAxis);
     if (omitted.length > 0) {
@@ -246,10 +290,10 @@ export function buildChartDataTable(
   // X·Y 가 같은 컬럼이면 칸이 하나뿐이라 축 눈금과 같은 글자를 싣는다. 히트맵은 열(yAxis[0])도 이름이다.
   const nameColumns = [config.xAxis, ...(chartType === 'HEATMAP' ? config.yAxis.slice(0, 1) : [])];
   // 원본 표는 실을 행만 문자열로 바꾼다(수천 행 결과에서 버릴 행까지 바꾸지 않게)
-  const rows = data
+  const rows = tableData
     .slice(0, CHART_SR_TABLE_ROW_LIMIT)
     .map((row) => headers.map((h) => (nameColumns.includes(h) ? chartItemName(row, h) : formatChartCellValue(row[h]))));
-  return toLimitedTable(headers, data.length, rows, accessibleName, captionTail);
+  return toLimitedTable(headers, tableData.length, rows, accessibleName, captionTail);
 }
 
 /**

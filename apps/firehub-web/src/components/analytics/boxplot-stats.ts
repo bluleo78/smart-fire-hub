@@ -44,16 +44,21 @@ export interface BoxStat {
 export type BoxplotStatLabel = 'min' | 'q1' | 'median' | 'q3' | 'max';
 
 /**
+ * 한 행에서 통계 항목을 읽을 컬럼 — 이름 목록을 앞에서부터 보아 toPlotNumber 가 숫자를 주는 첫 이름, 없으면 undefined.
+ * 뷰가 그리는 값(toBoxStats)과 값 대체 표의 원문(WD-1972)이 같은 컬럼을 보게 한 곳에 둔다.
+ */
+export function findStatSourceKey(row: Record<string, unknown>, label: BoxplotStatLabel): string | undefined {
+  return BOXPLOT_STAT_KEYS.find((s) => s.label === label)?.keys.find((key) => toPlotNumber(row[key]) !== null);
+}
+
+/**
  * 한 행에서 통계 항목 하나를 읽는다 — 이름 목록을 앞에서부터 보아 toPlotNumber 가 숫자를 주는 첫 값, 없으면 0 (WD-835).
  * 예전에는 `d.min ?? d.q0` 로 앞 이름이 null 이 아니기만 하면 골라, 앞 이름이 '' 나 'N/A' 같은 읽을 수 없는 값이면
  * 읽히는 별칭이 있어도 0 이 됐다.
  */
-function readStat(row: Record<string, unknown>, keys: readonly string[]): number {
-  for (const key of keys) {
-    const n = toPlotNumber(row[key]);
-    if (n !== null) return n;
-  }
-  return 0;
+function readStat(row: Record<string, unknown>, label: BoxplotStatLabel): number {
+  const key = findStatSourceKey(row, label);
+  return key === undefined ? 0 : (toPlotNumber(row[key]) ?? 0);
 }
 
 /**
@@ -65,7 +70,7 @@ function readStat(row: Record<string, unknown>, keys: readonly string[]): number
 export function toBoxStats(data: Record<string, unknown>[], xKey: string): BoxStat[] {
   return data.map((d) => {
     const stat = { category: chartItemName(d, xKey) } as BoxStat;
-    for (const { label, keys } of BOXPLOT_STAT_KEYS) stat[label] = readStat(d, keys);
+    for (const { label } of BOXPLOT_STAT_KEYS) stat[label] = readStat(d, label);
     return stat;
   });
 }

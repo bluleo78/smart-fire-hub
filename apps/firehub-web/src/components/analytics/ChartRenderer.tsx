@@ -36,7 +36,7 @@ export interface ChartRendererProps {
   config: ChartConfig;
   data: Record<string, unknown>[];
   columns: string[];
-  /** 브라우저 double 로 깎이는 칸의 서버 원문(WD-1943) — 표 차트(TABLE)만 쓴다. 그림 차트는 data 의 숫자를 그대로 쓴다. */
+  /** 브라우저 double 로 깎이는 칸의 서버 원문(WD-1943·WD-1972) — 표 차트(TABLE)와 그림 차트의 값 표가 쓴다. 그림은 data 의 숫자를 그대로 쓴다. */
   exactValues?: AnalyticsQueryResult['exactValues'];
   width?: number;
   height?: number;
@@ -184,8 +184,8 @@ export function ChartRenderer({
   const accessible = useMemo(() => {
     if (!needsFigure) return null;
     const name = buildChartAccessibleName(chartType, config, title);
-    return { name, table: buildChartDataTable(chartType, config, columns, data, name) };
-  }, [needsFigure, chartType, config, columns, data, title]);
+    return { name, table: buildChartDataTable(chartType, config, columns, data, name, exactValues) };
+  }, [needsFigure, chartType, config, columns, data, title, exactValues]);
 
   // 모르는 차트 타입은 축 안내·0행 안내보다 먼저 막는다 — 고칠 축이 없는 문제이므로(WD-831)
   if (!isKnownChartType(chartType)) {

@@ -231,20 +231,47 @@ class AnalyticsExactValuesTest extends IntegrationTestBase {
     assertMixedRow(om.readTree(json));
   }
 
+  /** ai-agent MCP 대행 호출 헤더(내부 토큰 + 대행 사용자·테넌트)를 실은 요청. */
+  private static MockHttpServletRequestBuilder asAiAgent(
+      MockHttpServletRequestBuilder request, long uid) {
+    return request
+        .header("Authorization", "Internal test-internal-token")
+        .header(InternalCallHeaders.ON_BEHALF_OF, String.valueOf(uid))
+        .header(InternalCallHeaders.ON_BEHALF_OF_TENANT, String.valueOf(DEFAULT_TEST_TENANT_ID));
+  }
+
+  /** AI 응답(WD-1972): 원문 맵 없이 깎이는 칸만 rows 안에서 원문 글자, 나머지는 숫자·NULL·문자열 그대로. */
+  private static void assertAiRow(JsonNode root) {
+    assertThat(root.has("exactValues")).as("AI 응답에는 원문 맵이 없어야 한다: %s", root).isFalse();
+    JsonNode row = root.get("rows").get(0);
+    Map<String, String> lossy =
+        Map.of(
+            "dec_lossy", "123456789012.123456",
+            "dec_neg", "-987654321098.000001",
+            "big", "9007199254740993",
+            "big_edge", "9007199254740992",
+            "big_neg_edge", "-9007199254740992",
+            "arr_lossy", "[123456789012.123456,null]");
+    lossy.forEach(
+        (col, text) -> {
+          assertThat(row.get(col).isTextual()).as("rows.%s 는 글자: %s", col, row.get(col)).isTrue();
+          assertThat(row.get(col).asText()).isEqualTo(text);
+        });
+    for (String col : List.of("safe_max", "dec_ok", "small")) {
+      assertThat(row.get(col).isNumber()).as("rows.%s 는 숫자: %s", col, row.get(col)).isTrue();
+    }
+    assertThat(row.get("nul").isNull()).isTrue();
+    assertThat(row.get("txt").asText()).isEqualTo("x");
+  }
+
   @Test
-  void aiAgentCall_doesNotCarryExactValues() throws Exception {
-    // ai-agent MCP 대행 호출(내부 토큰 + 대행 사용자·테넌트)은 같은 엔드포인트지만 결과 표가 아니다 — 응답을 통째로 LLM 에 넘기고
-    // rows 만 잘라 내므로 원문을 싣지 않는다(실행 기록 attachRun 과 같은 기준).
+  void aiAgentCall_getsLossyCellsAsText() throws Exception {
+    // ai-agent 는 JSON 숫자를 읽는 순간 값이 깎인다 — 원문 맵을 따로 싣지 않고 그 칸만 글자로 준다(WD-1972).
     long u = user("analytics:read");
     String json =
         mockMvc
             .perform(
-                post("/api/v1/analytics/queries/execute")
-                    .header("Authorization", "Internal test-internal-token")
-                    .header(InternalCallHeaders.ON_BEHALF_OF, String.valueOf(u))
-                    .header(
-                        InternalCallHeaders.ON_BEHALF_OF_TENANT,
-                        String.valueOf(DEFAULT_TEST_TENANT_ID))
+                asAiAgent(post("/api/v1/analytics/queries/execute"), u)
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(om.writeValueAsString(Map.of("sql", MIXED_SQL, "maxRows", 100))))
             .andExpect(status().isOk())
@@ -253,8 +280,25 @@ class AnalyticsExactValuesTest extends IntegrationTestBase {
             .getContentAsString();
     JsonNode root = om.readTree(json);
     assertThat(root.get("error").isNull()).as("error: %s", root.get("error")).isTrue();
-    assertThat(root.get("rows").get(0).get("dec_lossy").isNumber()).isTrue();
-    assertThat(root.has("exactValues")).as("AI 응답에는 원문이 없어야 한다: %s", root).isFalse();
+    assertAiRow(root);
+  }
+
+  @Test
+  void aiAgentSavedQueryExecute_getsLossyCellsAsText() throws Exception {
+    long u = user("analytics:read", "analytics:write");
+    long queryId =
+        create(
+            u,
+            "/api/v1/analytics/queries",
+            Map.of("name", "wd1972_q_" + System.nanoTime(), "sqlText", MIXED_SQL));
+    String json =
+        mockMvc
+            .perform(asAiAgent(post("/api/v1/analytics/queries/" + queryId + "/execute"), u))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertAiRow(om.readTree(json));
   }
 
   /** 생성 요청을 HTTP 로 보내고 새 리소스의 id 를 돌려준다. */
@@ -319,38 +363,36 @@ class AnalyticsExactValuesTest extends IntegrationTestBase {
   }
 
   @Test
-  void nonTableChartData_omitsExactValues() throws Exception {
-    // 표가 아닌 차트는 rows 숫자만 그리므로 원문을 싣지 않는다.
+  void nonTableChartData_carriesExactValues() throws Exception {
+    // 그림 차트도 「표로 보기」·스크린 리더용 값 표가 칸 값을 그대로 보이므로 원문이 필요하다(WD-1972).
     long u = user("analytics:read", "analytics:write");
     long chartId = mixedChart(u, "BAR");
-    JsonNode result =
+    assertMixedRow(
         chartQueryResult(
             get("/api/v1/analytics/charts/" + chartId + "/data")
-                .header("Authorization", token(u)));
-    assertThat(result.has("exactValues")).as("원문은 표 차트에만: %s", result).isFalse();
-    assertThat(result.get("rows").get(0).get("big").isNumber()).isTrue();
+                .header("Authorization", token(u))));
   }
 
   @Test
-  void aiAgentTableChartData_omitsExactValues() throws Exception {
+  void aiAgentTableChartData_getsLossyCellsAsText() throws Exception {
     long u = user("analytics:read", "analytics:write");
     long chartId = mixedChart(u, "TABLE");
-    JsonNode result =
-        chartQueryResult(
-            get("/api/v1/analytics/charts/" + chartId + "/data")
-                .header("Authorization", "Internal test-internal-token")
-                .header(InternalCallHeaders.ON_BEHALF_OF, String.valueOf(u))
-                .header(
-                    InternalCallHeaders.ON_BEHALF_OF_TENANT,
-                    String.valueOf(DEFAULT_TEST_TENANT_ID)));
-    assertThat(result.has("exactValues")).as("AI 응답에는 원문이 없어야 한다: %s", result).isFalse();
-    assertThat(result.get("rows").get(0).get("big").isNumber()).isTrue();
+    assertAiRow(
+        chartQueryResult(asAiAgent(get("/api/v1/analytics/charts/" + chartId + "/data"), u)));
+  }
+
+  @Test
+  void aiAgentBarChartData_getsLossyCellsAsText() throws Exception {
+    long u = user("analytics:read", "analytics:write");
+    long chartId = mixedChart(u, "BAR");
+    assertAiRow(
+        chartQueryResult(asAiAgent(get("/api/v1/analytics/charts/" + chartId + "/data"), u)));
   }
 
   @Test
   void sharedExecutionService_doesNotFillExactValues() throws Exception {
     // 차트 데이터·대시보드는 이 실행 서비스 결과를 그대로 쓴다(GuardedSqlExecutor.executeJudgedAnalytics) — 결과 표 전용 원문이
-    // 섞여 들어가지 않도록 채우는 곳은 표를 그리는 응답을 내는 컨트롤러(애드혹·저장 쿼리 실행, TABLE 차트 데이터)뿐이어야 한다.
+    // 섞여 들어가지 않도록 채우는 곳은 응답을 내보내는 컨트롤러(애드혹·저장 쿼리 실행, 차트 단건 데이터)뿐이어야 한다.
     var res = executionService.execute(MIXED_SQL, 10, true);
     assertThat(res.error()).isNull();
     JsonNode root = om.readTree(om.writeValueAsString(res));

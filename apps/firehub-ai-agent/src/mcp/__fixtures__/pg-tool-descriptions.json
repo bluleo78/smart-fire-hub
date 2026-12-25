@@ -3382,7 +3382,7 @@
             },
             "additionalProperties": {}
           },
-          "description": "결과 데이터 행 배열 (최대 2000행)"
+          "description": "결과 데이터 행 배열 (최대 2000행). 조회 결과에 따옴표가 붙은 숫자(\"9007199254740993\")는 숫자로 바꾸지 말고 따옴표째 그대로 옮긴다 — 숫자로 쓰면 끝자리가 달라진다"
         },
         "canvas": {
           "description": "Canvas layout hint for native mode",
@@ -3949,7 +3949,7 @@
             },
             "additionalProperties": {}
           },
-          "description": "데이터 행 배열"
+          "description": "데이터 행 배열. 조회 결과에 따옴표가 붙은 숫자(\"9007199254740993\")는 숫자로 바꾸지 말고 따옴표째 그대로 옮긴다 — 숫자로 쓰면 끝자리가 달라진다"
         },
         "totalRows": {
           "description": "전체 행 수 (표시용)",
