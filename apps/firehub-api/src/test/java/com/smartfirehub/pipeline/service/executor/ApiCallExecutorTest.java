@@ -301,6 +301,21 @@ class ApiCallExecutorTest {
     assertThat(result.log()).contains("url=" + baseUrl() + "/검색").doesNotContain("%EA%B2");
   }
 
+  /** 주소 쿼리에 직접 적은 토큰은 실행 기록 url= 에서 가리고, 실제 요청은 원문으로 보낸다(WD-1999). */
+  @Test
+  void execute_urlQueryToken_executionLogMasked_butServerReceivesRawToken() {
+    stubEmptyItems("/api/wd1999");
+
+    ApiCallExecutor.ApiCallResult result =
+        executor.execute(
+            simpleGetConfig("/api/wd1999?access_token=T1999secret"), "t", null, "APPEND", null);
+
+    assertThat(receivedUrls("/api/wd1999")).containsExactly("/api/wd1999?access_token=T1999secret");
+    assertThat(result.log())
+        .contains("url=" + baseUrl() + "/api/wd1999?access_token=****")
+        .doesNotContain("T1999secret");
+  }
+
   /**
    * 쿼리에 그대로 쓸 수 없는 문자가 섞인 디코딩 키(WD-182): 예전에는 「URL 인코딩된 값을 넣으세요」로 즉시 실패했다(그 전에는 키 원문이 실행 기록에 실렸다,
    * WD-177). 이제 공용 규칙으로 한 번 인코딩해 호출하고, 실행 로그엔 원문·보낸 형태가 없다.

@@ -2,7 +2,7 @@ package com.smartfirehub.pipeline.service.executor;
 
 import com.smartfirehub.apiconnection.dto.ApiConnectionResponse;
 import com.smartfirehub.apiconnection.service.AuthQueryMasker;
-import com.smartfirehub.apiconnection.service.BaseUrlUserInfo;
+import com.smartfirehub.apiconnection.service.BaseUrlQuerySecrets;
 import com.smartfirehub.apiconnection.service.UrlUtils;
 import com.smartfirehub.dataset.service.DataTableRowService;
 import com.smartfirehub.dataset.service.DataTableService;
@@ -364,10 +364,10 @@ public class ApiCallExecutor {
 
     executionLog.insert(
         0,
-        // 실행 기록에 남는 줄이라 주소의 사용자 정보(아이디:비밀번호@)는 비밀번호를 가린다(WD-681).
+        // 실행 기록에 남는 줄이라 주소의 사용자 정보 비밀번호(WD-681)와 쿼리 비밀(WD-1999)을 가린다.
         "url="
             // 미리보기와 같은 표시 규칙(WD-1000) — 한글 경로를 글자로 남긴다(mask 후 디코딩).
-            + RequestUrlEncoding.toDisplayUrl(BaseUrlUserInfo.mask(resolvedUrl))
+            + RequestUrlEncoding.toDisplayUrl(BaseUrlQuerySecrets.maskAll(resolvedUrl))
             + " method="
             // 실행 기록에도 실제로 보낸 값을 남긴다(WD-986 ②) — 요청은 이미 같은 함수(resolveMethod)로
             // 보냈으므로 재계산해도 값은 같다. 설정 원본(소문자·공백)이 로그에 그대로 남지 않는다.

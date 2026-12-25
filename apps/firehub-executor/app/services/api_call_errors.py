@@ -19,7 +19,7 @@ import re
 import socket
 from decimal import Decimal
 from typing import NamedTuple, Optional, Tuple
-from urllib.parse import quote_plus, unquote_plus, urlsplit
+from urllib.parse import quote_plus, unquote, unquote_plus, urlsplit
 
 import httpx
 
@@ -427,6 +427,46 @@ def mask_urls_userinfo_in_text(text: Optional[str]) -> Optional[str]:
         return f"{m.group(1)}{username}:{PASSWORD_MASK}@"
 
     return _URL_USERINFO_FOR_MASK.sub(_mask, text)
+
+
+# URL 쿼리·프래그먼트 비밀 이름(WD-1999) — 퍼센트 디코딩·소문자한 이름에 이 말이 들어 있으면 비밀. Java BaseUrlQuerySecrets 와 같다.
+_SECRET_NAME_PARTS = ("key", "token", "secret", "password", "passwd", "pwd", "credential", "signature", "authorization")
+# 짧아서 포함으로 보면 ``author`` 같은 이름까지 걸리므로 이름 전체가 같을 때만 비밀이다.
+_SECRET_NAMES = frozenset({"auth", "sig", "pass", "pw", "jwt", "code"})
+
+
+def _is_secret_name(raw_name: str) -> bool:
+    """인코딩된 그대로의 파라미터 이름이 비밀 이름인지 — Java ``URLDecoder`` 처럼 잘못된 % 가 하나라도 있으면 원문으로 판정한다.
+
+    ``unquote`` 는 ``+`` 를 그대로 두고, UTF-8 로 읽을 수 없는 바이트는 Java 처럼 U+FFFD 로 바꾼다.
+    """
+    name = (raw_name if has_invalid_percent(raw_name) else unquote(raw_name)).lower()
+    # 「keyword」 는 key 가 들었어도 검색어라 지우고 본다(WD-1999) — searchKeyword 는 평범하고 api_key 는 그대로 비밀이다.
+    parts = name.replace("keyword", "")
+    return name in _SECRET_NAMES or any(part in parts for part in _SECRET_NAME_PARTS)
+
+
+def _mask_params(section: str) -> str:
+    """쿼리(또는 프래그먼트) 한 자리에서 비밀 이름의 비어 있지 않은 값만 ``****`` 로 바꾼다 — 나머지는 글자 그대로(WD-1999)."""
+    pieces = []
+    for piece in section.split("&"):
+        name, _, value = piece.partition("=")
+        # value 가 비었으면 ``=`` 없는 조각이거나 빈 값이라 가릴 것이 없다.
+        pieces.append(f"{name}={PASSWORD_MASK}" if value and _is_secret_name(name) else piece)
+    return "&".join(pieces)
+
+
+def mask_url_query_secrets(url: Optional[str]) -> Optional[str]:
+    """URL 쿼리·프래그먼트에 직접 적은 비밀 값(토큰·키)을 ``****`` 로 가린다(WD-1999) — Java ``BaseUrlQuerySecrets.mask`` 와 같다.
+
+    왜: 주소에 적은 토큰은 인증 설정(``SentSecrets``)에 없어 실행 기록 요약 줄에 원문으로 남았다. 실제 호출 URL 은 바꾸지 않는다.
+    첫 ``#`` 앞의 첫 ``?`` 뒤가 쿼리, 첫 ``#`` 뒤가 프래그먼트다. 공용 사례 표 ``base-url-query-secret-vectors.json`` 으로 맞춘다.
+    """
+    if url is None:
+        return None
+    head, hash_mark, fragment = url.partition("#")
+    base, question, query = head.partition("?")
+    return f"{base}{question}{_mask_params(query)}{hash_mark}{_mask_params(fragment)}"
 
 
 def redact_urls_in_text(text: str) -> str:

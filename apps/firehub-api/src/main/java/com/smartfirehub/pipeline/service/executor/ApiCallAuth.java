@@ -3,7 +3,7 @@ package com.smartfirehub.pipeline.service.executor;
 import com.smartfirehub.apiconnection.dto.ApiConnectionResponse;
 import com.smartfirehub.apiconnection.service.AuthConfigValidator;
 import com.smartfirehub.apiconnection.service.AuthQueryMasker;
-import com.smartfirehub.apiconnection.service.BaseUrlUserInfo;
+import com.smartfirehub.apiconnection.service.BaseUrlQuerySecrets;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -256,8 +256,8 @@ public final class ApiCallAuth {
      */
     public AuthQueryMasker.AuthQueryUrls buildUrls(String url, Map<String, String> extraParams) {
       if (extraParams == null && !isQueryApiKey()) {
-        // URL 은 손대지 않되 표시용은 빌더 경로와 같이 사용자 정보 비밀번호를 가린다(WD-681).
-        return new AuthQueryMasker.AuthQueryUrls(url, BaseUrlUserInfo.mask(url));
+        // URL 은 손대지 않되 표시용은 빌더 경로와 같이 사용자 정보 비밀번호(WD-681)와 쿼리 비밀(WD-1999)을 가린다.
+        return new AuthQueryMasker.AuthQueryUrls(url, BaseUrlQuerySecrets.maskAll(url));
       }
       Map<String, String> params = new LinkedHashMap<>();
       if (extraParams != null) params.putAll(extraParams);

@@ -438,8 +438,7 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
     String token = "tr" + System.nanoTime();
     apiConnectionService.create(validReq("https://a.example.com", "기상청 " + token), testUserId);
 
-    PageResponse<ApiConnectionResponse> plain =
-        apiConnectionService.getPage(0, 20, "기상청 " + token);
+    PageResponse<ApiConnectionResponse> plain = apiConnectionService.getPage(0, 20, "기상청 " + token);
     PageResponse<ApiConnectionResponse> padded =
         apiConnectionService.getPage(0, 20, "  기상청 " + token + "  ");
 
@@ -530,8 +529,8 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * 8진 표기 주소만 mock 이 아닌 실제 검사를 타게 한다(WD-1309). 문구를 mock 에 심으면 서비스 배관만 확인되므로, 실제 SsrfProtectionService 의 거부 판정과 문구가
-   * 저장·수정·테스트 경로까지 전달되는지를 함께 고정한다.
+   * 8진 표기 주소만 mock 이 아닌 실제 검사를 타게 한다(WD-1309). 문구를 mock 에 심으면 서비스 배관만 확인되므로, 실제
+   * SsrfProtectionService 의 거부 판정과 문구가 저장·수정·테스트 경로까지 전달되는지를 함께 고정한다.
    */
   private void rejectOctalLoopback() {
     doCallRealMethod()
@@ -540,8 +539,8 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * 실제 SSRF 검사의 비표준 IPv4 거부 문구가 ApiConnectionException 으로 전달됐는지 본다(WD-1309). 저장·수정 경로는 baseUrl
-   * 필드 오류로 와야 하므로 {@code baseUrlField} 로 필드까지 확인한다.
+   * 실제 SSRF 검사의 비표준 IPv4 거부 문구가 ApiConnectionException 으로 전달됐는지 본다(WD-1309). 저장·수정 경로는 baseUrl 필드
+   * 오류로 와야 하므로 {@code baseUrlField} 로 필드까지 확인한다.
    */
   private void assertNonCanonicalIpv4Rejected(
       org.assertj.core.api.ThrowableAssert.ThrowingCallable call, boolean baseUrlField) {
@@ -1489,9 +1488,9 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
     return tx.execute(
         s ->
             dsl.fetch(
-                "select user_id, username, tenant_id, description, result, metadata::text as metadata"
-                    + " from audit_log where resource = 'api_connection' and action_type = ?"
-                    + " and resource_id = ? order by id",
+                "select user_id, username, tenant_id, description, result, metadata::text as"
+                    + " metadata from audit_log where resource = 'api_connection' and action_type ="
+                    + " ? and resource_id = ? order by id",
                 action,
                 String.valueOf(connectionId)));
   }
@@ -3570,5 +3569,132 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
             testUserId);
 
     assertThat(updated.name()).isEqualTo("Inner\u3000Space " + suffix);
+  }
+
+  // ── WD-1999: Base URL 쿼리 비밀 값 가리기·되살리기 ─────────────────────────────
+
+  private static final String WD1999_RAW =
+      "https://wd1999-read.example.com/api?access_token=wd1999-secret&format=json";
+
+  private static final String WD1999_MASKED =
+      "https://wd1999-read.example.com/api?access_token=****&format=json";
+
+  /** 쿼리 토큰이 든 연결을 정상 생성 경로로 만든다(WD-1999). */
+  private Long createWithQueryToken() {
+    return apiConnectionService
+        .create(validReq(WD1999_RAW, "WD1999 " + System.nanoTime()), testUserId)
+        .id();
+  }
+
+  /** baseUrl 만 바꾸는 수정 요청(WD-1999). */
+  private ApiConnectionResponse updateBaseUrl(Long id, String baseUrl) {
+    return apiConnectionService.update(
+        id, new UpdateApiConnectionRequest(null, null, null, null, baseUrl, null), testUserId);
+  }
+
+  /** 목록·상세·선택 목록은 토큰을 가리고, 호출용 조회만 원문이다(WD-1999). */
+  @Test
+  void queryToken_maskedInListDetailSelectable_rawForCall() {
+    Long id = createWithQueryToken();
+
+    assertThat(apiConnectionService.getById(id).baseUrl()).isEqualTo(WD1999_MASKED);
+    assertThat(apiConnectionService.getAll())
+        .filteredOn(c -> c.id().equals(id))
+        .singleElement()
+        .extracting(ApiConnectionResponse::baseUrl)
+        .isEqualTo(WD1999_MASKED);
+    assertThat(apiConnectionService.findSelectable())
+        .filteredOn(c -> c.id().equals(id))
+        .singleElement()
+        .extracting(ApiConnectionSelectableResponse::baseUrl)
+        .isEqualTo(WD1999_MASKED);
+    assertThat(apiConnectionService.getByIdForCall(id).baseUrl()).isEqualTo(WD1999_RAW);
+  }
+
+  /** 가린 baseUrl 을 그대로 되돌려 보낸 수정은 저장된 토큰을 지키고, 감사에도 baseUrl 변경이 없다(WD-1999). */
+  @Test
+  void update_maskedQueryEcho_keepsStoredToken() throws Exception {
+    Long id = createWithQueryToken();
+
+    ApiConnectionResponse updated =
+        apiConnectionService.update(
+            id,
+            new UpdateApiConnectionRequest(
+                null, "desc", null, null, apiConnectionService.getById(id).baseUrl(), null),
+            testUserId);
+
+    assertThat(updated.baseUrl()).isEqualTo(WD1999_MASKED);
+    assertThat(storedBaseUrl(id)).isEqualTo(WD1999_RAW);
+    List<Record> rows = connectionAudits("UPDATE", id);
+    assertThat(rows).hasSize(1);
+    assertThat(jsonTexts(auditMetadata(rows.get(0)).get("changedFields")))
+        .containsExactly("description");
+    assertThat(allAuditText(id)).doesNotContain("wd1999-secret");
+  }
+
+  /** 토큰은 가린 채 경로만 바꾸면 새 경로에 저장된 토큰이 붙는다(WD-1999). */
+  @Test
+  void update_maskedQueryWithNewPath_keepsStoredToken() {
+    Long id = createWithQueryToken();
+
+    updateBaseUrl(id, WD1999_MASKED.replace("/api?", "/v2?"));
+
+    assertThat(storedBaseUrl(id)).isEqualTo(WD1999_RAW.replace("/api?", "/v2?"));
+  }
+
+  /** 가린 값을 둔 채 호스트나 이름을 바꾸면 저장된 토큰을 옮기지 않고 400(WD-1999). */
+  @Test
+  void update_maskedQueryOtherAddressOrName_rejected() {
+    Long id = createWithQueryToken();
+
+    for (String changed :
+        List.of(
+            WD1999_MASKED.replace("wd1999-read", "wd1999-other"),
+            WD1999_MASKED.replace("access_token", "api_key"))) {
+      assertThatThrownBy(() -> updateBaseUrl(id, changed))
+          .isExactlyInstanceOf(ApiConnectionException.class)
+          .hasMessage(ApiConnectionService.QUERY_MASKED_NOT_RESTORABLE_MESSAGE)
+          .extracting("field")
+          .isEqualTo("baseUrl");
+    }
+    assertThat(storedBaseUrl(id)).isEqualTo(WD1999_RAW);
+  }
+
+  /** 새 토큰을 입력하면 저장값이 바뀐다(WD-1999). */
+  @Test
+  void update_newQueryToken_replacesStored() {
+    Long id = createWithQueryToken();
+    String replaced = WD1999_RAW.replace("wd1999-secret", "new-one");
+
+    updateBaseUrl(id, replaced);
+
+    assertThat(storedBaseUrl(id)).isEqualTo(replaced);
+  }
+
+  /** 옛 연결의 가린 비밀번호와 가린 쿼리 토큰이 한 URL 에 있어도 둘 다 되살린다(WD-1999). */
+  @Test
+  void update_legacyUserInfoAndQueryToken_bothRestored() throws Exception {
+    String raw = "https://svc:LegacyPw9@wd1999-legacy.example.com/api?token=wd1999-legacy-token";
+    Long id =
+        saveLegacyWithBaseUrl("API_KEY", Map.of("headerName", "X-Key", "apiKey", "k-123"), raw);
+    String masked = "https://svc:****@wd1999-legacy.example.com/api?token=****";
+    assertThat(apiConnectionService.getById(id).baseUrl()).isEqualTo(masked);
+
+    updateBaseUrl(id, masked);
+
+    assertThat(storedBaseUrl(id)).isEqualTo(raw);
+  }
+
+  /** 생성·저장 전 테스트는 되살릴 저장값이 없으니 가린 값을 거절한다(WD-1999). */
+  @Test
+  void createAndDryRun_maskedQuery_rejected() {
+    CreateApiConnectionRequest req = validReq(WD1999_MASKED, "WD1999 masked");
+
+    assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
+        .isExactlyInstanceOf(ApiConnectionException.class)
+        .hasMessage(ApiConnectionService.QUERY_MASKED_VALUE_MESSAGE);
+    assertThatThrownBy(() -> apiConnectionService.testConnectionPayload(req))
+        .isExactlyInstanceOf(ApiConnectionException.class)
+        .hasMessage(ApiConnectionService.QUERY_MASKED_VALUE_MESSAGE);
   }
 }

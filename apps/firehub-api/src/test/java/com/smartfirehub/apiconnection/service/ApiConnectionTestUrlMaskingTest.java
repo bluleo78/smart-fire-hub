@@ -1467,7 +1467,8 @@ class ApiConnectionTestUrlMaskingTest extends IntegrationTestBase {
     assertOverrideRejected(result, "_method", false);
     assertThat(result.errorMessage())
         .isEqualTo(
-            "연결 테스트에는 메서드를 바꾸는 쿼리 _method 을(를) 보낼 수 없습니다 — 대상 서버가 GET 을 다른 메서드(쓰기)로 처리할 수 있습니다. 기본 URL·헬스체크 경로·인증 설정에서 이 이름을 빼세요");
+            "연결 테스트에는 메서드를 바꾸는 쿼리 _method 을(를) 보낼 수 없습니다 — 대상 서버가 GET 을 다른 메서드(쓰기)로 처리할 수 있습니다. 기본"
+                + " URL·헬스체크 경로·인증 설정에서 이 이름을 빼세요");
   }
 
   /**
@@ -1555,7 +1556,8 @@ class ApiConnectionTestUrlMaskingTest extends IntegrationTestBase {
     assertThat(result.ok()).isFalse();
     assertThat(result.errorMessage())
         .isEqualTo(
-            "연결 테스트 중 대상 서버가 메서드를 바꾸는 쿼리 _method 이(가) 붙은 주소로 리다이렉트해 따라가지 않았습니다 — 대상 서버가 GET 을 다른 메서드(쓰기)로 처리할 수 있습니다. 대상 서버의 리다이렉트 주소를 확인하세요")
+            "연결 테스트 중 대상 서버가 메서드를 바꾸는 쿼리 _method 이(가) 붙은 주소로 리다이렉트해 따라가지 않았습니다 — 대상 서버가 GET 을 다른"
+                + " 메서드(쓰기)로 처리할 수 있습니다. 대상 서버의 리다이렉트 주소를 확인하세요")
         .doesNotContain("DELETE")
         .doesNotContain(KEY);
     wireMock.verify(1, getRequestedFor(urlPathEqualTo("/health")));
@@ -1610,5 +1612,80 @@ class ApiConnectionTestUrlMaskingTest extends IntegrationTestBase {
     assertThat(result.errorMessage()).contains("리다이렉트해 따라가지 않았습니다");
     wireMock.verify(0, getRequestedFor(urlPathEqualTo("/data")));
     assertThat(readStatus(created.id()).get(AC_LAST_STATUS)).isEqualTo("DOWN");
+  }
+
+  // ── WD-1999: Base URL 쿼리 토큰 ───────────────────────────────────────────────
+
+  /** 기준 URL 쿼리의 토큰은 대상 서버에 원문으로 가고, 응답 requestUrl 에서만 가려진다(WD-1999). */
+  @Test
+  void baseUrlQueryToken_sentRawButMaskedInRequestUrl() {
+    stubHealthOk();
+    ApiConnectionResponse created =
+        apiConnectionService.create(
+            new CreateApiConnectionRequest(
+                "WD1999 query token",
+                null,
+                "API_KEY",
+                Map.of("placement", "header", "headerName", "X-Key", "apiKey", KEY),
+                wireMockBase() + "/health?access_token=wd1999-secret",
+                null),
+            testUserId);
+
+    TestConnectionResponse result = apiConnectionService.testConnection(created.id(), testUserId);
+
+    assertThat(result.ok()).isTrue();
+    assertThat(receivedUrl()).isEqualTo("/health?access_token=wd1999-secret");
+    assertThat(result.requestUrl()).isEqualTo(wireMockBase() + "/health?access_token=****");
+    assertThat(created.baseUrl()).doesNotContain("wd1999-secret");
+  }
+
+  /** 대상이 요청 URL 을 본문에 되울려도 연결 테스트 본문에는 Base URL 쿼리 토큰 원문이 남지 않는다(WD-1999). */
+  @Test
+  void baseUrlQueryToken_echoedBody_masked() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/health"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withBody(
+                        "{\"next\":\"https://e.com/api?access_token=wd1999-secret&page=2\"}")));
+
+    TestConnectionResponse result =
+        apiConnectionService.testConnectionPayload(
+            overrideReq(
+                "WD1999 echo body",
+                "API_KEY",
+                HEADER_KEY_CFG,
+                wireMockBase() + "/health?access_token=wd1999-secret",
+                null));
+
+    assertThat(receivedUrl()).isEqualTo("/health?access_token=wd1999-secret");
+    assertThat(result.responseBodyPreview())
+        .contains("access_token=****")
+        .doesNotContain("wd1999-secret");
+  }
+
+  /** 따라가지 않는 3xx 의 Location 이 요청 쿼리를 되울려도 토큰 원문이 남지 않는다(WD-1999). */
+  @Test
+  void baseUrlQueryToken_echoedLocationHeader_masked() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/health"))
+            .willReturn(
+                aResponse()
+                    .withStatus(300)
+                    .withHeader("Location", "https://e.com/api?access_token=wd1999-secret")));
+
+    TestConnectionResponse result =
+        apiConnectionService.testConnectionPayload(
+            overrideReq(
+                "WD1999 echo location",
+                "API_KEY",
+                HEADER_KEY_CFG,
+                wireMockBase() + "/health?access_token=wd1999-secret",
+                null));
+
+    assertThat(result.responseHeaders().toString())
+        .contains("access_token=****")
+        .doesNotContain("wd1999-secret");
   }
 }

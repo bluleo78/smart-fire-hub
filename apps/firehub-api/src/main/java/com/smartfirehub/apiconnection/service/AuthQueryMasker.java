@@ -132,11 +132,13 @@ public final class AuthQueryMasker {
                       : encodedValue));
         });
     String callUrl = base + separator + String.join("&", callPairs);
-    // 혹시 기준 URL 자체에 키가 있으면 그것도 지운다(방어). 기준 URL 의 사용자 정보(아이디:비밀번호@)는 비밀번호를 가린다(WD-681) — 표시
-    // URL 을 쓰는 곳마다 따로 가리지 않게 여기서 한다. 표시 URL 은 검사하지 않는다 — 가린 값의 끝 4자에 '=' 나 잘린 '%3' 가 있어도 만들어진다.
+    // 기준 URL 의 사용자 정보 비밀번호(WD-681)와 주소에 직접 쓴 쿼리 비밀(WD-1999)은 표시 URL 을 쓰는 곳마다 따로 가리지 않게 여기서
+    // 가린다. 붙이는 파라미터(스텝에 직접 적은 정적 값)는 가리지 않으므로 기준 URL 에만 적용한다. 혹시 기준 URL 자체에 인증 키가 있으면 그것도
+    // 지운다(방어). 표시 URL 은 검사하지 않는다 — 가린 값의 끝 4자에 '=' 나 잘린 '%3' 가 있어도 만들어진다.
     String displayUrl =
-        BaseUrlUserInfo.mask(
-            scrubSecret(base + separator + String.join("&", displayPairs), authSecret));
+        scrubSecret(
+            BaseUrlQuerySecrets.maskAll(base) + separator + String.join("&", displayPairs),
+            authSecret);
     parseCallUri(callUrl);
     return new AuthQueryUrls(callUrl, displayUrl);
   }
@@ -322,6 +324,7 @@ public final class AuthQueryMasker {
     private final Scrubber passwordBodyScrubber;
     private final PasswordScrub passwordScrub;
     private final List<String> extraSecrets;
+    private final List<BaseUrlQuerySecrets.EchoedSecret> echoedSecrets;
     private final List<Scrubber> extraScrubbers;
 
     /**
@@ -342,6 +345,16 @@ public final class AuthQueryMasker {
      * @param extraSecrets 추가 인증 헤더 값들(WD-753, 보낸 순서). null 이면 없음. 원소 null·4자 미만은 지우개 없이 둔다
      */
     public SentSecrets(String key, String basicToken, String password, List<String> extraSecrets) {
+      this(key, basicToken, password, extraSecrets, List.of());
+    }
+
+    /** 되울린 URL 쿼리 비밀까지 받는 본 생성자 — {@link #withEchoedSecrets} 로만 채운다(WD-1999). */
+    private SentSecrets(
+        String key,
+        String basicToken,
+        String password,
+        List<String> extraSecrets,
+        List<BaseUrlQuerySecrets.EchoedSecret> echoedSecrets) {
       this.key = key;
       this.basicToken = basicToken;
       this.password = password;
@@ -359,7 +372,22 @@ public final class AuthQueryMasker {
         Scrubber scrubber = Scrubber.of(secret);
         if (scrubber != null) scrubbers.add(scrubber);
       }
+      this.echoedSecrets = List.copyOf(echoedSecrets);
+      for (BaseUrlQuerySecrets.EchoedSecret echoed : this.echoedSecrets) {
+        Scrubber scrubber = Scrubber.of(echoed.text(), echoed.mask());
+        if (scrubber != null) scrubbers.add(scrubber);
+      }
       this.extraScrubbers = List.copyOf(scrubbers);
+    }
+
+    /**
+     * 되울린 URL 쿼리 비밀까지 가리는 새 규칙(WD-1999) — 미리보기·연결 테스트가 <b>화면에 보일 것</b>에만 쓴다. 실행기가 쓰는 규칙은 바꾸지 않는다(가린
+     * 글이 적재 행이 될 수 있다). 더할 것이 없으면 자신을 돌려준다.
+     */
+    public SentSecrets withEchoedSecrets(List<BaseUrlQuerySecrets.EchoedSecret> echoed) {
+      return echoed.isEmpty()
+          ? this
+          : new SentSecrets(key, basicToken, password, extraSecrets, echoed);
     }
 
     public String key() {
@@ -465,12 +493,13 @@ public final class AuthQueryMasker {
           && Objects.equals(key, other.key)
           && Objects.equals(basicToken, other.basicToken)
           && Objects.equals(password, other.password)
-          && extraSecrets.equals(other.extraSecrets);
+          && extraSecrets.equals(other.extraSecrets)
+          && echoedSecrets.equals(other.echoedSecrets);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(key, basicToken, password, extraSecrets);
+      return Objects.hash(key, basicToken, password, extraSecrets, echoedSecrets);
     }
 
     /** 비밀 값을 담지 않는다 — 로그·디버거에 원문이 찍히지 않게. 추가 비밀(WD-753)은 개수만 싣는다. */
@@ -723,7 +752,8 @@ public final class AuthQueryMasker {
    * 호출용 URI 와 표시용 URL 묶음.
    *
    * @param callUrl 실제 HTTP 호출에 쓰는 URL(키 원문 포함 — 응답·로그·DB 로 내보내지 말 것)
-   * @param displayUrl 응답·화면·로그에 내보낼 URL(인증 파라미터 값이 {@code ****XXXX}, 사용자 정보 비밀번호는 {@code ****})
+   * @param displayUrl 응답·화면·로그에 내보낼 URL(인증 파라미터 값이 {@code ****XXXX}, 사용자 정보 비밀번호와 기준 URL 의 쿼리 비밀은
+   *     {@code ****})
    */
   public record AuthQueryUrls(String callUrl, String displayUrl) {
 

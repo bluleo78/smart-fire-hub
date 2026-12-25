@@ -367,13 +367,17 @@ class AuthQueryMaskerTest {
     assertThat(urls.callUrl()).isEqualTo("https://[::1]:8080/x?a=b==");
   }
 
-  /** 기준 쿼리의 날것 '=' 는 표시 URL 에도 그대로 남는다. */
+  /** 기준 쿼리의 비밀 이름 값은 표시 URL 에서 가려지고(WD-1999), 호출 URL 에는 날것 '=' 그대로 남는다. */
   @Test
-  void build_rawEqualsInBase_displayUrlKeepsIt() {
+  void build_rawEqualsInBase_displayMasksSecret_callKeepsRaw() {
     AuthQueryMasker.AuthQueryUrls urls =
         AuthQueryMasker.build(
             "https://a.com/x?serviceKey=abc+d==", Map.of("page", "1"), null, null);
-    assertThat(urls.displayUrl()).isEqualTo("https://a.com/x?serviceKey=abc+d==&page=1");
+    assertThat(urls.displayUrl()).isEqualTo("https://a.com/x?serviceKey=****&page=1");
+    assertThat(urls.callUrl()).isEqualTo("https://a.com/x?serviceKey=abc+d==&page=1");
+    // 비밀이 아닌 이름의 날것 '=' 는 표시 URL 에 글자 그대로 남는다(WD-1999).
+    assertThat(AuthQueryMasker.build("https://a.com/x?q=a=b", Map.of(), null, null).displayUrl())
+        .isEqualTo("https://a.com/x?q=a=b");
   }
 
   /** 표시 URL 도 호출 URL 처럼 프래그먼트를 뗀다. */

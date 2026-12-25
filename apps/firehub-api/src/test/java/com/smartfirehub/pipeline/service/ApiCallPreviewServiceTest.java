@@ -2946,6 +2946,36 @@ class ApiCallPreviewServiceTest {
         .isEqualTo("http://svc:****@localhost:" + wireMock.port() + "/v1/legacy");
   }
 
+  /** 주소 쿼리에 직접 적은 토큰은 응답 resolvedUrl 에서 가리고, 대상 서버는 원문을 받는다(WD-1999). */
+  @Test
+  void preview_urlQueryToken_resolvedUrlMasked_butServerReceivesRawToken() {
+    wireMock.stubFor(
+        get(urlEqualTo("/wd1999?access_token=T1999secret"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("[{\"id\":1}]")));
+
+    var response =
+        service.preview(
+            new ApiCallPreviewRequest(
+                baseUrl() + "/wd1999?access_token=T1999secret",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
+
+    assertThat(response.success()).isTrue();
+    assertThat(response.resolvedUrl()).isEqualTo(baseUrl() + "/wd1999?access_token=****");
+  }
+
   // =========================================================================
   // WD-693: 미리보기도 실행과 같은 리다이렉트 경로(RedirectFollower)를 쓴다
   // =========================================================================
@@ -3621,5 +3651,89 @@ class ApiCallPreviewServiceTest {
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isEqualTo(ApiCallErrorMessages.maxResponseSizeOutOfRange());
     assertThat(wireMock.getAllServeEvents()).isEmpty();
+  }
+
+  // ── WD-1999: 되울린 응답의 URL 쿼리 비밀 ─────────────────────────────────────
+
+  /** 대상이 요청 URL 을 응답에 되울려도 rawJson·결과 행에는 쿼리 토큰 원문이 남지 않고, 대상 서버에는 원문이 간다(WD-1999). */
+  @Test
+  void preview_echoedUrlQuerySecret_maskedInRawJsonAndRows() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/echo"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "[{\"next\":\"https://e.com/api?access_token=wd1999-secret&page=2\"}]")));
+
+    ApiCallPreviewResponse response =
+        service.preview(inlinePreview("/echo?access_token=wd1999-secret", java.util.Map.of()));
+
+    assertThat(response.errorMessage()).isNull();
+    wireMock.verify(getRequestedFor(urlEqualTo("/echo?access_token=wd1999-secret")));
+    assertThat(response.rawJson()).contains("access_token=****").doesNotContain("wd1999-secret");
+    assertThat(response.rows().toString())
+        .contains("access_token=****")
+        .doesNotContain("wd1999-secret");
+  }
+
+  /** 짧은 쿼리 값(code=1234)이 응답의 다른 숫자·글자와 겹쳐도 미리보기가 깨지거나 값이 바뀌지 않고, 되울린 「code=1234」 만 가린다(WD-1999). */
+  @Test
+  void preview_shortUrlQueryValue_doesNotCorruptRows() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/short"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "[{\"id\":41234,\"no\":\"A-1234\",\"next\":\"https://e.com/?code=1234&p=2\"}]")));
+
+    ApiCallPreviewResponse response =
+        service.preview(inlinePreview("/short?code=1234", java.util.Map.of()));
+
+    assertThat(response.errorMessage()).isNull();
+    assertThat(response.rows()).hasSize(1);
+    assertThat(response.rows().get(0).toString())
+        .contains("41234", "A-1234", "code=****&p=2")
+        .doesNotContain("code=1234", "****1234");
+  }
+
+  /** 이름에 key 가 든 평범한 파라미터(sortKey=createdAt)의 값이 응답 필드 이름과 같아도 열이 사라지지 않는다(WD-1999). */
+  @Test
+  void preview_urlQueryValueSameAsFieldName_keepsColumn() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/sorted"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("[{\"createdAt\":\"2026-01-01\"}]")));
+
+    ApiCallPreviewResponse response =
+        service.preview(inlinePreview("/sorted?sortKey=createdAt", java.util.Map.of()));
+
+    assertThat(response.rows()).hasSize(1);
+    assertThat(response.rows().get(0)).containsEntry("createdAt", "2026-01-01");
+  }
+
+  /** 긴 토큰은 이름 없이 값만 되울려도 고정 **** 로 가리고 끝 4자도 남기지 않는다(WD-1999). */
+  @Test
+  void preview_longUrlQueryToken_bareEchoFullyMasked() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/args"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("[{\"token\":\"wd1999-long-secret-value\"}]")));
+
+    ApiCallPreviewResponse response =
+        service.preview(
+            inlinePreview("/args?access_token=wd1999-long-secret-value", java.util.Map.of()));
+
+    assertThat(response.rows().get(0)).containsEntry("token", "****");
+    assertThat(response.rawJson()).doesNotContain("alue");
   }
 }
