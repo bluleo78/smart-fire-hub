@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { AlertCircle, BarChart3,CheckCircle2, ExternalLink, Loader2, Play } from 'lucide-react';
+import { AlertCircle, AlertTriangle, BarChart3,CheckCircle2, ExternalLink, Loader2, Play } from 'lucide-react';
 import { lazy,Suspense, useCallback, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -75,6 +75,11 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
 
   const columnNames = columns.map((c) => c.columnName);
 
+  // (WD-2036) 편집기 SQL 이 화면 결과를 낸 SQL 과 다르면 결과·두 링크는 이전 실행의 것이다 — 렌더 때 견줘 배너를 띄운다.
+  // 실행 때 trim 해 보관하므로 편집기 값도 trim 해 견줘야 앞뒤 공백만으로 뜨지 않는다.
+  // 줄바꿈은 따로 맞추지 않는다 — 이력의 CRLF SQL 도 편집기가 곧바로 LF 로 바꿔 돌려주므로 실행하는 값부터 LF 다.
+  const resultStale = result != null && result.sql !== sql.trim();
+
   return (
     <Card className="p-4 space-y-3">
       {/* Toolbar */}
@@ -139,6 +144,16 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
 
       {result && !error && (
         <>
+          {/* (WD-2036) 분석 쿼리 편집기(WD-1535)와 같은 모양. 두 링크는 실행한 SQL 을 넘기므로(WD-2008) 그것도 알린다 */}
+          {resultStale && (
+            <InlineBanner variant="warning" icon={<AlertTriangle />}>
+              {/* 다시 실행하라는 말은 조회이고 실행할 SQL 이 있을 때만 한다 — DML 은 이미 반영돼 다시 실행하면 두 번 적용될 수 있다 */}
+              {result.queryType === 'SELECT' && sql.trim()
+                ? '이전 실행 결과 — SQL 이 바뀌어 다시 실행하세요.'
+                : '이전 실행 결과 — SQL 이 바뀌었습니다.'}{' '}
+              아래 버튼은 고친 SQL 이 아니라 실행한 SQL 을 엽니다.
+            </InlineBanner>
+          )}
           {result.queryType === 'SELECT' ? (
             <div className="space-y-2">
               <div className="flex items-center gap-2 text-sm text-muted-foreground">

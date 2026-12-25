@@ -28,6 +28,7 @@ import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import type { ColumnStatsResponse } from '@/types/dataset';
 
 import { createColumn, createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
+import { createPageResponse } from '../../../../e2e/fixtures/api-mock';
 import { createGate, permissionsHandler } from '../../admin/adminShared.test-helpers';
 import { ColumnMiniChart } from '../components/ColumnStats';
 import { API,captureRequests, expectNoRequest, renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
@@ -48,14 +49,17 @@ const DESC_IMPORT = '행 추가·임포트·SQL 로 데이터를 넣어 보세�
 const DESC_READONLY = '이 데이터셋에는 아직 행이 없습니다.';
 
 /**
- * 열린 SQL 편집기에 SQL 을 넣는다 — 편집기는 접근 가능한 이름으로 찾는다(WD-420).
+ * 열린 SQL 편집기의 내용 전체를 바꾼다 — 편집기는 접근 가능한 이름으로 찾는다(WD-420).
  * 글자 입력은 편집기 상태를 직접 갱신한다(happy-dom 에서 CodeMirror 키 입력은 믿을 수 없다).
+ * act 로 감싸 다시 그린 뒤 돌아온다 — 「배너가 없다」 같은 단언이 그리기 전에 통과하지 않게.
  */
-async function fillSqlEditor(sql: string): Promise<void> {
+async function replaceSqlEditor(sql: string): Promise<void> {
   const editor = await screen.findByRole('textbox', { name: '데이터셋 SQL 쿼리 편집' });
   const view = EditorView.findFromDOM(editor.closest('.cm-editor') as HTMLElement);
   if (!view) throw new Error('편집기 상태를 찾지 못했다');
-  view.dispatch({ changes: { from: 0, insert: sql } });
+  await act(async () => {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: sql } });
+  });
 }
 
 /**
@@ -720,7 +724,7 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     await screen.findByText('Alice');
     await user.click(screen.getByRole('button', { name: /SQL/ }));
 
-    await fillSqlEditor('SELECT price FROM t');
+    await replaceSqlEditor('SELECT price FROM t');
     await user.click(screen.getByRole('button', { name: '실행' }));
     await waitFor(() => expect(execute.calls).toHaveLength(1));
 
@@ -752,7 +756,7 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     const { user } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
     await screen.findByText('Alice');
     await user.click(screen.getByRole('button', { name: /SQL/ }));
-    await fillSqlEditor('SELECT price FROM t');
+    await replaceSqlEditor('SELECT price FROM t');
 
     const button = screen.getByRole('button', { name: '실행' });
     // 편집기에 넣은 SQL 이 상태에 반영돼 버튼이 켜진 뒤에 초점을 옮긴다
@@ -788,17 +792,125 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     const { user, location } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
     await screen.findByText('Alice');
     await user.click(screen.getByRole('button', { name: /SQL/ }));
-    await fillSqlEditor('SELECT price FROM t');
+    await replaceSqlEditor('SELECT price FROM t');
     await user.click(screen.getByRole('button', { name: '실행' }));
     await screen.findByText('1행 반환');
 
-    // 편집기 맨 앞에 글자를 더해 실행한 SQL 과 다르게 만든다
-    await fillSqlEditor('-- 고친 뒤\n');
+    // 실행한 SQL 과 다르게 고친다
+    await replaceSqlEditor('-- 고친 뒤\nSELECT price FROM t');
     await user.click(screen.getByRole('button', { name }));
 
     const url = new URL(location(), 'http://localhost');
     expect(url.pathname).toBe(path);
     expect(url.searchParams.get('sql')).toBe('SELECT price FROM t');
+  });
+
+  // (WD-2036) 실행 뒤 SQL 을 고치면 화면의 결과와 두 링크는 앞서 실행한 SQL 의 것이다 — 배너로 알린다
+  describe('이전 실행 결과 안내 (WD-2036)', () => {
+    const BANNER = '이전 실행 결과 — SQL 이 바뀌어 다시 실행하세요. 아래 버튼은 고친 SQL 이 아니라 실행한 SQL 을 엽니다.';
+    const BANNER_NO_RERUN = '이전 실행 결과 — SQL 이 바뀌었습니다. 아래 버튼은 고친 SQL 이 아니라 실행한 SQL 을 엽니다.';
+    const SELECT_BODY = { queryType: 'SELECT', columns: ['price'], rows: [{ price: 7 }], affectedRows: 0, executionTimeMs: 4, error: null };
+
+    /** SQL 편집기를 열고 sql 을 넣어 「실행」까지 누른다 — 응답 본문과 붙잡을 게이트를 받는다 */
+    async function runSql(sql: string, body: object = SELECT_BODY, gate?: ReturnType<typeof createGate>) {
+      const execute = captureRequests('post', '/datasets/1/query', async () => {
+        await gate?.promise;
+        return HttpResponse.json(body);
+      });
+      const { user } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
+      await screen.findByText('Alice');
+      await user.click(screen.getByRole('button', { name: /SQL/ }));
+      await replaceSqlEditor(sql);
+      await user.click(screen.getByRole('button', { name: '실행' }));
+      await waitFor(() => expect(execute.calls).toHaveLength(1));
+      return { user, execute };
+    }
+
+    it('SQL 을 고치면 뜨고, 되돌리거나 다시 실행하면 사라진다', async () => {
+      const { user, execute } = await runSql('SELECT price FROM t');
+      await screen.findByText('1행 반환');
+      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+
+      await replaceSqlEditor('SELECT price FROM t WHERE price > 1');
+      expect((await screen.findByText(BANNER)).closest('[role="status"]')).not.toBeNull();
+
+      await replaceSqlEditor('SELECT price FROM t');
+      await waitFor(() => expect(screen.queryByText(BANNER)).not.toBeInTheDocument());
+
+      await replaceSqlEditor('SELECT price FROM t WHERE price > 1');
+      expect(await screen.findByText(BANNER)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '실행' }));
+      await waitFor(() => expect(execute.calls).toHaveLength(2));
+      await screen.findByText('1행 반환');
+      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+      expect((execute.calls[1].body as { sql: string }).sql).toBe('SELECT price FROM t WHERE price > 1');
+    });
+
+    it('앞뒤 공백만 다르면 뜨지 않는다', async () => {
+      await runSql('\n SELECT price FROM t \n');
+      await screen.findByText('1행 반환');
+      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+
+      await replaceSqlEditor('\n SELECT price FROM t \n   ');
+      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+    });
+
+    // 비교에서 줄바꿈을 맞추지 않는 것은 편집기가 CRLF 를 곧바로 LF 로 바꿔 돌려주기 때문이다 — 그 전제가 깨지면 이 시험이 실패한다
+    it('이력에서 불러온 CRLF SQL 은 고쳤다가 되돌리면 사라진다', async () => {
+      const execute = captureRequests('post', '/datasets/1/query', () => HttpResponse.json(SELECT_BODY));
+      const history = { id: 1, queryType: 'SELECT', sql: 'SELECT price\r\nFROM t', sqlHidden: false, success: true, affectedRows: 1, executionTimeMs: 4, error: null, executedAt: '2024-01-01T00:00:00Z' };
+      const { user } = renderDataTabScreen(dataset, [ROWS[0]], {
+        handlers: [execute.handler, http.get(`${API}/datasets/1/queries`, () => HttpResponse.json(createPageResponse([history])))],
+      });
+      await screen.findByText('Alice');
+      await user.click(screen.getByRole('button', { name: /SQL/ }));
+      await user.click(await screen.findByRole('button', { name: '이력' }));
+      await user.click(await screen.findByText(/SELECT price\s+FROM t/));
+      await user.click(screen.getByRole('button', { name: '실행' }));
+      await screen.findByText('1행 반환');
+      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+
+      await replaceSqlEditor('SELECT price\nFROM t WHERE price > 1');
+      expect(await screen.findByText(BANNER)).toBeInTheDocument();
+      await replaceSqlEditor('SELECT price\nFROM t');
+      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+    });
+
+    it('편집기를 비우면 실행할 것이 없으므로 다시 실행하라고 하지 않는다', async () => {
+      await runSql('SELECT price FROM t');
+      await screen.findByText('1행 반환');
+      await replaceSqlEditor('');
+      expect(await screen.findByText(BANNER_NO_RERUN)).toBeInTheDocument();
+    });
+
+    it('응답을 기다리는 동안 고치면 결과와 함께 뜬다', async () => {
+      const gate = createGate();
+      await runSql('SELECT price FROM t', SELECT_BODY, gate);
+      await replaceSqlEditor('SELECT price FROM t WHERE price > 1');
+      // 결과가 오기 전에는 알릴 대상이 없다
+      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+
+      gate.release();
+      expect(await screen.findByText(BANNER)).toBeInTheDocument();
+      expect(screen.getByText('1행 반환')).toBeInTheDocument();
+    });
+
+    // 이미 반영된 변경이라 다시 실행하라고 권하면 두 번 적용될 수 있다
+    it('DML 결과에는 다시 실행하라는 말 없이 뜬다', async () => {
+      await runSql('UPDATE t SET price = 1', { ...SELECT_BODY, queryType: 'UPDATE', columns: [], rows: [], affectedRows: 3 });
+      await screen.findByText(/3행이 영향 받았습니다/);
+
+      await replaceSqlEditor('UPDATE t SET price = 2');
+      expect(await screen.findByText(BANNER_NO_RERUN)).toBeInTheDocument();
+    });
+
+    it('실행이 오류로 끝났으면 고쳐도 뜨지 않는다', async () => {
+      await runSql('SELECT price FROM t', { ...SELECT_BODY, columns: [], rows: [], error: '문법 오류' });
+      await screen.findByText('문법 오류');
+
+      await replaceSqlEditor('SELECT price FROM t WHERE price > 1');
+      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+    });
   });
 
   // WD-1087: 서버는 한 번에 1000행까지만 지우는데 확인 창은 그대로 열려 400 이 났고, 토스트도 서버 이유 없이 「삭제에 실패했습니다.」였다.
