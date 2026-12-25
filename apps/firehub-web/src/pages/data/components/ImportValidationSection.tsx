@@ -1,4 +1,6 @@
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
+import { useRef } from 'react';
+import { flushSync } from 'react-dom';
 
 import { PendingButton } from '../../../components/PendingButton';
 import { Button } from '../../../components/ui/button';
@@ -16,6 +18,8 @@ interface ImportValidationSectionProps {
   isValidating: boolean;
   /** 시트를 바꿔 미리보기를 다시 받는 중이면 검증을 막는다 — 바뀌기 전 시트·매핑으로 검증하지 않게 한다(WD-253) */
   isPreviewing?: boolean;
+  /** 임포트를 올리는 중이면 검증을 막는다 — 늦게 온 검증 토스트가 진행 화면(3단계) 위에 뜨지 않게 한다 (WD-2012) */
+  isUploading: boolean;
   onValidate: () => void;
   onShowAllErrors: (show: boolean) => void;
 }
@@ -28,9 +32,23 @@ export function ImportValidationSection({
   hasAnyMapping,
   isValidating,
   isPreviewing = false,
+  isUploading,
   onValidate,
   onShowAllErrors,
 }: ImportValidationSectionProps) {
+  const errorListRef = useRef<HTMLDivElement>(null);
+  // 누르면 이 버튼이 사라져 초점을 잃는다 — 버튼 자리에 새로 나온 첫 오류 행으로 옮겨 보던 데서 이어 읽게 한다.
+  // 긴 표 전체에 초점을 주면 낮은 화면에서 대화상자가 표 머리를 보이려고 맨 위로 튄다(dialog.tsx 의 초점 보정) (WD-2012)
+  const showAll = () => {
+    const shownCount = displayedErrors.length;
+    // 새 행이 그려진 뒤에 옮긴다. 초점 가두기가 사라진 버튼의 초점을 대화상자 틀로 돌리기 전이어야 해 바로 그린다
+    flushSync(() => onShowAllErrors(true));
+    const firstNewRow = errorListRef.current?.querySelectorAll<HTMLTableRowElement>('tbody tr')[shownCount];
+    if (!firstNewRow) return;
+    firstNewRow.tabIndex = -1;
+    firstNewRow.focus({ preventScroll: true });
+  };
+
   // 검증 진행/결과를 스크린리더에 고지할 문구(#330, WCAG SC 4.1.3).
   // 결과 카드 자체가 아니라 항상 마운트된 별도 영역의 텍스트를 갈아끼운다 —
   // live region이 내용과 함께 마운트되면 대부분의 스크린리더가 읽지 않는다.
@@ -48,11 +66,11 @@ export function ImportValidationSection({
     <div className="space-y-2">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold">검증</h3>
-        {/* 검증 중 잠금은 pending 으로 — disabled 로 잠그면 누른 버튼의 초점이 빠진다. 초점이 남으므로 Enter 자동 반복은 버린다 (WD-2012) */}
+        {/* 검증·임포트를 올리는 중의 잠금은 pending 으로 — disabled 로 잠그면 이 버튼에 있던 초점이 빠진다. 초점이 남으므로 Enter 자동 반복은 버린다 (WD-2012) */}
         <PendingButton
           variant="outline"
           size="sm"
-          pending={isValidating}
+          pending={isValidating || isUploading}
           onClick={onValidate}
           onKeyDown={ignoreEnterRepeat}
           disabled={isPreviewing || hasUnmappedRequired || !hasAnyMapping}
@@ -139,7 +157,7 @@ export function ImportValidationSection({
                 <summary className="text-xs font-medium text-muted-foreground cursor-pointer hover:text-foreground">
                   오류 상세 보기 ({validationResult.errors.length}개)
                 </summary>
-                <div className="mt-2 rounded-md border">
+                <div ref={errorListRef} className="mt-2 rounded-md border">
                   <ValidationErrorTable errors={displayedErrors} />
                 </div>
                 {validationResult.errors.length > 100 && !showAllErrors && (
@@ -147,7 +165,7 @@ export function ImportValidationSection({
                     variant="ghost"
                     size="sm"
                     className="w-full mt-2"
-                    onClick={() => onShowAllErrors(true)}
+                    onClick={showAll}
                   >
                     전체 오류 보기 ({validationResult.errors.length}개)
                   </Button>

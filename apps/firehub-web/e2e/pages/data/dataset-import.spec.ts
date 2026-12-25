@@ -1,10 +1,13 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+import type { ImportValidateResponse } from '@/types/dataImport';
+
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
 import { expectNoOuterScroll, wheelUntilInViewport } from '../../fixtures/dialog.fixture';
+import { waitTwoFrames } from '../../fixtures/frames';
 import { DUPLICATE_WINDOW_MS, holdApi } from '../../fixtures/hold-api';
 import { readFocusStyle } from '../../fixtures/keyboard-focus';
 import { measureCellInnerWidth } from '../../fixtures/table-layout';
@@ -376,7 +379,7 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
   });
 
   /** 검증 성공 응답 — 오류가 없어 결과 안에 초점 받을 요소가 없다 */
-  const VALIDATE_OK = { sampleSize: 2, validRows: 2, errorRows: 0, sampled: true, errors: [] };
+  const VALIDATE_OK: ImportValidateResponse = { sampleSize: 2, validRows: 2, errorRows: 0, sampled: true, errors: [] };
   const VALIDATE_PATH = `/api/v1/datasets/${DATASET_ID}/imports/validate`;
 
   test('WD-1995 내용 있는 시트끼리 바꾸면 포커스가 시트 선택 상자로 돌아오고, 검증은 포커스를 거기로 끌어가지 않는다', async ({
@@ -495,6 +498,93 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
     await page.keyboard.press('Enter');
     await new Promise((resolve) => setTimeout(resolve, DUPLICATE_WINDOW_MS));
     expect(imports.requests).toHaveLength(0);
+  });
+
+  // 초점이 남은 채 2단계를 지우면 초점 가두기가 뒤늦게 틀로 돌려놓아 마지막 자리만 봐서는 구별되지 않는다 —
+  // 2단계가 아직 있을 때 틀로 옮겼는지를 본다. 그래야 낮은 화면에서 스크롤이 튀지 않는다 (WD-1152)
+  test('WD-2012 올리는 동안 「검증」으로 옮긴 초점도 2단계가 사라지기 전에 대화상자 틀로 옮기고 화면은 움직이지 않는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 568, height: 200 });
+    const { dialog, validate, importButton } = await openTwoSheetMapping(page);
+    const request = await holdApi(page, 'POST', IMPORT_PATH, 200, createImportStartResponse());
+
+    await importButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(importButton).toHaveAttribute('aria-disabled', 'true');
+    await validate.focus();
+    await expect(validate).toHaveAttribute('aria-disabled', 'true');
+    await expect(validate).toBeFocused();
+    // 초점을 준 뒤의 화면 보정(대화상자가 다음 프레임에 한다)이 끝나기를 기다린다
+    await waitTwoFrames(page);
+    const scrollTop = () => dialog.evaluate((el) => el.scrollTop);
+    const before = await scrollTop();
+    await dialog.evaluate((el) => {
+      el.addEventListener('focusin', (event) => {
+        if (event.target === el) el.dataset.focusedDuringStep2 ??= String(el.querySelector('[role="combobox"]') !== null);
+      });
+    });
+
+    request.release();
+    await expect(dialog.getByRole('button', { name: '확인' })).toBeAttached();
+    await expect(dialog).toBeFocused();
+    await expect(dialog).toHaveAttribute('data-focused-during-step2', 'true');
+    expect(await scrollTop()).toBe(before);
+  });
+
+  test('WD-2012 올리는 동안 닫기 X 로 옮긴 초점은 3단계로 넘어가도 뺏지 않는다', async ({ authenticatedPage: page }) => {
+    const { dialog, importButton } = await openTwoSheetMapping(page);
+    const request = await holdApi(page, 'POST', IMPORT_PATH, 200, createImportStartResponse());
+    // 3단계 푸터에도 「닫기」가 있어 이름으로는 둘이 잡힌다 — 모서리의 X 만 고른다
+    const close = dialog.locator('[data-slot="dialog-close"]');
+
+    await importButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(importButton).toHaveAttribute('aria-disabled', 'true');
+    await close.focus();
+
+    request.release();
+    await expect(page.getByTestId('import-step3')).toBeVisible();
+    await expect(close).toBeFocused();
+  });
+
+  test('WD-2012 「전체 오류 보기」를 Enter 로 누르면 화면이 튀지 않고 초점이 새로 나온 첫 오류로 가며, 다음 Tab 은 「취소」로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    // 대화상자 자체도 스크롤하는 낮은 화면 — 긴 표에 초점을 주면 제목에 가린 것으로 보고 맨 위로 되돌린다
+    await page.setViewportSize({ width: 568, height: 200 });
+    const { dialog, validate, cancel } = await openTwoSheetMapping(page);
+    const errors = Array.from({ length: 102 }, (_, i) => ({
+      rowNumber: i + 1,
+      columnName: 'name',
+      value: `값-${i + 1}`,
+      error: `오류 ${i + 1}`,
+    }));
+    const result: ImportValidateResponse = { ...VALIDATE_OK, sampleSize: 200, validRows: 98, errorRows: 102, errors };
+    await mockApi(page, 'POST', VALIDATE_PATH, result);
+
+    await validate.click();
+    // 오류가 10건을 넘으면 접혀 나온다
+    await dialog.getByText('오류 상세 보기 (102개)').click();
+    const showAll = dialog.getByRole('button', { name: '전체 오류 보기 (102개)' });
+    await showAll.focus();
+    await waitTwoFrames(page);
+    const scrollTop = () => dialog.evaluate((el) => el.scrollTop);
+    const before = await scrollTop();
+    expect(before, '대화상자가 내려가 있어야 튀는지 볼 수 있다').toBeGreaterThan(0);
+
+    await page.keyboard.press('Enter');
+    await expect(showAll).toBeHidden();
+    const firstNew = dialog.getByRole('row', { name: /오류 101$/ });
+    await expect(firstNew).toBeFocused();
+    await waitTwoFrames(page);
+    // 고정 제목에 붙은 행을 몇 px 내려 주는 보정은 있어도 한 행 높이를 넘게 움직이지 않는다
+    expect(Math.abs((await scrollTop()) - before)).toBeLessThanOrEqual(24);
+    await expect(firstNew).toBeInViewport();
+    await expect(dialog.getByRole('row', { name: /오류 102$/ })).toBeAttached();
+
+    await page.keyboard.press('Tab');
+    await expect(cancel).toBeFocused();
   });
 
   test('WD-2012 Enter 를 누르고 있어도 검증·임포트 요청은 한 번만 나간다', async ({

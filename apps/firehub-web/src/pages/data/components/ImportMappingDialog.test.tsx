@@ -812,7 +812,7 @@ describe('임포트 대화상자 — 엑셀 시트 선택 (WD-253)', () => {
     expect(up.calls.map(sheetOf)).toEqual(['숨김시트']);
   });
 
-  it('시트를 바꿔 미리보기를 다시 받는 동안 검증·임포트 버튼이 비활성화된다', async () => {
+  it('시트를 바꿔 미리보기를 다시 받는 동안 매핑 선택과 검증·임포트 버튼이 비활성화된다', async () => {
     // 「숨김시트」 응답을 시험이 풀어 줄 때까지 붙잡아 재미리보기 진행 중 상태를 본다
     const gate = createGate();
     const preview = sheetPreview(undefined, gate);
@@ -828,11 +828,15 @@ describe('임포트 대화상자 — 엑셀 시트 선택 (WD-253)', () => {
     // 재미리보기 중: 바뀌기 전 시트·매핑으로 검증·임포트하지 못하게 막는다
     await waitFor(() => expect(validateBtn).toBeDisabled());
     expect(importBtn).toBeDisabled();
+    // 매핑도 잠근다 — 지금 고친 값은 응답이 오면 새 시트의 추천 매핑으로 사라진다 (WD-2012 리뷰 후속)
+    const mapping = within(dialog).getByRole('combobox', { name: 'id 컬럼을 매핑할 데이터셋 컬럼' });
+    expect(mapping).toBeDisabled();
 
     gate.release();
     await waitFor(() => expect(select).toHaveTextContent('숨김시트 (숨김)'));
     await waitFor(() => expect(validateBtn).toBeEnabled());
     expect(importBtn).toBeEnabled();
+    expect(mapping).toBeEnabled();
   });
 
   it('검증 중에는 시트 선택 상자를 잠가 이전 시트의 검증 결과가 새 시트 화면에 섞이지 않게 한다', async () => {
@@ -893,6 +897,32 @@ describe('임포트 대화상자 — 엑셀 시트 선택 (WD-253)', () => {
     expect(mapping.textContent).toBe(mappedText);
     expect(mapping).toHaveTextContent('ID');
     expect(replace).toBeChecked();
+  });
+
+  it('임포트를 올리는 동안 「검증」을 눌러도 요청이 나가지 않고, 실패하면 다시 검증할 수 있다 (WD-2012 리뷰 후속)', async () => {
+    const gate = createGate();
+    const up = captureRequests('POST', '/datasets/1/imports', async () => {
+      await gate.promise;
+      return HttpResponse.json({ status: 500, error: 'Internal Server Error', message: '임포트를 시작하지 못했습니다', errors: null }, { status: 500 });
+    });
+    const validate = validateOk();
+    const { user } = renderDialog({ handlers: [sheetPreview().handler, up.handler, validate.handler] });
+    const dialog = await toMappingStep(user, xlsxFile());
+    const validateBtn = within(dialog).getByRole('button', { name: '검증' });
+    await startImport(user, dialog);
+    await waitFor(() => expect(up.calls).toHaveLength(1));
+
+    // 초점이 있는 채로 잠길 수 있어 disabled 가 아니라 aria-disabled 로 잠근다
+    expect(validateBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(validateBtn).toBeEnabled();
+    await user.click(validateBtn);
+    await expectNoRequest(validate.calls);
+
+    gate.release();
+    await waitFor(() => expect(validateBtn).not.toHaveAttribute('aria-disabled'));
+    await user.click(validateBtn);
+    expect(await within(dialog).findByText(/샘플 2행 검사 결과/)).toBeInTheDocument();
+    expect(validate.calls).toHaveLength(1);
   });
 
   it('검증 중에는 매핑 선택을 잠가 옛 매핑의 결과가 고친 매핑의 결과로 보이지 않게 한다 (WD-2012)', async () => {
