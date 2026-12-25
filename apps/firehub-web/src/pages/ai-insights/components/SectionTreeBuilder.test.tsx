@@ -8,7 +8,7 @@ import type { ReportTemplate, TemplateSection } from '@/api/proactive';
 import { captureRequests } from '@/test/screenAssertions';
 
 import { createTemplate, createTemplateSection } from '../../../../e2e/factories/ai-insight.factory';
-import { PROACTIVE, renderAiInsight, stubBrowserApis } from '../aiInsightsTest.test-helpers';
+import { holdRequest, PROACTIVE, renderAiInsight, stubBrowserApis } from '../aiInsightsTest.test-helpers';
 import type { FlatItem } from '../hooks/useSectionTree';
 import ReportTemplateDetailPage from '../ReportTemplateDetailPage';
 import { SectionTreeBuilder } from './SectionTreeBuilder';
@@ -41,9 +41,16 @@ function renderBuilder(sections: TemplateSection[], onRemove = vi.fn(), onMove =
       onAdd={vi.fn()}
       onRemove={onRemove}
       onToggleCollapse={vi.fn()}
+      locked={false}
     />,
   );
   return { onRemove, onMove, ...view };
+}
+
+/** 키를 누른다 — 시작은 손잡이에, 이후는 dnd-kit 이 문서에 단 리스너로 가므로 한 틱 뒤 문서로 보낸다 */
+async function press(target: HTMLElement | Document, key: string) {
+  fireEvent.keyDown(target, { key, code: key === ' ' ? 'Space' : key });
+  await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
 describe('SectionTreeBuilder 섹션 삭제 확인 (WD-1382)', () => {
@@ -132,8 +139,8 @@ describe('섹션 트리 편집 — 양식 상세 화면 통합 (WD-1438)', () =>
       path: '/ai-insights/templates/30',
       route: '/ai-insights/templates/:id',
       handlers: [
-        put.handler,
         ...extra,
+        put.handler,
         http.get(PROACTIVE + '/templates/30', () => HttpResponse.json(template)),
         http.get(PROACTIVE + '/templates', () => HttpResponse.json([template])),
         http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
@@ -334,6 +341,30 @@ describe('섹션 트리 편집 — 양식 상세 화면 통합 (WD-1438)', () =>
     expect((put.calls[0].body as { sections: { key: string }[] }).sections.map((x) => x.key)).toEqual(['s1']);
   });
 
+  it('집어 둔 섹션을 저장을 기다리는 동안 놓으면 옮기지 않고 취소로 알린다 (WD-1932)', async () => {
+    // 키보드 끌기는 문서의 keydown 을 들어 inert 로 막히지 않는다 — 옮겨지면 보낸 저장에 없는 순서라 성공 뒤 말없이 사라진다
+    const put = holdRequest('put', '/proactive/templates/30', () =>
+      HttpResponse.json({ status: 500, message: '저장 실패' }, { status: 500 }),
+    );
+    const { user } = await openEditor([s('a', '첫 섹션'), s('b', '둘째 섹션')], [put.handler]);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    handle.focus();
+    await press(handle, ' ');
+    await press(document, 'ArrowDown');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+
+    await press(document, ' ');
+    await waitFor(() =>
+      expect(screen.getByTestId('section-drop-result-announce').textContent).toBe('"첫 섹션" 섹션 옮기기를 취소했습니다.'),
+    );
+    expect(labels()).toEqual(['첫 섹션', '둘째 섹션']);
+
+    put.release();
+    await screen.findByRole('button', { name: '저장' });
+    expect(labels()).toEqual(['첫 섹션', '둘째 섹션']);
+  });
+
   it('JSON 탭에 갔다 빌더 탭으로 돌아와도 고르던 섹션의 편집 칸과 선택이 남는다 (WD-1265)', async () => {
     const { user } = await openEditor([s('s1', '첫 섹션'), s('s2', '둘째 섹션'), s('s3', '셋째 섹션')]);
     await user.click(screen.getByText('둘째 섹션', { exact: true }));
@@ -407,12 +438,6 @@ describe('섹션 트리 편집 — 양식 상세 화면 통합 (WD-1438)', () =>
 });
 
 describe('SectionTreeBuilder 순서 바꾸기 낭독 (WD-1551)', () => {
-  /** 키를 누른다 — 시작은 손잡이에, 이후는 dnd-kit 이 문서에 단 리스너로 가므로 한 틱 뒤 문서로 보낸다 */
-  async function press(target: HTMLElement | Document, key: string) {
-    fireEvent.keyDown(target, { key, code: key === ' ' ? 'Space' : key });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-
   it('사용법 안내는 한국어이고 dnd-kit 기본 영문은 없다', () => {
     renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')]);
     const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
