@@ -289,7 +289,7 @@ public class DataImportService {
         roundedDecimalValues = vr.roundedDecimalCount();
       } else {
         DataValidationService.ValidationResult vr = validationService.validate(sample, columns, 0);
-        // ValidationResult.errors()는 List<String>이므로 상세 4필드로 매핑 불가 → 상세 없음 처리.
+        // ValidationResult.errors()는 List<String>이므로 상세 필드로 매핑 불가 → 상세 없음 처리.
         // (매핑 없는 경로는 기존에도 상세 컬럼 정보를 제공하지 않음)
         errors = List.of();
         validCount = vr.validCount();
@@ -763,7 +763,7 @@ public class DataImportService {
                     ? null
                     : detailErrorsAccum.get(0).rowNumber()
                         + "행 '"
-                        + detailErrorsAccum.get(0).columnName()
+                        + detailErrorsAccum.get(0).columnLabel()
                         + "' 컬럼 - "
                         + detailErrorsAccum.get(0).error())
                 : (simpleErrorsAccum.isEmpty() ? null : simpleErrorsAccum.get(0));
@@ -892,7 +892,7 @@ public class DataImportService {
                             })
                         .toList();
                 DataValidationService.PkValidationResult pkValidation =
-                    validationService.validatePrimaryKeys(rowMapsAsStrings, pkColumns);
+                    validationService.validatePrimaryKeys(rowMapsAsStrings, pkColumns, columns);
                 if (!pkValidation.errors().isEmpty()) {
                   pkNullFound[0] = true;
                   if (pkErrorsAccum.size() < 100) {

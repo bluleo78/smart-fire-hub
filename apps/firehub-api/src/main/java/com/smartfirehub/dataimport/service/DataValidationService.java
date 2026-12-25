@@ -315,7 +315,7 @@ public class DataValidationService {
               REQUIRED_FIELD_EMPTY.equals(detail.error())
                   ? REQUIRED_FIELD_EMPTY
                   : "- " + detail.error();
-          errors.add(detail.rowNumber() + "행 '" + detail.columnName() + "' 컬럼 " + suffix);
+          errors.add(detail.rowNumber() + "행 '" + detail.columnLabel() + "' 컬럼 " + suffix);
         }
       }
     }
@@ -786,6 +786,7 @@ public class DataValidationService {
             new ValidationErrorDetail(
                 rowIndex,
                 column.columnName(),
+                ImportColumnLabels.labelOf(column, columns),
                 rawValue != null ? rawValue : "",
                 REQUIRED_FIELD_EMPTY));
         rowValid = false;
@@ -820,6 +821,7 @@ public class DataValidationService {
             new ValidationErrorDetail(
                 rowIndex,
                 column.columnName(),
+                ImportColumnLabels.labelOf(column, columns),
                 LegacyExcelDataFormatter.toDisplay(rawValue),
                 e.getMessage()));
         rowValid = false;
@@ -855,8 +857,13 @@ public class DataValidationService {
     int count;
   }
 
+  /**
+   * 기본 키 칸의 빈 값(오류)과 파일 안 중복(경고)을 찾는다.
+   *
+   * @param columns 데이터셋 컬럼 — 오류의 표시 라벨을 정하는 데 쓴다(WD-1983)
+   */
   public PkValidationResult validatePrimaryKeys(
-      List<Map<String, String>> rows, List<String> pkColumns) {
+      List<Map<String, String>> rows, List<String> pkColumns, List<DatasetColumnResponse> columns) {
     List<String> warnings = new ArrayList<>();
     List<ValidationErrorDetail> errors = new ArrayList<>();
 
@@ -871,9 +878,16 @@ public class DataValidationService {
       for (String pkCol : pkColumns) {
         String value = row.get(pkCol);
         if (value == null || value.trim().isEmpty()) {
+          // 컬럼 목록에 없는 이름이면 내부명을 그대로 라벨로 쓴다
+          String label =
+              columns.stream()
+                  .filter(c -> c.columnName().equals(pkCol))
+                  .findFirst()
+                  .map(c -> ImportColumnLabels.labelOf(c, columns))
+                  .orElse(pkCol);
           errors.add(
               new ValidationErrorDetail(
-                  rowIndex, pkCol, value != null ? value : "", "기본키 컬럼은 비어 있을 수 없습니다"));
+                  rowIndex, pkCol, label, value != null ? value : "", "기본키 컬럼은 비어 있을 수 없습니다"));
         }
       }
 

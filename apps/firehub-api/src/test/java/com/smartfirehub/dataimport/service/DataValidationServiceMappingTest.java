@@ -390,6 +390,57 @@ class DataValidationServiceMappingTest {
   }
 
   // -----------------------------------------------------------------------
+  // 오류가 가리키는 컬럼 라벨(WD-1983) — columnName 은 내부명 그대로, columnLabel 은 표시명
+  // -----------------------------------------------------------------------
+
+  /** 표시명이 내부명과 다른 정수 필수 컬럼. */
+  private static final DatasetColumnResponse NUMBER_COLUMN =
+      new DatasetColumnResponse(1L, "n", "번호", "INTEGER", null, false, false, null, 0, false);
+
+  @Test
+  void validateWithMapping_errorDetail_carriesInternalNameAndDisplayLabel() {
+    // 형식 오류(x)와 필수값 누락("") 두 경로 모두 같은 규칙이어야 한다
+    for (String value : new String[] {"x", ""}) {
+      ValidationResultWithDetails result =
+          service.validateWithMapping(
+              List.of(Map.of("파일열", value)),
+              List.of(NUMBER_COLUMN),
+              List.of(new ColumnMappingEntry("파일열", "n")));
+
+      ValidationErrorDetail error = result.errors().get(0);
+      assertThat(error.columnName()).isEqualTo("n");
+      assertThat(error.columnLabel()).isEqualTo("번호");
+    }
+  }
+
+  /** 표시명이 같은 컬럼이 둘이면 오류만 보고도 어느 쪽인지 알 수 있어야 한다 — 겹침은 전체 컬럼으로 판정한다. */
+  @Test
+  void validateWithMapping_duplicateDisplayNames_labelsCarryInternalName() {
+    DatasetColumnResponse second =
+        new DatasetColumnResponse(2L, "n2", "번호", "INTEGER", null, true, false, null, 1, false);
+
+    ValidationResultWithDetails result =
+        service.validateWithMapping(
+            List.of(Map.of("a", "x", "b", "y")),
+            List.of(NUMBER_COLUMN, second),
+            List.of(new ColumnMappingEntry("a", "n"), new ColumnMappingEntry("b", "n2")));
+
+    assertThat(result.errors())
+        .extracting(ValidationErrorDetail::columnLabel)
+        .containsExactly("번호 (n)", "번호 (n2)");
+  }
+
+  @Test
+  void validatePrimaryKeys_emptyPkValue_carriesDisplayLabel() {
+    PkValidationResult result =
+        service.validatePrimaryKeys(List.of(Map.of("n", "")), List.of("n"), List.of(NUMBER_COLUMN));
+
+    ValidationErrorDetail error = result.errors().get(0);
+    assertThat(error.columnName()).isEqualTo("n");
+    assertThat(error.columnLabel()).isEqualTo("번호");
+  }
+
+  // -----------------------------------------------------------------------
   // validatePrimaryKeys — 정상 / PK 빈값 / 중복
   // -----------------------------------------------------------------------
 
@@ -398,7 +449,7 @@ class DataValidationServiceMappingTest {
     List<Map<String, String>> rows =
         List.of(Map.of("id", "1"), Map.of("id", "2"), Map.of("id", "3"));
 
-    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("id"));
+    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("id"), List.of());
 
     assertThat(result.errors()).isEmpty();
     assertThat(result.warnings()).isEmpty();
@@ -408,7 +459,7 @@ class DataValidationServiceMappingTest {
   void validatePrimaryKeys_emptyPkValue_recordsError() {
     List<Map<String, String>> rows = List.of(Map.of("id", ""), Map.of("id", "2"));
 
-    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("id"));
+    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("id"), List.of());
 
     assertThat(result.errors()).hasSize(1);
     ValidationErrorDetail err = result.errors().get(0);
@@ -421,7 +472,7 @@ class DataValidationServiceMappingTest {
   void validatePrimaryKeys_duplicateKey_recordsWarning() {
     List<Map<String, String>> rows = List.of(Map.of("id", "1"), Map.of("id", "1")); // 중복
 
-    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("id"));
+    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("id"), List.of());
 
     assertThat(result.warnings()).hasSize(1);
     assertThat(result.warnings().get(0)).contains("기본키 값 중복");
@@ -436,7 +487,8 @@ class DataValidationServiceMappingTest {
             Map.of("col_a", "1", "col_b", "Y"),
             Map.of("col_a", "1", "col_b", "X")); // 중복
 
-    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("col_a", "col_b"));
+    PkValidationResult result =
+        service.validatePrimaryKeys(rows, List.of("col_a", "col_b"), List.of());
 
     assertThat(result.warnings()).hasSize(1);
     assertThat(result.errors()).isEmpty();
@@ -447,7 +499,7 @@ class DataValidationServiceMappingTest {
     // row에 PK 컬럼 키 자체가 없는 경우 → null로 처리되어 에러
     List<Map<String, String>> rows = List.of(Map.of("other_col", "value")); // "id" 키 없음
 
-    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("id"));
+    PkValidationResult result = service.validatePrimaryKeys(rows, List.of("id"), List.of());
 
     assertThat(result.errors()).hasSize(1);
     assertThat(result.errors().get(0).error()).contains("기본키 컬럼은 비어 있을 수 없습니다");

@@ -281,6 +281,27 @@ describe('임포트 대화상자 — 3단계 진행·결과', () => {
     expect(await within(dialog).findByText('임포트 실패')).toBeInTheDocument();
     expect(await within(dialog).findByText('검증 오류 1', { exact: true })).toBeInTheDocument();
   });
+
+  it('검증 오류 표는 컬럼을 표시명으로 보이고, 라벨이 없는 예전 이력은 내부명을 보인다 (WD-1983)', async () => {
+    const errors = [
+      { rowNumber: 3, columnName: 'n', columnLabel: '번호', value: 'x', error: '정수 형식이 아닙니다: x' },
+      { rowNumber: 4, columnName: 't', value: 'y', error: '검증 오류 2' },
+    ];
+    const failed = { ...IMPORT_RECORD, status: 'FAILED', totalRows: 2, successRows: 0, errorRows: 2, errorDetails: JSON.stringify({ errors }) };
+    const { user } = renderDialog({
+      handlers: [
+        previewOk().handler,
+        uploadOk().handler,
+        progressHandler({ totalRows: 2, processedRows: 2, successRows: 0, errorRows: 2 }, 'FAILED', { message: '임포트 실패', errorMessage: '검증 오류가 있습니다' }),
+        importsList([failed]),
+      ],
+    });
+    const dialog = await toMappingStep(user);
+    await startImport(user, dialog);
+    expect(await within(dialog).findByRole('cell', { name: '번호' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('cell', { name: 'n' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('cell', { name: 't' })).toBeInTheDocument();
+  });
 });
 
 describe('임포트 대화상자 — 오류 분기', () => {

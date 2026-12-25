@@ -246,7 +246,7 @@ class DataImportPhysicalLimitIntegrationTest extends IntegrationTestBase {
 
     assertThat(capturedFailMessage(jobId))
         .startsWith("검증 실패로 한 행도 적재되지 않았습니다 (오류 1건)")
-        .contains("250행 'code' 컬럼 - 최대 10자까지 입력할 수 있습니다(입력 13자)");
+        .contains("250행 '코드' 컬럼 - 최대 10자까지 입력할 수 있습니다(입력 13자)");
     assertThat(countRows()).isZero();
 
     // 웹이 실패 화면에서 그리는 오류 상세(감사 로그 errorDetails)에도 같은 행·칸·사유가 있다.
@@ -255,7 +255,7 @@ class DataImportPhysicalLimitIntegrationTest extends IntegrationTestBase {
     // 저장된 errorDetails 원문 문자열(WD-793 골든) — 서비스가 직렬화해 감사 로그에 넣은 그대로를 글자 단위로 못 박는다.
     assertThat((String) failed.errorDetails())
         .isEqualTo(
-            "{\"errors\":[{\"rowNumber\":250,\"columnName\":\"code\",\"value\":\"1234567890123\",\"error\":\"최대 10자까지 입력할 수 있습니다(입력 13자)\"}]}");
+            "{\"errors\":[{\"rowNumber\":250,\"columnName\":\"code\",\"columnLabel\":\"코드\",\"value\":\"1234567890123\",\"error\":\"최대 10자까지 입력할 수 있습니다(입력 13자)\"}]}");
     Map<?, ?> details = objectMapper.readValue((String) failed.errorDetails(), Map.class);
     assertThat((List<?>) details.get("errors"))
         .singleElement()
@@ -263,7 +263,9 @@ class DataImportPhysicalLimitIntegrationTest extends IntegrationTestBase {
             e -> {
               Map<?, ?> m = (Map<?, ?>) e;
               assertThat(m.get("rowNumber")).isEqualTo(250);
+              // 내부명은 그대로, 화면이 보이는 라벨은 표시명(WD-1983)
               assertThat(m.get("columnName")).isEqualTo("code");
+              assertThat(m.get("columnLabel")).isEqualTo("코드");
               assertThat(m.get("error")).isEqualTo("최대 10자까지 입력할 수 있습니다(입력 13자)");
             });
   }

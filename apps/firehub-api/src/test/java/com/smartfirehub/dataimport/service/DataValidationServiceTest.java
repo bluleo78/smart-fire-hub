@@ -293,6 +293,20 @@ class DataValidationServiceTest {
     assertThat(result.errors().get(0)).contains("age").contains("정수 형식이 아닙니다");
   }
 
+  /** WD-1983: 매핑 없는 경로의 문자열 오류도 내부명이 아니라 표시명으로 컬럼을 가리킨다. */
+  @Test
+  void validate_errorMessage_usesDisplayName() {
+    List<DatasetColumnResponse> columns =
+        List.of(
+            new DatasetColumnResponse(
+                1L, "n", "번호", "INTEGER", null, false, false, null, 0, false));
+
+    DataValidationService.ValidationResult result =
+        service.validate(List.of(Map.of("n", "x")), columns);
+
+    assertThat(result.errors().get(0)).startsWith("1행 '번호' 컬럼");
+  }
+
   @Test
   void validate_requiredColumnWithEmptyValue_reportsError() {
     List<DatasetColumnResponse> columns =

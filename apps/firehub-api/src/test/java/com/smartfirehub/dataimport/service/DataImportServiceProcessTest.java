@@ -591,7 +591,8 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
     Mockito.verify(asyncJobService).failJob(Mockito.eq("process-date-mixed-job-id"), msg.capture());
     assertThat(msg.getValue())
         .startsWith("검증 실패로 한 행도 적재되지 않았습니다 (오류 1건)")
-        .contains("3행 'dt' 컬럼 - 같은 열에 일/월/연도와 월/일/연도 형식이 섞여 있습니다")
+        // 컬럼은 표시명(Dt)으로 가리킨다(WD-1983)
+        .contains("3행 'Dt' 컬럼 - 같은 열에 일/월/연도와 월/일/연도 형식이 섞여 있습니다")
         .contains("31/12/2026(1행, 일/월/연도)");
   }
 

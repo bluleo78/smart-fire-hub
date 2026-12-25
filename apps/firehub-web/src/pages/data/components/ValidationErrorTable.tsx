@@ -23,7 +23,8 @@ export function ValidationErrorTable({ errors }: { errors: ValidationErrorDetail
           {errors.map((e, i) => (
             <tr key={i} className="row-divider">
               <td className="py-1 pr-4">{e.rowNumber}</td>
-              <td className="py-1 pr-4">{e.columnName}</td>
+              {/* WD-1983: 사용자가 아는 표시명을 보인다 — 라벨이 없는 예전 이력은 내부명 */}
+              <td className="py-1 pr-4">{e.columnLabel || e.columnName}</td>
               <td className="py-1 pr-4 font-mono">{e.value}</td>
               <td className="py-1 text-destructive">{e.error}</td>
             </tr>
