@@ -1,4 +1,6 @@
+import { createDashboard, createWidget } from '../../factories/analytics.factory';
 import { setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
+import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { waitForGridSettled, waitTwoFrames } from '../../fixtures/frames';
 import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
@@ -71,5 +73,75 @@ test.describe('대시보드 에디터 페이지', () => {
     await expect(edit).toBeFocused();
     await page.keyboard.up('Enter');
     expect(held.requests).toHaveLength(1);
+  });
+
+  test('키보드로 위젯을 지우면 옆 위젯의 삭제 버튼, 남은 위젯이 없으면 「차트 추가」에 초점이 남는다 (WD-1978)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDashboardEditorMocks(page, 1);
+    await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', createDashboard({
+      id: 1,
+      widgets: [
+        createWidget({ id: 1, chartName: '첫째 차트', positionX: 0 }),
+        createWidget({ id: 2, chartName: '둘째 차트', positionX: 6 }),
+      ],
+    }));
+    await mockApi(page, 'DELETE', '/api/v1/analytics/dashboards/1/widgets/1', null, { status: 204 });
+    await mockApi(page, 'DELETE', '/api/v1/analytics/dashboards/1/widgets/2', null, { status: 204 });
+    await page.goto('/analytics/dashboards/1');
+    const toolbar = page.getByTestId('dashboard-toolbar');
+    await toolbar.getByRole('button', { name: '편집', exact: true }).click();
+
+    const removeOf = (name: string) =>
+      page.locator('.react-grid-item', { hasText: name }).getByRole('button', { name: '위젯 제거' });
+    const confirm = page.getByRole('alertdialog').getByRole('button', { name: '삭제' });
+
+    await removeOf('첫째 차트').focus();
+    await page.keyboard.press('Enter');
+    await confirm.focus();
+    // up 없이 눌러 둔다 — 이어지는 down 은 자동 반복이라, 옮겨 간 삭제 버튼이 다시 눌리면 안 된다
+    await page.keyboard.down('Enter');
+    await expect(removeOf('둘째 차트')).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await waitTwoFrames(page);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await page.keyboard.up('Enter');
+
+    await page.keyboard.press('Enter');
+    await confirm.focus();
+    await page.keyboard.press('Enter');
+    await expect(toolbar.getByRole('button', { name: '차트 추가' })).toBeFocused();
+  });
+
+  test('늦게 끝난 삭제의 옆 위젯도 이미 지워졌으면 「차트 추가」에 초점이 남는다 (WD-1978)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDashboardEditorMocks(page, 1);
+    await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', createDashboard({
+      id: 1,
+      widgets: [
+        createWidget({ id: 1, chartName: '첫째 차트', positionX: 0 }),
+        createWidget({ id: 2, chartName: '둘째 차트', positionX: 6 }),
+      ],
+    }));
+    // 첫 삭제의 응답은 붙잡아, 그사이 옆 위젯(첫 삭제의 초점 후보)을 지운다
+    const held = await holdApi(page, 'DELETE', '/api/v1/analytics/dashboards/1/widgets/1', 204, null);
+    await mockApi(page, 'DELETE', '/api/v1/analytics/dashboards/1/widgets/2', null, { status: 204 });
+    await page.goto('/analytics/dashboards/1');
+    const toolbar = page.getByTestId('dashboard-toolbar');
+    await toolbar.getByRole('button', { name: '편집', exact: true }).click();
+
+    const confirm = page.getByRole('alertdialog').getByRole('button', { name: '삭제' });
+    for (const name of ['첫째 차트', '둘째 차트']) {
+      await page.locator('.react-grid-item', { hasText: name }).getByRole('button', { name: '위젯 제거' }).focus();
+      await page.keyboard.press('Enter');
+      await confirm.focus();
+      await page.keyboard.press('Enter');
+    }
+    await expect(page.locator('.react-grid-item', { hasText: '둘째 차트' })).toHaveCount(0);
+    held.release();
+    await expect(page.locator('.react-grid-item')).toHaveCount(0);
+    await expect(toolbar.getByRole('button', { name: '차트 추가' })).toBeFocused();
   });
 });

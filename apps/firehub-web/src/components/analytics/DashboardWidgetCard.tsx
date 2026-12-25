@@ -5,6 +5,7 @@ import { useChart, useChartData } from '../../hooks/queries/useAnalytics';
 import { useWidgetVisibility } from '../../hooks/useWidgetVisibility';
 import { extractApiError, handleApiError } from '../../lib/api-error';
 import { type KeyboardLayoutAction, keyToLayoutAction } from '../../lib/dashboard-layout-keyboard';
+import { ignoreEnterRepeat } from '../../lib/ignoreEnterRepeat';
 import { cn } from '../../lib/utils';
 import { useWidgetRenderTurn } from '../../lib/widget-render-queue';
 import { type ChartConfig, type ChartDataResponse, type DashboardWidget, MAX_AUTO_REFRESH_SECONDS } from '../../types/analytics';
@@ -400,6 +401,9 @@ export const DashboardWidgetCard = memo(function DashboardWidgetCard({
                 onRemove(widget.id);
               }}
               title="위젯 제거"
+              // 지운 뒤 초점이 옮겨 갈 자리(WD-1978) — 누르고 있는 Enter 가 옮겨 간 버튼을 다시 누르지 않게 반복을 버린다
+              data-widget-remove={widget.id}
+              onKeyDown={ignoreEnterRepeat}
             >
               <X className="h-3 w-3" />
             </Button>

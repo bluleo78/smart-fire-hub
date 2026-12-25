@@ -84,7 +84,14 @@ export function returnFocusWhenLost(target: HTMLElement, deadlineMs = 2000): voi
   const deadline = performance.now() + deadlineMs;
   const input = new AbortController();
   for (const type of ['pointerdown', 'keydown']) {
-    document.addEventListener(type, () => input.abort(), { capture: true, signal: input.signal });
+    // 누르고 있는 키의 자동 반복은 새 조작이 아니다 — 확인 버튼에서 Enter 를 누르고 있으면 옮기기 전에 그만두게 된다(WD-1978)
+    document.addEventListener(
+      type,
+      (e) => {
+        if (!(e instanceof KeyboardEvent && e.repeat)) input.abort();
+      },
+      { capture: true, signal: input.signal },
+    );
   }
   const attempt = () => {
     if (input.signal.aborted) return;

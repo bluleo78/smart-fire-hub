@@ -17,7 +17,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import { type Ref, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type Ref, type RefObject, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { LayoutItem, ResponsiveLayouts } from 'react-grid-layout';
 import { ResponsiveGridLayout, useContainerWidth } from 'react-grid-layout';
@@ -83,7 +83,7 @@ import {
   type KeyboardLayoutAction,
   sameLayoutGeometry,
 } from '../../lib/dashboard-layout-keyboard';
-import { isFocusDropped } from '../../lib/focus-lost';
+import { isFocusDropped, returnFocusWhenLost } from '../../lib/focus-lost';
 import { formatDateTimeMinute } from '../../lib/formatters';
 import { ignoreEnterRepeat } from '../../lib/ignoreEnterRepeat';
 import { parseRouteId } from '../../lib/route-id';
@@ -275,6 +275,32 @@ function editedItems(items: LayoutItem[], base: DashboardWidget[], server: Dashb
     const w = baseById.get(i.i);
     if (!w || !serverIds.has(i.i)) return false;
     return i.x !== w.positionX || i.y !== w.positionY || i.w !== w.width || i.h !== w.height;
+  });
+}
+
+/**
+ * 위젯을 지운 뒤 초점이 갈 후보의 순서(WD-1978) — 다음 위젯들, 이어 앞 위젯들(가까운 것부터).
+ * 지우기 전에 불러야 한다(지운 뒤에는 순번을 알 수 없다). 요소가 아니라 id 를 돌려주는 까닭: 응답을 기다리는 사이 옆 위젯도 지워질 수 있다.
+ */
+function widgetRemoveFocusCandidates(widgetId: number): string[] {
+  const ids = Array.from(document.querySelectorAll<HTMLElement>('[data-widget-remove]'), (b) => b.dataset.widgetRemove ?? '');
+  const index = ids.indexOf(String(widgetId));
+  return index < 0 ? ids : [...ids.slice(index + 1), ...ids.slice(0, index).reverse()];
+}
+
+/**
+ * 지운 카드의 삭제 버튼과 함께 초점이 body 로 빠지지 않게(WD-1978), 화면에 남은 첫 후보의 삭제 버튼으로,
+ * 없으면 편집 영역의 첫 버튼(「차트 추가」)으로 옮긴다. 삭제가 화면에 반영된 다음 프레임에 고른다.
+ */
+function focusAfterWidgetRemoved(candidates: string[], editRegion: RefObject<HTMLElement | null>): void {
+  requestAnimationFrame(() => {
+    const target =
+      candidates.map((id) => document.querySelector<HTMLElement>(`[data-widget-remove="${id}"]`)).find(Boolean) ??
+      editRegion.current?.querySelector<HTMLElement>('button');
+    if (!target) return;
+    // returnFocusWhenLost 는 스크롤을 옮기지 않는다 — 화면 밖 위젯이면 초점 링이 안 보이므로 먼저 끌어온다
+    target.scrollIntoView({ block: 'nearest' });
+    returnFocusWhenLost(target);
   });
 }
 
@@ -1056,6 +1082,7 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
     if (deleteConfirmWidgetId === null) return;
     const id = deleteConfirmWidgetId;
     setDeleteConfirmWidgetId(null);
+    const focusCandidates = widgetRemoveFocusCandidates(id);
     try {
       await removeWidgetMutation.mutateAsync(id);
       // 서버 DELETE 성공 후 로컬 editingWidgets에서도 제거하여 UI 동기화
@@ -1069,6 +1096,7 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
         return { lg: items, md: items, sm: items };
       });
       toast.success('위젯이 제거되었습니다.');
+      focusAfterWidgetRemoved(focusCandidates, editRegionRef);
     } catch (error) {
       // WD-367: 다른 탭·사용자가 먼저 지운 위젯이면(서버 404) 실패 토스트만 띄우고 끝내면 위젯이 화면에 남아 다시 눌러도 같은 오류가 되풀이됐다.
       // 404 면 서버 목록을 다시 읽어 맞추고, 정말 서버에 없으면 「이미 삭제됨」으로 안내한다. 대시보드 자체가 없어진 404 는 다시 읽기도 실패해 원래 오류를 보인다.
@@ -1076,11 +1104,12 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
       const serverWidgets = isNotFoundError(error) ? await syncEditingWithServer() : null;
       if (serverWidgets && !serverWidgets.some((w) => w.id === id)) {
         toast.info('다른 곳에서 이미 삭제된 위젯이라 화면에서도 뺐습니다.');
+        focusAfterWidgetRemoved(focusCandidates, editRegionRef);
       } else {
         handleApiError(error, '위젯 제거에 실패했습니다.');
       }
     }
-  }, [deleteConfirmWidgetId, removeWidgetMutation, syncEditingWithServer, resetKeyboardLayoutFlight]);
+  }, [deleteConfirmWidgetId, removeWidgetMutation, syncEditingWithServer, resetKeyboardLayoutFlight, editRegionRef]);
 
   const handleAddWidget = useCallback(
     async (chartId: number, chartType?: string) => {
