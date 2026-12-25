@@ -3,6 +3,7 @@ import { createDataset } from '../../factories/dataset.factory';
 import { mockProactivePermissions, setupJobDetailMocks, setupNewJobMocks } from '../../fixtures/ai-insight.fixture';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { holdApi } from '../../fixtures/hold-api';
 
 /**
  * 스마트 작업(Job) 상세 페이지 E2E 테스트
@@ -190,6 +191,55 @@ test.describe('주기 없는 작업 복제 안내 (WD-1026)', () => {
     await expect(page.getByRole('button', { name: '저장', exact: true })).toBeVisible();
     // 포커스가 body 로 떨어지지 않고 편집 폼 안의 칸에 있다
     await expect(page.getByRole('tabpanel').locator(':focus')).toHaveCount(1);
+  });
+});
+
+/**
+ * WD-1936 — 저장을 기다리는 동안의 잠금. 상태·문구·취소 잠금은 vitest 가 보고,
+ * 여기는 happy-dom 이 흉내 내지 못하는 inert 의 클릭 차단·Tab 건너뛰기와 초점 유지만 본다.
+ */
+test.describe('WD-1936 — 저장 중 편집 칸 잠금', () => {
+  test('저장을 기다리는 동안 칸이 눌리지 않고 초점은 저장 버튼에 남으며, 실패하면 이어서 고칠 수 있다 (WD-1936)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupJobDetailMocks(page, 1);
+    // 저장(PUT)은 release() 를 부를 때까지 붙잡았다가 500 으로 돌려준다
+    const { release } = await holdApi(page, 'PUT', '/api/v1/proactive/jobs/1', 500, { status: 500, message: '저장 실패' });
+
+    await page.goto('/ai-insights/jobs/1');
+    await page.getByRole('button', { name: '편집' }).click();
+    const prompt = page.locator('#job-prompt');
+    await prompt.fill('보낸 프롬프트');
+
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    const saving = page.getByRole('button', { name: '저장 중...' });
+    await expect(saving).toBeFocused();
+
+    // 잠긴 칸의 가운데를 실제 마우스로 눌러 쳐도 들어가지 않는다(locator.click 은 잠긴 요소를 기다려 쓰지 않는다)
+    await prompt.scrollIntoViewIfNeeded();
+    const box = await prompt.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.keyboard.type('그사이 쓴 글');
+    await expect(prompt).toHaveValue('보낸 프롬프트');
+    await expect(prompt).not.toBeFocused();
+
+    // Tab 으로도 잠긴 개요 패널에는 들어가지 않는다
+    const panel = prompt.locator('xpath=ancestor::*[@role="tabpanel"][1]');
+    await saving.focus();
+    for (let i = 0; i < 6; i += 1) {
+      await page.keyboard.press('Tab');
+      expect(await panel.evaluate((el) => el.contains(document.activeElement))).toBe(false);
+    }
+    // Tab 이 실제로 움직였는지 — 초점이 제자리면 위 단언이 헛통과한다
+    await expect(saving).not.toBeFocused();
+
+    release();
+    await expect(page.getByRole('button', { name: '저장', exact: true })).toBeVisible();
+    await prompt.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' 이어 씀');
+    await expect(prompt).toHaveValue('보낸 프롬프트 이어 씀');
   });
 });
 

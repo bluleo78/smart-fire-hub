@@ -1192,6 +1192,9 @@ describe('새 작업 폼 — 목표 기반 양식 자동 생성 (WD-297·WD-455�
     await findToast('양식 저장 중 오류');
     await expectNoRequest(create.calls);
     expect(location()).toBe('/ai-insights/jobs/new');
+    // 저장 중 잠금이 풀려 이어서 고칠 수 있다 (WD-1936)
+    expect(nameBox().closest('[inert]')).toBeNull();
+    expect(createButton()).not.toHaveAttribute('aria-disabled');
   });
 
   it('작업 생성이 400 으로 실패하면 방금 저장한 양식을 지운다', async () => {
@@ -1552,7 +1555,9 @@ describe('작업 상세 ↔ 새 작업 화면 재사용 (WD-996·WD-1042)', () =
     await view.user.type(name, '되돌아와 쓴 이름');
     expect(await screen.findByText('미저장 변경사항')).toBeInTheDocument();
     // 첫 저장이 아직 진행 중이면 저장 버튼은 잠겨 있다 — 풀리면 두 번째 PUT 이 나가 내 저장끼리 충돌한다(WD-1042 반려 1)
-    expect(screen.getByRole('button', { name: '저장 중...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '저장 중...' })).toHaveAttribute('aria-disabled', 'true');
+    // 왕복해 돌아온 폼은 잠그지 않는다 — 남의 요청이 아니라 다시 쓰는 사람의 폼이다 (WD-1936)
+    expect(name.closest('[inert]')).toBeNull();
 
     gate.release();
     await findToast('작업이 저장되었습니다.');

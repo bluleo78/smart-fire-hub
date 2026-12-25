@@ -11,6 +11,7 @@ import { ConnectionWaitingNotice } from '@/components/ConnectionWaitingNotice';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { DetailPageTitle } from '@/components/PageTitleSync';
+import { PendingButton } from '@/components/PendingButton';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -37,6 +38,7 @@ import { externalEmailError } from '@/lib/email-recipients';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { parseRouteId } from '@/lib/route-id';
 import { resolveTabParam } from '@/lib/tab-param';
+import { cn } from '@/lib/utils';
 import { createProactiveJobSchema, numberedGoalTemplateName, type ProactiveJobFormValues, proactiveJobSchema } from '@/lib/validations/proactive-job';
 
 import { buildDefaultValues } from './buildDefaultValues';
@@ -141,6 +143,9 @@ export default function ProactiveJobDetailPage() {
   // 치던 외부 이메일(WD-1926) — 형식이 틀렸거나 이미 있는 주소는 폼에 들어가지 않으므로, 위와 같은 이유로 페이지가 든다.
   const [emailDraft, setEmailDraft] = useState<EmailDraft>(null);
   if (emailDraft !== null && !isEditing) setEmailDraft(null);
+  // 저장·만들기를 기다리는 동안 편집 탭을 잠근다 — 그사이 쓴 값은 성공 순간 말없이 사라진다(WD-1936).
+  // mutation 의 isPending 을 쓰지 않는 까닭: 양식 저장과 작업 만들기 사이에 잠금이 풀리고, 다른 작업·왕복해 돌아온 폼까지 잠근다.
+  const [isFormLocked, setIsFormLocked] = useState(false);
   // 모니터링 탭의 커스텀 메트릭 창이 열려 있는가 — 뒤로 가기 판정(keepsEditsAcrossTabs)이 읽는다(WD-1926)
   const [customMetricOpen, setCustomMetricOpen] = useState(false);
   // 저장을 기다리는 사이 연 창이 다음 「편집」 때 저절로 다시 열리지 않게 한다
@@ -242,6 +247,7 @@ export default function ProactiveJobDetailPage() {
     setCustomCronValue(null);
     setEmailDraft(null);
     setCustomMetricOpen(false);
+    setIsFormLocked(false);
   }
   // 상세의 토스트 「편집」은 같은 작업에 머문 채(라우트 그대로) startEditing 을 넘기기도 하므로 위 다시 잡기와 따로 켠다.
   // 편집 모드만 켠다 — 이미 쓰던 폼 값과 미저장 표시는 그대로 둔다. state 가 새로 온 렌더에서만 켠다:
@@ -278,6 +284,10 @@ export default function ProactiveJobDetailPage() {
    */
   const movedAway = (seq: number, locationKey: string) =>
     navSeqRef.current !== seq || navLocationKey() !== locationKey;
+  // 요청을 시작한 방문일 때만 잠금을 푼다(WD-1936). movedAway 와 달리 경로는 보지 않는다 — 주소만 바뀌고 화면이 아직 이 폼이면 풀어야 한다.
+  const unlockForm = (seq: number) => {
+    if (navSeqRef.current === seq) setIsFormLocked(false);
+  };
   // 편집 시작 state(startEditing)는 복제 직후(WD-996)와 막힌 복제 토스트 「편집」(WD-1026·WD-1779)에서 오며,
   // 새로 마운트될 때도 같은 화면에 머문 채로도 올 수 있다. 어느 쪽이든 한 번만 쓴다 — 기록에 남으면
   // 저장·취소 뒤 뒤로→앞으로 갈 때 다시 편집 모드로 열린다.
@@ -483,6 +493,7 @@ export default function ProactiveJobDetailPage() {
       // window.location 은 history 를 건드리는 순간 바뀌므로 카운터와 함께 봐야 그 창까지 덮는다.
       // 비교 값은 경로만 — 탭 전환(?tab)은 떠남이 아니므로 세지 않는다(WD-1042 반려 재검, WD-1109 반려 1)
       const startPath = navLocationKey();
+      setIsFormLocked(true);
       // 목표 기반 구성이 있으면 먼저 「<작업 이름> 양식」으로 저장해 그 양식을 작업에 연결한다(WD-297, 사람 결정 A안).
       let goalTemplateId: number | null = null;
       if (values.generatedSections?.length) {
@@ -512,6 +523,7 @@ export default function ProactiveJobDetailPage() {
           goalTemplateId = template.id;
         } catch (err) {
           isCreatingRef.current = false;
+          unlockForm(startSeq);
           handleApiError(err, '리포트 양식 저장에 실패해 작업을 만들지 않았습니다.');
           return;
         }
@@ -522,6 +534,7 @@ export default function ProactiveJobDetailPage() {
       try {
         created = await createMutation.mutateAsync(goalTemplateId == null ? payload : { ...payload, templateId: goalTemplateId });
       } catch (err) {
+        unlockForm(startSeq);
         // 서버가 거절한 경우에만 작업 없이 남는 양식을 지운다(삭제 실패는 사용자 오류 안내가 먼저라 조용히 넘긴다).
         // 응답 없는 실패(시간 초과·연결 끊김)는 서버가 작업을 이미 만들었을 수 있어 지우지 않는다 — 지우면 그 작업의 양식이 끊긴다(ON DELETE SET NULL).
         if (goalTemplateId != null && axios.isAxiosError(err) && err.response) deleteTemplateMutation.mutate(goalTemplateId);
@@ -546,6 +559,8 @@ export default function ProactiveJobDetailPage() {
       }
       // 요청 중 다른 화면(예: 작업 상세)으로 옮겨 갔으면 새 작업 상세로 끌고 가지 않는다 (WD-1042)
       if (movedAway(startSeq, startPath)) {
+        // 상세로 이동하지 않는 길에서만 푼다 — 이동하면 라우트가 바뀌며 풀리고, 이동이 그려지기 전에 폼이 다시 열리지 않는다(WD-1936)
+        unlockForm(startSeq);
         // 떠난 화면에서는 어떤 작업이 만들어졌는지 서버가 돌려준 이름으로 알린다 — 알림은 글로벌이라 화면을 덮지 않는다(WD-1153)
         toast.success(`「${created.name}」 작업이 생성되었습니다.`);
         return;
@@ -566,6 +581,7 @@ export default function ProactiveJobDetailPage() {
       // WD-1109 반려 1 — 탭 전환은 떠남이 아니다)
       const savedSeq = navSeqRef.current;
       const savedPath = navLocationKey();
+      setIsFormLocked(true);
       try {
         await updateMutation.mutateAsync({
           id: jobId,
@@ -590,6 +606,8 @@ export default function ProactiveJobDetailPage() {
         if (applyDuplicateNameError(form.setError, err)) return;
         handleApiError(err, '작업 저장에 실패했습니다.');
         return;
+      } finally {
+        unlockForm(savedSeq);
       }
       // 성공 처리는 try 밖에 둔다 — 토스트·가드 판정 같은 후속 처리의 예외를 이미 서버에 저장된 작업의 실패로 오인하지 않기 위해서다.
       // 알림은 글로벌이라 화면을 덮지 않는다 — 가드 판정과 무관하게 띄운다
@@ -867,15 +885,19 @@ export default function ProactiveJobDetailPage() {
       )}
     </>
   );
+  // isSaving 은 떠났다 돌아온 폼의 중복 저장을 막고, isFormLocked 는 양식 저장과 만들기 사이를 메운다(WD-1936).
+  const isSubmitting = isSaving || isFormLocked;
+  // 진행 중 잠금은 disabled 가 아니라 pending — 누른 버튼의 포커스를 지킨다(WD-1936)
   const submitButton = (
-    <Button
+    <PendingButton
       size="sm"
       onClick={handleSave}
-      disabled={isSaving || !form.formState.isValid || integerInvalid || emailInvalid}
+      pending={isSubmitting}
+      disabled={!form.formState.isValid || integerInvalid || emailInvalid}
       aria-describedby={submitHintIds || undefined}
     >
-      {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
-    </Button>
+      {isSubmitting ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
+    </PendingButton>
   );
 
   // 실행 상태 줄에 넘길 실행 한 줄 계산 (WD-1550) — 「가상 런은 liveRun 이 서버 마지막 실행보다 더 새로울 때만」 쓴다.
@@ -1026,9 +1048,9 @@ export default function ProactiveJobDetailPage() {
             {/* 신규 폼의 힌트·제출 버튼은 아래 하단 바에 있다(WD-1524) — 이 자리는 기존 작업 편집 전용 */}
             {isEditing && (
               <>
-                <Button variant="outline" size="sm" onClick={handleCancelEdit}>
+                <PendingButton variant="outline" size="sm" onClick={handleCancelEdit} pending={isFormLocked}>
                   취소
-                </Button>
+                </PendingButton>
                 {submitButton}
               </>
             )}
@@ -1075,7 +1097,8 @@ export default function ProactiveJobDetailPage() {
           {!isNew && <TabsTrigger value="executions" {...tabReselectProps('executions')}>실행 이력</TabsTrigger>}
         </TabsList>
 
-        <TabsContent value="overview">
+        {/* 저장을 기다리는 동안 편집 칸 잠금(WD-1936). inert: 변형을 쓰지 않는 것은 확인 창의 배경 inert 에도 흐려지기 때문 */}
+        <TabsContent value="overview" inert={isFormLocked} className={cn(isFormLocked && 'opacity-50')}>
           {/* key: 라우트가 바뀌면 탭 안 상태(생성 모드·목표 문구 등)를 새로 시작한다. 페이지는 재마운트하지 않는다 (WD-996) */}
           <JobOverviewTab
             key={routeKey}
@@ -1100,7 +1123,12 @@ export default function ProactiveJobDetailPage() {
             오류가 남은 채 마지막 올바른 값이 저장된다(WD-906 후속).
             Radix 는 forceMount 패널에 hidden 을 주지 않으므로, 비활성일 때 data-[state=inactive]:hidden 으로 화면·접근성 트리에서 숨긴다
             (안 그러면 개요·실행 이력 탭에도 모니터링 내용이 함께 보였다 — 반려 지적). */}
-        <TabsContent value="monitoring" forceMount className="data-[state=inactive]:hidden">
+        <TabsContent
+          value="monitoring"
+          forceMount
+          inert={isFormLocked}
+          className={cn('data-[state=inactive]:hidden', isFormLocked && 'opacity-50')}
+        >
           <JobMonitoringTab
             key={routeKey}
             form={form}
@@ -1131,9 +1159,9 @@ export default function ProactiveJobDetailPage() {
           {submitButton}
           {/* 취소는 헤더 뒤로가기(aria-label 목록으로)와 같은 handleBackClick — 떠나기 가드를 그대로 지난다.
               높이는 submitButton 의 만들기(size="sm")와 같도록 sm — 두 버튼이 다른 높이로 나란히 보이지 않게 */}
-          <Button type="button" variant="outline" size="sm" onClick={handleBackClick}>
+          <PendingButton variant="outline" size="sm" onClick={handleBackClick} pending={isFormLocked}>
             취소
-          </Button>
+          </PendingButton>
           {submitHints}
         </div>
       )}
@@ -1154,7 +1182,7 @@ export default function ProactiveJobDetailPage() {
         resourceLabel="작업"
         onReload={handleReloadLatest}
         onOverwrite={() => submitJob(true)()}
-        pending={isSaving || isReloading}
+        pending={isSubmitting || isReloading}
       />
       <AlertDialog open={leaveDialogOpen} onOpenChange={setLeaveDialogOpen}>
         <AlertDialogContent>

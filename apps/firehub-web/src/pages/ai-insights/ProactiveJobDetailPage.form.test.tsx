@@ -5,7 +5,7 @@
  * 포커스 이동·뷰포트 기하·바깥 클릭 같은 검증은 E2E 에 판정 태그로 남아 있다.
  * 실제 API 모듈·MSW 를 쓰므로 요청 본문·횟수를 그대로 본다. 시험 환경의 시간대는 Asia/Seoul(vitest.config.ts) 이다.
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
@@ -23,6 +23,7 @@ import { chooseOption, createGate, fill } from '../admin/adminShared.test-helper
 import {
   createButton,
   generateFailsHandler,
+  holdRequest,
   jobDetailHandlers,
   modeRadio,
   nameBox,
@@ -761,8 +762,10 @@ describe('스마트 작업 편집 — 동시 편집 충돌 (WD-364)', () => {
     await enterEdit(user);
     await user.click(saveButton());
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    await user.type(screen.getByPlaceholderText('이메일 입력 후 Enter'), 'boss@example');
-    await user.tab();
+    // 대기 중 칸은 잠겨 손으로는 칠 수 없다(WD-1936) — 덮어쓰기 길의 방어만 보려고 값을 직접 넣는다
+    const emailInput = screen.getByPlaceholderText('이메일 입력 후 Enter');
+    fireEvent.change(emailInput, { target: { value: 'boss@example' } });
+    fireEvent.blur(emailInput);
     gate.release();
     await user.click(within(await conflictDialog()).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
 
@@ -2079,3 +2082,150 @@ describe('웹훅 채널 (WD-994)', () => {
   });
 });
 
+
+// ───────────────────────────── 저장·만들기를 기다리는 동안 입력 잠금 (WD-1936) ─────────────────────────────
+describe('저장·만들기를 기다리는 동안 입력 잠금 (WD-1936)', () => {
+  // 여기서는 inert 속성으로 판정한다 — 실제 브라우저의 클릭·Tab 차단은 E2E(job-detail.spec.ts)가 본다
+  const locked = (el: HTMLElement) => el.closest('[inert]') !== null;
+  const panel = (tab: 'overview' | 'monitoring') =>
+    document.querySelector('[role="tabpanel"][id$="-content-' + tab + '"]') as HTMLElement;
+  const EMAIL_PLACEHOLDER = '이메일 입력 후 Enter';
+  const serverError = () => HttpResponse.json({ status: 500, message: '서버 오류' }, { status: 500 });
+
+  it('편집 저장 중 개요·모니터링 칸과 취소가 잠기고, 성공하면 읽기 모드로 돌아온다', async () => {
+    const put = holdRequest('put', '/proactive/jobs/1', () => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' }));
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await enterEdit(user);
+    expect(locked(nameBox())).toBe(false);
+
+    await user.click(saveButton());
+
+    expect(locked(nameBox())).toBe(true);
+    expect(locked(panel('monitoring'))).toBe(true);
+    const saving = screen.getByRole('button', { name: '저장 중...' });
+    expect(saving).toHaveAttribute('aria-disabled', 'true');
+    expect(saving).toHaveFocus();
+    const cancel = screen.getByRole('button', { name: '취소' });
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    await user.click(cancel);
+    expect(nameBox()).toBeInTheDocument();
+
+    put.release();
+    await findToast('작업이 저장되었습니다.');
+    expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
+    expect(document.querySelector('[inert]')).toBeNull();
+  });
+
+  it('저장이 실패하면 쓰던 값과 외부 이메일 그대로 풀려 이어서 고칠 수 있다', async () => {
+    const put = holdRequest('put', '/proactive/jobs/1', serverError);
+    const job = createJob({ id: 1, config: { channels: [{ type: 'EMAIL', recipientUserIds: [], recipientEmails: [] }] } });
+    const { user } = renderDetail({ job, handlers: [put.handler] });
+    await enterEdit(user);
+    await fill(user, nameBox(), '고친 이름');
+    await user.type(screen.getByPlaceholderText(EMAIL_PLACEHOLDER), 'boss@example.com');
+
+    await user.click(saveButton());
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(locked(screen.getByPlaceholderText(EMAIL_PLACEHOLDER))).toBe(true);
+
+    put.release();
+    await findToast('서버 오류');
+    expect(locked(nameBox())).toBe(false);
+    expect(nameBox()).toHaveValue('고친 이름');
+    expect(screen.getByRole('button', { name: 'boss@example.com 제거' })).toBeInTheDocument();
+    await user.type(nameBox(), ' 더');
+    expect(nameBox()).toHaveValue('고친 이름 더');
+    await user.click(saveButton());
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+  });
+
+  it('목표 기반 만들기는 양식 이름이 겹쳐 다시 저장하는 사이에도 잠겨 있다', async () => {
+    const gate = createGate();
+    let templatePosts = 0;
+    let namesRead = 0;
+    const posts = captureRequests('post', '/proactive/jobs', () => HttpResponse.json(createJob({ id: 99 })));
+    const { user, location } = renderNew({
+      handlers: [
+        posts.handler,
+        http.post(PROACTIVE + '/templates/generate', () =>
+          HttpResponse.json({
+            sections: [{ key: 'summary', type: 'text', label: '핵심 요약', instruction: '요약하세요.', required: true }],
+          }),
+        ),
+        http.post(PROACTIVE + '/templates', () => {
+          templatePosts += 1;
+          return templatePosts === 1
+            ? HttpResponse.json({ status: 409, code: 'DUPLICATE_NAME', message: '이미 있는 양식 이름입니다.' }, { status: 409 })
+            : HttpResponse.json(createTemplate({ id: 77 }));
+        }),
+        // 첫 409 뒤의 이름 목록 조회만 붙잡는다 — 마운트 때의 목록 조회는 그대로 둔다
+        http.get(PROACTIVE + '/templates', async () => {
+          if (templatePosts > 0) {
+            namesRead += 1;
+            await gate.promise;
+          }
+          return HttpResponse.json([]);
+        }),
+      ],
+    });
+    await newReady();
+    await user.click(modeRadio('goal'));
+    await user.type(await screen.findByLabelText('비즈니스 질문'), '지난주 대비 화재 건수 변화는?');
+    await user.click(screen.getByRole('button', { name: '리포트 양식 자동 생성' }));
+    await waitFor(() => expect(createButton()).toBeEnabled());
+
+    await user.click(createButton());
+    await waitFor(() => expect(namesRead).toBeGreaterThan(0));
+
+    expect(locked(nameBox())).toBe(true);
+    expect(screen.getByRole('button', { name: '만드는 중...' })).toHaveAttribute('aria-disabled', 'true');
+
+    gate.release();
+    await waitFor(() => expect(location()).toBe('/ai-insights/jobs/99'));
+    expect(posts.calls).toHaveLength(1);
+  });
+
+  it('편집 충돌이면 풀리고, 「내 변경으로 덮어쓰기」 동안 다시 잠긴다', async () => {
+    const gate = createGate();
+    const put = captureRequests('put', '/proactive/jobs/1', async ({ body }) => {
+      if ('expectedUpdatedAt' in (body as object)) {
+        return HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' }, { status: 409 });
+      }
+      await gate.promise;
+      return HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' });
+    });
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await enterEdit(user);
+    await user.click(saveButton());
+    const dialog = await conflictDialog();
+    // 창의 배경 inert 와 가르려고 패널 자신의 속성을 본다
+    expect(panel('overview').hasAttribute('inert')).toBe(false);
+
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(panel('overview').hasAttribute('inert')).toBe(true);
+
+    gate.release();
+    expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
+  });
+
+  it('만들기 중 잠기고, 실패하면 쓰던 값 그대로 풀린다', async () => {
+    const post = holdRequest('post', '/proactive/jobs', serverError);
+    const { user } = renderNew({ handlers: [post.handler] });
+    await newReady();
+    await fillNewRequired(user);
+
+    await user.click(createButton());
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(locked(nameBox())).toBe(true);
+    expect(locked(panel('monitoring'))).toBe(true);
+    const bottom = within(screen.getByTestId('job-create-bottom-action'));
+    expect(bottom.getByRole('button', { name: '취소' })).toHaveAttribute('aria-disabled', 'true');
+
+    post.release();
+    await findToast('서버 오류');
+    expect(locked(nameBox())).toBe(false);
+    expect(nameBox()).toHaveValue('일일 리포트');
+    expect(promptBox()).toHaveValue('어제 결과를 요약하세요');
+  });
+});
