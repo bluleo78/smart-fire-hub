@@ -2,13 +2,14 @@
  * 임포트 대화상자(ImportMappingDialog) 화면 시험 (WD-1436) — E2E dataset-import.spec.ts 에서 옮겼다.
  * 옮긴 것: 진입점·1~3단계 흐름과 요청(미리보기·검증·업로드 multipart), 완료 요약(WD-255·WD-387), 오류 분기(404·409·400·빈 본문),
  *   0행 검증 차단(#128)·매핑 0개 차단(#653), 대용량 CSV 슬라이스, 접근성 이름·live region(#330·#331·WD-964·WD-1273),
- *   중복 헤더(WD-205)·빈 이름 열(WD-369), 엑셀 시트 선택(WD-253), 3단계 닫기·확인.
- * E2E 에 남긴 것: 파일 드롭 거절(@input), 2단계 진입 포커스·고대비 초점(@input), 뷰포트 기하 전부(@layout),
+ *   중복 헤더(WD-205)·빈 이름 열(WD-369), 엑셀 시트 선택(WD-253), 빈 파일·빈 시트(WD-1995), 3단계 닫기·확인.
+ * E2E 에 남긴 것: 파일 드롭 거절(@input), 2단계 진입 포커스·빈 시트의 선택 상자 초점·고대비 초점(@input), 뷰포트 기하 전부(@layout),
  *   업로드→SSE 완료 대표 흐름(@wiring).
  * 진행 SSE 는 fetch 스트림이라 MSW 가 text/event-stream 본문으로 돌려준다.
  */
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { resetImportJobTrackingForTest } from '@/lib/import-job-tracking';
@@ -784,5 +785,157 @@ describe('임포트 대화상자 — 엑셀 시트 선택 (WD-253)', () => {
     expect(await within(dialog).findByText('임포트 완료')).toBeInTheDocument();
     expect(up.calls.map(sheetOf)).toEqual([null]);
     expect((up.calls[0].body as FormData).has('sheetName')).toBe(false);
+  });
+
+  describe('빈 시트·빈 엑셀 (WD-1995)', () => {
+    /** 머리글도 행도 없는 시트의 미리보기 (WD-1995) */
+    const emptySheet = (sheetName: string, sheets: ImportSheetInfo[]): ImportPreviewResponse => ({
+      ...excelPreview(sheetName, sheets, []),
+      sampleRows: [],
+      totalRows: 0,
+    });
+    const SHEET_TITLE = '이 시트에서 가져올 데이터를 찾지 못했습니다';
+    const SHEET_BODY = '시트나 그 첫 행이 비어 있습니다. 다른 시트를 고르거나, 창을 닫고 첫 행에 열 이름이 있는 파일을 올려 주세요.';
+
+    it('시트가 1장뿐인 빈 엑셀은 1단계에 머물고 파일 배너를 보인다', async () => {
+      const preview = sheetPreview(() => ({ body: emptySheet('Sheet1', [{ name: 'Sheet1', hidden: false }]) }));
+      const { user } = renderDialog({ handlers: [preview.handler] });
+      const dialog = await upload(user, xlsxFile());
+
+      expect(await within(dialog).findByText('가져올 데이터를 찾지 못했습니다')).toBeInTheDocument();
+      expect(within(dialog).queryByRole('heading', { name: '컬럼 매핑' })).not.toBeInTheDocument();
+      expect(dialog.querySelector('input[type="file"]')).not.toBeNull();
+    });
+
+    it('첫 시트가 비었으면 시트 선택 상자와 배너만 보이고, 내용 있는 시트를 고르면 매핑이 나온다', async () => {
+      const preview = sheetPreview((s) => ({ body: s === '숨김시트' ? excelPreview('숨김시트', MULTI) : emptySheet('데이터', MULTI) }));
+      const { user } = renderDialog({ handlers: [preview.handler] });
+      const dialog = await upload(user, xlsxFile());
+
+      expect(await within(dialog).findByText(SHEET_TITLE)).toBeInTheDocument();
+      expect(within(dialog).getByText(SHEET_BODY)).toBeInTheDocument();
+      const select = within(dialog).getByRole('combobox', { name: '가져올 시트' });
+      expect(within(dialog).queryByRole('heading', { name: '컬럼 매핑' })).not.toBeInTheDocument();
+      expect(within(dialog).queryByText('샘플 데이터 (상위 5행)')).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: '검증' })).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: '임포트' })).toBeDisabled();
+
+      await chooseOption(user, select, '숨김시트 (숨김)');
+      expect(await within(dialog).findByRole('heading', { name: '컬럼 매핑' })).toBeInTheDocument();
+      expect(within(dialog).queryByText(SHEET_TITLE)).not.toBeInTheDocument();
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: '임포트' })).toBeEnabled());
+    });
+
+    it('내용 있는 시트에서 빈 시트로 바꾸면 배너가 보이고 선택 상자는 빈 시트 이름을 보인다', async () => {
+      const preview = sheetPreview((s) => ({ body: s === '숨김시트' ? emptySheet('숨김시트', MULTI) : excelPreview('데이터', MULTI) }));
+      const { user } = renderDialog({ handlers: [preview.handler] });
+      const dialog = await toMappingStep(user, xlsxFile());
+      const select = within(dialog).getByRole('combobox', { name: '가져올 시트' });
+      await chooseOption(user, select, '숨김시트 (숨김)');
+
+      expect(await within(dialog).findByText(SHEET_TITLE)).toBeInTheDocument();
+      expect(select).toHaveTextContent('숨김시트 (숨김)');
+      expect(within(dialog).queryByRole('heading', { name: '컬럼 매핑' })).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: '임포트' })).toBeDisabled();
+    });
+  });
+});
+
+describe('임포트 대화상자 — 빈 파일 (WD-1995)', () => {
+  const TITLE = '가져올 데이터를 찾지 못했습니다';
+  const BODY = '파일이나 그 첫 행이 비어 있습니다. 첫 행에 열 이름이 있는 다른 파일을 골라 주세요.';
+
+  /** 0바이트 파일의 미리보기 (WD-1995) */
+  const EMPTY: ImportPreviewResponse = {
+    fileHeaders: [],
+    sampleRows: [],
+    suggestedMappings: [],
+    totalRows: 0,
+    sheetName: null,
+    sheets: null,
+  };
+
+  /** 첫 요청은 빈 미리보기, 다음 요청부터는 주어진 응답을 준다 (WD-1995) */
+  function emptyThen(next: () => Response) {
+    let count = 0;
+    return captureRequests('POST', '/datasets/1/imports/preview', () => (count++ === 0 ? HttpResponse.json({ ...EMPTY }) : next()));
+  }
+
+  it.each([
+    { name: '0바이트', body: EMPTY },
+    {
+      name: '빈 줄뿐',
+      body: { ...EMPTY, fileHeaders: [''], suggestedMappings: [{ fileColumn: '', datasetColumn: null, matchType: 'NONE', confidence: 0 }] },
+    },
+  ])('$name 파일은 1단계에 머물며 까닭을 알린다', async ({ body }) => {
+    const { user } = renderDialog({ handlers: [previewOk(body).handler] });
+    const dialog = await upload(user, csvFile('empty.csv', ''));
+
+    expect(await within(dialog).findByText(TITLE)).toBeInTheDocument();
+    expect(within(dialog).getByText(BODY)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('heading', { name: '컬럼 매핑' })).not.toBeInTheDocument();
+    expect(dialog.querySelector('input[type="file"]')).not.toBeNull();
+    expect(within(dialog).queryByText(/매핑된 컬럼이 없습니다/)).not.toBeInTheDocument();
+  });
+
+  it('빈 파일 뒤에 정상 파일을 올리면 배너 없이 매핑 단계로 간다', async () => {
+    const preview = emptyThen(() => HttpResponse.json(PREVIEW));
+    const { user } = renderDialog({ handlers: [preview.handler] });
+    const dialog = await upload(user, csvFile('empty.csv', ''));
+    await within(dialog).findByText(TITLE);
+
+    await toMappingStep(user);
+    expect(within(dialog).queryByText(TITLE)).not.toBeInTheDocument();
+  });
+
+  it('빈 파일 뒤 미리보기가 400 이면 서버 문구 토스트만 보이고 배너는 사라진다', async () => {
+    const message = '엑셀 파일을 읽을 수 없습니다.';
+    const preview = emptyThen(() => HttpResponse.json({ status: 400, error: 'Bad Request', message, errors: null }, { status: 400 }));
+    const { user } = renderDialog({ handlers: [preview.handler] });
+    const dialog = await upload(user, csvFile('empty.csv', ''));
+    await within(dialog).findByText(TITLE);
+
+    await upload(user, xlsxFile());
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(within(dialog).queryByText(TITLE)).not.toBeInTheDocument();
+  });
+
+  it('창을 닫았다 다시 열면 배너가 없다', async () => {
+    /** 닫기·다시 열기를 시험이 조작할 수 있게 open 을 쥔 껍데기 (WD-1995) */
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>다시 열기</button>
+          <ImportMappingDialog open={open} onOpenChange={setOpen} datasetId={1} datasetName="판매" datasetColumns={DATASET.columns} />
+        </>
+      );
+    }
+    const { user } = renderScreen(<Harness />, { handlers: [previewOk(EMPTY).handler, importsList()] });
+    const dialog = await upload(user, csvFile('empty.csv', ''));
+    await within(dialog).findByText(TITLE);
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '다시 열기' }));
+
+    const reopened = await screen.findByRole('dialog');
+    expect(within(reopened).queryByText(TITLE)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { name: '머리글만 있는 파일', headers: ['id', 'name'], rows: [] as Record<string, string>[] },
+    { name: '이름 없는 열 하나에 행이 있는 파일', headers: [''], rows: [{ '': 'x' }] as Record<string, string>[] },
+  ])('$name은 빈 파일이 아니다', async ({ headers, rows }) => {
+    const body: ImportPreviewResponse = {
+      ...EMPTY,
+      fileHeaders: headers,
+      sampleRows: rows,
+      suggestedMappings: headers.map((h) => ({ fileColumn: h, datasetColumn: null, matchType: 'NONE', confidence: 0 })),
+      totalRows: rows.length,
+    };
+    const { user } = renderDialog({ handlers: [previewOk(body).handler] });
+    const dialog = await toMappingStep(user);
+    expect(within(dialog).queryByText(TITLE)).not.toBeInTheDocument();
   });
 });
