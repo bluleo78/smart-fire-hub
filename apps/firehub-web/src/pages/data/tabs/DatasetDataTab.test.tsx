@@ -19,7 +19,7 @@
  */
 import { EditorView } from '@codemirror/view';
 import { onlineManager } from '@tanstack/react-query';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,6 +46,17 @@ const TITLE = '데이터가 없습니다.';
 const DESC_IMPORT = '행 추가·임포트·SQL 로 데이터를 넣어 보세요.';
 /** 쓰기 권한이 없을 때의 빈 상태 설명 */
 const DESC_READONLY = '이 데이터셋에는 아직 행이 없습니다.';
+
+/**
+ * 열린 SQL 편집기에 SQL 을 넣는다 — 편집기는 접근 가능한 이름으로 찾는다(WD-420).
+ * 글자 입력은 편집기 상태를 직접 갱신한다(happy-dom 에서 CodeMirror 키 입력은 믿을 수 없다).
+ */
+async function fillSqlEditor(sql: string): Promise<void> {
+  const editor = await screen.findByRole('textbox', { name: '데이터셋 SQL 쿼리 편집' });
+  const view = EditorView.findFromDOM(editor.closest('.cm-editor') as HTMLElement);
+  if (!view) throw new Error('편집기 상태를 찾지 못했다');
+  view.dispatch({ changes: { from: 0, insert: sql } });
+}
 
 /**
  * 0행 데이터 탭을 권한과 함께 띄운다 — 화면이 마운트 때마다 읽는 조회(내 권한·데이터·저장소 기능)를
@@ -709,11 +720,7 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     await screen.findByText('Alice');
     await user.click(screen.getByRole('button', { name: /SQL/ }));
 
-    // WD-420: 코드 편집 칸에 접근 가능한 이름이 있다. 글자 입력은 편집기 상태를 직접 갱신한다(키 입력 흉내는 E2E 몫이 아니라 이 화면의 관심사가 아니다)
-    const editor = await screen.findByRole('textbox', { name: '데이터셋 SQL 쿼리 편집' });
-    const view = EditorView.findFromDOM(editor.closest('.cm-editor') as HTMLElement);
-    if (!view) throw new Error('편집기 상태를 찾지 못했다');
-    view.dispatch({ changes: { from: 0, insert: 'SELECT price FROM t' } });
+    await fillSqlEditor('SELECT price FROM t');
     await user.click(screen.getByRole('button', { name: '실행' }));
     await waitFor(() => expect(execute.calls).toHaveLength(1));
 
@@ -726,6 +733,48 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     // 깎인 값이 어디에도 보이면 안 된다
     expect(result).not.toHaveTextContent('123456789012.12346');
     expect(result).not.toHaveTextContent('9007199254740992');
+  });
+
+  // (WD-2008) SQL 「실행」을 disabled 로 잠그면 누른 버튼의 초점이 body 로 떨어진다. aria-disabled 로 잠그고,
+  // 초점이 남으면서 생기는 Enter 자동 반복은 버려 같은 SQL(특히 DML)이 다시 실행되지 않게 한다.
+  // 초점 자체는 happy-dom 이 disabled 버튼에도 남겨 거짓 통과하므로 여기서 재지 않고 E2E(sql-run-focus.spec.ts)가 본다.
+  it.each([
+    ['SELECT 성공', 200, { queryType: 'SELECT', columns: ['price'], rows: [{ price: 7 }], affectedRows: 0, executionTimeMs: 4, error: null }, '1행 반환'],
+    ['UPDATE 성공', 200, { queryType: 'UPDATE', columns: [], rows: [], affectedRows: 1, executionTimeMs: 4, error: null }, /1행이 영향 받았습니다/],
+    ['500 실패', 500, { message: '서버 오류' }, '서버 오류'],
+    ['200 오류 응답', 200, { queryType: 'SELECT', columns: [], rows: [], affectedRows: 0, executionTimeMs: 4, error: '문법 오류' }, '문법 오류'],
+  ])('SQL 실행 중 「실행」을 aria-disabled 로 잠그고, %s 뒤 풀리며 Enter 반복은 다시 실행하지 않는다 (WD-2008)', async (_name, status, body, shown) => {
+    const gate = createGate();
+    const execute = captureRequests('post', '/datasets/1/query', async () => {
+      await gate.promise;
+      return HttpResponse.json(body, { status });
+    });
+    const { user } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
+    await screen.findByText('Alice');
+    await user.click(screen.getByRole('button', { name: /SQL/ }));
+    await fillSqlEditor('SELECT price FROM t');
+
+    const button = screen.getByRole('button', { name: '실행' });
+    // 편집기에 넣은 SQL 이 상태에 반영돼 버튼이 켜진 뒤에 초점을 옮긴다
+    await waitFor(() => expect(button).toBeEnabled());
+    button.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(execute.calls).toHaveLength(1));
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).not.toHaveAttribute('disabled');
+    // 실행 중 따로 한 번 더 누른 Enter 는 요청을 보내지 않는다
+    await user.keyboard('{Enter}');
+    expect(execute.calls).toHaveLength(1);
+
+    gate.release();
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(execute.calls).toHaveLength(1);
+    // 누르고 있던 Enter 의 자동 반복은 버린다(기본 동작 = click 취소)
+    expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+    // 떼고 새로 누른 Enter 는 다시 실행한다
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(execute.calls).toHaveLength(2));
   });
 
   // WD-1087: 서버는 한 번에 1000행까지만 지우는데 확인 창은 그대로 열려 400 이 났고, 토스트도 서버 이유 없이 「삭제에 실패했습니다.」였다.
