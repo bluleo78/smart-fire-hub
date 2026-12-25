@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 import type { TemplateSection } from '@/api/proactive';
 import {
   checkSectionKeys,
-  checkSectionLabelAndType,
   checkSectionsForSave,
-  findBlankLabelPath,
+  findSaveProblem,
+  isDuplicateSectionKey,
   nextAvailableSectionKey,
   SECTION_CHECK_FAILED_MESSAGE,
+  sectionDisplayName,
   validateSectionKeys,
   validateSectionLabelAndType,
   validateSectionShape,
@@ -131,22 +132,6 @@ describe('checkSectionKeys', () => {
       { key: 'Bad', type: 'group', label: '그룹', children: { key: 'x' } },
     ] as unknown as TemplateSection[];
     expect(checkSectionKeys(sections)).toBe(validateSectionShape(sections));
-  });
-});
-
-describe('checkSectionLabelAndType', () => {
-  it('수만 단계 중첩으로 형태·라벨 재귀가 던져도 던짐 안내 문구를 돌려준다', () => {
-    let node: Record<string, unknown> = { key: 'leaf', type: 'text', label: '끝' };
-    for (let i = 0; i < 20000; i++) {
-      node = { key: 'g' + i, type: 'group', label: 'G', children: [node] };
-    }
-    expect(checkSectionLabelAndType([node] as unknown as TemplateSection[])).toBe(SECTION_CHECK_FAILED_MESSAGE);
-  });
-
-  it('정상 트리는 null, 빈 라벨은 validateSectionLabelAndType 과 같은 문구를 돌려준다', () => {
-    expect(checkSectionLabelAndType([{ key: 'a', type: 'text', label: '가' }] as TemplateSection[])).toBeNull();
-    const empty = [{ key: 'a', type: 'text', label: ' ' }] as TemplateSection[];
-    expect(checkSectionLabelAndType(empty)).toBe(validateSectionLabelAndType(empty));
   });
 });
 
@@ -341,53 +326,84 @@ describe('nextAvailableSectionKey (WD-1636)', () => {
   });
 });
 
-/** 저장이 막힐 때 문제 섹션으로 데려가기 위한 경로 찾기 (WD-1992) */
-describe('findBlankLabelPath (WD-1992)', () => {
-  const text = (key: string, label: string) => ({ key, type: 'text', label }) as TemplateSection;
+/** 저장을 막는 첫 문제의 위치·칸 — 토스트 문구와 초점이 같은 섹션을 가리키게 한 결과로 돌려준다 (WD-1992) */
+describe('findSaveProblem (WD-1992)', () => {
+  const text = (key: string, label: unknown) => ({ key, type: 'text', label }) as TemplateSection;
   const group = (key: string, label: string, children: TemplateSection[]) =>
     ({ key, type: 'group', label, children }) as TemplateSection;
+  const at = (sections: TemplateSection[]) => {
+    const problem = findSaveProblem(sections);
+    return problem && { path: problem.path, field: problem.field };
+  };
 
-  it('빈 이름이 없으면 null', () => {
-    expect(findBlankLabelPath([text('a', '요약'), group('g', '그룹', [text('b', '상세')])])).toBeNull();
+  it('문제가 없으면 null', () => {
+    expect(findSaveProblem([text('a', '요약'), group('g', '그룹', [text('b', '상세')])])).toBeNull();
   });
 
-  it('빈 이름 섹션의 인덱스 경로를 돌려준다', () => {
-    expect(findBlankLabelPath([text('a', '요약'), text('b', '')])).toEqual([1]);
-  });
-
-  it('공백만 있어도, 문자열이 아니어도 빈 것으로 본다', () => {
-    expect(findBlankLabelPath([text('a', '  ')])).toEqual([0]);
-    expect(findBlankLabelPath([{ key: 'a', type: 'text', label: 123 } as unknown as TemplateSection])).toEqual([0]);
-  });
-
-  it('그룹 안 하위가 비면 그 하위의 경로', () => {
-    expect(findBlankLabelPath([group('g', '그룹', [text('a', '가'), text('b', '')])])).toEqual([0, 1]);
+  it('이름이 비면(공백만·문자열이 아닌 것 포함) 그 섹션의 label 칸', () => {
+    for (const blank of ['', '  ', 123, { ko: '요약' }, undefined]) {
+      expect(at([text('a', '요약'), text('b', blank)])).toEqual({ path: [1], field: 'label' });
+    }
   });
 
   it('트리 순서로 첫 섹션을 고른다 — 그룹 자신이 하위보다 먼저다', () => {
-    expect(findBlankLabelPath([group('g', '', [text('a', '')])])).toEqual([0]);
-    expect(findBlankLabelPath([group('g', '그룹', [text('a', '')]), text('b', '')])).toEqual([0, 0]);
+    expect(at([group('g', '그룹', [text('a', '가'), text('b', '')])])).toEqual({ path: [0, 1], field: 'label' });
+    expect(at([group('g', '', [text('a', '')])])).toEqual({ path: [0], field: 'label' });
+    expect(at([group('g', '그룹', [text('a', '')]), text('b', '')])).toEqual({ path: [0, 0], field: 'label' });
   });
 
-  it('저장 검사가 말하는 섹션과 같은 섹션을 가리킨다 — key 오류가 함께 있어도 이름이 먼저다', () => {
-    // 저장 토스트와 초점 이동이 어긋나지 않게 검사 순서를 함께 묶어 둔다
-    const sections = [text('dup', '가'), group('dup', '그룹', [text('b', '나'), text('c', '')])];
-    expect(findBlankLabelPath(sections)).toEqual([1, 1]);
-    expect(checkSectionsForSave(sections)).toBe('섹션 "c" (그룹 하위, 2번째 섹션)의 이름(label)이 비어 있습니다.');
-    // 이름이 다 있고 key 만 틀리면 데려갈 곳이 없다
-    const keyOnly = [text('dup', '가'), text('dup', '나')];
-    expect(checkSectionsForSave(keyOnly)).toContain('중복');
-    expect(findBlankLabelPath(keyOnly)).toBeNull();
+  it('겹친 key 는 뒤에 나온 섹션의 key 칸, 형식이 틀린 key 는 그 섹션의 key 칸', () => {
+    expect(at([text('dup', '가'), group('g', '그룹', [text('b', '나'), text('dup', '다')])])).toEqual({ path: [1, 1], field: 'key' });
+    expect(at([text('a', '가'), text('Bad Key', '나')])).toEqual({ path: [1], field: 'key' });
   });
 
-  it('형태 오류가 있으면 빈 이름이 있어도 null', () => {
-    const sections = [text('a', ''), { key: 'b', type: 'bogus', label: 'x' } as unknown as TemplateSection];
-    expect(findBlankLabelPath(sections)).toBeNull();
+  it('부모 그룹 이름이 공백뿐이면 key 오류 문구가 그룹을 key 로 부른다', () => {
+    // 빌더로 옮길 때는 빈 이름을 막지 않아 이 문구가 그대로 보인다
+    expect(checkSectionKeys([text('dup', '가'), group('grp', '  ', [text('dup', '나')])])).toBe('섹션 Key가 중복되었습니다: "dup" (grp 하위)');
   });
 
-  it('수만 단계 중첩에도 던지지 않고 null', () => {
+  it('없는·빈 key 는 형태 검사가 막지만 key 칸으로 데려간다', () => {
+    expect(at([text('a', '가'), text('', '나')])).toEqual({ path: [1], field: 'key' });
+    expect(at([group('g', '그룹', [{ type: 'text', label: '나' } as TemplateSection])])).toEqual({ path: [0, 0], field: 'key' });
+  });
+
+  it('문구는 checkSectionsForSave 와 같고, 이름 → key 순이다', () => {
+    const both = [text('dup', '가'), group('dup', '그룹', [text('b', '나'), text('c', '')])];
+    expect(findSaveProblem(both)).toEqual({
+      message: '섹션 "c" (그룹 하위, 2번째 섹션)의 이름(label)이 비어 있습니다.',
+      path: [1, 1],
+      field: 'label',
+    });
+    expect(checkSectionsForSave(both)).toBe(findSaveProblem(both)?.message);
+  });
+
+  it('빌더 칸으로 고칠 수 없는 형태 오류는 field 가 null — 빈 이름이 앞에 있어도 형태가 먼저다', () => {
+    expect(at([text('a', ''), { key: 'b', type: 'bogus', label: 'x' } as unknown as TemplateSection])).toEqual({ path: [1], field: null });
+  });
+
+  it('수만 단계 중첩에도 던지지 않고 데려갈 칸 없이 안내만 준다', () => {
     let node = text('leaf', '');
     for (let i = 0; i < 50_000; i++) node = group(`g${i}`, '그룹', [node]);
-    expect(findBlankLabelPath([node])).toBeNull();
+    expect(findSaveProblem([node])).toEqual({ message: SECTION_CHECK_FAILED_MESSAGE, path: [], field: null });
+  });
+});
+
+describe('isDuplicateSectionKey (WD-1992)', () => {
+  const sections = [
+    { key: 'a', type: 'text', label: '가' },
+    { key: 'g', type: 'group', label: '그룹', children: [{ key: 'a', type: 'text', label: '나' }] },
+  ] as TemplateSection[];
+
+  it('그룹 하위까지 보아 둘 이상 쓰는 key 만 겹친 것으로 본다', () => {
+    expect(isDuplicateSectionKey('a', sections)).toBe(true);
+    expect(isDuplicateSectionKey('g', sections)).toBe(false);
+  });
+});
+
+describe('sectionDisplayName — 문자열이 아닌 label (WD-1992)', () => {
+  it('숫자·객체 label 은 빈 이름으로 보고 종류 이름을 쓴다', () => {
+    for (const label of [5, { ko: '요약' }, null]) {
+      expect(sectionDisplayName({ key: 'a', type: 'text', label } as unknown as TemplateSection)).toBe('Text');
+    }
   });
 });

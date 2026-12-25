@@ -22,7 +22,7 @@ import {
   formatUnsupportedValueHint,
   REPORT_NUMBER_SOURCE_GUIDE,
 } from '@/lib/report-instruction-hints';
-import { getSectionTypeDef, isBlankSectionLabel, SECTION_TYPES } from '@/lib/template-section-types';
+import { getSectionTypeDef, isBlankSectionLabel, isValidSectionKey, SECTION_TYPES, sectionText } from '@/lib/template-section-types';
 
 import { rowIdOf } from '../hooks/sectionRowId';
 
@@ -39,9 +39,19 @@ interface SectionPropertyEditorProps {
   onUpdate: (patch: Partial<TemplateSection>) => void;
   /** Label 칸 — 저장이 빈 이름으로 막히면 페이지가 여기로 초점을 옮긴다(WD-1992) */
   labelInputRef?: Ref<HTMLInputElement>;
+  /** Key 칸 — 저장이 key 오류로 막히면 페이지가 여기로 초점을 옮긴다(WD-1992 리뷰 후속) */
+  keyInputRef?: Ref<HTMLInputElement>;
+  /** 이 섹션의 key 를 다른 섹션도 쓰는가 — 트리 전체를 봐야 알 수 있어 페이지가 정해 넘긴다 */
+  isDuplicateKey?: boolean;
 }
 
-export function SectionPropertyEditor({ section, onUpdate, labelInputRef }: SectionPropertyEditorProps) {
+export function SectionPropertyEditor({
+  section,
+  onUpdate,
+  labelInputRef,
+  keyInputRef,
+  isDuplicateKey = false,
+}: SectionPropertyEditorProps) {
   // 접근성: 라벨↔입력 연결용 id 접두사 (#432).
   // 훅 규칙상 아래 early return 보다 반드시 위에서 호출해야 한다.
   const baseId = useId();
@@ -61,15 +71,19 @@ export function SectionPropertyEditor({ section, onUpdate, labelInputRef }: Sect
   const isGroup = section.type === 'group';
   const isDivider = section.type === 'divider';
 
-  // Key validation: snake_case
-  const isValidKey = /^[a-z][a-z0-9_]*$/.test(section.key);
+  // key 오류 문구 — 저장 검사와 같은 판정을 쓴다. 형식이 틀리면 형식부터, 맞으면 겹침을 알린다(WD-1992 리뷰 후속)
+  const keyError = !isValidSectionKey(section.key)
+    ? '영문 소문자, 숫자, 밑줄만 사용 가능'
+    : isDuplicateKey
+      ? '다른 섹션과 겹치는 Key입니다.'
+      : null;
 
   // 이름이 비면(공백만 포함) 옆 Key 칸처럼 틀린 동안 늘 칸 아래에 알린다 — 저장 검사와 같은 판정(WD-1992)
   const isBlankLabel = isBlankSectionLabel(section.label);
 
   // 지시가 데이터에 없는 값을 요구할 때의 주의 문구 — 낱말·이유는 report-instruction-hints 참고 (WD-774).
   // 저장을 막는 검증이 아니라 가벼운 주의라 폼 검증과 엮지 않는다. 낱말이 없으면 빈 문자열이다.
-  const unsupportedHint = formatUnsupportedValueHint(findUnsupportedValueWords(section.instruction ?? ''));
+  const unsupportedHint = formatUnsupportedValueHint(findUnsupportedValueWords(sectionText(section.instruction)));
   // 도움말 → 수치 출처 안내 → 주의(보일 때만) 순으로 지시 칸에 잇는다 — FormField 와 같은 규칙(WD-660)
   const instructionAria = linkedAriaProps(
     {
@@ -83,7 +97,7 @@ export function SectionPropertyEditor({ section, onUpdate, labelInputRef }: Sect
     <Card>
       <CardContent className="pt-6 space-y-6">
         {/* Section key display */}
-        <div className="font-mono text-xs text-muted-foreground">key: {section.key}</div>
+        <div className="font-mono text-xs text-muted-foreground">key: {sectionText(section.key)}</div>
 
         {/* Label + Key fields */}
         <div className="grid grid-cols-2 gap-3">
@@ -93,7 +107,7 @@ export function SectionPropertyEditor({ section, onUpdate, labelInputRef }: Sect
               id={`${baseId}-label`}
               ref={labelInputRef}
               // JSON 에서 온 섹션은 label 이 없을 수 있다 — undefined 면 비제어 칸이 돼 앞서 고른 섹션의 이름이 남는다(WD-1992)
-              value={typeof section.label === 'string' ? section.label : ''}
+              value={sectionText(section.label)}
               onChange={(e) => onUpdate({ label: e.target.value })}
               aria-invalid={isBlankLabel}
               aria-describedby={isBlankLabel ? `${baseId}-label-error` : undefined}
@@ -104,17 +118,19 @@ export function SectionPropertyEditor({ section, onUpdate, labelInputRef }: Sect
           </div>
           <div className="space-y-1.5">
             <Label htmlFor={`${baseId}-key`} className="text-sm font-medium">Key</Label>
-            {/* key 형식 오류 문구를 aria-describedby/aria-invalid 로 입력에 연결한다 (§J) */}
+            {/* key 오류(형식·겹침) 문구를 aria-describedby/aria-invalid 로 입력에 연결한다 (§J) */}
             <Input
               id={`${baseId}-key`}
-              value={section.key}
+              ref={keyInputRef}
+              // label 과 같은 이유로 key 가 없거나 문자열이 아닌 섹션도 제어 칸으로 둔다
+              value={sectionText(section.key)}
               onChange={(e) => onUpdate({ key: e.target.value })}
               className="font-mono"
-              aria-invalid={!isValidKey}
-              aria-describedby={!isValidKey ? `${baseId}-key-error` : undefined}
+              aria-invalid={!!keyError}
+              aria-describedby={keyError ? `${baseId}-key-error` : undefined}
             />
-            {!isValidKey && (
-              <p id={`${baseId}-key-error`} className="text-sm text-destructive">영문 소문자, 숫자, 밑줄만 사용 가능</p>
+            {keyError && (
+              <p id={`${baseId}-key-error`} className="text-sm text-destructive">{keyError}</p>
             )}
           </div>
         </div>
@@ -170,7 +186,7 @@ export function SectionPropertyEditor({ section, onUpdate, labelInputRef }: Sect
             <Label htmlFor={`${baseId}-instruction`} className="text-sm font-medium">AI 지시 (Instruction)</Label>
             <Textarea
               id={`${baseId}-instruction`}
-              value={section.instruction ?? ''}
+              value={sectionText(section.instruction)}
               onChange={(e) => onUpdate({ instruction: e.target.value || undefined })}
               placeholder="이 섹션에서 AI가 분석할 내용을 지시하세요..."
               rows={4}

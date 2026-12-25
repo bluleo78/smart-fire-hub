@@ -2066,3 +2066,152 @@ describe('빌더의 빈 Label — 오류 표시와 초점 (WD-1992)', () => {
     await expectNoRequest(put.calls);
   });
 });
+
+/** WD-1992 리뷰 후속 — JSON 에서 온 이상한 label, key 오류로 막힌 저장도 문제 칸으로 데려간다 */
+describe('빌더의 숫자 label·Key 오류 — 문제 섹션으로 초점 (WD-1992 리뷰 후속)', () => {
+  const FORMAT_ERROR = '영문 소문자, 숫자, 밑줄만 사용 가능';
+  const DUPLICATE_ERROR = '다른 섹션과 겹치는 Key입니다.';
+  const labelInput = () => screen.getByLabelText('Label', { exact: true });
+  const keyInput = () => screen.getByLabelText('Key', { exact: true });
+  const rows = () => screen.getAllByTestId('section-tree-item');
+  const save = (user: UserEvent) => user.click(screen.getByRole('button', { name: '저장' }));
+  const expectSelectedRow = (n: number) =>
+    expect(rows().map((r) => r.getAttribute('aria-pressed'))).toEqual(rows().map((_, i) => String(i === n)));
+  /** n번째 행이 선택되고 Key 칸이 초점·오류 문구를 받았는지 */
+  async function expectAtKeyOfRow(n: number, error: string) {
+    await waitFor(() => expect(keyInput()).toHaveFocus());
+    expectSelectedRow(n);
+    expect(keyInput()).toHaveAttribute('aria-invalid', 'true');
+    expect(keyInput()).toHaveAccessibleDescription(error);
+  }
+
+  it.each([
+    ['숫자', '5'],
+    ['객체', '{"ko":"요약"}'],
+  ])('JSON 탭에서 label 을 %s로 적고 빌더로 옮기면 빈 이름으로 보고, 저장하면 Label 칸으로 간다', async (_, label) => {
+    const put = captureRequests('put', '/proactive/templates/120');
+    const { user } = await openEditor(120, '숫자 라벨 양식', { sections: [] }, { handlers: [put.handler] });
+    const editor = await openJsonTab(user);
+    replaceJson(editor, `{"sections":[{"key":"a","type":"text","label":"요약"},{"key":"b","type":"text","label":${label}}]}`);
+
+    await user.click(screen.getByRole('tab', { name: '빌더' }));
+
+    // 이름이 빈 섹션처럼 종류 이름으로 불리고, 트리에 원래 값이 이름인 듯 보이지 않는다
+    expect(await screen.findByRole('button', { name: 'Text' })).toBeInTheDocument();
+    expect(within(rows()[1]).getByTestId('section-tree-label')).toBeEmptyDOMElement();
+
+    await save(user);
+    await findToast('섹션 "b" (2번째 섹션)의 이름(label)이 비어 있습니다.');
+    await waitFor(() => expect(labelInput()).toHaveFocus());
+    expectSelectedRow(1);
+    expect(labelInput()).toHaveValue('');
+    expect(labelInput()).toHaveAccessibleDescription('이름(label)을 입력하세요.');
+    await expectNoRequest(put.calls);
+  });
+
+  it('읽기 화면 미리보기도 문자열이 아닌 label 로 무너지지 않는다', async () => {
+    await openCustom(121, '객체 라벨 양식', {
+      sections: [
+        { key: 'a', type: 'text', label: { ko: '요약' } } as never,
+        { key: 'g', type: 'group', label: { ko: '묶음' }, children: [createTemplateSection({ key: 'c', label: '하위 이름' })] } as never,
+      ],
+    });
+    expect(await screen.findByText('하위 이름')).toBeInTheDocument();
+  });
+
+  it('겹친 key 로 저장이 막히면 토스트가 말한 뒤쪽 섹션의 Key 칸으로 가고, 고치면 두 섹션 모두 오류가 사라진다', async () => {
+    const put = captureRequests('put', '/proactive/templates/122', () => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' }));
+    const { user } = await openEditor(
+      122,
+      '겹친 key 양식',
+      {
+        sections: [
+          createTemplateSection({ key: 'dup', label: '앞 섹션' }),
+          createTemplateSection({ key: 'grp', type: 'group', label: '묶음', children: [createTemplateSection({ key: 'dup', label: '하위 섹션' })] }),
+        ],
+      },
+      { handlers: [put.handler] },
+    );
+    // 겹친 두 섹션 어느 쪽을 골라도 저장 전부터 칸 아래에 보인다
+    await user.click(rows()[0]);
+    expect(keyInput()).toHaveAccessibleDescription(DUPLICATE_ERROR);
+    // 접힌 그룹 안이어도 펴고 간다
+    await user.click(screen.getByRole('button', { name: '묶음 접기' }));
+
+    await save(user);
+    await findToast('섹션 Key가 중복되었습니다: "dup" (묶음 하위)');
+    await expectAtKeyOfRow(2, DUPLICATE_ERROR);
+    await expectNoRequest(put.calls);
+
+    await user.type(keyInput(), '_2');
+    expect(keyInput()).not.toHaveAttribute('aria-invalid', 'true');
+    expect(keyInput()).not.toHaveAttribute('aria-describedby');
+    await user.click(rows()[0]);
+    expect(screen.queryByText(DUPLICATE_ERROR)).not.toBeInTheDocument();
+    await save(user);
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+  });
+
+  it.each([
+    ['형식이 틀린', 'Bad Key', '섹션 Key "Bad Key"가 올바르지 않습니다'],
+    ['빈', '', '섹션 Key가 없습니다 (2번째 섹션).'],
+  ])('%s key 로 막히면 그 섹션의 Key 칸으로 간다', async (_, badKey, message) => {
+    const put = captureRequests('put', '/proactive/templates/123');
+    const { user } = await openEditor(
+      123,
+      '틀린 key 양식',
+      { sections: [createTemplateSection({ key: 'a', label: '가' }), createTemplateSection({ key: badKey, label: '나' })] },
+      { handlers: [put.handler] },
+    );
+    await user.click(rows()[0]);
+
+    await save(user);
+
+    await findToast(message);
+    await expectAtKeyOfRow(1, FORMAT_ERROR);
+    await expectNoRequest(put.calls);
+  });
+
+  it.each([
+    ['없는', { type: 'text', label: '나' }],
+    ['객체이고 지시도 숫자인', { key: { a: 1 }, type: 'text', label: '나', instruction: 5 }],
+  ])('key 가 %s 섹션으로 가도 화면이 무너지거나 앞서 고른 섹션의 key 가 남지 않고 오류가 보인다', async (_, broken) => {
+    const { user } = await openEditor(124, 'key 없는 양식', {
+      sections: [createTemplateSection({ key: 'a', label: '가' }), broken as never],
+    });
+    await user.click(rows()[0]);
+
+    await save(user);
+
+    await expectAtKeyOfRow(1, FORMAT_ERROR);
+    expect(keyInput()).toHaveValue('');
+  });
+
+  it('빈 이름과 겹친 key 가 함께 있으면 토스트가 말하는 빈 이름 칸으로 간다', async () => {
+    const { user } = await openEditor(125, '둘 다 틀린 양식', {
+      sections: [
+        createTemplateSection({ key: 'dup', label: '가' }),
+        createTemplateSection({ key: 'dup', label: '나' }),
+        createTemplateSection({ key: 'c', label: '' }),
+      ],
+    });
+
+    await save(user);
+
+    await findToast('섹션 "c" (3번째 섹션)의 이름(label)이 비어 있습니다.');
+    await waitFor(() => expect(labelInput()).toHaveFocus());
+    expectSelectedRow(2);
+  });
+
+  it('JSON 탭에서 key 오류로 막히면 초점을 빌더로 옮기지 않는다', async () => {
+    const { user } = await openEditor(126, 'JSON 탭 양식', { sections: [] });
+    const editor = await openJsonTab(user);
+    replaceJson(editor, '{"sections":[{"key":"a","type":"text","label":"가"},{"key":"a","type":"text","label":"나"}]}');
+
+    await save(user);
+
+    await findToast('섹션 Key가 중복되었습니다: "a"');
+    expect(screen.getByRole('tab', { name: 'JSON' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: '저장' })).toHaveFocus();
+  });
+});

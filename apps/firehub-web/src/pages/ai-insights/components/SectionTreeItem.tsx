@@ -13,7 +13,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { getSectionTypeDef, SECTION_TYPES, sectionDisplayName } from '@/lib/template-section-types';
+import { getSectionTypeDef, SECTION_TYPES, sectionDisplayName, sectionText } from '@/lib/template-section-types';
 import { cn } from '@/lib/utils';
 
 import type { DropIndicator } from '../hooks/sectionDropSlots';
@@ -220,7 +220,7 @@ function SectionTreeRow({
       {/* Icon + Label */}
       <SectionTypeIcon def={def} />
       <span className={cn('flex-1 truncate', isGroup && 'font-medium')} data-testid="section-tree-label">
-        {section.label}
+        {sectionText(section.label)}
       </span>
 
       {/* Badges */}

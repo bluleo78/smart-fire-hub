@@ -54,9 +54,11 @@ import { parseRouteId } from '@/lib/route-id';
 import {
   checkSectionKeys,
   checkSectionsForSave,
-  findBlankLabelPath,
+  findSaveProblem,
   getTemplateJsonParseError,
+  isDuplicateSectionKey,
   parseTemplateSections,
+  type SectionProblem,
   serializeTemplateStructure,
 } from '@/lib/template-section-types';
 import { cn } from '@/lib/utils';
@@ -340,20 +342,20 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     [selectSection, isTwoColumn],
   );
 
-  // 빌더의 섹션 Label 칸 — 저장이 빈 이름으로 막힐 때 초점을 옮길 곳(WD-1992)
+  // 빌더의 섹션 Label·Key 칸 — 저장이 그 칸 때문에 막힐 때 초점을 옮길 곳(WD-1992)
   const labelInputRef = useRef<HTMLInputElement>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
   // 섹션 구조 카드 — 두 열에서는 높이가 고정돼 안에서 스크롤하므로, 고른 행을 보이게 할 때 찾는다(WD-1992)
   const treeCardRef = useRef<HTMLDivElement>(null);
   const { expandAncestors } = tree;
   /**
-   * 빌더에서 저장이 빈 이름으로 막히면 그 섹션으로 데려간다(WD-1992) — 접힌 조상 그룹을 펴고 행을 고른 뒤 Label 칸에 초점.
-   * key 는 겹칠 수 있어(#361) 경로로 찾은 행 id 로 고른다. 빈 이름이 막은 이유가 아니면 아무것도 하지 않는다.
+   * 빌더에서 저장이 막히면 토스트가 말한 섹션으로 데려간다(WD-1992) — 접힌 조상 그룹을 펴고 행을 고른 뒤 틀린 칸(Label·Key)에 초점.
+   * key 는 겹칠 수 있어(#361) 경로로 찾은 행 id 로 고른다. 빌더 칸으로 고칠 수 없는 문제(field 없음)면 아무것도 하지 않는다.
    */
-  const revealBlankLabel = () => {
-    const path = findBlankLabelPath(tree.sections);
-    const section = path && getAtPath(tree.sections, path);
-    if (!path || !section) return;
-    // 고른 섹션의 Label 칸이 그려진 뒤에 초점을 줘야 하므로 상태를 바로 반영한다
+  const revealProblem = ({ path, field }: SectionProblem) => {
+    const section = field && getAtPath(tree.sections, path);
+    if (!section) return;
+    // 고른 섹션의 칸이 그려진 뒤에 초점을 줘야 하므로 상태를 바로 반영한다
     flushSync(() => {
       expandAncestors(path);
       handleSelectSection(rowIdOf(section));
@@ -363,7 +365,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       treeCardRef.current?.querySelector(`[data-row-path="${path.join('.')}"]`)?.scrollIntoView({ block: 'nearest' });
     }
     // 한 열 화면은 handleSelectSection 이 편집 칸으로 스크롤하므로 초점이 화면을 따로 움직이지 않게 한다
-    labelInputRef.current?.focus({ preventScroll: !isTwoColumn });
+    const input = field === 'label' ? labelInputRef : keyInputRef;
+    input.current?.focus({ preventScroll: !isTwoColumn });
   };
 
   // 이전 값 추적용 state (React 19 권장: 렌더링 중 state 조정 시 ref 대신 state 사용)
@@ -712,11 +715,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
 
     // 형태·라벨·타입(WD-1625) → key 형식·중복(#36, #38, #361) 순으로 검사한다 — 편집기 아래 안내(jsonSectionError)와 같은 함수다.
     // 깊은 중첩에서 던져도 화면이 무너지지 않게 감싼 함수다(WD-1626)
-    const sectionError = checkSectionsForSave(resolvedSections);
-    if (sectionError) {
-      toast.error(sectionError);
+    const problem = findSaveProblem(resolvedSections);
+    if (problem) {
+      toast.error(problem.message);
       // JSON 탭은 편집기 아래 안내가 그 역할이라 빌더 탭에서만 옮긴다
-      if (activeTab === 'builder') revealBlankLabel();
+      if (activeTab === 'builder') revealProblem(problem);
       return;
     }
 
@@ -1266,6 +1269,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                 <SectionPropertyEditor
                   section={tree.selectedSection}
                   labelInputRef={labelInputRef}
+                  keyInputRef={keyInputRef}
+                  isDuplicateKey={!!tree.selectedSection && isDuplicateSectionKey(tree.selectedSection.key, tree.sections)}
                   onUpdate={(patch) => {
                     if (tree.selectedRowId) {
                       markDirty();
