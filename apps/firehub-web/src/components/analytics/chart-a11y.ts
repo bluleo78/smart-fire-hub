@@ -4,7 +4,7 @@ import { findPresentBoxplotStats, toBoxStats } from './boxplot-stats';
 import {
   binHistogramValues,
   computeGaugeReading,
-  fillEmptyPieName,
+  fillEmptyChartName,
   getHistogramBinCount,
   getScatterGroupLabel,
   getScatterUsedY,
@@ -204,7 +204,7 @@ function buildDerivedTable(
         // 표에 실을 행(CHART_SR_TABLE_ROW_LIMIT)만 문자열로 바꾼다 — 합계는 전체로 구한다
         pieData.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((r) => [
           // 빈 이름은 빈 칸 대신 화면 범례와 같은 글자로 싣는다(WD-1945)
-          cell(fillEmptyPieName(r[config.xAxis])),
+          cell(fillEmptyChartName(r[config.xAxis])),
           cell(r[yKey]),
           `${((valueOf(r) / total) * 100).toFixed(1)}%`,
         ]),
@@ -273,10 +273,17 @@ export function buildChartDataTable(
       captionTail = `Y축 ${omitted.join(', ')} 표시 안 함 — 숫자 아님`;
     }
   }
+  // 막대·꺾은선·트리맵은 그림이 빈 이름을 「(비어 있음)」 으로 보이므로 표의 이름(X) 칸도 같은 글자로 싣는다(WD-1981). 값 칸은 그대로다 —
+  // X·Y 가 같은 컬럼이면 칸이 하나뿐이라 축 눈금과 같은 글자를 싣는다
+  const fillsName = chartType === 'BAR' || chartType === 'LINE' || chartType === 'TREEMAP';
   // 원본 표는 실을 행만 문자열로 바꾼다(수천 행 결과에서 버릴 행까지 바꾸지 않게)
   const rows = data
     .slice(0, CHART_SR_TABLE_ROW_LIMIT)
-    .map((row) => headers.map((h) => formatChartCellValue(row[h])));
+    .map((row) =>
+      headers.map((h) =>
+        formatChartCellValue(fillsName && h === config.xAxis ? fillEmptyChartName(row[h]) : row[h]),
+      ),
+    );
   return toLimitedTable(headers, data.length, rows, accessibleName, captionTail);
 }
 

@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { toBoxStats } from './boxplot-stats';
 import {
+  axisNameFormatter,
   computeGaugeReading,
-  fillEmptyPieName,
+  fillEmptyChartName,
   getScatterUsedY,
   groupSmallPieSlices,
   hasNoValueToDraw,
@@ -290,13 +291,28 @@ describe('computeGaugeReading 범위 판정 (WD-848)', () => {
 });
 
 // WD-1945: recharts 는 falsy 이름을 값 컬럼 이름으로 대신하므로, 빈 이름만 「(비어 있음)」으로 바꾸는지 검증한다.
-describe('fillEmptyPieName (WD-1945)', () => {
+describe('fillEmptyChartName (WD-1945)', () => {
   it.each([null, undefined, '', '   '])('빈 이름 %j 은 (비어 있음)', (v) => {
-    expect(fillEmptyPieName(v)).toBe('(비어 있음)');
+    expect(fillEmptyChartName(v)).toBe('(비어 있음)');
   });
 
   it.each([0, false, '서울', ' 서울 '])('값이 있는 이름 %j 은 그대로', (v) => {
-    expect(fillEmptyPieName(v)).toBe(v);
+    expect(fillEmptyChartName(v)).toBe(v);
+  });
+});
+
+describe('axisNameFormatter (WD-1981)', () => {
+  it('행 순번을 그 행의 이름으로 바꾼다 — 빈 이름은 (비어 있음), 0·불리언은 그 값의 글자', () => {
+    const names = [null, '', '  ', 0, false, true, '서울'];
+    const format = axisNameFormatter(names.map((k) => ({ k })), 'k');
+    expect(names.map((_, i) => format(i))).toEqual([
+      '(비어 있음)', '(비어 있음)', '(비어 있음)', '0', 'false', 'true', '서울',
+    ]);
+  });
+
+  it('없는 순번은 빈 글자다 — 데이터가 바뀌는 사이 옛 순번으로 불려도 깨지지 않는다', () => {
+    expect(axisNameFormatter([{ k: '서울' }], 'k')(3)).toBe('');
+    expect(axisNameFormatter([], 'k')(undefined)).toBe('');
   });
 });
 

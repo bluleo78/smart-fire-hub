@@ -91,6 +91,24 @@ describe('buildChartDataTable (WD-826)', () => {
     });
   });
 
+  it.each(['BAR', 'LINE', 'TREEMAP'] as const)('%s: 빈 이름 칸은 (비어 있음), 값 칸은 그대로 (WD-1981)', (type) => {
+    const data = [
+      { k: null, v: 4 },
+      { k: '', v: null },
+      { k: '  ', v: 3 },
+      { k: 0, v: 2 },
+      { k: false, v: 1 },
+    ];
+    const t = buildChartDataTable(type, { xAxis: 'k', yAxis: ['v'] }, ['k', 'v'], data, 'N');
+    expect(t.rows).toEqual([
+      ['(비어 있음)', '4'],
+      ['(비어 있음)', ''],
+      ['(비어 있음)', '3'],
+      ['0', '2'],
+      ['false', '1'],
+    ]);
+  });
+
   it('100행을 넘으면 잘라 내고 캡션에 알린다', () => {
     const data = Array.from({ length: 150 }, (_, i) => ({ period: `p${i}`, amount: i }));
     const table = buildChartDataTable('BAR', config, ['period', 'amount'], data, 'N');
