@@ -116,11 +116,19 @@ export function getSectionTypeDef(type: string): SectionTypeDefinition | undefin
 }
 
 /**
+ * 섹션의 글자 칸(label·key·instruction)을 화면에 쓸 문자열로 읽는다 — 문자열이 아니면 빈 값으로 본다(WD-1992).
+ * 왜: JSON 편집기나 옛 양식에는 숫자·객체도 올 수 있어, 그대로 쓰면 trim 이나 React 렌더가 던져 화면이 무너진다.
+ */
+export function sectionText(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/**
  * 섹션의 표시·접근 이름 — 라벨이 없거나 공백뿐이면 종류 이름, 그것도 없으면 타입으로 대신한다.
  * 트리 행의 접근 이름·삭제 확인 창·낭독 문구가 같은 규칙을 쓰게 한 곳에서 정한다(WD-1260·WD-1382).
  */
 export function sectionDisplayName(section: TemplateSection): string {
-  return section.label?.trim() || getSectionTypeDef(section.type)?.label || section.type;
+  return sectionText(section.label).trim() || getSectionTypeDef(section.type)?.label || section.type;
 }
 
 /**
@@ -440,32 +448,40 @@ export function flattenSections(sections: TemplateSection[]): TemplateSection[] 
 }
 
 /**
+ * 트리 전체의 key 를 문서 순서로 모은다(겹친 key 는 겹친 만큼).
+ *
+ * 왜 flattenSections 를 안 쓰는가: JSON 에서 막 파싱한 값이라 `children` 이 배열이 아니거나
+ * 요소가 객체가 아닐 수 있는데 flattenSections 는 배열이라 가정해 던진다. 여기서는 배열인
+ * `children` 만 내려가고, 객체이면서 `key` 가 문자열인 요소만 수집한다.
+ */
+function collectSectionKeys(items: unknown, keys: string[] = []): string[] {
+  if (!Array.isArray(items)) return keys;
+  for (const item of items) {
+    if (typeof item !== 'object' || item === null) continue;
+    const { key, children } = item as { key?: unknown; children?: unknown };
+    if (typeof key === 'string') keys.push(key);
+    collectSectionKeys(children, keys);
+  }
+  return keys;
+}
+
+/** 이 key 를 쓰는 섹션이 트리 전체에 둘 이상인가 — 저장 검사의 중복 규칙(#361)을 Key 칸 오류에도 쓴다(WD-1992) */
+export function isDuplicateSectionKey(key: string, sections: TemplateSection[]): boolean {
+  return collectSectionKeys(sections).filter((k) => k === key).length > 1;
+}
+
+/**
  * JSON 편집기 「섹션 추가」가 쓸 새 key 를 **트리 전체**에서 겹치지 않게 고른다 (WD-1636).
  *
  * 왜 트리 전체인가: 저장 시 validateSectionKeys 가 그룹 하위까지 중복을 검사하므로, 최상위만
  * 보고 key 를 고르면 그룹 하위의 같은 key 와 겹쳐 저장이 막힌다. 이름 규칙은 그대로다
  * (`<baseKey>` 먼저, 겹치면 `<baseKey>_1`, `_2` …).
  *
- * 왜 flattenSections 를 안 쓰는가: JSON 에서 막 파싱한 값이라 `children` 이 배열이 아니거나
- * 요소가 객체가 아닐 수 있는데 flattenSections 는 배열이라 가정해 던진다. 여기서는 배열인
- * `children` 만 내려가고, 객체이면서 `key` 가 문자열인 요소만 수집한다.
- *
  * @param baseKey 섹션 종류의 기본 key
  * @param sections 파싱한 JSON 의 `sections` 값 (배열이 아니면 빈 트리로 본다)
  */
 export function nextAvailableSectionKey(baseKey: string, sections: unknown): string {
-  const used = new Set<string>();
-
-  function collect(items: unknown): void {
-    if (!Array.isArray(items)) return;
-    for (const item of items) {
-      if (typeof item !== 'object' || item === null) continue;
-      const { key, children } = item as { key?: unknown; children?: unknown };
-      if (typeof key === 'string') used.add(key);
-      collect(children);
-    }
-  }
-  collect(sections);
+  const used = new Set(collectSectionKeys(sections));
 
   let key = baseKey;
   let counter = 1;
@@ -478,6 +494,23 @@ export function nextAvailableSectionKey(baseKey: string, sections: unknown): str
 /** 섹션 Key 허용 형식 — 영문 소문자로 시작, 이후 소문자/숫자/밑줄 */
 const SECTION_KEY_PATTERN = /^[a-z][a-z0-9_]*$/;
 
+/** 섹션 Key 형식이 맞는가 — 문자열이 아닌 값(없음·숫자)은 정규식이 문자열로 바꿔 통과시키므로 먼저 막는다 */
+export function isValidSectionKey(key: unknown): boolean {
+  return typeof key === 'string' && SECTION_KEY_PATTERN.test(key);
+}
+
+/**
+ * 저장을 막는 섹션 문제 하나 — 토스트 문구와 그 문제가 난 섹션·칸을 함께 담는다.
+ * 왜 묶나: 문구와 위치를 따로 구하면 토스트가 말하는 섹션과 초점이 가는 섹션이 어긋날 수 있다(WD-1992 리뷰 후속).
+ */
+export interface SectionProblem {
+  message: string;
+  /** 문제 섹션의 루트부터의 인덱스 경로 */
+  path: number[];
+  /** 고칠 수 있는 빌더 칸 — 빌더의 칸으로 고칠 수 없는 문제(형태·타입)는 null */
+  field: 'label' | 'key' | null;
+}
+
 /**
  * 섹션 Key의 형식·유일성을 **트리 전역**에서 검증한다 (#361).
  *
@@ -488,44 +521,41 @@ const SECTION_KEY_PATTERN = /^[a-z][a-z0-9_]*$/;
  * @returns 문제가 없으면 null, 있으면 사용자에게 보여줄 오류 메시지
  */
 export function validateSectionKeys(sections: TemplateSection[]): string | null {
-  // 형태 검사(객체 아닌 섹션·배열 아닌 children·알 수 없는 타입)를 먼저 한 곳(validateSectionShape)에서 한다 —
+  return findKeyProblem(sections)?.message ?? null;
+}
+
+/** validateSectionKeys 의 본체 — 첫 문제를 위치와 함께 돌려준다 */
+function findKeyProblem(sections: TemplateSection[]): SectionProblem | null {
+  // 형태 검사(객체 아닌 섹션·배열 아닌 children·알 수 없는 타입)를 먼저 한 곳(findShapeProblem)에서 한다 —
   // 저장·탭 전환·편집기 아래 안내가 같은 순서(형태 → key)·같은 문구를 보이게 (WD-1626, WD-1625 와 합침)
-  const shapeError = validateSectionShape(sections);
-  if (shapeError) return shapeError;
+  const shapeProblem = findShapeProblem(sections);
+  if (shapeProblem) return shapeProblem;
 
   const seen = new Set<string>();
-  let error: string | null = null;
 
   // 어느 그룹 하위인지 알려주기 위해 조상 라벨을 누적하며 순회한다
-  function walk(items: TemplateSection[], trail: string[]): void {
-    for (const item of items) {
-      if (error) return;
+  function walk(items: TemplateSection[], parentPath: number[], trail: string[]): SectionProblem | null {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
       // 조상 경로 안내는 오류가 날 때만 만든다 — 입력마다 렌더 중 도는 검사라 정상 트리에서 매 항목 join 하지 않게
       const where = (): string => (trail.length > 0 ? ` (${trail.join(' > ')} 하위)` : '');
-      // 문자열이 아닌 key(없음·숫자 5 등)는 정규식이 문자열로 바꿔 통과시키므로 먼저 막는다 —
-      // 「"undefined"가 올바르지 않습니다」처럼 읽히지 않게 따로 안내한다
-      if (typeof item.key !== 'string') {
-        error = `섹션 Key가 없거나 문자열이 아닙니다${where()}. 영문 소문자, 숫자, 밑줄로 된 문자열을 넣으세요.`;
-        return;
+      const problem = (message: string): SectionProblem => ({ message, path: [...parentPath, i], field: 'key' });
+      // key 가 없거나 문자열이 아닌 섹션은 위 형태 검사가 이미 막았다
+      if (!isValidSectionKey(item.key)) {
+        return problem(`섹션 Key "${item.key}"가 올바르지 않습니다${where()}. 영문 소문자, 숫자, 밑줄만 사용하세요.`);
       }
-      if (!SECTION_KEY_PATTERN.test(item.key)) {
-        error = `섹션 Key "${item.key}"가 올바르지 않습니다${where()}. 영문 소문자, 숫자, 밑줄만 사용하세요.`;
-        return;
-      }
-      if (seen.has(item.key)) {
-        error = `섹션 Key가 중복되었습니다: "${item.key}"${where()}`;
-        return;
-      }
+      if (seen.has(item.key)) return problem(`섹션 Key가 중복되었습니다: "${item.key}"${where()}`);
       seen.add(item.key);
-      // children 형태는 위 validateSectionShape 가 이미 봤다(null·undefined 는 없는 것)
+      // children 형태도 형태 검사가 이미 봤다(null·undefined 는 없는 것)
       if (Array.isArray(item.children) && item.children.length > 0) {
-        walk(item.children, [...trail, item.label ?? item.key]);
+        const found = walk(item.children, [...parentPath, i], [...trail, sectionText(item.label).trim() || item.key]);
+        if (found) return found;
       }
     }
+    return null;
   }
 
-  walk(sections, []);
-  return error;
+  return walk(sections, [], []);
 }
 
 /**
@@ -535,67 +565,46 @@ export function validateSectionKeys(sections: TemplateSection[]): string | null 
  * @returns 문제 있으면 "섹션 \"...\"..." 메시지, 없으면 null
  */
 export function validateSectionShape(sections: unknown[]): string | null {
-  let error: string | null = null;
+  return findShapeProblem(sections)?.message ?? null;
+}
 
-  function walk(items: unknown[], trail: string[]): void {
+/** validateSectionShape 의 본체 — 첫 문제를 위치와 함께 돌려준다. 빠진 key 만 빌더 칸(Key)으로 고칠 수 있다 */
+function findShapeProblem(sections: unknown[]): SectionProblem | null {
+  function walk(items: unknown[], parentPath: number[], trail: string[]): SectionProblem | null {
     for (let i = 0; i < items.length; i++) {
-      if (error) return;
       const item = items[i];
-      const where = ` (${trail.length > 0 ? `${trail.join(' > ')} 하위, ` : ''}${i + 1}번째 섹션)`;
+      const where = (): string => ` (${trail.length > 0 ? `${trail.join(' > ')} 하위, ` : ''}${i + 1}번째 섹션)`;
+      const problem = (message: string, field: SectionProblem['field'] = null): SectionProblem => ({
+        message,
+        path: [...parentPath, i],
+        field,
+      });
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        error = `섹션 형식이 올바르지 않습니다${where}.`;
-        return;
+        return problem(`섹션 형식이 올바르지 않습니다${where()}.`);
       }
       const section = item as TemplateSection;
       const key = typeof section.key === 'string' ? section.key.trim() : '';
-      const label = typeof section.label === 'string' ? section.label.trim() : '';
-      if (!key) {
-        error = `섹션 Key가 없습니다${where}.`;
-        return;
-      }
+      if (!key) return problem(`섹션 Key가 없습니다${where()}.`, 'key');
       if (section.children !== undefined && section.children !== null && !Array.isArray(section.children)) {
-        error = `섹션 "${key}"의 하위 섹션(children)은 목록이어야 합니다${where}.`;
-        return;
+        return problem(`섹션 "${key}"의 하위 섹션(children)은 목록이어야 합니다${where()}.`);
       }
       if (section.type !== undefined && section.type !== null && !getSectionTypeDef(section.type)) {
-        error = `섹션 "${key}"${where}의 타입 "${section.type}"은(는) 알 수 없는 타입입니다.`;
-        return;
+        return problem(`섹션 "${key}"${where()}의 타입 "${section.type}"은(는) 알 수 없는 타입입니다.`);
       }
       if (Array.isArray(section.children) && section.children.length > 0) {
-        walk(section.children, [...trail, label || key]);
+        const found = walk(section.children, [...parentPath, i], [...trail, sectionText(section.label).trim() || key]);
+        if (found) return found;
       }
     }
+    return null;
   }
 
-  walk(sections, []);
-  return error;
+  return walk(sections, [], []);
 }
 
 /** 섹션 이름(label)이 비었는가 — 공백만 있어도, 문자열이 아니어도 빈 것 */
 export function isBlankSectionLabel(label: unknown): boolean {
-  return typeof label !== 'string' || !label.trim();
-}
-
-/**
- * 트리 순서(부모 → 하위)로 이름이 빈 첫 섹션을 찾는다 — 저장 오류 문구와 초점 이동이 같은 섹션을 가리키도록
- * 순회를 한 곳에 둔다(WD-1992). 형태 검사(validateSectionShape)를 통과한 트리에만 부른다.
- * @returns 그 섹션, 루트부터의 인덱스 경로, 조상 이름들. 없으면 null
- */
-function findFirstBlankLabel(
-  items: TemplateSection[],
-  parentPath: number[] = [],
-  trail: string[] = [],
-): { section: TemplateSection; path: number[]; trail: string[] } | null {
-  for (let i = 0; i < items.length; i++) {
-    const section = items[i];
-    const path = [...parentPath, i];
-    if (isBlankSectionLabel(section.label)) return { section, path, trail };
-    if (section.children && section.children.length > 0) {
-      const found = findFirstBlankLabel(section.children, path, [...trail, section.label.trim()]);
-      if (found) return found;
-    }
-  }
-  return null;
+  return !sectionText(label).trim();
 }
 
 /**
@@ -605,34 +614,35 @@ function findFirstBlankLabel(
  * @returns 문제 있으면 "섹션 \"...\"의 라벨이 비었습니다" / "알 수 없는 타입" 메시지, 없으면 null
  */
 export function validateSectionLabelAndType(sections: TemplateSection[]): string | null {
-  const shapeError = validateSectionShape(sections);
-  if (shapeError) return shapeError;
-
-  const blank = findFirstBlankLabel(sections);
-  if (!blank) return null;
-
-  const { section, path, trail } = blank;
-  const where = ` (${trail.length > 0 ? `${trail.join(' > ')} 하위, ` : ''}${path[path.length - 1] + 1}번째 섹션)`;
-  const key = typeof section.key === 'string' ? section.key.trim() : '';
-  return key ? `섹션 "${key}"${where}의 이름(label)이 비어 있습니다.` : `섹션 Key가 없습니다${where}.`;
+  return findLabelProblem(sections)?.message ?? null;
 }
 
-/**
- * 저장을 막는 이름 오류가 난 첫 섹션의 인덱스 경로(validateSectionLabelAndType 과 같은 순회).
- * 저장 검사(checkSectionsForSave)가 형태 → 이름 → key 순이라는 데 기댄다 — 그 순서를 바꾸면 여기도 함께 바꾼다.
- * 형태 오류가 먼저이거나 빈 이름이 없으면 null. 던지지 않는다 — 수만 단계 중첩의 RangeError 는 null 로 본다
- * (그때 저장 안내는 SECTION_CHECK_FAILED_MESSAGE 라 데려갈 섹션이 없다).
- */
-export function findBlankLabelPath(sections: TemplateSection[]): number[] | null {
-  try {
-    if (validateSectionShape(sections)) return null;
-    return findFirstBlankLabel(sections)?.path ?? null;
-  } catch {
+/** validateSectionLabelAndType 의 본체 — 첫 문제를 위치와 함께 돌려준다 */
+function findLabelProblem(sections: TemplateSection[]): SectionProblem | null {
+  const shapeProblem = findShapeProblem(sections);
+  if (shapeProblem) return shapeProblem;
+
+  // 트리 순서(부모 → 하위)로 이름이 빈 첫 섹션을 찾는다
+  function walk(items: TemplateSection[], parentPath: number[], trail: string[]): SectionProblem | null {
+    for (let i = 0; i < items.length; i++) {
+      const section = items[i];
+      const path = [...parentPath, i];
+      if (isBlankSectionLabel(section.label)) {
+        const where = ` (${trail.length > 0 ? `${trail.join(' > ')} 하위, ` : ''}${i + 1}번째 섹션)`;
+        return { message: `섹션 "${section.key.trim()}"${where}의 이름(label)이 비어 있습니다.`, path, field: 'label' };
+      }
+      if (section.children && section.children.length > 0) {
+        const found = walk(section.children, path, [...trail, section.label.trim()]);
+        if (found) return found;
+      }
+    }
     return null;
   }
+
+  return walk(sections, [], []);
 }
 
-/** checkSectionKeys·checkSectionLabelAndType 이 검사 중 예외(중첩이 너무 깊어 RangeError 등)를 만났을 때 보여줄 안내 문구 */
+/** checkSectionKeys·findSaveProblem 이 검사 중 예외(중첩이 너무 깊어 RangeError 등)를 만났을 때 보여줄 안내 문구 */
 export const SECTION_CHECK_FAILED_MESSAGE =
   '섹션 구조를 검사하지 못했습니다 — 중첩이 너무 깊거나 형식이 올바르지 않습니다.';
 
@@ -643,7 +653,11 @@ export const SECTION_CHECK_FAILED_MESSAGE =
  * 던지면 안내 문구를 오류로 돌려 호출부가 같은 방식으로 막게 한다.
  */
 export function checkSectionKeys(sections: TemplateSection[]): string | null {
-  return runSectionCheck(validateSectionKeys, sections);
+  try {
+    return validateSectionKeys(sections);
+  } catch {
+    return SECTION_CHECK_FAILED_MESSAGE;
+  }
 }
 
 /**
@@ -652,22 +666,17 @@ export function checkSectionKeys(sections: TemplateSection[]): string | null {
  * 형태 검사를 key 검사 앞에 두는 까닭은 형태 오류를 key 검사가 먼저 삼키면 안내에 닿지 못해서다(WD-1625).
  */
 export function checkSectionsForSave(sections: TemplateSection[]): string | null {
-  return checkSectionLabelAndType(sections) ?? checkSectionKeys(sections);
+  return findSaveProblem(sections)?.message ?? null;
 }
 
 /**
- * validateSectionLabelAndType(형태 → 라벨·타입)을 던지지 않게 감싼다 — 저장 때 부른다.
- * 왜: 형태·라벨 검사도 재귀라 수만 단계 중첩이면 RangeError 를 던져 화면이 무너진다(WD-1626 리뷰).
+ * checkSectionsForSave 와 같은 검사를 하되 문제 섹션의 위치·칸도 함께 돌려준다 — 저장이 막히면 그 칸으로 데려가려고(WD-1992).
+ * 검사가 던지면(중첩이 너무 깊음) 데려갈 섹션이 없으므로 field 는 null 이다.
  */
-export function checkSectionLabelAndType(sections: TemplateSection[]): string | null {
-  return runSectionCheck(validateSectionLabelAndType, sections);
-}
-
-/** 섹션 검사 함수를 부르고, 던지면 SECTION_CHECK_FAILED_MESSAGE 로 바꾼다 */
-function runSectionCheck(check: (sections: TemplateSection[]) => string | null, sections: TemplateSection[]): string | null {
+export function findSaveProblem(sections: TemplateSection[]): SectionProblem | null {
   try {
-    return check(sections);
+    return findLabelProblem(sections) ?? findKeyProblem(sections);
   } catch {
-    return SECTION_CHECK_FAILED_MESSAGE;
+    return { message: SECTION_CHECK_FAILED_MESSAGE, path: [], field: null };
   }
 }

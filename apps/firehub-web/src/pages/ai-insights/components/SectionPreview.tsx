@@ -3,7 +3,7 @@ import { ChartLine, Lightbulb, TriangleAlert } from 'lucide-react';
 import type { TemplateSection } from '@/api/proactive';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
-import { getSectionTypeDef } from '@/lib/template-section-types';
+import { getSectionTypeDef, sectionText } from '@/lib/template-section-types';
 
 import { SectionTypeIcon } from './SectionTypeIcon';
 
@@ -200,7 +200,7 @@ function renderSection(section: TemplateSection, index: number, depth = 0): Reac
         {/* 그룹 헤더 */}
         <div className={`flex items-center gap-2 py-1.5 px-2 rounded border-l-3 ${def?.color ?? 'border-l-violet-500'} bg-muted mb-2`}>
           <SectionTypeIcon def={def} />
-          <span className="text-sm font-semibold flex-1">{section.label || '그룹'}</span>
+          <span className="text-sm font-semibold flex-1">{sectionText(section.label) || '그룹'}</span>
           {section.required && <span className="w-1.5 h-1.5 rounded-full bg-warning shrink-0" title="필수 섹션" />}
           <Badge variant="outline" className="text-[10px]">group</Badge>
         </div>
@@ -232,7 +232,7 @@ function renderSection(section: TemplateSection, index: number, depth = 0): Reac
       {/* 섹션 헤더: 아이콘, 레이블, 필수 표시, 타입 뱃지 */}
       <div className="flex items-center gap-2">
         <SectionTypeIcon def={def} />
-        <span className="text-sm flex-1 font-medium">{section.label}</span>
+        <span className="text-sm flex-1 font-medium">{sectionText(section.label)}</span>
         {section.required && (
           <span className="w-1.5 h-1.5 rounded-full bg-warning shrink-0" title="필수 섹션" />
         )}

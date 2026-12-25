@@ -223,3 +223,45 @@ test.describe('리포트 양식 저장 — 빈 Label 칸으로 초점 (WD-1992)'
     await expect(labelInput).toBeInViewport();
   });
 });
+
+/**
+ * 겹친 Key 로 저장이 막히면 그 섹션의 Key 칸으로 간다 (WD-1992 리뷰 후속) — 초점과 「칸·오류가 화면 안에 보임」을 잰다.
+ */
+test.describe('리포트 양식 저장 — 겹친 Key 칸으로 초점 (WD-1992 리뷰 후속)', () => {
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    test(`접힌 그룹 안 겹친 Key 로 간다 (${viewport.width}px)`, { tag: ['@input'] }, async ({ authenticatedPage: page }) => {
+      await page.setViewportSize(viewport);
+      const template = createTemplate({
+        id: 106,
+        name: '겹친 Key 템플릿',
+        builtin: false,
+        sections: [
+          createTemplateSection({ key: 'summary', label: '요약' }),
+          createTemplateSection({ key: 'grp', type: 'group', label: '묶음', children: [createTemplateSection({ key: 'summary', label: '하위 요약' })] }),
+        ],
+      });
+      await mockApi(page, 'GET', '/api/v1/proactive/templates/106', template);
+      await mockApi(page, 'GET', '/api/v1/proactive/templates', [template]);
+      await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+      const putCapture = await mockApi(page, 'PUT', '/api/v1/proactive/templates/106', template, { capture: true });
+
+      await page.goto('/ai-insights/templates/106');
+      await expect(page.getByRole('heading', { name: '겹친 Key 템플릿' })).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: '편집' }).click();
+      await page.getByRole('button', { name: '묶음 접기' }).click();
+      const rows = page.getByTestId('section-tree-item');
+      await expect(rows).toHaveCount(2);
+
+      await page.getByRole('button', { name: '저장', exact: true }).press('Enter');
+
+      await expect(page.locator('[data-sonner-toast]')).toHaveText(/섹션 Key가 중복되었습니다: "summary" \(묶음 하위\)/);
+      await expect(rows).toHaveCount(3);
+      await expect(rows.nth(2)).toHaveAttribute('aria-pressed', 'true');
+      const keyInput = page.getByLabel('Key', { exact: true });
+      await expect(keyInput).toBeFocused();
+      await expect(keyInput).toBeInViewport();
+      await expect(page.getByText('다른 섹션과 겹치는 Key입니다.')).toBeInViewport();
+      expect(putCapture.requests).toHaveLength(0);
+    });
+  }
+});
