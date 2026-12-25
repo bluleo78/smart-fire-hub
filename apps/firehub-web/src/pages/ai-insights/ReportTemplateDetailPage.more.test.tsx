@@ -1958,3 +1958,111 @@ describe('저장·만들기를 기다리는 동안 입력 잠금 (WD-1932)', () 
     expect(view.location()).toBe(location);
   });
 });
+
+describe('빌더의 빈 Label — 오류 표시와 초점 (WD-1992)', () => {
+  const ERROR = '이름(label)을 입력하세요.';
+  const labelInput = () => screen.getByLabelText('Label', { exact: true });
+  const rows = () => screen.getAllByTestId('section-tree-item');
+  /** n번째 섹션 행이 선택되고 Label 칸이 invalid 상태로 초점을 받았는지 */
+  async function expectAtLabelOfRow(n: number) {
+    await waitFor(() => expect(labelInput()).toHaveFocus());
+    expect(rows().map((r) => r.getAttribute('aria-pressed'))).toEqual(rows().map((_, i) => String(i === n)));
+    expect(labelInput()).toHaveAttribute('aria-invalid', 'true');
+  }
+
+  /** 새 양식 화면에서 이름을 채우고 Text 섹션을 count 개 더한다 — 마지막 섹션이 선택된 채다 */
+  async function newWithSections(count: number) {
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(createTemplate({ id: 110, builtin: false })));
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), '빈 라벨');
+    for (let i = 0; i < count; i++) {
+      await view.user.click(screen.getByRole('button', { name: '섹션 추가' }));
+      await view.user.click(await screen.findByRole('menuitem', { name: 'Text' }));
+    }
+    const create = () => view.user.click(screen.getByRole('button', { name: '만들기' }));
+    return { ...view, post, create };
+  }
+
+  it('Label 을 비우면(공백만 포함) 저장 전에도 칸 아래에 오류가 보이고, 채우면 사라진다', async () => {
+    const { user } = await newWithSections(1);
+    const expectValid = () => {
+      expect(screen.queryByText(ERROR)).not.toBeInTheDocument();
+      expect(labelInput()).not.toHaveAttribute('aria-invalid', 'true');
+      expect(labelInput()).not.toHaveAttribute('aria-describedby');
+    };
+    expectValid();
+
+    for (const blank of ['', '   ']) {
+      await user.clear(labelInput());
+      if (blank) await user.type(labelInput(), blank);
+      expect(labelInput()).toHaveAttribute('aria-invalid', 'true');
+      expect(labelInput()).toHaveAccessibleDescription(ERROR);
+
+      await user.type(labelInput(), '요약');
+      expectValid();
+    }
+  });
+
+  it('다른 섹션을 고른 채 만들기를 누르면 막고, 빈 섹션을 골라 Label 칸에 초점을 준다 — 여럿이면 트리 순서대로', async () => {
+    const { user, post, create } = await newWithSections(2);
+    for (const row of [rows()[0], rows()[1]]) {
+      await user.click(row);
+      await user.clear(labelInput());
+    }
+
+    await create();
+    await findToast('섹션 "text_1" (1번째 섹션)의 이름(label)이 비어 있습니다.');
+    await expectAtLabelOfRow(0);
+
+    // 고치고 다시 누르면 다음 빈 섹션으로 간다
+    await user.type(labelInput(), '첫째');
+    await create();
+    await expectAtLabelOfRow(1);
+    await expectNoRequest(post.calls);
+  });
+
+  it('이미 고른 섹션이 빈 섹션이면 선택은 그대로 두고 Label 칸에 초점만 준다', async () => {
+    const { user, post, create } = await newWithSections(1);
+    await user.clear(labelInput());
+
+    await create();
+
+    await expectAtLabelOfRow(0);
+    await expectNoRequest(post.calls);
+  });
+
+  it('label 이 아예 없는 섹션으로 가도 앞서 고른 섹션의 이름이 칸에 남지 않는다', async () => {
+    const { user } = await openEditor(112, 'label 없는 양식', {
+      sections: [createTemplateSection({ key: 'a', label: '요약' }), { key: 'b', type: 'text' } as never],
+    });
+    await user.click(rows()[0]);
+    expect(labelInput()).toHaveValue('요약');
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await expectAtLabelOfRow(1);
+    expect(labelInput()).toHaveValue('');
+  });
+
+  it('key 가 같은 두 섹션 중 뒤의 것만 비면 뒤의 행이 선택된다', async () => {
+    const put = captureRequests('put', '/proactive/templates/111', () => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' }));
+    const { user } = await openEditor(
+      111,
+      '겹친 key 양식',
+      {
+        sections: [
+          createTemplateSection({ key: 'dup', label: '앞 섹션' }),
+          createTemplateSection({ key: 'dup', label: '' }),
+        ],
+      },
+      { handlers: [put.handler] },
+    );
+    await user.click(rows()[0]);
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await expectAtLabelOfRow(1);
+    await expectNoRequest(put.calls);
+  });
+});

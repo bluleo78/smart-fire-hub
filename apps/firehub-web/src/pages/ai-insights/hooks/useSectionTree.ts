@@ -234,6 +234,20 @@ export function useSectionTree(initialSections: TemplateSection[]) {
     });
   }, []);
 
+  // 그 경로의 행이 보이도록 접힌 조상 그룹만 편다 — 저장이 막힌 섹션으로 데려갈 때 쓴다(WD-1992).
+  // 그 행 자신과 다른 그룹의 접힘은 그대로 둔다.
+  const expandAncestors = useCallback((path: number[]) => {
+    const ancestorIds = path.slice(0, -1).flatMap((_, i) => {
+      const node = getAtPath(latestSections.current, path.slice(0, i + 1));
+      return node ? [rowIdOf(node)] : [];
+    });
+    setCollapsedRowIds((prev) => {
+      // 펼 것이 없으면 같은 Set 을 돌려 다시 그리지 않는다
+      if (!ancestorIds.some((id) => prev.has(id))) return prev;
+      return new Set([...prev].filter((id) => !ancestorIds.includes(id)));
+    });
+  }, []);
+
   return {
     sections,
     setSections,
@@ -245,6 +259,7 @@ export function useSectionTree(initialSections: TemplateSection[]) {
     updateSection,
     moveSection,
     toggleCollapsed,
+    expandAncestors,
     collapsedRowIds,
     flatItems,
   };
