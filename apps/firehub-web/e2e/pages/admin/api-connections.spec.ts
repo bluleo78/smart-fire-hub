@@ -599,6 +599,40 @@ test.describe('API 연결 페이지', () => {
       await expect(dialog).toBeVisible();
     });
   }
+
+  // @input — 삭제한 버튼이 사라진 뒤의 초점 이동과 키보드 자동 반복은 실제 브라우저에서만 재현된다
+  test('추가 헤더 행을 Enter 로 지우면 초점이 이웃 삭제 버튼·「헤더 추가」에 남고, 자동 반복은 더 지우거나 만들지 않는다 (WD-1984)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupApiConnectionListMocks(page);
+    await page.goto('/admin/api-connections');
+    const dialog = await openFilledCreateDialog(page, '헤더 초점 연결');
+    const addButton = dialog.getByRole('button', { name: '헤더 추가' });
+    await addButton.click();
+    await addButton.click();
+    const removeButtons = dialog.getByRole('button', { name: /^추가 헤더 \d+ 삭제$/ });
+    const firstRemove = dialog.getByRole('button', { name: '추가 헤더 1 삭제' });
+    await expect(removeButtons).toHaveCount(2);
+
+    await firstRemove.focus();
+    await page.keyboard.down('Enter');
+    await expect(removeButtons).toHaveCount(1);
+    await expect(firstRemove).toBeFocused();
+    // up 없이 거듭하면 event.repeat 인 keydown 이 된다 — 옮겨 간 삭제 버튼이 남은 행을 지우면 안 된다
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await expect(removeButtons).toHaveCount(1);
+    await expect(firstRemove).toBeFocused();
+    await page.keyboard.up('Enter');
+
+    // 마지막 행을 지운 Enter 를 누른 채여도 「헤더 추가」가 행을 다시 만들지 않는다
+    await page.keyboard.down('Enter');
+    await expect(removeButtons).toHaveCount(0);
+    await expect(addButton).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(removeButtons).toHaveCount(0);
+    await expect(addButton).toBeFocused();
+  });
 });
 
 /**
