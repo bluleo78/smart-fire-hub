@@ -12,6 +12,7 @@ import com.smartfirehub.graphreview.dto.LostEvidenceCleanupResponse;
 import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
+import com.smartfirehub.graphreview.exception.ReviewPropertyChangedException;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.ontology.OntologyRules;
@@ -1362,6 +1363,8 @@ public class ReviewItemService {
    * 사람이 본 속성 정의(shown)와 지금 정의(now)가 다르면 409(WD-1927). 단위가 만원에서 원으로 바뀐 속성에 옛 단위로 쓴 값이 조용히 저장되는 일을 막는다.
    * shown 이 없는 요청은 비교하지 않는다. now 는 저장에 쓸 값 그대로다 — 지금 정의를 찾지 못하는 옛 형식 키는 화면에도 등록 때 값이 보이므로 그 값이 온다. 단위는
    * 지금 타입이 number 일 때만 보고(다른 타입은 화면에 단위가 없다), 빈 값·공백은 없음과 같다.
+   *
+   * <p>이 409 에만 코드를 싣는다(WD-1935) — AI 승인 도구가 이것만 가려내, 지금 정의를 뺀 「목록을 다시 조회하라」 안내로 바꾼다.
    */
   private static void requireShownDefinition(CurrentProperty shown, CurrentProperty now) {
     if (shown == null) return;
@@ -1373,7 +1376,7 @@ public class ReviewItemService {
             || Objects.equals(unit, TextRules.textOrNull(TextRules.strip(shown.unit()))))) {
       return;
     }
-    throw new IllegalStateException(
+    throw new ReviewPropertyChangedException(
         "확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다. 지금 정의는 「"
             + now.name()
             + "」("

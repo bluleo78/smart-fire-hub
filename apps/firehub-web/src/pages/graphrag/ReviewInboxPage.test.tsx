@@ -1326,7 +1326,8 @@ describe('확인하는 사이 바뀐 속성 정의 (WD-1927)', () => {
       count += 1;
       if (count > 1) return createPropertyReviewItem({ status: 'approved' });
       holder.items = [createPropertyReviewItem({ payload: PAYLOAD, currentProperty: { name: '손해액', dataType: 'number', unit: '원' } })];
-      return errorResponse(409, message);
+      // 실제 서버 응답처럼 기계용 코드를 함께 싣는다 — 화면은 코드가 있어도 서버 문구를 그대로 보인다(WD-1935).
+      return HttpResponse.json({ status: 409, message, code: 'REVIEW_PROPERTY_CHANGED' }, { status: 409 });
     });
     const view = renderInbox([simpleList(holder).handler, approve.handler]);
 
