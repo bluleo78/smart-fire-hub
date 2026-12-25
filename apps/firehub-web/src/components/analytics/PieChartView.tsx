@@ -14,6 +14,7 @@ import {
   groupSmallPieSlices,
   type PieLegendItem,
   type PieSlice,
+  pieSliceName,
   splitPieData,
 } from './chart-derived-data';
 import { HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
@@ -51,9 +52,10 @@ const PADDING_MAX_CATEGORIES = 45;
 function PieLegendList({ items, palette }: { items: PieLegendItem[]; palette: readonly string[] }) {
   return (
     <ul className="recharts-default-legend" style={{ padding: 0, margin: 0, textAlign: 'center' }}>
-      {items.map((item) => (
+      {items.map((item, index) => (
         <li
-          key={`${item.name}-${item.colorIndex}`}
+          // 이름과 색 칸이 같은 항목이 여럿일 수 있어(빈 이름·색 돌려쓰기) 순번으로 가른다(WD-1945)
+          key={index}
           className="recharts-legend-item"
           style={{ display: 'inline-block', marginRight: 10 }}
         >
@@ -127,16 +129,15 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
   const showManyNotice = !nothingToDraw && categoryCount > MANY_CATEGORY_THRESHOLD;
   // WD-852: 그릴 데이터·조각 색·범례를 한 메모로 만든다 — 렌더마다 새 배열이면 recharts 가 조각을 다시 그린다.
   // 항목이 많으면 groupSmallPieSlices(묶기 규칙은 그 함수 참고), 아니면 원래 행 그대로(legend null → recharts 기본 범례).
-  const { drawData, slices, legend } = useMemo(() => {
+  const { slices, legend } = useMemo(() => {
     if (!showManyNotice) {
       return {
-        drawData: pieData,
         slices: pieData.map((row, index): PieSlice => ({ row, colorIndex: index, isOther: false })),
         legend: null as PieLegendItem[] | null,
       };
     }
     const grouped = groupSmallPieSlices(pieData, nameKey, valueKey, total, palette.length);
-    return { drawData: grouped.slices.map((s) => s.row), slices: grouped.slices, legend: grouped.legend };
+    return { slices: grouped.slices, legend: grouped.legend };
   }, [showManyNotice, pieData, nameKey, valueKey, total, palette.length]);
   // 조각(Cell) 수백~천 개를 리사이즈 재렌더마다 다시 만들지 않게 메모한다. 기타는 회색 고정, 큰 조각은 colorIndex 칸의 팔레트 색.
   const cells = useMemo(
@@ -149,6 +150,18 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
         />
       )),
     [slices, palette],
+  );
+  // WD-1945: 조각 이름 — recharts 는 falsy 이름(NULL·''·0·false)을 값 컬럼 이름으로 대신하므로 문자열로 만들어 넘기고,
+  // 빈 이름은 「(비어 있음)」 으로 바꾼다(기본 범례·라벨·툴팁이 이 이름을 받는다). 행 데이터는 바꾸지 않는다.
+  // 렌더마다 새 배열이면 recharts 가 조각을 다시 그리므로 메모한다.
+  // 원래 행을 넘기지 않는 이유: recharts 는 행의 모든 컬럼을 조각·라벨 속성 위에 펼쳐, name·percent·fill·angle 같은 이름의 컬럼이 라벨을 덮는다.
+  const pieRows = useMemo(
+    () =>
+      slices.map(({ row }) => ({
+        sliceName: pieSliceName(row, nameKey),
+        sliceValue: row[valueKey] as number,
+      })),
+    [slices, nameKey, valueKey],
   );
   // 범례 content 는 묶음·팔레트가 같으면 같은 함수로 유지한다 — 렌더마다 새 함수면 recharts 범례가 매번 다시 그려진다.
   // 훅은 아래 조기 반환보다 앞에 둔다.
@@ -265,9 +278,9 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
                   <Pie
                     // WD-826: recharts Pie 는 조각 묶음 <g> 에 rootTabIndex(기본 0)를 붙여 숨긴 그림 안 Tab 정지점이 된다 — -1 로 끈다
                     rootTabIndex={-1}
-                    data={drawData}
-                    dataKey={valueKey}
-                    nameKey={nameKey}
+                    data={pieRows}
+                    dataKey="sliceValue"
+                    nameKey="sliceName"
                     cx="50%"
                     cy="50%"
                     innerRadius={isDonut ? 60 : 0}
@@ -279,10 +292,11 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
                     isAnimationActive={!showManyNotice}
                     // 조각이 1° 도 안 되면 기본 흰 테두리(1px)가 조각을 덮어 파이가 속 빈 고리처럼 보인다 — 많은 항목이면 테두리를 없앤다(WD-307).
                     stroke={showManyNotice ? 'none' : undefined}
+                    // WD-1945: 라벨은 recharts 가 그 조각에 준 이름·비율만 쓴다 — 데이터가 바뀐 첫 렌더에는 옛 조각으로 불려, 밖의 행·합계를 쓰면 없는 행을 읽거나 비율이 어긋난다.
                     label={
                       showSliceLabels
                         ? ({ name, percent }: { name?: string; percent?: number }) =>
-                            (percent ?? 0) > 0.05 ? `${name ?? ''} (${((percent ?? 0) * 100).toFixed(0)}%)` : ''
+                            (percent ?? 0) > 0.05 ? `${name} (${((percent ?? 0) * 100).toFixed(0)}%)` : ''
                         : false
                     }
                     labelLine={false}

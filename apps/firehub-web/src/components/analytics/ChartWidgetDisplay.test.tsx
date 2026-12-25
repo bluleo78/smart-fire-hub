@@ -8,10 +8,10 @@
  * 가려진 퍼널 단계의 hover 툴팁(@input), 키보드로 표 토글·표 영역에 닿고 스크롤(@input), 편집 모드 두 버튼의 겹침(@layout).
  * 숨긴 그림의 Tab 정지점 시험은 실제 Tab 이동이 아니라 tabindex·버튼 등 속성만 본다(Tab 순서 자체는 시험하지 않는다).
  */
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mockChartSize, mockOffsetSize, renderAnalytics } from '@/pages/analytics/analyticsTest.test-helpers';
 import type { ChartConfig, ChartType } from '@/types/analytics';
@@ -19,6 +19,7 @@ import type { ChartConfig, ChartType } from '@/types/analytics';
 import { createChart, createQueryResult, createWidget } from '../../../e2e/factories/analytics.factory';
 import { __widgetRenderQueueTestApi } from '../../lib/widget-render-queue';
 import { DashboardWidgetCard } from './DashboardWidgetCard';
+import { PieChartView } from './PieChartView';
 import { TableView } from './TableView';
 
 /** 차트 본체 svg(범례 아이콘 svg 와 구분) — e2e/fixtures/chart-selectors 와 같은 기준 */
@@ -152,6 +153,155 @@ describe.each([
     const empty = await screen.findByTestId('pie-empty-notice', {}, { timeout: 5000 });
     expect(empty.textContent).toBe('값의 합이 너무 커서 ' + label + ' 차트로 그릴 수 없습니다.');
     expect(document.querySelectorAll('.recharts-pie-sector')).toHaveLength(0);
+  });
+});
+
+describe.each(['PIE', 'DONUT'] as const)('%s 차트 — 빈 이름 (WD-1945)', (chartType) => {
+  it('이름이 NULL·빈 문자열인 조각은 범례·라벨에 (비어 있음) 으로 보인다', async () => {
+    pieWidget(chartType, [
+      { city: '서울', delta: 40 },
+      { city: null, delta: 25 },
+      { city: '', delta: 20 },
+      { city: '부산', delta: 15 },
+    ]);
+    await waitFor(() => expect(pieLabels()).toContain('(비어 있음) (25%)'), { timeout: 5000 });
+    expect(pieLabels()).toContain('(비어 있음) (20%)');
+    // recharts 는 falsy 이름을 값 컬럼 이름(delta)으로 대신한다 — NULL 행과 '' 행은 따로 두 항목이다
+    expect(legendTexts().filter((t) => t === '(비어 있음)')).toHaveLength(2);
+    expect(legendTexts()).not.toContain('delta');
+    // 툴팁도 같은 이름을 쓴다 — 조각에 마우스를 올리면 「이름 : 값」
+    const sectors = document.querySelectorAll('.recharts-pie-sector');
+    fireEvent.mouseEnter(sectors[1], { clientX: 400, clientY: 200 });
+    await waitFor(() => expect(document.querySelector('.recharts-tooltip-wrapper')?.textContent).toBe('(비어 있음) : 25'));
+  });
+
+  it('숫자 0·false 이름은 값 컬럼 이름이 아니라 그 값으로 보인다', async () => {
+    pieWidget(chartType, [
+      { city: 0, delta: 50 },
+      { city: false, delta: 30 },
+      { city: 1, delta: 20 },
+    ]);
+    await waitFor(() => expect(legendTexts()).toHaveLength(3), { timeout: 5000 });
+    expect([...legendTexts()].sort()).toEqual(['0', '1', 'false']);
+  });
+
+  it('이름 컬럼이 name 이어도 라벨에 빈 이름이 (비어 있음) 으로 보인다', async () => {
+    renderWidget({
+      chartType,
+      config: { xAxis: 'name', yAxis: ['delta'], showLegend: true },
+      result: result(['name', 'delta'], [
+        { name: '서울', delta: 40 },
+        { name: null, delta: 35 },
+        { name: '', delta: 25 },
+      ]),
+    });
+    await waitFor(() => expect(pieLabels()).toContain('서울 (40%)'), { timeout: 5000 });
+    expect(pieLabels()).toContain('(비어 있음) (35%)');
+    expect(pieLabels()).toContain('(비어 있음) (25%)');
+  });
+
+  it('행에 name 컬럼이 따로 있어도 라벨은 이름 축 컬럼 값을 쓴다', async () => {
+    renderWidget({
+      chartType,
+      config: PIE_CONFIG,
+      result: result(['city', 'name', 'delta'], [
+        { city: '서울', name: '다른 값', delta: 60 },
+        { city: '부산', name: '다른 값', delta: 40 },
+      ]),
+    });
+    await waitFor(() => expect(pieLabels()).toHaveLength(2), { timeout: 5000 });
+    expect(pieLabels()).toEqual(['서울 (60%)', '부산 (40%)']);
+  });
+
+  it('이름 컬럼이 fill 이어도 라벨에 조각 색이 아니라 이름이 보인다', async () => {
+    renderWidget({
+      chartType,
+      config: { xAxis: 'fill', yAxis: ['delta'], showLegend: true },
+      result: result(['fill', 'delta'], [
+        { fill: '서울', delta: 60 },
+        { fill: '부산', delta: 40 },
+      ]),
+    });
+    await waitFor(() => expect(pieLabels()).toHaveLength(2), { timeout: 5000 });
+    expect(pieLabels()).toEqual(['서울 (60%)', '부산 (40%)']);
+  });
+
+  it('조각이 다 그려진 뒤 새로고침으로 행이 줄어도 오류 없이 새 라벨이 보인다', async () => {
+    // recharts 는 데이터가 바뀐 첫 렌더에 새 라벨 함수를 옛 조각 목록으로 부른다 — 라벨이 새 행을 index 로 찾으면 줄어든 행에서 죽는다
+    const { rerender } = render(
+      <PieChartView
+        chartType={chartType}
+        config={PIE_CONFIG}
+        data={[
+          { city: '서울', delta: 40 },
+          { city: null, delta: 25 },
+          { city: '대구', delta: 20 },
+          { city: '부산', delta: 15 },
+        ]}
+        height={400}
+      />,
+    );
+    await waitFor(() => expect(pieLabels()).toHaveLength(4), { timeout: 5000 });
+    rerender(
+      <PieChartView
+        chartType={chartType}
+        config={PIE_CONFIG}
+        data={[
+          { city: '인천', delta: 70 },
+          { city: null, delta: 30 },
+        ]}
+        height={400}
+      />,
+    );
+    await waitFor(() => expect(pieLabels()).toEqual(['인천 (70%)', '(비어 있음) (30%)']), { timeout: 5000 });
+  });
+
+  it('행에 percent 컬럼이 있어도 라벨은 값으로 계산한 비율을 쓴다', async () => {
+    renderWidget({
+      chartType,
+      config: PIE_CONFIG,
+      result: result(['city', 'percent', 'delta'], [
+        { city: '서울', percent: 40, delta: 60 },
+        { city: '부산', percent: 0, delta: 40 },
+      ]),
+    });
+    await waitFor(() => expect(pieLabels()).toHaveLength(2), { timeout: 5000 });
+    expect(pieLabels()).toEqual(['서울 (60%)', '부산 (40%)']);
+  });
+
+  it('행에 라벨 글자의 모양 속성과 이름이 같은 컬럼이 있어도 라벨이 돌아가거나 깨지지 않는다', async () => {
+    // recharts 는 행의 컬럼을 라벨 <text> 속성까지 펼쳐 넘긴다 — angle·tooltipPayload 같은 컬럼이 라벨에 섞이면 안 된다
+    renderWidget({
+      chartType,
+      config: PIE_CONFIG,
+      result: result(['city', 'angle', 'tooltipPayload', 'delta'], [
+        { city: '서울', angle: 90, tooltipPayload: 'x', delta: 60 },
+        { city: '부산', angle: 45, tooltipPayload: 'y', delta: 40 },
+      ]),
+    });
+    await waitFor(() => expect(pieLabels()).toEqual(['서울 (60%)', '부산 (40%)']), { timeout: 5000 });
+    expect(document.querySelectorAll('.recharts-pie-labels text[transform]')).toHaveLength(0);
+  });
+
+  it('묶은 범례에 이름과 색이 같은 항목이 여럿이어도 key 가 겹치지 않는다', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      pieWidget(chartType, Array.from({ length: 60 }, () => ({ city: null, delta: 10 })));
+      await screen.findByTestId('pie-many-categories-notice', {}, { timeout: 5000 });
+      await waitFor(() => expect(legendTexts().filter((t) => t === '(비어 있음)')).toHaveLength(50), { timeout: 5000 });
+      expect(consoleError.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('항목이 50개를 넘어도 빈 이름이 (비어 있음) 으로 보인다', async () => {
+    pieWidget(chartType, [
+      { city: null, delta: 100 },
+      ...Array.from({ length: 50 }, (_, i) => ({ city: '지역' + (i + 1), delta: 10 })),
+    ]);
+    await screen.findByTestId('pie-many-categories-notice', {}, { timeout: 5000 });
+    await waitFor(() => expect(legendTexts().filter((t) => t === '(비어 있음)')).toHaveLength(1), { timeout: 5000 });
   });
 });
 
