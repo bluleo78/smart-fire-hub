@@ -13,7 +13,7 @@ import { grantPipelinePermissions, mockPipelineDeleteImpact, setupPipelineMocks 
 /**
  * 긴 이름 넘침 E2E (WD-632, WD-558 후속).
  *
- * 공백 없는 긴 작업명(서버 상한 200자)·템플릿명(상한 100자)은 줄바꿈 지점이 없어,
+ * 공백 없는 긴 작업명(서버 상한 200자)·템플릿명(상한 200자)은 줄바꿈 지점이 없어,
  * 그대로 두면 대화상자(grid) 칸을 내용 폭만큼 늘려 「삭제」 버튼을 대화상자·화면 밖으로 밀고,
  * 알림 패널 상세·작업 개요에서는 칸 밖으로 뻗어 잘린다. 확인·상세 화면은 이름을 전부 읽어야 하므로
  * 자르지 않고 칸 안에서 줄바꿈(overflow-wrap — 대화상자는 break-word 상속, 개별 요소는 wrap-anywhere, WD-648)되어야 한다.
@@ -25,8 +25,8 @@ import { grantPipelinePermissions, mockPipelineDeleteImpact, setupPipelineMocks 
 const VIEWPORT_WIDTH = 1280;
 /** 작업명 서버 상한(200자)을 꽉 채운 공백 없는 이름 */
 const LONG_JOB_NAME = 'A'.repeat(200);
-/** 템플릿명 상한(100자)을 꽉 채운 공백 없는 이름 */
-const LONG_TEMPLATE_NAME = 'T'.repeat(100);
+/** 템플릿명 상한(200자, WD-1991)을 꽉 채운 공백 없는 이름 */
+const LONG_TEMPLATE_NAME = 'T'.repeat(200);
 
 test.use({ viewport: { width: VIEWPORT_WIDTH, height: 800 } });
 
@@ -102,7 +102,7 @@ test.describe('긴 이름 넘침 (WD-632)', { tag: '@layout' }, () => {
     await expectWrapped(value);
   });
 
-  test('템플릿 삭제 확인 — 100자 템플릿명이 줄바꿈되고, 영향 작업 이름이 글머리표와 같은 줄에서 시작한다', async ({
+  test('템플릿 삭제 확인 — 200자 템플릿명이 줄바꿈되고, 영향 작업 이름이 글머리표와 같은 줄에서 시작한다', async ({
     authenticatedPage: page,
   }) => {
     await mockProactivePermissions(page);
