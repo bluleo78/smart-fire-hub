@@ -201,12 +201,32 @@ class SlackOAuthServiceTest {
     assertExchangeFailure("no_access_token");
   }
 
+  /** ok=true 여도 팀 ID 가 없거나 비면 빈 team_id 로 저장하지 않는다 — 어느 워크스페이스인지 모르는 설치다. */
+  @Test
+  void completeAuthorization_okWithoutTeamId_throwsExchangeFailure() {
+    ObjectNode withoutTeam = MAPPER.createObjectNode();
+    withoutTeam.put("ok", true);
+    withoutTeam.put("access_token", "xoxb-token");
+    ObjectNode blankTeamId = withoutTeam.deepCopy();
+    blankTeamId.putObject("team").put("id", " ");
+    // 조직 단위 설치는 team 이 null 로 온다
+    ObjectNode nullTeam = withoutTeam.deepCopy();
+    nullTeam.putNull("team");
+    when(slackApiClient.oauthV2Access(anyString(), anyString(), anyString(), anyString()))
+        .thenReturn(withoutTeam, blankTeamId, nullTeam);
+
+    assertExchangeFailure("no_team_id");
+    assertExchangeFailure("no_team_id");
+    assertExchangeFailure("no_team_id");
+  }
+
   /** 교환 뒤의 암호화 실패는 우리 쪽 결함이라 교환 실패로 감싸지 않는다 — 콜백이 500 으로 남긴다. */
   @Test
   void completeAuthorization_encryptFailure_isNotExchangeFailure() {
     ObjectNode oauthResp = MAPPER.createObjectNode();
     oauthResp.put("ok", true);
     oauthResp.put("access_token", "xoxb-token");
+    oauthResp.putObject("team").put("id", "T1");
     when(slackApiClient.oauthV2Access(anyString(), anyString(), anyString(), anyString()))
         .thenReturn(oauthResp);
     var failure = new IllegalStateException("key missing");

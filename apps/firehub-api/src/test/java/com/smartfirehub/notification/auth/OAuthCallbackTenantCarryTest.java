@@ -1,6 +1,7 @@
 package com.smartfirehub.notification.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
@@ -14,18 +15,21 @@ import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.controller.KakaoOAuthController;
 import com.smartfirehub.notification.auth.controller.SlackOAuthController;
 import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
+import com.smartfirehub.notification.repository.OAuthStateRepository.ConsumedState;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.ResponseEntity;
 
 /**
@@ -451,6 +455,32 @@ class OAuthCallbackTenantCarryTest extends IntegrationTestBase {
     assertFailurePage(slack, 500, "슬랙", "SLACK", "db detail");
     assertFailurePage(kakao, 500, "카카오", "KAKAO", "db detail");
     assertThat(TenantContext.get()).isNull();
+  }
+
+  /** 소속·권한을 확인하다 난 오류도 JSON 이 아니라 안내 페이지로 끝나고, 토큰은 교환하지 않는다(WD-2016 리뷰 후속). */
+  @Test
+  void callback_denialCheckFailure_rendersFailurePageWith500() {
+    var failingState = mock(OAuthStateService.class);
+    when(failingState.consume("slack-state"))
+        .thenReturn(Optional.of(new ConsumedState(userId, ChannelType.SLACK, tenantId)));
+    when(failingState.consume("kakao-state"))
+        .thenReturn(Optional.of(new ConsumedState(userId, ChannelType.KAKAO, tenantId)));
+    when(failingState.findConnectionDenial(any(), any()))
+        .thenThrow(new DataAccessResourceFailureException("db detail"));
+
+    TenantContext.clear();
+    var slack =
+        new SlackOAuthController(slackOAuthService, failingState)
+            .callback("auth-code", "slack-state", null);
+    var kakao =
+        new KakaoOAuthController(kakaoOAuthService, failingState)
+            .callback("auth-code", "kakao-state", null);
+
+    assertFailurePage(slack, 500, "슬랙", "SLACK", "db detail");
+    assertFailurePage(kakao, 500, "카카오", "KAKAO", "db detail");
+    assertThat(TenantContext.get()).isNull();
+    verify(slackOAuthService, never()).completeAuthorization(anyString(), anyLong());
+    verify(kakaoOAuthService, never()).completeAuthorization(anyLong(), anyString());
   }
 
   /** 실패 안내 페이지의 공통 형태 — HTML, 일반 문구, failed 알림, 창은 닫지 않고 내부 사유(hidden)는 없다. */
