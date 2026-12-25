@@ -121,9 +121,16 @@ describe('역할 상세 — 열람 등급 (화면 3)', () => {
     // 확인하기 전에는 저장하지 않는다 — 늦게 도착하는 요청까지 기다린 뒤 센다
     await sleep(100);
     expect(puts).toEqual([]);
-    await user.click(dialog.getByRole('button', { name: '낮추기' }));
+    // 닫힘 애니메이션 동안의 두 번째 클릭까지 보내도 저장은 한 번이다(WD-1974)
+    const lower = dialog.getByRole('button', { name: '낮추기' });
+    act(() => {
+      lower.click();
+      lower.click();
+    });
 
-    await waitFor(() => expect(puts).toEqual([{ securityLevelId: 1 }]));
+    await toast('열람 등급을 저장했습니다');
+    await sleep(100);
+    expect(puts).toEqual([{ securityLevelId: 1 }]);
   });
 
   it('선택을 바꾸면 새 선택의 미리보기가 올 때까지 저장이 막혀 이전 결과로 확인을 건너뛰지 않는다', async () => {
@@ -440,6 +447,52 @@ describe('역할 상세 — 권한 할당·접근 설명·제목 (WD-814·WD-106
     await user.click(screen.getByRole('button', { name: '권한 저장' }));
     await toast('권한이 저장되었습니다.');
     expect(roleServer.permissionPuts).toEqual([{ permissionIds: [1, 2, 3], expectedPermissionIds: [1, 2] }]);
+  });
+
+  it('저장 중에 더 바꾼 체크는 저장이 끝나도 남고, 다음 저장의 기준은 서버 값이다 (WD-1974)', async () => {
+    const gate = createGate();
+    const roleServer = createRoleServer();
+    // 첫 저장의 응답만 붙잡는다 — 요청은 가짜 서버가 처리한다(본문 없는 return 이면 다음 핸들러로 넘어간다)
+    const hold = http.put(`${API}/roles/3/permissions`, async () => {
+      await gate.promise;
+    });
+    const { user } = renderRole({ server: roleServer, handlers: [hold] });
+    await ready();
+    const read = await screen.findByRole('checkbox', { name: /DATASET_READ/ });
+    const write = screen.getByRole('checkbox', { name: /DATASET_WRITE/ });
+    const pipelineRead = screen.getByRole('checkbox', { name: /PIPELINE_READ/ });
+    await user.click(write);
+    await user.click(screen.getByRole('button', { name: '권한 저장' }));
+    // 저장 중에 하나를 더 켜고 하나를 더 끈다
+    await user.click(pipelineRead);
+    await user.click(read);
+    act(() => gate.release());
+
+    await toast('권한이 저장되었습니다.');
+    await waitFor(() => expect(roleServer.permissionPuts).toEqual([{ permissionIds: [1], expectedPermissionIds: [1, 2] }]));
+    expect(pipelineRead).toBeChecked();
+    expect(read).not.toBeChecked();
+    expect(write).not.toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: '권한 저장' }));
+    await waitFor(() => expect(roleServer.permissionPuts).toHaveLength(2));
+    expect(roleServer.permissionPuts[1]).toEqual({ permissionIds: [3], expectedPermissionIds: [1] });
+  });
+
+  it('확인 창의 「권한 해제」를 빠르게 두 번 눌러도 저장은 한 번만 나간다 (WD-1974)', async () => {
+    const { user, roleServer } = renderRole({ server: createRoleServer({ permissionIds: [1] }) });
+    await ready();
+    await user.click(await screen.findByRole('checkbox', { name: /DATASET_READ/ }));
+    await user.click(screen.getByRole('button', { name: '권한 저장' }));
+    const confirm = await screen.findByRole('button', { name: '권한 해제' });
+    // 닫힘 애니메이션 동안의 두 번째 클릭 — 렌더 사이 틈 없이 잇달아 보낸다
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    await toast('권한이 저장되었습니다.');
+    await sleep(100);
+    expect(roleServer.permissionPuts).toHaveLength(1);
   });
 
   // #567: 권한을 전부 해제하고 저장을 시도하면 확인 다이얼로그 없이 즉시 반영되면 안 된다 (#512와 동일 패턴)

@@ -5,6 +5,7 @@ import { setupAdminAuth, setupRoleDetailMocks, setupRoleListMocks, setupUserDeta
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { expectSingleHeldRequest, holdApi, holdRequests, submitAndRetryWhilePending } from '../../fixtures/hold-api';
+import { setupSecurityLevelMocks } from '../../fixtures/security-level.fixture';
 
 /**
  * 관리 화면 다이얼로그 제출·상세 저장 중 포커스 유지 E2E (WD-637, WD-572 후속, WD-1974)
@@ -212,6 +213,118 @@ test.describe('역할 상세 — 저장 중 포커스 (WD-1974)', { tag: '@input
 
     await expect(save).toBeFocused();
     expect(JSON.parse(put.requests[0]!).permissionIds).toEqual([]);
+  });
+});
+
+test.describe('역할 상세 — 열람 등급 저장 포커스 (WD-1974 리뷰 후속)', { tag: '@input' }, () => {
+  /** 역할 3(내부)의 등급 카드를 연다 — 저장 뒤 재조회가 바꾼 등급을 돌려주게 상태를 둔다. lost 는 확인 창을 띄우는 본인 손실 수 */
+  async function openClearance(page: Page, { lost = 0, putStatus = 204 } = {}) {
+    await setupAdminAuth(page);
+    await setupRoleDetailMocks(page, 3);
+    await setupSecurityLevelMocks(page);
+    await mockApi(page, 'POST', '/api/v1/roles/3/clearance/preview', {
+      callerLostDatasetCount: lost,
+      topLevelRoleCountAfter: 1,
+      roleUserCount: 14,
+    });
+    let securityLevelId = 2;
+    const puts: number[] = [];
+    await page.route(
+      (url) => url.pathname === '/api/v1/roles/3/clearance',
+      async (route) => {
+        if (route.request().method() === 'PUT') {
+          const body = route.request().postDataJSON() as { securityLevelId: number };
+          puts.push(body.securityLevelId);
+          if (putStatus !== 204) {
+            return route.fulfill({
+              status: putStatus,
+              contentType: 'application/json',
+              body: JSON.stringify({ status: putStatus, message: '등급 서버 오류' }),
+            });
+          }
+          securityLevelId = body.securityLevelId;
+          return route.fulfill({ status: 204 });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ roleId: 3, securityLevelId, userCount: 14, fixed: false }),
+        });
+      },
+    );
+    const hold = await holdRequests(page, '/api/v1/roles/3/clearance', 'PUT');
+    await page.goto('/admin/roles/3');
+    const card = page.getByTestId('role-clearance-card');
+    return {
+      card,
+      puts,
+      hold,
+      save: card.getByRole('button', { name: '저장', exact: true }),
+      saving: card.getByRole('button', { name: '저장 중...' }),
+      internal: card.getByRole('radio', { name: /내부/ }),
+      sensitive: card.getByRole('radio', { name: /민감/ }),
+    };
+  }
+
+  /** 등급을 고르고 미리보기가 와 저장이 열리면 Enter 로 누른다 */
+  async function pressSave(page: Page, radio: Locator, save: Locator) {
+    await radio.click();
+    await expect(save).toBeEnabled();
+    await save.focus();
+    await page.keyboard.press('Enter');
+  }
+
+  test('저장 중에는 「저장」에, 성공하면 고른 등급 라디오에 포커스가 있다', async ({ authenticatedPage: page }) => {
+    const { save, saving, sensitive, hold } = await openClearance(page);
+    await pressSave(page, sensitive, save);
+    await expect(saving).toBeFocused();
+    await expect(saving).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Enter');
+    await expectSingleHeldRequest(hold.count);
+    hold.release();
+
+    await expect(save).toBeDisabled();
+    await expect(sensitive).toBeChecked();
+    await expect(sensitive).toBeFocused();
+  });
+
+  test('서버 오류면 포커스가 「저장」에 남는다', async ({ authenticatedPage: page }) => {
+    const { save, saving, sensitive, hold } = await openClearance(page, { putStatus: 500 });
+    await pressSave(page, sensitive, save);
+    await expect(saving).toBeFocused();
+    hold.release();
+
+    await expect(page.getByText('등급 서버 오류').first()).toBeVisible();
+    await expect(save).toBeEnabled();
+    await expect(save).toBeFocused();
+  });
+
+  test('저장 중 다른 곳으로 옮기면 성공해도 포커스를 빼앗지 않는다', async ({ authenticatedPage: page }) => {
+    const { save, saving, sensitive, hold } = await openClearance(page);
+    await pressSave(page, sensitive, save);
+    await expect(saving).toBeFocused();
+    const desc = page.getByLabel('설명', { exact: true });
+    await desc.focus();
+    hold.release();
+
+    await expect(page.getByText('열람 등급을 저장했습니다').first()).toBeVisible();
+    await expect(save).toBeDisabled();
+    await expect(desc).toBeFocused();
+  });
+
+  test('「낮추기」 확인 창이 닫히기 전에 저장이 끝나도 포커스가 고른 등급 라디오로 간다', async ({ authenticatedPage: page }) => {
+    const { card, puts, save, hold } = await openClearance(page, { lost: 9 });
+    hold.release();
+    const open = card.getByRole('radio', { name: /공개/ });
+    await pressSave(page, open, save);
+    const dialog = page.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: '낮추기' }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect(dialog).toBeHidden();
+    await expect(save).toBeDisabled();
+    await expect(open).toBeFocused();
+    expect(puts).toEqual([1]);
   });
 });
 

@@ -55,6 +55,7 @@ import { AccountDisabledBadge } from './components/AccountDisabledBadge';
 import { MemberDangerZone } from './components/MemberDangerZone';
 import { isSystemUserRole, memberLockReason, roleLockReason } from './components/memberLockReason';
 import { WorkspaceOwnerCard } from './components/WorkspaceOwnerCard';
+import { keepPendingSelection } from './keepPendingSelection';
 import { PermissionsReadyGate } from './PermissionsReadyGate';
 
 /** 들어올 때 사용자가 없거나(코드 없는 404) 주소의 id 가 잘못됐을 때의 화면 안 안내 (WD-581) */
@@ -99,6 +100,9 @@ function UserDetailView() {
   const [selectedRoleIds, setSelectedRoleIds] = useState<number[]>([]);
   // 저장 없이 이탈 시 유실 경고를 위한 dirty 비교 기준 스냅샷 — 로드/저장 성공 시마다 갱신 (#636)
   const [initialRoleIds, setInitialRoleIds] = useState<number[]>([]);
+  // 역할 저장 중 사용자가 더 바꾼 체크를 가려낼 기준(WD-1974) — 저장 요청을 보낼 때의 선택이고, 저장이 끝나기 전에 소유권 넘기기의
+  // 재조회가 선택을 서버 값으로 바꾸면 그 값으로 옮긴다. 그대로 두면 재조회가 뺀 체크를 사용자가 끈 것으로 잘못 읽는다.
+  const toggleBaseRoleIdsRef = useRef<number[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingRoles, setIsSavingRoles] = useState(false);
   const [isTogglingActive, setIsTogglingActive] = useState(false);
@@ -224,15 +228,21 @@ function UserDetailView() {
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(rolesDirty);
 
   /**
-   * 서버의 최신 사용자·역할로 화면을 다시 맞춘다 — 저장 뒤와 충돌 안내의 「다시 불러오기」가 쓴다(이때 내 체크 변경은 버린다).
+   * 서버의 최신 사용자·역할로 화면을 다시 맞춘다 — 저장 뒤와 충돌 안내의 「다시 불러오기」가 쓴다.
+   * 저장 뒤(keepToggles)에는 요청 뒤 더 바꾼 체크를 남기고 기준만 서버 값으로 바꾼다(WD-1974). 그 밖에는 내 체크 변경을 버린다.
    * 응답 전에 화면을 떠났거나 충돌 창을 닫았으면(isDismissed, WD-1740) 반영하지 않고 false 를 돌려준다 — 호출처도 뒤처리를 건너뛴다.
    */
-  const reloadUserRoles = async (userId: number, isDismissed?: () => boolean): Promise<boolean> => {
+  const reloadUserRoles = async (
+    userId: number,
+    { isDismissed, keepToggles = false }: { isDismissed?: () => boolean; keepToggles?: boolean } = {},
+  ): Promise<boolean> => {
     const { data: updatedUser } = await usersApi.getUserById(userId);
     if (!isMounted() || isDismissed?.()) return false;
     setUser(updatedUser);
     const roleIds = updatedUser.roles.map(r => r.id);
-    setSelectedRoleIds(roleIds);
+    const toggleBase = toggleBaseRoleIdsRef.current;
+    setSelectedRoleIds(prev => (keepToggles ? keepPendingSelection(roleIds, toggleBase, prev) : roleIds));
+    toggleBaseRoleIdsRef.current = roleIds;
     setInitialRoleIds(roleIds);
     return true;
   };
@@ -244,6 +254,7 @@ function UserDetailView() {
   const handleSaveRoles = async (overwrite = false) => {
     if (!user) return;
     setIsSavingRoles(true);
+    toggleBaseRoleIdsRef.current = selectedRoleIds;
     try {
       // USER 는 기본 역할이라 늘 남는다(WD-1197) — 서버도 같은 규칙으로 보태지만, USER 를 못 받은 옛 회원도 화면에 체크로 보이는 대로
       // 보내 화면과 저장 결과가 어긋나지 않게 payload 에 USER id 를 (없으면) 더한다. dirty 비교(rolesDirty)에는 넣지 않는다.
@@ -257,7 +268,7 @@ function UserDetailView() {
       setIsRolesConflictOpen(false);
       // 저장은 끝났으므로 다시 읽기 전에 알린다 — 그 사이 멤버가 제거돼 다시 읽기가 404 여도 저장된 사실은 보인다(WD-288)
       toast.success('역할이 저장되었습니다.');
-      await reloadUserRoles(user.id);
+      await reloadUserRoles(user.id, { keepToggles: true });
     } catch (error) {
       if (!isMounted()) return;
       if (isEditConflict(error)) {
@@ -548,7 +559,7 @@ function UserDetailView() {
           if (!user) return;
           const { isDismissed } = rolesReload.capture();
           // 돌려준 Promise 로 창이 불러오기 동안 잠기고(WD-678), 적용되지 않은(떠난 뒤) 결과는 창을 닫지 않는다(WD-646)
-          return reloadUserRoles(user.id, isDismissed)
+          return reloadUserRoles(user.id, { isDismissed })
             .then(applied => {
               if (applied) setIsRolesConflictOpen(false);
             })

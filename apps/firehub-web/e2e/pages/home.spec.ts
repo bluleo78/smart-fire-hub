@@ -333,7 +333,7 @@ test.describe('홈 페이지', () => {
       '/api/v1/dashboard/stats',
       createDashboardStats({
         recentImports: [
-          { id: 1, datasetName: '데이터셋 1', fileName: 'file_1.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
+          { id: 1, datasetId: 1, datasetName: '데이터셋 1', fileName: 'file_1.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
         ],
       }),
     );

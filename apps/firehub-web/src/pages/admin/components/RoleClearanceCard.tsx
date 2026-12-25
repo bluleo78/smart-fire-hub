@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { securityLevelsApi } from '../../../api/security-levels';
+import { PendingButton } from '../../../components/PendingButton';
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -14,10 +14,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '../../../components/ui/alert-dialog';
-import { Button } from '../../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '../../../components/ui/card';
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Label } from '../../../components/ui/label';
+import { OnceAlertDialogAction } from '../../../components/ui/once-alert-dialog-action';
 import { RadioGroup, RadioGroupItem } from '../../../components/ui/radio-group';
 import { SecurityLevelBadge } from '../../../components/ui/SecurityLevelBadge';
 import { useRoleClearance, useSecurityLevels } from '../../../hooks/queries/useSecurityLevels';
@@ -60,6 +60,9 @@ export function RoleClearanceCard({
   // 사용자가 고른 미저장 값. null 이면 서버의 현재 자격을 그대로 보여 준다(효과 없이 파생 — 저장 후 자연 동기화).
   const [draft, setDraft] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // 저장에 성공하면 「저장」은 바꾼 것이 없어 다시 disabled 가 되므로, 초점을 지금 고른 등급 라디오로 넘긴다(WD-1974).
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const selectedRadioRef = useRef<HTMLButtonElement>(null);
   // 라디오 라벨-입력 연결용 id 접두(09-form-patterns §J — 반복 행은 `${baseId}-${id}`).
   const baseId = useId();
   // 등급을 실제로 바꿀 수 있는가 — role:write 가 있어도 범위 밖 역할이면 잠근다(WD-444).
@@ -109,6 +112,9 @@ export function RoleClearanceCard({
         queryKey: ['roles', roleId, 'clearance'],
         exact: true,
       });
+      // 초점이 아직 「저장」에 있을 때만 옮긴다 — 기다리는 사이 다른 곳으로 간 사용자의 초점은 빼앗지 않는다.
+      // 확인 창을 거쳐 창이 아직 닫히는 중이면 창의 restoreFocusRef 가 같은 라디오로 보낸다.
+      if (saveButtonRef.current && document.activeElement === saveButtonRef.current) selectedRadioRef.current?.focus();
       setDraft(null);
     },
     onError: (e) => {
@@ -166,6 +172,7 @@ export function RoleClearanceCard({
                     {/* 등급 설명을 라디오의 접근 설명으로 잇는다(WD-1068, WCAG 1.3.1).
                         범위 잠금이면 잠금 이유도 뒤에 이어, 라디오에 바로 닿은 사용자도 왜 못 바꾸는지 듣게 한다(권한 체크박스와 같은 순서). */}
                     <RadioGroupItem
+                      ref={String(l.id) === selected ? selectedRadioRef : undefined}
                       id={`${baseId}-${l.id}`}
                       value={String(l.id)}
                       aria-label={l.name}
@@ -196,12 +203,16 @@ export function RoleClearanceCard({
             {changed && preview.isError && <p className="text-sm text-destructive">{previewErrorMessage}</p>}
             {editable && (
               <div className="flex justify-end">
-                <Button
-                  disabled={!changed || !previewData || blocked || save.isPending}
+                {/* 저장 중에는 disabled 대신 pending — 누른 버튼의 초점을 지킨다(WD-1974). 저장 중 다시 읽기로 changed 가 먼저 풀려도
+                    disabled 가 되지 않게, 다른 잠금 이유는 저장 중이 아닐 때만 본다. */}
+                <PendingButton
+                  ref={saveButtonRef}
+                  pending={save.isPending}
+                  disabled={!save.isPending && (!changed || !previewData || blocked)}
                   onClick={() => (lostCount > 0 ? setConfirmOpen(true) : save.mutate())}
                 >
                   {save.isPending ? '저장 중...' : '저장'}
-                </Button>
+                </PendingButton>
               </div>
             )}
           </>
@@ -209,14 +220,15 @@ export function RoleClearanceCard({
       </CardContent>
       {/* 잠김 방지 ② — 본인 자격이 내려가 볼 수 있던 데이터셋을 잃는 경우에만 확인한다 */}
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent size="sm">
+        <AlertDialogContent size="sm" restoreFocusRef={selectedRadioRef}>
           <AlertDialogHeader>
             <AlertDialogTitle>열람 등급을 낮출까요?</AlertDialogTitle>
             <AlertDialogDescription>{`저장 후 본인은 데이터셋 ${lostCount}개를 볼 수 없게 됩니다.`}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>취소</AlertDialogCancel>
-            <AlertDialogAction
+            {/* 닫히는 동안의 두 번째 클릭이 저장을 또 보내지 않게 한 번만 받는다(WD-1974) */}
+            <OnceAlertDialogAction
               variant="destructive"
               onClick={() => {
                 setConfirmOpen(false);
@@ -224,7 +236,7 @@ export function RoleClearanceCard({
               }}
             >
               낮추기
-            </AlertDialogAction>
+            </OnceAlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

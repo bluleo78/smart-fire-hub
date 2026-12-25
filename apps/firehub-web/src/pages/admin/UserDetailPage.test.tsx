@@ -302,6 +302,40 @@ describe('사용자 상세 — 역할 저장 (WD-1197·#636)', () => {
     expect(await screen.findByText('역할이 저장되었습니다.')).toBeInTheDocument();
   });
 
+  it('저장 중에 더 바꾼 체크는 저장이 끝나도 남고, 다음 저장의 기준은 서버 값이다 (WD-1974)', async () => {
+    const gate = createGate();
+    const all = [ROLE_USER, ROLE_ADMIN, ROLE_EDITOR];
+    let saved = [ROLE_USER];
+    const put = capture<{ roleIds: number[]; expectedRoleIds: number[] }>('put', '/users/1/roles', async (n) => {
+      if (n === 1) await gate.promise;
+      saved = all.filter((r) => put.requests[n - 1].roleIds.includes(r.id));
+      return HttpResponse.json({});
+    });
+    const { user } = renderDetail('/admin/users/1', [
+      put.handler,
+      http.get(`${API}/users/1`, () => HttpResponse.json(createUserDetail({ id: 1, roles: saved }))),
+      ...userDetailHandlers(1, {}, all),
+    ]);
+    const admin = await screen.findByRole('checkbox', { name: /ADMIN/ });
+    const editor = screen.getByRole('checkbox', { name: /EDITOR/ });
+    await user.click(admin);
+    await user.click(screen.getByRole('button', { name: '역할 저장' }));
+    await waitFor(() => expect(put.requests).toHaveLength(1));
+    // 저장 중에 하나를 더 켜고, 방금 보낸 것을 다시 끈다
+    await user.click(editor);
+    await user.click(admin);
+    gate.release();
+
+    expect(await screen.findByText('역할이 저장되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '역할 저장' })).not.toHaveAttribute('aria-disabled'));
+    expect(editor).toBeChecked();
+    expect(admin).not.toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: '역할 저장' }));
+    await waitFor(() => expect(put.requests).toHaveLength(2));
+    expect(put.requests[1]).toEqual({ roleIds: [1, 3], expectedRoleIds: [1, 2] });
+  });
+
   it('USER 역할은 체크·비활성이고 이유가 aria-describedby 로 연결된다 (WD-1197)', async () => {
     renderDetail('/admin/users/1', userDetailHandlers(1));
 
@@ -965,6 +999,37 @@ describe('사용자 상세 — 워크스페이스 소유권 넘기기 (WD-1132)'
 
     expect(await screen.findByText('지금 소유자: 김멤버')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('checkbox', { name: /ADMIN/ })).toBeChecked());
+  });
+
+  it('역할 저장 중에 소유권을 넘겨 다시 읽어도, 저장한 역할이 사용자가 끈 것으로 남지 않는다 (WD-1974)', async () => {
+    const gate = createGate();
+    const put = capture('put', '/users/7/roles', async () => {
+      await gate.promise;
+      return HttpResponse.json({});
+    });
+    const post = capture('post', '/users/7/ownership');
+    const { user, state } = openMember(member({ roles: [ROLE_USER] }), [
+      put.handler,
+      post.handler,
+      http.get(`${API}/roles`, () => HttpResponse.json([ROLE_USER, ROLE_ADMIN, ROLE_EDITOR])),
+    ]);
+    const editor = await screen.findByRole('checkbox', { name: /EDITOR/ });
+    await user.click(editor);
+    await user.click(screen.getByRole('button', { name: '역할 저장' }));
+    await waitFor(() => expect(put.requests).toHaveLength(1));
+
+    // 저장이 끝나기 전에 넘긴다 — 재조회는 아직 저장 전 역할(EDITOR 없음)을 돌려줘 체크가 풀린다
+    state.detail = member({ membershipRole: 'OWNER', workspaceOwnerName: '김멤버', viewerIsOwner: false, roles: [ROLE_USER, ROLE_ADMIN] });
+    await user.click(screen.getByRole('button', { name: '소유권 넘기기…' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await user.type(within(dialog).getByLabelText(NAME_LABEL), '서울 소방 허브');
+    await user.click(within(dialog).getByRole('button', { name: '소유권 넘기기' }));
+    await waitFor(() => expect(editor).not.toBeChecked());
+
+    state.detail = { ...state.detail, roles: [ROLE_USER, ROLE_ADMIN, ROLE_EDITOR] };
+    gate.release();
+    expect(await screen.findByText('역할이 저장되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(editor).toBeChecked());
   });
 
   it.each([
