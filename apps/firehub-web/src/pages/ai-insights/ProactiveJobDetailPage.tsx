@@ -34,6 +34,7 @@ import { useTabReselect } from '@/hooks/useTabReselect';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
 import { createWithNumberedName } from '@/lib/clone-name';
+import { isEditableTarget } from '@/lib/editable-target';
 import { externalEmailError } from '@/lib/email-recipients';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { parseRouteId } from '@/lib/route-id';
@@ -307,18 +308,28 @@ export default function ProactiveJobDetailPage() {
   }, [startEditingState, navigate, location.pathname, location.search, location.hash]);
   // 폼(개요 탭·불러온 작업·편집 모드)이 실제로 그려진 뒤에 한 번만 첫 편집 칸으로 포커스한다 — 로딩 중이면 다음 렌더에 다시 시도
   useEffect(() => {
+    // 편집이 끝났으면 못 옮긴 요청을 버린다 — 저장이 성공해 읽기 모드가 된 뒤, 다음 편집에서 뒤늦게 초점을 빼앗지 않게(WD-1936)
+    if (!isEditing) pendingEditFocusRef.current = false;
     if (!pendingEditFocusRef.current) return;
+    // 저장을 기다리며 잠긴(inert) 칸은 초점을 받지 못한다 — 옮긴 것으로 치지 않고 풀린 뒤에 옮긴다(WD-1936)
+    if (isFormLocked) return;
     if (!isEditing || isNew || !hasJob || isLoading || activeTab !== 'overview') return;
     // 탭 내용이 막 마운트된 같은 커밋에서는 칸이 아직 포커스를 받지 못하므로(숨김 상태) 다음 프레임에 옮긴다.
     // 아직 못 옮겼으면 플래그를 남겨 다음 렌더에 다시 시도한다.
     const frame = requestAnimationFrame(() => {
+      // 잠김이 풀리기를 기다리는 사이 폼 밖의 칸(AI 챗 등)에 글을 쓰기 시작했으면 빼앗지 않고 요청을 버린다(WD-1936)
+      const active = document.activeElement;
+      if (isEditableTarget(active) && !editRegionRef.current?.contains(active)) {
+        pendingEditFocusRef.current = false;
+        return;
+      }
       if (focusFirstEditField(editRegionRef.current)) pendingEditFocusRef.current = false;
     });
     return () => cancelAnimationFrame(frame);
     // 작업 객체 대신 유무만 본다 — 재조회로 객체가 바뀔 때마다 예약한 프레임을 취소·재예약하지 않게
     // startEditingState 도 본다 — 이미 개요에서 편집 중이면 다른 값이 안 바뀌어도 토스트 「편집」의 포커스 요청에 다시 돌아야 한다.
     // state 를 지우는 렌더에서 예약이 취소돼도 플래그가 남아 다시 예약한다 (WD-1779)
-  }, [isEditing, isNew, hasJob, isLoading, activeTab, editRegionRef, startEditingState]);
+  }, [isEditing, isFormLocked, isNew, hasJob, isLoading, activeTab, editRegionRef, startEditingState]);
   // 충돌 창의 「다시 불러오기」 진행 중 — 저장 중과 함께 창의 버튼을 막는다
   const [isReloading, setIsReloading] = useState(false);
   /**
@@ -600,6 +611,8 @@ export default function ProactiveJobDetailPage() {
         }
         // 편집 충돌은 토스트 대신 안내 창으로 — 사용자가 다시 불러올지 덮어쓸지 고른다(WD-364)
         if (isEditConflict(err)) {
+          // 기다리는 동안 머리글의 뒤로 가기로 연 이탈 확인 창이 충돌 창과 겹치지 않게 닫는다(WD-1936)
+          setLeaveDialogOpen(false);
           setEditConflict(true);
           return;
         }
@@ -620,6 +633,8 @@ export default function ProactiveJobDetailPage() {
       if (movedAway(savedSeq, savedPath)) return;
       // 저장 성공 → 충돌 창 닫고 dirty 해제 후 읽기 모드로 복귀 (이슈 #59)
       setEditConflict(false);
+      // 기다리는 동안 머리글의 뒤로 가기로 연 이탈 확인 창도 닫는다 — 저장돼 잃을 변경이 없다(WD-1936)
+      setLeaveDialogOpen(false);
       setIsDirty(false);
       setIsEditing(false);
     }

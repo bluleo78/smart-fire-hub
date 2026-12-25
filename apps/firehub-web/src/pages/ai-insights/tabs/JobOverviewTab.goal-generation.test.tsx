@@ -3,6 +3,7 @@ import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createGate } from '@/pages/admin/adminShared.test-helpers';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
 
@@ -109,6 +110,36 @@ describe('JobOverviewTab 목표 기반 양식 생성 실패 (WD-1539)', () => {
         { key: 'recommendation', label: '권고사항' },
       ],
     });
+  });
+
+  it('양식을 다시 생성하는 동안에는 「만들기」가 막히고, 끝나면 새 구성으로 만들어진다 (WD-1936)', async () => {
+    const gate = createGate();
+    let generated = 0;
+    let templatePayload: unknown;
+    const section = (label: string) => ({ key: 'summary', type: 'text', label, instruction: '요약하세요.', required: true });
+    const { user } = await startGeneration([
+      http.post(GENERATE_TEMPLATE, async () => {
+        generated += 1;
+        if (generated === 1) return HttpResponse.json({ sections: [section('앞 구성')] });
+        await gate.promise;
+        return HttpResponse.json({ sections: [section('새 구성')] });
+      }),
+      http.post(`${API}/proactive/templates`, async ({ request }) => {
+        templatePayload = await request.json();
+        // 저장된 구성만 보면 되므로 작업 만들기까지 가지 않게 막는다
+        return HttpResponse.json({ status: 500, message: '서버 오류' }, { status: 500 });
+      }),
+    ]);
+    const create = screen.getByRole('button', { name: '만들기' });
+    await waitFor(() => expect(create).toBeEnabled());
+
+    await user.click(screen.getByRole('button', { name: '리포트 양식 자동 생성' }));
+    await waitFor(() => expect(create).toBeDisabled());
+
+    gate.release();
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+    await waitFor(() => expect(templatePayload).toMatchObject({ sections: [{ label: '새 구성' }] }));
   });
 
   it('질문을 수정하면 이전 오류와 기본 구성을 지우고 수정한 질문으로 생성할 수 있다', async () => {
