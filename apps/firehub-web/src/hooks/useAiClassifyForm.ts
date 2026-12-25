@@ -37,7 +37,7 @@ export interface UseAiClassifyFormResult {
    * 상태의 "되돌리기" 버튼용. 네트워크 호출은 없다.
    *
    * `cancelEditing` 과 같은 이유로 <b>저장 후 재조회가 실패한 상태에서는 아무것도 하지 않는다</b> —
-   * 그때의 `savedModel` 은 저장 전 값이라, 되돌리면 방금 저장한 값을 화면에서 지운다.
+   * 그때는 서버가 확정한 값을 모르므로 화면을 그대로 둔다(화면도 버튼을 잠근다).
    */
   revert: () => void;
   model: string;
@@ -71,14 +71,6 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
   const [isSaving, setIsSaving] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
 
-  // 서버가 확정한 모델로 다시 시드한다 — 최초 조회·저장 후 재조회·해제 후 재조회 모두 이 경로다.
-  // 훅이 이 콜백의 예외를 "조회 실패"로 보고하므로, 대입 말고 아무것도 하지 않는다.
-  const onResponse = useCallback((data: AiClassifyCredentialResponse) => {
-    setModelState(data.model ?? '');
-    setSavedModel(data.model ?? '');
-    setModelError(null);
-  }, []);
-
   // put 이 읽을 최신 모델 — ref 로 들고 있어 api 어댑터를 모델 입력마다 다시 만들지 않는다.
   // (다시 만들면 useAiCredentialForm 의 load/save/probe 콜백이 키 입력마다 새로 생긴다.)
   // 커밋 직후(레이아웃 단계) 갱신하므로 이후의 저장 클릭은 항상 화면에 보이는 모델을 싣는다.
@@ -87,11 +79,32 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
     modelRef.current = model;
   }, [model]);
 
+  // 저장 중일 때만 누른 때의 모델을 담는다(WD-2034) — 그 밖에는 null 이다.
+  const submittedModelRef = useRef<string | null>(null);
+
+  // 서버가 확정한 모델로 다시 시드한다 — 최초 조회·저장 후 재조회·해제 후 재조회 모두 이 경로다.
+  // 저장을 누른 뒤 모델을 고쳤으면 입력(과 모델 오류)은 두고 저장값만 옮긴다 — 지우면 저장되지 않은 값이 저장된 것처럼 보인다(WD-2034).
+  // 자격증명이 내 유형·접속 대상을 남겼을 때(`keptMine`)도 둔다 — 모델은 그 유형·공급자의 것이라 남의 모델과 섞이면 안 된다.
+  // 훅이 이 콜백의 예외를 "조회 실패"로 보고하므로, 대입 말고 아무것도 하지 않는다.
+  const onResponse = useCallback((data: AiClassifyCredentialResponse, keptMine: boolean) => {
+    setSavedModel(data.model ?? '');
+    if (keptMine) return;
+    if (submittedModelRef.current !== null && submittedModelRef.current !== modelRef.current) return;
+    setModelState(data.model ?? '');
+    setModelError(null);
+  }, []);
+
   // 모델을 ref 로 읽으므로 어댑터는 한 번만 만든다.
   const api = useMemo<AiCredentialEndpoints<AiClassifyCredentialResponse>>(
     () => ({
       get: () => aiClassifyCredentialApi.get(),
-      put: (data) => aiClassifyCredentialApi.put({ ...data, model: modelRef.current }),
+      put: async (data) => {
+        const sent = modelRef.current;
+        const response = await aiClassifyCredentialApi.put({ ...data, model: sent });
+        // 저장 기준을 바로 옮긴다 — 재조회를 기다리는 동안 유형을 바꿨다 돌아오면 저장 전 모델이 되살아난다(WD-2034).
+        setSavedModel(sent);
+        return response;
+      },
       probe: (data) => aiClassifyCredentialApi.probe(data),
     }),
     [],
@@ -107,6 +120,7 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
     agentType,
     setAgentType: baseSetAgentType,
     reset: baseReset,
+    restoreSubmitted,
     reload,
     save: baseSave,
     refresh,
@@ -128,8 +142,8 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
   // 되돌리는 이유: base 의 setAgentType 은 돌아올 때도 payload 를 비우므로(opencode 의 공급자·
   // 기본 URL), 모델만 복원하면 여전히 저장값과 다른 화면이 된다. 그래서 base 의 `reset` 을 쓴다 —
   // 그 안에서 모델 목록 세대도 함께 무효화된다(#721).
-  // 저장 후 재조회 실패 상태(`staleNotice`)는 예외다 — 그때의 savedModel 은 저장 전 값이라
-  // 복원하면 옛 모델을 되살린다. 예전처럼 비우기만 한다.
+  // 저장 후 재조회 실패 상태(`staleNotice`)는 예외다 — 서버가 확정한 값을 모르므로
+  // 복원하지 않고 비우기만 한다.
   const setAgentType = useCallback(
     (next: AgentType) => {
       if (next === agentType) {
@@ -139,6 +153,12 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
       // 모델 입력 자체가 새로 시작하므로 옛 모델 오류도 함께 지운다 — 남기면 사용자가 건드리지도
       // 않은 새 입력칸 아래 "분류 모델을 선택하세요" 가 떠 있게 된다.
       setModelError(null);
+      // 저장 중 보낸 유형으로 돌아오면 저장 전 값이 아니라 보낸 값으로 복원한다 — 저장 전 모델이 변경으로 남으면 다음 저장이
+      // 방금 저장한 모델을 되돌린다(WD-2034).
+      if (submittedModelRef.current !== null && restoreSubmitted(next)) {
+        setModelState(submittedModelRef.current);
+        return;
+      }
       if (next === savedAgentType && staleNotice === null) {
         baseReset();
         setModelState(savedModel);
@@ -147,7 +167,7 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
       setModelState('');
       baseSetAgentType(next);
     },
-    [agentType, baseSetAgentType, baseReset, savedAgentType, savedModel, staleNotice],
+    [agentType, baseSetAgentType, baseReset, restoreSubmitted, savedAgentType, savedModel, staleNotice],
   );
   // base 는 매 렌더 새 객체라 메모할 이유가 없다 — setAgentType 만 감싼 사본을 넘긴다.
   const cred: UseAiCredentialFormResult = { ...base, setAgentType };
@@ -168,6 +188,7 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
       return false;
     }
     setIsSaving(true);
+    submittedModelRef.current = model;
     try {
       // 저장 성공 시 editingUnconfigured 를 접지 않는다 — 접으면 저장 직후 재조회가 실패했을 때
       // (base.configured 가 아직 false) 폼이 사라지고 "AI 에이전트 설정을 사용 중입니다." 배너가
@@ -177,6 +198,7 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
       // 기다리는 동안 모델을 고쳤으면 거부된 것은 옛 모델이다 — 충돌 창으로 덮어쓰기를 권하지 않게 한다(WD-2011).
       return await baseSave({ ...(overwrite && { overwrite }), isStale: () => modelRef.current !== model });
     } finally {
+      submittedModelRef.current = null;
       setIsSaving(false);
     }
   }, [model, baseSave, setConflictOpen]);
@@ -225,8 +247,7 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
 
   const cancelEditing = useCallback(() => {
     // 저장은 됐는데 재조회가 실패한 상태면 아무것도 하지 않는다 — 접으면 실제로 쓰이는 분류 전용
-    // 설정을 "미설정"으로 그리게 되고, 되돌릴 로컬 입력도 없다(savedModel 은 저장 전 값이라
-    // 되돌리면 방금 저장한 값을 화면에서 지워 버린다).
+    // 설정을 "미설정"으로 그리게 되고, 서버가 확정한 값을 몰라 되돌릴 기준도 없다.
     if (staleNotice !== null) return;
     baseReset();
     setModelState(savedModel);
@@ -236,7 +257,7 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
 
   // 설정된 상태의 "되돌리기"(#724) — cancelEditing 에서 "폼 접기"만 뺀 것이다.
   const revert = useCallback(() => {
-    // 재조회 실패 상태의 savedModel 은 저장 전 값이다(cancelEditing 주석과 같은 이유).
+    // 재조회 실패 상태에서는 하지 않는다(cancelEditing 주석과 같은 이유).
     if (staleNotice !== null) return;
     baseReset();
     setModelState(savedModel);

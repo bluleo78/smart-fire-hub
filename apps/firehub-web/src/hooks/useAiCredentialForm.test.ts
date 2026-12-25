@@ -616,7 +616,7 @@ describe('useAiCredentialForm — 엔드포인트 주입(#707 분류 탭 재사�
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(get).toHaveBeenCalledTimes(1);
     expect(result.current.agentType).toBe('cli-api');
-    expect(onResponse).toHaveBeenCalledWith(expect.objectContaining({ model: 'm' }));
+    expect(onResponse).toHaveBeenCalledWith(expect.objectContaining({ model: 'm' }), false);
   });
 
   it('save 는 주입된 api.put 으로 가고 채팅 PUT 은 부르지 않는다', async () => {
@@ -696,7 +696,7 @@ describe('useAiCredentialForm — 엔드포인트 주입(#707 분류 탭 재사�
     expect(result.current.configured).toBe(false);
     expect(result.current.agentType).toBe('sdk');
     // 폼 밖의 값(모델)도 재조회 응답으로 다시 흘러야 한다 — 분류 탭이 이 통로로만 모델을 받는다.
-    expect(onResponse).toHaveBeenLastCalledWith(expect.objectContaining({ model: '' }));
+    expect(onResponse).toHaveBeenLastCalledWith(expect.objectContaining({ model: '' }), false);
   });
 
   it('조회 실패 토스트는 주입된 loadErrorMessage 를 쓴다 — 탭마다 다른 자원이라 문구가 달라야 한다', async () => {
@@ -1132,5 +1132,381 @@ describe('useAiCredentialForm — 저장 뒤 사라진 비밀 알림 (WD-2011)',
     await act(() => result.current.save({ overwrite: true }));
     expect(result.current.conflictOpen).toBe(true);
     expect(toast.error).toHaveBeenCalledWith('그사이 또 바뀌었습니다 — 최신 내용을 확인하거나 다시 시도하세요');
+  });
+});
+
+/** 저장이 끝나기 전에 고친 입력은 저장 뒤 재조회에 지워지지 않는다. */
+describe('useAiCredentialForm — 저장 중 고친 입력 (WD-2034)', () => {
+  type Form = ReturnType<typeof useAiCredentialForm>;
+  const T1 = { 'ai.credential': '2026-12-01T09:00:00.123456' };
+  const T2 = { 'ai.credential': '2026-12-02T09:00:00.654321' };
+  const T3 = { 'ai.credential': '2026-12-03T09:00:00.111111' };
+  const URL = 'https://x.example/v1';
+
+  /** 저장 뒤 조회가 돌려줄 문서 — 키가 저장됐고 기준은 T2 다 */
+  const savedDoc = (overrides: Partial<AiCredentialResponse> = {}) =>
+    makeResponse({ secretFieldNames: ['apiKey'], updatedAtByKey: T2, ...overrides });
+
+  /** 손으로 풀 때까지 끝나지 않는 응답 */
+  function deferred() {
+    let resolve!: (value: unknown) => void;
+    const promise = new Promise((done) => (resolve = done));
+    return { promise: promise as never, resolve };
+  }
+
+  /** 열고, 편집하고, PUT 을 막은 채 저장을 누른다. finish() 가 PUT 을 풀어 저장을 끝낸다. */
+  async function startSave(
+    before: ((form: Form) => void) | ((form: Form) => void)[],
+    initial: Partial<AiCredentialResponse> = {},
+  ) {
+    mockedGet.mockResolvedValue({ data: makeResponse({ updatedAtByKey: T1, ...initial }) } as never);
+    const { result } = await renderLoaded();
+    [before].flat().forEach((change) => act(() => change(result.current)));
+    const put = deferred();
+    mockedPut.mockReturnValueOnce(put.promise);
+    let saving!: Promise<boolean>;
+    act(() => {
+      saving = result.current.save();
+    });
+    const finish = () =>
+      act(async () => {
+        put.resolve({ data: { updatedAtByKey: T2 } });
+        await saving;
+      });
+    /** 저장 중 편집 — 입력 하나가 렌더 하나가 되도록 나눠 부른다 */
+    const edit = (change: (form: Form) => void) => act(() => change(result.current));
+    return { result, put, finish, edit, saving: () => saving };
+  }
+
+  const typeKey = (value: string) => (form: Form) => form.setSecretInput('apiKey', value);
+  const typeUrl = (value: string) => (form: Form) => form.setPayloadField('baseURL', value);
+
+  it('저장 중 다시 넣은 키가 남고 저장되지 않은 변경으로 보인다', async () => {
+    const { result, finish, edit } = await startSave(typeKey('sk-typo'));
+    edit(typeKey('sk-right'));
+    mockedGet.mockResolvedValue({ data: savedDoc() } as never);
+    await finish();
+
+    expect(result.current.secretInputs).toEqual({ apiKey: 'sk-right' });
+    expect(result.current.hasUnsavedInput).toBe(true);
+    expect(result.current.baseline).toEqual(T2);
+    expect(toast.success).toHaveBeenCalledWith('저장했습니다.');
+
+    await act(() => result.current.save());
+    expect(mockedPut.mock.calls[1][0].secret).toEqual({ apiKey: 'sk-right' });
+    expect(mockedPut.mock.calls[1][0].expectedUpdatedAt).toEqual(T2);
+  });
+
+  it('저장 중 기본 URL 만 고치면 보낸 키 칸은 비고 URL 만 남는다', async () => {
+    const { result, finish, edit } = await startSave(typeKey('sk-a'));
+    edit(typeUrl('https://y.example/v1'));
+    mockedGet.mockResolvedValue({ data: savedDoc() } as never);
+    await finish();
+
+    expect(result.current.secretInputs.apiKey ?? '').toBe('');
+    expect(result.current.payload.baseURL).toBe('https://y.example/v1');
+    expect(result.current.hasUnsavedInput).toBe(true);
+    expect(result.current.secretFieldNames).toEqual(['apiKey']);
+  });
+
+  it('고치지 않은 칸은 서버가 정리한 값을 받는다', async () => {
+    const { result, finish, edit } = await startSave([typeUrl('https://z.example/v1/'), typeKey('sk-a')]);
+    edit(typeKey('sk-b'));
+    mockedGet.mockResolvedValue({
+      data: savedDoc({ payload: { providerId: 'openai', baseURL: 'https://z.example/v1', reasoningEffort: 'medium' } }),
+    } as never);
+    await finish();
+
+    expect(result.current.payload.baseURL).toBe('https://z.example/v1');
+    edit(typeKey(''));
+    expect(result.current.hasUnsavedInput).toBe(false);
+  });
+
+  it('저장 중 고쳤다가 보낸 값으로 되돌리면 변경이 없다', async () => {
+    const { result, finish, edit } = await startSave(typeKey('sk-a'));
+    edit(typeKey('sk-ab'));
+    edit(typeKey('sk-a'));
+    mockedGet.mockResolvedValue({ data: savedDoc() } as never);
+    await finish();
+
+    expect(result.current.secretInputs.apiKey ?? '').toBe('');
+    expect(result.current.hasUnsavedInput).toBe(false);
+  });
+
+  it('저장 중 유형을 바꾸면 새 유형과 새 키가 남는다', async () => {
+    const { result, finish, edit } = await startSave(typeKey('sk-a'));
+    edit((form) => form.setAgentType('sdk'));
+    edit(typeKey('sk-ant'));
+    mockedGet.mockResolvedValue({ data: savedDoc() } as never);
+    await finish();
+
+    expect(result.current.agentType).toBe('sdk');
+    expect(result.current.savedAgentType).toBe('opencode');
+    expect(result.current.typeChanged).toBe(true);
+    expect(result.current.secretInputs).toEqual({ apiKey: 'sk-ant' });
+  });
+
+  it('재조회를 기다리는 동안 고친 입력도 남는다', async () => {
+    const { result, put, edit, saving } = await startSave(typeKey('sk-a'));
+    const get = deferred();
+    mockedGet.mockReturnValueOnce(get.promise);
+    await act(async () => {
+      put.resolve({ data: { updatedAtByKey: T2 } });
+    });
+    edit(typeKey('sk-b'));
+    await act(async () => {
+      get.resolve({ data: savedDoc() });
+      await saving();
+    });
+
+    expect(result.current.secretInputs).toEqual({ apiKey: 'sk-b' });
+    expect(result.current.hasUnsavedInput).toBe(true);
+  });
+
+  it('PUT 과 재조회 사이 남이 저장했으면 다음 저장은 내 저장의 시각을 기준으로 보낸다', async () => {
+    const { result, finish, edit } = await startSave(typeKey('sk-a'));
+    edit(typeKey('sk-b'));
+    mockedGet.mockResolvedValue({ data: savedDoc({ updatedAtByKey: T3 }) } as never);
+    await finish();
+
+    expect(result.current.baseline).toEqual(T2);
+  });
+
+  it('저장 중 주소를 저장 전 값으로 되돌리면 자체 호스팅 선언을 외부로 되돌리고 알린다', async () => {
+    const payload = { providerId: 'openai', baseURL: URL, hosting: 'SELF_HOSTED' };
+    const next = 'https://u1.example/v1';
+    const { result, finish, edit } = await startSave(
+      [typeUrl(next), (form) => form.setPayloadField('hosting', 'SELF_HOSTED')],
+      { payload },
+    );
+    // 주소를 바꾸면 화면이 외부로 되돌리므로 자체 호스팅을 다시 고른 뒤 저장해야 한다
+    edit(typeUrl(URL));
+    mockedGet.mockResolvedValue({ data: savedDoc({ payload: { ...payload, baseURL: next } }) } as never);
+    await finish();
+
+    expect(result.current.payload.baseURL).toBe(URL);
+    expect(result.current.payload.hosting).toBe('EXTERNAL');
+    expect(result.current.hostingDemoted).toBe(true);
+  });
+
+  it('저장 중 주소를 고쳤다가 보낸 값으로 되돌려도 강등 안내는 남는다', async () => {
+    const payload = { providerId: 'openai', baseURL: URL, hosting: 'EXTERNAL' };
+    const next = 'https://u1.example/v1';
+    const { result, finish, edit } = await startSave(
+      [typeUrl(next), (form) => form.setPayloadField('hosting', 'SELF_HOSTED')],
+      { payload },
+    );
+    edit(typeUrl(`${next}x`));
+    edit(typeUrl(next));
+    mockedGet.mockResolvedValue({
+      data: savedDoc({ payload: { ...payload, baseURL: next, hosting: 'SELF_HOSTED' } }),
+    } as never);
+    await finish();
+
+    expect(result.current.payload.hosting).toBe('EXTERNAL');
+    expect(result.current.hostingDemoted).toBe(true);
+    expect(result.current.hasUnsavedInput).toBe(true);
+  });
+
+  it('PUT 응답에 기준이 없으면 재조회의 시각을 기준으로 둔다', async () => {
+    const { result, put, edit, saving } = await startSave(typeKey('sk-a'));
+    edit(typeKey('sk-b'));
+    mockedGet.mockResolvedValue({ data: savedDoc({ updatedAtByKey: T3 }) } as never);
+    await act(async () => {
+      put.resolve({ data: {} });
+      await saving();
+    });
+
+    expect(result.current.baseline).toEqual(T3);
+    expect(result.current.secretInputs).toEqual({ apiKey: 'sk-b' });
+  });
+
+  it('저장 중 편집이 있는데 재조회의 유형이 보낸 유형과 다르면 지금 입력을 그대로 둔다', async () => {
+    const { result, finish, edit } = await startSave(typeKey('sk-a'));
+    edit(typeKey('sk-b'));
+    mockedGet.mockResolvedValue({ data: savedDoc({ agentType: 'sdk', payload: {} }) } as never);
+    await finish();
+
+    expect(result.current.agentType).toBe('opencode');
+    expect(result.current.savedAgentType).toBe('sdk');
+    expect(result.current.payload.baseURL).toBe(URL);
+    expect(result.current.secretInputs).toEqual({ apiKey: 'sk-b' });
+  });
+
+  it('호출부 값만 바뀌었으면(isStale) 보낸 비밀 칸은 비고 기준은 PUT 응답이다', async () => {
+    mockedGet.mockResolvedValue({ data: makeResponse({ updatedAtByKey: T1 }) } as never);
+    const { result } = await renderLoaded();
+    act(() => result.current.setSecretInput('apiKey', 'sk-a'));
+    mockedPut.mockResolvedValueOnce({ data: { updatedAtByKey: T2 } } as never);
+    mockedGet.mockResolvedValue({ data: savedDoc({ updatedAtByKey: T3 }) } as never);
+    await act(() => result.current.save({ isStale: () => true }));
+
+    expect(result.current.secretInputs.apiKey ?? '').toBe('');
+    expect(result.current.hasUnsavedInput).toBe(false);
+    expect(result.current.baseline).toEqual(T2);
+  });
+
+  it('유형을 바꿔 저장하는 중 되돌리면 옛 자체 호스팅 선언은 외부로 되돌리고 알린다', async () => {
+    const payload = { providerId: 'openai', baseURL: URL, hosting: 'SELF_HOSTED' };
+    const { result, finish, edit } = await startSave(
+      [(form) => form.setAgentType('sdk'), typeKey('sk-ant')],
+      { payload },
+    );
+    edit((form) => form.reset());
+    mockedGet.mockResolvedValue({ data: savedDoc({ agentType: 'sdk', payload: {} }) } as never);
+    await finish();
+
+    expect(result.current.agentType).toBe('opencode');
+    expect(result.current.savedAgentType).toBe('sdk');
+    expect(result.current.payload).toEqual({ ...payload, hosting: 'EXTERNAL' });
+    expect(result.current.secretInputs).toEqual({});
+    expect(result.current.hostingDemoted).toBe(true);
+  });
+
+  it('저장 중 주소를 고쳤는데 그사이 남이 자체 호스팅으로 저장했으면 그 선언을 내 주소에 붙이지 않는다', async () => {
+    const { result, finish, edit } = await startSave(typeUrl('https://b.example/v1'));
+    edit(typeUrl('https://d.example/v1'));
+    const theirs = { providerId: 'openai', baseURL: 'https://c.example/v1', hosting: 'SELF_HOSTED' };
+    mockedGet.mockResolvedValue({ data: savedDoc({ payload: theirs, updatedAtByKey: T3 }) } as never);
+    await finish();
+
+    expect(result.current.payload.baseURL).toBe('https://d.example/v1');
+    expect(result.current.payload.hosting).toBe('EXTERNAL');
+    // 내 선언이 내려간 것이 아니라 처음부터 외부였으므로 강등 안내는 없다
+    expect(result.current.hostingDemoted).toBe(false);
+  });
+
+  describe('PUT 과 재조회 사이 남이 다른 주소로 저장했을 때', () => {
+    const MINE = 'https://b.example/v1';
+    const theirs = (hosting = 'EXTERNAL') =>
+      savedDoc({
+        payload: { providerId: 'openai', baseURL: 'https://c.example/v1', hosting },
+        updatedAtByKey: T3,
+      });
+
+    it('키만 고쳤으면 그 키를 남의 주소에 붙이지 않고 내 주소와 함께 남긴다', async () => {
+      const { result, finish, edit } = await startSave([typeUrl(MINE), typeKey('sk-b1')]);
+      edit(typeKey('sk-b2'));
+      mockedGet.mockResolvedValue({ data: theirs('SELF_HOSTED') } as never);
+      await finish();
+
+      expect(result.current.payload.baseURL).toBe(MINE);
+      expect(result.current.payload.hosting).toBe('EXTERNAL');
+      expect(result.current.secretInputs).toEqual({ apiKey: 'sk-b2' });
+      expect(result.current.hasUnsavedInput).toBe(true);
+      // 「모델 불러오기」가 내 키를 보내는 곳은 내 주소다
+      await act(() => result.current.loadModels());
+      expect(mockedProbe).toHaveBeenLastCalledWith({ baseURL: MINE, apiKey: 'sk-b2' });
+      // 다음 저장은 내 저장의 시각을 기준으로 보내 충돌로 알린다
+      expect(result.current.baseline).toEqual(T2);
+    });
+
+    it('호스팅만 고쳤으면 자체 호스팅 선언을 내 주소·보낸 키와 함께 남긴다', async () => {
+      const { result, finish, edit } = await startSave([typeUrl(MINE), typeKey('sk-b')]);
+      edit((form) => form.setPayloadField('hosting', 'SELF_HOSTED'));
+      mockedGet.mockResolvedValue({ data: theirs() } as never);
+      await finish();
+
+      expect(result.current.payload.baseURL).toBe(MINE);
+      expect(result.current.payload.hosting).toBe('SELF_HOSTED');
+      expect(result.current.secretInputs).toEqual({ apiKey: 'sk-b' });
+    });
+
+    it('주소를 고쳤으면 보낸 키도 함께 남긴다 — 서버의 키는 남의 주소용이다', async () => {
+      const { result, finish, edit } = await startSave([typeUrl(MINE), typeKey('sk-b')]);
+      edit(typeUrl('https://d.example/v1'));
+      mockedGet.mockResolvedValue({ data: theirs() } as never);
+      await finish();
+
+      expect(result.current.payload.baseURL).toBe('https://d.example/v1');
+      expect(result.current.secretInputs).toEqual({ apiKey: 'sk-b' });
+    });
+
+    it('저장된 주소의 자체 호스팅 선언도 키만 고쳤으면 내려가지 않는다', async () => {
+      const payload = { providerId: 'openai', baseURL: URL, hosting: 'SELF_HOSTED' };
+      const { result, finish, edit } = await startSave(typeKey('sk-a'), { payload });
+      edit(typeKey('sk-b'));
+      mockedGet.mockResolvedValue({ data: theirs() } as never);
+      await finish();
+
+      expect(result.current.payload).toMatchObject(payload);
+      expect(result.current.hostingDemoted).toBe(false);
+    });
+
+    it('키를 지우기만 했으면 남길 키가 없으므로 서버 값을 받는다', async () => {
+      const { result, finish, edit } = await startSave([typeUrl(MINE), typeKey('sk-b')]);
+      edit(typeKey(''));
+      mockedGet.mockResolvedValue({ data: theirs() } as never);
+      await finish();
+
+      expect(result.current.payload.baseURL).toBe('https://c.example/v1');
+      expect(result.current.hasUnsavedInput).toBe(false);
+    });
+
+    it('키를 새로 넣지 않고 덮어쓰면 남의 키가 내 주소와 짝지어졌을 수 있다고 알린다', async () => {
+      const { result, finish, edit } = await startSave(typeUrl(MINE), { secretFieldNames: ['apiKey'] });
+      edit((form) => form.setPayloadField('hosting', 'SELF_HOSTED'));
+      mockedGet.mockResolvedValue({ data: theirs() } as never);
+      await finish();
+      mockedPut.mockResolvedValueOnce({ data: { updatedAtByKey: T3 } } as never);
+      await act(() => result.current.save({ overwrite: true }));
+
+      expect(result.current.secretNotice).toBe(KEPT_SECRET_TARGET_NOTICE);
+    });
+  });
+
+  it('저장 중 저장 전 주소로 돌아와 다시 고른 자체 호스팅은 남는다', async () => {
+    const payload = { providerId: 'openai', baseURL: URL, hosting: 'EXTERNAL' };
+    const { result, finish, edit } = await startSave(typeUrl('https://b.example/v1'), { payload });
+    edit(typeUrl(URL));
+    edit((form) => form.setPayloadField('hosting', 'SELF_HOSTED'));
+    mockedGet.mockResolvedValue({ data: savedDoc({ payload: { ...payload, baseURL: 'https://b.example/v1' } }) } as never);
+    await finish();
+
+    expect(result.current.payload).toMatchObject({ baseURL: URL, hosting: 'SELF_HOSTED' });
+    expect(result.current.hostingDemoted).toBe(false);
+  });
+
+  it('저장 중 새 주소로 바꾼 뒤 다시 고른 자체 호스팅은 남는다', async () => {
+    const payload = { providerId: 'openai', baseURL: URL, hosting: 'EXTERNAL' };
+    const sent = 'https://b.example/v1';
+    const next = 'https://c.example/v1';
+    const declare = (form: Form) => form.setPayloadField('hosting', 'SELF_HOSTED');
+    const { result, finish, edit } = await startSave([typeUrl(sent), declare], { payload });
+    edit(typeUrl(next));
+    expect(result.current.payload.hosting).toBe('EXTERNAL');
+    edit(declare);
+    mockedGet.mockResolvedValue({
+      data: savedDoc({ payload: { ...payload, baseURL: sent, hosting: 'SELF_HOSTED' } }),
+    } as never);
+    await finish();
+
+    expect(result.current.payload.baseURL).toBe(next);
+    expect(result.current.payload.hosting).toBe('SELF_HOSTED');
+    expect(result.current.hostingDemoted).toBe(false);
+  });
+
+  it.each([
+    ['같은 주소면 불러온 모델 목록을 둔다', URL, ['gpt-4o']],
+    ['서버가 다른 주소를 돌려주면 불러온 모델 목록을 버린다', 'https://c.example/v1', null],
+  ])('저장 중 다른 칸을 고친 뒤 %s', async (_name, baseURL, models) => {
+    const { result, finish, edit } = await startSave(typeKey('sk-a'));
+    await act(() => result.current.loadModels());
+    edit((form) => form.setPayloadField('reasoningEffort', 'high'));
+    mockedGet.mockResolvedValue({ data: savedDoc({ payload: { providerId: 'openai', baseURL } }) } as never);
+    await finish();
+
+    expect(result.current.payload.reasoningEffort).toBe('high');
+    expect(result.current.models).toEqual(models);
+  });
+
+  it('저장 중 편집이 없으면 지금처럼 서버 값으로 바꾼다', async () => {
+    const { result, finish } = await startSave(typeKey('sk-a'));
+    mockedGet.mockResolvedValue({ data: savedDoc({ updatedAtByKey: T3 }) } as never);
+    await finish();
+
+    expect(result.current.secretInputs).toEqual({});
+    expect(result.current.hasUnsavedInput).toBe(false);
+    expect(result.current.baseline).toEqual(T3);
   });
 });

@@ -158,6 +158,7 @@ function makeCred(overrides: Partial<UseAiCredentialFormResult> = {}): UseAiCred
     staleNotice: null,
     secretNotice: null,
     reset: vi.fn(),
+    restoreSubmitted: vi.fn(() => false),
     reload: vi.fn(async () => {}),
     refresh: vi.fn(async () => {}),
     baseline: {},

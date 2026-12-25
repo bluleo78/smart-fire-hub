@@ -568,3 +568,40 @@ describe('설정 AI 분류 — 편집 충돌 (WD-2011)', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('설정 AI 분류 — 저장 중 고친 입력 (WD-2034)', () => {
+  it('저장 응답을 기다리는 동안 다시 친 API 키가 칸에 남고, 다시 저장하면 그 키가 나간다', async () => {
+    const gate = createGate();
+    const bodies: { secret: Record<string, string> }[] = [];
+    const view = await openClassify(aiClassifyServer(configuredSdk()), {
+      handlers: [
+        // 첫 PUT 응답만 붙잡는다.
+        http.put('/api/v1/settings/ai-classify-credential', async ({ request }) => {
+          bodies.push((await request.json()) as { secret: Record<string, string> });
+          if (bodies.length === 1) await gate.promise;
+          return HttpResponse.json({ updatedAtByKey: {} });
+        }),
+      ],
+    });
+    await waitFor(() => expect(byId('ai-classify-model')).toHaveTextContent('Claude Haiku 4.5'));
+    const keyInput = () => byId('ai-classify-api-key') as HTMLInputElement;
+    const save = () => within(panel()).getByRole('button', { name: '저장' });
+    await view.user.click(keyInput());
+    await view.user.paste('sk-ant-api03-first');
+    await view.user.click(save());
+    await waitFor(() => expect(bodies).toHaveLength(1));
+
+    await view.user.clear(keyInput());
+    await view.user.paste('sk-ant-api03-second');
+    gate.release();
+
+    // 저장이 끝난 뒤(버튼이 다시 켜짐)에도 새로 친 값이 남는다.
+    expect(await screen.findByText('저장했습니다.', {}, LOAD)).toBeInTheDocument();
+    expect(keyInput().value).toBe('sk-ant-api03-second');
+    await waitFor(() => expect(save()).toBeEnabled());
+
+    await view.user.click(save());
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1].secret).toEqual({ apiKey: 'sk-ant-api03-second' });
+  });
+});
