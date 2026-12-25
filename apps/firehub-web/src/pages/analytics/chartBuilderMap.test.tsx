@@ -95,6 +95,18 @@ describe('차트 빌더 — MAP 차트 타입', () => {
     expect(typeButton('지도')).toHaveAttribute('data-variant', 'default');
   });
 
+  it('지도에서 막대로 바꾸면 공간 컬럼이 아닌 컬럼이 X축이 된다 (WD-1955)', async () => {
+    const rows = ['서울', '부산'].map((region, i) => ({ geom: { type: 'Point', coordinates: [127 + i, 37.5] }, region, amount: i + 1 }));
+    const { user } = renderBuilder(
+      '/analytics/charts/new',
+      [],
+      createQueryResult({ columns: ['geom', 'region', 'amount'], rows, totalRows: rows.length }),
+    );
+    await pickAndRun(user);
+    await user.click(typeButton('막대 차트'));
+    expect(screen.getByRole('combobox', { name: 'X축' })).toHaveTextContent('region');
+  });
+
   it('비공간 컬럼을 공간 컬럼으로 선택하면 저장이 차단된다 (#122)', async () => {
     const create = captureRequests('POST', '/analytics/charts');
     const nonGeo = createQueryResult({

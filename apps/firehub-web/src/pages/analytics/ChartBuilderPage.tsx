@@ -16,7 +16,7 @@ import { ChartConfigWithheldNotice } from '../../components/analytics/ChartConfi
 import { MemoChartRenderer } from '../../components/analytics/ChartRenderer';
 import { ChartTableToggle } from '../../components/analytics/ChartTableToggle';
 import { ChartTypeSelector } from '../../components/analytics/ChartTypeSelector';
-import { hasMixedSignValues, isNumericColumn, isWeightColumn } from '../../components/analytics/numeric-columns';
+import { hasMixedSignValues, isNonNumericValue, isNumericColumn, isScatterXNotNumeric, isWeightColumn } from '../../components/analytics/numeric-columns';
 import { SharedReadOnlyNotice } from '../../components/analytics/SharedReadOnlyNotice';
 import { EditConflictDialog } from '../../components/EditConflictDialog';
 import { DetailPageTitle } from '../../components/PageTitleSync';
@@ -107,6 +107,14 @@ function isGeoJsonColumn(col: string, rows: Record<string, unknown>[]): boolean 
   });
 }
 
+/**
+ * 이름으로 쓰는 컬럼(들)의 값 조합이 몇 가지인가(WD-1955) — 파이는 행마다 조각을 하나씩 그리고 히트맵은 같은 칸을 마지막 값으로 덮으므로,
+ * 행 수보다 적으면 데이터가 되풀이되거나 사라진다. 값은 차트가 읽는 방식(String, 빈 값은 '')대로 견준다.
+ */
+function countDistinctKeys(cols: string[], rows: Record<string, unknown>[]): number {
+  return new Set(rows.map((row) => JSON.stringify(cols.map((col) => String(row[col] ?? ''))))).size;
+}
+
 function recommendChartType(
   columns: string[],
   rows: Record<string, unknown>[]
@@ -136,17 +144,19 @@ function recommendChartType(
   // 그릴 숫자 값이 없으면 어떤 차트도 뜻이 없으므로 표로 보여 준다(WD-1955)
   if (numericCols.length === 0) return 'TABLE';
 
-  // CANDLESTICK: open/high/low/close 컬럼 존재 여부로 감지
-  const lowerCols = candidates.map((c) => c.toLowerCase());
-  const hasCandlestickCols = ['open', 'high', 'low', 'close'].some((k) => lowerCols.includes(k));
-  if (hasCandlestickCols) return 'CANDLESTICK';
+  // CANDLESTICK: open/high/low/close 가 모두 숫자 컬럼일 때만 — 하나라도 없으면 그릴 수 없다(WD-1955)
+  const lowerNumericCols = numericCols.map((c) => c.toLowerCase());
+  if (['open', 'high', 'low', 'close'].every((k) => lowerNumericCols.includes(k))) return 'CANDLESTICK';
 
-  // BOXPLOT: 통계 컬럼(q1/q3/median/min/max) 존재 여부로 감지
-  const hasBoxplotCols = ['q1', 'q3', 'median', 'min', 'max'].some((k) => lowerCols.includes(k));
-  if (hasBoxplotCols) return 'BOXPLOT';
+  // BOXPLOT: 뷰가 읽는 통계(min·q1·median·q3·max)가 모두 숫자 컬럼일 때만 — `MAX(amount)` 의 max 하나로 추천하지 않는다(WD-1955)
+  if (findMissingBoxplotStats(numericCols).length === 0) return 'BOXPLOT';
 
-  // HEATMAP: 카테고리 2개 + 수치 1개 정확히 일치
-  if (categoryCols.length === 2 && numericCols.length === 1) return 'HEATMAP';
+  // HEATMAP: 카테고리 2개 + 수치 1개 정확히 일치. 실제로 그려질 행·열(기본 설정)의 같은 칸이 겹치면
+  // 앞 값이 안내 없이 사라지므로 표로 보여 준다(WD-1955)
+  if (categoryCols.length === 2 && numericCols.length === 1) {
+    const { xAxis, yAxis } = buildDefaultConfig(columns, rows, 'HEATMAP');
+    return countDistinctKeys([xAxis, ...yAxis], rows) === rows.length ? 'HEATMAP' : 'TABLE';
+  }
 
   // HISTOGRAM: 수치 컬럼 1개만 있는 경우 — 단일 값 분포
   if (numericCols.length === 1 && categoryCols.length === 0 && dateCols.length === 0) return 'HISTOGRAM';
@@ -160,8 +170,10 @@ function recommendChartType(
   if (dateCols.length > 0) return 'LINE';
   if (numericCols.length >= 2) return 'SCATTER';
   // 여기까지 오면 숫자 1개와 카테고리 여럿이다 — 첫 카테고리의 가짓수로 원형·막대를 가른다
-  const uniqueVals = new Set(rows.map((r) => r[categoryCols[0]])).size;
-  return uniqueVals <= 5 ? 'PIE' : 'BAR';
+  const uniqueVals = countDistinctKeys([categoryCols[0]], rows);
+  if (uniqueVals > 5) return 'BAR';
+  // 같은 카테고리가 여러 행이면 파이에 같은 조각이 되풀이되므로 표로 보여 준다(WD-1955)
+  return uniqueVals === rows.length ? 'PIE' : 'TABLE';
 }
 
 /** X축도 숫자 축인 차트 타입 — 타입을 바꿀 때 문자 X축을 숫자 컬럼으로 바꾼다(WD-308) */
@@ -183,8 +195,11 @@ function buildDefaultConfig(
 
   const isNumeric = (col: string): boolean => isNumericColumn(col, rows);
 
-  // WD-1955: 기본 축은 후보(빈 컬럼·시스템 컬럼 제외)에서 고른다. 후보가 하나도 없을 때만 첫 컬럼으로 대신한다
-  const candidates = chartAxisCandidates(columns, rows);
+  // WD-1955: 기본 축은 후보(빈 컬럼·시스템 컬럼 제외)에서 고른다. 후보가 하나도 없을 때만 첫 컬럼으로 대신한다.
+  // 공간 컬럼은 축 이름으로 읽을 수 없어 뺀다(지도에서 막대로 바꿀 때) — 다른 후보가 없을 때만 남긴다
+  const axisCandidates = chartAxisCandidates(columns, rows);
+  const nonSpatialCols = axisCandidates.filter((col) => !isGeoJsonColumn(col, rows));
+  const candidates = nonSpatialCols.length > 0 ? nonSpatialCols : axisCandidates;
   const fallbackCol = candidates[0] ?? columns[0] ?? '';
   const numericCols = candidates.filter(isNumeric);
   const nonNumericCols = candidates.filter((c) => !isNumeric(c));
@@ -1414,6 +1429,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
         const restY = config_.yAxis.filter((col) => col !== numericX);
         const yAxis =
           type === 'SCATTER' && restY.length === 0 ? numericCols.slice(1, 2) : restY;
+        // Y 를 채울 숫자 컬럼이 없으면 바꾸지 않는다 — 산점도는 어차피 못 그리고, 되돌아갈 때 원래 X·Y 만 잃는다(WD-1955)
+        if (type === 'SCATTER' && yAxis.length === 0) return;
         setConfig({ ...config_, xAxis: numericX, yAxis });
       }
     }
@@ -1598,6 +1615,16 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
         const axesMessage = findMissingChartAxesMessage(chartType, config);
         if (axesMessage) {
           toast.error(axesMessage);
+          return;
+        }
+        // WD-1955: X축이 숫자로 읽히지 않는 산점도는 미리보기가 안내만 그린다 — 그릴 수 없는 차트가 저장되지 않게 같은 문구로 막는다.
+        // 값이 모두 빈 X축은 이번 결과만 빈 숫자 컬럼일 수 있어 막지 않는다 — 막으면 저장된 산점도의 이름도 못 바꾼다
+        if (
+          chartType === 'SCATTER' &&
+          isScatterXNotNumeric(config.xAxis, queryRows) &&
+          queryRows.some((row) => isNonNumericValue(row[config.xAxis]))
+        ) {
+          toast.error('산점도의 X축은 숫자 컬럼이어야 합니다');
           return;
         }
       }

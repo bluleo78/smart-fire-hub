@@ -1,12 +1,17 @@
 /**
  * 쿼리 결과에서 숫자 컬럼을 고른다 — 차트 기본 축 추천과 히트맵 가중치 컬럼 목록(WD-354)이 같은 기준을 쓴다.
  *
- * 앞 20행 중 빈 값(isEmptyValue)을 뺀 값의 70% 넘게 숫자로 읽히면 숫자 컬럼이다. 서버는 DECIMAL 을 문자열로 보내므로 toPlotNumber 로 읽는다.
+ * 비어 있지 않은 값(isEmptyValue 가 거짓) 앞 20개의 70% 넘게 숫자로 읽히면 숫자 컬럼이다 — 앞 20행으로 자르면 앞쪽이 빈 숫자 컬럼이
+ * 문자로 밀려난다(WD-1955). 서버는 DECIMAL 을 문자열로 보내므로 toPlotNumber 로 읽는다.
  * WD-841: 차트가 값을 읽는 규칙(toPlotNumber)과 같게 맞췄다 — 불리언은 숫자로 세지 않는다. 빈 값(null·''·공백)은
  * 분자·분모 모두에서 뺀다(isWeightColumn 과 같다) — 빈 칸이 섞인 DECIMAL 컬럼이 숫자 컬럼에서 밀려나지 않게. 값이 전부 비어 있으면 거짓.
  */
 export function isNumericColumn(col: string, rows: Record<string, unknown>[]): boolean {
-  const sample = rows.slice(0, 20).map((r) => r[col]).filter((v) => !isEmptyValue(v));
+  const sample: unknown[] = [];
+  for (const row of rows) {
+    if (!isEmptyValue(row[col])) sample.push(row[col]);
+    if (sample.length === 20) break;
+  }
   if (sample.length === 0) return false;
   const nums = sample.filter((v) => toPlotNumber(v) !== null);
   return nums.length / sample.length > 0.7;
