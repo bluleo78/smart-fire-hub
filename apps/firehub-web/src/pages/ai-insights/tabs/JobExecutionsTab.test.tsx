@@ -4,9 +4,9 @@
  * 완료됐지만 전달된 채널이 하나도 없고 사유(errorMessage)가 있는 실행은 「전달 채널」 칸에 주황 「보내지 못함」 뱃지를 보인다.
  * 상태 칸은 「완료」(초록) 그대로다. 채널이 있는 실행·실패·건너뜀은 지금과 같아야 한다.
  */
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
@@ -92,5 +92,35 @@ describe('JobExecutionsTab 리포트 등급 배지 (WD-198)', () => {
     expect(leveled.getByTestId('security-level-badge')).toHaveTextContent('민감');
     const legacy = await findRow(4);
     expect(legacy.queryByTestId('security-level-badge')).not.toBeInTheDocument();
+  });
+});
+
+// WD-2009 — 실행 행이 막 만들어진 순간(PENDING, 시작 시각 없음)에 읽어도 「대기」·「NaN일 전」에 멈추지 않는다
+describe('JobExecutionsTab 시작 전 실행 (WD-2009)', () => {
+  stubBrowserApis();
+  beforeEach(() => {
+    // 5초 폴링을 즉시 흘린다 — 렌더 전에 켜야 폴링 타이머가 가짜로 잡힌다
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('PENDING 행은 실행중·「-」로 보이고, 다시 읽어 완료로 바뀐다', async () => {
+    const executions = [createJobExecution({ id: 21, status: 'PENDING', startedAt: null, completedAt: null, deliveredChannels: [] })];
+    renderTab(executions);
+
+    const link = await screen.findByRole('link', { name: '실행 #21 상세' });
+    expect(link).toHaveTextContent(/^-$/);
+    expect(within(link.closest('tr') as HTMLElement).getByText('실행중')).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
+
+    executions[0] = createJobExecution({ id: 21, status: 'COMPLETED' });
+    await act(async () => {
+      vi.advanceTimersByTime(5_500);
+    });
+
+    expect(await screen.findByText('완료')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /2024-01-01.*전\)/ })).toBeInTheDocument();
   });
 });

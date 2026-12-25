@@ -615,3 +615,21 @@ describe('ExecutionDetailPage 받은 사람의 404 (WD-162)', () => {
     );
   });
 });
+
+// WD-2009 — 시작 전(PENDING, 시작 시각 없음) 실행은 진행 중으로 그린다
+describe('ExecutionDetailPage 시작 전 실행 (WD-2009)', () => {
+  stubBrowserApis();
+
+  it('PENDING 은 실행중·진행 중 안내로 보이고 「NaN일 전」이 없다', async () => {
+    renderDetail(
+      createJobExecution({ id: 31, status: 'PENDING', result: null, startedAt: null, completedAt: null, deliveredChannels: [] }),
+    );
+
+    expect(await screen.findByText('리포트를 생성하고 있습니다...')).toBeInTheDocument();
+    expect(screen.getByText('실행중')).toBeInTheDocument();
+    expect(screen.getByText('진행중...')).toBeInTheDocument();
+    const startedCard = screen.getByText('실행 시각').closest('div') as HTMLElement;
+    expect(startedCard).toHaveTextContent(/^실행 시각-$/);
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
+  });
+});

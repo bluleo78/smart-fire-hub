@@ -28,6 +28,7 @@ import { useExecution, useExecutionHtml } from '@/hooks/queries/useProactiveMess
 import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
 import { useReportActions } from '@/hooks/useReportActions';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '@/lib/api-error';
+import { getExecutionDisplayStatus } from '@/lib/error-classifier';
 import { getStatusBadgeVariant, getStatusLabel, timeAgo } from '@/lib/formatters';
 import { getSections, reportBodyState } from '@/lib/proactive-utils';
 import { ProactiveReadForbiddenNotice } from '@/pages/ai-insights/components/ProactiveReadForbiddenNotice';
@@ -164,15 +165,18 @@ export default function ReportModal({ open, onClose, onEscapeClose, jobId, execu
               리포트 #{executionId}
             </DialogTitle>
             <DialogDescription className="sr-only">AI 프로액티브 작업의 리포트 내용을 확인합니다.</DialogDescription>
-            {/* 실행 상태 뱃지 */}
+            {/* 실행 상태 뱃지 — 실행 상세·이력과 같은 표시 상태를 쓴다(PENDING 은 실행중, 의도된 건너뜀은 건너뜀, WD-2009) */}
             {execution && (
               <>
-                <Badge variant={getStatusBadgeVariant(execution.status)}>
-                  {getStatusLabel(execution.status)}
+                <Badge variant={getStatusBadgeVariant(getExecutionDisplayStatus(execution.status, execution.errorMessage))}>
+                  {getStatusLabel(getExecutionDisplayStatus(execution.status, execution.errorMessage))}
                 </Badge>
-                <span className="min-w-0 truncate text-xs text-muted-foreground" title={timeAgo(execution.startedAt)}>
-                  {timeAgo(execution.startedAt)}
-                </span>
+                {/* 시작 전(PENDING) 실행은 시작 시각이 없다 (WD-2009) */}
+                {execution.startedAt && (
+                  <span className="min-w-0 truncate text-xs text-muted-foreground" title={timeAgo(execution.startedAt)}>
+                    {timeAgo(execution.startedAt)}
+                  </span>
+                )}
               </>
             )}
           </div>

@@ -145,7 +145,8 @@ export interface ProactiveJobExecution {
   result: Record<string, unknown> | null;
   deliveredChannels: string[];
   errorMessage: string | null;
-  startedAt: string;
+  /** PENDING(시작 전)이거나 시작하지 못하고 끝난 실행은 null */
+  startedAt: string | null;
   completedAt: string | null;
   /** 리포트 등급(WD-198) — 실행 동안 읽은 데이터셋의 최고 등급. 없으면(null) 등급 데이터를 읽지 않았거나 이전 리포트. */
   securityLevel?: SecurityLevelSummary | null;
@@ -160,10 +161,11 @@ export interface ProactiveJobExecution {
 export interface ProactiveJobExecutionSummary {
   id: number;
   jobId: number;
-  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+  status: ProactiveJobExecution['status'];
   deliveredChannels: string[];
   errorMessage: string | null;
-  startedAt: string;
+  /** PENDING(시작 전)이거나 시작하지 못하고 끝난 실행은 null */
+  startedAt: string | null;
   completedAt: string | null;
   /** 리포트 등급(WD-198) — 목록 배지용. */
   securityLevel?: SecurityLevelSummary | null;
@@ -361,7 +363,7 @@ async function readTemplatePages(options: { maxPages: number; strict: boolean; s
 export const proactiveApi = {
   // Jobs (6 methods)
   getJobs: () => client.get<ProactiveJob[]>('/proactive/jobs'),
-  getJob: (id: number) => client.get<ProactiveJob>(`/proactive/jobs/${id}`),
+  getJob: (id: number, config?: { signal?: AbortSignal }) => client.get<ProactiveJob>(`/proactive/jobs/${id}`, config),
   /** 스마트 작업 편집 창 「다음 실행」 미리보기 — 스케줄러와 같은 서머타임 규칙으로 서버가 계산한다(WD-391). */
   getCronPreview: (params: CronPreviewParams) =>
     client.get<CronPreviewResponse>('/proactive/jobs/cron-preview', { params }),

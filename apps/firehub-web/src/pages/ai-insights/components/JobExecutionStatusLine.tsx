@@ -1,6 +1,8 @@
 import { Link as RouterLink } from 'react-router-dom';
 
+import type { ProactiveJobExecution } from '@/api/proactive';
 import { Badge } from '@/components/ui/badge';
+import { isInFlightStatus } from '@/hooks/queries/useProactiveMessages';
 import { getExecutionDisplayStatus, isDeliveryFailed } from '@/lib/error-classifier';
 import { getStatusBadgeVariant, getStatusLabel } from '@/lib/formatters';
 import { useTerminalAnnounceWith } from '@/pages/pipeline/components/ExecutionStatusLine';
@@ -18,8 +20,8 @@ export type JobExecutionView = {
   id: number | null;
   /** 작업 id — 실행 상세 링크의 작업 경로 */
   jobId: number;
-  /** 실행 상태(서버의 PENDING 은 화면이 RUNNING 으로 바꿔 넘긴다) — 건너뜀도 FAILED 로 오므로 화면 표시는 getExecutionDisplayStatus 로 바꿔 쓴다 */
-  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+  /** 실행 상태 — PENDING 은 실행중으로 보이고, 건너뜀도 FAILED 로 오므로 화면 표시는 getExecutionDisplayStatus 로 바꿔 쓴다 */
+  status: ProactiveJobExecution['status'];
   /** 실패·건너뜀 사유 — 없을 수 있다(정상 완료·실행중) */
   errorMessage: string | null;
   /**
@@ -71,8 +73,8 @@ interface JobExecutionStatusLineProps {
  */
 export function JobExecutionStatusLine({ execution }: JobExecutionStatusLineProps) {
   // 훅은 조건 밖에서 부른다 — hooks 규칙(실행이 없을 때는 빈 안내를 돌려준다).
-  // RUNNING 이 아닐 때를 끝남으로 본다: 잠깐 거치는 PENDING 은 화면이 RUNNING 으로 바꿔 넘긴다(WD-2009).
-  const announce = useTerminalAnnounceWith(execution, (status) => status !== 'RUNNING', jobAnnounceMessage);
+  // 잠깐 거치는 PENDING 은 끝남이 아니다(WD-2009).
+  const announce = useTerminalAnnounceWith(execution, (status) => !isInFlightStatus(status), jobAnnounceMessage);
   if (!execution) return null;
 
   // 의도된 건너뜀(서버는 FAILED + 문구)은 실행 카드와 같게 회색 「건너뜀」 뱃지 + 중립 톤 사유로 보인다 (WD-191)

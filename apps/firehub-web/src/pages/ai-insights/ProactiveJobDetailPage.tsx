@@ -26,7 +26,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { cloneBlockedReason, cloneSuccessMessage, isAwaitingRun, useCanWriteProactive,useCloneProactiveJob, useCreateProactiveJob, useCreateProactiveTemplate, useDeleteProactiveJob, useDeleteProactiveTemplate, useDisableProactiveJob, useExecuteProactiveJob, useFetchLatestProactiveJob, useIsDeletingProactiveJob, useProactiveJob, useProactiveTemplates, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
+import { cloneBlockedReason, cloneSuccessMessage, isAwaitingRun, useCanWriteProactive,useCloneProactiveJob, useCreateProactiveJob, useCreateProactiveTemplate, useDeleteProactiveJob, useDeleteProactiveTemplate, useDisableProactiveJob, useExecuteProactiveJob, useFetchLatestProactiveJob, useIsDeletingProactiveJob, useProactiveJob, useProactiveTemplates, useRefreshExecutionsOnNewRun, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
 import { focusFirstEditField, useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
@@ -97,6 +97,8 @@ export default function ProactiveJobDetailPage() {
   const awaitRunAfter = awaitedRun?.jobId === jobId ? awaitedRun.afterId : undefined;
   const { data: job, isLoading, isError, error, refetch: refetchJob } = useProactiveJob(jobId, { awaitRunAfter });
   const awaitingRun = job !== undefined && isAwaitingRun(job, awaitRunAfter);
+  // 새 실행이 보이면 실행 이력 탭의 표도 다시 읽는다 (WD-2009)
+  useRefreshExecutionsOnNewRun(jobId, job && (job.lastExecution?.id ?? null));
   // 실행 행이 끝내 만들어지지 않으면(대기 중 서버 재시작 등) 「새 실행」이 영영 남는다 — 상한이 지나면 마지막 실행으로 돌아간다.
   // 이때 상태 줄을 새로 시작한다(giveUpCount 가 key) — 그대로 두면 이전 실행의 끝남을 방금 끝난 것처럼 안내한다
   const [giveUpCount, setGiveUpCount] = useState(0);
@@ -952,8 +954,7 @@ export default function ProactiveJobDetailPage() {
         ? {
             id: lastRun.id,
             jobId: job.id,
-            // 줄에서는 PENDING 도 실행중이다(WD-2009)
-            status: lastRun.status === 'PENDING' ? 'RUNNING' : lastRun.status,
+            status: lastRun.status,
             errorMessage: lastRun.errorMessage,
             // 발송 채널도 함께 넘긴다 — 카드와 같은 입력으로 「발송 실패」를 판정하기 위해서(WD-1550 자체 리뷰)
             deliveredChannels: lastRun.deliveredChannels ?? null,

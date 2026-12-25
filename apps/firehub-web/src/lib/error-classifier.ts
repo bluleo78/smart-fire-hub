@@ -158,8 +158,10 @@ export function classifyExecutionOutcome(
  * 실행 상세·실행 이력 탭·작업 개요 탭·작업 목록이 모두 이 값으로 뱃지·색·문구를 고른다. 한 화면만 「건너뜀」이고 다른 화면이 같은
  * 실행을 「실패」(빨강)로 보이면 사용자가 헷갈리므로, 판정은 classifyExecutionOutcome 하나에 맡기고 여기서 상태 문자열로 바꿔 준다.
  * getStatusLabel/getStatusBadgeVariant/getExecutionStatusType 는 이미 SKIPPED 를 「건너뜀」·회색으로 매핑한다.
+ * PENDING 은 실행 행이 막 만들어진 짧은 순간이라 이 함수를 쓰는 화면에서는 RUNNING(실행중)으로 보인다 (WD-2009).
  */
 export function getExecutionDisplayStatus(status: string, errorMessage: string | null | undefined): string {
+  if (status === 'PENDING') return 'RUNNING';
   return classifyExecutionOutcome(status, errorMessage)?.type === 'skipped' ? 'SKIPPED' : status;
 }
 

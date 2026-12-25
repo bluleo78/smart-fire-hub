@@ -48,6 +48,13 @@ describe('ReportModal HTML·실행 조회 오류 안내 (WD-1098)', () => {
     expect((await dialog()).queryByText('리포트가 없습니다.')).not.toBeInTheDocument();
   });
 
+  it('시작 전(PENDING) 실행은 「실행중」으로 보이고 「NaN일 전」이 없다 (WD-2009)', async () => {
+    renderModal(execution({ status: 'PENDING', startedAt: null, completedAt: null }), htmlFail(400, '완료된 실행만 리포트를 열 수 있습니다.'));
+
+    expect(await (await dialog()).findByText('실행중')).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
+  });
+
   it('HTML 500 은 고정 문구를 보이고 서버 원문은 숨긴다', async () => {
     renderModal(execution(), htmlFail(500, 'NullPointerException at X'));
 

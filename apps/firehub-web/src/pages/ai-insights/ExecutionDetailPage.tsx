@@ -3,8 +3,8 @@
  *
  * URL: /ai-insights/jobs/:jobId/executions/:executionId
  *
- * 실행 상태(RUNNING/COMPLETED/FAILED)에 따라 다른 UI를 렌더링한다.
- * - RUNNING: 스피너 + 폴링 안내 문구
+ * 실행 상태(PENDING/RUNNING/COMPLETED/FAILED)에 따라 다른 UI를 렌더링한다.
+ * - PENDING·RUNNING: 스피너 + 폴링 안내 문구
  * - FAILED: 사유 분류 카드 (classifyExecutionOutcome) — 의도된 건너뜀은 중립 톤 「건너뜀」 카드
  * - COMPLETED: 요약(마크다운) + HTML 리포트(iframe) 또는 마크다운 섹션 폴백
  */
@@ -21,7 +21,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { InlineBanner } from '@/components/ui/inline-banner';
 import { SecurityLevelBadge } from '@/components/ui/SecurityLevelBadge';
-import { useExecution, useExecutionHtml, useProactiveJobTimezone } from '@/hooks/queries/useProactiveMessages';
+import { isInFlightStatus, useExecution, useExecutionHtml, useProactiveJobTimezone } from '@/hooks/queries/useProactiveMessages';
 import { useJobGoBack } from '@/hooks/useGoBack';
 import { useReportActions } from '@/hooks/useReportActions';
 import { isForbiddenError, isNotFoundError, isReportLevelBlocked } from '@/lib/api-error';
@@ -84,7 +84,7 @@ function InvalidExecutionId({ jobIdNum }: { jobIdNum: number | null | undefined 
 function ExecutionDetailContent({ jobIdNum, executionIdNum }: { jobIdNum: number; executionIdNum: number }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
-  // 실행 데이터 조회 — RUNNING 상태일 때 5초 폴링
+  // 실행 데이터 조회 — 진행 중(PENDING·RUNNING)일 때 5초 폴링
   const { data: execution, isLoading, isError, error } = useExecution(jobIdNum, executionIdNum);
   // WD-1175: 「실행 시각」을 실행 이력과 같은 작업 시간대+약어로 보이려고 작업을 읽는다(이력 탭에서 들어오면 같은 캐시).
   const { data: jobTimezone, isPending: jobPending, isError: jobError } = useProactiveJobTimezone(jobIdNum);
@@ -192,6 +192,8 @@ function ExecutionDetailContent({ jobIdNum, executionIdNum }: { jobIdNum: number
   const outcome = classifyExecutionOutcome(execution.status, execution.errorMessage);
   const isSkipped = outcome?.type === 'skipped';
   const displayStatus = getExecutionDisplayStatus(execution.status, execution.errorMessage);
+  // PENDING 도 진행 중으로 그린다 — 곧 RUNNING 이 되는 짧은 상태다 (WD-2009)
+  const inFlight = isInFlightStatus(execution.status);
   // 발송 실패(WD-1508): isDeliveryFailed 참고 — 전달 채널 카드의 뱃지와 카드 아래 주황 경고로만 알린다.
   const deliveryFailed = isDeliveryFailed(execution);
 
@@ -239,14 +241,17 @@ function ExecutionDetailContent({ jobIdNum, executionIdNum }: { jobIdNum: number
         <div className="rounded-lg border bg-card p-4">
           <p className="text-xs text-muted-foreground mb-1">실행 시각</p>
           <p className="text-sm font-medium">{startedAtText}</p>
-          <p className="text-xs text-muted-foreground">{timeAgo(execution.startedAt)}</p>
+          {/* 시작 전이면 위 줄의 「-」만 보인다 (WD-2009) */}
+          {execution.startedAt && (
+            <p className="text-xs text-muted-foreground">{timeAgo(execution.startedAt)}</p>
+          )}
         </div>
 
         {/* 소요 시간 */}
         <div className="rounded-lg border bg-card p-4">
           <p className="text-xs text-muted-foreground mb-1">소요 시간</p>
           <p className="text-sm font-medium">
-            {execution.status === 'RUNNING' ? '진행중...' : formatDuration(execution.startedAt, execution.completedAt)}
+            {inFlight ? '진행중...' : formatDuration(execution.startedAt, execution.completedAt)}
           </p>
         </div>
 
@@ -283,8 +288,8 @@ function ExecutionDetailContent({ jobIdNum, executionIdNum }: { jobIdNum: number
 
       {/* 상태별 결과 영역 */}
 
-      {/* RUNNING: 스피너 + 폴링 안내 */}
-      {execution.status === 'RUNNING' && (
+      {/* 진행 중: 스피너 + 폴링 안내 */}
+      {inFlight && (
         <div className="flex flex-col items-center justify-center py-16 gap-4">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
           <p className="text-sm text-muted-foreground">리포트를 생성하고 있습니다...</p>
