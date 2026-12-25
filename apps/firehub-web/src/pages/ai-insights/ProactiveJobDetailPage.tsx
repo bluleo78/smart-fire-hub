@@ -1000,14 +1000,16 @@ export default function ProactiveJobDetailPage() {
                   <Copy className="h-3.5 w-3.5" />
                   복제
                 </Button>
-                <Button
+                {/* 실행 요청 중에는 disabled 대신 pending 으로 잠근다 — 누른 버튼의 초점이 body 로 떨어지지 않게 (WD-1979) */}
+                <PendingButton
                   variant="outline"
                   size="sm"
                   onClick={handleExecuteSafe}
-                  disabled={executeMutation.isPending || isDeletingJob}
+                  pending={executeMutation.isPending}
+                  disabled={isDeletingJob}
                 >
                   지금 실행
-                </Button>
+                </PendingButton>
                 <Button
                   ref={editButtonRef}
                   variant="outline"

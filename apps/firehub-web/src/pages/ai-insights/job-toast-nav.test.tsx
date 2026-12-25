@@ -966,12 +966,17 @@ describe('요청을 기다리다 목록을 떠났다 돌아왔을 때 (WD-1904)'
     await openOtherJob();
     await openList();
 
-    expect(rowButton(SOURCE_NAME, action.name)).toBeDisabled();
-    expect(rowButton(OTHER_JOB.name, action.name)).toBeEnabled();
+    // 「지금 실행」은 초점을 지키려 disabled 가 아니라 aria-disabled 로 잠근다(WD-1979) — 어느 쪽이든 잠김으로 보고, 풀리면 둘 다 없어야 한다
+    const expectLocked = (jobName: string, locked: boolean) => {
+      const button = rowButton(jobName, action.name) as HTMLButtonElement;
+      expect(button.disabled || button.getAttribute('aria-disabled') === 'true').toBe(locked);
+    };
+    expectLocked(SOURCE_NAME, true);
+    expectLocked(OTHER_JOB.name, false);
 
     release();
 
-    await waitFor(() => expect(rowButton(SOURCE_NAME, action.name)).toBeEnabled());
+    await waitFor(() => expectLocked(SOURCE_NAME, false));
   });
 });
 
