@@ -157,15 +157,6 @@ final class FileHeaderValidator {
   }
 
   /**
-   * 매핑 목록에 「이름이 빈 파일 열 → 데이터셋 컬럼」이 하나라도 있는지 본다(WD-369). 헤더를 다시 읽는 비용(엑셀은 통합 문서를 다시 연다)을 이런 매핑이 있을
-   * 때만 치르도록 호출부가 먼저 거르는 데 쓴다.
-   */
-  static boolean mapsBlankColumn(List<ColumnMappingEntry> mappings) {
-    if (mappings == null) return false;
-    return mappings.stream().anyMatch(FileHeaderValidator::isMappedBlank);
-  }
-
-  /**
    * 빈 이름 파일 열을 데이터셋 컬럼에 매핑한 항목인지(WD-369). 검증·적재({@link DataValidationService})와 같이 datasetColumn 이
    * 있으면 매핑된 것이다.
    *

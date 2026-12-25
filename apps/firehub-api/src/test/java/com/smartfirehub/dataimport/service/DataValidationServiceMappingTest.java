@@ -452,4 +452,65 @@ class DataValidationServiceMappingTest {
     assertThat(result.errors()).hasSize(1);
     assertThat(result.errors().get(0).error()).contains("기본키 컬럼은 비어 있을 수 없습니다");
   }
+
+  // -----------------------------------------------------------------------
+  // fillsAnyColumn — 파일에서 데이터셋으로 들어갈 열이 하나라도 있는지(WD-1941)
+  // -----------------------------------------------------------------------
+
+  /** fillsAnyColumn 판정에 쓰는 데이터셋 컬럼 — null 허용 name·cnt. */
+  private static final List<DatasetColumnResponse> NAME_CNT =
+      List.of(col("name", "TEXT", true), col("cnt", "INTEGER", true));
+
+  /** 매핑이 없으면 헤더 이름을 글자 그대로 컬럼 이름과 견준다. */
+  @Test
+  void fillsAnyColumn_withoutMappings_comparesHeaderNamesExactly() {
+    // 매핑이 null 이든 빈 목록이든 헤더 이름 자체를 컬럼 이름으로 본다
+    for (List<ColumnMappingEntry> mappings :
+        java.util.Arrays.asList(null, List.<ColumnMappingEntry>of())) {
+      assertThat(service.fillsAnyColumn(List.of("x", "y"), NAME_CNT, mappings)).isFalse();
+      assertThat(service.fillsAnyColumn(List.of("name", "zzz"), NAME_CNT, mappings)).isTrue();
+      // 행 Map 의 키와 같게 글자 그대로 비교한다 — 대소문자를 무시하지 않는다
+      assertThat(service.fillsAnyColumn(List.of("Name"), NAME_CNT, mappings)).isFalse();
+    }
+  }
+
+  /** 이름이 맞는 열이라도 모두 「가져오지 않음」이면 들어갈 열이 없다. */
+  @Test
+  void fillsAnyColumn_allUnmapped_false() {
+    assertThat(
+            service.fillsAnyColumn(
+                List.of("name", "cnt"),
+                NAME_CNT,
+                List.of(new ColumnMappingEntry("name", null), new ColumnMappingEntry("cnt", null))))
+        .isFalse();
+  }
+
+  /** 매핑의 파일 열이 실제 파일에 없으면 값이 들어가지 않는다. */
+  @Test
+  void fillsAnyColumn_mappedFileColumnMissingFromFile_false() {
+    assertThat(
+            service.fillsAnyColumn(
+                List.of("x", "y"), NAME_CNT, List.of(new ColumnMappingEntry("nope", "name"))))
+        .isFalse();
+  }
+
+  /** 매핑의 대상 컬럼이 데이터셋에 없으면 값이 들어가지 않는다. */
+  @Test
+  void fillsAnyColumn_mappedDatasetColumnMissingFromDataset_false() {
+    assertThat(
+            service.fillsAnyColumn(
+                List.of("x", "y"), NAME_CNT, List.of(new ColumnMappingEntry("x", "nocolumn"))))
+        .isFalse();
+  }
+
+  /** 한 열이라도 이어지면 나머지를 가져오지 않아도 받는다. */
+  @Test
+  void fillsAnyColumn_oneColumnMapped_true() {
+    assertThat(
+            service.fillsAnyColumn(
+                List.of("x", "y"),
+                NAME_CNT,
+                List.of(new ColumnMappingEntry("x", "name"), new ColumnMappingEntry("y", null))))
+        .isTrue();
+  }
 }

@@ -22,6 +22,7 @@ import java.time.temporal.TemporalQuery;
 import java.util.*;
 import java.util.HashSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -697,6 +698,31 @@ public class DataValidationService {
       result.add(convertedRow);
     }
     return result;
+  }
+
+  /**
+   * 파일에서 데이터셋으로 값이 들어갈 열이 하나라도 있는지 본다(WD-1941). 하나도 없으면 모든 행이 빈 값이 되어 REPLACE 가 기존 데이터를 지우고 빈 행만
+   * 남기므로, 임포트를 시작하기 전에 거절하는 데 쓴다.
+   *
+   * <p>행 변환({@link #remapRow})과 같은 매핑 해석({@link #buildColumnMapping})을 그대로 쓴다 — 판정 규칙이 두 벌이면 「통과했는데
+   * 아무 값도 안 들어가는」 틈이 생긴다. 이름 비교도 행 Map 의 키처럼 글자 그대로다(다듬기·대소문자 무시 없음).
+   *
+   * @param headers 파일의 헤더 이름 목록
+   * @param columns 데이터셋 컬럼 목록
+   * @param mappings 열 매핑. null 이거나 빈 목록이면 헤더 이름 자체를 컬럼 이름으로 본다.
+   */
+  public boolean fillsAnyColumn(
+      List<String> headers,
+      List<DatasetColumnResponse> columns,
+      List<ColumnMappingEntry> mappings) {
+    boolean hasMappings = mappings != null && !mappings.isEmpty();
+    Map<String, String> columnMapping = buildColumnMapping(mappings);
+    Set<String> columnNames =
+        columns.stream().map(DatasetColumnResponse::columnName).collect(Collectors.toSet());
+    // 매핑에 없거나 「가져오지 않음」인 헤더는 get 이 null 이라 어떤 컬럼 이름과도 맞지 않는다
+    return headers.stream()
+        .map(header -> hasMappings ? columnMapping.get(header) : header)
+        .anyMatch(columnNames::contains);
   }
 
   /** {@link ColumnMappingEntry} 목록을 fileColumn -> datasetColumn lookup map으로 변환한다. */

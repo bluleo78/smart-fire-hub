@@ -267,8 +267,8 @@ public class DataImportService {
     try {
       file.transferTo(tempFile.toFile());
 
-      // 이름이 같은 빈 열 여럿 중 하나를 매핑했으면 값이 서로 덮어써지므로 400 으로 거절한다(WD-369).
-      requireMappableBlankColumns(tempFile, fileType, parseOptions, mappings);
+      // 임포트 시작과 같은 규칙 — 빈 이름 열이 서로 덮어써지거나(WD-369) 가져올 열이 하나도 없으면(WD-1941) 400 으로 거절한다.
+      requireImportableColumns(tempFile, fileType, parseOptions, mappings, columns);
 
       List<Map<String, String>> sample =
           fileParserService.parseSampleRows(
@@ -419,9 +419,10 @@ public class DataImportService {
         fileParserService.describeSheets(tempFile, fileType, parseOptions);
       }
 
-      // 같은 규칙을 잡을 만들기 전에 확인한다(WD-369) — 잡으로 넘기면 「진행 중」 잡이 생겼다가 실패로 끝나 사유를 잡 상태에서 따로 찾아야
-      // 한다. 여기서 던지면 아래 catch 가 저장한 파일을 지운다.
-      requireMappableBlankColumns(tempFile, fileType, parseOptions, mappings);
+      // 헤더·매핑 규칙(WD-369 빈 이름 열, WD-1941 맞는 열 없음)을 잡을 만들기 전에 확인한다 — 잡으로 넘기면 「진행 중」 잡이 생겼다가
+      // 실패로 끝나 사유를 잡 상태에서 따로 찾아야 한다. 여기서 던지면 아래 catch 가 저장한 파일을 지운다.
+      requireImportableColumns(
+          tempFile, fileType, parseOptions, mappings, columnRepository.findByDatasetId(datasetId));
 
       // Create async job — partial unique index enforces one active import per dataset atomically
       jobId =
@@ -625,10 +626,6 @@ public class DataImportService {
       boolean hasMappings = mappings != null && !mappings.isEmpty();
       List<ColumnMappingEntry> mappingsFinal = mappings;
 
-      // 시작 요청(importFile)이 이미 거르지만, 잡 페이로드로 바로 들어온 매핑도 같은 규칙을 따르게 한 번 더 확인한다(WD-369). 던지면 아래
-      // catch 가 InvalidFileHeaderException 의 한국어 메시지를 실패 사유로 남긴다.
-      requireMappableBlankColumns(path, fileTypeLower, parseOptionsFinal, mappings);
-
       ImportMode importMode =
           ImportMode.valueOf(
               importModeName != null && !importModeName.isEmpty()
@@ -644,6 +641,11 @@ public class DataImportService {
                   () ->
                       new ImportProcessingException(
                           DATASET_GONE_MESSAGE, new DatasetNotFoundException()));
+
+      // 데이터를 건드리기 전에 헤더와 매핑을 확인한다(WD-369 빈 이름 열, WD-1941 맞는 열 없음). 던지면 아래 catch 가
+      // InvalidFileHeaderException 의 한국어 메시지를 실패 사유로 남긴다. 데이터셋 존재 확인 뒤에 두는 까닭: 지워진 데이터셋은 컬럼이
+      // 비어 있어 「맞는 열 없음」으로 잘못 안내된다(WD-677).
+      requireImportableColumns(path, fileTypeLower, parseOptionsFinal, mappings, columns);
       List<String> columnNames = columns.stream().map(DatasetColumnResponse::columnName).toList();
       // 대상 테이블에 바로 넣는 경로(APPEND·PK 없는 REPLACE)는 컬럼 타입을 넘겨야 GEOMETRY 가
       // ST_GeomFromGeoJSON(?) 로 들어간다 — 없으면 GeoJSON 문자열이 varchar 로 묶여 PG 가 거부한다(WD-160).
@@ -1331,16 +1333,30 @@ public class DataImportService {
     return "";
   }
 
+  /** 파일에서 데이터셋으로 들어갈 열이 하나도 없을 때의 거절 문구(WD-1941). */
+  static final String NO_IMPORTABLE_COLUMN =
+      "가져올 열이 하나도 없습니다. 파일의 열 이름을 데이터셋의 컬럼 이름과 같게 고치거나, 열 매핑에서 파일의 열을 데이터셋 컬럼에 하나 이상 연결해 주세요.";
+
   /**
-   * 이름이 같은 빈 열 여럿 중 하나를 매핑한 요청이면 {@link InvalidFileHeaderException}(400)을 던진다(WD-369). 헤더를 다시 읽는
-   * 비용(엑셀은 통합 문서를 다시 연다)은 빈 이름 열을 매핑했을 때만 치른다.
+   * 임포트 파일의 헤더와 매핑이 데이터를 넣을 수 있는 조합인지 확인한다. 아니면 {@link InvalidFileHeaderException}(400)을 던진다 — 이름이
+   * 같은 빈 열 여럿 중 하나를 매핑했거나(WD-369), 데이터셋 컬럼에 들어갈 열이 하나도 없는 경우(WD-1941). 빈 열 사유가 더 구체적이라 먼저 본다.
+   *
+   * <p>헤더가 빈 목록(빈 파일)이면 가져올 행이 없으므로 검사하지 않는다. 헤더는 여기서 한 번 더 읽는다 — 행은 첫 행에서
+   * 멈추지만, 엑셀은 통합 문서를 다시 열고 공유 문자열 표를 모두 읽는다.
    */
-  private void requireMappableBlankColumns(
-      Path file, String fileType, ParseOptions parseOptions, List<ColumnMappingEntry> mappings)
+  private void requireImportableColumns(
+      Path file,
+      String fileType,
+      ParseOptions parseOptions,
+      List<ColumnMappingEntry> mappings,
+      List<DatasetColumnResponse> columns)
       throws Exception {
-    if (!FileHeaderValidator.mapsBlankColumn(mappings)) return;
-    FileHeaderValidator.requireMappableBlankColumns(
-        fileParserService.parseHeaders(file, fileType, parseOptions), mappings);
+    List<String> headers = fileParserService.parseHeaders(file, fileType, parseOptions);
+    if (headers.isEmpty()) return;
+    FileHeaderValidator.requireMappableBlankColumns(headers, mappings);
+    if (!validationService.fillsAnyColumn(headers, columns, mappings)) {
+      throw new InvalidFileHeaderException(NO_IMPORTABLE_COLUMN);
+    }
   }
 
   /** 같은 데이터셋에 진행 중인 가져오기가 있을 때의 409 메시지 — 사전 확인과 createJob 제약 위반 두 곳이 같은 문구를 쓴다. */

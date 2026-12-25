@@ -63,8 +63,8 @@ class FileHeaderLimitsTest {
     return write("csv", csv.getBytes(StandardCharsets.UTF_8));
   }
 
-  /** 헤더 한 줄 + 데이터 한 줄 XLSX. */
-  private static byte[] xlsx(List<String> header, List<String> data) throws Exception {
+  /** 헤더 한 줄 + 데이터 한 줄 XLSX. 같은 패키지의 다른 임포트 테스트도 쓴다. */
+  static byte[] xlsx(List<String> header, List<String> data) throws Exception {
     try (Workbook wb = new XSSFWorkbook();
         ByteArrayOutputStream out = new ByteArrayOutputStream()) {
       Sheet sheet = wb.createSheet("Sheet1");
