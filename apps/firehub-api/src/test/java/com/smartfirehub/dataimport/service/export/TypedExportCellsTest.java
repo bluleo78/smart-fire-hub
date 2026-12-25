@@ -208,6 +208,69 @@ class TypedExportCellsTest {
     }
   }
 
+  /** WD-2026 — real 은 2진 오차가 드러난 1.100000023841858 이 아니라 화면·CSV 와 같은 1.1 이어야 한다. */
+  @Test
+  void excel_realCellsMatchScreenValue() throws Exception {
+    Object[] row = {1.1f, -0.1f, 16777216f, Float.MAX_VALUE, Float.MIN_VALUE};
+    double[] expected = {1.1, -0.1, 16777216.0, 3.4028235E38, 1.4E-45};
+    try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(excel(row)))) {
+      Row r = wb.getSheetAt(0).getRow(1);
+      for (int i = 0; i < row.length; i++) {
+        assertThat(r.getCell(i).getCellType()).isEqualTo(CellType.NUMERIC);
+        assertThat(r.getCell(i).getNumericCellValue()).isEqualTo(expected[i]);
+      }
+    }
+  }
+
+  /** WD-2026 — Excel 수 범위 밖은 오류 셀·0 이 되므로 CSV 와 같은 글자의 문자열 셀이어야 한다. */
+  @Test
+  void excel_numbersOutsideExcelRangeAreTextCells() throws Exception {
+    Object[] row = {
+      new BigDecimal("1e400"),
+      new BigDecimal("-1e400"),
+      new BigDecimal("1e-400"),
+      new BigDecimal("-1e-400"),
+      // 경계 바로 바깥
+      new BigDecimal("1E308"),
+      Math.nextDown(Double.MIN_NORMAL),
+      Double.MAX_VALUE,
+      Double.MIN_VALUE,
+      Float.NaN,
+      Float.NEGATIVE_INFINITY
+    };
+    try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(excel(row)))) {
+      Row r = wb.getSheetAt(0).getRow(1);
+      for (int i = 0; i < row.length; i++) {
+        assertThat(r.getCell(i).getCellType()).isEqualTo(CellType.STRING);
+        assertThat(r.getCell(i).getStringCellValue()).isEqualTo(ExportValues.text(row[i]));
+      }
+      assertThat(r.getCell(0).getStringCellValue()).isEqualTo("1" + "0".repeat(400));
+      assertThat(r.getCell(2).getStringCellValue()).isEqualTo("0." + "0".repeat(399) + "1");
+    }
+  }
+
+  /** WD-2026 — 범위의 양 끝과 0 은 숫자 셀로 남는다. */
+  @Test
+  void excel_numbersAtExcelRangeEdgesStayNumeric() throws Exception {
+    Number[] row = {
+      new BigDecimal("9.99999999999999E307"),
+      new BigDecimal("-9.99999999999999E307"),
+      9.99999999999999E307,
+      Double.MIN_NORMAL,
+      -Double.MIN_NORMAL,
+      new BigDecimal("1E-307"),
+      new BigDecimal("0E-400"),
+      0.0
+    };
+    try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(excel((Object[]) row)))) {
+      Row r = wb.getSheetAt(0).getRow(1);
+      for (int i = 0; i < row.length; i++) {
+        assertThat(r.getCell(i).getCellType()).isEqualTo(CellType.NUMERIC);
+        assertThat(r.getCell(i).getNumericCellValue()).isEqualTo(row[i].doubleValue());
+      }
+    }
+  }
+
   @Test
   void excel_millisecondTimestampUsesMillisFormat() throws Exception {
     Object[] row = {
