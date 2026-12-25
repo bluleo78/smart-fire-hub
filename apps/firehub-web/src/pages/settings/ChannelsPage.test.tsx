@@ -37,6 +37,9 @@ import ChannelsPage from './ChannelsPage';
 const PREF_PATH = '/channels/settings/EMAIL/preference';
 const NOTICE = '최신 채널 설정을 불러오지 못했습니다.';
 const RESULT_CHANNEL = 'firehub-oauth';
+/** 정지·제거된 소속의 요청을 서버가 거절할 때의 문구(WD-2031) */
+const NOT_ACTIVE_MESSAGE =
+  '이 워크스페이스를 이용할 수 없는 상태라 이 작업을 할 수 없습니다. 워크스페이스 관리자나 운영자에게 문의하세요.';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -146,11 +149,23 @@ describe('채널 설정 — 선호 토글', () => {
     await findToast('이메일 채널이 활성화되었습니다.');
   });
 
+  it('403 거절 — 토스트에 서버 문구를 보이고 스위치는 원래 값이다 (WD-2031)', async () => {
+    const patch = prefPatch(() => errorResponse(403, NOT_ACTIVE_MESSAGE));
+    const { user } = await openChannels({ handlers: [patch.handler] });
+
+    await user.click(switchOf('이메일'));
+
+    await findToast(NOT_ACTIVE_MESSAGE);
+    await waitFor(() => expect(switchOf('이메일')).not.toHaveAttribute('aria-busy'));
+    expect(switchOf('이메일')).toBeChecked();
+  });
+
   it('요청이 500 으로 끝나면 원래 상태로 돌아오고 aria-busy 가 사라지며 실패 토스트가 뜬다', async () => {
     const gate = createGate();
     const patch = prefPatch(async () => {
       await gate.promise;
-      return errorResponse(500, '서버 오류');
+      // 서버 문구가 없는 실패 — 고정 토스트를 보인다
+      return new Response(null, { status: 500 });
     });
     const { user } = await openChannels({ handlers: [patch.handler] });
 
@@ -484,6 +499,24 @@ describe('채널 설정 — 테스트 발송', () => {
     await user.click(within(cardOf('이메일')).getByRole('button', { name: '테스트 발송' }));
 
     await findToast(/테스트 발송 실패.*SMTP 호스트 미설정/);
+  });
+
+  it('EMAIL 테스트 발송 403 거절 — 토스트에 서버 문구를 보인다 (WD-2031)', async () => {
+    const post = captureRequests('post', '/channels/settings/EMAIL/test', () => errorResponse(403, NOT_ACTIVE_MESSAGE));
+    const { user } = await openChannels({ handlers: [post.handler] });
+
+    await user.click(within(cardOf('이메일')).getByRole('button', { name: '테스트 발송' }));
+
+    await findToast(NOT_ACTIVE_MESSAGE);
+  });
+
+  it('EMAIL 테스트 발송 — 서버 문구 없는 실패는 고정 토스트 (WD-2031)', async () => {
+    const post = captureRequests('post', '/channels/settings/EMAIL/test', () => new Response(null, { status: 500 }));
+    const { user } = await openChannels({ handlers: [post.handler] });
+
+    await user.click(within(cardOf('이메일')).getByRole('button', { name: '테스트 발송' }));
+
+    await findToast('테스트 발송에 실패했습니다.');
   });
 });
 

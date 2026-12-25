@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.global.security.PermissionInterceptor;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
@@ -160,7 +161,7 @@ class OAuthStateServiceDenialTest extends IntegrationTestBase {
 
   /** 이 워크스페이스의 ACTIVE 멤버가 아니라는 까닭으로 거절되는지 본다. */
   private void assertNotActiveMember(ThrowingCallable call) {
-    assertRejected(call, OAuthStateService.NOT_ACTIVE_MEMBER, "이 워크스페이스를 이용할 수 없는 상태라");
+    assertRejected(call, MemberEligibility.NOT_ACTIVE_MEMBER, "이 워크스페이스를 이용할 수 없는 상태라");
   }
 
   /** 소속이 정지된 사용자는 제공자 동의까지 가기 전에, 연결을 시작할 때 거절된다. */

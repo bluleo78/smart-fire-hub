@@ -1,6 +1,7 @@
 package com.smartfirehub.notification.settings;
 
 import com.smartfirehub.audit.service.AuditLogService;
+import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.DeliveryContext;
 import com.smartfirehub.notification.DeliveryResult;
@@ -42,6 +43,10 @@ public class ChannelSettingsService {
   /** Slack OAuth URL 반환 엔드포인트 — 인증 후 실제 Slack 인증 URL을 JSON으로 반환 */
   private static final String SLACK_OAUTH_AUTH_URL = "/api/v1/oauth/slack/auth-url";
 
+  /** 소속이 정지·제거된 사용자의 설정 변경·테스트 발송을 거절하는 403 의 안내 문구(WD-2031). */
+  private static final String NOT_ACTIVE_MEMBER_MESSAGE =
+      "이 워크스페이스를 이용할 수 없는 상태라 이 작업을 할 수 없습니다. 워크스페이스 관리자나 운영자에게 문의하세요.";
+
   private final UserChannelBindingRepository bindingRepo;
   private final UserChannelPreferenceRepository preferenceRepo;
   private final UserRepository userRepository;
@@ -49,6 +54,8 @@ public class ChannelSettingsService {
   private final SlackWorkspaceRepository slackWorkspaceRepo;
   // 채널 사용 켜기/끄기 감사(WD-465).
   private final AuditLogService auditLogService;
+  // 두 쓰기 API 는 권한 표시가 없어 소속을 여기서 직접 본다(WD-2031).
+  private final MemberEligibility memberEligibility;
 
   /** 화이트라벨링용 브랜드명. 채널 테스트 알림 페이로드 제목에 사용한다. 배포처별 APP_BRANDING_NAME으로 주입. */
   @Value("${app.branding.name:Smart Fire Hub}")
@@ -60,13 +67,15 @@ public class ChannelSettingsService {
       UserRepository userRepository,
       ChannelRegistry channelRegistry,
       SlackWorkspaceRepository slackWorkspaceRepo,
-      AuditLogService auditLogService) {
+      AuditLogService auditLogService,
+      MemberEligibility memberEligibility) {
     this.bindingRepo = bindingRepo;
     this.preferenceRepo = preferenceRepo;
     this.userRepository = userRepository;
     this.channelRegistry = channelRegistry;
     this.slackWorkspaceRepo = slackWorkspaceRepo;
     this.auditLogService = auditLogService;
+    this.memberEligibility = memberEligibility;
   }
 
   /**
@@ -188,9 +197,13 @@ public class ChannelSettingsService {
    * @param channelType 변경할 채널
    * @param enabled 활성화 여부
    * @throws IllegalArgumentException CHAT 채널은 변경 불가
+   * @throws com.smartfirehub.global.exception.CodedApiException 이 워크스페이스의 ACTIVE 멤버가 아니면 403
    */
   @Transactional
   public void updatePreference(long userId, ChannelType channelType, boolean enabled) {
+    // 소속 확인이 가장 먼저다 — 정지·제거된 사용자에게는 채널별 안내도 주지 않는다(WD-2031).
+    memberEligibility.requireActiveMember(userId, NOT_ACTIVE_MEMBER_MESSAGE);
+
     // CHAT은 안전망 채널 — DB CHECK 제약으로도 막히지만 명시적 400 반환
     if (channelType == ChannelType.CHAT) {
       throw new IllegalArgumentException("CHAT 채널은 항상 활성 상태이며 변경할 수 없습니다.");
@@ -283,8 +296,12 @@ public class ChannelSettingsService {
    * @param channelType 테스트 대상 채널
    * @return 발송 결과 (성공/실패 + 사유 메시지)
    * @throws IllegalArgumentException CHAT 채널은 테스트 발송 불가
+   * @throws com.smartfirehub.global.exception.CodedApiException 이 워크스페이스의 ACTIVE 멤버가 아니면 403
    */
   public ChannelTestResult testChannel(long userId, ChannelType channelType) {
+    // 소속 확인이 CHAT 400·채널 꺼짐 안내보다 먼저다(WD-2031).
+    memberEligibility.requireActiveMember(userId, NOT_ACTIVE_MEMBER_MESSAGE);
+
     if (channelType == ChannelType.CHAT) {
       throw new IllegalArgumentException("CHAT 채널은 항상 활성 상태이며 테스트 발송이 필요하지 않습니다.");
     }
