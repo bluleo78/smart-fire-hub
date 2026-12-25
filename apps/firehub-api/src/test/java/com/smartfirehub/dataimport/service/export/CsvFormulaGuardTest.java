@@ -94,5 +94,8 @@ class CsvFormulaGuardTest {
         };
     assertThat(CsvFormulaGuard.queryCell(unknown)).isEqualTo("'-1 days");
     assertThat(CsvFormulaGuard.queryCell(null)).isEqualTo("");
+    // WD-1993 — 배열은 '[' 로 시작해 중화 대상이 아니고, base64 는 문자열이라 '+' 로 시작하면 중화한다
+    assertThat(CsvFormulaGuard.queryCell(new String[] {"=1+1"})).isEqualTo("[\"=1+1\"]");
+    assertThat(CsvFormulaGuard.queryCell(new byte[] {(byte) 0xf8, 0, 0})).isEqualTo("'+AAA");
   }
 }

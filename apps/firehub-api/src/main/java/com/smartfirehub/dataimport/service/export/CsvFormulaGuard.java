@@ -93,7 +93,7 @@ public final class CsvFormulaGuard {
   /**
    * 쿼리 결과 내보내기 CSV 셀 값을 만든다. 쿼리 결과는 컬럼 메타가 없으므로 JDBC/jOOQ 가 돌려준 값의 Java 타입으로 판정한다 — {@link Number}·
    * {@link Temporal}·{@link java.util.Date}(java.sql.Date/Timestamp 포함)·{@link Boolean} 은 원형,
-   * 나머지(문자열·모르는 타입)는 문자열로 보고 중화한다(안전 우선).
+   * 나머지(문자열·배열·바이너리·모르는 타입)는 {@link ExportValues#text} 문자열로 바꿔 중화한다(안전 우선).
    *
    * @param value 결과 셀 값(null 이면 빈 문자열)
    */
@@ -107,7 +107,8 @@ public final class CsvFormulaGuard {
         || value instanceof Boolean) {
       return ExportValues.text(value);
     }
-    return neutralize(value.toString());
+    // 배열·바이너리도 ExportValues 모양(JSON 배열·base64)의 문자열이 된 뒤 중화한다(WD-1993).
+    return neutralize(ExportValues.text(value));
   }
 
   /** 컬럼 타입이 문자열이 아닌 타입인지 — 대소문자 무시, {@code VARCHAR(255)} 같은 길이 접미사는 떼고 비교한다. */

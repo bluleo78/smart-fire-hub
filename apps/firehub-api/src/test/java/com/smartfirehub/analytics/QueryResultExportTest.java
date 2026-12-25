@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.opencsv.CSVReader;
 import com.smartfirehub.analytics.repository.AnalyticsQueryRunRepository;
 import com.smartfirehub.analytics.service.AnalyticsQueryRunCleanupService;
 import com.smartfirehub.global.datastore.DataStoreDb;
@@ -17,7 +18,9 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import java.io.StringReader;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.jooq.DSLContext;
@@ -98,8 +101,12 @@ class QueryResultExportTest extends IntegrationTestBase {
 
   /** 애드혹 실행 — 응답 JSON 을 맵으로. */
   private Map<?, ?> execute(long uid) throws Exception {
-    String body =
-        om.writeValueAsString(Map.of("sql", "SELECT v FROM " + qualified, "maxRows", 100));
+    return execute(uid, "SELECT v FROM " + qualified);
+  }
+
+  /** 임의 SQL 애드혹 실행 — 응답 JSON 을 맵으로. */
+  private Map<?, ?> execute(long uid, String sql) throws Exception {
+    String body = om.writeValueAsString(Map.of("sql", sql, "maxRows", 100));
     String json =
         mockMvc
             .perform(
@@ -192,6 +199,57 @@ class QueryResultExportTest extends IntegrationTestBase {
                         runId)
                     .get(0, Long.class));
     assertThat(tenant).isEqualTo(DEFAULT_TEST_TENANT_ID);
+  }
+
+  /**
+   * WD-1993 — 배열·바이너리 열을 내보낸 값은 화면 결과 표가 그리는 글자와 같아야 한다. 화면 글자는 실행 응답에서 만든다: exactValues 원문이 있으면
+   * 그것, 문자열(bytea 의 base64)이면 그대로, 배열이면 JSON.stringify 모양.
+   */
+  @Test
+  void export_arrayAndBinaryColumns_matchScreen() throws Exception {
+    long u = userAt("공개", "analytics:read", "data:export");
+    String sql =
+        """
+        SELECT array['x,y','z'] AS arr, decode('deadbeef','hex') AS byt,
+          (SELECT array_agg(g ORDER BY g) FROM generate_series(1,3) g) AS agg,
+          array[[1,2],[3,4]] AS md, array[9007199254740993,1]::bigint[] AS big,
+          array['2024-02-29']::date[] AS dates,
+          array['2024-01-01 10:00:00']::timestamp[] AS ts,
+          array['a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11']::uuid[] AS ids,
+          array[null,'값']::text[] AS nul, array[]::int[] AS empty_arr
+        """;
+    Map<?, ?> r = execute(u, sql);
+    assertThat(r.get("error")).isNull();
+    Map<?, ?> row = (Map<?, ?>) ((List<?>) r.get("rows")).get(0);
+    Map<?, ?> exact = (Map<?, ?>) ((Map<?, ?>) r.get("exactValues")).get("0");
+
+    String csv = exportCsv((String) r.get("runId"), u);
+    List<String[]> lines;
+    try (CSVReader reader = new CSVReader(new StringReader(csv.replace("\uFEFF", "")))) {
+      lines = reader.readAll();
+    }
+    assertThat(lines).hasSize(2);
+    Map<String, String> file = new LinkedHashMap<>();
+    for (int i = 0; i < lines.get(0).length; i++) {
+      file.put(lines.get(0)[i], lines.get(1)[i]);
+    }
+
+    Map<String, String> screen = new LinkedHashMap<>();
+    for (Map.Entry<?, ?> cell : row.entrySet()) {
+      Object shown = exact == null ? null : exact.get(cell.getKey());
+      if (shown == null) {
+        shown = cell.getValue();
+      }
+      screen.put(
+          (String) cell.getKey(), shown instanceof String s ? s : om.writeValueAsString(shown));
+    }
+
+    assertThat(screen).hasSize(10);
+    assertThat(file).containsExactlyInAnyOrderEntriesOf(screen);
+    assertThat(file)
+        .containsEntry("arr", "[\"x,y\",\"z\"]")
+        .containsEntry("byt", "3q2+7w==")
+        .containsEntry("agg", "[1,2,3]");
   }
 
   /** Review Focus 3 — 남의 실행 기록 id 는 없는 id 와 같은 404. */

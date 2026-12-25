@@ -6,6 +6,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * 결과 값이 JSON 숫자로 나가 브라우저(JS double)에서 다른 값으로 바뀌는지 판정하고, 그때 보여 줄 원문 텍스트를 만드는 공용 헬퍼(WD-105).
@@ -118,12 +119,21 @@ public final class JsSafeNumbers {
    * PG 배열은 원소 타입이 하나라 정밀도를 잃는 배열의 원소는 숫자·null·중첩 배열뿐이다.
    */
   static String exactText(Object value) {
+    // 정밀도를 잃는 배열의 소수 아닌 원소는 정수뿐이라 toString 이 곧 10진 원문이다.
     StringBuilder sb = new StringBuilder();
-    appendExact(value, sb);
+    appendArrayText(value, sb, String::valueOf);
     return sb.toString();
   }
 
-  private static void appendExact(Object value, StringBuilder sb) {
+  /**
+   * 셀 값을 웹 결과 표의 {@code JSON.stringify} 와 같은 모양으로 덧붙인다 — 배열은 {@code [a,b]}(다차원은 재귀), null 은 {@code
+   * null}, 소수는 {@link #plainDecimal}. 화면 원문({@link #exactText})과 내보내기 파일(ExportValues, WD-1993)의 배열
+   * 모양이 갈라지지 않도록 순회를 여기 한 곳에 둔다.
+   *
+   * @param scalarText 소수·null·배열이 아닌 원소를 쓰는 방법 — 쓰는 쪽마다 다루는 타입이 달라 받는다
+   */
+  public static void appendArrayText(
+      Object value, StringBuilder sb, Function<Object, String> scalarText) {
     if (value == null) {
       sb.append("null");
     } else if (value instanceof BigDecimal decimal) {
@@ -136,12 +146,11 @@ public final class JsSafeNumbers {
           sb.append(',');
         }
         first = false;
-        appendExact(element, sb);
+        appendArrayText(element, sb, scalarText);
       }
       sb.append(']');
     } else {
-      // Long·BigInteger·Integer 등 정수는 toString 이 곧 10진 원문이다.
-      sb.append(value);
+      sb.append(scalarText.apply(value));
     }
   }
 
