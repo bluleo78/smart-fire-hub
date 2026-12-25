@@ -10,6 +10,8 @@ import {
 } from '../chart-styles';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
+import { isNonNumericValue } from '../numeric-columns';
+import { NonNumericValueNotice } from './NonNumericValueNotice';
 
 // 커스텀 콘텐츠: 셀에 라벨 표시
 interface ContentProps {
@@ -39,6 +41,9 @@ const CustomContent = (props: ContentProps) => {
 
 // height 가 없으면 부모를 채운다 — ChartViewProps 참고(WD-845)
 export function TreemapChartView({ data, config, height }: ChartViewProps) {
+  // WD-1944: 문자 컬럼을 값으로 고르면 크기가 NaN 이라 빈 칸·틀린 비율이 그려졌다 — 퍼널·게이지처럼 숫자가 아닌 값이 하나라도 있으면 안내한다.
+  if (data.some((d) => isNonNumericValue(d[config.yAxis[0]]))) return <NonNumericValueNotice height={height} />;
+
   const treeData = data.map(d => ({
     name: String(d[config.xAxis] ?? ''),
     size: Number(d[config.yAxis[0]] ?? 0),
