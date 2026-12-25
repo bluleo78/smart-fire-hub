@@ -24,4 +24,9 @@ public record ChartDataResponse(
       ChartResponse chart, AnalyticsQueryResponse queryResult, boolean denied) {
     this(chart, queryResult, denied, false);
   }
+
+  /** 결과 표 원문을 채운 사본(WD-1943) — queryResult 만 바꾸고 차트·거부·내보내기 판정은 그대로 둔다. */
+  public ChartDataResponse withExactValues() {
+    return new ChartDataResponse(chart, queryResult.withExactValues(), denied, exportAllowed);
+  }
 }

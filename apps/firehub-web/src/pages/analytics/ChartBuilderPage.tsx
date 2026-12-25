@@ -88,7 +88,7 @@ import { parseRouteId } from '../../lib/route-id';
 import { newRunKey } from '../../lib/run-key';
 import { hasVisibleText } from '../../lib/text-rules';
 import { MAX_DESCRIPTION_LENGTH } from '../../lib/validations/description';
-import type { Chart, ChartConfig,ChartType, Dashboard } from '../../types/analytics';
+import type { AnalyticsQueryResult, Chart, ChartConfig,ChartType, Dashboard } from '../../types/analytics';
 
 // ============================================================
 // Auto chart type recommendation
@@ -1011,7 +1011,10 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     chartTypeRef.current = chartType;
     queryColumnsRef.current = queryColumns;
   }, [chartType, queryColumns]);
-  const [queryRows, setQueryRows] = useState<Record<string, unknown>[]>([]);
+  // 결과 행과, 그 행에서 브라우저 double 로 깎이는 칸의 서버 원문(exactValues, WD-1943 — 표 차트 미리보기가 쓴다).
+  // 원문은 행 인덱스로 짝지으므로 한 상태로 묶는다 — 따로 두면 앞 결과의 원문이 새 행을 덮을 수 있다.
+  const [queryData, setQueryData] = useState<Pick<AnalyticsQueryResult, 'rows' | 'exactValues'>>({ rows: [] });
+  const queryRows = queryData.rows;
   // 숫자 컬럼 — 히트맵 가중치 목록에 숫자 컬럼만 보이게 한다(WD-354). 문자 컬럼을 고르면 히트맵이 사라졌다.
   const numericQueryColumns = useMemo(
     () => queryColumns.filter((col) => isWeightColumn(col, queryRows)),
@@ -1192,13 +1195,13 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   // 새 컬럼과 옛 config(없는 축)가 짝지어 한 번 깨진 차트를 그리고 무거운 재그리기도 두 번 돈다.
   const deferredChartType = useDeferredValue(chartType);
   const deferredConfig = useDeferredValue(config);
-  const deferredRows = useDeferredValue(queryRows);
+  const deferredData = useDeferredValue(queryData);
   const deferredColumns = useDeferredValue(queryColumns);
   // 미리보기가 아직 즉시 값을 따라오지 못했는지 — 그동안 내보내기는 미리보기 DOM 의 옛 차트를 담게 되므로 막는다.
   const previewPending =
     deferredChartType !== chartType ||
     deferredConfig !== config ||
-    deferredRows !== queryRows ||
+    deferredData !== queryData ||
     deferredColumns !== queryColumns;
 
   /** 서버 차트로 화면 내용과 기준 버전을 함께 채운다 — 초기 로드·재조회·충돌 후 「다시 불러오기」가 같은 길을 쓴다 */
@@ -1294,7 +1297,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
       // 이전 결과의 컬럼 — 아래 「컬럼이 달라졌는지」 비교용. setQueryColumns 가 ref 를 갱신하기 전 값을 먼저 잡는다.
       const previousColumns = queryColumnsRef.current;
       setQueryColumns(result.columns);
-      setQueryRows(result.rows);
+      setQueryData({ rows: result.rows, exactValues: result.exactValues });
       setQueryTruncated(result.truncated);
       setExportAllowed(result.exportAllowed === true);
       toast.success(
@@ -1420,7 +1423,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     nonMapConfigRef.current = null;
     setSelectedQueryId(nextId);
     setQueryColumns([]);
-    setQueryRows([]);
+    setQueryData({ rows: [] });
     setQueryTruncated(false);
     setExportAllowed(false);
   };
@@ -2104,8 +2107,9 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                 <MemoChartRenderer
                   chartType={deferredChartType}
                   config={deferredConfig}
-                  data={deferredRows}
+                  data={deferredData.rows}
                   columns={deferredColumns}
+                  exactValues={deferredData.exactValues}
                   fillParent
                   // WD-832: 문자열 원시값만 넘겨 WD-821 memo 를 유지한다
                   view={tableView ? 'table' : 'chart'}

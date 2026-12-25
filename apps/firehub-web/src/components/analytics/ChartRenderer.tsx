@@ -2,7 +2,7 @@ import { AlertTriangle } from 'lucide-react';
 import { memo, useMemo } from 'react';
 
 import { useE2ERenderCount } from '../../lib/e2e-render-count';
-import type { ChartConfig, ChartType } from '../../types/analytics';
+import type { AnalyticsQueryResult, ChartConfig, ChartType } from '../../types/analytics';
 import { AreaChartView } from './AreaChartView';
 import { BarChartView } from './BarChartView';
 import { buildChartAccessibleName, buildChartDataTable, chartSupportsValueTable } from './chart-a11y';
@@ -30,6 +30,8 @@ export interface ChartRendererProps {
   config: ChartConfig;
   data: Record<string, unknown>[];
   columns: string[];
+  /** 브라우저 double 로 깎이는 칸의 서버 원문(WD-1943) — 표 차트(TABLE)만 쓴다. 그림 차트는 data 의 숫자를 그대로 쓴다. */
+  exactValues?: AnalyticsQueryResult['exactValues'];
   width?: number;
   height?: number;
   /** When true, stretches to fill parent container height instead of using fixed pixels */
@@ -132,6 +134,7 @@ export function ChartRenderer({
   config: rawConfig,
   data,
   columns,
+  exactValues,
   height = 300,
   fillParent,
   missingColumnsHint = DEFAULT_MISSING_COLUMNS_HINT,
@@ -251,7 +254,7 @@ export function ChartRenderer({
       chart = <ScatterChartView config={config} data={data} height={fillParent ? undefined : height} />;
       break;
     case 'TABLE':
-      chart = <TableView columns={columns} data={data} height={fillParent ? undefined : height} />;
+      chart = <TableView columns={columns} data={data} exactValues={exactValues} height={fillParent ? undefined : height} />;
       break;
     case 'MAP':
       chart = <MapChartView config={config} data={data} height={fillParent ? undefined : height} />;

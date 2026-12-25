@@ -1,6 +1,7 @@
 package com.smartfirehub.analytics;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -23,6 +24,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -78,6 +80,8 @@ class AnalyticsExactValuesTest extends IntegrationTestBase {
       inTenantFixture(
           () -> {
             dsl.execute("DELETE FROM analytics_query_run WHERE user_id = ?", u);
+            // 차트가 saved_query 를 참조하므로 먼저 지운다.
+            dsl.execute("DELETE FROM chart WHERE created_by = ?", u);
             dsl.execute("DELETE FROM saved_query WHERE created_by = ?", u);
           });
     }
@@ -253,10 +257,100 @@ class AnalyticsExactValuesTest extends IntegrationTestBase {
     assertThat(root.has("exactValues")).as("AI 응답에는 원문이 없어야 한다: %s", root).isFalse();
   }
 
+  /** 생성 요청을 HTTP 로 보내고 새 리소스의 id 를 돌려준다. */
+  private long create(long uid, String path, Map<String, Object> body) throws Exception {
+    String json =
+        mockMvc
+            .perform(
+                post(path)
+                    .header("Authorization", token(uid))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(om.writeValueAsString(body)))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    return om.readTree(json).get("id").asLong();
+  }
+
+  /** MIXED_SQL 저장 쿼리와 그 위의 차트를 만들고 차트 id 를 돌려준다. */
+  private long mixedChart(long uid, String chartType) throws Exception {
+    long queryId =
+        create(
+            uid,
+            "/api/v1/analytics/queries",
+            Map.of("name", "wd1943_q_" + System.nanoTime(), "sqlText", MIXED_SQL));
+    return create(
+        uid,
+        "/api/v1/analytics/charts",
+        Map.of(
+            "name",
+            "wd1943_c_" + System.nanoTime(),
+            "savedQueryId",
+            queryId,
+            "chartType",
+            chartType,
+            "config",
+            Map.of("xAxis", "txt", "yAxis", List.of("big"))));
+  }
+
+  /** 차트 데이터 조회 응답의 queryResult — 호출자 헤더는 요청에 미리 실어 넘긴다. */
+  private JsonNode chartQueryResult(MockHttpServletRequestBuilder request) throws Exception {
+    String json =
+        mockMvc
+            .perform(request)
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    JsonNode result = om.readTree(json).get("queryResult");
+    assertThat(result.get("error").isNull()).as("error: %s", result.get("error")).isTrue();
+    return result;
+  }
+
+  @Test
+  void tableChartData_carriesExactValues() throws Exception {
+    long u = user("analytics:read", "analytics:write");
+    long chartId = mixedChart(u, "TABLE");
+    assertMixedRow(
+        chartQueryResult(
+            get("/api/v1/analytics/charts/" + chartId + "/data")
+                .header("Authorization", token(u))));
+  }
+
+  @Test
+  void nonTableChartData_omitsExactValues() throws Exception {
+    // 표가 아닌 차트는 rows 숫자만 그리므로 원문을 싣지 않는다.
+    long u = user("analytics:read", "analytics:write");
+    long chartId = mixedChart(u, "BAR");
+    JsonNode result =
+        chartQueryResult(
+            get("/api/v1/analytics/charts/" + chartId + "/data")
+                .header("Authorization", token(u)));
+    assertThat(result.has("exactValues")).as("원문은 표 차트에만: %s", result).isFalse();
+    assertThat(result.get("rows").get(0).get("big").isNumber()).isTrue();
+  }
+
+  @Test
+  void aiAgentTableChartData_omitsExactValues() throws Exception {
+    long u = user("analytics:read", "analytics:write");
+    long chartId = mixedChart(u, "TABLE");
+    JsonNode result =
+        chartQueryResult(
+            get("/api/v1/analytics/charts/" + chartId + "/data")
+                .header("Authorization", "Internal test-internal-token")
+                .header(InternalCallHeaders.ON_BEHALF_OF, String.valueOf(u))
+                .header(
+                    InternalCallHeaders.ON_BEHALF_OF_TENANT,
+                    String.valueOf(DEFAULT_TEST_TENANT_ID)));
+    assertThat(result.has("exactValues")).as("AI 응답에는 원문이 없어야 한다: %s", result).isFalse();
+    assertThat(result.get("rows").get(0).get("big").isNumber()).isTrue();
+  }
+
   @Test
   void sharedExecutionService_doesNotFillExactValues() throws Exception {
     // 차트 데이터·대시보드는 이 실행 서비스 결과를 그대로 쓴다(GuardedSqlExecutor.executeJudgedAnalytics) — 결과 표 전용 원문이
-    // 섞여 들어가지 않도록 채우는 곳은 웹 결과 표 엔드포인트 두 곳뿐이어야 한다.
+    // 섞여 들어가지 않도록 채우는 곳은 표를 그리는 응답을 내는 컨트롤러(애드혹·저장 쿼리 실행, TABLE 차트 데이터)뿐이어야 한다.
     var res = executionService.execute(MIXED_SQL, 10, true);
     assertThat(res.error()).isNull();
     JsonNode root = om.readTree(om.writeValueAsString(res));

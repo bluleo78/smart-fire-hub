@@ -23,7 +23,8 @@ export function displayWidth(text: string, limit: number): number {
  * 열 폭 계산과 td 렌더가 같은 문자열을 쓰도록 한 곳에 둔다(WD-1283).
  */
 export function cellText(val: unknown, exact: string | undefined): string | undefined {
-  if (exact != null) return exact;
+  // 문자열일 때만 원문으로 본다 — 컬럼 이름이 constructor 같으면 원문 맵 조회가 상속 속성(함수)을 돌려준다(WD-1943)
+  if (typeof exact === 'string') return exact;
   if (val == null) return undefined;
   return typeof val === 'object' ? JSON.stringify(val) : String(val);
 }
@@ -34,7 +35,7 @@ export function cellText(val: unknown, exact: string | undefined): string | unde
  * 큰 jsonb 1000행이면 결과 도착 때 직렬화만으로 주 스레드를 오래 쓴다(WD-1283 리뷰 후속).
  */
 export function cellWidth(val: unknown, exact: string | undefined, limit: number): number {
-  if (exact == null && val != null && typeof val === 'object') return jsonWidth(val, limit);
+  if (typeof exact !== 'string' && val != null && typeof val === 'object') return jsonWidth(val, limit);
   const text = cellText(val, exact);
   // null 의 「-」 는 1칸
   return text === undefined ? 1 : displayWidth(text, limit);

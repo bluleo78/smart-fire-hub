@@ -8,8 +8,9 @@
  * 가려진 퍼널 단계의 hover 툴팁(@input), 키보드로 표 토글·표 영역에 닿고 스크롤(@input), 편집 모드 두 버튼의 겹침(@layout).
  * 숨긴 그림의 Tab 정지점 시험은 실제 Tab 이동이 아니라 tabindex·버튼 등 속성만 본다(Tab 순서 자체는 시험하지 않는다).
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { mockChartSize, mockOffsetSize, renderAnalytics } from '@/pages/analytics/analyticsTest.test-helpers';
@@ -18,6 +19,7 @@ import type { ChartConfig, ChartType } from '@/types/analytics';
 import { createChart, createQueryResult, createWidget } from '../../../e2e/factories/analytics.factory';
 import { __widgetRenderQueueTestApi } from '../../lib/widget-render-queue';
 import { DashboardWidgetCard } from './DashboardWidgetCard';
+import { TableView } from './TableView';
 
 /** 차트 본체 svg(범례 아이콘 svg 와 구분) — e2e/fixtures/chart-selectors 와 같은 기준 */
 const CHART_SURFACE = '.recharts-wrapper > svg.recharts-surface';
@@ -664,5 +666,73 @@ describe('대시보드 위젯 — 많은 행 자르기 안내 (WD-1285·WD-1328)
     renderWidget({ chartType: 'FUNNEL', config: NV_CONFIG, result: result(['name', 'value'], rows), name: '많은 단계' });
     await screen.findByTestId('chart-non-numeric-value', {}, { timeout: 10000 });
     expect(screen.queryByTestId('funnel-truncation-notice')).not.toBeInTheDocument();
+  });
+});
+
+// ───────────────────────── 표 위젯의 큰 숫자 원문 (WD-1943) ─────────────────────────
+
+describe('대시보드 표 위젯 — 정밀도를 잃는 칸의 원문 (WD-1943)', () => {
+  /** 가상화 표는 스크롤 상자 높이가 0 이면 행을 그리지 않는다 — 차트 크기 고정(측정 되먹임) 대신 offset 크기만 고정하고 되돌린다 */
+  async function withTableSize(run: () => Promise<void>) {
+    restoreSize?.();
+    restoreSize = undefined;
+    const restoreOffset = mockOffsetSize(800, 400);
+    try {
+      await run();
+    } finally {
+      restoreOffset();
+    }
+  }
+  const tableWidget = (queryResult: QueryResult) =>
+    renderWidget({ chartType: 'TABLE', config: { xAxis: '', yAxis: [] }, result: queryResult, name: '큰 수 표' });
+
+  it('표 위젯은 정밀도를 잃는 칸을 원문으로 보인다 (WD-1943)', async () => {
+    await withTableSize(async () => {
+      // 원문이 있는 칸은 하나뿐 — 나머지는 rows 값, null 은 「-」 그대로
+      const rows: Row[] = [
+        { id: 1, big: 7 },
+        { id: 2, big: 9007199254740992 },
+        { id: 3, big: null },
+      ];
+      tableWidget(result(['id', 'big'], rows, { exactValues: { '1': { big: '9007199254740993' } } }));
+      expect(await screen.findByRole('cell', { name: '9007199254740993' }, { timeout: 5000 })).toBeInTheDocument();
+      expect(screen.getByRole('cell', { name: '7' })).toBeInTheDocument();
+      expect(screen.getByRole('cell', { name: '-' })).toBeInTheDocument();
+      expect(screen.queryByRole('cell', { name: '9007199254740992' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('열 폭은 깎인 숫자가 아니라 원문 길이로 잡는다 (WD-1943)', () => {
+    // happy-dom 은 max(min(calc())) 폭을 버리므로 React 가 만든 마크업에서 폭 문자열을 본다. 숫자는 글자마다 1칸 — 원문 20자리면 20ch
+    const html = renderToStaticMarkup(
+      <TableView columns={['big']} data={[{ big: 5 }]} exactValues={{ '0': { big: '12345678901234567890' } }} />,
+    );
+    expect(html).toContain('calc(20ch + ');
+  });
+
+  it('컬럼 이름이 객체 기본 속성과 같아도 표가 깨지지 않고 rows 값을 보인다 (WD-1943)', async () => {
+    await withTableSize(async () => {
+      const rows: Row[] = [{ constructor: '가', big: 9007199254740992 }];
+      tableWidget(result(['constructor', 'big'], rows, { exactValues: { '0': { big: '9007199254740993' } } }));
+      expect(await screen.findByRole('cell', { name: '9007199254740993' }, { timeout: 5000 })).toBeInTheDocument();
+      expect(screen.getByRole('cell', { name: '가' })).toBeInTheDocument();
+    });
+  });
+
+  it('스크롤해 보이는 뒤쪽 행의 원문은 화면 순번이 아니라 데이터 행 인덱스로 찾는다 (WD-1943)', async () => {
+    await withTableSize(async () => {
+      const rows: Row[] = Array.from({ length: 60 }, (_, i) => ({ id: i + 1, big: i === 59 ? 9007199254740992 : 1000 + i }));
+      tableWidget(result(['id', 'big'], rows, { exactValues: { '59': { big: '9007199254740993' } } }));
+      // 처음에는 앞 행만 그린다 — 마지막 행의 원문은 아직 DOM 에 없다
+      const first = await screen.findByRole('cell', { name: '1' }, { timeout: 5000 });
+      expect(screen.queryByRole('cell', { name: '9007199254740993' })).not.toBeInTheDocument();
+
+      const scroller = first.closest('table')!.parentElement!;
+      scroller.scrollTop = 1_000_000;
+      fireEvent.scroll(scroller);
+
+      expect(await screen.findByRole('cell', { name: '9007199254740993' }, { timeout: 5000 })).toBeInTheDocument();
+      expect(screen.queryByRole('cell', { name: '9007199254740992' })).not.toBeInTheDocument();
+    });
   });
 });
