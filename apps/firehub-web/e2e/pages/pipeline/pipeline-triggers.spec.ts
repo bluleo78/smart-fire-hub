@@ -13,6 +13,7 @@ import { createPipelineDetail, createTrigger } from '../../factories/pipeline.fa
 import { createPageResponse,mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { mockCronPreview, TRIGGER_CRON_PREVIEW_PATH } from '../../fixtures/cron-preview.fixture';
+import { holdRequests } from '../../fixtures/hold-api';
 import { grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
 
 /** 파이프라인 상세 + 트리거 리스트 공통 모킹 */
@@ -434,6 +435,145 @@ test.describe('파이프라인 트리거 탭', () => {
       await expect(anyDialog).toBeHidden();
       await expect(menuButton).toBeFocused();
     }
+  });
+
+  /**
+   * WD-1982: 트리거를 지운 뒤 초점이 body 로 빠지지 않고 이웃 트리거·「새 트리거」·섹션 제목으로 간다(WCAG 2.4.3).
+   */
+  const menuOf = (page: Page, name: string) => page.getByRole('button', { name: `트리거 "${name}" 작업` });
+
+  /** 지운 것이 목록 조회에서 빠지는 모킹 — id 는 이름 순서대로 1부터. status 는 DELETE 응답 코드(기본 204). */
+  async function setupDeletableTriggers(page: Page, names: string[], status = 204) {
+    let triggers = names.map((name, i) => createTrigger({ id: i + 1, name }));
+    await setupTriggerTabMocks(page);
+    await page.route(
+      (url) => url.pathname === '/api/v1/pipelines/1/triggers',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(triggers) });
+      },
+    );
+    await page.route(
+      (url) => /^\/api\/v1\/pipelines\/1\/triggers\/\d+$/.test(url.pathname),
+      (route) => {
+        if (route.request().method() !== 'DELETE') return route.fallback();
+        if (status >= 400) {
+          return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ message: '삭제할 수 없습니다.' }) });
+        }
+        const id = Number(new URL(route.request().url()).pathname.split('/').pop());
+        triggers = triggers.filter((t) => t.id !== id);
+        return route.fulfill({ status });
+      },
+    );
+  }
+
+  /** ⋯ 메뉴 → 삭제 → 확인 창의 「삭제」까지 키보드로만 누른다. */
+  async function deleteByKeyboard(page: Page, name: string) {
+    await menuOf(page, name).focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('menuitem', { name: '삭제' }).press('Enter');
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제' }).press('Enter');
+  }
+
+  /** 첫 트리거(id 1)의 DELETE 를 붙잡는다 — 시간 대기 없이 「창이 먼저 닫힘」 순서를 만든다. setupDeletableTriggers 뒤에 부른다. */
+  const holdFirstDelete = (page: Page) => holdRequests(page, '/api/v1/pipelines/1/triggers/1', 'DELETE');
+
+  test('트리거를 키보드로 지우면 초점이 이웃 트리거로, 마지막 하나를 지우면 「새 트리거」로 간다 (WD-1982)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDeletableTriggers(page, ['가', '나', '다']);
+    await gotoTriggerTab(page);
+
+    // 첫 행을 지우면 그 자리로 올라온 다음 트리거
+    await deleteByKeyboard(page, '가');
+    await expect(menuOf(page, '가')).toHaveCount(0);
+    await expect(menuOf(page, '나')).toBeFocused();
+
+    // 마지막 행을 지우면 새 마지막 행
+    await deleteByKeyboard(page, '다');
+    await expect(menuOf(page, '다')).toHaveCount(0);
+    await expect(menuOf(page, '나')).toBeFocused();
+
+    // 남은 것이 없으면 「새 트리거」
+    await deleteByKeyboard(page, '나');
+    await expect(menuOf(page, '나')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 트리거' })).toBeFocused();
+  });
+
+  test('삭제 응답이 늦어 확인 창이 먼저 닫혀도 행이 사라질 때 초점이 이웃으로 간다 (WD-1982)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDeletableTriggers(page, ['가', '나']);
+    const held = await holdFirstDelete(page);
+    await gotoTriggerTab(page);
+
+    await deleteByKeyboard(page, '가');
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await expect(menuOf(page, '가')).toBeFocused();
+    held.release();
+    await expect(menuOf(page, '가')).toHaveCount(0);
+    await expect(menuOf(page, '나')).toBeFocused();
+  });
+
+  // 목록 자체가 함께 사라지는 늦은 응답 — 이웃이 없으니 행을 지켜보던 쪽(useRemovedItemFocus)의 대체 자리로 간다.
+  test('마지막 하나를 지운 응답이 늦어도 초점이 「새 트리거」로 간다 (WD-1982)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDeletableTriggers(page, ['가']);
+    const held = await holdFirstDelete(page);
+    await gotoTriggerTab(page);
+
+    await deleteByKeyboard(page, '가');
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await expect(menuOf(page, '가')).toBeFocused();
+    held.release();
+    await expect(menuOf(page, '가')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 트리거' })).toBeFocused();
+  });
+
+  test('쓰기 권한이 없으면 마지막 트리거를 지운 뒤 초점이 섹션 제목으로 간다 (WD-1982)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await grantPipelinePermissions(page, ['pipeline:read', 'trigger:read', 'trigger:delete']);
+    await setupDeletableTriggers(page, ['가']);
+    // 「새 트리거」가 없는 권한이라 gotoTriggerTab 을 쓰지 않는다
+    await page.goto('/pipelines/1');
+    await page.getByRole('tab', { name: '트리거' }).click();
+    await expect(menuOf(page, '가')).toBeVisible();
+
+    await deleteByKeyboard(page, '가');
+    await expect(menuOf(page, '가')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 트리거' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: '트리거', level: 2, exact: true })).toBeFocused();
+  });
+
+  test('삭제 응답을 기다리는 사이 옮긴 초점은 그대로 둔다 (WD-1982)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDeletableTriggers(page, ['가', '나']);
+    const held = await holdFirstDelete(page);
+    await gotoTriggerTab(page);
+
+    await deleteByKeyboard(page, '가');
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await expect(menuOf(page, '가')).toBeFocused();
+    const addButton = page.getByRole('button', { name: '새 트리거' });
+    await addButton.focus();
+    held.release();
+    await expect(menuOf(page, '가')).toHaveCount(0);
+    await expect(addButton).toBeFocused();
+  });
+
+  test('삭제가 실패하면 초점이 그 트리거의 ⋯ 버튼에 남는다 (WD-1982)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDeletableTriggers(page, ['가', '나'], 500);
+    await gotoTriggerTab(page);
+
+    await deleteByKeyboard(page, '가');
+    await expect(page.getByText('삭제할 수 없습니다.')).toBeVisible();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await expect(menuOf(page, '가')).toBeFocused();
   });
 });
 
