@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type EdgeLabel, placeEdgeLabels } from './edge-label-layout';
+import { type EdgeLabel, type LoopLabel, placeEdgeLabels, placeLoopLabels } from './edge-label-layout';
 import type { Box } from './graph-name-layout';
 
 /** 직선 관계의 이름 — mid 를 주지 않으면 양 끝의 한가운데다 */
@@ -102,6 +102,39 @@ describe('placeEdgeLabels', () => {
     expect(gap(boxOf(labels[2], moved), boxOf(labels[3], moved))).toBeGreaterThanOrEqual(4);
   });
 
+  it('막힌 이름이 8곳을 넘어도 모두 떨어뜨린다', () => {
+    // 서로 먼 자리 12곳 — 곳마다 긴 선의 이름이 먼저 놓여 짧은 선의 이름을 막는다
+    const pairs = Array.from({ length: 12 }, (_, i) => [
+      label(`long${i}`, [500 * i, 0], [500 * i, 200]),
+      label(`short${i}`, [500 * i, 95], [500 * i, 105]),
+    ]);
+    const moved = placeEdgeLabels(pairs.flat(), []);
+    for (const [long, short] of pairs) {
+      expect(gap(boxOf(long, moved), boxOf(short, moved))).toBeGreaterThanOrEqual(4);
+    }
+  });
+
+  it('한 점에서 갈라지는 막힌 이름은 하나씩 앞으로 보내 모두 떨어뜨린다', () => {
+    // 막힌 이름 여럿을 함께 앞으로 보내면 그 이름끼리 다시 막혀 풀리지 않는 배치
+    const labels = ([[64, 100, 55], [-83, 153, 82], [28, 93, 54], [-4, 117, 52], [-18, 99, 86]] as const).map(([x, y, width], i) =>
+      label(`e${i}`, [0, 0], [x, y], { width }),
+    );
+    const moved = placeEdgeLabels(labels, []);
+    const boxes = labels.map((item) => boxOf(item, moved));
+    boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => expect(gap(a, b)).toBeGreaterThanOrEqual(4)));
+  });
+
+  it('자기 관계의 이름이 옮겨 간 자리도 피한다', () => {
+    const loops: LoopLabel[] = [40, 48].map((at) => ({ id: `loop${at}`, center: { x: 0, y: 0 }, mid: { x: -at, y: -at }, width: 90, height: 19 }));
+    const placed = placeLoopLabels(loops, []);
+    // 한가운데가 둘째 자기 관계 이름의 옮긴 자리와 겹치는 선
+    const { x1, x2, y1, y2 } = placed.boxes[1];
+    const item = label('a', [(x1 + x2) / 2, (y1 + y2) / 2 - 150], [(x1 + x2) / 2, (y1 + y2) / 2 + 150]);
+    const moved = placeEdgeLabels([item], [], loops);
+    expect(moved.get('loop48')).toEqual(placed.moved.get('loop48'));
+    placed.boxes.forEach((box) => expect(gap(boxOf(item, moved), box)).toBeGreaterThanOrEqual(4));
+  });
+
   it('빈자리가 없으면 한가운데에 둔다', () => {
     const moved = placeEdgeLabels([label('a', [0, 0], [0, 200])], [{ x1: -500, y1: -500, x2: 500, y2: 500 }]);
     expect(moved.size).toBe(0);
@@ -110,5 +143,39 @@ describe('placeEdgeLabels', () => {
   it('폭이 0 인 이름은 옮기지도 자리를 차지하지도 않는다', () => {
     const empty = label('empty', [0, 0], [0, 200], { width: 0 });
     expect(placeEdgeLabels([empty, label('a', [0, 0], [0, 200]), empty], []).size).toBe(0);
+  });
+});
+
+describe('placeLoopLabels', () => {
+  /** 원점에 있는 타입의 자기 관계 이름 — 왼쪽 위로 갈수록 바깥이다 */
+  const loop = (id: string, at: number): LoopLabel => ({ id, center: { x: 0, y: 0 }, mid: { x: -at, y: -at }, width: 90, height: 19 });
+
+  it('겹치지 않으면 옮기지 않고 제자리 상자를 돌려준다', () => {
+    const { moved, boxes } = placeLoopLabels([loop('a', 40)], []);
+    expect(moved.size).toBe(0);
+    expect(boxes).toEqual([{ x1: -85, y1: -49.5, x2: 5, y2: -30.5 }]);
+  });
+
+  it('가까운 이름은 제자리에 두고 나머지를 바깥으로 밀어 서로 4 이상 떨어뜨린다', () => {
+    // 주는 순서와 상관없이 타입에 가까운 이름부터 놓는다
+    const { moved, boxes } = placeLoopLabels([loop('far', 56), loop('near', 40), loop('mid', 48)], []);
+    expect([...moved.keys()].sort()).toEqual(['far', 'mid']);
+    boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => expect(gap(a, b)).toBeGreaterThanOrEqual(4)));
+    for (const { dx, dy } of moved.values()) {
+      expect(dx).toBeLessThan(0);
+      expect(dy).toBeCloseTo(dx, 6);
+    }
+  });
+
+  it('겹치지 않아도 앞 이름과 4 보다 가까우면 옮기고, 타입 상자와는 겹칠 때만 옮긴다', () => {
+    const { moved, boxes } = placeLoopLabels([loop('near', 40), loop('close', 60)], [{ x1: -40, y1: -29, x2: 40, y2: 29 }]);
+    expect(moved.has('near')).toBe(false);
+    expect(gap(boxes[0], boxes[1])).toBeGreaterThanOrEqual(4);
+  });
+
+  it('빈자리가 없으면 제자리에 두고, 폭이 0 인 이름은 자리를 차지하지 않는다', () => {
+    const wall = { x1: -900, y1: -900, x2: 900, y2: 900 };
+    expect(placeLoopLabels([loop('a', 40)], [wall]).moved.size).toBe(0);
+    expect(placeLoopLabels([{ ...loop('a', 40), width: 0 }], []).boxes).toEqual([]);
   });
 });

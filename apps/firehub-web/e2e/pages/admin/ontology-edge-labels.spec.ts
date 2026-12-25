@@ -24,6 +24,12 @@ const ADJACENT_TO: Triple = {
   id: 8, subject: 'Building', relation: 'ADJACENT_TO', object: 'Building', description: '', subjectTypeId: 2, objectTypeId: 2,
 };
 
+/** 같은 타입의 두 번째·세 번째 자기 관계 */
+const MORE_LOOPS: Triple[] = [
+  { ...ADJACENT_TO, id: 9, relation: 'CONNECTED_TO' },
+  { ...ADJACENT_TO, id: 10, relation: 'EVACUATES_TO' },
+];
+
 /** 기본 6타입에 관계를 더한 스키마 */
 function extendedSchema(...extra: Triple[]): OntologySchema {
   return createOntologySchema({ relations: [...createOntologySchema().relations, ...extra] });
@@ -67,6 +73,12 @@ function readOffsets(page: Page) {
   );
 }
 
+/** 타입 필터의 Cause 를 끄거나 켜고, 캔버스에 반영될 때까지 기다린다 */
+async function toggleCause(page: Page, hiddenCount: number) {
+  await page.getByTestId('type-filter-list').getByRole('button', { name: /^Cause(\s|$)/ }).click();
+  await expect.poll(() => evalCy<number>(page, (cy) => cy.nodes('.filtered-out').length)).toBe(hiddenCount);
+}
+
 test.describe('지식 모델 관계 이름이 겹치지 않는다 (WD-1960)', { tag: '@layout' }, () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
@@ -79,15 +91,11 @@ test.describe('지식 모델 관계 이름이 겹치지 않는다 (WD-1960)', { 
   test('타입을 껐다 켜면 남은 관계로 다시 정하고 옛 자리가 남지 않는다', async ({ authenticatedPage: page }) => {
     await openSchema(page, createOntologySchema());
     const before = await readOffsets(page);
-    const cause = page.getByTestId('type-filter-list').getByRole('button', { name: /^Cause(\s|$)/ });
-    const hidden = () => evalCy<number>(page, (cy) => cy.nodes('.filtered-out').length);
 
-    await cause.click();
-    await expect.poll(hidden).toBe(1);
+    await toggleCause(page, 1);
     expect(await findOverlaps(page)).toEqual([]);
 
-    await cause.click();
-    await expect.poll(hidden).toBe(0);
+    await toggleCause(page, 0);
     expect(await findOverlaps(page)).toEqual([]);
     expect(await readOffsets(page)).toEqual(before);
   });
@@ -152,6 +160,41 @@ test.describe('지식 모델 관계 이름 — 휜 선·자기 관계 (WD-1960)'
 
     expect(await findOverlaps(page)).toEqual([]);
     expect(await readOffsets(page)).toContainEqual(['ADJACENT_TO', 0, 0]);
+  });
+
+  test('한 타입에 자기 관계가 여럿이어도 이름이 서로 겹치지 않고, 다시 정해도 자리가 그대로다', async ({ authenticatedPage: page }) => {
+    await openSchema(page, extendedSchema(ADJACENT_TO, ...MORE_LOOPS));
+
+    expect(await findOverlaps(page)).toEqual([]);
+    const before = await readOffsets(page);
+    expect(before).toContainEqual(['ADJACENT_TO', 0, 0]);
+
+    // 타입을 껐다 켜면 이미 옮긴 이름에서 다시 정한다 — 옮긴 거리가 쌓이면 안 된다
+    await toggleCause(page, 1);
+    await toggleCause(page, 0);
+    expect(await findOverlaps(page)).toEqual([]);
+    expect(await readOffsets(page)).toEqual(before);
+  });
+
+  // 나눠 채우는 경로(타입 40개 이상)는 이름 자리를 화면 맞춤 뒤에 정하므로, 바깥으로 옮긴 이름이 잘리지 않는지 본다.
+  test('타입 40개 이상에서도 바깥으로 옮긴 자기 관계 이름까지 화면에 맞춘다', async ({ authenticatedPage: page }) => {
+    const base = createOntologySchema();
+    const extra = Array.from({ length: 36 }, (_, i) => ({ ...base.entities[1], id: 101 + i, type: `Extra${i}`, properties: [] }));
+    // 맨 윗줄에 놓이는 타입에 자기 관계를 몰아 이름이 그래프 위쪽 끝을 넘게 한다
+    const loops = Array.from({ length: 6 }, (_, i) => ({
+      ...ADJACENT_TO, id: 20 + i, relation: `SELF_RELATION_${i}`, subject: 'Incident', object: 'Incident', subjectTypeId: 1, objectTypeId: 1,
+    }));
+    await openSchema(page, createOntologySchema({ entities: [...base.entities, ...extra], relations: [...base.relations, ...loops] }));
+
+    // 이름을 모두 놓은 지금 다시 맞춰도 화면이 그대로여야 한다 — 옮기기 전 이름으로 맞췄으면 달라진다
+    const [shown, refitted] = await evalCy<number[][]>(page, (cy) => {
+      const view = () => [cy.zoom(), cy.pan().x, cy.pan().y];
+      const before = view();
+      cy.fit(cy.elements(), 40);
+      return [before, view()];
+    });
+    refitted.forEach((value, i) => expect(shown[i]).toBeCloseTo(value, 1));
+    expect(await findOverlaps(page)).toEqual([]);
   });
 
   test('휜 선과 자기 관계가 섞여도 겹치지 않는다', async ({ authenticatedPage: page }) => {

@@ -21,7 +21,7 @@ import type { OntologySchema } from '@/types/ontology';
 
 import AnchoredInlineInput from './AnchoredInlineInput';
 import { dockedPanelWidth, fitBesidePanel, panIntoView } from './dockedPanelView';
-import { type EdgeLabel, placeEdgeLabels } from './edge-label-layout';
+import { type EdgeLabel, type LoopLabel, placeEdgeLabels } from './edge-label-layout';
 import { countRelationsByNode } from './graph-relation-count';
 import GraphKeyboardList from './GraphKeyboardList';
 import { createHideAwareResize, fitVisible, panAboveSheet, sheetCoveredHeight, snapshotResize } from './graphViewport';
@@ -258,25 +258,27 @@ function layoutUnfiltered(cy: cytoscape.Core, height: number, arrangeLabels = tr
 }
 
 /**
- * 겹치는 관계 이름을 선을 따라 비켜 놓는다(WD-1960) — 좌표가 정해진 뒤에 부른다.
+ * 겹치는 관계 이름을 선을 따라, 자기 관계의 이름은 타입 바깥쪽으로 비켜 놓는다(WD-1960) — 좌표가 정해진 뒤에 부른다.
  * 보이는 관계·타입만 보고 정하므로 타입 필터가 바뀌면 남은 것으로 다시 정한다. 옮긴 거리는 data(labelDx·labelDy)에 둔다.
+ * 자기 관계의 이름을 옮겼으면 true — 그래프의 경계 밖으로 나갈 수 있어, 이미 화면을 맞췄으면 다시 맞춰야 한다.
  */
-function arrangeEdgeLabels(cy: cytoscape.Core) {
+function arrangeEdgeLabels(cy: cytoscape.Core): boolean {
   const eles = cy.elements().not(`.${FILTERED_OUT}`);
   const edges = eles.edges();
   // 타입마다 보이는 관계 수 — 선이 몰리는 끝에서 멀어지는 쪽으로 옮긴다.
   const degrees = countRelationsByNode(edges.toArray(), (e) => [e.source().id(), e.target().id()]);
 
   const labels: EdgeLabel[] = [];
+  const loops: LoopLabel[] = [];
   const boxes = eles.nodes().map((n) => n.boundingBox({ includeLabels: false }));
   edges.forEach((e) => {
     const box = e.boundingBox({ includeNodes: false, includeEdges: false, includeLabels: true, includeOverlays: false });
-    // 자기 관계의 이름은 옮길 수 없으므로 타입 상자처럼 다른 이름이 피할 장애물로 둔다.
+    const mid = e.midpoint();
     if (e.isLoop()) {
-      boxes.push(box);
+      const center = e.source().position();
+      if (mid && Number.isFinite(mid.x) && Number.isFinite(mid.y)) loops.push({ id: e.id(), center, mid, width: box.w, height: box.h });
       return;
     }
-    const mid = e.midpoint();
     const from = e.sourceEndpoint();
     const to = e.targetEndpoint();
     // cytoscape 가 자리를 못 주는 선(양 끝 타입이 겹친 경우 등)은 건너뛴다.
@@ -284,7 +286,7 @@ function arrangeEdgeLabels(cy: cytoscape.Core) {
     const prefer = (degrees.get(e.target().id()) ?? 0) > (degrees.get(e.source().id()) ?? 0) ? 'source' : 'target';
     labels.push({ id: e.id(), from, mid, to, width: box.w, height: box.h, prefer });
   });
-  const moved = placeEdgeLabels(labels, boxes);
+  const moved = placeEdgeLabels(labels, boxes, loops);
 
   // 다 읽은 뒤 한 번에 쓴다 — 값이 그대로인 관계는 건드리지 않아 스타일을 다시 계산하지 않게 한다.
   // 제자리로 돌아오는 이름은 값을 지우지 않고 0 을 쓴다 — removeData 는 스타일을 다시 계산하지 않아 옛 자리에 그려진 채 남는다.
@@ -294,6 +296,7 @@ function arrangeEdgeLabels(cy: cytoscape.Core) {
       if ((e.data('labelDx') ?? 0) !== dx || (e.data('labelDy') ?? 0) !== dy) e.data({ labelDx: dx, labelDy: dy });
     });
   });
+  return loops.some(({ id }) => moved.has(id));
 }
 
 /**
@@ -1419,7 +1422,8 @@ export default function SchemaGraph({
     // ④ 이름 자리 — 겹치는 관계 이름 비켜 놓기(WD-1960)를 배치와 나눠 긴 작업을 늘리지 않는다. 아직 아무것도 드러나지 않아
     // 이름이 옮겨 가는 모습은 보이지 않는다.
     const nameEdges = (cy: cytoscape.Core) => {
-      arrangeEdgeLabels(cy);
+      // 바깥으로 나간 자기 관계의 이름이 화면 끝에서 잘리지 않게 다시 맞춘다. 그 밖의 이름은 선 위에 있어 맞춘 화면을 벗어나지 않는다.
+      if (arrangeEdgeLabels(cy)) fitToView(cy);
       schedule((c) => reveal(c, REVEAL_START));
     };
 
