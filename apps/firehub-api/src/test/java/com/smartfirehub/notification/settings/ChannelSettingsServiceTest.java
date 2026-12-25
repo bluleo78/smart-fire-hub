@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.audit.service.AuditLogService;
+import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.notification.Channel;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.DeliveryResult;
@@ -46,6 +47,8 @@ class ChannelSettingsServiceTest {
   @Mock private SlackWorkspaceRepository slackWorkspaceRepo;
   @Mock private AuditLogService auditLogService;
   @Mock private Channel emailChannel;
+  // 소속 확인은 ChannelSettingsMemberGuardTest 가 실제 빈으로 본다 — 여기서는 통과시킨다(WD-2031).
+  @Mock private MemberEligibility memberEligibility;
 
   private ChannelSettingsService service;
 
@@ -60,7 +63,8 @@ class ChannelSettingsServiceTest {
             userRepository,
             channelRegistry,
             slackWorkspaceRepo,
-            auditLogService);
+            auditLogService,
+            memberEligibility);
   }
 
   /** 채널이 비활성화(enabled=false)면 binding/이메일 조회 이전에 즉시 실패 응답을 반환해야 한다. */

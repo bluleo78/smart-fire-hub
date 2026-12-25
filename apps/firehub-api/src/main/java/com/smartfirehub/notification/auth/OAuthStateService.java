@@ -1,19 +1,16 @@
 package com.smartfirehub.notification.auth;
 
-import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.global.security.PermissionChecker;
 import com.smartfirehub.global.security.PermissionInterceptor;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.repository.OAuthStateRepository;
-import com.smartfirehub.user.repository.UserRepository;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Optional;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 /**
@@ -31,9 +28,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class OAuthStateService {
 
-  /** 이 워크스페이스의 ACTIVE 멤버가 아닌 사용자의 연결 요청을 거절하는 403 의 오류 코드(WD-2015 리뷰 후속). */
-  public static final String NOT_ACTIVE_MEMBER = "NOT_ACTIVE_MEMBER";
-
   /** 위 거절의 안내 문구 — 콜백 안내 페이지도 같은 문구를 쓴다. */
   public static final String NOT_ACTIVE_MEMBER_MESSAGE =
       "이 워크스페이스를 이용할 수 없는 상태라 연결할 수 없습니다. 워크스페이스 관리자나 운영자에게 문의하세요.";
@@ -41,17 +35,14 @@ public class OAuthStateService {
   private static final Duration TTL = Duration.ofMinutes(10);
   private static final SecureRandom RNG = new SecureRandom();
   private final OAuthStateRepository repo;
-  private final UserRepository userRepository;
   private final MemberEligibility memberEligibility;
   private final PermissionChecker permissionChecker;
 
   public OAuthStateService(
       OAuthStateRepository repo,
-      UserRepository userRepository,
       MemberEligibility memberEligibility,
       PermissionChecker permissionChecker) {
     this.repo = repo;
-    this.userRepository = userRepository;
     this.memberEligibility = memberEligibility;
     this.permissionChecker = permissionChecker;
   }
@@ -93,29 +84,7 @@ public class OAuthStateService {
    * @param userId 연결하려는 사용자 ID
    */
   public void requireActiveMember(long userId) {
-    // 워크스페이스를 고르지 않은 토큰은 소속을 확인할 수 없어 거절한다. 비활성 계정이면 고를 수도 없으므로 그 까닭을 먼저 알린다
-    Long tenantId = TenantContext.get();
-    if (tenantId == null) {
-      throw userRepository.isDeactivated(userId)
-          ? PermissionInterceptor.accountDeactivated()
-          : PermissionInterceptor.tenantNotSelected();
-    }
-    // default 없는 switch 식이라 MemberState 에 상태가 늘면 컴파일이 깨진다(허용으로 새지 않게)
-    CodedApiException denial =
-        switch (memberEligibility.memberState(userId, tenantId)) {
-          case ACCOUNT_DEACTIVATED -> PermissionInterceptor.accountDeactivated();
-          case NOT_ACTIVE_MEMBER -> notActiveMember();
-          case ACTIVE -> null;
-        };
-    if (denial != null) {
-      throw denial;
-    }
-  }
-
-  /** 소속 거절 403 — 콜백 안내(OAuthCallbackPage.denied)와 같은 까닭을 알린다. */
-  private static CodedApiException notActiveMember() {
-    return new CodedApiException(
-        HttpStatus.FORBIDDEN, NOT_ACTIVE_MEMBER, NOT_ACTIVE_MEMBER_MESSAGE);
+    memberEligibility.requireActiveMember(userId, NOT_ACTIVE_MEMBER_MESSAGE);
   }
 
   /**

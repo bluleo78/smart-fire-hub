@@ -248,7 +248,8 @@ export function ChannelCard({ setting }: ChannelCardProps) {
           toast.success(`${label} 테스트 발송 성공`);
         }
       },
-      onError: () => toast.error('테스트 발송에 실패했습니다.'),
+      // 서버 거절 까닭(정지·제거된 소속의 403 등)이 있으면 그대로 보이고, 없으면 고정 문구(WD-2031)
+      onError: (error) => toast.error(extractApiError(error, '테스트 발송에 실패했습니다.')),
     });
   };
 
@@ -267,8 +268,8 @@ export function ChannelCard({ setting }: ChannelCardProps) {
           // 활성화/비활성화 여부에 따라 적절한 성공 메시지를 표시한다
           toast.success(checked ? `${label} 채널이 활성화되었습니다.` : `${label} 채널이 비활성화되었습니다.`);
         },
-        onError: () => {
-          toast.error('채널 설정 변경에 실패했습니다.');
+        onError: (error) => {
+          toast.error(extractApiError(error, '채널 설정 변경에 실패했습니다.'));
         },
       },
     );

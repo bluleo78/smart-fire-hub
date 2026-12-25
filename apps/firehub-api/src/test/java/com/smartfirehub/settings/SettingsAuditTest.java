@@ -65,6 +65,8 @@ class SettingsAuditTest extends IntegrationTestBase {
   @BeforeEach
   void setUp() {
     actor = TenantRlsTestSupport.insertUser(dsl, "wd465_actor");
+    // 채널 설정 변경은 ACTIVE 멤버만 할 수 있다(WD-2031).
+    TenantRlsTestSupport.insertActiveMembership(dsl, actor, DEFAULT_TEST_TENANT_ID);
     clearSettingRows();
   }
 
@@ -74,6 +76,7 @@ class SettingsAuditTest extends IntegrationTestBase {
     clearSettingRows();
     // 감사 행은 user_id FK 라 사용자보다 먼저 지운다(채널 설정 행은 사용자 삭제에 CASCADE).
     inTenantFixture(() -> dsl.execute("DELETE FROM audit_log WHERE user_id = ?", actor));
+    TenantRlsTestSupport.deleteMembership(dsl, actor);
     TenantRlsTestSupport.deleteUser(dsl, actor);
   }
 

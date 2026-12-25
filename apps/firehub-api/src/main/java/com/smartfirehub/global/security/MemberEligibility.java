@@ -1,5 +1,7 @@
 package com.smartfirehub.global.security;
 
+import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.permission.repository.PermissionRepository;
 import com.smartfirehub.tenant.repository.MembershipRepository;
 import com.smartfirehub.user.dto.UserResponse;
@@ -10,6 +12,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 /**
@@ -21,10 +24,16 @@ import org.springframework.stereotype.Component;
  * <p>순서가 곧 사유 구분이다: 계정 활성 → 이 워크스페이스 ACTIVE 멤버 → 권한. 권한
  * 조회(PermissionRepository.findPermissionCodesByUserId) 도 계정 활성·ACTIVE 멤버십을 함께 요구하지만, 그것만 쓰면 정지·제거된
  * 사람에게 「권한이 없다」는 엉뚱한 사유가 남으므로 앞의 두 검사를 따로 둔다.
+ *
+ * <p>본인 요청이지만 {@code @RequirePermission} 이 없어 소속을 직접 봐야 하는 API(채널 연결·설정)도 {@link
+ * #requireActiveMember} 로 같은 판정을 쓴다(WD-2031).
  */
 @Component
 @RequiredArgsConstructor
 public class MemberEligibility {
+
+  /** 이 워크스페이스의 ACTIVE 멤버가 아닌 사용자의 요청을 거절하는 403 의 오류 코드(WD-2015 리뷰 후속). */
+  public static final String NOT_ACTIVE_MEMBER = "NOT_ACTIVE_MEMBER";
 
   /** 판정 결과. 호출자가 기능별 문구로 바꿔 쓴다. */
   public enum Status {
@@ -77,6 +86,35 @@ public class MemberEligibility {
    */
   public boolean hasPermission(Long userId, String permissionCode) {
     return permissionChecker.hasPermission(userId, permissionCode);
+  }
+
+  /**
+   * 인증된 요청의 사용자가 지금 토큰의 워크스페이스({@link TenantContext})의 ACTIVE 멤버인지 보고, 아니면 까닭을 실은 403 을 던진다.
+   *
+   * <p>{@code @RequirePermission} 이 없는 API 는 소속이 정지·제거돼도 남은 access token 으로 통과하므로 서비스에서 부른다.
+   *
+   * @param userId 요청한 사용자
+   * @param deniedMessage 소속 거절({@link #NOT_ACTIVE_MEMBER})의 안내 문구 — 거절되는 작업에 맞춰 호출자가 정한다
+   */
+  public void requireActiveMember(long userId, String deniedMessage) {
+    // 워크스페이스를 고르지 않은 토큰은 소속을 확인할 수 없어 거절한다. 비활성 계정이면 고를 수도 없으므로 그 까닭을 먼저 알린다
+    Long tenantId = TenantContext.get();
+    if (tenantId == null) {
+      throw userRepository.isDeactivated(userId)
+          ? PermissionInterceptor.accountDeactivated()
+          : PermissionInterceptor.tenantNotSelected();
+    }
+    // default 없는 switch 식이라 MemberState 에 상태가 늘면 컴파일이 깨진다(허용으로 새지 않게)
+    CodedApiException denial =
+        switch (memberState(userId, tenantId)) {
+          case ACCOUNT_DEACTIVATED -> PermissionInterceptor.accountDeactivated();
+          case NOT_ACTIVE_MEMBER ->
+              new CodedApiException(HttpStatus.FORBIDDEN, NOT_ACTIVE_MEMBER, deniedMessage);
+          case ACTIVE -> null;
+        };
+    if (denial != null) {
+      throw denial;
+    }
   }
 
   /** 계정이 활성이고 이 워크스페이스의 ACTIVE 멤버인가. 알림 수신자 거르기(WD-169)에도 쓴다 — 정지·제거된 사람에게 그 워크스페이스 소식을 보내지 않게. */
