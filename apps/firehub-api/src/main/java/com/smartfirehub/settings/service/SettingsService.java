@@ -3,16 +3,22 @@ package com.smartfirehub.settings.service;
 import static com.smartfirehub.settings.service.SettingsOverridePolicy.planeOf;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
+import com.smartfirehub.global.exception.EditConflictException;
+import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.settings.dto.ResolvedSettingResponse;
 import com.smartfirehub.settings.dto.SettingResponse;
 import com.smartfirehub.settings.model.AiBehaviorDefaults;
 import com.smartfirehub.settings.repository.SettingsRepository;
 import com.smartfirehub.settings.repository.TenantSettingsRepository;
+import com.smartfirehub.settings.repository.TenantSettingsRepository.StoredSetting;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -54,9 +60,14 @@ public class SettingsService {
    */
   public static final String MSG_MODEL_BLANK = "모델은 비어있을 수 없습니다";
 
+  /** 편집 충돌(409 EDIT_CONFLICT) 문구(WD-1985). */
+  public static final String EDIT_CONFLICT_MESSAGE =
+      "다른 곳에서 이 설정을 먼저 바꿨습니다. 최신 내용을 확인한 뒤 다시 저장하세요.";
+
   private final SettingsRepository settingsRepository;
   private final EncryptionService encryptionService;
   private final TenantSettingsRepository tenantSettingsRepository;
+  private final PlatformLocks platformLocks;
   // AI 설정·SMTP 설정 변경 감사(WD-465) — 저장과 같은 트랜잭션에서 남긴다.
   private final SettingsAuditRecorder auditRecorder;
 
@@ -210,9 +221,10 @@ public class SettingsService {
    * 프리픽스에 속한 설정을 {@code overridden}/{@code tenantEditable} 플래그와 함께 해석한다. web 목록 화면 전용 — 실제 런타임 호출부는
    * {@link #getValue}/{@link #getAsMap} 을 쓴다.
    *
-   * <p>{@link #getAsMap} 과 같은 이유로 합집합이다 — 플랫폼 행이 없는 오버라이드 키도 목록에 나타나야 한다. 그런 키는 {@code
-   * description}/{@code updatedAt} 을 줄 시스템 설정 행이 없으므로 {@code null} 이다({@link
-   * TenantSettingsRepository#findByPrefix} 가 값만 주고 갱신 시각은 주지 않아 오버라이드 쪽에서도 채울 수 없다).
+   * <p>{@link #getAsMap} 과 같은 이유로 합집합이다 — 플랫폼 행이 없는 오버라이드 키도 목록에 나타나야 한다. 그런 키는 {@code description}
+   * 을 줄 시스템 설정 행이 없으므로 {@code null} 이다. {@code updatedAt} 은 테넌트 저장 행이 있으면 그 행의 수정 시각이다(WD-1985 —
+   * 화면이 저장할 때 {@code expectedUpdatedAt} 으로 되돌려 보낸다). 값과 시각은 {@link
+   * TenantSettingsRepository#findStoredByPrefix} 한 문장으로 읽는다.
    *
    * <p><b>플랫폼 행은 {@link #maskSecret} 을 지난다.</b> 이 경로만 빠뜨리면 비밀 키(오늘은 {@code smtp.password} 하나 —
    * {@link #SECRET_KEYS}) 조회가 <b>AES 암호문을 그대로</b> 내보낸다 — {@link #SECRET_KEYS} javadoc 이 기록하듯 이
@@ -225,12 +237,13 @@ public class SettingsService {
    * 않았던 이유"까지 스스로 적어 두고 있었다.
    *
    * <p><b>{@code ai.*} 는 플랫폼 행을 읽지 않는다</b>({@link #getAsMap} javadoc 과 같은 이유). AI 동작 6키는 항상 전부 나오고,
-   * {@code value} 는 테넌트 값 또는 코드 기본값, {@code overridden} 은 "테넌트가 저장한 값이 있음", {@code
-   * description}/{@code updatedAt} 은 {@code null} 이다 — 화면은 이 플래그로 "저장된 값"과 "기본값"을 구분한다.
+   * {@code value} 는 테넌트 값 또는 코드 기본값, {@code overridden} 은 "테넌트가 저장한 값이 있음", {@code description} 은
+   * {@code null} 이다({@code updatedAt} 은 저장한 키만 값이 있다) — 화면은 {@code overridden} 으로 "저장된 값"과 "기본값"을
+   * 구분한다.
    *
    * <p><b>{@code smtp.*} 는 테넌트가 저장한 키만 나온다(#712).</b> 플랫폼 행도 코드 기본값도 없으므로 미설정 워크스페이스는 빈 목록이고, 나오는
-   * 행은 전부 {@code overridden=true}· {@code tenantEditable=true}·{@code description/updatedAt=null}
-   * 이다. {@code smtp.password} 는 마스킹된다.
+   * 행은 전부 {@code overridden=true}· {@code tenantEditable=true}·{@code description=null} 이고 {@code
+   * updatedAt} 은 저장 행의 수정 시각이다. {@code smtp.password} 는 마스킹된다.
    */
   @Transactional(readOnly = true)
   public List<ResolvedSettingResponse> getResolvedByPrefix(String prefix) {
@@ -239,7 +252,9 @@ public class SettingsService {
             .map(this::maskSecret)
             .collect(Collectors.toMap(SettingResponse::key, s -> s));
     Map<String, String> aiDefaults = aiDefaultsForPrefix(prefix);
-    Map<String, String> overrides = resolveOverridesByPrefix(prefix);
+    Map<String, StoredSetting> stored = resolveStoredByPrefix(prefix);
+    Map<String, String> overrides = new LinkedHashMap<>();
+    stored.forEach((key, setting) -> overrides.put(key, setting.value()));
 
     // 순서: 플랫폼 키(기존 화면 순서 유지) → AI 동작 키(기본값 맵 순서) → 그 밖의 오버라이드 전용 키.
     java.util.LinkedHashSet<String> allKeys = new java.util.LinkedHashSet<>(platformByKey.keySet());
@@ -250,11 +265,14 @@ public class SettingsService {
         .map(
             key -> {
               SettingResponse platformRow = platformByKey.get(key);
+              StoredSetting row = stored.get(key);
+              LocalDateTime platformUpdatedAt =
+                  platformRow != null ? platformRow.updatedAt() : null;
               return new ResolvedSettingResponse(
                   key,
                   displayValue(key, overrides, platformRow, aiDefaults),
                   platformRow != null ? platformRow.description() : null,
-                  platformRow != null ? platformRow.updatedAt() : null,
+                  row != null ? row.updatedAt() : platformUpdatedAt,
                   overrides.containsKey(key),
                   SettingsOverridePolicy.isTenantOverridable(key));
             })
@@ -277,7 +295,7 @@ public class SettingsService {
    * 같다({@code prefix + "."} 로 시작).
    */
   private static Map<String, String> aiDefaultsForPrefix(String prefix) {
-    Map<String, String> out = new java.util.LinkedHashMap<>(AiBehaviorDefaults.all());
+    Map<String, String> out = new LinkedHashMap<>(AiBehaviorDefaults.all());
     out.keySet().removeIf(key -> !key.startsWith(prefix + "."));
     return out;
   }
@@ -300,13 +318,22 @@ public class SettingsService {
   private Map<String, String> resolveOverridesByPrefix(String prefix) {
     if (TenantContext.get() == null) return Map.of();
     Map<String, String> candidates = tenantSettingsRepository.findByPrefix(prefix);
-    candidates
-        .keySet()
-        .removeIf(
-            key ->
-                !SettingsOverridePolicy.isTenantOverridable(key)
-                    || planeOf(key) == SettingsOverridePolicy.Plane.EXTERNAL_OWNER);
+    candidates.keySet().removeIf(SettingsService::isHiddenOverride);
     return candidates;
+  }
+
+  /** {@link #resolveOverridesByPrefix} 의 수정 시각 포함 형태(WD-1985, 화면 목록용) — 거르는 규칙은 같다. */
+  private Map<String, StoredSetting> resolveStoredByPrefix(String prefix) {
+    if (TenantContext.get() == null) return Map.of();
+    Map<String, StoredSetting> candidates = tenantSettingsRepository.findStoredByPrefix(prefix);
+    candidates.keySet().removeIf(SettingsService::isHiddenOverride);
+    return candidates;
+  }
+
+  /** 저장 행이 있어도 범용 읽기 경로에 내보내지 않는 키 — 화이트리스트 밖이거나 전용 서비스 소유. */
+  private static boolean isHiddenOverride(String key) {
+    return !SettingsOverridePolicy.isTenantOverridable(key)
+        || planeOf(key) == SettingsOverridePolicy.Plane.EXTERNAL_OWNER;
   }
 
   /**
@@ -340,6 +367,19 @@ public class SettingsService {
    */
   @Transactional
   public void updateSettings(Map<String, String> settings, Long userId) {
+    updateSettings(settings, null, userId);
+  }
+
+  /**
+   * {@link #updateSettings(Map, Long)} 에 편집 충돌 판정을 더한 저장(WD-1985).
+   *
+   * <p>{@code expectedUpdatedAt} 이 null 이 아니면 {@code settings} 의 키와 기준 맵의 키를 모두 비교해, 하나라도 지금의 수정
+   * 시각(행이 없으면 null)과 다르면 {@link EditConflictException} 을 던진다. 기준 맵의 키까지 보는 이유: 화면은 고치지 않은 비밀번호를 보내지
+   * 않고, 그사이 해제된 설정은 행 자체가 없다. null 이면 비교하지 않는다(덮어쓰기·AI 동작 설정 저장).
+   */
+  @Transactional
+  public void updateSettings(
+      Map<String, String> settings, Map<String, LocalDateTime> expectedUpdatedAt, Long userId) {
     rejectNullValues(settings);
     for (String key : settings.keySet()) {
       // 화이트리스트보다 먼저 불러 "AiCredentialService 를 쓰라"는 정확한 안내로 거부한다.
@@ -348,6 +388,9 @@ public class SettingsService {
         throw new IllegalArgumentException("플랫폼 관리자만 변경할 수 있는 설정입니다: " + key);
       }
     }
+    // 값 검증보다 먼저 — 오래된 화면의 저장이 다른 사유(400)로 가려지지 않게 한다(WD-1985).
+    lockTenantSettings();
+    if (expectedUpdatedAt != null) checkVersions(settings.keySet(), expectedUpdatedAt);
 
     // 세 값 변환이 **맵 전체**를 지난다. 셋 다 키로 스스로 가드하므로(센티널은 SECRET_KEYS,
     // 포트 검증은 smtp.port 유무) SMTP 부분맵을 떼었다 다시 합칠 이유가 없다 — 그 분리·재병합은
@@ -400,6 +443,38 @@ public class SettingsService {
     // 한 요청에 AI·SMTP 키가 섞여 오면 묶음별로 한 행씩 남긴다(바뀐 것이 없는 묶음은 기록하지 않는다).
     auditRecorder.aiSettingsUpdated(userId, aiChanged);
     auditRecorder.smtpSaved(userId, !smtpExisted, smtpChanged);
+  }
+
+  /**
+   * 현재 테넌트의 설정 저장·해제를 한 번에 하나씩만 지나가게 한다(WD-1985, 트랜잭션 끝까지). 행 잠금이 아닌 이유: 처음 등록할 때는 잠글 행이 없어 동시에 들어온
+   * 둘이 모두 통과한다. 비교하지 않는 저장(덮어쓰기)도 잡아야 비교 중인 저장이 그 결과를 본다.
+   */
+  private void lockTenantSettings() {
+    platformLocks.xactLock("tenant-settings:" + TenantContext.require("tenant_settings 저장"));
+  }
+
+  /**
+   * 저장할 키와 기준 맵의 키를 지금의 수정 시각과 비교한다(WD-1985). {@link #lockTenantSettings} 뒤에 불러야 한다 — 잠금 아래에서 읽으므로
+   * 같은 기준의 동시 저장 둘 중 하나만 통과한다.
+   */
+  private void checkVersions(
+      Set<String> settingKeys, Map<String, LocalDateTime> expectedUpdatedAt) {
+    Set<String> keys = new HashSet<>(settingKeys);
+    expectedUpdatedAt.keySet().stream()
+        .filter(SettingsOverridePolicy::isTenantOverridable)
+        .forEach(keys::add);
+    Map<String, StoredSetting> current = new HashMap<>();
+    keys.stream()
+        .map(key -> key.substring(0, key.indexOf('.')))
+        .distinct()
+        .forEach(prefix -> current.putAll(tenantSettingsRepository.findStoredByPrefix(prefix)));
+    // EditConflictException.check 는 기준 null 을 "비교 안 함"으로 보므로 쓰지 않는다 — 여기서 null 은 "행이 없었다"이다.
+    for (String key : keys) {
+      StoredSetting row = current.get(key);
+      if (!Objects.equals(row == null ? null : row.updatedAt(), expectedUpdatedAt.get(key))) {
+        throw new EditConflictException(EDIT_CONFLICT_MESSAGE);
+      }
+    }
   }
 
   /**
@@ -484,6 +559,8 @@ public class SettingsService {
    */
   @Transactional
   public void clearSmtpSettings(Long userId) {
+    // 저장과 같은 잠금을 먼저 잡는다 — 해제와 저장이 겹칠 때 서로의 중간 상태를 보지 않게 한다(WD-1985).
+    lockTenantSettings();
     // 지우기 전에 실제로 저장돼 있던 키를 모은다 — 이미 미설정이면 해제 감사를 남기지 않는다(WD-465).
     List<String> cleared =
         SettingsOverridePolicy.smtpKeys().stream().sorted().filter(this::hasTenantValue).toList();

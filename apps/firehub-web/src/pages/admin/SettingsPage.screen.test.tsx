@@ -829,6 +829,75 @@ describe('설정 — SMTP 해제·조회 실패', () => {
   });
 });
 
+describe('설정 — 이메일(SMTP) 편집 충돌 (WD-1985)', () => {
+  /** 저장은 409 로 거부되고, 그 뒤의 조회는 다른 관리자가 바꾼 호스트를 돌려준다 */
+  async function openConflicted() {
+    let rejected = false;
+    const view = await openEmail([
+      settingsGetHandler({
+        smtp: () => createSmtpSettings(rejected ? { 'smtp.host': { value: 'smtp.new.example.com' } } : {}),
+      }),
+      http.put('/api/v1/settings', () => {
+        rejected = true;
+        return HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+      }),
+    ]);
+    await fill(view.user, document.getElementById('smtp-port')!, '2525');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await screen.findByRole('alertdialog', {}, LOAD);
+    return { view, dialog };
+  }
+
+  it('충돌 창의 「다시 불러오기」는 최신 값을 보여주고 포커스를 호스트 칸에 둔다', async () => {
+    const { view, dialog } = await openConflicted();
+    expect(dialog).toHaveTextContent('이 이메일 설정은 편집을 시작한 뒤');
+
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect(inputValue('smtp-host')).toBe('smtp.new.example.com');
+    expect(inputValue('smtp-port')).toBe('587');
+    // 저장 버튼은 편집이 없어 꺼져 있으므로 호스트 칸으로 간다
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('smtp-host')), LOAD);
+  });
+
+  it('「계속 편집」은 편집을 남기고 포커스를 저장 버튼에 돌려준다', async () => {
+    const { view, dialog } = await openConflicted();
+
+    await view.user.click(within(dialog).getByRole('button', { name: '계속 편집' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect(inputValue('smtp-port')).toBe('2525');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '저장' })), LOAD);
+  });
+});
+
+describe('설정 — 이메일 저장 중 탭을 옮긴 편집 충돌 (WD-1985)', () => {
+  it('충돌 창을 그릴 수 없는 다른 탭에서는 토스트로 알리고, 이메일 탭으로 돌아오면 창이 보인다', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const view = await openEmail([
+      http.put('/api/v1/settings', async () => {
+        await held;
+        return HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+      }),
+    ]);
+    await fill(view.user, document.getElementById('smtp-port')!, '2525');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await view.user.click(screen.getByRole('tab', { name: '임베딩' }));
+    release();
+
+    expect(await screen.findByText(/이메일 설정이 저장되지 않았습니다/, {}, LOAD)).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    await view.user.click(screen.getByRole('tab', { name: '이메일' }));
+    expect(await screen.findByRole('alertdialog', {}, LOAD)).toBeInTheDocument();
+    expect(inputValue('smtp-port')).toBe('2525');
+  });
+});
+
 describe('설정 — 연결 테스트', () => {
   const emailPanel = () => screen.getByRole('tabpanel', { name: '이메일' });
 

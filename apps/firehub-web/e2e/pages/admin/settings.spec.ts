@@ -140,6 +140,36 @@ test.describe('설정 페이지', () => {
       ).toBeVisible();
       expect(saveCapture.lastRequest()).toBeUndefined();
     });
+
+    // (WD-1985) 저장 중 잠긴 버튼은 포커스를 잃으므로, 창을 닫을 때 저장 버튼으로 돌려주는지는 실제 브라우저로만 잴 수 있다.
+    test('SMTP 저장이 편집 충돌로 거부돼 「계속 편집」을 고르면 친 값이 남고 포커스가 저장 버튼으로 돌아온다 (WD-1985)', { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await setupSettingsMocks(page);
+      await mockApi(
+        page,
+        'PUT',
+        '/api/v1/settings',
+        { status: 409, code: 'EDIT_CONFLICT', message: '다른 사용자가 먼저 변경했습니다.' },
+        { status: 409 },
+      );
+
+      await page.goto('/admin/settings');
+      await page.getByRole('tab', { name: '이메일' }).click();
+      await expect(page.locator('#smtp-host')).toHaveValue('smtp.gmail.com');
+      await page.locator('#smtp-port').fill('2525');
+      const save = page.getByRole('button', { name: '저장', exact: true });
+      await save.focus();
+      await page.keyboard.press('Enter');
+
+      const keepEditing = page.getByRole('button', { name: '계속 편집' });
+      await expect(keepEditing).toBeVisible();
+      await keepEditing.click();
+
+      await expect(keepEditing).toHaveCount(0);
+      await expect(page.locator('#smtp-port')).toHaveValue('2525');
+      await expect(save).toBeFocused();
+    });
   });
 
   // (WD-590) 시스템 프롬프트 입력란은 placeholder 만 이름 역할을 했고, 오류 문구가 필드와 연결되지 않았다.

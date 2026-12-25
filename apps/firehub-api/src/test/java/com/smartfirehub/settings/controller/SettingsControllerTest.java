@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
@@ -22,6 +23,7 @@ import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.settings.service.SmtpFailureMessages;
 import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -137,7 +139,67 @@ class SettingsControllerTest extends WebMvcSliceTestBase {
                 .content(objectMapper.writeValueAsString(body)))
         .andExpect(status().isNoContent());
 
-    verify(settingsService).updateSettings(Map.of("ai.max_turns", "10"), 1L);
+    verify(settingsService).updateSettings(Map.of("ai.max_turns", "10"), null, 1L);
+  }
+
+  /** 기준 필드가 아예 없는 본문(AI 동작 설정·덮어쓰기)은 null 로 전달돼 비교하지 않는다(WD-1985). */
+  @Test
+  void updateSettings_withoutExpectedUpdatedAtField_passesNull() throws Exception {
+    mockAuth("ai:settings");
+
+    mockMvc
+        .perform(
+            put("/api/v1/settings")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"settings\":{\"smtp.host\":\"smtp.example.com\"}}"))
+        .andExpect(status().isNoContent());
+
+    verify(settingsService).updateSettings(Map.of("smtp.host", "smtp.example.com"), null, 1L);
+  }
+
+  /** 본문의 expectedUpdatedAt(값 null 포함)은 서비스까지 그대로 전달된다(WD-1985). */
+  @Test
+  void updateSettings_expectedUpdatedAt_isPassedToService() throws Exception {
+    mockAuth("ai:settings");
+
+    mockMvc
+        .perform(
+            put("/api/v1/settings")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"settings":{"smtp.host":"smtp.example.com"},
+                     "expectedUpdatedAt":{"smtp.host":"2026-12-25T10:11:12.123456","smtp.port":null}}
+                    """))
+        .andExpect(status().isNoContent());
+
+    Map<String, LocalDateTime> expected = new HashMap<>();
+    expected.put("smtp.host", LocalDateTime.parse("2026-12-25T10:11:12.123456"));
+    expected.put("smtp.port", null);
+    verify(settingsService).updateSettings(Map.of("smtp.host", "smtp.example.com"), expected, 1L);
+  }
+
+  /** 편집 충돌은 409 + EDIT_CONFLICT 코드로 나간다 — 웹은 이 코드로 충돌 안내 창을 띄운다(WD-1985). */
+  @Test
+  void updateSettings_editConflict_returns409WithCode() throws Exception {
+    mockAuth("ai:settings");
+    doThrow(new EditConflictException(SettingsService.EDIT_CONFLICT_MESSAGE))
+        .when(settingsService)
+        .updateSettings(Map.of("smtp.host", "smtp.example.com"), Map.of(), 1L);
+    UpdateSettingsRequest body =
+        new UpdateSettingsRequest(Map.of("smtp.host", "smtp.example.com"), Map.of());
+
+    mockMvc
+        .perform(
+            put("/api/v1/settings")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(body)))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value(EditConflictException.CODE))
+        .andExpect(jsonPath("$.message").value(SettingsService.EDIT_CONFLICT_MESSAGE));
   }
 
   /**
@@ -150,7 +212,7 @@ class SettingsControllerTest extends WebMvcSliceTestBase {
     String message = "STARTTLS 사용 값은 true 또는 false 여야 합니다. 입력값: yes";
     doThrow(new IllegalArgumentException(message))
         .when(settingsService)
-        .updateSettings(Map.of("smtp.starttls", "yes"), 1L);
+        .updateSettings(Map.of("smtp.starttls", "yes"), null, 1L);
     UpdateSettingsRequest body = new UpdateSettingsRequest(Map.of("smtp.starttls", "yes"));
 
     mockMvc

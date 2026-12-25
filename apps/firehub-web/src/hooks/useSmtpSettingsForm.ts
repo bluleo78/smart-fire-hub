@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { settingsApi } from '../api/settings';
-import { extractApiError } from '../lib/api-error';
+import { extractApiError, handleApiError, isEditConflict } from '../lib/api-error';
 import { indexSettingsByKey } from '../lib/settings-fields';
 import { isIntegerSyntax } from '../lib/settings-number';
 import { isSenderAddressSyntax, isSmtpHostSyntax } from '../lib/smtp-address';
 import { eulReul } from '../lib/utils';
 import type { ResolvedSettingResponse } from '../types/settings';
+import { useCloseGeneration } from './useCloseGeneration';
 
 /**
  * 이메일(SMTP) 탭 6키의 <b>단일 원본 표</b>. 폼 타입·키 순서·초기값·라벨·필수 여부가 전부
@@ -107,7 +108,7 @@ export interface SmtpSettingsFormState {
   hasChanges: boolean;
   isSaving: boolean;
   isClearing: boolean;
-  /** 저장은 됐지만 화면을 다시 읽지 못했을 때의 지속 안내. */
+  /** 저장은 됐지만 사용자가 더 할 일이 있을 때(화면을 다시 읽지 못함·비밀번호가 지워지거나 바뀜)의 지속 안내. */
   staleNotice: string | null;
   /** 연결 테스트 옆 안내 한 줄(없으면 null). */
   testNotice: string | null;
@@ -115,6 +116,13 @@ export interface SmtpSettingsFormState {
   handleReset: () => void;
   handleSave: () => Promise<void>;
   handleClear: () => Promise<void>;
+  /** 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부돼 충돌 창이 열려 있는가(WD-1985). */
+  conflictOpen: boolean;
+  setConflictOpen: (open: boolean) => void;
+  /** 충돌 창 「다시 불러오기」 — 최신 값으로 바꾸고 내 편집을 버린다. */
+  handleConflictReload: () => Promise<void>;
+  /** 충돌 창 「덮어쓰기」 — 기준 없이 다시 저장한다. */
+  handleConflictOverwrite: () => Promise<void>;
   retryInitialLoad: () => Promise<void>;
 }
 
@@ -124,6 +132,10 @@ export interface SmtpSettingsFormState {
  * <b>저장은 6키를 한 벌로(비밀번호만 예외), 해제도 6키를 한 벌로 한다.</b> SMTP 에는 이제 이
  * 워크스페이스 값 하나뿐이라 "바꾼 키만 보낸다"로 지킬 다른 값이 없다. 그래서
  * `useSettingsOverrideForm`(키 단위 diff)을 쓰지 않고 `useAiClassifyForm` 처럼 자기 상태 기계를 갖는다.
+ *
+ * <b>편집 충돌(WD-1985)</b>: 한 벌로 보내므로 그사이 다른 관리자가 바꾼 값을 되돌릴 수 있다. 그래서
+ * 저장은 마지막 스냅숏의 키별 `updatedAt` 을 기준(`expectedUpdatedAt`)으로 함께 보내고, 서버가 409
+ * EDIT_CONFLICT 로 거부하면 편집을 둔 채 충돌 창을 연다. 덮어쓰기만 기준을 보내지 않는다.
  *
  * <b>비밀번호 규칙</b>: 입력칸은 항상 빈 칸으로 시작한다(`seedFrom` 주석). 저장된 비밀번호가 있을 때
  * 칸을 비워 두면 페이로드에서 <b>키를 뺀다</b> — 서버 PUT 은 받은 키만 upsert 하므로 빠진 키는
@@ -144,8 +156,11 @@ export function useSmtpSettingsForm(): SmtpSettingsFormState {
   const [errors, setErrors] = useState<Partial<Record<SmtpKey, string>>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [conflictOpen, setConflictOpen] = useState(false);
+  // 「다시 불러오기」 조회 중 창을 닫으면 늦게 온 응답·실패를 버린다(WD-1985)
+  const { capture: captureConflict } = useCloseGeneration(conflictOpen);
   /**
-   * "지금 화면이 서버 상태와 다를 수 있다" 지속 안내. 토스트로 끝내지 않는 이유: 사용자가 다시
+   * "지금 화면이 서버 상태와 다를 수 있다"·"비밀번호를 다시 넣어야 한다" 지속 안내. 토스트로 끝내지 않는 이유: 사용자가 다시
    * 조작해야 하는 상태인데 토스트는 사라지고 스크린리더 사용자가 놓칠 수 있다.
    */
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
@@ -253,8 +268,14 @@ export function useSmtpSettingsForm(): SmtpSettingsFormState {
     return Object.keys(next).length === 0;
   };
 
-  const handleSave = async () => {
+  /**
+   * 저장 본체. `overwrite` 는 충돌 창의 덮어쓰기다 — 기준을 보내지 않아 서버가 비교 없이 저장한다.
+   * 덮어쓰기가 실패하면 창을 둔 채 토스트로 알린다.
+   */
+  const save = async (overwrite: boolean) => {
     if (!validate()) {
+      // 덮어쓰기 중이면 충돌 창이 칸 오류를 가리지 않게 닫는다
+      setConflictOpen(false);
       toast.error('입력값을 확인하세요.');
       return;
     }
@@ -264,11 +285,20 @@ export function useSmtpSettingsForm(): SmtpSettingsFormState {
     const submitted = normalize(typed);
     const payload: Record<string, string> = { ...submitted };
     // 저장된 비밀번호가 있고 칸이 비었으면 키를 뺀다 → 서버가 기존 비밀번호를 유지한다(훅 주석).
-    if (passwordSaved && submitted['smtp.password'] === '') delete payload['smtp.password'];
+    const keepsPassword = passwordSaved && submitted['smtp.password'] === '';
+    if (keepsPassword) delete payload['smtp.password'];
 
     setIsSaving(true);
     try {
-      await settingsApi.update({ settings: payload });
+      // 기준은 마지막 스냅숏의 모든 행이다(보내지 않는 비밀번호 행 포함, 미설정이면 빈 맵) — 비밀번호만
+      // 바뀐 경우나 남이 처음 등록한 경우도 서버가 알아챈다(WD-1985). 시각은 받은 문자열 그대로 보낸다.
+      const expectedUpdatedAt = Object.fromEntries(
+        Object.values(settings).map((row) => [row.key, row.updatedAt]),
+      );
+      await settingsApi.update(
+        overwrite ? { settings: payload } : { settings: payload, expectedUpdatedAt },
+      );
+      setConflictOpen(false);
       // 저장 성공 — 우선 보낸 값을 원본으로 확정해 dirty 를 푼다(재조회가 실패해도 참인 사실).
       setOriginal(submitted);
       // 화면의 칸도 보낸 값으로 맞춘다. 다듬기 전 문자열(`" smtp.x.com "`)이 칸에 남으면 원본(다듬은
@@ -283,9 +313,14 @@ export function useSmtpSettingsForm(): SmtpSettingsFormState {
       });
       toast.success('설정이 저장되었습니다.');
     } catch (err) {
+      setIsSaving(false);
+      // 편집 충돌은 토스트 없이 창으로 알린다 — 편집은 그대로 두고 어느 쪽을 남길지 사용자가 고른다(WD-1985).
+      if (isEditConflict(err)) {
+        setConflictOpen(true);
+        return;
+      }
       // 서버가 알려준 거부 사유(어느 값이 왜 틀렸는지)를 그대로 보여준다(#727).
       toast.error(extractApiError(err, '설정 저장에 실패했습니다.'));
-      setIsSaving(false);
       return;
     }
 
@@ -293,6 +328,22 @@ export function useSmtpSettingsForm(): SmtpSettingsFormState {
       // 서버 값으로 다시 읽는다 — `configured`·`passwordSaved` 가 갱신되고 비밀번호 칸이 비워진다.
       const { data } = await settingsApi.getByPrefix('smtp');
       applySnapshot(data, submitted);
+      // 비밀번호 키를 빼고 덮어썼는데 그사이 남이 비밀번호를 지웠거나 바꿨으면, 내 호스트·사용자 이름이 없는
+      // (또는 남의) 비밀번호와 짝지어 저장된 것이다. 성공으로만 알리면 메일 발송이 실패할 때에야 드러나므로
+      // 다시 입력하라고 남겨 둔다(WD-1985).
+      const password = indexSettingsByKey(data)['smtp.password'];
+      let passwordNotice: string | null = null;
+      if (keepsPassword && !password?.value) {
+        passwordNotice =
+          '저장된 비밀번호가 없습니다. 다른 관리자가 설정을 해제해 비밀번호가 지워졌을 수 있습니다 — 인증이 필요한 서버라면 비밀번호를 다시 입력해 저장하세요.';
+      } else if (keepsPassword && password.updatedAt !== settings['smtp.password']?.updatedAt) {
+        passwordNotice =
+          '그사이 다른 관리자가 비밀번호를 바꿨습니다. 지금은 그 비밀번호가 내 설정과 함께 저장돼 있습니다 — 이 서버에 맞는 비밀번호를 다시 입력해 저장하세요.';
+      }
+      if (passwordNotice) {
+        setStaleNotice(passwordNotice);
+        toast.error(passwordNotice);
+      }
     } catch {
       // 저장은 성공했고 다시 그리기가 실패했다 — 둘을 뭉뚱그리지 않는다. "저장 실패"로 알리면
       // 사용자가 실제로 저장된 값을 되돌리려 들고, 삼키면 화면이 조용히 낡은 상태로 남는다.
@@ -302,6 +353,23 @@ export function useSmtpSettingsForm(): SmtpSettingsFormState {
       toast.error(message);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleSave = () => save(false);
+  const handleConflictOverwrite = () => save(true);
+
+  /** 최신 값을 다시 읽어 내 편집을 버리고 창을 닫는다. 실패하면 창을 둔 채 알린다(WD-1985). */
+  const handleConflictReload = async () => {
+    const { isStale } = captureConflict();
+    try {
+      const { data } = await settingsApi.getByPrefix('smtp');
+      if (isStale()) return;
+      applySnapshot(data);
+      setConflictOpen(false);
+    } catch (error) {
+      if (isStale()) return;
+      handleApiError(error, '최신 내용을 불러오지 못했습니다.');
     }
   };
 
@@ -352,6 +420,10 @@ export function useSmtpSettingsForm(): SmtpSettingsFormState {
     handleReset,
     handleSave,
     handleClear,
+    conflictOpen,
+    setConflictOpen,
+    handleConflictReload,
+    handleConflictOverwrite,
     retryInitialLoad: load,
   };
 }
