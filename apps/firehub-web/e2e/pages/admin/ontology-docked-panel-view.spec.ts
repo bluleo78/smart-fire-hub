@@ -111,6 +111,20 @@ async function expectInside(page: Page, type?: string) {
   await expect.poll(() => overflow(page, type)).toBeLessThanOrEqual(0.5);
 }
 
+/** 노드 중심의 화면(뷰포트) 좌표 */
+const nodeCenter = (page: Page, type: string) =>
+  page.evaluate((label) => {
+    const cy = (window as unknown as {
+      __ontologySchemaCy: {
+        container(): HTMLElement;
+        nodes(sel: string): { renderedPosition(): { x: number; y: number } };
+      };
+    }).__ontologySchemaCy;
+    const rect = cy.container().getBoundingClientRect();
+    const pos = cy.nodes(`[label = "${label}"]`).renderedPosition();
+    return { x: rect.left + pos.x, y: rect.top + pos.y };
+  }, type);
+
 /** 지식 모델 탭을 주어진 창 크기·모델로 열고 첫 화면 맞춤까지 기다린다. */
 async function openModel(page: Page, width: number, height: number, schema: OntologySchema = SCHEMA) {
   await page.setViewportSize({ width, height });
@@ -376,7 +390,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
       await openModel(page, width, height);
       const before = await view(page);
       await page.getByRole('button', { name: '수정 모드' }).click();
-      await expect(page.getByTestId('model-inspector')).toBeVisible();
+      await expect(page.getByTestId('model-outline')).toBeVisible();
       await settle(page);
       const limit = Math.min(10 / 12, before.zoom) - 1e-6;
       expect((await view(page)).zoom).toBeGreaterThanOrEqual(limit);
@@ -429,7 +443,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
   }) => {
     await openModel(page, 1280, 800);
     await page.getByRole('button', { name: '수정 모드' }).click();
-    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
     await settle(page);
     await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
     await settle(page);
@@ -488,7 +502,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
   test('수정 모드: 앞선 이동이 끝나기 전에 다른 타입을 골라도 그 타입이 보인다', async ({ authenticatedPage: page }) => {
     await openModel(page, 1280, 800);
     await page.getByRole('button', { name: '수정 모드' }).click();
-    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
     await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
     await settle(page);
     await page.getByTestId(`outline-entity-${idOf(RIGHTMOST)}`).click();
@@ -503,7 +517,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
   }) => {
     await openModel(page, 1280, 800);
     await page.getByRole('button', { name: '수정 모드' }).click();
-    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
     await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
     await settle(page);
     const at = await evalCy<{ x: number; y: number }>(page, (cy) => {
@@ -528,7 +542,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
   }) => {
     await openModel(page, 1280, 800);
     await page.getByRole('button', { name: '수정 모드' }).click();
-    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
     await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
     await settle(page);
     const box = (await page.getByTestId('schema-graph').boundingBox())!;
@@ -585,7 +599,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
     }) => {
       await openModel(page, 1280, 800);
       await page.getByRole('button', { name: '수정 모드' }).click();
-      await expect(page.getByTestId('model-inspector')).toBeVisible();
+      await expect(page.getByTestId('model-outline')).toBeVisible();
       await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
       await settle(page);
       const box = (await page.getByTestId('schema-graph').boundingBox())!;
@@ -619,7 +633,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
 
     const toggle = page.getByRole('button', { name: '수정 모드' });
     await toggle.click();
-    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
     await settle(page);
     expectSameView(await view(page), moved);
 
@@ -641,7 +655,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
   }) => {
     await openModel(page, 1280, 800);
     await page.getByRole('button', { name: '수정 모드' }).click();
-    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
     await page.getByTestId(`outline-entity-${idOf(LEFTMOST)}`).click();
     await settle(page);
     // 이동 예약(300ms)이 끝난 뒤, 고른 타입이 왼쪽으로 벗어나게 민다
@@ -663,7 +677,7 @@ test.describe('지식 모델 — 옆 패널이 붙어도 타입 이름이 읽힌
   }) => {
     await openModel(page, 1280, 800);
     await page.getByRole('button', { name: '수정 모드' }).click();
-    await expect(page.getByTestId('model-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
     await settle(page);
     // 가장 왼쪽 타입의 중심이 왼쪽 끝에서 23px 에 오게 밀어, 라벨을 포함한 상자(반폭 약 30px)가 살짝 걸치게 둔다.
     // 상자 왼쪽 가장자리 가까이를 누른다 — 첫 누름에 화면이 바로 옮겨지면 두 번째 누름이 상자를 벗어나는 자리다.
@@ -819,20 +833,6 @@ test.describe('지식 모델 — 좁은 본문의 수정 모드 (WD-1869)', { ta
     expect((await view(page)).zoom).not.toBeCloseTo(own.zoom, 6);
     await expectInside(page);
   });
-
-  /** 노드 중심의 화면(뷰포트) 좌표 */
-  const nodeCenter = (page: Page, type: string) =>
-    page.evaluate((label) => {
-      const cy = (window as unknown as {
-        __ontologySchemaCy: {
-          container(): HTMLElement;
-          nodes(sel: string): { renderedPosition(): { x: number; y: number } };
-        };
-      }).__ontologySchemaCy;
-      const rect = cy.container().getBoundingClientRect();
-      const pos = cy.nodes(`[label = "${label}"]`).renderedPosition();
-      return { x: rect.left + pos.x, y: rect.top + pos.y };
-    }, type);
 
   /** 편집 패널의 타입 이름 칸 */
   const inspectorName = (page: Page, type: string) => page.locator(`#entity-type-${idOf(type)}`);
@@ -1136,5 +1136,111 @@ test.describe('지식 모델 — 좁은 본문의 수정 모드 (WD-1869)', { ta
     await expect(page.getByTestId('relation-inspector')).toHaveCount(0);
     // 고르지 않은 관계가 골라진 것처럼 보이지 않는다
     expect(await evalCy<string>(page, (cy) => cy.$(':selected').data('label'))).toBe(LEFTMOST);
+  });
+});
+
+test.describe('수정 모드 — 고르기 전에는 편집 패널이 없다 (WD-1961)', { tag: '@layout' }, () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+  });
+
+  const item = (page: Page, type: string) => page.getByTestId(`outline-entity-${idOf(type)}`);
+  const panel = (page: Page) => page.getByTestId('model-inspector');
+  const closeButton = (page: Page) => page.getByRole('button', { name: '편집 패널 닫기' });
+  const selectedCount = (page: Page) => evalCy<number>(page, (cy) => cy.$(':selected').length);
+
+  /** 수정 모드를 켜고 목록이 뜬 뒤 화면이 멈출 때까지 기다린다 — 이때 편집 패널은 없어야 한다. */
+  async function enterEditing(page: Page) {
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
+    await settle(page);
+    await expect(panel(page)).toBeHidden();
+  }
+
+  /** ✕ 로 편집 패널을 닫고 화면이 멈출 때까지 기다린다. */
+  async function closeEditPanel(page: Page) {
+    await closeButton(page).click();
+    await expect(panel(page)).toBeHidden();
+    await settle(page);
+  }
+
+  test('1280px: 수정 모드를 켜도 도식 크기 그대로 다 보이고, 고르면 패널이 열리며 ✕ 로 닫으면 화면·초점이 돌아온다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openModel(page, 1280, 900);
+    const before = await view(page);
+
+    await enterEditing(page);
+    const editing = await view(page);
+    expect(editing.zoom).toBeCloseTo(before.zoom, 6);
+    expect(await evalCy<number>(page, (cy) => cy.nodes().length)).toBe(6);
+    await expectInside(page);
+    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toHaveCount(0);
+
+    await item(page, LEFTMOST).click();
+    await expect(panel(page)).toBeVisible();
+    await expectInside(page, LEFTMOST);
+    await settle(page);
+    expect(await nameSize(page)).toBeGreaterThanOrEqual(READABLE_NAME);
+
+    await closeEditPanel(page);
+    expect(await selectedCount(page)).toBe(0);
+    expectSameView(await view(page), editing);
+    await expect(item(page, LEFTMOST)).toBeFocused();
+  });
+
+  test('1440px: 왼쪽·오른쪽 끝 타입을 각각 골라도 6개가 모두 보인다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1440, 900);
+    await enterEditing(page);
+
+    for (const type of [LEFTMOST, RIGHTMOST]) {
+      await item(page, type).click();
+      await expect(panel(page)).toBeVisible();
+      await settle(page);
+      await expectInside(page);
+      await closeEditPanel(page);
+    }
+  });
+
+  test('1280px: 타입 20개도 수정 모드에서 모두 보인다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1280, 900, wideSchema(19));
+    await enterEditing(page);
+
+    expect(await evalCy<number>(page, (cy) => cy.nodes().length)).toBe(20);
+    await expectInside(page);
+  });
+
+  test('1280px: 직접 확대해 둔 화면은 골랐다 ✕ 로 닫아도 그대로다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1280, 900);
+    await enterEditing(page);
+    await nudgeView(page);
+    const own = await view(page);
+
+    await item(page, RIGHTMOST).click();
+    await expect(panel(page)).toBeVisible();
+    await expectInside(page, RIGHTMOST);
+    await settle(page);
+    expect((await view(page)).zoom).toBeCloseTo(own.zoom, 6);
+
+    await closeEditPanel(page);
+    expectSameView(await view(page), own);
+  });
+
+  test('1280px: 패널이 닫힌 채 타입을 두 번 누르면 이름 입력이 그 타입 위에 뜬다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1280, 900);
+    await enterEditing(page);
+
+    const at = await nodeCenter(page, RIGHTMOST);
+    await page.mouse.dblclick(at.x, at.y);
+    const input = page.getByTestId('canvas-rename-input');
+    await expect(input).toHaveValue(RIGHTMOST);
+    /** 입력 상자와 노드의 가로 중심 거리 */
+    const gap = async () => {
+      const box = (await input.boundingBox())!;
+      return Math.abs(box.x + box.width / 2 - (await nodeCenter(page, RIGHTMOST)).x);
+    };
+    await expect.poll(gap).toBeLessThanOrEqual(2);
+    await page.waitForTimeout(500); // 첫 누름의 선택이 뒤늦게 패널을 붙여 타입이 밀리지 않는지
+    expect(await gap()).toBeLessThanOrEqual(2);
   });
 });

@@ -57,6 +57,7 @@ function renderFirstCommit(count: number, selected: SchemaGraphSelection | null 
         mutations={{} as OntologyElementMutations}
         onAddRelation={() => {}}
         addRelationButtonRef={createRef()}
+        selectedItemRef={createRef()}
         expanded
         onExpandedChange={() => {}}
         railButtonRef={createRef()}

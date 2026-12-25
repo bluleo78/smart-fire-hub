@@ -295,11 +295,11 @@ const RESTORING_INSPECTOR_VIEW: InspectorView = {
 };
 
 interface ModelInspectorContentProps {
-  // 스키마가 아직 없으면(첫 로드 등) 인스펙터·생성 폼은 그리지 않고 문구만 둔다 — 원래 분기와 같다.
+  // 스키마가 아직 없으면(첫 로드 등) 인스펙터·생성 폼은 그리지 않는다.
   schema: OntologySchema | undefined;
   // 지연된 인스펙터 상태(선택·생성 폼 여부) — 페이지의 긴급 상태가 아니라 useDeferredValue 결과다(WD-1355).
   view: InspectorView;
-  // 긴급 상태에 보여 줄 것(선택·생성 폼)이 있는가 — 편집 패널 부착과 같은 값이다. 지연 view 가 아직 못 따라왔을 때의 문구를 정한다.
+  // 긴급 상태에 보여 줄 것(선택·생성 폼)이 있는가 — 편집 패널 부착과 같은 값이다. 지연 view 가 아직 못 따라왔을 때 그릴 것을 정한다.
   hasContent: boolean;
   mutations: OntologyElementMutations;
   // WD-1646: 타입 삭제 확인 창이 함께 지워질 적재 노드 수를 세는 인스턴스 그래프(못 받았으면 undefined).
@@ -332,7 +332,7 @@ interface ModelInspectorContentProps {
   onRelationDirtyChange: ReportDirty;
 }
 
-// 편집 패널 본문(타입/관계 인스펙터·생성 폼·안내 문구) — memo 로 감싸, 선택 클릭의 긴급 렌더(지연 값은 아직 이전 것)에서는
+// 편집 패널 본문(타입/관계 인스펙터·생성 폼) — memo 로 감싸, 선택 클릭의 긴급 렌더(지연 값은 아직 이전 것)에서는
 // 다시 그려지지 않고 지연 렌더에서만 새 내용을 그리게 한다(WD-1355). 타입·관계 선택 클릭의 긴급 렌더에서는 props 가 바뀌지 않는다
 // (메모된 mutations·useCallback·같은 schema 참조, hasContent 는 선택→선택에서 그대로) — 뮤테이션 때는 당연히 다시 그린다.
 const ModelInspectorContent = memo(function ModelInspectorContent({
@@ -356,8 +356,8 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
   onRelationDirtyChange,
 }: ModelInspectorContentProps) {
   const { selected } = view;
-  // 편집 패널을 붙이기 전(WD-1741) — 고른 것·생성 폼이 있으면 자리 표시만 그린다. 이미 고른 상태라 「선택하세요」
-  // 안내를 보이면 선택이 풀린 것처럼 읽힌다. 보여 줄 것이 없으면 아래의 안내 문구를 그대로 그린다.
+  // 편집 패널을 붙이기 전(WD-1741) — 고른 것·생성 폼이 있으면 자리 표시만 그린다. 보여 줄 것이 없으면 패널이 숨으므로
+  // 아래에서 아무것도 그리지 않는다.
   if (view.restoring && hasContent) {
     return (
       <div className="space-y-3" aria-hidden="true" data-testid="model-inspector-restoring">
@@ -436,23 +436,13 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
     );
   }
   // 선택된 id가 더 이상 스키마에 없는 경우(동시 편집으로 삭제됨 등) — 어느 종류였는지 구분할 수 없으므로 종류 무관 안내 문구로 대체한다.
-  // 긴급 상태가 비었다면(방금 삭제해 선택이 풀림) 지연 값이 따라오는 중일 뿐이라 「찾을 수 없음」 대신 안내 문구를 둔다.
+  // 긴급 상태가 비었다면(방금 삭제해 선택이 풀림) 지연 값이 따라오는 중일 뿐이라 「찾을 수 없음」을 내지 않는다.
   if (selected && hasContent) {
     return <p className="text-sm text-muted-foreground">선택한 요소를 찾을 수 없습니다.</p>;
   }
-  return (
-    <p
-      className={cn(
-        'text-sm text-muted-foreground',
-        // 여기서 hasContent 가 참이면 지연 view 가 아직 새 선택·생성 폼을 못 그린 것이다(첫 선택·생성 폼 열기 직후, WD-1355).
-        // 좁은 본문은 긴급 값으로 편집 패널을 이미 붙였으므로 안내 문구를 숨겨 빈 본문으로 둔다. 넓은 본문은 선택 전부터 이 문구가
-        // 떠 있던 자리라 새 내용이 그려질 때까지 그대로 둔다(화면 불변).
-        hasContent && '@max-[856px]/kg-body:hidden',
-      )}
-    >
-      왼쪽에서 타입 또는 관계를 선택하세요.
-    </p>
-  );
+  // 그릴 것이 없다 — 보여 줄 것이 없으면 패널 자체가 숨고, hasContent 가 참인데 여기 왔다면 지연 view 가 아직 새 선택·생성 폼을
+  // 못 그린 것이라(첫 선택·생성 폼 열기 직후, WD-1355) 빈 본문으로 둔다(WD-1961).
+  return null;
 });
 
 // 온톨로지 시각화 페이지 — 풀하이트 에디터 셸(툴바 + 좌측 타입 필터/아웃라인 + 캔버스 + 리사이즈
@@ -724,7 +714,7 @@ export default function OntologyPage() {
   const [outlineExpanded, setOutlineExpanded] = useState(false);
   // 캔버스 Delete 키로 요청된 엔티티 타입 삭제 확인(S3 Task 4) — EntityInspector가 이미 같은
   // DeleteTypeConfirm을 트리거 버튼(entity-delete-trigger)으로 여는 인스턴스를 갖고 있지만, 그 트리거는
-  // 좁은 본문에서 편집 패널이 닫혀 있거나(WD-130 — 본문 856px 미만에서는 선택·생성 폼이 있을 때만 붙는다)
+  // 편집 패널이 닫혀 있거나(선택·생성 폼이 있을 때만 붙는다 — WD-130·WD-1961)
   // 생성 폼 등 다른 내용을 보여주는 중일 수 있어 캔버스 요청이 그 트리거에 기댈 수 없다 — controlled open(entity id 자체를 상태로 둔다)의
   // 별도 인스턴스를 둔다.
   const [canvasDeleteEntityId, setCanvasDeleteEntityId] = useState<number | null>(null);
@@ -1217,6 +1207,8 @@ export default function OntologyPage() {
   // 「관계 추가」 버튼(WD-1384) — 관계 생성 폼을 취소했을 때 초점을 돌려줄 트리거라, addEntityTypeButtonRef와
   // 대칭으로 페이지가 소유하고 ModelOutline의 버튼에만 붙인다.
   const addRelationButtonRef = useRef<HTMLButtonElement>(null);
+  // 아웃라인에서 지금 고른 타입·관계의 목록 버튼 — 편집 패널을 ✕ 로 닫을 때 초점을 돌려줄 곳이다(WD-1961).
+  const outlineSelectedItemRef = useRef<HTMLButtonElement>(null);
   // 좁은 본문의 목록 접기 막대 「목록 펼치기」 버튼(WD-130) — 아래 editorFocusRestoreRef의 대체 대상.
   const outlineRailButtonRef = useRef<HTMLButtonElement>(null);
   // 삭제 확인 창이 닫힌 뒤 포커스를 돌려줄 곳(WD-130). 원래는 언제나 아웃라인의 「타입 추가」 버튼이었지만,
@@ -1383,14 +1375,14 @@ export default function OntologyPage() {
   // 인스펙터가 보여 줄 것(선택·생성 폼 여부)을 한 값으로 묶어 지연시킨다(WD-1355). 인스펙터 마운트(속성 행·Select 들)가
   // 무거워 클릭과 같은 렌더에서 그리면 클릭 뒤 첫 페인트가 수백 ms 막힌다. 그래서 아웃라인·캔버스·모드 버튼은 긴급 값으로
   // 곧바로 바뀌고, 인스펙터만 useDeferredValue 로 다음(양보 가능한) 렌더에서 새 내용을 그린다. 셋을 따로 지연시키면
-  // 「생성 폼 → 요소 선택」 사이에 생성 플래그만 먼저 꺼져 안내 문구가 잠깐 비치므로 한 덩어리로 지연시킨다.
+  // 「생성 폼 → 요소 선택」 사이에 생성 플래그만 먼저 꺼져 빈 본문이 잠깐 비치므로 한 덩어리로 지연시킨다.
   // 연달아 고르면 지연 렌더는 마지막 값으로 다시 시작하므로 인스펙터는 항상 마지막 선택을 보인다.
   // 편집기가 보이기 시작한 커밋에서는 본문을 붙이지 않고 다음 페인트 뒤에 붙인다(WD-1741). 지식 모델 탭으로 돌아오는
   // 이동은 라우터 transition 안에서 렌더돼 아래 useDeferredValue 가 미루지 않으므로, 그대로 두면 무거운 인스펙터가
   // 탭 전환을 막는다. 준비된 뒤의 갱신은 긴급이라 아래 지연 경로를 그대로 탄다(WD-1355 의 대기·초점 복구 유지).
   const inspectorReady = useAfterPaint(showEditor);
   // 편집 패널(인스펙터)에 보여줄 것이 있는가(WD-130) — 선택(사라진 요소의 안내 포함)이나 생성 폼.
-  // 좁은 본문에서는 이 값이 참일 때만 편집 패널이 붙는다(넓은 본문은 지금처럼 항상 붙어 안내 문구를 보인다).
+  // 본문 폭과 무관하게 이 값이 참일 때만 편집 패널이 붙는다 — 빈 패널이 도식 폭을 줄이지 않게 한다(WD-1961).
   const inspectorHasContent = modelSelected != null || creatingRelation || creatingEntity;
   // 보여줄 것이 없으면 미룰 무거운 본문도 없다 — 준비 전후로 값이 바뀌지 않게 해 대기 표시가 헛돌지 않는다.
   const inspectorRestoring = !inspectorReady && inspectorHasContent;
@@ -1455,12 +1447,18 @@ export default function OntologyPage() {
     applyModelSelection(selection);
   };
 
-  // 좁은 본문의 편집 패널 ✕(WD-130) — 패널만 따로 숨기는 상태를 두지 않고 선택·생성 폼을 함께 푼다.
+  // 편집 패널 ✕(WD-130, 모든 폭 — WD-1961) — 패널만 따로 숨기는 상태를 두지 않고 선택·생성 폼을 함께 푼다.
   // 편집 패널은 늘 "지금 선택된 것"을 보여주는 자리라, 선택을 남긴 채 패널만 닫으면 캔버스엔 선택 표시가
   // 남았는데 편집할 곳은 없는 어중간한 상태가 된다. 다시 열려면 타입/관계를 다시 고르면 된다.
   // 복구 표식은 지우지 않는다(취소 cancelCreating* 와의 차이) — ✕ 뒤에도 생성 응답은 그대로 와 성공이
   // 요소를 다시 여는 동작을 그대로 두기 때문이다(WD-1384 이전부터 같음). 표식도 성공이 지우므로 남지 않는다.
+  // 다만 ✕ 가 초점을 목록으로 옮겨 두므로(아래), 응답이 와 다시 열려도 초점은 인스펙터로 끌려가지 않고 목록에 남는다(WD-1961).
   const closeInspector = () => {
+    // 상태를 풀기 전에 초점을 옮긴다 — 먼저 풀면 ✕ 버튼이 패널과 함께 숨어 초점이 body 로 떨어진다(WD-1961).
+    // 고르고 있던 목록 항목이 보이면 그곳, 없거나(생성 폼·검색에 걸러짐) 숨었으면 「타입 추가」(좁은 본문은 「목록 펼치기」).
+    const item = outlineSelectedItemRef.current;
+    const target = item && item.offsetParent !== null ? item : editorFocusRestoreRef.current;
+    target?.focus();
     // ✕·취소는 무효화하지 않는다 — 응답이 오면 다시 여는 기존 동작(#1798) 유지(WD-1420)
     applyModelSelection(null);
     setCreatingRelation(false);
@@ -2187,6 +2185,7 @@ export default function OntologyPage() {
             }}
             addEntityTypeButtonRef={addEntityTypeButtonRef}
             addRelationButtonRef={addRelationButtonRef}
+            selectedItemRef={outlineSelectedItemRef}
             onDirtyChange={makeModelDirtyReporter('outline')}
             expanded={outlineExpanded}
             onExpandedChange={setOutlineExpanded}
@@ -2504,8 +2503,9 @@ export default function OntologyPage() {
               배치 기준은 창 폭이 아니라 본문 폭(@container/kg-body, WD-130)이다. 예전엔 창 폭 xl(1280px)
               미만에서 통째로 숨겨(#403 — 목록 w-64 + 편집 w-80이 캔버스를 짓누르던 것을 막으려고) 1024px
               창에서는 편집 수단이 아예 없었고, 넓은 창 + AI 챗 패널처럼 본문만 좁아진 경우는 막지 못했다.
-              - 본문 ≥ 856px(목록 256 + 캔버스 최소 280 + 편집 320): 지금처럼 항상 붙는다(선택 전엔 안내 문구).
-              - 본문 < 856px: 선택이나 생성 폼이 있을 때만 붙고, ✕(편집 패널 닫기)로 닫는다. 목록을 펼친
+              - 모든 폭: 선택이나 생성 폼이 있을 때만 붙고, ✕(편집 패널 닫기)로 닫는다(WD-1961 — 빈 패널이
+                도식 폭을 줄이지 않게). 숨긴 동안에도 DOM 에는 남긴다(초점·지연 렌더 배선 유지).
+              - 본문 < 856px(목록 256 + 캔버스 최소 280 + 편집 320): 목록을 펼친
                 동안에는 숨는다(둘 다 붙이면 캔버스 280px이 안 남는다 — 선택하면 목록이 접히며 다시 붙는다).
               - 본문 < 640px(접기 막대 40 + 캔버스 280 + 편집 320): 캔버스 옆에 붙일 폭이 없어 캔버스 자리를
                 대신 차지한다(겹치는 서랍이 아니라 같은 줄의 패널 — AI 챗과 나란히 보는 배치를 유지한다). */}
@@ -2538,14 +2538,14 @@ export default function OntologyPage() {
             <div
               className={cn(
                 'w-80 shrink-0 overflow-y-auto border-l p-4',
-                inspectorHasContent ? 'block' : 'hidden @min-[856px]/kg-body:block',
+                inspectorHasContent ? 'block' : 'hidden',
                 outlineExpanded && '@max-[856px]/kg-body:hidden',
                 '@max-[640px]/kg-body:w-auto @max-[640px]/kg-body:flex-1 @max-[640px]/kg-body:border-l-0',
               )}
               data-testid="model-inspector"
             >
-              {/* 좁은 본문에서만 보이는 머리줄(WD-130) — 넓은 본문에서는 편집 패널이 늘 붙어 있어 닫을 일이 없다. */}
-              <div className="mb-3 flex items-center justify-between @min-[856px]/kg-body:hidden">
+              {/* 머리줄(WD-130) — 어느 폭에서나 ✕ 로 패널을 닫는다(WD-1961). */}
+              <div className="mb-3 flex items-center justify-between">
                 <span className="text-xs font-medium uppercase text-muted-foreground">편집</span>
                 <Button
                   variant="ghost"

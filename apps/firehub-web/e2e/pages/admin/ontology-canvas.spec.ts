@@ -121,7 +121,7 @@ async function enterEditMode(page: Page) {
   await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
   await waitForSchemaCanvas(page);
   await page.getByRole('button', { name: '수정 모드' }).click();
-  await expect(page.getByTestId('model-inspector')).toBeVisible();
+  await expect(page.getByTestId('model-outline')).toBeVisible();
   await waitForCanvasIdle(page);
 }
 
@@ -1117,10 +1117,10 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
   // 종류 폼을 ✕로 닫았다가 다시 열어 제출2 를 해도, 늦게 도착한 제출1 응답이 새 폼을 닫거나
   // 입력값을 버리지 않는다.
   // ✕ 로 닫는 건 무효화하지 않는 경로(#1798)라, 닫기 자체가 이 창을 막아 주지 않음을 함께 확인한다.
-  // 좁은 본문(1024px)에서만 시나리오가 성립한다 — ✕(편집 패널 닫기)는 본문 856px 미만에서만 보이고,
-  // 넓은 본문에서 대체하는 폼의 「취소」 는 제출 중(disabled)이라 같은 닫기를 할 수 없다.
+  // 폼의 「취소」 는 제출 중(disabled)이라 ✕(편집 패널 닫기)로만 닫을 수 있다. 좁은 본문(1024px)에서 잰다 —
+  // 폼을 열면 목록이 접히는 경로까지 함께 지난다(✕ 자체는 WD-1961 부터 모든 폭에 있다).
   // E2E 로 남긴 이유(WD-1429 판정 — 「happy-dom 에서 이 단언이 거짓 통과하거나 잴 수 없는가」):
-  // ① ✕ 가 보이려는 본문 폭 자체가 반응형 기하라 happy-dom 이 재지 못하고(@layout),
+  // ① 좁은 본문의 목록 접힘·패널 배치가 반응형 기하라 happy-dom 이 재지 못하고(@layout),
   // ② 마지막 가드가 캔버스 cy.$(':selected') 인데 cytoscape 는 happy-dom 에서 그리지 않는다 —
   // 「선택이 바뀌지 않는다」를 화면(캔버스) 단위로 확인하는 이 대표 경로는 vitest 이관 대상이 아니다.
   // 같은 시나리오의 폼/입력값/아웃라인 선택 가드는 vitest+MSW 로 옮겨 있다
@@ -1501,10 +1501,10 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
     await page.getByTestId('entity-delete-confirm').click();
 
     await capture.waitForRequest();
-    // 삭제 성공 → 노드 수가 하나 줄고, 선택이 비워져 인스펙터가 빈 안내 문구로 돌아간다(EntityInspector의
+    // 삭제 성공 → 노드 수가 하나 줄고, 선택이 비워져 편집 패널이 닫힌다(EntityInspector의
     // entity-delete-trigger 경로와 동일한 사후 상태).
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(before - 1));
-    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
   });
 
   test('엣지 선택 후 Delete를 누르면 관계 삭제 확인 다이얼로그가 뜬다(#420)', async ({ authenticatedPage: page }) => {
@@ -1563,7 +1563,7 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
 
     await capture.waitForRequest();
     await expect.poll(() => getEdgeCount(page)).toBe(before - 1);
-    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
   });
 
   // 가드 회귀(팀 사전 경고의 핵심 사례) — 리스너를 document/window에 걸 때 활성 요소 검사가 없으면
@@ -1958,7 +1958,7 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
     );
 
     await page.getByTestId('entity-delete-confirm').click();
-    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
 
     const activeElement = await page.evaluate(() => {
       const el = document.activeElement;

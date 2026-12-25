@@ -263,8 +263,11 @@ async function pickClickableNode(page: Page) {
 
 // 판정 근거(WD-1699): 컨테이너 크기 변화가 ResizeObserver → cy.resize()(캔버스 재그리기)로 이어지는 시점은 실제 레이아웃·페인트 순서에 달렸다 — 캔버스 크기·재그리기는 happy-dom 으로 못 잰다. E2E 유지.
 test.describe('지식 모델 대형 스키마 — 리사이즈 재그리기는 클릭 작업 밖에서 돈다 (WD-1699)', { tag: '@layout' }, () => {
-  test('수정 모드 클릭이 끝난 프레임에서는 cy.resize() 가 돌지 않고, 그 뒤에 돈다', async ({ authenticatedPage: page }) => {
+  test('편집 패널을 붙이는 클릭이 끝난 프레임에서는 cy.resize() 가 돌지 않고, 그 뒤에 돈다', async ({ authenticatedPage: page }) => {
     await openLargeSchema(page);
+    // 수정 모드에 들어가기만 해서는 캔버스 폭이 그대로다(WD-1961) — 편집 패널을 붙이는 「타입 추가」 클릭으로 잰다.
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
     // 마운트 때의 미룬 resize·재맞춤이 끝난 뒤에 재야 클릭 몫만 센다.
     await waitForMountRefit(page);
 
@@ -278,16 +281,29 @@ test.describe('지식 모델 대형 스키마 — 리사이즈 재그리기는 �
 
     // 클릭을 evaluate 안에서 직접 해, 클릭 → 그 프레임의 렌더링(rAF·레이아웃·ResizeObserver) → 그 프레임이 끝난 뒤 첫 작업(setTimeout 0)
     // 까지의 카운터를 잰다. 고치기 전에는 ResizeObserver 콜백이 같은 프레임에서 cy.resize() 를 바로 불러 카운터가 이미 1 이다.
-    const resizesRightAfterClickFrame = await page.evaluate(
+    const afterClickFrame = await page.evaluate(
       () =>
-        new Promise<number>((resolve) => {
-          const button = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === '수정 모드');
-          if (!button) throw new Error('수정 모드 버튼이 없다');
+        new Promise<{ resizes: number; shrunk: number }>((resolve) => {
+          const button = document.querySelector<HTMLElement>('button[aria-label="타입 추가"]');
+          if (!button) throw new Error('타입 추가 버튼이 없다');
+          const graph = document.querySelector<HTMLElement>('[data-testid="schema-graph"]')!;
+          const width = graph.clientWidth;
           button.click();
-          requestAnimationFrame(() => setTimeout(() => resolve((window as unknown as { __wd1699Resizes: number }).__wd1699Resizes), 0));
+          requestAnimationFrame(() =>
+            setTimeout(
+              () =>
+                resolve({
+                  resizes: (window as unknown as { __wd1699Resizes: number }).__wd1699Resizes,
+                  shrunk: width - graph.clientWidth,
+                }),
+              0,
+            ),
+          );
         }),
     );
-    expect(resizesRightAfterClickFrame).toBe(0);
+    // 그 프레임에 컨테이너가 실제로 좁아졌어야 「아직 resize 하지 않았다」가 뜻을 갖는다.
+    expect(afterClickFrame.shrunk).toBeGreaterThan(0);
+    expect(afterClickFrame.resizes).toBe(0);
 
     // 미룬 resize 는 다음 페인트 뒤에 반드시 돌아 캔버스 크기를 컨테이너에 맞춘다.
     await expect.poll(() => evalCy(page, (_cy, win) => win.__wd1699Resizes)).toBeGreaterThanOrEqual(1);

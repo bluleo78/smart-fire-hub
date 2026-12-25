@@ -620,9 +620,9 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     // 이 게이트가 없으면 단언 셋이 모두 교체 전을 읽어 우연히 통과하는 희박한 패스가 생긴다.
     // (고정 코드에서는 선택이 바뀌지 않아 지연이 생기지 않으므로 즉시 통과한다.)
     await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
-    // 가드: 이전 온톨로지의 선택이 되살아나 빈 안내 대신 「찾을 수 없음」이 뜨지 않는다
+    // 가드: 이전 온톨로지의 선택이 되살아나 「찾을 수 없음」 패널이 뜨지 않는다(고른 것이 없으면 패널은 숨는다)
     const inspector = page.getByTestId('model-inspector');
-    await expect(inspector).toContainText('왼쪽에서 타입 또는 관계를 선택하세요.');
+    await expect(inspector).toBeHidden();
     await expect(inspector).not.toContainText('선택한 요소를 찾을 수 없습니다');
     // 복구 표식 소거·초점 미탈환 검증 — document.activeElement가 인스펙터 본문 안에 없어야 한다
     const focusInInspector = await page.evaluate(() => {
@@ -1182,8 +1182,8 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     await expect(page.getByTestId('entity-delete-confirm')).toHaveAttribute('data-variant', 'destructive'); // WD-13
     await page.getByTestId('entity-delete-confirm').click();
 
-    // 삭제 성공 → 선택이 비워지고 인스펙터가 빈 안내 문구로 돌아간다(RelationInspector 삭제와 동일한 패턴).
-    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
+    // 삭제 성공 → 선택이 비워지고 편집 패널이 닫힌다(RelationInspector 삭제와 동일한 패턴, WD-1961).
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
     // 포커스 복귀(M-2/NEW-1, Task 6 리뷰) — 단발 확인이라 재시도로 뒤늦게 성공하는 걸 놓치지 않는다.
     const activeElement = await page.evaluate(() => ({
       tag: document.activeElement?.tagName,
@@ -1241,7 +1241,7 @@ test.describe('RelationInspector — 관계 생성·편집·삭제', () => {
 
     await page.getByTestId('relation-delete-trigger').click();
     await page.getByRole('alertdialog').getByRole('button', { name: '삭제' }).click();
-    await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
     await expect(page.getByRole('button', { name: '타입 추가' })).toBeFocused();
   });
 

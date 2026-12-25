@@ -149,7 +149,7 @@ test('지식 모델 클릭 INP — 수정 모드 진입과 타입 선택', { tag
     const enter = await measureClick(
       page,
       () => toggle.click(),
-      () => expect(page.getByTestId('model-inspector')).toBeVisible(),
+      () => expect(page.getByTestId('model-outline')).toBeVisible(),
     );
     editMode.push(enter.duration);
     editModeLongTask.push(enter.longTask);

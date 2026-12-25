@@ -249,7 +249,7 @@ test.describe('지식그래프 툴바 768~1279px 넘침 (WD-840)', { tag: '@layo
  * 방어적으로 `min-w-[280px]`도 추가했다.
  * WD-130: 창 폭 xl로 통째로 숨기면 1024px에서 편집 수단 자체가 사라져(「첫 타입 만들기」가 아무것도 못 엶)
  * 기준을 본문 컨테이너 폭(856px)으로 바꾸고, 좁을 때는 목록을 접기 막대로·편집 패널은 선택/생성 폼이
- * 있을 때만 붙게 했다. 아래 단언(선택 전 아웃라인·인스펙터 숨김, 캔버스 넓음)은 그 규칙에서도 그대로
+ * 있을 때만 붙게 했다(WD-1961 부터 편집 패널의 이 규칙은 넓은 본문에도 같다). 아래 단언(선택 전 아웃라인·인스펙터 숨김, 캔버스 넓음)은 그 규칙에서도 그대로
  * 성립한다 — 좁은 본문에서 선택·펼치기 동작은 ontology-editor-narrow-layout.spec.ts가 검증한다.
  */
 test.describe('지식 모델 3-pane 편집기 태블릿·좁은 데스크톱 폭 캔버스 압착 (#403)', { tag: '@layout' }, () => {
@@ -297,6 +297,8 @@ test.describe('지식 모델 3-pane 편집기 태블릿·좁은 데스크톱 폭
     await page.getByRole('button', { name: '수정 모드' }).click();
 
     await expect(page.getByTestId('model-outline')).toBeVisible();
+    // 편집 패널은 고른 것이 있을 때만 붙는다(WD-1961) — 타입을 골라 3칸이 다 선 상태에서 잰다.
+    await page.getByTestId('outline-entity-2').click();
     await expect(page.getByTestId('model-inspector')).toBeVisible();
     const canvasBox = await page.getByTestId('schema-graph').boundingBox();
     // 1280 - 사이드바(240, 펼침) - main 여백(48) = 본문 992px ≥ 856px(WD-130 접기 기준) → 3칸.

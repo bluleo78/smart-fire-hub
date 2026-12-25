@@ -7,6 +7,7 @@
  */
 import { screen } from '@testing-library/react';
 import type { RequestHandler } from 'msw';
+import { expect } from 'vitest';
 
 import { ontologyHandlers, type OntologyHandlersOptions } from '@/test/msw/ontologyHandlers';
 
@@ -39,6 +40,14 @@ export async function openRelation(id: number, writes: RequestHandler[] = [], re
   await opened.user.click(screen.getByTestId(`outline-relation-${id}`));
   await screen.findByTestId('relation-inspector');
   return opened;
+}
+
+/** 편집 패널이 닫힌 상태(WD-1961) — happy-dom 은 컨테이너 쿼리를 못 재므로 클래스로 본다. 패널 요소 자체는 DOM 에 남는다. */
+export function expectInspectorClosed() {
+  const inspector = screen.getByTestId('model-inspector');
+  expect(inspector).toHaveClass('hidden');
+  // 넓은 본문에서 되살리는 클래스가 함께 있으면(고치기 전 모양) 숨은 것이 아니다
+  expect(inspector).not.toHaveClass('@min-[856px]/kg-body:block');
 }
 
 /** 저장 상태 칩(data-state: saving·saved·error) */

@@ -22,22 +22,24 @@ import {
   createVersionOnly,
 } from '../../../e2e/factories/ontology.factory';
 import { chooseOption, createGate, expectNoRequest, fill } from './adminShared.test-helpers';
-import { field, openEditMode, openEntity, saveChip } from './ontologyEditorTest.test-helpers';
+import { expectInspectorClosed, field, openEditMode, openEntity, saveChip } from './ontologyEditorTest.test-helpers';
 import { captureOntologyWrite, renderOntology } from './ontologyTest.test-helpers';
 
 const SENSOR = { id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding' as const, properties: [] };
 const ENTITY_POST = '/api/v1/ontology/1/entity-types';
 const RELATION_POST = '/api/v1/ontology/1/relations';
-const PLACEHOLDER = '왼쪽에서 타입 또는 관계를 선택하세요.';
 const outlineEntities = () => within(screen.getByTestId('model-outline-entities'));
 const outlineRelations = () => within(screen.getByTestId('model-outline-relations'));
+const closeButton = () => screen.getByRole('button', { name: '편집 패널 닫기' });
 
 describe('온톨로지 편집기 — 모드 셸', () => {
-  it('ADMIN 이 수정 모드를 켜면 아웃라인·캔버스·인스펙터 3-pane 이 나타난다', async () => {
+  it('ADMIN 이 수정 모드를 켜면 아웃라인·캔버스가 나타나고 편집 패널은 숨은 채 붙는다', async () => {
     await openEditMode();
     expect(screen.getByTestId('model-outline')).toBeInTheDocument();
     expect(screen.getByTestId('schema-graph')).toBeInTheDocument();
-    expect(screen.getByTestId('model-inspector')).toBeInTheDocument();
+    // 편집 패널은 DOM 에는 있되, 고른 것이 없으면 빈 채로 숨는다(WD-1961)
+    expectInspectorClosed();
+    expect(screen.getByTestId('model-inspector-content')).toBeEmptyDOMElement();
   });
 
   it('수정 모드를 다시 끄면 타입 필터 패널이 돌아오고 인스펙터가 사라지며, 다시 켜면 이전 선택이 새지 않는다', async () => {
@@ -50,7 +52,7 @@ describe('온톨로지 편집기 — 모드 셸', () => {
     expect(screen.queryByTestId('model-outline')).not.toBeInTheDocument();
     expect(screen.queryByTestId('model-inspector')).not.toBeInTheDocument();
     await user.click(toggle);
-    expect(screen.getByTestId('model-inspector')).toHaveTextContent(PLACEHOLDER);
+    expectInspectorClosed();
   });
 
   it('온톨로지를 전환하면 편집 모드가 꺼지고 선택이 초기화된다', async () => {
@@ -65,7 +67,8 @@ describe('온톨로지 편집기 — 모드 셸', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '수정 모드' })).toHaveAttribute('aria-pressed', 'false'));
     expect(screen.queryByTestId('model-outline')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '수정 모드' }));
-    expect(screen.getByTestId('model-inspector')).toHaveTextContent(PLACEHOLDER);
+    await screen.findByTestId('model-outline');
+    expectInspectorClosed();
   });
 
   it('비관리자에게는 수정 모드 토글이 보이지 않는다', async () => {
@@ -103,6 +106,55 @@ describe('온톨로지 편집기 — 모드 셸', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('온톨로지 편집기 — 편집 패널 열고 닫기(WD-1961)', () => {
+  it('타입을 고르면 패널과 닫기 버튼이 나타나고, ✕ 로 닫으면 선택이 풀리며 그 목록 항목에 초점이 간다', async () => {
+    const { user } = await openEditMode();
+    await user.click(screen.getByTestId('outline-entity-2'));
+    expect(screen.getByTestId('model-inspector')).not.toHaveClass('hidden');
+    // ✕ 머리줄은 넓은 본문에서도 보인다
+    expect(closeButton().parentElement).not.toHaveClass('@min-[856px]/kg-body:hidden');
+    await user.click(closeButton());
+    expectInspectorClosed();
+    expect(screen.getByTestId('outline-entity-2')).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('outline-entity-2')).toHaveFocus();
+  });
+
+  it('관계를 고른 채 ✕ 로 닫으면 초점이 그 관계 목록 항목으로 간다', async () => {
+    const { user } = await openEditMode();
+    await user.click(screen.getByTestId('outline-relation-2'));
+    await user.click(closeButton());
+    expectInspectorClosed();
+    expect(screen.getByTestId('outline-relation-2')).toHaveFocus();
+  });
+
+  it('고른 타입이 검색으로 걸러진 채 ✕ 로 닫으면 초점이 「타입 추가」로 간다', async () => {
+    const { user } = await openEditMode();
+    await user.click(screen.getByTestId('outline-entity-2'));
+    await user.type(screen.getByRole('textbox', { name: '타입 검색' }), 'Cause');
+    expect(screen.queryByTestId('outline-entity-2')).not.toBeInTheDocument();
+    await user.click(closeButton());
+    expectInspectorClosed();
+    expect(screen.getByRole('button', { name: '타입 추가' })).toHaveFocus();
+  });
+
+  it('「관계 추가」 폼을 ✕ 로 닫으면 고른 항목이 없으므로 「타입 추가」로 간다', async () => {
+    const { user } = await openEditMode();
+    await user.click(screen.getByRole('button', { name: '관계 추가' }));
+    expect(screen.getByTestId('model-inspector')).not.toHaveClass('hidden');
+    await user.click(closeButton());
+    expectInspectorClosed();
+    expect(screen.getByRole('button', { name: '타입 추가' })).toHaveFocus();
+  });
+
+  it.each(['타입 추가', '관계 추가'])('「%s」 폼을 취소하면 패널이 닫힌다', async (add) => {
+    const { user } = await openEditMode();
+    await user.click(screen.getByRole('button', { name: add }));
+    expect(screen.getByTestId('model-inspector')).not.toHaveClass('hidden');
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    expectInspectorClosed();
   });
 });
 
