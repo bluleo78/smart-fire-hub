@@ -449,6 +449,117 @@ describe('자동 추천 X축·겹치는 X 값 — ChartBuilderPage (WD-2023)', (
     await run(result(['region', 'amount'], regions.map((region, i) => ({ region, amount: i + 1 }))));
     expect(typeButton('막대 차트')).toHaveAttribute('data-variant', 'default');
   });
+
+  // ── 리뷰 후속: 실행 뒤 타입 바꾸기·캔들스틱·앞쪽이 빈 날짜 ──
+
+  /** 쿼리가 이미 골라진 화면(저장된 차트·?queryId=)에서 실행만 하고 결과를 기다린다 */
+  async function runSelected(user: UserEvent) {
+    await user.click(await screen.findByRole('button', { name: '쿼리 실행' }));
+    await screen.findAllByText(/행 로드됨/);
+  }
+
+  /** 같은 날짜가 여러 행이라 테이블이 추천되고 X축은 첫 문자 컬럼(region)으로 잡히는 결과 */
+  const repeatedDates = result(['region', 'order_date', 'amount'], [
+    { region: '서울', order_date: '2024-01-01', amount: 10 },
+    { region: '부산', order_date: '2024-01-01', amount: 20 },
+    { region: '서울', order_date: '2024-01-02', amount: 30 },
+  ]);
+
+  it.each(['선 차트', '영역 차트'])('실행 뒤 %s로 바꾸면 손대지 않은 X축이 날짜가 된다', async (typeName) => {
+    const { user } = await run(repeatedDates);
+    expect(typeButton('테이블')).toHaveAttribute('data-variant', 'default');
+    await user.click(typeButton(typeName));
+    expect(xAxis()).toHaveTextContent('order_date');
+  });
+
+  it('직접 고른 X축은 선·영역으로 바꿔도 그대로다', async () => {
+    const { user } = await run(regionBeforeDate);
+    await chooseOption(user, xAxis(), 'region');
+    await user.click(typeButton('영역 차트'));
+    expect(xAxis()).toHaveTextContent('region');
+    await user.click(typeButton('선 차트'));
+    expect(xAxis()).toHaveTextContent('region');
+  });
+
+  it('직접 고른 X축은 지도를 거쳐 선으로 돌아와도 그대로다', async () => {
+    const { user } = await run(regionBeforeDate);
+    await chooseOption(user, xAxis(), 'region');
+    await user.click(typeButton('지도'));
+    await user.click(typeButton('선 차트'));
+    expect(xAxis()).toHaveTextContent('region');
+  });
+
+  it('저장된 차트의 X축은 선으로 바꿔도 그대로다', async () => {
+    const { user } = renderBuilder('/analytics/charts/1', [], {
+      chart: createChart({ id: 1, chartType: 'BAR', config: { xAxis: 'region', yAxis: ['amount'] } }),
+      result: regionBeforeDate,
+    });
+    await runSelected(user);
+    await user.click(typeButton('선 차트'));
+    expect(xAxis()).toHaveTextContent('region');
+  });
+
+  it('선으로 바꿨다 테이블로 돌아오면 추천 설정과 같아져 미저장 표시가 사라진다', async () => {
+    // 쿼리를 직접 고르면 그것부터 미저장이므로, 쿼리가 골라진 채 들어와 실행한다
+    const { user } = renderBuilder('/analytics/charts/new?queryId=1', [], { result: repeatedDates });
+    await runSelected(user);
+    await user.click(typeButton('선 차트'));
+    expect(screen.getByText(/미저장 변경/)).toBeInTheDocument();
+    await user.click(typeButton('테이블'));
+    expect(screen.queryByText(/미저장 변경/)).not.toBeInTheDocument();
+    // 막대로 가도 자동으로 옮긴 날짜가 아니라 막대의 기본 축이다
+    await user.click(typeButton('막대 차트'));
+    expect(xAxis()).toHaveTextContent('region');
+  });
+
+  it('히트맵의 열이던 날짜는 선의 X축으로 옮기면서 Y축에서 빠지고 숫자 컬럼이 Y축이 된다', async () => {
+    const { user } = renderBuilder('/analytics/charts/new', [], { result: regionBeforeDate });
+    await user.click(typeButton('히트맵'));
+    await pickAndRun(user);
+    await user.click(typeButton('선 차트'));
+    expect(xAxis()).toHaveTextContent('order_date');
+    const yGroup = screen.getByRole('group', { name: 'Y축 (다중 선택)' });
+    expect(within(yGroup).getByRole('checkbox', { name: 'order_date' })).not.toBeChecked();
+    expect(within(yGroup).getByRole('checkbox', { name: 'amount' })).toBeChecked();
+  });
+
+  it('산점도가 숫자로 바꾼 X축은 직접 고른 축으로 보지 않아 선으로 바꾸면 날짜가 된다', async () => {
+    const { user } = await run(result(['region', 'order_date', 'amount', 'qty'], [
+      { region: '서울', order_date: '2024-01-01', amount: 10, qty: 1 },
+      { region: '부산', order_date: '2024-01-02', amount: 20, qty: 2 },
+    ]));
+    await chooseOption(user, xAxis(), 'region');
+    await user.click(typeButton('산점도'));
+    expect(xAxis()).toHaveTextContent('amount');
+    await user.click(typeButton('선 차트'));
+    expect(xAxis()).toHaveTextContent('order_date');
+  });
+
+  it('날짜가 없으면 선으로 바꿔도 X축이 그대로다', async () => {
+    const { user } = await run(result(['region', 'amount'], regions.map((region, i) => ({ region, amount: i + 1 }))));
+    await user.click(typeButton('선 차트'));
+    expect(xAxis()).toHaveTextContent('region');
+  });
+
+  it('종목명이 날짜보다 앞에 있어도 캔들스틱의 X축은 날짜다', async () => {
+    const body = await runAndSave(result(['symbol', 'trade_date', 'open', 'high', 'low', 'close'], [
+      { symbol: 'AAA', trade_date: '2024-01-01', open: 100, high: 120, low: 90, close: 110 },
+      { symbol: 'AAA', trade_date: '2024-01-02', open: 110, high: 130, low: 105, close: 125 },
+    ]));
+    expect(body).toMatchObject({ chartType: 'CANDLESTICK', config: { xAxis: 'trade_date', open: 'open', close: 'close' } });
+  });
+
+  it('앞 10행의 날짜가 비어 있어도 날짜 컬럼으로 본다', async () => {
+    const rows = Array.from({ length: 14 }, (_, i) => ({
+      region: `지역${i}`,
+      order_date: i < 11 ? null : `2024-01-${i}`,
+      amount: i + 1,
+    }));
+    const { user } = renderBuilder('/analytics/charts/new', [], { result: result(['region', 'order_date', 'amount'], rows) });
+    await user.click(typeButton('선 차트'));
+    await pickAndRun(user);
+    expect(xAxis()).toHaveTextContent('order_date');
+  });
 });
 
 // ───────────────────────── 캔들스틱 OHLC (chart-builder-candlestick) ─────────────────────────
