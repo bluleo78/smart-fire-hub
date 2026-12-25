@@ -170,7 +170,7 @@ public class ProactiveJobService {
    *
    * <p>cron 형식 검사는 트리거와 무관하게 한다(WD-993 반려) — 파서가 읽지 못하는 값을 그대로 DB 에 넣으면 정기 실행으로 되돌렸을 때 어디서 깨질지 알 수
    * 없고, 이 검사는 이슈 이전부터 모든 트리거에 걸리던 것이다(WD-993 이 400 으로 막힌 것은 「1분보다 짧게」 간격 검사였다). ANOMALY 전용이 건너뛰는 것은
-   * 최소 실행 간격 검사뿐이다.
+   * 주기 실행에만 뜻이 있는 두 검사 — 최소 실행 간격과 다음 실행 시각 유무(WD-1946) — 다.
    *
    * <p>둘 다 null 이면 「생략」이라 통과한다(생성은 기본값, 수정은 그대로). cron 이 빈 값·공백이면 형식 검사를 건너뛴다 — 정기 실행의 주기 필수는
    * {@link #requireCronForScheduledTrigger} 가 따로 판정한다. timezone 의 빈 값·공백은 400 이다(WD-607) — 예전엔 수정
@@ -180,6 +180,7 @@ public class ProactiveJobService {
    *   <li>{@code cronExpression}: {@link CronExpression#parse} 통과 (6필드: 초 분 시 일 월 요일)
    *   <li>{@code cronExpression} 최소 실행 간격(정기 실행 트리거에서만): 1분보다 잦지 않을 것(WD-366)
    *   <li>{@code timezone}: {@link ZoneId#of} 통과 (IANA zone)
+   *   <li>{@code cronExpression} 다음 실행 시각(정기 실행 트리거에서만): 2월 30일처럼 실행될 날이 없는 주기가 아닐 것(WD-1946)
    * </ul>
    *
    * 실패 시 {@link ProactiveJobException} 을 던지며, {@code GlobalExceptionHandler} 가 400 으로 매핑한다. 기존 동작은
@@ -188,8 +189,8 @@ public class ProactiveJobService {
    *
    * @param cronExpression 검증할 cron 식 (nullable)
    * @param timezone 검증할 IANA timezone 문자열 (nullable)
-   * @param effectiveTriggerType 저장 후 적용될 트리거 — 정기 실행이 아니면 최소 실행 간격 검사만 건너뛴다
-   * @throws ProactiveJobException cron 형식·최소 실행 간격·시간대가 유효하지 않을 때
+   * @param effectiveTriggerType 저장 후 적용될 트리거 — 정기 실행이 아니면 최소 실행 간격·다음 실행 시각 검사를 건너뛴다
+   * @throws ProactiveJobException cron 형식·최소 실행 간격·시간대가 유효하지 않거나 다음 실행 시각이 없을 때
    */
   static void validateCronAndTimezone(
       String cronExpression, String timezone, String effectiveTriggerType) {
@@ -223,6 +224,15 @@ public class ProactiveJobService {
         throw new ProactiveJobException(
             "유효하지 않은 timezone: \"" + timezone + "\" — IANA zone ID 가 아닙니다");
       }
+    }
+    // 형식은 맞아도 실행될 날이 없는 주기(2월 30일 등)는 켜져 있어도 영원히 실행되지 않으므로 거절한다(WD-1946).
+    // 스케줄러·화면과 같은 계산기를 쓴다. 계산기는 잘못된 시간대에도 null 이므로 시간대 검증 뒤에 둔다.
+    if (cronExpression != null
+        && !cronExpression.isBlank()
+        && isScheduledTrigger(effectiveTriggerType)
+        && ProactiveCron.nextExecuteAtUtc(cronExpression, timezone) == null) {
+      throw new ProactiveJobException(
+          "다음 실행 시각이 없는 cron 표현식입니다: \"" + cronExpression.trim() + "\"");
     }
   }
 
@@ -298,12 +308,12 @@ public class ProactiveJobService {
   }
 
   /**
-   * 수정 요청이 정기 실행을 실제로 바꿀 때만 주기 필수를 확인한다(WD-607).
+   * 수정 요청이 정기 실행을 실제로 바꾸거나 작업을 켤 때만 주기를 확인한다(WD-607).
    *
    * <p>부분 수정이라 null 은 「안 바꿈」이다 — 판정은 저장 후 적용될 트리거·cron(요청값, 없으면 저장값)으로 한다. 요청 cron 의 빈 값·공백은
-   * 「지우기」다. 「바꿈」은 값을 보냈는지가 아니라 저장값과 다른지로 본다 — 웹 상세 화면은 저장할 때마다 triggerType 과 cronExpression(없으면
-   * "")을 그대로 실어 보내므로, 보냈다는 것만으로 확인하면 주기 없는 BOTH 작업이나 V158 이 꺼 둔 주기 없는 정기 작업의 이름만 고쳐도 400 이 났다. 확인하는
-   * 경우는 셋이다.
+   * 「지우기」다. 「바꿈」은 값을 보냈는지가 아니라 저장값과 다른지로 본다 — 웹 상세 화면의 충돌 뒤 덮어쓰기나 API 호출은 안 바뀐
+   * triggerType·cronExpression(없으면 "")도 그대로 실어 보내므로, 보냈다는 것만으로 확인하면 주기 없는 BOTH 작업이나 V158 이 꺼 둔 주기
+   * 없는 정기 작업의 이름만 고쳐도 400 이 났다. 주기 필수를 확인하는 경우는 셋이다.
    *
    * <ul>
    *   <li>트리거를 저장값과 다르게 보냈을 때 — 정기 실행으로 바꾸려면 주기가 있어야 한다.
@@ -314,9 +324,10 @@ public class ProactiveJobService {
    * <p>그 밖의 수정(이름·프롬프트·설정 등)은 확인하지 않는다. 주기 없는 BOTH 작업을 켜는 것도 막지 않는다 — 이상 탐지 쪽은 실제로 실행되기 때문이다. BOTH
    * 를 ANOMALY 로 바꾸며 cron 을 비우는 요청은 정기 실행이 없어지므로 통과한다.
    *
-   * <p>정기 실행 트리거로 바뀌는 경우 effective 주기의 형식·최소 간격도 함께 검사한다(WD-993) — 요청이 cron 을 실어 보내지 않아도 저장 주기가 그대로
-   * 정기 실행에 쓰이므로, 검사하지 않으면 매초 주기의 ANOMALY 행이 정기 실행으로 바뀌며 스케줄러가 조용히 예약을 건너뛰는 좀비 작업이 된다. 재검사는
-   * effective 트리거가 정기 실행일 때만 한다(WD-993 반려 ②) — ANOMALY 로 바꾸는 요청은 쓰이지 않을 주기에 막히지 않는다.
+   * <p>트리거·cron 이 바뀌거나 꺼진 작업을 켜면(BOTH 포함, WD-1946) effective 주기의 형식·최소 간격·다음 실행 시각도 검사한다(WD-993) —
+   * 요청이 cron 을 실어 보내지 않아도 저장 주기가 그대로 정기 실행에 쓰이므로, 검사하지 않으면 매초 주기의 ANOMALY 행이 정기 실행으로 바뀌며 스케줄러가 조용히
+   * 예약을 건너뛰는 좀비 작업이 된다. 재검사는 effective 트리거가 정기 실행일 때만 한다(WD-993 반려 ②) — ANOMALY 로 바꾸는 요청은 쓰이지 않을
+   * 주기에 막히지 않는다.
    */
   private static void requireCronIfSchedulingTouched(
       UpdateProactiveJobRequest request, ProactiveJobResponse before) {
@@ -330,19 +341,24 @@ public class ProactiveJobService {
         request.cronExpression() != null
             && !Objects.equals(
                 blankToNull(request.cronExpression()), blankToNull(before.cronExpression()));
-    boolean enablingSchedule =
-        Boolean.TRUE.equals(request.enabled())
-            && !Boolean.TRUE.equals(before.enabled())
-            && ProactiveJobRepository.TRIGGER_SCHEDULE.equals(effectiveTrigger);
-    if (triggerChanged || cronChanged || enablingSchedule) {
+    boolean enabling =
+        Boolean.TRUE.equals(request.enabled()) && !Boolean.TRUE.equals(before.enabled());
+    boolean scheduleChanged = triggerChanged || cronChanged;
+    // 주기 필수 — 켜기만 하는 요청은 SCHEDULE 만 본다. 주기 없는 BOTH 는 이상 탐지 쪽이 실행되므로 켤 수 있다(WD-607).
+    if (scheduleChanged
+        || (enabling && ProactiveJobRepository.TRIGGER_SCHEDULE.equals(effectiveTrigger))) {
       requireCronForScheduledTrigger(effectiveTrigger, effectiveCron);
-      // effective 주기의 형식·최소 간격은 effective 트리거가 정기 실행일 때만 다시 본다(WD-993 반려 ②) —
+    }
+    // 주기 내용 검사는 켤 때 BOTH 도 한다(WD-1946) — 화면의 켜기가 이 경로라, 빠뜨리면 실행될 날이 없는 주기가 그대로 켜진다.
+    // 빈 주기는 validateCronAndTimezone 이 건너뛴다.
+    if (scheduleChanged || enabling) {
+      // effective 주기의 형식·최소 간격·다음 실행 시각은 effective 트리거가 정기 실행일 때만 다시 본다(WD-993 반려 ②) —
       // ANOMALY 로 바꿀 때는 정기 실행에 쓰이지 않는 숨긴 저장 주기를 다시 검사하면, 사용자가 보이지도 않는 칸의 깨진 옛 주기에
-      // 막혀 트리거를 바꿀 수 없다(이 이슈가 막혔던 현상과 같은 막힘이다). 그 주기는 정기 실행으로 되돌릴 때 위처럼 그때 다시 검사한다.
-      // 요청에 실린 주기는 위 호출(validateCronAndTimezone)에서 이미 검사했고, 여기는 요청에 없는 저장 주기를 보는 자리다.
+      // 막혀 트리거를 바꿀 수 없다(WD-993 이 겪은 현상과 같은 막힘이다). 그 주기는 정기 실행으로 되돌릴 때 위처럼 그때 다시 검사한다.
+      // 요청에 실린 주기는 호출부의 validateCronAndTimezone 에서 이미 검사했고, 여기는 요청에 없는 저장 주기를 보는 자리다.
       if (isScheduledTrigger(effectiveTrigger)) {
         // 같은 메서드를 쓰면 문구·규칙이 두 군데서 갈라지지 않는다. 전달하는 값은 cron 만 있고 시간대는 null —
-        // 시간대는 요청 경로에서 이미 확인했고, 이 자리에서는 주기만 본다.
+        // 시간대는 요청 경로에서 이미 확인했고, 실행될 날이 있는지는 시간대와 무관해 기본 시간대로 계산해도 같다.
         validateCronAndTimezone(effectiveCron, null, effectiveTrigger);
       }
     }
@@ -657,8 +673,8 @@ public class ProactiveJobService {
     ProactiveJobResponse job = proactiveJobRepository.findById(id, userId).orElse(null);
     if (enabled && job != null) {
       // 켜기 전에 저장된 cron 을 저장 때와 같은 규칙으로 확인한다(WD-366) — 매초처럼 너무 잦은 옛 잡을 다시 켜지 못하게 400 으로 알린다.
-      // 단 ANOMALY 전용 잡은 최소 실행 간격 검사만 건너뛴다(WD-993) — 주기로 실행되지 않아 간격 제한이 쓸모없고,
-      // 이 검사가 걸리면 웹이 숨긴 주기 칸의 값을 못 고쳐 400 으로 막힌다. 형식·시간대 검사는 그대로 한다.
+      // 단 ANOMALY 전용 잡은 최소 실행 간격·다음 실행 시각 검사를 건너뛴다(WD-993·WD-1946) — 주기로 실행되지 않아 쓸모없고,
+      // 이 검사들이 걸리면 웹이 숨긴 주기 칸의 값을 못 고쳐 400 으로 막힌다. 형식·시간대 검사는 그대로 한다.
       validateCronAndTimezone(
           job.cronExpression(), job.timezone(), effectiveTrigger(null, job.triggerType()));
     }
