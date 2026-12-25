@@ -30,9 +30,23 @@ function getMatchTypeBadge(matchType: string) {
     DISPLAY_NAME: { variant: 'secondary', label: '표시명' },
     NORMALIZED: { variant: 'secondary', label: '유사' },
     NONE: { variant: 'destructive', label: '미매핑' },
+    MANUAL: { variant: 'secondary', label: '직접 선택' },
   };
   const config = variants[matchType] || { variant: 'outline' as const, label: matchType };
   return <Badge variant={config.variant}>{config.label}</Badge>;
+}
+
+/**
+ * 배지는 서버의 처음 추천이 아니라 지금 고른 매핑 상태를 보여 준다 (WD-1954).
+ * 해제하면 미매핑, 추천 컬럼 그대로(또는 다시 고름)면 추천 종류, 다른 컬럼이면 직접 선택.
+ * 「직접 선택」은 화면에만 있는 상태라 서버 DTO 타입에는 넣지 않는다.
+ */
+function currentMatchType(
+  suggestion: ColumnMappingDto,
+  datasetColumn: string | null,
+): ColumnMappingDto['matchType'] | 'MANUAL' {
+  if (datasetColumn === null) return 'NONE';
+  return datasetColumn === suggestion.datasetColumn ? suggestion.matchType : 'MANUAL';
 }
 
 export function ImportMappingTable({
@@ -92,7 +106,8 @@ export function ImportMappingTable({
                 <span className="sr-only">매핑 방향</span>
               </TableHead>
               <TableHead className="text-xs px-2">데이터셋 컬럼</TableHead>
-              <TableHead className="text-xs px-2 w-[72px]">매칭</TableHead>
+              {/* 가장 넓은 배지(65px)와 좌우 여백 8px 씩이 들어가는 폭 (WD-1954) */}
+              <TableHead className="text-xs px-2 w-[84px]">매칭</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -156,7 +171,9 @@ export function ImportMappingTable({
                       </SelectContent>
                     </Select>
                   </TableCell>
-                  <TableCell className="px-2 py-1.5">{getMatchTypeBadge(suggestion.matchType)}</TableCell>
+                  <TableCell className="px-2 py-1.5">
+                    {getMatchTypeBadge(currentMatchType(suggestion, currentMapping?.datasetColumn ?? null))}
+                  </TableCell>
                 </TableRow>
               );
             })}
