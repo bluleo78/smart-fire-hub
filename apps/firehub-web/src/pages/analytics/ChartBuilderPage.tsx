@@ -1884,10 +1884,15 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
       </div>
 
       {/* 남이 공유한 차트 — 저장 버튼이 없는 이유와 할 수 있는 일을 알린다(WD-196). 차트 복제 기능은 아직 없어 안내만 둔다. */}
+      {/* 설정이 잠긴 차트(WD-1952)는 타입·축·쿼리를 바꿀 수 없으므로 「설정을 바꿔 볼 수 있다」는 문구를 쓰지 않는다. */}
       {!canEdit && existingChart && (
         <SharedReadOnlyNotice
           testId="chart-shared-readonly"
-          message={`${existingChart.createdByName}님이 공유한 차트입니다 — 설정을 바꿔 볼 수는 있지만 저장·이름 변경은 작성자만 할 수 있습니다.`}
+          message={
+            configWithheld
+              ? `${existingChart.createdByName}님이 공유한 차트입니다 — 저장·이름 변경은 작성자만 할 수 있습니다.`
+              : `${existingChart.createdByName}님이 공유한 차트입니다 — 설정을 바꿔 볼 수는 있지만 저장·이름 변경은 작성자만 할 수 있습니다.`
+          }
         />
       )}
 
