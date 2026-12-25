@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { TemplateSection } from '@/api/proactive';
 import { cloneName } from '@/lib/clone-name';
 import { cronTooFrequentMessage } from '@/lib/cron-frequency';
+import { externalEmailSchema } from '@/lib/email-recipients';
 import { hasVisibleText } from '@/lib/text-rules';
 
 /** 분석 프롬프트 길이 상한(자) — 서버 CreateProactiveJobRequest.PROMPT_MAX_LENGTH 와 같다(WD-425). */
@@ -15,7 +16,7 @@ export const channelConfigSchema = z.object({
   // WD-994 리뷰 후속: 서버가 url:null 로 준 웹훅도 이름만 고쳐 저장되도록 null 을 받는다(거절하면 저장이 조용히 막힘).
   url: z.string().nullish(),
   recipientUserIds: z.array(z.number()),
-  recipientEmails: z.array(z.string().email('올바른 이메일 형식이 아닙니다')),
+  recipientEmails: z.array(externalEmailSchema),
   attachPdf: z.boolean().optional(),
   // WD-994: 웹훅 채널에는 화면이 모르는 키(secret 등)가 있을 수 있어 저장 때 지우지 않고 그대로 통과시킨다.
 }).passthrough();
