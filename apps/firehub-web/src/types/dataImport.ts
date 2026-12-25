@@ -74,3 +74,6 @@ export interface ValidationErrorDetail {
   value: string;
   error: string;
 }
+
+/** 임포트 이력에 저장된 오류 하나. 매핑 없이 시작한 예전 임포트는 상세 대신 「3행 'n' 컬럼 - …」 문장으로 저장했다(WD-1983). */
+export type StoredImportError = ValidationErrorDetail | string;

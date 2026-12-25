@@ -1449,8 +1449,9 @@ class DataImportServiceTest extends IntegrationTestBase {
               return invocation.callRealMethod();
             })
         .when(validationService)
-        // 임포트 잡은 열 날짜 순서 상태를 함께 넘기는 4인자 오버로드를 부른다(WD-246)
-        .validate(Mockito.anyList(), Mockito.anyList(), Mockito.anyInt(), Mockito.any());
+        // 임포트 잡은 매핑 유무와 상관없이 열 날짜 순서 상태를 함께 넘기는 오버로드를 부른다(WD-246)
+        .validateWithMapping(
+            Mockito.anyList(), Mockito.anyList(), Mockito.any(), Mockito.anyInt(), Mockito.any());
 
     // When
     dataImportService.processImport(

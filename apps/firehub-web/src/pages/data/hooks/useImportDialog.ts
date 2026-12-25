@@ -16,6 +16,7 @@ import type {
   ImportMode,
   ImportPreviewResponse,
   ImportValidateResponse,
+  StoredImportError,
   ValidationErrorDetail,
 } from '../../../types/dataImport';
 import type { DatasetColumnResponse } from '../../../types/dataset';
@@ -104,7 +105,7 @@ interface UseImportDialogReturn {
   setImportMode: (mode: ImportMode) => void;
   jobId: string | null;
   importProgress: ImportProgress | null;
-  failedErrors: ValidationErrorDetail[] | null;
+  failedErrors: StoredImportError[] | null;
   handlers: {
     fileSelect: (file: File) => void;
     /** 엑셀의 다른 시트를 골라 미리보기를 다시 받는다 (WD-253) */
