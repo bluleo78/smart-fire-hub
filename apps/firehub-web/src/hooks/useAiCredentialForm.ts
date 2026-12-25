@@ -31,6 +31,16 @@ import { useCloseGeneration } from './useCloseGeneration';
  */
 const DEFAULT_AGENT_TYPE: AgentType = 'sdk';
 
+/** 충돌 창의 「다시 불러오기」에서 자격증명만 다시 읽지 못했을 때의 안내(WD-2029). */
+const CREDENTIAL_RELOAD_FAILED_MESSAGE =
+  '다른 설정은 최신 내용으로 바꿨지만 자격증명을 다시 읽지 못했습니다. 지금 보이는 자격증명은 서버 상태와 다를 수 있습니다 — 새로고침하세요.';
+
+/** 키별 수정 시각이 모두 같은가 — 행이 생기거나 사라진 것도 다른 것이다. */
+function isSameVersions(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
 /** payload 필드가 문자열이 아닌 값을 담고 있으면 무시한다 — 이 화면이 정의한 필드는 전부 text/select 이고, 서버 `Map<String,Object>` 가 줄 수 있는 다른 타입을 화면이 렌더할 방법이 없다. */
 function toStringPayload(raw: Record<string, unknown>): Record<string, string> {
   const out: Record<string, string> = {};
@@ -294,12 +304,13 @@ export interface UseAiCredentialFormResult {
   /**
    * 충돌 창 「다시 불러오기」 — 최신 값·기준을 받아 내 편집을 버리고 창을 닫는다. 실패하면 창을 둔 채 알린다.
    * `alongside` 는 함께 갱신할 다른 자원의 조회다(반영 함수를 돌려준다). 둘 다 성공했을 때만 한꺼번에 반영한다.
-   * `alongsideOnly` 면 자격증명은 읽지도 바꾸지도 않는다(WD-2029) — 충돌한 것이 그 다른 자원뿐이면 자격증명 조회 실패가
-   * 다시 불러오기를 막거나, 그대로인 비밀의 불일치 안내가 사라지면 안 된다.
+   * 반영 함수는 자격증명도 최신 문서로 바뀌었는지를 받는다.
+   * `alongsideConflict` 는 충돌한 것이 그 다른 자원뿐이라는 뜻이다(WD-2029) — 자격증명은 그사이 바뀌었을 때만 반영하고(그대로면
+   * 비밀 불일치 안내를 남긴다), 자격증명 조회가 실패해도 다른 자원은 반영한 뒤 화면이 낡았을 수 있다고 알린다.
    */
   handleConflictReload: (
-    alongside?: () => Promise<() => void>,
-    options?: { alongsideOnly?: boolean },
+    alongside?: () => Promise<(credentialChanged: boolean) => void>,
+    options?: { alongsideConflict?: boolean },
   ) => Promise<void>;
 }
 
@@ -738,7 +749,12 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
         toast.success('저장했습니다.');
       }
     } catch {
-      // 저장은 성공했고 다시 읽기가 실패했다 — SMTP/AI 다른 탭과 같은 문구.
+      // 저장은 성공했고 다시 읽기가 실패했다. 보낸 그대로인 비밀은 이미 저장됐으니 칸을 비운다(WD-2029) — 남겨 두면 미저장으로 보여
+      // 다음 저장·덮어쓰기가 다시 보내고, 그사이 남이 바꾼 키를 덮는다. 기다리는 동안 새로 입력한 값은 남긴다.
+      setSecretInputsState((prev) =>
+        Object.fromEntries(Object.entries(prev).filter(([name, value]) => value !== secretOut[name])),
+      );
+      // SMTP/AI 다른 탭과 같은 문구.
       const message =
         '저장은 완료됐지만 화면을 다시 읽지 못했습니다. 지금 보이는 값은 서버 상태와 다를 수 있습니다 — 새로고침하세요.';
       setStaleNotice(message);
@@ -760,24 +776,35 @@ export function useAiCredentialForm<R extends AiCredentialResponse = AiCredentia
   ]);
 
   const handleConflictReload = useCallback(
-    async (alongside?: () => Promise<() => void>, options?: { alongsideOnly?: boolean }) => {
+    async (
+      alongside?: () => Promise<(credentialChanged: boolean) => void>,
+      options?: { alongsideConflict?: boolean },
+    ) => {
       const { isStale } = captureConflict();
+      // 충돌한 것이 다른 자원뿐이면 자격증명 조회 실패가 그 반영을 막지 않는다 — null 로 받아 아래에서 알린다.
+      const fetchCredential = () => (options?.alongsideConflict ? api.get().catch(() => null) : api.get());
       try {
         // load() 를 쓰지 않는다 — isLoading 이 충돌 창을 언마운트한다.
-        const [fetched, applyAlongside] = await Promise.all([options?.alongsideOnly ? null : api.get(), alongside?.()]);
+        const [fetched, applyAlongside] = await Promise.all([fetchCredential(), alongside?.()]);
         if (isStale()) return;
-        if (fetched) {
-          applyFetched(fetched.data);
-          setKeptSecretMismatch(false);
+        const changed =
+          fetched !== null && (!options?.alongsideConflict || !isSameVersions(fetched.data.updatedAtByKey ?? {}, baseline));
+        // 저장 뒤 재조회가 실패해 낡아 있던 화면(staleNotice)은 시각이 같아도 맞춘다 — 그래야 낡음 안내도 사라진다.
+        if (fetched && (changed || staleNotice)) applyFetched(fetched.data);
+        if (changed) setKeptSecretMismatch(false);
+        applyAlongside?.(changed);
+        // 처음부터 읽지 못했거나 볼 권한이 없으면 화면이 이미 그렇게 알리고 있다.
+        if (!fetched && !loadFailed && !isLocked) {
+          setStaleNotice(CREDENTIAL_RELOAD_FAILED_MESSAGE);
+          toast.error(CREDENTIAL_RELOAD_FAILED_MESSAGE);
         }
-        applyAlongside?.();
         setConflictOpen(false);
       } catch (error) {
         if (isStale()) return;
         handleApiError(error, '최신 내용을 불러오지 못했습니다.');
       }
     },
-    [api, applyFetched, captureConflict],
+    [api, applyFetched, baseline, captureConflict, isLocked, loadFailed, staleNotice],
   );
 
   /**

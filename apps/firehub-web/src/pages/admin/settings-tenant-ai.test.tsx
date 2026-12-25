@@ -1375,6 +1375,48 @@ describe('설정 AI 에이전트 — 동작 설정 편집 충돌 (WD-2029)', () 
     await noDialog();
     expect($id('ai-max-turns').value).toBe('7');
     expect(within(aiPanel()).queryAllByText(/✓ 인증됨/).length).toBeGreaterThan(0);
+    expect(within(aiPanel()).getByText(/자격증명을 다시 읽지 못했습니다/)).toBeVisible();
+  });
+
+  it('상대가 유형과 모델을 함께 바꿨으면 다시 불러오기가 유형도 바꾸고 인증 표시를 지운다', async () => {
+    const { view, rows } = await openBehavior({ conflictSettings: 1 });
+    await view.user.click(screen.getAllByRole('button', { name: '인증 확인' })[0]);
+    await waitFor(() => expect(within(aiPanel()).queryAllByText(/✓ 인증됨/).length).toBeGreaterThan(0), LOAD);
+    await pickModel(view, 'Claude Opus 4.8');
+    rows['ai.model'] = { value: 'openai/gpt-4o', updatedAt: T3 };
+    mswServer.use(
+      http.get(`${API}/settings/ai-credential`, () =>
+        HttpResponse.json({ ...OPENCODE_CREDENTIAL, updatedAtByKey: { 'ai.credential': T3 } }),
+      ),
+    );
+    await view.user.click(saveButton());
+
+    await view.user.click(within(await conflictDialog()).getByRole('button', { name: '다시 불러오기' }));
+
+    await noDialog();
+    expect($id('ai-cred-agent-type')).toHaveTextContent('OpenCode');
+    expect(within(aiPanel()).queryAllByText(/✓ 인증됨/)).toHaveLength(0);
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('묶음 저장 뒤 재조회가 실패해도, 나머지 설정의 재저장·덮어쓰기는 자격증명을 다시 보내지 않는다', async () => {
+    const { view, settingsPuts, credentialPuts } = await openBehavior({ conflictSettings: 2 });
+    mswServer.use(http.get(`${API}/settings/ai-credential`, () => HttpResponse.json({ message: 'boom' }, { status: 500 })));
+    await pickModel(view, 'Claude Opus 4.8');
+    await fill(view.user, $id('ai-max-turns'), '20');
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await view.user.click(saveButton());
+    // 창을 닫고 다시 저장해도 이미 저장된 비밀을 미저장으로 보지 않는다
+    await view.user.click(within(await conflictDialog()).getByRole('button', { name: '계속 편집' }));
+    await noDialog();
+    expect($id('ai-cred-oauth-token').value).toBe('');
+    await view.user.click(saveButton());
+
+    await view.user.click(within(await conflictDialog()).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await noDialog();
+    expect(settingsPuts[2]).toEqual({ settings: { 'ai.max_turns': '20' } });
+    expect(credentialPuts).toHaveLength(1);
   });
 
   it('묶음 저장이 성공한 뒤 입력을 고쳤으면 나머지 설정만 저장하지 않았다고 알린다', async () => {
