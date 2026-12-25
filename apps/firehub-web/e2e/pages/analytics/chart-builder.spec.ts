@@ -4,6 +4,7 @@ import { createQueryResult, createSavedQueryListItem } from '../../factories/ana
 import { setupNewChartBuilderMocks } from '../../fixtures/analytics.fixture';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
 import { expectWrapped } from '../../fixtures/long-name-layout';
 
 /**
@@ -198,5 +199,34 @@ test.describe('차트 빌더 페이지', () => {
     await page.getByRole('option', { name: '지역별 출동 시간' }).nth(1).click();
     await page.getByRole('button', { name: '쿼리 실행' }).click();
     await executeCapture.waitForRequest();
+  });
+
+  // @input — 초점 유지(happy-dom 거짓 통과)와, aria-disabled 버튼에 hover 가 닿아 실행 중 툴팁이 뜨는지(pointer-events)를 잰다.
+  test('새 차트: 키보드로 「쿼리 실행」을 누르면 실행 중·뒤에도 초점이 남고 실행 중 hover 툴팁이 뜬다 (WD-1977)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    const held = await holdApi(page, 'POST', '/api/v1/analytics/queries/1/execute', 200, createQueryResult());
+    await page.goto('/analytics/charts/new');
+    await page.getByRole('combobox', { name: '저장된 쿼리' }).click();
+    await page.getByRole('option', { name: '저장 쿼리 1' }).click();
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+
+    await runButton.focus();
+    await page.keyboard.down('Enter');
+    await expect(runButton).toHaveAttribute('aria-disabled', 'true');
+    await expect(runButton).toBeFocused();
+    await runButton.hover();
+    await expect(page.getByRole('tooltip')).toHaveText('쿼리를 실행하는 중입니다.');
+
+    held.release();
+    await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
+    await expect(runButton).not.toHaveAttribute('aria-disabled');
+    await expect(runButton).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(runButton).not.toHaveAttribute('aria-disabled');
+    await expectSingleHeldRequest(() => held.requests.length);
   });
 });

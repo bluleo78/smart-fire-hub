@@ -281,12 +281,49 @@ describe('차트 빌더 — 쿼리 실행 비활성 사유 툴팁 (WD-1536)', ()
     const { user } = renderBuilder('/analytics/charts/new', [run.handler]);
     await pickQuery(user);
     await user.click(runButton());
-    await waitFor(() => expect(runButton()).toBeDisabled());
-    const REASON = '쿼리를 실행하는 중입니다.';
-    await user.hover(screen.getByRole('group', { name: '쿼리 실행 — ' + REASON }));
-    expect((await screen.findByRole('tooltip')).textContent).toBe(REASON);
+    await waitFor(() => expect(runButton()).toHaveAttribute('aria-disabled', 'true'));
+    // 클릭으로 닫힌 툴팁은 포인터가 새로 들어와야 다시 열린다
+    await user.unhover(runButton());
+    await user.hover(runButton());
+    expect((await screen.findByRole('tooltip')).textContent).toBe('쿼리를 실행하는 중입니다.');
     gate.release();
     await screen.findByText('3개 컬럼, 2개 행 로드됨');
+  });
+});
+
+describe('차트 빌더 — 실행 버튼 초점 유지 (WD-1977)', () => {
+  const responses: [string, () => Response][] = [
+    ['성공', () => HttpResponse.json(createQueryResult())],
+    ['500 실패', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 })],
+    ['쿼리 오류(200 error)', () => HttpResponse.json(createQueryResult({ error: '문법 오류', columns: [], rows: [] }))],
+  ];
+
+  it.each(responses)('키보드로 실행하면 실행 중·%s 뒤에도 같은 버튼 노드에 초점이 남는다', async (_name, response) => {
+    const gate = createGate();
+    const run = captureRequests('POST', '/analytics/queries/1/execute', async () => {
+      await gate.promise;
+      return response();
+    });
+    const { user } = renderBuilder('/analytics/charts/new', [run.handler]);
+    await pickQuery(user);
+    const button = runButton();
+    button.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(run.calls).toHaveLength(1));
+
+    expect(button).toHaveFocus();
+    expect(runButton()).toBe(button);
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).not.toHaveAttribute('disabled');
+    await user.keyboard('{Enter}');
+    expect(run.calls).toHaveLength(1);
+
+    gate.release();
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    expect(runButton()).toBe(button);
+    expect(button).toHaveFocus();
+    expect(run.calls).toHaveLength(1);
+    expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
   });
 });
 
@@ -530,7 +567,7 @@ describe('차트 빌더 — 다시 실행해도 고른 타입 유지 (WD-1212)',
   async function rerun(user: UserEvent, calls: unknown[], count: number) {
     await user.click(runButton());
     await waitFor(() => expect(calls).toHaveLength(count));
-    await waitFor(() => expect(runButton()).toBeEnabled());
+    await waitFor(() => expect(runButton()).not.toHaveAttribute('aria-disabled'));
   }
 
   it('사용자가 고른 타입은 재실행이 추천 타입으로 덮어쓰지 않는다', async () => {
@@ -593,7 +630,7 @@ describe('차트 빌더 — 다시 실행해도 고른 타입 유지 (WD-1212)',
 
     await pickQuery(user, '저장 쿼리 2');
     await user.click(runButton());
-    await waitFor(() => expect(runButton()).toBeDisabled());
+    await waitFor(() => expect(runButton()).toHaveAttribute('aria-disabled', 'true'));
     await user.click(typeButton('산점도'));
     gate.release();
     await screen.findByText('2개 컬럼, 2개 행 로드됨');

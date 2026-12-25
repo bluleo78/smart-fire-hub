@@ -29,6 +29,7 @@ import { exportsApi } from '../../api/exports';
 import { SharedReadOnlyNotice } from '../../components/analytics/SharedReadOnlyNotice';
 import { EditConflictDialog } from '../../components/EditConflictDialog';
 import { DetailPageTitle } from '../../components/PageTitleSync';
+import { PendingButton } from '../../components/PendingButton';
 import { ResourceEntryFailure } from '../../components/ResourceEntryFailure';
 import { TruncatedTitle } from '../../components/TruncatedTitle';
 import { Badge } from '../../components/ui/badge';
@@ -77,6 +78,7 @@ import { readableOneDark } from '../../lib/codemirror-contrast';
 import { externallySyncedHistory, isExternalSync, replaceDocFromOutside, toLf } from '../../lib/codemirror-external-sync';
 import { editorFocusRing } from '../../lib/codemirror-focus';
 import { downloadBlob, filenameFromContentDisposition, localDateStamp } from '../../lib/download';
+import { ignoreEnterRepeat } from '../../lib/ignoreEnterRepeat';
 import { parseRouteId } from '../../lib/route-id';
 import { sqlRunShortcut } from '../../lib/sql-run-shortcut';
 import { RUN_SHORTCUT_LABEL } from '../../lib/sql-run-shortcut-label';
@@ -1211,10 +1213,14 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
               저장
             </Button>
           )}
-          <Button
+          {/* (WD-1977) 실행 중 잠금은 pending(aria-disabled) — disabled 는 누른 버튼의 초점을 body 로 떨어뜨린다.
+              초점이 남으므로 누르고 있던 Enter 의 반복이 또 실행하지 않게 버린다. */}
+          <PendingButton
             size="sm"
             onClick={handleExecute}
-            disabled={isRunning || !hasVisibleText(sql)}
+            onKeyDown={ignoreEnterRepeat}
+            pending={isRunning}
+            disabled={!hasVisibleText(sql)}
             className="gap-1.5"
           >
             {isRunning ? (
@@ -1223,7 +1229,7 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
               <Play className="h-4 w-4" />
             )}
             실행
-          </Button>
+          </PendingButton>
         </div>
       </div>
 

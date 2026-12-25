@@ -7,7 +7,7 @@
  * 실제 키 입력·키맵은 happy-dom 에서 믿을 수 없어 E2E(@input)에 남겼다.
  */
 import { undo } from '@codemirror/commands';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { type ReactNode, useContext, useEffect, useMemo } from 'react';
 import {
@@ -1861,5 +1861,42 @@ describe('새 쿼리 화면의 ?sql= 이동 (WD-1761)', () => {
       handlers: [http.post(`${API}/analytics/queries`, () => HttpResponse.json(queryOf(1), { status: 201 }))],
     });
     await findToast(/쿼리 "query-1" — 2행 반환/);
+  });
+});
+
+describe('실행 버튼 초점 유지 (WD-1977)', () => {
+  const responses: [string, () => Response][] = [
+    ['성공', () => HttpResponse.json(createQueryResult())],
+    ['500 실패', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 })],
+    ['쿼리 오류(200 error)', () => HttpResponse.json(createQueryResult({ error: '문법 오류', columns: [], rows: [] }))],
+  ];
+
+  it.each(responses)('키보드로 실행하면 실행 중·%s 뒤에도 초점이 「실행」에 남는다', async (_name, response) => {
+    const gate = createGate();
+    const run = captureRequests('POST', '/analytics/queries/execute', async () => {
+      await gate.promise;
+      return response();
+    });
+    const { user } = renderSaved(createSavedQuery(), [run.handler]);
+    await findTitle();
+    const button = screen.getByRole('button', { name: '실행' });
+    await waitFor(() => expect(button).toBeEnabled());
+    button.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(run.calls).toHaveLength(1));
+
+    // 실행 중: 초점 유지 + 네이티브 disabled 가 아니라 aria-disabled
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).not.toHaveAttribute('disabled');
+    await user.keyboard('{Enter}');
+    expect(run.calls).toHaveLength(1);
+
+    gate.release();
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    expect(button).toHaveFocus();
+    expect(run.calls).toHaveLength(1);
+    // 누르고 있던 Enter 의 반복은 기본 동작(click)을 취소한다
+    expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
   });
 });

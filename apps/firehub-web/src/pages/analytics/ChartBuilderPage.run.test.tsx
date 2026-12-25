@@ -119,6 +119,14 @@ function watchToast(text?: string): () => boolean {
     return seen;
   };
 }
+/** 실행 중 잠금은 disabled 가 아니라 aria-disabled(WD-1977) — toBeDisabled·toBeEnabled 는 이 속성을 보지 못한다 */
+const expectLocked = () => expect(runButton()).toHaveAttribute('aria-disabled', 'true');
+/** 차단(disabled)도 실행 중 잠금(aria-disabled)도 아니다 */
+const expectUnlocked = () => {
+  expect(runButton()).toBeEnabled();
+  expect(runButton()).not.toHaveAttribute('aria-disabled');
+};
+
 /** 시험이 끝나면 남은 감시자를 끊는다 */
 const watchers: MutationObserver[] = [];
 /**
@@ -241,7 +249,7 @@ describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     await waitFor(() => expect(queryCombobox()).toHaveTextContent('저장 쿼리 2'));
     // WD-1243 — 서버 차트의 쿼리가 바뀌면 옛 실행 잠금이 풀린다(실행은 아직 붙잡혀 있는데도 버튼이 켜진다)
-    await waitFor(() => expect(runButton()).toBeEnabled());
+    await waitFor(() => expectUnlocked());
 
     const sawLoaded = watchToast('로드됨');
     await releaseAndSettle(held1);
@@ -305,7 +313,7 @@ describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 않�
 
     // 쿼리 1 응답은 아직 붙잡힌 채 쿼리 2 로 바꾸면, 대체된 실행이므로 버튼이 바로 켜진다
     await pickQuery(user, '저장 쿼리 2');
-    expect(runButton()).toBeEnabled();
+    expectUnlocked();
     await user.click(runButton());
     expect((await screen.findAllByText('new_label')).length).toBeGreaterThan(0);
     expect(run2.calls).toHaveLength(1);
@@ -314,7 +322,7 @@ describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 않�
     await releaseAndSettle(held1);
     expect(screen.queryByText('old_label')).not.toBeInTheDocument();
     expect(screen.getAllByText('new_label').length).toBeGreaterThan(0);
-    expect(runButton()).toBeEnabled();
+    expectUnlocked();
   });
 
   it('새 실행이 도는 동안 늦게 온 옛 응답은 잠금을 풀지 않는다', async () => {
@@ -326,15 +334,15 @@ describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 않�
     await pickQuery(user, '저장 쿼리 2');
     await user.click(runButton());
     await held2.arrived();
-    expect(runButton()).toBeDisabled();
+    expectLocked();
 
     // 옛 실행(쿼리 1)이 먼저 끝나도 새 실행(쿼리 2)이 도는 동안은 계속 잠겨 있다
     await releaseAndSettle(held1);
-    expect(runButton()).toBeDisabled();
+    expectLocked();
 
     held2.release();
     expect((await screen.findAllByText('new_label')).length).toBeGreaterThan(0);
-    await waitFor(() => expect(runButton()).toBeEnabled());
+    await waitFor(() => expectUnlocked());
   });
 
   it('같은 쿼리 실행 중에는 버튼이 잠기고 실행 중 표시가 보인다', async () => {
@@ -342,11 +350,11 @@ describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 않�
     const { user } = renderBuilder('/analytics/charts/new', [held1.handler, defaultCancel]);
     await startRun(user, held1);
 
-    expect(runButton()).toBeDisabled();
+    expectLocked();
     expect(runButton().querySelectorAll('.animate-spin')).toHaveLength(1);
 
     held1.release();
-    await waitFor(() => expect(runButton()).toBeEnabled());
+    await waitFor(() => expectUnlocked());
     expect(runButton().querySelectorAll('.animate-spin')).toHaveLength(0);
   });
 
@@ -358,12 +366,12 @@ describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 않�
     await leaveToChart7(user);
 
     // 쿼리 1 응답은 아직 붙잡힌 채 — 그래도 차트 7 의 실행 버튼은 켜져 있고 실행 중 표시가 없다
-    expect(runButton()).toBeEnabled();
+    expectUnlocked();
     expect(runButton().querySelectorAll('.animate-spin')).toHaveLength(0);
 
     await releaseAndSettle(held1);
     expect(typeButton('선 차트')).toHaveAttribute('aria-pressed', 'true');
-    expect(runButton()).toBeEnabled();
+    expectUnlocked();
   });
 });
 
