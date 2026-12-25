@@ -694,6 +694,7 @@ test.describe('임포트 대화상자 낮은 뷰포트 레이아웃 (WD-1140·WD
         }
         const failed = {
           ...createImportRecord(),
+          jobId: 'job-123',
           status: 'FAILED',
           totalRows: 30,
           successRows: 0,
@@ -797,6 +798,7 @@ test.describe('임포트 대화상자 낮은 뷰포트 레이아웃 (WD-1140·WD
         }
         const failedRecord = {
           ...createImportRecord(),
+          jobId: 'job-123',
           status: 'FAILED',
           totalRows: errors.length,
           successRows: 0,

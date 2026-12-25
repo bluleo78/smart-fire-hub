@@ -268,7 +268,7 @@ describe('임포트 대화상자 — 3단계 진행·결과', () => {
 
   it('실패하면 「임포트 실패」와 이력의 검증 오류 목록을 보인다', async () => {
     const errors = [{ rowNumber: 1, columnName: 'name', value: '값-1', error: '검증 오류 1' }];
-    const failed = { ...IMPORT_RECORD, status: 'FAILED', totalRows: 1, successRows: 0, errorRows: 1, errorDetails: JSON.stringify({ errors }) };
+    const failed = { ...IMPORT_RECORD, jobId: 'job-123', status: 'FAILED', totalRows: 1, successRows: 0, errorRows: 1, errorDetails: JSON.stringify({ errors }) };
     const { user } = renderDialog({
       handlers: [
         previewOk().handler,
@@ -283,12 +283,46 @@ describe('임포트 대화상자 — 3단계 진행·결과', () => {
     expect(await within(dialog).findByText('검증 오류 1', { exact: true })).toBeInTheDocument();
   });
 
+  // WD-2025: 오류 표는 이번 작업 ID 의 이력에서만 읽는다 — 이번 이력에 상세가 없거나 이력에 작업 ID 가 없으면 표가 없다
+  const PAST_ERRORS = JSON.stringify({ errors: [{ rowNumber: 9, columnName: 'name', value: '값-9', error: '지난 오류' }] });
+  const PAST_FAILED = { ...IMPORT_RECORD, id: 1, status: 'FAILED', errorRows: 1, errorDetails: PAST_ERRORS };
+  for (const { name, records } of [
+    {
+      name: '이번 실패에 오류 상세가 없으면 같은 파일 이름의 지난 실패 오류를 보이지 않는다 (WD-2025)',
+      records: [{ ...IMPORT_RECORD, id: 2, jobId: 'job-123', status: 'FAILED' }, { ...PAST_FAILED, jobId: 'job-old' }],
+    },
+    { name: 'jobId 가 없는 옛 이력의 오류는 이번 것으로 보이지 않는다 (WD-2025)', records: [PAST_FAILED] },
+  ]) {
+    it(name, async () => {
+      const history = captureRequests('GET', '/datasets/1/imports', () => HttpResponse.json(createPageResponse<unknown>(records)));
+      const { user, queryClient } = renderDialog({
+        handlers: [
+          previewOk().handler,
+          uploadOk().handler,
+          progressHandler({}, 'FAILED', { message: '임포트 실패', errorMessage: '기본 키 중복' }),
+          history.handler,
+        ],
+      });
+      const dialog = await toMappingStep(user);
+      const before = history.calls.length;
+      await startImport(user, dialog);
+
+      expect(await within(dialog).findByText('기본 키 중복')).toBeInTheDocument();
+      // 실패 뒤 다시 받은 이력이 화면에 반영된 뒤에 단언한다
+      await waitFor(() => {
+        expect(history.calls.length).toBeGreaterThan(before);
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      expect(within(dialog).queryByText('지난 오류')).not.toBeInTheDocument();
+    });
+  }
+
   it('검증 오류 표는 컬럼을 표시명으로 보이고, 라벨이 없는 예전 이력은 내부명을 보인다 (WD-1983)', async () => {
     const errors = [
       { rowNumber: 3, columnName: 'n', columnLabel: '번호', value: 'x', error: '정수 형식이 아닙니다: x' },
       { rowNumber: 4, columnName: 't', value: 'y', error: '검증 오류 2' },
     ];
-    const failed = { ...IMPORT_RECORD, status: 'FAILED', totalRows: 2, successRows: 0, errorRows: 2, errorDetails: JSON.stringify({ errors }) };
+    const failed = { ...IMPORT_RECORD, jobId: 'job-123', status: 'FAILED', totalRows: 2, successRows: 0, errorRows: 2, errorDetails: JSON.stringify({ errors }) };
     const { user } = renderDialog({
       handlers: [
         previewOk().handler,

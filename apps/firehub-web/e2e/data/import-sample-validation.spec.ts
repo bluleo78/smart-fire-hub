@@ -191,6 +191,7 @@ test.describe('임포트 잡 실패 — VALIDATING 단계 fail-fast', () => {
       startedAt: '2024-01-01T01:00:00Z',
       completedAt: '2024-01-01T01:00:05Z',
       createdAt: '2024-01-01T01:00:00Z',
+      jobId: 'job-fail-1',
     };
     // SSE progress 응답에서 FAILED 스테이지가 전송된 이후에만 true 로 바뀐다.
     let jobHasFailed = false;

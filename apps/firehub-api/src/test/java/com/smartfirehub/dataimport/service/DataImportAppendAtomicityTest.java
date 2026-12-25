@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartfirehub.dataimport.dto.ImportResponse;
+import com.smartfirehub.dataimport.dto.ValidationErrorDetail;
 import com.smartfirehub.dataimport.exception.ImportProcessingException;
 import com.smartfirehub.dataset.dto.CreateDatasetRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
@@ -150,6 +151,63 @@ class DataImportAppendAtomicityTest extends IntegrationTestBase {
                 "SELECT name FROM " + DataSchema.qualify(table) + " WHERE code = 'K3500'"))
         .isEqualTo("기존");
     assertThat(capturedFailMessage("wd386-existing-dup")).contains(DUPLICATE_MESSAGE);
+  }
+
+  // ------------------------------------------------------------------ //
+  // 이력의 작업 ID (WD-2025) — 화면이 「방금 실패한 그 임포트」의 오류 상세만 고르는 근거
+  // ------------------------------------------------------------------ //
+
+  @Test
+  void 이력은_저마다_자기_작업_ID_를_내려준다() throws Exception {
+    // given: 같은 데이터셋에 검증 실패(code 는 VARCHAR(20) — 21자) → 기본 키 중복 실패(예외 경로)를 차례로 돌린다
+    Long datasetId = createPkDataset(newTable());
+    runImport("wd2025-invalid", datasetId, writeRawCsv("code,name\n" + "A".repeat(21) + ",x\n"));
+    runImport("wd2025-dup", datasetId, writeRawCsv("code,name\nK1,a\nK1,b\n"));
+
+    // when
+    List<ImportResponse> history =
+        dataImportService.getImportsByDatasetId(datasetId, 0, 20).content();
+
+    // then: 최신 순이고 저마다 자기 작업 ID 를 갖는다. 오류 상세는 검증 실패에만 있다.
+    assertThat(history)
+        .extracting(ImportResponse::jobId)
+        .containsExactly("wd2025-dup", "wd2025-invalid");
+    assertThat(history.get(0).errorDetails()).isNull();
+    assertThat(history.get(1).errorDetails()).isNotNull();
+  }
+
+  @Test
+  void 기본_키가_빈_업서트_실패_이력에도_작업_ID_와_상세가_있다() throws Exception {
+    // given: 빈 기본 키는 공개 API 로는 일반 검증이 먼저 걸러, Pass2 기본 키 검사 결과만 스텁해 그 실패 경로를 탄다
+    Long datasetId = createPkDataset(newTable());
+    Mockito.doReturn(
+            new DataValidationService.PkValidationResult(
+                List.of(
+                    new ValidationErrorDetail(1, "code", "코드", "", "기본키 컬럼은 비어 있을 수 없습니다")),
+                List.of()))
+        .when(dataValidationServiceSpy)
+        .validatePrimaryKeys(Mockito.anyList(), Mockito.anyList(), Mockito.anyList());
+
+    // when
+    runImport("wd2025-null-pk", datasetId, writeRawCsv("code,name\nK1,a\n"), "UPSERT");
+
+    // then
+    List<ImportResponse> history =
+        dataImportService.getImportsByDatasetId(datasetId, 0, 20).content();
+    assertThat(history.get(0).jobId()).isEqualTo("wd2025-null-pk");
+    assertThat(history.get(0).errorDetails()).isNotNull();
+  }
+
+  @Test
+  void 완료된_임포트_이력에도_작업_ID_가_있다() throws Exception {
+    Long datasetId = createPkDataset(newTable());
+
+    runImport("wd2025-ok", datasetId, writeRawCsv("code,name\nK1,a\n"));
+
+    List<ImportResponse> history =
+        dataImportService.getImportsByDatasetId(datasetId, 0, 20).content();
+    assertThat(history.get(0).status()).isEqualTo("COMPLETED");
+    assertThat(history.get(0).jobId()).isEqualTo("wd2025-ok");
   }
 
   // ------------------------------------------------------------------ //
@@ -403,6 +461,10 @@ class DataImportAppendAtomicityTest extends IntegrationTestBase {
   }
 
   private void runImport(String jobId, Long datasetId, Path csv) throws Exception {
+    runImport(jobId, datasetId, csv, "APPEND");
+  }
+
+  private void runImport(String jobId, Long datasetId, Path csv, String mode) throws Exception {
     dataImportService.processImport(
         jobId,
         datasetId,
@@ -416,7 +478,7 @@ class DataImportAppendAtomicityTest extends IntegrationTestBase {
         "WD386 User",
         "",
         "",
-        "APPEND",
+        mode,
         DEFAULT_TEST_TENANT_ID);
   }
 
