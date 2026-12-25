@@ -15,6 +15,8 @@ import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
 const EXECUTE_PATH = '/api/v1/proactive/jobs/1/execute';
 const STARTED = '"잡 1" 실행이 시작되었습니다.';
 const SERVER_ERROR = '실행 서버 오류';
+/** 상세 「지금 실행」의 연타 잠금 시간(handleExecuteSafe) */
+const EXECUTE_LOCK_MS = 1000;
 
 /** 작업 1 의 실행 요청을 모킹하고 release() 까지 붙잡는다 — 진행 중 상태를 시간에 기대지 않고 본다 */
 async function mockExecute(page: Page, status: number) {
@@ -78,6 +80,30 @@ for (const target of SCREENS) {
       await expect(page.getByText(SERVER_ERROR)).toBeVisible();
       await expect(button).not.toHaveAttribute('aria-disabled', 'true');
       await expect(button).toBeFocused();
+    });
+
+    test('Enter 를 누르고 있어도 응답 뒤 실행이 또 나가지 않는다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await target.setup(page);
+      const held = await mockExecute(page, 200);
+      await page.goto(target.path);
+      const button = page.getByRole('button', { name: target.buttonName, exact: true });
+      await button.focus();
+      await page.keyboard.down('Enter');
+      await expectSingleHeldRequest(() => held.requests.length);
+      // 상세의 1초 연타 잠금(#49)이 풀린 뒤에 응답한다 — 그 잠금이 반복을 대신 막아 주지 않게
+      await page.waitForTimeout(EXECUTE_LOCK_MS + 100);
+      held.release();
+      await expect(page.getByText(STARTED)).toBeVisible();
+      await expect(button).not.toHaveAttribute('aria-disabled', 'true');
+
+      // 떼지 않고 다시 down 하면 Playwright 가 repeat=true 로 보낸다
+      for (let i = 0; i < 3; i++) await page.keyboard.down('Enter');
+      await expectSingleHeldRequest(() => held.requests.length, '누르고 있는 동안 실행 요청은 1회여야 한다');
+      await page.keyboard.up('Enter');
+
+      // 떼었다 다시 누른 Enter 는 새 실행이다
+      await page.keyboard.press('Enter');
+      await expect.poll(() => held.requests.length).toBe(2);
     });
   });
 }
