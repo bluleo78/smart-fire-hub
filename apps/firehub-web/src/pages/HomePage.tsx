@@ -481,7 +481,9 @@ export default function HomePage() {
                       <AlertTriangle className="h-4 w-4 text-warning shrink-0" />
                     )}
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium leading-tight">{item.title}</p>
+                      {/* 공백 없는 긴 이름은 어디서든 끊어 감는다 — 그냥 두면 제목 칸을 넘쳐 배지를 덮는다.
+                          터치 화면에서는 title 로 전체 이름을 읽을 수 없어 말줄임 대신 감는다(WD-1940) */}
+                      <p className="text-sm font-medium leading-tight wrap-anywhere">{item.title}</p>
                       <p className="text-xs text-muted-foreground mt-0.5">{item.description}</p>
                     </div>
                     <Badge
