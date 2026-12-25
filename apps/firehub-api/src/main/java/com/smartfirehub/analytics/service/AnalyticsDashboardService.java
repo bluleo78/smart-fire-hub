@@ -725,11 +725,8 @@ public class AnalyticsDashboardService {
     dashboardRepository
         .findByIdForOwner(dashboardId, userId)
         .orElseThrow(() -> new DashboardNotFoundException());
-    // 비교와 쓰기 사이에 다른 저장이 끼지 않게 대시보드 행을 잠근다(WD-2001). 기준 없는 덮어쓰기도 잠가야 남의 비교~쓰기 사이에 끼지 않는다.
     // 소유자 확인(404) 뒤에 비교해야 남의 대시보드가 409 로 드러나지 않는다.
-    dashboardRepository
-        .lockUpdatedAtById(dashboardId)
-        .orElseThrow(() -> new DashboardNotFoundException());
+    lockForWidgetLayout(dashboardId);
 
     DashboardResponse.DashboardWidgetResponse widget =
         widgetRepository.findById(widgetId, dashboardId).orElseThrow(WidgetNotFoundException::new);
@@ -737,6 +734,16 @@ public class AnalyticsDashboardService {
 
     widgetRepository.update(widgetId, req);
     return getById(dashboardId, userId);
+  }
+
+  /**
+   * 위젯 배치를 쓰기 전에 대시보드 행을 잠근다(WD-2001) — 단건 수정의 기준 비교와 쓰기 사이에 다른 저장이 끼지 않게 한다. 기준을 비교하지 않는 덮어쓰기·일괄
+   * 저장도 잠가야 남의 비교~쓰기 사이에 끼지 않는다.
+   */
+  private void lockForWidgetLayout(Long dashboardId) {
+    dashboardRepository
+        .lockUpdatedAtById(dashboardId)
+        .orElseThrow(() -> new DashboardNotFoundException());
   }
 
   /**
@@ -798,6 +805,8 @@ public class AnalyticsDashboardService {
     if (positions == null || positions.isEmpty()) {
       return;
     }
+
+    lockForWidgetLayout(dashboardId);
 
     // 요청 위젯 id 중 이 대시보드 소속이 아닌 것을 쓰기 전에 모두 찾는다 — 먼저 검사하므로 거절 시 어떤 행도 바뀌지 않는다.
     Set<Long> requestedIds = new LinkedHashSet<>();

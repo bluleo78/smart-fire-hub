@@ -155,6 +155,19 @@ function GridArea({
   // 마우스 끌기·크기 조절을 받을지 — 편집 중이고 저장 중이 아닐 때만(WD-823)
   const pointerLayoutEnabled = isEditing && !locked;
 
+  // 터치가 끊기면(전화·알림 등) 끌던 자리에서 놓은 것으로 끝낸다(WD-2001 리뷰 후속). react-draggable 은 touchcancel 을 듣지 않아 끌기가 격자 안에
+  // 남고, 다음 터치가 그 끌기를 끝내며 옛 배치를 알려 그사이 맞춘 다른 위젯의 자리를 되돌린다. 끝은 document 의 touchend 로 듣는다.
+  // 손가락·펜의 pointercancel 은 touchcancel 과 함께 오고 마우스에는 오지 않아 따로 듣지 않는다.
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!isEditing || !grid) return;
+    const finishCanceledTouch = (event: TouchEvent) => {
+      document.dispatchEvent(new TouchEvent('touchend', { changedTouches: Array.from(event.changedTouches) }));
+    };
+    grid.addEventListener('touchcancel', finishCanceledTouch);
+    return () => grid.removeEventListener('touchcancel', finishCanceledTouch);
+  }, [isEditing, gridRef]);
+
   // 좁은 화면(모바일)의 보기 모드는 12칸 좌표를 비례 축소하지 않고 위젯을 한 줄에 하나씩 쌓는다(WD-321).
   // 4칸 위젯이 95px 로 찌그러져 읽을 수 없었기 때문이다. 순서는 데스크톱 배치의 위→아래, 왼→오른쪽이고,
   // 높이는 저장된 행 수를 그대로 쓴다. 편집 모드는 저장 좌표를 직접 다루므로 12칸 격자를 유지한다(#529 — lg 고정).
@@ -908,10 +921,6 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
   useEffect(() => () => resetKeyboardLayoutFlight(), [resetKeyboardLayoutFlight]);
   // 마우스로 끌거나 크기를 조절하는 중(WD-2001) — 그 사이 서버와 맞추면 손에 쥔 배치가 바뀐다
   const interactingRef = useRef(false);
-  // 끝 신호가 오지 않을 수 있어(터치 취소 — react-draggable 은 touchcancel 을 듣지 않는다) 편집을 시작·종료할 때 푼다
-  useEffect(() => {
-    interactingRef.current = false;
-  }, [isEditing]);
   // 끌기·크기 조절 시작 — 아직 처리 안 된 키보드 배치를 모두 버린다(RGL 이벤트 인자는 무시)
   const handleInteractionStart = useCallback(() => {
     interactingRef.current = true;
@@ -1073,13 +1082,19 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
     []
   );
 
+  // 저장·삭제와 겹쳐 건너뛴 맞추기의 요청 번호(WD-2001 리뷰 후속) — 끝난 뒤 아래 effect 가 한 번 다시 맞춘다. 여러 번 건너뛰어도 한 번이면 된다
+  const [resyncRequest, setResyncRequest] = useState(0);
+  const handledResyncRef = useRef(0);
+
   /**
    * 서버의 대시보드를 다시 읽어 편집 중 위젯 목록·배치를 맞춘다 — 위젯 추가 성공 뒤와, 추가·삭제가 서버 상태와 어긋나 실패했을 때 쓴다(WD-367).
    * 손댄 위젯은 편집 중 배치를 그대로 두고(WD-331), 손대지 않은 위젯은 다른 곳에서 바꾼 배치를 따른다(mergeServerLayout, WD-2001).
-   * 저장 중에는 맞추지 않는다. 다시 읽기에 실패하면 null 을 돌려준다. 헤더 「새로고침」도 편집 중에는 이것을 쓴다.
+   * 저장 중이거나 그사이 위젯이 삭제됐으면 건너뛰고, 끝난 뒤 다시 맞추도록 맡긴다(resyncRequest). 다시 읽기에 실패하면 null 을 돌려준다. 헤더 「새로고침」도 편집 중에는 이것을 쓴다.
    * @param fresh 이미 도는 조회에 합류하지 않고 새로 읽는다 — 「새로고침」은 누른 뒤의 서버 값을 보여야 한다
    */
   const syncEditingWithServer = useCallback(async (fresh = false): Promise<DashboardWidget[] | null> => {
+    // 저장 중에 보낸 조회는 저장 전 배치를 들고 저장 뒤에 도착할 수 있다
+    const savingAtStart = savingLayoutRef.current;
     // 다시 읽기가 실패해도 refetch 결과의 data 는 직전 값이라, 오류면 맞추지 않는다(대시보드가 없어진 경우 등).
     // 추가 성공 직후에는 useAddWidget 의 무효화가 이미 다시 읽는 중이라, 취소하고 새로 보내지 않고 그 결과를 기다린다.
     const { data: updated, isError } = await refetch({ cancelRefetch: fresh });
@@ -1087,9 +1102,12 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
     const epoch = editingEpochRef.current;
     await waitForKeyboardIdle();
     // 취소·삭제가 이 기다림을 깨웠으면 아직 다시 그리기 전이라 아래 값들이 옛것이다 — 버린 편집이나 지운 위젯을 되살리지 않는다
-    if (epoch !== editingEpochRef.current) return updated.widgets;
     // 저장 중에는 보낸 배치와 견줄 기준을 바꾸지 않는다(WD-2001)
-    if (!isEditingRef.current || savingLayoutRef.current) return updated.widgets;
+    if (epoch !== editingEpochRef.current || savingAtStart || savingLayoutRef.current) {
+      setResyncRequest((n) => n + 1);
+      return updated.widgets;
+    }
+    if (!isEditingRef.current) return updated.widgets;
     const { editingWidgets, localLayouts } = latestRef.current;
     if (!editingWidgets) return updated.widgets;
     const merged = mergeServerLayout({
@@ -1107,6 +1125,14 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
     return updated.widgets;
   }, [refetch, waitForKeyboardIdle]);
 
+  // 건너뛴 맞추기를 저장·삭제가 화면에 반영된 뒤 한 번 다시 한다(WD-2001 리뷰 후속). 편집이 끝났으면 보기 모드가 서버 값을 따르므로 버린다.
+  // 저장 전에 보낸 조회에 합류하면 옛 배치로 맞추게 되어 새로 읽는다.
+  useEffect(() => {
+    if (savingLayout || handledResyncRef.current === resyncRequest) return;
+    handledResyncRef.current = resyncRequest;
+    if (isEditing) void syncEditingWithServer(true);
+  }, [savingLayout, resyncRequest, isEditing, syncEditingWithServer]);
+
   /**
    * 헤더 새로고침 — 대시보드 메타와 이 대시보드 모든 위젯의 표시 데이터(`/charts/{id}/data`)를 실제로 다시 조회한다.
    * 과거엔 메타(`/dashboards/{id}`)만 다시 불러 위젯 데이터는 그대로였다(#778).
@@ -1122,7 +1148,7 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
       await Promise.all([
         // 메타 조회 실패는 위쪽 useEffect 가 이미 토스트하므로 여기서 다시 throw 하지 않는다(중복 토스트 방지)
         // 편집 중에는 다시 읽은 배치를 편집 화면에도 맞춘다(WD-2001)
-        isEditingRef.current && !savingLayoutRef.current ? syncEditingWithServer(true) : refetch(),
+        isEditingRef.current ? syncEditingWithServer(true) : refetch(),
         ...chartIds.map((chartId) =>
           queryClient.invalidateQueries(
             { queryKey: ['analytics', 'charts', chartId, 'data'] },
@@ -1220,6 +1246,8 @@ function DashboardEditorPageContent({ id }: { id: string | undefined }) {
   const resetEditSession = useCallback((widgets: DashboardWidget[]) => {
     editingEpochRef.current += 1;
     touchedRef.current.clear();
+    // 끌기의 끝 신호를 놓쳤어도 새 편집까지 남지 않게 한다
+    interactingRef.current = false;
     // WD-823: 서버 배치에서 출발 — 앞서 쌓인 키보드 배치 대기열을 버린다
     resetKeyboardLayoutFlight();
     // 지난 안내(저장 실패 등)를 가져오지 않는다 — 편집에 들어서자마자 옛 문구가 읽히지 않게(WD-823)

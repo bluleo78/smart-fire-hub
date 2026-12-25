@@ -12,6 +12,7 @@ import com.smartfirehub.analytics.dto.DashboardShareImpactResponse;
 import com.smartfirehub.analytics.dto.UpdateChartRequest;
 import com.smartfirehub.analytics.dto.UpdateDashboardRequest;
 import com.smartfirehub.analytics.dto.UpdateSavedQueryRequest;
+import com.smartfirehub.analytics.dto.UpdateWidgetLayoutRequest;
 import com.smartfirehub.analytics.exception.DashboardNotFoundException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.support.IntegrationTestBase;
@@ -569,23 +570,90 @@ class AnalyticsDashboardServiceTest extends IntegrationTestBase {
   @Test
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
   void addWidget_waitsForDashboardRowLock_thenSeesCommittedDuplicate() throws Exception {
-    ExecutorService pool = Executors.newFixedThreadPool(2);
     try {
       DashboardResponse dashboard =
           dashboardService.create(
               new CreateDashboardRequest("잠금 대기 대시보드", null, false, null), ownerUserId);
       Long chart = createChartAs(ownerUserId, "잠금 대기 차트", createSavedQuery(), false);
 
-      CountDownLatch locked = new CountDownLatch(1);
-      CountDownLatch release = new CountDownLatch(1);
-      // 첫 트랜잭션: 대시보드 행을 FOR UPDATE 로 잡고, 신호가 오면 같은 차트 위젯을 넣고 커밋한다(다른 요청의 추가를 흉내).
+      // 잠금을 쥔 쪽이 같은 차트 위젯을 넣고 커밋한다(다른 요청의 추가를 흉내).
+      CompletableFuture<Void> adder =
+          runWhileDashboardRowLocked(
+              dashboard.id(),
+              () ->
+                  dsl.execute(
+                      "INSERT INTO dashboard_widget (dashboard_id, chart_id, position_x,"
+                          + " position_y, width, height) VALUES (?, ?, 0, 0, 6, 4)",
+                      dashboard.id(),
+                      chart),
+              () ->
+                  dashboardService.addWidget(
+                      dashboard.id(), new AddWidgetRequest(chart, 6, 0, 6, 4), ownerUserId));
+
+      assertThatThrownBy(() -> adder.get(30, TimeUnit.SECONDS))
+          .hasCauseInstanceOf(IllegalStateException.class)
+          .hasRootCauseMessage(DUPLICATE_CHART_MESSAGE);
+      assertThat(widgetChartIds(dashboard.id())).containsExactly(chart);
+    } finally {
+      cleanupCommittedFixtures();
+    }
+  }
+
+  /**
+   * 일괄 배치 저장이 대시보드 행 잠금을 기다리는지 본다(WD-2001 리뷰 후속). 잠금이 없으면 단건 수정의 기준 비교와 쓰기 사이에 끼어들어, 충돌로 알려야 할 변경을
+   * 말없이 덮는다.
+   */
+  @Test
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  void updateWidgetLayout_waitsForDashboardRowLock() throws Exception {
+    try {
+      DashboardResponse dashboard =
+          dashboardService.create(
+              new CreateDashboardRequest("일괄 저장 잠금 대시보드", null, false, null), ownerUserId);
+      Long chart = createChartAs(ownerUserId, "일괄 저장 잠금 차트", createSavedQuery(), false);
+      Long widgetId =
+          dashboardService
+              .addWidget(dashboard.id(), new AddWidgetRequest(chart, 0, 0, 6, 4), ownerUserId)
+              .widgets()
+              .get(0)
+              .id();
+      var layout =
+          new UpdateWidgetLayoutRequest(
+              List.of(new UpdateWidgetLayoutRequest.WidgetPosition(widgetId, 2, 1, 5, 3)));
+
+      runWhileDashboardRowLocked(
+              dashboard.id(),
+              () -> {},
+              () -> dashboardService.updateWidgetLayout(dashboard.id(), layout, ownerUserId))
+          .get(30, TimeUnit.SECONDS);
+
+      var saved = dashboardService.getById(dashboard.id(), ownerUserId).widgets().get(0);
+      assertThat(List.of(saved.positionX(), saved.positionY(), saved.width(), saved.height()))
+          .containsExactly(2, 1, 5, 3);
+    } finally {
+      cleanupCommittedFixtures();
+    }
+  }
+
+  /**
+   * 다른 트랜잭션이 대시보드 행을 FOR UPDATE 로 쥔 동안 action 을 돌려, 잠금이 풀리기 전에는 끝나지 않는지 확인한다. 쥔 쪽은 beforeCommit 을 한
+   * 뒤 커밋한다.
+   *
+   * @return 잠금이 풀린 뒤 이어지는 action 의 결과
+   */
+  private CompletableFuture<Void> runWhileDashboardRowLocked(
+      Long dashboardId, Runnable beforeCommit, Runnable action) throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    try {
       Future<?> holder =
           pool.submit(
               () ->
                   inTenantFixture(
                       () -> {
                         dsl.execute(
-                            "SELECT id FROM dashboard WHERE id = ? FOR UPDATE", dashboard.id());
+                            "SELECT id FROM dashboard WHERE id = ? FOR UPDATE", dashboardId);
                         locked.countDown();
                         try {
                           if (!release.await(30, TimeUnit.SECONDS)) {
@@ -595,21 +663,16 @@ class AnalyticsDashboardServiceTest extends IntegrationTestBase {
                           Thread.currentThread().interrupt();
                           throw new AssertionError(e);
                         }
-                        dsl.execute(
-                            "INSERT INTO dashboard_widget (dashboard_id, chart_id, position_x,"
-                                + " position_y, width, height) VALUES (?, ?, 0, 0, 6, 4)",
-                            dashboard.id(),
-                            chart);
+                        beforeCommit.run();
                       }));
       assertThat(locked.await(30, TimeUnit.SECONDS)).isTrue();
 
-      CompletableFuture<Void> adder =
+      CompletableFuture<Void> blocked =
           CompletableFuture.runAsync(
               () -> {
                 TenantContext.set(DEFAULT_TEST_TENANT_ID);
                 try {
-                  dashboardService.addWidget(
-                      dashboard.id(), new AddWidgetRequest(chart, 6, 0, 6, 4), ownerUserId);
+                  action.run();
                 } finally {
                   TenantContext.clear();
                 }
@@ -618,20 +681,17 @@ class AnalyticsDashboardServiceTest extends IntegrationTestBase {
 
       // 잠금을 쥔 동안에는 끝나면 안 된다(관측 조회는 풀 2개를 둘 다 쓰고 있어 하지 않는다).
       Thread.sleep(1_000);
-      if (adder.isDone()) {
-        adder.get(); // 예외로 끝났으면 그대로 드러낸다
-        throw new AssertionError("addWidget 이 대시보드 행 잠금을 기다리지 않고 끝났다");
+      if (blocked.isDone()) {
+        blocked.get(); // 예외로 끝났으면 그대로 드러낸다
+        throw new AssertionError("대시보드 행 잠금을 기다리지 않고 끝났다");
       }
 
       release.countDown();
       holder.get(30, TimeUnit.SECONDS);
-      assertThatThrownBy(() -> adder.get(30, TimeUnit.SECONDS))
-          .hasCauseInstanceOf(IllegalStateException.class)
-          .hasRootCauseMessage(DUPLICATE_CHART_MESSAGE);
-      assertThat(widgetChartIds(dashboard.id())).containsExactly(chart);
+      return blocked;
     } finally {
-      pool.shutdownNow();
-      cleanupCommittedFixtures();
+      release.countDown();
+      pool.shutdown();
     }
   }
 
