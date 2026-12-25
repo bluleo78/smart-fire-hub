@@ -147,6 +147,26 @@ class DatasetOntologyControllerTest extends WebMvcSliceTestBase {
     verify(bindingRepository, never()).bind(anyLong(), anyLong(), any());
   }
 
+  // WD-1963: 화면은 늘 ontologyId 를 보내지만 API 직접 호출은 빠뜨릴 수 있다 — 500 이 아니라 400 과 필드 안내를 준다.
+  @ParameterizedTest
+  @ValueSource(strings = {"{}", "{\"ontologyId\":null}", "{\"expectedOntologyAbsent\":true}"})
+  void PUT_ontologyId가_없거나_null이면_400과_필드_안내(String body) throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
+
+    mockMvc
+        .perform(
+            put("/api/v1/datasets/999127/ontology")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.ontologyId").value("온톨로지 ID(ontologyId)는 필수입니다."));
+
+    // 데이터셋 행을 잠그기 전에 입구에서 거절된다.
+    verify(datasetRepository, never()).lockForOntologyRebind(anyLong());
+    verify(bindingRepository, never()).bind(anyLong(), anyLong(), any());
+  }
+
   @Test
   void PUT_바인딩은_존재하지않는_온톨로지면_400() throws Exception {
     when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));

@@ -3,6 +3,7 @@ package com.smartfirehub.ontology.binding;
 import com.smartfirehub.global.security.RequirePermission;
 import com.smartfirehub.ontology.dto.BindOntologyResponse;
 import com.smartfirehub.ontology.dto.DatasetOntologyResponse;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -30,7 +31,8 @@ public class DatasetOntologyController {
   @RequirePermission("dataset:write")
   public BindOntologyResponse bind(
       @PathVariable Long datasetId,
-      @RequestBody BindOntologyRequest request,
+      // WD-1963: @Valid 가 있어야 필수값 검사가 돌아 누락 요청이 400 + 필드 안내로 거절된다.
+      @Valid @RequestBody BindOntologyRequest request,
       Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
     return bindingService.bind(datasetId, request, userId);
