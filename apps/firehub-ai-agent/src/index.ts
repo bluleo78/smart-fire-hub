@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { createApp } from './app.js';
+import { purgeExpiredSessionAttachments } from './agent/file-downloader.js';
 import { DEFAULT_PORT } from './constants.js';
 import { closeDriver, warmUpGraphRead } from './graphrag/neo4j-client.js';
 import { createShutdown } from './shutdown.js';
@@ -19,6 +20,8 @@ const server = app.listen(PORT, () => {
   // WD-1634 측정 — 갓 뜬 Neo4j 의 첫 쿼리가 ≈1초라 기동 직후 첫 그래프 조회가 느렸다.
   // 기동을 막지 않도록 기다리지 않고 백그라운드로 데운다(실패는 함수 안에서 로그만).
   void warmUpGraphRead({ signal: warmupAbort.signal });
+  // WD-1933: CLI·opencode 방식은 첨부 사이드카를 더 쓰지 않아, 저장할 때의 정리만으로는 옛 파일이 만료돼도 남는다.
+  purgeExpiredSessionAttachments().catch(() => {});
 });
 
 // 종료 순서(워밍업 중단 → 요청 다 끝나기 → 드라이버 닫기)는 shutdown.ts 에 있다(WD-1634 리뷰 후속).

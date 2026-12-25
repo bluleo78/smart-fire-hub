@@ -311,6 +311,9 @@ describe('executeOpenCodeAgent — 채팅 첨부 파일 (WD-55)', () => {
     const addText = (id: number) =>
       files.set(id, { originalName: `f${id}.txt`, mimeType: 'text/plain', fileCategory: 'TEXT', content: Buffer.from('x') });
 
+    /** 변경 전에 저장된 첨부. */
+    const meta = (id: number) => ({ id, name: 'old.txt', mimeType: 'text/plain', fileSize: 1, category: 'TEXT' });
+
     /** 다시 연 이력의 user 메시지별 [내용, 첨부 id]. */
     const userAttachments = async (sessionId: string) =>
       (await readSessionTranscript(3, sessionId))
@@ -362,18 +365,42 @@ describe('executeOpenCodeAgent — 채팅 첨부 파일 (WD-55)', () => {
       // 변경 전 CLI 방식은 같은 첨부를 두 곳에 저장했다.
       const sessionId = 'cli-before-wd-1933';
       const timestamp = new Date().toISOString();
-      const meta = { id: 7, name: 'old.txt', mimeType: 'text/plain', fileSize: 1, category: 'TEXT' };
       await writeCliTranscript(3, sessionId, {
         messages: [
           { id: 'u0', role: 'user', content: '하나', timestamp },
-          { id: 'u1', role: 'user', content: '둘', attachments: [meta], timestamp },
+          { id: 'u1', role: 'user', content: '둘', attachments: [meta(7)], timestamp },
         ],
       });
-      await saveSessionAttachments(3, sessionId, [meta]);
+      await saveSessionAttachments(3, sessionId, [meta(7)]);
 
       expect(await userAttachments(sessionId)).toEqual([
         ['하나', undefined],
         ['둘', [7]],
+      ]);
+    });
+
+    // 변경 전 사이드카에만 있는 첨부(8). CLI 는 답을 받은 턴의 첨부를 메시지에도 적었으니 답 없이 끝난 턴의 것이고,
+    // opencode 는 사이드카에만 적었으니 답을 받은 턴의 것일 수 있어 지금처럼 첫 메시지에 보인다.
+    it.each([
+      ['CLI 대화면 붙지 않는다', 'cli-old', {}, [7], undefined],
+      ['CLI 대화에 메시지의 첨부가 하나도 없어도 붙지 않는다', 'cli-old', {}, [], undefined],
+      ['opencode 로 시작해 CLI 로 이어 간 대화면 첫 메시지에 남는다', 'oc-old', {}, [7], [8]],
+      ['CLI 로 시작해 opencode 로 이어 간 대화면 첫 메시지에 남는다', 'cli-old', { opencodeSessionId: SESSION }, [7], [8]],
+    ])('사이드카에만 있는 옛 첨부 — %s', async (_case, sessionId, envelope, inMessage, onFirst) => {
+      const timestamp = new Date().toISOString();
+      const attachments = inMessage.length > 0 ? inMessage.map(meta) : undefined;
+      await writeCliTranscript(3, sessionId, {
+        ...envelope,
+        messages: [
+          { id: 'u0', role: 'user', content: '하나', timestamp },
+          { id: 'u1', role: 'user', content: '둘', attachments, timestamp },
+        ],
+      });
+      await saveSessionAttachments(3, sessionId, [8, ...inMessage].map(meta));
+
+      expect(await userAttachments(sessionId)).toEqual([
+        ['하나', onFirst],
+        ['둘', attachments && inMessage],
       ]);
     });
 
@@ -387,9 +414,7 @@ describe('executeOpenCodeAgent — 채팅 첨부 파일 (WD-55)', () => {
           { id: 'a1', role: 'assistant', content: '답', timestamp },
         ],
       });
-      await saveSessionAttachments(3, sessionId, [
-        { id: 5, name: 'old.txt', mimeType: 'text/plain', fileSize: 1, category: 'TEXT' },
-      ]);
+      await saveSessionAttachments(3, sessionId, [meta(5)]);
       addText(21);
 
       await run({ sessionId, message: '둘', fileIds: [21] });

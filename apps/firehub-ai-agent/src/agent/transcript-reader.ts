@@ -106,11 +106,14 @@ export async function readSessionTranscript(
    * 사이드카 첨부 정보를 메시지에 병합한다. 메시지에 이미 있는 첨부(CLI transcript 직접 저장분)는 다시 붙이지 않는다.
    * WD-1933: messageId 가 있으면 그 user 메시지에 붙이고(이력에 없으면 버린다), 없으면(변경 전 저장분) 첫 user
    * 메시지에 붙인다. messageId 는 응답에 내보내지 않는다.
+   *
+   * @param savedInMessages 답을 받은 턴의 첨부가 모두 메시지에 적혀 있는 대화면 true — messageId 없는 나머지는 답 없이
+   *   끝나 저장되지 않은 턴의 것이라 첫 메시지에 붙이지 않는다.
    */
-  const mergeAttachments = (messages: HistoryMessage[]): HistoryMessage[] => {
+  const mergeAttachments = (messages: HistoryMessage[], savedInMessages = false): HistoryMessage[] => {
     if (attachments.length === 0) return messages;
     const inlineIds = new Set(messages.flatMap((m) => m.attachments?.map((a) => a.id) ?? []));
-    const firstUser = messages.find((m) => m.role === 'user');
+    const firstUser = savedInMessages ? undefined : messages.find((m) => m.role === 'user');
     for (const { messageId, ...attachment } of attachments) {
       if (inlineIds.has(attachment.id)) continue;
       const target = messageId
@@ -127,7 +130,11 @@ export async function readSessionTranscript(
     // 아주 옛 포맷은 messages 래퍼 없이 배열 그대로 저장돼 있다 — 두 형태를 모두 받는다.
     const parsed = cli.transcript as CliTranscript | HistoryMessage[];
     const msgs = Array.isArray(parsed) ? parsed : (parsed.messages ?? []);
-    return mergeAttachments(msgs);
+    // CLI 방식은 변경 전에도 첨부를 메시지에 함께 적었다. opencode 는 사이드카에만 적었으므로, opencode 로 시작했거나
+    // (세션 id 가 oc-) opencode 로 이어 간(opencodeSessionId 가 있는) 대화는 제외한다.
+    // 변경 전 사이드카는 마지막 저장 7일 뒤 지워지므로, 그 뒤에는 이 판정을 없애도 된다.
+    const cliOnly = sessionId.startsWith('cli-') && (Array.isArray(parsed) || !parsed.opencodeSessionId);
+    return mergeAttachments(msgs, cliOnly);
   }
   // 없으면 SDK JSONL 경로로 폴백
 

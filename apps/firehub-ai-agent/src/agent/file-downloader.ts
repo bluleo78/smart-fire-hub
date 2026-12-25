@@ -203,7 +203,7 @@ function attachmentPath(tenantId: number, sessionId: string): string {
 /**
  * 만료된 사이드카 파일 일괄 삭제.
  * TTL(7일)을 초과한 *.json 파일을 비동기로 제거한다.
- * saveSessionAttachments 호출 시 백그라운드에서 실행되어 디스크 누수를 방지한다.
+ * 서버가 시작할 때(index.ts)와 saveSessionAttachments 호출 시 백그라운드에서 실행되어 디스크 누수를 방지한다.
  *
  * <p><b>왜 전 테넌트를 도는가.</b> 이 함수는 호출한 테넌트의 저장 직후에 불리는데, 자기 테넌트만
  * 훑으면 요청이 오지 않는 테넌트의 만료 사이드카는 영구히 남는다(TTL 자체가 무력화된다). TTL
