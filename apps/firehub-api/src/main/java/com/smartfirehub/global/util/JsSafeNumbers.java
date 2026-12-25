@@ -5,6 +5,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +31,7 @@ import tools.jackson.databind.module.SimpleModule;
  *       않는다. JS 의 {@code String(number)} 도 같은 "가장 짧은 왕복 표기"를 쓰므로(JDK 19+ Double.toString), 판정이 화면
  *       표시와 맞는다.
  *   <li>배열({@code Object[]}·{@link List}) → 원소 중 하나라도 깎이면 깎인다(다차원은 재귀).
+ *   <li>객체({@link Map}, executor 가 준 jsonb) → 값 중 하나라도 깎이면 깎인다(배열과 섞인 여러 겹도 재귀).
  *   <li>그 밖(Integer·Double·String·날짜 등) → 깎이지 않는다. executor 경로는 NUMERIC 을 이미 문자열로 주므로(pydantic
  *       Decimal 직렬화) 여기서 대상이 아니다.
  * </ul>
@@ -89,20 +91,29 @@ public final class JsSafeNumbers {
     return BigDecimal.valueOf(d).compareTo(decimal) != 0;
   }
 
-  /** 셀 값(스칼라 또는 배열)이 JSON 숫자로 나가면 브라우저에서 다른 값으로 보이는지. */
+  /** 셀 값(스칼라·배열·객체)이 JSON 숫자로 나가면 브라우저에서 다른 값으로 보이는지. */
   public static boolean losesPrecision(Object value) {
     if (value instanceof BigDecimal decimal) {
       return isLossyDecimal(decimal);
     }
     if (value instanceof Object[] || value instanceof List<?>) {
-      for (Object element : asList(value)) {
-        if (losesPrecision(element)) {
-          return true;
-        }
-      }
-      return false;
+      return anyLosesPrecision(asList(value));
+    }
+    // executor 가 준 jsonb 객체는 Map 이다 — 화면이 안쪽 숫자도 double 로 읽으므로 배열처럼 값을 재귀로 본다(WD-2027).
+    if (value instanceof Map<?, ?> map) {
+      return anyLosesPrecision(map.values());
     }
     return isUnsafeInteger(value);
+  }
+
+  /** 배열 원소·객체 값 가운데 하나라도 깎이는지 — 안쪽 배열·객체는 {@link #losesPrecision} 이 다시 이리로 온다. */
+  private static boolean anyLosesPrecision(Collection<?> elements) {
+    for (Object element : elements) {
+      if (losesPrecision(element)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -157,8 +168,8 @@ public final class JsSafeNumbers {
   /**
    * 값의 원문 텍스트 — 화면 표가 그 칸에 그대로 보일 문자열.
    *
-   * <p>정밀도를 잃는 칸은 숫자이거나 배열이다. 숫자는 지수 표기 없는 10진 글자, 배열은 {@link #jsonText} 모양이다. PG 배열은 원소 타입이 하나지만
-   * executor 가 준 jsonb 배열은 숫자와 문자열·객체가 섞일 수 있어, 원소를 내보내기와 같은 JSON 규칙으로 쓴다(WD-1993).
+   * <p>정밀도를 잃는 칸은 숫자이거나 배열이거나 객체다. 숫자는 지수 표기 없는 10진 글자, 배열·객체는 {@link #jsonText} 모양이다. PG 배열은 원소
+   * 타입이 하나지만 executor 가 준 jsonb 배열은 숫자와 문자열·객체가 섞일 수 있어, 원소를 내보내기와 같은 JSON 규칙으로 쓴다(WD-1993).
    */
   static String exactText(Object value) {
     return jsonText(value);

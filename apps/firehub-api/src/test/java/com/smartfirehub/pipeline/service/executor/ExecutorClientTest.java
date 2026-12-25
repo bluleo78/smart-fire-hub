@@ -9,6 +9,7 @@ import com.smartfirehub.global.tenant.MissingTenantScopeException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.util.AdhocSqlErrorMessages;
 import com.smartfirehub.global.util.AppJsonWebClients;
+import com.smartfirehub.global.util.JsSafeNumbers;
 import com.smartfirehub.pipeline.service.PipelineSqlErrorMessages;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -568,6 +569,39 @@ class ExecutorClientTest {
     assertThat(result.affectedRows()).isEqualTo(0);
     assertThat(result.truncated()).isFalse();
     assertThat(result.error()).isNull();
+  }
+
+  /**
+   * WD-2027 — executor 의 jsonb 객체 칸이 원문 자릿수를 지닌 채 화면 원문(exactValues)까지 이어지는지 확인한다. 파싱 결과의 타입이 바뀌면
+   * 객체 안 큰 정수가 다시 조용히 깎이므로 실제 응답 JSON 에서 시작한다.
+   */
+  @Test
+  void executeQuery_jsonObjectBigInteger_reachesExactValues() {
+    wireMock.stubFor(
+        post(urlEqualTo("/execute/query"))
+            .willReturn(
+                okJson(
+                    """
+                    {
+                        "success": true,
+                        "query_type": "SELECT",
+                        "columns": ["obj", "arr", "safe"],
+                        "rows": [{
+                            "obj": {"id": 9007199254740993},
+                            "arr": [{"id": 9007199254740993}],
+                            "safe": {"id": 42}
+                        }],
+                        "row_count": 1
+                    }
+                    """)));
+
+    var result = executorClient().executeQuery("SELECT obj, arr, safe FROM t", 1000, true);
+
+    assertThat(JsSafeNumbers.exactValues(result.rows()))
+        .isEqualTo(
+            Map.of(
+                0,
+                Map.of("obj", "{\"id\":9007199254740993}", "arr", "[{\"id\":9007199254740993}]")));
   }
 
   @Test
