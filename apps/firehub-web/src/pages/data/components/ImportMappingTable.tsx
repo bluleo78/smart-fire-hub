@@ -20,7 +20,7 @@ interface ImportMappingTableProps {
   getAvailableDatasetColumns: (index: number) => DatasetColumnResponse[];
   /** 파일 열 위치별로 매핑할 수 없는 빈 이름 열인지 — 그 행의 선택 상자를 잠그고 안내한다 (WD-369) */
   unmappableColumns?: boolean[];
-  /** 검증·임포트 요청이 도는 동안 모든 행의 선택 상자를 잠근다 (WD-2012) */
+  /** 미리보기 재요청·검증·임포트 요청이 도는 동안 모든 행의 선택 상자를 잠근다 (WD-2012) */
   disabled: boolean;
   onMappingChange: (index: number, datasetColumn: string | null) => void;
 }

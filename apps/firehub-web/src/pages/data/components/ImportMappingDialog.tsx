@@ -25,13 +25,14 @@ interface ImportMappingDialogProps {
 }
 
 export function ImportMappingDialog(props: ImportMappingDialogProps) {
-  const importButtonRef = useRef<HTMLButtonElement>(null);
-  // 3단계로 넘어가면 초점을 지키던 「임포트」가 사라진다. 초점이 있는 채로 지우면 화면을 바꾸는 도중에 높이가 다시 계산돼
-  // 낮은 화면에서 대화상자 스크롤이 위로 튀고 「확인」이 가려진다(WD-1152) — 먼저 대화상자 틀로 옮긴다 (WD-2012)
-  const leaveImportButton = () => {
-    const button = importButtonRef.current;
-    if (button && document.activeElement === button) {
-      button.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+  const mappingStepRef = useRef<HTMLDivElement>(null);
+  // 3단계로 넘어가면 2단계 내용이 통째로 사라진다. 초점이 그 안에 있는 채로 지우면 화면을 바꾸는 도중에 높이가 다시 계산돼
+  // 낮은 화면에서 대화상자 스크롤이 위로 튀고 「확인」이 가려진다(WD-1152) — 먼저 대화상자 틀로 옮긴다.
+  // 닫기 X 처럼 남는 자리의 초점은 건드리지 않는다 (WD-2012)
+  const leaveMappingStep = () => {
+    const content = mappingStepRef.current;
+    if (content?.contains(document.activeElement)) {
+      content.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
     }
   };
 
@@ -83,7 +84,8 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
         )}
 
         {step === 2 && previewData && (
-          <>
+          // contents: 초점이 이 안에 있는지 보려고 묶기만 하고, 두 칸은 그대로 대화상자의 flex 자식으로 둔다 (WD-2012)
+          <div ref={mappingStepRef} className="contents">
             {/*
              * flex-1 overflow-y-auto: 컨텐츠 영역이 남은 공간을 차지하며 세로 스크롤된다.
              * WD-1140: min-h-24 는 영역이 0 으로 찌그러지지 않게, relative 는 sr-only(absolute) 자식이 바깥 scrollHeight 를 부풀리지 않게,
@@ -122,8 +124,9 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
                     getAvailableDatasetColumns={derived.getAvailableDatasetColumns}
                     unmappableColumns={derived.unmappableColumns}
                     onMappingChange={handlers.mappingChange}
-                    // 검증 중에 고치면 옛 매핑의 결과가 고친 매핑의 결과로 보이고, 올리는 중에 고치면 보낸 것과 어긋난다 (WD-2012)
-                    disabled={status.isValidating || status.isUploading}
+                    // 미리보기를 다시 받는 중에 고치면 응답이 와 새 추천 매핑으로 바뀌며 사라지고, 검증 중에 고치면 옛 매핑의 결과가
+                    // 고친 매핑의 결과로 보이고, 올리는 중에 고치면 보낸 것과 어긋난다 (WD-2012)
+                    disabled={status.isPreviewing || status.isValidating || status.isUploading}
                   />
 
                   <ImportModeSelector
@@ -148,6 +151,7 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
                     hasAnyMapping={derived.hasAnyMapping}
                     isValidating={status.isValidating}
                     isPreviewing={status.isPreviewing}
+                    isUploading={status.isUploading}
                     onValidate={handlers.validate}
                     onShowAllErrors={setShowAllErrors}
                   />
@@ -175,9 +179,8 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
                * (검증을 기다리며 옮겨 온 초점) disabled 로 잠그면 초점을 잃는다. 초점이 남으므로 Enter 자동 반복은 버린다 (WD-2012)
                */}
               <PendingButton
-                ref={importButtonRef}
                 pending={status.isUploading || validationResult?.validRows === 0}
-                onClick={() => handlers.import(leaveImportButton)}
+                onClick={() => handlers.import(leaveMappingStep)}
                 onKeyDown={ignoreEnterRepeat}
                 disabled={derived.hasUnmappedRequired || !derived.hasAnyMapping || status.isPreviewing}
               >
@@ -191,7 +194,7 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
                 )}
               </PendingButton>
             </div>
-          </>
+          </div>
         )}
 
         {step === 3 && (
