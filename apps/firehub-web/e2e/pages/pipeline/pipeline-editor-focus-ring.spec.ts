@@ -83,8 +83,8 @@ test.describe('파이프라인 생성기 초점 링 (WD-1592)', { tag: '@input' 
     await page.getByRole('button', { name: '스텝 추가', exact: true }).click();
     await expect(page.locator('.react-flow__node')).toHaveCount(1);
     await expect(page.locator('.react-flow__controls')).toBeVisible();
-    // 스텝 추가 후에는 지연 설정 패널이 따라잡으면서 이름 입력으로 초점을 한 번 뺏는다(PipelineEditorPage — 스텝 이름 예약 초점).
-    // 이 예약 초점이 끝나기 전에 Tab 하면 도착 뒤에 뺏겨 focusVisible 단언이 흔들리므로, 먼저 소진하고 나서 Tab 한다.
+    // 스텝 추가 후 초점을 옮기지 않았으면 지연 설정 패널이 따라잡으면서 이름 입력으로 간다(PipelineEditorPage — 스텝 이름 예약 초점).
+    // 그 이동이 끝난 자리에서 Tab 을 시작하려고 먼저 기다린다.
     await expect(page.getByPlaceholder('스텝 이름')).toBeFocused();
 
     // 노드 카드 안의 추가·삭제 버튼 — 한 스텝이라 각각 하나씩이라 strict mode 로 안전하다

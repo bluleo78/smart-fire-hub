@@ -419,15 +419,17 @@ function PipelineEditorPageContent({
   // 구별되지 않아, 지연 패널이 먼저 따라잡을 때 이름 입력이 초점을 받았다가 다음 프레임에 캔버스 체인이 노드로 다시 옮기는 깜빡임이 생긴다.
   // 그래서 추가가 어떻게 시작됐는지(표지)와 캔버스의 「초점 예약이 끝났다」 알림(handleInsertFocusSettled)으로 가른다.
   const canvasHoldsFocusRef = useRef(false);
-  // 캔버스가 초점을 끝내 못 옮겨 이름 입력이 넘겨받는 경우(WD-1374) — 넘겨받는 시점에도 초점이 여전히 잃은 상태일 때만 옮긴다
-  // (그 사이 사용자가 다른 곳으로 옮겼으면 뺏지 않는다)
-  const nameFocusIfLostOnlyRef = useRef(false);
+  // 추가를 보낸 순간 초점이 있던 요소(WD-2019) — 지연 패널이 늦게 따라잡는 사이 사용자가 초점을 옮겼으면 이름 입력이 뺏지 않는다.
+  // 이름 입력은 초점이 이 요소에 그대로 있거나 갈 곳을 잃었을 때만 가져온다(PipelineCanvas 의 PendingNodeFocus.origin 과 같은 규칙).
+  // null 이면(캔버스가 포기하고 넘긴 경우 — WD-1374) 초점을 잃었을 때만 옮긴다.
+  const nameFocusOriginRef = useRef<Element | null>(null);
   const editorDispatch = useCallback(
     (action: EditorAction) => {
       if (action.type === 'ADD_STEP' || action.type === 'ADD_STEP_AFTER' || action.type === 'INSERT_STEP_BETWEEN') {
         pendingNameFocusRef.current = new Set(committedStepsRef.current.map((s) => s.tempId));
         canvasHoldsFocusRef.current = action.type === 'INSERT_STEP_BETWEEN' && action.payload.fromKeyboard === true;
-        nameFocusIfLostOnlyRef.current = false;
+        // dispatch 전에 읽어야 한다 — 그려진 뒤에는 누른 버튼이 사라져 초점이 body 로 떨어질 수 있다
+        nameFocusOriginRef.current = document.activeElement;
         setAddRequestSeq((n) => n + 1);
       }
       dispatch(action);
@@ -441,7 +443,8 @@ function PipelineEditorPageContent({
     if (!canvasHoldsFocusRef.current) return;
     canvasHoldsFocusRef.current = false;
     if (outcome === 'gaveUp' && isFocusLost()) {
-      nameFocusIfLostOnlyRef.current = true;
+      // 캔버스가 노드로 옮기려던 초점이라 추가 때의 자리는 비교하지 않고, 잃었을 때만 이름 입력으로 옮긴다
+      nameFocusOriginRef.current = null;
       setAddRequestSeq((n) => n + 1);
     } else {
       pendingNameFocusRef.current = null;
@@ -479,14 +482,16 @@ function PipelineEditorPageContent({
     // 키보드 「스텝 삽입」은 캔버스가 새 노드로 초점을 옮기는데(WD-1034), 지연 패널(WD-1292)이 늦게 따라잡으면
     // 이 효과가 그 사이에 이름 입력으로 초점을 뺏었다(WD-1374). 캔버스가 초점을 쥐고 있는 동안에는 표시를 남긴 채 기다린다 —
     // 캔버스가 끝나면 handleInsertFocusSettled 가 표시를 지우거나(노드에 초점이 갔음·사용자가 옮김), 끝내 못 옮겼을 때만 이 효과를 다시 돌린다.
-    // 툴바·「다음 스텝 추가」·마우스 「+」 경로는 쥐는 쪽이 없어 지금처럼 바로 이름 입력으로 간다.
+    // 툴바·「다음 스텝 추가」·마우스 「+」 경로는 쥐는 쪽이 없어, 사용자가 그 사이 초점을 옮기지 않았으면(아래 userMoved) 이름 입력으로 간다.
     if (canvasHoldsFocusRef.current) return;
     // 추가가 반영됐든 무시됐든 한 번만 쓴다 — 남겨 두면 나중 선택 변경이 포커스를 뺏는다
     pendingNameFocusRef.current = null;
-    const onlyIfLost = nameFocusIfLostOnlyRef.current;
-    nameFocusIfLostOnlyRef.current = false;
+    const origin = nameFocusOriginRef.current;
+    nameFocusOriginRef.current = null;
     const selected = state.selectedStepId;
-    if (selected && !knownBeforeAdd.has(selected) && (!onlyIfLost || isFocusLost())) {
+    // 패널이 따라오는 사이 사용자가 초점을 다른 곳으로 옮겼으면 그대로 둔다(WD-2019)
+    const userMoved = document.activeElement !== origin && !isFocusLost();
+    if (selected && !knownBeforeAdd.has(selected) && !userMoved) {
       stepNameInputRef.current?.focus();
     }
   }, [addRequestSeq, panelPending, state.selectedStepId]);
