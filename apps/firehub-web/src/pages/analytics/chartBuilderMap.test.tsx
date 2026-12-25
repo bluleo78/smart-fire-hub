@@ -78,6 +78,23 @@ describe('차트 빌더 — MAP 차트 타입', () => {
     expect(typeButton('지도')).toHaveAttribute('data-variant', 'default');
   });
 
+  // WD-1955: 지도 판정은 축 후보가 아닌 전체 컬럼으로 한다 — 공간 컬럼만 있는 데이터셋의 추천이 바뀌지 않아야 한다
+  it('공간 컬럼만 있는 데이터셋(시스템 컬럼 포함)은 그대로 지도가 추천된다', async () => {
+    const rows = [127.0, 128.0].map((lng, i) => ({
+      id: i + 1,
+      import_id: null,
+      geom: { type: 'Point', coordinates: [lng, 37.5] },
+      created_at: '2026-12-25T10:00:00',
+    }));
+    const { user } = renderBuilder(
+      '/analytics/charts/new',
+      [],
+      createQueryResult({ columns: ['id', 'import_id', 'geom', 'created_at'], rows, totalRows: rows.length }),
+    );
+    await pickAndRun(user);
+    expect(typeButton('지도')).toHaveAttribute('data-variant', 'default');
+  });
+
   it('비공간 컬럼을 공간 컬럼으로 선택하면 저장이 차단된다 (#122)', async () => {
     const create = captureRequests('POST', '/analytics/charts');
     const nonGeo = createQueryResult({
