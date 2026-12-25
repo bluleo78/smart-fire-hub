@@ -36,10 +36,10 @@ async function gotoHomeWithLongNames(page: Page) {
     totalPipelines: 5,
     activePipelines: 3,
     recentImports: [
-      { id: 1, datasetName: LONG + '_임포트', fileName: LONG + '.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
+      { id: 1, datasetId: 1, datasetName: LONG + '_임포트', fileName: LONG + '.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
     ],
     recentExecutions: [
-      { id: 1, pipelineName: LONG + '_실행', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
+      { id: 1, pipelineId: 1, pipelineName: LONG + '_실행', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
     ],
   });
   await page.goto('/');

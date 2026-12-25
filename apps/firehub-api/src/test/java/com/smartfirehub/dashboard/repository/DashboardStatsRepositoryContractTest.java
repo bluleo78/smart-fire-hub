@@ -252,7 +252,9 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     List<RecentExecutionResponse> recent = inA(() -> repository().findRecentExecutions());
     assertThat(recent).extracting(RecentExecutionResponse::id).containsExactly(e6, e5, e4, e3, e2);
     assertThat(recent.get(0))
-        .isEqualTo(new RecentExecutionResponse(e6, prefix + "-p", "CANCELLED", BASE.minusHours(1)));
+        // WD-1958: 홈 행 링크가 쓰는 파이프라인 id 도 실행의 파이프라인이어야 한다
+        .isEqualTo(
+            new RecentExecutionResponse(e6, p, prefix + "-p", "CANCELLED", BASE.minusHours(1)));
 
     List<ExecutionRow> feed = inA(() -> repository().findRecentExecutionsForFeed());
     assertThat(feed).extracting(ExecutionRow::id).containsExactly(e6, e5, e4, e3, e2, e1);
@@ -325,10 +327,12 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     List<RecentImportRow> visible = inA(() -> repository().findRecentImports(rank2()));
     assertThat(visible).extracting(RecentImportRow::id).containsExactly(tieHigh, tieLow, older);
     assertThat(visible.get(1))
-        .isEqualTo(new RecentImportRow(tieLow, prefix + "-v", null, "FAILURE", BASE));
+        // WD-1958: 데이터셋 id 는 감사 로그 id 와 따로 실린다
+        .isEqualTo(new RecentImportRow(tieLow, v, prefix + "-v", null, "FAILURE", BASE));
     assertThat(visible.get(2))
         .isEqualTo(
-            new RecentImportRow(older, prefix + "-v", "a.csv", "SUCCESS", BASE.minusHours(1)));
+            new RecentImportRow(
+                older, v, prefix + "-v", "a.csv", "SUCCESS", BASE.minusHours(1)));
 
     List<RecentImportRow> all = inA(() -> repository().findRecentImports(ALL));
     assertThat(all).hasSize(5).extracting(RecentImportRow::datasetName).containsOnly(prefix + "-h");

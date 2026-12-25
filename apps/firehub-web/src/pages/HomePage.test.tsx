@@ -288,6 +288,39 @@ describe('홈 — 주의 필요·퀵 액션·최근 카드 (E2E home.spec 이전
     expect(location()).toBe('/analytics/dashboards');
   });
 
+  // 감사 로그 id·실행 id 와 대상 id 를 서로 다르게 둬 뒤바뀜을 잡는다
+  it('최근 임포트·최근 실행 행을 누르면 대상 화면으로 간다 (WD-1958)', async () => {
+    const { user, location } = renderHome({
+      over: {
+        stats: {
+          totalDatasets: 10,
+          sourceDatasets: 6,
+          derivedDatasets: 4,
+          totalPipelines: 5,
+          activePipelines: 3,
+          recentImports: [
+            { id: 31, datasetId: 3, datasetName: '임포트 데이터셋', fileName: 'a.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
+          ],
+          recentExecutions: [
+            { id: 41, pipelineId: 4, pipelineName: '실행 파이프라인', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
+          ],
+        },
+      },
+    });
+    const importLink = await screen.findByRole('link', { name: /임포트 데이터셋/ });
+    const execLink = await screen.findByRole('link', { name: /실행 파이프라인/ });
+    expect(importLink).toHaveAttribute('href', '/data/datasets/3');
+    expect(execLink).toHaveAttribute('href', '/pipelines/4/executions/41');
+    // 키보드로 옮긴 초점이 보이도록 디자인 시스템 초점 링을 단다
+    for (const link of [importLink, execLink]) expect(link).toHaveClass('focus-visible:ring-[3px]');
+
+    await user.click(importLink);
+    expect(location()).toBe('/data/datasets/3');
+    // 홈은 라우트 밖에 그대로 있어 이동 뒤에도 다른 행을 누를 수 있다
+    await user.click(execLink);
+    expect(location()).toBe('/pipelines/4/executions/41');
+  });
+
   it('최근 대시보드와 데이터셋이 카드에 표시된다', async () => {
     renderHome({
       over: {
@@ -607,7 +640,7 @@ describe('홈 — 파이프라인 조회 권한 없음 (WD-272, E2E home.spec �
           activePipelines: 1,
           recentImports: [],
           recentExecutions: [
-            { id: 1, pipelineName: '인사 급여 비밀 집계 파이프라인', status: 'COMPLETED', createdAt: '2026-10-28T10:00:00' },
+            { id: 1, pipelineId: 1, pipelineName: '인사 급여 비밀 집계 파이프라인', status: 'COMPLETED', createdAt: '2026-10-28T10:00:00' },
           ],
         },
       },
@@ -778,7 +811,7 @@ describe('홈 — 조회 실패를 빈 상태로 보이지 않는다 (WD-333·WD
                 totalPipelines: 5,
                 activePipelines: 3,
                 recentImports: [],
-                recentExecutions: [{ id: 1, pipelineName: '복구된 파이프라인', status: 'COMPLETED', createdAt: '2026-12-09T00:00:00Z' }],
+                recentExecutions: [{ id: 1, pipelineId: 1, pipelineName: '복구된 파이프라인', status: 'COMPLETED', createdAt: '2026-12-09T00:00:00Z' }],
               })
             : errorResponse(500, '서버 오류'),
         ),
@@ -879,7 +912,7 @@ describe('홈 — 권한 조회 실패 + 최근 실행·건강 상태줄 (WD-137
     derivedDatasets: 4,
     totalPipelines: 5,
     activePipelines: 3,
-    recentImports: [{ id: 1, datasetName: '임포트 대상 데이터셋', fileName: 'a.csv', status: 'COMPLETED', createdAt: '2026-12-09T00:00:00Z' }],
+    recentImports: [{ id: 1, datasetId: 1, datasetName: '임포트 대상 데이터셋', fileName: 'a.csv', status: 'COMPLETED', createdAt: '2026-12-09T00:00:00Z' }],
     recentExecutions,
   });
   /** 권한 요청 횟수를 세고 횟수별로 응답을 정하는 핸들러 */
@@ -899,7 +932,7 @@ describe('홈 — 권한 조회 실패 + 최근 실행·건강 상태줄 (WD-137
       handlers: [
         permissionsBy(permFail).handler,
         http.get(API + '/dashboard/stats', () =>
-          HttpResponse.json(statsWith([{ id: 1, pipelineName: '권한모름 파이프라인', status: 'COMPLETED', createdAt: '2026-12-09T00:00:00Z' }])),
+          HttpResponse.json(statsWith([{ id: 1, pipelineId: 1, pipelineName: '권한모름 파이프라인', status: 'COMPLETED', createdAt: '2026-12-09T00:00:00Z' }])),
         ),
       ],
     });
@@ -1015,9 +1048,9 @@ describe('홈 — 최근 사용 카드의 말줄임 이름은 전체 이름을 t
           totalPipelines: 5,
           activePipelines: 3,
           recentImports: [
-            { id: 1, datasetName: LONG + '_임포트', fileName: LONG + '.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
+            { id: 1, datasetId: 1, datasetName: LONG + '_임포트', fileName: LONG + '.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
           ],
-          recentExecutions: [{ id: 1, pipelineName: LONG + '_실행', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' }],
+          recentExecutions: [{ id: 1, pipelineId: 1, pipelineName: LONG + '_실행', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' }],
         },
       },
     });

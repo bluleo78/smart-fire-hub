@@ -21,6 +21,7 @@
   <resultMap id="recentImportRow" type="com.smartfirehub.dashboard.repository.DashboardStatsRepository$RecentImportRow">
     <constructor>
       <arg column="id" javaType="java.lang.Long"/>
+      <arg column="dataset_id" javaType="java.lang.Long"/>
       <arg column="dataset_name" javaType="java.lang.String"/>
       <arg column="file_name" javaType="java.lang.String"/>
       <arg column="result" javaType="java.lang.String"/>
@@ -46,6 +47,7 @@
   <resultMap id="recentExecutionRow" type="com.smartfirehub.dashboard.dto.RecentExecutionResponse">
     <constructor>
       <arg column="id" javaType="java.lang.Long"/>
+      <arg column="pipeline_id" javaType="java.lang.Long"/>
       <arg column="pipeline_name" javaType="java.lang.String"/>
       <arg column="status" javaType="java.lang.String"/>
       <arg column="created_at" javaType="java.time.LocalDateTime"/>
@@ -179,7 +181,7 @@
 
   <!-- 가시성은 상위 5건 자르기 전에 SQL 에서 건다 — 숨김 행이 상위를 차지해 볼 수 있는 임포트가 밀려나지 않게. -->
   <select id="selectRecentImports" resultMap="recentImportRow">
-    SELECT audit_log.id, dataset.name AS dataset_name,
+    SELECT audit_log.id, dataset.id AS dataset_id, dataset.name AS dataset_name,
            <include refid="com.smartfirehub.audit.repository.mybatis.AuditLogMapper.metadataField"><property name="key" value="fileName"/></include> AS file_name,
            audit_log.result, audit_log.action_time
       FROM audit_log
@@ -191,7 +193,8 @@
   </select>
 
   <select id="selectRecentExecutions" resultMap="recentExecutionRow">
-    SELECT pipeline_execution.id, pipeline.name AS pipeline_name, pipeline_execution.status, pipeline_execution.created_at
+    SELECT pipeline_execution.id, pipeline_execution.pipeline_id, pipeline.name AS pipeline_name, pipeline_execution.status,
+           pipeline_execution.created_at
       FROM pipeline_execution
       JOIN pipeline ON pipeline_execution.pipeline_id = pipeline.id
      ORDER BY pipeline_execution.created_at DESC, pipeline_execution.id DESC

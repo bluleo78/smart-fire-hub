@@ -172,8 +172,9 @@ public class DashboardService {
                         case "FAILURE" -> "FAILED";
                         default -> r.result();
                       };
+                  // datasetId 는 홈 행 링크가 갈 대상이다(WD-1958).
                   return new RecentImportResponse(
-                      r.id(), r.datasetName(), r.fileName(), status, r.actionTime());
+                      r.id(), r.datasetId(), r.datasetName(), r.fileName(), status, r.actionTime());
                 })
             .collect(Collectors.toList());
 

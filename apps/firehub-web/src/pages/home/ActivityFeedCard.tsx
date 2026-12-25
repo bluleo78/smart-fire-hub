@@ -8,7 +8,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { memo, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -24,6 +24,7 @@ import { useNextPageFailure } from '../../hooks/useNextPageFailure';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { useRemovedItemFocus } from '../../hooks/useRemovedItemFocus';
 import { LOAD_FAILURE_FOCUS_SELECTOR } from '../../lib/focus-lost';
+import { FOCUS_RING_INSET } from '../../lib/focus-ring';
 import { timeAgo } from '../../lib/formatters';
 import { cn } from '../../lib/utils';
 import type { ActivityItem } from '../../types/dashboard';
@@ -43,6 +44,16 @@ function ActivityIcon({ eventType }: { eventType: string }) {
 }
 
 /**
+ * 활동 행을 눌렀을 때 갈 주소 (WD-1958).
+ * PIPELINE 활동은 id 가 실행 id, entityId 가 파이프라인 id 라 그 실행 화면으로, 그 밖(DATASET)은 entityId 의 데이터셋 화면으로 간다.
+ */
+function activityHref(item: ActivityItem): string {
+  return item.entityType === 'PIPELINE'
+    ? `/pipelines/${item.entityId}/executions/${item.id}`
+    : `/data/datasets/${item.entityId}`;
+}
+
+/**
  * 활동 피드 한 행 — memo. props 는 item(서버 응답 객체, 같은 항목이면 참조가 같다)과 tick 두 개다.
  * tick 은 본문에서 읽지 않고 memo 비교용으로만 받는다 — 같은 필터의 첫 쪽(전체)을 다시 조회한 응답이 왔을 때만 값이 바뀌어
  * 상대 시간(「방금 전」)을 다시 계산시킨다. 필터 클릭·placeholder 전환·흐림 처리·다음 쪽 추가로 카드가 다시 렌더돼도
@@ -54,9 +65,13 @@ const ActivityRow = memo(function ActivityRow({ item }: { item: ActivityItem; ti
   // memo 가 행을 건너뛰어 시간이 굳는다 — 재조회 때만 바뀌는 tick prop(본문에서는 안 쓰고 memo 비교용)으로 그때 다시 렌더시킨다.
   const relativeTime = timeAgo(item.occurredAt);
   return (
-    <div
+    // WD-1958: 행 전체가 대상 화면 링크 — 새 탭 열기·키보드가 그대로 된다. 초점 링은 스크롤 상자에 잘리지 않게 안쪽(inset)
+    <Link
+      to={activityHref(item)}
+      // 초점을 가진 행이 사라졌을 때 이웃 행을 찾는 표지
+      data-activity-row
       // WD-755: 행 아래 선은 row-divider(design-tokens §1-7)
-      className={`flex items-start gap-2.5 py-2 row-divider row-hover ${
+      className={`flex items-start gap-2.5 py-2 row-divider row-hover ${FOCUS_RING_INSET} ${
         !item.isResolved ? 'border-l-2 border-l-destructive pl-2.5' : 'pl-[12px]'
       }`}
     >
@@ -82,7 +97,7 @@ const ActivityRow = memo(function ActivityRow({ item }: { item: ActivityItem; ti
           </span>
         </div>
       </div>
-    </div>
+    </Link>
   );
 });
 
@@ -291,7 +306,8 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
   }, [hasNextPage, isActivityFetching, feedStale, hasNextPageFailure, fetchNextPage, activityItems.length]);
 
   // 초점을 가진 실패 안내가 사라지면(「다시 시도」 성공, 배경 재조회로 더 받을 쪽이 없어짐) 스크롤 상자가 받는다 —
-  // 행에는 초점 받을 요소가 없다. 사용자가 다른 곳으로 옮긴 초점은 훅이 빼앗지 않는다 (WD-1878)
+  // 안내는 특정 행에 속하지 않으므로 행 링크가 아니라 읽던 자리인 스크롤 상자로
+  // 돌려보낸다 (WD-1958). 사용자가 다른 곳으로 옮긴 초점은 훅이 빼앗지 않는다 (WD-1878)
   const failureFocus = useRemovedItemFocus({
     selector: LOAD_FAILURE_FOCUS_SELECTOR,
     fallbackFocusRef: () => {
@@ -300,6 +316,9 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
       return activityScrollRef.current;
     },
   });
+  // 행이 링크라 초점을 가진다 — 배경 재조회로 그 행이 받은 범위 밖으로 밀려 사라지면 같은 자리의 이웃 행으로 옮긴다 (WD-1958).
+  // 실패 안내와 선택자를 나눈다 — 안내가 사라졌을 때 행이 아니라 스크롤 상자로 가는 동작(WD-1878)을 지키려고.
+  const rowFocus = useRemovedItemFocus({ selector: '[data-activity-row]', preventScroll: true });
 
   // 본문 분기 조건에 이름을 붙인다 — 동작은 그대로, 아래 삼항이 이름으로 읽히게 한다 (WD-1392)
   // 새 조건의 placeholder 가 0건인 상태: 응답 전에 「조건에 맞는 활동이 없습니다」를 잘못 알리지 않도록 Skeleton 으로 가린다.
@@ -396,13 +415,18 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
             ref={activityScrollRef}
             data-testid="activity-feed-scroll"
             // 새 조건을 불러오는 중에는 이전 행을 흐리게 두어 로딩임을 알린다 (WD-1392).
-            // 행은 클릭·키보드로 동작하는 요소가 없어 pointer-events 를 막지 않는다 — 막으면 휠·터치 스크롤까지 멈춘다 (리뷰 후속)
+            // pointer-events 는 막지 않는다 — 막으면 휠·터치 스크롤까지 멈춘다 (리뷰 후속).
+            // 흐린 이전 행(링크)을 눌러도 그 행 자신의 대상으로 간다 (WD-1958)
             aria-busy={feedStale ? 'true' : undefined}
             // 고대비 초점 복귀 지점 표지 — 이유는 index.css 참조(WD-949)
             data-focus-return
-            onFocus={failureFocus.onFocus}
+            onFocus={(e) => {
+              failureFocus.onFocus(e);
+              rowFocus.onFocus(e);
+            }}
             onBlur={(e) => {
               failureFocus.onBlur(e);
+              rowFocus.onBlur(e);
               // 창을 벗어날 때의 blur 는 activeElement 가 그대로다 — 돌아왔을 때 초점을 지키게 tabindex 를 남긴다
               if (e.target === e.currentTarget && document.activeElement !== e.currentTarget) e.currentTarget.removeAttribute('tabindex');
             }}
