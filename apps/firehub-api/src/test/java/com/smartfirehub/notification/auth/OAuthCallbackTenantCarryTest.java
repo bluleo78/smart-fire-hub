@@ -185,6 +185,33 @@ class OAuthCallbackTenantCarryTest extends IntegrationTestBase {
     verify(slackOAuthService, never()).completeAuthorization(anyString(), anyLong());
   }
 
+  /**
+   * state 를 받은 뒤 운영자가 비활성화한 계정의 콜백은 403 안내로 끝나고 연결을 저장하지 않는다(WD-2000 리뷰 후속) — 카카오·슬랙 모두. 쓴 state 는
+   * 소비돼 재활성화 뒤에도 다시 쓸 수 없다.
+   */
+  @Test
+  void callback_accountDeactivatedAfterIssue_rejectsWithoutWriting() {
+    String kakaoState = issueStateAs(ChannelType.KAKAO);
+    String slackState = issueStateAs(ChannelType.SLACK);
+    dsl.execute("update \"user\" set is_active = false where id = ?", userId);
+
+    TenantContext.clear();
+    var kakao = kakaoController.callback("auth-code", kakaoState, null);
+    var slack = slackController.callback("auth-code", slackState, null);
+
+    for (var response : java.util.List.of(kakao, slack)) {
+      assertThat(response.getStatusCode().value()).isEqualTo(403);
+      assertThat(response.getBody())
+          .contains("계정이 비활성화되어 연결할 수 없습니다")
+          .contains("result:'failed'")
+          .doesNotContain("window.close()");
+    }
+    verify(kakaoOAuthService, never()).completeAuthorization(anyLong(), anyString());
+    verify(slackOAuthService, never()).completeAuthorization(anyString(), anyLong());
+    assertThat(stateService.consume(kakaoState)).isEmpty();
+    assertThat(stateService.consume(slackState)).isEmpty();
+  }
+
   /** 채널 타입이 어긋난 state 도 같은 fail-closed 경로다 — 소비는 되지만 진행하지 않는다. */
   @Test
   void slackCallback_wrongChannelTypeState_failsClosedWithoutWriting() {

@@ -4,6 +4,7 @@ import com.smartfirehub.auth.dto.LoginRequest;
 import com.smartfirehub.auth.dto.SignupRequest;
 import com.smartfirehub.auth.service.AuthService;
 import com.smartfirehub.auth.service.LoginIpGate;
+import com.smartfirehub.global.security.AllowedForDeactivatedAccount;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.platform.dto.PlatformBootstrapStatusResponse;
 import com.smartfirehub.platform.dto.PlatformMeResponse;
@@ -32,6 +33,9 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>{@code /login}·{@code /refresh}·{@code /signup}·{@code /bootstrap-status} 만 public 이다({@code
  * SecurityConfig}). {@code /signup} 은 사용자가 0명일 때만 통과하는 최초 운영자 가입이다(WD-749). 나머지는 플랫폼 토큰이 필요하며,
  * {@code PlatformPlaneFilter} 가 테넌트 토큰의 접근을 평면 단위로 막는다.
+ *
+ * <p>public 쓰기 세 개에는 {@link AllowedForDeactivatedAccount} 를 붙인다 — 같은 브라우저에 남은 비활성 테넌트 계정의 Bearer 가
+ * 함께 실려도 운영자 로그인이 막히지 않게 한다(WD-2000 리뷰 후속). 평면 검사도 같은 까닭으로 이 경로를 뺀다({@code PlatformAuthPaths}).
  *
  * <p>{@code /me} 와 {@code /logout} 에는 {@code @RequirePermission} 을 걸지 않는다 — 세션 확인과 로그아웃은 어떤 권한 조합의
  * 운영자든 할 수 있어야 한다(테넌트 평면의 {@code /auth/me} 와 같은 이유).
@@ -72,6 +76,7 @@ public class PlatformAuthController {
   }
 
   /** 운영자 로그인. 리프레시 토큰은 본문에서 비우고 HttpOnly 쿠키로만 내려보낸다. */
+  @AllowedForDeactivatedAccount
   @PostMapping("/login")
   public ResponseEntity<PlatformTokenResponse> login(
       @Valid @RequestBody LoginRequest request, HttpServletResponse response) {
@@ -100,6 +105,7 @@ public class PlatformAuthController {
    * <p>가입과 로그인은 한 트랜잭션이 아니다 — 가입 커밋 뒤 로그인이 실패(IP 제한 429 등)하면 계정은 남고 세션만 없다. 일반 로그인으로 이어 갈 수 있어 의도된
    * 동작이다. 가입 직후(로그인 전)에 부트스트랩 감사를 남기고 가입 전 로그인 실패 카운터를 비운다.
    */
+  @AllowedForDeactivatedAccount
   @PostMapping("/signup")
   public ResponseEntity<PlatformTokenResponse> signup(
       @Valid @RequestBody SignupRequest request, HttpServletResponse response) {
@@ -117,6 +123,7 @@ public class PlatformAuthController {
   }
 
   /** 운영자 토큰 갱신. 쿠키가 없으면 401 — 평면 검사는 서비스가 한다. */
+  @AllowedForDeactivatedAccount
   @PostMapping("/refresh")
   public ResponseEntity<PlatformTokenResponse> refresh(
       @CookieValue(name = PLATFORM_REFRESH_COOKIE, required = false) String refreshToken,

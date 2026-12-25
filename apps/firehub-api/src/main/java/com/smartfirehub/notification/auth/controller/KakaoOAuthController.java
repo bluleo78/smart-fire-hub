@@ -67,7 +67,7 @@ public class KakaoOAuthController {
    * @param code Kakao에서 전달한 authorization_code (동의를 취소하면 없다)
    * @param state CSRF 방어용 state (OAuthStateService.issue로 발급)
    * @param error 제공자가 돌려보낸 오류 코드 (예: 동의 취소 access_denied) — 있으면 code 대신 온다
-   * @return 200 HTML (결과 알림·창 닫기 스크립트 포함) 또는 400 (유효하지 않은 state, code·state 누락)
+   * @return 200 HTML (결과 알림·창 닫기 스크립트 포함) 또는 400 (유효하지 않은 state, code·state 누락), 403 (계정 비활성)
    */
   @GetMapping("/callback")
   public ResponseEntity<String> callback(
@@ -94,6 +94,9 @@ public class KakaoOAuthController {
     }
 
     long userId = consumed.get().userId();
+    if (oAuthStateService.isAccountDeactivated(userId)) {
+      return OAuthCallbackPage.accountDeactivated(ChannelType.KAKAO);
+    }
 
     // 인증 필터를 거치지 않는 경로라 테넌트 컨텍스트가 없다. state 가 실어 온 테넌트(V106 [R7])로
     // 컨텍스트를 세운 뒤 user_channel_binding upsert 를 그 안에서 수행한다. 컨트롤러 경계에서

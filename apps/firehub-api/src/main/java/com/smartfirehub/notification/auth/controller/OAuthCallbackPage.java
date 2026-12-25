@@ -3,6 +3,7 @@ package com.smartfirehub.notification.auth.controller;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.OAuthStateService;
 import java.nio.charset.StandardCharsets;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.util.HtmlUtils;
@@ -29,7 +30,7 @@ final class OAuthCallbackPage {
 
   /** 연결 성공 — 원래 화면에 connected 를 알리고 창을 닫는다. */
   static ResponseEntity<String> connected(ChannelType channel, String message) {
-    return ResponseEntity.ok().contentType(HTML).body(page(channel, message, "connected"));
+    return ResponseEntity.ok().contentType(HTML).body(page(channel, message, "connected", true));
   }
 
   /**
@@ -54,7 +55,7 @@ final class OAuthCallbackPage {
             ? name + " 연결을 취소했습니다. 이 창은 닫아도 됩니다."
             : name + " 연결을 완료하지 못했습니다(사유: " + HtmlUtils.htmlEscape(error) + "). 다시 시도해 주세요.";
     String result = ownState ? (cancelled ? "cancelled" : "failed") : null;
-    return ResponseEntity.ok().contentType(HTML).body(page(channel, message, result));
+    return ResponseEntity.ok().contentType(HTML).body(page(channel, message, result, true));
   }
 
   /**
@@ -63,14 +64,17 @@ final class OAuthCallbackPage {
    * <p>누구의 연결 시도인지 확인할 수 없으므로 원래 화면에 알리지 않고, 사용자가 읽도록 창도 닫지 않는다.
    */
   static ResponseEntity<String> badRequest(ChannelType channel, String message) {
-    return ResponseEntity.badRequest()
+    return ResponseEntity.badRequest().contentType(HTML).body(page(channel, message, null, false));
+  }
+
+  /**
+   * 연결을 시작한 계정이 그사이 비활성화된 콜백 — 403. state 로 누구의 연결인지 확인됐으므로 원래 화면에 failed 를 알려 기다림을 끝내고, 까닭을 읽을 수
+   * 있게 창은 닫지 않는다(WD-2000 리뷰 후속).
+   */
+  static ResponseEntity<String> accountDeactivated(ChannelType channel) {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
         .contentType(HTML)
-        .body(
-            "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>"
-                + displayName(channel)
-                + " 연결</title></head><body><p>"
-                + message
-                + "</p></body></html>");
+        .body(page(channel, "계정이 비활성화되어 연결할 수 없습니다. 운영자에게 문의하세요. 이 창은 닫아도 됩니다.", "failed", false));
   }
 
   /** 화면 문구용 채널 이름. */
@@ -85,9 +89,11 @@ final class OAuthCallbackPage {
   /**
    * 결과 알림·창 닫기 페이지를 만든다. message 는 이미 안전한 문구(상수 또는 이스케이프한 값)여야 한다.
    *
-   * <p>result 가 null 이면 알리지 않고 창만 닫는다. BroadcastChannel 이 없는 브라우저에서도 창은 닫히도록 알림을 try 로 감싼다.
+   * <p>result 가 null 이면 원래 화면에 알리지 않는다. 사용자가 문구를 읽어야 하면 closeWindow 를 false 로 준다. BroadcastChannel
+   * 이 없는 브라우저에서도 창은 닫히도록 알림을 try 로 감싼다.
    */
-  private static String page(ChannelType channel, String message, String result) {
+  private static String page(
+      ChannelType channel, String message, String result, boolean closeWindow) {
     String notify =
         result == null
             ? ""
@@ -104,6 +110,7 @@ final class OAuthCallbackPage {
         + message
         + "</p><script>"
         + notify
-        + "window.close();</script></body></html>";
+        + (closeWindow ? "window.close();" : "")
+        + "</script></body></html>";
   }
 }

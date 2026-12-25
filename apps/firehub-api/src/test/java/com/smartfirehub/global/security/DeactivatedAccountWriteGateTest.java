@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.tenant.TenantProvisioningService;
+import com.smartfirehub.notification.auth.KakaoOAuthService;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
@@ -28,9 +29,12 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
@@ -53,6 +57,7 @@ class DeactivatedAccountWriteGateTest extends IntegrationTestBase {
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder passwordEncoder;
   @Autowired private TenantProvisioningService provisioningService;
+  @Autowired private KakaoOAuthService kakaoOAuthService;
 
   @Autowired
   @Qualifier("requestMappingHandlerMapping")
@@ -73,7 +78,9 @@ class DeactivatedAccountWriteGateTest extends IntegrationTestBase {
     marker = "wd2000gate" + System.nanoTime();
     tenantId = TenantRlsTestSupport.createActiveTenant(dsl, marker);
     provisioningService.provisionDefaults(tenantId);
-    operator = TenantRlsTestSupport.insertUserWithPassword(dsl, marker + "-ops", "{noop}x");
+    operator =
+        TenantRlsTestSupport.insertUserWithPassword(
+            dsl, marker + "-ops", passwordEncoder.encode(PASSWORD));
     users.add(operator);
     TenantRlsTestSupport.grantPlatformSuperAdmin(dsl, operator);
     operatorToken = jwtTokenProvider.generatePlatformAccessToken(operator, marker + "-ops");
@@ -165,20 +172,15 @@ class DeactivatedAccountWriteGateTest extends IntegrationTestBase {
 
   /** 예외 표시가 늘거나 줄면 실패한다 — 비활성 계정에 쓰기를 여는 것은 의도한 변경이어야 한다. */
   @Test
-  void exemptHandlers_areExactlyTheSixAuthWrites() {
+  void exemptHandlers_areExactlyTheAuthWrites() {
     Set<String> actual = new TreeSet<>();
     handlerMapping
         .getHandlerMethods()
         .forEach(
             (info, method) -> {
               if (method.hasMethodAnnotation(AllowedForDeactivatedAccount.class)) {
-                // 한 핸들러가 여러 동사를 받아도 빠지지 않게 동사마다 적는다
-                info.getMethodsCondition()
-                    .getMethods()
-                    .forEach(
-                        verb ->
-                            info.getPatternValues()
-                                .forEach(p -> actual.add(verb.name() + " " + p)));
+                info.getPatternValues()
+                    .forEach(p -> verbs(info).forEach(verb -> actual.add(verb + " " + p)));
               }
             });
 
@@ -189,7 +191,101 @@ class DeactivatedAccountWriteGateTest extends IntegrationTestBase {
             "POST /api/v1/auth/refresh",
             "POST /api/v1/auth/logout",
             "POST /api/v1/auth/logout/session",
-            "POST /api/v1/auth/select-tenant");
+            "POST /api/v1/auth/select-tenant",
+            "POST /api/platform/auth/login",
+            "POST /api/platform/auth/signup",
+            "POST /api/platform/auth/refresh");
+  }
+
+  /** 메서드를 적지 않은 {@code @RequestMapping} 은 모든 동사를 받으므로 쓰기로 센다 — 예외 목록 시험에서 빠지지 않게 한다(리뷰 후속). */
+  @Test
+  void verbs_mappingWithoutMethod_countsAsWrite() {
+    assertThat(verbs(RequestMappingInfo.paths("/any").build())).containsExactly("ANY");
+    assertThat(
+            verbs(
+                RequestMappingInfo.paths("/two")
+                    .methods(RequestMethod.POST, RequestMethod.PUT)
+                    .build()))
+        .containsExactlyInAnyOrder("POST", "PUT");
+  }
+
+  /** 인증 없이 열린 운영자 경로의 쓰기는 모두 예외여야 한다 — 경로를 더하며 표시를 빠뜨리면 남아 있는 비활성 토큰 때문에 403 이 된다(리뷰 후속). */
+  @Test
+  void platformPublicWrites_areAllExempt() {
+    Set<String> missing = new TreeSet<>();
+    handlerMapping
+        .getHandlerMethods()
+        .forEach(
+            (info, method) -> {
+              boolean publicWrite =
+                  !verbs(info).equals(List.of("GET"))
+                      && info.getPatternValues().stream()
+                          .anyMatch(PlatformAuthPaths.PUBLIC_PATTERNS::contains);
+              if (publicWrite && !method.hasMethodAnnotation(AllowedForDeactivatedAccount.class)) {
+                missing.addAll(info.getPatternValues());
+              }
+            });
+
+    assertThat(missing).isEmpty();
+  }
+
+  /** 핸들러가 받는 동사 이름들 — 여러 동사면 하나씩, 적지 않았으면(모두 받음) {@code ANY} 하나. */
+  private static List<String> verbs(RequestMappingInfo info) {
+    Set<RequestMethod> methods = info.getMethodsCondition().getMethods();
+    return methods.isEmpty() ? List.of("ANY") : methods.stream().map(RequestMethod::name).toList();
+  }
+
+  /** 같은 브라우저에 남은 비활성 테넌트 계정의 토큰이 함께 실려도 운영자 로그인·갱신·첫 가입은 막히지 않는다(리뷰 후속). */
+  @Test
+  void deactivatedTenantToken_onPlatformPublicWrites_isNotRejected() throws Exception {
+    platformAccountAction("deactivate");
+
+    perform(
+            post("/api/platform/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"username\":\"" + marker + "-ops\",\"password\":\"" + PASSWORD + "\"}"),
+            token)
+        .andExpect(status().isOk());
+    // 쿠키가 없어 401 — 계정 상태 403 이 먼저 나오지 않는다
+    perform(post("/api/platform/auth/refresh"), token).andExpect(status().isUnauthorized());
+    // 이미 사용자가 있어 가입은 거절되지만 그 까닭이 비활성 계정은 아니다
+    perform(
+            post("/api/platform/auth/signup")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"username\":\""
+                        + marker
+                        + "-new@example.com\",\"password\":\""
+                        + PASSWORD
+                        + "\",\"name\":\"새운영자\"}"),
+            token)
+        .andExpect(jsonPath("$.code").value(Matchers.not("ACCOUNT_DEACTIVATED")));
+  }
+
+  /** 카카오 연결 URL 발급은 state 를 저장하는 GET 이라 인터셉터가 읽기로 보지만, 비활성 계정이면 같은 403 이다(리뷰 후속). */
+  @Test
+  void deactivated_kakaoAuthUrl_isRejected() throws Exception {
+    // 테스트 설정에는 카카오 키가 없어 400 이 먼저 나온다 — 연결할 수 있는 상태를 잠시 만든다
+    Object before = ReflectionTestUtils.getField(kakaoOAuthService, "clientId");
+    ReflectionTestUtils.setField(kakaoOAuthService, "clientId", "wd2000-kakao");
+    try {
+      perform(get("/api/v1/oauth/kakao/auth-url"), token).andExpect(status().isOk());
+      platformAccountAction("deactivate");
+      int states = oauthStates();
+
+      expectRejected(perform(get("/api/v1/oauth/kakao/auth-url"), token));
+
+      assertThat(oauthStates()).as("거절한 요청은 state 를 만들지 않는다").isEqualTo(states);
+    } finally {
+      ReflectionTestUtils.setField(kakaoOAuthService, "clientId", before);
+      dsl.execute("delete from oauth_state where user_id = ?", target);
+    }
+  }
+
+  /** 대상 사용자가 발급받은 OAuth state 개수. */
+  private int oauthStates() {
+    return ((Number) dsl.fetchValue("select count(*) from oauth_state where user_id = ?", target))
+        .intValue();
   }
 
   /** PUT 이 아닌 PATCH·DELETE 쓰기 API 도 같은 규칙으로 막히는지 본다. */
