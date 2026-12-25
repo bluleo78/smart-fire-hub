@@ -1,6 +1,11 @@
 import type { Page } from '@playwright/test';
 
-import { createActivityFeedResponse, createActivityItem } from '../factories/dashboard.factory';
+import {
+  createActivityFeedResponse,
+  createActivityItem,
+  createDashboardHealth,
+  createDashboardStats,
+} from '../factories/dashboard.factory';
 import { createPageResponse, mockApi } from '../fixtures/api-mock';
 import { expect, test } from '../fixtures/auth.fixture';
 import { DATASET_WRITE_PERMISSIONS, grantDatasetPermissions } from '../fixtures/dataset.fixture';
@@ -284,6 +289,112 @@ test.describe('홈 페이지', () => {
     // 낱말은 여전히 한 덩어리 — 「빈 데이터」가 글자 단위로 깨지지 않는다(이슈 #60 회귀 방지).
     const emptyBox = await page.getByText('127 빈 데이터', { exact: true }).boundingBox();
     expect(emptyBox!.height).toBeLessThan(30);
+  });
+
+  /** 요약 줄 컨테이너 — 구분선 → 항목(HealthMetricItem) → 줄. 가로로 넘친 것을 자르는 요소다 */
+  const summaryRow = (page: Page) => page.getByTestId('health-metric-divider').first().locator('../..');
+
+  /**
+   * WD-1964: 요약 줄이 줄바꿈되면 따로 놓인 세로 구분선이 줄 끝·줄 첫머리에 홀로 남았다.
+   * 구분선은 항목에 붙어 있어(항목 = 구분선의 부모) 「같은 줄에서 왼쪽에 다른 항목이 있을 때」만 화면에 보여야 한다.
+   * toBeInViewport 는 IntersectionObserver 판정이라 overflow: clip 으로 잘린 선을 보이지 않는 것으로 본다.
+   * 시험이 어떤 줄 배치를 지났는지 확인할 수 있게, 같은 줄 왼쪽에 이웃이 있는 항목 수와 줄이 바뀌었는지를 돌려준다.
+   */
+  const expectDividersBetweenItems = async (page: Page) => {
+    const dividers = page.getByTestId('health-metric-divider');
+    await expect(dividers.first()).toBeAttached();
+    // 화면 밖이면 잘리지 않은 선도 「안 보임」이 되므로 재기 전에 요약 줄을 화면 안으로 옮긴다
+    await summaryRow(page).scrollIntoViewIfNeeded();
+    const boxes = await dividers.evaluateAll((els) =>
+      els.map((el) => {
+        const { top, bottom, left } = el.parentElement!.getBoundingClientRect();
+        return { top, bottom, left };
+      }),
+    );
+    expect(boxes.length).toBeGreaterThanOrEqual(1);
+    let withLeftNeighbor = 0;
+    for (const [i, box] of boxes.entries()) {
+      // 같은 줄 = 세로 범위가 겹친다
+      const hasLeftNeighbor = boxes.some(
+        (other, j) => j !== i && other.top < box.bottom && other.bottom > box.top && other.left < box.left,
+      );
+      if (hasLeftNeighbor) {
+        withLeftNeighbor += 1;
+        await expect(dividers.nth(i)).toBeInViewport();
+      } else {
+        await expect(dividers.nth(i)).not.toBeInViewport();
+      }
+    }
+    // items-center 라 한 줄에서도 높이가 다르면 top 이 달라진다 — 세로 범위가 겹치지 않는 쌍이 있어야 줄이 바뀐 것이다
+    const wrapped = boxes.some((a) => boxes.some((b) => b.top >= a.bottom));
+    return { withLeftNeighbor, wrapped };
+  };
+
+  /** 요약 줄의 마지막 항목(「최근 임포트 N건」)까지 나오게 통계를 덮어쓴다 — 기본 모킹은 임포트가 없어 그 항목이 빠진다 (WD-1964) */
+  const mockStatsWithImport = (page: Page) =>
+    mockApi(
+      page,
+      'GET',
+      '/api/v1/dashboard/stats',
+      createDashboardStats({
+        recentImports: [
+          { id: 1, datasetName: '데이터셋 1', fileName: 'file_1.csv', status: 'COMPLETED', createdAt: '2026-05-15T10:00:00' },
+        ],
+      }),
+    );
+
+  test('요약 줄 구분선은 줄바꿈돼도 같은 줄의 두 항목 사이에만 보인다 (WD-1964)', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    // 세 자리 수로 긴 요약(WD-574 와 같은 목) — 320px 에서는 버튼 안에서도 줄이 바뀐다
+    await mockApi(page, 'GET', '/api/v1/dashboard/health', createDashboardHealth({
+      pipelineHealth: { total: 480, healthy: 120, failing: 120, running: 120, disabled: 120, trend: [1, 2, 3, 4, 5, 6, 7] },
+      datasetHealth: { total: 375, fresh: 124, stale: 124, empty: 127, trend: [1, 2, 3, 4, 5, 6, 7] },
+    }));
+    await mockStatsWithImport(page);
+    await page.goto('/');
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    // 늦게 끼어드는 항목(대시보드 수치·최근 임포트)까지 그려진 뒤 잰다
+    await expect(region.getByRole('button', { name: '대시보드 0개', exact: true })).toBeVisible();
+    await expect(region.getByText(/최근 임포트/)).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      const { withLeftNeighbor, wrapped } = await expectDividersBetweenItems(page);
+      // 시험이 두 상황(여러 줄 · 한 줄에 나란히)을 실제로 지나는지 확인한다
+      if (width === 390) expect(wrapped).toBe(true);
+      if (width === 1440) expect(withLeftNeighbor).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  test('파이프라인 조회 권한이 없으면 첫 항목인 데이터셋 앞에 구분선이 보이지 않는다 (WD-1964)', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await grantPipelinePermissions(page, []);
+    await mockStatsWithImport(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    await expect(region.getByRole('button', { name: '대시보드 0개', exact: true })).toBeVisible();
+    await expect(region.getByText(/최근 임포트/)).toBeVisible();
+    await expect(region.getByRole('button', { name: /^파이프라인/ })).toHaveCount(0);
+
+    await expectDividersBetweenItems(page);
+    await expect(region.getByTestId('health-metric-divider').first()).not.toBeInViewport();
+  });
+
+  test('요약 줄 첫 지표의 초점 링이 잘리지 않는다 (WD-1964)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    const first = region.getByRole('button', { name: /^파이프라인/ });
+    await expect(first).toBeVisible();
+
+    // 요약 줄 컨테이너가 overflow 를 자르므로, 버튼 왼쪽에 링 3px 만큼의 여유가 있어야 한다
+    const buttonBox = await first.boundingBox();
+    const rowBox = await summaryRow(page).boundingBox();
+    expect(buttonBox!.x - 3).toBeGreaterThanOrEqual(rowBox!.x);
   });
 
   /**

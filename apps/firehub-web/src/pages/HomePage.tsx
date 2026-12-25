@@ -9,7 +9,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
@@ -80,6 +80,24 @@ function MetricTotal({ total, className, hasBadges }: { total: number; className
         </>
       )}
     </span>
+  );
+}
+
+/**
+ * 건강 상태바의 한 항목(WD-1964). 세로 구분선을 따로 놓으면 줄바꿈될 때 줄 끝·줄 첫머리에 선만 홀로 남으므로,
+ * 구분선을 항목에 붙여 왼쪽 간격(48px) 가운데에 절대 위치로 그린다 — 선은 늘 자기 항목과 함께 줄을 옮긴다.
+ * 줄 첫머리 항목의 선은 줄 컨테이너의 overflow-x-clip 에 잘려 보이지 않는다(그래서 첫 항목도 조건 없이 그린다).
+ */
+function HealthMetricItem({ children }: { children: ReactNode }) {
+  return (
+    <div className="relative flex min-w-0">
+      <span
+        aria-hidden="true"
+        data-testid="health-metric-divider"
+        className="absolute -left-6 top-1/2 h-4 w-px -translate-y-1/2 bg-border"
+      />
+      {children}
+    </div>
   );
 }
 
@@ -271,22 +289,23 @@ export default function HomePage() {
         ) : (
           // 요약 버튼·숫자 묶음도 줄을 바꿀 수 있게 한다(WD-574, WCAG 1.4.10 Reflow) — 항목마다 whitespace-nowrap 이라
           // 버튼이 한 줄로 고정되면 320px 폭(400% 확대)에서 main 밖으로 넘쳐 가로 스크롤이 생겼다. 낱말(「빈 데이터」)은 그대로 한 덩어리.
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 [word-break:keep-all]">
+          // 항목 간격 48px 의 가운데에 구분선이 온다(HealthMetricItem, WD-1964). overflow-x-clip 은 줄 첫머리 항목의 선을 자르고,
+          // -mx-2 px-2 는 첫 항목의 초점 링(3px)이 같이 잘리지 않게 하는 여유다(선은 24px 왼쪽이라 그대로 잘린다).
+          <div className="flex flex-wrap items-center gap-x-12 gap-y-2 overflow-x-clip -mx-2 px-2 [word-break:keep-all]">
             {/* 권한 조회 실패(오프라인 멈춤 제외) — 파이프라인 요약 자리에 안내와 다시 시도를 보인다(WD-1375).
                 다른 지표는 그대로 둬 권한 하나 때문에 건강 상태줄 전체가 막히지 않게 한다 */}
             {isPermissionsFailedUnknown && !isPermissionsOfflinePaused && (
-              <>
+              <HealthMetricItem>
                 <HomeLoadError
                   message="권한을 불러오지 못했습니다."
                   retrying={isPermissionsLoading}
                   onRetry={handlePermissionRetry}
                 />
-                <div className="h-4 w-px bg-border" />
-              </>
+              </HealthMetricItem>
             )}
             {/* Pipeline summary — 조회 권한이 있을 때만(WD-272) */}
             {canReadPipeline && (
-              <>
+              <HealthMetricItem>
                 <button
                   ref={pipelineSummaryButtonRef}
                   type="button"
@@ -329,95 +348,94 @@ export default function HomePage() {
                     testId="pipeline-sparkline"
                   />
                 </button>
-
-                <div className="h-4 w-px bg-border" />
-              </>
+              </HealthMetricItem>
             )}
 
             {/* Dataset summary */}
-            <button
-              type="button"
-              className={HEALTH_METRIC_BUTTON_CLASS}
-              onClick={() => navigate('/data/datasets')}
-            >
-              <Database className="h-4 w-4 text-primary shrink-0" />
-              <span className="text-sm font-medium text-primary whitespace-nowrap">데이터셋</span>
-              {dh && dh.total > 0 ? (
-                <span className="flex flex-wrap items-center gap-x-1.5 text-sm tabular-nums">
-                  {/* WD-1205: 빈 데이터·오래됨·최신은 서로 겹치는 축이라 배지 합이 총계를 넘을 수 있다 —
-                      배지만 보면 합이 전체로 읽혀 오해하므로 총계를 먼저 보인다.
-                      total 은 어느 배지에도 들지 않는 데이터셋(행 있는 TABLE·DOCUMENT 등)도 세므로 배지가 모두 0일 수 있다 */}
-                  <MetricTotal
-                    total={dh.total}
-                    className="text-primary"
-                    hasBadges={dh.empty + dh.stale + dh.fresh > 0}
-                  />
-                  {dh.empty > 0 && (
-                    <span className="text-destructive font-semibold whitespace-nowrap">{dh.empty} 빈 데이터</span>
-                  )}
-                  {dh.stale > 0 && (
-                    <span className="text-warning font-semibold whitespace-nowrap">{dh.stale} 오래됨</span>
-                  )}
-                  {dh.fresh > 0 && (
-                    <span className="text-success font-semibold whitespace-nowrap">{dh.fresh} 최신</span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-sm text-muted-foreground tabular-nums whitespace-nowrap">0개</span>
-              )}
-              {/* #669: 하드코딩 배열 대신 백엔드가 계산한 최근 7일 실제 임포트/변경 추이(dh.trend) 사용 */}
-              <Sparkline
-                data={dh?.trend ?? []}
-                color="dataset"
-                className="mt-1"
-                ariaLabel="최근 7일 데이터셋 변경 추이"
-                unit="건"
-                testId="dataset-sparkline"
-              />
-            </button>
-
-            <div className="h-4 w-px bg-border" />
+            <HealthMetricItem>
+              <button
+                type="button"
+                className={HEALTH_METRIC_BUTTON_CLASS}
+                onClick={() => navigate('/data/datasets')}
+              >
+                <Database className="h-4 w-4 text-primary shrink-0" />
+                <span className="text-sm font-medium text-primary whitespace-nowrap">데이터셋</span>
+                {dh && dh.total > 0 ? (
+                  <span className="flex flex-wrap items-center gap-x-1.5 text-sm tabular-nums">
+                    {/* WD-1205: 빈 데이터·오래됨·최신은 서로 겹치는 축이라 배지 합이 총계를 넘을 수 있다 —
+                        배지만 보면 합이 전체로 읽혀 오해하므로 총계를 먼저 보인다.
+                        total 은 어느 배지에도 들지 않는 데이터셋(행 있는 TABLE·DOCUMENT 등)도 세므로 배지가 모두 0일 수 있다 */}
+                    <MetricTotal
+                      total={dh.total}
+                      className="text-primary"
+                      hasBadges={dh.empty + dh.stale + dh.fresh > 0}
+                    />
+                    {dh.empty > 0 && (
+                      <span className="text-destructive font-semibold whitespace-nowrap">{dh.empty} 빈 데이터</span>
+                    )}
+                    {dh.stale > 0 && (
+                      <span className="text-warning font-semibold whitespace-nowrap">{dh.stale} 오래됨</span>
+                    )}
+                    {dh.fresh > 0 && (
+                      <span className="text-success font-semibold whitespace-nowrap">{dh.fresh} 최신</span>
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-sm text-muted-foreground tabular-nums whitespace-nowrap">0개</span>
+                )}
+                {/* #669: 하드코딩 배열 대신 백엔드가 계산한 최근 7일 실제 임포트/변경 추이(dh.trend) 사용 */}
+                <Sparkline
+                  data={dh?.trend ?? []}
+                  color="dataset"
+                  className="mt-1"
+                  ariaLabel="최근 7일 데이터셋 변경 추이"
+                  unit="건"
+                  testId="dataset-sparkline"
+                />
+              </button>
+            </HealthMetricItem>
 
             {/* 대시보드 지표 — 파이프라인·데이터셋과 같은 모양인데 눌러도 반응이 없던 문제(WD-898):
                 같은 button 으로 만들어 /analytics/dashboards 로 이동시키고 크기·터치 영역도 맞춘다 */}
-            <button
-              type="button"
-              className={HEALTH_METRIC_BUTTON_CLASS}
-              aria-label={dashboardMetricLabel}
-              aria-busy={isDashboardsLoading}
-              onClick={() => navigate('/analytics/dashboards')}
-            >
-              <LayoutDashboard className="h-4 w-4 shrink-0 text-dashboard-accent" />
-              <span className="text-sm font-medium text-dashboard-accent whitespace-nowrap">대시보드</span>
-              {/* 첫 로딩 중에는 수치 대신 Skeleton 모양(WD-898 리뷰 후속). button 안에는 div(공용 Skeleton)를 둘 수 없어
-                  같은 모양의 span 으로 그리고, 높이는 text-sm 줄 높이(20px)와 맞춰 수치가 들어올 때 줄이 흔들리지 않게 한다 */}
-              {isDashboardsLoading ? (
-                <span
-                  aria-hidden="true"
-                  data-testid="dashboard-count-skeleton"
-                  className="inline-block h-5 w-8 rounded-md bg-accent animate-pulse"
-                />
-              ) : (
-                <span
-                  className={cn(
-                    'text-sm tabular-nums whitespace-nowrap',
-                    // 0개면 다른 두 지표의 「0개」와 같은 흐린 색(WD-898)
-                    !dashboardsFailed && dashboardCount === 0 ? 'text-muted-foreground' : 'text-dashboard-accent',
-                  )}
-                >
-                  {dashboardMetricText}
-                </span>
-              )}
-            </button>
+            <HealthMetricItem>
+              <button
+                type="button"
+                className={HEALTH_METRIC_BUTTON_CLASS}
+                aria-label={dashboardMetricLabel}
+                aria-busy={isDashboardsLoading}
+                onClick={() => navigate('/analytics/dashboards')}
+              >
+                <LayoutDashboard className="h-4 w-4 shrink-0 text-dashboard-accent" />
+                <span className="text-sm font-medium text-dashboard-accent whitespace-nowrap">대시보드</span>
+                {/* 첫 로딩 중에는 수치 대신 Skeleton 모양(WD-898 리뷰 후속). button 안에는 div(공용 Skeleton)를 둘 수 없어
+                    같은 모양의 span 으로 그리고, 높이는 text-sm 줄 높이(20px)와 맞춰 수치가 들어올 때 줄이 흔들리지 않게 한다 */}
+                {isDashboardsLoading ? (
+                  <span
+                    aria-hidden="true"
+                    data-testid="dashboard-count-skeleton"
+                    className="inline-block h-5 w-8 rounded-md bg-accent animate-pulse"
+                  />
+                ) : (
+                  <span
+                    className={cn(
+                      'text-sm tabular-nums whitespace-nowrap',
+                      // 0개면 다른 두 지표의 「0개」와 같은 흐린 색(WD-898)
+                      !dashboardsFailed && dashboardCount === 0 ? 'text-muted-foreground' : 'text-dashboard-accent',
+                    )}
+                  >
+                    {dashboardMetricText}
+                  </span>
+                )}
+              </button>
+            </HealthMetricItem>
 
             {stats && stats.recentImports.length > 0 && (
-              <>
-                <div className="h-4 w-px bg-border" />
+              <HealthMetricItem>
                 <div className="flex items-center gap-1.5 text-sm text-muted-foreground whitespace-nowrap">
                   <Upload className="h-3.5 w-3.5 shrink-0" />
                   최근 임포트 {stats.recentImports.length}건
                 </div>
-              </>
+              </HealthMetricItem>
             )}
 
             {/* 모든 시스템 정상 표시 */}
