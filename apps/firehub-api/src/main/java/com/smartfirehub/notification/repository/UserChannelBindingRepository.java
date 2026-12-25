@@ -28,13 +28,16 @@ public interface UserChannelBindingRepository {
   void revoke(long userId, ChannelType channelType, Long workspaceId);
 
   /**
-   * 팀 ID + 외부 사용자 ID로 활성 binding 조회 (Slack inbound 사용자 매핑용).
+   * 팀 ID + 외부 사용자 ID로 활성 binding 목록 조회 (Slack inbound 사용자 매핑용).
    *
    * <p>SLACK_WORKSPACE.team_id를 통해 워크스페이스를 특정하고, 해당 워크스페이스에 속한 ACTIVE 상태의 binding을 반환한다.
    *
+   * <p>WD-2010: 같은 Slack ID 를 허브 계정 여럿이 연결할 수 있어(새 계정을 연결해도 옛 연결은 해제되지 않는다) 모두 돌려준다. 어느 계정을 쓸지는
+   * 계정·멤버십 상태를 아는 호출자가 고른다. 순서를 먼저 연결한 순(id)으로 고정해 고르는 결과가 매번 같게 한다.
+   *
    * @param teamId Slack 워크스페이스 team_id
    * @param externalUserId Slack 사용자 ID (U로 시작하는 Slack user id)
-   * @return 활성 binding, 없으면 Optional.empty()
+   * @return 활성 binding 목록(먼저 연결한 순), 없으면 빈 목록
    */
-  Optional<UserChannelBinding> findByExternalId(String teamId, String externalUserId);
+  List<UserChannelBinding> findAllByExternalId(String teamId, String externalUserId);
 }

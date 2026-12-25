@@ -5,6 +5,7 @@ import com.smartfirehub.ai.repository.AiSessionRepository;
 import com.smartfirehub.ai.service.AiAgentBatchClient;
 import com.smartfirehub.ai.service.AiChatRequestBuilder;
 import com.smartfirehub.apiconnection.service.EncryptionService;
+import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.global.tenant.MissingTenantScopeException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.channels.SlackChannel;
@@ -33,7 +34,8 @@ import tools.jackson.databind.JsonNode;
  * <ol>
  *   <li>워크스페이스 조회 + 봇 토큰 복호화
  *   <li>reactions.add(:eyes:) — 처리 중 표시 (실패 무시)
- *   <li>user 매핑 — findByExternalId로 Smart Fire Hub 사용자 특정
+ *   <li>user 매핑 — findAllByExternalId로 Smart Fire Hub 사용자 특정
+ *   <li>자격 확인 — 비활성 계정이거나 이 워크스페이스의 활성 멤버가 아니면 본인에게만 안내하고 종료(WD-2010)
  *   <li>ai_session 조회 — 동일 스레드 재진입 시 기존 세션 재사용, 새 스레드면 빈 sessionId
  *   <li>테넌트 AI 자격증명 해석 — 미설정이면 안내 문구를 본인에게만 보이고 종료
  *   <li>ai-agent chat 호출 (SSE 를 done 까지 읽는다, 최대 5분)
@@ -84,6 +86,9 @@ public class SlackInboundService {
   private final EncryptionService encryption;
   private final SlackInboundMetrics metrics;
 
+  /** 연결된 사용자가 지금도 AI 를 써도 되는 사람인지 보는 판정(WD-2010) — 연결은 계정 비활성·정지 뒤에도 남는다. */
+  private final MemberEligibility memberEligibility;
+
   /** 화이트라벨링용 브랜드명. 미연동 사용자 안내 메시지에 사용한다. 배포처별 APP_BRANDING_NAME으로 주입. */
   @Value("${app.branding.name:Smart Fire Hub}")
   private String brandName;
@@ -98,7 +103,8 @@ public class SlackInboundService {
       SlackApiClient slackApiClient,
       SlackChannel slackChannel,
       EncryptionService encryption,
-      SlackInboundMetrics metrics) {
+      SlackInboundMetrics metrics,
+      MemberEligibility memberEligibility) {
     this.bindingRepo = bindingRepo;
     this.workspaceRepo = workspaceRepo;
     this.tenantResolver = tenantResolver;
@@ -109,6 +115,7 @@ public class SlackInboundService {
     this.slackChannel = slackChannel;
     this.encryption = encryption;
     this.metrics = metrics;
+    this.memberEligibility = memberEligibility;
   }
 
   /**
@@ -213,8 +220,8 @@ public class SlackInboundService {
     }
 
     // 3. user 매핑 — Slack userId → Smart Fire Hub userId
-    var binding = bindingRepo.findByExternalId(teamId, slackUserId);
-    if (binding.isEmpty()) {
+    var bindings = bindingRepo.findAllByExternalId(teamId, slackUserId);
+    if (bindings.isEmpty()) {
       // 연동되지 않은 사용자 → ephemeral 안내 메시지
       metrics.incrementUnmappedUser();
       log.info("slack inbound — unmapped user {}/{}", teamId, slackUserId);
@@ -225,7 +232,37 @@ public class SlackInboundService {
           brandName + " 웹에서 먼저 계정 연동을 진행해주세요: " + "https://app.smartfirehub.com/settings/channels");
       return;
     }
-    long userId = binding.get().userId();
+
+    // 3-1. 지금도 이 워크스페이스에서 AI 를 써도 되는 사람인지 본다(WD-2010). 이 경로에는 JWT 필터가 없어
+    //      여기서 막지 않으면 비활성 계정·정지된 멤버의 이름으로 AI 가 돈다. 세션 조회보다 앞이어야 앞서
+    //      시작한 스레드도 이어지지 않는다. 연결은 그대로 둬 다시 활성화하면 바로 쓸 수 있게 한다.
+    //      조회가 실패하면 예외가 dispatch 까지 올라가 AI 를 부르지 않는다(fail-closed).
+    //      같은 Slack ID 를 계정 여럿이 연결했으면 지금 쓸 수 있는 첫 계정을 고른다 — 옛 계정이 비활성이어도 새
+    //      계정으로 답한다. 쓸 수 있는 계정이 여럿이면 먼저 연결한 쪽을 지킨다: 연결할 때 Slack ID 의 주인인지
+    //      확인하지 않아, 나중 것을 고르면 남의 ID 를 적은 사람이 그 대화를 가져간다.
+    long userId = bindings.getFirst().userId();
+    MemberEligibility.MemberState state = memberEligibility.memberState(userId, tenantId);
+    for (int i = 1; state != MemberEligibility.MemberState.ACTIVE && i < bindings.size(); i++) {
+      long candidate = bindings.get(i).userId();
+      if (memberEligibility.memberState(candidate, tenantId)
+          == MemberEligibility.MemberState.ACTIVE) {
+        userId = candidate;
+        state = MemberEligibility.MemberState.ACTIVE;
+      }
+    }
+    if (state != MemberEligibility.MemberState.ACTIVE) {
+      log.info(
+          "slack inbound — 이용할 수 없는 사용자라 거절 (team={}, user={}, state={})", teamId, userId, state);
+      // 까닭마다 풀어 줄 사람이 달라 문구를 가른다
+      String notice =
+          switch (state) {
+            case ACCOUNT_DEACTIVATED -> "계정이 비활성화되어 AI 대화를 할 수 없습니다. 운영자에게 문의하세요.";
+            case NOT_ACTIVE_MEMBER -> "이 워크스페이스를 이용할 수 없는 상태라 AI 대화를 할 수 없습니다. 워크스페이스 관리자에게 문의하세요.";
+            case ACTIVE -> throw new IllegalStateException("활성 사용자는 거절 대상이 아니다");
+          };
+      slackApiClient.postEphemeral(botToken, channel, slackUserId, notice);
+      return;
+    }
 
     // 4. 기존 스레드면 그 세션을 이어 쓴다. 새 스레드면 빈 sessionId 로 보내 ai-agent 가 세션을
     //    열게 한다 — 세션 생성 전용 엔드포인트는 없고, 발급된 ID 는 응답(init/done)으로 돌아온다.

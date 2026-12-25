@@ -85,7 +85,7 @@ public class MyBatisUserChannelBindingRepository implements UserChannelBindingRe
   }
 
   @Override
-  public Optional<UserChannelBinding> findByExternalId(String teamId, String externalUserId) {
-    return Optional.ofNullable(mapper.selectByExternalId(teamId, externalUserId));
+  public List<UserChannelBinding> findAllByExternalId(String teamId, String externalUserId) {
+    return mapper.selectAllByExternalId(teamId, externalUserId);
   }
 }
