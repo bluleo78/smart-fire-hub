@@ -32,6 +32,7 @@ import { DelayedStatus } from '@/components/ui/table-empty';
 import { Textarea } from '@/components/ui/textarea';
 import { useCronPreview } from '@/hooks/queries/useCronPreview';
 import { useAuth } from '@/hooks/useAuth';
+import { useIsMounted } from '@/hooks/useIsMounted';
 import { offlineListMessage, type OfflinePausedState } from '@/hooks/useOnlineStatus';
 import { extractApiError, isRetryableLoadError } from '@/lib/api-error';
 import { cronTooFrequentMessage } from '@/lib/cron-frequency';
@@ -177,9 +178,13 @@ export default function JobOverviewTab({
   };
   // 프롬프트를 친 횟수 — 모드 전환의 비동기 검사가 끝났을 때 그 사이 사용자가 쳤는지 가린다(WD-963 리뷰).
   const promptEdits = useRef(0);
+  // 생성이 자동으로 채운 작업 이름 — 사용자가 이름 칸에 손대지 않은 동안만 다시 생성한 질문을 따른다(WD-1942)
+  const autoNameRef = useRef<string | null>(null);
   const validatedField = (field: 'name' | 'prompt') => ({
     onChange: () => {
       if (field === 'prompt') promptEdits.current += 1;
+      // 고쳤다가 같은 글자로 되돌려도 직접 쓴 이름이다(WD-1942)
+      if (field === 'name') autoNameRef.current = null;
       markAndValidate(field);
     },
   });
@@ -224,6 +229,8 @@ export default function JobOverviewTab({
   const [generationError, setGenerationError] = useState<ReturnType<typeof classifyProactiveTemplateGenerationError> | null>(null);
   // 생성 요청 차례 번호 — 응답을 기다리는 동안 질문을 고치거나 모드를 바꾸면 늦게 온 응답을 버린다(이전 질문의 구성이 되살아나지 않게).
   const generationSeqRef = useRef(0);
+  // 폼 객체는 페이지가 이어 쓴다 — 개요 탭이 내려간 뒤(다른 작업으로 이동 등) 늦은 응답이 새 화면의 칸을 덮지 않게 확인한다(WD-1942)
+  const isMounted = useIsMounted();
 
   /** 진행 중인 생성 응답을 무효로 하고 미리보기·안내를 비운다. 질문 수정·모드 전환 때 부른다. */
   const discardGenerated = useCallback(() => {
@@ -262,8 +269,8 @@ export default function JobOverviewTab({
       sections = generateAutoTemplate(question);
       failure = classifyProactiveTemplateGenerationError(error);
     }
-    // 기다리는 동안 질문을 고쳤거나 모드를 바꿨으면 이 응답은 버린다.
-    if (seq !== generationSeqRef.current) return;
+    // 기다리는 동안 질문을 고쳤거나 모드를 바꿨거나 이 폼을 떠났으면 이 응답은 버린다.
+    if (!isMounted() || seq !== generationSeqRef.current) return;
 
     setAutoSections(sections);
     setGenerationError(failure);
@@ -277,16 +284,19 @@ export default function JobOverviewTab({
     // 템플릿 생성으로 prompt가 채워진 뒤에는 즉시 재검증해 "생성" 버튼이 다시 활성화되도록 한다.
     setValue('prompt', businessQuestion.trim(), { shouldValidate: true });
     // 공백만 든 이름도 비었다고 보고 자동 이름을 채운다(WD-500) — 스키마가 trim 후 거부하므로 그대로 두면 생성이 막힌다.
-    if (!hasVisibleText(watch('name'))) {
+    // 손대지 않은 자동 이름도 새 질문의 이름으로 바꾼다(WD-1942)
+    const currentName = watch('name');
+    if (!hasVisibleText(currentName) || currentName === autoNameRef.current) {
       // Generate a name from the question (first 30 chars)
       const autoName = businessQuestion.trim().slice(0, 30) + (businessQuestion.trim().length > 30 ? '...' : '');
       // shouldValidate: true — 위 prompt 검증 시점엔 이름이 비어 폼이 invalid 로 판정되므로, 이름을 채운 뒤 다시 검증해야
       // 자동 채운 이름만으로도 "생성"이 활성화된다(WD-297).
       setValue('name', autoName, { shouldValidate: true });
+      autoNameRef.current = autoName;
     }
     // Clear template selection since we're using auto-generated structure
     setValue('templateId', null);
-  }, [businessQuestion, clearGeneratedFields, setValue, watch]);
+  }, [businessQuestion, clearGeneratedFields, isMounted, setValue, watch]);
 
   // 「직접 입력」 칸에 사용자가 넣은 값(customCronValue)으로 칸을 유지한다(WD-962). 값이 프리셋과 같은지로만 칸을 보이면
   // `0 9 * * 1,3` 을 치다 `0 9 * * 1`(프리셋)이 되는 순간 칸이 사라져 초점이 풀린다.

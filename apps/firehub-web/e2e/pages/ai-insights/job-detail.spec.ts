@@ -243,6 +243,25 @@ test.describe('WD-1936 — 저장 중 편집 칸 잠금', () => {
   });
 });
 
+// 새 작업의 개요 패널은 내리지 않고 CSS 로 숨긴다(WD-1942) — happy-dom 은 그 숨김을 재지 못한다.
+test.describe('새 작업 개요 탭 숨김 (WD-1942)', () => {
+  test('모니터링 탭에서는 작업 이름 칸이 숨고 개요로 돌아오면 다시 보인다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupNewJobMocks(page);
+    await page.goto('/ai-insights/jobs/new');
+    const name = page.locator('#job-name');
+    await expect(name).toBeVisible();
+
+    await page.getByRole('tab', { name: /모니터링/ }).click();
+    await expect(page.getByRole('switch', { name: '이상 탐지' })).toBeVisible();
+    // 칸은 DOM 에 남은 채(내려가지 않음) 화면에서만 빠져야 한다
+    await expect(name).toBeAttached();
+    await expect(name).toBeHidden();
+
+    await page.getByRole('tab', { name: '개요' }).click();
+    await expect(name).toBeVisible();
+  });
+});
+
 // 이슈 #640 — 앱 셸 사이드바 링크가 작업 폼의 미저장 이탈 가드에 걸리는지. 가드 로직(취소·확정·변경 없음 대조)은 vitest(ProactiveJobDetailPage.more.test.tsx)가 화면 옆 일반 링크로 보고,
 // 실제 사이드바 배선은 앱 셸이 있는 이 E2E 한 건만 지킨다(WD-1438).
 test.describe('이슈 #640 — 사이드바 SPA 네비게이션 이탈 가드', () => {
