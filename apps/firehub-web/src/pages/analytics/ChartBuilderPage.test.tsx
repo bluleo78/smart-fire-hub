@@ -355,7 +355,7 @@ describe('차트 빌더 — 저장 payload', () => {
     expect(create.calls[0].body).toMatchObject({ name: '​차트' });
   });
 
-  it('exactValues 를 쓰지 않고 rows 숫자를 그대로 표에 보인다 (WD-105)', async () => {
+  it('표 미리보기는 exactValues 원문을 보인다 (WD-1943)', async () => {
     const result = createQueryResult({
       columns: ['amount'],
       rows: [{ amount: 100 }, { amount: 200 }],
@@ -369,9 +369,35 @@ describe('차트 빌더 — 저장 payload', () => {
       await pickAndRun(user, '1개 컬럼, 2개 행 로드됨');
       expect(screen.getByRole('button', { name: '테이블' })).toHaveAttribute('data-variant', 'default');
       const table = await screen.findByRole('table');
-      expect(await within(table).findByRole('cell', { name: '100' })).toBeInTheDocument();
+      expect(await within(table).findByRole('cell', { name: '777' })).toBeInTheDocument();
       expect(within(table).getByRole('cell', { name: '200' })).toBeInTheDocument();
-      expect(within(table).queryByRole('cell', { name: '777' })).not.toBeInTheDocument();
+      expect(within(table).queryByRole('cell', { name: '100' })).not.toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  it('다른 결과를 다시 불러오면 앞 결과의 원문이 남지 않는다 (WD-1943)', async () => {
+    const first = createQueryResult({
+      columns: ['amount'],
+      rows: [{ amount: 100 }],
+      totalRows: 1,
+      exactValues: { '0': { amount: '777' } },
+    });
+    // 두 번째 결과에는 깎이는 칸이 없어 exactValues 필드가 빠진다
+    const second = createQueryResult({ columns: ['amount'], rows: [{ amount: 300 }, { amount: 400 }], totalRows: 2 });
+    let runs = 0;
+    const execute = http.post(`${API}/analytics/queries/:id/execute`, () => HttpResponse.json(runs++ === 0 ? first : second));
+    const restore = mockOffsetSize(800, 400);
+    try {
+      const { user } = renderBuilder('/analytics/charts/new', [execute]);
+      await pickAndRun(user, '1개 컬럼, 1개 행 로드됨');
+      expect(await screen.findByRole('cell', { name: '777' })).toBeInTheDocument();
+
+      await user.click(runButton());
+      expect(await screen.findByRole('cell', { name: '300' })).toBeInTheDocument();
+      expect(screen.getByRole('cell', { name: '400' })).toBeInTheDocument();
+      expect(screen.queryByRole('cell', { name: '777' })).not.toBeInTheDocument();
     } finally {
       restore();
     }

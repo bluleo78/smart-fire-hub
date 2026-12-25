@@ -11,11 +11,14 @@ import {
   WIDTH_SCAN_LIMIT,
 } from '../../lib/table-cell-width';
 import { hiddenSafeVirtualOptions } from '../../lib/virtual-row-measure';
+import type { AnalyticsQueryResult } from '../../types/analytics';
 
 interface TableViewProps {
   columns: string[];
   data: Record<string, unknown>[];
   height?: number;
+  /** 브라우저 double 로 깎이는 칸의 서버 원문(WD-1943) — 행 인덱스(data 순서) → { 컬럼명: 원문 }. 있는 칸만 원문을 보인다. */
+  exactValues?: AnalyticsQueryResult['exactValues'];
 }
 
 /**
@@ -34,7 +37,7 @@ function measureHeaderPx(texts: string[]): number[] | null {
  * 표 차트 뷰. 행이 많아도(최대 1,000행) DOM 이 무거워지지 않도록 보이는 행만 그린다(WD-1287).
  * 바깥 div 가 스크롤 요소이고, 보이지 않는 구간은 위·아래 여백 행(aria-hidden)이 높이를 대신 채운다.
  */
-export function TableView({ columns, data, height }: TableViewProps) {
+export function TableView({ columns, data, height, exactValues }: TableViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // 열 폭: 가상화로 일부 행만 그려져도 스크롤 때 열이 출렁이지 않도록 전체 행(+헤더) 기준으로 미리 고정한다.
@@ -45,17 +48,16 @@ export function TableView({ columns, data, height }: TableViewProps) {
     columns.forEach((col, i) => {
       // 칸 값 폭: 상한(CELL_MAX_PX)은 표본 칸 값에만 적용한다
       let n = 0;
-      for (const row of data) {
-        // 이미 상한이면 남은 행은 볼 필요가 없다
-        if (n >= WIDTH_SCAN_LIMIT) break;
-        n = Math.max(n, cellWidth(row[col], undefined, WIDTH_SCAN_LIMIT));
+      // 원문이 있는 칸은 화면에 보일 원문 길이로 잰다(WD-1943). 이미 상한이면 남은 행은 볼 필요가 없다
+      for (let r = 0; r < data.length && n < WIDTH_SCAN_LIMIT; r++) {
+        n = Math.max(n, cellWidth(data[r][col], exactValues?.[r]?.[col], WIDTH_SCAN_LIMIT));
       }
       // 머리글 폭은 칸 값 상한과 무관하게 최소 폭에 반영한다 — table-fixed 라 모자라면 긴 열 이름이 말줄임된다
       const header = headerPx ? `${headerPx[i]}px` : `${displayWidth(col, Infinity)}ch`;
       widths[col] = `max(min(calc(${n}ch + ${CELL_PAD_PX}px), ${CELL_MAX_PX}px), calc(${header} + ${CELL_PAD_PX}px))`;
     });
     return widths;
-  }, [columns, data]);
+  }, [columns, data, exactValues]);
 
   const rowVirtualizer = useVirtualizer({
     count: data.length,
@@ -121,6 +123,8 @@ export function TableView({ columns, data, height }: TableViewProps) {
               )}
               {virtualItems.map((vr) => {
                 const row = data[vr.index];
+                // 원문은 화면 순번이 아니라 데이터 행 인덱스로 찾는다 — 가상 인덱스 = 원래 행 인덱스(WD-1943)
+                const exactRow = exactValues?.[vr.index];
                 return (
                   <tr
                     key={vr.key}
@@ -131,7 +135,7 @@ export function TableView({ columns, data, height }: TableViewProps) {
                   >
                     {columns.map((col) => {
                       // 표시 문자열은 열 폭 계산과 같은 규칙(cellText)으로 한 번만 만든다 — null 이면 undefined
-                      const text = cellText(row[col], undefined);
+                      const text = cellText(row[col], exactRow?.[col]);
                       return (
                         <td
                           key={col}

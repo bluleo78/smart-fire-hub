@@ -9,6 +9,7 @@ import com.smartfirehub.analytics.dto.UpdateChartRequest;
 import com.smartfirehub.analytics.service.ChartService;
 import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.security.RequirePermission;
+import com.smartfirehub.securitylevel.ai.AiCallContext;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -22,6 +23,9 @@ import org.springframework.web.bind.annotation.*;
 public class ChartController {
 
   private final ChartService chartService;
+
+  /** AI 대행 호출 판별 — 표 차트 원문(exactValues)은 웹 화면에 그리는 응답에만 싣는다(WD-1943). */
+  private final AiCallContext aiCallContext;
 
   @GetMapping
   @RequirePermission("analytics:read")
@@ -95,6 +99,16 @@ public class ChartController {
   public ResponseEntity<ChartDataResponse> getChartData(
       @PathVariable Long id, Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
-    return ResponseEntity.ok(chartService.getChartData(id, userId));
+    return ResponseEntity.ok(withTableExactValues(chartService.getChartData(id, userId)));
+  }
+
+  /**
+   * 표(TABLE) 차트 응답에 원문을 싣는다(WD-1943) — 표는 칸 값을 그대로 보여 주므로, 브라우저 double 로 깎이는 NUMERIC·BIGINT 칸의
+   * 원문이 필요하다. 다른 차트는 rows 숫자만 그리고, AI 대행 호출은 응답을 LLM 에 넘기므로(저장 쿼리 실행과 같은 기준, WD-105) 싣지 않는다.
+   */
+  private ChartDataResponse withTableExactValues(ChartDataResponse r) {
+    return aiCallContext.current().isPresent() || !"TABLE".equals(r.chart().chartType())
+        ? r
+        : r.withExactValues();
   }
 }
