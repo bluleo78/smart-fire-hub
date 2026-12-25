@@ -2,6 +2,10 @@ package com.smartfirehub.dashboard.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dashboard.dto.ActivityFeedResponse;
@@ -12,7 +16,10 @@ import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -32,7 +39,7 @@ class DashboardActivityFeedNullNameTest extends IntegrationTestBase {
     // 권한이 없는 조회자라 파이프라인 질의는 일어나지 않는다
     Clearance viewer = Clearance.none(1L, DEFAULT_TEST_TENANT_ID);
     LocalDateTime t = LocalDateTime.of(2026, 12, 6, 10, 0);
-    when(dashboardStatsRepository.findDatasetAuditActivities(any()))
+    when(dashboardStatsRepository.findDatasetAuditActivities(any(), anyBoolean(), any()))
         .thenReturn(
             List.of(
                 new AuditActivityRow(1L, "CREATE", "dataset", "53", "SUCCESS", t, null, null, null),
@@ -43,5 +50,29 @@ class DashboardActivityFeedNullNameTest extends IntegrationTestBase {
     assertThat(res.items()).extracting(ActivityItem::title).containsExactly("데이터셋 '판매' 임포트 완료");
     assertThat(res.items()).extracting(ActivityItem::entityId).containsExactly(7L);
     assertThat(res.totalCount()).isEqualTo(1);
+  }
+
+  /** 파이프라인 조회 권한이 없으면 「실패」 필터에서도 파이프라인 조회를 하지 않는다(WD-272·WD-1951). */
+  @Test
+  void getActivityFeed_failedFilterWithoutPermission_neverQueriesPipelines() {
+    Clearance viewer = Clearance.none(1L, DEFAULT_TEST_TENANT_ID);
+
+    dashboardService.getActivityFeed(null, "CRITICAL", 0, 20, viewer);
+
+    verify(dashboardStatsRepository, never()).findRecentExecutionsForFeed(any());
+    verify(dashboardStatsRepository, never()).findLatestExecutionStatuses(any());
+  }
+
+  /** 모르는 유형·상태 값은 조회 없이 빈 목록이다(WD-1951). */
+  @ParameterizedTest
+  @CsvSource({"UNKNOWN,", ",WARNING", "PIPELINE,UNKNOWN"})
+  void getActivityFeed_unknownFilterValue_returnsEmptyWithoutQuery(String type, String severity) {
+    Clearance viewer =
+        new Clearance(1L, DEFAULT_TEST_TENANT_ID, 0, Set.of(), false, Set.of("pipeline:read"));
+
+    ActivityFeedResponse res = dashboardService.getActivityFeed(type, severity, 0, 20, viewer);
+
+    assertThat(res.totalCount()).isZero();
+    verifyNoInteractions(dashboardStatsRepository);
   }
 }

@@ -6,6 +6,7 @@ import com.smartfirehub.dashboard.repository.DashboardStatsRepository.DatasetCou
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.ExecutionRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedImportRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedPipelineRow;
+import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FeedOutcome;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.PipelineCounts;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.RecentImportRow;
 import com.smartfirehub.global.platformdb.mybatis.PlatformMapper;
@@ -25,6 +26,9 @@ public interface DashboardStatsMapper {
 
   /** 일자별 집계 한 칸 — 날짜는 두 DB 모두 날짜 값이라 {@link java.sql.Date} 로 읽는다(Tibero TRUNC 결과는 DATE). */
   record DayCount(java.sql.Date day, int cnt) {}
+
+  /** 파이프라인의 마지막 실행 상태 한 칸(WD-1951). */
+  record PipelineStatus(Long pipelineId, String status) {}
 
   long countDatasets(@Param("vis") VisibilityParams vis);
 
@@ -68,7 +72,15 @@ public interface DashboardStatsMapper {
   List<FailedImportRow> selectFailedImportsSince(
       @Param("vis") VisibilityParams vis, @Param("since") LocalDateTime since);
 
-  List<ExecutionRow> selectRecentExecutionsForFeed();
+  /** 피드 실행 — 결과 조건을 상한 전에 건다(WD-1951). */
+  List<ExecutionRow> selectRecentExecutionsForFeed(@Param("outcome") FeedOutcome outcome);
 
-  List<AuditActivityRow> selectDatasetAuditActivities(@Param("vis") VisibilityParams vis);
+  /** 피드 감사 — 유형·결과 조건을 상한 전에 건다(WD-1951). */
+  List<AuditActivityRow> selectDatasetAuditActivities(
+      @Param("vis") VisibilityParams vis,
+      @Param("importsOnly") boolean importsOnly,
+      @Param("outcome") FeedOutcome outcome);
+
+  /** 파이프라인마다 마지막 실행 한 행(WD-1951) — chunks 는 InChunks.of 로 나눈 파이프라인 id 목록(빈 목록 금지). */
+  List<PipelineStatus> selectLatestExecutionStatuses(@Param("chunks") List<List<Long>> chunks);
 }

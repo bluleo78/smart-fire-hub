@@ -14,6 +14,7 @@ import com.smartfirehub.dashboard.repository.DashboardStatsRepository.AuditActiv
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.ExecutionRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedImportRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedPipelineRow;
+import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FeedOutcome;
 import com.smartfirehub.dataset.storage.DataStoreResolver;
 import com.smartfirehub.embedding.SourceHash;
 import com.smartfirehub.global.config.TransactionTemplateConfig;
@@ -28,7 +29,9 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -461,6 +464,9 @@ public class DashboardService {
       Clearance viewer,
       boolean includePipelines) {
 
+    // 고른 유형·상태를 읽을 조회와 조건으로 바꾼다 — 조건은 조회의 500건 상한보다 먼저 걸려야 한다(WD-1951)
+    FeedSelection selection = FeedSelection.of(typeFilter, severityFilter);
+
     // Build activity items from two sources:
     // 1. pipeline_execution — pipeline events
     // 2. audit_log — import events + dataset creation events
@@ -471,20 +477,20 @@ public class DashboardService {
     // ---- Pipeline executions ----
     // 조회 권한이 없으면 파이프라인 이름·실행 결과가 실린 이벤트를 싣지 않는다 — 질의도 하지 않는다(WD-272)
     List<ExecutionRow> executions = List.of();
-    if (includePipelines) {
-      executions = dashboardStatsRepository.findRecentExecutionsForFeed();
+    if (includePipelines && selection.readPipelines()) {
+      executions = dashboardStatsRepository.findRecentExecutionsForFeed(selection.outcome());
     }
 
-    // To determine if a FAILED pipeline has since been resolved (later COMPLETED execution exists)
-    // Build map: pipeline_id -> last execution status
-    Map<Long, String> latestStatusByPipeline =
+    // 실패의 해결 여부는 읽은 목록이 아니라 그 파이프라인의 실제 마지막 실행 상태로 정한다 — 목록은 조건·상한에 잘려 있다(WD-1951)
+    Set<Long> failedPipelineIds =
         executions.stream()
-            .collect(
-                Collectors.toMap(
-                    ExecutionRow::pipelineId,
-                    ExecutionRow::status,
-                    (existing, replacement) -> existing // keep first (most recent)
-                    ));
+            .filter(r -> "FAILED".equals(r.status()))
+            .map(ExecutionRow::pipelineId)
+            .collect(Collectors.toSet());
+    Map<Long, String> latestStatusByPipeline =
+        failedPipelineIds.isEmpty()
+            ? Map.of()
+            : dashboardStatsRepository.findLatestExecutionStatuses(failedPipelineIds);
 
     for (ExecutionRow r : executions) {
       String status = r.status();
@@ -533,8 +539,12 @@ public class DashboardService {
     // 이동할 화면도 없다. 예전 dashboard 분기는 그 행을 쓰는 곳이 없던 죽은 경로였다.
     // 보안 등급: 조회자가 볼 수 없는 데이터셋 유래 활동은 뺀다(조건 위치는 리포지토리 주석 참고).
     // 임시(TEMP) 데이터셋은 목록과 같은 기준으로 뺀다(WD-1528)
-    List<AuditActivityRow> auditItems =
-        dashboardStatsRepository.findDatasetAuditActivities(datasetAccessGuard.visibility(viewer));
+    List<AuditActivityRow> auditItems = List.of();
+    if (selection.readDatasets()) {
+      auditItems =
+          dashboardStatsRepository.findDatasetAuditActivities(
+              datasetAccessGuard.visibility(viewer), selection.importsOnly(), selection.outcome());
+    }
 
     for (AuditActivityRow r : auditItems) {
       // 리포지토리가 이미 삭제·비가시 데이터셋 행을 거르지만, 이름 없는 행은 내부 id 표기("dataset #53") 대신 감춘다(WD-1184)
@@ -588,51 +598,67 @@ public class DashboardService {
               ));
     }
 
-    // Apply filters
-    List<ActivityItem> filtered =
+    // 미해결(isResolved=false) 항목을 먼저, 그 안에서는 발생 시각 최신순
+    List<ActivityItem> sorted =
         allItems.stream()
-            .filter(
-                item -> {
-                  if (typeFilter != null
-                      && !typeFilter.isBlank()
-                      && !"ALL".equalsIgnoreCase(typeFilter)) {
-                    String entityType = item.entityType();
-                    boolean matches =
-                        typeFilter.equalsIgnoreCase(entityType)
-                            || (typeFilter.equalsIgnoreCase("PIPELINE")
-                                && "PIPELINE".equals(entityType))
-                            || (typeFilter.equalsIgnoreCase("DATASET")
-                                && "DATASET".equals(entityType))
-                            || (typeFilter.equalsIgnoreCase("IMPORT")
-                                && item.eventType().startsWith("IMPORT"));
-                    if (!matches) return false;
-                  }
-                  if (severityFilter != null
-                      && !severityFilter.isBlank()
-                      && !"ALL".equalsIgnoreCase(severityFilter)) {
-                    if (!severityFilter.equalsIgnoreCase(item.severity())) return false;
-                  }
-                  return true;
-                })
             .sorted(
-                // Unresolved (isResolved=false) items first, then by occurredAt desc
                 Comparator.comparingInt((ActivityItem i) -> i.isResolved() ? 1 : 0)
                     .thenComparing(Comparator.comparing(ActivityItem::occurredAt).reversed()))
             .collect(Collectors.toList());
 
-    int totalCount = filtered.size();
+    int totalCount = sorted.size();
     // page 는 상한이 없어 int 곱셈은 넘친다(음수 → 500, 0 으로 되감기 → 첫 페이지 반환).
     // long 으로 계산한 뒤 totalCount 로 잘라, 범위 밖 page 는 빈 목록·hasMore=false 가 되게 한다(WD-1939).
     int fromIndex = (int) Math.min((long) page * size, totalCount);
     int toIndex = (int) Math.min((long) fromIndex + size, totalCount);
 
-    List<ActivityItem> pageItems = filtered.subList(fromIndex, toIndex);
+    List<ActivityItem> pageItems = sorted.subList(fromIndex, toIndex);
 
     return new ActivityFeedResponse(
-        pageItems, totalCount, toIndex < totalCount, computeListVersion(filtered));
+        pageItems, totalCount, toIndex < totalCount, computeListVersion(sorted));
   }
 
   // ---- Helpers ----
+
+  /**
+   * 피드의 유형·상태 필터를 「어느 조회를 어떤 조건으로 부를지」로 바꾼 값(WD-1951). 빈 값·ALL 은 조건 없음이고 대소문자는 무시한다. 모르는 값은 어느 조회도
+   * 하지 않아 빈 목록이 된다.
+   *
+   * @param readPipelines 파이프라인 실행을 읽는지(조회 권한은 따로 본다)
+   * @param readDatasets 데이터셋 감사를 읽는지
+   * @param importsOnly 감사에서 임포트만 읽는지
+   * @param outcome 두 조회에 거는 결과 조건
+   */
+  private record FeedSelection(
+      boolean readPipelines, boolean readDatasets, boolean importsOnly, FeedOutcome outcome) {
+
+    private static final FeedSelection NOTHING =
+        new FeedSelection(false, false, false, FeedOutcome.ALL);
+
+    static FeedSelection of(String typeFilter, String severityFilter) {
+      FeedOutcome outcome =
+          switch (normalize(severityFilter)) {
+            case "ALL" -> FeedOutcome.ALL;
+            case "CRITICAL" -> FeedOutcome.FAILED;
+            case "INFO" -> FeedOutcome.NOT_FAILED;
+            default -> null; // WARNING 등 — 피드에 그 등급의 항목은 없다
+          };
+      if (outcome == null) {
+        return NOTHING;
+      }
+      return switch (normalize(typeFilter)) {
+        case "ALL" -> new FeedSelection(true, true, false, outcome);
+        case "PIPELINE" -> new FeedSelection(true, false, false, outcome);
+        case "DATASET" -> new FeedSelection(false, true, false, outcome);
+        case "IMPORT" -> new FeedSelection(false, true, true, outcome);
+        default -> NOTHING;
+      };
+    }
+
+    private static String normalize(String filter) {
+      return filter == null || filter.isBlank() ? "ALL" : filter.toUpperCase(Locale.ROOT);
+    }
+  }
 
   /**
    * 자르기 전 전체 목록의 지문을 만든다(WD-1391). 항목마다 「eventType|id|isResolved\n」 을 순서대로 이어 SHA-256 한 뒤 앞 16자(소문자

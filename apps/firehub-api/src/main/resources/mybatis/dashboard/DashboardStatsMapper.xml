@@ -88,6 +88,13 @@
     </constructor>
   </resultMap>
 
+  <resultMap id="pipelineStatus" type="com.smartfirehub.dashboard.repository.mybatis.DashboardStatsMapper$PipelineStatus">
+    <constructor>
+      <arg column="pipeline_id" javaType="java.lang.Long"/>
+      <arg column="status" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
   <!-- resource 는 별칭 없이 읽어 Tibero "RESOURCE" 라벨도 대소문자 무시로 매핑된다(AuditLogMapper 와 같다). -->
   <resultMap id="auditActivityRow" type="com.smartfirehub.dashboard.repository.DashboardStatsRepository$AuditActivityRow">
     <constructor>
@@ -330,6 +337,11 @@
            pipeline_execution.started_at
       FROM pipeline_execution
       JOIN pipeline ON pipeline_execution.pipeline_id = pipeline.id
+    <!-- 결과 조건은 상한보다 먼저 건다(WD-1951). -->
+    <where>
+      <if test="outcome.name() == 'FAILED'">pipeline_execution.status = 'FAILED'</if>
+      <if test="outcome.name() == 'NOT_FAILED'">pipeline_execution.status &lt;&gt; 'FAILED'</if>
+    </where>
      ORDER BY pipeline_execution.created_at DESC, pipeline_execution.id DESC
      <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.limitRows"><property name="n" value="500"/></include>
   </select>
@@ -349,8 +361,25 @@
        AND <include refid="alResource"/> = 'dataset'
        AND dataset.id IS NOT NULL AND <include refid="visible"/>
        AND dataset.origin_type &lt;&gt; 'TEMP'
+       <!-- 유형·결과 조건도 상한보다 먼저 건다(WD-1951). -->
+       <if test="importsOnly">AND audit_log.action_type = 'IMPORT'</if>
+       <if test="outcome.name() == 'FAILED'">AND audit_log.action_type = 'IMPORT' AND audit_log.result &lt;&gt; 'SUCCESS'</if>
+       <if test="outcome.name() == 'NOT_FAILED'">AND (audit_log.action_type = 'CREATE' OR audit_log.result = 'SUCCESS')</if>
      ORDER BY audit_log.action_time DESC, audit_log.id DESC
      <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.limitRows"><property name="n" value="500"/></include>
+  </select>
+
+  <!--
+    파이프라인마다 마지막 실행의 상태(WD-1951) — 생성 시각이 가장 늦은 것, 같으면 id 가 큰 것(jOOQ 와 같다). 위 latestExecution(MAX(id))과
+    기준이 다르다. 비활성 파이프라인도 담는다. 호출자는 빈 목록을 넘기지 않는다.
+  -->
+  <select id="selectLatestExecutionStatuses" resultMap="pipelineStatus">
+    SELECT ranked.pipeline_id, ranked.status
+      FROM (SELECT pe.pipeline_id, pe.status,
+                   ROW_NUMBER() OVER (PARTITION BY pe.pipeline_id ORDER BY pe.created_at DESC, pe.id DESC) AS rn
+              FROM pipeline_execution pe
+             WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="pe.pipeline_id"/></include>) ranked
+     WHERE ranked.rn = 1
   </select>
 
 </mapper>

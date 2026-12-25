@@ -7,6 +7,7 @@ import com.smartfirehub.dashboard.repository.DashboardStatsRepository.AuditActiv
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.ExecutionRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedImportRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedPipelineRow;
+import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FeedOutcome;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.RecentImportRow;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
@@ -21,7 +22,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * DashboardStatsRepository 계약 테스트 — 공개 메서드 20개 전부를 구현마다 하위 클래스로 실행한다(WD-485·WD-710). jOOQ·MyBatis 는
+ * DashboardStatsRepository 계약 테스트 — 공개 메서드 21개 전부를 구현마다 하위 클래스로 실행한다(WD-485·WD-710). jOOQ·MyBatis 는
  * PG, TiberoMyBatis 는 Tibero 실서버(두 계정 RLS)다.
  *
  * <p>무엇을: 홈 대시보드 집계는 테넌트 전체를 세므로 시험마다 새 테넌트 둘(A·B)을 만들어 값을 정확히 단언한다. 데이터셋 가시성 조각을 쓰는 12개 메서드는 모두 「안
@@ -254,7 +255,7 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     assertThat(recent.get(0))
         .isEqualTo(new RecentExecutionResponse(e6, prefix + "-p", "CANCELLED", BASE.minusHours(1)));
 
-    List<ExecutionRow> feed = inA(() -> repository().findRecentExecutionsForFeed());
+    List<ExecutionRow> feed = inA(() -> repository().findRecentExecutionsForFeed(FeedOutcome.ALL));
     assertThat(feed).extracting(ExecutionRow::id).containsExactly(e6, e5, e4, e3, e2, e1);
     assertThat(feed.get(3))
         .isEqualTo(
@@ -270,7 +271,7 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     assertThat(feed.get(0).startedAt()).isNull();
 
     assertThat(inB(() -> repository().findRecentExecutions())).hasSize(1);
-    assertThat(inB(() -> repository().findRecentExecutionsForFeed())).hasSize(1);
+    assertThat(inB(() -> repository().findRecentExecutionsForFeed(FeedOutcome.ALL))).hasSize(1);
   }
 
   // ---- 일자별 실행 수 ----
@@ -458,7 +459,11 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     imported(h, LocalDateTime.of(2026, 3, 2, 10, 0, 0)); // 안 보이는 등급
     audit("IMPORT", "dataset", "999999999999", LocalDateTime.of(2026, 3, 2, 11, 0, 0));
     audit("IMPORT", "dataset", "abc", LocalDateTime.of(2026, 3, 2, 12, 0, 0));
-    audit("CREATE", "dataset", String.valueOf(v), LocalDateTime.of(2026, 3, 2, 13, 0, 0)); // CREATE — 이제 추이에 센다(WD-1567)
+    audit(
+        "CREATE",
+        "dataset",
+        String.valueOf(v),
+        LocalDateTime.of(2026, 3, 2, 13, 0, 0)); // CREATE — 이제 추이에 센다(WD-1567)
     audit("IMPORT", "pipeline", String.valueOf(v), LocalDateTime.of(2026, 3, 2, 13, 0, 0));
     imported(v, LocalDateTime.of(2026, 2, 28, 23, 59, 59)); // 시작 전
     long b = fx.createDataset(tenantB, fx.datasetCreator(), prefix + "-b", null);
@@ -477,7 +482,8 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
   // ---- 활동 피드 감사 이벤트 ----
 
   @Test
-  @DisplayName("피드 감사 이벤트는 데이터셋 임포트·생성만 최신순(같으면 id 내림차순)으로, 안 보이는 데이터셋과 데이터셋 행이 없는 이력(삭제·비숫자)은 빼고, 임시(WD-1528) 데이터셋도 뺀다")
+  @DisplayName(
+      "피드 감사 이벤트는 데이터셋 임포트·생성만 최신순(같으면 id 내림차순)으로, 안 보이는 데이터셋과 데이터셋 행이 없는 이력(삭제·비숫자)은 빼고, 임시(WD-1528) 데이터셋도 뺀다")
   void datasetAuditActivities() {
     long v = dataset("-v", false);
     long h = dataset("-h", true);
@@ -497,7 +503,8 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     long b = fx.createDataset(tenantB, fx.datasetCreator(), prefix + "-b", null);
     audit(tenantB, "IMPORT", "dataset", String.valueOf(b), BASE.plusHours(9), null);
 
-    List<AuditActivityRow> visible = inA(() -> repository().findDatasetAuditActivities(rank2()));
+    List<AuditActivityRow> visible =
+        inA(() -> repository().findDatasetAuditActivities(rank2(), false, FeedOutcome.ALL));
     assertThat(visible).extracting(AuditActivityRow::id).containsExactly(vCreate, vImport);
     assertThat(visible).extracting(AuditActivityRow::id).doesNotContain(tCreate, tImport);
     assertThat(visible.get(0))
@@ -514,12 +521,116 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
                 v));
 
     // 임시(TEMP) 행이 새면 가장 늦은 시각(+5·+6시)이라 맨 앞에 올라온다 — 이 exact 목록이 WD-1528 제외를 함께 증명한다
-    assertThat(inA(() -> repository().findDatasetAuditActivities(ALL)))
+    assertThat(inA(() -> repository().findDatasetAuditActivities(ALL, false, FeedOutcome.ALL)))
         .extracting(AuditActivityRow::id)
         .containsExactly(hImport, vCreate, vImport);
-    assertThat(inA(() -> repository().findDatasetAuditActivities(none()))).isEmpty();
-    assertThat(inB(() -> repository().findDatasetAuditActivities(ALL)))
+    assertThat(inA(() -> repository().findDatasetAuditActivities(none(), false, FeedOutcome.ALL)))
+        .isEmpty();
+    assertThat(inB(() -> repository().findDatasetAuditActivities(ALL, false, FeedOutcome.ALL)))
         .extracting(AuditActivityRow::datasetName)
         .containsExactly(prefix + "-b");
+  }
+
+  // ---- 피드 유형·결과 조건과 마지막 상태(WD-1951) ----
+
+  @Test
+  @DisplayName("피드 실행의 결과 조건: FAILED 는 실패만, NOT_FAILED 는 그 밖의 모든 상태를 최신순으로 돌려준다 (WD-1951)")
+  void feedExecutions_filterByOutcome() {
+    long p = fx.createPipeline(tenantA, prefix + "-p", true);
+    long done = exec(p, "COMPLETED", BASE.minusHours(4));
+    long failed = exec(p, "FAILED", BASE.minusHours(3));
+    long running = exec(p, "RUNNING", BASE.minusHours(2));
+    long cancelled = exec(p, "CANCELLED", BASE.minusHours(1));
+    long pb = fx.createPipeline(tenantB, prefix + "-pb", true);
+    exec(pb, "FAILED", BASE);
+
+    assertThat(inA(() -> repository().findRecentExecutionsForFeed(FeedOutcome.FAILED)))
+        .extracting(ExecutionRow::id)
+        .containsExactly(failed);
+    assertThat(inA(() -> repository().findRecentExecutionsForFeed(FeedOutcome.NOT_FAILED)))
+        .extracting(ExecutionRow::id)
+        .containsExactly(cancelled, running, done);
+  }
+
+  @Test
+  @DisplayName("결과 조건은 500건 상한보다 먼저 걸려, 성공 501건 뒤에 밀린 실패도 FAILED 로 조회된다 (WD-1951)")
+  void feedExecutions_failedBeyondCap() {
+    long p = fx.createPipeline(tenantA, prefix + "-p", true);
+    long failed = exec(p, "FAILED", BASE.minusDays(1));
+    for (int i = 0; i < 501; i++) {
+      exec(p, "COMPLETED", BASE.plusSeconds(i));
+    }
+
+    assertThat(inA(() -> repository().findRecentExecutionsForFeed(FeedOutcome.ALL)))
+        .hasSize(500)
+        .extracting(ExecutionRow::id)
+        .doesNotContain(failed);
+    assertThat(inA(() -> repository().findRecentExecutionsForFeed(FeedOutcome.FAILED)))
+        .extracting(ExecutionRow::id)
+        .containsExactly(failed);
+  }
+
+  @Test
+  @DisplayName("피드 감사의 유형·결과 조건: 실패는 보이는 임포트 실패만, 실패 아님은 임포트 성공·생성, importsOnly 는 임포트만 (WD-1951)")
+  void datasetAuditActivities_filterByTypeAndOutcome() {
+    long v = dataset("-v", false);
+    long h = dataset("-h", true);
+    long ok = imported(v, BASE);
+    long bad = importFailed(v, BASE.plusHours(1));
+    long created = audit("CREATE", "dataset", String.valueOf(v), BASE.plusHours(2));
+    importFailed(h, BASE.plusHours(3)); // 안 보이는 등급
+
+    assertThat(audits(false, FeedOutcome.FAILED)).containsExactly(bad);
+    assertThat(audits(false, FeedOutcome.NOT_FAILED)).containsExactly(created, ok);
+    assertThat(audits(true, FeedOutcome.ALL)).containsExactly(bad, ok);
+    assertThat(audits(true, FeedOutcome.FAILED)).containsExactly(bad);
+    assertThat(audits(true, FeedOutcome.NOT_FAILED)).containsExactly(ok);
+  }
+
+  /** rank 2 자격으로 테넌트 A 의 피드 감사 행 id 를 조건대로 읽는다. */
+  private List<Long> audits(boolean importsOnly, FeedOutcome outcome) {
+    return inA(() -> repository().findDatasetAuditActivities(rank2(), importsOnly, outcome))
+        .stream()
+        .map(AuditActivityRow::id)
+        .toList();
+  }
+
+  @Test
+  @DisplayName("감사 조건도 500건 상한보다 먼저 걸려, 뒤에 밀린 임포트 실패가 FAILED 로 조회된다 (WD-1951)")
+  void datasetAuditActivities_failedBeyondCap() {
+    long v = dataset("-v", false);
+    long bad = importFailed(v, BASE.minusDays(1));
+    for (int i = 0; i < 501; i++) {
+      if (i % 2 == 0) {
+        imported(v, BASE.plusSeconds(i));
+      } else {
+        audit("CREATE", "dataset", String.valueOf(v), BASE.plusSeconds(i));
+      }
+    }
+
+    assertThat(audits(false, FeedOutcome.ALL)).hasSize(500).doesNotContain(bad);
+    assertThat(audits(false, FeedOutcome.FAILED)).containsExactly(bad);
+  }
+
+  @Test
+  @DisplayName("파이프라인별 마지막 상태는 생성 시각이 가장 늦은 실행(같으면 큰 id)이고, 요청한 자기 테넌트 파이프라인만 담는다 (WD-1951)")
+  void latestExecutionStatuses_byCreatedAtThenId() {
+    // pA: 생성 시각이 가장 늦은 실행이 id 는 더 작다 → 그것이 이긴다.
+    long pA = fx.createPipeline(tenantA, prefix + "-pa", true);
+    exec(pA, "COMPLETED", BASE);
+    exec(pA, "FAILED", BASE.minusHours(1));
+    // pB: 같은 시각 → 큰 id. 비활성 파이프라인도 포함한다.
+    long pB = fx.createPipeline(tenantA, prefix + "-pb", false);
+    exec(pB, "COMPLETED", BASE);
+    exec(pB, "RUNNING", BASE);
+    long noExec = fx.createPipeline(tenantA, prefix + "-pn", true);
+    long notAsked = fx.createPipeline(tenantA, prefix + "-po", true);
+    exec(notAsked, "FAILED", BASE);
+    long other = fx.createPipeline(tenantB, prefix + "-px", true);
+    exec(other, "FAILED", BASE);
+
+    assertThat(inA(() -> repository().findLatestExecutionStatuses(List.of(pA, pB, noExec, other))))
+        .isEqualTo(Map.of(pA, "COMPLETED", pB, "RUNNING"));
+    assertThat(inA(() -> repository().findLatestExecutionStatuses(List.of()))).isEmpty();
   }
 }

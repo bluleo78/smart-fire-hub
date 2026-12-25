@@ -212,6 +212,22 @@ class DashboardPipelineVisibilityTest extends IntegrationTestBase {
     assertThat(pipelineOnly.totalCount()).isZero();
   }
 
+  /** 활동 피드: 권한이 없으면 「실패」 필터에도 파이프라인 실패는 없고 임포트 실패만 나온다(WD-1951). */
+  @Test
+  void activity_failedFilterWithoutPipelineRead_showsImportFailuresOnly() {
+    authenticateWith("dataset:read");
+    dsl.execute(
+        "insert into audit_log (user_id, username, action_type, resource, resource_id, result,"
+            + " action_time) select user_id, username, action_type, resource, resource_id,"
+            + " 'FAILURE', action_time from audit_log where action_type = 'IMPORT'");
+
+    ActivityFeedResponse critical = dashboardService.getActivityFeed(null, "CRITICAL", 0, 100);
+
+    assertThat(critical.items())
+        .extracting(ActivityItem::eventType)
+        .containsExactly("IMPORT_FAILED");
+  }
+
   /** 활동 피드: 권한이 있으면 파이프라인 이벤트가 실린다. */
   @Test
   void activity_withPipelineRead_includesPipelineEvents() {
