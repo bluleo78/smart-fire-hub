@@ -214,6 +214,31 @@ public final class TenantRlsTestSupport {
         userId);
   }
 
+  /**
+   * 현재 테넌트에 시험 전용 역할을 만들어 {@code permissionCode} 를 잇고 사용자에게 준다(WD-2015). {@link
+   * #createActiveTenant} 는 역할을 심지 않아 {@link #grantAdminRole} 로는 권한이 생기지 않는다.
+   *
+   * <p>{@code role}·{@code role_permission}·{@code user_role} 은 RLS 대상이라 테넌트 컨텍스트가 있는 트랜잭션 안에서 불러야
+   * 한다. 정리는 {@link #deleteRbacCascade} 가 맡는다.
+   */
+  public static void grantPermission(DSLContext dsl, Long userId, String permissionCode) {
+    Long roleId =
+        (Long)
+            dsl.fetchValue(
+                "insert into role (name) values (?) returning id", "PERM-" + nextTenantId());
+    dsl.execute(
+        "insert into role_permission (role_id, permission_id)"
+            + " select ?, id from permission where code = ?",
+        roleId,
+        permissionCode);
+    dsl.execute("insert into user_role (user_id, role_id) values (?, ?)", userId, roleId);
+  }
+
+  /** 현재 테넌트에서 사용자에게 준 역할을 모두 거둔다(WD-2015). {@link #grantPermission} 처럼 테넌트 트랜잭션 안에서 부른다. */
+  public static void revokeRoles(DSLContext dsl, Long userId) {
+    dsl.execute("delete from user_role where user_id = ?", userId);
+  }
+
   /** 위에서 만든 사용자를 지운다. 자식 행이 남아 있으면 FK 때문에 실패하므로 도메인 정리 뒤에 부른다. */
   public static void deleteUser(DSLContext dsl, Long userId) {
     if (userId != null) {

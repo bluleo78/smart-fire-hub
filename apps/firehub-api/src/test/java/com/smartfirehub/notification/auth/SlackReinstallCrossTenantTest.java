@@ -69,6 +69,9 @@ class SlackReinstallCrossTenantTest extends IntegrationTestBase {
     userB = TenantRlsTestSupport.insertUser(dsl, "slackxtb");
     TenantRlsTestSupport.insertActiveMembership(dsl, userA, tenantA);
     TenantRlsTestSupport.insertActiveMembership(dsl, userB, tenantB);
+    // 콜백이 연결 시점의 설치 권한을 다시 보므로(WD-2015), B 의 설치자는 그 권한이 있어야 팀 충돌(409)까지 간다.
+    inTenantFixture(
+        tenantB, () -> TenantRlsTestSupport.grantPermission(dsl, userB, "notification:admin"));
     // team_id 는 전역 유니크이고 테스트 DB 는 다른 워크트리와 공유하므로 고유 접미사가 필요하다.
     teamId = "T-XTENANT-" + TenantRlsTestSupport.nextTenantId();
   }
@@ -78,6 +81,7 @@ class SlackReinstallCrossTenantTest extends IntegrationTestBase {
     // 본인이 만든 행만 지운다. 기본 테넌트(1)는 절대 건드리지 않는다 — 공유 테스트 DB 다.
     inTenantFixture(tenantA, () -> TenantRlsTestSupport.deleteChannelCascade(dsl, tenantA));
     inTenantFixture(tenantB, () -> TenantRlsTestSupport.deleteChannelCascade(dsl, tenantB));
+    inTenantFixture(tenantB, () -> TenantRlsTestSupport.deleteRbacCascade(dsl, tenantB));
     TenantRlsTestSupport.deleteTenants(dsl, tenantA, tenantB);
     TenantRlsTestSupport.deleteMembership(dsl, userA);
     TenantRlsTestSupport.deleteMembership(dsl, userB);

@@ -4,6 +4,7 @@ import com.smartfirehub.global.security.RequirePermission;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.OAuthStateService;
+import com.smartfirehub.notification.auth.OAuthStateService.ConnectionDenial;
 import com.smartfirehub.notification.auth.SlackOAuthService;
 import com.smartfirehub.notification.repository.OAuthStateRepository.ConsumedState;
 import java.util.Map;
@@ -27,6 +28,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/oauth/slack")
 public class SlackOAuthController {
 
+  /** 슬랙 워크스페이스 설치에 필요한 권한 — 인증 URL 발급과 공개 콜백이 함께 쓴다(WD-2015). */
+  static final String INSTALL_PERMISSION = "notification:admin";
+
   private final SlackOAuthService slackOAuthService;
   private final OAuthStateService oAuthStateService;
 
@@ -48,7 +52,7 @@ public class SlackOAuthController {
    * @return {"url": "https://slack.com/oauth/v2/authorize?..."} 또는 400 (자격증명 미설정)
    */
   @GetMapping("/auth-url")
-  @RequirePermission("notification:admin")
+  @RequirePermission(INSTALL_PERMISSION)
   public ResponseEntity<Map<String, String>> authUrl(Authentication authentication) {
     // OAuth 자격증명 미설정 시 빈 client_id로 OAuth 흐름이 시작되는 것을 사전 차단
     if (!slackOAuthService.isConfigured()) {
@@ -74,7 +78,8 @@ public class SlackOAuthController {
    * @param code Slack에서 전달한 authorization_code (동의를 취소하면 없다)
    * @param state CSRF 방어용 state (OAuthStateService.issue로 발급)
    * @param error 제공자가 돌려보낸 오류 코드 (예: 동의 취소 access_denied) — 있으면 code 대신 온다
-   * @return 200 HTML (결과 알림·창 닫기 스크립트 포함) 또는 400 (유효하지 않은 state, code·state 누락), 403 (계정 비활성)
+   * @return 200 HTML (결과 알림·창 닫기 스크립트 포함) 또는 400 (유효하지 않은 state, code·state 누락), 403 (연결 시작 뒤 계정
+   *     비활성·워크스페이스 이용 불가·설치 권한 없음)
    */
   @GetMapping("/callback")
   public ResponseEntity<String> callback(
@@ -102,8 +107,11 @@ public class SlackOAuthController {
     }
 
     long installedByUserId = consumed.get().userId();
-    if (oAuthStateService.isAccountDeactivated(installedByUserId)) {
-      return OAuthCallbackPage.accountDeactivated(ChannelType.SLACK);
+    // 공개 경로라 인터셉터의 확인을 받지 않는다. 연결을 시작한 뒤 소속·권한을 잃었으면 토큰 교환 전에 거절한다(WD-2015).
+    Optional<ConnectionDenial> denial =
+        oAuthStateService.findConnectionDenial(consumed.get(), INSTALL_PERMISSION);
+    if (denial.isPresent()) {
+      return OAuthCallbackPage.denied(ChannelType.SLACK, denial.get());
     }
 
     // 인증 필터를 거치지 않는 경로라 테넌트 컨텍스트가 없다. state 가 실어 온 테넌트(V106 [R7])로

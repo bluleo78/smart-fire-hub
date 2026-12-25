@@ -1,6 +1,9 @@
 package com.smartfirehub.notification.auth;
 
+import com.smartfirehub.global.security.MemberEligibility;
+import com.smartfirehub.global.security.PermissionChecker;
 import com.smartfirehub.global.security.PermissionInterceptor;
+import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.repository.OAuthStateRepository;
 import com.smartfirehub.user.repository.UserRepository;
@@ -19,6 +22,9 @@ import org.springframework.stereotype.Service;
  *
  * <p>채널 연결은 GET 두 번(인증 URL 발급·콜백)으로 끝나 {@link PermissionInterceptor} 의 비활성 계정 쓰기 차단을 지나간다. 그래서 두
  * 흐름이 함께 쓰는 여기서 계정 활성 여부를 본다(WD-2000 리뷰 후속).
+ *
+ * <p>콜백은 공개 경로라 인터셉터의 권한·소속 확인도 받지 않는다. 연결을 시작한 뒤 소속·권한을 잃은 사용자를 콜백에서 가려낼 수 있게 거절 까닭 판정도 여기
+ * 둔다(WD-2015).
  */
 @Service
 public class OAuthStateService {
@@ -27,10 +33,28 @@ public class OAuthStateService {
   private static final SecureRandom RNG = new SecureRandom();
   private final OAuthStateRepository repo;
   private final UserRepository userRepository;
+  private final MemberEligibility memberEligibility;
+  private final PermissionChecker permissionChecker;
 
-  public OAuthStateService(OAuthStateRepository repo, UserRepository userRepository) {
+  public OAuthStateService(
+      OAuthStateRepository repo,
+      UserRepository userRepository,
+      MemberEligibility memberEligibility,
+      PermissionChecker permissionChecker) {
     this.repo = repo;
     this.userRepository = userRepository;
+    this.memberEligibility = memberEligibility;
+    this.permissionChecker = permissionChecker;
+  }
+
+  /** 콜백의 채널 연결을 거절하는 까닭(WD-2015). 까닭마다 안내 문구가 달라 가른다. */
+  public enum ConnectionDenial {
+    /** 계정이 비활성이다. */
+    ACCOUNT_DEACTIVATED,
+    /** 이 워크스페이스의 ACTIVE 멤버가 아니다(정지·제거·워크스페이스 정지). */
+    NOT_ACTIVE_MEMBER,
+    /** 소속은 정상인데 이 워크스페이스에서 요구 권한이 없다. */
+    NO_PERMISSION
   }
 
   /**
@@ -41,7 +65,7 @@ public class OAuthStateService {
    * @return redirect_uri에 포함할 state 문자열
    */
   public String issue(long userId, ChannelType channelType) {
-    if (isAccountDeactivated(userId)) {
+    if (userRepository.isDeactivated(userId)) {
       throw PermissionInterceptor.accountDeactivated();
     }
     byte[] bytes = new byte[32];
@@ -64,10 +88,30 @@ public class OAuthStateService {
   }
 
   /**
-   * state 를 발급받은 계정이 지금 비활성인지. state 는 10분 동안 유효해 발급 뒤 비활성화된 계정의 콜백이 올 수 있으므로, 콜백은 연결을 저장하기 전에 이것을
-   * 본다.
+   * 소비한 state 의 사용자가 지금도 그 워크스페이스에서 채널을 연결할 수 있는지 본다(WD-2015). 판정 순서는 계정 비활성 → ACTIVE 멤버 아님 → 권한
+   * 없음이다.
+   *
+   * <p>콜백에는 테넌트 컨텍스트가 없고 권한 조회는 RLS 대상이라, 판정 전체를 state 의 테넌트 안에서 한다.
+   *
+   * @param state 소비한 state
+   * @param requiredPermission 연결에 필요한 권한 코드. null 이면 권한을 보지 않는다
+   * @return 거절 까닭, 연결해도 되면 empty
    */
-  public boolean isAccountDeactivated(long userId) {
-    return userRepository.isDeactivated(userId);
+  public Optional<ConnectionDenial> findConnectionDenial(
+      OAuthStateRepository.ConsumedState state, String requiredPermission) {
+    return TenantContext.runScopedGet(
+        state.tenantId(),
+        // 계정·소속을 먼저 본다 — 정지·제거된 사람에게 「권한이 없다」고 안내하지 않게.
+        // default 없는 switch 식이라 MemberState 에 상태가 늘면 컴파일이 깨진다(허용으로 새지 않게).
+        () ->
+            switch (memberEligibility.memberState(state.userId(), state.tenantId())) {
+              case ACCOUNT_DEACTIVATED -> Optional.of(ConnectionDenial.ACCOUNT_DEACTIVATED);
+              case NOT_ACTIVE_MEMBER -> Optional.of(ConnectionDenial.NOT_ACTIVE_MEMBER);
+              case ACTIVE ->
+                  requiredPermission == null
+                          || permissionChecker.hasPermission(state.userId(), requiredPermission)
+                      ? Optional.empty()
+                      : Optional.of(ConnectionDenial.NO_PERMISSION);
+            });
   }
 }
