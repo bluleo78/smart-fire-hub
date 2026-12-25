@@ -1,7 +1,9 @@
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 
+import { PendingButton } from '../../../components/PendingButton';
 import { Button } from '../../../components/ui/button';
 import { Card } from '../../../components/ui/card';
+import { ignoreEnterRepeat } from '../../../lib/ignoreEnterRepeat';
 import type { ImportValidateResponse, ValidationErrorDetail } from '../../../types/dataImport';
 import { ValidationErrorTable } from './ValidationErrorTable';
 
@@ -46,11 +48,14 @@ export function ImportValidationSection({
     <div className="space-y-2">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold">검증</h3>
-        <Button
+        {/* 검증 중 잠금은 pending 으로 — disabled 로 잠그면 누른 버튼의 초점이 빠진다. 초점이 남으므로 Enter 자동 반복은 버린다 (WD-2012) */}
+        <PendingButton
           variant="outline"
           size="sm"
+          pending={isValidating}
           onClick={onValidate}
-          disabled={isValidating || isPreviewing || hasUnmappedRequired || !hasAnyMapping}
+          onKeyDown={ignoreEnterRepeat}
+          disabled={isPreviewing || hasUnmappedRequired || !hasAnyMapping}
         >
           {isValidating ? (
             <>
@@ -60,7 +65,7 @@ export function ImportValidationSection({
           ) : (
             '검증'
           )}
-        </Button>
+        </PendingButton>
       </div>
 
       {/*

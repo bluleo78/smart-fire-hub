@@ -1,8 +1,11 @@
 import { AlertTriangle, Loader2 } from 'lucide-react';
+import { useRef } from 'react';
 
+import { PendingButton } from '../../../components/PendingButton';
 import { Button } from '../../../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
 import { InlineBanner } from '../../../components/ui/inline-banner';
+import { ignoreEnterRepeat } from '../../../lib/ignoreEnterRepeat';
 import type { DatasetColumnResponse } from '../../../types/dataset';
 import { useImportDialog } from '../hooks/useImportDialog';
 import { FileUploadZone } from './FileUploadZone';
@@ -22,6 +25,16 @@ interface ImportMappingDialogProps {
 }
 
 export function ImportMappingDialog(props: ImportMappingDialogProps) {
+  const importButtonRef = useRef<HTMLButtonElement>(null);
+  // 3단계로 넘어가면 초점을 지키던 「임포트」가 사라진다. 초점이 있는 채로 지우면 화면을 바꾸는 도중에 높이가 다시 계산돼
+  // 낮은 화면에서 대화상자 스크롤이 위로 튀고 「확인」이 가려진다(WD-1152) — 먼저 대화상자 틀로 옮긴다 (WD-2012)
+  const leaveImportButton = () => {
+    const button = importButtonRef.current;
+    if (button && document.activeElement === button) {
+      button.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+    }
+  };
+
   const {
     step,
     previewData,
@@ -85,8 +98,9 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
               <ImportSheetSelector
                 sheets={previewData.sheets}
                 sheetName={previewData.sheetName}
-                // 검증 중에도 잠근다 — 검증 응답이 시트를 바꾼 뒤에 도착해 새 시트 화면에 이전 시트 결과가 섞이지 않게 한다
-                disabled={status.isPreviewing || status.isValidating}
+                // 검증 중에도 잠근다 — 검증 응답이 시트를 바꾼 뒤에 도착해 새 시트 화면에 이전 시트 결과가 섞이지 않게 한다.
+                // 임포트를 올리는 중에도 잠근다 — 이미 보낸 요청과 다른 시트가 화면에 보이지 않게 한다 (WD-2012)
+                disabled={status.isPreviewing || status.isValidating || status.isUploading}
                 onSheetChange={handlers.sheetChange}
                 // 빈 시트에는 초점을 받을 「컬럼 매핑」 제목이 없어 선택 상자가 대신 받는다 (WD-1995)
                 focusOnMount={derived.isSheetEmpty}
@@ -108,12 +122,16 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
                     getAvailableDatasetColumns={derived.getAvailableDatasetColumns}
                     unmappableColumns={derived.unmappableColumns}
                     onMappingChange={handlers.mappingChange}
+                    // 검증 중에 고치면 옛 매핑의 결과가 고친 매핑의 결과로 보이고, 올리는 중에 고치면 보낸 것과 어긋난다 (WD-2012)
+                    disabled={status.isValidating || status.isUploading}
                   />
 
                   <ImportModeSelector
                     importMode={importMode}
                     hasPrimaryKey={derived.hasPrimaryKey}
                     onModeChange={setImportMode}
+                    // 모드는 검증 결과에 영향이 없어 올리는 중에만 잠근다 (WD-2012)
+                    disabled={status.isUploading}
                   />
 
                   <ImportSamplePreview
@@ -153,8 +171,16 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
                * hasUnmappedRequired만으로는 이 상태를 막지 못한다.
                * isPreviewing이면 임포트 불가 — 시트를 바꿔 미리보기를 다시 받는 동안 누르면 바뀌기 전 시트·매핑으로
                * 가져오기가 시작된다(WD-253).
+               * 올리는 중과 유효 0행은 pending(aria-disabled)으로 잠근다 — 둘 다 초점이 이 버튼에 있는 채로 시작될 수 있어
+               * (검증을 기다리며 옮겨 온 초점) disabled 로 잠그면 초점을 잃는다. 초점이 남으므로 Enter 자동 반복은 버린다 (WD-2012)
                */}
-              <Button onClick={handlers.import} disabled={derived.hasUnmappedRequired || !derived.hasAnyMapping || status.isUploading || status.isPreviewing || (validationResult !== null && validationResult.validRows === 0)}>
+              <PendingButton
+                ref={importButtonRef}
+                pending={status.isUploading || validationResult?.validRows === 0}
+                onClick={() => handlers.import(leaveImportButton)}
+                onKeyDown={ignoreEnterRepeat}
+                disabled={derived.hasUnmappedRequired || !derived.hasAnyMapping || status.isPreviewing}
+              >
                 {status.isUploading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -163,7 +189,7 @@ export function ImportMappingDialog(props: ImportMappingDialogProps) {
                 ) : (
                   '임포트'
                 )}
-              </Button>
+              </PendingButton>
             </div>
           </>
         )}

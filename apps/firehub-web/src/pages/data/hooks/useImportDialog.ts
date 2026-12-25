@@ -100,7 +100,7 @@ interface UseImportDialogReturn {
     /** index: 파일 열 위치(0부터) — 이름이 같은(빈) 열이 여럿이어도 한 행만 바뀌게 위치로 고른다 (WD-369) */
     mappingChange: (index: number, datasetColumn: string | null) => void;
     validate: () => void;
-    import: () => void;
+    import: (onBeforeProgress?: () => void) => void;
     close: () => void;
   };
   derived: {
@@ -266,7 +266,8 @@ export function useImportDialog({
   /**
    * 시트 선택 변경(WD-253) — 같은 파일로 고른 시트의 미리보기를 다시 받아 매핑·샘플을 갈아 끼운다.
    * 2단계는 그대로 두고(setStep 호출 안 함) 내용만 바꾼다. 매핑은 previewData 효과가 새 추천값으로 초기화한다.
-   * 검증 중에는 선택 상자가 잠겨 있어(ImportMappingDialog) 늦게 온 이전 시트의 검증 결과가 새 시트 화면에 섞이지 않는다.
+   * 검증·임포트를 올리는 중에는 선택 상자가 잠겨 있어(ImportMappingDialog) 늦게 온 이전 시트의 검증 결과가 새 시트 화면에 섞이지 않고,
+   * 보낸 임포트 요청과 다른 시트가 화면에 보이지 않는다 (WD-2012).
    */
   const handleSheetChange = async (sheetName: string) => {
     if (!selectedFile || sheetName === previewData?.sheetName) return;
@@ -331,7 +332,8 @@ export function useImportDialog({
     }
   };
 
-  const handleImport = async () => {
+  /** onBeforeProgress: 진행 화면(3단계)으로 바꾸기 직전에 부른다 — 사라질 2단계에서 초점을 미리 옮기는 자리 (WD-2012) */
+  const handleImport = async (onBeforeProgress?: () => void) => {
     if (!selectedFile) return;
     try {
       // 미리보기·검증과 같은 시트를 가져오도록 마지막 미리보기의 sheetName 을 함께 보낸다 (WD-253)
@@ -347,6 +349,7 @@ export function useImportDialog({
         return;
       }
       setJobId(result.jobId);
+      onBeforeProgress?.();
       setStep(3);
     } catch (error) {
       if (axios.isAxiosError(error) && error.response?.status === 409) {

@@ -5,6 +5,7 @@ import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
 import { expectNoOuterScroll, wheelUntilInViewport } from '../../fixtures/dialog.fixture';
+import { DUPLICATE_WINDOW_MS, holdApi } from '../../fixtures/hold-api';
 import { readFocusStyle } from '../../fixtures/keyboard-focus';
 
 /**
@@ -344,6 +345,10 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
     await expect(banner).toBeHidden();
   });
 
+  /** 검증 성공 응답 — 오류가 없어 결과 안에 초점 받을 요소가 없다 */
+  const VALIDATE_OK = { sampleSize: 2, validRows: 2, errorRows: 0, sampled: true, errors: [] };
+  const VALIDATE_PATH = `/api/v1/datasets/${DATASET_ID}/imports/validate`;
+
   test('WD-1995 내용 있는 시트끼리 바꾸면 포커스가 시트 선택 상자로 돌아오고, 검증은 포커스를 거기로 끌어가지 않는다', async ({
     authenticatedPage: page,
   }) => {
@@ -352,9 +357,7 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
       { name: '일월', preview: createPreviewResponse() },
       { name: '이월', preview: createPreviewResponse() },
     );
-    await mockApi(page, 'POST', `/api/v1/datasets/${DATASET_ID}/imports/validate`, {
-      sampleSize: 2, validRows: 2, errorRows: 0, sampled: true, errors: [],
-    });
+    await mockApi(page, 'POST', VALIDATE_PATH, VALIDATE_OK);
     await expect(dialog.getByRole('heading', { name: '컬럼 매핑' })).toBeFocused();
 
     await select.click();
@@ -368,6 +371,134 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
     await expect(dialog.getByText(/샘플 2행 검사 결과/)).toBeVisible();
     await expect(select).toBeEnabled();
     await expect(select).not.toBeFocused();
+  });
+
+  const IMPORT_PATH = `/api/v1/datasets/${DATASET_ID}/imports`;
+  const IMPORT_FAILURE = { status: 500, message: '임포트 실패' };
+
+  /** 시트 두 장짜리 파일로 2단계에 들어와 진입 초점이 자리 잡을 때까지 기다린다 (WD-2012) */
+  async function openTwoSheetMapping(page: import('@playwright/test').Page) {
+    const { dialog, select } = await uploadTwoSheets(
+      page,
+      { name: '일월', preview: createPreviewResponse() },
+      { name: '이월', preview: createPreviewResponse() },
+    );
+    await expect(dialog.getByRole('heading', { name: '컬럼 매핑' })).toBeFocused();
+    return {
+      dialog,
+      select,
+      // 진행 중에는 이름이 「검증 중...」「임포트 중...」으로 바뀌므로 두 이름을 함께 잡는다
+      validate: dialog.getByRole('button', { name: /^검증( 중\.\.\.)?$/ }),
+      importButton: dialog.getByRole('button', { name: /^임포트( 중\.\.\.)?$/ }),
+      cancel: dialog.getByRole('button', { name: '취소' }),
+    };
+  }
+
+  test('WD-2012 「검증」을 Enter 로 누르면 도는 동안과 끝난 뒤에도 초점이 버튼에 있다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { dialog, validate, cancel } = await openTwoSheetMapping(page);
+    const request = await holdApi(page, 'POST', VALIDATE_PATH, 200, VALIDATE_OK);
+
+    await validate.focus();
+    await page.keyboard.press('Enter');
+    await expect(validate).toHaveAttribute('aria-disabled', 'true');
+    await expect(validate).toBeFocused();
+
+    request.release();
+    await expect(dialog.getByText(/샘플 2행 검사 결과/)).toBeVisible();
+    await expect(validate).toBeFocused();
+    // 결과 안에 초점 받을 요소가 없으므로 Tab 은 바로 푸터의 「취소」로 간다
+    await page.keyboard.press('Tab');
+    await expect(cancel).toBeFocused();
+  });
+
+  test('WD-2012 검증 중에 옮긴 초점은 끝난 뒤에도 그대로 둔다', async ({ authenticatedPage: page }) => {
+    const { dialog, select, validate, cancel } = await openTwoSheetMapping(page);
+    const request = await holdApi(page, 'POST', VALIDATE_PATH, 200, VALIDATE_OK);
+
+    await validate.focus();
+    await page.keyboard.press('Enter');
+    await expect(validate).toHaveAttribute('aria-disabled', 'true');
+    await cancel.focus();
+
+    request.release();
+    await expect(dialog.getByText(/샘플 2행 검사 결과/)).toBeVisible();
+    await expect(select).toBeEnabled();
+    await expect(cancel).toBeFocused();
+  });
+
+  test('WD-2012 임포트가 실패해도 초점이 「임포트」에 남고 시트 선택 상자로 가지 않는다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { select, importButton } = await openTwoSheetMapping(page);
+    const request = await holdApi(page, 'POST', IMPORT_PATH, 500, IMPORT_FAILURE);
+
+    await importButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(importButton).toHaveAttribute('aria-disabled', 'true');
+    await expect(importButton).toBeFocused();
+
+    request.release();
+    await expect(select).toBeEnabled();
+    await expect(importButton).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(importButton).toBeFocused();
+  });
+
+  test('WD-2012 검증을 기다리며 「임포트」로 옮긴 초점은 유효 0행 결과가 와 잠겨도 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { dialog, validate, importButton } = await openTwoSheetMapping(page);
+    const validation = await holdApi(page, 'POST', VALIDATE_PATH, 200, { ...VALIDATE_OK, validRows: 0, errorRows: 2 });
+    const imports = await holdApi(page, 'POST', IMPORT_PATH, 500, IMPORT_FAILURE);
+
+    await validate.focus();
+    await page.keyboard.press('Enter');
+    await expect(validate).toHaveAttribute('aria-disabled', 'true');
+    await importButton.focus();
+
+    validation.release();
+    await expect(dialog.getByText(/샘플 2행 검사 결과/)).toBeVisible();
+    await expect(importButton).toHaveAttribute('aria-disabled', 'true');
+    await expect(importButton).toBeFocused();
+    // 잠긴 동안 눌러도 임포트를 보내지 않는다
+    await page.keyboard.press('Enter');
+    await new Promise((resolve) => setTimeout(resolve, DUPLICATE_WINDOW_MS));
+    expect(imports.requests).toHaveLength(0);
+  });
+
+  test('WD-2012 Enter 를 누르고 있어도 검증·임포트 요청은 한 번만 나간다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { dialog, select, validate, importButton } = await openTwoSheetMapping(page);
+    const validation = await holdApi(page, 'POST', VALIDATE_PATH, 200, VALIDATE_OK);
+    const imports = await holdApi(page, 'POST', IMPORT_PATH, 500, IMPORT_FAILURE);
+    // 붙잡지 않고 바로 답하게 한다 — 요청 수만 센다
+    validation.release();
+    imports.release();
+    // down 을 거듭 부르면 둘째부터 자동 반복(repeat) keydown 이 된다
+    const repeatEnter = async () => {
+      for (let i = 0; i < 5; i += 1) await page.keyboard.down('Enter');
+    };
+
+    await validate.focus();
+    await repeatEnter();
+    await expect(dialog.getByText(/샘플 2행 검사 결과/)).toBeVisible();
+    // 결과가 와서 잠금이 풀린 뒤의 반복도 요청을 또 보내지 않아야 한다
+    await repeatEnter();
+    await page.keyboard.up('Enter');
+    await expect(select).toBeEnabled();
+    expect(validation.requests).toHaveLength(1);
+
+    await importButton.focus();
+    await repeatEnter();
+    await expect.poll(() => imports.requests.length).toBeGreaterThanOrEqual(1);
+    await expect(select).toBeEnabled();
+    await repeatEnter();
+    await page.keyboard.up('Enter');
+    await expect(importButton).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(select).toBeEnabled();
+    expect(imports.requests).toHaveLength(1);
   });
 
   test('WD-949 고대비: 「컬럼 매핑」 제목(tabindex=-1)은 바깥 outline 이라 글자를 덮지 않는다', async ({
