@@ -42,9 +42,10 @@ public interface UserChannelBindingMapper {
       @Param("now") OffsetDateTime now);
 
   /**
-   * workspace_id 가 NULL 인 binding 의 삽입 — NULL 은 유일 제약에서 서로 다르므로 충돌 없이 매번 새 행이다(PG NULLS DISTINCT).
+   * workspace_id 가 NULL 인 binding 의 upsert(PG ON CONFLICT 부분 색인 추론, Tibero MERGE). (user, channel)당
+   * 한 행이며 충돌 시 id·created_at 만 지키고 나머지를 바꾼다(WD-2024).
    */
-  int insertWithoutWorkspace(
+  int upsertWithoutWorkspace(
       @Param("userId") long userId,
       @Param("channelType") String channelType,
       @Param("externalUserId") String externalUserId,
@@ -55,7 +56,23 @@ public interface UserChannelBindingMapper {
       @Param("status") String status,
       @Param("lastVerifiedAt") Instant lastVerifiedAt,
       @Param("createdAt") Instant createdAt,
-      @Param("updatedAt") Instant updatedAt);
+      @Param("updatedAt") Instant updatedAt,
+      @Param("now") OffsetDateTime now);
+
+  /** REVOKED 가 아니고 access_token_enc 가 그대로인 행의 토큰·만료·updated_at 을 갱신하고 ACTIVE 로 둔다. 바뀐 행 수를 돌려준다. */
+  int updateTokens(
+      @Param("id") long id,
+      @Param("expectedAccessTokenEnc") String expectedAccessTokenEnc,
+      @Param("accessTokenEnc") String accessTokenEnc,
+      @Param("refreshTokenEnc") String refreshTokenEnc,
+      @Param("tokenExpiresAt") Instant tokenExpiresAt,
+      @Param("now") OffsetDateTime now);
+
+  /** ACTIVE 이고 access_token_enc 가 그대로인 행을 TOKEN_EXPIRED 로. 바뀐 행 수를 돌려준다. */
+  int markExpired(
+      @Param("id") long id,
+      @Param("expectedAccessTokenEnc") String expectedAccessTokenEnc,
+      @Param("now") OffsetDateTime now);
 
   /** status=REVOKED, updated_at=now. workspaceId 가 null 이면 workspace_id IS NULL 행만. */
   int revoke(

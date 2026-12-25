@@ -5,6 +5,7 @@ import com.smartfirehub.global.platformdb.mybatis.PlatformRetries;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -34,26 +35,28 @@ public class MyBatisUserChannelBindingRepository implements UserChannelBindingRe
   }
 
   /**
-   * binding upsert. workspace_id 가 있으면 유일 제약(uk_user_channel)이 맞는 충돌 대상이라 PG 는 ON CONFLICT, Tibero
-   * 는 MERGE 로 갱신한다 — Tibero MERGE 는 같은 키가 동시에 처음 들어오면 한쪽이 중복 키로 실패할 수 있어 한 번 다시 시도한다(다시 돌면 MATCHED
-   * 갱신). workspace_id 가 NULL(EMAIL·KAKAO)이면 유일 제약이 NULL 을 서로 다른 값으로 보므로(PG NULLS DISTINCT, Tibero
-   * CASE 함수 색인) 충돌이 없고 매번 새 행이다 — 두 DB 모두 단순 INSERT 다.
+   * binding upsert. workspace_id 가 있으면 유일 제약(uk_user_channel)이, NULL(EMAIL·KAKAO)이면 유일 색인
+   * uk_user_channel_no_workspace(WD-2024)가 충돌 대상이라 PG 는 ON CONFLICT, Tibero 는 MERGE 로 갱신한다 — Tibero
+   * MERGE 는 같은 키가 동시에 처음 들어오면 한쪽이 중복 키로 실패할 수 있어 한 번 다시 시도한다(다시 돌면 MATCHED 갱신).
    */
   @Override
   public void upsert(UserChannelBinding b) {
     if (b.workspaceId() == null) {
-      mapper.insertWithoutWorkspace(
-          b.userId(),
-          b.channelType().name(),
-          b.externalUserId(),
-          b.displayAddress(),
-          b.accessTokenEnc(),
-          b.refreshTokenEnc(),
-          b.tokenExpiresAt(),
-          b.status(),
-          b.lastVerifiedAt(),
-          b.createdAt(),
-          b.updatedAt());
+      PlatformRetries.runOnceOnDuplicateKey(
+          () ->
+              mapper.upsertWithoutWorkspace(
+                  b.userId(),
+                  b.channelType().name(),
+                  b.externalUserId(),
+                  b.displayAddress(),
+                  b.accessTokenEnc(),
+                  b.refreshTokenEnc(),
+                  b.tokenExpiresAt(),
+                  b.status(),
+                  b.lastVerifiedAt(),
+                  b.createdAt(),
+                  b.updatedAt(),
+                  OffsetDateTime.now(ZoneOffset.UTC)));
       return;
     }
     PlatformRetries.runOnceOnDuplicateKey(
@@ -72,6 +75,28 @@ public class MyBatisUserChannelBindingRepository implements UserChannelBindingRe
                 b.createdAt(),
                 b.updatedAt(),
                 OffsetDateTime.now(ZoneOffset.UTC)));
+  }
+
+  @Override
+  public boolean updateTokens(
+      long id,
+      String expectedAccessTokenEnc,
+      String accessTokenEnc,
+      String refreshTokenEnc,
+      Instant tokenExpiresAt) {
+    return mapper.updateTokens(
+            id,
+            expectedAccessTokenEnc,
+            accessTokenEnc,
+            refreshTokenEnc,
+            tokenExpiresAt,
+            OffsetDateTime.now(ZoneOffset.UTC))
+        > 0;
+  }
+
+  @Override
+  public boolean markExpired(long id, String expectedAccessTokenEnc) {
+    return mapper.markExpired(id, expectedAccessTokenEnc, OffsetDateTime.now(ZoneOffset.UTC)) > 0;
   }
 
   @Override

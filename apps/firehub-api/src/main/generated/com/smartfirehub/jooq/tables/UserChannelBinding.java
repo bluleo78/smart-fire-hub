@@ -205,7 +205,7 @@ public class UserChannelBinding extends TableImpl<UserChannelBindingRecord> {
 
     @Override
     public List<Index> getIndexes() {
-        return Arrays.asList(Indexes.IDX_BINDING_EXTERNAL_USER);
+        return Arrays.asList(Indexes.IDX_BINDING_EXTERNAL_USER, Indexes.UK_USER_CHANNEL_NO_WORKSPACE);
     }
 
     @Override

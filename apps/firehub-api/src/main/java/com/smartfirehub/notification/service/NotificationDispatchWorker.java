@@ -119,9 +119,9 @@ public class NotificationDispatchWorker {
    * 한 테넌트의 컨텍스트를 열고 그 안에서 클레임 → 배달 → 상태기록을 끝낸다.
    *
    * <p><b>이 배선 하나가 채널 3종을 동시에 고친다.</b> {@code deliverOne} 의 {@code bindingRepo.findActive}, {@code
-   * SlackChannel} 의 binding·workspace 조회, {@code KakaoChannel:152} 의 토큰 만료 {@code upsert}(쓰기),
-   * {@code ChatChannel} 의 {@code proactive_message} INSERT 가 전부 이 스코프 안에서 돈다. 채널마다 테넌트를 따로 해석하지 않는
-   * 이유가 이것이다 — 해석 지점이 늘수록 각자 다른 방식으로 틀릴 수 있다.
+   * SlackChannel} 의 binding·workspace 조회, {@code KakaoChannel} 의 토큰 갱신·만료 표시(쓰기), {@code
+   * ChatChannel} 의 {@code proactive_message} INSERT 가 전부 이 스코프 안에서 돈다. 채널마다 테넌트를 따로 해석하지 않는 이유가
+   * 이것이다 — 해석 지점이 늘수록 각자 다른 방식으로 틀릴 수 있다.
    *
    * <p>{@code runScoped} 는 진입 전 컨텍스트를 <b>복원</b>한다(clear 아님). 테스트처럼 이미 컨텍스트가 있는 스레드에서 불려도 호출자의 컨텍스트를
    * 빼앗지 않는다.

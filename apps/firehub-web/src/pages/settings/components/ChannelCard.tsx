@@ -1,4 +1,4 @@
-import { Bell, Loader2, Mail, Send } from 'lucide-react';
+import { AlertTriangle, Bell, Loader2, Mail, Send } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
@@ -22,6 +22,7 @@ import {
   CardHeader,
   CardTitle,
 } from '../../../components/ui/card';
+import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Input } from '../../../components/ui/input';
 import { Switch } from '../../../components/ui/switch';
 import {
@@ -146,6 +147,12 @@ export function ChannelCard({ setting }: ChannelCardProps) {
     oauthStartUrl,
     workspaceId,
   } = setting;
+
+  /**
+   * 배지에 넘길 재인증 여부. Slack 서버 응답은 스스로 연결 해제한 것도 needsReauth 로 주므로 미연결 Slack 은 「미연결」로 둔다.
+   * 카카오는 토큰이 만료됐을 때만 needsReauth 라 그대로 「재인증 필요」를 보인다(WD-2024).
+   */
+  const badgeNeedsReauth = needsReauth && (channel !== 'SLACK' || connected);
 
   const Icon = CHANNEL_ICONS[channel];
   const label = CHANNEL_LABELS[channel];
@@ -290,7 +297,7 @@ export function ChannelCard({ setting }: ChannelCardProps) {
             <div className="min-w-0">
               <CardTitle className="text-sm font-semibold">{label}</CardTitle>
               <div className="mt-0.5">
-                <ChannelStatusBadge connected={connected} needsReauth={needsReauth} />
+                <ChannelStatusBadge connected={connected} needsReauth={badgeNeedsReauth} />
               </div>
             </div>
           </div>
@@ -350,6 +357,13 @@ export function ChannelCard({ setting }: ChannelCardProps) {
           </p>
         )}
 
+        {/* 카카오 연결 만료 안내 (WD-2024) — 배지만으로는 알림이 끊겼다는 것과 할 일을 알 수 없다 */}
+        {channel === 'KAKAO' && needsReauth && (
+          <InlineBanner variant="caution" icon={<AlertTriangle />}>
+            카카오 연결이 만료되었습니다. 재연결해야 알림을 다시 받을 수 있습니다.
+          </InlineBanner>
+        )}
+
         {/* 액션 버튼 영역 (테스트 발송 + 연동/해제) */}
         {!isChatChannel && (
           <div className="flex items-center gap-2 flex-wrap">
@@ -402,8 +416,11 @@ export function ChannelCard({ setting }: ChannelCardProps) {
                   </p>
                 ))}
 
-              {/* 연결됨 + 재인증 불필요: 연결 해제 버튼 */}
-              {connected && !needsReauth && (
+              {/*
+                연결 해제 버튼 — 연결됨 + 재인증 불필요, 또는 만료된 카카오. 만료된 카카오는 다시 연결하지 않을 사람이
+                경고를 없앨 길이 이것뿐이다(WD-2024, 서버 해제는 ACTIVE 가 아니어도 된다).
+              */}
+              {((connected && !needsReauth) || (channel === 'KAKAO' && needsReauth)) && (
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
                     <Button size="sm" variant="outline">

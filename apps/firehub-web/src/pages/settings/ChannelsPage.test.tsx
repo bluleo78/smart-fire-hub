@@ -487,6 +487,75 @@ describe('채널 설정 — 테스트 발송', () => {
   });
 });
 
+describe('채널 설정 — 카카오 연결 만료 (WD-2024)', () => {
+  /** 만료 안내 문장 — 화면과 글자 그대로 같아야 한다 */
+  const EXPIRED_NOTICE = '카카오 연결이 만료되었습니다. 재연결해야 알림을 다시 받을 수 있습니다.';
+  const EXPIRED = withChannel('KAKAO', { connected: false, needsReauth: true, enabled: true });
+
+  it('만료 — 「재인증 필요」 배지·안내 문장·「재연결」 버튼, 테스트 발송은 disabled', async () => {
+    await openChannels({ settings: EXPIRED });
+    const kakao = within(cardOf('카카오 알림톡'));
+
+    expect(kakao.getByText('재인증 필요')).toBeInTheDocument();
+    expect(kakao.getByText(EXPIRED_NOTICE)).toBeInTheDocument();
+    expect(kakao.getByRole('button', { name: '재연결' })).toBeInTheDocument();
+    expect(kakao.queryByText('미연결')).toBeNull();
+    expect(kakao.getByRole('button', { name: '테스트 발송' })).toBeDisabled();
+  });
+
+  it('만료 — 「연결 해제」를 누르면 DELETE 요청 뒤 「미연결」이 된다', async () => {
+    let settings = EXPIRED;
+    // 서버는 해제한 연결을 REVOKED 로 두어 needsReauth 없이 돌려준다
+    const del = captureRequests('delete', '/channels/settings/KAKAO', () => {
+      settings = withChannel('KAKAO', { connected: false, needsReauth: false });
+      return new Response(null, { status: 204 });
+    });
+    const { user } = await openChannels({ settings: () => settings, handlers: [del.handler] });
+
+    await user.click(within(cardOf('카카오 알림톡')).getByRole('button', { name: '연결 해제' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '연결 해제' }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    await waitFor(() => expect(within(cardOf('카카오 알림톡')).getByText('미연결')).toBeInTheDocument());
+    expect(within(cardOf('카카오 알림톡')).queryByText(EXPIRED_NOTICE)).toBeNull();
+  });
+
+  it('연결한 적 없음 — 「미연결」·「연동하기」, 만료 안내 없음', async () => {
+    await openChannels();
+    const kakao = within(cardOf('카카오 알림톡'));
+
+    expect(kakao.getByText('미연결')).toBeInTheDocument();
+    expect(kakao.getByRole('button', { name: '연동하기' })).toBeInTheDocument();
+    expect(kakao.queryByText(EXPIRED_NOTICE)).toBeNull();
+  });
+
+  it('SLACK 미연결 + needsReauth 는 배지가 「미연결」 그대로다', async () => {
+    await openChannels({ settings: withChannel('SLACK', { connected: false, needsReauth: true, workspaceId: 5 }) });
+    const slack = within(cardOf('Slack'));
+
+    expect(slack.getByText('미연결')).toBeInTheDocument();
+    expect(slack.queryByText('재인증 필요')).toBeNull();
+    expect(slack.queryByText(EXPIRED_NOTICE)).toBeNull();
+    expect(slack.queryByRole('button', { name: '연결 해제' })).toBeNull();
+  });
+
+  it('테스트 발송 뒤 설정을 다시 읽어 만료가 보인다', async () => {
+    let settings = withChannel('KAKAO', { connected: true, needsReauth: false, enabled: true });
+    // 서버는 발송하다 만료를 알게 되면 연결 상태를 바꾼 뒤 success=false 로 답한다
+    const post = captureRequests('post', '/channels/settings/KAKAO/test', () => {
+      settings = EXPIRED;
+      return { success: false, message: '카카오 연결이 만료되었습니다' };
+    });
+    const { user } = await openChannels({ settings: () => settings, handlers: [post.handler] });
+    expect(within(cardOf('카카오 알림톡')).getByText('연결됨')).toBeInTheDocument();
+
+    await user.click(within(cardOf('카카오 알림톡')).getByRole('button', { name: '테스트 발송' }));
+
+    await findToast(/테스트 발송 실패/);
+    await waitFor(() => expect(within(cardOf('카카오 알림톡')).getByText('재인증 필요')).toBeInTheDocument());
+  });
+});
+
 describe('채널 설정 — OAuth 시작(auth-url)', () => {
   it('KAKAO 연동하기 클릭 — auth-url 400 응답 시 서버 메시지 에러 토스트 (refs #129)', async () => {
     const open = vi.spyOn(window, 'open');

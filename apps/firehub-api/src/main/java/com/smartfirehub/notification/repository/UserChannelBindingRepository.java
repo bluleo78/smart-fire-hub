@@ -1,6 +1,7 @@
 package com.smartfirehub.notification.repository;
 
 import com.smartfirehub.notification.ChannelType;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -17,9 +18,34 @@ public interface UserChannelBindingRepository {
    * <p>WD-2010: 외부 사용자 ID 를 바꾸면 새 연결로 보고 created_at 도 새로 잡는다. 옛 시각을 두면 {@link #findAllByExternalId}
    * 에서 그 ID 를 먼저 연결한 사람보다 앞선다. 같은 ID 로 다시 연결하면(끊었다가 연결해도) 처음 시각을 지킨다.
    *
-   * <p>workspace_id=NULL(KAKAO·EMAIL)은 유일 제약이 NULL 을 서로 다른 값으로 보므로 충돌하지 않고 매번 새 행이 된다.
+   * <p>workspace_id=NULL(KAKAO·EMAIL)이면 (user_id, channel_type)당 한 행이다(V180 의
+   * uk_user_channel_no_workspace, WD-2024). 충돌 시 다시 연결한 것이므로 외부 ID·표시 주소까지 새 값으로 바꾸고 id·created_at
+   * 만 지킨다.
    */
   void upsert(UserChannelBinding binding);
+
+  /**
+   * 토큰 갱신 결과 저장 — access_token_enc 가 읽은 값 그대로이고 REVOKED 가 아닐 때만 바꾸며 status 를 ACTIVE 로 둔다. 갱신 중에
+   * 사용자가 다시 연결했거나 해제한 연결은 덮지 않는다. TOKEN_EXPIRED 는 되살린다 — 겹친 갱신에서 진 쪽이 먼저 만료로 표시해도 성공한 갱신이 더 새 사실이기
+   * 때문이다(WD-2024).
+   *
+   * @param id binding id
+   * @param expectedAccessTokenEnc 갱신을 시작할 때 읽은 access token 암호문
+   * @return 바꿨으면 true
+   */
+  boolean updateTokens(
+      long id,
+      String expectedAccessTokenEnc,
+      String accessTokenEnc,
+      String refreshTokenEnc,
+      Instant tokenExpiresAt);
+
+  /**
+   * 만료 표시 — ACTIVE 이고 access_token_enc 가 읽은 값 그대로일 때만 TOKEN_EXPIRED 로 바꾼다(WD-2024).
+   *
+   * @return 바꿨으면 true
+   */
+  boolean markExpired(long id, String expectedAccessTokenEnc);
 
   /** 사용자의 모든 binding 조회 — status 무관. settings 화면에서 연동 상태 표시용. */
   List<UserChannelBinding> findByUser(long userId);

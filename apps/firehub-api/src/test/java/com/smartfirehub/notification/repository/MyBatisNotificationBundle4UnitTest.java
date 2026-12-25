@@ -30,8 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 묶음 ④ Task 2·3 MyBatis 구현의 DB 로 만들 수 없는 분기를 목 매퍼로 고정한다(WD-709): tenant_id 가 NULL 인 oauth_state
  * 거절(열이 NOT NULL 이라 DB 로는 못 만든다), 소비 갱신 0행 거절, CHAT 무조회, 채널 선호·슬랙 워크스페이스 upsert 의 중복 키 1회 재시도, 사용자
- * 채널 binding upsert 의 중복 키 1회 재시도와 workspace 가 NULL 이면 upsert 없이 삽입(insertWithoutWorkspace)하는 분기,
- * signing secret NULL → 빈 문자열 정규화, 클래스 단위 트랜잭션.
+ * 채널 binding upsert 의 중복 키 1회 재시도(workspace 가 NULL 이면 upsertWithoutWorkspace 분기), signing secret
+ * NULL → 빈 문자열 정규화, 클래스 단위 트랜잭션.
  */
 class MyBatisNotificationBundle4UnitTest {
 
@@ -142,13 +142,16 @@ class MyBatisNotificationBundle4UnitTest {
   }
 
   @Test
-  @DisplayName(
-      "binding upsert(workspace 있음)는 중복 키 실패 뒤 한 번만 다시 시도하고, workspace NULL 이면 upsert 없이 삽입한다")
-  void bindingUpsert_retriesOnceAndNullWorkspaceInserts() {
+  @DisplayName("binding upsert 는 workspace 가 있든 NULL 이든 각자의 문장을 중복 키 실패 뒤 한 번만 다시 시도한다")
+  void bindingUpsert_retriesOnceForBothBranches() {
     UserChannelBindingMapper mapper = mock(UserChannelBindingMapper.class);
     when(mapper.upsert(
             anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
             any()))
+        .thenThrow(new DuplicateKeyException("dup"))
+        .thenReturn(1);
+    when(mapper.upsertWithoutWorkspace(
+            anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
         .thenThrow(new DuplicateKeyException("dup"))
         .thenReturn(1);
     var repo = new MyBatisUserChannelBindingRepository(mapper);
@@ -162,15 +165,15 @@ class MyBatisNotificationBundle4UnitTest {
             anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
             any());
     verify(mapper, never())
-        .insertWithoutWorkspace(
-            anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        .upsertWithoutWorkspace(
+            anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
 
     repo.upsert(
         new UserChannelBinding(
             null, 1L, ChannelType.EMAIL, null, "U", "a", "t", null, null, "ACTIVE", null, t, t));
-    verify(mapper, times(1))
-        .insertWithoutWorkspace(
-            anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    verify(mapper, times(2))
+        .upsertWithoutWorkspace(
+            anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     verify(mapper, times(2))
         .upsert(
             anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
