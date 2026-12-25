@@ -54,6 +54,7 @@ import { DelayedStatus, SearchNoResult } from '../../components/ui/table-empty';
 import {
   CHART_LIST_KEY,
   DASHBOARD_LIST_KEY,
+  dashboardDetailKey,
   useAddWidget,
   useChartsInfinite,
   useDashboard,
@@ -85,7 +86,7 @@ import {
 import { isFocusDropped } from '../../lib/focus-lost';
 import { formatDateTimeMinute } from '../../lib/formatters';
 import { parseRouteId } from '../../lib/route-id';
-import type { ChartListItem, DashboardWidget } from '../../types/analytics';
+import type { ChartListItem, Dashboard, DashboardWidget } from '../../types/analytics';
 
 /** 격자 한 행의 높이(px)와 위젯 간격(px) — 쌓기 보기도 같은 값으로 높이를 맞춘다. */
 const ROW_HEIGHT = 80;
@@ -827,10 +828,13 @@ export default function DashboardEditorPage() {
   // 끌기·크기 조절 시작 — 아직 처리 안 된 키보드 배치를 모두 버린다(RGL 이벤트 인자는 무시)
   const handleInteractionStart = useCallback(() => resetKeyboardLayoutFlight(), [resetKeyboardLayoutFlight]);
 
-  // Sync layout from server data when not editing (state-based tracking)
-  const [syncedDashboardId, setSyncedDashboardId] = useState<number | null>(null);
-  if (dashboard && !isEditing && dashboard.id !== syncedDashboardId) {
-    setSyncedDashboardId(dashboard.id);
+  // 보기 모드에서는 서버 위젯 목록이 바뀔 때마다 배치를 다시 맞춘다(WD-1956).
+  // id 가 바뀔 때만 맞추면, 캐시의 옛 목록(빈 목록 등)으로 먼저 그린 뒤 재조회로 들어온 위젯이 배치에 없어 1×1 로 보였다.
+  // react-query 의 구조 공유로 내용이 같은 재조회는 배열 참조도 같아 다시 맞추지 않는다.
+  // 편집 중에는 표시도 바꾸지 않는다 — 바꾸던 배치를 덮지 않고, 편집이 끝나면 그사이 바뀐 목록으로 맞춘다.
+  const [syncedWidgets, setSyncedWidgets] = useState<DashboardWidget[] | null>(null);
+  if (dashboard && !isEditing && dashboard.widgets !== syncedWidgets) {
+    setSyncedWidgets(dashboard.widgets);
     const items = widgetsToLayoutItems(dashboard.widgets);
     setLocalLayouts({ lg: items, md: items, sm: items });
   }
@@ -1210,9 +1214,21 @@ export default function DashboardEditorPage() {
     resetKeyboardLayoutFlight();
     // 「저장하는 중」 안내가 남으면 다음 편집에서 안내 영역이 그 문구로 다시 읽힌다(WD-823 #1090 리뷰) — 성공으로 끝낼 때 비운다
     setLayoutAnnouncement('');
+    // 저장한 좌표를 상세 캐시에 바로 적는다(WD-1956) — 재조회가 오기 전(또는 실패해도) 보기 모드 맞추기와 다시 연 「편집」이
+    // 저장 전 좌표로 되돌아가지 않는다. 다른 위젯은 캐시의 최신 값을 그대로 둬, 저장하는 사이 들어온 추가·이동도 함께 보인다.
+    const savedById = new Map(changed.map((item) => [Number(item.i), item]));
+    queryClient.setQueryData<Dashboard>(dashboardDetailKey(dashboard.id), (old) =>
+      old && {
+        ...old,
+        widgets: old.widgets.map((w) => {
+          const saved = savedById.get(w.id);
+          return saved ? { ...w, positionX: saved.x, positionY: saved.y, width: saved.w, height: saved.h } : w;
+        }),
+      },
+    );
     setEditingWidgets(null);
     setIsEditing(false);
-  }, [dashboard, editingWidgets, updateWidgetMutation, syncEditingWithServer, resetKeyboardLayoutFlight, applyKeyboardKeys, setSaving]);
+  }, [dashboard, editingWidgets, updateWidgetMutation, queryClient, syncEditingWithServer, resetKeyboardLayoutFlight, applyKeyboardKeys, setSaving]);
 
   /**
    * 편집 모드에서 「완료」 전에 바꾼 배치가 있는지(WD-323). 배치·크기는 완료를 눌러야 서버에 가므로, 이 값이 참인 채로 다른 화면으로 가면

@@ -10,7 +10,7 @@
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { DASHBOARD_LIST_KEY } from '@/hooks/queries/useAnalytics';
 import { testAuthValue } from '@/test/testAuthValue';
@@ -21,6 +21,7 @@ import {
   API,
   apiErrorBody,
   captureRequests,
+  createGate,
   dashboardEditorHandlers,
   dashboardEditorRoutes,
   enterDashboardEditMode,
@@ -28,6 +29,7 @@ import {
   expectNoToast,
   findToast,
   mockChartSize,
+  mockOffsetSize,
   navigateInApp,
   renderAnalytics,
 } from './analyticsTest.test-helpers';
@@ -548,6 +550,203 @@ describe('대시보드 편집 화면 — 위젯 새로고침 실패 (#566)', () 
     // 이전 데이터(placeholderData)는 여전히 표시된다
     expect(screen.getByText('테스트 차트', { exact: true })).toBeVisible();
     expect(within(widgetItem('테스트 차트')).getAllByText('항목 A').length).toBeGreaterThan(0);
+  });
+});
+
+describe('대시보드 편집 화면 — 서버 위젯 목록이 바뀌면 배치를 맞춘다 (WD-1956)', () => {
+  /** 4행 위젯 칸의 높이 — 4×80 + 3×8. 배치에 없는 위젯은 react-grid-layout 기본 1×1(80px)이 된다 */
+  const SAVED_HEIGHT = '344px';
+  /** 다른 곳에서 자리·크기를 바꾼 W1 — 오른쪽 절반, 6행 */
+  const MOVED = { ...W1, positionX: 6, height: 6 };
+
+  // happy-dom 은 폭이 0 이라 보기 모드가 쌓기 보기가 된다 — 격자(.react-grid-item)를 보려면 넓은 폭을 알려야 한다
+  let restoreSize = () => {};
+  beforeEach(() => {
+    restoreSize = mockOffsetSize(968, 600);
+  });
+  afterEach(() => restoreSize());
+
+  /** 시험 중에 서버 상태(current)를 바꿀 수 있게 그린다 — respond 를 주면 상세 GET 응답(지연·실패)을 직접 만든다 */
+  function renderServer(
+    widgets: DashboardWidget[],
+    opts: {
+      respond?: (current: Dashboard) => Response | Promise<Response>;
+      handlers?: Parameters<typeof renderAnalytics>[1]['handlers'];
+    } = {},
+  ) {
+    const server = { current: dashboardOf(widgets) };
+    const respond = opts.respond ?? ((d: Dashboard) => HttpResponse.json(d));
+    const detail = http.get(API + '/analytics/dashboards/1', () => respond(server.current));
+    const rendered = renderEditor({ dashboard: () => server.current, handlers: [detail, ...(opts.handlers ?? [])] });
+    return { ...rendered, server };
+  }
+
+  const toolbarRefresh = () =>
+    screen.getByTestId('dashboard-toolbar').querySelector<HTMLButtonElement>('button[title="새로고침"]')!;
+  /** 위젯 칸의 자리(translate) */
+  const position = (name: string) => widgetItem(name).style.transform;
+  /** 이동 손잡이에서 오른쪽 화살표 — 한 칸 옮겨 「바꾼 배치」를 만든다 */
+  async function moveRight(user: ReturnType<typeof renderEditor>['user'], name: string) {
+    screen.getByRole('button', { name: `「${name}」 위젯 이동·크기 조절` }).focus();
+    const before = position(name);
+    await user.keyboard('{ArrowRight}');
+    await waitFor(() => expect(position(name)).not.toBe(before));
+  }
+  /** 편집 중 재조회 — 이름을 함께 바꿔 새 응답이 화면에 반영됐는지 확인한다(위젯 목록은 편집 중 그려지지 않는다) */
+  async function refetchWhileEditing(
+    { server, queryClient }: ReturnType<typeof renderServer>,
+    widgets: DashboardWidget[],
+  ) {
+    server.current = dashboardOf(widgets, { name: '바뀐 대시보드' });
+    await queryClient.invalidateQueries({ queryKey: ['analytics', 'dashboards', 1] });
+    await screen.findByRole('heading', { name: '바뀐 대시보드' });
+  }
+
+  it('빈 대시보드로 먼저 그려진 뒤 재조회로 위젯이 들어오면 저장된 크기로 보인다', async () => {
+    const { user, server } = renderServer([]);
+    expect(await screen.findByText('위젯이 없습니다.')).toBeVisible();
+
+    server.current = dashboardOf([W1]);
+    await user.click(toolbarRefresh());
+
+    await screen.findByText('테스트 차트', { exact: true });
+    expect(widgetItem('테스트 차트').style.height).toBe(SAVED_HEIGHT);
+  });
+
+  it('보기 모드에서 새로고침하면 다른 곳에서 바꾼 자리·크기를 따른다', async () => {
+    const { user, server } = renderServer([W1]);
+    await screen.findByText('테스트 차트', { exact: true });
+    const before = position('테스트 차트');
+
+    server.current = dashboardOf([MOVED]);
+    await user.click(toolbarRefresh());
+
+    // 6행 = 6×80 + 5×8
+    await waitFor(() => expect(widgetItem('테스트 차트').style.height).toBe('520px'));
+    expect(position('테스트 차트')).not.toBe(before);
+  });
+
+  it('「완료」 저장 뒤 재조회가 끝나기 전에도 바꾼 배치에 머문다', async () => {
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    let gate: ReturnType<typeof createGate> | null = null;
+    let held = 0;
+    const rendered = renderServer([W1], {
+      handlers: [put.handler],
+      respond: async (d) => {
+        if (!gate) return HttpResponse.json(d);
+        held += 1;
+        await gate.promise;
+        return HttpResponse.json(server.current);
+      },
+    });
+    const { user, server } = rendered;
+    await screen.findByText('테스트 차트', { exact: true });
+    const original = position('테스트 차트');
+    await enterDashboardEditMode(user);
+    await moveRight(user, '테스트 차트');
+    const saved = position('테스트 차트');
+    // 편집 중 목록이 한 번 바뀌어야(다른 사람의 추가) 「완료」 때 옛 좌표로 다시 맞추는 결함이 드러난다
+    await refetchWhileEditing(rendered, [W1, W3]);
+
+    gate = createGate();
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('button', { name: '편집' });
+    await waitFor(() => expect(held).toBeGreaterThan(0));
+    expect(put.calls[0].body).toMatchObject({ positionX: 1 });
+    expect(position('테스트 차트')).toBe(saved);
+    // 곧바로 다시 편집해도 저장 전 자리에서 시작하지 않는다
+    await enterDashboardEditMode(user);
+    expect(position('테스트 차트')).toBe(saved);
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('button', { name: '편집' });
+    expect(put.calls).toHaveLength(1);
+
+    // 응답이 오면 서버의 새 값을 따른다
+    server.current = dashboardOf([{ ...W1, positionX: 2 }, W3]);
+    gate.release();
+    await waitFor(() => expect(position('테스트 차트')).not.toBe(saved));
+    expect(position('테스트 차트')).not.toBe(original);
+  });
+
+  it('위젯 여럿을 저장하는 도중 끝난 재조회가 가져온 다른 위젯의 새 크기도 「완료」 뒤 보인다', async () => {
+    // 둘째 위젯은 옮기는 두 위젯 아래에 둬 서로 밀지 않게 한다
+    const below = { ...W2, positionX: 0, positionY: 8 };
+    const put1 = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const gate = createGate();
+    const put3 = captureRequests('PUT', '/analytics/dashboards/1/widgets/3', async () => {
+      await gate.promise;
+      return {};
+    });
+    let gets = 0;
+    const { user, server } = renderServer([W1, W3, below], {
+      handlers: [put1.handler, put3.handler],
+      respond: (d) => {
+        gets += 1;
+        return HttpResponse.json(d);
+      },
+    });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    await moveRight(user, '테스트 차트');
+    await moveRight(user, '셋째 차트');
+
+    // 첫 저장 뒤 재조회가 두 저장과 다른 곳의 크기 변경을 모두 담아 온다 — 그 뒤 재조회는 내용이 같아 목록 참조가 바뀌지 않는다
+    server.current = dashboardOf(
+      [{ ...W1, positionX: 1 }, { ...W3, positionX: 1 }, { ...below, height: 6 }],
+      { name: '바뀐 대시보드' },
+    );
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('heading', { name: '바뀐 대시보드' });
+    const before = gets;
+    gate.release();
+    await screen.findByRole('button', { name: '편집' });
+    await waitFor(() => expect(gets).toBeGreaterThan(before));
+
+    // 6행 = 6×80 + 5×8
+    expect(widgetItem('둘째 차트').style.height).toBe('520px');
+  });
+
+  it('편집 중 재조회가 와도 바꾸던 배치를 덮지 않는다', async () => {
+    const rendered = renderServer([W1]);
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(rendered.user);
+    await moveRight(rendered.user, '테스트 차트');
+    const editing = position('테스트 차트');
+
+    await refetchWhileEditing(rendered, [MOVED]);
+
+    expect(position('테스트 차트')).toBe(editing);
+    expect(widgetItem('테스트 차트').style.height).toBe(SAVED_HEIGHT);
+  });
+
+  it('편집 중 다른 사람이 추가한 위젯은 바꾼 것 없이 「완료」한 뒤 저장된 크기로 보인다', async () => {
+    const rendered = renderServer([W1]);
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(rendered.user);
+    await refetchWhileEditing(rendered, [W1, W2]);
+
+    await rendered.user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByText('둘째 차트', { exact: true });
+    expect(widgetItem('둘째 차트').style.height).toBe(SAVED_HEIGHT);
+  });
+
+  it('편집 중 다른 사람이 추가한 위젯은 배치를 저장한 뒤 재조회가 실패해도 저장된 크기로 보인다', async () => {
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    let failing = false;
+    const rendered = renderServer([W1], {
+      handlers: [put.handler],
+      respond: (d) => (failing ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(d)),
+    });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(rendered.user);
+    await moveRight(rendered.user, '테스트 차트');
+    await refetchWhileEditing(rendered, [W1, W2]);
+
+    failing = true;
+    await rendered.user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByText('둘째 차트', { exact: true });
+    expect(put.calls).toHaveLength(1);
+    expect(widgetItem('둘째 차트').style.height).toBe(SAVED_HEIGHT);
   });
 });
 
