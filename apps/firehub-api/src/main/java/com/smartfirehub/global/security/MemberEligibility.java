@@ -65,10 +65,18 @@ public class MemberEligibility {
       return Status.INACTIVE;
     }
     // 이 워크스페이스에서의 권한 — 역할 회수·권한 회수면 돌지 않는다
-    if (!permissionChecker.hasPermission(userId, permissionCode)) {
+    if (!hasPermission(userId, permissionCode)) {
       return Status.NO_PERMISSION;
     }
     return Status.ELIGIBLE;
+  }
+
+  /**
+   * 권한만 본다 — {@link #memberState} 로 사람 상태를 이미 확인한 호출자(Slack 인바운드, WD-2010)가 같은 조회를 되풀이하지 않게. 실행 테넌트
+   * 컨텍스트 안에서 부른다.
+   */
+  public boolean hasPermission(Long userId, String permissionCode) {
+    return permissionChecker.hasPermission(userId, permissionCode);
   }
 
   /** 계정이 활성이고 이 워크스페이스의 ACTIVE 멤버인가. 알림 수신자 거르기(WD-169)에도 쓴다 — 정지·제거된 사람에게 그 워크스페이스 소식을 보내지 않게. */

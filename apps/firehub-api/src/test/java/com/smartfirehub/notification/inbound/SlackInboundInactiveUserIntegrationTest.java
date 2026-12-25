@@ -1,5 +1,9 @@
 package com.smartfirehub.notification.inbound;
 
+import static com.smartfirehub.jooq.Tables.PERMISSION;
+import static com.smartfirehub.jooq.Tables.ROLE;
+import static com.smartfirehub.jooq.Tables.ROLE_PERMISSION;
+import static com.smartfirehub.jooq.Tables.USER_ROLE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -77,6 +81,7 @@ class SlackInboundInactiveUserIntegrationTest extends IntegrationTestBase {
     tenantId = TenantRlsTestSupport.createActiveTenant(dsl, "slack-inactive");
     userId = TenantRlsTestSupport.insertUser(dsl, "slackinactive");
     TenantRlsTestSupport.insertActiveMembership(dsl, userId, tenantId);
+    grantAiWrite(userId);
     teamId = "T-WD2010-" + TenantRlsTestSupport.nextTenantId();
     TenantContext.set(tenantId);
     workspaceId = workspaceRepo.upsertFromOAuth(teamId, "차단 테스트", "B-WD2010", "enc-bot", userId);
@@ -106,6 +111,30 @@ class SlackInboundInactiveUserIntegrationTest extends IntegrationTestBase {
             memberEligibility);
   }
 
+  /** AI 권한(ai:write)만 가진 역할을 만들어 준다 — 웹 채팅과 같은 권한이 있어야 Slack 에서도 답한다. */
+  private void grantAiWrite(long granteeId) {
+    inTenantFixture(
+        tenantId,
+        () -> {
+          long roleId =
+              dsl.insertInto(ROLE)
+                  .set(ROLE.NAME, "slack-ai-" + granteeId)
+                  .set(ROLE.IS_SYSTEM, false)
+                  .returning(ROLE.ID)
+                  .fetchSingle(ROLE.ID);
+          dsl.insertInto(ROLE_PERMISSION)
+              .set(ROLE_PERMISSION.ROLE_ID, roleId)
+              .set(
+                  ROLE_PERMISSION.PERMISSION_ID,
+                  dsl.select(PERMISSION.ID).from(PERMISSION).where(PERMISSION.CODE.eq("ai:write")))
+              .execute();
+          dsl.insertInto(USER_ROLE)
+              .set(USER_ROLE.USER_ID, granteeId)
+              .set(USER_ROLE.ROLE_ID, roleId)
+              .execute();
+        });
+  }
+
   /** 사용자에게 같은 Slack ID 를 연결한다. */
   private void link(long linkedUserId) {
     bindingRepo.upsert(
@@ -127,7 +156,12 @@ class SlackInboundInactiveUserIntegrationTest extends IntegrationTestBase {
 
   @AfterEach
   void cleanupFixtures() {
-    inTenantFixture(tenantId, () -> TenantRlsTestSupport.deleteChannelCascade(dsl, tenantId));
+    inTenantFixture(
+        tenantId,
+        () -> {
+          TenantRlsTestSupport.deleteChannelCascade(dsl, tenantId);
+          TenantRlsTestSupport.deleteRbacCascade(dsl, tenantId);
+        });
     TenantRlsTestSupport.deleteMembership(dsl, userId);
     TenantRlsTestSupport.deleteMembership(dsl, secondUserId);
     TenantRlsTestSupport.deleteTenants(dsl, tenantId);
@@ -180,12 +214,27 @@ class SlackInboundInactiveUserIntegrationTest extends IntegrationTestBase {
     verify(aiAgentClient, never()).chat(any());
   }
 
+  /** 역할을 회수하면 웹 채팅처럼 Slack 에서도 막힌다. */
+  @Test
+  void revokedAiPermission_isBlocked() {
+    inTenantFixture(
+        tenantId, () -> dsl.deleteFrom(USER_ROLE).where(USER_ROLE.USER_ID.eq(userId)).execute());
+
+    send();
+
+    verify(slackApiClient)
+        .postEphemeral(
+            "xoxb-test", CHANNEL, SLACK_USER, "AI 대화를 할 권한이 없습니다. 워크스페이스 관리자에게 권한을 요청하세요.");
+    verify(aiAgentClient, never()).chat(any());
+  }
+
   /** 옛 계정을 비활성화하고 새 계정에 같은 Slack ID 를 연결하면 새 계정으로 답해야 한다. */
   @Test
   void sameSlackIdOnDeactivatedAndActiveAccount_usesActiveAccount() {
     userRepository.setActive(userId, false);
     secondUserId = TenantRlsTestSupport.insertUser(dsl, "slacksecond");
     TenantRlsTestSupport.insertActiveMembership(dsl, secondUserId, tenantId);
+    grantAiWrite(secondUserId);
     TenantContext.set(tenantId);
     link(secondUserId);
 

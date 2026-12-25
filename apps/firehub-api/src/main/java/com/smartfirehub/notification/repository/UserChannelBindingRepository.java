@@ -11,9 +11,13 @@ public interface UserChannelBindingRepository {
   Optional<UserChannelBinding> findActive(long userId, ChannelType channelType);
 
   /**
-   * binding upsert — (user_id, channel_type, workspace_id) 충돌 시 토큰·상태 갱신, 없으면 INSERT.
+   * binding upsert — (user_id, channel_type, workspace_id) 충돌 시 외부 사용자 ID·표시 주소·토큰·상태 갱신, 없으면
+   * INSERT.
    *
-   * <p>workspace_id=NULL인 KAKAO 바인딩에도 UNIQUE 제약이 적용된다 (V52 마이그레이션의 uk_user_channel 제약).
+   * <p>WD-2010: 외부 사용자 ID 를 바꾸면 새 연결로 보고 created_at 도 새로 잡는다. 옛 시각을 두면 {@link #findAllByExternalId}
+   * 에서 그 ID 를 먼저 연결한 사람보다 앞선다. 같은 ID 로 다시 연결하면(끊었다가 연결해도) 처음 시각을 지킨다.
+   *
+   * <p>workspace_id=NULL(KAKAO·EMAIL)은 유일 제약이 NULL 을 서로 다른 값으로 보므로 충돌하지 않고 매번 새 행이 된다.
    */
   void upsert(UserChannelBinding binding);
 
@@ -33,7 +37,7 @@ public interface UserChannelBindingRepository {
    * <p>SLACK_WORKSPACE.team_id를 통해 워크스페이스를 특정하고, 해당 워크스페이스에 속한 ACTIVE 상태의 binding을 반환한다.
    *
    * <p>WD-2010: 같은 Slack ID 를 허브 계정 여럿이 연결할 수 있어(새 계정을 연결해도 옛 연결은 해제되지 않는다) 모두 돌려준다. 어느 계정을 쓸지는
-   * 계정·멤버십 상태를 아는 호출자가 고른다. 순서를 먼저 연결한 순(id)으로 고정해 고르는 결과가 매번 같게 한다.
+   * 계정·멤버십 상태를 아는 호출자가 고른다. 순서를 먼저 연결한 순(created_at, id)으로 고정해 고르는 결과가 매번 같게 한다.
    *
    * @param teamId Slack 워크스페이스 team_id
    * @param externalUserId Slack 사용자 ID (U로 시작하는 Slack user id)
