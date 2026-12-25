@@ -1,9 +1,14 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import nock from 'nock';
 import axios from 'axios';
 import { createReviewApi } from './review-api.js';
+import { FireHubApiClient } from '../api-client.js';
+import { isReviewPropertyChangedError } from '../api-errors.js';
 
-afterEach(() => nock.cleanAll());
+afterEach(() => {
+  nock.cleanAll();
+  vi.restoreAllMocks();
+});
 
 describe('review-api', () => {
   it('lookupSynonymDecision은 approved/rejected 상태만 반환하고 그 외는 undefined다', async () => {
@@ -188,6 +193,22 @@ describe('review-api — 검수 인박스 소비', () => {
   it('rejectReviewItem 은 본문 없이 POST /{id}/reject 를 호출한다', async () => {
     nock('http://api.test').post('/graphrag/review-items/8/reject').reply(200, { id: 8, status: 'rejected' });
     expect((await api().rejectReviewItem(8)).status).toBe('rejected');
+  });
+
+  // WD-1935: 승인 도구는 인터셉터가 붙인 status·response 로 정의 변경 409 를 가린다 — 실제 클라이언트로 확인한다.
+  it.each([
+    ['코드가 있는 409 는 정의 변경 오류다', { code: 'REVIEW_PROPERTY_CHANGED' }, true],
+    ['코드가 없는 409 는 정의 변경 오류가 아니다', {}, false],
+  ])('approveReviewItem 의 %s (WD-1935)', async (_label, extra, expected) => {
+    // 인터셉터의 요청·오류 로그는 테스트 출력에서 뺀다
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    nock('http://api.test')
+      .post('/graphrag/review-items/8/approve')
+      .reply(409, { status: 409, message: 'x', ...extra });
+    const client = new FireHubApiClient('http://api.test', 'token', 1, 1);
+    const error = await client.approveReviewItem(8).then(() => undefined, (e: unknown) => e);
+    expect(isReviewPropertyChangedError(error)).toBe(expected);
   });
 
   // 이미 처리된 항목 승인은 서버가 409/500 계열로 막는다 — 삼키지 말고 전파해야 한다.

@@ -312,12 +312,34 @@ describe('graphrag_approve_review_item', () => {
     expect(client.approveReviewItem).toHaveBeenCalledWith(1, undefined, undefined);
   });
 
-  it('서버의 정의 변경 409 는 그대로 던진다 (WD-1927)', async () => {
-    const conflict = new Error('확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다.');
-    const client = baseClient({ approveReviewItem: vi.fn().mockRejectedValue(conflict) });
-    await expect(findTool(client, 'graphrag_approve_review_item').handler({
-      id: 2, correctedValue: '120000000', shownProperty: { name: '피해액', dataType: 'number' },
-    })).rejects.toBe(conflict);
+  // WD-1935: 서버 409 의 message 는 지금 정의를 담고 있다 — 그대로 흘리면 모델이 사용자 확인 없이 옮겨 적는다.
+  const CHANGED_MESSAGE = '확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다. 지금 정의는 「손해액」(숫자, 단위 백유로)입니다. 정정값을 다시 확인해 주세요.';
+  const shownProperty = { name: '피해액', dataType: 'number', unit: '천달러' };
+  // api-client 인터셉터가 던지는 모양(status·response.data)을 흉내 낸다.
+  const apiError = (status: number, message: string, code?: string) =>
+    Object.assign(new Error(message), { status, response: { data: { code, message } } });
+  const approveRejecting = (error: unknown) => {
+    const client = baseClient({ approveReviewItem: vi.fn().mockRejectedValue(error) });
+    return findTool(client, 'graphrag_approve_review_item').handler({ id: 2, correctedValue: '120000000', shownProperty });
+  };
+
+  it('서버의 정의 변경 409 는 지금 정의를 빼고 목록을 다시 보라고 한다 (WD-1935)', async () => {
+    const error: Error = await approveRejecting(apiError(409, CHANGED_MESSAGE, 'REVIEW_PROPERTY_CHANGED'))
+      .then(() => new Error('승인이 성공했다'), (e: Error) => e);
+    expect(error.message).toMatch(/정의가 바뀌었거나 shownProperty 가 .*저장하지 않았습니다.*graphrag_list_review_items.*사용자에게 보이고/);
+    // 등록 때 정의·보인 정의·지금 정의의 이름·타입·단위가 하나도 없어야 한다
+    for (const leaked of ['피해액', '손해액', '숫자', 'number', '천달러', '백유로']) expect(error.message).not.toContain(leaked);
+    // cause 로 원래 오류를 달면 정의가 다시 실린다
+    expect(error.cause).toBeUndefined();
+  });
+
+  it.each([
+    ['이미 처리된 항목 409', apiError(409, '이미 처리된 항목입니다')],
+    ['코드 없는 옛 서버의 정의 변경 409', apiError(409, CHANGED_MESSAGE)],
+    ['429', apiError(429, '요청이 너무 많습니다')],
+    ['status 없는 네트워크 오류', new Error('socket hang up')],
+  ])('그 밖의 승인 실패는 받은 오류를 그대로 던진다: %s (WD-1935)', async (_label, error) => {
+    await expect(approveRejecting(error)).rejects.toBe(error);
   });
 
   it('도구 설명에 shownProperty 와 정정값 재확인 안내가 있다 (WD-1927)', () => {

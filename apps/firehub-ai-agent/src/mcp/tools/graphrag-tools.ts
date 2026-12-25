@@ -32,7 +32,7 @@ import { resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyByI
 import { requireGraphReadable } from '../../graphrag/graph-read-gate.js';
 import { structuredQuery, Filter, Operator } from '../../graphrag/structured-query.js';
 import { link as semanticLink } from '../../graphrag/semantic-link.js';
-import { isEditConflictError } from '../api-errors.js';
+import { isEditConflictError, isReviewPropertyChangedError } from '../api-errors.js';
 
 /**
  * MCP 도구가 LLM에 노출하는 itemType 짧은 이름 ↔ 백엔드 DB의 실제 item_type 값 매핑.
@@ -197,7 +197,7 @@ async function sampleTableRows(
 }
 
 /**
- * 속성 승인 인자가 빠졌을 때의 공통 안내 — 지금 정의를 알려 주는 대신 목록을 다시 조회해 사용자에게 보이게 한다.
+ * 속성 승인 인자가 빠졌거나 승인하는 사이 정의가 바뀌었을 때(WD-1935)의 공통 안내 — 지금 정의를 알려 주는 대신 목록을 다시 조회해 사용자에게 보이게 한다.
  * 정의를 알려 주면 모델이 사용자 확인 없이 shownProperty 로 옮겨 적을 수 있다(WD-1927 리뷰 후속).
  */
 const SHOW_PROPERTY_FIRST = 'graphrag_list_review_items 로 항목을 다시 조회해 property 를 사용자에게 보이고, '
@@ -1008,9 +1008,22 @@ export function registerGraphragTools(
             `속성 정규화 승인에는 사용자에게 보인 속성 정의(shownProperty)가 필요합니다. ${SHOW_PROPERTY_FIRST}`,
           );
         }
-        const decided = await apiClient.approveReviewItem(
-          args.id, args.correctedValue, target.itemType === 'property' ? args.shownProperty : undefined,
-        );
+        let decided;
+        try {
+          decided = await apiClient.approveReviewItem(
+            args.id, args.correctedValue, target.itemType === 'property' ? args.shownProperty : undefined,
+          );
+        } catch (error) {
+          // 서버 문구에는 지금 정의가 실려 있어 그대로 흘리지 않는다. cause 로도 달지 않는다(정의가 다시 실린다) — WD-1935.
+          // 서버는 단위를 빠뜨리는 등 잘못 옮긴 shownProperty 도 같은 409 로 막으므로 두 까닭을 함께 알린다.
+          if (isReviewPropertyChangedError(error)) {
+            throw new Error(
+              '확인하는 사이 속성 정의가 바뀌었거나 shownProperty 가 목록의 property 와 달라(단위 빠뜨림 포함) 저장하지 않았습니다. '
+                + SHOW_PROPERTY_FIRST,
+            );
+          }
+          throw error;
+        }
         return jsonResult(summarizeReviewItem(normalizeReviewItem(decided)));
       },
     ),

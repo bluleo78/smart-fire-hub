@@ -16,6 +16,7 @@ import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.graphreview.dto.CurrentProperty;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
+import com.smartfirehub.graphreview.exception.ReviewPropertyChangedException;
 import com.smartfirehub.graphreview.service.ReviewItemService;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
@@ -184,7 +185,30 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
                 .content("{}")
                 .header("Authorization", "Bearer valid-token"))
         .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.message").value(reason));
+        .andExpect(jsonPath("$.message").value(reason))
+        .andExpect(jsonPath("$.code").doesNotExist());
+  }
+
+  // 정의 변경 409 는 AI 승인 도구가 가려낼 코드를 함께 싣는다(WD-1935).
+  @Test
+  void approve_propertyChanged_returns409WithCode() throws Exception {
+    String message = "확인하는 사이 속성 정의가 바뀌어 저장하지 않았습니다. 지금 정의는 「손해액」(숫자, 단위 원)입니다. 정정값을 다시 확인해 주세요.";
+    doThrow(new ReviewPropertyChangedException(message))
+        .when(service)
+        .approve(
+            anyLong(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            anyLong());
+    mockMvc
+        .perform(
+            post("/api/v1/graphrag/review-items/{id}/approve", 1L)
+                .contentType("application/json")
+                .content("{}")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(message))
+        .andExpect(jsonPath("$.code").value("REVIEW_PROPERTY_CHANGED"));
   }
 
   @Test

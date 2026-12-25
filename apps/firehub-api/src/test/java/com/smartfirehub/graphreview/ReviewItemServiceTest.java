@@ -18,6 +18,7 @@ import com.smartfirehub.graphreview.dto.CurrentProperty;
 import com.smartfirehub.graphreview.dto.EntityRelationRef;
 import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
+import com.smartfirehub.graphreview.exception.ReviewPropertyChangedException;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.graphreview.service.GraphMutationClient;
 import com.smartfirehub.graphreview.service.ReviewItemService;
@@ -38,6 +39,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.springframework.http.HttpStatus;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -3159,11 +3161,21 @@ class ReviewItemServiceTest {
     found(1L, RENAMED);
   }
 
+  // 정의 변경 409 는 기계용 코드를 싣는다 — AI 승인 도구가 이 409 만 가려낸다(WD-1935).
   private void assertShownRejected(CurrentProperty shown, String message) {
     assertThatThrownBy(() -> service.approve(1L, "3000", shown, 1L))
-        .isInstanceOf(IllegalStateException.class)
+        .isInstanceOfSatisfying(
+            ReviewPropertyChangedException.class,
+            e -> {
+              assertThat(e.status()).isEqualTo(HttpStatus.CONFLICT);
+              assertThat(e.code()).isEqualTo("REVIEW_PROPERTY_CHANGED");
+            })
         .hasMessage(message);
 
+    assertNothingSaved();
+  }
+
+  private void assertNothingSaved() {
     verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
     verify(repo, never()).updateStatus(anyLong(), anyString(), anyLong());
   }
@@ -3257,8 +3269,13 @@ class ReviewItemServiceTest {
     incidentType();
     found(1L, RENAMED);
 
-    assertShownRejected(
-        new CurrentProperty("손해액", "number", "원"), "지식 모델에서 「피해액」 속성이 삭제되었습니다. 거부로 정리해 주세요.");
+    // 속성 삭제는 정의 변경이 아니라 코드를 싣지 않는다(WD-1935).
+    assertThatThrownBy(
+            () -> service.approve(1L, "3000", new CurrentProperty("손해액", "number", "원"), 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("지식 모델에서 「피해액」 속성이 삭제되었습니다. 거부로 정리해 주세요.");
+
+    assertNothingSaved();
   }
 
   @Test
