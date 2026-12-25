@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { countEmailRecipients, externalEmailError, normalizeEmail } from './email-recipients';
+import { channelConfigSchema } from './validations/proactive-job';
 
 describe('email-recipients (WD-299)', () => {
   it('normalizeEmail 은 공백을 빼고 소문자로 맞춘다', () => {
@@ -31,5 +32,21 @@ describe('email-recipients (WD-299)', () => {
     expect(externalEmailError(' A@x.com ', ['a@X.com'], [])).toBe('이미 추가된 이메일입니다');
     expect(externalEmailError('A@x.com', [], ['a@x.com'])).toBe('등록 사용자로 이미 선택된 주소입니다');
     expect(externalEmailError(' b@x.com ', ['a@x.com'], ['c@x.com'])).toBe('');
+  });
+
+  it.each([
+    ['boss@example.com', true],
+    ["o'neil@x.com", true],
+    ['A.B+c@Ex-ample.co.kr', true],
+    ['boss@example.com,', false],
+    ['boss@example.com;', false],
+    ['<boss@example.com>', false],
+    ['홍길동@example.com', false],
+    ['a..b@example.com', false],
+    ['boss@example', false],
+  ])('칸과 저장이 %s 를 같게 판정한다 (WD-1937)', (email, ok) => {
+    const channel = { type: 'EMAIL', recipientUserIds: [], recipientEmails: [email] };
+    expect(externalEmailError(email, [], [])).toBe(ok ? '' : '올바른 이메일 형식이 아닙니다');
+    expect(channelConfigSchema.safeParse(channel).success).toBe(ok);
   });
 });

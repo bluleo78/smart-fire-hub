@@ -2756,6 +2756,27 @@ describe('외부 이메일 칸에 받지 못한 주소가 남음 (WD-1934)', () 
     expect(sentEmails(put.calls[0].body)).toEqual(['dup@example.com', 'boss@example.com']);
   });
 
+  it.each(['boss@example.com,', '<boss@example.com>'])(
+    '저장이 받지 않는 %s 를 붙여 넣고 바로 「저장」을 누르면 태그가 되지 않고 칸에 오류가 보이며, 고치면 저장된다 (WD-1937)',
+    async (pasted) => {
+      const { user, put } = await openEdit();
+      await user.click(await emailBox());
+      await user.paste(pasted);
+      await user.click(saveButton());
+
+      expect(await screen.findByText('올바른 이메일 형식이 아닙니다')).toBeInTheDocument();
+      expect(await emailBox()).toHaveValue(pasted);
+      expect(screen.queryByRole('button', { name: `${pasted} 제거` })).not.toBeInTheDocument();
+      await expectNoRequest(put.calls);
+
+      await user.clear(await emailBox());
+      await user.type(await emailBox(), 'boss@example.com{Enter}');
+      await user.click(saveButton());
+      await waitFor(() => expect(put.calls).toHaveLength(1));
+      expect(sentEmails(put.calls[0].body)).toEqual(['dup@example.com', 'boss@example.com']);
+    },
+  );
+
   it('칸에 공백만 있으면 지금처럼 저장된다', async () => {
     const { user, put } = await openEdit();
     await user.type(await emailBox(), '  ');
