@@ -110,6 +110,35 @@ describe('Category MCP Tools', () => {
         expect(result.isError).toBeFalsy();
       });
 
+      it('이름을 생략하면 현재 이름과 기준값을 함께 보낸다', async () => {
+        listWith('기존 설명');
+        const result = await invokeTool(server, 'update_category', { id: 5, description: '새 설명' });
+        expect(client.updateCategory).toHaveBeenCalledWith(5, {
+          name: '옛 이름',
+          description: '새 설명',
+          expected: { name: '옛 이름', description: '기존 설명' },
+        });
+        expect(result.isError).toBeFalsy();
+      });
+
+      it('이름을 생략하고 설명을 빈 문자열로 주면 이름은 두고 설명만 지운다', async () => {
+        listWith('기존 설명');
+        await invokeTool(server, 'update_category', { id: 5, description: '' });
+        expect(client.updateCategory).toHaveBeenCalledWith(5, {
+          name: '옛 이름',
+          description: '',
+          expected: { name: '옛 이름', description: '기존 설명' },
+        });
+      });
+
+      it('이름과 설명을 모두 생략하면 조회·수정 없이 오류를 돌려준다', async () => {
+        const result = await invokeTool(server, 'update_category', { id: 5 });
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain('수정할 내용이 없습니다');
+        expect(client.listCategories).not.toHaveBeenCalled();
+        expect(client.updateCategory).not.toHaveBeenCalled();
+      });
+
       it('빈 문자열이면 조회하지 않고 설명을 지운다', async () => {
         await invokeTool(server, 'update_category', { id: 5, name: '새 이름', description: '' });
         expect(client.listCategories).not.toHaveBeenCalled();
