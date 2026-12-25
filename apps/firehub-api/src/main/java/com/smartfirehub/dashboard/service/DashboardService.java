@@ -619,11 +619,12 @@ public class DashboardService {
             .collect(Collectors.toList());
 
     int totalCount = filtered.size();
-    int fromIndex = page * size;
-    int toIndex = Math.min(fromIndex + size, totalCount);
+    // page 는 상한이 없어 int 곱셈은 넘친다(음수 → 500, 0 으로 되감기 → 첫 페이지 반환).
+    // long 으로 계산한 뒤 totalCount 로 잘라, 범위 밖 page 는 빈 목록·hasMore=false 가 되게 한다(WD-1939).
+    int fromIndex = (int) Math.min((long) page * size, totalCount);
+    int toIndex = (int) Math.min((long) fromIndex + size, totalCount);
 
-    List<ActivityItem> pageItems =
-        fromIndex >= totalCount ? List.of() : filtered.subList(fromIndex, toIndex);
+    List<ActivityItem> pageItems = filtered.subList(fromIndex, toIndex);
 
     return new ActivityFeedResponse(
         pageItems, totalCount, toIndex < totalCount, computeListVersion(filtered));
