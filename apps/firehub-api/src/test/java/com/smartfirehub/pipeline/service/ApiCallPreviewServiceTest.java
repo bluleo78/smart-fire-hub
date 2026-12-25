@@ -3718,6 +3718,25 @@ class ApiCallPreviewServiceTest {
     assertThat(response.rows().get(0)).containsEntry("createdAt", "2026-01-01");
   }
 
+  /** 평범한 이름(sortKey)의 값이 16자 이상이어도 같은 이름의 응답 열이 사라지지 않는다(WD-1999 리뷰 후속). */
+  @Test
+  void preview_longUrlQueryValueSameAsFieldName_keepsColumn() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/sorted-long"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("[{\"registeredDateTime\":\"2026-01-01\"}]")));
+
+    ApiCallPreviewResponse response =
+        service.preview(
+            inlinePreview("/sorted-long?sortKey=registeredDateTime", java.util.Map.of()));
+
+    assertThat(response.rows()).hasSize(1);
+    assertThat(response.rows().get(0)).containsEntry("registeredDateTime", "2026-01-01");
+  }
+
   /** 긴 토큰은 이름 없이 값만 되울려도 고정 **** 로 가리고 끝 4자도 남기지 않는다(WD-1999). */
   @Test
   void preview_longUrlQueryToken_bareEchoFullyMasked() {

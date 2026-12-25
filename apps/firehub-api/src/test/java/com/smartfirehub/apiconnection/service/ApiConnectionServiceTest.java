@@ -3714,4 +3714,219 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
         .isExactlyInstanceOf(ApiConnectionException.class)
         .hasMessage(ApiConnectionService.QUERY_MASKED_VALUE_MESSAGE);
   }
+
+  // ── WD-1999 리뷰 후속: 헬스체크 경로의 쿼리 비밀·서버 로그 ───────────────────────
+
+  private static final String WD1999_HEALTH_RAW = "/health?access_token=wd1999-health&full=1";
+
+  private static final String WD1999_HEALTH_MASKED = "/health?access_token=****&full=1";
+
+  /** Base URL 쿼리와 헬스체크 경로 쿼리에 모두 토큰이 든 연결을 만든다. */
+  private Long createWithHealthToken() {
+    return apiConnectionService
+        .create(
+            new CreateApiConnectionRequest(
+                "WD1999 health " + System.nanoTime(),
+                null,
+                "API_KEY",
+                Map.of("placement", "header", "headerName", "X-Key", "apiKey", "secret"),
+                WD1999_RAW,
+                WD1999_HEALTH_RAW),
+            testUserId)
+        .id();
+  }
+
+  /** baseUrl(null 이면 그대로)과 헬스체크 경로를 바꾸는 수정 요청. */
+  private ApiConnectionResponse updateHealthPath(Long id, String baseUrl, String path) {
+    return apiConnectionService.update(
+        id, new UpdateApiConnectionRequest(null, null, null, null, baseUrl, path), testUserId);
+  }
+
+  /** 헬스체크 경로의 토큰도 상세·목록에서 가리고, 호출용 조회만 원문이다. */
+  @Test
+  void healthPathToken_maskedInDetailAndList_rawForCall() {
+    Long id = createWithHealthToken();
+
+    assertThat(apiConnectionService.getById(id).healthCheckPath()).isEqualTo(WD1999_HEALTH_MASKED);
+    assertThat(apiConnectionService.getAll())
+        .filteredOn(c -> c.id().equals(id))
+        .singleElement()
+        .extracting(ApiConnectionResponse::healthCheckPath)
+        .isEqualTo(WD1999_HEALTH_MASKED);
+    assertThat(apiConnectionService.getByIdForCall(id).healthCheckPath())
+        .isEqualTo(WD1999_HEALTH_RAW);
+  }
+
+  /** 가린 경로를 그대로 보내면 저장된 토큰을 지키고(감사에도 변경 없음), 경로만 고치면 새 경로에 토큰이 붙는다. */
+  @Test
+  void update_maskedHealthPath_keepsStoredToken() throws Exception {
+    Long id = createWithHealthToken();
+
+    apiConnectionService.update(
+        id,
+        new UpdateApiConnectionRequest(
+            null, "desc", null, null, WD1999_MASKED, WD1999_HEALTH_MASKED),
+        testUserId);
+
+    assertThat(apiConnectionService.getByIdForCall(id).healthCheckPath())
+        .isEqualTo(WD1999_HEALTH_RAW);
+    List<Record> rows = connectionAudits("UPDATE", id);
+    assertThat(rows).hasSize(1);
+    assertThat(jsonTexts(auditMetadata(rows.get(0)).get("changedFields")))
+        .containsExactly("description");
+
+    updateHealthPath(id, null, WD1999_HEALTH_MASKED.replace("/health", "/ping"));
+
+    assertThat(apiConnectionService.getByIdForCall(id).healthCheckPath())
+        .isEqualTo(WD1999_HEALTH_RAW.replace("/health", "/ping"));
+  }
+
+  /** 이름이 다르거나 Base URL 의 주소를 바꾼 수정은 저장된 토큰을 새 서버로 옮기지 않고 헬스체크 경로 칸 400 이다. */
+  @Test
+  void update_maskedHealthPath_otherNameOrAddress_rejected() {
+    Long id = createWithHealthToken();
+
+    assertHealthPathRejected(
+        () -> updateHealthPath(id, null, "/health?api_key=****"),
+        ApiConnectionService.HEALTH_PATH_MASKED_NOT_RESTORABLE_MESSAGE);
+    assertHealthPathRejected(
+        () -> updateHealthPath(id, "https://wd1999-other.example.com/api", WD1999_HEALTH_MASKED),
+        ApiConnectionService.HEALTH_PATH_MASKED_NOT_RESTORABLE_MESSAGE);
+
+    ApiConnectionResponse stored = apiConnectionService.getByIdForCall(id);
+    assertThat(stored.baseUrl()).isEqualTo(WD1999_RAW);
+    assertThat(stored.healthCheckPath()).isEqualTo(WD1999_HEALTH_RAW);
+  }
+
+  /** 되살린 경로가 열 길이(500자)를 넘으면 DB 오류가 아니라 헬스체크 경로 칸 400 이다. */
+  @Test
+  void update_maskedHealthPath_restoredTooLong_rejected() {
+    Long id = createWithHealthToken();
+    String longPath = "/" + "a".repeat(475) + "?access_token=****";
+
+    assertHealthPathRejected(
+        () -> updateHealthPath(id, null, longPath), "헬스체크 경로는 가려진 값을 포함해 500자 이하로 입력하세요");
+  }
+
+  /** 경로를 보내지 않고 주소만 바꾼 수정도 저장된 경로의 토큰을 새 서버로 보내지 않게 거절하고, 경로를 비우면 저장된다. */
+  @Test
+  void update_addressChangedWithoutHealthPath_rejectedWhenPathHasSecret() {
+    Long id = createWithHealthToken();
+    String other = "https://wd1999-other.example.com/api";
+
+    assertHealthPathRejected(
+        () -> updateHealthPath(id, other, null),
+        ApiConnectionService.HEALTH_PATH_SECRET_ADDRESS_CHANGED_MESSAGE);
+    // 같은 주소에서 경로만 바꾼 Base URL 은 막지 않는다
+    updateHealthPath(id, WD1999_MASKED.replace("/api", "/v2"), null);
+    assertThat(apiConnectionService.getByIdForCall(id).healthCheckPath())
+        .isEqualTo(WD1999_HEALTH_RAW);
+
+    updateHealthPath(id, other, "");
+    assertThat(apiConnectionService.getByIdForCall(id).healthCheckPath()).isNull();
+  }
+
+  /** 되살린 Base URL 이 열 길이(500자)를 넘으면 DB 오류가 아니라 Base URL 칸 400 이다. */
+  @Test
+  void update_maskedBaseUrl_restoredTooLong_rejected() throws Exception {
+    String host = "https://wd1999-long.example.com/";
+    Long id =
+        saveLegacyWithBaseUrl(
+            "API_KEY",
+            Map.of("headerName", "X-Key", "apiKey", "k-1"),
+            host + "?token=" + "t".repeat(200));
+
+    assertThatThrownBy(() -> updateHealthPath(id, host + "a".repeat(400) + "?token=****", null))
+        .isExactlyInstanceOf(ApiConnectionException.class)
+        .hasMessage("Base URL은 가려진 값을 포함해 500자 이하로 입력하세요")
+        .extracting("field")
+        .isEqualTo("baseUrl");
+  }
+
+  /** 헬스체크 경로 오류(400)는 이름 중복(409)보다 먼저 알린다. */
+  @Test
+  void update_maskedHealthPathError_beforeDuplicateName() {
+    Long id = createWithHealthToken();
+    String taken = apiConnectionService.getById(createWithHealthToken()).name();
+
+    assertHealthPathRejected(
+        () ->
+            apiConnectionService.update(
+                id,
+                new UpdateApiConnectionRequest(
+                    taken, null, null, null, null, "/health?api_key=****"),
+                testUserId),
+        ApiConnectionService.HEALTH_PATH_MASKED_NOT_RESTORABLE_MESSAGE);
+  }
+
+  /** 생성·저장 전 테스트는 헬스체크 경로의 가린 값도 거절한다. */
+  @Test
+  void createAndDryRun_maskedHealthPath_rejected() {
+    CreateApiConnectionRequest req =
+        new CreateApiConnectionRequest(
+            "WD1999 masked health",
+            null,
+            "API_KEY",
+            Map.of("placement", "header", "headerName", "X-Key", "apiKey", "secret"),
+            "https://wd1999-read.example.com/api",
+            WD1999_HEALTH_MASKED);
+
+    assertHealthPathRejected(
+        () -> apiConnectionService.create(req, testUserId),
+        ApiConnectionService.HEALTH_PATH_MASKED_VALUE_MESSAGE);
+    assertHealthPathRejected(
+        () -> apiConnectionService.testConnectionPayload(req),
+        ApiConnectionService.HEALTH_PATH_MASKED_VALUE_MESSAGE);
+  }
+
+  /** 헬스체크 경로 칸을 지목한 거절인지 본다. */
+  private static void assertHealthPathRejected(
+      org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String message) {
+    assertThatThrownBy(call)
+        .isExactlyInstanceOf(ApiConnectionException.class)
+        .hasMessage(message)
+        .extracting("field")
+        .isEqualTo("healthCheckPath");
+  }
+
+  /** 저장된 Base URL 에 **** 가 글자로 든 연결도 받은 주소를 그대로 보내면 설명만 고칠 수 있다. */
+  @Test
+  void update_storedLiteralMask_descriptionOnly_succeeds() throws Exception {
+    String literal = "https://wd1999-literal.example.com/api?token=****";
+    Long id =
+        saveLegacyWithBaseUrl("API_KEY", Map.of("headerName", "X-Key", "apiKey", "k-1"), literal);
+
+    ApiConnectionResponse updated =
+        apiConnectionService.update(
+            id,
+            new UpdateApiConnectionRequest(null, "새 설명", null, null, literal, null),
+            testUserId);
+
+    assertThat(updated.description()).isEqualTo("새 설명");
+    assertThat(storedBaseUrl(id)).isEqualTo(literal);
+  }
+
+  /** 수정 로그에는 되살린 토큰이 남지 않는다 — 두 주소는 이번 수정에 들었는지만 적는다. */
+  @Test
+  void update_doesNotLogQueryTokens() {
+    Long id = createWithHealthToken();
+    ch.qos.logback.classic.Logger logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(
+                com.smartfirehub.apiconnection.repository.jooq.JooqApiConnectionRepository.class);
+    ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+        new ch.qos.logback.core.read.ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      updateHealthPath(id, WD1999_MASKED, WD1999_HEALTH_MASKED);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertThat(appender.list)
+        .extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+        .anyMatch(m -> m.contains("hasBaseUrl=true hasHealthCheckPath=true"))
+        .noneMatch(m -> m.contains("wd1999-secret") || m.contains("wd1999-health"));
+  }
 }

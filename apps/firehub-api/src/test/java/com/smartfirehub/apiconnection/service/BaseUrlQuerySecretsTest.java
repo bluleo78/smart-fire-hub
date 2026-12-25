@@ -10,6 +10,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -62,8 +63,6 @@ class BaseUrlQuerySecretsTest {
             BaseUrlQuerySecrets.restoreStored(
                 "https://E.com:443/v2?x=2&token=****&token=****", STORED))
         .contains("https://E.com:443/v2?x=2&token=A%2B1&token=B");
-    assertThat(BaseUrlQuerySecrets.restoreStored("https://e.com/api?token=****&token=new", STORED))
-        .contains("https://e.com/api?token=A%2B1&token=new");
     assertThat(
             BaseUrlQuerySecrets.restoreStored(
                 "https://e.com/api?token=%2A%2A%2A%2A&token=****", STORED))
@@ -97,6 +96,9 @@ class BaseUrlQuerySecretsTest {
         "https://e.com/api?api_key=****",
         "https://e.com/api?foo=****",
         "https://e.com/api?token=****abc&token=B",
+        // 되풀이되는 이름에서 하나를 지우고 하나를 더하면 순번이 밀린다 — 다른 토큰이 저장되지 않게 거절한다(리뷰 후속)
+        "https://e.com/api?token=****&token=new",
+        "https://e.com/api?token=new&token=****",
         "e.com/api?token=****&token=****"
       })
   void restoreStored_refuses(String requested) {
@@ -109,6 +111,64 @@ class BaseUrlQuerySecretsTest {
   @ValueSource(strings = {"https://e.com/api?token="})
   void restoreStored_withoutStoredSecret_isEmpty(String stored) {
     assertThat(BaseUrlQuerySecrets.restoreStored("https://e.com/api?token=****", stored)).isEmpty();
+  }
+
+  /** 저장값에 **** 가 글자로 든 연결도 받은 그대로 되돌려 보내면 저장값 그대로다 — 다른 칸만 고친 저장이 막히지 않게(리뷰 후속). */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "https://e.com/api?token=****",
+        "https://e.com/api?token=****abc",
+        "https://e.com/api?mask=****&token=abc",
+        "https://e.com/api?mask=a&mask=****&token=&token=abc#key=****"
+      })
+  void restoreStored_storedLiteralMask_roundTrips(String stored) {
+    assertThat(BaseUrlQuerySecrets.restoreStored(BaseUrlQuerySecrets.mask(stored), stored))
+        .contains(stored);
+  }
+
+  /** 헬스체크 경로는 주소가 없어 주소 비교 없이 되살리고, 짝이 안 맞거나 저장값이 없으면 되살리지 않는다(리뷰 후속). */
+  @Test
+  void restoreStoredPath_restoresWithoutAddress() {
+    assertThat(BaseUrlQuerySecrets.restoreStoredPath("/ping?token=****&x=2", "/health?token=A%2B1"))
+        .contains("/ping?token=A%2B1&x=2");
+    assertThat(BaseUrlQuerySecrets.restoreStoredPath("/health", null)).contains("/health");
+    assertThat(BaseUrlQuerySecrets.restoreStoredPath("/health?token=****", null)).isEmpty();
+    assertThat(BaseUrlQuerySecrets.restoreStoredPath("/health?token=****", "/health")).isEmpty();
+    assertThat(BaseUrlQuerySecrets.restoreStoredPath("/health?key=****", "/health?token=a"))
+        .isEmpty();
+  }
+
+  /** 이름에 key 가 들었을 뿐인 값은 길어도 값만으로 지우지 않고, 분명한 키 이름은 값만 나와도 지운다(리뷰 후속). */
+  @ParameterizedTest
+  @CsvSource({
+    "sortKey, false",
+    "group_key, false",
+    "key, true",
+    "api_key, true",
+    "serviceKey, true",
+    "X-Api-Key, true",
+    "access_token, true",
+    "sig, true"
+  })
+  void echoedSecrets_bareValueOnlyForClearSecretNames(String name, boolean bare) {
+    List<BaseUrlQuerySecrets.EchoedSecret> echoed =
+        BaseUrlQuerySecrets.echoedSecrets("https://e.com/a?" + name + "=registeredDateTime");
+
+    assertThat(echoed)
+        .contains(
+            new BaseUrlQuerySecrets.EchoedSecret(name + "=registeredDateTime", name + "=****"));
+    assertThat(echoed.contains(new BaseUrlQuerySecrets.EchoedSecret("registeredDateTime", "****")))
+        .isEqualTo(bare);
+  }
+
+  /** 끝말 목록에 없는 key 이름도 값이 필드 이름처럼 생기지 않았으면(숫자 섞인 키) 값만 나와도 지운다(리뷰 후속). */
+  @ParameterizedTest
+  @ValueSource(strings = {"userKey", "encKey", "hmac_key", "apiKey2", "api_key_v1"})
+  void echoedSecrets_unlistedKeyName_scrubsKeyLikeValue(String name) {
+    assertThat(
+            BaseUrlQuerySecrets.echoedSecrets("https://e.com/a?" + name + "=9f8a7b6c5d4e3f2a1b0c"))
+        .contains(new BaseUrlQuerySecrets.EchoedSecret("9f8a7b6c5d4e3f2a1b0c", "****"));
   }
 
   /** 되울림 가림용 — 짧은 값은 응답의 평범한 글자와 겹치므로 「이름=값」 모양만, 긴 값은 값만 나온 것도 준다. 끝 4자는 남기지 않는다. */

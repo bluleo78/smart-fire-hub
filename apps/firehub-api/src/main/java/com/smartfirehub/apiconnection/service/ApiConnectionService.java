@@ -119,14 +119,31 @@ public class ApiConnectionService {
   /** 수정에서 쿼리의 가린 값을 저장값으로 되돌릴 수 없을 때의 문구(WD-1999). */
   static final String QUERY_MASKED_NOT_RESTORABLE_MESSAGE =
       "Base URL 쿼리의 가려진 값(****)을 저장된 값으로 되돌릴 수 없습니다 — 주소(스킴·호스트·포트)나 가려진 항목의 이름·개수를 바꿨다면 실제 값을 다시"
-          + " 입력하세요";
+          + " 입력하세요(이름이 같은 항목이 여러 개면 모두)";
+
+  /** 저장값이 없는 생성·저장 전 테스트에서 헬스체크 경로의 가린 값을 거절하는 문구(WD-1999 리뷰 후속). */
+  static final String HEALTH_PATH_MASKED_VALUE_MESSAGE =
+      "헬스체크 경로에 가려진 값(****)은 쓸 수 없습니다 — 실제 값을 입력하세요";
+
+  /** 수정에서 헬스체크 경로의 가린 값을 저장값으로 되돌릴 수 없을 때의 문구(WD-1999 리뷰 후속). */
+  static final String HEALTH_PATH_MASKED_NOT_RESTORABLE_MESSAGE =
+      "헬스체크 경로의 가려진 값(****)을 저장된 값으로 되돌릴 수 없습니다 — Base URL 의 주소(스킴·호스트·포트)나 가려진 항목의 이름·개수를"
+          + " 바꿨다면 실제 값을 다시 입력하세요(이름이 같은 항목이 여러 개면 모두)";
+
+  /** 헬스체크 경로를 보내지 않은 채 주소만 바꿔, 경로에 저장된 비밀이 새 서버로 나가게 되는 수정을 거절하는 문구(WD-1999 리뷰 후속). */
+  static final String HEALTH_PATH_SECRET_ADDRESS_CHANGED_MESSAGE =
+      "Base URL 의 주소(스킴·호스트·포트)를 바꾸면 헬스체크 경로에 저장된 비밀 값을 그대로 쓸 수 없습니다 — 헬스체크 경로를 실제 값으로 다시"
+          + " 입력하거나 비우세요";
+
+  /** Base URL·헬스체크 경로 최대 길이 — 요청 DTO(@Size)·DB 열(VARCHAR(500))과 같다. */
+  private static final int MAX_URL_LENGTH = 500;
 
   // ── 공개 API ────────────────────────────────────────────────────────────────
 
   @Transactional
   public ApiConnectionResponse create(CreateApiConnectionRequest request, Long userId) {
     validateAuthType(request.authType());
-    rejectMaskedQuery(request.baseUrl());
+    rejectMaskedQuery(request.baseUrl(), request.healthCheckPath());
     // baseUrl 의 사용자 정보(아이디:비밀번호@) 규칙(WD-681) — BASIC 이면 인증 설정으로 옮기고 baseUrl 에서 뗀다, 그 밖의 방식이면 400.
     BaseUrlCandidate baseUrl = applyUserInfoRule(request.authType(), request.baseUrl(), false);
     // 저장값이 없으니 가린 값(****…)은 유지할 대상도 없다 — 그대로 저장되지 않게 거절한다(WD-179).
@@ -390,7 +407,20 @@ public class ApiConnectionService {
     String normalizedBaseUrl = null;
     if (baseUrl.baseUrl() != null) {
       normalizedBaseUrl = validateAndNormalizeBaseUrl(baseUrl.baseUrl());
+      // 요청 길이는 DTO 가 가린 글자로 쟀으므로, 토큰을 되살려 길어진 값이 열 길이를 넘으면 DB 오류(500) 대신 Base URL 칸 400 으로 안내한다.
+      if (normalizedBaseUrl.length() > MAX_URL_LENGTH) {
+        throw ApiConnectionException.baseUrl(
+            "Base URL은 가려진 값을 포함해 " + MAX_URL_LENGTH + "자 이하로 입력하세요");
+      }
     }
+
+    // 화면이 받은 가린 헬스체크 경로도 저장값으로 되살린다(WD-1999 리뷰 후속). 경로는 Base URL 에 붙어 나가므로, 이번 수정으로 주소가 바뀌면
+    // 저장된 비밀을 새 서버로 보내지 않게 되살리지 않고 400.
+    String normalizedHealthCheckPath =
+        restoreHealthCheckPath(
+            normalizeHealthCheckPath(request.healthCheckPath()),
+            existing,
+            normalizedBaseUrl != null ? normalizedBaseUrl : existing.baseUrl());
 
     // 이름을 변경하는 경우에만 중복 검사 — 자기 자신은 제외 (#647)
     // 다듬기 전 원래 값을 넘긴다 — 저장 이름 그대로 보낸 저장이 이름을 다듬지 않게 하려면 원래 값 비교가 먼저여야 한다(WD-1145). null 은 변경 없음.
@@ -399,7 +429,6 @@ public class ApiConnectionService {
       name = resolveUpdatedName(id, existing.name(), name);
     }
 
-    String normalizedHealthCheckPath = normalizeHealthCheckPath(request.healthCheckPath());
     repository.update(
         id,
         name,
@@ -565,7 +594,7 @@ public class ApiConnectionService {
    */
   public TestConnectionResponse testConnectionPayload(CreateApiConnectionRequest request) {
     validateAuthType(request.authType());
-    rejectMaskedQuery(request.baseUrl());
+    rejectMaskedQuery(request.baseUrl(), request.healthCheckPath());
     // baseUrl 의 사용자 정보는 생성과 같은 규칙이다(WD-681) — BASIC 이면 인증 설정으로 옮겨 Basic 헤더로 보내고, 그 밖의 방식이면 400.
     BaseUrlCandidate baseUrl = applyUserInfoRule(request.authType(), request.baseUrl(), false);
     // 저장 전 테스트도 가린 값(****…)을 인증 값으로 보내지 않는다 — 저장값이 없으니 유지할 것도 없다(WD-179).
@@ -1391,10 +1420,49 @@ public class ApiConnectionService {
   }
 
   /** 되살릴 저장값이 없는 생성·저장 전 테스트에서 쿼리의 가린 값(****)이 실제 값으로 저장·전송되지 않게 거절한다(WD-1999). */
-  private static void rejectMaskedQuery(String baseUrl) {
+  private static void rejectMaskedQuery(String baseUrl, String healthCheckPath) {
     if (BaseUrlQuerySecrets.hasMaskedValue(baseUrl)) {
       throw ApiConnectionException.baseUrl(QUERY_MASKED_VALUE_MESSAGE);
     }
+    if (BaseUrlQuerySecrets.hasMaskedValue(healthCheckPath)) {
+      throw ApiConnectionException.healthCheckPath(HEALTH_PATH_MASKED_VALUE_MESSAGE);
+    }
+  }
+
+  /**
+   * 수정 요청의 헬스체크 경로에서 가린 값을 저장값으로 되살린다. 되살릴 수 없으면 400(healthCheckPath 칸).
+   *
+   * @param requested 정리한 요청 경로. null 이면 바꾸지 않는 수정이라 그대로 null — 단 주소가 바뀌고 저장된 경로에 비밀이 있으면 400
+   * @param existing 저장된 연결
+   * @param effectiveBaseUrl 이번 수정 뒤의 Base URL — 저장된 주소와 달라졌으면 저장된 비밀을 옮기지 않는다
+   */
+  private static String restoreHealthCheckPath(
+      String requested, ApiConnectionRow existing, String effectiveBaseUrl) {
+    // 글자가 같으면 주소를 읽을 수 없는 옛 저장값이어도 바뀌지 않은 것이다.
+    boolean addressChanged =
+        !effectiveBaseUrl.equals(existing.baseUrl())
+            && !BaseUrlUserInfo.sameAddress(effectiveBaseUrl, existing.baseUrl());
+    if (requested == null) {
+      if (addressChanged && BaseUrlQuerySecrets.hasSecret(existing.healthCheckPath())) {
+        throw ApiConnectionException.healthCheckPath(HEALTH_PATH_SECRET_ADDRESS_CHANGED_MESSAGE);
+      }
+      return null;
+    }
+    if (!BaseUrlQuerySecrets.hasMaskedValue(requested)) return requested;
+    java.util.Optional<String> pairedPath =
+        addressChanged
+            ? java.util.Optional.empty()
+            : BaseUrlQuerySecrets.restoreStoredPath(requested, existing.healthCheckPath());
+    String restored =
+        pairedPath.orElseThrow(
+            () ->
+                ApiConnectionException.healthCheckPath(HEALTH_PATH_MASKED_NOT_RESTORABLE_MESSAGE));
+    // 요청 길이는 DTO 가 가린 글자로 쟀으므로, 되살려 길어진 값이 열 길이를 넘으면 DB 오류(500) 대신 같은 한도로 안내한다.
+    if (restored.length() > MAX_URL_LENGTH) {
+      throw ApiConnectionException.healthCheckPath(
+          "헬스체크 경로는 가려진 값을 포함해 " + MAX_URL_LENGTH + "자 이하로 입력하세요");
+    }
+    return restored;
   }
 
   private String serializeAndEncrypt(Map<String, String> authConfig) {

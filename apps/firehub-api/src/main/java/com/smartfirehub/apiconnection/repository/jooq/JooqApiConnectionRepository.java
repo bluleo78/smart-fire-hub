@@ -199,15 +199,17 @@ public class JooqApiConnectionRepository implements ApiConnectionRepository {
       String healthCheckPath) {
     // null인 항목은 스킵하여 기존 DB 값을 보존한다 (부분 수정 지원).
     // raw Map 캐스트 대신 명시적 체인으로 null 필드 누락 방지.
+    // Base URL·헬스체크 경로에는 쿼리 토큰·사용자 정보가 들 수 있어 값 대신 이번 수정에 들었는지만 남긴다(WD-1999 리뷰 후속).
     log.info(
-        "[ApiConnection.update] id={} name={} description={} authType={} hasAuthConfig={} baseUrl={} healthCheckPath={}",
+        "[ApiConnection.update] id={} name={} description={} authType={} hasAuthConfig={}"
+            + " hasBaseUrl={} hasHealthCheckPath={}",
         id,
         name,
         description,
         authType,
         encryptedAuthConfig != null,
-        baseUrl,
-        healthCheckPath);
+        baseUrl != null,
+        healthCheckPath != null);
     UpdateSetMoreStep<?> step = dsl.update(API_CONNECTION).set(AC_UPDATED_AT, LocalDateTime.now());
 
     if (name != null) step = step.set(AC_NAME, name);
