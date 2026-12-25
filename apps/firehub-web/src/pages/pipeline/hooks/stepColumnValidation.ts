@@ -1,5 +1,6 @@
 import {
   columnNameLengthError,
+  isSystemColumn,
   MAX_COLUMN_NAME_LENGTH,
   RESERVED_COLUMN_NAME_MESSAGE,
   SYSTEM_COLUMN_NAMES,
@@ -79,9 +80,6 @@ export const aiOutputColumnNameField = AI_OUTPUT_COLUMN_NAME_KEY.key;
 /** PYTHON 출력 컬럼 이름 오류 키(WD-352) */
 export const PYTHON_OUTPUT_COLUMN_NAME_KEY = rowFieldKey('pythonConfig.outputColumns', '.name');
 export const pythonOutputColumnNameField = PYTHON_OUTPUT_COLUMN_NAME_KEY.key;
-
-const isSystemColumn = (name: string) =>
-  (SYSTEM_COLUMN_NAMES as readonly string[]).includes(name.toLowerCase());
 
 /**
  * 컬럼 이름의 예약어·형식·길이 검사. 예약어는 출력을 자동 생성(TEMP)할 때만 막는다 — TEMP 생성이 예약어를 거부하기 때문이다.

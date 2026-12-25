@@ -9,6 +9,7 @@ import { analyticsApi } from '../../api/analytics';
 import { AxisConfigPanel } from '../../components/analytics/AxisConfigPanel';
 import { BOXPLOT_REQUIRED_COLUMNS_LABEL, findMissingBoxplotStats } from '../../components/analytics/boxplot-stats';
 import { chartSupportsValueTable } from '../../components/analytics/chart-a11y';
+import { chartAxisCandidates } from '../../components/analytics/chart-axis-candidates';
 import { findMissingChartColumns } from '../../components/analytics/chart-missing-columns';
 import { findMissingChartAxesMessage } from '../../components/analytics/chart-required-axes';
 import { ChartConfigWithheldNotice } from '../../components/analytics/ChartConfigWithheldNotice';
@@ -126,12 +127,17 @@ function recommendChartType(
     });
   };
 
-  const numericCols = columns.filter(isNumeric);
-  const dateCols = columns.filter(isDate);
-  const categoryCols = columns.filter((c) => !isNumeric(c) && !isDate(c));
+  // WD-1955: 지도 판정 뒤로는 축 후보(빈 컬럼·시스템 컬럼 제외)만 본다
+  const candidates = chartAxisCandidates(columns, rows);
+  const numericCols = candidates.filter(isNumeric);
+  const dateCols = candidates.filter(isDate);
+  const categoryCols = candidates.filter((c) => !isNumeric(c) && !isDate(c));
+
+  // 그릴 숫자 값이 없으면 어떤 차트도 뜻이 없으므로 표로 보여 준다(WD-1955)
+  if (numericCols.length === 0) return 'TABLE';
 
   // CANDLESTICK: open/high/low/close 컬럼 존재 여부로 감지
-  const lowerCols = columns.map((c) => c.toLowerCase());
+  const lowerCols = candidates.map((c) => c.toLowerCase());
   const hasCandlestickCols = ['open', 'high', 'low', 'close'].some((k) => lowerCols.includes(k));
   if (hasCandlestickCols) return 'CANDLESTICK';
 
@@ -151,13 +157,11 @@ function recommendChartType(
     if (hasMixedSignValues(numericCols[0], rows)) return 'WATERFALL';
   }
 
-  if (dateCols.length > 0 && numericCols.length > 0) return 'LINE';
+  if (dateCols.length > 0) return 'LINE';
   if (numericCols.length >= 2) return 'SCATTER';
-  if (categoryCols.length > 0 && numericCols.length > 0) {
-    const uniqueVals = new Set(rows.map((r) => r[categoryCols[0]])).size;
-    return uniqueVals <= 5 ? 'PIE' : 'BAR';
-  }
-  return 'BAR';
+  // 여기까지 오면 숫자 1개와 카테고리 여럿이다 — 첫 카테고리의 가짓수로 원형·막대를 가른다
+  const uniqueVals = new Set(rows.map((r) => r[categoryCols[0]])).size;
+  return uniqueVals <= 5 ? 'PIE' : 'BAR';
 }
 
 /** X축도 숫자 축인 차트 타입 — 타입을 바꿀 때 문자 X축을 숫자 컬럼으로 바꾼다(WD-308) */
@@ -179,15 +183,18 @@ function buildDefaultConfig(
 
   const isNumeric = (col: string): boolean => isNumericColumn(col, rows);
 
-  const numericCols = columns.filter(isNumeric);
-  const nonNumericCols = columns.filter((c) => !isNumeric(c));
+  // WD-1955: 기본 축은 후보(빈 컬럼·시스템 컬럼 제외)에서 고른다. 후보가 하나도 없을 때만 첫 컬럼으로 대신한다
+  const candidates = chartAxisCandidates(columns, rows);
+  const fallbackCol = candidates[0] ?? columns[0] ?? '';
+  const numericCols = candidates.filter(isNumeric);
+  const nonNumericCols = candidates.filter((c) => !isNumeric(c));
   const categoryCols = nonNumericCols; // 날짜 포함 비수치 컬럼
 
   // CANDLESTICK: 시가/고가/저가/종가 컬럼을 자동 매핑
   if (chartType === 'CANDLESTICK') {
     const lowerMap = Object.fromEntries(columns.map((c) => [c.toLowerCase(), c]));
     return {
-      xAxis: nonNumericCols[0] ?? columns[0] ?? '',
+      xAxis: nonNumericCols[0] ?? fallbackCol,
       yAxis: [],
       open: lowerMap['open'],
       high: lowerMap['high'],
@@ -198,38 +205,38 @@ function buildDefaultConfig(
 
   // BOXPLOT: xAxis만 설정, 나머지 컬럼은 컴포넌트가 직접 읽음
   if (chartType === 'BOXPLOT') {
-    return { xAxis: nonNumericCols[0] ?? columns[0] ?? '', yAxis: [] };
+    return { xAxis: nonNumericCols[0] ?? fallbackCol, yAxis: [] };
   }
 
   // HEATMAP: x=카테고리[0], y=카테고리[1], valueColumn=수치[0]
   if (chartType === 'HEATMAP') {
     return {
-      xAxis: categoryCols[0] ?? columns[0] ?? '',
+      xAxis: categoryCols[0] ?? fallbackCol,
       yAxis: categoryCols[1] ? [categoryCols[1]] : [],
       valueColumn: numericCols[0],
     };
   }
 
   // SCATTER: 두 축 모두 숫자 축 — x=첫 수치 컬럼, y=나머지 수치 컬럼(최대 3) (WD-308).
-  // 숫자 컬럼이 없으면 첫 컬럼을 두고 미리보기가 「숫자 컬럼이어야 합니다」로 안내한다.
+  // 숫자 컬럼이 없으면 첫 후보 컬럼을 두고 미리보기가 「숫자 컬럼이어야 합니다」로 안내한다.
   if (chartType === 'SCATTER') {
-    return { xAxis: numericCols[0] ?? columns[0] ?? '', yAxis: numericCols.slice(1, 4) };
+    return { xAxis: numericCols[0] ?? fallbackCol, yAxis: numericCols.slice(1, 4) };
   }
 
   // HISTOGRAM: x=수치 컬럼, yAxis 없음
   if (chartType === 'HISTOGRAM') {
-    return { xAxis: numericCols[0] ?? columns[0] ?? '', yAxis: [] };
+    return { xAxis: numericCols[0] ?? fallbackCol, yAxis: [] };
   }
 
   // WATERFALL: x=카테고리, y=수치 1개
   if (chartType === 'WATERFALL') {
     return {
-      xAxis: nonNumericCols[0] ?? columns[0] ?? '',
+      xAxis: nonNumericCols[0] ?? fallbackCol,
       yAxis: numericCols[0] ? [numericCols[0]] : [],
     };
   }
 
-  const xAxis = nonNumericCols[0] ?? columns[0] ?? '';
+  const xAxis = nonNumericCols[0] ?? fallbackCol;
   const yAxis =
     chartType === 'PIE' || chartType === 'DONUT'
       ? numericCols.slice(0, 1)
@@ -1395,7 +1402,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     // 숫자 컬럼이 있으면 첫 숫자 컬럼으로 바꾼다(WD-308). 숫자 판단은 빈 값을 세지 않는 isWeightColumn 으로 — 드문드문 빈 측정값 컬럼을
     // 문자로 오인해 바꾸지 않게. 숫자 컬럼이 없으면 그대로 두고 미리보기가 안내한다.
     if (NUMERIC_X_AXIS_TYPES.has(type) && queryColumns.length > 0 && !isWeightColumn(config_.xAxis, queryRows)) {
-      const numericCols = queryColumns.filter((col) => isWeightColumn(col, queryRows));
+      // WD-1955: 바꿔 넣을 숫자 컬럼도 축 후보에서 고른다 — 내부 번호 id 같은 시스템 컬럼이 X축이 되지 않게
+      const numericCols = chartAxisCandidates(queryColumns, queryRows).filter((col) => isWeightColumn(col, queryRows));
       const numericX = numericCols[0];
       if (numericX) {
         // 산점도는 Y 도 숫자여야 한다 — X 로 옮긴 컬럼은 Y 에서 빼고, 그래서 Y 가 비면 다음 숫자 컬럼을 Y 로 둔다

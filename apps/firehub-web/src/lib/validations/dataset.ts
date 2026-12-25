@@ -44,11 +44,14 @@ export const FIELD_NAME_MESSAGES = {
 export const SYSTEM_COLUMN_NAMES = ['id', 'import_id', 'created_at', '_updated_at'] as const;
 export const RESERVED_COLUMN_NAME_MESSAGE = `시스템 예약어라 쓸 수 없는 이름입니다 (예약어: ${SYSTEM_COLUMN_NAMES.join(', ')})`;
 
-/** 시스템 예약 컬럼명이면 안내 문구를, 아니면 undefined 를 돌려준다(서버와 같이 소문자로 비교). */
+/** 시스템 예약 컬럼명인지 본다(서버와 같이 소문자로 비교). */
+export function isSystemColumn(name: string): boolean {
+  return (SYSTEM_COLUMN_NAMES as readonly string[]).includes(name.toLowerCase());
+}
+
+/** 시스템 예약 컬럼명이면 안내 문구를, 아니면 undefined 를 돌려준다. */
 export function reservedColumnNameError(name: string): string | undefined {
-  return (SYSTEM_COLUMN_NAMES as readonly string[]).includes(name.toLowerCase())
-    ? RESERVED_COLUMN_NAME_MESSAGE
-    : undefined;
+  return isSystemColumn(name) ? RESERVED_COLUMN_NAME_MESSAGE : undefined;
 }
 
 /**
