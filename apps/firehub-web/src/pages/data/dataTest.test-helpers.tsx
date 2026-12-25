@@ -21,6 +21,7 @@ import { DATASET_WRITE_PERMISSIONS } from '../../../e2e/fixtures/dataset.fixture
 import { permissionsHandler, sleep } from '../admin/adminShared.test-helpers';
 import DatasetDetailPage from './DatasetDetailPage';
 import DatasetListPage from './DatasetListPage';
+import type { RowRenderCounter } from './rowRenderCounter.test-helpers';
 import { DatasetDataTab } from './tabs/DatasetDataTab';
 
 /** API 기본 경로 — data 시험 파일이 같이 쓴다 */
@@ -273,6 +274,22 @@ export const PG_CAPS: DataStoreCapabilities = { backend: 'POSTGRESQL', geometry:
  */
 export async function expectQueriesSettled(queryClient: { isFetching: () => number }): Promise<void> {
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+}
+
+/**
+ * 조회가 모두 끝나고 행 렌더 수가 더 늘지 않을 때까지 기다린다.
+ * 가라앉음 = 총 렌더 수가 이어서 두 번(사이에 이벤트 루프 한 바퀴) 같음 — 고정 대기가 아니라 상태 조건이다.
+ */
+export async function waitForRowRendersSettled(counter: RowRenderCounter, queryClient: { isFetching: () => number }) {
+  await expectQueriesSettled(queryClient);
+  let last = -1;
+  await waitFor(async () => {
+    const now = counter.total;
+    const stable = now === last;
+    last = now;
+    await sleep(0);
+    expect(stable).toBe(true);
+  });
 }
 
 /** 토스트 글자가 뜰 때까지 기다린다 */

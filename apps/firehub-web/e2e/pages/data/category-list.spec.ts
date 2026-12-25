@@ -1,9 +1,10 @@
 import type { Page } from '@playwright/test';
 
-import { createCategories } from '../../factories/dataset.factory';
+import { createCategories, createCategory } from '../../factories/dataset.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
+import { mainScroller, scrollMainTo } from '../../fixtures/main-scroll';
 import {
   expectKMatchesDeclaredWidths,
   expectLongValueTruncated,
@@ -219,3 +220,240 @@ test.describe('카테고리 목록 긴 이름·설명 말줄임 (WD-559)', { tag
     });
   }
 });
+
+/**
+ * 카테고리가 많을 때의 행 가상화 (WD-1987)
+ * - 30행을 넘으면 스크롤 상자(<main>) 화면 근처 행만 DOM 에 둔다. 스크롤·열 폭·초점은 happy-dom 이 재지 못한다.
+ */
+test.describe('카테고리가 많을 때 화면 근처 행만 그린다 (WD-1987)', () => {
+  const COUNT = 200;
+  const pad = (n: number) => String(n).padStart(3, '0');
+  // 이름순 = id 순이 되게 번호를 0 으로 채운다. 긴 이름(50자)·긴 설명(200자)은 가운데 몇 행에만 둔다 —
+  // 처음 화면에는 없다가 스크롤하면 나타나 열 폭을 흔들 수 있는 배치다
+  const manyCategories = () =>
+    Array.from({ length: COUNT }, (_, i) => {
+      const id = i + 1;
+      const long = id >= 100 && id <= 104;
+      return createCategory({
+        id,
+        name: long ? `카테고리 ${pad(id)} `.padEnd(50, '긴') : `카테고리 ${pad(id)}`,
+        description: long ? '설'.repeat(200) : `설명 ${pad(id)}`,
+      });
+    });
+
+  const editButton = (page: Page, n: number) =>
+    page.getByRole('button', { name: new RegExp(`^카테고리 ${pad(n)}.* 편집$`) });
+  const dataRows = (page: Page) => page.locator('tbody tr:not([aria-hidden="true"])');
+
+  /** 본문 스크롤 상자를 끝까지 스크롤한 거리의 가운데로 옮긴다 */
+  async function scrollMainToMiddle(page: Page) {
+    await scrollMainTo(page, await mainScroller(page).evaluate((el) => (el.scrollHeight - el.clientHeight) / 2));
+  }
+
+  async function openList(page: Page, list = manyCategories()) {
+    await mockApi(page, 'GET', '/api/v1/dataset-categories', list);
+    await page.goto('/data/categories');
+    await expect(editButton(page, 1)).toBeVisible();
+  }
+
+  test('200개여도 DOM 행은 화면 근처만이고 끝까지 스크롤하면 마지막 행이 보인다', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openList(page);
+    expect(await page.locator('tbody tr').count()).toBeLessThan(60);
+    // 머리 행 1 + 데이터 200
+    await expect(page.getByRole('table')).toHaveAttribute('aria-rowcount', '201');
+    await expect(page.getByText('200개', { exact: true })).toBeVisible();
+    await expect(dataRows(page).first()).toHaveAttribute('aria-rowindex', '2');
+
+    await scrollMainTo(page, 'bottom');
+    await expect(editButton(page, COUNT)).toBeInViewport();
+    expect(await page.locator('tbody tr').count()).toBeLessThan(60);
+  });
+
+  for (const width of [1280, 375]) {
+    test(`${width}px: 긴 이름이 가운데에만 있어도 스크롤 위치에 따라 열 폭이 바뀌지 않는다`, { tag: '@layout' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await openList(page);
+      const widths = () =>
+        page.locator('thead th').evaluateAll((ths) => ths.map((th) => th.getBoundingClientRect().width));
+      const top = await widths();
+      expect(top).toHaveLength(3);
+
+      for (const to of ['middle', 'bottom', 'top'] as const) {
+        if (to === 'middle') await scrollMainToMiddle(page);
+        else await scrollMainTo(page, to === 'top' ? 0 : 'bottom');
+        // 그 위치의 행이 그려진 뒤에 잰다 — 가운데는 긴 이름 행이어야 한다
+        await expect(editButton(page, to === 'middle' ? 102 : to === 'bottom' ? COUNT : 1)).toBeInViewport();
+        const now = await widths();
+        now.forEach((w, i) => expect(Math.abs(w - top[i]), `${to} 의 ${i + 1}번째 열 폭`).toBeLessThanOrEqual(1));
+        await expectTableFits(page.locator('tbody tr:not([aria-hidden="true"]) td').last());
+      }
+    });
+  }
+
+  test('가운데 행의 편집 창을 Esc 로 닫으면 초점이 그 편집 버튼으로 돌아온다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openList(page);
+    await scrollMainToMiddle(page);
+    const button = editButton(page, 102);
+    await button.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    // 창이 열린 채 표 밖을 누르면(토스트 등) 훅의 초점 행 기억은 지워진다 — 그래도 창을 연 행은 고정 행이라 남아야 한다
+    await mainScroller(page).evaluate(async (el) => {
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // 창이 열린 채 본문이 맨 위로 가도(재조회·스크롤) 창을 연 행은 DOM 에 남아야 돌아갈 자리가 있다
+    await scrollMainTo(page, 0);
+    await expect(page.locator('tbody tr[aria-rowindex="2"]')).toBeAttached();
+    await expect(page.locator('tbody tr[aria-rowindex="60"]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
+  });
+
+  test('이름을 바꿔 뒤쪽으로 옮겨 간 행도 저장 뒤 초점이 그 행의 편집 버튼에 있다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const list = manyCategories();
+    // 마지막 행은 늘 그려 두므로, 그 바로 앞(끝에서 두 번째)으로 보내야 옮겨 간 행을 붙드는지 드러난다
+    const newName = '카테고리 199 뒤로 옮김';
+    let saved = false;
+    await mockCategoryRename(page, list, 100, newName, () => {
+      saved = true;
+    });
+    await page.goto('/data/categories');
+    await expect(editButton(page, 1)).toBeVisible();
+    await scrollMainToMiddle(page);
+
+    await editButton(page, 100).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('이름').fill(newName);
+    await dialog.getByRole('button', { name: '수정' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(saved).toBe(true);
+
+    const moved = page.getByRole('button', { name: `${newName} 편집` });
+    // 새 목록이 그려져 옮겨 간 위치(199번째 = aria-rowindex 200)가 될 때까지
+    await expect(page.locator('tbody tr').filter({ has: moved })).toHaveAttribute('aria-rowindex', '200');
+    await expect(moved).toBeFocused();
+  });
+
+  test('보는 동안 30행에서 31행이 돼도 스크롤 위치와 행이 연 확인 창·초점이 그대로다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await page.clock.install();
+    const all = manyCategories();
+    let current = all.slice(0, 30);
+    await page.route(
+      (url) => url.pathname === '/api/v1/dataset-categories',
+      (route) => (route.request().method() === 'GET' ? route.fulfill({ json: current }) : route.fallback()),
+    );
+    await page.goto('/data/categories');
+    await expect(editButton(page, 1)).toBeVisible();
+    await expect(page.locator('tbody tr[data-index]')).toHaveCount(0);
+    await scrollMainTo(page, 'bottom');
+    const scrollTop = () => mainScroller(page).evaluate((el) => el.scrollTop);
+    const before = await scrollTop();
+    expect(before).toBeGreaterThan(0);
+
+    const remove = page.getByRole('button', { name: '카테고리 030 삭제', exact: true });
+    await remove.click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+
+    // 다른 세션이 하나를 더해, 주기 재조회(60초)로 가상화 기준을 넘는다
+    current = all.slice(0, 31);
+    await page.clock.runFor(61_000);
+    await expect(page.getByText('31개', { exact: true })).toBeAttached();
+    await expect(page.locator('tbody tr[data-index]').first()).toBeAttached();
+    await page.clock.runFor(1_000);
+    await expect(dialog).toBeVisible();
+    expect(Math.abs((await scrollTop()) - before)).toBeLessThanOrEqual(1);
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(remove).toBeFocused();
+  });
+
+  test('보는 동안 30행에서 31행이 돼도 화면 밖에 있는 초점 행의 버튼이 초점을 지킨다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await page.clock.install();
+    const all = manyCategories();
+    let current = all.slice(0, 30);
+    await page.route(
+      (url) => url.pathname === '/api/v1/dataset-categories',
+      (route) => (route.request().method() === 'GET' ? route.fulfill({ json: current }) : route.fallback()),
+    );
+    await page.goto('/data/categories');
+    await expect(editButton(page, 1)).toBeVisible();
+    // 26번째 행에 초점을 둔 채 맨 위로 올린다 — 화면·덧그림 범위 밖이라 초점만이 그 행을 붙들 이유다
+    const button = editButton(page, 26);
+    await button.focus();
+    await scrollMainTo(page, 0);
+
+    current = all.slice(0, 31);
+    await page.clock.runFor(61_000);
+    await expect(page.getByText('31개', { exact: true })).toBeAttached();
+    await expect(page.locator('tbody tr[data-index]').first()).toBeAttached();
+    await page.clock.runFor(1_000);
+    await expect(button).toBeFocused();
+
+    // 넘어간 뒤 스크롤을 더 해도(보이는 범위를 다시 계산해도) 초점 행은 남는다
+    await scrollMainTo(page, 'bottom');
+    await page.clock.runFor(1_000);
+    await scrollMainTo(page, 0);
+    await page.clock.runFor(1_000);
+    await expect(button).toBeFocused();
+  });
+
+  test('검색으로 줄였다 지워도 마지막 행까지 닿는다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await openList(page);
+    await scrollMainTo(page, 'bottom');
+    await expect(editButton(page, COUNT)).toBeVisible();
+
+    const input = page.getByLabel('카테고리 검색');
+    await input.fill('카테고리 00');
+    await expect(page.getByText('9 / 200', { exact: true })).toBeVisible();
+    await expect(page.locator('tbody tr')).toHaveCount(9);
+    await expect(page.locator('tbody tr[data-index]')).toHaveCount(0);
+    await expect(page.getByRole('table')).not.toHaveAttribute('aria-rowcount', /.*/);
+
+    await input.fill('');
+    await expect(page.getByText('200개', { exact: true })).toBeVisible();
+    await scrollMainTo(page, 'bottom');
+    await expect(editButton(page, COUNT)).toBeInViewport();
+    // 뒤에서 두 번째는 늘 그려 두는 행이 아니다 — 스크롤을 따라 창이 다시 움직이는지 본다
+    await expect(editButton(page, COUNT - 1)).toBeInViewport();
+  });
+});
+
+/** 목록 GET 과 그 안 한 항목의 PUT 을 모킹한다 — 저장한 뒤의 GET 은 새 이름을 돌려준다 */
+async function mockCategoryRename(
+  page: Page,
+  list: ReturnType<typeof createCategory>[],
+  id: number,
+  newName: string,
+  onSave: () => void,
+) {
+  let current = list;
+  await page.route(
+    (url) => url.pathname === '/api/v1/dataset-categories',
+    (route) => (route.request().method() === 'GET' ? route.fulfill({ json: current }) : route.fallback()),
+  );
+  await page.route(
+    (url) => url.pathname === `/api/v1/dataset-categories/${id}`,
+    (route) => {
+      if (route.request().method() !== 'PUT') return route.fallback();
+      current = list.map((c) => (c.id === id ? { ...c, name: newName } : c));
+      onSave();
+      return route.fulfill({ json: current.find((c) => c.id === id) });
+    },
+  );
+}

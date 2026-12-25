@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 
 import { createCategories, createCategory } from '../../../e2e/factories/dataset.factory';
+import { TABLE_FOCUS_RETURN_CLASS } from '../../hooks/useListRetryFocus';
 import { chooseOption,createGate, fill } from '../admin/adminShared.test-helpers';
 import CategoryListPage from './CategoryListPage';
 import { API, captureRequests, dataBaseHandlers, expectNoToast,expectQueriesSettled, findToast } from './dataTest.test-helpers';
@@ -96,6 +97,39 @@ describe('카테고리 관리 — 목록 표시·빈 상태', () => {
     expect(screen.queryByRole('button', { name: /편집$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /삭제$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '새 카테고리' })).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 30행 초과 가상화에서 happy-dom 으로 볼 수 있는 표 속성 (WD-1987) — 클래스·colSpan·머리글 열 수.
+ * 스크롤·초점·열 폭은 e2e/pages/data/category-list.spec.ts 가 본다.
+ */
+describe('카테고리 관리 — 행 가상화의 표 속성 (WD-1987)', () => {
+  const many = (count: number) =>
+    Array.from({ length: count }, (_, i) => createCategory({ id: i + 1, name: `카테고리 ${String(i + 1).padStart(3, '0')}` }));
+
+  // happy-dom 은 크기가 0 이라 가상화 중에는 빈 줄만 그려질 수 있다 — 행 대신 개수 표시로 목록 도착을 기다린다
+  // 「다시 시도」 뒤 초점이 가는 표의 윤곽 클래스는 행 수와 무관하게 남아야 한다
+  it.each([3, 30, 31])('%i행에서도 표는 초점 복귀 윤곽 클래스를 지니고, 고정 레이아웃은 30행을 넘을 때만이다', async (count) => {
+    renderCategories([listHandler(many(count))]);
+
+    await screen.findByText(`${count}개`);
+    const table = screen.getByRole('table');
+    expect(table).toHaveClass(...TABLE_FOCUS_RETURN_CLASS.split(' '));
+    expect(table.classList.contains('table-fixed')).toBe(count > 30);
+  });
+
+  it.each([
+    { label: '쓰기 권한', permissions: undefined, columns: 3 },
+    { label: '조회 전용', permissions: READ_ONLY, columns: 2 },
+  ])('$label 이면 31행에서 빈 줄이 머리글 열 수($columns)만큼 덮는다', async ({ permissions, columns }) => {
+    const { container } = renderCategories([listHandler(many(31))], { permissions });
+
+    await screen.findByText('31개');
+    await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(columns));
+    const spacers = container.querySelectorAll<HTMLTableCellElement>('tbody tr[aria-hidden="true"] td');
+    expect(spacers.length).toBeGreaterThan(0);
+    spacers.forEach((td) => expect(td.colSpan).toBe(columns));
   });
 });
 

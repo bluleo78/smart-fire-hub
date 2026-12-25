@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
@@ -8,11 +8,9 @@ import { z } from 'zod';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { PendingSubmitButton } from '@/components/PendingSubmitButton';
-import { TruncatedText } from '@/components/ui/truncated-text';
 
 import { categoriesApi } from '../../api/datasets';
 import { Button } from '../../components/ui/button';
-import { DeleteConfirmDialog } from '../../components/ui/delete-confirm-dialog';
 import {
   Dialog,
   DialogContent,
@@ -34,7 +32,6 @@ import {
 import {
   Table,
   TableBody,
-  TableCell,
   TableHead,
   TableHeader,
   TableRow,
@@ -54,9 +51,12 @@ import { useConflictReload } from '../../hooks/useConflictReload';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { guardFormSubmit, useSubmitGuard } from '../../hooks/useSubmitGuard';
+import { useWindowedRows, VIRTUALIZE_THRESHOLD } from '../../hooks/useWindowedRows';
 import { handleApiError, handleLateApiError, isConflictError, isEditConflict, listLoadErrorProps } from '../../lib/api-error';
-import { iGa } from '../../lib/utils';
+import { cn, iGa } from '../../lib/utils';
 import type { CategoryResponse } from '../../types/dataset';
+import { CategoryRow, type CategoryRowProps } from './components/CategoryRow';
+import { WindowSpacerRow } from './components/WindowSpacerRow';
 
 /**
  * 카테고리 목록 정렬 옵션
@@ -101,6 +101,60 @@ const categorySchema = z.object({
 });
 
 type CategoryFormData = z.infer<typeof categorySchema>;
+
+/**
+ * 카테고리 행 목록 (WD-1987) — 행이 30개를 넘으면 스크롤 화면 근처 행만 그리고 위아래·사이를 빈 줄로 채운다.
+ * 가상화 상태(보이는 범위)가 바뀌면 이 컴포넌트만 다시 그려지고, 이미 그린 행은 memo 로 건너뛴다.
+ */
+function CategoryRowsWindow({
+  categories,
+  tbody,
+  pinnedIds,
+  canWrite,
+  canDelete,
+  colSpan,
+  onEdit,
+  onDelete,
+}: {
+  categories: CategoryResponse[];
+  /** 표의 열 수 — 빈 줄이 전체 폭을 덮는다 */
+  colSpan: number;
+  tbody: HTMLTableSectionElement | null;
+  /** 수정 창을 연(마지막으로 연) 행 — 화면 밖이어도 그려 둔다(닫을 때 초점이 그 행의 편집 버튼으로 돌아가야 한다) */
+  pinnedIds: readonly number[];
+  canWrite: boolean;
+  canDelete: boolean;
+  onEdit: CategoryRowProps['onEdit'];
+  onDelete: CategoryRowProps['onDelete'];
+}) {
+  // 행 키를 카테고리 id 로 — 정렬·검색으로 순서가 바뀌어도 잰 높이·초점 유지가 그 행을 따라간다
+  const getItemKey = useCallback((i: number) => categories[i]?.id ?? i, [categories]);
+  const windowed = useWindowedRows(categories.length, tbody, getItemKey, pinnedIds);
+  return (
+    <>
+      {windowed.padTop > 0 && <WindowSpacerRow height={windowed.padTop} colSpan={colSpan} />}
+      {windowed.items.flatMap(({ index, gapBefore }) => {
+        const category = categories[index];
+        return [
+          // 초점·고정 행을 범위 밖에 남긴 경우에만 그 사이 높이를 채운다
+          gapBefore > 0 && <WindowSpacerRow key={`gap-${category.id}`} height={gapBefore} colSpan={colSpan} />,
+          <CategoryRow
+            key={category.id}
+            category={category}
+            canWrite={canWrite}
+            canDelete={canDelete}
+            onEdit={onEdit}
+            onDelete={onDelete}
+            // 가상화 중에만 행 번호·실제 높이 측정을 붙인다(30행 이하는 지금과 같은 DOM)
+            windowIndex={windowed.virtual ? index : undefined}
+            measureRow={windowed.virtual ? windowed.measureRow : undefined}
+          />,
+        ];
+      })}
+      {windowed.padBottom > 0 && <WindowSpacerRow height={windowed.padBottom} colSpan={colSpan} />}
+    </>
+  );
+}
 
 export default function CategoryListPage() {
   // WD-985: 「검색 초기화」 뒤 초점이 body 로 떨어지지 않게 이 화면의 검색 입력으로 보낸다
@@ -180,6 +234,22 @@ export default function CategoryListPage() {
   // 검색이 적용된 상태에서 결과가 0건일 때만 별도 안내를 노출 (전체 빈 상태와 구분)
   const isFiltering = trimmedSearch.length > 0;
   const hasResults = visibleCategories.length > 0;
+  // tbody 가 그릴 갈래 — 아래 tbody 와 aria-rowcount·aria-rowindex·table-fixed 가 이 값 하나를 함께 쓴다(WD-1987).
+  // 'rows' 가 아닌데 전체 행 수를 알리면 보조기술이 없는 행을 센다
+  const bodyState: 'loading' | 'offline' | 'error' | 'rows' | 'empty' =
+    isLoading || waiting
+      ? 'loading'
+      : offline
+        ? 'offline'
+        : isError && !hasVisibleRows(categories)
+          ? 'error'
+          : hasResults
+            ? 'rows'
+            : 'empty';
+  // 가상화 중(30행 초과) — 행 수 이하 화면은 DOM·열 폭을 지금과 똑같이 둔다
+  const virtualRows = bodyState === 'rows' && visibleCategories.length > VIRTUALIZE_THRESHOLD;
+  // tbody 요소를 상태로 둔다(callback ref) — 행 목록이 tbody 와 같은 커밋에 마운트돼도 요소가 생기면 훅의 effect 가 다시 돌게 (WD-1987)
+  const [tbodyEl, setTbodyEl] = useState<HTMLTableSectionElement | null>(null);
   // 로딩이 끝났는데 보일 행이 없을 때만 개수 낭독을 멈춘다 — 로딩 중(스켈레톤)에는 빈 상태 안내가 없으므로 (WD-815)
   // 연결 대기 스켈레톤(waiting)도 로딩처럼 취급하고, 오프라인 안내 행은 빈 상태 안내처럼 개수 낭독을 멈춘다(WD-971)
   const countSilenced = !isLoading && !waiting && !hasResults;
@@ -207,6 +277,7 @@ export default function CategoryListPage() {
   const { canWriteDataset: canWriteCategory, canDeleteDataset: canDeleteCategory } = useDatasetPermissions();
   // 편집·삭제 둘 다 없으면 빈 칸만 남는 「작업」 열을 통째로 뺀다(데이터셋 필드 탭 WD-139 와 같다)
   const showActions = canWriteCategory || canDeleteCategory;
+  const columnCount = showActions ? 3 : 2;
 
   // mode: 'onChange' — 입력 즉시 isValid 상태가 반영되어 저장 버튼 비활성화 동작에 사용
   const createForm = useForm<CategoryFormData>({
@@ -365,22 +436,38 @@ export default function CategoryListPage() {
     }
   };
 
-  const handleDelete = async (id: number, name: string) => {
-    try {
-      await deleteCategory.mutateAsync(id);
-      toast.success(`카테고리 "${name}"${iGa(name)} 삭제되었습니다.`);
-    } catch (error) {
-      handleApiError(error, '카테고리 삭제에 실패했습니다.');
-    }
-  };
+  // 행(CategoryRow, memo)에 넘기는 두 콜백은 참조를 고정한다 (WD-1987) — 뮤테이션 결과·폼 객체는 렌더마다 바뀔 수 있어
+  // 안정된 함수(mutateAsync·reset)만 의존한다
+  const { mutateAsync: deleteCategoryAsync } = deleteCategory;
+  const handleDelete = useCallback(
+    async (id: number, name: string) => {
+      try {
+        await deleteCategoryAsync(id);
+        toast.success(`카테고리 "${name}"${iGa(name)} 삭제되었습니다.`);
+      } catch (error) {
+        handleApiError(error, '카테고리 삭제에 실패했습니다.');
+      }
+    },
+    [deleteCategoryAsync],
+  );
 
-  const openEditDialog = (category: CategoryResponse) => {
-    setEditingCategory(category);
-    editForm.reset({
-      name: category.name,
-      description: category.description || '',
-    });
-  };
+  // 마지막으로 수정 창을 연 행은 화면 밖이어도 그려 둔다 (WD-1987) — 창을 닫는 렌더에서 바로 풀면, 창이 초점을 편집 버튼에
+  // 돌려주기 전에 그 행이 DOM 에서 빠질 수 있어 다음 수정 창을 열 때까지 유지한다(더 그리는 행은 하나다)
+  const [pinnedEditId, setPinnedEditId] = useState<number | null>(null);
+  const pinnedRowIds = useMemo(() => (pinnedEditId === null ? [] : [pinnedEditId]), [pinnedEditId]);
+
+  const { reset: resetEditForm } = editForm;
+  const openEditDialog = useCallback(
+    (category: CategoryResponse) => {
+      setEditingCategory(category);
+      setPinnedEditId(category.id);
+      resetEditForm({
+        name: category.name,
+        description: category.description || '',
+      });
+    },
+    [resetEditForm],
+  );
 
   // WD-904: 헤더 버튼과 빈 목록 CTA 가 같은 동작(폼 초기화 후 만들기 창 열기)을 하도록 한 함수로 묶는다
   const openCreateDialog = () => {
@@ -444,73 +531,52 @@ export default function CategoryListPage() {
       <div
         className={`@container ${showActions ? '[--k:calc(7.5rem_+_2rem)]' : '[--k:2rem]'} rounded-md border`}
       >
-        <Table {...tableProps}>
+        <Table
+          {...tableProps}
+          // WD-1987: 가상화 중에는 DOM 에 일부 행만 있으므로 전체 행 수(머리 행 포함)를 보조기술에 알리고,
+          // 스크롤로 긴 이름·설명 행이 들고 날 때 열 폭이 흔들리지 않게 고정 레이아웃으로 둔다
+          aria-rowcount={virtualRows ? visibleCategories.length + 1 : undefined}
+          // 훅이 준 className(초점 복귀 윤곽)을 덮지 않게 합친다
+          className={cn(tableProps.className, virtualRows && 'table-fixed')}
+        >
           <TableHeader>
-            <TableRow>
-              <TableHead>이름</TableHead>
+            <TableRow aria-rowindex={virtualRows ? 1 : undefined}>
+              {/* WD-1987: 고정 레이아웃의 이름 열 몫 — 긴 값 상한 몫(이름 0.32 : 설명 0.68)과 맞춘다 */}
+              <TableHead className={virtualRows ? 'w-[32%]' : undefined}>이름</TableHead>
               <TableHead>설명</TableHead>
               {showActions && <TableHead className="w-[7.5rem]">작업</TableHead>}
             </TableRow>
           </TableHeader>
-          <TableBody>
-            {isLoading || waiting ? (
-              <TableSkeletonRows columns={showActions ? 3 : 2} rows={3} />
-            ) : offline ? (
+          <TableBody ref={setTbodyEl}>
+            {bodyState === 'loading' ? (
+              <TableSkeletonRows columns={columnCount} rows={3} />
+            ) : bodyState === 'offline' ? (
               // 실패가 아닌 중립 대기 상태라 role=status(polite)로 알린다. 연결되면 자동 재조회하므로 버튼은 두지 않는다(WD-971).
-              <TableEmptyRow colSpan={showActions ? 3 : 2} message={offlineListMessage('카테고리')} />
-            ) : isError && !hasVisibleRows(categories) ? (
+              <TableEmptyRow colSpan={columnCount} message={offlineListMessage('카테고리')} />
+            ) : bodyState === 'error' ? (
               // 목록 조회 실패 — 0건 안내로 오해되지 않게 실패 안내를 보인다. 보이는 행이 있는 재조회 실패는 이 분기를 지나 유지한다 (WD-1035·WD-1422).
               // 캐시된 빈 목록([])도 보이는 행이 없으므로 오류 행 — 훅 showRetry 와 같은 보이는 행 기준이라 빈 목록 재조회 실패에 「다시 시도」가 보인다 (WD-1422)
               <TableErrorRow
-                colSpan={showActions ? 3 : 2}
+                colSpan={columnCount}
                 {...listLoadErrorProps(error, '카테고리')}
                 action={retryAction}
               />
-            ) : hasResults ? (
-              visibleCategories.map((category) => (
-                <TableRow key={category.id}>
-                  {/* WD-559·WD-634: 긴 값은 표 컨테이너 비례 상한(cqw)으로 말줄임 — 이유는 TruncatedText 설명 */}
-                  <TableCell className="font-medium">
-                    <TruncatedText value={category.name} className="max-w-[min(20rem,calc((100cqw_-_var(--k))_*_0.32))]" />
-                  </TableCell>
-                  <TableCell>
-                    <TruncatedText value={category.description} className="max-w-[min(40rem,calc((100cqw_-_var(--k))_*_0.68))]" />
-                  </TableCell>
-                  {showActions && (
-                    <TableCell>
-                      <div className="flex gap-2">
-                        {/* 편집 버튼(PUT, dataset:write) — 아이콘만 있으므로 스크린 리더를 위해 aria-label 필수 */}
-                        {canWriteCategory && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            aria-label={`${category.name} 편집`}
-                            onClick={() => openEditDialog(category)}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Button>
-                        )}
-                        {canDeleteCategory && (
-                          <DeleteConfirmDialog
-                            entityName="카테고리"
-                            itemName={category.name}
-                            onConfirm={() => handleDelete(category.id, category.name)}
-                            trigger={
-                              /* 삭제 버튼(DELETE, dataset:delete) — 아이콘만 있으므로 스크린 리더를 위해 aria-label 필수 */
-                              <Button variant="outline" size="sm" aria-label={`${category.name} 삭제`}>
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            }
-                          />
-                        )}
-                      </div>
-                    </TableCell>
-                  )}
-                </TableRow>
-              ))
+            ) : bodyState === 'rows' ? (
+              // WD-1987: 행 목록은 따로 그린다 — 스크롤로 보이는 범위가 바뀔 때 페이지 전체가 다시 그려지지 않게.
+              // 인쇄도 화면 근처 행만 나온다(30행 초과일 때) — 데이터셋 목록과 같은 제약.
+              <CategoryRowsWindow
+                categories={visibleCategories}
+                tbody={tbodyEl}
+                pinnedIds={pinnedRowIds}
+                canWrite={canWriteCategory}
+                canDelete={canDeleteCategory}
+                colSpan={columnCount}
+                onEdit={openEditDialog}
+                onDelete={handleDelete}
+              />
             ) : (
               <TableEmptyRow
-                colSpan={showActions ? 3 : 2}
+                colSpan={columnCount}
                 resetFocusRef={searchInputRef}
                 // WD-904: 다른 목록과 같은 공용 빈 상태 — 검색 중엔 다듬은 검색어 문구·「검색 초기화」(공백만이면 검색 아님),
                 // 실제 0건엔 message 와 쓰기 권한(WD-144)일 때만 만들기 CTA. 검색어 문구가 바뀌면 다시 낭독되므로 announceKey 는 두지 않는다.
