@@ -368,9 +368,9 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                {/* WD-1938: 「경고」는 두지 않는다 — 서버 피드가 WARNING 을 내지 않아 고르면 늘 0건이다 */}
                 <SelectItem value="ALL">전체</SelectItem>
                 <SelectItem value="CRITICAL">실패</SelectItem>
-                <SelectItem value="WARNING">경고</SelectItem>
                 <SelectItem value="INFO">정보</SelectItem>
               </SelectContent>
             </Select>

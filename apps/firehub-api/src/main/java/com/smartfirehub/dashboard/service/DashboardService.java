@@ -558,7 +558,9 @@ public class DashboardService {
       if ("IMPORT".equals(actionType)) {
         boolean success = "SUCCESS".equals(result);
         eventType = success ? "IMPORT_COMPLETED" : "IMPORT_FAILED";
-        severity = success ? "INFO" : "WARNING";
+        // 화면이 실패로 보이는 항목은 「실패」(CRITICAL) 필터에서 모두 나와야 하므로 파이프라인 실패와 같은 등급을 준다(WD-1938).
+        // 주의 항목(getAttentionItems)의 임포트 실패는 별도 기준이라 WARNING 그대로다.
+        severity = success ? "INFO" : "CRITICAL";
         title = "데이터셋 '" + entityName + "' 임포트 " + (success ? "완료" : "실패");
         description = r.description() != null ? r.description() : "";
         entityType = "DATASET";
