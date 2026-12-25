@@ -77,6 +77,50 @@ class TypedExportCellsTest {
     assertThat(ExportValues.text(null)).isEmpty();
   }
 
+  /** WD-1993 — 배열·바이너리는 Java 기본 toString 이 아니라 화면 결과 표와 같은 글자(JSON 배열·base64)여야 한다. */
+  @Test
+  void text_arraysAndBytes_matchScreenShape() {
+    assertThat(ExportValues.text(new String[] {"x,y", "z"})).isEqualTo("[\"x,y\",\"z\"]");
+    assertThat(ExportValues.text(new Object[] {"a\"b\\c\n", "서울", null}))
+        .isEqualTo("[\"a\\\"b\\\\c\\n\",\"서울\",null]");
+    assertThat(ExportValues.text(new Object[0])).isEqualTo("[]");
+    assertThat(ExportValues.text(List.of(List.of(1, 2), List.of(3, 4)))).isEqualTo("[[1,2],[3,4]]");
+    assertThat(ExportValues.text(new Long[] {9007199254740993L, 1L}))
+        .isEqualTo("[9007199254740993,1]");
+    assertThat(
+            ExportValues.text(
+                new BigDecimal[] {
+                  new BigDecimal("123456789012.123456"),
+                  new BigDecimal("1.500000"),
+                  new BigDecimal("1000.00")
+                }))
+        .isEqualTo("[123456789012.123456,1.5,1000]");
+    assertThat(ExportValues.text(new Double[] {1.0, 0.1, Double.NaN})).isEqualTo("[1,0.1,\"NaN\"]");
+    assertThat(ExportValues.text(new Boolean[] {true, false})).isEqualTo("[true,false]");
+    byte[] bytes = {(byte) 0xde, (byte) 0xad, (byte) 0xbe, (byte) 0xef};
+    assertThat(ExportValues.text(bytes)).isEqualTo("3q2+7w==");
+    assertThat(ExportValues.text(new byte[][] {bytes})).isEqualTo("[\"3q2+7w==\"]");
+  }
+
+  /** WD-1993 — Excel 은 배열·바이너리를 문자열 셀로 쓴다. '+' 로 시작하는 base64 에도 따옴표를 붙이지 않는다. */
+  @Test
+  void excel_arrayAndBytesAreTextCells() throws Exception {
+    Object[] row = {
+      new String[] {"x,y", "z"},
+      new byte[] {(byte) 0xde, (byte) 0xad, (byte) 0xbe, (byte) 0xef},
+      new byte[] {(byte) 0xf8, 0, 0}
+    };
+    try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(excel(row)))) {
+      Row r = wb.getSheetAt(0).getRow(1);
+      for (int i = 0; i < row.length; i++) {
+        assertThat(r.getCell(i).getCellType()).isEqualTo(CellType.STRING);
+      }
+      assertThat(r.getCell(0).getStringCellValue()).isEqualTo("[\"x,y\",\"z\"]");
+      assertThat(r.getCell(1).getStringCellValue()).isEqualTo("3q2+7w==");
+      assertThat(r.getCell(2).getStringCellValue()).isEqualTo("+AAA");
+    }
+  }
+
   @Test
   void excel_writesNumberBooleanAndDateCells() throws Exception {
     try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(excel(ROW)))) {
