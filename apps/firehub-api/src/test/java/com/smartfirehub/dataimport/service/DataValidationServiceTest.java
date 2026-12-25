@@ -1181,6 +1181,29 @@ class DataValidationServiceTest {
   }
 
   @Test
+  void dayMonthLeadingYearZero_isRejectedAsFormatError() {
+    // 일·월이 앞에 오는 형식도 0년은 기원전 1년으로 바뀌어 저장되므로 연도가 앞에 오는 형식과 같은 문구로 막는다(WD-1967)
+    for (String value : List.of("01/01/0000", "31/12/0000", "12/31/0000", "31-12-0000")) {
+      assertThatThrownBy(() -> service.convertValue(value, "DATE"))
+          .as(value)
+          .hasMessageContaining("날짜 형식이 아닙니다: " + value);
+      assertThatThrownBy(() -> service.convertValue(value, "TIMESTAMP"))
+          .as(value)
+          .hasMessageContaining("날짜시간 형식이 아닙니다: " + value);
+    }
+    assertThatThrownBy(() -> service.convertValue("31/12/0000 10:00:00", "TIMESTAMP"))
+        .hasMessageContaining("날짜시간 형식이 아닙니다: 31/12/0000 10:00:00");
+  }
+
+  @Test
+  void dayMonthLeadingFirstStorableYear_isAccepted() throws Exception {
+    // 받는 범위의 첫해(1년)까지 막지 않는다(WD-1967)
+    assertThat(service.convertValue("31/12/0001", "DATE")).isEqualTo(LocalDate.of(1, 12, 31));
+    assertThat(service.convertValue("31/12/0001 10:00:00", "TIMESTAMP"))
+        .isEqualTo(LocalDateTime.of(1, 12, 31, 10, 0));
+  }
+
+  @Test
   void implausibleFields_areFormatErrorNotNonexistentDate() {
     // 8·14자리 아무 숫자(56월)나 13월은 「존재하지 않는 날짜」가 아니라 형식 오류다(WD-379)
     for (String value : List.of("12345678", "2026-13-01", "2026-00-10", "2026-01-32")) {
