@@ -102,16 +102,21 @@ export async function readSessionTranscript(
   // 사이드카에서 첨부 파일 메타데이터 로드
   const attachments = await loadSessionAttachments(tenantId, sessionId);
 
-  /** 사이드카 첨부 정보를 메시지에 병합 — 이미 attachments가 있는 메시지는 건너뜀 (CLI transcript 직접 저장분) */
+  /**
+   * 사이드카 첨부 정보를 메시지에 병합한다. 메시지에 이미 있는 첨부(CLI transcript 직접 저장분)는 다시 붙이지 않는다.
+   * WD-1933: messageId 가 있으면 그 user 메시지에 붙이고(이력에 없으면 버린다), 없으면(변경 전 저장분) 첫 user
+   * 메시지에 붙인다. messageId 는 응답에 내보내지 않는다.
+   */
   const mergeAttachments = (messages: HistoryMessage[]): HistoryMessage[] => {
     if (attachments.length === 0) return messages;
-    // 이미 개별 메시지에 attachments가 있으면 사이드카 병합 불필요
-    const hasInlineAttachments = messages.some((m) => m.attachments?.length);
-    if (hasInlineAttachments) return messages;
-    // SDK 모드: 사이드카로만 첨부 정보 전달 → 첫 user 메시지에 병합
+    const inlineIds = new Set(messages.flatMap((m) => m.attachments?.map((a) => a.id) ?? []));
     const firstUser = messages.find((m) => m.role === 'user');
-    if (firstUser) {
-      firstUser.attachments = attachments as HistoryAttachment[];
+    for (const { messageId, ...attachment } of attachments) {
+      if (inlineIds.has(attachment.id)) continue;
+      const target = messageId
+        ? messages.find((m) => m.role === 'user' && m.id === messageId)
+        : firstUser;
+      if (target) (target.attachments ??= []).push(attachment);
     }
     return messages;
   };

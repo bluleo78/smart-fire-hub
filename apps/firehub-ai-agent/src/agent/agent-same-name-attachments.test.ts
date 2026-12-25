@@ -34,6 +34,7 @@ vi.mock('../mcp/firehub-mcp-server.js', () => ({
 
 import { executeAgent } from './agent-sdk.js';
 import { executeCliAgent } from './agent-cli.js';
+import { loadSessionAttachments } from './file-downloader.js';
 
 const OPTIONS = { message: '이 파일 비교해줘', tenantId: 3, userId: 7, apiKey: 'sk-test-key' };
 
@@ -105,6 +106,18 @@ describe('이름이 같은 채팅 첨부 — Claude SDK·CLI (WD-1928)', () => {
     expectAllRemoved(message);
   });
 
+  it('CLI: 답 없이 끝난 턴의 첨부를 사이드카에 남기지 않는다 — 다음에 보낸 메시지에 붙지 않게 (WD-1933)', async () => {
+    attachPair([21, 22], 'image.png', 'image/png', 'IMAGE', ['first', 'second']);
+    spawnMock.mockImplementation(() =>
+      Object.assign(new EventEmitter(), { stdout: Readable.from([]), stderr: new EventEmitter(), kill: vi.fn() }),
+    );
+    const sessionId = 'cli-no-answer';
+
+    await drain(executeCliAgent({ ...OPTIONS, sessionId, useSubscription: false, fileIds: [21, 22] }));
+
+    expect(await loadSessionAttachments(OPTIONS.tenantId, sessionId)).toEqual([]);
+  });
+
   /** query 가 받은 prompt 를 inspect 로 살핀 뒤 성공 결과 하나로 끝낸다. */
   function armQuery(inspect: (prompt: Parameters<typeof query>[0]['prompt']) => Promise<void>) {
     vi.mocked(query).mockImplementation(({ prompt }) => {
@@ -137,7 +150,10 @@ describe('이름이 같은 채팅 첨부 — Claude SDK·CLI (WD-1928)', () => {
     let message = '';
     let seen: Record<string, string> = {};
     armQuery(async (prompt) => {
-      message = prompt as string;
+      // 첨부가 있으면 prompt 는 content 블록이다(WD-1933).
+      for await (const msg of prompt as AsyncIterable<SDKUserMessage>) {
+        message = (msg.message.content as Array<{ text: string }>)[0].text;
+      }
       seen = readAttachments(message);
     });
 
@@ -170,7 +186,10 @@ describe('이름이 같은 채팅 첨부 — Claude SDK·CLI (WD-1928)', () => {
     files.set(31, { originalName: TRICKY_NAME, mimeType: 'text/csv', fileCategory: 'DATA', content: Buffer.from('a,b') });
     let message = '';
     armQuery(async (prompt) => {
-      message = prompt as string;
+      // 첨부가 있으면 prompt 는 content 블록이다(WD-1933).
+      for await (const msg of prompt as AsyncIterable<SDKUserMessage>) {
+        message = (msg.message.content as Array<{ text: string }>)[0].text;
+      }
     });
 
     await drain(executeAgent({ ...OPTIONS, fileIds: [31] }));

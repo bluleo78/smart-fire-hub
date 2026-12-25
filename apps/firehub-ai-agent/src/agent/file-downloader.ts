@@ -22,6 +22,12 @@ export interface AttachmentMeta {
   category: string;
 }
 
+/** 사이드카에 저장하는 첨부 항목. */
+export interface StoredAttachment extends AttachmentMeta {
+  /** WD-1933: 첨부를 보낸 user 메시지의 uuid(SDK 경로). 변경 전 저장분에는 없다. */
+  messageId?: string;
+}
+
 /** 리눅스 파일 이름 한도(바이트). api 는 이름을 255'자'까지 받아 한글이면 이 값을 넘을 수 있다. */
 const MAX_FILENAME_BYTES = 255;
 
@@ -248,17 +254,25 @@ export async function purgeExpiredSessionAttachments(): Promise<void> {
   );
 }
 
-/** 세션에 연결된 첨부 파일 메타데이터를 사이드카 파일로 저장 */
+/**
+ * 세션에 연결된 첨부 파일 메타데이터를 사이드카 파일로 저장.
+ *
+ * @param messageId WD-1933: 첨부를 보낸 메시지. 주면 항목마다 적어, 이력을 읽을 때 그 메시지에 붙인다.
+ */
 export async function saveSessionAttachments(
   tenantId: number,
   sessionId: string,
   attachments: AttachmentMeta[],
+  messageId?: string,
 ): Promise<void> {
   if (attachments.length === 0) return;
   await fs.mkdir(attachmentsDir(tenantId), { recursive: true });
   // 기존 첨부에 추가 (멀티턴 대응)
   const existing = await loadSessionAttachments(tenantId, sessionId);
-  const merged = [...existing, ...attachments];
+  const added: StoredAttachment[] = messageId
+    ? attachments.map((a) => ({ ...a, messageId }))
+    : attachments;
+  const merged = [...existing, ...added];
   await fs.writeFile(attachmentPath(tenantId, sessionId), JSON.stringify(merged));
   // 만료된 사이드카 파일 백그라운드 정리 (디스크 누수 방지). 간격 제한은 위 상수 주석 참조.
   const now = Date.now();
@@ -277,7 +291,7 @@ export async function saveSessionAttachments(
 export async function loadSessionAttachments(
   tenantId: number,
   sessionId: string,
-): Promise<AttachmentMeta[]> {
+): Promise<StoredAttachment[]> {
   const candidates = [
     attachmentPath(tenantId, sessionId),
     path.join(legacyAttachmentsDir(), `${sessionId}.json`),
@@ -285,7 +299,7 @@ export async function loadSessionAttachments(
   for (const candidate of candidates) {
     try {
       const data = await fs.readFile(candidate, 'utf-8');
-      return JSON.parse(data) as AttachmentMeta[];
+      return JSON.parse(data) as StoredAttachment[];
     } catch {
       continue;
     }

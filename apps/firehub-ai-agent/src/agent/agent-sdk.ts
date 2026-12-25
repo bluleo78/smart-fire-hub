@@ -1,5 +1,6 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { randomUUID } from 'crypto';
 import fs from 'fs/promises';
 import { FireHubApiClient, type SharePurpose } from '../mcp/api-client.js';
 import type { DbDialect } from './db-dialect.js';
@@ -182,8 +183,10 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
   // Build enhanced prompt from parallel-downloaded files (see Promise.all above).
   // 이미지 파일은 base64 content block으로 직접 전달하여 Claude가 시각적으로 분석 가능하게 한다.
   // 비이미지 파일은 경로를 텍스트로 안내하여 Read 도구로 접근하도록 한다.
-  let enhancedMessage = message;
-  let imageContentBlocks: SDKUserMessage['message']['content'] | null = null;
+  // WD-1933: 받은 파일이 있으면 content 블록으로 보낸다 — 문자열 prompt 에는 uuid 를 줄 수 없다.
+  // 이 uuid 가 JSONL user 줄에 그대로 남아, 이력을 읽을 때 첨부를 보낸 메시지에 붙인다.
+  let attachmentContent: SDKUserMessage['message']['content'] | null = null;
+  const messageId = randomUUID();
 
   if (fileIds?.length && downloadResult) {
     const { files, failed } = downloadResult;
@@ -230,16 +233,17 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
         // 공백뿐인 메시지도 기본 문구로 바꾼다 — 그대로 두면 이력에서 되살릴 원문이 없어 안내문·경로가 보인다.
         textContent += `\n\n${message.trim() ? message : '첨부된 파일을 분석해주세요.'}`;
         blocks.push({ type: 'text' as const, text: textContent });
-        imageContentBlocks = blocks;
+        attachmentContent = blocks;
       } else {
         // 비이미지 파일만 있는 경우: 동일 helper 사용
         const fileList = nonImageFiles
           .map((f) => formatAttachmentLine(f, true))
           .join('\n');
-        enhancedMessage =
+        const text =
           `[첨부 파일]\n${fileList}\n\n` +
           `위 파일들은 Read 도구로 읽을 수 있습니다.\n\n` +
           (message || '첨부된 파일을 분석해주세요.');
+        attachmentContent = [{ type: 'text' as const, text }];
       }
     }
   }
@@ -254,17 +258,18 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
 
   const effectiveSystemPrompt = resolveSystemPrompt(basePrompt, systemPrompt, overrideSystemPrompt);
 
-  // 이미지가 있으면 AsyncIterable<SDKUserMessage>로, 없으면 string으로 전달
-  const prompt: Parameters<typeof query>[0]['prompt'] = imageContentBlocks
+  // 첨부가 있으면 AsyncIterable<SDKUserMessage>로, 없으면 string으로 전달
+  const prompt: Parameters<typeof query>[0]['prompt'] = attachmentContent
     ? (async function* () {
         yield {
           type: 'user' as const,
-          message: { role: 'user' as const, content: imageContentBlocks! },
+          uuid: messageId,
+          message: { role: 'user' as const, content: attachmentContent! },
           parent_tool_use_id: null,
           session_id: '',
         } satisfies SDKUserMessage;
       })()
-    : enhancedMessage;
+    : message;
 
   const queryOptions: Parameters<typeof query>[0] = {
     prompt,
@@ -452,6 +457,7 @@ export async function* executeAgent(options: AgentOptions): AsyncGenerator<SSEEv
             tenantId,
             String(event.sessionId),
             toAttachmentMeta(downloadResult.files),
+            messageId,
           ).catch((err) => console.warn(`${tag()} 첨부 메타 저장 실패:`, err));
         }
         if (event.type === 'text' && !firstTextReceived) {

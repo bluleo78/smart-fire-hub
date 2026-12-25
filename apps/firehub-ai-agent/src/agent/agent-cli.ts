@@ -43,7 +43,6 @@ import {
   downloadChatFiles,
   cleanupChatFiles,
   toAttachmentMeta,
-  saveSessionAttachments,
   formatAttachmentLine,
 } from './file-downloader.js';
 import { DISALLOWED_TOOLS, checkToolPolicy } from './tool-policy.js';
@@ -326,9 +325,9 @@ export async function* executeCliAgent(options: CliAgentOptions): AsyncGenerator
       console.warn(`[CLI Agent] ${failed}개 파일 다운로드 실패 (만료/삭제됨)`);
     }
 
-    // 첨부 파일 메타데이터 사이드카 저장 (히스토리에서 첨부 표시용)
+    // WD-1933: 이력에 보일 첨부는 아래 userMsg 에 바로 적는다. 사이드카에도 남기면, 답 없이 끝나 저장되지 않은 턴의
+    // 첨부가 다음에 보낸 메시지에 붙는다.
     if (files.length > 0) {
-      saveSessionAttachments(tenantId, sessionId, toAttachmentMeta(files)).catch(() => {});
       const imageFiles = files.filter((f) => f.mimeType.startsWith('image/'));
       const nonImageFiles = files.filter((f) => !f.mimeType.startsWith('image/'));
 
