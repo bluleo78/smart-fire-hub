@@ -23,6 +23,7 @@ import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.transaction.AfterCommitRunner;
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.job.service.AsyncJobService;
 import com.smartfirehub.notification.service.NotificationService;
 import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
@@ -676,6 +677,7 @@ public class DataImportService {
       int[] outerProcessed = {0}; // 실제 INSERT/staging에 반영된 행 수 누적 — progress 40~100% 분자
       List<ValidationErrorDetail> detailErrorsAccum = new ArrayList<>();
       List<String> simpleErrorsAccum = new ArrayList<>();
+      boolean[] anyValueFound = {false}; // 데이터셋 컬럼에 들어갈 비어 있지 않은 값이 하나라도 나왔는가(WD-1941)
       boolean[] pkNullFound = {false};
       List<ValidationErrorDetail> pkErrorsAccum = new ArrayList<>();
       boolean[] replaceNoPkTruncated = {false}; // REPLACE(PK 無) lazy truncate: 유효 행 발견 시 1회만
@@ -695,6 +697,7 @@ public class DataImportService {
                       batch, columns, mappingsFinal, processedSoFar[0], dateOrders);
               validCount[0] += vr.validCount();
               errorCount[0] += vr.errorCount();
+              anyValueFound[0] = anyValueFound[0] || hasAnyValue(vr.validRows());
               if (detailErrorsAccum.size() < 100) {
                 int remaining = 100 - detailErrorsAccum.size();
                 detailErrorsAccum.addAll(vr.errors().stream().limit(remaining).toList());
@@ -704,6 +707,7 @@ public class DataImportService {
                   validationService.validate(batch, columns, processedSoFar[0], dateOrders);
               validCount[0] += vr.validCount();
               errorCount[0] += vr.errorCount();
+              anyValueFound[0] = anyValueFound[0] || hasAnyValue(vr.validRows());
               if (simpleErrorsAccum.size() < 100) {
                 int remaining = 100 - simpleErrorsAccum.size();
                 simpleErrorsAccum.addAll(vr.errors().stream().limit(remaining).toList());
@@ -807,6 +811,12 @@ public class DataImportService {
         // 감사 로그 뒤·return 직전 — 순서 규칙은 failImport 참조
         failImport(jobId, failMessage, userId, datasetId, datasetNameForNotification);
         return;
+      }
+
+      // 열 이름은 맞아도 그 열의 값이 모든 행에서 비어 있으면 넣을 것이 없다 — 그대로 두면 REPLACE 가 기존 행을 지우고 빈 행만 남긴다(WD-1941).
+      // 헤더만으로는 알 수 없어 전량을 읽은 Pass1 뒤에 본다. 데이터를 건드리기 전이고, 던지면 아래 catch 가 문구를 실패 사유로 남긴다.
+      if (totalRowsFinal > 0 && !anyValueFound[0]) {
+        throw new ImportProcessingException(NO_IMPORTABLE_VALUE);
       }
 
       // ---- Pass 2: 삽입. 여기 도달했다는 것은 파일 전체가 검증을 통과했다는 뜻이다(validationPassed==true). ----
@@ -1337,12 +1347,30 @@ public class DataImportService {
   static final String NO_IMPORTABLE_COLUMN =
       "가져올 열이 하나도 없습니다. 파일의 열 이름을 데이터셋의 컬럼 이름과 같게 고치거나, 열 매핑에서 파일의 열을 데이터셋 컬럼에 하나 이상 연결해 주세요.";
 
+  /** 첫 줄을 열 이름으로 쓰지 않는 CSV 의 거절 문구(WD-1941) — 열 이름이 파일에 없으니 이름을 고치라는 대신 자동 이름으로 매핑하라고 안내한다. */
+  static final String NO_IMPORTABLE_COLUMN_WITHOUT_HEADER =
+      "가져올 열이 하나도 없습니다. 열 이름이 없는 파일의 열은 순서대로 column_1, column_2 …로 부릅니다. 열 매핑에서 이 이름을 데이터셋 컬럼에 하나 이상 연결해 주세요.";
+
+  /** 연결된 열은 있지만 그 값이 모든 행에서 비어 있을 때의 임포트 실패 사유(WD-1941). */
+  static final String NO_IMPORTABLE_VALUE =
+      "가져올 값이 하나도 없습니다. 데이터셋 컬럼에 연결된 열의 값이 모든 행에서 비어 있어 기존 데이터를 그대로 두었습니다. 파일의 값이나 열 매핑을 확인해 주세요.";
+
+  /**
+   * 변환을 마친 행들에 저장할 값이 하나라도 있는지 본다(WD-1941). 문자 컬럼에는 따옴표 안의 공백(' ')이나 전각 공백·NBSP 가 그대로 남을 수 있어, 보이는
+   * 글자가 없는 문자열은 null 과 같이 값이 없는 것으로 친다.
+   */
+  private static boolean hasAnyValue(List<List<Object>> convertedRows) {
+    return convertedRows.stream()
+        .flatMap(List::stream)
+        .anyMatch(value -> value instanceof String text ? TextRules.hasText(text) : value != null);
+  }
+
   /**
    * 임포트 파일의 헤더와 매핑이 데이터를 넣을 수 있는 조합인지 확인한다. 아니면 {@link InvalidFileHeaderException}(400)을 던진다 — 이름이
    * 같은 빈 열 여럿 중 하나를 매핑했거나(WD-369), 데이터셋 컬럼에 들어갈 열이 하나도 없는 경우(WD-1941). 빈 열 사유가 더 구체적이라 먼저 본다.
    *
-   * <p>헤더가 빈 목록(빈 파일)이면 가져올 행이 없으므로 검사하지 않는다. 헤더는 여기서 한 번 더 읽는다 — 행은 첫 행에서
-   * 멈추지만, 엑셀은 통합 문서를 다시 열고 공유 문자열 표를 모두 읽는다.
+   * <p>헤더가 빈 목록(빈 파일)이면 가져올 행이 없으므로 검사하지 않는다. 헤더는 여기서 한 번 더 읽는다 — 행은 첫 행에서 멈추지만, 엑셀은 통합 문서를 다시 열고
+   * 공유 문자열 표를 모두 읽는다.
    */
   private void requireImportableColumns(
       Path file,
@@ -1355,7 +1383,10 @@ public class DataImportService {
     if (headers.isEmpty()) return;
     FileHeaderValidator.requireMappableBlankColumns(headers, mappings);
     if (!validationService.fillsAnyColumn(headers, columns, mappings)) {
-      throw new InvalidFileHeaderException(NO_IMPORTABLE_COLUMN);
+      // hasHeader=false 는 CSV 에만 적용된다(엑셀은 늘 첫 행이 헤더)
+      boolean generatedNames = "csv".equals(fileType) && !parseOptions.hasHeader();
+      throw new InvalidFileHeaderException(
+          generatedNames ? NO_IMPORTABLE_COLUMN_WITHOUT_HEADER : NO_IMPORTABLE_COLUMN);
     }
   }
 

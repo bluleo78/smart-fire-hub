@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.smartfirehub.dataimport.dto.ColumnMappingEntry;
 import com.smartfirehub.dataimport.dto.ImportPreviewResponse;
 import com.smartfirehub.dataimport.dto.ImportValidateResponse;
+import com.smartfirehub.dataimport.dto.ParseOptions;
 import com.smartfirehub.dataimport.exception.InvalidFileHeaderException;
 import com.smartfirehub.dataset.dto.CreateDatasetRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
@@ -130,6 +131,27 @@ class DataImportServiceValidateTest extends IntegrationTestBase {
     assertThatThrownBy(() -> dataImportService.validateImport(testDatasetId, file, null))
         .isExactlyInstanceOf(InvalidFileHeaderException.class)
         .hasMessage(DataImportService.NO_IMPORTABLE_COLUMN);
+  }
+
+  /**
+   * WD-1941 리뷰 후속: 첫 줄을 열 이름으로 쓰지 않는 CSV 는 파일에 고칠 열 이름이 없으므로, 자동 이름(column_1 …)으로 매핑하라고 안내한다. 그
+   * 안내대로 매핑하면 통과한다.
+   */
+  @Test
+  void validateImport_noMatchingColumnWithoutHeader_guidesGeneratedNames() throws Exception {
+    MockMultipartFile file =
+        new MockMultipartFile(
+            "file", "nohead.csv", "text/csv", "Alice,30\n".getBytes(StandardCharsets.UTF_8));
+    ParseOptions noHeader = new ParseOptions(",", "AUTO", false, 0);
+
+    assertThatThrownBy(() -> dataImportService.validateImport(testDatasetId, file, null, noHeader))
+        .isExactlyInstanceOf(InvalidFileHeaderException.class)
+        .hasMessage(DataImportService.NO_IMPORTABLE_COLUMN_WITHOUT_HEADER);
+
+    ImportValidateResponse mapped =
+        dataImportService.validateImport(
+            testDatasetId, file, List.of(new ColumnMappingEntry("column_1", "name")), noHeader);
+    assertThat(mapped.validRows()).isEqualTo(1);
   }
 
   // ── WD-612: 헤더 크기 상한 — 미리보기·사전 검증이 같은 400 예외로 거절, 샘플 값은 표시용으로만 자른다 ──
