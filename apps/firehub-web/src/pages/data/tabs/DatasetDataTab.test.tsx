@@ -809,13 +809,16 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
   describe('이전 실행 결과 안내 (WD-2036)', () => {
     const BANNER = '이전 실행 결과 — SQL 이 바뀌어 다시 실행하세요. 아래 버튼은 고친 SQL 이 아니라 실행한 SQL 을 엽니다.';
     const BANNER_NO_RERUN = '이전 실행 결과 — SQL 이 바뀌었습니다. 아래 버튼은 고친 SQL 이 아니라 실행한 SQL 을 엽니다.';
+    // 오류에는 두 링크가 없어 버튼 문장이 빠진다
+    const ERROR_BANNER = '이전 실행 결과 — SQL 이 바뀌어 다시 실행하세요.';
+    const ERROR_BANNER_NO_RERUN = '이전 실행 결과 — SQL 이 바뀌었습니다.';
     const SELECT_BODY = { queryType: 'SELECT', columns: ['price'], rows: [{ price: 7 }], affectedRows: 0, executionTimeMs: 4, error: null };
 
-    /** SQL 편집기를 열고 sql 을 넣어 「실행」까지 누른다 — 응답 본문과 붙잡을 게이트를 받는다 */
-    async function runSql(sql: string, body: object = SELECT_BODY, gate?: ReturnType<typeof createGate>) {
+    /** SQL 편집기를 열고 sql 을 넣어 「실행」까지 누른다 — 응답 본문(또는 응답을 만드는 함수)과 붙잡을 게이트를 받는다 */
+    async function runSql(sql: string, body: object | (() => Response) = SELECT_BODY, gate?: ReturnType<typeof createGate>) {
       const execute = captureRequests('post', '/datasets/1/query', async () => {
         await gate?.promise;
-        return HttpResponse.json(body);
+        return typeof body === 'function' ? body() : HttpResponse.json(body);
       });
       const { user } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
       await screen.findByText('Alice');
@@ -904,12 +907,44 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
       expect(await screen.findByText(BANNER_NO_RERUN)).toBeInTheDocument();
     });
 
-    it('실행이 오류로 끝났으면 고쳐도 뜨지 않는다', async () => {
-      await runSql('SELECT price FROM t', { ...SELECT_BODY, columns: [], rows: [], error: '문법 오류' });
+    // 서버가 오류를 응답하면 변경은 되돌려졌다 — DML 이어도 다시 실행하라고 한다
+    it.each([
+      ['SELECT', 'SELECT prise FROM t', 'SELECT price FROM t'],
+      ['UPDATE', 'UPDATE t SET prise = 1', 'UPDATE t SET price = 1'],
+    ])('%s 가 오류로 끝난 뒤 고치면 버튼 문장 없이 뜨고, 되돌리거나 다시 실행하면 사라진다', async (queryType, failed, fixed) => {
+      const { user, execute } = await runSql(failed, { ...SELECT_BODY, queryType, columns: [], rows: [], error: '문법 오류' });
       await screen.findByText('문법 오류');
+      expect(screen.queryByText(/이전 실행 결과/)).not.toBeInTheDocument();
 
-      await replaceSqlEditor('SELECT price FROM t WHERE price > 1');
-      expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+      await replaceSqlEditor(fixed);
+      expect(await screen.findByText(ERROR_BANNER)).toBeInTheDocument();
+      expect(screen.getByText('문법 오류')).toBeInTheDocument();
+
+      await replaceSqlEditor('');
+      expect(await screen.findByText(ERROR_BANNER_NO_RERUN)).toBeInTheDocument();
+      await replaceSqlEditor(failed);
+      await waitFor(() => expect(screen.queryByText(/이전 실행 결과/)).not.toBeInTheDocument());
+
+      await replaceSqlEditor(fixed);
+      await screen.findByText(ERROR_BANNER);
+      await user.click(screen.getByRole('button', { name: '실행' }));
+      await waitFor(() => expect(execute.calls).toHaveLength(2));
+      await screen.findByText('문법 오류');
+      expect(screen.queryByText(/이전 실행 결과/)).not.toBeInTheDocument();
+    });
+
+    // 응답을 받지 못하면 변경이 반영됐는지 알 수 없다 — 다시 실행하라고 권하지 않는다
+    it.each([
+      ['서버 오류 응답', () => HttpResponse.json({ message: '서버가 응답하지 않습니다' }, { status: 500 }), '서버가 응답하지 않습니다'],
+      ['연결 끊김', () => HttpResponse.error(), '쿼리 실행에 실패했습니다.'],
+    ])('요청이 실패한 뒤 고치면 다시 실행하라는 말 없이 뜬다 — %s', async (_name, respond, message) => {
+      await runSql('UPDATE t SET price = 1', respond);
+      await screen.findByText(message);
+      expect(screen.queryByText(/이전 실행 결과/)).not.toBeInTheDocument();
+
+      await replaceSqlEditor('UPDATE t SET price = 2');
+      expect(await screen.findByText(ERROR_BANNER_NO_RERUN)).toBeInTheDocument();
+      expect(screen.getByText(message)).toBeInTheDocument();
     });
   });
 
