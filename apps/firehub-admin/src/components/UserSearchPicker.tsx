@@ -196,7 +196,8 @@ export function UserSearchPicker({
       {footer}
       {/* 오류는 칸 맨 아래 — 다른 칸(FormField)과 같은 자리다. 도움말·안내 위에 붙으면 칸마다 오류 위치가 달라진다(WD-1545). */}
       {error && (
-        <p id={errorId} className="text-sm text-destructive">
+        // role="alert" — 제출로 뜬 오류를 화면 읽기 프로그램이 바로 읽게 한다(WD-1976, FormField 와 같은 값).
+        <p id={errorId} role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}

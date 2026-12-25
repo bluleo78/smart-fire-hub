@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { startTransition, useEffect, useRef, useState } from 'react';
+import { type RefCallback, startTransition, useCallback, useEffect, useRef, useState } from 'react';
 
 import { CreateAccountDialog } from '@/components/CreateAccountDialog';
 import { UserSearchPicker } from '@/components/UserSearchPicker';
@@ -25,6 +25,8 @@ interface OwnerPickerProps {
    * 지울 때마다 입력이 다시 그려지며 초점을 또 가져간다.
    */
   autoFocusInput?: boolean;
+  /** 호출자도 검색 입력에 닿아야 할 때(react-hook-form 의 `field.ref` — 제출 오류 초점, WD-1976) 주는 콜백 ref. */
+  inputRef?: RefCallback<HTMLInputElement>;
 }
 
 /** 검색어가 이메일 형태인지 — 그렇다면 새 계정 이메일로 미리 채운다. 엄밀한 검증은 다이얼로그의 zod 가 한다. */
@@ -38,7 +40,7 @@ const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * 검색·목록·고른 사용자 칩은 멤버 추가 대화상자와 함께 쓰는 `UserSearchPicker` 가 그린다(WD-750). 여기에는 Owner 화면에만
  * 있는 것(도움말 문구, 결과 없음 → 새 계정 만들기, 폼 오류 전달)만 둔다. 오류 문구는 UserSearchPicker 가 칸 맨 아래에 그린다.
  */
-export function OwnerPicker({ value, onChange, error, canCreateAccount = false, autoFocusInput = false }: OwnerPickerProps) {
+export function OwnerPicker({ value, onChange, error, canCreateAccount = false, autoFocusInput = false, inputRef: externalInputRef }: OwnerPickerProps) {
   const [keyword, setKeyword] = useState('');
   const search = usePlatformUserSearch(keyword, value === null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -46,6 +48,14 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false, 
   const clearButtonRef = useRef<HTMLButtonElement | null>(null);
   // 검색 입력 — autoFocusInput 일 때 마운트 직후 한 번 초점을 준다.
   const inputRef = useRef<HTMLInputElement | null>(null);
+  // 내부 ref(autoFocusInput)와 호출자 콜백 ref 를 함께 채운다.
+  const setInputRef = useCallback(
+    (element: HTMLInputElement | null) => {
+      inputRef.current = element;
+      externalInputRef?.(element);
+    },
+    [externalInputRef],
+  );
   // 마운트 때 받은 값만 본다 — 호출자는 다시 초점을 줄 때 key 로 다시 마운트한다(prop 이 켜진 채 남아도 다시 돌지 않게).
   const focusOnMount = useRef(autoFocusInput);
   useEffect(() => {
@@ -81,7 +91,7 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false, 
         keyword={keyword}
         onKeywordChange={setKeyword}
         search={search}
-        inputRef={inputRef}
+        inputRef={setInputRef}
         error={error}
         label="초기 Owner"
         required // 초기 Owner 는 항상 필수 칸이다(WD-1253).
