@@ -89,8 +89,8 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
   const NOT_FOUND = '리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
   const custom = () => createTemplates()[1];
 
-  /** 단건 조회 응답을 시험 중에 바꿀 수 있게 mode 를 들고 있는 화면 — 편집 가능한 커스텀 양식(id 2) */
-  function renderEditable(extra: ReturnType<typeof http.put>[] = []) {
+  /** 단건 조회 응답을 시험 중에 바꿀 수 있게 mode 를 들고 있는 화면 — 편집 가능한 커스텀 양식(id 2). template 으로 양식 내용을 바꾼다 */
+  function renderEditable(extra: ReturnType<typeof http.put>[] = [], template = custom()) {
     const state = { single: 'ok' as 'ok' | '404' | '500', singleGets: 0, navType: 'POP' };
     const view = renderScreen(
       <>
@@ -110,7 +110,7 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
           state.singleGets += 1;
           if (state.single === '404') return HttpResponse.json({ message: 'not found' }, { status: 404 });
           if (state.single === '500') return HttpResponse.json({ message: 'boom' }, { status: 500 });
-          return HttpResponse.json(custom());
+          return HttpResponse.json(template);
         }),
         ...extra,
       ],
@@ -248,8 +248,11 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
     expect(view.state.singleGets).toBe(before);
   });
 
-  it('저장 404 → 확인 창 취소 → 편집 취소 뒤 읽기 화면의 「편집」 버튼이 꺼져 있다', async () => {
-    const view = renderEditable([http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+  it('저장 404 → 확인 창 취소 → 편집 취소 뒤 읽기 화면의 「편집」 버튼이 꺼져 있고, 섹션이 없어도 「편집」을 누르라고 하지 않는다 (WD-1949)', async () => {
+    const view = renderEditable(
+      [http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))],
+      { ...custom(), sections: [] },
+    );
     await startEditing(view.user);
     await view.user.click(screen.getByRole('button', { name: '저장' }));
     await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
@@ -259,6 +262,8 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
     await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
     const edit = await screen.findByRole('button', { name: '편집' });
     expect(edit).toBeDisabled();
+    expect(screen.getByText('섹션이 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText(/추가해보세요/)).not.toBeInTheDocument();
   });
 
   it('편집 중 재조회가 500 이면 확인 창 → 취소 뒤 「다시 불러오기」 배너가 보이고, 성공하면 사라진다. 재시도가 또 실패해도 다시 묻지 않는다', async () => {

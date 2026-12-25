@@ -25,7 +25,7 @@ import {
   createTemplateSection,
 } from '../../../e2e/factories/ai-insight.factory';
 import { createGate, fill } from '../admin/adminShared.test-helpers';
-import { holdRequest, moveTo, PROACTIVE, renderAiInsight, stubBrowserApis } from './aiInsightsTest.test-helpers';
+import { holdRequest, moveTo, PROACTIVE, PROACTIVE_READ_ONLY, renderAiInsight, stubBrowserApis } from './aiInsightsTest.test-helpers';
 import ReportTemplateDetailPage from './ReportTemplateDetailPage';
 import ReportTemplatesTab from './tabs/ReportTemplatesTab';
 
@@ -213,6 +213,33 @@ describe('양식 상세 읽기 화면 (template-detail)', () => {
       gate.release();
       errors.mockRestore();
     }
+  });
+
+  it('섹션이 없는 양식은 「편집」을 눌러 추가하라고 안내한다 (WD-1949)', async () => {
+    await openCustom(2, '빈 양식', { sections: [] });
+
+    expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
+    expect(screen.getByText('섹션이 없습니다.')).toBeInTheDocument();
+    expect(screen.getByText('「편집」을 눌러 섹션을 추가해보세요.')).toBeInTheDocument();
+    expect(screen.queryByText(/왼쪽 에디터/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    // 넷째 값: 그 권한 상태에서만 보이는 것 — 권한이 뜻대로 적용됐는지 먼저 확인한다
+    ['조회 전용 사용자', { builtin: false }, PROACTIVE_READ_ONLY, () => screen.findByTestId('template-readonly-notice')],
+    ['기본 양식', { builtin: true }, undefined, () => screen.findByRole('button', { name: '복제' })],
+  ])('%s에게는 「편집」 버튼이 없으니 섹션이 없다는 말만 보인다 (WD-1949)', async (_, overrides, permissions, findAnchor) => {
+    const { queryClient } = renderTemplate('/ai-insights/templates/2', {
+      template: createTemplate({ id: 2, name: '빈 양식', sections: [], ...overrides }),
+      permissions,
+    });
+
+    expect(await screen.findByText('섹션이 없습니다.')).toBeInTheDocument();
+    expect(await findAnchor()).toBeInTheDocument();
+    // 권한까지 모든 조회가 끝난 뒤를 본다 — 「없음」이 로딩 중의 숨김이 아니게 한다
+    await expectQueriesSettled(queryClient);
+    expect(screen.queryByRole('button', { name: '편집' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/추가해보세요/)).not.toBeInTheDocument();
   });
 });
 

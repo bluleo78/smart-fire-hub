@@ -1292,7 +1292,12 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                 <h2 data-slot="card-title" className="text-xl leading-7 font-semibold">섹션 구조 미리보기</h2>
               </CardHeader>
               <CardContent>
-                <SectionPreview sections={sections} />
+                {/* 빈 섹션 안내는 헤더 「편집」을 누를 수 있을 때만 넘긴다 — 버튼이 없는 조회 전용·기본 양식이나 버튼이 꺼진 지워진 양식에서 누르라고 하지 않게(WD-1949).
+                    저장·삭제를 기다리는 동안(isEntryLocked)은 잠깐이라 안내가 깜빡이지 않게 그대로 둔다 */}
+                <SectionPreview
+                  sections={sections}
+                  emptyHint={canWrite && !isBuiltin && !isGone ? '「편집」을 눌러 섹션을 추가해보세요.' : undefined}
+                />
               </CardContent>
             </Card>
           </div>

@@ -36,4 +36,10 @@ describe('TemplateSidePanel — 탭', () => {
     expect(preview).toHaveFocus();
     expect(screen.getByText(INVALID_JSON)).toBeInTheDocument();
   });
+
+  it('섹션이 없으면 미리보기가 왼쪽 에디터에서 추가하라고 안내한다 (WD-1949)', async () => {
+    render(<TemplateSidePanel jsonValue={'{"sections":[]}'} />);
+    await userEvent.click(screen.getByRole('tab', { name: '미리보기' }));
+    expect(screen.getByText('왼쪽 에디터에서 섹션을 추가해보세요.')).toBeInTheDocument();
+  });
 });
