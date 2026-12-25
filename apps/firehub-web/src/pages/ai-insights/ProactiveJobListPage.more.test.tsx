@@ -4,7 +4,7 @@
  * 포커스 이동·히트 영역·말줄임 실측·글자 끌기 같은 입력·기하 검증은 E2E 에 @input·@layout 태그로 남아 있다.
  * 실제 API 모듈·MSW 를 쓰므로 요청 본문·횟수를 그대로 본다(ProactiveJobListPage.test.tsx 는 API 모듈을 목으로 둔 렌더 횟수 시험이다).
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -237,6 +237,30 @@ describe('스마트 작업 목록 — 켜기·끄기·실행·복제 요청', ()
     await user.click(screen.getByRole('switch', { name: '잡 2 활성화' }));
     await waitFor(() => expect(enable.calls).toHaveLength(1));
     expect(enable.calls[0].body).toMatchObject({ enabled: true });
+  });
+
+  it('실행 요청 중에는 aria-disabled 로만 잠기고 다시 눌러도 요청은 한 번이다 (WD-1979)', async () => {
+    // 응답을 붙잡아 진행 중 상태를 본다 — disabled 로 잠그면 누른 버튼의 초점이 body 로 떨어진다
+    const gate = createGate();
+    const execute = captureRequests('post', '/proactive/jobs/1/execute', async () => {
+      await gate.promise;
+      return { id: 7 };
+    });
+    const { user, location } = renderJobs([execute.handler, jobsList(createJobs(1))]);
+
+    const button = await screen.findByRole('button', { name: '잡 1 지금 실행' });
+    await user.click(button);
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
+    expect(button).not.toHaveAttribute('disabled');
+
+    // 잠긴 버튼 클릭은 요청을 더 보내지 않고 행 이동으로도 새지 않는다
+    fireEvent.click(button);
+    await sleep(100);
+    expect(execute.calls).toHaveLength(1);
+    expect(location()).toBe(LIST_URL);
+
+    gate.release();
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
   });
 
   it('「지금 실행」은 실행 POST 를 한 번 보낸다', async () => {

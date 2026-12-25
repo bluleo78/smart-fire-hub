@@ -52,6 +52,7 @@ function Parent({ requestedEnabled, row = job }: { requestedEnabled?: boolean; r
               canWrite
               requestedEnabled={requestedEnabled}
               cloneDisabled={false}
+              executePending={false}
               executeDisabled={false}
               {...handlers}
             />

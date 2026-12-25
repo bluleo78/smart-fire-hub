@@ -514,6 +514,28 @@ describe('작업 상세 — 삭제·지금 실행·복제 요청', () => {
     await waitFor(() => expect(location()).toBe('/ai-insights/jobs'));
   });
 
+  it('실행 요청 중에는 aria-disabled 로만 잠기고 다시 눌러도 요청은 한 번이다 (WD-1979)', async () => {
+    // 응답을 붙잡아 진행 중 상태를 본다 — disabled 로 잠그면 누른 버튼의 초점이 body 로 떨어진다
+    const gate = createGate();
+    const run = captureRequests('post', '/proactive/jobs/1/execute', async () => {
+      await gate.promise;
+      return { id: 7 };
+    });
+    const { user } = renderDetail({ handlers: [run.handler] });
+
+    const button = await screen.findByRole('button', { name: '지금 실행' });
+    await user.click(button);
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
+    expect(button).not.toHaveAttribute('disabled');
+
+    fireEvent.click(button);
+    await sleep(100);
+    expect(run.calls).toHaveLength(1);
+
+    gate.release();
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+  });
+
   it('「지금 실행」은 실행 POST 를 한 번 보낸다', async () => {
     const run = captureRequests('post', '/proactive/jobs/1/execute');
     const { user } = renderDetail({ handlers: [run.handler] });
