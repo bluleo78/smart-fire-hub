@@ -120,4 +120,12 @@ describe('returnFocusWhenLost', () => {
     await frames();
     expect(document.activeElement).toBe(document.body);
   });
+
+  it('누르고 있는 키의 자동 반복에는 그만두지 않는다 (WD-1978)', async () => {
+    const target = makeTarget();
+    returnFocusWhenLost(target, 50);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, repeat: true }));
+    await frames();
+    expect(document.activeElement).toBe(target);
+  });
 });
