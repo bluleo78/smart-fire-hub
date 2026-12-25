@@ -93,6 +93,9 @@ stubBrowserApis();
 /** 브라우저 앞으로 — popstate 로 라우터가 이동한다(뒤로는 공용 goBack) */
 const goForward = () => act(async () => { window.history.forward(); });
 
+/** 이메일 채널의 외부 이메일 입력 칸 */
+const emailBox = () => screen.findByPlaceholderText('이메일 입력 후 Enter');
+
 /** 머리(header) 안의 뱃지 글자들 */
 const headerBadges = () => Array.from(document.querySelector('header')!.querySelectorAll('[data-slot="badge"]')).map((b) => b.textContent);
 
@@ -1704,8 +1707,6 @@ describe('작업 상세 ↔ 새 작업 화면 재사용 (WD-996·WD-1042)', () =
     expect(await screen.findByRole('button', { name: 'typing@example.com 제거' })).toBeInTheDocument();
   });
 
-  const emailBox = () => screen.findByPlaceholderText('이메일 입력 후 Enter');
-
   /** 이메일 채널이 켜진 두 작업(1·2)에서 1번 편집을 시작하고 탭을 왕복한다 — 뒤로 가면 개요 탭(이메일 칸)이 언마운트된다 */
   async function editEmailAfterTabRoundTrip(typed: string) {
     const config = { channels: [{ type: 'EMAIL', recipientUserIds: [], recipientEmails: ['dup@example.com'] }] };
@@ -2664,5 +2665,140 @@ describe('탭 잇달아 누르기 (WD-1823)', () => {
       tabOf('개요').focus();
     });
     expect(location()).toBe('/next-page');
+  });
+});
+
+// ───────────────────────────── 받지 못한 외부 이메일이 남으면 저장 막기 (WD-1934) ─────────────────────────────
+describe('외부 이메일 칸에 받지 못한 주소가 남음 (WD-1934)', () => {
+  const HINT = '개요 탭의 외부 이메일 칸 오류를 고치세요';
+  const EMAIL_CHANNEL = { type: 'EMAIL', recipientUserIds: [], recipientEmails: ['dup@example.com'] };
+  const emailJob = () => createJob({ id: 1, config: { channels: [EMAIL_CHANNEL] } });
+  const saveButton = () => screen.getByRole('button', { name: '저장' });
+  const putCapture = () => captureRequests('put', '/proactive/jobs/1', () => HttpResponse.json({ updatedAt: '2026-12-25T00:00:00' }));
+
+  /** 저장 요청에 실린 EMAIL 채널의 외부 주소 */
+  const sentEmails = (body: unknown) =>
+    (body as { config: { channels: { type: string; recipientEmails: string[] }[] } }).config.channels.find((c) => c.type === 'EMAIL')
+      ?.recipientEmails;
+
+  /**
+   * 이메일 칸을 벗어나 모니터링 탭으로 간다. 먼저 포커스를 옮기는 이유: 시험 환경은 탭의 mousedown 에서 화면을 바로 바꿔
+   * 칸이 blur 없이 사라진다(실제 브라우저는 포커스가 옮겨 가 blur 가 난 뒤에 탭이 바뀐다).
+   */
+  async function leaveToMonitoring(user: ReturnType<typeof renderDetail>['user']) {
+    await user.tab();
+    await user.click(screen.getByRole('tab', { name: /모니터링/ }));
+  }
+
+  /** 이메일 채널이 켜진 작업의 편집을 연다 */
+  async function openEdit(job = emailJob()) {
+    const put = putCapture();
+    const { user } = renderDetail({ job, handlers: [put.handler] });
+    await enterEdit(user);
+    return { user, put };
+  }
+
+  it.each([
+    ['형식이 틀린', 'boss@example'],
+    ['이미 있는', 'dup@example.com'],
+  ])('%s 주소를 둔 채 모니터링 탭으로 가도 저장이 막히고 이유가 보이며, 지우면 저장된다', async (_, typed) => {
+    const { user, put } = await openEdit();
+    await user.type(await emailBox(), typed);
+    await leaveToMonitoring(user);
+
+    expect(saveButton()).toBeDisabled();
+    expect(saveButton()).toHaveAccessibleDescription(HINT);
+    await expectNoRequest(put.calls);
+
+    await user.click(screen.getByRole('tab', { name: '개요' }));
+    await user.clear(await emailBox());
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument();
+    await user.click(saveButton());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(sentEmails(put.calls[0].body)).toEqual(['dup@example.com']);
+  });
+
+  it('틀린 주소를 고치면 그 주소까지 저장된다', async () => {
+    const { user, put } = await openEdit();
+    await user.type(await emailBox(), 'boss@example');
+    await leaveToMonitoring(user);
+    await user.click(screen.getByRole('tab', { name: '개요' }));
+    await user.type(await emailBox(), '.com{Enter}');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(sentEmails(put.calls[0].body)).toEqual(['dup@example.com', 'boss@example.com']);
+  });
+
+  it('올바른 주소를 쓰고 바로 「저장」을 누르면 그 주소까지 저장된다', async () => {
+    const { user, put } = await openEdit();
+    await user.type(await emailBox(), 'boss@example.com');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(sentEmails(put.calls[0].body)).toEqual(['dup@example.com', 'boss@example.com']);
+  });
+
+  it('칸에 공백만 있으면 지금처럼 저장된다', async () => {
+    const { user, put } = await openEdit();
+    await user.type(await emailBox(), '  ');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(sentEmails(put.calls[0].body)).toEqual(['dup@example.com']);
+  });
+
+  it('중복 오류 뒤 원래 태그를 빼고 Enter 를 치면 들어가고 저장이 풀린다', async () => {
+    const { user } = await openEdit();
+    await user.type(await emailBox(), 'dup@example.com');
+    await user.tab();
+    expect(saveButton()).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'dup@example.com 제거' }));
+    await user.type(await emailBox(), '{Enter}');
+
+    expect(screen.getByRole('button', { name: 'dup@example.com 제거' })).toBeInTheDocument();
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it('이메일 채널을 끄면 막힘이 풀린다', async () => {
+    const { user } = await openEdit();
+    await user.type(await emailBox(), 'boss@example');
+    await user.tab();
+    expect(screen.getByText(HINT)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: '이메일' }));
+
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument();
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it('숫자 칸과 함께 틀리면 두 안내를 모두 잇는다', async () => {
+    const config = { ...anomalyConfig([SYSTEM_METRIC]), channels: [EMAIL_CHANNEL] };
+    const { user } = await openEdit(createJob({ id: 1, config }));
+    await user.type(await emailBox(), 'boss@example');
+    await leaveToMonitoring(user);
+    const cooldown = document.getElementById('cooldown') as HTMLInputElement;
+    await user.clear(cooldown);
+    await user.type(cooldown, '1e');
+
+    expect(saveButton()).toHaveAccessibleDescription(/숫자 칸 오류.*외부 이메일 칸 오류/);
+  });
+
+  it('새 작업도 받지 못한 주소가 남으면 「만들기」가 막힌다', async () => {
+    const create = captureRequests('post', '/proactive/jobs');
+    const { user } = renderNew({ handlers: [create.handler] });
+    await screen.findByRole('heading', { name: '새 스마트 작업' });
+    await user.type(nameBox(), '새 작업');
+    await user.click(modeRadio('manual'));
+    await user.type(promptBox(), '어제 결과를 요약하세요');
+    await user.click(screen.getByRole('checkbox', { name: '이메일' }));
+    await user.type(await emailBox(), 'boss@example');
+    await leaveToMonitoring(user);
+
+    expect(createButton()).toBeDisabled();
+    expect(screen.getByText(HINT)).toBeInTheDocument();
+    await expectNoRequest(create.calls);
   });
 });
