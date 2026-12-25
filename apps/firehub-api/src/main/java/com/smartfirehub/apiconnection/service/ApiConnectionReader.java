@@ -45,8 +45,8 @@ public class ApiConnectionReader {
   private final ObjectMapper objectMapper;
 
   /**
-   * 단건 조회 — authConfig 는 마스킹된 형태로, baseUrl 은 사용자 정보의 비밀번호(WD-681)와 쿼리·프래그먼트의 비밀 값(WD-1999)을 가린 형태로
-   * 반환한다.
+   * 단건 조회 — authConfig 는 마스킹된 형태로, baseUrl 은 사용자 정보의 비밀번호(WD-681)와 쿼리·프래그먼트의 비밀 값(WD-1999)을,
+   * healthCheckPath 는 쿼리·프래그먼트의 비밀 값을 가린 형태로 반환한다.
    */
   public ApiConnectionResponse getById(Long id) {
     ApiConnectionRow row =
@@ -55,12 +55,12 @@ public class ApiConnectionReader {
   }
 
   /**
-   * 호출용 단건 조회(WD-681) — {@link #getById} 와 같되 baseUrl 을 가리지 않은 저장 원문으로 싣는다.
+   * 호출용 단건 조회(WD-681) — {@link #getById} 와 같되 baseUrl·healthCheckPath 를 가리지 않은 저장 원문으로 싣는다.
    *
    * <p>연결 테스트·API_CALL 미리보기·파이프라인 실행은 이 baseUrl 로 실제 요청 URL 을 만든다. 이미 저장된 옛 연결(API_KEY·BEARER + 사용자
    * 정보)은 이관하지 않았으므로(Python 실행기는 httpx 가 사용자 정보를 Basic 인증으로 보낸다) 가린 값({@code ****})으로 부르면 동작이 바뀐다.
-   * <b>이 결과의 baseUrl 을 응답·로그·실행 기록으로 내보내지 말 것</b> — 내보낼 때는 {@link BaseUrlQuerySecrets#maskAll} 을
-   * 거친다.
+   * <b>이 결과의 baseUrl·healthCheckPath 를 응답·로그·실행 기록으로 내보내지 말 것</b> — 내보낼 때는 {@link
+   * BaseUrlQuerySecrets#maskAll} 을 거친다.
    */
   public ApiConnectionResponse getByIdForCall(Long id) {
     ApiConnectionRow row =
@@ -133,10 +133,10 @@ public class ApiConnectionReader {
   /**
    * 행 → 응답 DTO.
    *
-   * @param maskBaseUrl baseUrl 의 사용자 정보 비밀번호(WD-681)와 쿼리·프래그먼트 비밀(WD-1999)을 가릴지. 응답·화면·AI 챗으로 나가는
-   *     경로는 true, 실제 호출 URL 을 만드는 경로({@link #getByIdForCall})만 false
+   * @param maskUrls baseUrl 의 사용자 정보 비밀번호(WD-681)와 baseUrl·healthCheckPath 의 쿼리·프래그먼트 비밀(WD-1999)을
+   *     가릴지. 응답·화면·AI 챗으로 나가는 경로는 true, 실제 호출 URL 을 만드는 경로({@link #getByIdForCall})만 false
    */
-  private ApiConnectionResponse toResponse(ApiConnectionRow r, boolean maskBaseUrl) {
+  private ApiConnectionResponse toResponse(ApiConnectionRow r, boolean maskUrls) {
     Map<String, String> plainConfig = decryptToMap(r.authConfig());
     Map<String, String> masked = maskAuthConfig(plainConfig);
 
@@ -146,8 +146,8 @@ public class ApiConnectionReader {
         r.description(),
         r.authType(),
         masked,
-        maskBaseUrl ? BaseUrlQuerySecrets.maskAll(r.baseUrl()) : r.baseUrl(),
-        r.healthCheckPath(),
+        maskUrls ? BaseUrlQuerySecrets.maskAll(r.baseUrl()) : r.baseUrl(),
+        maskUrls ? BaseUrlQuerySecrets.mask(r.healthCheckPath()) : r.healthCheckPath(),
         r.lastStatus(),
         r.lastCheckedAt(),
         r.lastLatencyMs(),

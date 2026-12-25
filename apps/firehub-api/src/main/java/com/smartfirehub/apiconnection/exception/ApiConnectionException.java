@@ -10,6 +10,9 @@ public class ApiConnectionException extends RuntimeException {
   /** Base URL 입력 칸의 이름 — 400 응답 errors 의 키(웹 폼 필드명 baseUrl 과 같다, WD-1249). */
   public static final String FIELD_BASE_URL = "baseUrl";
 
+  /** 헬스체크 경로 입력 칸의 이름 — 웹 폼 필드명 healthCheckPath 와 같다(WD-1999 리뷰 후속). */
+  public static final String FIELD_HEALTH_CHECK_PATH = "healthCheckPath";
+
   /** 오류가 가리키는 입력 칸. 특정 칸 오류가 아니면 null(응답에 errors 를 싣지 않는다). */
   private final String field;
 
@@ -30,6 +33,11 @@ public class ApiConnectionException extends RuntimeException {
    */
   public static ApiConnectionException baseUrl(String message) {
     return new ApiConnectionException(message, FIELD_BASE_URL);
+  }
+
+  /** 헬스체크 경로 칸 거절 — {@link #FIELD_HEALTH_CHECK_PATH} 칸을 지목하는 예외(WD-1999 리뷰 후속). */
+  public static ApiConnectionException healthCheckPath(String message) {
+    return new ApiConnectionException(message, FIELD_HEALTH_CHECK_PATH);
   }
 
   /** 오류가 가리키는 입력 칸 이름(예: baseUrl). 특정 칸 오류가 아니면 null. */

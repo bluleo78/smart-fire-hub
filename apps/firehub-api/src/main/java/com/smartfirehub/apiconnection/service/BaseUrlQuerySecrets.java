@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -25,10 +27,11 @@ import java.util.stream.Stream;
  */
 public final class BaseUrlQuerySecrets {
 
-  /** 이름(디코딩·소문자)에 이 말이 들어 있으면 비밀 — 놓치는 것보다 더 가리는 쪽이 낫다. */
+  /**
+   * 이름(디코딩·소문자)에 이 말이나 「key」(따로 본다 — {@link Param#isClearSecret})가 들어 있으면 비밀 — 놓치는 것보다 더 가리는 쪽이 낫다.
+   */
   private static final List<String> SECRET_NAME_PARTS =
       List.of(
-          "key",
           "token",
           "secret",
           "password",
@@ -38,7 +41,28 @@ public final class BaseUrlQuerySecrets {
           "signature",
           "authorization");
 
-  /** 응답에서 값만으로 지우는 최소 길이 — 이보다 짧은 값(code=1234, sortKey=createdAt)은 응답의 평범한 숫자·필드 이름과 겹친다. */
+  /** 이름에 key 가 들었을 때 값과 상관없이 인증 키로 보는 끝말(영숫자만 남긴 이름 기준) — sortKey·groupKey 같은 평범한 이름과 가른다. */
+  private static final List<String> CREDENTIAL_KEY_SUFFIXES =
+      List.of(
+          "apikey",
+          "servicekey",
+          "accesskey",
+          "authkey",
+          "appkey",
+          "clientkey",
+          "consumerkey",
+          "privatekey",
+          "subscriptionkey",
+          "functionskey",
+          "licensekey",
+          "certkey",
+          "crtfckey",
+          "confmkey");
+
+  /** 응답의 필드 이름처럼 생긴 값(숫자 없는 글자·{@code _ . , -}) — 끝말 목록에 없는 key 이름이면 이런 값만 평범한 값으로 본다. */
+  private static final Pattern FIELD_NAME_LIKE = Pattern.compile("[A-Za-z_][A-Za-z_.,-]*");
+
+  /** 응답에서 값만으로 지우는 최소 길이 — 이보다 짧은 값(code=1234)은 응답의 평범한 숫자·필드 이름과 겹친다. */
   private static final int MIN_BARE_ECHO_LENGTH = 16;
 
   /** 짧아서 포함으로 보면 {@code author} 같은 이름까지 걸리므로 이름 전체가 같을 때만 비밀이다. */
@@ -46,6 +70,11 @@ public final class BaseUrlQuerySecrets {
       Set.of("auth", "sig", "pass", "pw", "jwt", "code");
 
   private BaseUrlQuerySecrets() {}
+
+  /** URL·경로의 쿼리·프래그먼트에 가려야 할 비밀이 들었는지 — null 이면 false 다. */
+  static boolean hasSecret(String url) {
+    return url != null && !url.equals(mask(url));
+  }
 
   /**
    * 쿼리·프래그먼트의 {@code 이름=값} 한 조각(인코딩된 글자 그대로).
@@ -71,10 +100,34 @@ public final class BaseUrlQuerySecrets {
     /** 가려야 할 비밀인지 — 비밀 이름이고 값이 비어 있지 않다. */
     boolean isSecret() {
       if (rawValue == null || rawValue.isEmpty()) return false;
-      String name = name().toLowerCase(Locale.ROOT);
-      // 「keyword」 는 key 가 들었어도 검색어라 지우고 본다(WD-1999) — searchKeyword 는 평범하고 api_key 는 그대로 비밀이다.
-      String parts = name.replace("keyword", "");
-      return SECRET_NAMES.contains(name) || SECRET_NAME_PARTS.stream().anyMatch(parts::contains);
+      return hasNonKeySecretName() || nameWithoutKeyword().contains("key");
+    }
+
+    /**
+     * 소문자 이름에서 「keyword」 를 뺀 것 — key 가 들었어도 검색어라서다(WD-1999). searchKeyword 는 평범하고 api_key 는 비밀이다.
+     */
+    private String nameWithoutKeyword() {
+      return name().toLowerCase(Locale.ROOT).replace("keyword", "");
+    }
+
+    /** key 말고 다른 까닭(token·secret·sig 등)으로 비밀인 이름인지. */
+    private boolean hasNonKeySecretName() {
+      String parts = nameWithoutKeyword();
+      return SECRET_NAMES.contains(name().toLowerCase(Locale.ROOT))
+          || SECRET_NAME_PARTS.stream().anyMatch(parts::contains);
+    }
+
+    /**
+     * 비밀({@link #isSecret}) 가운데 분명한 것인지 — 응답에서 값만 보고 지워도 되는 대상이다. key 가 들었다는 까닭만으로 비밀이 된 이름({@code
+     * sortKey=registeredDateTime})은 값이 응답의 필드 이름일 수 있어, 지우면 미리보기에서 그 열이 사라진다. 그래서 끝말 목록에 없는 key 이름은
+     * 값이 필드 이름처럼 생겼을 때만 남기고, 그 밖의 값({@code userKey=9f8a…})은 지운다.
+     */
+    boolean isClearSecret() {
+      if (hasNonKeySecretName()) return true;
+      String letters = nameWithoutKeyword().replaceAll("[^a-z0-9]", "");
+      return "key".equals(letters)
+          || CREDENTIAL_KEY_SUFFIXES.stream().anyMatch(letters::endsWith)
+          || !FIELD_NAME_LIKE.matcher(BaseUrlUserInfo.decode(rawValue)).matches();
     }
 
     /** 값이 정확히 가린 값인지(이름 무관) — 인코딩된 {@code %2A%2A%2A%2A} 도 같다. */
@@ -89,19 +142,24 @@ public final class BaseUrlQuerySecrets {
           || (isSecret() && AuthQueryMasker.isMasked(BaseUrlUserInfo.decode(rawValue)));
     }
 
+    /** 값이 같은지 — 가린 값은 인코딩 모양({@code %2A})과 무관하게 같은 것으로 본다. */
+    boolean sameValue(Param other) {
+      return rawValue.equals(other.rawValue()) || (isExactMask() && other.isExactMask());
+    }
+
     /** 이름은 그대로 두고 값(인코딩된 글자 그대로)만 바꾼 조각. */
     Param withValue(String raw) {
       return new Param(rawName, raw);
     }
 
-    /** 되울린 응답에서 지울 것 — {@code 이름=값} 은 길이와 무관하게, 값만 나온 것은 긴 값일 때만. 디코딩한 모양도 함께 준다. */
+    /** 되울린 응답에서 지울 것 — {@code 이름=값} 은 늘, 값만 나온 것은 분명한 비밀 이름의 긴 값일 때만. 디코딩한 모양도 함께 준다. */
     Stream<EchoedSecret> echoes() {
       return Stream.of(this, new Param(name(), BaseUrlUserInfo.decode(rawValue)))
           .flatMap(
               p -> {
                 EchoedSecret named =
                     new EchoedSecret(p.text(), p.withValue(AuthQueryMasker.PASSWORD_MASK).text());
-                return p.rawValue().length() < MIN_BARE_ECHO_LENGTH
+                return p.rawValue().length() < MIN_BARE_ECHO_LENGTH || !isClearSecret()
                     ? Stream.of(named)
                     : Stream.of(
                         named, new EchoedSecret(p.rawValue(), AuthQueryMasker.PASSWORD_MASK));
@@ -187,8 +245,8 @@ public final class BaseUrlQuerySecrets {
 
   /**
    * 쿼리·프래그먼트의 비밀들 — 대상이 요청 URL 을 응답에 되울릴 때(「next」 링크·Location) 화면용 가림에 더한다(WD-1999). URL 에 적힌 글자와
-   * 퍼센트 디코딩한 글자를 모두 주며, 겹쳐도 긴 것부터 지워지게 긴 순서다. 짧은 값은 응답의 평범한 글자까지 바꾸지 않게 {@code 이름=값} 모양만 준다. 이미 가린
-   * 값({@code ****})은 뺀다. null 이면 빈 목록.
+   * 퍼센트 디코딩한 글자를 모두 주며, 겹쳐도 긴 것부터 지워지게 긴 순서다. 짧은 값과 분명한 비밀 이름이 아닌 값은 응답의 평범한 글자까지 바꾸지 않게 {@code
+   * 이름=값} 모양만 준다. 이미 가린 값({@code ****})은 뺀다. null 이면 빈 목록.
    */
   public static List<EchoedSecret> echoedSecrets(String url) {
     if (url == null) return List.of();
@@ -218,8 +276,7 @@ public final class BaseUrlQuerySecrets {
    * 빈 값).
    *
    * <p><b>왜 조건이 있나.</b> 저장된 비밀이 다른 서버로 가지 않게 {@link BaseUrlUserInfo#sameAddress 같은 주소} 일 때만 되살린다.
-   * 같은 이름이 여러 번 나오면 순번으로 짝을 짓기 때문에 쿼리(또는 프래그먼트) 안의 그 이름 개수가 요청·저장에서 같아야 한다. 값이 정확히 {@code ****} 가
-   * 아니면 ({@code ****abc}) 어느 값인지 알 수 없어 되살리지 않는다.
+   * 조각마다의 조건은 {@link #restoreParams} 에 있다.
    *
    * @param requested 요청 baseUrl
    * @param stored 저장된 원래 baseUrl
@@ -227,33 +284,66 @@ public final class BaseUrlQuerySecrets {
   public static Optional<String> restoreStored(String requested, String stored) {
     if (!hasMaskedValue(requested)) return Optional.ofNullable(requested);
     if (!BaseUrlUserInfo.sameAddress(requested, stored)) return Optional.empty();
-    Url rq = Url.of(requested);
-    Url st = Url.of(stored);
-    List<Param> query = restoreParams(rq.query(), st.query());
-    List<Param> fragment = restoreParams(rq.fragment(), st.fragment());
-    Url restored = new Url(rq.base(), query, fragment);
-    // 되살리지 못한 자리는 가린 값이 그대로 남아 있다.
-    return restored.hasMasked() ? Optional.empty() : Optional.of(restored.text());
+    return restoreStoredPath(requested, stored);
   }
 
-  /** 쿼리 또는 프래그먼트 한 자리를 되살린다. 조건이 안 맞는 조각은 가린 채로 둔다. */
-  private static List<Param> restoreParams(List<Param> requested, List<Param> stored) {
-    if (requested == null || stored == null) return requested;
+  /**
+   * {@link #restoreStored} 와 같되 주소를 비교하지 않는다 — 주소가 없는 헬스체크 경로({@code /health?token=…})용이다. 이 경로가 붙을
+   * Base URL 의 주소가 바뀌지 않았는지는 호출자가 먼저 확인한다.
+   */
+  static Optional<String> restoreStoredPath(String requested, String stored) {
+    if (!hasMaskedValue(requested)) return Optional.ofNullable(requested);
+    if (stored == null) return Optional.empty();
+    Url rq = Url.of(requested);
+    Url st = Url.of(stored);
+    Optional<List<Param>> query = restoreParams(rq.query(), st.query());
+    Optional<List<Param>> fragment = restoreParams(rq.fragment(), st.fragment());
+    if (query.isEmpty() || fragment.isEmpty()) return Optional.empty();
+    // 원래 없던 자리(null)는 빈 목록으로 돌아오므로 요청의 null 을 그대로 쓴다.
+    return Optional.of(
+        new Url(
+                rq.base(),
+                rq.query() == null ? null : query.get(),
+                rq.fragment() == null ? null : fragment.get())
+            .text());
+  }
+
+  /**
+   * 쿼리 또는 프래그먼트 한 자리를 되살린다. 가린 조각 하나라도 저장값과 짝이 맞지 않으면 빈 값이다.
+   *
+   * <p>성공은 가린 조각마다 짝을 찾았는지로 본다 — 결과에 {@code ****} 가 남았는지로 보면, 저장값 자체에 {@code ****} 가 글자로 든 연결은 설명만
+   * 고쳐도 거절된다. 값이 정확히 {@code ****} 가 아니면({@code ****abc}) 어느 값인지 알 수 없어 짝이 없다.
+   */
+  private static Optional<List<Param>> restoreParams(List<Param> requested, List<Param> stored) {
+    if (requested == null) return Optional.of(List.of());
     List<Param> out = new ArrayList<>(requested.size());
     for (int i = 0; i < requested.size(); i++) {
       Param p = requested.get(i);
-      if (p.isExactMask()) {
+      if (p.isMasked()) {
+        if (!p.isExactMask() || stored == null) return Optional.empty();
         List<Param> sameRequested = named(requested, p.name());
         List<Param> sameStored = named(stored, p.name());
-        if (sameRequested.size() == sameStored.size()) {
-          int order = named(requested.subList(0, i), p.name()).size();
-          String raw = sameStored.get(order).rawValue();
-          if (!raw.isEmpty()) p = p.withValue(raw);
-        }
+        if (!canPairByOrder(sameRequested, sameStored)) return Optional.empty();
+        int order = named(requested.subList(0, i), p.name()).size();
+        String raw = sameStored.get(order).rawValue();
+        if (raw.isEmpty()) return Optional.empty();
+        p = p.withValue(raw);
       }
       out.add(p);
     }
-    return out;
+    return Optional.of(out);
+  }
+
+  /**
+   * 같은 이름의 요청·저장 조각을 순번으로 짝지어도 되는지. 개수가 같아야 하고, 이름이 되풀이되면 요청이 화면에 보여 준 그대로(비밀은 모두 가린 값)여야 한다 — 하나를
+   * 지우고 하나를 더하면 개수는 같아도 순번이 밀려 다른 토큰이 조용히 저장되기 때문이다.
+   */
+  private static boolean canPairByOrder(List<Param> requested, List<Param> stored) {
+    if (requested.size() != stored.size()) return false;
+    if (requested.size() == 1) return true;
+    List<Param> shown = maskParams(stored);
+    return IntStream.range(0, requested.size())
+        .allMatch(i -> requested.get(i).sameValue(shown.get(i)));
   }
 
   /** 디코딩한 이름이 같은 {@code 이름=값} 조각들(순서 유지). */
