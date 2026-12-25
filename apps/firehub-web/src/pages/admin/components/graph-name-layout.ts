@@ -4,7 +4,7 @@
  * 그리기·이벤트와 떼어 둔 순수 함수다.
  */
 
-/** 화면 px 사각형. (x1, y1) 이 왼쪽 위, (x2, y2) 가 오른쪽 아래 */
+/** 사각형 — 좌표계는 쓰는 쪽이 정한다(이름 층은 화면 px, 관계 이름 자리는 모델 좌표). (x1, y1) 이 왼쪽 위, (x2, y2) 가 오른쪽 아래 */
 export interface Box {
   x1: number;
   y1: number;
@@ -71,7 +71,7 @@ export function overlaps(a: Box, b: Box): boolean {
 }
 
 /** 놓인 상자를 칸별로 담아, 가까운 상자끼리만 비교한다(노드 수천 개에서 모든 쌍 비교를 피한다) */
-function createGrid() {
+export function createGrid() {
   const cells = new Map<string, Box[]>();
   const keys = (box: Box) => {
     const result: string[] = [];

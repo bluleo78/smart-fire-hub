@@ -29,6 +29,16 @@ describe('SchemaGraph buildStylesheet', () => {
     expect(edgeRule?.style['min-zoomed-font-size']).toBe(4);
   });
 
+  // WD-1960: 옮긴 거리가 있는 관계만 이름을 비켜 놓는다.
+  it('labelDx 가 있는 관계는 그 거리만큼 이름을 옮긴다', () => {
+    const stylesheet = buildStylesheet(false) as Array<{ selector: string; style: Record<string, unknown> }>;
+
+    expect(stylesheet.find((rule) => rule.selector === 'edge[labelDx]')?.style).toEqual({
+      'text-margin-x': 'data(labelDx)',
+      'text-margin-y': 'data(labelDy)',
+    });
+  });
+
   // WD-1722: 채우는 중 클래스는 크기를 유지한 채 숨기고(visibility), 맨 끝 — filtered-out 바로 뒤 — 에 둔다.
   it('채우는 중 클래스는 visibility:hidden 이고 filtered-out 규칙 바로 뒤 맨 끝에 있다', () => {
     const stylesheet = buildStylesheet(false) as Array<{ selector: string; style: Record<string, unknown> }>;
