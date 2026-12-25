@@ -138,16 +138,16 @@ test.describe('지식 모델 속성 행 나눠 그리기 (WD-1742)', { tag: '@la
     await expect(page.getByLabel('타입 이름')).toHaveValue('Type8');
     const rows = page.locator('[data-testid^="property-row-"]');
     await expect(rows).toHaveCount(PROPERTY_COUNT);
-    await expect(page.getByLabel('Type8 속성 이름')).toHaveCount(PROPERTY_COUNT);
+    await expect(page.getByLabel(/^Type8\..+ 속성 이름$/)).toHaveCount(PROPERTY_COUNT);
     await expect(page.getByTestId('property-rows-placeholder')).toHaveCount(0);
 
     const samples = await readSamples(page);
     // 앞 타입은 다 채우기 전에 바뀌었다 — 이 시험이 「채우는 중」을 실제로 지났다는 확인
-    const previous = samples.filter((s) => s.label === 'Type7 속성 이름').map((s) => s.count);
+    const previous = samples.filter((s) => s.label.startsWith('Type7.')).map((s) => s.count);
     expect(previous.length).toBeGreaterThan(0);
     expect(Math.max(...previous)).toBeLessThan(PROPERTY_COUNT);
     // 새 타입도 처음(앞 8개)부터 다시 채운다
-    const next = samples.filter((s) => s.label === 'Type8 속성 이름');
+    const next = samples.filter((s) => s.label.startsWith('Type8.'));
     expect(next[0].count).toBe(8);
     expect(next.at(-1)?.count).toBe(PROPERTY_COUNT);
   });

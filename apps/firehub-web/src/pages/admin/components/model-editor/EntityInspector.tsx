@@ -267,6 +267,10 @@ const PropertyRow = memo(function PropertyRow({
   // WD-1879: 예약 전에 저장된 이름은 저장을 막지 않지만 값이 적재되지 않으므로, 오류가 아닌 안내로 이름 변경을 권한다.
   const reservedNoticeId = `property-name-reserved-${property.id}`;
   const showReservedNotice = !nameField.error && RESERVED_PROPERTY_NAMES.has(property.name);
+  // WD-1989: 접근 이름과 삭제 확인 창에 쓰는 대상 표기. 속성이 여럿이면 타입 이름만으로는 어느 행의 칸·삭제 버튼인지
+  // 가릴 수 없어 속성 이름을 넣는다. 입력 중 값(nameField.value)이 아니라 저장된 이름을 써, 글자를 칠 때마다
+  // 접근 이름이 바뀌거나 빈 칸에서 대상이 사라지지 않게 한다.
+  const target = `${entityType}.${property.name}`;
 
   return (
     <div className="flex flex-col gap-3 rounded border p-2" data-testid={`property-row-${property.id}`}>
@@ -289,7 +293,7 @@ const PropertyRow = memo(function PropertyRow({
             id={`property-name-${property.id}`}
             className="min-w-0 flex-1"
             aria-required="true"
-            aria-label={`${entityType} 속성 이름`}
+            aria-label={`${target} 속성 이름`}
             aria-invalid={nameField.error ? true : undefined}
             aria-describedby={nameField.error ? nameErrorId : showReservedNotice ? reservedNoticeId : undefined}
             maxLength={ONTOLOGY_NAME_MAX_LENGTH}
@@ -301,8 +305,8 @@ const PropertyRow = memo(function PropertyRow({
               AlertDialog 패턴을 범용 DeleteConfirmDialog로 적용한다. 속성 삭제는 FK CASCADE 파급이
               없어(커스텀 목록 불필요) 전용 컴포넌트 대신 범용을 그대로 쓴다. */}
           <PropertyDeleteButton
-            label={`${entityType} 속성 삭제`}
-            itemName={`${entityType}.${property.name}`}
+            label={`${target} 속성 삭제`}
+            itemName={target}
             mappingUsage={mappingUsage}
             onConfirm={() => onDelete(property.id)}
             onOpenChange={onDeleteOpenChange}
@@ -325,7 +329,7 @@ const PropertyRow = memo(function PropertyRow({
           <Label htmlFor={`property-type-${property.id}`}>타입</Label>
           <PropertyTypeSelect
             id={`property-type-${property.id}`}
-            label={`${entityType} 속성 타입`}
+            label={`${target} 속성 타입`}
             dataType={dataTypeField.value as NonNullable<Property['dataType']>}
             onChange={dataTypeField.commitValue}
           />
@@ -334,7 +338,7 @@ const PropertyRow = memo(function PropertyRow({
           <Label htmlFor={`property-unit-${property.id}`}>단위</Label>
           <Input
             id={`property-unit-${property.id}`}
-            aria-label={`${entityType} 속성 단위`}
+            aria-label={`${target} 속성 단위`}
             value={unitField.value}
             onChange={(e) => unitField.onChange(e.target.value)}
             onBlur={unitField.onBlur}
@@ -345,7 +349,7 @@ const PropertyRow = memo(function PropertyRow({
         <Label htmlFor={`property-description-${property.id}`}>설명</Label>
         <Input
           id={`property-description-${property.id}`}
-          aria-label={`${entityType} 속성 설명`}
+          aria-label={`${target} 속성 설명`}
           value={descriptionField.value}
           onChange={(e) => descriptionField.onChange(e.target.value)}
           onBlur={descriptionField.onBlur}
