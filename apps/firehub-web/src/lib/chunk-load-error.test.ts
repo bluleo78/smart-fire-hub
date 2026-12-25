@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isChunkLoadError } from './chunk-load-error';
+import { isChunkLoadError, OfflineChunkError } from './chunk-load-error';
 
 describe('isChunkLoadError', () => {
   it.each([
@@ -16,6 +16,10 @@ describe('isChunkLoadError', () => {
     const e = new Error('Loading chunk 3 failed');
     e.name = 'ChunkLoadError';
     expect(isChunkLoadError(e)).toBe(true);
+  });
+
+  it('오프라인이라 시작하지 않은 오류(OfflineChunkError)는 참 (WD-2007)', () => {
+    expect(isChunkLoadError(new OfflineChunkError())).toBe(true);
   });
 
   it('일반 렌더 오류·Error 가 아닌 값은 거짓', () => {
