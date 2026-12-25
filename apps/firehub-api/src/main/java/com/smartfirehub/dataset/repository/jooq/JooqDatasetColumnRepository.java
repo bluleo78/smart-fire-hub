@@ -156,6 +156,16 @@ public class JooqDatasetColumnRepository implements DatasetColumnRepository {
   }
 
   @Override
+  public boolean lockById(Long id) {
+    return dsl.select(COL_ID)
+        .from(DATASET_COLUMN)
+        .where(COL_ID.eq(id))
+        .forUpdate()
+        .fetchOptional()
+        .isPresent();
+  }
+
+  @Override
   public void update(Long id, UpdateColumnRequest request) {
     // 부분 수정(PUT) 의미를 유지하기 위해 null 필드는 기존 값을 보존한다.
     // 특히 is_indexed 컬럼은 NOT NULL 제약이므로 null 세팅 시 IntegrityConstraintViolation → 500 (#222).

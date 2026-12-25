@@ -1,13 +1,16 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
 
+import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
+import { PendingSubmitButton } from '@/components/PendingSubmitButton';
 import { TruncatedText } from '@/components/ui/truncated-text';
 
+import { categoriesApi } from '../../api/datasets';
 import { Button } from '../../components/ui/button';
 import { DeleteConfirmDialog } from '../../components/ui/delete-confirm-dialog';
 import {
@@ -46,9 +49,12 @@ import {
   useDeleteCategory,
   useUpdateCategory,
 } from '../../hooks/queries/useDatasets';
+import { useCloseGeneration } from '../../hooks/useCloseGeneration';
+import { useConflictReload } from '../../hooks/useConflictReload';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
-import { handleApiError, isConflictError, listLoadErrorProps } from '../../lib/api-error';
+import { guardFormSubmit, useSubmitGuard } from '../../hooks/useSubmitGuard';
+import { handleApiError, isConflictError, isEditConflict, listLoadErrorProps } from '../../lib/api-error';
 import { iGa } from '../../lib/utils';
 import type { CategoryResponse } from '../../types/dataset';
 
@@ -182,7 +188,19 @@ export default function CategoryListPage() {
   // 재조회 실패여도 받아 둔 목록이 있으면 그 개수는 그대로 보인다.
   const countHidden = !categories;
   const createCategory = useCreateCategory();
-  const updateCategory = useUpdateCategory(editingCategory?.id || 0);
+  const updateCategory = useUpdateCategory();
+  // 마지막 수정 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 띄운다 (WD-1953)
+  const [editConflict, setEditConflict] = useState(false);
+  const { fetchLatest } = useConflictReload(editConflict);
+  // 저장 응답이 수정 창을 닫은(다른 카테고리를 연) 뒤에 왔는지 가른다
+  const { capture: captureEditClose } = useCloseGeneration(editingCategory !== null);
+  // 덮어쓰기가 칸 오류(이름 중복·검증)로 막혀 충돌 창이 닫힐 때 포커스를 보낼 칸
+  const focusOnConflictCloseRef = useRef<keyof CategoryFormData | null>(null);
+  // 늦게 끝난 저장이 「지금」 열린 수정 창을 알 수 있게 둔다 — 저장 핸들러의 editingCategory 는 누를 때의 값이다 (WD-1953)
+  const editingRef = useRef<CategoryResponse | null>(null);
+  useEffect(() => {
+    editingRef.current = editingCategory;
+  }, [editingCategory]);
   const deleteCategory = useDeleteCategory();
   // 쓰기 진입점 노출 — 서버 DatasetCategoryController 가 생성·수정은 dataset:write, 삭제는 dataset:delete 를 요구한다(WD-144).
   // 조회 전용 사용자가 누르고 나서야 403 을 받지 않게 같은 코드로 나눠 숨긴다. 권한 조회 중에는 둘 다 false 라 그리지 않는다.
@@ -218,6 +236,9 @@ export default function CategoryListPage() {
     resolver: zodResolver(categorySchema),
     mode: 'onChange',
   });
+  // keepDirtyValues 가 고친 칸을 알려면 dirtyFields 를 렌더에서 읽어 구독해야 한다 (WD-1953)
+  const { dirtyFields: editDirtyFields } = editForm.formState;
+  void editDirtyFields;
   // 수정 폼도 같은 이유로 서버 이름 오류가 남아 있으면 「수정」을 끈다 (WD-905 리뷰 후속)
   const editNameServerError = editForm.formState.errors.name?.type === 'server';
 
@@ -242,25 +263,102 @@ export default function CategoryListPage() {
     }
   };
 
+  /** 덮어쓰기가 칸 오류로 막히면 충돌 창을 닫는다 — 열어 두면 칸 오류가 뒤에 가려 반응이 없어 보인다 (WD-1953) */
+  const closeConflictForField = (field: keyof CategoryFormData) => {
+    focusOnConflictCloseRef.current = field;
+    setEditConflict(false);
+  };
+
   /**
-   * 카테고리 수정 핸들러
-   * - 409 Conflict(중복 이름) 오류 시 이름 칸 인라인 오류로 안내한다.
-   * - 그 외 오류는 범용 에러 핸들러로 처리한다.
+   * 저장 중에 닫고 같은 카테고리를 다시 연 창에 저장 결과를 반영한다(WD-1953) — 그 창의 기준은 옛 값이라 그대로 두면
+   * 다음 저장이 내 저장과 충돌한다. 기준을 저장한 값으로 올리고, 고치지 않은 칸만 저장한 값으로 채운다.
    */
-  const handleUpdate = async (data: CategoryFormData) => {
+  const adoptSaved = (id: number, saved: CategoryFormData) => {
+    const open = editingRef.current;
+    if (open?.id !== id) return;
+    setEditingCategory({ ...open, name: saved.name, description: saved.description ?? null });
+    editForm.reset(
+      { name: saved.name, description: saved.description ?? '' },
+      { keepDirtyValues: true, keepErrors: true },
+    );
+  };
+
+  /**
+   * 카테고리 수정 핸들러. force 면 expected 를 빼고 보낸다 — 충돌 창의 「내 변경으로 덮어쓰기」(WD-1953).
+   * - 편집 충돌(409 EDIT_CONFLICT)은 충돌 창으로 고르게 한다. 이름 중복 409 에는 code 가 없어 먼저 가른다.
+   * - 409 Conflict(중복 이름) 오류 시 이름 칸 인라인 오류로 안내한다.
+   * - 그 외 오류와 수정 창을 떠난 뒤 온 오류는 범용 에러 핸들러(토스트)로 처리한다.
+   */
+  const handleUpdate = async (data: CategoryFormData, force: boolean) => {
     if (!editingCategory) return;
+    const { isStale } = captureEditClose();
+    // 창을 열 때의 사본이라 그 뒤 목록이 재조회돼도 화면에서 본 값 그대로다
+    const { id, name, description } = editingCategory;
     try {
-      await updateCategory.mutateAsync(data);
+      await updateCategory.mutateAsync({ id, data: force ? data : { ...data, expected: { name, description } } });
       toast.success('카테고리가 수정되었습니다.');
+      // 그사이 닫았거나 다른 카테고리를 열었으면 지금 창은 닫지 않는다 — 같은 카테고리를 다시 연 창만 기준을 맞춘다
+      if (isStale()) {
+        adoptSaved(id, data);
+        return;
+      }
+      setEditConflict(false);
       setEditingCategory(null);
       editForm.reset();
     } catch (error) {
-      if (isConflictError(error) && isSameSubmittedName(editForm.getValues('name'), data.name)) {
-        // 토스트 대신 이름 칸 인라인 오류로 알리고 칸에 포커스한다(재입력 유도)
-        editForm.setError('name', { type: 'server', message: DUPLICATE_NAME_MESSAGE }, { shouldFocus: true });
-      } else {
-        handleApiError(error, '카테고리 수정에 실패했습니다.');
+      if (!isStale()) {
+        if (isEditConflict(error)) {
+          focusOnConflictCloseRef.current = null;
+          setEditConflict(true);
+          return;
+        }
+        if (isConflictError(error) && isSameSubmittedName(editForm.getValues('name'), data.name)) {
+          // 덮어쓰기가 막힌 것이면 충돌 창을 닫아야 칸 오류가 보인다 — 포커스는 창이 닫힐 때 옮긴다
+          if (force) closeConflictForField('name');
+          // 토스트 대신 이름 칸 인라인 오류로 알리고 칸에 포커스한다(재입력 유도)
+          editForm.setError('name', { type: 'server', message: DUPLICATE_NAME_MESSAGE }, { shouldFocus: !force });
+          return;
+        }
       }
+      handleApiError(error, '카테고리 수정에 실패했습니다.');
+    }
+  };
+
+  // 기본 저장과 충돌 창의 「덮어쓰기」가 같은 잠금을 쓴다 — 한쪽이 진행 중일 때 다른 쪽이 PUT 을 또 보내지 않게
+  const guardEditSubmit = useSubmitGuard();
+  // 누를 때 감싼다 — 저장 핸들러가 ref 를 읽어, 렌더 중에 넘기면 react-hooks/refs 에 걸린다
+  const saveEdit = (force: boolean, event?: FormEvent<HTMLFormElement>) =>
+    guardFormSubmit(
+      guardEditSubmit,
+      editForm.handleSubmit,
+      (data) => handleUpdate(data, force),
+      // 덮어쓰기를 누른 때의 입력이 검증에 걸리면(저장 중에 고친 경우) 첫 오류 칸을 보인다
+      (errors) => {
+        if (force) closeConflictForField(Object.keys(errors)[0] as keyof CategoryFormData);
+      },
+    )(event);
+
+  /**
+   * 충돌 창의 「다시 불러오기」(WD-1953) — 최신 값으로 입력값과 기준을 함께 바꾸고(내 변경은 버린다) 수정 창은 열어 둔다.
+   * 그사이 카테고리가 지워졌으면 안내하고 수정 창까지 닫는다.
+   */
+  const handleReloadLatest = async () => {
+    if (!editingCategory) return;
+    try {
+      const list = await fetchLatest(['categories'], () => categoriesApi.getCategories().then((r) => r.data));
+      // 그사이 충돌 창이 닫혔다
+      if (!list) return;
+      setEditConflict(false);
+      const latest = list.find((c) => c.id === editingCategory.id);
+      if (!latest) {
+        toast.error('카테고리를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.');
+        setEditingCategory(null);
+        return;
+      }
+      openEditDialog(latest);
+      toast.info('최신 내용을 불러왔습니다.');
+    } catch (error) {
+      handleApiError(error, '최신 내용을 불러오지 못했습니다.');
     }
   };
 
@@ -488,7 +586,7 @@ export default function CategoryListPage() {
             <DialogTitle>카테고리 수정</DialogTitle>
             <DialogDescription className="sr-only">데이터셋 카테고리 정보를 수정합니다.</DialogDescription>
           </DialogHeader>
-          <form onSubmit={editForm.handleSubmit(handleUpdate)} className="space-y-4">
+          <form onSubmit={(event) => saveEdit(false, event)} className="space-y-4">
             <FormField
               label="이름"
               htmlFor="edit-name"
@@ -519,15 +617,36 @@ export default function CategoryListPage() {
               </Button>
               {/* isValid: 필수 필드(이름)가 비어 있으면 수정 버튼 비활성화. 서버 이름 중복 오류가 남아 있어도 끈다 (WD-905)
                   설명 255자 초과도 끈다 — 이유는 설명 칸 문구(WD-1340) */}
-              <Button
-                type="submit"
-                disabled={updateCategory.isPending || !editForm.formState.isValid || editNameServerError}
+              {/* 저장 중은 aria-disabled 로 잠근다 — disabled 면 초점이 body 로 떨어져 충돌 창을 닫은 뒤 돌아올 자리가 없다 (WD-1953) */}
+              <PendingSubmitButton
+                pending={updateCategory.isPending}
+                disabled={!editForm.formState.isValid || editNameServerError}
               >
                 수정
-              </Button>
+              </PendingSubmitButton>
             </DialogFooter>
           </form>
         </DialogContent>
+
+        {/* 편집 충돌 안내 창(WD-1953) — 저장이 409 EDIT_CONFLICT 로 거부되면 수정 창 위에 뜬다 */}
+        <EditConflictDialog
+          open={editConflict}
+          onOpenChange={(next) => {
+            if (!next) setEditConflict(false);
+          }}
+          resourceLabel="카테고리"
+          onReload={handleReloadLatest}
+          onOverwrite={() => saveEdit(true)}
+          pending={updateCategory.isPending}
+          onCloseAutoFocus={(event) => {
+            // 덮어쓰기가 칸 오류로 막혀 닫힐 때만 기본 복귀(「수정」 버튼) 대신 그 칸으로 보낸다
+            const field = focusOnConflictCloseRef.current;
+            if (!field) return;
+            focusOnConflictCloseRef.current = null;
+            event.preventDefault();
+            editForm.setFocus(field);
+          }}
+        />
       </Dialog>
     </div>
   );

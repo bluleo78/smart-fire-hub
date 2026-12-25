@@ -1,5 +1,6 @@
 package com.smartfirehub.dataset.service;
 
+import com.smartfirehub.dataset.dto.CategoryRequest;
 import com.smartfirehub.dataset.dto.CategoryResponse;
 import com.smartfirehub.dataset.dto.DatasetResponse;
 import com.smartfirehub.dataset.exception.CategoryInUseException;
@@ -8,6 +9,7 @@ import com.smartfirehub.dataset.exception.DuplicateDatasetNameException;
 import com.smartfirehub.dataset.repository.DatasetCategoryRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.dataset.repository.DatasetSort;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import java.util.ArrayList;
@@ -84,8 +86,27 @@ public class DatasetCategoryService {
    */
   @Transactional
   public void updateCategory(Long id, String name, String description, Long userId) {
+    updateCategory(id, name, description, null, userId);
+  }
+
+  /**
+   * 카테고리 이름·설명을 고친다 — 편집 기준이 있으면 그사이 바뀐 값을 덮지 않는다(WD-1953).
+   *
+   * @param expected 수정 창이 본 값. null 이면 비교하지 않는다
+   * @param userId 행위자 — 감사 기록용(WD-464)
+   */
+  @Transactional
+  public void updateCategory(
+      Long id, String name, String description, CategoryRequest.Expected expected, Long userId) {
+    // WD-1953: 행 잠금(없으면 404)을 먼저 잡고 저장 전 값을 읽는다 — 같은 기준의 동시 저장 둘이 모두 통과하지 못한다. 잠금 전에는 읽지
+    // 않는다(MyBatis 로컬 캐시가 잠금 전 값을 다시 돌려준다).
+    if (!categoryRepository.lockById(id)) {
+      throw new CategoryNotFoundException();
+    }
     CategoryResponse before =
         categoryRepository.findById(id).orElseThrow(() -> new CategoryNotFoundException());
+    // 이름 형식·중복 검증보다 앞 — 옛 화면의 저장은 검증 오류가 아니라 충돌로 알린다
+    requireExpected(expected, name, description, before);
     String normalized = normalizeName(name);
 
     // 자기 자신을 제외한 다른 카테고리에 같은 이름(앞뒤 공백·대소문자 무시)이 있는지 확인한다. 자기 자신은 빼므로, 공백 든 옛 이름을
@@ -108,6 +129,32 @@ public class DatasetCategoryService {
     if (!Objects.equals(before.name(), after.name())) changed.add("name");
     if (!Objects.equals(before.description(), after.description())) changed.add("description");
     auditRecorder.updated(userId, id, after.name(), changed);
+  }
+
+  /** 편집 충돌 문구(WD-1953). */
+  private static final String CONFLICT_MESSAGE =
+      "이 카테고리는 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.";
+
+  /** 저장이 바꾸려는 칸을 화면이 본 뒤 남도 바꿨으면 409(WD-1953). PUT 이 전체 교체라 두 칸을 모두 본다. 기준이 없으면 비교하지 않는다. */
+  private static void requireExpected(
+      CategoryRequest.Expected expected,
+      String name,
+      String description,
+      CategoryResponse current) {
+    if (expected == null) {
+      return;
+    }
+    String requestedName = name == null ? null : name.strip();
+    if (overwritesOthersChange(requestedName, expected.name(), current.name())
+        || overwritesOthersChange(description, expected.description(), current.description())) {
+      throw new EditConflictException(CONFLICT_MESSAGE);
+    }
+  }
+
+  /** 요청 값도 화면이 본 값도 지금 값과 다른가 — 요청이 지금 값과 같으면 잃을 것이 없다. null 과 빈 글은 같다. */
+  private static boolean overwritesOthersChange(String requested, String seen, String current) {
+    String now = Objects.toString(current, "");
+    return !Objects.toString(requested, "").equals(now) && !Objects.toString(seen, "").equals(now);
   }
 
   /**

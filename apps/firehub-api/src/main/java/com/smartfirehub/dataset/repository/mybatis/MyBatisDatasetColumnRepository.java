@@ -57,6 +57,12 @@ public class MyBatisDatasetColumnRepository implements DatasetColumnRepository {
     return Optional.ofNullable(mapper.selectById(id));
   }
 
+  /** 필드 행을 트랜잭션 끝까지 잠근다(WD-1953). 없는 필드면 false. */
+  @Override
+  public boolean lockById(Long id) {
+    return mapper.lockById(id) != null;
+  }
+
   /**
    * 부분 수정(PUT) 의미를 유지하려고 null 필드는 기존 값을 보존한다(is_indexed 는 NOT NULL 이라 null 을 넣으면 거절된다, #222). 데이터
    * 타입이 오고 VARCHAR 가 아니면 max_length 를 NULL 로 비운다(VARCHAR→TEXT 등).

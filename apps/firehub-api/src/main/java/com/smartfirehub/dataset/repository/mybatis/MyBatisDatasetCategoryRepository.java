@@ -35,6 +35,12 @@ public class MyBatisDatasetCategoryRepository implements DatasetCategoryReposito
     return Optional.ofNullable(mapper.selectById(id));
   }
 
+  /** 카테고리 행을 FOR UPDATE 로 잠근다(WD-1953). */
+  @Override
+  public boolean lockById(Long id) {
+    return mapper.lockById(id) != null;
+  }
+
   /** 넣고 생성 키로 다시 읽어 돌려준다(Tibero 는 RETURNING 이 없다). */
   @Override
   public CategoryResponse save(String name, String description) {

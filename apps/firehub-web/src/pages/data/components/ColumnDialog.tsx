@@ -1,8 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect, useMemo, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { type FieldPath, useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 
+import { datasetsApi } from '../../../api/datasets';
+import { EditConflictDialog } from '../../../components/EditConflictDialog';
 import { PendingButton } from '../../../components/PendingButton';
 import { PendingSubmitButton } from '../../../components/PendingSubmitButton';
 import { RequiredMark } from '../../../components/RequiredMark';
@@ -12,13 +15,14 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
-import { useAddColumn, useColumnSavePending, useUpdateColumn } from '../../../hooks/queries/useDatasets';
+import { datasetDetailKey, useAddColumn, useColumnSavePending, useUpdateColumn } from '../../../hooks/queries/useDatasets';
 import { useDataStoreFeatures } from '../../../hooks/queries/useDataStoreCapabilities';
 import { useCloseGeneration } from '../../../hooks/useCloseGeneration';
+import { useConflictReload } from '../../../hooks/useConflictReload';
 import { useIsMounted } from '../../../hooks/useIsMounted';
 import { offlineMessage } from '../../../hooks/useOnlineStatus';
-import { useGuardedSubmit } from '../../../hooks/useSubmitGuard';
-import { handleApiError } from '../../../lib/api-error';
+import { guardFormSubmit, useSubmitGuard } from '../../../hooks/useSubmitGuard';
+import { handleApiError, isEditConflict, isGoneError } from '../../../lib/api-error';
 import type { AddColumnFormData, UpdateColumnFormData } from '../../../lib/validations/dataset';
 import {
   FIELD_NAME_DUPLICATE_MESSAGE,
@@ -26,7 +30,7 @@ import {
   makeUpdateColumnSchema,
   reservedColumnNameError,
 } from '../../../lib/validations/dataset';
-import type { DatasetColumnResponse } from '../../../types/dataset';
+import type { ColumnEditBase, DatasetColumnResponse } from '../../../types/dataset';
 import { toastColumnFailure } from '../column-failure-toast';
 import { ColumnTypeSelect } from './ColumnTypeSelect';
 
@@ -51,6 +55,35 @@ const DEFAULT_VALUES: AddColumnFormData = {
   isPrimaryKey: false,
   description: '',
 };
+
+/** 필드 값으로 폼을 채울 값 */
+const toFormValues = (column: DatasetColumnResponse): AddColumnFormData => ({
+  columnName: column.columnName,
+  displayName: column.displayName || '',
+  dataType: column.dataType as AddColumnFormData['dataType'],
+  maxLength: column.maxLength ?? undefined,
+  isNullable: column.isNullable,
+  isIndexed: column.isIndexed,
+  isPrimaryKey: column.isPrimaryKey,
+  description: column.description || '',
+});
+
+/** 필드 값에서 충돌 비교 기준 7칸만 뽑는다 (WD-1953) */
+const toEditBase = (column: DatasetColumnResponse): ColumnEditBase => ({
+  columnName: column.columnName,
+  displayName: column.displayName,
+  dataType: column.dataType,
+  maxLength: column.maxLength,
+  isNullable: column.isNullable,
+  isIndexed: column.isIndexed,
+  description: column.description,
+});
+
+/** next 를 새 기준으로 하되 keys 칸만 prev 의 값을 남긴다 (WD-1953) */
+const keepBaseFields = (next: ColumnEditBase, prev: ColumnEditBase, keys: string[]): ColumnEditBase => ({
+  ...next,
+  ...Object.fromEntries(Object.entries(prev).filter(([key]) => keys.includes(key))),
+});
 
 /** 저장은 됐지만 새 필드 값을 아직 받지 못해 수정이 잠긴 까닭 (WD-1870) */
 const RELOAD_MESSAGE = {
@@ -78,6 +111,7 @@ export function ColumnDialog({
   const { geometrySupported, maxVarcharLength } = useDataStoreFeatures();
   const addColumn = useAddColumn(datasetId);
   const updateColumn = useUpdateColumn();
+  const queryClient = useQueryClient();
 
   // 다른 필드의 창을 거쳐 다시 연 창도 앞 저장과 재조회가 끝날 때까지 잠근다 — 추가 창은 필드가 없어 늘 풀려 있다 (WD-1870)
   const { pending: waitingForSave, reload, refetch } = useColumnSavePending(datasetId, column?.id);
@@ -135,6 +169,14 @@ export function ColumnDialog({
   const sentRef = useRef<AddColumnFormData | null>(null);
   // 열려 있는 이 창에 필드 값을 이미 채웠는지 — 채운 뒤 필드 값이 바뀌면 사용자가 고친 칸은 지킨다 (WD-1870)
   const filledRef = useRef(false);
+  // 저장할 때 expected 로 보낼 「이 창에서 본 값」. 앞 저장과 재조회가 끝나기 전에는 화면 값이 옛 값이라 비워 둔다 —
+  // 그 값을 기준으로 삼으면 내가 방금 저장한 값과 충돌한다. 그동안은 저장도 잠긴다 (WD-1953)
+  const baseRef = useRef<ColumnEditBase | null>(null);
+  // 마지막 수정 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 띄운다 (WD-1953)
+  const [editConflict, setEditConflict] = useState(false);
+  const { fetchLatest } = useConflictReload(editConflict);
+  // 덮어쓰기가 칸 검사에 걸려 충돌 창이 닫힐 때 포커스를 보낼 칸 (WD-1953)
+  const focusOnConflictCloseRef = useRef<FieldPath<AddColumnFormData> | null>(null);
 
   // Populate form when editing an existing column
   useEffect(() => {
@@ -154,16 +196,16 @@ export function ColumnDialog({
       return;
     }
     if (mode === 'edit' && column && open) {
-      const values: AddColumnFormData = {
-        columnName: column.columnName,
-        displayName: column.displayName || '',
-        dataType: column.dataType as AddColumnFormData['dataType'],
-        maxLength: column.maxLength ?? undefined,
-        isNullable: column.isNullable,
-        isIndexed: column.isIndexed,
-        isPrimaryKey: column.isPrimaryKey,
-        description: column.description || '',
-      };
+      const values = toFormValues(column);
+      // 충돌 비교 기준(WD-1953) — 새로 채우면 비워 아래 effect 가 잡게 하고, 열린 채 바뀌면 고친 칸만 처음 본 값을 남긴다.
+      // dirtyFields 는 아래 reset 전에 읽어야 한다.
+      if (!keepEdits) baseRef.current = null;
+      else if (baseRef.current) {
+        // dirtyFields 에는 고치지 않은 칸이 false 로 남아 있을 수 있어 값까지 본다
+        const dirty: Partial<Record<string, unknown>> = form.formState.dirtyFields;
+        const edited = Object.keys(dirty).filter((key) => dirty[key]);
+        baseRef.current = keepBaseFields(toEditBase(column), baseRef.current, edited);
+      }
       // 고친 칸의 값을 남길 때는 그 칸의 오류도 남긴다 — 틀린 값만 남고 까닭이 사라지지 않게. 제출한 적이 있다는 상태도
       // 남겨야 바르게 고치는 즉시 오류가 사라진다 (WD-1870)
       form.reset(values, { keepDirtyValues: keepEdits, keepErrors: keepEdits, keepIsSubmitted: keepEdits });
@@ -172,13 +214,31 @@ export function ColumnDialog({
     }
   }, [column, open, mode, form]);
 
+  // 화면 값이 최신이 된 첫 순간에 비교 기준을 잡는다 — 앞 저장이 없으면 창을 연 때다. 기준을 비우는 위 채우기 effect 뒤에 있어야 한다 (WD-1953)
+  useEffect(() => {
+    if (open && column && !waitingForSave && !column.awaitingRefetch && !baseRef.current) baseRef.current = toEditBase(column);
+  }, [column, open, waitingForSave]);
+
   // 창을 연 사이 데이터가 들어와 길이 칸이 잠기면 친 길이를 저장된 값으로 되돌린다 — 잠긴 길이는 보내지 않으므로
   // 그대로 두면 바뀌지 않은 길이가 바뀐 것처럼 보인 채 「수정되었습니다」로 끝난다. 위 채우기 effect 뒤에 있어야 한다 (WD-1923)
   useEffect(() => {
     if (open && maxLengthLocked) form.resetField('maxLength');
   }, [column, open, maxLengthLocked, form]);
 
-  const onSubmit = async (data: AddColumnFormData | UpdateColumnFormData) => {
+  /** 덮어쓰기가 칸 검사에 걸리면 충돌 창을 닫는다 — 열어 두면 칸 오류가 뒤에 가려 반응이 없어 보인다 (WD-1953) */
+  const closeConflictForField = (field: FieldPath<AddColumnFormData>) => {
+    focusOnConflictCloseRef.current = field;
+    setEditConflict(false);
+  };
+
+  /** 이름 칸 사전 검사에 걸린 저장을 칸 오류로 돌린다 */
+  const rejectName = (type: string, message: string, force: boolean) => {
+    if (force) closeConflictForField('columnName');
+    form.setError('columnName', { type, message });
+  };
+
+  /** 저장 처리. force 면 expected 를 빼고 보낸다 — 충돌 창의 「내 변경으로 덮어쓰기」(WD-1953) */
+  const onSubmit = async (data: AddColumnFormData | UpdateColumnFormData, force: boolean) => {
     // 버튼은 aria-disabled 라 Enter 제출이 여기까지 온다 — 앞 저장이 끝나기 전에는 보내지 않는다 (WD-1870)
     if (waitingForSave) return;
     // 이름 칸 사전 검사 (WD-99) — 예약어 → 중복 순서(서버 validateNewColumnName 과 같은 우선순위). 수정 모드는 이름을 바꿀 때만
@@ -186,7 +246,7 @@ export function ColumnDialog({
     const nameChanged = mode === 'add' || data.columnName !== column?.columnName;
     const reservedError = nameChanged ? reservedColumnNameError(data.columnName) : undefined;
     if (reservedError) {
-      form.setError('columnName', { type: 'reserved', message: reservedError });
+      rejectName('reserved', reservedError, force);
       return;
     }
     // 같은 데이터셋의 다른 필드와 같은 이름이면 서버의 일반 무결성 오류까지 가지 않고 이름 칸에서 막는다.
@@ -195,7 +255,7 @@ export function ColumnDialog({
       (c) => c.columnName === data.columnName && c.id !== column?.id,
     );
     if (isDuplicateName) {
-      form.setError('columnName', { type: 'duplicate', message: FIELD_NAME_DUPLICATE_MESSAGE });
+      rejectName('duplicate', FIELD_NAME_DUPLICATE_MESSAGE, force);
       return;
     }
     // 요청을 보내기 전의 닫힘 세대를 잡는다 (WD-1870)
@@ -224,6 +284,8 @@ export function ColumnDialog({
         // 서버는 없는 값을 「안 바꿈」, 빈 문자열을 「비우기」로 받는다 — 값이 있던 칸을 비웠으면 빈 문자열을 보내고,
         // 원래 비어 있던 칸은 넣지 않는다 (WD-1870)
         // 기본 키는 이 창에 칸이 없다 — 넣으면 「기본 키 일괄 설정」이나 다른 사람이 바꾼 값을 옛 값으로 되돌린다 (WD-1923)
+        // 저장할 수 있는 때면 지금 필드 값은 최신이다 — 기준이 비어 비교 없이 덮는 일이 없게 그 값으로 채운다
+        const expected = force ? undefined : (baseRef.current ?? toEditBase(column));
         await updateColumn.mutateAsync({
           datasetId,
           columnId: column.id,
@@ -235,11 +297,16 @@ export function ColumnDialog({
             isNullable: data.isNullable,
             isIndexed: data.isIndexed,
             description: data.description || (column.description ? '' : undefined),
+            expected,
           },
         });
       }
       toast.success(`${hasLeft() ? `「${data.columnName}」 ` : ''}필드가 ${submitLabel}되었습니다.`);
+      // 덮어쓰기가 성공했으면 충돌 창을 닫는다
+      setEditConflict(false);
       if (editedAfterReopen()) {
+        // 남은 입력의 저장이 방금 내 저장과 충돌하지 않게 기준을 비운다 — 재조회 값이 오면 위 effect 가 다시 잡는다 (WD-1953)
+        baseRef.current = null;
         // 저장된 값을 새 기준으로 잡아 그 뒤에 고친 칸만 dirty 로 남긴다 — 옛 값으로 되돌린 칸도 재조회 값에 덮이지 않게 (WD-1870)
         const edits = form.getValues();
         form.reset(sentValues);
@@ -253,6 +320,12 @@ export function ColumnDialog({
       // 닫혀 있는 채 실패한 추가는 다음에 빈 폼으로 연다 — 다시 열어 둔 창의 입력은 남긴다 (WD-1870)
       if (mode === 'add' && request.isStale() && !request.isReopened()) form.reset(DEFAULT_VALUES);
       if (!hasLeft()) {
+        // 편집 충돌은 토스트 대신 충돌 창으로 고르게 한다 (WD-1953)
+        if (mode === 'edit' && isEditConflict(error)) {
+          focusOnConflictCloseRef.current = null;
+          setEditConflict(true);
+          return;
+        }
         handleApiError(error, `${title}에 실패했습니다.`);
       } else {
         // 요청한 창을 닫은 적이 있거나 떠났다(같은 필드의 창을 다시 열어 둔 경우도 여기다) — 어느 필드가 왜 실패했는지
@@ -265,7 +338,48 @@ export function ColumnDialog({
     }
   };
 
-  const submitForm = useGuardedSubmit(form.handleSubmit, onSubmit);
+  // 기본 저장과 충돌 창의 「덮어쓰기」가 같은 잠금을 쓴다 — 한쪽이 진행 중일 때 다른 쪽이 PUT 을 또 보내지 않게 (WD-1953)
+  const guardSubmit = useSubmitGuard();
+  // 누를 때 감싼다 — 저장 핸들러가 ref 를 읽어, 렌더 중에 넘기면 react-hooks/refs 에 걸린다
+  const submitColumn = (force: boolean, event?: FormEvent<HTMLFormElement>) =>
+    guardFormSubmit(
+      guardSubmit,
+      form.handleSubmit,
+      (data) => onSubmit(data, force),
+      // 덮어쓰기를 누른 때의 입력이 검증에 걸리면(저장 중에 고쳤거나 재조회 값이 규칙에 안 맞는 경우) 첫 오류 칸을 보인다
+      (errors) => {
+        if (force) closeConflictForField(Object.keys(errors)[0] as FieldPath<AddColumnFormData>);
+      },
+    )(event);
+
+  /**
+   * 충돌 창의 「다시 불러오기」(WD-1953) — 최신 값으로 입력값과 기준을 함께 바꾸고(내 변경은 버린다) 수정 창은 열어 둔다.
+   * 그사이 필드가 지워졌으면 안내하고 수정 창까지 닫는다.
+   */
+  const handleReloadLatest = async () => {
+    if (!column) return;
+    try {
+      const detail = await fetchLatest(datasetDetailKey(datasetId), () =>
+        datasetsApi.getDatasetById(datasetId).then((r) => r.data),
+      );
+      // 그사이 충돌 창이 닫혔다
+      if (!detail) return;
+      setEditConflict(false);
+      const latest = detail.columns.find((c) => c.id === column.id);
+      if (!latest) {
+        toast.error('필드를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.');
+        onOpenChange(false);
+        return;
+      }
+      baseRef.current = toEditBase(latest);
+      form.reset(toFormValues(latest));
+      toast.info('최신 내용을 불러왔습니다.');
+    } catch (error) {
+      handleApiError(error, '최신 내용을 불러오지 못했습니다.');
+      // 직접 조회는 상세 쿼리를 오류 상태로 만들지 않아 404/403 이면 상세를 다시 읽는다. 기다려서 충돌 창을 잠가 둔다
+      if (isGoneError(error)) await queryClient.refetchQueries({ queryKey: datasetDetailKey(datasetId), exact: true });
+    }
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -276,7 +390,7 @@ export function ColumnDialog({
           <DialogDescription className="sr-only">데이터셋 컬럼을 추가하거나 수정합니다.</DialogDescription>
         </DialogHeader>
         {/* noValidate(WD-636): 길이 칸 min/max 를 브라우저가 먼저 막아 zod 의 한국어 인라인 오류가 가려지지 않게 한다. */}
-        <form onSubmit={submitForm} noValidate className="space-y-4">
+        <form onSubmit={(event) => submitColumn(false, event)} noValidate className="space-y-4">
           {reload && (
             // 재조회가 실패하면 잠금이 스스로 풀리지 않는다 — 까닭을 알리고 여기서 다시 읽게 한다 (WD-1870)
             <InlineBanner
@@ -464,6 +578,26 @@ export function ColumnDialog({
           </div>
         </form>
       </DialogContent>
+
+      {/* 편집 충돌 안내 창(WD-1953) — 저장이 409 EDIT_CONFLICT 로 거부되면 수정 창 위에 뜬다 */}
+      <EditConflictDialog
+        open={open && editConflict}
+        onOpenChange={(next) => {
+          if (!next) setEditConflict(false);
+        }}
+        resourceLabel="필드"
+        onReload={handleReloadLatest}
+        onOverwrite={() => submitColumn(true)}
+        pending={pending}
+        onCloseAutoFocus={(event) => {
+          // 덮어쓰기가 칸 검사에 걸려 닫힐 때만 기본 복귀(「수정」 버튼) 대신 그 칸으로 보낸다
+          const field = focusOnConflictCloseRef.current;
+          if (!field) return;
+          focusOnConflictCloseRef.current = null;
+          event.preventDefault();
+          form.setFocus(field);
+        }}
+      />
     </Dialog>
   );
 }

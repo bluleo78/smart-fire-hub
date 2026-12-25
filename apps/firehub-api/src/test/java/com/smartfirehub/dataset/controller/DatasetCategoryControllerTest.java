@@ -133,7 +133,7 @@ class DatasetCategoryControllerTest extends WebMvcSliceTestBase {
     String message = "카테고리 이름에 줄바꿈·탭 같은 제어 문자를 쓸 수 없습니다.";
     doThrow(new IllegalArgumentException(message))
         .when(categoryService)
-        .updateCategory(eq(1L), anyString(), anyString(), any());
+        .updateCategory(eq(1L), anyString(), anyString(), any(), any());
 
     mockMvc
         .perform(

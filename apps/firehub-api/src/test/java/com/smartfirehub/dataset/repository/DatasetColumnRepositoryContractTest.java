@@ -65,6 +65,17 @@ public abstract class DatasetColumnRepositoryContractTest extends TenantPairCont
   }
 
   @Test
+  @DisplayName("lockById — 있는 행은 true, 없거나 다른 테넌트 행은 false(WD-1953)")
+  void lockById() {
+    long ds = fx.createDataset(tenantA, prefix + " ds");
+    long id = fx.createColumn(ds, "locked", 0);
+
+    assertThat(inA(() -> repository().lockById(id))).isTrue();
+    assertThat(inA(() -> repository().lockById(-1L))).isFalse();
+    assertThat(inB(() -> repository().lockById(id))).isFalse();
+  }
+
+  @Test
   @DisplayName("saveBatch — 요청 순서대로 0 부터 열 순서, getMaxOrder 는 없으면 -1·있으면 최댓값(빈틈 포함)")
   void saveBatch_andMaxOrder() {
     long ds = fx.createDataset(tenantA, prefix + " ds");

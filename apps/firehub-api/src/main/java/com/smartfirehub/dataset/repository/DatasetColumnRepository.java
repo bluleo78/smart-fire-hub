@@ -26,6 +26,14 @@ public interface DatasetColumnRepository {
   /** id 로 컬럼 한 건을 조회한다. 없으면 빈 값. */
   Optional<DatasetColumnResponse> findById(Long id);
 
+  /**
+   * 컬럼 행을 트랜잭션 끝까지 잠근다(FOR UPDATE, WD-1953) — 편집 기준 비교와 저장 사이에 다른 저장이 끼어들지 못하게 한다. 호출자 트랜잭션 안에서 불러야
+   * 한다.
+   *
+   * @return 행이 없으면(또는 다른 테넌트면) false
+   */
+  boolean lockById(Long id);
+
   /** 컬럼 한 건의 변경 가능한 항목을 갱신한다. */
   void update(Long id, UpdateColumnRequest request);
 
