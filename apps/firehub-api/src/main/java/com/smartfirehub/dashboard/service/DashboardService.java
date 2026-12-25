@@ -15,6 +15,7 @@ import com.smartfirehub.dashboard.repository.DashboardStatsRepository.ExecutionR
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedImportRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedPipelineRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FeedOutcome;
+import com.smartfirehub.dashboard.repository.DashboardStatsRepository.LatestSuccess;
 import com.smartfirehub.dataset.storage.DataStoreResolver;
 import com.smartfirehub.embedding.SourceHash;
 import com.smartfirehub.global.config.TransactionTemplateConfig;
@@ -482,16 +483,16 @@ public class DashboardService {
       executions = dashboardStatsRepository.findRecentExecutionsForFeed(selection.outcome());
     }
 
-    // 실패의 해결 여부는 읽은 목록이 아니라 그 파이프라인의 실제 마지막 실행 상태로 정한다 — 목록은 조건·상한에 잘려 있다(WD-1951)
+    // 실패의 해결 여부는 읽은 목록이 아니라 그 파이프라인의 가장 늦은 성공 실행으로 정한다 — 목록은 조건·상한에 잘려 있다(WD-1951)
     Set<Long> failedPipelineIds =
         executions.stream()
             .filter(r -> "FAILED".equals(r.status()))
             .map(ExecutionRow::pipelineId)
             .collect(Collectors.toSet());
-    Map<Long, String> latestStatusByPipeline =
+    Map<Long, LatestSuccess> latestSuccessByPipeline =
         failedPipelineIds.isEmpty()
             ? Map.of()
-            : dashboardStatsRepository.findLatestExecutionStatuses(failedPipelineIds);
+            : dashboardStatsRepository.findLatestSuccesses(failedPipelineIds);
 
     for (ExecutionRow r : executions) {
       String status = r.status();
@@ -514,10 +515,11 @@ public class DashboardService {
       String pipelineName = r.pipelineName();
       LocalDateTime occurredAt = r.createdAt();
 
-      // isResolved: non-FAILED executions are always resolved;
-      // FAILED is resolved only if the latest execution for that pipeline is COMPLETED
+      // 실패가 아니면 언제나 해결이다. 실패는 그 뒤에 만든 성공 실행이 있어야 해결이다 — 마지막 실행의 상태로 보면 복구된 뒤
+      // 다시 돌거나 취소됐을 때 옛 실패가 미해결로 되살아난다(WD-1951)
+      LatestSuccess latestSuccess = latestSuccessByPipeline.get(pipelineId);
       boolean isResolved =
-          !"FAILED".equals(status) || "COMPLETED".equals(latestStatusByPipeline.get(pipelineId));
+          !"FAILED".equals(status) || (latestSuccess != null && latestSuccess.isAfter(r));
 
       String description = buildPipelineDescription(status, r.startedAt(), r.completedAt());
 

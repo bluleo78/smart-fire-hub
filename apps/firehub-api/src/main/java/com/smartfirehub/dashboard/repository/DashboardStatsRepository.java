@@ -25,8 +25,8 @@ import java.util.Map;
 public interface DashboardStatsRepository {
 
   /**
-   * 최근 임포트 한 건 — 감사 결과값(SUCCESS/FAILURE)을 그대로 든다. 화면 상태값으로 바꾸는 것은 서비스가 한다. id 는 감사 로그 id,
-   * datasetId 는 임포트 대상 데이터셋이다(홈 행 링크, WD-1958).
+   * 최근 임포트 한 건 — 감사 결과값(SUCCESS/FAILURE)을 그대로 든다. 화면 상태값으로 바꾸는 것은 서비스가 한다. id 는 감사 로그 id, datasetId
+   * 는 임포트 대상 데이터셋이다(홈 행 링크, WD-1958).
    */
   record RecentImportRow(
       Long id,
@@ -55,6 +55,20 @@ public interface DashboardStatsRepository {
       LocalDateTime createdAt,
       LocalDateTime completedAt,
       LocalDateTime startedAt) {}
+
+  /**
+   * 파이프라인에서 가장 늦게 만든 성공(COMPLETED) 실행 — 피드의 「미해결」 판정용(WD-1951).
+   *
+   * <p>순서는 생성 시각, 같으면 id 다(피드 조회의 정렬과 같다).
+   */
+  record LatestSuccess(Long pipelineId, Long executionId, LocalDateTime createdAt) {
+
+    /** 이 성공이 주어진 실행보다 뒤에 만들어졌는지 — 실패 뒤의 성공이면 그 실패는 해결된 것이다. */
+    public boolean isAfter(ExecutionRow execution) {
+      int byTime = createdAt.compareTo(execution.createdAt());
+      return byTime > 0 || (byTime == 0 && executionId > execution.id());
+    }
+  }
 
   /** 활동 피드용 감사 로그 한 건 — 데이터셋이 있고 볼 수 있는 이력만 담기므로 datasetName·datasetId 는 null 이 아니다(WD-1184). */
   record AuditActivityRow(
@@ -159,8 +173,7 @@ public interface DashboardStatsRepository {
   List<FailedImportRow> findFailedImportsSince(DatasetVisibility visibility, LocalDateTime since);
 
   /**
-   * 피드용 최근 파이프라인 실행(최대 500건, 생성 시각 최신순). 「미해결」 판정은 이 목록이 아니라 {@link #findLatestExecutionStatuses} 로
-   * 한다.
+   * 피드용 최근 파이프라인 실행(최대 500건, 생성 시각 최신순). 「미해결」 판정은 이 목록이 아니라 {@link #findLatestSuccesses} 로 한다.
    *
    * <p>결과 조건은 500건 상한보다 먼저 건다(WD-1951) — 상한 뒤에 거르면 앞선 실패가 목록에서 빠진다. FAILED 는 상태가 FAILED 인 실행,
    * NOT_FAILED 는 그 밖의 모든 상태다.
@@ -183,8 +196,9 @@ public interface DashboardStatsRepository {
       DatasetVisibility visibility, boolean importsOnly, FeedOutcome outcome);
 
   /**
-   * 파이프라인별 마지막 실행 상태(created_at DESC, id DESC 의 첫 행) — 피드의 「미해결」 판정용(WD-1951). 읽은 실행 목록과 상관없이 판정하려고
-   * 따로 조회한다. 실행 이력이 없는 파이프라인은 맵에 없다. 빈 입력이면 조회 없이 빈 맵(SQL {@code IN ()} 오류 방지).
+   * 파이프라인별 가장 늦은 성공 실행(COMPLETED 중 created_at DESC, id DESC 의 첫 행) — 피드의 「미해결」 판정용(WD-1951). 읽은 실행
+   * 목록과 상관없이 판정하려고 따로 조회한다. 마지막 실행의 상태로 보지 않는 까닭은, 복구된 뒤 다시 돌거나 취소되면 옛 실패가 미해결로 되살아나기 때문이다. 성공한 적
+   * 없는 파이프라인은 맵에 없다. 빈 입력이면 조회 없이 빈 맵(SQL {@code IN ()} 오류 방지).
    */
-  Map<Long, String> findLatestExecutionStatuses(Collection<Long> pipelineIds);
+  Map<Long, LatestSuccess> findLatestSuccesses(Collection<Long> pipelineIds);
 }
