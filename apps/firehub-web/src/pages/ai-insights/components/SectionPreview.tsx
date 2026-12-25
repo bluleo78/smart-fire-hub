@@ -258,6 +258,11 @@ function renderSection(section: TemplateSection, index: number, depth = 0): Reac
 interface SectionPreviewProps {
   /** 미리볼 섹션 목록 */
   sections: TemplateSection[];
+  /**
+   * 섹션이 없을 때 둘째 줄에 보일 안내. 에디터가 없거나 쓸 수 없는 읽기 전용 화면에서도 쓰이므로
+   * 어디서 섹션을 추가할지는 쓰는 화면이 정한다. 없으면 안내를 그리지 않는다. (WD-1949)
+   */
+  emptyHint?: string;
 }
 
 /**
@@ -265,12 +270,12 @@ interface SectionPreviewProps {
  * 각 섹션 타입에 맞는 시각적 플레이스홀더를 렌더링하여
  * 실제 보고서 레이아웃을 미리 파악할 수 있도록 한다.
  */
-export function SectionPreview({ sections }: SectionPreviewProps) {
+export function SectionPreview({ sections, emptyHint }: SectionPreviewProps) {
   if (sections.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-12 text-muted-foreground text-sm">
         <p>섹션이 없습니다.</p>
-        <p className="text-xs mt-1">왼쪽 에디터에서 섹션을 추가해보세요.</p>
+        {emptyHint && <p className="text-xs mt-1">{emptyHint}</p>}
       </div>
     );
   }

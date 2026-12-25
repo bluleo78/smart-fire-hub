@@ -62,7 +62,7 @@ export function TemplateSidePanel({ jsonValue }: TemplateSidePanelProps) {
             <p className="text-xs mt-1">에디터에서 수정해주세요.</p>
           </div>
         ) : (
-          <SectionPreview sections={sections} />
+          <SectionPreview sections={sections} emptyHint="왼쪽 에디터에서 섹션을 추가해보세요." />
         )}
       </TabsContent>
     </Tabs>
