@@ -190,6 +190,111 @@ describe('설정 데이터 보안 — 정책 수정·허용 목록·순서', () 
     expect(levelOrder()).toEqual(['공개']);
     expect(screen.queryByText('저장되지 않은 순서 변경')).toBeNull();
   });
+
+  // WD-1973 리뷰 후속: 옛 목록으로 돌아가 보이면 그 위에서 옮긴 순서가 방금 저장한 순서를 되돌린다.
+  it('적용한 순서는 목록을 다시 받기 전에도 유지되고, 그때 옮겨도 저장한 순서에서 이어진다 (WD-1973)', async () => {
+    const server = securityServer();
+    const gate = createGate();
+    let saved = false;
+    let refetches = 0;
+    const view = await openSecurity(server, [
+      http.get(SECURITY_API, async () => {
+        const [a, b, c, d] = createLevels();
+        if (!saved) return HttpResponse.json([a, b, c, d]);
+        refetches += 1;
+        await gate.promise;
+        return HttpResponse.json([a, c, b, d].map((l, i) => ({ ...l, rank: i + 1 })));
+      }),
+      http.put(`${SECURITY_API}/reorder`, async ({ request }) => {
+        server.calls.reorder.push(await request.json());
+        saved = true;
+        return HttpResponse.json({});
+      }),
+    ]);
+    const apply = async () => {
+      await view.user.click(screen.getByRole('button', { name: '적용' }));
+      const dialog = await screen.findByRole('alertdialog', {}, LOAD);
+      await view.user.click(within(dialog).getByRole('button', { name: '적용' }));
+    };
+    await view.user.click(screen.getByRole('button', { name: '민감 위로' }));
+    await apply();
+    await waitFor(() => expect(refetches).toBe(1));
+    await waitFor(() => expect(screen.queryByText('저장되지 않은 순서 변경')).toBeNull());
+    expect(levelOrder()).toEqual(['공개', '민감', '내부', '기밀']);
+
+    // 다시 받기를 기다리는 동안 한 번 더 옮겨 적용한다
+    await view.user.click(screen.getByRole('button', { name: '기밀 위로' }));
+    expect(levelOrder()).toEqual(['공개', '민감', '기밀', '내부']);
+    await apply();
+    await waitFor(() => expect(server.calls.reorder).toHaveLength(2));
+    expect(server.calls.reorder[1]).toEqual({ orderedIds: [1, 3, 4, 2] });
+    gate.release();
+  });
+
+  it('영향 확인·적용 요청이 도는 동안에는 순서를 바꾸지 못하고, 끝나면 풀린다 (WD-1973)', async () => {
+    const server = securityServer();
+    const previewGate = createGate();
+    const saveGate = createGate();
+    let levels = createLevels();
+    const view = await openSecurity(server, [
+      http.get(SECURITY_API, () => HttpResponse.json(levels)),
+      http.post(`${SECURITY_API}/reorder/preview`, async () => {
+        await previewGate.promise;
+        return HttpResponse.json({ roles: [] });
+      }),
+      http.put(`${SECURITY_API}/reorder`, async ({ request }) => {
+        server.calls.reorder.push(await request.json());
+        await saveGate.promise;
+        const [a, b, c, d] = levels;
+        levels = [a, c, b, d].map((l, i) => ({ ...l, rank: i + 1 }));
+        return HttpResponse.json({});
+      }),
+    ]);
+    const moved = ['공개', '민감', '내부', '기밀'];
+    /** 이동·되돌리기·적용이 모두 잠겼고 눌러도 순서가 그대로인지 본다 */
+    const expectLocked = async () => {
+      for (const name of ['민감 아래로', '되돌리기', '적용']) {
+        const button = screen.getByRole('button', { name });
+        await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
+        await view.user.click(button);
+      }
+      expect(levelOrder()).toEqual(moved);
+    };
+    await view.user.click(screen.getByRole('button', { name: '민감 위로' }));
+    await view.user.click(screen.getByRole('button', { name: '적용' }));
+    await expectLocked();
+
+    previewGate.release();
+    const dialog = await screen.findByRole('alertdialog', {}, LOAD);
+    await view.user.click(within(dialog).getByRole('button', { name: '적용' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await expectLocked();
+
+    saveGate.release();
+    await waitFor(() => expect(screen.queryByText('저장되지 않은 순서 변경')).toBeNull());
+    expect(levelOrder()).toEqual(moved);
+    expect(server.calls.reorder).toEqual([{ orderedIds: [1, 3, 2, 4] }]);
+    expect(screen.getByRole('button', { name: '민감 아래로' })).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('옮겼다가 제자리로 돌려놓으면 그 뒤 다른 관리자가 바꾼 순서를 그대로 따른다 (WD-1973)', async () => {
+    let levels = createLevels();
+    const view = await openSecurity(securityServer(), [
+      http.get(SECURITY_API, () => HttpResponse.json(levels)),
+      http.put(`${SECURITY_API}/3/default`, () => HttpResponse.json({})),
+    ]);
+    await view.user.click(screen.getByRole('button', { name: '민감 위로' }));
+    await view.user.click(screen.getByRole('button', { name: '민감 아래로' }));
+    expect(screen.queryByText('저장되지 않은 순서 변경')).toBeNull();
+
+    // 다른 관리자가 순서를 바꾼 뒤, 이 화면이 다른 변경(기본 지정)으로 목록을 다시 받는다
+    const [a, b, c, d] = levels;
+    levels = [d, a, b, c].map((l, i) => ({ ...l, rank: i + 1 }));
+    await view.user.click(screen.getByRole('button', { name: '민감 메뉴' }));
+    await view.user.click(await screen.findByRole('menuitem', { name: '기본으로 지정' }));
+    await waitFor(() => expect(levelOrder()).toEqual(['기밀', '공개', '내부', '민감']));
+    expect(screen.queryByText('저장되지 않은 순서 변경')).toBeNull();
+  });
 });
 
 describe('설정 데이터 보안 — 등급 삭제', () => {

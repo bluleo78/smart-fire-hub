@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ChevronDown, MoreHorizontal } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { type MouseEvent, useId, useRef, useState } from 'react';
 
 import { PendingButton } from '../../../components/PendingButton';
 import { Badge } from '../../../components/ui/badge';
@@ -52,10 +52,11 @@ function toBaseline(r: SecurityLevelRequest): SecurityLevelBaseline {
 interface Props {
   level: SecurityLevel;
   usage?: SecurityLevelUsage;
-  isFirst: boolean;
-  isLast: boolean;
-  onMoveUp: () => void;
-  onMoveDown: () => void;
+  /** 이동 버튼 잠금 — 끝에 닿았거나 순서 저장 요청이 도는 중 */
+  upLocked: boolean;
+  downLocked: boolean;
+  onMoveUp: (event: MouseEvent<HTMLButtonElement>) => void;
+  onMoveDown: (event: MouseEvent<HTMLButtonElement>) => void;
   onSave: (req: SecurityLevelRequest, wasAllowlistRequired: boolean) => void;
   onSetDefault: () => void;
   /** 삭제 요청 — 창을 닫을 때 포커스를 돌려줄 ⋯ 메뉴 버튼을 함께 넘긴다(WD-407). */
@@ -119,8 +120,8 @@ function PolicyRadio<T extends string>({
 export function SecurityLevelRow({
   level,
   usage,
-  isFirst,
-  isLast,
+  upLocked,
+  downLocked,
   onMoveUp,
   onMoveDown,
   onSave,
@@ -168,8 +169,10 @@ export function SecurityLevelRow({
         <PendingButton
           variant="ghost"
           size="icon-sm"
+          // 화면 안으로 옮길 때 본문 맨 위에 고정된 AI 상태 칩에 가리지 않게 두는 여백(DatasetColumnsTab 과 같음)
+          className="scroll-mt-16"
           aria-label={`${level.name} 위로`}
-          pending={isFirst}
+          pending={upLocked}
           onClick={onMoveUp}
         >
           <ArrowUp className="h-4 w-4" />
@@ -177,8 +180,9 @@ export function SecurityLevelRow({
         <PendingButton
           variant="ghost"
           size="icon-sm"
+          className="scroll-mt-16"
           aria-label={`${level.name} 아래로`}
-          pending={isLast}
+          pending={downLocked}
           onClick={onMoveDown}
         >
           <ArrowDown className="h-4 w-4" />
