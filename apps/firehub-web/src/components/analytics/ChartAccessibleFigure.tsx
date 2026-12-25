@@ -14,6 +14,7 @@ import { ChartFigureContext } from './chart-figure-context';
  *
  * 그림이 있을 때만 이름·표를 낸다: 뷰가 그림 대신 안내만 돌려주면(ChartDrawingArea 미마운트) 화면에는 차트가 없으므로
  * figure 를 role="presentation"(이름 없음)으로 두고 값 표도 내지 않는다 — 안내문만 그대로 읽힌다.
+ * 예외로 그림은 없어도 표로 볼 값이 있으면 뷰가 ChartValueTableOnly 로 등록해 안내와 함께 이름·표를 낸다(WD-2021).
  * 상태가 바뀌어도 요소 종류(figure)와 자식 위치는 그대로라 뷰가 다시 마운트되지 않는다.
  * fillParent 일 때는 기존 래퍼(div.h-full.w-full)를 figure 와 안쪽 div 가 대신해 레이아웃(높이)이 바뀌지 않게 한다.
  *
