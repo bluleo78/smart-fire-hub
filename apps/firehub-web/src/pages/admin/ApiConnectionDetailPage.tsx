@@ -81,6 +81,7 @@ import {
 } from '../../hooks/queries/useApiConnections';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
+import { useStillHere } from '../../hooks/useStillHere';
 import { useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import type {
@@ -172,8 +173,10 @@ function infoSnapshotFrom(conn: ApiConnectionResponse) {
 
 /** 연결을 불러오지 못했을 때의 안내(목록 이동·재조회 실패 공통). 재조회 실패는 배경 재조회와 「다시 불러오기」가 같은 id 를 써 토스트 하나로 합친다(WD-1446). */
 const LOAD_FAILED_MESSAGE = '연결 정보를 불러오는 데 실패했습니다.';
-/** 지워진 연결(404)을 열었을 때의 안내 — 다른 세션이 지웠을 수 있음을 알린다(WD-1607). 403·잘못된 id·5xx 는 LOAD_FAILED_MESSAGE 를 쓴다. */
+/** 지워진 연결(404)을 열었거나, 연 사이 지워져 저장·확인·삭제가 404 를 받았을 때(WD-2002)의 안내 — 다른 세션이 지웠을 수 있음을 알린다(WD-1607). 403·잘못된 id·5xx 는 LOAD_FAILED_MESSAGE 를 쓴다. */
 const NOT_FOUND_MESSAGE = '연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
+/** 목록으로 돌려보내는 안내의 토스트 id — 로드 실패 효과와 저장·확인·삭제의 404 가 같이 써 하나만 보이게 한다(WD-2002). */
+const NOT_FOUND_TOAST_ID = 'api-connection-not-found';
 const REFETCH_FAILED_TOAST_ID = 'api-connection-refetch-failed';
 
 /**
@@ -560,12 +563,30 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     if (!isInvalidId && !(isError && (!hasConnection || isGone))) return;
     // 숫자가 아닌 id 는 마운트 즉시 알린다 — 개발 모드 StrictMode 의 이중 실행에도 토스트가 하나만 남게 id 를 준다
     // 404 면 삭제 안내, 그 밖(403·잘못된 id)은 기존 실패 문구(WD-1607)
-    toast.error(isNotFound ? NOT_FOUND_MESSAGE : LOAD_FAILED_MESSAGE, { id: 'api-connection-not-found' });
+    toast.error(isNotFound ? NOT_FOUND_MESSAGE : LOAD_FAILED_MESSAGE, { id: NOT_FOUND_TOAST_ID });
     // 이미 받은 상세를 재조회했더니 404(다른 곳에서 삭제)·403(권한 사라짐)이면 첫 조회 404 와 달리 위 훅이 못 잡으니
     // 돌아갈 목록 캐시를 여기서 바로잡는다 — 둘 다 목록에서 보이는 것이 바뀌었을 수 있다(WD-1607)
     if (isGone && hasConnection) void queryClient.invalidateQueries({ queryKey: API_CONNECTION_LIST_KEY });
     navigate(listPath);
   }, [isError, hasConnection, isGone, isNotFound, isInvalidId, navigate, listPath, queryClient]);
+
+  const markHere = useStillHere();
+  /**
+   * 저장·「지금 확인」·삭제가 404 면 연 사이 다른 곳에서 지워진 것이라, 내부 번호가 든 서버 문구 대신 삭제 안내를 띄우고 목록으로 간다(WD-2002).
+   * 지킬 대상이 사라졌으니 고친 칸이 있어도 이탈 확인은 묻지 않는다. 404 가 아니면 false.
+   * @param stillHere 요청 전에 markHere() 로 잡아 둔 판정 — 응답 전에 떠난 사용자를 목록으로 끌고 오지 않는다
+   */
+  const leaveIfDeleted = (error: unknown, stillHere: () => boolean): boolean => {
+    if (!isNotFoundError(error)) return false;
+    // 삭제 성공 때처럼 이 연결이 든 캐시(목록·선택 목록·상세)를 모두 낡게 하되, 지금 다시 읽는 것은 목록뿐이다 — 지워진 상세를 읽어 404 를 또 받지 않게
+    void queryClient.invalidateQueries({ queryKey: [API_CONNECTIONS_QUERY_KEY], refetchType: 'none' });
+    void queryClient.invalidateQueries({ queryKey: API_CONNECTION_LIST_KEY });
+    const here = stillHere();
+    // 떠난 뒤면 지금 보는 화면의 일로 읽히지 않게 연결 이름을 붙인다
+    toast.error(here ? NOT_FOUND_MESSAGE : `"${connection?.name}" ${NOT_FOUND_MESSAGE}`, { id: NOT_FOUND_TOAST_ID });
+    if (here) navigate(listPath);
+    return true;
+  };
 
   /**
    * 연결 응답을 기본 정보 칸에 칸별로 병합한다(WD-777) — 효과 안에서 부르는 effect event 라 늘 지금 칸 값·기준(initialInfo)을 읽는다.
@@ -794,6 +815,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     // 이 저장이 보내는 기준(덮어쓰기는 없음) — 성공 때 다른 섹션 기준을 따라 올릴지 가르는 데 쓴다
     const sentBase = overwrite || infoBase === null ? undefined : infoBase;
     setSavingSection('info');
+    const stillHere = markHere();
     // WD-1162: 이름을 안 고쳤으면 저장 이름을 그대로 보내 서버가 이름을 건드리지 않게 하고, 고쳤으면 서버와 같은 유니코드 공백 기준으로 다듬는다.
     const sentName = name === initialInfo?.name ? name : stripEdgeSpace(name);
     try {
@@ -840,6 +862,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       }
       // 덮어쓰기 재시도가 다른 이유로 실패하면 창을 닫아 그 오류(토스트·칸 오류)가 보이게 한다
       setConflictSection(null);
+      if (leaveIfDeleted(error, stillHere)) return;
       // WD-1333: 서버가 칸을 지목한 400(errors.baseUrl 등)은 토스트가 아니라 그 칸의 인라인 오류·포커스로 보인다
       // (목록 대화상자 WD-1249 와 같은 규칙). 화면이 모르는 칸이 섞였거나 errors 가 없으면 null → 기존대로 토스트.
       // 칸 오류는 그 칸을 고치면 입력 핸들러가 지운다.
@@ -917,6 +940,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       ...(sentBase === undefined ? {} : { expectedUpdatedAt: sentBase }),
     };
     setSavingSection('auth');
+    const stillHere = markHere();
     try {
       const saved = await updateMutation.mutateAsync({ id: connectionId, data });
       setConflictSection(null);
@@ -930,6 +954,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
         return;
       }
       setConflictSection(null);
+      if (leaveIfDeleted(error, stillHere)) return;
       // WD-1333: 서버가 칸을 지목한 400 은 토스트 대신 그 칸의 인라인 오류·포커스로 보인다. baseUrl 은 기본 정보 칸이라
       // 따로 떼어 infoErrors 로 보내고 나머지는 인증 칸(authErrors)으로 보낸다. 화면이 모르는 칸이 섞였거나 errors 가
       // 없으면 null → 기존대로 토스트. 인증 편집은 그대로 열어 두어 입력값을 지키고, 칸 오류는 그 칸을 고치면 지워진다.
@@ -1005,6 +1030,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   /** 연결 즉시 테스트 */
   const handleTest = guardSubmit(async () => {
     if (!connection) return;
+    const stillHere = markHere();
     try {
       const result = await testMutation.mutateAsync(connection.id);
       // 응답 본문/헤더 등 디버깅 정보를 카드로 노출 (#76)
@@ -1017,6 +1043,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     } catch (error) {
       // WD-920: 실패 시 낡은 결과 비움
       setLastTestResult(null);
+      if (leaveIfDeleted(error, stillHere)) return;
       handleApiError(error, '연결 테스트에 실패했습니다.');
     }
   });
@@ -1051,11 +1078,13 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
 
   const handleDelete = async () => {
     if (connectionId == null || !connection) return;
+    const stillHere = markHere();
     try {
       await deleteMutation.mutateAsync(connectionId);
       toast.success(`"${connection.name}" 연결이 삭제되었습니다.`);
       navigate(listPath);
     } catch (error) {
+      if (leaveIfDeleted(error, stillHere)) return;
       handleApiError(error, 'API 연결 삭제에 실패했습니다.');
     }
   };

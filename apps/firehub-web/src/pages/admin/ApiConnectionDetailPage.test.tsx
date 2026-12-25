@@ -11,11 +11,12 @@ import { http, HttpResponse } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { API_CONNECTION_LIST_KEY } from '@/hooks/queries/useApiConnections';
+import { API_CONNECTION_LIST_KEY, API_CONNECTIONS_QUERY_KEY } from '@/hooks/queries/useApiConnections';
 import { isExtraHeaderKey } from '@/lib/api-connection-extra-headers';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
 import { holdNextGet, releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { authHandlers } from '@/test/msw/baseHandlers';
+import { server } from '@/test/msw/server';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
 import type { ApiConnectionResponse, UpdateApiConnectionRequest } from '@/types/api-connection';
@@ -3147,5 +3148,135 @@ describe('API 연결 상세 — 설명 길이 상한 (WD-520)', () => {
     const { user } = renderDetail();
     await waitForDetail();
     await expectCappedAt(user, screen.getByLabelText('설명 (선택)'));
+  });
+});
+
+/**
+ * 상세를 연 사이 다른 곳에서 연결이 지워진 경우(WD-2002) — 저장·「지금 확인」·삭제의 404 를 받으면 안내하고 목록으로 간다.
+ * 상세 GET 은 처음엔 200, 저장·확인·삭제가 404 를 준 뒤부터는 404 다.
+ */
+describe('API 연결 상세 — 연 사이 다른 곳에서 삭제됨 (WD-2002)', () => {
+  const GONE_MESSAGE = '연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
+  /** 뮤테이션 404 의 서버 문구 — 내부 번호가 있어 화면에 보이면 안 된다 */
+  const SERVER_MESSAGE = 'API 연결을 찾을 수 없습니다: 1';
+  const gone = () => HttpResponse.json(apiConnectionErrorBody(404, SERVER_MESSAGE), { status: 404 });
+
+  /** 상세를 올리고 채워질 때까지 기다린다. 「지금 확인」의 404 응답을 붙들려면 testGate 를 준다 */
+  async function renderThenDelete(testGate?: Promise<void>) {
+    let deleted = false;
+    const mutationGone = () => {
+      deleted = true;
+      return gone();
+    };
+    const view = renderDetail([
+      http.get(PATH, () => (deleted ? gone() : HttpResponse.json(defaultConnection()))),
+      http.put(PATH, mutationGone),
+      http.post(`${PATH}/test`, async () => {
+        await testGate;
+        return mutationGone();
+      }),
+      http.delete(PATH, mutationGone),
+    ]);
+    await waitFor(() => expect(baseUrlField()).toHaveValue(defaultConnection().baseUrl));
+    return view;
+  }
+
+  it.each<[string, (user: View['user']) => Promise<void>]>([
+    [
+      '기본 정보 저장',
+      async (user) => {
+        await fill(user, baseUrlField(), 'https://mine.example.com');
+        await user.click(saveInfoButton());
+      },
+    ],
+    [
+      '인증 저장',
+      async (user) => {
+        await openAuthEdit(user);
+        // 기본 연결은 헤더 이름이 비어 있어 채워야 저장 요청이 나간다
+        await fill(user, headerNameField(), 'X-Api-Key');
+        await user.click(saveAuthButton());
+      },
+    ],
+    ['지금 확인', (user) => user.click(screen.getByRole('button', { name: '지금 확인' }))],
+    [
+      '삭제',
+      async (user) => {
+        await user.click(screen.getByRole('button', { name: '이 연결 삭제' }));
+        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+      },
+    ],
+  ])('%s 요청이 404 면 번호 없는 안내 하나를 띄우고 목록으로 간다', async (_name, act404) => {
+    const { user, location, queryClient } = await renderThenDelete();
+    const listKey = [...API_CONNECTION_LIST_KEY, { page: 0 }];
+    queryClient.setQueryData(listKey, { content: [], totalElements: 0 });
+
+    await act404(user);
+
+    await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+    expect(screen.getAllByText(GONE_MESSAGE)).toHaveLength(1);
+    expect(screen.queryByText(new RegExp(SERVER_MESSAGE))).not.toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    // 목록과 상세 캐시가 모두 낡음 표시돼, 다음에 열 때 다시 읽는다 — 지운 연결이 목록에 남거나 뒤로 가기로 연 상세가 그대로 머물지 않는다
+    expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState([API_CONNECTIONS_QUERY_KEY, 1])?.isInvalidated).toBe(true);
+  });
+
+  it('충돌 창의 덮어쓰기가 404 면 창을 닫고 목록으로 간다', async () => {
+    const { user, location } = await renderThenDelete();
+    // 첫 PUT 만 충돌 — 덮어쓰기 PUT 은 위의 404 핸들러로 간다
+    server.use(
+      http.put(
+        PATH,
+        () => HttpResponse.json(apiConnectionErrorBody(409, '충돌', { code: 'EDIT_CONFLICT' }), { status: 409 }),
+        { once: true },
+      ),
+    );
+
+    await fill(user, baseUrlField(), 'https://mine.example.com');
+    await user.click(saveInfoButton());
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getAllByText(GONE_MESSAGE)).toHaveLength(1);
+  });
+
+  it.each([
+    ['상세가 사라진 뒤', true],
+    ['다음 화면을 받는 동안 상세가 아직 남아 있을 때', false],
+  ])('404 가 오기 전에 다른 화면으로 떠났으면(%s) 끌고 오지 않고 연결 이름을 넣어 알린다', async (_name, unmounted) => {
+    const gate = createGate();
+    const { user, location } = await renderThenDelete(gate.promise);
+
+    await user.click(screen.getByRole('button', { name: '지금 확인' }));
+    if (unmounted) {
+      await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'API 연결 상세' })).not.toBeInTheDocument());
+    }
+    // 라우터 모르게 주소만 바꾼다 — 목록이 아닌 다른 화면에 있는 것으로 둔다 — 목록으로 끌려오면 주소가 바뀐다
+    window.history.pushState(null, '', '/data/datasets');
+    gate.release();
+
+    expect(await screen.findByText(`"${defaultConnection().name}" ${GONE_MESSAGE}`)).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets');
+  });
+
+  it('저장이 500 이면 상세를 다시 읽지 않고 기존 오류 토스트만 띄운다', async () => {
+    const api = connectionServer();
+    api.state.putStatus = 500;
+    api.state.putBody = apiConnectionErrorBody(500, '서버 오류');
+    const { user, location } = renderDetail(api.handlers);
+    await waitFor(() => expect(baseUrlField()).toHaveValue(defaultConnection().baseUrl));
+
+    await fill(user, baseUrlField(), 'https://mine.example.com');
+    await user.click(saveInfoButton());
+
+    expect(await screen.findByText('서버 오류')).toBeInTheDocument();
+    await act(() => sleep(20));
+    expect(api.state.gets).toBe(1);
+    expect(location()).toBe('/admin/api-connections/1');
+    expect(screen.queryByText(GONE_MESSAGE)).not.toBeInTheDocument();
   });
 });
