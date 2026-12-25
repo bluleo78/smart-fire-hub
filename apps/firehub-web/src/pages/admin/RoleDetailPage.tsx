@@ -13,6 +13,8 @@ import { permissionsApi } from '../../api/permissions';
 import { ROLE_LIST_KEY, rolesApi } from '../../api/roles';
 import { EditConflictDialog } from '../../components/EditConflictDialog';
 import { DetailPageTitle } from '../../components/PageTitleSync';
+import { PendingButton } from '../../components/PendingButton';
+import { PendingSubmitButton } from '../../components/PendingSubmitButton';
 import { ResourceNotFound } from '../../components/ResourceNotFound';
 import {
   AlertDialog,
@@ -37,6 +39,7 @@ import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useAuth } from '../../hooks/useAuth';
 import { useConflictReload } from '../../hooks/useConflictReload';
 import { useIsMounted } from '../../hooks/useIsMounted';
+import { guardFormSubmit, useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import {
   extractApiError,
@@ -134,6 +137,10 @@ function RoleDetailView() {
       description: '',
     },
   });
+
+  // 이름·설명 제출 잠금(WD-1974) — 저장 버튼을 disabled 가 아니라 aria-disabled 로 잠그므로(초점 유지),
+  // 진행 중 재제출(버튼·입력칸 Enter·「덮어쓰기」)은 여기서 막는다. 훅이라 조기 return 보다 앞에 둔다.
+  const guardRoleSubmit = useSubmitGuard();
 
   // 이름·설명 입력이 바뀌면 지난 저장 실패 서버 오류(roleError)를 지운다(WD-866, 목록 생성 다이얼로그 #558 과 같은 목적).
   // 렌더 중 watch 대신 구독을 써 글자마다 페이지 전체(권한 격자)를 다시 그리지 않는다. reset(불러오기)은 칸 이름이 없어 건너뛴다.
@@ -408,6 +415,11 @@ function RoleDetailView() {
     }
   };
 
+  // 일반 저장과 「내 변경으로 덮어쓰기」가 같은 잠금을 나눠 쓴다(WD-1974).
+  // guardFormSubmit 은 값만 넘기므로 제출 이벤트가 overwrite 로 읽혀 기준 없이 저장되는 일이 없다.
+  const submitRole = guardFormSubmit(guardRoleSubmit, form.handleSubmit, onRoleSubmit);
+  const overwriteRole = guardFormSubmit(guardRoleSubmit, form.handleSubmit, data => onRoleSubmit(data, true));
+
   // 「다시 불러오기」 조회 중 창을 닫았는지 판정한다 — 창마다 따로 둔다(WD-1740)
   const roleInfoReload = useConflictReload(isRoleInfoConflictOpen);
   const permissionsReload = useConflictReload(isPermissionsConflictOpen);
@@ -557,8 +569,7 @@ function RoleDetailView() {
           </h2>
         </CardHeader>
         <CardContent>
-          {/* handleSubmit 은 두 번째 인자로 이벤트를 넘기므로 감싸서 부른다 — 그대로 넘기면 이벤트가 overwrite 로 읽혀 기준 없이 저장된다 */}
-          <form onSubmit={form.handleSubmit(data => onRoleSubmit(data))} className="space-y-4">
+          <form onSubmit={submitRole} className="space-y-4">
             {/* WD-817: 생성 다이얼로그와 같은 스키마(updateRoleSchema = createRoleSchema)라 같은 필수 표시·규칙 안내를 보인다.
                 필수 표시·규칙 안내는 고칠 수 있을 때만 보인다 — 시스템 역할·쓰기 권한 없음은 칸이 잠겨 있어,
                 고칠 수 없는 칸을 「역할 이름*」로 읽히게 하거나 쓸 수 없는 규칙을 안내하면 헷갈린다(리뷰 반영). */}
@@ -594,11 +605,12 @@ function RoleDetailView() {
                 {roleError}
               </p>
             )}
-            {/* 시스템 역할은 수정 불가 — isSystem 플래그로 저장 버튼도 비활성화. role:write 가 없으면 버튼 자체를 숨긴다(WD-121). */}
+            {/* 시스템 역할은 수정 불가 — isSystem 플래그로 저장 버튼도 비활성화. role:write 가 없으면 버튼 자체를 숨긴다(WD-121).
+                저장 중에는 disabled 대신 pending — 누른 버튼의 초점이 body 로 떨어지지 않게 한다(WD-1974). */}
             {canWriteRole && (
-              <Button type="submit" disabled={isSavingRole || role.isSystem}>
+              <PendingSubmitButton pending={isSavingRole} disabled={role.isSystem}>
                 {isSavingRole ? '저장 중...' : '저장'}
-              </Button>
+              </PendingSubmitButton>
             )}
           </form>
         </CardContent>
@@ -630,7 +642,7 @@ function RoleDetailView() {
         }}
         pending={isSavingRole}
         onReload={reloadRoleInfo}
-        onOverwrite={() => form.handleSubmit(data => onRoleSubmit(data, true))()}
+        onOverwrite={() => overwriteRole()}
       />
 
       {/* 권한 전체 해제 확인 AlertDialog — "권한 저장" 시점에 선택된 권한이 0개일 때만 표시된다 (#567) */}
@@ -756,14 +768,16 @@ function RoleDetailView() {
           {allPermissions.length === 0 && (
             <p className="text-sm text-muted-foreground">{catalog ? '등록된 권한이 없습니다.' : '이 역할에 할당된 권한이 없습니다.'}</p>
           )}
-          {/* 권한 저장은 role:write + 전체 목록(permission:read)이 있을 때만(WD-121) — 없으면 가진 권한만 읽기 전용으로 보인다. */}
+          {/* 권한 저장은 role:write + 전체 목록(permission:read)이 있을 때만(WD-121) — 없으면 가진 권한만 읽기 전용으로 보인다.
+              저장 중 잠금은 pending(초점 유지, WD-1974), 시스템 역할·범위 밖 역할만 disabled 로 둔다. */}
           {canEditPermissions && (
-            <Button
+            <PendingButton
+              pending={isSavingPermissions}
+              disabled={role.isSystem || isScopeLocked}
               onClick={handleSavePermissionsClick}
-              disabled={isSavingPermissions || role.isSystem || isScopeLocked}
             >
               {isSavingPermissions ? '저장 중...' : '권한 저장'}
-            </Button>
+            </PendingButton>
           )}
         </CardContent>
       </Card>

@@ -488,6 +488,8 @@ describe('역할 상세 — 이름·설명 입력 상태 (#646·WD-817·WD-865·
     expect(nameInput()).toBeDisabled();
     expect(descInput()).toBeDisabled();
     expect(roleInfoSave()).toBeDisabled();
+    // 권한 저장도 시스템 역할에서는 실제 disabled 다 — 저장 중 잠금(aria-disabled)과 다르다 (WD-1974)
+    expect(screen.getByRole('button', { name: '권한 저장' })).toBeDisabled();
   });
 
   it('커스텀 역할 상세에서는 설명 칸이 편집 가능하다 (#646)', async () => {
