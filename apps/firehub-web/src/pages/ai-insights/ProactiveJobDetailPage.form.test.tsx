@@ -1049,9 +1049,12 @@ describe('스마트 작업 — 「직접 입력」 칸 유지 (WD-962)', () => {
   });
 
   it('치는 중 다른 탭을 다녀와도 직접 입력 칸과 값이 남아 이어 칠 수 있다', async () => {
-    const { user } = await openFilledNewJob();
-    await chooseCustom(user);
-    await user.type(cronInput(), '0 9 * * 1');
+    // 새 작업의 개요 탭은 숨기만 해(WD-1942) 언마운트되는 기존 작업 편집으로 본다
+    const { user } = await openJob('0 9 * * 1,3');
+    await enterEdit(user);
+    await user.click(cronInput());
+    // 값을 프리셋과 같게 만든다 — 값만으로는 「직접 입력」인지 알 수 없는 상태
+    await user.keyboard('{End}{Backspace}{Backspace}');
     // 개요 탭은 다른 탭으로 가면 언마운트된다 — 선택한 사실이 그때 사라지면 안 된다
     await user.click(screen.getByRole('tab', { name: /모니터링/ }));
     await waitFor(() => expect(screen.queryByPlaceholderText('0 9 * * *')).not.toBeInTheDocument());

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 
 import { isFocusLost } from '../lib/focus-lost';
 
-/** 편집 영역 안에서 처음 포커스할 수 있는 칸 — 숨김·비활성은 건너뛴다 */
+/** 편집 영역 안에서 포커스할 수 있는 칸 — 숨김·비활성은 건너뛴다 */
 const FOCUSABLE =
   'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [role="combobox"]:not([disabled]), [contenteditable="true"], button:not([disabled]):not([role="tab"])';
 
@@ -12,7 +12,10 @@ const FOCUSABLE =
  * 호출 쪽이 직접 쓴다 (WD-1026). 옮겼으면 true.
  */
 export function focusFirstEditField(region: HTMLElement | null): boolean {
-  const target = region?.querySelector<HTMLElement>(FOCUSABLE);
+  // 숨기기만 한 탭 패널(forceMount)의 칸은 초점을 받지 못하므로 건너뛴다(WD-1942)
+  const target = Array.from(region?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).find(
+    (el) => !el.closest('[role="tabpanel"][data-state="inactive"]'),
+  );
   if (!target) return false;
   target.focus();
   return true;

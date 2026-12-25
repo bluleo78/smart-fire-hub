@@ -138,7 +138,7 @@ export default function ProactiveJobDetailPage() {
     isEditingRef.current = isEditing;
   }, [isEditing]);
 
-  // 「직접 입력」 칸에 사용자가 넣은 값(WD-962) — 개요 탭은 다른 탭으로 가면 언마운트되므로 페이지가 들고 있다.
+  // 「직접 입력」 칸에 사용자가 넣은 값(WD-962) — 기존 작업의 개요 탭은 다른 탭으로 가면 언마운트되므로 페이지가 들고 있다.
   // 읽기 전용으로 돌아가면(저장·취소) 지운다 — 다시 편집할 때 저장된 주기대로 보이게.
   const [customCronValue, setCustomCronValue] = useState<string | null>(null);
   if (customCronValue !== null && !isEditing) setCustomCronValue(null);
@@ -230,10 +230,12 @@ export default function ProactiveJobDetailPage() {
   const fetchLatestJob = useFetchLatestProactiveJob(editConflict);
 
   // 상세 ↔ 새 작업은 같은 라우트 요소라 이동해도 컴포넌트가 재사용돼 상태가 남는다 — 상세→뒤로→/jobs/new 에 「만들기」 없이
-  // 읽기 모드로 남고, 새 작업 폼에서 앞으로 가면 편집·변경 사항 표시가 남는다. 라우트 정체('new' 또는 id)가 바뀐 렌더에서 화면 상태를 다시 잡는다.
+  // 읽기 모드로 남고, 새 작업 폼에서 앞으로 가면 편집·변경 사항 표시가 남는다. 라우트 정체(새 작업의 프리필 또는 id)가 바뀐 렌더에서 화면 상태를 다시 잡는다.
   // id→id(복제 뒤 뒤로 가기 등)도 같은 이유로 포함한다. 복제 직후만 편집 모드여야 하므로 이동 state 의 startEditing 으로 구분한다.
   // key 로 페이지를 재마운트하지 않는 이유: 만들기 뒤 new→id 이동의 WD-415 「편집」 포커스(useEditModeFocus)를 지키기 위해서다 (WD-996)
-  const routeKey = isNew ? 'new' : id;
+  // 새 작업에 머문 채 다른 프리필로 다시 들어온 것도 새 초안이다 — 폼이 values 동기화로 새로 채워지므로 화면 상태·탭도 함께
+  // 새로 시작해 앞 목표·생성이 남지 않게 한다. 폼과 같이 내용으로 견줘, 탭 전환·뒤로 가기로는 바뀌지 않는다(WD-1942)
+  const routeKey = isNew ? `new:${JSON.stringify([prefill?.name || '', prefill?.prompt || ''])}` : id;
   const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
   const deleteMutation = useDeleteProactiveJob();
   // 이동 카운터 — 라우트가 바뀔 때마다 1 증가한다. 문자열(routeKey) 비교는 요청 중 A → /jobs/new → A 되돌아오기처럼
@@ -374,7 +376,9 @@ export default function ProactiveJobDetailPage() {
     if (tabInUrl(validTabs) === activeTab) moveStrandedTabFocus(tabListRef.current);
   }, [activeTab, validTabs]);
 
-  const handleTabChange = (tab: string) => setSearchParams({ tab });
+  // 새 작업은 탭을 바꿔도 이동 state(리포트 프리필)를 이어 넘긴다 — 버리면 기본값이 비어 values 동기화가 폼 전체를 되돌린다.
+  // 기존 작업은 startEditing state 가 따라가면 안 돼 넘기지 않는다(WD-1942)
+  const handleTabChange = (tab: string) => setSearchParams({ tab }, isNew ? { state: location.state } : undefined);
   // 전환이 끝나기 전에 원래 탭을 다시 눌러도 마지막 누름이 이기게 한다(WD-1823)
   const { selectTab, onListKeyDown, tabReselectProps } = useTabReselect(handleTabChange, () => tabInUrl(validTabs));
 
@@ -393,7 +397,7 @@ export default function ProactiveJobDetailPage() {
     if (active instanceof HTMLInputElement && editRegionRef.current?.contains(active)) active.blur();
     return false;
   };
-  // 새 작업은 이력의 프리필이 폼을 다시 채우거나 목표 질문이 사라질 수 있어 지금처럼 계속 묻는다.
+  // 새 작업은 탭만 바꿔도 잃는 것은 없지만 그대로 묻는다(WD-1942).
   const { dialog: unsavedChangesDialog } = useUnsavedChangesGuard(isDirty || customMetricOpen, {
     interceptSamePathSearch: isNew ? undefined : keepsEditsAcrossTabs,
     // 「이탈」해도 같은 작업의 탭만 바뀌면 페이지가 남으므로, 창을 닫아 다른 탭 위에 남지 않게 한다
@@ -1133,8 +1137,14 @@ export default function ProactiveJobDetailPage() {
         </TabsList>
 
         {/* 저장을 기다리는 동안 편집 칸 잠금(WD-1936). inert: 변형을 쓰지 않는 것은 확인 창의 배경 inert 에도 흐려지기 때문 */}
-        <TabsContent value="overview" inert={isFormLocked} className={cn(isFormLocked && 'opacity-50')}>
-          {/* key: 라우트가 바뀌면 탭 안 상태(생성 모드·목표 문구 등)를 새로 시작한다. 페이지는 재마운트하지 않는다 (WD-996) */}
+        {/* 새 작업은 개요 탭을 내리지 않고 숨긴다 — 목표 문구·진행 중인 생성이 탭 전환에 사라지지 않게(WD-1942) */}
+        <TabsContent
+          value="overview"
+          forceMount={isNew || undefined}
+          inert={isFormLocked}
+          className={cn('data-[state=inactive]:hidden', isFormLocked && 'opacity-50')}
+        >
+          {/* key: 라우트가 바뀌거나 다른 프리필이 오면 탭 안 상태(생성 모드·목표 문구 등)를 새로 시작한다. 페이지는 재마운트하지 않는다 (WD-996, WD-1942) */}
           <JobOverviewTab
             key={routeKey}
             job={job}
