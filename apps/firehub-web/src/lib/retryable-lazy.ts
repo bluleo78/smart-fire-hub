@@ -23,24 +23,28 @@ export interface RetryableLazy {
 const instances = new Set<RetryableLazy>();
 
 export function retryableLazy(load: () => Promise<{ default: ComponentType }>): RetryableLazy {
-  let loaded = false;
-  const create = () =>
-    lazy(async () => {
-      // 실패한 import 주소는 브라우저가 새로고침 전까지 기억하므로(Chromium 147 실측), 오프라인이면 시작하지 않는다
-      if (navigator.onLine === false) throw new OfflineChunkError();
-      const module = await load();
-      loaded = true;
-      return module;
-    });
+  const create = () => {
+    // 받은 여부는 그 lazy 에 붙여 둔다 — reset() 전에 시작한 받기가 늦게 끝나도 새 lazy 가 받은 것으로 되지 않게
+    const entry = {
+      loaded: false,
+      Component: lazy(async () => {
+        // 실패한 import 주소는 브라우저가 새로고침 전까지 기억하므로(Chromium 147 실측), 오프라인이면 시작하지 않는다
+        if (navigator.onLine === false) throw new OfflineChunkError();
+        const module = await load();
+        entry.loaded = true;
+        return module;
+      }),
+    };
+    return entry;
+  };
   let current = create();
   const instance: RetryableLazy = {
     get Component() {
-      return current;
+      return current.Component;
     },
-    isLoaded: () => loaded,
+    isLoaded: () => current.loaded,
     reset() {
       current = create();
-      loaded = false;
     },
   };
   instances.add(instance);

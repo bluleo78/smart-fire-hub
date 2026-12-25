@@ -82,6 +82,19 @@ describe('AIProvider restoreDraft (WD-1050)', () => {
     expect(result.current.restoreDraft).toBeNull();
   });
 
+  it('화면 코드를 못 받아 닫히면 초안이 남아 다시 열 때 보인다 (WD-2007)', () => {
+    const { result } = renderHook(() => useAI(), { wrapper: Wrapper });
+    act(() => result.current.openAI());
+    act(() => result.current.setRestoreDraft('글'));
+    act(() => result.current.recoverUnloadedAI(null));
+    expect(result.current.isOpen).toBe(false);
+    act(() => result.current.openAI());
+    expect(result.current.restoreDraft).toBe('글');
+    // 그 뒤 사용자가 닫으면 여느 때처럼 비운다
+    act(() => result.current.closeAI());
+    expect(result.current.restoreDraft).toBeNull();
+  });
+
   it('대화가 바뀌면 초안이 비워지고 원래 대화로 돌아와도 null 이다', () => {
     const { result, rerender } = renderHook(() => useAI(), { wrapper: Wrapper });
     act(() => result.current.setRestoreDraft('글'));

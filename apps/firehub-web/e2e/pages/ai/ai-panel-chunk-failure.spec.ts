@@ -42,6 +42,18 @@ async function openHomeWithoutSidePanel(page: Page) {
   await handled;
 }
 
+/** 사이드 패널 청크를 끊은 채 AI 를 전체 화면으로 연다. 사이드로 바꾸는 버튼을 돌려준다 */
+async function openFullScreenWithoutSidePanel(page: Page) {
+  await page.addInitScript(() => localStorage.setItem('ai-mode', 'fullscreen'));
+  await page.route(isSidePanelModule, (route) => route.abort());
+  await page.goto('/');
+  await expect(page.locator('main')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  const sideButton = page.getByTitle('사이드 패널');
+  await expect(sideButton).toBeVisible();
+  return sideButton;
+}
+
 test.describe('AI 화면 청크 실패 격리 (WD-2007)', { tag: '@platform' }, () => {
   test('오프라인에서 전체 화면으로 바꾸면 사이드 대화와 본문이 남고, 연결되면 다시 열린다', async ({
     authenticatedPage: page,
@@ -135,13 +147,7 @@ test.describe('AI 화면 청크 실패 격리 (WD-2007)', { tag: '@platform' }, 
   });
 
   test('전체 화면에서 사이드로 바꾸다 못 받으면 보던 전체 화면 대화로 돌아간다', async ({ authenticatedPage: page }) => {
-    await page.addInitScript(() => localStorage.setItem('ai-mode', 'fullscreen'));
-    await page.route(isSidePanelModule, (route) => route.abort());
-    await page.goto('/');
-    await expect(page.locator('main')).toBeVisible();
-    await page.keyboard.press('Control+k');
-    const sideButton = page.getByTitle('사이드 패널');
-    await expect(sideButton).toBeVisible();
+    const sideButton = await openFullScreenWithoutSidePanel(page);
 
     // 두 번째는 브라우저가 기억한 실패다 — 그때도 닫히지 않는다
     const reloadToast = toastsOf(page).filter({ hasText: RELOAD_TOAST });
@@ -152,6 +158,61 @@ test.describe('AI 화면 청크 실패 격리 (WD-2007)', { tag: '@platform' }, 
       await expect(page.getByText('페이지를 불러오는 중 문제가 발생했습니다')).toHaveCount(0);
     }
     expect(await page.evaluate(() => localStorage.getItem('ai-mode'))).toBe('fullscreen');
+  });
+
+  test('전체 화면에서 메뉴로 화면을 옮기다 사이드를 못 받으면 AI 가 닫히고 옮겨 간 화면이 보인다', async ({
+    authenticatedPage: page,
+  }) => {
+    const sideButton = await openFullScreenWithoutSidePanel(page);
+
+    await page.getByRole('link', { name: '데이터셋', exact: true }).click();
+    await expect(toastsOf(page).filter({ hasText: RELOAD_TOAST })).toBeVisible();
+    await expect(page).toHaveURL(/\/data\/datasets$/);
+    await expect(page.locator('main').getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(sideButton).toHaveCount(0);
+    await expectPageKept(page);
+
+    // 다시 열면 못 받은 사이드가 아니라 받아 둔 전체 화면이 뜬다
+    await page.keyboard.press('Control+k');
+    await expect(sideButton).toBeVisible();
+  });
+
+  test('보내지 못한 빠른 질문은 전체 화면을 못 받아 닫혀도 다음에 연 입력창에 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.addInitScript(() => localStorage.setItem('ai-mode', 'fullscreen'));
+    // 전송이 먼저 실패해 글이 돌아온 뒤에 코드 받기가 실패하게 붙잡아 둔다
+    let failChunk: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (failChunk = resolve));
+    await page.route(isFullScreenModule, async (route) => {
+      await gate;
+      await route.abort();
+    });
+    const busy = '이전 응답을 처리 중입니다. 잠시 후 다시 시도해 주세요.';
+    await page.route(
+      (url) => url.pathname === '/api/v1/ai/chat',
+      (route) =>
+        route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+          body: `data: ${JSON.stringify({ type: 'error', code: 'session_busy', message: busy })}\n\n`,
+        }),
+    );
+    await page.goto('/');
+    await chip(page).focus();
+    await page.keyboard.press('ArrowDown');
+    const quick = page.getByPlaceholder('AI에게 질문하기...');
+    await quick.fill('빠른 질문');
+    await quick.press('Enter');
+    await expect(toastsOf(page).filter({ hasText: busy })).toBeVisible();
+
+    failChunk();
+    await expect(toastsOf(page).filter({ hasText: RELOAD_TOAST })).toBeVisible();
+    await expectPageKept(page);
+
+    // 칩은 사이드로 연다 — 사이드 코드는 이미 받아 두었다
+    await clickChip(page);
+    await expect(page.getByTestId('ai-side-panel').getByPlaceholder('메시지를 입력하세요...')).toHaveValue('빠른 질문');
   });
 
   test('AI 가 닫힌 채 저장된 전체 화면을 열다 실패하면 닫힌다', async ({ authenticatedPage: page }) => {

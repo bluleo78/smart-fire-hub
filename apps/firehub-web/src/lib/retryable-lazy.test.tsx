@@ -95,6 +95,19 @@ describe('retryableLazy (WD-2007)', () => {
     expect(r.isLoaded()).toBe(false);
   });
 
+  it('reset 전에 시작한 받기가 늦게 끝나도 isLoaded 는 false 다', async () => {
+    let finish: (module: { default: typeof Content }) => void = () => undefined;
+    const r = retryableLazy(() => new Promise((resolve) => (finish = resolve)));
+    renderLazy(r);
+
+    r.reset();
+    finish({ default: Content });
+
+    // 옛 받기가 끝까지 처리된 뒤에 본다
+    expect(await screen.findByText('내용')).toBeInTheDocument();
+    expect(r.isLoaded()).toBe(false);
+  });
+
   it('reset 전에는 Component 가 같은 참조고, reset 하면 새 lazy 로 갈고 isLoaded 는 false', async () => {
     const r = retryableLazy(() => Promise.resolve({ default: Content }));
     const before = r.Component;

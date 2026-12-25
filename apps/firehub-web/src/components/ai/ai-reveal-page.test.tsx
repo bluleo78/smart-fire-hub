@@ -4,7 +4,7 @@
  * 좁은 화면(1024px 미만)에서는 AI 가 본문을 덮으므로 AI 로 이동하면 창을 닫고, 넓은 화면에서는 옆 패널로 남긴다.
  * 실제 AIProvider·useAIChat·MessageList 를 쓰고 서버 API(@/api/ai)와 화면 폭만 모킹한다.
  */
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -69,6 +69,15 @@ function Panel({ report }: { report: boolean }) {
       <button type="button" onClick={() => ai.revealPage(TARGET)}>
         드러내기
       </button>
+      <button type="button" onClick={() => ai.revealPage(START)}>
+        제자리 드러내기
+      </button>
+      <button type="button" onClick={() => ai.revealPage()}>
+        뒤로 드러내기
+      </button>
+      <button type="button" onClick={() => ai.recoverUnloadedAI('fullscreen')}>
+        코드 실패로 닫기
+      </button>
       <span data-testid="state">
         {`${ai.isOpen ? 'open' : 'closed'} ${ai.mode} ${ai.isStreaming ? 'streaming' : 'idle'}`}
       </span>
@@ -118,6 +127,36 @@ async function ask(view: View, ...events: AIStreamEvent[]) {
   await click(view, '보내기');
   if (events.length) emit(...events);
 }
+
+describe('드러낸 사이드를 못 받아 닫힐 때의 초점 (WD-2007)', () => {
+  /** 전체 화면에서 차례로 드러낸 뒤 초점을 잃은 채 닫는다 — fireEvent 는 버튼으로 초점을 옮기지 않는다 */
+  async function failAfterReveal(...reveals: string[]) {
+    screenSize.isDesktop = true;
+    const view = setup({ mode: 'fullscreen' });
+    await click(view, 'AI 열기');
+    for (const name of reveals) fireEvent.click(screen.getByRole('button', { name }));
+    act(() => (document.activeElement as HTMLElement).blur());
+    fireEvent.click(screen.getByRole('button', { name: '코드 실패로 닫기' }));
+    await expectState('closed fullscreen idle');
+  }
+
+  it.each([['제자리 드러내기'], ['뒤로 드러내기']])('%s — 화면이 그대로면 AI 를 연 자리로 돌려준다', async (name) => {
+    window.history.replaceState(null, '', START);
+    await failAfterReveal(name);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'AI 열기' })).toHaveFocus());
+  });
+
+  it('다른 화면으로 옮겼으면 새 화면 제목이 받게 둔다', async () => {
+    await failAfterReveal('드러내기');
+    await settle();
+    expect(document.body).toHaveFocus();
+  });
+
+  it('받는 동안 또 옮겼으면 마지막 이동으로 정한다', async () => {
+    await failAfterReveal('드러내기', '제자리 드러내기');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'AI 열기' })).toHaveFocus());
+  });
+});
 
 describe('좁은 화면 — 이동하면 AI 를 닫는다 (WD-1875)', () => {
   it('답변의 링크를 누르면 닫히고 이동한다', async () => {

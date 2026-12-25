@@ -51,6 +51,12 @@ interface AIContextValue {
   setRestoreDraft: (draft: string | null) => void;
   openAI: () => void;
   closeAI: () => void;
+  /**
+   * 열려던 AI 화면 코드를 받지 못했을 때(WD-2007) — 직전에 떠 있던 화면(previous)으로 돌아가고, 없으면 닫는다.
+   * 옮겨 간 화면을 드러내려고(revealPage) 바꾼 모드였으면 돌아가지 않고 닫는다 — 돌아가면 그 화면을 다시 가린다.
+   * 닫을 때 closeAI 와 달리 보내지 못한 글(restoreDraft)을 남겨, 다음에 열면 입력창에 보이게 한다.
+   */
+  recoverUnloadedAI: (previous: AIMode | null) => void;
   toggleAI: () => void;
   setMode: (mode: AIMode) => void;
   /** 옮겨 간(옮겨 갈) 화면이 AI 에 가리지 않게 한다(WD-1875). to 는 목적지(뒤로 가기는 없음). AI 창을 닫았으면 true */
@@ -69,8 +75,31 @@ interface AIContextValue {
   canvas: ReturnType<typeof useCanvasState>;
 }
 
+/** 화면을 드러내게 한 이동 — 떠난 경로와 목적지(뒤로 가기는 없음) */
+interface RevealMove {
+  from: string;
+  to?: string;
+}
+
 /** 뒤로 가기로 떠날 때 주소가 바뀌기를 기다리는 시간 (WD-1875) */
 const BACK_SETTLE_MS = 300;
+
+/**
+ * AI 를 열었던 자리로 초점을 돌려준다. 화면을 옮기며 닫혔으면(move) 같은 화면일 때만 돌려준다 —
+ * 다른 화면이면 새 화면 제목이 초점을 받는다(WD-1875).
+ */
+function returnFocusToOpener(opener: Element | null, move: RevealMove | null): void {
+  if (!(opener instanceof HTMLElement) || opener === document.body) return;
+  if (!move) return returnFocusWhenLost(opener);
+  const { from, to } = move;
+  const returnIfSamePage = () => {
+    const target = new URL(to ?? window.location.href, window.location.origin);
+    if (target.pathname === from) returnFocusWhenLost(opener);
+  };
+  if (to !== undefined) returnIfSamePage();
+  // 뒤로 가기는 갈 곳을 미리 알 수 없다 — 주소가 바뀔 틈을 준 뒤 견준다
+  else setTimeout(returnIfSamePage, BACK_SETTLE_MS);
+}
 
 const AICtx = createContext<AIContextValue | null>(null);
 
@@ -102,8 +131,11 @@ export function AIProvider({ children }: { children: ReactNode }) {
   const openFocusOriginRef = useRef<Element | null>(null);
   const sidePanelWidthRef = useRef<number | null>(null);
   const [inputStore] = useState(createChatInputStore);
+  // 지금 모드가 옮겨 간 화면을 드러내려고(revealPage) 바뀐 것이면 그 이동 — 닫히거나 모드를 직접 바꾸면 비운다(WD-2007)
+  const revealedRef = useRef<RevealMove | null>(null);
   useLayoutEffect(() => {
     if (isOpen) openFocusOriginRef.current = document.activeElement;
+    else revealedRef.current = null;
   }, [isOpen]);
   // 빠른 입력은 보내는 순간 패널을 열고 언마운트돼 자기 상태로 글을 되돌릴 수 없어 제공자가 들고 있는다(WD-1029)
   // 초안은 넣은 순간의 대화 id 와 함께 보관한다 — 다른 대화로 새어 들어가지 않게(WD-1050)
@@ -227,6 +259,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
   const toggleAI = useCallback(() => setIsOpen(prev => !prev), []);
 
   const setMode = useCallback((newMode: AIMode) => {
+    revealedRef.current = null;
     setModeState(newMode);
     try {
       localStorage.setItem('ai-mode', newMode);
@@ -234,6 +267,21 @@ export function AIProvider({ children }: { children: ReactNode }) {
       // ignore localStorage errors
     }
   }, []);
+
+  const recoverUnloadedAI = useCallback((previous: AIMode | null) => {
+    const move = revealedRef.current;
+    if (!previous || move) {
+      const opener = openFocusOriginRef.current;
+      // 비우지 않으면 칩이 닫힘을 보고 먼저 초점을 가져가 새 화면 제목이 받지 못한다
+      if (move) openFocusOriginRef.current = null;
+      returnFocusToOpener(opener, move);
+      setIsOpen(false);
+      // 직전 값도 함께 맞춰 위의 「열림→닫힘이면 초안을 비운다」에 걸리지 않게 한다
+      setPrevIsOpen(false);
+    }
+    // 닫더라도 모드는 되돌린다 — 다시 열면 못 받은 화면이 아니라 받아 둔 화면이 뜬다
+    if (previous) setMode(previous);
+  }, [setMode]);
 
   // revealPage 가 부르는 순간의 「그려진」 값을 읽게 ref 에 담는다 — 알림 링크처럼 위젯이 사라지거나 모드가 바뀐 뒤에도 눌린다(WD-1874).
   // window.location 은 navigate 직후 이미 새 주소라 쓰지 않는다(WD-1875).
@@ -246,22 +294,20 @@ export function AIProvider({ children }: { children: ReactNode }) {
   }, [isOpen, mode, isDesktop, pathname]);
   const revealPage = useCallback((to?: string) => {
     const view = revealStateRef.current;
-    if (!revealPageBehindAI({ ...view, setMode, closeAI })) return false;
+    const move: RevealMove = { from: view.pathname, to };
+    // 사이드를 받는 동안 또 옮겼으면 마지막 이동으로 바꿔 적는다
+    if (revealedRef.current) revealedRef.current = move;
+    const setModeToReveal = (newMode: AIMode) => {
+      setMode(newMode);
+      revealedRef.current = move;
+    };
+    if (!revealPageBehindAI({ ...view, setMode: setModeToReveal, closeAI })) return false;
     // 창을 닫았다. 복귀 지점을 비우지 않으면 패널이 연 버튼으로 초점을 돌려 새 화면 제목으로 옮기지 못한다
     // (useRouteChangeFocus 는 초점을 잃었을 때만 옮긴다).
     const opener = openFocusOriginRef.current;
     openFocusOriginRef.current = null;
     blockAutoNavigateForReply();
-    // 같은 화면이면 옮길 제목이 없으니 AI 를 열었던 자리로 돌려준다
-    if (opener instanceof HTMLElement && opener !== document.body) {
-      const returnIfSamePage = () => {
-        const target = new URL(to ?? window.location.href, window.location.origin);
-        if (target.pathname === view.pathname) returnFocusWhenLost(opener);
-      };
-      if (to !== undefined) returnIfSamePage();
-      // 뒤로 가기는 갈 곳을 미리 알 수 없다 — 주소가 바뀔 틈을 준 뒤 견준다
-      else setTimeout(returnIfSamePage, BACK_SETTLE_MS);
-    }
+    returnFocusToOpener(opener, move);
     return true;
   }, [setMode, closeAI, blockAutoNavigateForReply]);
 
@@ -318,6 +364,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       setRestoreDraft,
       openAI,
       closeAI,
+      recoverUnloadedAI,
       toggleAI,
       setMode,
       revealPage,
@@ -351,6 +398,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       setRestoreDraft,
       openAI,
       closeAI,
+      recoverUnloadedAI,
       toggleAI,
       setMode,
       revealPage,
