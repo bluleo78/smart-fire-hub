@@ -21,8 +21,7 @@ interface OwnerPickerProps {
   canCreateAccount?: boolean;
   /**
    * 마운트될 때 **한 번만** 검색 입력에 초점을 준다(WD-1200). 호출자가 서버 오류로 선택을 풀면서 `key` 로 이 컴포넌트를 다시 마운트할 때 켠다 —
-   * 검색어도 함께 초기화돼 낡은 결과 목록이 다시 열리지 않는다. 입력의 `autoFocus` 로 하지 않는 이유: 그 뒤 사용자를 골랐다가
-   * 지울 때마다 입력이 다시 그려지며 초점을 또 가져간다.
+   * 검색어도 함께 초기화돼 낡은 결과 목록이 다시 열리지 않는다. 고르고 지울 때의 초점은 `UserSearchPicker` 가 옮긴다(WD-1976).
    */
   autoFocusInput?: boolean;
   /** 호출자도 검색 입력에 닿아야 할 때(react-hook-form 의 `field.ref` — 제출 오류 초점, WD-1976) 주는 콜백 ref. */

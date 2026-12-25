@@ -588,8 +588,8 @@ test.describe('테넌트 생성', () => {
     await expect(page.getByTestId('server-field-error')).toHaveCount(0);
   });
 
-  // 리뷰 후속(#1503): 거부 뒤 초점은 한 번만 — 그 뒤 Owner 를 골랐다 지울 때마다 입력이 초점을 가져가면 안 된다.
-  test('Owner 거부 뒤 초점은 한 번만 주고, 다시 골랐다 지워도 입력이 초점을 가져가지 않는다 (WD-1200)', async ({
+  // 리뷰 후속(#1503): 거부 뒤의 자동 초점은 한 번만 — 그 뒤 고르고 지우는 초점은 사용자의 조작을 따른다(WD-1976).
+  test('Owner 거부 뒤 자동 초점은 한 번만 주고, 다시 고르면 해제 버튼·지우면 입력에 초점이 간다 (WD-1200·WD-1976)', async ({
     authenticatedPage: page,
   }) => {
     await mockCreate400(page, { errors: { ownerUserId: '존재하지 않는 사용자입니다: 42' } });
@@ -597,12 +597,60 @@ test.describe('테넌트 생성', () => {
     const owner = page.getByLabel('초기 Owner');
     await expect(owner).toBeFocused();
 
-    // 다시 고른 뒤 칩을 지운다(지우기 버튼이 사라지며 초점은 body 로 떨어진다) — 입력이 다시 그려져도 초점을 가져가지 않는다.
     await owner.fill('박소');
     await page.getByRole('option', { name: /박소유/ }).click();
-    await page.getByRole('button', { name: 'Owner 선택 해제' }).click();
-    await expect(owner).toBeVisible();
-    await expect(owner).not.toBeFocused();
+    const clear = page.getByRole('button', { name: 'Owner 선택 해제' });
+    await expect(clear).toBeFocused();
+    // 다른 칸으로 옮겨 입력해도 초점을 되가져오지 않는다.
+    await page.getByLabel('이름').fill('한빛소방서2');
+    await expect(page.getByLabel('이름')).toBeFocused();
+
+    await clear.click();
+    await expect(owner).toBeFocused();
+  });
+
+  // WD-1976: 고르거나 지우면 누른 버튼이 사라진다 — 키보드 초점이 화면 처음(body)으로 빠지지 않아야 한다.
+  for (const key of ['Enter', 'Space']) {
+    test(`키보드(${key})로 Owner 를 고르고 지워도 초점이 칸에 남는다 (WD-1976)`, async ({ authenticatedPage: page }) => {
+      await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42, name: '박소유' })]);
+      await page.goto('/tenants/new');
+      const owner = page.getByLabel('초기 Owner');
+      await owner.fill('박소');
+      await page.getByRole('option', { name: /박소유/ }).focus();
+      await page.keyboard.press(key);
+      const clear = page.getByRole('button', { name: 'Owner 선택 해제' });
+      await expect(clear).toBeFocused();
+      await expect(clear).toHaveAccessibleDescription(/박소유/);
+
+      await page.keyboard.press(key);
+      await expect(owner).toBeFocused();
+    });
+  }
+
+  // Enter 를 누르고 있으면 반복 keydown 이 옮겨 간 초점에서 다시 눌린다 — 바로 해제되거나 폼이 제출되면 안 된다.
+  test('Enter 를 누르고 있어도 고른 Owner 가 바로 풀리거나 폼이 제출되지 않는다 (WD-1976)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42, name: '박소유' })]);
+    await page.goto('/tenants/new');
+    // 제출 검증은 비동기라 오류 표시로는 「제출하지 않았다」를 볼 수 없다 — submit 이벤트를 직접 센다.
+    await page.evaluate(() => {
+      document.addEventListener('submit', () => document.body.setAttribute('data-submitted', 'true'), true);
+    });
+    const owner = page.getByLabel('초기 Owner');
+    await owner.fill('박소');
+    await page.getByRole('option', { name: /박소유/ }).focus();
+    const clear = page.getByRole('button', { name: 'Owner 선택 해제' });
+    await page.keyboard.down('Enter');
+    await expect(clear).toBeFocused();
+    await page.keyboard.down('Enter'); // 두 번째 down 은 repeat
+    await page.keyboard.up('Enter');
+    await expect(clear).toBeFocused();
+
+    await page.keyboard.down('Enter');
+    await expect(owner).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(owner).toBeFocused();
+    await expect(page.locator('body')).not.toHaveAttribute('data-submitted', 'true');
   });
 
   test('메시지만 있는 400 은 폼 아래 한 줄로 보인다 (WD-1200)', async ({ authenticatedPage: page }) => {

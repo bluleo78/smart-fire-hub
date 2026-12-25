@@ -75,3 +75,27 @@ describe('UserSearchPicker 오류', () => {
     expect(screen.queryByText(ERROR)).not.toBeInTheDocument();
   });
 });
+
+describe('UserSearchPicker 초점', () => {
+  const user = { id: 1, name: '박소유', email: 'owner@example.com' };
+  const props = {
+    onChange: vi.fn(),
+    keyword: '',
+    onKeywordChange: vi.fn(),
+    search,
+    label: '초기 Owner',
+    clearLabel: 'Owner 선택 해제',
+    listLabel: '사용자 검색 결과',
+    emptyText: '검색 결과가 없습니다.',
+    capNoticeHint: '좁혀보세요.',
+  };
+
+  // 서버 거부로 풀리거나 새 계정 생성으로 골라지는 경우 — 사용자가 누른 것이 아니면 초점을 빼앗지 않는다(WD-1976).
+  it('호출자가 value 를 바꾼 것만으로는 초점을 옮기지 않는다', () => {
+    const { rerender } = render(<UserSearchPicker {...props} value={null} />);
+    rerender(<UserSearchPicker {...props} value={user} />);
+    expect(document.body).toHaveFocus();
+    rerender(<UserSearchPicker {...props} value={null} />);
+    expect(document.body).toHaveFocus();
+  });
+});
