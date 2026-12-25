@@ -15,10 +15,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -289,8 +292,8 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
   }
 
   /** 열 매핑 JSON 파일 경로(없으면 빈 문자열)까지 넘기는 형태. */
-  private void runImport(
-      String jobId, Long datasetId, Path csv, String mappingsPath, String mode) throws Exception {
+  private void runImport(String jobId, Long datasetId, Path csv, String mappingsPath, String mode)
+      throws Exception {
     dataImportService.processImport(
         jobId,
         datasetId,
@@ -851,10 +854,17 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
     return datasetId;
   }
 
-  /** 잡이 거절 문구로 실패했고 기존 행 3개가 그대로인지 본다. */
-  private void assertRejectedAndRowsKept(String jobId, String tableName) {
+  /** 잡이 주어진 사유로 실패했고 기존 행 3개가 그대로인지 본다. */
+  private void assertFailedAndRowsKept(String jobId, String tableName, String reason) {
     assertThat(countRows(tableName)).isEqualTo(3);
-    Mockito.verify(asyncJobService).failJob(jobId, DataImportService.NO_IMPORTABLE_COLUMN);
+    Mockito.verify(asyncJobService).failJob(jobId, reason);
+  }
+
+  /** 매핑 JSON 을 임포트 잡에 넘길 임시 파일로 쓰고 그 경로를 돌려준다. */
+  private String writeMappings(Path csv, String json) throws Exception {
+    Path mappings = Files.createTempFile(csv.getParent(), "mappings-", ".json");
+    Files.writeString(mappings, json);
+    return mappings.toString();
   }
 
   /** WD-1941 원 사례: 매핑 없는 REPLACE 에서 이름이 하나도 안 맞으면 기존 행을 지우지 않는다. */
@@ -865,7 +875,7 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
 
     runImport("nomatch-replace", datasetId, writeRawCsv("x,y\n1,2\n"), "REPLACE");
 
-    assertRejectedAndRowsKept("nomatch-replace", tableName);
+    assertFailedAndRowsKept("nomatch-replace", tableName, DataImportService.NO_IMPORTABLE_COLUMN);
   }
 
   /** 이름은 맞지만 모두 「가져오지 않음」으로 매핑한 REPLACE 도 기존 행을 지우지 않는다. */
@@ -874,15 +884,15 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
     String tableName = "process_nomatch_unmapped";
     Long datasetId = createSeededNameCntDataset(tableName, false);
     Path csv = writeRawCsv("name,cnt\nz,9\n");
-    Path mappings = Files.createTempFile(csv.getParent(), "mappings-", ".json");
-    Files.writeString(
-        mappings,
-        "[{\"fileColumn\":\"name\",\"datasetColumn\":null},"
-            + "{\"fileColumn\":\"cnt\",\"datasetColumn\":null}]");
+    String mappings =
+        writeMappings(
+            csv,
+            "[{\"fileColumn\":\"name\",\"datasetColumn\":null},"
+                + "{\"fileColumn\":\"cnt\",\"datasetColumn\":null}]");
 
-    runImport("nomatch-unmapped", datasetId, csv, mappings.toString(), "REPLACE");
+    runImport("nomatch-unmapped", datasetId, csv, mappings, "REPLACE");
 
-    assertRejectedAndRowsKept("nomatch-unmapped", tableName);
+    assertFailedAndRowsKept("nomatch-unmapped", tableName, DataImportService.NO_IMPORTABLE_COLUMN);
   }
 
   /** PK 데이터셋도 필수 값 오류가 아니라 「맞는 열 없음」 사유로 끝나야 한다. */
@@ -893,7 +903,53 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
 
     runImport("nomatch-pk", datasetId, writeRawCsv("x,y\n1,2\n"), "REPLACE");
 
-    assertRejectedAndRowsKept("nomatch-pk", tableName);
+    assertFailedAndRowsKept("nomatch-pk", tableName, DataImportService.NO_IMPORTABLE_COLUMN);
+  }
+
+  /**
+   * WD-1941 리뷰 후속: 열 이름은 맞지만(name) 그 값이 모든 행에서 비어 있으면(빈 칸·공백·전각 공백·NBSP·따옴표만 든 칸), 어느 모드든 기존 행을
+   * 지우거나 빈 행을 더하지 않고 실패로 끝난다. zzz 의 값은 데이터셋에 들어가지 않으므로 세지 않는다.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"REPLACE", "APPEND"})
+  void allImportableValuesBlank_failsJobAndKeepsRows(String mode) throws Exception {
+    String tableName = "process_blankvalues_" + mode.toLowerCase(Locale.ROOT);
+    Long datasetId = createSeededNameCntDataset(tableName, false);
+
+    runImport(
+        tableName,
+        datasetId,
+        writeRawCsv("name,zzz\n,1\n ,2\n'',3\n' ',4\n\u3000,5\n\u00A0,6\n"),
+        mode);
+
+    assertFailedAndRowsKept(tableName, tableName, DataImportService.NO_IMPORTABLE_VALUE);
+  }
+
+  /** WD-1941 리뷰 후속: 매핑 경로도 같다 — 연결된 열의 값이 모두 비면 기존 행을 지우지 않는다. */
+  @Test
+  void allImportableValuesBlank_withMappings_failsJobAndKeepsRows() throws Exception {
+    String tableName = "process_blankvalues_mapped";
+    Long datasetId = createSeededNameCntDataset(tableName, false);
+    Path csv = writeRawCsv("a,b\n,1\n,2\n");
+    String mappings = writeMappings(csv, "[{\"fileColumn\":\"a\",\"datasetColumn\":\"name\"}]");
+
+    runImport("blankvalues-mapped", datasetId, csv, mappings, "REPLACE");
+
+    assertFailedAndRowsKept("blankvalues-mapped", tableName, DataImportService.NO_IMPORTABLE_VALUE);
+  }
+
+  /** WD-1941 리뷰 후속: 값이 하나라도 있으면 배치 경계 뒤의 마지막 행이어도 전과 같이 교체한다. */
+  @Test
+  void singleValueAfterFirstBatch_replaceSucceeds() throws Exception {
+    String tableName = "process_blankvalues_last";
+    Long datasetId = createSeededNameCntDataset(tableName, false);
+    String csv = "name,zzz\n" + ",1\n".repeat(DataImportService.BATCH_SIZE) + "z,1\n";
+
+    runImport("blankvalues-last", datasetId, writeRawCsv(csv), "REPLACE");
+
+    Mockito.verify(asyncJobService, Mockito.never())
+        .failJob(Mockito.anyString(), Mockito.anyString());
+    assertThat(countRows(tableName)).isEqualTo(DataImportService.BATCH_SIZE + 1);
   }
 
   /** APPEND 는 기존 행을 지우지 않지만 빈 행을 더하지도 않아야 한다. */
@@ -904,7 +960,7 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
 
     runImport("nomatch-append", datasetId, writeRawCsv("x,y\n1,2\n"), "APPEND");
 
-    assertRejectedAndRowsKept("nomatch-append", tableName);
+    assertFailedAndRowsKept("nomatch-append", tableName, DataImportService.NO_IMPORTABLE_COLUMN);
   }
 
   /** 일부 열만 맞는 파일은 지금처럼 받는다 — 거절 규칙이 넓어지지 않게 고정한다. */
