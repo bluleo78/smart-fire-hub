@@ -4,7 +4,7 @@
  * overrides 파라미터로 특정 필드만 덮어쓸 수 있다.
  */
 
-import type { ActivityFeedResponse, ActivityItem } from '@/types/dashboard';
+import type { ActivityFeedResponse, ActivityItem, DashboardStatsResponse, SystemHealthResponse } from '@/types/dashboard';
 
 /** 활동 피드 항목 생성 */
 export function createActivityItem(overrides?: Partial<ActivityItem>): ActivityItem {
@@ -34,7 +34,7 @@ export function createActivityFeedResponse(
 }
 
 /** 홈 대시보드 통계 응답 — E2E setupHomeMocks 와 vitest MSW 기본 핸들러가 같은 본문을 쓴다. */
-export function createDashboardStats() {
+export function createDashboardStats(overrides?: Partial<DashboardStatsResponse>): DashboardStatsResponse {
   return {
     totalDatasets: 10,
     sourceDatasets: 6,
@@ -43,13 +43,15 @@ export function createDashboardStats() {
     activePipelines: 3,
     recentImports: [],
     recentExecutions: [],
+    ...overrides,
   };
 }
 
 /** 홈 대시보드 헬스 응답 — 파이프라인·데이터셋 상태 요약과 추이. */
-export function createDashboardHealth() {
+export function createDashboardHealth(overrides?: Partial<SystemHealthResponse>): SystemHealthResponse {
   return {
     pipelineHealth: { total: 5, healthy: 3, failing: 1, running: 0, disabled: 1, trend: [1, 3, 2, 4, 1, 2, 3] },
     datasetHealth: { total: 10, fresh: 8, stale: 1, empty: 1, trend: [2, 1, 3, 2, 4, 1, 2] },
+    ...overrides,
   };
 }
