@@ -10,8 +10,9 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { useGuardedNavigate } from '@/hooks/useGuardedNavigate';
 import { installPopstateGuardInterceptor, resetGuardRegistryForTest } from '@/lib/unsaved-changes-guard-registry';
-import { captureRequests, expectNoRequest, findToast, sleep } from '@/test/screenAssertions';
+import { captureRequests, expectNoRequest, findGuardDialog, findToast, sleep } from '@/test/screenAssertions';
 import { pressTab, tapKey } from '@/test/tabPress';
 
 import {
@@ -32,6 +33,7 @@ import {
   expectTabSelected,
   generateFailsHandler,
   goBack,
+  holdRequest,
   jobDetailHandlers,
   modeRadio,
   moveTo,
@@ -47,6 +49,9 @@ import {
 import ProactiveJobDetailPage from './ProactiveJobDetailPage';
 
 const ROUTE = '/ai-insights/jobs/:id';
+
+/** 작업 이름 중복 409 응답 */
+const duplicate = () => HttpResponse.json({ code: 'DUPLICATE_NAME', message: '이미 사용 중인 이름입니다.' }, { status: 409 });
 
 /** 이상 탐지 이력 2건 — E2E setupJobDetailMocks 와 같다 */
 const ANOMALY_EVENTS = [
@@ -1641,13 +1646,12 @@ describe('작업 상세 ↔ 새 작업 화면 재사용 (WD-996·WD-1042)', () =
 
   it('만들기 요청 중 뒤로 가 작업 상세로 오면 늦은 이름 중복 오류가 그 폼에 붙지 않고, 새 작업 폼에서 받으면 칸 오류가 붙는다', async () => {
     const gate = createGate();
-    const duplicate = () => HttpResponse.json({ code: 'DUPLICATE_NAME', message: '이미 사용 중인 이름입니다.' }, { status: 409 });
     const view = await createInFlightThenBackToDetail(async () => {
       await gate.promise;
       return duplicate();
     });
-    // 늦은 409 가 붙을 자리를 만들기 위해 상세의 편집 폼을 연다
-    await view.user.click(screen.getByRole('button', { name: '편집' }));
+    // 늦은 409 가 붙을 자리를 만들기 위해 상세의 편집 폼을 연다 — 주소가 먼저 바뀌므로 상세가 그려지기를 기다린다
+    await view.user.click(await screen.findByRole('button', { name: '편집' }));
     // 만들기가 아직 진행 중이어도 상세의 저장 버튼은 잠기지 않는다(만들기 잠금은 새 작업일 때만 센다, WD-1042 반려 3)
     const saveButton = await screen.findByRole('button', { name: '저장' });
     expect(saveButton).toHaveTextContent(/^저장$/);
@@ -2951,5 +2955,141 @@ describe('외부 이메일 칸에 받지 못한 주소가 남음 (WD-1934)', () 
     expect(createButton()).toBeDisabled();
     expect(screen.getByText(HINT)).toBeInTheDocument();
     await expectNoRequest(create.calls);
+  });
+});
+
+/** 이동마다 새 초안·이름 중복 안내·편집 초점(WD-1942 리뷰 후속) */
+describe('새 작업 초안과 다시 들어오기 (WD-1942 리뷰 후속)', () => {
+  const PREFILL = { name: '리포트 제목', prompt: '리포트 질문' };
+
+  /** AI 챗 위젯처럼 화면 밖에서 새 작업으로 이동한다 — 가드가 있으면 확인을 거친다 */
+  function AiNavigate() {
+    const go = useGuardedNavigate();
+    return (
+      <>
+        <button onClick={() => go('/ai-insights/jobs/new', { ...PREFILL })}>리포트 저장</button>
+        <button onClick={() => go('/ai-insights/jobs/new')}>새 작업으로 이동</button>
+      </>
+    );
+  }
+
+  /** 프리필로 새 작업에 들어와 이름을 고친 상태까지 만든다 */
+  async function openEditedPrefill() {
+    const view = renderNewJob(<><AiNavigate /><ProactiveJobDetailPage /></>);
+    await screen.findByRole('heading', { name: '새 스마트 작업' });
+    await view.user.click(screen.getByRole('button', { name: '리포트 저장' }));
+    await waitFor(() => expect(nameBox()).toHaveValue(PREFILL.name));
+    await view.user.type(nameBox(), ' 고침');
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+    return view;
+  }
+  const answer = async (user: ReturnType<typeof renderNew>['user'], name: '이탈' | '취소') =>
+    user.click(within(await findGuardDialog()).getByRole('button', { name }));
+
+  it('같은 리포트를 다시 「저장」하고 「이탈」하면 고친 초안 대신 프리필로 새로 시작한다', async () => {
+    const { user } = await openEditedPrefill();
+    await user.click(screen.getByRole('button', { name: '리포트 저장' }));
+    await answer(user, '이탈');
+
+    await waitFor(() => expect(nameBox()).toHaveValue(PREFILL.name));
+    expect(promptBox()).toHaveValue(PREFILL.prompt);
+    await waitFor(() => expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument());
+  });
+
+  it('탭을 오간 뒤에는 고친 초안이 남고, 다시 「저장」하고 「이탈」하면 새로 시작한다', async () => {
+    const { user } = await openEditedPrefill();
+    await user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    await user.click(screen.getByRole('tab', { name: '개요' }));
+    await expectTabSelected('개요');
+    expect(nameBox()).toHaveValue(PREFILL.name + ' 고침');
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '리포트 저장' }));
+    await answer(user, '이탈');
+    await waitFor(() => expect(nameBox()).toHaveValue(PREFILL.name));
+  });
+
+  it('프리필 없이 새 작업으로 다시 가면 먼저 묻고, 「취소」는 초안을 지키고 「이탈」은 빈 폼으로 시작한다', async () => {
+    const { user } = await openEditedPrefill();
+    await user.click(screen.getByRole('button', { name: '새 작업으로 이동' }));
+    await answer(user, '취소');
+    expect(nameBox()).toHaveValue(PREFILL.name + ' 고침');
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '새 작업으로 이동' }));
+    await answer(user, '이탈');
+    await waitFor(() => expect(nameBox()).toHaveValue(''));
+    expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
+  });
+
+  it('프리필 없이 쓰던 초안도 새 작업으로 다시 가면 묻고, 「이탈」하면 비운다', async () => {
+    const { user } = renderNewJob(<><AiNavigate /><ProactiveJobDetailPage /></>);
+    await user.type(await screen.findByRole('textbox', { name: '작업 이름' }), '쓰던 이름');
+    await user.click(screen.getByRole('button', { name: '새 작업으로 이동' }));
+    await answer(user, '이탈');
+    await waitFor(() => expect(nameBox()).toHaveValue(''));
+  });
+
+  it('모니터링 탭에서 만들 때 이름이 겹치면 개요 탭의 이름 칸으로 옮겨 오류를 보인다', async () => {
+    const { user } = renderNew({ handlers: [http.post(PROACTIVE + '/jobs', duplicate)] });
+    await user.type(await screen.findByRole('textbox', { name: '작업 이름' }), '새 작업');
+    await user.click(modeRadio('manual'));
+    await user.type(promptBox(), '프롬프트');
+    await user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    await user.click(createButton());
+
+    await expectTabSelected('개요');
+    expect(await screen.findByText('이미 사용 중인 이름입니다.')).toBeInTheDocument();
+    await waitFor(() => expect(nameBox()).toHaveFocus());
+    expect(nameBox()).toHaveValue('새 작업');
+    expect(promptBox()).toHaveValue('프롬프트');
+  });
+
+  it('이름 중복 응답을 기다리는 사이 폼 밖의 칸에 쓰기 시작했으면 초점을 빼앗지 않는다', async () => {
+    const create = holdRequest('post', '/proactive/jobs', duplicate);
+    const { user } = renderNewJob(<><input aria-label="AI 챗 입력" /><ProactiveJobDetailPage /></>, {
+      handlers: [create.handler],
+    });
+    await user.type(await screen.findByRole('textbox', { name: '작업 이름' }), '새 작업');
+    await user.click(modeRadio('manual'));
+    await user.type(promptBox(), '프롬프트');
+    await user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    await user.click(createButton());
+    const chat = screen.getByRole('textbox', { name: 'AI 챗 입력' });
+    await user.type(chat, '안녕');
+    create.release();
+
+    expect(await screen.findByText('이미 사용 중인 이름입니다.')).toBeInTheDocument();
+    await expectTabSelected('개요');
+    // 초점 옮기기는 다음 프레임에 돈다 — 그 뒤에도 쓰던 칸에 남아 있어야 한다
+    await act(async () => { await sleep(50); });
+    expect(chat).toHaveFocus();
+  });
+
+  it('기존 작업도 모니터링 탭에서 저장할 때 이름이 겹치면 개요 탭의 이름 칸으로 옮긴다', async () => {
+    const { user } = renderDetail({ handlers: [http.put(PROACTIVE + '/jobs/1', duplicate)] });
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    await user.type(nameBox(), ' 고침');
+    await user.click(screen.getByRole('tab', { name: '모니터링' }));
+    await expectTabSelected('모니터링');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await expectTabSelected('개요');
+    expect(await screen.findByText('이미 사용 중인 이름입니다.')).toBeInTheDocument();
+    await waitFor(() => expect(nameBox()).toHaveFocus());
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+  });
+
+  it('실행 이력 탭에서 「편집」을 누르면 초점이 「더 보기」가 아니라 선택된 탭으로 간다', async () => {
+    const executions = Array.from({ length: 60 }, (_, i) => createJobExecution({ id: 60 - i, jobId: 1 }));
+    const { user } = renderDetail({ path: '/ai-insights/jobs/1?tab=executions', executions });
+    expect(await screen.findByRole('button', { name: /더 보기/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '편집' }));
+
+    await screen.findByRole('button', { name: '저장' });
+    await waitFor(() => expect(screen.getByRole('tab', { name: '실행 이력' })).toHaveFocus());
   });
 });

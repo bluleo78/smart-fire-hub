@@ -59,6 +59,11 @@ function releaseToastFocus() {
   if (focused?.closest('[data-sonner-toaster]')) focused.blur();
 }
 
+/** 고른 탭에 초점을 준다 */
+export function focusSelectedTab(tabList: HTMLElement | null) {
+  tabList?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+}
+
 /**
  * 고르지 않은 탭에 남은 포커스를 고른 탭으로 옮긴다 — 남으면 화살표 키가 탭을 건너뛴다.
  * 탭 목록 밖에 있는 포커스는 사용자가 옮긴 것일 수 있어 건드리지 않는다 (WD-1779)
@@ -66,7 +71,7 @@ function releaseToastFocus() {
 export function moveStrandedTabFocus(tabList: HTMLElement | null) {
   const focused = document.activeElement;
   if (!tabList?.contains(focused) || focused?.getAttribute('aria-selected') === 'true') return;
-  tabList.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+  focusSelectedTab(tabList);
 }
 
 /**

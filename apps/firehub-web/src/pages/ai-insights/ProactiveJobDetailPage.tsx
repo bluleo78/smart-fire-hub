@@ -51,7 +51,7 @@ import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
 import { notifyActionFailure, notifyJobAlreadyRunning } from './job-action-toast';
-import { isAtJob, JOB_TABS, jobPath, jobTabUrl, moveStrandedTabFocus, NEW_JOB_TABS, tabInUrl, useOpenJobTab } from './job-tab-nav';
+import { focusSelectedTab, isAtJob, JOB_TABS, jobPath, jobTabUrl, moveStrandedTabFocus, NEW_JOB_TABS, tabInUrl, useOpenJobTab } from './job-tab-nav';
 import { navLocationKey } from './nav-location';
 import JobExecutionsTab from './tabs/JobExecutionsTab';
 import JobMonitoringTab from './tabs/JobMonitoringTab';
@@ -61,6 +61,17 @@ import JobOverviewTab from './tabs/JobOverviewTab';
 interface ReportPrefillState {
   name?: string;
   prompt?: string;
+}
+
+/** 새 작업 화면의 이동 state — 프리필에 더해, 탭 전환이 지금 초안을 이어 가도록 초안의 키를 싣는다(WD-1942) */
+interface NewJobState extends ReportPrefillState {
+  draftKey?: string;
+}
+
+/** 폼 밖의 칸(AI 챗 등)에 글을 쓰는 중인가 — 늦게 옮기는 초점이 쓰던 자리를 빼앗지 않게 먼저 본다(WD-1936) */
+function isTypingOutside(region: HTMLElement | null): boolean {
+  const active = document.activeElement;
+  return isEditableTarget(active) && !region?.contains(active);
 }
 
 export default function ProactiveJobDetailPage() {
@@ -82,7 +93,7 @@ export default function ProactiveJobDetailPage() {
   const jobId = parsedId ?? 0;
 
   // ReportBuilderWidget 저장 버튼에서 전달된 프리필 데이터 (이슈 #213)
-  const prefill = isNew ? (location.state as ReportPrefillState | null) : null;
+  const prefill = isNew ? (location.state as NewJobState | null) : null;
 
   // 새 작업엔 「실행 이력」 탭이 없으므로 허용 목록을 isNew 로 정한다 — 그 밖의 값은 「개요」로 보정 (WD-871)
   const validTabs = isNew ? NEW_JOB_TABS : JOB_TABS;
@@ -131,7 +142,9 @@ export default function ProactiveJobDetailPage() {
   // 라우트 정체 변경 재설정(아래)은 이미 마운트된 페이지의 id→id 이동에서만 돌기 때문이다 (WD-1026)
   const [isEditing, setIsEditing] = useState(isNew || opensEditing);
   // 「편집」으로 편집 폼이 열리면 첫 칸으로, 「취소」·「저장」 뒤에는 「편집」 버튼으로 포커스를 옮긴다(WD-415)
-  const { editButtonRef, editRegionRef } = useEditModeFocus(isEditing);
+  // 실행 이력 탭에는 고칠 칸이 없다 — 「더 보기」 대신 선택된 탭에 둬 화살표 키로 편집할 탭에 갈 수 있게 한다(WD-1942)
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const { editButtonRef, editRegionRef } = useEditModeFocus(isEditing, () => focusSelectedTab(tabListRef.current));
   // 늦게 온 응답 처리가 읽는 지금의 편집 여부 — 요청 때 만든 콜백은 누를 때의 isEditing=false 를 들고 있다 (WD-1848)
   const isEditingRef = useRef(isEditing);
   useLayoutEffect(() => {
@@ -230,12 +243,13 @@ export default function ProactiveJobDetailPage() {
   const fetchLatestJob = useFetchLatestProactiveJob(editConflict);
 
   // 상세 ↔ 새 작업은 같은 라우트 요소라 이동해도 컴포넌트가 재사용돼 상태가 남는다 — 상세→뒤로→/jobs/new 에 「만들기」 없이
-  // 읽기 모드로 남고, 새 작업 폼에서 앞으로 가면 편집·변경 사항 표시가 남는다. 라우트 정체(새 작업의 프리필 또는 id)가 바뀐 렌더에서 화면 상태를 다시 잡는다.
+  // 읽기 모드로 남고, 새 작업 폼에서 앞으로 가면 편집·변경 사항 표시가 남는다. 라우트 정체(새 작업의 초안 키 또는 id)가 바뀐 렌더에서 화면 상태를 다시 잡는다.
   // id→id(복제 뒤 뒤로 가기 등)도 같은 이유로 포함한다. 복제 직후만 편집 모드여야 하므로 이동 state 의 startEditing 으로 구분한다.
   // key 로 페이지를 재마운트하지 않는 이유: 만들기 뒤 new→id 이동의 WD-415 「편집」 포커스(useEditModeFocus)를 지키기 위해서다 (WD-996)
-  // 새 작업에 머문 채 다른 프리필로 다시 들어온 것도 새 초안이다 — 폼이 values 동기화로 새로 채워지므로 화면 상태·탭도 함께
-  // 새로 시작해 앞 목표·생성이 남지 않게 한다. 폼과 같이 내용으로 견줘, 탭 전환·뒤로 가기로는 바뀌지 않는다(WD-1942)
-  const routeKey = isNew ? `new:${JSON.stringify([prefill?.name || '', prefill?.prompt || ''])}` : id;
+  // 새 작업에 머문 채 다시 들어온 것도 새 초안이다 — 프리필이 앞과 같아도 이동마다 다른 location.key 로 가려 화면 상태·폼을
+  // 새로 시작한다. 탭 전환은 handleTabChange 가 지금 키를 state 로 이어 주므로 초안이 남는다(WD-1942)
+  const draftKey = prefill?.draftKey ?? location.key;
+  const routeKey = isNew ? `new:${draftKey}` : id;
   const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
   const deleteMutation = useDeleteProactiveJob();
   // 이동 카운터 — 라우트가 바뀔 때마다 1 증가한다. 문자열(routeKey) 비교는 요청 중 A → /jobs/new → A 되돌아오기처럼
@@ -272,6 +286,14 @@ export default function ProactiveJobDetailPage() {
   useLayoutEffect(() => {
     navSeqRef.current += 1;
   }, [routeKey]);
+  // 새 초안이면 폼을 직접 비운다 — values 동기화는 기본값이 앞과 같으면(같은 리포트를 다시 「저장」) 돌지 않아
+  // 고친 값이 남는다(WD-1942). 기본값은 탭 전환 같은 다른 렌더에서도 새 객체라, 키가 바뀐 때만 한 번 되돌린다.
+  const seededKeyRef = useRef(routeKey);
+  useLayoutEffect(() => {
+    if (seededKeyRef.current === routeKey) return;
+    seededKeyRef.current = routeKey;
+    if (isNew) form.reset(defaultValues);
+  }, [routeKey, isNew, form, defaultValues]);
   // 화면이 사라질 때도 떠남으로 센다 — 같은 경로로 돌아와도 옛 요청의 판정이 「떠남」으로 읽히게 한다(WD-1153).
   // 라우트 이동 증가와 같은 useLayoutEffect 로 두어 언마운트 커밋 즉시 반영한다.
   useLayoutEffect(() => {
@@ -322,8 +344,7 @@ export default function ProactiveJobDetailPage() {
     // 아직 못 옮겼으면 플래그를 남겨 다음 렌더에 다시 시도한다.
     const frame = requestAnimationFrame(() => {
       // 잠김이 풀리기를 기다리는 사이 폼 밖의 칸(AI 챗 등)에 글을 쓰기 시작했으면 빼앗지 않고 요청을 버린다(WD-1936)
-      const active = document.activeElement;
-      if (isEditableTarget(active) && !editRegionRef.current?.contains(active)) {
+      if (isTypingOutside(editRegionRef.current)) {
         pendingEditFocusRef.current = false;
         return;
       }
@@ -363,7 +384,6 @@ export default function ProactiveJobDetailPage() {
   // 작업 진입에 이전 작업의 실행 id 가 남지 않게) 지금 보고 있는 작업의 실행일 때만 liveExecId 로 쓴다.
   const [liveRun, setLiveRun] = useState<{ jobId: number; id: number } | null>(null);
   const cloneMutation = useCloneProactiveJob();
-  const tabListRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   // 「끄기」는 성공하면 버튼이 사라져 초점이 body 로 떨어진다 — 그때 작업 제목으로 옮긴다 (WD-1979).
@@ -376,9 +396,35 @@ export default function ProactiveJobDetailPage() {
     if (tabInUrl(validTabs) === activeTab) moveStrandedTabFocus(tabListRef.current);
   }, [activeTab, validTabs]);
 
-  // 새 작업은 탭을 바꿔도 이동 state(리포트 프리필)를 이어 넘긴다 — 버리면 기본값이 비어 values 동기화가 폼 전체를 되돌린다.
+  // 새 작업은 탭을 바꿔도 이동 state(리포트 프리필)와 초안 키를 이어 넘긴다 — 버리면 새 초안으로 읽혀 폼 전체가 되돌아간다.
   // 기존 작업은 startEditing state 가 따라가면 안 돼 넘기지 않는다(WD-1942)
-  const handleTabChange = (tab: string) => setSearchParams({ tab }, isNew ? { state: location.state } : undefined);
+  const handleTabChange = (tab: string) => setSearchParams({ tab }, isNew ? { state: { ...prefill, draftKey } } : undefined);
+  // 이름 중복 409 를 이름 칸 오류로 붙인다. 이름 칸은 개요 탭에 있어 다른 탭에서 저장하면 오류가 보이지 않으므로
+  // 개요 탭으로 옮기고 이름 칸에 초점을 준다(WD-1942). 처리했으면 true
+  const pendingNameFocusRef = useRef(false);
+  // 못 옮긴 요청이 다른 작업·새 초안이나 편집이 끝난 뒤까지 남아 초점을 빼앗지 않게 버린다
+  useLayoutEffect(() => {
+    pendingNameFocusRef.current = false;
+  }, [routeKey, isEditing]);
+  const showDuplicateName = (err: unknown) => {
+    if (!applyDuplicateNameError(form.setError, err)) return false;
+    if (tabInUrl(validTabs) !== 'overview') {
+      pendingNameFocusRef.current = true;
+      handleTabChange('overview');
+    }
+    return true;
+  };
+  useEffect(() => {
+    // 숨은 탭·잠긴(inert) 칸은 초점을 받지 못한다 — 개요 탭이 보이고 잠금이 풀린 뒤에 옮긴다
+    if (!pendingNameFocusRef.current || activeTab !== 'overview' || isFormLocked) return;
+    const frame = requestAnimationFrame(() => {
+      pendingNameFocusRef.current = false;
+      // 기다리는 사이 폼 밖의 칸(AI 챗 등)에 글을 쓰기 시작했으면 빼앗지 않는다(위 편집 시작 초점과 같은 규칙, WD-1936)
+      if (isTypingOutside(editRegionRef.current)) return;
+      document.getElementById('job-name')?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeTab, isFormLocked, editRegionRef]);
   // 전환이 끝나기 전에 원래 탭을 다시 눌러도 마지막 누름이 이기게 한다(WD-1823)
   const { selectTab, onListKeyDown, tabReselectProps } = useTabReselect(handleTabChange, () => tabInUrl(validTabs));
 
@@ -397,9 +443,11 @@ export default function ProactiveJobDetailPage() {
     if (active instanceof HTMLInputElement && editRegionRef.current?.contains(active)) active.blur();
     return false;
   };
-  // 새 작업은 탭만 바꿔도 잃는 것은 없지만 그대로 묻는다(WD-1942).
+  // 새 작업은 탭만 바꿔도 잃는 것은 없지만 그대로 묻는다. 같은 주소로 다시 들어오면(AI 챗의 이동 위젯 등) 새 초안이 시작되므로
+  // 이동 state 가 없어도 묻는다(WD-1942).
   const { dialog: unsavedChangesDialog } = useUnsavedChangesGuard(isDirty || customMetricOpen, {
     interceptSamePathSearch: isNew ? undefined : keepsEditsAcrossTabs,
+    interceptSamePath: isNew,
     // 「이탈」해도 같은 작업의 탭만 바뀌면 페이지가 남으므로, 창을 닫아 다른 탭 위에 남지 않게 한다
     onLeave: () => setCustomMetricOpen(false),
   });
@@ -572,7 +620,7 @@ export default function ProactiveJobDetailPage() {
           return;
         }
         // 이름 중복 409(WD-824)는 서버 문구를 이름 칸 오류로 붙이고 토스트는 생략한다
-        if (applyDuplicateNameError(form.setError, err)) return;
+        if (showDuplicateName(err)) return;
         handleApiError(err, '작업 생성에 실패했습니다.');
         return;
       } finally {
@@ -627,7 +675,7 @@ export default function ProactiveJobDetailPage() {
           setEditConflict(true);
           return;
         }
-        if (applyDuplicateNameError(form.setError, err)) return;
+        if (showDuplicateName(err)) return;
         handleApiError(err, '작업 저장에 실패했습니다.');
         return;
       } finally {
@@ -1144,7 +1192,7 @@ export default function ProactiveJobDetailPage() {
           inert={isFormLocked}
           className={cn('data-[state=inactive]:hidden', isFormLocked && 'opacity-50')}
         >
-          {/* key: 라우트가 바뀌거나 다른 프리필이 오면 탭 안 상태(생성 모드·목표 문구 등)를 새로 시작한다. 페이지는 재마운트하지 않는다 (WD-996, WD-1942) */}
+          {/* key: 라우트가 바뀌거나 새 초안이 시작되면 탭 안 상태(생성 모드·목표 문구 등)를 새로 시작한다. 페이지는 재마운트하지 않는다 (WD-996, WD-1942) */}
           <JobOverviewTab
             key={routeKey}
             job={job}

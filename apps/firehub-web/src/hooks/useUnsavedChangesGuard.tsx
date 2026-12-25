@@ -62,6 +62,7 @@ type PendingTarget = { to: string; state?: unknown } | { action: LeaveAction };
  *   // { interceptSamePathSearch: true } — 같은 pathname 안에서 검색만 바뀌는 링크도 이탈로 본다(옵션을 켠 페이지만, 해시 링크는 통과) (WD-1377 리뷰 1).
  *   // 함수를 넘기면 검색이 바뀌는 이동마다 갈 주소로 불러, true 를 돌려준 것만 이탈로 본다 (WD-1802).
  *   // 함수를 넘긴 화면만 뒤로·앞으로 가기도 같은 판정으로 묻는다. 나머지는 늘 묻는다 (WD-1883).
+ *   // { interceptSamePath: true } — 지금과 같은 주소로 다시 가는 이동도 이탈로 본다(해시 링크 클릭은 통과) (WD-1942).
  *   return <>{...page UI}{dialog}</>;
  *
  * - (이슈 #634) 위 (2)의 document click 캡처는 클릭 경로에 `<a href>`가 있을 때만 동작한다.
@@ -83,6 +84,8 @@ export function useUnsavedChangesGuard(
     // 래퍼가 검색까지 라우트 키로 다시 마운트하므로 확인 없이 넘기면 편집이 버려진다. 기본값 false(기존 동작 유지).
     // 검색이 바뀌어도 편집이 남는 이동이 섞인 페이지는 함수로 가른다 — 남는데 물으면 「이탈」 뒤에도 또 묻는다 (WD-1802).
     interceptSamePathSearch?: boolean | ((url: URL) => boolean);
+    // (WD-1942) 켜면 같은 경로로 가는 링크·프로그램 이동을 모두 이탈로 본다 — 다시 들어올 때마다 새 초안을 시작하는 화면용.
+    interceptSamePath?: boolean;
   },
 ) {
   const navigate = useNavigate();
@@ -203,9 +206,15 @@ export function useUnsavedChangesGuard(
   useEffect(() => {
     interceptSamePathSearchRef.current = options?.interceptSamePathSearch;
   }, [options?.interceptSamePathSearch]);
+  const interceptSamePathRef = useRef(options?.interceptSamePath);
+  useEffect(() => {
+    interceptSamePathRef.current = options?.interceptSamePath;
+  }, [options?.interceptSamePath]);
   // 같은 origin 의 이 URL 로 가는 것이 이 페이지를 떠나는 것인가 — click 캡처·프로그램 이동·popstate(WD-1883)가 함께 쓴다.
   const isLeavingUrl = useCallback((url: URL) => {
     if (url.pathname !== locationRef.current.pathname) return true;
+    // 해시 링크(본문으로 건너뛰기 등)는 화면을 다시 시작하지 않으므로 뺀다 (WD-1942)
+    if (interceptSamePathRef.current && !url.hash) return true;
     // 옵션을 켠 페이지만 검색이 다른 같은 경로 이동을 이탈로 본다 —
     // 해시 이동(본문 건너뛰기 등)은 옵션을 켜도 통과시킨다(스크롤은 이탈이 아니다).
     if (url.search === locationRef.current.search) return false;
@@ -247,7 +256,8 @@ export function useUnsavedChangesGuard(
       // (WD-1776) dirty·이탈 중 판정은 레지스트리의 pickInterceptingGuard(isDirty)가 이미 했다 — 여기서는 이탈인지만 본다.
       interceptNavigation: (to, state) => {
         // 같은 경로라도 state 를 넘기면 묻는다 — 화면이 그 값으로 폼을 다시 채워(스마트 작업 새 화면의 prefill) 입력이 덮인다.
-        if (state === undefined && !isLeavingUrl(new URL(to, window.location.href))) return false;
+        // 같은 주소도 묻는 화면은 해시가 붙어도 묻는다 — 라우터 이동이라 해시만 달라도 새 초안이 시작된다(WD-1942).
+        if (state === undefined && !interceptSamePathRef.current && !isLeavingUrl(new URL(to, window.location.href))) return false;
         return askBeforeLeaving({ to, state });
       },
       // (WD-1800) 로그아웃·전환은 주소와 무관하게 늘 이 화면을 떠난다.

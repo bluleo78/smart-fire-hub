@@ -187,6 +187,14 @@ describe('useGuardedNavigate (WD-1776)', () => {
     expect(currentState()).toBe('null');
   });
 
+  // 다시 들어올 때마다 새로 시작하는 화면(스마트 작업 새 화면) — 해시만 다른 이동도 라우터 이동이라 입력을 잃는다
+  it.each(['same', 'search', 'hash'] as const)('interceptSamePath 를 켠 페이지의 %s 이동은 묻는다 (WD-1942)', (name) => {
+    renderGuard({ dirty: true, options: { interceptSamePath: true } });
+    go(name);
+    expect(dialogs()).toHaveLength(1);
+    expect(currentLocation()).toBe('/form');
+  });
+
   it('옵션을 켠 페이지의 search 변경은 묻는다', () => {
     renderGuard({ dirty: true, options: { interceptSamePathSearch: true } });
     go('search');
