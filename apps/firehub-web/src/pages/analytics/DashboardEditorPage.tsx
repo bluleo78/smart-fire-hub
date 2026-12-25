@@ -54,7 +54,6 @@ import { DelayedStatus, SearchNoResult } from '../../components/ui/table-empty';
 import {
   CHART_LIST_KEY,
   DASHBOARD_LIST_KEY,
-  dashboardDetailKey,
   useAddWidget,
   useChartsInfinite,
   useDashboard,
@@ -86,7 +85,7 @@ import {
 import { isFocusDropped } from '../../lib/focus-lost';
 import { formatDateTimeMinute } from '../../lib/formatters';
 import { parseRouteId } from '../../lib/route-id';
-import type { ChartListItem, Dashboard, DashboardWidget } from '../../types/analytics';
+import type { ChartListItem, DashboardWidget } from '../../types/analytics';
 
 /** 격자 한 행의 높이(px)와 위젯 간격(px) — 쌓기 보기도 같은 값으로 높이를 맞춘다. */
 const ROW_HEIGHT = 80;
@@ -261,6 +260,20 @@ function widgetsToLayoutItems(widgets: DashboardWidget[]): LayoutItem[] {
     minW: 2,
     minH: 2,
   }));
+}
+
+/**
+ * 편집 중 내가 바꾼 배치 항목 — 편집을 시작한(또는 서버와 맞춘) 때의 위젯(base)과 좌표·크기가 다르고, 서버(server)에 남아 있는 위젯만.
+ * 저장·서버와 맞추기·이탈 확인이 같은 기준을 쓰도록 한곳에 둔다(WD-1956).
+ */
+function editedItems(items: LayoutItem[], base: DashboardWidget[], server: DashboardWidget[]): LayoutItem[] {
+  const baseById = new Map(base.map((w) => [String(w.id), w]));
+  const serverIds = new Set(server.map((w) => String(w.id)));
+  return items.filter((i) => {
+    const w = baseById.get(i.i);
+    if (!w || !serverIds.has(i.i)) return false;
+    return i.x !== w.positionX || i.y !== w.positionY || i.w !== w.width || i.h !== w.height;
+  });
 }
 
 interface AddWidgetDialogProps {
@@ -721,8 +734,17 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   );
 }
 
+/**
+ * 대시보드가 바뀌면 화면을 새로 만든다(WD-1956 리뷰 후속) — 같은 라우트라 key 가 없으면 편집 모드·편집 중 위젯·배치가 남아,
+ * 다른 대시보드 제목 아래에 앞 대시보드의 위젯이 보이고 삭제·저장이 엉뚱한 대시보드로 나갔다.
+ */
 export default function DashboardEditorPage() {
   const { id } = useParams<{ id: string }>();
+  return <DashboardEditorPageContent key={id} id={id} />;
+}
+
+/** 대시보드 하나의 보기·편집 화면 본문 — id 마다 새로 만들어지므로 편집 상태가 다른 대시보드로 넘어가지 않는다 */
+function DashboardEditorPageContent({ id }: { id: string | undefined }) {
   // 주소의 id 는 양의 정수만 받는다(WD-581) — parseInt('3x')=3 이 다른 대시보드를 열었다. 잘못된 id 는 null 이라 조회하지 않고 아래에서 「찾을 수 없음」으로 그린다.
   const dashboardId = parseRouteId(id);
   const navigate = useNavigate();
@@ -780,8 +802,8 @@ export default function DashboardEditorPage() {
   // 위젯 삭제 확인 다이얼로그 상태 — null이면 닫힘, 숫자면 삭제 대기 중인 widgetId
   const [deleteConfirmWidgetId, setDeleteConfirmWidgetId] = useState<number | null>(null);
 
-  // 편집 중 로컬 위젯 목록 스냅샷 — 취소 시 롤백에 사용
-  // null이면 편집 중이 아님
+  // 편집 중 로컬 위젯 목록 — 편집을 시작한(또는 서버와 다시 맞춘) 때의 위젯. null이면 편집 중이 아님
+  // 좌표는 「내가 바꾼 위젯」을 가리는 기준이다(WD-1956) — 최신 서버 값과 견주면 다른 곳에서 옮긴 위젯까지 내 변경으로 보여 되돌려 저장했다
   const [editingWidgets, setEditingWidgets] = useState<DashboardWidget[] | null>(null);
 
   // Local layout state (breakpoint → LayoutItem[])
@@ -997,7 +1019,8 @@ export default function DashboardEditorPage() {
 
   /**
    * 서버의 대시보드를 다시 읽어 편집 중 위젯 목록·배치를 맞춘다 — 위젯 추가 성공 뒤와, 추가·삭제가 서버 상태와 어긋나 실패했을 때 쓴다(WD-367).
-   * 이미 있던 위젯은 편집 중 배치를 그대로 두고(서버 값으로 다시 만들면 「완료」 전에 바꿔 둔 배치가 사라졌다 — WD-331),
+   * 편집 중 바꾼 위젯은 그 배치를 그대로 두고(서버 값으로 다시 만들면 「완료」 전에 바꿔 둔 배치가 사라졌다 — WD-331),
+   * 건드리지 않은 위젯은 서버의 새 자리를 따른다(옛 자리에 두면 새 기준과 달라 「완료」가 되돌려 저장한다 — WD-1956).
    * 서버에 새로 생긴 위젯은 더하고, 서버에서 없어진 위젯은 뺀다. 다시 읽기에 실패하면 null 을 돌려준다.
    */
   const syncEditingWithServer = useCallback(async (): Promise<DashboardWidget[] | null> => {
@@ -1006,15 +1029,14 @@ export default function DashboardEditorPage() {
     const { data: updated, isError } = await refetch({ cancelRefetch: false });
     if (isError || !updated) return null;
     if (!isEditingRef.current) return updated.widgets;
+    const base = latestRef.current.editingWidgets ?? [];
     setEditingWidgets(updated.widgets);
     // WD-823: 배치를 서버 기준으로 다시 맞추므로 날아간 키보드 배치·대기열은 버린다
     resetKeyboardLayoutFlight();
-    const serverIds = new Set(updated.widgets.map((w) => String(w.id)));
     setLocalLayouts((prev) => {
-      const kept = ((prev.lg as LayoutItem[] | undefined) ?? []).filter((i) => serverIds.has(i.i));
-      const keptIds = new Set(kept.map((i) => i.i));
-      const added = widgetsToLayoutItems(updated.widgets).filter((i) => !keptIds.has(i.i));
-      const items = [...kept, ...added];
+      const prevItems = (prev.lg as LayoutItem[] | undefined) ?? [];
+      const editedById = new Map(editedItems(prevItems, base, updated.widgets).map((i) => [i.i, i]));
+      const items = widgetsToLayoutItems(updated.widgets).map((i) => editedById.get(i.i) ?? i);
       return { lg: items, md: items, sm: items };
     });
     return updated.widgets;
@@ -1152,9 +1174,6 @@ export default function DashboardEditorPage() {
       return;
     }
 
-    const remainingIds = new Set(editingWidgets.map((w) => w.id));
-    const serverById = new Map(dashboard.widgets.map((w) => [w.id, w]));
-
     // WD-823: 저장할 배치 = 최신 기준 배치에 대기열에 남은 키를 모두 차례로 적용한 최종 배치.
     // 키를 연달아 누르고 곧바로 「완료」를 누르면 아직 RGL 에 보내지 못한 키가 남아 있다 — 버리면 누른 키 일부가 저장되지 않는다.
     // 대기열·날아간 배치는 스냅숏 직후(await 전에) 비워 저장을 기다리는 동안 펌프가 배치를 바꾸지 않게 한다.
@@ -1163,18 +1182,8 @@ export default function DashboardEditorPage() {
     if (pendingKeys.length > 0) setLocalLayouts((prev) => ({ ...prev, lg: lgItems }));
     resetKeyboardLayoutFlight();
 
-    // 레이아웃 변경 서버에 반영 (lg 기준) — 현재 편집 목록에 있고 서버 값과 다른 위젯만
-    const changed = lgItems.filter((item) => {
-      const widgetId = parseInt(item.i, 10);
-      const server = serverById.get(widgetId);
-      if (!remainingIds.has(widgetId) || !server) return false;
-      return (
-        item.x !== server.positionX ||
-        item.y !== server.positionY ||
-        item.w !== server.width ||
-        item.h !== server.height
-      );
-    });
+    // 레이아웃 변경 서버에 반영 (lg 기준) — 서버에 남아 있고, 편집을 시작한 때와 자리가 달라진(내가 바꾼) 위젯만
+    const changed = editedItems(lgItems, editingWidgets, dashboard.widgets);
 
     // finally 에서 끈다 — 중간에 예외가 나도 저장 중 표시가 남아 입력이 영영 막히지 않게
     setSaving(true);
@@ -1199,7 +1208,16 @@ export default function DashboardEditorPage() {
       // 안내 영역에 「저장하는 중」이 거짓으로 남지 않게 바꾼다
       setLayoutAnnouncement(SAVE_FAILED_ANNOUNCEMENT);
       // 편집 모드와 화면의 배치는 그대로 둔다 — 다시 「완료」를 누르거나 「편집 취소」로 서버 값으로 되돌릴 수 있다.
-      // 성공한 위젯은 서버에 반영돼 다음 시도에서 빠진다.
+      // 성공한 위젯은 저장한 자리를 새 기준으로 삼아 다음 시도에서 빠진다.
+      const savedById = new Map(changed.filter((_, i) => results[i].status === 'fulfilled').map((i) => [i.i, i]));
+      setEditingWidgets(
+        (prev) =>
+          prev &&
+          prev.map((w) => {
+            const saved = savedById.get(String(w.id));
+            return saved ? { ...w, positionX: saved.x, positionY: saved.y, width: saved.w, height: saved.h } : w;
+          }),
+      );
       const what =
         failed.length === changed.length
           ? '배치를 저장하지 못했습니다'
@@ -1214,38 +1232,20 @@ export default function DashboardEditorPage() {
     resetKeyboardLayoutFlight();
     // 「저장하는 중」 안내가 남으면 다음 편집에서 안내 영역이 그 문구로 다시 읽힌다(WD-823 #1090 리뷰) — 성공으로 끝낼 때 비운다
     setLayoutAnnouncement('');
-    // 저장한 좌표를 상세 캐시에 바로 적는다(WD-1956) — 재조회가 오기 전(또는 실패해도) 보기 모드 맞추기와 다시 연 「편집」이
-    // 저장 전 좌표로 되돌아가지 않는다. 다른 위젯은 캐시의 최신 값을 그대로 둬, 저장하는 사이 들어온 추가·이동도 함께 보인다.
-    const savedById = new Map(changed.map((item) => [Number(item.i), item]));
-    queryClient.setQueryData<Dashboard>(dashboardDetailKey(dashboard.id), (old) =>
-      old && {
-        ...old,
-        widgets: old.widgets.map((w) => {
-          const saved = savedById.get(w.id);
-          return saved ? { ...w, positionX: saved.x, positionY: saved.y, width: saved.w, height: saved.h } : w;
-        }),
-      },
-    );
     setEditingWidgets(null);
     setIsEditing(false);
-  }, [dashboard, editingWidgets, updateWidgetMutation, queryClient, syncEditingWithServer, resetKeyboardLayoutFlight, applyKeyboardKeys, setSaving]);
+  }, [dashboard, editingWidgets, updateWidgetMutation, syncEditingWithServer, resetKeyboardLayoutFlight, applyKeyboardKeys, setSaving]);
 
   /**
    * 편집 모드에서 「완료」 전에 바꾼 배치가 있는지(WD-323). 배치·크기는 완료를 눌러야 서버에 가므로, 이 값이 참인 채로 다른 화면으로 가면
    * 변경이 사라진다 — 다른 편집 화면처럼 이탈 확인을 띄운다. 위젯 추가·삭제는 즉시 서버에 반영되므로 세지 않는다.
-   * 서버 위젯 좌표와 로컬 lg 배치를 비교한다 — react-grid-layout 이 마운트 때 같은 값으로 onLayoutChange 를 부르므로 「호출 여부」로는 판단할 수 없다.
+   * 편집을 시작한 때의 위젯 좌표와 로컬 lg 배치를 비교한다(「완료」가 보낼 위젯과 같은 기준, WD-1956) — react-grid-layout 이 마운트 때 같은 값으로 onLayoutChange 를 부르므로 「호출 여부」로는 판단할 수 없다.
    */
   const layoutDirty = useMemo(() => {
-    if (!isEditing || !dashboard) return false;
+    if (!isEditing || !editingWidgets || !dashboard) return false;
     const items = (localLayouts.lg as LayoutItem[] | undefined) ?? [];
-    return dashboard.widgets.some((w) => {
-      const item = items.find((i) => i.i === String(w.id));
-      return (
-        item !== undefined &&
-        (item.x !== w.positionX || item.y !== w.positionY || item.w !== w.width || item.h !== w.height)
-      );
-    });
-  }, [isEditing, dashboard, localLayouts]);
+    return editedItems(items, editingWidgets, dashboard.widgets).length > 0;
+  }, [isEditing, editingWidgets, dashboard, localLayouts]);
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(layoutDirty);
 
   if (isLoading) {
