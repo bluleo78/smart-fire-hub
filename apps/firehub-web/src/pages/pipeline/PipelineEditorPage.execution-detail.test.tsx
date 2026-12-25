@@ -37,6 +37,7 @@ import {
   errorResponse,
   executionDetailHandler,
   expectNoRequest,
+  expectNoToast,
   fakeIntervals,
   fill,
   findStepNode,
@@ -740,6 +741,64 @@ describe('실행 상세 — 취소 확인과 결과 (pipeline-execution-cancel.s
     );
     expect(screen.getByTestId('execution-cancel-info')).toHaveTextContent('진행 중인 작업이 끝나는 대로 멈춥니다.');
     expect(screen.queryByTestId('cancel-applied-steps')).toBeNull();
+  });
+});
+
+describe('실행 상세 — 재조회 실패 (WD-2037)', () => {
+  const PATH = '/pipelines/1/executions/' + EXEC_ID;
+  const FAILED_TOAST = '실행 정보를 불러오는 데 실패했습니다.';
+
+  /** 실행 상세 응답을 시험이 도중에 바꿀 수 있게 연다 — 처음 응답은 first, 나간 요청 수는 count() */
+  function openWithResponse(first: () => Response) {
+    let respond = first;
+    const detail = captureRequests('get', PATH, () => respond());
+    const view = renderEditorRoutes(PipelineEditorPage, { path: PATH, handlers: [detail.handler], readPipelineId: 1 });
+    return { ...view, count: () => detail.calls.length, setResponse: (next: () => Response) => (respond = next) };
+  }
+
+  /** RUNNING 상세를 읽은 뒤 응답을 failure 로 바꿔 폴링 한 번이 실패할 때까지 기다린다 */
+  async function failRefetch(failure: () => Response) {
+    fakeIntervals();
+    const view = openWithResponse(() => HttpResponse.json(runningDetail()));
+    await vi.waitFor(() => expect(screen.getByText('실행 정보')).toBeVisible());
+    await settled(view.queryClient);
+    const before = view.count();
+    view.setResponse(failure);
+    await advance(3_000);
+    // 시험용 QueryClient 는 재시도를 끄므로(renderScreen) 실패한 요청은 1건이다
+    await vi.waitFor(() => expect(view.count()).toBe(before + 1));
+    await settled(view.queryClient);
+    return view;
+  }
+
+  it.each([
+    ['500', () => errorResponse(500, '서버 오류')],
+    ['연결 오류', () => HttpResponse.error()],
+  ])('이미 읽은 상세는 재조회가 %s로 실패해도 그대로 있고, 서버가 돌아오면 새 상태를 보인다', async (_label, failure) => {
+    const view = await failRefetch(failure);
+    await expectNoToast();
+    expect(view.location()).toBe(PATH);
+    expect(screen.getByText('실행 정보')).toBeVisible();
+
+    // 폴링이 이어져 서버가 돌아오면 새 상태가 보인다
+    view.setResponse(() => HttpResponse.json(cancelledDetail()));
+    await advance(3_000);
+    await vi.waitFor(() => expect(screen.getByTestId('execution-cancel-info')).toHaveTextContent('취소했습니다.'));
+  });
+
+  it.each([
+    ['404(실행 삭제)', () => errorResponse(404, '실행을 찾을 수 없습니다.')],
+    ['403(권한 회수)', () => errorResponse(403, '권한이 없습니다.')],
+  ])('보는 중에 %s 가 오면 알리고 파이프라인 화면으로 보낸다', async (_label, failure) => {
+    const view = await failRefetch(failure);
+    await vi.waitFor(() => expect(view.location()).toBe('/pipelines/1'));
+    await vi.waitFor(() => expect(document.querySelector('[data-sonner-toast]')?.textContent ?? '').toContain(FAILED_TOAST));
+  });
+
+  it('첫 조회가 500 으로 실패하면 알리고 파이프라인 화면으로 보낸다', async () => {
+    const view = openWithResponse(() => errorResponse(500, '서버 오류'));
+    await waitFor(() => expect(view.location()).toBe('/pipelines/1'));
+    expect(await findToast(FAILED_TOAST)).toBeVisible();
   });
 });
 
