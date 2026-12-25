@@ -41,13 +41,7 @@ import {
 import { ExportBlockedTooltip } from '../../components/ui/ExportBlockedTooltip';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select';
+import { SearchableSelect } from '../../components/ui/searchable-select';
 import { Separator } from '../../components/ui/separator';
 import { Skeleton } from '../../components/ui/skeleton';
 import { Switch } from '../../components/ui/switch';
@@ -848,8 +842,6 @@ export function AddToDashboardDialog({
 // ChartBuilderPage
 // ============================================================
 
-const NO_QUERY = '__none__';
-
 /** 쿼리 없이 저장을 눌렀을 때 「저장된 쿼리」 칸 아래에 보이는 안내 문구 (WD-1358) */
 const QUERY_REQUIRED_MESSAGE = '쿼리를 선택하면 저장할 수 있습니다.';
 /** 저장된 쿼리가 하나도 없을 때 같은 자리에 보이는 안내 문구 — 뒤에 쿼리 만들기 링크가 붙는다 (WD-1358 후속) */
@@ -1058,6 +1050,17 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   useRefetchErrorToast(chartResult, '차트 정보를 불러오지 못했습니다.');
   // 서버가 설정을 가린 차트(WD-31②) — 설정 패널·차트 타입·쿼리 실행을 잠그고, 저장 시 config·chartType 을 보내지 않는다(기존 값 유지).
   const configWithheld = existingChart?.configWithheld === true;
+
+  // 「저장된 쿼리」 칸의 항목 — value 는 id 라 이름이 같은 쿼리도 각각 고른다(WD-1968).
+  const queryOptions = queries.map((q) => ({ value: String(q.id), label: q.name }));
+  // 목록에 없는(조회 실패·로딩 중) 기존 차트의 쿼리도 칸이 비지 않도록 차트가 가진 이름으로 항목을 둔다 (#738)
+  if (
+    existingChart &&
+    selectedQueryId === existingChart.savedQueryId &&
+    !queries.some((q) => q.id === existingChart.savedQueryId)
+  ) {
+    queryOptions.push({ value: String(existingChart.savedQueryId), label: existingChart.savedQueryName ?? '' });
+  }
   // 저장(덮어쓰기)·이름 변경은 작성자만 — 서버가 남의 수정 요청을 404 로 거절한다(WD-196). 남이 공유한 차트는 저장 버튼 대신 안내를 둔다.
   // 설정을 바꿔 미리보기를 다시 그려 보는 것(읽기)은 그대로 허용하되, 저장할 수 없으니 「미저장 변경사항」·이탈 경고는 띄우지 않는다.
   const isOwner = useIsOwner();
@@ -1406,8 +1409,9 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   };
 
   // 쿼리 선택 변경
-  const handleQueryChange = (value: string) => {
-    const nextId = value === NO_QUERY ? null : parseInt(value, 10);
+  // value 가 없으면 「쿼리 선택」(해제)
+  const handleQueryChange = (value: string | undefined) => {
+    const nextId = value === undefined ? null : parseInt(value, 10);
     if (nextId !== selectedQueryId) {
       // 선택이 바뀌면 「쿼리를 선택하면 저장할 수 있습니다」 오류는 더 이상 맞지 않으므로 지운다(WD-1358)
       setQueryRequiredAttempt(0);
@@ -1902,41 +1906,29 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                 <Label htmlFor={`${baseId}-saved-query`} className="text-xs text-muted-foreground">
                   저장된 쿼리
                 </Label>
-                <Select
-                  value={selectedQueryId ? String(selectedQueryId) : NO_QUERY}
-                  onValueChange={handleQueryChange}
+                {/* WD-1968: 쿼리가 많아도 이름으로 검색해 고른다. 해제 항목(「쿼리 선택」)은 allowClear 로 남긴다 */}
+                <SearchableSelect
+                  id={`${baseId}-saved-query`}
+                  triggerRef={savedQueryTriggerRef}
+                  label="저장된 쿼리"
+                  value={selectedQueryId ? String(selectedQueryId) : undefined}
+                  onChange={handleQueryChange}
+                  options={queryOptions}
+                  allowClear
+                  clearLabel="쿼리 선택"
+                  placeholder="쿼리 선택"
+                  searchPlaceholder="쿼리 이름 검색..."
+                  emptyText="일치하는 쿼리가 없습니다."
                   // 목록을 모르는 상태(로딩·실패)에서 다른 쿼리로 덮어쓰지 못하도록 선택을 막는다 (#738).
                   // 설정이 가려진 차트도 막는다 — 쿼리를 바꾸면 보이지 않는 기존 설정과 어긋난다(WD-31②).
                   disabled={queriesLoading || queriesError || configWithheld}
-                >
-                  <SelectTrigger
-                    id={`${baseId}-saved-query`}
-                    ref={savedQueryTriggerRef}
-                    // 쿼리 없이 저장을 눌렀을 때 빨간 테두리·오류 문구 연결(WD-1358)
-                    aria-invalid={showQueryRequired ? true : undefined}
-                    aria-describedby={showQueryRequired ? `${baseId}-saved-query-error` : undefined}
-                    size="sm"
-                    className="text-sm w-full truncate"
-                  >
-                    <SelectValue placeholder="쿼리 선택" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={NO_QUERY}>쿼리 선택</SelectItem>
-                    {queries.map((q) => (
-                      <SelectItem key={q.id} value={String(q.id)}>
-                        {q.name}
-                      </SelectItem>
-                    ))}
-                    {/* 목록에 없는(조회 실패·로딩 중) 기존 차트의 쿼리도 칸이 비지 않도록 차트가 가진 이름으로 항목을 둔다 (#738) */}
-                    {existingChart &&
-                      selectedQueryId === existingChart.savedQueryId &&
-                      !queries.some((q) => q.id === existingChart.savedQueryId) && (
-                        <SelectItem value={String(existingChart.savedQueryId)}>
-                          {existingChart.savedQueryName}
-                        </SelectItem>
-                      )}
-                  </SelectContent>
-                </Select>
+                  // 쿼리 없이 저장을 눌렀을 때 빨간 테두리·오류 문구 연결(WD-1358)
+                  aria-invalid={showQueryRequired ? true : undefined}
+                  aria-describedby={showQueryRequired ? `${baseId}-saved-query-error` : undefined}
+                  className="h-8"
+                  // 띄어쓰기 없는 긴 이름이 팝업 밖으로 잘리지 않게 줄을 바꾼다(상속 속성이라 항목에 적용된다)
+                  contentClassName="wrap-anywhere"
+                />
                 {sqlHandoff && (
                   // WD-1571: 넘어온 SQL 은 저장된 쿼리가 아니라 빌더에서 실행할 수 없다 — SQL 과 다음 할 일(편집기에서 저장)을 알린다
                   <div data-testid="chart-sql-handoff" className="space-y-2 rounded-md border p-2">
