@@ -142,12 +142,15 @@ public class PlatformTenantService {
     // 전용 벡터 저장소 행 저장(같은 트랜잭션, 외부 부수효과 없음) — 감사에는 주소만(키 제외).
     auditDetails.putAll(vectorStoreSetupService.setUp(tenantId, request.vectorStore()));
     lockOwnerAndRequireActive(request.ownerUserId(), owner.username());
+    // WD-1959: 설명은 운영자가 읽는 문구라 아이디를 쓰고, 계정을 정확히 가려낼 수 있게 번호·아이디는 metadata 에 남긴다.
+    auditDetails.put("ownerUserId", request.ownerUserId());
+    auditDetails.put("ownerUsername", owner.username());
     auditRecorder.record(
         operatorId,
         "TENANT_CREATE",
         "tenant",
         String.valueOf(tenantId),
-        "테넌트 생성(소유자 userId " + request.ownerUserId() + ")",
+        "테넌트 생성(소유자 " + owner.username() + ")",
         auditDetails);
     // DB 롤 생성은 소유자 커넥션이라 이 트랜잭션에 묶이지 않는다 — 그래서 **일부러 마지막**이다(보상이 있는 외부 생성만 앞에 둔다).
     //
@@ -174,13 +177,13 @@ public class PlatformTenantService {
   /**
    * Owner 행을 잠그며(PG: FOR NO KEY UPDATE, Tibero: FOR UPDATE) 다시 읽어 활성이 아니면 거절한다(WD-1324).
    *
-   * <p>앞의 잠그지 않은 확인 뒤 운영자 정지가 커밋되면 비활성 Owner 의 테넌트가 생긴다. 정지(PlatformAccountService.deactivate)의
-   * 조건부 UPDATE 도 같은 행을 잠그므로, 이 잠근 읽기로 두 요청은 순차 실행과 같은 결과가 된다 — 정지가 먼저 커밋됐으면 여기서 비활성을 읽고
-   * 거절(롤백·외부 계정 보상 DROP), 생성이 먼저 잠갔으면 정지가 이 트랜잭션 커밋까지 기다렸다 적용된다. 잠금은 커밋까지 유지된다.
+   * <p>앞의 잠그지 않은 확인 뒤 운영자 정지가 커밋되면 비활성 Owner 의 테넌트가 생긴다. 정지(PlatformAccountService.deactivate)의 조건부
+   * UPDATE 도 같은 행을 잠그므로, 이 잠근 읽기로 두 요청은 순차 실행과 같은 결과가 된다 — 정지가 먼저 커밋됐으면 여기서 비활성을 읽고 거절(롤백·외부 계정 보상
+   * DROP), 생성이 먼저 잠갔으면 정지가 이 트랜잭션 커밋까지 기다렸다 적용된다. 잠금은 커밋까지 유지된다.
    *
    * <p><b>일부러 외부 저장소 설정(DBA_AUTO 외부 계정 생성) 뒤, 감사·파이프라인 롤 생성 앞에 둔다</b>(WD-1324 리뷰 후속). 앞에 두면 고객 DB
-   * 호출이 도는 내내 Owner 의 비밀번호 변경·정지가 기다린다. 앞서 넣은 OWNER 멤버십의 FK 는 사용자 행에 키 공유 잠금만 걸어 정지의 UPDATE 를
-   * 막지 않는다. 롤 생성(별도 커밋)보다 앞이어야 거절돼도 고아 롤이 남지 않는다.
+   * 호출이 도는 내내 Owner 의 비밀번호 변경·정지가 기다린다. 앞서 넣은 OWNER 멤버십의 FK 는 사용자 행에 키 공유 잠금만 걸어 정지의 UPDATE 를 막지
+   * 않는다. 롤 생성(별도 커밋)보다 앞이어야 거절돼도 고아 롤이 남지 않는다.
    */
   private void lockOwnerAndRequireActive(long ownerUserId, String ownerName) {
     // 사용자 삭제는 없지만, 잠근 읽기에서 사라졌다면 Owner 없는 테넌트가 되므로 같은 400 으로 막는다.
@@ -198,8 +201,8 @@ public class PlatformTenantService {
   }
 
   /**
-   * 비활성 Owner 거절. 비활성 계정은 로그인할 수 없어 Owner 로 두면 아무도 들어갈 수 없는 테넌트가 만들어진다(WD-316). 화면의 Owner 검색은
-   * 비활성 계정을 빼지만, 고른 뒤 비활성화되는 경합·API 직접 호출은 서버만 막을 수 있다. 필드 단위 400 — 화면이 Owner 칸에 오류를 단다(WD-1200).
+   * 비활성 Owner 거절. 비활성 계정은 로그인할 수 없어 Owner 로 두면 아무도 들어갈 수 없는 테넌트가 만들어진다(WD-316). 화면의 Owner 검색은 비활성
+   * 계정을 빼지만, 고른 뒤 비활성화되는 경합·API 직접 호출은 서버만 막을 수 있다. 필드 단위 400 — 화면이 Owner 칸에 오류를 단다(WD-1200).
    */
   private static FieldValidationException inactiveOwner(String ownerName) {
     return new FieldValidationException(
