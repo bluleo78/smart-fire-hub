@@ -1,16 +1,15 @@
 import { Bell } from 'lucide-react';
-import type { ReactNode } from 'react';
-import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { useUnreadCount } from '../../hooks/queries/useProactiveMessages';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { isCoveredByInert, isImeComposing } from '../../hooks/useOverlayEscape';
-import { isChunkLoadError } from '../../lib/chunk-load-error';
 import { isFocusDropped, isFocusLost } from '../../lib/focus-lost';
 import { FOCUS_RING } from '../../lib/focus-ring';
 import { cn } from '../../lib/utils';
 import type { AIMode } from '../../types/ai';
+import { ChunkLoadBoundary } from '../ChunkLoadBoundary';
 import { FloatingIcon, FullscreenIcon, NativeIcon,SideIcon } from './AIChipIcons';
 import { useAI } from './AIProvider';
 import { AIStatusChipDropdown } from './AIStatusChipDropdown';
@@ -25,34 +24,6 @@ const AINotificationPanel = lazy(loadNotificationPanel);
 const prefetchNotificationPanel = () => {
   loadNotificationPanel().catch(() => undefined);
 };
-
-/**
- * 패널 청크를 못 받으면(배포로 옛 청크가 사라짐·네트워크 끊김) 패널만 닫고 알린다 (WD-1279).
- * 경계가 없으면 오류가 AppLayout 의 PageErrorBoundary 까지 올라가 화면 전체가 오류 화면으로 바뀐다.
- * 청크 로드 실패가 아닌 오류(패널 안 버그)는 안내로 덮지 않고 다시 던져 원래 경계가 보이고 기록하게 한다.
- */
-class NotificationPanelLoadBoundary extends Component<
-  { children: ReactNode; onError: () => void },
-  { error: unknown }
-> {
-  state = { error: null as unknown };
-  static getDerivedStateFromError(error: unknown) {
-    return { error };
-  }
-  componentDidCatch(error: unknown) {
-    if (!isChunkLoadError(error)) return;
-    console.error('[AIStatusChip] 알림 패널 청크를 받지 못했습니다', error);
-    toast.error('알림을 불러오지 못했습니다. 페이지를 새로고침해 주세요.');
-    this.props.onError();
-  }
-  render() {
-    const { error } = this.state;
-    if (error === null) return this.props.children;
-    // 청크 로드 실패가 아니면 위 경계로 올린다
-    if (!isChunkLoadError(error)) throw error;
-    return null;
-  }
-}
 
 /**
  * 알림 패널 청크를 받는 동안 보이는 자리 (WD-1279 리뷰 후속).
@@ -682,8 +653,15 @@ export function AIStatusChip() {
             </span>
           )}
         </button>
+        {/* 패널 청크를 못 받으면(배포로 옛 청크가 사라짐·네트워크 끊김) 패널만 닫고 알린다 (WD-1279) */}
         {showNotificationPanel && (
-          <NotificationPanelLoadBoundary onError={() => setShowNotificationPanel(false)}>
+          <ChunkLoadBoundary
+            onChunkError={(error) => {
+              console.error('[AIStatusChip] 알림 패널 청크를 받지 못했습니다', error);
+              toast.error('알림을 불러오지 못했습니다. 페이지를 새로고침해 주세요.');
+              setShowNotificationPanel(false);
+            }}
+          >
             <Suspense
               fallback={
                 <NotificationPanelLoading onClose={handleCloseNotificationPanel} bellButtonRef={bellButtonRef} />
@@ -703,7 +681,7 @@ export function AIStatusChip() {
                 }}
               />
             </Suspense>
-          </NotificationPanelLoadBoundary>
+          </ChunkLoadBoundary>
         )}
       </div>
     </div>

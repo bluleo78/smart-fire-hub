@@ -22,8 +22,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
+import { toast } from 'sonner';
 
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useActiveNavIntoView } from '../../hooks/useActiveNavIntoView';
@@ -33,14 +34,18 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useNotificationStream } from '../../hooks/useNotificationStream';
 import { useRouteChangeFocus } from '../../hooks/useRouteChangeFocus';
 import { useScrollRestoration } from '../../hooks/useScrollRestoration';
+import { OfflineChunkError } from '../../lib/chunk-load-error';
 import { focusMainContent, MAIN_CONTENT_ID, returnFocusWhenLost } from '../../lib/focus-lost';
 import { FOCUS_RING, FOCUS_RING_INSET } from '../../lib/focus-ring';
+import { retryableLazy } from '../../lib/retryable-lazy';
 import { subscribeLeaveConfirmed } from '../../lib/unsaved-changes-guard-registry';
 import { cn } from '../../lib/utils';
+import type { AIMode } from '../../types/ai';
 import { AIProvider, useAI } from '../ai/AIProvider';
 import { AIStatusChip } from '../ai/AIStatusChip';
 import { isModifiedClick } from '../ai/useAppLinkClick';
 import { BrandLogo } from '../BrandLogo';
+import { ChunkLoadBoundary } from '../ChunkLoadBoundary';
 import { Button } from '../ui/button';
 import {
   Collapsible,
@@ -60,16 +65,28 @@ import { SidebarTooltipContent } from './SidebarTooltipContent';
 import { TenantSwitcher } from './TenantSwitcher';
 import { UserNav } from './UserNav';
 
-const AISidePanel = lazy(() =>
+// AI 세 화면은 지연 청크다. 못 받으면 새 lazy 로 갈아 끼워 다시 받을 수 있게 retryableLazy 를 쓴다(WD-2007)
+const aiSidePanel = retryableLazy(() =>
   import('../ai/AISidePanel').then((mod) => ({ default: mod.AISidePanel }))
 );
 // NOTE: floating 모드는 UI에서 일시 숨김 (유용성 부족). 코드·파일은 보존.
-const AIFullScreen = lazy(() =>
+const aiFullScreen = retryableLazy(() =>
   import('../ai/AIFullScreen').then((mod) => ({ default: mod.AIFullScreen }))
 );
-const AINativeMode = lazy(() =>
+const aiNativeMode = retryableLazy(() =>
   import('../ai/AINativeMode').then((mod) => ({ default: mod.AINativeMode }))
 );
+/** 모드별 AI 화면 — floating 은 UI 에서 숨겨 화면이 없다 */
+const aiScreens = { side: aiSidePanel, fullscreen: aiFullScreen, native: aiNativeMode, floating: null };
+
+/** AI 화면 청크 실패 안내 — 오프라인이라 시작하지 않은 것은 연결 뒤 다시 열 수 있고, 그 밖에는 새로고침해야 한다(WD-2007) */
+function toastAIChunkError(error: unknown) {
+  toast.error(
+    error instanceof OfflineChunkError
+      ? '인터넷 연결이 없어 AI 창을 열지 못했습니다. 연결된 뒤 다시 열어 주세요.'
+      : 'AI 창을 열지 못했습니다. 페이지를 새로고침해 주세요.'
+  );
+}
 
 interface NavItem {
   label: string;
@@ -273,7 +290,14 @@ function AppLayoutInner() {
   // 실제 스크롤 컨테이너는 window가 아니라 이 <main>이라 라우터/브라우저의 기본 스크롤 복원이
   // 전혀 걸리지 않는다 — 직접 리셋·복원해야 이전 페이지의 스크롤 위치가 이월되지 않는다.
   const mainRef = useRef<HTMLElement>(null);
-  const { isOpen: aiOpen, mode: aiMode, revealPage, openFocusOriginRef: aiOpenFocusOriginRef } = useAI();
+  const {
+    isOpen: aiOpen,
+    mode: aiMode,
+    setMode: setAIMode,
+    closeAI,
+    revealPage,
+    openFocusOriginRef: aiOpenFocusOriginRef,
+  } = useAI();
   const showFullscreen = aiOpen && aiMode === 'fullscreen';
   const showNative = aiOpen && aiMode === 'native';
   // 본문(main)이 보이는지 — AI native·전체 화면 모드에서는 그 화면이 본문 자리를 대신하고, 본문은 지우지 않고 숨긴다(WD-1786).
@@ -439,6 +463,53 @@ function AppLayoutInner() {
     const opener = aiOpenFocusOriginRef.current;
     if (opener && asideRef.current?.contains(opener)) aiOpenFocusOriginRef.current = menuButtonRef.current;
   }, [aiOverlayOpen, aiOpenFocusOriginRef]);
+
+  /*
+   * AI 화면 청크를 못 받은 때(WD-2007) — 보던 화면은 두고 AI 화면만 물린다. 경계(ChunkLoadBoundary) 밖으로 나가면
+   * PageErrorBoundary 가 메뉴·본문·미저장 편집까지 오류 화면으로 바꾼다.
+   */
+  // 사이드 패널은 닫혀 있어도 늘 마운트돼 있어, 실패한 뒤에는 자리를 비워 두었다가 열 때 새 경계로 다시 받는다.
+  // isLoaded() 는 상태가 아니라 바뀌어도 다시 그리지 않지만, 쓰이는 때(열림·닫힘)가 늘 렌더를 일으킨다
+  const [sidePanelFailed, setSidePanelFailed] = useState(false);
+  const showSidePanelSlot = aiMode === 'side' && (!sidePanelFailed || aiOpen || aiSidePanel.isLoaded());
+
+  /**
+   * 직전까지 떠 있던 AI 화면 — 다음 화면을 못 받으면 여기로 돌아간다. 닫혀 있었으면 null.
+   * layout effect 의 정리 함수에서 적는 이유: 이미 거절된 lazy 는 모드를 바꾼 바로 그 커밋에서 실패하는데,
+   * 정리 함수는 그 커밋의 componentDidCatch 보다 먼저 돈다.
+   */
+  const previousAIModeRef = useRef<AIMode | null>(null);
+  useLayoutEffect(() => {
+    if (!aiOpen) {
+      previousAIModeRef.current = null;
+      return;
+    }
+    return () => {
+      previousAIModeRef.current = aiScreens[aiMode]?.isLoaded() ? aiMode : null;
+    };
+  }, [aiOpen, aiMode]);
+
+  /** AI 를 닫고 열었던 자리(칩 등)로 초점을 돌려준다 — 패널이 뜨지 못해 AISidePanel 의 복귀가 돌지 않는다 */
+  const closeAIAfterChunkError = () => {
+    const opener = aiOpenFocusOriginRef.current;
+    closeAI();
+    if (opener instanceof HTMLElement && opener !== document.body) returnFocusWhenLost(opener);
+  };
+
+  /** 열려던 AI 화면을 못 받음 — 알리고, 직전에 떠 있던 AI 화면이 있으면 그 대화로 돌아가고 없으면 닫는다 */
+  const handleAIScreenChunkError = (screen: 'side' | 'fullscreen' | 'native', error: unknown) => {
+    console.error('[AppLayout] AI 화면 청크를 받지 못했습니다', error);
+    aiScreens[screen].reset();
+    if (screen === 'side') {
+      setSidePanelFailed(true);
+      // 닫혀 있을 때(첫 진입의 미리 받기)는 알리지 않고, 열 때 다시 받는다
+      if (!aiOpen) return;
+    }
+    toastAIChunkError(error);
+    const previous = previousAIModeRef.current;
+    if (previous) setAIMode(previous);
+    else closeAIAfterChunkError();
+  };
 
   // 건너뛰기 링크(WD-530)는 본문이 보일 때만 그린다 — 모바일(lg 미만) AI 사이드 패널은 fixed inset-0 덮개라 본문을 가리고,
   // 열린 모바일 서랍(WD-508)에서는 포커스 가둠을 깨지 않게 뺀다.
@@ -753,15 +824,20 @@ function AppLayoutInner() {
               <Outlet />
             </Suspense>
           </main>
+          {/* 청크를 못 받으면 handleAIScreenChunkError 가 모드를 바꾸거나 닫아 경계째 언마운트한다 — 다음에 열면 새 경계가 다시 받는다(WD-2007) */}
           {showNative && (
-            <Suspense fallback={<div className="flex-1 bg-background" />}>
-              <AINativeMode />
-            </Suspense>
+            <ChunkLoadBoundary onChunkError={(error) => handleAIScreenChunkError('native', error)}>
+              <Suspense fallback={<div className="flex-1 bg-background" />}>
+                <aiNativeMode.Component />
+              </Suspense>
+            </ChunkLoadBoundary>
           )}
           {showFullscreen && (
-            <Suspense fallback={<div className="flex-1 bg-background" />}>
-              <AIFullScreen />
-            </Suspense>
+            <ChunkLoadBoundary onChunkError={(error) => handleAIScreenChunkError('fullscreen', error)}>
+              <Suspense fallback={<div className="flex-1 bg-background" />}>
+                <aiFullScreen.Component />
+              </Suspense>
+            </ChunkLoadBoundary>
           )}
 
           {/* Side panel mode
@@ -773,15 +849,17 @@ function AppLayoutInner() {
                열린 상태의 자리 폭은 AISidePanel의 기본 폭(DEFAULT_WIDTH=380px)과 맞춰 교체 시 움직이지 않게 한다. */}
           {/* 인쇄에서는 AI 사이드 패널을 숨긴다(WD-424) — 패널 컴포넌트를 고치지 않도록 감싸는 상자에서 숨긴다.
               contents 라 화면 배치(flex 자식)는 그대로다. */}
-          {aiMode === 'side' && (
+          {showSidePanelSlot && (
             <div className="contents print:hidden">
-              <Suspense
-                fallback={
-                  aiOpen ? <div className="hidden lg:block lg:w-[380px] shrink-0 border-l bg-background" /> : null
-                }
-              >
-                <AISidePanel />
-              </Suspense>
+              <ChunkLoadBoundary onChunkError={(error) => handleAIScreenChunkError('side', error)}>
+                <Suspense
+                  fallback={
+                    aiOpen ? <div className="hidden lg:block lg:w-[380px] shrink-0 border-l bg-background" /> : null
+                  }
+                >
+                  <aiSidePanel.Component />
+                </Suspense>
+              </ChunkLoadBoundary>
             </div>
           )}
         </div>
