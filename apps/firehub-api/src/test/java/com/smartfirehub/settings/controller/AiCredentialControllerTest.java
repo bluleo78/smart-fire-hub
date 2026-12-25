@@ -397,7 +397,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
                             "opencode",
                             "payload",
                             Map.of("providerId", "openai", "baseURL", "https://8.8.8.8/v1")))))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
 
     // 저장은 실제로 일어났고 비밀은 유지됐다.
     mockMvc
@@ -518,7 +518,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
                             "opencode",
                             "payload",
                             Map.of("providerId", "openai", "baseURL", "https://8.8.8.8/v1")))))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
 
     mockMvc
         .perform(
@@ -716,8 +716,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
     setTenantAiModel("anthropic/claude-sonnet-4");
     long userId = tenantUserWithAiSettings();
 
-    putCredential(userId, opencodeBody("openai", "openai/gpt-4o"))
-        .andExpect(status().isNoContent());
+    putCredential(userId, opencodeBody("openai", "openai/gpt-4o")).andExpect(status().isOk());
 
     assertThat(storedCredentialType()).isEqualTo("opencode");
     assertThat(storedTenantAiModel()).isEqualTo("openai/gpt-4o");
@@ -735,8 +734,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
     setTenantAiModel("anthropic/claude-sonnet-4");
     long userId = tenantUserWithAiSettings();
 
-    putCredential(userId, opencodeBody("openai", "openai/gpt-4o"))
-        .andExpect(status().isNoContent());
+    putCredential(userId, opencodeBody("openai", "openai/gpt-4o")).andExpect(status().isOk());
 
     assertThat(storedTenantAiModel()).isEqualTo("openai/gpt-4o");
     mockMvc
@@ -817,7 +815,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
                 Map.of("apiKey", "sk-ant-x"),
                 "model",
                 "claude-sonnet-4"))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
 
     assertThat(storedCredentialType()).isEqualTo("sdk");
     assertThat(storedTenantAiModel()).isEqualTo("claude-sonnet-4");
@@ -876,8 +874,7 @@ class AiCredentialControllerTest extends IntegrationTestBase {
     setTenantAiModel("anthropic/claude-sonnet-4");
     long userId = tenantUserWithAiSettings();
 
-    putCredential(userId, opencodeBody("openai", "openai/gpt-4o"))
-        .andExpect(status().isNoContent());
+    putCredential(userId, opencodeBody("openai", "openai/gpt-4o")).andExpect(status().isOk());
 
     Integer aiSettingsAudits =
         inTenantFixture(
@@ -890,5 +887,56 @@ class AiCredentialControllerTest extends IntegrationTestBase {
                             com.smartfirehub.settings.service.SettingsAuditRecorder
                                 .RESOURCE_AI_SETTINGS)));
     assertThat(aiSettingsAudits).isEqualTo(1);
+  }
+
+  // -------------------------------------------------------------------------
+  // 편집 충돌(WD-2011)
+  // -------------------------------------------------------------------------
+
+  @Test
+  void PUT_기준이_다르면_409이고_opencode_검증까지_가지_않는다() throws Exception {
+    long userId = tenantUserWithAiSettings();
+    saveTenantCredential("sdk", null, "sk-other");
+
+    // 검증기에 닿으면 400(사설 baseURL)이 된다 — 409 면 충돌 판정이 검증·외부 호출보다 먼저다.
+    mockMvc
+        .perform(
+            put("/api/v1/settings/ai-credential")
+                .header("Authorization", "Bearer " + tenantToken(userId))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json(
+                        Map.of(
+                            "agentType",
+                            "opencode",
+                            "payload",
+                            Map.of("providerId", "x", "baseURL", "http://169.254.169.254/latest"),
+                            "expectedUpdatedAt",
+                            Map.of()))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"));
+  }
+
+  @Test
+  void PUT_성공은_200과_저장_직후_시각을_주고_경고는_뺀다() throws Exception {
+    long userId = tenantUserWithAiSettings();
+
+    mockMvc
+        .perform(
+            put("/api/v1/settings/ai-credential")
+                .header("Authorization", "Bearer " + tenantToken(userId))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json(
+                        Map.of(
+                            "agentType",
+                            "sdk",
+                            "secret",
+                            Map.of("apiKey", "sk-new"),
+                            "expectedUpdatedAt",
+                            Map.of()))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.updatedAtByKey['ai.credential']").exists())
+        .andExpect(jsonPath("$.warning").doesNotExist());
   }
 }

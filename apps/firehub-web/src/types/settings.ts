@@ -55,6 +55,8 @@ export interface AiCredentialResponse {
   payload: Record<string, unknown>;
   secretFieldNames: string[];
   configured: boolean;
+  /** 행이 있는 키 → 수정 시각(WD-2011, 미설정이면 빈 객체). 편집 충돌의 기준 — 받은 문자열 그대로 되돌려 보낸다. */
+  updatedAtByKey?: Record<string, string>;
 }
 
 /**
@@ -70,6 +72,16 @@ export interface AiCredentialUpsertPayload {
   secret: Record<string, string>;
   /** 함께 저장할 채팅 `ai.model`(선택, WD-778) — 이유는 서버 `SettingsService.saveChatCredential` 참고. */
   model?: string;
+  /** 편집 충돌 기준(WD-2011) — 뜻은 {@link UpdateSettingsRequest.expectedUpdatedAt} 과 같다. 생략하면 덮어쓰기다. */
+  expectedUpdatedAt?: Record<string, string | null>;
+}
+
+/** 자격증명·분류 PUT 의 저장 응답(WD-2011) — 언제나 200 이다. 백엔드 `AiCredentialSaveResponse` 와 1:1. */
+export interface AiCredentialSaveResponse {
+  /** 저장은 됐지만 알릴 것이 있을 때만(WD-50 — /models 미지원 게이트웨이 등). */
+  warning?: string;
+  /** 저장 직후의 키별 수정 시각 — 다음 저장의 기준이다. */
+  updatedAtByKey?: Record<string, string>;
 }
 
 /** `POST /settings/ai-credential/probe` 요청 바디 — opencode 전용 모델 목록 조회. */

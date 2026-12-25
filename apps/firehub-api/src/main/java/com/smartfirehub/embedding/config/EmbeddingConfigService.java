@@ -10,14 +10,19 @@ import com.smartfirehub.embedding.config.dto.EmbeddingConfigView;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.securitylevel.access.ProviderHosting;
 import com.smartfirehub.settings.repository.TenantSettingsRepository;
+import com.smartfirehub.settings.repository.TenantSettingsRepository.StoredSetting;
+import com.smartfirehub.settings.service.TenantSettingsVersionGuard;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 테넌트 임베딩 설정({@code tenant_settings.embedding.config})의 <b>유일한 소유자</b>(#713).
@@ -36,6 +41,9 @@ public class EmbeddingConfigService {
 
   public static final String KEY = "embedding.config";
 
+  /** 편집 충돌 판정 대상 키(WD-2011). */
+  static final List<String> VERSION_KEYS = List.of(KEY);
+
   static final String MSG_MODEL_REQUIRED = "임베딩 모델은 비어있을 수 없습니다";
   static final String MSG_MODEL_TOO_LONG = "임베딩 모델 이름은 100자 이하여야 합니다";
   static final String MSG_API_KEY_REQUIRED = "OpenAI 임베딩 provider 에는 API 키가 필요합니다";
@@ -45,6 +53,7 @@ public class EmbeddingConfigService {
   private final TenantSettingsRepository tenantSettingsRepository;
   private final EncryptionService encryptionService;
   private final EmbeddingTargetGuard targetGuard;
+  private final TenantSettingsVersionGuard versionGuard;
 
   /** 실제 호출용 해석(키 복호화). 미설정이면 empty, 손상이면 EmbeddingException(fail-closed). */
   public Optional<EmbeddingConfig> resolve() {
@@ -81,20 +90,41 @@ public class EmbeddingConfigService {
   }
 
   /**
-   * 저장된 문서를 <b>한 번</b> 읽어 파싱한 스냅샷(복호화 없음). 저장 흐름(EmbeddingSettingsService#save)이 호스팅·대상 변경·키 병합을 이
-   * 스냅샷 하나로 판정해 같은 행을 여러 번 읽지 않게 한다. 미설정·손상은 empty(로그만 — 호스팅은 외부, 대상은 "바뀜"으로 해석된다).
+   * 저장된 문서를 <b>한 번</b> 읽어 파싱한 스냅샷(복호화 없음, 수정 시각 없음). 호스팅 판정과 관용 해석이 쓴다 — 저장 흐름은 수정 시각까지 필요해 {@link
+   * #readStored} 를 쓴다. 미설정·손상은 empty(로그만 — 호스팅은 외부, 대상은 "바뀜"으로 해석된다).
    */
   Optional<EmbeddingConfigDocument.Parsed> readSnapshot() {
-    return readRaw()
-        .flatMap(
-            raw -> {
-              try {
-                return Optional.of(EmbeddingConfigDocument.parse(raw));
-              } catch (RuntimeException e) {
-                log.warn("{} 문서를 해석할 수 없다 — 미설정으로 본다: {}", KEY, e.toString());
-                return Optional.empty();
-              }
-            });
+    return readRaw().flatMap(EmbeddingConfigService::parseLenient);
+  }
+
+  /** 문서와 그 행의 수정 시각(행이 있으면 해석할 수 없어도 시각은 담는다). */
+  record StoredDocument(
+      Optional<EmbeddingConfigDocument.Parsed> document,
+      Map<String, LocalDateTime> updatedAtByKey) {}
+
+  /**
+   * {@link #readSnapshot} 에 수정 시각을 더해 <b>한 문장으로</b> 읽는다 — 따로 읽으면 그 사이의 저장 때문에 옛 값에 새 시각이 붙어 편집 충돌을
+   * 놓친다(WD-2011). 화면 조회와 저장 흐름이 쓴다.
+   */
+  StoredDocument readStored() {
+    StoredSetting row =
+        TenantContext.get() == null
+            ? null
+            : tenantSettingsRepository
+                .findStoredByPrefix(KEY.substring(0, KEY.indexOf('.')))
+                .get(KEY);
+    if (row == null) return new StoredDocument(Optional.empty(), Map.of());
+    return new StoredDocument(parseLenient(row.value()), Map.of(KEY, row.updatedAt()));
+  }
+
+  /** 문서 파싱 — 손상은 empty(로그만). */
+  private static Optional<EmbeddingConfigDocument.Parsed> parseLenient(String raw) {
+    try {
+      return Optional.of(EmbeddingConfigDocument.parse(raw));
+    } catch (RuntimeException e) {
+      log.warn("{} 문서를 해석할 수 없다 — 미설정으로 본다: {}", KEY, e.toString());
+      return Optional.empty();
+    }
   }
 
   /** 스냅샷 → 호스팅. 없음·값 없음·모르는 값은 외부(기본 외부). */
@@ -126,9 +156,12 @@ public class EmbeddingConfigService {
         .orElse(true);
   }
 
-  /** 화면용 읽기. 키는 마스킹만 내보낸다(평문·암호문 금지). */
+  /** 화면용 읽기. 키는 마스킹만 내보낸다(평문·암호문 금지). 행은 한 번만 읽는다(값·호스팅·수정 시각이 같은 시점). */
   public EmbeddingConfigView view() {
-    return resolveLenient()
+    StoredDocument stored = readStored();
+    return stored
+        .document()
+        .flatMap(this::toConfigLenient)
         .map(
             c ->
                 new EmbeddingConfigView(
@@ -138,8 +171,9 @@ public class EmbeddingConfigService {
                     c.baseUrl(),
                     c.dimension() > 0 ? c.dimension() : null,
                     c.apiKey().isBlank() ? "" : encryptionService.maskValue(c.apiKey()),
-                    hosting().name()))
-        .orElseGet(EmbeddingConfigView::notConfigured);
+                    hostingOf(stored.document()).name(),
+                    stored.updatedAtByKey()))
+        .orElseGet(() -> EmbeddingConfigView.notConfigured(stored.updatedAtByKey()));
   }
 
   /**
@@ -174,12 +208,38 @@ public class EmbeddingConfigService {
   }
 
   /**
-   * 측정 차원을 넣어 문서를 저장한다(현재 테넌트 행 하나, 통째 교체). {@code TenantSettingsRepository} 의 클래스 레벨 트랜잭션이 RLS GUC
-   * 를 세운다. {@code hosting} 은 공급자 호스팅 위치 선언으로 문서 최상위에 같이 쓴다(권한 판정은 호출부 몫).
+   * 편집 충돌을 비교하지 않는 저장 — {@link #store(EmbeddingConfig, EmbeddingDimension, ProviderHosting, Map,
+   * Long)} 의 덮어쓰기 진입점. 아래를 같은 객체 안에서 부르므로(프록시를 지나지 않는다) 트랜잭션 경계를 여기에도 둔다.
    */
+  @Transactional
   public void store(
       EmbeddingConfig config, EmbeddingDimension dimension, ProviderHosting hosting, Long userId) {
+    store(config, dimension, hosting, null, userId);
+  }
+
+  /**
+   * 측정 차원을 넣어 문서를 저장한다(현재 테넌트 행 하나, 통째 교체). {@code hosting} 은 공급자 호스팅 위치 선언으로 문서 최상위에 같이 쓴다(권한 판정은
+   * 호출부 몫). 트랜잭션은 저장 흐름 중 여기에만 있다 — probe(외부 HTTP)는 밖에서 끝난다.
+   *
+   * <p>설정 잠금 → 수정 시각 비교 → 저장 → 같은 트랜잭션에서 다시 읽기 순서라, 비교와 저장 사이에 다른 저장이 끼지 못하고 돌려주는 시각이 자기 저장의 것이다
+   * (WD-2011).
+   *
+   * @param expectedUpdatedAt 저장을 판정한 시점의 수정 시각. null 이면 비교하지 않고 덮어쓴다
+   * @return 저장 직후의 화면용 뷰
+   * @throws com.smartfirehub.global.exception.EditConflictException 그사이 설정이 바뀌었을 때(아무것도 쓰지 않는다)
+   */
+  @Transactional
+  public EmbeddingConfigView store(
+      EmbeddingConfig config,
+      EmbeddingDimension dimension,
+      ProviderHosting hosting,
+      Map<String, LocalDateTime> expectedUpdatedAt,
+      Long userId) {
     TenantContext.require("임베딩 설정 저장");
+    versionGuard.lock();
+    if (expectedUpdatedAt != null) {
+      versionGuard.check(VERSION_KEYS, expectedUpdatedAt);
+    }
     String cipher =
         config.apiKey() == null || config.apiKey().isBlank()
             ? ""
@@ -194,6 +254,7 @@ public class EmbeddingConfigService {
             cipher,
             hosting.name()),
         userId);
+    return view();
   }
 
   /**

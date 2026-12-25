@@ -27,6 +27,7 @@ import com.smartfirehub.settings.service.OpencodeProbeService.ProbeResult.Reason
 import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.support.WebMvcSliceTestBase;
 import com.smartfirehub.tenant.repository.MembershipRepository;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -194,12 +195,13 @@ class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
                 .content(content(opencodeBody())))
         .andExpect(status().isUnprocessableEntity());
 
-    verify(settingsService, org.mockito.Mockito.never()).saveChatCredential(any(), any(), any());
+    verify(settingsService, org.mockito.Mockito.never())
+        .saveChatCredential(any(), any(), any(), any());
   }
 
   /**
    * WD-50 — {@code /models} 가 404(엔드포인트 자체가 없음)이면 "공급자가 진짜로 거부했다"와 달리 저장을 막지 않는다. 자격증명은 그대로
-   * 저장되고(채팅은 /models 없이도 동작), 응답에 경고 문구만 실린다. 200(기존 204 와 구분)으로 호출부가 경고가 있었음을 알 수 있다.
+   * 저장되고(채팅은 /models 없이도 동작), 응답에 경고 문구가 함께 실린다.
    */
   @Test
   void PUT_모델목록_미지원_게이트웨이는_저장되고_경고를_반환한다() throws Exception {
@@ -218,9 +220,10 @@ class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(content(opencodeBody())))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.warning").exists());
+        .andExpect(jsonPath("$.warning").exists())
+        .andExpect(jsonPath("$.updatedAtByKey").exists());
 
-    verify(settingsService).saveChatCredential(any(), isNull(), eq(1L));
+    verify(settingsService).saveChatCredential(any(), isNull(), any(), eq(1L));
   }
 
   /**
@@ -263,7 +266,7 @@ class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
     org.assertj.core.api.Assertions.assertThat(unreachableStatus).isNotEqualTo(rejectedStatus);
   }
 
-  /** 프로브 성공 + 모델이 목록에 있으면 저장으로 진행한다(204) — 실패 경로만 보다가 "항상 실패 응답을 반환하도록 뮤테이션해도 초록"이 되는 함정을 막는다. */
+  /** 프로브 성공 + 모델이 목록에 있으면 저장으로 진행한다(200) — 실패 경로만 보다가 "항상 실패 응답을 반환하도록 뮤테이션해도 초록"이 되는 함정을 막는다. */
   @Test
   void PUT_프로브가_성공하고_모델이_목록에_있으면_저장된다() throws Exception {
     mockAuth("ai:settings");
@@ -278,14 +281,14 @@ class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
                 .header("Authorization", "Bearer valid-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(content(opencodeBody())))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
   }
 
   /**
    * PUT 성공 경로가 실제로 저장({@code SettingsService.saveChatCredential} — WD-778 부터 채팅 자격증명 저장의 진입점)을 인증된
-   * 사용자 id 로 부르는지 확인한다 — 상태 코드(204) 만 보는 테스트는 "저장을 부르지 않고 204 만 돌려주는" 뮤테이션을 잡지 못한다. {@code sdk} 처럼
-   * 프로브가 필요 없는 유형으로 가장 단순한 성공 경로를 만든다. (예전엔 여기서 테넌트/플랫폼 평면 플래그를 단언했지만, #706 으로 저장 위치가 테넌트 하나뿐이라 그
-   * 인자 자체가 사라졌다.)
+   * 사용자 id 로 부르는지 확인한다 — 상태 코드만 보는 테스트는 "저장을 부르지 않고 200 만 돌려주는" 뮤테이션을 잡지 못한다. {@code sdk} 처럼 프로브가
+   * 필요 없는 유형으로 가장 단순한 성공 경로를 만든다. (예전엔 여기서 테넌트/플랫폼 평면 플래그를 단언했지만, #706 으로 저장 위치가 테넌트 하나뿐이라 그 인자 자체가
+   * 사라졌다.)
    */
   @Test
   void PUT_은_인증된_사용자로_저장을_위임한다() throws Exception {
@@ -305,9 +308,58 @@ class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
                             Map.of(),
                             "secret",
                             Map.of("apiKey", "sk-x")))))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
 
-    verify(settingsService).saveChatCredential(any(), isNull(), eq(1L));
+    verify(settingsService).saveChatCredential(any(), isNull(), any(), eq(1L));
+  }
+
+  /**
+   * 덮어쓰기 요청(기준 없음)이어도 저장에는 요청 기준(null)이 아니라 {@code pinVersions} 가 고정한 시각을 넘긴다(WD-2011) — 검증·권한 판정
+   * 뒤에 끼어든 저장을 덮지 않기 위해서다.
+   */
+  @Test
+  void PUT_은_기준이_없어도_고정한_시각을_저장에_넘긴다() throws Exception {
+    mockAuth("ai:settings");
+    Map<String, LocalDateTime> pinned =
+        Map.of("ai.credential", LocalDateTime.of(2026, 12, 1, 9, 0));
+    when(aiCredentialService.pinVersions(eq(AiCredentialSlot.CHAT), isNull())).thenReturn(pinned);
+
+    mockMvc
+        .perform(
+            put("/api/v1/settings/ai-credential")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(content(sdkBody())))
+        .andExpect(status().isOk());
+
+    verify(settingsService).saveChatCredential(any(), isNull(), eq(pinned), eq(1L));
+  }
+
+  /** 분류 PUT 의 짝. */
+  @Test
+  void 분류_PUT_은_기준이_없어도_고정한_시각을_저장에_넘긴다() throws Exception {
+    mockAuth("ai:settings");
+    Map<String, LocalDateTime> pinned =
+        Map.of("ai.classify_credential", LocalDateTime.of(2026, 12, 1, 9, 0));
+    when(aiCredentialService.pinVersions(eq(AiCredentialSlot.CLASSIFY), isNull()))
+        .thenReturn(pinned);
+    Map<String, Object> body = new java.util.HashMap<>(sdkBody());
+    body.put("model", "claude-haiku-4-5");
+
+    mockMvc
+        .perform(
+            put("/api/v1/settings/ai-classify-credential")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(content(body)))
+        .andExpect(status().isOk());
+
+    verify(aiCredentialService).saveClassify(any(), eq("claude-haiku-4-5"), eq(pinned), eq(1L));
+  }
+
+  /** 프로브가 필요 없는 가장 단순한 저장 바디. */
+  private Map<String, Object> sdkBody() {
+    return Map.of("agentType", "sdk", "payload", Map.of(), "secret", Map.of("apiKey", "sk-x"));
   }
 
   /**
@@ -358,6 +410,7 @@ class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
 
     org.mockito.Mockito.verify(settingsService, org.mockito.Mockito.never())
         .saveChatCredential(
+            org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.any());
@@ -415,9 +468,9 @@ class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
                 .header("Authorization", "Bearer valid-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(content(opencodeBodyWithModel("openai/gpt-4o"))))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
 
-    verify(settingsService).saveChatCredential(any(), eq("openai/gpt-4o"), eq(1L));
+    verify(settingsService).saveChatCredential(any(), eq("openai/gpt-4o"), any(), eq(1L));
   }
 
   /**
@@ -440,6 +493,7 @@ class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
                 .content(content(opencodeBodyWithModel("openai/does-not-exist"))))
         .andExpect(status().isUnprocessableEntity());
 
-    verify(settingsService, org.mockito.Mockito.never()).saveChatCredential(any(), any(), any());
+    verify(settingsService, org.mockito.Mockito.never())
+        .saveChatCredential(any(), any(), any(), any());
   }
 }

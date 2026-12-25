@@ -55,6 +55,8 @@ test.describe('임베딩 설정 탭', () => {
       baseUrl: 'http://host.docker.internal:11434',
       // S3 §5-5 — 화면은 호스팅 위치를 항상 명시한다(생략 시 서버가 대상 변경 여부로 강등하는 규칙과 어긋나지 않게).
       hosting: 'EXTERNAL',
+      // WD-2011 — 저장된 설정이 없던 화면도 빈 기준을 보낸다(빼면 서버가 비교 없이 덮어쓴다).
+      expectedUpdatedAt: {},
     });
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
     await expect(page.getByText('임베딩 설정을 저장했습니다')).toBeVisible();

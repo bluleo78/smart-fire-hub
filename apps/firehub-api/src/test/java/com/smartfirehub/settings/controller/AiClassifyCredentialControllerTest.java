@@ -122,7 +122,10 @@ class AiClassifyCredentialControllerTest extends IntegrationTestBase {
                             Map.of("oauthToken", "oat-classify-SECRET"),
                             "model",
                             "claude-haiku-4-5"))))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.updatedAtByKey['ai.classify_credential']").exists())
+        .andExpect(jsonPath("$.updatedAtByKey['ai.classify_model']").exists())
+        .andExpect(jsonPath("$.warning").doesNotExist());
 
     mockMvc
         .perform(get(BASE).header("Authorization", "Bearer " + tenantToken(userId)))
@@ -296,5 +299,109 @@ class AiClassifyCredentialControllerTest extends IntegrationTestBase {
         .andExpect(jsonPath("$.message").value(OpencodePutValidator.MSG_BASE_URL_USERINFO));
     TenantContext.set(DEFAULT_TEST_TENANT_ID);
     assertThat(aiCredentialService.readClassify().configured()).isFalse();
+  }
+
+  // -------------------------------------------------------------------------
+  // 편집 충돌(WD-2011)
+  // -------------------------------------------------------------------------
+
+  private String classifyBody(Map<?, ?> expectedUpdatedAt) throws Exception {
+    return json(
+        Map.of(
+            "agentType",
+            "sdk",
+            "payload",
+            Map.of(),
+            "secret",
+            Map.of("apiKey", "sk-mine"),
+            "model",
+            "claude-haiku-4-5",
+            "expectedUpdatedAt",
+            expectedUpdatedAt));
+  }
+
+  private void saveClassifyAsOther() {
+    TenantContext.set(DEFAULT_TEST_TENANT_ID);
+    aiCredentialService.saveClassify(
+        new AiCredentialUpsert("sdk", Map.of(), Map.of("apiKey", "sk-other")),
+        "claude-haiku-4-5",
+        null);
+  }
+
+  /** GET 이 준 시각 문자열을 그대로 돌려보내는 왕복 — 직렬화에서 정밀도가 깎이면 거짓 충돌이 난다. */
+  private Map<?, ?> baselineFromGet(String token) throws Exception {
+    String body =
+        mockMvc
+            .perform(get(BASE).header("Authorization", token))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    return (Map<?, ?>)
+        JsonMapper.builderWithJackson2Defaults()
+            .build()
+            .readValue(body, Map.class)
+            .get("updatedAtByKey");
+  }
+
+  @Test
+  void PUT_기준이_다르면_409이고_opencode_검증까지_가지_않는다() throws Exception {
+    String token = "Bearer " + tenantToken(tenantUserWithAiSettings());
+    saveClassifyAsOther();
+
+    // 검증기에 닿으면 400(사설 baseURL)이 된다 — 409 면 충돌 판정이 검증·외부 호출보다 먼저다.
+    mockMvc
+        .perform(
+            put(BASE)
+                .header("Authorization", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json(
+                        Map.of(
+                            "agentType",
+                            "opencode",
+                            "payload",
+                            Map.of("providerId", "x", "baseURL", "http://169.254.169.254/latest"),
+                            "model",
+                            "x/m",
+                            "expectedUpdatedAt",
+                            Map.of()))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"));
+  }
+
+  @Test
+  void PUT_GET이_준_시각을_그대로_보내면_저장된다() throws Exception {
+    String token = "Bearer " + tenantToken(tenantUserWithAiSettings());
+    saveClassifyAsOther();
+
+    mockMvc
+        .perform(
+            put(BASE)
+                .header("Authorization", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(classifyBody(baselineFromGet(token))))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void DELETE_는_기준이_다르면_409이고_같으면_204다() throws Exception {
+    String token = "Bearer " + tenantToken(tenantUserWithAiSettings());
+    saveClassifyAsOther();
+
+    mockMvc
+        .perform(
+            delete(BASE)
+                .header("Authorization", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json(Map.of("expectedUpdatedAt", Map.of()))))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"));
+    mockMvc
+        .perform(
+            delete(BASE)
+                .header("Authorization", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json(Map.of("expectedUpdatedAt", baselineFromGet(token)))))
+        .andExpect(status().isNoContent());
   }
 }

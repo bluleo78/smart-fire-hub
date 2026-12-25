@@ -71,6 +71,7 @@ test.describe('AI 공급자 호스팅 위치 선언 (S3 §5-5)', () => {
         agentType: 'opencode',
         payload: { providerId: 'openai', baseURL: 'http://10.0.0.5/v1', reasoningEffort: '', hosting: 'SELF_HOSTED' },
         secret: {},
+        expectedUpdatedAt: { 'ai.credential': '2026-12-01T09:00:00.123456' },
       });
     },
   );

@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { CardSectionHeading } from '@/components/CardSectionHeading';
+import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 
 import { settingsApi } from '../../api/settings';
@@ -48,8 +49,15 @@ import {
   useUnsavedChangesGuard,
 } from '../../hooks/useUnsavedChangesGuard';
 import { AI_BEHAVIOR_SETTING_SUPPORT, type AiBehaviorRunSettingKey } from '../../lib/ai-credential';
-import { CLAUDE_MODEL_OPTIONS, typeChangeConfirmDescription, withPreservedValue } from '../../lib/ai-credential-screen';
+import {
+  AI_BEHAVIOR_CONFLICT_NOTE,
+  AI_SECRET_CONFLICT_NOTE,
+  CLAUDE_MODEL_OPTIONS,
+  typeChangeConfirmDescription,
+  withPreservedValue,
+} from '../../lib/ai-credential-screen';
 import { extractApiError } from '../../lib/api-error';
+import { focusAfterConflictClose } from '../../lib/conflict-focus';
 import { HOSTING_DECLARE_PERMISSION } from '../../lib/hosting-location';
 import { isDecimalSyntax, isIntegerSyntax } from '../../lib/settings-number';
 import { resolveTabParam } from '../../lib/tab-param';
@@ -232,6 +240,22 @@ function defaultHint(show: boolean): ReactNode | undefined {
   );
 }
 
+/**
+ * 충돌 창은 각 탭 안에 있어, 저장·해제 중 다른 탭으로 옮기면 거부된 사실이 보이지 않는다 — 그때는 토스트로
+ * 알리고, 창은 그 탭으로 돌아오면 뜬다(WD-1985·WD-2011).
+ */
+function useHiddenConflictToast(
+  hidden: boolean,
+  subject: string,
+  tabLabel: string,
+  action: 'save' | 'clear' = 'save',
+) {
+  const message = `${subject} ${action === 'clear' ? '해제' : '저장'}되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — ${tabLabel} 탭에서 확인하세요.`;
+  useEffect(() => {
+    if (hidden) toast.error(message);
+  }, [hidden, message]);
+}
+
 function AdminSettingsPage() {
   // 「데이터 보안」 탭은 security:settings 보유자에게만(스펙 §5-1 탭별 권한 노출). 최종 판정은 서버.
   // 같은 권한이 AI·임베딩 공급자의 자체 호스팅 선언도 가른다(S3 §5-5 — 서버 HostingDeclarationPolicy 와 같은 판정).
@@ -338,6 +362,7 @@ function AdminSettingsPage() {
     buildChangedPayload,
     commitSaved,
     commitSavedKey,
+    adoptSavedKey,
     refreshMeta,
   } = behavior;
 
@@ -402,13 +427,14 @@ function AdminSettingsPage() {
     }
   }, [errors, errorFocusRequest]);
 
-  /** 동작 설정 저장 뒤 메타(기본값 힌트)를 다시 읽는다 — 실패하면 낡음 안내를 세운다. */
+  /** 동작 설정 저장 뒤 메타(기본값 힌트)를 다시 읽어 돌려준다 — 실패하면 낡음 안내를 세우고 null 이다. */
   const refreshBehaviorMeta = useCallback(() => {
-    refreshMeta().catch(() => {
+    return refreshMeta().catch(() => {
       const message =
         '저장은 완료됐지만 화면을 다시 읽지 못했습니다. 지금 보이는 값은 서버 상태와 다를 수 있습니다 — 새로고침하세요.';
       setBehaviorStaleNotice(message);
       toast.error(message);
+      return null;
     });
   }, [refreshMeta]);
 
@@ -449,8 +475,11 @@ function AdminSettingsPage() {
    *
    * <b>토스트 두 번은 의도적이다</b> — `cred.save()` 는 훅 내부에서 스스로 성공/실패 토스트를 띄우고, 쓰기 성공
    * 여부를 boolean 으로도 돌려준다(Ruling #42) — 이 함수는 그 값으로 `verifyAuth()` 호출을 가른다.
+   *
+   * `overwrite` 는 자격증명 충돌 창의 「덮어쓰기」다(WD-2011) — 같은 흐름을 다시 돌아 함께 바꾼 모델·나머지 동작 설정까지
+   * 저장하고, 자격증명 PUT 만 기준 없이 보낸다.
    */
-  const performSave = useCallback(async () => {
+  const performSave = useCallback(async (overwrite = false) => {
     setIsSaving(true);
     try {
       // 바뀐(빈 칸이 아닌) 동작 설정 키 — 빈 칸으로 지운 키는 buildChangedPayload 가 이미 뺐다.
@@ -476,6 +505,7 @@ function AdminSettingsPage() {
         const othersPending = !hasDroppedKeys && Object.keys(otherKeys).length > 0;
         const saved = await cred.save({
           model: bundledModel,
+          ...(overwrite && { overwrite }),
           ...(othersPending && { failureNote: '다른 설정도 저장하지 않았습니다.' }),
         });
         if (!saved) {
@@ -493,7 +523,7 @@ function AdminSettingsPage() {
           // 빈 칸 때문에 나머지 동작 설정을 보내지 않았으면 「설정이 저장되었습니다」는 띄우지 않는다 — 위의 「비워 둔 채로는
           // 저장할 수 없습니다」와 어긋난다. 자격증명·모델 저장 성공은 훅의 토스트가 이미 알렸다.
           if (!hasDroppedKeys) toast.success('설정이 저장되었습니다.');
-          refreshBehaviorMeta();
+          void refreshBehaviorMeta();
         }
       }
 
@@ -502,7 +532,7 @@ function AdminSettingsPage() {
           await settingsApi.update({ settings: behaviorPayload });
           commitSaved();
           toast.success('설정이 저장되었습니다.');
-          refreshBehaviorMeta();
+          void refreshBehaviorMeta();
         } catch (err) {
           // 동작 설정 저장 실패 — 자격증명만 바꾼 경우(3번 갈래)는 별도 자원이라 아래에서 계속 시도한다.
           // 서버가 알려준 거부 사유를 그대로 보여준다(#727).
@@ -512,8 +542,15 @@ function AdminSettingsPage() {
 
       // 3번 갈래 — 자격증명만(모델 없이). 실패하면 훅이 자체 토스트로 알렸다.
       if (!bundled && cred.hasUnsavedInput) {
-        const saved = await cred.save();
-        if (saved) afterCredentialSaved();
+        const saved = overwrite ? await cred.save({ overwrite }) : await cred.save();
+        if (saved) {
+          afterCredentialSaved();
+          if (overwrite) {
+            // 상대가 자격증명과 함께 바꾼 모델은 서버에 그대로 남는다 — 옛 모델을 저장된 값처럼 보이지 않게 맞춘다(WD-2011).
+            const latestModel = (await refreshBehaviorMeta())?.['ai.model']?.value;
+            if (latestModel) adoptSavedKey('ai.model', latestModel);
+          }
+        }
       }
     } finally {
       setIsSaving(false);
@@ -523,6 +560,7 @@ function AdminSettingsPage() {
     buildChangedPayload,
     commitSaved,
     commitSavedKey,
+    adoptSavedKey,
     refreshBehaviorMeta,
     afterCredentialSaved,
     cred,
@@ -549,6 +587,22 @@ function AdminSettingsPage() {
     }
   };
 
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  /** 자격증명 충돌 창 「다시 불러오기」 — 동작 설정(모델 포함)도 함께 되돌리고, 옛 자격증명의 인증 배지를 지운다. */
+  const handleCredentialConflictReload = () =>
+    cred.handleConflictReload(async () => {
+      const applyBehavior = await behavior.prepareReload();
+      return () => {
+        applyBehavior();
+        verifySeqRef.current += 1;
+        setAuthStatus(null);
+        setIsVerifying(false);
+      };
+    });
+  /** 충돌 창이 닫힌 뒤의 포커스 — 저장 버튼, 누를 수 없으면 유형 칸. */
+  const focusAfterCredentialConflict = (event: Event) =>
+    focusAfterConflictClose(event, saveButtonRef.current, document.getElementById('ai-cred-agent-type'));
+
   // 테넌트가 아직 저장하지 않은 키인가 — 서버가 `overridden:false` 로 알려 준다(값은 코드 기본값).
   // 응답이 없으면(조회 실패) 판단할 근거가 없으므로 힌트를 붙이지 않는다.
   const isDefault = (key: keyof AIBehaviorForm) => settings[key]?.overridden === false;
@@ -558,23 +612,21 @@ function AdminSettingsPage() {
    * 언마운트하므로 탭이 상태를 갖고 있으면 탭 전환이 미저장 편집을 죽인다.
    */
   const smtp = useSmtpSettingsForm();
-  // 충돌 창은 이메일 탭 안에 있어, 저장·해제 중 다른 탭으로 옮기면 거부된 사실이 보이지 않는다 — 그때는 토스트로
-  // 알리고, 창은 이메일 탭으로 돌아오면 뜬다(WD-1985).
-  const conflictHidden = smtp.conflictOpen && tab !== 'email';
-  const smtpConflictAction = smtp.conflictAction;
-  useEffect(() => {
-    if (conflictHidden) {
-      toast.error(
-        `이메일 설정이 ${smtpConflictAction === 'clear' ? '해제' : '저장'}되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — 이메일 탭에서 확인하세요.`,
-      );
-    }
-  }, [conflictHidden, smtpConflictAction]);
+  useHiddenConflictToast(smtp.conflictOpen && tab !== 'email', '이메일 설정이', '이메일', smtp.conflictAction);
+  useHiddenConflictToast(cred.conflictOpen && tab !== 'ai', 'AI 자격증명이', 'AI 에이전트');
+  useHiddenConflictToast(
+    classify.cred.conflictOpen && tab !== 'ai-classify',
+    'AI 분류 설정이',
+    'AI 분류',
+    classify.cred.conflictAction,
+  );
 
   /**
    * 임베딩 탭도 같은 이유로 페이지가 소유한다(#713 리뷰 fix round 1) — 편집 가능한 폼이 된
    * 뒤에도 이 훅이 빠져 있어 탭 전환 시 입력한 모델·키가 경고 없이 사라지고 있었다.
    */
   const embedding = useEmbeddingSettingsForm();
+  useHiddenConflictToast(embedding.conflictOpen && tab !== 'embedding', '임베딩 설정이', '임베딩');
 
   // 탭별 dirty 상태를 합산해 페이지 전체 dirty 여부를 결정한다(이슈 #86). AI 탭은 이제 두 독립
   // 자원(동작 설정 6키 + 자격증명)을 갖고 있어 `cred.hasUnsavedInput` 도 함께 보고해야 한다 —
@@ -696,6 +748,7 @@ function AdminSettingsPage() {
                   뭉뚱그리면 동작 설정 저장 실패가 자격증명 문제로 잘못 읽힌다(그 반대도 마찬가지). */}
               {behaviorStaleNotice && <InlineBanner variant="warning">{behaviorStaleNotice}</InlineBanner>}
               {cred.staleNotice && <InlineBanner variant="warning">{cred.staleNotice}</InlineBanner>}
+              {cred.secretNotice && <InlineBanner variant="warning">{cred.secretNotice}</InlineBanner>}
 
               <AiCredentialFieldset
                 cred={cred}
@@ -874,7 +927,7 @@ function AdminSettingsPage() {
           </Card>
 
           <div className="flex items-center gap-3">
-            <Button onClick={handleSaveClick} disabled={isSaving || !(behaviorHasChanges || credDirty)}>
+            <Button ref={saveButtonRef} onClick={handleSaveClick} disabled={isSaving || !(behaviorHasChanges || credDirty)}>
               <Save className="h-4 w-4" />
               {isSaving ? '저장 중...' : '저장'}
             </Button>
@@ -894,6 +947,21 @@ function AdminSettingsPage() {
               되돌리기
             </Button>
           </div>
+
+          {/* 자격증명 저장 편집 충돌 안내(WD-2011) — 탭 안에 둔다(다른 탭 화면을 가리지 않게) */}
+          <EditConflictDialog
+            open={cred.conflictOpen}
+            onOpenChange={cred.setConflictOpen}
+            resourceLabel="AI 자격증명"
+            note={
+              // 모델을 함께 바꿔 묶음 저장이 거부되면 다른 동작 설정도 아직 저장되지 않았다
+              behaviorHasChanges ? `${AI_SECRET_CONFLICT_NOTE} ${AI_BEHAVIOR_CONFLICT_NOTE}` : AI_SECRET_CONFLICT_NOTE
+            }
+            pending={isSaving}
+            onReload={handleCredentialConflictReload}
+            onOverwrite={() => performSave(true)}
+            onCloseAutoFocus={focusAfterCredentialConflict}
+          />
         </TabsContent>
         {/* AI 분류 탭(#707) — 상태는 페이지 소유. 미설정 요약은 채팅 탭의 현재 값을 보여준다. */}
         <TabsContent value="ai-classify" className="mt-6">

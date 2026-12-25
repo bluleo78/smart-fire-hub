@@ -499,6 +499,9 @@ export function isEditConflict(error: unknown): boolean {
   );
 }
 
+/** 충돌 창의 「덮어쓰기」까지 409 일 때의 토스트(WD-2011) — 창이 그대로라 알리지 않으면 아무 일도 없던 것처럼 보인다. */
+export const OVERWRITE_CONFLICT_MESSAGE = '그사이 또 바뀌었습니다 — 최신 내용을 확인하거나 다시 시도하세요';
+
 /** 삭제된 역할 참조 코드(WD-1322) — api 사용자 역할 저장 409 의 code 와 같은 값. */
 const ROLE_REFERENCE_GONE_CODE = 'ROLE_REFERENCE_GONE';
 

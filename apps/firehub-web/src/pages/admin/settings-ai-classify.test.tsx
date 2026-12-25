@@ -13,13 +13,14 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { createAiClassifyCredential, createAiCredential } from '../../../e2e/factories/admin.factory';
-import { chooseOption, sleep } from './adminShared.test-helpers';
+import { chooseOption, createGate, sleep } from './adminShared.test-helpers';
 import { LOAD } from './adminTest.test-helpers';
 import {
   aiAuthStatusServer,
   aiClassifyServer,
   aiCredentialFailure,
   aiCredentialServer,
+  conflictResponse,
   gatedPost,
   renderSettings,
 } from './settingsTest.test-helpers';
@@ -145,6 +146,7 @@ describe('설정 AI 분류 — 미설정·설정 화면', () => {
       payload: {},
       secret: { oauthToken: 'sk-ant-oat01-classify' },
       model: 'claude-haiku-4-5',
+      expectedUpdatedAt: {},
     });
     // 재조회가 configured:true 를 반영하면 배너가 사라지고 해제 버튼이 나타난다
     expect(await p.findByRole('button', { name: CLEAR_LABEL })).toBeVisible();
@@ -419,5 +421,150 @@ describe('설정 AI 분류 — 유형·모델 편집(dirty·되돌리기)', () =
     await chooseOption(view.user, byId('ai-classify-agent-type'), 'Claude Agent SDK');
     expect(byId('ai-classify-model')).toHaveTextContent('모델을 선택하세요');
     expect(classify.puts).toHaveLength(0);
+  });
+});
+
+describe('설정 AI 분류 — 편집 충돌 (WD-2011)', () => {
+  const conflictDialog = () => screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' }, LOAD);
+
+  /** 기준이 실린 해제는 409, 기준 없는 해제는 204 — 지운 뒤 조회는 미설정을 돌려준다 */
+  async function openClearConflicted() {
+    const bodies: string[] = [];
+    let cleared = false;
+    const classify = aiClassifyServer(() => (cleared ? createAiClassifyCredential() : configuredSdk()));
+    const view = await openClassify(classify, {
+      handlers: [
+        http.delete('/api/v1/settings/ai-classify-credential', async ({ request }) => {
+          const body = await request.text();
+          bodies.push(body);
+          if (body.includes('expectedUpdatedAt')) return conflictResponse();
+          cleared = true;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      ],
+    });
+    await view.user.click(await within(panel()).findByRole('button', { name: CLEAR_LABEL }));
+    const confirm = await screen.findByRole('alertdialog', { name: CLEAR_LABEL }, LOAD);
+    await view.user.click(within(confirm).getByRole('button', { name: CLEAR_LABEL }));
+    const dialog = await conflictDialog();
+    return { view, dialog, bodies };
+  }
+
+  it('해제 충돌은 해제 문구의 창을 띄우고, 「그래도 해제」는 기준 없이 지워 「분류 전용 설정하기」로 간다', async () => {
+    const { view, dialog, bodies } = await openClearConflicted();
+    expect(JSON.parse(bodies[0]).expectedUpdatedAt).toEqual(configuredSdk().updatedAtByKey);
+    expect(dialog).toHaveTextContent('AI 분류 설정을 변경해 해제하지 않았습니다.');
+    expect(dialog).toHaveTextContent('「그래도 해제」는 먼저 저장된 변경까지 모두 삭제합니다.');
+    expect(within(dialog).queryByRole('button', { name: '내 변경으로 덮어쓰기' })).toBeNull();
+
+    await view.user.click(within(dialog).getByRole('button', { name: '그래도 해제' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect(bodies).toEqual([expect.any(String), '']);
+    await waitFor(
+      () => expect(document.activeElement).toBe(within(panel()).getByRole('button', { name: '분류 전용 설정하기' })),
+      LOAD,
+    );
+  });
+
+  it('저장 뒤 저장돼 있던 토큰이 사라졌으면 지속 배너로 알린다', async () => {
+    let saved = false;
+    const classify = aiClassifyServer(() => ({ ...configuredSdk(), secretFieldNames: saved ? [] : ['oauthToken'] }));
+    const view = await openClassify(classify, {
+      handlers: [
+        http.put('/api/v1/settings/ai-classify-credential', () => {
+          saved = true;
+          return HttpResponse.json({ updatedAtByKey: {} });
+        }),
+      ],
+    });
+    await waitFor(() => expect(byId('ai-classify-model')).toHaveTextContent('Claude Haiku 4.5'));
+    await chooseOption(view.user, byId('ai-classify-model'), 'Claude Sonnet 5');
+    await view.user.click(within(panel()).getByRole('button', { name: '저장' }));
+
+    expect(await within(panel()).findByText('저장된 OAuth 토큰이 없습니다 — 다시 입력해 저장하세요', {}, LOAD))
+      .toBeInTheDocument();
+  });
+
+  it('저장 충돌의 「다시 불러오기」는 최신 모델을 보여주고 창을 닫는다', async () => {
+    let rejected = false;
+    const classify = aiClassifyServer(() => ({ ...configuredSdk(), model: rejected ? 'claude-opus-4-8' : 'claude-haiku-4-5' }));
+    const view = await openClassify(classify, {
+      handlers: [
+        http.put('/api/v1/settings/ai-classify-credential', () => {
+          rejected = true;
+          return conflictResponse();
+        }),
+      ],
+    });
+    await waitFor(() => expect(byId('ai-classify-model')).toHaveTextContent('Claude Haiku 4.5'));
+    await chooseOption(view.user, byId('ai-classify-model'), 'Claude Sonnet 5');
+    await view.user.click(within(panel()).getByRole('button', { name: '저장' }));
+    const dialog = await conflictDialog();
+    expect(dialog).toHaveTextContent('이 AI 분류 설정은 편집을 시작한 뒤');
+
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect(byId('ai-classify-model')).toHaveTextContent('Claude Opus 4.8');
+  });
+
+  it('「다시 불러오기」의 최신 값이 미설정(남이 해제)이면 요약 화면으로 돌아간다', async () => {
+    let rejected = false;
+    const classify = aiClassifyServer(() => (rejected ? createAiClassifyCredential() : configuredSdk()));
+    const view = await openClassify(classify, {
+      handlers: [
+        http.put('/api/v1/settings/ai-classify-credential', () => {
+          rejected = true;
+          return conflictResponse();
+        }),
+      ],
+    });
+    await waitFor(() => expect(byId('ai-classify-model')).toHaveTextContent('Claude Haiku 4.5'));
+    await chooseOption(view.user, byId('ai-classify-model'), 'Claude Sonnet 5');
+    await view.user.click(within(panel()).getByRole('button', { name: '저장' }));
+
+    await view.user.click(within(await conflictDialog()).getByRole('button', { name: '다시 불러오기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect(within(panel()).getByRole('button', { name: '분류 전용 설정하기' })).toBeInTheDocument();
+    expect(document.getElementById('ai-classify-model')).toBeNull();
+  });
+
+  it.each([
+    ['저장', '저장'],
+    ['해제', '해제'],
+  ])('%s 중 다른 탭으로 옮겨 가면 토스트로 알린다', async (kind, verb) => {
+    const gate = createGate();
+    const held = async () => {
+      await gate.promise;
+      return conflictResponse();
+    };
+    const view = await openClassify(aiClassifyServer(configuredSdk()), {
+      handlers: [
+        http.put('/api/v1/settings/ai-classify-credential', held),
+        http.delete('/api/v1/settings/ai-classify-credential', held),
+      ],
+    });
+    await waitFor(() => expect(byId('ai-classify-model')).toHaveTextContent('Claude Haiku 4.5'));
+    if (kind === '저장') {
+      await chooseOption(view.user, byId('ai-classify-model'), 'Claude Sonnet 5');
+      await view.user.click(within(panel()).getByRole('button', { name: '저장' }));
+    } else {
+      await view.user.click(within(panel()).getByRole('button', { name: CLEAR_LABEL }));
+      const confirm = await screen.findByRole('alertdialog', { name: CLEAR_LABEL }, LOAD);
+      await view.user.click(within(confirm).getByRole('button', { name: CLEAR_LABEL }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    }
+    await view.user.click(screen.getByRole('tab', { name: '이메일' }));
+    gate.release();
+
+    expect(
+      await screen.findByText(
+        `AI 분류 설정이 ${verb}되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — AI 분류 탭에서 확인하세요.`,
+        {},
+        LOAD,
+      ),
+    ).toBeInTheDocument();
   });
 });

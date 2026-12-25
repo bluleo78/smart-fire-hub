@@ -68,6 +68,7 @@ test.describe('AI 분류 전용 공급자 탭(#707)', () => {
       payload: {},
       secret: { oauthToken: 'sk-ant-oat01-classify' },
       model: 'claude-haiku-4-5',
+      expectedUpdatedAt: {},
     });
     await expect(panel.getByText(USING_CHAT, { exact: true })).toHaveCount(0);
     await expect(panel.getByRole('button', { name: CLEAR_LABEL })).toBeVisible();

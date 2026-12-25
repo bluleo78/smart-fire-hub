@@ -11,8 +11,11 @@ import com.smartfirehub.settings.model.AiCredentialDocument;
 import com.smartfirehub.settings.model.AiCredentialSlot;
 import com.smartfirehub.settings.model.UnknownAgentTypeException;
 import com.smartfirehub.settings.repository.TenantSettingsRepository;
+import com.smartfirehub.settings.repository.TenantSettingsRepository.StoredSetting;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -127,6 +130,8 @@ public class AiCredentialService {
   private final EncryptionService encryptionService;
   // 등록·수정·삭제 감사(WD-465) — 저장과 같은 트랜잭션에서 남겨 거부된 요청은 기록되지 않게 한다.
   private final SettingsAuditRecorder auditRecorder;
+  // 저장 직렬화 잠금과 편집 충돌 판정(WD-2011).
+  private final TenantSettingsVersionGuard versionGuard;
 
   // payload 값(Map<String,Object>) ↔ JsonNode 변환에 쓴다. AiCredentialDocument 내부 MAPPER 와
   // 별개 인스턴스다 — 그 클래스의 상수는 private 이고, 여기서 하는 일(POJO↔트리 변환)은 커스텀
@@ -173,7 +178,22 @@ public class AiCredentialService {
    * configured:false}} 이고, 화면은 이 값을 보고 "AI 설정이 없습니다" 안내와 직접 설정 폼을 띄운다.
    */
   public AiCredentialView read(AiCredentialSlot slot) {
-    Optional<String> tenantRaw = readTenantRaw(slot.key());
+    return toView(slot, storedAiSettings());
+  }
+
+  /**
+   * 화면용 {@code ai.*} 행 전부(값 + 수정 시각). <b>한 문장으로 읽는다</b> — 값과 시각을 따로 읽으면 그 사이의 저장 때문에 옛 값에 새 시각이 붙어
+   * 그 화면의 다음 저장이 충돌을 놓친다(WD-2011).
+   */
+  private Map<String, StoredSetting> storedAiSettings() {
+    if (TenantContext.get() == null) return Map.of();
+    return tenantSettingsRepository.findStoredByPrefix("ai");
+  }
+
+  /** 읽어 둔 행들에서 {@code slot} 의 화면 모양을 만든다. */
+  private AiCredentialView toView(AiCredentialSlot slot, Map<String, StoredSetting> stored) {
+    Optional<String> tenantRaw =
+        Optional.ofNullable(stored.get(slot.key())).map(StoredSetting::value);
     boolean configured = tenantRaw.isPresent();
     AiCredentialDocument doc =
         tenantRaw
@@ -188,7 +208,42 @@ public class AiCredentialService {
     // 되돌릴 수 있다(스펙 §"알 수 없는 agentType" 문단과 같은 이유, 아래 메서드 javadoc 참고).
     List<String> secretFieldNames =
         doc.secretNames(cipher -> decryptOrEmptyLenient(cipher, slot.key()));
-    return new AiCredentialView(doc.agentType(), payload, secretFieldNames, configured);
+    // 시각은 내용이 손상됐어도 준다 — 그 기준으로 저장해 복구할 수 있어야 한다.
+    Map<String, LocalDateTime> updatedAtByKey = new LinkedHashMap<>();
+    for (String key : versionKeys(slot)) {
+      StoredSetting row = stored.get(key);
+      if (row != null) updatedAtByKey.put(key, row.updatedAt());
+    }
+    return new AiCredentialView(
+        doc.agentType(), payload, secretFieldNames, configured, updatedAtByKey);
+  }
+
+  /** 편집 충돌을 보는 키 — 분류는 자격증명과 모델이 한 묶음이라 둘 다다. */
+  private static List<String> versionKeys(AiCredentialSlot slot) {
+    return slot == AiCredentialSlot.CLASSIFY
+        ? List.of(slot.key(), AiCredentialSlot.CLASSIFY_MODEL_KEY)
+        : List.of(slot.key());
+  }
+
+  /** {@code slot} 의 지금 수정 시각(행이 있는 키만). */
+  public Map<String, LocalDateTime> versions(AiCredentialSlot slot) {
+    return versionGuard.versions(versionKeys(slot));
+  }
+
+  /**
+   * 기준이 있으면 지금 시각과 비교해 다를 때 {@link com.smartfirehub.global.exception.EditConflictException} 을 던지고,
+   * 지금 시각을 돌려준다(WD-2011).
+   *
+   * <p>컨트롤러는 검증·권한 판정 전에 이 값을 고정해 저장에 다시 넘긴다 — 덮어쓰기 요청(기준 없음)이라도 판정 뒤 끼어든 저장 위에 쓰면 그 판정이 무효가 되기
+   * 때문이다.
+   */
+  public Map<String, LocalDateTime> pinVersions(
+      AiCredentialSlot slot, Map<String, LocalDateTime> expected) {
+    Map<String, LocalDateTime> current = versions(slot);
+    if (expected != null) {
+      TenantSettingsVersionGuard.requireSame(versionKeys(slot), expected, current);
+    }
+    return current;
   }
 
   /**
@@ -639,14 +694,17 @@ public class AiCredentialService {
   /** 분류 탭 화면용 읽기. 규칙은 {@link #read(AiCredentialSlot)} 와 같고 모델을 덧붙인다(한 스냅샷으로 읽는다). */
   @Transactional(readOnly = true)
   public AiClassifyCredentialView readClassify() {
-    AiCredentialView credential = read(AiCredentialSlot.CLASSIFY);
-    String model = readTenantRaw(AiCredentialSlot.CLASSIFY_MODEL_KEY).orElse("");
+    Map<String, StoredSetting> stored = storedAiSettings();
+    AiCredentialView credential = toView(AiCredentialSlot.CLASSIFY, stored);
+    StoredSetting modelRow = stored.get(AiCredentialSlot.CLASSIFY_MODEL_KEY);
+    String model = modelRow == null ? "" : modelRow.value();
     return new AiClassifyCredentialView(
         credential.agentType(),
         credential.payload(),
         credential.secretFieldNames(),
         credential.configured(),
-        model);
+        model,
+        credential.updatedAtByKey());
   }
 
   /**
@@ -662,6 +720,24 @@ public class AiCredentialService {
    */
   @Transactional
   public void saveClassify(AiCredentialUpsert req, String model, Long userId) {
+    saveClassify(req, model, null, userId);
+  }
+
+  /**
+   * {@link #saveClassify(AiCredentialUpsert, String, Long)} 에 편집 충돌 판정을 더한 저장(WD-2011).
+   *
+   * @param expectedUpdatedAt 화면이 읽은 두 키의 수정 시각. null 이면 비교하지 않고 덮어쓴다
+   * @return 저장 직후의 수정 시각(같은 트랜잭션에서 읽는다)
+   */
+  @Transactional
+  public Map<String, LocalDateTime> saveClassify(
+      AiCredentialUpsert req,
+      String model,
+      Map<String, LocalDateTime> expectedUpdatedAt,
+      Long userId) {
+    // 검증보다 먼저 — 오래된 화면의 저장이 다른 사유(400)로 가려지지 않게 한다.
+    versionGuard.lock();
+    pinVersions(AiCredentialSlot.CLASSIFY, expectedUpdatedAt);
     if (model == null || model.isBlank()) {
       throw new IllegalArgumentException(MSG_CLASSIFY_MODEL_REQUIRED);
     }
@@ -683,6 +759,7 @@ public class AiCredentialService {
         AiCredentialSlot.CLASSIFY,
         merged,
         modelBefore.equals(trimmedModel) ? List.of() : List.of("model"));
+    return versions(AiCredentialSlot.CLASSIFY);
   }
 
   /**
@@ -693,8 +770,25 @@ public class AiCredentialService {
    */
   @Transactional
   public void clearClassify(Long userId) {
+    clearClassify(null, userId);
+  }
+
+  /**
+   * {@link #clearClassify(Long)} 에 편집 충돌 판정을 더한 해제(WD-2011) — 그사이 바뀐 설정과 복구할 수 없는 비밀을 모르고 지우지 않게
+   * 한다.
+   *
+   * @param expectedUpdatedAt 화면이 읽은 두 키의 수정 시각. null 이면 비교하지 않는다. 이미 해제돼 있어도 비교하지 않는다(멱등 — 잃을 것이
+   *     없다)
+   */
+  @Transactional
+  public void clearClassify(Map<String, LocalDateTime> expectedUpdatedAt, Long userId) {
+    // 저장과 같은 잠금을 먼저 잡는다 — 해제와 저장이 겹칠 때 서로의 중간 상태를 보지 않게 한다.
+    versionGuard.lock();
     Optional<String> raw = readTenantRaw(AiCredentialSlot.CLASSIFY.key());
     boolean hadModel = readTenantRaw(AiCredentialSlot.CLASSIFY_MODEL_KEY).isPresent();
+    if (expectedUpdatedAt != null && (raw.isPresent() || hadModel)) {
+      pinVersions(AiCredentialSlot.CLASSIFY, expectedUpdatedAt);
+    }
     tenantSettingsRepository.delete(AiCredentialSlot.CLASSIFY.key());
     tenantSettingsRepository.delete(AiCredentialSlot.CLASSIFY_MODEL_KEY);
     if (raw.isPresent() || hadModel) {
@@ -831,7 +925,8 @@ public class AiCredentialService {
       String agentType,
       Map<String, Object> payload,
       List<String> secretFieldNames,
-      boolean configured) {}
+      boolean configured,
+      Map<String, LocalDateTime> updatedAtByKey) {}
 
   /** {@link #tenantOpencodeCredential()} 반환 형태. {@code baseUrl}/{@code apiKey} 모두 평문(복호화됨)이다. */
   public record StoredOpencodeCredential(String baseUrl, String apiKey) {}
@@ -861,5 +956,6 @@ public class AiCredentialService {
       Map<String, Object> payload,
       List<String> secretFieldNames,
       boolean configured,
-      String model) {}
+      String model,
+      Map<String, LocalDateTime> updatedAtByKey) {}
 }

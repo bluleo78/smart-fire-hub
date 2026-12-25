@@ -50,6 +50,11 @@ export interface SettingsOverrideForm<F extends SettingsFormShape> {
    * 서버에 저장됐을 때 쓴다 — WD-778 부터 AI 탭은 `ai.model` 을 자격증명 PUT 에 실어 함께 저장한다.
    */
   commitSavedKey: (key: keyof F, value: string) => void;
+  /**
+   * 서버에서 다시 읽은 한 키의 값을 원본으로 삼고, 그 키를 고치지 않았으면 폼에도 채운다(WD-2011). 자격증명만 덮어쓴 뒤 다른
+   * 관리자가 바꿔 둔 모델을 화면에 맞출 때 쓴다.
+   */
+  adoptSavedKey: (key: keyof F, value: string) => void;
   refreshMeta: () => Promise<Record<string, ResolvedSettingResponse>>;
   /**
    * <b>`loadFailed` 종단 화면의 "다시 시도" 버튼 전용</b>이다. 이름이 `refetch` 가 아닌 이유:
@@ -57,6 +62,11 @@ export interface SettingsOverrideForm<F extends SettingsFormShape> {
    * 저장 대상 판정이 무너진다. 잘못 쓸 자리를 이름으로 좁힌다.
    */
   retryInitialLoad: () => Promise<void>;
+  /**
+   * 편집 충돌 창 「다시 불러오기」용(WD-2011) — 조회하고, 폼·원본·오류를 새 값으로 바꾸는 함수를 돌려준다. 다른 자원의
+   * 조회와 함께 성공했을 때만 반영할 수 있게 둘로 나눴고, `isLoading` 을 건드리지 않는다(화면이 골격으로 바뀌지 않게).
+   */
+  prepareReload: () => Promise<() => void>;
 }
 
 /**
@@ -95,30 +105,38 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
   const metaRefreshedRef = useRef(onMetaRefreshed);
   metaRefreshedRef.current = onMetaRefreshed;
 
-  const load = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const { data } = await settingsApi.getByPrefix(prefix);
-      const byKey = indexSettingsByKey(data);
-      const base = defaultsRef.current;
-      // 서버 값 → 폴백 순으로 채운다. null 폴백을 반드시 거치므로 "null"/"undefined" 문자열이
-      // 입력창에 렌더되는 일은 없다.
-      const values = { ...base } as Record<keyof F, string>;
-      (Object.keys(values) as (keyof F)[]).forEach((key) => {
-        values[key] = byKey[key as string]?.value ?? base[key];
-      });
+  /** 조회와 시드를 나눈 공용 경로 — 최초 조회와 충돌 「다시 불러오기」가 함께 쓴다. */
+  const prepareReload = useCallback(async () => {
+    const { data } = await settingsApi.getByPrefix(prefix);
+    const byKey = indexSettingsByKey(data);
+    const base = defaultsRef.current;
+    // 서버 값 → 폴백 순으로 채운다. null 폴백을 반드시 거치므로 "null"/"undefined" 문자열이
+    // 입력창에 렌더되는 일은 없다.
+    const values = { ...base } as Record<keyof F, string>;
+    (Object.keys(values) as (keyof F)[]).forEach((key) => {
+      values[key] = byKey[key as string]?.value ?? base[key];
+    });
+    return () => {
       setSettings(byKey);
       setForm(values as F);
       setOriginal(values as F);
-      setLoadFailed(false);
+      setErrors({});
       metaRefreshedRef.current?.();
+    };
+  }, [prefix]);
+
+  const load = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      (await prepareReload())();
+      setLoadFailed(false);
     } catch {
       setLoadFailed(true);
       toast.error('설정을 불러오는 데 실패했습니다.');
     } finally {
       setIsLoading(false);
     }
-  }, [prefix]);
+  }, [prepareReload]);
 
   /**
    * <b>최초 1회만 조회한다.</b> 재조회가 `original` 을 새 서버 값으로 다시 시드하면,
@@ -195,6 +213,14 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
     setOriginal((prev) => ({ ...prev, [key]: value }) as F);
   }, []);
 
+  const adoptSavedKey = useCallback(
+    (key: keyof F, value: string) => {
+      setForm((prev) => (prev[key] === original[key] ? ({ ...prev, [key]: value } as F) : prev));
+      commitSavedKey(key, value);
+    },
+    [original, commitSavedKey],
+  );
+
   // dirty 판정도 저장 대상과 같은 기준(원본과 다른 키)을 쓴다.
   const hasChanges = (Object.keys(form) as (keyof F)[]).some((key) => form[key] !== original[key]);
 
@@ -212,7 +238,9 @@ export function useSettingsOverrideForm<F extends SettingsFormShape>({
     buildChangedPayload,
     commitSaved,
     commitSavedKey,
+    adoptSavedKey,
     refreshMeta,
     retryInitialLoad: load,
+    prepareReload,
   };
 }

@@ -14,8 +14,19 @@
 
 import type { Page, Route } from '@playwright/test';
 
-import { createPermissions, createRoleDetail } from '../../factories/admin.factory';
-import { setupAdminAuth } from '../../fixtures/admin.fixture';
+import {
+  createAiClassifyCredential,
+  createAiCredential,
+  createPermissions,
+  createRoleDetail,
+} from '../../factories/admin.factory';
+import {
+  mockAiClassifyCredential,
+  mockAiCredential,
+  setupAdminAuth,
+  setupEmbeddingMocks,
+  setupSettingsMocks,
+} from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { expectLockedInFlight, holdRequests } from '../../fixtures/hold-api';
@@ -148,4 +159,100 @@ test.describe('관리 화면 — 동시 편집 충돌 (WD-440)', () => {
       await expect(page.getByRole('checkbox', { name: 'PIPELINE_READ' })).toBeChecked();
     },
   );
+});
+
+/** 지정 경로의 PUT 만 409 로 거부한다 — 조회는 앞서 건 모킹이 맡는다 */
+async function rejectPut(page: Page, pathname: string) {
+  await page.route(
+    (url) => url.pathname === pathname,
+    (route) => (route.request().method() === 'PUT' ? conflict(route) : route.fallback()),
+  );
+}
+
+test.describe('설정 AI 탭 — 동시 편집 충돌 창의 포커스 (WD-2011)', () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupSettingsMocks(page);
+    await mockAiCredential(page, createAiCredential());
+  });
+
+  test('AI 에이전트 — 충돌 창을 Escape 로 닫으면 저장 버튼에 포커스가 돌아온다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await rejectPut(page, '/api/v1/settings/ai-credential');
+    await page.goto('/admin/settings');
+    await page.locator('#ai-cred-oauth-token').fill('sk-mine');
+    const save = page.getByRole('button', { name: '저장', exact: true });
+    await save.focus();
+    await page.keyboard.press('Enter');
+    await expect(conflictDialog(page)).toBeVisible();
+
+    await page.keyboard.press('Escape');
+
+    await expect(conflictDialog(page)).toBeHidden();
+    await expect(save).toBeFocused();
+  });
+
+  test('AI 분류 — 충돌 창을 Escape 로 닫으면 저장 버튼에 포커스가 돌아온다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await mockAiClassifyCredential(
+      page,
+      createAiClassifyCredential({ configured: true, secretFieldNames: ['oauthToken'], model: 'claude-haiku-4-5' }),
+    );
+    await rejectPut(page, '/api/v1/settings/ai-classify-credential');
+    await page.goto('/admin/settings?tab=ai-classify');
+    await page.locator('#ai-classify-oauth-token').fill('sk-mine');
+    const save = page.getByRole('button', { name: '저장', exact: true });
+    await save.focus();
+    await page.keyboard.press('Enter');
+    await expect(conflictDialog(page)).toBeVisible();
+
+    await page.keyboard.press('Escape');
+
+    await expect(conflictDialog(page)).toBeHidden();
+    await expect(save).toBeFocused();
+  });
+
+  test('AI 분류 — 해제 충돌 창을 Escape 로 닫으면 해제 버튼에 포커스가 돌아온다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await mockAiClassifyCredential(
+      page,
+      createAiClassifyCredential({ configured: true, secretFieldNames: ['oauthToken'], model: 'claude-haiku-4-5' }),
+    );
+    await page.route(
+      (url) => url.pathname === '/api/v1/settings/ai-classify-credential',
+      (route) => (route.request().method() === 'DELETE' ? conflict(route) : route.fallback()),
+    );
+    await page.goto('/admin/settings?tab=ai-classify');
+    const clear = page.getByRole('button', { name: '분류 전용 설정 해제' });
+    await clear.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('alertdialog').getByRole('button', { name: '분류 전용 설정 해제' }).click();
+    await expect(conflictDialog(page)).toBeVisible();
+
+    await page.keyboard.press('Escape');
+
+    await expect(conflictDialog(page)).toBeHidden();
+    await expect(clear).toBeFocused();
+  });
+
+  test('임베딩 — 충돌 창을 Escape 로 닫으면 저장 버튼에 포커스가 돌아온다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupEmbeddingMocks(page);
+    await rejectPut(page, '/api/v1/settings/embedding');
+    await page.goto('/admin/settings?tab=embedding');
+    await page.getByLabel('모델').fill('bge-m3-v2');
+    const save = page.getByRole('button', { name: '저장', exact: true });
+    await save.focus();
+    await page.keyboard.press('Enter');
+    await expect(conflictDialog(page)).toBeVisible();
+
+    await page.keyboard.press('Escape');
+
+    await expect(conflictDialog(page)).toBeHidden();
+    await expect(save).toBeFocused();
+  });
 });

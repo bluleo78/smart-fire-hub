@@ -24,6 +24,7 @@ import {
   aiCredentialServer,
   aiProbeHandler,
   captureSettingsPut,
+  conflictResponse,
   gatedPost,
   renderSettings,
   settingsGetHandler,
@@ -85,7 +86,7 @@ describe('설정 AI 에이전트 — 자격증명 미설정·저장', () => {
     await view.user.click(saveButton());
 
     await waitFor(() => expect(cred.puts).toHaveLength(1));
-    expect(cred.puts[0]).toEqual({ agentType: 'sdk', payload: {}, secret: { oauthToken: 'sk-ant-oat01-first' } });
+    expect(cred.puts[0]).toEqual({ agentType: 'sdk', payload: {}, secret: { oauthToken: 'sk-ant-oat01-first' }, expectedUpdatedAt: {} });
     expect(cred.deleteCount()).toBe(0);
     expect(await screen.findByText('저장했습니다.', {}, LOAD)).toBeVisible();
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -165,7 +166,12 @@ describe('설정 AI 에이전트 — 자격증명 미설정·저장', () => {
     await view.user.click(saveButton());
 
     await waitFor(() => expect(cred.puts).toHaveLength(1));
-    expect(cred.puts[0]).toEqual({ agentType: 'sdk', payload: {}, secret: { apiKey: 'sk-ant-new-key' } });
+    expect(cred.puts[0]).toEqual({
+      agentType: 'sdk',
+      payload: {},
+      secret: { apiKey: 'sk-ant-new-key' },
+      expectedUpdatedAt: { 'ai.credential': '2026-12-01T09:00:00.123456' },
+    });
     expect(cred.puts[0].secret).not.toHaveProperty('oauthToken');
     expect(cred.deleteCount()).toBe(0);
   });
@@ -972,3 +978,135 @@ function OPENCODE_OPENAI(): AiCredentialResponse {
     secretFieldNames: ['apiKey'],
   });
 }
+
+/** 편집 충돌(WD-2011) — 창 제목 */
+const CONFLICT_TITLE = '다른 곳에서 먼저 변경되었습니다';
+
+describe('설정 AI 에이전트 — 편집 충돌 (WD-2011)', () => {
+  const T1 = '2026-12-01T09:00:00.123456';
+
+  /** 첫 PUT 은 409, 그 뒤는 성공. 거부 뒤의 조회는 다른 관리자가 바꾼 모델·온도를 돌려준다 */
+  async function openConflicted({ editModel = true } = {}) {
+    const puts: Record<string, unknown>[] = [];
+    const auth = aiAuthStatusServer(() => ({ valid: true, email: 'tenant@example.com' }));
+    const view = await openAi([
+      http.put(`${API}/settings/ai-credential`, async ({ request }) => {
+        puts.push((await request.json()) as Record<string, unknown>);
+        return puts.length === 1
+          ? conflictResponse()
+          : HttpResponse.json({ updatedAtByKey: { 'ai.credential': '2026-12-03T09:00:00.000001' } });
+      }),
+      settingsGetHandler({
+        ai: () =>
+          createAiSettings(
+            puts.length > 0 ? { 'ai.model': { value: 'claude-haiku-4-5' }, 'ai.max_turns': { value: '7' } } : {},
+          ),
+      }),
+      ...aiCredentialServer(SDK_CREDENTIAL).handlers,
+      captureSettingsPut().handler,
+      auth.handler,
+    ]);
+    await view.user.click(screen.getAllByRole('button', { name: '인증 확인' })[0]);
+    await waitFor(() => expect(within(aiPanel()).queryAllByText(/✓ 인증됨/).length).toBeGreaterThan(0), LOAD);
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    if (editModel) await chooseOption(view.user, $id('ai-model'), 'Claude Opus 4.8');
+    await view.user.click(saveButton());
+    const dialog = await screen.findByRole('alertdialog', { name: CONFLICT_TITLE }, LOAD);
+    return { view, dialog, puts };
+  }
+
+  it('저장 뒤 저장돼 있던 비밀이 사라졌으면 지속 배너로 알린다', async () => {
+    let saved = false;
+    const view = await openAi([
+      aiAuthStatusServer(() => ({ valid: true, email: 'tenant@example.com' })).handler,
+      ...aiCredentialServer(() => (saved ? createAiCredential({ ...SDK_BOTH, secretFieldNames: ['apiKey'] }) : SDK_BOTH))
+        .handlers.slice(0, 1),
+      http.put(`${API}/settings/ai-credential`, () => {
+        saved = true;
+        return HttpResponse.json({ updatedAtByKey: {} });
+      }),
+    ]);
+    await fill(view.user, $id('ai-cred-api-key'), 'sk-mine');
+    await view.user.click(saveButton());
+
+    expect(await within(aiPanel()).findByText('저장된 OAuth 토큰이 없습니다 — 다시 입력해 저장하세요', {}, LOAD))
+      .toBeInTheDocument();
+  });
+
+  it('409 면 토스트 없이 창을 띄우고 편집을 남기며, 받은 시각 문자열을 그대로 기준으로 보낸다', async () => {
+    const { dialog, puts } = await openConflicted();
+
+    expect(puts[0].expectedUpdatedAt).toEqual({ 'ai.credential': T1 });
+    expect(dialog).toHaveTextContent('이 AI 자격증명은 편집을 시작한 뒤');
+    expect(dialog).toHaveTextContent(
+      'API 키·토큰 칸을 비워 두었다면 지금 저장된 값을 그대로 쓰고, 저장된 값이 없으면 비어 있게 됩니다.',
+    );
+    expect(dialog).toHaveTextContent('함께 바꾼 다른 설정도 아직 저장되지 않았으며');
+    expect($id('ai-cred-oauth-token').value).toBe('sk-mine');
+    expect(screen.queryByText('충돌')).toBeNull();
+  });
+
+  it('자격증명만 덮어쓰면 상대가 함께 바꾼 모델을 화면에 보인다', async () => {
+    const { view, dialog, puts } = await openConflicted({ editModel: false });
+    expect(dialog).not.toHaveTextContent('함께 바꾼 다른 설정');
+
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect($id('ai-model')).toHaveTextContent('Claude Haiku 4.5'), LOAD);
+    expect(puts[1]).not.toHaveProperty('model');
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('「다시 불러오기」는 자격증명 칸·모델·동작 설정을 최신 값으로 바꾸고 인증 배지를 지운다', async () => {
+    const { view, dialog } = await openConflicted();
+
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect($id('ai-cred-oauth-token').value).toBe('');
+    expect($id('ai-model')).toHaveTextContent('Claude Haiku 4.5');
+    expect($id('ai-max-turns').value).toBe('7');
+    expect(within(aiPanel()).queryAllByText(/✓ 인증됨/)).toHaveLength(0);
+    expect(saveButton()).toBeDisabled();
+    // 저장 버튼은 편집이 없어 꺼져 있으므로 유형 칸으로 간다
+    await waitFor(() => expect(document.activeElement).toBe($id('ai-cred-agent-type')), LOAD);
+  });
+
+  it('「내 변경으로 덮어쓰기」는 기준 키 없이 묶음 모델까지 다시 저장한다', async () => {
+    const { view, dialog, puts } = await openConflicted();
+
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1]).not.toHaveProperty('expectedUpdatedAt');
+    expect(puts[1]).toMatchObject({ model: 'claude-opus-4-8', secret: { oauthToken: 'sk-mine' } });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect(await screen.findByText('저장했습니다.', {}, LOAD)).toBeInTheDocument();
+  });
+
+  it('저장 중 다른 탭으로 옮겨 가면 토스트로 알리고, 돌아오면 창이 보인다', async () => {
+    const gate = createGate();
+    const view = await openAi([
+      http.put(`${API}/settings/ai-credential`, async () => {
+        await gate.promise;
+        return conflictResponse();
+      }),
+      ...aiCredentialServer(SDK_CREDENTIAL).handlers,
+    ]);
+    await fill(view.user, $id('ai-cred-oauth-token'), 'sk-mine');
+    await view.user.click(saveButton());
+    await view.user.click(screen.getByRole('tab', { name: '이메일' }));
+    gate.release();
+
+    expect(
+      await screen.findByText(
+        'AI 자격증명이 저장되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — AI 에이전트 탭에서 확인하세요.',
+        {},
+        LOAD,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await view.user.click(screen.getByRole('tab', { name: 'AI 에이전트' }));
+    expect(await screen.findByRole('alertdialog', { name: CONFLICT_TITLE }, LOAD)).toBeVisible();
+  });
+});

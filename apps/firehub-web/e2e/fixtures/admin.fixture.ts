@@ -273,7 +273,8 @@ export async function mockAiCredential(
       }
       if (method === 'PUT') {
         calls.puts.push(route.request().postDataJSON() as AiCredentialUpsertPayload);
-        return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        // 저장 응답은 언제나 200 + 저장 직후의 키별 수정 시각이다(WD-2011).
+        return route.fulfill({ status: 200, contentType: 'application/json', body: AI_CREDENTIAL_SAVED });
       }
       if (method === 'DELETE') {
         // 백엔드에서 제거된 메서드 — 실제 서버와 같이 405. 화면이 보내면 스펙이 deleteCount 로 잡는다.
@@ -285,6 +286,15 @@ export async function mockAiCredential(
   );
   return calls;
 }
+
+/** 자격증명·분류 PUT 의 저장 응답(WD-2011) — 다음 저장의 기준이 될 새 수정 시각을 담는다. */
+const AI_CREDENTIAL_SAVED = JSON.stringify({ updatedAtByKey: { 'ai.credential': '2026-12-02T09:00:00.111111' } });
+const AI_CLASSIFY_SAVED = JSON.stringify({
+  updatedAtByKey: {
+    'ai.classify_credential': '2026-12-02T09:00:00.111111',
+    'ai.classify_model': '2026-12-02T09:00:00.222222',
+  },
+});
 
 /**
  * `/api/v1/settings/ai-classify-credential`(GET/PUT/DELETE) + `/probe`(POST) 모킹(#707).
@@ -311,7 +321,7 @@ export async function mockAiClassifyCredential(
       }
       if (method === 'PUT') {
         calls.puts.push(route.request().postDataJSON() as AiClassifyCredentialUpsertPayload);
-        return route.fulfill({ status: 204, body: '' });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: AI_CLASSIFY_SAVED });
       }
       if (method === 'DELETE') {
         calls.deleteCount += 1;

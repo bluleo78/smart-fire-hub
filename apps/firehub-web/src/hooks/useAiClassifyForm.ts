@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 
 import { aiClassifyCredentialApi } from '../api/settings';
 import type { AgentType } from '../lib/ai-credential';
-import { extractApiError } from '../lib/api-error';
+import { extractApiError, isEditConflict, OVERWRITE_CONFLICT_MESSAGE } from '../lib/api-error';
 import type { AiClassifyCredentialResponse } from '../types/settings';
 import type { AiCredentialEndpoints, UseAiCredentialFormResult } from './useAiCredentialForm';
 import { useAiCredentialForm } from './useAiCredentialForm';
@@ -47,8 +47,12 @@ export interface UseAiClassifyFormResult {
   isSaving: boolean;
   isClearing: boolean;
   save: () => Promise<boolean>;
-  /** "분류 전용 설정 해제" — DELETE 후 서버 상태로 다시 시드한다. */
+  /** "분류 전용 설정 해제" — DELETE 후 서버 상태로 다시 시드한다. 그사이 바뀌었으면 지우지 않고 충돌 창을 연다. */
   clear: () => Promise<void>;
+  /** 충돌 창 「다시 불러오기」(WD-2011) — 최신 값(모델 포함)으로 바꾸고 내 편집을 버린다. */
+  handleConflictReload: () => Promise<void>;
+  /** 충돌 창 「덮어쓰기」·「그래도 해제」 — 거부된 일을 기준 없이 다시 한다. */
+  handleConflictOverwrite: () => Promise<void>;
 }
 
 /**
@@ -105,6 +109,12 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
     reset: baseReset,
     reload,
     save: baseSave,
+    refresh,
+    baseline,
+    openConflict,
+    setConflictOpen,
+    conflictAction,
+    handleConflictReload: baseConflictReload,
     staleNotice,
     savedAgentType,
   } = base;
@@ -150,8 +160,10 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
     setModelError(null);
   }, []);
 
-  const save = useCallback(async (): Promise<boolean> => {
+  const runSave = useCallback(async (overwrite: boolean): Promise<boolean> => {
     if (model.trim() === '') {
+      // 덮어쓰기 중이면 충돌 창이 칸 오류를 가리지 않게 닫는다
+      setConflictOpen(false);
       setModelError(CLASSIFY_MODEL_REQUIRED);
       return false;
     }
@@ -162,25 +174,53 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
       // 뜬다. 분류 전용 설정은 실제로 쓰였으므로 거짓말이 된다. 재조회가 성공하면
       // base.configured 가 true 가 되어 editing 이 그대로 유지되고, 접는 일은 clear()/
       // cancelEditing() 만 한다.
-      return await baseSave();
+      return await baseSave(overwrite ? { overwrite: true } : undefined);
     } finally {
       setIsSaving(false);
     }
-  }, [model, baseSave]);
+  }, [model, baseSave, setConflictOpen]);
 
-  const clear = useCallback(async () => {
+  const save = useCallback(() => runSave(false), [runSave]);
+
+  // `force` 는 충돌 창의 「그래도 해제」다 — 기준 없이 지운다. 평소 해제는 기준을 보내 그사이 바뀐 설정과 비밀을 지킨다(WD-2011).
+  const runClear = useCallback(async (force: boolean) => {
     setIsClearing(true);
     try {
-      await aiClassifyCredentialApi.delete();
+      await aiClassifyCredentialApi.delete(force ? undefined : baseline);
       toast.success('분류 전용 설정을 해제했습니다.');
       setEditingUnconfigured(false);
-      await reload();
+      if (force) {
+        // 창을 띄운 채 조용히 다시 읽고 닫는다 — 로딩 표시를 거치면 창이 닫힐 때 포커스를 둘 요약 버튼이 아직 없다.
+        await refresh().catch(() => reload());
+        setConflictOpen(false);
+      } else {
+        setConflictOpen(false);
+        await reload();
+      }
     } catch (err) {
+      if (isEditConflict(err)) {
+        if (force) toast.error(OVERWRITE_CONFLICT_MESSAGE);
+        openConflict('clear');
+        return;
+      }
       toast.error(extractApiError(err, '설정 해제에 실패했습니다.'));
     } finally {
       setIsClearing(false);
     }
-  }, [reload]);
+  }, [baseline, refresh, reload, openConflict, setConflictOpen]);
+
+  const clear = useCallback(() => runClear(false), [runClear]);
+
+  const handleConflictOverwrite = useCallback(async () => {
+    if (conflictAction === 'clear') await runClear(true);
+    else await runSave(true);
+  }, [conflictAction, runClear, runSave]);
+
+  // 최신 값이 미설정(남이 해제)이면 편집 폼을 접고 요약으로 돌아간다 — 조회가 성공했을 때만.
+  const handleConflictReload = useCallback(
+    () => baseConflictReload(async () => () => setEditingUnconfigured(false)),
+    [baseConflictReload],
+  );
 
   const cancelEditing = useCallback(() => {
     // 저장은 됐는데 재조회가 실패한 상태면 아무것도 하지 않는다 — 접으면 실제로 쓰이는 분류 전용
@@ -222,5 +262,7 @@ export function useAiClassifyForm(): UseAiClassifyFormResult {
     isClearing,
     save,
     clear,
+    handleConflictReload,
+    handleConflictOverwrite,
   };
 }

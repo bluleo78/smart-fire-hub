@@ -21,7 +21,12 @@ import {
 } from '../../../e2e/factories/admin.factory';
 import { chooseOption, createGate, fill, sleep } from './adminShared.test-helpers';
 import { LOAD } from './adminTest.test-helpers';
-import { gatedPost, renderSettings, renderSettingsApp } from './settingsTest.test-helpers';
+import {
+  conflictResponse,
+  gatedPost,
+  renderSettings,
+  renderSettingsApp,
+} from './settingsTest.test-helpers';
 import { API } from './userTest.test-helpers';
 
 const BASE_PAYLOAD = {
@@ -31,6 +36,8 @@ const BASE_PAYLOAD = {
   // S3 §5-5 — 화면은 호스팅 위치를 항상 명시한다(생략 시 서버가 대상 변경 여부로 강등하는 규칙과 어긋나지 않게).
   hosting: 'EXTERNAL',
 };
+// WD-2011 — 저장(PUT)에만 싣는 편집 충돌 기준(연결 테스트에는 없다). 팩토리 기본 응답의 시각 그대로다.
+const STAMP = createEmbeddingConfig().updatedAtByKey;
 const KEY_HINT = '저장된 키 ****ab12 — 비우면 유지됩니다';
 const INPUT_CHANGED = '저장 중 입력이 바뀌어 저장하지 않았습니다. 다시 저장하세요.';
 const TIMEOUT_FAILURE =
@@ -121,7 +128,7 @@ describe('설정 임베딩 — 저장·연결 테스트', () => {
     await waitFor(() => expect(server.saves).toHaveLength(1));
     expect(server.impacts[0].searchParams.get('model')).toBe('bge-m3');
     expect(server.impacts[0].searchParams.get('dimension')).toBe('1024');
-    expect(server.saves[0]).toEqual(BASE_PAYLOAD);
+    expect(server.saves[0]).toEqual({ ...BASE_PAYLOAD, expectedUpdatedAt: {} });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(await screen.findByText('임베딩 설정을 저장했습니다', {}, LOAD)).toBeVisible();
   });
@@ -204,6 +211,7 @@ describe('설정 임베딩 — 저장·연결 테스트', () => {
       baseUrl: 'https://api.openai.com',
       apiKey: 'sk-test-1234',
       hosting: 'EXTERNAL',
+      expectedUpdatedAt: STAMP,
     });
   });
 
@@ -613,5 +621,58 @@ describe('설정 임베딩 — 플랫폼 DB 벡터 꺼짐 (WD-495)', () => {
     await openEmbedding(embeddingServer(), [caps(true, true)]);
     expect(screen.getByRole('button', { name: '전체 재임베딩 실행' })).toBeInTheDocument();
     expect(screen.queryByText(EMBEDDING_BANNER)).not.toBeInTheDocument();
+  });
+});
+
+describe('설정 임베딩 — 편집 충돌 (WD-2011)', () => {
+  const conflictDialog = () => screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' }, LOAD);
+
+  it('저장 충돌은 창을 띄우고, 「다시 불러오기」는 최신 값을 보이고 닫는다', async () => {
+    let rejected = false;
+    const view = await openEmbedding(embeddingServer(), [
+      http.get(`${API}/settings/embedding`, () =>
+        HttpResponse.json(createEmbeddingConfig(rejected ? { model: 'other-admin-model' } : {})),
+      ),
+      http.put(`${API}/settings/embedding`, () => {
+        rejected = true;
+        return conflictResponse();
+      }),
+    ]);
+    await waitFor(() => expect(model().value).toBe('bge-m3'));
+    await fill(view.user, model(), 'mine');
+    await view.user.click(saveButton());
+
+    const dialog = await conflictDialog();
+    expect(dialog).toHaveTextContent('이 임베딩 설정은 편집을 시작한 뒤');
+    expect(dialog).toHaveTextContent('API 키 칸을 비워 두었다면 지금 저장된 키를 그대로 씁니다.');
+    // 충돌은 창으로만 알린다 — 저장 실패 토스트는 없다(다른 탭 자원의 조회 실패 토스트는 이 시험과 무관).
+    expect(toastTexts().some((t) => /저장|충돌/.test(t))).toBe(false);
+
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), LOAD);
+    expect(model().value).toBe('other-admin-model');
+    expect(statusLines()).toHaveLength(0);
+  });
+
+  it('저장 중 다른 탭으로 옮겨 가면 토스트로 알리고, 돌아오면 창이 있다', async () => {
+    const gate = createGate();
+    const view = await openEmbedding(embeddingServer(), [
+      http.put(`${API}/settings/embedding`, async () => {
+        await gate.promise;
+        return conflictResponse();
+      }),
+    ]);
+    await waitFor(() => expect(model().value).toBe('bge-m3'));
+    await fill(view.user, model(), 'mine');
+    await view.user.click(saveButton());
+    await view.user.click(screen.getByRole('tab', { name: '이메일' }));
+    gate.release();
+
+    await expectToast(
+      '임베딩 설정이 저장되지 않았습니다. 편집하는 동안 다른 곳에서 먼저 바뀌었습니다 — 임베딩 탭에서 확인하세요.',
+    );
+    await view.user.click(screen.getByRole('tab', { name: '임베딩' }));
+    expect(await conflictDialog()).toBeInTheDocument();
   });
 });

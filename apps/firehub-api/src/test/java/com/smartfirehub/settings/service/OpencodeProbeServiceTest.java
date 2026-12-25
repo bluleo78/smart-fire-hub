@@ -173,7 +173,11 @@ class OpencodeProbeServiceTest {
     // 읽는지를 검증하는 것이지 암호화 알고리즘을 재검증하는 것이 아니다.
     when(encryption.decrypt(anyString()))
         .thenAnswer(inv -> ((String) inv.getArgument(0)).replaceFirst("^enc:", ""));
-    return new AiCredentialService(tenantRepo, encryption, mock(SettingsAuditRecorder.class));
+    return new AiCredentialService(
+        tenantRepo,
+        encryption,
+        mock(SettingsAuditRecorder.class),
+        mock(TenantSettingsVersionGuard.class));
   }
 
   /**
@@ -187,7 +191,11 @@ class OpencodeProbeServiceTest {
     rawByKey.forEach((key, raw) -> when(tenantRepo.findValue(key)).thenReturn(Optional.of(raw)));
     when(encryption.decrypt(anyString()))
         .thenAnswer(inv -> ((String) inv.getArgument(0)).replaceFirst("^enc:", ""));
-    return new AiCredentialService(tenantRepo, encryption, mock(SettingsAuditRecorder.class));
+    return new AiCredentialService(
+        tenantRepo,
+        encryption,
+        mock(SettingsAuditRecorder.class),
+        mock(TenantSettingsVersionGuard.class));
   }
 
   // ---------------------------------------------------------------------
@@ -242,8 +250,8 @@ class OpencodeProbeServiceTest {
   }
 
   /**
-   * 0177.0.0.1(= curl 기준 127.0.0.1) 같은 비표준 숫자 IPv4 표기는 JDK 가 십진으로 읽어 공인 주소로 통과시키므로, 해석 전에 거부한다(WD-1309). 사설 대역 판정
-   * 문구(MSG_BLOCKED_ADDRESS)가 아니라 표기 안내 문구와 INVALID_URL 로 막혀야 한다.
+   * 0177.0.0.1(= curl 기준 127.0.0.1) 같은 비표준 숫자 IPv4 표기는 JDK 가 십진으로 읽어 공인 주소로 통과시키므로, 해석 전에
+   * 거부한다(WD-1309). 사설 대역 판정 문구(MSG_BLOCKED_ADDRESS)가 아니라 표기 안내 문구와 INVALID_URL 로 막혀야 한다.
    */
   @Test
   void 비표준_숫자_IPv4_표기는_해석_전에_거부한다() {

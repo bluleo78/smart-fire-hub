@@ -1,7 +1,7 @@
 package com.smartfirehub.settings.controller;
 
 import com.smartfirehub.global.security.RequirePermission;
-import com.smartfirehub.settings.dto.ClearSmtpSettingsRequest;
+import com.smartfirehub.settings.dto.ClearSettingsRequest;
 import com.smartfirehub.settings.dto.ResolvedSettingResponse;
 import com.smartfirehub.settings.dto.UpdateSettingsRequest;
 import com.smartfirehub.settings.service.SettingsService;
@@ -70,8 +70,7 @@ public class SettingsController {
   @DeleteMapping("/smtp")
   @RequirePermission("ai:settings")
   public ResponseEntity<Void> clearSmtpSettings(
-      Authentication authentication,
-      @RequestBody(required = false) ClearSmtpSettingsRequest request) {
+      Authentication authentication, @RequestBody(required = false) ClearSettingsRequest request) {
     // 행위자는 해제 감사(WD-465)에 남긴다.
     settingsService.clearSmtpSettings(
         request == null ? null : request.expectedUpdatedAt(), (Long) authentication.getPrincipal());

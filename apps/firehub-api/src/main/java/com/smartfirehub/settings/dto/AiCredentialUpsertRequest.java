@@ -1,5 +1,6 @@
 package com.smartfirehub.settings.dto;
 
+import java.time.LocalDateTime;
 import java.util.Map;
 
 /**
@@ -13,9 +14,22 @@ import java.util.Map;
  *
  * <p>{@code model}(선택, WD-778) — 채팅 {@code ai.model} 을 자격증명과 한 짝으로 저장할 때 싣는다. 생략(null)하면 자격증명만
  * 저장한다. 이유는 {@code SettingsService#saveChatCredential} 참고.
+ *
+ * <p>{@code expectedUpdatedAt}(선택, WD-2011) — 편집 충돌 판정의 기준(GET·저장 응답의 {@code updatedAtByKey}). 생략하면
+ * 덮어쓰고, 맵에 키가 없으면 「그때 행이 없었다」다.
  */
 public record AiCredentialUpsertRequest(
-    String agentType, Map<String, Object> payload, Map<String, String> secret, String model) {
+    String agentType,
+    Map<String, Object> payload,
+    Map<String, String> secret,
+    String model,
+    Map<String, LocalDateTime> expectedUpdatedAt) {
+
+  /** 기준 없는(덮어쓰기) 요청을 만드는 편의 생성자. */
+  public AiCredentialUpsertRequest(
+      String agentType, Map<String, Object> payload, Map<String, String> secret, String model) {
+    this(agentType, payload, secret, model, null);
+  }
 
   @Override
   public Map<String, Object> payload() {
