@@ -233,6 +233,23 @@ describe('히트맵 행/열/값 매핑 — ChartBuilderPage (#664)', () => {
 
 // ───────────────────────── 자동 추천 축 후보 (WD-1955) ─────────────────────────
 
+// 자동 추천 시험(WD-1955·WD-2023)이 함께 쓰는 도우미
+async function run(queryResult: QueryResult, handlers: RequestHandler[] = []) {
+  const view = renderBuilder('/analytics/charts/new', handlers, { result: queryResult });
+  await pickAndRun(view.user);
+  return view;
+}
+/** 추천 결과를 그대로 저장해 POST 본문으로 타입·축을 확인한다 */
+async function runAndSave(queryResult: QueryResult) {
+  const created = createChart({ id: 102, name: '추천 차트' });
+  const create = captureRequests('POST', '/analytics/charts', () => created);
+  const { user } = await run(queryResult, [create.handler, chartDetail(created)]);
+  await saveNew(user, '추천 차트');
+  await waitFor(() => expect(create.calls).toHaveLength(1));
+  return create.calls[0].body;
+}
+const xAxis = () => screen.getByRole('combobox', { name: 'X축' });
+
 describe('자동 추천·기본 축 후보 — ChartBuilderPage (WD-1955)', () => {
   /** 데이터셋을 SELECT * 로 읽은 결과 — 시스템 컬럼 넷이 섞이고 import_id 는 비어 있다 */
   const rawRows = (rows: Row[]) =>
@@ -240,22 +257,6 @@ describe('자동 추천·기본 축 후보 — ChartBuilderPage (WD-1955)', () =
   const rawResult = (cols: string[], rows: Row[]) =>
     result(['id', 'import_id', ...cols, 'created_at', '_updated_at'], rawRows(rows));
   const textOnly = rawResult(['region'], [{ region: '서울' }, { region: '부산' }]);
-
-  async function run(queryResult: QueryResult, handlers: RequestHandler[] = []) {
-    const view = renderBuilder('/analytics/charts/new', handlers, { result: queryResult });
-    await pickAndRun(view.user);
-    return view;
-  }
-  /** 추천 결과를 그대로 저장해 POST 본문으로 타입·축을 확인한다 */
-  async function runAndSave(queryResult: QueryResult) {
-    const created = createChart({ id: 102, name: '추천 차트' });
-    const create = captureRequests('POST', '/analytics/charts', () => created);
-    const { user } = await run(queryResult, [create.handler, chartDetail(created)]);
-    await saveNew(user, '추천 차트');
-    await waitFor(() => expect(create.calls).toHaveLength(1));
-    return create.calls[0].body;
-  }
-  const xAxis = () => screen.getByRole('combobox', { name: 'X축' });
 
   it('문자 컬럼뿐인 데이터셋은 히트맵이 아니라 테이블이 추천된다', async () => {
     const { user } = await run(textOnly);
@@ -384,6 +385,69 @@ describe('자동 추천·기본 축 후보 — ChartBuilderPage (WD-1955)', () =
     const { user } = await run(textOnly);
     await user.click(typeButton('산점도'));
     expect(xAxis()).toHaveTextContent('region');
+  });
+});
+
+describe('자동 추천 X축·겹치는 X 값 — ChartBuilderPage (WD-2023)', () => {
+  /** 카테고리(region)가 날짜(order_date)보다 앞에 있는 결과 */
+  const regionBeforeDate = result(['region', 'order_date', 'amount'], [
+    { region: '서울', order_date: '2024-01-01', amount: 10 },
+    { region: '서울', order_date: '2024-01-02', amount: 20 },
+    { region: '부산', order_date: '2024-01-03', amount: 30 },
+  ]);
+
+  it('카테고리가 날짜보다 앞에 있어도 선 차트의 X축은 날짜다', async () => {
+    const body = await runAndSave(regionBeforeDate);
+    expect(body).toMatchObject({ chartType: 'LINE', config: { xAxis: 'order_date', yAxis: ['amount'] } });
+  });
+
+  it('막대로 만든 기본 축은 지금처럼 첫 문자 컬럼이다', async () => {
+    const { user } = renderBuilder('/analytics/charts/new', [], { result: regionBeforeDate });
+    // 실행 전에 타입을 직접 골라 자동 추천이 덮지 않게 한다
+    await user.click(typeButton('막대 차트'));
+    await pickAndRun(user);
+    expect(typeButton('막대 차트')).toHaveAttribute('data-variant', 'default');
+    expect(xAxis()).toHaveTextContent('region');
+  });
+
+  it('영역 차트를 직접 골라도 기본 X축은 날짜다', async () => {
+    const { user } = renderBuilder('/analytics/charts/new', [], { result: regionBeforeDate });
+    // 실행 전에 타입을 직접 골라 자동 추천이 덮지 않게 한다
+    await user.click(typeButton('영역 차트'));
+    await pickAndRun(user);
+    expect(typeButton('영역 차트')).toHaveAttribute('data-variant', 'default');
+    expect(xAxis()).toHaveTextContent('order_date');
+  });
+
+  /** 6가지 지역 — 가짓수가 5를 넘어야 막대 추천 분기를 탄다 */
+  const regions = ['서울', '부산', '대구', '인천', '광주', '대전'];
+
+  it('같은 날짜가 여러 행이면 선 차트가 아니라 테이블이 추천된다', async () => {
+    await run(result(['order_date', 'amount'], [
+      { order_date: '2024-01-01', amount: 10 },
+      { order_date: '2024-01-01', amount: 20 },
+      { order_date: '2024-01-02', amount: 30 },
+    ]));
+    expect(typeButton('테이블')).toHaveAttribute('data-variant', 'default');
+  });
+
+  it('날짜가 빈 행이 둘 이상이면 테이블이 추천된다', async () => {
+    await run(result(['order_date', 'amount'], [
+      { order_date: '2024-01-01', amount: 10 },
+      { order_date: null, amount: 20 },
+      { order_date: null, amount: 30 },
+    ]));
+    expect(typeButton('테이블')).toHaveAttribute('data-variant', 'default');
+  });
+
+  it('같은 카테고리가 여러 행이면 6가지 이상이어도 막대가 아니라 테이블이 추천된다', async () => {
+    await run(result(['region', 'amount'], [...regions, ...regions].map((region, i) => ({ region, amount: i + 1 }))));
+    expect(typeButton('테이블')).toHaveAttribute('data-variant', 'default');
+  });
+
+  it('카테고리 6가지가 모두 다르면 막대가 추천된다', async () => {
+    await run(result(['region', 'amount'], regions.map((region, i) => ({ region, amount: i + 1 }))));
+    expect(typeButton('막대 차트')).toHaveAttribute('data-variant', 'default');
   });
 });
 
