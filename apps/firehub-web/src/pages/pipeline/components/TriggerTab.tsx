@@ -107,10 +107,11 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
   };
 
   const handleDelete = async () => {
-    if (!deletingTrigger) return;
+    const target = deletingTrigger;
+    if (!target) return;
     try {
-      await deleteTrigger.mutateAsync(deletingTrigger.id);
-      toast.success(`트리거 "${deletingTrigger.name}"${iGa(deletingTrigger.name)} 삭제되었습니다.`);
+      await deleteTrigger.mutateAsync(target.id);
+      toast.success(`트리거 "${target.name}"${iGa(target.name)} 삭제되었습니다.`);
     } catch (error) {
       if (axios.isAxiosError(error) && error.response?.data) {
         const errData = error.response.data as ErrorResponse;
@@ -119,7 +120,8 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
         toast.error('트리거 삭제에 실패했습니다.');
       }
     } finally {
-      setDeletingTrigger(null);
+      // WD-1982: 응답을 기다리는 사이 다른 트리거의 삭제 창을 열 수 있다 — 방금 지운 트리거의 창일 때만 닫는다.
+      setDeletingTrigger((current) => (current?.id === target.id ? null : current));
     }
   };
 
