@@ -15,7 +15,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
 import { waitTwoFrames } from '../../fixtures/frames';
 import { expectMinHitTarget } from '../../fixtures/hit-target';
-import { holdRequests } from '../../fixtures/hold-api';
+import { expectSingleHeldRequest, holdApi, holdRequests } from '../../fixtures/hold-api';
 import { expectWrapped } from '../../fixtures/long-name-layout';
 import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
@@ -969,6 +969,72 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     await expect(page.getByRole('button', { name: 'Damage 속성 추가' })).toBeFocused();
   });
 
+  // WD-1988: 추가 요청 동안 버튼을 네이티브 disabled 로 잠그면 누른 버튼의 초점이 body 로 떨어지고 끝나도 돌아오지 않았다.
+  // 아래 셋은 요청을 붙잡아 「추가 중」을 시간에 기대지 않고 확인한다.
+  const addPropertyPath = '/api/v1/ontology/1/entity-types/4/properties';
+  const addedProperty = () =>
+    createPropertyMutation({ id: 2, name: '진화시간', description: '', dataType: 'text', unit: null });
+
+  // 새 속성 이름을 채우고 「속성 추가」에 초점을 둔 채 Enter 로 눌러, 요청이 붙잡힌 상태까지 만든다.
+  async function pressAddProperty(page: Page) {
+    await page.getByLabel('새 속성 이름').fill('진화시간');
+    const addButton = page.getByRole('button', { name: 'Damage 속성 추가' });
+    await addButton.focus();
+    await page.keyboard.press('Enter');
+    return addButton;
+  }
+
+  test('「속성 추가」를 Enter 로 눌러도 초점이 그 버튼에 남고 요청은 한 번만 간다 (WD-1988)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openInspector(page, 4); // Damage.피해액(id=1)
+    const held = await holdApi(page, 'POST', addPropertyPath, 200, addedProperty());
+
+    const addButton = await pressAddProperty(page);
+    // 초점을 먼저 본다 — disabled 로 되돌아가면 「body 로 떨어짐」으로 실패해 결함이 바로 드러난다
+    await expect(addButton).toBeFocused();
+    await expect(addButton).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Enter'); // 추가 중 다시 누름
+    await expectSingleHeldRequest(() => held.requests.length);
+
+    held.release();
+    await expect(page.getByTestId('property-row-2')).toBeVisible();
+    await expect(addButton).not.toHaveAttribute('aria-disabled');
+    await expect(addButton).toBeFocused();
+  });
+
+  test('속성 추가가 서버 오류로 실패해도 초점이 「속성 추가」에 남는다 (WD-1988)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openInspector(page, 4);
+    const held = await holdApi(page, 'POST', addPropertyPath, 500, { status: 500, message: '속성 서버 오류' });
+
+    const addButton = await pressAddProperty(page);
+    await expect(addButton).toHaveAttribute('aria-disabled', 'true');
+    held.release();
+
+    await expect(page.getByTestId('add-property-form').getByRole('alert')).toHaveText('속성 서버 오류');
+    await expect(addButton).not.toHaveAttribute('aria-disabled');
+    await expect(addButton).toBeFocused();
+  });
+
+  test('추가 중 다른 칸으로 옮기면 응답이 와도 초점을 빼앗지 않는다 (WD-1988)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openInspector(page, 4);
+    const held = await holdApi(page, 'POST', addPropertyPath, 200, addedProperty());
+
+    const addButton = await pressAddProperty(page);
+    await expect.poll(() => held.requests.length).toBe(1);
+    const description = page.getByLabel('새 속성 설명');
+    await description.focus();
+    held.release();
+
+    await expect(page.getByTestId('property-row-2')).toBeVisible();
+    await expect(addButton).not.toHaveAttribute('aria-disabled'); // 추가가 끝까지 끝난 뒤에 초점을 본다
+    await expect(description).toBeFocused();
+  });
+
   // WD-1742: 삭제 창은 처음 누를 때 만들어 트리거 없이 연다 — 닫힘 초점 복귀를 실제 브라우저에서 지킨다.
   test('속성 삭제 창을 Esc 로 닫으면 초점이 그 삭제 버튼으로 돌아온다(WD-1742)', { tag: '@input' }, async ({
     authenticatedPage: page,
@@ -1015,10 +1081,9 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
   });
 
   // N-1(S2 최종 리뷰) — I-1(포커스 복귀)과 I-2(이중 제출 가드)가 같은 대상(addPropertyButtonRef)을
-  // 공유해 생긴 상호작용. 속성 추가가 진행 중이면 그 버튼은 disabled라 focus()가 no-op이 되어,
-  // 그 사이 다른 속성의 삭제가 성공하면 포커스가 다시 <body>로 떨어진다 — I-1이 막으려던 바로 그
-  // 회귀가 재발한다. propertiesLabelRef(항상 활성)로 대체 복귀하는지 확인한다.
-  test('속성 추가가 진행 중일 때 다른 속성 삭제가 성공하면 포커스가 "속성" 라벨로 대체 복귀한다', { tag: '@input' }, async ({
+  // 공유한다. 속성 추가가 진행 중이어도 그 버튼은 aria-disabled 로만 잠겨 초점을 받을 수 있으므로(WD-1988),
+  // 그 사이 다른 속성의 삭제가 성공하면 초점이 <body> 가 아니라 「속성 추가」 버튼으로 가야 한다.
+  test('속성 추가가 진행 중일 때 다른 속성 삭제가 성공해도 포커스가 "속성 추가" 버튼으로 복귀한다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await openInspector(page, 4); // Damage.피해액(id=1)
@@ -1026,26 +1091,11 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     // "속성 추가" 응답을 손으로 붙잡아 addingProperty=true 상태를 삭제가 끝날 때까지 유지한다(WD-467).
     // 예전에는 500ms 지연에 기대어, 부하가 높아 삭제 확인까지 500ms 를 넘기면 추가가 먼저 끝나 버튼이 다시
     // 켜지고 포커스가 정상적으로 그 버튼으로 가 테스트가 가끔 실패했다.
-    let releaseAdd: () => void = () => {};
-    const addReleased = new Promise<void>((resolve) => {
-      releaseAdd = resolve;
-    });
-    await page.route(
-      (url) => url.pathname === '/api/v1/ontology/1/entity-types/4/properties',
-      async (route) => {
-        if (route.request().method() !== 'POST') return route.fallback();
-        await addReleased;
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(createPropertyMutation({ id: 2, name: '진화시간', description: '', dataType: 'text', unit: null })),
-        });
-      },
-    );
+    const held = await holdApi(page, 'POST', addPropertyPath, 200, addedProperty());
     await page.getByLabel('새 속성 이름').fill('진화시간');
     const addButton = page.getByRole('button', { name: 'Damage 속성 추가' });
     await addButton.click();
-    await expect(addButton).toBeDisabled();
+    await expect(addButton).toHaveAttribute('aria-disabled', 'true');
 
     // 그 사이 기존 속성(id=1)을 즉시 응답으로 삭제한다.
     await mockApi(page, 'DELETE', '/api/v1/ontology/1/entity-types/4/properties/1', createVersionOnly());
@@ -1053,20 +1103,13 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     await page.getByRole('alertdialog').getByRole('button', { name: '삭제' }).click();
     await expect(page.getByTestId('property-row-1')).toHaveCount(0);
 
-    // 포커스 복귀는 삭제 응답 처리 뒤 렌더에서 일어나므로 한 번 읽지 않고 맞을 때까지 기다린다.
-    await expect
-      .poll(() =>
-        page.evaluate(() => ({
-          tag: document.activeElement?.tagName,
-          text: document.activeElement?.textContent,
-        })),
-      )
-      .toEqual({ tag: 'LABEL', text: '속성' });
+    // 포커스 복귀는 삭제 응답 처리 뒤에 일어난다 — toBeFocused 가 맞을 때까지 다시 본다.
+    await expect(addButton).toBeFocused();
     // 삭제가 끝날 때까지 추가가 진행 중이었음을 확인한 뒤에 추가 응답을 보낸다.
-    await expect(addButton).toBeDisabled();
+    await expect(addButton).toHaveAttribute('aria-disabled', 'true');
 
-    releaseAdd();
-    await expect(addButton).toBeEnabled();
+    held.release();
+    await expect(addButton).not.toHaveAttribute('aria-disabled');
   });
 
   test('긴 타입 이름도 삭제 확인 대화상자 안에서 줄바꿈된다 (WD-1187)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {

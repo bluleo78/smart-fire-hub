@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
+import { PendingButton } from '@/components/PendingButton';
 import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
@@ -640,17 +641,12 @@ function EditEntityForm({
   // 두 번째 클릭 시점의 entity.properties는 첫 번째 응답이 아직 캐시를 갱신하기 전이라 새 이름이
   // 목록에 없어 검증을 통과하고, 서버가 "중복된 속성명(...)" 400을 내 이 파일 전역 제약(서버 문구가
   // 정상 사용에 노출되면 안 된다)을 실제로 깬다.
+  // 잠금은 PendingButton 의 aria-disabled 로 한다(WD-1988) — disabled 면 누른 버튼의 초점이 body 로 떨어진다.
   const [addingProperty, setAddingProperty] = useState(false);
   // 속성 삭제 성공 시 포커스를 옮길 대상(I-1, S2 최종 리뷰) — PropertyRow가 언마운트되면서 삭제
   // 버튼 자신이 사라지는데, 포커스를 옮기는 코드가 전혀 없어 <body>로 떨어졌다. 삭제된 행 대신
   // 이 폼을 계속 대표하는 안정적인 위치(속성 추가 버튼)로 되돌린다.
   const addPropertyButtonRef = useRef<HTMLButtonElement>(null);
-  // addPropertyButtonRef의 백업 대상(N-1, S2 최종 리뷰) — I-1(포커스 복귀)과 I-2(이중 제출 가드)가
-  // 같은 버튼을 겨냥하면서 생긴 상호작용: 속성 추가가 진행 중(addingProperty)일 때 다른 속성의
-  // 삭제가 성공하면 addPropertyButtonRef는 disabled라 focus()가 no-op이 되어 포커스가 다시 <body>로
-  // 떨어진다 — I-1이 막으려던 바로 그 회귀다. "속성" 섹션 라벨은 절대 disabled되지 않으므로
-  // tabIndex=-1로 프로그램적 포커스만 허용해 안전망으로 둔다.
-  const propertiesLabelRef = useRef<HTMLLabelElement>(null);
 
   // 속성 행(memo)에 넘기는 값·콜백을 안정적으로 둔다(WD-1355) — 매 렌더 새 배열·인라인 함수면 행 memo 가 깨져
   // 이 폼이 다시 그려질 때마다 모든 행이 함께 다시 그려진다.
@@ -666,13 +662,8 @@ function EditEntityForm({
         // 삭제 성공 시에만 옮긴다 — 실패하면 행이 그대로 남아 있으므로 포커스를 옮길
         // 이유가 없다(I-1, S2 최종 리뷰).
         if (!result) return;
-        // 속성 추가가 진행 중이면 addPropertyButtonRef는 disabled라 focus()가 no-op이다
-        // (N-1) — 그 경우 항상 활성인 propertiesLabelRef로 대신 옮긴다.
-        if (addPropertyButtonRef.current && !addPropertyButtonRef.current.disabled) {
-          addPropertyButtonRef.current.focus();
-        } else {
-          propertiesLabelRef.current?.focus();
-        }
+        // 「속성 추가」 버튼은 추가 중에도 aria-disabled 라 초점을 받는다(WD-1988).
+        addPropertyButtonRef.current?.focus();
       }),
     [deleteProperty, entity.id],
   );
@@ -824,21 +815,19 @@ function EditEntityForm({
 
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
-          <Label ref={propertiesLabelRef} tabIndex={-1}>
-            속성
-          </Label>
-          <Button
+          <Label>속성</Label>
+          <PendingButton
             ref={addPropertyButtonRef}
             variant="outline"
             size="sm"
             className="gap-1 px-2 text-xs"
             onClick={handleAddProperty}
-            disabled={addingProperty}
+            pending={addingProperty}
             aria-label={`${entity.type} 속성 추가`}
           >
             <Plus className="h-3.5 w-3.5" />
             속성 추가
-          </Button>
+          </PendingButton>
         </div>
 
         {propertyRows.slice(0, visibleRowCount).map((prop) => (
