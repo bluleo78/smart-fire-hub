@@ -1,5 +1,6 @@
 package com.smartfirehub.global.util;
 
+import com.smartfirehub.global.config.JacksonCompatConfig;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -8,7 +9,11 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.ValueSerializer;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.module.SimpleModule;
 
 /**
  * 결과 값이 JSON 숫자로 나가 브라우저(JS double)에서 다른 값으로 바뀌는지 판정하고, 그때 보여 줄 원문 텍스트를 만드는 공용 헬퍼(WD-105).
@@ -38,6 +43,20 @@ public final class JsSafeNumbers {
   private static final BigInteger MAX_SAFE_BIG = BigInteger.valueOf(MAX_SAFE_INTEGER);
 
   private static final BigInteger MIN_SAFE_BIG = BigInteger.valueOf(-MAX_SAFE_INTEGER);
+
+  /**
+   * 화면 응답과 같은 매퍼에 소수 쓰는 법만 바꿔 얹은 것 — 화면(JS)은 {@code 1.0} 을 {@code 1} 로 보여 주므로 소수를 평문으로 쓴다.
+   * NaN·Infinity(따옴표 문자열), 문자열 이스케이프, 날짜, UUID, byte[](base64)는 화면 응답과 같다. 만드는 비용이 커 한 번만 만들어
+   * 공유한다(불변이라 스레드 안전).
+   */
+  private static final JsonMapper JSON =
+      JacksonCompatConfig.appJsonMapperBuilder()
+          .addModule(
+              new SimpleModule("plain-numbers")
+                  .addSerializer(BigDecimal.class, new PlainNumberSerializer<>())
+                  .addSerializer(Double.class, new PlainNumberSerializer<>())
+                  .addSerializer(Float.class, new PlainNumberSerializer<>()))
+          .build();
 
   private JsSafeNumbers() {}
 
@@ -138,44 +157,41 @@ public final class JsSafeNumbers {
   /**
    * 값의 원문 텍스트 — 화면 표가 그 칸에 그대로 보일 문자열.
    *
-   * <p>소수는 {@code stripTrailingZeros().toPlainString()}(데이터셋 행 응답과 같은 모양, 지수 표기 없음), 정수는 10진 문자열.
-   * 배열은 웹 결과 표가 객체 칸을 그리는 {@code JSON.stringify} 와 같은 모양({@code [1.5,null,[2]]})이되 숫자만 원문 자릿수로 쓴다.
-   * PG 배열은 원소 타입이 하나라 정밀도를 잃는 배열의 원소는 숫자·null·중첩 배열뿐이다.
+   * <p>정밀도를 잃는 칸은 숫자이거나 배열이다. 숫자는 지수 표기 없는 10진 글자, 배열은 {@link #jsonText} 모양이다. PG 배열은 원소 타입이 하나지만
+   * executor 가 준 jsonb 배열은 숫자와 문자열·객체가 섞일 수 있어, 원소를 내보내기와 같은 JSON 규칙으로 쓴다(WD-1993).
    */
   static String exactText(Object value) {
-    // 정밀도를 잃는 배열의 소수 아닌 원소는 정수뿐이라 toString 이 곧 10진 원문이다.
-    StringBuilder sb = new StringBuilder();
-    appendArrayText(value, sb, String::valueOf);
-    return sb.toString();
+    return jsonText(value);
   }
 
   /**
-   * 셀 값을 웹 결과 표의 {@code JSON.stringify} 와 같은 모양으로 덧붙인다 — 배열은 {@code [a,b]}(다차원은 재귀), null 은 {@code
-   * null}, 소수는 {@link #plainDecimal}. 화면 원문({@link #exactText})과 내보내기 파일(ExportValues, WD-1993)의 배열
-   * 모양이 갈라지지 않도록 순회를 여기 한 곳에 둔다.
-   *
-   * @param scalarText 소수·null·배열이 아닌 원소를 쓰는 방법 — 쓰는 쪽마다 다루는 타입이 달라 받는다
+   * 값을 웹 결과 표의 {@code JSON.stringify} 와 같은 모양의 JSON 으로 쓰되 숫자는 원문 자릿수의 평문으로 쓴다 — 배열은 {@code [a,b]},
+   * 객체(executor 가 준 jsonb 의 {@link Map})는 {@code {"k":v}}, 안쪽도 같은 규칙이다. 화면 원문({@link #exactText})과
+   * 내보내기 파일(ExportValues)이 갈라지지 않도록 규칙을 여기 한 곳에 둔다(WD-1993).
    */
-  public static void appendArrayText(
-      Object value, StringBuilder sb, Function<Object, String> scalarText) {
-    if (value == null) {
-      sb.append("null");
-    } else if (value instanceof BigDecimal decimal) {
-      sb.append(plainDecimal(decimal));
-    } else if (value instanceof Object[] || value instanceof List<?>) {
-      sb.append('[');
-      boolean first = true;
-      for (Object element : asList(value)) {
-        if (!first) {
-          sb.append(',');
-        }
-        first = false;
-        appendArrayText(element, sb, scalarText);
-      }
-      sb.append(']');
-    } else {
-      sb.append(scalarText.apply(value));
+  public static String jsonText(Object value) {
+    return JSON.writeValueAsString(value);
+  }
+
+  /** NaN·Infinity 가 아닌 숫자인지 — 이 값들은 BigDecimal·Excel 숫자 셀로 쓸 수 없다. 정수·BigDecimal 은 늘 유한하다. */
+  public static boolean isFinite(Number number) {
+    return !(number instanceof Double || number instanceof Float)
+        || Double.isFinite(number.doubleValue());
+  }
+
+  /**
+   * 유한한 숫자의 10진 평문 — 1.0 → "1", 1.23456789E7 → "12345678.9". 화면(JS 숫자)의 표시와 같고, 화면이 지수로 쓰는 아주 크거나
+   * 작은 값(1e21 이상, 1e-6 미만)만 평문으로 다르다(값은 같다, WD-1993).
+   */
+  public static String plainNumber(Number number) {
+    if (number instanceof BigDecimal decimal) {
+      return plainDecimal(decimal);
     }
+    if (number instanceof Double || number instanceof Float) {
+      return plainDecimal(new BigDecimal(number.toString()));
+    }
+    // 정수는 toString 이 곧 평문이다 — 내보내기가 셀마다 부르므로 BigDecimal 을 거치지 않는다.
+    return number.toString();
   }
 
   /**
@@ -192,5 +208,17 @@ public final class JsSafeNumbers {
    */
   public static List<?> asList(Object value) {
     return value instanceof Object[] array ? Arrays.asList(array) : (List<?>) value;
+  }
+
+  /** 소수를 {@link #plainNumber} 로 쓰는 JSON 직렬화기. NaN·Infinity 는 JSON 숫자가 아니라 기본 매퍼처럼 따옴표 문자열로 쓴다. */
+  private static final class PlainNumberSerializer<T extends Number> extends ValueSerializer<T> {
+    @Override
+    public void serialize(T value, JsonGenerator gen, SerializationContext context) {
+      if (isFinite(value)) {
+        gen.writeNumber(plainNumber(value));
+      } else {
+        gen.writeString(value.toString());
+      }
+    }
   }
 }

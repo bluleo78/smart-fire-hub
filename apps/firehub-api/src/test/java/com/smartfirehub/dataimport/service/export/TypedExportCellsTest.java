@@ -15,6 +15,7 @@ import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.poi.ss.usermodel.Cell;
@@ -100,6 +101,41 @@ class TypedExportCellsTest {
     byte[] bytes = {(byte) 0xde, (byte) 0xad, (byte) 0xbe, (byte) 0xef};
     assertThat(ExportValues.text(bytes)).isEqualTo("3q2+7w==");
     assertThat(ExportValues.text(new byte[][] {bytes})).isEqualTo("[\"3q2+7w==\"]");
+  }
+
+  /**
+   * WD-1993 리뷰 후속 — executor 가 준 jsonb 값(Map·List·Integer·Double)은 화면의 JSON.stringify 와 같은 JSON 이어야
+   * 한다.
+   */
+  @Test
+  void text_executorJsonValues_matchScreenShape() {
+    Map<String, Object> object = new LinkedHashMap<>();
+    object.put("a", 1);
+    object.put("b", "x,\"y");
+    object.put("c", null);
+    object.put("d", 1.0);
+    object.put("e", 9007199254740993L);
+    object.put("f", List.of(Map.of("k", 12345678.9), true));
+    String json =
+        "{\"a\":1,\"b\":\"x,\\\"y\",\"c\":null,\"d\":1,\"e\":9007199254740993,\"f\":[{\"k\":12345678.9},true]}";
+    assertThat(ExportValues.text(object)).isEqualTo(json);
+    assertThat(ExportValues.text(List.of(object, "z"))).isEqualTo("[" + json + ",\"z\"]");
+    assertThat(ExportValues.text(Map.of())).isEqualTo("{}");
+    assertThat(CsvFormulaGuard.queryCell(object)).isEqualTo(json);
+  }
+
+  /** WD-1993 리뷰 후속 — 배열 밖 double·real 도 화면(JS 숫자)과 같은 평문이다. */
+  @Test
+  void text_scalarFloatingPoint_matchesScreenShape() {
+    assertThat(ExportValues.text(1.0)).isEqualTo("1");
+    assertThat(ExportValues.text(12345678.9)).isEqualTo("12345678.9");
+    assertThat(ExportValues.text(-0.5)).isEqualTo("-0.5");
+    assertThat(ExportValues.text(-0.0)).isEqualTo("0");
+    assertThat(ExportValues.text(1.1f)).isEqualTo("1.1");
+    // 화면은 1e+21 로 쓰지만 파일은 배열 원소와 같은 평문이다(값은 같다)
+    assertThat(ExportValues.text(1e21)).isEqualTo("1000000000000000000000");
+    assertThat(ExportValues.text(Double.NaN)).isEqualTo("NaN");
+    assertThat(ExportValues.text(Float.NEGATIVE_INFINITY)).isEqualTo("-Infinity");
   }
 
   /** WD-1993 — Excel 은 배열·바이너리를 문자열 셀로 쓴다. '+' 로 시작하는 base64 에도 따옴표를 붙이지 않는다. */
