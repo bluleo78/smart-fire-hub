@@ -27,7 +27,6 @@ import com.smartfirehub.file.exception.UnsupportedUploadFileTypeException;
 import com.smartfirehub.global.dto.ErrorResponse;
 import com.smartfirehub.global.platformdb.DbErrorDetail;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
-import com.smartfirehub.notification.auth.exception.SlackWorkspaceInstallDeniedException;
 import com.smartfirehub.ontology.exception.OntologyElementNotFoundException;
 import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.pipeline.exception.CyclicDependencyException;
@@ -68,7 +67,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.tomcat.util.http.InvalidParameterException;
 import org.apache.tomcat.util.http.fileupload.impl.FileCountLimitExceededException;
 import org.apache.tomcat.util.http.fileupload.impl.SizeException;
-import org.slf4j.MDC;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.core.MethodParameter;
@@ -729,41 +727,6 @@ public class GlobalExceptionHandler {
   /** 기본값이 테넌트 기본 보안 등급인 열(V133 — dataset.security_level_id, role.max_security_level_id). */
   private static final Set<String> SECURITY_LEVEL_COLUMNS =
       Set.of("security_level_id", "max_security_level_id");
-
-  /**
-   * Slack 앱 설치가 「다른 테넌트 소유 팀」(PG: RLS 거부, Tibero: team_id 키 중복)으로 막힌 경우 500 이 아니라 409 로 응답한다 (멀티
-   * 테넌시 P2-g).
-   *
-   * <p><b>왜 응답 문구가 일반적이어야 하는가 — 지우지 말 것.</b> "이미 다른 테넌트가 이 Slack 팀을 설치했다"고 알려 주면, 아무나 팀 ID 만 넣어 보고
-   * <b>다른 테넌트의 설치 여부를 조회하는 오라클</b>이 된다(팀 ID 는 워크스페이스 관리자면 누구나 안다). 그래서 응답에는 원인·team_id· 상대 테넌트를 일절
-   * 싣지 않고, 진단에 필요한 정보는 아래 WARN 로그에만 남긴다 — {@link #handleDataIntegrityViolation} 이 DB 원문을 응답에서 걷어낸
-   * 것과 같은 원칙(#313)이다. 뒤에 오는 사람이 "메시지가 불친절하다"며 구체화하지 않도록 여기 근거를 박아 둔다.
-   *
-   * <p>{@code 42501} 전반이 아니라 <b>OAuth 설치 경로에서 변환된 전용 예외</b>만 받는다. RLS 거부를 통째로 4xx 로 바꾸면 컨텍스트 없는 배경
-   * 경로의 쓰기 같은 배선 결함까지 조용히 묻히는데, 그건 500 으로 시끄럽게 터져야 한다.
-   */
-  @ExceptionHandler(SlackWorkspaceInstallDeniedException.class)
-  public ResponseEntity<ErrorResponse> handleSlackWorkspaceInstallDenied(
-      SlackWorkspaceInstallDeniedException ex, HttpServletRequest request) {
-    // 서버측 로그는 구체적으로 — team_id·SQLState·요청 URI 를 남겨야 운영자가 원인을 짚는다.
-    // correlationId 는 MDC 로만 나른다(SlackInboundService.dispatch 선례). 응답 바디에는 넣지
-    // 않는다 — ErrorResponse 계약을 흔들고, 이 저장소에 그런 선례가 없다.
-    MDC.put("correlationId", "slack-install-denied-" + ex.getTeamId());
-    try {
-      log.warn(
-          "Slack workspace install denied (team owned by another tenant; cause={}) on {}: teamId={}",
-          ex.getCause() == null ? "none" : ex.getCause().getClass().getSimpleName(),
-          request.getRequestURI(),
-          ex.getTeamId(),
-          ex);
-    } finally {
-      MDC.remove("correlationId");
-    }
-
-    ErrorResponse response =
-        buildError(HttpStatus.CONFLICT, "Slack 워크스페이스를 설치할 수 없습니다.", null, request);
-    return json(HttpStatus.CONFLICT, response);
-  }
 
   @ExceptionHandler(AccessDeniedException.class)
   public ResponseEntity<ErrorResponse> handleAccessDenied(

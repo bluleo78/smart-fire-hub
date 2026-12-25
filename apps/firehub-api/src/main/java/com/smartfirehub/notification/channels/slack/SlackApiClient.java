@@ -1,6 +1,7 @@
 package com.smartfirehub.notification.channels.slack;
 
 import com.smartfirehub.global.util.AppJsonWebClients;
+import java.time.Duration;
 import java.util.HashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
@@ -23,8 +24,12 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class SlackApiClient {
 
+  /** 설치할 때 토큰 교환 응답을 기다리는 한도. 제공자가 응답하지 않아도 실패를 곧 알리려는 것이다(WD-2016). */
+  static final Duration EXCHANGE_TIMEOUT = Duration.ofSeconds(10);
+
   private final WebClient webClient;
   private final ObjectMapper objectMapper;
+  private final Duration exchangeTimeout;
 
   /**
    * Spring 주입 생성자 — Spring이 관리하는 ObjectMapper 빈을 재사용한다.
@@ -35,14 +40,21 @@ public class SlackApiClient {
    */
   @Autowired
   public SlackApiClient(ObjectMapper objectMapper) {
-    this.webClient = AppJsonWebClients.webClientBuilder().baseUrl("https://slack.com/api").build();
-    this.objectMapper = objectMapper;
+    this(
+        AppJsonWebClients.webClientBuilder().baseUrl("https://slack.com/api").build(),
+        objectMapper);
   }
 
   /** 테스트용 생성자 — WireMock 등 커스텀 baseUrl 주입 가능. */
   SlackApiClient(WebClient webClient, ObjectMapper objectMapper) {
+    this(webClient, objectMapper, EXCHANGE_TIMEOUT);
+  }
+
+  /** 테스트용 생성자 — 교환 제한 시간을 짧게 주입해 시험이 실제 한도를 기다리지 않게 한다. */
+  SlackApiClient(WebClient webClient, ObjectMapper objectMapper, Duration exchangeTimeout) {
     this.webClient = webClient;
     this.objectMapper = objectMapper;
+    this.exchangeTimeout = exchangeTimeout;
   }
 
   /**
@@ -72,6 +84,7 @@ public class SlackApiClient {
         .bodyValue(form)
         .retrieve()
         .bodyToMono(JsonNode.class)
+        .timeout(exchangeTimeout)
         .block();
   }
 

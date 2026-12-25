@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import java.time.Duration;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +42,10 @@ class SlackApiClientTest {
   }
 
   private SlackApiClient client() {
+    return client(SlackApiClient.EXCHANGE_TIMEOUT);
+  }
+
+  private SlackApiClient client(Duration exchangeTimeout) {
     // 테스트용 생성자: WireMock baseUrl + 기본 ObjectMapper 주입
     // 운영 생성자와 같은 공유 코덱 팩토리 빌더다 — 응답 JsonNode 를 앱 매퍼 설정의 코덱이 읽는다(WD-793).
     WebClient wc =
@@ -47,7 +53,29 @@ class SlackApiClientTest {
             .baseUrl("http://localhost:" + wireMock.port())
             .build();
     return new SlackApiClient(
-        wc, tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build());
+        wc,
+        tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build(),
+        exchangeTimeout);
+  }
+
+  // -----------------------------------------------------------------------
+  // oauthV2Access
+  // -----------------------------------------------------------------------
+
+  /** 응답이 없으면 포기한다 — 설정 화면이 실패를 곧 알 수 있게(WD-2016). */
+  @Test
+  void oauthV2Access_noResponse_givesUp() {
+    wireMock.stubFor(
+        post(urlEqualTo("/oauth.v2.access"))
+            .willReturn(
+                aResponse()
+                    .withFixedDelay(3_000)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"ok\":true}")));
+
+    SlackApiClient impatient = client(Duration.ofMillis(300));
+    assertThatThrownBy(() -> impatient.oauthV2Access("code", "c", "s", "https://app/callback"))
+        .hasRootCauseInstanceOf(TimeoutException.class);
   }
 
   // -----------------------------------------------------------------------

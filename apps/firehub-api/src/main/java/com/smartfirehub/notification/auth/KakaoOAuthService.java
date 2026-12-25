@@ -5,6 +5,7 @@ import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.notification.BoundChannel.RefreshResult;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.TransientFailureReason;
+import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
 import com.smartfirehub.notification.channels.kakao.KakaoApiClient;
 import com.smartfirehub.notification.channels.kakao.KakaoInvalidGrantException;
 import com.smartfirehub.notification.repository.UserChannelBinding;
@@ -113,11 +114,22 @@ public class KakaoOAuthService {
    *
    * @param userId 인증을 완료한 사용자 ID
    * @param code 카카오 OAuth 콜백의 authorization_code
+   * @throws OAuthTokenExchangeException 호출 실패·access_token 없음(WD-2016)
    */
   public void completeAuthorization(long userId, String code) {
-    JsonNode resp = kakaoApiClient.exchangeCode(code, clientId, clientSecret, redirectUri);
+    // 교환 호출만 감싼다 — 뒤의 암호화·저장 실패는 우리 쪽 결함이라 500 으로 남아야 한다.
+    JsonNode resp;
+    try {
+      resp = kakaoApiClient.exchangeCode(code, clientId, clientSecret, redirectUri);
+    } catch (RuntimeException e) {
+      throw OAuthTokenExchangeException.fromCallFailure(e);
+    }
 
-    String accessToken = resp.path("access_token").asString("");
+    // 본문이 없거나 토큰이 없으면 저장하지 않는다 — 빈 토큰이 「연결됨」으로 보이면 안 된다.
+    String accessToken = resp == null ? "" : resp.path("access_token").asString("");
+    if (accessToken.isBlank()) {
+      throw new OAuthTokenExchangeException("no_access_token");
+    }
     String refreshToken = resp.path("refresh_token").asString("");
     long expiresInSeconds = resp.path("expires_in").asLong(0L);
 

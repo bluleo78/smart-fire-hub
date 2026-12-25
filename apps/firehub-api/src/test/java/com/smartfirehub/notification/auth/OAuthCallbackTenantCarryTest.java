@@ -3,6 +3,7 @@ package com.smartfirehub.notification.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -12,17 +13,20 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.controller.KakaoOAuthController;
 import com.smartfirehub.notification.auth.controller.SlackOAuthController;
+import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
 
 /**
  * permitAll OAuth 콜백 2종이 <b>테넌트를 실제로 운반·복원하는가</b>를 검증한다(P2-f Task 5).
@@ -400,6 +404,65 @@ class OAuthCallbackTenantCarryTest extends IntegrationTestBase {
 
     assertThat(response.getStatusCode().value()).isEqualTo(200);
     assertThat(response.getBody()).contains("channel:'KAKAO',result:'connected'");
+  }
+
+  /**
+   * 토큰 교환이 실패하면 JSON 원문 대신 409 안내 페이지를 보이고 원래 화면에 failed 를 알린다(WD-2016) — 슬랙·카카오 모두. state 는 이미 소비돼
+   * 새로고침하면 400 안내만 보이고 다시 알리지 않는다.
+   */
+  @Test
+  void callback_tokenExchangeFailed_rendersFailurePageAndReportsFailed() {
+    var failure = new OAuthTokenExchangeException("invalid_client_secret");
+    when(slackOAuthService.completeAuthorization(anyString(), anyLong())).thenThrow(failure);
+    doThrow(failure).when(kakaoOAuthService).completeAuthorization(anyLong(), anyString());
+    String slackState = issueStateAs(ChannelType.SLACK);
+    String kakaoState = issueStateAs(ChannelType.KAKAO);
+
+    TenantContext.clear();
+    var slack = slackController.callback("auth-code", slackState, null);
+    var kakao = kakaoController.callback("auth-code", kakaoState, null);
+
+    assertFailurePage(slack, 409, "슬랙", "SLACK", "invalid_client_secret");
+    assertFailurePage(kakao, 409, "카카오", "KAKAO", "invalid_client_secret");
+    assertThat(TenantContext.get()).isNull();
+
+    for (var replay :
+        List.of(
+            slackController.callback("auth-code", slackState, null),
+            kakaoController.callback("auth-code", kakaoState, null))) {
+      assertThat(replay.getStatusCode().value()).isEqualTo(400);
+      assertThat(replay.getBody()).doesNotContain("BroadcastChannel");
+    }
+  }
+
+  /** 저장 단계의 예상 못 한 오류도 안내 페이지로 끝내되 500 이다. 예외 메시지는 화면에 싣지 않는다(WD-2016). */
+  @Test
+  void callback_unexpectedFailure_rendersFailurePageWith500() {
+    var failure = new RuntimeException("db detail");
+    when(slackOAuthService.completeAuthorization(anyString(), anyLong())).thenThrow(failure);
+    doThrow(failure).when(kakaoOAuthService).completeAuthorization(anyLong(), anyString());
+    String slackState = issueStateAs(ChannelType.SLACK);
+    String kakaoState = issueStateAs(ChannelType.KAKAO);
+
+    TenantContext.clear();
+    var slack = slackController.callback("auth-code", slackState, null);
+    var kakao = kakaoController.callback("auth-code", kakaoState, null);
+
+    assertFailurePage(slack, 500, "슬랙", "SLACK", "db detail");
+    assertFailurePage(kakao, 500, "카카오", "KAKAO", "db detail");
+    assertThat(TenantContext.get()).isNull();
+  }
+
+  /** 실패 안내 페이지의 공통 형태 — HTML, 일반 문구, failed 알림, 창은 닫지 않고 내부 사유(hidden)는 없다. */
+  private static void assertFailurePage(
+      ResponseEntity<String> response, int status, String name, String channel, String hidden) {
+    assertThat(response.getStatusCode().value()).isEqualTo(status);
+    assertThat(response.getHeaders().getContentType().toString()).startsWith("text/html");
+    assertThat(response.getBody())
+        .contains(name + " 연결을 완료하지 못했습니다. 이 창을 닫고 원래 화면에서 다시 시도해 주세요. 계속 실패하면 관리자에게 문의하세요.")
+        .contains("channel:'" + channel + "',result:'failed'")
+        .doesNotContain("window.close()")
+        .doesNotContain(hidden);
   }
 
   /**
