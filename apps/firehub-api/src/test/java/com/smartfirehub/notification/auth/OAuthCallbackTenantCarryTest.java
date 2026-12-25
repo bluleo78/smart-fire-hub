@@ -69,6 +69,10 @@ class OAuthCallbackTenantCarryTest extends IntegrationTestBase {
     tenantId = TenantRlsTestSupport.createActiveTenant(dsl, "oauth-carry");
     userId = TenantRlsTestSupport.insertUser(dsl, "oauthcarry");
     teamId = "T-CARRY-" + TenantRlsTestSupport.nextTenantId();
+    // 콜백이 연결 시점의 소속·권한을 다시 보므로(WD-2015), 성공 시험의 사용자는 ACTIVE 멤버이자 슬랙 설치 권한자여야 한다.
+    TenantRlsTestSupport.insertActiveMembership(dsl, userId, tenantId);
+    inTenantFixture(
+        tenantId, () -> TenantRlsTestSupport.grantPermission(dsl, userId, "notification:admin"));
     TenantContext.set(tenantId);
 
     // 컨트롤러를 손으로 조립한다(위 클래스 javadoc 참조). state 서비스는 실제 빈이다.
@@ -81,8 +85,8 @@ class OAuthCallbackTenantCarryTest extends IntegrationTestBase {
   @AfterEach
   void cleanupScratchFixtures() {
     inTenantFixture(tenantId, () -> TenantRlsTestSupport.deleteChannelCascade(dsl, tenantId));
-    // oauth_state 는 deleteTenants 가 이 테넌트 범위로 좁혀 함께 지운다.
-    TenantRlsTestSupport.deleteTenants(dsl, tenantId);
+    // oauth_state 는 이 안의 deleteTenants 가 이 테넌트 범위로 좁혀 함께 지운다.
+    TenantRlsTestSupport.deleteProvisionedTenantCascade(dsl, fixtureTransactionTemplate, tenantId);
     TenantRlsTestSupport.deleteUser(dsl, userId);
   }
 
@@ -210,6 +214,69 @@ class OAuthCallbackTenantCarryTest extends IntegrationTestBase {
     verify(slackOAuthService, never()).completeAuthorization(anyString(), anyLong());
     assertThat(stateService.consume(kakaoState)).isEmpty();
     assertThat(stateService.consume(slackState)).isEmpty();
+  }
+
+  /** 연결을 시작한 뒤 멤버십이 정지된 사용자의 콜백은 토큰 교환 전에 403 안내로 끝난다(WD-2015) — 카카오·슬랙 모두. 판정 뒤 컨텍스트는 남지 않는다. */
+  @Test
+  void callback_membershipSuspendedAfterIssue_rejectsWithoutWriting() {
+    String kakaoState = issueStateAs(ChannelType.KAKAO);
+    String slackState = issueStateAs(ChannelType.SLACK);
+    dsl.execute("update membership set status = 'SUSPENDED' where user_id = ?", userId);
+
+    TenantContext.clear();
+    var kakao = kakaoController.callback("auth-code", kakaoState, null);
+    var slack = slackController.callback("auth-code", slackState, null);
+
+    for (var response : java.util.List.of(kakao, slack)) {
+      assertThat(response.getStatusCode().value()).isEqualTo(403);
+      assertThat(response.getBody())
+          .contains("이 워크스페이스를 이용할 수 없는 상태라 연결할 수 없습니다")
+          .contains("result:'failed'")
+          .doesNotContain("window.close()");
+    }
+    assertThat(TenantContext.get()).isNull();
+    verify(kakaoOAuthService, never()).completeAuthorization(anyLong(), anyString());
+    verify(slackOAuthService, never()).completeAuthorization(anyString(), anyLong());
+    assertThat(stateService.consume(kakaoState)).isEmpty();
+    assertThat(stateService.consume(slackState)).isEmpty();
+  }
+
+  /** 연결을 시작한 뒤 관리 역할을 잃으면 슬랙 워크스페이스 설치는 거절된다(WD-2015). */
+  @Test
+  void slackCallback_adminRoleRevokedAfterIssue_rejectsWithoutWriting() {
+    String state = issueStateAs(ChannelType.SLACK);
+    revokeRoles();
+
+    TenantContext.clear();
+    var response = slackController.callback("auth-code", state, null);
+
+    assertThat(response.getStatusCode().value()).isEqualTo(403);
+    assertThat(response.getBody())
+        .contains("이 연결을 할 권한이 없습니다")
+        .contains("result:'failed'")
+        .doesNotContain("window.close()");
+    assertThat(TenantContext.get()).isNull();
+    verify(slackOAuthService, never()).completeAuthorization(anyString(), anyLong());
+    assertThat(stateService.consume(state)).isEmpty();
+  }
+
+  /** 카카오 연결은 본인 계정 연동이라 관리 권한이 없는 일반 멤버도 성공해야 한다(WD-2015). */
+  @Test
+  void kakaoCallback_memberWithoutAdminPermission_connects() {
+    String state = issueStateAs(ChannelType.KAKAO);
+    revokeRoles();
+
+    TenantContext.clear();
+    var response = kakaoController.callback("auth-code", state, null);
+
+    assertThat(response.getStatusCode().value()).isEqualTo(200);
+    assertThat(response.getBody()).contains("channel:'KAKAO',result:'connected'");
+    verify(kakaoOAuthService).completeAuthorization(userId, "auth-code");
+  }
+
+  /** 이 워크스페이스에서 사용자에게 준 역할을 모두 거둔다. */
+  private void revokeRoles() {
+    inTenantFixture(tenantId, () -> TenantRlsTestSupport.revokeRoles(dsl, userId));
   }
 
   /** 채널 타입이 어긋난 state 도 같은 fail-closed 경로다 — 소비는 되지만 진행하지 않는다. */

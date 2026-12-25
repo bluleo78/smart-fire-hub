@@ -2,6 +2,7 @@ package com.smartfirehub.notification.auth.controller;
 
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.OAuthStateService;
+import com.smartfirehub.notification.auth.OAuthStateService.ConnectionDenial;
 import java.nio.charset.StandardCharsets;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -68,13 +69,22 @@ final class OAuthCallbackPage {
   }
 
   /**
-   * 연결을 시작한 계정이 그사이 비활성화된 콜백 — 403. state 로 누구의 연결인지 확인됐으므로 원래 화면에 failed 를 알려 기다림을 끝내고, 까닭을 읽을 수
-   * 있게 창은 닫지 않는다(WD-2000 리뷰 후속).
+   * 연결을 시작한 뒤 계정·소속·권한을 잃은 사용자의 콜백 — 403. state 로 누구의 연결인지 확인됐으므로 원래 화면에 failed 를 알려 기다림을 끝내고, 까닭을
+   * 읽을 수 있게 창은 닫지 않는다(WD-2000 리뷰 후속, WD-2015).
+   *
+   * @param denial 거절 까닭 — 까닭마다 안내 문구가 다르다
    */
-  static ResponseEntity<String> accountDeactivated(ChannelType channel) {
+  static ResponseEntity<String> denied(ChannelType channel, ConnectionDenial denial) {
+    String message =
+        switch (denial) {
+          case ACCOUNT_DEACTIVATED -> "계정이 비활성화되어 연결할 수 없습니다. 운영자에게 문의하세요. 이 창은 닫아도 됩니다.";
+          case NOT_ACTIVE_MEMBER ->
+              "이 워크스페이스를 이용할 수 없는 상태라 연결할 수 없습니다. 워크스페이스 관리자나 운영자에게 문의하세요. 이 창은 닫아도 됩니다.";
+          case NO_PERMISSION -> "이 연결을 할 권한이 없습니다. 워크스페이스 관리자에게 권한을 요청하세요. 이 창은 닫아도 됩니다.";
+        };
     return ResponseEntity.status(HttpStatus.FORBIDDEN)
         .contentType(HTML)
-        .body(page(channel, "계정이 비활성화되어 연결할 수 없습니다. 운영자에게 문의하세요. 이 창은 닫아도 됩니다.", "failed", false));
+        .body(page(channel, message, "failed", false));
   }
 
   /** 화면 문구용 채널 이름. */

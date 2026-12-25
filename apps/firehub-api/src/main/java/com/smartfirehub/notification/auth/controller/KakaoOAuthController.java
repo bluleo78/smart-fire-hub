@@ -4,6 +4,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.KakaoOAuthService;
 import com.smartfirehub.notification.auth.OAuthStateService;
+import com.smartfirehub.notification.auth.OAuthStateService.ConnectionDenial;
 import com.smartfirehub.notification.repository.OAuthStateRepository.ConsumedState;
 import java.util.Map;
 import java.util.Optional;
@@ -67,7 +68,8 @@ public class KakaoOAuthController {
    * @param code Kakao에서 전달한 authorization_code (동의를 취소하면 없다)
    * @param state CSRF 방어용 state (OAuthStateService.issue로 발급)
    * @param error 제공자가 돌려보낸 오류 코드 (예: 동의 취소 access_denied) — 있으면 code 대신 온다
-   * @return 200 HTML (결과 알림·창 닫기 스크립트 포함) 또는 400 (유효하지 않은 state, code·state 누락), 403 (계정 비활성)
+   * @return 200 HTML (결과 알림·창 닫기 스크립트 포함) 또는 400 (유효하지 않은 state, code·state 누락), 403 (연결 시작 뒤 계정
+   *     비활성·워크스페이스 이용 불가)
    */
   @GetMapping("/callback")
   public ResponseEntity<String> callback(
@@ -94,8 +96,12 @@ public class KakaoOAuthController {
     }
 
     long userId = consumed.get().userId();
-    if (oAuthStateService.isAccountDeactivated(userId)) {
-      return OAuthCallbackPage.accountDeactivated(ChannelType.KAKAO);
+    // 공개 경로라 인터셉터의 확인을 받지 않는다. 연결을 시작한 뒤 소속을 잃었으면 토큰 교환 전에 거절한다(WD-2015).
+    // 카카오는 본인 계정 연동이라 요구 권한이 없다.
+    Optional<ConnectionDenial> denial =
+        oAuthStateService.findConnectionDenial(consumed.get(), null);
+    if (denial.isPresent()) {
+      return OAuthCallbackPage.denied(ChannelType.KAKAO, denial.get());
     }
 
     // 인증 필터를 거치지 않는 경로라 테넌트 컨텍스트가 없다. state 가 실어 온 테넌트(V106 [R7])로
