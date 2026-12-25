@@ -6,7 +6,7 @@
  * 이 시험은 그 되돌림의 저장 payload 를 실제 요청(MSW)으로 잡아 enabled=false·메트릭 유지를 고정한다.
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
-import { http, HttpResponse, type RequestHandler } from 'msw';
+import { delay, http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { UNSUPPORTED_CHANNEL_SAVE_MESSAGE } from '@/lib/validations/proactive-job';
@@ -517,6 +517,60 @@ describe('ProactiveJobDetailPage 실행 상태 줄 (WD-1550)', () => {
     expect(await screen.findByText('새 실행')).toBeInTheDocument();
     expect(failRead).toBe(false);
     expect(executed).toBe(1);
+  });
+
+  it('기준 읽기가 응답 없이 멈춰도 3초 뒤 실행 요청이 나간다', async () => {
+    let hangRead = false;
+    let executed = 0;
+    const job = jobWithLastRun();
+    const read = http.get(`${API}/proactive/jobs/1`, async () => {
+      if (hangRead) {
+        // 누른 직후의 첫 읽기(기준 읽기)만 응답하지 않는다
+        hangRead = false;
+        await delay('infinite');
+      }
+      return HttpResponse.json(job);
+    });
+    const execute = executeHandler(() => {
+      executed += 1;
+      return accepted();
+    });
+    const { user } = renderDetail(job, undefined, [read, execute]);
+    expect(await screen.findByText('실행 #5')).toBeInTheDocument();
+
+    hangRead = true;
+    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+
+    // setInterval 이 가짜라 waitFor 대신 직접 돈다 — 3초 제한 뒤 느린 환경까지 넉넉히 기다린다
+    const deadline = Date.now() + 10_000;
+    while (executed === 0 && Date.now() < deadline) {
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+    }
+    expect(executed).toBe(1);
+    // 캐시의 #5 를 기준으로 삼는다
+    expect(await screen.findByText('새 실행')).toBeInTheDocument();
+  }, 15_000);
+
+  it('실행 이력 탭을 연 채 실행하면 나중에 만들어진 새 실행도 표에 나온다', async () => {
+    const job = jobWithLastRun();
+    const rows = [run(5, 'COMPLETED')];
+    const list = http.get(`${API}/proactive/jobs/1/executions`, () => HttpResponse.json(rows));
+    const { user, queryClient } = renderDetail(job, undefined, [list, executeHandler(accepted)]);
+    await user.click(await screen.findByRole('tab', { name: '실행 이력' }));
+    const panel = within(await screen.findByRole('tabpanel', { name: '실행 이력' }));
+    const rowLink = (id: number) => panel.queryAllByRole('link').find((a) => a.getAttribute('href')?.endsWith(`/executions/${id}`));
+
+    // 요청 직후의 재조회 때는 실행 행이 아직 없다
+    await pressExecute(user);
+    await settle(queryClient);
+    expect(rowLink(5)).toBeDefined();
+    expect(rowLink(6)).toBeUndefined();
+
+    rows.unshift(run(6));
+    job.lastExecution = run(6);
+    await nextPoll();
+
+    await waitFor(() => expect(rowLink(6)).toBeDefined());
   });
 
   it('새 실행이 끝내 생기지 않으면 10분 뒤 마지막 실행으로 돌아간다', async () => {

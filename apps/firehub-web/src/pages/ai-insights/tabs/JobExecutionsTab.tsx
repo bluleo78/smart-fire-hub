@@ -2,7 +2,7 @@
  * JobExecutionsTab — 실행 이력 목록 탭.
  *
  * 행 클릭 시 실행 상세 페이지(/ai-insights/jobs/:jobId/executions/:id)로 이동한다.
- * RUNNING 상태의 실행이 있으면 5초 간격으로 자동 폴링한다.
+ * 진행 중(PENDING·RUNNING)인 실행이 있으면 5초 간격으로 자동 폴링한다.
  */
 import { Loader2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/table';
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
-import { useJobExecutions } from '@/hooks/queries/useProactiveMessages';
+import { isInFlightStatus, useJobExecutions } from '@/hooks/queries/useProactiveMessages';
 import { useLoadMoreAnnounce } from '@/hooks/useLoadMoreAnnounce';
 import { useLoadMoreLimit } from '@/hooks/useLoadMoreLimit';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
@@ -52,7 +52,7 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
   const navigate = useNavigate();
   const { limit, loadMore, pending, failed, failure, settle } = useLoadMoreLimit();
 
-  // RUNNING 상태 실행이 있으면 5초 폴링, 아니면 비활성화 — state 없이 직접 유도
+  // 진행 중(PENDING·RUNNING) 실행이 있으면 5초 폴링, 아니면 비활성화 — state 없이 직접 유도
   const {
     data: executionsData,
     isLoading,
@@ -68,7 +68,7 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
     {
       refetchInterval: (query) => {
         const data = query.state.data as typeof executions | undefined;
-        return data?.some((e) => e.status === 'RUNNING') ? 5000 : false;
+        return data?.some((e) => isInFlightStatus(e.status)) ? 5000 : false;
       },
     },
   );
@@ -143,11 +143,14 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
                           Enter 로 열린다. 클릭은 행 onClick 과 겹쳐 두 번 이동하지 않게 번지지 않게 막는다. */}
                       <Link
                         to={`/ai-insights/jobs/${jobId}/executions/${exec.id}`}
+                        // 시작 전이면 글자가 「-」뿐이라 링크 이름을 따로 준다 (WD-2009)
+                        aria-label={exec.startedAt ? undefined : `실행 #${exec.id} 상세`}
                         className="rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {/* 브라우저 시간대가 아니라 작업 시간대+약어로 — 개요 「마지막 실행」과 같은 표기(WD-1101) */}
-                        {formatInstantInZone(exec.startedAt, timezone)} ({timeAgo(exec.startedAt)})
+                        {formatInstantInZone(exec.startedAt, timezone)}
+                        {exec.startedAt && ` (${timeAgo(exec.startedAt)})`}
                       </Link>
                       {/* 리포트 등급 배지(WD-198) — 실행 동안 읽은 데이터셋의 최고 등급.
                           목록 칸이라 말줄임 + title(WD-658), 상한은 데이터셋 목록과 같게 둬 시작 시각 링크 폭을 남긴다 (WD-864) */}
@@ -169,7 +172,7 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
                   </TableCell>
                   <TableCell className="text-sm text-center">
                     {exec.completedAt ? formatDuration(exec.startedAt, exec.completedAt) : (
-                      exec.status === 'RUNNING' ? (
+                      isInFlightStatus(exec.status) ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin inline" />
                       ) : '-'
                     )}

@@ -1,5 +1,5 @@
 import { keepPreviousData, type QueryClient, skipToken, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import type {
   CreateProactiveJobRequest,
@@ -103,6 +103,9 @@ export function useCanAdminProactive() {
 /** 실행 중 폴링 간격 — 실행 이력 탭(JobExecutionsTab)과 같은 5초. */
 const RUN_POLL_MS = 5000;
 
+/** 「지금 실행」 직전 기준 읽기의 시간 제한 — 이 조회가 응답 없이 멈춰도 실행 요청은 나가야 한다(WD-2009) */
+const BASELINE_READ_TIMEOUT_MS = 3000;
+
 /**
  * 최근 실행이 아직 끝나지 않았는가.
  *
@@ -114,7 +117,7 @@ function isRunInFlight(job: ProactiveJob): boolean {
 }
 
 /** PENDING 도 진행 중이다 — 행이 막 만들어진 순간에 읽으면 「대기」에 멈춘다(WD-2009) */
-function isInFlightStatus(status: ProactiveJobExecution['status'] | undefined): boolean {
+export function isInFlightStatus(status: ProactiveJobExecution['status'] | undefined): boolean {
   return status === 'PENDING' || status === 'RUNNING';
 }
 
@@ -126,6 +129,24 @@ function isInFlightStatus(status: ProactiveJobExecution['status'] | undefined): 
 export function isAwaitingRun(job: ProactiveJob, afterId: number | null | undefined): boolean {
   if (afterId === undefined) return false;
   return (job.lastExecution?.id ?? 0) <= (afterId ?? 0);
+}
+
+/**
+ * 작업의 마지막 실행이 새 실행으로 바뀌면 그 작업의 실행 이력 목록을 다시 읽게 한다 (WD-2009).
+ * 「지금 실행」 직후의 무효화는 실행 행이 만들어지기 전일 수 있어, 그것만으로는 새 실행이 이력 표에 나오지 않는다.
+ * lastExecutionId 는 작업을 읽기 전이면 undefined, 실행이 없으면 null 이다 — 처음 읽은 값은 바뀐 것으로 세지 않는다.
+ */
+export function useRefreshExecutionsOnNewRun(jobId: number, lastExecutionId: number | null | undefined) {
+  const queryClient = useQueryClient();
+  const seenRef = useRef<{ jobId: number; id: number | null } | null>(null);
+  useEffect(() => {
+    if (lastExecutionId === undefined) return;
+    const seen = seenRef.current;
+    seenRef.current = { jobId, id: lastExecutionId };
+    if (seen?.jobId === jobId && seen.id !== lastExecutionId) {
+      queryClient.invalidateQueries({ queryKey: KEYS.executionListPrefix(jobId) });
+    }
+  }, [queryClient, jobId, lastExecutionId]);
 }
 
 /**
@@ -404,9 +425,9 @@ export function useExecuteProactiveJob(options?: { readBaseline?: boolean }) {
     mutationFn: async (id: number) => {
       let previousExecutionId: number | null = null;
       if (options?.readBaseline) {
-        // 캐시에 쓰지 않고 읽기만 한다 — 화면 갱신은 아래 무효화 재조회가 맡는다
+        // 캐시에 쓰지 않고 읽기만 한다 — 화면 갱신은 아래 무효화 재조회가 맡는다. 실패하거나 시간 제한을 넘으면 캐시 값을 기준으로 쓴다
         const job = await proactiveApi
-          .getJob(id)
+          .getJob(id, { signal: AbortSignal.timeout(BASELINE_READ_TIMEOUT_MS) })
           .then((r) => r.data)
           .catch(() => queryClient.getQueryData<ProactiveJob>(KEYS.job(id)));
         previousExecutionId = job?.lastExecution?.id ?? null;
