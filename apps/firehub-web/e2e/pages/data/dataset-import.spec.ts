@@ -292,22 +292,27 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
     await expect(heading).toBeFocused();
   });
 
-  test('WD-1995 빈 시트에는 제목이 없어 2단계 진입 포커스가 시트 선택 상자로 간다', async ({
-    authenticatedPage: page,
-  }) => {
+  /**
+   * 시트 두 장(first·second)짜리 엑셀을 올린다 (WD-1995). 처음 올릴 때는 요청에 시트 이름이 없고 서버가 첫 시트를 주므로,
+   * 요청 본문에 둘째 시트 이름이 있을 때만 둘째 응답을 준다.
+   */
+  async function uploadTwoSheets(
+    page: import('@playwright/test').Page,
+    first: { name: string; preview: object },
+    second: { name: string; preview: object },
+  ) {
     await setupImportMocks(page);
-    const sheets = [
-      { name: '빈 시트', hidden: false },
-      { name: '데이터', hidden: false },
-    ];
-    const empty = { fileHeaders: [], sampleRows: [], suggestedMappings: [], totalRows: 0, sheetName: '빈 시트', sheets };
-    const filled = { ...createPreviewResponse(), sheetName: '데이터', sheets };
-    // 요청 본문의 시트 이름으로 응답을 고른다 — 처음 올릴 때는 시트 이름이 없고 서버가 첫 시트를 준다
+    const sheets = [first, second].map(({ name }) => ({ name, hidden: false }));
     await page.route(
       (url) => url.pathname === `/api/v1/datasets/${DATASET_ID}/imports/preview`,
       (route) => {
-        const wantsData = (route.request().postDataBuffer()?.toString('utf8') ?? '').includes('데이터');
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(wantsData ? filled : empty) });
+        const wantsSecond = (route.request().postDataBuffer()?.toString('utf8') ?? '').includes(second.name);
+        const { name, preview } = wantsSecond ? second : first;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ...preview, sheetName: name, sheets }),
+        });
       },
     );
 
@@ -318,9 +323,18 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
     await dialog
       .locator('input[type="file"]')
       .setInputFiles({ name: 'sheets.xlsx', mimeType: XLSX_TYPE, buffer: Buffer.from('xlsx') });
+    return { dialog, select: dialog.getByRole('combobox', { name: '가져올 시트' }) };
+  }
 
+  test('WD-1995 빈 시트에는 제목이 없어 2단계 진입 포커스가 시트 선택 상자로 간다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { dialog, select } = await uploadTwoSheets(
+      page,
+      { name: '빈 시트', preview: { fileHeaders: [], sampleRows: [], suggestedMappings: [], totalRows: 0 } },
+      { name: '데이터', preview: createPreviewResponse() },
+    );
     const banner = dialog.getByText('이 시트에서 가져올 데이터를 찾지 못했습니다');
-    const select = dialog.getByRole('combobox', { name: '가져올 시트' });
     await expect(banner).toBeVisible();
     await expect(select).toBeFocused();
 
@@ -328,6 +342,32 @@ test.describe('임포트 다이얼로그 접근성 — 초점 (#330 WD-949)', { 
     await page.getByRole('option', { name: '데이터' }).click();
     await expect(dialog.getByRole('heading', { name: '컬럼 매핑' })).toBeFocused();
     await expect(banner).toBeHidden();
+  });
+
+  test('WD-1995 내용 있는 시트끼리 바꾸면 포커스가 시트 선택 상자로 돌아오고, 검증은 포커스를 거기로 끌어가지 않는다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { dialog, select } = await uploadTwoSheets(
+      page,
+      { name: '일월', preview: createPreviewResponse() },
+      { name: '이월', preview: createPreviewResponse() },
+    );
+    await mockApi(page, 'POST', `/api/v1/datasets/${DATASET_ID}/imports/validate`, {
+      sampleSize: 2, validRows: 2, errorRows: 0, sampled: true, errors: [],
+    });
+    await expect(dialog.getByRole('heading', { name: '컬럼 매핑' })).toBeFocused();
+
+    await select.click();
+    await page.getByRole('option', { name: '이월' }).click();
+    // 다시 받는 동안 상자가 잠겨 포커스가 대화상자 틀로 밀려난다 — 끝나면 상자로 돌아와야 한다
+    await expect(select).toHaveText('이월');
+    await expect(select).toBeFocused();
+
+    // 검증도 상자를 잠갔다 풀지만, 끝난 뒤 포커스를 맨 위 상자로 끌어가면 보던 검증 결과에서 멀어진다
+    await dialog.getByRole('button', { name: '검증' }).click();
+    await expect(dialog.getByText(/샘플 2행 검사 결과/)).toBeVisible();
+    await expect(select).toBeEnabled();
+    await expect(select).not.toBeFocused();
   });
 
   test('WD-949 고대비: 「컬럼 매핑」 제목(tabindex=-1)은 바깥 outline 이라 글자를 덮지 않는다', async ({
