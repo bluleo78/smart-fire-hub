@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, ChevronDown, MoreHorizontal } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 
+import { PendingButton } from '../../../components/PendingButton';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import {
@@ -162,24 +163,26 @@ export function SecurityLevelRow({
           사용량 문구만 12px 까지 눌려 한 글자씩 세로로 쪼개지고, 남는 넘침이 메뉴 버튼을 카드 밖으로 밀었다. */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
         {/* WD-902: 위로·아래로·펼치기·메뉴 아이콘 버튼은 클릭 대상을 size="icon-sm"(32×32) 변형으로 둔다 — 기존 28×28 은 터치·포인터로 맞히기 작았다. */}
-        <Button
+        {/* WD-1973: 끝에 닿아도 disabled 로 끄지 않는다 — 키보드로 옮기던 누른 버튼의 초점이 body 로 떨어진다. 반대쪽
+            버튼으로 초점을 옮기지도 않는다 — Enter 를 한 번 더 누르면 방금 옮긴 것이 되돌아간다. */}
+        <PendingButton
           variant="ghost"
           size="icon-sm"
           aria-label={`${level.name} 위로`}
-          disabled={isFirst}
+          pending={isFirst}
           onClick={onMoveUp}
         >
           <ArrowUp className="h-4 w-4" />
-        </Button>
-        <Button
+        </PendingButton>
+        <PendingButton
           variant="ghost"
           size="icon-sm"
           aria-label={`${level.name} 아래로`}
-          disabled={isLast}
+          pending={isLast}
           onClick={onMoveDown}
         >
           <ArrowDown className="h-4 w-4" />
-        </Button>
+        </PendingButton>
         {/* WD-861: 긴 이름은 자기 줄 폭에 묶여 말줄임한다(전체 이름은 title, 펼친 이름 입력란에도 그대로). */}
         <SecurityLevelBadge level={level} truncate />
         {level.isDefault && <Badge variant="outline">기본</Badge>}

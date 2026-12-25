@@ -58,13 +58,17 @@ function securityServer(opts: { levels?: ReturnType<typeof createLevels>; usage?
 
 type Server = ReturnType<typeof securityServer>;
 
-/** 데이터 보안 탭을 열고 등급 행 4개가 그려질 때까지 기다린다 */
-async function openSecurity(server: Server, extra: RequestHandler[] = []) {
+/** 데이터 보안 탭을 열고 등급 행(기본 4개)이 그려질 때까지 기다린다 */
+async function openSecurity(server: Server, extra: RequestHandler[] = [], rowCount = 4) {
   const view = renderSettings({ handlers: [...extra, ...server.handlers] });
   await view.user.click(await screen.findByRole('tab', { name: '데이터 보안' }, LOAD));
-  await waitFor(() => expect(screen.getAllByTestId('security-level-row')).toHaveLength(4), LOAD);
+  await waitFor(() => expect(screen.getAllByTestId('security-level-row')).toHaveLength(rowCount), LOAD);
   return view;
 }
+
+/** 화면에 보이는 순서대로 등급 이름(행의 배지 글자)을 읽는다 */
+const levelOrder = () =>
+  screen.getAllByTestId('security-level-row').map((row) => within(row).getByTestId('security-level-badge').textContent);
 
 const deleteDialog = (name: string) => screen.findByRole('dialog', { name: `'${name}' 등급 삭제` });
 
@@ -149,6 +153,42 @@ describe('설정 데이터 보안 — 정책 수정·허용 목록·순서', () 
     const dialog = await screen.findByRole('alertdialog', {}, LOAD);
     expect(dialog).toHaveTextContent('역할 기준 데이터셋 수 변화입니다.');
     expect(dialog).toHaveTextContent('사용자 개별 허용은 포함하지 않습니다.');
+  });
+
+  // WD-1973: disabled 는 누른 버튼의 초점을 body 로 떨어뜨린다 — 끝에서는 aria-disabled 로만 잠근다.
+  it('맨 위·맨 아래에 닿은 이동 버튼은 disabled 가 아니라 aria-disabled 로 잠기고, 눌러도 순서가 그대로다 (WD-1973)', async () => {
+    const view = await openSecurity(securityServer());
+    const up = screen.getByRole('button', { name: '민감 위로' });
+    await view.user.click(up);
+    await view.user.click(up);
+    expect(levelOrder()).toEqual(['민감', '공개', '내부', '기밀']);
+    expect(up).toHaveAttribute('aria-disabled', 'true');
+    expect(up).not.toBeDisabled();
+    await view.user.click(up);
+    expect(levelOrder()).toEqual(['민감', '공개', '내부', '기밀']);
+
+    // 반대 방향으로 되돌리면 잠금이 풀린다
+    await view.user.click(screen.getByRole('button', { name: '민감 아래로' }));
+    expect(levelOrder()).toEqual(['공개', '민감', '내부', '기밀']);
+    expect(screen.getByRole('button', { name: '민감 위로' })).not.toHaveAttribute('aria-disabled');
+
+    const down = screen.getByRole('button', { name: '기밀 아래로' });
+    expect(down).toHaveAttribute('aria-disabled', 'true');
+    expect(down).not.toBeDisabled();
+    await view.user.click(down);
+    expect(levelOrder()).toEqual(['공개', '민감', '내부', '기밀']);
+  });
+
+  it('등급이 하나면 두 이동 버튼이 모두 잠기고 눌러도 안내가 뜨지 않는다 (WD-1973)', async () => {
+    const view = await openSecurity(securityServer({ levels: createLevels().slice(0, 1) }), [], 1);
+    for (const name of ['공개 위로', '공개 아래로']) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      expect(button).not.toBeDisabled();
+      await view.user.click(button);
+    }
+    expect(levelOrder()).toEqual(['공개']);
+    expect(screen.queryByText('저장되지 않은 순서 변경')).toBeNull();
   });
 });
 

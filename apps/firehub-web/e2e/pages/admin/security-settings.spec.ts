@@ -129,6 +129,54 @@ test.describe('설정 › 데이터 보안', () => {
     }
   });
 
+  /**
+   * WD-1973: 키보드로 등급을 끝까지 옮기면 누른 버튼이 잠기는데, `disabled` 로 잠그면 실제 브라우저가 초점을 body 로 떨어뜨린다.
+   * jsdom 은 이 동작을 흉내 내지 않아 브라우저에서만 확인할 수 있다.
+   */
+  test('보안 등급을 키보드로 맨 위·맨 아래까지 옮겨도 초점이 누른 버튼에 남는다 (WD-1973)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await openTab(page);
+    const rows = page.getByTestId('security-level-row');
+    await expect(rows).toContainText(['공개', '내부', '민감', '기밀']);
+    const up = page.getByRole('button', { name: '기밀 위로' });
+    const down = page.getByRole('button', { name: '기밀 아래로' });
+    const unsaved = page.getByText('저장되지 않은 순서 변경');
+
+    // 「위로」 3번 — 매번 한 칸씩 올라가고 초점은 누른 버튼에 남는다.
+    await up.focus();
+    for (const order of [
+      ['공개', '내부', '기밀', '민감'],
+      ['공개', '기밀', '내부', '민감'],
+      ['기밀', '공개', '내부', '민감'],
+    ]) {
+      await page.keyboard.press('Enter');
+      await expect(rows).toContainText(order);
+      await expect(up).toBeFocused();
+    }
+    await expect(up).toHaveAttribute('aria-disabled', 'true');
+    await expect(unsaved).toBeVisible();
+
+    // 끝에 닿은 버튼에서 한 번 더 눌러도 순서와 초점이 그대로다.
+    await page.keyboard.press('Enter');
+    await expect(rows).toContainText(['기밀', '공개', '내부', '민감']);
+    await expect(up).toBeFocused();
+
+    // 「아래로」 3번으로 원래 순서에 돌려놓는다 — 안내가 사라져도 초점은 버튼에 남는다.
+    await page.keyboard.press('Tab');
+    await expect(down).toBeFocused();
+    for (const order of [
+      ['공개', '기밀', '내부', '민감'],
+      ['공개', '내부', '기밀', '민감'],
+      ['공개', '내부', '민감', '기밀'],
+    ]) {
+      await page.keyboard.press('Enter');
+      await expect(rows).toContainText(order);
+      await expect(down).toBeFocused();
+    }
+    await expect(unsaved).toBeHidden();
+    await expect(down).toHaveAttribute('aria-disabled', 'true');
+    await expect(down).toBeFocused();
+  });
+
   /** WD-902: 등급 행의 위로·아래로·펼치기·메뉴 아이콘 버튼은 클릭 대상이 28×28 이라 작았다 — 모두 32×32 이상이어야 한다. */
   test('등급 행의 위로·아래로·펼치기·메뉴 버튼이 모두 32×32 이상 (WD-902)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
