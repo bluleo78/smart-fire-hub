@@ -1181,20 +1181,14 @@ describe('지우는 중인 작업의 「워크스페이스 전체」 행 (WD-191
   /** 지우는 작업 1 행만 잠겨 있고, 응답을 풀어 실패하면 다시 눌리는지 본다 */
   async function expectRowLockedUntilFailure(release: () => void) {
     await screen.findByTestId('workspace-job-1');
-    // 「끄기」는 초점을 지키려 aria-disabled 로, 「삭제」는 disabled 로 잠근다 (WD-1925)
-    const [disable, remove] = adminButtons(SOURCE_NAME);
-    expect(disable).toHaveAttribute('aria-disabled', 'true');
-    expect(remove).toBeDisabled();
-    const [otherDisable, otherRemove] = adminButtons('남의 작업');
-    expect(otherDisable).not.toHaveAttribute('aria-disabled');
-    expect(otherRemove).toBeEnabled();
+    // 두 버튼 모두 초점을 지키려 disabled 가 아니라 aria-disabled 로 잠근다 (WD-1925)
+    for (const button of adminButtons(SOURCE_NAME)) expect(button).toHaveAttribute('aria-disabled', 'true');
+    for (const button of adminButtons('남의 작업')) expect(button).not.toHaveAttribute('aria-disabled');
 
     release();
 
     await waitFor(() => {
-      const [disableAfter, removeAfter] = adminButtons(SOURCE_NAME);
-      expect(disableAfter).not.toHaveAttribute('aria-disabled');
-      expect(removeAfter).toBeEnabled();
+      for (const button of adminButtons(SOURCE_NAME)) expect(button).not.toHaveAttribute('aria-disabled');
     });
   }
 
@@ -1264,6 +1258,27 @@ describe('「워크스페이스 전체」에서 끄는 중이거나 막 끈 작�
     await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
     await view.user.click(button);
     await waitFor(() => expect(disable.calls).toHaveLength(2));
+  });
+
+  it('한 작업을 끄는 동안에도 다른 행을 끌 수 있다', async () => {
+    const other = holdRequest('post', '/proactive/admin/jobs/9/disable', failure);
+    const { release, ...disable } = holdRequest('post', disableAction.path, failure);
+    const view = await openSource([disable.handler, other.handler, workspaceList()], LIST_PATH, PROACTIVE_ADMIN);
+    await openWorkspaceTab(view);
+    await view.user.click(rowButton(SOURCE_NAME, '끄기'));
+    await waitFor(() => expect(rowButton(SOURCE_NAME, '끄기')).toHaveAttribute('aria-disabled', 'true'));
+
+    // 다른 행은 잠기지 않고, 누르면 그 작업의 요청이 나간다 (WD-1925)
+    expect(rowButton('남의 작업', '끄기')).not.toHaveAttribute('aria-disabled');
+    await view.user.click(rowButton('남의 작업', '끄기'));
+    await waitFor(() => expect(other.calls).toHaveLength(1));
+    expect(disable.calls).toHaveLength(1);
+
+    release();
+    other.release();
+    await waitFor(() => {
+      for (const name of [SOURCE_NAME, '남의 작업']) expect(rowButton(name, '끄기')).not.toHaveAttribute('aria-disabled');
+    });
   });
 
   it('끄기가 성공하면 목록을 다시 읽기 전에 「비활성」이 되고 「끄기」가 사라진다', async () => {

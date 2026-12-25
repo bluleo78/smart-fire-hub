@@ -1,10 +1,9 @@
-import { memo, type RefCallback, useCallback } from 'react';
+import { memo, type RefCallback, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 
 import type { ProactiveJobAdminSummary } from '@/api/proactive';
 import { PendingButton } from '@/components/PendingButton';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import {
   Table,
@@ -56,7 +55,7 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
   deletePending,
   onDisable,
   onDelete,
-  disableButtonRef,
+  actionButtonRef,
 }: {
   job: ProactiveJobAdminSummary;
   /** 1분마다 바뀌는 지금 시각 — useMinuteNow 가 같은 분 안에서 같은 참조를 주는 Date 라 memo 가 유지된다 */
@@ -65,11 +64,21 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
   deletePending: boolean;
   onDisable: (job: ProactiveJobAdminSummary) => void;
   onDelete: (job: ProactiveJobAdminSummary) => void;
-  /** 「끄기」가 사라지며 초점을 잃으면 표로 옮기는 ref — 참조가 고정돼 memo 를 깨지 않는다 (WD-1925) */
-  disableButtonRef: RefCallback<HTMLButtonElement>;
+  /** 「끄기」·「삭제」가 사라지며 초점을 잃으면 표로 옮기는 ref — 참조가 고정돼 memo 를 깨지 않는다 (WD-1925) */
+  actionButtonRef: RefCallback<HTMLButtonElement>;
 }) {
+  const rowRef = useRef<HTMLTableRowElement>(null);
+  // 삭제 응답이 빠르면 확인 창이 닫히기 전에 행이 창째로 사라져, 버튼의 actionButtonRef 가 아니라 창의 복귀(restoreFocusRef)가 초점을 옮긴다 (WD-1925)
+  const tableRef = useRef<HTMLTableElement>(null);
+  const confirmDelete = () => {
+    // 행이 사라진 뒤에는 표를 찾을 수 없어 확정할 때 잡아 둔다. 표는 평소 초점을 받지 못하므로 받을 수 있게 하고,
+    // 표를 마우스로 누르면 useListRetryFocus 가 다시 뗀다
+    tableRef.current = rowRef.current?.closest('table') ?? null;
+    tableRef.current?.setAttribute('tabindex', '-1');
+    onDelete(job);
+  };
   return (
-    <TableRow data-testid={`workspace-job-${job.id}`}>
+    <TableRow ref={rowRef} data-testid={`workspace-job-${job.id}`}>
       {/* 긴 작업명이 칸을 늘려 활성·끄기 칸을 화면 밖으로 밀지 않도록 셀 폭을 따라 말줄임한다 —
           전체 이름은 title 툴팁으로 본다 (WD-558, 내 작업 목록과 같은 패턴) */}
       <TableCell className="font-medium max-w-0 min-w-[180px]">
@@ -110,7 +119,7 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
           {/* 잠금은 disabled 가 아니라 aria-disabled — 누른 버튼의 초점이 body 로 떨어지지 않게 (WD-1925) */}
           {job.enabled && (
             <PendingButton
-              ref={disableButtonRef}
+              ref={actionButtonRef}
               size="sm"
               variant="outline"
               aria-label={`${job.name} 끄기`}
@@ -124,17 +133,19 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
             entityName="스마트 작업"
             itemName={job.name}
             extraDetail={job.ownerName ? `작성자: ${job.ownerName}` : undefined}
-            onConfirm={() => onDelete(job)}
+            onConfirm={confirmDelete}
+            restoreFocusRef={tableRef}
             trigger={
-              <Button
+              <PendingButton
+                ref={actionButtonRef}
                 size="sm"
                 variant="ghost"
                 className="text-destructive"
                 aria-label={`${job.name} 삭제`}
-                disabled={deletePending}
+                pending={deletePending}
               >
                 삭제
-              </Button>
+              </PendingButton>
             }
           />
         </div>
@@ -169,7 +180,7 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
   const { waiting, offline } = useOfflinePaused({ data: jobsData, isPaused });
   // 보던 행을 둔 채 재조회가 실패하면 「내 작업」 목록처럼 표 위 배너로 알린다 — 배너의 「다시 시도」와 초점은 훅이 맡는다 (WD-1918)
   // 보이는 행이 없는 실패는 표 안 실패 행의 「다시 시도」(retryAction)로 다시 조회한다 (WD-1925)
-  // 「끄기」는 성공하면 버튼이 사라지므로 tableActionRef 로 초점을 표에 남긴다 (WD-1925)
+  // 「끄기」는 성공하면 버튼이, 「삭제」는 행이 사라지므로 tableActionRef 로 초점을 표에 남긴다 (WD-1925)
   const { tableProps, retryAction, staleBanner, tableActionRef } = useListRetryFocus({
     isPending,
     isError,
@@ -271,11 +282,12 @@ export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {})
                   key={job.id}
                   job={job}
                   now={now}
-                  disablePending={disableMutation.isPending || disablingIds.includes(job.id) || deletingIds.includes(job.id)}
+                  // 끄는 중인 그 행만 잠근다 — disableMutation.isPending 을 더하면 다른 행의 누름까지 안내 없이 무시된다 (WD-1925)
+                  disablePending={disablingIds.includes(job.id) || deletingIds.includes(job.id)}
                   deletePending={deleteMutation.isPending || deletingIds.includes(job.id)}
                   onDisable={handleDisable}
                   onDelete={handleDelete}
-                  disableButtonRef={tableActionRef}
+                  actionButtonRef={tableActionRef}
                 />
               ))
             ) : (
