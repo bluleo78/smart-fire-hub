@@ -721,13 +721,22 @@ export default function JobOverviewTab({
               // 조회가 실패해 목록이 없을 때도 같은 까닭으로 비활성(WD-1321 리뷰 후속)
               disabled={templatesPaused.offline || templatesPaused.waiting || !!templatesLoadError}
             >
-              <SelectTrigger id="job-template">
+              {/* 긴 양식 이름(최대 200자)이 칸을 폼 밖으로 늘리지 않게 폼 폭에서 멈추고 「…」로 자른다(WD-1991).
+                  공용 칸의 값은 flex 라 text-overflow 가 듣지 않아 여기서 block 으로 바꾼다 */}
+              <SelectTrigger
+                id="job-template"
+                // 잘리면 이름 끝의 「(복사본 2)」 같은 구분이 안 보여, 마우스를 올려 전체 이름을 볼 수 있게 한다
+                title={templates.find((t) => t.id === watch('templateId'))?.name}
+                className="max-w-full *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
+              >
                 <SelectValue placeholder="리포트 양식 선택 (없으면 기본)" />
               </SelectTrigger>
-              <SelectContent>
+              {/* 펼친 목록도 긴 이름만큼 넓어져 화면 밖으로 나가지 않게 폼 폭(max-w-2xl)·화면 폭 중 좁은 쪽에서 멈춘다.
+                  고르기 전에 이름을 끝까지 읽을 수 있도록 목록에서는 자르지 않고 줄바꿈한다(WD-1991) */}
+              <SelectContent className="max-w-[min(42rem,calc(100vw-1.25rem))]">
                 <SelectItem value="none">기본 (선택 안 함)</SelectItem>
                 {templates.map((t) => (
-                  <SelectItem key={t.id} value={String(t.id)}>
+                  <SelectItem key={t.id} value={String(t.id)} className="wrap-anywhere">
                     {t.name}{t.builtin && ' (기본)'}
                   </SelectItem>
                 ))}

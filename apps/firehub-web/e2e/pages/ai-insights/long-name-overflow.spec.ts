@@ -7,7 +7,7 @@ import {
 } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { expectDialogContained, expectWrapped } from '../../fixtures/long-name-layout';
+import { expectDialogContained, expectWithin, expectWrapped } from '../../fixtures/long-name-layout';
 import { grantPipelinePermissions, mockPipelineDeleteImpact, setupPipelineMocks } from '../../fixtures/pipeline.fixture';
 
 /**
@@ -135,4 +135,66 @@ test.describe('긴 이름 넘침 (WD-632)', { tag: '@layout' }, () => {
     expect(buttonBox).not.toBeNull();
     expect(Math.abs(buttonBox!.y - itemBox!.y)).toBeLessThanOrEqual(2);
   });
+
+  // 카드 칸 폭이 가장 좁은 데스크톱 3칸 격자와 한 칸짜리 휴대폰 폭에서 모두 본다(WD-1991 리뷰 후속)
+  for (const width of [VIEWPORT_WIDTH, 390]) {
+    test(`양식 목록 — 200자 양식 이름이 기본·커스텀 카드 안에서 줄바꿈된다 (${width}px)`, async ({ authenticatedPage: page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await mockProactivePermissions(page);
+      const builtinName = `B${LONG_TEMPLATE_NAME.slice(1)}`;
+      await mockApi(page, 'GET', '/api/v1/proactive/templates', [
+        createTemplate({ id: 1, name: builtinName, builtin: true }),
+        createTemplate({ id: 67, name: LONG_TEMPLATE_NAME, builtin: false }),
+      ]);
+      await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+
+      await page.goto('/ai-insights/templates');
+      const linkOf = (name: string) => page.getByRole('link', { name, exact: true });
+      const cardOf = (name: string) => page.locator('[data-slot="card"]').filter({ has: linkOf(name) });
+      for (const name of [builtinName, LONG_TEMPLATE_NAME]) {
+        const link = linkOf(name);
+        const card = cardOf(name);
+        await expect(link).toBeVisible({ timeout: 10000 });
+        await expectWrapped(link);
+        await expectWithin(link, card);
+        // 배지·설명까지 카드 밖으로 밀리지 않는다
+        await expectWrapped(card);
+      }
+      // 기본 양식의 「기본」 배지도 이름에 밀려 카드 밖으로 나가지 않는다
+      const builtinCard = cardOf(builtinName);
+      await expectWithin(builtinCard.getByText('기본', { exact: true }), builtinCard);
+    });
+
+    test(`작업 만들기 — 양식 선택 칸이 200자 이름을 골라도 폼 폭 안에서 말줄임된다 (${width}px)`, async ({ authenticatedPage: page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await mockProactivePermissions(page);
+      await setupJobListMocks(page);
+      await mockApi(page, 'GET', '/api/v1/proactive/templates', [
+        createTemplate({ id: 67, name: LONG_TEMPLATE_NAME, builtin: false }),
+      ]);
+
+      await page.goto('/ai-insights/jobs/new');
+      const trigger = page.locator('#job-template');
+      await expect(trigger).toBeEnabled({ timeout: 10000 });
+      await trigger.click();
+      // 펼친 목록도 화면 안에 있고, 이름은 자르지 않고 줄바꿈해 끝까지 읽힌다
+      const option = page.getByRole('option', { name: LONG_TEMPLATE_NAME });
+      await expect(option).toBeVisible();
+      await expectWithin(page.getByRole('listbox'), page.locator('body'));
+      await expectWrapped(option);
+      await option.click();
+      await expect(trigger).toContainText(LONG_TEMPLATE_NAME);
+
+      // 잘린 이름은 툴팁(title)으로 끝까지 볼 수 있다
+      await expect(trigger).toHaveAttribute('title', LONG_TEMPLATE_NAME);
+      // 칸의 오른쪽 끝(펼침 화살표 포함)이 같은 폼 칸 안에 있다
+      await expectWithin(trigger, trigger.locator('xpath=..'));
+      // 잘린 이름은 「…」로 끝난다 — flex 요소에서는 text-overflow 가 듣지 않으므로 display 도 함께 본다
+      const value = await trigger.locator('[data-slot="select-value"]').evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { cut: el.scrollWidth > el.clientWidth, overflow: style.textOverflow, display: style.display };
+      });
+      expect(value).toEqual({ cut: true, overflow: 'ellipsis', display: 'block' });
+    });
+  }
 });

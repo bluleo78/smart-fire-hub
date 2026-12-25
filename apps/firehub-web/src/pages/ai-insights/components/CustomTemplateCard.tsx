@@ -27,13 +27,14 @@ export const CustomTemplateCard = memo(function CustomTemplateCard({ template: t
     >
       <CardHeader className="pb-2 flex-shrink-0">
         <div className="flex items-start justify-between gap-2">
-          <CardTitle className="text-sm font-medium">
+          {/* 띄어쓰기 없는 긴 이름(최대 200자)이 카드 밖으로 넘쳐 옆 카드와 겹치지 않게 칸을 줄이고(min-w-0) 줄바꿈한다(WD-1991) */}
+          <CardTitle className="min-w-0 text-sm font-medium">
             {/* 히트 영역 32×32(WD-891): 링크 세로를 최소 32px 로 유지하고,
               이름이 짧아도 가로가 32px 미만이 되지 않도록 min-w-8 로 최소 너비를 함께 둔다.
               클릭은 카드 onClick 과 겹쳐 두 번 이동하지 않게 번지지 않게 막는다(WD-335). */}
             <Link
               to={`/ai-insights/templates/${t.id}`}
-              className="inline-flex min-h-8 min-w-8 items-center py-1.5 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex min-h-8 min-w-8 items-center py-1.5 wrap-anywhere rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={(e) => e.stopPropagation()}
             >
               {t.name}

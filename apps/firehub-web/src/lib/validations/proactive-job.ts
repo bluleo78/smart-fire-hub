@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import type { TemplateSection } from '@/api/proactive';
-import { cloneName } from '@/lib/clone-name';
+import { cloneName, NAME_MAX_LENGTH } from '@/lib/clone-name';
 import { cronTooFrequentMessage } from '@/lib/cron-frequency';
 import { externalEmailSchema } from '@/lib/email-recipients';
 import { hasVisibleText } from '@/lib/text-rules';
@@ -158,8 +158,6 @@ export function createProactiveJobSchema(original?: {
 /** 만들기용 스키마 — 수정 예외 없이 정기 실행이면 주기가 필수다. 기존 이름 유지. */
 export const proactiveJobSchema = createProactiveJobSchema();
 
-/** 리포트 양식 이름 한도(report_template.name VARCHAR(200)). */
-const TEMPLATE_NAME_MAX = 200;
 const GOAL_TEMPLATE_SUFFIX = ' 양식';
 
 /**
@@ -179,7 +177,7 @@ export function goalTemplateName(jobName: string): string {
 export function numberedGoalTemplateName(jobName: string, attempt: number): string {
   const tail = attempt <= 1 ? GOAL_TEMPLATE_SUFFIX : `${GOAL_TEMPLATE_SUFFIX} (${attempt})`;
   // cloneName 은 「이름 + 구분자 + 접미사」를 만들고 자르는 자리(UTF-16·서로게이트·공백)를 한곳에서 처리한다 — 꼬리의 맨 앞 공백을 구분자로 넘긴다.
-  return cloneName(jobName.trim(), tail.slice(1), TEMPLATE_NAME_MAX);
+  return cloneName(jobName.trim(), tail.slice(1), NAME_MAX_LENGTH);
 }
 
 export type ProactiveJobFormValues = z.infer<typeof proactiveJobSchema>;
