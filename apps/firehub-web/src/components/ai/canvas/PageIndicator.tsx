@@ -1,6 +1,9 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 
+import { ARIA_DISABLED_ICON_CLASS } from '@/lib/ariaDisabled';
+import { cn } from '@/lib/utils';
+
 import type { CanvasPage } from '../../../types/ai';
 
 interface PageIndicatorProps {
@@ -14,13 +17,22 @@ export function PageIndicator({ pages, activeIndex, onPageChange }: PageIndicato
 
   if (pages.length <= 1) return null;
 
+  const isFirst = activeIndex === 0;
+  const isLast = activeIndex === pages.length - 1;
+
   return (
     <div className="flex items-center justify-center gap-2 py-2">
+      {/* WD-2006: 끝 쪽에서 disabled 로 잠그면 초점이 body 로 떨어지므로 aria-disabled + 클릭 가드로 잠근다 */}
       <button
         type="button"
-        onClick={() => onPageChange(Math.max(0, activeIndex - 1))}
-        disabled={activeIndex === 0}
-        className="flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+        onClick={() => {
+          if (!isFirst) onPageChange(activeIndex - 1);
+        }}
+        aria-disabled={isFirst || undefined}
+        className={cn(
+          'flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors',
+          ARIA_DISABLED_ICON_CLASS,
+        )}
         aria-label="이전 페이지"
       >
         <ChevronLeft className="h-4 w-4" />
@@ -64,9 +76,15 @@ export function PageIndicator({ pages, activeIndex, onPageChange }: PageIndicato
 
       <button
         type="button"
-        onClick={() => onPageChange(Math.min(pages.length - 1, activeIndex + 1))}
-        disabled={activeIndex === pages.length - 1}
-        className="flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+        onClick={() => {
+          // 마지막 쪽의 위젯을 지우면 activeIndex 가 낮춰지지 않아 범위를 넘을 수 있다 — 실제 마지막 쪽으로 돌아가게 묶는다
+          if (!isLast) onPageChange(Math.min(pages.length - 1, activeIndex + 1));
+        }}
+        aria-disabled={isLast || undefined}
+        className={cn(
+          'flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors',
+          ARIA_DISABLED_ICON_CLASS,
+        )}
         aria-label="다음 페이지"
       >
         <ChevronRight className="h-4 w-4" />
