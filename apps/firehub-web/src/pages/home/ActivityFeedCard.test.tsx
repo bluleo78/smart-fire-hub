@@ -12,6 +12,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ANNOUNCE_DELAY_MS } from '@/components/ui/table-empty';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createActivityFeedResponse, createActivityItem } from '../../../e2e/factories/dashboard.factory';
@@ -1124,5 +1125,179 @@ describe('ActivityFeedCard 다음 쪽 실패 안내 (WD-1878)', () => {
     expect(await screen.findByText(MORE_FORBIDDEN)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
     await waitFor(() => expect(document.querySelector('[data-load-failure]')).toHaveFocus());
+  });
+});
+
+/**
+ * 필터를 바꾼 뒤의 「총 N건」 낭독 (WD-1990).
+ * 건수가 낭독 영역 밖의 일반 글자라 필터를 바꿔도 화면 낭독기에는 결과가 몇 건인지 들리지 않았다.
+ */
+describe('ActivityFeedCard 필터 결과 건수 낭독 (WD-1990)', () => {
+  /** 낭독되는 노드 — role=status 리전 안에서 aria-hidden 이 아닌 노드(DelayedStatus 지연 뒤의 노드) */
+  const announced = (text: string) =>
+    Array.from(document.querySelectorAll('[role="status"] > :not([aria-hidden="true"])')).find(
+      (el) => el.textContent === text,
+    );
+
+  /** 건수 노드가 낭독될 때까지 기다려 그 노드를 돌려준다 */
+  const waitAnnounced = (text: string) =>
+    waitFor(() => {
+      const node = announced(text);
+      expect(node).toBeDefined();
+      return node!;
+    });
+
+  /** 화면에는 보이지만 낭독 영역 밖에 있다 */
+  const expectSilent = (text: string) => expect(screen.getByText(text).closest('[role="status"]')).toBeNull();
+
+  /** 낭독 지연이 지난 뒤에도 영역이 생기지 않는지 보려고 기다린다 */
+  const passAnnounceDelay = () => act(() => sleep(ANNOUNCE_DELAY_MS * 2));
+
+  /** 전체 6건 · 데이터셋 3건 · 파이프라인 3건 · 실패 2건 · 정보 0건 */
+  const respond = (q: ActivityQuery) => {
+    if (q.severity === 'CRITICAL') return createActivityFeedResponse(items(1, 2));
+    if (q.severity === 'INFO') return createActivityFeedResponse([]);
+    if (q.type === 'DATASET') return createActivityFeedResponse(items(1, 3));
+    if (q.type === 'PIPELINE') return createActivityFeedResponse(items(4, 6));
+    return createActivityFeedResponse(items(1, 6));
+  };
+
+  it('첫 로드의 건수는 낭독 영역에 두지 않는다', async () => {
+    renderFeed(activityApi(respond));
+    await screen.findByText('총 6건');
+    await passAnnounceDelay();
+    expectSilent('총 6건');
+  });
+
+  it('유형을 바꾸면 바뀐 건수가 낭독되고, 건수가 같은 다른 유형·캐시된 전체로 옮겨도 새 노드로 다시 낭독된다', async () => {
+    const { user } = renderFeed(activityApi(respond));
+    await screen.findByText('총 6건');
+
+    /** 유형 버튼을 눌러 새 건수가 낭독되는지 본다 — 건수 글은 한 벌뿐이고 초점은 누른 버튼에 남는다 */
+    const pick = async (name: string, text: string) => {
+      const button = screen.getByRole('button', { name });
+      await user.click(button);
+      const node = await waitAnnounced(text);
+      expect(screen.getAllByText(/^총 \d+건$/)).toHaveLength(1);
+      expect(button).toHaveFocus();
+      return node;
+    };
+
+    const dataset = await pick('데이터셋', '총 3건');
+    const pipeline = await pick('파이프라인', '총 3건');
+    expect(pipeline).not.toBe(dataset);
+    expect(dataset).not.toBeInTheDocument();
+    await pick('전체', '총 6건');
+  });
+
+  it('상태를 바꿔도 바뀐 건수가 낭독된다', async () => {
+    const { user } = renderFeed(activityApi(respond));
+    await screen.findByText('총 6건');
+
+    await chooseOption(user, screen.getByRole('combobox', { name: '상태' }), '실패');
+
+    await waitAnnounced('총 2건');
+  });
+
+  it('새 조건의 응답이 오기 전에는 이전 건수를 낭독하지 않는다', async () => {
+    const gate = createGate();
+    const api = activityApi(respond, (q) => (q.type === 'DATASET' ? gate.promise : undefined));
+    const { user } = renderFeed(api);
+    await screen.findByText('총 6건');
+
+    try {
+      await user.click(screen.getByRole('button', { name: '데이터셋' }));
+      await waitFor(() => expect(api.requests.some((r) => r.type === 'DATASET')).toBe(true));
+      await passAnnounceDelay();
+      expect(screen.queryByText(/^총 \d+건$/)).toBeNull();
+    } finally {
+      gate.release();
+    }
+
+    await waitAnnounced('총 3건');
+  });
+
+  it('0건이면 빈 안내만 낭독하고 「총 0건」은 낭독 영역 밖에 둔다', async () => {
+    const { user } = renderFeed(activityApi(respond));
+    await screen.findByText('총 6건');
+
+    await chooseOption(user, screen.getByRole('combobox', { name: '상태' }), '정보');
+
+    await waitAnnounced('조건에 맞는 활동이 없습니다.');
+    expectSilent('총 0건');
+  });
+
+  it('이미 고른 유형을 다시 누르면 낭독 영역이 생기지 않는다', async () => {
+    const { user } = renderFeed(activityApi(respond));
+    await screen.findByText('총 6건');
+
+    await user.click(screen.getByRole('button', { name: '전체' }));
+    await passAnnounceDelay();
+
+    expectSilent('총 6건');
+  });
+
+  it('필터를 바꾼 뒤 같은 유형을 다시 누르면 다시 낭독하지 않는다', async () => {
+    const { user } = renderFeed(activityApi(respond));
+    await screen.findByText('총 6건');
+    await user.click(screen.getByRole('button', { name: '데이터셋' }));
+    const node = await waitAnnounced('총 3건');
+
+    await user.click(screen.getByRole('button', { name: '데이터셋' }));
+    await passAnnounceDelay();
+
+    // 같은 노드가 남아 있다 — 새 노드가 들어오지 않아 낭독할 변화가 없다
+    expect(announced('총 3건')).toBe(node);
+  });
+
+  it('필터를 바꾼 뒤 배경 갱신으로 건수가 달라지면 화면만 바뀌고 낭독하지 않는다', async () => {
+    let datasetCount = 3;
+    const { user, queryClient } = renderFeed(
+      activityApi((q) => (q.type === 'DATASET' ? createActivityFeedResponse(items(1, datasetCount)) : respond(q))),
+    );
+    await screen.findByText('총 6건');
+    await user.click(screen.getByRole('button', { name: '데이터셋' }));
+    await waitAnnounced('총 3건');
+
+    /** 배경 갱신 — 새 건수가 보이고, 낭독 지연이 지나도 낭독 영역 밖이다 */
+    const refresh = async (count: number) => {
+      datasetCount = count;
+      await act(() => queryClient.invalidateQueries({ queryKey: ['dashboard', 'activity'] }));
+      await screen.findByText(`총 ${count}건`);
+      await passAnnounceDelay();
+      expectSilent(`총 ${count}건`);
+    };
+    await refresh(4);
+    // 처음 낭독한 건수로 되돌아와도 다시 읽지 않는다
+    await refresh(3);
+  });
+
+  it('캐시된 조건으로 돌아가 다시 조회하는 동안에는 옛 건수를 낭독하지 않고, 끝난 뒤의 건수만 낭독한다', async () => {
+    const gate = createGate();
+    let revisited = false;
+    const isAll = (q: ActivityQuery) => q.type === null && q.severity === null;
+    const { user, queryClient } = renderFeed(
+      activityApi(
+        (q) => (isAll(q) && revisited ? createActivityFeedResponse(items(1, 7)) : respond(q)),
+        (q) => (isAll(q) && revisited ? gate.promise : undefined),
+      ),
+    );
+    await screen.findByText('총 6건');
+    await user.click(screen.getByRole('button', { name: '데이터셋' }));
+    await waitAnnounced('총 3건');
+    // 보고 있지 않은 「전체」는 낡음 표시만 되고, 돌아갈 때 다시 조회된다
+    await act(() => queryClient.invalidateQueries({ queryKey: ['dashboard', 'activity'] }));
+    revisited = true;
+
+    try {
+      await user.click(screen.getByRole('button', { name: '전체' }));
+      await screen.findByText('총 6건');
+      await passAnnounceDelay();
+      expectSilent('총 6건');
+    } finally {
+      gate.release();
+    }
+
+    await waitAnnounced('총 7건');
   });
 });
