@@ -33,11 +33,14 @@ import {
 } from './stepColumnValidation';
 
 // dagre-layout은 실제 구현을 사용하면 느리거나 사이드이펙트가 있을 수 있어 경량 목
-vi.mock('../utils/dagre-layout', () => ({
-  getLayoutedElements: (nodes: { id: string; position: { x: number; y: number } }[]) => ({
-    nodes: nodes.map((n, i) => ({ ...n, position: { x: i * 100, y: 0 } })),
+// 캔버스 크기를 넘기는지 인자를 볼 수 있게 vi.fn 으로 둔다(vi.mock 은 끌어올려지므로 hoisted)
+const { layoutMock } = vi.hoisted(() => ({
+  layoutMock: vi.fn((nodes: { id: string; position: { x: number; y: number } }[], ...rest: unknown[]) => {
+    void rest;
+    return { nodes: nodes.map((n, i) => ({ ...n, position: { x: i * 100, y: 0 } })) };
   }),
 }));
+vi.mock('../utils/dagre-layout', () => ({ getLayoutedElements: layoutMock }));
 
 function dispatch(state: PipelineEditorState, action: EditorAction): PipelineEditorState {
   return pipelineEditorReducer(state, action);
@@ -852,5 +855,117 @@ describe('옛 url 키 정규화 (WD-925)', () => {
     const state = buildStateFromDetail(detail);
     expect(state.isDirty).toBe(false);
     expect(detail.steps[0].apiConfig).toEqual({ url: 'https://a.example/x', method: 'GET' });
+  });
+});
+
+// WD-1969 — 캔버스 크기를 알게 된 뒤에 한 번 배치한다
+describe('캔버스 크기와 배치 대기 (WD-1969)', () => {
+  const size = { width: 1200, height: 600 };
+  const positions = (s: PipelineEditorState) => s.steps.map((step) => step.position);
+  const loaded = () => buildStateFromDetail(detailWithApiStep(null, null));
+  const twoSteps = (): PipelineEditorState => ({
+    ...initialState,
+    steps: [createDefaultStep({ x: 7, y: 8 }), createDefaultStep({ x: 9, y: 10 })],
+  });
+
+  // 중괄호를 둔다 — mockClear 가 돌려주는 목 함수를 vitest 가 정리 함수로 부르지 않게
+  beforeEach(() => {
+    layoutMock.mockClear();
+  });
+
+  it('SET_CANVAS_SIZE 는 isDirty·자리를 바꾸지 않는다', () => {
+    const before = { ...twoSteps(), selectedStepId: 'x' };
+    const next = pipelineEditorReducer(before, { type: 'SET_CANVAS_SIZE', payload: size });
+    expect(next.canvasSize).toEqual(size);
+    expect(next.isDirty).toBe(false);
+    expect(next.selectedStepId).toBe('x');
+    expect(next.steps).toBe(before.steps);
+    expect(layoutMock).not.toHaveBeenCalled();
+  });
+
+  it('같은 크기면 같은 참조', () => {
+    const before = { ...twoSteps(), canvasSize: size };
+    expect(pipelineEditorReducer(before, { type: 'SET_CANVAS_SIZE', payload: { ...size } })).toBe(before);
+  });
+
+  it('불러온 상태는 크기를 알린 뒤 배치되고 isDirty 는 false', () => {
+    const before = loaded();
+    expect(before.layoutPending).toBe(true);
+    expect(layoutMock).not.toHaveBeenCalled();
+
+    const next = pipelineEditorReducer(before, { type: 'SET_CANVAS_SIZE', payload: size });
+    expect(next.layoutPending).toBe(false);
+    expect(next.isDirty).toBe(false);
+    expect(layoutMock).toHaveBeenCalledTimes(1);
+    expect(layoutMock.mock.calls[0].at(-1)).toEqual(size);
+  });
+
+  it('크기 0 이어도 대기가 풀린다', () => {
+    const next = pipelineEditorReducer(loaded(), { type: 'SET_CANVAS_SIZE', payload: { width: 0, height: 0 } });
+    expect(next.layoutPending).toBe(false);
+    expect(layoutMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('크기를 이미 알면 SYNC_FROM_SERVER 가 바로 배치', () => {
+    const next = pipelineEditorReducer(
+      { ...initialState, canvasSize: size },
+      { type: 'SYNC_FROM_SERVER', payload: loaded() },
+    );
+    expect(next.layoutPending).toBe(false);
+    expect(next.canvasSize).toEqual(size);
+    expect(layoutMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('크기를 이미 알면 LOAD_FROM_API 도 그 크기로 배치', () => {
+    const next = pipelineEditorReducer(
+      { ...initialState, canvasSize: size },
+      { type: 'LOAD_FROM_API', payload: detailWithApiStep(null, null) },
+    );
+    expect(next.layoutPending).toBe(false);
+    expect(next.canvasSize).toEqual(size);
+    expect(layoutMock.mock.calls[0].at(-1)).toEqual(size);
+  });
+
+  it('RESTORE_SNAPSHOT 은 지금 canvasSize 를 지킨다', () => {
+    const snapshot = { ...twoSteps(), canvasSize: { width: 1, height: 1 } };
+    const next = pipelineEditorReducer(
+      { ...initialState, canvasSize: size },
+      { type: 'RESTORE_SNAPSHOT', payload: snapshot },
+    );
+    expect(next.canvasSize).toEqual(size);
+    // 배치 대기가 아닌 스냅샷은 자리를 그대로 둔다
+    expect(positions(next)).toEqual(positions(snapshot));
+    expect(layoutMock).not.toHaveBeenCalled();
+  });
+
+  it('같은 스텝을 다시 불러오면 크기가 달라졌어도 자리를 지킨다', () => {
+    // 창을 줄인 뒤 저장·실행 완료의 재조회가 줄 수를 바꾸면 화면은 그대로라 스텝이 잘린다
+    const first = pipelineEditorReducer({ ...initialState, canvasSize: size }, { type: 'SYNC_FROM_SERVER', payload: loaded() });
+    const shown: PipelineEditorState = {
+      ...first,
+      canvasSize: { width: 300, height: 600 },
+      steps: first.steps.map((step, i) => ({ ...step, position: { x: 70 + i, y: 80 } })),
+    };
+    layoutMock.mockClear();
+    const next = pipelineEditorReducer(shown, { type: 'SYNC_FROM_SERVER', payload: loaded() });
+    expect(positions(next)).toEqual(positions(shown));
+    expect(next.layoutPending).toBe(false);
+    expect(layoutMock).not.toHaveBeenCalled();
+  });
+
+  it('다시 불러온 상세에 모르는 스텝이 있거나 다른 파이프라인이면 새로 배치한다', () => {
+    const first = pipelineEditorReducer({ ...initialState, canvasSize: size }, { type: 'SYNC_FROM_SERVER', payload: loaded() });
+    const more = loaded();
+    more.steps = [...more.steps, { ...createDefaultStep({ x: 0, y: 0 }), name: '새로 생긴 스텝' }];
+    layoutMock.mockClear();
+    pipelineEditorReducer(first, { type: 'SYNC_FROM_SERVER', payload: more });
+    expect(layoutMock).toHaveBeenCalledTimes(1);
+    pipelineEditorReducer(first, { type: 'SYNC_FROM_SERVER', payload: { ...loaded(), pipelineId: -1 } });
+    expect(layoutMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('AUTO_LAYOUT 은 canvasSize 를 배치에 넘긴다', () => {
+    pipelineEditorReducer({ ...twoSteps(), canvasSize: size }, { type: 'AUTO_LAYOUT' });
+    expect(layoutMock.mock.calls[0].at(-1)).toEqual(size);
   });
 });

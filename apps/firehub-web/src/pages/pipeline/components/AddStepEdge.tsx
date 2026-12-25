@@ -1,6 +1,8 @@
 import { type EdgeProps, getBezierPath } from '@xyflow/react';
 import { Plus, X } from 'lucide-react';
 
+import { type EdgeLane, lanePath } from '../utils/edge-lane';
+
 export interface AddStepEdgeData {
   readOnly?: boolean;
   /**
@@ -10,6 +12,8 @@ export interface AddStepEdgeData {
   onInsertBetween?: (sourceId: string, targetId: string, detail?: number) => void;
   /** 연결 끊기 — 선택된 연결선에만 버튼을 보인다(WD-346). detail 은 「스텝 삽입」과 같다(WD-1034) */
   onRemoveEdge?: (sourceId: string, targetId: string, detail?: number) => void;
+  /** 빈 길로 돌아가야 하는 연결에만 있다(WD-1969) — 있으면 곡선 대신 이 길로 그리고 버튼도 길 위에 둔다 */
+  lane?: EdgeLane;
   [key: string]: unknown;
 }
 
@@ -90,7 +94,10 @@ export function AddStepEdge({
   data,
   selected,
 }: EdgeProps) {
-  const [edgePath, labelX, labelY] = getBezierPath({
+  const edgeData = data as AddStepEdgeData | undefined;
+  const lane = edgeData?.lane;
+
+  const [bezierPath, bezierX, bezierY] = getBezierPath({
     sourceX,
     sourceY,
     sourcePosition,
@@ -98,8 +105,10 @@ export function AddStepEdge({
     targetY,
     targetPosition,
   });
-
-  const edgeData = data as AddStepEdgeData | undefined;
+  // 빈 길이 있으면 그 길로, 없으면 기본 곡선(WD-1969)
+  const edgePath = lane ? lanePath(sourceX, sourceY, targetX, targetY, lane.laneY) : bezierPath;
+  const labelX = lane ? lane.labelX : bezierX;
+  const labelY = lane ? lane.laneY : bezierY;
 
   return (
     <>
