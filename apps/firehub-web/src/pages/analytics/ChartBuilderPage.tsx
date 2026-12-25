@@ -1006,7 +1006,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     chartTypeRef.current = chartType;
     queryColumnsRef.current = queryColumns;
   }, [chartType, queryColumns]);
-  // 결과 행과, 그 행에서 브라우저 double 로 깎이는 칸의 서버 원문(exactValues, WD-1943 — 표 차트 미리보기가 쓴다).
+  // 결과 행과, 그 행에서 브라우저 double 로 깎이는 칸의 서버 원문(exactValues, WD-1943·WD-1972 — 표 차트 미리보기와 그림 차트의 값 표가 쓴다).
   // 원문은 행 인덱스로 짝지으므로 한 상태로 묶는다 — 따로 두면 앞 결과의 원문이 새 행을 덮을 수 있다.
   const [queryData, setQueryData] = useState<Pick<AnalyticsQueryResult, 'rows' | 'exactValues'>>({ rows: [] });
   const queryRows = queryData.rows;

@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.smartfirehub.analytics.dto.AnalyticsQueryResponse;
 import com.smartfirehub.analytics.dto.ChartDataResponse;
 import com.smartfirehub.analytics.dto.ChartResponse;
 import com.smartfirehub.analytics.dto.CreateChartRequest;
@@ -184,7 +185,11 @@ class ChartControllerTest extends WebMvcSliceTestBase {
   void getChartData_returnsOk() throws Exception {
     mockAuth("analytics:read");
     when(chartService.getChartData(eq(5L), eq(1L)))
-        .thenReturn(new ChartDataResponse(sampleChartResponse(5L), null));
+        .thenReturn(
+            // 서비스는 결과를 null 로 주지 않는다 — 컨트롤러가 원문을 싣는 자리(WD-1972)라 빈 결과라도 넣는다
+            new ChartDataResponse(
+                sampleChartResponse(5L),
+                new AnalyticsQueryResponse("SELECT", List.of(), List.of(), 0, 0L, 0, false, null)));
 
     mockMvc
         .perform(

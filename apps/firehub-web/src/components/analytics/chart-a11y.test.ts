@@ -34,6 +34,103 @@ describe('buildChartAccessibleName (WD-826)', () => {
   });
 });
 
+describe('buildChartDataTable — 큰 수 원문 (WD-1972)', () => {
+  // 서버 원문과, 브라우저 double 이 그것을 깎아 읽은 숫자
+  const EXACT = '9007199254740993';
+  const N = 9007199254740992;
+  const build = (
+    type: Parameters<typeof buildChartDataTable>[0],
+    config: Parameters<typeof buildChartDataTable>[1],
+    data: Record<string, unknown>[],
+    exactValues?: Record<string, Record<string, string>>,
+  ) => buildChartDataTable(type, config, Object.keys(data[0]), data, 'N', exactValues);
+
+  it('BAR: X·Y 칸은 원문을 보이고 원문이 없는 행은 그대로이며 받은 행은 바꾸지 않는다', () => {
+    const data = [{ k: N, v: N }, { k: 1, v: 0.1 + 0.2 }];
+    const t = build('BAR', { xAxis: 'k', yAxis: ['v'] }, data, { '0': { k: EXACT, v: EXACT } });
+    expect(t.rows).toEqual([[EXACT, EXACT], ['1', '0.3']]);
+    expect(data[0]).toEqual({ k: N, v: N });
+  });
+
+  it('BAR: 컬럼 이름이 constructor 이고 원문 맵에 그 칸이 없으면 원래 값이다', () => {
+    const t = build('BAR', { xAxis: 'constructor', yAxis: ['v'] }, [{ constructor: '가', v: N }], { '0': { v: EXACT } });
+    expect(t.rows).toEqual([['가', EXACT]]);
+  });
+
+  it('PIE: 앞 행이 빠져도 원문이 제 행에 붙고 비율은 숫자로 계산한다', () => {
+    const data = [{ k: 'a', v: -1 }, { k: 'b', v: null }, { k: 'c', v: N }, { k: 'd', v: N }];
+    const t = build('PIE', { xAxis: 'k', yAxis: ['v'] }, data, { '2': { v: EXACT } });
+    expect(t.rows).toEqual([['c', EXACT, '50.0%'], ['d', String(N), '50.0%']]);
+  });
+
+  it('PIE: 이름 칸의 원문도 보인다', () => {
+    const t = build('PIE', { xAxis: 'k', yAxis: ['v'] }, [{ k: N, v: 1 }], { '0': { k: EXACT } });
+    expect(t.rows).toEqual([[EXACT, '1', '100.0%']]);
+  });
+
+  it('SCATTER: 그리지 않는 행이 앞에 있어도 원문이 제 행에 붙는다', () => {
+    const data = [{ x: 'a', y: 1 }, { x: 1, y: N }];
+    const t = build('SCATTER', { xAxis: 'x', yAxis: ['y'] }, data, { '1': { y: EXACT } });
+    expect(t.rows).toEqual([['1', EXACT]]);
+  });
+
+  it('WATERFALL: 이름·증감은 원문, 누적은 계산값', () => {
+    const t = build('WATERFALL', { xAxis: 'k', yAxis: ['v'] }, [{ k: N, v: N }], { '0': { k: EXACT, v: EXACT } });
+    expect(t.rows).toEqual([[EXACT, EXACT, String(N)]]);
+  });
+
+  it('GAUGE: 값은 원문, 범위는 계산값', () => {
+    const t = build('GAUGE', { xAxis: '', yAxis: ['v'] }, [{ v: N }], { '0': { v: EXACT } });
+    expect(t.rows).toEqual([[EXACT, '0', String(Math.ceil(N * 1.2))]]);
+  });
+
+  it('BOXPLOT: 통계 칸은 별칭(q0)으로 읽은 칸까지 원문', () => {
+    const data = [{ k: 'a', q0: N, q1: 2, median: N, q3: 4, max: 5 }];
+    const t = build('BOXPLOT', { xAxis: 'k', yAxis: [] }, data, { '0': { q0: EXACT, median: EXACT } });
+    expect(t.rows).toEqual([['a', EXACT, '2', EXACT, '4', '5']]);
+  });
+
+  // 운영 executor 의 NUMERIC 과 AI 챗 rows 는 원문 맵 없이 글자로 온다 — 숫자로 바꿔 그리는 차트의 값 표도 원문을 보여야 한다
+  it.each([EXACT, '123456789012.123456', '1234567890.123456'])('원문 맵 없이 글자로 온 값도 원문을 보인다: %s', (text) => {
+    const xy = { xAxis: 'k', yAxis: ['v'] };
+    const data = [{ k: 'a', v: text }];
+    expect(build('PIE', xy, data).rows[0]).toEqual(['a', text, '100.0%']);
+    expect(build('WATERFALL', xy, data).rows[0][1]).toBe(text);
+    expect(build('GAUGE', xy, data).rows[0][0]).toBe(text);
+    const stats = [{ k: 'a', min: text, q1: text, median: text, q3: text, q4: text }];
+    expect(build('BOXPLOT', { xAxis: 'k', yAxis: [] }, stats).rows).toEqual([['a', text, text, text, text, text]]);
+  });
+
+  it('PIE: X 와 Y 가 같은 컬럼이면 이름과 값 모두 원문을 보인다', () => {
+    expect(build('PIE', { xAxis: 'v', yAxis: ['v'] }, [{ v: EXACT }]).rows[0].slice(0, 2)).toEqual([EXACT, EXACT]);
+  });
+
+  it('배열 칸의 긴 원문은 원문이 없을 때처럼 80자에서 자른다', () => {
+    const text = `[${Array(20).fill(EXACT).join(',')}]`;
+    const config = { xAxis: 'k', yAxis: ['v'] };
+    const data = [{ k: Array(20).fill(N), v: 1 }];
+    const t = buildChartDataTable('BAR', config, ['k', 'v'], data, 'x', { '0': { k: text } });
+    expect(t.rows[0][0]).toBe(`${text.slice(0, 80)}…`);
+  });
+
+  it('값이 같은 글자("1.50")는 지금처럼 숫자로 보인다', () => {
+    expect(build('PIE', { xAxis: 'k', yAxis: ['v'] }, [{ k: 'a', v: '1.50' }]).rows).toEqual([['a', '1.5', '100.0%']]);
+  });
+
+  it('HISTOGRAM: 원문을 넘겨도 결과가 같다', () => {
+    const data = [{ v: 1 }, { v: N }];
+    const config = { xAxis: 'v', yAxis: [] };
+    expect(build('HISTOGRAM', config, data, { '1': { v: EXACT } })).toEqual(build('HISTOGRAM', config, data));
+  });
+
+  it('101행 BAR: 인덱스 99 의 원문이 표의 마지막 행에 보인다', () => {
+    const data = Array.from({ length: 101 }, (_, i) => ({ k: `k${i}`, v: i === 99 ? N : i }));
+    const t = build('BAR', { xAxis: 'k', yAxis: ['v'] }, data, { '99': { v: EXACT } });
+    expect(t.rows).toHaveLength(100);
+    expect(t.rows[99]).toEqual(['k99', EXACT]);
+  });
+});
+
 describe('buildChartDataTable (WD-826)', () => {
   const config = { xAxis: 'period', yAxis: ['amount'] };
 

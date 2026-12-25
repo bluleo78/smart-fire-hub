@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { DEFAULT_DB_DIALECT, type DbDialect } from '../../agent/db-dialect.js';
-import { canvasSchema, descriptionParam } from './shared-schemas.js';
+import { canvasSchema, descriptionParam, QUOTED_NUMBER_NOTE } from './shared-schemas.js';
 import type { FireHubApiClient } from '../api-client.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
 
@@ -427,7 +427,7 @@ export function registerAnalyticsTools(
           close: z.string().optional().describe('CANDLESTICK: 종가 컬럼명'),
         }),
         columns: z.array(z.string()).describe('결과 컬럼 목록'),
-        rows: z.array(z.record(z.string(), z.unknown())).max(2000, '최대 2000행까지 지원합니다').describe('결과 데이터 행 배열 (최대 2000행)'),
+        rows: z.array(z.record(z.string(), z.unknown())).max(2000, '최대 2000행까지 지원합니다').describe(`결과 데이터 행 배열 (최대 2000행). ${QUOTED_NUMBER_NOTE}`),
         canvas: canvasSchema,
       },
       async (args: {

@@ -88,6 +88,14 @@ describe('splitPieData', () => {
     expect(pieData.map((r) => r.v)).toEqual([50, 30]);
   });
 
+  it('sourceRows 는 pieData 와 같은 순서의 받은 행이다 (WD-1972)', () => {
+    const rows = [{ v: -1 }, { v: null }, { v: '3' }, { v: 2 }];
+    const { sourceRows } = splitPieData(rows, 'v');
+    expect(sourceRows).toHaveLength(2);
+    expect(sourceRows[0]).toBe(rows[2]);
+    expect(sourceRows[1]).toBe(rows[3]);
+  });
+
   it('실제 0 은 결측이 아니라 남긴다', () => {
     const { pieData, missingCount } = splitPieData([{ v: 0 }, { v: '0' }, { v: 5 }], 'v');
     expect(missingCount).toBe(0);
@@ -112,7 +120,7 @@ describe('splitPieData', () => {
   });
 
   it('모두 결측·음수면 빈 배열', () => {
-    expect(splitPieData([{ v: null }, { v: -1 }], 'v')).toEqual({ pieData: [], negativeCount: 1, missingCount: 1, nonNumericCount: 0, total: 0, emptyReason: 'nothing' });
+    expect(splitPieData([{ v: null }, { v: -1 }], 'v')).toEqual({ pieData: [], sourceRows: [], negativeCount: 1, missingCount: 1, nonNumericCount: 0, total: 0, emptyReason: 'nothing' });
   });
 
   it('nonNumericCount: 값이 전부 문자열이면 그릴 행·음수 없이 문자 개수만 센다(WD-838)', () => {

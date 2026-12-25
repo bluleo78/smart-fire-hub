@@ -101,6 +101,19 @@ describe('옛 속성값 정리 안내 (WD-1864)', () => {
   });
 });
 
+// 조회 결과의 따옴표 붙은 큰 수를 모델이 숫자로 바꾸면 끝자리가 달라진다(WD-1972).
+describe('따옴표 붙은 숫자 옮기기 안내 (WD-1972)', () => {
+  it.each(['POSTGRESQL', 'TIBERO', 'MYSQL'] as const)('%s 표·차트 도구의 rows 설명은 따옴표째 옮기라고 한다', (dialect) => {
+    const tools = dump(dialect);
+    for (const name of ['show_chart', 'show_table']) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((tools[name].schema as any).properties.rows.description, name).toContain(
+        '조회 결과에 따옴표가 붙은 숫자("9007199254740993")는 숫자로 바꾸지 말고 따옴표째 그대로 옮긴다 — 숫자로 쓰면 끝자리가 달라진다',
+      );
+    }
+  });
+});
+
 describe('Tibero 도구 설명', () => {
   const t = dump('TIBERO');
   const text = (n: string) => JSON.stringify(t[n]);

@@ -804,6 +804,20 @@ describe('차트 「표로 보기」 토글 (WD-832)', () => {
     expect(drawing()).toHaveClass('hidden');
   });
 
+  it('막대 위젯의 값 표는 깎이는 칸을 원문으로 보인다 (WD-1972)', async () => {
+    const { user } = renderWidget({
+      chartType: 'BAR',
+      config: { xAxis: 'region', yAxis: ['amount'] },
+      result: result(['region', 'amount'], [{ region: '서울', amount: 9007199254740992 }], {
+        exactValues: { '0': { amount: '9007199254740993' } },
+      }),
+      name: '큰 수 막대',
+    });
+    const figure = await findDrawnFigure('「큰 수 막대」 막대 차트');
+    await user.click(screen.getByRole('button', { name: '표로 보기' }));
+    expect(within(figure).getByRole('cell', { name: '9007199254740993' })).toBeInTheDocument();
+  });
+
   it('표 위젯에는 표로 보기 버튼이 없다', async () => {
     renderWidget({ chartType: 'TABLE', config: { xAxis: 'region', yAxis: ['amount'] }, result: REGION_RESULT, name: '표' });
     await screen.findByTestId('dashboard-widget-chart-area', {}, { timeout: 5000 });

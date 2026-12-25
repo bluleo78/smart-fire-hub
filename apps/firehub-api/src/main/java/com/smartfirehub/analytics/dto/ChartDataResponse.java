@@ -29,4 +29,9 @@ public record ChartDataResponse(
   public ChartDataResponse withExactValues() {
     return new ChartDataResponse(chart, queryResult.withExactValues(), denied, exportAllowed);
   }
+
+  /** AI 대행 응답용 사본(WD-1972) — queryResult 의 깎이는 칸만 글자로 바꾼다. */
+  public ChartDataResponse withLossyAsText() {
+    return new ChartDataResponse(chart, queryResult.withLossyAsText(), denied, exportAllowed);
+  }
 }

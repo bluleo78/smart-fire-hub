@@ -24,7 +24,7 @@ public class ChartController {
 
   private final ChartService chartService;
 
-  /** AI 대행 호출 판별 — 표 차트 원문(exactValues)은 웹 화면에 그리는 응답에만 싣는다(WD-1943). */
+  /** AI 대행 호출 판별 — 웹에는 원문 맵(exactValues)을, AI 에는 깎이는 칸을 글자로 준다(WD-1943·WD-1972). */
   private final AiCallContext aiCallContext;
 
   @GetMapping
@@ -99,16 +99,14 @@ public class ChartController {
   public ResponseEntity<ChartDataResponse> getChartData(
       @PathVariable Long id, Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
-    return ResponseEntity.ok(withTableExactValues(chartService.getChartData(id, userId)));
+    return ResponseEntity.ok(forCaller(chartService.getChartData(id, userId)));
   }
 
   /**
-   * 표(TABLE) 차트 응답에 원문을 싣는다(WD-1943) — 표는 칸 값을 그대로 보여 주므로, 브라우저 double 로 깎이는 NUMERIC·BIGINT 칸의
-   * 원문이 필요하다. 다른 차트는 rows 숫자만 그리고, AI 대행 호출은 응답을 LLM 에 넘기므로(저장 쿼리 실행과 같은 기준, WD-105) 싣지 않는다.
+   * 호출자에 맞춰 큰 수를 보존한다(WD-1972). 웹은 그림 차트의 「표로 보기」 값 표도 칸 값을 그대로 보이므로 차트 종류와 무관하게 원문을 싣는다(rows 는 숫자
+   * 그대로). AI 대행 호출은 JSON 숫자를 읽는 순간 값이 깎이므로 깎이는 칸만 rows 안에서 글자로 준다.
    */
-  private ChartDataResponse withTableExactValues(ChartDataResponse r) {
-    return aiCallContext.current().isPresent() || !"TABLE".equals(r.chart().chartType())
-        ? r
-        : r.withExactValues();
+  private ChartDataResponse forCaller(ChartDataResponse r) {
+    return aiCallContext.current().isPresent() ? r.withLossyAsText() : r.withExactValues();
   }
 }

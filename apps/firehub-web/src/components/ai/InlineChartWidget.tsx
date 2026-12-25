@@ -27,7 +27,7 @@ import {
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Switch } from '../ui/switch';
-import { normalizeChartRows } from './chart-numeric-rows';
+import { collectExactValues, normalizeChartRows } from './chart-numeric-rows';
 import { useAppLinkClick } from './useAppLinkClick';
 
 SyntaxHighlighter.registerLanguage('sql', sql);
@@ -265,6 +265,8 @@ export function InlineChartWidget({
     () => normalizeChartRows(chartType, config, columns, rows),
     [chartType, config, columns, rows],
   );
+  // WD-1972: 숫자로 바꾸며 깎인 칸은 원문을 따로 넘겨 값 표가 저장된 값을 보이게 한다(그림은 숫자 그대로).
+  const exactValues = useMemo(() => collectExactValues(rows, chartRows), [rows, chartRows]);
 
   // 클립보드 복사 — 모달 안에서 전체 SQL을 빠르게 복사할 수 있도록 제공
   async function handleCopySql() {
@@ -307,6 +309,7 @@ export function InlineChartWidget({
             chartType={chartType}
             config={config}
             data={chartRows}
+            exactValues={exactValues}
             columns={columns}
             height={300}
             missingColumnsHint={AI_MISSING_COLUMNS_HINT}

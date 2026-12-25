@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { chartValueColumns, normalizeChartRows } from './chart-numeric-rows';
+import { chartValueColumns, collectExactValues, normalizeChartRows } from './chart-numeric-rows';
 
 describe('normalizeChartRows (WD-104)', () => {
   it('y축 칸의 숫자 문자열만 Number 로 바꾸고 x축 라벨은 그대로 둔다', () => {
@@ -154,5 +154,43 @@ describe('chartValueColumns (WD-104)', () => {
 
   it('상속 이름(toString) 차트 타입은 Object.prototype 함수를 값 컬럼 규칙으로 쓰지 않는다 (WD-831)', () => {
     expect(chartValueColumns('toString' as never, { xAxis: 'a', yAxis: ['b'] }, ['a', 'b'])).toEqual(new Set());
+  });
+});
+
+describe('collectExactValues (WD-1972)', () => {
+  const config = { xAxis: 'x', yAxis: ['v'] };
+  const collect = (values: unknown[]) => {
+    const rows = values.map((v) => ({ x: 'a', v }));
+    return collectExactValues(rows, normalizeChartRows('BAR', config, ['x', 'v'], rows));
+  };
+
+  it('숫자로 바꾸며 깎인 칸의 원문만 행 인덱스·컬럼 이름으로 모은다', () => {
+    expect(collect(['1.5', '9007199254740993', '-9007199254740993', '123456789012.123456'])).toEqual({
+      '1': { v: '9007199254740993' },
+      '2': { v: '-9007199254740993' },
+      '3': { v: '123456789012.123456' },
+    });
+  });
+
+  it('값이 같은 글자(끝자리 0·앞자리 0·안전 정수)는 깎인 것이 아니다 — 모을 것이 없으면 undefined', () => {
+    expect(
+      collect(['1.5', '1.50', '007', '-007.10', '9007199254740991', '0.10000000000000000', '0', '-0.0']),
+    ).toBeUndefined();
+  });
+
+  it('값 표가 15자리로 다듬는 16자리 소수도 원문을 남긴다', () => {
+    expect(collect(['1234567890.123456'])).toEqual({ '0': { v: '1234567890.123456' } });
+  });
+
+  it('지수 표기가 되는 큰 수·작은 수는 원문을 남긴다', () => {
+    expect(collect(['1000000000000000000000', '0.0000001'])).toEqual({
+      '0': { v: '1000000000000000000000' },
+      '1': { v: '0.0000001' },
+    });
+  });
+
+  it('바꾼 칸이 없으면(같은 배열) undefined', () => {
+    const rows = [{ x: 'a', v: 7 }];
+    expect(collectExactValues(rows, rows)).toBeUndefined();
   });
 });

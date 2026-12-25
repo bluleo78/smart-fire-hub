@@ -16,8 +16,9 @@ import java.util.Map;
  * @param runId 애드혹 실행 기록 id(쿼리 결과 내보내기용, V136 analytics_query_run). 그 외 null.
  * @param exactValues 결과 표 전용 원문(WD-105) — 행 인덱스 → {컬럼명: 원문 텍스트}. {@code rows} 의 NUMERIC·BIGINT 는
  *     차트·대시보드가 {@code typeof number} 로 쓰므로 JSON 숫자로 두는데, 그중 브라우저 double 로 깎이는 칸만 원문을 여기 함께 싣는다(판정은
- *     {@link JsSafeNumbers}). 표를 그리는 웹 경로(애드혹·저장 쿼리 실행, TABLE 차트 단건 데이터)에만 채우고, 그 밖의 차트 데이터와 대시보드
- *     일괄 응답은 null. 비었으면 JSON 에서 빠진다(응답 크기 유지).
+ *     {@link JsSafeNumbers}). 값을 그대로 보여 주는 웹 응답(애드혹·저장 쿼리 실행, 차트 단건 데이터 — 그림 차트도 값 표가 있다)에만 채우고,
+ *     대시보드 일괄 응답은 null. AI 대행 응답에는 싣지 않고 깎이는 칸을 {@code rows} 안에서 글자로 준다(WD-1972). 비었으면 JSON 에서
+ *     빠진다(응답 크기 유지).
  */
 public record AnalyticsQueryResponse(
     String queryType,
@@ -74,7 +75,7 @@ public record AnalyticsQueryResponse(
 
   /**
    * 결과 표 원문을 채운 사본(WD-105) — rows 는 그대로(숫자 유지) 두고, 브라우저 double 로 깎이는 칸만 원문을 {@code exactValues} 에
-   * 담는다. 웹이 표로 그리는 응답(애드혹·저장 쿼리 실행, TABLE 차트 단건 데이터)에서만 부른다.
+   * 담는다. 웹이 값을 표로 보이는 응답(애드혹·저장 쿼리 실행, 차트 단건 데이터)에서만 부른다.
    */
   public AnalyticsQueryResponse withExactValues() {
     return new AnalyticsQueryResponse(
@@ -89,5 +90,24 @@ public record AnalyticsQueryResponse(
         exportAllowed,
         runId,
         JsSafeNumbers.exactValues(rows));
+  }
+
+  /**
+   * AI 대행 응답용 사본(WD-1972) — AI 는 JSON 숫자를 읽는 순간 값이 깎이므로, 깎이는 칸만 rows 안에서 원문 글자로 바꾼다. 원문 맵은 싣지 않고 원본
+   * rows 는 건드리지 않는다.
+   */
+  public AnalyticsQueryResponse withLossyAsText() {
+    return new AnalyticsQueryResponse(
+        queryType,
+        columns,
+        JsSafeNumbers.withLossyAsText(rows),
+        affectedRows,
+        executionTimeMs,
+        totalRows,
+        truncated,
+        error,
+        exportAllowed,
+        runId,
+        null);
   }
 }

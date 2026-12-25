@@ -22,9 +22,15 @@ const revealPage = vi.hoisted(() => vi.fn());
 vi.mock('./AIProvider', () => ({ useAI: () => ({ revealPage }) }));
 
 // ChartRenderer는 nivo/recharts/Maplibre 등 무거운 의존성을 가지므로 단위 테스트에서는 모킹.
-vi.mock('../analytics/ChartRenderer', () => ({
-  ChartRenderer: () => <div data-testid="chart-renderer-mock" />,
-}));
+// 값 표까지 보는 시험(WD-1972)만 renderer.real 을 켜 실제 ChartRenderer 를 띄운다.
+const renderer = vi.hoisted(() => ({ real: false }));
+vi.mock('../analytics/ChartRenderer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../analytics/ChartRenderer')>();
+  return {
+    ChartRenderer: (props: React.ComponentProps<typeof actual.ChartRenderer>) =>
+      renderer.real ? <actual.ChartRenderer {...props} /> : <div data-testid="chart-renderer-mock" />,
+  };
+});
 
 // react-syntax-highlighter는 ESM 동적 임포트 비용이 크므로 모킹.
 vi.mock('react-syntax-highlighter/dist/esm/prism-light', () => ({
@@ -258,5 +264,38 @@ describe('차트 저장 알림의 「Analytics에서 확인하기」 (WD-1874)',
 
     expect(view.location()).toBe('/form');
     expect(revealPage).not.toHaveBeenCalled();
+  });
+});
+
+describe('InlineChartWidget 큰 수 원문 (WD-1972)', () => {
+  beforeEach(() => {
+    renderer.real = true;
+  });
+  afterEach(() => {
+    renderer.real = false;
+    vi.restoreAllMocks();
+  });
+
+  const rows = [{ id: '9007199254740993', v: '9007199254740995' }];
+  const columns = ['id', 'v'];
+
+  it('글자로 온 큰 수를 숫자로 바꿔 그려도 차트 값 표는 원문을 보인다', async () => {
+    renderScreen(
+      <InlineChartWidget {...baseProps} chartType="BAR" config={{ xAxis: 'id', yAxis: ['v'] }} columns={columns} rows={rows} />,
+    );
+
+    expect(await screen.findByRole('cell', { name: '9007199254740993', hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '9007199254740995', hidden: true })).toBeInTheDocument();
+  });
+
+  it('TABLE 은 글자를 그대로 보인다', async () => {
+    // happy-dom 은 크기가 0 이라 가상 표가 행을 그리지 않는다 — 스크롤 상자 크기를 준다
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(400);
+    renderScreen(
+      <InlineChartWidget {...baseProps} chartType="TABLE" config={{ xAxis: '', yAxis: [] }} columns={['id']} rows={[{ id: '9007199254740993' }]} />,
+    );
+
+    expect(await screen.findByText('9007199254740993')).toBeInTheDocument();
   });
 });

@@ -1,5 +1,6 @@
 import { PLAIN_DECIMAL_RE } from '../../lib/plain-decimal';
-import type { ChartConfig, ChartType } from '../../types/analytics';
+import type { AnalyticsQueryResult, ChartConfig, ChartType } from '../../types/analytics';
+import { losesDigitsInTable } from '../analytics/chart-derived-data';
 import { isKnownChartType, resolveChartAxes } from '../analytics/chart-missing-columns';
 
 /**
@@ -7,8 +8,9 @@ import { isKnownChartType, resolveChartAxes } from '../analytics/chart-missing-c
  *
  * 왜: WD-101·WD-104 이후 데이터셋 행 조회·SQL 탭 응답은 소수를 값과 상관없이 문자열("1.5")로, 2^53 밖 정수를
  * 문자열로 보낸다(JS double 로 깎이지 않게). LLM 이 그 값을 show_chart.rows 에 그대로 옮기면 recharts 가 문자열을 받는데,
- * 파이 차트는 숫자가 아닌 값을 0 으로 보아 조각을 하나도 그리지 못한다(WD-104 E2E 실측). 차트는 시각화라 double 정밀도로
+ * 파이 차트는 숫자가 아닌 값을 0 으로 보아 조각을 하나도 그리지 못한다(WD-104 E2E 실측). 그림은 시각화라 double 정밀도로
  * 충분하므로, 위젯이 recharts 로 넘기기 직전에 "값으로 쓰이는 칸"의 숫자 문자열만 Number 로 바꾼다.
+ * 값 표는 저장된 값을 보여야 하므로 깎인 칸의 원문은 collectExactValues 로 따로 모아 넘긴다(WD-1972).
  *
  * 값 칸만 바꾸는 이유: x축(이름·카테고리)·열 카테고리·groupBy 칸에는 연도 "2024"·코드 "007" 같은 숫자처럼 생긴 라벨이 온다.
  * 이를 바꾸면 "007" 이 7 로 보이고 카테고리 축이 숫자 정렬·병합될 수 있으므로, 차트 타입별로 값 축인 칸만 대상으로 한다.
@@ -104,4 +106,29 @@ export function normalizeChartRows(
     return row;
   });
   return changed ? normalized : rows;
+}
+
+/**
+ * normalizeChartRows 가 글자를 숫자로 바꾸며 값 표에서 자릿수를 잃는 칸의 원문만 모은다(WD-1972). ChartRenderer 의 exactValues 로 넘겨
+ * 값 표는 원문을, 그림은 숫자를 쓰게 한다. 키는 데이터 행 인덱스와 컬럼 이름이고, 깎인 칸이 없으면 undefined.
+ */
+export function collectExactValues(
+  rows: Record<string, unknown>[],
+  chartRows: Record<string, unknown>[],
+): AnalyticsQueryResult['exactValues'] {
+  // 바꾼 값이 없으면 normalizeChartRows 가 원본 배열을 그대로 돌려준다
+  if (rows === chartRows) return undefined;
+
+  const exactValues: NonNullable<AnalyticsQueryResult['exactValues']> = {};
+  chartRows.forEach((chartRow, index) => {
+    const row = rows[index];
+    if (row === chartRow) return;
+    const lossy = Object.entries(chartRow).flatMap(([column, converted]) => {
+      const original = row[column];
+      if (typeof original !== 'string' || typeof converted !== 'number') return [];
+      return losesDigitsInTable(original) ? [[column, original]] : [];
+    });
+    if (lossy.length > 0) exactValues[index] = Object.fromEntries(lossy);
+  });
+  return Object.keys(exactValues).length > 0 ? exactValues : undefined;
 }

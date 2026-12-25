@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -98,6 +99,49 @@ class JsSafeNumbersTest {
                   new Object[] {new BigDecimal("2.000")}
                 }))
         .isEqualTo("[[123456789012.123456,null],[2]]");
+  }
+
+  @Test
+  void withLossyAsText_replacesOnlyLossyCells_withoutTouchingSource() {
+    // WD-1972 — AI 응답용: 깎이는 칸만 원문 글자로 바꾼 사본. 원본(대시보드 공유 캐시일 수 있다)은 그대로여야 한다.
+    Object small = 42L;
+    Object dec = new BigDecimal("1.5");
+    Map<String, Object> safe = new LinkedHashMap<>();
+    safe.put("a", dec);
+    safe.put("b", small);
+    Map<String, Object> lossy = new LinkedHashMap<>();
+    lossy.put("z_big", 9_007_199_254_740_993L);
+    lossy.put("nul", null);
+    lossy.put("dec", new BigDecimal("123456789012.123456"));
+    lossy.put("small", small);
+    lossy.put("arr", new Object[] {new BigDecimal("123456789012.123456"), null});
+    List<Map<String, Object>> rows = List.of(safe, lossy);
+
+    List<Map<String, Object>> result = JsSafeNumbers.withLossyAsText(rows);
+
+    assertThat(result).hasSize(2);
+    assertThat(result.get(0)).isSameAs(safe);
+    Map<String, Object> changed = result.get(1);
+    assertThat(changed.keySet()).containsExactly("z_big", "nul", "dec", "small", "arr");
+    assertThat(changed.get("z_big")).isEqualTo("9007199254740993");
+    assertThat(changed.get("nul")).isNull();
+    assertThat(changed.get("dec")).isEqualTo("123456789012.123456");
+    assertThat(changed.get("small")).isSameAs(small);
+    assertThat(changed.get("arr")).isEqualTo("[123456789012.123456,null]");
+    // 원본 행은 숫자 그대로
+    assertThat(lossy.get("z_big")).isEqualTo(9_007_199_254_740_993L);
+    assertThat(lossy.get("dec")).isInstanceOf(BigDecimal.class);
+  }
+
+  @Test
+  void withLossyAsText_returnsSameListWhenNothingIsLossy() {
+    Map<String, Object> safe = new HashMap<>();
+    safe.put("a", 42L);
+    safe.put("c", null);
+    List<Map<String, Object>> rows = List.of(safe);
+
+    assertThat(JsSafeNumbers.withLossyAsText(rows)).isSameAs(rows);
+    assertThat(JsSafeNumbers.withLossyAsText(null)).isNull();
   }
 
   @Test

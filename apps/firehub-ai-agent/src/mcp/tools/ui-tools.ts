@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
-import { canvasSchema } from './shared-schemas.js';
+import { canvasSchema, QUOTED_NUMBER_NOTE } from './shared-schemas.js';
 
 export function registerUiTools(
   safeTool: SafeToolFn,
@@ -28,7 +28,7 @@ export function registerUiTools(
         title: z.string().optional().describe('테이블 제목 (선택)'),
         sql: z.string().describe('테이블 데이터를 조회한 SQL 쿼리 (참조용)'),
         columns: z.array(z.string()).describe('컬럼 목록'),
-        rows: z.array(z.record(z.string(), z.unknown())).max(2000, '최대 2000행까지 지원합니다').describe('데이터 행 배열'),
+        rows: z.array(z.record(z.string(), z.unknown())).max(2000, '최대 2000행까지 지원합니다').describe(`데이터 행 배열. ${QUOTED_NUMBER_NOTE}`),
         totalRows: z.number().optional().describe('전체 행 수 (표시용)'),
         canvas: canvasSchema,
       },
