@@ -196,11 +196,14 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     () => !!activityFeedPages && hasActivityFeedDrift(activityFeedPages.pages),
     [activityFeedPages],
   );
+  // 조회가 정말 끝났는지 — 오프라인이면 재조회가 멈춘 채(paused) isFetching 만 거짓이 되므로 둘을 함께 본다.
+  // 멈춘 조회를 끝난 것으로 읽으면 아직 옛 값인 목록·건수를 새 결과로 다루게 된다 (WD-1990 리뷰 후속)
+  const activitySettled = !isActivityFetching && !isActivityPaused;
   // 다음 쪽 실패 안내는 배경 재조회가 쿼리의 실패 표시를 지워도 다음 쪽이 붙거나 필터가 바뀔 때까지 남긴다.
   // 남아 있는 동안에는 sentinel 도 두지 않아 저절로 다시 부르지 않는다 (WD-1878)
   const nextPageFailure = useNextPageFailure({
     isFetchNextPageError,
-    settled: !isActivityFetching && !isActivityPaused,
+    settled: activitySettled,
     error: activityError,
     errorUpdatedAt: activityErrorUpdatedAt,
     pageCount: activityPageCount,
@@ -243,11 +246,11 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
   const feedStale = isPlaceholderData || listLagging;
 
   // 낭독할 건수 정하기 — 조회가 끝난 뒤의 값으로 정한다. 캐시된 조건으로 돌아가면 옛 건수가 먼저 보이고 다시 조회되므로,
-  // 도는 중에 읽으면 틀린 건수에 이어 고친 건수까지 두 번 들린다. 정한 뒤 건수가 달라지면(배경 갱신) 낭독을 거둔다.
+  // 도는 중이나 오프라인으로 멈춘 동안에 읽으면 틀린 건수가 들린다. 정한 뒤 건수가 달라지면(배경 갱신) 낭독을 거둔다.
   // 렌더 중 setState 는 React 공식 파생 패턴(아래 timeTick 과 같다) (WD-1990)
   if (countToAnnounce !== null && activityTotalCount != null && !feedStale) {
     if (countToAnnounce === 'pending') {
-      if (!isActivityFetching) setCountToAnnounce(activityTotalCount);
+      if (activitySettled) setCountToAnnounce(activityTotalCount);
     } else if (countToAnnounce !== activityTotalCount) {
       setCountToAnnounce(null);
     }
@@ -268,7 +271,7 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
   // 「다시 시도」 잠금: 같은 무한 쿼리의 조회가 도는 중(isActivityFetching — 다음 쪽 조회, 백그라운드·드리프트 다시 불러오기 모두 포함)이거나 연결 대기(paused) 중.
   // sentinel 과 같은 규칙(isActivityFetching) — fetchNextPage 가 진행 중인 refetch 를 취소해 낡은 페이지 위에 이어 붙이지 않게 한다.
   // 오프라인에서 누르면 조회가 멈춘 채(paused) 남으므로 연결될 때까지 잠그고, 아래 LoadMoreOfflineNotice 가 이유를 알린다
-  const retryLocked = isActivityFetching || isActivityPaused;
+  const retryLocked = !activitySettled;
 
   // 행 상대 시간 갱신용 tick — 「같은 필터의 기존 쪽을 다시 조회한 응답」이 올 때만 바뀐다 (WD-1392 리뷰).
   // 필터를 바꿀 때(placeholder·캐시 복귀)와 다음 쪽을 붙일 때는 dataUpdatedAt 이 달라져도 tick 을 건드리지 않아,
