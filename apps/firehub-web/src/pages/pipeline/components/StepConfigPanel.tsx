@@ -698,11 +698,12 @@ function StepConfigPanelInner({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs text-muted-foreground shrink-0">스텝 참조:</span>
                       {otherSteps.map(({ step: s, number }) => (
+                        /* 띄어쓰기 없는 긴 스텝 이름은 버튼 안에서 줄바꿈하고, 여러 줄은 왼쪽에 맞춘다(WD-1965) */
                         <button
                           key={s.tempId}
                           type="button"
                           onClick={() => insertTextRef.current?.(`{{#${number}}}`)}
-                          className="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-mono font-semibold border transition-colors hover:bg-accent bg-ai-accent-subtle border-ai-accent/30 text-ai-accent"
+                          className="inline-flex items-center rounded px-1.5 py-0.5 text-left text-xs wrap-anywhere font-mono font-semibold border transition-colors hover:bg-accent bg-ai-accent-subtle border-ai-accent/30 text-ai-accent"
                           title={`클릭하여 {{#${number}}} 삽입`}
                         >
                           {/* 이름이 없으면 캔버스와 같은 「스텝 #n」(WD-1059) */}
@@ -961,7 +962,8 @@ function StepConfigPanelInner({
                   onChange={(value) => handleUpdateStep({ inputDatasetIds: value })}
                 />
                 {tempDependencySteps.length > 0 && (
-                  <p className="text-xs text-muted-foreground">
+                  /* 띄어쓰기 없는 긴 스텝 이름도 패널 안에서 줄바꿈한다(WD-1965) */
+                  <p className="text-xs text-muted-foreground wrap-anywhere">
                     이전 스텝의 출력 데이터셋이 실행 시 자동으로 입력됩니다:
                     {/* 이름 없는 의존 스텝도 빈칸이 아니라 캔버스와 같은 「스텝 #n」으로 적는다(WD-1059) */}
                     {' '}{tempDependencySteps.map((s) => stepDisplayName(s.name, state.steps.indexOf(s))).join(', ')}
