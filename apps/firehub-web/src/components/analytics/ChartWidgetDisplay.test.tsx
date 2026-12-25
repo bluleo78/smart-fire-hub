@@ -219,6 +219,49 @@ describe('파이·도넛 차트 — 안내 문구 경계 (WD-303·WD-841·WD-838
   });
 });
 
+// ───────────────────────── 값 컬럼이 모두 빈 차트 (empty-value-column) ─────────────────────────
+
+describe('값 컬럼이 모두 비어 있으면 안내 (WD-1944)', () => {
+  const draw = (chartType: ChartType, ...values: unknown[]) =>
+    renderWidget({
+      chartType,
+      config: { xAxis: 'region', yAxis: ['empty'] },
+      result: result(['region', 'empty'], values.map((empty, i) => ({ region: ['중구', '서구'][i], empty }))),
+    });
+  const emptyNotice = () => screen.findByTestId('chart-empty-value', {}, { timeout: 5000 });
+
+  it.each([
+    ['GAUGE', '게이지'],
+    ['TREEMAP', '트리맵'],
+    ['FUNNEL', '퍼널'],
+    ['WATERFALL', '워터폴'],
+  ] as const)('%s: 그림 대신 「그릴 값이 없습니다」를 보인다', async (chartType, label) => {
+    draw(chartType, null, null);
+    expect((await emptyNotice()).textContent).toBe(label + ' 차트로 그릴 값이 없습니다.');
+    expect(document.querySelector('.recharts-wrapper')).toBeNull();
+    expect(screen.queryByRole('figure')).not.toBeInTheDocument();
+  });
+
+  it('값이 실제 0 인 게이지는 그대로 그린다', async () => {
+    draw('GAUGE', 0);
+    await findDrawnFigure();
+    expect(screen.queryByTestId('chart-empty-value')).not.toBeInTheDocument();
+  });
+
+  it('문자 컬럼은 기존 컬럼 선택 안내를 보인다', async () => {
+    draw('FUNNEL', '서울');
+    await screen.findByTestId('chart-non-numeric-value', {}, { timeout: 5000 });
+    expect(screen.queryByTestId('chart-empty-value')).not.toBeInTheDocument();
+  });
+
+  it('표로 보기를 켜도 표 없이 안내만 보인다', async () => {
+    const { user } = draw('GAUGE', null, null);
+    await user.click(await screen.findByRole('button', { name: '표로 보기' }));
+    expect(await emptyNotice()).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+});
+
 // ───────────────────────── 게이지 한쪽 범위 (gauge-invalid-range) ─────────────────────────
 
 describe('게이지 한쪽 범위 설정 (WD-848)', () => {

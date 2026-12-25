@@ -28,6 +28,12 @@ describe('chartNeedsRenderTurn (WD-1113)', () => {
     expect(chartNeedsRenderTurn('BAR', { xAxis: 'cat', yAxis: ['gone'] }, columns, rows)).toBe(false);
   });
 
+  // WD-1944: 렌더러가 「그릴 값이 없습니다」 안내만 보이는 경우 — 앞 차트를 기다리지 않고 바로 보여야 한다
+  it('값이 모두 빈 게이지는 안내만 보이므로 false, 실제 0 이면 true', () => {
+    expect(chartNeedsRenderTurn('GAUGE', config, columns, [{ cat: 'a', v: null }])).toBe(false);
+    expect(chartNeedsRenderTurn('GAUGE', config, columns, [{ cat: 'a', v: 0 }])).toBe(true);
+  });
+
   it('축을 추론으로도 못 채우면 false', () => {
     expect(chartNeedsRenderTurn('BAR', { xAxis: '', yAxis: [] }, ['cat'], [{ cat: 'a' }])).toBe(false);
   });

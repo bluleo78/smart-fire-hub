@@ -2,10 +2,16 @@ import { AlertTriangle } from 'lucide-react';
 import { memo, useMemo } from 'react';
 
 import { useE2ERenderCount } from '../../lib/e2e-render-count';
-import type { AnalyticsQueryResult, ChartConfig, ChartType } from '../../types/analytics';
+import {
+  type AnalyticsQueryResult,
+  CHART_TYPE_LABELS,
+  type ChartConfig,
+  type ChartType,
+} from '../../types/analytics';
 import { AreaChartView } from './AreaChartView';
 import { BarChartView } from './BarChartView';
 import { buildChartAccessibleName, buildChartDataTable, chartSupportsValueTable } from './chart-a11y';
+import { hasNoValueToDraw } from './chart-derived-data';
 import { findMissingChartColumns, isKnownChartType, normalizeYAxis, resolveChartAxes } from './chart-missing-columns';
 import { findMissingChartAxesMessage } from './chart-required-axes';
 import { ChartAccessibleFigure } from './ChartAccessibleFigure';
@@ -63,7 +69,7 @@ const MESSAGE_CLASS = 'flex items-center justify-center text-muted-foreground te
 
 /**
  * 차트 대신 보여 주는 안내의 자리 — 차트와 같은 자리·높이를 차지하게 한다.
- * fillParent 면 부모 높이를 채우고(h-full), 아니면 차트와 같은 고정 높이를 쓴다. 안내 분기 네 곳이 이 규칙 하나를 쓴다.
+ * fillParent 면 부모 높이를 채우고(h-full), 아니면 차트와 같은 고정 높이를 쓴다. 안내 분기들이 이 규칙 하나를 쓴다.
  * 기본 모양은 문장 하나짜리 안내(MESSAGE_CLASS)이고, 누락 컬럼 안내처럼 구조가 다른 안내는 className 으로 바꾼다.
  */
 function ChartMessage({
@@ -230,6 +236,16 @@ export function ChartRenderer({
     return (
       <ChartMessage height={height} fillParent={fillParent}>
         데이터가 없습니다.
+      </ChartMessage>
+    );
+  }
+
+  // WD-1944: 값 컬럼이 모두 비면 게이지·트리맵·퍼널·워터폴은 0 을 잰 것처럼 그려지므로 그림(과 값 표) 대신 안내를 보인다.
+  // 위 축 안내·0행 갈래가 먼저 걸러야 하므로(yAxis 가 빈 설정) 반드시 그 뒤에 둔다.
+  if (hasNoValueToDraw(chartType, config, data)) {
+    return (
+      <ChartMessage data-testid="chart-empty-value" height={height} fillParent={fillParent}>
+        {`${CHART_TYPE_LABELS[chartType]} 차트로 그릴 값이 없습니다.`}
       </ChartMessage>
     );
   }

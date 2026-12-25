@@ -1,11 +1,12 @@
 import type { ChartConfig, ChartType } from '../../types/analytics';
 import { chartSupportsValueTable } from './chart-a11y';
+import { hasNoValueToDraw } from './chart-derived-data';
 import { findMissingChartColumns, isKnownChartType, resolveChartAxes } from './chart-missing-columns';
 
 /**
  * 이 차트가 실제로 그릴 SVG 가 있어 위젯 그리기 차례(줄)를 서야 하는지 판단한다 (WD-1113).
  *
- * 왜: 안내 문구(지원하지 않는 타입·컬럼 누락·축 미설정)나 표·지도는 무거운 차트를 그리지 않는데도
+ * 왜: 안내 문구(지원하지 않는 타입·컬럼 누락·축 미설정·그릴 값 없음)나 표·지도는 무거운 차트를 그리지 않는데도
  * 줄을 서면 앞 차트가 끝날 때까지 스피너로 기다리게 된다. 그래서 ChartRenderer 가 안내로 일찍 반환하는
  * 경우를 같은 순서로 걸러 낸다.
  *
@@ -31,5 +32,7 @@ export function chartNeedsRenderTurn(
   if (rows.length === 0) return false;
   // 대시보드는 늘 추론하므로 렌더러는 공통 축 검사(X·Y 모두 필요)만 한다
   const config = resolveChartAxes(rawConfig, columns);
-  return !!config.xAxis && config.yAxis.length > 0;
+  if (!config.xAxis || config.yAxis.length === 0) return false;
+  // 값 컬럼이 모두 비면 렌더러가 그림 대신 안내만 보인다(WD-1944)
+  return !hasNoValueToDraw(chartType, config, rows);
 }
