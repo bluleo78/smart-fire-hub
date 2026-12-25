@@ -2197,7 +2197,7 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
                         Map.of("username", "alice", "password", "two")),
                     testUserId))
         .isExactlyInstanceOf(ApiConnectionException.class)
-        .hasMessage("사용자 정보가 baseUrl 과 인증 설정에 다르게 들어 있습니다 — 한 곳에만 넣으세요");
+        .hasMessage("사용자 정보가 Base URL과 인증 설정에 다르게 들어 있습니다 — 한 곳에만 넣으세요");
     assertThatThrownBy(
             () ->
                 apiConnectionService.create(
@@ -2206,7 +2206,7 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
                         "https://bob:one@wd681-conflict.example.com",
                         Map.of("username", "alice", "password", "one")),
                     testUserId))
-        .hasMessage("사용자 정보가 baseUrl 과 인증 설정에 다르게 들어 있습니다 — 한 곳에만 넣으세요");
+        .hasMessage("사용자 정보가 Base URL과 인증 설정에 다르게 들어 있습니다 — 한 곳에만 넣으세요");
 
     ApiConnectionResponse same =
         apiConnectionService.create(
@@ -2227,13 +2227,13 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
                     basicReq("WD681 masked", "https://alice:****@wd681-masked.example.com", null),
                     testUserId))
         .isExactlyInstanceOf(ApiConnectionException.class)
-        .hasMessageStartingWith("baseUrl 의 비밀번호에 가려진 값(****)은 쓸 수 없습니다");
+        .hasMessageStartingWith("Base URL의 비밀번호에 가려진 값(****)은 쓸 수 없습니다");
   }
 
   /** API_KEY·BEARER 인데 새 사용자 정보가 들어오면 400 — 생성·수정·저장 전 테스트 모두. */
   @Test
   void apiKeyOrBearer_withNewUserInfo_rejected() {
-    String msg = "baseUrl 에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요";
+    String msg = "Base URL에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요";
     assertThatThrownBy(
             () ->
                 apiConnectionService.create(
@@ -3187,7 +3187,7 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
 
   /** BASIC 기준 URL 사용자 정보 경로에서 저장값을 읽을 수 없을 때의 안내(WD-780). */
   private static final String BASIC_USERINFO_UNREADABLE_MESSAGE =
-      "저장된 인증 정보를 읽을 수 없어 기준 URL 의 아이디·비밀번호(새로 입력했거나 이 연결의 기준 URL 에 남아 있던 것)를 인증 정보로 옮길 수"
+      "저장된 인증 정보를 읽을 수 없어 Base URL의 아이디·비밀번호(새로 입력했거나 이 연결의 Base URL에 남아 있던 것)를 인증 정보로 옮길 수"
           + " 없습니다 — 이 연결을 수정하려면 authConfig 에 username·password(추가 헤더가 있으면 함께)를 모두 다시 입력하세요";
 
   // ── WD-1085: 앞뒤 유니코드 공백을 걷어낸 뒤 중복 검사·저장 ─────────────────────────────────

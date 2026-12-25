@@ -973,22 +973,22 @@ public class ApiConnectionService {
 
   /** API_KEY·BEARER 인데 baseUrl 에 사용자 정보가 새로 들어왔을 때의 안내(WD-681). */
   static final String USERINFO_NEEDS_BASIC_MESSAGE =
-      "baseUrl 에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요";
+      "Base URL에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요";
 
   /** baseUrl 의 사용자 정보와 BASIC 인증 설정의 아이디·비밀번호가 서로 다를 때의 안내(WD-681). */
   static final String USERINFO_CONFLICT_MESSAGE =
-      "사용자 정보가 baseUrl 과 인증 설정에 다르게 들어 있습니다 — 한 곳에만 넣으세요";
+      "사용자 정보가 Base URL과 인증 설정에 다르게 들어 있습니다 — 한 곳에만 넣으세요";
 
   /** baseUrl 사용자 정보의 비밀번호가 가린 값(****)일 때의 안내(WD-681) — 가린 값이 실제 비밀번호로 저장되지 않게 한다. */
   static final String USERINFO_MASKED_PASSWORD_MESSAGE =
-      "baseUrl 의 비밀번호에 가려진 값(****)은 쓸 수 없습니다 — 실제 비밀번호를 입력하거나 사용자 정보를 지우고 인증 설정의 비밀번호 칸을 쓰세요";
+      "Base URL의 비밀번호에 가려진 값(****)은 쓸 수 없습니다 — 실제 비밀번호를 입력하거나 사용자 정보를 지우고 인증 설정의 비밀번호 칸을 쓰세요";
 
   /**
    * 가린 사용자 정보({@code 아이디:****@})를 남긴 채 baseUrl 의 주소(스킴·호스트·포트)나 아이디를 바꿨을 때의 안내(WD-681 리뷰). 저장된
    * 비밀번호를 다른 주소로 보내지 않으므로 되살리지 않는다 — 사용자 정보를 지우거나 BASIC 을 골라 아이디·비밀번호를 입력하게 한다.
    */
   static final String USERINFO_MASKED_OTHER_ADDRESS_MESSAGE =
-      "저장된 비밀번호는 다른 주소(스킴·호스트·포트)나 다른 아이디로 옮길 수 없습니다 — baseUrl 에서 사용자 정보(아이디:****@)를 지우거나, 인증 방식을"
+      "저장된 비밀번호는 다른 주소(스킴·호스트·포트)나 다른 아이디로 옮길 수 없습니다 — Base URL에서 사용자 정보(아이디:****@)를 지우거나, 인증 방식을"
           + " BASIC 으로 골라 아이디·비밀번호를 입력하세요";
 
   /**
@@ -997,10 +997,10 @@ public class ApiConnectionService {
    * authConfig 를 통째로 새로 보내는 것이다. 입력한 아이디·비밀번호는 싣지 않는다.
    *
    * <p>기준 URL 에 옛 사용자 정보가 남은 연결은 이름·설명만 바꾸는 수정도 이 경로로 와서(사용자 정보를 인증 정보로 옮기는 수정) 이 안내를 받는다 — 그래서 문구가
-   * 「새로 입력한 것」만이 아니라 「기준 URL 에 남아 있던 것」도 말한다. 저장값 없이 이름만 바꾸게 두면 옮길 수 없는 사용자 정보가 baseUrl 에 남는다.
+   * 「새로 입력한 것」만이 아니라 「Base URL에 남아 있던 것」도 말한다. 저장값 없이 이름만 바꾸게 두면 옮길 수 없는 사용자 정보가 baseUrl 에 남는다.
    */
   static final String BASIC_USERINFO_UNREADABLE_MESSAGE =
-      "저장된 인증 정보를 읽을 수 없어 기준 URL 의 아이디·비밀번호(새로 입력했거나 이 연결의 기준 URL 에 남아 있던 것)를 인증 정보로 옮길 수"
+      "저장된 인증 정보를 읽을 수 없어 Base URL의 아이디·비밀번호(새로 입력했거나 이 연결의 Base URL에 남아 있던 것)를 인증 정보로 옮길 수"
           + " 없습니다 — 이 연결을 수정하려면 authConfig 에 username·password(추가 헤더가 있으면 함께)를 모두 다시 입력하세요";
 
   /**
