@@ -280,9 +280,8 @@ export function ChannelCard({ setting }: ChannelCardProps) {
       onSuccess: () => {
         toast.success(`${label} 연결이 해제되었습니다.`);
       },
-      onError: () => {
-        toast.error('연결 해제에 실패했습니다.');
-      },
+      // 거절(계정 비활성 403 등)은 서버의 까닭을 그대로 보여 준다(WD-2031).
+      onError: (error) => toast.error(extractApiError(error, '연결 해제에 실패했습니다.')),
     });
   };
 

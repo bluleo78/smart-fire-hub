@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +38,8 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class ChannelSettingsService {
+
+  private static final Logger log = LoggerFactory.getLogger(ChannelSettingsService.class);
 
   /** Kakao OAuth URL 반환 엔드포인트 — 인증 후 실제 Kakao 인증 URL을 JSON으로 반환 */
   private static final String KAKAO_OAUTH_AUTH_URL = "/api/v1/oauth/kakao/auth-url";
@@ -357,7 +361,9 @@ public class ChannelSettingsService {
     try {
       result = channelRegistry.get(channelType).deliver(ctx);
     } catch (RuntimeException e) {
-      return new ChannelTestResult(false, "예기치 않은 오류가 발생했습니다: " + e.getMessage());
+      // 예외 원문은 내부 정보를 담을 수 있어 화면에 내보내지 않고 로그에만 남긴다(WD-2031).
+      log.error("채널 테스트 발송 중 예외 (userId={}, channel={})", userId, channelType, e);
+      return new ChannelTestResult(false, "예기치 않은 오류가 발생했습니다. 잠시 후 다시 시도하고, 계속되면 관리자에게 문의하세요.");
     }
 
     // 실패 사유만 돌려준다(WD-304) — 웹 토스트가 「테스트 발송 실패: 」를 앞에 붙이므로 여기서도 「발송 실패: 」를 붙이면 같은 말이 두 번 나온다.

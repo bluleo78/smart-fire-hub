@@ -28,7 +28,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class OAuthStateService {
 
-  /** 위 거절의 안내 문구 — 콜백 안내 페이지도 같은 문구를 쓴다. */
+  /** {@link MemberEligibility#NOT_ACTIVE_MEMBER} 거절의 안내 문구 — 콜백 안내 페이지도 같은 문구를 쓴다. */
   public static final String NOT_ACTIVE_MEMBER_MESSAGE =
       "이 워크스페이스를 이용할 수 없는 상태라 연결할 수 없습니다. 워크스페이스 관리자나 운영자에게 문의하세요.";
 
