@@ -6,6 +6,7 @@ import {
 } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
 
 /**
  * 쿼리 에디터 페이지 E2E 테스트
@@ -314,5 +315,33 @@ test.describe('쿼리 에디터 페이지', () => {
 
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByRole('alertdialog')).toBeHidden();
+  });
+
+  // @input — happy-dom 은 네이티브 disabled 버튼에도 초점을 그대로 둬 초점 유지 단언이 거짓 통과한다. 키 반복도 실제 브라우저에서만 잰다.
+  test('키보드로 「실행」을 누르면 실행 중·뒤에도 초점이 남고, 누르고 있는 Enter 는 다시 실행하지 않는다 (WD-1977)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupQueryEditorMocks(page, 1);
+    // 실행 응답을 붙들어 「실행 중」 상태를 만든다
+    const held = await holdApi(page, 'POST', '/api/v1/analytics/queries/execute', 200, createQueryResult());
+    await page.goto('/analytics/queries/1');
+    const runButton = page.getByRole('button', { name: '실행' });
+    await expect(runButton).toBeEnabled();
+
+    await runButton.focus();
+    await page.keyboard.down('Enter');
+    await expect(runButton).toHaveAttribute('aria-disabled', 'true');
+    await expect(runButton).toBeFocused();
+
+    held.release();
+    await expect(page.getByRole('cell', { name: '항목 1' })).toBeVisible();
+    await expect(runButton).not.toHaveAttribute('aria-disabled');
+    await expect(runButton).toBeFocused();
+    // 떼지 않은 채 다시 down 하면 repeat 키 입력이 된다
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(runButton).not.toHaveAttribute('aria-disabled');
+    await expectSingleHeldRequest(() => held.requests.length);
   });
 });

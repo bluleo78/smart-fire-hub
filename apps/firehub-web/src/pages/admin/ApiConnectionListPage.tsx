@@ -1,5 +1,5 @@
 import { CheckCircle2, Plug, Plus, XCircle } from 'lucide-react';
-import { type KeyboardEvent, startTransition, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -44,6 +44,7 @@ import {
   listLoadErrorProps,
 } from '@/lib/api-error';
 import { useE2ERenderCount } from '@/lib/e2e-render-count';
+import { ignoreEnterRepeat } from '@/lib/ignoreEnterRepeat';
 import { parseNonNegativeInt } from '@/lib/pagination';
 import { hasVisibleText } from '@/lib/text-rules';
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
@@ -108,15 +109,6 @@ const SAME_NAME_PENDING = '같은 이름의 연결을 만드는 중입니다. �
 interface DryRun {
   key: string;
   result: TestConnectionResponse | null;
-}
-
-/**
- * (WD-1855·WD-1867) Enter 를 누르고 있을 때의 자동 반복이 동작을 또 일으키는 버튼에 단다 — 진행 중에도 포커스가 남는 버튼은 결과가
- * 온 직후 같은 요청을 또 보내고, 창을 여는 버튼은 만들기에 성공해 초점이 돌아온 직후 창을 다시 연다.
- * Enter 반복만 버린다(Tab 반복까지 막으면 포커스가 버튼에 갇힌다).
- */
-function ignoreEnterRepeat(event: KeyboardEvent<HTMLElement>): void {
-  if (event.repeat && event.key === 'Enter') event.preventDefault();
 }
 
 /** API 연결 목록 페이지 — 생성/삭제/상태 확인 기능 포함 */

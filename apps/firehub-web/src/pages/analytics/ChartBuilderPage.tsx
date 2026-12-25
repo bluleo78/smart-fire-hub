@@ -51,6 +51,7 @@ import {
 import { Separator } from '../../components/ui/separator';
 import { Skeleton } from '../../components/ui/skeleton';
 import { Switch } from '../../components/ui/switch';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../components/ui/tooltip';
 import {
   CHART_LIST_KEY,
   DASHBOARD_LIST_KEY,
@@ -83,6 +84,7 @@ import {
   sanitizeFilename,
 } from '../../lib/chart-export';
 import { MAX_WIDGET_POSITION_Y } from '../../lib/dashboard-grid-limits';
+import { ignoreEnterRepeat } from '../../lib/ignoreEnterRepeat';
 import { fetchQueryForSave } from '../../lib/query-client';
 import { parseRouteId } from '../../lib/route-id';
 import { newRunKey } from '../../lib/run-key';
@@ -1717,8 +1719,28 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   const isSaving = createChart.isPending || updateChart.isPending;
   const isRunning = runningSeq !== null;
   // 「쿼리 실행」 비활성 사유 하나 — 툴팁 차단 판정과 버튼 disabled 가 같은 값에서 나오게 해
-  // 두 곳이 서로 어긋나(한쪽만 비활성 등) 사유와 동작이 불일치하는 것을 막는다(WD-1536)
-  const runBlocked = !selectedQueryId || isRunning || configWithheld;
+  // 두 곳이 서로 어긋나(한쪽만 비활성 등) 사유와 동작이 불일치하는 것을 막는다(WD-1536).
+  // 실행 중은 여기에 넣지 않는다 — disabled 는 누른 버튼의 초점을 body 로 떨어뜨려 PendingButton 의 pending 으로 잠근다(WD-1977)
+  const runBlocked = !selectedQueryId || configWithheld;
+  // 「쿼리 실행」 버튼 — 차단·미차단 두 래퍼가 같은 버튼을 쓴다.
+  // 툴팁 트리거가 버튼 자신이라 실행 중에도 hover 가 닿아야 해 aria-disabled 의 pointer-events-none 을 되돌린다(클릭은 PendingButton 이 막는다).
+  const runButtonElement = (
+    <PendingButton
+      size="sm"
+      className="w-full gap-1.5 aria-disabled:pointer-events-auto aria-disabled:hover:bg-primary"
+      onClick={handleRunQuery}
+      onKeyDown={ignoreEnterRepeat}
+      pending={isRunning}
+      disabled={runBlocked}
+    >
+      {isRunning ? (
+        <Loader2 className="h-4 w-4 animate-spin" />
+      ) : (
+        <Play className="h-4 w-4" />
+      )}
+      쿼리 실행
+    </PendingButton>
+  );
   // WD-1571: 넘긴 SQL 안내 — 새 차트이고 넘긴 SQL 이 있으며 저장 쿼리를 아직 고르지 않았을 때만 있다(고르면 사라진다).
   // 보일 SQL 과 쿼리 편집기 주소를 한 값으로 묶어 표시 조건과 내용이 따로 놀지 않게 한다.
   // 편집기 주소는 편집기 기존 순서(datasetId 먼저, sql 나중)를 따르고, datasetId 는 양의 정수일 때만 붙인다(parseRouteId).
@@ -1967,35 +1989,36 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                 )}
               </div>
               {/* 비활성「쿼리 실행」에 다운로드와 같은 사유 툴팁을 단다(WD-1536) —
-                  트리거 span 이 버튼 폭(w-full)을 잃지 않게 triggerClassName 을 넘긴다. 차단이 아닐 때는 버튼만 그대로 렌더된다. */}
-              <ExportBlockedTooltip
-                blocked={runBlocked}
-                label="쿼리 실행"
-                message={
-                  configWithheld
-                    ? '설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.'
-                    : isRunning
-                      ? '쿼리를 실행하는 중입니다.'
+                  트리거 span 이 버튼 폭(w-full)을 잃지 않게 triggerClassName 을 넘긴다.
+                  차단이 아닐 때는 실행 전·중·뒤의 트리 모양이 같아야 버튼이 다시 만들어지지 않아 초점이 남는다(WD-1977) —
+                  항상 Tooltip 으로 감싸고 실행 중에만 내용을 그린다. */}
+              {runBlocked ? (
+                <ExportBlockedTooltip
+                  blocked
+                  label="쿼리 실행"
+                  message={
+                    configWithheld
+                      ? '설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.'
                       : sqlHandoff
                         ? '넘긴 SQL 은 쿼리 편집기에서 저장한 뒤 실행할 수 있습니다.'
                         : '쿼리를 선택하면 실행할 수 있습니다.'
-                }
-                triggerClassName="w-full"
-              >
-                <Button
-                  size="sm"
-                  className="w-full gap-1.5"
-                  onClick={handleRunQuery}
-                  disabled={runBlocked}
+                  }
+                  triggerClassName="w-full"
                 >
-                  {isRunning ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Play className="h-4 w-4" />
-                  )}
-                  쿼리 실행
-                </Button>
-              </ExportBlockedTooltip>
+                  {runButtonElement}
+                </ExportBlockedTooltip>
+              ) : (
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>{runButtonElement}</TooltipTrigger>
+                    {isRunning && (
+                      <TooltipContent collisionPadding={16} className="max-w-xs break-keep">
+                        쿼리를 실행하는 중입니다.
+                      </TooltipContent>
+                    )}
+                  </Tooltip>
+                </TooltipProvider>
+              )}
               {configWithheld && (
                 // 비활성 이유를 컨트롤 바로 아래에 알린다(디자이너 리뷰) — 위 툴팁과 겹쳐도 인라인 안내는 그대로 둔다(WD-1536)
                 <p className="text-xs text-muted-foreground">설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.</p>
