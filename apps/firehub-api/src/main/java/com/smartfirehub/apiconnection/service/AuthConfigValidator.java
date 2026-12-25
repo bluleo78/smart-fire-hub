@@ -258,12 +258,12 @@ public final class AuthConfigValidator {
    * <ol>
    *   <li>비밀이 비었는지(정리한 뒤) — 가장 먼저
    *   <li>API_KEY 헤더 이름을 쓸 수 있는지 — 헤더로 보낼 때만
-   *   <li>비밀에 줄바꿈이 있는지
+   *   <li>비밀에 줄바꿈이 있는지, 헤더로 보내는 API 키·Bearer 토큰이면 ASCII 밖 글자가 있는지({@link #headerSecretProblem})
    *   <li>추가 인증 헤더({@link #extraHeadersProblem}, WD-753) — 메인 인증 검사를 통과한 뒤
    * </ol>
    *
-   * <p>파이프라인 실행·미리보기의 호출 전 검사({@link ApiCallAuth#describeProblem})는 1·2 만 본다 — 줄바꿈 검사는 연결 테스트에만 있다.
-   * 실행에 넣으면 지금 돌던 파이프라인의 동작이 바뀌어 일부러 맞추지 않았다.
+   * <p>파이프라인 실행·미리보기의 호출 전 검사({@link ApiCallAuth#describeProblem})도 헤더로 보내는 API 키·Bearer 토큰은 같은
+   * 규칙으로 본다(WD-1970 리뷰 후속). 쿼리 키·BASIC 비밀번호의 줄바꿈은 연결 테스트에서만 본다 — 인코딩돼 나가 지금 돌던 파이프라인을 막지 않게 한다.
    *
    * <p>원래 authConfig 의 추가 헤더 키 겹침({@link #rawExtraHeaderNameCollision}) 검사도 더한다(WD-753 리뷰). 푼
    * 값({@code auth.extraHeaders()})에서는 공백만 다른 두 키가 이미 한 이름으로 합쳐져 한쪽 값이 사라졌으므로, 원래 Map 이 있는 저장된 연결
@@ -284,7 +284,10 @@ public final class AuthConfigValidator {
     return extraHeadersProblem(auth.extraHeaders(), auth.authHeaderName());
   }
 
-  /** {@link #describeSentValueProblem} 의 메인 인증(방식별 비밀·헤더 이름·줄바꿈) 검사 — WD-753 전 규칙 그대로다. */
+  /**
+   * {@link #describeSentValueProblem} 의 메인 인증(방식별 비밀·헤더 이름·줄바꿈·헤더 비밀의 ASCII 밖 글자) 검사 — 추가 인증 헤더는 보지
+   * 않는다.
+   */
   private static String describeSentMainProblem(ApiCallAuth.ResolvedAuth auth) {
     String authType = auth.authType();
     String secret = auth.secret();
@@ -300,8 +303,8 @@ public final class AuthConfigValidator {
       String problem = headerNameProblem(auth.headerName());
       if (problem != null) return problem;
     }
-    if ("API_KEY".equals(authType)) return lineBreakProblem(secret, "API 키");
-    if (auth.isBearer()) return lineBreakProblem(secret, "Bearer 토큰");
+    if (auth.isHeaderApiKey() || auth.isBearer()) return headerSecretProblem(authType, secret);
+    if ("API_KEY".equals(authType)) return lineBreakProblem(secret, API_KEY_LABEL);
     if (auth.isBasic()) return lineBreakProblem(secret, "비밀번호");
     return null;
   }
@@ -447,7 +450,9 @@ public final class AuthConfigValidator {
     return null;
   }
 
-  /** {@link #describeProblem} 의 메인 인증(방식별 비밀·헤더 이름·위치·줄바꿈) 검사 — WD-753 전 규칙 그대로다. */
+  /**
+   * {@link #describeProblem} 의 메인 인증(방식별 비밀·헤더 이름·위치·줄바꿈·헤더 비밀의 ASCII 밖 글자) 검사 — 추가 인증 헤더는 보지 않는다.
+   */
   private static String describeMainProblem(String authType, Map<String, String> config) {
     // BASIC 은 아이디(비밀 아님)부터 본다(WD-681) — 화면 칸 순서와 같고, 아이디가 없으면 비밀번호가 있어도 인증할 수 없다.
     if ("BASIC".equals(authType)) {
@@ -466,17 +471,19 @@ public final class AuthConfigValidator {
           // 비어 있으면 호출 URL 에 키가 아예 붙지 않아 대상이 인증 실패로만 응답한다.
           return "쿼리 파라미터 이름을 입력하세요";
         }
+        // 쿼리로 보내는 키는 인코딩돼 나가므로 글자 종류는 보지 않는다(WD-1970 리뷰 후속).
+        return lineBreakProblem(config.get("apiKey"), API_KEY_LABEL);
       } else if ("header".equals(placement)) {
         String problem =
             headerNameProblem(config.getOrDefault("headerName", DEFAULT_API_KEY_HEADER));
         if (problem != null) return problem;
+        return headerSecretProblem(authType, config.get("apiKey"));
       } else {
         return "키 위치(placement)는 header 또는 query 만 쓸 수 있습니다: " + placement;
       }
-      return lineBreakProblem(config.get("apiKey"), "API 키");
     }
     if ("BEARER".equals(authType)) {
-      return lineBreakProblem(config.get("token"), "Bearer 토큰");
+      return headerSecretProblem(authType, config.get("token"));
     }
     if ("BASIC".equals(authType)) {
       return lineBreakProblem(config.get(BASIC_PASSWORD_KEY), "비밀번호");
@@ -576,12 +583,32 @@ public final class AuthConfigValidator {
         return "추가 헤더 " + name + " 은(는) 인증 헤더와 이름이 같습니다 — 인증 칸에 이미 있는 헤더입니다";
       }
       if (value == null || value.isBlank()) return "추가 헤더 " + name + " 값을 입력하세요";
-      String lineBreak = lineBreakProblem(value, "추가 헤더 " + name + " 값");
-      if (lineBreak != null) return lineBreak;
-      String nonAscii = nonAsciiValueProblem(value, "추가 헤더 " + name + " 값");
-      if (nonAscii != null) return nonAscii;
+      String valueProblem = headerValueProblem(value, "추가 헤더 " + name + " 값");
+      if (valueProblem != null) return valueProblem;
     }
     return null;
+  }
+
+  /** 안내 문구에 쓰는 API 키 칸 이름. */
+  private static final String API_KEY_LABEL = "API 키";
+
+  /**
+   * 헤더에 그대로 실리는 비밀(헤더 방식 API 키·Bearer 토큰)을 보낼 수 있는지 본다(WD-1970 리뷰 후속) — 줄바꿈, 이어서 ASCII 밖 글자.
+   *
+   * <p>웹 페이지에서 복사한 키 앞뒤의 특수 공백(NBSP)은 {@link String#strip} 이 떼지 않아 그대로 저장됐고, 연결 테스트(Java)는 통과해도
+   * Python 실행기에서 실패했다. 저장·연결 테스트·호출 전 검사({@code ApiCallAuth.describeProblem})가 이 규칙 하나를 쓴다.
+   *
+   * @param authType API_KEY(헤더로 보낼 때만 부른다) 또는 BEARER
+   * @return 문제 사유(한국어, 값은 싣지 않는다) 또는 문제가 없으면 null
+   */
+  public static String headerSecretProblem(String authType, String secret) {
+    return headerValueProblem(secret, "BEARER".equals(authType) ? "Bearer 토큰" : API_KEY_LABEL);
+  }
+
+  /** 헤더에 그대로 실리는 값의 공통 검사 — 줄바꿈(더 구체적인 안내)을 먼저, 이어서 ASCII 밖 글자. 추가 헤더 값과 메인 인증 비밀이 함께 쓴다. */
+  private static String headerValueProblem(String value, String label) {
+    String lineBreak = lineBreakProblem(value, label);
+    return lineBreak != null ? lineBreak : nonAsciiValueProblem(value, label);
   }
 
   /**
@@ -591,7 +618,8 @@ public final class AuthConfigValidator {
    * 확인(Java)은 통과하지만 Python 실행기(httpx)는 헤더 값을 ASCII 로만 만들 수 있어 실패했다 — 「Java 는 성공, Python 은 실패」.
    * 저장·연결 테스트·호출 전 검사가 모두 이 규칙으로 거절해 어느 실행기로 보내도 결과가 같게 한다. 탭은 RFC 9110 field-content 가 값 가운데에
    * 허용하고(앞뒤 탭은 정리에서 잘린다) httpx·Java 모두 보낼 수 있어 허용한다. 그 밖의 제어 문자(DEL 포함)는 HTTP 헤더 값에 쓸 수 없어 함께 거절한다.
-   * 줄바꿈은 더 구체적인 {@link #lineBreakProblem} 이 먼저 안내한다. 메인 인증 값(API 키·토큰·비밀번호)은 이 검사 범위가 아니다.
+   * 줄바꿈은 더 구체적인 {@link #lineBreakProblem} 이 먼저 안내한다. 헤더로 보내는 API 키·Bearer 토큰에도 쓴다({@link
+   * #headerSecretProblem}, WD-1970 리뷰 후속). BASIC 은 Base64 로, 쿼리 키는 퍼센트 인코딩으로 나가므로 대상이 아니다.
    *
    * @param label 문구 앞 칸 이름 — 값(비밀)은 문구에 싣지 않는다
    * @return 문제 사유(한국어) 또는 문제가 없으면 null

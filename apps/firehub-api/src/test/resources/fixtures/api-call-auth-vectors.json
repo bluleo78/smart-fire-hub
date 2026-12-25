@@ -976,6 +976,7 @@
       "name": "nbsp is not a java space, kept",
       "auth": {
         "authType": "API_KEY",
+        "placement": "query",
         "apiKey": "\u00a0abc"
       },
       "expected": "\u00a0abc"

@@ -510,6 +510,21 @@ class ApiCallAuthTest {
                 + " 추가 헤더를 다시 입력하세요.");
   }
 
+  /** 헤더로 보내는 비밀에 NBSP·줄바꿈이 있으면 호출하지 않고 무엇이 문제인지, 어디서 고치는지 알린다(WD-1970 리뷰 후속). 값은 싣지 않는다. */
+  @Test
+  void describeCallProblem_headerSecretNotSendable() {
+    assertThat(ApiCallAuth.describeCallProblem(conn("API_KEY"), Map.of("apiKey", "\u00a0key-1")))
+        .isEqualTo(
+            "API 연결 「공공 API」의 API 키를 쓸 수 없습니다(API 키에는 영문·숫자·기호(ASCII)만 쓸 수 있습니다 — 한글·특수 공백(NBSP"
+                + " 등)·제어 문자는 넣을 수 없습니다) — API 연결 화면에서 이 연결의 인증 정보를 다시 입력하세요.");
+    // 인라인 대체 키(value)에서 고른 토큰도 같은 검사를 받는다
+    assertThat(
+            ApiCallAuth.describeCallProblem(null, Map.of("authType", "BEARER", "value", "to\nken")))
+        .isEqualTo(
+            "스텝 인증 설정의 Bearer 토큰을 쓸 수 없습니다(Bearer 토큰에 줄바꿈을 넣을 수 없습니다 — 한 줄로 입력하세요) — 파이프라인 편집에서"
+                + " 이 스텝의 인증 설정을 고치세요.");
+  }
+
   /**
    * 원래 인증 Map 의 추가 헤더 키가 앞뒤 공백만 달라 합쳐지면(WD-753 리뷰) 호출 전 검사가 겹침으로 막는다 — 푼 값에서는 한쪽 값이 이미 사라져 보이지 않는다.
    * 인라인은 스텝 설정, 저장 연결은 연결 화면을 고칠 곳으로 짚고, 값은 싣지 않는다.
