@@ -86,7 +86,8 @@ class OAuthCallbackTenantCarryTest extends IntegrationTestBase {
     // 컨트롤러를 손으로 조립한다(위 클래스 javadoc 참조). state 서비스는 실제 빈이다.
     slackOAuthService = mock(SlackOAuthService.class);
     kakaoOAuthService = mock(KakaoOAuthService.class);
-    slackController = new SlackOAuthController(slackOAuthService, stateService);
+    slackController =
+        new SlackOAuthController(slackOAuthService, stateService, mock(SlackLinkService.class));
     kakaoController = new KakaoOAuthController(kakaoOAuthService, stateService);
   }
 
@@ -470,7 +471,7 @@ class OAuthCallbackTenantCarryTest extends IntegrationTestBase {
 
     TenantContext.clear();
     var slack =
-        new SlackOAuthController(slackOAuthService, failingState)
+        new SlackOAuthController(slackOAuthService, failingState, mock(SlackLinkService.class))
             .callback("auth-code", "slack-state", null);
     var kakao =
         new KakaoOAuthController(kakaoOAuthService, failingState)

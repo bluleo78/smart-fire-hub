@@ -87,8 +87,7 @@ class JooqUserChannelBindingRepository implements UserChannelBindingRepository {
             OffsetDateTime.ofInstant(binding.updatedAt(), java.time.ZoneOffset.UTC))
         .onConflictOnConstraint(org.jooq.impl.DSL.name("uk_user_channel"))
         .doUpdate()
-        // WD-2010: 다른 Slack ID 로 바꾸면 새 연결이므로 연결 시각도 새로 잡는다 — 옛 시각을 두면 그 ID 를 먼저 연결한 사람보다
-        // findAllByExternalId 에서 앞선다. 오른쪽의 열 값은 갱신 전 값이다.
+        // WD-2010: 다른 Slack ID 로 바꾸면 새 연결이므로 연결 시각도 새로 잡는다. 오른쪽의 열 값은 갱신 전 값이다.
         .set(
             USER_CHANNEL_BINDING.CREATED_AT,
             DSL.when(
@@ -265,6 +264,19 @@ class JooqUserChannelBindingRepository implements UserChannelBindingRepository {
         .stream()
         .map(this::toRecord)
         .toList();
+  }
+
+  @Override
+  public int revokeOthersByExternalId(long workspaceId, String externalUserId, long keepUserId) {
+    return dsl.update(USER_CHANNEL_BINDING)
+        .set(USER_CHANNEL_BINDING.STATUS, "REVOKED")
+        .set(USER_CHANNEL_BINDING.UPDATED_AT, OffsetDateTime.now(java.time.ZoneOffset.UTC))
+        .where(USER_CHANNEL_BINDING.WORKSPACE_ID.eq(workspaceId))
+        .and(USER_CHANNEL_BINDING.CHANNEL_TYPE.eq("SLACK"))
+        .and(USER_CHANNEL_BINDING.EXTERNAL_USER_ID.eq(externalUserId))
+        .and(USER_CHANNEL_BINDING.STATUS.eq("ACTIVE"))
+        .and(USER_CHANNEL_BINDING.USER_ID.ne(keepUserId))
+        .execute();
   }
 
   /** jOOQ record → UserChannelBinding 도메인 객체 변환. */

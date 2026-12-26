@@ -34,6 +34,8 @@ import com.smartfirehub.jooq.tables.RefreshToken.RefreshTokenPath;
 import com.smartfirehub.jooq.tables.ReportTemplate.ReportTemplatePath;
 import com.smartfirehub.jooq.tables.Role.RolePath;
 import com.smartfirehub.jooq.tables.SavedQuery.SavedQueryPath;
+import com.smartfirehub.jooq.tables.SlackLinkCode.SlackLinkCodePath;
+import com.smartfirehub.jooq.tables.SlackLinkSend.SlackLinkSendPath;
 import com.smartfirehub.jooq.tables.SlackWorkspace.SlackWorkspacePath;
 import com.smartfirehub.jooq.tables.SystemSettings.SystemSettingsPath;
 import com.smartfirehub.jooq.tables.Tenant.TenantPath;
@@ -659,6 +661,32 @@ public class User extends TableImpl<UserRecord> {
             _savedQueryUpdatedByFkey = new SavedQueryPath(this, null, Keys.SAVED_QUERY__SAVED_QUERY_UPDATED_BY_FKEY.getInverseKey());
 
         return _savedQueryUpdatedByFkey;
+    }
+
+    private transient SlackLinkCodePath _slackLinkCode;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.slack_link_code</code> table
+     */
+    public SlackLinkCodePath slackLinkCode() {
+        if (_slackLinkCode == null)
+            _slackLinkCode = new SlackLinkCodePath(this, null, Keys.SLACK_LINK_CODE__SLACK_LINK_CODE_USER_ID_FKEY.getInverseKey());
+
+        return _slackLinkCode;
+    }
+
+    private transient SlackLinkSendPath _slackLinkSend;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.slack_link_send</code> table
+     */
+    public SlackLinkSendPath slackLinkSend() {
+        if (_slackLinkSend == null)
+            _slackLinkSend = new SlackLinkSendPath(this, null, Keys.SLACK_LINK_SEND__SLACK_LINK_SEND_USER_ID_FKEY.getInverseKey());
+
+        return _slackLinkSend;
     }
 
     private transient SlackWorkspacePath _slackWorkspace;

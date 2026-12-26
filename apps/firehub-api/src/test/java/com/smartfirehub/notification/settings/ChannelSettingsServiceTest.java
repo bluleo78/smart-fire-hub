@@ -18,6 +18,8 @@ import com.smartfirehub.notification.Channel;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.DeliveryResult;
 import com.smartfirehub.notification.TransientFailureReason;
+import com.smartfirehub.notification.repository.SlackLinkCode;
+import com.smartfirehub.notification.repository.SlackLinkCodeRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
@@ -50,6 +52,7 @@ class ChannelSettingsServiceTest {
   @Mock private UserRepository userRepository;
   @Mock private ChannelRegistry channelRegistry;
   @Mock private SlackWorkspaceRepository slackWorkspaceRepo;
+  @Mock private SlackLinkCodeRepository slackLinkCodeRepo;
   @Mock private AuditLogService auditLogService;
   @Mock private Channel emailChannel;
   // 소속 확인은 ChannelSettingsMemberGuardTest 가 실제 빈으로 본다 — 여기서는 통과시킨다(WD-2031).
@@ -68,6 +71,7 @@ class ChannelSettingsServiceTest {
             userRepository,
             channelRegistry,
             slackWorkspaceRepo,
+            slackLinkCodeRepo,
             auditLogService,
             memberEligibility);
   }
@@ -344,5 +348,117 @@ class ChannelSettingsServiceTest {
   @Test
   void getSettings_slackRevoked_stillNeedsReauth() {
     assertThat(settingWithOnly(ChannelType.SLACK, "REVOKED").needsReauth()).isTrue();
+  }
+
+  private static final long WORKSPACE_ID = 5L;
+
+  /** 활성 워크스페이스가 있고 이 사용자의 binding 이 주어진 행뿐인 상태를 만든다(WD-2017). */
+  private void givenSlack(UserChannelBinding... bindings) {
+    when(userRepository.findById(USER_ID)).thenReturn(Optional.empty());
+    // 연결된 경우에는 binding 의 워크스페이스를 써서 조회하지 않는다
+    lenient()
+        .when(slackWorkspaceRepo.findFirstActive())
+        .thenReturn(
+            Optional.of(
+                new SlackWorkspaceRepository.SlackWorkspace(
+                    WORKSPACE_ID, "T1", "ws", "B1", "enc", null, null, null, null)));
+    when(bindingRepo.findActive(eq(USER_ID), any())).thenReturn(Optional.empty());
+    when(bindingRepo.findByUser(USER_ID)).thenReturn(List.of(bindings));
+  }
+
+  private static UserChannelBinding slackBinding(long workspaceId, String status) {
+    Instant now = Instant.now();
+    return new UserChannelBinding(
+        1L,
+        USER_ID,
+        ChannelType.SLACK,
+        workspaceId,
+        "U0WD2017AA",
+        "@minji",
+        null,
+        null,
+        null,
+        status,
+        null,
+        now,
+        now);
+  }
+
+  private ChannelSettingResponse setting(ChannelType type) {
+    return service.getSettings(USER_ID).stream()
+        .filter(r -> r.channel().equals(type.name()))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  /** 본인 확인 전 연결은 「확인 필요」로 알리고 저장된 ID 를 되돌려 준다 — 재인증 배지와는 다르다(WD-2017). */
+  @Test
+  void slackUnverified_exposesNeedsVerificationAndSavedId() {
+    givenSlack(slackBinding(WORKSPACE_ID, "UNVERIFIED"));
+
+    var slack = setting(ChannelType.SLACK);
+
+    assertThat(slack.connected()).isFalse();
+    assertThat(slack.needsReauth()).isFalse();
+    assertThat(slack.displayAddress()).isEqualTo("@minji");
+    assertThat(slack.slackLink())
+        .isEqualTo(new ChannelSettingResponse.SlackLinkState(true, "U0WD2017AA", null));
+  }
+
+  /** 코드를 받고 아직 넣지 않았으면 화면이 코드 입력 단계를 이어 갈 수 있게 ID 와 만료 시각을 준다. */
+  @Test
+  void slackPendingCode_exposesIdAndExpiry() {
+    givenSlack();
+    Instant expiresAt = Instant.now().plusSeconds(600);
+    when(slackLinkCodeRepo.findUsable(eq(USER_ID), eq(WORKSPACE_ID), any()))
+        .thenReturn(
+            Optional.of(
+                new SlackLinkCode(
+                    1L, USER_ID, WORKSPACE_ID, "U0WD2017BB", "@minji", "hash", expiresAt, 0)));
+
+    var link = setting(ChannelType.SLACK).slackLink();
+
+    assertThat(link.needsVerification()).isFalse();
+    assertThat(link.slackUserId()).isNull();
+    assertThat(link.pendingCode())
+        .isEqualTo(new ChannelSettingResponse.SlackLinkState.PendingCode("U0WD2017BB", expiresAt));
+  }
+
+  @Test
+  void slackConnected_slackLinkIsNull() {
+    givenSlack();
+    when(bindingRepo.findActive(USER_ID, ChannelType.SLACK))
+        .thenReturn(Optional.of(slackBinding(WORKSPACE_ID, "ACTIVE")));
+    // 연결한 워크스페이스가 살아 있어야 「연결됨」이다(WD-2035)
+    when(slackWorkspaceRepo.findActiveById(WORKSPACE_ID))
+        .thenReturn(Optional.of(workspace(WORKSPACE_ID)));
+
+    var slack = setting(ChannelType.SLACK);
+
+    assertThat(slack.connected()).isTrue();
+    assertThat(slack.slackLink()).isNull();
+  }
+
+  /** 다른 채널은 확인 대기 상태가 있어도 slackLink 를 싣지 않는다. */
+  @Test
+  void otherChannels_slackLinkIsNull() {
+    givenSlack(slackBinding(WORKSPACE_ID, "UNVERIFIED"));
+
+    assertThat(service.getSettings(USER_ID))
+        .filteredOn(r -> !r.channel().equals("SLACK"))
+        .hasSize(3)
+        .allSatisfy(r -> assertThat(r.slackLink()).isNull());
+  }
+
+  /** 다른(옛) 워크스페이스의 확인 전 연결로 지금 워크스페이스의 입력란을 채우지 않는다. */
+  @Test
+  void unverifiedInOtherWorkspace_isNotPrefilled() {
+    givenSlack(slackBinding(WORKSPACE_ID + 1, "UNVERIFIED"));
+
+    var slack = setting(ChannelType.SLACK);
+
+    assertThat(slack.displayAddress()).isEqualTo("Slack");
+    assertThat(slack.slackLink())
+        .isEqualTo(new ChannelSettingResponse.SlackLinkState(false, null, null));
   }
 }

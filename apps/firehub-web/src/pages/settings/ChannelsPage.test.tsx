@@ -379,28 +379,22 @@ describe('채널 설정 — Slack 권한(WD-433)', () => {
     expect(within(slack).queryByText('관리자만 할 수 있습니다', { exact: false })).toBeNull();
   });
 
-  it('SLACK 연결 해제 뒤 — 일반 사용자는 회원 ID 연동(link-user), 관리자는 회원 ID 연동과 재연결 버튼', async () => {
+  it('SLACK 연결 해제 뒤 — 일반 사용자는 회원 ID 연동만, 관리자는 재연결 버튼과 연동 칸이 함께 (WD-2017)', async () => {
     const revoked = withChannel('SLACK', { connected: false, needsReauth: true, workspaceId: 5 });
-    const link = captureRequests('post', '/oauth/slack/link-user', () => new Response(null, { status: 204 }));
-    const { user, unmount } = await openChannels({ settings: revoked, handlers: [link.handler] });
+    const { unmount } = await openChannels({ settings: revoked });
 
     let slack = cardOf('Slack');
     expect(within(slack).getByText('Slack 회원 ID 연동')).toBeInTheDocument();
     expect(within(slack).queryByRole('button', { name: '재연결' })).toBeNull();
     expect(within(slack).queryByText('관리자만 할 수 있습니다', { exact: false })).toBeNull();
-
-    // 회원 ID 를 넣어 연동하면 설치된 워크스페이스 id 로 link-user 를 부른다
-    await fill(user, within(slack).getByLabelText('Slack 회원 ID'), 'u0123456789');
-    await user.click(within(slack).getByRole('button', { name: '연동 확인 DM 받기' }));
-    await waitFor(() => expect(link.calls).toHaveLength(1));
-    expect(link.calls[0].body).toEqual({ workspaceId: 5, slackUserId: 'U0123456789' });
     unmount();
 
-    // 관리자는 같은 상태에서 재연결(워크스페이스 OAuth)에 더해 회원 ID 연동도 본다 — 재연결 OAuth 를 마쳐도
-    // 서버는 같은 상태를 돌려주므로 회원 ID 연동이 없으면 다시 붙을 수 없다(WD-2035)
+    // 관리자는 재연결(워크스페이스 OAuth)과 자기 계정 연동 칸을 함께 본다
     await openChannels({ settings: revoked, permissions: ['notification:admin'] });
     slack = cardOf('Slack');
     expect(await within(slack).findByRole('button', { name: '재연결' })).toBeInTheDocument();
+    expect(within(slack).getByText('Slack 회원 ID 연동')).toBeInTheDocument();
+    // 재연결 OAuth 를 마쳐도 서버는 같은 상태를 돌려주므로 회원 ID 입력이 없으면 다시 붙을 수 없다(WD-2035)
     expect(within(slack).getByLabelText('Slack 회원 ID')).toBeInTheDocument();
   });
 });
@@ -769,71 +763,366 @@ describe('채널 설정 — OAuth 시작(auth-url)', () => {
   });
 });
 
-describe('채널 설정 — Slack 회원 ID 연동 (#234)', () => {
-  /** 워크스페이스 설치 완료 + binding 없음 — link-user UI 가 노출되어야 하는 정확한 조건 */
+describe('채널 설정 — Slack 회원 ID 연동 (#234·WD-2017)', () => {
+  /** 워크스페이스 설치 완료 + 내 연결 없음 — 연동 칸이 보이는 기본 상태 */
   const INSTALLED_NO_BINDING = withChannel('SLACK', {
     connected: false,
     needsReauth: false,
-    enabled: false,
+    enabled: true,
     workspaceId: 1,
     displayAddress: 'Slack',
     oauthStartUrl: '/api/v1/oauth/slack/auth-url',
+    slackLink: { needsVerification: false, slackUserId: null, pendingCode: null },
   });
+  /** 코드를 보내 놓고 아직 확인하지 않은 상태(새로고침) */
+  const PENDING = withChannel('SLACK', {
+    ...INSTALLED_NO_BINDING.find((s) => s.channel === 'SLACK'),
+    slackLink: {
+      needsVerification: false,
+      slackUserId: null,
+      pendingCode: { slackUserId: 'U0ABCDEF12', expiresAt: '2030-01-01T00:00:00Z' },
+    },
+  });
+  const LINK = '/oauth/slack/link-user';
+  const CONFIRM = '/oauth/slack/link-user/confirm';
+  const ID_HELP = '회원 ID 위치: Slack 프로필 → 더보기 → 회원 ID 복사';
+  const CODE_HELP = 'U0ABCDEF12 의 Slack DM 으로 보낸 6자리 코드 · 10분 동안 유효';
 
-  it('워크스페이스 설치 + binding 없음 → 회원 ID 입력 UI 노출 + OAuth 버튼·옛 배지 비노출', async () => {
+  const sent = () => ({ slackUserId: 'U0ABCDEF12', expiresAt: '2030-01-01T00:00:00Z' });
+  const linkOk = () => captureRequests('post', LINK, sent);
+  const confirmOk = () => captureRequests('post', CONFIRM, () => new Response(null, { status: 204 }));
+  const slack = () => within(cardOf('Slack'));
+  const idInput = () => slack().getByLabelText('Slack 회원 ID');
+  const codeInput = () => slack().getByLabelText('확인 코드');
+  const button = (name: string) => slack().getByRole('button', { name });
+
+  it('ID 단계 — 제목·안내·입력만 보이고 OAuth 버튼은 없으며, 열 때 초점을 옮기지 않는다', async () => {
     await openChannels({ settings: INSTALLED_NO_BINDING });
-    const slack = cardOf('Slack');
 
-    expect(within(slack).getByLabelText('Slack 회원 ID')).toBeInTheDocument();
-    expect(within(slack).getByRole('button', { name: '연동 확인 DM 받기' })).toBeInTheDocument();
-    // 워크스페이스가 이미 설치된 상태이므로 「연동하기」 OAuth 버튼은 표시되지 않는다
-    expect(within(slack).queryByRole('button', { name: '연동하기' })).toBeNull();
-    // 미구현 안내 배지는 더 이상 표시되지 않는다 (회귀 방지)
-    expect(within(slack).queryByText('사용자 매핑 추후 지원')).toBeNull();
+    expect(slack().getByText('Slack 회원 ID 연동')).toBeInTheDocument();
+    expect(slack().getByText(ID_HELP)).toBeInTheDocument();
+    expect(idInput()).toHaveAttribute('placeholder', 'U0123456789');
+    expect(button('확인 코드 받기')).toBeDisabled();
+    expect(slack().queryByRole('button', { name: '연동하기' })).toBeNull();
+    expect(idInput()).not.toHaveFocus();
   });
 
-  it('정상 입력 → 소문자도 대문자로 정규화해 link-user 호출 + 성공 토스트', async () => {
-    const link = captureRequests('post', '/oauth/slack/link-user', () => new Response(null, { status: 204 }));
+  it('확인 코드 받기 → 정규화한 payload, 코드 단계로 바뀌고 배지는 「미연결」 그대로, 코드 칸에 초점', async () => {
+    const link = linkOk();
     const { user } = await openChannels({ settings: INSTALLED_NO_BINDING, handlers: [link.handler] });
-    const slack = cardOf('Slack');
 
-    await fill(user, within(slack).getByLabelText('Slack 회원 ID'), 'u0abcdef12');
-    await user.click(within(slack).getByRole('button', { name: '연동 확인 DM 받기' }));
+    await fill(user, idInput(), ' u0abcdef12 ');
+    await user.click(button('확인 코드 받기'));
 
     await waitFor(() => expect(link.calls).toHaveLength(1));
-    expect(link.calls[0].url.pathname).toBe(`${API}/oauth/slack/link-user`);
     expect(link.calls[0].body).toEqual({ workspaceId: 1, slackUserId: 'U0ABCDEF12' });
-    await findToast(/Slack 연동이 완료되었습니다/);
+    expect(await slack().findByText(CODE_HELP)).toBeInTheDocument();
+    expect(codeInput()).toHaveFocus();
+    expect(codeInput()).toHaveAttribute('inputmode', 'numeric');
+    expect(codeInput()).toHaveAttribute('autocomplete', 'one-time-code');
+    expect(slack().getByText('미연결')).toBeInTheDocument();
+    expect(button('확인')).toBeDisabled();
   });
 
-  it('잘못된 패턴 입력 → 클라이언트 검증으로 API 호출 차단 + 에러 토스트', async () => {
-    const link = captureRequests('post', '/oauth/slack/link-user', () => new Response(null, { status: 204 }));
+  it('붙여넣은 「482 913」 → Enter 로 확인 payload, 토스트·「연결됨」·테스트 발송 활성', async () => {
+    let settings = PENDING;
+    const confirm = captureRequests('post', CONFIRM, () => {
+      settings = withChannel('SLACK', { connected: true, needsReauth: false, enabled: true, workspaceId: 1, slackLink: null });
+      return new Response(null, { status: 204 });
+    });
+    const { user } = await openChannels({ settings: () => settings, handlers: [confirm.handler] });
+
+    await user.click(codeInput());
+    await user.paste('482 913');
+    expect(codeInput()).toHaveValue('482913');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(confirm.calls).toHaveLength(1));
+    expect(confirm.calls[0].body).toEqual({ workspaceId: 1, slackUserId: 'U0ABCDEF12', code: '482913' });
+    await findToast('Slack 연동이 완료되었습니다.');
+    await waitFor(() => expect(slack().getByText('연결됨')).toBeInTheDocument());
+    expect(slack().queryByLabelText('확인 코드')).toBeNull();
+    expect(button('테스트 발송')).toBeEnabled();
+  });
+
+  it('확인 성공 뒤 재조회가 붙잡혀도 코드 단계가 다시 비치지 않는다', async () => {
+    const gate = createGate();
+    let held = false;
+    const confirm = confirmOk();
+    const { user, queryClient } = await openChannels({
+      settings: async () => {
+        if (held) await gate.promise;
+        return held ? withChannel('SLACK', { connected: true, needsReauth: false }) : PENDING;
+      },
+      handlers: [confirm.handler],
+    });
+    held = true;
+
+    await fill(user, codeInput(), '482913');
+    await user.click(button('확인'));
+
+    await waitFor(() => expect(slack().getByText('연결됨')).toBeInTheDocument());
+    expect(slack().queryByLabelText('확인 코드')).toBeNull();
+    expect(slack().queryByLabelText('Slack 회원 ID')).toBeNull();
+    gate.release();
+    await expectQueriesSettled(queryClient);
+  });
+
+  it('틀린 코드 — 서버 문구를 입력 칸 아래 alert 로 보이고 토스트는 없다. 새로 입력하면 지운다', async () => {
+    const message = '코드가 맞지 않습니다. (남은 횟수 4번)';
+    const { user } = await openChannels({
+      settings: PENDING,
+      handlers: [http.post(`${API}${CONFIRM}`, () => errorResponse(400, message))],
+    });
+
+    await fill(user, codeInput(), '000000');
+    await user.click(button('확인'));
+
+    const alert = await slack().findByRole('alert');
+    expect(alert).toHaveTextContent(message);
+    expect(codeInput()).toHaveAttribute('aria-invalid', 'true');
+    expect(codeInput()).toHaveAccessibleDescription(message);
+    expect(document.querySelector('[data-sonner-toast]')).toBeNull();
+
+    await user.type(codeInput(), '{Backspace}');
+    expect(slack().queryByRole('alert')).toBeNull();
+    expect(codeInput()).not.toHaveAttribute('aria-invalid');
+  });
+
+  it('5번 틀려 코드를 못 쓰게 된 뒤 설정을 다시 읽어도 코드 단계에 남고, 다시 받으면 코드 칸을 비우고 알린다', async () => {
+    const message = '코드를 더 쓸 수 없습니다. 코드를 다시 받아 주세요.';
+    let settings = PENDING;
+    const link = linkOk();
+    const { user, queryClient } = await openChannels({
+      settings: () => settings,
+      handlers: [link.handler, http.post(`${API}${CONFIRM}`, () => errorResponse(409, message))],
+    });
+
+    await fill(user, codeInput(), '000000');
+    await user.click(button('확인'));
+    expect(await slack().findByRole('alert')).toHaveTextContent(message);
+
+    // 서버는 폐기한 코드를 더 알려 주지 않는다
+    settings = INSTALLED_NO_BINDING;
+    await queryClient.invalidateQueries();
+    await expectQueriesSettled(queryClient);
+    expect(slack().getByText(CODE_HELP)).toBeInTheDocument();
+
+    await user.click(button('코드 다시 받기'));
+    await waitFor(() => expect(link.calls).toHaveLength(1));
+    expect(link.calls[0].body).toEqual({ workspaceId: 1, slackUserId: 'U0ABCDEF12' });
+    await findToast('코드를 다시 보냈습니다.');
+    expect(codeInput()).toHaveValue('');
+    expect(codeInput()).toHaveFocus();
+    expect(slack().queryByRole('alert')).toBeNull();
+  });
+
+  it('새로고침 — 서버에 보낸 코드가 있으면 코드 단계로 연다(초점은 옮기지 않는다)', async () => {
+    await openChannels({ settings: PENDING });
+
+    expect(slack().getByText(CODE_HELP)).toBeInTheDocument();
+    expect(codeInput()).not.toHaveFocus();
+    expect(slack().queryByLabelText('Slack 회원 ID')).toBeNull();
+  });
+
+  it('ID 바꾸기 — ID 단계로 돌아가 그 ID 가 채워지고 초점이 간다', async () => {
+    const { user } = await openChannels({ settings: PENDING });
+
+    await user.click(button('ID 바꾸기'));
+
+    expect(idInput()).toHaveValue('U0ABCDEF12');
+    expect(idInput()).toHaveFocus();
+    expect(slack().queryByLabelText('확인 코드')).toBeNull();
+  });
+
+  it('다시 확인 — 제목·중지 안내·적어 둔 ID 와 저장된 이름이 보이고 배지는 「미연결」', async () => {
+    await openChannels({
+      settings: withChannel('SLACK', {
+        connected: false,
+        needsReauth: false,
+        workspaceId: 1,
+        displayAddress: '@minji',
+        slackLink: { needsVerification: true, slackUserId: 'U0ABCDEF12', pendingCode: null },
+      }),
+    });
+
+    expect(slack().getByText('Slack 본인 확인 필요')).toBeInTheDocument();
+    expect(slack().getByText(`본인 확인 전까지 Slack 알림과 AI 대화 중지 · ${ID_HELP}`)).toBeInTheDocument();
+    expect(idInput()).toHaveValue('U0ABCDEF12');
+    expect(slack().getByText('@minji')).toBeInTheDocument();
+    expect(slack().getByText('미연결')).toBeInTheDocument();
+  });
+
+  it('형식이 틀리면 요청 없이 입력 아래에 알린다', async () => {
+    const link = linkOk();
     const { user } = await openChannels({ settings: INSTALLED_NO_BINDING, handlers: [link.handler] });
-    const slack = cardOf('Slack');
 
-    // U 로 시작하지 않는 잘못된 값
-    await fill(user, within(slack).getByLabelText('Slack 회원 ID'), 'XYZ123');
-    await user.click(within(slack).getByRole('button', { name: '연동 확인 DM 받기' }));
+    await fill(user, idInput(), 'XYZ123');
+    await user.click(button('확인 코드 받기'));
 
-    await findToast(/올바른 Slack 회원 ID 형식이 아닙니다/);
+    expect(slack().getByRole('alert')).toHaveTextContent('올바른 Slack 회원 ID 형식이 아닙니다. (예: U0123456789)');
+    expect(idInput()).toHaveAttribute('aria-invalid', 'true');
     await expectNoRequest(link.calls);
   });
 
-  it('백엔드 4xx 응답 → 서버 메시지가 토스트로 노출된다', async () => {
+  it('코드 받기 거절 — 서버 문구를, 문구가 없으면 고정 문구를 입력 아래에 보인다', async () => {
+    let response = () => errorResponse(429, '요청이 많아 잠시 보낼 수 없습니다. 3분 뒤 다시 시도해 주세요.');
     const { user } = await openChannels({
       settings: INSTALLED_NO_BINDING,
+      handlers: [http.post(`${API}${LINK}`, () => response())],
+    });
+
+    await fill(user, idInput(), 'U0ABCDEF12');
+    await user.click(button('확인 코드 받기'));
+    expect(await slack().findByRole('alert')).toHaveTextContent('3분 뒤 다시 시도해 주세요.');
+
+    response = () => new Response(null, { status: 500 });
+    await user.click(button('확인 코드 받기'));
+    await waitFor(() =>
+      expect(slack().getByRole('alert')).toHaveTextContent('코드를 보내지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+    );
+  });
+
+  it('W 로 시작하는 회원 ID(Enterprise Grid)도 보낸다 — 서버가 받는 형식과 같다', async () => {
+    const link = linkOk();
+    const { user } = await openChannels({ settings: INSTALLED_NO_BINDING, handlers: [link.handler] });
+
+    await fill(user, idInput(), 'w0abcdef12');
+    await user.click(button('확인 코드 받기'));
+
+    await waitFor(() => expect(link.calls).toHaveLength(1));
+    expect(link.calls[0].body).toEqual({ workspaceId: 1, slackUserId: 'W0ABCDEF12' });
+  });
+
+  /** 오류 코드가 실린 409 — errorResponse 는 코드를 싣지 않는다 */
+  /** 워크스페이스 설치가 고장 난 409 — 요청·확인 모두 이 코드로 거절된다 */
+  const UNAVAILABLE_MESSAGE = 'Slack 워크스페이스 연결에 문제가 있습니다. 관리자에게 문의하세요.';
+  const unavailable = () => errorResponse(409, UNAVAILABLE_MESSAGE, 'SLACK_WORKSPACE_UNAVAILABLE');
+  const ADMIN = ['notification:admin'];
+
+  it('관리자 — 코드 받기가 워크스페이스 문제로 거절되면 「재연결」이 보이고, 다시 받기에 성공하면 사라진다', async () => {
+    let response: () => Response = unavailable;
+    const { user } = await openChannels({
+      settings: INSTALLED_NO_BINDING,
+      permissions: ADMIN,
+      handlers: [http.post(`${API}${LINK}`, () => response())],
+    });
+    expect(slack().queryByRole('button', { name: '재연결' })).toBeNull();
+
+    await fill(user, idInput(), 'U0ABCDEF12');
+    await user.click(button('확인 코드 받기'));
+    expect(await slack().findByRole('button', { name: '재연결' })).toBeInTheDocument();
+
+    response = () => HttpResponse.json(sent());
+    await user.click(button('확인 코드 받기'));
+    expect(await slack().findByText(CODE_HELP)).toBeInTheDocument();
+    expect(slack().queryByRole('button', { name: '재연결' })).toBeNull();
+  });
+
+  it('관리자 — 확인이 워크스페이스 문제로 거절돼도 「재연결」이 보인다', async () => {
+    const { user } = await openChannels({
+      settings: PENDING,
+      permissions: ADMIN,
+      handlers: [http.post(`${API}${CONFIRM}`, unavailable)],
+    });
+
+    await fill(user, codeInput(), '482913');
+    await user.click(button('확인'));
+
+    expect(await slack().findByRole('button', { name: '재연결' })).toBeInTheDocument();
+  });
+
+  it('일반 사용자 — 워크스페이스 문제 거절에도 문구만 보이고 버튼·관리자 안내는 없다', async () => {
+    const { user } = await openChannels({
+      settings: INSTALLED_NO_BINDING,
+      handlers: [http.post(`${API}${LINK}`, unavailable)],
+    });
+
+    await fill(user, idInput(), 'U0ABCDEF12');
+    await user.click(button('확인 코드 받기'));
+
+    expect(await slack().findByRole('alert')).toHaveTextContent(UNAVAILABLE_MESSAGE);
+    expect(slack().queryByRole('button', { name: '재연결' })).toBeNull();
+    expect(slack().queryByText('관리자만 할 수 있습니다', { exact: false })).toBeNull();
+  });
+
+  it('관리자 — 다른 409 거절에는 「재연결」이 생기지 않는다', async () => {
+    const { user } = await openChannels({
+      settings: PENDING,
+      permissions: ADMIN,
       handlers: [
-        http.post(`${API}/oauth/slack/link-user`, () =>
-          errorResponse(400, 'Slack 봇이 해당 사용자에게 DM을 보낼 수 없습니다. 채널에 봇을 초대해주세요.'),
+        http.post(`${API}${CONFIRM}`, () =>
+          errorResponse(409, '코드를 더 쓸 수 없습니다.', 'SLACK_LINK_CODE_UNUSABLE'),
         ),
       ],
     });
-    const slack = cardOf('Slack');
 
-    await fill(user, within(slack).getByLabelText('Slack 회원 ID'), 'U0ABCDEF12');
-    await user.click(within(slack).getByRole('button', { name: '연동 확인 DM 받기' }));
+    await fill(user, codeInput(), '482913');
+    await user.click(button('확인'));
 
-    await findToast(/Slack 봇이 해당 사용자에게 DM을 보낼 수 없습니다/);
+    expect(await slack().findByRole('alert')).toBeInTheDocument();
+    expect(slack().queryByRole('button', { name: '재연결' })).toBeNull();
+  });
+
+  it('코드 받기가 실패하면 ID 칸으로 초점이 돌아온다', async () => {
+    const { user } = await openChannels({
+      settings: INSTALLED_NO_BINDING,
+      handlers: [http.post(`${API}${LINK}`, () => errorResponse(429, '요청이 많습니다.'))],
+    });
+    await fill(user, idInput(), 'U0ABCDEF12');
+    await user.click(button('확인 코드 받기'));
+    await slack().findByRole('alert');
+    expect(idInput()).toHaveFocus();
+  });
+
+  it('코드 단계의 확인·다시 받기가 실패해도 코드 칸으로 초점이 돌아온다', async () => {
+    const { user } = await openChannels({
+      settings: PENDING,
+      handlers: [
+        http.post(`${API}${CONFIRM}`, () => errorResponse(400, '코드가 맞지 않습니다.')),
+        http.post(`${API}${LINK}`, () => errorResponse(429, '요청이 많습니다.')),
+      ],
+    });
+
+    await fill(user, codeInput(), '000000');
+    await user.click(button('확인'));
+    await slack().findByRole('alert');
+    expect(codeInput()).toHaveFocus();
+
+    await user.click(button('코드 다시 받기'));
+    await waitFor(() => expect(slack().getByRole('alert')).toHaveTextContent('요청이 많습니다.'));
+    expect(codeInput()).toHaveFocus();
+  });
+
+  it('확인 실패 뒤 설정을 다시 읽는다 — 저장됐는데 응답만 잃은 연결은 「연결됨」으로 보인다', async () => {
+    let settings = PENDING;
+    const { user } = await openChannels({
+      settings: () => settings,
+      handlers: [
+        http.post(`${API}${CONFIRM}`, () => {
+          settings = withChannel('SLACK', { connected: true, needsReauth: false, workspaceId: 1, slackLink: null });
+          return new Response(null, { status: 500 });
+        }),
+      ],
+    });
+
+    await fill(user, codeInput(), '482913');
+    await user.click(button('확인'));
+
+    await waitFor(() => expect(slack().getByText('연결됨')).toBeInTheDocument());
+    expect(slack().queryByLabelText('확인 코드')).toBeNull();
+  });
+
+  it('확인 실패에 서버 문구가 없으면 고정 문구', async () => {
+    const { user } = await openChannels({
+      settings: PENDING,
+      handlers: [http.post(`${API}${CONFIRM}`, () => new Response(null, { status: 500 }))],
+    });
+
+    await fill(user, codeInput(), '482913');
+    await user.click(button('확인'));
+
+    expect(await slack().findByRole('alert')).toHaveTextContent('코드를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.');
   });
 });
 
@@ -848,6 +1137,7 @@ describe('채널 설정 — OAuth 팝업 결과 안내 (WD-405·#665)', () => {
       displayAddress: null,
       oauthStartUrl: '/api/v1/oauth/kakao/auth-url',
       workspaceId: null,
+      slackLink: null,
     },
   ] satisfies ChannelSetting[];
   const CONNECTED = DISCONNECTED.map((s) => ({ ...s, connected: true, enabled: true }));

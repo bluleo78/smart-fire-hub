@@ -210,7 +210,7 @@ public class SlackChannel implements BoundChannel {
 
   /**
    * 토큰이 거부된 워크스페이스를 끊김으로 표시한다. 발송에 쓴 토큰이 그대로일 때만 바뀐다(재설치 직후 보호). 표시는 부가 작업이라 실패해도 원래의 발송 결과·예외를 바꾸지
-   * 않도록 로그만 남긴다. 회원 연동({@code SlackOAuthService})도 같은 규칙으로 쓴다.
+   * 않도록 로그만 남긴다. 회원 연동({@code SlackLinkService})도 같은 규칙으로 쓴다.
    */
   public static void markRevoked(
       SlackWorkspaceRepository workspaceRepo, SlackWorkspaceRepository.SlackWorkspace workspace) {

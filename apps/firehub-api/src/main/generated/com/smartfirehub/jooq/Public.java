@@ -86,6 +86,8 @@ import com.smartfirehub.jooq.tables.Role;
 import com.smartfirehub.jooq.tables.RolePermission;
 import com.smartfirehub.jooq.tables.SavedQuery;
 import com.smartfirehub.jooq.tables.SecurityLevel;
+import com.smartfirehub.jooq.tables.SlackLinkCode;
+import com.smartfirehub.jooq.tables.SlackLinkSend;
 import com.smartfirehub.jooq.tables.SlackWorkspace;
 import com.smartfirehub.jooq.tables.SpatialRefSys;
 import com.smartfirehub.jooq.tables.StHexagongrid;
@@ -848,6 +850,16 @@ public class Public extends SchemaImpl {
     public final SecurityLevel SECURITY_LEVEL = SecurityLevel.SECURITY_LEVEL;
 
     /**
+     * The table <code>public.slack_link_code</code>.
+     */
+    public final SlackLinkCode SLACK_LINK_CODE = SlackLinkCode.SLACK_LINK_CODE;
+
+    /**
+     * The table <code>public.slack_link_send</code>.
+     */
+    public final SlackLinkSend SLACK_LINK_SEND = SlackLinkSend.SLACK_LINK_SEND;
+
+    /**
      * The table <code>public.slack_workspace</code>.
      */
     public final SlackWorkspace SLACK_WORKSPACE = SlackWorkspace.SLACK_WORKSPACE;
@@ -1178,6 +1190,8 @@ public class Public extends SchemaImpl {
             RolePermission.ROLE_PERMISSION,
             SavedQuery.SAVED_QUERY,
             SecurityLevel.SECURITY_LEVEL,
+            SlackLinkCode.SLACK_LINK_CODE,
+            SlackLinkSend.SLACK_LINK_SEND,
             SlackWorkspace.SLACK_WORKSPACE,
             SpatialRefSys.SPATIAL_REF_SYS,
             StHexagongrid.ST_HEXAGONGRID,

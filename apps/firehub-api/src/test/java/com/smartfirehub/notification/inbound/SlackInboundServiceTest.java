@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -84,7 +83,7 @@ class SlackInboundServiceTest {
   private static final String THREAD_TS = "123.456";
   private static final long USER_ID = 42L;
 
-  /** 같은 Slack ID 를 나중에 연결한 다른 허브 계정(WD-2010). */
+  /** 연결이 없어야 할 다른 허브 계정 — 대신 고르지 않는 것을 확인한다(WD-2017). */
   private static final long OTHER_USER_ID = 43L;
 
   private static final String AGENT_SESSION_ID = "agent-session-abc";
@@ -519,52 +518,22 @@ class SlackInboundServiceTest {
     verifyNoInteractions(aiSessionRepo, chatRequestBuilder, slackChannel);
   }
 
-  /** 옛 계정이 비활성화되고 새 계정으로 같은 Slack 을 연결한 사람 — 옛 연결 때문에 막히면 안 된다. */
+  /** 쓸 수 없는 계정이면 거기서 끝난다 — 다른 계정으로 넘어가면 그 Slack 대화를 남이 받는다(WD-2017). */
   @Test
-  @DisplayName("같은 Slack ID 의 옛 계정이 비활성 — 쓸 수 있는 새 계정으로 답한다 (WD-2010)")
-  void dispatch_sameSlackId_usesFirstActiveAccount() {
-    linkTwoAccounts(MemberState.ACCOUNT_DEACTIVATED, MemberState.ACTIVE);
-    when(chatRequestBuilder.prepare(TENANT_ID, OTHER_USER_ID, "", "hi", true))
-        .thenReturn(new Prepared(NEW_BODY, null));
-
-    service.dispatch(TEAM_ID, makeEvent("hi"));
-
-    verify(chatRequestBuilder).prepare(TENANT_ID, OTHER_USER_ID, "", "hi", true);
-    verify(aiAgentClient).chat(NEW_BODY);
-    verify(slackApiClient, never())
-        .postEphemeral(anyString(), anyString(), anyString(), anyString());
-  }
-
-  /** 연결할 때 Slack ID 의 주인인지 확인하지 않으므로, 나중에 같은 ID 를 적은 사람이 대화를 가져가면 안 된다. */
-  @Test
-  @DisplayName("같은 Slack ID 의 두 계정이 모두 활성 — 먼저 연결한 계정을 지킨다 (WD-2010)")
-  void dispatch_sameSlackId_keepsFirstLinkedAccount() {
-    linkTwoAccounts(MemberState.ACTIVE, MemberState.ACTIVE);
-
-    service.dispatch(TEAM_ID, makeEvent("hi"));
-
-    verify(chatRequestBuilder).prepare(TENANT_ID, USER_ID, "", "hi", true);
-    verify(chatRequestBuilder, never())
-        .prepare(anyLong(), eq(OTHER_USER_ID), anyString(), anyString(), anyBoolean());
-  }
-
-  @Test
-  @DisplayName("같은 Slack ID 의 두 계정을 모두 쓸 수 없음 — 먼저 연결한 계정의 까닭을 안내한다 (WD-2010)")
-  void dispatch_sameSlackId_noneActive_postsFirstReason() {
-    linkTwoAccounts(MemberState.ACCOUNT_DEACTIVATED, MemberState.NOT_ACTIVE_MEMBER);
+  @DisplayName("연결된 계정을 쓸 수 없음 — 다른 계정을 찾아보지 않고 거절한다 (WD-2017)")
+  void blockedAccount_isRejectedWithoutTryingOthers() {
+    // 유일 색인상 있을 수 없는 두 번째 행을 일부러 두어, 서비스가 넘어가지 않는 것을 본다
+    when(bindingRepo.findAllByExternalId(TEAM_ID, SLACK_USER))
+        .thenReturn(List.of(bindingOf(10L, USER_ID), bindingOf(11L, OTHER_USER_ID)));
+    when(memberEligibility.memberState(USER_ID, TENANT_ID))
+        .thenReturn(MemberState.ACCOUNT_DEACTIVATED);
+    when(memberEligibility.memberState(OTHER_USER_ID, TENANT_ID)).thenReturn(MemberState.ACTIVE);
 
     service.dispatch(TEAM_ID, makeEvent("hi"));
 
     verify(slackApiClient).postEphemeral(BOT_TOKEN, CHANNEL, SLACK_USER, DEACTIVATED_NOTICE);
+    verify(memberEligibility, never()).memberState(OTHER_USER_ID, TENANT_ID);
     verifyNoInteractions(aiSessionRepo, chatRequestBuilder, aiAgentClient, slackChannel);
-  }
-
-  /** USER_ID 가 먼저, OTHER_USER_ID 가 나중에 같은 Slack ID 를 연결한 상황. */
-  private void linkTwoAccounts(MemberState first, MemberState later) {
-    when(bindingRepo.findAllByExternalId(TEAM_ID, SLACK_USER))
-        .thenReturn(List.of(bindingOf(10L, USER_ID), bindingOf(11L, OTHER_USER_ID)));
-    when(memberEligibility.memberState(USER_ID, TENANT_ID)).thenReturn(first);
-    when(memberEligibility.memberState(OTHER_USER_ID, TENANT_ID)).thenReturn(later);
   }
 
   /** 판정을 못 하면 통과시키지 않는다(fail-closed). */

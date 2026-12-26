@@ -22,6 +22,7 @@ const SETTINGS: ChannelSetting[] = [
     displayAddress: null,
     oauthStartUrl: '/api/v1/oauth/kakao/auth-url',
     workspaceId: null,
+    slackLink: null,
   },
 ];
 

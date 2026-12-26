@@ -9,7 +9,9 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -22,6 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
 @PlatformMyBatisRepository
 @Transactional
 public class MyBatisUserChannelBindingRepository implements UserChannelBindingRepository {
+
+  /** 한 Slack 계정의 ACTIVE 연결을 하나로 막는 유일 색인(V181) — 이 위반은 다시 시도하지 않는다. */
+  private static final String ACTIVE_SLACK_ID_INDEX = "uk_slack_active_external_user";
 
   private final UserChannelBindingMapper mapper;
 
@@ -59,7 +64,7 @@ public class MyBatisUserChannelBindingRepository implements UserChannelBindingRe
                   OffsetDateTime.now(ZoneOffset.UTC)));
       return;
     }
-    PlatformRetries.runOnceOnDuplicateKey(
+    Runnable statement =
         () ->
             mapper.upsert(
                 b.userId(),
@@ -74,7 +79,16 @@ public class MyBatisUserChannelBindingRepository implements UserChannelBindingRe
                 b.lastVerifiedAt(),
                 b.createdAt(),
                 b.updatedAt(),
-                OffsetDateTime.now(ZoneOffset.UTC)));
+                OffsetDateTime.now(ZoneOffset.UTC));
+    try {
+      statement.run();
+    } catch (DuplicateKeyException e) {
+      // WD-2017: 남이 그 Slack ID 를 ACTIVE 로 쥔 것이면 다시 해도 같고, PG 는 실패한 트랜잭션에서 다시 실행하면 예외 종류가 바뀐다.
+      if (String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT).contains(ACTIVE_SLACK_ID_INDEX)) {
+        throw e;
+      }
+      statement.run();
+    }
   }
 
   @Override
@@ -118,5 +132,11 @@ public class MyBatisUserChannelBindingRepository implements UserChannelBindingRe
   @Override
   public List<UserChannelBinding> findAllByExternalId(String teamId, String externalUserId) {
     return mapper.selectAllByExternalId(teamId, externalUserId);
+  }
+
+  @Override
+  public int revokeOthersByExternalId(long workspaceId, String externalUserId, long keepUserId) {
+    return mapper.revokeOthersByExternalId(
+        workspaceId, externalUserId, keepUserId, OffsetDateTime.now(ZoneOffset.UTC));
   }
 }

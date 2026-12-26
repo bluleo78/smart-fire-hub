@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  Slack 연결 확인 코드·보낸 기록 문장(WD-2017) — JooqSlackLinkCodeRepository 와 같은 의미.
+  두 표는 테넌트 정책(RLS) 대상이라 tenant_id 를 INSERT 값·WHERE 술어로 쓰지 않는다(열 DEFAULT 가 채운다).
+  upsertCode: PG 는 ON CONFLICT(열 목록의 tenant_id 는 색인 추론일 뿐 값·술어가 아니다), Tibero 는 MERGE ON (user_id, workspace_id) —
+    정책이 다른 테넌트 행을 대상에서 거른다. 시각은 Instant 바인드(Tibero 는 UTC 벽시계 핸들러), created_at 은 DB 시계다.
+-->
+<mapper namespace="com.smartfirehub.notification.repository.mybatis.SlackLinkCodeMapper">
+
+  <resultMap id="code" type="com.smartfirehub.notification.repository.SlackLinkCode">
+    <constructor>
+      <arg column="id" javaType="java.lang.Long"/>
+      <arg column="user_id" javaType="_long"/>
+      <arg column="workspace_id" javaType="_long"/>
+      <arg column="external_user_id" javaType="java.lang.String"/>
+      <arg column="display_address" javaType="java.lang.String"/>
+      <arg column="code_hash" javaType="java.lang.String"/>
+      <arg column="expires_at" javaType="java.time.Instant"/>
+      <arg column="failed_attempts" javaType="_int"/>
+    </constructor>
+  </resultMap>
+
+  <select id="selectSendsByRequester" resultType="java.time.Instant">
+    SELECT sent_at
+      FROM slack_link_send
+     WHERE user_id = #{userId}
+       AND sent_at &gt; #{since}
+     ORDER BY sent_at DESC
+     <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.pageClause"/>
+  </select>
+
+  <select id="selectSendsByRecipient" resultType="java.time.Instant">
+    SELECT sent_at
+      FROM slack_link_send
+     WHERE workspace_id = #{workspaceId}
+       AND external_user_id = #{externalUserId}
+       AND sent_at &gt; #{since}
+     ORDER BY sent_at DESC
+     <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.pageClause"/>
+  </select>
+
+  <insert id="insertSend">
+    INSERT INTO slack_link_send (user_id, workspace_id, external_user_id, sent_at)
+    VALUES (#{userId}, #{workspaceId}, #{externalUserId}, #{sentAt})
+  </insert>
+
+  <delete id="deleteSendsBefore">
+    DELETE FROM slack_link_send WHERE sent_at &lt; #{cutoff}
+  </delete>
+
+  <insert id="upsertCode" databaseId="postgresql">
+    INSERT INTO slack_link_code (user_id, workspace_id, external_user_id, display_address, code_hash, expires_at, failed_attempts)
+    VALUES (#{userId}, #{workspaceId}, #{externalUserId}, #{displayAddress,jdbcType=VARCHAR}, #{codeHash}, #{expiresAt}, 0)
+    ON CONFLICT (tenant_id, user_id, workspace_id) DO UPDATE
+       SET external_user_id = EXCLUDED.external_user_id,
+           display_address = EXCLUDED.display_address,
+           code_hash = EXCLUDED.code_hash,
+           expires_at = EXCLUDED.expires_at,
+           failed_attempts = 0,
+           created_at = now()
+  </insert>
+
+  <update id="upsertCode" databaseId="tibero">
+    MERGE INTO slack_link_code t
+    USING (SELECT #{userId} AS u, #{workspaceId} AS w FROM DUAL) s
+       ON (t.user_id = s.u AND t.workspace_id = s.w)
+    WHEN MATCHED THEN UPDATE
+       SET t.external_user_id = #{externalUserId},
+           t.display_address = #{displayAddress},
+           t.code_hash = #{codeHash},
+           t.expires_at = #{expiresAt},
+           t.failed_attempts = 0,
+           t.created_at = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+    WHEN NOT MATCHED THEN INSERT (user_id, workspace_id, external_user_id, display_address, code_hash, expires_at, failed_attempts, created_at)
+      VALUES (s.u, s.w, #{externalUserId}, #{displayAddress}, #{codeHash}, #{expiresAt}, 0, SYS_EXTRACT_UTC(SYSTIMESTAMP))
+  </update>
+
+  <!-- 쓸 수 있는 코드의 조건 — 만료 전이고 시도 횟수가 남았다. -->
+  <sql id="usable">
+    user_id = #{userId}
+    AND workspace_id = #{workspaceId}
+    AND expires_at &gt; #{now}
+    AND failed_attempts &lt; #{maxAttempts}
+  </sql>
+
+  <select id="selectUsable" resultMap="code">
+    SELECT id, user_id, workspace_id, external_user_id, display_address, code_hash, expires_at, failed_attempts
+      FROM slack_link_code
+     WHERE <include refid="usable"/>
+    <if test="externalUserId != null">AND external_user_id = #{externalUserId}</if>
+  </select>
+
+  <update id="incrementAttempts">
+    UPDATE slack_link_code
+       SET failed_attempts = failed_attempts + 1
+     WHERE <include refid="usable"/>
+       AND external_user_id = #{externalUserId}
+  </update>
+
+  <delete id="deleteCode">
+    DELETE FROM slack_link_code WHERE id = #{id}
+  </delete>
+
+</mapper>

@@ -42,9 +42,9 @@ export const TENANT_A: MembershipResponse = { tenantId: 11, tenantSlug: 'alpha',
 /** 베타 워크스페이스(멤버) */
 export const TENANT_B: MembershipResponse = { tenantId: 22, tenantSlug: 'beta', tenantName: '베타 워크스페이스', role: 'MEMBER' };
 
-/** 서버 오류 응답 — ErrorResponse 모양({ status, message })과 같은 HTTP 상태로 돌려준다 */
-export function errorResponse(status: number, message: string): Response {
-  return HttpResponse.json({ status, message }, { status });
+/** 서버 오류 응답 — ErrorResponse 모양({ status, message, code? })과 같은 HTTP 상태로 돌려준다 */
+export function errorResponse(status: number, message: string, code?: string): Response {
+  return HttpResponse.json({ status, message, code }, { status });
 }
 
 /**
@@ -67,8 +67,8 @@ export function commonBaseHandlers(opts: { permissions?: string[] } = {}): Reque
  * displayAddress 는 서버처럼 모든 채널에 채운다(WD-896). 상태를 바꾼 목록은 시험이 map 으로 덮어 만든다.
  */
 export const MOCK_CHANNEL_SETTINGS: ChannelSetting[] = [
-  { channel: 'CHAT', enabled: true, connected: true, needsReauth: false, displayAddress: '웹 인박스', oauthStartUrl: null, workspaceId: null },
-  { channel: 'EMAIL', enabled: true, connected: true, needsReauth: false, displayAddress: 'test@example.com', oauthStartUrl: null, workspaceId: null },
+  { channel: 'CHAT', enabled: true, connected: true, needsReauth: false, displayAddress: '웹 인박스', oauthStartUrl: null, workspaceId: null, slackLink: null },
+  { channel: 'EMAIL', enabled: true, connected: true, needsReauth: false, displayAddress: 'test@example.com', oauthStartUrl: null, workspaceId: null, slackLink: null },
   {
     channel: 'KAKAO',
     enabled: false,
@@ -77,6 +77,7 @@ export const MOCK_CHANNEL_SETTINGS: ChannelSetting[] = [
     displayAddress: '카카오톡',
     oauthStartUrl: 'https://kauth.kakao.com/oauth/authorize?client_id=test',
     workspaceId: null,
+    slackLink: null,
   },
   {
     channel: 'SLACK',
@@ -86,6 +87,7 @@ export const MOCK_CHANNEL_SETTINGS: ChannelSetting[] = [
     displayAddress: 'workspace.slack.com',
     oauthStartUrl: 'https://slack.com/oauth/v2/authorize?client_id=test',
     workspaceId: null,
+    slackLink: null,
   },
 ];
 

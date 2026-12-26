@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
+import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.global.platformdb.PlatformTenantSession;
 import com.smartfirehub.global.platformdb.mybatis.MyBatisPlatformConfig;
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepositoryRegistrar;
@@ -49,6 +50,8 @@ class NotificationOutboxTiberoWiringTest {
           .withBean(PlatformDbErrors.class, TiberoPlatformDbErrors::new)
           .withBean(PlatformTenantSession.class, () -> mock(PlatformTenantSession.class))
           .withBean(PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class))
+          // 알림 패키지의 MyBatis 저장소가 잠금에 기댄다(발송 횟수 잠금, WD-2017).
+          .withBean(PlatformLocks.class, () -> mock(PlatformLocks.class))
           .withPropertyValues(
               "firehub.platform-db.type=tibero",
               PlatformMyBatisRepositoryRegistrar.SCAN_PACKAGE_PROPERTY

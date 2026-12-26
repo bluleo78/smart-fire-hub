@@ -62,6 +62,8 @@ import com.smartfirehub.jooq.tables.Role.RolePath;
 import com.smartfirehub.jooq.tables.RolePermission.RolePermissionPath;
 import com.smartfirehub.jooq.tables.SavedQuery.SavedQueryPath;
 import com.smartfirehub.jooq.tables.SecurityLevel.SecurityLevelPath;
+import com.smartfirehub.jooq.tables.SlackLinkCode.SlackLinkCodePath;
+import com.smartfirehub.jooq.tables.SlackLinkSend.SlackLinkSendPath;
 import com.smartfirehub.jooq.tables.SlackWorkspace.SlackWorkspacePath;
 import com.smartfirehub.jooq.tables.TableGraphSync.TableGraphSyncPath;
 import com.smartfirehub.jooq.tables.TenantDataStore.TenantDataStorePath;
@@ -998,6 +1000,32 @@ public class Tenant extends TableImpl<TenantRecord> {
             _proactiveMessage = new ProactiveMessagePath(this, null, Keys.PROACTIVE_MESSAGE__PROACTIVE_MESSAGE_TENANT_ID_FKEY.getInverseKey());
 
         return _proactiveMessage;
+    }
+
+    private transient SlackLinkCodePath _slackLinkCode;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.slack_link_code</code> table
+     */
+    public SlackLinkCodePath slackLinkCode() {
+        if (_slackLinkCode == null)
+            _slackLinkCode = new SlackLinkCodePath(this, null, Keys.SLACK_LINK_CODE__SLACK_LINK_CODE_TENANT_ID_FKEY.getInverseKey());
+
+        return _slackLinkCode;
+    }
+
+    private transient SlackLinkSendPath _slackLinkSend;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.slack_link_send</code> table
+     */
+    public SlackLinkSendPath slackLinkSend() {
+        if (_slackLinkSend == null)
+            _slackLinkSend = new SlackLinkSendPath(this, null, Keys.SLACK_LINK_SEND__SLACK_LINK_SEND_TENANT_ID_FKEY.getInverseKey());
+
+        return _slackLinkSend;
     }
 
     private transient SlackWorkspacePath _slackWorkspace;

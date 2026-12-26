@@ -14,17 +14,17 @@ import static org.mockito.Mockito.when;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.audit.service.AuditLogService;
-import com.smartfirehub.global.platformdb.PlatformDbErrors;
 import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.Recipient;
-import com.smartfirehub.notification.auth.SlackOAuthService;
+import com.smartfirehub.notification.auth.SlackLinkService;
 import com.smartfirehub.notification.channels.ChannelHttpClient;
 import com.smartfirehub.notification.channels.ChannelHttpException;
 import com.smartfirehub.notification.channels.SlackChannel;
 import com.smartfirehub.notification.channels.slack.SlackApiClient;
 import com.smartfirehub.notification.channels.slack.SlackBlockKitRenderer;
+import com.smartfirehub.notification.repository.SlackLinkCodeRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
@@ -41,13 +41,17 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -62,6 +66,9 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
   private static final String OLD_TOKEN = "xoxb-old";
   private static final String NEW_TOKEN = "xoxb-new";
 
+  /** 새 워크스페이스에서 연동할 Slack 회원 ID. */
+  private static final String NEW_SLACK_ID = "U0WD2035NEW";
+
   @Autowired private UserChannelBindingRepository bindingRepo;
   @Autowired private UserChannelPreferenceRepository preferenceRepo;
   @Autowired private SlackWorkspaceRepository workspaceRepo;
@@ -70,13 +77,16 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
   @Autowired private MemberEligibility memberEligibility;
   @Autowired private EncryptionService encryption;
   @Autowired private SlackBlockKitRenderer renderer;
-  @Autowired private PlatformDbErrors platformDbErrors;
+  @Autowired private SlackLinkCodeRepository linkCodeRepo;
+  @Autowired private PasswordEncoder passwordEncoder;
+  @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private DSLContext dsl;
 
   private ChannelHttpClient channelHttpClient;
   private SlackChannel slackChannel;
   private ChannelSettingsService settings;
-  private SlackOAuthService oauthService;
+  private SlackApiClient slackApiClient;
+  private SlackLinkService linkService;
   private RoutingResolver routingResolver;
 
   private final List<Long> userIds = new ArrayList<>();
@@ -113,22 +123,32 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
             userRepository,
             new ChannelRegistry(List.of(slackChannel)),
             workspaceRepo,
+            linkCodeRepo,
             auditLogService,
             memberEligibility);
     ReflectionTestUtils.setField(settings, "brandName", "Smart Fire Hub");
 
-    SlackApiClient slackApiClient = mock(SlackApiClient.class);
+    slackApiClient = mock(SlackApiClient.class);
     ObjectNode response = JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
     response.put("ok", true);
     response.putObject("channel").put("id", "D-WD2035");
+    response.putObject("user").put("id", NEW_SLACK_ID);
     when(slackApiClient.usersInfo(anyString(), anyString())).thenReturn(response);
-    when(slackApiClient.openConversation(anyString(), anyString())).thenReturn(response);
-    when(slackApiClient.chatPostMessage(anyString(), anyString(), any(), anyString()))
+    when(slackApiClient.openConversation(anyString(), anyString(), any())).thenReturn(response);
+    when(slackApiClient.chatPostMessage(anyString(), anyString(), any(), anyString(), any()))
         .thenReturn(response);
-    oauthService =
-        new SlackOAuthService(
-            slackApiClient, workspaceRepo, bindingRepo, encryption, platformDbErrors);
-    ReflectionTestUtils.setField(oauthService, "brandName", "Smart Fire Hub");
+    linkService =
+        new SlackLinkService(
+            slackApiClient,
+            workspaceRepo,
+            linkCodeRepo,
+            bindingRepo,
+            encryption,
+            passwordEncoder,
+            userRepository,
+            transactionManager,
+            JsonMapper.builderWithJackson2Defaults().build());
+    ReflectionTestUtils.setField(linkService, "brandName", "Smart Fire Hub");
 
     routingResolver = new RoutingResolver(preferenceRepo, bindingRepo, workspaceRepo);
     settings.disconnectBinding(userD, ChannelType.SLACK);
@@ -230,7 +250,8 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
     assertThat(before.needsReauth()).isFalse();
     assertThat(before.workspaceId()).isEqualTo(newWorkspaceId);
 
-    oauthService.linkUser(userA, newWorkspaceId, "U-NEW");
+    linkService.requestCode(userA, newWorkspaceId, NEW_SLACK_ID);
+    linkService.confirmCode(userA, newWorkspaceId, NEW_SLACK_ID, sentCode());
 
     assertThat(bindingRepo.findByUser(userA))
         .filteredOn(b -> b.workspaceId() == workspaceId)
@@ -295,6 +316,15 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
   /** 채널 서비스 발송이 다시 성공하게 한다. */
   private void acceptToken() {
     doNothing().when(channelHttpClient).send(eq("SLACK"), any(), any(), any());
+  }
+
+  /** 연동 DM 으로 보낸 6자리 확인 코드(WD-2017). */
+  private String sentCode() {
+    ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+    verify(slackApiClient).chatPostMessage(anyString(), anyString(), any(), text.capture(), any());
+    Matcher matcher = Pattern.compile("코드: (\\d{6}) ").matcher(text.getValue());
+    assertThat(matcher.find()).isTrue();
+    return matcher.group(1);
   }
 
   /** 마지막 발송에 실린 수신자 정보. */

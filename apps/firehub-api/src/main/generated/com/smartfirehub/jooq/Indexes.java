@@ -66,6 +66,7 @@ import com.smartfirehub.jooq.tables.Role;
 import com.smartfirehub.jooq.tables.RolePermission;
 import com.smartfirehub.jooq.tables.SavedQuery;
 import com.smartfirehub.jooq.tables.SecurityLevel;
+import com.smartfirehub.jooq.tables.SlackLinkSend;
 import com.smartfirehub.jooq.tables.TableGraphSync;
 import com.smartfirehub.jooq.tables.TenantCanary;
 import com.smartfirehub.jooq.tables.TriggerEvent;
@@ -223,6 +224,9 @@ public class Indexes {
     public static final Index IDX_SAVED_QUERY_FOLDER = Internal.createIndex(DSL.name("idx_saved_query_folder"), SavedQuery.SAVED_QUERY, new OrderField[] { SavedQuery.SAVED_QUERY.FOLDER }, false);
     public static final Index IDX_SAVED_QUERY_TENANT = Internal.createIndex(DSL.name("idx_saved_query_tenant"), SavedQuery.SAVED_QUERY, new OrderField[] { SavedQuery.SAVED_QUERY.TENANT_ID }, false);
     public static final Index IDX_SECURITY_LEVEL_TENANT = Internal.createIndex(DSL.name("idx_security_level_tenant"), SecurityLevel.SECURITY_LEVEL, new OrderField[] { SecurityLevel.SECURITY_LEVEL.TENANT_ID }, false);
+    public static final Index IDX_SLACK_LINK_SEND_RECIPIENT = Internal.createIndex(DSL.name("idx_slack_link_send_recipient"), SlackLinkSend.SLACK_LINK_SEND, new OrderField[] { SlackLinkSend.SLACK_LINK_SEND.TENANT_ID, SlackLinkSend.SLACK_LINK_SEND.WORKSPACE_ID, SlackLinkSend.SLACK_LINK_SEND.EXTERNAL_USER_ID, SlackLinkSend.SLACK_LINK_SEND.SENT_AT }, false);
+    public static final Index IDX_SLACK_LINK_SEND_REQUESTER = Internal.createIndex(DSL.name("idx_slack_link_send_requester"), SlackLinkSend.SLACK_LINK_SEND, new OrderField[] { SlackLinkSend.SLACK_LINK_SEND.TENANT_ID, SlackLinkSend.SLACK_LINK_SEND.USER_ID, SlackLinkSend.SLACK_LINK_SEND.SENT_AT }, false);
+    public static final Index IDX_SLACK_LINK_SEND_SENT_AT = Internal.createIndex(DSL.name("idx_slack_link_send_sent_at"), SlackLinkSend.SLACK_LINK_SEND, new OrderField[] { SlackLinkSend.SLACK_LINK_SEND.TENANT_ID, SlackLinkSend.SLACK_LINK_SEND.SENT_AT }, false);
     public static final Index IDX_STEP_EXEC_EXECUTION = Internal.createIndex(DSL.name("idx_step_exec_execution"), PipelineStepExecution.PIPELINE_STEP_EXECUTION, new OrderField[] { PipelineStepExecution.PIPELINE_STEP_EXECUTION.EXECUTION_ID }, false);
     public static final Index IDX_TABLE_GRAPH_SYNC_DATASET = Internal.createIndex(DSL.name("idx_table_graph_sync_dataset"), TableGraphSync.TABLE_GRAPH_SYNC, new OrderField[] { TableGraphSync.TABLE_GRAPH_SYNC.DATASET_ID }, false);
     public static final Index IDX_TABLE_GRAPH_SYNC_PICK = Internal.createIndex(DSL.name("idx_table_graph_sync_pick"), TableGraphSync.TABLE_GRAPH_SYNC, new OrderField[] { TableGraphSync.TABLE_GRAPH_SYNC.TENANT_ID, TableGraphSync.TABLE_GRAPH_SYNC.STATUS, TableGraphSync.TABLE_GRAPH_SYNC.NEXT_ATTEMPT_AT }, false);
@@ -252,6 +256,7 @@ public class Indexes {
     public static final Index ONTOLOGY_DOMAIN_UNIQUE = Internal.createIndex(DSL.name("ontology_domain_unique"), Ontology.ONTOLOGY, new OrderField[] { Ontology.ONTOLOGY.TENANT_ID, Ontology.ONTOLOGY.DOMAIN }, true);
     public static final Index ROLE_TENANT_NAME_KEY = Internal.createIndex(DSL.name("role_tenant_name_key"), Role.ROLE, new OrderField[] { Role.ROLE.TENANT_ID, Role.ROLE.NAME }, true);
     public static final Index UK_AI_SESSION_SLACK_THREAD = Internal.createIndex(DSL.name("uk_ai_session_slack_thread"), AiSession.AI_SESSION, new OrderField[] { AiSession.AI_SESSION.TENANT_ID, AiSession.AI_SESSION.SLACK_TEAM_ID, AiSession.AI_SESSION.SLACK_CHANNEL_ID, AiSession.AI_SESSION.SLACK_THREAD_TS }, true);
+    public static final Index UK_SLACK_ACTIVE_EXTERNAL_USER = Internal.createIndex(DSL.name("uk_slack_active_external_user"), UserChannelBinding.USER_CHANNEL_BINDING, new OrderField[] { UserChannelBinding.USER_CHANNEL_BINDING.WORKSPACE_ID, UserChannelBinding.USER_CHANNEL_BINDING.EXTERNAL_USER_ID }, true);
     public static final Index UK_USER_CHANNEL_NO_WORKSPACE = Internal.createIndex(DSL.name("uk_user_channel_no_workspace"), UserChannelBinding.USER_CHANNEL_BINDING, new OrderField[] { UserChannelBinding.USER_CHANNEL_BINDING.TENANT_ID, UserChannelBinding.USER_CHANNEL_BINDING.USER_ID, UserChannelBinding.USER_CHANNEL_BINDING.CHANNEL_TYPE }, true);
     public static final Index UQ_DOCUMENT_FILE_DATASET_CHECKSUM = Internal.createIndex(DSL.name("uq_document_file_dataset_checksum"), DocumentFile.DOCUMENT_FILE, new OrderField[] { DocumentFile.DOCUMENT_FILE.DATASET_ID, DocumentFile.DOCUMENT_FILE.CHECKSUM }, true);
     public static final Index UQ_GRAPH_REVIEW_ITEM = Internal.createIndex(DSL.name("uq_graph_review_item"), GraphReviewItem.GRAPH_REVIEW_ITEM, new OrderField[] { GraphReviewItem.GRAPH_REVIEW_ITEM.TENANT_ID, GraphReviewItem.GRAPH_REVIEW_ITEM.ITEM_TYPE, GraphReviewItem.GRAPH_REVIEW_ITEM.DATASET_ID, GraphReviewItem.GRAPH_REVIEW_ITEM.DEDUPE_KEY }, true);

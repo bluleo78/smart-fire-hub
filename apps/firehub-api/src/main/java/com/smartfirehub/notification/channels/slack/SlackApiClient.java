@@ -4,6 +4,7 @@ import com.smartfirehub.global.util.AppJsonWebClients;
 import java.time.Duration;
 import java.util.HashMap;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -16,7 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Slack REST API WebClient 래퍼.
  *
- * <p>baseUrl: https://slack.com/api
+ * <p>baseUrl: 기본 https://slack.com/api ({@code notification.slack.api_base_url})
  *
  * <p>Slack API 응답은 항상 HTTP 200으로 반환되며, 성공 여부는 응답 JSON의 {@code ok} 필드로 판단한다. 각 메서드는 JsonNode를 그대로
  * 반환하며, 호출 측에서 ok=false 체크를 담당한다.
@@ -26,6 +27,9 @@ public class SlackApiClient {
 
   /** 설치할 때 토큰 교환 응답을 기다리는 한도. 제공자가 응답하지 않아도 실패를 곧 알리려는 것이다(WD-2016). */
   static final Duration EXCHANGE_TIMEOUT = Duration.ofSeconds(10);
+
+  /** Slack 연결 확인(users.info·DM 열기·코드 발송) 응답을 기다리는 한도. 사용자가 화면에서 기다리는 요청이다(WD-2017). */
+  public static final Duration LINK_TIMEOUT = Duration.ofSeconds(10);
 
   private final WebClient webClient;
   private final ObjectMapper objectMapper;
@@ -37,12 +41,13 @@ public class SlackApiClient {
    * <p>new ObjectMapper() 직접 생성을 피해 Spring 이 구성한 직렬화 설정이 적용되도록 한다 (이슈 #190).
    *
    * @param objectMapper Spring 컨텍스트에서 주입받는 ObjectMapper 빈
+   * @param baseUrl Slack API 기본 주소 — 라이브 검증에서 가짜 Slack 으로 돌릴 수 있게 설정으로 받는다(WD-2017)
    */
   @Autowired
-  public SlackApiClient(ObjectMapper objectMapper) {
-    this(
-        AppJsonWebClients.webClientBuilder().baseUrl("https://slack.com/api").build(),
-        objectMapper);
+  public SlackApiClient(
+      ObjectMapper objectMapper,
+      @Value("${notification.slack.api_base_url:https://slack.com/api}") String baseUrl) {
+    this(AppJsonWebClients.webClientBuilder().baseUrl(baseUrl).build(), objectMapper);
   }
 
   /** 테스트용 생성자 — WireMock 등 커스텀 baseUrl 주입 가능. */
@@ -97,10 +102,11 @@ public class SlackApiClient {
    * @param channel 전송 대상 채널 ID (DM 포함)
    * @param blocksJson Block Kit JSON 문자열 (null이면 전송 안 함)
    * @param fallbackText 푸시 알림·접근성용 대체 텍스트
+   * @param timeout 응답을 기다리는 한도
    * @return Slack API 응답 JSON
    */
   public JsonNode chatPostMessage(
-      String botToken, String channel, String blocksJson, String fallbackText) {
+      String botToken, String channel, String blocksJson, String fallbackText, Duration timeout) {
     // blocks가 없으면 단순 text 메시지로 전송
     var bodyBuilder = new StringBuilder("{\"channel\":\"").append(channel).append("\"");
     bodyBuilder.append(",\"text\":").append(jsonStringLiteral(fallbackText));
@@ -117,6 +123,7 @@ public class SlackApiClient {
         .bodyValue(bodyBuilder.toString())
         .retrieve()
         .bodyToMono(JsonNode.class)
+        .timeout(timeout)
         .block();
   }
 
@@ -136,6 +143,7 @@ public class SlackApiClient {
         .header(HttpHeaders.AUTHORIZATION, "Bearer " + botToken)
         .retrieve()
         .bodyToMono(JsonNode.class)
+        .timeout(LINK_TIMEOUT)
         .block();
   }
 
@@ -147,9 +155,10 @@ public class SlackApiClient {
    *
    * @param botToken 워크스페이스 봇 토큰 (복호화 원문)
    * @param userId DM을 열 Slack 사용자 ID
+   * @param timeout 응답을 기다리는 한도
    * @return Slack API 응답 JSON (channel.id 포함)
    */
-  public JsonNode openConversation(String botToken, String userId) {
+  public JsonNode openConversation(String botToken, String userId, Duration timeout) {
     String body = "{\"users\":\"" + userId + "\"}";
 
     return webClient
@@ -160,6 +169,7 @@ public class SlackApiClient {
         .bodyValue(body)
         .retrieve()
         .bodyToMono(JsonNode.class)
+        .timeout(timeout)
         .block();
   }
 

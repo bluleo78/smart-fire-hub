@@ -15,8 +15,10 @@ public interface UserChannelBindingRepository {
    * binding upsert — (user_id, channel_type, workspace_id) 충돌 시 외부 사용자 ID·표시 주소·토큰·상태 갱신, 없으면
    * INSERT.
    *
-   * <p>WD-2010: 외부 사용자 ID 를 바꾸면 새 연결로 보고 created_at 도 새로 잡는다. 옛 시각을 두면 {@link #findAllByExternalId}
-   * 에서 그 ID 를 먼저 연결한 사람보다 앞선다. 같은 ID 로 다시 연결하면(끊었다가 연결해도) 처음 시각을 지킨다.
+   * <p>WD-2010: 외부 사용자 ID 를 바꾸면 새 연결로 보고 created_at 도 새로 잡는다. 같은 ID 로 다시 연결하면(끊었다가 연결해도) 처음 시각을
+   * 지킨다.
+   *
+   * <p>WD-2017: 다른 사용자가 같은 워크스페이스·Slack ID 로 ACTIVE 이면 {@code DuplicateKeyException}.
    *
    * <p>workspace_id=NULL(KAKAO·EMAIL)이면 (user_id, channel_type)당 한 행이다(V180 의
    * uk_user_channel_no_workspace, WD-2024). 충돌 시 다시 연결한 것이므로 외부 ID·표시 주소까지 새 값으로 바꾸고 id·created_at
@@ -68,12 +70,18 @@ public interface UserChannelBindingRepository {
    *
    * <p>SLACK_WORKSPACE.team_id를 통해 워크스페이스를 특정하고, 해당 워크스페이스에 속한 ACTIVE 상태의 binding을 반환한다.
    *
-   * <p>WD-2010: 같은 Slack ID 를 허브 계정 여럿이 연결할 수 있어(새 계정을 연결해도 옛 연결은 해제되지 않는다) 모두 돌려준다. 어느 계정을 쓸지는
-   * 계정·멤버십 상태를 아는 호출자가 고른다. 순서를 먼저 연결한 순(created_at, id)으로 고정해 고르는 결과가 매번 같게 한다.
+   * <p>WD-2017: 같은 워크스페이스·Slack ID 의 ACTIVE 연결은 유일 색인(uk_slack_active_external_user)이 하나로 막으므로 결과는
+   * 최대 한 행이다.
    *
    * @param teamId Slack 워크스페이스 team_id
    * @param externalUserId Slack 사용자 ID (U로 시작하는 Slack user id)
-   * @return 활성 binding 목록(먼저 연결한 순), 없으면 빈 목록
+   * @return 활성 binding 목록(최대 한 행), 없으면 빈 목록
    */
   List<UserChannelBinding> findAllByExternalId(String teamId, String externalUserId);
+
+  /**
+   * 같은 워크스페이스·Slack ID 의 ACTIVE 연결 중 keepUserId 가 아닌 것을 REVOKED 로. 바꾼 행 수. 본인 확인을 마친 사람에게 그 Slack
+   * 계정을 넘길 때 쓴다(WD-2017).
+   */
+  int revokeOthersByExternalId(long workspaceId, String externalUserId, long keepUserId);
 }

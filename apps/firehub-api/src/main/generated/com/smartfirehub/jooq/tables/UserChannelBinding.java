@@ -205,7 +205,7 @@ public class UserChannelBinding extends TableImpl<UserChannelBindingRecord> {
 
     @Override
     public List<Index> getIndexes() {
-        return Arrays.asList(Indexes.IDX_BINDING_EXTERNAL_USER, Indexes.UK_USER_CHANNEL_NO_WORKSPACE);
+        return Arrays.asList(Indexes.IDX_BINDING_EXTERNAL_USER, Indexes.UK_SLACK_ACTIVE_EXTERNAL_USER, Indexes.UK_USER_CHANNEL_NO_WORKSPACE);
     }
 
     @Override
@@ -269,7 +269,7 @@ public class UserChannelBinding extends TableImpl<UserChannelBindingRecord> {
     public List<Check<UserChannelBindingRecord>> getChecks() {
         return Arrays.asList(
             Internal.createCheck(this, DSL.name("chk_binding_channel"), "(((channel_type)::text = ANY ((ARRAY['EMAIL'::character varying, 'KAKAO'::character varying, 'SLACK'::character varying])::text[])))", true),
-            Internal.createCheck(this, DSL.name("chk_binding_status"), "(((status)::text = ANY ((ARRAY['ACTIVE'::character varying, 'TOKEN_EXPIRED'::character varying, 'REVOKED'::character varying])::text[])))", true)
+            Internal.createCheck(this, DSL.name("chk_binding_status"), "(((status)::text = ANY ((ARRAY['ACTIVE'::character varying, 'TOKEN_EXPIRED'::character varying, 'REVOKED'::character varying, 'UNVERIFIED'::character varying])::text[])))", true)
         );
     }
 
