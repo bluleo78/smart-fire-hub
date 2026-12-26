@@ -25,8 +25,9 @@ export interface FlatItem {
  * (이미 id 가 있는 노드는 이동·수정으로 만든 것이라 건드리지 않는다.)
  * 재사용 객체와 새 객체가 섞인 트리에서 같은 id 가 두 행에 붙지 않도록(WD-1263 재발 방지),
  * 새 트리에 이미 쓰인 id 와 이미 넘겨 준 id 는 다시 주지 않는다.
+ * gone 이 있으면 prev 에서 못 이은 노드를 앞서 사라진 행(key → 노드)에서 한 번 더 찾는다 (WD-2098).
  */
-function carryOverRowIds(prev: TemplateSection[], next: TemplateSection[]): void {
+function carryOverRowIds(prev: TemplateSection[], next: TemplateSection[], gone?: Map<string, TemplateSection>): void {
   // 새 트리에서 쓰일 id — 이미 id 를 가진 노드와, 앞 트리에서 그대로 넘어온(재사용된) 객체의 id.
   // 재사용 객체는 아직 id 가 없어도 지금 정해 둔다 — 안 그러면 같은 key·type 의 새 객체가 그 객체의 id 를 받아
   // 두 행이 같은 id 를 갖는다(WD-1265 리뷰 후속, WD-1263 재발). rowIdOf 는 id 를 새로 만들므로 그 밖의 노드는 읽지 않는다.
@@ -37,6 +38,11 @@ function carryOverRowIds(prev: TemplateSection[], next: TemplateSection[]): void
   });
   carryLevel(prev, next, used);
   carryByUniqueKey(prev, next, used);
+  if (!gone) return;
+  flattenSections(next).forEach((node) => {
+    const old = gone.get(node.key);
+    if (old && old.type === node.type) adoptRowId(old, node, used);
+  });
 }
 
 /**
@@ -115,18 +121,48 @@ export function useSectionTree(initialSections: TemplateSection[]) {
     latestSections.current = sections;
   }, [sections]);
 
+  /** 새 트리를 넣고 접힘 집합에는 keep 에 있는 행 id 만 남긴다 — 행 id 잇기는 부르는 쪽이 먼저 한다 */
+  const commitTree = useCallback((next: TemplateSection[], keep = next) => {
+    latestSections.current = next;
+    setSectionsRaw(next);
+    setCollapsedRowIds((prev) => keepIdsIn(prev, keep));
+  }, []);
+
   /**
    * 통째로 바꿔 넣되 앞 트리의 행 id 를 이어받는다 (WD-1265).
    * 행 id 잇기(WeakMap 쓰기)는 setState updater 안에서 하지 않는다 — updater 는 두 번 돌거나 버려진 렌더의 prev 로
    * 돌 수 있다(리뷰 후속). 잇기는 같은 입력에 같은 결과라 페이지가 렌더 중에 부르는 경우(StrictMode 두 번 렌더)도 결과가 바뀌지 않는다.
    * 접힘 집합에서는 새 트리에 없는 id 를 지운다 — 남겨 두면 뒤에 그 id 를 이어받은 그룹이 접힌 채 열린다.
    */
-  const setSections = useCallback((next: TemplateSection[]) => {
-    carryOverRowIds(latestSections.current, next);
-    latestSections.current = next;
-    setSectionsRaw(next);
-    setCollapsedRowIds((prev) => keepIdsIn(prev, next));
-  }, []);
+  const setSections = useCallback(
+    (next: TemplateSection[]) => {
+      carryOverRowIds(latestSections.current, next);
+      commitTree(next);
+    },
+    [commitTree],
+  );
+
+  // JSON 을 치는 동안 사라진 행(key → 마지막 노드) — setTypedSections 만 쓴다 (WD-2098)
+  const goneRows = useRef(new Map<string, TemplateSection>());
+
+  /**
+   * JSON 탭에서 친 글로 트리를 바꾼다 (WD-2098). 칠 때마다 불려 「잘라내기 → 붙여넣기」·「key 고쳤다 되돌리기」의
+   * 중간 글도 들어오므로, 친 글에서 사라진 행을 기억해 두고 같은 key·type 으로 돌아오면 그 행 id 를 이어받게 한다.
+   * 돌아올 수 있는 행의 접힘은 지우지 않는다.
+   */
+  const setTypedSections = useCallback(
+    (next: TemplateSection[]) => {
+      const prev = latestSections.current;
+      const gone = goneRows.current;
+      carryOverRowIds(prev, next, gone);
+      const kept = new Set(flattenSections(next).filter(hasRowId).map(rowIdOf));
+      flattenSections(prev).forEach((node) => {
+        if (hasRowId(node) && !kept.has(rowIdOf(node))) gone.set(node.key, node);
+      });
+      commitTree(next, [...next, ...gone.values()]);
+    },
+    [commitTree],
+  );
 
   // 선택은 state setter 를 그대로 쓴다(안정된 참조라 감쌀 필요 없음)
   const selectSection = setSelectedRowId;
@@ -251,6 +287,7 @@ export function useSectionTree(initialSections: TemplateSection[]) {
   return {
     sections,
     setSections,
+    setTypedSections,
     selectedRowId,
     selectSection,
     selectedSection,
