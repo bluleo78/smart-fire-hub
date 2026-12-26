@@ -11,10 +11,7 @@ import java.util.List;
 
 public record CreateDatasetRequest(
     // WD-2067: 폭 없는 공백·NBSP 만인 이름은 @NotBlank 가 놓친다 — 보이는 글자가 없으면 빈 이름과 같은 문구로 거절한다.
-    @NotBlank
-        @Pattern(
-            regexp = TextRules.HAS_TEXT,
-            message = "{jakarta.validation.constraints.NotBlank.message}")
+    @NotBlank @Pattern(regexp = TextRules.HAS_TEXT, message = TextRules.REQUIRED_MESSAGE)
         String name,
     @NotBlank String tableName,
     @Size(max = DescriptionLimits.MAX_LENGTH, message = DescriptionLimits.DATASET_TOO_LONG)
