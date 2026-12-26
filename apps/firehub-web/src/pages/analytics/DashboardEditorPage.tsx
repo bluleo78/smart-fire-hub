@@ -695,12 +695,13 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                           <Badge variant="secondary" className="text-xs shrink-0">추가됨</Badge>
                         )}
                       </div>
+                      {/* WD-2080: 설명·쿼리명 줄의 투명도는 위계용이라 고른 상태(primary 배경)에서는 푼다 — 남기면 12px 글자 대비가 4.5:1 에 못 미친다 */}
                       {chart.description && (
                         // 말줄임된 설명을 마우스 올리면 전체로 볼 수 있게 title 부여(WD-1003)
-                        <div className="text-xs opacity-70 group-disabled:opacity-50 truncate" title={chart.description}>{chart.description}</div>
+                        <div className="text-xs opacity-70 group-aria-pressed:opacity-100 group-disabled:opacity-50 truncate" title={chart.description}>{chart.description}</div>
                       )}
                       {/* 쿼리명 줄도 말줄임이 없어 길면 넘치고, 같은 목록의 이름·설명 줄과 달랐다(WD-1219) — truncate 로 한 줄에 끊고, 잘린 전체는 title 에 */}
-                      <div className="text-xs opacity-60 group-disabled:opacity-40 truncate" title={chart.savedQueryName}>{chart.savedQueryName}</div>
+                      <div className="text-xs opacity-60 group-aria-pressed:opacity-100 group-disabled:opacity-40 truncate" title={chart.savedQueryName}>{chart.savedQueryName}</div>
                     </button>
                   );
                 })}
