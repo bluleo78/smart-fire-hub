@@ -16,6 +16,7 @@ import { Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { holdNextGet, releaseHeldReload, reloadThenDismiss, reloadWithNewerFetch } from '@/test/heldReload';
+import { server as mswServer } from '@/test/msw/server';
 import { renderScreen } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
 
@@ -27,6 +28,7 @@ import {
   createSavedQueryList,
   createSavedQueryListItem,
 } from '../../../e2e/factories/analytics.factory';
+import { errorResponse } from '../commonTest.test-helpers';
 import {
   analyticsBaseHandlers,
   API,
@@ -1140,6 +1142,55 @@ describe('차트 편집 — 동시 편집 충돌 (WD-364)', () => {
 
     expect(await findToast(message)).toBeInTheDocument();
     expect(conflictDialog()).toBeNull();
+  });
+
+  const GONE = '차트를 찾을 수 없습니다.';
+
+  /** 기준 버전을 실은 첫 저장은 충돌, 덮어쓰기(기준 버전 없음)는 status 로 실패하는 서버를 띄워 덮어쓰기까지 누른다 */
+  async function overwriteFails(status: number, message: string) {
+    const server = versionedServer();
+    const put = http.put(API + '/analytics/charts/1', async ({ request }) =>
+      'expectedUpdatedAt' in ((await request.json()) as object)
+        ? errorResponse(409, '충돌', 'EDIT_CONFLICT')
+        : errorResponse(status, message),
+    );
+    const { user } = renderBuilder('/analytics/charts/1', [put, ...server.handlers]);
+    await screen.findByRole('heading', { name: '테스트 차트' });
+    const dialog = await openSaveAndEdit(user, 'mine');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    const conflict = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+    await user.click(within(conflict).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    expect(await findToast(message)).toBeInTheDocument();
+  }
+
+  it('덮어쓰기가 404(이미 삭제됨)면 충돌 창이 닫히고 삭제 안내와 입력만 남는다 (WD-2063)', async () => {
+    await overwriteFails(404, GONE);
+    await waitFor(() => expect(conflictDialog()).toBeNull());
+    expect(within(saveDialog()!).getByLabelText('설명')).toHaveValue('mine');
+  });
+
+  it('덮어쓰기가 500 이면 충돌 창이 남는다 (WD-2063)', async () => {
+    await overwriteFails(500, '덮어쓰는 중 서버 오류가 발생했습니다.');
+    const button = () => screen.getByRole('button', { name: '내 변경으로 덮어쓰기' });
+    await waitFor(() => expect(button()).not.toHaveAttribute('aria-disabled', 'true'));
+    expect(conflictDialog()).toBeVisible();
+  });
+
+  it('「다시 불러오기」가 404 면 충돌 창이 닫히고 입력이 남는다 (WD-2063)', async () => {
+    const server = versionedServer();
+    const { user } = renderBuilder('/analytics/charts/1', server.handlers);
+    await screen.findByRole('heading', { name: '테스트 차트' });
+    const dialog = await openSaveAndEdit(user, 'mine');
+    server.otherTabSaves('other-tab');
+    await user.click(within(dialog).getByRole('button', { name: '저장' }));
+    const conflict = await screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+
+    mswServer.use(http.get(API + '/analytics/charts/1', () => errorResponse(404, GONE)));
+    await user.click(within(conflict).getByRole('button', { name: '다시 불러오기' }));
+
+    expect(await findToast(GONE)).toBeInTheDocument();
+    await waitFor(() => expect(conflictDialog()).toBeNull());
+    expect(within(saveDialog()!).getByLabelText('설명')).toHaveValue('mine');
   });
 
   it('코드 없는 409 는 충돌 창이 아니라 서버 문구 토스트로 안내한다', async () => {

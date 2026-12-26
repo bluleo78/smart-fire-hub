@@ -317,3 +317,43 @@ test.describe('리포트 템플릿 — 그룹 하위 섹션 Key 검증 (#361)', 
     expect(putCapture.requests).toHaveLength(0);
   });
 });
+
+/**
+ * WD-2063 — 충돌 창에서 삭제(404)를 알게 되면 충돌 창이 닫히며 이탈 확인 창이 열린다. 확인 창을 연 버튼은 충돌 창과 함께
+ * 사라지므로 「취소」 뒤 초점이 body 로 떨어지지 않는지 본다. 닫힘 애니메이션 중의 초점이 판정이라 happy-dom 으로 재지 못한다.
+ */
+test.describe('WD-2063 — 지워진 양식의 충돌 창', { tag: '@input' }, () => {
+  test('덮어쓰기가 404 면 충돌 창이 닫히고, 이탈 확인을 취소하면 초점이 삭제 배너의 「목록으로」에 있다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTemplateDetailMocks(page, 2063, createTemplate({ id: 2063, name: '지워질 양식', builtin: false }));
+    let puts = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/templates/2063',
+      (route) => {
+        if (route.request().method() !== 'PUT') return route.fallback();
+        puts += 1;
+        return puts === 1
+          ? route.fulfill({ status: 409, json: { status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' } })
+          : route.fulfill({ status: 404, json: { status: 404, message: '리포트 양식을 찾을 수 없습니다.' } });
+      },
+    );
+    await page.goto('/ai-insights/templates/2063');
+    await page.getByRole('button', { name: '편집' }).click();
+    await page.locator('#tpl-name').fill('고친 이름');
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+
+    const conflict = page.getByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+    await conflict.getByRole('button', { name: '내 변경으로 덮어쓰기' }).press('Enter');
+    const leave = page.getByRole('alertdialog', { name: '저장하지 않은 변경사항' });
+    await expect(leave).toBeVisible();
+    await expect(page.getByText('다른 곳에서 먼저 변경되었습니다')).toHaveCount(0);
+
+    await leave.getByRole('button', { name: '취소' }).press('Enter');
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    // 헤더의 뒤로 가기 버튼도 이름이 「목록으로」라 배너 안으로 좁힌다
+    const banner = page.getByRole('status').filter({ hasText: '삭제되었거나 볼 수 없게 되었습니다' });
+    await expect(banner.getByRole('button', { name: '목록으로' })).toBeFocused();
+    await expect(page.locator('#tpl-name')).toHaveValue('고친 이름');
+  });
+});

@@ -73,7 +73,7 @@ import { useIsOwner } from '../../hooks/useIsOwner';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useRouteRemount } from '../../hooks/useRouteRemount';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { extractApiError, handleApiError, handleApiErrorAsync, isDuplicateName, isEditConflict, isUserSwitchedError } from '../../lib/api-error';
+import { extractApiError, handleApiError, handleApiErrorAsync, isDuplicateName, isEditConflict, isNotFoundError, isUserSwitchedError } from '../../lib/api-error';
 import { readableOneDark } from '../../lib/codemirror-contrast';
 import { externallySyncedHistory, isExternalSync, replaceDocFromOutside, toLf } from '../../lib/codemirror-external-sync';
 import { editorFocusRing } from '../../lib/codemirror-focus';
@@ -977,7 +977,10 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       // 저장 요청 중에 창을 닫았는가(WD-1761) — 인라인 오류를 볼 창이 없으므로 토스트로 알리고, 남겨 둔 창 입력을 버린다.
       // 충돌 창이 떠 있으면 「덮어쓰기」가 입력을 다시 보내므로 그 창을 닫을 때까지 둔다
       const { saveDialogOpen: formOpen, editConflict: conflictOpen } = latestRef.current;
-      if (!formOpen && !conflictOpen) discardFormEdits();
+      // 대상이 지워졌으면(404) 덮어쓰기는 성공할 수 없으므로 충돌 창을 닫고, 입력을 다시 보낼 일이 없으니 창이 떠 있었어도 버린다(WD-2063)
+      const gone = isNotFoundError(error);
+      if (gone) setEditConflict(false);
+      if (!formOpen && (gone || !conflictOpen)) discardFormEdits();
       // 저장 창이 닫혔거나 충돌 창에 가려(aria-hidden) 인라인 오류가 안 보인다 — 이때만 토스트로도 알린다
       const inlineHidden = force || editConflict || !formOpen;
       // 이름 중복(409 DUPLICATE_NAME, WD-824)은 서버 문구를 이름 칸 아래에 보이고 토스트는 생략한다 — 같은 문구가 두 번 보이지 않게
@@ -1017,6 +1020,8 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       setSaveError(null);
       setSaveDialogOpen(false);
     } catch (error) {
+      // 대상이 지워졌으면(404) 충돌 창에 남을 선택지가 없으므로 그냥 닫을 때와 같게 닫는다(WD-2063)
+      if (isNotFoundError(error)) handleConflictOpenChange(false);
       handleApiError(error, '최신 내용을 불러오지 못했습니다.');
     } finally {
       setIsReloading(false);
