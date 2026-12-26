@@ -50,6 +50,23 @@ describe('createTenantSchema slug', () => {
   });
 });
 
+// 폭 없는·안 보이는 문자만인 이름은 서버도 「필수 입력값」으로 거절한다 — 폼이 먼저 막는다(WD-2074).
+describe('createTenantSchema name (WD-2074)', () => {
+  it.each(['\u200B', '\u2060\uFEFF', '\u00A0\u3000', '\u3164'])('보이는 글자가 없는 이름 %j 에는 필수 문구를 준다', (v) => {
+    expect(firstMessageOf('name', v)).toBe('이름을 입력하세요.');
+  });
+
+  it.each(['\u200B한빛', '👨\u200D👩\u200D👧'])('보이는 글자가 있는 이름 %j 은 값 그대로 통과한다', (v) => {
+    expect(firstMessageOf('name', v)).toBeUndefined();
+    // 폭 없는 문자를 지우거나 바꾸지 않는다 — 보낸 이름이 입력과 같아야 한다.
+    expect(createTenantSchema.shape.name.parse(v)).toBe(v);
+  });
+
+  it('255자 초과에는 길이 문구를 준다', () => {
+    expect(firstMessageOf('name', '가'.repeat(256))).toBe('이름은 255자 이하여야 합니다.');
+  });
+});
+
 /** dataStore 한 덩이만 바꿔 createTenantSchema 에 넣고 dataStore 경로 오류를 {경로: 메시지} 로 돌려준다. */
 function dataStoreIssues(over: Record<string, string>): Record<string, string> {
   const parsed = createTenantSchema.safeParse({

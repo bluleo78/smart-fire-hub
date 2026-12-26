@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { usesSid } from '@/lib/data-store-labels';
+import { hasVisibleText } from '@/lib/text-rules';
 
 /** 저장소 입력 패턴. 서버 `DataStoreSetupRequest` 의 @Pattern 과 같은 정규식이다(JDBC URL·DDL 에 들어가는 값). */
 const HOST_PATTERN = /^[A-Za-z0-9.-]{1,255}$/;
@@ -100,7 +101,9 @@ export type VectorStoreFormData = z.infer<typeof vectorStoreSchema>;
  */
 export const createTenantSchema = z.object({
   // 공백만 넣은 이름은 서버 @NotBlank 가 400 으로 거부한다 — 앞뒤 공백을 잘라 여기서 먼저 막는다(WD-311, 계정 생성 스키마와 같음).
-  name: z.string().trim().min(1, '이름을 입력하세요.').max(255, '이름은 255자 이하여야 합니다.'),
+  // 폭 없는 문자(U+200B 등)만인 이름도 서버가 거부하므로 「보이는 글자」가 있어야 통과시킨다. 빈 문자열도 이 판정 하나로 걸려
+  // 오류는 한 번만 뜨고, 보이는 글자에 섞인 폭 없는 문자는 값에 그대로 남는다(앞뒤 U+FEFF 만 trim 이 걷는다, WD-2074).
+  name: z.string().trim().refine(hasVisibleText, '이름을 입력하세요.').max(255, '이름은 255자 이하여야 합니다.'),
   slug: z
     .string()
     .min(1, '식별자를 입력하세요.')

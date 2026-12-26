@@ -683,6 +683,20 @@ test.describe('테넌트 생성', () => {
     expect(capture.requests).toHaveLength(0);
   });
 
+  test('이름에 폭 없는 문자만 넣으면 이름 칸에 안내하고 요청을 보내지 않는다 (WD-2074)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+    const capture = await mockApi(page, 'POST', '/api/platform/tenants', createTenant(), { capture: true });
+    await page.goto('/tenants/new');
+
+    await page.getByLabel('이름').fill('\u200B');
+    await page.getByLabel('식별자').fill('hanbit');
+    await pickOwnerAndSubmit(page);
+
+    await expect(page.getByText('이름을 입력하세요.')).toBeVisible();
+    await expect(page.getByLabel('이름')).toHaveAttribute('aria-invalid', 'true');
+    expect(capture.requests).toHaveLength(0);
+  });
+
   test('서버 필드 오류는 영어 message 대신 해당 칸에 한국어로 보인다(WD-311)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
     await mockApi(

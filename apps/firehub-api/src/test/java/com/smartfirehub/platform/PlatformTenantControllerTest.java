@@ -203,6 +203,45 @@ class PlatformTenantControllerTest extends IntegrationTestBase {
     assertThat(json.path("message").asString()).isEqualTo("입력값이 올바르지 않습니다.");
   }
 
+  /** 보이는 글자가 없는 이름은 빈 이름과 같은 문구로 400 이고 테넌트도 만들어지지 않는다(WD-2074). */
+  @Test
+  void create_invisibleName_400_andNoTenantCreated() throws Exception {
+    // JSON 이스케이프 문자열 그대로 보낸다: 빈 값, 공백, 폭 없는 문자, NBSP·전각 공백, 한글 채움 문자
+    List<String> jsonNames =
+        List.of("", "   ", "\\u200b", "\\u2060\\ufeff", "\\u00a0\\u3000", "\\u3164");
+    for (String jsonName : jsonNames) {
+      String slug = "wd2074-blank-" + System.nanoTime();
+
+      MockHttpServletResponse response = createTenantNamed(slug, jsonName, ownerUserId);
+
+      assertThat(response.getStatus()).as(jsonName).isEqualTo(400);
+      assertThat(
+              objectMapper
+                  .readTree(response.getContentAsString())
+                  .get("errors")
+                  .get("name")
+                  .asText())
+          .as(jsonName)
+          .isEqualTo("필수 입력값입니다.");
+      assertThat(tenantIdBySlugOrNull(slug)).as(jsonName).isNull();
+    }
+  }
+
+  /** 보이는 글자가 있으면 폭 없는 문자가 섞여도 통과하고, 저장값은 바꾸지 않는다(WD-2074). */
+  @Test
+  void create_nameMixedWithInvisible_201_andStoredAsIs() throws Exception {
+    String slug = "wd2074-mixed-" + System.nanoTime();
+
+    MockHttpServletResponse response = createTenantNamed(slug, "\\u200b한빛", ownerUserId);
+
+    assertThat(response.getStatus()).isEqualTo(201);
+    createdTenant = tenantIdBySlug(slug);
+    assertThat(
+            dsl.fetchOne("select name from tenant where id = ?", createdTenant)
+                .get(0, String.class))
+        .isEqualTo("\u200b한빛");
+  }
+
   /** 정지 → 활성화가 왕복한다. */
   @Test
   void suspendThenActivate_roundTrips() throws Exception {
@@ -704,13 +743,19 @@ class PlatformTenantControllerTest extends IntegrationTestBase {
   // ── 헬퍼 ────────────────────────────────────────────────────────────────────
 
   private MockHttpServletResponse createTenant(String slug, Long ownerId) throws Exception {
+    return createTenantNamed(slug, slug, ownerId);
+  }
+
+  /** 이름을 따로 지정해 생성 요청을 보낸다 — jsonName 은 JSON 이스케이프 문자열 그대로 본문에 넣는다. */
+  private MockHttpServletResponse createTenantNamed(String slug, String jsonName, Long ownerId)
+      throws Exception {
     return mockMvc
         .perform(
             authed(post("/api/platform/tenants"))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     "{\"slug\":\"%s\",\"name\":\"%s\",\"ownerUserId\":%d}"
-                        .formatted(slug, slug, ownerId)))
+                        .formatted(slug, jsonName, ownerId)))
         .andReturn()
         .getResponse();
   }
