@@ -89,6 +89,11 @@ class PipelineStepInputValidationTest extends IntegrationTestBase {
         Arguments.of("스텝 이름 null", List.of(sql(null, "SELECT 1", List.of())), "스텝 이름을 입력하세요."),
         Arguments.of("스텝 이름 빈 문자열", List.of(sql("", "SELECT 1", List.of())), "스텝 이름을 입력하세요."),
         Arguments.of("스텝 이름 공백뿐", List.of(sql("   ", "SELECT 1", List.of())), "스텝 이름을 입력하세요."),
+        // WD-2072: String.isBlank 가 글자로 보는 보이지 않는 이름도 빈 이름과 같이 거절한다.
+        Arguments.of(
+            "스텝 이름 폭 없는 문자뿐", List.of(sql("\u200b", "SELECT 1", List.of())), "스텝 이름을 입력하세요."),
+        Arguments.of(
+            "스텝 이름 NBSP 뿐", List.of(sql("\u00a0", "SELECT 1", List.of())), "스텝 이름을 입력하세요."),
         Arguments.of(
             "허용 밖 스크립트 유형",
             List.of(step("r1", "RUBY", "puts 1", List.of())),

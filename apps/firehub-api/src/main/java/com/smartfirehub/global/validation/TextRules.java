@@ -54,6 +54,12 @@ public final class TextRules {
   /** 이름이 {@link #HAS_TEXT} 를 어겼을 때의 문구 — 만들기·수정 DTO 가 같은 문구를 쓰게 한 곳에 둔다(WD-1081). */
   public static final String NAME_BLANK_MESSAGE = "이름을 비울 수 없습니다.";
 
+  /**
+   * {@code @NotBlank} 와 같은 문구(ValidationMessages.properties)를 내게 하는 메시지 키(WD-2072).
+   * {@code @NotBlank} 옆에 {@code @Pattern(regexp = HAS_TEXT)} 를 더한 칸은 보이지 않는 값도 빈 값과 같은 안내로 거절한다.
+   */
+  public static final String REQUIRED_MESSAGE = "{jakarta.validation.constraints.NotBlank.message}";
+
   /** 프롬프트가 {@link #HAS_TEXT} 를 어겼을 때의 문구 — 스마트 작업 만들기·수정 DTO 가 같은 문구를 쓰게 한 곳에 둔다(WD-1104). */
   public static final String PROMPT_BLANK_MESSAGE = "프롬프트를 비울 수 없습니다.";
 

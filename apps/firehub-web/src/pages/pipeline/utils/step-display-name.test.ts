@@ -26,4 +26,12 @@ describe('isUnnamedStep', () => {
   it('글자가 있으면 이름 있음', () => {
     expect(isUnnamedStep('a')).toBe(false);
   });
+
+  it('보이는 글자가 없으면 이름 없음 — 폭 없는 문자·NBSP (WD-2072)', () => {
+    expect(isUnnamedStep('\u200b')).toBe(true);
+    expect(isUnnamedStep('\u00a0')).toBe(true);
+    expect(stepDisplayName('\u200b', 0)).toBe('스텝 #1');
+    // 글자와 섞인 폭 없는 문자는 이름으로 본다
+    expect(isUnnamedStep('집계\u200b')).toBe(false);
+  });
 });

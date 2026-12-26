@@ -3,6 +3,7 @@ package com.smartfirehub.pipeline.service;
 import com.smartfirehub.audit.service.AuditLogService;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.transaction.AfterCommitRunner;
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.pipeline.dto.CancelExecutionResponse;
 import com.smartfirehub.pipeline.dto.PipelineStepRequest;
 import com.smartfirehub.pipeline.dto.PipelineStepResponse;
@@ -245,7 +246,8 @@ public class PipelineExecutionService {
         continue;
       }
       // WD-547: null 이름도 공백 이름과 같이 거부한다 — 예전엔 null 이 그대로 저장돼 이름 없는 스텝이 생겼다(WD-586 은 공백만 막았다).
-      if (step.name() == null || step.name().isBlank()) {
+      // WD-2072: isBlank 는 폭 없는 문자·NBSP 만인 이름을 글자로 본다 — 보이는 글자 규칙(TextRules)으로 판정한다(null 도 false).
+      if (!TextRules.hasText(step.name())) {
         throw new IllegalArgumentException(BLANK_STEP_NAME_MESSAGE);
       }
       // WD-547: 같은 이름 스텝 둘은 선행 스텝 이름 해석이 모호해지고, 저장 시 UNIQUE (pipeline_id, name) 에 걸려

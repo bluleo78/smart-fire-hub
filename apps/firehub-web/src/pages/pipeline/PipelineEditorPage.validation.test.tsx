@@ -387,6 +387,49 @@ describe('스텝 검증 오류 접근성 — 이름·스크립트 (WD-560)', () 
     expect(scriptEditor()).not.toHaveAttribute('aria-invalid', 'true');
   });
 
+  it('보이는 글자가 없는 스텝 이름은 빈 이름과 같은 문구로 막고 요청을 보내지 않는다 (WD-2072)', async () => {
+    const create = captureCreate();
+    const { user } = await openNewEditorWithBlankStep([create.handler]);
+    await fill(user, stepNameInput(), '\u200b');
+    await typeScript(user, 'SELECT 1');
+    await user.click(saveButton());
+    expect(await findToast(SAVE_FAILED_TOAST)).toBeInTheDocument();
+
+    await waitFor(() => expect(stepNameInput()).toHaveAttribute('aria-invalid', 'true'));
+    expect(describedByTarget(stepNameInput())).toHaveTextContent('스텝 이름을 입력하세요');
+    await expectNoRequest(create.calls);
+  });
+
+  it('보이지 않는 이름이 같은 스텝이 둘이어도 중복이 아니라 이름 없음으로 안내한다 (WD-2072)', async () => {
+    const create = captureCreate();
+    const { user } = await openNewEditorWithBlankStep([create.handler]);
+    await fill(user, stepNameInput(), '\u200b');
+    await typeScript(user, 'SELECT 1');
+    await clickAddStep(user);
+    await waitFor(() => expect(stepNameInput()).toHaveValue(''));
+    await fill(user, stepNameInput(), '\u200b');
+    await typeScript(user, 'SELECT 2');
+    await user.click(saveButton());
+    expect(await findToast(SAVE_FAILED_TOAST)).toBeInTheDocument();
+
+    await waitFor(() => expect(stepNameInput()).toHaveAttribute('aria-invalid', 'true'));
+    expect(describedByTarget(stepNameInput())).toHaveTextContent('스텝 이름을 입력하세요');
+    expect(screen.queryByText(/중복됩니다/)).toBeNull();
+    await expectNoRequest(create.calls);
+  });
+
+  it('글자에 섞인 폭 없는 문자는 막지 않고 입력 그대로 저장한다 (WD-2072)', async () => {
+    const create = captureCreate();
+    const { user } = await openNewEditorWithBlankStep([create.handler]);
+    await fill(user, screen.getByRole('textbox', { name: '파이프라인 이름' }), '집계\u200b');
+    await fill(user, stepNameInput(), '추출\u200b');
+    await typeScript(user, 'SELECT 1');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(create.calls).toHaveLength(1));
+    expect(create.calls[0].body).toMatchObject({ name: '집계\u200b', steps: [{ name: '추출\u200b' }] });
+  });
+
   it('스크립트 칸이 없는 API 호출 스텝도 빈 이름이 오류로 연결된다', async () => {
     const { user } = await openNewEditorWithBlankStep();
     // 스텝 유형을 API 호출로 바꾼다 — 스크립트 칸이 사라진다

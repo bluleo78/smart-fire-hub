@@ -8,6 +8,7 @@ import { datasetsApi } from '@/api/datasets';
 import { ALL_DATASETS_QUERY_KEY, datasetDetailKey } from '@/hooks/queries/useDatasets';
 import { httpUrlError } from '@/lib/http-url';
 import { fetchQueryForSave } from '@/lib/query-client';
+import { hasVisibleText } from '@/lib/text-rules';
 import { iGa } from '@/lib/utils';
 import { editorPipelineSchema } from '@/lib/validations/pipeline';
 import type { DatasetResponse } from '@/types/dataset';
@@ -59,11 +60,12 @@ async function loadOutputColumns(queryClient: QueryClient, datasetId: number): P
 export const PIPELINE_NAME_REQUIRED_MESSAGE = '파이프라인 이름을 입력하세요.';
 
 /**
- * 파이프라인 이름이 비었는지(공백만도 빈 것) 판정한다(WD-1090) — 저장 검증과 편집기 머리글의 안내·저장 버튼 상태가
+ * 파이프라인 이름이 비었는지(보이는 글자가 없으면 빈 것 — WD-2072) 판정한다(WD-1090) — 저장 검증과 편집기 머리글의 안내·저장 버튼 상태가
  * 같은 규칙을 쓰도록 한 곳에 둔다. 규칙이 갈리면 안내와 버튼이 다시 어긋난다.
  */
 export function isPipelineNameBlank(name: string): boolean {
-  return !name.trim();
+  // trim 은 폭 없는 문자를 남겨, 서버가 거절할 이름이 통과한다 — 서버와 같은 「보이는 글자」 기준으로 본다(WD-2072)
+  return !hasVisibleText(name);
 }
 
 /**
@@ -189,8 +191,9 @@ export function usePipelineValidation(
         }
       }
 
+      // 이름 없는 스텝(보이는 글자 없음)은 중복 검사에서 뺀다 — 「이름을 입력하세요」 대신 안 보이는 이름의 중복 안내가 뜨지 않게(WD-2072)
       const trimmed = step.name.trim();
-      if (trimmed) {
+      if (hasVisibleText(step.name)) {
         const existing = nameCount.get(trimmed) ?? [];
         existing.push(step.tempId);
         nameCount.set(trimmed, existing);
