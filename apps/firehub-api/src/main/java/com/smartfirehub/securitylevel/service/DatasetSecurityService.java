@@ -1,5 +1,6 @@
 package com.smartfirehub.securitylevel.service;
 
+import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.exception.EditConflictException;
@@ -351,8 +352,10 @@ public class DatasetSecurityService {
     }
     // WD-2062: 데이터셋 행을 먼저 잠그고 현재 등급을 읽는다 — 잠금 없이 비교하면 동시에 들어온 두 변경이 같은 값을 읽어 둘 다 통과한다.
     // NO KEY UPDATE 인 이유: lockDatasetAndFindLevelId 의 FOR UPDATE 는 데이터 적재의 KEY SHARE 를 막는다.
-    // 행이 없는 데이터셋은 아래 등급 조회의 기존 처리에 맡긴다.
-    datasetRepository.lockUpdatedAtById(datasetId);
+    // 잠글 행이 없으면(그사이 삭제) 아래 등급 조회가 500 이 되므로 DatasetService 처럼 404 로 끝낸다.
+    if (datasetRepository.lockUpdatedAtById(datasetId).isEmpty()) {
+      throw new DatasetNotFoundException();
+    }
     LevelPolicy from =
         levelRepository.findById(levelRepository.findDatasetLevelId(datasetId)).orElseThrow();
     // 화면이 본 등급이 낡았으면 하향 사유를 묻기 전에 거부한다. 볼 수 없는 등급일 수 있어 메시지에 등급 이름을 넣지 않는다.
