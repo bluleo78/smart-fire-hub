@@ -514,6 +514,50 @@ describe('카테고리 관리 — 수정 다이얼로그', () => {
     expect(within(dialog).getByRole('button', { name: '수정' })).toBeDisabled();
   });
 
+  it('보이지 않는 글자만으로 저장된 카테고리를 열면 수정이 꺼진 이유를 안내하고 이름을 넣으면 사라진다 (WD-2067)', async () => {
+    const { user } = renderCategories([listHandler([createCategory({ id: 7, name: '\u200B', description: '옛 카테고리' })])]);
+    const row = (await screen.findByText('옛 카테고리')).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: /편집/ }));
+    const dialog = await screen.findByRole('dialog');
+    const name = within(dialog).getByRole('textbox', { name: '이름' });
+    const hint = () => within(dialog).queryByText('이름을 입력하면 수정할 수 있습니다.');
+    const save = within(dialog).getByRole('button', { name: '수정' });
+
+    // 열자마자: 오류 문구 없이 안내만 보이고 입력과 이어진다
+    expect(hint()).toBeInTheDocument();
+    expect(name.getAttribute('aria-describedby')).toMatch(/edit-name-hint/);
+    expect(save).toBeDisabled();
+
+    // 이름을 넣으면 안내가 사라지고 버튼이 켜진다
+    await fill(user, name, '행정');
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(hint()).not.toBeInTheDocument();
+
+    // 다시 지우면 오류 문구만 보인다 — 안내와 겹치지 않는다
+    await user.clear(name);
+    await waitFor(() => expect(within(dialog).getByText('카테고리 이름을 입력해주세요.')).toBeInTheDocument());
+    expect(hint()).not.toBeInTheDocument();
+  });
+
+  it('보이지 않는 이름을 연 칸에 이어서 입력해도 옛 글자가 섞이지 않고, 충돌 기준은 저장된 이름 그대로 보낸다 (WD-2067)', async () => {
+    const put = captureRequests('put', '/dataset-categories/7', () => new HttpResponse(null, { status: 204 }));
+    const { user } = renderCategories([put.handler, listHandler([createCategory({ id: 7, name: '\u200B', description: '옛 카테고리' })])]);
+    const row = (await screen.findByText('옛 카테고리')).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: /편집/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // 칸이 비어 보이니 사용자는 지우지 않고 바로 입력한다
+    await user.type(within(dialog).getByRole('textbox', { name: '이름' }), '행정');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({
+      name: '행정',
+      description: '옛 카테고리',
+      expected: { name: '\u200B', description: '옛 카테고리' },
+    });
+  });
+
   it('이름 필수 표시가 보인다 (WD-809)', async () => {
     const { user } = renderCategories([listHandler()]);
     await user.click(await screen.findByRole('button', { name: '소방 데이터 편집' }));
@@ -521,6 +565,8 @@ describe('카테고리 관리 — 수정 다이얼로그', () => {
 
     expect(dialog.querySelector('label[for="edit-name"]')).toHaveTextContent('이름*');
     expect(within(dialog).getByRole('textbox', { name: '이름' })).toHaveAttribute('aria-required', 'true');
+    // 이름이 이미 있으면 「수정」이 꺼지지 않으니 안내도 없다 (WD-2067)
+    expect(within(dialog).queryByText('이름을 입력하면 수정할 수 있습니다.')).not.toBeInTheDocument();
   });
 
   it('설명이 255자를 넘으면 칸 아래에 이유가 보이고 줄이면 사라진다 (WD-1340)', async () => {

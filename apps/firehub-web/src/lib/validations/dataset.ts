@@ -230,14 +230,8 @@ export function makeUpdateColumnSchema(
 /** 기본 상한(PG 10000)의 필드 수정 스키마 — 타입 추론용. */
 export const updateColumnSchema = makeUpdateColumnSchema();
 
-export const categorySchema = z.object({
-  name: z.string().min(1, '카테고리 이름을 입력하세요').max(50, '이름은 50자 이하여야 합니다'),
-  description: z.string().max(255, '설명은 255자 이하여야 합니다').optional().or(z.literal('')),
-});
-
 export type CreateDatasetFormData = z.infer<typeof createDatasetSchema>;
 export type UpdateDatasetFormData = z.infer<typeof updateDatasetSchema>;
 export type AddColumnFormData = z.infer<typeof addColumnSchema>;
 export type UpdateColumnFormData = z.infer<typeof updateColumnSchema>;
 export type DatasetColumnFormData = z.infer<typeof datasetColumnSchema>;
-export type CategoryFormData = z.infer<typeof categorySchema>;

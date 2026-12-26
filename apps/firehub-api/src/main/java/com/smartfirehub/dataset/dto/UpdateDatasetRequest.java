@@ -18,10 +18,7 @@ import java.time.LocalDateTime;
  */
 public record UpdateDatasetRequest(
     // WD-2067: 만들기와 같은 판정 — 보이는 글자가 없는 이름은 빈 이름과 같은 문구로 거절한다.
-    @NotBlank
-        @Pattern(
-            regexp = TextRules.HAS_TEXT,
-            message = "{jakarta.validation.constraints.NotBlank.message}")
+    @NotBlank @Pattern(regexp = TextRules.HAS_TEXT, message = TextRules.REQUIRED_MESSAGE)
         String name,
     @Size(max = DescriptionLimits.MAX_LENGTH, message = DescriptionLimits.DATASET_TOO_LONG)
         String description,

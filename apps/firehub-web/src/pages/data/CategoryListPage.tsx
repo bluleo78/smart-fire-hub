@@ -312,6 +312,14 @@ export default function CategoryListPage() {
   // keepDirtyValues 가 고친 칸을 알려면 dirtyFields 를 렌더에서 읽어 구독해야 한다 (WD-1953)
   const { dirtyFields: editDirtyFields } = editForm.formState;
   void editDirtyFields;
+  // (WD-2067 리뷰 후속) 보이지 않는 글자만으로 이미 저장된 이름을 열면 칸이 비어 보이고 「수정」이 꺼진다 —
+  // 만들기 창과 같은 방식으로, 아직 오류 문구가 없을 때만 이유를 안내한다.
+  const editNameEmpty = useWatch({
+    control: editForm.control,
+    name: 'name',
+    compute: (v) => !hasVisibleText(v),
+  });
+  const showEditNameHint = editNameEmpty && !editForm.formState.errors.name;
   // 수정 폼도 같은 이유로 서버 이름 오류가 남아 있으면 「수정」을 끈다 (WD-905 리뷰 후속)
   const editNameServerError = editForm.formState.errors.name?.type === 'server';
 
@@ -376,8 +384,8 @@ export default function CategoryListPage() {
         return;
       }
       setEditConflict(false);
+      // 폼은 여기서 되돌리지 않는다 — 열 때마다 새로 채우고, 지금 되돌리면 닫히는 동안 옛 이름과 안내가 깜빡인다 (WD-2067)
       setEditingCategory(null);
-      editForm.reset();
     } catch (error) {
       if (isStale()) {
         // 실패한 이름 바꾸기는 표에 옛 이름이 남아 있으므로 원래 이름으로 알린다
@@ -464,7 +472,8 @@ export default function CategoryListPage() {
       setEditingCategory(category);
       setPinnedEditId(category.id);
       resetEditForm({
-        name: category.name,
+        // 보이지 않는 글자만인 이름은 빈 칸으로 연다 — 비어 보이는 칸에 이어 입력하면 그 글자가 새 이름에 섞여 저장된다 (WD-2067)
+        name: hasVisibleText(category.name) ? category.name : '',
         description: category.description || '',
       });
     },
@@ -663,6 +672,7 @@ export default function CategoryListPage() {
               label="이름"
               htmlFor="edit-name"
               required
+              hint={showEditNameHint ? '이름을 입력하면 수정할 수 있습니다.' : undefined}
               error={editForm.formState.errors.name?.message}
             >
               <Input
