@@ -9,7 +9,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
@@ -116,6 +116,12 @@ function HealthMetricItem({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * 주의 항목 첫 응답을 기다리며 아래 영역을 감춰 두는 최대 시간(WD-2054).
+ * 요청 하나가 매달려도 이미 받은 버튼·카드를 계속 가리지 않게, 이 시간이 지나면 밀림을 감수하고 보인다.
+ */
+const ATTENTION_WAIT_MAX_MS = 3_000;
+
 export default function HomePage() {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -139,6 +145,9 @@ export default function HomePage() {
   const {
     data: attentionItems,
     isError: isAttentionError,
+    isLoading: isAttentionLoading,
+    fetchStatus: attentionFetchStatus,
+    errorUpdatedAt: attentionErrorUpdatedAt,
     refetch: refetchAttention,
   } = useAttentionItems();
   // 다른 세션의 대시보드 생성·삭제를 열어 둔 홈에 반영한다 — 건강 응답엔 대시보드 지표가 없어
@@ -158,7 +167,24 @@ export default function HomePage() {
     refetch: refetchDatasets,
   } = useDatasets({ page: 0, size: 5, sortBy: 'createdAt', sortDir: 'desc' });
   const healthFailed = isHealthError && !health;
-  const attentionFailed = isAttentionError && !attentionItems;
+  // WD-2054: 실패 판정은 통계 실패 카드(statsFailedBefore)와 같은 규칙 — 이전 데이터 없이 실패한 뒤의 재조회는 status 가
+  // pending 으로 돌아가므로(isError 거짓), 실패한 적이 있는 재조회 중에도 실패로 봐 카드가 사라졌다 나타나지 않게 한다
+  const isAttentionFetchPending = attentionFetchStatus !== 'idle';
+  const attentionFailed =
+    !attentionItems && (isAttentionError || (isAttentionFetchPending && attentionErrorUpdatedAt > 0));
+  // WD-2054: 첫 응답을 아직 기다리는 중 — 「주의 필요」 카드가 늦게 끼어들며 아래 영역을 밀 수 있는 동안이다.
+  // 오프라인으로 조회가 멈추면 isLoading 이 거짓이라 기다리지 않는다
+  const isAttentionPending = isAttentionLoading && !attentionFailed;
+  // WD-2054: 아래 영역은 한 번 보이면 다시 감추지 않는다(다시 연결돼 첫 조회가 돌아도 골격으로 돌아가지 않게).
+  // 렌더 중 갱신 — effect 로 미루면 감춘 화면이 한 번 더 그려진다
+  const [isLowerRevealed, setIsLowerRevealed] = useState(!isAttentionPending);
+  if (!isAttentionPending && !isLowerRevealed) setIsLowerRevealed(true);
+  // 응답이 너무 늦으면 더 기다리지 않고 보인다(ATTENTION_WAIT_MAX_MS)
+  useEffect(() => {
+    if (isLowerRevealed) return;
+    const timer = setTimeout(() => setIsLowerRevealed(true), ATTENTION_WAIT_MAX_MS);
+    return () => clearTimeout(timer);
+  }, [isLowerRevealed]);
   const dashboardsFailed = isDashboardsError && !dashboardsData;
   // 대시보드 지표 수치(WD-898) — 실패 표시는 dashboardsFailed 로 따로 처리
   const dashboardCount = dashboardsData?.totalElements ?? 0;
@@ -481,7 +507,11 @@ export default function HomePage() {
       {/* ZONE 2 — 주의 필요 (이슈가 있을 때만 표시). 조회 실패 시에는 사라지지 않고 실패를 알린다(WD-333) */}
       {attentionFailed && (
         <Card className="py-2 px-4">
-          <HomeLoadError message="주의 필요 항목을 불러오지 못했습니다." onRetry={() => void refetchAttention()} />
+          <HomeLoadError
+            message="주의 필요 항목을 불러오지 못했습니다."
+            onRetry={() => void refetchAttention()}
+            retrying={isAttentionFetchPending}
+          />
         </Card>
       )}
       {attentionItems && attentionItems.length > 0 && (
@@ -547,267 +577,282 @@ export default function HomePage() {
         </Card>
       )}
 
-      {/* ZONE 3 — 퀵 액션
-          WD-1339: 라벨을 사이드바 메뉴 용어와 맞춘다. 이동 대상이 목록 화면인 버튼은 「○○ 목록」 한 패턴으로 통일한다
-          (예전 「SQL 편집기」·「대시보드 관리」는 도착 화면과 이름이 달랐다). 생성 화면으로 가는 「새 데이터셋」은 디자인 시스템
-          (04-components 「버튼 문구」, WD-516)의 「새 X」 규칙대로 둔다 — 목록 화면의 버튼·생성 화면 제목과 한 흐름으로 읽힌다.
-          아이콘·이동 경로·권한 조건은 그대로다. */}
-      <section aria-labelledby="home-quick-actions-heading" className="flex flex-wrap gap-2">
-        <h2 id="home-quick-actions-heading" className="sr-only">퀵 액션</h2>
-        {canWriteDataset && (
-          <Button variant="outline" size="sm" onClick={() => navigate('/data/datasets/new')}>
-            <Database className="h-4 w-4" />
-            새 데이터셋
+      {/* WD-2054: 주의 항목 첫 응답 전에는 아래 영역(ZONE 3~5) 자리에 골격을 둔다 — 늦게 온 「주의 필요」 카드가
+          이미 보인 버튼·카드를 밀지 않게. 아래 영역은 감추기만 하고 마운트해 둬 조회는 나란히 나간다. */}
+      {!isLowerRevealed && (
+        <div data-testid="home-lower-skeleton" aria-hidden="true" className="space-y-6">
+          <Skeleton className="h-8 w-full max-w-md" />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+            <Skeleton className="h-64 lg:col-span-3" />
+            <Skeleton className="h-64 lg:col-span-2" />
+          </div>
+        </div>
+      )}
+
+      {/* HTML hidden 속성으로 감춘다 — 보조 기술·키보드에서도 빠진다 */}
+      <div data-testid="home-lower" hidden={!isLowerRevealed} className="space-y-6">
+        {/* ZONE 3 — 퀵 액션
+            WD-1339: 라벨을 사이드바 메뉴 용어와 맞춘다. 이동 대상이 목록 화면인 버튼은 「○○ 목록」 한 패턴으로 통일한다
+            (예전 「SQL 편집기」·「대시보드 관리」는 도착 화면과 이름이 달랐다). 생성 화면으로 가는 「새 데이터셋」은 디자인 시스템
+            (04-components 「버튼 문구」, WD-516)의 「새 X」 규칙대로 둔다 — 목록 화면의 버튼·생성 화면 제목과 한 흐름으로 읽힌다.
+            아이콘·이동 경로·권한 조건은 그대로다. */}
+        <section aria-labelledby="home-quick-actions-heading" className="flex flex-wrap gap-2">
+          <h2 id="home-quick-actions-heading" className="sr-only">퀵 액션</h2>
+          {canWriteDataset && (
+            <Button variant="outline" size="sm" onClick={() => navigate('/data/datasets/new')}>
+              <Database className="h-4 w-4" />
+              새 데이터셋
+            </Button>
+          )}
+          {canReadPipeline && (
+            <Button variant="outline" size="sm" onClick={() => navigate('/pipelines')}>
+              <ListChecks className="h-4 w-4" />
+              파이프라인 목록
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={() => navigate('/analytics/queries')}>
+            <Terminal className="h-4 w-4" />
+            쿼리 목록
           </Button>
-        )}
-        {canReadPipeline && (
-          <Button variant="outline" size="sm" onClick={() => navigate('/pipelines')}>
-            <ListChecks className="h-4 w-4" />
-            파이프라인 목록
+          <Button variant="outline" size="sm" onClick={() => navigate('/analytics/dashboards')}>
+            <LayoutDashboard className="h-4 w-4" />
+            대시보드 목록
           </Button>
-        )}
-        <Button variant="outline" size="sm" onClick={() => navigate('/analytics/queries')}>
-          <Terminal className="h-4 w-4" />
-          쿼리 목록
-        </Button>
-        <Button variant="outline" size="sm" onClick={() => navigate('/analytics/dashboards')}>
-          <LayoutDashboard className="h-4 w-4" />
-          대시보드 목록
-        </Button>
-      </section>
-
-      {/* ZONE 4 + ZONE 5 — 2컬럼
-          WD-332: 그리드 칸·카드의 기본 최소 너비(auto)는 내용(줄바꿈 안 되는 긴 이름)만큼이라, 모바일에서 카드가 화면보다
-          넓어져 「전체 보기」·시각·배지가 잘렸다. 바깥·안쪽 그리드 모두 grid-cols-1(minmax(0,1fr))로 칸 최소 너비를 0 으로 둬 칸 폭 안에
-          가두고 이름은 말줄임한다. 좁은 카드에서는 머리줄의 「총 N개·전체 보기」가 다음 줄로 내려간다. */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
-        {/* ZONE 4 — 최근 사용 (좌측 3cols, 2x2 위젯 그리드)
-            WD-1071: 자체 h2 가 없어 카드 h3 가 「퀵 액션」 h2 아래로 묶였다. section + sr-only h2 로 영역을 분리한다(시각 불변). */}
-        <section aria-labelledby="home-recent-heading" className="lg:col-span-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <h2 id="home-recent-heading" className="sr-only">최근 사용</h2>
-          {/* 최근 대시보드 */}
-          <Card className="py-2 gap-1 flex flex-col card-hover">
-            <CardHeader className="px-3 pb-0">
-              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-                <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                  <LayoutDashboard className="h-4 w-4 text-muted-foreground" />
-                  {/* h3: 최근 사용(h2) 아래 하위 섹션 헤딩 (WD-1071) */}
-                  <h3 className="text-sm font-semibold m-0">최근 대시보드</h3>
-                </CardTitle>
-                <div className="flex items-center gap-2">
-                  {dashboardsData?.totalElements != null && (
-                    <span className="text-xs text-muted-foreground">총 {dashboardsData.totalElements}개</span>
-                  )}
-                  <Link
-                    to="/analytics/dashboards"
-                    className={`${HOME_LINK_HIT_AREA} text-xs text-muted-foreground hover:text-foreground transition-colors`}
-                  >
-                    전체 보기
-                  </Link>
-                </div>
-              </div>
-            </CardHeader>
-            <Separator />
-            <CardContent className="px-3 pt-1 pb-2">
-              {isDashboardsLoading ? (
-                <div className="space-y-1.5">
-                  {[...Array(3)].map((_, i) => (
-                    <Skeleton key={i} className="h-7 w-full" />
-                  ))}
-                </div>
-              ) : dashboardsFailed ? (
-                <HomeLoadError message="대시보드를 불러오지 못했습니다." onRetry={() => void refetchDashboards()} className="py-1.5" />
-              ) : dashboardsData?.content && dashboardsData.content.length > 0 ? (
-                <div className={RECENT_ROW_SCROLL_CLASS}>
-                  {dashboardsData.content.map((dashboard) => (
-                    <button
-                      key={dashboard.id}
-                      className={RECENT_ROW_BUTTON_CLASS}
-                      onClick={() => navigate(`/analytics/dashboards/${dashboard.id}`)}
-                    >
-                      {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
-                      <span className="text-sm truncate group-hover:text-foreground" title={dashboard.name || undefined}>{dashboard.name}</span>
-                      <span className="text-xs text-muted-foreground shrink-0 ml-2">위젯 {dashboard.widgetCount ?? 0}개</span>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground py-1.5">
-                  대시보드가 없습니다.{' '}
-                  {/* WD-1505: ?new=1 — 목록에서 만들기 대화상자를 바로 연다(한 번 더 누르지 않게) */}
-                  <Link to="/analytics/dashboards?new=1" className={`${HOME_LINK_HIT_AREA} text-primary hover:underline`}>만들기</Link>
-                </p>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* 최근 데이터셋 */}
-          <Card className="py-2 gap-1 flex flex-col card-hover">
-            <CardHeader className="px-3 pb-0">
-              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-                <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                  <Database className="h-4 w-4 text-muted-foreground" />
-                  <h3 className="text-sm font-semibold m-0">최근 데이터셋</h3>
-                </CardTitle>
-                <div className="flex items-center gap-2">
-                  {datasetsData?.totalElements != null && (
-                    <span className="text-xs text-muted-foreground">총 {datasetsData.totalElements}개</span>
-                  )}
-                  <Link
-                    ref={datasetsLinkRef}
-                    to="/data/datasets"
-                    className={`${HOME_LINK_HIT_AREA} text-xs text-muted-foreground hover:text-foreground transition-colors`}
-                  >
-                    전체 보기
-                  </Link>
-                </div>
-              </div>
-            </CardHeader>
-            <Separator />
-            <CardContent className="px-3 pt-1 pb-2">
-              {isDatasetsLoading ? (
-                <div className="space-y-1.5">
-                  {[...Array(3)].map((_, i) => (
-                    <Skeleton key={i} className="h-7 w-full" />
-                  ))}
-                </div>
-              ) : datasetsFailed ? (
-                <HomeLoadError message="데이터셋을 불러오지 못했습니다." onRetry={() => void refetchDatasets()} className="py-1.5" />
-              ) : datasetsData?.content && datasetsData.content.length > 0 ? (
-                <div className={RECENT_ROW_SCROLL_CLASS}>
-                  {datasetsData.content.map((ds) => (
-                    <button
-                      key={ds.id}
-                      className={RECENT_ROW_BUTTON_CLASS}
-                      onClick={() => navigate(`/data/datasets/${ds.id}`)}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
-                        <span className="text-sm truncate group-hover:text-foreground" title={ds.name || undefined}>{ds.name}</span>
-                        <FreshnessBar lastUpdated={ds.createdAt} className="shrink-0" />
-                        <Badge variant="outline" className="shrink-0 text-xs px-1.5 py-0">
-                          {/* 출처 라벨은 데이터셋 목록과 같은 매핑을 쓴다(WD-296) — 예전에는 DERIVED 밖을 모두 「원본」으로 보여
-                              파이프라인 자동 생성 임시(TEMP) 데이터셋이 사용자가 올린 원본처럼 보였다.
-                              테이블이 아닌 저장 방식(문서·파일)은 저장 방식 라벨을 보인다(WD-760) — 예전에는 DOCUMENT 만
-                              골라내 파일(FILE) 데이터셋이 「원본」 같은 출처 라벨로 보여 테이블과 구분되지 않았다. */}
-                          {ds.storageType !== 'TABLE' ? getStorageTypeLabel(ds.storageType) : getOriginTypeLabel(ds.originType)}
-                        </Badge>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground py-1.5">
-                  데이터셋이 없습니다.
-                  {canWriteDataset && (
-                    <>
-                      {' '}
-                      <Link to="/data/datasets/new" className={`${HOME_LINK_HIT_AREA} text-primary hover:underline`}>만들기</Link>
-                    </>
-                  )}
-                </p>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* WD-1337: 통계 조회 실패 — 최근 임포트·실행 카드 자리에 실패 안내(WD-333 규칙).
-              pipeline:read 가 없으면 서버가 실행 정보를 주지 않으므로 「최근 임포트」만 말한다. */}
-          {statsFailed && (
-            <Card className="py-2 gap-1 flex flex-col card-hover sm:col-span-2">
-              <CardHeader className="px-3 pb-0">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <Upload className="h-4 w-4 text-muted-foreground" />
-                    <h3 className="text-sm font-semibold m-0">
-                      {recentActivityLabel}
-                    </h3>
-                  </CardTitle>
-                </div>
-              </CardHeader>
-              <Separator />
-              <CardContent className="px-3 pt-1 pb-2">
-                <HomeLoadError
-                  message={recentActivityErrorMessage}
-                  onRetry={() => void refetchStats()}
-                  retrying={isStatsFetchPending}
-                  className="py-1.5"
-                />
-              </CardContent>
-            </Card>
-          )}
-
-          {/* 최근 임포트 */}
-          {showImportsCard && (
-            <Card className={cn('py-2 gap-1 flex flex-col card-hover', lastCardSpansTwo && 'sm:col-span-2')}>
-              <CardHeader className="px-3 pb-0">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <Upload className="h-4 w-4 text-muted-foreground" />
-                    <h3 className="text-sm font-semibold m-0">최근 임포트</h3>
-                  </CardTitle>
-                  <span className="text-xs text-muted-foreground">총 {stats.recentImports.length}건</span>
-                </div>
-              </CardHeader>
-              <Separator />
-              <CardContent className="px-3 pt-1 pb-2">
-                <div {...recentRowFocus}>
-                  {stats.recentImports.slice(0, 5).map((imp) => (
-                    // WD-1958: 행을 누르면 임포트한 데이터셋으로 — 링크라 새 탭 열기·키보드가 그대로 된다
-                    <Link key={imp.id} to={`/data/datasets/${imp.datasetId}`} className={RECENT_ROW_LINK_CLASS}>
-                      <div className="min-w-0 flex-1">
-                        {/* WD-1338: 말줄임된 이름·파일명을 hover 로 전체 확인 */}
-                        <p className="truncate text-sm" title={imp.datasetName || undefined}>{imp.datasetName}</p>
-                        <p className="text-xs text-muted-foreground truncate" title={imp.fileName || undefined}>{imp.fileName}</p>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                        <Badge variant={getStatusBadgeVariant(imp.status)} className="text-xs px-1.5 py-0">
-                          {getStatusLabel(imp.status)}
-                        </Badge>
-                        <span className="text-xs text-muted-foreground">{timeAgo(imp.createdAt)}</span>
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
-          {/* 최근 실행 */}
-          {showExecutionsCard && (
-            <Card className={cn('py-2 gap-1 flex flex-col card-hover', lastCardSpansTwo && 'sm:col-span-2')}>
-              <CardHeader className="px-3 pb-0">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <GitBranch className="h-4 w-4 text-muted-foreground" />
-                    <h3 className="text-sm font-semibold m-0">최근 실행</h3>
-                  </CardTitle>
-                  <span className="text-xs text-muted-foreground">총 {stats.recentExecutions.length}건</span>
-                </div>
-              </CardHeader>
-              <Separator />
-              <CardContent className="px-3 pt-1 pb-2">
-                <div {...recentRowFocus}>
-                  {stats.recentExecutions.slice(0, 5).map((exec) => (
-                    // WD-1958: 행을 누르면 그 실행 화면으로 — 같은 이름의 파이프라인이 있어도 id 로 간다
-                    <Link key={exec.id} to={`/pipelines/${exec.pipelineId}/executions/${exec.id}`} className={RECENT_ROW_LINK_CLASS}>
-                      {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
-                      <p className="truncate text-sm min-w-0 flex-1" title={exec.pipelineName || undefined}>{exec.pipelineName}</p>
-                      <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                        <Badge variant={getStatusBadgeVariant(exec.status)} className="text-xs px-1.5 py-0">
-                          {getStatusLabel(exec.status)}
-                        </Badge>
-                        <span className="text-xs text-muted-foreground">{timeAgo(exec.createdAt)}</span>
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
         </section>
 
-        {/* ZONE 5 — 활동 피드 (우측 2cols) */}
-        <ActivityFeedCard canReadPipeline={canReadPipeline} canWritePipeline={canWritePipeline} pipelineTotal={ph?.total} />
+        {/* ZONE 4 + ZONE 5 — 2컬럼
+            WD-332: 그리드 칸·카드의 기본 최소 너비(auto)는 내용(줄바꿈 안 되는 긴 이름)만큼이라, 모바일에서 카드가 화면보다
+            넓어져 「전체 보기」·시각·배지가 잘렸다. 바깥·안쪽 그리드 모두 grid-cols-1(minmax(0,1fr))로 칸 최소 너비를 0 으로 둬 칸 폭 안에
+            가두고 이름은 말줄임한다. 좁은 카드에서는 머리줄의 「총 N개·전체 보기」가 다음 줄로 내려간다. */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+          {/* ZONE 4 — 최근 사용 (좌측 3cols, 2x2 위젯 그리드)
+              WD-1071: 자체 h2 가 없어 카드 h3 가 「퀵 액션」 h2 아래로 묶였다. section + sr-only h2 로 영역을 분리한다(시각 불변). */}
+          <section aria-labelledby="home-recent-heading" className="lg:col-span-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <h2 id="home-recent-heading" className="sr-only">최근 사용</h2>
+            {/* 최근 대시보드 */}
+            <Card className="py-2 gap-1 flex flex-col card-hover">
+              <CardHeader className="px-3 pb-0">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                    <LayoutDashboard className="h-4 w-4 text-muted-foreground" />
+                    {/* h3: 최근 사용(h2) 아래 하위 섹션 헤딩 (WD-1071) */}
+                    <h3 className="text-sm font-semibold m-0">최근 대시보드</h3>
+                  </CardTitle>
+                  <div className="flex items-center gap-2">
+                    {dashboardsData?.totalElements != null && (
+                      <span className="text-xs text-muted-foreground">총 {dashboardsData.totalElements}개</span>
+                    )}
+                    <Link
+                      to="/analytics/dashboards"
+                      className={`${HOME_LINK_HIT_AREA} text-xs text-muted-foreground hover:text-foreground transition-colors`}
+                    >
+                      전체 보기
+                    </Link>
+                  </div>
+                </div>
+              </CardHeader>
+              <Separator />
+              <CardContent className="px-3 pt-1 pb-2">
+                {isDashboardsLoading ? (
+                  <div className="space-y-1.5">
+                    {[...Array(3)].map((_, i) => (
+                      <Skeleton key={i} className="h-7 w-full" />
+                    ))}
+                  </div>
+                ) : dashboardsFailed ? (
+                  <HomeLoadError message="대시보드를 불러오지 못했습니다." onRetry={() => void refetchDashboards()} className="py-1.5" />
+                ) : dashboardsData?.content && dashboardsData.content.length > 0 ? (
+                  <div className={RECENT_ROW_SCROLL_CLASS}>
+                    {dashboardsData.content.map((dashboard) => (
+                      <button
+                        key={dashboard.id}
+                        className={RECENT_ROW_BUTTON_CLASS}
+                        onClick={() => navigate(`/analytics/dashboards/${dashboard.id}`)}
+                      >
+                        {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
+                        <span className="text-sm truncate group-hover:text-foreground" title={dashboard.name || undefined}>{dashboard.name}</span>
+                        <span className="text-xs text-muted-foreground shrink-0 ml-2">위젯 {dashboard.widgetCount ?? 0}개</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground py-1.5">
+                    대시보드가 없습니다.{' '}
+                    {/* WD-1505: ?new=1 — 목록에서 만들기 대화상자를 바로 연다(한 번 더 누르지 않게) */}
+                    <Link to="/analytics/dashboards?new=1" className={`${HOME_LINK_HIT_AREA} text-primary hover:underline`}>만들기</Link>
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* 최근 데이터셋 */}
+            <Card className="py-2 gap-1 flex flex-col card-hover">
+              <CardHeader className="px-3 pb-0">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                    <Database className="h-4 w-4 text-muted-foreground" />
+                    <h3 className="text-sm font-semibold m-0">최근 데이터셋</h3>
+                  </CardTitle>
+                  <div className="flex items-center gap-2">
+                    {datasetsData?.totalElements != null && (
+                      <span className="text-xs text-muted-foreground">총 {datasetsData.totalElements}개</span>
+                    )}
+                    <Link
+                      ref={datasetsLinkRef}
+                      to="/data/datasets"
+                      className={`${HOME_LINK_HIT_AREA} text-xs text-muted-foreground hover:text-foreground transition-colors`}
+                    >
+                      전체 보기
+                    </Link>
+                  </div>
+                </div>
+              </CardHeader>
+              <Separator />
+              <CardContent className="px-3 pt-1 pb-2">
+                {isDatasetsLoading ? (
+                  <div className="space-y-1.5">
+                    {[...Array(3)].map((_, i) => (
+                      <Skeleton key={i} className="h-7 w-full" />
+                    ))}
+                  </div>
+                ) : datasetsFailed ? (
+                  <HomeLoadError message="데이터셋을 불러오지 못했습니다." onRetry={() => void refetchDatasets()} className="py-1.5" />
+                ) : datasetsData?.content && datasetsData.content.length > 0 ? (
+                  <div className={RECENT_ROW_SCROLL_CLASS}>
+                    {datasetsData.content.map((ds) => (
+                      <button
+                        key={ds.id}
+                        className={RECENT_ROW_BUTTON_CLASS}
+                        onClick={() => navigate(`/data/datasets/${ds.id}`)}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
+                          <span className="text-sm truncate group-hover:text-foreground" title={ds.name || undefined}>{ds.name}</span>
+                          <FreshnessBar lastUpdated={ds.createdAt} className="shrink-0" />
+                          <Badge variant="outline" className="shrink-0 text-xs px-1.5 py-0">
+                            {/* 출처 라벨은 데이터셋 목록과 같은 매핑을 쓴다(WD-296) — 예전에는 DERIVED 밖을 모두 「원본」으로 보여
+                                파이프라인 자동 생성 임시(TEMP) 데이터셋이 사용자가 올린 원본처럼 보였다.
+                                테이블이 아닌 저장 방식(문서·파일)은 저장 방식 라벨을 보인다(WD-760) — 예전에는 DOCUMENT 만
+                                골라내 파일(FILE) 데이터셋이 「원본」 같은 출처 라벨로 보여 테이블과 구분되지 않았다. */}
+                            {ds.storageType !== 'TABLE' ? getStorageTypeLabel(ds.storageType) : getOriginTypeLabel(ds.originType)}
+                          </Badge>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground py-1.5">
+                    데이터셋이 없습니다.
+                    {canWriteDataset && (
+                      <>
+                        {' '}
+                        <Link to="/data/datasets/new" className={`${HOME_LINK_HIT_AREA} text-primary hover:underline`}>만들기</Link>
+                      </>
+                    )}
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* WD-1337: 통계 조회 실패 — 최근 임포트·실행 카드 자리에 실패 안내(WD-333 규칙).
+                pipeline:read 가 없으면 서버가 실행 정보를 주지 않으므로 「최근 임포트」만 말한다. */}
+            {statsFailed && (
+              <Card className="py-2 gap-1 flex flex-col card-hover sm:col-span-2">
+                <CardHeader className="px-3 pb-0">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                      <Upload className="h-4 w-4 text-muted-foreground" />
+                      <h3 className="text-sm font-semibold m-0">
+                        {recentActivityLabel}
+                      </h3>
+                    </CardTitle>
+                  </div>
+                </CardHeader>
+                <Separator />
+                <CardContent className="px-3 pt-1 pb-2">
+                  <HomeLoadError
+                    message={recentActivityErrorMessage}
+                    onRetry={() => void refetchStats()}
+                    retrying={isStatsFetchPending}
+                    className="py-1.5"
+                  />
+                </CardContent>
+              </Card>
+            )}
+
+            {/* 최근 임포트 */}
+            {showImportsCard && (
+              <Card className={cn('py-2 gap-1 flex flex-col card-hover', lastCardSpansTwo && 'sm:col-span-2')}>
+                <CardHeader className="px-3 pb-0">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                      <Upload className="h-4 w-4 text-muted-foreground" />
+                      <h3 className="text-sm font-semibold m-0">최근 임포트</h3>
+                    </CardTitle>
+                    <span className="text-xs text-muted-foreground">총 {stats.recentImports.length}건</span>
+                  </div>
+                </CardHeader>
+                <Separator />
+                <CardContent className="px-3 pt-1 pb-2">
+                  <div {...recentRowFocus}>
+                    {stats.recentImports.slice(0, 5).map((imp) => (
+                      // WD-1958: 행을 누르면 임포트한 데이터셋으로 — 링크라 새 탭 열기·키보드가 그대로 된다
+                      <Link key={imp.id} to={`/data/datasets/${imp.datasetId}`} className={RECENT_ROW_LINK_CLASS}>
+                        <div className="min-w-0 flex-1">
+                          {/* WD-1338: 말줄임된 이름·파일명을 hover 로 전체 확인 */}
+                          <p className="truncate text-sm" title={imp.datasetName || undefined}>{imp.datasetName}</p>
+                          <p className="text-xs text-muted-foreground truncate" title={imp.fileName || undefined}>{imp.fileName}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                          <Badge variant={getStatusBadgeVariant(imp.status)} className="text-xs px-1.5 py-0">
+                            {getStatusLabel(imp.status)}
+                          </Badge>
+                          <span className="text-xs text-muted-foreground">{timeAgo(imp.createdAt)}</span>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* 최근 실행 */}
+            {showExecutionsCard && (
+              <Card className={cn('py-2 gap-1 flex flex-col card-hover', lastCardSpansTwo && 'sm:col-span-2')}>
+                <CardHeader className="px-3 pb-0">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                      <GitBranch className="h-4 w-4 text-muted-foreground" />
+                      <h3 className="text-sm font-semibold m-0">최근 실행</h3>
+                    </CardTitle>
+                    <span className="text-xs text-muted-foreground">총 {stats.recentExecutions.length}건</span>
+                  </div>
+                </CardHeader>
+                <Separator />
+                <CardContent className="px-3 pt-1 pb-2">
+                  <div {...recentRowFocus}>
+                    {stats.recentExecutions.slice(0, 5).map((exec) => (
+                      // WD-1958: 행을 누르면 그 실행 화면으로 — 같은 이름의 파이프라인이 있어도 id 로 간다
+                      <Link key={exec.id} to={`/pipelines/${exec.pipelineId}/executions/${exec.id}`} className={RECENT_ROW_LINK_CLASS}>
+                        {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
+                        <p className="truncate text-sm min-w-0 flex-1" title={exec.pipelineName || undefined}>{exec.pipelineName}</p>
+                        <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                          <Badge variant={getStatusBadgeVariant(exec.status)} className="text-xs px-1.5 py-0">
+                            {getStatusLabel(exec.status)}
+                          </Badge>
+                          <span className="text-xs text-muted-foreground">{timeAgo(exec.createdAt)}</span>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </section>
+
+          {/* ZONE 5 — 활동 피드 (우측 2cols) */}
+          <ActivityFeedCard canReadPipeline={canReadPipeline} canWritePipeline={canWritePipeline} pipelineTotal={ph?.total} />
+        </div>
       </div>
     </div>
   );
