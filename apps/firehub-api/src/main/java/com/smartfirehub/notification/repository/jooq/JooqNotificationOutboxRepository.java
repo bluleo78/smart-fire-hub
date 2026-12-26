@@ -12,6 +12,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
 import org.jooq.Record;
@@ -138,13 +139,14 @@ class JooqNotificationOutboxRepository implements NotificationOutboxRepository {
   }
 
   @Override
-  public void markPermanentFailure(long id, String reason, String error) {
-    dsl.update(NOTIFICATION_OUTBOX)
+  public int markPermanentFailure(long id, String reason, String error) {
+    return dsl.update(NOTIFICATION_OUTBOX)
         .set(NOTIFICATION_OUTBOX.STATUS, "PERMANENT_FAILURE")
         .set(NOTIFICATION_OUTBOX.PERMANENT_FAILURE_REASON, reason)
         .set(NOTIFICATION_OUTBOX.LAST_ERROR, error)
         .set(NOTIFICATION_OUTBOX.LAST_ERROR_AT, OffsetDateTime.now())
         .where(NOTIFICATION_OUTBOX.ID.eq(id))
+        .and(NOTIFICATION_OUTBOX.STATUS.ne("SENT"))
         .execute();
   }
 
@@ -198,6 +200,53 @@ class JooqNotificationOutboxRepository implements NotificationOutboxRepository {
         .orderBy(NOTIFICATION_OUTBOX.CREATED_AT.asc())
         .limit(200)
         .fetch(JooqNotificationOutboxRepository::toRow);
+  }
+
+  @Override
+  public List<Long> lockNotificationGroup(NotificationOutboxRow row) {
+    if (row.recipientUserId() == null) return List.of();
+    // skipLocked 가 아니라 대기한다 — 앞 트랜잭션의 판정이 끝난 뒤에 이어 가야 한다. id 순으로 잠가 교착을 피한다.
+    return dsl.select(NOTIFICATION_OUTBOX.ID)
+        .from(NOTIFICATION_OUTBOX)
+        .where(sameNotification(row))
+        .orderBy(NOTIFICATION_OUTBOX.ID.asc())
+        .forUpdate()
+        .fetch(NOTIFICATION_OUTBOX.ID);
+  }
+
+  @Override
+  public List<GroupRow> findNotificationGroup(NotificationOutboxRow row) {
+    if (row.recipientUserId() == null) return List.of();
+    return dsl.selectFrom(NOTIFICATION_OUTBOX)
+        .where(sameNotification(row))
+        .orderBy(NOTIFICATION_OUTBOX.ID.asc())
+        .fetch(
+            r ->
+                new GroupRow(
+                    r.getId(),
+                    ChannelType.valueOf(r.getChannelType()),
+                    r.getStatus(),
+                    r.getPermanentFailureReason(),
+                    r.getPayload() == null ? null : r.getPayload().data(),
+                    r.getCorrelationId(),
+                    r.getPayloadRefType(),
+                    r.getPayloadRefId()));
+  }
+
+  /** 같은 알림의 조건(WD-2030) — 원천 id 가 없으면 상관 id 로 묶는다. 테넌트는 RLS 가 거른다. */
+  private static Condition sameNotification(NotificationOutboxRow row) {
+    Condition source =
+        row.eventSourceId() == null
+            ? NOTIFICATION_OUTBOX
+                .EVENT_SOURCE_ID
+                .isNull()
+                .and(NOTIFICATION_OUTBOX.CORRELATION_ID.eq(row.correlationId()))
+            : NOTIFICATION_OUTBOX.EVENT_SOURCE_ID.eq(row.eventSourceId());
+    return NOTIFICATION_OUTBOX
+        .EVENT_TYPE
+        .eq(row.eventType())
+        .and(NOTIFICATION_OUTBOX.RECIPIENT_USER_ID.eq(row.recipientUserId()))
+        .and(source);
   }
 
   @Override

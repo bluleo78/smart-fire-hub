@@ -69,6 +69,8 @@ class OutboxWorkerTenantScopeTest extends IntegrationTestBase {
   @Autowired private DSLContext dsl;
   @Autowired private ChatChannel chatChannel;
   @Autowired private TenantScopedRunner tenantRunner;
+  @Autowired private OutboxFailureService failureService;
+  @Autowired private OutboxNotifier notifier;
 
   private long tenantA;
   private long tenantB;
@@ -309,6 +311,8 @@ class OutboxWorkerTenantScopeTest extends IntegrationTestBase {
         new ChannelRegistry(List.of(channel)),
         backoff,
         objectMapper,
+        failureService,
+        notifier,
         20,
         true);
   }

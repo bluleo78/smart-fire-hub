@@ -143,7 +143,7 @@
     UPDATE notification_outbox
        SET status = 'PERMANENT_FAILURE', permanent_failure_reason = #{reason,jdbcType=VARCHAR},
            last_error = #{error,jdbcType=VARCHAR}, last_error_at = #{errorAt}
-     WHERE id = #{id}
+     WHERE id = #{id} AND status &lt;&gt; 'SENT'
   </update>
 
   <update id="reclaimZombies">
@@ -176,6 +176,48 @@
      WHERE status = 'PENDING' AND created_at &lt; #{olderThan}
      ORDER BY created_at ASC
      <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.limitRows"><property name="n" value="200"/></include>
+  </select>
+
+  <resultMap id="groupRow" type="com.smartfirehub.notification.repository.NotificationOutboxRepository$GroupRow">
+    <constructor>
+      <idArg column="id" javaType="java.lang.Long"/>
+      <arg column="channel_type" javaType="com.smartfirehub.notification.ChannelType"/>
+      <arg column="status" javaType="java.lang.String"/>
+      <arg column="permanent_failure_reason" javaType="java.lang.String"/>
+      <arg column="payload" javaType="java.lang.String"/>
+      <arg column="correlation_id" javaType="java.util.UUID" typeHandler="com.smartfirehub.global.platformdb.mybatis.UuidTypeHandler"/>
+      <arg column="payload_ref_type" javaType="java.lang.String"/>
+      <arg column="payload_ref_id" javaType="java.lang.Long"/>
+    </constructor>
+  </resultMap>
+
+  <!-- 같은 알림의 조건(WD-2030) — 원천 id 가 없으면 상관 id 로 묶는다. 테넌트는 RLS 가 거른다. -->
+  <sql id="sameNotification">
+    event_type = #{eventType} AND recipient_user_id = #{recipientUserId}
+    <choose>
+      <when test="eventSourceId != null">AND event_source_id = #{eventSourceId}</when>
+      <otherwise>AND event_source_id IS NULL AND correlation_id = #{correlationId,jdbcType=OTHER}</otherwise>
+    </choose>
+  </sql>
+
+  <!--
+    SKIP LOCKED 가 아니라 대기하는 FOR UPDATE — 앞 트랜잭션의 판정 뒤에 이어 간다. id 순 잠금으로 교착을 피한다. PG·Tibero 공용.
+    flushCache: 같은 트랜잭션에서 다시 불러도 로컬 캐시가 아니라 DB 에 가서 잠근다·읽는다(아래 재조회도 같다).
+  -->
+  <select id="lockNotificationGroup" resultType="java.lang.Long" flushCache="true">
+    SELECT id FROM notification_outbox
+     WHERE <include refid="sameNotification"/>
+     ORDER BY id
+     FOR UPDATE
+  </select>
+
+  <select id="findNotificationGroup" resultMap="groupRow" flushCache="true">
+    SELECT id, channel_type, status, permanent_failure_reason,
+      <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.jsonText"><property name="col" value="payload"/><property name="alias" value="payload"/></include>,
+      correlation_id, payload_ref_type, payload_ref_id
+      FROM notification_outbox
+     WHERE <include refid="sameNotification"/>
+     ORDER BY id
   </select>
 
   <!-- 시도 횟수는 영구 실패만 0 으로 되돌린다(백오프 중 PENDING 은 횟수 유지). 상태 조건은 인터페이스 javadoc(WD-433) 참조. -->

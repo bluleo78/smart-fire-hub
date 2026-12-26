@@ -7,7 +7,6 @@ import com.smartfirehub.notification.Recipient;
 import com.smartfirehub.notification.repository.NotificationOutboxRepository;
 import com.smartfirehub.notification.repository.NotificationOutboxRepository.NotificationOutboxRow;
 import java.time.Instant;
-import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,7 +80,13 @@ public class NotificationDispatcher {
       // 채널 설정 문제가 아니므로 불필요한 안내 메시지를 보내지 않는다
       if (routing.forcedChatFallback() && !routing.skippedReasons().isEmpty()) {
         outboxRepo.insertIfAbsent(
-            buildAdvisoryRow(request, recipient, correlationId, routing.skippedReasons()));
+            // 안내는 채널 폴백이 걸린 내부 사용자 전용이라 userId 가 null 일 수 없다(RoutingResolver)
+            AdvisoryPayloadFactory.row(
+                keyGen.generateAdvisory(correlationId, recipient.userId()),
+                correlationId,
+                recipient.userId(),
+                routing.skippedReasons(),
+                objectMapper));
       }
     }
     notifier.notifyOutboxNew();
@@ -118,36 +123,6 @@ public class NotificationDispatcher {
           Instant.now());
     } catch (JacksonException e) {
       throw new IllegalStateException("payload serialize failed", e);
-    }
-  }
-
-  /**
-   * advisory(채널 안내) 행을 만든다. 안내는 채널 폴백이 걸린 내부 사용자 전용이라 {@code r.userId()} 가 null 일 수 없다 — 외부 주소 수신자는
-   * 폴백·안내 없이 EMAIL 만 통과하므로(RoutingResolver) 여기까지 오지 않는다.
-   */
-  private NotificationOutboxRow buildAdvisoryRow(
-      NotificationRequest req, Recipient r, UUID correlationId, Map<ChannelType, String> reasons) {
-    Payload advisory = AdvisoryPayloadFactory.build(reasons);
-    try {
-      String json = objectMapper.writeValueAsString(advisory);
-      return new NotificationOutboxRow(
-          null,
-          keyGen.generateAdvisory(correlationId, r.userId()),
-          correlationId,
-          "CHANNEL_ADVISORY",
-          null,
-          ChannelType.CHAT,
-          r.userId(),
-          null,
-          null,
-          null,
-          json,
-          "STANDARD",
-          "PENDING",
-          0,
-          Instant.now());
-    } catch (JacksonException e) {
-      throw new IllegalStateException("advisory serialize failed", e);
     }
   }
 }

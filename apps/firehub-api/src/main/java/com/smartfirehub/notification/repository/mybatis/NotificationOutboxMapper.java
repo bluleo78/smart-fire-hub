@@ -1,6 +1,7 @@
 package com.smartfirehub.notification.repository.mybatis;
 
 import com.smartfirehub.global.platformdb.mybatis.PlatformMapper;
+import com.smartfirehub.notification.repository.NotificationOutboxRepository.GroupRow;
 import com.smartfirehub.notification.repository.NotificationOutboxRepository.NotificationOutboxRow;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -116,6 +117,20 @@ public interface NotificationOutboxMapper {
   List<Map<String, Object>> countPendingByChannel(@Param("tenantId") Long tenantId);
 
   List<NotificationOutboxRow> findStuckPending(@Param("olderThan") OffsetDateTime olderThan);
+
+  /** 같은 알림의 행 id 를 id 오름차순으로 잠근다(FOR UPDATE, 대기). {@code eventSourceId} 가 null 이면 상관 id 로 묶는다. */
+  List<Long> lockNotificationGroup(
+      @Param("eventType") String eventType,
+      @Param("recipientUserId") Long recipientUserId,
+      @Param("eventSourceId") Long eventSourceId,
+      @Param("correlationId") UUID correlationId);
+
+  /** 같은 알림의 행을 id 오름차순으로 읽는다. 로컬 캐시 무효화 포함. */
+  List<GroupRow> findNotificationGroup(
+      @Param("eventType") String eventType,
+      @Param("recipientUserId") Long recipientUserId,
+      @Param("eventSourceId") Long eventSourceId,
+      @Param("correlationId") UUID correlationId);
 
   int requeueForRetry(@Param("id") Long id, @Param("now") OffsetDateTime now);
 
