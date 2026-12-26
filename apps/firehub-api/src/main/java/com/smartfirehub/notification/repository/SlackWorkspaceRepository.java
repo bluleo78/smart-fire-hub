@@ -7,12 +7,22 @@ public interface SlackWorkspaceRepository {
   Optional<SlackWorkspace> findByTeamId(String teamId);
 
   /**
-   * 워크스페이스 ID로 단건 조회.
+   * 워크스페이스 ID로 활성(revoked_at IS NULL) 단건 조회. 끊긴 워크스페이스의 봇 토큰을 다시 쓰지 않도록 폐기분은 돌려주지 않는다 (WD-2035).
    *
    * @param id slack_workspace.id (PK)
-   * @return revoked 여부 무관하게 반환 (호출 측에서 판단)
+   * @return 활성 워크스페이스 (없거나 폐기됐으면 empty)
    */
-  Optional<SlackWorkspace> findById(long id);
+  Optional<SlackWorkspace> findActiveById(long id);
+
+  /**
+   * 봇 토큰이 읽은 값 그대로이고 아직 활성일 때만 끊김(revoked_at=now)으로 표시한다(WD-2035). 발송 중에 관리자가 재설치했으면 옛 토큰의 실패가 새
+   * 토큰을 폐기하지 않는다.
+   *
+   * @param id slack_workspace.id (PK)
+   * @param expectedBotTokenEnc 발송에 쓰려고 읽은 봇 토큰 암호문
+   * @return 바꿨으면 true
+   */
+  boolean markRevokedIfTokenUnchanged(long id, String expectedBotTokenEnc);
 
   /**
    * 활성 상태(revoked_at IS NULL)인 워크스페이스 중 하나를 반환.

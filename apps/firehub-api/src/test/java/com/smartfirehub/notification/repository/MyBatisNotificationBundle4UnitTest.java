@@ -182,16 +182,16 @@ class MyBatisNotificationBundle4UnitTest {
 
   @Test
   @DisplayName("signing secret 이 NULL 로 저장된 행은 빈 문자열로 읽힌다 — 다른 열은 그대로")
-  void findById_nullSigningSecretReadsEmpty() {
+  void findActiveById_nullSigningSecretReadsEmpty() {
     SlackWorkspaceMapper mapper = mock(SlackWorkspaceMapper.class);
     var raw =
         new SlackWorkspaceRepository.SlackWorkspace(
             9L, "T1", null, "UB", "tok", null, null, null, null);
-    when(mapper.selectById(9L)).thenReturn(raw);
+    when(mapper.selectActiveById(9L)).thenReturn(raw);
 
     var w =
         new MyBatisSlackWorkspaceRepository(mapper, new TiberoPlatformDbErrors())
-            .findById(9L)
+            .findActiveById(9L)
             .orElseThrow();
 
     assertThat(w.signingSecretEnc()).isEqualTo("");

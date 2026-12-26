@@ -66,6 +66,32 @@ describe('POST /send', () => {
     expect(res.status).toBe(401);
   });
 
+  it('SLACK auth_error → 401', async () => {
+    const { sendSlackMessage } = await import('../channels/slack.js');
+    vi.mocked(sendSlackMessage).mockRejectedValueOnce(new Error('auth_error'));
+
+    const res = await request(app).post('/send').send({
+      channel: 'SLACK',
+      recipient: { slackBotToken: 'xoxb-revoked', slackChannelId: 'C1' },
+      message: { text: '실패' },
+    });
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ ok: false, error: 'auth_error' });
+  });
+
+  it('SLACK missing_scope → 503 upstream_error', async () => {
+    const { sendSlackMessage } = await import('../channels/slack.js');
+    vi.mocked(sendSlackMessage).mockRejectedValueOnce(new Error('missing_scope'));
+
+    const res = await request(app).post('/send').send({
+      channel: 'SLACK',
+      recipient: { slackBotToken: 'xoxb', slackChannelId: 'C1' },
+      message: { text: '실패' },
+    });
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ ok: false, error: 'upstream_error' });
+  });
+
   it('upstream_error → 503', async () => {
     const { sendSlackMessage } = await import('../channels/slack.js');
     vi.mocked(sendSlackMessage).mockRejectedValueOnce(new Error('upstream_error'));

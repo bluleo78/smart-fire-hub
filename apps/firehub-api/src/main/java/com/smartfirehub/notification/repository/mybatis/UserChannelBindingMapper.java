@@ -81,6 +81,13 @@ public interface UserChannelBindingMapper {
       @Param("workspaceId") Long workspaceId,
       @Param("now") OffsetDateTime now);
 
+  /** 사용자·채널의 ACTIVE 행 중 workspace_id 가 keepWorkspaceId 가 아닌 것을 REVOKED, updated_at=now. */
+  int revokeOtherWorkspaces(
+      @Param("userId") long userId,
+      @Param("channelType") String channelType,
+      @Param("keepWorkspaceId") long keepWorkspaceId,
+      @Param("now") OffsetDateTime now);
+
   /** team_id 의 워크스페이스에 속한 ACTIVE SLACK binding 전부 — 먼저 연결한 순(created_at, id). */
   List<UserChannelBinding> selectAllByExternalId(
       @Param("teamId") String teamId, @Param("externalUserId") String externalUserId);

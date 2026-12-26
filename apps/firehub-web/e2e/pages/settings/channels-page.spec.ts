@@ -5,7 +5,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { expectSingleHeldRequest, holdApi, holdRequests } from '../../fixtures/hold-api';
 import { expectSingleLine } from '../../fixtures/long-name-layout';
-import { expectNoHorizontalOverflow } from '../../fixtures/long-unbroken-name';
+import { expectInsideHorizontally, expectNoHorizontalOverflow } from '../../fixtures/long-unbroken-name';
 
 /**
  * 채널 설정 페이지 E2E 테스트 (WD-1440 — 브라우저가 필요한 것만 남김)
@@ -152,13 +152,20 @@ test.describe('채널 설정 페이지', () => {
   });
 
   test('로딩 스켈레톤이 실제 채널 카드와 같은 높이·모서리·테두리라 로딩이 끝나도 밀리지 않는다 (WD-896)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
-    // 기본(권한 로딩 완료·notification:admin) 상태 기준 — SLACK 의 OAuth 줄이 버튼으로 그려진 뒤에 잰다
+    // 기본(권한 로딩 완료·notification:admin) 상태 기준 — SLACK 의 연결 해제 버튼이 그려진 뒤에 잰다
     await setupChannelMocks(page, ['notification:admin']);
+    // SLACK 은 정상 연결 상태로 잰다 — 끊김(재인증 필요)은 안내 띠가 더해지는 예외 상태라 스켈레톤이 맞추는 대상이 아니다(WD-2035)
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/channels/settings',
+      MOCK_CHANNEL_SETTINGS.map((s) => (s.channel === 'SLACK' ? { ...s, needsReauth: false, workspaceId: 5 } : s)),
+    );
 
     const skeletons = page.getByTestId('channel-card-skeleton');
     // 스켈레톤도 Card(data-slot="card")라서 제외해야 실제 카드만 가리킨다
     const cards = page.locator('main [data-slot="card"]:not([data-testid="channel-card-skeleton"])');
-    const slackReconnect = page.getByRole('button', { name: '재연결' });
+    const slackDisconnect = page.getByRole('button', { name: '연결 해제' });
     const measure = (loc: Locator) =>
       loc.evaluateAll((els) =>
         els.map((el) => {
@@ -183,7 +190,7 @@ test.describe('채널 설정 페이지', () => {
       held.release();
       await expect(skeletons).toHaveCount(0);
       await expect(cards).toHaveCount(4);
-      await expect(slackReconnect).toBeVisible();
+      await expect(slackDisconnect).toBeVisible();
       return { before, after: await measure(cards) };
     };
 
@@ -230,6 +237,39 @@ test.describe('채널 설정 페이지', () => {
     // #FEE500 → rgb(254, 229, 0)
     expect(bgColor).toBe('rgb(254, 229, 0)');
   });
+});
+
+/** 워크스페이스 끊김 안내 (WD-2035) — 문구·권한 분기·해제는 vitest 가 보고, 여기는 모바일 폭의 기하만 본다. */
+test.describe('Slack 워크스페이스 끊김 안내 (WD-2035)', () => {
+  /** 연동한 워크스페이스가 끊긴 상태 */
+  const REVOKED: ChannelSetting[] = MOCK_CHANNEL_SETTINGS.map((s) =>
+    s.channel === 'SLACK' ? { ...s, connected: true, needsReauth: true, enabled: true, workspaceId: 5 } : s,
+  );
+  const ROLES = [
+    { role: '관리자', permissions: ['notification:admin'], notice: '재연결하면 연동한 모든 사용자가', buttons: ['재연결', '연결 해제'] },
+    { role: '멤버', permissions: [], notice: '관리자가 재연결하면', buttons: ['연결 해제'] },
+  ];
+
+  for (const { role, permissions, notice, buttons } of ROLES) {
+    test(`390px 에서 ${role}의 안내 띠와 버튼이 Slack 카드 안에 있다`, { tag: '@layout' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await mockApi(page, 'GET', '/api/v1/channels/settings', REVOKED);
+      await mockApi(page, 'GET', '/api/v1/auth/me/permissions', permissions);
+      await page.goto('/settings/channels');
+
+      const card = page.locator('main [data-slot="card"]', { has: page.getByText('Slack', { exact: true }) });
+      const banner = card.locator('[data-slot="inline-banner"]');
+      await expect(banner).toContainText(notice);
+
+      const targets = [banner, ...buttons.map((name) => card.getByRole('button', { name }))];
+      for (const [i, target] of targets.entries()) {
+        await expectInsideHorizontally(target, card, i === 0 ? '끊김 안내 띠' : buttons[i - 1]);
+      }
+      await expectNoHorizontalOverflow(page);
+    });
+  }
 });
 
 /** 선호 저장 요청 중 스위치 (WD-1150) — 요청 중 상태·중복 클릭 무시는 vitest 가 보고, 여기는 키보드와 기하만 본다. */

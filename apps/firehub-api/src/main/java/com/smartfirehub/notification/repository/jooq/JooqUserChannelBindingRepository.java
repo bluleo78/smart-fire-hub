@@ -57,7 +57,8 @@ class JooqUserChannelBindingRepository implements UserChannelBindingRepository {
       upsertWithoutWorkspace(binding);
       return;
     }
-    // ON CONFLICT ON CONSTRAINT uk_user_channel(V52) — 여기는 workspace_id 가 있는 행만 온다(NULL 은 위 분기, V180 색인)
+    // ON CONFLICT ON CONSTRAINT uk_user_channel(V52) — 여기는 workspace_id 가 있는 행만 온다
+    // (NULL 인 행은 위 분기에서 V180 색인으로 처리)
     // 충돌 시 Slack ID·표시 주소·토큰·상태·만료시각·updated_at 갱신
     dsl.insertInto(USER_CHANNEL_BINDING)
         .set(USER_CHANNEL_BINDING.USER_ID, binding.userId())
@@ -231,6 +232,19 @@ class JooqUserChannelBindingRepository implements UserChannelBindingRepository {
         .set(USER_CHANNEL_BINDING.STATUS, "REVOKED")
         .set(USER_CHANNEL_BINDING.UPDATED_AT, OffsetDateTime.now(java.time.ZoneOffset.UTC))
         .where(condition)
+        .execute();
+  }
+
+  @Override
+  public void revokeOtherWorkspaces(long userId, ChannelType channelType, long keepWorkspaceId) {
+    // ACTIVE 행만 — 이미 만료·해제된 행의 상태는 바꾸지 않는다
+    dsl.update(USER_CHANNEL_BINDING)
+        .set(USER_CHANNEL_BINDING.STATUS, "REVOKED")
+        .set(USER_CHANNEL_BINDING.UPDATED_AT, OffsetDateTime.now(java.time.ZoneOffset.UTC))
+        .where(USER_CHANNEL_BINDING.USER_ID.eq(userId))
+        .and(USER_CHANNEL_BINDING.CHANNEL_TYPE.eq(channelType.name()))
+        .and(USER_CHANNEL_BINDING.STATUS.eq("ACTIVE"))
+        .and(USER_CHANNEL_BINDING.WORKSPACE_ID.ne(keepWorkspaceId))
         .execute();
   }
 

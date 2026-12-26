@@ -73,8 +73,8 @@ abstract class SlackWorkspaceTenantResolverContractTest extends TenantPairContra
               return new boolean[] {
                 ref.equals(Optional.of(new SlackWorkspaceRef(wsB, tenantB))),
                 Long.valueOf(tenantA).equals(TenantContext.get()),
-                workspaceRepository().findById(wsA).isPresent(),
-                workspaceRepository().findById(wsB).isEmpty()
+                workspaceRepository().findActiveById(wsA).isPresent(),
+                workspaceRepository().findActiveById(wsB).isEmpty()
               };
             });
 

@@ -379,7 +379,7 @@ describe('채널 설정 — Slack 권한(WD-433)', () => {
     expect(within(slack).queryByText('관리자만 할 수 있습니다', { exact: false })).toBeNull();
   });
 
-  it('SLACK 연결 해제 뒤 — 일반 사용자는 회원 ID 연동(link-user), 관리자는 재연결 버튼', async () => {
+  it('SLACK 연결 해제 뒤 — 일반 사용자는 회원 ID 연동(link-user), 관리자는 회원 ID 연동과 재연결 버튼', async () => {
     const revoked = withChannel('SLACK', { connected: false, needsReauth: true, workspaceId: 5 });
     const link = captureRequests('post', '/oauth/slack/link-user', () => new Response(null, { status: 204 }));
     const { user, unmount } = await openChannels({ settings: revoked, handlers: [link.handler] });
@@ -396,11 +396,12 @@ describe('채널 설정 — Slack 권한(WD-433)', () => {
     expect(link.calls[0].body).toEqual({ workspaceId: 5, slackUserId: 'U0123456789' });
     unmount();
 
-    // 관리자는 같은 상태에서 재연결(워크스페이스 OAuth)을 그대로 본다
+    // 관리자는 같은 상태에서 재연결(워크스페이스 OAuth)에 더해 회원 ID 연동도 본다 — 재연결 OAuth 를 마쳐도
+    // 서버는 같은 상태를 돌려주므로 회원 ID 연동이 없으면 다시 붙을 수 없다(WD-2035)
     await openChannels({ settings: revoked, permissions: ['notification:admin'] });
     slack = cardOf('Slack');
     expect(await within(slack).findByRole('button', { name: '재연결' })).toBeInTheDocument();
-    expect(within(slack).queryByText('Slack 회원 ID 연동')).toBeNull();
+    expect(within(slack).getByLabelText('Slack 회원 ID')).toBeInTheDocument();
   });
 });
 
@@ -410,7 +411,7 @@ describe('채널 설정 — 연결 해제', () => {
   it('연결 해제 확인 버튼은 destructive, 취소는 outline 이다 (WD-13)', async () => {
     const { user } = await openChannels({ settings: kakaoConnected });
 
-    await user.click(screen.getByRole('button', { name: '연결 해제' }));
+    await user.click(within(cardOf('카카오 알림톡')).getByRole('button', { name: '연결 해제' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByRole('button', { name: '연결 해제' })).toHaveAttribute('data-variant', 'destructive');
     expect(within(dialog).getByRole('button', { name: '취소' })).toHaveAttribute('data-variant', 'outline');
@@ -421,7 +422,7 @@ describe('채널 설정 — 연결 해제', () => {
     const del = captureRequests('delete', '/channels/settings/KAKAO', () => errorResponse(403, denied));
     const { user } = await openChannels({ settings: kakaoConnected, handlers: [del.handler] });
 
-    await user.click(screen.getByRole('button', { name: '연결 해제' }));
+    await user.click(within(cardOf('카카오 알림톡')).getByRole('button', { name: '연결 해제' }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '연결 해제' }));
 
     await findToast(denied);
@@ -441,7 +442,7 @@ describe('채널 설정 — 연결 해제', () => {
     });
     // 첫 조회는 끝났으므로 연결 해제 뒤 재조회만 500 으로 실패시킨다
     mode = 'fail';
-    await user.click(screen.getByRole('button', { name: '연결 해제' }));
+    await user.click(within(cardOf('카카오 알림톡')).getByRole('button', { name: '연결 해제' }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '연결 해제' }));
 
     await waitFor(() => expect(del.calls).toHaveLength(1));
@@ -455,7 +456,7 @@ describe('채널 설정 — 연결 해제', () => {
     mode = 'disconnected';
     await user.click(within(notice() as HTMLElement).getByRole('button', { name: '다시 불러오기' }));
     await waitFor(() => expect(notice()).toBeUndefined());
-    expect(screen.queryByRole('button', { name: '연결 해제' })).toBeNull();
+    expect(within(cardOf('카카오 알림톡')).queryByRole('button', { name: '연결 해제' })).toBeNull();
   });
 });
 
@@ -581,6 +582,8 @@ describe('채널 설정 — 카카오 연결 만료 (WD-2024)', () => {
     expect(slack.queryByText('재인증 필요')).toBeNull();
     expect(slack.queryByText(EXPIRED_NOTICE)).toBeNull();
     expect(slack.queryByRole('button', { name: '연결 해제' })).toBeNull();
+    // 스스로 해제한 카드에는 워크스페이스 끊김 띠가 뜨지 않는다(WD-2035)
+    expect(slack.queryByText(/Slack 워크스페이스 연결이 끊겼습니다/)).toBeNull();
   });
 
   it('테스트 발송 뒤 설정을 다시 읽어 만료가 보인다', async () => {
@@ -597,6 +600,136 @@ describe('채널 설정 — 카카오 연결 만료 (WD-2024)', () => {
 
     await findToast(/테스트 발송 실패/);
     await waitFor(() => expect(within(cardOf('카카오 알림톡')).getByText('재인증 필요')).toBeInTheDocument());
+  });
+});
+
+describe('채널 설정 — Slack 워크스페이스 끊김 (WD-2035)', () => {
+  const ADMIN_NOTICE =
+    'Slack 워크스페이스 연결이 끊겼습니다. 재연결하면 연동한 모든 사용자가 알림을 다시 받습니다.';
+  const MEMBER_NOTICE = 'Slack 워크스페이스 연결이 끊겼습니다. 관리자가 재연결하면 알림을 다시 받습니다.';
+  const MEMBER_HELP = 'Slack 워크스페이스 재연결은 관리자만 할 수 있습니다. 관리자에게 요청하세요.';
+  /** 연동한 워크스페이스의 봇 토큰이 폐기된 상태 — 연결은 남아 있고 재인증이 필요하다 */
+  const REVOKED = withChannel('SLACK', { connected: true, needsReauth: true, enabled: true, workspaceId: 5 });
+  const ADMIN = ['notification:admin'];
+
+  it('관리자 — 「재인증 필요」·관리자 안내·「재연결」·「연결 해제」, 테스트 발송은 disabled', async () => {
+    await openChannels({ settings: REVOKED, permissions: ADMIN });
+    const slack = within(cardOf('Slack'));
+
+    expect(await slack.findByText(ADMIN_NOTICE)).toBeInTheDocument();
+    expect(slack.getByText('재인증 필요')).toBeInTheDocument();
+    expect(slack.getByRole('button', { name: '재연결' })).toBeInTheDocument();
+    expect(slack.getByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+    expect(slack.getByRole('button', { name: '테스트 발송' })).toBeDisabled();
+    expect(slack.queryByText(MEMBER_NOTICE)).toBeNull();
+  });
+
+  it('멤버 — 멤버 안내·관리자 요청 문장·「연결 해제」, 「재연결」 버튼은 없다', async () => {
+    await openChannels({ settings: REVOKED });
+    const slack = within(cardOf('Slack'));
+
+    expect(slack.getByText(MEMBER_NOTICE)).toBeInTheDocument();
+    expect(slack.getByText(MEMBER_HELP)).toBeInTheDocument();
+    expect(slack.getByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+    expect(slack.queryByRole('button', { name: '재연결' })).toBeNull();
+    expect(slack.queryByText(ADMIN_NOTICE)).toBeNull();
+  });
+
+  it('「연결 해제」를 누르면 DELETE 요청 뒤 「미연결」이 되고 안내가 사라진다', async () => {
+    let settings = REVOKED;
+    const del = captureRequests('delete', '/channels/settings/SLACK', () => {
+      settings = withChannel('SLACK', { connected: false, needsReauth: true, workspaceId: null });
+      return new Response(null, { status: 204 });
+    });
+    const { user } = await openChannels({ settings: () => settings, handlers: [del.handler] });
+
+    await user.click(within(cardOf('Slack')).getByRole('button', { name: '연결 해제' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '연결 해제' }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    await waitFor(() => expect(within(cardOf('Slack')).getByText('미연결')).toBeInTheDocument());
+    expect(within(cardOf('Slack')).queryByText(MEMBER_NOTICE)).toBeNull();
+  });
+
+  it('끊긴 카드에서 관리자가 해제하고 재연결까지 마치면 회원 ID 칸으로 다시 연동할 수 있다', async () => {
+    let settings = REVOKED;
+    const del = captureRequests('delete', '/channels/settings/SLACK', () => {
+      settings = withChannel('SLACK', { connected: false, needsReauth: true, workspaceId: null });
+      return new Response(null, { status: 204 });
+    });
+    const { user, queryClient } = await openChannels({
+      settings: () => settings,
+      permissions: ADMIN,
+      handlers: [del.handler],
+    });
+
+    await user.click(await within(cardOf('Slack')).findByRole('button', { name: '연결 해제' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '연결 해제' }));
+    await waitFor(() => expect(within(cardOf('Slack')).getByText('미연결')).toBeInTheDocument());
+
+    // 재연결 OAuth 를 마친 뒤의 서버 응답 — 내 연결은 해제된 그대로이고 활성 워크스페이스 ID 만 온다
+    settings = withChannel('SLACK', { connected: false, needsReauth: true, workspaceId: 5 });
+    await queryClient.invalidateQueries();
+
+    expect(await within(cardOf('Slack')).findByLabelText('Slack 회원 ID')).toBeInTheDocument();
+    expect(within(cardOf('Slack')).getByRole('button', { name: '재연결' })).toBeInTheDocument();
+  });
+
+  it('권한을 읽는 동안에는 끊김 띠를 그리지 않고, 읽고 나면 관리자 띠가 보인다', async () => {
+    const gate = createGate();
+    let permissionReads = 0;
+    renderCommon(<ChannelsPage />, {
+      path: '/settings/channels',
+      handlers: [
+        http.get(`${API}/auth/me/permissions`, async () => {
+          permissionReads += 1;
+          await gate.promise;
+          return HttpResponse.json(ADMIN);
+        }),
+        channelSettingsHandler(() => REVOKED),
+      ],
+    });
+    // 카드는 그려졌고 권한 응답만 붙잡힌 상태 — 역할별 문장 어느 쪽도 먼저 보이지 않는다
+    await waitFor(() => expect(within(cardOf('Slack')).getByText('재인증 필요')).toBeInTheDocument());
+    await waitFor(() => expect(permissionReads).toBe(1));
+    const slack = within(cardOf('Slack'));
+    expect(slack.queryByText(ADMIN_NOTICE)).toBeNull();
+    expect(slack.queryByText(MEMBER_NOTICE)).toBeNull();
+
+    gate.release();
+
+    expect(await slack.findByText(ADMIN_NOTICE)).toBeInTheDocument();
+  });
+
+  it('테스트 발송이 끊김으로 실패하면 까닭을 토스트로 보이고 카드가 「재인증 필요」가 된다', async () => {
+    const reason = 'Slack 워크스페이스 연결이 끊겼습니다. 관리자가 재연결해야 합니다.';
+    let settings = withChannel('SLACK', { connected: true, needsReauth: false, enabled: true, workspaceId: 5 });
+    const post = captureRequests('post', '/channels/settings/SLACK/test', () => {
+      settings = REVOKED;
+      return { success: false, message: reason };
+    });
+    const { user } = await openChannels({ settings: () => settings, handlers: [post.handler] });
+    expect(within(cardOf('Slack')).getByText('연결됨')).toBeInTheDocument();
+
+    await user.click(within(cardOf('Slack')).getByRole('button', { name: '테스트 발송' }));
+
+    await findToast(`테스트 발송 실패: ${reason}`);
+    await waitFor(() => expect(within(cardOf('Slack')).getByText('재인증 필요')).toBeInTheDocument());
+    expect(within(cardOf('Slack')).getByText(MEMBER_NOTICE)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['관리자', ADMIN],
+    ['멤버', []],
+  ])('끊긴 뒤 다른 워크스페이스가 활성(%s) — 회원 ID 칸이 보이고 안내는 없다', async (_role, permissions) => {
+    await openChannels({
+      settings: withChannel('SLACK', { connected: false, needsReauth: false, workspaceId: 9 }),
+      permissions,
+    });
+    const slack = within(cardOf('Slack'));
+
+    expect(slack.getByLabelText('Slack 회원 ID')).toBeInTheDocument();
+    expect(slack.queryByText(/Slack 워크스페이스 연결이 끊겼습니다/)).toBeNull();
   });
 });
 

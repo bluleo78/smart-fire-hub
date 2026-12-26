@@ -251,6 +251,77 @@ class ChannelSettingsServiceTest {
             });
   }
 
+  /** 워크스페이스 7 에 ACTIVE 로 연결한 사용자의 Slack 설정 응답. 활성 여부와 다른 활성 워크스페이스는 인자로 정한다. */
+  private ChannelSettingResponse slackSettingWithBinding(
+      boolean workspaceActive, Long otherActiveWorkspaceId) {
+    Instant now = Instant.now();
+    when(userRepository.findById(USER_ID)).thenReturn(Optional.empty());
+    when(bindingRepo.findActive(eq(USER_ID), any())).thenReturn(Optional.empty());
+    when(bindingRepo.findActive(USER_ID, ChannelType.SLACK))
+        .thenReturn(
+            Optional.of(
+                new UserChannelBinding(
+                    1L,
+                    USER_ID,
+                    ChannelType.SLACK,
+                    7L,
+                    "U1",
+                    "@kim",
+                    null,
+                    null,
+                    null,
+                    "ACTIVE",
+                    now,
+                    now,
+                    now)));
+    lenient()
+        .when(slackWorkspaceRepo.findActiveById(7L))
+        .thenReturn(workspaceActive ? Optional.of(workspace(7L)) : Optional.empty());
+    lenient()
+        .when(slackWorkspaceRepo.findFirstActive())
+        .thenReturn(Optional.ofNullable(otherActiveWorkspaceId).map(this::workspace));
+    return service.getSettings(USER_ID).stream()
+        .filter(r -> r.channel().equals("SLACK"))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  private SlackWorkspaceRepository.SlackWorkspace workspace(long id) {
+    return new SlackWorkspaceRepository.SlackWorkspace(
+        id, "T" + id, "ws", "B1", "enc", null, null, null, 1L);
+  }
+
+  /** WD-2035: 워크스페이스가 활성이면 연결됨이다. */
+  @Test
+  void getSettings_slackWorkspaceActive_connected() {
+    var slack = slackSettingWithBinding(true, 7L);
+
+    assertThat(slack.connected()).isTrue();
+    assertThat(slack.needsReauth()).isFalse();
+    assertThat(slack.workspaceId()).isEqualTo(7L);
+  }
+
+  /** WD-2035: 끊겼고 다른 활성 워크스페이스가 없으면 연결은 남긴 채 「재인증 필요」다. */
+  @Test
+  void getSettings_slackWorkspaceRevoked_needsReauth() {
+    var slack = slackSettingWithBinding(false, null);
+
+    assertThat(slack.connected()).isTrue();
+    assertThat(slack.needsReauth()).isTrue();
+    assertThat(slack.workspaceId()).isEqualTo(7L);
+  }
+
+  /** WD-2035: 끊겼는데 다른 워크스페이스가 활성이면 미연결로 보이고 새 워크스페이스로 다시 연동하게 한다. */
+  @Test
+  void getSettings_slackWorkspaceReplaced_requiresRelink() {
+    var slack = slackSettingWithBinding(false, 9L);
+
+    assertThat(slack.connected()).isFalse();
+    assertThat(slack.needsReauth()).isFalse();
+    assertThat(slack.workspaceId()).isEqualTo(9L);
+    assertThat(slack.displayAddress()).isEqualTo("Slack");
+  }
+
   /** 만료된 카카오 연결은 「다시 연결 필요」다(WD-2024). */
   @Test
   void getSettings_kakaoTokenExpired_needsReauth() {

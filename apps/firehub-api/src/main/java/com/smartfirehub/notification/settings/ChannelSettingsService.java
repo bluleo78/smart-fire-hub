@@ -150,38 +150,50 @@ public class ChannelSettingsService {
             );
       }
 
-      case SLACK -> {
-        Optional<UserChannelBinding> binding = bindingRepo.findActive(userId, ChannelType.SLACK);
-        boolean connected = binding.isPresent();
-        boolean needsReauth =
-            !connected
-                && hasBindingWithStatus(userId, ChannelType.SLACK, "TOKEN_EXPIRED", "REVOKED");
-        if (connected && "TOKEN_EXPIRED".equals(binding.get().status())) {
-          needsReauth = true;
-        }
-        String displayAddress =
-            binding
-                .map(UserChannelBinding::displayAddress)
-                .filter(s -> s != null && !s.isBlank())
-                .orElse("Slack");
-        // 활성 워크스페이스 ID 노출 — 프론트엔드가 사용자 ID 매핑 UI를 보여줄지 결정하기 위함.
-        // 워크스페이스가 설치되었지만 binding이 없는 상태에서만 link-user POST가 의미 있다.
-        // binding이 있으면 binding.workspaceId() 우선 사용 (재연동 안내 등에 활용 가능).
-        Long workspaceId =
-            binding
-                .map(UserChannelBinding::workspaceId)
-                .orElseGet(
-                    () -> slackWorkspaceRepo.findFirstActive().map(w -> w.id()).orElse(null));
-        yield new ChannelSettingResponse(
-            "SLACK",
-            preferenceRepo.isEnabled(userId, ChannelType.SLACK),
-            connected,
-            needsReauth,
-            displayAddress,
-            SLACK_OAUTH_AUTH_URL,
-            workspaceId);
-      }
+      case SLACK -> buildSlackResponse(userId);
     };
+  }
+
+  /**
+   * SLACK 채널 설정(WD-2035). 연결한 워크스페이스가 끊겼으면, 다른 활성 워크스페이스가 없을 때는 연결을 남긴 채 「재인증 필요」로(관리자가 재연결하면 그대로
+   * 복구된다), 있을 때는 미연결로 보여 새 워크스페이스로 다시 연동하게 한다.
+   */
+  private ChannelSettingResponse buildSlackResponse(long userId) {
+    Optional<UserChannelBinding> binding = bindingRepo.findActive(userId, ChannelType.SLACK);
+    boolean workspaceRevoked =
+        binding
+            .map(UserChannelBinding::workspaceId)
+            .map(id -> slackWorkspaceRepo.findActiveById(id).isEmpty())
+            .orElse(false);
+    // 연결이 없거나 끊긴 연결일 때만 지금 활성인 워크스페이스를 찾는다.
+    Long otherWorkspaceId =
+        binding.isEmpty() || workspaceRevoked
+            ? slackWorkspaceRepo.findFirstActive().map(w -> w.id()).orElse(null)
+            : null;
+    // 옛 워크스페이스의 연결은 새 워크스페이스에서 쓸 수 없으므로 없는 것으로 본다.
+    boolean replaced = workspaceRevoked && otherWorkspaceId != null;
+    Optional<UserChannelBinding> usable = replaced ? Optional.empty() : binding;
+
+    boolean needsReauth =
+        binding.isEmpty()
+            ? hasBindingWithStatus(userId, ChannelType.SLACK, "TOKEN_EXPIRED", "REVOKED")
+            : workspaceRevoked && !replaced;
+    String displayAddress =
+        usable
+            .map(UserChannelBinding::displayAddress)
+            .filter(s -> s != null && !s.isBlank())
+            .orElse("Slack");
+    // workspaceId 는 프론트엔드가 사용자 ID 매핑(link-user) 입력을 보여줄지 정하는 값 — 쓸 수 있는 연결이 있으면 그 워크스페이스,
+    // 없으면 지금 활성인 워크스페이스다.
+    Long workspaceId = usable.map(UserChannelBinding::workspaceId).orElse(otherWorkspaceId);
+    return new ChannelSettingResponse(
+        "SLACK",
+        preferenceRepo.isEnabled(userId, ChannelType.SLACK),
+        usable.isPresent(),
+        needsReauth,
+        displayAddress,
+        SLACK_OAUTH_AUTH_URL,
+        workspaceId);
   }
 
   /** 사용자에게 해당 채널의 binding 중 주어진 상태의 것이 있는지 — 재인증 유도 배지(needsReauth) 판정에 쓴다. */
