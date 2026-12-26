@@ -776,13 +776,14 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       setIsDirty(false);
       setEditConflict(false);
     } catch (error) {
-      handleApiError(error, '최신 내용을 불러오지 못했습니다.');
-      // 지워진 양식(404)은 저장 404 와 똑같이 바로 알린다(WD-2063) — 상세를 다시 읽어 확인하면 재시도까지 2초 남짓 충돌 창이 남는다
+      // 지워진 양식(404)은 저장 404 와 똑같이 바로 알린다(WD-2063) — 상세를 다시 읽어 확인하면 재시도까지 2초 남짓 충돌 창이 남는다.
+      // 일반 오류 알림보다 먼저 본다 — 뒤에 두면 같은 뜻의 토스트가 두 개 뜬다
       if (isNotFoundError(error)) {
         setDeletedWhileEditing(true);
         notifyGoneWhileEditing();
         return;
       }
+      handleApiError(error, '최신 내용을 불러오지 못했습니다.');
       // 직접 조회는 상세 쿼리를 오류 상태로 만들지 않아 403 이면 상세를 다시 읽는다. 기다려서 충돌 창을 잠가 둬 덮어쓰기를 막는다(WD-1740)
       if (isForbiddenError(error)) await refetchDirect();
     } finally {

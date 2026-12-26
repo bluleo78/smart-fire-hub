@@ -789,12 +789,22 @@ export function useProactiveTemplate(id: number | null | undefined) {
  * 편집 충돌의 「다시 불러오기」용(WD-364) — 캐시를 무시하고 최신 양식을 서버에서 받아 캐시도 그 값으로 바꾼다.
  * 화면은 돌려받은 값으로 폼·섹션·기준 버전을 직접 채운다(편집 중에는 캐시가 바뀌어도 섹션을 다시 채우지 않는다).
  * conflictOpen(충돌 창 열림)이 조회 중 닫히면 캐시를 쓰지 않고 undefined 를 돌려준다(WD-1740).
+ * 404 면 저장 404 처럼 목록 키만 무효화한다 — 돌아간 목록에 지워진 양식이 남지 않게(WD-2063).
  */
 export function useFetchLatestProactiveTemplate(conflictOpen: boolean) {
+  const queryClient = useQueryClient();
   const { fetchLatest } = useConflictReload(conflictOpen);
   return useCallback(
-    (id: number) => fetchLatest(KEYS.template(id), () => proactiveApi.getTemplate(id).then((r) => r.data)),
-    [fetchLatest],
+    async (id: number) => {
+      try {
+        return await fetchLatest(KEYS.template(id), () => proactiveApi.getTemplate(id).then((r) => r.data));
+      } catch (err) {
+        // 조회 함수 안에 두면 재시도마다 목록을 다시 받으므로 마지막 실패에서 한 번만 한다
+        invalidateListIfGone(queryClient, err, KEYS.templates, true);
+        throw err;
+      }
+    },
+    [fetchLatest, queryClient],
   );
 }
 
