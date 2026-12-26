@@ -86,7 +86,7 @@ public interface NotificationOutboxMapper {
   int markSending(
       @Param("ids") List<Long> ids,
       @Param("claimedAt") OffsetDateTime claimedAt,
-      @Param("instanceId") String instanceId);
+      @Param("claimId") String claimId);
 
   /** id 목록의 행 조회(클레임 직후 읽기). 로컬 캐시 무효화 포함. */
   List<NotificationOutboxRow> findByIds(@Param("ids") List<Long> ids);
@@ -98,6 +98,7 @@ public interface NotificationOutboxMapper {
 
   int rescheduleTransient(
       @Param("id") Long id,
+      @Param("claimId") String claimId,
       @Param("attemptCount") int attemptCount,
       @Param("nextAttemptAt") OffsetDateTime nextAttemptAt,
       @Param("error") String error,
@@ -105,6 +106,7 @@ public interface NotificationOutboxMapper {
 
   int markPermanentFailure(
       @Param("id") Long id,
+      @Param("claimId") String claimId,
       @Param("reason") String reason,
       @Param("error") String error,
       @Param("errorAt") OffsetDateTime errorAt);

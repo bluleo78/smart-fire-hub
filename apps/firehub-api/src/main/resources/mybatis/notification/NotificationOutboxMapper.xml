@@ -115,7 +115,7 @@
 
   <update id="markSending">
     UPDATE notification_outbox
-       SET status = 'SENDING', claimed_at = #{claimedAt}, claimed_by = #{instanceId}
+       SET status = 'SENDING', claimed_at = #{claimedAt}, claimed_by = #{claimId}
      WHERE id IN <foreach collection="ids" item="i" open="(" separator="," close=")">#{i}</foreach>
   </update>
 
@@ -136,19 +136,19 @@
        SET status = 'PENDING', attempt_count = #{attemptCount}, next_attempt_at = #{nextAttemptAt},
            last_error = #{error,jdbcType=VARCHAR}, last_error_at = #{errorAt},
            claimed_at = NULL, claimed_by = NULL
-     WHERE id = #{id}
+     WHERE id = #{id} AND status = 'SENDING' AND claimed_by = #{claimId}
   </update>
 
   <update id="markPermanentFailure">
     UPDATE notification_outbox
        SET status = 'PERMANENT_FAILURE', permanent_failure_reason = #{reason,jdbcType=VARCHAR},
            last_error = #{error,jdbcType=VARCHAR}, last_error_at = #{errorAt}
-     WHERE id = #{id} AND status &lt;&gt; 'SENT'
+     WHERE id = #{id} AND status = 'SENDING' AND claimed_by = #{claimId}
   </update>
 
   <update id="reclaimZombies">
     UPDATE notification_outbox
-       SET status = 'PENDING', claimed_at = NULL, claimed_by = NULL
+       SET status = 'PENDING', attempt_count = attempt_count + 1, claimed_at = NULL, claimed_by = NULL
      WHERE status = 'SENDING' AND claimed_at &lt; #{cutoff}
   </update>
 

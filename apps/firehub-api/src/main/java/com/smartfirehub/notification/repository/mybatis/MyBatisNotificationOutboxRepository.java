@@ -72,13 +72,13 @@ public class MyBatisNotificationOutboxRepository implements NotificationOutboxRe
    * 트랜잭션이 있으면 savepoint 중첩)지만 여기선 클래스 레벨 {@code @Transactional}(REQUIRED)이라 바깥 트랜잭션에 합류한다.
    */
   @Override
-  public List<NotificationOutboxRow> claimDue(int batchSize, String instanceId, long tenantId) {
+  public List<NotificationOutboxRow> claimDue(int batchSize, String claimId, long tenantId) {
     // 시각은 jOOQ 와 같이 자바에서 바인딩한다. RowBounds 는 Tibero 판의 유일한 행 제한이다(XML selectDueIdsForUpdate 참조).
     List<Long> ids =
         mapper.selectDueIdsForUpdate(
             tenantId, OffsetDateTime.now(ZoneOffset.UTC), batchSize, new RowBounds(0, batchSize));
     if (ids.isEmpty()) return List.of();
-    mapper.markSending(ids, OffsetDateTime.now(ZoneOffset.UTC), instanceId);
+    mapper.markSending(ids, OffsetDateTime.now(ZoneOffset.UTC), claimId);
     return mapper.findByIds(ids);
   }
 
@@ -89,10 +89,11 @@ public class MyBatisNotificationOutboxRepository implements NotificationOutboxRe
   }
 
   @Override
-  public void rescheduleTransient(
-      long id, int newAttemptCount, Instant nextAttemptAt, String error) {
-    mapper.rescheduleTransient(
+  public int rescheduleTransient(
+      long id, String claimId, int newAttemptCount, Instant nextAttemptAt, String error) {
+    return mapper.rescheduleTransient(
         id,
+        claimId,
         newAttemptCount,
         nextAttemptAt.atOffset(ZoneOffset.UTC),
         // 발송 오류는 외부 채널 응답·예외 문구라 길이를 통제할 수 없다 — Tibero VARCHAR2(65532) 바이트 한도 안으로 자른다(WD-728).
@@ -101,11 +102,12 @@ public class MyBatisNotificationOutboxRepository implements NotificationOutboxRe
   }
 
   @Override
-  public int markPermanentFailure(long id, String reason, String error) {
+  public int markPermanentFailure(long id, String claimId, String reason, String error) {
     // last_error 는 rescheduleTransient 와 같은 이유로 자른다(WD-728). reason 은 짧은 분류 코드(varchar 같은 한도)라 그대로
     // 둔다.
     return mapper.markPermanentFailure(
         id,
+        claimId,
         reason,
         TiberoTextLimits.truncateErrorMessage(error),
         OffsetDateTime.now(ZoneOffset.UTC));

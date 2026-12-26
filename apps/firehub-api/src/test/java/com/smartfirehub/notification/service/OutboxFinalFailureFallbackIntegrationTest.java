@@ -74,6 +74,7 @@ import tools.jackson.databind.ObjectMapper;
 class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
 
   private static final String EVENT = "TEST_FALLBACK";
+  private static final String CLAIM = "test-claim";
 
   @Autowired private NotificationOutboxRepository repo;
   @Autowired private NotificationDispatcher dispatcher;
@@ -323,6 +324,8 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
     UUID corr = UUID.randomUUID();
     NotificationOutboxRow k = insert(ChannelType.KAKAO, corr, payload("제목", "요약"));
     NotificationOutboxRow e = insert(ChannelType.EMAIL, corr, payload("제목", "요약"));
+    claim(k);
+    claim(e);
 
     var pool = Executors.newSingleThreadExecutor();
     var started = new CountDownLatch(1);
@@ -332,7 +335,8 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
       inTenantFixture(
           tenantId,
           () -> {
-            assertThat(failureService.recordPermanentFailure(k, "TOKEN_EXPIRED", "boom")).isFalse();
+            assertThat(failureService.recordPermanentFailure(k, CLAIM, "TOKEN_EXPIRED", "boom"))
+                .isFalse();
             second.set(
                 pool.submit(
                     () ->
@@ -341,7 +345,7 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
                             () -> {
                               started.countDown();
                               return failureService.recordPermanentFailure(
-                                  e, "UNRECOVERABLE", "boom");
+                                  e, CLAIM, "UNRECOVERABLE", "boom");
                             })));
             awaitLatch(started);
             assertThatThrownBy(() -> second.get().get(700, TimeUnit.MILLISECONDS))
@@ -378,11 +382,13 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
               + name
               + "()");
 
+      claim(row);
       // 바깥 트랜잭션 없이 부른다 — 감싸면 서비스에 트랜잭션이 없어도 통과한다.
-      assertThatThrownBy(() -> failureService.recordPermanentFailure(row, "TOKEN_EXPIRED", "boom"))
+      assertThatThrownBy(
+              () -> failureService.recordPermanentFailure(row, CLAIM, "TOKEN_EXPIRED", "boom"))
           .hasStackTraceContaining(name);
 
-      assertThat(statusOf(row)).isEqualTo("PENDING");
+      assertThat(statusOf(row)).isEqualTo("SENDING");
       assertFallbackCounts(0);
     } finally {
       ownerSql("drop trigger if exists " + name + " on notification_outbox");
@@ -401,8 +407,11 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
     NotificationOutboxRow unreadable =
         insert(ChannelType.KAKAO, UUID.randomUUID(), "{\"type\":\"BOGUS\"}");
 
-    assertThat(failureService.recordPermanentFailure(external, "UNRECOVERABLE", "x")).isFalse();
-    assertThat(failureService.recordPermanentFailure(chat, "UNRECOVERABLE", "x")).isFalse();
+    claim(external);
+    claim(chat);
+    assertThat(failureService.recordPermanentFailure(external, CLAIM, "UNRECOVERABLE", "x"))
+        .isFalse();
+    assertThat(failureService.recordPermanentFailure(chat, CLAIM, "UNRECOVERABLE", "x")).isFalse();
     runDue(unreadable);
 
     for (NotificationOutboxRow row : List.of(external, chat, unreadable)) {
@@ -459,12 +468,75 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
   @Test
   void alreadySentRow_notOverwritten() {
     NotificationOutboxRow row = insert(ChannelType.KAKAO, UUID.randomUUID(), payload("제목", "요약"));
+    claim(row);
     repo.markSent(row.id(), "ext-1");
 
-    assertThat(failureService.recordPermanentFailure(row, "TOKEN_EXPIRED", "늦은 실패")).isFalse();
+    assertThat(failureService.recordPermanentFailure(row, CLAIM, "TOKEN_EXPIRED", "늦은 실패"))
+        .isFalse();
 
     assertThat(statusOf(row)).isEqualTo("SENT");
     assertFallbackCounts(0);
+  }
+
+  /** 보내는 동안 회수돼 다른 클레임이 잡은 행은, 늦게 실패해도 덮지 않고 앱 알림도 만들지 않는다. */
+  @Test
+  void reclaimedWhileSending_lateFailureIgnored() {
+    NotificationOutboxRow row = insert(ChannelType.KAKAO, UUID.randomUUID(), payload("제목", "요약"));
+    kakao.onDeliver = () -> claim(row);
+    kakao.result = permanent(PermanentFailureReason.TOKEN_EXPIRED);
+
+    runDue();
+
+    assertThat(statusOf(row)).isEqualTo("SENDING");
+    assertFallbackCounts(0);
+    verify(notifier, never()).notifyOutboxNew();
+  }
+
+  /** 늘 lease 를 넘겨 결과를 기록하지 못하는 발송도, 회수 횟수가 차면 더 보내지 않고 앱 알림으로 대신한다. */
+  @Test
+  void repeatedReclaim_exhaustsAndFallsBack() {
+    NotificationOutboxRow row = insert(ChannelType.KAKAO, UUID.randomUUID(), payload("제목", "요약"));
+    List<Integer> sends = new ArrayList<>();
+    kakao.onDeliver =
+        () -> {
+          sends.add(1);
+          inTenantFixture(tenantId, () -> repo.reclaimZombies(Instant.now().plusSeconds(60)));
+        };
+    kakao.result = new DeliveryResult.TransientFailure("timeout", null);
+
+    for (int i = 0; i < 7; i++) {
+      runDue(row);
+    }
+
+    assertThat(sends).hasSize(6);
+    assertThat(statusOf(row)).isEqualTo("PERMANENT_FAILURE");
+    assertFallbackCounts(1);
+  }
+
+  /** 앞 행에 밀려 회수 횟수만 쌓인 앱 알림은 실패로 마감하지 않고 보낸다. */
+  @Test
+  void chatRowWithExhaustedCount_stillSent() {
+    NotificationOutboxRow row = insert(ChannelType.CHAT, UUID.randomUUID(), payload("제목", "요약"));
+    sql("update notification_outbox set attempt_count = 6 where id = ?", row.id());
+
+    runDue();
+
+    assertThat(statusOf(row)).isEqualTo("SENT");
+    assertThat(inbox(userId)).hasSize(1);
+  }
+
+  /** 같은 워커라도 배치마다 클레임 값이 달라야, 회수 뒤 다시 잡은 배치와 늦은 배치가 구별된다. */
+  @Test
+  void claimValueDiffersPerBatch() {
+    NotificationOutboxRow row = insert(ChannelType.KAKAO, UUID.randomUUID(), payload("제목", "요약"));
+    List<String> claims = new ArrayList<>();
+    kakao.onDeliver = () -> claims.add(claimedByOf(row));
+    kakao.result = new DeliveryResult.TransientFailure("timeout", null);
+
+    runDue();
+    runDue();
+
+    assertThat(claims).hasSize(2).doesNotHaveDuplicates().doesNotContainNull();
   }
 
   /** 같은 원천이라도 수신자가 다르면 따로 판정한다. */
@@ -576,6 +648,19 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
         .orElseThrow();
   }
 
+  /** 행을 {@link #CLAIM} 이 잡아 보내는 중인 상태로 만든다. */
+  private void claim(NotificationOutboxRow row) {
+    sql(
+        "update notification_outbox set status = 'SENDING', claimed_by = ? where id = ?",
+        CLAIM,
+        row.id());
+  }
+
+  /** 워커가 이 행을 잡으며 적은 클레임 값. */
+  private String claimedByOf(NotificationOutboxRow row) {
+    return columnOf(row, "claimed_by");
+  }
+
   /** 행이 이번 배치에 잡히지 않게 미룬다. */
   private void hold(NotificationOutboxRow row) {
     sql(
@@ -625,11 +710,16 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
   // ── 검증 조회 ──────────────────────────────────────────────────────────
 
   private String statusOf(NotificationOutboxRow row) {
+    return columnOf(row, "status");
+  }
+
+  private String columnOf(NotificationOutboxRow row, String column) {
     return inTenantFixture(
         tenantId,
         () ->
             (String)
-                dsl.fetchValue("select status from notification_outbox where id = ?", row.id()));
+                dsl.fetchValue(
+                    "select " + column + " from notification_outbox where id = ?", row.id()));
   }
 
   private int count(String query, Object... args) {
@@ -682,6 +772,7 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
 
     private final ChannelType type;
     private DeliveryResult result = new DeliveryResult.Sent("fake");
+    private Runnable onDeliver = () -> {};
 
     private FakeChannel(ChannelType type) {
       this.type = type;
@@ -699,6 +790,7 @@ class OutboxFinalFailureFallbackIntegrationTest extends IntegrationTestBase {
 
     @Override
     public DeliveryResult deliver(DeliveryContext ctx) {
+      onDeliver.run();
       return result;
     }
   }
