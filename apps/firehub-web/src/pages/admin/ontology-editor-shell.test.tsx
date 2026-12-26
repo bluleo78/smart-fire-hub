@@ -62,7 +62,7 @@ describe('온톨로지 편집기 — 모드 셸', () => {
     await user.click(screen.getByTestId('outline-entity-2'));
     expect(field('타입 이름')).toHaveValue('Building');
     // 선택이 다른 온톨로지의 id 를 계속 가리키면 인스펙터가 남의 데이터를 지목한다
-    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), '건축물 대장');
+    await chooseOption(user, screen.getByRole('combobox', { name: '지식 모델 선택' }), '건축물 대장');
     // 전환 뒤 화면이 다시 그려지므로 토글은 새로 찾는다
     await waitFor(() => expect(screen.getByRole('button', { name: '수정 모드' })).toHaveAttribute('aria-pressed', 'false'));
     expect(screen.queryByTestId('model-outline')).not.toBeInTheDocument();
@@ -73,7 +73,7 @@ describe('온톨로지 편집기 — 모드 셸', () => {
 
   it('비관리자에게는 수정 모드 토글이 보이지 않는다', async () => {
     renderOntology('model', { admin: false, handlers: ontologyHandlers() });
-    await screen.findByRole('combobox', { name: '온톨로지 선택' });
+    await screen.findByRole('combobox', { name: '지식 모델 선택' });
     await screen.findByTestId('schema-graph');
     expect(screen.queryByRole('button', { name: '수정 모드' })).not.toBeInTheDocument();
   });
@@ -87,8 +87,8 @@ describe('온톨로지 편집기 — 모드 셸', () => {
       }),
     });
     await screen.findByRole('button', { name: '수정 모드' });
-    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), new RegExp(archived.domain.replace(/[()]/g, '\\$&')));
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent(archived.domain));
+    await chooseOption(user, screen.getByRole('combobox', { name: '지식 모델 선택' }), new RegExp(archived.domain.replace(/[()]/g, '\\$&')));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toHaveTextContent(archived.domain));
     expect(screen.queryByRole('button', { name: '수정 모드' })).not.toBeInTheDocument();
   });
 

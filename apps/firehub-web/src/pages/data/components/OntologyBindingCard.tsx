@@ -12,7 +12,7 @@ import { handleApiError } from '../../../lib/api-error';
 /**
  * 온톨로지 연결(PUT) 성공 토스트 문구(WD-184).
  * 이전 모델 기준 매핑이 지워졌으면 그 사실과 이전 모델 이름을 함께 알린다.
- * 연결 카드와 「온톨로지 변경」 대화상자(WD-1694)가 같은 문구를 쓰도록 한 곳에 둔다.
+ * 연결 카드와 「지식 모델 변경」 대화상자(WD-1694)가 같은 문구를 쓰도록 한 곳에 둔다.
  * @param result 연결 응답 — 테스트 목처럼 본문이 없으면 null
  */
 // eslint-disable-next-line react-refresh/only-export-components -- 문구 함수는 이 카드와 변경 대화상자가 함께 쓰는 공유 규칙이다
@@ -21,9 +21,9 @@ export function bindSuccessMessage(
 ): string {
   if (result?.mappingRemoved) {
     const previous = result.previousOntologyName ?? '이전 모델';
-    return `온톨로지를 연결했습니다. 이전 모델(${previous}) 기준 매핑을 삭제했습니다.`;
+    return `지식 모델을 연결했습니다. 이전 모델(${previous}) 기준 매핑을 삭제했습니다.`;
   }
-  return '온톨로지를 연결했습니다.';
+  return '지식 모델을 연결했습니다.';
 }
 
 interface OntologyBindingCardProps {
@@ -52,33 +52,33 @@ export function OntologyBindingCard({ datasetId }: OntologyBindingCardProps) {
       // 「변경」 창과 같은 문구 함수를 쓴다(WD-184) — 여기서는 다른 연결을 덮지 않으므로 보통 첫 문장만 나온다.
       toast.success(bindSuccessMessage(result));
     } catch (error) {
-      handleApiError(error, '온톨로지 연결에 실패했습니다.');
+      handleApiError(error, '지식 모델 연결에 실패했습니다.');
     }
   };
 
   return (
     <div className="rounded-md border p-6 space-y-4" data-testid="ontology-binding-card">
       <div>
-        <h2 className="text-xl leading-7 font-semibold">온톨로지 연결</h2>
+        <h2 className="text-xl leading-7 font-semibold">지식 모델 연결</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          이 데이터셋을 지식그래프로 투영하려면 기준이 될 온톨로지를 먼저 연결해야 합니다.
+          이 데이터셋을 지식그래프로 투영하려면 기준이 될 지식 모델을 먼저 연결해야 합니다.
         </p>
       </div>
 
       {isPermissionsLoading ? null : !canEdit ? (
         <p className="text-sm text-muted-foreground" data-testid="ontology-binding-readonly">
-          온톨로지가 아직 연결되지 않았습니다. 연결하려면 데이터셋 쓰기 권한이 필요합니다. 관리자에게 권한을 요청하세요.
+          지식 모델이 아직 연결되지 않았습니다. 연결하려면 데이터셋 쓰기 권한이 필요합니다. 관리자에게 권한을 요청하세요.
         </p>
       ) : (
         <>
       <div className="space-y-2 max-w-sm">
         <Label htmlFor="ontology-select">
-          <span>온톨로지 <RequiredMark /></span>
+          <span>지식 모델 <RequiredMark /></span>
         </Label>
         <Select value={selected} onValueChange={setSelected}>
           {/* 필수 칸 안내(WD-964) */}
           <SelectTrigger id="ontology-select" data-testid="ontology-select" aria-required="true">
-            <SelectValue placeholder="온톨로지를 선택하세요" />
+            <SelectValue placeholder="지식 모델을 선택하세요" />
           </SelectTrigger>
           <SelectContent>
             {(ontologies ?? []).map((o) => (

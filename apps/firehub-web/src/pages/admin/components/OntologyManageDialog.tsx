@@ -36,7 +36,7 @@ interface OntologyManageDialogProps {
   onSelect: (id: number) => void;
   /**
    * 닫힐 때 초점을 돌려줄 요소 — 보통 이 창을 연 온톨로지 선택 콤보박스(WD-1652).
-   * 마우스로 「온톨로지 관리…」 옵션을 고르면 Radix Select 가 포인터 누름에서 콤보박스에 초점을 주지 않고 옵션도 창이 열리기 전에 사라져,
+   * 마우스로 「지식 모델 관리…」 옵션을 고르면 Radix Select 가 포인터 누름에서 콤보박스에 초점을 주지 않고 옵션도 창이 열리기 전에 사라져,
    * 열릴 때 초점이 body 라 트리거를 캡처할 수 없다 — 그래서 호출측이 콤보박스를 직접 알려 준다.
    */
   restoreFocusRef?: RefObject<HTMLElement | null>;
@@ -65,9 +65,9 @@ export default function OntologyManageDialog({ open, onOpenChange, onSelect, res
   const handleDelete = async (o: OntologySummary) => {
     try {
       await deleteOntology.mutateAsync(o.id);
-      toast.success(`온톨로지 "${o.domain}"이(가) 삭제되었습니다.`);
+      toast.success(`지식 모델 "${o.domain}"이(가) 삭제되었습니다.`);
     } catch (error) {
-      handleApiError(error, '온톨로지 삭제에 실패했습니다.');
+      handleApiError(error, '지식 모델 삭제에 실패했습니다.');
     }
   };
 
@@ -93,9 +93,9 @@ export default function OntologyManageDialog({ open, onOpenChange, onSelect, res
         }}
       >
         <DialogHeader>
-          <DialogTitle>온톨로지 관리</DialogTitle>
+          <DialogTitle>지식 모델 관리</DialogTitle>
           <DialogDescription>
-            참조 중인 온톨로지는 삭제할 수 없습니다. 운영을 마쳤다면 은퇴시키세요 — 기존 적재 데이터는 보존됩니다.
+            참조 중인 지식 모델은 삭제할 수 없습니다. 운영을 마쳤다면 은퇴시키세요 — 기존 적재 데이터는 보존됩니다.
           </DialogDescription>
         </DialogHeader>
         {/* 헤더는 고정하고 표만 스크롤한다(#454). relative 는 absolute 자식이 바깥 scrollHeight 를 부풀리지 않게 한다(WD-1140). */}
@@ -155,7 +155,7 @@ export default function OntologyManageDialog({ open, onOpenChange, onSelect, res
                               <span className="text-xs text-muted-foreground">{blocked}</span>
                             ) : (
                               <DeleteConfirmDialog
-                                entityName="온톨로지"
+                                entityName="지식 모델"
                                 itemName={o.domain}
                                 onConfirm={() => handleDelete(o)}
                                 trigger={
@@ -196,8 +196,8 @@ function OntologyLifecycleAction({ ontology }: { ontology: OntologySummary }) {
     transition({
       id: ontology.id,
       status: target,
-      successMessage: `온톨로지 "${ontology.domain}"이(가) ${label}되었습니다.`,
-      failureMessage: `온톨로지 ${label}에 실패했습니다.`,
+      successMessage: `지식 모델 "${ontology.domain}"이(가) ${label}되었습니다.`,
+      failureMessage: `지식 모델 ${label}에 실패했습니다.`,
     });
 
   // 은퇴(archived)는 삭제만큼 되돌리기 번거로운 전이(재활성화 필요)이고, 참조 중인 데이터셋이
@@ -222,12 +222,12 @@ function OntologyLifecycleAction({ ontology }: { ontology: OntologySummary }) {
       </AlertDialogTrigger>
       <AlertDialogContent onClick={(e) => e.stopPropagation()}>
         <AlertDialogHeader>
-          <AlertDialogTitle>온톨로지 은퇴</AlertDialogTitle>
+          <AlertDialogTitle>지식 모델 은퇴</AlertDialogTitle>
           <AlertDialogDescription>
-            &quot;{ontology.domain}&quot; 온톨로지를 은퇴시키겠습니까? 은퇴 후에는 신규 데이터셋 바인딩이
+            &quot;{ontology.domain}&quot; 지식 모델을 은퇴시키겠습니까? 은퇴 후에는 신규 데이터셋 바인딩이
             불가능하며, 기존 적재 데이터는 보존됩니다.
             {ontology.datasetCount > 0 && (
-              <> {ontology.datasetCount}개 데이터셋이 이 온톨로지를 사용 중입니다.</>
+              <> {ontology.datasetCount}개 데이터셋이 이 지식 모델을 사용 중입니다.</>
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>

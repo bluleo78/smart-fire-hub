@@ -53,7 +53,7 @@ class OntologyDomainDuplicateTest extends IntegrationTestBase {
 
     assertThatThrownBy(() -> service.createOntology(request(domain, "draft")))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("이미 같은 도메인의 온톨로지가 있습니다");
+        .hasMessageContaining("이미 같은 도메인의 지식 모델이 있습니다");
 
     // 실패한 시도가 행을 남기지 않았는지 확인 — 사전 검사가 삽입 전에 걸린다는 뜻이다.
     // RLS 대상 조회라 트랜잭션(=GUC) 안에서 읽어야 한다 — 밖에서는 조용히 0행이 된다.

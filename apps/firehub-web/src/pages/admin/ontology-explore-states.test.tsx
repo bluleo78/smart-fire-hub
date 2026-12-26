@@ -91,7 +91,7 @@ describe('온톨로지 탐색 — 0건 컨트롤 숨김(WD-1354)', () => {
     expect(screen.getByTestId('type-filter-panel-empty-slot')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByTestId('instance-graph-empty')).toBeInTheDocument();
     // 온톨로지 선택기는 다른 온톨로지로 가는 출구라 유지한다
-    expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toBeInTheDocument();
   });
 
   it('노드가 있으면 컨트롤이 그대로 보인다', async () => {
@@ -219,7 +219,7 @@ describe('온톨로지 탐색 — 오프라인 보류(WD-1704)', () => {
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     // 목록·스키마는 이미 받아 둔 상태에서 연결만 끊는다 — 전환한 온톨로지의 그래프만 캐시가 없다
     act(() => onlineManager.setOnline(false));
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     const offline = await screen.findByTestId('graph-offline');
     // DelayedStatus 는 지연 뒤 문구 노드를 갈아 끼우므로 낭독 노드가 나타날 때까지 기다린다(WD-815)

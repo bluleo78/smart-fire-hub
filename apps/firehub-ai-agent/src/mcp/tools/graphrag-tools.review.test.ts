@@ -207,7 +207,7 @@ describe('graphrag_list_review_items', () => {
   // WD-1770: 온톨로지 미연결은 연결만 하면 처리할 수 있다. "그 밖의 사유 → 거부 권유"에 묻히면 멀쩡한 항목이 버려진다.
   it('도구 설명은 온톨로지 미연결 사유에 거부 대신 연결을 먼저 제안하라고 한다', () => {
     expect(findTool(baseClient(), 'graphrag_list_review_items').description).toMatch(
-      /온톨로지에 연결되어 있지 않습니다.*거부를 권하지 말고.*온톨로지 연결을 먼저 제안하라/,
+      /지식 모델에 연결되어 있지 않습니다.*거부를 권하지 말고.*지식 모델 연결을 먼저 제안하라/,
     );
   });
 

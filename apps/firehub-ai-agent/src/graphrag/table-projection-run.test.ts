@@ -232,7 +232,7 @@ describe('TableProjectionRuns', () => {
 
   it('바뀐 온톨로지에 맞추지 못하면 FAILED', () => {
     const summary = { reconciled: { failed: true }, cleanup: COUNTS } as unknown as Parameters<typeof judgeProjection>[0];
-    expect(judgeProjection(summary)).toEqual({ outcome: 'FAILED', reason: '바뀐 온톨로지에 그래프를 맞추지 못했습니다.' });
+    expect(judgeProjection(summary)).toEqual({ outcome: 'FAILED', reason: '바뀐 지식 모델에 그래프를 맞추지 못했습니다.' });
   });
 
   it('답이 없으면 15초 뒤 working', async () => {

@@ -223,7 +223,7 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     await chip(page, 'Building').click();
     await expect(graph).toHaveAttribute('data-node-count', '5');
 
-    const selector = page.getByRole('combobox', { name: '온톨로지 선택' });
+    const selector = page.getByRole('combobox', { name: '지식 모델 선택' });
     await selector.click();
     await page.getByRole('option', { name: '건축물 대장' }).click();
     await expect(selector).toContainText('건축물 대장');

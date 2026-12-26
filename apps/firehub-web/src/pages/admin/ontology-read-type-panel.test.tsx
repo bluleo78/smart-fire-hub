@@ -145,10 +145,10 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
   it('온톨로지를 바꾸면 패널이 닫힌다', async () => {
     const { user } = renderOntology('model', { handlers: ontologyHandlers() });
     await openType(user, 'Incident');
-    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), '건축물 대장');
+    await chooseOption(user, screen.getByRole('combobox', { name: '지식 모델 선택' }), '건축물 대장');
     await waitFor(() => expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument());
     // 사용자가 온톨로지를 바꿔 닫힌 것은 「저절로 사라짐」이 아니다 — 초점은 고른 상자에 남는다(WD-1762).
-    expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveFocus();
+    expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toHaveFocus();
   });
 
   it('스키마를 다시 받았을 때 열린 타입이 빠져 있으면 오류 없이 패널이 닫힌다', async () => {
@@ -256,8 +256,8 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     [
       '온톨로지 선택 상자',
       '그대로 둔다',
-      () => screen.getByRole('combobox', { name: '온톨로지 선택' }),
-      () => screen.getByRole('combobox', { name: '온톨로지 선택' }),
+      () => screen.getByRole('combobox', { name: '지식 모델 선택' }),
+      () => screen.getByRole('combobox', { name: '지식 모델 선택' }),
     ],
   ])('%s에 초점이 있을 때 마지막 타입이 삭제되면 초점을 %s(WD-1785)', async (_where, _what, focusTarget, expected) => {
     fakeIntervals();

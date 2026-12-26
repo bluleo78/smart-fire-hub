@@ -407,7 +407,7 @@ test.describe('지식 모델 대형 스키마 — 요소 반영과 배치는 페
     // 두 번째 온톨로지(id=2, 목록 모킹은 기본)를 다른 크기의 대형 스키마로 덮는다.
     await mockApi(page, 'GET', '/api/v1/ontology/2', createLargeOntologySchema(SECOND_COUNT, 1));
     const select = async (name: RegExp) => {
-      await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+      await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
       await page.getByRole('option', { name }).click();
     };
 
@@ -441,7 +441,7 @@ test.describe('지식 모델 대형 스키마 — 요소 반영과 배치는 페
     await waitForSchemaCanvas(page);
     await mockApi(page, 'GET', '/api/v1/ontology/2', schemaWithDistinctIds(SECOND_COUNT, ID_OFFSET));
     const select = async (name: RegExp) => {
-      await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+      await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
       await page.getByRole('option', { name }).click();
     };
     // 두 번째를 한 번 열어 캐시해 두고 첫 번째로 돌아온다 — 다음 전환은 로딩 없이 같은 캔버스에서 일어난다.
@@ -479,7 +479,7 @@ test.describe('지식 모델 대형 스키마 — 요소 반영과 배치는 페
     await waitForSchemaCanvas(page);
     await mockApi(page, 'GET', '/api/v1/ontology/2', schemaWithDistinctIds(150, ID_OFFSET));
     const select = async (name: RegExp) => {
-      await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+      await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
       await page.getByRole('option', { name }).click();
     };
     // 둘 다 캐시해 두고 첫 번째에서 시작한다.

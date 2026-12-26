@@ -120,7 +120,7 @@ export function EntityMappingDialog({
         <DialogHeader>
           <DialogTitle>{initial ? '엔티티 매핑 수정' : '엔티티 매핑 추가'}</DialogTitle>
           <DialogDescription className="sr-only">
-            데이터셋 컬럼을 온톨로지 엔티티 타입에 연결합니다.
+            데이터셋 컬럼을 지식 모델 엔티티 타입에 연결합니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -237,7 +237,7 @@ export function EntityMappingDialog({
                 </div>
                 <div className="flex-1 space-y-1">
                   <Label className="text-xs" htmlFor={`property-name-${index}`}>
-                    온톨로지 속성
+                    지식 모델 속성
                   </Label>
                   <Select
                     value={form.watch(`properties.${index}.propertyName`)}
@@ -281,7 +281,7 @@ export function EntityMappingDialog({
               // properties 에러는 행별 배열이거나(각 행의 column/propertyName 누락) 배열 자체 에러일 수 있어
               // 상세 위치 대신 공통 안내 메시지 하나로 사용자가 원인을 알 수 있게 한다.
               <p className="text-sm text-destructive">
-                모든 속성 행에서 데이터셋 컬럼과 온톨로지 속성을 선택해야 합니다.
+                모든 속성 행에서 데이터셋 컬럼과 지식 모델 속성을 선택해야 합니다.
               </p>
             )}
           </div>

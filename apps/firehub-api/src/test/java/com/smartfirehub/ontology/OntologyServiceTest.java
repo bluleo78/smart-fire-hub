@@ -314,7 +314,7 @@ class OntologyServiceTest {
 
     assertThatThrownBy(() -> service.getGraph(999L))
         .isInstanceOf(OntologyNotFoundException.class)
-        .hasMessage("존재하지 않는 온톨로지입니다: 999");
+        .hasMessage("존재하지 않는 지식 모델입니다: 999");
 
     assertThat(server.getRequestCount()).isZero();
   }
@@ -549,7 +549,7 @@ class OntologyServiceTest {
 
     assertThatThrownBy(() -> service.changeStatus(7L, "active"))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageStartingWith("같은 도메인의 온톨로지가 이미 있어 복귀시킬 수 없습니다")
+        .hasMessageStartingWith("같은 도메인의 지식 모델이 이미 있어 복귀시킬 수 없습니다")
         .hasMessageContaining("d");
   }
 
@@ -612,7 +612,7 @@ class OntologyServiceTest {
     when(repository.existsLiveDomain("판매")).thenReturn(true);
     assertThatThrownBy(() -> service.createOntology(validCreate()))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("이미 같은 도메인의 온톨로지가 있습니다");
+        .hasMessageContaining("이미 같은 도메인의 지식 모델이 있습니다");
     verify(repository, never()).createOntology(any());
   }
 

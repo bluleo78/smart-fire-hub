@@ -212,7 +212,7 @@ export function handleApiError(error: unknown, fallback: string): void {
 
 /**
  * 늦은 실패 알림(WD-1889) — 창을 닫았거나 화면을 떠난 뒤의 실패는 어느 대상인지 알 수 없으므로 `failure`(마침표 없는
- * 문장, 예: 「온톨로지 「화재」 생성에 실패했습니다」)에 서버 사유를 붙여 알린다. 사유가 없으면 마침표만 붙인다.
+ * 문장, 예: 「지식 모델 「화재」 생성에 실패했습니다」)에 서버 사유를 붙여 알린다. 사유가 없으면 마침표만 붙인다.
  * 서버 사유가 「…: 대상 이름」으로 끝나는 화면은 `targetName` 을 넘긴다 — 이름이 두 번 나오지 않게 그 꼬리를 뗀다 (WD-1898).
  */
 export function handleLateApiError(error: unknown, failure: string, targetName?: string): void {

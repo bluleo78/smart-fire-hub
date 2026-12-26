@@ -306,7 +306,7 @@ import { Toaster } from './components/ui/sonner';
   icon={<Archive />}
   actions={<Button size="sm" onClick={restore}>복귀</Button>}
 >
-  은퇴한 온톨로지입니다. 신규 바인딩은 할 수 없고, 기존 적재 데이터는 그대로 조회됩니다.
+  은퇴한 지식 모델입니다. 신규 바인딩은 할 수 없고, 기존 적재 데이터는 그대로 조회됩니다.
 </InlineBanner>
 ```
 

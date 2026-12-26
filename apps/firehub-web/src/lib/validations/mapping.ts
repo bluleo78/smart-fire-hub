@@ -11,7 +11,7 @@ export const entityMappingSchema = z.object({
   properties: z.array(
     z.object({
       column: z.string().min(1, '데이터셋 컬럼은 필수입니다'),
-      propertyName: z.string().min(1, '온톨로지 속성은 필수입니다'),
+      propertyName: z.string().min(1, '지식 모델 속성은 필수입니다'),
     }),
   ),
 });

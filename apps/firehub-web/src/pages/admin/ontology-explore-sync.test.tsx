@@ -280,7 +280,7 @@ describe('온톨로지 탐색 — 원본 데이터 변경 반영 상태(WD-1834)
     // 앞서 2 를 봤을 때 남은 캐시를 흉내 낸다 — 이것을 기준으로 삼으면 그래프를 두 번 받는다
     queryClient.setQueryData(graphSyncsKey(2), [createGraphSyncStatus()]);
 
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(banner()).not.toBeInTheDocument());
     await waitFor(() => expect(queryClient.getQueryData(graphSyncsKey(2))).toEqual([SYNCED_AGAIN]));

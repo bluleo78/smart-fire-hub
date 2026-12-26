@@ -712,7 +712,7 @@ describe('useBindOntology', () => {
 
   it('WD-1770: 연결하면 AI 검수 목록 캐시를 무효화한다 — 매핑이 지워지지 않은 첫 연결에서도', async () => {
     const { queryClient, result } = setup(undefined);
-    // 캐시된 「온톨로지를 연결하세요」 사유가 남으면 연결한 뒤에도 승인 버튼이 잠겨 보인다.
+    // 캐시된 「지식 모델을 연결하세요」 사유가 남으면 연결한 뒤에도 승인 버튼이 잠겨 보인다.
     queryClient.setQueryData([REVIEW_ITEMS_QUERY_KEY, 'pending'], []);
     await act(async () => {
       await result.current.mutateAsync({ ontologyId: 1, base: { ontologyId: 1 } });

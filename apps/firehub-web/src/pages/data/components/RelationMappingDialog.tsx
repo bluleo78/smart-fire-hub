@@ -118,7 +118,7 @@ export function RelationMappingDialog({
         <DialogHeader>
           <DialogTitle>{initial ? '관계 매핑 수정' : '관계 매핑 추가'}</DialogTitle>
           <DialogDescription className="sr-only">
-            두 엔티티 매핑 사이에 온톨로지가 허용하는 관계를 연결합니다.
+            두 엔티티 매핑 사이에 지식 모델이 허용하는 관계를 연결합니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -208,7 +208,7 @@ export function RelationMappingDialog({
             </Select>
             {subjectType && objectType && availableRelations.length === 0 && (
               <p className="text-sm text-muted-foreground">
-                {subjectType} → {objectType} 조합에 허용된 관계가 온톨로지에 없습니다.
+                {subjectType} → {objectType} 조합에 허용된 관계가 지식 모델에 없습니다.
               </p>
             )}
             {form.formState.errors.relation && (

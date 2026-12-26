@@ -57,14 +57,14 @@ test.describe('데이터셋 매핑 탭', () => {
     await mockApi(page, 'GET', `/api/v1/datasets/${MAPPING_DATASET_ID}/mapping`, createMappingResponse({ status: 'active' }));
     await page.goto(MAPPING_URL);
 
-    // WD-1694 로 이름 뒤에 「변경」 링크 버튼이 끼어 문구가 「온톨로지: … 변경 · 테이블:」 로 이어지므로 정규식으로 찾는다.
-    const description = page.getByText(/온톨로지: 화재조사 보고서.*테이블:/);
+    // WD-1694 로 이름 뒤에 「변경」 링크 버튼이 끼어 문구가 「지식 모델: … 변경 · 테이블:」 로 이어지므로 정규식으로 찾는다.
+    const description = page.getByText(/지식 모델: 화재조사 보고서.*테이블:/);
     await expect(description).toBeVisible();
 
     const box = await description.boundingBox();
     expect(box).not.toBeNull();
     // 단어 중간 줄바꿈이 벌어지던 실측치(~129px)보다 충분히 넓어야 한다 — 최소한
-    // "온톨로지: 화재조사" 정도는 한 줄에 들어갈 폭(뷰포트 375px에서 여유 있게 250px 이상).
+    // "지식 모델: 화재조사" 정도는 한 줄에 들어갈 폭(뷰포트 375px에서 여유 있게 250px 이상).
     expect(box!.width).toBeGreaterThan(250);
 
     // 원인이었던 word-break 강제 절단이 아니라 break-keep(word-break: keep-all)으로

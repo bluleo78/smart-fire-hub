@@ -160,7 +160,7 @@ class DatasetOntologyControllerTest extends WebMvcSliceTestBase {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.errors.ontologyId").value("온톨로지 ID(ontologyId)는 필수입니다."));
+        .andExpect(jsonPath("$.errors.ontologyId").value("지식 모델 ID(ontologyId)는 필수입니다."));
 
     // 데이터셋 행을 잠그기 전에 입구에서 거절된다.
     verify(datasetRepository, never()).lockForOntologyRebind(anyLong());

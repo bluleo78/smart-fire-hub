@@ -163,16 +163,16 @@ abstract class OntologyRepositoryContractTest extends TenantPairContractBase {
     // 호출마다 따로 트랜잭션을 연다 — 예외가 난 트랜잭션은 롤백 전용이 되어 같은 트랜잭션의 다음 호출을 막는다.
     assertThatThrownBy(() -> inA(() -> repository().findById(999_999_999L)))
         .isInstanceOf(OntologyNotFoundException.class)
-        .hasMessage("존재하지 않는 온톨로지입니다: 999999999");
+        .hasMessage("존재하지 않는 지식 모델입니다: 999999999");
     assertThatThrownBy(() -> inA(() -> repository().findStatusById(999_999_999L)))
         .isInstanceOf(OntologyNotFoundException.class)
-        .hasMessage("존재하지 않는 온톨로지입니다: 999999999");
+        .hasMessage("존재하지 않는 지식 모델입니다: 999999999");
     assertThatThrownBy(() -> inA(() -> repository().lockAndFindStatus(999_999_999L)))
         .isInstanceOf(OntologyNotFoundException.class)
-        .hasMessage("존재하지 않는 온톨로지입니다: 999999999");
+        .hasMessage("존재하지 않는 지식 모델입니다: 999999999");
     assertThatThrownBy(() -> inA(() -> repository().currentSchemaVersion(999_999_999L)))
         .isInstanceOf(OntologyNotFoundException.class)
-        .hasMessage("존재하지 않는 온톨로지입니다: 999999999");
+        .hasMessage("존재하지 않는 지식 모델입니다: 999999999");
     assertThat(inA(() -> repository().existsById(999_999_999L))).isFalse();
   }
 

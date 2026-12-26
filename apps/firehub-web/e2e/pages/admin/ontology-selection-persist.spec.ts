@@ -17,7 +17,7 @@ test.describe('그래프 탐색 온톨로지 선택 보존 (WD-1692)', () => {
 
   /** 첫 항목이 아닌 「건축물 대장」(id 2)을 콤보박스에서 고른다. */
   async function pickSecondOntology(page: import('@playwright/test').Page) {
-    const combo = page.getByRole('combobox', { name: '온톨로지 선택' });
+    const combo = page.getByRole('combobox', { name: '지식 모델 선택' });
     await gotoUntilReady(page, '/knowledge-graph/explore', combo);
     await combo.click();
     await page.getByRole('option', { name: /건축물 대장/ }).click();
@@ -30,7 +30,7 @@ test.describe('그래프 탐색 온톨로지 선택 보존 (WD-1692)', () => {
 
     await page.reload();
 
-    const combo = page.getByRole('combobox', { name: '온톨로지 선택' });
+    const combo = page.getByRole('combobox', { name: '지식 모델 선택' });
     await expect(combo).toContainText('건축물 대장');
     await expect(page).toHaveURL(/\/knowledge-graph\/explore\?ontology=2$/);
   });
@@ -42,12 +42,12 @@ test.describe('그래프 탐색 온톨로지 선택 보존 (WD-1692)', () => {
     // 탭 이동은 같은 컴포넌트가 이어져 기억값 없이도 통과하므로 쓰지 않는다. 사이드바 링크는 쿼리 없는 주소로 보낸다.
     await page.getByRole('link', { name: '데이터셋', exact: true }).first().click();
     await expect(page).toHaveURL(/\/data\/datasets/);
-    await expect(page.getByRole('combobox', { name: '온톨로지 선택' })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: '지식 모델 선택' })).toHaveCount(0);
 
     await page.getByRole('link', { name: '그래프 탐색' }).click();
 
     // 기억값이 같은 온톨로지를 복원하고 주소에 쿼리가 붙어야 한다.
     await expect(page).toHaveURL(/\/knowledge-graph\/explore\?ontology=2$/);
-    await expect(page.getByRole('combobox', { name: '온톨로지 선택' })).toContainText('건축물 대장');
+    await expect(page.getByRole('combobox', { name: '지식 모델 선택' })).toContainText('건축물 대장');
   });
 });

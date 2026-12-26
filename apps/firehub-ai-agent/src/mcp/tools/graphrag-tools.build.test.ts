@@ -269,7 +269,7 @@ describe('graphrag_structured_query — 동적 스키마 검증', () => {
         entityType: 'Incident',
         filters: [{ property: '없는속성', operator: 'gt', value: 1 }],
       }),
-    ).rejects.toThrow(/온톨로지 id=1/);
+    ).rejects.toThrow(/지식 모델 id=1/);
   });
 
   it('온톨로지에 정의된 속성이면 실행한다', async () => {

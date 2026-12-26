@@ -39,8 +39,8 @@ export default function OntologyStatusBanner({ ontology }: OntologyStatusBannerP
     transition({
       id: ontology.id,
       status: 'active',
-      successMessage: `온톨로지가 ${actionLabel}되었습니다.`,
-      failureMessage: `온톨로지 ${actionLabel}에 실패했습니다.`,
+      successMessage: `지식 모델이 ${actionLabel}되었습니다.`,
+      failureMessage: `지식 모델 ${actionLabel}에 실패했습니다.`,
     });
 
   return (
@@ -64,8 +64,8 @@ export default function OntologyStatusBanner({ ontology }: OntologyStatusBannerP
       }
     >
       {isDraft
-        ? '이 온톨로지는 초안입니다. 데이터셋에 바인딩할 수 없습니다.'
-        : '은퇴한 온톨로지입니다. 신규 바인딩은 할 수 없고, 기존 적재 데이터는 그대로 조회됩니다.'}
+        ? '이 지식 모델은 초안입니다. 데이터셋에 바인딩할 수 없습니다.'
+        : '은퇴한 지식 모델입니다. 신규 바인딩은 할 수 없고, 기존 적재 데이터는 그대로 조회됩니다.'}
       {blocked && (
         <>
           {' '}

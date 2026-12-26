@@ -167,10 +167,10 @@ class ProjectionRun {
 /** 요약에서 api 가 작업을 어떻게 닫을지 정한다 — 실패는 물러났다 다시, RETRY 는 곧 다시 돈다. 채팅 투영의 임대 끝내기도 같은 규칙을 쓴다. */
 export function judgeProjection({ cleanup, reconciled }: ProjectionSummary): { outcome: ProjectionOutcome; reason?: string } {
   if (cleanup.failed) return { outcome: 'FAILED', reason: '사라진 노드·관계나 비운 칸의 옛 값을 정리하지 못했습니다.' };
-  if (reconciled.failed) return { outcome: 'FAILED', reason: '바뀐 온톨로지에 그래프를 맞추지 못했습니다.' };
+  if (reconciled.failed) return { outcome: 'FAILED', reason: '바뀐 지식 모델에 그래프를 맞추지 못했습니다.' };
   if (cleanup.skipped === 'rows_changed') return { outcome: 'RETRY', reason: '반영하는 동안 표가 바뀌었습니다.' };
   if (cleanup.skipped === 'mapping_changed') return { outcome: 'RETRY', reason: '반영하는 동안 매핑이 바뀌었습니다.' };
-  if (cleanup.skipped === 'ontology_changed') return { outcome: 'RETRY', reason: '반영하는 동안 온톨로지가 바뀌었습니다.' };
+  if (cleanup.skipped === 'ontology_changed') return { outcome: 'RETRY', reason: '반영하는 동안 지식 모델이 바뀌었습니다.' };
   if (cleanup.mergeSkipped) return { outcome: 'RETRY', reason: '정리하는 동안 다른 이름이 합쳐졌습니다.' };
   return { outcome: 'SUCCESS' };
 }

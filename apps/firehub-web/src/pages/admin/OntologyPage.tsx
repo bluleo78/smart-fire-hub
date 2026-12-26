@@ -209,7 +209,7 @@ function GraphEmptyNoOntology({ description, onCreate }: { description: string; 
       {onCreate ? (
         <Button onClick={onCreate} className="gap-1.5">
           <Plus className="h-4 w-4" />
-          새 온톨로지
+          새 지식 모델
         </Button>
       ) : (
         <p className="max-w-sm text-xs text-muted-foreground">지식 모델 생성은 관리자에게 요청해 주세요.</p>
@@ -611,7 +611,7 @@ export default function OntologyPage() {
   // 보던 온톨로지가 다른 세션에서 삭제됐다는 안내(WD-1715) — domain 은 지워진 온톨로지 이름, shownId 는 안내를 띄울 때
   // 대신 보여 준 온톨로지 id(남은 것이 없으면 null). 사용자가 주소 이동(앱 안 링크·뒤로가기)으로 다른 온톨로지로 옮기면
   // 안내가 더는 맞지 않아 지우는 데 shownId 를 쓴다(WD-1715 리뷰 후속 2). 둘이 따로 놀지 않게 한 state 로 든다.
-  // 「다른 온톨로지를 표시합니다」/「삭제되었습니다」 문구는 렌더 때 남은 목록 수로 고른다.
+  // 「다른 지식 모델을 표시합니다」/「삭제되었습니다」 문구는 렌더 때 남은 목록 수로 고른다.
   const [deletedNotice, setDeletedNotice] = useState<{ domain: string; shownId: number | null } | null>(null);
   // 직전에 믿을 수 있는 목록에서 실제로 보여 준 온톨로지 기억(WD-1715) — 렌더 값이 아니라 판정용이라 ref 로 둔다.
   const shownOntologyRef = useRef<ShownOntology | null>(null);
@@ -834,7 +834,7 @@ export default function OntologyPage() {
     if (ontologyListFresh && ontologies?.length === 0) shownOntologyRef.current = null;
   }, [ontologies, ontologyListFresh, lastOntologyKey, selectedOntology, pickedOntology, selfDeletedOntologyIds]);
   // 삭제 안내가 뜬 뒤 보여 주는 온톨로지가 안내를 띄울 때의 것과 달라지면 안내를 지운다(WD-1715 리뷰 후속 2) — 콤보 선택은
-  // setSelectedOntologyId 가 지우지만, 주소 이동(앱 안 링크·뒤로가기)으로 다른 온톨로지를 고르면 「보고 있던 온톨로지가 삭제되어…」가 남았다.
+  // setSelectedOntologyId 가 지우지만, 주소 이동(앱 안 링크·뒤로가기)으로 다른 온톨로지를 고르면 「보고 있던 지식 모델이 삭제되어…」가 남았다.
   // 주소 정규화가 삭제된 id 를 폴백 id 로 고치는 것은 안내를 띄울 때 이미 보여 주던 온톨로지라 지우지 않는다.
   // 남은 온톨로지가 없을 때 띄운 안내(shownId null)는 다른 세션이 새로 만든 온톨로지가 폴링으로 보이면 지우지 않고 그것을
   // 기준으로 삼는다 — 사용자가 옮긴 것이 아니라 왜 다른 온톨로지가 보이는지 알려야 하기 때문이다.
@@ -2005,7 +2005,7 @@ export default function OntologyPage() {
           {tab === 'schema' && canWriteOntology && (
             <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setCreateOpen(true)}>
               <Plus className="h-4 w-4" />
-              새 온톨로지
+              새 지식 모델
             </Button>
           )}
           {/* 요소 단위 편집기 모드 토글(S2) — 전체 문서를 왕복시키던 모달(OntologyEditDialog)은
@@ -2093,7 +2093,7 @@ export default function OntologyPage() {
       {invalidOntologyRequest != null && (
         <div className="px-3 pt-2 [overflow-wrap:anywhere]" data-testid="ontology-request-missing-banner">
           <InlineBanner variant="warning" icon={<AlertTriangle />}>
-            요청한 온톨로지({invalidOntologyRequest})를 찾을 수 없어 다른 온톨로지를 표시합니다.
+            요청한 지식 모델({invalidOntologyRequest})을 찾을 수 없어 다른 지식 모델을 표시합니다.
           </InlineBanner>
         </div>
       )}
@@ -2104,8 +2104,8 @@ export default function OntologyPage() {
           <InlineBanner variant="warning" icon={<AlertTriangle />}>
             {/* 문구는 지금 목록으로 고른다 — 그 뒤 다른 세션이 온톨로지를 만들면 문구도 따라간다 */}
             {(ontologies?.length ?? 0) > 0
-              ? `보고 있던 온톨로지(${deletedNotice.domain})가 삭제되어 다른 온톨로지를 표시합니다.`
-              : `보고 있던 온톨로지(${deletedNotice.domain})가 삭제되었습니다.`}
+              ? `보고 있던 지식 모델(${deletedNotice.domain})이 삭제되어 다른 지식 모델을 표시합니다.`
+              : `보고 있던 지식 모델(${deletedNotice.domain})이 삭제되었습니다.`}
           </InlineBanner>
         </div>
       )}
@@ -2303,12 +2303,12 @@ export default function OntologyPage() {
               {renderOntologyListGate(
                 '지식 모델은 무엇을 추출할지(타입)와 어떻게 이어질지(관계)를 정의합니다.',
               ) ?? (isSelectedSchemaError && !schemaErrorOffline ? (
-                <GraphError message="온톨로지를 불러오지 못했습니다." onRetry={() => refetchSelectedSchema()} />
+                <GraphError message="지식 모델을 불러오지 못했습니다." onRetry={() => refetchSelectedSchema()} />
               ) : schemaPending ? (
                 // 오프라인 보류(WD-1705) — 스켈레톤 앞: 보류는 오류도 빈 스키마도 아니라 기다림이라서 스켈레톤에 두면
                 // 받은 스키마 없는 오프라인 진입이 끝없는 로딩으로 오인된다. 일시 오류 뒤 오프라인도 여기로 온다 —
                 // 「다시 시도」는 눌러도 보류만 되므로 연결 대기를 보인다(리뷰 후속).
-                <OfflineSlot target="온톨로지를" testId="ontology-schema-offline" />
+                <OfflineSlot target="지식 모델을" testId="ontology-schema-offline" />
               ) : !selectedSchema || !selectedOntology ? (
                 <GraphLoading />
               ) : (

@@ -71,7 +71,7 @@ class OntologyRestoreRaceTest extends IntegrationTestBase {
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageStartingWith("같은 도메인의 온톨로지가 이미 있어 복귀시킬 수 없습니다")
+        .hasMessageStartingWith("같은 도메인의 지식 모델이 이미 있어 복귀시킬 수 없습니다")
         .hasMessageContaining(DOMAIN);
     assertThat(statusOf(idA)).isEqualTo("active");
     assertThat(statusOf(idB)).isEqualTo("archived");

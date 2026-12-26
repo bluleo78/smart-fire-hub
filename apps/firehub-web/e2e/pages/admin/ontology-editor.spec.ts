@@ -20,11 +20,11 @@ import { expectWrapped } from '../../fixtures/long-name-layout';
 import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
- * 지식 모델 화면을 열고 「온톨로지 선택」 콤보박스(목록이 도착해야 그려진다)를 기다린다.
+ * 지식 모델 화면을 열고 「지식 모델 선택」 콤보박스(목록이 도착해야 그려진다)를 기다린다.
  * 비관리자도 콤보박스는 보인다. 목록을 붙잡거나 비우는 테스트는 상자가 끝내 안 뜨므로 쓰지 않는다.
  */
 async function openModel(page: Page): Promise<void> {
-  await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
+  await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
 }
 
 /**
@@ -663,7 +663,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     // 다른 온톨로지(건축물 대장, id=2)로 전환 — 편집 모드는 자동으로 꺼지고 선택이 초기화된다.
     // 전환이 실제로 반영됐는지(토글이 꺼짐) 확인한 뒤에 응답을 푼다 — 전환 적용 전에 응답이 먼저
     // 처리되면 "전환 후 도착하는 응답"이라는 시나리오 자체가 성립하지 않는다.
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
     await page.getByRole('option', { name: '건축물 대장' }).click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'false');
     // 수정 모드 토글 다시 켬 — 사용자의 변경(전환 + 모드 재켜기)이 모두 끝난 뒤 응답이 도착해야

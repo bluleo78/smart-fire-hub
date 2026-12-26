@@ -91,7 +91,7 @@ class OntologyBindDeleteRaceTest extends IntegrationTestBase {
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("은퇴한 온톨로지에는 데이터셋을 연결할 수 없습니다");
+        .hasMessageStartingWith("은퇴한 지식 모델에는 데이터셋을 연결할 수 없습니다");
     assertThat(bindingRows()).isZero();
     assertThat(statusOrNull()).as("은퇴가 커밋됐다").isEqualTo("archived");
   }
@@ -130,7 +130,7 @@ class OntologyBindDeleteRaceTest extends IntegrationTestBase {
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("존재하지 않는 온톨로지입니다");
+        .hasMessageStartingWith("존재하지 않는 지식 모델입니다");
     assertThat(bindingRows()).isZero();
     assertThat(statusOrNull()).as("삭제가 커밋돼 온톨로지가 사라졌다").isNull();
   }

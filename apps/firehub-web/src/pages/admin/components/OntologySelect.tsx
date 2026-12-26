@@ -92,14 +92,14 @@ export default function OntologySelect({
         onChange(Number(next));
       }}
     >
-      <SelectTrigger ref={triggerRef} size="sm" className="w-[220px]" aria-label="온톨로지 선택">
+      <SelectTrigger ref={triggerRef} size="sm" className="w-[220px]" aria-label="지식 모델 선택">
         {/* Radix SelectValue는 className/style prop을 받아도 렌더링에 반영하지 않는다(내부에서
             구조 분해로 버림) — 그래서 폭 제약은 children 쪽에서 직접 만든다. renderItem이 쓰는
             max-w-[280px] 래퍼 대신 단순 truncate span을 쓰면, 이 span에는 title(#504)이 있어 잘린
             전체 이름을 hover로 볼 수 있고, block+truncate가 부모(SelectValue, select.tsx가 이미
             overflow-hidden을 강제해 flex item의 자동 최소폭이 0이 되는 요소)의 실제 렌더 폭 안에서
             말줄임된다. */}
-        <SelectValue placeholder="온톨로지 선택">
+        <SelectValue placeholder="지식 모델 선택">
           {selected && (
             <span className="block truncate" title={selected.domain}>
               {selected.domain}
@@ -124,7 +124,7 @@ export default function OntologySelect({
             <SelectItem value={MANAGE_VALUE}>
               <span className="flex items-center gap-2">
                 <Settings2 className="h-4 w-4" />
-                온톨로지 관리…
+                지식 모델 관리…
               </span>
             </SelectItem>
           </>

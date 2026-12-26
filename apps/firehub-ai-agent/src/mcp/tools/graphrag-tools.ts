@@ -228,7 +228,7 @@ async function collectDatasetEvidence(
     const profiles = profileColumns(columns, sampleRows);
     // 매핑 가능한 컬럼이 하나도 없으면 근거가 없는 것과 같다 — 아래 DOCUMENT 와 같은 이유로 스킵한다.
     if (profiles.every((p) => p.ontologyDataType === null)) {
-      return { skipReason: '온톨로지 속성으로 쓸 수 있는 컬럼이 없습니다' };
+      return { skipReason: '지식 모델 속성으로 쓸 수 있는 컬럼이 없습니다' };
     }
     return { datasetId, name, kind: 'table', profiles };
   }
@@ -272,7 +272,7 @@ async function assertDomainAvailable(
   const clash = existing.find((o) => o.domain === domain && o.status !== 'archived');
   if (clash) {
     throw new Error(
-      `이미 "${domain}" 도메인의 온톨로지가 있습니다(id=${clash.id}, ${clash.status}). `
+      `이미 "${domain}" 도메인의 지식 모델이 있습니다(id=${clash.id}, ${clash.status}). `
         + `기존 것을 쓰려면 graphrag_bind_ontology 를, ${onClashSuffix}`,
     );
   }
@@ -604,7 +604,7 @@ export function registerGraphragTools(
         // 2) 온톨로지 바인딩 로드 — 미바인딩이면 백엔드 저장이 400이므로 사전 거부.
         const binding = await shareClient.getDatasetOntology(args.datasetId);
         if (binding.ontologyId == null) {
-          throw new Error('데이터셋이 온톨로지에 바인딩되지 않았습니다. 먼저 온톨로지를 바인딩하세요.');
+          throw new Error('데이터셋이 지식 모델에 바인딩되지 않았습니다. 먼저 지식 모델을 바인딩하세요.');
         }
         const { ontology } = await resolveOntologyById(shareClient, binding.ontologyId);
         // 3) 컬럼 메타 + 행 표본을 동일 data 쿼리로 확보(최대 3페이지, ≤600행).
@@ -779,7 +779,7 @@ export function registerGraphragTools(
         const result = await inferOntology({ complete }, args.domain, args.hint, evidence);
         if (result.entities.length === 0) {
           throw new Error(
-            '추론 결과가 비었습니다(LLM 실패 또는 제안이 전부 검증에서 탈락). 온톨로지를 저장하지 않았습니다.',
+            '추론 결과가 비었습니다(LLM 실패 또는 제안이 전부 검증에서 탈락). 지식 모델을 저장하지 않았습니다.',
           );
         }
 
@@ -788,7 +788,7 @@ export function registerGraphragTools(
         const warnings: string[] = [];
         if (evidence.length === 1 && evidence[0].kind === 'table') {
           warnings.push(
-            '표 데이터셋 하나만 근거로 삼았습니다. 컬럼 목록을 그대로 옮긴 온톨로지가 되기 쉬우니, '
+            '표 데이터셋 하나만 근거로 삼았습니다. 컬럼 목록을 그대로 옮긴 지식 모델이 되기 쉬우니, '
               + '관련 데이터셋을 더 넘기거나 문서 데이터셋을 포함해 다시 시도하는 것을 권합니다.',
           );
         }
@@ -856,7 +856,7 @@ export function registerGraphragTools(
         const target = ontologies.find((o) => o.id === args.ontologyId);
         if (!target) {
           throw new Error(
-            `온톨로지 id=${args.ontologyId} 가 없습니다. 사용 가능: `
+            `지식 모델 id=${args.ontologyId} 가 없습니다. 사용 가능: `
               + `${ontologies.map((o) => `${o.id}(${o.domain})`).join(', ') || '없음'}`,
           );
         }
@@ -925,7 +925,7 @@ export function registerGraphragTools(
         + '「대기 중인 엔티티」로 시작하고 「원문이 바뀌었습니다. 문서를 다시 적재하세요」로 끝나는 사유는 그 엔티티 항목을 승인할 수 없으니 엔티티 승인도 거부도 권하지 말고 문서를 다시 적재하도록 안내하라. '
         + '「대기 중인 엔티티」로 시작하고 「항목을 먼저 승인하세요」로 끝나는 사유는 그 엔티티 항목을 먼저 승인하면 처리할 수 있으니 거부를 권하지 말고 엔티티 항목 승인을 먼저 제안하라. '
         // WD-1770: 온톨로지 미연결도 연결만 하면 처리되는 사유라, 아래의 "거부 권유" 대상에서 먼저 빼 둔다.
-        + '「온톨로지에 연결되어 있지 않습니다」가 든 사유는 데이터셋에 온톨로지를 연결하면 처리할 수 있으니 거부를 권하지 말고 온톨로지 연결을 먼저 제안하라. '
+        + '「지식 모델에 연결되어 있지 않습니다」가 든 사유는 데이터셋에 지식 모델을 연결하면 처리할 수 있으니 거부를 권하지 말고 지식 모델 연결을 먼저 제안하라. '
         // WD-1764: 근거가 사라진 항목은 거부가 아니라 재적재가 해법이다.
         + '사유가 「원문이 바뀌어 근거가 없습니다」인 항목은 거부를 권하지 말고(거부 결정이 남아 같은 내용이 다시 나와도 검수에 뜨지 않는다) 문서를 다시 적재하도록 안내하라 — 적재가 빠짐없이 성공하면 자동으로 정리된다. '
         + '그 밖의 사유(그래프 대상 없음·지식 모델 정의 삭제·이름 길이 초과·병합으로 관계의 양 끝이 같아짐)는 승인을 제안하지 말고 거부를 권하라. 이 판정은 pending 앞 500건까지만 붙는다.',
@@ -1115,7 +1115,7 @@ export function registerGraphragTools(
           throw new Error(
             `필터 불가 속성: ${unknown.map((f) => f.property).join(', ')}. `
               + `${args.entityType} 에서 필터 가능: ${allowed.join(', ') || '없음'} `
-              + `(온톨로지 id=${args.ontologyId} 기준)`,
+              + `(지식 모델 id=${args.ontologyId} 기준)`,
           );
         }
         const result = await structuredQuery(

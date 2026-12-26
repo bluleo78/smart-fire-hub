@@ -36,7 +36,7 @@ const typeButton = (name: RegExp) => within(screen.getByTestId('type-filter-list
 
 // 온톨로지 기억 키 — 화면 테스트의 로그인 사용자·테넌트(testAuthValue)로 만든다
 const LAST_ONTOLOGY_KEY = lastOntologyStorageKey(testAuthValue.user!.id, testAuthValue.activeTenantId)!;
-const combobox = () => screen.getByRole('combobox', { name: '온톨로지 선택' });
+const combobox = () => screen.getByRole('combobox', { name: '지식 모델 선택' });
 
 /** 타입 칩 전부 */
 const chips = () => within(screen.getByTestId('type-filter-list')).getAllByRole('button');
@@ -180,7 +180,7 @@ describe('온톨로지 — 노드 상세 서랍(대체 목록 경로)', () => {
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     await openDrawerOf(user, GRAPH.nodes[0].name);
     // 온톨로지 선택을 다른 항목으로 바꾼다 — 기존 #677 전환 테스트와 같은 방식으로 콤보/리스트에서 선택
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     // 전환 후: 서랍이 닫혀 있고(Drawer 요소 표시 없음) 그래프는 새 온톨로지로 재조회된다
     await waitFor(() => expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument());
@@ -370,7 +370,7 @@ describe('온톨로지 — 타입 필터와 이름 검색', () => {
     expect(within(screen.getByTestId('type-filter-list')).getAllByRole('button')).toHaveLength(6);
     expect(record.graphPaths).toEqual(['/api/v1/ontology/1/graph']);
 
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
 
     await waitFor(() => expect(within(screen.getByTestId('type-filter-list')).getAllByRole('button')).toHaveLength(2));
@@ -700,7 +700,7 @@ describe('타입 필터 0개 허용 (WD-1641)', () => {
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     await turnAllChipsOff(user);
 
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(chips()).toHaveLength(2));
     // 새 온톨로지의 타입이 전부 켜진 채라면 「전체」 상태(null)여야 한다 — 모두 담은 Set 이면 「전체」 버튼·좁은 화면 배너가 헛되이 남는다
@@ -901,7 +901,7 @@ describe('온톨로지 — 그래프 조회 실패·읽기 제한', () => {
     expect(message).toBe(screen.getByRole('alert'));
     expect(screen.queryByTestId('instance-graph')).not.toBeInTheDocument();
     expectGraphControls(0, { slotKept: true });
-    expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
     // 지식 모델 탭은 판정 대상이 아니다
     await user.click(screen.getByRole('tab', { name: '지식 모델' }));
@@ -945,7 +945,7 @@ describe('온톨로지 — 그래프 조회 실패·읽기 제한', () => {
     expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
     expect(document.querySelector('[data-sonner-toast]')).toBeNull();
     expectGraphControls(0, { slotKept: true });
-    expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toBeInTheDocument();
   });
 
   it('읽기 제한 온톨로지에서 제한 없는 온톨로지로 바꾸면 그래프 컨트롤이 다시 나타난다', async () => {
@@ -954,7 +954,7 @@ describe('온톨로지 — 그래프 조회 실패·읽기 제한', () => {
     });
     expect(await screen.findByTestId('graph-read-restricted')).toBeInTheDocument();
     expectGraphControls(0, { slotKept: true });
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(screen.queryByTestId('graph-read-restricted')).not.toBeInTheDocument());
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
@@ -965,7 +965,7 @@ describe('온톨로지 — 그래프 조회 실패·읽기 제한', () => {
 describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', () => {
   // WD-1706 무효 요청 안내 배너 — 없으면 null, 있으면 원문(주소 쿼리 값)을 그대로 실은 안내다
   const banner = () => screen.queryByTestId('ontology-request-missing-banner');
-  const BANNER = (raw: string) => `요청한 온톨로지(${raw})를 찾을 수 없어 다른 온톨로지를 표시합니다.`;
+  const BANNER = (raw: string) => `요청한 지식 모델(${raw})을 찾을 수 없어 다른 지식 모델을 표시합니다.`;
   // 브라우저 뒤로가기·앞으로가기(또는 주소 이동)와 같은 popstate 로 주소를 바꾼다
   const navigateTo = (path: string) =>
     act(() => {
@@ -1702,11 +1702,11 @@ describe('그래프 다시 받기 (WD-1691)', () => {
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     expect(calls[1]).toBe(1);
 
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await expectNodeCount('instance-graph', SECOND_GRAPH.nodes.length);
 
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '화재조사 보고서' }));
     // 두 번째 A 요청이 나갔고 응답은 붙잡혀 있다 — 그 동안 캐시 그래프가 그려져 있고 스켈레톤은 없다
     await waitFor(() => expect(calls[1]).toBe(2));
@@ -1839,7 +1839,7 @@ describe('그래프 다시 받기 (WD-1691)', () => {
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     expect(calls[1]).toBe(1);
 
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(calls[2]).toBe(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -1856,7 +1856,7 @@ describe('그래프 다시 받기 (WD-1691)', () => {
     const { user, queryClient } = await openModelWithGraph(handler);
     bumpSchema(queryClient);
     for (const name of ['건축물 대장', '화재조사 보고서']) {
-      await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+      await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
       await user.click(await screen.findByRole('option', { name }));
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     }
@@ -2364,7 +2364,7 @@ describe('온톨로지 선택과 탭을 잇달아 (WD-1822)', () => {
     const create = captureOntologyWrite('post', '/api/v1/ontologies', { status: 201, body: 2, gate: gate.promise });
     const { user, location } = renderWithExit('?ontology=1', [create.handler, ...ontologyHandlers()]);
     await expectNodeCount('schema-graph', 6);
-    await user.click(screen.getByRole('button', { name: '새 온톨로지' }));
+    await user.click(screen.getByRole('button', { name: '새 지식 모델' }));
     await user.type(screen.getByLabelText(/^도메인/), '소방 점검');
     await user.click(screen.getByRole('button', { name: '만들기' }));
     await user.keyboard('{Escape}');
