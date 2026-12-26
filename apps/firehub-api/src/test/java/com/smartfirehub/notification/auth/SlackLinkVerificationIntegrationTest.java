@@ -23,6 +23,7 @@ import com.smartfirehub.notification.repository.SlackLinkCodeRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
+import com.smartfirehub.notification.settings.ChannelSettingsService;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.OffsetDateTime;
@@ -73,6 +74,7 @@ class SlackLinkVerificationIntegrationTest extends IntegrationTestBase {
 
   @Autowired private SlackLinkService service;
   @Autowired private SlackOAuthController controller;
+  @Autowired private ChannelSettingsService settings;
   @Autowired private SlackWorkspaceRepository workspaceRepo;
   @Autowired private EncryptionService encryption;
   @Autowired private ObjectMapper mapper;
@@ -616,6 +618,19 @@ class SlackLinkVerificationIntegrationTest extends IntegrationTestBase {
     verifyNoInteractions(slack);
     assertThat(sendRows()).isEqualTo(1);
     assertThat(failedAttempts(alice)).isZero();
+    assertThat(active(alice)).isEmpty();
+  }
+
+  /** 연결을 해제하면 보내 둔 코드도 못 쓴다 — 해제한 뒤 옛 코드로 다시 연결되지 않는다. */
+  @Test
+  void disconnect_discardsPendingCode() {
+    link(alice, SLACK_A);
+    String code = requestAndRead(alice, SLACK_B);
+
+    TenantContext.runScoped(tenantId, () -> settings.disconnectBinding(alice, ChannelType.SLACK));
+
+    assertThat(active(alice)).isEmpty();
+    assertUnusable(() -> confirm(alice, SLACK_B, code));
     assertThat(active(alice)).isEmpty();
   }
 }

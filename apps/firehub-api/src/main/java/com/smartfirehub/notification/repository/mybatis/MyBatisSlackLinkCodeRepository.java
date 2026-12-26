@@ -87,4 +87,9 @@ public class MyBatisSlackLinkCodeRepository implements SlackLinkCodeRepository {
   public boolean delete(long id) {
     return mapper.deleteCode(id) > 0;
   }
+
+  @Override
+  public int deleteByUser(long userId) {
+    return mapper.deleteCodesByUser(userId);
+  }
 }

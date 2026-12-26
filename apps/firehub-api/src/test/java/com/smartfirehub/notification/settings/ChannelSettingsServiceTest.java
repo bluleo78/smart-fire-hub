@@ -18,6 +18,7 @@ import com.smartfirehub.notification.Channel;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.DeliveryResult;
 import com.smartfirehub.notification.TransientFailureReason;
+import com.smartfirehub.notification.auth.SlackLinkService;
 import com.smartfirehub.notification.repository.SlackLinkCode;
 import com.smartfirehub.notification.repository.SlackLinkCodeRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
@@ -57,6 +58,7 @@ class ChannelSettingsServiceTest {
   @Mock private Channel emailChannel;
   // 소속 확인은 ChannelSettingsMemberGuardTest 가 실제 빈으로 본다 — 여기서는 통과시킨다(WD-2031).
   @Mock private MemberEligibility memberEligibility;
+  @Mock private SlackLinkService slackLinkService;
 
   private ChannelSettingsService service;
 
@@ -73,7 +75,8 @@ class ChannelSettingsServiceTest {
             slackWorkspaceRepo,
             slackLinkCodeRepo,
             auditLogService,
-            memberEligibility);
+            memberEligibility,
+            slackLinkService);
   }
 
   /** 채널이 비활성화(enabled=false)면 binding/이메일 조회 이전에 즉시 실패 응답을 반환해야 한다. */

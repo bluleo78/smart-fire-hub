@@ -166,8 +166,13 @@ export function ChannelCard({ setting }: ChannelCardProps) {
   const updatePreference = useUpdateChannelPreferenceMutation();
   const disconnect = useDisconnectChannelMutation();
   const testSend = useTestChannelMutation();
-  // 연결되면 연동 버튼이 사라지므로, 동의 창 결과 기다림은 카드가 쥔다(WD-2033)
-  const oauth = useOAuthConnect(setting);
+  /**
+   * 연동 칸의 요청이 설치 문제로 거절된 워크스페이스(WD-2017). 본인 확인 전 연결은 needsReauth 가 아니라 이 신호가 없으면
+   * 관리자에게 다시 설치할 길(「재연결」)이 없다. ID 로 들고 있어 다른 워크스페이스로 바뀌면 저절로 풀린다.
+   */
+  const [unavailableWorkspaceId, setUnavailableWorkspaceId] = useState<number | null>(null);
+  // 연결되면 연동 버튼이 사라지므로, 동의 창 결과 기다림은 카드가 쥔다(WD-2033). 다시 설치했으면 거절 표시를 푼다.
+  const oauth = useOAuthConnect(setting, () => setUnavailableWorkspaceId(null));
   const { canAdmin: canAdminNotifications, isLoading: permissionsLoading } =
     useCanAdminNotifications();
 
@@ -184,18 +189,16 @@ export function ChannelCard({ setting }: ChannelCardProps) {
    * 구분된다. 안내 문장이 역할별이라 권한을 읽는 동안에는 띠를 그리지 않는다(문장이 깜빡이며 바뀌지 않게).
    */
   const showSlackRevokedNotice = channel === 'SLACK' && connected && needsReauth && !permissionsLoading;
-  /**
-   * 연동 칸의 요청이 워크스페이스 설치 문제로 거절됐는가(WD-2017). 본인 확인 전 연결은 needsReauth 가 아니라
-   * 이 신호가 없으면 관리자에게 다시 설치할 길(「재연결」)이 없다.
-   */
-  const [workspaceUnavailable, setWorkspaceUnavailable] = useState(false);
+  const workspaceUnavailable = slackWorkspaceInstalled && unavailableWorkspaceId === workspaceId;
   /** 설치된 워크스페이스를 다시 설치해야 하는가 — 서버의 재인증 표시이거나 방금 거절로 확인한 경우. */
-  const workspaceNeedsReconnect = needsReauth || (slackWorkspaceInstalled && workspaceUnavailable);
+  const workspaceNeedsReconnect = needsReauth || workspaceUnavailable;
   /**
    * Slack 계정 연동 칸(#234·WD-2017)을 보일지: 워크스페이스가 설치돼 있고 내가 미연결이면 늘 — 관리자가 연결을 해제한 뒤에도
    * 자기 계정은 여기서 다시 붙인다(재연결 OAuth 는 워크스페이스 설치다, WD-433).
    */
   const showSlackLinkPanel = slackWorkspaceInstalled && !connected;
+  /** 본인 확인 전(UNVERIFIED) Slack 연결이 남아 있는가 — 알림은 이미 멈춰 있다(WD-2017). */
+  const unverifiedSlack = slackLink?.needsVerification === true;
   /**
    * 연동/재연결 자리를 그릴지: 미연결·재인증 필요이고 시작 URL 이 있을 때. SLACK 워크스페이스가 이미 설치돼 있고 다시 설치할 까닭이
    * 없으면 그리지 않는다. 연동 칸을 보일 때 관리자에게는 「재연결」을 함께 보이고, 관리자가 아니면 그 칸으로 스스로 붙을 수 있으니 관리자
@@ -403,10 +406,10 @@ export function ChannelCard({ setting }: ChannelCardProps) {
                 ))}
 
               {/*
-                연결 해제 버튼 — 연결됨(재인증 필요 포함), 또는 만료된 카카오(connected=false). 재인증이 필요한 연결도
-                다시 연결하지 않을 사람이 경고를 없앨 길이 이것뿐이다(WD-2024·WD-2035, 서버 해제는 ACTIVE 가 아니어도 된다).
+                연결 해제 버튼 — 연결됨(재인증 필요 포함), 만료된 카카오(connected=false), 또는 본인 확인 전 Slack.
+                다시 연결하지 않을 사람이 경고를 없앨 길이 이것뿐이다(WD-2024·WD-2035·WD-2017, 서버 해제는 ACTIVE 가 아니어도 된다).
               */}
-              {(connected || (channel === 'KAKAO' && needsReauth)) && (
+              {(connected || (channel === 'KAKAO' && needsReauth) || unverifiedSlack) && (
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
                     <Button size="sm" variant="outline">
@@ -417,7 +420,9 @@ export function ChannelCard({ setting }: ChannelCardProps) {
                     <AlertDialogHeader>
                       <AlertDialogTitle>{label} 연결 해제</AlertDialogTitle>
                       <AlertDialogDescription>
-                        {label} 채널 연결을 해제하시겠습니까? 알림 수신이 중단됩니다.
+                        {unverifiedSlack
+                          ? '본인 확인 전인 Slack 연결을 해제하시겠습니까? 다시 쓰려면 회원 ID 부터 연동해야 합니다.'
+                          : `${label} 채널 연결을 해제하시겠습니까? 알림 수신이 중단됩니다.`}
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -433,10 +438,15 @@ export function ChannelCard({ setting }: ChannelCardProps) {
 
             {/* Slack 계정 연동 칸 — 회원 ID → DM 확인 코드 (showSlackLinkPanel 주석 참조) */}
             {showSlackLinkPanel && workspaceId != null && (
+              // key — 열어 둔 채 워크스페이스가 바뀌거나 본인 확인 전 연결을 해제하면 옛 회원 ID·코드 단계를 버리고 새로 시작한다
               <SlackLinkPanel
+                key={`${workspaceId}:${unverifiedSlack}`}
                 workspaceId={workspaceId}
                 link={slackLink}
-                onWorkspaceUnavailableChange={setWorkspaceUnavailable}
+                workspaceUnavailable={workspaceUnavailable}
+                onWorkspaceUnavailableChange={(unavailable) =>
+                  setUnavailableWorkspaceId(unavailable ? workspaceId : null)
+                }
               />
             )}
           </div>

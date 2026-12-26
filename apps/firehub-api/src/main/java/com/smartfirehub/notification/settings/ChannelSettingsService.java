@@ -7,6 +7,7 @@ import com.smartfirehub.notification.DeliveryContext;
 import com.smartfirehub.notification.DeliveryResult;
 import com.smartfirehub.notification.Payload;
 import com.smartfirehub.notification.TransientFailureReason;
+import com.smartfirehub.notification.auth.SlackLinkService;
 import com.smartfirehub.notification.channels.KakaoChannel;
 import com.smartfirehub.notification.repository.SlackLinkCodeRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
@@ -65,6 +66,8 @@ public class ChannelSettingsService {
   private final AuditLogService auditLogService;
   // 두 쓰기 API 는 권한 표시가 없어 소속을 여기서 직접 본다(WD-2031).
   private final MemberEligibility memberEligibility;
+  // Slack 연결 해제는 코드 확인과 잠금 순서를 함께 지켜야 해 그쪽에 맡긴다(WD-2017).
+  private final SlackLinkService slackLinkService;
 
   /** 화이트라벨링용 브랜드명. 채널 테스트 알림 페이로드 제목에 사용한다. 배포처별 APP_BRANDING_NAME으로 주입. */
   @Value("${app.branding.name:Smart Fire Hub}")
@@ -78,7 +81,8 @@ public class ChannelSettingsService {
       SlackWorkspaceRepository slackWorkspaceRepo,
       SlackLinkCodeRepository slackLinkCodeRepo,
       AuditLogService auditLogService,
-      MemberEligibility memberEligibility) {
+      MemberEligibility memberEligibility,
+      SlackLinkService slackLinkService) {
     this.bindingRepo = bindingRepo;
     this.preferenceRepo = preferenceRepo;
     this.userRepository = userRepository;
@@ -87,6 +91,7 @@ public class ChannelSettingsService {
     this.slackLinkCodeRepo = slackLinkCodeRepo;
     this.auditLogService = auditLogService;
     this.memberEligibility = memberEligibility;
+    this.slackLinkService = slackLinkService;
   }
 
   /**
@@ -324,7 +329,9 @@ public class ChannelSettingsService {
   /**
    * 채널 외부 binding 해제.
    *
-   * <p>CHAT·EMAIL은 binding 개념이 없으므로 해제 불가. KAKAO/SLACK은 ACTIVE binding을 찾아 REVOKED로 변경한다.
+   * <p>CHAT·EMAIL은 binding 개념이 없으므로 해제 불가. KAKAO/SLACK binding을 REVOKED로 변경한다. SLACK 은 본인 확인
+   * 전(UNVERIFIED) 연결도 해제한다 — Slack 을 더 쓰지 않을 사람이 「본인 확인 필요」 안내를 없앨 길이다(WD-2017). 보내 둔 확인
+   * 코드도 지워 해제한 뒤 옛 코드로 다시 연결되지 않게 한다.
    *
    * @param userId 대상 사용자 ID
    * @param channelType 해제할 채널
@@ -339,12 +346,7 @@ public class ChannelSettingsService {
       // KAKAO는 workspace 개념 없음 — workspaceId=null
       bindingRepo.revoke(userId, ChannelType.KAKAO, null);
     } else if (channelType == ChannelType.SLACK) {
-      // SLACK은 active binding에서 workspaceId를 가져와 해제
-      Optional<UserChannelBinding> active = bindingRepo.findActive(userId, ChannelType.SLACK);
-      if (active.isPresent()) {
-        bindingRepo.revoke(userId, ChannelType.SLACK, active.get().workspaceId());
-      }
-      // binding이 없으면 no-op (이미 해제된 상태)
+      slackLinkService.disconnect(userId);
     }
   }
 

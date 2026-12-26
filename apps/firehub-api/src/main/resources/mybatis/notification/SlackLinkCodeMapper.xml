@@ -102,4 +102,8 @@
     DELETE FROM slack_link_code WHERE id = #{id}
   </delete>
 
+  <delete id="deleteCodesByUser">
+    DELETE FROM slack_link_code WHERE user_id = #{userId}
+  </delete>
+
 </mapper>
