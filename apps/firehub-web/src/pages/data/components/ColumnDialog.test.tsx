@@ -52,10 +52,22 @@ function editHandlers() {
 }
 
 /** 필드 수정 창을 열고 수정 요청을 잡는다 — hasData 면 필드명·타입·길이가 잠긴 창이다 (WD-1923) */
-async function openEdit(column: DatasetColumnResponse, hasData = false) {
+async function openEdit(
+  column: DatasetColumnResponse,
+  hasData = false,
+  existingColumns: Pick<DatasetColumnResponse, 'id' | 'columnName'>[] = [],
+) {
   const update = captureRequests('put', `/datasets/1/columns/${column.id}`, () => HttpResponse.json(column));
   const { user } = renderScreen(
-    <ColumnDialog mode="edit" datasetId={1} column={column} hasData={hasData} open onOpenChange={() => {}} />,
+    <ColumnDialog
+      mode="edit"
+      datasetId={1}
+      column={column}
+      hasData={hasData}
+      existingColumns={existingColumns}
+      open
+      onOpenChange={() => {}}
+    />,
     { handlers: [update.handler, ...editHandlers()] },
   );
   return { user, dialog: await screen.findByRole('dialog'), update };
@@ -215,6 +227,84 @@ describe('길이 칸이 잠긴 수정에서는 길이를 보지 않는다 (WD-19
 
     await waitFor(() => expect(input).toBeDisabled());
     expect(input).toHaveValue(100);
+  });
+});
+
+/** (WD-2108) 검사에 걸린 칸은 aria-invalid·오류 문구로 이어져야 낭독되고, 저장을 막은 칸으로 초점이 가야 한다 */
+describe('오류를 입력칸에 잇는다 (WD-2108)', () => {
+  const existingColumns = [{ id: 1, columnName: 'station' }];
+
+  async function openAdd() {
+    const add = captureRequests('post', '/datasets/1/columns', () => HttpResponse.json(createDatasetDetail({ id: 1 }).columns[0]));
+    const { user } = renderScreen(
+      <ColumnDialog mode="add" datasetId={1} existingColumns={existingColumns} open onOpenChange={() => {}} />,
+      { handlers: [add.handler, ...editHandlers()] },
+    );
+    const dialog = await screen.findByRole('dialog');
+    const name = within(dialog).getByRole('textbox', { name: '필드명' });
+    return { user, dialog, add, name };
+  }
+
+  /** 칸 오류가 낭독되고, 칸에 이어지고, 초점이 그 칸에 있다 — 토스트와 섞이지 않게 창 안에서만 찾는다 */
+  async function expectFieldError(dialog: HTMLElement, input: HTMLElement, message: string | RegExp) {
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent(message);
+    expect(input).toBeInvalid();
+    expect(input).toHaveAccessibleDescription(message);
+    expect(input).toHaveFocus();
+  }
+
+  it.each([
+    ['station', '이미 있는 필드명입니다'],
+    ['id', /시스템 예약어라 쓸 수 없는 이름입니다/],
+  ])('추가: 필드명 %s 은 오류를 낭독하고 필드명 칸으로 초점을 옮긴다', async (value, message) => {
+    const { user, dialog, add, name } = await openAdd();
+    await user.type(name, value);
+    await user.type(within(dialog).getByRole('textbox', { name: '표시명' }), 'x{Enter}');
+
+    await expectFieldError(dialog, name, message);
+    await expectNoRequest(add.calls);
+  });
+
+  it('추가: 중복 오류 뒤 이름을 고치면 오류와 연결이 함께 사라진다', async () => {
+    const { user, dialog, name } = await openAdd();
+    await user.type(name, 'station{Enter}');
+    await within(dialog).findByRole('alert');
+
+    await user.type(name, '2');
+
+    await waitFor(() => expect(name).not.toBeInvalid());
+    expect(name).not.toHaveAttribute('aria-describedby');
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('수정: 다른 필드 이름으로 바꾸면 추가 창과 같이 알리고 수정 요청을 보내지 않는다', async () => {
+    const column = createColumn({ id: 2, columnName: 'body', isPrimaryKey: false });
+    const { user, dialog, update } = await openEdit(column, false, existingColumns);
+    const name = within(dialog).getByRole('textbox', { name: '필드명' });
+    await user.clear(name);
+    await user.type(name, 'station');
+    await user.type(within(dialog).getByRole('textbox', { name: '표시명' }), 'x{Enter}');
+
+    await expectFieldError(dialog, name, '이미 있는 필드명입니다');
+    await expectNoRequest(update.calls);
+  });
+
+  it.each([
+    ['표시명', '표시 이름은 100자 이하여야 합니다', 'a'.repeat(101)],
+    // 설명 칸은 maxLength=255 라 타자로는 256자가 들어가지 않는다 — 그래서 아래에서 fireEvent.change 로 값을 직접 넣는다
+    ['설명', '설명은 255자 이하여야 합니다', 'a'.repeat(256)],
+    ['최대 길이', 'VARCHAR 타입은 길이를 입력해야 합니다', ''],
+  ])('추가: %s 칸의 검사 오류는 그 칸에 이어지고 초점이 간다', async (label, message, value) => {
+    const { user, dialog, add, name } = await openAdd();
+    await user.type(name, 'memo');
+    if (label === '최대 길이') await chooseOption(user, within(dialog).getByRole('combobox'), '문자열(크기지정)');
+    const input = within(dialog).getByLabelText(new RegExp(`^${label}`));
+    if (value) fireEvent.change(input, { target: { value } });
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    await expectFieldError(dialog, input, message);
+    await expectNoRequest(add.calls);
   });
 });
 
