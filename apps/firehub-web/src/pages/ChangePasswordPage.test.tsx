@@ -6,9 +6,10 @@
  */
 import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { ProtectedRoute } from '@/components/ProtectedRoute';
 import { AuthProvider } from '@/hooks/AuthContext';
 import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
 
@@ -21,8 +22,10 @@ import {
   expectNoRequest,
   fill,
   renderCommon,
-resetAuthGlobals,  TENANT_A,
+  resetAuthGlobals,
+  TENANT_A,
   TENANT_B } from './commonTest.test-helpers';
+import LoginPage from './LoginPage';
 
 /** 임시 비밀번호가 남은(변경 강제) 토큰·사용자 — 서버가 로그인·갱신 응답에 mustChangePassword 를 싣는다 */
 const PWC_TOKEN = createTokenResponse({ mustChangePassword: true });
@@ -43,6 +46,14 @@ function pwcBootHandlers(state: { changed: boolean }, overrides: Partial<Paramet
   ];
 }
 
+/** 비밀번호 변경 요청을 받아들이고 state.changed 를 켠다 — 뒤따르는 갱신이 표식이 꺼진 토큰을 준다 */
+function changePasswordHandler(state: { changed: boolean }) {
+  return http.put(`${API}/users/me/password`, () => {
+    state.changed = true;
+    return new HttpResponse(null, { status: 204 });
+  });
+}
+
 /** 변경 화면 + 변경 뒤 이동 자리(홈·로그인 대역)를 실제 AuthProvider 위에 올린다 */
 function renderChangePassword(handlers: RequestHandler[] = [], state = { changed: false }) {
   localStorage.setItem('hasSession', 'true');
@@ -59,6 +70,13 @@ function renderChangePassword(handlers: RequestHandler[] = [], state = { changed
 }
 
 type View = ReturnType<typeof renderChangePassword>;
+
+/** 로그인 화면이 뜨길 기다려 임시 비밀번호로 로그인한다 */
+async function loginWithTempPassword(view: Pick<View, 'user'>) {
+  await fill(view.user, await screen.findByLabelText('아이디 (이메일)', {}, { timeout: PAGE_LOAD_TIMEOUT }), 'test@example.com');
+  await fill(view.user, screen.getByLabelText('비밀번호', { exact: true }), 'TempPass1x');
+  await view.user.click(screen.getByRole('button', { name: '로그인' }));
+}
 
 /** 세 칸을 채운다 — 부팅(갱신 → 내 정보)이 끝나 폼이 그려질 때까지 기다린다 */
 async function fillForm(view: View, current: string, next: string, confirm: string) {
@@ -91,9 +109,7 @@ describe('변경 화면으로 보내기', () => {
         http.get(`${API}/auth/me`, () => HttpResponse.json(PWC_ME)),
       ],
     });
-    await fill(view.user, await screen.findByLabelText('아이디 (이메일)', {}, { timeout: PAGE_LOAD_TIMEOUT }), 'test@example.com');
-    await fill(view.user, screen.getByLabelText('비밀번호', { exact: true }), 'TempPass1x');
-    await view.user.click(screen.getByRole('button', { name: '로그인' }));
+    await loginWithTempPassword(view);
 
     expect(await screen.findByRole('heading', { level: 1, name: '비밀번호 변경' }, { timeout: PAGE_LOAD_TIMEOUT })).toBeInTheDocument();
     expect(view.location()).toBe('/change-password');
@@ -158,10 +174,7 @@ describe('변경 성공', () => {
           HttpResponse.json(createTokenResponse({ activeTenantId: null, memberships, mustChangePassword: !state.changed })),
         ),
         http.get(`${API}/auth/me`, () => HttpResponse.json(PWC_ME)),
-        http.put(`${API}/users/me/password`, () => {
-          state.changed = true;
-          return new HttpResponse(null, { status: 204 });
-        }),
+        changePasswordHandler(state),
       ],
     });
     // 테넌트 선택보다 비밀번호 변경이 먼저(스펙 순서)
@@ -262,5 +275,74 @@ describe('변경 실패 안내', () => {
     ]);
     await submitChange(view, 'TempPass1x', 'NewPass1x');
     expect(await screen.findByRole('alert')).toHaveTextContent('새 비밀번호는 현재 비밀번호와 달라야 합니다');
+  });
+});
+
+/** 회귀 테스트 (WD-2094): 링크로 열려던 주소가 비밀번호 변경을 거쳐도 남는다. 다른 사용자에게는 넘기지 않는다(WD-276). */
+describe('변경 뒤 열려던 주소 (WD-2094)', () => {
+  const DEEP_LINK = '/data/datasets/1?tab=data#row-3';
+  /** 해시까지 본다 — view.location() 은 해시를 빼고 돌려준다 */
+  const fullPath = () => window.location.pathname + window.location.search + window.location.hash;
+
+  /** 실제 ProtectedRoute·LoginPage·ChangePasswordPage 를 올리고 보호 화면만 대역으로 둔다. staleState 는 /stale 에서 변경 화면에 실어 보낼 state */
+  function renderApp(path: string, handlers: RequestHandler[], staleState?: unknown) {
+    return renderCommon(
+      <AuthProvider>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/change-password" element={<ChangePasswordPage />} />
+          <Route path="/stale" element={<Navigate to="/change-password" state={staleState} replace />} />
+          <Route element={<ProtectedRoute />}>
+            <Route path="*" element={<p>열려던 화면</p>} />
+          </Route>
+        </Routes>
+      </AuthProvider>,
+      { path, handlers },
+    );
+  }
+
+  /** 로그인 전 상태에서 DEEP_LINK 를 열고 임시 비밀번호로 로그인해 비밀번호를 바꾼다. tenant 는 로그인·갱신 응답의 테넌트 상태 */
+  async function changeViaDeepLink(tenant: Partial<Parameters<typeof createTokenResponse>[0]> = {}) {
+    const state = { changed: false };
+    const view = renderApp(DEEP_LINK, [
+      http.post(`${API}/auth/login`, () => HttpResponse.json(createTokenResponse({ mustChangePassword: true, ...tenant }))),
+      changePasswordHandler(state),
+      ...pwcBootHandlers(state, tenant),
+    ]);
+    await loginWithTempPassword(view);
+    await submitChange(view, 'TempPass1x', 'NewPass1x');
+  }
+
+  it('링크로 들어와 임시 비밀번호로 로그인하고 바꾸면 열려던 주소가 쿼리·해시까지 그대로 열린다', async () => {
+    await changeViaDeepLink();
+    expect(await screen.findByText('열려던 화면')).toBeInTheDocument();
+    expect(fullPath()).toBe(DEEP_LINK);
+  });
+
+  it('워크스페이스가 여러 개면 열려던 주소 위에 선택 화면이 나온다', async () => {
+    await changeViaDeepLink({ activeTenantId: null, memberships: [TENANT_A, TENANT_B] });
+    expect(await screen.findByRole('heading', { name: '워크스페이스 선택' })).toBeInTheDocument();
+    expect(fullPath()).toBe(DEEP_LINK);
+  });
+
+  it.each([false, true])('다른 사용자의 세션으로 열린 변경 화면은 앞 사람이 열려던 주소로 가지 않는다 (표식 %s)', async (marked) => {
+    localStorage.setItem('hasSession', 'true');
+    const state = { changed: !marked };
+    // 지금 사용자(PWC_ME·createUserDetail 의 id)와 다른 id 로 실린 state
+    const staleState = {
+      from: { pathname: '/data/datasets/1', search: '?tab=data', hash: '#row-3' },
+      userId: PWC_ME.id + 1,
+    };
+    const view = renderApp(
+      '/stale',
+      [
+        changePasswordHandler(state),
+        ...pwcBootHandlers(state),
+      ],
+      staleState,
+    );
+    if (marked) await submitChange(view, 'TempPass1x', 'NewPass1x');
+    expect(await screen.findByText('열려던 화면')).toBeInTheDocument();
+    expect(fullPath()).toBe('/');
   });
 });

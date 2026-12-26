@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 
-import { createTokenResponse, createUser } from '../../factories/auth.factory';
+import { createTokenResponse, createUser, createUserDetail } from '../../factories/auth.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, jwtFor, MOCK_USER_DETAIL, seedSessionOnce, test } from '../../fixtures/auth.fixture';
 
@@ -210,6 +210,31 @@ test.describe('비밀번호 변경 강제', () => {
     await logout.waitForRequest();
     await expect(page).toHaveURL(/\/login$/);
     await expect(page.getByLabel('아이디 (이메일)')).toBeVisible();
+  });
+
+  test('변경 화면에서 로그아웃하고 다른 사람이 로그인하면 앞 사람이 열려던 주소가 아니라 홈이 열린다 (WD-2094)', { tag: '@platform' }, async ({ authMockedPage: page }) => {
+    await mockApi(page, 'POST', '/api/v1/auth/login', PWC_TOKEN);
+    await mockApi(page, 'GET', '/api/v1/auth/me', PWC_ME);
+    await mockApi(page, 'POST', '/api/v1/auth/logout', null, { status: 204 });
+    const login = async () => {
+      await page.getByLabel('아이디 (이메일)').fill('test@example.com');
+      await page.getByLabel('비밀번호', { exact: true }).fill('TempPass1x');
+      await page.getByRole('button', { name: '로그인' }).click();
+    };
+
+    await page.goto('/data/datasets?search=abc#row-3');
+    await login();
+    await expect(page).toHaveURL(/\/change-password$/);
+    await page.getByRole('button', { name: '로그아웃' }).click();
+    await expect(page).toHaveURL(/\/login$/);
+
+    // 다음 사람은 표식 없는 다른 계정이다 — 나중에 등록한 목이 이긴다
+    await mockApi(page, 'POST', '/api/v1/auth/login', createTokenResponse());
+    await mockApi(page, 'GET', '/api/v1/users/me', createUserDetail({ id: 2 }));
+    await login();
+
+    await expect(page.getByRole('navigation').first()).toBeVisible();
+    await expect(page).toHaveURL('/');
   });
 });
 

@@ -2,7 +2,6 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import axios from 'axios';
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import type { Location } from 'react-router-dom';
 import { Link, Navigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -17,6 +16,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useBranding } from '../hooks/useBranding';
 import { useGuardedSubmit } from '../hooks/useSubmitGuard';
 import { isBadCredentialsError } from '../lib/api-error';
+import { deepLinkPath } from '../lib/deep-link';
 import { takeLoginNotice } from '../lib/login-notice';
 import type { LoginFormData } from '../lib/validations/auth';
 import { loginSchema } from '../lib/validations/auth';
@@ -71,11 +71,7 @@ export default function LoginPage() {
   if (isAuthenticated) {
     // 딥링크 보존(#675): ProtectedRoute가 미인증 상태로 리다이렉트하며 실어 보낸
     // state.from이 있으면 원래 접근하려던 경로로, 없으면 기존처럼 홈으로 이동한다.
-    // state.from은 ProtectedRoute의 useLocation()이 만든 내부 객체이므로 외부 입력으로
-    // 조작 불가능하다(open redirect 위험 없음).
-    const from = (location.state as { from?: Location } | null)?.from;
-    const redirectTo = from ? `${from.pathname}${from.search}${from.hash}` : '/';
-    return <Navigate to={redirectTo} replace />;
+    return <Navigate to={deepLinkPath(location.state)} replace />;
   }
 
   return (

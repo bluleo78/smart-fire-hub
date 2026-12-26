@@ -13,6 +13,7 @@ import type { Page } from '@playwright/test';
 
 import type { TokenResponse } from '../../src/types/auth';
 import type { MembershipResponse } from '../../src/types/tenant';
+import { createUser } from '../factories/auth.factory';
 import { mockApi } from '../fixtures/api-mock';
 import { expect, MOCK_TOKEN_RESPONSE, test } from '../fixtures/auth.fixture';
 
@@ -38,8 +39,9 @@ function tenantLessToken(memberships: MembershipResponse[]): TokenResponse {
  * 선택 전후를 흉내 내는 refresh·select-tenant 목. 돌려주는 배열에 select-tenant 요청 본문이 쌓인다.
  * refresh 는 선택 전에는 미선택 토큰, 선택 후에는 선택된 토큰을 준다 — 하드 리로드 뒤의
  * 부팅이 이 응답 하나로 테넌트 상태를 복원하기 때문에 이 전환이 곧 검증 대상이다.
+ * passwordChanged 를 주면 선택 전 토큰의 비밀번호 변경 강제 표식이 그 값에 따라 켜지고 꺼진다(WD-2094).
  */
-async function mockSelectTenantFlow(page: Page): Promise<unknown[]> {
+async function mockSelectTenantFlow(page: Page, passwordChanged: () => boolean = () => true): Promise<unknown[]> {
   let selected = false;
   const capturedPayloads: unknown[] = [];
   await page.route(
@@ -51,7 +53,7 @@ async function mockSelectTenantFlow(page: Page): Promise<unknown[]> {
         body: JSON.stringify(
           selected
             ? { ...MOCK_TOKEN_RESPONSE, activeTenantId: TENANT_B.tenantId, memberships: [TENANT_A, TENANT_B] }
-            : tenantLessToken([TENANT_A, TENANT_B]),
+            : { ...tenantLessToken([TENANT_A, TENANT_B]), mustChangePassword: !passwordChanged() },
         ),
       }),
   );
@@ -133,5 +135,27 @@ test.describe('워크스페이스 선택 게이트', () => {
 
     await expect(page.getByRole('navigation').first()).toBeVisible();
     await expect(page).toHaveURL('/');
+  });
+
+  test('ST-18: 임시 비밀번호로 로그인하면 비밀번호 변경과 워크스페이스 선택을 거쳐 열려던 주소가 열린다 (WD-2094)', { tag: '@platform' }, async ({ authMockedPage: page }) => {
+    let changed = false;
+    await mockSelectTenantFlow(page, () => changed);
+    await mockApi(page, 'POST', '/api/v1/auth/login', { ...tenantLessToken([TENANT_A, TENANT_B]), mustChangePassword: true });
+    await mockApi(page, 'GET', '/api/v1/auth/me', createUser({ mustChangePassword: true }));
+    await page.route((url) => url.pathname === '/api/v1/users/me/password', (route) => {
+      changed = true;
+      return route.fulfill({ status: 204 });
+    });
+
+    await page.goto(DEEP_LINK);
+    await loginViaForm(page);
+    await page.getByLabel(/^현재\(임시\) 비밀번호\*?$/).fill('testpassword123');
+    await page.getByLabel(/^새 비밀번호\*?$/).fill('NewPass1x');
+    await page.getByLabel(/^새 비밀번호 확인\*?$/).fill('NewPass1x');
+    await page.getByRole('button', { name: '변경하고 계속' }).click();
+    await selectTenantB(page);
+
+    await expect(page.getByRole('navigation').first()).toBeVisible();
+    await expect(page).toHaveURL(DEEP_LINK);
   });
 });
