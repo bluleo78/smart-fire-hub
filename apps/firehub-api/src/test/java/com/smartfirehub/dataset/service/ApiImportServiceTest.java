@@ -231,6 +231,48 @@ class ApiImportServiceTest extends IntegrationTestBase {
     assertThat(trigger.name()).doesNotContain("API Import Dataset");
   }
 
+  /** 예약만 켠 API 가져오기를 만들고 그 트리거를 돌려준다(WD-2072 이름 시험용). */
+  private TriggerResponse importWithSchedule(String pipelineName, String scheduleName) {
+    restrictTestUserTo("trigger:write");
+    Map<String, Object> apiConfig = Map.of("url", "https://api.example.com/data", "method", "GET");
+    ApiImportResponse response =
+        apiImportService.createApiImport(
+            testDatasetId,
+            new ApiImportRequest(
+                pipelineName,
+                null,
+                apiConfig,
+                null,
+                "APPEND",
+                false,
+                new ApiImportRequest.ScheduleConfig("0 6 * * *", scheduleName, null)),
+            testUserId);
+    return triggerService.getTriggers(response.pipelineId()).get(0);
+  }
+
+  /** WD-2072: 보이는 글자가 없는 예약 이름은 주지 않은 것과 같이 기본 트리거 이름을 쓴다. */
+  @Test
+  void createApiImport_invisibleScheduleName_usesDefaultTriggerName() {
+    assertThat(importWithSchedule("수집", "\u200b").name()).isEqualTo("수집 Schedule");
+  }
+
+  /** WD-2072: 상한(100자)인 파이프라인 이름으로도 기본 트리거 이름이 컬럼 길이를 넘지 않는다. 91자까지는 자르지 않는다. */
+  @Test
+  void createApiImport_longPipelineName_defaultTriggerNameFitsColumn() {
+    assertThat(importWithSchedule("가".repeat(91), null).name())
+        .isEqualTo("가".repeat(91) + " Schedule")
+        .hasSize(100);
+    assertThat(importWithSchedule("나".repeat(100), null).name())
+        .isEqualTo("나".repeat(91) + " Schedule");
+  }
+
+  /** WD-2072: 자르는 자리에 이모지가 걸리면 반쪽(DB 가 거부하는 홀 서로게이트)을 남기지 않고 통째로 뺀다. */
+  @Test
+  void createApiImport_emojiAtCut_isNotSplit() {
+    assertThat(importWithSchedule("가".repeat(90) + "\uD83D\uDD25" + "가".repeat(8), null).name())
+        .isEqualTo("가".repeat(90) + " Schedule");
+  }
+
   @Test
   void createApiImport_datasetNotFound_throws() {
     // Given

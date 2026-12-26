@@ -956,4 +956,35 @@ class DatasetControllerExtendedTest extends WebMvcSliceTestBase {
                 .content(objectMapper.writeValueAsString(atLimit)))
         .andExpect(status().isCreated());
   }
+
+  /** WD-2072: 파이프라인 이름도 만들기와 같은 상한 — 101자는 칸 오류 400, 100자는 201. */
+  @Test
+  void createApiImport_pipelineNameLimit_atLimitCreated_overLimit400() throws Exception {
+    when(apiImportService.createApiImport(anyLong(), any(), anyLong()))
+        .thenReturn(new ApiImportResponse(10L, 20L, 30L));
+
+    mockMvc
+        .perform(
+            post("/api/v1/datasets/1/api-import")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new ApiImportRequest(
+                            "가".repeat(101), null, null, null, "APPEND", false, null))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.pipelineName").value("파이프라인 이름은 100자 이내여야 합니다"));
+    verify(apiImportService, never()).createApiImport(anyLong(), any(), anyLong());
+
+    mockMvc
+        .perform(
+            post("/api/v1/datasets/1/api-import")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new ApiImportRequest(
+                            "가".repeat(100), null, null, null, "APPEND", false, null))))
+        .andExpect(status().isCreated());
+  }
 }

@@ -41,6 +41,7 @@ import type { PipelineStepResponse } from '@/types/pipeline';
 
 import { useErrorFieldFocus } from '../hooks/useErrorFieldFocus';
 import type { EditorAction, EditorStep,PipelineEditorState } from '../hooks/usePipelineEditor';
+import { isPipelineNameBlank } from '../hooks/usePipelineValidation';
 import { isConfigMasked } from '../utils/config-mask';
 import { normalizeLoadStrategy } from '../utils/load-strategy';
 import { isUnnamedStep, stepDisplayName } from '../utils/step-display-name';
@@ -409,7 +410,7 @@ function StepConfigPanelInner({
                 <span className="flex items-center gap-2 text-sm leading-none font-medium select-none">
                   이름
                 </span>
-                <p className="text-sm">{state.name || '-'}</p>
+                <p className="text-sm">{isPipelineNameBlank(state.name) ? '-' : state.name}</p>
               </div>
 
               <Separator />

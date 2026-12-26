@@ -306,7 +306,8 @@ export function EditorHeader({
           // 긴 이름은 400px 에서 말줄임되고, 잘렸을 때만 title 로 전체 이름을 보인다(WD-663, WD-517 원칙)
           <TruncatedTitle
             className="font-semibold text-lg sm:min-w-[200px] max-w-[400px]"
-            text={state.name || '파이프라인 이름'}
+            // 보이는 글자가 없는 옛 이름이면 제목 자리가 비므로 대체 이름을 쓴다(WD-2072)
+            text={isPipelineNameBlank(state.name) ? '파이프라인 이름' : state.name}
           />
         ) : (
           // 이름 칸 오른쪽에 FormField 와 같은 모양의 작은 필수 표시(*)를 늘 둔다(WD-812 반려 수정).
