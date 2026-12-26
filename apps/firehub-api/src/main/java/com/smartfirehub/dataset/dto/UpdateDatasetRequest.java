@@ -14,7 +14,8 @@ import java.time.LocalDateTime;
  * 그래서 차트·쿼리·대시보드·파이프라인처럼 편집 기준 버전을 함께 받는다.
  *
  * @param expectedUpdatedAt 편집을 시작할 때 읽은 데이터셋의 {@code updatedAt}(WD-575 낙관적 잠금). 지금 저장된 값과 다르면 409
- *     EDIT_CONFLICT 로 거부한다. null 이면 비교하지 않는다(기준을 보내지 않는 기존 호출부·AI 도구, "내 변경으로 덮어쓰기").
+ *     EDIT_CONFLICT 로 거부한다. null 이면 비교하지 않는다(기준을 보내지 않는 기존 호출부, "내 변경으로 덮어쓰기"). AI 도구는 일부 칸만 바꿀 때는
+ *     기준을 보내고, 세 칸을 모두 보낼 때만 보내지 않는다(WD-2109).
  */
 public record UpdateDatasetRequest(
     // WD-2067: 만들기와 같은 판정 — 보이는 글자가 없는 이름은 빈 이름과 같은 문구로 거절한다.
