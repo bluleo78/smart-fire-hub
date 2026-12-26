@@ -333,6 +333,69 @@ abstract class GraphOntologySourceRepositoryContractTest extends TenantPairContr
   }
 
   @Test
+  @DisplayName("rescheduleCleanupsSharedWith: 온톨로지를 함께 쓰는 물러난 예정을 데이터셋 단위로 다시 잡고 시도 횟수를 0 으로 되돌린다")
+  void rescheduleCleanups_bringsForwardBackedOffPeer() {
+    runA(() -> repository().record(ontologyA, 7711L)); // 공유하지 않는 온톨로지 — 번호가 더 작아 대표 행이다
+    runA(() -> repository().record(ontologyA2, 7711L));
+    runA(() -> repository().record(ontologyA2, 7712L));
+    requestCleanup(7711L, NOW);
+    assertThat(claim(NOW)).isPresent();
+    Instant second = NOW.plus(Duration.ofMinutes(1));
+    assertThat(claim(second)).isPresent(); // 이제 2분 뒤로 물러났다
+
+    Instant deleted = second.plusSeconds(10);
+    assertThat(reschedule(deleted, 7712L)).isEqualTo(2);
+
+    assertThat(claim(deleted))
+        .contains(new GraphCleanupTarget(7711L, List.of(ontologyA, ontologyA2), List.of()));
+    // 횟수가 남아 있었다면 4분 뒤로 밀린다.
+    assertThat(claim(deleted.plus(Duration.ofMinutes(1)))).isPresent();
+  }
+
+  @Test
+  @DisplayName("rescheduleCleanupsSharedWith: 아직 시도하지 않은 예정(임대 대기)·다른 온톨로지·살아 있는 것·다른 테넌트는 그대로 둔다")
+  void rescheduleCleanups_leavesOthersAlone() {
+    runA(() -> repository().record(ontologyA, 7721L)); // 임대 대기
+    runA(() -> repository().record(ontologyA, 7722L)); // 살아 있음
+    runA(() -> repository().record(ontologyA, 7723L)); // 지금 지우는 것
+    runA(() -> repository().record(ontologyA2, 7724L)); // 다른 온톨로지에서 물러남
+    fx.insertGraphSource(tenantB, ontologyB, 7723L);
+    fx.insertGraphSource(tenantB, ontologyB, 7725L); // 다른 테넌트에서 물러남
+    requestCleanup(7724L, NOW);
+    assertThat(claim(NOW)).isPresent();
+    inB(() -> repository().requestCleanup(7725L, NOW));
+    assertThat(inB(() -> repository().claimDueCleanup(NOW))).isPresent();
+    requestCleanup(7721L, NOW.plusSeconds(180));
+
+    assertThat(reschedule(NOW.plusSeconds(10), 7723L)).isZero();
+    assertThat(claim(NOW.plusSeconds(10))).isEmpty();
+    assertThat(inB(() -> repository().claimDueCleanup(NOW.plusSeconds(10)))).isEmpty();
+
+    assertThat(reschedule(NOW)).isZero();
+  }
+
+  @Test
+  @DisplayName("rescheduleCleanupsSharedWith: 더 이른 예정도 준 시각으로 맞춘다 — 방금 지운 것보다 먼저 돌아 실패하지 않게")
+  void rescheduleCleanups_postponesEarlierRetry() {
+    runA(() -> repository().record(ontologyA, 7731L));
+    runA(() -> repository().record(ontologyA, 7732L));
+    requestCleanup(7731L, NOW);
+    assertThat(claim(NOW)).isPresent(); // 1분 뒤로 물러났다
+    Instant lease = NOW.plusSeconds(180);
+    requestCleanup(7732L, lease);
+
+    assertThat(reschedule(lease.plusMillis(1), 7732L)).isEqualTo(1);
+
+    assertThat(claim(lease.minusMillis(1))).isEmpty();
+    assertThat(claim(lease.plusMillis(1)).map(GraphCleanupTarget::datasetId)).contains(7732L);
+    assertThat(claim(lease.plusMillis(1)).map(GraphCleanupTarget::datasetId)).contains(7731L);
+  }
+
+  private int reschedule(Instant dueAt, Long... deletedIds) {
+    return inA(() -> repository().rescheduleCleanupsSharedWith(List.of(deletedIds), dueAt));
+  }
+
+  @Test
   @DisplayName("claimDueCleanup: 예정 뒤에 늦게 끼어든(예정 없는) 작은 번호 행이 있어도 집힌다")
   void claimDueCleanup_ignoresLateRowWithoutSchedule() {
     runA(() -> repository().record(ontologyA2, 7702L));

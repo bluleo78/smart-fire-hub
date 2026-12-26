@@ -80,6 +80,19 @@ public class MyBatisGraphOntologySourceRepository implements GraphOntologySource
     return mapper.requestCleanup(datasetId, utc(dueAt));
   }
 
+  /** 잠근 뒤의 값으로 다시 잡을 것을 고른다 — 잠글 때 거르지 않는 까닭은 XML 주석 참조. */
+  @Override
+  public int rescheduleCleanupsSharedWith(List<Long> deletedDatasetIds, Instant dueAt) {
+    if (deletedDatasetIds.isEmpty()) {
+      return 0;
+    }
+    List<Long> locked =
+        mapper.selectSharedCleanupForUpdate(InChunks.of(deletedDatasetIds)).stream()
+            .distinct()
+            .toList();
+    return locked.isEmpty() ? 0 : mapper.rescheduleTriedCleanup(InChunks.of(locked), utc(dueAt));
+  }
+
   /** 대표 행 하나를 잠근 뒤 같은 데이터셋의 예정 행을 함께 미룬다 — 후보를 고르는 까닭은 XML 주석 참조. */
   @Override
   public Optional<GraphCleanupTarget> claimDueCleanup(Instant now) {

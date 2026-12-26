@@ -68,6 +68,30 @@
   </update>
 
   <!--
+    잠그는 순서는 (데이터셋, 온톨로지) — 집는 쪽도 데이터셋마다 온톨로지 번호가 가장 작은 예정 행부터 잠그므로 엇갈리지 않는다.
+    시각·횟수로는 거르지 않는다: 지금 집히는 중인 데이터셋은 옛 값으로 보여, 걸러 버리면 물러난 뒤에도 다시 잡히지 않는다.
+    공유하지 않는 온톨로지의 행도 잠근다 — 한 데이터셋의 예정 행은 늘 같은 시각·횟수여야 한다.
+  -->
+  <select id="selectSharedCleanupForUpdate" resultType="java.lang.Long" flushCache="true">
+    SELECT gos.dataset_id FROM graph_ontology_source gos
+     WHERE gos.cleanup_due_at IS NOT NULL
+       AND NOT <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="gos.dataset_id"/></include>
+       AND gos.dataset_id IN (SELECT peer.dataset_id FROM graph_ontology_source peer
+                               WHERE peer.cleanup_due_at IS NOT NULL
+                                 AND peer.ontology_id IN (SELECT mine.ontology_id FROM graph_ontology_source mine
+                                                           WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="mine.dataset_id"/></include>))
+     ORDER BY gos.dataset_id, gos.ontology_id
+     FOR UPDATE
+  </select>
+
+  <update id="rescheduleTriedCleanup">
+    UPDATE graph_ontology_source
+       SET cleanup_due_at = #{dueAt}, cleanup_attempts = 0
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="dataset_id"/></include>
+       AND cleanup_due_at IS NOT NULL AND cleanup_attempts &gt; 0
+  </update>
+
+  <!--
     집을 후보는 데이터셋마다 "예정 있는 행 중 ontology_id 가 가장 작은 것" 하나다 — 한 데이터셋의 행들을 두 서버가 나눠 쥐고 서로의 행을
     고치다 교착하지 않게. 예정 있는 행으로 좁혀 보는 이유: 늦게 끼어든 예정 없는 행이 그 데이터셋을 영영 가리지 않게.
   -->

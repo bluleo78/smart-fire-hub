@@ -46,6 +46,17 @@ public interface GraphOntologySourceMapper {
   /** 이 데이터셋의 출처 행 전부에 정리 예정을 적고 시도 횟수를 0 으로 둔다. 바뀐 행 수. */
   int requestCleanup(@Param("datasetId") long datasetId, @Param("dueAt") OffsetDateTime dueAt);
 
+  /**
+   * 주어진 데이터셋들과 온톨로지를 함께 쓰는, 정리 예정 데이터셋의 예정 행 전부를 (데이터셋, 온톨로지) 순으로 잠그고 데이터셋 id 를 행마다 돌려준다.
+   *
+   * @param chunks {@code InChunks.of(지운 데이터셋 id)}
+   */
+  List<Long> selectSharedCleanupForUpdate(@Param("chunks") List<List<Long>> chunks);
+
+  /** 잠근 데이터셋 중 한 번 이상 시도한 예정을 dueAt 으로 다시 잡고 횟수를 0 으로 둔다. 바뀐 행 수. */
+  int rescheduleTriedCleanup(
+      @Param("chunks") List<List<Long>> chunks, @Param("dueAt") OffsetDateTime dueAt);
+
   /** 때가 된 데이터셋의 대표 행을 잠근다. 행 제한은 PG 는 LIMIT, Tibero 는 {@code rowBounds} 다. */
   List<DueCleanupRow> selectDueCleanupForUpdate(
       @Param("now") OffsetDateTime now, RowBounds rowBounds);

@@ -31,10 +31,13 @@ import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.support.DatasetLinkTestSupport;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.OntologyTestSupport;
+import com.smartfirehub.support.PausedTransactionRace;
 import com.smartfirehub.support.TestUsers;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -46,6 +49,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 /** 삭제한 표 데이터셋의 그래프 정리(WD-2041) — 실제 DB 로 돌리고 ai-agent 는 WireMock 이 흉내 낸다. */
@@ -65,6 +70,7 @@ class DeletedDatasetGraphCleanerTest extends IntegrationTestBase {
   @Autowired private ClearanceResolver clearanceResolver;
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder encoder;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private Long userId;
   private final List<Long> ontologyIds = new ArrayList<>();
@@ -153,6 +159,64 @@ class DeletedDatasetGraphCleanerTest extends IntegrationTestBase {
     assertThat(body.get("datasetId").asLong()).isEqualTo(first);
     assertThat(body.get("deletedDatasetIds").size()).isEqualTo(1);
     assertThat(body.get("deletedDatasetIds").get(0).asLong()).isEqualTo(second);
+  }
+
+  @Test
+  void 함께_쓰던_표를_나중에_지우면_먼저_지운_표의_정리도_기다리지_않고_다시_한다() {
+    long ontology = ontology("WD-2041 시차 삭제");
+    long first = dataset();
+    long second = dataset();
+    record(ontology, first);
+    record(ontology, second);
+    delete(first);
+    answer(result(ontology, false));
+    assertThat(cleaner.cleanOne(DEFAULT_TEST_TENANT_ID)).isTrue();
+    assertThat(cleaner.cleanOne(DEFAULT_TEST_TENANT_ID)).isFalse(); // 물러나 있다
+
+    delete(second);
+    answer(result(ontology, true));
+
+    assertThat(cleaner.cleanOne(DEFAULT_TEST_TENANT_ID)).isTrue();
+    assertThat(cleaner.cleanOne(DEFAULT_TEST_TENANT_ID)).isTrue();
+    assertThat(canRead(ontology)).isTrue();
+  }
+
+  @Test
+  void 먼저_지운_표를_집는_중에_삭제해도_교착_없이_기다렸다가_바로_다시_하게_한다() throws Exception {
+    long firstOntology = ontology("WD-2041 집는 중 1");
+    long secondOntology = ontology("WD-2041 집는 중 2");
+    long first = dataset();
+    long second = dataset();
+    record(firstOntology, first);
+    record(secondOntology, first);
+    record(secondOntology, second);
+    delete(first);
+    AtomicBoolean claimed = new AtomicBoolean();
+
+    // 집은 채 커밋하지 않는다 — 그동안 삭제 쪽에는 first 의 옛 예정(이미 때가 된 것)이 보인다.
+    var outcome =
+        PausedTransactionRace.run(
+            new TransactionTemplate(transactionManager),
+            DEFAULT_TEST_TENANT_ID,
+            () -> claimed.set(sources.claimDueCleanup(Instant.now()).isPresent()),
+            () -> {
+              datasetService.deleteDataset(second);
+              return true;
+            });
+
+    assertThat(claimed).isTrue();
+    assertThat(outcome.secondBlocked()).isTrue(); // 삭제가 first 의 행 잠금을 기다렸다
+    assertThat(outcome.secondError()).isNull();
+    datasetIds.remove(second);
+
+    // 다시 잡혔으면 둘 다 바로 집힌다 — 아니면 first 는 1분 뒤에야 집힌다.
+    List<Long> due = new ArrayList<>();
+    for (int i = 0; i < 2; i++) {
+      sources
+          .claimDueCleanup(Instant.now().plusMillis(10))
+          .ifPresent(target -> due.add(target.datasetId()));
+    }
+    assertThat(due).containsExactly(second, first);
   }
 
   @Test

@@ -57,6 +57,7 @@ import com.smartfirehub.securitylevel.service.DatasetSecurityService;
 import com.smartfirehub.user.repository.UserRepository;
 import com.smartfirehub.vectorstore.ChunkVectorIndex;
 import com.smartfirehub.vectorstore.DatasetVectorIndex;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -925,9 +926,12 @@ public class DatasetService {
       }
       dataTableService.lockTenantGrantSyncForDdl();
     }
+    Map<Long, Instant> graphCleanups = new LinkedHashMap<>();
     for (DatasetResponse dataset : datasets) {
-      deleteRowLockedDataset(dataset, syncTiming);
+      deleteRowLockedDataset(dataset, syncTiming, graphCleanups);
     }
+    // WD-2041: 지운 표와 노드를 함께 쓰던, 먼저 지운 데이터셋의 그래프 정리를 바로 다시 하게 한다. 남의 출처 행을 잠그므로 마지막에 한 번만 한다.
+    tableGraphSync.retrySharedCleanups(graphCleanups);
   }
 
   /**
@@ -947,8 +951,10 @@ public class DatasetService {
    *
    * @param syncTiming {@link TenantSyncLockTiming#BEFORE_EACH_DROP} 이면 테이블 DROP 직전에 동기화 잠금을 잡는다 —
    *     일괄 삭제는 이미 잡았다
+   * @param graphCleanups 그래프 정리를 잡았으면 이 데이터셋의 정리 시각을 더한다(WD-2041)
    */
-  private void deleteRowLockedDataset(DatasetResponse dataset, TenantSyncLockTiming syncTiming) {
+  private void deleteRowLockedDataset(
+      DatasetResponse dataset, TenantSyncLockTiming syncTiming, Map<Long, Instant> graphCleanups) {
     Long id = dataset.id();
 
     // DOCUMENT/FILE 데이터셋은 생성 시 동적 테이블을 만든 적이 없으므로 DROP 을 시도하지 않는다.
@@ -990,7 +996,7 @@ public class DatasetService {
     // 앞인 까닭: 반영 작업 행(CASCADE 로 사라진다)이 아직 있어야 도는 중인지 알 수 있고, 그 행 잠금은 CASCADE 가 잡던 것과 같은 자리라 잠금
     // 순서(데이터셋 행 → 작업 행)가 바뀌지 않는다. 문서·파일 데이터셋의 출처는 정리하지 않는다.
     if (isTableBacked(dataset.storageType())) {
-      tableGraphSync.requestCleanupOnDelete(id);
+      tableGraphSync.requestCleanupOnDelete(id).ifPresent(dueAt -> graphCleanups.put(id, dueAt));
     }
     // WD-2043: 이 테이블을 읽던 파이프라인 SQL 을 뒤에도 등급으로 판정할 수 있게, 행을 지우기 전에 이름·등급을 남긴다. TEMP 는 러너의
     // 작업 테이블이라, DOCUMENT/FILE 은 SQL 로 읽는 테이블이 없어 남기지 않는다.

@@ -161,6 +161,48 @@ public class JooqGraphOntologySourceRepository implements GraphOntologySourceRep
   }
 
   @Override
+  public int rescheduleCleanupsSharedWith(List<Long> deletedDatasetIds, Instant dueAt) {
+    if (deletedDatasetIds.isEmpty()) {
+      return 0;
+    }
+    // 시각·횟수로는 거르지 않고 잠근다 — 지금 집히는 중인 데이터셋은 옛 값으로 보여, 걸러 버리면 물러난 뒤에도 다시 잡히지 않는다.
+    // 공유하지 않는 온톨로지의 행도 잠근다 — 한 데이터셋의 예정 행은 늘 같은 시각·횟수여야 한다.
+    List<Long> locked =
+        dsl
+            .select(GOS_DATASET_ID)
+            .from(GOS)
+            .where(GOS_CLEANUP_DUE_AT.isNotNull())
+            .and(GOS_DATASET_ID.notIn(deletedDatasetIds))
+            .and(
+                GOS_DATASET_ID.in(
+                    dsl.select(GOS_DATASET_ID)
+                        .from(GOS)
+                        .where(GOS_CLEANUP_DUE_AT.isNotNull())
+                        .and(
+                            GOS_ONTOLOGY_ID.in(
+                                dsl.select(GOS_ONTOLOGY_ID)
+                                    .from(GOS)
+                                    .where(GOS_DATASET_ID.in(deletedDatasetIds))))))
+            .orderBy(GOS_DATASET_ID, GOS_ONTOLOGY_ID)
+            .forUpdate()
+            .fetch(GOS_DATASET_ID)
+            .stream()
+            .distinct()
+            .toList();
+    if (locked.isEmpty()) {
+      return 0;
+    }
+    // 잠근 뒤의 값으로 고른다.
+    return dsl.update(GOS)
+        .set(GOS_CLEANUP_DUE_AT, utc(dueAt))
+        .set(GOS_CLEANUP_ATTEMPTS, 0)
+        .where(GOS_DATASET_ID.in(locked))
+        .and(GOS_CLEANUP_DUE_AT.isNotNull())
+        .and(GOS_CLEANUP_ATTEMPTS.gt(0))
+        .execute();
+  }
+
+  @Override
   public Optional<GraphCleanupTarget> claimDueCleanup(Instant now) {
     // 한 데이터셋의 행들을 두 서버가 나눠 쥐면 서로의 행을 고치다 교착한다. 그래서 "예정 있는 행 중 ontology_id 가 가장 작은 것"
     // 하나만 후보로 잠근다. 예정 있는 행으로 좁혀 보는 이유: 늦게 끼어든 예정 없는 행이 그 데이터셋을 영영 가리지 않게.
