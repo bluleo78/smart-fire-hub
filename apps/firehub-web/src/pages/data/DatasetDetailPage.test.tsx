@@ -1253,12 +1253,37 @@ describe('데이터셋 상세 — 차트/쿼리 단축 액션 (#98, WD-76)', () 
     expect(params(location()).get('sql')).toBe('SELECT * FROM `test_dataset` LIMIT 100');
   });
 
-  it('PG(dialect 없음): 기존 SQL 문자열을 그대로 유지한다', async () => {
+  it('PG(dialect 없음): 테이블명을 큰따옴표로 감싼 SQL 로 prefill 한다 (WD-2130)', async () => {
     const { user, location } = renderDetail();
     await waitForHeading();
     await user.click(screen.getByRole('button', { name: '쿼리 작성' }));
     await waitFor(() => expect(location()).toMatch(/\/analytics\/queries\/new\?datasetId=1&sql=/));
-    expect(params(location()).get('sql')).toBe('SELECT * FROM test_dataset LIMIT 100');
+    expect(params(location()).get('sql')).toBe('SELECT * FROM "test_dataset" LIMIT 100');
+  });
+
+  it('MySQL: 스키마 조회가 500 이어도 저장소 종류를 보고 백틱 SQL 로 prefill 한다 (WD-2130)', async () => {
+    const { user, location } = renderDetail({
+      handlers: [
+        http.get(API + '/analytics/queries/schema', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 })),
+        http.get(API + '/data-store/capabilities', () =>
+          HttpResponse.json({ backend: 'MYSQL', geometry: false, rowSearch: true, maxVarcharLength: 4000, defaultVarcharLength: 255 }),
+        ),
+      ],
+    });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '쿼리 작성' }));
+    await waitFor(() => expect(location()).toMatch(/\/analytics\/queries\/new\?datasetId=1&sql=/));
+    expect(params(location()).get('sql')).toBe('SELECT * FROM `test_dataset` LIMIT 100');
+  });
+
+  it('스키마 조회가 500 이어도 「차트 만들기」는 같은 PG 인용 SQL 로 prefill 한다 (WD-2130)', async () => {
+    const { user, location } = renderDetail({
+      handlers: [http.get(API + '/analytics/queries/schema', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }))],
+    });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '차트 만들기' }));
+    await waitFor(() => expect(location()).toMatch(/\/analytics\/charts\/new\?queryId=adhoc/));
+    expect(params(location()).get('sql')).toBe('SELECT * FROM "test_dataset" LIMIT 100');
   });
 });
 

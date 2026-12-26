@@ -47,14 +47,23 @@ describe('MySQL 방언 (WD-1513)', () => {
   });
 });
 
-describe('PG·Tibero 는 기존 결과 그대로 (WD-76)', () => {
+describe('PG·Tibero 방언 (WD-76)', () => {
   const tibero = { dialect: 'TIBERO' as const, schema: 'genia_t5' };
 
   it('PG', () => {
     expect(tableReference(table, {})).toBe('"sales"');
     expect(columnReference('amount')).toBe('"amount"');
-    expect(previewQuery('sales')).toBe('SELECT * FROM sales LIMIT 100');
+    expect(previewQuery('sales')).toBe('SELECT * FROM "sales" LIMIT 100');
     expect(generateSnippets(table, {})[0].sql).toBe('SELECT *\nFROM "sales"\nLIMIT 100');
+  });
+
+  it.each(['user', 'order', 'select'])('PG previewQuery 는 예약어 테이블명 %s 도 따옴표로 감싼다 (WD-2130)', (name) => {
+    expect(previewQuery(name)).toBe(`SELECT * FROM "${name}" LIMIT 100`);
+    expect(previewQuery(name, { dialect: 'POSTGRESQL' })).toBe(`SELECT * FROM "${name}" LIMIT 100`);
+  });
+
+  it('PG previewQuery 는 이름 안의 큰따옴표를 두 번 쓴다', () => {
+    expect(previewQuery('a"b')).toBe('SELECT * FROM "a""b" LIMIT 100');
   });
 
   it('Tibero', () => {
