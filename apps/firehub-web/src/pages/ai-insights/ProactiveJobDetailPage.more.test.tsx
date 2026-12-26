@@ -1041,9 +1041,140 @@ describe('작업 상세 — 편집 모니터링 탭 메트릭', () => {
     expect(interval).toHaveValue('-');
     expect(interval).toHaveAttribute('aria-invalid', 'true');
     expect(dialog.getAllByText('정수를 입력하세요')).toHaveLength(1);
+    // 60초 미만도 칸에 오류와 이유가 이어진다(WD-2097)
+    await user.clear(interval);
+    await user.type(interval, '30');
+    expect(interval).toHaveAttribute('aria-invalid', 'true');
+    expect(interval).toHaveAccessibleDescription('최소 60초 이상이어야 합니다');
     await user.clear(interval);
     await user.type(interval, '90');
     expect(dialog.queryByText('정수를 입력하세요')).not.toBeInTheDocument();
+    expect(interval).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  // 범위(하한) 오류 — 스키마가 저장을 막으므로 화면이 그 이유를 보여야 한다(WD-2097)
+  const RANGE_MESSAGE = '최소 60초 이상이어야 합니다';
+  const FIX_HINT = '모니터링 탭의 숫자 칸 오류를 고치세요';
+  const putOk = () => captureRequests('put', '/proactive/jobs/1', () => HttpResponse.json({ updatedAt: '2026-12-12T00:00:00' }));
+
+  /** 메트릭 둘(활성 사용자 수·데이터셋 수), 쿨다운 45 인 이상 탐지 작업 — 첫 메트릭의 폴링 주기만 바꿔 쓴다 */
+  const rangeJob = (firstInterval = 300) =>
+    createJob({
+      id: 1,
+      triggerType: 'ANOMALY',
+      config: {
+        channels: [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }],
+        anomaly: {
+          enabled: true,
+          metrics: [
+            { id: 'm-1', name: '활성 사용자 수', source: 'system', metricKey: 'active_user_count', pollingInterval: firstInterval },
+            { id: 'm-2', name: '데이터셋 수', source: 'system', metricKey: 'dataset_count', pollingInterval: 300 },
+          ],
+          sensitivity: 'medium',
+          cooldownMinutes: 45,
+        },
+      },
+    });
+
+  /** 작업을 열어 편집을 시작하고 모니터링 탭으로 간다 */
+  async function openMonitoringEdit(job: ReturnType<typeof createJob>, put: ReturnType<typeof putOk>) {
+    const view = renderDetail({ job, handlers: [put.handler] });
+    await enterEdit(view.user);
+    await view.user.click(screen.getByRole('tab', { name: /모니터링/ }));
+    await waitFor(() => expect(document.getElementById('cooldown')).not.toBeNull());
+    return view;
+  }
+
+  const intervals = () => screen.getAllByLabelText('폴링 주기', { exact: true });
+  const save = () => screen.getByRole('button', { name: '저장' });
+
+  it('폴링 주기가 60초 미만이면 그 행에만 문구가 보이고 저장이 막히며, 60 으로 고치면 저장된다 (WD-2097)', async () => {
+    const put = putOk();
+    const { user } = await openMonitoringEdit(rangeJob(), put);
+
+    await user.clear(intervals()[0]);
+    await user.type(intervals()[0], '30');
+    expect(screen.getAllByText(RANGE_MESSAGE)).toHaveLength(1);
+    expect(intervals()[0]).toHaveAttribute('aria-invalid', 'true');
+    expect(intervals()[0]).toHaveAccessibleDescription(RANGE_MESSAGE);
+    expect(intervals()[1]).not.toHaveAttribute('aria-invalid');
+    expect(save()).toBeDisabled();
+    expect(save()).toHaveAccessibleDescription(FIX_HINT);
+
+    // 칸이 보이지 않는 개요 탭에서도 저장이 막힌 이유가 남는다
+    await user.click(screen.getByRole('tab', { name: '개요' }));
+    expect(save()).toBeDisabled();
+    expect(save()).toHaveAccessibleDescription(FIX_HINT);
+    await expectNoRequest(put.calls);
+    await user.click(screen.getByRole('tab', { name: /모니터링/ }));
+
+    // 하한 값 60 은 오류가 아니다
+    await user.clear(intervals()[0]);
+    await user.type(intervals()[0], '60');
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.queryByText(RANGE_MESSAGE)).not.toBeInTheDocument();
+    expect(screen.queryByText(FIX_HINT)).not.toBeInTheDocument();
+    await user.click(save());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ config: { anomaly: { metrics: [{ id: 'm-1', pollingInterval: 60 }, { id: 'm-2', pollingInterval: 300 }] } } });
+  });
+
+  it('저장돼 있던 60초 미만 폴링 주기는 편집을 열면 바로 문구가 보인다 (WD-2097)', async () => {
+    const put = putOk();
+    const { user } = await openMonitoringEdit(rangeJob(30), put);
+
+    expect(screen.getAllByText(RANGE_MESSAGE)).toHaveLength(1);
+    expect(intervals()[0]).toHaveAttribute('aria-invalid', 'true');
+    expect(save()).toBeDisabled();
+    expect(save()).toHaveAccessibleDescription(FIX_HINT);
+
+    // 고치면 저장 버튼이 다시 켜지고 고친 값이 실린다
+    await user.clear(intervals()[0]);
+    await user.type(intervals()[0], '90');
+    await waitFor(() => expect(save()).toBeEnabled());
+    await user.click(save());
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ config: { anomaly: { metrics: [{ id: 'm-1', pollingInterval: 90 }, { id: 'm-2' }] } } });
+  });
+
+  it('폴링 주기 오류가 있는 채 이상 탐지를 끄면 켜서 고치라고 알린다 (WD-2097)', async () => {
+    const put = putOk();
+    const { user } = await openMonitoringEdit(rangeJob(), put);
+    await user.clear(intervals()[0]);
+    await user.type(intervals()[0], '30');
+
+    await user.click(screen.getByRole('switch', { name: '이상 탐지' }));
+
+    // 칸이 사라졌으므로 안내가 켜는 것부터 알려야 한다
+    expect(screen.queryByLabelText('폴링 주기', { exact: true })).not.toBeInTheDocument();
+    expect(save()).toBeDisabled();
+    expect(save()).toHaveAccessibleDescription('모니터링 탭에서 이상 탐지를 켜고 숫자 칸 오류를 고치세요');
+    await expectNoRequest(put.calls);
+  });
+
+  it('쿨다운이 1분 미만이면 저장이 막히고 이유가 보이며, 1 로 고치면 저장된다 (WD-2097)', async () => {
+    const put = putOk();
+    const { user } = await openMonitoringEdit(rangeJob(), put);
+    const cooldown = () => document.getElementById('cooldown') as HTMLInputElement;
+
+    await user.clear(cooldown());
+    await user.type(cooldown(), '0');
+    // 칸 자체에도 오류와 이유가 이어져야 화면 낭독기가 읽는다
+    expect(cooldown()).toHaveAttribute('aria-invalid', 'true');
+    expect(cooldown()).toHaveAccessibleDescription('최소 1분 이상이어야 합니다');
+    expect(save()).toBeDisabled();
+    expect(save()).toHaveAccessibleDescription(FIX_HINT);
+
+    await user.clear(cooldown());
+    await user.type(cooldown(), '1');
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(cooldown()).not.toHaveAttribute('aria-invalid', 'true');
+    expect(screen.queryByText(FIX_HINT)).not.toBeInTheDocument();
+    await user.click(save());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ config: { anomaly: { cooldownMinutes: 1 } } });
   });
 });
 
