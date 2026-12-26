@@ -69,11 +69,13 @@ export function DatasetTypeModal({ open, onOpenChange, onSelect }: DatasetTypeMo
         </DialogHeader>
 
         {step === 1 ? (
-          <div className="grid grid-cols-3 gap-4 py-2">
+          // WD-2135: break-keep 으로 한글이 낱말 중간(「데이/터」)에서 끊기지 않게 하고, 3열에 글 폭이 남도록 좌우 여백을 줄인다.
+          // 휴대폰 폭(sm 미만)은 3열이 너무 좁아 카드를 세로로 쌓는다.
+          <div className="grid grid-cols-1 gap-4 py-2 break-keep sm:grid-cols-3">
             <button
               type="button"
               onClick={() => handleStorage('TABLE')}
-              className="flex flex-col items-center gap-2 rounded-lg border-2 border-border p-6 text-center transition-colors hover:border-primary hover:bg-accent"
+              className="flex flex-col items-center gap-2 rounded-lg border-2 border-border px-3 py-4 text-center transition-colors sm:py-6 hover:border-primary hover:bg-accent"
             >
               <Database className="h-8 w-8 text-primary" />
               <span className="font-semibold">테이블</span>
@@ -82,7 +84,7 @@ export function DatasetTypeModal({ open, onOpenChange, onSelect }: DatasetTypeMo
             <button
               type="button"
               onClick={() => handleStorage('DOCUMENT')}
-              className="flex flex-col items-center gap-2 rounded-lg border-2 border-border p-6 text-center transition-colors hover:border-primary hover:bg-accent"
+              className="flex flex-col items-center gap-2 rounded-lg border-2 border-border px-3 py-4 text-center transition-colors sm:py-6 hover:border-primary hover:bg-accent"
             >
               <FileText className="h-8 w-8 text-primary" />
               <span className="font-semibold">문서</span>
@@ -91,7 +93,7 @@ export function DatasetTypeModal({ open, onOpenChange, onSelect }: DatasetTypeMo
             <button
               type="button"
               onClick={() => handleStorage('FILE')}
-              className="flex flex-col items-center gap-2 rounded-lg border-2 border-border p-6 text-center transition-colors hover:border-primary hover:bg-accent"
+              className="flex flex-col items-center gap-2 rounded-lg border-2 border-border px-3 py-4 text-center transition-colors sm:py-6 hover:border-primary hover:bg-accent"
             >
               <Boxes className="h-8 w-8 text-primary" />
               <span className="font-semibold">파일</span>

@@ -4,6 +4,7 @@ import { createDatasetDetail } from '../../factories/dataset.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetMocks } from '../../fixtures/dataset.fixture';
+import { expectWrapped } from '../../fixtures/long-name-layout';
 
 // 생성·수정·삭제 진입점은 권한이 있을 때만 보인다(WD-144) — 기본 인증 fixture 는 권한이 비어 있으므로 쓰기 흐름을 검증하는 이 spec 은
 // 데이터셋 쓰기 권한(dataset:write·dataset:delete 포함)을 준다. 조회 전용 노출은 dataset-list-permissions.spec.ts 가 검증한다.
@@ -24,7 +25,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
  * WD-1436: 모달 단계 시험(문서 경로 이동·2단계 아이콘 WD-881·단계별 설명 WD-1368·다시 열면 1단계 WD-1379)은
  * vitest(src/pages/data/DatasetListPage.test.tsx)로, 문서 유형 생성 폼(테이블명·컬럼 숨김·payload)은 DatasetCreatePage.test.tsx 로 옮겼다.
  * 여기에는 목록 → 모달 → 생성 폼 → 상세까지 이어지는 흐름(@flow)과, 닫힘 애니메이션 동안 제목이 1단계 문구로 비치지 않는 것(@platform —
- * happy-dom 은 CSS 애니메이션이 없어 닫힘 중 제목을 볼 수 없다)만 남긴다.
+ * happy-dom 은 CSS 애니메이션이 없어 닫힘 중 제목을 볼 수 없다), 유형 카드의 줄바꿈·반응형 배치(@layout, WD-2135)만 남긴다.
  */
 test.describe('데이터셋 생성 — 2단계 유형 선택 모달 플로우', () => {
   test(
@@ -168,4 +169,68 @@ test.describe('데이터셋 생성 — 2단계 유형 선택 모달 플로우', 
     expect(titles).toContain('출처를 선택하세요');
     expect(titles).not.toContain('어떤 데이터셋을 만드시나요?');
   });
+
+  // WD-2135: 유형 카드 글이 낱말 중간(「데이/터」)에서 끊기지 않고, 휴대폰 폭에서는 카드가 세로로 쌓인다.
+  // 실제 줄바꿈·배치는 happy-dom 이 재지 못해 @layout E2E 로 둔다. 640px 은 3열로 바뀌는 sm 경계, 320px 은 가장 좁은 화면이다.
+  for (const width of [1440, 640, 390, 320]) {
+    test(`${width}px 에서 유형 카드 글이 낱말 중간에서 끊기지 않는다 (WD-2135)`, { tag: '@layout' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await setupDatasetMocks(page);
+      await page.goto('/data/datasets');
+      await page.getByRole('button', { name: '새 데이터셋' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText('어떤 데이터셋을 만드시나요?')).toBeVisible();
+      // 열림 애니메이션(확대)이 끝난 뒤에 좌표를 잰다
+      await dialog.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+
+      const cards = [/^테이블/, /^문서/, /^파일/].map((name) => dialog.getByRole('button', { name }));
+      const measured = [];
+      for (const card of cards) {
+        measured.push(
+          await card.evaluate((el) => {
+            // 공백으로 나눈 낱말마다 차지하는 줄(서로 다른 top) 수를 세어, 두 줄 이상에 걸친 낱말을 모은다
+            const brokenWords: string[] = [];
+            let checkedWordCount = 0;
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              for (const match of (node.textContent ?? '').matchAll(/\S+/g)) {
+                const range = document.createRange();
+                range.setStart(node, match.index);
+                range.setEnd(node, match.index + match[0].length);
+                const tops = new Set(Array.from(range.getClientRects(), (r) => Math.round(r.top)));
+                checkedWordCount += 1;
+                if (tops.size > 1) brokenWords.push(match[0]);
+              }
+            }
+            // 설명(두 번째 span)이 몇 줄로 그려졌는지
+            const description = document.createRange();
+            description.selectNodeContents(el.querySelectorAll('span')[1]);
+            const descriptionLines = new Set(Array.from(description.getClientRects(), (r) => Math.round(r.top))).size;
+            const { x, y, height } = el.getBoundingClientRect();
+            return { brokenWords, checkedWordCount, descriptionLines, x, y, bottom: y + height };
+          }),
+        );
+      }
+
+      expect(measured.flatMap((m) => m.brokenWords)).toEqual([]);
+      // 어느 카드든 설명까지 읽지 못한 채(제목 한 낱말만) 통과하지 않게
+      for (const m of measured) expect(m.checkedWordCount).toBeGreaterThan(1);
+      // 창이 가로로 넘치지 않는다
+      await expectWrapped(dialog);
+
+      const [first, second, third] = measured;
+      if (width >= 640) {
+        // 가로 3열: 윗변이 같고 설명은 두 줄
+        expect([second.y, third.y]).toEqual([first.y, first.y]);
+        expect(measured.map((m) => m.descriptionLines)).toEqual([2, 2, 2]);
+      } else {
+        // 세로로 쌓임: 왼변이 같고 앞 카드 아래에 놓인다
+        expect([second.x, third.x]).toEqual([first.x, first.x]);
+        expect(second.y).toBeGreaterThanOrEqual(first.bottom);
+        expect(third.y).toBeGreaterThanOrEqual(second.bottom);
+      }
+    });
+  }
 });
