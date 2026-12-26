@@ -52,6 +52,15 @@ class SqlValidatorTest {
         .doesNotThrowAnyException();
   }
 
+  /** AI 에이전트 지침(data-analyst/rules.md)이 가르치는 한국 시간·UTC 기준 기간 조건이 통과한다(WD-2066). */
+  @Test
+  void allows_seoulPeriodConditions() {
+    validator.validate(
+        "SELECT * FROM data.t WHERE d >= (NOW() AT TIME ZONE 'Asia/Seoul') - INTERVAL '12 months'"
+            + " AND d < (NOW() AT TIME ZONE 'Asia/Seoul')::DATE"
+            + " AND created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 days'");
+  }
+
   @Test
   void allows_insert_select_within_data_schema() {
     assertThatCode(() -> validator.validate("INSERT INTO data.t (a, b) SELECT a, b FROM data.s"))

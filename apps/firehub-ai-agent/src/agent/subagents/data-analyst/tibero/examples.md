@@ -62,7 +62,7 @@ SELECT
   TRUNC(incident_date, 'MM')  AS mon,
   COUNT(*)                    AS cnt
 FROM genia_t5.fire_incidents
-WHERE incident_date >= ADD_MONTHS(TRUNC(SYSDATE), -12)
+WHERE incident_date >= ADD_MONTHS(TRUNC(CAST(SYSTIMESTAMP AT TIME ZONE '+09:00' AS DATE)), -12)
 GROUP BY TRUNC(incident_date, 'MM')
 ORDER BY 1
 ```

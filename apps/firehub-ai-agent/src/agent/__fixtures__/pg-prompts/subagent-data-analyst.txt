@@ -272,6 +272,14 @@ JOIN "employee_meta" m ON s.name = m.name
 
 ## 2. EDA SQL 패턴 라이브러리
 
+### 2-0. 기간 조건의 기준 시각 (한국 시간)
+
+수집한 시각은 한국 시간(Asia/Seoul)으로, 시간대 없이 저장돼 있다. DB 의 `NOW()`·`CURRENT_DATE` 는 UTC 라 그대로 비교하면 9시간 어긋난다.
+
+- 데이터의 날짜·시각 컬럼: `(NOW() AT TIME ZONE 'Asia/Seoul') - INTERVAL '30 days'`, 오늘은 `(NOW() AT TIME ZONE 'Asia/Seoul')::DATE`.
+- 시스템이 채우는 `created_at` 은 UTC 다: `(NOW() AT TIME ZONE 'UTC') - INTERVAL '30 days'`. 한국 날짜로 묶거나 보여 줄 때는 `"created_at" + INTERVAL '9 hours'`.
+- 시스템이 채우는 `_updated_at` 은 시간대가 있는 컬럼이다: `NOW() - INTERVAL '30 days'` 와 바로 비교한다. 한국 날짜로 묶거나 보여 줄 때는 `"_updated_at" AT TIME ZONE 'Asia/Seoul'`.
+
 ### 2-1. 기본 통계 (Summary Statistics)
 
 ```sql
@@ -306,7 +314,7 @@ SELECT
   DATE_TRUNC('month', "date_col")  AS month,
   COUNT(*)                          AS cnt
 FROM "table_name"
-WHERE "date_col" >= NOW() - INTERVAL '12 months'
+WHERE "date_col" >= (NOW() AT TIME ZONE 'Asia/Seoul') - INTERVAL '12 months'
 GROUP BY 1
 ORDER BY 1
 ```
@@ -318,7 +326,7 @@ SELECT
   "date_col"::DATE  AS day,
   COUNT(*)           AS cnt
 FROM "table_name"
-WHERE "date_col" >= NOW() - INTERVAL '30 days'
+WHERE "date_col" >= (NOW() AT TIME ZONE 'Asia/Seoul') - INTERVAL '30 days'
 GROUP BY 1
 ORDER BY 1
 ```

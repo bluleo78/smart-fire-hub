@@ -581,7 +581,7 @@ Flyway 는 community edition 이라 **undo 가 없다** — 한번 적용된 마
   - **로컬(`app.executor.enabled=false`) 경로도 같다(R5)**: 스크립트는 슬롯 롤로 실행되고(`DB_URL` 은 `postgresql://슬롯롤:…@host:port/db` libpq URI), stdout JSON 을 **API 가** 실행기와 같은 규칙으로 적재한다 — 출력 지정 PYTHON 도 실패하지 않는다. 바뀐 점:
     - 로컬 REPLACE 에서 stdout 이 JSON 행이 아니면(적재 0행) **원본을 유지**한다(#685 규칙, 실행기 켠 경로와 동일). 예전 로컬 경로는 스크립트 전에 출력을 비워 빈 테이블이 남았다.
     - 비정상 종료 문구는 `Python 실행 실패(exit code N): <출력>`, 적재 실패 문구는 실행기 경로와 같은 `Python 실행 실패: Script succeeded but data insert failed: …`.
-    - 알려진 차이(로컬 전용 경로): TIMESTAMP 컬럼에 **오프셋이 붙은 값**(`…+09:00`, `…Z`)은 WD-2066 부터 두 경로 모두 한국 시간(Asia/Seoul) 벽시계로 바꿔 저장해 같다(세션 시간대와 무관). GEOMETRY 는 API 관례(GeoJSON, SRID 4326)라 WKT/EWKT 입력은 두 경로가 다르다.
+    - 알려진 차이(로컬 전용 경로): GEOMETRY 는 API 관례(GeoJSON, SRID 4326)라 WKT/EWKT 입력은 두 경로가 다르다. 시각의 저장 기준은 두 경로가 같다(아래 「수집한 시각의 저장 기준」).
   - 등급 추가는 10개까지(`SECURITY_LEVEL_LIMIT_EXCEEDED` 400).
   - **등급 정의를 바꾸면(추가·이름/정책 수정·삭제·순서 변경) 그 테넌트에서 실행 중인 PYTHON 스텝이 끊긴다**: 커밋 후 재동기화가 새 GRANT 를 커밋하기 전에 슬롯 롤(`pipeline_py_t{id}_s1..s10`) 세션을 소유자 롤(app) 연결로 `pg_terminate_backend` 한다 — 순서 변경·삭제·허용 목록 해제는 같은 슬롯 롤에 더 높은 등급 테이블을 GRANT 하므로, 옛 위치로 슬롯을 받은 스크립트가 다음 쿼리부터 자격 밖 등급을 읽는 것을 막는다. 스텝 오류는 "실행 중 보안 등급 구성이 바뀌어 Python 읽기 연결을 끊었습니다. 다시 실행하세요. — <원래 오류>". 이벤트가 무엇이 바뀌었는지 싣지 않아 이름만 바꿔도 끊는다(드문 관리 작업이라 수용). 데이터셋 하나의 등급 변경은 끊지 않는다(늘어나는 GRANT 는 이미 그 등급 자격이 있는 슬롯에만 가고, 줄어드는 GRANT 는 다음 쿼리부터 막힌다).
     - 런타임 롤 `app_tenant` 는 `pg_signal_backend` 멤버도 슬롯 롤 멤버도 아니라 끊을 수 없다(실측: 격리 DB·Testcontainers). 그래서 소유자 롤 풀로 끊는다 — 사전 점검 2 의 `rolsuper` 가 `f` 이고 `rolcreaterole` 만 `t` 면 PG16 의 CREATEROLE 부여는 INHERIT FALSE 라 app 도 끊지 못한다. 이때 등급 정의 변경 재동기화는 되돌려지고(로그 `PYTHON 슬롯 롤 세션 종료 실패`) 실행 직전·일 1회 동기화가 끊지 않고 반영하게 된다 — 배포 전 `rolsuper = t` 를 확인한다.
@@ -658,6 +658,12 @@ Flyway 는 community edition 이라 **undo 가 없다** — 한번 적용된 마
     AND platform_role_id = (SELECT id FROM platform_role WHERE name = 'SUPER_ADMIN');
   ```
   운영자를 0명으로 만들지 않는다 — 콘솔에 들어갈 계정이 없어진다(V166 은 다시 돌지 않는다).
+
+### 수집한 시각의 저장 기준 = 한국 시간 (WD-2066, 마이그레이션 없음)
+
+- **공통 규칙:** API 호출·Python·AI 분류 단계가 `TIMESTAMP` 컬럼에 넣는 값 중 시간대가 붙은 것(`…+09:00`, `…Z`)은 한국 시간(Asia/Seoul) 벽시계로 바꿔 시간대 없이 저장한다. 시간대가 없는 값은 적힌 그대로다(AI 분류가 숫자(epoch)로 돌려준 시각만 예외로 api 서버 시간대를 따른다). Python 실행기를 켠 경로와 로컬 경로가 같고, JVM·DB 세션 시간대와 무관하다. 데이터셋 행 검색의 시각 필터도 같은 기준으로 비교한다. 시스템 컬럼(`created_at`·`_updated_at`)은 이 규칙의 대상이 아니다.
+- **api·db-executor·executor 를 함께 배포한다.** 변환이 세 앱에 나뉘어 있어, 하나라도 구버전이면 같은 원본 시각이 수집 경로에 따라 9시간 다르게 저장된다. AI 에이전트의 기간 조건 예시도 이 기준이므로 ai-agent 도 같이 올린다.
+- **배포 전후 값이 섞인다.** 이미 저장된 값은 바꾸지 않는다. 배포 전에 시간대 붙은 값을 받은 컬럼은 UTC 벽시계(AI 분류는 시간대만 버린 적힌 시각)라, 추가(APPEND) 방식으로 쌓는 데이터셋은 배포 시점을 경계로 9시간 다른 값이 함께 남는다. 전체를 바꾸는(REPLACE) 단계는 다시 실행하면 맞춰진다. 시각을 돌려받는 AI 분류 단계는 배포 뒤 첫 실행에서 옛 캐시를 쓰지 않고 전부 다시 분류한다(그만큼 AI 사용량이 든다). 추가 방식은 원본을 다시 수집하거나, 배포 전 행만 골라 9시간을 더할지 데이터셋마다 정한다.
 
 ### opencode baseURL 사설망 점검 (이슈 #698)
 

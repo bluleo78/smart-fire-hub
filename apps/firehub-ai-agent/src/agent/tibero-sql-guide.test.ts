@@ -33,6 +33,9 @@ describe('TIBERO_SQL_GUIDE (WD-79)', () => {
     for (const unit of ["'MM'", "'IW'", "'DD'", "'YYYY'"]) expect(TIBERO_SQL_GUIDE).toContain(unit);
     expect(TIBERO_SQL_GUIDE).toContain('ADD_MONTHS(');
     expect(TIBERO_SQL_GUIDE).toContain('SYSDATE');
+    // 수집한 시각은 한국 시간이라, 지금 시각도 서버 시간대에 기대지 않고 한국 시간으로 쓴다(WD-2066).
+    expect(TIBERO_SQL_GUIDE).toContain("CAST(SYSTIMESTAMP AT TIME ZONE '+09:00' AS DATE)");
+    expect(TIBERO_SQL_GUIDE).not.toContain('TRUNC(SYSDATE)');
     // 주 단위는 ISO 주(월요일 시작)임을 밝힌다(실서버 확인).
     expect(TIBERO_SQL_GUIDE).toContain('월요일');
   });

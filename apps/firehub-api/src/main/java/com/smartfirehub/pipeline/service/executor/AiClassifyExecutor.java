@@ -8,17 +8,22 @@ import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.global.json.JsonConversions;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.global.util.StorageTimeZone;
 import com.smartfirehub.global.util.WallClockRows;
 import com.smartfirehub.pipeline.dto.AiClassifyConfig;
 import com.smartfirehub.pipeline.dto.PipelineStepResponse;
 import com.smartfirehub.pipeline.exception.PipelineExecutionCancelledException;
 import com.smartfirehub.pipeline.repository.AiInferenceCacheRepository;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
+import com.smartfirehub.pipeline.service.LocalPythonOutputLoader;
+import com.smartfirehub.pipeline.service.ValueConversion;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
+import java.time.DateTimeException;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -817,6 +822,7 @@ public class AiClassifyExecutor {
    *       캐시가 갈리지 않는 옛 동작도 그대로다(스펙 비목표).
    *   <li>Dedicated: 뒤에 {@code \u001f + 판별자} 를 붙여 해당 테넌트만 1회 미스. 해제하면 옛 해시로 돌아가 옛 캐시가 다시 히트한다(되돌림이
    *       공짜).
+   *   <li>출력에 TIMESTAMP 가 있으면 판별자를 하나 더 붙인다 — 그 단계만 1회 미스(WD-2066).
    * </ul>
    *
    * <p>package-private — 회귀 가드 테스트가 리터럴 해시를 직접 단언한다.
@@ -829,7 +835,12 @@ public class AiClassifyExecutor {
       // 옛 코드와 같은 폴백 — 직렬화 실패 시 프롬프트만 해시한다.
       base = config.prompt();
     }
-    String input = base;
+    // WD-2066: 예전에는 저장된 벽시계 시각에 거짓 +00:00 을 붙여 AI 에 보냈다. 그때 캐시된 답을 쓰면 시간대를 읽는 지금은 9시간 늦게 저장된다 —
+    // 시각을 돌려받는 단계만 옛 캐시를 쓰지 않게 가른다.
+    boolean returnsTimestamp =
+        config.outputColumns() != null
+            && config.outputColumns().stream().anyMatch(c -> isTimestampType(c.type()));
+    String input = returnsTimestamp ? base + "\u001fseoul-time" : base;
     return target
         .cacheDiscriminator()
         .map(d -> sha256Prefix8(input + "\u001f" + d))
@@ -899,14 +910,46 @@ public class AiClassifyExecutor {
     }
   }
 
-  private static String sha256Prefix8(String input) {
+  static String sha256Prefix8(String input) {
     return sha256(input).substring(0, 8);
   }
 
   private static final java.util.regex.Pattern DIGITS_ONLY =
       java.util.regex.Pattern.compile("\\d+");
 
-  /** AI 반환값을 DB 컬럼 타입에 맞는 Java 타입으로 변환 (epoch millis → Timestamp 등) */
+  /** 시각 끝의 UTC 표기({@code Z}·{@code UTC}·{@code GMT}, 대소문자·앞 공백 무시). */
+  private static final java.util.regex.Pattern UTC_SUFFIX =
+      java.util.regex.Pattern.compile(
+          "(?<=\\d)\\s*(?:Z|UTC|GMT)$", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+  /** 시각과 오프셋 사이의 공백({@code 09:00:00 +09:00}). */
+  private static final java.util.regex.Pattern SPACE_BEFORE_OFFSET =
+      java.util.regex.Pattern.compile("(?<=:\\d{2}|\\.\\d{1,9})\\s+(?=[+-]\\d{2}(?::?\\d{2})?$)");
+
+  /**
+   * 시간대가 붙은 시각 문자열({@code …Z}·{@code …+09:00})을 저장값(시간대 없는 Asia/Seoul 벽시계, {@link
+   * StorageTimeZone})으로 바꾼다(WD-2066) — 그대로 넘기면 DB 가 시간대를 버려 9시간 어긋난다. 시간대가 없거나 시각으로 읽을 수 없는 문자열,
+   * 바꾸면 10000년이 되는 값({@code 9999-12-31T23:59:59Z} 같은 「끝 없음」 표시)은 받은 그대로 둔다 — 답이 캐시에 남아 있어 실패시키면 다시
+   * 실행해도 같은 행에서 멈춘다.
+   */
+  private static Object toStoredIfZoned(String value) {
+    String iso = UTC_SUFFIX.matcher(value.strip()).replaceFirst("+00:00");
+    iso = SPACE_BEFORE_OFFSET.matcher(iso).replaceFirst("");
+    try {
+      return LocalPythonOutputLoader.parseIsoDateTime(iso) instanceof OffsetDateTime zoned
+          ? ValueConversion.requireStorableYear(StorageTimeZone.toStored(zoned))
+          : value;
+    } catch (DateTimeException e) {
+      return value;
+    }
+  }
+
+  /** 시각 컬럼인가 — 값 변환과 캐시 갈림({@link #buildPromptHash})이 같은 판정을 쓴다. */
+  private static boolean isTimestampType(String type) {
+    return type != null && type.toUpperCase(Locale.ROOT).contains("TIMESTAMP");
+  }
+
+  /** AI 반환값을 DB 컬럼 타입에 맞는 Java 타입으로 변환 (epoch millis → Timestamp, 시간대 붙은 시각 → 한국 시간 등) */
   private static void coerceRowValues(Map<String, Object> row, Map<String, String> columnTypes) {
     for (Map.Entry<String, String> entry : columnTypes.entrySet()) {
       String col = entry.getKey();
@@ -916,11 +959,13 @@ public class AiClassifyExecutor {
       // 타입명 비교는 로캘 무관(Locale.ROOT, WD-635)
       String type = entry.getValue().toUpperCase(Locale.ROOT);
       try {
-        if (type.contains("TIMESTAMP")) {
+        if (isTimestampType(type)) {
           if (value instanceof Number n) {
             row.put(col, new Timestamp(n.longValue()));
           } else if (value instanceof String s && DIGITS_ONLY.matcher(s).matches()) {
             row.put(col, new Timestamp(Long.parseLong(s)));
+          } else if (value instanceof String s) {
+            row.put(col, toStoredIfZoned(s));
           }
         } else if (type.contains("BOOLEAN")) {
           if (value instanceof String s) {

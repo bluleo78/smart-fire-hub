@@ -30,7 +30,7 @@
 1. 테이블은 스키마로 한정한다: `get_data_schema` 응답의 `schema` 값(예: `GENIA_T5`)을 붙여 `genia_t5.sales` 처럼 쓴다(대소문자는 상관없다). 한정하지 않으면 api 가 400 으로 거부한다("테이블 참조에 스키마가 없습니다: … 처럼 스키마와 함께 써 주세요."). 예외는 상수 조회용 `DUAL` 하나다(`SELECT SYSDATE FROM DUAL`).
 2. 테이블·컬럼 이름에 큰따옴표를 씌우지 않는다: `genia_t5.sales`, `region` 처럼 그대로 쓴다. Tibero 는 따옴표 없는 이름을 대문자로 읽으므로, 소문자 이름을 큰따옴표로 감싸면 다른(없는) 이름이 된다. 테이블 별칭에는 AS 를 붙이지 않는다(`FROM genia_t5.sales s`). 열 별칭은 영문으로 짓고 예약어(DATE·LEVEL·SIZE·USER·COMMENT 등)는 피한다.
 3. 형변환은 `CAST(x AS NUMBER)`·`TO_NUMBER(x)`·`TO_CHAR(d, 'YYYY-MM')`·`TO_DATE` 로 한다. 날짜 상수는 `DATE '2026-01-15'`·`TIMESTAMP '2026-01-15 10:00:00'`. PostgreSQL 식 `::` 형변환은 쓰지 않는다(JDBC-8006 오류).
-4. 날짜 묶기: 월 `TRUNC(d, 'MM')` · 주 `TRUNC(d, 'IW')`(ISO 주, 월요일 시작) · 일 `TRUNC(d, 'DD')` · 년 `TRUNC(d, 'YYYY')`. 기간: `ADD_MONTHS(TRUNC(SYSDATE), -3)`(3개월 전 0시) · `SYSDATE - 7`(7일 전). 부분 추출: `EXTRACT(YEAR FROM d)` · `TO_CHAR(d, 'HH24')`.
+4. 날짜 묶기: 월 `TRUNC(d, 'MM')` · 주 `TRUNC(d, 'IW')`(ISO 주, 월요일 시작) · 일 `TRUNC(d, 'DD')` · 년 `TRUNC(d, 'YYYY')`. 기간: 수집한 시각은 한국 시간으로 저장돼 있으므로 지금 시각도 한국 시간 `CAST(SYSTIMESTAMP AT TIME ZONE '+09:00' AS DATE)` 으로 쓴다 — `ADD_MONTHS(TRUNC(CAST(SYSTIMESTAMP AT TIME ZONE '+09:00' AS DATE)), -3)`(3개월 전 0시) · `CAST(SYSTIMESTAMP AT TIME ZONE '+09:00' AS DATE) - 7`(7일 전). `SYSDATE` 는 DB 서버 시간대라, 시스템이 채우는 `created_at`·`_updated_at` 과 비교할 때만 쓴다. 부분 추출: `EXTRACT(YEAR FROM d)` · `TO_CHAR(d, 'HH24')`.
    - `DATE_TRUNC`·`INTERVAL '1 month'`·`NOW()` 는 쓰지 않는다(`DATE_TRUNC` 는 JDBC-8036 오류).
 5. 상위 N 개: `ORDER BY total DESC FETCH FIRST 10 ROWS ONLY`. 대안은 `SELECT * FROM (SELECT … ORDER BY total DESC) WHERE ROWNUM <= 10`. `LIMIT` 은 쓰지 않는다. 결과 행 수는 api 가 자동으로 제한하므로(`maxRows`) 집계 결과에 행 제한을 따로 붙일 필요는 없다.
 6. 대소문자 무시 검색은 `UPPER(name) LIKE UPPER('%seo%')`, 문자열 연결은 `'a' || 'b'`. `ILIKE` 는 쓰지 않는다.

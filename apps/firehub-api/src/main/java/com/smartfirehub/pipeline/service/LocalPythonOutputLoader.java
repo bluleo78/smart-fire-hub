@@ -557,9 +557,9 @@ public class LocalPythonOutputLoader {
   /**
    * Python 3.12 datetime.fromisoformat — 날짜(위와 같은 형식) + 선택적 [구분자 한 글자 + 시각[.분수] + 오프셋]. 분수는 6자리 넘으면
    * 잘린다. 오프셋이 있으면 {@link OffsetDateTime}({@link #applyTypeConversion} 이 KST 벽시계로 바꾼다), 없으면 {@link
-   * LocalDateTime}.
+   * LocalDateTime}. AI 분류 적재도 이 해석을 쓴다.
    */
-  static Object parseIsoDateTime(String s) {
+  public static Object parseIsoDateTime(String s) {
     int dateLen;
     if (s.length() >= 10 && s.substring(0, 10).matches("\\d{4}-\\d{2}-\\d{2}")) {
       dateLen = 10;
