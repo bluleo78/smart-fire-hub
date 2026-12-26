@@ -4,10 +4,11 @@
  * 완료됐지만 전달된 채널이 하나도 없고 사유(errorMessage)가 있는 실행은 「전달 채널」 칸에 주황 「보내지 못함」 뱃지를 보인다.
  * 상태 칸은 「완료」(초록) 그대로다. 채널이 있는 실행·실패·건너뜀은 지금과 같아야 한다.
  */
-import { act, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { readListPosition } from '@/lib/list-position';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
 
@@ -122,5 +123,52 @@ describe('JobExecutionsTab 시작 전 실행 (WD-2009)', () => {
 
     expect(await screen.findByText('완료')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /2024-01-01.*전\)/ })).toBeInTheDocument();
+  });
+});
+
+/** 403 안내로 표가 빠졌다 돌아온 뒤에도 새 표의 스크롤이 저장돼야 한다(WD-2060 리뷰 후속) */
+describe('JobExecutionsTab 권한 안내 뒤 자리 (WD-2060)', () => {
+  stubBrowserApis();
+  beforeEach(() => {
+    // 5초 폴링을 즉시 흘린다 — 렌더 전에 켜야 폴링 타이머가 가짜로 잡힌다
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('403 안내 뒤 표가 다시 그려지면 자리를 되살리고 새 스크롤을 저장한다 (WD-2060)', async () => {
+    let forbidden = false;
+    renderScreen(<JobExecutionsTab jobId={1} timezone="Asia/Seoul" />, {
+      path: '/ai-insights/jobs/1',
+      handlers: [
+        ...authHandlers({ permissions: ['proactive:read'] }),
+        http.get('/api/v1/proactive/jobs/1/executions', () =>
+          forbidden
+            ? HttpResponse.json({ status: 403, error: 'Forbidden', message: '권한이 없습니다' }, { status: 403 })
+            : HttpResponse.json([createJobExecution({ id: 31, status: 'RUNNING', completedAt: null })]),
+        ),
+      ],
+    });
+    // 표 상자 — ref 가 달린 바깥 스크롤 상자
+    const findBox = async () => (await screen.findByRole('table')).closest('.border.rounded-md') as HTMLElement;
+    const poll = () => act(() => vi.advanceTimersByTimeAsync(5_000));
+    await screen.findByRole('link', { name: /\(.*\)$/ });
+    const first = await findBox();
+    first.scrollTop = 300;
+    fireEvent.scroll(first);
+
+    forbidden = true;
+    await poll();
+    await screen.findByTestId('executions-forbidden');
+    forbidden = false;
+    await poll();
+
+    const second = await findBox();
+    expect(second).not.toBe(first);
+    expect(second.scrollTop).toBe(300);
+    second.scrollTop = 500;
+    fireEvent.scroll(second);
+    expect(readListPosition('default:executions-1')?.scrollTop).toBe(500);
   });
 });

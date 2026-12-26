@@ -7,7 +7,7 @@ interface UseLoadMoreLimitOptions {
   initial?: number;
   /** 「더 보기」 한 번에 늘릴 건수 (기본 20) */
   step?: number;
-  /** 주면 성공한 건수를 이 키로 기억하고, 같은 키로 다시 뜨면 그 건수로 시작한다(useListPositionKey) (WD-2060) */
+  /** 주면 화면에 보인 건수를 이 키로 기억하고, 같은 키로 다시 뜨면 그 건수로 시작한다(useListPositionKey) (WD-2060) */
   restoreKey?: string;
 }
 
@@ -21,6 +21,13 @@ export interface SettleStatus {
   error: unknown;
 }
 
+/** 저장해 둔 건수 — 보인 건수와 성공한 건수. 저장한 것이 없으면 undefined (WD-2060) */
+function readLimits(key: string | undefined): { shown: number; success: number } | undefined {
+  const saved = key ? readListPosition(key) : undefined;
+  if (saved?.limit === undefined) return undefined;
+  return { shown: saved.limit, success: saved.successLimit ?? saved.limit };
+}
+
 /**
  * 「더 보기」로 limit 을 늘려 같은 목록을 다시 조회하는 화면의 공용 훅 (WD-956).
  *
@@ -32,11 +39,14 @@ export interface SettleStatus {
  */
 export function useLoadMoreLimit({ initial = 20, step = 20, restoreKey }: UseLoadMoreLimitOptions = {}) {
   // 「뒤로」 온 목록은 저장해 둔 건수로 시작한다 — 처음 한 번만 읽는다 (WD-2060)
-  const [restored] = useState(() => (restoreKey ? readListPosition(restoreKey)?.limit : undefined) ?? initial);
-  const [limit, setLimit] = useState(restored);
+  const [restored] = useState(() => readLimits(restoreKey) ?? { shown: initial, success: initial });
+  const [limit, setLimit] = useState(restored.shown);
   // 마지막으로 조회에 성공한 limit — 실패 시 되돌릴 곳. 렌더에서도 읽으므로 ref 가 아닌 state.
-  // 되살린 건수는 앞서 성공한 값이므로 여기에도 넣는다 — 재조회가 실패해도 20건으로 접히지 않는다 (WD-2060)
-  const [lastSuccessLimit, setLastSuccessLimit] = useState(restored);
+  // 앞서 성공한 건수도 되살린다 — 재조회가 실패해도 20건으로 접히지 않고, 보이기만 했던 건수의 실패는 묻히지 않는다 (WD-2060)
+  const [lastSuccessLimit, setLastSuccessLimit] = useState(restored.success);
+  // 화면에 행이 보인 limit — 낡은 캐시로 먼저 보인 새 limit 은 아직 성공이 아니어도 사용자가 그 행까지 스크롤한다.
+  // 저장한 스크롤과 짝이 맞게 이 값을 기억한다 (WD-2060 리뷰 후속)
+  const [shownLimit, setShownLimit] = useState(restored.shown);
   // 되돌리면 조회의 오류가 사라지므로 오류와 이어진 실패 횟수(재낭독용)를 여기 남긴다 (WD-1878)
   const [failure, setFailure] = useState<{ error: unknown; count: number } | null>(null);
   const failed = failure !== null;
@@ -46,18 +56,19 @@ export function useLoadMoreLimit({ initial = 20, step = 20, restoreKey }: UseLoa
   const [seenKey, setSeenKey] = useState(restoreKey);
   if (restoreKey !== seenKey) {
     setSeenKey(restoreKey);
-    const saved = restoreKey ? readListPosition(restoreKey)?.limit : undefined;
-    if (saved !== undefined) {
-      setLimit(saved);
-      setLastSuccessLimit(saved);
+    const saved = readLimits(restoreKey);
+    if (saved) {
+      setLimit(saved.shown);
+      setLastSuccessLimit(saved.success);
+      setShownLimit(saved.shown);
       setFailure(null);
     }
   }
 
-  // 성공한 건수만 기억한다 — 실패했거나 조회 중인 건수로 되살리면 빈 목록이 뜬다 (WD-2060)
+  // 행이 보인 건수만 기억한다 — 실패했거나 받은 적 없는 건수로 되살리면 빈 목록이 뜬다 (WD-2060)
   useEffect(() => {
-    if (restoreKey) saveListPosition(restoreKey, { limit: lastSuccessLimit });
-  }, [restoreKey, lastSuccessLimit]);
+    if (restoreKey) saveListPosition(restoreKey, { limit: shownLimit, successLimit: lastSuccessLimit });
+  }, [restoreKey, shownLimit, lastSuccessLimit]);
 
   /**
    * 「더 보기」·「다시 시도」 공용 — limit 만 한 단계 늘린다. failed 는 지우지 않는다.
@@ -77,6 +88,7 @@ export function useLoadMoreLimit({ initial = 20, step = 20, restoreKey }: UseLoa
   const reset = useCallback(() => {
     setLimit(initial);
     setLastSuccessLimit(initial);
+    setShownLimit(initial);
     setFailure(null);
   }, [initial]);
 
@@ -93,6 +105,8 @@ export function useLoadMoreLimit({ initial = 20, step = 20, restoreKey }: UseLoa
    * refetchPending(필수 — isFetching || isPaused)을 넘겨야 한다. 빠뜨리면 재조회 실패가 묻히므로 타입으로 강제한다 (WD-1037). 낡은 캐시로 먼저 보인 새 limit 을 재조회가 끝난 뒤에야 성공으로 센다 — 재조회 실패가 묻히지 않게 (WD-1019).
    */
   const settle = ({ isError, isSuccess, isPlaceholderData = false, refetchPending, error }: SettleStatus): boolean => {
+    // 재조회 중의 isError 는 데이터가 남은 오류 캐시라 이 limit 의 행이 보인다 — 데이터가 없으면 재조회를 시작할 때 오류가 지워진다
+    if (!isPlaceholderData && (isSuccess || (isError && refetchPending)) && shownLimit !== limit) setShownLimit(limit);
     if (isSuccess && !isPlaceholderData && !refetchPending) {
       if (lastSuccessLimit !== limit) {
         setLastSuccessLimit(limit);
@@ -103,6 +117,7 @@ export function useLoadMoreLimit({ initial = 20, step = 20, restoreKey }: UseLoa
       // 재조회 중(refetchPending)의 isError 는 지난 실패가 남은 것이다 — 데이터가 있는 오류 캐시를 다시 열면 첫 렌더가
       // isError·isFetching 을 함께 내므로, 여기서 되돌리면 「다시 시도」 요청이 나가기도 전에 접힌다 (WD-1019 리뷰)
       setLimit(lastSuccessLimit);
+      setShownLimit(lastSuccessLimit);
       setFailure({ error, count: (failure?.count ?? 0) + 1 });
     }
     return refetchPending && limit > lastSuccessLimit;

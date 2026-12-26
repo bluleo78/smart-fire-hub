@@ -225,6 +225,49 @@ describe('자리 되살리기 (WD-2060)', () => {
     expect(result.current.failed).toBe(false);
   });
 
+  it.each([
+    ['낡은 캐시', { isError: false, isSuccess: true, refetchPending: true, error: null }],
+    ['오류가 남은 캐시', { isError: true, isSuccess: false, refetchPending: true, error: E1 }],
+  ])('%s로 늘어난 행이 보인 채 재조회가 끝나기 전에 떠나도 보인 건수로 돌아온다 (WD-2060)', (_name, stale) => {
+    const first = setup({ 20: OK, 40: stale }, { restoreKey: 'a' });
+    act(() => first.result.current.loadMore());
+    first.unmount();
+
+    expect(setup({ 20: OK, 40: OK }, { restoreKey: 'a' }).result.current.limit).toBe(40);
+  });
+
+  it('낡은 캐시로 보인 뒤 재조회가 실패하면 되돌린 건수를 저장한다 (WD-2060)', () => {
+    const statuses: Record<number, Status> = { 20: OK, 40: { isError: false, isSuccess: true, refetchPending: true, error: null } };
+    const first = setup(statuses, { restoreKey: 'a' });
+    act(() => first.result.current.loadMore());
+    statuses[40] = FAIL;
+    first.rerender();
+    expect(readListPosition('a')?.limit).toBe(20);
+  });
+
+  it('보이기만 한 건수로 돌아온 뒤 재조회가 실패하면 성공한 건수로 되돌리고 알린다 (WD-2060)', () => {
+    const statuses: Record<number, Status> = { 20: OK, 40: { isError: false, isSuccess: true, refetchPending: true, error: null } };
+    const first = setup(statuses, { restoreKey: 'a' });
+    act(() => first.result.current.loadMore());
+    first.unmount();
+
+    const again = setup(statuses, { restoreKey: 'a' });
+    expect(again.result.current.limit).toBe(40);
+    statuses[40] = FAIL;
+    again.rerender();
+    expect(again.result.current.limit).toBe(20);
+    expect(again.result.current.failure).toEqual({ error: E1, count: 1 });
+  });
+
+  it('자리표시 행으로 기다리다 떠나면 앞 건수로 돌아온다 (WD-2060)', () => {
+    const waiting: Status = { isError: false, isSuccess: true, isPlaceholderData: true, refetchPending: true, error: null };
+    const first = setup({ 20: OK, 40: waiting }, { restoreKey: 'a' });
+    act(() => first.result.current.loadMore());
+    first.unmount();
+
+    expect(readListPosition('a')?.limit).toBe(20);
+  });
+
   it('restoreKey 가 없으면 되살리지 않는다 (WD-2060)', () => {
     const first = setup({ 20: OK, 40: OK });
     act(() => first.result.current.loadMore());

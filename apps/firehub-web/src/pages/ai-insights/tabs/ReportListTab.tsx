@@ -93,8 +93,11 @@ export default function ReportListTab() {
     noneMessage: '더 불러올 리포트가 없습니다.',
     findRowTarget: findReportRowLink,
   });
-  // 이 기록 칸의 행이 그려진 뒤 표 상자의 스크롤을 되살린다 — 자리표시 행은 앞 건수라 짧아 기다린다 (WD-2060)
-  useListScrollRestoration(tableWrapRef, positionKey, reports.length > 0 && !isPlaceholderData);
+  // 조회 실패를 빈 목록으로 그리지 않는다 (WD-137) — 403 이면 권한 안내, 그 밖은 불러오기 실패 안내.
+  const isForbidden = isError && isForbiddenError(error);
+  // 이 기록 칸의 행이 그려진 뒤 표 상자의 스크롤을 되살린다 — 자리표시 행은 앞 건수라 짧아 기다린다.
+  // 권한 안내로 빠진 동안은 표가 없다 — 다시 그려진 표를 새로 잇도록 함께 본다 (WD-2060)
+  useListScrollRestoration(tableWrapRef, positionKey, !isForbidden && reports.length > 0 && !isPlaceholderData);
   // 「다시 시도」 포커스(WD-1347): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
   // 훅이라 403 조기 반환보다 앞에서 부른다. 403 은 권한 안내로 빠지므로 버튼이 없다.
   const { tableProps, retryAction, staleBanner } = useListRetryFocus({
@@ -107,8 +110,6 @@ export default function ReportListTab() {
     errorUpdatedAt,
     refetch,
   });
-  // 조회 실패를 빈 목록으로 그리지 않는다 (WD-137) — 403 이면 권한 안내, 그 밖은 불러오기 실패 안내.
-  const isForbidden = isError && isForbiddenError(error);
   // 빈 상태를 "잡이 없음" / "잡은 있으나 리포트 없음" 으로 가르기 위해 잡 목록도 본다.
   // 리포트가 하나라도 있거나 조회가 실패했으면(빈 상태를 그리지 않으므로) 이 분기 자체가 필요 없어 요청을 내지 않는다.
   const { data: jobs = [] } = useProactiveJobs({ enabled: !isLoading && !waiting && !offline && !isError && reports.length === 0 });

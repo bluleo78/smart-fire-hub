@@ -4,10 +4,11 @@
  * 등급 때문에 열 수 없는 리포트는 서버가 목록 행의 title 을 작업 이름으로, summary 를 null 로 내려준다.
  * 화면이 그 제목을 그대로 링크로 그리고 등급 배지로 안내하는지 실제 요청(MSW)으로 확인한다.
  */
-import { screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { readListPosition } from '@/lib/list-position';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
 
@@ -83,5 +84,47 @@ describe('ReportListTab 다른 세션 변경 반영 (WD-1609)', () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(await screen.findByRole('link', { name: '새로 생긴 점검' })).toBeInTheDocument();
+  });
+});
+
+/** 403 안내로 표가 빠졌다 돌아온 뒤에도 새 표의 스크롤이 저장돼야 한다(WD-2060 리뷰 후속) */
+describe('ReportListTab 권한 안내 뒤 자리 (WD-2060)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('403 안내 뒤 표가 다시 그려지면 자리를 되살리고 새 스크롤을 저장한다 (WD-2060)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let forbidden = false;
+    renderScreen(<ReportListTab />, {
+      handlers: [
+        ...authHandlers(),
+        http.get('/api/v1/proactive/reports', () =>
+          forbidden
+            ? HttpResponse.json({ status: 403, error: 'Forbidden', message: '권한이 없습니다' }, { status: 403 })
+            : HttpResponse.json([blockedRow]),
+        ),
+      ],
+    });
+    // 표 상자 — ref 가 달린 바깥 스크롤 상자
+    const findBox = async () => (await screen.findByRole('table')).closest('.border.rounded-md') as HTMLElement;
+    const poll = () => act(() => vi.advanceTimersByTimeAsync(60_000));
+    await screen.findByRole('link', { name: '월간 화재 통계' });
+    const first = await findBox();
+    first.scrollTop = 300;
+    fireEvent.scroll(first);
+
+    forbidden = true;
+    await poll();
+    await screen.findByTestId('reports-forbidden');
+    forbidden = false;
+    await poll();
+
+    const second = await findBox();
+    expect(second).not.toBe(first);
+    expect(second.scrollTop).toBe(300);
+    second.scrollTop = 500;
+    fireEvent.scroll(second);
+    expect(readListPosition('default:reports')?.scrollTop).toBe(500);
   });
 });

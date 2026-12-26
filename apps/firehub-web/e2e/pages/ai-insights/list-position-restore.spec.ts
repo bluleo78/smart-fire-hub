@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 
 import { createJob, createJobExecution, createReport } from '../../factories/ai-insight.factory';
+import { chatInput, chip, fullscreenMarker, mockSessions } from '../../fixtures/ai-fullscreen';
 import {
   mockProactivePermissions,
   setupExecutionDetailMocks,
@@ -75,6 +76,22 @@ async function scrollToRow(page: Page, link: Locator) {
   return top;
 }
 
+/** 사이드 패널이 열린 채 AI 칩을 눌러 전체 화면(본문 숨김)으로 바꾼다 */
+async function sideToFullscreen(page: Page) {
+  // 칩에 마우스가 머물면 드롭다운이 떠 칩 클릭이 무시된다 — 비켰다가 닫힌 뒤 누른다
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole('dialog', { name: 'AI 상태 및 제어' })).toBeHidden();
+  await chip(page).click();
+  await fullscreenMarker(page).waitFor({ state: 'visible' });
+}
+
+/** AI 를 열고 전체 화면으로 바꾼다 */
+async function openFullscreen(page: Page) {
+  await chip(page).click();
+  await chatInput(page).waitFor({ state: 'visible' });
+  await sideToFullscreen(page);
+}
+
 test.describe('목록 「더 보기」 자리 되살리기 (WD-2060)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await mockProactivePermissions(page);
@@ -136,5 +153,36 @@ test.describe('목록 「더 보기」 자리 되살리기 (WD-2060)', { tag: '@
     await expect(rows).toHaveCount(60);
     await expect(target).toBeInViewport();
     expect(Math.abs((await tableScrollTop(page)) - before)).toBeLessThanOrEqual(1);
+  });
+
+  test('AI 전체 화면인 채 뒤로 와도 본문이 다시 보이면 자리가 남고, 전체 화면을 다녀와도 그대로다 (WD-2060)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockReportList(page);
+    await mockSessions(page);
+    await setupReportViewerMocks(page, 3, 55);
+    await page.goto('/ai-insights/reports');
+    const rows = page.getByRole('link', { name: /^리포트 \d+$/ });
+    await loadUpTo(page, rows, 60);
+    const target = page.getByRole('link', { name: '리포트 55', exact: true });
+    const before = await scrollToRow(page, target);
+    await target.click();
+    await expect(page.getByRole('button', { name: '뒤로' })).toBeVisible();
+
+    await openFullscreen(page);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/ai-insights\/reports$/);
+    // 숨은 채 60행이 그려진 뒤에 돌아와야 「숨은 동안 되살림」을 본다
+    await expect(page.locator('main').getByRole('link', { name: /^리포트 \d+$/, includeHidden: true })).toHaveCount(60);
+    await expect(fullscreenMarker(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(rows).toHaveCount(60);
+    await expect.poll(async () => Math.abs((await tableScrollTop(page)) - before)).toBeLessThanOrEqual(1);
+
+    // 되살린 뒤 전체 화면을 한 번 더 다녀온다
+    await sideToFullscreen(page);
+    await page.keyboard.press('Escape');
+    await expect(rows).toHaveCount(60);
+    await expect.poll(async () => Math.abs((await tableScrollTop(page)) - before)).toBeLessThanOrEqual(1);
   });
 });
