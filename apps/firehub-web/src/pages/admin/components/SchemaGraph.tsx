@@ -223,8 +223,8 @@ function isResizePending(cy: cytoscape.Core, fitted: CanvasSize | null) {
 }
 
 /**
- * 보이는(필터로 꺼지지 않은) 요소에 배치를 적용한다 — 관계가 있는 타입은 계층형(하향), 관계 없는 타입이 많아 한 줄로 읽히지 않으면
- * 그 아래 격자(WD-2052). 좌표는 computeSchemaLayout 이 내고(계층을 왜 내장 breadthfirst 로 내지 않는지는 schemaBreadthfirst.ts 참고),
+ * 보이는(필터로 꺼지지 않은) 요소에 배치를 적용한다 — 관계가 있는 타입은 계층형(하향), 관계 없는 타입은 한 줄로 읽히지 않거나
+ * 옆 패널을 열 때 잘리면 그 아래 격자(WD-2052). 좌표는 computeSchemaLayout 이 내고(계층을 왜 내장 breadthfirst 로 내지 않는지는 schemaBreadthfirst.ts 참고),
  * 적용은 cytoscape 의 preset 배치에 맡겨 spacingFactor·layoutstart/layoutstop 이벤트가 그대로다.
  * 옆 패널은 열 때 다시 배치하지 않고 맞추기만 하므로, 배치할 때 지금 붙은 패널 폭을 알려 패널 자리를 미리 비워 두게 한다.
  * 화면 맞춤은 여기서 하지 않는다 — 배치의 fit 은 상세 시트가 가린 높이를 몰라, 호출부가 뒤이어 맞춘다(WD-1781).
@@ -904,7 +904,7 @@ export default function SchemaGraph({
       minZoom: 0.2,
       maxZoom: 2.5,
       wheelSensitivity: 0.2,
-      autoungrabify: true, // 편집 모드에서도 노드 위치는 조작 대상이 아님 — 레이아웃은 항상 breadthfirst가 계산한다
+      autoungrabify: true, // 편집 모드에서도 노드 위치는 조작 대상이 아님 — 레이아웃은 항상 computeSchemaLayout 이 계산한다
     });
     // 저절로 옮기는 도중이면 그 자리에 멈추고, 우리가 정한 화면이면 멈춘 자리로 기록을 고친다. 멈췄으면 true.
     const holdView = () => {

@@ -72,8 +72,21 @@ describe('computeSchemaLayout — 관계 없는 타입을 여러 줄로 (WD-2052
     expect(rowsOf(positions).flat()).toEqual(ids(nodes));
   });
 
-  it('한 줄로도 읽히는 10개는 지금 배치 그대로다', () => {
-    const nodes = types(10);
+  it.each([8, 10, 12])('한 줄로 읽혀도 패널이 열리면 잘리는 %i개는 패널 옆에서도 읽히고 다 들어온다', (count) => {
+    const nodes = types(count);
+    const current = computeSchemaBreadthfirst(nodes, [], EXTENT);
+    expect(scaleAt(current, nodes, 872)).toBeGreaterThanOrEqual(READABLE);
+    expect(bounds(current, nodes).w * READABLE).toBeGreaterThan(552);
+
+    for (const area of [WIDE, DOCKED]) {
+      const positions = computeSchemaLayout(nodes, [], area);
+      expect(scaleAt(positions, nodes, 552)).toBeGreaterThanOrEqual(READABLE);
+      expectNoOverlap(positions, nodes);
+    }
+  });
+
+  it('패널이 열려도 잘리지 않는 한 줄(2개)은 지금 배치 그대로다', () => {
+    const nodes = types(2);
     expect(computeSchemaLayout(nodes, [], WIDE)).toEqual(computeSchemaBreadthfirst(nodes, [], EXTENT));
     expect(computeSchemaLayout(nodes, [], DOCKED)).toEqual(computeSchemaBreadthfirst(nodes, [], { ...EXTENT, w: 552 }));
   });
@@ -89,15 +102,30 @@ describe('computeSchemaLayout — 관계 없는 타입을 여러 줄로 (WD-2052
     const nodes = types(30, 170);
     const positions = computeSchemaLayout(nodes, [], WIDE);
     expectNoOverlap(positions, nodes);
-    expect(bounds(positions, nodes).w * Math.min(1, scaleAt(positions, nodes, 872))).toBeLessThanOrEqual(552);
+    expect(scaleAt(positions, nodes, 872)).toBeGreaterThanOrEqual(READABLE);
+    expect(bounds(positions, nodes).w * READABLE).toBeLessThanOrEqual(552);
   });
 
-  it('120개는 한 줄보다 크게 보이고 패널이 열려도 가로가 넘치지 않는다', () => {
-    const nodes = types(120);
-    const positions = computeSchemaLayout(nodes, [], WIDE);
-    const scale = scaleAt(positions, nodes, 872);
-    expect(scale).toBeGreaterThan(scaleAt(computeSchemaBreadthfirst(nodes, [], EXTENT), nodes, 872));
-    expect(bounds(positions, nodes).w * Math.min(READABLE, scale)).toBeLessThanOrEqual(552);
+  // 패널 자리를 비우면 어떤 열 수로도 읽히지 않는 경우 — 전체 폭에서 가장 크게 보이는 배치를 쓴다.
+  it.each([
+    ['120개', 120, 62, 872, 756, READABLE],
+    ['좁은 캔버스의 긴 이름 30개', 30, 171, 600, 700, READABLE],
+    // 전체 폭으로도 읽히는 크기에는 못 미친다. 패널 자리를 비우면 6.7px(배율 0.56) 이었다.
+    ['좁은 캔버스의 긴 이름 40개', 40, 171, 600, 700, 0.78],
+  ])('%s는 패널 자리보다 읽히는 크기를 먼저 지킨다', (_, count, boxW, width, height, minScale) => {
+    const nodes = types(count, boxW);
+    const positions = computeSchemaLayout(nodes, [], { width, height, docked: 0 });
+    expect(scaleAt(positions, nodes, width, height)).toBeGreaterThanOrEqual(minScale);
+    expectNoOverlap(positions, nodes);
+  });
+
+  it('이어진 타입이 섞인 작은 모델도 패널이 열릴 때 잘리지 않는다', () => {
+    const nodes = types(10, 62, 35, TREE);
+    expect(bounds(computeSchemaBreadthfirst(nodes, TREE, EXTENT), nodes).w * READABLE).toBeGreaterThan(552);
+    const positions = computeSchemaLayout(nodes, TREE, WIDE);
+    expect(scaleAt(positions, nodes, 872)).toBeGreaterThanOrEqual(READABLE);
+    expect(bounds(positions, nodes).w * READABLE).toBeLessThanOrEqual(552);
+    expectNoOverlap(positions, nodes);
   });
 
   it('이어진 타입은 계층으로, 관계 없는 타입은 그 아래 격자로', () => {
@@ -159,11 +187,21 @@ describe('computeSchemaLayout — 관계 없는 타입을 여러 줄로 (WD-2052
     expect(rowGap(mixed, '1', '2')).toBeGreaterThan(62 * LAYOUT_SPACING);
   });
 
-  it('낮은 캔버스에서도 패널이 열릴 때 가로가 넘치지 않는 열 수를 고른다', () => {
-    const nodes = types(30);
+  it('격자로 바꾸면 읽히지 않게 되는 깊은 계층은 패널 옆에서 잘려도 지금 배치 그대로다', () => {
+    const chain: Edge[] = [1, 2, 3, 4, 5].map((i) => ({ source: String(i), target: String(i + 1) }));
+    const nodes = types(11, 62, 35, chain);
+    const current = computeSchemaBreadthfirst(nodes, chain, EXTENT);
+    expect(scaleAt(current, nodes, 872)).toBeGreaterThanOrEqual(READABLE);
+    expect(bounds(current, nodes).w * READABLE).toBeGreaterThan(552);
+    expect(computeSchemaLayout(nodes, chain, WIDE)).toEqual(current);
+  });
+
+  it('높이가 모자라 어떤 열 수로도 읽히지 않는 낮은 캔버스에서도 한 줄보다 크게 보인다', () => {
+    const nodes = types(60);
     const positions = computeSchemaLayout(nodes, [], { width: 872, height: 200, docked: 0 });
-    const scale = scaleAt(positions, nodes, 872, 200);
-    expect(bounds(positions, nodes).w * Math.min(READABLE, scale)).toBeLessThanOrEqual(552);
+    const oneRow = computeSchemaBreadthfirst(nodes, [], { ...EXTENT, h: 200 });
+    expect(scaleAt(positions, nodes, 872, 200)).toBeLessThan(READABLE);
+    expect(scaleAt(positions, nodes, 872, 200)).toBeGreaterThan(2 * scaleAt(oneRow, nodes, 872, 200));
   });
 
   it('긴 이름(171px) 40개는 두 줄기로 길어지지 않고 읽히며 패널이 열려도 가로가 넘치지 않는다', () => {
