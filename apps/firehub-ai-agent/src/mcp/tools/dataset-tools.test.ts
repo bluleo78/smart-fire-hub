@@ -291,18 +291,119 @@ describe('Dataset MCP Tools', () => {
   });
 
   describe('update_dataset', () => {
-    it('calls apiClient.updateDataset with id and data', async () => {
-      const args = { id: 2, name: '수정된 데이터셋', description: '설명' };
-      (client.updateDataset as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 2, name: '수정된 데이터셋' });
-      const result = await invokeTool(server, 'update_dataset', args);
-      expect(client.updateDataset).toHaveBeenCalledWith(2, { name: '수정된 데이터셋', description: '설명' });
-      expect(result.isError).toBeFalsy();
+    /** getDataset 이 돌려주는 현재 상태 — 생략한 칸을 채우는 기준이다(WD-2109). */
+    const current = {
+      id: 2,
+      name: '옛 이름',
+      description: '옛 설명',
+      category: { id: 7, name: '분류' },
+      updatedAt: '2026-12-26T10:00:00.123456',
+    };
+    const kept = {
+      name: '옛 이름',
+      description: '옛 설명',
+      categoryId: 7,
+      expectedUpdatedAt: '2026-12-26T10:00:00.123456',
+    };
+    const getDataset = () => client.getDataset as ReturnType<typeof vi.fn>;
+    const updateDataset = () => client.updateDataset as ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      getDataset().mockResolvedValue(current);
     });
 
-    it('returns isError on failure', async () => {
-      (client.updateDataset as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('API 오류'));
-      const result = await invokeTool(server, 'update_dataset', { id: 2, name: '데이터셋' });
+    it.each([
+      ['이름만', { name: '새 이름' }, { name: '새 이름' }],
+      ['설명만', { description: '새 설명' }, { description: '새 설명' }],
+      ['카테고리만', { categoryId: 9 }, { categoryId: 9 }],
+      ['설명 비우기', { description: '' }, { description: '' }],
+      // null 은 생략과 달라 현재 카테고리로 되채우지 않는다
+      ['카테고리 비우기', { categoryId: null }, { categoryId: null }],
+    ])('%s 보내면 나머지 칸은 현재 값으로 채운다', async (_label, input, changed) => {
+      const result = await invokeTool(server, 'update_dataset', { id: 2, ...input });
+      expect(result.isError).toBeFalsy();
+      expect(getDataset()).toHaveBeenCalledWith(2);
+      expect(updateDataset()).toHaveBeenCalledWith(2, { ...kept, ...changed });
+    });
+
+    it('설명·카테고리가 없는 데이터셋은 null 을 그대로 보낸다', async () => {
+      getDataset().mockResolvedValue({ ...current, description: null, category: null });
+      const result = await invokeTool(server, 'update_dataset', { id: 2, name: '새 이름' });
+      expect(result.isError).toBeFalsy();
+      expect(updateDataset()).toHaveBeenCalledWith(2, {
+        ...kept,
+        name: '새 이름',
+        description: null,
+        categoryId: null,
+      });
+    });
+
+    it('응답에 updatedAt 이 없으면 expectedUpdatedAt 칸 없이 보낸다', async () => {
+      getDataset().mockResolvedValue({ ...current, updatedAt: undefined });
+      await invokeTool(server, 'update_dataset', { id: 2, name: '새 이름' });
+      expect(updateDataset().mock.calls[0][1]).not.toHaveProperty('expectedUpdatedAt');
+    });
+
+    it('세 칸을 모두 보내면 조회하지 않고 그대로 보낸다', async () => {
+      const data = { name: '새 이름', description: '새 설명', categoryId: 9 };
+      const result = await invokeTool(server, 'update_dataset', { id: 2, ...data });
+      expect(result.isError).toBeFalsy();
+      expect(getDataset()).not.toHaveBeenCalled();
+      expect(updateDataset()).toHaveBeenCalledWith(2, data);
+    });
+
+    it('입력 스키마가 categoryId 의 null 을 받는다', () => {
+      // invokeTool 은 처리기를 바로 불러 스키마를 거치지 않으므로 따로 본다
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const schema = (server.instance as any)._registeredTools.update_dataset.inputSchema;
+      expect(schema.safeParse({ id: 2, categoryId: null }).success).toBe(true);
+    });
+
+    it('바꿀 칸이 없으면 조회·수정 없이 오류다', async () => {
+      const result = await invokeTool(server, 'update_dataset', { id: 2 });
       expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('수정할 내용이 없습니다');
+      expect(getDataset()).not.toHaveBeenCalled();
+      expect(updateDataset()).not.toHaveBeenCalled();
+    });
+
+    it('현재 값 조회에 실패하면 수정하지 않는다', async () => {
+      getDataset().mockRejectedValue(new Error('조회 실패'));
+      const result = await invokeTool(server, 'update_dataset', { id: 2, name: '새 이름' });
+      expect(result.isError).toBe(true);
+      expect(updateDataset()).not.toHaveBeenCalled();
+    });
+
+    it('조회 응답에 이름이 없으면 수정하지 않는다', async () => {
+      getDataset().mockResolvedValue({});
+      const result = await invokeTool(server, 'update_dataset', { id: 2, description: '새 설명' });
+      expect(result.isError).toBe(true);
+      expect(updateDataset()).not.toHaveBeenCalled();
+    });
+
+    it('편집 충돌은 다시 조회·확인하라는 안내로 바꾼다', async () => {
+      updateDataset().mockRejectedValue(
+        Object.assign(new Error('conflict'), {
+          status: 409,
+          response: { data: { code: 'EDIT_CONFLICT' } },
+        }),
+      );
+      const result = await invokeTool(server, 'update_dataset', { id: 2, name: '새 이름' });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('먼저 변경되어 수정하지 않았습니다');
+    });
+
+    it('편집 충돌이 아닌 409 는 원래 오류를 그대로 알린다', async () => {
+      updateDataset().mockRejectedValue(
+        Object.assign(new Error('이미 있는 이름'), {
+          status: 409,
+          response: { data: { code: 'DUPLICATE' } },
+        }),
+      );
+      const result = await invokeTool(server, 'update_dataset', { id: 2, name: '새 이름' });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('이미 있는 이름');
+      expect(result.content[0].text).not.toContain('먼저 변경되어');
     });
   });
 

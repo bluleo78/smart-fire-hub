@@ -38,6 +38,20 @@ describe('datasetApi (via FireHubApiClient)', () => {
     expect(result).toEqual(mock);
   });
 
+  it('updateDataset 는 null 과 편집 기준(expectedUpdatedAt)을 본문에 그대로 싣는다 (WD-2109)', async () => {
+    const body = {
+      name: '새 이름',
+      description: null,
+      categoryId: null,
+      expectedUpdatedAt: '2026-12-26T10:00:00.123456',
+    };
+    const mock = { id: 3, name: body.name };
+    const scope = nock(BASE_URL).put('/datasets/3', body).reply(200, mock);
+    const result = await client.updateDataset(3, body);
+    expect(scope.isDone()).toBe(true);
+    expect(result).toEqual(mock);
+  });
+
   // WD-1833: 그래프 반영 임대 3개 — 경로·본문과, 걸린 호출이 도구를 붙들지 않게 하는 제한 시간.
   describe('그래프 반영 임대', () => {
     /** 실제로 나간 요청의 제한 시간을 잡는다. */

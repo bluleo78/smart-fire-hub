@@ -4234,7 +4234,7 @@
     }
   },
   "update_dataset": {
-    "description": "데이터셋 정보를 수정합니다 (이름, 설명, 카테고리)",
+    "description": "데이터셋의 이름·설명·카테고리를 수정합니다. 바꿀 칸만 보내세요 — 생략한 name·description·categoryId 는 기존 값을 유지합니다(모두 생략하면 오류). 비우는 것은 사용자가 비워 달라고 했을 때만 합니다 — 설명은 빈 문자열(\"\"), 카테고리는 null 로 보냅니다.",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4244,17 +4244,20 @@
           "description": "데이터셋 ID"
         },
         "name": {
-          "description": "데이터셋 이름",
+          "description": "데이터셋 이름 (생략 시 유지)",
           "type": "string"
         },
         "description": {
-          "description": "데이터셋 설명 (최대 2,000자)",
+          "description": "데이터셋 설명 (최대 2,000자, 생략 시 유지, 빈 문자열 \"\" 이면 설명을 지움)",
           "type": "string",
           "maxLength": 2000
         },
         "categoryId": {
-          "description": "카테고리 ID",
-          "type": "number"
+          "description": "카테고리 ID (생략 시 유지, null 이면 카테고리를 비움)",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "required": [
