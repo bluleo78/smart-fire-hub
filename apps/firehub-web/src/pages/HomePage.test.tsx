@@ -10,15 +10,18 @@
  * 기존 HomePage.*.test.tsx·ActivityFeedCard.test.tsx 는 건드리지 않는다. 시험 파일은 화면당 하나라 여기에 describe 로 더한다.
  */
 import { onlineManager } from '@tanstack/react-query';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useRef } from 'react';
+import { Route, Routes, useNavigate } from 'react-router-dom';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDashboardListItem } from '../../e2e/factories/analytics.factory';
 import { createActivityFeedResponse, createActivityItem, createDashboardStats } from '../../e2e/factories/dashboard.factory';
 import { createDataset } from '../../e2e/factories/dataset.factory';
 import { createPageResponse } from '../../e2e/fixtures/api-mock';
 import { useDashboardStats } from '../hooks/queries/useDashboard';
+import { resetScrollPositionsForTest, useScrollRestoration } from '../hooks/useScrollRestoration';
 import {
   API,
   captureRequests,
@@ -51,6 +54,11 @@ function renderHome(opts: { permissions?: string[]; over?: HomeOverrides; handle
     permissions: opts.permissions ?? PIPELINE_PERMISSIONS,
     handlers: [...(opts.handlers ?? []), ...homeHandlers(opts.over)],
   });
+}
+
+/** 실패 안내(role=alert) 중 이 문구를 가진 것 */
+async function alertWith(text: string): Promise<HTMLElement> {
+  return (await screen.findByText(text)).closest('[role="alert"]') as HTMLElement;
 }
 
 /** 건강 상태 영역 — 데이터셋 요약이 그려진 뒤(건강·권한 조회가 끝난 뒤)에 돌려준다 */
@@ -793,10 +801,6 @@ describe('홈 — 조회 실패를 빈 상태로 보이지 않는다 (WD-333·WD
   const FAILING_PATHS = ['/dashboard/health', '/dashboard/attention', '/dashboard/activity', '/analytics/dashboards', '/datasets', '/dashboard/stats'];
   /** 실패 핸들러 — 서버 오류 */
   const failing = (path: string) => http.get(API + path, () => errorResponse(500, '서버 오류'));
-  /** 실패 안내(role=alert) 중 이 문구를 가진 것 */
-  async function alertWith(text: string): Promise<HTMLElement> {
-    return (await screen.findByText(text)).closest('[role="alert"]') as HTMLElement;
-  }
   /** 「불러오지 못했습니다」를 말하는 안내들 */
   const failureAlerts = () => screen.queryAllByRole('alert').filter((el) => el.textContent?.includes('불러오지 못했습니다'));
 
@@ -1140,10 +1144,10 @@ describe('홈 — 주의 항목을 기다리는 동안 (WD-2054)', () => {
     { entityType: 'DATASET', entityId: 1, title: '갱신이 멈춘 데이터셋', description: '30일째 갱신 없음', severity: 'WARNING' },
   ];
   /** 주의 항목 응답을 released 가 풀릴 때까지 붙잡는 핸들러 */
-  const heldAttention = (released: Promise<unknown>) =>
+  const heldAttention = (released: Promise<unknown>, items: object[] = ATTENTION) =>
     http.get(API + '/dashboard/attention', async () => {
       await released;
-      return HttpResponse.json(ATTENTION);
+      return HttpResponse.json(items);
     });
   const lower = () => screen.getByTestId('home-lower');
   const skeleton = () => screen.queryByTestId('home-lower-skeleton');
@@ -1209,7 +1213,7 @@ describe('홈 — 주의 항목을 기다리는 동안 (WD-2054)', () => {
       return [];
     });
     const { user } = renderHome({ handlers: [attention.handler] });
-    const alert = (await screen.findByText('주의 필요 항목을 불러오지 못했습니다.')).closest('[role="alert"]') as HTMLElement;
+    const alert = await alertWith('주의 필요 항목을 불러오지 못했습니다.');
     expect(lower()).not.toHaveAttribute('hidden');
     expect(skeleton()).toBeNull();
 
@@ -1245,5 +1249,138 @@ describe('홈 — 주의 항목을 기다리는 동안 (WD-2054)', () => {
       gate.release();
     }
     expect(await screen.findByRole('heading', { name: '주의 필요' })).toBeVisible();
+  });
+
+  it('뒤로 가기로 스크롤을 되살리는 중이면 응답 전에도 아래 영역을 감추지 않는다', async () => {
+    onTestFinished(resetScrollPositionsForTest);
+    const gate = createGate();
+    /** 앱 셸처럼 본문 스크롤을 관리하고, 홈과 다른 화면을 오간다 */
+    function Shell() {
+      const ref = useRef<HTMLDivElement>(null);
+      const navigate = useNavigate();
+      useScrollRestoration(ref);
+      return (
+        <div data-testid="scroller" ref={ref}>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="*" element={<button onClick={() => void navigate(-1)}>뒤로</button>} />
+          </Routes>
+        </div>
+      );
+    }
+    const { user } = renderCommon(<Shell />, {
+      path: '/',
+      permissions: PIPELINE_PERMISSIONS,
+      handlers: [heldAttention(gate.promise), ...homeHandlers()],
+    });
+    const leaveAndBack = async () => {
+      await user.click(await within(await healthRegion()).findByRole('button', { name: /^대시보드 \d/ }));
+      await user.click(await screen.findByRole('button', { name: '뒤로' }));
+    };
+    try {
+      expect(lower()).toHaveAttribute('hidden');
+      // 스크롤하지 않고 다녀오면 되살릴 위치가 없어 처음처럼 골격을 둔다
+      await leaveAndBack();
+      expect(lower()).toHaveAttribute('hidden');
+
+      const scroller = screen.getByTestId('scroller');
+      scroller.scrollTop = 300;
+      fireEvent.scroll(scroller);
+      await leaveAndBack();
+      expect(lower()).not.toHaveAttribute('hidden');
+      expect(skeleton()).toBeNull();
+      expect(scroller.scrollTop).toBe(300);
+    } finally {
+      gate.release();
+    }
+    expect(await screen.findByRole('heading', { name: '주의 필요' })).toBeVisible();
+  });
+
+  it('저절로 나가는 재조회에는 실패 카드의 「다시 시도」 버튼이 바뀌지 않는다', async () => {
+    const gate = createGate();
+    const attention = captureRequests('get', '/dashboard/attention', async () => {
+      if (attention.calls.length >= 2) await gate.promise;
+      return errorResponse(500, '서버 오류');
+    });
+    const { queryClient } = renderHome({ handlers: [attention.handler] });
+    const alert = await alertWith('주의 필요 항목을 불러오지 못했습니다.');
+    try {
+      // 60초 폴링처럼 사용자가 누르지 않은 재조회
+      act(() => void queryClient.refetchQueries({ queryKey: ['dashboard', 'attention'] }));
+      await waitFor(() => expect(attention.calls.length).toBe(2));
+      expect(queryClient.isFetching({ queryKey: ['dashboard', 'attention'] })).toBe(1);
+      expect(within(alert).getByRole('button', { name: '다시 시도' })).not.toHaveAttribute('aria-disabled', 'true');
+      expect(within(alert).queryByText('다시 시도 중…')).toBeNull();
+    } finally {
+      gate.release();
+    }
+  });
+
+  it.each([
+    { label: '항목이 있으면 「주의 필요」 카드', items: ATTENTION, role: 'group', name: '주의 필요' },
+    { label: '0건이면 퀵 액션', items: [], role: 'region', name: '퀵 액션' },
+  ])('「다시 시도」가 성공하면 초점을 옮긴다 — $label', async ({ items, role, name }) => {
+    const attention = captureRequests('get', '/dashboard/attention', () =>
+      attention.calls.length < 2 ? errorResponse(500, '서버 오류') : items,
+    );
+    const { user } = renderHome({ handlers: [attention.handler] });
+    const alert = await alertWith('주의 필요 항목을 불러오지 못했습니다.');
+    const retry = within(alert).getByRole('button', { name: '다시 시도' });
+    retry.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole(role, { name })).toHaveFocus());
+  });
+
+  it('「다시 시도」가 또 실패한 뒤 저절로 나간 재조회가 성공하면 초점을 가져가지 않는다', async () => {
+    const attention = captureRequests('get', '/dashboard/attention', () =>
+      attention.calls.length < 3 ? errorResponse(500, '서버 오류') : ATTENTION,
+    );
+    const { user, queryClient } = renderHome({ handlers: [attention.handler] });
+    const alert = within(await alertWith('주의 필요 항목을 불러오지 못했습니다.'));
+    await user.click(alert.getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(attention.calls.length).toBe(2));
+    await alert.findByRole('button', { name: '다시 시도' });
+    // 빈 곳을 눌러 초점을 버튼에서 뗀다
+    await user.click(document.body);
+    act(() => void queryClient.refetchQueries({ queryKey: ['dashboard', 'attention'] }));
+    expect(await screen.findByRole('group', { name: '주의 필요' })).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
+  });
+
+  it('「다시 시도」 중 사용자가 초점을 옮겼으면 성공해도 가로채지 않는다', async () => {
+    const gate = createGate();
+    const attention = captureRequests('get', '/dashboard/attention', async () => {
+      if (attention.calls.length < 2) return errorResponse(500, '서버 오류');
+      await gate.promise;
+      return ATTENTION;
+    });
+    const { user } = renderHome({ handlers: [attention.handler] });
+    const alert = await alertWith('주의 필요 항목을 불러오지 못했습니다.');
+    const quick = screen.getByRole('button', { name: '쿼리 목록' });
+    try {
+      await user.click(within(alert).getByRole('button', { name: '다시 시도' }));
+      quick.focus();
+    } finally {
+      gate.release();
+    }
+    expect(await screen.findByRole('group', { name: '주의 필요' })).toBeVisible();
+    expect(quick).toHaveFocus();
+  });
+
+  it('주의 항목을 받기 전에는 「모든 시스템 정상」을 보이지 않고, 받아서 0건이면 보인다', async () => {
+    const gate = createGate();
+    renderHome({
+      over: { health: health(PIPELINE_ALL_OK, { total: 10, fresh: 10, stale: 0, empty: 0, trend: ZERO_TREND }) },
+      handlers: [heldAttention(gate.promise, [])],
+    });
+    try {
+      // 파이프라인 요약까지 그려진 뒤에 본다 — 건강 상태를 받기 전이라 없는 것과 가른다
+      expect(await within(await healthRegion()).findByRole('button', { name: /^파이프라인/ })).toBeVisible();
+      expect(screen.queryByText('모든 시스템 정상')).toBeNull();
+    } finally {
+      gate.release();
+    }
+    expect(await screen.findByText('모든 시스템 정상')).toBeVisible();
   });
 });

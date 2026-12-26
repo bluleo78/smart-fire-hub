@@ -33,6 +33,7 @@ import { useDatasetPermissions, useDatasets } from '../hooks/queries/useDatasets
 import { usePipelinePermissions } from '../hooks/queries/usePipelines';
 import { useAuth } from '../hooks/useAuth';
 import { useRemovedItemFocus } from '../hooks/useRemovedItemFocus';
+import { useWillRestoreScroll } from '../hooks/useScrollRestoration';
 import { isFocusDropped } from '../lib/focus-lost';
 import { FOCUS_RING, FOCUS_RING_INSET } from '../lib/focus-ring';
 import { getOriginTypeLabel, getStatusBadgeVariant, getStatusLabel, getStorageTypeLabel, timeAgo } from '../lib/formatters';
@@ -177,7 +178,9 @@ export default function HomePage() {
   const isAttentionPending = isAttentionLoading && !attentionFailed;
   // WD-2054: 아래 영역은 한 번 보이면 다시 감추지 않는다(다시 연결돼 첫 조회가 돌아도 골격으로 돌아가지 않게).
   // 렌더 중 갱신 — effect 로 미루면 감춘 화면이 한 번 더 그려진다
-  const [isLowerRevealed, setIsLowerRevealed] = useState(!isAttentionPending);
+  // 뒤로 가기로 돌아와 스크롤을 되살리는 중이면 처음부터 보인다 — 골격이 실제 영역보다 짧아 원래 위치까지 내려가지 못한다
+  const willRestoreScroll = useWillRestoreScroll();
+  const [isLowerRevealed, setIsLowerRevealed] = useState(!isAttentionPending || willRestoreScroll);
   if (!isAttentionPending && !isLowerRevealed) setIsLowerRevealed(true);
   // 응답이 너무 늦으면 더 기다리지 않고 보인다(ATTENTION_WAIT_MAX_MS)
   useEffect(() => {
@@ -185,6 +188,30 @@ export default function HomePage() {
     const timer = setTimeout(() => setIsLowerRevealed(true), ATTENTION_WAIT_MAX_MS);
     return () => clearTimeout(timer);
   }, [isLowerRevealed]);
+
+  // WD-2054 리뷰 후속: 실패 카드의 진행 표시는 사용자가 누른 재조회에만 켠다 — 60초 폴링에도 켜면 버튼이 저절로 잠기고
+  // role="alert" 안의 글자가 바뀌어 화면 낭독기가 되풀이해 읽는다
+  const [isAttentionRetrying, setIsAttentionRetrying] = useState(false);
+  // 「다시 시도」를 사용자가 눌렀는지 — 성공하면 눌렀던 버튼이 카드째 사라지므로 초점을 옮기기 위한 표지(permissionRetryFocusRef 와 같은 규칙)
+  const attentionRetryFocusRef = useRef(false);
+  const attentionCardRef = useRef<HTMLDivElement>(null);
+  const quickActionsRef = useRef<HTMLElement>(null);
+  const handleAttentionRetry = () => {
+    attentionRetryFocusRef.current = true;
+    setIsAttentionRetrying(true);
+    void refetchAttention().then(({ isError }) => {
+      setIsAttentionRetrying(false);
+      // 또 실패했으면 표지를 거둔다 — 남겨 두면 한참 뒤 폴링이 성공했을 때 누르지 않은 초점 이동이 생긴다
+      if (isError) attentionRetryFocusRef.current = false;
+    });
+  };
+  // 실패 카드가 사라지면 그 자리에 온 「주의 필요」 카드(0건이면 퀵 액션)로 초점을 옮긴다 — 안 옮기면 body 로 떨어진다.
+  // 그사이 사용자가 다른 곳으로 옮겼으면 가로채지 않고, 아래로 스크롤했을 수 있어 화면은 끌어올리지 않는다(preventScroll)
+  useEffect(() => {
+    if (!attentionRetryFocusRef.current || attentionFailed) return;
+    attentionRetryFocusRef.current = false;
+    if (isFocusDropped()) (attentionCardRef.current ?? quickActionsRef.current)?.focus({ preventScroll: true });
+  }, [attentionFailed]);
   const dashboardsFailed = isDashboardsError && !dashboardsData;
   // 대시보드 지표 수치(WD-898) — 실패 표시는 dashboardsFailed 로 따로 처리
   const dashboardCount = dashboardsData?.totalElements ?? 0;
@@ -267,11 +294,10 @@ export default function HomePage() {
   const dh = health?.datasetHealth;
 
   // 전체 시스템에 문제가 없는지 판단 — 파이프라인을 볼 수 없으면 서버가 0 으로 보내 판단할 수 없으므로 표시하지 않는다(WD-272)
-  // 주의 필요 항목을 불러오지 못했으면 정상이라고 말할 수 없다(WD-333)
+  // 주의 필요 항목을 불러오지 못했거나(WD-333) 아직 받지 못했으면(WD-2054 리뷰 후속) 정상이라고 말할 수 없다 — 받아서 0건일 때만 보인다
   const hasNoIssues = canReadPipeline && ph && dh
     && ph.failing === 0 && dh.stale === 0 && dh.empty === 0
-    && !attentionFailed
-    && (!attentionItems || attentionItems.length === 0);
+    && attentionItems?.length === 0;
 
   // WD-1116: 「최근 사용」은 대시보드·데이터셋 카드가 항상 있고 임포트·실행 카드는 데이터가 있을 때만 그려진다.
   // 정확히 3장이면 sm 이상 2열 그리드의 오른쪽 아래 칸이 비므로, 마지막 카드(임포트 또는 실행)가 두 칸을 채운다.
@@ -509,19 +535,26 @@ export default function HomePage() {
         <Card className="py-2 px-4">
           <HomeLoadError
             message="주의 필요 항목을 불러오지 못했습니다."
-            onRetry={() => void refetchAttention()}
-            retrying={isAttentionFetchPending}
+            onRetry={handleAttentionRetry}
+            retrying={isAttentionRetrying}
           />
         </Card>
       )}
       {attentionItems && attentionItems.length > 0 && (
-        <Card className="py-2 gap-1 flex flex-col card-hover">
+        // tabIndex=-1 — 「다시 시도」 성공 뒤 프로그램 초점만 받는다
+        <Card
+          ref={attentionCardRef}
+          tabIndex={-1}
+          role="group"
+          aria-labelledby="home-attention-heading"
+          className={cn('py-2 gap-1 flex flex-col card-hover', FOCUS_RING)}
+        >
           <CardHeader className="px-4 pb-0">
             <div className="flex items-center justify-between">
               <CardTitle className="text-sm font-semibold flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-warning" />
                 {/* h2: 페이지 내 1단계 섹션 헤딩 (SR 네비게이션 지원) */}
-                <h2 className="text-sm font-semibold m-0">주의 필요</h2>
+                <h2 id="home-attention-heading" className="text-sm font-semibold m-0">주의 필요</h2>
                 <span className="inline-flex items-center justify-center rounded-full bg-destructive/10 text-destructive text-[11px] font-semibold px-1.5 py-0 min-w-[1.25rem] h-[1.25rem] leading-none">
                   {attentionItems.length}
                 </span>
@@ -596,7 +629,12 @@ export default function HomePage() {
             (예전 「SQL 편집기」·「대시보드 관리」는 도착 화면과 이름이 달랐다). 생성 화면으로 가는 「새 데이터셋」은 디자인 시스템
             (04-components 「버튼 문구」, WD-516)의 「새 X」 규칙대로 둔다 — 목록 화면의 버튼·생성 화면 제목과 한 흐름으로 읽힌다.
             아이콘·이동 경로·권한 조건은 그대로다. */}
-        <section aria-labelledby="home-quick-actions-heading" className="flex flex-wrap gap-2">
+        <section
+          ref={quickActionsRef}
+          tabIndex={-1}
+          aria-labelledby="home-quick-actions-heading"
+          className={cn('flex flex-wrap gap-2 rounded-md', FOCUS_RING)}
+        >
           <h2 id="home-quick-actions-heading" className="sr-only">퀵 액션</h2>
           {canWriteDataset && (
             <Button variant="outline" size="sm" onClick={() => navigate('/data/datasets/new')}>
