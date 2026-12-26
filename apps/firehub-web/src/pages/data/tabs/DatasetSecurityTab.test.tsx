@@ -4,7 +4,7 @@
  * 남긴 것: 헤더 배지·변경 버튼 대표 흐름 1건(@wiring) — 말줄임 title 이 없다는 단언(expectNoTitle)과 배지 tone 도 그 E2E 에 있다.
  * 보안 탭은 상세 화면(DatasetDetailPage) 안의 탭이라 renderDatasetDetail 로 올린다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
@@ -14,7 +14,7 @@ import { renderScreen } from '@/test/renderScreen';
 
 import { createAdminUserDetail, createRole, createUser } from '../../../../e2e/factories/auth.factory';
 import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
-import { createLevelSummary } from '../../../../e2e/factories/security-level.factory';
+import { createLevels, createLevelSummary } from '../../../../e2e/factories/security-level.factory';
 import { chooseOption, sleep } from '../../admin/adminShared.test-helpers';
 import { SecurityLevelControl } from '../components/ChangeSecurityLevelDialog';
 import { API,captureRequests, datasetDetailHandlers, renderDatasetDetail, securityLevelHandlers } from '../dataTest.test-helpers';
@@ -161,6 +161,97 @@ describe('데이터셋 상세 — 보안 등급 변경', () => {
     await user.click(within(dialog).getByRole('button', { name: '변경' }));
     await waitFor(() => expect(put.calls).toHaveLength(2));
     expect(put.calls[1].body).toMatchObject({ expectedSecurityLevelId: 2 });
+  });
+
+  it('409 뒤 등급 목록도 다시 읽어 새로 생긴 등급을 「(현재)」로 보여 준다 (WD-2062 리뷰 후속)', async () => {
+    const added = { ...createLevels()[0], id: 99, name: '대외비', rank: 3 };
+    const { put, handlers } = conflictHandlers(() =>
+      HttpResponse.json(
+        createDatasetDetail({ id: 1, securityLevel: { ...createLevelSummary('민감'), id: 99, name: '대외비' } }),
+      ),
+    );
+    const levels = http.get(API + '/security-levels', () =>
+      HttpResponse.json(put.calls.length > 0 ? [...createLevels(), added] : createLevels()),
+    );
+    const { user } = renderSecurity('내부', { myRank: 4, path: '/data/datasets/1', handlers: [...handlers, levels] });
+    await user.click(await changeButton());
+    const dialog = await screen.findByRole('dialog', { name: '보안 등급 변경' });
+    await submitDowngrade(user, dialog);
+
+    await waitFor(() => expect(within(dialog).getByRole('radio', { name: '대외비 (현재)' })).toBeChecked());
+    // 409 토스트가 이미 알렸으므로 배너를 겹쳐 띄우지 않는다
+    expect(within(dialog).queryByText(/다시 선택해 주세요/)).not.toBeInTheDocument();
+  });
+
+  it('창이 열린 채 재조회로 등급이 바뀌면 입력이 초기화된 이유를 알리고, 다시 열면 지운다 (WD-2062 리뷰 후속)', async () => {
+    let name: Level = '내부';
+    const detail = http.get(API + '/datasets/1', () =>
+      HttpResponse.json(createDatasetDetail({ id: 1, securityLevel: createLevelSummary(name) })),
+    );
+    const { user, queryClient } = renderScreen(<ControlOnly />, { handlers: [detail, ...securityLevelHandlers()] });
+    await user.click(await changeButton());
+    let dialog = await screen.findByRole('dialog', { name: '보안 등급 변경' });
+    await user.click(within(dialog).getByRole('radio', { name: /^공개/ }));
+    expect(within(dialog).queryByText(/다시 선택해 주세요/)).not.toBeInTheDocument();
+
+    name = '민감';
+    await act(() => queryClient.invalidateQueries({ queryKey: ['datasets'] }));
+    expect(await within(dialog).findByText(/다시 선택해 주세요/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('radio', { name: '민감 (현재)' })).toBeChecked();
+
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await user.click(await changeButton());
+    dialog = await screen.findByRole('dialog', { name: '보안 등급 변경' });
+    expect(within(dialog).queryByText(/다시 선택해 주세요/)).not.toBeInTheDocument();
+  });
+
+  it('409 뒤 재조회가 실패했다가 다시 입력한 뒤 등급이 바뀌면 배너로 알린다 (WD-2062 리뷰 후속)', async () => {
+    let fail = true;
+    const { reread, handlers } = conflictHandlers(() =>
+      fail
+        ? HttpResponse.json({ message: 'boom' }, { status: 500 })
+        : HttpResponse.json(createDatasetDetail({ id: 1, securityLevel: createLevelSummary('민감') })),
+    );
+    const { user, queryClient } = renderScreen(<ControlOnly />, { handlers: [...handlers, ...securityLevelHandlers()] });
+    await user.click(await changeButton());
+    const dialog = await screen.findByRole('dialog', { name: '보안 등급 변경' });
+    await submitDowngrade(user, dialog);
+    await waitFor(() => expect(reread.count).toBeGreaterThanOrEqual(1));
+    await sleep(100);
+
+    await user.type(within(dialog).getByLabelText(/^하향 사유/), ' 추가');
+    fail = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['datasets'] }));
+    expect(await within(dialog).findByText(/다시 선택해 주세요/)).toBeInTheDocument();
+  });
+
+  it('내가 바꾼 직후 재조회 전에 다시 열어도 「바뀌었습니다」를 띄우지 않는다 (WD-2062 리뷰 후속)', async () => {
+    let changed = false;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const put = captureRequests('put', '/datasets/1/security-level', () => {
+      changed = true;
+      return new HttpResponse(null, { status: 204 });
+    });
+    const detail = http.get(API + '/datasets/1', async () => {
+      const name: Level = changed ? '민감' : '내부';
+      if (changed) await held;
+      return HttpResponse.json(createDatasetDetail({ id: 1, securityLevel: createLevelSummary(name) }));
+    });
+    const { user } = renderScreen(<ControlOnly />, { handlers: [put.handler, detail, ...securityLevelHandlers()] });
+    await user.click(await changeButton());
+    let dialog = await screen.findByRole('dialog', { name: '보안 등급 변경' });
+    await user.click(within(dialog).getByRole('radio', { name: /민감/ }));
+    await user.click(within(dialog).getByRole('button', { name: '변경' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '보안 등급 변경' })).not.toBeInTheDocument());
+
+    await user.click(await changeButton());
+    dialog = await screen.findByRole('dialog', { name: '보안 등급 변경' });
+    release();
+    await waitFor(() => expect(within(dialog).getByRole('radio', { name: '민감 (현재)' })).toBeChecked());
+    expect(within(dialog).queryByText(/다시 선택해 주세요/)).not.toBeInTheDocument();
   });
 
   it('등급 변경 성공 후 다시 열면 새 등급이 선택되고 변경 버튼은 비활성 (CR6)', async () => {

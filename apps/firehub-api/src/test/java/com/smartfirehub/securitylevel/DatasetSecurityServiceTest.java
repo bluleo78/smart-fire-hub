@@ -5,6 +5,7 @@ import static com.smartfirehub.jooq.Tables.DATASET_ACCESS_GRANT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.tenant.TenantContext;
@@ -215,6 +216,17 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
     service.changeLevel(
         ds, new ChangeDatasetLevelRequest(fx.levelId("민감"), null, fx.levelId("내부")), caller);
     assertThat(levelOf(ds)).isEqualTo(fx.levelId("민감"));
+  }
+
+  /** WD-2062 리뷰 후속 — 그사이 삭제된 데이터셋은 500 이 아니라 「데이터셋 없음」(404)이다. */
+  @Test
+  void changeLevel_missingDataset_throwsNotFound() {
+    var caller = userWithLevel("민감");
+    assertThatThrownBy(
+            () ->
+                service.changeLevel(
+                    -1L, new ChangeDatasetLevelRequest(fx.levelId("내부"), null, null), caller))
+        .isInstanceOf(DatasetNotFoundException.class);
   }
 
   /** 데이터 적재의 잠금(KEY SHARE)이 잡혀 있어도 등급 변경은 기다리지 않는다 — FOR UPDATE 를 쓰면 여기서 걸린다. */
