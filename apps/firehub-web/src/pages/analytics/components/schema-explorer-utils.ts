@@ -79,7 +79,7 @@ export function qualifiedName(tableName: string, info: DialectInfo): string {
  * Tibero 는 따옴표를 쓰면 대소문자가 고정돼 조회가 어긋나므로 `schema.table` 을 따옴표 없이,
  * MySQL 은 백틱 식별자, 그 외(PG)는 기존처럼 따옴표 식별자로 만든다.
  */
-export function tableReference(table: SchemaTable, info: DialectInfo): string {
+export function tableReference(table: Pick<SchemaTable, 'tableName'>, info: DialectInfo): string {
   if (info.dialect === 'MYSQL') return quoteMysqlIdentifier(table.tableName);
   return isTiberoQualified(info)
     ? qualifiedName(table.tableName, info)
@@ -126,14 +126,13 @@ export function generateSnippets(table: SchemaTable, info: DialectInfo = {}): Sn
 /**
  * 데이터셋 화면의 "쿼리 작성"/"차트 만들기" 바로가기용 미리보기 SQL.
  * Tibero 는 스키마 한정 이름이 필수이고 LIMIT 이 없어 빠른 스니펫(SELECT * 100행)과 같은 형태를 쓴다.
- * MySQL 은 백틱 식별자 한 줄, PG 는 기존 문자열(따옴표 없는 한 줄)을 바이트 단위로 그대로 유지한다.
+ * MySQL 은 백틱 식별자 한 줄, PG 는 큰따옴표 식별자 한 줄이다.
+ * PG 는 따옴표를 붙여야 한다 — 따옴표 없이 쓰면 `order`·`select` 같은 예약어 테이블은 문법 오류가 나고,
+ * `user` 는 오류 없이 현재 DB 계정명(current_user)을 돌려주어 데이터셋 행 대신 엉뚱한 결과가 보인다.
  */
 export function previewQuery(tableName: string, info: DialectInfo = {}): string {
-  if (info.dialect === 'MYSQL') {
-    return `SELECT * FROM ${quoteMysqlIdentifier(tableName)} LIMIT 100`;
-  }
   if (isTiberoQualified(info)) {
     return selectLimited(qualifiedName(tableName, info), info.dialect);
   }
-  return `SELECT * FROM ${tableName} LIMIT 100`;
+  return `SELECT * FROM ${tableReference({ tableName }, info)} LIMIT 100`;
 }

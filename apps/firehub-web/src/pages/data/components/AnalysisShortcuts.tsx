@@ -3,6 +3,7 @@ import { BarChart2, FileCode } from 'lucide-react';
 
 import { Button } from '../../../components/ui/button';
 import { schemaInfoQueryOptions } from '../../../hooks/queries/useAnalytics';
+import { useDataStoreCapabilities } from '../../../hooks/queries/useDataStoreCapabilities';
 import { useStillHere } from '../../../hooks/useStillHere';
 import type { DatasetDetailResponse } from '../../../types/dataset';
 import { previewQuery } from '../../analytics/components/schema-explorer-utils';
@@ -21,19 +22,22 @@ interface AnalysisShortcutsProps {
 export function AnalysisShortcuts({ dataset, onNavigate }: AnalysisShortcutsProps) {
   const queryClient = useQueryClient();
   const captureHere = useStillHere();
+  // 상세 화면이 이미 받아 둔 저장소 종류(같은 캐시 키) — 스키마 조회가 실패했을 때 방언을 정하는 데 쓴다
+  const { data: capabilities } = useDataStoreCapabilities();
 
   /**
    * 쿼리/차트 바로가기에 넣을 미리보기 SQL.
-   * 방언(PG/Tibero)은 스키마 응답에 있으므로 클릭 시점에 조회한다 — useSchemaInfo 와 같은 캐시 키라
+   * 방언(PG/MySQL/Tibero)은 스키마 응답에 있으므로 클릭 시점에 조회한다 — useSchemaInfo 와 같은 캐시 키라
    * 쿼리 화면을 한 번이라도 열었다면 재요청 없이 쓰고, 이 페이지에는 상시 fetch 를 추가하지 않는다.
-   * 조회 실패 시에는 기존 PG 문자열로 대체해 바로가기 자체는 막지 않는다.
+   * 조회 실패 시에는 저장소 종류로 방언을 정해 바로가기 자체는 막지 않는다 — MySQL 에 큰따옴표를 쓰면 문자열로 읽혀 실행이 거부된다.
+   * 저장소 종류도 모르면 PG 로 본다. Tibero 는 스키마 이름이 없어 이때의 SQL 을 사용자가 고쳐야 한다.
    */
   const buildPreviewSql = async (tableName: string) => {
     try {
       const info = await queryClient.fetchQuery(schemaInfoQueryOptions);
       return previewQuery(tableName, info);
     } catch {
-      return previewQuery(tableName);
+      return previewQuery(tableName, { dialect: capabilities?.backend });
     }
   };
 
