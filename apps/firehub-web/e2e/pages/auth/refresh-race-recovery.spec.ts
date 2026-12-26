@@ -138,4 +138,41 @@ test.describe('새로고침 중 새로고침 (WD-2055)', { tag: '@platform' }, (
     await expect(page.getByRole('cell', { name: '데이터셋 1', exact: true })).toBeVisible();
     await expect(page).not.toHaveURL(/\/login/);
   });
+
+  test('탭을 복제하면 원래 탭과 다른 재전송 키를 보낸다', async ({ authenticatedPage: page }) => {
+    await setupDatasetMocks(page);
+
+    const keys: (string | undefined)[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === REFRESH_PATH) keys.push(request.headers()['x-refresh-replay-key']);
+    });
+    await page.goto('/data/datasets');
+    await expect(page.getByRole('heading', { name: '데이터셋 관리' })).toBeVisible();
+    await expect.poll(() => keys.length).toBeGreaterThan(0);
+    const originalKey = keys.at(-1);
+    expect(originalKey).toMatch(/^[0-9a-f-]{36}$/);
+
+    // Playwright 는 「탭 복제」를 누를 수 없다 — window.open 도 sessionStorage 를 복사해 새 문서를 띄우므로 같은 조건이다
+    // 응답하지 않고 붙잡아 둔다 — 401 을 주면 새 창이 로그인 화면으로 이동해 아래 저장소 확인이 흔들린다
+    const duplicateKeys: (string | undefined)[] = [];
+    await page.context().route(
+      (url) => url.pathname === REFRESH_PATH,
+      (route) => {
+        duplicateKeys.push(route.request().headers()['x-refresh-replay-key']);
+      },
+    );
+    const popupPromise = page.waitForEvent('popup');
+    await page.evaluate(() => {
+      sessionStorage.setItem('duplicateProbe', 'copied');
+      window.open('/data/datasets');
+    });
+    const popup = await popupPromise;
+
+    await expect.poll(() => duplicateKeys.length).toBeGreaterThan(0);
+    expect(duplicateKeys[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(duplicateKeys[0]).not.toBe(originalKey);
+    // 저장소가 실제로 복사됐다는 전제 — 복사되지 않으면 키가 늘 달라 시험이 뜻을 잃는다
+    expect(await popup.evaluate(() => sessionStorage.getItem('duplicateProbe'))).toBe('copied');
+    await popup.close();
+  });
 });
