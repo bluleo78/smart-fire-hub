@@ -55,7 +55,15 @@ test.describe('데이터셋 목록 긴 이름 말줄임 (WD-517, WD-634)', { tag
       const row = page.getByRole('row').filter({ has: link });
       await expectTableFits(row.getByRole('cell').last());
       await expectLongValueTruncated(link, LONG_NAME);
-      await expectLongValueTruncated(row.getByText(LONG_CATEGORY, { exact: true }), LONG_CATEGORY);
+      // WD-2045: 좁은 폭에서는 카테고리 열이 숨는다 — 말줄임은 보이는 1280px 에서만 본다
+      const category = row.getByText(LONG_CATEGORY, { exact: true });
+      if (width === 1280) {
+        await expectLongValueTruncated(category, LONG_CATEGORY);
+      } else {
+        // 글자가 아예 없어도 toBeHidden 은 통과하므로 존재를 먼저 확인한다
+        await expect(category).toHaveCount(1);
+        await expect(category).toBeHidden();
+      }
       // 긴 태그는 배지 안에서 말줄임되고 전체 태그는 배지 title 로 남는다
       await expect(row.getByTitle(LONG_TAGS[0], { exact: true })).toBeVisible();
       // WD-658: 긴 태그가 와도 태그 칸은 상한 안이고 상한은 --k 규칙 안이다

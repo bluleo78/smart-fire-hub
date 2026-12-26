@@ -410,6 +410,13 @@ export default function DatasetListPage() {
     error: datasetsError,
     errorUpdatedAt,
     refetch: refetchDatasets,
+    // WD-2045: 표 상자가 좁으면 카테고리 열(여섯째 칸)을 숨겨 그 폭을 이름 칸에 준다. 머리글·행·스켈레톤이 이 한 규칙으로 함께 숨는다.
+    // - 왜 카테고리인가: 위 분류 칩으로 거를 수 있고 상세 화면에 나와, 목록에서 빠져도 잃는 것이 가장 적다.
+    // - 왜 창 폭이 아니라 표 상자 폭(@container)인가: AI 패널이 열리면 넓은 창에서도 표만 좁아진다.
+    // - 인쇄(not-print)에서는 숨기지 않는다: A4 세로는 늘 58rem 보다 좁고, 종이에서는 칩으로 거르거나 상세로 들어갈 수 없다.
+    // - nth-child(6) 은 열 순서에 기댄다 — 열을 더하거나 옮기면 함께 고쳐야 한다.
+    // - --k 는 넓을 때(카테고리가 보일 때) 값 그대로 둔다 — 숨어서 남는 폭은 이름 칸이 받는다.
+    tableClassName: 'not-print:@max-[58rem]:[&_tr>*:nth-child(6)]:hidden',
   });
 
   const { data: levels } = useSecurityLevels();
@@ -808,6 +815,9 @@ export default function DatasetListPage() {
               <SortableHeader
                 direction={sortKey === 'name' ? sortOrder : 'none'}
                 onSort={() => toggleSort('name')}
+                // WD-2045: 다른 칸은 폭을 선언하고 이름만 남는 폭을 받아, 표가 좁아지면 이름이 가장 먼저 줄었다.
+                // 이름 머리글에 바닥 폭을 둬 모자라면 표가 가로 스크롤되게 한다. 선언 폭이 아니라 바닥이라 --k 에는 넣지 않는다.
+                className="min-w-[8rem]"
               >
                 이름
                 <SortPendingIcon show={pendingSortColumn === 'name'} />
