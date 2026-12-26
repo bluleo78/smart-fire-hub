@@ -22,14 +22,15 @@ export function ellipsize(text: string, maxWidth: number, measure: (s: string) =
 }
 
 /**
- * sans-serif fontSize px 로 글자 폭을 재는 함수를 만든다(WD-2057). canvas 를 쓸 수 없는 환경(시험 DOM 등)에서는
+ * fontSize px 로 글자 폭을 재는 함수를 만든다(WD-2057). 글꼴(fontFamily)은 그려질 글자와 같게 넘긴다(WD-2075) —
+ * 생략하면 sans-serif. canvas 를 쓸 수 없는 환경(시험 DOM 등)에서는
  * 글자 코드와 fontSize 로 어림한다 — 겹침을 피하려는 계산이 0 폭으로 무너지지 않게.
  */
-export function createTextMeasurer(fontSize: number): (text: string) => number {
+export function createTextMeasurer(fontSize: number, fontFamily = 'sans-serif'): (text: string) => number {
   const ctx = document.createElement('canvas').getContext('2d');
   if (ctx) {
     return (text) => {
-      ctx.font = `${fontSize}px sans-serif`;
+      ctx.font = `${fontSize}px ${fontFamily}`;
       return ctx.measureText(text).width;
     };
   }
