@@ -6,7 +6,7 @@ import { useForm, useWatch } from 'react-hook-form';
 import { matchPath, type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
-import { proactiveApi, type ReportTemplate, type ReportTemplateSummary, type UpdateReportTemplateRequest, type UpdateReportTemplateResponse } from '@/api/proactive';
+import { proactiveApi, type ReportTemplate, type ReportTemplateSummary, type TemplateSection, type UpdateReportTemplateRequest, type UpdateReportTemplateResponse } from '@/api/proactive';
 import { ConnectionWaitingNotice } from '@/components/ConnectionWaitingNotice';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
@@ -89,6 +89,18 @@ const TWO_COLUMN_MQ = '(min-width: 1024px)';
  */
 function isAtTemplate(templateId: number): boolean {
   return parseRouteId(matchPath('/ai-insights/templates/:id', navLocationKey())?.params.id) === templateId;
+}
+
+/**
+ * JSON 글을 섹션 트리로 읽는다 (WD-2098) — 입력 중 트리 반영과 「JSON→빌더」 전환이 같은 기준을 쓰게 한다.
+ * 문법·문서 모양 → 섹션 형태·key(checkSectionKeys) 순으로 보고, 못 받으면 사용자에게 보일 이유를 돌려준다. 빈 라벨은 막지 않는다.
+ */
+function readTreeJson(json: string): { sections: TemplateSection[]; error: null } | { sections: null; error: string } {
+  const parseError = getTemplateJsonParseError(json);
+  if (parseError) return { sections: null, error: parseError.message };
+  const sections = parseTemplateSections(json) ?? [];
+  const keyError = checkSectionKeys(sections);
+  return keyError ? { sections: null, error: keyError } : { sections, error: null };
 }
 
 /**
@@ -347,7 +359,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const keyInputRef = useRef<HTMLInputElement>(null);
   // 섹션 구조 카드 — 두 열에서는 높이가 고정돼 안에서 스크롤하므로, 고른 행을 보이게 할 때 찾는다(WD-1992)
   const treeCardRef = useRef<HTMLDivElement>(null);
-  const { expandAncestors } = tree;
+  const { expandAncestors, setTypedSections } = tree;
   /**
    * 빌더에서 저장이 막히면 토스트가 말한 섹션으로 데려간다(WD-1992) — 접힌 조상 그룹을 펴고 행을 고른 뒤 틀린 칸(Label·Key)에 초점.
    * key 는 겹칠 수 있어(#361) 경로로 찾은 행 id 로 고른다. 빌더 칸으로 고칠 수 없는 문제(field 없음)면 아무것도 하지 않는다.
@@ -374,7 +386,6 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 아래 동기화가 건너뛰어져, 섹션은 빈 채로·기준 버전은 null 로 남았다(저장이 비교 없이 섹션을 지우며 덮어씀).
   const [prevTemplate, setPrevTemplate] = useState<ReportTemplate | undefined>(undefined);
   const [prevTreeSections, setPrevTreeSections] = useState(tree.sections);
-  const [suppressTreeSync, setSuppressTreeSync] = useState(false);
 
   /**
    * 지금 화면 내용(섹션·스타일)의 기준 버전 — 그 내용을 채운(또는 저장한) 시점의 서버 updatedAt(WD-364 낙관적 잠금).
@@ -425,11 +436,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // tree.sections → structureJson 동기화 — 렌더링 중 state 조정
   if (tree.sections !== prevTreeSections) {
     setPrevTreeSections(tree.sections);
-    if (!suppressTreeSync) {
-      setStructureJson(serializeTemplateStructure(tree.sections));
-    } else {
-      setSuppressTreeSync(false);
-    }
+    setStructureJson(serializeTemplateStructure(tree.sections));
   }
 
   // 사이드바 메뉴 클릭(SPA 내부 네비게이션) · 브라우저 뒤로/앞으로 · 탭 닫기·새로고침 가드 (이슈 #552)
@@ -535,13 +542,33 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   };
 
   // structureJson onChange — JSON 탭 직접 편집 시 dirty 마킹 (이슈 #58)
+  // 받을 수 있는 글이면 바로 왼쪽 트리에도 넣는다(WD-2098) — 안 넣으면 왼쪽 편집이 옛 트리로 친 글을 덮어쓴다.
   const handleStructureJsonChange = useCallback(
     (next: string) => {
       setStructureJson(next);
       markDirty();
+      const { sections } = readTreeJson(next);
+      if (!sections) return;
+      setTypedSections(sections);
+      // 이미 맞춘 트리로 적어 둔다 — 친 서식이 그대로 남도록 structureJson 으로 다시 쓰지 않는다
+      setPrevTreeSections(sections);
     },
-    [markDirty],
+    [markDirty, setTypedSections],
   );
+
+  /**
+   * 왼쪽에서 섹션 구조를 바꿔도 되는가 (WD-2098) — 트리에 못 넣은 JSON 글이 있으면 왼쪽 편집이 그 글을 덮어쓰므로 막고 까닭을 알린다.
+   * 글이 트리를 그대로 옮긴 것(key 가 겹친 옛 저장 양식 등)이면 잃을 것이 없어 왼쪽에서 고칠 수 있게 둔다.
+   */
+  const canEditTree = () => {
+    if (activeTab !== 'json') return true;
+    const { error } = readTreeJson(structureJson);
+    if (error === null || structureJson === serializeTemplateStructure(tree.sections)) return true;
+    // 까닭 중에는 마침표 없이 끝나는 것(중복 key 등)이 있어, 뒤 문장과 붙어 읽히지 않게 채운다
+    const reason = error.endsWith('.') ? error : `${error}.`;
+    toast.error(`섹션 구조를 바꿀 수 없습니다. ${reason} JSON 을 먼저 고쳐 주세요.`, { id: 'template-tree-edit-blocked' });
+    return false;
+  };
 
   // 스타일 텍스트 변경 — 사용자 입력 시 dirty 마킹 (이슈 #58)
   const handleStyleTextChange = (next: string) => {
@@ -554,40 +581,32 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     (tab: string) => {
       const next = tab as 'builder' | 'json';
       // 이미 그 탭으로 가려고 요청했으면(전환이 그려지기 전) 다시 처리하지 않는다 — 보통 탭 클릭은 Radix 가 mousedown 과 focus 에서
-      // onValueChange 를 두 번 부르는데(전환 동안 Tabs 의 값은 옛 탭이라), 두 번째가 JSON 파싱·키 검증·tree.setSections 를 되풀이했다(WD-1403 리뷰 후속).
+      // onValueChange 를 두 번 부르는데(전환 동안 Tabs 의 값은 옛 탭이라), 두 번째가 JSON 파싱·키 검증을 되풀이했다(WD-1403 리뷰 후속).
       if (next === requestedTabRef.current) return;
       if (tab === 'builder' && activeTab === 'json') {
-        if (jsonParseError) {
-          // id 를 고정한다 — 한 번의 탭 클릭이 mousedown·focus 로 이 함수를 두 번 부르면 같은 토스트가 둘 뜨던 것을 하나로 합친다(WD-1403 리뷰 후속)
-          toast.error(jsonParseError.message, { id: TAB_SWITCH_ERROR_TOAST_ID });
-          return;
-        }
-        const parsed = parseTemplateSections(structureJson) ?? [];
-        // 형태(알 수 없는 타입·객체 아닌 섹션·children 비배열, WD-1625) → 불량/중복 key(#361) 순으로 빌더로 넘기기 전에 차단한다 —
-        // 넘어가면 트리 조작이 오작동한다. checkSectionKeys 가 둘을 이 순서로 하고 던지지 않는다(WD-1626).
+        // 못 받는 글(문법·형태 WD-1625·불량/중복 key #361)이면 빌더로 넘기지 않는다 — 넘어가면 트리 조작이 오작동한다.
+        // 받을 수 있는 글은 칠 때 이미 트리에 넣었으므로 여기서 다시 넣지 않는다(WD-2098).
         // 편집기 아래 안내(jsonSectionError)는 저장 순서(라벨·타입 → key)라, 빈 라벨과 key 오류가 함께 있으면 안내는 라벨,
-        // 이 토스트는 전환을 막는 key 오류를 알린다 — 둘 다 고칠 것이고, 빈 라벨은 빌더에서 고칠 수 있어 전환은 막지 않는다
-        const keyError = checkSectionKeys(parsed);
-        if (keyError) {
-          toast.error(keyError, { id: TAB_SWITCH_ERROR_TOAST_ID });
+        // 이 토스트는 전환을 막는 key 오류를 알린다. 빈 라벨은 빌더에서 고칠 수 있어 전환은 막지 않는다(WD-1625)
+        const { error } = readTreeJson(structureJson);
+        if (error) {
+          // id 를 고정한다 — 한 번의 탭 클릭이 mousedown·focus 로 이 함수를 두 번 부르면 같은 토스트가 둘 뜨던 것을 하나로 합친다(WD-1403 리뷰 후속)
+          toast.error(error, { id: TAB_SWITCH_ERROR_TOAST_ID });
           return;
         }
-        // 전환 단계에서는 빈 라벨은 막지 않는다 — 저장 때만 막는다(WD-1625)
-        setSuppressTreeSync(true);
-        tree.setSections(parsed);
       }
       // WD-1403: 탭 전환은 독립 전환(startTransition)으로 — 빌더↔JSON 은 속성 편집기·CodeMirror 편집기를 통째로 마운트해
       // 클릭 처리 안에서 동기로 그리면 4x 저사양에서 click 이벤트가 약 630ms 걸렸다(전환으로 약 60ms).
       // 클릭 때는 아무것도 그리지 않고 새 탭 내용은 시간을 쪼개 클릭 뒤에 그려진다.
       // useTransition 의 isPending 을 상태로 쓰지 않는다 — 바뀌는 순간 큰 페이지 전체가 클릭 처리 중 한 번 더 동기 렌더돼 이득이 깎인다(360~384ms 측정).
       requestedTabRef.current = next;
-      // JSON→빌더 전환은 위에서 이미 JSON 을 파싱해 트리에 반영했다 — 전환이 그려지기 전(4x 에서 수백 ms)에 JSON 편집기에 친 글자는
+      // JSON→빌더 전환은 위에서 지금 글을 검사했다 — 전환이 그려지기 전(4x 에서 수백 ms)에 친 글자가 못 받는 글이면
       // 트리에 없어 다음 트리 변경 때 structureJson 이 다시 만들어지며 사라진다. 그동안 편집기를 잠그고(inert), 다시 JSON 을 고르면 푼다.
       if (next === 'builder') jsonPaneRef.current?.setAttribute('inert', '');
       else jsonPaneRef.current?.removeAttribute('inert');
       startTransition(() => setActiveTab(next));
     },
-    [activeTab, jsonParseError, structureJson, tree],
+    [activeTab, structureJson],
   );
 
   /**
@@ -1241,6 +1260,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                 }}
                 onToggleCollapse={tree.toggleCollapsed}
                 locked={isSaving}
+                canEdit={canEditTree}
               />
             </Card>
           </div>

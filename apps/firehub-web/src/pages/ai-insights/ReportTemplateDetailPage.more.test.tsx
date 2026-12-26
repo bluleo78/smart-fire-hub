@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ReportTemplate, UpdateReportTemplateRequest } from '@/api/proactive';
 import { formatUnsupportedValueHint, REPORT_NUMBER_SOURCE_GUIDE } from '@/lib/report-instruction-hints';
-import { SECTION_CHECK_FAILED_MESSAGE } from '@/lib/template-section-types';
+import { getTemplateJsonParseError, SECTION_CHECK_FAILED_MESSAGE } from '@/lib/template-section-types';
 import { releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
 import { server as mswServer } from '@/test/msw/server';
 import { captureRequests, expectNoRequest, expectNoToast, expectQueriesSettled, findToast } from '@/test/screenAssertions';
@@ -84,6 +84,11 @@ function replaceJson(editor: HTMLElement, value: string) {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } });
   });
 }
+
+/** 편집기 문서 글자 그대로 */
+const docOf = (editor: HTMLElement) => EditorView.findFromDOM(editor)!.state.doc.toString();
+/** 왼쪽 섹션 트리의 행들 */
+const rows = () => screen.getAllByTestId('section-tree-item');
 
 /** JSON 탭을 열고 편집기 요소를 돌려준다 */
 async function openJsonTab(user: UserEvent) {
@@ -1560,7 +1565,6 @@ describe('양식 JSON 편집기 — 섹션 추가 형태 검사 (WD-1638)', () =
 
   /** 툴바의 「섹션 추가: Text」 버튼 */
   const textButton = () => within(screen.getByText('섹션 추가:').parentElement as HTMLElement).getByRole('button', { name: 'Text' });
-  const docOf = (editor: HTMLElement) => EditorView.findFromDOM(editor)!.state.doc.toString();
 
   // 형태가 맞지 않는 문서는 바꾸지 않고 이유만 토스트로 알린다 — 예전엔 sections 를 통째로 지우거나 아무 안내가 없었다
   it.each([
@@ -2024,7 +2028,6 @@ describe('저장·만들기를 기다리는 동안 입력 잠금 (WD-1932)', () 
 describe('빌더의 빈 Label — 오류 표시와 초점 (WD-1992)', () => {
   const ERROR = '이름(label)을 입력하세요.';
   const labelInput = () => screen.getByLabelText('Label', { exact: true });
-  const rows = () => screen.getAllByTestId('section-tree-item');
   /** n번째 섹션 행이 선택되고 Label 칸이 invalid 상태로 초점을 받았는지 */
   async function expectAtLabelOfRow(n: number) {
     await waitFor(() => expect(labelInput()).toHaveFocus());
@@ -2135,7 +2138,6 @@ describe('빌더의 숫자 label·Key 오류 — 문제 섹션으로 초점 (WD-
   const DUPLICATE_ERROR = '다른 섹션과 겹치는 Key입니다.';
   const labelInput = () => screen.getByLabelText('Label', { exact: true });
   const keyInput = () => screen.getByLabelText('Key', { exact: true });
-  const rows = () => screen.getAllByTestId('section-tree-item');
   const save = (user: UserEvent) => user.click(screen.getByRole('button', { name: '저장' }));
   const expectSelectedRow = (n: number) =>
     expect(rows().map((r) => r.getAttribute('aria-pressed'))).toEqual(rows().map((_, i) => String(i === n)));
@@ -2275,5 +2277,183 @@ describe('빌더의 숫자 label·Key 오류 — 문제 섹션으로 초점 (WD-
     await findToast('섹션 Key가 중복되었습니다: "a"');
     expect(screen.getByRole('tab', { name: 'JSON' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('button', { name: '저장' })).toHaveFocus();
+  });
+});
+
+describe('JSON 탭에서 고친 뒤 왼쪽 섹션 구조 편집 (WD-2098)', () => {
+  type Node = { key: string; children?: Node[] };
+
+  const sectionsOf = (editor: HTMLElement) => (JSON.parse(docOf(editor)) as { sections: Node[] }).sections;
+  const keysOf = (editor: HTMLElement) => sectionsOf(editor).map((s) => s.key);
+
+  /** 왼쪽 「섹션 추가」 메뉴로 List 섹션을 더한다 — JSON 도구 모음에도 List 버튼이 있어 menuitem 으로 고른다 */
+  async function addList(user: UserEvent) {
+    await user.click(screen.getByRole('button', { name: '섹션 추가' }));
+    await user.click(await screen.findByRole('menuitem', { name: /List/ }));
+  }
+
+  /** 저장된 섹션으로 편집기를 열고 JSON 탭에 json 을 친다 */
+  async function typeJson(id: number, json: string, sections: ReportTemplate['sections'] = [], handlers: RequestHandler[] = []) {
+    const view = await openEditor(id, 'JSON 반영 양식 ' + id, { sections }, { handlers });
+    const editor = await openJsonTab(view.user);
+    replaceJson(editor, json);
+    return { ...view, editor };
+  }
+
+  const TWO = '{"sections":[{"key":"mine","type":"text","label":"내가 친 섹션"},{"key":"mine2","type":"table","label":"둘째"}]}';
+
+  it('친 섹션 뒤에 새 섹션이 더해지고 저장에도 모두 들어간다', async () => {
+    const put = captureRequests('put', '/proactive/templates/2101', () => HttpResponse.json({ updatedAt: '2026-12-26T00:00:00' }));
+    const { user, editor } = await typeJson(2101, TWO, [], [put.handler]);
+
+    await addList(user);
+
+    await waitFor(() => expect(keysOf(editor)).toEqual(['mine', 'mine2', 'list_1']));
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect((put.calls[0].body as { sections: Node[] }).sections.map((s) => s.key)).toEqual(['mine', 'mine2', 'list_1']);
+  });
+
+  it('친 JSON 에 list_1 이 있으면 새 key 는 list_2 다', async () => {
+    const { user, editor } = await typeJson(2102, '{"sections":[{"key":"list_1","type":"list","label":"가"}]}');
+
+    await addList(user);
+
+    await waitFor(() => expect(keysOf(editor)).toEqual(['list_1', 'list_2']));
+  });
+
+  it('JSON 에서 앞에 끼운 뒤 왼쪽에서 지우면 그 행만 지워진다', async () => {
+    const stored = [createTemplateSection({ key: 'a', label: '가' }), createTemplateSection({ key: 'b', label: '나' })];
+    const x = createTemplateSection({ key: 'x', label: '끼운' });
+    const { user, editor } = await typeJson(2103, JSON.stringify({ sections: [x, ...stored] }), stored);
+
+    await user.click(screen.getByRole('button', { name: '가 섹션 삭제' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+
+    await waitFor(() => expect(keysOf(editor)).toEqual(['x', 'b']));
+  });
+
+  it('JSON 에만 있는 그룹에 하위를 더한다', async () => {
+    const { user, editor } = await typeJson(2104, '{"sections":[{"key":"g","type":"group","label":"그룹","children":[]}]}');
+
+    await user.click(screen.getByRole('button', { name: '하위 섹션 추가' }));
+    await user.click(await screen.findByRole('menuitem', { name: /Text/ }));
+
+    await waitFor(() => expect(sectionsOf(editor)[0].children).toHaveLength(1));
+  });
+
+  it('글을 쳐도 서식을 다시 쓰지 않는다', async () => {
+    const { editor } = await typeJson(2105, TWO);
+
+    await waitFor(() => expect(rows()[0]).toHaveTextContent('내가 친 섹션'));
+    expect(docOf(editor)).toBe(TWO);
+  });
+
+  it('JSON 탭에서 친 뒤 빌더로 가서 고친 것도 JSON 에 반영된다', async () => {
+    const { user } = await typeJson(2106, TWO);
+
+    await user.click(screen.getByRole('tab', { name: '빌더' }));
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: '양식 JSON 편집' })).not.toBeInTheDocument());
+    await addList(user);
+    const editor = await openJsonTab(user);
+
+    expect(keysOf(editor)).toEqual(['mine', 'mine2', 'list_1']);
+  });
+
+  /** 막혔을 때 토스트 전문 — 까닭 뒤에 고치라는 안내가 붙는다 */
+  const blocked = (reason: string) => `섹션 구조를 바꿀 수 없습니다. ${reason} JSON 을 먼저 고쳐 주세요.`;
+  const BROKEN = '{"sections": [],}';
+
+  it.each([
+    ['문법 오류', BROKEN, getTemplateJsonParseError(BROKEN)!.message],
+    [
+      '겹친 key',
+      '{"sections":[{"key":"d","type":"text","label":"하나"},{"key":"d","type":"text","label":"둘"}]}',
+      // 마침표 없는 까닭에는 마침표를 붙여 다음 문장과 나눈다
+      '섹션 Key가 중복되었습니다: "d".',
+    ],
+  ])('못 받는 JSON(%s)이면 왼쪽에서 더하지 않고 까닭을 알린다', async (_name, bad, reason) => {
+    const { user, editor } = await typeJson(2110, bad);
+
+    await addList(user);
+
+    expect(await findToast(blocked(reason))).toBeInTheDocument();
+    expect(docOf(editor)).toBe(bad);
+  });
+
+  it('못 받는 JSON 이면 삭제 확인 창을 열지 않는다', async () => {
+    const stored = [createTemplateSection({ key: 'a', label: '가' })];
+    const { user, editor } = await typeJson(2111, BROKEN, stored);
+
+    await user.click(screen.getByRole('button', { name: '가 섹션 삭제' }));
+
+    expect(await findToast(blocked(getTemplateJsonParseError(BROKEN)!.message))).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('section-delete-announce')).toBeEmptyDOMElement();
+    expect(rows()[0]).toHaveAttribute('aria-pressed', 'false');
+    expect(docOf(editor)).toBe(BROKEN);
+  });
+
+  it('막힌 뒤 JSON 을 고치면 다시 더해진다', async () => {
+    const { user, editor } = await typeJson(2112, BROKEN);
+    await addList(user);
+    expect(docOf(editor)).toBe(BROKEN);
+
+    replaceJson(editor, TWO);
+    await addList(user);
+
+    await waitFor(() => expect(keysOf(editor)).toEqual(['mine', 'mine2', 'list_1']));
+  });
+
+  it('저장된 양식의 key 가 겹쳐도 JSON 을 고치지 않았으면 왼쪽에서 지운다', async () => {
+    const stored = [createTemplateSection({ key: 'd', label: '하나' }), createTemplateSection({ key: 'd', label: '둘' })];
+    const { user } = await openEditor(2113, '겹친 key 양식', { sections: stored });
+    const editor = await openJsonTab(user);
+
+    await user.click(screen.getByRole('button', { name: '둘 섹션 삭제' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+
+    await waitFor(() => expect(keysOf(editor)).toEqual(['d']));
+    expect(screen.queryByText(/섹션 구조를 바꿀 수 없습니다/)).not.toBeInTheDocument();
+  });
+});
+
+describe('JSON 편집기 글과 왼쪽 트리 맞추기 (WD-2098)', () => {
+  const A = '{"sections":[{"key":"a","type":"text","label":"처음 글"}]}';
+  const B = '{"sections":[{"key":"b","type":"text","label":"중간 글"}]}';
+
+  async function typeA(id: number) {
+    const view = await openEditor(id, 'JSON 맞추기 양식 ' + id, { sections: [] });
+    const editor = await openJsonTab(view.user);
+    replaceJson(editor, A);
+    await waitFor(() => expect(rows()[0]).toHaveTextContent('처음 글'));
+    return editor;
+  }
+
+  it('다시 그리기 전에 B 를 거쳐 A 로 돌아와도 편집기와 트리는 A 다', async () => {
+    const editor = await typeA(2107);
+    const cm = EditorView.findFromDOM(editor)!;
+
+    act(() => {
+      cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: B } });
+      cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: A } });
+    });
+
+    expect(docOf(editor)).toBe(A);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toHaveTextContent('처음 글');
+  });
+
+  it.each([
+    ['문법 오류', '{"sections":[{"key":"a",'],
+    ['중복 key', '{"sections":[{"key":"d","type":"text","label":"하나"},{"key":"d","type":"text","label":"둘"}]}'],
+  ])('못 받는 글(%s)을 치면 트리는 그대로이고 친 글도 남는다', async (_name, bad) => {
+    const editor = await typeA(2108);
+
+    replaceJson(editor, bad);
+
+    expect(docOf(editor)).toBe(bad);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toHaveTextContent('처음 글');
   });
 });

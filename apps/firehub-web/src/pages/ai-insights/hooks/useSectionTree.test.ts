@@ -538,3 +538,61 @@ describe('useSectionTree — expandAncestors (WD-1992)', () => {
     expect(r.result.current.collapsedRowIds).toEqual(new Set([ids.b, ids.other]));
   });
 });
+
+describe('useSectionTree — setTypedSections (WD-2098)', () => {
+  const group = (key: string) =>
+    ({ key, type: 'group', label: key, children: [{ key: `${key}_c`, type: 'text', label: '하위' }] }) as TemplateSection;
+  const copy = (...sections: TemplateSection[]) => JSON.parse(JSON.stringify(sections)) as TemplateSection[];
+
+  /** a·g 그룹 가운데 g 를 접고 고른다 */
+  const setup = () => {
+    const r = renderHook(() => useSectionTree([group('a'), group('g')]));
+    const id = rowIdOf(r.result.current.sections[1]);
+    act(() => {
+      r.result.current.toggleCollapsed(id);
+      r.result.current.selectSection(id);
+    });
+    return { r, id };
+  };
+
+  it('JSON 에서 잘라 다른 자리에 붙인 그룹은 선택·접힘이 남는다', () => {
+    const { r, id } = setup();
+    act(() => r.result.current.setTypedSections(copy(group('a'))));
+    expect(r.result.current.selectedSection).toBeNull();
+    act(() => r.result.current.setTypedSections(copy(group('g'), group('a'))));
+    expect(rowIdOf(r.result.current.sections[0])).toBe(id);
+    expect(r.result.current.selectedSection?.key).toBe('g');
+    expect(r.result.current.collapsedRowIds).toEqual(new Set([id]));
+  });
+
+  it('key 를 고쳤다가 되돌려도 선택·접힘이 남는다', () => {
+    const { r, id } = setup();
+    act(() => r.result.current.setTypedSections(copy(group('a'), group('gx'))));
+    act(() => r.result.current.setTypedSections(copy(group('a'), group('g'))));
+    expect(r.result.current.selectedSection?.key).toBe('g');
+    expect(r.result.current.collapsedRowIds).toEqual(new Set([id]));
+  });
+
+  it('JSON 에서 새로 친 그룹을 접은 뒤 잘라 붙여도 접힘이 남는다', () => {
+    const { r } = setup();
+    act(() => r.result.current.setTypedSections(copy(group('a'), group('g'), group('n'))));
+    const typedId = rowIdOf(r.result.current.sections[2]);
+    act(() => r.result.current.toggleCollapsed(typedId));
+    act(() => r.result.current.setTypedSections(copy(group('a'), group('g'))));
+    act(() => r.result.current.setTypedSections(copy(group('n'), group('a'), group('g'))));
+    expect(rowIdOf(r.result.current.sections[0])).toBe(typedId);
+    expect(r.result.current.collapsedRowIds.has(typedId)).toBe(true);
+  });
+
+  it('왼쪽에서 더하고 접은 그룹도 그 뒤에 잘라 붙이면 접힘이 남는다', () => {
+    const { r } = setup();
+    act(() => r.result.current.setTypedSections(copy(group('a'), group('g'))));
+    act(() => r.result.current.addSection('group'));
+    const added = r.result.current.sections[2];
+    act(() => r.result.current.toggleCollapsed(rowIdOf(added)));
+    act(() => r.result.current.setTypedSections(copy(group('a'), group('g'))));
+    act(() => r.result.current.setTypedSections(copy(added, group('a'), group('g'))));
+    expect(rowIdOf(r.result.current.sections[0])).toBe(rowIdOf(added));
+    expect(r.result.current.collapsedRowIds.has(rowIdOf(added))).toBe(true);
+  });
+});

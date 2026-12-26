@@ -81,6 +81,8 @@ interface SectionTreeBuilderProps {
   onToggleCollapse: (rowId: string) => void;
   /** 저장·만들기를 기다리는 중 — 집어 둔 섹션을 놓아도 옮기지 않는다 (WD-1932) */
   locked: boolean;
+  /** 섹션 구조를 지금 바꿔도 되는가 — 막히면 부모가 까닭을 알리고 false 를 돌려준다 (WD-2098) */
+  canEdit: () => boolean;
 }
 
 export function SectionTreeBuilder({
@@ -94,6 +96,7 @@ export function SectionTreeBuilder({
   onRemove,
   onToggleCollapse,
   locked,
+  canEdit,
 }: SectionTreeBuilderProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
   // 지금 가리키는 놓을 자리 — 마우스·키보드 모두 이 값이 onMove 의 근거다(over 는 쓰지 않는다)
@@ -119,6 +122,11 @@ export function SectionTreeBuilder({
   // 놓기·취소 결과 안내(aria-live) — dnd-kit 의 onDragEnd 는 앱 핸들러가 먼저 불린 뒤 낭독되어 상태를 읽을 수 없으므로
   // 앱이 직접 결과를 한국어로 알린다. seq 는 deleteNotice 와 같은 재마운트 key 다(WD-1551).
   const [dropNotice, setDropNotice] = useState({ seq: 0, text: '' });
+
+  /** 섹션 추가(루트·그룹·하위 공통) — 편집이 막혀 있으면 더하지 않는다 (WD-2098) */
+  function handleAdd(type: SectionType, parentRowId?: string) {
+    if (canEdit()) onAdd(type, parentRowId);
+  }
 
   /**
    * 삭제 확정 처리 — 확인 창에서 「삭제」를 누르면 불린다.
@@ -270,6 +278,11 @@ export function SectionTreeBuilder({
     if (activeIdx === -1) return;
     const activePath = flatItems[activeIdx].path;
     const unchanged = !target || moveSectionInTree(sections, activePath, target.overPath, target.position) === sections;
+    // 바뀌는 놓기인데 편집이 막혀 있으면 「옮겼습니다」라고 알리기 전에 취소로 다룬다 (WD-2098)
+    if (!unchanged && !canEdit()) {
+      handleDragCancel(event);
+      return;
+    }
     // 놓은 결과를 한국어로 알린다 — 같은 자리면 「제자리」, 옮겼으면 「옮겼습니다」
     announceDrop(`${quotedNameAt(activeIdx)} 섹션을 ${unchanged ? '제자리에 두었습니다' : '옮겼습니다'}.`);
     // 놓아도 바뀌는 게 없으면(같은 자리) onMove 를 부르지 않아 폼이 미저장으로 표시되지 않는다
@@ -349,11 +362,12 @@ export function SectionTreeBuilder({
                   dropIndicator={indicatorMap.get(path.join('.'))}
                   onSelect={() => onSelect(rowIds[i])}
                   onRemove={() => handleRemove(path, i)}
+                  canRemove={canEdit}
                   restoreFocusRef={restoreFocusRef}
                   onToggleCollapse={() => onToggleCollapse(rowIds[i])}
                   // 최대 깊이 그룹에는 하위 추가를 내놓지 않는다 — 끌어 놓기 「안」 자리와 같은 규칙(WD-1261 리뷰 후속)
                   onAddChild={
-                    section.type === 'group' && canHoldChildren(path) ? (type) => onAdd(type, rowIds[i]) : undefined
+                    section.type === 'group' && canHoldChildren(path) ? (type) => handleAdd(type, rowIds[i]) : undefined
                   }
                 />
               ))}
@@ -405,7 +419,7 @@ export function SectionTreeBuilder({
             {SECTION_TYPES
               .filter(t => t.type !== 'group')
               .map(t => (
-                <DropdownMenuItem key={t.type} onClick={() => onAdd(t.type as SectionType)}>
+                <DropdownMenuItem key={t.type} onClick={() => handleAdd(t.type as SectionType)}>
                   <t.icon aria-hidden="true" /> {t.label}
                 </DropdownMenuItem>
               ))}
@@ -415,7 +429,7 @@ export function SectionTreeBuilder({
           variant="outline"
           size="sm"
           className="flex-1 border-dashed"
-          onClick={() => onAdd('group' as SectionType)}
+          onClick={() => handleAdd('group' as SectionType)}
         >
           <Plus className="h-3.5 w-3.5" /> 그룹 추가
         </Button>

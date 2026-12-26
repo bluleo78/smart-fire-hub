@@ -29,7 +29,10 @@ function flatten(sections: TemplateSection[], base: number[] = [], depth = 0): F
   });
 }
 
-function renderBuilder(sections: TemplateSection[], onRemove = vi.fn(), onMove = vi.fn()) {
+function renderBuilder(sections: TemplateSection[], canEdit: () => boolean = () => true) {
+  const onRemove = vi.fn();
+  const onMove = vi.fn();
+  const onAdd = vi.fn();
   const view = render(
     <SectionTreeBuilder
       sections={sections}
@@ -38,13 +41,14 @@ function renderBuilder(sections: TemplateSection[], onRemove = vi.fn(), onMove =
       flatItems={flatten(sections)}
       onSelect={vi.fn()}
       onMove={onMove}
-      onAdd={vi.fn()}
+      onAdd={onAdd}
       onRemove={onRemove}
       onToggleCollapse={vi.fn()}
       locked={false}
+      canEdit={canEdit}
     />,
   );
-  return { onRemove, onMove, ...view };
+  return { onRemove, onMove, onAdd, ...view };
 }
 
 /** 키를 누른다 — 시작은 손잡이에, 이후는 dnd-kit 이 문서에 단 리스너로 가므로 한 틱 뒤 문서로 보낸다 */
@@ -437,6 +441,21 @@ describe('섹션 트리 편집 — 양식 상세 화면 통합 (WD-1438)', () =>
   });
 });
 
+describe('SectionTreeBuilder 막힌 추가 (WD-2098)', () => {
+  it('왼쪽 편집이 막혀 있으면 그룹 추가·하위 추가는 onAdd 를 부르지 않는다', async () => {
+    const user = userEvent.setup();
+    const canEdit = vi.fn(() => false);
+    const { onAdd } = renderBuilder([sec('g', '그룹', [])], canEdit);
+
+    await user.click(screen.getByRole('button', { name: '그룹 추가' }));
+    await user.click(screen.getByRole('button', { name: '하위 섹션 추가' }));
+    await user.click(await screen.findByRole('menuitem', { name: /Text/ }));
+
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(canEdit).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('SectionTreeBuilder 순서 바꾸기 낭독 (WD-1551)', () => {
   it('사용법 안내는 한국어이고 dnd-kit 기본 영문은 없다', () => {
     renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')]);
@@ -513,5 +532,30 @@ describe('SectionTreeBuilder 순서 바꾸기 낭독 (WD-1551)', () => {
       expect(screen.getByTestId('section-drop-result-announce').textContent).toBe('"첫 섹션" 섹션 옮기기를 취소했습니다.'),
     );
     expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('왼쪽 편집이 막혀 있으면 옮겨 놓아도 onMove 를 부르지 않고 취소로 알린다 (WD-2098)', async () => {
+    const canEdit = vi.fn(() => false);
+    const { onMove } = renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')], canEdit);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    handle.focus();
+    await press(handle, ' ');
+    await press(document, 'ArrowDown');
+    await press(document, ' ');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('section-drop-result-announce').textContent).toBe('"첫 섹션" 섹션 옮기기를 취소했습니다.'),
+    );
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('제자리에 놓으면 막힘 여부를 묻지 않는다 (WD-2098)', async () => {
+    const canEdit = vi.fn(() => false);
+    renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')], canEdit);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    handle.focus();
+    await press(handle, ' ');
+    await press(document, ' ');
+    await vi.waitFor(() => expect(screen.getByTestId('section-drop-result-announce').textContent).toContain('제자리에 두었습니다'));
+    expect(canEdit).not.toHaveBeenCalled();
   });
 });

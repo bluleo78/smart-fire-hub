@@ -33,6 +33,8 @@ interface SectionTreeItemProps {
   onSelect: () => void;
   /** 삭제 — 확인 창에서 「삭제」를 눌렀을 때만 불린다(WD-1382) */
   onRemove: () => void;
+  /** 삭제를 시작해도 되는가 — false 면 확인 창을 열지 않는다 (WD-2098) */
+  canRemove?: () => boolean;
   /**
    * 삭제 확인 창이 닫힐 때 포커스를 받을 요소 — 지운 행의 버튼은 사라지므로 트리 쪽이 삭제 뒤 남은 행을 여기에 채운다(WD-1382).
    * 비어 있으면(취소 등) 공용 대화상자가 기본대로 삭제 버튼(트리거)으로 돌려보낸다.
@@ -74,6 +76,7 @@ function SectionTreeRow({
   rowPath,
   onSelect,
   onRemove,
+  canRemove,
   restoreFocusRef,
   onToggleCollapse,
   onAddChild,
@@ -298,6 +301,10 @@ function SectionTreeRow({
             className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             aria-label={`${accessibleName} 섹션 삭제`}
             data-testid="section-delete"
+            // 막힌 상태면 기본 동작을 취소해 Radix 트리거가 창을 열지 않게 한다 (WD-2098)
+            onClick={(e) => {
+              if (canRemove?.() === false) e.preventDefault();
+            }}
           >
             <Trash2 className="h-3 w-3" />
           </Button>

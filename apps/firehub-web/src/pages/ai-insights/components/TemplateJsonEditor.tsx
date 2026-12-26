@@ -2,7 +2,7 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { json } from '@codemirror/lang-json';
 import { type Diagnostic, linter } from '@codemirror/lint';
 import { searchKeymap } from '@codemirror/search';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Annotation, Compartment, EditorState } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { useEffect, useRef } from 'react';
@@ -30,6 +30,12 @@ interface TemplateJsonEditorProps {
 const JSON_ERROR_ID = 'template-json-error-message';
 /** 「섹션 추가」 막힘 토스트의 고정 id — 여러 번 눌러도 한 장만 보이게 바꿔 쓴다(WD-1638 리뷰 후속) */
 const INSERT_SECTION_ERROR_TOAST_ID = 'template-insert-section-error';
+
+/**
+ * 바깥 value 를 편집기에 되쓰는 트랜잭션 표시(WD-2098) — 사용자 입력이 아니므로 onChange 를 부르지 않는다.
+ * lib/codemirror-external-sync 의 replaceDocFromOutside 는 실행 취소 기록을 비워, 왼쪽 편집을 Ctrl/Cmd+Z 로 되돌릴 수 없게 하므로 쓰지 않는다.
+ */
+const externalSync = Annotation.define<boolean>();
 
 function jsonLinter() {
   return linter((view) => {
@@ -97,7 +103,7 @@ export function TemplateJsonEditor({ value, onChange, readonly = false, errorMes
       extensions.push(
         jsonLinter(),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          if (update.docChanged && !update.transactions.some((tr) => tr.annotation(externalSync))) {
             onChangeRef.current(update.state.doc.toString());
           }
         }),
@@ -132,6 +138,7 @@ export function TemplateJsonEditor({ value, onChange, readonly = false, errorMes
     if (currentDoc !== value) {
       view.dispatch({
         changes: { from: 0, to: currentDoc.length, insert: value },
+        annotations: externalSync.of(true),
       });
     }
   }, [value]);
