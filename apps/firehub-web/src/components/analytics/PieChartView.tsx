@@ -1,5 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Cell,
   Legend,
@@ -10,6 +10,7 @@ import {
 } from 'recharts';
 
 import { FOCUS_RING_INSET } from '../../lib/focus-ring';
+import { createTextMeasurer } from '../../lib/text-fit';
 import type { ChartConfig, ChartType } from '../../types/analytics';
 import {
   chartItemName,
@@ -26,6 +27,7 @@ import {
   TOOLTIP_ITEM_STYLE,
 } from './chart-styles';
 import { ChartDrawingArea } from './ChartDrawingArea';
+import { fitPieLabel, pieLabelRoom } from './pie-label-fit';
 import { NonNumericValueNotice } from './recharts/NonNumericValueNotice';
 
 interface PieChartViewProps {
@@ -121,6 +123,17 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
 
   const numericWidth = measured.width;
   const numericHeight = measured.height;
+
+  // WD-2075: 라벨 글자 폭을 재는 함수 — svg 라벨은 루트의 상속 글꼴을 따르고 대시보드(16px)와 AI 채팅이 달라 상수로 두지 않는다.
+  // 붙기 전 첫 렌더만 기본 글꼴로 잰다. 훅은 아래 조기 반환보다 앞에 둔다.
+  const [measureLabel, setMeasureLabel] = useState(() => createTextMeasurer(16));
+  // ref 콜백은 늘 같은 함수여야 렌더마다 다시 불리지 않는다 — 루트가 붙을 때 한 번 글꼴을 읽는다.
+  const readLabelFont = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const style = getComputedStyle(el);
+    const measure = createTextMeasurer(parseFloat(style.fontSize) || 16, style.fontFamily || undefined);
+    setMeasureLabel(() => measure);
+  }, []);
 
   // 범례가 차지할 세로 공간을 그려지는 범례 항목 수 기준으로 추정한다(묶은 경우 legend.length).
   // (실제 렌더된 범례 DOM을 측정하지 않는 이유: recharts Legend는 Pie와 달리
@@ -246,7 +259,7 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
   }
   return (
     // 세로 flex 루트(WD-832) — 안내 줄은 흐름 안 행이고 그림 영역이 남은 높이를 차지한다. 표 모드에서 그림이 숨겨지면 안내 높이만 남는다.
-    <div className="flex w-full flex-col" style={{ height: height ?? '100%' }}>
+    <div ref={readLabelFont} className="flex w-full flex-col" style={{ height: height ?? '100%' }}>
       {notices.length > 0 && (
         // 안내 줄은 흐름 안 행(WD-832) — 줄 사이·그림 위 간격은 mb-2 로 두고, 그림 영역(flex-1)이 남은 높이를 차지한다.
         // 좁은 위젯에서는 줄바꿈해 끝까지 읽게 한다(WD-2042) — 흐름 안 행이라 감겨도 파이를 덮지 않는다.
@@ -318,8 +331,16 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
                     // WD-1945: 라벨은 recharts 가 그 조각에 준 이름·비율만 쓴다 — 데이터가 바뀐 첫 렌더에는 옛 조각으로 불려, 밖의 행·합계를 쓰면 없는 행을 읽거나 비율이 어긋난다.
                     label={
                       showSliceLabels
-                        ? ({ name, percent }: { name?: string; percent?: number }) =>
-                            (percent ?? 0) > 0.05 ? `${name} (${((percent ?? 0) * 100).toFixed(0)}%)` : ''
+                        ? // WD-2075: 좁은 위젯에서 그림 밖으로 잘리지 않게 라벨 기준점(x·textAnchor)에서 남은 폭에 맞춰 이름을 말줄임한다.
+                          ({ name, percent, x, textAnchor }: { name?: string; percent?: number; x?: number; textAnchor?: string }) =>
+                            (percent ?? 0) > 0.05
+                              ? fitPieLabel(
+                                  String(name),
+                                  `${((percent ?? 0) * 100).toFixed(0)}%`,
+                                  pieLabelRoom({ x: Number(x), textAnchor }, numericWidth),
+                                  measureLabel,
+                                )
+                              : ''
                         : false
                     }
                     labelLine={false}

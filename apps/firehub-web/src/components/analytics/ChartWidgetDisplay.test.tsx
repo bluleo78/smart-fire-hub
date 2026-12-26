@@ -155,6 +155,34 @@ describe.each([
     expect(empty.textContent).toBe('값의 합이 너무 커서 ' + label + ' 차트로 그릴 수 없습니다.');
     expect(document.querySelectorAll('.recharts-pie-sector')).toHaveLength(0);
   });
+
+  it('좁아서 라벨이 안 들어가면 비율은 지키고 이름을 말줄임하며, 전체 이름은 범례에 남는다 (WD-2075)', async () => {
+    restoreSize?.();
+    restoreSize = mockChartSize(300, 400);
+    pieWidget(chartType, [
+      { city: '서울특별시 종로구', delta: 60 },
+      { city: '부산광역시 해운대구', delta: 40 },
+    ]);
+    await waitFor(() => expect(pieLabels()).toHaveLength(2), { timeout: 5000 });
+    expect(pieLabels().every((t) => /^.+… \((60|40)%\)$/.test(t ?? ''))).toBe(true);
+    expect(legendTexts()).toEqual(expect.arrayContaining(['서울특별시 종로구', '부산광역시 해운대구']));
+  });
+
+  it('라벨 폭을 상속 글꼴 크기로 잰다 — 글자가 작으면 같은 폭에서 이름 전체가 보인다 (WD-2075)', async () => {
+    restoreSize?.();
+    restoreSize = mockChartSize(300, 400);
+    document.body.style.fontSize = '6px';
+    try {
+      pieWidget(chartType, [
+        { city: '서울특별시 종로구', delta: 60 },
+        { city: '부산광역시 해운대구', delta: 40 },
+      ]);
+      await waitFor(() => expect(pieLabels()).toContain('서울특별시 종로구 (60%)'), { timeout: 5000 });
+      expect(pieLabels()).toContain('부산광역시 해운대구 (40%)');
+    } finally {
+      document.body.style.fontSize = '';
+    }
+  });
 });
 
 /** React 가 「key 가 겹친다」고 알리지 않았는지 본다 — consoleError 는 console.error 의 spy */

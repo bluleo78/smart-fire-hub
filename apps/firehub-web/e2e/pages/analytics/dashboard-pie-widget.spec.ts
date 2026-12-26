@@ -380,3 +380,81 @@ test.describe('대시보드 파이 위젯 — 좁은 폭 안내 (WD-2042)', { ta
     await expect.poll(() => isScrolledToEnd(wrapper)).toBe(true);
   });
 });
+
+/** 조각 라벨 수와, 그림 영역 좌우 밖으로 나간 라벨 글자(1px 오차 허용, 빈 라벨은 폭 0 이라 뺀다) — 상자는 한 번에 잰다. */
+const measurePieLabels = (page: Page) =>
+  page.locator('[data-chart-drawing]').evaluate((drawing) => {
+    const box = drawing.getBoundingClientRect();
+    const labels = Array.from(drawing.querySelectorAll('.recharts-pie-label-text'));
+    return {
+      count: labels.length,
+      overflowing: labels
+        .filter((label) => {
+          const r = label.getBoundingClientRect();
+          return r.width > 0 && (r.left < box.left - 1 || r.right > box.right + 1);
+        })
+        .map((label) => label.textContent),
+    };
+  });
+
+/** 긴 이름 두 조각(60%·40%)의 파이 대시보드를 창 폭 width 로 연다. */
+async function openLongNamePie(
+  page: Page,
+  width: number,
+  {
+    chartType = 'PIE',
+    size = { width: 6, height: 4 },
+    rows = [
+      { region: '서울특별시 종로구', amount: 60 },
+      { region: '부산광역시 해운대구', amount: 40 },
+    ],
+  }: { chartType?: 'PIE' | 'DONUT'; size?: { width: number; height: number }; rows?: Record<string, unknown>[] } = {},
+) {
+  await page.setViewportSize({ width, height: 900 });
+  await mockPieDashboard(page, { name: '긴 이름 파이', columns: ['region', 'amount'], rows, size, chartType });
+  await page.goto('/analytics/dashboards/1');
+}
+
+/**
+ * WD-2075: 좁은 위젯에서 조각 라벨이 그림 밖으로 잘렸다. 라벨 상자의 기하와, 줄였을 때 말줄임표가 보이는지만 본다.
+ * 라벨은 진입 애니메이션 뒤에 나오므로 값이 맞을 때까지 다시 잰다.
+ */
+test.describe('대시보드 파이 위젯 — 조각 라벨 폭 (WD-2075)', { tag: '@layout' }, () => {
+  const labelTexts = (page: Page) => page.locator('[data-chart-drawing] .recharts-pie-label-text');
+
+  for (const width of [1024, 375]) {
+    for (const chartType of ['PIE', 'DONUT'] as const) {
+      test(`창 ${width}px ${chartType} 위젯에서 라벨이 그림 안에 있고 이름은 말줄임된다`, async ({ authenticatedPage: page }) => {
+        await openLongNamePie(page, width, { chartType });
+        await expect.poll(() => measurePieLabels(page)).toEqual({ count: 2, overflowing: [] });
+        await expect(labelTexts(page)).toHaveText([/^.+… \(60%\)$/, /^.+… \(40%\)$/]);
+      });
+    }
+  }
+
+  test('넓은 창에서는 이름 전체가 말줄임 없이 보인다', async ({ authenticatedPage: page }) => {
+    await openLongNamePie(page, 1440);
+    await expect.poll(() => measurePieLabels(page)).toEqual({ count: 2, overflowing: [] });
+    await expect(labelTexts(page).first()).toHaveText('서울특별시 종로구 (60%)');
+  });
+
+  test('가장 좁은 2칸 위젯에서는 잘린 라벨 대신 라벨을 생략한다', async ({ authenticatedPage: page }) => {
+    await openLongNamePie(page, 1024, { size: { width: 2, height: 4 } });
+    await expect.poll(() => measurePieLabels(page)).toEqual({ count: 2, overflowing: [] });
+    // 이 폭에서는 파이 옆에 비율도 들어갈 자리가 없어 라벨을 생략한다(이름은 범례에서 읽는다)
+    await expect(labelTexts(page)).toHaveText(['', '']);
+  });
+
+  // 조각이 하나면 라벨이 파이 왼쪽 가운데에 온다. 375px 에서는 그 자리(약 28px)에 「100%」도 안 들어가 라벨을 생략한다.
+  test('조각이 하나(100%)인 좁은 창에서도 라벨이 그림 밖으로 넘치지 않는다', async ({ authenticatedPage: page }) => {
+    await openLongNamePie(page, 375, { rows: [{ region: '서울특별시 종로구', amount: 60 }] });
+    await expect.poll(() => measurePieLabels(page)).toEqual({ count: 1, overflowing: [] });
+    await expect(labelTexts(page)).toHaveText('');
+  });
+
+  test('조각이 하나(100%)여도 비율이 그림 안에 보인다', async ({ authenticatedPage: page }) => {
+    await openLongNamePie(page, 1024, { rows: [{ region: '서울특별시 종로구', amount: 60 }] });
+    await expect.poll(() => measurePieLabels(page)).toEqual({ count: 1, overflowing: [] });
+    await expect(labelTexts(page)).toContainText('100%');
+  });
+});
