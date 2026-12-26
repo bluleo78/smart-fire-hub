@@ -641,7 +641,7 @@ class DatasetServiceTest extends IntegrationTestBase {
    * 검증하지 못한다.
    */
   /**
-   * 쿼리 이력에도 응답과 같은 정리된 문구가 저장된다 — jOOQ 메아리·내부 행 제한(LIMIT 1000) 없이 한국어 안내와 SQLState 가 남는다(WD-421).
+   * 쿼리 이력에도 응답과 같은 정리된 문구가 저장된다 — jOOQ 메아리·내부 행 제한(LIMIT) 없이 한국어 안내와 SQLState 가 남는다(WD-421).
    */
   @Test
   void executeQuery_undefinedColumn_savesCleanedErrorInHistory() {
@@ -653,7 +653,7 @@ class DatasetServiceTest extends IntegrationTestBase {
 
     assertThat(response.error())
         .doesNotContain("SQL [")
-        .doesNotContain("LIMIT 1000")
+        .doesNotContain("LIMIT")
         .contains("SQLState: 42703")
         .startsWith(AdhocSqlErrorMessages.UNDEFINED_COLUMN_GUIDE);
 

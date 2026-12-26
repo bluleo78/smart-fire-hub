@@ -201,6 +201,8 @@ export interface SqlQueryResponse {
   affectedRows: number;
   executionTimeMs: number;
   error: string | null;
+  /** (WD-2039) 서버 행 상한에서 잘렸을 때만 true — rows 는 전체가 아니라 상위 행이다 */
+  truncated: boolean;
 }
 
 export interface QueryHistoryResponse {

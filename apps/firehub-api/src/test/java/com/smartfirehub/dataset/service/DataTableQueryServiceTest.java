@@ -203,6 +203,54 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     assertThat(response.rows()).hasSize(2);
   }
 
+  /** 상한을 넘는 결과는 상한 행까지만 싣고 잘림으로 알린다(WD-2039) */
+  @Test
+  void executeQuery_overMaxRows_isTruncated() {
+    SqlQueryResponse response =
+        dataTableQueryService.executeQuery("SELECT * FROM " + testTableName, 2);
+
+    assertThat(response.error()).isNull();
+    assertThat(response.rows()).hasSize(2);
+    assertThat(response.affectedRows()).isEqualTo(2);
+    assertThat(response.truncated()).isTrue();
+  }
+
+  /** 정확히 상한 행인 결과는 잘림이 아니다(WD-2039) */
+  @Test
+  void executeQuery_exactlyMaxRows_isNotTruncated() {
+    SqlQueryResponse response =
+        dataTableQueryService.executeQuery("SELECT * FROM " + testTableName, 3);
+
+    assertThat(response.error()).isNull();
+    assertThat(response.rows()).hasSize(3);
+    assertThat(response.affectedRows()).isEqualTo(3);
+    assertThat(response.truncated()).isFalse();
+  }
+
+  /** 사용자가 상한과 같은 LIMIT 을 쓰면 데이터가 더 있어도 잘림이 아니다(WD-2039) */
+  @Test
+  void executeQuery_userLimit_isNotTruncated() {
+    SqlQueryResponse response =
+        dataTableQueryService.executeQuery("SELECT * FROM " + testTableName + " LIMIT 2", 2);
+
+    assertThat(response.error()).isNull();
+    assertThat(response.rows()).hasSize(2);
+    assertThat(response.affectedRows()).isEqualTo(2);
+    assertThat(response.truncated()).isFalse();
+  }
+
+  /** LIMIT ALL 은 제한이 없는 것이라 상한이 붙고 잘림으로 알린다(WD-2039) */
+  @Test
+  void executeQuery_limitAll_overMaxRows_isTruncated() {
+    SqlQueryResponse response =
+        dataTableQueryService.executeQuery("SELECT * FROM " + testTableName + " LIMIT ALL", 2);
+
+    assertThat(response.error()).isNull();
+    assertThat(response.rows()).hasSize(2);
+    assertThat(response.affectedRows()).isEqualTo(2);
+    assertThat(response.truncated()).isTrue();
+  }
+
   /** 정상: WHERE 조건으로 필터링하면 조건에 맞는 행만 반환 */
   @Test
   void executeQuery_select_withWhereClause_returnsFilteredRows() {
@@ -498,7 +546,7 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
         .startsWith("ERROR: ")
         .contains("non_existent_table_wd571")
         .contains("SQLState: 42P01");
-    assertThat(response.error()).doesNotContain("SQL [").doesNotContain("LIMIT 100");
+    assertThat(response.error()).doesNotContain("SQL [").doesNotContain("LIMIT");
   }
 
   /** 존재하지 않는 컬럼 참조 오류는 error 필드로 반환된다 */
@@ -939,6 +987,25 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     verifyNoInteractions(t.pg());
   }
 
+  /** Tibero 실행기가 잘렸다고 알리면 시스템 컬럼을 뺀 뒤에도 응답에 전달한다(WD-2039). */
+  @Test
+  void tibero_select_truncatedOutcome_isPassedThrough() {
+    TiberoSetup t = tiberoSetup();
+    String sql = "SELECT * FROM genia_t5.orders";
+    Map<String, Object> row = new java.util.LinkedHashMap<>();
+    row.put("id", 1);
+    row.put("region", "서울");
+    when(t.dbExecutorClient().executeQuery(sql, 1))
+        .thenReturn(
+            new DbExecutorClient.QueryResult(
+                true, List.of("id", "region"), List.of(row), 1, true, null, null));
+
+    SqlQueryResponse r = t.service().executeQuery(NormalizedSql.of(sql), 1);
+
+    assertThat(r.columns()).containsExactly("region");
+    assertThat(r.truncated()).isTrue();
+  }
+
   /** 데이터 변경 SQL 은 실행기를 부르지 않고 데이터셋 화면 전용 문구로 거부한다(파이프라인으로 안내). */
   @Test
   void tibero_dml_isRejectedWithDatasetScreenMessage() {
@@ -1022,6 +1089,24 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     verifyNoInteractions(m.pg(), m.dbExecutorClient());
   }
 
+  /** MySQL 실행기가 잘렸다고 알리면 시스템 컬럼을 뺀 뒤에도 응답에 전달한다(WD-2039). */
+  @Test
+  void mysql_select_truncatedOutcome_isPassedThrough() {
+    MysqlSetup m = mysqlSetup();
+    String sql = "SELECT * FROM GENIA_T5.orders";
+    Map<String, Object> row = new java.util.LinkedHashMap<>();
+    row.put("id", 1);
+    row.put("region", "서울");
+    when(m.mysql().run(sql, 1))
+        .thenReturn(
+            new ExternalQueryOutcome(List.of("id", "region"), List.of(row), true, 3L, null));
+
+    SqlQueryResponse r = m.service().executeQuery(NormalizedSql.of(sql), 1);
+
+    assertThat(r.columns()).containsExactly("region");
+    assertThat(r.truncated()).isTrue();
+  }
+
   /** MySQL 실행 실패(검증 거부·연결 실패 등)는 PG·Tibero 경로와 같이 200 + error 로 돌려준다. */
   @Test
   void mysql_failure_isReturnedAsErrorField() {
@@ -1061,7 +1146,7 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
   // =========================================================================
 
   /**
-   * 없는 컬럼(42703): jOOQ 메아리 {@code SQL [...]} 와 내부에서 덧붙인 행 제한({@code LIMIT 1000})이 문구에 남지 않고, 분석
+   * 없는 컬럼(42703): jOOQ 메아리 {@code SQL [...]} 와 내부에서 덧붙인 행 제한({@code LIMIT})이 문구에 남지 않고, 분석
    * 편집기와 같은 ERROR/SQLState/Position 포맷 위에 한국어 안내가 붙는다(WD-421).
    */
   @Test
@@ -1071,7 +1156,7 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
 
     String error = response.error();
     assertThat(error).isNotNull();
-    assertThat(error).doesNotContain("SQL [").doesNotContain("LIMIT 1000");
+    assertThat(error).doesNotContain("SQL [").doesNotContain("LIMIT");
     assertThat(error.split("\n")[0]).isEqualTo(AdhocSqlErrorMessages.UNDEFINED_COLUMN_GUIDE);
     assertThat(error)
         .contains("ERROR: column \"nope\" does not exist")
@@ -1086,7 +1171,7 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     SqlQueryResponse response = dataTableQueryService.executeQuery("SELECT 1/0", 1000);
 
     String error = response.error();
-    assertThat(error).doesNotContain("SQL [").doesNotContain("LIMIT 1000");
+    assertThat(error).doesNotContain("SQL [").doesNotContain("LIMIT");
     assertThat(error.split("\n")[0]).isEqualTo(AdhocSqlErrorMessages.DIVISION_BY_ZERO_GUIDE);
     assertThat(error).contains("ERROR: division by zero").contains("SQLState: 22012");
   }
@@ -1098,7 +1183,7 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
         dataTableQueryService.executeQuery("SELECT 'abc'::int FROM " + testTableName, 1000);
 
     String error = response.error();
-    assertThat(error).doesNotContain("SQL [").doesNotContain("LIMIT 1000");
+    assertThat(error).doesNotContain("SQL [").doesNotContain("LIMIT");
     assertThat(error).startsWith("값을 지정한 타입으로 바꿀 수 없습니다.").contains("SQLState: 22P02");
   }
 
@@ -1109,7 +1194,7 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     SqlQueryResponse response = dataTableQueryService.executeQuery(sql, 1000);
 
     String error = response.error();
-    assertThat(error).doesNotContain("SQL [").doesNotContain("LIMIT 1000");
+    assertThat(error).doesNotContain("SQL [").doesNotContain("LIMIT");
     assertThat(error).contains("SQLState: 42703");
 
     // 안내 대상이 아닌 코드(22003 numeric out of range)는 안내 줄 없이 ERROR 로 시작한다

@@ -15,4 +15,10 @@ public record SqlQueryResponse(
     @JsonSerialize(contentUsing = DatasetRowValuesSerializer.class) List<Map<String, Object>> rows,
     int affectedRows,
     long executionTimeMs,
+    /**
+     * 서버 행 상한에서 결과가 잘렸는지(WD-2039) — 상한을 넘는 행이 있었을 때만 true. 정확히 상한 행이거나 DML·오류 응답이면 false 다. PG 는
+     * 사용자가 쓴 최상위 LIMIT/FETCH FIRST 를 그대로 따르므로 false 지만, Tibero·MySQL 은 상한보다 큰 LIMIT 도 상한에서 자르므로 true 가 될 수
+     * 있다.
+     */
+    boolean truncated,
     String error) {}

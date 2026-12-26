@@ -137,7 +137,9 @@ public class DataTableQueryService {
       if ("SELECT".equals(queryType)) {
         // 최상위 행 제한이 없거나 LIMIT ALL 이면 maxRows 를 적용한다(#749 — FETCH FIRST 도 사용자 제한으로
         // 존중하고, 서브쿼리·CTE·문자열 속 LIMIT 에는 속지 않는다). 애드혹 분석 경로와 같은 공용 판정.
-        String limitedSql = SqlLexicalMask.applyRowLimit(cleanSql, maxRows);
+        // 상한을 붙일 때는 한 행 더(maxRows+1) 읽어 상한을 넘는 결과가 있었는지 판정한다(WD-2039, 분석 쿼리 WD-454 와 같은 방식).
+        boolean userRowLimit = SqlLexicalMask.hasTopLevelRowLimit(cleanSql);
+        String limitedSql = SqlLexicalMask.applyRowLimit(cleanSql, maxRows + 1);
         executedSql = limitedSql;
 
         // 정적 Statement 로 원문 그대로 실행한다(#753) — PreparedStatement 는 jsonb ? 연산자를 바인드
@@ -158,8 +160,11 @@ public class DataTableQueryService {
         // 행을 이름 키 Map 으로 담으므로 JOIN 의 같은 이름 컬럼은 고유하게 바꾼다 — 안 그러면 앞 값이 덮인다(WD-85)
         List<String> columns = ResultColumnNames.unique(visibleNames);
 
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (var record : result) {
+        // 사용자 제한이면 요청한 행을 모두 싣고 잘림이 아니다. 아니면 판정용으로 더 읽은 행은 버린다(WD-2039).
+        boolean truncated = !userRowLimit && result.size() > maxRows;
+        int returnedRows = truncated ? maxRows : result.size();
+        List<Map<String, Object>> rows = new ArrayList<>(returnedRows);
+        for (var record : result.subList(0, returnedRows)) {
           Map<String, Object> row = new HashMap<>();
           for (int i = 0; i < visibleIndices.size(); i++) {
             // jsonb/json/xml/interval 등 Jackson 이 못 쓰는 값은 PG 텍스트로 바꾼다(#756)
@@ -171,14 +176,15 @@ public class DataTableQueryService {
         }
 
         response =
-            new SqlQueryResponse(queryType, columns, rows, rows.size(), executionTimeMs, null);
+            new SqlQueryResponse(
+                queryType, columns, rows, rows.size(), executionTimeMs, truncated, null);
       } else {
         // DML: INSERT, UPDATE, DELETE
         int affectedRows = AdhocSqlStatements.execute(dsl, cleanSql);
         long executionTimeMs = System.currentTimeMillis() - startTime;
         response =
             new SqlQueryResponse(
-                queryType, List.of(), List.of(), affectedRows, executionTimeMs, null);
+                queryType, List.of(), List.of(), affectedRows, executionTimeMs, false, null);
       }
       dsl.execute("RELEASE SAVEPOINT user_query");
       return response;
@@ -191,7 +197,7 @@ public class DataTableQueryService {
       // 분석 편집기와 같은 ERROR/SQLState/Position 포맷에 흔한 오류는 한국어 안내 한 줄을 앞에 붙인다. 이력은 이 문구를 그대로 저장한다.
       String errorMessage = AdhocSqlErrorMessages.formatForUser(e, executedSql);
       return new SqlQueryResponse(
-          queryType, List.of(), List.of(), 0, executionTimeMs, errorMessage);
+          queryType, List.of(), List.of(), 0, executionTimeMs, false, errorMessage);
     } finally {
       // Restore search_path so subsequent operations in the same transaction
       // (e.g. QueryHistoryRepository.save) can access public schema tables
@@ -232,7 +238,8 @@ public class DataTableQueryService {
       throw new SqlQueryException(TIBERO_DML_MESSAGE);
     }
     ExternalQueryOutcome out = tiberoQueryService.run(sql, maxRows);
-    return toResponse(queryType, out.columns(), out.rows(), out.executionTimeMs(), out.error());
+    return toResponse(
+        queryType, out.columns(), out.rows(), out.executionTimeMs(), out.truncated(), out.error());
   }
 
   /**
@@ -248,7 +255,8 @@ public class DataTableQueryService {
       throw new SqlQueryException(MYSQL_DML_MESSAGE);
     }
     ExternalQueryOutcome out = mysqlQueryService.run(sql, maxRows);
-    return toResponse(queryType, out.columns(), out.rows(), out.executionTimeMs(), out.error());
+    return toResponse(
+        queryType, out.columns(), out.rows(), out.executionTimeMs(), out.truncated(), out.error());
   }
 
   /**
@@ -260,9 +268,11 @@ public class DataTableQueryService {
       List<String> outColumns,
       List<Map<String, Object>> outRows,
       long executionTimeMs,
+      boolean truncated,
       String error) {
     if (error != null) {
-      return new SqlQueryResponse(queryType, List.of(), List.of(), 0, executionTimeMs, error);
+      return new SqlQueryResponse(
+          queryType, List.of(), List.of(), 0, executionTimeMs, false, error);
     }
     List<Integer> visibleIndices = visibleColumnIndices(outColumns, true);
     List<String> columns = new ArrayList<>(visibleIndices.size());
@@ -284,7 +294,8 @@ public class DataTableQueryService {
       }
     }
     // affectedRows 는 PG SELECT 응답과 같이 행 수다(조회 이력의 "N행" 표시가 PG 와 같게).
-    return new SqlQueryResponse("SELECT", columns, rows, rows.size(), executionTimeMs, null);
+    return new SqlQueryResponse(
+        "SELECT", columns, rows, rows.size(), executionTimeMs, truncated, null);
   }
 
   /**

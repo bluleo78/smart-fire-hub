@@ -10,10 +10,8 @@ import type { AnalyticsQueryResult } from '@/types/analytics';
  * 문장 형식은 QueryEditorPage 의 화면 안내 문구와 맞춘다(WD-1190 빈 상태 문구 기준).
  */
 export function describeQueryResult(
-  // (WD-2038) 요약에 쓰는 필드만 받는다 — 데이터 탭의 SqlQueryResponse(잘림 표시 없음)도 그대로 넘길 수 있게.
-  result: Pick<AnalyticsQueryResult, 'error' | 'queryType' | 'rows' | 'affectedRows' | 'executionTimeMs'> & {
-    truncated?: boolean;
-  },
+  // (WD-2038) 요약에 쓰는 필드만 받는다 — 데이터 탭의 SqlQueryResponse 도 그대로 넘길 수 있게(잘림 여부 포함, WD-2039).
+  result: Pick<AnalyticsQueryResult, 'error' | 'queryType' | 'rows' | 'affectedRows' | 'executionTimeMs' | 'truncated'>,
 ): string {
   // 오류 결과는 요약하지 않는다 — 빈 문자열이면 호출 측이 안내를 건너뛴다.
   if (result.error) {
