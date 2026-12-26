@@ -3,6 +3,7 @@ import { type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, 
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import { NOTIFICATION_PANEL_GAP, useNotificationPanelMaxHeight } from '@/components/ai/notificationPanelHeight';
 import ReportModal from '@/components/ai/ReportModal';
 import { Button } from '@/components/ui/button';
 import { LoadMoreFailure, LoadMoreOfflineNotice } from '@/components/ui/load-more-failure';
@@ -225,10 +226,11 @@ function DetailView({
       role="group"
       aria-label={message.title}
       tabIndex={-1}
-      className="flex flex-col h-full outline-none"
+      // 낮은 화면에서는 머리·작업명·아래 버튼만으로 패널이 차므로 상세 전체도 스크롤한다 — 본문은 최소 높이를 지킨다 (WD-2107)
+      className="flex flex-col h-full overflow-y-auto outline-none"
     >
       {/* Detail header — WD-648: 여러 줄 제목에서도 뒤로 가기·시각을 첫 줄 옆에 둔다(items-start + 제목·시각 mt-1 로 버튼 가운데에 맞춤). */}
-      <div className="flex items-start gap-2 px-3 py-2 border-b">
+      <div className="flex items-start gap-2 px-3 py-2 border-b shrink-0">
         <button
           type="button"
           onClick={onBack}
@@ -245,7 +247,7 @@ function DetailView({
       {/* Job name — 상세 화면이라 이름을 전부 읽히게 자르지 않고, 공백 없는 긴 작업명(최대 200자)도
           패널 폭(320px) 안에서 줄바꿈한다. 그대로 두면 패널 밖으로 뻗어 잘린다 (WD-632, WD-558 과 같은 방식) */}
       {message.jobName && (
-        <div className="px-3 pt-2 pb-0">
+        <div className="px-3 pt-2 pb-0 shrink-0">
           <span className="block wrap-anywhere text-[11px] text-muted-foreground uppercase tracking-wider">
             {message.jobName}
           </span>
@@ -253,7 +255,7 @@ function DetailView({
       )}
 
       {/* Sections */}
-      <div className="flex-1 overflow-y-auto px-3 py-2 space-y-3">
+      <div className="flex-1 min-h-24 overflow-y-auto px-3 py-2 space-y-3">
         {message.reportLevelBlocked ? (
           // 리포트 등급이 내 현재 보안 등급보다 높아 서버가 요약을 비웠다(WD-198) — 「내용이 없습니다」가 아니라 이유를 알린다.
           <RestrictedNotice message={REPORT_LEVEL_BLOCKED_MESSAGE} data-testid="message-level-blocked" />
@@ -278,7 +280,7 @@ function DetailView({
       </div>
 
       {/* Footer — 리포트 보기(작성자) 또는 열람 안내(받은 사람) + AI에게 물어보기 */}
-      <div className="px-3 py-2.5 border-t space-y-1.5">
+      <div className="px-3 py-2.5 border-t space-y-1.5 shrink-0">
         {/* 받은 사람: 전문을 열 수 없으므로 버튼 대신 이유를 알린다 (WD-162) */}
         {hasReport && !canOpenReport && !message.reportLevelBlocked && (
           <RestrictedNotice message={REPORT_OWNER_ONLY_NOTICE} data-testid="report-owner-only-notice" />
@@ -380,6 +382,9 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     window.addEventListener('resize', clampToViewport);
     return () => window.removeEventListener('resize', clampToViewport);
   }, []);
+
+  // 세로: 종 영역 아래 남는 높이를 max-height 로 건다 — 높은 화면에서는 480px 그대로다 (WD-2107)
+  const maxHeight = useNotificationPanelMaxHeight(panelRef);
 
   // #351: 한 페이지 크기만큼씩 늘려가며 더 불러온다. 예전에는 50건 고정이라
   // 미읽음이 50건을 넘으면 나머지에 도달할 UI 경로가 아예 없었다.
@@ -651,7 +656,8 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
         transform: `translateX(50%) translateY(${visible ? '0' : '4px'})`,
         // 가로 보정은 transform 이 아니라 margin 으로 — 열림 애니메이션(transform·opacity)이 보정까지 미끄러지듯 옮기지 않게
         marginRight: -shiftX,
-        marginTop: 8,
+        marginTop: NOTIFICATION_PANEL_GAP,
+        maxHeight,
         opacity: visible ? 1 : 0,
       }}
     >

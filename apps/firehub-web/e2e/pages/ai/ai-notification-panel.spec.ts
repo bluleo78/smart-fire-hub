@@ -1,7 +1,30 @@
+import type { Locator, Page } from '@playwright/test';
+
+import type { ProactiveMessage } from '../../../src/api/proactive';
+import { createMessage } from '../../factories/ai-insight.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { holdRequests } from '../../fixtures/hold-api';
 import { readFocusStyle } from '../../fixtures/keyboard-focus';
+
+/** 종 버튼의 접근 가능한 이름 — 안 읽은 알림이 있으면 건수가 붙는다 */
+const bellSelector = /AI 인사이트 알림|안 읽은 AI 인사이트/;
+
+/** 지연 로딩되는 패널 코드 요청 — dev(.tsx)·preview(해시 .js) 모두 */
+const isPanelChunk = (url: URL) => /AINotificationPanel[^/]*\.(tsx|js)$/.test(url.pathname);
+
+/** 패널 코드 응답을 붙잡는다 — 돌려받은 함수를 부르면 놓는다(페이지가 닫힌 뒤의 continue 오류는 무시한다) */
+async function holdPanelChunk(page: Page): Promise<() => void> {
+  let release!: () => void;
+  const released = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route(isPanelChunk, async (route) => {
+    await released;
+    await route.continue().catch(() => {});
+  });
+  return release;
+}
 
 /**
  * AINotificationPanel (상단 종 아이콘 알림 패널) E2E 테스트
@@ -51,7 +74,6 @@ test.describe('AI 인사이트 알림 패널', () => {
   ];
 
   /** 종 아이콘(Bell) 버튼 locator — 아이콘 전용이라 accessible name 에 'AI 인사이트' 포함 */
-  const bellSelector = /AI 인사이트 알림|안 읽은 AI 인사이트/;
 
   test('종 아이콘 클릭 시 알림 목록이 표시된다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
     // 패널 open 시 호출되는 messages API 모킹
@@ -626,7 +648,6 @@ test.describe('AI 인사이트 알림 패널', () => {
   // dev(src/components/ai/AINotificationPanel.tsx)·preview(assets/AINotificationPanel-<hash>.js) 모두 막도록 경로 이름으로 가른다.
   test('패널 코드를 못 받으면 화면은 그대로 두고 안내만 띄운다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
-    const isPanelChunk = (url: URL) => /AINotificationPanel[^/]*\.(tsx|js)$/.test(url.pathname);
     await page.route(isPanelChunk, (route) => route.abort());
 
     const bell = page.getByRole('button', { name: bellSelector }).first();
@@ -642,16 +663,8 @@ test.describe('AI 인사이트 알림 패널', () => {
   // 그 자리에 로딩 상태를 알리고, 패널처럼 Esc(벨로 포커스 복귀)·바깥 클릭으로 닫히는지 확인한다.
   test('패널 코드를 받는 동안 로딩 상태를 알리고 Esc·바깥 클릭으로 닫힌다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
-    const isPanelChunk = (url: URL) => /AINotificationPanel[^/]*\.(tsx|js)$/.test(url.pathname);
-    // 청크 응답을 붙잡아 두었다가 확인이 끝나면(실패해도) 놓는다 — 페이지가 닫힌 뒤의 continue 오류는 무시한다
-    let release!: () => void;
-    const released = new Promise<void>((r) => {
-      release = r;
-    });
-    await page.route(isPanelChunk, async (route) => {
-      await released;
-      await route.continue().catch(() => {});
-    });
+    // 확인이 끝나면(실패해도) 놓는다
+    const release = await holdPanelChunk(page);
 
     try {
       const bell = page.getByRole('button', { name: bellSelector }).first();
@@ -719,5 +732,103 @@ test.describe('AI 인사이트 알림 패널', () => {
     await expect(panel).toBeHidden();
     // 애니메이션으로 가려진 것이 아니라 실제로 닫혀 상태가 false 여야 한다
     await expect(bell).toHaveAttribute('aria-expanded', 'false');
+  });
+});
+
+/**
+ * 낮은 화면에서의 패널 높이 (WD-2107)
+ * 패널 높이가 480px 고정이라 휴대폰 가로 화면에서는 아래가 화면 밖으로 잘려 마지막 알림·상세의 버튼에 닿지 못했다.
+ */
+test.describe('AI 인사이트 알림 패널 — 낮은 화면 (WD-2107)', { tag: '@layout' }, () => {
+  /** 알림 n건 — 상세 시험을 위해 긴 작업명·본문과 리포트 메타데이터를 선택해 넣는다 */
+  const makeMessages = (count: number, extra: Partial<ProactiveMessage> = {}) =>
+    Array.from({ length: count }, (_, i) => createMessage({ id: i + 1, title: `알림 ${i + 1}`, read: true, ...extra }));
+
+  const openPanel = async (page: Page) => {
+    await page.goto('/', { waitUntil: 'commit' });
+    await page.getByRole('button', { name: bellSelector }).first().click();
+    const dialog = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+    await expect(dialog).toBeVisible();
+    return dialog;
+  };
+
+  /** 패널의 아랫변 y — 화면 높이 이하여야 잘리지 않는다 */
+  const bottomOf = async (dialog: Locator) => {
+    const box = (await dialog.boundingBox())!;
+    return box.y + box.height;
+  };
+
+  test('패널 코드를 받는 동안의 자리도 낮은 화면 안에 들어온다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', []);
+    await page.setViewportSize({ width: 812, height: 375 });
+    const release = await holdPanelChunk(page);
+    try {
+      await page.goto('/', { waitUntil: 'commit' });
+      await page.getByRole('button', { name: bellSelector }).first().click();
+      const loading = page.getByRole('status').filter({ hasText: '알림을 불러오는 중' });
+      await expect(loading).toBeVisible();
+      await expect.poll(() => bottomOf(loading)).toBeLessThanOrEqual(375);
+    } finally {
+      release();
+    }
+  });
+
+  test('알림 패널은 낮은 화면에서도 화면 안에 들어오고 마지막 알림까지 스크롤된다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', makeMessages(12));
+    const dialog = await openPanel(page);
+    await expect(dialog.getByRole('button', { name: 'AI 인사이트: 알림 1', exact: true })).toBeVisible();
+
+    await expect.poll(() => bottomOf(dialog)).toBeLessThanOrEqual(390);
+    await dialog.getByRole('list', { name: 'AI 인사이트 알림 목록' }).evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect(dialog.getByRole('button', { name: 'AI 인사이트: 알림 12', exact: true })).toBeInViewport({ ratio: 1 });
+  });
+
+  test('알림 패널은 빈 상태에서도 화면 안이고, 창 높이를 바꾸면 따라간다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 812, height: 375 });
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', []);
+    const dialog = await openPanel(page);
+    await expect(dialog.getByText('새 알림이 없습니다')).toBeVisible();
+    await expect.poll(() => bottomOf(dialog)).toBeLessThanOrEqual(375);
+
+    // 연 채로 창을 키우면 원래 높이(480px)로, 다시 줄이면 화면 안으로
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect.poll(async () => (await dialog.boundingBox())!.height).toBe(480);
+    await page.setViewportSize({ width: 812, height: 375 });
+    await expect.poll(() => bottomOf(dialog)).toBeLessThanOrEqual(375);
+  });
+
+  test('낮은 화면의 상세 보기에서도 본문 끝과 아래 버튼까지 스크롤로 닿는다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 812, height: 375 });
+    // 최악의 경우 — 여러 줄 제목, 긴 작업명(200자), 긴 본문, 아래 버튼 두 개
+    const [message] = makeMessages(1, {
+      title: '아주 긴 알림 제목 '.repeat(12).trim(),
+      jobName: '긴작업명'.repeat(50),
+      content: { summary: `${'본문 문단입니다.\n\n'.repeat(30)}본문 마지막 줄` },
+      jobId: 1,
+      canViewReport: true,
+    });
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', [message]);
+    const dialog = await openPanel(page);
+    await dialog.getByRole('button', { name: /^AI 인사이트: / }).click();
+    await expect(dialog.getByRole('button', { name: '목록으로 돌아가기' })).toBeVisible();
+    await expect.poll(() => bottomOf(dialog)).toBeLessThanOrEqual(375);
+
+    // 사용자처럼 휠로만 내린다 — overflow-hidden 패널은 scrollIntoView 로는 닿지 않는 곳도 보여 거짓 통과한다
+    const box = (await dialog.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const lastLine = dialog.getByText('본문 마지막 줄');
+    const askButton = dialog.getByRole('button', { name: /AI에게 물어보기/ });
+    await expect(async () => {
+      await page.mouse.wheel(0, 200);
+      await expect(lastLine).toBeInViewport({ ratio: 1, timeout: 200 });
+    }).toPass({ timeout: 5000 });
+    await expect(async () => {
+      await page.mouse.wheel(0, 200);
+      await expect(askButton).toBeInViewport({ ratio: 1, timeout: 200 });
+    }).toPass({ timeout: 5000 });
+    await expect(dialog.getByRole('button', { name: '리포트 보기' })).toBeInViewport({ ratio: 1 });
   });
 });
