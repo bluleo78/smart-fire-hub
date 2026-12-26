@@ -960,7 +960,7 @@ test.describe('고대비 스위치 켜짐·꺼짐 구분 (WD-1137)', () => {
   test('실제 비활성 스위치 — 미연결 채널(꺼짐·비활성)', async ({ authenticatedPage: page }) => {
     await page.emulateMedia({ forcedColors: 'active' });
     await mockApi(page, 'GET', '/api/v1/channels/settings', [
-      { channel: 'KAKAO', enabled: false, connected: false, needsReauth: false, displayAddress: '카카오톡', oauthStartUrl: null, workspaceId: null },
+      { channel: 'KAKAO', enabled: false, connected: false, needsReauth: false, displayAddress: '카카오톡', oauthStartUrl: null, workspaceId: null, slackLink: null },
     ]);
     await page.goto('/settings/channels');
     const sw = page.getByRole('switch', { name: /카카오.*채널 활성화/ });
@@ -999,8 +999,8 @@ test.describe('고대비 스위치 켜짐·꺼짐 구분 (WD-1137)', () => {
   async function expectBusyMatchesEnabledSwitch(page: Page, requestedChecked: boolean) {
     await page.emulateMedia({ forcedColors: 'active' });
     await mockApi(page, 'GET', '/api/v1/channels/settings', [
-      { channel: 'KAKAO', enabled: !requestedChecked, connected: true, needsReauth: false, displayAddress: '카카오톡', oauthStartUrl: null, workspaceId: null },
-      { channel: 'EMAIL', enabled: requestedChecked, connected: true, needsReauth: false, displayAddress: 'test@example.com', oauthStartUrl: null, workspaceId: null },
+      { channel: 'KAKAO', enabled: !requestedChecked, connected: true, needsReauth: false, displayAddress: '카카오톡', oauthStartUrl: null, workspaceId: null, slackLink: null },
+      { channel: 'EMAIL', enabled: requestedChecked, connected: true, needsReauth: false, displayAddress: 'test@example.com', oauthStartUrl: null, workspaceId: null, slackLink: null },
     ]);
     const held = await holdApi(page, 'PATCH', '/api/v1/channels/settings/KAKAO/preference', 204, {});
     await page.goto('/settings/channels');

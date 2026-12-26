@@ -8,6 +8,7 @@ import com.smartfirehub.notification.DeliveryResult;
 import com.smartfirehub.notification.Payload;
 import com.smartfirehub.notification.TransientFailureReason;
 import com.smartfirehub.notification.channels.KakaoChannel;
+import com.smartfirehub.notification.repository.SlackLinkCodeRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
@@ -17,6 +18,7 @@ import com.smartfirehub.notification.settings.dto.ChannelSettingResponse;
 import com.smartfirehub.notification.settings.dto.ChannelTestResult;
 import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.repository.UserRepository;
+import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -56,6 +59,8 @@ public class ChannelSettingsService {
   private final UserRepository userRepository;
   private final ChannelRegistry channelRegistry;
   private final SlackWorkspaceRepository slackWorkspaceRepo;
+  // 보내 놓고 아직 확인하지 않은 Slack 코드를 설정 화면에 알린다(WD-2017).
+  private final SlackLinkCodeRepository slackLinkCodeRepo;
   // 채널 사용 켜기/끄기 감사(WD-465).
   private final AuditLogService auditLogService;
   // 두 쓰기 API 는 권한 표시가 없어 소속을 여기서 직접 본다(WD-2031).
@@ -71,6 +76,7 @@ public class ChannelSettingsService {
       UserRepository userRepository,
       ChannelRegistry channelRegistry,
       SlackWorkspaceRepository slackWorkspaceRepo,
+      SlackLinkCodeRepository slackLinkCodeRepo,
       AuditLogService auditLogService,
       MemberEligibility memberEligibility) {
     this.bindingRepo = bindingRepo;
@@ -78,6 +84,7 @@ public class ChannelSettingsService {
     this.userRepository = userRepository;
     this.channelRegistry = channelRegistry;
     this.slackWorkspaceRepo = slackWorkspaceRepo;
+    this.slackLinkCodeRepo = slackLinkCodeRepo;
     this.auditLogService = auditLogService;
     this.memberEligibility = memberEligibility;
   }
@@ -114,7 +121,8 @@ public class ChannelSettingsService {
               false,
               "웹 인박스",
               null, // OAuth 불필요
-              null // workspaceId 미사용
+              null, // workspaceId 미사용
+              null // slackLink 는 SLACK 전용
               );
 
       case EMAIL ->
@@ -125,7 +133,8 @@ public class ChannelSettingsService {
               false,
               email, // null이어도 프론트엔드가 처리
               null, // OAuth 불필요
-              null // workspaceId 미사용
+              null, // workspaceId 미사용
+              null // slackLink 는 SLACK 전용
               );
 
       case KAKAO -> {
@@ -146,24 +155,23 @@ public class ChannelSettingsService {
             needsReauth,
             displayAddress,
             KAKAO_OAUTH_AUTH_URL,
-            null // KAKAO는 workspace 개념 없음
+            null, // KAKAO는 workspace 개념 없음
+            null // slackLink 는 SLACK 전용
             );
       }
 
       case SLACK -> {
         Optional<UserChannelBinding> binding = bindingRepo.findActive(userId, ChannelType.SLACK);
         boolean connected = binding.isPresent();
+        // 미연결일 때만 상태별 연결을 본다 — 재인증 배지와 본인 확인 상태가 한 번 읽은 목록을 함께 쓴다.
+        List<UserChannelBinding> mine = connected ? List.of() : bindingRepo.findByUser(userId);
         boolean needsReauth =
-            !connected
-                && hasBindingWithStatus(userId, ChannelType.SLACK, "TOKEN_EXPIRED", "REVOKED");
+            bindingsWithStatus(mine, ChannelType.SLACK, "TOKEN_EXPIRED", "REVOKED")
+                .findAny()
+                .isPresent();
         if (connected && "TOKEN_EXPIRED".equals(binding.get().status())) {
           needsReauth = true;
         }
-        String displayAddress =
-            binding
-                .map(UserChannelBinding::displayAddress)
-                .filter(s -> s != null && !s.isBlank())
-                .orElse("Slack");
         // 활성 워크스페이스 ID 노출 — 프론트엔드가 사용자 ID 매핑 UI를 보여줄지 결정하기 위함.
         // 워크스페이스가 설치되었지만 binding이 없는 상태에서만 link-user POST가 의미 있다.
         // binding이 있으면 binding.workspaceId() 우선 사용 (재연동 안내 등에 활용 가능).
@@ -172,6 +180,23 @@ public class ChannelSettingsService {
                 .map(UserChannelBinding::workspaceId)
                 .orElseGet(
                     () -> slackWorkspaceRepo.findFirstActive().map(w -> w.id()).orElse(null));
+        // 본인 확인 전(UNVERIFIED) 연결은 지금 워크스페이스 것만 본다(WD-2017). 재인증 배지(needsReauth)와는 다른 상태다.
+        Optional<UserChannelBinding> unverified =
+            bindingsWithStatus(mine, ChannelType.SLACK, "UNVERIFIED")
+                .filter(b -> workspaceId != null && workspaceId.equals(b.workspaceId()))
+                .findFirst();
+        // 연결돼 있거나 워크스페이스가 없으면 연동 칸이 볼 상태가 없다.
+        ChannelSettingResponse.SlackLinkState slackLink =
+            connected || workspaceId == null
+                ? null
+                : slackLinkState(userId, workspaceId, unverified);
+        // 확인 전 연결도 누구 계정인지 알아볼 수 있게 저장된 이름을 보인다.
+        String displayAddress =
+            binding
+                .or(() -> unverified)
+                .map(UserChannelBinding::displayAddress)
+                .filter(s -> s != null && !s.isBlank())
+                .orElse("Slack");
         yield new ChannelSettingResponse(
             "SLACK",
             preferenceRepo.isEnabled(userId, ChannelType.SLACK),
@@ -179,16 +204,42 @@ public class ChannelSettingsService {
             needsReauth,
             displayAddress,
             SLACK_OAUTH_AUTH_URL,
-            workspaceId);
+            workspaceId,
+            slackLink);
       }
     };
   }
 
+  /** 미연결 Slack 의 확인 상태 — 확인 전 연결의 ID 와 아직 쓸 수 있는 코드를 담는다(WD-2017). */
+  private ChannelSettingResponse.SlackLinkState slackLinkState(
+      long userId, long workspaceId, Optional<UserChannelBinding> unverified) {
+    var pendingCode =
+        slackLinkCodeRepo
+            .findUsable(userId, workspaceId, Instant.now())
+            .map(
+                code ->
+                    new ChannelSettingResponse.SlackLinkState.PendingCode(
+                        code.externalUserId(), code.expiresAt()))
+            .orElse(null);
+    return new ChannelSettingResponse.SlackLinkState(
+        unverified.isPresent(),
+        unverified.map(UserChannelBinding::externalUserId).orElse(null),
+        pendingCode);
+  }
+
   /** 사용자에게 해당 채널의 binding 중 주어진 상태의 것이 있는지 — 재인증 유도 배지(needsReauth) 판정에 쓴다. */
   private boolean hasBindingWithStatus(long userId, ChannelType channelType, String... statuses) {
+    return bindingsWithStatus(bindingRepo.findByUser(userId), channelType, statuses)
+        .findAny()
+        .isPresent();
+  }
+
+  /** 이미 읽은 연결 목록에서 그 채널의 주어진 상태인 것만 고른다. */
+  private static Stream<UserChannelBinding> bindingsWithStatus(
+      List<UserChannelBinding> bindings, ChannelType channelType, String... statuses) {
     List<String> wanted = List.of(statuses);
-    return bindingRepo.findByUser(userId).stream()
-        .anyMatch(b -> b.channelType() == channelType && wanted.contains(b.status()));
+    return bindings.stream()
+        .filter(b -> b.channelType() == channelType && wanted.contains(b.status()));
   }
 
   /**

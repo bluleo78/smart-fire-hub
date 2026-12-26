@@ -78,6 +78,7 @@ import com.smartfirehub.mapping.service.MappingReferenceService;
 import com.smartfirehub.mapping.service.MappingService;
 import com.smartfirehub.notification.admin.NotificationAdminController;
 import com.smartfirehub.notification.auth.OAuthStateService;
+import com.smartfirehub.notification.auth.SlackLinkService;
 import com.smartfirehub.notification.auth.SlackOAuthService;
 import com.smartfirehub.notification.auth.controller.SlackOAuthController;
 import com.smartfirehub.notification.controller.NotificationController;
@@ -324,6 +325,8 @@ public abstract class WebMvcSliceTestBase {
   @MockitoBean protected NotificationOutboxRepository notificationOutboxRepository;
 
   @MockitoBean protected SlackOAuthService slackOAuthService;
+
+  @MockitoBean protected SlackLinkService slackLinkService;
 
   @MockitoBean protected OAuthStateService oAuthStateService;
 

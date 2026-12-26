@@ -4,6 +4,7 @@ import com.smartfirehub.global.security.RequirePermission;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.OAuthStateService;
+import com.smartfirehub.notification.auth.SlackLinkService;
 import com.smartfirehub.notification.auth.SlackOAuthService;
 import com.smartfirehub.notification.repository.OAuthStateRepository.ConsumedState;
 import java.util.Map;
@@ -18,10 +19,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Slack Workspace OAuth 설치 및 사용자 매핑 컨트롤러.
+ * Slack Workspace OAuth 설치 및 사용자 연결 컨트롤러.
  *
  * <p>/start — 관리자 전용. state 발급 후 Slack 인증 페이지로 리다이렉트. /callback — public (state가 CSRF 방어). 설치 완료 후
- * 닫기 HTML 반환. /link-user — 인증 필요. 사용자가 자신의 Slack user ID를 연동.
+ * 닫기 HTML 반환. /link-user·/link-user/confirm — 인증 필요. 확인 코드를 DM 으로 받아 자신의 Slack 회원 ID 를
+ * 연결한다(WD-2017).
  */
 @RestController
 @RequestMapping("/api/v1/oauth/slack")
@@ -33,8 +35,13 @@ public class SlackOAuthController {
   private final SlackOAuthService slackOAuthService;
   private final OAuthStateService oAuthStateService;
 
+  private final SlackLinkService slackLinkService;
+
   public SlackOAuthController(
-      SlackOAuthService slackOAuthService, OAuthStateService oAuthStateService) {
+      SlackOAuthService slackOAuthService,
+      OAuthStateService oAuthStateService,
+      SlackLinkService slackLinkService) {
+    this.slackLinkService = slackLinkService;
     this.slackOAuthService = slackOAuthService;
     this.oAuthStateService = oAuthStateService;
   }
@@ -124,31 +131,52 @@ public class SlackOAuthController {
   }
 
   /**
-   * 사용자 Slack user ID 수동 연동 — 인증 필요.
-   *
-   * <p>사용자가 입력한 slackUserId로 DM ping을 전송하고 user_channel_binding에 저장한다. Slack 봇 토큰은 지정된 워크스페이스에서
-   * 조회한다.
+   * Slack 연결 1단계 — 입력한 회원 ID 의 DM 으로 확인 코드를 보낸다. 연결은 아직 저장하지 않는다(WD-2017).
    *
    * @param request workspaceId + slackUserId
    * @param authentication Spring Security 인증 객체
-   * @return 204 No Content, 403 (계정 비활성·워크스페이스 이용 불가)
+   * @return 200 {slackUserId, expiresAt}, 400·409·429·503 (안내 문구·코드), 403 (계정 비활성·워크스페이스 이용 불가)
    */
   @PostMapping("/link-user")
-  public ResponseEntity<Void> linkUser(
+  public ResponseEntity<SlackLinkService.SentCode> linkUser(
       @RequestBody LinkUserRequest request, Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
     // 본인 계정 연동이라 요구 권한이 없어, 소속이 정지·제거된 사용자의 남은 토큰도 여기까지 온다.
-    // 확인 DM 을 보내거나 연동을 저장하기 전에 소속을 본다(WD-2015 리뷰 후속).
+    // 코드를 보내거나 연동을 저장하기 전에 소속을 본다(WD-2015 리뷰 후속).
     oAuthStateService.requireActiveMember(userId);
-    slackOAuthService.linkUser(userId, request.workspaceId(), request.slackUserId());
+    return ResponseEntity.ok(
+        slackLinkService.requestCode(userId, request.workspaceId(), request.slackUserId()));
+  }
+
+  /**
+   * Slack 연결 2단계 — DM 으로 받은 코드가 맞으면 연결을 저장한다(WD-2017).
+   *
+   * @return 204 No Content, 400·409 (코드 틀림·사용 불가), 403 (계정 비활성·워크스페이스 이용 불가)
+   */
+  @PostMapping("/link-user/confirm")
+  public ResponseEntity<Void> confirmLinkUser(
+      @RequestBody ConfirmLinkRequest request, Authentication authentication) {
+    Long userId = (Long) authentication.getPrincipal();
+    oAuthStateService.requireActiveMember(userId);
+    slackLinkService.confirmCode(
+        userId, request.workspaceId(), request.slackUserId(), request.code());
     return ResponseEntity.noContent().build();
   }
 
   /**
-   * 사용자 Slack 연동 요청 바디.
+   * 코드 발송 요청 바디.
    *
    * @param workspaceId 연결할 slack_workspace.id (DB PK)
-   * @param slackUserId 사용자가 입력한 Slack user ID (예: U0123456)
+   * @param slackUserId 사용자가 입력한 Slack user ID (예: U0123456789)
    */
   public record LinkUserRequest(long workspaceId, String slackUserId) {}
+
+  /**
+   * 코드 확인 요청 바디.
+   *
+   * @param workspaceId 연결할 slack_workspace.id (DB PK)
+   * @param slackUserId 코드를 받은 Slack user ID
+   * @param code DM 으로 받은 6자리 코드
+   */
+  public record ConfirmLinkRequest(long workspaceId, String slackUserId, String code) {}
 }

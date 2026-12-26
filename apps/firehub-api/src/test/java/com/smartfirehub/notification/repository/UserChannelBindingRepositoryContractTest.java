@@ -1,6 +1,7 @@
 package com.smartfirehub.notification.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.user.repository.TenantPairContractBase;
@@ -12,14 +13,15 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 
 /**
- * UserChannelBindingRepository 계약 테스트 — 공개 메서드 7 개 전부(WD-709). jOOQ·MyBatis 는 PG, TiberoMyBatis 는
+ * UserChannelBindingRepository 계약 테스트 — 공개 메서드 전부(WD-709). jOOQ·MyBatis 는 PG, TiberoMyBatis 는
  * Tibero 실서버(두 계정 RLS)다.
  *
  * <p>핵심 계약: workspace_id 가 있으면 (user, channel, workspace) 가, NULL(EMAIL·KAKAO)이면 (user, channel) 이
  * 같은 upsert 는 한 행을 갱신한다(WD-2024). 토큰 갱신·만료 표시는 ACTIVE 이고 읽은 access token 이 그대로일 때만 된다. 토큰은 더미
- * 암호문이다.
+ * 암호문이다. 같은 workspace·Slack ID 의 ACTIVE 연결은 하나뿐이다(WD-2017).
  */
 abstract class UserChannelBindingRepositoryContractTest extends TenantPairContractBase {
 
@@ -409,53 +411,57 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
   }
 
   @Test
-  @DisplayName("같은 Slack ID 를 연결한 계정이 여럿이면 다시 연결해도 먼저 연결한 순으로 모두 돌려준다 (WD-2010)")
-  void findAllByExternalId_returnsAllInLinkOrder() {
-    long later = fx.createUser(prefix + "-later", null);
-    fx.createMembership(later, tenantA, "ACTIVE");
-    UserChannelBinding first = binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "ACTIVE", now());
-    upsertInA(first);
-    upsertInA(slackLink(later, "USAME", now()));
-    // 먼저 연결한 행을 갱신해 물리 순서를 뒤로 민다 — 정렬이 없으면 순서가 뒤집힌다
-    upsertInA(first);
-
-    assertThat(inA(() -> repository().findAllByExternalId(team1, "USAME")))
-        .extracting(UserChannelBinding::userId)
-        .containsExactly(user, later);
-  }
-
-  @Test
-  @DisplayName("끊었다가 같은 Slack ID 로 다시 연결해도 먼저 연결한 순서를 지킨다 (WD-2010)")
-  void findAllByExternalId_reconnectedLinkKeepsOrder() {
+  @DisplayName("같은 workspace·Slack ID 의 두 번째 ACTIVE 연결은 중복 키로 막힌다 (WD-2017)")
+  void upsert_secondActiveSameSlackId_throwsDuplicateKey() {
     long other = fx.createUser(prefix + "-other", null);
-    fx.createMembership(other, tenantA, "ACTIVE");
-    Instant base = now().minus(Duration.ofDays(2));
-    upsertInA(binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "ACTIVE", base));
-    runA(() -> repository().revoke(user, ChannelType.SLACK, wsA1));
-    upsertInA(slackLink(other, "USAME", base.plus(Duration.ofDays(1))));
-
     upsertInA(binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "ACTIVE", now()));
 
+    assertThatThrownBy(() -> upsertInA(slackLink(other, "USAME", now())))
+        .isInstanceOf(DuplicateKeyException.class);
     assertThat(inA(() -> repository().findAllByExternalId(team1, "USAME")))
         .extracting(UserChannelBinding::userId)
-        .containsExactly(user, other);
+        .containsExactly(user);
   }
 
-  /** 오래전에 만든 연결을 남의 Slack ID 로 바꿔 「먼저 연결한 쪽」이 되면 그 사람의 대화를 가져간다. */
   @Test
-  @DisplayName("옛 연결의 Slack ID 를 남의 것으로 바꿔도 먼저 연결한 사람보다 앞서지 않는다 (WD-2010)")
-  void findAllByExternalId_repointedLinkComesLast() {
-    long owner = fx.createUser(prefix + "-owner", null);
-    fx.createMembership(owner, tenantA, "ACTIVE");
-    Instant base = now().minus(Duration.ofDays(2));
-    upsertInA(binding(ChannelType.SLACK, wsA1, "UMINE", "acc-1", "ACTIVE", base));
-    upsertInA(slackLink(owner, "UOWNER", base.plus(Duration.ofDays(1))));
+  @DisplayName("ACTIVE 가 아닌 연결과 다른 workspace 는 같은 Slack ID 를 가질 수 있다 (WD-2017)")
+  void upsert_sameSlackIdAllowedWhenNotActiveOrOtherWorkspace() {
+    long other = fx.createUser(prefix + "-other", null);
+    upsertInA(binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "UNVERIFIED", now()));
+    upsertInA(binding(ChannelType.SLACK, wsA2, "USAME", "acc-2", "ACTIVE", now()));
+    upsertInA(slackLink(other, "USAME", now()));
 
-    upsertInA(binding(ChannelType.SLACK, wsA1, "UOWNER", "acc-1", "ACTIVE", now()));
-
-    assertThat(inA(() -> repository().findAllByExternalId(team1, "UOWNER")))
+    assertThat(inA(() -> repository().findAllByExternalId(team1, "USAME")))
         .extracting(UserChannelBinding::userId)
-        .containsExactly(owner, user);
+        .containsExactly(other);
+  }
+
+  @Test
+  @DisplayName("revokeOthersByExternalId 는 남의 ACTIVE 연결만 REVOKED 로 바꾼다 (WD-2017)")
+  void revokeOthersByExternalId_revokesOnlyOtherUsersActive() {
+    long owner = fx.createUser(prefix + "-owner", null);
+    upsertInA(slackLink(owner, "USAME", now()));
+    // 내 행, 다른 workspace 의 같은 ID, 다른 ID 는 건드리지 않는다.
+    upsertInA(binding(ChannelType.SLACK, wsA1, "USAME", "acc-1", "UNVERIFIED", now()));
+    upsertInA(binding(ChannelType.SLACK, wsA2, "USAME", "acc-2", "ACTIVE", now()));
+    long bystander = fx.createUser(prefix + "-bystander", null);
+    upsertInA(slackLink(bystander, "UELSE", now()));
+
+    // 다른 테넌트에서는 아무것도 바뀌지 않는다.
+    assertThat(inB(() -> repository().revokeOthersByExternalId(wsA1, "USAME", user))).isZero();
+    // 주인이 남기는 대상이면 바꿀 행이 없다.
+    assertThat(inA(() -> repository().revokeOthersByExternalId(wsA1, "USAME", owner))).isZero();
+
+    assertThat(inA(() -> repository().revokeOthersByExternalId(wsA1, "USAME", user))).isEqualTo(1);
+
+    assertThat(inA(() -> repository().findByUser(owner)))
+        .singleElement()
+        .extracting(UserChannelBinding::status)
+        .isEqualTo("REVOKED");
+    assertThat(inA(() -> repository().findByUser(user)))
+        .extracting(UserChannelBinding::status)
+        .containsExactlyInAnyOrder("UNVERIFIED", "ACTIVE");
+    assertThat(inA(() -> repository().findActive(bystander, ChannelType.SLACK))).isPresent();
   }
 
   @Test

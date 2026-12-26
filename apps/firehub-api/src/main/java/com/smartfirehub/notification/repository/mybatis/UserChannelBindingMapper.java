@@ -81,7 +81,14 @@ public interface UserChannelBindingMapper {
       @Param("workspaceId") Long workspaceId,
       @Param("now") OffsetDateTime now);
 
-  /** team_id 의 워크스페이스에 속한 ACTIVE SLACK binding 전부 — 먼저 연결한 순(created_at, id). */
+  /** 같은 워크스페이스·Slack ID 의 ACTIVE SLACK binding 중 keepUserId 것이 아닌 행을 REVOKED 로. 바뀐 행 수를 돌려준다. */
+  int revokeOthersByExternalId(
+      @Param("workspaceId") long workspaceId,
+      @Param("externalUserId") String externalUserId,
+      @Param("keepUserId") long keepUserId,
+      @Param("now") OffsetDateTime now);
+
+  /** team_id 의 워크스페이스에 속한 ACTIVE SLACK binding — 유일 색인(V181)이 있어 최대 한 행. */
   List<UserChannelBinding> selectAllByExternalId(
       @Param("teamId") String teamId, @Param("externalUserId") String externalUserId);
 }

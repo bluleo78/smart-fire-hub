@@ -23,7 +23,6 @@ import {
   CardTitle,
 } from '../../../components/ui/card';
 import { InlineBanner } from '../../../components/ui/inline-banner';
-import { Input } from '../../../components/ui/input';
 import { Switch } from '../../../components/ui/switch';
 import {
   Tooltip,
@@ -34,7 +33,6 @@ import {
 import {
   useCanAdminNotifications,
   useDisconnectChannelMutation,
-  useLinkSlackUserMutation,
   useTestChannelMutation,
   useUpdateChannelPreferenceMutation,
 } from '../../../hooks/queries/useChannelSettings';
@@ -42,6 +40,7 @@ import { extractApiError } from '../../../lib/api-error';
 import { CHANNEL_DESCRIPTIONS } from './channelDescriptions';
 import { ChannelStatusBadge } from './ChannelStatusBadge';
 import { OAuthConnectButton } from './OAuthConnectButton';
+import { SlackLinkPanel } from './SlackLinkPanel';
 
 /**
  * Slack 브랜드 아이콘 커스텀 SVG 컴포넌트
@@ -146,6 +145,7 @@ export function ChannelCard({ setting }: ChannelCardProps) {
     displayAddress,
     oauthStartUrl,
     workspaceId,
+    slackLink,
   } = setting;
 
   /**
@@ -165,7 +165,6 @@ export function ChannelCard({ setting }: ChannelCardProps) {
   const updatePreference = useUpdateChannelPreferenceMutation();
   const disconnect = useDisconnectChannelMutation();
   const testSend = useTestChannelMutation();
-  const linkSlackUser = useLinkSlackUserMutation();
   const { canAdmin: canAdminNotifications, isLoading: permissionsLoading } =
     useCanAdminNotifications();
 
@@ -178,58 +177,26 @@ export function ChannelCard({ setting }: ChannelCardProps) {
   const canStartOAuth = !oauthNeedsAdmin || canAdminNotifications;
   const slackWorkspaceInstalled = channel === 'SLACK' && workspaceId != null;
   /**
-   * Slack 회원 ID 연동 UI(#234)를 보일지: 워크스페이스가 설치돼 있고 내가 미연결일 때. 재인증 필요(연결 해제·만료 이력)여도 관리자가
-   * 아니면 여기로 다시 붙는다 — 재연결 OAuth 는 워크스페이스 설치라 관리자만 할 수 있어(WD-433), 연결을 해제한 일반 사용자가 다시 붙을
-   * 길이 회원 ID 연동뿐이다(서버 link-user 는 해제된 연동도 다시 활성화한다). 권한을 읽는 동안에는 재인증 필요 쪽을 정하지 않는다.
+   * 연동 칸의 요청이 워크스페이스 설치 문제로 거절됐는가(WD-2017). 본인 확인 전 연결은 needsReauth 가 아니라
+   * 이 신호가 없으면 관리자에게 다시 설치할 길(「재연결」)이 없다.
    */
-  const showSlackLinkUser =
-    slackWorkspaceInstalled &&
-    !connected &&
-    (!needsReauth || (!permissionsLoading && !canAdminNotifications));
+  const [workspaceUnavailable, setWorkspaceUnavailable] = useState(false);
+  /** 설치된 워크스페이스를 다시 설치해야 하는가 — 서버의 재인증 표시이거나 방금 거절로 확인한 경우. */
+  const workspaceNeedsReconnect = needsReauth || (slackWorkspaceInstalled && workspaceUnavailable);
   /**
-   * 연동/재연결 자리를 그릴지: 미연결·재인증 필요이고 시작 URL 이 있을 때. 회원 ID 연동을 보이거나, SLACK 워크스페이스가 이미 설치돼 있고
-   * 재인증이 아니면(OAuth 가 끝난 상태) 그리지 않는다. 권한을 읽는 동안의 Slack 도 그리지 않는다.
+   * Slack 계정 연동 칸(#234·WD-2017)을 보일지: 워크스페이스가 설치돼 있고 내가 미연결이면 늘 — 관리자가 연결을 해제한 뒤에도
+   * 자기 계정은 여기서 다시 붙인다(재연결 OAuth 는 워크스페이스 설치다, WD-433).
+   */
+  const showSlackLinkPanel = slackWorkspaceInstalled && !connected;
+  /**
+   * 연동/재연결 자리를 그릴지: 미연결·재인증 필요이고 시작 URL 이 있을 때. SLACK 워크스페이스가 이미 설치돼 있으면 다시 설치해야 하는
+   * 관리자에게만 그린다(그 밖에는 위 연동 칸이 다시 붙는 길이다). 권한을 읽는 동안의 Slack 은 그리지 않는다.
    */
   const showOAuthAction =
     (!connected || needsReauth) &&
     oauthStartUrl != null &&
-    !showSlackLinkUser &&
-    !(slackWorkspaceInstalled && !needsReauth) &&
+    !(slackWorkspaceInstalled && !(workspaceNeedsReconnect && canAdminNotifications)) &&
     !(oauthNeedsAdmin && permissionsLoading);
-
-  // Slack 사용자 ID 입력값 — SLACK 카드에서만 사용. 패턴 검증은 제출 시 수행한다.
-  const [slackUserIdInput, setSlackUserIdInput] = useState('');
-
-  /**
-   * Slack 사용자 ID 패턴 검증.
-   * - 형식: ^U[A-Z0-9]{8,12}$ (Slack user ID는 대문자 U + 8~12자 영숫자, 예: U0123456789)
-   * - 사용자 입력은 자동으로 trim/uppercase 변환된 값으로 검증한다.
-   */
-  const SLACK_USER_ID_PATTERN = /^U[A-Z0-9]{8,12}$/;
-
-  const handleLinkSlackUser = () => {
-    if (workspaceId == null) {
-      toast.error('Slack 워크스페이스 정보를 찾을 수 없습니다. 관리자에게 문의하세요.');
-      return;
-    }
-    const normalized = slackUserIdInput.trim().toUpperCase();
-    if (!SLACK_USER_ID_PATTERN.test(normalized)) {
-      toast.error('올바른 Slack 회원 ID 형식이 아닙니다. (예: U0123456789)');
-      return;
-    }
-    linkSlackUser.mutate(
-      { workspaceId, slackUserId: normalized },
-      {
-        onSuccess: () => {
-          toast.success('Slack 연동이 완료되었습니다. 확인 DM이 발송되었는지 Slack에서 확인해주세요.');
-          setSlackUserIdInput('');
-        },
-        onError: (error) => {
-          toast.error(extractApiError(error, 'Slack 연동에 실패했습니다.'));
-        },
-      },
-    );
-  };
 
   const isChatChannel = channel === 'CHAT';
   const isOAuthChannel = channel === 'KAKAO' || channel === 'SLACK';
@@ -407,7 +374,7 @@ export function ChannelCard({ setting }: ChannelCardProps) {
                   <OAuthConnectButton
                     channel={channel}
                     oauthStartUrl={oauthStartUrl}
-                    reauth={needsReauth}
+                    reauth={workspaceNeedsReconnect}
                   />
                 ) : (
                   <p className="text-sm text-muted-foreground">
@@ -445,39 +412,13 @@ export function ChannelCard({ setting }: ChannelCardProps) {
               )}
             </div>
 
-            {/*
-              Slack 사용자 ID 매핑 UI (#234) — 워크스페이스는 설치되었으나 user_channel_binding이 없는 상태.
-              - 표시 조건: showSlackLinkUser 주석 참조(관리자가 아니면 연결 해제 뒤에도 여기로 다시 붙는다, WD-433)
-              - 입력 → POST /api/v1/oauth/slack/link-user → 백엔드가 DM ping 시도 + binding 생성
-              - 성공 시 채널 목록 invalidate → "연결됨" 상태로 전환
-            */}
-            {showSlackLinkUser && (
-              <div className="rounded-md border border-border bg-muted p-3 space-y-2">
-                <div className="space-y-1">
-                  <p className="text-xs font-medium">Slack 회원 ID 연동</p>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    Slack 워크스페이스 설치는 완료되었습니다. 이제 본인의 Slack 회원 ID를 입력하여 DM
-                    수신 채널을 활성화하세요. (Slack 앱 → 프로필 → 더보기 → "회원 ID 복사")
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Input
-                    aria-label="Slack 회원 ID"
-                    placeholder="U0123456789"
-                    value={slackUserIdInput}
-                    onChange={(e) => setSlackUserIdInput(e.target.value)}
-                    className="h-8 text-xs max-w-[180px]"
-                    disabled={linkSlackUser.isPending}
-                  />
-                  <Button
-                    size="sm"
-                    onClick={handleLinkSlackUser}
-                    disabled={linkSlackUser.isPending || slackUserIdInput.trim().length === 0}
-                  >
-                    {linkSlackUser.isPending ? '연동 중...' : '연동 확인 DM 받기'}
-                  </Button>
-                </div>
-              </div>
+            {/* Slack 계정 연동 칸 — 회원 ID → DM 확인 코드 (showSlackLinkPanel 주석 참조) */}
+            {showSlackLinkPanel && workspaceId != null && (
+              <SlackLinkPanel
+                workspaceId={workspaceId}
+                link={slackLink}
+                onWorkspaceUnavailableChange={setWorkspaceUnavailable}
+              />
             )}
           </div>
         )}

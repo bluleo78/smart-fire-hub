@@ -6,6 +6,8 @@ package com.smartfirehub.jooq.tables;
 
 import com.smartfirehub.jooq.Keys;
 import com.smartfirehub.jooq.Public;
+import com.smartfirehub.jooq.tables.SlackLinkCode.SlackLinkCodePath;
+import com.smartfirehub.jooq.tables.SlackLinkSend.SlackLinkSendPath;
 import com.smartfirehub.jooq.tables.Tenant.TenantPath;
 import com.smartfirehub.jooq.tables.User.UserPath;
 import com.smartfirehub.jooq.tables.UserChannelBinding.UserChannelBindingPath;
@@ -232,6 +234,32 @@ public class SlackWorkspace extends TableImpl<SlackWorkspaceRecord> {
             _tenant = new TenantPath(this, Keys.SLACK_WORKSPACE__SLACK_WORKSPACE_TENANT_ID_FKEY, null);
 
         return _tenant;
+    }
+
+    private transient SlackLinkCodePath _slackLinkCode;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.slack_link_code</code> table
+     */
+    public SlackLinkCodePath slackLinkCode() {
+        if (_slackLinkCode == null)
+            _slackLinkCode = new SlackLinkCodePath(this, null, Keys.SLACK_LINK_CODE__SLACK_LINK_CODE_WORKSPACE_ID_FKEY.getInverseKey());
+
+        return _slackLinkCode;
+    }
+
+    private transient SlackLinkSendPath _slackLinkSend;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.slack_link_send</code> table
+     */
+    public SlackLinkSendPath slackLinkSend() {
+        if (_slackLinkSend == null)
+            _slackLinkSend = new SlackLinkSendPath(this, null, Keys.SLACK_LINK_SEND__SLACK_LINK_SEND_WORKSPACE_ID_FKEY.getInverseKey());
+
+        return _slackLinkSend;
     }
 
     private transient UserChannelBindingPath _userChannelBinding;

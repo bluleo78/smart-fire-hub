@@ -34,7 +34,7 @@ import tools.jackson.databind.JsonNode;
  * <ol>
  *   <li>워크스페이스 조회 + 봇 토큰 복호화
  *   <li>reactions.add(:eyes:) — 처리 중 표시 (실패 무시)
- *   <li>user 매핑 — findAllByExternalId로 Smart Fire Hub 사용자 특정
+ *   <li>user 매핑 — findAllByExternalId로 Smart Fire Hub 사용자 특정. 본인 확인을 마친 ACTIVE 연결 하나만 나온다(WD-2017)
  *   <li>자격 확인 — 비활성 계정이거나 이 워크스페이스의 활성 멤버가 아니거나 AI 권한이 없으면 본인에게만 안내하고 종료(WD-2010)
  *   <li>ai_session 조회 — 동일 스레드 재진입 시 기존 세션 재사용, 새 스레드면 빈 sessionId
  *   <li>테넌트 AI 자격증명 해석 — 미설정이면 안내 문구를 본인에게만 보이고 종료
@@ -237,19 +237,9 @@ public class SlackInboundService {
     //      여기서 막지 않으면 비활성 계정·정지된 멤버의 이름으로 AI 가 돈다. 세션 조회보다 앞이어야 앞서
     //      시작한 스레드도 이어지지 않는다. 연결은 그대로 둬 다시 활성화하면 바로 쓸 수 있게 한다.
     //      조회가 실패하면 예외가 dispatch 까지 올라가 AI 를 부르지 않는다(fail-closed).
-    //      같은 Slack ID 를 계정 여럿이 연결했으면 지금 쓸 수 있는 첫 계정을 고른다 — 옛 계정이 비활성이어도 새
-    //      계정으로 답한다. 쓸 수 있는 계정이 여럿이면 먼저 연결한 쪽을 지킨다: 연결할 때 Slack ID 의 주인인지
-    //      확인하지 않아, 나중 것을 고르면 남의 ID 를 적은 사람이 그 대화를 가져간다.
+    //      한 Slack 계정의 ACTIVE 연결은 본인 확인을 마친 하나뿐이라(WD-2017), 그 계정을 쓸 수 없으면 다른 계정을 찾지 않고 거절한다.
     long userId = bindings.getFirst().userId();
     MemberEligibility.MemberState state = memberEligibility.memberState(userId, tenantId);
-    for (int i = 1; state != MemberEligibility.MemberState.ACTIVE && i < bindings.size(); i++) {
-      long candidate = bindings.get(i).userId();
-      if (memberEligibility.memberState(candidate, tenantId)
-          == MemberEligibility.MemberState.ACTIVE) {
-        userId = candidate;
-        state = MemberEligibility.MemberState.ACTIVE;
-      }
-    }
     if (state != MemberEligibility.MemberState.ACTIVE) {
       log.info(
           "slack inbound — 이용할 수 없는 사용자라 거절 (team={}, user={}, state={})", teamId, userId, state);
@@ -265,7 +255,6 @@ public class SlackInboundService {
     }
 
     // 3-2. 웹 채팅(AiController.chat)과 같은 권한을 요구한다(WD-2010) — 권한을 회수한 사람이 Slack 으로 돌아가지 못하게.
-    //      계정을 고른 뒤에 본다: 권한이 없다고 다음 계정으로 넘어가면 같은 Slack ID 를 적은 다른 사람이 대화를 받는다.
     if (!memberEligibility.hasPermission(userId, "ai:write")) {
       log.info("slack inbound — AI 권한이 없는 사용자라 거절 (team={}, user={})", teamId, userId);
       slackApiClient.postEphemeral(

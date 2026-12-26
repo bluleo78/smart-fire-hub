@@ -3,25 +3,21 @@ package com.smartfirehub.notification.auth;
 import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
 import com.smartfirehub.global.tenant.TenantContext;
-import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
 import com.smartfirehub.notification.auth.exception.SlackWorkspaceInstallDeniedException;
 import com.smartfirehub.notification.channels.slack.SlackApiClient;
 import com.smartfirehub.notification.repository.SlackTeamOwnedByAnotherTenantException;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
-import com.smartfirehub.notification.repository.UserChannelBinding;
-import com.smartfirehub.notification.repository.UserChannelBindingRepository;
-import java.time.Instant;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Slack Workspace OAuth 설치 및 사용자 매핑 서비스.
+ * Slack Workspace OAuth 설치 서비스.
  *
- * <p>관리자가 Slack 앱을 워크스페이스에 1회 설치하면 봇 토큰을 slack_workspace 테이블에 저장한다. 이후 각 사용자가 자신의 Slack user ID를 수동
- * 입력하면 봇이 DM ping을 전송하여 연동을 확인한다.
+ * <p>관리자가 Slack 앱을 워크스페이스에 1회 설치하면 봇 토큰을 slack_workspace 테이블에 저장한다. 각 사용자의 회원 ID 연결은 {@link
+ * SlackLinkService} 가 맡는다.
  *
  * <p>봇 토큰은 AES-256-GCM으로 암호화하여 저장한다 (EncryptionService).
  *
@@ -32,7 +28,6 @@ public class SlackOAuthService {
 
   private final SlackApiClient slackApiClient;
   private final SlackWorkspaceRepository slackWorkspaceRepo;
-  private final UserChannelBindingRepository userChannelBindingRepo;
   private final EncryptionService encryption;
 
   /** DB 오류 판정 창구 — RLS 거부(행 보안)를 벤더 중립으로 알아본다(WD-486). */
@@ -55,19 +50,13 @@ public class SlackOAuthService {
       "${notification.slack.scopes:chat:write,im:write,im:history,users:read,reactions:write,app_mentions:read}")
   private String scopes;
 
-  /** 화이트라벨링용 브랜드명. 연동 확인 DM 메시지에 사용한다. 배포처별 APP_BRANDING_NAME으로 주입. */
-  @Value("${app.branding.name:Smart Fire Hub}")
-  private String brandName;
-
   public SlackOAuthService(
       SlackApiClient slackApiClient,
       SlackWorkspaceRepository slackWorkspaceRepo,
-      UserChannelBindingRepository userChannelBindingRepo,
       EncryptionService encryption,
       PlatformDbErrors platformDbErrors) {
     this.slackApiClient = slackApiClient;
     this.slackWorkspaceRepo = slackWorkspaceRepo;
-    this.userChannelBindingRepo = userChannelBindingRepo;
     this.encryption = encryption;
     this.platformDbErrors = platformDbErrors;
   }
@@ -212,72 +201,6 @@ public class SlackOAuthService {
       return cause;
     }
     return new SlackWorkspaceInstallDeniedException(teamId, cause);
-  }
-
-  /**
-   * 사용자의 Slack user ID를 매핑하고 DM ping을 전송하여 연동 확인.
-   *
-   * <p>워크스페이스 봇 토큰을 복호화하여 Slack API를 호출한다. - users.info로 display name을 조회한다. - conversations.open으로
-   * DM 채널 ID를 획득한다. - chat.postMessage로 연동 확인 DM을 발송한다. 최종적으로 user_channel_binding 테이블에 upsert한다.
-   *
-   * @param userId Smart Fire Hub 사용자 ID
-   * @param workspaceId 연결할 slack_workspace.id
-   * @param slackUserId 사용자가 입력한 Slack user ID (예: U0123456)
-   */
-  public void linkUser(long userId, long workspaceId, String slackUserId) {
-    // 워크스페이스 조회 및 봇 토큰 복호화
-    SlackWorkspaceRepository.SlackWorkspace workspace =
-        slackWorkspaceRepo
-            .findById(workspaceId)
-            .orElseThrow(
-                () -> new IllegalArgumentException("slack workspace not found: " + workspaceId));
-    String botToken = encryption.decrypt(workspace.botTokenEnc());
-
-    // users.info로 display name 조회
-    JsonNode userInfo = slackApiClient.usersInfo(botToken, slackUserId);
-    String displayName = extractDisplayName(userInfo);
-
-    // conversations.open으로 DM 채널 ID 획득
-    JsonNode convResp = slackApiClient.openConversation(botToken, slackUserId);
-    String dmChannelId = convResp.path("channel").path("id").asString("");
-
-    // 연동 확인 DM 발송 — blocks 없이 텍스트만
-    slackApiClient.chatPostMessage(botToken, dmChannelId, null, brandName + " 채널 연동이 확인되었습니다.");
-
-    // user_channel_binding upsert
-    Instant now = Instant.now();
-    userChannelBindingRepo.upsert(
-        new UserChannelBinding(
-            null,
-            userId,
-            ChannelType.SLACK,
-            workspaceId,
-            slackUserId,
-            "@" + displayName,
-            null, // Slack은 access_token 없이 워크스페이스 봇 토큰만 사용
-            null,
-            null,
-            "ACTIVE",
-            now, // last_verified_at: DM 발송 시각으로 초기화
-            now,
-            now));
-  }
-
-  /**
-   * users.info 응답에서 display name 추출.
-   *
-   * <p>display_name이 비어 있으면 real_name으로 fallback한다.
-   *
-   * @param userInfo Slack users.info 응답
-   * @return 표시 이름 (빈 문자열일 수 있음)
-   */
-  private String extractDisplayName(JsonNode userInfo) {
-    String displayName = userInfo.path("user").path("profile").path("display_name").asString("");
-    if (displayName.isBlank()) {
-      // display_name이 없는 경우 real_name으로 fallback
-      displayName = userInfo.path("user").path("real_name").asString("");
-    }
-    return displayName;
   }
 
   /**

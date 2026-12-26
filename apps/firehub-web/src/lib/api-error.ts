@@ -484,6 +484,21 @@ export function isGraphReadRestricted(error: unknown): boolean {
   );
 }
 
+/** Slack 워크스페이스 설치 문제 코드(WD-2017) — api SlackLinkErrors.workspaceUnavailable 과 같은 값. */
+const SLACK_WORKSPACE_UNAVAILABLE_CODE = 'SLACK_WORKSPACE_UNAVAILABLE';
+
+/**
+ * Slack 코드 요청·확인이 워크스페이스 설치 문제(409 + code)로 거절됐는가(WD-2017).
+ * 봇 토큰·권한이 깨진 것은 설정 응답으로 알 수 없어, 이 거절을 본 뒤에야 관리자에게 「재연결」을 보인다.
+ */
+export function isSlackWorkspaceUnavailable(error: unknown): boolean {
+  return (
+    axios.isAxiosError(error) &&
+    error.response?.status === 409 &&
+    (error.response.data as ErrorResponse | undefined)?.code === SLACK_WORKSPACE_UNAVAILABLE_CODE
+  );
+}
+
 /** 편집 충돌 코드(WD-353) — api EditConflictException.CODE 와 같은 값. */
 const EDIT_CONFLICT_CODE = 'EDIT_CONFLICT';
 

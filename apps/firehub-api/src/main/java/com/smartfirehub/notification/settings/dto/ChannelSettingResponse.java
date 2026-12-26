@@ -1,5 +1,7 @@
 package com.smartfirehub.notification.settings.dto;
 
+import java.time.Instant;
+
 /**
  * 사용자 채널 설정 응답 DTO.
  *
@@ -15,6 +17,8 @@ package com.smartfirehub.notification.settings.dto;
  * @param workspaceId SLACK 전용 — 워크스페이스 OAuth 설치가 완료되었으나 사용자 binding이 없을 때, 프론트엔드가 사용자 ID 매핑 입력 UI를
  *     노출하기 위한 식별자. SLACK 채널이고 활성 워크스페이스가 존재하면 값이 채워지고, 그 외(설치 전·다른 채널)는 null. {@code POST
  *     /api/v1/oauth/slack/link-user} 의 {@code workspaceId} 파라미터로 그대로 전달된다.
+ * @param slackLink SLACK 전용 — 본인 확인 진행 상태(WD-2017). SLACK 채널이고 활성 워크스페이스가 있으며 미연결일 때만 값이 있고, 그 외는
+ *     null
  */
 public record ChannelSettingResponse(
     String channel,
@@ -23,4 +27,20 @@ public record ChannelSettingResponse(
     boolean needsReauth,
     String displayAddress,
     String oauthStartUrl,
-    Long workspaceId) {}
+    Long workspaceId,
+    SlackLinkState slackLink) {
+
+  /**
+   * Slack 연결 본인 확인 상태(WD-2017) — 설정 화면이 어느 단계부터 보여 줄지 정한다.
+   *
+   * @param needsVerification 지금 워크스페이스의 내 연결이 확인 전(UNVERIFIED)이면 true
+   * @param slackUserId 확인 전 연결에 저장된 Slack 회원 ID. needsVerification 이 아니면 null
+   * @param pendingCode 아직 쓸 수 있는 확인 코드가 있으면 그 정보, 없으면 null
+   */
+  public record SlackLinkState(
+      boolean needsVerification, String slackUserId, PendingCode pendingCode) {
+
+    /** 보낸 코드 — 받은 회원 ID 와 만료 시각만 담는다. 코드 자체는 응답에 싣지 않는다. */
+    public record PendingCode(String slackUserId, Instant expiresAt) {}
+  }
+}

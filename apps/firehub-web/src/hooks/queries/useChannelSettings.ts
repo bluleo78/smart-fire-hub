@@ -3,9 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   type ChannelSetting,
   type ChannelType,
+  confirmSlackLinkCode,
   disconnectChannel,
   getChannelSettings,
-  linkSlackUser,
+  requestSlackLinkCode,
   testChannel,
   updateChannelPreference,
 } from '../../api/channels';
@@ -80,18 +81,42 @@ export function useTestChannelMutation() {
 }
 
 /**
- * Slack 사용자 ID 매핑 뮤테이션 훅
- * POST /api/v1/oauth/slack/link-user
+ * Slack 확인 코드 보내기 뮤테이션 훅(WD-2017)
  *
- * 성공 시 channel-settings 캐시를 무효화하여 SLACK 카드가 connected=true로 갱신되게 한다.
+ * 성공하면 서버에 「보낸 코드」가 생기므로 설정을 다시 읽는다 — 화면을 벗어났다 돌아와도 코드 단계가 이어지게 한다.
  */
-export function useLinkSlackUserMutation() {
+export function useRequestSlackLinkCodeMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ workspaceId, slackUserId }: { workspaceId: number; slackUserId: string }) =>
-      linkSlackUser(workspaceId, slackUserId),
+      requestSlackLinkCode(workspaceId, slackUserId).then((r) => r.data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+    },
+  });
+}
+
+/**
+ * Slack 확인 코드 확인 뮤테이션 훅(WD-2017)
+ *
+ * 성공하면 캐시의 SLACK 을 바로 연결됨으로 쓴 뒤 다시 조회한다 — 재조회 전에 코드 단계가 다시 비치지 않게 한다.
+ * 실패해도 다시 조회한다 — 저장은 됐는데 응답만 잃은 연결이 「연결됨」으로 보이게 한다.
+ */
+export function useConfirmSlackLinkCodeMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ workspaceId, slackUserId, code }: { workspaceId: number; slackUserId: string; code: string }) =>
+      confirmSlackLinkCode(workspaceId, slackUserId, code),
+    onSuccess: () => {
+      queryClient.setQueryData<ChannelSetting[]>(QUERY_KEY, (prev) =>
+        prev?.map((s) =>
+          s.channel === 'SLACK' ? { ...s, connected: true, needsReauth: false, slackLink: null } : s,
+        ),
+      );
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEY });
     },
   });
 }

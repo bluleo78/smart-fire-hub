@@ -2,26 +2,19 @@ package com.smartfirehub.notification.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentCaptor.forClass;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
-import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.SlackOAuthService.SlackWorkspaceInstalled;
 import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
 import com.smartfirehub.notification.channels.slack.SlackApiClient;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
-import com.smartfirehub.notification.repository.SlackWorkspaceRepository.SlackWorkspace;
-import com.smartfirehub.notification.repository.UserChannelBinding;
-import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import java.net.ConnectException;
 import java.net.URI;
-import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -43,9 +36,9 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * SlackOAuthService 단위 테스트.
  *
- * <p>SlackApiClient·SlackWorkspaceRepository·UserChannelBindingRepository·EncryptionService를
- * Mockito로 모킹하여 외부 호출 없이 비즈니스 로직만 검증한다. EncryptionService는 package-private 생성자 제약으로 @Mock을 사용하고,
- * encrypt()가 "enc:{input}" 형태로 stub된다.
+ * <p>SlackApiClient·SlackWorkspaceRepository·EncryptionService를 Mockito로 모킹하여 외부 호출 없이 비즈니스 로직만
+ * 검증한다. EncryptionService는 package-private 생성자 제약으로 @Mock을 사용하고, encrypt()가 "enc:{input}" 형태로
+ * stub된다.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -53,7 +46,6 @@ class SlackOAuthServiceTest {
 
   @Mock private SlackApiClient slackApiClient;
   @Mock private SlackWorkspaceRepository slackWorkspaceRepo;
-  @Mock private UserChannelBindingRepository userChannelBindingRepo;
 
   /** EncryptionService는 생성자가 package-private이므로 Mock으로 stub */
   @Mock private EncryptionService encryption;
@@ -86,8 +78,6 @@ class SlackOAuthServiceTest {
     ReflectionTestUtils.setField(slackOAuthService, "clientSecret", TEST_CLIENT_SECRET);
     ReflectionTestUtils.setField(slackOAuthService, "redirectUri", TEST_REDIRECT_URI);
     ReflectionTestUtils.setField(slackOAuthService, "scopes", TEST_SCOPES);
-    // @Value 브랜드명 — Mockito 단위 테스트는 Spring 주입이 없으므로 기본 브랜드명을 직접 설정
-    ReflectionTestUtils.setField(slackOAuthService, "brandName", "Smart Fire Hub");
   }
 
   // =========================================================================
@@ -241,72 +231,6 @@ class SlackOAuthServiceTest {
         .isInstanceOfSatisfying(
             OAuthTokenExchangeException.class, e -> assertThat(e.getReason()).isEqualTo(reason));
     verifyNoInteractions(slackWorkspaceRepo);
-  }
-
-  // =========================================================================
-  // linkUser — 성공 케이스
-  // =========================================================================
-
-  /**
-   * 정상: linkUser 호출 시 usersInfo + openConversation + chatPostMessage 순으로 호출되고, UserChannelBinding이
-   * SLACK 타입으로 upsert 되어야 한다.
-   */
-  @Test
-  void linkUser_success_sendsDMAndCreatesBinding() {
-    // given
-    long userId = 7L;
-    long workspaceId = 42L;
-    String slackUserId = "U01234ABC";
-    String rawBotToken = "xoxb-real-token";
-    String encBotToken = "enc:" + rawBotToken;
-    String dmChannelId = "D09876XYZ";
-    String displayName = "홍길동";
-
-    // 워크스페이스 조회 stub
-    SlackWorkspace workspace =
-        new SlackWorkspace(
-            workspaceId, "T01234567", "Test WS", "U99999", encBotToken, "", null, null, 1L);
-    when(slackWorkspaceRepo.findById(workspaceId)).thenReturn(Optional.of(workspace));
-
-    // users.info 응답 stub
-    ObjectNode userInfoResp = MAPPER.createObjectNode();
-    ObjectNode user = userInfoResp.putObject("user");
-    ObjectNode profile = user.putObject("profile");
-    profile.put("display_name", displayName);
-    when(slackApiClient.usersInfo(eq(rawBotToken), eq(slackUserId))).thenReturn(userInfoResp);
-
-    // conversations.open 응답 stub
-    ObjectNode convResp = MAPPER.createObjectNode();
-    ObjectNode channel = convResp.putObject("channel");
-    channel.put("id", dmChannelId);
-    when(slackApiClient.openConversation(eq(rawBotToken), eq(slackUserId))).thenReturn(convResp);
-
-    // chatPostMessage 응답 stub
-    ObjectNode msgResp = MAPPER.createObjectNode();
-    msgResp.put("ok", true);
-    when(slackApiClient.chatPostMessage(anyString(), anyString(), isNull(), anyString()))
-        .thenReturn(msgResp);
-
-    // when
-    slackOAuthService.linkUser(userId, workspaceId, slackUserId);
-
-    // then: chatPostMessage가 DM 채널에 호출되었는지 확인
-    verify(slackApiClient)
-        .chatPostMessage(
-            eq(rawBotToken), eq(dmChannelId), isNull(), eq("Smart Fire Hub 채널 연동이 확인되었습니다."));
-
-    // then: UserChannelBinding이 SLACK 타입으로 upsert 되어야 한다
-    ArgumentCaptor<UserChannelBinding> captor = forClass(UserChannelBinding.class);
-    verify(userChannelBindingRepo).upsert(captor.capture());
-
-    UserChannelBinding saved = captor.getValue();
-    assertThat(saved.userId()).isEqualTo(userId);
-    assertThat(saved.channelType()).isEqualTo(ChannelType.SLACK);
-    assertThat(saved.workspaceId()).isEqualTo(workspaceId);
-    assertThat(saved.externalUserId()).isEqualTo(slackUserId);
-    assertThat(saved.displayAddress()).isEqualTo("@" + displayName);
-    assertThat(saved.status()).isEqualTo("ACTIVE");
-    assertThat(saved.lastVerifiedAt()).isNotNull();
   }
 
   // =========================================================================

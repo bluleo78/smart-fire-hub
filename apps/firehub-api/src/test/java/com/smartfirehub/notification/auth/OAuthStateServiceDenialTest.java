@@ -201,9 +201,10 @@ class OAuthStateServiceDenialTest extends IntegrationTestBase {
   }
 
   /** 슬랙 회원 ID 연동을 부른다. 외부 호출·저장을 하는 서비스만 대체하고 자격 판정은 실제 빈이다. */
-  private void linkSlackUser(SlackOAuthService slackService) {
+  private void linkSlackUser(SlackLinkService slackService) {
     var authentication = new UsernamePasswordAuthenticationToken(userId, null);
-    var controller = new SlackOAuthController(slackService, stateService);
+    var controller =
+        new SlackOAuthController(mock(SlackOAuthService.class), stateService, slackService);
     TenantContext.runScoped(
         tenantId,
         () ->
@@ -215,7 +216,7 @@ class OAuthStateServiceDenialTest extends IntegrationTestBase {
   @Test
   void linkUser_suspendedMember_isRejectedBeforeSlackCall() {
     suspendMembership();
-    SlackOAuthService slackService = mock(SlackOAuthService.class);
+    SlackLinkService slackService = mock(SlackLinkService.class);
 
     assertNotActiveMember(() -> linkSlackUser(slackService));
     verifyNoInteractions(slackService);
@@ -225,7 +226,7 @@ class OAuthStateServiceDenialTest extends IntegrationTestBase {
   @Test
   void linkUser_removedMember_isRejectedBeforeSlackCall() {
     TenantRlsTestSupport.deleteMembership(dsl, userId);
-    SlackOAuthService slackService = mock(SlackOAuthService.class);
+    SlackLinkService slackService = mock(SlackLinkService.class);
 
     assertNotActiveMember(() -> linkSlackUser(slackService));
     verifyNoInteractions(slackService);
@@ -235,11 +236,11 @@ class OAuthStateServiceDenialTest extends IntegrationTestBase {
   @Test
   void linkUser_activeMemberWithoutPermission_links() {
     revokeRoles();
-    SlackOAuthService slackService = mock(SlackOAuthService.class);
+    SlackLinkService slackService = mock(SlackLinkService.class);
 
     linkSlackUser(slackService);
 
-    verify(slackService).linkUser(userId, 42L, "U0123456");
+    verify(slackService).requestCode(userId, 42L, "U0123456");
   }
 
   /** 워크스페이스를 고르지 않은 토큰은 소속을 확인할 수 없으므로 거절하고, 워크스페이스를 고르라고 안내한다. */

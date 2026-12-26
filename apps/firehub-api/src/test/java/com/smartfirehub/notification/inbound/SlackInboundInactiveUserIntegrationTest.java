@@ -228,7 +228,7 @@ class SlackInboundInactiveUserIntegrationTest extends IntegrationTestBase {
     verify(aiAgentClient, never()).chat(any());
   }
 
-  /** 옛 계정을 비활성화하고 새 계정에 같은 Slack ID 를 연결하면 새 계정으로 답해야 한다. */
+  /** 옛 계정을 비활성화하고 새 계정이 같은 Slack ID 를 가져가면(옛 연결 해제, WD-2017) 새 계정으로 답해야 한다. */
   @Test
   void sameSlackIdOnDeactivatedAndActiveAccount_usesActiveAccount() {
     userRepository.setActive(userId, false);
@@ -236,6 +236,7 @@ class SlackInboundInactiveUserIntegrationTest extends IntegrationTestBase {
     TenantRlsTestSupport.insertActiveMembership(dsl, secondUserId, tenantId);
     grantAiWrite(secondUserId);
     TenantContext.set(tenantId);
+    bindingRepo.revokeOthersByExternalId(workspaceId, SLACK_USER, secondUserId);
     link(secondUserId);
 
     send();

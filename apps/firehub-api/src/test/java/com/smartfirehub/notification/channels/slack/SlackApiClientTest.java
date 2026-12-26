@@ -78,6 +78,41 @@ class SlackApiClientTest {
         .hasRootCauseInstanceOf(TimeoutException.class);
   }
 
+  /** 연결 확인용 호출(DM 열기·코드 발송)은 응답이 없으면 포기한다 — 요청이 무한정 매달리지 않게(WD-2017). */
+  @Test
+  void linkCalls_noResponse_giveUp() {
+    wireMock.stubFor(
+        post(urlMatching("/(conversations.open|chat.postMessage)"))
+            .willReturn(
+                aResponse()
+                    .withFixedDelay(3_000)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"ok\":true}")));
+    Duration limit = Duration.ofMillis(300);
+
+    assertThatThrownBy(() -> client().openConversation("tok", "U1", limit))
+        .hasRootCauseInstanceOf(TimeoutException.class);
+    assertThatThrownBy(() -> client().chatPostMessage("tok", "D1", null, "text", limit))
+        .hasRootCauseInstanceOf(TimeoutException.class);
+  }
+
+  /** 운영 생성자는 설정한 기본 주소로 보낸다(WD-2017). */
+  @Test
+  void configuredBaseUrl_isUsed() {
+    wireMock.stubFor(
+        get(urlEqualTo("/api/users.info?user=U1"))
+            .willReturn(
+                aResponse()
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"ok\":true}")));
+    SlackApiClient configured =
+        new SlackApiClient(
+            tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build(),
+            "http://localhost:" + wireMock.port() + "/api");
+
+    assertThat(configured.usersInfo("tok", "U1").get("ok").asBoolean()).isTrue();
+  }
+
   // -----------------------------------------------------------------------
   // reactionsAdd
   // -----------------------------------------------------------------------

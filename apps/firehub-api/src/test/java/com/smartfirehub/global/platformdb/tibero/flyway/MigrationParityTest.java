@@ -54,7 +54,11 @@ class MigrationParityTest {
           // V179.1: 표 그래프 반영 작업 시드 DML — V179 의 DDL 과 파일을 나눈 Tibero 전용 후속 마이그레이션(WD-1833)
           MigrationVersion.fromVersion("179.1"),
           // V180.1: 워크스페이스 없는 채널 연결 유일 색인 — V180 정리 DML 과 DDL 을 파일로 나눈 Tibero 전용 후속 마이그레이션(WD-2024)
-          MigrationVersion.fromVersion("180.1"));
+          MigrationVersion.fromVersion("180.1"),
+          // V181.1·181.2: Slack 연결 UNVERIFIED 전환 DML 과 ACTIVE 유일 색인 — V181 의 DDL 과 파일을 나눈 Tibero 전용
+          // 후속(WD-2017)
+          MigrationVersion.fromVersion("181.1"),
+          MigrationVersion.fromVersion("181.2"));
 
   private static final Pattern VERSIONED = Pattern.compile("^V([0-9._]+?)__.+\\.(sql|java)$");
 

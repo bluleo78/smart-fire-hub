@@ -342,3 +342,5 @@ notification:
     client_secret: ${SLACK_CLIENT_SECRET:}
     redirect_uri: ${SLACK_REDIRECT_URI:https://app.smartfirehub.com/api/v1/oauth/slack/callback}
     scopes: chat:write,im:write,im:history,users:read,reactions:write,app_mentions:read
+    # Slack Web API 기본 주소. 라이브 검증에서 가짜 Slack 으로 돌릴 때만 바꾼다(WD-2017).
+    api_base_url: ${SLACK_API_BASE_URL:https://slack.com/api}

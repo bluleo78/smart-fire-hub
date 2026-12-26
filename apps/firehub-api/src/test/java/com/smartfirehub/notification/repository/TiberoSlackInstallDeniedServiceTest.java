@@ -74,7 +74,7 @@ class TiberoSlackInstallDeniedServiceTest extends TenantPairContractBase {
     when(api.oauthV2Access(any(), any(), any(), any())).thenReturn(resp);
     EncryptionService enc = mock(EncryptionService.class);
     when(enc.encrypt(anyString())).thenReturn("enc-bot-svc");
-    return new SlackOAuthService(api, repository, null, enc, new TiberoPlatformDbErrors());
+    return new SlackOAuthService(api, repository, enc, new TiberoPlatformDbErrors());
   }
 
   @Test

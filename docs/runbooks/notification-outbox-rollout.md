@@ -142,7 +142,14 @@ SLACK_REDIRECT_URI=https://app.smartfirehub.com/api/v1/oauth/slack/callback
 ### 8.4 사용자별 연동 (각 수신자)
 
 - Kakao: `/settings/channels` → 카카오 카드 → "연동하기" → Kakao OAuth → `user_channel_binding`(channel_type=KAKAO, access/refresh 암호화)
-- Slack: `/settings/channels` → Slack 카드 → `POST /api/v1/oauth/slack/link-user` `{workspaceId, slackUserId}` → 봇이 DM ping 전송 → `user_channel_binding`(channel_type=SLACK, workspace_id, external_user_id) 생성
+- Slack: `/settings/channels` → Slack 카드 → 두 단계(WD-2017, 본인 확인)
+  1. `POST /api/v1/oauth/slack/link-user` `{workspaceId, slackUserId}` → 봇이 그 계정의 DM 으로 6자리 코드 전송(10분 유효, 아직 연결 없음)
+  2. `POST /api/v1/oauth/slack/link-user/confirm` `{workspaceId, slackUserId, code}` → `user_channel_binding`(channel_type=SLACK, workspace_id, external_user_id, status=ACTIVE) 생성
+
+**V181 배포 주의(WD-2017)**
+- V181 은 기존 Slack 연결을 모두 `UNVERIFIED` 로 바꾼다. 각 소유자가 코드를 확인할 때까지 그 연결의 Slack 알림·AI 대화가 멈춘다.
+- server 와 web 은 함께 배포한다(연결 API 가 두 단계로 바뀜).
+- V181 뒤에도 옛 API 인스턴스가 떠 있으면 확인 없는 `ACTIVE` 연결을 만들 수 있으므로 먼저 중지한다.
 
 ### 8.5 dev → stage → 운영 단계
 

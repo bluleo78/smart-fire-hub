@@ -28,6 +28,7 @@ const MOCK_CHANNEL_SETTINGS: ChannelSetting[] = [
     displayAddress: '웹 인박스',
     oauthStartUrl: null,
     workspaceId: null,
+    slackLink: null,
   },
   {
     channel: 'EMAIL',
@@ -37,6 +38,7 @@ const MOCK_CHANNEL_SETTINGS: ChannelSetting[] = [
     displayAddress: 'test@example.com',
     oauthStartUrl: null,
     workspaceId: null,
+    slackLink: null,
   },
   {
     channel: 'KAKAO',
@@ -46,6 +48,7 @@ const MOCK_CHANNEL_SETTINGS: ChannelSetting[] = [
     displayAddress: '카카오톡',
     oauthStartUrl: 'https://kauth.kakao.com/oauth/authorize?client_id=test',
     workspaceId: null,
+    slackLink: null,
   },
   {
     channel: 'SLACK',
@@ -55,6 +58,7 @@ const MOCK_CHANNEL_SETTINGS: ChannelSetting[] = [
     displayAddress: 'workspace.slack.com',
     oauthStartUrl: 'https://slack.com/oauth/v2/authorize?client_id=test',
     workspaceId: null,
+    slackLink: null,
   },
 ];
 
@@ -229,6 +233,53 @@ test.describe('채널 설정 페이지', () => {
 
     // #FEE500 → rgb(254, 229, 0)
     expect(bgColor).toBe('rgb(254, 229, 0)');
+  });
+});
+
+/** Slack 본인 확인 코드 단계(WD-2017) — 흐름·문구·payload 는 vitest 가 보고, 여기는 좁은 폭의 기하만 본다. */
+test.describe('Slack 확인 코드 칸 (WD-2017)', () => {
+  test('390px 에서 코드 입력과 버튼 셋이 카드 안에 있고 가로로 넘치지 않는다', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const pending: ChannelSetting[] = MOCK_CHANNEL_SETTINGS.map((s) =>
+      s.channel === 'SLACK'
+        ? {
+            ...s,
+            connected: false,
+            needsReauth: false,
+            workspaceId: 1,
+            slackLink: {
+              needsVerification: false,
+              slackUserId: null,
+              pendingCode: { slackUserId: 'U0ABCDEF1234', expiresAt: '2030-01-01T00:00:00Z' },
+            },
+          }
+        : s,
+    );
+    await mockApi(page, 'GET', '/api/v1/channels/settings', pending);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/settings/channels');
+
+    const card = page.locator('[data-slot="card"]', { has: page.getByText('Slack', { exact: true }) });
+    const parts = [
+      card.getByLabel('확인 코드'),
+      card.getByRole('button', { name: '확인', exact: true }),
+      card.getByRole('button', { name: '코드 다시 받기' }),
+      card.getByRole('button', { name: 'ID 바꾸기' }),
+    ];
+    // 모바일 서랍 전환이 늦게 반영될 수 있어 toPass 로 다시 잰다
+    await expect(async () => {
+      const outer = await card.boundingBox();
+      expect(outer).not.toBeNull();
+      for (const part of parts) {
+        const box = await part.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(outer!.x);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(outer!.x + outer!.width);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(outer!.y + outer!.height);
+      }
+      await expectNoHorizontalOverflow(page);
+    }).toPass();
   });
 });
 
