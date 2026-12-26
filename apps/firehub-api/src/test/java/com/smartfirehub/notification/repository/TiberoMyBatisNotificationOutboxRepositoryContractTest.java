@@ -3,6 +3,7 @@ package com.smartfirehub.notification.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.smartfirehub.global.platformdb.mybatis.TiberoTextLimits;
+import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.repository.mybatis.MyBatisNotificationOutboxRepository;
 import com.smartfirehub.notification.repository.mybatis.NotificationOutboxMapper;
 import com.smartfirehub.support.tibero.TiberoLive;
@@ -40,6 +41,17 @@ class TiberoMyBatisNotificationOutboxRepositoryContractTest
   @Override
   protected NotificationOutboxRepository repository() {
     return repository;
+  }
+
+  /** Tibero 잠금은 Tibero 트랜잭션이 잡아야 한다 — 런타임 풀의 템플릿을 쓴다(테넌트는 시작 전에 세운다). */
+  @Override
+  protected void inOuterTransaction(long tenant, Runnable action) {
+    TenantContext.runScopedGet(
+        tenant,
+        () -> {
+          poc.tx().executeWithoutResult(status -> action.run());
+          return null;
+        });
   }
 
   @Override

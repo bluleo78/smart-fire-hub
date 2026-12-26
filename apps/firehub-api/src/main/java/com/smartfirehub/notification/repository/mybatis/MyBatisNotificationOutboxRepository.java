@@ -101,10 +101,10 @@ public class MyBatisNotificationOutboxRepository implements NotificationOutboxRe
   }
 
   @Override
-  public void markPermanentFailure(long id, String reason, String error) {
+  public int markPermanentFailure(long id, String reason, String error) {
     // last_error 는 rescheduleTransient 와 같은 이유로 자른다(WD-728). reason 은 짧은 분류 코드(varchar 같은 한도)라 그대로
     // 둔다.
-    mapper.markPermanentFailure(
+    return mapper.markPermanentFailure(
         id,
         reason,
         TiberoTextLimits.truncateErrorMessage(error),
@@ -140,6 +140,21 @@ public class MyBatisNotificationOutboxRepository implements NotificationOutboxRe
   @Override
   public List<NotificationOutboxRow> findStuckPending(Instant olderThan) {
     return mapper.findStuckPending(olderThan.atOffset(ZoneOffset.UTC));
+  }
+
+  @Override
+  public List<Long> lockNotificationGroup(NotificationOutboxRow row) {
+    // 수신자가 없으면 묶을 기준이 없다 — DB 에 가지 않는다(jOOQ 구현과 같음).
+    if (row.recipientUserId() == null) return List.of();
+    return mapper.lockNotificationGroup(
+        row.eventType(), row.recipientUserId(), row.eventSourceId(), row.correlationId());
+  }
+
+  @Override
+  public List<GroupRow> findNotificationGroup(NotificationOutboxRow row) {
+    if (row.recipientUserId() == null) return List.of();
+    return mapper.findNotificationGroup(
+        row.eventType(), row.recipientUserId(), row.eventSourceId(), row.correlationId());
   }
 
   @Override

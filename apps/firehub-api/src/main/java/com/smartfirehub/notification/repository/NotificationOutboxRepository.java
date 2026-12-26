@@ -52,8 +52,12 @@ public interface NotificationOutboxRepository {
   /** 일시 실패 시 backoff 재스케줄. status=PENDING으로 되돌리고 claim 컬럼 clear. */
   void rescheduleTransient(long id, int newAttemptCount, Instant nextAttemptAt, String error);
 
-  /** 영구 실패 기록. 후속 재시도 없음. */
-  void markPermanentFailure(long id, String reason, String error);
+  /**
+   * 영구 실패 기록. 후속 재시도 없음. 이미 보낸(SENT) 행은 덮지 않는다 — 늦게 끝난 워커가 다른 워커의 성공을 실패로 뒤집지 않게 한다(WD-2030).
+   *
+   * @return 바뀐 행 수
+   */
+  int markPermanentFailure(long id, String reason, String error);
 
   /** 좀비 회복: SENDING이고 claimed_at < cutoff인 행을 PENDING으로 되돌림. 반환값=회복된 행 수. */
   int reclaimZombies(Instant cutoff);
@@ -95,6 +99,35 @@ public interface NotificationOutboxRepository {
 
   /** PERMANENT_FAILURE 행 중 cutoff 이전을 삭제. 반환=삭제 행 수. */
   int deletePermanentFailureOlderThan(Instant cutoff);
+
+  /**
+   * 같은 알림의 행 id 를 id 오름차순으로 {@code FOR UPDATE} 잠근다(WD-2030). 채널별 행이 동시에 최종 실패할 때 "남은 채널이 있는가" 판정을 한
+   * 줄로 세우기 위한 것이다. <b>바깥 트랜잭션 안에서 불러야</b> 잠금이 유지된다.
+   *
+   * <p><b>같은 트랜잭션에서 묶음의 어느 행이든 바꾸기 전에</b> 불러야 한다. 한 행을 먼저 고치고 잠그면 형제 행을 처리하는 트랜잭션끼리 서로 잡은 행을 기다려
+   * 교착한다.
+   *
+   * <p>같은 알림 = 같은 event_type·수신자·event_source_id. 원천 id 가 없으면 상관 id 로 대신한다. 상태 조건은 없고, 수신자가 없으면 빈
+   * 목록이다. 테넌트 경계는 RLS 가 맡는다.
+   */
+  List<Long> lockNotificationGroup(NotificationOutboxRow row);
+
+  /**
+   * 같은 알림의 행을 id 오름차순으로 새 문장으로 읽는다(WD-2030). 잠금 뒤에 부르면 앞 트랜잭션이 커밋한 변경(넣은 행 포함)도 보인다. 묶음 기준은 {@link
+   * #lockNotificationGroup} 과 같다.
+   */
+  List<GroupRow> findNotificationGroup(NotificationOutboxRow row);
+
+  /** 같은 알림 묶음의 한 행 — 대체 발송 판정에 필요한 열만. */
+  record GroupRow(
+      Long id,
+      ChannelType channelType,
+      String status,
+      String permanentFailureReason,
+      String payloadJson,
+      UUID correlationId,
+      String payloadRefType,
+      Long payloadRefId) {}
 
   /** outbox 한 행의 관측·검증용 스냅샷. */
   record NotificationOutboxRow(

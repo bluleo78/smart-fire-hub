@@ -42,6 +42,8 @@ public class NotificationDispatchWorker {
   private final ChannelRegistry channelRegistry;
   private final BackoffPolicy backoff;
   private final ObjectMapper objectMapper;
+  private final OutboxFailureService failureService;
+  private final OutboxNotifier notifier;
   private final String instanceId = "instance-" + UUID.randomUUID().toString().substring(0, 8);
   private final int batchSize;
   private final boolean enabled;
@@ -53,6 +55,8 @@ public class NotificationDispatchWorker {
       ChannelRegistry channelRegistry,
       BackoffPolicy backoff,
       ObjectMapper objectMapper,
+      OutboxFailureService failureService,
+      OutboxNotifier notifier,
       @Value("${notification.worker.batch_size:20}") int batchSize,
       @Value("${notification.outbox.enabled:false}") boolean enabled) {
     this.outboxRepo = outboxRepo;
@@ -61,6 +65,8 @@ public class NotificationDispatchWorker {
     this.channelRegistry = channelRegistry;
     this.backoff = backoff;
     this.objectMapper = objectMapper;
+    this.failureService = failureService;
+    this.notifier = notifier;
     this.batchSize = batchSize;
     this.enabled = enabled;
   }
@@ -140,8 +146,8 @@ public class NotificationDispatchWorker {
         int next = row.attemptCount() + 1;
         try {
           if (backoff.exhausted(next)) {
-            outboxRepo.markPermanentFailure(
-                row.id(), "UNRECOVERABLE", t.getClass().getSimpleName() + ": " + t.getMessage());
+            failPermanently(
+                row, "UNRECOVERABLE", t.getClass().getSimpleName() + ": " + t.getMessage());
           } else {
             outboxRepo.rescheduleTransient(
                 row.id(),
@@ -166,6 +172,16 @@ public class NotificationDispatchWorker {
   }
 
   /**
+   * 행을 최종 실패로 마감한다(WD-2030). 영구 실패는 모두 여기를 거쳐야 앱 알림 대체 판정이 빠지지 않는다. 대체 행이 생겼으면 서비스 트랜잭션이 커밋된 뒤에 워커를
+   * 깨워 다음 폴링을 기다리지 않고 보낸다.
+   */
+  private void failPermanently(NotificationOutboxRow row, String reason, String error) {
+    if (failureService.recordPermanentFailure(row, reason, error)) {
+      notifier.notifyOutboxNew();
+    }
+  }
+
+  /**
    * 한 행을 배달한다. <b>호출자가 연 테넌트 컨텍스트 안에서만 불린다</b>({@link #runOneBatchForTenant}) — 아래 {@code
    * bindingRepo.findActive} 와 채널 구현체의 리포지토리 접근이 전부 그 스코프에 의존하므로, 이 메서드를 스코프 밖에서 부르는 호출자를 새로 만들지 말
    * 것.
@@ -176,8 +192,7 @@ public class NotificationDispatchWorker {
       ch = channelRegistry.get(row.channelType());
     } catch (IllegalStateException e) {
       // 채널 구현체가 아직 등록되지 않음 — 영구 실패로 기록
-      outboxRepo.markPermanentFailure(
-          row.id(), "UNRECOVERABLE", "no channel: " + row.channelType());
+      failPermanently(row, "UNRECOVERABLE", "no channel: " + row.channelType());
       return;
     }
 
@@ -193,15 +208,13 @@ public class NotificationDispatchWorker {
               ? null
               : objectMapper.readValue(row.payloadJson(), Payload.class);
     } catch (Exception e) {
-      outboxRepo.markPermanentFailure(
-          row.id(), "RECIPIENT_INVALID", "payload parse: " + e.getMessage());
+      // 본문 문제는 받는 주소와 무관하다 — RECIPIENT_INVALID 로 남기면 사용자에게 "받는 주소 확인 필요" 로 보인다(WD-2030).
+      failPermanently(row, "UNRECOVERABLE", "payload parse: " + e.getMessage());
       return;
     }
     if (payload == null) {
-      outboxRepo.markPermanentFailure(
-          row.id(),
-          "RECIPIENT_INVALID",
-          "payload missing (ref-based payload not yet supported in Stage 1)");
+      failPermanently(
+          row, "UNRECOVERABLE", "payload missing (ref-based payload not yet supported in Stage 1)");
       return;
     }
 
@@ -229,14 +242,14 @@ public class NotificationDispatchWorker {
       case DeliveryResult.TransientFailure tf -> {
         int next = row.attemptCount() + 1;
         if (backoff.exhausted(next)) {
-          outboxRepo.markPermanentFailure(row.id(), "UNRECOVERABLE", tf.reason());
+          failPermanently(row, "UNRECOVERABLE", tf.reason());
         } else {
           outboxRepo.rescheduleTransient(
               row.id(), next, Instant.now().plus(backoff.delayFor(next)), tf.reason());
         }
       }
       case DeliveryResult.PermanentFailure pf ->
-          outboxRepo.markPermanentFailure(row.id(), pf.reason().name(), pf.details());
+          failPermanently(row, pf.reason().name(), pf.details());
     }
 
     if (log.isDebugEnabled()) {

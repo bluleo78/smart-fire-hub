@@ -2,8 +2,10 @@ package com.smartfirehub.notification.repository;
 
 import static com.smartfirehub.jooq.Tables.NOTIFICATION_OUTBOX;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartfirehub.global.platformdb.mybatis.LongTextAssertions;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
@@ -11,10 +13,16 @@ import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -109,6 +117,14 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
    */
   protected boolean supportsRowLevelSecurity() {
     return true;
+  }
+
+  /**
+   * 지정 테넌트의 바깥 트랜잭션에서 실행한다. {@code inTenantFixture} 와 달리 <b>프로덕션 호출을 일부러 안에 넣는다</b> — 그룹 잠금은 바깥
+   * 트랜잭션이 유지해 주는 것이 계약이라서다. Tibero 하위 클래스는 Tibero 트랜잭션으로 바꾼다.
+   */
+  protected void inOuterTransaction(long tenant, Runnable action) {
+    TenantRlsTestSupport.runInTenantTransaction(fixtureTransactionTemplate, tenant, action);
   }
 
   @Test
@@ -367,6 +383,185 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
       deleteTenant(otherTenant);
     }
     assertThat(rowById(id).status()).isEqualTo("PERMANENT_FAILURE");
+  }
+
+  // ── 같은 알림 묶음 잠금·조회(WD-2030) ──
+
+  @Test
+  void notificationGroup_sameEventSourceAndRecipient() throws Exception {
+    // 채널 이름순(CHAT < EMAIL)과 id 순이 다르도록 EMAIL 을 먼저 넣는다 — 정렬 기준이 id 인지 본다.
+    var first = insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.EMAIL, UUID.randomUUID());
+    var second = insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.CHAT, UUID.randomUUID());
+    insertGroupRow("GROUP_EVENT", 10L, 101L, ChannelType.CHAT, UUID.randomUUID()); // 다른 수신자
+    insertGroupRow("GROUP_EVENT", 11L, 100L, ChannelType.CHAT, UUID.randomUUID()); // 다른 원천
+    insertGroupRow("OTHER_EVENT", 10L, 100L, ChannelType.CHAT, UUID.randomUUID()); // 다른 유형
+
+    assertThat(repository().lockNotificationGroup(first)).containsExactly(first.id(), second.id());
+
+    var group = repository().findNotificationGroup(second);
+    assertThat(group)
+        .extracting(NotificationOutboxRepository.GroupRow::id)
+        .containsExactly(first.id(), second.id());
+    var head = group.get(0);
+    assertThat(head.channelType()).isEqualTo(ChannelType.EMAIL);
+    assertThat(head.status()).isEqualTo("PENDING");
+    assertThat(head.permanentFailureReason()).isNull();
+    assertThat(head.correlationId()).isEqualTo(first.correlationId());
+    assertThat(head.payloadRefType()).isEqualTo("REF");
+    assertThat(head.payloadRefId()).isEqualTo(7L);
+    // jsonb 는 DB 마다 문자열 표기가 달라 파싱해서 비교한다.
+    assertThat(new ObjectMapper().readTree(head.payloadJson()).get("t").asText()).isEqualTo("x");
+
+    repository().markPermanentFailure(first.id(), "TEST_REASON", "boom");
+    var after = repository().findNotificationGroup(first).get(0);
+    assertThat(after.status()).isEqualTo("PERMANENT_FAILURE");
+    assertThat(after.permanentFailureReason()).isEqualTo("TEST_REASON");
+  }
+
+  @Test
+  void notificationGroup_nullSourceUsesCorrelation() {
+    UUID corr = UUID.randomUUID();
+    var first = insertGroupRow("GROUP_EVENT", null, 100L, ChannelType.EMAIL, corr);
+    var second = insertGroupRow("GROUP_EVENT", null, 100L, ChannelType.CHAT, corr);
+    insertGroupRow("GROUP_EVENT", null, 100L, ChannelType.CHAT, UUID.randomUUID());
+    // 유형·수신자·상관 id 가 같아도 원천 id 가 있는 행은 원천 없는 묶음이 아니다.
+    insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.CHAT, corr);
+
+    assertThat(repository().lockNotificationGroup(first)).containsExactly(first.id(), second.id());
+    assertThat(repository().findNotificationGroup(second))
+        .extracting(NotificationOutboxRepository.GroupRow::id)
+        .containsExactly(first.id(), second.id());
+  }
+
+  /** 수신자가 없는 행은 묶을 기준이 없다 — 같은 모양의 행이 있어도 빈 목록이다. */
+  @Test
+  void notificationGroup_nullRecipientIsEmpty() {
+    var row = insertGroupRow("GROUP_EVENT", 10L, null, ChannelType.CHAT, UUID.randomUUID());
+
+    assertThat(repository().lockNotificationGroup(row)).isEmpty();
+    assertThat(repository().findNotificationGroup(row)).isEmpty();
+  }
+
+  /** 유형·원천·수신자가 같아도 다른 테넌트의 행은 잠기지도 읽히지도 않는다(RLS). */
+  @Test
+  void notificationGroup_otherTenantInvisible() {
+    assumeTrue(supportsRowLevelSecurity(), "RLS 정책 없는 DB — 다른 테넌트 행 격리는 시험 대상이 아니다");
+    var mine = insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.CHAT, UUID.randomUUID());
+
+    long otherTenant = createTenant("outbox-group");
+    try {
+      var theirs =
+          TenantContext.runScopedGet(
+              otherTenant,
+              () -> insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.CHAT, UUID.randomUUID()));
+      TenantContext.runScopedGet(
+          otherTenant,
+          () -> {
+            assertThat(repository().lockNotificationGroup(mine)).containsExactly(theirs.id());
+            assertThat(repository().findNotificationGroup(mine))
+                .extracting(NotificationOutboxRepository.GroupRow::id)
+                .containsExactly(theirs.id());
+            return null;
+          });
+      assertThat(repository().lockNotificationGroup(mine)).containsExactly(mine.id());
+      assertThat(repository().findNotificationGroup(mine))
+          .extracting(NotificationOutboxRepository.GroupRow::id)
+          .containsExactly(mine.id());
+    } finally {
+      cleanupTenant(otherTenant);
+    }
+  }
+
+  /**
+   * 바깥 트랜잭션이 잠근 동안 다른 트랜잭션의 잠금은 끝나지 않고, 커밋 뒤에 끝난다. 뒤 트랜잭션의 재조회에는 앞 트랜잭션이 커밋한 최종 실패가 보인다 — 서비스가 기대는
+   * 순서(잠금 → 실패 표시 → 재조회) 그대로다.
+   */
+  @Test
+  void lockNotificationGroup_blocksSecondLocker() throws Exception {
+    var first = insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.EMAIL, UUID.randomUUID());
+    var second = insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.CHAT, UUID.randomUUID());
+
+    var pool = Executors.newSingleThreadExecutor();
+    var started = new CountDownLatch(1);
+    var waiter = new AtomicReference<Future<List<NotificationOutboxRepository.GroupRow>>>();
+    var lockedByWaiter = new AtomicReference<List<Long>>();
+    try {
+      inOuterTransaction(
+          tenantId,
+          () -> {
+            assertThat(repository().lockNotificationGroup(first))
+                .containsExactly(first.id(), second.id());
+            waiter.set(
+                pool.submit(
+                    () ->
+                        TenantContext.runScopedGet(
+                            tenantId,
+                            () -> {
+                              var seen =
+                                  new AtomicReference<
+                                      List<NotificationOutboxRepository.GroupRow>>();
+                              inOuterTransaction(
+                                  tenantId,
+                                  () -> {
+                                    started.countDown();
+                                    lockedByWaiter.set(repository().lockNotificationGroup(second));
+                                    seen.set(repository().findNotificationGroup(second));
+                                  });
+                              return seen.get();
+                            })));
+            awaitLatch(started);
+            assertThatThrownBy(() -> waiter.get().get(700, TimeUnit.MILLISECONDS))
+                .as("앞 트랜잭션이 잠근 동안 두 번째 잠금은 기다려야 한다")
+                .isInstanceOf(TimeoutException.class);
+            repository().markPermanentFailure(first.id(), "TEST_REASON", "boom");
+          });
+
+      var seen = waiter.get().get(10, TimeUnit.SECONDS);
+      assertThat(lockedByWaiter.get()).containsExactly(first.id(), second.id());
+      assertThat(seen)
+          .extracting(NotificationOutboxRepository.GroupRow::status)
+          .containsExactly("PERMANENT_FAILURE", "PENDING");
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  /** 다른 스레드가 시작할 때까지 최대 10초 기다린다. 시간이 넘으면 시험을 실패시킨다. */
+  private static void awaitLatch(CountDownLatch latch) {
+    try {
+      assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** 묶음 시험용 행을 현재 테넌트에 넣고, id 가 채워진 저장 행을 돌려준다. */
+  private NotificationOutboxRepository.NotificationOutboxRow insertGroupRow(
+      String eventType, Long sourceId, Long userId, ChannelType channel, UUID corr) {
+    String key = "key-group-" + UUID.randomUUID();
+    repository()
+        .insertIfAbsent(
+            new NotificationOutboxRepository.NotificationOutboxRow(
+                null,
+                key,
+                corr,
+                eventType,
+                sourceId,
+                channel,
+                userId,
+                null,
+                "REF",
+                7L,
+                "{\"t\":\"x\"}",
+                "STANDARD",
+                "PENDING",
+                0,
+                Instant.now()));
+    return repository().findByCorrelation(corr).stream()
+        .filter(r -> key.equals(r.idempotencyKey()))
+        .findFirst()
+        .orElseThrow();
   }
 
   /** 재투입 시험용 행 하나를 넣고 id 를 돌려준다. 행은 상관 id 로 다시 찾을 수 있다({@link #rowById}). */
