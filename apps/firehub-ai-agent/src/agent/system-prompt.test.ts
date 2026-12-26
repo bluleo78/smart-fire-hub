@@ -682,6 +682,20 @@ describe('온톨로지 신규 생성 라우팅', () => {
     expect(SYSTEM_PROMPT).toContain('지식 모델 만들어줘');
   });
 
+  // 화면이 「지식 모델」로 부르므로 사용자도 그 말로 요청하고, 답도 그 말이어야 한다(WD-2046).
+  it.each(['POSTGRESQL', 'TIBERO'] as const)('위임 표에 지식 모델 연결 트리거와 부르는 이름이 있다 — %s', (dialect) => {
+    const row = systemPromptFor(dialect).split('\n').find((l) => l.includes('온톨로지 신규 생성(초안)') && l.startsWith('|'));
+    expect(row).toContain('"지식 모델에 연결해줘"');
+    expect(row).toContain('사용자에게는 "지식 모델"로 부른다');
+  });
+
+  // 메인·opencode 는 그래프 질의를 직접 답하므로 그 절에도 이름 규칙이 있어야 한다.
+  it.each(['POSTGRESQL', 'TIBERO'] as const)('그래프 질의 절에 부르는 이름이 있다 — %s', (dialect) => {
+    const rule = '사용자에게 말할 때는 언제나 "지식 모델"이라고 부른다';
+    expect(systemPromptFor(dialect).split('## 지식 그래프(GraphRAG) 도구 선택 규칙')[1]).toContain(rule);
+    expect(opencodeSystemPromptFor(dialect).split('## 지식 그래프 질의 (읽기 전용)')[1]).toContain(rule);
+  });
+
   it('온톨로지 생성은 dataset-manager 위임임을 명시한다', () => {
     expect(SYSTEM_PROMPT).toContain('graphrag_propose_ontology');
     expect(SYSTEM_PROMPT).toContain('온톨로지 신규 생성(초안)');

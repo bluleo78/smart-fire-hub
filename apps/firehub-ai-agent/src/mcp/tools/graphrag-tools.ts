@@ -580,7 +580,7 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_infer_mapping',
-      'TABLE 데이터셋의 컬럼을 프로파일링하고 LLM으로 온톨로지 매핑(MappingSpec)을 추론해 draft 매핑으로 저장한다. 관리/구축 목적으로만 사용.',
+      'TABLE 데이터셋의 컬럼을 프로파일링하고 LLM으로 지식 모델(온톨로지) 매핑(MappingSpec)을 추론해 draft 매핑으로 저장한다. 관리/구축 목적으로만 사용.',
       {
         datasetId: z.number().describe('매핑을 추론할 TABLE 데이터셋 ID'),
         force: z.boolean().optional().describe('active 매핑이 있어도 덮어써 재추론(draft로 강등됨, 재활성화 필요)'),
@@ -649,7 +649,7 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_list_ontologies',
-      '등록된 온톨로지 목록(id·도메인·스키마버전·상태)을 조회한다. 데이터셋에 온톨로지를 바인딩하기 전 대상 id를 고를 때 사용. '
+      '등록된 지식 모델(온톨로지) 목록(id·도메인·스키마버전·상태)을 조회한다. 데이터셋에 온톨로지를 바인딩하기 전 대상 id를 고를 때 사용. '
         + 'status 를 생략하면 active만 반환된다(바인딩 후보 조회 시 기본값) — 사용자가 지칭한 이름이 active 목록에 없으면 '
         + 'status:"all" 로 재조회해 draft/archived 상태로 존재하는지 반드시 확인할 것. "존재하지 않는다"고 단정하기 전 필수 절차.',
       {
@@ -662,7 +662,7 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_propose_ontology',
-      '새 도메인 온톨로지를 **초안(draft)**으로 제안한다. 데이터셋에 맞는 기존 온톨로지가 없을 때만 사용. '
+      '새 도메인 지식 모델(온톨로지)을 **초안(draft)**으로 제안한다. 데이터셋에 맞는 기존 온톨로지가 없을 때만 사용. '
         + '초안은 바인딩·적재에 쓰이지 않으며, 사람이 "지식 모델" 화면에서 검토 후 활성화해야 한다. '
         + '기존 온톨로지 수정은 이 툴로 할 수 없다. 관리/구축 목적으로만 사용.',
       {
@@ -718,7 +718,7 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_infer_ontology',
-      '데이터셋(문서·표)의 실제 내용을 근거로 새 도메인 온톨로지를 **초안(draft)**으로 유도한다. '
+      '데이터셋(문서·표)의 실제 내용을 근거로 새 도메인 지식 모델(온톨로지)을 **초안(draft)**으로 유도한다. '
         + '맞는 기존 온톨로지가 없고 근거로 삼을 데이터셋이 있을 때 사용(근거가 없으면 graphrag_propose_ontology). '
         + '초안은 바인딩·적재에 쓰이지 않으며 사람이 "지식 모델" 화면에서 검토 후 활성화해야 한다. '
         + '기존 온톨로지 수정은 이 툴로 할 수 없다. 관리/구축 목적으로만 사용.',
@@ -813,7 +813,7 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_describe_ontology',
-      '온톨로지의 엔티티 타입·필터 가능 속성(이름/타입/단위)·허용 관계 트리플을 조회한다. '
+      '지식 모델(온톨로지)의 엔티티 타입·필터 가능 속성(이름/타입/단위)·허용 관계 트리플을 조회한다. '
         + 'graphrag_structured_query 의 entityType·property 인자를 정하기 전에 반드시 이 도구로 실제 스키마를 확인하라. '
         + '"기본 온톨로지"는 없다 — graphrag_list_ontologies 로 ontologyId를 먼저 확인하라 '
         + '(graphrag_query 도 이제 ontologyId 를 요구하므로 그것으로 id를 알아낼 수는 없다).',
@@ -841,7 +841,7 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_bind_ontology',
-      '데이터셋을 온톨로지에 바인딩한다. 표 데이터셋 매핑 추론·투영의 사전 조건. 관리/구축 목적으로만 사용. '
+      '데이터셋을 지식 모델(온톨로지)에 바인딩한다. 표 데이터셋 매핑 추론·투영의 사전 조건. 관리/구축 목적으로만 사용. '
         + '같은 온톨로지로 다시 연결하면 아무것도 바뀌지 않지만, 다른 온톨로지로 바꾸면 이전 온톨로지 기준 매핑이 삭제되고'
         + '(결과의 mappingRemoved·notice), 표 데이터셋은 새 온톨로지로 반영할 때 이전 온톨로지 그래프에 있는 이 데이터셋의 노드·관계도 정리된다'
         + '(다른 출처에서도 나왔거나 검수로 승인한 것은 남는다). 함께 사라진 정정값과 합친 이름은 연결을 되돌려도 돌아오지 않는다 — 이미 매핑이 있는 데이터셋을 다른 온톨로지로 바꾸기 전에는 사용자 확인을 받을 것.',
@@ -1073,7 +1073,7 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_structured_query',
-      '지식 그래프의 엔티티를 온톨로지 속성값 술어로 필터·열거한다("~이상/이하/포함"). '
+      '지식 그래프의 엔티티를 지식 모델(온톨로지) 속성값 술어로 필터·열거한다("~이상/이하/포함"). '
         + '반환된 entities(이름+속성값)를 인용해 답하라. 관계·경로 질문은 graphrag_query 를 쓸 것. '
         // WD-1863: 값은 속성에 정한 단위 기준이라(단위 만원이면 3500만원이 3500) 단위 없이 옮기면 다른 금액이 된다.
         + '숫자 속성의 값은 결과의 units 에 적힌 단위 기준이다 — 답할 때 그 단위를 붙여라(예: 값이 3500 이고 단위가 만원이면 3,500만원). '

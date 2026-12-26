@@ -1138,6 +1138,27 @@ describe('SL-17: 기본 경로 캐시는 방언별이다 (WD-79)', () => {
   });
 });
 
+// ── 화면 이름 「지식 모델」 (WD-2046) ─────────────────────────────────────────
+
+describe('서브에이전트는 온톨로지를 사용자에게 「지식 모델」로 부른다 (WD-2046)', () => {
+  beforeEach(() => resetSubagentCache());
+
+  it.each(['POSTGRESQL', 'TIBERO'] as const)('dataset-manager %s 프롬프트', (dialect) => {
+    const { prompt } = loadSubagents(undefined, dialect)['dataset-manager'];
+    expect(prompt).toContain('"지식 모델에 연결해줘"');
+    expect(prompt).toContain('사용자에게 말할 때(질문·확인·결과 보고)는 언제나 "지식 모델"이라고 부른다');
+    expect(prompt).toContain('어느 지식 모델에 연결할지 사용자에게 묻는다');
+    expect(prompt).toContain('복귀시킬지 다른 지식 모델을 쓸지 사용자에게 묻는다');
+    expect(prompt).toContain('**다른 지식 모델로 바꾸면 이전 지식 모델 기준 매핑이 삭제된다.**');
+  });
+
+  // 그래프를 직접 조회하는 서브에이전트에게는 메인 프롬프트의 이름 규칙이 닿지 않는다.
+  it.each(['POSTGRESQL', 'TIBERO'] as const)('data-analyst %s 프롬프트', (dialect) => {
+    const { prompt } = loadSubagents(undefined, dialect)['data-analyst'];
+    expect(prompt).toContain('사용자에게 말할 때는 언제나 "지식 모델"이라고 부른다');
+  });
+});
+
 // ── SL-18: 실제 서브에이전트 — PG 바이트 동일 (WD-79) ────────────────────────
 //
 // 픽스처는 변경 전 코드의 loadSubagents() 결과를 덤프한 것이다(`__fixtures__/pg-prompts/`).
