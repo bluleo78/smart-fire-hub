@@ -46,6 +46,9 @@ export interface AuthContextValue {
    * 실행 테넌트를 확정한다. 최초 선택과 전환이 같은 함수다.
    *
    * <p>성공하면 **되돌아오지 않는다** — 하드 리로드를 걸기 때문이다.
+   *
+   * <p>어디로 가는가(WD-2064): 로그인한 뒤 처음 들어갈 때는 지금 주소를 다시 읽고(링크로 열려던 화면), 이미 워크스페이스에
+   * 들어간 적이 있으면(전환·강등 뒤 다시 고르기) 홈으로 간다.
    */
   selectTenant: (tenantId: number) => Promise<void>;
   /** 임시 비밀번호 계정이 아직 비밀번호를 바꾸지 않았다 — ProtectedRoute 가 /change-password 로 보낸다(WD-2). */
