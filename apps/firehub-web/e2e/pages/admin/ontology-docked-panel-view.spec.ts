@@ -1365,6 +1365,13 @@ test.describe('지식 모델 — 관계 없는 타입이 많으면 여러 줄로
     expectSameView(await view(page), before);
   });
 
+  test('한 줄로도 읽히던 타입 10개도 상세 패널을 열 때 양 끝이 잘리지 않는다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1440, 900, looseSchema(10));
+    await expectReadableAndInside(page);
+    await pick(page, typeName(1));
+    await expectReadableAndInside(page);
+  });
+
   test('수정 모드에서 편집 패널을 열어도 30개가 모두 보인다', async ({ authenticatedPage: page }) => {
     await openModel(page, 1440, 900, looseSchema(30));
     await page.getByRole('button', { name: '수정 모드' }).click();

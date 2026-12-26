@@ -73,9 +73,14 @@ export function computeSchemaLayout(nodes: LayoutNode[], edges: Edges, area: Lay
     return Math.min(fit.x, fit.y);
   };
 
-  // 패널이 없는 전체 폭에서 이미 읽히면 지금 배치를 바꾸지 않는다.
-  const currentScale = scaleAt(docked > 0 ? hierarchy(nodes, fullWidth, height) : current, fullWidth);
-  if (currentScale >= READABLE_ZOOM) return current;
+  /** 읽히는 배율로 놓아도 안전 폭에 드는지 — 패널이 열린 화면은 그 배율 아래로 줄이지 않아(fitBesidePanel) 넘치면 양 끝이 잘린다. */
+  const fitsBesidePanel = (size: { w: number }) => size.w * READABLE_ZOOM <= safeWidth;
+
+  // 패널이 없는 전체 폭에서 이미 읽히고 패널이 열려도 잘리지 않으면 지금 배치를 바꾸지 않는다.
+  const undocked = docked > 0 ? hierarchy(nodes, fullWidth, height) : current;
+  const currentScale = scaleAt(undocked, fullWidth);
+  const currentReadable = currentScale >= READABLE_ZOOM;
+  if (currentReadable && fitsBesidePanel(sizeOf(undocked, nodes))) return current;
 
   const nodeW = Math.max(...isolated.map((n) => n.boxW));
   const nodeH = Math.max(...isolated.map((n) => n.boxH));
@@ -102,23 +107,30 @@ export function computeSchemaLayout(nodes: LayoutNode[], edges: Edges, area: Lay
     return positions;
   };
 
-  // 열 수: 격자가 계층보다 넓어지지 않거나(전체 폭이 그대로다) 안전 폭의 화면 맞춤이 가로를 자르지 않는 가장 큰 수(widest).
-  // 계층 폭 조건이 없으면 넓은 계층 아래 격자가 세로로 길쭉해진다.
-  // 그 수로도 읽히지 않으면(긴 이름은 두 줄기로 길어진다), 패널이 열려도 폭 안에 드는 것 가운데 가장 크게 보이는 수(best)를 쓴다.
+  // 열 수는 패널이 닫힌 전체 폭에서 읽히는 것 가운데 고른다: 격자가 계층보다 넓어지지 않거나(전체 폭이 그대로다)
+  // 안전 폭의 화면 맞춤이 가로를 자르지 않는 가장 큰 수(widest). 계층 폭 조건이 없으면 넓은 계층 아래 격자가 세로로 길쭉해진다.
+  // 그 수가 안전 폭에서 읽히지 않으면, 패널이 열려도 폭 안에 드는 것 가운데 가장 크게 보이는 수(best)를 쓴다.
+  // 둘 다 없으면 패널 자리를 비우지 않고 전체 폭에서 가장 크게 보이는 수(roomy)를 쓴다 — 패널을 열면 양 끝이 잘릴 수 있지만
+  // 늘 읽을 수 없는 것보다 낫다(고른 타입은 패널을 열 때 보이는 자리로 옮겨진다).
   const topWidth = linked.length > 0 ? sizeOf(minTop, linked).w : 0;
   let widest = { columns: 0, scale: -Infinity };
-  let best = { columns: 1, scale: -Infinity };
+  let best = { columns: 0, scale: -Infinity };
+  let roomy = { columns: 1, scale: -Infinity };
   for (let c = 1; c <= isolated.length; c += 1) {
     const placed = place(c, minCell, minTop);
     const size = sizeOf(placed, nodes);
+    const underTop = sizeOf(placed, isolated).w <= topWidth;
     const fit = fitOf(size, safeWidth);
+    const fullScale = Math.min(1, fitOf(size, fullWidth).x, fit.y);
+    // 배율이 같으면 적은 열을 두되, 계층 폭 안에서는 넓힌다(패널을 열 때 더 잘리지 않는다).
+    if (fullScale > roomy.scale || (underTop && fullScale >= roomy.scale)) roomy = { columns: c, scale: fullScale };
+    if (fullScale < READABLE_ZOOM) continue;
     const scale = Math.min(1, fit.x, fit.y);
-    if (sizeOf(placed, isolated).w <= topWidth || fit.x >= Math.min(READABLE_ZOOM, fit.y)) widest = { columns: c, scale };
-    // 패널이 열린 화면은 이 배율 아래로 줄이지 않는다(fitBesidePanel) — 그 배율의 폭이 안전 폭을 넘으면 양 끝이 잘린다.
-    const floor = Math.min(READABLE_ZOOM, fitOf(size, fullWidth).x, fit.y);
-    if (scale >= best.scale && (c === 1 || size.w * floor <= safeWidth)) best = { columns: c, scale };
+    if (underTop || fit.x >= READABLE_ZOOM) widest = { columns: c, scale };
+    if (scale >= best.scale && fitsBesidePanel(size)) best = { columns: c, scale };
   }
-  const { columns } = widest.scale >= Math.min(READABLE_ZOOM, best.scale) ? widest : best;
+  const safe = widest.scale >= Math.min(READABLE_ZOOM, best.scale) ? widest : best;
+  const columns = safe.columns || roomy.columns;
 
   // 남는 자리를 배율 1 까지만 채워 벌린다 — 그래서 위에서 고른 배율보다 작아지지 않는다.
   const rows = Math.ceil(isolated.length / columns);
@@ -138,6 +150,9 @@ export function computeSchemaLayout(nodes: LayoutNode[], edges: Edges, area: Lay
   const gridH = edgeH + rowSteps * cellH * LAYOUT_SPACING;
   const grid = place(columns, { w: cellW, h: cellH }, linkedTop((height - gridH) / LAYOUT_SPACING));
 
+  const gridScale = scaleAt(grid, fullWidth);
+  // 이미 읽히던 배치는 격자가 읽히면서 잘림까지 없앨 때만 바꾼다.
+  if (currentReadable) return gridScale >= READABLE_ZOOM && fitsBesidePanel(sizeOf(grid, nodes)) ? grid : current;
   // 1e-9: 폭이 같은 두 배치가 부동소수 오차로 뒤바뀌지 않게 한다.
-  return scaleAt(grid, fullWidth) > currentScale + 1e-9 ? grid : current;
+  return gridScale > currentScale + 1e-9 ? grid : current;
 }
