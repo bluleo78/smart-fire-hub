@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -94,8 +95,7 @@ class JsonResponseParserTest {
   /** WD-1045: 매핑이 빈 목록이어도 같은 안내 문구로 실패한다. */
   @Test
   void parseAndMap_emptyMappingsWithItems_failsWithGuidance() {
-    assertThatThrownBy(
-            () -> parser.parseAndMap("{\"d\":[{\"a\":1}]}", "$.d", List.of(), null, 0))
+    assertThatThrownBy(() -> parser.parseAndMap("{\"d\":[{\"a\":1}]}", "$.d", List.of(), null, 0))
         .isInstanceOf(ApiCallException.class)
         .hasMessage(ApiCallErrorMessages.noFieldMappings());
   }
@@ -116,7 +116,7 @@ class JsonResponseParserTest {
         .get("d");
   }
 
-  /** WD-2003: 적은 연도나 UTC 로 바꾼 뒤의 연도가 1~9999 밖이면 값 변환 실패다. */
+  /** WD-2003: 적은 연도나 KST 로 바꾼 뒤의 연도가 1~9999 밖이면 값 변환 실패다. */
   @ParameterizedTest
   @CsvSource(
       delimiter = '|',
@@ -132,7 +132,8 @@ class JsonResponseParserTest {
         "0001-01-01T00:00:00+09:00 | TIMESTAMP | - | -",
         "9999-12-31T23:00:00-05:00 | TIMESTAMP | - | -",
         "0001-01-01T00:00:00+09:00 | TIMESTAMP | uuuu-MM-dd'T'HH:mm:ssXXX | -",
-        "0001-01-01T00:00:00 | TIMESTAMP | - | Asia/Seoul",
+        "9999-12-31T23:59:59Z | TIMESTAMP | - | -",
+        "9999-12-31T15:00:00 | TIMESTAMP | - | UTC",
       })
   void 저장할_수_없는_연도는_변환_실패(String value, String type, String format, String zone) {
     assertThatThrownBy(() -> parseTemporal(value, type, format, zone))
@@ -148,10 +149,73 @@ class JsonResponseParserTest {
     assertThat(parseTemporal("0001-01-01", "DATE", null, null)).isEqualTo(LocalDate.of(1, 1, 1));
     assertThat(parseTemporal("9999-12-31", "DATE", null, null))
         .isEqualTo(LocalDate.of(9999, 12, 31));
-    assertThat(parseTemporal("0001-01-01T00:00:00Z", "TIMESTAMP", null, null))
-        .isEqualTo(LocalDateTime.of(1, 1, 1, 0, 0));
     assertThat(parseTemporal("9999-12-31T23:59:59", "TIMESTAMP", null, null))
         .isEqualTo(LocalDateTime.of(9999, 12, 31, 23, 59, 59));
+    assertThat(parseTemporal("9999-12-31T23:59:59+09:00", "TIMESTAMP", null, null))
+        .isEqualTo(LocalDateTime.of(9999, 12, 31, 23, 59, 59));
+  }
+
+  /**
+   * WD-2066: 시간대가 붙은 시각(또는 sourceTimezone 이 있는 시각)은 Asia/Seoul 벽시계로 저장하고, 둘 다 없으면 적힌 그대로다. 1908년 전
+   * 서울 지방 평균시(+08:27:52)와 1988년 서머타임(+10:00)도 IANA 규칙을 따른다.
+   */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      nullValues = "-",
+      value = {
+        "2026-12-26T09:00:00+09:00 | - | 2026-12-26T09:00:00",
+        "2026-12-26T00:00:00Z | - | 2026-12-26T09:00:00",
+        "2026-12-26T09:00:00 | - | 2026-12-26T09:00:00",
+        "2026-12-25T15:30:00Z | - | 2026-12-26T00:30:00",
+        "2026-12-26T00:00:00 | UTC | 2026-12-26T09:00:00",
+        "2026-12-26T09:00:00 | Asia/Seoul | 2026-12-26T09:00:00",
+        "0001-01-01T00:00:00Z | - | 0001-01-01T08:27:52",
+        "0001-01-01T00:00:00+08:00 | - | 0001-01-01T00:27:52",
+        "0001-01-01T00:00:00 | Asia/Seoul | 0001-01-01T00:00:00",
+        "1988-07-01T00:00:00Z | - | 1988-07-01T10:00:00",
+      })
+  void 시간대가_붙은_시각은_한국_시간_벽시계로_저장한다(String value, String zone, String expected) {
+    assertThat(parseTemporal(value, "TIMESTAMP", null, zone))
+        .isEqualTo(LocalDateTime.parse(expected));
+  }
+
+  /**
+   * WD-2066: 날짜 형식을 정한 매핑도 값에 붙은 시간대를 읽어 한국 시간으로 바꾼다. 형식 끝의 글자 {@code 'Z'} 는 UTC 표기로 보되, 원본 시간대를
+   * 정했으면 그 설정을 따른다.
+   */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      quoteCharacter = '"',
+      nullValues = "-",
+      value = {
+        "2026-12-26T00:00:00Z | yyyy-MM-dd'T'HH:mm:ss'Z' | - | 2026-12-26T09:00:00",
+        "2026-12-26T00:00:00Z | yyyy-MM-dd'T'HH:mm:ss'Z' | Asia/Seoul | 2026-12-26T00:00:00",
+        "2026-12-26 00:00:00 GMT | yyyy-MM-dd HH:mm:ss 'GMT' | - | 2026-12-26T09:00:00",
+        "2026-12-26T00:00:00+00:00 | yyyy-MM-dd'T'HH:mm:ss+00:00 | - | 2026-12-26T09:00:00",
+        "2026-12-26T00:00:00Z | yyyy-MM-dd'T'HH:mm:ssX | - | 2026-12-26T09:00:00",
+        "2026-12-26 00:00:00 GMT | yyyy-MM-dd HH:mm:ss zzz | - | 2026-12-26T09:00:00",
+        "26/12/2026 09:00 | dd/MM/yyyy HH:mm | - | 2026-12-26T09:00:00",
+      })
+  void 날짜_형식을_정한_시각도_붙은_시간대를_읽는다(String value, String format, String zone, String expected) {
+    assertThat(parseTemporal(value, "TIMESTAMP", format, zone))
+        .isEqualTo(LocalDateTime.parse(expected));
+  }
+
+  /** WD-2066: JVM 기본 시간대가 달라도 저장값은 같다. */
+  @Test
+  void 저장값은_JVM_기본_시간대와_무관하다() {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+      assertThat(parseTemporal("2026-12-26T00:00:00Z", "TIMESTAMP", null, null))
+          .isEqualTo(LocalDateTime.of(2026, 12, 26, 9, 0));
+      assertThat(parseTemporal("2026-12-26T09:00:00", "TIMESTAMP", null, null))
+          .isEqualTo(LocalDateTime.of(2026, 12, 26, 9, 0));
+    } finally {
+      TimeZone.setDefault(original);
+    }
   }
 
   /** WD-2003: 마이크로초 아래는 버린다 — DB 가 반올림하면 확인을 통과한 9999년 끝 값이 10000년으로 저장된다. */
@@ -160,7 +224,7 @@ class JsonResponseParserTest {
     LocalDateTime lastMicro = LocalDateTime.of(9999, 12, 31, 23, 59, 59, 999_999_000);
     assertThat(parseTemporal("9999-12-31T23:59:59.9999999", "TIMESTAMP", null, null))
         .isEqualTo(lastMicro);
-    assertThat(parseTemporal("9999-12-31T23:59:59.9999999Z", "TIMESTAMP", null, null))
+    assertThat(parseTemporal("9999-12-31T23:59:59.9999999+09:00", "TIMESTAMP", null, null))
         .isEqualTo(lastMicro);
   }
 }

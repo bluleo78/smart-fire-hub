@@ -57,8 +57,8 @@ class PythonRemoteLoadWireTest {
     assertThat(first.get("name")).isEqualTo("alpha");
     assertThat(first.get("flag")).isEqualTo(true);
     assertThat(first.get("d")).isEqualTo(LocalDate.of(2024, 3, 5));
-    // +09:00 은 UTC 로 환산된다.
-    assertThat(first.get("ts")).isEqualTo(LocalDateTime.of(2024, 3, 5, 1, 2, 3));
+    // 실행기가 저장 기준(KST 벽시계, 시간대 없음)으로 바꿔 보낸 값은 그대로다(WD-2066).
+    assertThat(first.get("ts")).isEqualTo(LocalDateTime.of(2024, 3, 5, 10, 2, 3));
 
     // 둘째 행: 빈 값에서 온 None 은 NULL 그대로, TEXT 빈 문자열은 그대로, BOOLEAN "no" 는 false.
     Map<String, Object> second = coerceRow(wire.get(1), types);

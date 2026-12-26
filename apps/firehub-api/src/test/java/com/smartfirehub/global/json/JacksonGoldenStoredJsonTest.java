@@ -608,7 +608,6 @@ class JacksonGoldenStoredJsonTest {
     row.put("obj", storedMapForLoader());
     row.put("arr", List.of(1, "둘", Map.of("k", List.of())));
     row.put("nan", Double.NaN);
-    row.put("odt", OffsetDateTime.of(2026, 1, 15, 10, 0, 0, 0, ZoneOffset.ofHours(9)));
     rows.add(row);
     callStatic(PY_LOADER, "toTiberoStagingValues", new Class<?>[] {List.class}, rows);
     JacksonGoldenFiles.check(

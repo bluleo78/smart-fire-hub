@@ -34,8 +34,8 @@ import org.springframework.transaction.PlatformTransactionManager;
  * <ul>
  *   <li>PG 트랜잭션({@code TransactionTemplate})으로 감싸지 않는다 — Tibero 적재는 Tibero 연결에서 일어나고, 출력 반영은 러너의
  *       옮기기(한 Tibero 트랜잭션)가 한다. 대상은 스테이징 전용 창구({@code insertTempBatch})다.
- *   <li>값은 실행기 켠 경로(db-executor 원격 적재)와 같은 결과가 되게 맞춘다: 오프셋 시각은 UTC 로 환산(JVM 시간대 아님), 비유한 수는 NULL,
- *       중첩 객체·배열은 JSON 문자열.
+ *   <li>값은 실행기 켠 경로(db-executor 원격 적재)와 같은 결과가 되게 맞춘다: 오프셋 시각은 Asia/Seoul 벽시계로 환산(JVM 시간대 아님), 비유한
+ *       수는 NULL, 중첩 객체·배열은 JSON 문자열.
  *   <li>파싱·변환·실패 문구는 PG 경로({@link LocalPythonOutputLoader#load})와 같다.
  * </ul>
  */
@@ -70,40 +70,43 @@ class LocalPythonOutputLoaderTiberoTest {
     verifyNoMoreInteractions(rowService);
   }
 
+  /** WD-2066: 오프셋·Z 시각은 JVM 시간대와 무관하게 Asia/Seoul 벽시계 — db-executor LoadValues 와 같은 값. */
   @Test
-  void loadStaging_kstOffsetTimestamp_becomesUtcLocalDateTime_likeDbExecutor() {
-    loader.loadStaging(STG, "[{\"ts\": \"2026-10-24T09:30:00+09:00\"}]", Map.of("ts", "TIMESTAMP"));
-
-    ArgumentCaptor<List<Map<String, Object>>> captor = rowsCaptor();
-    verify(rowService).insertTempBatch(eq(STG), anyList(), captor.capture(), isNull());
-    // JVM 시간대(맥은 KST)와 무관하게 UTC 벽시계 — db-executor LoadValues 와 같은 순간.
-    assertThat(captor.getValue().get(0).get("ts")).isEqualTo(LocalDateTime.of(2026, 10, 24, 0, 30));
-  }
-
-  /** WD-2003: 연도 확인도 저장과 같은 UTC 로 한다 — JVM 이 KST 여도 UTC 로 9999년인 값은 받고 UTC 로 0년이 되는 값은 막는다. */
-  @Test
-  void loadStaging_yearCheckUsesUtc_notJvmZone() {
+  void loadStaging_offsetTimestamp_becomesSeoulLocalDateTime_likeDbExecutor() {
     TimeZone original = TimeZone.getDefault();
     try {
-      TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"));
-      loader.loadStaging(STG, "[{\"ts\": \"9999-12-31T20:00:00Z\"}]", Map.of("ts", "TIMESTAMP"));
-      ArgumentCaptor<List<Map<String, Object>>> captor = rowsCaptor();
-      verify(rowService).insertTempBatch(eq(STG), anyList(), captor.capture(), isNull());
-      assertThat(captor.getValue().get(0).get("ts"))
-          .isEqualTo(LocalDateTime.of(9999, 12, 31, 20, 0));
-
-      assertThatThrownBy(
-              () ->
-                  loader.loadStaging(
-                      STG,
-                      "[{\"ts\": \"0001-01-01T00:00:00+08:00\"}]",
-                      Map.of("ts", "TIMESTAMP")))
-          .isInstanceOf(ScriptExecutionException.class)
-          .hasMessageContaining("1번째 행 'ts' 값 '0001-01-01T00:00:00+08:00' 을(를)");
-      verifyNoMoreInteractions(rowService);
+      TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+      loader.loadStaging(
+          STG,
+          "[{\"ts\": \"2026-10-24T09:30:00+09:00\"}, {\"ts\": \"2026-10-24T00:30:00Z\"}]",
+          Map.of("ts", "TIMESTAMP"));
     } finally {
       TimeZone.setDefault(original);
     }
+
+    ArgumentCaptor<List<Map<String, Object>>> captor = rowsCaptor();
+    verify(rowService).insertTempBatch(eq(STG), anyList(), captor.capture(), isNull());
+    assertThat(captor.getValue())
+        .extracting(row -> row.get("ts"))
+        .containsExactly(
+            LocalDateTime.of(2026, 10, 24, 9, 30), LocalDateTime.of(2026, 10, 24, 9, 30));
+  }
+
+  /** WD-2003: 연도 확인은 저장값(KST)으로 한다 — KST 로 10000년이 되면 막고, UTC 로는 0년이어도 KST 로 1년이면 받는다. */
+  @Test
+  void loadStaging_yearCheckUsesSeoulValue() {
+    loader.loadStaging(STG, "[{\"ts\": \"0001-01-01T00:00:00+08:00\"}]", Map.of("ts", "TIMESTAMP"));
+    ArgumentCaptor<List<Map<String, Object>>> captor = rowsCaptor();
+    verify(rowService).insertTempBatch(eq(STG), anyList(), captor.capture(), isNull());
+    assertThat(captor.getValue().get(0).get("ts")).isEqualTo(LocalDateTime.of(1, 1, 1, 0, 27, 52));
+
+    assertThatThrownBy(
+            () ->
+                loader.loadStaging(
+                    STG, "[{\"ts\": \"9999-12-31T20:00:00Z\"}]", Map.of("ts", "TIMESTAMP")))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessageContaining("1번째 행 'ts' 값 '9999-12-31T20:00:00Z' 을(를)");
+    verifyNoMoreInteractions(rowService);
   }
 
   @Test

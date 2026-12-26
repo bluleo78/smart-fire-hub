@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 행 검색 E2E(서비스 수준): 모드별 결과·matchedBy·필터·원본 조회·STALE 차단·degraded 폴백·미설정 400. 가짜 임베딩은 텍스트에 '누수'가 있으면
@@ -43,6 +44,8 @@ class RowSearchServiceTest extends IntegrationTestBase {
   @Autowired private RowSearchIndex index;
   @Autowired private DataTableService dataTableService;
   @Autowired private DSLContext dsl;
+  // 응답 JSON 모양을 앱과 같은 설정으로 확인한다.
+  @Autowired private ObjectMapper objectMapper;
 
   /** 데이터 저장소(data 스키마) 테이블 조작·검사용 — 분리 모드에서는 플랫폼 DB 와 다른 DB 다(WD-494). */
   @Autowired @DataStoreDb private DSLContext dataDsl;
@@ -144,6 +147,26 @@ class RowSearchServiceTest extends IntegrationTestBase {
     assertThat(res.hits()).extracting(h -> h.row().get("content")).contains("파이프 누수 신고", "누수 재발");
     var top = res.hits().get(0);
     assertThat(top.matchedBy()).containsExactlyInAnyOrder("SEMANTIC", "KEYWORD");
+  }
+
+  /** WD-2066: AI 가 읽는 행의 TIMESTAMP 는 저장된 벽시계 그대로여야 한다 — 오프셋(+00:00)이 붙으면 UTC 로 잘못 읽는다. */
+  @Test
+  void hit_timestampValue_isSerializedAsWallClockWithoutOffset() {
+    inTenantFixture(
+        () -> {
+          dsl.execute(
+              "INSERT INTO dataset_column(dataset_id, column_name, display_name, data_type, is_nullable, is_indexed, column_order) VALUES (?, 'occurred_at', '발생', 'TIMESTAMP', true, false, 2)",
+              datasetId);
+          dataDsl.execute(
+              "ALTER TABLE " + DataSchema.qualify(SRC) + " ADD COLUMN occurred_at timestamp");
+          dataDsl.execute(
+              "UPDATE " + DataSchema.qualify(SRC) + " SET occurred_at = '2026-12-26 09:00:00'");
+        });
+
+    var res = service.search(datasetId, req("A-1023", "KEYWORD", null));
+    String json = objectMapper.writeValueAsString(res);
+
+    assertThat(json).contains("\"occurred_at\":\"2026-12-26T09:00:00\"").doesNotContain("+00:00");
   }
 
   @Test

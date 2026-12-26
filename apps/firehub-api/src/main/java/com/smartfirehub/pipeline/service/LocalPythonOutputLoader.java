@@ -6,6 +6,7 @@ import com.smartfirehub.dataset.service.DataTableRowService;
 import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.dataset.storage.DataTableStore;
 import com.smartfirehub.dataset.storage.OutputStructureErrors;
+import com.smartfirehub.global.util.StorageTimeZone;
 import com.smartfirehub.pipeline.exception.ScriptExecutionException;
 import java.math.BigDecimal;
 import java.time.DateTimeException;
@@ -14,7 +15,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
@@ -139,12 +139,11 @@ public class LocalPythonOutputLoader {
     try {
       // 컬럼 존재·행 키 확인은 DB 에 닿기 전에 한다 — SQL 오류 문자열을 파싱하지 않고 어느 키가 문제인지 정확히 짚는다(WD-211).
       requireKnownColumns(rows.get(0), columnTypeMap);
-      applyTypeConversion(rows, columnTypeMap, ZoneId.systemDefault());
+      applyTypeConversion(rows, columnTypeMap);
     } catch (OutputRowsException e) {
       throw new ScriptExecutionException(e.getMessage(), e);
     }
     try {
-      toSessionLocalTimestamps(rows);
       List<String> columns = new ArrayList<>(rows.get(0).keySet());
       transactionTemplate.executeWithoutResult(
           status -> {
@@ -228,7 +227,7 @@ public class LocalPythonOutputLoader {
       requireKnownColumns(rows.get(0), columnTypeMap);
       // SELECT * 모양 출력의 시스템 컬럼 키는 스테이징에 없다 — PG 처럼 적재되게 빼고 넣는다(코드리뷰 1, 실행기 켠 경로와 같다).
       removeSystemKeys(rows);
-      applyTypeConversion(rows, columnTypeMap, ZoneOffset.UTC);
+      applyTypeConversion(rows, columnTypeMap);
     } catch (OutputRowsException e) {
       throw new ScriptExecutionException(e.getMessage(), e);
     } catch (IllegalArgumentException e) {
@@ -284,8 +283,6 @@ public class LocalPythonOutputLoader {
    * <p>64비트를 넘는 INTEGER 는 이 단계 전에 변환에서 실패한다({@link ValueConversion#toLongStrict}, WD-431).
    *
    * <ul>
-   *   <li>오프셋 시각 → <b>UTC</b> {@link LocalDateTime}. db-executor 는 오프셋 시각을 UTC 로 환산해 저장한다(공용 벡터
-   *       {@code python-remote-load-wire.json}). PG 경로처럼 JVM 시간대로 내리면 맥(KST) 로컬 실행에서 9시간 어긋난다.
    *   <li>비유한 실수(NaN·Infinity) → NULL. Tibero NUMBER 는 NaN 을 담지 못하고, 원격 경로도 None 으로 보낸다.
    *   <li>중첩 객체·배열 → JSON 문자열(원격 경로의 {@code json.dumps} 와 같다 — 드라이버는 Map·List 를 바인딩하지 못한다).
    * </ul>
@@ -294,9 +291,7 @@ public class LocalPythonOutputLoader {
     for (Map<String, Object> row : rows) {
       for (Map.Entry<String, Object> e : row.entrySet()) {
         Object v = e.getValue();
-        if (v instanceof OffsetDateTime odt) {
-          e.setValue(odt.withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime());
-        } else if (v instanceof Double d && !Double.isFinite(d)) {
+        if (v instanceof Double d && !Double.isFinite(d)) {
           e.setValue(null);
         } else if (v instanceof Float f && !Float.isFinite(f)) {
           e.setValue(null);
@@ -306,23 +301,6 @@ public class LocalPythonOutputLoader {
           } catch (tools.jackson.core.JacksonException ex) {
             throw new IllegalArgumentException("cannot serialize nested value: " + ex.getMessage());
           }
-        }
-      }
-    }
-  }
-
-  /**
-   * 오프셋 있는 시각({@link OffsetDateTime})을 이 JVM 시간대의 {@link LocalDateTime} 으로 바꾼다. 데이터셋 TIMESTAMP 는
-   * 물리적으로 {@code timestamp without time zone} 이고, jOOQ 평문 SQL 은 OffsetDateTime 을 varchar 로 바인딩해 PG
-   * 가 "timestamp 인데 character varying" 으로 거부한다(오프셋·Z 가 붙은 시각 하나로 적재 전체가 실패하던 결함). executor 는
-   * psycopg2 가 aware datetime 을 timestamptz 로 보내 PG 가 세션 TimeZone 으로 내리므로, 같은 일을 이 API 세션의
-   * TimeZone(PgJDBC 가 JVM 기본 시간대를 세션에 넣는다)으로 한다. 운영 이미지는 JVM·DB 모두 UTC 라 두 경로 결과가 같다.
-   */
-  static void toSessionLocalTimestamps(List<Map<String, Object>> rows) {
-    for (Map<String, Object> row : rows) {
-      for (Map.Entry<String, Object> e : row.entrySet()) {
-        if (e.getValue() instanceof OffsetDateTime odt) {
-          e.setValue(odt.atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime());
         }
       }
     }
@@ -413,12 +391,10 @@ public class LocalPythonOutputLoader {
    * _run_script})와 같다. 첫 번째 변환 실패(행 순서 → 키 순서)를 행 번호·키·값·타입을 짚는 {@link OutputRowsException} 으로 던진다
    * — DB 에 닿기 전이라 아무것도 적재하지 않는다.
    *
-   * @param storeZone 오프셋 시각을 저장할 때 쓰는 시간대 — PG 는 세션 시간대({@link #toSessionLocalTimestamps}), Tibero·MySQL
-   *     스테이징은 UTC({@link #toTiberoStagingValues}). 그 시간대로 바꾼 연도가 1~9999 밖이면 변환 실패다. 적재 직전 단계는
-   *     행·칸을 짚지 못해 여기서 본다(WD-2003)
+   * <p>오프셋·Z 가 붙은 시각은 여기서 저장값(시간대 없는 Asia/Seoul 벽시계, {@link StorageTimeZone})으로 바꾼다 — PG·스테이징 적재가
+   * 같은 값을 받고 JVM·DB 세션 시간대가 끼어들지 않는다(WD-2066). 바꾼 연도가 1~9999 밖이면 변환 실패다(WD-2003).
    */
-  static void applyTypeConversion(
-      List<Map<String, Object>> rows, Map<String, String> typeMap, ZoneId storeZone) {
+  static void applyTypeConversion(List<Map<String, Object>> rows, Map<String, String> typeMap) {
     Set<String> columns = rows.get(0).keySet();
     for (int i = 0; i < rows.size(); i++) {
       for (String column : columns) {
@@ -451,7 +427,7 @@ public class LocalPythonOutputLoader {
         try {
           Object converted = convert(e.getValue(), dtype);
           if (converted instanceof OffsetDateTime odt) {
-            ValueConversion.requireStorableYear(odt.atZoneSameInstant(storeZone));
+            converted = ValueConversion.requireStorableYear(StorageTimeZone.toStored(odt));
           }
           e.setValue(converted);
         } catch (ValueConversion.Failed | DateTimeException failed) {
@@ -580,8 +556,8 @@ public class LocalPythonOutputLoader {
 
   /**
    * Python 3.12 datetime.fromisoformat — 날짜(위와 같은 형식) + 선택적 [구분자 한 글자 + 시각[.분수] + 오프셋]. 분수는 6자리 넘으면
-   * 잘린다. 오프셋이 있으면 {@link OffsetDateTime}(적재 직전 {@link #toSessionLocalTimestamps} 가 세션 시간대 시각으로
-   * 내린다), 없으면 {@link LocalDateTime}.
+   * 잘린다. 오프셋이 있으면 {@link OffsetDateTime}({@link #applyTypeConversion} 이 KST 벽시계로 바꾼다), 없으면 {@link
+   * LocalDateTime}.
    */
   static Object parseIsoDateTime(String s) {
     int dateLen;

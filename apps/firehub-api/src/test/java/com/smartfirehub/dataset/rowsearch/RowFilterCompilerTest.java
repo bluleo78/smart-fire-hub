@@ -93,18 +93,22 @@ class RowFilterCompilerTest {
   }
 
   @Test
-  void timestamp_zonedValues_areNormalizedToUtcWallClock() {
-    // 오프셋·Z 가 붙은 값은 같은 순간의 UTC 벽시계 시각으로 바꾼다(JVM 기본 시간대와 무관해야 한다).
-    assertThat(one("ts", "gte", "2025-12-01T09:00:00Z").params().get(0))
-        .isEqualTo(LocalDateTime.of(2025, 12, 1, 9, 0));
-    assertThat(one("ts", "gte", "2025-12-01T09:00:00+09:00").params().get(0))
-        .isEqualTo(LocalDateTime.of(2025, 12, 1, 0, 0));
+  void timestamp_zonedValues_areNormalizedToSeoulWallClock() {
+    // 오프셋·Z 가 붙은 값은 같은 순간의 Asia/Seoul 벽시계 시각으로, 없는 값은 그대로 비교한다(JVM 기본 시간대와 무관).
+    assertThat(one("ts", "gte", "2026-12-26T09:00:00+09:00").params().get(0))
+        .isEqualTo(LocalDateTime.of(2026, 12, 26, 9, 0));
+    assertThat(one("ts", "gte", "2026-12-26T00:00:00Z").params().get(0))
+        .isEqualTo(LocalDateTime.of(2026, 12, 26, 9, 0));
+    assertThat(one("ts", "gte", "2026-12-26T09:00:00").params().get(0))
+        .isEqualTo(LocalDateTime.of(2026, 12, 26, 9, 0));
+    assertThat(one("ts", "gte", "2026-12-25T15:30:00Z").params().get(0))
+        .isEqualTo(LocalDateTime.of(2026, 12, 26, 0, 30));
     var in =
         RowFilterCompiler.compile(
             new RowFilter(
                 List.of(
                     new RowFilter.Condition(
-                        "ts", "in", List.of("2025-12-01", "2025-12-01T01:00:00+01:00")))),
+                        "ts", "in", List.of("2025-12-01", "2025-11-30T16:00:00+01:00")))),
             types);
     assertThat((LocalDateTime[]) in.params().get(0))
         .containsExactly(LocalDateTime.of(2025, 12, 1, 0, 0), LocalDateTime.of(2025, 12, 1, 0, 0));

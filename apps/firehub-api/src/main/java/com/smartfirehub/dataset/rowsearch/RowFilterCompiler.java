@@ -3,11 +3,11 @@ package com.smartfirehub.dataset.rowsearch;
 import com.smartfirehub.dataset.service.ColumnPhysicalType;
 import com.smartfirehub.dataset.storage.mysql.MysqlNames;
 import com.smartfirehub.dataset.storage.tibero.TiberoNames;
+import com.smartfirehub.global.util.StorageTimeZone;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
@@ -170,9 +170,8 @@ public final class RowFilterCompiler {
    * 구분(yyyy-MM-dd HH:mm[:ss]), 오프셋/Z 가 붙은 ISO(…Z, …+09:00).
    *
    * <p>시간대 규칙: 오프셋이 없는 값은 저장된 벽시계 시각과 그대로 비교한다 — 임포트(DataValidationService)도 값을 시간대 변환 없이
-   * LocalDateTime 으로 저장한다. 오프셋이 있는 값은 같은 순간의 UTC 벽시계 시각으로 바꾼다 — 이 프로젝트에서 시간대 있는 값을 TIMESTAMP 컬럼에 넣는
-   * 유일한 경로(API 호출 적재, JsonResponseParser)가 UTC 로 정규화하기 때문이다. JVM 기본 시간대(ZoneId.systemDefault)는 쓰지
-   * 않는다 — 운영 컨테이너는 TZ 미설정(UTC), 로컬 개발은 Asia/Seoul 이라 환경마다 결과가 달라진다.
+   * LocalDateTime 으로 저장한다. 오프셋이 있는 값은 적재 경로와 같은 저장 기준(Asia/Seoul 벽시계, {@link StorageTimeZone},
+   * WD-2066)으로 바꾼다. JVM 기본 시간대(ZoneId.systemDefault)는 쓰지 않는다 — 환경마다 결과가 달라진다.
    */
   private static LocalDateTime parseTimestamp(String s) {
     if (s.length() == 10) return LocalDate.parse(s).atStartOfDay();
@@ -187,7 +186,7 @@ public final class RowFilterCompiler {
       // 다음 형식 시도
     }
     // 마지막으로 오프셋/Z 가 붙은 ISO — 실패하면 호출자의 catch 가 타입 오류 메시지로 바꾼다.
-    return OffsetDateTime.parse(s).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime();
+    return StorageTimeZone.toStored(OffsetDateTime.parse(s));
   }
 
   /** 값을 컬럼 타입의 Java 값으로 바꾼다. 실패하면 어떤 타입을 기대했는지 알려준다. */

@@ -308,8 +308,8 @@ public class MySqlStepDialect implements RemoteStoreStepDialect {
   }
 
   /**
-   * 대상은 언제나 스테이징({@code stg_<24hex>})이다 — PG 트랜잭션 없이 스테이징 창구로 넣는다. Tibero 용으로 만든 값 변환(오프셋 시각→UTC
-   * 벽시계, 비유한 실수→NULL, 중첩→JSON 문자열)이 MySQL 의 DATETIME(벽시계)·JDBC 바인딩 요건과도 같아 그대로 쓴다.
+   * 대상은 언제나 스테이징({@code stg_<24hex>})이다 — PG 트랜잭션 없이 스테이징 창구로 넣는다. Tibero 용으로 만든 값 변환(비유한 실수→NULL,
+   * 중첩→JSON 문자열. 오프셋 시각은 그 전 타입 변환에서 KST 벽시계가 된다)이 MySQL 의 DATETIME(벽시계)·JDBC 바인딩 요건과도 같아 그대로 쓴다.
    */
   @Override
   public long loadLocalPythonOutput(

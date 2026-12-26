@@ -77,33 +77,22 @@ class LocalPythonOutputLoaderDbTest extends IntegrationTestBase {
   }
 
   /**
-   * 오프셋·Z 가 붙은 TIMESTAMP 값이 적재를 깨지 않고 세션 시간대 시각으로 들어간다 — 예전엔 OffsetDateTime 이 varchar 로 바인딩돼
-   * "timestamp 인데 character varying" 으로 적재 전체가 실패했다. executor 는 psycopg2 timestamptz → 세션 TimeZone
-   * 변환이라 같은 규칙이다.
+   * 오프셋·Z 가 붙은 TIMESTAMP 값이 적재를 깨지 않고 Asia/Seoul 벽시계로 들어간다(WD-2066) — 예전엔 OffsetDateTime 이 varchar
+   * 로 바인딩돼 "timestamp 인데 character varying" 으로 적재 전체가 실패했다. 실행기 켠 경로와 같은 규칙이고 JVM·세션 시간대와 무관하다.
    */
   @Test
-  void offsetTimestamp_loadsAsSessionLocalTime() {
+  void offsetTimestamp_loadsAsSeoulWallClock() {
     createTable("local_py_tz", List.of(col("k", "INTEGER"), col("ts", "TIMESTAMP")));
     String stdout =
         "[{\"k\":1,\"ts\":\"2026-10-10T01:02:03+09:00\"},{\"k\":2,\"ts\":\"2026-10-10T01:02:03Z\"}]";
 
     assertThat(loader.load("local_py_tz", stdout, Map.of("k", "INTEGER", "ts", "TIMESTAMP")))
         .isEqualTo(2);
-    java.time.format.DateTimeFormatter f =
-        java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    String kst =
-        java.time.OffsetDateTime.parse("2026-10-10T01:02:03+09:00")
-            .atZoneSameInstant(java.time.ZoneId.systemDefault())
-            .format(f);
-    String utc =
-        java.time.OffsetDateTime.parse("2026-10-10T01:02:03Z")
-            .atZoneSameInstant(java.time.ZoneId.systemDefault())
-            .format(f);
     assertThat(
             dataDsl
                 .fetch("SELECT ts::text FROM " + DataSchema.qualify("local_py_tz") + " ORDER BY k")
                 .getValues(0, String.class))
-        .containsExactly(kst, utc);
+        .containsExactly("2026-10-10 01:02:03", "2026-10-10 10:02:03");
   }
 
   /**

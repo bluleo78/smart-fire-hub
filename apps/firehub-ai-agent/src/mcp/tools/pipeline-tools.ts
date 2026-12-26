@@ -129,7 +129,7 @@ export function registerPipelineTools(
                     )
                     .optional()
                     .describe('필드 매핑 목록'),
-                  sourceTimezone: z.string().optional().describe('소스 타임존'),
+                  sourceTimezone: z.string().optional().describe('시간대 없는 값을 읽을 원본 시간대(예: UTC). 저장은 한국 시간'),
                   pagination: z
                     .object({
                       type: z.enum(['OFFSET']).describe('페이지네이션 유형'),
@@ -370,7 +370,7 @@ export function registerPipelineTools(
               targetColumn: z.string().describe('대상 컬럼명'),
               dataType: z.string().optional().describe('데이터 타입'),
               dateFormat: z.string().optional().describe('날짜 형식(선택) — 실행과 같은 형식 검사를 받는다'),
-              sourceTimezone: z.string().optional().describe('소스 타임존(선택)'),
+              sourceTimezone: z.string().optional().describe('(선택) 시간대 없는 값을 읽을 원본 시간대(예: UTC). 저장은 한국 시간'),
             }),
           )
           .optional()

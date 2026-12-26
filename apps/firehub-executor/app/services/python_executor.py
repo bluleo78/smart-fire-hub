@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 import traceback
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import AbstractSet, Any, Callable, Dict, List, Optional, Tuple
 
@@ -18,6 +18,7 @@ from app.schemas.responses import PythonExecuteResponse
 from app.services.db_utils import insert_batch
 from app.services import sandbox_egress
 from app.services.sql_executor import pg_error_info
+from app.services.storage_time import to_stored
 from app.services import value_conversion as vc
 from app.services.structure_lock import (
     StructureChangedError,
@@ -746,14 +747,12 @@ def _convert_single(value: Any, dtype: str) -> Any:
             return date.fromisoformat(str(value).strip())
 
         if dtype_upper in ("TIMESTAMP", "DATETIME"):
-            if isinstance(value, datetime):
-                return value
-            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-            if parsed.tzinfo is not None:
-                # WD-2003: db 세션이 UTC 라 저장될 값은 UTC 환산 값이다 — 연도 1~9999 를 벗어나면 OverflowError 로 실패한다.
-                # 환산은 확인용이고 돌려주는 값은 원래 값이다.
-                parsed.astimezone(timezone.utc)
-            return parsed
+            parsed = value if isinstance(value, datetime) else datetime.fromisoformat(
+                str(value).strip().replace("Z", "+00:00")
+            )
+            # 오프셋·Z 가 붙은 시각은 저장 기준(KST 벽시계)으로 바꾼다 — PG·원격 적재가 같은 값을 받고 DB 세션 시간대가 끼어들지
+            # 않는다(WD-2066). 바꾼 연도가 1~9999 밖이면 OverflowError 로 실패한다(WD-2003).
+            return to_stored(parsed)
 
         # Default: return as-is
         return value

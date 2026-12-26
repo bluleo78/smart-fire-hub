@@ -24,6 +24,7 @@ from app.services import value_conversion as vc
 from app.services.api_call_errors import RetryableApiCallError
 from app.services.db_utils import insert_batch
 from app.services.query_key_encoding import encode_query_key, has_invalid_percent
+from app.services.storage_time import to_stored
 from app.services.structure_lock import StructureChangedError, StructureLockError, acquire_structure_locks
 from app.validators.ssrf_protection import SsrfException, validate_url
 from app.validators.ssrf_safe_transport import create_ssrf_safe_transport
@@ -829,12 +830,38 @@ def _resolve_mapping(fm: FieldMapping, column_type_map: Optional[dict] = None) -
         except ValueError:
             raise ApiCallException(errors.invalid_date_format_message(fm.source_field, fm.date_format)) from None
     zone = None
-    if upper in ("TIMESTAMP", "DATETIME") and fm.source_timezone:
-        try:
-            zone = ZoneInfo(fm.source_timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ApiCallException(errors.invalid_timezone_message(fm.source_field, fm.source_timezone)) from None
+    if upper in ("TIMESTAMP", "DATETIME"):
+        if fm.source_timezone:
+            try:
+                zone = ZoneInfo(fm.source_timezone)
+            except (ZoneInfoNotFoundError, ValueError):
+                raise ApiCallException(errors.invalid_timezone_message(fm.source_field, fm.source_timezone)) from None
+        elif _TRAILING_UTC_LITERAL.search(fm.date_format or ""):
+            # 형식이 글자로 적은 UTC 표기로 끝나면 strptime 은 시간대를 읽지 못하지만 값에는 UTC 표기가 붙어 있다. 형식 없이 받은 …Z 와
+            # 같은 값이 되게 UTC 로 읽는다(WD-2066).
+            zone = ZoneInfo("UTC")
     return _ResolvedMapping(fm, upper, zone)
+
+
+# 날짜 형식 끝에 지시자(%Z)가 아닌 글자로 적은 UTC 표기 — 예: ``%Y-%m-%dT%H:%M:%SZ``, ``… %H:%M:%S GMT``. Java 의 TRAILING_UTC_LITERAL 과 같은 표기를 받는다.
+_TRAILING_UTC_LITERAL = re.compile(r"(?<!%)(?:Z|GMT|UTC|\+00:?00)\s*$")
+
+
+def _parse_with_format(text: str, fmt: str) -> datetime:
+    """형식으로 시각을 읽는다. ``%Z`` 로 읽은 UTC·GMT 는 시간대가 붙은 값으로 돌려준다(WD-2066).
+
+    strptime 은 ``%Z`` 이름을 확인만 하고 버려 시간대 없는 값을 준다 — 그대로 두면 GMT 시각이 한국 시간으로 저장된다. UTC·GMT 가 아닌
+    이름은 프로세스 시간대에 따라 받기도 하고 거절하기도 하므로 늘 변환 실패(``ValueError``)로 통일한다.
+    """
+    dt = datetime.strptime(text, fmt)
+    if dt.tzinfo is None and "%Z" in fmt:
+        # datetime 은 이름을 돌려주지 않아 struct_time 으로 한 번 더 읽어 이름을 얻는다.
+        name = time.strptime(text, fmt).tm_zone
+        if name and name.upper() not in ("UTC", "GMT"):
+            raise ValueError(f"unsupported time zone name: {name}")
+        if name:
+            dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 def _parse_and_map(
@@ -1091,17 +1118,15 @@ def _convert_value(value: Any, rm: _ResolvedMapping) -> Any:
             else:
                 str_val = str(value).strip()
                 if fm.date_format:
-                    dt = datetime.strptime(str_val, fm.date_format)
+                    dt = _parse_with_format(str_val, fm.date_format)
                 else:
                     # Try ISO format
                     dt = datetime.fromisoformat(str_val.replace("Z", "+00:00"))
 
-            # Convert to UTC
+            # 저장 기준(KST 벽시계)으로 — 값에 시간대가 없으면 매핑의 원본 시간대로 읽고, 둘 다 없으면 적힌 그대로다(WD-2066).
             if zone is not None and dt.tzinfo is None:
                 dt = dt.replace(tzinfo=zone)
-            if dt.tzinfo is not None:
-                dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
-            return dt
+            return to_stored(dt)
 
         if data_type == "GEOMETRY":
             return str(value)
@@ -1110,7 +1135,7 @@ def _convert_value(value: Any, rm: _ResolvedMapping) -> Any:
         return value
 
     except (ValueError, InvalidOperation, TypeError, OverflowError) as e:
-        # OverflowError 는 시간대를 UTC 로 바꾼 뒤 연도가 1~9999 를 벗어난 경우다(WD-2003).
+        # OverflowError 는 시간대를 KST 로 바꾼 뒤 연도가 1~9999 를 벗어난 경우다(WD-2003).
         # 원인(파서 영어 원문)은 사용자 문구에 싣지 않고 로그(debug)에만 남긴다. 행·필드는 _parse_and_map 이 붙인다.
         logger.debug("Type conversion failed for field '%s' type=%s: %s", fm.source_field, data_type, e)
         raise vc.ConversionFailed() from e

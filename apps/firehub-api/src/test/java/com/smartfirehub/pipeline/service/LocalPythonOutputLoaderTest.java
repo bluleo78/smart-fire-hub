@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.smartfirehub.dataset.exception.DatasetNotFoundException;
@@ -30,6 +31,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.BadSqlGrammarException;
@@ -318,14 +321,13 @@ class LocalPythonOutputLoaderTest {
     List<Map<String, Object>> rows = new ArrayList<>();
     rows.add(new LinkedHashMap<>(Map.of("a", 1)));
     rows.add(new LinkedHashMap<>(Map.of("b", 2)));
-    assertThatThrownBy(
-            () -> LocalPythonOutputLoader.applyTypeConversion(rows, Map.of(), ZoneOffset.UTC))
+    assertThatThrownBy(() -> LocalPythonOutputLoader.applyTypeConversion(rows, Map.of()))
         .hasMessageContaining("'a'");
 
     List<Map<String, Object>> extra = new ArrayList<>();
     extra.add(new LinkedHashMap<>(Map.of("a", 1)));
     extra.add(new LinkedHashMap<>(Map.of("a", 2, "z", 3)));
-    LocalPythonOutputLoader.applyTypeConversion(extra, Map.of("a", "TEXT"), ZoneOffset.UTC);
+    LocalPythonOutputLoader.applyTypeConversion(extra, Map.of("a", "TEXT"));
     assertThat(extra.get(1).get("a")).isEqualTo("2");
   }
 
@@ -504,26 +506,55 @@ class LocalPythonOutputLoaderTest {
         .contains("'v' 값 '0000-01-01' 을(를) 날짜(DATE)로 변환할 수 없습니다.");
   }
 
-  /** WD-2003: 오프셋 시각은 적재 직전 세션(JVM) 시간대로 바꾼 뒤의 연도도 본다 — 결과가 흔들리지 않게 UTC 로 고정해 확인한다. */
+  /**
+   * WD-2066: 시간대가 붙은 시각은 Asia/Seoul 벽시계로, 없으면 적힌 그대로 적재한다. JVM 기본 시간대와 무관해야 한다. 0001년(서울 지방 평균시
+   * +08:27:52)·1988년 서머타임 경계도 JsonResponseParser 와 같은 값이다.
+   */
   @Test
-  void timestamp_yearOutsideRangeAfterZoneConversion_fails() {
+  void timestamp_storedAsSeoulWallClock_regardlessOfJvmZone() {
+    Map<String, String> expected = new LinkedHashMap<>();
+    expected.put("2026-12-26T09:00:00+09:00", "2026-12-26T09:00:00");
+    expected.put("2026-12-26T00:00:00Z", "2026-12-26T09:00:00");
+    expected.put("2026-12-26T09:00:00", "2026-12-26T09:00:00");
+    expected.put("2026-12-25T15:30:00Z", "2026-12-26T00:30:00");
+    expected.put("0001-01-01T00:00:00Z", "0001-01-01T08:27:52");
+    expected.put("0001-01-01T00:00:00+08:00", "0001-01-01T00:27:52");
+    expected.put("1988-07-01T00:00:00Z", "1988-07-01T10:00:00");
+    expected.put("9999-12-31T23:59:59+09:00", "9999-12-31T23:59:59");
+
     TimeZone original = TimeZone.getDefault();
     try {
-      TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
-      assertThat(convertFailure("TIMESTAMP", "\"0001-01-01T00:00:00+18:00\""))
-          .contains("'v' 값 '0001-01-01T00:00:00+18:00' 을(를) 날짜시간(TIMESTAMP)으로 변환할 수 없습니다.");
-      assertThat(convertFailure("TIMESTAMP", "\"9999-12-31T23:59:59-18:00\""))
-          .contains("'v' 값 '9999-12-31T23:59:59-18:00' 을(를)");
-      // 경계 값은 그대로 받는다.
-      long loaded =
-          loaderWith(mock(DataTableRowService.class))
-              .load(
-                  "t",
-                  "[{\"v\": \"0001-01-01T00:00:00Z\"}, {\"v\": \"9999-12-31T23:59:59Z\"}]",
-                  Map.of("v", "TIMESTAMP"));
-      assertThat(loaded).isEqualTo(2);
+      TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+      expected.forEach(
+          (input, stored) ->
+              assertThat(loadedValue(input)).as(input).isEqualTo(LocalDateTime.parse(stored)));
     } finally {
       TimeZone.setDefault(original);
+    }
+  }
+
+  /** 시각 하나를 TIMESTAMP 컬럼 v 로 적재하고 저장 창구에 넘어간 값을 돌려준다. */
+  @SuppressWarnings("unchecked")
+  private static Object loadedValue(String input) {
+    DataTableRowService rowService = mock(DataTableRowService.class);
+    loaderWith(rowService).load("t", "[{\"v\": \"" + input + "\"}]", Map.of("v", "TIMESTAMP"));
+    ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+    verify(rowService)
+        .insertBatch(
+            eq("t"),
+            eq(List.of("v")),
+            captor.capture(),
+            ArgumentMatchers.<Map<String, String>>any());
+    return captor.getValue().get(0).get("v");
+  }
+
+  /** WD-2003: 시간대가 붙은 값은 KST 로 바꾼 뒤의 연도도 본다 — 1~9999 밖이면 행·키를 짚어 실패한다. */
+  @Test
+  void timestamp_yearOutsideRangeAfterZoneConversion_fails() {
+    for (String input :
+        List.of("0001-01-01T00:00:00+18:00", "9999-12-31T23:59:59Z", "9999-12-31T23:59:59-18:00")) {
+      assertThat(convertFailure("TIMESTAMP", "\"" + input + "\""))
+          .contains("'v' 값 '" + input + "' 을(를) 날짜시간(TIMESTAMP)으로 변환할 수 없습니다.");
     }
   }
 }
