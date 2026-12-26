@@ -1,10 +1,14 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+
+import { readListPosition, saveListPosition } from '@/lib/list-position';
 
 interface UseLoadMoreLimitOptions {
   /** 처음 보여 줄 건수 (기본 20) */
   initial?: number;
   /** 「더 보기」 한 번에 늘릴 건수 (기본 20) */
   step?: number;
+  /** 주면 성공한 건수를 이 키로 기억하고, 같은 키로 다시 뜨면 그 건수로 시작한다(useListPositionKey) (WD-2060) */
+  restoreKey?: string;
 }
 
 /** settle 에 넘기는 조회 상태 — react-query 결과의 같은 이름 필드(refetchPending 만 따로 — 재조회가 끝나지 않음(isFetching·오프라인 멈춤)) (WD-1019) */
@@ -26,13 +30,34 @@ export interface SettleStatus {
  * - settle: 화면이 조회 상태를 렌더 중에 넘긴다. 성공이면 지금 limit 을 마지막 성공 값으로 기록한다.
  * - failed: 새 limit 의 조회가 성공할 때 settle 이 지운다. 되돌린 limit 의 성공·폴링은 지우지 않는다.
  */
-export function useLoadMoreLimit({ initial = 20, step = 20 }: UseLoadMoreLimitOptions = {}) {
-  const [limit, setLimit] = useState(initial);
+export function useLoadMoreLimit({ initial = 20, step = 20, restoreKey }: UseLoadMoreLimitOptions = {}) {
+  // 「뒤로」 온 목록은 저장해 둔 건수로 시작한다 — 처음 한 번만 읽는다 (WD-2060)
+  const [restored] = useState(() => (restoreKey ? readListPosition(restoreKey)?.limit : undefined) ?? initial);
+  const [limit, setLimit] = useState(restored);
   // 마지막으로 조회에 성공한 limit — 실패 시 되돌릴 곳. 렌더에서도 읽으므로 ref 가 아닌 state.
-  const [lastSuccessLimit, setLastSuccessLimit] = useState(initial);
+  // 되살린 건수는 앞서 성공한 값이므로 여기에도 넣는다 — 재조회가 실패해도 20건으로 접히지 않는다 (WD-2060)
+  const [lastSuccessLimit, setLastSuccessLimit] = useState(restored);
   // 되돌리면 조회의 오류가 사라지므로 오류와 이어진 실패 횟수(재낭독용)를 여기 남긴다 (WD-1878)
   const [failure, setFailure] = useState<{ error: unknown; count: number } | null>(null);
   const failed = failure !== null;
+
+  // 다시 마운트되지 않고 기록 칸만 바뀌면(기록을 건너뛴 이동·메뉴 다시 누름) 그 칸에 저장한 건수가 있을 때 옮겨 간다.
+  // 렌더 중에 바꿔야 아래 저장 effect 가 앞 칸의 건수로 그 칸을 덮지 않는다 (WD-2060)
+  const [seenKey, setSeenKey] = useState(restoreKey);
+  if (restoreKey !== seenKey) {
+    setSeenKey(restoreKey);
+    const saved = restoreKey ? readListPosition(restoreKey)?.limit : undefined;
+    if (saved !== undefined) {
+      setLimit(saved);
+      setLastSuccessLimit(saved);
+      setFailure(null);
+    }
+  }
+
+  // 성공한 건수만 기억한다 — 실패했거나 조회 중인 건수로 되살리면 빈 목록이 뜬다 (WD-2060)
+  useEffect(() => {
+    if (restoreKey) saveListPosition(restoreKey, { limit: lastSuccessLimit });
+  }, [restoreKey, lastSuccessLimit]);
 
   /**
    * 「더 보기」·「다시 시도」 공용 — limit 만 한 단계 늘린다. failed 는 지우지 않는다.

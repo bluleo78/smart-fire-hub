@@ -6,6 +6,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, expect } from 'vitest';
 
+import { resetListPositionsForTest } from './src/lib/list-position';
+
 /**
  * Node 25+ 는 `--localstorage-file` 없이 뜨면 전역 `localStorage` 를 쓸 수 없는 객체로 둔다. 그 전역이 jsdom·happy-dom 의
  * Storage 를 가려 `localStorage.removeItem` 이 TypeError 를 낸다(Node 26 에서 client.refresh 테스트가 그렇게 깨졌다).
@@ -64,6 +66,8 @@ beforeAll(async () => {
 
 afterEach(async () => {
   cleanup();
+  // 목록 자리(건수·스크롤)는 모듈 메모리에 남고 MemoryRouter 의 첫 기록 키는 늘 같아, 비우지 않으면 다음 시험이 앞 시험의 건수로 시작한다 (WD-2060)
+  resetListPositionsForTest();
   const m = getMsw();
   // MSW 를 켠 테스트만 해당 — 진행 중 요청을 마무리한 뒤 미처리 요청을 읽어야, cleanup 뒤 늦게 나간 요청이
   // 다음(무관한) 테스트를 실패시키지 않고 이 테스트에서 잡힌다(WD-1429 리뷰 후속).
