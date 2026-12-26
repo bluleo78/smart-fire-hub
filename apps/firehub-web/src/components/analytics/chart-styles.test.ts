@@ -5,6 +5,9 @@ import {
   BAR_CHART_MAX_BARS,
   CHART_ANIMATION_MAX_ROWS,
   chartAnimationActive,
+  formatPreciseYAxisTick,
+  formatRangeTicks,
+  formatYAxisTick,
   FUNNEL_CHART_MAX_STAGES,
   WATERFALL_CHART_MAX_BARS,
 } from './chart-styles';
@@ -36,5 +39,77 @@ describe('표 보기 잘림 안내 숨김의 전제 — 표 상한과 막대 상
   });
   it('퍼널 상한은 표 상한 이하다 — 표 보기는 그림보다 많은 단계를 보여 잘림 안내가 필요 없다', () => {
     expect(FUNNEL_CHART_MAX_STAGES).toBeLessThanOrEqual(CHART_SR_TABLE_ROW_LIMIT);
+  });
+});
+
+// WD-2071: recharts 가 고른 눈금(2.25억·1.05만)을 소수 1자리로 줄이면 눈금선의 실제 값과 다르게 읽힌다.
+describe('세로축 눈금 만·억 표기', () => {
+  it.each([
+    [225_000_000, '2.25억'],
+    [150_000_000, '1.5억'],
+    [75_000_000, '7500만'],
+    [10_500, '1.05만'],
+    [-150_000_000, '-1.5억'],
+    [100_000_000, '1억'],
+    [9_999, '9999'],
+    [0, '0'],
+  ])('워터폴·산점도는 %d 를 %s 로 쓴다', (value, label) => {
+    expect(formatPreciseYAxisTick(value)).toBe(label);
+  });
+
+  it('막대·선·영역은 소수 1자리를 유지하고, 숫자가 아니면 그대로 돌려준다', () => {
+    expect(formatYAxisTick(260_000_000)).toBe('2.6억');
+    expect(formatYAxisTick(65_000_000)).toBe('6500만');
+    expect(formatYAxisTick(12_340)).toBe('1.2만');
+    expect(formatYAxisTick('가')).toBe('가');
+  });
+});
+
+// WD-2071: 좁은 범위의 축(캔들스틱)은 눈금 간격에 맞춰 자릿수를 정해, 이웃 눈금이 같은 글자가 되지 않게 한다.
+describe('formatRangeTicks', () => {
+  /** min~max 를 캔들스틱처럼 5개 고른 간격으로 나눈 눈금 */
+  const ticks = (min: number, max: number) => Array.from({ length: 5 }, (_, i) => min + ((max - min) * i) / 4);
+
+  it('억 단위 값은 억으로 줄여 쓰고 눈금마다 글자가 다르다', () => {
+    const labels = formatRangeTicks(ticks(240000000, 275000000));
+    expect(labels[0]).toBe('2.4억');
+    expect(labels[4]).toBe('2.75억');
+    expect(new Set(labels).size).toBe(5);
+  });
+
+  it('범위가 좁으면 소수 자릿수를 늘려 구분한다', () => {
+    const labels = formatRangeTicks(ticks(250000000, 250500000));
+    expect(new Set(labels).size).toBe(5);
+    for (const label of labels) expect(label).toMatch(/억$/);
+  });
+
+  it('줄여 쓰면 더 길어질 만큼 좁은 범위는 전체 숫자로 쓴다', () => {
+    expect(formatRangeTicks(ticks(250000000, 250000100))).toEqual([
+      '250,000,000',
+      '250,000,025',
+      '250,000,050',
+      '250,000,075',
+      '250,000,100',
+    ]);
+  });
+
+  it('고가와 저가가 같은 봉 하나(범위 1)도 눈금마다 글자가 다르다', () => {
+    expect(new Set(formatRangeTicks(ticks(250000000, 250000001))).size).toBe(5);
+  });
+
+  it('음수에서 양수로 걸친 범위는 부호와 단위를 지키고 0 은 「0」이다', () => {
+    expect(formatRangeTicks(ticks(-200000000, 200000000))).toEqual(['-2억', '-1억', '0', '1억', '2억']);
+  });
+
+  it('0 근처의 부동소수 오차는 「-0」이 아니라 「0」으로 쓴다', () => {
+    expect(formatRangeTicks([-200000000, -100000000, -1e-8, 100000000, 200000000])[2]).toBe('0');
+  });
+
+  it('눈금마다 제 크기의 단위를 쓴다', () => {
+    expect(formatRangeTicks(ticks(0, 200000000))).toEqual(['0', '5000만', '1억', '1.5억', '2억']);
+  });
+
+  it('1만 미만 값만 있으면 소수 2자리를 유지한다', () => {
+    expect(formatRangeTicks(ticks(10, 20))).toEqual(['10.00', '12.50', '15.00', '17.50', '20.00']);
   });
 });

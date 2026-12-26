@@ -16,6 +16,7 @@ import { HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
 import {
   CHART_SERIES_COLORS,
   chartAnimationActive,
+  formatPreciseYAxisTick,
   TOOLTIP_CONTENT_STYLE,
   TOOLTIP_ITEM_STYLE,
 } from './chart-styles';
@@ -135,6 +136,8 @@ export function ScatterChartView({ config, data, height }: ScatterChartViewProps
             name={usedY.length === 1 ? usedY[0] : '값'}
             type="number"
             tick={{ fontSize: 12, fill: 'var(--muted-foreground)' }}
+            // WD-2071: 큰 값은 전체 숫자로 쓰면 축 너비를 넘어 앞자리가 잘리므로 만·억으로 줄여 쓴다
+            tickFormatter={formatPreciseYAxisTick}
             tickLine={false}
             axisLine={false}
             label={

@@ -5,11 +5,11 @@
  * 그림 영역(ChartDrawingArea, aria-hidden) 바깥에 둬야 보조기술이 읽을 수 있다.
  * X 축 안내·Y 축 전체 안내·빈 데이터의 기존 동작은 바뀌지 않아야 한다(안내 줄과 겹치면 안 된다).
  */
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ScatterChartView } from './ScatterChartView';
-import { mockElementSize } from './test-element-size';
+import { mockElementSize, mockTickTextSize, yAxisTickTexts } from './test-element-size';
 
 let restoreSize: (() => void) | undefined;
 
@@ -27,6 +27,26 @@ const ROWS = [
 
 /** 이슈 WD-1518 이 요구하는 안내 문구 */
 const MONTH_NOTICE = 'Y축의 month 은 숫자가 아니어 표시되지 않습니다 — 숫자 컬럼을 고르세요';
+
+describe('ScatterChartView — 세로축 눈금 만·억 표기 (WD-2071)', () => {
+  it('억 단위 값의 세로축 눈금은 만·억으로 줄여 쓴다', async () => {
+    restoreSize = mockElementSize(800, 400);
+    mockTickTextSize();
+    const data = [
+      { o: 1, h: 260000000 },
+      { o: 2, h: 275000000 },
+    ];
+    // 범례도 800×400 대역을 받아 그림 높이가 0 이 되므로 끈다
+    const { container } = render(
+      <ScatterChartView config={{ xAxis: 'o', yAxis: ['h'], showLegend: false }} data={data} height={400} />,
+    );
+    const yTicks = () => yAxisTickTexts(container);
+    // 산점도의 축 눈금은 점이 등록된 다음 렌더에 그려지므로 나타날 때까지 기다린다
+    await waitFor(() => expect(yTicks().length).toBeGreaterThan(0));
+    for (const tick of yTicks()) expect(tick).toMatch(/^-?\d+(\.\d{1,2})?(만|억)?$/);
+    expect(yTicks().some((t) => t.endsWith('억'))).toBe(true);
+  });
+});
 
 describe('ScatterChartView — Y축 숫자 아닌 컬럼 안내 (WD-1518)', () => {
   it('점이 안 나오는 Y 컬럼은 안내 줄로 알리고 범례에서 뺀다', () => {
