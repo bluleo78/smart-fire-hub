@@ -1495,6 +1495,21 @@ function heldRefetchGet(overrides: Parameters<typeof createDatasetDetail>[0]) {
   return { handler, release: refetch.release };
 }
 
+describe('데이터셋 상태 변경 창 — 접근 가능한 이름 (WD-2112)', () => {
+  it('창은 제목으로, 선택 상자는 「상태」로 읽히고 상태를 골라도 이름이 남는다', async () => {
+    const { user } = renderDetail();
+    await waitForHeading();
+    await openStatusPopover(user);
+
+    const dialog = screen.getByRole('dialog', { name: '데이터셋 상태 변경' });
+    const status = within(dialog).getByRole('combobox', { name: '상태' });
+    expect(status).toHaveTextContent('상태 없음');
+    await chooseOption(user, status, /인증됨/);
+    // 고른 뒤에도 이름은 「상태」 그대로이고 값은 따로 읽힌다
+    expect(within(dialog).getByRole('combobox', { name: '상태' })).toHaveTextContent('인증됨 (Certified)');
+  });
+});
+
 describe('데이터셋 상태 변경 창 — 최신 값과 늦은 저장 응답 (WD-1906)', () => {
   it('저장한 상태와 노트는 재조회가 끝나기 전에도 화면과 다시 연 창에 보인다', async () => {
     const detailGet = heldRefetchGet({ status: 'NONE', statusNote: null });
