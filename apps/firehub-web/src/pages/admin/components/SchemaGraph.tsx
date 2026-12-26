@@ -26,7 +26,8 @@ import { countRelationsByNode } from './graph-relation-count';
 import GraphKeyboardList from './GraphKeyboardList';
 import { createHideAwareResize, fitVisible, panAboveSheet, sheetCoveredHeight, snapshotResize } from './graphViewport';
 import { buildStylesheet, FILTERED_OUT, SCHEMA_FILLING } from './schema-graph-stylesheet';
-import { computeSchemaBreadthfirst, LAYOUT_PADDING, LAYOUT_SPACING } from './schemaBreadthfirst';
+import { LAYOUT_PADDING, LAYOUT_SPACING } from './schemaBreadthfirst';
+import { computeSchemaLayout } from './schemaLayout';
 import { type CanvasAnchor, nodeAnchor } from './useCanvasAnchor';
 
 // cytoscape.use는 확장을 cytoscape 모듈 자체에 등록한다(인스턴스가 아니라 라이브러리 전역) —
@@ -222,8 +223,10 @@ function isResizePending(cy: cytoscape.Core, fitted: CanvasSize | null) {
 }
 
 /**
- * 보이는(필터로 꺼지지 않은) 요소에 계층형(하향) 배치를 적용한다. 좌표는 computeSchemaBreadthfirst 가 내고(왜 내장 breadthfirst 가
- * 아닌지는 그 파일 참고), 적용은 cytoscape 의 preset 배치에 맡겨 spacingFactor·layoutstart/layoutstop 이벤트가 그대로다.
+ * 보이는(필터로 꺼지지 않은) 요소에 배치를 적용한다 — 관계가 있는 타입은 계층형(하향), 관계 없는 타입이 많아 한 줄로 읽히지 않으면
+ * 그 아래 격자(WD-2052). 좌표는 computeSchemaLayout 이 내고(계층을 왜 내장 breadthfirst 로 내지 않는지는 schemaBreadthfirst.ts 참고),
+ * 적용은 cytoscape 의 preset 배치에 맡겨 spacingFactor·layoutstart/layoutstop 이벤트가 그대로다.
+ * 옆 패널은 열 때 다시 배치하지 않고 맞추기만 하므로, 배치할 때 지금 붙은 패널 폭을 알려 패널 자리를 미리 비워 두게 한다.
  * 화면 맞춤은 여기서 하지 않는다 — 배치의 fit 은 상세 시트가 가린 높이를 몰라, 호출부가 뒤이어 맞춘다(WD-1781).
  * 배치 영역은 지금 보이는 범위(cy.extent)가 아니라 캔버스 크기다 — 시트 위쪽에 작게 맞춘 배율이 다음 배치의 영역을 키워,
  * 되풀이하면 간격이 점점 벌어지고 배율이 하한(minZoom)에 걸린다.
@@ -237,14 +240,15 @@ function layoutUnfiltered(cy: cytoscape.Core, height: number, arrangeLabels = tr
   if (isShown(cy)) missedLayouts.delete(cy);
   else missedLayouts.add(cy);
   const roots = nodes.roots();
-  const positions = computeSchemaBreadthfirst(
+  const positions = computeSchemaLayout(
     nodes.map((n) => {
       const { w, h } = n.layoutDimensions({ nodeDimensionsIncludeLabels: false });
       const box = n.boundingBox({ includeLabels: false });
       return { id: n.id(), w, h, boxW: box.w, boxH: box.h, isRoot: roots.has(n) };
     }),
     eles.edges().map((e) => ({ source: e.source().id(), target: e.target().id() })),
-    { x1: 0, y1: 0, w: cy.width(), h: height },
+    // cy.width() 는 패널이 붙은 직후 약 150ms 동안 옛 폭이라, 바로 읽히는 패널 폭과 어긋나지 않게 DOM 폭을 쓴다(숨으면 0 → cy.width()).
+    { width: cy.container()?.clientWidth || cy.width(), height, docked: dockedPanelWidth(cy.container()) },
   );
   eles
     .layout({

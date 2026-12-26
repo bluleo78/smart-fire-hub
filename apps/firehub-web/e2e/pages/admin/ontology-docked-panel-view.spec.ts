@@ -1309,3 +1309,86 @@ test.describe('수정 모드 — 고르기 전에는 편집 패널이 없다 (WD
     expect(await distance(page, RIGHTMOST)).toBeLessThanOrEqual(2);
   });
 });
+
+test.describe('지식 모델 — 관계 없는 타입이 많으면 여러 줄로 놓는다 (WD-2052)', { tag: '@layout' }, () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+  });
+
+  const typeName = (n: number) => `Type${String(n).padStart(2, '0')}`;
+
+  /** Type01.. 타입 count 개와, links 의 [부모 번호, 자식 번호] 관계만 있는 모델 */
+  function looseSchema(count: number, links: [number, number][] = []): OntologySchema {
+    const entities = Array.from({ length: count }, (_, i) => ({ ...SCHEMA.entities[0], id: 7001 + i, type: typeName(i + 1) }));
+    return {
+      ...SCHEMA,
+      entities,
+      relations: links.map(([from, to], i) => ({
+        ...SCHEMA.relations[0],
+        id: 8000 + i,
+        subject: typeName(from),
+        object: typeName(to),
+        subjectTypeId: 7000 + from,
+        objectTypeId: 7000 + to,
+      })),
+    };
+  }
+
+  /** 타입 이름 → 노드의 세로 좌표(줄) */
+  const rowOf = async (page: Page) =>
+    new Map(
+      await evalCy<[string, number][]>(page, (cy) =>
+        cy.nodes().map((n: { data(key: string): string; position(): { y: number } }) => [
+          n.data('label'),
+          Math.round(n.position().y),
+        ]),
+      ),
+    );
+
+  /** 이름이 읽히는 크기이고 모든 타입이 캔버스 안에 있다. */
+  async function expectReadableAndInside(page: Page) {
+    expect(await nameSize(page)).toBeGreaterThanOrEqual(READABLE_NAME);
+    await expectInside(page);
+  }
+
+  test('1440px: 타입 30개가 여러 줄로 읽히고, 상세 패널을 열고 닫아도 모두 보인다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1440, 900, looseSchema(30));
+    expect(new Set((await rowOf(page)).values()).size).toBeGreaterThanOrEqual(2);
+    await expectReadableAndInside(page);
+    const before = await view(page);
+
+    // 패널을 열 때는 다시 배치하지 않으므로, 처음 배치가 패널 자리를 비워 뒀어야 한다.
+    await pick(page, typeName(1));
+    await expectReadableAndInside(page);
+
+    await closePanel(page);
+    expectSameView(await view(page), before);
+  });
+
+  test('수정 모드에서 편집 패널을 열어도 30개가 모두 보인다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1440, 900, looseSchema(30));
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
+    await settle(page);
+
+    await page.getByRole('button', { name: '타입 추가' }).first().click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await settle(page);
+    await expectReadableAndInside(page);
+  });
+
+  test('이어진 타입은 위에 계층으로, 관계 없는 타입은 그 아래에 놓인다', async ({ authenticatedPage: page }) => {
+    await openModel(page, 1440, 900, looseSchema(31, [[1, 2], [1, 3], [2, 4], [3, 5], [3, 6]]));
+    const rows = await rowOf(page);
+    const y = (n: number) => rows.get(typeName(n))!;
+    expect(y(1)).toBeLessThan(y(2));
+    expect(y(2)).toBeLessThan(y(4));
+    const linkedBottom = Math.max(...[1, 2, 3, 4, 5, 6].map(y));
+    const looseTop = Math.min(...Array.from({ length: 25 }, (_, i) => y(i + 7)));
+    expect(looseTop).toBeGreaterThan(linkedBottom);
+    await expectReadableAndInside(page);
+
+    await pick(page, typeName(1));
+    await expectReadableAndInside(page);
+  });
+});
