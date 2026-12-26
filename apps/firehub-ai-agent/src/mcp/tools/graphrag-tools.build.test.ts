@@ -462,6 +462,28 @@ describe('graphrag_propose_ontology', () => {
     expect(out).toMatchObject({ ontologyId: 7, domain: '건축물 안전점검', status: 'draft' });
   });
 
+  // 서버는 도메인 앞뒤 공백을 걷어 저장한다 — 도구도 먼저 걷어야 사전 중복 검사와 보고 값이 어긋나지 않는다(WD-2070).
+  it('앞뒤 공백만 다른 기존 도메인은 사전 거부하고 생성하지 않는다 (WD-2070)', async () => {
+    const client = baseClient({
+      listOntologies: vi.fn().mockResolvedValue([{ id: 1, domain: '건축물 안전점검', schemaVersion: 1 }]),
+    });
+    await expect(
+      findTool(client, 'graphrag_propose_ontology').handler({ ...validArgs, domain: '\u3000건축물 안전점검\u00A0' }),
+    ).rejects.toThrow(/이미 "건축물 안전점검" 도메인/);
+    expect(client.createOntology).not.toHaveBeenCalled();
+  });
+
+  it('공백이 붙은 새 도메인은 다듬은 값을 보내고 보고한다 (WD-2070)', async () => {
+    const client = baseClient();
+    const out = await findTool(client, 'graphrag_propose_ontology').handler({
+      ...validArgs,
+      domain: '\t 건축물 안전점검\u0085',
+    });
+
+    expect(client.createOntology).toHaveBeenCalledWith(expect.objectContaining({ domain: '건축물 안전점검' }));
+    expect(out).toMatchObject({ domain: '건축물 안전점검' });
+  });
+
   it('백엔드 권한 오류(403)를 그대로 전파한다', async () => {
     const client = baseClient({
       createOntology: vi.fn().mockRejectedValue(new Error('API 오류 (403): 권한이 없습니다')),
@@ -501,6 +523,33 @@ describe('graphrag_infer_ontology', () => {
     expect(out.basedOn).toEqual([{ datasetId: 2, name: '점검보고서', kind: 'document' }]);
     // 근거가 실제로 프롬프트에 실렸는지 — 안 실리면 "데이터 근거" 라는 기능의 전제가 무너진다.
     expect(completeMock.mock.calls[0][0]).toContain('2026년 정기점검 결과');
+  });
+
+  it('공백이 붙은 기존 도메인은 LLM 호출 전에 거부한다 (WD-2070)', async () => {
+    const client = baseClient({
+      listOntologies: vi.fn().mockResolvedValue([{ id: 1, domain: '건축물 안전점검', schemaVersion: 1 }]),
+    });
+    await expect(
+      findTool(client, 'graphrag_infer_ontology').handler({ domain: ' 건축물 안전점검\u3000', datasetIds: [2] }),
+    ).rejects.toThrow(/이미 "건축물 안전점검" 도메인/);
+    expect(completeMock).not.toHaveBeenCalled();
+    expect(client.createOntology).not.toHaveBeenCalled();
+  });
+
+  it('공백이 붙은 새 도메인은 다듬은 값을 보내고 보고한다 (WD-2070)', async () => {
+    completeMock.mockResolvedValue(entityJson('Inspection'));
+    const client = baseClient({
+      listOntologies: vi.fn().mockResolvedValue([]),
+      getDataset: vi.fn().mockResolvedValue({ id: 2, name: '점검보고서', storageType: 'DOCUMENT' }),
+      listDocumentChunks: vi.fn().mockResolvedValue([{ chunkId: 1, content: '2026년 정기점검 결과' }]),
+    });
+    const out = await findTool(client, 'graphrag_infer_ontology').handler({
+      domain: '\u00A0건축물 안전점검 ',
+      datasetIds: [2],
+    });
+
+    expect(client.createOntology).toHaveBeenCalledWith(expect.objectContaining({ domain: '건축물 안전점검' }));
+    expect(out).toMatchObject({ domain: '건축물 안전점검' });
   });
 
   it('살아있는 동일 도메인이 있으면 생성하지 않는다', async () => {

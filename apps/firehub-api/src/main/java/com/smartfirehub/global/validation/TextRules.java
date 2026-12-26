@@ -116,15 +116,27 @@ public final class TextRules {
           .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
           .toString();
 
-  /** 앞뒤 유니코드 공백(전각 U+3000·NBSP 포함) — {@link #strip} 용. */
-  private static final Pattern EDGE_SPACE = Pattern.compile("(?U)^\\s+|\\s+$");
-
   /**
    * 앞뒤 유니코드 공백을 걷어낸다(WD-1085). {@code String.strip()} 은 NBSP(U+00A0) 를 공백으로 보지 않아 {@link #HAS_TEXT}
-   * 와 판정이 갈라지므로 같은 {@code (?U)\s} 기준을 쓴다. null 은 null(수정 요청의 「변경 없음」).
+   * 와 판정이 갈라지므로 같은 {@code (?U)\s} 기준({@link #EDGE_SPACE_CHARS})을 쓴다. null 은 null(수정 요청의 「변경 없음」).
+   *
+   * <p>정규식({@code ^\s+|\s+$})을 쓰지 않고 양끝에서 훑는다 — {@code \s+$} 는 값 가운데의 긴 공백마다 뒤를 다시 훑어 제곱 시간이
+   * 걸리고, 이름은 길이 상한을 보기 전에 다듬으므로 요청 하나가 서버를 오래 붙잡을 수 있었다(WD-2070).
    */
   public static String strip(String value) {
-    return value == null ? null : EDGE_SPACE.matcher(value).replaceAll("");
+    if (value == null) {
+      return null;
+    }
+    int start = 0;
+    int end = value.length();
+    while (start < end && EDGE_SPACE_CHARS.indexOf(value.charAt(start)) >= 0) {
+      start++;
+    }
+    while (end > start && EDGE_SPACE_CHARS.indexOf(value.charAt(end - 1)) >= 0) {
+      end--;
+    }
+    // 걷을 것이 없으면 substring 이 원래 문자열을 그대로 돌려준다.
+    return value.substring(start, end);
   }
 
   /**

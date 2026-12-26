@@ -202,9 +202,8 @@ function CreateRelationForm({
       (subjectTypeId == null ? subjectSelectRef : objectSelectRef).current?.focus();
       return;
     }
-    // trim(리뷰 M-7) — EntityInspector의 타입/속성 이름과 동일한 이유: 앞뒤 공백이 있는 이름이
-    // 검증은 통과하고 서버(trim하지 않음)엔 공백째 저장되면, 트리플 키가 화면에 보이는 이름과
-    // 미묘하게 어긋난다. 검증·중복 비교·전송 모두 같은 trim된 값을 기준으로 한다.
+    // trim(리뷰 M-7) — EntityInspector의 타입/속성 이름과 동일한 이유. 서버도 앞뒤 공백을 걷어 저장하지만(WD-2070),
+    // 화면의 검증·중복 판정이 서버와 같은 값을 보도록 여기서도 걷는다. 검증·중복 비교·전송 모두 같은 trim된 값을 기준으로 한다.
     const trimmedName = relationName.trim();
     const relationError = validateRelationName(trimmedName, subjectName, objectName);
     if (relationError) {

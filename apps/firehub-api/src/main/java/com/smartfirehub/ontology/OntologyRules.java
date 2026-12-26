@@ -1,5 +1,6 @@
 package com.smartfirehub.ontology;
 
+import com.smartfirehub.global.validation.TextRules;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -86,11 +87,18 @@ public final class OntologyRules {
     }
   }
 
-  // 타입명 앞뒤 공백 제거(WD-1679) — 화면 폼은 trim 해 보내지만 API 직접 호출 경로는 아니어서
-  // 공백만 다른 동일 타입이 따로 생겼다. 서비스 진입점에서 이 도우미로 정규화한 뒤 검증·중복 판정·저장한다.
-  // null 은 그대로 null — 「비어 있을 수 없습니다」 검증이 기존 문구로 거절하게 둔다.
-  public static String trimTypeName(String type) {
-    return type == null ? null : type.strip();
+  // 도메인·타입·속성·관계 이름의 앞뒤 공백 제거(WD-1679, WD-2070) — 화면 폼은 trim 해 보내지만 API 직접 호출 경로는 아니어서
+  // 공백만 다른 동일 이름이 따로 생겼다. 서비스 진입점에서 이 도우미로 정규화한 뒤 검증·중복 판정·저장한다.
+  // 공백 기준은 TextRules.strip 하나다(NBSP·전각 공백 포함). null 은 그대로 null — 「비어 있을 수 없습니다」 검증이 기존 문구로
+  // 거절하게 둔다.
+  public static String trimName(String name) {
+    return TextRules.strip(name);
+  }
+
+  // 수정 요청의 이름 정규화(WD-2070) — 저장된 이름과 글자까지 같은 값을 다시 보내면 그대로 둔다. 다듬기 전에 저장된 옛
+  // 이름(공백 포함)이 설명만 고치는 저장에서 조용히 바뀌거나, 공백 없는 같은 이름과 중복으로 거절되지 않게 한다.
+  public static String trimNewName(String requested, String current) {
+    return requested != null && requested.equals(current) ? requested : trimName(requested);
   }
 
   // 엔티티 타입명 blank·길이 상한 차단.

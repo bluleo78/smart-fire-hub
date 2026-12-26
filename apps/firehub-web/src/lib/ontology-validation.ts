@@ -32,7 +32,7 @@ export const DATA_TYPES: Array<'text' | 'number' | 'date'> = ['text', 'number', 
 export const RESOLUTIONS: Array<'embedding' | 'exact'> = ['embedding', 'exact'];
 
 // 타입·속성·관계 이름 길이 상한(WD-1187) — 서버 OntologyRules.NAME_MAX_LENGTH 와 짝(수동 동기화).
-// 길이는 앞뒤 공백을 뺀 값의 TS .length 로 센다 — 입력 칸이 trim 한 값을 보내고 서버는 받은 값(= 그 trim 값) 길이를 센다.
+// 길이는 앞뒤 공백을 뺀 값의 TS .length 로 센다 — 입력 칸이 trim 한 값을 보내고, 서버도 앞뒤 공백을 걷은 뒤 길이를 센다(WD-2070).
 export const ONTOLOGY_NAME_MAX_LENGTH = 100;
 
 /**
@@ -63,8 +63,8 @@ export function validatePropertyName(
 ): string | null {
   // blank 검사를 예약어/중복보다 먼저 둔다 — 순서를 지키지 않으면 이름이 빈 속성 2개가 ''끼리
   // 충돌해 "중복된 속성명"으로 오진단된다(#302, 실제 원인은 미입력).
-  // trim은 blank·길이 판정에만 쓴다(WD-1187) — 예약어/중복은 백엔드 OntologyRules.validatePropertyName과 동일하게
-  // raw 문자열로 비교하며, 호출부가 trim한 값을 넘길 책임을 진다.
+  // trim은 blank·길이 판정에만 쓴다(WD-1187) — 예약어/중복은 raw 문자열로 비교한다. 서버는 앞뒤 공백을 걷은 값으로
+  // 비교하므로(WD-2070) 호출부가 trim한 값을 넘길 책임을 진다.
   if (!name.trim()) {
     return '속성명을 입력하세요';
   }

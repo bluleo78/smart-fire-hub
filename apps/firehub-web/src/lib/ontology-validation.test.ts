@@ -64,7 +64,7 @@ describe('validatePropertyName', () => {
     );
   });
 
-  it('예약어/중복 비교는 trim하지 않는다(백엔드와 동일) — 호출부가 trim해서 넘긴다', () => {
+  it('예약어/중복 비교는 trim하지 않는다 — 호출부가 trim해서 넘긴다(서버는 다듬은 값으로 비교, WD-2070)', () => {
     expect(validatePropertyName(' type ', 'Sensor', [])).toBeNull();
   });
 

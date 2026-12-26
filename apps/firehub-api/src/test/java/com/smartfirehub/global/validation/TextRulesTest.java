@@ -1,7 +1,9 @@
 package com.smartfirehub.global.validation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import java.time.Duration;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -22,6 +24,27 @@ class TextRulesTest {
   void strip_removesFullwidthAndNbsp() {
     assertThat(TextRules.strip("\u3000a\u3000")).isEqualTo("a");
     assertThat(TextRules.strip("\u00A0a\u202F")).isEqualTo("a");
+  }
+
+  /** 가운데 긴 공백이 있어도 선형 시간에 끝난다 — 정규식 \s+$ 는 이 입력에서 제곱 시간이 걸린다(WD-2070). */
+  @Test
+  void strip_longInnerSpaceRunIsLinear_WD_2070() {
+    String value = "a" + " ".repeat(200_000) + "b";
+
+    String stripped =
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> TextRules.strip(value));
+
+    assertThat(stripped).isEqualTo(value);
+  }
+
+  /** 공백만이면 "", EDGE_SPACE_CHARS 의 모든 글자를 양끝에서 걷고 안쪽 공백은 둔다(WD-2070). */
+  @Test
+  void strip_edgeCases_WD_2070() {
+    assertThat(TextRules.strip("")).isEmpty();
+    assertThat(TextRules.strip(TextRules.EDGE_SPACE_CHARS)).isEmpty();
+    String inner = "a" + TextRules.EDGE_SPACE_CHARS + "b";
+    assertThat(TextRules.strip(TextRules.EDGE_SPACE_CHARS + inner + TextRules.EDGE_SPACE_CHARS))
+        .isEqualTo(inner);
   }
 
   /** null 은 null(수정의 「변경 없음」), 공백 없는 값은 그대로. */

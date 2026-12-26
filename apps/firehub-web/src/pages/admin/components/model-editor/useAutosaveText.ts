@@ -65,9 +65,9 @@ export interface AutosaveCommitContext {
  * 버전은 "값이 nullable일 때"만 예외로 인정하고, 일반 문자열 비교는 "렌더 중 ref 접근"으로 막는다.
  */
 // trim=true인 필드(타입 이름/속성 이름)는 검증도 전송도 항상 같은 trim된 문자열을 기준으로 한다
-// (Task 4 리뷰 M-1) — 검증 함수(validatePropertyName 등)는 내부에서 trim해 통과시키지만 전송은
-// raw draft였던 예전 구현에서는 "  type  "처럼 공백이 붙은 예약어가 검증은 통과하고(trim 비교)
-// 서버에는 공백 그대로 저장돼(서버도 trim하지 않음) 예약어 검사를 사실상 우회할 수 있었다.
+// (Task 4 리뷰 M-1) — 검증 함수의 예약어/중복 비교는 받은 문자열 그대로라, 전송만 raw draft였던 예전
+// 구현에서는 "  type  "처럼 공백이 붙은 예약어가 검증을 통과해 공백째 저장됐다. 지금은 서버도 앞뒤 공백을
+// 걷지만(WD-2070), 화면의 검증·비교가 서버와 같은 값을 보도록 여기서 걷는다.
 export function useAutosaveText(
   serverValue: string,
   onCommit: (value: string, ctx: AutosaveCommitContext) => unknown,
