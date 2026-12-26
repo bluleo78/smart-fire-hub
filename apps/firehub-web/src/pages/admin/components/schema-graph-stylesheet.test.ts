@@ -39,6 +39,16 @@ describe('SchemaGraph buildStylesheet', () => {
     });
   });
 
+  // WD-2086: 기본 방향의 고리는 제어점 하나가 타입 정왼쪽 56px 이라, 긴 이름 상자 안에 묻혀 선이 그려지지 않는다.
+  it('자기 관계의 고리는 타입 상자 위쪽에 둔다', () => {
+    const stylesheet = buildStylesheet(false) as Array<{ selector: string; style: Record<string, unknown> }>;
+
+    expect(stylesheet.find((rule) => rule.selector === 'edge:loop')?.style).toEqual({
+      'loop-direction': '-30deg',
+      'loop-sweep': '-60deg',
+    });
+  });
+
   // WD-1722: 채우는 중 클래스는 크기를 유지한 채 숨기고(visibility), 맨 끝 — filtered-out 바로 뒤 — 에 둔다.
   it('채우는 중 클래스는 visibility:hidden 이고 filtered-out 규칙 바로 뒤 맨 끝에 있다', () => {
     const stylesheet = buildStylesheet(false) as Array<{ selector: string; style: Record<string, unknown> }>;

@@ -69,6 +69,10 @@ export function buildStylesheet(isDark: boolean, background?: string): cytoscape
         'min-zoomed-font-size': 4,
       },
     },
+    // WD-2086: 자기 관계의 고리는 타입 상자 위쪽에 둔다. cytoscape 는 고리의 두 제어점을 타입 중심에서 56px(1.4 × step 40)에
+    // 두는데, 기본 방향(-45deg, 벌림 -90deg)은 하나가 정왼쪽이라 반폭이 56px 를 넘는 긴 이름 상자 안에 묻혀 선이 그려지지 않는다.
+    // 이 각도면 두 제어점이 (0,-56)·(-48.5,-28) 로 높이가 일정한(한 줄 글자) 상자의 위쪽에 놓여 폭과 무관하다.
+    { selector: 'edge:loop', style: { 'loop-direction': '-30deg', 'loop-sweep': '-60deg' } },
     // WD-1960: 겹치는 관계 이름은 선을 따라(자기 관계는 타입 바깥쪽으로) 옮긴다 — 값은 SchemaGraph 의 arrangeEdgeLabels 가 정하고, 없는 관계는 한가운데 그대로다.
     // 타입 정의는 숫자만 받지만 cytoscape 는 data() 매핑 문자열을 받는다.
     {
