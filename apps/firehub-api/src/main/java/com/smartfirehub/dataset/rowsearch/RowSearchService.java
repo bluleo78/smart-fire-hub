@@ -14,6 +14,7 @@ import com.smartfirehub.embedding.EmbeddingProvider;
 import com.smartfirehub.embedding.EmbeddingProviderFactory;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.util.RankFusion;
+import com.smartfirehub.global.util.WallClockRows;
 import com.smartfirehub.vectorstore.VectorStoreFeatures;
 import com.smartfirehub.vectorstore.VectorStoreUnavailableException;
 import java.util.ArrayList;
@@ -194,7 +195,10 @@ public class RowSearchService {
       Map<String, Object> row = rows.get(f.hit().rowId());
       if (row == null) continue; // 색인 반영 전 삭제된 행
       List<String> matchedBy = f.sources().stream().map(SOURCE_NAMES::get).toList();
-      hits.add(new RowSearchResponse.Hit(f.hit().rowId(), f.score(), matchedBy, row));
+      // AI 가 읽는 값이라 TIMESTAMP 는 오프셋 없는 한국 시간 벽시계로 내보낸다(WD-2066).
+      hits.add(
+          new RowSearchResponse.Hit(
+              f.hit().rowId(), f.score(), matchedBy, WallClockRows.toWallClock(row)));
     }
     return new RowSearchResponse(indexStatus(state, status), degraded, hits);
   }

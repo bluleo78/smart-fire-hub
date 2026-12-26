@@ -1,5 +1,5 @@
 {
-  "_doc": "Tibero 적재 값 변환·바인딩 고정 벡터(WD-77 Task 3). 현행 api 동작의 사진이다: 입력(appType, json) → api JsonResponseParser 가 만드는 Java 값 → TiberoValues.bind 가 PreparedStatement 에 거는 호출. db-executor LoadValues 가 같은 입력에서 같은 호출을 내야 한다(TiberoBindVectorsParityTest). appType 이 null 이면 타입 힌트 없음(원시 값 보존). expected.method 는 PreparedStatement 메서드, arg 는 둘째 인자의 toString, argClass 는 setObject 일 때만(값의 Java 클래스). setNull 의 arg 는 SQL 타입 정수(Types.NULL=0). TIMESTAMP 는 타임존이 없으면 UTC 로 보고, 있으면 UTC 로 환산한다(api JsonResponseParser 기본). 변환 실패 규칙(WD-431): 바꿀 수 없는 값은 api 로컬 모드(JsonResponseParser)가 행·필드·값·타입을 짚는 오류로 스텝을 실패시키고(예전엔 행을 조용히 건너뛰었다), db-executor 는 fail-closed 로 요청 전체를 실패시킨다(expectFailure). 불리언은 true/false/1/0/yes/no 만 받는다(예전엔 그 밖의 값이 거짓). Python 실행기가 원격 적재(Task 6) 전에 값을 먼저 변환하므로 변환 불가 값이 db-executor 에 도달하면 버그다. 빈 문자열은 TEXT·VARCHAR 는 그대로, BOOLEAN 은 세 곳 모두 NULL 이고, INTEGER·DECIMAL·DATE·TIMESTAMP 는 api·Python 실행기가 NULL 로 바꾼다(데이터 임포트와 같은 규칙) — db-executor 에 그대로 오면 실패라 expectFailure 에 둔다(api 쪽 테스트는 빈 문자열이면 NULL 을 확인한다). INTEGER 는 정수 값인 실수 표기(3.0·1e2)를 받고 소수부·64비트 범위 밖은 실패다.",
+  "_doc": "Tibero 적재 값 변환·바인딩 고정 벡터(WD-77 Task 3). 현행 api 동작의 사진이다: 입력(appType, json) → api JsonResponseParser 가 만드는 Java 값 → TiberoValues.bind 가 PreparedStatement 에 거는 호출. db-executor LoadValues 가 같은 입력에서 같은 호출을 내야 한다(TiberoBindVectorsParityTest). appType 이 null 이면 타입 힌트 없음(원시 값 보존). expected.method 는 PreparedStatement 메서드, arg 는 둘째 인자의 toString, argClass 는 setObject 일 때만(값의 Java 클래스). setNull 의 arg 는 SQL 타입 정수(Types.NULL=0). TIMESTAMP 는 타임존이 없으면 적힌 그대로, 있으면 저장 기준(Asia/Seoul) 벽시계로 환산하고, 환산한 연도가 1~9999 밖이면 실패다(WD-2066). 변환 실패 규칙(WD-431): 바꿀 수 없는 값은 api 로컬 모드(JsonResponseParser)가 행·필드·값·타입을 짚는 오류로 스텝을 실패시키고(예전엔 행을 조용히 건너뛰었다), db-executor 는 fail-closed 로 요청 전체를 실패시킨다(expectFailure). 불리언은 true/false/1/0/yes/no 만 받는다(예전엔 그 밖의 값이 거짓). Python 실행기가 원격 적재(Task 6) 전에 값을 먼저 변환하므로 변환 불가 값이 db-executor 에 도달하면 버그다. 빈 문자열은 TEXT·VARCHAR 는 그대로, BOOLEAN 은 세 곳 모두 NULL 이고, INTEGER·DECIMAL·DATE·TIMESTAMP 는 api·Python 실행기가 NULL 로 바꾼다(데이터 임포트와 같은 규칙) — db-executor 에 그대로 오면 실패라 expectFailure 에 둔다(api 쪽 테스트는 빈 문자열이면 NULL 을 확인한다). INTEGER 는 정수 값인 실수 표기(3.0·1e2)를 받고 소수부·64비트 범위 밖은 실패다.",
   "bindings": [
     {"name": "불리언 true", "appType": "BOOLEAN", "json": true, "expected": {"method": "setInt", "arg": "1"}},
     {"name": "불리언 false", "appType": "BOOLEAN", "json": false, "expected": {"method": "setInt", "arg": "0"}},
@@ -17,10 +17,10 @@
     {"name": "소수 정밀 문자열", "appType": "DECIMAL", "json": "12345678901234567890.123456", "expected": {"method": "setObject", "arg": "12345678901234567890.123456", "argClass": "java.math.BigDecimal"}},
     {"name": "날짜", "appType": "DATE", "json": "2024-03-05", "expected": {"method": "setDate", "arg": "2024-03-05"}},
     {"name": "일시 타임존 없음", "appType": "TIMESTAMP", "json": "2024-03-05T01:02:03", "expected": {"method": "setTimestamp", "arg": "2024-03-05 01:02:03.0"}},
-    {"name": "일시 +09:00 은 UTC 로 환산", "appType": "TIMESTAMP", "json": "2024-03-05T10:02:03+09:00", "expected": {"method": "setTimestamp", "arg": "2024-03-05 01:02:03.0"}},
-    {"name": "일시 Z", "appType": "TIMESTAMP", "json": "2024-03-05T01:02:03Z", "expected": {"method": "setTimestamp", "arg": "2024-03-05 01:02:03.0"}},
+    {"name": "일시 +09:00 은 KST 벽시계 그대로", "appType": "TIMESTAMP", "json": "2024-03-05T10:02:03+09:00", "expected": {"method": "setTimestamp", "arg": "2024-03-05 10:02:03.0"}},
+    {"name": "일시 Z", "appType": "TIMESTAMP", "json": "2024-03-05T01:02:03Z", "expected": {"method": "setTimestamp", "arg": "2024-03-05 10:02:03.0"}},
     {"name": "일시 마이크로초", "appType": "TIMESTAMP", "json": "2024-03-05T01:02:03.123456", "expected": {"method": "setTimestamp", "arg": "2024-03-05 01:02:03.123456"}},
-    {"name": "일시 날짜 경계를 넘는 환산", "appType": "TIMESTAMP", "json": "2024-03-05T02:30:00+09:00", "expected": {"method": "setTimestamp", "arg": "2024-03-04 17:30:00.0"}},
+    {"name": "일시 날짜 경계를 넘는 환산", "appType": "TIMESTAMP", "json": "2024-03-04T15:30:00Z", "expected": {"method": "setTimestamp", "arg": "2024-03-05 00:30:00.0"}},
     {"name": "텍스트", "appType": "TEXT", "json": "hello", "expected": {"method": "setObject", "arg": "hello", "argClass": "java.lang.String"}},
     {"name": "텍스트 빈 문자열은 그대로", "appType": "TEXT", "json": "", "expected": {"method": "setObject", "arg": "", "argClass": "java.lang.String"}},
     {"name": "텍스트 숫자는 문자열로", "appType": "VARCHAR", "json": 123, "expected": {"method": "setObject", "arg": "123", "argClass": "java.lang.String"}},
@@ -41,6 +41,7 @@
   "_expectFailure": "db-executor LoadValues 가 InvalidValue 로 요청 전체를 실패시키는 입력. api 로컬 모드는 빈 문자열이 아니면 스텝을 실패시키고(ApiCallException), 빈 문자열이면 NULL 로 둔다(위 _doc, WD-431).",
   "expectFailure": [
     {"name": "정수 문자열 아님", "appType": "INTEGER", "json": "abc"},
+    {"name": "일시 KST 환산 연도가 10000년", "appType": "TIMESTAMP", "json": "9999-12-31T23:59:59Z"},
     {"name": "정수 빈 문자열", "appType": "INTEGER", "json": ""},
     {"name": "소수 형식 오류", "appType": "DECIMAL", "json": "1,2x"},
     {"name": "소수 빈 문자열", "appType": "DECIMAL", "json": ""},

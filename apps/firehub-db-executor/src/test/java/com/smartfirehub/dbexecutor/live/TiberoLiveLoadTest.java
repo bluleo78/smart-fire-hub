@@ -146,7 +146,7 @@ class TiberoLiveLoadTest {
     row.put("name", name);
     row.put("flag", i % 2 == 0);
     row.put("d", "2024-03-05");
-    // +09:00 은 UTC 로 환산돼 01:02:03 으로 저장된다.
+    // +09:00 은 저장 기준(KST 벽시계)이라 10:02:03 으로 저장된다(WD-2066).
     row.put("ts", "2024-03-05T10:02:03+09:00");
     return row;
   }
@@ -186,7 +186,7 @@ class TiberoLiveLoadTest {
       assertThat(rs.getString(2)).isEqualTo("n2");
       assertThat(rs.getInt(3)).isEqualTo(1);
       assertThat(rs.getString(4)).isEqualTo("2024-03-05");
-      assertThat(rs.getString(5)).isEqualTo("2024-03-05 01:02:03");
+      assertThat(rs.getString(5)).isEqualTo("2024-03-05 10:02:03");
       // 스테이징의 _SEQ 는 입력 순번(기준값 0 + 행 번호) — id_key=2 는 세 번째 행이다.
       assertThat(rs.getLong(6)).isEqualTo(3);
     }
@@ -309,7 +309,7 @@ class TiberoLiveLoadTest {
       assertThat(rs.getString(3)).isEqualTo("alpha");
       assertThat(rs.getInt(4)).isEqualTo(1);
       assertThat(rs.getString(5)).isEqualTo("2024-03-05");
-      assertThat(rs.getString(6)).isEqualTo("2024-03-05 01:02:03");
+      assertThat(rs.getString(6)).isEqualTo("2024-03-05 10:02:03");
       // 둘째 행: 빈 값은 None → NULL(빈 문자열 TEXT 는 Tibero 에서 NULL 로 저장된다), BOOLEAN "no" 는 거짓(0).
       assertThat(rs.next()).isTrue();
       assertThat(rs.getLong(1)).isEqualTo(2);

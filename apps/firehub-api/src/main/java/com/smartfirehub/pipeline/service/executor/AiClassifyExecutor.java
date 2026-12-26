@@ -8,6 +8,7 @@ import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.global.json.JsonConversions;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.global.util.WallClockRows;
 import com.smartfirehub.pipeline.dto.AiClassifyConfig;
 import com.smartfirehub.pipeline.dto.PipelineStepResponse;
 import com.smartfirehub.pipeline.exception.PipelineExecutionCancelledException;
@@ -623,12 +624,13 @@ public class AiClassifyExecutor {
     List<Map<String, Object>> results = new ArrayList<>(cacheHits);
 
     if (!cacheMissRows.isEmpty()) {
-      // Strip internal tracking keys before sending to AI agent
+      // 내부 추적 키를 빼고, TIMESTAMP 는 오프셋 없는 한국 시간 벽시계로 보낸다(WD-2066). 캐시 해시는 위에서 바꾸기 전 행으로
+      // 이미 만들었으므로 기존 캐시 키가 그대로다.
       List<Map<String, Object>> requestRows =
           cacheMissRows.stream()
               .map(
                   r -> {
-                    Map<String, Object> clean = new HashMap<>(r);
+                    Map<String, Object> clean = WallClockRows.toWallClock(r);
                     clean.remove("_rowHash");
                     return clean;
                   })

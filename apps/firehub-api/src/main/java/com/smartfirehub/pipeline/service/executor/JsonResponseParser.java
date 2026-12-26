@@ -5,12 +5,14 @@ import com.jayway.jsonpath.InvalidPathException;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.JsonPathException;
 import com.jayway.jsonpath.PathNotFoundException;
+import com.smartfirehub.global.util.StorageTimeZone;
 import com.smartfirehub.pipeline.service.ValueConversion;
 import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -19,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -143,8 +146,8 @@ public class JsonResponseParser {
   }
 
   /**
-   * dataPath 위치의 원본 항목을 {@link #parseAndMap} 과 같은 순서·개수로 돌려준다(WD-1008 미리보기용) — 매핑 결과 행 i 가 항목 i 에서 왔음을
-   * 알아, 객체·배열이던 칸이 문자열로 바뀐 경우를 찾는 데 쓴다. 객체가 아닌 항목도 그대로 포함한다.
+   * dataPath 위치의 원본 항목을 {@link #parseAndMap} 과 같은 순서·개수로 돌려준다(WD-1008 미리보기용) — 매핑 결과 행 i 가 항목 i 에서
+   * 왔음을 알아, 객체·배열이던 칸이 문자열로 바뀐 경우를 찾는 데 쓴다. 객체가 아닌 항목도 그대로 포함한다.
    */
   public List<?> parseItems(String json, String dataPath) {
     return extractItems(json, dataPath);
@@ -155,7 +158,10 @@ public class JsonResponseParser {
     resolve(mappings, null);
   }
 
-  /** 필드 매핑 하나를 행 루프 전에 푼 결과 — 대문자 타입(없으면 null), 날짜 형식(없으면 null), 원본 시간대. */
+  /**
+   * 필드 매핑 하나를 행 루프 전에 푼 결과 — 대문자 타입(없으면 null), 날짜 형식(없으면 null), 원본 시간대(TIMESTAMP 에 지정했을 때만, 없으면
+   * null).
+   */
   private record ResolvedMapping(
       ApiCallConfig.FieldMapping mapping,
       String upperType,
@@ -174,7 +180,7 @@ public class JsonResponseParser {
       String upper = type == null ? null : type.toUpperCase(Locale.ROOT);
       boolean temporal = "DATE".equals(upper) || "TIMESTAMP".equals(upper);
       DateTimeFormatter formatter = temporal ? formatter(mapping) : null;
-      ZoneId zone = "TIMESTAMP".equals(upper) ? sourceZone(mapping) : UTC;
+      ZoneId zone = "TIMESTAMP".equals(upper) ? sourceZone(mapping) : null;
       out.add(new ResolvedMapping(mapping, upper, formatter, zone));
     }
     return out;
@@ -271,11 +277,24 @@ public class JsonResponseParser {
     }
   }
 
-  /** 필드 매핑의 원본 시간대(없으면 UTC). 잘못된 시간대는 설정 오류로 알린다(WD-431). */
+  /**
+   * 날짜 형식 끝에 글자로 적은 UTC 표기 — {@code 'Z'}·{@code 'GMT'}·{@code 'UTC'}·{@code +00:00}(+·숫자·콜론은 따옴표
+   * 없이도 글자다).
+   */
+  private static final Pattern TRAILING_UTC_LITERAL =
+      Pattern.compile("(?:'\\s*(?:Z|GMT|UTC)'|'?\\+00:?00'?)\\s*$");
+
+  /**
+   * 필드 매핑의 원본 시간대(없으면 null — 시간대 없는 값을 적힌 그대로 저장한다, WD-2066). 잘못된 시간대는 설정 오류로 알린다(WD-431).
+   *
+   * <p>날짜 형식이 글자로 적은 UTC 표기({@link #TRAILING_UTC_LITERAL})로 끝나면 파서는 시간대를 읽지 못하지만 값에는 UTC 표기가 붙어 있다.
+   * 원본 시간대를 따로 정하지 않았으면 UTC 로 읽어, 형식 없이 받은 {@code …Z} 와 같은 값이 되게 한다.
+   */
   private static ZoneId sourceZone(ApiCallConfig.FieldMapping mapping) {
     String tzStr = mapping.sourceTimezone();
     if (tzStr == null || tzStr.isBlank()) {
-      return UTC;
+      String fmt = mapping.dateFormat();
+      return fmt != null && TRAILING_UTC_LITERAL.matcher(fmt).find() ? ZoneOffset.UTC : null;
     }
     try {
       return ZoneId.of(tzStr);
@@ -285,8 +304,6 @@ public class JsonResponseParser {
     }
   }
 
-  private static final ZoneId UTC = ZoneId.of("UTC");
-
   private LocalDate toLocalDate(Object value, ResolvedMapping rm) {
     String s = value.toString();
     LocalDate date =
@@ -294,12 +311,16 @@ public class JsonResponseParser {
     return ValueConversion.requireStorableYear(date);
   }
 
+  /**
+   * TIMESTAMP 값을 저장값(시간대 없는 Asia/Seoul 벽시계, WD-2066)으로 바꾼다. 시간대가 붙었거나 매핑에 원본 시간대가 있으면 KST 로 환산하고, 둘
+   * 다 없으면 적힌 그대로다.
+   */
   private LocalDateTime toLocalDateTime(Object value, ResolvedMapping rm) {
     String s = value.toString();
     DateTimeFormatter formatter = rm.formatter();
     ZonedDateTime zoned = null;
 
-    // 시간대가 든 값(ZonedDateTime)으로 먼저 읽고, 아니면 원본 시간대의 LocalDateTime 으로 읽는다.
+    // 시간대가 든 값(ZonedDateTime)으로 먼저 읽고, 아니면 LocalDateTime 으로 읽는다.
     // 연도 확인은 이 try 밖에서 한다 — 안에서 던지면 삼켜져 시간대를 무시한 파싱으로 떨어진다(WD-2003).
     try {
       zoned = formatter != null ? ZonedDateTime.parse(s, formatter) : ZonedDateTime.parse(s);
@@ -307,17 +328,23 @@ public class JsonResponseParser {
       // Fall through to LocalDateTime parse
     }
     if (zoned == null) {
-      LocalDateTime ldt =
+      LocalDateTime written =
           formatter != null ? LocalDateTime.parse(s, formatter) : LocalDateTime.parse(s);
-      zoned = ZonedDateTime.of(ldt, rm.zone());
+      if (rm.zone() == null) {
+        return toStorable(written);
+      }
+      zoned = ZonedDateTime.of(written, rm.zone());
     }
-    // 적은 값의 연도와 UTC 로 바꾼 뒤(저장값)의 연도를 각각 확인한다(WD-2003).
+    // 적은 값의 연도와 KST 로 바꾼 뒤(저장값)의 연도를 각각 확인한다(WD-2003).
     ValueConversion.requireStorableYear(zoned);
-    LocalDateTime utc =
-        ValueConversion.requireStorableYear(zoned.withZoneSameInstant(UTC).toLocalDateTime());
+    return toStorable(StorageTimeZone.toStored(zoned));
+  }
+
+  /** 저장값의 연도를 확인하고 마이크로초 아래를 버린다. */
+  private static LocalDateTime toStorable(LocalDateTime value) {
     // DB 는 마이크로초까지만 담고 그 아래는 반올림한다 — 9999-12-31T23:59:59.9999999 가 확인을 통과한 뒤 10000년으로 저장되지 않게
     // 여기서 버린다. Python 출력 적재와 실행기도 6자리로 자른다(WD-2003).
-    return utc.truncatedTo(ChronoUnit.MICROS);
+    return ValueConversion.requireStorableYear(value).truncatedTo(ChronoUnit.MICROS);
   }
 
   /**
@@ -344,9 +371,9 @@ public class JsonResponseParser {
   /**
    * Reads a single value from JSON at the given path.
    *
-   * <p>WD-1002: 경로를 못 찾은 경우뿐 아니라 경로 문법 오류(InvalidPathException)·평가 오류(JsonPathException)도 ApiCallException 으로 감싼다.
-   * 호출처(totalPath)가 Python 실행기의 _read_path_safe 와 똑같이 두 경우 모두 "부분/빈 페이지 멈춤"으로 되돌아가게 하기 위해서다.
-   * totalPath 는 전체 건수 힌트라 못 읽으면 빈 페이지나 페이지 크기보다 적은 페이지에서 멈춘다 — 서버가 페이지 크기보다 적게
+   * <p>WD-1002: 경로를 못 찾은 경우뿐 아니라 경로 문법 오류(InvalidPathException)·평가 오류(JsonPathException)도
+   * ApiCallException 으로 감싼다. 호출처(totalPath)가 Python 실행기의 _read_path_safe 와 똑같이 두 경우 모두 "부분/빈 페이지
+   * 멈춤"으로 되돌아가게 하기 위해서다. totalPath 는 전체 건수 힌트라 못 읽으면 빈 페이지나 페이지 크기보다 적은 페이지에서 멈춘다 — 서버가 페이지 크기보다 적게
    * 주는 API 면 일부만 받을 수 있어, 호출처가 실행 로그에 [WARN] 을 남긴다.
    *
    * @throws ApiCallException 경로가 없거나, 문법이 틀렸거나, 평가 중 오류(예: 숫자에 집계 함수)가 날 때

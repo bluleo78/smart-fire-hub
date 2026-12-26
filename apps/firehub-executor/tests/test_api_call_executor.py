@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, NamedTuple, Optional
@@ -469,11 +470,44 @@ def test_convert_timestamp_iso():
     assert result.year == 2024
 
 
-def test_convert_timestamp_with_timezone_to_utc():
+def test_convert_timestamp_with_source_timezone_to_seoul():
     fm = _fm("f", "c", "TIMESTAMP", source_timezone="America/New_York")
     result = _conv("2024-03-15T10:30:00", fm)
     assert isinstance(result, datetime)
-    assert result.tzinfo is None  # stripped after UTC conversion
+    assert result == datetime(2024, 3, 15, 23, 30)  # 뉴욕(-04:00) → 서울(+09:00), 시간대 없이
+
+
+@pytest.mark.parametrize(
+    "raw, fmt, source_timezone, expected",
+    [
+        # %Z 로 읽은 GMT·UTC 는 시간대가 붙은 값이다 — 원본 시간대 설정보다 값에 적힌 시간대가 먼저다(Java zzz 와 같다)
+        ("Sat, 26 Dec 2026 00:00:00 GMT", "%a, %d %b %Y %H:%M:%S %Z", None, datetime(2026, 12, 26, 9, 0)),
+        ("2026-12-26 00:00:00 UTC", "%Y-%m-%d %H:%M:%S %Z", "Asia/Seoul", datetime(2026, 12, 26, 9, 0)),
+        # 형식 끝에 글자로 적은 Z·GMT·+00:00 은 UTC 표기다. 원본 시간대를 정했으면 그 설정을 따른다
+        ("2026-12-26T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ", None, datetime(2026, 12, 26, 9, 0)),
+        ("2026-12-26T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ", "Asia/Seoul", datetime(2026, 12, 26, 0, 0)),
+        ("Sat, 26 Dec 2026 00:00:00 GMT", "%a, %d %b %Y %H:%M:%S GMT", None, datetime(2026, 12, 26, 9, 0)),
+        ("2026-12-26T00:00:00+00:00", "%Y-%m-%dT%H:%M:%S+00:00", None, datetime(2026, 12, 26, 9, 0)),
+        ("2026-12-26T09:00:00+09:00", "%Y-%m-%dT%H:%M:%S%z", None, datetime(2026, 12, 26, 9, 0)),
+        ("26/12/2026 09:00", "%d/%m/%Y %H:%M", None, datetime(2026, 12, 26, 9, 0)),
+    ],
+)
+def test_convert_timestamp_with_date_format_zone(raw, fmt, source_timezone, expected):
+    # WD-2066: 날짜 형식을 정한 매핑도 값에 붙은 시간대를 읽어 한국 시간으로 바꾼다
+    assert _conv(raw, _fm("f", "c", "TIMESTAMP", date_format=fmt, source_timezone=source_timezone)) == expected
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="tzset 없는 플랫폼")
+def test_convert_timestamp_rejects_local_zone_name(monkeypatch):
+    # %Z 는 프로세스 시간대 이름(KST)도 받지만, 실행 환경마다 결과가 달라지지 않게 늘 변환 실패다(WD-2066)
+    monkeypatch.setenv("TZ", "Asia/Seoul")
+    time.tzset()
+    try:
+        with pytest.raises(ConversionFailed):
+            _conv("2026-12-26 09:00:00 KST", _fm("f", "c", "TIMESTAMP", date_format="%Y-%m-%d %H:%M:%S %Z"))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_convert_geometry():
@@ -2141,7 +2175,7 @@ def test_redirect_to_noncanonical_ipv4_not_followed():
     assert client.request.call_count == 1
 
 
-# WD-2003: UTC 로 바꾼 뒤 연도가 1~9999 밖이거나 적은 연도가 0 이면 변환 실패
+# WD-2003/2066: KST 로 바꾼 뒤 연도가 1~9999 밖이거나 적은 연도가 0 이면 변환 실패
 @pytest.mark.parametrize(
     "raw,dtype",
     [
@@ -2155,7 +2189,7 @@ def test_convert_value_outside_year_range_fails(raw, dtype):
         _conv(raw, _fm("d", "d", dtype))
 
 
-# WD-2003: 경계 연도(1·9999)는 그대로 받는다
+# WD-2003: 경계 연도(1·9999)의 시간대 없는 값은 그대로 받는다
 @pytest.mark.parametrize("raw", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
 def test_convert_value_boundary_years_pass(raw):
-    assert _conv(raw + "Z", _fm("d", "d", "TIMESTAMP")).isoformat() == raw
+    assert _conv(raw, _fm("d", "d", "TIMESTAMP")).isoformat() == raw

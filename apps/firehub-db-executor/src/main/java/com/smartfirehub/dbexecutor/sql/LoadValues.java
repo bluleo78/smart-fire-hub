@@ -5,9 +5,10 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Locale;
@@ -19,8 +20,8 @@ import java.util.Locale;
  * <ol>
  *   <li>{@link #coerce}: JSON 값 + 앱 타입 → Java 값. api {@code JsonResponseParser#convertValue} 와 같다 —
  *       INTEGER→Long, DECIMAL→BigDecimal, BOOLEAN→true/false/1/0/yes/no, DATE→LocalDate,
- *       TIMESTAMP→UTC 기준 LocalDateTime(타임존이 있으면 UTC 로 환산, 없으면 UTC 로 간주), TEXT·VARCHAR→문자열. 타입이 없거나
- *       모르면 원시 값을 보존한다.
+ *       TIMESTAMP→저장 기준(Asia/Seoul 벽시계) LocalDateTime(타임존이 있으면 KST 로 환산, 없으면 적힌 그대로 — WD-2066),
+ *       TEXT·VARCHAR→문자열. 타입이 없거나 모르면 원시 값을 보존한다.
  *   <li>{@link #bind}: Java 값 → PreparedStatement. api {@code TiberoValues#bind} 와 같다 — null→{@code
  *       setNull(NULL)}, Boolean→1/0, LocalDate→setDate, LocalDateTime→setTimestamp, 그 외 setObject.
  * </ol>
@@ -30,6 +31,12 @@ import java.util.Locale;
  * 보내므로 여기서 실패하면 버그이며, 공유 벡터의 {@code expectFailure} 가 고정한다.
  */
 public final class LoadValues {
+
+  /**
+   * 데이터셋 TIMESTAMP(시간대 없음) 컬럼의 저장 기준 시간대(WD-2066) — api {@code StorageTimeZone#ZONE} 과 같아야 한다. 모듈이
+   * 달라 여기 따로 둔다. JVM·DB 세션 시간대에 기대지 않는다.
+   */
+  private static final ZoneId STORAGE_ZONE = ZoneId.of("Asia/Seoul");
 
   private LoadValues() {}
 
@@ -70,11 +77,11 @@ public final class LoadValues {
                 ? raw
                 : (raw instanceof String s && s.isBlank() ? null : toBoolean(raw));
         case "DATE" -> LocalDate.parse(raw.toString());
-        case "TIMESTAMP" -> toUtcLocalDateTime(raw.toString());
+        case "TIMESTAMP" -> toStorageLocalDateTime(raw.toString());
         case "GEOMETRY" -> raw instanceof String ? raw : raw.toString();
         default -> raw;
       };
-    } catch (NumberFormatException | ArithmeticException | DateTimeParseException e) {
+    } catch (NumberFormatException | ArithmeticException | DateTimeException e) {
       throw new InvalidValue(appType);
     }
   }
@@ -114,14 +121,34 @@ public final class LoadValues {
     };
   }
 
-  /** 타임존이 있으면 UTC 로 환산하고, 없으면 UTC 로 간주한다(api JsonResponseParser 기본). */
-  private static LocalDateTime toUtcLocalDateTime(String s) {
+  /**
+   * 타임존이 있으면 저장 기준(KST 벽시계)으로 환산하고, 없으면 적힌 그대로다(api JsonResponseParser 와 같다). 적힌 연도나 환산한 연도가 1~9999
+   * 밖이면 {@link DateTimeException} — 호출자가 값 변환 실패로 바꾼다.
+   */
+  private static LocalDateTime toStorageLocalDateTime(String s) {
+    ZonedDateTime zoned = null;
     try {
-      return ZonedDateTime.parse(s).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+      zoned = ZonedDateTime.parse(s);
     } catch (DateTimeParseException ignored) {
       // 타임존이 없는 ISO 일시 — 아래에서 그대로 읽는다.
     }
-    return LocalDateTime.parse(s);
+    if (zoned == null) {
+      LocalDateTime written = LocalDateTime.parse(s);
+      requireStorableYear(written.getYear());
+      return written;
+    }
+    // 연도 확인은 위 try 밖에서 한다 — 안에서 던지면 삼켜져 시간대를 무시한 파싱으로 떨어진다.
+    requireStorableYear(zoned.getYear());
+    LocalDateTime stored = zoned.withZoneSameInstant(STORAGE_ZONE).toLocalDateTime();
+    requireStorableYear(stored.getYear());
+    return stored;
+  }
+
+  /** 저장할 수 있는 연도(1~9999)인지 확인한다. */
+  private static void requireStorableYear(int year) {
+    if (year < 1 || year > 9999) {
+      throw new DateTimeException("Year out of storable range");
+    }
   }
 
   /** Java 값 타입에 맞춰 파라미터를 바인딩한다(api {@code TiberoValues#bind} 와 같다). null 은 {@code Types.NULL}. */

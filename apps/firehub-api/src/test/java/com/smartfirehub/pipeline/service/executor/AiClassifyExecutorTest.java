@@ -25,6 +25,7 @@ import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.dataset.service.DataTableRowService;
 import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.global.util.AppJsonWebClients;
 import com.smartfirehub.pipeline.dto.AiClassifyConfig;
 import com.smartfirehub.pipeline.dto.AiClassifyConfig.OutputColumn;
 import com.smartfirehub.pipeline.dto.PipelineStepResponse;
@@ -37,6 +38,7 @@ import com.smartfirehub.support.PassThroughWriteLock;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -1771,5 +1773,49 @@ class AiClassifyExecutorTest {
     assertThat(System.currentTimeMillis() - start).isLessThan(1_500);
     // 첫 호출 1회 — 재시도는 나가지 않았다.
     verify(aiAgentClient, times(1)).classify(any(), any(), anyLong());
+  }
+
+  /**
+   * WD-2066: AI 에 보내는 행의 TIMESTAMP 는 오프셋 없는 벽시계이고, 캐시 키는 바꾸기 전(Timestamp) 값으로 만든다 — 그래야 기존 캐시가 그대로
+   * 맞는다.
+   */
+  @Test
+  void execute_sendsTimestampsAsWallClock_keepingCacheKeyOfOriginalRow() {
+    when(datasetRepository.findTableNameById(200L)).thenReturn(Optional.of("output_table"));
+    when(datasetRepository.findTableNameById(1L)).thenReturn(Optional.of("input_table"));
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("id", 1L);
+    row.put("text", Timestamp.valueOf("2026-12-26 09:00:00"));
+    when(dataTableRowService.countRows("input_table")).thenReturn(1L);
+    when(dataTableRowService.queryData(eq("input_table"), anyList(), any(), anyInt(), anyInt()))
+        .thenReturn(List.of(row));
+    stubCacheMiss();
+    when(aiAgentClient.classify(any(), any(), anyLong()))
+        .thenReturn(
+            new AiAgentClient.ClassifyResponse(
+                List.of(
+                    new AiAgentClient.ClassifyRowResult(
+                        Map.of("source_id", 1, "category", "a", "score", 1))),
+                1,
+                "test-model"));
+
+    executor.execute(buildStep("APPEND", List.of(1L)), 100L, 1L);
+
+    ArgumentCaptor<AiAgentClient.ClassifyRequest> request =
+        ArgumentCaptor.forClass(AiAgentClient.ClassifyRequest.class);
+    verify(aiAgentClient).classify(request.capture(), any(), anyLong());
+    Map<String, Object> sent = request.getValue().rows().get(0);
+    assertThat(sent.get("text")).isEqualTo(LocalDateTime.of(2026, 12, 26, 9, 0));
+    assertThat(sent).doesNotContainKey("_rowHash");
+    // ai-agent 로 실제 나가는 요청을 쓰는 매퍼(앱 매퍼와 같은 설정)로 확인한다.
+    assertThat(AppJsonWebClients.sharedMapper().writeValueAsString(sent))
+        .contains("\"2026-12-26T09:00:00\"")
+        .doesNotContain("+00:00");
+
+    ArgumentCaptor<String> rowHash = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<String> promptHash = ArgumentCaptor.forClass(String.class);
+    verify(cacheRepository).findResultJson(rowHash.capture(), promptHash.capture(), any());
+    assertThat(rowHash.getValue())
+        .isEqualTo(AiClassifyExecutor.rowContentHash(row, promptHash.getValue()));
   }
 }

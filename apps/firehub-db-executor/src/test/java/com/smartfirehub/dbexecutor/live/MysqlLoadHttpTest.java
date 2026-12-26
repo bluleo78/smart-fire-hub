@@ -161,7 +161,7 @@ class MysqlLoadHttpTest {
     row.put("name", name);
     row.put("flag", i % 2 == 0);
     row.put("d", "2024-03-05");
-    // +09:00 은 UTC 로 환산돼 01:02:03 으로 저장된다(JVM 이 Asia/Seoul 이어도 밀리지 않는다).
+    // +09:00 은 저장 기준(KST 벽시계)이라 10:02:03 으로 저장된다(JVM 시간대와 무관, WD-2066).
     row.put("ts", "2024-03-05T10:02:03+09:00");
     return row;
   }
@@ -239,7 +239,7 @@ class MysqlLoadHttpTest {
     assertThat(got.get(1)).isEqualTo("n2");
     assertThat(got.get(2)).isEqualTo("1");
     assertThat(got.get(3)).isEqualTo("2024-03-05");
-    assertThat(got.get(4)).isEqualTo("2024-03-05 01:02:03");
+    assertThat(got.get(4)).isEqualTo("2024-03-05 10:02:03");
     // _seq 는 AUTO_INCREMENT — 배치가 입력 순서대로 들어가므로 id_key=2 는 세 번째 행이다.
     assertThat(got.get(5)).isEqualTo("3");
   }
@@ -436,7 +436,7 @@ class MysqlLoadHttpTest {
                 + STG
                 + "` ORDER BY _seq");
     assertThat(got.get(0))
-        .containsExactly("7", "12.500000", "alpha", "1", "2024-03-05", "2024-03-05 01:02:03");
+        .containsExactly("7", "12.500000", "alpha", "1", "2024-03-05", "2024-03-05 10:02:03");
     // 둘째 행: 빈 값은 None → NULL. MySQL 은 빈 문자열 TEXT 를 NULL 로 바꾸지 않고 그대로 둔다.
     assertThat(got.get(1)).containsExactly("2", null, "", "0", null, null);
     // 셋째 행: null·NaN 은 전부 NULL.

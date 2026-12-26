@@ -8,7 +8,7 @@
     {"id_key": null, "amount": "NaN", "name": null, "flag": null, "d": null, "ts": null}
   ],
   "wire": [
-    {"id_key": 7, "amount": "12.5", "name": "alpha", "flag": true, "d": "2024-03-05", "ts": "2024-03-05T10:02:03+09:00"},
+    {"id_key": 7, "amount": "12.5", "name": "alpha", "flag": true, "d": "2024-03-05", "ts": "2024-03-05T10:02:03"},
     {"id_key": 2, "amount": null, "name": "", "flag": false, "d": null, "ts": null},
     {"id_key": null, "amount": null, "name": null, "flag": null, "d": null, "ts": null}
   ]

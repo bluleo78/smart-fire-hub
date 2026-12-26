@@ -172,7 +172,7 @@ def test_column_type_names_are_normalised_for_db_executor():
     types = {"a": "FLOAT", "b": "DATETIME", "c": "STRING"}
     loader.load(7, STAGING, _converted([{"a": "1.5", "b": "2024-03-05T01:02:03Z", "c": 1}], types), types)
     assert captured["body"]["column_type_map"] == {"a": "DECIMAL", "b": "TIMESTAMP", "c": "TEXT"}
-    assert captured["body"]["rows"] == [{"a": "1.5", "b": "2024-03-05T01:02:03+00:00", "c": "1"}]
+    assert captured["body"]["rows"] == [{"a": "1.5", "b": "2024-03-05T10:02:03", "c": "1"}]
 
 
 # ---------------------------------------------------------------------------

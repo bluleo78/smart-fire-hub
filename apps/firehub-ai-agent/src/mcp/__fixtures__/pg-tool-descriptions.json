@@ -639,7 +639,7 @@
                     }
                   },
                   "sourceTimezone": {
-                    "description": "소스 타임존",
+                    "description": "시간대 없는 값을 읽을 원본 시간대(예: UTC). 저장은 한국 시간",
                     "type": "string"
                   },
                   "pagination": {
@@ -2791,7 +2791,7 @@
                 "type": "string"
               },
               "sourceTimezone": {
-                "description": "소스 타임존(선택)",
+                "description": "(선택) 시간대 없는 값을 읽을 원본 시간대(예: UTC). 저장은 한국 시간",
                 "type": "string"
               }
             },

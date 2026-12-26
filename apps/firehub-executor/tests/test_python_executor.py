@@ -950,7 +950,6 @@ def test_run_dir_removal_failure_is_logged_not_raised(caplog):
 # ===========================================================================
 import json as _json
 import os
-from datetime import datetime as _dt, timezone as _tz
 
 import httpx as _httpx
 
@@ -1287,12 +1286,10 @@ def test_tibero_unexpected_error_traceback_is_redacted():
     assert "boom" in result.output and SCRIPT_TOKEN not in result.output
 
 
-def test_tibero_kst_aware_datetime_lands_as_same_instant():
-    """D2: 스크립트가 KST 오프셋 시각을 내도 db-executor 에는 같은 순간으로 간다.
+def test_tibero_aware_datetime_is_sent_as_seoul_wall_clock():
+    """WD-2066: 스크립트가 낸 오프셋·Z 시각은 저장 기준(Asia/Seoul 벽시계, 시간대 없음)으로 db-executor 에 간다.
 
-    규약: 오프셋이 있는 시각은 오프셋을 단 ISO 로 보낸다 — db-executor LoadValues 가 UTC 로 환산해 저장한다(공용 벡터
-    python-remote-load-wire.json 이 이미 +09:00 → 01:02:03 UTC 를 양쪽에서 고정). 오프셋 없는 시각은 api_call 의 UTC-naive
-    규약대로 UTC 로 읽힌다.
+    시간대 없는 값은 적힌 그대로다 — db-executor LoadValues 도 그대로 저장한다.
     """
     captured = []
 
@@ -1302,21 +1299,18 @@ def test_tibero_kst_aware_datetime_lands_as_same_instant():
 
     settings = make_tibero_settings()
     loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)), backend="TIBERO")
-    stdout = _json.dumps([{"ts": "2026-10-24T09:30:00+09:00", "naive": "2026-10-24T00:30:00"}])
+    stdout = _json.dumps([{"kst": "2026-10-24T09:30:00+09:00", "utc": "2026-10-24T00:30:00Z",
+                           "naive": "2026-10-24T09:30:00"}])
     result, _, _ = _run_tibero(
         settings,
         stdout=stdout,
         output_table=STG,
-        column_type_map={"ts": "TIMESTAMP", "naive": "TIMESTAMP"},
+        column_type_map={"kst": "TIMESTAMP", "utc": "TIMESTAMP", "naive": "TIMESTAMP"},
         loader=loader,
     )
     assert result.success is True and result.rows_loaded == 1
     (row,) = captured[0]["rows"]
-    sent = _dt.fromisoformat(row["ts"])
-    assert sent.utcoffset() is not None  # 오프셋을 잃지 않는다(잃으면 09:30 이 UTC 로 읽혀 9시간 밀린다)
-    assert sent.astimezone(_tz.utc) == _dt(2026, 10, 24, 0, 30, tzinfo=_tz.utc)
-    # 오프셋 없는 값은 UTC 벽시계 그대로 — 위 KST 값과 같은 순간이다.
-    assert _dt.fromisoformat(row["naive"]).replace(tzinfo=_tz.utc) == sent.astimezone(_tz.utc)
+    assert row == {"kst": "2026-10-24T09:30:00", "utc": "2026-10-24T09:30:00", "naive": "2026-10-24T09:30:00"}
 
 
 @pytest.mark.parametrize(
@@ -1444,9 +1438,9 @@ def test_fallback_mode_does_not_check_egress(egress_ready):
     egress_ready.assert_not_called()
 
 
-# WD-2003: UTC 로 바꾼 뒤(db 세션 시간대) 연도가 1~9999 밖이면 변환 실패
+# WD-2003/2066: KST 로 바꾼 뒤 연도가 1~9999 밖이면 변환 실패
 @pytest.mark.parametrize("raw", ["0001-01-01T00:00:00+09:00", "9999-12-31T23:00:00-05:00"])
-def test_convert_single_timestamp_outside_year_range_after_utc_fails(raw):
+def test_convert_single_timestamp_outside_year_range_after_kst_fails(raw):
     with pytest.raises(ConversionFailed):
         _convert_single(raw, "TIMESTAMP")
 
@@ -1456,7 +1450,7 @@ def test_convert_single_year_zero_date_fails():
         _convert_single("0000-01-01", "DATE")
 
 
-# WD-2003: 경계 값은 그대로 받고, UTC 환산은 확인용이라 돌려주는 값은 원래 값이다
-@pytest.mark.parametrize("raw", ["0001-01-01T00:00:00+00:00", "9999-12-31T23:59:59+00:00", "2024-01-02T03:04:05+09:00"])
-def test_convert_single_timestamp_in_range_returns_original(raw):
+# WD-2003: 시간대 없는 경계 값은 그대로 받는다
+@pytest.mark.parametrize("raw", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_convert_single_timestamp_naive_boundary_returns_original(raw):
     assert _convert_single(raw, "TIMESTAMP").isoformat() == raw
