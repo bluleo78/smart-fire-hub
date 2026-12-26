@@ -39,8 +39,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * {@link DatasetService#getReferences(Long, Long)} 통합 테스트.
  *
- * <p>데이터셋을 참조하는 파이프라인/대시보드/Proactive Job 집계 동작을 검증한다. Proactive Job 은 현재 스키마상 datasetId 연결이 없으므로 항상
- * 빈 리스트를 반환하는 것이 정상이다.
+ * <p>데이터셋을 참조하는 파이프라인/저장 쿼리/차트/대시보드/Proactive Job/트리거 집계 동작을 검증한다. Proactive Job 은 현재 스키마상
+ * datasetId 연결이 없으므로 항상 빈 리스트를 반환하는 것이 정상이다.
  */
 @Transactional
 class DatasetReferencesServiceTest extends IntegrationTestBase {
@@ -423,8 +423,7 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
     DashboardResponse dashboard =
         dashboardService.create(
             new CreateDashboardRequest(dashboardName, "desc", shared, null), ownerId);
-    dashboardService.addWidget(
-        dashboard.id(), new AddWidgetRequest(chartId, 0, 0, 6, 4), ownerId);
+    dashboardService.addWidget(dashboard.id(), new AddWidgetRequest(chartId, 0, 0, 6, 4), ownerId);
     return dashboard;
   }
 
