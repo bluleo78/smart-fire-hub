@@ -229,3 +229,71 @@ test.describe('사용자 목록 긴 값 말줄임 (WD-559)', { tag: '@layout' },
     });
   }
 });
+
+/**
+ * 사용자 목록 소유자 이름 — 좁은 화면 (WD-2049)
+ * - 이름 칸 상한이 표 폭 비례라 휴대전화 폭에서는 줄지 않는 「소유자」 배지가 상한을 다 차지해 이름 폭이 0 이었다.
+ *   이름이 보이고 눌리는지, 넓은 폭에서는 배지가 같은 줄에 남는지 잰다.
+ */
+test.describe('사용자 목록 소유자 이름 — 좁은 화면 (WD-2049)', { tag: '@layout' }, () => {
+  const LONG_NAME = '이'.repeat(50);
+
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await mockApi(page, 'GET', '/api/v1/users', createPageResponse([
+      createUser({ id: 1, name: 'Work Loop', membershipRole: 'OWNER' }),
+      createUser({ id: 2, name: LONG_NAME, username: 'long', membershipRole: 'OWNER' }),
+      createUser({ id: 3, name: '김지수', username: 'jisu' }),
+    ]));
+  });
+
+  for (const width of [375, 414]) {
+    test(`${width}px 에서 소유자 이름이 보이고 배지는 아랫줄로 내려간다`, async ({ authenticatedPage: page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/admin/users');
+
+      for (const name of ['Work Loop', LONG_NAME]) {
+        const row = page.getByRole('row').filter({ hasText: name });
+        const link = row.getByRole('link', { name, exact: true });
+        const badge = row.getByText('소유자', { exact: true });
+        await expectTableFits(row.getByText('활성', { exact: true }));
+        const linkBox = (await link.boundingBox())!;
+        const badgeBox = (await badge.boundingBox())!;
+        // 말줄임이라도 읽히는 폭이어야 하고, 배지는 이름 아랫줄에 있어야 한다
+        expect(linkBox.width).toBeGreaterThanOrEqual(40);
+        expect(badgeBox.y).toBeGreaterThanOrEqual(linkBox.y + linkBox.height);
+      }
+      const longLink = page.getByRole('link', { name: LONG_NAME, exact: true });
+      await expectLongValueTruncated(longLink, LONG_NAME);
+      const memberRow = page.getByRole('row').filter({ hasText: '김지수' });
+      await expect(memberRow.getByRole('link', { name: '김지수' })).toBeVisible();
+    });
+  }
+
+  test('375px 에서 소유자 이름 링크를 누르면 그 사용자 상세로 간다', async ({ authenticatedPage: page }) => {
+    await setupUserDetailMocks(page, 1);
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto('/admin/users');
+
+    await page.getByRole('row').filter({ hasText: 'Work Loop' }).getByRole('link', { name: 'Work Loop' }).click();
+    await expect(page).toHaveURL(/\/admin\/users\/1$/);
+  });
+
+  for (const width of TABLE_LAYOUT_WIDTHS) {
+    test(`${width}px 에서는 긴 이름이어도 배지가 이름과 같은 줄에 남는다`, async ({ authenticatedPage: page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/admin/users');
+
+      const row = page.getByRole('row').filter({ hasText: LONG_NAME });
+      await expectTableFits(row.getByText('활성', { exact: true }));
+      const link = row.getByRole('link', { name: LONG_NAME, exact: true });
+      await expectLongValueTruncated(link, LONG_NAME);
+      const linkBox = (await link.boundingBox())!;
+      const badgeBox = (await row.getByText('소유자', { exact: true }).boundingBox())!;
+      // 배지 세로 중심이 이름 링크의 y 범위 안이면 같은 줄이다
+      const badgeCenter = badgeBox.y + badgeBox.height / 2;
+      expect(badgeCenter).toBeGreaterThan(linkBox.y);
+      expect(badgeCenter).toBeLessThan(linkBox.y + linkBox.height);
+    });
+  }
+});
