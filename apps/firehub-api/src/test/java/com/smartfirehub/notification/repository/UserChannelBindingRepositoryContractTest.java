@@ -1,6 +1,7 @@
 package com.smartfirehub.notification.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.user.repository.TenantPairContractBase;
@@ -14,7 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * UserChannelBindingRepository 계약 테스트 — 공개 메서드 7 개 전부(WD-709). jOOQ·MyBatis 는 PG, TiberoMyBatis 는
+ * UserChannelBindingRepository 계약 테스트 — 공개 메서드 8 개 전부(WD-709). jOOQ·MyBatis 는 PG, TiberoMyBatis 는
  * Tibero 실서버(두 계정 RLS)다.
  *
  * <p>핵심 계약: workspace_id 가 있으면 (user, channel, workspace) 가, NULL(EMAIL·KAKAO)이면 (user, channel) 이
@@ -85,6 +86,15 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
 
   private void upsertInA(UserChannelBinding b) {
     runA(() -> repository().upsert(b));
+  }
+
+  /** 시험 사용자의 그 외부 id binding 의 updated_at. */
+  private Instant updatedAtOf(String externalUserId) {
+    return inA(() -> repository().findByUser(user)).stream()
+        .filter(b -> b.externalUserId().equals(externalUserId))
+        .findFirst()
+        .orElseThrow()
+        .updatedAt();
   }
 
   /** A 테넌트에서 그 채널의 유일한 binding — 두 행 이상이면 실패한다. */
@@ -386,6 +396,38 @@ abstract class UserChannelBindingRepositoryContractTest extends TenantPairContra
     runA(() -> repository().revoke(user, ChannelType.SLACK, null));
 
     assertThat(inA(() -> repository().findActive(user, ChannelType.SLACK))).isPresent();
+  }
+
+  @Test
+  @DisplayName("revokeOtherWorkspaces 는 남길 workspace 밖의 그 사용자·채널 ACTIVE 행만 REVOKED 로 바꾼다 (WD-2035)")
+  void revokeOtherWorkspaces_keepsGivenAndOtherChannels() {
+    long other = fx.createUser(prefix + "-other", null);
+    String team3 = "T3" + team1.substring(2);
+    long wsA3 = fx.createSlackWorkspace(tenantA, team3, false);
+    upsertInA(binding(ChannelType.SLACK, wsA1, "s1", "acc-1", "ACTIVE", now()));
+    upsertInA(binding(ChannelType.SLACK, wsA2, "s2", "acc-2", "ACTIVE", now()));
+    upsertInA(binding(ChannelType.SLACK, wsA3, "s3", "acc-3", "TOKEN_EXPIRED", now()));
+    upsertInA(binding(ChannelType.KAKAO, null, "k", "acc-k", "ACTIVE", now()));
+    upsertInA(slackLink(other, "sOther", now()));
+
+    Instant before = updatedAtOf("s1");
+
+    runA(() -> repository().revokeOtherWorkspaces(user, ChannelType.SLACK, wsA2));
+
+    // 상태를 바꾼 행은 updated_at 도 새로 잡아야 한다
+    assertThat(updatedAtOf("s1")).isAfter(before);
+
+    assertThat(inA(() -> repository().findByUser(user)))
+        .extracting(UserChannelBinding::externalUserId, UserChannelBinding::status)
+        .containsExactlyInAnyOrder(
+            tuple("s1", "REVOKED"),
+            tuple("s2", "ACTIVE"),
+            tuple("s3", "TOKEN_EXPIRED"),
+            tuple("k", "ACTIVE"));
+    assertThat(inA(() -> repository().findByUser(other)))
+        .singleElement()
+        .extracting(UserChannelBinding::status)
+        .isEqualTo("ACTIVE");
   }
 
   @Test

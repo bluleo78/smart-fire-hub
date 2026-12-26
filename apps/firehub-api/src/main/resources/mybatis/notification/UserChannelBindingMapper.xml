@@ -177,6 +177,17 @@
     <if test="workspaceId != null">AND workspace_id = #{workspaceId}</if>
   </update>
 
+  <!-- WD-2035: 다른 워크스페이스로 다시 연동하면 옛 ACTIVE 연결을 끊는다. -->
+  <update id="revokeOtherWorkspaces">
+    UPDATE user_channel_binding
+       SET status = 'REVOKED',
+           updated_at = #{now}
+     WHERE user_id = #{userId}
+       AND channel_type = #{channelType}
+       AND status = 'ACTIVE'
+       AND workspace_id &lt;&gt; #{keepWorkspaceId}
+  </update>
+
   <select id="selectAllByExternalId" resultMap="binding">
     SELECT <include refid="columns"/>
       FROM user_channel_binding ucb

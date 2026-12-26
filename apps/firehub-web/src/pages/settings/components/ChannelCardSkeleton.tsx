@@ -9,8 +9,8 @@ import { CHANNEL_DESCRIPTIONS } from './channelDescriptions';
  *   고정 높이 박스를 쓰면 로딩이 끝나는 순간 카드 높이가 달라져 화면이 밀리기 때문이다 (WD-896).
  * - 설명은 실제 문구를 투명하게 그려 카드 폭에 따라 꺾이는 줄 수까지 같게 하고, 나머지 줄 높이는 375px·1280px 에서 실제 카드를 잰 값이다 (헤더 67px, 주소 16px, 테스트 발송 줄 32px, OAuth 줄 32px). 실측은 E2E 높이 시험이 지킨다.
  * - 한계: 로딩 중에는 채널 상태를 모르므로 기본 상태 기준이다. 주소 줄은 서버가 모든 채널에 채워 보내므로(CHAT 「웹 인박스」,
- *   미연결 KAKAO 「카카오톡」, SLACK 「Slack」) 늘 그린다. SLACK 은 연결+재인증, OAuth 줄은 관리자 권한(버튼 32px) 기준이다. 비관리자 안내 문구(2줄)·워크스페이스 설치 완료
- *   (회원 ID 입력 상자) 같은 다른 상태는 맞추지 않는다.
+ *   미연결 KAKAO 「카카오톡」, SLACK 「Slack」) 늘 그린다. SLACK 은 연결됨, OAuth 줄은 버튼(32px) 기준이다. 비관리자 안내 문구(2줄)·워크스페이스 설치 완료
+ *   (회원 ID 입력 상자)·워크스페이스 끊김(안내 띠) 같은 다른 상태는 맞추지 않는다.
  * @param channel 채널 종류. 서버 순서(CHAT·EMAIL·KAKAO·SLACK)로 그리는 호출부와 짝이라, 서버 순서가 바뀌면 높이가 어긋나고 E2E 가 잡는다.
  */
 export function ChannelCardSkeleton({ channel }: { channel: ChannelType }) {

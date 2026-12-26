@@ -31,7 +31,7 @@ public class ChannelHttpClient {
   /**
    * firehub-channel POST /send 호출.
    *
-   * @throws ChannelHttpException 발송 실패 시 (401→auth_error, 5xx→upstream_error)
+   * @throws ChannelHttpException 발송 실패 시 (401→auth_error 또는 unauthorized, 5xx→upstream_error)
    */
   public void send(String channel, Map<String, Object> recipient, Map<String, Object> message) {
     send(channel, recipient, message, null);
@@ -52,14 +52,22 @@ public class ChannelHttpClient {
         .header("Content-Type", "application/json")
         .bodyValue(body)
         .retrieve()
+        // 빈 본문에서도 예외가 나야 한다 — defaultIfEmpty 가 없으면 빈 Mono 가 되어 오류가 삼켜진다.
         .onStatus(
             status -> status.value() == 401,
             res ->
-                res.bodyToMono(String.class).map(b -> new ChannelHttpException("auth_error", 401)))
+                res.bodyToMono(String.class)
+                    .defaultIfEmpty("")
+                    // 채널 서비스의 내부 토큰 검사도 401 이라, 본문으로 외부 토큰 거부만 auth_error 로 구분한다.
+                    .map(
+                        b ->
+                            new ChannelHttpException(
+                                b.contains("\"auth_error\"") ? "auth_error" : "unauthorized", 401)))
         .onStatus(
             status -> status.is5xxServerError(),
             res ->
                 res.bodyToMono(String.class)
+                    .defaultIfEmpty("")
                     .map(b -> new ChannelHttpException("upstream_error", res.statusCode().value())))
         .toBodilessEntity()
         .block();

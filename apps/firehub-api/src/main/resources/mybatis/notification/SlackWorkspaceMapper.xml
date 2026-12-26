@@ -40,10 +40,11 @@
        AND revoked_at IS NULL
   </select>
 
-  <select id="selectById" resultMap="workspace">
+  <select id="selectActiveById" resultMap="workspace">
     SELECT <include refid="columns"/>
       FROM slack_workspace
      WHERE id = #{id}
+       AND revoked_at IS NULL
   </select>
 
   <select id="selectFirstActive" resultMap="workspace">
@@ -87,6 +88,15 @@
     UPDATE slack_workspace
        SET revoked_at = #{revokedAt}
      WHERE team_id = #{teamId,jdbcType=VARCHAR}
+  </update>
+
+  <!-- WD-2035: 읽은 봇 토큰이 그대로인 활성 행만 끊김으로 — 그 사이의 재설치를 덮지 않는다. -->
+  <update id="markRevokedIfTokenUnchanged">
+    UPDATE slack_workspace
+       SET revoked_at = #{revokedAt}
+     WHERE id = #{id}
+       AND bot_token_enc = #{expectedBotTokenEnc,jdbcType=VARCHAR}
+       AND revoked_at IS NULL
   </update>
 
 </mapper>

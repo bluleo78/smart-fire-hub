@@ -39,8 +39,15 @@ public class MyBatisSlackWorkspaceRepository implements SlackWorkspaceRepository
   }
 
   @Override
-  public Optional<SlackWorkspace> findById(long id) {
-    return Optional.ofNullable(mapper.selectById(id)).map(this::normalize);
+  public Optional<SlackWorkspace> findActiveById(long id) {
+    return Optional.ofNullable(mapper.selectActiveById(id)).map(this::normalize);
+  }
+
+  @Override
+  public boolean markRevokedIfTokenUnchanged(long id, String expectedBotTokenEnc) {
+    return mapper.markRevokedIfTokenUnchanged(
+            id, expectedBotTokenEnc, OffsetDateTime.now(ZoneOffset.UTC))
+        > 0;
   }
 
   @Override

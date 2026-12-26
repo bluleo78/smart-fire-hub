@@ -110,6 +110,12 @@ public class MyBatisUserChannelBindingRepository implements UserChannelBindingRe
   }
 
   @Override
+  public void revokeOtherWorkspaces(long userId, ChannelType channelType, long keepWorkspaceId) {
+    mapper.revokeOtherWorkspaces(
+        userId, channelType.name(), keepWorkspaceId, OffsetDateTime.now(ZoneOffset.UTC));
+  }
+
+  @Override
   public List<UserChannelBinding> findAllByExternalId(String teamId, String externalUserId) {
     return mapper.selectAllByExternalId(teamId, externalUserId);
   }

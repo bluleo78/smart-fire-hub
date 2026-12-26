@@ -13,7 +13,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * SlackWorkspaceRepository 계약 테스트 — 공개 메서드 5 개 전부(WD-709). jOOQ·MyBatis 는 PG, TiberoMyBatis 는
+ * SlackWorkspaceRepository 계약 테스트 — 공개 메서드 6 개 전부(WD-709). jOOQ·MyBatis 는 PG, TiberoMyBatis 는
  * Tibero 실서버(두 계정 RLS)다.
  *
  * <p>Review Focus 3: 최초 설치(upsertFromOAuth)가 두 DB 에서 성공하고 signing secret 은 {@code ""} 로 읽히며(Tibero
@@ -43,7 +43,7 @@ abstract class SlackWorkspaceRepositoryContractTest extends TenantPairContractBa
   void firstInstall_signingSecretReadsEmpty() {
     long id = installInA(team, "Acme", "enc-bot-1", user);
 
-    SlackWorkspace w = inA(() -> repository().findById(id)).orElseThrow();
+    SlackWorkspace w = inA(() -> repository().findActiveById(id)).orElseThrow();
     assertThat(w.id()).isEqualTo(id);
     assertThat(w.teamId()).isEqualTo(team);
     assertThat(w.teamName()).isEqualTo("Acme");
@@ -87,7 +87,8 @@ abstract class SlackWorkspaceRepositoryContractTest extends TenantPairContractBa
   void install_withoutInstaller() {
     long id = inA(() -> repository().upsertFromOAuth(team, "Acme", "UBOT1", "enc-bot-1", null));
 
-    assertThat(inA(() -> repository().findById(id)).orElseThrow().installedByUserId()).isNull();
+    assertThat(inA(() -> repository().findActiveById(id)).orElseThrow().installedByUserId())
+        .isNull();
   }
 
   @Test
@@ -109,13 +110,52 @@ abstract class SlackWorkspaceRepositoryContractTest extends TenantPairContractBa
   }
 
   @Test
-  @DisplayName("폐기된 워크스페이스도 findById 로는 보인다")
-  void findById_includesRevoked() {
-    long id = fx.createSlackWorkspace(tenantA, team, true);
+  @DisplayName("findActiveById 는 활성만 돌려주고 폐기분·없는 id 는 empty 이다 (WD-2035)")
+  void findActiveById_excludesRevoked() {
+    long id = fx.createSlackWorkspace(tenantA, team, false);
 
-    assertThat(inA(() -> repository().findById(id))).isPresent();
-    assertThat(inA(() -> repository().findByTeamId(team))).isEmpty();
-    assertThat(inA(() -> repository().findById(id + 987_654_321L))).isEmpty();
+    assertThat(inA(() -> repository().findActiveById(id))).isPresent();
+    assertThat(inA(() -> repository().findActiveById(id + 987_654_321L))).isEmpty();
+
+    runA(() -> repository().revoke(team));
+    assertThat(inA(() -> repository().findActiveById(id))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("markRevokedIfTokenUnchanged 는 읽은 토큰이 그대로인 활성 행만 한 번 폐기한다 (WD-2035)")
+  void markRevoked_onlyWhenTokenUnchanged() {
+    long id = fx.createSlackWorkspace(tenantA, team, false);
+
+    assertThat(inA(() -> repository().markRevokedIfTokenUnchanged(id, "enc-other"))).isFalse();
+    assertThat(fx.slackWorkspaceStored(id).revoked()).isFalse();
+
+    assertThat(inA(() -> repository().markRevokedIfTokenUnchanged(id, "enc-bot"))).isTrue();
+    assertThat(fx.slackWorkspaceStored(id).revoked()).isTrue();
+
+    // 이미 폐기한 행은 다시 바꾸지 않는다.
+    assertThat(inA(() -> repository().markRevokedIfTokenUnchanged(id, "enc-bot"))).isFalse();
+  }
+
+  @Test
+  @DisplayName("재설치 뒤에는 옛 토큰의 실패가 새 토큰을 폐기하지 못한다 (WD-2035)")
+  void markRevoked_afterReinstall_keepsNewToken() {
+    long id = installInA(team, "Acme", "enc-1", user);
+    installInA(team, "Acme", "enc-2", user);
+
+    assertThat(inA(() -> repository().markRevokedIfTokenUnchanged(id, "enc-1"))).isFalse();
+
+    assertThat(inA(() -> repository().findActiveById(id)).orElseThrow().botTokenEnc())
+        .isEqualTo("enc-2");
+  }
+
+  @Test
+  @DisplayName("markRevokedIfTokenUnchanged 는 다른 테넌트의 행을 바꾸지 못한다 (WD-2035)")
+  void markRevoked_isTenantScoped() {
+    long b = fx.createSlackWorkspace(tenantB, team, false);
+
+    assertThat(inA(() -> repository().markRevokedIfTokenUnchanged(b, "enc-bot"))).isFalse();
+
+    assertThat(inB(() -> repository().findActiveById(b))).isPresent();
   }
 
   @Test
@@ -125,7 +165,7 @@ abstract class SlackWorkspaceRepositoryContractTest extends TenantPairContractBa
     Instant expires = Instant.now().plus(Duration.ofHours(1));
     fx.setSlackPreviousSigningSecret(id, "enc-prev", expires);
 
-    SlackWorkspace w = inA(() -> repository().findById(id)).orElseThrow();
+    SlackWorkspace w = inA(() -> repository().findActiveById(id)).orElseThrow();
 
     assertThat(w.previousSigningSecretEnc()).isEqualTo("enc-prev");
     assertThat(Duration.between(w.previousSigningSecretExpiresAt(), expires).abs())
@@ -155,8 +195,8 @@ abstract class SlackWorkspaceRepositoryContractTest extends TenantPairContractBa
     long b = fx.createSlackWorkspace(tenantB, team + "b", false);
 
     assertThat(inA(() -> repository().findByTeamId(team + "b"))).isEmpty();
-    assertThat(inA(() -> repository().findById(b))).isEmpty();
-    assertThat(inB(() -> repository().findById(a))).isEmpty();
+    assertThat(inA(() -> repository().findActiveById(b))).isEmpty();
+    assertThat(inB(() -> repository().findActiveById(a))).isEmpty();
     assertThat(inB(() -> repository().findFirstActive()).orElseThrow().id()).isEqualTo(b);
 
     runA(() -> repository().revoke(team + "b"));

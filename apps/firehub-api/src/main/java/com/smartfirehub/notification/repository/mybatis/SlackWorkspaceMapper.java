@@ -15,8 +15,14 @@ public interface SlackWorkspaceMapper {
   /** team_id 로 활성(revoked_at IS NULL) 워크스페이스 — 없으면 null. */
   SlackWorkspace selectActiveByTeamId(@Param("teamId") String teamId);
 
-  /** id 로 워크스페이스(revoked 포함) — 없으면 null. */
-  SlackWorkspace selectById(@Param("id") long id);
+  /** id 로 활성(revoked_at IS NULL) 워크스페이스 — 없으면 null. */
+  SlackWorkspace selectActiveById(@Param("id") long id);
+
+  /** 활성이고 bot_token_enc 가 그대로인 행의 revoked_at 을 채운다. 바뀐 행 수를 돌려준다. */
+  int markRevokedIfTokenUnchanged(
+      @Param("id") long id,
+      @Param("expectedBotTokenEnc") String expectedBotTokenEnc,
+      @Param("revokedAt") OffsetDateTime revokedAt);
 
   /** 활성 워크스페이스 중 id 가 가장 큰 1건 — 없으면 null. */
   SlackWorkspace selectFirstActive();

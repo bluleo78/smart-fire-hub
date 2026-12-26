@@ -132,7 +132,11 @@ class NotificationDispatcherTest {
         org.mockito.Mockito.mock(UserChannelBindingRepository.class);
     NotificationDispatcher dispatcher =
         new NotificationDispatcher(
-            new RoutingResolver(prefRepo, bindingRepo),
+            new RoutingResolver(
+                prefRepo,
+                bindingRepo,
+                org.mockito.Mockito.mock(
+                    com.smartfirehub.notification.repository.SlackWorkspaceRepository.class)),
             outboxRepo,
             keyGen,
             notifier,

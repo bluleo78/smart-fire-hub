@@ -58,6 +58,12 @@ public interface UserChannelBindingRepository {
   void revoke(long userId, ChannelType channelType, Long workspaceId);
 
   /**
+   * 그 사용자·채널의 ACTIVE 연결 중 keepWorkspaceId 가 아닌 워크스페이스의 것을 REVOKED 로 바꾼다(WD-2035). 다른 워크스페이스로 다시
+   * 연동했을 때 옛 연결이 뽑히지 않게 한다. ACTIVE 가 아닌 행은 그대로 둔다.
+   */
+  void revokeOtherWorkspaces(long userId, ChannelType channelType, long keepWorkspaceId);
+
+  /**
    * 팀 ID + 외부 사용자 ID로 활성 binding 목록 조회 (Slack inbound 사용자 매핑용).
    *
    * <p>SLACK_WORKSPACE.team_id를 통해 워크스페이스를 특정하고, 해당 워크스페이스에 속한 ACTIVE 상태의 binding을 반환한다.

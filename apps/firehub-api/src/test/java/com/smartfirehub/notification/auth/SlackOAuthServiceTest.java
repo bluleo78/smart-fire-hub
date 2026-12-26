@@ -3,9 +3,12 @@ package com.smartfirehub.notification.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentCaptor.forClass;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -14,6 +17,7 @@ import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.SlackOAuthService.SlackWorkspaceInstalled;
 import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
+import com.smartfirehub.notification.channels.SlackChannel;
 import com.smartfirehub.notification.channels.slack.SlackApiClient;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository.SlackWorkspace;
@@ -26,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -266,7 +271,7 @@ class SlackOAuthServiceTest {
     SlackWorkspace workspace =
         new SlackWorkspace(
             workspaceId, "T01234567", "Test WS", "U99999", encBotToken, "", null, null, 1L);
-    when(slackWorkspaceRepo.findById(workspaceId)).thenReturn(Optional.of(workspace));
+    when(slackWorkspaceRepo.findActiveById(workspaceId)).thenReturn(Optional.of(workspace));
 
     // users.info 응답 stub
     ObjectNode userInfoResp = MAPPER.createObjectNode();
@@ -277,6 +282,7 @@ class SlackOAuthServiceTest {
 
     // conversations.open 응답 stub
     ObjectNode convResp = MAPPER.createObjectNode();
+    convResp.put("ok", true);
     ObjectNode channel = convResp.putObject("channel");
     channel.put("id", dmChannelId);
     when(slackApiClient.openConversation(eq(rawBotToken), eq(slackUserId))).thenReturn(convResp);
@@ -307,6 +313,89 @@ class SlackOAuthServiceTest {
     assertThat(saved.displayAddress()).isEqualTo("@" + displayName);
     assertThat(saved.status()).isEqualTo("ACTIVE");
     assertThat(saved.lastVerifiedAt()).isNotNull();
+
+    // WD-2035: 저장한 뒤에 다른 워크스페이스의 옛 연결을 해제한다
+    InOrder order = inOrder(userChannelBindingRepo);
+    order.verify(userChannelBindingRepo).upsert(saved);
+    order
+        .verify(userChannelBindingRepo)
+        .revokeOtherWorkspaces(userId, ChannelType.SLACK, workspaceId);
+  }
+
+  /** WD-2035: 끊긴 워크스페이스로는 연동할 수 없고 Slack 을 호출하지 않는다. */
+  @Test
+  void linkUser_revokedWorkspace_throwsWithoutCallingSlack() {
+    when(slackWorkspaceRepo.findActiveById(42L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> slackOAuthService.linkUser(7L, 42L, "U01234ABC"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(SlackChannel.WORKSPACE_REVOKED_MESSAGE);
+
+    verifyNoInteractions(slackApiClient, userChannelBindingRepo);
+  }
+
+  /** WD-2035: DM 채널 열기가 ok=false 면 저장도 옛 연결 해제도 하지 않고, 워크스페이스를 끊지 않는다. */
+  @Test
+  void linkUser_openConversationFails_savesNothing() {
+    stubActiveWorkspace();
+    when(slackApiClient.openConversation(anyString(), anyString()))
+        .thenReturn(slackFailure("user_not_found"));
+
+    assertLinkRejected("Slack 연동 확인 메시지를 보내지 못했습니다. Slack 회원 ID를 확인해 주세요.");
+
+    verify(slackWorkspaceRepo, never()).markRevokedIfTokenUnchanged(anyLong(), anyString());
+  }
+
+  /** WD-2035: 토큰이 폐기됐다는 응답이면 워크스페이스를 끊김으로 표시하고 재연결 안내를 던진다. */
+  @Test
+  void linkUser_tokenRevoked_marksWorkspaceAndSavesNothing() {
+    stubActiveWorkspace();
+    when(slackApiClient.openConversation(anyString(), anyString()))
+        .thenReturn(slackFailure("token_revoked"));
+
+    assertLinkRejected(SlackChannel.WORKSPACE_REVOKED_MESSAGE);
+
+    verify(slackWorkspaceRepo).markRevokedIfTokenUnchanged(42L, "enc:xoxb-real-token");
+  }
+
+  /** WD-2035: 확인 DM 발송이 ok=false 면 채널이 열렸어도 저장하지 않는다. */
+  @Test
+  void linkUser_postMessageFails_savesNothing() {
+    stubActiveWorkspace();
+    ObjectNode convResp = MAPPER.createObjectNode();
+    convResp.put("ok", true);
+    convResp.putObject("channel").put("id", "D1");
+    when(slackApiClient.openConversation(anyString(), anyString())).thenReturn(convResp);
+    when(slackApiClient.chatPostMessage(anyString(), anyString(), isNull(), anyString()))
+        .thenReturn(slackFailure("channel_not_found"));
+
+    assertLinkRejected("Slack 연동 확인 메시지를 보내지 못했습니다. Slack 회원 ID를 확인해 주세요.");
+  }
+
+  /** 활성 워크스페이스(42)와 표시 이름 조회를 준비한다. */
+  private void stubActiveWorkspace() {
+    when(slackWorkspaceRepo.findActiveById(42L))
+        .thenReturn(
+            Optional.of(
+                new SlackWorkspace(
+                    42L, "T1", "WS", "B1", "enc:xoxb-real-token", "", null, null, 1L)));
+    when(slackApiClient.usersInfo(anyString(), anyString())).thenReturn(MAPPER.createObjectNode());
+  }
+
+  /** Slack 의 실패 응답 — HTTP 200 + ok=false. */
+  private static ObjectNode slackFailure(String error) {
+    ObjectNode resp = MAPPER.createObjectNode();
+    resp.put("ok", false);
+    resp.put("error", error);
+    return resp;
+  }
+
+  /** 연동이 안내 문구로 거절되고 연결 저장소에 손대지 않았는지 본다. */
+  private void assertLinkRejected(String message) {
+    assertThatThrownBy(() -> slackOAuthService.linkUser(7L, 42L, "U01234ABC"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(message);
+    verifyNoInteractions(userChannelBindingRepo);
   }
 
   // =========================================================================

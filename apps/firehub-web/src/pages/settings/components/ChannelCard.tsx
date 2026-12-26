@@ -178,23 +178,26 @@ export function ChannelCard({ setting }: ChannelCardProps) {
   const canStartOAuth = !oauthNeedsAdmin || canAdminNotifications;
   const slackWorkspaceInstalled = channel === 'SLACK' && workspaceId != null;
   /**
-   * Slack 회원 ID 연동 UI(#234)를 보일지: 워크스페이스가 설치돼 있고 내가 미연결일 때. 재인증 필요(연결 해제·만료 이력)여도 관리자가
-   * 아니면 여기로 다시 붙는다 — 재연결 OAuth 는 워크스페이스 설치라 관리자만 할 수 있어(WD-433), 연결을 해제한 일반 사용자가 다시 붙을
-   * 길이 회원 ID 연동뿐이다(서버 link-user 는 해제된 연동도 다시 활성화한다). 권한을 읽는 동안에는 재인증 필요 쪽을 정하지 않는다.
+   * 연동한 Slack 워크스페이스가 끊겼는지(WD-2035). 서버는 끊김을 connected+needsReauth 로 준다 — 스스로 해제한 것(connected=false)과
+   * 구분된다. 안내 문장이 역할별이라 권한을 읽는 동안에는 띠를 그리지 않는다(문장이 깜빡이며 바뀌지 않게).
    */
-  const showSlackLinkUser =
-    slackWorkspaceInstalled &&
-    !connected &&
-    (!needsReauth || (!permissionsLoading && !canAdminNotifications));
+  const showSlackRevokedNotice = channel === 'SLACK' && connected && needsReauth && !permissionsLoading;
   /**
-   * 연동/재연결 자리를 그릴지: 미연결·재인증 필요이고 시작 URL 이 있을 때. 회원 ID 연동을 보이거나, SLACK 워크스페이스가 이미 설치돼 있고
-   * 재인증이 아니면(OAuth 가 끝난 상태) 그리지 않는다. 권한을 읽는 동안의 Slack 도 그리지 않는다.
+   * Slack 회원 ID 연동 UI(#234)를 보일지: 워크스페이스가 설치돼 있고 내가 미연결일 때(역할·권한 로딩과 무관). 미연결일 때 서버의
+   * workspaceId 는 늘 활성 워크스페이스라, 재인증 필요(연결 해제·만료 이력)여도 여기로 다시 붙는다. 관리자도 마찬가지다 — 재연결 OAuth 는
+   * 워크스페이스만 다시 설치하고 해제된 내 연결은 되살리지 않아, 회원 ID 연동이 없으면 재연결을 되풀이해도 그대로다(WD-2035).
+   */
+  const showSlackLinkUser = slackWorkspaceInstalled && !connected;
+  /**
+   * 연동/재연결 자리를 그릴지: 미연결·재인증 필요이고 시작 URL 이 있을 때. SLACK 워크스페이스가 이미 설치돼 있고 재인증이 아니면
+   * (OAuth 가 끝난 상태) 그리지 않는다. 회원 ID 연동을 보일 때 관리자에게는 「재연결」을 함께 보이고, 관리자가 아니면 회원 ID 로 스스로
+   * 붙을 수 있으니 관리자 요청 문장을 보이지 않는다(WD-433). 권한을 읽는 동안의 Slack 도 그리지 않는다.
    */
   const showOAuthAction =
     (!connected || needsReauth) &&
     oauthStartUrl != null &&
-    !showSlackLinkUser &&
     !(slackWorkspaceInstalled && !needsReauth) &&
+    !(showSlackLinkUser && !canStartOAuth) &&
     !(oauthNeedsAdmin && permissionsLoading);
 
   // Slack 사용자 ID 입력값 — SLACK 카드에서만 사용. 패턴 검증은 제출 시 수행한다.
@@ -364,6 +367,15 @@ export function ChannelCard({ setting }: ChannelCardProps) {
           </InlineBanner>
         )}
 
+        {/* Slack 워크스페이스 끊김 안내 (WD-2035) — 재연결은 관리자만 할 수 있어 역할별로 할 일을 다르게 알린다 */}
+        {showSlackRevokedNotice && (
+          <InlineBanner variant="caution" icon={<AlertTriangle />}>
+            {canAdminNotifications
+              ? 'Slack 워크스페이스 연결이 끊겼습니다. 재연결하면 연동한 모든 사용자가 알림을 다시 받습니다.'
+              : 'Slack 워크스페이스 연결이 끊겼습니다. 관리자가 재연결하면 알림을 다시 받습니다.'}
+          </InlineBanner>
+        )}
+
         {/* 액션 버튼 영역 (테스트 발송 + 연동/해제) */}
         {!isChatChannel && (
           <div className="flex items-center gap-2 flex-wrap">
@@ -417,10 +429,10 @@ export function ChannelCard({ setting }: ChannelCardProps) {
                 ))}
 
               {/*
-                연결 해제 버튼 — 연결됨 + 재인증 불필요, 또는 만료된 카카오. 만료된 카카오는 다시 연결하지 않을 사람이
-                경고를 없앨 길이 이것뿐이다(WD-2024, 서버 해제는 ACTIVE 가 아니어도 된다).
+                연결 해제 버튼 — 연결됨(재인증 필요 포함), 또는 만료된 카카오(connected=false). 재인증이 필요한 연결도
+                다시 연결하지 않을 사람이 경고를 없앨 길이 이것뿐이다(WD-2024·WD-2035, 서버 해제는 ACTIVE 가 아니어도 된다).
               */}
-              {((connected && !needsReauth) || (channel === 'KAKAO' && needsReauth)) && (
+              {(connected || (channel === 'KAKAO' && needsReauth)) && (
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
                     <Button size="sm" variant="outline">
@@ -447,7 +459,7 @@ export function ChannelCard({ setting }: ChannelCardProps) {
 
             {/*
               Slack 사용자 ID 매핑 UI (#234) — 워크스페이스는 설치되었으나 user_channel_binding이 없는 상태.
-              - 표시 조건: showSlackLinkUser 주석 참조(관리자가 아니면 연결 해제 뒤에도 여기로 다시 붙는다, WD-433)
+              - 표시 조건: showSlackLinkUser 주석 참조(연결 해제 뒤에도 역할과 무관하게 여기로 다시 붙는다, WD-433·WD-2035)
               - 입력 → POST /api/v1/oauth/slack/link-user → 백엔드가 DM ping 시도 + binding 생성
               - 성공 시 채널 목록 invalidate → "연결됨" 상태로 전환
             */}

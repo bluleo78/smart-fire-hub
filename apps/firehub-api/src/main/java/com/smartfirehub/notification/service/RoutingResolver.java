@@ -2,12 +2,16 @@ package com.smartfirehub.notification.service;
 
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.Recipient;
+import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
+import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import com.smartfirehub.notification.repository.UserChannelPreferenceRepository;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
@@ -21,13 +25,20 @@ import org.springframework.stereotype.Component;
 @Component
 public class RoutingResolver {
 
+  private static final Logger log = LoggerFactory.getLogger(RoutingResolver.class);
+
   private final UserChannelPreferenceRepository preferenceRepo;
   private final UserChannelBindingRepository bindingRepo;
+  // 연결한 Slack 워크스페이스가 끊겼는지 본다(WD-2035).
+  private final SlackWorkspaceRepository workspaceRepo;
 
   public RoutingResolver(
-      UserChannelPreferenceRepository preferenceRepo, UserChannelBindingRepository bindingRepo) {
+      UserChannelPreferenceRepository preferenceRepo,
+      UserChannelBindingRepository bindingRepo,
+      SlackWorkspaceRepository workspaceRepo) {
     this.preferenceRepo = preferenceRepo;
     this.bindingRepo = bindingRepo;
+    this.workspaceRepo = workspaceRepo;
   }
 
   /**
@@ -70,9 +81,22 @@ public class RoutingResolver {
         skipped.put(ch, "OPTED_OUT");
         continue;
       }
-      if (ch.requiresBinding() && bindingRepo.findActive(recipient.userId(), ch).isEmpty()) {
-        skipped.put(ch, "BINDING_MISSING");
-        continue;
+      if (ch.requiresBinding()) {
+        var binding = bindingRepo.findActive(recipient.userId(), ch);
+        if (binding.isEmpty()) {
+          skipped.put(ch, "BINDING_MISSING");
+          continue;
+        }
+        // 끊긴 Slack 워크스페이스로는 어차피 발송이 실패하므로 적재하지 않고, 남는 채널이 없으면 CHAT 으로 폴백한다(WD-2035).
+        if (ch == ChannelType.SLACK && isWorkspaceRevoked(binding.get())) {
+          skipped.put(ch, "WORKSPACE_REVOKED");
+          // 다른 채널로 나가면 Slack 을 뺀 흔적이 남지 않으므로 여기서 기록한다(WD-2035).
+          log.info(
+              "끊긴 Slack 워크스페이스라 Slack 발송을 건너뜁니다: userId={}, workspaceId={}",
+              recipient.userId(),
+              binding.get().workspaceId());
+          continue;
+        }
       }
       resolved.add(ch);
     }
@@ -84,5 +108,11 @@ public class RoutingResolver {
       forced = true;
     }
     return new ResolvedRouting(resolved, skipped, forced);
+  }
+
+  /** 연결이 가리키는 워크스페이스가 활성이 아닌지. 워크스페이스가 없는 연결은 판정하지 않고 발송 단계의 안내에 맡긴다. */
+  private boolean isWorkspaceRevoked(UserChannelBinding binding) {
+    return binding.workspaceId() != null
+        && workspaceRepo.findActiveById(binding.workspaceId()).isEmpty();
   }
 }

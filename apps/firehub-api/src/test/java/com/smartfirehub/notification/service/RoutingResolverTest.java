@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.Recipient;
+import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import com.smartfirehub.notification.repository.UserChannelPreferenceRepository;
@@ -29,9 +30,12 @@ class RoutingResolverTest {
   @Mock private UserChannelPreferenceRepository preferenceRepo;
   @Mock private UserChannelBindingRepository bindingRepo;
 
+  @Mock private SlackWorkspaceRepository workspaceRepo;
+
   @InjectMocks private RoutingResolver resolver;
 
   private static final long USER_ID = 100L;
+  private static final long WORKSPACE_ID = 7L;
 
   @BeforeEach
   void setUp() {
@@ -189,6 +193,72 @@ class RoutingResolverTest {
     assertThat(result.skippedReasons()).containsEntry(ChannelType.SLACK, "EXTERNAL_ONLY_EMAIL");
     assertThat(result.forcedChatFallback()).isFalse();
     verifyNoInteractions(preferenceRepo, bindingRepo);
+  }
+
+  /** WD-2035: 연결한 워크스페이스가 끊겼고 남는 채널이 없으면 CHAT 으로 강제 폴백한다. */
+  @Test
+  void slackWorkspaceRevoked_only_forcesChatFallback() {
+    stubSlackBinding();
+    when(workspaceRepo.findActiveById(WORKSPACE_ID)).thenReturn(Optional.empty());
+    Recipient r = new Recipient(USER_ID, null, EnumSet.of(ChannelType.SLACK));
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(result.resolvedChannels()).containsExactly(ChannelType.CHAT);
+    assertThat(result.forcedChatFallback()).isTrue();
+    assertThat(result.skippedReasons()).containsEntry(ChannelType.SLACK, "WORKSPACE_REVOKED");
+  }
+
+  /** 다른 채널이 남으면 끊긴 Slack 만 빼고 CHAT 은 강제하지 않는다. */
+  @Test
+  void slackWorkspaceRevoked_withEmail_resolvesEmailOnly() {
+    stubSlackBinding();
+    when(workspaceRepo.findActiveById(WORKSPACE_ID)).thenReturn(Optional.empty());
+    Recipient r = new Recipient(USER_ID, null, EnumSet.of(ChannelType.SLACK, ChannelType.EMAIL));
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(result.resolvedChannels()).containsExactly(ChannelType.EMAIL);
+    assertThat(result.forcedChatFallback()).isFalse();
+    assertThat(result.skippedReasons()).containsEntry(ChannelType.SLACK, "WORKSPACE_REVOKED");
+  }
+
+  /** 워크스페이스가 활성이면 Slack 을 그대로 보낸다. */
+  @Test
+  void slackWorkspaceActive_resolvesSlack() {
+    stubSlackBinding();
+    when(workspaceRepo.findActiveById(WORKSPACE_ID))
+        .thenReturn(
+            Optional.of(
+                new SlackWorkspaceRepository.SlackWorkspace(
+                    WORKSPACE_ID, "T1", "ws", "B1", "enc", null, null, null, 1L)));
+    Recipient r = new Recipient(USER_ID, null, EnumSet.of(ChannelType.SLACK));
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(result.resolvedChannels()).containsExactly(ChannelType.SLACK);
+    assertThat(result.skippedReasons()).isEmpty();
+  }
+
+  /** 워크스페이스에 속한 Slack 연결이 있는 상태를 만든다. */
+  private void stubSlackBinding() {
+    when(bindingRepo.findActive(USER_ID, ChannelType.SLACK))
+        .thenReturn(
+            Optional.of(
+                new UserChannelBinding(
+                    1L,
+                    USER_ID,
+                    ChannelType.SLACK,
+                    WORKSPACE_ID,
+                    "ext-id",
+                    "addr",
+                    null,
+                    null,
+                    null,
+                    "ACTIVE",
+                    null,
+                    Instant.EPOCH,
+                    Instant.EPOCH)));
   }
 
   private UserChannelBinding stubBinding(ChannelType ch) {

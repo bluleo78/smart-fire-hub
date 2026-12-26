@@ -3,6 +3,7 @@ package com.smartfirehub.notification.repository.jooq;
 import static com.smartfirehub.jooq.Tables.SLACK_WORKSPACE;
 
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
+import com.smartfirehub.jooq.tables.records.SlackWorkspaceRecord;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import java.time.OffsetDateTime;
 import java.util.Optional;
@@ -34,46 +35,33 @@ class JooqSlackWorkspaceRepository implements SlackWorkspaceRepository {
         .where(SLACK_WORKSPACE.TEAM_ID.eq(teamId))
         .and(SLACK_WORKSPACE.REVOKED_AT.isNull())
         .fetchOptional()
-        .map(
-            r ->
-                new SlackWorkspace(
-                    r.getId(),
-                    r.getTeamId(),
-                    r.getTeamName(),
-                    r.getBotUserId(),
-                    r.getBotTokenEnc(),
-                    r.getSigningSecretEnc(),
-                    r.getPreviousSigningSecretEnc(),
-                    r.getPreviousSigningSecretExpiresAt() == null
-                        ? null
-                        : r.getPreviousSigningSecretExpiresAt().toInstant(),
-                    r.getInstalledByUserId()));
+        .map(JooqSlackWorkspaceRepository::toRecord);
   }
 
   /**
-   * 워크스페이스 ID로 단건 조회 (revoked 포함).
+   * 워크스페이스 ID로 활성 단건 조회(폐기분 제외).
    *
-   * <p>linkUser에서 봇 토큰을 꺼낼 때 사용한다.
+   * <p>발송·답장·linkUser에서 봇 토큰을 꺼낼 때 사용한다.
    */
   @Override
-  public Optional<SlackWorkspace> findById(long id) {
+  public Optional<SlackWorkspace> findActiveById(long id) {
     return dsl.selectFrom(SLACK_WORKSPACE)
         .where(SLACK_WORKSPACE.ID.eq(id))
+        .and(SLACK_WORKSPACE.REVOKED_AT.isNull())
         .fetchOptional()
-        .map(
-            r ->
-                new SlackWorkspace(
-                    r.getId(),
-                    r.getTeamId(),
-                    r.getTeamName(),
-                    r.getBotUserId(),
-                    r.getBotTokenEnc(),
-                    r.getSigningSecretEnc(),
-                    r.getPreviousSigningSecretEnc(),
-                    r.getPreviousSigningSecretExpiresAt() == null
-                        ? null
-                        : r.getPreviousSigningSecretExpiresAt().toInstant(),
-                    r.getInstalledByUserId()));
+        .map(JooqSlackWorkspaceRepository::toRecord);
+  }
+
+  /** 읽은 봇 토큰이 그대로인 활성 행만 끊김으로 표시한다 — 그 사이의 재설치를 덮지 않는 조건부 UPDATE. */
+  @Override
+  public boolean markRevokedIfTokenUnchanged(long id, String expectedBotTokenEnc) {
+    return dsl.update(SLACK_WORKSPACE)
+            .set(SLACK_WORKSPACE.REVOKED_AT, OffsetDateTime.now())
+            .where(SLACK_WORKSPACE.ID.eq(id))
+            .and(SLACK_WORKSPACE.BOT_TOKEN_ENC.eq(expectedBotTokenEnc))
+            .and(SLACK_WORKSPACE.REVOKED_AT.isNull())
+            .execute()
+        > 0;
   }
 
   /**
@@ -89,20 +77,7 @@ class JooqSlackWorkspaceRepository implements SlackWorkspaceRepository {
         .orderBy(SLACK_WORKSPACE.ID.desc())
         .limit(1)
         .fetchOptional()
-        .map(
-            r ->
-                new SlackWorkspace(
-                    r.getId(),
-                    r.getTeamId(),
-                    r.getTeamName(),
-                    r.getBotUserId(),
-                    r.getBotTokenEnc(),
-                    r.getSigningSecretEnc(),
-                    r.getPreviousSigningSecretEnc(),
-                    r.getPreviousSigningSecretExpiresAt() == null
-                        ? null
-                        : r.getPreviousSigningSecretExpiresAt().toInstant(),
-                    r.getInstalledByUserId()));
+        .map(JooqSlackWorkspaceRepository::toRecord);
   }
 
   /**
@@ -155,5 +130,21 @@ class JooqSlackWorkspaceRepository implements SlackWorkspaceRepository {
         .set(SLACK_WORKSPACE.REVOKED_AT, OffsetDateTime.now())
         .where(SLACK_WORKSPACE.TEAM_ID.eq(teamId))
         .execute();
+  }
+
+  /** jOOQ record → SlackWorkspace 도메인 객체 변환. */
+  private static SlackWorkspace toRecord(SlackWorkspaceRecord r) {
+    return new SlackWorkspace(
+        r.getId(),
+        r.getTeamId(),
+        r.getTeamName(),
+        r.getBotUserId(),
+        r.getBotTokenEnc(),
+        r.getSigningSecretEnc(),
+        r.getPreviousSigningSecretEnc(),
+        r.getPreviousSigningSecretExpiresAt() == null
+            ? null
+            : r.getPreviousSigningSecretExpiresAt().toInstant(),
+        r.getInstalledByUserId());
   }
 }
