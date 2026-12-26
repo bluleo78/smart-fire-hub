@@ -103,7 +103,8 @@ const STATUS_CONFIG_LIGHT: Record<NonNullable<StepNodeData['executionStatus']>, 
     label: '대기',
     Icon: Clock,
     bg: 'rgb(249,250,251)',
-    color: 'rgb(156,163,175)',
+    // WD-2053: 「건너뜀」과 같은 이유 — 배지 글자 대비 4.5:1 이상
+    color: 'rgb(107,114,128)',
     border: 'rgb(229,231,235)',
   },
   RUNNING: {
@@ -304,9 +305,9 @@ export const StepNode = memo(function StepNode({ data }: NodeProps<StepNodeType>
             style={{ color: typeConfig.color }}
           >
             {/* 이름 없는 스텝은 본문이 이미 「스텝 #n」이라 번호 배지를 숨겨 스크린리더가 번호를 두 번 읽지 않게 한다 (WD-1049) */}
+            {/* WD-2053: 번호는 투명도로 흐리게 하지 않는다 — 0.5 면 라이트에서 대비가 4.5:1 에 못 미친다 */}
             <span
               data-testid="step-number-badge"
-              style={{ opacity: 0.5 }}
               aria-hidden={data.isUnnamed ? true : undefined}
             >
               #{data.stepNumber}
