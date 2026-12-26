@@ -1,7 +1,8 @@
 import { z } from 'zod/v4';
 import { descriptionParam } from './shared-schemas.js';
 import type { FireHubApiClient } from '../api-client.js';
-import type { RowSearchBody } from '../api-client/dataset-api.js';
+import type { DatasetUpdateBody, RowSearchBody } from '../api-client/dataset-api.js';
+import { isEditConflictError } from '../api-errors.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
 import { DEFAULT_DB_DIALECT, resolveRowSearch, type DbDialect } from '../../agent/db-dialect.js';
 import { formatKst } from './kst-time.js';
@@ -18,6 +19,14 @@ const PG_COLUMN_TYPES = [...TIBERO_COLUMN_TYPES, 'GEOMETRY'] as const;
 
 /** add_dataset_column 설명의 공통 앞부분. PG 는 뒤에 GEOMETRY SRID 권장이 붙는다. */
 const ADD_COLUMN_DESCRIPTION = '데이터셋에 컬럼을 추가합니다.';
+
+/** 상세 응답에서 update_dataset 이 생략한 칸을 채우는 데 필요한 부분만 본 모양. */
+type ExistingDataset = {
+  name?: string;
+  description?: string | null;
+  category?: { id: number } | null;
+  updatedAt?: string;
+};
 
 export function registerDatasetTools(
   apiClient: FireHubApiClient,
@@ -229,17 +238,65 @@ export function registerDatasetTools(
 
     safeTool(
       'update_dataset',
-      '데이터셋 정보를 수정합니다 (이름, 설명, 카테고리)',
+      '데이터셋의 이름·설명·카테고리를 수정합니다. 바꿀 칸만 보내세요 — 생략한 name·description·categoryId 는 기존 값을 유지합니다(모두 생략하면 오류). 비우는 것은 사용자가 비워 달라고 했을 때만 합니다 — 설명은 빈 문자열(""), 카테고리는 null 로 보냅니다.',
       {
         id: z.number().describe('데이터셋 ID'),
-        name: z.string().optional().describe('데이터셋 이름'),
-        description: descriptionParam('데이터셋'),
-        categoryId: z.number().optional().describe('카테고리 ID'),
+        name: z.string().optional().describe('데이터셋 이름 (생략 시 유지)'),
+        description: descriptionParam('데이터셋').describe(
+          '데이터셋 설명 (최대 2,000자, 생략 시 유지, 빈 문자열 "" 이면 설명을 지움)',
+        ),
+        categoryId: z
+          .number()
+          .nullable()
+          .optional()
+          .describe('카테고리 ID (생략 시 유지, null 이면 카테고리를 비움)'),
       },
-      async (args: { id: number; name?: string; description?: string; categoryId?: number }) => {
-        const { id, ...data } = args;
-        const result = await apiClient.updateDataset(id, data);
-        return jsonResult(result);
+      async (args: {
+        id: number;
+        name?: string;
+        description?: string;
+        categoryId?: number | null;
+      }) => {
+        const { id, name, description, categoryId } = args;
+        if (name === undefined && description === undefined && categoryId === undefined) {
+          throw new Error(
+            '수정할 내용이 없습니다. name·description·categoryId 중 하나 이상을 보내세요.',
+          );
+        }
+        let data: DatasetUpdateBody;
+        // 서버 PUT 은 전체 교체라 name 이 필수이고 설명·카테고리를 빼면 null 로 저장된다 — 생략한 칸은 현재 값으로 채운다(WD-2109).
+        // 조회에 실패하면 예외가 그대로 나가 PUT 을 보내지 않는다.
+        // 읽은 updatedAt 은 expectedUpdatedAt 으로 함께 보내, 읽은 뒤 남이 바꾼 값을 옛 값으로 덮지 않게 한다.
+        if (name === undefined || description === undefined || categoryId === undefined) {
+          const current = (await apiClient.getDataset(id)) as ExistingDataset | undefined;
+          if (!current?.name) {
+            throw new Error(
+              `데이터셋 ${id}번의 현재 정보를 확인하지 못해 수정하지 않았습니다. 다시 조회해 확인하세요.`,
+            );
+          }
+          data = {
+            name: name ?? current.name,
+            description: description ?? current.description ?? null,
+            // null 은 「비움」이라 ?? 로 합치지 않고 생략(undefined)일 때만 현재 값을 쓴다.
+            categoryId: categoryId === undefined ? (current.category?.id ?? null) : categoryId,
+            ...(current.updatedAt ? { expectedUpdatedAt: current.updatedAt } : {}),
+          };
+        } else {
+          data = { name, description, categoryId };
+        }
+        try {
+          const result = await apiClient.updateDataset(id, data);
+          return jsonResult(result);
+        } catch (error) {
+          // 편집 충돌은 에이전트가 할 일을 알 수 있게 풀어 쓴다.
+          if (isEditConflictError(error)) {
+            throw new Error(
+              `데이터셋 ${id}번은 조회한 뒤 다른 곳(사용자 화면 등)에서 먼저 변경되어 수정하지 않았습니다. ` +
+                '최신 상태를 다시 조회해 사용자에게 바뀐 내용을 알리고 확인받은 뒤 다시 시도하세요.',
+            );
+          }
+          throw error;
+        }
       },
     ),
 

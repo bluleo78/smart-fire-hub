@@ -6,6 +6,17 @@ import type { SearchMode } from './platform-db-api.js';
 export type MappingSaveBase = { expectedUpdatedAt?: string; expectedAbsent?: true };
 
 /**
+ * 데이터셋 수정 요청 본문 — 서버 PUT 은 전체 교체라 name 이 필수이고, 빠진 설명·카테고리는 null 로 저장된다(WD-2109).
+ * expectedUpdatedAt 은 읽은 응답의 문자열 그대로 보낸다 — 그 사이 남이 바꿨으면 서버가 409 EDIT_CONFLICT 로 거절한다.
+ */
+export interface DatasetUpdateBody {
+  name: string;
+  description?: string | null;
+  categoryId?: number | null;
+  expectedUpdatedAt?: string;
+}
+
+/**
  * 데이터셋 컬럼 추가/조회용 입력 타입.
  * 백엔드 `AddColumnRequest` 레코드와 동일한 필드 셋을 사용한다.
  */
@@ -162,14 +173,7 @@ export function createDatasetApi(client: AxiosInstance) {
       const response = await client.post('/datasets', data);
       return response.data;
     },
-    async updateDataset(
-      id: number,
-      data: {
-        name?: string;
-        description?: string;
-        categoryId?: number;
-      },
-    ): Promise<unknown> {
+    async updateDataset(id: number, data: DatasetUpdateBody): Promise<unknown> {
       const response = await client.put(`/datasets/${id}`, data);
       return response.data;
     },
