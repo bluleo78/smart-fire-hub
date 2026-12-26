@@ -40,6 +40,14 @@ export function resetPendingRefreshForTest(): void {
   pendingRefresh = null;
 }
 
+/**
+ * 이 탭이 이번 로그인 뒤 워크스페이스에 들어간 적이 있는가 — selectTenant 가 어디로 갈지 가른다(WD-2064).
+ *
+ * <p>sessionStorage 에 두는 이유: 강등된 뒤 새로고침하면 메모리 값은 사라져, 앞 워크스페이스의 화면 주소를 「링크로 열려던
+ * 주소」로 잘못 본다. 지우는 곳은 {@link AuthProvider} 의 login 하나다 — 로그아웃·만료·부팅 실패 뒤에는 모두 로그인을 거친다.
+ */
+const ENTERED_TENANT_KEY = 'enteredTenant';
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserResponse | null>(null);
   const [roles, setRoles] = useState<RoleResponse[]>([]);
@@ -71,6 +79,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * {@link selectTenant} 는 상태를 갱신하지 않고 하드 리로드만 걸기 때문이다.
    */
   const applyTenantState = useCallback((state: TenantSessionState) => {
+    // `!= null` 로 undefined 까지 거른다 — 필드가 빠진 응답을 「들어간 적 있음」으로 세지 않게(WD-2064).
+    if (state.activeTenantId != null) sessionStorage.setItem(ENTERED_TENANT_KEY, 'true');
     setActiveTenantId(state.activeTenantId ?? null);
     setTenantOptions(state.memberships ?? []);
     setUnavailableWorkspaces(state.unavailableWorkspaces ?? []);
@@ -193,6 +203,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(AUTH_FLAG_KEY, 'true');
     // 소비되지 않고 남은 만료 안내를 비운다 — 로그인에 성공했으니 나중에 엉뚱하게 보이면 안 된다(WD-830)
     clearLoginNotice();
+    // 새 로그인은 아직 어느 워크스페이스에도 들어가지 않았다 — 앞 세션의 기록이 남으면 열려던 주소를 잃는다(WD-2064)
+    sessionStorage.removeItem(ENTERED_TENANT_KEY);
     await applySession(tokens);
   }, [applySession]);
 
@@ -229,12 +241,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * 인터셉터를 우회하는 손수 만든 SSE 3곳(알림·AI 챗·잡 진행률)의 구 토큰 연결 종료를 리로드 한
    * 번이 전부 처리한다. 선택적 무효화로 같은 보장을 만들려면 그 목록을 영구히 최신으로 유지해야
    * 하고, 새 스트림이 추가될 때마다 조용히 새는 곳이 생긴다.
+   *
+   * <p>어디로 가는가(WD-2064): 로그인한 뒤 처음 들어가는 선택은 **지금 주소를 다시 읽어** 링크로 열려던
+   * 화면을 연다. 선택 화면은 게이트가 그 주소 위에 그리므로 주소가 곧 열려던 곳이다. `assign(지금 주소)` 를 쓰지 않는
+   * 이유: 주소에 해시가 있으면 브라우저가 해시 이동으로만 보고 문서를 다시 읽지 않는다. 이미 들어간 적이 있으면
+   * (앱 안 전환, 강등 뒤 다시 고르기 — 새로고침했어도) 지금 주소는 앞 워크스페이스의 화면이라 홈으로 간다. 로그아웃은
+   * `/login` 하드 이동으로 주소를 버리므로 다음 사람은 앞 사람이 열려던 화면에 가지 않는다(WD-276).
    */
   const selectTenant = useCallback(async (tenantId: number) => {
     const { data: tokens } = await authApi.selectTenant(tenantId);
     setAccessToken(tokens.accessToken);
     localStorage.setItem(AUTH_FLAG_KEY, 'true');
-    window.location.assign('/');
+    if (sessionStorage.getItem(ENTERED_TENANT_KEY)) window.location.assign('/');
+    else window.location.reload();
   }, []);
 
   const signup = useCallback(async (data: SignupFormData) => {

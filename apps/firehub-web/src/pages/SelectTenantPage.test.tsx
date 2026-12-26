@@ -1,9 +1,11 @@
 /**
  * 워크스페이스 선택 화면 시험(WD-1440) — e2e/pages/select-tenant.spec.ts 에서 브라우저가 필요 없는 검증을 옮겼다.
  * 화면 단위(실제 AuthProvider 부팅 갱신 응답 위)와, 게이트(ProtectedRoute)·로그인·세션 중 강등처럼 앱 전체가 필요한 경우(renderPage)를 나눠 본다.
- * E2E 에 남긴 것: 선택 → 하드 리로드 → 앱 진입 전 구간(ST-02, @platform @wiring).
+ * E2E 에 남긴 것: 선택 → 하드 리로드 → 앱 진입 전 구간(ST-02, @platform @wiring), 리로드 뒤 열리는 주소(ST-14)와
+ * 로그아웃 뒤 다시 로그인하면 홈(ST-15).
  */
 import { screen, waitFor } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -43,7 +45,26 @@ function renderSelect(token: TokenResponse, extra: RequestHandler[] = []) {
   );
 }
 
+/** 하드 이동 두 갈래(홈으로 이동·지금 주소 다시 읽기)를 막고 불렸는지 본다 */
+function spyNavigation() {
+  return {
+    assign: vi.spyOn(window.location, 'assign').mockImplementation(() => {}),
+    reload: vi.spyOn(window.location, 'reload').mockImplementation(() => {}),
+  };
+}
+
+/** 선택 요청을 받아 TENANT_B 로 확정된 토큰을 준다 — 실제 서버처럼 memberships 는 비운다 */
+const captureSelectTenant = () =>
+  captureRequests('post', '/auth/select-tenant', () => createTokenResponse({ activeTenantId: TENANT_B.tenantId, memberships: [] }));
+
+/** 선택 화면이 뜨기를 기다려 TENANT_B 를 고른다 */
+async function pickTenantB(user: UserEvent) {
+  await user.click(await screen.findByRole('button', { name: `${TENANT_B.tenantName} 워크스페이스 선택` }, { timeout: PAGE_LOAD_TIMEOUT }));
+}
+
 beforeEach(() => {
+  // 워크스페이스에 들어간 기록(sessionStorage)이 앞 시험에서 넘어오지 않게 비운다(WD-2064)
+  sessionStorage.clear();
   localStorage.removeItem('hasSession');
 });
 afterEach(() => {
@@ -76,12 +97,13 @@ describe('워크스페이스 목록 (ST-01·03·04)', () => {
 });
 
 describe('워크스페이스 선택 (ST-05)', () => {
-  it('선택하면 tenantId 를 보내고 홈(/)으로 하드 이동을 건다', async () => {
-    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
-    const select = captureRequests('post', '/auth/select-tenant', () => createTokenResponse({ activeTenantId: TENANT_B.tenantId, memberships: [] }));
+  it('처음 고르면 tenantId 를 보내고 지금 주소를 다시 읽는다 (WD-2064)', async () => {
+    const { assign, reload } = spyNavigation();
+    const select = captureSelectTenant();
     const view = renderSelect(tenantLess(), [select.handler]);
-    await view.user.click(await screen.findByRole('button', { name: `${TENANT_B.tenantName} 워크스페이스 선택` }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith('/'));
+    await pickTenantB(view.user);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(assign).not.toHaveBeenCalled();
     expect(select.calls).toHaveLength(1);
     expect(select.calls[0].body).toEqual({ tenantId: TENANT_B.tenantId });
   });
@@ -157,6 +179,57 @@ describe('게이트·로그인·세션 중 강등 (앱 전체)', () => {
     renderPage('/', { handlers: demoteOnSecondRefresh(tenantLess()) });
     expect(await screen.findByRole('heading', HEADING, { timeout: PAGE_LOAD_TIMEOUT })).toBeInTheDocument();
     expect(screen.getByText(TENANT_A.tenantName)).toBeInTheDocument();
+  }, PAGE_LOAD_TIMEOUT + 5000);
+
+  it('ST-13: 세션 중 강등된 뒤 다시 고르면 앞 워크스페이스 화면이 아니라 홈으로 간다 (WD-2064)', async () => {
+    const { assign, reload } = spyNavigation();
+    const select = captureSelectTenant();
+    const view = renderPage('/', { handlers: [...demoteOnSecondRefresh(tenantLess()), select.handler] });
+    await pickTenantB(view.user);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/'));
+    expect(reload).not.toHaveBeenCalled();
+  }, PAGE_LOAD_TIMEOUT + 5000);
+
+  it('ST-17: 강등된 뒤 새로고침해도 다시 고르면 앞 워크스페이스 화면이 아니라 홈으로 간다 (WD-2064)', async () => {
+    const { assign, reload } = spyNavigation();
+    const select = captureSelectTenant();
+    // 첫 문서 — 워크스페이스에 들어가 화면을 본다
+    const first = renderPage('/data/datasets', {
+      handlers: [refreshWith(createTokenResponse({ activeTenantId: TENANT_A.tenantId, memberships: [TENANT_A, TENANT_B] }))],
+    });
+    expect(await screen.findByRole('navigation', {}, { timeout: PAGE_LOAD_TIMEOUT })).toBeInTheDocument();
+    first.unmount();
+    // 새로고침 — 부팅 갱신이 처음부터 강등 토큰을 준다
+    const view = renderPage('/data/datasets', { handlers: [refreshWith(tenantLess()), select.handler] });
+    await pickTenantB(view.user);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/'));
+    expect(reload).not.toHaveBeenCalled();
+  }, PAGE_LOAD_TIMEOUT * 2 + 5000);
+
+  it('ST-16: 부팅 중 사용자 조회가 실패해 다시 로그인한 뒤 고르면 홈이 아니라 지금 주소를 다시 읽는다 (WD-2064)', async () => {
+    const { assign, reload } = spyNavigation();
+    let failMe = true;
+    const select = captureSelectTenant();
+    const view = renderPage('/data/datasets?search=abc', {
+      handlers: [
+        refreshWith(createTokenResponse({ activeTenantId: TENANT_A.tenantId, memberships: [TENANT_A, TENANT_B] })),
+        // 첫 조회(부팅)만 실패하고 로그인 뒤에는 기본 목으로 넘긴다
+        http.get(`${API}/users/me`, () => {
+          if (!failMe) return undefined;
+          failMe = false;
+          return errorResponse(500, '서버 오류');
+        }),
+        http.post(`${API}/auth/login`, () => HttpResponse.json(tenantLess())),
+        select.handler,
+      ],
+    });
+    await fill(view.user, await screen.findByLabelText('아이디 (이메일)', {}, { timeout: PAGE_LOAD_TIMEOUT }), 'test@example.com');
+    await fill(view.user, screen.getByLabelText('비밀번호', { exact: true }), 'testpassword123');
+    await view.user.click(screen.getByRole('button', { name: '로그인' }));
+    await pickTenantB(view.user);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(assign).not.toHaveBeenCalled();
+    expect(view.location()).toBe('/data/datasets?search=abc');
   }, PAGE_LOAD_TIMEOUT + 5000);
 
   it('ST-08: 멤버십이 전부 해제되며 강등되면 낡은 목록 없이 초대 안내로 떨어진다', async () => {
