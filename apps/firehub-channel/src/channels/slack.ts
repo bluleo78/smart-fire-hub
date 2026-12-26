@@ -6,6 +6,7 @@ const SLACK_API = 'https://slack.com/api';
  * 토큰이 폐기·비활성되어 더 이상 쓸 수 없음을 뜻하는 Slack 오류 코드 집합.
  * 재시도해도 복구되지 않으므로 일시 장애(503)가 아니라 401 auth_error 로 답해
  * API 가 워크스페이스를 「재인증 필요」로 표시하게 한다.
+ * API 의 SlackLinkService.TOKEN_REVOKED_ERRORS 와 같은 목록이어야 한다 — 한쪽을 바꾸면 다른 쪽도 바꾼다(WD-2035).
  */
 const SLACK_AUTH_ERRORS: ReadonlySet<string> = new Set([
   'token_revoked',

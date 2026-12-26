@@ -2,6 +2,7 @@ package com.smartfirehub.notification.auth;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.channels.SlackChannel;
@@ -105,6 +106,7 @@ public class SlackLinkService {
   private final EncryptionService encryption;
   private final PasswordEncoder passwordEncoder;
   private final UserRepository userRepository;
+  private final PlatformLocks locks;
   private final TransactionTemplate transaction;
   private final ObjectMapper objectMapper;
 
@@ -120,6 +122,7 @@ public class SlackLinkService {
       EncryptionService encryption,
       PasswordEncoder passwordEncoder,
       UserRepository userRepository,
+      PlatformLocks locks,
       PlatformTransactionManager transactionManager,
       ObjectMapper objectMapper) {
     this.objectMapper = objectMapper;
@@ -130,6 +133,7 @@ public class SlackLinkService {
     this.encryption = encryption;
     this.passwordEncoder = passwordEncoder;
     this.userRepository = userRepository;
+    this.locks = locks;
     this.transaction = new TransactionTemplate(transactionManager);
   }
 
@@ -236,6 +240,8 @@ public class SlackLinkService {
           ? SlackLinkErrors.codeMismatch(remaining)
           : SlackLinkErrors.codeUnusable();
     }
+    // 같은 사용자가 서로 다른 워크스페이스로 동시에 연동하면 상대의 커밋 전 행을 못 봐 둘 다 ACTIVE 로 남는다 — 차례로 저장한다(WD-2035).
+    locks.xactLock("slack-link:" + userId);
     codeRepo.delete(pending.id());
     bindingRepo.revokeOthersByExternalId(workspaceId, memberId, userId);
     bindingRepo.upsert(

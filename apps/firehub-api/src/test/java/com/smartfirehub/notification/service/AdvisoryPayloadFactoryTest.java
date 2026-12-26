@@ -9,6 +9,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** 채널 안내 문구 검증 — 내부 사유 코드가 사용자에게 그대로 보이지 않고 한국어 사유·할 일로 바뀌는지 본다(WD-2030). */
 class AdvisoryPayloadFactoryTest {
@@ -44,6 +45,17 @@ class AdvisoryPayloadFactoryTest {
   void unknownCode() {
     assertThat(summaryOf(Map.of(ChannelType.SLACK, "RATE_LIMIT_EXHAUSTED")))
         .isEqualTo("슬랙으로 보내지 못해 앱 알림으로 보냈습니다.\n\n슬랙: 발송 실패 — 계속되면 관리자에게 문의");
+  }
+
+  /**
+   * WD-2035: Slack 워크스페이스가 끊겼으면 일반 발송 실패가 아니라 관리자에게 재연결을 요청하라고 안내한다 — 끊김을 처음 발견한 발송
+   * 실패(TOKEN_EXPIRED)도 같다.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"WORKSPACE_REVOKED", "TOKEN_EXPIRED"})
+  void slackWorkspaceRevoked(String code) {
+    assertThat(summaryOf(Map.of(ChannelType.SLACK, code)))
+        .isEqualTo("슬랙으로 보내지 못해 앱 알림으로 보냈습니다.\n\n슬랙: 워크스페이스 연결 끊김 — 관리자에게 재연결 요청");
   }
 
   /** 나머지 코드와 사유 없음(null) — 사유가 null 이어도 채널 줄은 빠지지 않는다. */

@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -13,8 +15,11 @@ import static org.mockito.Mockito.when;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.channels.slack.SlackApiClient;
+import com.smartfirehub.notification.repository.SlackLinkCode;
 import com.smartfirehub.notification.repository.SlackLinkCodeRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository.SlackWorkspace;
@@ -33,6 +38,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -48,6 +54,8 @@ class SlackLinkServiceTest {
   private final SlackApiClient slack = mock(SlackApiClient.class);
   private final SlackWorkspaceRepository workspaceRepo = mock(SlackWorkspaceRepository.class);
   private final SlackLinkCodeRepository codeRepo = mock(SlackLinkCodeRepository.class);
+  private final UserChannelBindingRepository bindingRepo = mock(UserChannelBindingRepository.class);
+  private final PlatformLocks locks = mock(PlatformLocks.class);
   private final EncryptionService encryption = mock(EncryptionService.class);
   private final UserRepository userRepo = mock(UserRepository.class);
   private final PasswordEncoder encoder = mock(PasswordEncoder.class);
@@ -61,10 +69,11 @@ class SlackLinkServiceTest {
             slack,
             workspaceRepo,
             codeRepo,
-            mock(UserChannelBindingRepository.class),
+            bindingRepo,
             encryption,
             encoder,
             userRepo,
+            locks,
             mock(PlatformTransactionManager.class),
             JsonMapper.builderWithJackson2Defaults().build());
     ReflectionTestUtils.setField(service, "brandName", "Smart Fire Hub");
@@ -254,6 +263,23 @@ class SlackLinkServiceTest {
 
     assertCoded(SLACK_ID, HttpStatus.CONFLICT, "SLACK_WORKSPACE_UNAVAILABLE");
     verify(workspaceRepo).markRevokedIfTokenUnchanged(42L, "enc");
+  }
+
+  /** 사용자별 잠금을 잡고 저장한 뒤에 다른 워크스페이스의 옛 연결을 해제한다(WD-2035). */
+  @Test
+  void confirmCode_locksUserBeforeSaving() {
+    when(codeRepo.claimAttempt(eq(7L), eq(42L), eq(SLACK_ID), any()))
+        .thenReturn(
+            Optional.of(
+                new SlackLinkCode(1L, 7L, 42L, SLACK_ID, "@Gil", "hash", Instant.now(), 1)));
+    when(encoder.matches("123456", "hash")).thenReturn(true);
+
+    service.confirmCode(7L, 42L, SLACK_ID, "123456");
+
+    InOrder order = inOrder(locks, bindingRepo);
+    order.verify(locks).xactLock("slack-link:7");
+    order.verify(bindingRepo).upsert(any());
+    order.verify(bindingRepo).revokeOtherWorkspaces(7L, ChannelType.SLACK, 42L);
   }
 
   /** 권한·정책 문제는 토큰이 살아 있어 끊김으로 표시하지 않는다. */
