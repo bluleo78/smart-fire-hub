@@ -107,12 +107,14 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
     noneMessage: '더 불러올 실행 이력이 없습니다.',
     findRowTarget: findExecutionRowLink,
   });
-  // 이 기록 칸의 행이 그려진 뒤 표 상자의 스크롤을 되살린다 — 자리표시 행은 앞 건수라 짧아 기다린다. 403 조기 반환보다 앞에서 부른다 (WD-2060)
-  useListScrollRestoration(tableWrapRef, positionKey, executions.length > 0 && !isPlaceholderData);
+  const isForbidden = isError && isForbiddenError(error);
+  // 이 기록 칸의 행이 그려진 뒤 표 상자의 스크롤을 되살린다 — 자리표시 행은 앞 건수라 짧아 기다린다.
+  // 권한 안내로 빠진 동안은 표가 없다 — 다시 그려진 표를 새로 잇도록 함께 본다. 403 조기 반환보다 앞에서 부른다 (WD-2060)
+  useListScrollRestoration(tableWrapRef, positionKey, !isForbidden && executions.length > 0 && !isPlaceholderData);
 
   // 조회 실패를 「실행 이력이 없습니다」로 그리지 않는다 (WD-137) — 403 이면 권한 안내, 그 밖은 불러오기 실패 안내.
   // 조회 권한이 없으면 표 대신 권한 안내만 보인다 — 다시 시도해도 같다.
-  if (isError && isForbiddenError(error)) {
+  if (isForbidden) {
     return <ProactiveReadForbiddenNotice subject="실행 이력" testId="executions-forbidden" />;
   }
 

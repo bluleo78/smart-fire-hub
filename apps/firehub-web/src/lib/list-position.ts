@@ -6,7 +6,10 @@
  *     같은 규칙으로 탭 세션 동안만 메모리에 두고, URL 에는 건수를 넣지 않는다.
  */
 export interface ListPosition {
+  /** 화면에 행이 보인 건수 — 스크롤 위치와 짝이 맞는다 */
   limit?: number;
+  /** 조회에 성공한 건수 — 낡은 캐시로 보이기만 한 limit 의 재조회가 돌아온 뒤 실패하면 되돌릴 곳. 없으면 limit 과 같다 */
+  successLimit?: number;
   scrollTop?: number;
 }
 
