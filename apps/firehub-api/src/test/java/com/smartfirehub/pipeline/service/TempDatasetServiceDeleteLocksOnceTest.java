@@ -73,6 +73,9 @@ class TempDatasetServiceDeleteLocksOnceTest {
   // WD-1819: 삭제 본문이 AI 검수 대기 항목을 지운다 — 위와 같은 까닭으로 목이 필요하다.
   @Mock private com.smartfirehub.graphreview.repository.ReviewItemRepository reviewItemRepository;
 
+  // WD-2041: 삭제 본문이 표→지식그래프 노드 정리를 요청한다 — 위와 같은 까닭으로 목이 필요하다.
+  @Mock private com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester tableGraphSync;
+
   /** 구조 잠금(WD-670) 호출 순서를 보려는 목 — 실제 잠금은 하지 않는다. */
   @Mock private DatasetDataWriteLock writeLock;
 
