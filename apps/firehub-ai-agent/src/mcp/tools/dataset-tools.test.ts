@@ -405,6 +405,29 @@ describe('Dataset MCP Tools', () => {
     });
   });
 
+  // WD-2068: 서버가 필드 없는 테이블 데이터셋을 400 으로 거절하므로 도구 스키마도 1개 이상을 요구한다.
+  describe('create_dataset columns 하한', () => {
+    const parse = (args: Record<string, unknown>) => {
+      const entry = (server.instance as { _registeredTools: Record<string, { inputSchema: { safeParse: (v: unknown) => { success: boolean; error?: { issues: { path: PropertyKey[] }[] } } } }> })
+        ._registeredTools['create_dataset'];
+      return entry.inputSchema.safeParse({ name: '화재신고', tableName: 'fire_report', ...args });
+    };
+
+    it('빈 columns 는 columns 경로 오류로 거절한다', () => {
+      const result = parse({ columns: [] });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues.map((i) => i.path)).toEqual([['columns']]);
+    });
+
+    it('columns 를 생략하면 거절한다', () => {
+      expect(parse({}).success).toBe(false);
+    });
+
+    it('컬럼이 1개면 통과한다', () => {
+      expect(parse({ columns: [{ columnName: 'c1', displayName: 'C1', dataType: 'TEXT' }] }).success).toBe(true);
+    });
+  });
+
   // --- tool registration ---
   it('dataset tools are registered in the MCP server', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -97,6 +97,9 @@ public class DatasetService {
     return !DOCUMENT_TYPE.equals(storageType) && !FILE_TYPE.equals(storageType);
   }
 
+  /** 필드 없는 테이블 데이터셋 생성 요청의 오류 문구(400). */
+  public static final String COLUMNS_REQUIRED_MESSAGE = "테이블 데이터셋은 필드를 1개 이상 정의해야 합니다.";
+
   /** FILE 데이터셋 생성 요청에 클라이언트가 프리픽스를 지정했을 때의 오류 코드(400). */
   public static final String FILE_PREFIX_NOT_ALLOWED_CODE = "FILE_PREFIX_NOT_ALLOWED";
 
@@ -255,6 +258,12 @@ public class DatasetService {
           HttpStatus.BAD_REQUEST,
           ORIGIN_RESERVED_CODE,
           "임시(TEMP) 데이터셋과 파이프라인 스텝 연결은 파이프라인 실행만 만들 수 있습니다.");
+    }
+    // 필드 없는 테이블은 뒤의 행 추가·복제가 SQL 문법 오류(500)가 되므로 만들 때 거절한다(WD-2068). 문서·파일 데이터셋은 필드가
+    // 원래 없어 통과한다. 파이프라인 TEMP 생성·재생성은 컬럼을 스텝 결과에서 정하는 별도 경로라 여기(사용자 진입점)에서만 검사한다.
+    if (isTableBacked(request.storageType())
+        && (request.columns() == null || request.columns().isEmpty())) {
+      throw new ColumnModificationException(COLUMNS_REQUIRED_MESSAGE);
     }
     return createDatasetInternal(request, userId);
   }
@@ -535,8 +544,8 @@ public class DatasetService {
     // dataset.table_name 은 메타데이터 식별자로만 쓰이며, 컬럼 영속화/물리 테이블 생성을 건너뛴다.
     if (isTableBacked(request.storageType())) {
       // TABLE 데이터셋만 동적 data.<table> 물리 테이블과 컬럼을 만든다.
-      // 위에서 정규화한 columns 를 쓴다 — request.columns() 는 생략 시 null 이라 500(NPE)이 났다(WD-510). 빈 목록은
-      // columns: [] 와 같이 생성된다.
+      // 위에서 정규화한 columns 를 쓴다 — request.columns() 는 생략 시 null 이라 500(NPE)이 났다(WD-510). 사용자 요청의 빈
+      // 목록은 createDataset 이 먼저 거절한다(WD-2068).
       withColumnNameUniqueAs409(() -> columnRepository.saveBatch(dataset.id(), columns));
       dataTableService.createTable(request.tableName(), columns);
     } else if (FILE_TYPE.equals(request.storageType())) {

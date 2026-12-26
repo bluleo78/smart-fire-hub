@@ -16,6 +16,7 @@ import com.smartfirehub.global.util.AdhocSqlErrorMessages;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TestUsers;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.jooq.DSLContext;
@@ -164,26 +165,74 @@ class DatasetServiceTest extends IntegrationTestBase {
     assertThat(tableExists).isEqualTo(0);
   }
 
+  /**
+   * WD-2068 — 필드 없는 테이블 데이터셋은 뒤의 행 추가·복제가 SQL 문법 오류(500)가 되므로 만들 때 거절한다. 생략(null)과 빈 목록이 같은 응답이어야
+   * 한다.
+   */
   @Test
-  void createTableDataset_withoutColumns_createsEmptyTable() {
-    // WD-510 — columns 를 생략(null)하고 TABLE(기본) 데이터셋을 만들면 저장·DDL 단계에서 NPE 로 500 이 났다.
-    // columns: [] 와 같이 컬럼 없는 데이터셋으로 만들어지고 물리 테이블도 생겨야 한다.
-    CreateDatasetRequest request =
-        new CreateDatasetRequest(
-            "No Columns", "tbl_no_columns", null, null, null, null, null, null);
+  void createTableDataset_withoutColumns_isRejected() {
+    for (String storageType : Arrays.asList(null, "TABLE", "table", "UNKNOWN")) {
+      for (List<DatasetColumnRequest> columns :
+          Arrays.asList(null, List.<DatasetColumnRequest>of())) {
+        CreateDatasetRequest request =
+            new CreateDatasetRequest(
+                "No Columns", "tbl_no_columns", null, null, storageType, null, columns, null);
 
-    DatasetDetailResponse created = datasetService.createDataset(request, testUserId);
+        assertThatThrownBy(() -> datasetService.createDataset(request, testUserId))
+            .isInstanceOf(ColumnModificationException.class)
+            .hasMessage(DatasetService.COLUMNS_REQUIRED_MESSAGE);
+      }
+    }
 
-    assertThat(created.storageType()).isEqualTo("TABLE");
-    assertThat(created.columns()).isEmpty();
-    // 물리 테이블은 데이터 저장소에 생긴다 — 분리 모드(WD-494)에서도 맞도록 데이터 저장소 DSL 로 본다.
+    // 거절되면 데이터셋 행도 물리 테이블도 남지 않는다(물리 테이블은 데이터 저장소 DSL 로 본다, WD-494).
+    assertThat(dsl.fetchCount(DATASET, DATASET.NAME.eq("No Columns"))).isZero();
     Long tableExists =
         dataDsl
             .selectCount()
             .from("information_schema.tables")
             .where("table_schema = 'data' AND table_name = 'tbl_no_columns'")
             .fetchOne(0, Long.class);
-    assertThat(tableExists).isEqualTo(1);
+    assertThat(tableExists).isZero();
+
+    // 같은 이름·테이블명으로 필드를 넣으면 만들어진다.
+    DatasetDetailResponse created =
+        datasetService.createDataset(
+            new CreateDatasetRequest(
+                "No Columns",
+                "tbl_no_columns",
+                null,
+                null,
+                null,
+                null,
+                List.of(new DatasetColumnRequest("c1", "C1", "TEXT", null, true, false, null)),
+                null),
+            testUserId);
+    assertThat(created.columns()).hasSize(1);
+  }
+
+  /** 문서 데이터셋은 필드가 원래 없으므로 columns 를 생략해도 만들어진다(WD-510 의 500 방지 유지). */
+  @Test
+  void createDocumentDataset_omittedColumns_succeeds() {
+    DatasetDetailResponse created =
+        datasetService.createDataset(
+            new CreateDatasetRequest(
+                "Doc Omitted", "doc_omitted", null, null, "DOCUMENT", null, null, null),
+            testUserId);
+
+    assertThat(created.storageType()).isEqualTo("DOCUMENT");
+  }
+
+  /** 예약 출처 거절이 필드 검사보다 먼저다 — 기존 응답 코드를 바꾸지 않는다. */
+  @Test
+  void createDataset_reservedOriginWithoutColumns_reportsOriginFirst() {
+    CreateDatasetRequest request =
+        new CreateDatasetRequest(
+            "Temp Empty", "temp_empty", null, null, null, "TEMP", List.of(), null);
+
+    assertThatThrownBy(() -> datasetService.createDataset(request, testUserId))
+        .isInstanceOf(CodedApiException.class)
+        .extracting(e -> ((CodedApiException) e).code())
+        .isEqualTo(DatasetService.ORIGIN_RESERVED_CODE);
   }
 
   @Test
@@ -698,9 +747,7 @@ class DatasetServiceTest extends IntegrationTestBase {
    * 형태여야 한다 — 리뷰에서 지적된 대로, 세미콜론이 있는 멀티 스테이트먼트는 그 앞 단계에서 이미 {@code SqlQueryException}으로 걸러져 이 경로를
    * 검증하지 못한다.
    */
-  /**
-   * 쿼리 이력에도 응답과 같은 정리된 문구가 저장된다 — jOOQ 메아리·내부 행 제한(LIMIT) 없이 한국어 안내와 SQLState 가 남는다(WD-421).
-   */
+  /** 쿼리 이력에도 응답과 같은 정리된 문구가 저장된다 — jOOQ 메아리·내부 행 제한(LIMIT) 없이 한국어 안내와 SQLState 가 남는다(WD-421). */
   @Test
   void executeQuery_undefinedColumn_savesCleanedErrorInHistory() {
     DatasetDetailResponse dataset =
