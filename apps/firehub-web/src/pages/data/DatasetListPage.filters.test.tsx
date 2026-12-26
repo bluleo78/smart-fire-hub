@@ -558,13 +558,14 @@ describe('데이터셋 목록 — 미리보기', () => {
   it('TIMESTAMP/BOOLEAN 값이 데이터 탭과 같이 가공되고 VARCHAR 는 원문 그대로다 (#667)', async () => {
     const { dialog } = await openPreview(() => ({
       columns: [col(1, 'occurredAt', '발생일시', 'TIMESTAMP'), col(2, 'extinguished', '진화 완료', 'BOOLEAN'), col(3, 'address', '주소', 'VARCHAR')],
-      rows: [{ occurredAt: '2026-05-17T01:00:00.000+00:00', extinguished: true, address: '서울특별시 중구' }],
+      rows: [{ occurredAt: '2026-05-17T01:00:00', extinguished: true, address: '서울특별시 중구' }],
       page: 0, size: 5, totalElements: 1, totalPages: 1,
     }));
-    // TIMESTAMP: 원문 ISO 문자열이 아니라 로컬 표기(같은 Intl 규칙)로 보인다
-    const expected = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date('2026-05-17T01:00:00.000+00:00'));
+    // TIMESTAMP: 원문 ISO 문자열이 아니라 로컬 표기로 보이고, 오프셋 없는 값은 벽시계 그대로다(WD-2056)
+    // 로컬 성분으로 만들어 ICU 의 「오전/AM」 차이와 무관하고, 시간대 밀림은 잡는다
+    const expected = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(2026, 4, 17, 1, 0));
     expect(await within(dialog).findByText(expected, { exact: true })).toBeInTheDocument();
-    expect(within(dialog).queryByText('2026-05-17T01:00:00.000+00:00')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('2026-05-17T01:00:00')).not.toBeInTheDocument();
     // BOOLEAN: 원문 "true" 대신 체크마크
     expect(within(dialog).queryByText('true', { exact: true })).not.toBeInTheDocument();
     expect(within(dialog).getByText('✓', { exact: true })).toBeInTheDocument();

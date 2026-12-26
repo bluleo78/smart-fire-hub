@@ -10,6 +10,7 @@ import com.smartfirehub.dataimport.dto.ExportRequest;
 import com.smartfirehub.dataimport.service.export.CsvExportWriter;
 import com.smartfirehub.dataimport.service.export.ExportValues;
 import com.smartfirehub.dataset.dto.CreateDatasetRequest;
+import com.smartfirehub.dataset.dto.DataQueryResponse;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnResponse;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
@@ -256,6 +257,56 @@ class DataTableTemporalValuesTest extends IntegrationTestBase {
       Map<String, Object> row = dataTableRowService.getRow(table, COLS, e.getValue(), types);
       assertRowContract("getRow", row);
     }
+  }
+
+  /** 실제 DB 에서 읽은 TIMESTAMP 가 목록·단건 응답 JSON 에 오프셋 없이 나가는지(WD-2056). */
+  @Test
+  void rowResponses_timestampHasNoOffset_timestamptzKeepsIt() throws Exception {
+    Map<String, String> expected =
+        Map.of(
+            "w_micros", "2026-12-26T09:00:00.123456",
+            "w_whole", "2026-12-26T09:00:00");
+    Map<String, Long> added = new HashMap<>();
+    for (var e : expected.entrySet()) {
+      added.put(
+          e.getKey(),
+          dataDsl
+              .fetchOne(
+                  "INSERT INTO "
+                      + DataSchema.qualify(table)
+                      + " (ts, label) VALUES ('"
+                      + e.getValue().replace('T', ' ')
+                      + "'::timestamp, '"
+                      + e.getKey()
+                      + "') RETURNING id")
+              .get(0, Long.class));
+    }
+
+    var list = datasetDataService.getDatasetData(datasetId, null, 0, 50, null, "ASC", false);
+    var rows = objectMapper.readTree(objectMapper.writeValueAsString(list)).get("rows");
+    int checked = 0;
+    for (var row : rows) {
+      String label = row.get("label").asText();
+      if (expected.containsKey(label)) {
+        assertThat(row.get("ts").asText()).isEqualTo(expected.get(label));
+        checked++;
+      }
+    }
+    assertThat(checked).isEqualTo(2);
+
+    for (var e : added.entrySet()) {
+      var single = datasetDataService.getRow(datasetId, e.getValue());
+      var data = objectMapper.readTree(objectMapper.writeValueAsString(single)).get("data");
+      assertThat(data.get("ts").asText()).isEqualTo(expected.get(e.getKey()));
+    }
+
+    // 컬럼 목록이 비면 SELECT * 로 _updated_at(timestamptz)까지 온다 — 시점 값이라 오프셋을 잃으면 안 된다
+    var all = dataTableRowService.queryData(table, List.of(), null, 0, 1, null, "ASC", types);
+    var allJson =
+        objectMapper.readTree(
+            objectMapper.writeValueAsString(new DataQueryResponse(List.of(), all, 0, 1, 1, 1)));
+    assertThat(allJson.get("rows").get(0).get("_updated_at").asText())
+        .matches(".*(Z|[+-]\\d{2}:\\d{2})$");
   }
 
   @Test
