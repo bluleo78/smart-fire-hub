@@ -2,6 +2,7 @@ package com.smartfirehub.securitylevel.repository.mybatis;
 
 import com.smartfirehub.global.platformdb.mybatis.PlatformMapper;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.ClearanceRoleRow;
+import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.DeletedTableRow;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.FactRow;
 import java.util.List;
 import org.apache.ibatis.annotations.Param;
@@ -15,6 +16,12 @@ import org.apache.ibatis.annotations.Param;
  */
 @PlatformMapper
 public interface DatasetAccessMapper {
+
+  /** 데이터셋의 현재 테이블 이름·등급을 삭제 기록으로 복사한다(WD-2043, tenant_id 는 열 DEFAULT). */
+  void insertDeletedTable(@Param("datasetId") long datasetId);
+
+  /** 테이블 이름 조각의 삭제 기록(등급이 지워진 기록은 등급 열이 비어 있다). */
+  List<DeletedTableRow> selectDeletedTables(@Param("chunks") List<List<String>> chunks);
 
   /** id 조각에 든 데이터셋의 판정 사실(userId·roleIds 로 허용 목록 여부를 함께 계산). */
   List<FactRow> selectFactsByIds(

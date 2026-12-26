@@ -2,6 +2,7 @@ package com.smartfirehub.securitylevel.repository.jooq;
 
 import static com.smartfirehub.jooq.Tables.DATASET;
 import static com.smartfirehub.jooq.Tables.DATASET_ACCESS_GRANT;
+import static com.smartfirehub.jooq.Tables.DELETED_DATASET_TABLE;
 import static com.smartfirehub.jooq.Tables.ROLE;
 import static com.smartfirehub.jooq.Tables.SECURITY_LEVEL;
 import static com.smartfirehub.jooq.Tables.USER;
@@ -17,6 +18,7 @@ import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.repository.SystemAdminRole;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -52,6 +54,49 @@ public class JooqDatasetAccessRepository implements DatasetAccessRepository {
             v,
             field(name(datasetAlias, "id"), Long.class),
             field(name(datasetAlias, "security_level_id"), Long.class)));
+  }
+
+  // 쓰기라 클래스의 readOnly 를 덮는다 — 삭제 트랜잭션에 합류해 함께 커밋·롤백된다.
+  @Override
+  @org.springframework.transaction.annotation.Transactional
+  public void recordDeletedTable(long datasetId) {
+    dsl.insertInto(
+            DELETED_DATASET_TABLE,
+            DELETED_DATASET_TABLE.TABLE_NAME,
+            DELETED_DATASET_TABLE.SECURITY_LEVEL_ID)
+        .select(
+            dsl.select(DATASET.TABLE_NAME, DATASET.SECURITY_LEVEL_ID)
+                .from(DATASET)
+                .where(DATASET.ID.eq(datasetId)))
+        .execute();
+  }
+
+  @Override
+  public Map<String, List<DeletedTable>> findDeletedTables(Collection<String> tableNames) {
+    if (tableNames.isEmpty()) {
+      return Map.of();
+    }
+    // LEFT JOIN — 등급이 지워진(NULL) 기록도 "지운 테이블"이므로 빠지면 안 된다.
+    Map<String, List<DeletedTable>> out = new HashMap<>();
+    dsl.select(DELETED_DATASET_TABLE.TABLE_NAME)
+        .select(SECURITY_LEVEL.fields())
+        .from(DELETED_DATASET_TABLE)
+        .leftJoin(SECURITY_LEVEL)
+        .on(SECURITY_LEVEL.ID.eq(DELETED_DATASET_TABLE.SECURITY_LEVEL_ID))
+        .where(DELETED_DATASET_TABLE.TABLE_NAME.in(tableNames))
+        .fetch()
+        .forEach(
+            r -> {
+              String tableName = r.get(DELETED_DATASET_TABLE.TABLE_NAME);
+              out.computeIfAbsent(tableName, k -> new ArrayList<>())
+                  .add(
+                      new DeletedTable(
+                          tableName,
+                          r.get(SECURITY_LEVEL.ID) == null
+                              ? null
+                              : JooqSecurityLevelRepository.toPolicy(r.into(SECURITY_LEVEL))));
+            });
+    return out;
   }
 
   @Override

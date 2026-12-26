@@ -3,6 +3,7 @@ package com.smartfirehub.securitylevel;
 import static com.smartfirehub.jooq.Tables.AUDIT_LOG;
 import static com.smartfirehub.jooq.Tables.DATASET;
 import static com.smartfirehub.jooq.Tables.DATASET_ACCESS_GRANT;
+import static com.smartfirehub.jooq.Tables.DELETED_DATASET_TABLE;
 import static com.smartfirehub.jooq.Tables.ROLE;
 import static com.smartfirehub.jooq.Tables.SECURITY_LEVEL;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -344,6 +345,49 @@ class SecurityLevelServiceTest extends IntegrationTestBase {
               .isEqualTo(secret);
         });
     assertThat(auditCount("SECURITY_LEVEL_DELETE")).isEqualTo(1);
+  }
+
+  /** WD-2043: 등급을 옮기며 지우면 삭제된 데이터셋의 기록도 옮길 등급을 따라간다(비면 역할이 옮겨진 사용자도 스텝 SQL 을 못 본다). */
+  @Test
+  void delete_movesDeletedTableRecords() {
+    insertDataset("민감");
+    long sensitive = levelId("민감");
+    long secret = levelId("기밀");
+    insertDeletedTable("wd2043_moved", sensitive);
+    asTenant(() -> service.delete(sensitive, new DeleteSecurityLevelRequest(secret, null), actor));
+    assertThat(deletedTableLevel("wd2043_moved")).isEqualTo(secret);
+  }
+
+  /** WD-2043: 쓰는 곳이 없어 사유를 묻지 않은 하향 이동이면 기록을 낮은 등급으로 내리지 않고 비운다(관리자에게만 보임). */
+  @Test
+  void delete_unusedLevelDownward_doesNotLowerDeletedTableRecords() {
+    long sensitive = levelId("민감");
+    insertDeletedTable("wd2043_down", sensitive);
+    asTenant(
+        () ->
+            service.delete(sensitive, new DeleteSecurityLevelRequest(levelId("내부"), null), actor));
+    assertThat(deletedTableLevel("wd2043_down")).isNull();
+  }
+
+  private void insertDeletedTable(String tableName, long levelId) {
+    inTenantFixture(
+        tenantId,
+        () ->
+            dsl.insertInto(DELETED_DATASET_TABLE)
+                .set(DELETED_DATASET_TABLE.TENANT_ID, tenantId)
+                .set(DELETED_DATASET_TABLE.TABLE_NAME, tableName)
+                .set(DELETED_DATASET_TABLE.SECURITY_LEVEL_ID, levelId)
+                .execute());
+  }
+
+  private Long deletedTableLevel(String tableName) {
+    return inTenantFixture(
+        tenantId,
+        () ->
+            dsl.select(DELETED_DATASET_TABLE.SECURITY_LEVEL_ID)
+                .from(DELETED_DATASET_TABLE)
+                .where(DELETED_DATASET_TABLE.TABLE_NAME.eq(tableName))
+                .fetchSingle(DELETED_DATASET_TABLE.SECURITY_LEVEL_ID));
   }
 
   /**

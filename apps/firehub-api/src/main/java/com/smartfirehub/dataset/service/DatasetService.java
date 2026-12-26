@@ -52,6 +52,7 @@ import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.pipeline.service.PipelineService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.service.DatasetSecurityService;
 import com.smartfirehub.user.repository.UserRepository;
 import com.smartfirehub.vectorstore.ChunkVectorIndex;
@@ -180,6 +181,7 @@ public class DatasetService {
   private final UserRepository userRepository;
   private final DatasetTagRepository tagRepository;
   private final DatasetReferenceRepository datasetReferenceRepository;
+  private final DatasetAccessRepository datasetAccessRepository;
   private final AuditLogService auditLogService;
   private final DatasetAccessGuard datasetAccessGuard;
   private final DatasetSecurityService datasetSecurityService;
@@ -989,6 +991,11 @@ public class DatasetService {
     // 순서(데이터셋 행 → 작업 행)가 바뀌지 않는다. 문서·파일 데이터셋의 출처는 정리하지 않는다.
     if (isTableBacked(dataset.storageType())) {
       tableGraphSync.requestCleanupOnDelete(id);
+    }
+    // WD-2043: 이 테이블을 읽던 파이프라인 SQL 을 뒤에도 등급으로 판정할 수 있게, 행을 지우기 전에 이름·등급을 남긴다. TEMP 는 러너의
+    // 작업 테이블이라, DOCUMENT/FILE 은 SQL 로 읽는 테이블이 없어 남기지 않는다.
+    if (isTableBacked(dataset.storageType()) && !"TEMP".equals(dataset.originType())) {
+      datasetAccessRepository.recordDeletedTable(id);
     }
     // 방어(WD-583): 위 잠금으로 이미 직렬화되지만, 지운 행이 없으면 성공(204)·감사로 끝내지 않고 404 로 롤백한다.
     if (datasetRepository.deleteById(id) == 0) {

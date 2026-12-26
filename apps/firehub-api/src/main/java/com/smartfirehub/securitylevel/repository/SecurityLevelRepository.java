@@ -80,6 +80,12 @@ public interface SecurityLevelRepository {
 
   int moveDatasets(long fromLevelId, long toLevelId);
 
+  /**
+   * 삭제된 데이터셋의 기록(WD-2043)이 가리키는 등급을 옮긴다. 옮기지 않으면 등급 삭제로 기록의 등급이 비어, 역할이 함께 옮겨진 사용자도 스텝 SQL 을 못 보게
+   * 된다.
+   */
+  int moveDeletedTables(long fromLevelId, long toLevelId);
+
   int moveRoles(long fromLevelId, long toLevelId);
 
   /** 판단 사항 13 — 시스템 ADMIN 을 현재 최상위로. 등급 추가·순서 변경·삭제 직후 매번 부른다. */
@@ -107,8 +113,8 @@ public interface SecurityLevelRepository {
   Set<Long> findDistinctLevelIds(Collection<Long> datasetIds);
 
   /**
-   * 주어진 데이터셋의 등급 id(데이터셋 id → 등급 id). 허용 목록 열람자 판정(WD-1410)이 데이터셋마다 {@link #findDatasetLevelId} 를 부르지 않고 한 번에
-   * 읽으려는 배치 조회다. 이 테넌트에 없는 데이터셋은 키가 없고, 빈 입력은 빈 맵.
+   * 주어진 데이터셋의 등급 id(데이터셋 id → 등급 id). 허용 목록 열람자 판정(WD-1410)이 데이터셋마다 {@link #findDatasetLevelId} 를
+   * 부르지 않고 한 번에 읽으려는 배치 조회다. 이 테넌트에 없는 데이터셋은 키가 없고, 빈 입력은 빈 맵.
    */
   Map<Long, Long> findDatasetLevelIds(Collection<Long> datasetIds);
 

@@ -315,6 +315,11 @@ public class PgAccessFixtures implements AccessFixtures {
   }
 
   @Override
+  public void deleteSecurityLevel(long levelId) {
+    ownerJdbc.update("delete from security_level where id = ?", levelId);
+  }
+
+  @Override
   public long createDataset(long tenantId, long createdBy, String tableName, Long securityLevelId) {
     // security_level_id 는 null 이면 열 DEFAULT(테넌트 기본 등급)가 채우도록 아예 빼고 넣는다.
     return inTenant(

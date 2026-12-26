@@ -306,6 +306,11 @@ public class TiberoAccessFixtures implements AccessFixtures {
   }
 
   @Override
+  public void deleteSecurityLevel(long levelId) {
+    poc.jdbc().update("DELETE FROM security_level WHERE id = ?", levelId);
+  }
+
+  @Override
   public long createDataset(long tenantId, long createdBy, String tableName, Long securityLevelId) {
     // 소유자 세션이라 tenant_id 는 직접 넣는다. security_level_id 가 null 이면 기본 등급 트리거가 채운다.
     if (securityLevelId == null) {

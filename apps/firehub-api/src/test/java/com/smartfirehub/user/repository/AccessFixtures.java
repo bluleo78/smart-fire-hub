@@ -106,6 +106,9 @@ public interface AccessFixtures {
   /** 그 테넌트의 보안 등급 하나(허용 목록 불필요) — 가시성 시험용. 테넌트 정리 때 함께 지운다. */
   long createSecurityLevel(long tenantId, int rank, String name);
 
+  /** 보안 등급 행을 소유자 시점으로 지운다 — 그 등급을 가리키는 데이터셋·역할이 없어야 한다(WD-2043 삭제 기록의 등급 비움 확인용). */
+  void deleteSecurityLevel(long levelId);
+
   /**
    * 그 테넌트의 데이터셋 카탈로그 행 하나(감사 로그 가시성 시험용, 실제 데이터 테이블은 만들지 않는다). securityLevelId 가 null 이면 테넌트 기본 등급이
    * 채워진다. 테넌트 정리 때 함께 지운다.

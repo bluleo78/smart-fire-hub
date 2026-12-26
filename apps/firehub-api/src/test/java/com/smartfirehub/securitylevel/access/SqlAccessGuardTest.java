@@ -1,5 +1,8 @@
 package com.smartfirehub.securitylevel.access;
 
+import static com.smartfirehub.jooq.Tables.DELETED_DATASET_TABLE;
+import static com.smartfirehub.jooq.Tables.ROLE;
+import static com.smartfirehub.jooq.Tables.SECURITY_LEVEL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doReturn;
@@ -14,6 +17,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.pipeline.exception.TiberoUnqualifiedTableException;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.SecurityFixture;
 import java.util.ArrayList;
@@ -23,6 +27,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 /** 스펙 §4.1 requireSql: 참조 테이블 → 데이터셋 매핑 → 판정, fail-closed, 쓰기 하향 금지. */
@@ -32,6 +37,9 @@ class SqlAccessGuardTest extends IntegrationTestBase {
   @Autowired private PasswordEncoder encoder;
   @Autowired private DatasetAccessGuard guard;
   @Autowired private ClearanceResolver clearanceResolver;
+
+  /** 지운 데이터셋 기록(WD-2043)을 심는 데 쓴다. */
+  @Autowired private DatasetAccessRepository accessRepository;
 
   /**
    * Tibero 테넌트 판정(WD-77) 테스트만 백엔드를 TIBERO 로 바꾼다. 스파이라 다른 테스트에서는 실제 해석(PG)을 그대로 쓰고, 스텁은 테스트마다 초기화된다.
@@ -45,6 +53,8 @@ class SqlAccessGuardTest extends IntegrationTestBase {
   private final List<Long> datasets = new ArrayList<>();
   private final List<Long> users = new ArrayList<>();
   private final List<Long> roles = new ArrayList<>();
+  private final List<Long> levels = new ArrayList<>();
+  private final List<String> deletedTables = new ArrayList<>();
   private long creator;
   private String pub;
   private String hidden;
@@ -71,6 +81,12 @@ class SqlAccessGuardTest extends IntegrationTestBase {
     datasets.forEach(fx::deleteDatasetRow);
     users.forEach(fx::deleteUser);
     roles.forEach(fx::deleteRole);
+    inTenantFixture(
+        () ->
+            dsl.deleteFrom(DELETED_DATASET_TABLE)
+                .where(DELETED_DATASET_TABLE.TABLE_NAME.in(deletedTables))
+                .execute());
+    levels.forEach(this::deleteLevel);
   }
 
   /** 주어진 등급 자격의 역할 하나만 가진 사용자. */
@@ -502,6 +518,16 @@ class SqlAccessGuardTest extends IntegrationTestBase {
         guard.requireSql(c, "SELECT * FROM " + schema + "." + high, SqlAccessMode.PIPELINE_RUN);
     assertThat(r.readDatasetIds()).hasSize(1);
     assertThat(r.effectiveLevel().name()).isEqualTo("민감");
+    // WD-2043: 따옴표 없는 없는 테이블 이름은 Tibero 에서 대문자로 접히지만, 삭제 기록과 맞추도록 소문자 물리 이름으로 싣는다.
+    String missing = gone("tb");
+    assertThat(
+            guard
+                .judgeSql(
+                    c,
+                    "SELECT * FROM " + schema + "." + missing.toUpperCase(),
+                    SqlAccessMode.PIPELINE_RUN)
+                .missingTables())
+        .containsExactly(missing);
   }
 
   @Test
@@ -859,6 +885,239 @@ class SqlAccessGuardTest extends IntegrationTestBase {
           .as(mode.name())
           .isEqualTo("DATASET_SQL_ACCESS_DENIED");
     }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // 지운 데이터셋의 테이블(WD-2043) — 「못 보는 데이터셋」과 「없는 테이블」을 가른다. 없는 테이블의 이름은 삭제 기록의 등급으로만 보여 준다.
+  // ---------------------------------------------------------------------------------------------
+
+  /** 그 등급의 데이터셋을 만들고 삭제 기록을 남긴 뒤 지운다 — 서비스의 삭제 순서와 같다. */
+  private void deleteRecorded(String tableName, long levelId) {
+    long id = fx.createDatasetRow(tableName, levelId, creator);
+    deletedTables.add(tableName);
+    accessRepository.recordDeletedTable(id);
+    fx.deleteDatasetRow(id);
+  }
+
+  private void deleteLevel(long levelId) {
+    inTenantFixture(
+        () -> dsl.deleteFrom(SECURITY_LEVEL).where(SECURITY_LEVEL.ID.eq(levelId)).execute());
+  }
+
+  /** 시스템 ADMIN 역할을 더한 기밀 자격(tenantAdmin). */
+  private Clearance admin() {
+    long uid = fx.createUser("sag_a");
+    users.add(uid);
+    fx.assignRole(
+        uid,
+        inTenantFixture(
+            () ->
+                dsl.select(ROLE.ID).from(ROLE).where(ROLE.NAME.eq("ADMIN")).fetchSingle(ROLE.ID)));
+    Clearance c = clearanceResolver.resolve(uid);
+    assertThat(c.tenantAdmin()).isTrue();
+    return c;
+  }
+
+  private static String gone(String suffix) {
+    return "sag_gone_" + System.nanoTime() + "_" + suffix;
+  }
+
+  @Test
+  void judgeSql_missingTable_listsName() {
+    Clearance c = userAt("민감");
+    String a = gone("a");
+    String b = gone("b");
+    for (SqlAccessMode mode : SqlAccessMode.values()) {
+      DatasetAccessGuard.SqlVerdict v =
+          guard.judgeSql(c, "SELECT * FROM " + b + " JOIN " + pub + " ON true, " + a, mode);
+      assertThat(v.missingTables()).as(mode.name()).containsExactlyInAnyOrder(a, b);
+      assertThat(v.result().code()).isEqualTo(DatasetAccessGuard.SQL_ACCESS_DENIED_CODE);
+      assertThat(v.result().message()).isEqualTo(DatasetAccessGuard.SQL_ACCESS_DENIED_MESSAGE);
+      assertThat(v.denial())
+          .isEqualTo(new DatasetAccessGuard.DenialDetail("SQL_UNMAPPED_TABLE", null, a));
+    }
+  }
+
+  /** 못 보는 데이터셋이 하나라도 있으면 거부가 먼저다 — 관리자라도 없는 테이블 안내를 받지 않는다. */
+  @Test
+  void judgeSql_hiddenAndMissing_deniedAsHidden_noMissingNames() {
+    String missing = gone("m");
+    for (Clearance c : List.of(userAt("민감"), admin())) {
+      for (String sql :
+          List.of(
+              "SELECT * FROM " + hidden + ", " + missing,
+              "SELECT * FROM " + missing + ", " + hidden,
+              "DELETE FROM " + hidden + " USING " + missing)) {
+        DatasetAccessGuard.SqlVerdict v = guard.judgeSql(c, sql, SqlAccessMode.PIPELINE_RUN);
+        assertThat(v.denial().reasonCode()).isIn("CLEARANCE_INSUFFICIENT", "NOT_ON_ALLOWLIST");
+        assertThat(v.denial().tableName()).isEqualTo(hidden);
+        assertThat(v.missingTables()).isEmpty();
+        assertThatThrownBy(() -> guard.requireSql(c, sql, SqlAccessMode.PIPELINE_RUN))
+            .hasMessage(DatasetAccessGuard.SQL_ACCESS_DENIED_MESSAGE);
+      }
+    }
+    assertThat(
+            guard
+                .judgeSql(
+                    userAt("민감"),
+                    "SELECT * FROM " + hidden + ", " + missing,
+                    SqlAccessMode.PIPELINE_RUN)
+                .denial()
+                .reasonCode())
+        .isEqualTo("CLEARANCE_INSUFFICIENT");
+  }
+
+  @Test
+  void judgeSql_otherSchema_noMissingNames() {
+    Clearance c = userAt("민감");
+    DatasetAccessGuard.SqlVerdict v =
+        guard.judgeSql(c, "SELECT * FROM public.dataset, " + gone("s"), SqlAccessMode.PIPELINE_RUN);
+    assertThat(v.denial().reasonCode()).isEqualTo("SQL_OTHER_SCHEMA");
+    assertThat(v.missingTables()).isEmpty();
+  }
+
+  /** Tibero 의 인용 소문자 이름은 우리 테이블일 수 없는 표기라 거부 사유는 같아도 「없는 테이블」 안내 대상이 아니다. */
+  @Test
+  void judgeSql_tiberoRejections_noMissingNames() {
+    asTiberoTenant();
+    Clearance c = userAt("민감");
+    DatasetAccessGuard.SqlVerdict v =
+        guard.judgeSql(c, "SELECT * FROM \"lower_name\"", SqlAccessMode.PIPELINE_RUN);
+    assertThat(v.denial().reasonCode()).isEqualTo("SQL_UNMAPPED_TABLE");
+    assertThat(v.missingTables()).isEmpty();
+  }
+
+  @Test
+  void canSeeMissingTables_clearedLevel_true() {
+    String t = gone("c");
+    deleteRecorded(t, fx.levelId("민감"));
+    assertThat(guard.canSeeMissingTables(userAt("민감"), List.of(t))).isTrue();
+  }
+
+  @Test
+  void canSeeMissingTables_lowerRank_false() {
+    String t = gone("l");
+    String visible = gone("v");
+    deleteRecorded(t, fx.levelId("민감"));
+    deleteRecorded(visible, fx.levelId("공개"));
+    Clearance low = userAt("공개");
+    assertThat(guard.canSeeMissingTables(low, List.of(t))).isFalse();
+    assertThat(guard.canSeeMissingTables(low, List.of(visible))).isTrue();
+    // 이름 하나라도 못 보면 전체가 거부다.
+    assertThat(guard.canSeeMissingTables(low, List.of(visible, t))).isFalse();
+    // 빈 목록은 "없는 테이블 때문"이 아니므로 보이지 않는다(다른 이유의 거부를 풀지 않게).
+    assertThat(guard.canSeeMissingTables(low, List.of())).isFalse();
+  }
+
+  @Test
+  void canSeeMissingTables_noRecord_adminOnly() {
+    String t = gone("n");
+    assertThat(guard.canSeeMissingTables(userAt("기밀"), List.of(t))).isFalse();
+    assertThat(guard.canSeeMissingTables(admin(), List.of(t))).isTrue();
+  }
+
+  /** 기록한 등급이 뒤에 지워지면 누가 볼 수 있었는지 알 수 없으니 관리자만이다. */
+  @Test
+  void canSeeMissingTables_levelGone_adminOnly() {
+    long level =
+        inTenantFixture(
+            () ->
+                dsl.insertInto(SECURITY_LEVEL)
+                    .set(SECURITY_LEVEL.TENANT_ID, DEFAULT_TEST_TENANT_ID)
+                    .set(SECURITY_LEVEL.RANK, 900)
+                    .set(SECURITY_LEVEL.NAME, "sag_lv_" + System.nanoTime())
+                    .set(SECURITY_LEVEL.IS_DEFAULT, false)
+                    .returning(SECURITY_LEVEL.ID)
+                    .fetchSingle(SECURITY_LEVEL.ID));
+    levels.add(level);
+    String t = gone("g");
+    deleteRecorded(t, level);
+    deleteLevel(level);
+    assertThat(guard.canSeeMissingTables(userAt("기밀"), List.of(t))).isFalse();
+    assertThat(guard.canSeeMissingTables(admin(), List.of(t))).isTrue();
+  }
+
+  /** 같은 이름이 서로 다른 등급으로 두 번 지워졌으면 가장 엄한 쪽을 따른다. */
+  @Test
+  void canSeeMissingTables_sameNameTwoLevels_strictestWins() {
+    String t = gone("t");
+    deleteRecorded(t, fx.levelId("공개"));
+    deleteRecorded(t, fx.levelId("민감"));
+    assertThat(guard.canSeeMissingTables(userAt("공개"), List.of(t))).isFalse();
+    assertThat(guard.canSeeMissingTables(userAt("민감"), List.of(t))).isTrue();
+  }
+
+  /** 지운 데이터셋의 허용 목록은 남지 않는다 — 허용 목록 등급은 관리자 우회가 없으면 관리자도 못 본다. */
+  @Test
+  void canSeeMissingTables_allowlistLevel_deniedWithoutAdminBypass() {
+    String t = gone("s");
+    deleteRecorded(t, fx.levelId("기밀"));
+    assertThat(guard.canSeeMissingTables(userAt("기밀"), List.of(t))).isFalse();
+    assertThat(guard.canSeeMissingTables(admin(), List.of(t))).isFalse();
+  }
+
+  /** 지운 이름으로 다시 만든 데이터셋은 살아 있는 등급만 본다. */
+  @Test
+  void judgeSql_recreatedTable_usesLiveDataset() {
+    String t = gone("r");
+    deleteRecorded(t, fx.levelId("기밀"));
+    datasets.add(fx.createDatasetRow(t, fx.levelId("공개"), creator));
+    DatasetAccessGuard.SqlVerdict v =
+        guard.judgeSql(userAt("공개"), "SELECT * FROM " + t, SqlAccessMode.PIPELINE_RUN);
+    assertThat(v.result().allowed()).isTrue();
+    assertThat(v.missingTables()).isEmpty();
+  }
+
+  @Test
+  void requireSql_run_missing_namesTableForCleared_genericForLower() {
+    String a = gone("a");
+    String b = gone("b");
+    deleteRecorded(a, fx.levelId("민감"));
+    deleteRecorded(b, fx.levelId("공개"));
+    String sql = "SELECT * FROM " + b + ", " + a;
+    assertThatThrownBy(() -> guard.requireSql(userAt("민감"), sql, SqlAccessMode.PIPELINE_RUN))
+        .isInstanceOfSatisfying(
+            CodedApiException.class,
+            e -> {
+              assertThat(e.status()).isEqualTo(HttpStatus.FORBIDDEN);
+              assertThat(e.code()).isEqualTo(DatasetAccessGuard.SQL_ACCESS_DENIED_CODE);
+              assertThat(e.getMessage())
+                  .isEqualTo(
+                      "SQL 이 참조하는 테이블의 데이터셋을 찾을 수 없습니다: "
+                          + a
+                          + ", "
+                          + b
+                          + ". 데이터셋이 삭제되었는지 확인하고 스텝 SQL 을 고쳐 주세요.");
+            });
+    assertThatThrownBy(() -> guard.requireSql(userAt("공개"), sql, SqlAccessMode.PIPELINE_RUN))
+        .hasMessage(DatasetAccessGuard.SQL_ACCESS_DENIED_MESSAGE);
+  }
+
+  @Test
+  void requireSql_saveAndInteractive_missing_messageUnchanged() {
+    String t = gone("u");
+    deleteRecorded(t, fx.levelId("공개"));
+    Clearance c = admin();
+    for (SqlAccessMode mode : SqlAccessMode.values()) {
+      if (mode == SqlAccessMode.PIPELINE_RUN) {
+        continue;
+      }
+      assertThatThrownBy(() -> guard.requireSql(c, "SELECT * FROM " + t, mode))
+          .as(mode.name())
+          .hasMessage(DatasetAccessGuard.SQL_ACCESS_DENIED_MESSAGE);
+    }
+  }
+
+  /** 저장된 문구에서 이름을 되찾는다. 뒷부분이 잘려 못 찾으면 빈 집합 — 호출자는 관리자에게만 보인다. */
+  @Test
+  void missingTableNamesIn_readsNames_andFailsClosedWhenTruncated() {
+    String message = DatasetAccessGuard.missingTablesMessage(List.of("b", "a"));
+    assertThat(DatasetAccessGuard.missingTableNamesIn("오류: " + message + " 끝"))
+        .contains(java.util.Set.of("a", "b"));
+    assertThat(DatasetAccessGuard.missingTableNamesIn(message.substring(0, message.indexOf(", b"))))
+        .contains(java.util.Set.of());
+    assertThat(DatasetAccessGuard.missingTableNamesIn("다른 오류")).isEmpty();
+    assertThat(DatasetAccessGuard.missingTableNamesIn(null)).isEmpty();
   }
 
   /** 거부 응답에서 클라이언트가 볼 수 있는 모든 것(상태·코드·메시지·부가 정보)을 한 문자열로. 허용되면 "ALLOWED". */

@@ -8,6 +8,7 @@ import com.smartfirehub.jooq.Indexes;
 import com.smartfirehub.jooq.Keys;
 import com.smartfirehub.jooq.Public;
 import com.smartfirehub.jooq.tables.Dataset.DatasetPath;
+import com.smartfirehub.jooq.tables.DeletedDatasetTable.DeletedDatasetTablePath;
 import com.smartfirehub.jooq.tables.ProactiveJobExecution.ProactiveJobExecutionPath;
 import com.smartfirehub.jooq.tables.Role.RolePath;
 import com.smartfirehub.jooq.tables.Tenant.TenantPath;
@@ -242,6 +243,19 @@ public class SecurityLevel extends TableImpl<SecurityLevelRecord> {
             _tenant = new TenantPath(this, Keys.SECURITY_LEVEL__FK_SECURITY_LEVEL_TENANT, null);
 
         return _tenant;
+    }
+
+    private transient DeletedDatasetTablePath _deletedDatasetTable;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.deleted_dataset_table</code> table
+     */
+    public DeletedDatasetTablePath deletedDatasetTable() {
+        if (_deletedDatasetTable == null)
+            _deletedDatasetTable = new DeletedDatasetTablePath(this, null, Keys.DELETED_DATASET_TABLE__DELETED_DATASET_TABLE_SECURITY_LEVEL_ID_FKEY.getInverseKey());
+
+        return _deletedDatasetTable;
     }
 
     private transient DatasetPath _dataset;

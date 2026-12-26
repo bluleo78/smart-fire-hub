@@ -29,6 +29,7 @@ import com.smartfirehub.jooq.tables.DatasetMapping.DatasetMappingPath;
 import com.smartfirehub.jooq.tables.DatasetOntology.DatasetOntologyPath;
 import com.smartfirehub.jooq.tables.DatasetSearchIndex.DatasetSearchIndexPath;
 import com.smartfirehub.jooq.tables.DatasetTag.DatasetTagPath;
+import com.smartfirehub.jooq.tables.DeletedDatasetTable.DeletedDatasetTablePath;
 import com.smartfirehub.jooq.tables.DocumentChunk.DocumentChunkPath;
 import com.smartfirehub.jooq.tables.DocumentChunkVec_1024.DocumentChunkVec_1024Path;
 import com.smartfirehub.jooq.tables.DocumentChunkVec_1536.DocumentChunkVec_1536Path;
@@ -365,6 +366,19 @@ public class Tenant extends TableImpl<TenantRecord> {
             _datasetSearchIndex = new DatasetSearchIndexPath(this, null, Keys.DATASET_SEARCH_INDEX__DATASET_SEARCH_INDEX_TENANT_ID_FKEY.getInverseKey());
 
         return _datasetSearchIndex;
+    }
+
+    private transient DeletedDatasetTablePath _deletedDatasetTable;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.deleted_dataset_table</code> table
+     */
+    public DeletedDatasetTablePath deletedDatasetTable() {
+        if (_deletedDatasetTable == null)
+            _deletedDatasetTable = new DeletedDatasetTablePath(this, null, Keys.DELETED_DATASET_TABLE__DELETED_DATASET_TABLE_TENANT_ID_FKEY.getInverseKey());
+
+        return _deletedDatasetTable;
     }
 
     private transient DocumentChunkVec_1024Path _documentChunkVec_1024;

@@ -27,6 +27,7 @@ import com.smartfirehub.jooq.tables.DatasetMapping;
 import com.smartfirehub.jooq.tables.DatasetOntology;
 import com.smartfirehub.jooq.tables.DatasetSearchIndex;
 import com.smartfirehub.jooq.tables.DatasetTag;
+import com.smartfirehub.jooq.tables.DeletedDatasetTable;
 import com.smartfirehub.jooq.tables.DocumentChunk;
 import com.smartfirehub.jooq.tables.DocumentChunkVec_1024;
 import com.smartfirehub.jooq.tables.DocumentChunkVec_1536;
@@ -157,6 +158,8 @@ public class Indexes {
     public static final Index IDX_DATASET_TAG_NAME = Internal.createIndex(DSL.name("idx_dataset_tag_name"), DatasetTag.DATASET_TAG, new OrderField[] { DatasetTag.DATASET_TAG.TAG_NAME }, false);
     public static final Index IDX_DATASET_TAG_TENANT = Internal.createIndex(DSL.name("idx_dataset_tag_tenant"), DatasetTag.DATASET_TAG, new OrderField[] { DatasetTag.DATASET_TAG.TENANT_ID }, false);
     public static final Index IDX_DATASET_TENANT = Internal.createIndex(DSL.name("idx_dataset_tenant"), Dataset.DATASET, new OrderField[] { Dataset.DATASET.TENANT_ID }, false);
+    public static final Index IDX_DELETED_DATASET_TABLE_LEVEL = Internal.createIndex(DSL.name("idx_deleted_dataset_table_level"), DeletedDatasetTable.DELETED_DATASET_TABLE, new OrderField[] { DeletedDatasetTable.DELETED_DATASET_TABLE.SECURITY_LEVEL_ID }, false);
+    public static final Index IDX_DELETED_DATASET_TABLE_NAME = Internal.createIndex(DSL.name("idx_deleted_dataset_table_name"), DeletedDatasetTable.DELETED_DATASET_TABLE, new OrderField[] { DeletedDatasetTable.DELETED_DATASET_TABLE.TENANT_ID, DeletedDatasetTable.DELETED_DATASET_TABLE.TABLE_NAME }, false);
     public static final Index IDX_DOCUMENT_CHUNK_CONTENT_TRGM = Internal.createIndex(DSL.name("idx_document_chunk_content_trgm"), DocumentChunk.DOCUMENT_CHUNK, new OrderField[] { DocumentChunk.DOCUMENT_CHUNK.CONTENT }, false);
     public static final Index IDX_DOCUMENT_CHUNK_DATASET = Internal.createIndex(DSL.name("idx_document_chunk_dataset"), DocumentChunk.DOCUMENT_CHUNK, new OrderField[] { DocumentChunk.DOCUMENT_CHUNK.DATASET_ID }, false);
     public static final Index IDX_DOCUMENT_CHUNK_FILE = Internal.createIndex(DSL.name("idx_document_chunk_file"), DocumentChunk.DOCUMENT_CHUNK, new OrderField[] { DocumentChunk.DOCUMENT_CHUNK.DOCUMENT_FILE_ID }, false);

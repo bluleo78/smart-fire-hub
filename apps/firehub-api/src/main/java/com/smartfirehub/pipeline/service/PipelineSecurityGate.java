@@ -34,8 +34,11 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>실행 주체: 러너의 userId 가 곧 실행 주체다 — 수동은 요청자, 트리거는 TriggerService.fireTrigger 가 trigger.createdBy()
  * 를 넘긴다(판단 사항 6). 러너는 {@code @Async} 라 SecurityContext 가 없으므로 자격은 userId 로 직접 계산한다(판단 사항 2).
  *
- * <p>거부 메시지는 실행 이력(다른 사용자도 본다)의 스텝 오류로 저장된다 — VIEW 계열 거부는 언제나 구분 불가 메시지({@link
- * DatasetAccessGuard#SQL_ACCESS_DENIED_MESSAGE})만 쓰고 데이터셋 이름·사유를 싣지 않는다.
+ * <p>거부 메시지는 실행 이력(다른 사용자도 본다)의 스텝 오류로 저장된다 — VIEW 계열 거부는 구분 불가 메시지({@link
+ * DatasetAccessGuard#SQL_ACCESS_DENIED_MESSAGE})만 쓰고 데이터셋 이름·사유를 싣지 않는다. 예외는 하나(WD-2043): SQL 실행이
+ * 삭제된 테이블 때문에만 막혔고 실행 주체가 삭제 기록의 등급을 볼 수 있으면 {@link DatasetAccessGuard#missingTablesMessage} 로 테이블
+ * 이름을 싣는다. 저장된 오류는 조회 시점에 조회자 기준으로 다시 판정된다 — 현재 스텝 정의에 대한 판정에 더해, 이 문구에 실린 이름은 삭제 기록의 등급으로 따로
+ * 따진다(PipelineService 의 실행 상세 가림. SQL 을 고친 뒤에도 가려진다).
  */
 @Component
 @RequiredArgsConstructor
@@ -80,6 +83,9 @@ public class PipelineSecurityGate {
   /**
    * 실행 시점 — 실행 주체 기준 판정(VIEW). DML 쓰기 대상의 하향은 여기서 거부하지 않는다 — 러너가 {@link #propagateToWriteTargets} 로
    * 자동 상향한다(S4, 스펙 §4.5).
+   *
+   * <p>거부 메시지는 구분 불가 문구지만, 삭제된 테이블 때문에만 막혔고 실행 주체가 그 삭제 기록의 등급을 볼 수 있으면 없는 테이블 이름을 알려 준다(WD-2043 —
+   * 무엇이 없는지 알아야 SQL 을 고칠 수 있다).
    *
    * @param resolvedSql 스텝 참조·증분 플레이스홀더를 치환한 뒤 실행기에 넘길 <b>바로 그 문자열</b>(가드 계약 — 다른 정규화본을 넘기면 판정한 테이블과
    *     실행되는 테이블이 갈라진다)

@@ -10,6 +10,7 @@ import com.smartfirehub.securitylevel.access.LevelPolicy;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.repository.SystemAdminRole;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.FactRow;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -44,6 +45,45 @@ public class MyBatisDatasetAccessRepository implements DatasetAccessRepository {
   @Transactional(propagation = Propagation.SUPPORTS)
   public String visibleSql(DatasetVisibility v, String datasetAlias) {
     throw PlatformFeatureOff.unsupported(PlatformDbFeature.VECTOR_SEARCH);
+  }
+
+  // 쓰기라 클래스의 readOnly 를 덮는다 — 삭제 트랜잭션에 합류해 함께 커밋·롤백된다.
+  @Override
+  @Transactional
+  public void recordDeletedTable(long datasetId) {
+    mapper.insertDeletedTable(datasetId);
+  }
+
+  @Override
+  public Map<String, List<DeletedTable>> findDeletedTables(Collection<String> tableNames) {
+    if (tableNames.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, List<DeletedTable>> out = new HashMap<>();
+    for (DatasetAccessRows.DeletedTableRow r :
+        mapper.selectDeletedTables(InChunks.of(tableNames))) {
+      out.computeIfAbsent(r.tableName(), k -> new ArrayList<>())
+          .add(new DeletedTable(r.tableName(), toLevel(r)));
+    }
+    return out;
+  }
+
+  /** 행의 등급 열을 LevelPolicy 로 묶는다(jOOQ toPolicy 와 같은 규칙). 등급이 뒤에 지워진 삭제 기록이면 null. */
+  private static LevelPolicy toLevel(DatasetAccessRows.LevelColumns r) {
+    if (r.levelId() == null) {
+      return null;
+    }
+    return new LevelPolicy(
+        r.levelId(),
+        r.levelName(),
+        r.rank(),
+        Boolean.TRUE.equals(r.isDefault()),
+        Boolean.TRUE.equals(r.allowlistRequired()),
+        Boolean.TRUE.equals(r.adminBypass()),
+        r.exportPolicy(),
+        r.aiPolicy(),
+        r.sharePolicy(),
+        Boolean.TRUE.equals(r.auditAccess()));
   }
 
   @Override
@@ -151,22 +191,10 @@ public class MyBatisDatasetAccessRepository implements DatasetAccessRepository {
   private static Map<Long, AccessFacts> toFacts(List<FactRow> rows) {
     Map<Long, AccessFacts> out = new HashMap<>();
     for (FactRow r : rows) {
-      LevelPolicy level =
-          new LevelPolicy(
-              r.levelId(),
-              r.levelName(),
-              r.rank(),
-              Boolean.TRUE.equals(r.isDefault()),
-              Boolean.TRUE.equals(r.allowlistRequired()),
-              Boolean.TRUE.equals(r.adminBypass()),
-              r.exportPolicy(),
-              r.aiPolicy(),
-              r.sharePolicy(),
-              Boolean.TRUE.equals(r.auditAccess()));
       out.put(
           r.datasetId(),
           new AccessFacts(
-              r.datasetId(), r.tableName(), level, r.onList() != null && r.onList() == 1));
+              r.datasetId(), r.tableName(), toLevel(r), r.onList() != null && r.onList() == 1));
     }
     return out;
   }
