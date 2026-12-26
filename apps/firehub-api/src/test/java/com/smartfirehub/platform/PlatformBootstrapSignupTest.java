@@ -226,6 +226,23 @@ class PlatformBootstrapSignupTest extends IntegrationTestBase {
         .andExpect(status().isOk());
   }
 
+  /** WD-2073: 콘솔 첫 가입도 보이는 글자가 없는 이름은 400 이고 계정을 만들지 않는다. */
+  @Test
+  void signup_invisibleName_400_createsNothing() throws Exception {
+    String username = uniqueName("blank");
+    int usersBefore = userCountAfterBaseline();
+
+    mockMvc
+        .perform(
+            post(SIGNUP)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body(username, PASSWORD).replace("첫운영자", "\u200b")))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("이름을 입력하세요"));
+
+    assertThat(userCountAfterBaseline()).isEqualTo(usersBefore);
+  }
+
   @Test
   void signup_whenUsersExist_returns403AndCreatesNothing() throws Exception {
     String existing = insertExistingUser();

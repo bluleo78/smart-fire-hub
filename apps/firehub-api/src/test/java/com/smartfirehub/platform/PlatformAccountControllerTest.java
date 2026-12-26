@@ -686,6 +686,18 @@ class PlatformAccountControllerTest extends IntegrationTestBase {
         .andExpect(jsonPath("$.memberships.length()").value(0));
   }
 
+  /** WD-2073: 보이는 글자가 없는 이름은 이름 칸 오류 400 이고 계정을 만들지 않는다. */
+  @Test
+  void create_invisibleName_400_nothingCreated() throws Exception {
+    String email = marker + "-blank@example.com";
+
+    createAccount(createBody(email, "\u200b", "Temp1234ab"), operatorToken)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("이름은 필수입니다"));
+
+    assertThat(userIdByUsername(email)).isNull();
+  }
+
   /** 중복 이메일(=아이디): 409 ACCOUNT_ALREADY_EXISTS, 기존 계정의 비밀번호·이름은 그대로다. */
   @Test
   void create_duplicateEmail_409_existingUntouched() throws Exception {

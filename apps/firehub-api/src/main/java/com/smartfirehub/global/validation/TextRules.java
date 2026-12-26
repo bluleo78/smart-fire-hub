@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
  * NUL 포함) · Mn/Me(홀로 쓰인 결합 문자·변이 선택자·둘러싸는 기호), 그리고 한글 채움 문자(U+115F·U+1160·U+3164·U+FFA0)와 점자
  * 빈칸(U+2800), 홀로 쓰인 서로게이트·배정 안 된 무시 코드 포인트다(집합과 이유는 {@link #NON_VISIBLE}). Mc(간격 결합
  * 문자)는 글자와 함께 실제로 보이는 모음 기호 등이므로 글자로 둔다. 웹 apps/firehub-web/src/lib/text-rules.ts 의
- * hasVisibleText 가 같은 판정을 따라야 한다 — 이 집합을 바꾸면 웹도 함께 바꾼다(WD-1124).
+ * hasVisibleText 와 운영자 콘솔 apps/firehub-admin/src/lib/text-rules.ts 의 사본(WD-2073)이 같은 판정을 따라야 한다 —
+ * 이 집합을 바꾸면 둘 다 함께 바꾼다(WD-1124).
  */
 public final class TextRules {
 

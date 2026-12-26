@@ -1,5 +1,6 @@
 package com.smartfirehub.platform.dto;
 
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.user.dto.PasswordMaxBytes;
 import com.smartfirehub.user.dto.PasswordRules;
 import jakarta.validation.constraints.Email;
@@ -22,7 +23,11 @@ public record CreatePlatformAccountRequest(
         @Email(message = "올바른 이메일 형식이 아닙니다")
         @Size(max = 50, message = "이메일은 50자 이하여야 합니다")
         String email,
-    @NotBlank(message = "이름은 필수입니다") @Size(max = 50, message = "이름은 50자 이하여야 합니다") String name,
+    // 폭 없는 문자처럼 보이는 글자가 없는 이름은 @NotBlank 를 지나가므로 TextRules 로 거른다 (WD-2073)
+    @NotBlank(message = "이름은 필수입니다")
+        @Pattern(regexp = TextRules.HAS_TEXT, message = "이름은 필수입니다")
+        @Size(max = 50, message = "이름은 50자 이하여야 합니다")
+        String name,
     @NotBlank(message = "임시 비밀번호는 필수입니다")
         // 멤버 추가와 같은 PasswordRules 공용 규칙 — 상한은 BCrypt 가 실제로 쓰는 UTF-8 72바이트 (WD-605)
         @Size(min = PasswordRules.MIN_LENGTH, message = PasswordRules.MIN_LENGTH_MESSAGE)

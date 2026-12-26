@@ -71,6 +71,21 @@ test.describe('프로필 페이지', () => {
     await expect(name).toHaveAttribute('data-locked-on-focus', 'false');
   });
 
+  /** 회귀 테스트 (WD-2073): 폭 없는 문자만인 이름은 요청을 보내지 않고 이름 칸에서 막는다. */
+  test('폭 없는 문자만인 이름은 저장하지 않고 이름 칸에 오류를 보이며 포커스를 준다 (WD-2073)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await page.goto('/profile');
+    const save = await mockApi(page, 'PUT', '/api/v1/users/me', {}, { capture: true });
+    const name = page.locator('#profile-name');
+    await expect(name).not.toHaveValue('', { timeout: 5000 });
+    await name.fill('\u200B');
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+
+    await expect(page.getByText('이름을 입력하세요')).toBeVisible();
+    await expect(name).toBeFocused();
+    await expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(save.requests.length).toBe(0);
+  });
+
   /** 회귀 테스트 (WD-572): Enter 로 비밀번호 변경이 현재 비밀번호 오류로 실패하면 포커스가 현재 비밀번호 칸으로 간다. */
   test('Enter 로 비밀번호 변경이 실패하면 포커스가 현재 비밀번호 칸으로 간다 (WD-572)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await page.goto('/profile');

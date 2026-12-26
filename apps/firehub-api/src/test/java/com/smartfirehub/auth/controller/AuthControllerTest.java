@@ -151,6 +151,23 @@ class AuthControllerTest extends WebMvcSliceTestBase {
     verify(authService, never()).signup(any());
   }
 
+  /** WD-2073: 보이는 글자가 없는 이름(폭 없는 공백)은 이름 칸 오류 400 이고 가입을 시도하지 않는다. */
+  @Test
+  void signup_invisibleName_returnsBadRequestWithoutSignup() throws Exception {
+    SignupRequest request =
+        new SignupRequest("test@example.com", "test@example.com", "Password123", "\u200b");
+
+    mockMvc
+        .perform(
+            post("/api/v1/auth/signup")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(request)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("이름을 입력하세요"));
+
+    verify(authService, never()).signup(any());
+  }
+
   @Test
   void signup_invalidEmail_returnsBadRequest() throws Exception {
     SignupRequest request = new SignupRequest("not-email", "not-email", "Password123", "Test User");

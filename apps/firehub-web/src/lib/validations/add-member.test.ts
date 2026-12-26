@@ -28,6 +28,12 @@ describe('addMemberSchema', () => {
     expect(errors.name).toBe('이름은 필수입니다');
   });
 
+  // WD-2073: 폭 없는 문자만인 이름은 서버가 거절한다
+  it('보이는 글자가 없는 이름은 필수 문구로 거절하고, 섞인 이름은 통과한다', () => {
+    expect(errorsOf({ ...valid, name: '\u200B' }).name).toBe('이름은 필수입니다');
+    expect(addMemberSchema.parse({ ...valid, name: '홍\u200B길동' }).name).toBe('홍\u200B길동');
+  });
+
   it('이메일 형식을 검사한다', () => {
     expect(errorsOf({ ...valid, email: 'not-an-email' }).email).toBe('올바른 이메일 형식이 아닙니다');
   });

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { PASSWORD_MAX_BYTES_MESSAGE, PASSWORD_POLICY, withinPasswordMaxBytes } from '../temp-password';
+import { hasVisibleText } from '../text-rules';
 
 /**
  * 로그인 폼 검증.
@@ -22,7 +23,8 @@ export type LoginFormData = z.infer<typeof loginSchema>;
 export const signupSchema = z
   .object({
     username: z.string().min(1, '아이디를 입력하세요').email('이메일 형식으로 입력하세요'),
-    name: z.string().trim().min(1, '이름을 입력하세요').max(50, '이름은 50자 이하여야 합니다'),
+    // 폭 없는 문자는 trim 이 남기고 서버는 거절하므로 「보이는 글자」로 필수를 판정한다 (WD-2073)
+    name: z.string().trim().refine(hasVisibleText, '이름을 입력하세요').max(50, '이름은 50자 이하여야 합니다'),
     // 빈 문자열은 "입력 안 함" — 제출 시 생략한다.
     email: z.union([z.literal(''), z.string().email('이메일 형식으로 입력하세요')]),
     password: z

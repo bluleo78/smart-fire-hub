@@ -408,6 +408,34 @@ class PlatformTenantMemberAddTest extends IntegrationTestBase {
     assertThat(dsl.fetchOne("select id from \"user\" where username = ?", email)).isNull();
   }
 
+  /** WD-2073: 새 계정의 이름이 보이는 글자 없는 값이면 400 이고 계정·감사가 생기지 않는다. */
+  @Test
+  void addMember_newAccountWithInvisibleName_returns400() throws Exception {
+    long tenantId = createTenant();
+    String email = uniqueEmail("blankname");
+
+    MockHttpServletResponse response = addMember(tenantId, email, "\u200b", false);
+
+    assertThat(response.getStatus()).isEqualTo(400);
+    assertThat(response.getContentAsString()).contains("이름은 필수입니다");
+    assertThat(dsl.fetchOne("select id from \"user\" where username = ?", email)).isNull();
+    assertThat(auditCount("MEMBER_ADD", tenantId)).isZero();
+  }
+
+  /** WD-2073: userId 경로는 이름을 무시하므로 보이는 글자 없는 이름을 함께 보내도 붙는다. */
+  @Test
+  void addMember_byUserIdWithInvisibleName_ignoresName() throws Exception {
+    long tenantId = createTenant();
+    long existing = createUser(false);
+    String nameBefore = nameOf(existing);
+
+    MockHttpServletResponse response =
+        addMemberById(tenantId, java.util.Map.of("userId", existing, "name", "\u200b"));
+
+    assertThat(response.getStatus()).isEqualTo(201);
+    assertThat(nameOf(existing)).isEqualTo(nameBefore);
+  }
+
   /**
    * 비활성 계정은 userId 로 골라도 409 ACCOUNT_INACTIVE — 들어갈 수 없는 멤버를 만들지 않는다(F2, 테넌트 생성 WD-316 과 같은 판단).
    */
@@ -491,13 +519,17 @@ class PlatformTenantMemberAddTest extends IntegrationTestBase {
 
   /** 기존 계정 경로 — userId 와 admin 만 보낸다(콘솔 「기존 계정」 탭과 같은 본문). */
   private MockHttpServletResponse addMemberById(long tenantId, long userId) throws Exception {
+    return addMemberById(tenantId, java.util.Map.of("userId", userId, "admin", false));
+  }
+
+  /** 기존 계정 경로를 본문을 직접 정해 부른다 — 무시돼야 할 필드를 함께 보낼 때 쓴다(WD-2073). */
+  private MockHttpServletResponse addMemberById(long tenantId, java.util.Map<String, ?> body)
+      throws Exception {
     return mockMvc
         .perform(
             authed(post("/api/platform/tenants/" + tenantId + "/members"))
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(
-                    objectMapper.writeValueAsString(
-                        java.util.Map.of("userId", userId, "admin", false))))
+                .content(objectMapper.writeValueAsString(body)))
         .andReturn()
         .getResponse();
   }

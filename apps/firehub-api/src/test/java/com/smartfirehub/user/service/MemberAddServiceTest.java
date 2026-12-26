@@ -326,6 +326,33 @@ class MemberAddServiceTest extends IntegrationTestBase {
     assertThat(userRepository.findByUsernameIgnoreCase(email)).isEmpty();
   }
 
+  /** WD-2073: 새 계정의 이름이 보이는 글자 없는 값이면 「없음」으로 보고 400, 계정은 만들어지지 않는다. */
+  @Test
+  void addMember_newAccountWithInvisibleName_badRequestAndNothingCreated() {
+    String email = "invisible-" + System.nanoTime() + "@acme.io";
+
+    assertThatThrownBy(() -> addInA(new AddMemberRequest(email, "\u200b", TEMP, List.of())))
+        .isInstanceOfSatisfying(
+            CodedApiException.class,
+            e -> {
+              assertThat(e.code()).isEqualTo("NEW_ACCOUNT_FIELDS_REQUIRED");
+              assertThat(e.details()).containsEntry("name", "이름은 필수입니다");
+            });
+    assertThat(userRepository.findByUsernameIgnoreCase(email)).isEmpty();
+  }
+
+  /** WD-2073: 기존 계정 추가는 이름을 무시하므로 보이는 글자 없는 이름이어도 붙는다. */
+  @Test
+  void addMember_existingAccountWithInvisibleName_attachesMembership() {
+    long existing = newMember(tenantB, "invisiblename");
+    String username = userRepository.findById(existing).orElseThrow().username();
+
+    AddMemberResponse res = addInA(new AddMemberRequest(username, "\u200b", null, List.of()));
+
+    assertThat(res.created()).isFalse();
+    assertThat(res.userId()).isEqualTo(existing);
+  }
+
   /** WD-751: 새 계정인데 임시 비밀번호가 없으면 400, 계정은 만들어지지 않는다. */
   @Test
   void addMember_newAccountWithoutPassword_badRequestAndNothingCreated() {

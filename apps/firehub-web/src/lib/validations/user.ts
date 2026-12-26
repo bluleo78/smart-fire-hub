@@ -1,12 +1,14 @@
 import { z } from 'zod';
 
 import { PASSWORD_MAX_BYTES_MESSAGE, PASSWORD_POLICY, withinPasswordMaxBytes } from '../temp-password';
+import { hasVisibleText } from '../text-rules';
 
 export const updateProfileSchema = z.object({
   // 이름은 1자 이상 50자 이하 — DB 컬럼(user.name VARCHAR(50))·멤버 추가 폼과 같은 상한 (WD-125).
   // 100자로 두면 51~100자가 화면 검증을 통과한 뒤 저장 때 서버가 거부했다.
   // 앞뒤 공백은 잘라서 검사·저장한다 — 공백만이면 이름 칸에서 막는다(멤버 추가 스키마와 같은 규칙, WD-275).
-  name: z.string().trim().min(1, '이름을 입력하세요').max(50, '이름은 50자 이하여야 합니다'),
+  // 폭 없는 문자는 trim 이 남기고 서버는 거절하므로 「보이는 글자」로 필수를 판정한다 (WD-2073)
+  name: z.string().trim().refine(hasVisibleText, '이름을 입력하세요').max(50, '이름은 50자 이하여야 합니다'),
   email: z.string().email('유효한 이메일을 입력하세요').optional().or(z.literal('')),
 });
 
@@ -48,7 +50,8 @@ export const addMemberSchema = z.object({
     .min(1, '이메일은 필수입니다')
     .max(50, '이메일은 50자 이하여야 합니다')
     .email('올바른 이메일 형식이 아닙니다'),
-  name: z.string().trim().min(1, '이름은 필수입니다').max(50, '이름은 50자 이하여야 합니다'),
+  // 보이는 글자가 없는 이름은 서버가 거절한다 (WD-2073)
+  name: z.string().trim().refine(hasVisibleText, '이름은 필수입니다').max(50, '이름은 50자 이하여야 합니다'),
   temporaryPassword: z
     .string()
     .min(8, '비밀번호는 8자 이상이어야 합니다')

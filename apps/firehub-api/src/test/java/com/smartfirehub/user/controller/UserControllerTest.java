@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -195,6 +197,41 @@ class UserControllerTest extends WebMvcSliceTestBase {
         .andExpect(jsonPath("$.errors.name").value("이름을 입력하세요"));
 
     verify(userService, never()).updateProfile(any(), any(), any());
+  }
+
+  /** WD-2073: 폭 없는 문자·한글 채움 문자만인 이름은 이름 칸 오류(400)로 막고 저장하지 않는다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"\u200b", "\u3164", " \u200b "})
+  void updateMe_invisibleName_returnsBadRequestWithoutSaving(String name) throws Exception {
+    mockAuthentication();
+
+    mockMvc
+        .perform(
+            put("/api/v1/users/me")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new UpdateProfileRequest(name, null))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("이름을 입력하세요"));
+
+    verify(userService, never()).updateProfile(any(), any(), any());
+  }
+
+  /** WD-2073: 보이는 글자가 있으면 폭 없는 문자가 섞여도, 이모지뿐이어도 저장한다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"홍\u200b길동", "\uD83D\uDE00"})
+  void updateMe_visibleName_returnsNoContent(String name) throws Exception {
+    mockAuthentication();
+
+    mockMvc
+        .perform(
+            put("/api/v1/users/me")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new UpdateProfileRequest(name, null))))
+        .andExpect(status().isNoContent());
+
+    verify(userService).updateProfile(1L, name, null);
   }
 
   /** WD-275: 이름 앞뒤 공백은 잘라서 저장한다. */
