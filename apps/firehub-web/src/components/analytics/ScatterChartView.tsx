@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   CartesianGrid,
   DefaultLegendContent,
@@ -15,11 +15,12 @@ import {
 
 import type { ChartConfig } from '../../types/analytics';
 import {
-  getScatterGroupLabel,
   getScatterUsedY,
+  groupScatterPoints,
   limitScatterGroups,
   otherLabel,
   scatterGroupNotice,
+  scatterPoints,
   splitScatterY,
 } from './chart-derived-data';
 import { HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
@@ -61,32 +62,18 @@ function ScatterLegendContent({ maxHeight, ...props }: DefaultLegendContentProps
   );
 }
 
-export function ScatterChartView({ config, data, height }: ScatterChartViewProps) {
-  const { xAxis, yAxis, showLegend = true, showGrid = true, colors } = config;
+type ScatterData = { x: number; y: number }[];
+
+/**
+ * 행에서 만드는 값(계열·「기타」·안내 문구)을 한 번에 계산한다. 위젯 크기를 끄는 동안의 다시 그리기가 모든 행을 다시 읽지 않게
+ * 호출 쪽에서 메모한다(WD-2058). emptyReason 이 있으면 그릴 것이 없는 설정이다.
+ */
+function buildScatterPlot(config: ChartConfig, data: Record<string, unknown>[]) {
+  const { xAxis, yAxis, groupBy, colors } = config;
   const palette = colors?.length ? colors : CHART_SERIES_COLORS;
-
-  // If groupBy is present, split data into groups; otherwise render all in one scatter
-  const { groupBy } = config;
-  // 범례 상한(px) — 그림 영역의 실제 높이로 정한다. 조기 반환보다 앞에 둔다(훅 규칙)
-  const [legendMaxHeight, setLegendMaxHeight] = useState<number>();
-  // 폭이 바뀌면 범례 줄 수가 달라진다 — 몇 px 차이로도 줄이 넘어가므로 폭 그대로 기록해 범례를 다시 재게 한다(WD-2058)
-  const [legendWidth, setLegendWidth] = useState<number>();
-
-  type ScatterData = { x: number; y: number }[];
 
   // 두 축 모두 숫자 축이라 숫자로 읽히는 값만 점이 된다(WD-308). X 는 행마다 한 번만 읽어 계열마다 다시 읽지 않는다
   const xs = data.map((row) => toPlotNumber(row[xAxis]));
-  const points = (rows: number[], yKey: string | undefined): ScatterData => {
-    if (yKey === undefined) return [];
-    const out: ScatterData = [];
-    for (const i of rows) {
-      const x = xs[i];
-      const y = toPlotNumber(data[i][yKey]);
-      // x·y 가 모두 숫자로 읽힐 때만 점이 된다 — 표(chart-a11y)의 isScatterPoint 와 같은 규칙(WD-831)
-      if (x !== null && y !== null) out.push({ x, y });
-    }
-    return out;
-  };
   const allRows = data.map((_, i) => i);
 
   // 그릴 수 없는 설정이면 빈 격자 대신 이유를 알린다 — 히스토그램과 같은 수준(WD-308).
@@ -104,14 +91,6 @@ export function ScatterChartView({ config, data, height }: ScatterChartViewProps
         : drawnY.length === 0
           ? '산점도의 Y축에 숫자 컬럼을 하나 이상 고르세요'
           : null;
-  if (emptyReason) {
-    return (
-      <div style={{ height }} className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        {emptyReason}
-      </div>
-    );
-  }
-
   // key 는 이름과 별개 — 실제 그룹 이름이 기타 라벨과 같아도 계열이 겹치지 않게 접두어를 둔다(WD-2058)
   let scatterGroups: { key: string; name: string; data: ScatterData; color: string }[];
   // 상한 밖 그룹을 묶은 「기타」 계열의 점 — 묶지 않으면 undefined(WD-2058)
@@ -121,13 +100,7 @@ export function ScatterChartView({ config, data, height }: ScatterChartViewProps
 
   if (groupBy) {
     // 그룹이 계열이 되므로 Y축은 첫 번째 컬럼만 쓴다
-    const groups = new Map<string, number[]>();
-    data.forEach((row, i) => {
-      const groupVal = getScatterGroupLabel(row[groupBy]);
-      if (!groups.has(groupVal)) groups.set(groupVal, []);
-      groups.get(groupVal)!.push(i);
-    });
-    const all = Array.from(groups.entries()).map(([name, rows]) => ({ name, data: points(rows, yAxis[0]) }));
+    const all = groupScatterPoints(data, groupBy, xs, yAxis[0]);
     // 그룹이 많으면 점 많은 것만 색으로 나누고 나머지는 「기타」 하나로 모은다 — 점은 하나도 빼지 않는다(WD-2058)
     const { kept, rest } = limitScatterGroups(all);
     scatterGroups = kept.map((g, i) => ({ ...g, key: `group:${g.name}`, color: palette[i % palette.length] }));
@@ -148,11 +121,33 @@ export function ScatterChartView({ config, data, height }: ScatterChartViewProps
     scatterGroups = drawnY.map((yKey, i) => ({
       key: `y:${yKey}`,
       name: yKey,
-      data: points(allRows, yKey),
+      data: scatterPoints(data, allRows, xs, yKey),
       color: palette[i % palette.length],
     }));
   } else {
     scatterGroups = [{ key: 'empty', name: 'value', data: [], color: palette[0] }];
+  }
+
+  return { usedY, blankY, emptyReason, scatterGroups, otherData, groupNotice };
+}
+
+export function ScatterChartView({ config, data, height }: ScatterChartViewProps) {
+  const { xAxis, showLegend = true, showGrid = true } = config;
+  // 범례 상한(px) — 그림 영역의 실제 높이로 정한다. 조기 반환보다 앞에 둔다(훅 규칙)
+  const [legendMaxHeight, setLegendMaxHeight] = useState<number>();
+  // 폭이 바뀌면 범례 줄 수가 달라진다 — 몇 px 차이로도 줄이 넘어가므로 폭 그대로 기록해 범례를 다시 재게 한다(WD-2058)
+  const [legendWidth, setLegendWidth] = useState<number>();
+
+  const { usedY, blankY, emptyReason, scatterGroups, otherData, groupNotice } = useMemo(
+    () => buildScatterPlot(config, data),
+    [config, data],
+  );
+  if (emptyReason) {
+    return (
+      <div style={{ height }} className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        {emptyReason}
+      </div>
+    );
   }
 
   // 안내 줄이 필요한가 — 점이 안 나오는 Y 가 있거나 그룹을 묶었을 때만 그림을 감싸 높이를 나눈다(WD-1518, WD-2058)
@@ -173,8 +168,8 @@ export function ScatterChartView({ config, data, height }: ScatterChartViewProps
         // 범례를 끈 상태에서도 기록한다 — 나중에 켤 때 상한이 처음부터 걸리게(WD-2058)
         onResize={(width, h) => {
           setLegendMaxHeight(scatterLegendMaxHeight(h));
-          // 폭은 범례를 다시 재는 데만 쓴다 — 범례가 없으면 기록하지 않아 다시 그리지 않는다
-          if (showLegend) setLegendWidth(Math.round(width));
+          // 범례를 끈 동안에도 폭을 기록한다 — 끈 채 폭을 바꾸고 켰다가 원래 폭으로 돌아와도 다시 재게(WD-2058)
+          setLegendWidth(Math.round(width));
         }}
       >
         <ScatterChart {...HIDDEN_CHART_ROOT_PROPS} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
