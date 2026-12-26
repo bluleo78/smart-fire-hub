@@ -1029,12 +1029,26 @@ describe('양식 편집 — 동시 편집 충돌(낙관적 잠금) (WD-364)', ()
     await view.user.click(save());
     const dialog = await conflictDialog();
 
+    let singleGets = 0;
+    let listGets = 0;
     mswServer.use(
-      http.get(PROACTIVE + '/templates/210', () => HttpResponse.json({ status: 404, message: 'not found' }, { status: 404 })),
+      http.get(PROACTIVE + '/templates/210', () => {
+        singleGets += 1;
+        return HttpResponse.json({ status: 404, message: 'not found' }, { status: 404 });
+      }),
+      http.get(PROACTIVE + '/templates', () => {
+        listGets += 1;
+        return HttpResponse.json([]);
+      }),
     );
     await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
 
     expect(await findToast('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
+    // 목록만 다시 받아 돌아간 목록에 지워진 양식이 남지 않는다 — 단건은 무효화하지 않는다(시험은 재시도를 꺼 「다시 불러오기」 한 번뿐, WD-2063)
+    await waitFor(() => expect(listGets).toBe(1));
+    expect(singleGets).toBe(1);
+    // 서버 오류 문구의 토스트를 함께 띄우지 않는다(WD-2063)
+    expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(1);
     // 편집 중이라 떠나기 확인 창을 거친다
     expect(await screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' })).toBeInTheDocument();
     // 지워진 대상은 덮어쓸 수 없으니 충돌 창은 닫힌다(WD-2063) — 떠나기 창에 가린 창은 role 조회에 안 잡혀 제목 글자로 본다
