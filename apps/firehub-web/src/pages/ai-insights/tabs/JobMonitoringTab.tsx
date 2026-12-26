@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { linkedAriaProps } from '@/components/ui/form-field-aria';
 import { InlineBanner } from '@/components/ui/inline-banner';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -39,7 +40,13 @@ import { useAllDatasets } from '@/hooks/queries/useDatasets';
 import { useAnomalyEvents } from '@/hooks/queries/useProactiveMessages';
 import { useIntegerFieldsValidity } from '@/hooks/useIntegerFieldsValidity';
 import { parseUtcDate } from '@/lib/formatters';
-import type { ProactiveJobFormValues } from '@/lib/validations/proactive-job';
+import {
+  COOLDOWN_MIN_MESSAGE,
+  MIN_COOLDOWN_MINUTES,
+  MIN_POLLING_INTERVAL_SECONDS,
+  POLLING_INTERVAL_MIN_MESSAGE,
+  type ProactiveJobFormValues,
+} from '@/lib/validations/proactive-job';
 
 import { isAnomalyTrigger } from '../anomaly-trigger';
 
@@ -187,7 +194,8 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
   const updateAnomaly = (patch: Partial<AnomalyConfig>) => {
     // 이상 탐지 설정 변경 시 이탈 가드용 dirty 마킹 (이슈 #59)
     onChange?.();
-    setValue('config.anomaly', { ...anomalyConfig, ...patch }, { shouldDirty: true });
+    // shouldValidate — 없으면 저장 버튼의 isValid 가 옛 검사 결과에 머물러, 하한 미만 값을 고쳐도 버튼이 꺼진 채다(WD-2097)
+    setValue('config.anomaly', { ...anomalyConfig, ...patch }, { shouldDirty: true, shouldValidate: true });
   };
 
   /**
@@ -265,6 +273,10 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
   // 켜짐 + 메트릭 0개 + 폴러 대상 트리거(ANOMALY·BOTH) — 스케줄 작업은 폴러 대상이 아니라 「미동작」이 아니라 꺼진 것이다 (WD-1470).
   // 편집 폼도 같은 판정을 쓴다: 스케줄이면 위의 노란 「저장하면 꺼집니다」 안내가 이미 이유를 알리므로 빨간 경고를 겹쳐 띄우지 않는다(리뷰 후속).
   const anomalyIdle = anomalyOn && anomalyConfig.metrics.length === 0;
+
+  // 하한보다 작은가 — 칸 아래 문구와 칸의 오류 표시(화면 낭독)가 같은 판정을 쓴다(WD-2097)
+  const cooldownTooShort = anomalyConfig.cooldownMinutes < MIN_COOLDOWN_MINUTES;
+  const customIntervalTooShort = customForm.customInterval < MIN_POLLING_INTERVAL_SECONDS;
 
   // Read-only view
   if (!isEditing) {
@@ -400,10 +412,11 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                 value={anomalyConfig.cooldownMinutes}
                 onValueChange={(n) => updateAnomaly({ cooldownMinutes: n })}
                 onValidityChange={(v) => setFieldValid('cooldown', v)}
+                {...linkedAriaProps({ error: cooldownTooShort ? `${baseId}-cooldown-error` : undefined })}
               />
               {/* 쿨다운 음수 입력 시 Zod 에러 메시지 표시 (#39) */}
-              {anomalyConfig.cooldownMinutes < 1 && (
-                <p className="text-xs text-destructive">최소 1분 이상이어야 합니다</p>
+              {cooldownTooShort && (
+                <p id={`${baseId}-cooldown-error`} className="text-xs text-destructive">{COOLDOWN_MIN_MESSAGE}</p>
               )}
               <p className="text-xs text-muted-foreground">
                 이상 탐지 후 동일 메트릭에 대해 재실행까지 대기하는 시간
@@ -471,47 +484,59 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {anomalyConfig.metrics.map((metric) => (
-                    // 좁은 화면에서는 폴링 주기·삭제가 다음 줄로 내려가 이름이 눌리거나 카드 밖으로 나가지 않게 한다(WD-301)
-                    <div
-                      key={metric.id}
-                      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border p-3"
-                    >
-                      <Badge variant="outline" className="shrink-0">
-                        {metric.source === 'system' ? '시스템' : '데이터셋'}
-                      </Badge>
-                      <span className="text-sm font-medium flex-1 min-w-0 break-words">{metric.name}</span>
-                      {/* items-start + 라벨·단위 h-8: 오류 문구가 칸 아래에 붙어도 "폴링 주기 [칸] 초" 는 칸 높이에 맞춰 한 줄로 읽힌다 */}
-                      <div className="flex flex-wrap items-start gap-2">
-                        {/* 반복 렌더되는 메트릭 행이므로 안정 키(metric.id)를 id 에 끼워
-                            행 간 id 충돌을 막는다 (#432). metric.id 는 crypto.randomUUID() 라 안정적. */}
-                        <Label
-                          htmlFor={`${baseId}-metric-${metric.id}-interval`}
-                          className="inline-flex h-8 items-center text-xs text-muted-foreground shrink-0"
-                        >
-                          폴링 주기
-                        </Label>
-                        {/* WD-906: 덜 된 숫자를 300 으로 바꾸지 않는다 — 표기 오류는 칸이 보인다 */}
-                        <IntegerTextInput
-                          id={`${baseId}-metric-${metric.id}-interval`}
-                          className="w-20 h-8 text-xs"
-                          value={metric.pollingInterval}
-                          onValueChange={(n) => updateMetricInterval(metric.id, n)}
-                          onValidityChange={(v) => setFieldValid(`metric-${metric.id}`, v)}
-                        />
-                        <span className="inline-flex h-8 items-center text-xs text-muted-foreground">초</span>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 shrink-0"
-                        onClick={() => removeMetric(metric.id)}
+                  {anomalyConfig.metrics.map((metric) => {
+                    // 저장돼 있던 값도 편집을 열면 바로 알리도록 값에서 계산한다(WD-2097)
+                    const tooShort = metric.pollingInterval < MIN_POLLING_INTERVAL_SECONDS;
+                    const intervalErrorId = `${baseId}-metric-${metric.id}-interval-error`;
+                    return (
+                      // 좁은 화면에서는 폴링 주기·삭제가 다음 줄로 내려가 이름이 눌리거나 카드 밖으로 나가지 않게 한다(WD-301)
+                      <div
+                        key={metric.id}
+                        className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border p-3"
                       >
-                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                      </Button>
-                    </div>
-                  ))}
+                        <Badge variant="outline" className="shrink-0">
+                          {metric.source === 'system' ? '시스템' : '데이터셋'}
+                        </Badge>
+                        <span className="text-sm font-medium flex-1 min-w-0 break-words">{metric.name}</span>
+                        {/* items-start + 라벨·단위 h-8: 오류 문구가 칸 아래에 붙어도 "폴링 주기 [칸] 초" 는 칸 높이에 맞춰 한 줄로 읽힌다 */}
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-start gap-2">
+                            {/* 반복 렌더되는 메트릭 행이므로 안정 키(metric.id)를 id 에 끼워
+                                행 간 id 충돌을 막는다 (#432). metric.id 는 crypto.randomUUID() 라 안정적. */}
+                            <Label
+                              htmlFor={`${baseId}-metric-${metric.id}-interval`}
+                              className="inline-flex h-8 items-center text-xs text-muted-foreground shrink-0"
+                            >
+                              폴링 주기
+                            </Label>
+                            {/* WD-906: 덜 된 숫자를 300 으로 바꾸지 않는다 — 표기 오류는 칸이 보인다 */}
+                            <IntegerTextInput
+                              id={`${baseId}-metric-${metric.id}-interval`}
+                              className="w-20 h-8 text-xs"
+                              value={metric.pollingInterval}
+                              onValueChange={(n) => updateMetricInterval(metric.id, n)}
+                              onValidityChange={(v) => setFieldValid(`metric-${metric.id}`, v)}
+                              {...linkedAriaProps({ error: tooShort ? intervalErrorId : undefined })}
+                            />
+                            <span className="inline-flex h-8 items-center text-xs text-muted-foreground">초</span>
+                          </div>
+                          {/* 문구는 묶음 아래에 둔다 — 안에 두면 「초」가 칸에서 밀린다 */}
+                          {tooShort && (
+                            <p id={intervalErrorId} className="text-xs text-destructive">{POLLING_INTERVAL_MIN_MESSAGE}</p>
+                          )}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 shrink-0"
+                          onClick={() => removeMetric(metric.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -591,10 +616,11 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                 value={customForm.customInterval}
                 onValueChange={(n) => setCustomForm((f) => ({ ...f, customInterval: n }))}
                 onValidityChange={setCustomIntervalValid}
+                {...linkedAriaProps({ error: customIntervalTooShort ? `${baseId}-custom-interval-error` : undefined })}
               />
               {/* 60초 미만 입력 시 에러 메시지 표시 (#44) */}
-              {customForm.customInterval < 60 && (
-                <p className="text-xs text-destructive">최소 60초 이상이어야 합니다</p>
+              {customIntervalTooShort && (
+                <p id={`${baseId}-custom-interval-error`} className="text-xs text-destructive">{POLLING_INTERVAL_MIN_MESSAGE}</p>
               )}
             </div>
           </div>
@@ -612,7 +638,7 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
             </Button>
             <Button
               type="button"
-              disabled={!customForm.customName || !customForm.customDatasetId || !customForm.customQuery || customForm.customInterval < 60 || !customIntervalValid}
+              disabled={!customForm.customName || !customForm.customDatasetId || !customForm.customQuery || customIntervalTooShort || !customIntervalValid}
               onClick={addCustomMetric}
             >
               추가

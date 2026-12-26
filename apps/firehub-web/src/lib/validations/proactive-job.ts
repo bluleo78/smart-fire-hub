@@ -57,6 +57,15 @@ export const NON_DELIVERING_CHANNELS: ReadonlySet<string> = new Set(['WEBHOOK', 
 export const UNSUPPORTED_CHANNEL_SAVE_MESSAGE =
   '이 채널은 아직 지원하지 않아 저장할 수 없습니다 — 체크를 해제하세요.';
 
+/**
+ * 이상 탐지 숫자 칸의 하한과 안내 문구(WD-2097) — 스키마·메트릭 행·커스텀 메트릭 창·저장 버튼이 같은 값을 써야
+ * 「저장은 막혔는데 화면에는 이유가 없는」 어긋남이 생기지 않는다.
+ */
+export const MIN_POLLING_INTERVAL_SECONDS = 60;
+export const POLLING_INTERVAL_MIN_MESSAGE = '최소 60초 이상이어야 합니다';
+export const MIN_COOLDOWN_MINUTES = 1;
+export const COOLDOWN_MIN_MESSAGE = '최소 1분 이상이어야 합니다';
+
 export const anomalyMetricConfigSchema = z.object({
   id: z.string(),
   name: z.string().min(1, '메트릭 이름을 입력하세요'),
@@ -64,15 +73,27 @@ export const anomalyMetricConfigSchema = z.object({
   metricKey: z.string().optional(),
   datasetId: z.number().optional(),
   query: z.string().optional(),
-  pollingInterval: z.number().min(60, '최소 60초 이상이어야 합니다'),
+  pollingInterval: z.number().min(MIN_POLLING_INTERVAL_SECONDS, POLLING_INTERVAL_MIN_MESSAGE),
 });
 
 export const anomalyConfigSchema = z.object({
   enabled: z.boolean(),
   metrics: z.array(anomalyMetricConfigSchema),
   sensitivity: z.enum(['low', 'medium', 'high']),
-  cooldownMinutes: z.number().min(1, '최소 1분 이상이어야 합니다'),
+  cooldownMinutes: z.number().min(MIN_COOLDOWN_MINUTES, COOLDOWN_MIN_MESSAGE),
 });
+
+/**
+ * 이상 탐지 설정에 하한보다 작은 숫자가 있는가(WD-2097) — 켜짐 여부와 무관하다(스키마가 꺼진 설정도 검사한다).
+ * 상세 화면이 저장을 막고 이유를 보이는 데 쓴다.
+ */
+export function hasAnomalyRangeError(anomaly: AnomalyConfigValues | null | undefined): boolean {
+  if (!anomaly) return false;
+  return (
+    anomaly.cooldownMinutes < MIN_COOLDOWN_MINUTES ||
+    anomaly.metrics.some((metric) => metric.pollingInterval < MIN_POLLING_INTERVAL_SECONDS)
+  );
+}
 
 /** 실행 주기가 비었을 때의 안내 문구 — 스키마와 폼 칸 아래 안내가 같은 문구를 쓴다. */
 export const CRON_REQUIRED_MESSAGE = '실행 주기를 설정하세요';

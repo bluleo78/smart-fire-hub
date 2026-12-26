@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import axios from 'axios';
 import { Activity, ArrowLeft, Copy } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -42,7 +42,7 @@ import { ignoreEnterRepeat } from '@/lib/ignoreEnterRepeat';
 import { parseRouteId } from '@/lib/route-id';
 import { resolveTabParam } from '@/lib/tab-param';
 import { cn } from '@/lib/utils';
-import { createProactiveJobSchema, numberedGoalTemplateName, type ProactiveJobFormValues, proactiveJobSchema } from '@/lib/validations/proactive-job';
+import { createProactiveJobSchema, hasAnomalyRangeError, numberedGoalTemplateName, type ProactiveJobFormValues, proactiveJobSchema } from '@/lib/validations/proactive-job';
 
 import { buildDefaultValues } from './buildDefaultValues';
 import type { EmailDraft } from './components/EmailTagInput';
@@ -248,6 +248,10 @@ export default function ProactiveJobDetailPage() {
     resolver: zodResolver(resolverSchema),
     values: defaultValues,
   });
+
+  // 이상 탐지 숫자 칸이 하한보다 작으면 스키마가 저장을 막는다 — 칸이 안 보이는 탭에서도 이유를 알리려고 값을 지켜본다(WD-2097)
+  const anomalyValues = useWatch({ control: form.control, name: 'config.anomaly' });
+  const anomalyRangeInvalid = hasAnomalyRangeError(anomalyValues);
 
   // 만들기는 아래 submitJob 에서 mutateAsync 로 기다려 결과를 처리한다 — mutate(...) 의 onSuccess/onError 는 화면이
   // 언마운트되면 실행되지 않지만 mutateAsync 의 promise 는 마운트와 무관하게 끝나, 이탈 뒤 늦게 온 성공·실패도 같은 처리가 돈다(WD-1109 반려 3, WD-1153).
@@ -948,8 +952,14 @@ export default function ProactiveJobDetailPage() {
   // 외부 이메일 칸에 받지 못한 주소(형식 오류·중복)가 남아 있는가 — 저장·만들기를 막는다 (WD-1934).
   // 치는 중(오류 없음)에는 끄지 않는다: 올바른 주소를 쓰고 바로 누르는 저장은 blur 가 먼저 주소를 폼에 넣는다.
   const emailInvalid = !!emailDraft?.error;
+  // 숫자 칸의 표기 오류(WD-906)와 범위 오류(WD-2097)는 같은 안내 하나로 알린다
+  const numberInvalid = integerInvalid || anomalyRangeInvalid;
+  // 이상 탐지를 끄면 범위 오류 칸이 사라진다 — 그때는 켜야 고칠 수 있다고 알린다(표기 오류 칸은 꺼지면 함께 풀린다)
+  const numberHint = !integerInvalid && !anomalyValues?.enabled
+    ? '모니터링 탭에서 이상 탐지를 켜고 숫자 칸 오류를 고치세요'
+    : '모니터링 탭의 숫자 칸 오류를 고치세요';
   // 버튼이 꺼진 이유로 지금 보이는 안내들의 id — 둘 다 틀리면 둘 다 잇는다 (WD-1934)
-  const submitHintIds = [integerInvalid && 'job-integer-invalid-hint', emailInvalid && 'job-email-invalid-hint']
+  const submitHintIds = [numberInvalid && 'job-integer-invalid-hint', emailInvalid && 'job-email-invalid-hint']
     .filter(Boolean)
     .join(' ');
 
@@ -963,9 +973,9 @@ export default function ProactiveJobDetailPage() {
     <>
       {/* 폼이 유효하지 않으면(필수 필드 미입력 등) 저장/생성 버튼 비활성화 — #52 */}
       {/* 비활성 버튼은 title 툴팁이 뜨지 않으므로 이유를 버튼 옆에 보이는 문구로 둔다 */}
-      {integerInvalid && (
+      {numberInvalid && (
         <span id="job-integer-invalid-hint" role="status" className="text-xs text-destructive">
-          모니터링 탭의 숫자 칸 오류를 고치세요
+          {numberHint}
         </span>
       )}
       {emailInvalid && (
@@ -983,7 +993,7 @@ export default function ProactiveJobDetailPage() {
       size="sm"
       onClick={handleSave}
       pending={isSubmitting}
-      disabled={!form.formState.isValid || integerInvalid || emailInvalid}
+      disabled={!form.formState.isValid || numberInvalid || emailInvalid}
       aria-describedby={submitHintIds || undefined}
     >
       {isSubmitting ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
