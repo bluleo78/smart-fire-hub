@@ -247,6 +247,21 @@ describe('카테고리 관리 — 생성 다이얼로그', () => {
     await waitFor(() => expect(create).toBeEnabled());
   });
 
+  it('보이지 않는 글자만 있는 이름은 칸 오류를 보이고 만들기를 끈다 (WD-2067)', async () => {
+    const { user } = renderCategories([listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    const create = within(dialog).getByRole('button', { name: '만들기' });
+    const name = within(dialog).getByLabelText(/^이름/);
+
+    await fill(user, name, '\u200B');
+    await waitFor(() => expect(within(dialog).getByText('카테고리 이름을 입력해주세요.')).toBeInTheDocument());
+    expect(create).toBeDisabled();
+    await fill(user, name, '정상 이름');
+    await waitFor(() => expect(create).toBeEnabled());
+  });
+
   it('앞뒤 공백이 trim 된 이름으로 생성 요청이 나간다 (이슈 #659 회귀)', async () => {
     const post = captureRequests('post', '/dataset-categories', () => HttpResponse.json({ id: 11, name: '앞뒤공백카테고리', description: '' }));
     const { user } = renderCategories([post.handler, listHandler([])]);
@@ -259,6 +274,20 @@ describe('카테고리 관리 — 생성 다이얼로그', () => {
 
     await waitFor(() => expect(post.calls).toHaveLength(1));
     expect(post.calls[0].body).toMatchObject({ name: '앞뒤공백카테고리' });
+  });
+
+  it('보이는 글자가 섞인 이름은 보이지 않는 글자까지 그대로 보낸다 (WD-2067)', async () => {
+    const post = captureRequests('post', '/dataset-categories', () => HttpResponse.json({ id: 12, name: '\u200B행정', description: '' }));
+    const { user } = renderCategories([post.handler, listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+
+    await fill(user, within(dialog).getByLabelText(/^이름/), '\u200B행정');
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ name: '\u200B행정' });
   });
 
   it('이름 필수 표시와 비활성 이유 안내가 보이고 입력하면 사라지며 닫았다 열면 다시 보인다 (WD-809)', async () => {
@@ -473,6 +502,16 @@ describe('카테고리 관리 — 수정 다이얼로그', () => {
     expect(edit).toBeEnabled();
     await user.clear(within(dialog).getByLabelText(/^이름/));
     await waitFor(() => expect(edit).toBeDisabled());
+  });
+
+  it('이름을 보이지 않는 글자만으로 바꾸면 칸 오류를 보이고 수정을 끈다 (WD-2067)', async () => {
+    const { user } = renderCategories([listHandler()]);
+    await user.click(await screen.findByRole('button', { name: '소방 데이터 편집' }));
+    const dialog = await screen.findByRole('dialog');
+
+    await fill(user, within(dialog).getByLabelText(/^이름/), '\u200B');
+    await waitFor(() => expect(within(dialog).getByText('카테고리 이름을 입력해주세요.')).toBeInTheDocument());
+    expect(within(dialog).getByRole('button', { name: '수정' })).toBeDisabled();
   });
 
   it('이름 필수 표시가 보인다 (WD-809)', async () => {

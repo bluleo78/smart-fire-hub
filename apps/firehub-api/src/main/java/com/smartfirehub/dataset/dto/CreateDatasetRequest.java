@@ -1,14 +1,21 @@
 package com.smartfirehub.dataset.dto;
 
 import com.smartfirehub.global.validation.DescriptionLimits;
+import com.smartfirehub.global.validation.TextRules;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 
 public record CreateDatasetRequest(
-    @NotBlank String name,
+    // WD-2067: 폭 없는 공백·NBSP 만인 이름은 @NotBlank 가 놓친다 — 보이는 글자가 없으면 빈 이름과 같은 문구로 거절한다.
+    @NotBlank
+        @Pattern(
+            regexp = TextRules.HAS_TEXT,
+            message = "{jakarta.validation.constraints.NotBlank.message}")
+        String name,
     @NotBlank String tableName,
     @Size(max = DescriptionLimits.MAX_LENGTH, message = DescriptionLimits.DATASET_TOO_LONG)
         String description,

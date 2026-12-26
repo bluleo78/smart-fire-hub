@@ -477,6 +477,28 @@ class DatasetCategoryServiceTest extends IntegrationTestBase {
         .hasMessage("카테고리 이름은 필수입니다.");
   }
 
+  /** WD-2067: 폭 없는 공백만인 이름은 strip() 이 걷지 못해도 「필수」 문구로 거부하고, 수정은 저장된 이름을 바꾸지 않는다. */
+  @Test
+  void createAndUpdateCategory_invisibleName_rejectedAsBlank() {
+    assertThatThrownBy(() -> categoryService.createCategory("\u200B", "설명", testUserId))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("카테고리 이름은 필수입니다.");
+
+    CategoryResponse created = categoryService.createCategory("행정", "설명", testUserId);
+    assertThatThrownBy(
+            () -> categoryService.updateCategory(created.id(), "\u200B", "설명", testUserId))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("카테고리 이름은 필수입니다.");
+    assertThat(categoryService.getCategoryById(created.id()).name()).isEqualTo("행정");
+  }
+
+  /** WD-2067: 보이는 글자가 섞인 이름은 폭 없는 공백까지 그대로 저장한다. */
+  @Test
+  void createCategory_visibleNameWithInvisibleChar_storedAsIs() {
+    CategoryResponse created = categoryService.createCategory("\u200B행정", "설명", testUserId);
+    assertThat(categoryService.getCategoryById(created.id()).name()).isEqualTo("\u200B행정");
+  }
+
   // =========================================================================
   // 감사(WD-464)
   // =========================================================================

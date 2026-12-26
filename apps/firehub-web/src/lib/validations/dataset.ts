@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { hasVisibleText } from '../text-rules';
 import { DATASET_DESCRIPTION_TOO_LONG, MAX_DESCRIPTION_LENGTH } from './description';
 
 // 테이블명 인라인 유효성(입력 중 실시간 판정)에서도 재사용하기 위해 export.
@@ -164,7 +165,8 @@ export const DATASET_NAME_MAX_LENGTH = 100;
 export const datasetNameSchema = z
   .string()
   .trim()
-  .min(1, '데이터셋 이름을 입력하세요')
+  // (WD-2067) 길이 1 이상이 아니라 「보이는 글자」가 있어야 한다 — trim 은 U+200B 같은 글자를 남기고 서버는 400 으로 거절한다
+  .refine(hasVisibleText, '데이터셋 이름을 입력하세요')
   .max(DATASET_NAME_MAX_LENGTH, `이름은 ${DATASET_NAME_MAX_LENGTH}자 이하여야 합니다`);
 
 /** 생성 폼 스키마를 VARCHAR 길이 상한과 함께 만든다(WD-636) — 컬럼 길이 상한만 저장소 값을 따른다. */

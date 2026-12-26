@@ -187,6 +187,22 @@ describe('데이터셋 이름은 앞뒤 공백을 빼고 검사한다 (WD-502)',
     expect(nameMessages(r)).toContain('데이터셋 이름을 입력하세요');
   });
 
+  // (WD-2067) 폭 없는 공백(U+200B)은 trim 이 걷지 못해 서버 400 까지 갔다
+  it('만들기: 보이지 않는 글자만 있는 이름은 거절한다', () => {
+    const r = createDatasetSchema.safeParse({ name: '\u200B', tableName: 'ok_table', storageType: 'TABLE', originType: 'SOURCE', columns: [] });
+    expect(nameMessages(r)).toContain('데이터셋 이름을 입력하세요');
+  });
+
+  it('정보 수정: 보이지 않는 글자만 있는 이름은 거절한다', () => {
+    const r = updateDatasetSchema.safeParse({ name: '\u200B' });
+    expect(nameMessages(r)).toContain('데이터셋 이름을 입력하세요');
+  });
+
+  it('보이는 글자가 섞인 이름은 값을 바꾸지 않고 받는다 (WD-2067)', () => {
+    const r = updateDatasetSchema.safeParse({ name: '\u200B매출' });
+    expect(r.success && r.data.name).toBe('\u200B매출');
+  });
+
   it('앞뒤 공백은 잘라서 넘긴다', () => {
     const r = updateDatasetSchema.safeParse({ name: '  매출 데이터  ' });
     expect(r.success && r.data.name).toBe('매출 데이터');

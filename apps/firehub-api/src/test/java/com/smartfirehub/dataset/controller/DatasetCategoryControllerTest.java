@@ -1,7 +1,9 @@
 package com.smartfirehub.dataset.controller;
 
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -143,5 +145,27 @@ class DatasetCategoryControllerTest extends WebMvcSliceTestBase {
                 .content(objectMapper.writeValueAsString(new CategoryRequest("행\n정", "설명"))))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.message").value(message));
+  }
+
+  /** WD-2067: 보이는 글자가 없는 이름(폭 없는 공백·NBSP)은 생성·수정 모두 「필수」 문구로 400 이고 서비스까지 가지 않는다. */
+  @Test
+  void createAndUpdateCategory_invisibleName_returnsBadRequest() throws Exception {
+    // 서비스 목은 테스트 사이에 공유되므로 앞 테스트의 호출 기록을 지운다
+    clearInvocations(categoryService);
+    for (String name : new String[] {"\u200B", "\u00A0"}) {
+      String body = objectMapper.writeValueAsString(new CategoryRequest(name, "설명"));
+      for (var request :
+          List.of(post("/api/v1/dataset-categories"), put("/api/v1/dataset-categories/1"))) {
+        mockMvc
+            .perform(
+                request
+                    .header("Authorization", "Bearer test-token")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errors.name").value("카테고리 이름은 필수입니다."));
+      }
+    }
+    verifyNoInteractions(categoryService);
   }
 }

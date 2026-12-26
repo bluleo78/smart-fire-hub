@@ -53,6 +53,7 @@ import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatu
 import { guardFormSubmit, useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { useWindowedRows, VIRTUALIZE_THRESHOLD } from '../../hooks/useWindowedRows';
 import { handleApiError, handleLateApiError, isConflictError, isEditConflict, listLoadErrorProps } from '../../lib/api-error';
+import { hasVisibleText } from '../../lib/text-rules';
 import { cn, iGa } from '../../lib/utils';
 import type { CategoryResponse } from '../../types/dataset';
 import { CategoryRow, type CategoryRowProps } from './components/CategoryRow';
@@ -95,7 +96,8 @@ const categorySchema = z.object({
   name: z
     .string()
     .trim()
-    .min(1, '카테고리 이름을 입력해주세요.')
+    // (WD-2067) trim 이 남기는 보이지 않는 글자(U+200B 등)만인 이름도 빈 이름으로 막는다 — 서버 판정과 같다
+    .refine(hasVisibleText, '카테고리 이름을 입력해주세요.')
     .max(50, '카테고리 이름은 50자 이하여야 합니다.'),
   description: z.string().max(255, '설명은 255자 이하여야 합니다.').optional(),
 });
@@ -285,14 +287,14 @@ export default function CategoryListPage() {
     mode: 'onChange',
   });
 
-  // (WD-809) 생성 버튼이 꺼진 이유 안내 — 이름이 (공백 제외) 비어 있고 아직 오류 문구가 없을 때만 보인다.
+  // (WD-809) 생성 버튼이 꺼진 이유 안내 — 이름에 보이는 글자가 없어(WD-2067, 스키마와 같은 판정) 비어 있고 아직 오류 문구가 없을 때만 보인다.
   // 오류 문구와 겹치지 않게 하고, #49 의 비활성 동작은 그대로 두면서 이유를 문구로 알린다.
   // watch() 대신 useWatch 를 쓰고(React Compiler 린트 경고 회피) compute 로 「비었는가」만 구독해,
   // 글자마다가 아니라 빈 상태가 바뀔 때만 다시 그린다(WD-812 와 같은 방식).
   const createNameEmpty = useWatch({
     control: createForm.control,
     name: 'name',
-    compute: (v) => !(v ?? '').trim(),
+    compute: (v) => !hasVisibleText(v),
   });
   const showCreateNameHint = createNameEmpty && !createForm.formState.errors.name;
 
