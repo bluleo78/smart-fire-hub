@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 
 import { CHART_TYPE_LABELS, type ChartConfig } from '../../types/analytics';
+import { useCartesianFit } from './cartesian-fit';
 import { axisNameFormatter, limitBarRows, splitSeriesY } from './chart-derived-data';
 import { ChartFigureContext, HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
 import {
@@ -49,6 +50,8 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
   // 한 행이라도 숫자로 읽히는 Y 만 그리고, 전부 문자인 Y 는 범례에서 빠진다. data 가 비면 분리하지 않아
   // 설정 계열이 범례에서 사라지지 않는다. 빈 계열을 그대로 그리면 빈 그래프에 이유 없이 남고 범례에도 그대로 뜬다.
   const { drawnY, blankY } = splitSeriesY(data, yAxis);
+  // WD-2048: 좁은 위젯에서는 여백·Y축 폭을 줄인다. 훅이므로 아래 조기 반환보다 앞에서 부른다.
+  const { onResize, margin, yAxisWidth } = useCartesianFit();
 
   // 그려질 계열이 하나도 없으면(데이터가 있는데) 빈 격자 대신 가운데 이유를 알린다 — 산점도 emptyReason 자리와 같은 역할(WD-1518·WD-1531)
   if (data.length > 0 && drawnY.length === 0) {
@@ -92,8 +95,8 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
       <div className="min-h-0 flex-1">
         <ChartDrawingArea>
           {/* WD-826: 그림은 숨기고 대체 표가 값을 전한다 */}
-          <ResponsiveContainer width="100%" height="100%" minWidth={200}>
-            <BarChart {...HIDDEN_CHART_ROOT_PROPS} data={rows} margin={{ top: 8, right: 16, left: 8, bottom: 8 }}>
+          <ResponsiveContainer width="100%" height="100%" onResize={onResize}>
+            <BarChart {...HIDDEN_CHART_ROOT_PROPS} data={rows} margin={margin}>
               {showGrid && <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />}
               <XAxis
                 tickFormatter={formatName}
@@ -110,7 +113,7 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
                 tick={{ fontSize: 12, fill: 'var(--muted-foreground)' }}
                 tickLine={false}
                 axisLine={false}
-                width={80}
+                width={yAxisWidth}
                 tickFormatter={formatYAxisTick}
                 label={
                   config.yAxisLabel
