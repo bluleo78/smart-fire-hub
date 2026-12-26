@@ -8,12 +8,15 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { useDataset } from '@/hooks/queries/useDatasets';
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
+import { renderScreen } from '@/test/renderScreen';
 
 import { createAdminUserDetail, createRole, createUser } from '../../../../e2e/factories/auth.factory';
 import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
 import { createLevelSummary } from '../../../../e2e/factories/security-level.factory';
 import { chooseOption, sleep } from '../../admin/adminShared.test-helpers';
+import { SecurityLevelControl } from '../components/ChangeSecurityLevelDialog';
 import { API,captureRequests, datasetDetailHandlers, renderDatasetDetail, securityLevelHandlers } from '../dataTest.test-helpers';
 
 /** classify·grant 권한 — E2E setupAdminAuth 의 데이터셋 관련 코드 */
@@ -81,7 +84,83 @@ describe('데이터셋 상세 — 보안 등급 변경', () => {
     await user.click(submit);
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    expect(put.calls[0].body).toEqual({ securityLevelId: 2, reason: '공개 보고서 반영으로 하향' });
+    expect(put.calls[0].body).toEqual({ securityLevelId: 2, reason: '공개 보고서 반영으로 하향', expectedSecurityLevelId: 3 });
+  });
+
+  /** 편집 충돌 시험 공통 — PUT 은 409 를 내고, 그 뒤 상세 GET 은 afterConflict 가 정한다 (WD-2062) */
+  const conflictMessage = '그사이 보안 등급이 바뀌었습니다. 지금 등급을 확인하고 다시 변경해 주세요.';
+  function conflictHandlers(afterConflict: () => Response) {
+    let conflicted = false;
+    const put = captureRequests('put', '/datasets/1/security-level', () => {
+      conflicted = true;
+      return HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: conflictMessage }, { status: 409 });
+    });
+    const reread = { count: 0 };
+    const detail = http.get(API + '/datasets/1', () => {
+      if (!conflicted) return HttpResponse.json(createDatasetDetail({ id: 1, securityLevel: createLevelSummary('내부') }));
+      reread.count += 1;
+      return afterConflict();
+    });
+    return { put, reread, handlers: [put.handler, detail] };
+  }
+
+  /** 창에서 '공개'를 고르고 사유를 적어 제출한다 — 내부 → 공개는 하향이라 사유가 필수다 */
+  async function submitDowngrade(user: ReturnType<typeof renderSecurity>['user'], dialog: HTMLElement) {
+    await user.click(within(dialog).getByRole('radio', { name: /^공개/ }));
+    await user.type(await within(dialog).findByLabelText(/^하향 사유/), '공개 보고서 반영으로 하향');
+    await user.click(within(dialog).getByRole('button', { name: '변경' }));
+  }
+
+  it('열어 둔 사이 등급이 바뀌면 409 안내 후 지금 등급을 보여 준다 (WD-2062)', async () => {
+    const { put, handlers } = conflictHandlers(() =>
+      HttpResponse.json(createDatasetDetail({ id: 1, securityLevel: createLevelSummary('민감') })),
+    );
+    const { user } = renderSecurity('내부', { myRank: 4, path: '/data/datasets/1', handlers });
+    await user.click(await changeButton());
+    const dialog = await screen.findByRole('dialog', { name: '보안 등급 변경' });
+    await submitDowngrade(user, dialog);
+
+    expect(await screen.findByText(conflictMessage)).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole('radio', { name: '민감 (현재)' })).toBeChecked());
+    // 같은 노드여야 창이 닫혔다 다시 열린 것이 아니다
+    expect(screen.getByRole('dialog', { name: '보안 등급 변경' })).toBe(dialog);
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
+    expect(put.calls[0].body).toMatchObject({ expectedSecurityLevelId: 2 });
+
+    // 새 기준값으로 다시 시도 — 사유는 비워진 채로 시작한다
+    await user.click(within(dialog).getByRole('radio', { name: /^공개/ }));
+    const reason = await within(dialog).findByLabelText(/^하향 사유/);
+    expect(reason).toHaveValue('');
+    await user.type(reason, '공개 보고서 반영으로 하향');
+    await user.click(within(dialog).getByRole('button', { name: '변경' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toMatchObject({ expectedSecurityLevelId: 3 });
+  });
+
+  /** 상세 화면은 재조회가 500 이면 목록으로 떠나므로(WD-1174), 창의 동작만 보도록 실제 상세 조회와 변경 컨트롤만 올린다 */
+  function ControlOnly() {
+    const { data } = useDataset(1);
+    return data?.securityLevel ? <SecurityLevelControl datasetId={1} current={data.securityLevel} /> : null;
+  }
+
+  it('409 뒤 재조회가 실패하면 창·입력·기준 등급을 그대로 둔다 (WD-2062)', async () => {
+    const { put, reread, handlers } = conflictHandlers(() => HttpResponse.json({ message: 'boom' }, { status: 500 }));
+    const { user } = renderScreen(<ControlOnly />, { handlers: [...handlers, ...securityLevelHandlers()] });
+    await user.click(await changeButton());
+    const dialog = await screen.findByRole('dialog', { name: '보안 등급 변경' });
+    await submitDowngrade(user, dialog);
+
+    await waitFor(() => expect(reread.count).toBeGreaterThanOrEqual(1));
+    await sleep(100);
+    expect(screen.getByRole('dialog', { name: '보안 등급 변경' })).toBe(dialog);
+    expect(within(dialog).getByRole('radio', { name: '내부 (현재)' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('radio', { name: /^공개/ })).toBeChecked();
+    expect(within(dialog).getByLabelText(/^하향 사유/)).toHaveValue('공개 보고서 반영으로 하향');
+
+    await user.click(within(dialog).getByRole('button', { name: '변경' }));
+    await waitFor(() => expect(put.calls).toHaveLength(2));
+    expect(put.calls[1].body).toMatchObject({ expectedSecurityLevelId: 2 });
   });
 
   it('등급 변경 성공 후 다시 열면 새 등급이 선택되고 변경 버튼은 비활성 (CR6)', async () => {

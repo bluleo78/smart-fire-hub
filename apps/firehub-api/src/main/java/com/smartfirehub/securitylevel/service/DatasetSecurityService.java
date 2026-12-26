@@ -1,6 +1,8 @@
 package com.smartfirehub.securitylevel.service;
 
+import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
@@ -47,6 +49,9 @@ public class DatasetSecurityService {
 
   /** 등급 변경 도메인 이벤트 발행기 — 후속 처리(PYTHON 슬롯 GRANT 동기화·외부 벡터 정리)를 이 서비스와 떼어 놓는다(공통 결정 R2: 발행은 B 소유). */
   private final ApplicationEventPublisher events;
+
+  // 등급 변경의 편집 충돌 비교용 데이터셋 행 잠금(WD-2062).
+  private final DatasetRepository datasetRepository;
 
   /**
    * clone 은 원본 등급을 상속하고 허용 목록을 복사한다(스펙 §4.2 2행, §4.5). 복사하지 않으면 허용 목록 필요 등급의 사본은 아무도 못 보는 고아가 된다.
@@ -344,8 +349,16 @@ public class DatasetSecurityService {
       throw new CodedApiException(
           HttpStatus.FORBIDDEN, "CLASSIFY_ABOVE_CLEARANCE", "본인 열람 등급보다 높은 등급으로 지정할 수 없습니다.");
     }
+    // WD-2062: 데이터셋 행을 먼저 잠그고 현재 등급을 읽는다 — 잠금 없이 비교하면 동시에 들어온 두 변경이 같은 값을 읽어 둘 다 통과한다.
+    // NO KEY UPDATE 인 이유: lockDatasetAndFindLevelId 의 FOR UPDATE 는 데이터 적재의 KEY SHARE 를 막는다.
+    // 행이 없는 데이터셋은 아래 등급 조회의 기존 처리에 맡긴다.
+    datasetRepository.lockUpdatedAtById(datasetId);
     LevelPolicy from =
         levelRepository.findById(levelRepository.findDatasetLevelId(datasetId)).orElseThrow();
+    // 화면이 본 등급이 낡았으면 하향 사유를 묻기 전에 거부한다. 볼 수 없는 등급일 수 있어 메시지에 등급 이름을 넣지 않는다.
+    if (req.expectedSecurityLevelId() != null && !req.expectedSecurityLevelId().equals(from.id())) {
+      throw new EditConflictException("그사이 이 데이터셋의 보안 등급이 바뀌었습니다. 지금 등급을 확인한 뒤 다시 변경하세요.");
+    }
     String reason =
         SecurityLevelService.requireDowngradeReason(
             to.rank() < from.rank(), req.reason(), "등급을 낮추려면 사유(10자 이상)가 필요합니다.");

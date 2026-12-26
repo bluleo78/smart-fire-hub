@@ -5,6 +5,7 @@ import static com.smartfirehub.jooq.Tables.DATASET_ACCESS_GRANT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.tenant.TenantProvisioningService;
@@ -39,6 +40,7 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
   @Autowired protected DSLContext dsl;
   @Autowired protected PasswordEncoder encoder;
   @Autowired protected DatasetSecurityService service;
+  @Autowired private DatasetRepository datasetRepository;
 
   protected SecurityFixture fx;
   protected final List<Long> datasets = new ArrayList<>();
@@ -72,14 +74,7 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
     long src = dataset("민감");
     long copy = dataset("내부");
     service.inheritFromSource(src, copy, creatorId);
-    Long level =
-        inTenantFixture(
-            () ->
-                dsl.select(DATASET.SECURITY_LEVEL_ID)
-                    .from(DATASET)
-                    .where(DATASET.ID.eq(copy))
-                    .fetchSingle(DATASET.SECURITY_LEVEL_ID));
-    assertThat(level).isEqualTo(fx.levelId("민감"));
+    assertThat(levelOf(copy)).isEqualTo(fx.levelId("민감"));
   }
 
   @Test
@@ -158,14 +153,7 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
         .isEqualTo("DOWNGRADE_REASON_REQUIRED");
     service.changeLevel(
         ds, new ChangeDatasetLevelRequest(fx.levelId("내부"), "공개 보고서 반영으로 등급 하향"), caller);
-    Long level =
-        inTenantFixture(
-            () ->
-                dsl.select(DATASET.SECURITY_LEVEL_ID)
-                    .from(DATASET)
-                    .where(DATASET.ID.eq(ds))
-                    .fetchSingle(DATASET.SECURITY_LEVEL_ID));
-    assertThat(level).isEqualTo(fx.levelId("내부"));
+    assertThat(levelOf(ds)).isEqualTo(fx.levelId("내부"));
   }
 
   @Test
@@ -181,6 +169,92 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
                     .where(DATASET_ACCESS_GRANT.DATASET_ID.eq(ds))
                     .fetch(DATASET_ACCESS_GRANT.USER_ID));
     assertThat(grantedUsers).containsExactly(caller.userId());
+    assertThat(auditCount(caller.userId(), "DATASET_SECURITY_LEVEL_CHANGE")).isEqualTo(1);
+  }
+
+  private long levelOf(long ds) {
+    return inTenantFixture(
+        () ->
+            dsl.select(DATASET.SECURITY_LEVEL_ID)
+                .from(DATASET)
+                .where(DATASET.ID.eq(ds))
+                .fetchSingle(DATASET.SECURITY_LEVEL_ID));
+  }
+
+  private int grantCount(long ds) {
+    return inTenantFixture(
+        () -> dsl.fetchCount(DATASET_ACCESS_GRANT, DATASET_ACCESS_GRANT.DATASET_ID.eq(ds)));
+  }
+
+  /** WD-2062 — 기준값이 낡았으면 편집 충돌이고 아무것도 바뀌지 않는다. 하향 사유 검사보다 먼저 거부한다. */
+  @Test
+  void changeLevel_staleExpected_conflictsAndChangesNothing() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("민감");
+    // "공개" 는 사유 없는 하향, "기밀" 은 본인 시드가 따라붙는 허용 목록 등급이다.
+    for (String target : List.of("공개", "기밀")) {
+      assertThatThrownBy(
+              () ->
+                  service.changeLevel(
+                      ds,
+                      new ChangeDatasetLevelRequest(fx.levelId(target), null, fx.levelId("내부")),
+                      caller))
+          .isInstanceOf(CodedApiException.class)
+          .extracting(this::codeOf)
+          .isEqualTo("EDIT_CONFLICT");
+    }
+    assertThat(levelOf(ds)).isEqualTo(fx.levelId("민감"));
+    assertThat(auditCount(caller.userId(), "DATASET_SECURITY_LEVEL_CHANGE")).isZero();
+    assertThat(grantCount(ds)).isZero();
+  }
+
+  @Test
+  void changeLevel_matchingExpected_succeeds() {
+    var caller = userWithLevel("민감");
+    long ds = dataset("내부");
+    service.changeLevel(
+        ds, new ChangeDatasetLevelRequest(fx.levelId("민감"), null, fx.levelId("내부")), caller);
+    assertThat(levelOf(ds)).isEqualTo(fx.levelId("민감"));
+  }
+
+  /** 데이터 적재의 잠금(KEY SHARE)이 잡혀 있어도 등급 변경은 기다리지 않는다 — FOR UPDATE 를 쓰면 여기서 걸린다. */
+  @Test
+  void changeLevel_notBlockedByDataWriteLock() throws Exception {
+    var caller = userWithLevel("민감");
+    long ds = dataset("내부");
+    var req = new ChangeDatasetLevelRequest(fx.levelId("민감"), null, fx.levelId("내부"));
+    var outcome =
+        PausedTransactionRace.run(
+            fixtureTransactionTemplate,
+            DEFAULT_TEST_TENANT_ID,
+            () -> assertThat(datasetRepository.lockForDataWrite(ds)).isPresent(),
+            () -> {
+              service.changeLevel(ds, req, caller);
+              return true;
+            });
+    assertThat(outcome.secondBlocked()).isFalse();
+    assertThat(outcome.secondError()).isNull();
+    assertThat(levelOf(ds)).isEqualTo(fx.levelId("민감"));
+  }
+
+  /** 같은 기준값의 동시 변경은 하나만 성공한다 — 뒤 요청은 앞 커밋을 기다렸다가 바뀐 등급을 읽고 충돌한다. */
+  @Test
+  void changeLevel_concurrentSameExpected_onlyOneWins() throws Exception {
+    var caller = userWithLevel("민감");
+    long ds = dataset("내부");
+    var req = new ChangeDatasetLevelRequest(fx.levelId("민감"), null, fx.levelId("내부"));
+    var outcome =
+        PausedTransactionRace.run(
+            fixtureTransactionTemplate,
+            DEFAULT_TEST_TENANT_ID,
+            () -> service.changeLevel(ds, req, caller),
+            () -> {
+              service.changeLevel(ds, req, caller);
+              return true;
+            });
+    assertThat(outcome.secondBlocked()).isTrue();
+    assertThat(outcome.secondError()).isInstanceOf(CodedApiException.class);
+    assertThat(codeOf(outcome.secondError())).isEqualTo("EDIT_CONFLICT");
     assertThat(auditCount(caller.userId(), "DATASET_SECURITY_LEVEL_CHANGE")).isEqualTo(1);
   }
 
@@ -203,8 +277,8 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * 데이터셋 허용 목록에서 지정 사용자 항목의 id 를 찾는다. 삭제 테스트가 항목 id 를 알아야 하는데, 항목은 {@code fx.grantUser} 로 넣어
-   * id 를 돌려받지 못하므로 서비스의 {@code listGrants} 응답에서 사용자 항목을 골라 쓴다(없으면 실패).
+   * 데이터셋 허용 목록에서 지정 사용자 항목의 id 를 찾는다. 삭제 테스트가 항목 id 를 알아야 하는데, 항목은 {@code fx.grantUser} 로 넣어 id 를
+   * 돌려받지 못하므로 서비스의 {@code listGrants} 응답에서 사용자 항목을 골라 쓴다(없으면 실패).
    */
   private long grantIdOfUser(long ds, long userId) {
     return service.listGrants(ds).stream()
