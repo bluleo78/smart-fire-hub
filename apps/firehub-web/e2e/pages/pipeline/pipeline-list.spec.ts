@@ -4,7 +4,7 @@ import { createPipeline, createPipelines } from '../../factories/pipeline.factor
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { expectBackdropClickStaysOnList } from '../../fixtures/dialog.fixture';
-import { grantPipelinePermissions, setupPipelineMocks } from '../../fixtures/pipeline.fixture';
+import { grantPipelinePermissions, setupPipelineEditorMocks, setupPipelineMocks } from '../../fixtures/pipeline.fixture';
 import {
   expectBadgesFitDeclaredWidth,
   expectKMatchesDeclaredWidths,
@@ -131,4 +131,45 @@ test.describe('파이프라인 목록 긴 이름 말줄임 (WD-559)', { tag: '@l
     await expectValueNotTruncated(link);
     await expect(creator).toHaveAttribute('title', CREATOR);
   });
+
+  // WD-2078: 표가 --k 보다 좁으면 비례 상한이 0 이 되어 이름·생성자가 사라졌다. 바닥(8rem·4rem)까지는 보이고 넘치면 가로 스크롤한다.
+  // 375 는 비례식이 0, 480 은 조금 남는(이름 약 7px) 구간이다.
+  for (const width of [375, 480]) {
+    test(`${width}px 휴대폰 폭에서도 이름과 생성자가 최소 폭으로 보인다 (WD-2078)`, async ({ authenticatedPage: page }) => {
+      const SHORT_NAME = '화재 수집';
+      await page.setViewportSize({ width, height: 800 });
+      await setupPipelineMocks(page, 2);
+      await mockApi(
+        page,
+        'GET',
+        '/api/v1/pipelines',
+        createPageResponse([
+          createPipeline({ id: 1, name: LONG_NAME, createdBy: LONG_CREATOR }),
+          createPipeline({ id: 2, name: SHORT_NAME }),
+        ]),
+      );
+      await page.goto('/pipelines');
+
+      const link = page.getByRole('link', { name: LONG_NAME });
+      const creator = page.getByText(LONG_CREATOR, { exact: true });
+      // 글꼴·레이아웃이 자리 잡을 때까지 폴링한다. 바닥 8rem=128px·4rem=64px 에서 반올림 1px 를 뺀 값.
+      await expect.poll(async () => (await link.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(127);
+      await expect.poll(async () => (await creator.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(63);
+      await expectLongValueTruncated(link, LONG_NAME);
+      // 바닥은 상한일 뿐이라 짧은 이름은 잘리지 않는다
+      await expectValueNotTruncated(page.getByRole('link', { name: SHORT_NAME }));
+
+      // 바닥 때문에 밀려난 오른쪽 칸은 가로로 스크롤하면 닿는다
+      const deleteButton = page.getByRole('button', { name: `${LONG_NAME} 삭제` });
+      await page.locator('[data-slot="table-container"]').first().evaluate((el) => el.scrollTo(el.scrollWidth, 0));
+      await expect(deleteButton).toBeInViewport({ ratio: 1 });
+
+      // 가장 좁은 폭에서는 이름 링크를 실제로 눌러 상세로 가는지까지 확인한다
+      if (width === 375) {
+        await setupPipelineEditorMocks(page, 1);
+        await link.click();
+        await expect(page).toHaveURL(/\/pipelines\/1$/);
+      }
+    });
+  }
 });

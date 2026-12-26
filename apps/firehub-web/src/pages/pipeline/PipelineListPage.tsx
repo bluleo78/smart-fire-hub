@@ -183,7 +183,8 @@ export default function PipelineListPage() {
       )}
 
       {/* WD-634: 긴 값 상한 = (표 폭 100cqw − --k) × 몫. --k = 짧은 칸 선언 폭(상태·스텝 수·트리거·생성일·삭제) + 긴 값 칸 여백
-          WD-650: 상태 칸은 가장 넓은 배지 「비활성」(약 65px, 칸 여백 포함)이 들어가도록 4.5rem — 선언 폭보다 넓으면 --k 가 모자라 표가 넘친다 */}
+          WD-650: 상태 칸은 가장 넓은 배지 「비활성」(약 65px, 칸 여백 포함)이 들어가도록 4.5rem — 선언 폭보다 넓으면 --k 가 모자라 표가 넘친다
+          WD-2078: 표가 --k 보다 좁으면 비례식이 0 이 되어 값이 사라지므로 바닥(8rem·4rem)을 두고, 넘치는 만큼은 가로로 스크롤한다 */}
       <div className="@container [--k:calc(4.5rem_+_5.25rem_+_3.75rem_+_7rem_+_3.75rem_+_2rem)] rounded-md border">
         <Table aria-label="파이프라인 목록">
           <TableHeader>
@@ -235,7 +236,7 @@ export default function PipelineListPage() {
                   {/* WD-559·WD-634: 긴 값은 표 컨테이너 비례 상한(cqw)으로 말줄임 — 이유는 TruncatedText 설명 */}
                   <TableCell className="font-medium">
                     {/* 키보드 접근성(WD-396): 행 클릭은 마우스 전용이라 이름을 상세 링크로 둔다 */}
-                    <TruncatedLink to={`/pipelines/${pipeline.id}`} value={pipeline.name} className="max-w-[min(24rem,calc((100cqw_-_var(--k))_*_0.7))]" />
+                    <TruncatedLink to={`/pipelines/${pipeline.id}`} value={pipeline.name} className="max-w-[max(8rem,min(24rem,calc((100cqw_-_var(--k))_*_0.7)))]" />
                   </TableCell>
                   <TableCell>
                     <StatusBadge type={pipeline.isActive ? 'active' : 'inactive'}>
@@ -252,7 +253,7 @@ export default function PipelineListPage() {
                     )}
                   </TableCell>
                   <TableCell>
-                    <TruncatedText value={pipeline.createdBy} className="max-w-[min(12rem,calc((100cqw_-_var(--k))_*_0.3))]" />
+                    <TruncatedText value={pipeline.createdBy} className="max-w-[max(4rem,min(12rem,calc((100cqw_-_var(--k))_*_0.3)))]" />
                   </TableCell>
                   <TableCell className="tabular-nums" title={formatDateTimeMinute(pipeline.createdAt)}>
                     {formatDateOnly(pipeline.createdAt)}
