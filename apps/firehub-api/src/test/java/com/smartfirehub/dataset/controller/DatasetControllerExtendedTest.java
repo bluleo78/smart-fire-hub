@@ -614,7 +614,8 @@ class DatasetControllerExtendedTest extends WebMvcSliceTestBase {
   @Test
   void executeQuery_returnsOk() throws Exception {
     SqlQueryRequest req = new SqlQueryRequest("SELECT 1", 100);
-    SqlQueryResponse resp = new SqlQueryResponse("SELECT", List.of(), List.of(), 0, 0L, null);
+    SqlQueryResponse resp =
+        new SqlQueryResponse("SELECT", List.of(), List.of(), 0, 0L, false, null);
     when(datasetDataService.executeQuery(anyLong(), any(), anyLong())).thenReturn(resp);
 
     mockMvc
@@ -645,7 +646,7 @@ class DatasetControllerExtendedTest extends WebMvcSliceTestBase {
     row.put("bigint_list", List.of(9007199254740993L, 5L));
     SqlQueryRequest req = new SqlQueryRequest("SELECT 1", 100);
     SqlQueryResponse resp =
-        new SqlQueryResponse("SELECT", List.of("big_decimal"), List.of(row), 1, 3L, null);
+        new SqlQueryResponse("SELECT", List.of("big_decimal"), List.of(row), 1, 3L, true, null);
     when(datasetDataService.executeQuery(anyLong(), any(), anyLong())).thenReturn(resp);
 
     mockMvc
@@ -658,6 +659,8 @@ class DatasetControllerExtendedTest extends WebMvcSliceTestBase {
         // 응답 메타 필드는 그대로 숫자다
         .andExpect(jsonPath("$.affectedRows").isNumber())
         .andExpect(jsonPath("$.executionTimeMs").isNumber())
+        // 웹이 이 키로 「상위 N행」을 안내한다 — 키 이름이 바뀌면 안내가 조용히 사라진다(WD-2039)
+        .andExpect(jsonPath("$.truncated").value(true))
         .andExpect(jsonPath("$.rows[0].id").isNumber())
         .andExpect(jsonPath("$.rows[0].id").value(7))
         .andExpect(jsonPath("$.rows[0].big_decimal").isString())

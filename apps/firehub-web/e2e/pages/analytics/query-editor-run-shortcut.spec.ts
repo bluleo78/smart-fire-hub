@@ -90,7 +90,7 @@ test.describe('SQL 편집기 실행 단축키 (WD-87)', { tag: '@input' }, () =>
     {
       name: '데이터셋 SQL 편집기',
       api: '/api/v1/datasets/1/query',
-      body: { queryType: 'UPDATE', columns: [], rows: [], affectedRows: 3, executionTimeMs: 3, error: null } satisfies SqlQueryResponse,
+      body: { queryType: 'UPDATE', columns: [], rows: [], affectedRows: 3, executionTimeMs: 3, error: null, truncated: false } satisfies SqlQueryResponse,
       open: async (page: Page) => {
         await setupDatasetDetailMocks(page, 1);
         await page.goto('/data/datasets/1');

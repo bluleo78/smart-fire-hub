@@ -67,7 +67,7 @@ class DatasetDataServiceTxTest extends IntegrationTestBase {
     DatasetRepository datasets = mock(DatasetRepository.class);
     when(datasets.findById(anyLong())).thenReturn(Optional.of(mock(DatasetResponse.class)));
     GuardedSqlExecutor executor = mock(GuardedSqlExecutor.class);
-    SqlQueryResponse ok = new SqlQueryResponse("SELECT", List.of(), List.of(), 0, 1L, null);
+    SqlQueryResponse ok = new SqlQueryResponse("SELECT", List.of(), List.of(), 0, 1L, false, null);
     // WD-638: 판정(judge)은 허가·트랜잭션보다 먼저, 실행(executeJudged)은 판정 토큰 그대로 실행 구간에서.
     when(executor.judgeDatasetQuery(any(), anyString()))
         .thenAnswer(

@@ -79,6 +79,20 @@ class DataTableQueryServiceMysqlIntegrationTest extends MysqlTenantIntegrationTe
     assertThat(r.affectedRows()).isEqualTo(2);
   }
 
+  /** 상한을 넘으면 잘라서 잘림으로 알리고, 정확히 상한 행이면 잘림이 아니다(WD-2039). */
+  @Test
+  void 상한을_넘을_때만_잘림이다() {
+    String sql = "SELECT * FROM " + TABLE + " ORDER BY qty";
+
+    SqlQueryResponse over = query(sql, 1);
+    assertThat(over.rows()).hasSize(1);
+    assertThat(over.truncated()).isTrue();
+
+    SqlQueryResponse exact = query(sql, 2);
+    assertThat(exact.rows()).hasSize(2);
+    assertThat(exact.truncated()).isFalse();
+  }
+
   /** 데이터 변경 SQL 은 MySQL 을 건드리지 않고 거부 문구로 끝난다 — 행은 그대로다. */
   @Test
   void dml은_거부되고_행은_그대로다() {

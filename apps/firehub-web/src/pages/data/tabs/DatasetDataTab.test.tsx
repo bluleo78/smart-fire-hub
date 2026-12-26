@@ -1041,6 +1041,27 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     });
   });
 
+  // (WD-2039) 서버가 행 상한에서 자른 결과를 전체로 오해하지 않게 화면과 낭독 요약에 「상위 N행」을 보인다
+  describe('결과 잘림 안내 (WD-2039)', () => {
+    const BODY = { queryType: 'SELECT', columns: ['price'], rows: [{ price: 7 }, { price: 8 }], affectedRows: 2, executionTimeMs: 4, error: null };
+
+    it('상한에서 잘린 결과는 화면과 요약에 「상위 N행」을 보인다', async () => {
+      const { run } = await openSql({ ...BODY, truncated: true });
+      await run();
+      expect(await screen.findByText('2행 반환 (상위 2행)')).toBeInTheDocument();
+      const summary = screen.getByText('쿼리 실행 완료 — 2행 (상위 2행), 4ms').closest('[role="status"]');
+      expect(summary).toHaveClass('sr-only');
+    });
+
+    it('잘리지 않은 결과에는 「상위」 문구가 없다', async () => {
+      const { run } = await openSql({ ...BODY, truncated: false });
+      await run();
+      expect(await screen.findByText('2행 반환')).toBeInTheDocument();
+      expect(screen.getByText('쿼리 실행 완료 — 2행, 4ms')).toBeInTheDocument();
+      expect(screen.queryByText(/상위/)).not.toBeInTheDocument();
+    });
+  });
+
   // WD-1087: 서버는 한 번에 1000행까지만 지우는데 확인 창은 그대로 열려 400 이 났고, 토스트도 서버 이유 없이 「삭제에 실패했습니다.」였다.
   describe('행 삭제 상한·서버 이유 (WD-1087)', () => {
     /** 행 n개를 한 응답으로 주는 화면 + 삭제 POST 붙잡기 */

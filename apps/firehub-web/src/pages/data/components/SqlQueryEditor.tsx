@@ -165,7 +165,10 @@ export function SqlQueryEditor({ datasetId, columns }: SqlQueryEditorProps) {
             <div className="space-y-2">
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Badge variant="secondary" className="text-xs">{result.queryType}</Badge>
-                <span>{result.rows.length}행 반환</span>
+                {/* (WD-2039) 서버 행 상한에서 잘렸으면 전체가 아님을 알린다 — 분석 쿼리 편집기의 결과 배지와 같은 표현 */}
+                <span>
+                  {result.rows.length}행 반환{result.truncated && ` (상위 ${result.rows.length}행)`}
+                </span>
                 <span>({result.executionTimeMs}ms)</span>
               </div>
               {result.rows.length > 0 ? (

@@ -70,7 +70,7 @@ class DatasetQueryPermitPlacementTest {
   private static final SqlQueryRequest REQ = new SqlQueryRequest("SELECT 1", 100);
 
   private static final SqlQueryResponse OK =
-      new SqlQueryResponse("SELECT", List.of(), List.of(), 0, 1L, null);
+      new SqlQueryResponse("SELECT", List.of(), List.of(), 0, 1L, false, null);
 
   /**
    * 테스트 대상과 검증에 쓰는 대역 묶음. judgment 는 허가 전 앞 판정이, rejudged 는 실행 트랜잭션 안 재판정이 돌려주는 토큰 — 실행에는 재판정 토큰이
