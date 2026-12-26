@@ -2,6 +2,7 @@ package com.smartfirehub.securitylevel.repository.jooq;
 
 import static com.smartfirehub.jooq.Tables.DATASET;
 import static com.smartfirehub.jooq.Tables.DATASET_ACCESS_GRANT;
+import static com.smartfirehub.jooq.Tables.DELETED_DATASET_TABLE;
 import static com.smartfirehub.jooq.Tables.ROLE;
 import static com.smartfirehub.jooq.Tables.SECURITY_LEVEL;
 import static com.smartfirehub.jooq.Tables.USER;
@@ -226,6 +227,14 @@ public class JooqSecurityLevelRepository implements SecurityLevelRepository {
     return dsl.update(DATASET)
         .set(DATASET.SECURITY_LEVEL_ID, toLevelId)
         .where(DATASET.SECURITY_LEVEL_ID.eq(fromLevelId))
+        .execute();
+  }
+
+  @Override
+  public int moveDeletedTables(long fromLevelId, long toLevelId) {
+    return dsl.update(DELETED_DATASET_TABLE)
+        .set(DELETED_DATASET_TABLE.SECURITY_LEVEL_ID, toLevelId)
+        .where(DELETED_DATASET_TABLE.SECURITY_LEVEL_ID.eq(fromLevelId))
         .execute();
   }
 

@@ -14,6 +14,7 @@ import com.smartfirehub.securitylevel.ai.AiCallContext;
 import com.smartfirehub.securitylevel.ai.PolicyBlockedException;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.AccessFacts;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.DeletedTable;
 import com.smartfirehub.securitylevel.service.SecurityAuditRecorder;
 import com.smartfirehub.securitylevel.service.SecurityAuditRecorder.AccessKind;
 import java.util.Collection;
@@ -26,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -95,9 +97,19 @@ public class DatasetAccessGuard {
    *
    * @param denial 거부 상세(감사 전용), 허용이면 null
    * @param blocked AI·공유 정책 차단이면 그 예외(result 는 같은 코드의 denied), 아니면 null
+   * @param missingTables 살아 있는 참조는 모두 볼 수 있고 데이터셋이 없는 이름만 남아 거부됐을 때 그 이름들(WD-2043), 그 밖에는 빈 집합. 이름을
+   *     응답·실행 이력에 싣기 전에 {@link #canSeeMissingTables} 를 반드시 거친다
    */
   public record SqlVerdict(
-      SqlAccessResult result, DenialDetail denial, PolicyBlockedException blocked) {
+      SqlAccessResult result,
+      DenialDetail denial,
+      PolicyBlockedException blocked,
+      Set<String> missingTables) {
+
+    /** 없는 테이블 때문이 아닌 판정. */
+    public SqlVerdict(SqlAccessResult result, DenialDetail denial, PolicyBlockedException blocked) {
+      this(result, denial, blocked, Set.of());
+    }
 
     /** AI 차단이 아닌 판정(허용·VIEW 계열·쓰기 하향 거부). */
     public SqlVerdict(SqlAccessResult result, DenialDetail denial) {
@@ -568,9 +580,86 @@ public class DatasetAccessGuard {
           c,
           mode.interactiveRules() ? AccessDenialAction.SQL : AccessDenialAction.PIPELINE,
           v.denial());
-      throw new CodedApiException(HttpStatus.FORBIDDEN, v.result().code(), v.result().message());
+      // 실행 오류만, 없는 테이블만 남았고 그 이름을 볼 수 있던 자격일 때 무엇이 없는지 알려 준다(WD-2043) — 저장 403·대화형 응답은
+      // 그대로다(존재 은닉). 상태·코드·감사는 바뀌지 않는다.
+      String message = v.result().message();
+      if (mode == SqlAccessMode.PIPELINE_RUN && canSeeMissingTables(c, v.missingTables())) {
+        message = missingTablesMessage(v.missingTables());
+      }
+      throw new CodedApiException(HttpStatus.FORBIDDEN, v.result().code(), message);
     }
     return v.result();
+  }
+
+  /**
+   * 없는 테이블의 이름(과 그 이름이 든 SQL)을 이 자격에게 보여도 되는가(WD-2043). 지울 때 남긴 (이름, 당시 등급) 기록으로 판정한다. 기록이 없거나 등급이
+   * 뒤에 지워져 모르면 관리자만이고, 같은 이름의 기록이 여럿이면 전부 통과해야 한다(가장 엄한 쪽). 지운 데이터셋의 허용 목록은 남지 않으므로 허용 목록에 없는 것으로
+   * 본다. 빈 목록은 false — 없는 테이블 때문이 아닌 거부까지 풀지 않게 한다(fail-closed).
+   *
+   * <p>살아 있는 데이터셋은 보지 않고 삭제 기록만 본다 — {@link SqlVerdict#missingTables} 처럼 데이터셋이 없는 이름이나, 저장된 오류에서 뽑은
+   * 이름({@link #missingTableNamesIn} — 같은 이름이 다시 생겼어도 옛 등급을 요구해야 한다)만 넘긴다.
+   */
+  public boolean canSeeMissingTables(Clearance c, Collection<String> tableNames) {
+    if (tableNames.isEmpty()) {
+      return false;
+    }
+    Map<String, List<DeletedTable>> deleted = accessRepository.findDeletedTables(tableNames);
+    for (String name : tableNames) {
+      List<DeletedTable> records = deleted.getOrDefault(name, List.of());
+      if (records.isEmpty() && !c.tenantAdmin()) {
+        return false;
+      }
+      for (DeletedTable record : records) {
+        boolean visible =
+            record.level() == null
+                ? c.tenantAdmin()
+                : DatasetAccessPolicy.canView(c.rank(), false, c.tenantAdmin(), record.level());
+        if (!visible) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * {@link #missingTablesMessage} 의 고정 앞부분 — {@link #missingTableNamesIn} 이 이 문구를 알아보는 표지다. 이미 저장된
+   * 실행 오류도 이 표지로 가리므로, 문구를 바꾸면 옛 표지도 계속 알아보게 해야 한다(아니면 옛 기록의 이름이 드러난다).
+   */
+  private static final String MISSING_TABLES_PREFIX = "SQL 이 참조하는 테이블의 데이터셋을 찾을 수 없습니다: ";
+
+  /** {@link #missingTablesMessage} 의 고정 뒷부분 — 이름 목록이 끝나는 자리를 알려 준다. */
+  private static final String MISSING_TABLES_SUFFIX = ". 데이터셋이 삭제되었는지 확인하고 스텝 SQL 을 고쳐 주세요.";
+
+  private static final String MISSING_TABLES_SEPARATOR = ", ";
+
+  /** 없는 테이블 때문에 실행이 막혔을 때의 오류 문구. 이름은 자연 순서로 잇는다. */
+  public static String missingTablesMessage(Collection<String> tableNames) {
+    return MISSING_TABLES_PREFIX
+        + String.join(MISSING_TABLES_SEPARATOR, new TreeSet<>(tableNames))
+        + MISSING_TABLES_SUFFIX;
+  }
+
+  /**
+   * 저장된 실행 오류·로그에 {@link #missingTablesMessage} 문구가 들어 있으면 거기 실린 테이블 이름을 뽑는다(WD-2043). 저장본을 다시 읽는
+   * 쪽이 지금의 스텝 SQL 과 무관하게 그 이름을 볼 자격을 따지기 위한 것이다. 앞뒤에 다른 말이 감싸여 있어도 찾는다.
+   *
+   * @return 이 문구가 없으면 빈 Optional. 문구는 있는데 이름을 뽑지 못하면(뒷부분이 잘림 등) 빈 집합 — 호출자는 관리자에게만 보여야
+   *     한다(fail-closed)
+   */
+  public static Optional<Set<String>> missingTableNamesIn(String text) {
+    int prefix = text == null ? -1 : text.indexOf(MISSING_TABLES_PREFIX);
+    if (prefix < 0) {
+      return Optional.empty();
+    }
+    int from = prefix + MISSING_TABLES_PREFIX.length();
+    int to = text.lastIndexOf(MISSING_TABLES_SUFFIX);
+    if (to <= from) {
+      return Optional.of(Set.of());
+    }
+    Set<String> names =
+        new LinkedHashSet<>(List.of(text.substring(from, to).split(MISSING_TABLES_SEPARATOR, -1)));
+    return Optional.of(names.stream().anyMatch(String::isBlank) ? Set.of() : names);
   }
 
   /**
@@ -757,18 +846,30 @@ public class DatasetAccessGuard {
     }
 
     // 2) 읽기 ∪ 쓰기 전부 VIEW 판정. 데이터셋에 매핑되지 않는 이름(f == null)도 같은 거부 — fail-closed.
+    //    매핑 없는 이름은 모아 두고 끝까지 돈다(WD-2043) — 못 보는 데이터셋이 하나라도 있으면 그 거부가 먼저여야 한다.
     Set<String> all = new HashSet<>(readNames);
     all.addAll(writeNames);
     Map<String, AccessFacts> facts = accessRepository.findFactsByTableNames(all, c);
+    TreeSet<String> missing = new TreeSet<>();
     for (String name : all) {
       AccessFacts f = facts.get(name);
       if (f == null) {
-        return ViewScan.denied(deniedVerdict("SQL_UNMAPPED_TABLE", null, name));
+        missing.add(name);
+        continue;
       }
       Decision d = decide(c, f, DatasetAction.VIEW, null);
       if (!d.allowed()) {
         return ViewScan.denied(deniedVerdict(d.reasonCode(), f.datasetId(), name));
       }
+    }
+    if (!missing.isEmpty()) {
+      // 응답은 다른 VIEW 거부와 같고, 없는 이름들만 따로 싣는다. 감사 상세는 정렬 첫 이름.
+      return ViewScan.denied(
+          new SqlVerdict(
+              accessDenied(),
+              new DenialDetail("SQL_UNMAPPED_TABLE", null, missing.first()),
+              null,
+              missing));
     }
     return new ViewScan(null, readNames, writeNames, all, facts);
   }

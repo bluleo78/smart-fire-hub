@@ -27,6 +27,7 @@ import com.smartfirehub.jooq.tables.DatasetMapping;
 import com.smartfirehub.jooq.tables.DatasetOntology;
 import com.smartfirehub.jooq.tables.DatasetSearchIndex;
 import com.smartfirehub.jooq.tables.DatasetTag;
+import com.smartfirehub.jooq.tables.DeletedDatasetTable;
 import com.smartfirehub.jooq.tables.DocumentChunk;
 import com.smartfirehub.jooq.tables.DocumentChunkVec_1024;
 import com.smartfirehub.jooq.tables.DocumentChunkVec_1536;
@@ -245,6 +246,11 @@ public class Tables {
      * The table <code>public.dataset_tag</code>.
      */
     public static final DatasetTag DATASET_TAG = DatasetTag.DATASET_TAG;
+
+    /**
+     * The table <code>public.deleted_dataset_table</code>.
+     */
+    public static final DeletedDatasetTable DELETED_DATASET_TABLE = DeletedDatasetTable.DELETED_DATASET_TABLE;
 
     /**
      * The table <code>public.document_chunk</code>.

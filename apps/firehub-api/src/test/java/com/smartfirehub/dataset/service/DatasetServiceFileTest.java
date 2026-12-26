@@ -86,6 +86,9 @@ class DatasetServiceFileTest {
             userRepository,
             tagRepository,
             referenceRepository,
+            // 이 테스트는 데이터셋 삭제를 쓰지 않아 삭제 기록(WD-2043)은 호출되지 않는다.
+            org.mockito.Mockito.mock(
+                com.smartfirehub.securitylevel.repository.DatasetAccessRepository.class),
             auditLogService,
             // 이 테스트는 목록 조회를 쓰지 않아 가드는 호출되지 않는다.
             org.mockito.Mockito.mock(

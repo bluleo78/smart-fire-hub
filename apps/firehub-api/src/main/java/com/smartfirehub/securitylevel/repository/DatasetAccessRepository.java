@@ -44,6 +44,18 @@ public interface DatasetAccessRepository {
    */
   record ClearanceRoleRow(long userId, long roleId, String roleName, boolean isSystem, int rank) {}
 
+  /** 지워진 데이터셋 테이블 하나의 기록. level 이 null 이면 그 등급이 뒤에 지워진 것이다. */
+  record DeletedTable(String tableName, LevelPolicy level) {}
+
+  /**
+   * 데이터셋의 현재 테이블 이름·등급을 삭제 기록으로 남긴다(WD-2043) — 데이터셋 행을 지우기 전에, 같은 트랜잭션에서 부른다. 지운 뒤에는 그 테이블을 읽는 SQL
+   * 을 판정할 근거가 이 기록뿐이다.
+   */
+  void recordDeletedTable(long datasetId);
+
+  /** 이름별 삭제 기록 전부(같은 이름이 여러 번 지워졌으면 여러 개). 기록이 없는 이름은 키가 없다. */
+  Map<String, List<DeletedTable>> findDeletedTables(Collection<String> tableNames);
+
   Map<Long, AccessFacts> findFactsByDatasetIds(Collection<Long> ids, Clearance c);
 
   /** SQL 경로용 — data 스키마 테이블 이름(소문자 폴딩 결과)으로 데이터셋을 찾는다. */

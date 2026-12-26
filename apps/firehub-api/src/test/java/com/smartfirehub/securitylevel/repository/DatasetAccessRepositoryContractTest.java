@@ -9,6 +9,7 @@ import com.smartfirehub.securitylevel.access.LevelPolicy;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.AccessFacts;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.ClearanceRoleRow;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.ClearanceRow;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.DeletedTable;
 import com.smartfirehub.user.repository.TenantPairContractBase;
 import java.util.ArrayList;
 import java.util.List;
@@ -224,6 +225,84 @@ public abstract class DatasetAccessRepositoryContractTest extends TenantPairCont
         inA(() -> repository().findFactsByTableNames(names, clearance(1L, 2, Set.of(), false)));
 
     assertThat(facts).containsOnlyKeys(table("first"), table("late"));
+  }
+
+  // ------------------------------------------------------------------ 지운 데이터셋 기록(WD-2043)
+
+  /** 테넌트 A 에서 데이터셋의 테이블 이름·등급을 기록하고 데이터셋 행을 지운다 — 서비스의 삭제 순서와 같다. */
+  private void recordAndDelete(long datasetId) {
+    runA(() -> repository().recordDeletedTable(datasetId));
+    fx.deleteDataset(datasetId);
+  }
+
+  @Test
+  @DisplayName("recordDeletedTable — 지운 뒤에도 테이블 이름으로 당시 등급을 찾고 다른 테넌트에는 보이지 않는다")
+  void recordDeletedTable_thenFind_returnsNameAndLevel() {
+    long hi = level(tenantA, "hi", 5, true, true);
+    recordAndDelete(dataset(tenantA, table("gone"), hi));
+
+    Map<String, List<DeletedTable>> found =
+        inA(() -> repository().findDeletedTables(List.of(table("gone"))));
+
+    assertThat(found).containsOnlyKeys(table("gone"));
+    assertThat(found.get(table("gone"))).hasSize(1);
+    DeletedTable deleted = found.get(table("gone")).get(0);
+    assertThat(deleted.tableName()).isEqualTo(table("gone"));
+    assertThat(deleted.level().id()).isEqualTo(hi);
+    assertThat(deleted.level().name()).isEqualTo(prefix + "-hi");
+    assertThat(deleted.level().rank()).isEqualTo(5);
+    assertThat(deleted.level().allowlistRequired()).isTrue();
+    assertThat(deleted.level().adminBypass()).isTrue();
+    assertThat(inB(() -> repository().findDeletedTables(List.of(table("gone"))))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("findDeletedTables — 같은 이름이 두 번 지워졌으면 기록을 모두 돌려준다")
+  void findDeletedTables_sameNameTwice_returnsBoth() {
+    long hi = level(tenantA, "hi", 5, false, false);
+    recordAndDelete(dataset(tenantA, table("twice"), hi));
+    recordAndDelete(dataset(tenantA, table("twice"), null));
+
+    Map<String, List<DeletedTable>> found =
+        inA(() -> repository().findDeletedTables(List.of(table("twice"))));
+
+    assertThat(found.get(table("twice")))
+        .extracting(d -> d.level().rank())
+        .containsExactlyInAnyOrder(5, 2);
+  }
+
+  @Test
+  @DisplayName("findDeletedTables — 기록한 등급이 뒤에 지워지면(삭제는 막히지 않는다) 등급이 null 이다")
+  void findDeletedTables_levelDeleted_levelIsNull() {
+    long hi = level(tenantA, "hi", 5, false, false);
+    recordAndDelete(dataset(tenantA, table("lvl"), hi));
+
+    fx.deleteSecurityLevel(hi);
+
+    Map<String, List<DeletedTable>> found =
+        inA(() -> repository().findDeletedTables(List.of(table("lvl"))));
+    assertThat(found.get(table("lvl"))).containsExactly(new DeletedTable(table("lvl"), null));
+  }
+
+  @Test
+  @DisplayName("findDeletedTables — 기록이 없는 이름은 키가 없다(살아 있는 데이터셋 포함)")
+  void findDeletedTables_unknownName_noKey() {
+    dataset(tenantA, table("alive"), null);
+    recordAndDelete(dataset(tenantA, table("gone"), null));
+
+    Map<String, List<DeletedTable>> found =
+        inA(
+            () ->
+                repository()
+                    .findDeletedTables(List.of(table("gone"), table("alive"), table("never"))));
+
+    assertThat(found).containsOnlyKeys(table("gone"));
+  }
+
+  @Test
+  @DisplayName("findDeletedTables — 빈 입력은 빈 결과")
+  void findDeletedTables_empty_returnsEmpty() {
+    assertThat(inA(() -> repository().findDeletedTables(List.of()))).isEmpty();
   }
 
   // ------------------------------------------------------------------ 역할 부여 범위

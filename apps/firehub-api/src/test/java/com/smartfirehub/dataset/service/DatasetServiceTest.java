@@ -13,6 +13,7 @@ import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.util.AdhocSqlErrorMessages;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TestUsers;
 import java.util.List;
@@ -36,6 +37,7 @@ class DatasetServiceTest extends IntegrationTestBase {
   @Autowired private DatasetTagService datasetTagService;
 
   @Autowired private DSLContext dsl;
+  @Autowired private DatasetAccessRepository datasetAccessRepository;
 
   /** 데이터 저장소(data 스키마) 테이블 조작·검사용 — 분리 모드에서는 플랫폼 DB 와 다른 DB 다(WD-494). */
   @Autowired @DataStoreDb private DSLContext dataDsl;
@@ -504,6 +506,62 @@ class DatasetServiceTest extends IntegrationTestBase {
         .isInstanceOf(DatasetNotFoundException.class)
         // WD-240: 영어 「Dataset not found: N」 대신 한국어·번호 없는 문구
         .hasMessage("데이터셋을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.");
+  }
+
+  /** 삭제 기록 시험용 — 컬럼 하나짜리 데이터셋을 만든다(DOCUMENT 는 컬럼이 없다). */
+  private long createForDeletion(String tableName, String storageType, String originType) {
+    List<DatasetColumnRequest> columns =
+        "DOCUMENT".equals(storageType)
+            ? List.of()
+            : List.of(new DatasetColumnRequest("col1", "Col1", "TEXT", null, true, false, null));
+    return datasetService
+        .createDataset(
+            new CreateDatasetRequest(
+                tableName, tableName, null, null, storageType, originType, columns, null),
+            testUserId)
+        .id();
+  }
+
+  /** 지운 데이터셋의 테이블 이름과 당시 등급이 남아야 뒤에 그 테이블을 읽는 SQL 을 등급으로 가릴 수 있다(WD-2043). */
+  @Test
+  void deleteDataset_recordsTableNameAndLevel() {
+    long id = createForDeletion("del_recorded", "TABLE", "SOURCE");
+    String levelName =
+        dsl.select(SECURITY_LEVEL.NAME)
+            .from(DATASET)
+            .join(SECURITY_LEVEL)
+            .on(SECURITY_LEVEL.ID.eq(DATASET.SECURITY_LEVEL_ID))
+            .where(DATASET.ID.eq(id))
+            .fetchOne(SECURITY_LEVEL.NAME);
+
+    datasetService.deleteDataset(id);
+
+    var records = datasetAccessRepository.findDeletedTables(List.of("del_recorded"));
+    assertThat(records.get("del_recorded"))
+        .extracting(r -> r.level().name())
+        .containsExactly(levelName);
+  }
+
+  /** TEMP 데이터셋은 러너가 만들고 지우는 작업 테이블이라 기록하지 않는다. */
+  @Test
+  void deleteDataset_temp_notRecorded() {
+    // TEMP 는 러너만 만들 수 있어(일반 생성은 400) SOURCE 로 만든 뒤 유형만 바꾼다.
+    long id = createForDeletion("del_temp", "TABLE", "SOURCE");
+    dsl.update(DATASET).set(DATASET.ORIGIN_TYPE, "TEMP").where(DATASET.ID.eq(id)).execute();
+
+    datasetService.deleteDataset(id);
+
+    assertThat(datasetAccessRepository.findDeletedTables(List.of("del_temp"))).isEmpty();
+  }
+
+  /** DOCUMENT 데이터셋은 SQL 로 읽는 물리 테이블이 없어 기록하지 않는다. */
+  @Test
+  void deleteDataset_document_notRecorded() {
+    long id = createForDeletion("del_doc", "DOCUMENT", "SOURCE");
+
+    datasetService.deleteDataset(id);
+
+    assertThat(datasetAccessRepository.findDeletedTables(List.of("del_doc"))).isEmpty();
   }
 
   @Test

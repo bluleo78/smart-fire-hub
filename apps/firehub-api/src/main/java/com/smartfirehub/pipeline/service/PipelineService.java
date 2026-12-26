@@ -2826,6 +2826,10 @@ public class PipelineService {
    * 보여 주고 아니면 원문 전체를 고정 문구로 바꾼다. 저장 시점이 아니라 조회 시점에 가리는 이유: 저장본을 지우면 볼 자격이 있는 사용자(실행 주체 등)의 디버깅 정보까지
    * 사라진다.
    *
+   * <p>"조회 시점"의 판정은 실행 당시가 아니라 <b>현재</b> 스텝 정의를 본다. 그래서 SQL 을 고치면 옛 기록이 새 SQL 로 판정된다. 저장 문구에 삭제된
+   * 테이블 이름이 실린 경우(WD-2043, {@link DatasetAccessGuard#missingTablesMessage})는 그 이름을 {@link
+   * #canSeeStoredMissingTables} 로 따로 따져 SQL 수정과 무관하게 가린다. 그 밖의 원문(PG 오류 등)은 현재 정의 판정만 받는다.
+   *
    * <p>판정이 모호하면 가린다(과잉 은닉은 허용, 과소 은닉은 불허). 상세 화면은 실행 중 3초마다 폴링하므로, 가릴 원문이 하나도 없으면 판정 자체를 건너뛰고 스텝
    * 판정은 요청당 스텝마다 한 번만 한다(메모).
    */
@@ -2864,8 +2868,12 @@ public class PipelineService {
     List<StepExecutionResponse> steps = new java.util.ArrayList<>();
     for (StepExecutionResponse se : execution.stepExecutions()) {
       boolean hasText = se.errorMessage() != null || se.log() != null;
+      // 현재 SQL 판정(canSee)에 더해, 저장된 원문에 실린 삭제 테이블 이름도 따진다(WD-2043) — SQL 을 고친 뒤에는 현재 정의가 그 이름을 모른다.
       steps.add(
-          hasText && !canSee.apply(se.stepId())
+          hasText
+                  && !(canSee.apply(se.stepId())
+                      && canSeeStoredMissingTables(viewer, se.errorMessage())
+                      && canSeeStoredMissingTables(viewer, se.log()))
               ? new StepExecutionResponse(
                   se.id(),
                   se.stepId(),
@@ -2885,7 +2893,8 @@ public class PipelineService {
     if (executionError != null) {
       boolean anyHidden =
           execution.stepExecutions().stream().anyMatch(se -> !canSee.apply(se.stepId()))
-              || orderedSteps.stream().anyMatch(s -> !canSee.apply(s.id()));
+              || orderedSteps.stream().anyMatch(s -> !canSee.apply(s.id()))
+              || !canSeeStoredMissingTables(viewer, executionError);
       if (anyHidden) {
         executionError = WITHHELD_EXECUTION_ERROR_MESSAGE;
         executionErrorMasked = true;
@@ -2909,6 +2918,23 @@ public class PipelineService {
   }
 
   /**
+   * 저장된 원문에 삭제 테이블 안내 문구가 있으면 거기 실린 이름을 조회자가 볼 수 있는가(WD-2043). 문구가 없으면 true. 같은 이름의 데이터셋이 다시 생겼어도 옛
+   * 삭제 기록의 등급을 요구한다. 이름을 뽑지 못하면 관리자만이고, AI 대행 요청에는 언제나 false — 삭제된 데이터셋의 AI 노출 정책을 알 수 없다.
+   */
+  private boolean canSeeStoredMissingTables(Clearance viewer, String storedText) {
+    Optional<Set<String>> names = DatasetAccessGuard.missingTableNamesIn(storedText);
+    if (names.isEmpty()) {
+      return true;
+    }
+    if (aiCallContext.current().isPresent()) {
+      return false;
+    }
+    return names.get().isEmpty()
+        ? viewer.tenantAdmin()
+        : datasetAccessGuard.canSeeMissingTables(viewer, names.get());
+  }
+
+  /**
    * 조회자가 이 스텝의 원문 오류·로그를 볼 수 있는가(실행 기록 가림용 — 파이프라인 상세 가림·저장 되채움은 AI 정책을 뺀 {@link #canSeeStepScript}
    * 를 쓴다) — 스텝이 다루는 데이터셋(출력·명시 입력·SQL 참조 테이블·{@code {{#N}}} 이 가리키는 스텝 출력)을 전부 VIEW 할 수 있어야 한다.
    *
@@ -2922,6 +2948,9 @@ public class PipelineService {
    *       않는다), 파싱할 수 없는 SQL, 풀 수 없는 스텝 참조, 현재 정의에 없는 스텝 — 은 {@code undeterminedAllowed}(실행 주체
    *       본인·테넌트 관리자)일 때만 보인다. 그 외 조회자에게는 가린다(fail-closed). 근거가 있는 스텝은 이 허용을 쓰지 않는다 — 관리자 우회는 VIEW
    *       판정 안에서 이미 반영된다. 명시적인 VIEW 거부는 근거 없음보다 우선한다(실행 주체라도 지금 못 보는 데이터셋이 있으면 가린다).
+   *   <li>삭제된 테이블(WD-2043): SQL 이 데이터셋이 없는 이름을 읽고 살아 있는 참조는 모두 볼 수 있으면, 지울 때 남긴 등급으로 판정한다({@link
+   *       DatasetAccessGuard#canSeeMissingTables}) — 볼 수 있던 자격에게는 보이고 아니면 가린다. AI 대행 요청에는 언제나 가린다.
+   *       이 판정은 현재 SQL 기준이므로, 옛 실행 원문에 실린 이름은 호출자가 {@link #canSeeStoredMissingTables} 로 함께 따져야 한다.
    * </ul>
    */
   private boolean canSeeRawStepText(
@@ -2943,7 +2972,9 @@ public class PipelineService {
     // AI 대행 요청(S3 §4.3): 원문(PG 오류·로그 — 행 값이 실릴 수 있다)이 외부 LLM 으로 간다. undeterminedAllowed 는 "이 사람이 봐도
     // 된다"는 근거일 뿐 "LLM 으로 보내도 된다"는 근거가 아니므로 쓰지 않는다 — 근거가 있고 관련 데이터셋이 전부 AI(+SHARE) 허용일 때만
     // 원문, 아니면 가림 문구(예외 대신 가림 — 실행 기록 자체는 계속 볼 수 있어야 한다).
-    return verdict.judged()
+    // 삭제된 테이블을 읽는 원문(WD-2043)은 그 데이터셋의 AI 노출 정책을 더는 알 수 없으므로 외부 LLM 으로 보내지 않는다(fail-closed).
+    return !verdict.missingTable()
+        && verdict.judged()
         && !verdict.undetermined()
         && datasetAccessGuard.checkAiForDatasets(viewer, verdict.touched(), ai.get());
   }
@@ -2972,23 +3003,30 @@ public class PipelineService {
 
   /**
    * 스텝 원문 공개 판정의 중간 결과 — denied(VIEW 거부·판정 실패, 즉시 가림), judged(판정 근거 있음), undetermined(풀 수 없는 부분
-   * 있음), touched(VIEW 판정을 거친 데이터셋 전부 — AI 정책 판정 대상).
+   * 있음), touched(VIEW 판정을 거친 데이터셋 전부 — AI 정책 판정 대상), missingTable(SQL 이 삭제된 테이블을 읽어 삭제 기록의 등급으로 판정함
+   * — touched 에 그 데이터셋이 없으므로 AI 정책을 판정할 수 없다).
    */
   private record StepTextVerdict(
-      boolean denied, boolean judged, boolean undetermined, Set<Long> touched) {
+      boolean denied,
+      boolean judged,
+      boolean undetermined,
+      Set<Long> touched,
+      boolean missingTable) {
     /** 사람 기준 공개 여부 — 근거가 있고 풀 수 없는 부분이 없으면 보이고, 아니면 판정 불가 허용({@code undeterminedAllowed})에 따른다. */
     boolean allowedForHuman(boolean undeterminedAllowed) {
       return (judged && !undetermined) || undeterminedAllowed;
     }
   }
 
-  private static final StepTextVerdict DENIED = new StepTextVerdict(true, false, false, Set.of());
+  private static final StepTextVerdict DENIED =
+      new StepTextVerdict(true, false, false, Set.of(), false);
 
   /** 스텝이 다루는 데이터셋을 조회자 기준으로 VIEW 판정한다(사람 규칙 — AI 정책은 호출자가 얹는다). */
   private StepTextVerdict judgeStepText(
       Clearance viewer, PipelineStepResponse step, List<PipelineStepResponse> orderedSteps) {
     boolean judged = false;
     boolean undetermined = false;
+    boolean missingTable = false;
     // AI 판정 대상 — 아래 VIEW 판정을 거친 데이터셋 전부(출력·명시 입력·{{#N}} 참조 출력·SQL 읽기/쓰기 대상).
     Set<Long> touched = new LinkedHashSet<>();
     if (step.outputDatasetId() != null) {
@@ -3045,11 +3083,17 @@ public class PipelineService {
         }
       }
       try {
-        SqlAccessResult sqlAccess =
-            datasetAccessGuard.checkSql(
+        DatasetAccessGuard.SqlVerdict sqlVerdict =
+            datasetAccessGuard.judgeSql(
                 viewer, substituteForValidation(step.scriptContent()), SqlAccessMode.PIPELINE_SAVE);
+        SqlAccessResult sqlAccess = sqlVerdict.result();
         if (!sqlAccess.allowed()) {
-          return DENIED;
+          // WD-2043: 거부 이유가 "데이터셋이 없는 이름"뿐이면(살아 있는 참조는 모두 볼 수 있음) 삭제 기록의 등급으로 판정한다.
+          // 그 등급을 볼 수 있던 조회자에게는 원문을 보여야 SQL 을 고칠 수 있다.
+          if (!datasetAccessGuard.canSeeMissingTables(viewer, sqlVerdict.missingTables())) {
+            return DENIED;
+          }
+          missingTable = true;
         }
         touched.addAll(sqlAccess.readDatasetIds());
         touched.addAll(sqlAccess.writeDatasetIds());
@@ -3063,7 +3107,7 @@ public class PipelineService {
         return DENIED;
       }
     }
-    return new StepTextVerdict(false, judged, undetermined, touched);
+    return new StepTextVerdict(false, judged, undetermined, touched, missingTable);
   }
 
   /** 조회자 기준 데이터셋 VIEW 여부(없는 데이터셋도 거부). */

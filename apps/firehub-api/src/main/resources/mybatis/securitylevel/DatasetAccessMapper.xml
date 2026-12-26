@@ -31,6 +31,23 @@
     </constructor>
   </resultMap>
 
+  <!-- 지운 데이터셋 기록 행(WD-2043) — 등급 열 매핑은 factRow 와 같다. -->
+  <resultMap id="deletedTableRow" type="com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows$DeletedTableRow">
+    <constructor>
+      <arg column="dataset_table_name" javaType="java.lang.String"/>
+      <arg column="level_id" javaType="java.lang.Long"/>
+      <arg column="level_name" javaType="java.lang.String"/>
+      <arg column="level_rank" javaType="java.lang.Integer"/>
+      <arg column="is_default" javaType="java.lang.Boolean"/>
+      <arg column="allowlist_required" javaType="java.lang.Boolean"/>
+      <arg column="admin_bypass" javaType="java.lang.Boolean"/>
+      <arg column="export_policy" javaType="com.smartfirehub.securitylevel.access.LevelPolicy$ExportPolicy"/>
+      <arg column="ai_policy" javaType="com.smartfirehub.securitylevel.access.LevelPolicy$AiPolicy"/>
+      <arg column="share_policy" javaType="com.smartfirehub.securitylevel.access.LevelPolicy$SharePolicy"/>
+      <arg column="audit_access" javaType="java.lang.Boolean"/>
+    </constructor>
+  </resultMap>
+
   <resultMap id="clearanceRoleRow" type="com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows$ClearanceRoleRow">
     <constructor>
       <arg column="user_id" javaType="java.lang.Long"/>
@@ -65,6 +82,22 @@
       FROM dataset d
       JOIN security_level sl ON sl.id = d.security_level_id
   </sql>
+
+  <!-- 데이터셋 행을 지우기 전에 이름·등급을 복사한다. tenant_id 는 열 DEFAULT(테넌트 컨텍스트)가 채운다. -->
+  <insert id="insertDeletedTable">
+    INSERT INTO deleted_dataset_table (table_name, security_level_id)
+    SELECT d.table_name, d.security_level_id FROM dataset d WHERE d.id = #{datasetId}
+  </insert>
+
+  <!-- LEFT JOIN — 등급이 지워진(NULL) 기록도 빠지면 안 된다. -->
+  <select id="selectDeletedTables" resultMap="deletedTableRow">
+    SELECT x.table_name AS dataset_table_name,
+           sl.id AS level_id, sl.name AS level_name, sl.rank AS level_rank, sl.is_default, sl.allowlist_required,
+           sl.admin_bypass, sl.export_policy, sl.ai_policy, sl.share_policy, sl.audit_access
+      FROM deleted_dataset_table x
+      LEFT JOIN security_level sl ON sl.id = x.security_level_id
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="x.table_name"/></include>
+  </select>
 
   <select id="selectFactsByIds" resultMap="factRow">
     <include refid="factSelect"/>

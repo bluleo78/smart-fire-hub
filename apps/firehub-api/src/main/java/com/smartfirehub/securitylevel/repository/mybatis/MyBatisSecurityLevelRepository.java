@@ -202,6 +202,11 @@ public class MyBatisSecurityLevelRepository implements SecurityLevelRepository {
   }
 
   @Override
+  public int moveDeletedTables(long fromLevelId, long toLevelId) {
+    return mapper.moveDeletedTables(fromLevelId, toLevelId);
+  }
+
+  @Override
   public int moveRoles(long fromLevelId, long toLevelId) {
     return mapper.moveRoles(fromLevelId, toLevelId);
   }
