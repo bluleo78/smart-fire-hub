@@ -5,18 +5,20 @@
  * 판정 규칙(CLAUDE.md 「테스트 종류 판정」): 「happy-dom 에서 이 단언이 거짓 통과하거나 잴 수 없는가」.
  *  - 옮긴 것: 카드·배지·버튼·안내 문구, 권한(notification:admin)별 Slack 분기, 선호 PATCH payload·토스트,
  *    요청 중 aria-busy·스피너·중복 클릭 무시, 재조회 실패 안내, 연결 해제 대화상자, 테스트 발송, auth-url 400,
- *    Slack 회원 ID 연동(정규화·형식 검증·4xx), OAuth 팝업 60초 타임아웃·BroadcastChannel 결과 안내.
+ *    Slack 회원 ID 연동(정규화·형식 검증·4xx), OAuth 동의 창 10분 기다림(닫힘·시간 지남·늦은 결과)·BroadcastChannel 결과 안내(WD-2033).
  *  - E2E 에 남긴 것: 호버 툴팁·Space 키(@input), 28px 타이포·스켈레톤 높이·아이콘 배경색·스피너 자리·고대비 색(@layout),
  *    실제 팝업 창 열림·닫힘(@platform), 화면 대표 흐름(@wiring).
  *
- * 환경 차이 한 가지: E2E 의 60초 타임아웃은 page.clock.fastForward 로 시간을 밀었다. 여기서는 60초 setTimeout 만 붙잡아 직접 부르고
- * Date.now 를 60초 앞당겨(조회 신선도 30초가 지나게) 같은 조건을 만든다.
+ * 시간: 기다림 시험은 화면을 올리기 전에 가짜 시계(타이머·Date)를 켜고 앞으로 민다. 실제 시간만큼도 저절로 흐르게(shouldAdvanceTime) 두어
+ * MSW 응답·user-event·waitFor 가 멈추지 않는다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChannelSetting } from '@/api/channels';
+import { server } from '@/test/msw/server';
 
 import {
   API,
@@ -721,13 +723,13 @@ describe('채널 설정 — OAuth 팝업 결과 안내 (WD-405·#665)', () => {
 
   /** 가짜 팝업 — 버튼이 보낸 주소·opener 를 확인할 수 있게 그대로 돌려준다 */
   function stubPopup() {
-    const popup = { closed: false, opener: {}, location: { href: '' }, close() {} };
+    const popup = { closed: false, opener: {}, location: { href: '' }, close: vi.fn() };
     vi.spyOn(window, 'open').mockImplementation(() => popup as unknown as Window);
     return popup;
   }
 
   /** 「연동하기」를 눌러 (가짜) 팝업이 열린 상태까지 만든다 */
-  async function startConnect(settings: () => ChannelSetting[]) {
+  async function startConnect(settings: SettingsRead) {
     const popup = stubPopup();
     const view = await openChannels({
       settings,
@@ -789,50 +791,357 @@ describe('채널 설정 — OAuth 팝업 결과 안내 (WD-405·#665)', () => {
     await findToast('팝업이 차단되었습니다.');
   });
 
-  describe('60초 타임아웃 (#665)', () => {
-    /** 60초 setTimeout 만 붙잡아 직접 부를 수 있게 하고, Date.now 를 60초 앞당길 준비를 한다 */
-    function captureTimeout() {
-      const realSetTimeout = globalThis.setTimeout;
-      const captured: { fire?: () => void } = {};
-      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
-        if (ms === 60_000) {
-          captured.fire = fn;
-          return realSetTimeout(() => {}, 0);
-        }
-        return realSetTimeout(fn, ms, ...args);
-      }) as typeof setTimeout);
-      return () => {
-        const now = Date.now();
-        // 조회 신선도(30초)가 지난 것으로 보이게 — 실제 60초가 흐른 것과 같은 조건
-        vi.spyOn(Date, 'now').mockReturnValue(now + 60_000);
-        captured.fire?.();
-      };
+  describe('동의 창 기다림 10분 (WD-2033)', () => {
+    const DONE = 'KAKAO 연동이 완료되었습니다.';
+    const CANCELLED = 'KAKAO 연동이 취소되었습니다.';
+    const FAILED = 'KAKAO 연동을 완료하지 못했습니다. 다시 시도해 주세요.';
+    const NOT_YET = 'KAKAO 연동이 아직 완료되지 않았습니다.';
+    const EXPIRED_MESSAGE = 'KAKAO 연동 시간이 지났습니다. 다시 시도해 주세요.';
+    const UNKNOWN = 'KAKAO 연동 상태를 확인하지 못했습니다. 새로고침 후 확인해 주세요.';
+    const TEN_MINUTES = 600_000;
+    const SLACK_DISCONNECTED: ChannelSetting = {
+      ...DISCONNECTED[0],
+      channel: 'SLACK',
+      oauthStartUrl: '/api/v1/oauth/slack/auth-url',
+    };
+
+    /** 지금까지 띄운 토스트 문구 — 토스트는 저절로 사라지므로 화면이 아니라 호출로 센다 */
+    let messages: () => unknown[];
+
+    beforeEach(() => {
+      // 화면을 올리기 전에 켜야 기다림의 타이머가 가짜 시계에 걸린다. 마이크로태스크·BroadcastChannel 은 그대로 둔다.
+      vi.useFakeTimers({
+        shouldAdvanceTime: true,
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      });
+      const spies = (['success', 'info', 'error', 'warning'] as const).map((kind) => vi.spyOn(toast, kind));
+      messages = () => spies.flatMap((spy) => spy.mock.calls.map((call) => call[0]));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** 가짜 시계를 ms 만큼 민다 */
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    /** 토스트가 정확히 이것들이 될 때까지 기다린다 */
+    const expectMessages = (...expected: string[]) => waitFor(() => expect(messages()).toEqual(expected));
+
+    /** 늦게 오는 안내(알림 배달·조회 응답)가 지나가게 한 뒤에도 토스트가 그대로인지 본다 */
+    async function expectStill(...expected: string[]) {
+      await act(() => sleep(100));
+      expect(messages()).toEqual(expected);
     }
 
-    it('타임아웃 시점에 백엔드 콜백이 이미 성공 처리된 경우 — 성공 토스트 + 캐시 갱신', async () => {
-      const fire = captureTimeout();
+    /** 동의 창을 닫는다 — 닫힘 확인 여유(2초)가 지난 뒤까지 시간을 민다 */
+    async function closeAndCheck(popup: { closed: boolean }) {
+      popup.closed = true;
+      await advance(2_500);
+    }
+
+    it.each([
+      ['connected', DONE],
+      ['cancelled', CANCELLED],
+      ['failed', FAILED],
+    ])('61초가 지나도 창을 닫지 않고, 그 뒤의 %s 결과를 안내한다', async (result, message) => {
+      let settings: ChannelSetting[] = DISCONNECTED;
+      const { popup } = await startConnect(() => settings);
+
+      await advance(61_000);
+      expect(messages()).toEqual([]);
+      expect(popup.close).not.toHaveBeenCalled();
+
+      if (result === 'connected') settings = CONNECTED;
+      broadcastResult('KAKAO', result);
+
+      await expectMessages(message);
+      if (result === 'connected') {
+        expect(await screen.findByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+      }
+    });
+
+    it('결과 없이 닫으면 2초 뒤 「아직 완료되지 않았습니다」를 한 번만 알리고, 늦게 온 연결 결과도 알린다', async () => {
+      let settings: ChannelSetting[] = DISCONNECTED;
+      const { popup } = await startConnect(() => settings);
+
+      popup.closed = true;
+      await advance(1_500);
+      expect(messages()).toEqual([]);
+      await advance(1_000);
+      await expectMessages(NOT_YET);
+      await advance(60_000);
+      await expectStill(NOT_YET);
+
+      settings = CONNECTED;
+      broadcastResult('KAKAO', 'connected');
+      await expectMessages(DONE, NOT_YET);
+    });
+
+    it('결과 알림이 없어도 서버가 연결됨이면 닫힘 뒤 완료를 한 번만 알린다 (신선한 캐시가 있어도 새로 읽는다)', async () => {
+      let settings: ChannelSetting[] = DISCONNECTED;
+      const { popup } = await startConnect(() => settings);
+
+      settings = CONNECTED;
+      await closeAndCheck(popup);
+
+      await expectMessages(DONE);
+      expect(await screen.findByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+      broadcastResult('KAKAO', 'connected');
+      await expectStill(DONE);
+    });
+
+    it('결과를 받은 뒤 창이 닫히면 더 알리지 않는다', async () => {
+      let settings: ChannelSetting[] = DISCONNECTED;
+      const { popup } = await startConnect(() => settings);
+
+      settings = CONNECTED;
+      broadcastResult('KAKAO', 'connected');
+      await expectMessages(DONE);
+      popup.closed = true;
+      await advance(5_000);
+
+      await expectStill(DONE);
+    });
+
+    it('닫힘 뒤 서버를 읽는 도중 결과가 오면 결과 안내 하나만 한다', async () => {
+      const gate = createGate();
+      let hold = false;
+      let held = 0;
+      const { popup, queryClient } = await startConnect(async () => {
+        if (hold) {
+          held += 1;
+          await gate.promise;
+        }
+        return DISCONNECTED;
+      });
+
+      hold = true;
+      await closeAndCheck(popup);
+      await waitFor(() => expect(held).toBeGreaterThan(0));
+      broadcastResult('KAKAO', 'cancelled');
+      await expectMessages(CANCELLED);
+
+      gate.release();
+      await expectQueriesSettled(queryClient);
+      await expectStill(CANCELLED);
+    });
+
+    it('만료된 카카오를 재연결하다 닫으면 옛 연결을 완료로 말하지 않는다', async () => {
+      const expired = DISCONNECTED.map((s) => ({ ...s, needsReauth: true }));
+      const popup = stubPopup();
+      const { user } = await openChannels({
+        settings: expired,
+        handlers: [http.get(`${API}/oauth/kakao/auth-url`, () => HttpResponse.json({ url: KAKAO_AUTHORIZE }))],
+      });
+      await user.click(screen.getByRole('button', { name: '재연결' }));
+      await waitFor(() => expect(popup.location.href).toBe(KAKAO_AUTHORIZE));
+
+      await closeAndCheck(popup);
+
+      await expectMessages(NOT_YET);
+      await expectStill(NOT_YET);
+    });
+
+    it('SLACK 설치 뒤 닫으면 연결 전이어도 완료를 알린다', async () => {
+      let settings: ChannelSetting[] = [SLACK_DISCONNECTED];
+      const popup = stubPopup();
+      const { user } = await openChannels({
+        settings: () => settings,
+        permissions: ['notification:admin'],
+        handlers: [http.get(`${API}/oauth/slack/auth-url`, () => HttpResponse.json({ url: 'https://slack.test/oauth' }))],
+      });
+      await user.click(await screen.findByRole('button', { name: '연동하기' }));
+      await waitFor(() => expect(popup.location.href).toBe('https://slack.test/oauth'));
+
+      settings = [{ ...settings[0], workspaceId: 7 }];
+      await closeAndCheck(popup);
+
+      await expectMessages('SLACK 연동이 완료되었습니다.');
+    });
+
+    it('두 카드가 함께 닫혀 서버를 동시에 읽어도 둘 다 새 상태로 안내한다', async () => {
+      let settings: ChannelSetting[] = [...DISCONNECTED, SLACK_DISCONNECTED];
+      const gate = createGate();
+      let hold = false;
+      let held = 0;
+      const popup = stubPopup();
+      const { user } = await openChannels({
+        settings: async () => {
+          if (hold) {
+            held += 1;
+            await gate.promise;
+          }
+          return settings;
+        },
+        permissions: ['notification:admin'],
+        handlers: [http.get(`${API}/oauth/:provider/auth-url`, () => HttpResponse.json({ url: KAKAO_AUTHORIZE }))],
+      });
+      for (const label of ['카카오 알림톡', 'Slack']) {
+        popup.location.href = '';
+        await user.click(await within(cardOf(label)).findByRole('button', { name: '연동하기' }));
+        await waitFor(() => expect(popup.location.href).toBe(KAKAO_AUTHORIZE));
+      }
+
+      // 두 카드의 읽기가 겹치도록 응답을 붙잡았다가 함께 푼다
+      settings = [...CONNECTED, { ...SLACK_DISCONNECTED, workspaceId: 7 }];
+      hold = true;
+      await closeAndCheck(popup);
+      await waitFor(() => expect(held).toBeGreaterThanOrEqual(2));
+      gate.release();
+
+      await waitFor(() => expect(messages()).toHaveLength(2));
+      expect(messages()).toEqual(expect.arrayContaining([DONE, 'SLACK 연동이 완료되었습니다.']));
+    });
+
+    it('창을 연 채 10분이 지나면 「시간이 지났습니다」를 알리고 창은 닫지 않는다', async () => {
+      const { popup } = await startConnect(() => DISCONNECTED);
+
+      await advance(TEN_MINUTES);
+
+      await expectMessages(EXPIRED_MESSAGE);
+      expect(popup.close).not.toHaveBeenCalled();
+      broadcastResult('KAKAO', 'connected');
+      await expectStill(EXPIRED_MESSAGE);
+    });
+
+    it('10분이 지났을 때 서버가 연결됨이면 완료를 알린다', async () => {
       let settings: ChannelSetting[] = DISCONNECTED;
       await startConnect(() => settings);
 
-      // 타임아웃 발동 전, 백엔드 콜백이 이미 처리되어 KAKAO 가 connected: true 로 바뀐 상황
       settings = CONNECTED;
-      fire();
+      await advance(TEN_MINUTES);
 
-      // 실제로는 연동에 성공했으므로 「취소됨」이 아닌 성공 토스트가 표시되어야 한다
-      await findToast('KAKAO 연동이 완료되었습니다.');
-      expect(screen.queryByText('KAKAO 연동이 취소되었습니다.')).toBeNull();
-      // 캐시가 갱신되어 카드도 「연결됨」 상태로 반영되어야 한다
-      expect(await screen.findByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+      await expectMessages(DONE);
+      await expectStill(DONE);
     });
 
-    it('타임아웃 시점에 실제로 연동되지 않은 경우 — 취소 토스트, 카드는 그대로', async () => {
-      const fire = captureTimeout();
+    it('닫힘 안내 뒤 10분이 지나면 카드만 맞추고 조용히 끝나며, 그 뒤의 결과는 듣지 않는다', async () => {
+      let settings: ChannelSetting[] = DISCONNECTED;
+      const { popup } = await startConnect(() => settings);
+      await closeAndCheck(popup);
+      await expectMessages(NOT_YET);
+
+      settings = CONNECTED;
+      await advance(TEN_MINUTES);
+      expect(await screen.findByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+      await expectStill(NOT_YET);
+      broadcastResult('KAKAO', 'connected');
+      await expectStill(NOT_YET);
+    });
+
+    it('10분 직전에 닫으면 「아직」 하나만 알린다', async () => {
+      const { popup } = await startConnect(() => DISCONNECTED);
+      await advance(599_000);
+
+      popup.closed = true;
+      await advance(6_000);
+
+      await expectMessages(NOT_YET);
+      await expectStill(NOT_YET);
+    });
+
+    it('닫힌 직후 다시 누르면 앞선 기다림은 버리고 새 기다림만 알린다', async () => {
+      let settings: ChannelSetting[] = DISCONNECTED;
+      const { popup, user } = await startConnect(() => settings);
+      popup.closed = true;
+      await advance(1_000);
+
+      const second = stubPopup();
+      await user.click(screen.getByRole('button', { name: '연동하기' }));
+      await waitFor(() => expect(second.location.href).toBe(KAKAO_AUTHORIZE));
+      await advance(5_000);
+      await expectStill();
+
+      settings = CONNECTED;
+      broadcastResult('KAKAO', 'connected');
+      await expectMessages(DONE);
+      await expectStill(DONE);
+    });
+
+    it('다시 눌렀는데 새 창을 열지 못하면 앞선 창의 기다림은 남는다', async () => {
+      let settings: ChannelSetting[] = DISCONNECTED;
+      const { user } = await startConnect(() => settings);
+      server.use(http.get(`${API}/oauth/kakao/auth-url`, () => errorResponse(500, '서버 오류')));
+      await user.click(screen.getByRole('button', { name: '연동하기' }));
+      await expectMessages('서버 오류');
+
+      settings = CONNECTED;
+      broadcastResult('KAKAO', 'connected');
+      await expectMessages(DONE, '서버 오류');
+    });
+
+    it('화면을 떠나면 창이 닫혀도, 10분이 지나도 알리지 않는다', async () => {
+      const { popup, unmount } = await startConnect(() => DISCONNECTED);
+
+      unmount();
+      popup.closed = true;
+      await advance(TEN_MINUTES);
+      broadcastResult('KAKAO', 'connected');
+
+      await expectStill();
+    });
+
+    it('auth-url 응답을 기다리다 화면을 떠나면 창을 열지 않는다', async () => {
+      const gate = createGate();
+      const authUrl = captureRequests('get', '/oauth/kakao/auth-url', async () => {
+        await gate.promise;
+        return { url: KAKAO_AUTHORIZE };
+      });
+      const open = vi.spyOn(window, 'open');
+      const { user, unmount } = await openChannels({ settings: DISCONNECTED, handlers: [authUrl.handler] });
+      await user.click(screen.getByRole('button', { name: '연동하기' }));
+      await waitFor(() => expect(authUrl.calls).toHaveLength(1));
+
+      unmount();
+      gate.release();
+
+      await expectStill();
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it('닫힘 뒤 상태를 읽지 못하면 확인 안내를 하고, 늦게 온 결과는 그대로 알린다', async () => {
+      let fail = false;
+      const { popup } = await startConnect(() => (fail ? errorResponse(500, '서버 오류') : DISCONNECTED));
+
+      fail = true;
+      await closeAndCheck(popup);
+      await expectMessages(UNKNOWN);
+
+      broadcastResult('KAKAO', 'connected');
+      await expectMessages(DONE, UNKNOWN);
+    });
+
+    it('기다리는 중의 다른 채널 결과는 무시한다', async () => {
       await startConnect(() => DISCONNECTED);
 
-      fire();
+      broadcastResult('SLACK', 'connected');
 
-      await findToast('KAKAO 연동이 취소되었습니다.');
-      expect(screen.getByRole('button', { name: '연동하기' })).toBeInTheDocument();
+      await expectStill();
+    });
+
+    it('설정 재조회로 버튼이 사라져도 기다림은 남아 결과를 알린다', async () => {
+      const email: ChannelSetting = MOCK_CHANNEL_SETTINGS[1];
+      let settings: ChannelSetting[] = [email, ...DISCONNECTED];
+      const popup = stubPopup();
+      const patch = prefPatch();
+      const { user } = await openChannels({
+        settings: () => settings,
+        handlers: [
+          patch.handler,
+          http.get(`${API}/oauth/kakao/auth-url`, () => HttpResponse.json({ url: KAKAO_AUTHORIZE })),
+        ],
+      });
+      await user.click(screen.getByRole('button', { name: '연동하기' }));
+      await waitFor(() => expect(popup.location.href).toBe(KAKAO_AUTHORIZE));
+
+      // 이메일 토글의 재조회가 카카오도 연결됨으로 돌려줘 「연동하기」 버튼이 사라진다
+      settings = [email, ...CONNECTED];
+      await user.click(switchOf('이메일'));
+      await waitFor(() => expect(screen.queryByRole('button', { name: '연동하기' })).toBeNull());
+      broadcastResult('KAKAO', 'connected');
+
+      await waitFor(() => expect(messages()).toContain(DONE));
     });
   });
 });

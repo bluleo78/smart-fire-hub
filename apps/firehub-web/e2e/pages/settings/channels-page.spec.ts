@@ -11,7 +11,7 @@ import { expectNoHorizontalOverflow } from '../../fixtures/long-unbroken-name';
  * 채널 설정 페이지 E2E 테스트 (WD-1440 — 브라우저가 필요한 것만 남김)
  * - /api/v1/channels/settings를 모킹하여 백엔드 없이 테스트한다.
  * - 카드·배지·버튼·권한 분기·토글 payload/토스트·재조회 실패 안내·연결 해제·테스트 발송·auth-url 400·Slack 회원 ID 연동·
- *   OAuth 팝업 60초 타임아웃은 vitest(src/pages/settings/ChannelsPage.test.tsx)로 옮겼다.
+ *   OAuth 동의 창의 10분 기다림·닫힘 안내는 vitest(src/pages/settings/ChannelsPage.test.tsx)로 옮겼다(진짜 창은 oauth-connect-result.spec.ts).
  * - 남긴 것: 화면 대표 흐름(@wiring), 호버 툴팁·Space 키(@input), 계산된 스타일·기하(@layout).
  */
 

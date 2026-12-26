@@ -42,6 +42,7 @@ import { extractApiError } from '../../../lib/api-error';
 import { CHANNEL_DESCRIPTIONS } from './channelDescriptions';
 import { ChannelStatusBadge } from './ChannelStatusBadge';
 import { OAuthConnectButton } from './OAuthConnectButton';
+import { useOAuthConnect } from './useOAuthConnect';
 
 /**
  * Slack 브랜드 아이콘 커스텀 SVG 컴포넌트
@@ -166,6 +167,8 @@ export function ChannelCard({ setting }: ChannelCardProps) {
   const disconnect = useDisconnectChannelMutation();
   const testSend = useTestChannelMutation();
   const linkSlackUser = useLinkSlackUserMutation();
+  // 연결되면 연동 버튼이 사라지므로, 동의 창 결과 기다림은 카드가 쥔다(WD-2033)
+  const oauth = useOAuthConnect(setting);
   const { canAdmin: canAdminNotifications, isLoading: permissionsLoading } =
     useCanAdminNotifications();
 
@@ -405,9 +408,9 @@ export function ChannelCard({ setting }: ChannelCardProps) {
               {showOAuthAction &&
                 (canStartOAuth ? (
                   <OAuthConnectButton
-                    channel={channel}
-                    oauthStartUrl={oauthStartUrl}
                     reauth={needsReauth}
+                    isPending={oauth.isPending}
+                    onConnect={() => void oauth.connect()}
                   />
                 ) : (
                   <p className="text-sm text-muted-foreground">
