@@ -805,6 +805,19 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     expect(url.searchParams.get('sql')).toBe('SELECT price FROM t');
   });
 
+  /** SQL 편집기를 열고 sql 을 넣는다 — 응답 본문(또는 응답을 만드는 함수)과 붙잡을 게이트를 받고, 실행은 run() 으로 한다 */
+  async function openSql(body: object | (() => Response), sql = 'SELECT price FROM t', gate?: ReturnType<typeof createGate>) {
+    const execute = captureRequests('post', '/datasets/1/query', async () => {
+      await gate?.promise;
+      return typeof body === 'function' ? body() : HttpResponse.json(body);
+    });
+    const { user } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
+    await screen.findByText('Alice');
+    await user.click(screen.getByRole('button', { name: /SQL/ }));
+    await replaceSqlEditor(sql);
+    return { user, execute, run: () => user.click(screen.getByRole('button', { name: '실행' })) };
+  }
+
   // (WD-2036) 실행 뒤 SQL 을 고치면 화면의 결과와 두 링크는 앞서 실행한 SQL 의 것이다 — 배너로 알린다
   describe('이전 실행 결과 안내 (WD-2036)', () => {
     const BANNER = '이전 실행 결과 — SQL 이 바뀌어 다시 실행하세요. 아래 버튼은 고친 SQL 이 아니라 실행한 SQL 을 엽니다.';
@@ -816,15 +829,8 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
 
     /** SQL 편집기를 열고 sql 을 넣어 「실행」까지 누른다 — 응답 본문(또는 응답을 만드는 함수)과 붙잡을 게이트를 받는다 */
     async function runSql(sql: string, body: object | (() => Response) = SELECT_BODY, gate?: ReturnType<typeof createGate>) {
-      const execute = captureRequests('post', '/datasets/1/query', async () => {
-        await gate?.promise;
-        return typeof body === 'function' ? body() : HttpResponse.json(body);
-      });
-      const { user } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
-      await screen.findByText('Alice');
-      await user.click(screen.getByRole('button', { name: /SQL/ }));
-      await replaceSqlEditor(sql);
-      await user.click(screen.getByRole('button', { name: '실행' }));
+      const { user, execute, run } = await openSql(body, sql, gate);
+      await run();
       await waitFor(() => expect(execute.calls).toHaveLength(1));
       return { user, execute };
     }
@@ -945,6 +951,93 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
       await replaceSqlEditor('UPDATE t SET price = 2');
       expect(await screen.findByText(ERROR_BANNER_NO_RERUN)).toBeInTheDocument();
       expect(screen.getByText(message)).toBeInTheDocument();
+    });
+  });
+
+  // (WD-2038) 실행 오류는 화면에만 뜨고 낭독되지 않았다 — 오류 상자를 alert 로 알린다
+  describe('실행 오류 낭독 (WD-2038)', () => {
+    it.each([
+      ['200 오류 응답', () => HttpResponse.json({ queryType: 'SELECT', columns: [], rows: [], affectedRows: 0, executionTimeMs: 4, error: '문법 오류' }), '문법 오류'],
+      ['500 실패', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }), '서버 오류'],
+      ['연결 끊김', () => HttpResponse.error(), '쿼리 실행에 실패했습니다.'],
+    ])('%s 는 alert 로 알린다', async (_name, respond, message) => {
+      const { run } = await openSql(respond);
+      await run();
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    });
+
+    // 같은 문구가 다시 와도 낭독되려면 상자가 새 노드여야 한다
+    it('같은 오류가 다시 나면 새 alert 노드로 알린다', async () => {
+      const { user, execute, run } = await openSql(() => HttpResponse.json({ message: '서버 오류' }, { status: 500 }));
+      await run();
+      const first = await screen.findByRole('alert');
+
+      await user.click(screen.getByRole('button', { name: '실행' }));
+      await waitFor(() => expect(execute.calls).toHaveLength(2));
+      await waitFor(() => expect(first).not.toBeInTheDocument());
+
+      const second = await screen.findByRole('alert');
+      expect(second).not.toBe(first);
+      expect(second).toHaveTextContent('서버 오류');
+    });
+  });
+
+  // (WD-2038) 실행 성공도 화면에만 뜨고 낭독되지 않았다 — 늘 그려 두는 sr-only status 로 요약을 알린다
+  describe('실행 결과 요약 낭독 (WD-2038)', () => {
+    const SELECT_BODY = { queryType: 'SELECT', columns: ['price'], rows: [{ price: 7 }], affectedRows: 0, executionTimeMs: 4, error: null };
+
+    /** 화면 낭독 전용(sr-only) status — 다른 status(배너 등)와 섞이지 않게 고른다 */
+    function summaryRegion() {
+      const regions = screen.queryAllByRole('status').filter((el) => el.classList.contains('sr-only'));
+      expect(regions).toHaveLength(1);
+      return regions[0];
+    }
+
+    it.each([
+      ['SELECT 1행', SELECT_BODY, '쿼리 실행 완료 — 1행, 4ms'],
+      ['SELECT 0행', { ...SELECT_BODY, rows: [] }, '쿼리 실행 완료 — 결과가 없습니다. (4ms)'],
+    ])('%s 결과를 요약한다 — 실행 전에는 비어 있다', async (_name, body, summary) => {
+      const { run } = await openSql(body);
+      const region = summaryRegion();
+      expect(region).toBeEmptyDOMElement();
+
+      await run();
+      await waitFor(() => expect(region).toHaveTextContent(summary));
+      // 라이브 리전은 같은 노드여야 내용 변경이 읽힌다
+      expect(summaryRegion()).toBe(region);
+    });
+
+    // DML 배너까지 status 면 같은 결과를 두 번 낭독한다
+    it('UPDATE 는 요약만 알리고 화면 배너는 status 가 아니다', async () => {
+      const { run } = await openSql({ ...SELECT_BODY, queryType: 'UPDATE', columns: [], rows: [], affectedRows: 3 });
+      await run();
+      expect(await screen.findByText(/3행이 영향 받았습니다/)).toBeInTheDocument();
+      expect(summaryRegion()).toHaveTextContent('3개 행이 처리되었습니다. (4ms)');
+      expect(screen.getAllByRole('status').filter((el) => el.textContent?.includes('영향 받았습니다'))).toHaveLength(0);
+    });
+
+    // 같은 문장이 다시 와도 낭독되려면 새 노드여야 하고, 편집만으로는 다시 읽히면 안 된다
+    it('다시 실행하면 요약이 새 노드가 되고, SQL 만 고치면 그대로다', async () => {
+      const { user, execute, run } = await openSql(SELECT_BODY);
+      await run();
+      const first = await screen.findByText('쿼리 실행 완료 — 1행, 4ms');
+
+      await replaceSqlEditor('SELECT price FROM t WHERE price > 1');
+      await screen.findByText(/이전 실행 결과/);
+      expect(screen.getByText('쿼리 실행 완료 — 1행, 4ms')).toBe(first);
+
+      await user.click(screen.getByRole('button', { name: '실행' }));
+      await waitFor(() => expect(execute.calls).toHaveLength(2));
+      await waitFor(() => expect(first).not.toBeInTheDocument());
+      expect(await screen.findByText('쿼리 실행 완료 — 1행, 4ms')).not.toBe(first);
+    });
+
+    // 오류는 alert 가 맡는다
+    it('오류 응답에는 요약이 비어 있다', async () => {
+      const { run } = await openSql({ ...SELECT_BODY, columns: [], rows: [], error: '문법 오류' });
+      await run();
+      await screen.findByRole('alert');
+      expect(summaryRegion()).toBeEmptyDOMElement();
     });
   });
 
