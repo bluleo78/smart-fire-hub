@@ -94,6 +94,7 @@ public class PlatformAccountService {
       return;
     }
     // 같은 트랜잭션: "비활성인데 refresh 세션은 살아 있는" 중간 상태가 커밋되지 않게 한다.
+    // 순서 필수(WD-2092): 위의 사용자 행 UPDATE 가 잠금을 잡은 뒤에 폐기해야, 겹친 갱신의 후속 토큰까지 폐기된다.
     refreshTokenRepository.revokeAllByUserId(targetUserId);
     audit(operatorId, "ACCOUNT_DEACTIVATE", target, "전역 계정 비활성화(모든 워크스페이스 로그인 차단, refresh 세션 폐기)");
     // 열린 알림 연결(최대 1시간)을 모든 워크스페이스에서 닫는다(WD-190) — 닫지 않으면 토큰 만료 뒤에도 개인 알림(파이프라인·임포트 완료 등)이

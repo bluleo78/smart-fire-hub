@@ -3,12 +3,15 @@ package com.smartfirehub.auth.service;
 import com.smartfirehub.auth.exception.InvalidTokenException;
 import com.smartfirehub.auth.exception.RefreshTokenReusedException;
 import com.smartfirehub.auth.repository.RefreshTokenRepository;
+import com.smartfirehub.user.repository.UserRepository;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -50,12 +53,19 @@ public class RefreshTokenRotation {
    */
   private static final String INVALID_TOKEN_MESSAGE = "만료되었거나 폐기된 토큰입니다. 다시 로그인해 주세요.";
 
+  /** 토큰 행을 찾지 못했을 때의 거절. */
+  private static final Supplier<InvalidTokenException> TOKEN_ROW_MISSING =
+      () -> new InvalidTokenException("토큰 정보를 찾을 수 없습니다. 다시 로그인해 주세요.");
+
   /** 재전송 키의 유효 길이(WD-2055). 벗어난 값은 키가 없는 것으로 본다 — 짧은 키는 추측할 수 있고, 긴 값은 받을 이유가 없다. */
   private static final int MIN_REPLAY_KEY_LENGTH = 32;
 
   private static final int MAX_REPLAY_KEY_LENGTH = 128;
 
   private final RefreshTokenRepository refreshTokenRepository;
+
+  /** 갱신과 세션 폐기를 줄 세우는 사용자 행 잠금에 쓴다(WD-2092). */
+  private final UserRepository userRepository;
 
   /**
    * {@link #rotate} 결과 — 호출자가 후속 토큰을 만들 재료다.
@@ -74,11 +84,11 @@ public class RefreshTokenRotation {
    * <p>이미 폐기된 토큰이 다시 오면 탈취를 의심해 <b>패밀리 전체</b>를 폐기한다. 회전 체인이 로그인마다 새로 시작되므로 패밀리 = 하나의 로그인 세션이다. 다만
    * 회전 커밋 직후 {@link #GRACE_WINDOW} 안에 온 재제시는 동시 갱신의 진 쪽으로 보아 패밀리를 폐기하지 않고 401 로만 돌려보낸다(WD-1141).
    *
-   * <p>같은 토큰으로 <b>동시에</b> 들어온 두 갱신 중 늦은 쪽(폐기 UPDATE 가 0행)은 거부만 하고 패밀리는 폐기하지 않는다. 둘 다 통과시키면 한 토큰에서
-   * 살아 있는 가지가 둘 생기고, 재사용으로 몰면 여러 탭이 부팅하며 동시에 갱신하는 정상 사용자의 세션까지 끊긴다.
+   * <p>같은 토큰으로 <b>동시에</b> 들어온 두 갱신 중 늦은 쪽(사용자 행 잠금을 기다린 뒤 유효성 검사에서 걸린다, WD-2092)은 거부만 하고 패밀리는 폐기하지
+   * 않는다. 둘 다 통과시키면 한 토큰에서 살아 있는 가지가 둘 생기고, 재사용으로 몰면 여러 탭이 부팅하며 동시에 갱신하는 정상 사용자의 세션까지 끊긴다.
    *
    * <p>예외: 유예 안에 온 재제시(늦은 쪽 포함)의 재전송 키가 회전 때 기록한 것과 같으면 거부하지 않고 재전송({@code replay=true})으로
-   * 돌려준다(WD-2055). 회전 기록은 폐기와 같은 트랜잭션에 쓰므로, 행 잠금을 기다린 늦은 쪽은 이긴 쪽의 기록을 볼 수 있다.
+   * 돌려준다(WD-2055). 회전 기록은 폐기와 같은 트랜잭션에 쓰므로, 사용자 행 잠금을 기다린 늦은 쪽은 이긴 쪽의 기록을 볼 수 있다.
    *
    * <p><b>호출자 계약</b>: 패밀리 폐기를 쓴 뒤 {@link RefreshTokenReusedException} 을 던진다. 호출자 트랜잭션이 이 예외로 롤백되면
    * 폐기도 함께 사라져 탐지가 아무것도 막지 못하므로(WD-268), 호출자는 {@code @Transactional(noRollbackFor =
@@ -95,16 +105,20 @@ public class RefreshTokenRotation {
       if (withinGrace(tokenHash)) {
         return replayWithinGrace(tokenHash, replayKey);
       }
-      throw revokeFamily(tokenHash);
+      throw revokeReusedFamily(tokenHash);
     }
+    // 폐기와 겹치지 않게 사용자 행을 잠근 뒤에 유효성을 본다 — 폐기가 먼저였다면 여기서 폐기된 토큰으로 보인다(WD-2092).
+    var owner = lockSessionOwner(tokenHash);
     if (!refreshTokenRepository.existsValidToken(tokenHash)) {
       // 만료·미존재, 또는 위 검사 뒤에 다른 갱신의 회전이 커밋됐다 — 뒤의 경우만 재전송이 될 수 있다.
       return replayOrReject(tokenHash, replayKey);
     }
 
-    UUID familyId = familyIdOf(tokenHash);
+    UUID familyId =
+        owner.map(RefreshTokenRepository.TokenOwner::familyId).orElseThrow(TOKEN_ROW_MISSING);
     if (!refreshTokenRepository.revokeByTokenHash(tokenHash)) {
-      // 위 검사와 이 UPDATE 사이에 같은 토큰의 다른 갱신이 먼저 회전했다. 가지는 먼저 끝난 쪽의 것 하나뿐이다.
+      // 안전망 — 동시 갱신의 늦은 쪽은 사용자 행 잠금을 기다려 위 유효성 검사에서 걸린다(WD-2092). 그래도 0행이면 다른 쪽이 먼저
+      // 회전·폐기한 것이라, 가지를 늘리지 않는다.
       return replayOrReject(tokenHash, replayKey);
     }
     // JWT 의 시각은 초 단위라, 저장해 두고 다시 만들 때 같은 값이 되도록 여기서 자른다.
@@ -167,7 +181,7 @@ public class RefreshTokenRotation {
   private UUID familyIdOf(String tokenHash) {
     return refreshTokenRepository
         .findFamilyIdByTokenHash(tokenHash)
-        .orElseThrow(() -> new InvalidTokenException("토큰 정보를 찾을 수 없습니다. 다시 로그인해 주세요."));
+        .orElseThrow(TOKEN_ROW_MISSING);
   }
 
   /** 후속 토큰의 jti — 한 토큰은 한 번만 회전하므로 겹치지 않는다. 서명 키 없이는 jti 를 알아도 토큰을 만들 수 없다. */
@@ -207,11 +221,40 @@ public class RefreshTokenRotation {
         .isPresent();
   }
 
+  /**
+   * 토큰 소유자의 사용자 행을 호출자 트랜잭션이 끝날 때까지 잠근다(WD-2092). 토큰 행이 없으면 잠그지 않고 기존 401 경로를 탄다.
+   *
+   * <p>갱신은 옛 토큰 폐기와 후속 토큰 저장을 한 트랜잭션에서 한다. 잠금이 없으면 겹친 폐기 UPDATE 는 옛 토큰 행만 기다리고, 문장 시작 때 없던 후속 토큰은
+   * 보지 못해 남긴다. 갱신과 모든 폐기 경로가 같은 행을 먼저 잠그면(순서는 항상 {@code user} → {@code refresh_token}) 뒤에 온 폐기가 후속
+   * 토큰까지 본다.
+   *
+   * <p>{@link #rotate} 맨 앞에 두지 않는다: 동시 갱신의 진 쪽이 여기서 유예 창보다 오래 기다리면, 그 뒤의 폐기 검사에서 유예 밖 재사용으로 몰려 이긴
+   * 쪽의 패밀리까지 죽는다. 첫 폐기 검사를 통과한 뒤에 잠그면 진 쪽은 401 만 받는다.
+   *
+   * <p>이 보장은 갱신이 만든 후속 토큰에만 해당한다 — 새 패밀리를 시작하는 로그인·워크스페이스 선택은 이 잠금에 참여하지 않는다.
+   *
+   * @return 잠근 토큰 행의 소유 정보. 토큰 행이 없으면 empty
+   */
+  private Optional<RefreshTokenRepository.TokenOwner> lockSessionOwner(String tokenHash) {
+    Optional<RefreshTokenRepository.TokenOwner> owner =
+        refreshTokenRepository.findOwnerByTokenHash(tokenHash);
+    owner.ifPresent(found -> userRepository.lockActiveFlag(found.userId()));
+    return owner;
+  }
+
+  /**
+   * 로그인 세션 하나(패밀리)를 폐기한다 — 재사용 탐지와 두 평면의 「이 세션 로그아웃」이 함께 쓴다(WD-2092).
+   *
+   * <p>사용자 행을 먼저 잠가 진행 중인 갱신이 끝난 뒤에 폐기하므로, 그 갱신이 만든 후속 토큰도 함께 끊긴다. 잠금이 커밋까지 이어지도록 호출자 트랜잭션 안에서 부른다.
+   */
+  public void revokeFamily(RefreshTokenRepository.TokenOwner owner) {
+    userRepository.lockActiveFlag(owner.userId());
+    refreshTokenRepository.revokeByFamilyId(owner.familyId());
+  }
+
   /** 재사용 대응: 토큰의 패밀리 전체를 폐기하고, 호출자가 던질 예외를 돌려준다. */
-  private RefreshTokenReusedException revokeFamily(String tokenHash) {
-    refreshTokenRepository
-        .findFamilyIdByTokenHash(tokenHash)
-        .ifPresent(refreshTokenRepository::revokeByFamilyId);
+  private RefreshTokenReusedException revokeReusedFamily(String tokenHash) {
+    refreshTokenRepository.findOwnerByTokenHash(tokenHash).ifPresent(this::revokeFamily);
     return new RefreshTokenReusedException();
   }
 }

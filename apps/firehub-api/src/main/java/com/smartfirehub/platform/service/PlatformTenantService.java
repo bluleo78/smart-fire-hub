@@ -182,8 +182,9 @@ public class PlatformTenantService {
    * DROP), 생성이 먼저 잠갔으면 정지가 이 트랜잭션 커밋까지 기다렸다 적용된다. 잠금은 커밋까지 유지된다.
    *
    * <p><b>일부러 외부 저장소 설정(DBA_AUTO 외부 계정 생성) 뒤, 감사·파이프라인 롤 생성 앞에 둔다</b>(WD-1324 리뷰 후속). 앞에 두면 고객 DB
-   * 호출이 도는 내내 Owner 의 비밀번호 변경·정지가 기다린다. 앞서 넣은 OWNER 멤버십의 FK 는 사용자 행에 키 공유 잠금만 걸어 정지의 UPDATE 를 막지
-   * 않는다. 롤 생성(별도 커밋)보다 앞이어야 거절돼도 고아 롤이 남지 않는다.
+   * 호출이 도는 내내 Owner 의 비밀번호 변경·정지·토큰 갱신·로그아웃(WD-2092)이 기다린다.
+   * 앞서 넣은 OWNER 멤버십의 FK 는 사용자 행에 키 공유 잠금만 걸어 정지의 UPDATE 를 막지 않는다. 롤 생성(별도 커밋)보다 앞이어야 거절돼도 고아 롤이 남지
+   * 않는다.
    */
   private void lockOwnerAndRequireActive(long ownerUserId, String ownerName) {
     // 사용자 삭제는 없지만, 잠근 읽기에서 사라졌다면 Owner 없는 테넌트가 되므로 같은 400 으로 막는다.
