@@ -102,16 +102,16 @@
     "snippet": "STR_TO_DATE('2026-01-15', '%Y-%m-%d')"
   },
   {
-    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE d >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)",
+    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE d >= DATE_SUB(DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR), INTERVAL 3 MONTH)",
     "expect": "accept",
     "source": "mysql-sql-guide",
-    "snippet": "DATE_SUB(CURDATE(), INTERVAL 3 MONTH)"
+    "snippet": "DATE_SUB(DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR), INTERVAL 3 MONTH)"
   },
   {
-    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE d >= CURDATE() - INTERVAL 7 DAY",
+    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE d >= DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR) - INTERVAL 7 DAY",
     "expect": "accept",
     "source": "mysql-sql-guide",
-    "snippet": "d >= CURDATE() - INTERVAL 7 DAY"
+    "snippet": "d >= DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR) - INTERVAL 7 DAY"
   },
   {
     "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE LOWER(name) LIKE LOWER('%seo%')",

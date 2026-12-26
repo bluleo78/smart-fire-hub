@@ -55,7 +55,7 @@ describe('MYSQL_SQL_GUIDE (WD-1513)', () => {
   });
 
   it('규칙 6·7: DATE_FORMAT·DATE·STR_TO_DATE, DATE_TRUNC 대신, ILIKE 대신 LIKE', () => {
-    for (const fn of ['DATE_FORMAT(d', 'DATE(d)', 'STR_TO_DATE(', "'%Y-%m-01'", 'DATE_SUB(CURDATE()']) {
+    for (const fn of ['DATE_FORMAT(d', 'DATE(d)', 'STR_TO_DATE(', "'%Y-%m-01'", 'DATE_SUB(DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR)']) {
       expect(MYSQL_SQL_GUIDE).toContain(fn);
     }
     expect(MYSQL_SQL_GUIDE).toMatch(/DATE_TRUNC` 대신 `DATE_FORMAT/);

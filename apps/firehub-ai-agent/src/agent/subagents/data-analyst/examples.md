@@ -61,7 +61,7 @@ SELECT
   DATE_TRUNC('month', "incident_date")  AS month,
   COUNT(*)                               AS cnt
 FROM "fire_incidents"
-WHERE "incident_date" >= NOW() - INTERVAL '12 months'
+WHERE "incident_date" >= (NOW() AT TIME ZONE 'Asia/Seoul') - INTERVAL '12 months'
 GROUP BY 1
 ORDER BY 1
 ```

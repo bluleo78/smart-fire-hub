@@ -56,6 +56,20 @@ class SqlValidatorTiberoTest {
     validator.validate(sql);
   }
 
+  /** AI 에이전트 지침(tibero-sql-guide.ts)이 가르치는 한국 시간 기준 기간 조건이 통과한다(WD-2066). */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "SELECT a FROM genia_t5.t WHERE d >="
+            + " ADD_MONTHS(TRUNC(CAST(SYSTIMESTAMP AT TIME ZONE '+09:00' AS DATE)), -12)",
+        "SELECT a FROM genia_t5.t WHERE d >="
+            + " TRUNC(CAST(SYSTIMESTAMP AT TIME ZONE '+09:00' AS DATE)) - 30",
+        "SELECT a FROM genia_t5.t WHERE d >= CAST(SYSTIMESTAMP AT TIME ZONE '+09:00' AS DATE) - 7"
+      })
+  void seoulPeriodConditions_pass(String sql) {
+    assertThat(validator.validate(sql)).isEqualTo(SqlValidator.StatementKind.QUERY);
+  }
+
   @Test
   void tiberoFunctionAllowlist_stillRejectsUnknownFunctions() {
     assertThatThrownBy(() -> validator.validate("SELECT SOME_UNKNOWN_FN(1) FROM DUAL"))

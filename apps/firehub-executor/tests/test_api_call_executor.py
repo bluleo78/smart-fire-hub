@@ -486,6 +486,8 @@ def test_convert_timestamp_with_source_timezone_to_seoul():
         # 형식 끝에 글자로 적은 Z·GMT·+00:00 은 UTC 표기다. 원본 시간대를 정했으면 그 설정을 따른다
         ("2026-12-26T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ", None, datetime(2026, 12, 26, 9, 0)),
         ("2026-12-26T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ", "Asia/Seoul", datetime(2026, 12, 26, 0, 0)),
+        ("2026-12-26T00:00:00.000Z", "%Y-%m-%dT%H:%M:%S.000Z", None, datetime(2026, 12, 26, 9, 0)),
+        ("2026-12-26T00:00:00.000Z", "%Y-%m-%dT%H:%M:%S.000Z", "Asia/Seoul", datetime(2026, 12, 26, 0, 0)),
         ("Sat, 26 Dec 2026 00:00:00 GMT", "%a, %d %b %Y %H:%M:%S GMT", None, datetime(2026, 12, 26, 9, 0)),
         ("2026-12-26T00:00:00+00:00", "%Y-%m-%dT%H:%M:%S+00:00", None, datetime(2026, 12, 26, 9, 0)),
         ("2026-12-26T09:00:00+09:00", "%Y-%m-%dT%H:%M:%S%z", None, datetime(2026, 12, 26, 9, 0)),

@@ -1127,6 +1127,44 @@ class AiClassifyExecutorTest {
     assertThat(row.get("null_value")).isNull();
   }
 
+  /** WD-2066: AI 가 시간대 붙은 시각을 돌려주면 한국 시간으로 바꾸고, 시간대가 없거나 시각이 아닌 문자열은 그대로 둔다. */
+  @Test
+  void coerceRowValues_convertsZonedTimestampStringsToSeoulWallClock() throws Exception {
+    Method m = AiClassifyExecutor.class.getDeclaredMethod("coerceRowValues", Map.class, Map.class);
+    m.setAccessible(true);
+    Map<String, Object> row = new HashMap<>();
+    row.put("utc", "2026-12-26T00:00:00Z");
+    row.put("utc_millis", "2026-12-26T00:00:00.000Z");
+    row.put("offset", "2026-12-26 09:00:00+09:00");
+    row.put("space_offset", "2026-12-26 00:00:00 +00:00");
+    row.put("lower_z", "2026-12-26T00:00:00z");
+    row.put("utc_word", "2026-12-26 00:00:00 UTC");
+    row.put("no_end", "9999-12-31T23:59:59Z");
+    row.put("plain", "2026-12-26T09:00:00");
+    row.put("date_only", "2026-12-26");
+    row.put("text", "모름");
+    row.put("note", "2026-12-26T00:00:00Z");
+    Map<String, String> types = new HashMap<>();
+    row.keySet().forEach(c -> types.put(c, "TIMESTAMP"));
+    types.put("note", "TEXT");
+
+    m.invoke(null, row, types);
+
+    java.time.LocalDateTime nine = java.time.LocalDateTime.of(2026, 12, 26, 9, 0);
+    assertThat(row)
+        .containsEntry("utc", nine)
+        .containsEntry("utc_millis", nine)
+        .containsEntry("offset", nine)
+        .containsEntry("space_offset", nine)
+        .containsEntry("lower_z", nine)
+        .containsEntry("utc_word", nine)
+        .containsEntry("no_end", "9999-12-31T23:59:59Z")
+        .containsEntry("date_only", "2026-12-26")
+        .containsEntry("plain", "2026-12-26T09:00:00")
+        .containsEntry("text", "모름")
+        .containsEntry("note", "2026-12-26T00:00:00Z");
+  }
+
   @Test
   void coerceRowValues_withInvalidNumber_swallowsNumberFormatException() throws Exception {
     Method m = AiClassifyExecutor.class.getDeclaredMethod("coerceRowValues", Map.class, Map.class);
@@ -1325,6 +1363,21 @@ class AiClassifyExecutorTest {
   void promptHash_미설정이면_현행_고정값과_같다() {
     assertThat(executor.buildPromptHash(FIXED_CONFIG, new AiClassifyTarget.UseChat()))
         .isEqualTo(LEGACY_PROMPT_HASH);
+  }
+
+  /** WD-2066: 옛 캐시의 시각에는 거짓 +00:00 이 붙어 있어, 시각을 돌려받는 단계만 새로 분류한다. */
+  @Test
+  void promptHash_시각_출력이_있으면_옛_캐시를_쓰지_않는다() {
+    List<OutputColumn> columns = List.of(new OutputColumn("seen_at", "TIMESTAMP"));
+    AiClassifyConfig config =
+        new AiClassifyConfig("Classify rows", columns, List.of("id", "text"), 20, "CONTINUE");
+    String legacy =
+        AiClassifyExecutor.sha256Prefix8(
+            "Classify rows" + objectMapper.writeValueAsString(columns));
+
+    assertThat(executor.buildPromptHash(config, new AiClassifyTarget.UseChat()))
+        .hasSize(8)
+        .isNotEqualTo(legacy);
   }
 
   @Test

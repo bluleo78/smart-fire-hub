@@ -192,7 +192,10 @@ class JsonResponseParserTest {
       value = {
         "2026-12-26T00:00:00Z | yyyy-MM-dd'T'HH:mm:ss'Z' | - | 2026-12-26T09:00:00",
         "2026-12-26T00:00:00Z | yyyy-MM-dd'T'HH:mm:ss'Z' | Asia/Seoul | 2026-12-26T00:00:00",
+        "2026-12-26T00:00:00.000Z | yyyy-MM-dd'T'HH:mm:ss'.000Z' | - | 2026-12-26T09:00:00",
+        "2026-12-26T00:00:00.000Z | yyyy-MM-dd'T'HH:mm:ss'.000Z' | Asia/Seoul | 2026-12-26T00:00:00",
         "2026-12-26 00:00:00 GMT | yyyy-MM-dd HH:mm:ss 'GMT' | - | 2026-12-26T09:00:00",
+        "2026-12-26 00:00:00 GMT | yyyy-MM-dd HH:mm:ss' GMT' | - | 2026-12-26T09:00:00",
         "2026-12-26T00:00:00+00:00 | yyyy-MM-dd'T'HH:mm:ss+00:00 | - | 2026-12-26T09:00:00",
         "2026-12-26T00:00:00Z | yyyy-MM-dd'T'HH:mm:ssX | - | 2026-12-26T09:00:00",
         "2026-12-26 00:00:00 GMT | yyyy-MM-dd HH:mm:ss zzz | - | 2026-12-26T09:00:00",

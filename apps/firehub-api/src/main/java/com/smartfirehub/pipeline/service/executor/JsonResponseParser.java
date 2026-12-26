@@ -279,10 +279,11 @@ public class JsonResponseParser {
 
   /**
    * 날짜 형식 끝에 글자로 적은 UTC 표기 — {@code 'Z'}·{@code 'GMT'}·{@code 'UTC'}·{@code +00:00}(+·숫자·콜론은 따옴표
-   * 없이도 글자다).
+   * 없이도 글자다). {@code '.000Z'} 처럼 같은 따옴표 안에 다른 글자가 앞에 있어도 된다. 실행기의 {@code _TRAILING_UTC_LITERAL} 과
+   * 같은 표기를 받는다.
    */
   private static final Pattern TRAILING_UTC_LITERAL =
-      Pattern.compile("(?:'\\s*(?:Z|GMT|UTC)'|'?\\+00:?00'?)\\s*$");
+      Pattern.compile("(?:'[^']*(?:Z|GMT|UTC)'|'?\\+00:?00'?)\\s*$");
 
   /**
    * 필드 매핑의 원본 시간대(없으면 null — 시간대 없는 값을 적힌 그대로 저장한다, WD-2066). 잘못된 시간대는 설정 오류로 알린다(WD-431).
