@@ -158,6 +158,27 @@ class DatasetColumnLimitTest extends IntegrationTestBase {
     assertThat(physicalUserColumnCount(table)).isEqualTo(LIMIT - 1);
   }
 
+  /** WD-2068 — columns: [] 와 생략 모두 400 + 한국어 문구. 남은 행·테이블이 없는지는 DatasetServiceTest 가 본다. */
+  @Test
+  void createDataset_withoutColumns_returns400() throws Exception {
+    String table = "wd2068_empty_" + unique;
+    String head = "{\"name\":\"WD2068 %s\",\"tableName\":\"%s\"".formatted(table, table);
+
+    for (String body : List.of(head + ",\"columns\":[]}", head + "}")) {
+      MvcResult r =
+          mockMvc
+              .perform(
+                  post(BASE)
+                      .header("Authorization", token())
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .content(body))
+              .andReturn();
+
+      assertStatus(r, 400);
+      assertThat(message(r)).isEqualTo("테이블 데이터셋은 필드를 1개 이상 정의해야 합니다.");
+    }
+  }
+
   // ── 헬퍼 ──────────────────────────────────────────────────────────────
 
   private static String col(String name) {

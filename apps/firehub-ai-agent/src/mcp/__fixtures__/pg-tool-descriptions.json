@@ -427,6 +427,7 @@
           ]
         },
         "columns": {
+          "minItems": 1,
           "type": "array",
           "items": {
             "type": "object",
@@ -471,7 +472,7 @@
             ],
             "additionalProperties": false
           },
-          "description": "컬럼 목록 (필수)"
+          "description": "컬럼 목록 (필수, 1개 이상)"
         }
       },
       "required": [

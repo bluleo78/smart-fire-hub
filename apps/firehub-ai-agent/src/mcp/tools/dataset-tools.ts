@@ -201,7 +201,10 @@ export function registerDatasetTools(
               description: z.string().optional().describe('컬럼 설명'),
             }),
           )
-          .describe('컬럼 목록 (필수)'),
+          // WD-2068: 이 도구는 항상 테이블을 만들고 서버가 필드 없는 테이블을 400 으로 거절하므로,
+          // 모델이 호출 전에 알 수 있게 스키마에도 하한 1을 둔다.
+          .min(1)
+          .describe('컬럼 목록 (필수, 1개 이상)'),
       },
       async (args: {
         name: string;
