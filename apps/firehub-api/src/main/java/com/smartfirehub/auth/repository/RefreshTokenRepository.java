@@ -100,15 +100,22 @@ public interface RefreshTokenRepository {
    */
   boolean revokeByTokenHash(String tokenHash);
 
+  /**
+   * 한 세션(패밀리)의 토큰을 모두 폐기한다. 이 메서드는 잠그지 않으므로, 호출자가 같은 트랜잭션에서 사용자 행을 먼저 잠가야 한다({@code
+   * UserRepository.lockActiveFlag} 또는 그 행의 UPDATE) — 잠그지 않으면 진행 중인 갱신이 아직 커밋하지 않은 새 토큰을 보지 못해 남긴다(WD-2092).
+   */
   void revokeByFamilyId(UUID familyId);
 
   /**
    * 사용자의 웹 평면 토큰만 모두 폐기한다(웹 로그아웃, WD-314). 같은 사람의 운영자 콘솔 세션(PLATFORM)은 남긴다 — 운영자 콘솔 로그아웃이 웹 세션을
-   * 건드리지 않는 것과 같은 원칙이다.
+   * 건드리지 않는 것과 같은 원칙이다. 호출자가 지킬 잠금은 {@link #revokeByFamilyId} 와 같다(WD-2092).
    */
   void revokeAllWebByUserId(Long userId);
 
-  /** 사용자의 모든 평면 토큰을 폐기한다(계정 비활성화·비밀번호 변경처럼 모든 세션을 끊어야 할 때). */
+  /**
+   * 사용자의 모든 평면 토큰을 폐기한다(계정 비활성화·비밀번호 변경처럼 모든 세션을 끊어야 할 때). 호출자가 지킬 잠금은 {@link
+   * #revokeByFamilyId} 와 같다(WD-2092).
+   */
   void revokeAllByUserId(Long userId);
 
   int deleteExpiredTokens();

@@ -577,6 +577,7 @@ public class UserService {
     // 임시 비밀번호(첫 로그인 강제 변경)를 바꾼 것인지 — 변경 전 표식으로 판단한다(updatePassword 가 표식을 끈다).
     UserResponse user = userRepository.findById(userId).orElseThrow(UserNotFoundException::new);
     boolean temporary = user.mustChangePassword();
+    // 순서 필수(WD-2092): 사용자 행 UPDATE 가 잠금을 잡은 뒤에 폐기해야, 겹친 갱신의 후속 토큰까지 폐기된다.
     userRepository.updatePassword(userId, passwordEncoder.encode(newPassword));
     refreshTokenRepository.revokeAllByUserId(userId);
     // 계정 탈취 뒤 비밀번호를 바꾼 시점을 추적할 수 있게 남긴다(WD-290). 테넌트는 요청의 현재 테넌트(GUC 기본값)다.

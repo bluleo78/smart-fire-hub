@@ -6,6 +6,7 @@ import com.smartfirehub.user.repository.mybatis.MyBatisUserRepository;
 import com.smartfirehub.user.repository.mybatis.UserMapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestInstance;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * UserRepositoryContractTest 를 MyBatis 구현 + Tibero 실서버로 실행한다(WD-706). 리포지토리는 런타임 계정 + DBMS_RLS
@@ -32,6 +33,12 @@ class TiberoMyBatisUserRepositoryContractTest extends UserRepositoryContractTest
   @Override
   protected UserRepository repository() {
     return repository;
+  }
+
+  /** 리포지토리 프록시와 같은 런타임 풀 트랜잭션 관리자를 쓴다(WD-2092) — PG 픽스처 템플릿으로는 Tibero 잠금이 유지되지 않는다. */
+  @Override
+  protected TransactionTemplate lockTransactionTemplate() {
+    return poc.tx();
   }
 
   @Override

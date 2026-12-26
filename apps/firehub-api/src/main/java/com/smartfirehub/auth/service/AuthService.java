@@ -285,6 +285,8 @@ public class AuthService {
 
   @Transactional
   public void logout(Long userId) {
+    // 진행 중인 갱신이 끝난 뒤에 폐기해 그 후속 토큰도 끊는다(WD-2092, 잠금 순서 user → refresh_token).
+    userRepository.lockActiveFlag(userId);
     // 웹 평면 토큰만 폐기한다(WD-314) — 사용자 단위 전체 폐기는 같은 사람의 운영자 콘솔 세션까지 끊었다.
     refreshTokenRepository.revokeAllWebByUserId(userId);
     // 로그아웃 감사 로그 (#60/#92)
@@ -324,7 +326,7 @@ public class AuthService {
     if (expectedUserId != null && !expectedUserId.equals(userId)) {
       return false;
     }
-    refreshTokenRepository.revokeByFamilyId(owner.familyId());
+    refreshTokenRotation.revokeFamily(owner);
 
     // 감사 로그용 사용자는 같은 행의 user_id 로 찾는다 — 토큰이 만료돼도 감사가 빠지지 않는다.
     auditLogout(userId, "로그아웃(이 기기 세션)");

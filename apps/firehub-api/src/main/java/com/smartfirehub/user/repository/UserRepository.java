@@ -141,6 +141,9 @@ public interface UserRepository {
    * <p>호출자 트랜잭션이 끝날 때까지 그 행을 잠가, 동시 계정 정지({@link #setActive})가 이 트랜잭션 뒤로 직렬화된다. 따라서 트랜잭션 안에서만
    * 의미 있다 — 자동 커밋이면 읽자마자 잠금이 풀린다.
    *
+   * <p>리프레시 토큰 갱신과 세션 폐기도 이 잠금으로 줄을 선다(WD-2092). 둘 다 이 행을 먼저 잠그고 {@code refresh_token} 을 만진다 —
+   * 순서를 뒤집으면 교착할 수 있다.
+   *
    * @return 행이 있으면 {@code is_active} 값, 없으면 empty
    */
   Optional<Boolean> lockActiveFlag(long id);

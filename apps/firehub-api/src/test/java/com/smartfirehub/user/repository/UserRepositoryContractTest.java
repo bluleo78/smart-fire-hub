@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 
+import com.smartfirehub.support.PausedTransactionRace;
 import com.smartfirehub.user.dto.UserResponse;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * UserRepository 계약 테스트 — 구현마다 하위 클래스로 실행한다(WD-706).
@@ -24,6 +26,14 @@ import org.springframework.dao.DuplicateKeyException;
 abstract class UserRepositoryContractTest extends AccessContractBase {
 
   protected abstract UserRepository repository();
+
+  /**
+   * 잠금 경합 시험이 트랜잭션을 여는 템플릿(WD-2092). 리포지토리와 같은 DataSource·트랜잭션 관리자여야 한다 — 다르면 잠금 문장이 트랜잭션에 참여하지
+   * 않아 곧바로 풀린다.
+   */
+  protected TransactionTemplate lockTransactionTemplate() {
+    return fixtureTransactionTemplate;
+  }
 
   private long tenantA;
   private long tenantB;
@@ -268,6 +278,40 @@ abstract class UserRepositoryContractTest extends AccessContractBase {
   @Test
   void lockActiveFlag_missingUser_isEmpty() {
     assertThat(login(() -> repository().lockActiveFlag(Long.MAX_VALUE - 7))).isEmpty();
+  }
+
+  /** 토큰 갱신과 세션 폐기는 이 행 잠금으로 줄을 선다(WD-2092) — 둘째 잠금은 첫 트랜잭션이 커밋할 때까지 기다려야 한다. */
+  @Test
+  void lockActiveFlag_makesSecondLockerWait() throws Exception {
+    long id = fx.createUser(prefix + "-lw", null);
+
+    var outcome =
+        PausedTransactionRace.run(
+            lockTransactionTemplate(),
+            null,
+            () -> repository().lockActiveFlag(id),
+            () -> lockTransactionTemplate().execute(s -> repository().lockActiveFlag(id)));
+
+    assertThat(outcome.secondBlocked()).isTrue();
+    assertThat(outcome.secondError()).isNull();
+    assertThat(outcome.secondResult()).isEqualTo(Optional.of(true));
+  }
+
+  /** 잠금을 쥔 동안에는 계정 비활성화(행 UPDATE)도 기다려야 한다(WD-2092). */
+  @Test
+  void lockActiveFlag_makesDeactivationWait() throws Exception {
+    long id = fx.createUser(prefix + "-dw", null);
+
+    var outcome =
+        PausedTransactionRace.run(
+            lockTransactionTemplate(),
+            null,
+            () -> repository().lockActiveFlag(id),
+            () -> repository().setActive(id, false));
+
+    assertThat(outcome.secondBlocked()).isTrue();
+    assertThat(outcome.secondError()).isNull();
+    assertThat(outcome.secondResult()).isEqualTo(1);
   }
 
   // ── 목록·검색·페이지 ───────────────────────────────────────

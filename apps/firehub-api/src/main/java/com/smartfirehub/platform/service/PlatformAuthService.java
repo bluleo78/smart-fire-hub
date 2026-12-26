@@ -232,8 +232,8 @@ public class PlatformAuthService {
   public void logout(String rawRefreshToken) {
     if (rawRefreshToken == null || rawRefreshToken.isBlank()) return;
     refreshTokenRepository
-        .findFamilyIdByTokenHash(RefreshTokenHasher.hash(rawRefreshToken))
-        .ifPresent(refreshTokenRepository::revokeByFamilyId);
+        .findOwnerByTokenHash(RefreshTokenHasher.hash(rawRefreshToken))
+        .ifPresent(refreshTokenRotation::revokeFamily);
   }
 
   /** 현재 운영자 정보와 보유 권한. */
