@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 
 import { type ChannelSetting, type ChannelType, getChannelSettings, getOAuthUrl } from '../../../api/channels';
 import { extractApiError } from '../../../lib/api-error';
+import { shouldRetryQuery } from '../../../lib/query-retry';
 import { isOAuthCompleted } from './oauthCompletion';
 
 /** 콜백 페이지가 결과를 알리는 BroadcastChannel 이름 — 서버 OAuthCallbackPage.BROADCAST_CHANNEL 과 같은 값 (WD-405) */
@@ -15,6 +16,8 @@ const WAIT_LIMIT_MS = 600_000;
 const CLOSE_GRACE_MS = 2_000;
 /** 창 닫힘 폴링 간격 */
 const CLOSE_POLL_MS = 200;
+/** 서버 읽기가 실패했을 때 다시 읽기까지의 대기 — TanStack Query 의 첫 재시도 대기와 같다 */
+const READ_RETRY_DELAY_MS = 1_000;
 
 /** 콜백 페이지가 보내는 결과 — connected(연결됨)·cancelled(동의 취소)·failed(제공자 오류) */
 interface OAuthResultMessage {
@@ -53,11 +56,21 @@ export function useOAuthConnect(setting: ChannelSetting) {
   /**
    * 이 채널의 설정을 서버에서 새로 읽는다. 캐시 조회(fetchQuery)를 쓰지 않는다 — 읽는 중에 다른 카드나 저장이 그 조회를 취소하면
    * TanStack Query 가 옛 값으로 끝내, 연결됐는데도 「아직」으로 안내할 수 있다. 읽고 나면 캐시도 무효화해 카드를 맞춘다.
+   * 캐시 조회가 해 주던 재시도도 직접 한다 — 전역 쿼리와 같은 규칙으로 한 번 더 읽어, 연결됐는데 잠깐의 실패로 「확인하지 못했습니다」를 띄우지 않는다.
+   * @param isCancelled 결과를 이미 받았거나 화면을 떠났는가 — 그러면 다시 읽지 않는다
    */
-  const readFresh = async () => {
+  const readFresh = async (isCancelled: () => boolean) => {
     try {
-      const { data } = await getChannelSettings();
-      return data.find((s) => s.channel === channel);
+      for (let failureCount = 0; ; failureCount++) {
+        try {
+          const { data } = await getChannelSettings();
+          return data.find((s) => s.channel === channel);
+        } catch (error) {
+          if (isCancelled() || !shouldRetryQuery(failureCount, error)) throw error;
+          await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAY_MS));
+          if (isCancelled()) throw error;
+        }
+      }
     } finally {
       void refreshSettings();
     }
@@ -94,7 +107,7 @@ export function useOAuthConnect(setting: ChannelSetting) {
       let completed = false;
       let message = pendingMessage;
       try {
-        completed = isOAuthCompleted(before, await readFresh());
+        completed = isOAuthCompleted(before, await readFresh(() => finished));
       } catch {
         message = `${channel} 연동 상태를 확인하지 못했습니다. 새로고침 후 확인해 주세요.`;
       }

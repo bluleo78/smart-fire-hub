@@ -1529,10 +1529,60 @@ describe('채널 설정 — OAuth 팝업 결과 안내 (WD-405·#665)', () => {
 
       fail = true;
       await closeAndCheck(popup);
+      await advance(1_500); // 한 번 다시 읽을 때까지의 1초
       await expectMessages(UNKNOWN);
 
       broadcastResult('KAKAO', 'connected');
       await expectMessages(DONE, UNKNOWN);
+    });
+
+    it('닫힘 뒤 읽기가 한 번 실패해도 다시 읽어 연결됐으면 완료를 알린다', async () => {
+      let settings: ChannelSetting[] = DISCONNECTED;
+      let failures = 0;
+      const { popup } = await startConnect(() => (failures > 0 ? (failures--, errorResponse(500, '서버 오류')) : settings));
+
+      settings = CONNECTED;
+      failures = 1;
+      await closeAndCheck(popup);
+      await waitFor(() => expect(failures).toBe(0)); // 첫 읽기는 실패했다
+      await advance(1_500);
+
+      await expectMessages(DONE);
+      expect(await screen.findByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+    });
+
+    it('다시 읽기를 기다리는 사이 결과가 오면 결과 안내 하나만 한다', async () => {
+      let failed = 0;
+      let fail = false;
+      const { popup } = await startConnect(() => (fail ? (failed++, errorResponse(500, '서버 오류')) : DISCONNECTED));
+
+      fail = true;
+      await closeAndCheck(popup);
+      await waitFor(() => expect(failed).toBe(1));
+      expect(messages()).toEqual([]);
+      broadcastResult('KAKAO', 'cancelled');
+      await expectMessages(CANCELLED);
+
+      await advance(3_000);
+      await expectStill(CANCELLED);
+    });
+
+    it('다시 읽기를 기다리는 사이 화면을 떠나면 더 읽지도 알리지도 않는다', async () => {
+      let failed = 0;
+      let fail = false;
+      const { popup, unmount } = await startConnect(() =>
+        fail ? (failed++, errorResponse(500, '서버 오류')) : DISCONNECTED,
+      );
+
+      fail = true;
+      await closeAndCheck(popup);
+      await waitFor(() => expect(failed).toBe(1));
+      await act(() => sleep(50)); // 실패 응답이 훅에 닿아 대기에 들어가게 한다
+      unmount();
+      await advance(3_000);
+
+      await expectStill();
+      expect(failed).toBe(1);
     });
 
     it('기다리는 중의 다른 채널 결과는 무시한다', async () => {
