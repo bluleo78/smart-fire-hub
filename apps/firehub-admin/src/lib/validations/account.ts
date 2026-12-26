@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { PASSWORD_MAX_BYTES_MESSAGE, PASSWORD_POLICY, withinPasswordMaxBytes } from '../temp-password';
+import { hasVisibleText } from '../text-rules';
 
 /**
  * 운영자 계정 생성 폼(WD-46). 경계는 서버 `CreatePlatformAccountRequest` 와 **같아야** 한다 —
@@ -15,7 +16,8 @@ export const createAccountSchema = z.object({
     .min(1, '이메일은 필수입니다')
     .max(50, '이메일은 50자 이하여야 합니다')
     .email('올바른 이메일 형식이 아닙니다'),
-  name: z.string().trim().min(1, '이름은 필수입니다').max(50, '이름은 50자 이하여야 합니다'),
+  // 보이는 글자가 없는 이름은 서버가 거절한다 (WD-2073)
+  name: z.string().trim().refine(hasVisibleText, '이름은 필수입니다').max(50, '이름은 50자 이하여야 합니다'),
   temporaryPassword: z
     .string()
     .min(8, '비밀번호는 8자 이상이어야 합니다')

@@ -670,6 +670,27 @@ describe('멤버 추가 — 이메일 존재 확인 (WD-751)', () => {
     expect(post.requests[1]).toEqual({ email: 'gone@acme.io', name: '다시 온 사람', temporaryPassword: password, roleIds: [] });
   });
 
+  it('숨겨진 이름 칸에 보이지 않는 글자만 남아 있었으면 빈 칸으로 보고 서버 오류를 붙인다(WD-2073)', async () => {
+    const post = capturePost('/users', () =>
+      errorResponse(400, {
+        status: 400,
+        error: 'Bad Request',
+        message: '새 계정은 이름과 임시 비밀번호가 필요합니다',
+        code: 'NEW_ACCOUNT_FIELDS_REQUIRED',
+        errors: { name: '이름은 필수입니다' },
+      }),
+    );
+    const v = await openAddMember({ handlers: [lookup(EXISTING), post.handler] });
+
+    // 존재 확인이 이름 칸을 숨기기 전에 U+200B 를 넣어 둔다
+    await v.user.type(v.name(), '\u200b');
+    await v.user.type(v.email(), 'gone@acme.io');
+    v.blur(v.email());
+    await v.user.click(await v.q.findByRole('button', { name: '기존 계정 추가' }));
+
+    await waitFor(() => expect(v.dialog.querySelector('#member-name-error')).toHaveTextContent('이름은 필수입니다'));
+  });
+
   it('제출 전 확인을 기다리는 사이 이메일을 바꾸면 추가하지 않는다', async () => {
     const gate = createGate();
     let lookupDone = false;

@@ -10,8 +10,8 @@
  *  - 한글 채움 문자 U+115F·U+1160·U+3164·U+FFA0, 점자 빈칸 U+2800 (Default_Ignorable 이지만 범주로는 못 잡는다)
  *  - \p{Cs} 홀로 쓰인 서로게이트(u 플래그에서 정상 쌍은 한 코드 포인트라 글자로 남는다),
  *    배정 안 된 무시 코드 포인트 U+2065·U+FFF0-FFF8
- *  - 14평면 무시 코드 포인트 블록 U+E0000-E0FFF(태그 문자 등) — 서버는 WD-1126 에서 같은 범위를 넣는 중이다. 그 전까지는 웹이 이 범위만 더 엄격하다
- *    (배정 안 된 무시 코드 포인트라 보이는 이름이 막히지 않는다)
+ *  - 14평면 무시 코드 포인트 블록 U+E0000-E0FFF(태그 문자 등) — 서버 TextRules 도 같은 범위다
+ * 같은 정규식의 사본이 apps/firehub-admin/src/lib/text-rules.ts 에 있다(WD-2073) — 바꾸면 함께 바꾼다.
  * 값 자체는 바꾸지 않는다 — 전송 직전의 trim 은 그대로 두고 「비었는지」 판정에만 쓴다.
  */
 export function hasVisibleText(value: string | null | undefined): boolean {

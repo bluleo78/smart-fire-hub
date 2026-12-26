@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { PASSWORD_MAX_BYTES_MESSAGE, PASSWORD_POLICY, withinPasswordMaxBytes } from '../temp-password';
+import { hasVisibleText } from '../text-rules';
 
 export const loginSchema = z.object({
   username: z.email("유효한 이메일 형식의 아이디를 입력하세요"),
@@ -21,7 +22,8 @@ export const signupSchema = z
     // 비밀번호 확인 필드: password와 일치해야 함 (refine에서 검증)
     confirmPassword: z.string().min(1, "비밀번호 확인을 입력하세요"),
     // 이름 필드: 1자 이상 50자 이하 — DB 컬럼(user.name VARCHAR(50))과 같은 상한 (WD-125)
-    name: z.string().min(1, "이름을 입력하세요").max(50, "이름은 50자 이하여야 합니다"),
+    // 폭 없는 문자만이면 서버가 거절하므로 「보이는 글자」로 필수를 판정한다(빈 문자열도 여기서 걸린다, WD-2073)
+    name: z.string().refine(hasVisibleText, "이름을 입력하세요").max(50, "이름은 50자 이하여야 합니다"),
     email: z.email("유효한 이메일을 입력하세요").optional().or(z.literal('')),
   })
   .refine((data) => data.password === data.confirmPassword, {

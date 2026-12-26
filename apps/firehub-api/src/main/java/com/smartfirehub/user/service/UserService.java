@@ -6,6 +6,7 @@ import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.notification.service.SseEmitterRegistry;
 import com.smartfirehub.role.dto.RoleResponse;
 import com.smartfirehub.role.exception.RoleNotFoundException;
@@ -475,12 +476,14 @@ public class UserService {
       Optional<UserResponse> account, Optional<TenantMembership> membership) {}
 
   /**
-   * 새 계정을 만들 때 이름·임시 비밀번호가 있는지 본다(WD-751). null 이거나 공백뿐이면 「없음」이다 — 공백 이름으로 계정이 생기지 않게. 빠진 칸마다 필드
-   * 오류를 {@code errors} 에 실어 웹이 검증 400 처럼 칸 아래에 보이게 한다(형식 규칙은 값이 있을 때 DTO 가 이미 봤다).
+   * 새 계정을 만들 때 이름·임시 비밀번호가 있는지 본다(WD-751). 이름은 null 이거나 보이는 글자가 없으면(WD-2073), 비밀번호는 null 이거나 공백뿐이면
+   * 「없음」이다 — 빈 이름으로 계정이 생기지 않게. 빠진 칸마다 필드 오류를 {@code errors} 에 실어 웹이 검증 400 처럼 칸 아래에 보이게 한다(형식 규칙은
+   * 값이 있을 때 DTO 가 이미 봤다).
    */
   private static void requireNewAccountFields(AddMemberRequest request) {
     Map<String, String> missing = new LinkedHashMap<>();
-    if (request.name() == null || request.name().isBlank()) {
+    // 폭 없는 문자만인 이름도 「없음」으로 본다 — 가입·프로필과 같은 TextRules 판정 (WD-2073)
+    if (!TextRules.hasText(request.name())) {
       missing.put("name", "이름은 필수입니다");
     }
     if (request.temporaryPassword() == null || request.temporaryPassword().isBlank()) {

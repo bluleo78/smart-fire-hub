@@ -1,6 +1,7 @@
 package com.smartfirehub.platform.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.user.dto.PasswordMaxBytes;
 import com.smartfirehub.user.dto.PasswordRules;
 import jakarta.validation.constraints.AssertTrue;
@@ -69,11 +70,11 @@ public record PlatformAddMemberRequest(
     return byUserId() || hasText(email);
   }
 
-  /** 새 계정/이메일 경로면 이름 필수. */
+  /** 새 계정/이메일 경로면 이름 필수 — 보이는 글자가 없는 이름은 가입과 같은 TextRules 판정으로 「없음」이다(WD-2073). */
   @JsonIgnore
   @AssertTrue(message = "이름은 필수입니다")
   public boolean isNameRequired() {
-    return byUserId() || hasText(name);
+    return byUserId() || TextRules.hasText(name);
   }
 
   /** 새 계정/이메일 경로면 임시 비밀번호 필수. */

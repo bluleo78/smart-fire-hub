@@ -31,6 +31,7 @@ import { useAuth } from '../../../hooks/useAuth';
 import { useSubmitGuard } from '../../../hooks/useSubmitGuard';
 import { applyFieldErrors, extractApiError } from '../../../lib/api-error';
 import { generateTemporaryPassword, PASSWORD_HELP_TEXT, PASSWORD_MAX_BYTES } from '../../../lib/temp-password';
+import { hasVisibleText } from '../../../lib/text-rules';
 import type { AddMemberFormData } from '../../../lib/validations/user';
 import { addExistingMemberSchema, addMemberSchema } from '../../../lib/validations/user';
 import type { ErrorResponse } from '../../../types/auth';
@@ -282,7 +283,11 @@ export function AddMemberDialog({ canAssignRoles, canReadRoles }: { canAssignRol
     if (hidesAccountFields || !pendingErrors) return;
     pendingFieldErrorsRef.current = null;
     const blankFields = (['name', 'temporaryPassword'] as const).filter(
-      (field) => pendingErrors[field] && form.getValues(field).trim() === '',
+      (field) => {
+        const value = form.getValues(field);
+        // 이름은 스키마와 같은 「보이는 글자」 기준(WD-2073), 비밀번호는 공백 기준.
+        return pendingErrors[field] && (field === 'name' ? !hasVisibleText(value) : value.trim() === '');
+      },
     );
     blankFields.forEach((field, index) =>
       setError(field, { message: pendingErrors[field] }, { shouldFocus: index === 0 }),
