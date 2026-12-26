@@ -679,6 +679,33 @@ class RoleGrantScopeTest extends IntegrationTestBase {
     assertThat(clearanceLevelOf(inScopeRole)).isEqualTo(open);
   }
 
+  /**
+   * WD-2111 — JSON 필드 expectedSecurityLevelId 가 바인딩되어 낡은 기준값이면 409 EDIT_CONFLICT. 필드 이름이 어긋나면 비교가
+   * 조용히 꺼지므로 HTTP 로 확인한다. 문구에는 등급 이름을 넣지 않는다.
+   */
+  @Test
+  void clearance_staleExpectedLevel_returns409EditConflict() throws Exception {
+    long internal = levelIdOf("내부");
+    Map<String, Object> body =
+        Map.of(
+            "securityLevelId",
+            levelIdOf("공개"),
+            "expectedSecurityLevelId",
+            levelIdOf("민감")); // 대상 역할의 지금 등급(내부)이 아닌 값
+
+    mockMvc
+        .perform(
+            put("/api/v1/roles/" + inScopeRole + "/clearance")
+                .header("Authorization", token(writer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(body)))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"))
+        .andExpect(jsonPath("$.message").value("그사이 이 역할의 열람 등급이 바뀌었습니다. 지금 등급을 확인한 뒤 다시 저장하세요."));
+
+    assertThat(clearanceLevelOf(inScopeRole)).isEqualTo(internal);
+  }
+
   /** 자기가 열람할 수 없는 기밀 데이터셋 허용 목록에 붙은 역할의 열람 등급도 바꿀 수 없다(권한 변경과 같은 허용 목록 검사). */
   @Test
   void writer_cannotChangeClearanceOfRoleOnAllowlistTheyCannotView() throws Exception {

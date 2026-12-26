@@ -224,6 +224,12 @@
     UPDATE role SET max_security_level_id = #{levelId} WHERE id = #{roleId}
   </update>
 
+  <!-- WD-2111: 비교와 저장을 한 문장으로 — 그사이 등급이 바뀌었으면 0행. -->
+  <update id="updateRoleMaxLevelIfCurrent">
+    UPDATE role SET max_security_level_id = #{levelId}
+     WHERE id = #{roleId} AND max_security_level_id = #{expectedLevelId}
+  </update>
+
   <!-- WD-1484: 임시(TEMP) 데이터셋은 뺀다 — 목록 숨김(WD-754)·홈 통계(WD-1482)와 같은 기준. 이 수는 역할 열람 등급 미리보기의 「잃는 데이터셋」으로 보인다. origin_type 은 NOT NULL. -->
   <select id="countVisibleDatasets" resultType="_long">
     SELECT COUNT(*) FROM dataset d
