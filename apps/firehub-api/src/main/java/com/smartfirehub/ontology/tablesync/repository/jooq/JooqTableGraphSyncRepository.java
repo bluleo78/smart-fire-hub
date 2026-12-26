@@ -106,6 +106,12 @@ class JooqTableGraphSyncRepository implements TableGraphSyncRepository {
     return true;
   }
 
+  @Override
+  public boolean lockAndCheckRunning(long datasetId) {
+    Locked row = lockRow(datasetId);
+    return row != null && RUNNING.equals(row.status());
+  }
+
   private boolean rowExists(long datasetId) {
     return dsl.fetchExists(
         dsl.selectOne().from(TABLE_GRAPH_SYNC).where(TABLE_GRAPH_SYNC.DATASET_ID.eq(datasetId)));

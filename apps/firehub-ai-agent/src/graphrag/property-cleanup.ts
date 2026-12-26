@@ -6,7 +6,9 @@ import { WriteTargetGoneError, writeGraph } from './graph-write.js';
 import { readNamedMergeRedirects, redirectKey } from './merge-redirects.js';
 import { getSession } from './neo4j-client.js';
 import { isImpossibleDate } from './property-normalizer.js';
-import { PROPERTY_SOURCES_KEY, chunkSourcePrefix, parsePropertySource, sameValue, sourceProperty } from './property-sources.js';
+import {
+  PROPERTY_SOURCES_KEY, chunkSourcePrefix, parsePropertySource, sameValue, sourceProperty, tableSourcePrefix,
+} from './property-sources.js';
 import { userProps } from './reserved-node-keys.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 
@@ -49,7 +51,7 @@ const PRUNE_BATCH = 1000;
 
 // 먼저 써서 노드 쓰기 락을 잡고 그 뒤의 값을 읽는다 — 읽고 나서 잠그면 그 사이 다른 적재가 더한 출처를 못 보고 값을 지운다.
 // key 를 정렬해 보내 동시에 도는 정리끼리 락 순서가 같게 한다.
-const LOCK_AND_READ =
+export const LOCK_AND_READ =
   'UNWIND $keys AS key '
   + 'MATCH (n:Entity {key: key}) WHERE n.ontologyId = $ontologyId '
   + 'SET n._writeLock = true REMOVE n._writeLock '
@@ -161,6 +163,40 @@ export async function removeUnreadProperties(
 }
 
 /**
+ * 접두가 prefix 인 출처 항목 중 drop 이 참인 것을 이 온톨로지의 모든 노드에서 빼고, 출처가 없어진 속성을 지운다.
+ * 후보는 락 없이 찾고, 실제 판단은 pruneProperties 가 잠근 뒤의 값으로 다시 한다.
+ */
+async function pruneSourceEntries(
+  ontologyId: VerifiedOntologyId, prefix: string, drop: (entry: string) => boolean,
+): Promise<number> {
+  const session = getSession();
+  let keys: string[];
+  try {
+    const found = await session.run(
+      'MATCH (n:Entity) WHERE n.ontologyId = $ontologyId '
+        + `AND any(x IN ${safeStringListCypher('n', PROPERTY_SOURCES_KEY)} WHERE x STARTS WITH $prefix) `
+        + `RETURN n.key AS key, n.${PROPERTY_SOURCES_KEY} AS sources`,
+      { ontologyId: ontologyIdParam(ontologyId), prefix },
+    );
+    keys = found.records.filter((r) => toStringList(r.get('sources')).some(drop)).map((r) => r.get('key'));
+  } finally {
+    await session.close();
+  }
+  return pruneProperties(ontologyId, keys, () => ({ dropSources: drop, dropProperties: [] }));
+}
+
+/**
+ * 삭제한 표 데이터셋의 값(WD-2041): 이 데이터셋의 표 출처 항목을 모두 뺀다 — 다른 출처와 함께 쓰는 노드에
+ * 지운 표만 말한 값이 남으면, 열람이 다시 열린 뒤 지운 데이터의 값이 보인다. 정정한 속성은 pruneProperties 가 지킨다.
+ */
+export async function removeTableSourcedProperties(
+  ontologyId: VerifiedOntologyId, datasetId: number,
+): Promise<number> {
+  const prefix = tableSourcePrefix(datasetId);
+  return pruneSourceEntries(ontologyId, prefix, (entry) => entry.startsWith(prefix));
+}
+
+/**
  * 빠진 값: 이 온톨로지의 모든 노드에서, 이 데이터셋의 지금 묶음에 없는 묶음의 출처 항목을 뺀다.
  * 문서가 그대로인지(묶음 목록을 믿어도 되는지)는 부르는 쪽이 확인한다.
  */
@@ -172,19 +208,5 @@ export async function removeVanishedProperties(
     const source = parsePropertySource(entry);
     return source?.kind === 'c' && source.datasetId === datasetId && !current.has(source.chunkId!);
   };
-  // 후보는 락 없이 찾고, 실제 판단은 pruneProperties 가 잠근 뒤의 값으로 다시 한다.
-  const session = getSession();
-  let keys: string[];
-  try {
-    const found = await session.run(
-      'MATCH (n:Entity) WHERE n.ontologyId = $ontologyId '
-        + `AND any(x IN ${safeStringListCypher('n', PROPERTY_SOURCES_KEY)} WHERE x STARTS WITH $prefix) `
-        + `RETURN n.key AS key, n.${PROPERTY_SOURCES_KEY} AS sources`,
-      { ontologyId: ontologyIdParam(ontologyId), prefix: `c:${datasetId}:` },
-    );
-    keys = found.records.filter((r) => toStringList(r.get('sources')).some(vanished)).map((r) => r.get('key'));
-  } finally {
-    await session.close();
-  }
-  return pruneProperties(ontologyId, keys, () => ({ dropSources: vanished, dropProperties: [] }));
+  return pruneSourceEntries(ontologyId, `c:${datasetId}:`, vanished);
 }

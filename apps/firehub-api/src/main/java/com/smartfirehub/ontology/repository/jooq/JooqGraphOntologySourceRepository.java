@@ -8,14 +8,20 @@ import static org.jooq.impl.DSL.selectOne;
 import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
+import com.smartfirehub.ontology.repository.GraphCleanupTarget;
 import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.repository.jooq.JooqDatasetVisibility;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
+import org.jooq.Record2;
 import org.jooq.Table;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +49,10 @@ public class JooqGraphOntologySourceRepository implements GraphOntologySourceRep
       field(name("graph_ontology_source", "ontology_id"), Long.class);
   private static final Field<Long> GOS_DATASET_ID =
       field(name("graph_ontology_source", "dataset_id"), Long.class);
+  private static final Field<OffsetDateTime> GOS_CLEANUP_DUE_AT =
+      field(name("graph_ontology_source", "cleanup_due_at"), OffsetDateTime.class);
+  private static final Field<Integer> GOS_CLEANUP_ATTEMPTS =
+      field(name("graph_ontology_source", "cleanup_attempts"), Integer.class);
 
   /**
    * (온톨로지, 데이터셋) 출처를 남긴다. 이미 있으면 아무것도 하지 않는다(멱등). tenant_id 는 컬럼 DEFAULT(GUC)가 채운다. 호출자(연결·매핑 저장)의
@@ -139,5 +149,80 @@ public class JooqGraphOntologySourceRepository implements GraphOntologySourceRep
             tenantId,
             ids)
         .getValues(0, Long.class);
+  }
+
+  @Override
+  public int requestCleanup(long datasetId, Instant dueAt) {
+    return dsl.update(GOS)
+        .set(GOS_CLEANUP_DUE_AT, utc(dueAt))
+        .set(GOS_CLEANUP_ATTEMPTS, 0)
+        .where(GOS_DATASET_ID.eq(datasetId))
+        .execute();
+  }
+
+  @Override
+  public Optional<GraphCleanupTarget> claimDueCleanup(Instant now) {
+    // 한 데이터셋의 행들을 두 서버가 나눠 쥐면 서로의 행을 고치다 교착한다. 그래서 "예정 있는 행 중 ontology_id 가 가장 작은 것"
+    // 하나만 후보로 잠근다. 예정 있는 행으로 좁혀 보는 이유: 늦게 끼어든 예정 없는 행이 그 데이터셋을 영영 가리지 않게.
+    Table<?> smaller = GOS.as("smaller");
+    Record2<Long, Integer> head =
+        dsl.select(GOS_DATASET_ID, GOS_CLEANUP_ATTEMPTS)
+            .from(GOS)
+            .where(GOS_CLEANUP_DUE_AT.le(utc(now)))
+            .andNotExists(
+                selectOne()
+                    .from(smaller)
+                    .where(field(name("smaller", "dataset_id"), Long.class).eq(GOS_DATASET_ID))
+                    .and(field(name("smaller", "ontology_id"), Long.class).lt(GOS_ONTOLOGY_ID))
+                    .and(field(name("smaller", "cleanup_due_at")).isNotNull()))
+            .orderBy(GOS_CLEANUP_DUE_AT, GOS_DATASET_ID)
+            .limit(1)
+            .forUpdate()
+            .skipLocked()
+            .fetchOne();
+    if (head == null) {
+      return Optional.empty();
+    }
+    long datasetId = head.value1();
+    int attempts = head.value2() + 1;
+    Condition scheduled = GOS_DATASET_ID.eq(datasetId).and(GOS_CLEANUP_DUE_AT.isNotNull());
+    dsl.update(GOS)
+        .set(GOS_CLEANUP_ATTEMPTS, attempts)
+        .set(
+            GOS_CLEANUP_DUE_AT,
+            utc(now.plus(GraphOntologySourceRepository.cleanupBackoff(attempts))))
+        .where(scheduled)
+        .execute();
+    List<Long> ontologyIds =
+        dsl.select(GOS_ONTOLOGY_ID)
+            .from(GOS)
+            .where(scheduled)
+            .orderBy(GOS_ONTOLOGY_ID)
+            .fetch(GOS_ONTOLOGY_ID);
+    // 정리 예정은 데이터셋을 지울 때만 적히므로, 예정 있는 다른 데이터셋은 모두 이미 지운 것이다.
+    List<Long> otherDeletedDatasetIds =
+        dsl.selectDistinct(GOS_DATASET_ID)
+            .from(GOS)
+            .where(GOS_ONTOLOGY_ID.in(ontologyIds))
+            .and(GOS_DATASET_ID.ne(datasetId))
+            .and(GOS_CLEANUP_DUE_AT.isNotNull())
+            .orderBy(GOS_DATASET_ID)
+            .fetch(GOS_DATASET_ID);
+    return Optional.of(new GraphCleanupTarget(datasetId, ontologyIds, otherDeletedDatasetIds));
+  }
+
+  @Override
+  public boolean removeCleaned(long datasetId, long ontologyId) {
+    return dsl.deleteFrom(GOS)
+            .where(GOS_DATASET_ID.eq(datasetId))
+            .and(GOS_ONTOLOGY_ID.eq(ontologyId))
+            .and(GOS_CLEANUP_DUE_AT.isNotNull())
+            .execute()
+        > 0;
+  }
+
+  /** DB 의 timestamptz 에 넘길 UTC 시각. */
+  private static OffsetDateTime utc(Instant instant) {
+    return instant.atOffset(ZoneOffset.UTC);
   }
 }

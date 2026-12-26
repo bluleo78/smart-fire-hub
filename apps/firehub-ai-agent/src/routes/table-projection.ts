@@ -1,11 +1,10 @@
 // 표 자동 반영 투영 실행 끝점(WD-1833) — firehub-api 워커 전용. 사용자 없이 내부 토큰 + 테넌트 헤더로 부른다.
 // POST 시작 → POST :runId/next 로 답하며 몰고 감 → DELETE 로 버림. 실행 동작은 graphrag/table-projection-run.ts.
-import { Router, type Request, type Response, type NextFunction } from 'express';
+import { Router, type Response, type NextFunction } from 'express';
 import { z } from 'zod/v4';
 import { internalAuth } from '../middleware/auth.js';
 import { authedJsonBody, TABLE_PROJECTION_BODY_LIMIT } from '../http/json-body.js';
-import { ON_BEHALF_OF_TENANT_HEADER } from '../constants.js';
-import { isValidTenantId } from '../agent/tenant-paths.js';
+import { parseBody, requireTenant } from '../http/tenant-request.js';
 import { SystemOntologyRejectedError } from '../graphrag/ontology-source.js';
 import {
   AnswerMismatchError, RunNotFoundError, tableProjectionRuns, type ProjectionAnswer, type ProjectionInput,
@@ -53,25 +52,6 @@ const nextSchema = z.object({
     z.object({ kind: z.literal('ontology'), ontology: ontologySchema }),
   ]).optional(),
 });
-
-/** 테넌트 헤더가 없거나 성립하지 않으면 400. 실행은 테넌트 안에서만 보인다. */
-function requireTenant(req: Request, res: Response, next: NextFunction): void {
-  const tenantId = Number(req.headers[ON_BEHALF_OF_TENANT_HEADER.toLowerCase()]);
-  if (!isValidTenantId(tenantId)) {
-    res.status(400).json({ error: `${ON_BEHALF_OF_TENANT_HEADER} 헤더가 필요합니다.` });
-    return;
-  }
-  res.locals.tenantId = tenantId;
-  next();
-}
-
-/** 본문 검증 — 실패하면 400 을 보내고 undefined. */
-function parseBody<T>(schema: z.ZodType<T>, req: Request, res: Response): T | undefined {
-  const parsed = schema.safeParse(req.body ?? {});
-  if (parsed.success) return parsed.data;
-  res.status(400).json({ error: '요청 본문이 올바르지 않습니다.', details: z.prettifyError(parsed.error) });
-  return undefined;
-}
 
 /** 실행의 거절을 상태 코드로 바꾼다. 그 밖의 오류는 최종 에러 핸들러(500)로 넘긴다. */
 function respondError(res: Response, next: NextFunction, err: unknown): void {

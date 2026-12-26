@@ -1,7 +1,10 @@
 package com.smartfirehub.ontology.repository;
 
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 지식그래프 출처(graph_ontology_source, V135) 저장·판정 쿼리. OntologyRepository 와 같은 plain-SQL DSL(codegen
@@ -56,4 +59,32 @@ public interface GraphOntologySourceRepository {
    * <p>RLS 와 별개로 {@code tenant_id} 를 명시한다(소유자 커넥션에서 불려도 남의 테넌트 이력을 섞지 않게).
    */
   List<Long> findDatasetsWithGraphHistory(long tenantId, List<Long> datasetIds);
+
+  /**
+   * 이 데이터셋의 출처 행 전부에 그래프 정리 예정 시각을 적는다(WD-2041). 시도 횟수는 0 에서 시작한다. 호출자(데이터셋 삭제)의 트랜잭션에 합류하므로 삭제가
+   * 롤백되면 예정도 함께 사라진다.
+   *
+   * @return 예정을 적은 행 수(그래프 출처가 없으면 0)
+   */
+  int requestCleanup(long datasetId, Instant dueAt);
+
+  /**
+   * 정리할 때가 된(예정 시각 &lt;= now) 데이터셋 하나를 집는다. 집으면서 시도 횟수를 올리고 예정을 {@link #cleanupBackoff} 만큼 뒤로 미룬다 —
+   * 처리 중이거나 실패해도 그때까지는 다시 집히지 않고, 워커가 죽어도 그 뒤에 다시 집힌다. 다른 서버가 쥔 것은 건너뛴다.
+   */
+  Optional<GraphCleanupTarget> claimDueCleanup(Instant now);
+
+  /**
+   * 그래프 정리가 확인된 (온톨로지, 데이터셋) 출처 행을 지운다. 지우면 그 삭제된 데이터셋 때문에 막혔던 열람이 열린다. 정리 예정이 적힌 행만 지운다 — 예정 없는
+   * 출처는 남겨야 한다.
+   *
+   * @return 지웠으면 true
+   */
+  boolean removeCleaned(long datasetId, long ontologyId);
+
+  /** 정리 시도 {@code attempts}(1부터)번째 뒤의 물러남 — 1분부터 배로 늘고 1시간에서 멈춘다. */
+  static Duration cleanupBackoff(int attempts) {
+    // 2^6 분은 이미 1시간을 넘으므로 지수를 6 에서 묶어 큰 횟수의 넘침을 막는다.
+    return Duration.ofMinutes(Math.min(60, 1L << Math.min(Math.max(attempts - 1, 0), 6)));
+  }
 }

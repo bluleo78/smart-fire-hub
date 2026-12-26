@@ -165,6 +165,12 @@ public class MyBatisTableGraphSyncRepository implements TableGraphSyncRepository
   }
 
   @Override
+  public boolean lockAndCheckRunning(long datasetId) {
+    TableGraphSyncMapper.LockedRow row = mapper.lockRow(datasetId);
+    return row != null && "RUNNING".equals(row.status());
+  }
+
+  @Override
   public boolean retry(long datasetId, Instant now) {
     if (!hasActiveMapping(datasetId)) return false;
     TableGraphSyncMapper.LockedRow row = mapper.lockRow(datasetId);

@@ -20,6 +20,9 @@ import org.springframework.stereotype.Component;
  *
  * <p>ANY 줄은 크기를 가리지 않고, SMALL 줄은 작은 표만 집는다 — 큰 표가 ANY 줄을 붙잡아도 작은 표는 계속 반영된다. 타입 편집 워커({@code
  * GraphSyncJobWorker})와 스레드가 따로다. {@code @Transactional} 을 붙이지 않는다(HTTP 를 트랜잭션 밖에서 부른다).
+ *
+ * <p>SMALL 줄은 삭제한 표 데이터셋의 그래프 정리({@link DeletedDatasetGraphCleaner}, WD-2041)도 테넌트마다 한 건씩 맡는다 — 큰
+ * 표를 도는 ANY 줄에 정리가 밀리지 않게.
  */
 @Component
 public class TableGraphSyncWorker implements SmartLifecycle {
@@ -36,6 +39,7 @@ public class TableGraphSyncWorker implements SmartLifecycle {
 
   private final TableGraphSyncRepository repository;
   private final TableGraphSyncProcessor processor;
+  private final DeletedDatasetGraphCleaner cleaner;
   private final TenantScopedRunner tenantRunner;
   private final boolean enabled;
   private final long pollIntervalMs;
@@ -48,6 +52,7 @@ public class TableGraphSyncWorker implements SmartLifecycle {
   public TableGraphSyncWorker(
       TableGraphSyncRepository repository,
       TableGraphSyncProcessor processor,
+      DeletedDatasetGraphCleaner cleaner,
       TenantScopedRunner tenantRunner,
       @Value("${firehub.table-graph-sync.enabled:true}") boolean enabled,
       @Value("${firehub.table-graph-sync.poll-interval-ms:10000}") long pollIntervalMs,
@@ -55,6 +60,7 @@ public class TableGraphSyncWorker implements SmartLifecycle {
       @Value("${firehub.table-graph-sync.lease-seconds:180}") long leaseSeconds) {
     this.repository = repository;
     this.processor = processor;
+    this.cleaner = cleaner;
     this.tenantRunner = tenantRunner;
     this.enabled = enabled;
     this.pollIntervalMs = pollIntervalMs;
@@ -119,7 +125,7 @@ public class TableGraphSyncWorker implements SmartLifecycle {
   }
 
   /**
-   * 활성 테넌트를 한 바퀴 돈다 — 테넌트마다 끊긴 임대를 회수하고 때가 된 한 건을 집어 처리한다.
+   * 활성 테넌트를 한 바퀴 돈다 — 테넌트마다 끊긴 임대를 회수하고 때가 된 한 건을 집어 처리한다. SMALL 줄은 이어서 그래프 정리 한 건을 처리한다.
    *
    * @return 하나라도 처리했으면 true
    */
@@ -139,6 +145,10 @@ public class TableGraphSyncWorker implements SmartLifecycle {
                     worked.set(true);
                     processor.process(job, tenantId, lane);
                   });
+          // 반영하는 동안 종료가 시작됐으면 정리를 새로 집지 않는다.
+          if (lane == Lane.SMALL && !processor.isStopping() && cleaner.cleanOne(tenantId)) {
+            worked.set(true);
+          }
         });
     return worked.get();
   }

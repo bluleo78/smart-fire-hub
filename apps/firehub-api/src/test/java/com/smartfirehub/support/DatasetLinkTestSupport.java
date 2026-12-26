@@ -5,6 +5,7 @@ import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.dataset.dto.CreateDatasetRequest;
+import com.smartfirehub.dataset.dto.DatasetColumnRequest;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.user.dto.UserResponse;
 import java.util.Collection;
@@ -39,6 +40,24 @@ public final class DatasetLinkTestSupport {
         .createDataset(
             new CreateDatasetRequest(
                 name, tableName, null, null, "DOCUMENT", "SOURCE", List.of(), null),
+            userId)
+        .id();
+  }
+
+  /** TEXT 열 하나짜리 표 데이터셋을 서비스로 만든다 — 이름과 테이블 이름은 prefix 에 시각을 붙여 겹치지 않게 한다. */
+  public static long createTableDataset(DatasetService datasetService, String prefix, long userId) {
+    String table = prefix + "_" + System.nanoTime();
+    return datasetService
+        .createDataset(
+            new CreateDatasetRequest(
+                table,
+                table,
+                null,
+                null,
+                "TABLE",
+                "SOURCE",
+                List.of(new DatasetColumnRequest("name", "name", "TEXT", null, true, false, null)),
+                null),
             userId)
         .id();
   }

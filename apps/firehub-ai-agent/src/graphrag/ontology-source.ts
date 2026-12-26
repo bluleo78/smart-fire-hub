@@ -60,7 +60,7 @@ export async function resolveOntologyById(
   const ontology = deserializeOntology(
     await (opts ? apiClient.getOntologyById(ontologyId, opts) : apiClient.getOntologyById(ontologyId)));
   // 위 왕복이 RLS 경계다 — 남의 온톨로지면 여기까지 오지 못하고 예외가 난다.
-  // 브랜드는 이 파일에서만 만든다(여기와 아래 previousOntologyIds·ontologyFromSystemRun) — 그래프를 만지는 함수들은 이 경로를 거칠 수밖에 없다
+  // 브랜드는 이 파일에서만 만든다(여기와 아래 previousOntologyIds·ontologyIdsFromSystem·ontologyFromSystemRun) — 그래프를 만지는 함수들은 이 경로를 거칠 수밖에 없다
   // (근거는 verified-ontology-id.ts — 크로스테넌트 논거의 정본).
   return { ontology, ontologyId: ontologyId as VerifiedOntologyId };
 }
@@ -74,6 +74,15 @@ export function previousOntologyIds(
   ids: readonly number[] | undefined, current: VerifiedOntologyId,
 ): VerifiedOntologyId[] {
   return [...new Set(ids ?? [])].filter((id) => id !== current).map((id) => id as VerifiedOntologyId);
+}
+
+/**
+ * 삭제한 표 데이터셋을 정리할 온톨로지(WD-2041). 데이터셋과 연결 행이 이미 지워져 ai-agent 가 되읽을 것이 없다.
+ * 테넌트 경계는 previousOntologyIds 와 같다 — api 워커가 RLS 로 읽은 출처 목록(graph_ontology_source)만 넣는다.
+ * 내부 토큰 끝점(/agent/graph/dataset-cleanups)만 부른다. 같은 id 는 한 번만 남긴다.
+ */
+export function ontologyIdsFromSystem(ids: readonly number[]): VerifiedOntologyId[] {
+  return [...new Set(ids)].map((id) => id as VerifiedOntologyId);
 }
 
 /** 자동 반영 실행이 받은 온톨로지 문서를 쓸 수 없는 상태 — 끝점이 400 으로 돌린다(WD-1833). */

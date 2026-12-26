@@ -187,18 +187,21 @@ export function failureMessage(err: unknown): string {
 
 /**
  * 로그에 남길 원인 — 오류 메시지에는 행 값이 섞일 수 있어(예: Neo4j 제약 위반) 싣지 않고, 종류·오류 코드·HTTP 상태·호출 위치만 남긴다.
+ * 감싼 오류(예: PropertyPruneError)는 안쪽 cause 도 같은 방식으로 잇는다 — 바깥만 남기면 Neo4j 오류 코드를 알 수 없다. depth 는 순환을 끊는다.
  */
-function causeForLog(err: unknown): string {
+export function causeForLog(err: unknown, depth = 0): string {
   if (!(err instanceof Error)) return typeof err;
   const { code, status } = err as { code?: unknown; status?: unknown };
   const frames = (err.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line));
   return [
     `${err.constructor.name}${code ? ` code=${String(code)}` : ''}${status ? ` status=${String(status)}` : ''}`,
     ...frames,
+    ...(err.cause !== undefined && depth < 3 ? [`cause: ${causeForLog(err.cause, depth + 1)}`] : []),
   ].join('\n');
 }
 
-const datasetKey = (tenantId: number, datasetId: number): string => `${tenantId}:${datasetId}`;
+/** 메모리에서 데이터셋을 가리키는 키 — 데이터셋 번호만으로는 테넌트가 섞인다. */
+export const datasetKey = (tenantId: number, datasetId: number): string => `${tenantId}:${datasetId}`;
 
 /** 메모리의 실행 목록. 같은 (테넌트, 데이터셋)의 실행은 한 번에 하나만 돈다. */
 export class TableProjectionRuns {

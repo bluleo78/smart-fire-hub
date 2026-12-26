@@ -6,12 +6,14 @@
 // 지식 모델에서 이름을 바꾸거나 뺀 속성(타입의 온톨로지 속성도 예약 속성도 아닌 이름)도 같은 조건에서 지운다.
 // 연결을 바꾸기 전 온톨로지(WD-1880)는 「쓴 것 없음」으로 같은 두 함수를 부른다.
 // 언제 정리해도 되는지(두 번 읽어 같은지 등)는 호출부가 판단한다.
-import neo4j from 'neo4j-driver';
+import neo4j, { type ManagedTransaction } from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { writeGraph } from './graph-write.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { safeStringListCypher } from './aliases-cypher.js';
+import { LOCK_AND_READ } from './property-cleanup.js';
 import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
+import { isUndecidable } from './undecidable-nodes.js';
 import type { WrittenEdge } from './relation-reconcile.js';
 
 /** 이번 투영이 쓴 것 — 노드 key 와 edgeIdsOf 가 만든 간선 이름. */
@@ -37,11 +39,13 @@ export interface StaleItems { nodes: StaleNode[]; edges: StaleEdge[]; properties
  * 다른 출처의 관계가 붙어 있어 그대로 둔 노드 수(사라진 행의 노드가 남았음을 알려야 한다).
  * mergeSkipped 는 찾은 뒤 다른 노드가 합쳐져 건너뛴 노드·간선과 속성을 비울 노드 수 — 0 이면 싣지 않는다. 다시 투영해야 정리된다.
  * propertiesCleared 는 비운 칸·매핑에서 뺀 속성의 옛 값을 지운 수(WD-1833) — 0 이면 싣지 않는다.
+ * nodesHeld 는 삭제한 데이터셋의 내용이 남았는지 가릴 수 없어(isUndecidable) 출처를 떼지 않은 노드 수(WD-2041) — 0 이면 싣지 않는다.
  */
 export interface CleanupCounts {
   nodesDeleted: number; nodesDetached: number; nodesKept: number; edgesDeleted: number; edgesDetached: number;
   mergeSkipped?: number;
   propertiesCleared?: number;
+  nodesHeld?: number;
 }
 
 /** 정리가 Cypher 한 번에 처리하는 항목 수 — 한 트랜잭션이 너무 커지지 않게 나눈다. */
@@ -188,6 +192,7 @@ export async function findStale(
 //   못 보고 지우게 된다. 표시 속성은 바로 지운다(락은 커밋까지 남는다).
 // - 병합 표시가 찾은 때와 다르면 건너뛰고 changed 로만 센다(WD-1832) — 찾은 뒤 승인된 병합으로 살아 있는
 //   행의 노드·간선이 이 후보로 합쳐졌을 수 있다. 다음 반영에서 다시 판단한다.
+// - $deletedIds(WD-2041)는 함께 삭제한 다른 데이터셋이다 — 남은 출처가 모두 여기 들면 다른 출처가 없는 것과 같다(보통은 빈 목록).
 // - RETURN 은 집계만 둔다 — 상수 열은 묶음 기준이 되어, 모두 후보에서 빠지면 결과 행이 없어진다.
 
 // 후보 간선: 다른 출처가 없으면 지우고, 있으면 이 데이터셋만 뺀다(비면 속성을 없앤다).
@@ -199,7 +204,7 @@ const REMOVE_EDGES =
   + `WITH DISTINCT x, a, b, it WHERE ${fromDataset('x')} `
   + 'WITH x, [d IN x.sourceDatasetIds WHERE d <> $datasetId] AS rest, '
   + `${mergeRevisionCypher('a')} = it.subjectRevision AND ${mergeRevisionCypher('b')} = it.objectRevision AS same `
-  + 'WITH x, rest, same, same AND size(rest) = 0 AND x.sourceChunkIds IS NULL AS gone '
+  + 'WITH x, rest, same, same AND all(d IN rest WHERE d IN $deletedIds) AND x.sourceChunkIds IS NULL AS gone '
   + 'FOREACH (_ IN CASE WHEN same AND NOT gone THEN [1] ELSE [] END | '
   + 'SET x.sourceDatasetIds = CASE WHEN size(rest) = 0 THEN null ELSE rest END) '
   + 'FOREACH (_ IN CASE WHEN gone THEN [1] ELSE [] END | DELETE x) '
@@ -215,7 +220,7 @@ const REMOVE_NODES =
   + `WITH DISTINCT n, it WHERE ${fromDataset('n')} `
   + 'WITH n, [d IN n.sourceDatasetIds WHERE d <> $datasetId] AS rest, '
   + `${mergeRevisionCypher('n')} = it.revision AS same `
-  + 'WITH n, rest, same, same AND size(rest) = 0 AND n.sourceChunkIds IS NULL AS orphan '
+  + 'WITH n, rest, same, same AND all(d IN rest WHERE d IN $deletedIds) AND n.sourceChunkIds IS NULL AS orphan '
   + 'WITH n, rest, same, orphan, orphan AND NOT EXISTS { (n)--() } AS gone '
   + 'FOREACH (_ IN CASE WHEN same AND NOT orphan THEN [1] ELSE [] END | '
   + 'SET n.sourceDatasetIds = CASE WHEN size(rest) = 0 THEN null ELSE rest END) '
@@ -241,19 +246,32 @@ const CLEAR_PROPERTIES =
  * findStale 이 찾은 것을 정리한다. 지우는 순간에 조건(데이터셋 출처·다른 출처·남은 관계·정정한 속성)을 다시 확인한다.
  * 간선을 먼저 처리해야 함께 사라지는 노드에 관계가 남지 않는다. 묶음마다 커밋하며, 실패하면 던진다(다시 투영하면 이어 정리된다).
  * onBatch(선택, WD-1833)는 묶음 하나를 커밋할 때마다 부른다 — 던지면 다음 묶음은 지우지 않는다.
+ * otherDeletedIds(선택, WD-2041)는 이 데이터셋 자체를 삭제해 정리할 때만 준다(없으면 빈 목록) — 함께 삭제돼 정리를 기다리는 다른 데이터셋이다.
+ * 주면 내용을 가릴 수 없는 노드의 출처를 떼지 않는다. 그 판단은 지우는 트랜잭션 안에서 잠근 뒤에 한다 — 판단한 뒤 다른 쓰기가 끼지 못한다.
  */
 export async function removeStale(
   ontologyId: VerifiedOntologyId, datasetId: number, stale: StaleItems, batchSize = CLEANUP_BATCH,
-  onBatch?: () => void,
+  onBatch?: () => void, otherDeletedIds?: readonly number[],
 ): Promise<CleanupCounts> {
-  const scope = { ontologyId: ontologyIdParam(ontologyId), datasetId: neo4j.int(datasetId), reserved: [...RESERVED_NODE_KEYS] };
+  const scope = {
+    ontologyId: ontologyIdParam(ontologyId), datasetId: neo4j.int(datasetId), reserved: [...RESERVED_NODE_KEYS],
+    deletedIds: (otherDeletedIds ?? []).map((id) => neo4j.int(id)),
+  };
   const session = getSession();
   // 항목을 batchSize 개씩 나눠 보내고 지운 수·출처만 뺀 수·그대로 둔 수·건너뛴 수를 더한다.
-  const drain = async (cypher: string, items: readonly unknown[]) => {
-    const total = { deleted: 0, detached: 0, kept: 0, changed: 0 };
+  // select(선택)는 같은 트랜잭션에서 묶음 중 실제로 처리할 것만 고른다 — 뺀 수는 held 로 센다.
+  const drain = async <T>(
+    cypher: string, items: readonly T[], select?: (tx: ManagedTransaction, batch: T[]) => Promise<T[]>,
+  ) => {
+    const total = { deleted: 0, detached: 0, kept: 0, changed: 0, held: 0 };
     for (let i = 0; i < items.length; i += batchSize) {
       // writeGraph: 동시 적재와 락 순서가 엇갈려 교착이 나면 그 묶음을 다시 한다.
-      const result = await writeGraph(session, (tx) => tx.run(cypher, { ...scope, items: items.slice(i, i + batchSize) }));
+      const batch = items.slice(i, i + batchSize);
+      const { result, held } = await writeGraph(session, async (tx) => {
+        const chosen = select ? await select(tx, batch) : batch;
+        return { result: await tx.run(cypher, { ...scope, items: chosen }), held: batch.length - chosen.length };
+      });
+      total.held += held;
       total.deleted += Number(result.records[0].get('deleted'));
       total.detached += Number(result.records[0].get('detached'));
       total.kept += Number(result.records[0].get('kept'));
@@ -262,9 +280,18 @@ export async function removeStale(
     }
     return total;
   };
+  // 붙잡을 노드를 뺀다. 락 순서가 겹치는 정리끼리 같게 key 를 정렬해 보낸다. 기다리는 사이 지워진 노드는 key 가 null 이라 넘어간다.
+  const deleted = new Set([datasetId, ...(otherDeletedIds ?? [])]);
+  const withoutHeld = otherDeletedIds && (async (tx: ManagedTransaction, batch: StaleNode[]) => {
+    const locked = await tx.run(LOCK_AND_READ, { ...scope, keys: batch.map((n) => n.key).sort() });
+    const held = new Set(locked.records
+      .filter((r) => r.get('key') != null && isUndecidable(r.get('key'), r.get('type'), r.get('props'), deleted))
+      .map((r): string => r.get('key')));
+    return batch.filter((n) => !held.has(n.key));
+  });
   try {
     const edges = await drain(REMOVE_EDGES, stale.edges);
-    const nodes = await drain(REMOVE_NODES, stale.nodes);
+    const nodes = await drain(REMOVE_NODES, stale.nodes, withoutHeld);
     const properties = await drain(CLEAR_PROPERTIES, stale.properties);
     const mergeSkipped = nodes.changed + edges.changed + properties.changed;
     return {
@@ -272,6 +299,7 @@ export async function removeStale(
       edgesDeleted: edges.deleted, edgesDetached: edges.detached,
       ...(mergeSkipped > 0 ? { mergeSkipped } : {}),
       ...(properties.deleted > 0 ? { propertiesCleared: properties.deleted } : {}),
+      ...(nodes.held > 0 ? { nodesHeld: nodes.held } : {}),
     };
   } finally {
     await session.close();

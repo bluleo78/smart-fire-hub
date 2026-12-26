@@ -282,6 +282,7 @@ describe('createApp — 모든 POST 라우트의 인증·본문 파서 순서 (W
     '/agent/graph/add-entity',
     '/agent/graph/add-relation',
     '/agent/graph/check-targets',
+    '/agent/graph/dataset-cleanups', // 삭제한 표 데이터셋의 그래프 정리(WD-2041)
     '/agent/graph/merge-entities',
     '/agent/graph/reconcile-relation',
     '/agent/graph/set-property',

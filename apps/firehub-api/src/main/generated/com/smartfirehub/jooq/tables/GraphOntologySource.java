@@ -81,6 +81,16 @@ public class GraphOntologySource extends TableImpl<GraphOntologySourceRecord> {
      */
     public final TableField<GraphOntologySourceRecord, OffsetDateTime> FIRST_WRITTEN_AT = createField(DSL.name("first_written_at"), SQLDataType.TIMESTAMPWITHTIMEZONE(6).nullable(false).defaultValue(DSL.field(DSL.raw("now()"), SQLDataType.TIMESTAMPWITHTIMEZONE)), this, "");
 
+    /**
+     * The column <code>public.graph_ontology_source.cleanup_due_at</code>.
+     */
+    public final TableField<GraphOntologySourceRecord, OffsetDateTime> CLEANUP_DUE_AT = createField(DSL.name("cleanup_due_at"), SQLDataType.TIMESTAMPWITHTIMEZONE(6), this, "");
+
+    /**
+     * The column <code>public.graph_ontology_source.cleanup_attempts</code>.
+     */
+    public final TableField<GraphOntologySourceRecord, Integer> CLEANUP_ATTEMPTS = createField(DSL.name("cleanup_attempts"), SQLDataType.INTEGER.nullable(false).defaultValue(DSL.field(DSL.raw("0"), SQLDataType.INTEGER)), this, "");
+
     private GraphOntologySource(Name alias, Table<GraphOntologySourceRecord> aliased) {
         this(alias, aliased, (Field<?>[]) null, null);
     }
@@ -152,7 +162,7 @@ public class GraphOntologySource extends TableImpl<GraphOntologySourceRecord> {
 
     @Override
     public List<Index> getIndexes() {
-        return Arrays.asList(Indexes.IDX_GRAPH_ONTOLOGY_SOURCE_ONTOLOGY);
+        return Arrays.asList(Indexes.IDX_GRAPH_ONTOLOGY_SOURCE_CLEANUP, Indexes.IDX_GRAPH_ONTOLOGY_SOURCE_ONTOLOGY);
     }
 
     @Override

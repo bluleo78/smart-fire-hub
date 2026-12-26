@@ -2,8 +2,10 @@ package com.smartfirehub.ontology.repository.mybatis;
 
 import com.smartfirehub.global.platformdb.mybatis.PlatformMapper;
 import com.smartfirehub.securitylevel.repository.mybatis.MyBatisDatasetVisibility.VisibilityParams;
+import java.time.OffsetDateTime;
 import java.util.List;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.session.RowBounds;
 
 /**
  * 지식그래프 출처(graph_ontology_source) MyBatis 매퍼(WD-711). SQL 은 {@code
@@ -40,4 +42,29 @@ public interface GraphOntologySourceMapper {
    */
   List<Long> selectDatasetsWithGraphHistory(
       @Param("tenantId") long tenantId, @Param("chunks") List<List<Long>> chunks);
+
+  /** 이 데이터셋의 출처 행 전부에 정리 예정을 적고 시도 횟수를 0 으로 둔다. 바뀐 행 수. */
+  int requestCleanup(@Param("datasetId") long datasetId, @Param("dueAt") OffsetDateTime dueAt);
+
+  /** 때가 된 데이터셋의 대표 행을 잠근다. 행 제한은 PG 는 LIMIT, Tibero 는 {@code rowBounds} 다. */
+  List<DueCleanupRow> selectDueCleanupForUpdate(
+      @Param("now") OffsetDateTime now, RowBounds rowBounds);
+
+  /** 이 데이터셋의 예정 있는 행 전부에 시도 횟수와 다음 예정을 적는다. */
+  int rescheduleCleanup(
+      @Param("datasetId") long datasetId,
+      @Param("attempts") int attempts,
+      @Param("dueAt") OffsetDateTime dueAt);
+
+  /** 이 데이터셋의 정리 예정 온톨로지 id(오름차순). */
+  List<Long> selectCleanupOntologyIds(@Param("datasetId") long datasetId);
+
+  /** 이 데이터셋의 정리 예정 온톨로지에서 함께 정리를 기다리는 다른 데이터셋 id(오름차순). */
+  List<Long> selectOtherCleanupDatasetIds(@Param("datasetId") long datasetId);
+
+  /** 정리 예정이 적힌 (온톨로지, 데이터셋) 행을 지운다. 지운 행 수. */
+  int deleteCleaned(@Param("datasetId") long datasetId, @Param("ontologyId") long ontologyId);
+
+  /** 잠근 대표 행 — 데이터셋과 지금까지의 시도 횟수. */
+  record DueCleanupRow(long datasetId, int attempts) {}
 }
