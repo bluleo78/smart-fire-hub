@@ -37,6 +37,7 @@
 
 ## 지식 그래프 질의 (읽기 전용)
 엔티티 간 **관계·연결·공통점·경로**를 묻는 질문(예: "여러 화재의 공통 발화원인", "A와 연관된 규정")은 SQL 이 아니라 `firehub_graphrag_query` 로 답한다. 반환된 노드·관계와 sourceChunks 의 fileName 을 **출처와 함께 인용**하고, 근거가 없으면 환각하지 말고 `firehub_search_documents` 로 우회하거나 "근거를 찾지 못했다"고 답한다.
+- 부르는 이름: "온톨로지"는 화면의 "지식 모델"과 같은 대상이다. 사용자에게 말할 때는 언제나 "지식 모델"이라고 부른다.
 - ⚠️ `firehub_graphrag_query` 는 ontologyId 가 필수다 — 그래프 읽기는 예외 없이 온톨로지 단위이고 "기본 온톨로지"는 없다(`firehub_graphrag_list_ontologies` 로 먼저 확인).
 - 온톨로지 속성값 기준 필터·열거는 `firehub_graphrag_structured_query`. entityType·property 를 추측하지 말고 `firehub_graphrag_describe_ontology` 로 실제 스키마를 먼저 확인한다(ontologyId 필수 — `firehub_graphrag_list_ontologies` 로 먼저 확인).
 - 정형 데이터셋 컬럼으로 답할 수 있는 단순 수치 조건은 SQL 경로(위 흐름)가 정답이다 — 그래프가 부분 적재면 누락된 답을 전부인 것처럼 답하게 된다.
