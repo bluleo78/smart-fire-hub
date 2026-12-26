@@ -69,6 +69,20 @@ public interface GraphOntologySourceRepository {
   int requestCleanup(long datasetId, Instant dueAt);
 
   /**
+   * 방금 삭제한 데이터셋들과 같은 온톨로지에서 물러나 있는 데이터셋의 정리를 {@code dueAt} 으로 다시 잡고 시도 횟수를 0 으로 되돌린다(WD-2041). 함께
+   * 쓰던 표를 시차를 두고 지우면 먼저 지운 표는 살아 있는 출처 때문에 물러나 있는데, 그 출처가 이제 사라졌으므로 최대 1시간을 기다릴 까닭이 없다.
+   *
+   * <p>이미 더 이른 예정도 {@code dueAt} 으로 맞춘다 — 방금 삭제한 쪽이 정리되기 전에 돌면 그 관계가 남아 있어 실패하고 다시 물러난다. 한 번도 시도하지
+   * 않은 예정은 두는데, 도는 반영의 임대가 끝나기를 기다리는 것일 수 있어서다.
+   *
+   * <p>대상 데이터셋의 예정 행 전부를 (데이터셋, 온톨로지) 순으로 잠근 뒤 고친다. {@link #claimDueCleanup} 도 데이터셋마다 온톨로지 번호가 가장
+   * 작은 예정 행을 먼저 잠그므로 서로 엇갈리지 않는다. 삭제끼리도 순서가 같도록, 한 트랜잭션에서 여럿을 지우면 모두 모아 한 번만 부른다.
+   *
+   * @return 다시 잡은 행 수
+   */
+  int rescheduleCleanupsSharedWith(List<Long> deletedDatasetIds, Instant dueAt);
+
+  /**
    * 정리할 때가 된(예정 시각 &lt;= now) 데이터셋 하나를 집는다. 집으면서 시도 횟수를 올리고 예정을 {@link #cleanupBackoff} 만큼 뒤로 미룬다 —
    * 처리 중이거나 실패해도 그때까지는 다시 집히지 않고, 워커가 죽어도 그 뒤에 다시 집힌다. 다른 서버가 쥔 것은 건너뛴다.
    */

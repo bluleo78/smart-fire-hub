@@ -6,8 +6,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -93,11 +96,30 @@ public class TableGraphSyncRequester {
    * 삭제할 표 데이터셋의 그래프 정리를 맡긴다(WD-2041). 삭제 트랜잭션 안에서 데이터셋 행을 지우기 전에 부른다 — 작업 행이 아직 있어야 도는 중인지 알 수
    * 있다(CASCADE 로 함께 사라진다). 반영이 도는 중이면 임대 시간 뒤로 잡는다: 그 실행이 삭제 뒤에도 잠시 그래프에 쓸 수 있어, 바로 지우면 늦게 쓴 것이
    * 남는다. 출처 행이 없으면 아무것도 하지 않는다.
+   *
+   * @return 정리를 잡은 시각({@link #retrySharedCleanups} 에 넘긴다) — 정리할 것이 없으면 비어 있다
    */
-  public void requestCleanupOnDelete(long datasetId) {
+  public Optional<Instant> requestCleanupOnDelete(long datasetId) {
     Instant now = Instant.now();
     boolean running = repository.lockAndCheckRunning(datasetId);
-    sourceRepository.requestCleanup(datasetId, running ? now.plus(lease) : now);
+    Instant dueAt = running ? now.plus(lease) : now;
+    return sourceRepository.requestCleanup(datasetId, dueAt) > 0
+        ? Optional.of(dueAt)
+        : Optional.empty();
+  }
+
+  /**
+   * 방금 지운 데이터셋들과 같은 온톨로지에서 물러나 있는 다른 정리를, 방금 지운 것의 정리 바로 뒤에 다시 하게 한다(WD-2041) — 함께 쓰던 표가 모두 지워졌는데도
+   * 먼저 지운 표의 재시도(최대 1시간 뒤)까지 열람이 막히지 않게. 삭제 트랜잭션 끝에서 지운 것을 모두 모아 한 번만 부른다: 데이터셋마다 부르면 일괄 삭제끼리 남의 행을
+   * 서로 거꾸로 잠글 수 있다.
+   *
+   * @param requested 지운 데이터셋 id → {@link #requestCleanupOnDelete} 가 잡은 시각
+   */
+  public void retrySharedCleanups(Map<Long, Instant> requested) {
+    if (requested.isEmpty()) return;
+    // 같은 시각이면 데이터셋 번호 순으로 집혀 먼저 지운 쪽이 앞설 수 있어 조금 뒤로 잡는다.
+    Instant dueAt = Collections.max(requested.values()).plusMillis(1);
+    sourceRepository.rescheduleCleanupsSharedWith(ordered(requested.keySet()), dueAt);
   }
 
   /** 여러 데이터셋을 등록한다 — 서로 거꾸로 잠그지 않게 중복을 없애고 id 오름차순. */

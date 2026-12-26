@@ -23,8 +23,10 @@ import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.dataset.service.DatasetDeleteLock;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.support.FakeTransaction;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,8 +75,8 @@ class TempDatasetServiceDeleteLocksOnceTest {
   // WD-1819: 삭제 본문이 AI 검수 대기 항목을 지운다 — 위와 같은 까닭으로 목이 필요하다.
   @Mock private com.smartfirehub.graphreview.repository.ReviewItemRepository reviewItemRepository;
 
-  // WD-2041: 삭제 본문이 표→지식그래프 노드 정리를 요청한다 — 위와 같은 까닭으로 목이 필요하다.
-  @Mock private com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester tableGraphSync;
+  // WD-2041: 삭제 본문이 그래프 정리를 맡기고 마지막에 남의 정리를 다시 잡는다 — 위와 같은 까닭으로 목이 필요하다.
+  @Mock private TableGraphSyncRequester tableGraphSync;
 
   /** 구조 잠금(WD-670) 호출 순서를 보려는 목 — 실제 잠금은 하지 않는다. */
   @Mock private DatasetDataWriteLock writeLock;
@@ -111,6 +113,21 @@ class TempDatasetServiceDeleteLocksOnceTest {
             });
     // 거절 시험은 삭제까지 가지 않으므로 이 준비는 쓰이지 않을 수 있다
     lenient().when(datasetRepository.deleteById(anyLong())).thenReturn(1);
+  }
+
+  @Test
+  void 일괄_삭제는_다른_데이터셋의_그래프_정리를_모두_지운_뒤_한_번만_다시_잡는다() {
+    Instant first = Instant.parse("2026-01-02T03:04:05Z");
+    when(tableGraphSync.requestCleanupOnDelete(10L)).thenReturn(Optional.of(first));
+    when(tableGraphSync.requestCleanupOnDelete(20L)).thenReturn(Optional.of(first.plusSeconds(1)));
+
+    tempDatasetService.deleteTempDatasets(List.of(20L, 10L));
+
+    // 데이터셋마다 부르면 일괄 삭제끼리 남의 출처 행을 서로 거꾸로 잠글 수 있다(WD-2041).
+    InOrder order = inOrder(datasetRepository, tableGraphSync);
+    order.verify(datasetRepository).deleteById(10L);
+    order.verify(datasetRepository).deleteById(20L);
+    order.verify(tableGraphSync).retrySharedCleanups(Map.of(10L, first, 20L, first.plusSeconds(1)));
   }
 
   @AfterEach

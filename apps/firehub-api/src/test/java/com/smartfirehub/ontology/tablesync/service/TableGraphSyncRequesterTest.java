@@ -19,8 +19,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -30,12 +32,13 @@ import org.springframework.transaction.TransactionDefinition;
 class TableGraphSyncRequesterTest {
 
   private final TableGraphSyncRepository repository = mock(TableGraphSyncRepository.class);
+  private final GraphOntologySourceRepository sources = mock(GraphOntologySourceRepository.class);
   private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
   // 다시 시도 간격은 시험에서 0 으로 줄인다.
   private final TableGraphSyncRequester requester =
       new TableGraphSyncRequester(
           repository,
-          mock(GraphOntologySourceRepository.class),
+          sources,
           transactions,
           Duration.ofSeconds(180),
           List.of(Duration.ZERO, Duration.ZERO),
@@ -140,6 +143,29 @@ class TableGraphSyncRequesterTest {
     verify(repository).request(eq(2L), eq(7L), any(Instant.class));
     verify(repository).request(eq(5L), eq(7L), any(Instant.class));
     verifyNoMoreInteractions(repository);
+  }
+
+  @Test
+  void retrySharedCleanups_는_가장_늦은_정리_바로_뒤로_한_번만_다시_잡는다() {
+    Instant now = Instant.parse("2026-01-02T03:04:05Z");
+
+    requester.retrySharedCleanups(Map.of(5L, now, 2L, now.plusSeconds(180)));
+    requester.retrySharedCleanups(Map.of());
+
+    verify(sources)
+        .rescheduleCleanupsSharedWith(List.of(2L, 5L), now.plusSeconds(180).plusMillis(1));
+    verifyNoMoreInteractions(sources);
+  }
+
+  @Test
+  void requestCleanupOnDelete_는_도는_중이면_임대_뒤로_잡고_출처가_없으면_비어_있다() {
+    Mockito.when(repository.lockAndCheckRunning(3L)).thenReturn(true);
+    Mockito.when(sources.requestCleanup(eq(3L), any(Instant.class))).thenReturn(1);
+    Instant before = Instant.now();
+
+    assertThat(requester.requestCleanupOnDelete(3L).orElseThrow())
+        .isAfterOrEqualTo(before.plusSeconds(180));
+    assertThat(requester.requestCleanupOnDelete(4L)).isEmpty();
   }
 
   @Test
