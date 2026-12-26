@@ -1,6 +1,7 @@
 package com.smartfirehub.dataset.controller;
 
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -671,6 +672,75 @@ class DatasetControllerTest extends WebMvcSliceTestBase {
           org.mockito.ArgumentCaptor.forClass(CloneDatasetRequest.class);
       verify(datasetService).cloneDataset(eq(1L), captor.capture(), anyLong());
       org.assertj.core.api.Assertions.assertThat(captor.getValue().name()).isEqualTo(expected);
+    }
+  }
+
+  /** 보이지 않는 글자만인 이름 — 폭 없는 공백·단어 결합자+BOM·NBSP. 화면에는 빈 이름으로 보인다(WD-2067). */
+  private static final String[] INVISIBLE_NAMES = {"\u200B", "\u2060\uFEFF", "\u00A0"};
+
+  /** WD-2067: 만들기 — 보이는 글자가 없는 이름은 빈 이름과 같은 「필수」 문구로 400 이고 서비스까지 가지 않는다. */
+  @Test
+  void createDataset_invisibleName_returnsBadRequest() throws Exception {
+    for (String name : INVISIBLE_NAMES) {
+      mockMvc
+          .perform(
+              post("/api/v1/datasets")
+                  .header("Authorization", "Bearer test-token")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      objectMapper.writeValueAsString(Map.of("name", name, "tableName", "orders"))))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.errors.name").value("필수 입력값입니다."));
+    }
+    verify(datasetService, never()).createDataset(any(), any());
+  }
+
+  /** WD-2067: 수정 — 만들기와 같은 판정·문구다. */
+  @Test
+  void updateDataset_invisibleName_returnsBadRequest() throws Exception {
+    for (String name : INVISIBLE_NAMES) {
+      mockMvc
+          .perform(
+              put("/api/v1/datasets/1")
+                  .header("Authorization", "Bearer test-token")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(Map.of("name", name))))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.errors.name").value("필수 입력값입니다."));
+    }
+    verify(datasetService, never()).updateDataset(anyLong(), any(), anyLong());
+  }
+
+  /** WD-2067: 복제 — 보이는 글자가 없는 이름은 복제의 「필수」 문구로 400. */
+  @Test
+  void cloneDataset_invisibleName_returnsBadRequest() throws Exception {
+    for (String name : INVISIBLE_NAMES) {
+      postClone(name)
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.errors.name").value("데이터셋 이름을 입력하세요"));
+    }
+    verify(datasetService, never()).cloneDataset(anyLong(), any(), anyLong());
+  }
+
+  /** WD-2067: 보이는 글자가 하나라도 있으면(폭 없는 공백이 섞인 이름·ZWJ 결합 가족 이모지) 지금처럼 받는다. */
+  @Test
+  void createDataset_visibleNameWithInvisibleChars_accepted() throws Exception {
+    for (String name : new String[] {"\u200B매출", "👨\u200D👩\u200D👧"}) {
+      // 서비스 목의 호출 기록을 지워 이번 이름의 요청만 붙잡는다
+      clearInvocations(datasetService);
+      mockMvc
+          .perform(
+              post("/api/v1/datasets")
+                  .header("Authorization", "Bearer test-token")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      objectMapper.writeValueAsString(Map.of("name", name, "tableName", "orders"))))
+          .andExpect(status().isCreated());
+      // 받아들인 이름은 손대지 않고 그대로 서비스에 넘긴다
+      org.mockito.ArgumentCaptor<CreateDatasetRequest> captor =
+          org.mockito.ArgumentCaptor.forClass(CreateDatasetRequest.class);
+      verify(datasetService).createDataset(captor.capture(), any());
+      org.assertj.core.api.Assertions.assertThat(captor.getValue().name()).isEqualTo(name);
     }
   }
 

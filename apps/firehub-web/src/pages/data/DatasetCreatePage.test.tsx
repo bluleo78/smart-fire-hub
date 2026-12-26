@@ -656,10 +656,14 @@ describe('데이터셋 만들기 — 테이블명·컬럼명 길이 상한 (WD-9
 
 /** WD-502 — 공백만 넣은 이름이 클라이언트 검증을 통과해 서버 @NotBlank 400 의 영어 토스트로 이어지던 결함의 회귀 방지. */
 describe('데이터셋 만들기 — 이름 공백 검증 (WD-502)', () => {
-  it('공백만 넣은 이름은 한국어 안내를 보이고 영어 서버 메시지 없이 생성 요청을 보내지 않는다', async () => {
+  // (WD-2067) 보이지 않는 글자(U+200B)만인 이름도 공백과 같이 막는다
+  it.each([
+    { title: '공백만', value: '   ' },
+    { title: '보이지 않는 글자만', value: '\u200B' },
+  ])('$title 넣은 이름은 한국어 안내를 보이고 영어 서버 메시지 없이 생성 요청을 보내지 않는다', async ({ value }) => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({}, { status: 400 }));
     const { user } = renderCreate({ handlers: [create.handler] });
-    await fillRequired(user, '   ', 'tbl_qa3_space', 'c1');
+    await fillRequired(user, value, 'tbl_qa3_space', 'c1');
     await submit(user);
 
     expect(await screen.findByText('데이터셋 이름을 입력하세요')).toBeInTheDocument();

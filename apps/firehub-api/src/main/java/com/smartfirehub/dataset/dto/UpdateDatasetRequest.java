@@ -1,7 +1,9 @@
 package com.smartfirehub.dataset.dto;
 
 import com.smartfirehub.global.validation.DescriptionLimits;
+import com.smartfirehub.global.validation.TextRules;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.LocalDateTime;
 
@@ -15,7 +17,12 @@ import java.time.LocalDateTime;
  *     EDIT_CONFLICT 로 거부한다. null 이면 비교하지 않는다(기준을 보내지 않는 기존 호출부·AI 도구, "내 변경으로 덮어쓰기").
  */
 public record UpdateDatasetRequest(
-    @NotBlank String name,
+    // WD-2067: 만들기와 같은 판정 — 보이는 글자가 없는 이름은 빈 이름과 같은 문구로 거절한다.
+    @NotBlank
+        @Pattern(
+            regexp = TextRules.HAS_TEXT,
+            message = "{jakarta.validation.constraints.NotBlank.message}")
+        String name,
     @Size(max = DescriptionLimits.MAX_LENGTH, message = DescriptionLimits.DATASET_TOO_LONG)
         String description,
     Long categoryId,

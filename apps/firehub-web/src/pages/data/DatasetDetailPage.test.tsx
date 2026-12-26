@@ -2502,12 +2502,16 @@ describe('데이터셋 상세 — 권한별 쓰기 진입점 노출 (WD-139, WD-
 
 /** 이름 규칙 검증 — 정보 수정(WD-502)·복제(WD-523·WD-699)가 만들기와 같은 공용 이름 스키마를 쓰는지 본다. */
 describe('데이터셋 상세 — 정보 수정 이름 공백 검증 (WD-502)', () => {
-  it('공백만 넣은 이름은 한국어 안내를 보이고 영어 서버 메시지 없이 저장 요청을 보내지 않는다', async () => {
+  // (WD-2067) 보이지 않는 글자(U+200B)만인 이름도 공백과 같이 막는다
+  it.each([
+    { title: '공백만', value: '   ' },
+    { title: '보이지 않는 글자만', value: '\u200B' },
+  ])('$title 넣은 이름은 한국어 안내를 보이고 영어 서버 메시지 없이 저장 요청을 보내지 않는다', async ({ value }) => {
     const put = captureRequests('put', '/datasets/1', () => HttpResponse.json({}, { status: 400 }));
     const { user } = renderDetail({ handlers: [put.handler] });
     await waitForHeading();
     await user.click(screen.getByRole('button', { name: '수정' }));
-    await fill(user, screen.getByRole('textbox', { name: '데이터셋 이름' }), '   ');
+    await fill(user, screen.getByRole('textbox', { name: '데이터셋 이름' }), value);
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     expect(await screen.findByText('데이터셋 이름을 입력하세요')).toBeInTheDocument();
@@ -2528,9 +2532,13 @@ describe('데이터셋 상세 — 복제 이름 검증 (WD-523·WD-699)', () => 
     return { ...view, clone, dialog, nameBox: within(dialog).getByRole('textbox', { name: '데이터셋 이름' }) };
   }
 
-  it('공백만 넣은 이름은 이름 칸에 안내하고 복제 요청을 보내지 않는다', async () => {
+  // (WD-2067) 보이지 않는 글자(U+200B)만인 이름도 공백과 같이 막는다
+  it.each([
+    { title: '공백만', value: '   ' },
+    { title: '보이지 않는 글자만', value: '\u200B' },
+  ])('$title 넣은 이름은 이름 칸에 안내하고 복제 요청을 보내지 않는다', async ({ value }) => {
     const { user, clone, dialog, nameBox } = await openCloneDialog();
-    await fill(user, nameBox, '   ');
+    await fill(user, nameBox, value);
     await user.click(within(dialog).getByRole('button', { name: '복제' }));
 
     // 이름 칸 아래 한국어 안내가 입력에 연결되고, 서버 영어 메시지는 없다

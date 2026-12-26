@@ -10,6 +10,7 @@ import com.smartfirehub.dataset.repository.DatasetCategoryRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.dataset.repository.DatasetSort;
 import com.smartfirehub.global.exception.EditConflictException;
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import java.util.ArrayList;
@@ -51,8 +52,8 @@ public class DatasetCategoryService {
   /** 이름에 제어 문자(줄바꿈·탭 등)가 들었을 때의 400 문구(WD-241). */
   static final String CONTROL_CHAR_NAME_MESSAGE = "카테고리 이름에 줄바꿈·탭 같은 제어 문자를 쓸 수 없습니다.";
 
-  /** 앞뒤 공백을 걷어 내니 빈 이름일 때의 400 문구 — CategoryRequest 의 @NotBlank 문구와 같다. */
-  static final String BLANK_NAME_MESSAGE = "카테고리 이름은 필수입니다.";
+  /** 보이는 글자가 없는 이름일 때의 400 문구 — CategoryRequest 의 필수 문구와 같다(WD-2067). */
+  static final String BLANK_NAME_MESSAGE = CategoryRequest.NAME_REQUIRED_MESSAGE;
 
   /** 이름 길이 초과 400 문구 — CategoryRequest 의 @Size 문구와 같다. */
   static final String NAME_TOO_LONG_MESSAGE = "카테고리 이름은 50자 이하여야 합니다.";
@@ -162,9 +163,9 @@ public class DatasetCategoryService {
    *
    * <ul>
    *   <li>제어 문자(줄바꿈·탭·NUL 등)가 어디든 들면 400 — 앞뒤에 붙은 것도 조용히 잘라 내지 않고 거부한다(목록·선택 상자에서 보이지 않는 차이가 생기지
-   *       않게).
+   *       않게). 제어 문자뿐인 이름은 보이는 글자가 없어 요청 검증이 먼저 「필수」 문구로 거절한다(WD-2067).
    *   <li>앞뒤 공백(전각 공백 포함)을 걷어 낸다.
-   *   <li>걷어 낸 뒤 비었거나 50자를 넘으면 요청 검증(@NotBlank·@Size)과 같은 문구로 400.
+   *   <li>보이는 글자가 없거나 50자를 넘으면 요청 검증(@NotBlank·@Pattern·@Size)과 같은 문구로 400.
    * </ul>
    */
   static String normalizeName(String name) {
@@ -175,7 +176,8 @@ public class DatasetCategoryService {
       throw new IllegalArgumentException(CONTROL_CHAR_NAME_MESSAGE);
     }
     String stripped = name.strip();
-    if (stripped.isEmpty()) {
+    // WD-2067: isEmpty() 는 strip() 이 걷지 못하는 폭 없는 공백·NBSP 를 글자로 본다 — 요청 검증과 같은 판정을 쓴다.
+    if (!TextRules.hasText(stripped)) {
       throw new IllegalArgumentException(BLANK_NAME_MESSAGE);
     }
     if (stripped.length() > NAME_MAX_LENGTH) {

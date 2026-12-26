@@ -1,6 +1,7 @@
 package com.smartfirehub.dataset.dto;
 
 import com.smartfirehub.global.validation.DescriptionLimits;
+import com.smartfirehub.global.validation.TextRules;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -17,6 +18,8 @@ import jakarta.validation.constraints.Size;
  */
 public record CloneDatasetRequest(
     @NotBlank(message = NAME_REQUIRED_MESSAGE)
+        // WD-2067: strip() 이 걷지 못하는 폭 없는 공백·NBSP 만인 이름도 필수 오류로 거절한다.
+        @Pattern(regexp = TextRules.HAS_TEXT, message = NAME_REQUIRED_MESSAGE)
         @Size(max = NAME_MAX_LENGTH, message = NAME_TOO_LONG_MESSAGE)
         String name,
     @NotBlank @Pattern(regexp = "^[a-z][a-z0-9_]*$") String tableName,
