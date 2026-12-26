@@ -18,6 +18,7 @@ import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import { useCanWriteProactive,useProactiveJobs, useReports } from '@/hooks/queries/useProactiveMessages';
+import { useListPositionKey, useListScrollRestoration } from '@/hooks/useListPosition';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useLoadMoreAnnounce } from '@/hooks/useLoadMoreAnnounce';
 import { useLoadMoreLimit } from '@/hooks/useLoadMoreLimit';
@@ -46,7 +47,9 @@ const findReportRowLink = (tbody: HTMLElement, id: number) =>
  */
 export default function ReportListTab() {
   const navigate = useNavigate();
-  const { limit, loadMore, pending, failed, failure, settle } = useLoadMoreLimit();
+  // 리포트를 보고 「뒤로」 오면 불러온 건수와 표 스크롤을 되살린다 — 기록 칸별 키라 다른 화면에서 메뉴로 들어오면 처음부터다 (WD-2060)
+  const positionKey = useListPositionKey('reports');
+  const { limit, loadMore, pending, failed, failure, settle } = useLoadMoreLimit({ restoreKey: positionKey });
   // 머무는 동안 60초마다 다시 조회해 다른 세션이 만든 리포트를 반영한다 — 옵션이 없으면 마운트 때 한 번만 받아 옛 목록이 남는다(WD-1609)
   const {
     data: reportsData,
@@ -90,6 +93,8 @@ export default function ReportListTab() {
     noneMessage: '더 불러올 리포트가 없습니다.',
     findRowTarget: findReportRowLink,
   });
+  // 이 기록 칸의 행이 그려진 뒤 표 상자의 스크롤을 되살린다 — 자리표시 행은 앞 건수라 짧아 기다린다 (WD-2060)
+  useListScrollRestoration(tableWrapRef, positionKey, reports.length > 0 && !isPlaceholderData);
   // 「다시 시도」 포커스(WD-1347): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
   // 훅이라 403 조기 반환보다 앞에서 부른다. 403 은 권한 안내로 빠지므로 버튼이 없다.
   const { tableProps, retryAction, staleBanner } = useListRetryFocus({

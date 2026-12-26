@@ -23,6 +23,7 @@ import {
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { isInFlightStatus, useJobExecutions } from '@/hooks/queries/useProactiveMessages';
+import { useListPositionKey, useListScrollRestoration } from '@/hooks/useListPosition';
 import { useLoadMoreAnnounce } from '@/hooks/useLoadMoreAnnounce';
 import { useLoadMoreLimit } from '@/hooks/useLoadMoreLimit';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
@@ -50,7 +51,9 @@ const findExecutionRowLink = (tbody: HTMLElement, id: number) =>
 
 export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabProps) {
   const navigate = useNavigate();
-  const { limit, loadMore, pending, failed, failure, settle } = useLoadMoreLimit();
+  // 실행 상세를 보고 「뒤로」 오면 불러온 건수와 표 스크롤을 되살린다 — 작업마다 자리를 따로 둔다 (WD-2060)
+  const positionKey = useListPositionKey(`executions-${jobId}`);
+  const { limit, loadMore, pending, failed, failure, settle } = useLoadMoreLimit({ restoreKey: positionKey });
 
   // 진행 중(PENDING·RUNNING) 실행이 있으면 5초 폴링, 아니면 비활성화 — state 없이 직접 유도
   const {
@@ -104,6 +107,8 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
     noneMessage: '더 불러올 실행 이력이 없습니다.',
     findRowTarget: findExecutionRowLink,
   });
+  // 이 기록 칸의 행이 그려진 뒤 표 상자의 스크롤을 되살린다 — 자리표시 행은 앞 건수라 짧아 기다린다. 403 조기 반환보다 앞에서 부른다 (WD-2060)
+  useListScrollRestoration(tableWrapRef, positionKey, executions.length > 0 && !isPlaceholderData);
 
   // 조회 실패를 「실행 이력이 없습니다」로 그리지 않는다 (WD-137) — 403 이면 권한 안내, 그 밖은 불러오기 실패 안내.
   // 조회 권한이 없으면 표 대신 권한 안내만 보인다 — 다시 시도해도 같다.

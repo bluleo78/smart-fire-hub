@@ -31,7 +31,7 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
   // __ontologyCy·__ontologySchemaCy 는 그래프가 언마운트 때 스스로 지운다.
   Reflect.deleteProperty(window, '__schemaRowRenders');
 
-  const [client, authContext, appHistory, scroll, guardRegistry, widgetQueue, dialogFocus, modalInert, announce, schemaChange, importTracking, retryableLazy] =
+  const [client, authContext, appHistory, scroll, guardRegistry, widgetQueue, dialogFocus, modalInert, announce, schemaChange, importTracking, retryableLazy, listPosition] =
     await Promise.all([
       import('../api/client'),
       import('../hooks/AuthContext'),
@@ -51,6 +51,8 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
       import('./import-job-tracking'),
       // 지연 AI 화면을 받아 두었는지(WD-2007) — 못 받았을 때 돌아갈 화면을 가르는 모듈 상태다.
       import('./retryable-lazy'),
+      // 목록의 「더 보기」 건수·스크롤 자리(WD-2060)
+      import('./list-position'),
     ]);
   client.resetClientStateForTest();
   authContext.resetPendingRefreshForTest();
@@ -64,4 +66,5 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
   schemaChange.resetSchemaChangeMemoryForTest();
   importTracking.resetImportJobTrackingForTest();
   retryableLazy.resetRetryableLazyForTest();
+  listPosition.resetListPositionsForTest();
 }

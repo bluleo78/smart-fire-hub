@@ -1,6 +1,8 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import { readListPosition, saveListPosition } from '@/lib/list-position';
+
 import { type SettleStatus, useLoadMoreLimit } from './useLoadMoreLimit';
 
 type Status = SettleStatus;
@@ -14,9 +16,9 @@ const PENDING: Status = { isError: false, isSuccess: false, refetchPending: fals
  * 화면처럼 매 렌더에 「지금 limit 의 조회 상태」를 settle 로 넘기는 훅.
  * statuses 는 limit 별 조회 결과이며 없으면 조회 중으로 본다(limit 이 바뀌면 상태도 함께 바뀌는 실제 흐름과 같다).
  */
-function setup(statuses: Record<number, Status>) {
+function setup(statuses: Record<number, Status>, options?: Parameters<typeof useLoadMoreLimit>[0]) {
   return renderHook(() => {
-    const api = useLoadMoreLimit();
+    const api = useLoadMoreLimit(options);
     api.settle(statuses[api.limit] ?? PENDING);
     return api;
   });
@@ -191,5 +193,75 @@ describe('useLoadMoreLimit', () => {
     expect(result.current.failure).toEqual({ error: E1, count: 1 });
     act(() => result.current.reset());
     expect(result.current.failure).toBeNull();
+  });
+});
+
+describe('자리 되살리기 (WD-2060)', () => {
+  it('성공한 건수를 저장하고 같은 키로 다시 뜨면 그 건수로 시작한다 (WD-2060)', () => {
+    const first = setup({ 20: OK, 40: OK }, { restoreKey: 'a' });
+    act(() => first.result.current.loadMore());
+    first.unmount();
+
+    const again = setup({ 20: OK, 40: OK }, { restoreKey: 'a' });
+    expect(again.result.current.limit).toBe(40);
+    again.unmount();
+
+    const other = setup({ 20: OK, 40: OK }, { restoreKey: 'b' });
+    expect(other.result.current.limit).toBe(20);
+  });
+
+  it('실패한 건수는 저장하지 않는다 (WD-2060)', () => {
+    const first = setup({ 20: OK, 40: FAIL }, { restoreKey: 'a' });
+    act(() => first.result.current.loadMore());
+    first.unmount();
+
+    expect(setup({ 20: OK }, { restoreKey: 'a' }).result.current.limit).toBe(20);
+  });
+
+  it('되살린 건수의 재조회가 실패해도 접히지 않고 실패 안내도 없다 (WD-2060)', () => {
+    saveListPosition('a', { limit: 60 });
+    const { result } = setup({ 60: FAIL }, { restoreKey: 'a' });
+    expect(result.current.limit).toBe(60);
+    expect(result.current.failed).toBe(false);
+  });
+
+  it('restoreKey 가 없으면 되살리지 않는다 (WD-2060)', () => {
+    const first = setup({ 20: OK, 40: OK });
+    act(() => first.result.current.loadMore());
+    first.unmount();
+
+    expect(setup({ 20: OK }).result.current.limit).toBe(20);
+  });
+
+  it('다시 마운트되지 않고 키만 바뀌면 저장한 건수가 있을 때만 옮겨 가고 앞 키의 건수를 덮지 않는다 (WD-2060)', () => {
+    saveListPosition('old', { limit: 60 });
+    const { result, rerender } = renderHook(
+      ({ restoreKey }) => {
+        const api = useLoadMoreLimit({ restoreKey });
+        api.settle(OK);
+        return api;
+      },
+      { initialProps: { restoreKey: 'now' } },
+    );
+    expect(result.current.limit).toBe(20);
+
+    // 기록을 건너뛰어 앞의 목록으로 돌아온 경우
+    rerender({ restoreKey: 'old' });
+    expect(result.current.limit).toBe(60);
+    expect(readListPosition('old')?.limit).toBe(60);
+    expect(readListPosition('now')?.limit).toBe(20);
+
+    // 목록에서 메뉴를 다시 누른 경우 — 저장한 것이 없으면 보던 건수를 둔다
+    rerender({ restoreKey: 'new' });
+    expect(result.current.limit).toBe(60);
+  });
+
+  it('reset 하면 저장한 건수도 처음 값이 된다 (WD-2060)', () => {
+    const first = setup({ 20: OK, 40: OK }, { restoreKey: 'a' });
+    act(() => first.result.current.loadMore());
+    act(() => first.result.current.reset());
+    first.unmount();
+
+    expect(setup({ 20: OK, 40: OK }, { restoreKey: 'a' }).result.current.limit).toBe(20);
   });
 });
