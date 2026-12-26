@@ -2,6 +2,7 @@ package com.smartfirehub.notification.auth;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
+import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
@@ -14,11 +15,15 @@ import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import java.time.Instant;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.reactive.function.client.WebClientException;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -40,6 +45,27 @@ public class SlackOAuthService {
   private static final Set<String> TOKEN_REVOKED_ERRORS =
       Set.of("token_revoked", "account_inactive", "invalid_auth", "token_expired", "not_authed");
 
+  /** 입력한 회원 ID 가 틀렸거나 쓸 수 없다는 Slack 오류 코드 — 이때만 회원 ID 를 확인하라고 안내한다. */
+  private static final Set<String> MEMBER_ID_ERRORS =
+      Set.of(
+          "user_not_found",
+          "users_not_found",
+          "user_not_visible",
+          "user_disabled",
+          "cannot_dm_bot",
+          "channel_not_found");
+
+  /** 회원 ID 가 문제일 때의 안내. */
+  private static final String CHECK_MEMBER_ID_MESSAGE =
+      "Slack 연동 확인 메시지를 보내지 못했습니다. Slack 회원 ID를 확인해 주세요.";
+
+  /** 설치된 앱의 권한이 모자랄 때의 안내 — 사용자가 고칠 수 없어 관리자에게 넘긴다. */
+  private static final String MISSING_SCOPE_MESSAGE =
+      "Slack 앱의 권한이 부족해 연동 확인 메시지를 보내지 못했습니다. 관리자에게 문의해 주세요.";
+
+  /** 호출 한도·Slack 내부 오류 등 그 밖의 실패 안내 — 회원 ID 를 고쳐도 풀리지 않으므로 ID 를 말하지 않는다. */
+  private static final String RETRY_LATER_MESSAGE = "Slack 연동 확인 메시지를 보내지 못했습니다. 잠시 후 다시 시도해 주세요.";
+
   private final SlackApiClient slackApiClient;
   private final SlackWorkspaceRepository slackWorkspaceRepo;
   private final UserChannelBindingRepository userChannelBindingRepo;
@@ -47,6 +73,11 @@ public class SlackOAuthService {
 
   /** DB 오류 판정 창구 — RLS 거부(행 보안)를 벤더 중립으로 알아본다(WD-486). */
   private final PlatformDbErrors platformDbErrors;
+
+  private final PlatformLocks locks;
+
+  /** 연결 저장과 옛 연결 해제를 함께 커밋한다 — Slack 호출은 이 트랜잭션 밖에서 끝낸다. */
+  private final TransactionTemplate transaction;
 
   /** Slack 앱 Client ID */
   @Value("${notification.slack.client_id:}")
@@ -74,12 +105,16 @@ public class SlackOAuthService {
       SlackWorkspaceRepository slackWorkspaceRepo,
       UserChannelBindingRepository userChannelBindingRepo,
       EncryptionService encryption,
-      PlatformDbErrors platformDbErrors) {
+      PlatformDbErrors platformDbErrors,
+      PlatformLocks locks,
+      PlatformTransactionManager transactionManager) {
     this.slackApiClient = slackApiClient;
     this.slackWorkspaceRepo = slackWorkspaceRepo;
     this.userChannelBindingRepo = userChannelBindingRepo;
     this.encryption = encryption;
     this.platformDbErrors = platformDbErrors;
+    this.locks = locks;
+    this.transaction = new TransactionTemplate(transactionManager);
   }
 
   /**
@@ -229,13 +264,13 @@ public class SlackOAuthService {
    *
    * <p>워크스페이스 봇 토큰을 복호화하여 Slack API를 호출한다. - users.info로 display name을 조회한다. - conversations.open으로
    * DM 채널 ID를 획득한다. - chat.postMessage로 연동 확인 DM을 발송한다. 최종적으로 user_channel_binding 테이블에 upsert하고,
-   * 다른 워크스페이스의 옛 연결은 해제한다(WD-2035).
+   * 다른 워크스페이스의 옛 연결은 같은 트랜잭션에서 해제한다(WD-2035).
    *
    * @param userId Smart Fire Hub 사용자 ID
    * @param workspaceId 연결할 slack_workspace.id
    * @param slackUserId 사용자가 입력한 Slack user ID (예: U0123456)
    * @throws IllegalArgumentException 워크스페이스가 없거나 끊김(Slack 이 봇 토큰을 거부한 경우 포함), 또는 DM 채널 열기·확인 메시지
-   *     발송이 실패(ok=false)
+   *     발송이 실패(ok=false·HTTP 오류·연결 실패)
    */
   public void linkUser(long userId, long workspaceId, String slackUserId) {
     // 워크스페이스 조회 및 봇 토큰 복호화
@@ -247,22 +282,26 @@ public class SlackOAuthService {
     String botToken = encryption.decrypt(workspace.botTokenEnc());
 
     // users.info로 display name 조회
-    JsonNode userInfo = slackApiClient.usersInfo(botToken, slackUserId);
+    JsonNode userInfo = callSlack(() -> slackApiClient.usersInfo(botToken, slackUserId), workspace);
     String displayName = extractDisplayName(userInfo);
 
     // conversations.open으로 DM 채널 ID 획득
-    JsonNode convResp = slackApiClient.openConversation(botToken, slackUserId);
+    JsonNode convResp =
+        callSlack(() -> slackApiClient.openConversation(botToken, slackUserId), workspace);
     requireOk(convResp, workspace);
     String dmChannelId = convResp.path("channel").path("id").asString("");
 
     // 연동 확인 DM 발송 — blocks 없이 텍스트만
     JsonNode postResp =
-        slackApiClient.chatPostMessage(botToken, dmChannelId, null, brandName + " 채널 연동이 확인되었습니다.");
+        callSlack(
+            () ->
+                slackApiClient.chatPostMessage(
+                    botToken, dmChannelId, null, brandName + " 채널 연동이 확인되었습니다."),
+            workspace);
     requireOk(postResp, workspace);
 
-    // user_channel_binding upsert
     Instant now = Instant.now();
-    userChannelBindingRepo.upsert(
+    UserChannelBinding binding =
         new UserChannelBinding(
             null,
             userId,
@@ -276,16 +315,42 @@ public class SlackOAuthService {
             "ACTIVE",
             now, // last_verified_at: DM 발송 시각으로 초기화
             now,
-            now));
+            now);
     // 다른 워크스페이스의 옛 ACTIVE 연결이 남으면 발송·설정 조회에서 그것이 뽑힐 수 있다(WD-2035).
-    userChannelBindingRepo.revokeOtherWorkspaces(userId, ChannelType.SLACK, workspaceId);
+    // 저장만 커밋되고 해제가 실패하면 ACTIVE 가 둘이 되므로 한 트랜잭션으로 묶는다.
+    transaction.executeWithoutResult(
+        status -> {
+          // 같은 사용자가 서로 다른 워크스페이스로 동시에 연동하면 상대의 커밋 전 행을 못 봐 둘 다 ACTIVE 로 남는다 — 차례로 저장한다
+          locks.xactLock("slack-link:" + userId);
+          userChannelBindingRepo.upsert(binding);
+          userChannelBindingRepo.revokeOtherWorkspaces(userId, ChannelType.SLACK, workspaceId);
+        });
+  }
+
+  /**
+   * linkUser 의 Slack 호출을 감싸 HTTP 오류·연결 실패를 다시 시도 안내로 바꾼다. Slack 의 호출 한도 초과는 ok=false 가 아니라 HTTP 429
+   * 로 오므로, 감싸지 않으면 500 이 된다.
+   */
+  private JsonNode callSlack(
+      Supplier<JsonNode> call, SlackWorkspaceRepository.SlackWorkspace workspace) {
+    try {
+      return call.get();
+    } catch (WebClientException e) {
+      // 예외 메시지에 요청 주소(회원 ID)가 실릴 수 있어 짧은 사유만 남긴다
+      log.warn(
+          "Slack 연동 확인 호출 실패: workspaceId={}, error={}",
+          workspace.id(),
+          OAuthTokenExchangeException.reasonOf(e));
+      throw new IllegalArgumentException(RETRY_LATER_MESSAGE);
+    }
   }
 
   /**
    * linkUser 의 Slack 호출이 성공했는지 확인한다. Slack 은 실패도 HTTP 200 + ok=false 로 돌려주므로, 검사하지 않으면 실패한 연동이
    * ACTIVE 로 저장되고 잘 되던 다른 워크스페이스 연결까지 해제된다(WD-2035).
    *
-   * <p>토큰이 거부된 오류면 워크스페이스를 끊김으로 표시한다(그 사이 재설치로 토큰이 바뀌었으면 표시하지 않는다).
+   * <p>토큰이 거부된 오류면 워크스페이스를 끊김으로 표시한다(그 사이 재설치로 토큰이 바뀌었으면 표시하지 않는다). 그 밖은 사용자가 할 일이 다르므로 회원 ID 오류·권한
+   * 부족·일시 오류로 갈라 안내한다.
    *
    * @throws IllegalArgumentException ok 가 true 가 아님
    */
@@ -300,7 +365,11 @@ public class SlackOAuthService {
       SlackChannel.markRevoked(slackWorkspaceRepo, workspace);
       throw new IllegalArgumentException(SlackChannel.WORKSPACE_REVOKED_MESSAGE);
     }
-    throw new IllegalArgumentException("Slack 연동 확인 메시지를 보내지 못했습니다. Slack 회원 ID를 확인해 주세요.");
+    if (MEMBER_ID_ERRORS.contains(error)) {
+      throw new IllegalArgumentException(CHECK_MEMBER_ID_MESSAGE);
+    }
+    throw new IllegalArgumentException(
+        "missing_scope".equals(error) ? MISSING_SCOPE_MESSAGE : RETRY_LATER_MESSAGE);
   }
 
   /**

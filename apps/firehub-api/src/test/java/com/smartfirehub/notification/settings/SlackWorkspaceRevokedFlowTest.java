@@ -2,6 +2,8 @@ package com.smartfirehub.notification.settings;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -15,6 +17,7 @@ import static org.mockito.Mockito.when;
 import com.smartfirehub.apiconnection.service.EncryptionService;
 import com.smartfirehub.audit.service.AuditLogService;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
+import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.ChannelType;
@@ -48,6 +51,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -71,11 +75,14 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
   @Autowired private EncryptionService encryption;
   @Autowired private SlackBlockKitRenderer renderer;
   @Autowired private PlatformDbErrors platformDbErrors;
+  @Autowired private PlatformLocks locks;
+  @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private DSLContext dsl;
 
   private ChannelHttpClient channelHttpClient;
   private SlackChannel slackChannel;
   private ChannelSettingsService settings;
+  private SlackApiClient slackApiClient;
   private SlackOAuthService oauthService;
   private RoutingResolver routingResolver;
 
@@ -117,7 +124,7 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
             memberEligibility);
     ReflectionTestUtils.setField(settings, "brandName", "Smart Fire Hub");
 
-    SlackApiClient slackApiClient = mock(SlackApiClient.class);
+    slackApiClient = mock(SlackApiClient.class);
     ObjectNode response = JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
     response.put("ok", true);
     response.putObject("channel").put("id", "D-WD2035");
@@ -125,10 +132,7 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
     when(slackApiClient.openConversation(anyString(), anyString())).thenReturn(response);
     when(slackApiClient.chatPostMessage(anyString(), anyString(), any(), anyString()))
         .thenReturn(response);
-    oauthService =
-        new SlackOAuthService(
-            slackApiClient, workspaceRepo, bindingRepo, encryption, platformDbErrors);
-    ReflectionTestUtils.setField(oauthService, "brandName", "Smart Fire Hub");
+    oauthService = newOAuthService(bindingRepo);
 
     routingResolver = new RoutingResolver(preferenceRepo, bindingRepo, workspaceRepo);
     settings.disconnectBinding(userD, ChannelType.SLACK);
@@ -241,6 +245,26 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
     assertThat(lastSentRecipient()).containsEntry("slackBotToken", NEW_TOKEN);
   }
 
+  /** 옛 연결 해제가 실패하면 새 연결도 저장되지 않는다 — ACTIVE 연결이 둘 남아 옛 워크스페이스로 발송되지 않게. */
+  @Test
+  void relinkFailure_keepsOldBindingOnly() {
+    long newWorkspaceId = install(teamId + "-NEW", NEW_TOKEN);
+    UserChannelBindingRepository failingRepo =
+        mock(UserChannelBindingRepository.class, delegatesTo(bindingRepo));
+    doThrow(new IllegalStateException("revoke failed"))
+        .when(failingRepo)
+        .revokeOtherWorkspaces(userA, ChannelType.SLACK, newWorkspaceId);
+
+    assertThatThrownBy(() -> newOAuthService(failingRepo).linkUser(userA, newWorkspaceId, "U-NEW"))
+        .hasMessage("revoke failed");
+
+    // 저장이 실제로 시도된 뒤 되돌려졌어야 한다(저장 전에 실패한 헛통과 방지)
+    verify(failingRepo).upsert(any());
+    assertThat(bindingRepo.findByUser(userA))
+        .extracting(UserChannelBinding::workspaceId, UserChannelBinding::status)
+        .containsExactly(tuple(workspaceId, "ACTIVE"));
+  }
+
   /** AI 답장 경로에서 토큰이 거부돼도 워크스페이스가 끊김으로 표시된다. */
   @Test
   void replyFailure_marksWorkspaceRevoked() {
@@ -250,6 +274,21 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
         .isInstanceOf(ChannelHttpException.class);
 
     assertThat(slackSetting(userB).needsReauth()).isTrue();
+  }
+
+  /** 연결 저장소만 바꿔 끼울 수 있게 연동 서비스를 조립한다 — 나머지는 실제 빈과 Slack mock 이다. */
+  private SlackOAuthService newOAuthService(UserChannelBindingRepository bindings) {
+    SlackOAuthService service =
+        new SlackOAuthService(
+            slackApiClient,
+            workspaceRepo,
+            bindings,
+            encryption,
+            platformDbErrors,
+            locks,
+            transactionManager);
+    ReflectionTestUtils.setField(service, "brandName", "Smart Fire Hub");
+    return service;
   }
 
   /** 테넌트의 ACTIVE 멤버를 만든다. */

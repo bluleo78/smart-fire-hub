@@ -26,6 +26,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -74,7 +75,14 @@ class TiberoSlackInstallDeniedServiceTest extends TenantPairContractBase {
     when(api.oauthV2Access(any(), any(), any(), any())).thenReturn(resp);
     EncryptionService enc = mock(EncryptionService.class);
     when(enc.encrypt(anyString())).thenReturn("enc-bot-svc");
-    return new SlackOAuthService(api, repository, null, enc, new TiberoPlatformDbErrors());
+    return new SlackOAuthService(
+        api,
+        repository,
+        null,
+        enc,
+        new TiberoPlatformDbErrors(),
+        null,
+        mock(PlatformTransactionManager.class));
   }
 
   @Test

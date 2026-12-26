@@ -14,6 +14,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.apiconnection.service.EncryptionService;
+import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.auth.SlackOAuthService.SlackWorkspaceInstalled;
 import com.smartfirehub.notification.auth.exception.OAuthTokenExchangeException;
@@ -29,6 +30,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
@@ -39,6 +42,7 @@ import org.mockito.quality.Strictness;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import tools.jackson.databind.ObjectMapper;
@@ -63,9 +67,16 @@ class SlackOAuthServiceTest {
   /** EncryptionService는 생성자가 package-private이므로 Mock으로 stub */
   @Mock private EncryptionService encryption;
 
+  @Mock private PlatformLocks locks;
+
+  /** 저장 묶음의 커밋·롤백은 SlackWorkspaceRevokedFlowTest 가 실제 DB 로 본다. */
+  @Mock private PlatformTransactionManager transactionManager;
+
   @InjectMocks private SlackOAuthService slackOAuthService;
 
   private static final ObjectMapper MAPPER = JsonMapper.builderWithJackson2Defaults().build();
+
+  private static final String RETRY_LATER = "Slack 연동 확인 메시지를 보내지 못했습니다. 잠시 후 다시 시도해 주세요.";
 
   private static final String TEST_CLIENT_ID = "test-slack-client-id";
   private static final String TEST_CLIENT_SECRET = "test-slack-secret";
@@ -314,8 +325,9 @@ class SlackOAuthServiceTest {
     assertThat(saved.status()).isEqualTo("ACTIVE");
     assertThat(saved.lastVerifiedAt()).isNotNull();
 
-    // WD-2035: 저장한 뒤에 다른 워크스페이스의 옛 연결을 해제한다
-    InOrder order = inOrder(userChannelBindingRepo);
+    // WD-2035: 사용자별 잠금을 잡고 저장한 뒤에 다른 워크스페이스의 옛 연결을 해제한다
+    InOrder order = inOrder(locks, userChannelBindingRepo);
+    order.verify(locks).xactLock("slack-link:" + userId);
     order.verify(userChannelBindingRepo).upsert(saved);
     order
         .verify(userChannelBindingRepo)
@@ -334,24 +346,88 @@ class SlackOAuthServiceTest {
     verifyNoInteractions(slackApiClient, userChannelBindingRepo);
   }
 
-  /** WD-2035: DM 채널 열기가 ok=false 면 저장도 옛 연결 해제도 하지 않고, 워크스페이스를 끊지 않는다. */
-  @Test
-  void linkUser_openConversationFails_savesNothing() {
+  /** WD-2035: 회원 ID 오류면 저장도 옛 연결 해제도 하지 않고, 워크스페이스를 끊지 않으며 ID 를 확인하라고 안내한다. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "user_not_found",
+        "users_not_found",
+        "user_not_visible",
+        "user_disabled",
+        "cannot_dm_bot",
+        "channel_not_found"
+      })
+  void linkUser_memberIdError_savesNothing(String error) {
     stubActiveWorkspace();
-    when(slackApiClient.openConversation(anyString(), anyString()))
-        .thenReturn(slackFailure("user_not_found"));
+    when(slackApiClient.openConversation(anyString(), anyString())).thenReturn(slackFailure(error));
 
     assertLinkRejected("Slack 연동 확인 메시지를 보내지 못했습니다. Slack 회원 ID를 확인해 주세요.");
 
     verify(slackWorkspaceRepo, never()).markRevokedIfTokenUnchanged(anyLong(), anyString());
   }
 
-  /** WD-2035: 토큰이 폐기됐다는 응답이면 워크스페이스를 끊김으로 표시하고 재연결 안내를 던진다. */
+  /** 권한 부족은 사용자가 고칠 수 없으므로 관리자에게 문의하라고 안내한다. */
   @Test
-  void linkUser_tokenRevoked_marksWorkspaceAndSavesNothing() {
+  void linkUser_missingScope_asksAdmin() {
     stubActiveWorkspace();
     when(slackApiClient.openConversation(anyString(), anyString()))
-        .thenReturn(slackFailure("token_revoked"));
+        .thenReturn(slackFailure("missing_scope"));
+
+    assertLinkRejected("Slack 앱의 권한이 부족해 연동 확인 메시지를 보내지 못했습니다. 관리자에게 문의해 주세요.");
+  }
+
+  /** 일시 오류와 모르는 오류는 맞는 ID 를 다시 넣게 하지 않고 다시 시도하라고 안내한다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"ratelimited", "internal_error", "unknown_code"})
+  void linkUser_otherError_asksRetryLater(String error) {
+    stubActiveWorkspace();
+    when(slackApiClient.openConversation(anyString(), anyString())).thenReturn(slackFailure(error));
+
+    assertLinkRejected(RETRY_LATER);
+
+    verify(slackWorkspaceRepo, never()).markRevokedIfTokenUnchanged(anyLong(), anyString());
+  }
+
+  /** 호출 한도 초과는 ok=false 가 아니라 HTTP 429 예외로 온다 — 500 이 아니라 다시 시도 안내가 된다. */
+  @Test
+  void linkUser_rateLimited_asksRetryLater() {
+    stubActiveWorkspace();
+    when(slackApiClient.usersInfo(anyString(), anyString()))
+        .thenThrow(WebClientResponseException.create(429, "Too Many Requests", null, null, null));
+
+    assertLinkRejected(RETRY_LATER);
+  }
+
+  /** 연결 실패도 예외로 온다 — 채널 열기 단계에서 나도 다시 시도 안내가 된다. */
+  @Test
+  void linkUser_connectFailure_asksRetryLater() {
+    stubActiveWorkspace();
+    when(slackApiClient.openConversation(anyString(), anyString()))
+        .thenThrow(
+            new WebClientRequestException(
+                new ConnectException("refused"),
+                HttpMethod.POST,
+                URI.create("https://slack.com/api/conversations.open"),
+                HttpHeaders.EMPTY));
+    assertLinkRejected(RETRY_LATER);
+  }
+
+  /**
+   * WD-2035: 토큰이 더는 유효하지 않다는 응답이면 워크스페이스를 끊김으로 표시하고 재연결 안내를 던진다. 코드 목록은 채널 서비스 slack.ts 의
+   * SLACK_AUTH_ERRORS 와 같아야 한다.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "token_revoked",
+        "account_inactive",
+        "invalid_auth",
+        "token_expired",
+        "not_authed"
+      })
+  void linkUser_tokenRejected_marksWorkspaceAndSavesNothing(String error) {
+    stubActiveWorkspace();
+    when(slackApiClient.openConversation(anyString(), anyString())).thenReturn(slackFailure(error));
 
     assertLinkRejected(SlackChannel.WORKSPACE_REVOKED_MESSAGE);
 

@@ -58,7 +58,7 @@ class AdvisoryPayloadFactory {
         continue;
       }
       names.add(channel.name());
-      lines.add(channel.name() + ": " + describe(reasons.get(channel.type())));
+      lines.add(channel.name() + ": " + describe(channel.type(), reasons.get(channel.type())));
       particle = channel.particle(); // 조사는 마지막 채널 이름을 따른다
     }
     // 호출자는 외부 채널 사유가 있을 때만 부른다. 그래도 비면 채널 이름 없는 깨진 문장 대신 사실만 말한다
@@ -69,11 +69,20 @@ class AdvisoryPayloadFactory {
     return head + "\n\n" + String.join("\n\n", lines);
   }
 
-  /** 사유 코드를 "사유 — 할 일" 로 바꾼다. 모르는 코드와 null 은 일반 발송 실패로 안내한다. */
-  private static String describe(String code) {
+  /**
+   * 사유 코드를 "사유 — 할 일" 로 바꾼다. 모르는 코드와 null 은 일반 발송 실패로 안내한다.
+   *
+   * <p>Slack 의 TOKEN_EXPIRED 는 사용자 연결이 아니라 워크스페이스 봇 토큰이 끊긴 것이라(SlackChannel) 관리자만 고칠 수 있다 — 쌓을 때
+   * 건너뛴 WORKSPACE_REVOKED 와 같은 문구로 안내한다(WD-2035).
+   */
+  private static String describe(ChannelType channel, String code) {
+    if (channel == ChannelType.SLACK && "TOKEN_EXPIRED".equals(code)) {
+      return describe(channel, "WORKSPACE_REVOKED");
+    }
     return switch (code) {
       case "BINDING_REQUIRED", "BINDING_MISSING" -> "연결 없음 — 설정 > 알림 채널에서 연결";
       case "TOKEN_EXPIRED" -> "연결 만료 — 설정 > 알림 채널에서 다시 연결";
+      case "WORKSPACE_REVOKED" -> "워크스페이스 연결 끊김 — 관리자에게 재연결 요청";
       case "OPTED_OUT" -> "수신 꺼짐 — 설정 > 알림 채널에서 수신 켜기";
       case "RECIPIENT_INVALID" -> "받는 주소 확인 필요 — 관리자에게 문의";
       case null, default -> "발송 실패 — 계속되면 관리자에게 문의";

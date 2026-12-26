@@ -31,20 +31,23 @@ public class OAuthTokenExchangeException extends RuntimeException {
     this.reason = reason;
   }
 
+  /** 제공자 호출이 던진 예외를 교환 실패로 바꾼다. 사유는 {@link #reasonOf} 가 정한다. */
+  public static OAuthTokenExchangeException fromCallFailure(RuntimeException e) {
+    return new OAuthTokenExchangeException(reasonOf(e), e);
+  }
+
   /**
-   * 제공자 호출이 던진 예외를 교환 실패로 바꾼다. HTTP 오류는 상태 코드와 본문의 짧은 오류 코드(예: {@code
+   * 제공자 호출이 던진 예외에서 로그에 남겨도 되는 짧은 사유를 뽑는다. HTTP 오류는 상태 코드와 본문의 짧은 오류 코드(예: {@code
    * http_401:invalid_client:KOE010}), 그 밖에는 가장 안쪽 원인의 클래스 이름만 사유로 남긴다 — 앱 설정 오류와 만료된 code 를 로그에서
    * 가르게 하되, 본문 전체와 설명 문구는 싣지 않는다.
    *
    * <p>본문을 해석하지 못한 2xx 도 WebClientResponseException 으로 온다. 상태 코드로 적으면 정상 응답처럼 보이므로 4xx·5xx 만 상태 코드로
    * 남긴다.
    */
-  public static OAuthTokenExchangeException fromCallFailure(RuntimeException e) {
-    String reason =
-        e instanceof WebClientResponseException response && response.getStatusCode().isError()
-            ? "http_" + response.getStatusCode().value() + errorCodes(response)
-            : NestedExceptionUtils.getMostSpecificCause(e).getClass().getSimpleName();
-    return new OAuthTokenExchangeException(reason, e);
+  public static String reasonOf(RuntimeException e) {
+    return e instanceof WebClientResponseException response && response.getStatusCode().isError()
+        ? "http_" + response.getStatusCode().value() + errorCodes(response)
+        : NestedExceptionUtils.getMostSpecificCause(e).getClass().getSimpleName();
   }
 
   /**
