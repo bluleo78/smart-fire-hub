@@ -3,7 +3,6 @@ import type { Locator, Page } from '@playwright/test';
 import { createChart, createDashboard, createQueryResult, createWidget } from '../../factories/analytics.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { expectWrapped } from '../../fixtures/long-name-layout';
 
 /**
  * 대시보드 파이/도넛 위젯 — 라벨·범례 겹침 회귀 테스트 (#642)
@@ -55,6 +54,27 @@ async function mockPieDashboard(
   await mockApi(page, 'GET', '/api/v1/analytics/charts', { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 });
 }
 
+/**
+ * 진입 애니메이션(recharts 기본 1500ms)이 끝날 때까지 기다린다 — 도중에 재면 조각이 최종보다 작게 측정되어 겹침 판정이 왜곡된다.
+ * 고정 대기 대신 조각 경로(d)가 두 번 연속 같아질 때까지 본다. 상자의 위·아래 끝은 펼쳐지는 중에도 한동안 그대로라 쓰지 않는다.
+ */
+async function waitForPieSettled(page: Page) {
+  let previous = '';
+  await expect
+    .poll(
+      async () => {
+        const current = await page
+          .locator('path.recharts-sector')
+          .evaluateAll((els) => els.map((el) => el.getAttribute('d')).join('|'));
+        const stable = current !== '' && current === previous;
+        previous = current;
+        return stable;
+      },
+      { intervals: [200], timeout: 10_000 },
+    )
+    .toBe(true);
+}
+
 test.describe('대시보드 파이 위젯 — 라벨/범례 겹침 (#642)', { tag: '@layout' }, () => {
   test('카테고리 12개 파이 차트가 기본 크기(4행)에서 슬라이스 라벨을 생략하고 범례와 겹치지 않는다', async ({
     authenticatedPage: page,
@@ -70,35 +90,12 @@ test.describe('대시보드 파이 위젯 — 라벨/범례 겹침 (#642)', { ta
     await expect(page.getByText('월별 매출 비중(파이)', { exact: true })).toBeVisible();
     // 라벨 생략·범례 렌더·크래시 없음은 vitest(DashboardEditorPage.widgets.test.tsx)가 본다 — 여기는 겹침 기하만 본다.
     await expect(page.locator('path.recharts-sector')).toHaveCount(12);
-    // Pie 진입 애니메이션(recharts 기본 animationDuration=1500ms)이 끝날 때까지 대기 —
-    // 애니메이션 도중 바운딩 박스를 읽으면 최종 반경보다 작게 측정되어 겹침 판정이 왜곡된다. 고정 대기 대신 조각 크기가 두 번 연속 같아질 때까지 본다.
     const legend = page.locator('.recharts-legend-wrapper');
     await expect(legend).toBeVisible();
-    let previousBottom = -1;
-    await expect
-      .poll(
-        async () => {
-          const bottoms = await page
-            .locator('path.recharts-sector')
-            .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().bottom));
-          const bottom = Math.max(...bottoms);
-          const stable = bottom === previousBottom;
-          previousBottom = bottom;
-          return stable;
-        },
-        { intervals: [200], timeout: 10_000 },
-      )
-      .toBe(true);
+    await waitForPieSettled(page);
 
-    // DOM 겹침 검증: 파이 sector들의 바운딩 박스 하단이 범례 바운딩 박스 상단보다 위(또는 같음)여야 한다.
-    const sectorBoxes = await page.locator('path.recharts-sector').evaluateAll((els) =>
-      els.map((el) => el.getBoundingClientRect()).map((r) => ({ top: r.top, bottom: r.bottom })),
-    );
-    const pieBottom = Math.max(...sectorBoxes.map((b) => b.bottom));
-
-    const legendBox = await legend.evaluate((el) => el.getBoundingClientRect());
-
-    expect(pieBottom).toBeLessThanOrEqual(legendBox.top + 1); // 1px 오차 허용
+    // DOM 겹침 검증: 파이 조각들의 하단이 범례 상단보다 위(또는 같음)이고 그림 칸 안에 있어야 한다.
+    await expect.poll(() => measurePieFit(page)).toEqual({ insideDrawing: true, bigEnough: true, clearOfLegend: true });
   });
 });
 
@@ -213,6 +210,22 @@ async function setupExcludedPieDashboard(
   await mockPieDashboard(page, { name: '제외 안내 파이', columns: ['cat', 'v'], rows, size, chartType });
 }
 
+/** 파이가 그림 칸 위아래 안에 있고 범례(있으면)와 겹치지 않는지 한 번에 잰다(1px 오차 허용). */
+const measurePieFit = (page: Page) =>
+  page.locator('[data-chart-drawing]').evaluate((drawing) => {
+    const area = drawing.getBoundingClientRect();
+    const sectors = Array.from(drawing.querySelectorAll('path.recharts-sector')).map((el) => el.getBoundingClientRect());
+    const top = Math.min(...sectors.map((b) => b.top));
+    const bottom = Math.max(...sectors.map((b) => b.bottom));
+    const legend = drawing.querySelector('.recharts-legend-wrapper');
+    return {
+      insideDrawing: top >= area.top - 1 && bottom <= area.bottom + 1,
+      // 겹치지 않으려고 알아볼 수 없게 줄지도 않는다(지름 20px 이상)
+      bigEnough: bottom - top >= 20,
+      clearOfLegend: legend === null || bottom <= legend.getBoundingClientRect().top + 1,
+    };
+  });
+
 /** 스크롤 칸이 끝까지 내려갔는지(1px 오차 허용). */
 const isScrolledToEnd = (box: Locator) =>
   box.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1);
@@ -229,20 +242,22 @@ test.describe('대시보드 파이 위젯 — 좁은 폭 안내 (WD-2042)', { ta
 
     const negative = page.getByTestId('pie-negative-notice');
     const missing = page.getByTestId('pie-missing-notice');
-    for (const notice of [negative, missing]) {
-      await expect(notice).toBeVisible();
-      await expectWrapped(notice);
-      // 두 줄 이상 — 폭이 실제로 좁다는 전제이자, 잘리지 않고 감겼다는 결과
-      expect((await notice.boundingBox())!.height).toBeGreaterThan(24);
-    }
+    await expect(negative).toBeVisible();
+    await expect(missing).toBeVisible();
 
-    // 격자 배치가 움직이는 중에 재도 어긋나지 않게 서로 견줄 상자는 한 번에 잰다
+    // 격자가 자리 잡기 전에 재면 폭·높이가 어긋나므로 모두 한 번에 재고, 값이 맞을 때까지 다시 잰다
     const measure = () =>
       page.getByTestId('chart-figure').evaluate((figure) => {
         const box = (selector: string) => figure.querySelector(selector)!.getBoundingClientRect();
         const paragraph = box('[data-testid="pie-negative-notice"]');
         const icon = box('[data-testid="pie-negative-notice"] svg');
+        const notices = ['pie-negative-notice', 'pie-missing-notice'].map(
+          (id) => figure.querySelector(`[data-testid="${id}"]`)!,
+        );
         return {
+          // 두 줄 이상 — 폭이 실제로 좁다는 전제이자, 잘리지 않고 감겼다는 결과
+          noticesMultiLine: notices.every((el) => el.getBoundingClientRect().height > 24),
+          noticesNotClipped: notices.every((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth),
           // 감긴 줄의 경고 아이콘은 줄어들지 않고 첫 줄(16px) 안에 있다
           iconKeepsSize: Math.abs(icon.width - 14) <= 1,
           iconOnFirstLine: icon.top >= paragraph.top - 1 && icon.bottom <= paragraph.top + 16 + 1,
@@ -250,7 +265,13 @@ test.describe('대시보드 파이 위젯 — 좁은 폭 안내 (WD-2042)', { ta
           drawingBelowNotice: box('[data-chart-drawing]').top >= box('[data-testid="pie-missing-notice"]').bottom - 1,
         };
       });
-    await expect.poll(measure).toEqual({ iconKeepsSize: true, iconOnFirstLine: true, drawingBelowNotice: true });
+    await expect.poll(measure).toEqual({
+      noticesMultiLine: true,
+      noticesNotClipped: true,
+      iconKeepsSize: true,
+      iconOnFirstLine: true,
+      drawingBelowNotice: true,
+    });
   });
 
   test('좁은 위젯에서 안내가 감겨 그림이 낮아져도 도넛 고리가 남는다', async ({ authenticatedPage: page }) => {
@@ -295,6 +316,36 @@ test.describe('대시보드 파이 위젯 — 좁은 폭 안내 (WD-2042)', { ta
     await expect(notices).toBeFocused();
     await page.keyboard.press('End');
     await expect.poll(() => isScrolledToEnd(notices)).toBe(true);
+  });
+
+  test('가장 작은 위젯에서 안내가 감겨도 파이 위아래가 그림 칸 안에 있고, 자리가 없는 범례는 숨는다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupExcludedPieDashboard(page, { width: 2, height: 2 });
+    await page.goto('/analytics/dashboards/1');
+
+    await expect(page.getByTestId('pie-notices')).toBeVisible();
+    await waitForPieSettled(page);
+    await expect.poll(() => measurePieFit(page)).toEqual({ insideDrawing: true, bigEnough: true, clearOfLegend: true });
+    await expect(page.locator('.recharts-legend-wrapper')).toHaveCount(0);
+  });
+
+  test('안내가 없는 가장 작은 위젯은 범례를 그대로 두고 파이와 겹치지 않는다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockPieDashboard(page, {
+      name: '작은 파이',
+      columns: ['cat', 'v'],
+      rows: [
+        { cat: '가', v: 5 },
+        { cat: '나', v: 10 },
+        { cat: '다', v: 3 },
+      ],
+      size: { width: 2, height: 2 },
+    });
+    await page.goto('/analytics/dashboards/1');
+
+    await expect(page.locator('.recharts-legend-wrapper')).toBeVisible();
+    await waitForPieSettled(page);
+    await expect.poll(() => measurePieFit(page)).toEqual({ insideDrawing: true, bigEnough: true, clearOfLegend: true });
   });
 
   test('표로 보기에서도 값 표가 절반 가까이 남고 안내는 스크롤해 끝까지 읽는다', async ({ authenticatedPage: page }) => {

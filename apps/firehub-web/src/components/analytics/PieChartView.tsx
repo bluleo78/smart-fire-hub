@@ -45,6 +45,12 @@ const LEGEND_ROW_HEIGHT = 20;
 // 범례가 차지할 수 있는 최대 비율(컨테이너 높이 대비) — 넘는 범례는 이 높이 안에서 스크롤된다(WD-307).
 // 제한이 없으면 카테고리가 수백 개일 때 범례가 카드 위로 넘쳐 제목을 덮고 파이를 가린다.
 const LEGEND_MAX_HEIGHT_RATIO = 0.4;
+// 그림 위·아래 여백(px) — recharts 에 넘기는 margin 과 반지름 상한 계산이 같은 값을 쓴다.
+const PLOT_MARGIN_Y = 8;
+// 파이가 이보다 작아지지 않게 하려는 반지름(px) — 남은 높이가 모자라면 남은 높이가 우선한다(WD-2042).
+const MIN_OUTER_RADIUS = 24;
+// 범례를 둔 채 그릴 수 있는 가장 작은 반지름(px) — 이보다 작아지면 범례를 숨기고 파이에 높이를 준다(WD-2042).
+const MIN_RADIUS_WITH_LEGEND = 16;
 // 이 수를 넘는 카테고리는 막대를 권장하는 안내를 띄우고 작은 조각을 묶는다(WD-307, WD-852 — 규칙은 groupSmallPieSlices).
 const MANY_CATEGORY_THRESHOLD = 50;
 // 조각 사이 여백(2°)을 둘 수 있는 최대 항목 수 — 넘으면 여백 합이 90° 를 넘어 파이가 크게 비거나 음수 각도가 된다(WD-307).
@@ -200,25 +206,32 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
   }
 
   const legendItemCount = legend ? legend.length : categoryCount;
-  const legendRows = showLegend ? Math.ceil(legendItemCount / itemsPerRow) : 0;
+  const legendRows = Math.ceil(legendItemCount / itemsPerRow);
   // 측정 높이(numericHeight)는 안내 줄을 뺀 그림 영역 높이 — 범례 상한은 그림 영역 높이(실제 컨테이너) 기준이다(WD-832).
   // 범례 높이를 상한으로 자른다 — 나머지는 범례 안에서 스크롤해 보므로, 파이 자리는 늘 남는다(WD-307).
   const legendMaxHeight = Math.floor(numericHeight * LEGEND_MAX_HEIGHT_RATIO);
-  const legendReservedHeight = showLegend
-    ? Math.min(8 + legendRows * LEGEND_ROW_HEIGHT, legendMaxHeight)
-    : 0;
+  const legendHeight = Math.min(8 + legendRows * LEGEND_ROW_HEIGHT, legendMaxHeight);
+  // 위아래 여백을 뺀, 파이와 범례가 나눠 쓰는 높이
+  const plotHeight = Math.max(0, numericHeight - PLOT_MARGIN_Y * 2);
+  // 그림 칸이 너무 낮아 범례를 두면 파이가 알아볼 수 없게 작아질 때는 범례를 숨긴다(WD-2042) — 조각 이름은 툴팁·「표로 보기」로 본다.
+  const legendVisible = showLegend && (plotHeight - legendHeight) / 2 >= MIN_RADIUS_WITH_LEGEND;
+  const legendReservedHeight = legendVisible ? legendHeight : 0;
 
   // 라벨을 그릴 때는 조각 바깥으로 텍스트가 삐져나오므로 여백을 더 크게 잡는다.
   const labelMargin = showSliceLabels ? 40 : 16;
 
   // 최종 outerRadius: 세로는 범례 예약 공간 + 라벨 여백을, 가로는 좌우 여백을 뺀 값 중 작은 쪽을 쓴다.
-  // 최소 24px은 보장해 극단적으로 작은 위젯에서도 파이 자체가 사라지지 않게 한다.
-  const outerRadius = Math.max(
-    24,
-    Math.min(
-      (numericHeight - legendReservedHeight) / 2 - labelMargin,
-      numericWidth / 2 - 24,
-      120,
+  // 작은 위젯에서도 파이가 사라지지 않게 최소 반지름을 두되, 범례와 여백을 뺀 남은 높이는 넘지 않는다 —
+  // 넘으면 파이 위아래가 그림 칸에서 잘리고 범례와 겹친다(WD-2042).
+  const outerRadius = Math.min(
+    (plotHeight - legendReservedHeight) / 2,
+    Math.max(
+      MIN_OUTER_RADIUS,
+      Math.min(
+        (numericHeight - legendReservedHeight) / 2 - labelMargin,
+        numericWidth / 2 - 24,
+        120,
+      ),
     ),
   );
   // 도넛 구멍은 고리가 남게 바깥 반지름을 따라 줄인다 — 60 으로 고정하면 안내가 감겨 그림이 낮아질 때 바깥이 더 작아져
@@ -284,7 +297,7 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
                 initialDimension={{ width: numericWidth, height: numericHeight }}
                 onResize={(width, resizedHeight) => setMeasured({ width, height: resizedHeight })}
               >
-                <PieChart {...HIDDEN_CHART_ROOT_PROPS} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+                <PieChart {...HIDDEN_CHART_ROOT_PROPS} margin={{ top: PLOT_MARGIN_Y, right: 16, left: 0, bottom: PLOT_MARGIN_Y }}>
                   <Pie
                     // WD-826: recharts Pie 는 조각 묶음 <g> 에 rootTabIndex(기본 0)를 붙여 숨긴 그림 안 Tab 정지점이 된다 — -1 로 끈다
                     rootTabIndex={-1}
@@ -318,7 +331,7 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
                     itemStyle={TOOLTIP_ITEM_STYLE}
                     formatter={(value, name) => [value, name]}
                   />
-                  {showLegend && (
+                  {legendVisible && (
                     <Legend
                       // WD-852: 묶은 경우 범례를 직접 그린다 — 큰 순 50개 + 「기타 (n개)」 + 「외 k개」. 모양은 recharts 기본 범례와 같게 둔다.
                       content={legendContent}
