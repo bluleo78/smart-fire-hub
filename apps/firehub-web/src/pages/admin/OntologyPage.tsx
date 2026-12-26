@@ -56,6 +56,7 @@ import {
   isRetryableLoadError,
 } from '@/lib/api-error';
 import { isFocusDropped, isFocusLost } from '@/lib/focus-lost';
+import { ignoreEnterRepeat } from '@/lib/ignoreEnterRepeat';
 import { createTypePalette } from '@/lib/ontology-colors';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countRelationEdges, countTypeNodes } from '@/lib/ontology-type-nodes';
@@ -1433,6 +1434,33 @@ export default function OntologyPage() {
     focusFirstEditField(inspectorContentRef.current);
   }, [inspectorPending]);
 
+  // 생성 폼을 연 조작의 초점 요청 — 폼은 지연 view 로 뒤따라 그려져 클릭 직후에는 없으므로, 열 때
+  // 요청만 남기고 폼이 보이는 커밋에서 첫 칸으로 옮긴다. seq 는 폼이 이미 열린 재클릭에도 effect 를 다시 돌린다(WD-2051).
+  const createFocusRequestRef = useRef<{ kind: 'entity' | 'relation'; from: Element | null } | null>(null);
+  const [createFocusSeq, setCreateFocusSeq] = useState(0);
+  const requestCreateFormFocus = (kind: 'entity' | 'relation') => {
+    createFocusRequestRef.current = { kind, from: document.activeElement };
+    setCreateFocusSeq((seq) => seq + 1);
+  };
+  // useLayoutEffect — 폼이 보이는 커밋에서 곧바로 옮겨, 폼을 본 사용자가 옮긴 초점과 겨루지 않게 한다(WD-2051).
+  useLayoutEffect(() => {
+    const request = createFocusRequestRef.current;
+    if (!request) return;
+    // 아직 그려지기 전이면 요청을 남겨 두고 다음 커밋에서 다시 본다(WD-2051).
+    if (inspectorPending || deferredInspectorView.restoring) return;
+    createFocusRequestRef.current = null;
+    // 그사이 다른 선택 등으로 요청한 폼이 아니게 됐으면 버린다(WD-2051).
+    const shown =
+      request.kind === 'entity' ? deferredInspectorView.creatingEntity : deferredInspectorView.creatingRelation;
+    if (!shown) return;
+    // 좁은 본문은 폼을 열며 목록을 접고, 갈 곳을 잃은 초점을 ModelOutline 이 「목록 펼치기」 막대로 옮긴다 — 막대는
+    // 목록이 접혔을 때만 보이므로, 여기 있는 초점은 사용자가 옮긴 것이 아니라 그 자동 이동이다(WD-2051).
+    const movedByCollapse = document.activeElement === outlineRailButtonRef.current;
+    // 사용자가 이미 다른 곳으로 옮긴 초점은 빼앗지 않는다(WD-2051).
+    if (document.activeElement !== request.from && !movedByCollapse && !isFocusLost()) return;
+    focusFirstEditField(inspectorContentRef.current);
+  }, [createFocusSeq, inspectorPending, deferredInspectorView]);
+
   // 아웃라인/캔버스에서 요소를 선택하면 "새 관계 만들기"/"새 타입 만들기" 폼이 열려 있어도 닫는다 —
   // 셋을 동시에 보여줄 자리가 없다(인스펙터는 한 번에 하나만 보여준다).
   // 좁은 본문에서는 선택과 함께 펼쳐 둔 목록을 접는다(WD-130) — 편집 패널이 붙을 자리를 내준다.
@@ -2148,6 +2176,8 @@ export default function OntologyPage() {
             mutations={elementMutations}
             // 생성 폼을 열 때도 좁은 본문의 펼친 목록을 접어 편집 패널 자리를 내준다(WD-130, selectModelElement와 같은 규칙).
             onAddRelation={() => {
+              // onAddEntityType 과 같이 조기 return 앞에서 요청한다 — 첫 칸은 「주어 타입」(WD-2051).
+              requestCreateFormFocus('relation');
               // 같은 폼이 이미 열려 있으면(POST 대기 중 재클릭 포함) 무효화하지 않는다 — 무효화하면
               // 진행 중 응답의 토큰이 카운터와 어긋나 응답이 무시돼, 폼이 제출한 이름을 담은 채 남고
               // 사용자는 같은 이름을 다시 제출해 중복 오류를 만든다(WD-1420 리뷰 후속 1).
@@ -2168,6 +2198,8 @@ export default function OntologyPage() {
               relationFormSubmitTokenRef.current = null;
             }}
             onAddEntityType={() => {
+              // 연 폼의 첫 칸으로 초점을 옮긴다 — 이미 열려 있는 재클릭도 포함해 조기 return 앞에서 요청(WD-2051).
+              requestCreateFormFocus('entity');
               // 위 onAddRelation 과 같은 이유 — 같은 폼 재클릭은 무효화하지 않고, 좁은 본문에서
               // 목록만 다시 접어 가려 있던 폼을 드러낸다(WD-1420 리뷰 후속 1).
               if (creatingEntity) {
@@ -2336,6 +2368,8 @@ export default function OntologyPage() {
                                 // 남으면 나중에 깨지기 쉽다)(WD-1420). 같은 폼이 이미 열려 있으면
                                 // 무효화하지 않는다 — 재클릭이 진행 중 응답을 무시하게 만들지 않는다
                                 // (WD-1420 리뷰 후속 1, onAddEntityType과 동일).
+                                // CTA 도 「타입 추가」처럼 「타입 이름」으로 초점을 옮긴다(WD-2051).
+                                requestCreateFormFocus('entity');
                                 if (creatingEntity) return;
                                 invalidateCreations();
                                 setCreatingEntity(true);
@@ -2565,6 +2599,11 @@ export default function OntologyPage() {
                 ref={inspectorContentRef}
                 aria-busy={inspectorPending || inspectorRestoring || undefined}
                 inert={inspectorPending}
+                // 누르고 있는 Enter 의 반복은 막는다 — 폼을 연 Enter 가 방금 초점을 받은 칸으로 이어져 폼이 저절로 제출되거나
+                // 「주어 타입」 목록이 열린다. Radix 가 먼저 처리하지 않게 capture 로 받고, 여러 줄 칸의 줄바꿈은 둔다(WD-2051).
+                onKeyDownCapture={(e) => {
+                  if (!(e.target instanceof HTMLTextAreaElement)) ignoreEnterRepeat(e);
+                }}
                 className="aria-busy:pointer-events-none aria-busy:opacity-60"
               >
                 <InspectorPendingContext value={inspectorPending}>
