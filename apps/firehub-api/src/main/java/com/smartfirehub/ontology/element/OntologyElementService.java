@@ -144,8 +144,13 @@ public class OntologyElementService {
   }
 
   @Transactional
-  public VersionOnly patchDomain(long ontologyId, PatchOntologyRequest req) {
+  public VersionOnly patchDomain(long ontologyId, PatchOntologyRequest rawReq) {
     assertEditable(ontologyId);
+    String currentDomain = ontologyRepository.findById(ontologyId).domain();
+    // 앞뒤 공백을 걷은 복사본으로 검증·중복 판정·저장한다(WD-2070). 저장된 값 그대로의 재전송은 다듬지 않는다.
+    PatchOntologyRequest req =
+        new PatchOntologyRequest(
+            OntologyRules.trimNewName(rawReq.domain(), currentDomain), rawReq.expected());
     // 여기서는 옛 기준(null·공백)만 거른다 — 옛 도메인을 그대로 다시 보내는 저장은 막지 않는다(WD-2069).
     OntologyRules.requireDomain(req.domain(), false);
     // OntologyService.createOntology와 동일한 사전 검사 — 없으면 V79 부분 유니크 인덱스 위반이
@@ -153,7 +158,6 @@ public class OntologyElementService {
     // 자기 자신의 현재 도메인으로 재제출(no-op 변경)하는 경우는 예외로 둔다 — existsLiveDomain은
     // 이 온톨로지 자신도 살아있으면 포함해서 세므로, 새 값이 현재 값과 같을 때 검사하면 항상
     // 자기 자신과 충돌해 정상적인 재제출까지 거부하게 된다.
-    String currentDomain = ontologyRepository.findById(ontologyId).domain();
     // WD-1716: 행 잠금 뒤 기준값을 지금 도메인과 비교한다. 길이·중복 검사보다 먼저 — 낡은 기준값은 중복 오류가 아니라 충돌이다.
     if (req.expected() != null && req.expected().conflictsWith(req, currentDomain)) {
       throw new EditConflictException(editConflictMessage("도메인을"));
@@ -179,7 +183,7 @@ public class OntologyElementService {
     // 앞뒤 공백을 제거한 복사본으로 검증·중복 판정·저장한다(WD-1679).
     CreateEntityTypeRequest req =
         new CreateEntityTypeRequest(
-            OntologyRules.trimTypeName(rawReq.type()),
+            OntologyRules.trimName(rawReq.type()),
             rawReq.description(),
             rawReq.naming(),
             rawReq.resolution());
@@ -198,17 +202,17 @@ public class OntologyElementService {
   @Transactional
   public EntityTypeMutation updateEntityType(
       long ontologyId, long entityTypeId, UpdateEntityTypeRequest rawReq) {
-    // 새 이름도 trim 한 복사본으로 다룬다(WD-1679). 저장된 옛 이름(공백 포함)은 그대로 비교 대상이라,
-    // 공백 포함 옛 타입을 공백 없는 이름으로 바꾸는 것은 정상 리네임으로 허용된다.
+    assertEditable(ontologyId);
+    String currentName = requireType(ontologyId, entityTypeId);
+    // 새 이름도 trim 한 복사본으로 다룬다(WD-1679). 저장된 옛 이름(공백 포함)을 그대로 보내면 다듬지 않고(WD-2070),
+    // 공백 없는 이름으로 바꾸는 것은 정상 리네임으로 허용된다.
     UpdateEntityTypeRequest req =
         new UpdateEntityTypeRequest(
-            OntologyRules.trimTypeName(rawReq.type()),
+            OntologyRules.trimNewName(rawReq.type(), currentName),
             rawReq.description(),
             rawReq.naming(),
             rawReq.resolution(),
             rawReq.expected());
-    assertEditable(ontologyId);
-    String currentName = requireType(ontologyId, entityTypeId);
     // WD-1671: 행 잠금 뒤 현재 값과 칸 단위로 비교한다(잠금 전에 읽으면 동시 저장과 어긋난다).
     if (req.expected() != null
         && req.expected().hasComparable(req)
@@ -310,7 +314,14 @@ public class OntologyElementService {
 
   @Transactional
   public PropertyMutation addProperty(
-      long ontologyId, long entityTypeId, CreatePropertyRequest req) {
+      long ontologyId, long entityTypeId, CreatePropertyRequest rawReq) {
+    // 앞뒤 공백을 걷은 복사본으로 검증·중복 판정·저장한다(WD-2070).
+    CreatePropertyRequest req =
+        new CreatePropertyRequest(
+            OntologyRules.trimName(rawReq.name()),
+            rawReq.description(),
+            rawReq.dataType(),
+            rawReq.unit());
     assertEditable(ontologyId);
     String typeName = requireType(ontologyId, entityTypeId);
     validatePropertyName(
@@ -325,10 +336,18 @@ public class OntologyElementService {
 
   @Transactional
   public PropertyMutation updateProperty(
-      long ontologyId, long entityTypeId, long propertyId, UpdatePropertyRequest req) {
+      long ontologyId, long entityTypeId, long propertyId, UpdatePropertyRequest rawReq) {
     assertEditable(ontologyId);
     String typeName = requireType(ontologyId, entityTypeId);
     String currentName = requireProperty(entityTypeId, propertyId);
+    // 새 이름의 앞뒤 공백을 걷되, 저장된 이름 그대로면 둔다(WD-2070).
+    UpdatePropertyRequest req =
+        new UpdatePropertyRequest(
+            OntologyRules.trimNewName(rawReq.name(), currentName),
+            rawReq.description(),
+            rawReq.dataType(),
+            rawReq.unit(),
+            rawReq.expected());
     // WD-1671: 행 잠금 뒤 요청한 칸의 기준값을 지금 값과 비교한다.
     if (req.expected() != null
         && req.expected().hasComparable(req)
@@ -415,7 +434,14 @@ public class OntologyElementService {
   }
 
   @Transactional
-  public RelationMutation addRelation(long ontologyId, CreateRelationRequest req) {
+  public RelationMutation addRelation(long ontologyId, CreateRelationRequest rawReq) {
+    // 앞뒤 공백을 걷은 복사본으로 검증·중복 판정·저장한다(WD-2070).
+    CreateRelationRequest req =
+        new CreateRelationRequest(
+            rawReq.subjectTypeId(),
+            OntologyRules.trimName(rawReq.relation()),
+            rawReq.objectTypeId(),
+            rawReq.description());
     assertEditable(ontologyId);
     // 끝점이 이 온톨로지의 타입인지 확인한다 — id만 맞으면 남의 온톨로지 타입을 끌어와
     // 온톨로지 경계를 넘는 관계가 생긴다. requireType이 소속까지 함께 본다.
@@ -444,9 +470,15 @@ public class OntologyElementService {
 
   @Transactional
   public RelationMutation updateRelation(
-      long ontologyId, long relationId, UpdateRelationRequest req) {
+      long ontologyId, long relationId, UpdateRelationRequest rawReq) {
     assertEditable(ontologyId);
     OntologyResponse.Triple current = requireRelation(ontologyId, relationId);
+    // 새 관계명의 앞뒤 공백을 걷되, 저장된 이름 그대로면 둔다(WD-2070).
+    UpdateRelationRequest req =
+        new UpdateRelationRequest(
+            OntologyRules.trimNewName(rawReq.relation(), current.relation()),
+            rawReq.description(),
+            rawReq.expected());
     // WD-1671: 행 잠금 뒤 요청한 칸의 기준값을 지금 값과 비교한다.
     if (req.expected() != null && req.expected().conflictsWith(req, current)) {
       throw new EditConflictException(editConflictMessage("관계를"));

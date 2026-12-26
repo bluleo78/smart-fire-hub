@@ -565,6 +565,29 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
             new RelationMapping(0, "LOCATED_IN", 1), new RelationMapping(0, "INSTALLED_IN", 2));
   }
 
+  // WD-2070: 공백을 붙여 보낸 새 이름은 다듬어지고, 매핑의 참조도 다듬은 이름으로 맞춰진다.
+  @Test
+  void 공백_붙은_새_속성명과_관계명은_다듬은_이름으로_매핑에_반영된다_WD_2070() {
+    addModelProperties();
+    long ds = dataset("다듬기표");
+    mapping(ds, ontologyId, sensorBuildingSpec(), "active");
+
+    elementService.updateProperty(
+        ontologyId,
+        typeId("Sensor"),
+        propertyId("Sensor", "model"),
+        new UpdatePropertyRequest(" 새이름\u00A0", null, null, null));
+    elementService.updateRelation(
+        ontologyId,
+        relationId("Sensor", "INSTALLED_IN", "Building"),
+        new UpdateRelationRequest("\u3000PLACED_IN ", null));
+
+    MappingSpec spec = specOf(ds);
+    assertThat(spec.entities().get(0).properties())
+        .containsExactly(new PropertyMapping("m1", "새이름"));
+    assertThat(spec.relations()).containsExactly(new RelationMapping(0, "PLACED_IN", 1));
+  }
+
   @Test
   void 이름이_그대로인_수정은_매핑을_다시_쓰지_않는다() {
     long ds = dataset("무변경표");

@@ -147,9 +147,9 @@ public class OntologyService {
   // 온톨로지만 남으면 그래프 읽기 게이트(WD-28)가 "출처 없음 = 열림"으로 판정해 표본 등급을 따르지 않게 된다.
   @Transactional
   public long createOntology(CreateOntologyRequest rawReq) {
-    // 타입 이름·관계 끝점의 앞뒤 공백을 제거한 복사본을 쓴다(WD-1679) — 공백만 다른 중복을 잡고,
-    // 관계가 trim 전 이름이 아니라 trim 된 타입을 가리키게 한다. 저장된 문서를 보는 changeStatus 는 건드리지 않는다.
-    CreateOntologyRequest req = trimTypeNames(rawReq);
+    // 도메인·타입·속성·관계 이름과 관계 끝점의 앞뒤 공백을 제거한 복사본을 쓴다(WD-1679, WD-2070) — 공백만 다른 중복을
+    // 잡고, 관계가 trim 전 이름이 아니라 trim 된 타입을 가리키게 한다. 저장된 문서를 보는 changeStatus 는 건드리지 않는다.
+    CreateOntologyRequest req = trimNames(rawReq);
     // 오타 등 알 수 없는 status 문자열이 통과하면 "active".equals(status)가 false가 되어 완전성
     // 게이트를 조용히 건너뛰고, DB CHECK(status) 제약에서 500으로 터진다 — 여기서 400으로 막는다.
     // VALID_STATUSES는 Set.of() 기반이라 contains(null)이 NPE를 던진다 — 이전 코드(String.equals 연쇄)는
@@ -440,9 +440,9 @@ public class OntologyService {
     }
   }
 
-  // 엔티티 타입 이름과 관계 subject/object 의 앞뒤 공백을 제거한 요청 복사본(WD-1679).
-  // entities/relations 가 null 이면 기존 검증이 거절하도록 그대로 둔다.
-  private static CreateOntologyRequest trimTypeNames(CreateOntologyRequest req) {
+  // 도메인·타입·속성·관계 이름과 관계 subject/object 의 앞뒤 공백을 제거한 요청 복사본(WD-1679, WD-2070).
+  // entities/relations/properties 나 그 원소가 null 이면 기존 검증이 다루던 대로 그대로 둔다.
+  private static CreateOntologyRequest trimNames(CreateOntologyRequest req) {
     var entities =
         req.entities() == null
             ? null
@@ -452,11 +452,11 @@ public class OntologyService {
                         e == null
                             ? null
                             : new OntologyResponse.EntityType(
-                                OntologyRules.trimTypeName(e.type()),
+                                OntologyRules.trimName(e.type()),
                                 e.description(),
                                 e.naming(),
                                 e.resolution(),
-                                e.properties(),
+                                trimPropertyNames(e.properties()),
                                 e.id()))
                 .toList();
     var relations =
@@ -468,16 +468,39 @@ public class OntologyService {
                         r == null
                             ? null
                             : new OntologyResponse.Triple(
-                                OntologyRules.trimTypeName(r.subject()),
-                                r.relation(),
-                                OntologyRules.trimTypeName(r.object()),
+                                OntologyRules.trimName(r.subject()),
+                                OntologyRules.trimName(r.relation()),
+                                OntologyRules.trimName(r.object()),
                                 r.description(),
                                 r.id(),
                                 r.subjectTypeId(),
                                 r.objectTypeId()))
                 .toList();
     return new CreateOntologyRequest(
-        req.domain(), entities, relations, req.status(), req.sourceDatasetIds());
+        OntologyRules.trimName(req.domain()),
+        entities,
+        relations,
+        req.status(),
+        req.sourceDatasetIds());
+  }
+
+  // 한 타입의 속성 이름을 다듬은 복사본(WD-2070).
+  private static List<OntologyResponse.Property> trimPropertyNames(
+      List<OntologyResponse.Property> properties) {
+    return properties == null
+        ? null
+        : properties.stream()
+            .map(
+                p ->
+                    p == null
+                        ? null
+                        : new OntologyResponse.Property(
+                            OntologyRules.trimName(p.name()),
+                            p.description(),
+                            p.dataType(),
+                            p.unit(),
+                            p.id()))
+            .toList();
   }
 
   // 한 온톨로지의 지식그래프 — ai-agent GET /agent/graph 프록시(Neo4j). 실패는 ExternalServiceException(502)로 매핑.

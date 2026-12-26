@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import { descriptionParam } from './shared-schemas.js';
+import { stripEdgeSpace } from './text-rules.js';
 import type { FireHubApiClient } from '../api-client.js';
 import type { ApiConnectionListParams } from '../api-client/connection-api.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
@@ -121,9 +122,6 @@ function isExtraHeaderField(field: string): boolean {
     field.slice(0, EXTRA_HEADER_KEY_PREFIX.length).toLowerCase() === EXTRA_HEADER_KEY_PREFIX_LOWER
   );
 }
-
-/** 앞뒤 공백 제거 — 서버 TextRules.strip((?U)\s)에 맞춰 유니코드 White_Space 기준(JS trim() 은 U+0085·U+FEFF 에서 어긋남, WD-1162). */
-const stripEdgeSpace = (v: string) => v.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
 
 /**
  * authConfig가 명백히 placeholder/더미 값을 포함하는지 검증한다.

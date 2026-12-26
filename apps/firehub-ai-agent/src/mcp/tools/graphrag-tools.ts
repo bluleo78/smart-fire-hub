@@ -4,6 +4,7 @@ import type { FireHubApiClient } from '../api-client.js';
 import type { PropertyDefinition, ReviewItem } from '../api-client/review-api.js';
 import type { SafeToolFn, JsonResultFn, GraphragCredentials } from '../firehub-mcp-server.js';
 import { policyBlockedOf } from '../policy-blocked.js';
+import { stripEdgeSpace } from './text-rules.js';
 import { searchDisabledResult } from '../api-client/platform-db-api.js';
 import { ingestDataset } from '../../graphrag/ingest.js';
 import { extractGraph } from '../../graphrag/extractor.js';
@@ -705,9 +706,11 @@ export function registerGraphragTools(
         entities: unknown[];
         relations: unknown[];
       }) => {
-        await assertDomainAvailable(apiClient, args.domain, '이름을 바꾸려면 다른 도메인명을 사용하세요.');
+        // 서버가 앞뒤 공백을 걷어 저장하므로, 도메인은 한 번만 다듬어 중복 검사·생성·보고에 같은 값을 쓴다(WD-2070).
+        const domain = stripEdgeSpace(args.domain);
+        await assertDomainAvailable(apiClient, domain, '이름을 바꾸려면 다른 도메인명을 사용하세요.');
 
-        const created = await createDraftOntology(apiClient, args.domain, args.entities, args.relations);
+        const created = await createDraftOntology(apiClient, domain, args.entities, args.relations);
         return jsonResult({
           ...created,
           nextStep:
@@ -731,9 +734,10 @@ export function registerGraphragTools(
         hint: z.string().optional().describe('설계 방향 힌트(선택). 예: "점검 이력과 지적사항 중심"'),
       },
       async (args: { domain: string; datasetIds: number[]; hint?: string }) => {
-        // 1) 도메인 충돌 사전 체크.
+        // 1) 도메인 충돌 사전 체크 — 다듬은 도메인을 이후 추론·생성·보고에도 그대로 쓴다(WD-2070).
+        const domain = stripEdgeSpace(args.domain);
         await assertDomainAvailable(
-          apiClient, args.domain,
+          apiClient, domain,
           '다시 만들려면 "지식 모델" 화면에서 기존 것을 삭제한 뒤 재시도하거나 다른 도메인명을 사용하세요'
             + '(덮어쓰기는 지원하지 않습니다).',
         );
@@ -776,7 +780,7 @@ export function registerGraphragTools(
         }
 
         // 3) 추론 + 검증 필터.
-        const result = await inferOntology({ complete }, args.domain, args.hint, evidence);
+        const result = await inferOntology({ complete }, domain, args.hint, evidence);
         if (result.entities.length === 0) {
           throw new Error(
             '추론 결과가 비었습니다(LLM 실패 또는 제안이 전부 검증에서 탈락). 지식 모델을 저장하지 않았습니다.',
@@ -796,7 +800,7 @@ export function registerGraphragTools(
         // 5) draft 저장.
         // 출처는 실제로 근거가 된 데이터셋만 — 스킵·차단된 것은 빼야 api 의 출처 판정이 막지 않는다.
         const created = await createDraftOntology(
-          apiClient, args.domain, result.entities, result.relations, evidence.map((e) => e.datasetId),
+          apiClient, domain, result.entities, result.relations, evidence.map((e) => e.datasetId),
         );
 
         return jsonResult({
