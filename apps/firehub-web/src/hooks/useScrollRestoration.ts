@@ -125,6 +125,19 @@ export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>, h
   }, [ref, location.key, navigationType, hidden]);
 }
 
+/**
+ * 지금 화면이 뒤로/앞으로 이동으로 열려 저장한 위치를 되살리는 중인지 (WD-2054 리뷰 후속).
+ *
+ * 왜: 복원은 RESTORE_BUDGET_MS 안에 본문이 원래 높이가 돼야 된다. 응답을 기다리며 본문을 짧은 골격으로 바꾸는 화면은
+ *     이 값이 참이면 감추지 않아야 위치를 잃지 않는다. 첫 진입·새로고침도 POP 이지만 저장한 위치가 없어 거짓이다.
+ * 마운트 첫 렌더의 값을 쓴다 — 그 뒤에는 복원 도중의 scroll 이 저장 위치를 바꿀 수 있다.
+ */
+export function useWillRestoreScroll(): boolean {
+  const { key } = useLocation();
+  const navigationType = useNavigationType();
+  return navigationType === 'POP' && (positions.get(key) ?? 0) > 0;
+}
+
 /** 테스트 전용 — 위치 저장소를 비운다(E2E 앱 이어 쓰기 WD-1431 도 다시 띄울 때 부른다). */
 export function resetScrollPositionsForTest() {
   positions.clear();

@@ -48,6 +48,28 @@ async function installShiftObserver(page: Page) {
   });
 }
 
+/** 홈이 주의 항목을 기다리는 최대 시간 — HomePage 의 ATTENTION_WAIT_MAX_MS 와 같은 값 */
+const ATTENTION_WAIT_MAX_MS = 3_000;
+
+/**
+ * 「3초를 넘기면 그냥 보인다」 타이머를 멈춘다 — 느린 환경에서 응답을 풀기 전에 3초가 지나 골격이 사라지는 것을 막는다.
+ * page.clock 은 쓰지 않는다: 모든 타이머와 requestAnimationFrame 을 함께 멈춰 조회 결과 반영과 프레임 대기까지 선다.
+ * @returns 지금까지 멈춘 타이머 수 — 0 이면 앱의 대기 시간이 바뀌어 아무것도 멈추지 못한 것이다
+ */
+async function holdRevealTimer(page: Page) {
+  await page.addInitScript((heldMs) => {
+    const original = window.setTimeout;
+    const w = window as unknown as { __heldTimers: number };
+    w.__heldTimers = 0;
+    window.setTimeout = ((handler: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms !== heldMs) return original(handler, ms, ...args);
+      w.__heldTimers += 1;
+      return 0; // 부르지 않는다 — clearTimeout(0) 은 아무 일도 하지 않는다
+    }) as typeof window.setTimeout;
+  }, ATTENTION_WAIT_MAX_MS);
+  return () => page.evaluate(() => (window as unknown as { __heldTimers: number }).__heldTimers);
+}
+
 /** 마지막 레이아웃까지 끝낸 뒤 지금까지의 시프트 합을 읽는다. */
 async function readShift(page: Page) {
   await waitTwoFrames(page);
@@ -61,6 +83,7 @@ test.describe('홈 — 늦게 온 주의 항목이 아래를 밀지 않는다 (W
   for (const count of [0, 1, 3]) {
     test(`주의 항목 ${count}건이 늦게 와도 CLS 0.1 미만이다`, async ({ authenticatedPage: page }) => {
       await installShiftObserver(page);
+      const heldTimers = await holdRevealTimer(page);
       const attention = await holdApi(page, 'GET', '/api/v1/dashboard/attention', 200, createAttentionItems(count));
       await page.goto('/');
 
@@ -73,6 +96,7 @@ test.describe('홈 — 늦게 온 주의 항목이 아래를 밀지 않는다 (W
       await expect(
         page.getByRole('region', { name: '시스템 건강 상태' }).getByRole('button', { name: /^데이터셋/ }),
       ).toBeVisible();
+      expect(await heldTimers()).toBeGreaterThan(0);
       const before = await readShift(page);
 
       attention.release();
