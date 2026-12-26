@@ -131,7 +131,8 @@ const STATUS_CONFIG_LIGHT: Record<NonNullable<StepNodeData['executionStatus']>, 
     label: '건너뜀',
     Icon: SkipForward,
     bg: 'rgb(249,250,251)',
-    color: 'rgb(156,163,175)',
+    // WD-2053: 배지 글자 대비 4.5:1 이상 — 이전 rgb(156,163,175) 는 이 바탕에서 약 2.4:1 이었다
+    color: 'rgb(107,114,128)',
     border: 'rgb(229,231,235)',
   },
   // 취소됨(WD-153) — 실패가 아니라 사용자가 멈춘 것이므로 오류색이 아닌 건너뜀과 같은 중립 톤을 쓴다
