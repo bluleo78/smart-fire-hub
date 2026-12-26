@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { heatmapAxes, layoutHeatmapLabels } from './heatmap-labels';
+import { heatmapAxes, heatmapRowMargin, layoutHeatmapLabels } from './heatmap-labels';
 
 const keys = (n: number) => Array.from({ length: n }, (_, i) => String(i));
-const base = { rowKeys: keys(3), colKeys: keys(3), plotWidth: 600, plotHeight: 320, widestColName: 50, widestValue: 12 };
+const base = { rowKeys: keys(3), colKeys: keys(3), noticeWidth: 740, plotWidth: 600, plotHeight: 320, widestColName: 50, widestValue: 12 };
 
 describe('layoutHeatmapLabels', () => {
   it('다 들어가면 그대로다', () => {
@@ -34,6 +34,13 @@ describe('layoutHeatmapLabels', () => {
   it('값만 안 들어가면 값만 알린다', () => {
     const r = layoutHeatmapLabels({ ...base, widestValue: 300 });
     expect(r).toMatchObject({ rowTicks: keys(3), colTicks: keys(3), showValues: false, notice: '칸이 작아 값을 숨겼습니다.' });
+  });
+  it('그림 폭이 200px 보다 좁으면 안내를 짧게 쓴다', () => {
+    const narrow = { ...base, noticeWidth: 199 };
+    expect(layoutHeatmapLabels({ ...narrow, colKeys: keys(330) }).notice).toBe('이름 일부·값 숨김');
+    expect(layoutHeatmapLabels({ ...narrow, colKeys: keys(20) }).notice).toBe('이름 일부 숨김');
+    expect(layoutHeatmapLabels({ ...narrow, widestValue: 300 }).notice).toBe('값 숨김');
+    expect(layoutHeatmapLabels({ ...narrow, noticeWidth: 200, widestValue: 300 }).notice).toBe('칸이 작아 값을 숨겼습니다.');
   });
   it('긴 이름 하나는 120px 까지만 자리를 쓴다', () => {
     // 칸 폭 60, (120+8)/60 → 3열마다, 이름은 3*60-8=172px 까지
@@ -71,6 +78,20 @@ describe('layoutHeatmapLabels', () => {
     expect(r.rowTicks.slice(0, 2)).toEqual(['0', '2']);
     expect(r.showValues).toBe(false);
     expect(r.notice).toBe('칸이 작아 이름 일부와 값을 숨겼습니다.');
+  });
+});
+
+describe('heatmapRowMargin', () => {
+  it('이름이 들어갈 만큼 넓히되 80px 보다 좁히지 않는다', () => {
+    expect(heatmapRowMargin(850, 30, 10)).toBe(80);
+    expect(heatmapRowMargin(850, 88.2, 10)).toBe(99);
+  });
+  it('그림 폭의 40% 와 160px 를 넘지 않는다', () => {
+    expect(heatmapRowMargin(850, 900, 10)).toBe(160);
+    expect(heatmapRowMargin(300, 900, 10)).toBe(120);
+  });
+  it('좁은 그림에서도 80px 는 남긴다', () => {
+    expect(heatmapRowMargin(150, 900, 10)).toBe(80);
   });
 });
 
