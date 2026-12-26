@@ -6,8 +6,9 @@
  * 뷰와 대체 표가 같은 함수를 쓰도록 뷰 안에 있던 변환을 여기로 옮겼다 — 한쪽만 바뀌어 표와 그림이 어긋나지 않게.
  * recharts 를 가져오지 않는 순수 함수만 둔다.
  */
+import { CELL_DATETIME_SHAPE_RE, isFormattableDateString } from '../../lib/formatters';
 import { canonicalDecimal, PLAIN_DECIMAL_RE } from '../../lib/plain-decimal';
-import type { ChartConfig, ChartType } from '../../types/analytics';
+import type { AnalyticsQueryResult, ChartConfig, ChartType } from '../../types/analytics';
 import { BAR_CHART_MAX_BARS } from './chart-styles';
 import { isEmptyValue, isNonNumericValue, toPlotNumber } from './numeric-columns';
 
@@ -582,4 +583,74 @@ export function hasNoValueToDraw(
     const size = toPlotNumber(value);
     return size !== null && size <= 0;
   });
+}
+
+/** 날짜 글자의 비교 키 — ms 는 초까지의 시점, fraction 은 초 아래 자릿수(끝 0 제거), zoned 는 시간대 표기 여부 */
+interface DateKey {
+  ms: number;
+  fraction: string;
+  zoned: boolean;
+}
+
+/**
+ * 값을 날짜 비교 키로 읽는다(WD-2032). 날짜 글자가 아니거나 달력·시계에 없는 값(2026-02-30)이면 null — 데이터 탭 셀과 같은 판정을 쓴다.
+ * Date 파서는 밀리초 아래를 버리고 Date.UTC 는 0~99년을 1900년대로 읽어, 성분을 나눠 직접 넣는다.
+ */
+function parseDateKey(value: unknown): DateKey | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  const match = isFormattableDateString(text) ? CELL_DATETIME_SHAPE_RE.exec(text) : null;
+  if (!match) return null;
+  const [, year, month, day, hour = '0', minute = '0', second = '0', fraction = '', zone] = match;
+  // 시간대는 분으로 바꿔 빼서 UTC 시점으로 맞춘다 — 'Z' 와 표기 없음은 0
+  let offsetMinutes = 0;
+  if (zone && zone !== 'Z') {
+    const digits = zone.slice(1).replace(':', '');
+    const total = Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2));
+    offsetMinutes = zone.startsWith('-') ? -total : total;
+  }
+  // eslint-disable-next-line no-restricted-syntax -- epoch 숫자(0)로 만든 그릇이다. 날짜 글자는 파싱하지 않고 아래에서 UTC 로 직접 넣는다(#691 해당 없음)
+  const date = new Date(0);
+  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  date.setUTCHours(Number(hour), Number(minute) - offsetMinutes, Number(second));
+  // fraction 은 끝의 0 을 떼면 글자순 비교가 곧 크기 비교다 — ms 로 바꾸면 마이크로초가 사라진다
+  return { ms: date.getTime(), fraction: fraction.replace(/0+$/, ''), zoned: zone !== undefined };
+}
+
+/**
+ * X 값이 날짜인 행을 이른 날짜부터 옮긴다(WD-2032) — 선·영역 차트가 쿼리 순서와 상관없이 시간순으로 그리게 한다.
+ * exactValues 는 키가 행 순번이라 행과 함께 옮긴다. 빈 값 행은 받은 순서대로 맨 뒤, 같은 시점도 받은 순서를 지킨다.
+ * 빈 값이 아닌데 날짜가 아닌 값이 하나라도 있거나 시간대 표기 유무가 섞였으면 순서를 정할 수 없어 그대로 둔다.
+ * 받은 배열·객체는 바꾸지 않고, 순서가 바뀌지 않으면 받은 참조를 그대로 돌려 불필요한 재그리기를 막는다.
+ */
+export function sortRowsByDate(
+  rows: Record<string, unknown>[],
+  xKey: string,
+  exactValues?: AnalyticsQueryResult['exactValues'],
+): { rows: Record<string, unknown>[]; exactValues: AnalyticsQueryResult['exactValues'] } {
+  const unchanged = { rows, exactValues };
+  const dated: { index: number; key: DateKey }[] = [];
+  const blank: number[] = [];
+  for (let index = 0; index < rows.length; index++) {
+    const value = rows[index][xKey];
+    if (isEmptyValue(value)) {
+      blank.push(index);
+      continue;
+    }
+    const key = parseDateKey(value);
+    if (!key || (dated.length > 0 && key.zoned !== dated[0].key.zoned)) return unchanged;
+    dated.push({ index, key });
+  }
+  // Array.prototype.sort 는 안정 정렬이라 같은 시점은 받은 순서를 유지한다
+  dated.sort(
+    (a, b) => a.key.ms - b.key.ms || (a.key.fraction < b.key.fraction ? -1 : a.key.fraction > b.key.fraction ? 1 : 0),
+  );
+  const order = [...dated.map((d) => d.index), ...blank];
+  if (order.every((from, to) => from === to)) return unchanged;
+
+  // exactValues 의 키를 새 행 순번으로 바꾼 새 객체를 만든다
+  const movedExact =
+    exactValues &&
+    Object.fromEntries(order.flatMap((from, to) => (exactValues[from] ? [[to, exactValues[from]]] : [])));
+  return { rows: order.map((from) => rows[from]), exactValues: movedExact };
 }

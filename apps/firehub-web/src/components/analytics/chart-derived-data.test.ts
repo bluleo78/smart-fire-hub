@@ -11,6 +11,7 @@ import {
   isScatterPoint,
   limitBarRows,
   readHistogramValues,
+  sortRowsByDate,
   splitPieData,
   splitScatterY,
   splitSeriesY,
@@ -592,5 +593,86 @@ describe('hasNoValueToDraw (WD-1944)', () => {
   it('캔들스틱: 매핑이 비었거나 문자 값이 있으면 거짓 — 뷰의 안내가 먼저다 (WD-2021)', () => {
     expect(hasNoValueToDraw('CANDLESTICK', { ...candle, low: undefined }, [{ ...ok, l: null }])).toBe(false);
     expect(hasNoValueToDraw('CANDLESTICK', candle, [{ ...ok, l: null, h: '가' }])).toBe(false);
+  });
+});
+
+// WD-2032: 선·영역 차트의 날짜 X축을 쿼리 순서와 상관없이 이른 날짜부터 그리기 위한 정렬.
+describe('sortRowsByDate (WD-2032)', () => {
+  // 정렬 뒤 행이 원래 몇 번째였는지의 순번 목록
+  const order = (xs: unknown[]) =>
+    sortRowsByDate(
+      xs.map((d, i) => ({ d, i })),
+      'd',
+    ).rows.map((r) => r.i);
+
+  it('이른 날짜부터 옮긴다', () => {
+    expect(order(['2026-01-03', '2026-01-05', '2026-01-01', '2026-01-02'])).toEqual([2, 3, 0, 1]);
+    expect(order(['2026-01-03', '2026-01-02', '2026-01-01'])).toEqual([2, 1, 0]); // 내림차순
+  });
+
+  it('시각까지 비교한다 — 날짜만 있으면 0시, 밀리초 아래 자리도 본다', () => {
+    expect(order(['2026-01-01T14:00:00', '2026-01-01T09:30:00', '2026-01-01'])).toEqual([2, 1, 0]);
+    expect(order(['2026-01-01 14:00', '2026-01-01 09:30'])).toEqual([1, 0]); // 공백 구분·초 없음
+    expect(
+      order(['2026-01-01T00:00:00.1234569', '2026-01-01T00:00:00.1234561', '2026-01-01T00:00:00.12']),
+    ).toEqual([2, 1, 0]);
+    expect(order(['2026-01-01T00:00:00.5', '2026-01-01T00:00:00.12'])).toEqual([1, 0]); // 자릿수가 다른 소수
+  });
+
+  it('시간대가 있으면 글자순이 아니라 실제 시점순이다', () => {
+    expect(order(['2026-01-01T01:00:00Z', '2026-01-01T09:00:00+09:00'])).toEqual([1, 0]);
+    expect(order(['2026-01-01T09:00:00+0900', '2025-12-31T23:00:00+00'])).toEqual([1, 0]);
+    expect(order(['2026-01-01T00:00:00-05:00', '2026-01-01T04:00:00Z'])).toEqual([1, 0]); // 음수 시간대(05:00Z > 04:00Z)
+    expect(order(['2026-01-01T00:15:00Z', '2026-01-01T05:30:00+05:30'])).toEqual([1, 0]); // 반시간 시간대(00:15Z > 00:00Z)
+  });
+
+  it('빈 값은 맨 뒤에 받은 순서로, 같은 날짜는 받은 순서를 지킨다', () => {
+    expect(order([null, '2026-01-02', '', '2026-01-01', '  '])).toEqual([3, 1, 0, 2, 4]);
+    expect(order(['2026-01-02', '2026-01-01', '2026-01-02', '2026-01-01'])).toEqual([1, 3, 0, 2]);
+  });
+
+  it('연도 0001 을 1900년대로 읽지 않는다', () => {
+    expect(order(['1970-01-01', '0001-01-01'])).toEqual([1, 0]);
+  });
+
+  it.each<[string, unknown[]]>([
+    ['날짜 아닌 값이 섞임', ['2026-01-02', '2026-01-01', '합계']],
+    [
+      '뒤쪽 행에만 날짜 아닌 값',
+      [...Array.from({ length: 12 }, (_, i) => `2026-01-${String(12 - i).padStart(2, '0')}`), '합계'],
+    ],
+    ['연-월', ['2026-02', '2026-01']],
+    ['날짜 뒤에 글자', ['2026-01-08 주간', '2026-01-01 주간']],
+    ['달력에 없는 날짜', ['2026-02-30', '2026-01-01']],
+    ['없는 시각', ['2026-01-01T25:00', '2026-01-01T01:00']],
+    ['시간대 섞임', ['2026-01-02T00:00:00Z', '2026-01-01T00:00:00']],
+    ['시간대 있는 값과 날짜만', ['2026-01-02T00:00:00Z', '2026-01-01']],
+    ['빈 값뿐', [null, '']],
+    ['숫자', [3, 1, 2]],
+    ['글자', ['b', 'a']],
+    ['행 없음', []],
+    ['이미 순서가 맞음', ['2026-01-01', '2026-01-02', null]],
+  ])('%s — 받은 배열을 그대로 돌려준다', (_, xs) => {
+    const rows = xs.map((d) => ({ d }));
+    expect(sortRowsByDate(rows, 'd').rows).toBe(rows);
+  });
+
+  it('exactValues 를 행과 함께 옮기고 받은 값은 바꾸지 않는다', () => {
+    const rows = [
+      { d: '2026-01-02', v: 1 },
+      { d: '2026-01-01', v: 2 },
+      { d: '2026-01-03', v: 3 },
+    ];
+    const exact = { '0': { v: '9007199254740993' }, '2': { v: '3.00000000000000000001' } };
+    const sorted = sortRowsByDate(rows, 'd', exact);
+    expect(sorted.rows).toEqual([rows[1], rows[0], rows[2]]);
+    expect(sorted.exactValues).toEqual({ '1': exact['0'], '2': exact['2'] });
+    expect(rows.map((r) => r.d)).toEqual(['2026-01-02', '2026-01-01', '2026-01-03']);
+    expect(exact).toEqual({ '0': { v: '9007199254740993' }, '2': { v: '3.00000000000000000001' } });
+    expect(sortRowsByDate(rows, 'd').exactValues).toBeUndefined();
+
+    const inOrder = [rows[1], rows[0]];
+    expect(sortRowsByDate(inOrder, 'd', exact)).toEqual({ rows: inOrder, exactValues: exact });
+    expect(sortRowsByDate(inOrder, 'd', exact).exactValues).toBe(exact);
   });
 });
