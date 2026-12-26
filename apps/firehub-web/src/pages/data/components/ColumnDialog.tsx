@@ -12,6 +12,7 @@ import { RequiredMark } from '../../../components/RequiredMark';
 import { Button } from '../../../components/ui/button';
 import { Checkbox } from '../../../components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
+import { linkedAriaProps } from '../../../components/ui/form-field-aria';
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
@@ -234,10 +235,13 @@ export function ColumnDialog({
     setEditConflict(false);
   };
 
-  /** 이름 칸 사전 검사에 걸린 저장을 칸 오류로 돌린다 */
+  /**
+   * 이름 칸 사전 검사에 걸린 저장을 칸 오류로 돌리고 초점을 그 칸으로 보낸다 (WD-2108).
+   * force 면 충돌 창이 닫히면서 초점을 옮기므로(onCloseAutoFocus) 여기서는 옮기지 않는다
+   */
   const rejectName = (type: string, message: string, force: boolean) => {
     if (force) closeConflictForField('columnName');
-    form.setError('columnName', { type, message });
+    form.setError('columnName', { type, message }, { shouldFocus: !force });
   };
 
   /** 저장 처리. force 면 expected 를 빼고 보낸다 — 충돌 창의 「내 변경으로 덮어쓰기」(WD-1953) */
@@ -434,17 +438,20 @@ export function ColumnDialog({
             </InlineBanner>
           )}
 
+          {/* 칸 오류는 linkedAriaProps 로 입력에 잇고 role=alert 로 알린다(WD-2108). 공용 FormField 는 잠긴 칸의 별표·aria-required 규칙(WD-964)을
+              담지 못해 쓰지 않는다 */}
           <div className="space-y-2">
             <Label htmlFor="columnName"><span>필드명 <RequiredMark /></span></Label>
             <Input
               id="columnName"
+              {...linkedAriaProps({ error: form.formState.errors.columnName ? 'columnName-error' : undefined })}
               aria-required={nameLocked ? undefined : 'true'}
               {...form.register('columnName')}
               placeholder="예: user_id"
               disabled={nameLocked}
             />
             {form.formState.errors.columnName && (
-              <p className="text-sm text-destructive">
+              <p id="columnName-error" role="alert" className="text-sm text-destructive">
                 {form.formState.errors.columnName.message}
               </p>
             )}
@@ -454,11 +461,12 @@ export function ColumnDialog({
             <Label htmlFor="displayName">표시명</Label>
             <Input
               id="displayName"
+              {...linkedAriaProps({ error: form.formState.errors.displayName ? 'displayName-error' : undefined })}
               {...form.register('displayName')}
               placeholder="예: 사용자 ID"
             />
             {form.formState.errors.displayName && (
-              <p className="text-sm text-destructive">
+              <p id="displayName-error" role="alert" className="text-sm text-destructive">
                 {form.formState.errors.displayName.message}
               </p>
             )}
@@ -479,7 +487,7 @@ export function ColumnDialog({
               hiddenOptions={geometrySupported ? undefined : ['GEOMETRY']}
             />
             {form.formState.errors.dataType && (
-              <p className="text-sm text-destructive">
+              <p role="alert" className="text-sm text-destructive">
                 {form.formState.errors.dataType.message}
               </p>
             )}
@@ -490,6 +498,7 @@ export function ColumnDialog({
               <Label htmlFor="maxLength"><span>최대 길이 <RequiredMark /></span></Label>
               <Input
                 id="maxLength"
+                {...linkedAriaProps({ error: form.formState.errors.maxLength ? 'maxLength-error' : undefined })}
                 aria-required={maxLengthLocked ? undefined : 'true'}
                 type="number"
                 min={1}
@@ -499,7 +508,7 @@ export function ColumnDialog({
                 disabled={maxLengthLocked}
               />
               {form.formState.errors.maxLength && (
-                <p className="text-sm text-destructive">
+                <p id="maxLength-error" role="alert" className="text-sm text-destructive">
                   {form.formState.errors.maxLength.message}
                 </p>
               )}
@@ -550,12 +559,13 @@ export function ColumnDialog({
             <Label htmlFor="description">설명</Label>
             <Input
               id="description"
+              {...linkedAriaProps({ error: form.formState.errors.description ? 'description-error' : undefined })}
               maxLength={255}
               {...form.register('description')}
               placeholder="필드 설명"
             />
             {form.formState.errors.description && (
-              <p className="text-sm text-destructive">
+              <p id="description-error" role="alert" className="text-sm text-destructive">
                 {form.formState.errors.description.message}
               </p>
             )}
