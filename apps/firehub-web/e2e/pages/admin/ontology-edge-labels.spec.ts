@@ -203,3 +203,63 @@ test.describe('지식 모델 관계 이름 — 휜 선·자기 관계 (WD-1960)'
     expect(await findOverlaps(page)).toEqual([]);
   });
 });
+
+/** 자기 관계 고리 시험용 타입 — 긴 이름 둘(둘째는 말줄임 상한까지)과 짧은 이름 둘 */
+const LOOP_TYPES = ['특정소방대상물_점검대상', '아주아주긴타입이름_특정소방대상물_점검대상_관리번호', '설비', '건물'];
+
+/** 자기 관계(첫째 1·둘째 3·「설비」 1)와 타입 사이 관계를 섞은 스키마 */
+function loopSchema(): OntologySchema {
+  const base = createOntologySchema();
+  const entities = LOOP_TYPES.map((type, i) => ({ ...base.entities[1], id: i + 1, type, properties: [] }));
+  const link = (id: number, relation: string, from: number, to: number): Triple => ({
+    id, relation, description: '',
+    subject: LOOP_TYPES[from], object: LOOP_TYPES[to], subjectTypeId: from + 1, objectTypeId: to + 1,
+  });
+  return createOntologySchema({
+    entities,
+    relations: [
+      link(1, 'PART_OF', 0, 0),
+      link(2, 'ADJACENT_TO', 1, 1),
+      link(3, 'CONNECTED_TO', 1, 1),
+      link(4, 'EVACUATES_TO', 1, 1),
+      link(5, 'BACKS_UP', 2, 2),
+      link(6, 'INCLUDES', 0, 1),
+      link(7, 'LOCATED_IN', 1, 3),
+      link(8, 'HAS_EQUIPMENT', 3, 2),
+    ],
+  });
+}
+
+/**
+ * 자기 관계마다 선이 그려지는지(drawn: 끝점·중점이 유한수)와 타입 상자 밖에 있는지(outside:
+ * 두 끝점이 테두리 안쪽으로 2px 넘게 들어가지 않고 중점은 상자 밖)를 읽는다.
+ */
+function readLoops(page: Page) {
+  return evalCy<Array<{ name: string; drawn: boolean; outside: boolean }>>(page, (cy) =>
+    cy
+      .edges()
+      .filter((e: any) => e.isLoop())
+      .map((e: any) => {
+        const box = e.source().boundingBox({ includeLabels: false });
+        const ends = [e.sourceEndpoint(), e.targetEndpoint()];
+        const mid = e.midpoint();
+        const inside = (p: any, inset: number) =>
+          p.x > box.x1 + inset && p.x < box.x2 - inset && p.y > box.y1 + inset && p.y < box.y2 - inset;
+        const drawn = [...ends, mid].every((p: any) => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+        return { name: e.data('label'), drawn, outside: drawn && ends.every((p: any) => !inside(p, 2)) && !inside(mid, 0) };
+      }),
+  );
+}
+
+test.describe('지식 모델 자기 관계 고리 (WD-2086)', { tag: '@layout' }, () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('타입 이름이 길어도 자기 관계의 고리가 상자 밖에 그려지고 이름이 겹치지 않는다', async ({ authenticatedPage: page }) => {
+    await openSchema(page, loopSchema());
+
+    const loops = await readLoops(page);
+    expect(loops).toHaveLength(5);
+    expect(loops.filter((l) => !l.drawn || !l.outside)).toEqual([]);
+    expect(await findOverlaps(page)).toEqual([]);
+  });
+});
