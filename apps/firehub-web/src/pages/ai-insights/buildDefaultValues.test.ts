@@ -110,6 +110,19 @@ describe('buildDefaultValues 수신자 필드 (WD-1489)', () => {
   });
 });
 
+/** WD-2097 리뷰 후속: 폴링 주기 키가 없는 메트릭은 서버 폴러와 같은 300초로 채우고, 있는 값은 하한보다 작아도 그대로 둔다. */
+describe('buildDefaultValues 메트릭 폴링 주기 (WD-2097)', () => {
+  it.each([
+    ['키 없음', {}, 300],
+    ['null', { pollingInterval: null }, 300],
+    ['30', { pollingInterval: 30 }, 30],
+    ['120', { pollingInterval: 120 }, 120],
+  ])('%s 이면 %s 를 폼 값으로 쓴다', (_name, metric, expected) => {
+    const values = buildDefaultValues(job('SCHEDULE', { metrics: [{ id: 'm-1', name: '메트릭', source: 'system', ...metric }] }));
+    expect(values.config.anomaly?.metrics).toEqual([{ id: 'm-1', name: '메트릭', source: 'system', pollingInterval: expected }]);
+  });
+});
+
 describe('buildDefaultValues anomaly.enabled', () => {
   it.each([
     ['ANOMALY', true],

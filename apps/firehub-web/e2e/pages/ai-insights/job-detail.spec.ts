@@ -4,6 +4,7 @@ import { mockProactivePermissions, setupJobDetailMocks, setupNewJobMocks } from 
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { holdApi } from '../../fixtures/hold-api';
+import { expectNoHorizontalOverflow } from '../../fixtures/long-unbroken-name';
 
 /**
  * 스마트 작업(Job) 상세 페이지 E2E 테스트
@@ -127,6 +128,55 @@ test.describe('스마트 작업 상세 — 모바일 머리글', () => {
     // 본문(main)이 가로로 스크롤되지 않아야 한다.
     const overflow = await page.locator('main').evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+});
+
+// WD-2097 리뷰 후속: 폭 390 에서 메트릭 이름이 한 글자씩 세로로 눌리던 것을 막는다 — 줄 수·위치는 happy-dom 이 재지 못한다(@layout).
+test.describe('스마트 작업 상세 — 모니터링 메트릭 행 모바일 폭', () => {
+  test('390px 폭에서 메트릭 이름은 한 줄이고 폴링 주기·삭제가 다음 줄로 내려간다 (WD-2097)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupJobDetailMocks(page, 1);
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs/1', createJob({
+      id: 1,
+      triggerType: 'ANOMALY',
+      config: {
+        channels: [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }],
+        anomaly: {
+          enabled: true,
+          metrics: [{ id: 'm-1', name: '파이프라인 실패율', source: 'system', metricKey: 'pipeline_failure_rate', pollingInterval: 30 }],
+          sensitivity: 'medium',
+          cooldownMinutes: 45,
+        },
+      },
+    }));
+
+    await page.goto('/ai-insights/jobs/1');
+    await page.getByRole('button', { name: '편집' }).click();
+    await page.getByRole('tab', { name: /모니터링/ }).click();
+
+    // 이상 탐지 이력 표에도 같은 이름이 있어 메트릭 행의 span 만 고른다
+    const name = page.locator('span').filter({ hasText: /^파이프라인 실패율$/ });
+    const interval = page.getByLabel('폴링 주기', { exact: true });
+    const remove = page.getByRole('button', { name: '파이프라인 실패율 메트릭 삭제' });
+    await expect(interval).toBeVisible();
+    const [nameBox, intervalBox, removeBox] = [await name.boundingBox(), await interval.boundingBox(), await remove.boundingBox()];
+    // text-sm 한 줄은 20px — 두 줄(40px)이면 눌린 것이다
+    expect(nameBox!.height, '이름 높이').toBeLessThan(30);
+    expect(intervalBox!.y, '폴링 주기는 이름 아래 줄').toBeGreaterThanOrEqual(nameBox!.y + nameBox!.height);
+    expect(removeBox!.y, '삭제는 이름 아래 줄').toBeGreaterThanOrEqual(nameBox!.y + nameBox!.height);
+    expect(removeBox!.x + removeBox!.width, '삭제 버튼 오른쪽 끝').toBeLessThanOrEqual(390);
+    await expectNoHorizontalOverflow(page);
+
+    // 이름·폴링 주기만 한 줄에 들어가는 중간 폭에서도 삭제 버튼이 혼자 다음 줄로 떨어지지 않는다
+    for (const width of [460, 480, 500, 520]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect
+        .poll(async () => {
+          const [i, r] = [await interval.boundingBox(), await remove.boundingBox()];
+          return r!.y < i!.y + i!.height && r!.x > i!.x;
+        }, { message: `폭 ${width}: 삭제가 폴링 주기 오른쪽 같은 줄` })
+        .toBe(true);
+    }
   });
 });
 
