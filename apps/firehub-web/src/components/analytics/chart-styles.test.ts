@@ -7,7 +7,6 @@ import {
   chartAnimationActive,
   formatPreciseYAxisTick,
   formatRangeTicks,
-  formatYAxisTick,
   FUNNEL_CHART_MAX_STAGES,
   WATERFALL_CHART_MAX_BARS,
 } from './chart-styles';
@@ -53,15 +52,16 @@ describe('세로축 눈금 만·억 표기', () => {
     [100_000_000, '1억'],
     [9_999, '9999'],
     [0, '0'],
-  ])('워터폴·산점도는 %d 를 %s 로 쓴다', (value, label) => {
+    // 리뷰 후속: 반올림이 단위 경계(1만만 = 1억)에 닿으면 위 단위로 올려 쓴다
+    [99_999_960, '1억'],
+    [-99_999_960, '-1억'],
+    [99_990_000, '9999만'],
+  ])('%d 를 %s 로 쓴다', (value, label) => {
     expect(formatPreciseYAxisTick(value)).toBe(label);
   });
 
-  it('막대·선·영역은 소수 1자리를 유지하고, 숫자가 아니면 그대로 돌려준다', () => {
-    expect(formatYAxisTick(260_000_000)).toBe('2.6억');
-    expect(formatYAxisTick(65_000_000)).toBe('6500만');
-    expect(formatYAxisTick(12_340)).toBe('1.2만');
-    expect(formatYAxisTick('가')).toBe('가');
+  it('숫자가 아니면 그대로 돌려준다', () => {
+    expect(formatPreciseYAxisTick('가')).toBe('가');
   });
 });
 
@@ -111,5 +111,40 @@ describe('formatRangeTicks', () => {
 
   it('1만 미만 값만 있으면 소수 2자리를 유지한다', () => {
     expect(formatRangeTicks(ticks(10, 20))).toEqual(['10.00', '12.50', '15.00', '17.50', '20.00']);
+  });
+
+  // 리뷰 후속(PR #2710): 2자리로 고정하면 환율처럼 좁은 범위의 눈금이 거의 모두 「1.08」이 된다
+  it('1만 미만이어도 범위가 좁으면 소수 자릿수를 늘려 구분한다', () => {
+    expect(formatRangeTicks(ticks(1.081, 1.085))).toEqual(['1.0810', '1.0820', '1.0830', '1.0840', '1.0850']);
+  });
+
+  it('전체 숫자로 쓸 때도 간격이 0.01 보다 좁으면 소수 자릿수를 늘려 구분한다', () => {
+    expect(formatRangeTicks(ticks(12_345, 12_345.02))).toEqual([
+      '12,345',
+      '12,345.005',
+      '12,345.01',
+      '12,345.015',
+      '12,345.02',
+    ]);
+  });
+
+  it('간격이 계산 오차만큼 잘거나 값이 아주 작으면 자릿수를 늘리지 않고 2자리로 쓴다', () => {
+    expect(new Set(formatRangeTicks(ticks(1234.5, 1234.5000000000002)))).toEqual(new Set(['1234.50']));
+    expect(new Set(formatRangeTicks(ticks(1e-200, 2e-200)))).toEqual(new Set(['0.00']));
+  });
+
+  it('간격의 부동소수 오차로 소수 자릿수가 늘지 않는다', () => {
+    expect(formatRangeTicks(ticks(4.1, 4.3))).toEqual(['4.10', '4.15', '4.20', '4.25', '4.30']);
+  });
+
+  it('1만 미만 표기도 0 근처의 오차를 「-0.00」으로 쓰지 않는다', () => {
+    expect(formatRangeTicks(ticks(-0.9, 0.3))).toEqual(['-0.90', '-0.60', '-0.30', '0.00', '0.30']);
+  });
+
+  it('반올림이 단위 경계에 닿은 눈금은 위 단위로 올려 쓴다', () => {
+    // 간격 50만 — 만 단위 소수 0자리라 99,996,000 이 「10000만」이 되던 값
+    expect(formatRangeTicks([99_496_000, 99_996_000, 100_496_000])[1]).toBe('1억');
+    // 간격 5 — 단위 없는 소수 0자리라 9999.6 이 「10000」이 되던 값
+    expect(formatRangeTicks([9_994.6, 9_999.6, 10_004.6])[1]).toBe('1만');
   });
 });

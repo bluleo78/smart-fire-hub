@@ -17,7 +17,7 @@ import { HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
 import {
   CHART_SERIES_COLORS,
   chartAnimationActive,
-  formatYAxisTick,
+  formatPreciseYAxisTick,
   LINE_CURSOR_STYLE,
   TOOLTIP_CONTENT_STYLE,
   TOOLTIP_ITEM_STYLE,
@@ -80,7 +80,7 @@ export function AreaChartView({ config, data, height }: AreaChartViewProps) {
             tickLine={false}
             axisLine={false}
             width={yAxisWidth}
-            tickFormatter={formatYAxisTick}
+            tickFormatter={formatPreciseYAxisTick}
             label={
               config.yAxisLabel
                 ? { value: config.yAxisLabel, angle: -90, position: 'insideLeft', fontSize: 12 }

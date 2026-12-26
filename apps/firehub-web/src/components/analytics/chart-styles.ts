@@ -3,62 +3,78 @@ interface TickUnit {
   suffix: string;
 }
 
+/** 눈금을 줄여 쓰는 단위 — 작은 것부터, 이웃 단위는 1만 배 차이다 */
+const TICK_UNITS: readonly TickUnit[] = [
+  { size: 1, suffix: '' },
+  { size: 10_000, suffix: '만' },
+  { size: 100_000_000, suffix: '억' },
+];
+
+/** 눈금 값 하나가 속한 단위의 번호 — 1억 이상은 억, 1만 이상은 만, 그 밖은 단위 없음 */
+function tickUnitIndex(value: number): number {
+  const abs = Math.abs(value);
+  if (abs >= TICK_UNITS[2].size) return 2;
+  return abs >= TICK_UNITS[1].size ? 1 : 0;
+}
+
 /** 소수점 뒤 끝자리 0 만 지운다 — 정수부의 0(5000만)은 남긴다 */
 const trimZeros = (fixed: string) => (fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed);
 
-/** 값을 정한 단위로 나눠 단위와 함께 쓴다. 0 근처의 부동소수 오차(-1e-8)는 「-0」이 되므로 「0」으로 쓴다 */
-function formatInUnit(value: number, { size, suffix }: TickUnit, digits: number): string {
-  const text = trimZeros((value / size).toFixed(digits));
-  return text === '-0' ? '0' : `${text}${suffix}`;
-}
+/** 0 근처의 부동소수 오차(-1e-8)가 반올림돼 「-0」·「-0.00」이 되면 부호를 뗀다 */
+const unsignZero = (text: string) => (Number(text) === 0 ? text.replace('-', '') : text);
 
-/** 큰 숫자를 만·억으로 줄여 쓴다(1만 미만은 그대로) — digits 는 남길 최대 소수 자릿수 */
-function abbreviateTick(value: unknown, digits: number): string {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return String(value);
-  const unit = tickUnit(n);
-  return unit.size === 1 ? String(n) : formatInUnit(n, unit, digits);
+/** 값을 정한 단위로 나눠 단위와 함께 쓴다 */
+function formatInUnit(value: number, unitIndex: number, digits: number): string {
+  const { size, suffix } = TICK_UNITS[unitIndex];
+  const text = unsignZero(trimZeros((value / size).toFixed(digits)));
+  // 반올림이 단위 경계에 닿으면(99,999,960 → 「10000만」) 위 단위로 올려 「1억」으로 쓴다
+  const upper = TICK_UNITS[unitIndex + 1];
+  if (upper && Math.abs(Number(text)) === upper.size / size) return `${value < 0 ? '-' : ''}1${upper.suffix}`;
+  return `${text}${suffix}`;
 }
-
-/** 막대·선·영역 차트의 세로축 눈금 — 소수 1자리까지 */
-export const formatYAxisTick = (value: unknown): string => abbreviateTick(value, 1);
 
 /**
- * 워터폴·산점도의 세로축 눈금 — 소수 2자리까지 (WD-2071)
+ * 막대·선·영역·워터폴·산점도의 세로축 눈금 — 큰 숫자를 만·억으로 줄여 소수 2자리까지 쓴다(1만 미만은 그대로) (WD-2071)
  *
  * recharts 가 고르는 눈금은 2.25억·1.05만처럼 소수 2자리가 필요한 때가 많아, 1자리로 줄이면 눈금선의 실제 값과 다르게 읽힌다.
  */
-export const formatPreciseYAxisTick = (value: unknown): string => abbreviateTick(value, 2);
-
-/** 눈금 값 하나가 속한 단위 — 1억 이상은 억, 1만 이상은 만, 그 밖은 1(단위 없음) */
-function tickUnit(value: number): TickUnit {
-  const abs = Math.abs(value);
-  if (abs >= 100_000_000) return { size: 100_000_000, suffix: '억' };
-  if (abs >= 10_000) return { size: 10_000, suffix: '만' };
-  return { size: 1, suffix: '' };
+export function formatPreciseYAxisTick(value: unknown): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  const unitIndex = tickUnitIndex(n);
+  return unitIndex === 0 ? String(n) : formatInUnit(n, unitIndex, 2);
 }
 
 /**
  * 고른 간격의 눈금 값들을 같은 순서의 글자로 바꾼다 (WD-2071)
  *
- * 캔들스틱처럼 축이 저가~고가의 좁은 범위면 formatYAxisTick 의 소수 1자리로는 이웃 눈금이 같은 글자가 된다.
+ * 캔들스틱처럼 축이 저가~고가의 좁은 범위면 자릿수를 고정할 때 이웃 눈금이 같은 글자가 된다.
  * 그래서 눈금 간격에 맞춰, 반올림 오차가 간격의 1/10 을 넘지 않는 가장 적은 소수 자릿수를 쓴다.
- * 1만 미만 값만 있으면 지금까지의 표기(소수 2자리)를 유지한다.
+ * 줄여 쓰지 않는 표기(1만 미만 값만 있을 때·전체 숫자)는 지금까지처럼 소수 2자리까지는 늘 허용한다.
  */
 export function formatRangeTicks(ticks: number[]): string[] {
-  const maxAbs = Math.max(...ticks.map(Math.abs));
-  if (maxAbs < 10_000) return ticks.map(t => t.toFixed(2));
-
   const step = ticks[1] - ticks[0];
-  const digitsFor = (unit: number) => Math.max(0, Math.ceil(Math.log10((5 * unit) / step)));
+  // 1e-9 를 빼는 까닭: 간격의 부동소수 오차(0.05 → 0.04999…)로 자릿수가 하나 늘지 않게 한다
+  const digitsFor = (unitSize: number) => Math.max(0, Math.ceil(Math.log10((5 * unitSize) / step) - 1e-9));
+
+  const maxAbs = Math.max(...ticks.map(Math.abs));
+  // 배정밀도 수가 그 크기에서 믿을 수 있는 소수 자릿수(유효숫자 15자리, 최대 20). 간격이 이보다 잘면 값의 차이가 아니라
+  // 계산 오차(1234.5 와 1234.5000000000002)라, 자릿수를 늘리지 않고 2자리로 쓴다 — 긴 라벨이 그림 자리를 빼앗지 않게
+  const reliableDigits = Math.min(20, 15 - Math.ceil(Math.log10(maxAbs)));
+  const neededDigits = digitsFor(1);
+  const plainDigits = neededDigits > reliableDigits ? 2 : Math.max(2, neededDigits);
+
+  const maxUnitIndex = tickUnitIndex(maxAbs);
+  if (maxUnitIndex === 0) return ticks.map(t => unsignZero(t.toFixed(plainDigits)));
+
   // 소수가 4자리를 넘으면 줄임이 전체 숫자보다 읽기 어려우니 콤마 있는 전체 숫자로 쓴다
-  if (digitsFor(tickUnit(maxAbs).size) > 4) {
-    return ticks.map(t => t.toLocaleString('ko-KR', { maximumFractionDigits: 2 }));
+  if (digitsFor(TICK_UNITS[maxUnitIndex].size) > 4) {
+    return ticks.map(t => t.toLocaleString('ko-KR', { maximumFractionDigits: plainDigits }));
   }
 
   return ticks.map(t => {
-    const unit = tickUnit(t);
-    return formatInUnit(t, unit, digitsFor(unit.size));
+    const unitIndex = tickUnitIndex(t);
+    return formatInUnit(t, unitIndex, digitsFor(TICK_UNITS[unitIndex].size));
   });
 }
 
