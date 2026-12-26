@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { type OntologyElementMutations, useInspectorMappingUsage } from '@/hooks/queries/useOntologyElement';
 import { useSubmitGuard } from '@/hooks/useSubmitGuard';
 import type { ReportDirty } from '@/hooks/useUnsavedChangesGuard';
+import { FOCUS_RING } from '@/lib/focus-ring';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countRelationEdges } from '@/lib/ontology-type-nodes';
 import {
@@ -18,6 +19,7 @@ import {
   validateRelationName,
   validateTripleUniqueness,
 } from '@/lib/ontology-validation';
+import { cn } from '@/lib/utils';
 import type { GraphData, OntologySchema, Triple } from '@/types/ontology';
 
 import MappingUsageWarning from './MappingUsageWarning';
@@ -261,7 +263,14 @@ function CreateRelationForm({
       </div>
 
       {entities.length === 0 ? (
-        <p className="text-sm text-muted-foreground">관계를 만들려면 먼저 타입을 하나 이상 정의하세요.</p>
+        // 폼이 없어 초점을 받을 칸도 없다 — OntologyPage 가 data-form-notice 로 찾아 초점을 이 문구로 옮긴다(WD-2051).
+        <p
+          tabIndex={-1}
+          data-form-notice
+          className={cn('rounded-sm text-sm text-muted-foreground', FOCUS_RING)}
+        >
+          관계를 만들려면 먼저 타입을 하나 이상 정의하세요.
+        </p>
       ) : (
         // <form>으로 감싸 Enter로도 제출된다(리뷰 M-6) — 버튼 클릭만 되던 이전에는 다른 폼들과
         // 상호작용 패턴이 어긋났다.

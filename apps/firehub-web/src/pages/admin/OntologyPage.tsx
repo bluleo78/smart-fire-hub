@@ -1458,7 +1458,9 @@ export default function OntologyPage() {
     const movedByCollapse = document.activeElement === outlineRailButtonRef.current;
     // 사용자가 이미 다른 곳으로 옮긴 초점은 빼앗지 않는다(WD-2051).
     if (document.activeElement !== request.from && !movedByCollapse && !isFocusLost()) return;
-    focusFirstEditField(inspectorContentRef.current);
+    const region = inspectorContentRef.current;
+    // 타입이 없으면 관계 폼 대신 안내 문구만 나온다 — 왜 폼이 없는지 화면 낭독기가 읽도록 그 문구로 옮긴다(WD-2051).
+    if (!focusFirstEditField(region)) region?.querySelector<HTMLElement>('[data-form-notice]')?.focus();
   }, [createFocusSeq, inspectorPending, deferredInspectorView]);
 
   // 아웃라인/캔버스에서 요소를 선택하면 "새 관계 만들기"/"새 타입 만들기" 폼이 열려 있어도 닫는다 —
@@ -2372,6 +2374,8 @@ export default function OntologyPage() {
                                 requestCreateFormFocus('entity');
                                 if (creatingEntity) return;
                                 invalidateCreations();
+                                // 빈 모델에서 「관계 추가」를 먼저 눌렀으면 관계 안내가 떠 있다 — 닫아야 타입 폼이 보인다(WD-2051).
+                                setCreatingRelation(false);
                                 setCreatingEntity(true);
                                 entityFormSubmitTokenRef.current = null;
                               }

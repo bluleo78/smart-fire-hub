@@ -56,6 +56,20 @@ async function canvasWidth(page: Page) {
     });
 }
 
+/** 타입이 하나도 없는 초안 하나만 있는 상태 — 선택기 폴백으로 곧바로 이 초안이 열린다. */
+async function mockEmptyDraft(page: Page): Promise<void> {
+  await setupAdminAuth(page);
+  await setupOntologyMocks(page);
+  await mockApi(page, 'GET', '/api/v1/ontologies', [createDraftOntologySummary()]);
+  await mockApi(
+    page,
+    'GET',
+    '/api/v1/ontology/3',
+    createOntologySchema({ domain: '소방시설 점검', entities: [], relations: [] }),
+  );
+  await mockApi(page, 'GET', '/api/v1/ontology/3/mapping-usage', createMappingUsage());
+}
+
 /** 1024px 창에서 수정 모드를 켜고 접힌 목록을 펼친다 — 「타입 추가」가 보이는 좁은 본문의 시작 상태(WD-2051). */
 async function openNarrowOutline(page: Page): Promise<void> {
   await setupAdminAuth(page);
@@ -71,17 +85,7 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
   test('1024px 창의 빈 초안에서 「첫 타입 만들기」가 생성 폼을 실제로 열고, 저장하면 올바른 요청이 나간다', async ({
     authenticatedPage: page,
   }) => {
-    await setupAdminAuth(page);
-    await setupOntologyMocks(page);
-    // 타입이 하나도 없는 초안 하나만 있는 테넌트 — 선택기 폴백으로 곧바로 이 초안이 열린다.
-    await mockApi(page, 'GET', '/api/v1/ontologies', [createDraftOntologySummary()]);
-    await mockApi(
-      page,
-      'GET',
-      '/api/v1/ontology/3',
-      createOntologySchema({ domain: '소방시설 점검', entities: [], relations: [] }),
-    );
-    await mockApi(page, 'GET', '/api/v1/ontology/3/mapping-usage', createMappingUsage());
+    await mockEmptyDraft(page);
     await page.setViewportSize({ width: 1024, height: 800 });
     await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '첫 타입 만들기' }));
 
@@ -280,21 +284,37 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
     await expect(page.getByLabel('타입 이름')).toBeFocused();
   });
 
+  // 타입이 없으면 폼 대신 안내 문구만 나온다 — 초점이 버튼이나 「목록 펼치기」 막대에 남으면 화면 낭독기가 그 문구를 읽지 않는다(WD-2051 리뷰 후속).
+  for (const width of [1440, 1024]) {
+    test(`${width}px 창의 타입 없는 모델에서 키보드로 「관계 추가」를 누르면 초점이 안내 문구로 가고, 이어서 타입 폼을 열 수 있다 (WD-2051)`, { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await mockEmptyDraft(page);
+      await page.setViewportSize({ width, height: 800 });
+      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '수정 모드' }));
+      await page.getByRole('button', { name: '수정 모드' }).click();
+      if (width === 1024) await page.getByRole('button', { name: '목록 펼치기' }).click();
+
+      await page.getByRole('button', { name: '관계 추가' }).focus();
+      await page.keyboard.press('Enter');
+
+      await expect(page.getByTestId('relation-inspector-create')).toBeVisible();
+      await expect(page.getByText('관계를 만들려면 먼저 타입을 하나 이상 정의하세요.')).toBeFocused();
+
+      // 안내대로 「첫 타입 만들기」를 누르면 관계 안내가 타입 폼으로 바뀌어야 한다.
+      await page.getByRole('button', { name: '첫 타입 만들기' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByLabel('타입 이름')).toBeFocused();
+      await expect(page.getByTestId('relation-inspector-create')).toHaveCount(0);
+    });
+  }
+
   // 600px 는 캔버스 자리를 편집 패널이 대신 차지해(본문 640px 미만) 누른 버튼까지 숨고 초점이 body 로 떨어진다(WD-2051).
   for (const width of [1024, 600]) {
     test(`${width}px 창의 빈 초안에서 키보드로 「첫 타입 만들기」를 누르면 초점이 「타입 이름」으로 간다 (WD-2051)`, { tag: '@input' }, async ({
       authenticatedPage: page,
     }) => {
-      await setupAdminAuth(page);
-      await setupOntologyMocks(page);
-      await mockApi(page, 'GET', '/api/v1/ontologies', [createDraftOntologySummary()]);
-      await mockApi(
-        page,
-        'GET',
-        '/api/v1/ontology/3',
-        createOntologySchema({ domain: '소방시설 점검', entities: [], relations: [] }),
-      );
-      await mockApi(page, 'GET', '/api/v1/ontology/3/mapping-usage', createMappingUsage());
+      await mockEmptyDraft(page);
       await page.setViewportSize({ width, height: 800 });
       await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '첫 타입 만들기' }));
 
