@@ -1701,7 +1701,7 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
   });
 
   // 가드 회귀(최종 리뷰 라운드 I-1, 병합 전 필수) — 가드 ④가 "다이얼로그"만 나열한 덴리스트였을
-  // 때는 이 시나리오가 새는 결함이었다: OntologySelect의 "온톨로지 선택" 콤보박스는 shadcn Select
+  // 때는 이 시나리오가 새는 결함이었다: OntologySelect의 "지식 모델 선택" 콤보박스는 shadcn Select
   // (Radix `SelectContent` → role="listbox")라 role="dialog"도 role="alertdialog"도 아니고, 편집
   // 모드에서도 항상 툴바에 떠 있다. 팝업만 연 채(옵션을 클릭하지 않는다) 무관한 관계를 선택해 둔
   // 상태에서 Delete를 누른다 — 포커스는 listbox/option 위(INPUT/TEXTAREA 아님)라 가드 ①②③은 전부
@@ -1718,7 +1718,7 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
     await selectEdgeByLabel(page, 'OCCURRED_AT');
     await expect(page.getByTestId('relation-inspector')).toBeVisible();
 
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
     await expect(page.getByRole('listbox')).toBeVisible();
 
     let deleteRequested = false;
@@ -1752,8 +1752,8 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
     await selectEdgeByLabel(page, 'OCCURRED_AT');
     await expect(page.getByTestId('relation-inspector')).toBeVisible();
 
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
-    await page.getByRole('option', { name: '온톨로지 관리…' }).click();
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
+    await page.getByRole('option', { name: '지식 모델 관리…' }).click();
     await expect(page.getByTestId('ontology-manage-dialog')).toBeVisible();
     await expect(page.getByRole('dialog')).toBeVisible();
 
@@ -1810,9 +1810,9 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
         },
       ]),
     );
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
 
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
     const longOption = page.getByRole('option', { name: longDomain });
     await expect(longOption).toBeVisible();
 
@@ -1871,12 +1871,12 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, 
       ]),
     );
     await mockApi(page, 'GET', '/api/v1/ontology/99', createOntologySchema({ domain: longDomain, entities: [], relations: [] }));
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
 
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
     await page.getByRole('option', { name: longDomain }).click();
 
-    const trigger = page.getByRole('combobox', { name: '온톨로지 선택' });
+    const trigger = page.getByRole('combobox', { name: '지식 모델 선택' });
     // 트리거 자체는 옵션과 달리 별도의 children(전용 span)으로 렌더링된다 — title이 붙은 그 span이
     // truncate 대상이다.
     const valueSpan = trigger.locator('span[title]');

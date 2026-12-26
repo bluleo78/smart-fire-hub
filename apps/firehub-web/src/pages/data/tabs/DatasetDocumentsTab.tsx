@@ -110,7 +110,7 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
         ref={bindingAreaRef}
         tabIndex={-1}
         role="group"
-        aria-label="온톨로지 연결"
+        aria-label="지식 모델 연결"
         className="outline-none empty:hidden"
         data-testid="ontology-binding-area"
       >
@@ -118,13 +118,13 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
         {bindingProblem ? (
           <LoadProblemBanner
             problem={bindingProblem}
-            title="온톨로지 연결을 불러오지 못했습니다"
-            offlineText={offlineMessage('온톨로지 연결을')}
-            deniedText="이 데이터셋의 온톨로지 연결을 볼 수 없습니다."
+            title="지식 모델 연결을 불러오지 못했습니다"
+            offlineText={offlineMessage('지식 모델 연결을')}
+            deniedText="이 데이터셋의 지식 모델 연결을 볼 수 없습니다."
             focusProps={bindingBannerFocus}
             data-testid="ontology-binding-error"
           >
-            {canWriteDataset && (bindingProblem.offline || bindingProblem.canRetry) && <p>불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.</p>}
+            {canWriteDataset && (bindingProblem.offline || bindingProblem.canRetry) && <p>불러올 때까지 지식 모델을 연결하거나 바꿀 수 없습니다.</p>}
           </LoadProblemBanner>
         ) : bindingUnverified ? null : ontologyId == null ? (
           <OntologyBindingCard datasetId={datasetId} />
@@ -132,7 +132,7 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
           // 이미 연결된 데이터셋은 이 줄 뒤의 「변경」으로 다른 활성 온톨로지로 다시 연결할 수 있다(WD-1694).
           // 문서 탭에는 저장하지 않은 편집이 없어 dirty 를 넘기지 않는다. 권한 판정은 컨트롤 안에서 한다.
           <div className="flex items-center text-sm text-muted-foreground" data-testid="ontology-bound-status">
-            연결된 온톨로지: {ontology?.domain ?? `#${ontologyId}`}
+            연결된 지식 모델: {ontology?.domain ?? `#${ontologyId}`}
             <OntologyChangeControl datasetId={datasetId} ontologyId={ontologyId} ontologyDomain={ontology?.domain ?? `#${ontologyId}`} />
           </div>
         )}

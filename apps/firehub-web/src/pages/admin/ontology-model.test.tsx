@@ -76,7 +76,7 @@ describe('온톨로지 — 지식 모델 렌더', () => {
       }),
     });
     await waitFor(() => expect(typeButtons()).toHaveLength(6));
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(typeButtons()).toHaveLength(0));
     expect(within(typeList()).queryByText('Incident')).not.toBeInTheDocument();
@@ -384,8 +384,8 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
     await user.click(typeButton(/^Building/));
     await expectNodeCount('schema-graph', 5);
 
-    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), '건축물 대장');
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent('건축물 대장'));
+    await chooseOption(user, screen.getByRole('combobox', { name: '지식 모델 선택' }), '건축물 대장');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toHaveTextContent('건축물 대장'));
 
     await expectNodeCount('schema-graph', 5);
     expect(typeButton(/^Building/)).toHaveAttribute('aria-pressed', 'false');
@@ -723,7 +723,7 @@ describe('온톨로지 — 지식 모델 타입·관계 검색 결과 안내(WD-
     await user.type(panelSearch(), 'Inc');
     await screen.findByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
     failing = true;
-    await user.click(screen.getByRole('button', { name: '새 온톨로지' }));
+    await user.click(screen.getByRole('button', { name: '새 지식 모델' }));
     const dialog = await screen.findByTestId('ontology-create-dialog');
     await user.type(within(dialog).getByLabelText(/도메인/), '새도메인');
     await user.click(within(dialog).getByRole('button', { name: '만들기' }));
@@ -749,7 +749,7 @@ describe('온톨로지 — 지식 모델 탭 목록 게이트', () => {
     expect(screen.queryByTestId('graph-loading')).not.toBeInTheDocument();
     expectTypeFilterControls(0);
     expect(screen.queryAllByTestId('type-filter-panel-empty-slot')).toHaveLength(0);
-    await user.click(within(screen.getByTestId('instance-graph-panel')).getByRole('button', { name: '새 온톨로지' }));
+    await user.click(within(screen.getByTestId('instance-graph-panel')).getByRole('button', { name: '새 지식 모델' }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
 
@@ -780,9 +780,9 @@ describe('온톨로지 — 지식 모델 탭 목록 게이트', () => {
     await waitFor(() => expectTypeFilterControls(1));
   });
 
-  /** 「새 온톨로지」 대화상자에서 도메인을 만든다 — 성공이 ['ontologies'] 를 무효화해 목록을 다시 받게 하는 계기다 */
+  /** 「새 지식 모델」 대화상자에서 도메인을 만든다 — 성공이 ['ontologies'] 를 무효화해 목록을 다시 받게 하는 계기다 */
   async function createOntologyViaDialog(user: ReturnType<typeof renderOntology>['user'], domain: string) {
-    await user.click(screen.getByRole('button', { name: '새 온톨로지' }));
+    await user.click(screen.getByRole('button', { name: '새 지식 모델' }));
     const dialog = await screen.findByTestId('ontology-create-dialog');
     await user.type(within(dialog).getByLabelText(/도메인/), domain);
     await user.click(within(dialog).getByRole('button', { name: '만들기' }));
@@ -914,7 +914,7 @@ describe('온톨로지 — 타입 필터 목록 식별자 전환(WD-1722)', () =
       }),
     });
     await waitFor(() => expect(typeButtons()).toHaveLength(150));
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(typeButtons()).toHaveLength(120));
     expect(typeButton(/^Bbb120/)).toBeInTheDocument();
@@ -1000,7 +1000,7 @@ describe('온톨로지 — 타입 색상(#396)', () => {
       handlers: ontologyHandlers({ schemas: { 1: createOntologySchema(), 2: customSchema() } }),
     });
     await waitFor(() => expect(typeButtons()).toHaveLength(6));
-    await view.user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await view.user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await view.user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(typeButtons()).toHaveLength(CUSTOM_TYPE_NAMES.length));
     return view;
@@ -1182,7 +1182,7 @@ describe('온톨로지 — 다른 세션 변경 반영(WD-1601)', () => {
     await advance(60_000);
     expect(record.schemaIds).not.toContain(3);
     // 화면이 보여 주는 온톨로지도 그대로 A(화재조사 보고서)다
-    const selector = screen.getByRole('combobox', { name: '온톨로지 선택' });
+    const selector = screen.getByRole('combobox', { name: '지식 모델 선택' });
     expect(selector).toHaveTextContent('화재조사 보고서');
     expect(selector).not.toHaveTextContent('새 온톨로지');
   });
@@ -1198,9 +1198,9 @@ describe('온톨로지 — 다른 세션 변경 반영(WD-1601)', () => {
     // 폴백 A(id 1)로 고정된 뒤 앞쪽에 새 활성(id 3)이 생긴다 — A 는 첫 활성이 아니게 된다
     list = [{ ...base[0], id: 3, domain: '새 온톨로지' }, ...base];
     await advance(60_000);
-    await vi.waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toBeInTheDocument());
+    await vi.waitFor(() => expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toBeInTheDocument());
     // 사용자가 B(id 2)를 직접 고른다
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await vi.waitFor(() => expect(record.schemaIds).toContain(2));
 

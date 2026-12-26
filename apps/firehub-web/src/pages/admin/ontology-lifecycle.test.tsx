@@ -46,19 +46,19 @@ type View = ReturnType<typeof renderOntology>;
 
 /** 온톨로지 선택기를 열어 옵션을 고른다 */
 async function chooseOntology(user: View['user'], optionName: string | RegExp) {
-  await user.click(await screen.findByRole('combobox', { name: '온톨로지 선택' }));
+  await user.click(await screen.findByRole('combobox', { name: '지식 모델 선택' }));
   await user.click(await screen.findByRole('option', { name: optionName }));
 }
 
-/** 선택기의 「온톨로지 관리」 대화상자를 연다 */
+/** 선택기의 「지식 모델 관리」 대화상자를 연다 */
 async function openManage(user: View['user']) {
-  await chooseOntology(user, /온톨로지 관리/);
+  await chooseOntology(user, /지식 모델 관리/);
   return screen.findByTestId('ontology-manage-dialog');
 }
 
-/** 「새 온톨로지」 대화상자를 연다 */
+/** 「새 지식 모델」 대화상자를 연다 */
 async function openCreate(user: View['user']) {
-  await user.click(await screen.findByRole('button', { name: '새 온톨로지' }));
+  await user.click(await screen.findByRole('button', { name: '새 지식 모델' }));
   const dialog = await screen.findByTestId('ontology-create-dialog');
   return { dialog, input: within(dialog).getByLabelText(/도메인/) as HTMLInputElement };
 }
@@ -78,7 +78,7 @@ describe('온톨로지 — 선택·생성', () => {
     await chooseOntology(user, /건축물 대장/);
     // 선택 → by-id 조회가 실제로 일어난다(선택기가 표시만 바꾸는 것이 아니다)
     await waitFor(() => expect(record.schemaIds).toContain(2));
-    expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent('건축물 대장');
+    expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toHaveTextContent('건축물 대장');
   });
 
   it('새 온톨로지는 도메인명만 받아 draft 로 생성된다', async () => {
@@ -118,13 +118,13 @@ describe('온톨로지 — 선택·생성', () => {
     // 실제 백엔드 페이로드(GlobalExceptionHandler → ErrorResponse.message)와 같은 문구를 쓴다
     const post = captureOntologyWrite('post', '/api/v1/ontologies', {
       status: 409,
-      body: { message: '이미 같은 도메인의 온톨로지가 있습니다: 화재조사 보고서' },
+      body: { message: '이미 같은 도메인의 지식 모델이 있습니다: 화재조사 보고서' },
     });
     const { user } = renderOntology('model', { handlers: [post.handler, ...lifecycleHandlers()] });
     const { dialog, input } = await openCreate(user);
     await user.type(input, '화재조사 보고서');
     await user.click(within(dialog).getByRole('button', { name: '만들기' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('이미 같은 도메인의 온톨로지가 있습니다: 화재조사 보고서');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('이미 같은 도메인의 지식 모델이 있습니다: 화재조사 보고서');
     // 다이얼로그가 닫히지 않아야 이름을 고칠 수 있다
     expect(screen.getByTestId('ontology-create-dialog')).toBeInTheDocument();
   });
@@ -133,7 +133,7 @@ describe('온톨로지 — 선택·생성', () => {
 describe('온톨로지 — 새 온톨로지 대화상자 입력 가드(WD-819)', () => {
   const DUPLICATE = { message: '이미 존재하는 도메인입니다.' };
   /** 닫힌 뒤 온 409 의 알림 — 만들던 이름과 서버 사유를 함께 담는다(WD-1889) */
-  const LATE_FAILURE = `온톨로지 「화재」 생성에 실패했습니다 — 사유: ${DUPLICATE.message}`;
+  const LATE_FAILURE = `지식 모델 「화재」 생성에 실패했습니다 — 사유: ${DUPLICATE.message}`;
 
   /** 도메인 오류가 없는 상태 — 알림도 오류 문구도 없고 칸이 aria-invalid 가 아니다 */
   function expectNoDomainError(scope: HTMLElement, text?: string) {
@@ -241,7 +241,7 @@ describe('온톨로지 — 새 온톨로지 대화상자 입력 가드(WD-819)',
     await user.clear(reopenedInput);
     await user.type(reopenedInput, '다른 도메인');
     gate.release();
-    expect(await screen.findByText('온톨로지 「화재」를 만들었습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('지식 모델 「화재」를 만들었습니다.')).toBeInTheDocument();
     expect(reopened).toBeInTheDocument();
     expect(reopenedInput).toHaveValue('다른 도메인');
   });
@@ -251,7 +251,7 @@ describe('온톨로지 — 새 온톨로지 대화상자 입력 가드(WD-819)',
     // 새 온톨로지 id=2(건축물 대장) — 선택되면 기본 선택(첫 활성 = 화재조사 보고서)이 바뀐다
     const post = captureOntologyWrite('post', '/api/v1/ontologies', { status: 201, body: 2, gate: gate.promise });
     const { user } = renderOntology('model', { handlers: [post.handler, ...lifecycleHandlers()] });
-    const selector = await screen.findByRole('combobox', { name: '온톨로지 선택' });
+    const selector = await screen.findByRole('combobox', { name: '지식 모델 선택' });
     await waitFor(() => expect(selector).toHaveTextContent('화재조사 보고서'));
     const { dialog, input } = await openCreate(user);
     await user.type(input, '건축물 대장');
@@ -262,7 +262,7 @@ describe('온톨로지 — 새 온톨로지 대화상자 입력 가드(WD-819)',
     expect(selector).toHaveTextContent('화재조사 보고서');
     gate.release();
     await waitFor(() => expect(selector).toHaveTextContent('건축물 대장'));
-    expect(await screen.findByText('온톨로지 「건축물 대장」을 만들었습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('지식 모델 「건축물 대장」을 만들었습니다.')).toBeInTheDocument();
     const { input: next } = await openCreate(user);
     expect(next).toHaveValue('');
   });
@@ -317,13 +317,13 @@ describe('온톨로지 — 권한', () => {
     await waitFor(() => expect(served).toBe(true));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
-    expect(screen.queryByRole('button', { name: '새 온톨로지' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '새 지식 모델' })).not.toBeInTheDocument();
     // 전체 문서 모달의 「편집」은 없고 유일한 편집 진입점인 「수정 모드」 토글의 비-ADMIN 숨김을 본다
     expect(screen.queryByRole('button', { name: '수정 모드' })).not.toBeInTheDocument();
 
     // 초안을 골라도 배너 안내는 보이되(비-ADMIN 에게도 유용) 활성화 액션은 숨는다
     await chooseOntology(user, /소방시설 점검/);
-    expect(await screen.findByTestId('ontology-status-banner')).toHaveTextContent('이 온톨로지는 초안입니다.');
+    expect(await screen.findByTestId('ontology-status-banner')).toHaveTextContent('이 지식 모델은 초안입니다.');
     expect(screen.queryByRole('button', { name: '활성화' })).not.toBeInTheDocument();
     // 할 수 있는 일이 없는 사람에게 「만든 뒤 활성화」 안내는 보이지 않는다(WD-1710 리뷰)
     expect(screen.getByTestId('ontology-status-banner')).not.toHaveTextContent('엔티티 타입을 1개 이상 만든 뒤 활성화할 수 있습니다.');
@@ -336,7 +336,7 @@ describe('온톨로지 — 권한', () => {
       permissions: ['dataset:read', 'ontology:write'],
       handlers: [transition.handler, ...lifecycleHandlers({ schemas: withDraftEntities() })],
     });
-    expect(await screen.findByRole('button', { name: '새 온톨로지' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '새 지식 모델' })).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: '수정 모드' })).toBeInTheDocument();
     await chooseOntology(user, /소방시설 점검/);
     await user.click(within(await screen.findByTestId('ontology-status-banner')).getByRole('button', { name: '활성화' }));
@@ -417,7 +417,7 @@ describe('온톨로지 — 관리 대화상자', () => {
       }),
     ];
     const { user } = renderOntology('model', { handlers });
-    await screen.findByRole('combobox', { name: '온톨로지 선택' });
+    await screen.findByRole('combobox', { name: '지식 모델 선택' });
     await waitFor(() => expect(record.schemaIds).toEqual([1]));
     const dialog = await openManage(user);
     await user.click(within(rowOf(dialog, /건축물 대장/)).getByRole('button', { name: '삭제' }));
@@ -466,7 +466,7 @@ describe('온톨로지 — 관리 대화상자', () => {
     });
     const dialog = await openManage(user);
     await user.click(within(rowOf(dialog, /설비 점검/)).getByRole('button', { name: '은퇴' }));
-    expect(await screen.findByRole('alertdialog')).toHaveTextContent('4개 데이터셋이 이 온톨로지를 사용 중입니다');
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('4개 데이터셋이 이 지식 모델을 사용 중입니다');
   });
 });
 
@@ -528,7 +528,7 @@ describe('온톨로지 — 상태 배너와 빈 상태', () => {
     await chooseOntology(user, /구 화재조사/);
     const banner = await screen.findByTestId('ontology-status-banner');
     expect(banner).toHaveAttribute('data-variant', 'info');
-    expect(banner).toHaveTextContent('은퇴한 온톨로지');
+    expect(banner).toHaveTextContent('은퇴한 지식 모델');
     expect(screen.queryByRole('button', { name: '수정 모드' })).not.toBeInTheDocument();
     expect(within(banner).getByRole('button', { name: '복귀' })).toBeInTheDocument();
   });

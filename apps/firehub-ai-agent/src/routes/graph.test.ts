@@ -100,7 +100,7 @@ describe('GET /agent/graph', () => {
   // 남의 온톨로지는 RLS 때문에 "없는 것"과 같아져 해소 단계에서 예외가 난다 — 그 전에 Neo4j 를
   // 건드리면 이미 남의 데이터를 읽은 것이다.
   it('온톨로지 해소가 실패하면 Neo4j 를 조회하지 않는다', async () => {
-    vi.mocked(resolveReadableOntologyById).mockRejectedValueOnce(new Error('존재하지 않는 온톨로지입니다: 5'));
+    vi.mocked(resolveReadableOntologyById).mockRejectedValueOnce(new Error('존재하지 않는 지식 모델입니다: 5'));
     const res = await request(app).get('/agent/graph?ontologyId=5').set(authHeader);
     expect(res.status).toBe(502);
     expect(readWholeGraph).not.toHaveBeenCalled();
@@ -599,7 +599,7 @@ describe('그래프 라우트의 대행 목적(S3)', () => {
 describe('온톨로지 미연결 데이터셋의 그래프 변경 (WD-807)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  const unboundMessage = '데이터셋 900은(는) 온톨로지에 연결되어 있지 않습니다. 먼저 온톨로지를 연결하세요.';
+  const unboundMessage = '데이터셋 900은(는) 지식 모델에 연결되어 있지 않습니다. 먼저 지식 모델을 연결하세요.';
 
   it.each([
     ['/agent/graph/add-entity', { entityType: 'Inspection', name: '점검', datasetId: 900 }],
@@ -766,7 +766,7 @@ describe('온톨로지 위반 409 의 code (WD-1814)', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('add-relation 의 온톨로지 위반은 ONTOLOGY_CONFORMANCE code 를 싣는다', async () => {
-    addRelationMock.mockRejectedValueOnce(new OntologyConformanceError('온톨로지가 허용하지 않는 관계'));
+    addRelationMock.mockRejectedValueOnce(new OntologyConformanceError('지식 모델이 허용하지 않는 관계'));
     const res = await request(app)
       .post('/agent/graph/add-relation')
       .set(authHeader)
@@ -774,7 +774,7 @@ describe('온톨로지 위반 409 의 code (WD-1814)', () => {
 
     expect(res.status).toBe(409);
     expect(res.body).toEqual({
-      error: 'graph mutation rejected', message: '온톨로지가 허용하지 않는 관계', code: 'ONTOLOGY_CONFORMANCE',
+      error: 'graph mutation rejected', message: '지식 모델이 허용하지 않는 관계', code: 'ONTOLOGY_CONFORMANCE',
     });
   });
 });

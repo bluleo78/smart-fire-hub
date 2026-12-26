@@ -123,7 +123,7 @@ class EntityTypeElementTest extends OntologyElementTestSupport {
       assertThatThrownBy(
               () -> elementService.patchDomain(ontologyId, new PatchOntologyRequest(otherDomain)))
           .isInstanceOf(IllegalStateException.class)
-          .hasMessage("이미 같은 도메인의 온톨로지가 있습니다: " + otherDomain);
+          .hasMessage("이미 같은 도메인의 지식 모델이 있습니다: " + otherDomain);
     } finally {
       OntologyTestSupport.deleteRowAsDefaultTenant(tx, dsl, otherId);
     }
@@ -361,7 +361,7 @@ class EntityTypeElementTest extends OntologyElementTestSupport {
                 elementService.addEntityType(
                     ontologyId, new CreateEntityTypeRequest("Gateway", "x", "y", "exact")))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage("은퇴한 온톨로지는 편집할 수 없습니다. 먼저 복귀시키세요.");
+        .hasMessage("은퇴한 지식 모델은 편집할 수 없습니다. 먼저 복귀시키세요.");
   }
 
   // 라우팅·권한·직렬화가 실제로 붙어 있는지 한 번은 컨트롤러를 통해 확인한다.

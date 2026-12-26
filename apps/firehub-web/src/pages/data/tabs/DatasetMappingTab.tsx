@@ -118,7 +118,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const bindingLoadFailed = bindingUnknown && bindingErrorCount > 0;
   const mappingLoadFailed = mappingUnknown && mappingErrorCount > 0;
   const loadFailed = bindingLoadFailed || mappingLoadFailed;
-  const failedTarget = !bindingLoadFailed ? '매핑을' : mappingLoadFailed ? '온톨로지 연결과 매핑을' : '온톨로지 연결을';
+  const failedTarget = !bindingLoadFailed ? '매핑을' : mappingLoadFailed ? '지식 모델 연결과 매핑을' : '지식 모델 연결을';
   const retryingLoad =
     (bindingUnknown && bindingFetchStatus !== 'idle') || (mappingUnknown && mappingFetchStatus !== 'idle');
   // 다시 읽는 동안에는 쿼리의 오류도 비므로, 안내의 까닭이 바뀌지 않게 마지막 오류를 들고 있는다(WD-1845).
@@ -406,7 +406,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
           {/* WD-1760: CSS 간격만으로는 낭독기가 두 말을 붙여 읽으므로 위에 실제 공백 글자를 둔다. 한 줄일 때는 그 폭만큼 여백을 줄인다(sm:ml-1). */}
           {/* break-keep으로 한국어 단어 단위 줄바꿈을 유지해 단어 중간 절단을 방지한다. */}
           <span className="ml-2 block text-sm font-normal break-keep text-muted-foreground sm:ml-1 sm:inline">
-            온톨로지: {ontology?.domain ?? `#${ontologyId}`}
+            지식 모델: {ontology?.domain ?? `#${ontologyId}`}
             {/*
               WD-1694: 연결된 온톨로지를 다른 활성 온톨로지로 바꾼다. 사용자가 경고를 보고 직접 바꾼 것이므로
               로컬 초안을 바로 비워 비움 안내(WD-1792)가 뜨지 않게 한다.
@@ -505,7 +505,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
           icon={<AlertTriangle />}
           title={
             mismatchRereadFailed && !absenceRereadStuck
-              ? '바뀐 온톨로지 연결을 다시 불러오지 못했습니다'
+              ? '바뀐 지식 모델 연결을 다시 불러오지 못했습니다'
               : '매핑을 다시 불러오지 못했습니다'
           }
           data-testid="mapping-mismatch-banner"
@@ -533,7 +533,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         <InlineBanner
           variant="warning"
           icon={<AlertTriangle />}
-          title="온톨로지가 변경되어 저장하지 않은 편집을 비웠습니다"
+          title="지식 모델이 변경되어 저장하지 않은 편집을 비웠습니다"
           data-testid="mapping-discarded-banner"
           actions={
             <Button
@@ -549,7 +549,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
             </Button>
           }
         >
-          이전 온톨로지 기준 편집은 새 온톨로지에 저장할 수 없습니다. 지금 연결된 온톨로지에 맞춰 다시 매핑해 주세요.
+          이전 지식 모델 기준 편집은 새 지식 모델에 저장할 수 없습니다. 지금 연결된 지식 모델에 맞춰 다시 매핑해 주세요.
         </InlineBanner>
       )}
 

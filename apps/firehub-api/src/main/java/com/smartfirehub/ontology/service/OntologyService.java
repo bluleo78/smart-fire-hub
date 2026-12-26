@@ -159,7 +159,7 @@ public class OntologyService {
     }
     // 생성 시점에 archived를 지정하는 것은 의미가 없다 — 은퇴는 운영을 마친 뒤의 상태 전이다.
     if ("archived".equals(req.status())) {
-      throw new IllegalArgumentException("archived 상태로는 온톨로지를 생성할 수 없습니다.");
+      throw new IllegalArgumentException("archived 상태로는 지식 모델을 생성할 수 없습니다.");
     }
     // active로 만들 때만 완전성(엔티티 ≥1)까지 본다. draft는 빈 껍데기 생성을 허용한다.
     validateCore(
@@ -171,7 +171,7 @@ public class OntologyService {
     // 인덱스가 archived를 제외하므로 이 검사도 archived를 빼고 살아있는 것만 본다 — 그래야 은퇴한 온톨로지와
     // 같은 이름의 후속 온톨로지를 만들 수 있다는 전제가 여기서도 깨지지 않는다.
     if (ontologyRepository.existsLiveDomain(req.domain())) {
-      throw new IllegalStateException("이미 같은 도메인의 온톨로지가 있습니다: " + req.domain());
+      throw new IllegalStateException("이미 같은 도메인의 지식 모델이 있습니다: " + req.domain());
     }
 
     requireSourceDatasetsAllowed(req.sourceDatasetIds());
@@ -228,11 +228,11 @@ public class OntologyService {
   // 호출 전제(changeStatus가 보장): to는 유효한 상태이고 from과 다르다.
   private void assertTransitionAllowed(long ontologyId, String from, String to) {
     if ("draft".equals(to)) {
-      throw new IllegalStateException("이미 사용을 시작한 온톨로지는 초안으로 되돌릴 수 없습니다. 은퇴(archived)를 사용하세요.");
+      throw new IllegalStateException("이미 사용을 시작한 지식 모델은 초안으로 되돌릴 수 없습니다. 은퇴(archived)를 사용하세요.");
     }
     if ("archived".equals(to)) {
       if (!"active".equals(from)) {
-        throw new IllegalStateException("운영 중인 온톨로지만 은퇴시킬 수 있습니다. 현재 상태: " + from);
+        throw new IllegalStateException("운영 중인 지식 모델만 은퇴시킬 수 있습니다. 현재 상태: " + from);
       }
       return;
     }
@@ -283,7 +283,7 @@ public class OntologyService {
       // 이름을 바꾸는 등 올바른 다음 행동을 고를 수 있다.
       if (restoring && ontologyRepository.existsLiveDomain(persisted.domain())) {
         throw new IllegalStateException(
-            "같은 도메인의 온톨로지가 이미 있어 복귀시킬 수 없습니다(초안 포함): " + persisted.domain());
+            "같은 도메인의 지식 모델이 이미 있어 복귀시킬 수 없습니다(초안 포함): " + persisted.domain());
       }
     }
 
@@ -298,7 +298,8 @@ public class OntologyService {
       // 후속).
       // 도메인은 active 블록에서 미리 읽어 둔 값을 쓴다 — PG 는 유니크 위반 뒤 같은 트랜잭션이 중단돼 여기서 다시 읽을 수 없다.
       if ("archived".equals(current) && "active".equals(target)) {
-        throw new IllegalStateException("같은 도메인의 온톨로지가 이미 있어 복귀시킬 수 없습니다(초안 포함): " + restoreDomain);
+        throw new IllegalStateException(
+            "같은 도메인의 지식 모델이 이미 있어 복귀시킬 수 없습니다(초안 포함): " + restoreDomain);
       }
       throw e;
     }

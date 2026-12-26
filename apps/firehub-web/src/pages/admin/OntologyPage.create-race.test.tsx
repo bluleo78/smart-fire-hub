@@ -214,7 +214,7 @@ describe('새 온톨로지 만드는 중 화면 떠나기 (WD-1861)', () => {
 
     release();
 
-    expect(await screen.findByText('온톨로지 「화재」 생성에 실패했습니다 — 사유: 이미 있는 도메인입니다.')).toBeInTheDocument();
+    expect(await screen.findByText('지식 모델 「화재」 생성에 실패했습니다 — 사유: 이미 있는 도메인입니다.')).toBeInTheDocument();
   });
 
   it('떠난 뒤 온 성공을 이름과 함께 토스트로 알린다 (WD-1889)', async () => {
@@ -222,6 +222,6 @@ describe('새 온톨로지 만드는 중 화면 떠나기 (WD-1861)', () => {
 
     release();
 
-    expect(await screen.findByText('온톨로지 「화재」를 만들었습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('지식 모델 「화재」를 만들었습니다.')).toBeInTheDocument();
   });
 });

@@ -69,7 +69,7 @@ public class OntologyElementService {
   public String assertEditable(long ontologyId) {
     String status = ontologyRepository.lockAndFindStatus(ontologyId);
     if ("archived".equals(status)) {
-      throw new IllegalStateException("은퇴한 온톨로지는 편집할 수 없습니다. 먼저 복귀시키세요.");
+      throw new IllegalStateException("은퇴한 지식 모델은 편집할 수 없습니다. 먼저 복귀시키세요.");
     }
     return status;
   }
@@ -164,7 +164,7 @@ public class OntologyElementService {
     if (!req.domain().equals(currentDomain)) {
       OntologyRules.validateDomainLength(req.domain(), true);
       if (ontologyRepository.existsLiveDomain(req.domain())) {
-        throw new IllegalStateException("이미 같은 도메인의 온톨로지가 있습니다: " + req.domain());
+        throw new IllegalStateException("이미 같은 도메인의 지식 모델이 있습니다: " + req.domain());
       }
     }
     elementRepository.updateDomain(ontologyId, req.domain());

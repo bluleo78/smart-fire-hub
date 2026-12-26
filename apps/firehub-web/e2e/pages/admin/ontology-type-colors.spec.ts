@@ -70,7 +70,7 @@ test.describe('#396 엔티티 타입 색상 — 데모 이름과 다른 온톨�
   async function selectCustomOntology(page: import('@playwright/test').Page) {
     await page.goto('/knowledge-graph/model');
     await expect(page.getByTestId('type-filter-list').getByRole('button')).toHaveCount(6);
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
     await page.getByRole('option', { name: '건축물 대장' }).click();
     await expect(page.getByTestId('type-filter-list').getByRole('button')).toHaveCount(
       CUSTOM_TYPE_NAMES.length,

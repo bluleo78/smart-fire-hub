@@ -62,7 +62,7 @@ test.describe('그래프 매핑·행 편집·임포트 표 필수 칸 aria-requi
     await setupMappingMocks(page, false);
     await page.goto(MAPPING_URL);
     const card = page.getByTestId('ontology-binding-card');
-    await expectRequiredField(card.getByRole('combobox', { name: '온톨로지', exact: true }), '온톨로지');
+    await expectRequiredField(card.getByRole('combobox', { name: '지식 모델', exact: true }), '지식 모델');
   });
 
   test('행 추가 폼 — NOT NULL 컬럼에만 aria-required', async ({ authenticatedPage: page }) => {

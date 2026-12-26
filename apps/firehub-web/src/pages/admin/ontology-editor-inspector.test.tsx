@@ -727,7 +727,7 @@ describe('온톨로지 편집기 — 타입 삭제', () => {
     await openEntity(1, [], { schemas: { 1: only, 2: createOntologySchema() } });
     expect(screen.getByTestId('entity-delete-trigger')).toBeDisabled();
     // disabled 버튼은 hover 툴팁이 안 뜨므로 이유를 눈에 보이는 텍스트로 렌더한다(N-2)
-    expect(screen.getByTestId('entity-delete-disabled-reason')).toHaveTextContent('활성 온톨로지는 엔티티 타입이 최소 1개 있어야 합니다.');
+    expect(screen.getByTestId('entity-delete-disabled-reason')).toHaveTextContent('활성 지식 모델은 엔티티 타입이 최소 1개 있어야 합니다.');
   });
 });
 

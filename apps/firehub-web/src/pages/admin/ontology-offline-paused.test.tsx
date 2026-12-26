@@ -57,7 +57,7 @@ describe('온톨로지 — 목록 게이트 오프라인 보류(WD-1705)', () =>
       '인터넷 연결이 없어 지식 모델 목록을 불러오지 못하고 있습니다.',
     );
     expect(screen.queryByText('아직 지식 모델이 없습니다')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '새 온톨로지' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '새 지식 모델' })).not.toBeInTheDocument();
     // 컨트롤 크롬도 로딩과 같이 기다린다(WD-1705 리뷰 중요) — 오프라인 보류 구간에 빈 필터 패널이
     // 살아 나오고 검색·묶기·토글이 눌리면 안내와 다른 두 상태가 한 화면에 섞인다.
     expect(screen.queryByTestId('type-filter-panel')).not.toBeInTheDocument();
@@ -110,11 +110,11 @@ describe('온톨로지 — 스키마 자리 오프라인 보류(WD-1705)', () =>
     const { user } = renderOntology('model', { handlers: ontologyHandlers() });
     await expectNodeCount('schema-graph', 6); // 온톨로지 1 스키마 확보
     act(() => onlineManager.setOnline(false));
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' })); // id 2 — 스키마 캐시 없음
     const notice = await screen.findByTestId('ontology-schema-offline');
     expect(await within(notice).findByRole('status')).toHaveTextContent(
-      '인터넷 연결이 없어 온톨로지를 불러오지 못하고 있습니다.',
+      '인터넷 연결이 없어 지식 모델을 불러오지 못하고 있습니다.',
     );
     expect(screen.queryByTestId('graph-loading')).not.toBeInTheDocument();
     // 왼쪽 타입 필터도 스키마를 기다린다(WD-1705 코드 리뷰) — 빈 타입 목록·검색이 안내 옆에 살아 있으면 두 상태가 섞인다.
@@ -181,13 +181,13 @@ describe('온톨로지 — 오프라인 보류 리뷰 후속(WD-1705)', () => {
     );
     const { user } = renderOntology('model', { handlers: [flaky, ...ontologyHandlers()] });
     await expectNodeCount('schema-graph', 6);
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
-    expect(await screen.findByText('온톨로지를 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('지식 모델을 불러오지 못했습니다.')).toBeInTheDocument();
     failing = false;
     act(() => onlineManager.setOnline(false));
     expect(await screen.findByTestId('ontology-schema-offline')).toBeInTheDocument();
-    expect(screen.queryByText('온톨로지를 불러오지 못했습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByText('지식 모델을 불러오지 못했습니다.')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
     act(() => onlineManager.setOnline(true));
     expect(await screen.findByText('아직 엔티티 타입이 없습니다')).toBeInTheDocument();
@@ -199,11 +199,11 @@ describe('온톨로지 — 되살아나지 않는 오류는 오프라인이어�
     const gone = http.get('/api/v1/ontology/2', () => HttpResponse.json({ message: '없음' }, { status: 409 }));
     const { user } = renderOntology('model', { handlers: [gone, ...ontologyHandlers()] });
     await expectNodeCount('schema-graph', 6);
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
-    expect(await screen.findByText('온톨로지를 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('지식 모델을 불러오지 못했습니다.')).toBeInTheDocument();
     act(() => onlineManager.setOnline(false));
-    expect(screen.getByText('온톨로지를 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(screen.getByText('지식 모델을 불러오지 못했습니다.')).toBeInTheDocument();
     expect(screen.queryByTestId('ontology-schema-offline')).not.toBeInTheDocument();
   });
 });

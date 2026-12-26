@@ -24,7 +24,7 @@ describe('온톨로지 탐색 — 삭제 감지 재조회(WD-1715)', () => {
     const { user } = renderOntology('explore', { handlers: ontologyHandlers({ record }) });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     const before = record.listCalls ?? 0;
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await waitFor(() => expect(record.listCalls).toBeGreaterThan(before));
   });
 
@@ -79,9 +79,9 @@ describe('온톨로지 탐색 — 보던 온톨로지 삭제 안내(WD-1715)', (
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     expect(screen.queryByTestId('ontology-deleted-banner')).not.toBeInTheDocument();
     deleted = true;
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     const banner = await screen.findByTestId('ontology-deleted-banner');
-    expect(banner).toHaveTextContent(`보고 있던 온톨로지(${domain1})가 삭제되어 다른 온톨로지를 표시합니다.`);
+    expect(banner).toHaveTextContent(`보고 있던 지식 모델(${domain1})이 삭제되어 다른 지식 모델을 표시합니다.`);
     await waitFor(() => expect(location()).toContain('ontology=2'));
   });
 
@@ -93,9 +93,9 @@ describe('온톨로지 탐색 — 보던 온톨로지 삭제 안내(WD-1715)', (
     });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     deleted = true;
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     expect(await screen.findByTestId('ontology-deleted-banner')).toHaveTextContent(
-      `보고 있던 온톨로지(${domain1})가 삭제되었습니다.`,
+      `보고 있던 지식 모델(${domain1})이 삭제되었습니다.`,
     );
     expect(await screen.findByText('아직 지식 모델이 없습니다')).toBeInTheDocument();
   });
@@ -110,7 +110,7 @@ describe('온톨로지 탐색 — 보던 온톨로지 삭제 안내(WD-1715)', (
     });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     stage = 'none';
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     expect(await screen.findByTestId('ontology-deleted-banner')).toHaveTextContent('삭제되었습니다.');
     await user.keyboard('{Escape}');
     // 0건이면 콤보가 없다 — 폴링 응답처럼 목록을 다시 받는다
@@ -118,7 +118,7 @@ describe('온톨로지 탐색 — 보던 온톨로지 삭제 안내(WD-1715)', (
     await act(async () => { await queryClient.refetchQueries({ queryKey: ['ontologies'] }); });
     await waitFor(() =>
       expect(screen.getByTestId('ontology-deleted-banner')).toHaveTextContent(
-        `보고 있던 온톨로지(${domain1})가 삭제되어 다른 온톨로지를 표시합니다.`,
+        `보고 있던 지식 모델(${domain1})이 삭제되어 다른 지식 모델을 표시합니다.`,
       ),
     );
   });
@@ -135,7 +135,7 @@ describe('온톨로지 탐색 — 보던 온톨로지 삭제 안내(WD-1715)', (
     });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     deleted = true;
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await screen.findByTestId('ontology-deleted-banner');
     // 콤보가 열린 채이므로 항목을 바로 고른다
     await user.click(await screen.findByRole('option', { name: /세 번째 모델/ }));
@@ -151,7 +151,7 @@ describe('온톨로지 탐색 — 보던 온톨로지 삭제 안내(WD-1715)', (
     });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     deleted = true;
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
     await screen.findByTestId('ontology-deleted-banner');
     await user.keyboard('{Escape}');
     // 주소 정규화가 지워진 id 를 폴백(2)으로 고쳐도 배너는 남는다 — 안내를 띄울 때 이미 보여 주던 온톨로지다
@@ -187,8 +187,8 @@ describe('온톨로지 탐색 — 보던 온톨로지 삭제 안내(WD-1715)', (
       ],
     });
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
-    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
-    await user.click(await screen.findByRole('option', { name: /온톨로지 관리/ }));
+    await user.click(screen.getByRole('combobox', { name: '지식 모델 선택' }));
+    await user.click(await screen.findByRole('option', { name: /지식 모델 관리/ }));
     const dialog = await screen.findByTestId('ontology-manage-dialog');
     const row = within(dialog).getByRole('row', { name: new RegExp(domain1) });
     await user.click(within(row).getByRole('button', { name: '삭제' }));

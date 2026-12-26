@@ -196,7 +196,7 @@ class MappingControllerTest extends WebMvcSliceTestBase {
   void PUT_잘못된_매핑은_400() throws Exception {
     when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
     when(mappingService.save(anyLong(), any(), anyLong()))
-        .thenThrow(new IllegalArgumentException("온톨로지에 없는 엔티티 타입: NoSuch"));
+        .thenThrow(new IllegalArgumentException("지식 모델에 없는 엔티티 타입: NoSuch"));
     mockMvc
         .perform(
             put("/api/v1/datasets/700/mapping")

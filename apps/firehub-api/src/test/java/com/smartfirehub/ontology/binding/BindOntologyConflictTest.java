@@ -37,10 +37,10 @@ import tools.jackson.databind.ObjectMapper;
 class BindOntologyConflictTest extends IntegrationTestBase {
 
   private static final String CONFLICT_MESSAGE =
-      "온톨로지 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 온톨로지를 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.";
+      "지식 모델 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 지식 모델을 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.";
 
   private static final String ALREADY_BOUND_MESSAGE =
-      "화면을 불러온 뒤 다른 곳에서 이 데이터셋에 온톨로지를 먼저 연결해 연결하지 않았습니다. 지금 연결된 온톨로지와 매핑을 확인하세요.";
+      "화면을 불러온 뒤 다른 곳에서 이 데이터셋에 지식 모델을 먼저 연결해 연결하지 않았습니다. 지금 연결된 지식 모델과 매핑을 확인하세요.";
 
   @Autowired private DatasetService datasetService;
   @Autowired private DatasetOntologyService datasetOntologyService;

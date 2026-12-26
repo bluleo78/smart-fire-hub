@@ -13,7 +13,7 @@ import java.time.LocalDateTime;
  */
 public record BindOntologyRequest(
     // WD-1963: 연결할 대상이라 필수다 — 없으면 서비스까지 내려가 500 이 되므로 입구에서 400 으로 거른다.
-    @NotNull(message = "온톨로지 ID(ontologyId)는 필수입니다.") Long ontologyId,
+    @NotNull(message = "지식 모델 ID(ontologyId)는 필수입니다.") Long ontologyId,
     Long expectedOntologyId,
     Boolean expectedOntologyAbsent,
     LocalDateTime expectedMappingUpdatedAt,

@@ -34,7 +34,7 @@ describe('resolveDatasetOntology', () => {
       getOntologyById: vi.fn(),
     };
 
-    await expect(resolveDatasetOntology(apiClient as never, 7)).rejects.toThrow(/온톨로지에 연결되어 있지 않습니다/);
+    await expect(resolveDatasetOntology(apiClient as never, 7)).rejects.toThrow(/지식 모델에 연결되어 있지 않습니다/);
     expect(apiClient.getOntologyById).not.toHaveBeenCalled();
   });
 
@@ -49,7 +49,7 @@ describe('resolveDatasetOntology', () => {
 
     const err = await resolveDatasetOntology(apiClient as never, 7).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(OntologyNotBoundError);
-    expect((err as Error).message).toContain('먼저 온톨로지를 연결하세요');
+    expect((err as Error).message).toContain('먼저 지식 모델을 연결하세요');
     expect((err as Error).message).not.toContain('graphrag_');
   });
 
@@ -65,8 +65,8 @@ describe('resolveDatasetOntology', () => {
     expect(err).toBeInstanceOf(OntologyNotBoundError);
     // 검수 목록의 「처리 불가」 사유(firehub-api ReviewItemService.UNBOUND_SUFFIX)와 같은 문구여야 한다 — 바꾸면 둘 다 바꾼다(WD-1770).
     expect((err as Error).message).toBe(
-      '「미연결409 확인용」 데이터셋(번호 7)은(는) 온톨로지에 연결되어 있지 않습니다. '
-        + '데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.',
+      '「미연결409 확인용」 데이터셋(번호 7)은(는) 지식 모델에 연결되어 있지 않습니다. '
+        + '데이터셋 상세 화면의 「지식 모델 연결」에서 먼저 지식 모델을 연결하세요.',
     );
     expect(apiClient.getDataset).toHaveBeenCalledWith(7);
   });
@@ -84,7 +84,7 @@ describe('resolveDatasetOntology', () => {
 
     const err = await resolveDatasetOntology(apiClient as never, 7).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(OntologyNotBoundError);
-    expect((err as Error).message).toContain('데이터셋 7은(는) 온톨로지에 연결되어 있지 않습니다');
+    expect((err as Error).message).toContain('데이터셋 7은(는) 지식 모델에 연결되어 있지 않습니다');
   });
 
   it('바인딩 조회 자체가 실패하면 폴백하지 않고 그대로 전파한다', async () => {

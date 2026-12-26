@@ -131,7 +131,7 @@ export function useCreateOntology() {
 
 /**
  * 상태 전이(활성화/복귀/은퇴) 공용 실행기 — OntologyStatusBanner(배너)와 OntologyManageDialog(관리
- * 테이블)가 공유한다. 성공 문구는 맥락마다 다르므로(배너는 도메인명 없이 "온톨로지가 활성화되었습니다",
+ * 테이블)가 공유한다. 성공 문구는 맥락마다 다르므로(배너는 도메인명 없이 "지식 모델이 활성화되었습니다",
  * 관리 다이얼로그는 도메인명을 포함) 호출부가 그대로 넘긴다.
  *
  * 전용 PATCH를 쓰므로 호출부가 대상 스키마를 미리 조회하지 않아도 된다 — 관리 테이블이 행마다
@@ -163,7 +163,7 @@ export function useOntologyStatusTransition() {
 }
 
 /**
- * 온톨로지 삭제 뮤테이션 키(WD-1715) — 그래프 탐색 화면이 「이 세션에서 지운 온톨로지」를 가려
+ * 온톨로지 삭제 뮤테이션 키(WD-1715) — 그래프 탐색 화면이 「이 세션에서 지운 지식 모델」을 가려
  * 다른 세션의 삭제 안내 배너를 띄우지 않게 useMutationState 로 찾는다.
  */
 export const DELETE_ONTOLOGY_MUTATION_KEY = ['ontology', 'delete'] as const;

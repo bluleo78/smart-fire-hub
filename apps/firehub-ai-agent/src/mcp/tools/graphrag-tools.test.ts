@@ -188,14 +188,14 @@ describe('graphrag_query 도구', () => {
   it('온톨로지 소유권 확인에 실패하면 그래프를 조회하지 않는다', async () => {
     const apiClient = {
       searchDocuments: vi.fn(),
-      getOntologyById: vi.fn().mockRejectedValue(new Error('존재하지 않는 온톨로지입니다: 999')),
+      getOntologyById: vi.fn().mockRejectedValue(new Error('존재하지 않는 지식 모델입니다: 999')),
     } as unknown as FireHubApiClient;
     withSelfPurpose(apiClient);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
     const query = tools.find((t) => t.name === 'graphrag_query');
 
-    await expect(query.handler({ ontologyId: 999, query: '원인?' })).rejects.toThrow('존재하지 않는 온톨로지');
+    await expect(query.handler({ ontologyId: 999, query: '원인?' })).rejects.toThrow('존재하지 않는 지식 모델');
     expect(vi.mocked(retrieve)).not.toHaveBeenCalled();
   });
 
@@ -610,7 +610,7 @@ describe('graphrag_describe_ontology / graphrag_structured_query — ontologyId 
 
     expect(out.isError).toBe(true);
     const message = out.content.map((c: { text: string }) => c.text).join('');
-    expect(message).toContain('온톨로지 id=7');
+    expect(message).toContain('지식 모델 id=7');
     expect(message).not.toContain('기본 온톨로지');
   });
 });

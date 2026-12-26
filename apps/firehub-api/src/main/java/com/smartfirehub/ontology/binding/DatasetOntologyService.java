@@ -21,10 +21,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class DatasetOntologyService {
 
   private static final String EDIT_CONFLICT_MESSAGE =
-      "온톨로지 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 온톨로지를 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.";
+      "지식 모델 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 지식 모델을 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.";
 
   private static final String ALREADY_BOUND_MESSAGE =
-      "화면을 불러온 뒤 다른 곳에서 이 데이터셋에 온톨로지를 먼저 연결해 연결하지 않았습니다. 지금 연결된 온톨로지와 매핑을 확인하세요.";
+      "화면을 불러온 뒤 다른 곳에서 이 데이터셋에 지식 모델을 먼저 연결해 연결하지 않았습니다. 지금 연결된 지식 모델과 매핑을 확인하세요.";
 
   private final DatasetOntologyRepository bindingRepository;
   private final OntologyRepository ontologyRepository;
@@ -80,14 +80,15 @@ public class DatasetOntologyService {
     if (!ontologyRepository.existsById(ontologyId)) {
       // WD-1565: 경로로 지목한 온톨로지가 없으면 404(OntologyNotFoundException)지만, 여기 ontologyId 는 요청 본문이
       // 고른 연결 대상이라 「입력이 잘못됐다」 — 400 으로 둔다(URL 의 데이터셋이 없다는 404 와 헷갈리지 않게).
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
+      throw new IllegalArgumentException("존재하지 않는 지식 모델입니다: " + ontologyId);
     }
     String status = ontologyRepository.findStatusById(ontologyId);
     if ("draft".equals(status)) {
-      throw new IllegalArgumentException("초안 상태의 온톨로지에는 데이터셋을 연결할 수 없습니다. '지식 모델' 화면에서 먼저 활성화하세요.");
+      throw new IllegalArgumentException(
+          "초안 상태의 지식 모델에는 데이터셋을 연결할 수 없습니다. '지식 모델' 화면에서 먼저 활성화하세요.");
     }
     if ("archived".equals(status)) {
-      throw new IllegalArgumentException("은퇴한 온톨로지에는 데이터셋을 연결할 수 없습니다. 복귀시키거나 다른 온톨로지를 선택하세요.");
+      throw new IllegalArgumentException("은퇴한 지식 모델에는 데이터셋을 연결할 수 없습니다. 복귀시키거나 다른 지식 모델을 선택하세요.");
     }
     bindingRepository.bind(datasetId, ontologyId, userId);
     // 매핑의 모델이 새 연결과 다르면 지운다 — 같은 모델 재연결·첫 연결은 지울 행이 없어 그대로 남는다.

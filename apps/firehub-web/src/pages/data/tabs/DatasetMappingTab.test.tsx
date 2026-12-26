@@ -131,7 +131,7 @@ describe('매핑 탭 — 권한(WD-131)', () => {
     renderMapping({ bound: false, canWrite: false });
     const card = await screen.findByTestId('ontology-binding-card');
     expect(await within(card).findByTestId('ontology-binding-readonly')).toHaveTextContent(
-      '온톨로지가 아직 연결되지 않았습니다. 연결하려면 데이터셋 쓰기 권한이 필요합니다. 관리자에게 권한을 요청하세요.',
+      '지식 모델이 아직 연결되지 않았습니다. 연결하려면 데이터셋 쓰기 권한이 필요합니다. 관리자에게 권한을 요청하세요.',
     );
     expect(within(card).queryByTestId('ontology-select')).not.toBeInTheDocument();
     expect(within(card).queryByRole('button', { name: '연결' })).not.toBeInTheDocument();
@@ -151,6 +151,8 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
     const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, () => new HttpResponse(null, { status: 204 }));
     const { user } = renderMapping({ bound: false, handlers: [put.handler] });
     expect(await screen.findByTestId('ontology-binding-card')).toBeInTheDocument();
+    // 서버 안내가 이 카드 이름을 가리키므로 제목을 글자까지 고정한다(WD-2046)
+    expect(screen.getByRole('heading', { name: '지식 모델 연결' })).toBeInTheDocument();
 
     await chooseOption(user, await screen.findByTestId('ontology-select'), '화재조사 보고서 (v1)');
     await user.click(screen.getByRole('button', { name: '연결' }));
@@ -161,7 +163,7 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
   });
 
   it('연결 카드를 띄워 둔 사이 다른 사람이 연결해 거절되면 까닭을 알리고 그 연결과 매핑을 보인다 (WD-1919)', async () => {
-    const message = '화면을 불러온 뒤 다른 곳에서 이 데이터셋에 온톨로지를 먼저 연결해 연결하지 않았습니다.';
+    const message = '화면을 불러온 뒤 다른 곳에서 이 데이터셋에 지식 모델을 먼저 연결해 연결하지 않았습니다.';
     let bound = false;
     const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, () =>
       HttpResponse.json({ code: 'EDIT_CONFLICT', message }, { status: 409 }),
@@ -181,7 +183,7 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
     await user.click(screen.getByRole('button', { name: '연결' }));
 
     await findToast(message);
-    expect(await screen.findByText(/온톨로지: 화재조사 보고서/)).toBeInTheDocument();
+    expect(await screen.findByText(/지식 모델: 화재조사 보고서/)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 2개 · 관계 1개'));
     expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
     expect(put.calls).toHaveLength(1);
@@ -196,12 +198,12 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
     await expectNoToast(200);
   });
 
-  // WD-1760: 두 글 사이 간격이 CSS 여백뿐이면 낭독기가 「매핑온톨로지」로 붙여 읽는다.
+  // WD-1760: 두 글 사이 간격이 CSS 여백뿐이면 낭독기가 「매핑지식 모델」로 붙여 읽는다.
   // 접근성 이름으로는 잴 수 없다 — happy-dom 은 CSS 가 없어 span 을 inline 으로 보지 않아 공백을 스스로 넣는다(거짓 통과). DOM 글자 그대로를 본다.
   it('제목 글에서 「지식그래프 매핑」과 「온톨로지」가 띄어진다', async () => {
     renderMapping();
-    await screen.findByText(/온톨로지: 화재조사 보고서/);
-    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(/^지식그래프 매핑 온톨로지: 화재조사 보고서/);
+    await screen.findByText(/지식 모델: 화재조사 보고서/);
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(/^지식그래프 매핑 지식 모델: 화재조사 보고서/);
   });
 
   it('저장된 매핑이 있으면 상태 배지와 요약을 보여준다', async () => {
@@ -217,7 +219,7 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
       mapping: createMappingResponse({ status: 'active' }),
       summaries: [{ id: MAPPING_ONTOLOGY_ID, domain: '화재조사 보고서', schemaVersion: 1, status: 'archived', entityCount: 6, datasetCount: 3, updatedAt: '2026-04-12T09:00:00Z' }],
     });
-    expect(await screen.findByTestId('ontology-status-banner')).toHaveTextContent('은퇴한 온톨로지');
+    expect(await screen.findByTestId('ontology-status-banner')).toHaveTextContent('은퇴한 지식 모델');
   });
 
   describe('초안 배너 「활성화」 — 목록 요약과 스키마 중 더 새 쪽의 타입 수로 판정(WD-1710 리뷰 후속)', () => {
@@ -247,7 +249,7 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
     it('요약이 더 새 버전이고 타입이 있으면, 낡은 스키마가 타입 0개여도 막지 않는다', async () => {
       renderDraft(draftSummary(2, 3), createOntologySchema({ schemaVersion: 1, entities: [], relations: [] }));
       // 스키마가 도착한 뒤에도 요약 쪽 값을 쓰는지 본다
-      await screen.findByText(/온톨로지: 화재조사 보고서/);
+      await screen.findByText(/지식 모델: 화재조사 보고서/);
       expect(await activateButton()).toBeEnabled();
       expect(screen.getByTestId('ontology-status-banner')).not.toHaveTextContent(REASON);
     });
@@ -325,7 +327,7 @@ describe('매핑 탭 — 엔티티 매핑 편집', () => {
     await user.click(within(dialog).getByRole('button', { name: '속성 추가' }));
     await user.click(within(dialog).getByRole('button', { name: '확인' }));
 
-    expect(await within(dialog).findByText('모든 속성 행에서 데이터셋 컬럼과 온톨로지 속성을 선택해야 합니다.')).toBeInTheDocument();
+    expect(await within(dialog).findByText('모든 속성 행에서 데이터셋 컬럼과 지식 모델 속성을 선택해야 합니다.')).toBeInTheDocument();
     expect(screen.getByTestId('entity-mapping-dialog')).toBeInTheDocument();
   });
 
@@ -381,7 +383,7 @@ describe('매핑 탭 — 엔티티 매핑 편집', () => {
 
     expect(await within(dialog).findByText('속성 매핑')).toBeInTheDocument();
     expect(within(dialog).getByLabelText('데이터셋 컬럼')).toHaveAttribute('id', 'property-column-0');
-    expect(within(dialog).getByLabelText('온톨로지 속성')).toHaveAttribute('id', 'property-name-0');
+    expect(within(dialog).getByLabelText('지식 모델 속성')).toHaveAttribute('id', 'property-name-0');
     expect(within(dialog).getByTestId('property-column-select-0')).toHaveTextContent('컬럼 선택');
     expect(within(dialog).getByTestId('property-name-select-0')).toHaveTextContent('속성 선택');
   });
@@ -528,12 +530,12 @@ describe('매핑 탭 — 관계 매핑 편집', () => {
 describe('매핑 탭 — 저장·활성화', () => {
   it('저장이 400 으로 실패하면 백엔드의 한국어 메시지를 그대로 보여준다', async () => {
     const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/mapping`, () =>
-      HttpResponse.json({ message: '온톨로지에 없는 엔티티 타입입니다: Ghost' }, { status: 400 }),
+      HttpResponse.json({ message: '지식 모델에 없는 엔티티 타입입니다: Ghost' }, { status: 400 }),
     );
     const { user } = renderMapping({ handlers: [put.handler] });
     await deleteRelation(user);
     await user.click(screen.getByRole('button', { name: '초안 저장' }));
-    expect(await screen.findByText('온톨로지에 없는 엔티티 타입입니다: Ghost')).toBeInTheDocument();
+    expect(await screen.findByText('지식 모델에 없는 엔티티 타입입니다: Ghost')).toBeInTheDocument();
   });
 
   it('활성화하면 상태 배지가 활성으로 바뀐다', async () => {
@@ -740,7 +742,7 @@ const nextSchema = () =>
 const NEXT_OPTION = '건축물 대장 (v3)';
 /** 매핑이 있거나 있을 수 있을 때 함께 보이는 그래프 정리 안내 (WD-1880) */
 const GRAPH_LOSS =
-  '매핑으로 적재된 그래프는 새 온톨로지로 반영할 때 정리되며, 함께 사라진 정정값과 합친 이름은 연결을 되돌려도 돌아오지 않습니다.';
+  '매핑으로 적재된 그래프는 새 지식 모델로 반영할 때 정리되며, 함께 사라진 정정값과 합친 이름은 연결을 되돌려도 돌아오지 않습니다.';
 
 /** 변경 뒤 연결·매핑 다시 읽기에 줄 응답 */
 interface AfterChange {
@@ -782,10 +784,10 @@ function changeFlow(opts: { mapping?: MappingGet; respond?: () => Response; afte
 /** 매핑 탭 제목(h2) — 대화상자 제목도 h2 라 탭 안에서만 찾는다. 모달이 열린 동안 배경은 접근성 트리에서 빠지므로 hidden 도 찾는다 */
 const tabTitle = () => within(screen.getByTestId('mapping-tab')).getByRole('heading', { level: 2, hidden: true });
 
-/** 「변경」 버튼을 눌러 「온톨로지 변경」 대화상자를 연다 */
+/** 「변경」 버튼을 눌러 「지식 모델 변경」 대화상자를 연다 */
 async function openChangeDialog(user: ScreenResult['user']) {
   await user.click(await screen.findByRole('button', { name: '변경' }));
-  return screen.findByRole('dialog', { name: '온톨로지 변경' });
+  return screen.findByRole('dialog', { name: '지식 모델 변경' });
 }
 
 /** 엔티티 매핑 하나(Damage)를 저장하지 않고 추가해 dirty 상태를 만든다 */
@@ -803,7 +805,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const button = await screen.findByRole('button', { name: '변경' });
     const heading = tabTitle();
     expect(heading).toContainElement(button);
-    await waitFor(() => expect(heading).toHaveTextContent('온톨로지: 화재조사 보고서변경 · 테이블'));
+    await waitFor(() => expect(heading).toHaveTextContent('지식 모델: 화재조사 보고서변경 · 테이블'));
     expect(button).toHaveAttribute('data-variant', 'link');
   });
 
@@ -838,7 +840,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const { user } = renderMapping({ summaries });
     const dialog = await openChangeDialog(user);
     expect(dialog).toHaveTextContent('현재: 화재조사 보고서');
-    const select = within(dialog).getByRole('combobox', { name: /새 온톨로지/ });
+    const select = within(dialog).getByRole('combobox', { name: /새 지식 모델/ });
     expect(select).toHaveAttribute('aria-required', 'true');
     await user.click(select);
     const options = await screen.findAllByRole('option');
@@ -884,7 +886,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const submit = within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
     expect(submit).toBeDisabled();
 
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), NEXT_OPTION);
     expect(submit).toBeEnabled();
     await user.click(submit);
 
@@ -894,9 +896,9 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
       expectedOntologyId: MAPPING_ONTOLOGY_ID,
       expectedMappingUpdatedAt: UPDATED_AT,
     });
-    await findToast('온톨로지를 연결했습니다.');
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await findToast('지식 모델을 연결했습니다.');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '지식 모델 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 건축물 대장'));
     await waitFor(() => expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개'));
     await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음'));
     expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
@@ -908,7 +910,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const { user } = renderMapping({ mapping: 'none', handlers });
     await addUnsavedEntity(user);
     const dialog = await openChangeDialog(user);
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), NEXT_OPTION);
     await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
@@ -918,7 +920,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
       expectedOntologyId: MAPPING_ONTOLOGY_ID,
       expectedMappingAbsent: true,
     });
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 건축물 대장'));
     expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개');
     expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
     expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
@@ -936,9 +938,9 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
   /** 「변경」 창에서 2번 온톨로지로 바꾸고, 연결 다시 읽기가 실패한 것까지 기다린다 — 실패가 닿기 전 화면으로 거짓 통과하지 않게 (WD-1892) */
   async function changeThenBindingFails({ user, queryClient }: ScreenResult) {
     const dialog = await openChangeDialog(user);
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), NEXT_OPTION);
     await user.click(await within(dialog).findByRole('button', { name: '매핑 삭제 후 변경' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '지식 모델 변경' })).not.toBeInTheDocument());
     await waitFor(() => expect(queryClient.getQueryState(BINDING_KEY)?.status).toBe('error'));
   }
 
@@ -946,7 +948,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const view = renderRecheckAfterChange({ binding: readFailure, mapping: noMapping });
     await changeThenBindingFails(view);
 
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 건축물 대장'));
     await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음'));
     await addUnsavedEntity(view.user);
     expect(screen.getByRole('button', { name: '초안 저장' })).toBeEnabled();
@@ -957,7 +959,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const { user, after } = view;
     await changeThenBindingFails(view);
 
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 건축물 대장'));
     const retry = await screen.findByRole('button', { name: '다시 시도' });
     expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개');
     await addUnsavedEntity(user);
@@ -983,30 +985,30 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     });
     const { user } = renderMapping({ handlers });
     const dialog = await openChangeDialog(user);
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), NEXT_OPTION);
     await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
-    await findToast('온톨로지를 연결했습니다. 이전 모델(화재조사 보고서) 기준 매핑을 삭제했습니다.');
+    await findToast('지식 모델을 연결했습니다. 이전 모델(화재조사 보고서) 기준 매핑을 삭제했습니다.');
   });
 
   it('500 이면 실패 토스트가 뜨고 대화상자와 고른 값이 남으며, 닫았다 다시 열면 값이 비어 있다', async () => {
     const { put, handlers } = changeFlow({ respond: () => HttpResponse.json({}, { status: 500 }) });
     const { user } = renderMapping({ handlers });
     const dialog = await openChangeDialog(user);
-    const select = within(dialog).getByRole('combobox', { name: /새 온톨로지/ });
+    const select = within(dialog).getByRole('combobox', { name: /새 지식 모델/ });
     await chooseOption(user, select, NEXT_OPTION);
     await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    await findToast('온톨로지 변경에 실패했습니다.');
-    expect(screen.getByRole('dialog', { name: '온톨로지 변경' })).toBeInTheDocument();
+    await findToast('지식 모델 변경에 실패했습니다.');
+    expect(screen.getByRole('dialog', { name: '지식 모델 변경' })).toBeInTheDocument();
     expect(select).toHaveTextContent(NEXT_OPTION);
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeEnabled();
-    expect(tabTitle()).toHaveTextContent('온톨로지: 화재조사 보고서');
+    expect(tabTitle()).toHaveTextContent('지식 모델: 화재조사 보고서');
 
     await user.click(within(dialog).getByRole('button', { name: '취소' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '지식 모델 변경' })).not.toBeInTheDocument());
     const reopened = await openChangeDialog(user);
-    expect(within(reopened).getByRole('combobox', { name: /새 온톨로지/ })).not.toHaveTextContent(NEXT_OPTION);
+    expect(within(reopened).getByRole('combobox', { name: /새 지식 모델/ })).not.toHaveTextContent(NEXT_OPTION);
     expect(within(reopened).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeDisabled();
   });
 
@@ -1014,26 +1016,26 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const { put, handlers } = changeFlow();
     const { user } = renderMapping({ handlers });
     const dialog = await openChangeDialog(user);
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), NEXT_OPTION);
     await user.click(within(dialog).getByRole('button', { name: '취소' }));
 
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '지식 모델 변경' })).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole('button', { name: '변경' })).toHaveFocus());
     await expectNoRequest(put.calls);
 
     const reopened = await openChangeDialog(user);
-    const select = within(reopened).getByRole('combobox', { name: /새 온톨로지/ });
+    const select = within(reopened).getByRole('combobox', { name: /새 지식 모델/ });
     expect(select).not.toHaveTextContent(NEXT_OPTION);
-    expect(select).toHaveTextContent('새 온톨로지를 선택하세요');
+    expect(select).toHaveTextContent('새 지식 모델을 선택하세요');
     expect(within(reopened).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeDisabled();
   });
 
   it('활성 온톨로지가 지금 것 하나뿐이면 빈 목록 안내와 지식 모델 링크가 보이고 실행 버튼이 비활성이다', async () => {
     const { user } = renderMapping({ summaries: createOntologySummaries().slice(0, 1) });
     const dialog = await openChangeDialog(user);
-    expect(await within(dialog).findByText('바꿀 수 있는 활성 온톨로지가 없습니다.')).toBeInTheDocument();
+    expect(await within(dialog).findByText('바꿀 수 있는 활성 지식 모델이 없습니다.')).toBeInTheDocument();
     expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument();
-    expect(within(dialog).getByRole('link', { name: '지식 모델' })).toHaveAttribute('href', '/knowledge-graph/model');
+    expect(within(dialog).getByRole('link', { name: '지식 모델로 이동' })).toHaveAttribute('href', '/knowledge-graph/model');
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeDisabled();
   });
 
@@ -1043,7 +1045,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
   const UNKNOWN = '기존 매핑을 확인하지 못했습니다. 매핑이 있으면 모두 삭제됩니다.';
   const submitButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
   const chooseNext = (user: ScreenResult['user'], dialog: HTMLElement, option = NEXT_OPTION) =>
-    chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), option);
+    chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), option);
 
   it('매핑을 다시 읽는 동안 옛 개수 대신 확인 중을 보이고 실행을 잠근다. 읽으면 새 개수를 보인다 (WD-1899)', async () => {
     const { user, state, reread } = await renderStaleMapping();
@@ -1132,7 +1134,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     const dialog = await openChangeDialog(user);
     await chooseNext(user, dialog);
     await user.click(submitButton(dialog));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '지식 모델 변경' })).not.toBeInTheDocument());
 
     const reopened = await openChangeDialog(user);
     expect(reopened).toHaveTextContent('현재: 건축물 대장');
@@ -1188,9 +1190,9 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
 
   // WD-1919: 창이 알린 연결·매핑을 기준으로 보내고, 서버의 것이 다르면 거절돼 다시 알린다
   const BIND_CONFLICT_MESSAGE =
-    '온톨로지 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 온톨로지를 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.';
+    '지식 모델 연결이나 매핑이 화면에 불러온 뒤 다른 곳에서 변경되어 지식 모델을 변경하지 않았습니다. 최신 연결과 매핑을 확인한 뒤 다시 변경하세요.';
   const bindConflict = () => HttpResponse.json({ code: 'EDIT_CONFLICT', message: BIND_CONFLICT_MESSAGE }, { status: 409 });
-  const changeSelect = (dialog: HTMLElement) => within(dialog).getByRole('combobox', { name: /새 온톨로지/ });
+  const changeSelect = (dialog: HTMLElement) => within(dialog).getByRole('combobox', { name: /새 지식 모델/ });
 
   it('매핑을 확인하지 못한 채 바꾸면 매핑 기준 없이 연결만 견줘 보낸다 (WD-1919)', async () => {
     const { user, state, reread } = await renderStaleMapping();
@@ -1231,7 +1233,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     await waitFor(() => expect(submitButton(dialog)).toBeEnabled());
 
     await user.click(submitButton(dialog));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '지식 모델 변경' })).not.toBeInTheDocument());
     expect(put.calls).toHaveLength(2);
     expect(put.calls[1].body).toEqual({
       ontologyId: NEXT_ONTOLOGY_ID,
@@ -1253,7 +1255,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
 
     await findToast(BIND_CONFLICT_MESSAGE);
     await waitFor(() => expect(dialog).toHaveTextContent('현재: 건축물 대장'));
-    expect(changeSelect(dialog)).toHaveTextContent('새 온톨로지를 선택하세요');
+    expect(changeSelect(dialog)).toHaveTextContent('새 지식 모델을 선택하세요');
     await waitFor(() => expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument());
     expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
 
@@ -1261,7 +1263,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     state.ontologyId = MAPPING_ONTOLOGY_ID;
     await refetch(BINDING_KEY);
     await waitFor(() => expect(dialog).not.toHaveTextContent('현재: 건축물 대장'));
-    expect(changeSelect(dialog)).toHaveTextContent('새 온톨로지를 선택하세요');
+    expect(changeSelect(dialog)).toHaveTextContent('새 지식 모델을 선택하세요');
     expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
   });
 
@@ -1291,7 +1293,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
     state.bindingGate.release();
     await waitFor(() => expect(dialog).toHaveTextContent('현재: 건축물 대장'));
     await waitFor(() => expect(within(dialog).queryByTestId('ontology-change-checking')).not.toBeInTheDocument());
-    expect(changeSelect(dialog)).toHaveTextContent('새 온톨로지를 선택하세요');
+    expect(changeSelect(dialog)).toHaveTextContent('새 지식 모델을 선택하세요');
     expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
   });
 
@@ -1377,7 +1379,7 @@ describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
 });
 
 const CONFLICT_TITLE = '다른 곳에서 매핑이 변경되었습니다';
-const DISCARDED_TITLE = '온톨로지가 변경되어 저장하지 않은 편집을 비웠습니다';
+const DISCARDED_TITLE = '지식 모델이 변경되어 저장하지 않은 편집을 비웠습니다';
 const MAPPING_KEY = ['datasets', MAPPING_DATASET_ID, 'mapping'];
 const BINDING_KEY = ['datasets', MAPPING_DATASET_ID, 'ontology-binding'];
 
@@ -1453,7 +1455,7 @@ const summaryText = () => screen.getByTestId('mapping-summary').textContent;
 async function expectDiscarded() {
   const banner = await screen.findByTestId('mapping-discarded-banner');
   expect(banner).toHaveTextContent(DISCARDED_TITLE);
-  expect(banner).toHaveTextContent('이전 온톨로지 기준 편집은 새 온톨로지에 저장할 수 없습니다. 지금 연결된 온톨로지에 맞춰 다시 매핑해 주세요.');
+  expect(banner).toHaveTextContent('이전 지식 모델 기준 편집은 새 지식 모델에 저장할 수 없습니다. 지금 연결된 지식 모델에 맞춰 다시 매핑해 주세요.');
   await waitFor(() => expect(summaryText()).toBe('엔티티 0개 · 관계 0개'));
   expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
   expect(screen.queryByTestId('mapping-conflict-banner')).not.toBeInTheDocument();
@@ -1603,7 +1605,7 @@ describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     await user.click(screen.getByRole('button', { name: '초안 저장' }));
     await waitFor(() => expect(put.calls).toHaveLength(1));
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 건축물 대장'));
     await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('초안'));
     observer.disconnect();
     expect(screen.getByTestId('entity-row-Damage')).toBeInTheDocument();
@@ -1730,19 +1732,19 @@ describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1
       }),
     );
     const dialog = await openChangeDialog(user);
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), NEXT_OPTION);
     const submit = within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
     // 창을 열 때의 연결 다시 읽기(WD-1919)가 끝난 뒤에 누른다
     await waitFor(() => expect(submit).toBeEnabled());
     // 연결은 바뀌었지만 화면이 그 연결을 다시 읽기 전에 저장 응답이 오게 한다
     state.bindingGate = createGate();
     await user.click(submit);
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '지식 모델 변경' })).not.toBeInTheDocument());
     state.putGate.release();
     await findToast('매핑을 초안으로 저장했습니다.');
     expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
     state.bindingGate.release();
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 건축물 대장'));
     expectNoBanner();
   });
 
@@ -1858,7 +1860,7 @@ describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1
     expect(summaryText()).toBe('엔티티 1개 · 관계 0개');
     failing = false;
     await refetch([]);
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 화재조사 보고서'));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 화재조사 보고서'));
     expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument();
     expectNoBanner();
   });
@@ -1911,7 +1913,7 @@ describe('매핑 탭 — 저장하지 않은 편집과 밖에서 온 변경(WD-1
     await waitFor(() => expect(summaryText()).toBe('엔티티 1개 · 관계 0개'));
     failing = false;
     await refetch([]);
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 화재조사 보고서'));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 화재조사 보고서'));
     expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument();
     expectNoBanner();
   });
@@ -2033,7 +2035,7 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     const banner = await screen.findByTestId('mapping-load-error');
     expect(banner).toHaveTextContent('서버 오류');
     // 매핑은 읽었으므로 실패한 쪽만 제목에 적는다
-    expect(banner).toHaveTextContent('온톨로지 연결을 불러오지 못했습니다');
+    expect(banner).toHaveTextContent('지식 모델 연결을 불러오지 못했습니다');
     expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
   });
 
@@ -2041,7 +2043,7 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     const fail = () => HttpResponse.json({ message: '서버 오류' }, { status: 500 });
     renderMapping({ handlers: [http.get(`${DS}/ontology`, fail), http.get(`${DS}/mapping`, fail)] });
     await waitFor(() =>
-      expect(screen.getByTestId('mapping-load-error')).toHaveTextContent('온톨로지 연결과 매핑을 불러오지 못했습니다'),
+      expect(screen.getByTestId('mapping-load-error')).toHaveTextContent('지식 모델 연결과 매핑을 불러오지 못했습니다'),
     );
   });
 
@@ -2080,7 +2082,7 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     state.mapping = createMappingResponse({ ontologyId: NEXT_ONTOLOGY_ID, status: 'active' });
     state.mappingGate = createGate();
     await refetch(BINDING_KEY);
-    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('지식 모델: 건축물 대장'));
     expect(screen.queryByTestId('mapping-empty')).not.toBeInTheDocument();
     await addUnsavedEntity(user);
     const save = screen.getByRole('button', { name: '초안 저장' });
@@ -2245,7 +2247,7 @@ describe('매핑 탭 — 매핑을 모르는 채 저장하지 않는다(WD-1845)
     const { user, state, queryClient, ready } = renderWithExternal('none');
     await ready();
     const dialog = await openChangeDialog(user);
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), NEXT_OPTION);
     expect(within(dialog).getByRole('button', { name: '변경' })).toBeEnabled();
     state.mapping = createMappingResponse({ status: 'active' });
     state.mappingGate = createGate();

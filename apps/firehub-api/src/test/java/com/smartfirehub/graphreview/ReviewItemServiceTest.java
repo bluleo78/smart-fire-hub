@@ -2071,7 +2071,7 @@ class ReviewItemServiceTest {
 
     assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
         .startsWith("데이터셋 99")
-        .contains("온톨로지에 연결되어 있지 않습니다");
+        .contains("지식 모델에 연결되어 있지 않습니다");
     verify(elementRepository, never()).findTypeNames(anyLong());
   }
 
@@ -2308,7 +2308,7 @@ class ReviewItemServiceTest {
   // ── WD-1814 승인 409(온톨로지 위반)도 목록 사유로 안내 ────────────────────
 
   private static final String CONFORMANCE_MESSAGE =
-      "온톨로지가 허용하지 않는 관계라 적재할 수 없습니다(Place -NEAR-> Agency). 거부로 정리해 주세요.";
+      "지식 모델이 허용하지 않는 관계라 적재할 수 없습니다(Place -NEAR-> Agency). 거부로 정리해 주세요.";
 
   /** 1번 항목(payload)을 승인하면 ai-agent 가 관계 적재를 온톨로지 위반으로 거절하게 한다. */
   private void conformanceOnAddRelation(ReviewItemRecord row) {
@@ -2363,7 +2363,7 @@ class ReviewItemServiceTest {
 
     assertThatThrownBy(() -> service.approve(1L, null, null, 1L))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("은(는) 온톨로지에 연결되어 있지 않습니다")
+        .hasMessageContaining("은(는) 지식 모델에 연결되어 있지 않습니다")
         .hasMessageNotContaining("거부");
   }
 
@@ -2462,7 +2462,7 @@ class ReviewItemServiceTest {
   // ── WD-1770 온톨로지 미연결 데이터셋 ─────────────────────────────────────
 
   private static final String UNBOUND_REASON =
-      "「미연결데이터셋」 데이터셋(번호 99)은(는) 온톨로지에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.";
+      "「미연결데이터셋」 데이터셋(번호 99)은(는) 지식 모델에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「지식 모델 연결」에서 먼저 지식 모델을 연결하세요.";
 
   // 미연결이면 네 종류 모두 승인이 409 이므로 목록에서 처리 불가로 알리고, 그래프는 묻지 않는다.
   @Test

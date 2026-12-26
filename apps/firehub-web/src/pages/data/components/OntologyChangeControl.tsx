@@ -148,7 +148,7 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
     } catch (error) {
       // 실패하면 대화상자와 고른 값을 그대로 두어 바로 다시 시도할 수 있게 한다. 안내는 다시 지금 상태를 따른다.
       setFrozenView(null);
-      handleApiError(error, '온톨로지 변경에 실패했습니다.');
+      handleApiError(error, '지식 모델 변경에 실패했습니다.');
     }
   };
 
@@ -161,7 +161,7 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
       </DialogTrigger>
       <DialogContent data-testid="ontology-change-dialog">
         <DialogHeader>
-          <DialogTitle>온톨로지 변경</DialogTitle>
+          <DialogTitle>지식 모델 변경</DialogTitle>
           <DialogDescription>현재: {view.domain}</DialogDescription>
         </DialogHeader>
 
@@ -170,22 +170,22 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
         ) : view.choices.length === 0 ? (
           // 고를 대상이 없으면 빈 선택 상자 대신 이유와 온톨로지를 만들거나 활성화할 곳을 안내한다.
           <p className="text-sm text-muted-foreground" data-testid="ontology-change-empty">
-            바꿀 수 있는 활성 온톨로지가 없습니다.{' '}
+            바꿀 수 있는 활성 지식 모델이 없습니다.{' '}
             <Link to="/knowledge-graph/model" className="text-primary underline-offset-4 hover:underline">
-              지식 모델
+              지식 모델로 이동
             </Link>
           </p>
         ) : (
           <div className="space-y-2">
             <Label htmlFor="ontology-change-select">
               <span>
-                새 온톨로지 <RequiredMark />
+                새 지식 모델 <RequiredMark />
               </span>
             </Label>
             <Select value={selected} onValueChange={setSelected}>
               {/* 필수 칸 안내(WD-964) */}
               <SelectTrigger id="ontology-change-select" data-testid="ontology-change-select" aria-required="true" className="w-full">
-                <SelectValue placeholder="새 온톨로지를 선택하세요" />
+                <SelectValue placeholder="새 지식 모델을 선택하세요" />
               </SelectTrigger>
               <SelectContent>
                 {view.choices.map((o) => (
@@ -217,7 +217,7 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
             {view.readFailed && <p>기존 매핑을 확인하지 못했습니다. 매핑이 있으면 모두 삭제됩니다.</p>}
             {/* 문서 데이터셋은 매핑이 없고 그래프도 정리되지 않아 「매핑으로 적재된」으로 좁힌다(WD-1880). */}
             {(view.counts || view.readFailed) && (
-              <p>매핑으로 적재된 그래프는 새 온톨로지로 반영할 때 정리되며, 함께 사라진 정정값과 합친 이름은 연결을 되돌려도 돌아오지 않습니다.</p>
+              <p>매핑으로 적재된 그래프는 새 지식 모델로 반영할 때 정리되며, 함께 사라진 정정값과 합친 이름은 연결을 되돌려도 돌아오지 않습니다.</p>
             )}
             {/* 확인 전이라도 편집 경고만 남으면 저장된 매핑은 남는 것처럼 읽히므로 개수 없이 함께 알린다. */}
             {view.unverified && view.dirty && <p>저장된 매핑이 있으면 모두 삭제됩니다.</p>}

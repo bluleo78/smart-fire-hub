@@ -31,9 +31,9 @@ import { MAPPING_USAGE_QUERY_PREFIX, ontologyGraphKey } from './useOntology';
 export type SaveState = 'idle' | 'saving' | 'saved' | 'deleted' | 'error';
 
 /** 온톨로지를 바꿔 편집 충돌을 버릴 때의 안내(WD-1723 리뷰 후속). */
-const DROPPED_CONFLICT_MESSAGE = '보던 온톨로지가 바뀌어, 충돌한 변경은 저장하지 않았습니다.';
+const DROPPED_CONFLICT_MESSAGE = '보던 지식 모델이 바뀌어, 충돌한 변경은 저장하지 않았습니다.';
 /** 위와 같되 이미 덮어쓰기를 보낸 칸도 있을 때(WD-1734) — 보낸 것까지 버렸다고 읽히지 않게 가른다. */
-const PARTLY_DROPPED_CONFLICT_MESSAGE = '보던 온톨로지가 바뀌어, 충돌한 변경 중 아직 보내지 않은 것은 저장하지 않았습니다.';
+const PARTLY_DROPPED_CONFLICT_MESSAGE = '보던 지식 모델이 바뀌어, 충돌한 변경 중 아직 보내지 않은 것은 저장하지 않았습니다.';
 
 /** 「다시 불러오기」가 캐시 버전을 따라잡으려 다시 받는 횟수 상한(WD-1723 리뷰 후속). */
 const RELOAD_CATCH_UP_LIMIT = 3;

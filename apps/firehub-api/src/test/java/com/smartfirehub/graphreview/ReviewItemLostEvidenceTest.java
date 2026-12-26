@@ -295,7 +295,8 @@ class ReviewItemLostEvidenceTest extends IntegrationTestBase {
         () -> dsl.execute("delete from dataset_ontology where dataset_id = ?", dataset));
 
     String reason = reasons().get(id);
-    assertThat(reason).endsWith("은(는) 온톨로지에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.");
+    assertThat(reason)
+        .endsWith("은(는) 지식 모델에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「지식 모델 연결」에서 먼저 지식 모델을 연결하세요.");
     // 연결이 없으면 다시 적재할 수도 없으므로 승인도 같은 안내를 한다.
     Decided approved = decide(id, "approve");
     assertThat(approved.status()).isEqualTo(409);

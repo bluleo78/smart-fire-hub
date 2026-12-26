@@ -973,7 +973,7 @@ function EditEntityForm({
           없었다(N-2, S2 최종 리뷰) — title 대신 눈에 보이는 문구로 옮긴다. */}
       {isLastActiveType && (
         <p className="text-xs text-muted-foreground" data-testid="entity-delete-disabled-reason">
-          활성 온톨로지는 엔티티 타입이 최소 1개 있어야 합니다.
+          활성 지식 모델은 엔티티 타입이 최소 1개 있어야 합니다.
         </p>
       )}
     </div>

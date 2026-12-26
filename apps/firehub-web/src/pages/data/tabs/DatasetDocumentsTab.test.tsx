@@ -644,7 +644,7 @@ describe('문서 탭 — 목록 조회 실패 (WD-1897)', () => {
     const bindingBanner = await screen.findByTestId('ontology-binding-error');
 
     expect(retryButton()).toHaveAccessibleDescription(TITLE);
-    expect(within(bindingBanner).getByRole('button', { name: '다시 시도' })).toHaveAccessibleDescription('온톨로지 연결을 불러오지 못했습니다');
+    expect(within(bindingBanner).getByRole('button', { name: '다시 시도' })).toHaveAccessibleDescription('지식 모델 연결을 불러오지 못했습니다');
   });
 
   it('연결과 목록이 모두 실패했을 때 목록의 「다시 시도」는 목록만 다시 읽는다 (WD-1897)', async () => {
@@ -765,18 +765,18 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     expect(put.calls[0].body).toEqual({ ontologyId: 1, expectedOntologyAbsent: true });
     // 연결 성공 뒤 재조회가 「연결됨」을 받아 카드가 사라지고 연결된 온톨로지 이름이 보인다
     await waitFor(() => expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 화재조사 보고서'));
   });
 
   it('이미 바인딩이면 연결 카드 없이 연결된 온톨로지 이름을 표시한다', async () => {
     renderTab([], { permissions: ['dataset:read', 'dataset:write'], bound: true });
     // 이름은 모델 조회가 끝난 뒤에 채워진다(그 전에는 #id)
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 화재조사 보고서'));
     expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
   });
 
-  const LOAD_ERROR_TITLE = '온톨로지 연결을 불러오지 못했습니다';
-  const LOAD_ERROR_LOCKED = '불러올 때까지 온톨로지를 연결하거나 바꿀 수 없습니다.';
+  const LOAD_ERROR_TITLE = '지식 모델 연결을 불러오지 못했습니다';
+  const LOAD_ERROR_LOCKED = '불러올 때까지 지식 모델을 연결하거나 바꿀 수 없습니다.';
   const loadFailure = () => HttpResponse.json({ message: '연결 조회 실패' }, { status: 500 });
 
   /** 연결 조회 응답을 시험 도중 바꿀 수 있게 문서 탭을 올린다 — 첫 응답은 500 이다 (WD-1886) */
@@ -969,7 +969,7 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     expect(await screen.findByTestId('ontology-binding-error')).toHaveTextContent('새 데이터셋 실패');
   });
 
-  const OFFLINE_REASON = '인터넷 연결이 없어 온톨로지 연결을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';
+  const OFFLINE_REASON = '인터넷 연결이 없어 지식 모델 연결을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';
 
   it('오프라인으로 첫 연결 조회가 멈추면 연결 대기 안내를 보이고, 연결되면 저절로 실제 상태를 보인다 (WD-1886)', async () => {
     onlineManager.setOnline(false);
@@ -1039,7 +1039,7 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     await user.click(screen.getByRole('button', { name: '연결' }));
 
     await waitBindingError(queryClient);
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 화재조사 보고서'));
     expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
   });
@@ -1051,12 +1051,12 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '변경' }));
 
     await waitBindingError(queryClient);
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 건축물 대장'));
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 건축물 대장'));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     // 다시 연 창은 새 온톨로지를 「현재」로 알고, 바꿀 대상에서 뺀다
     await user.click(screen.getByRole('button', { name: '변경' }));
-    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    const dialog = await screen.findByRole('dialog', { name: '지식 모델 변경' });
     expect(dialog).toHaveTextContent('현재: 건축물 대장');
     await user.click(within(dialog).getByTestId('ontology-change-select'));
     expect(await screen.findByRole('option', { name: '화재조사 보고서 (v1)' })).toBeInTheDocument();
@@ -1065,13 +1065,13 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
 
   it('연결됨을 받아 둔 뒤 다시 읽기가 실패해도 연결된 온톨로지가 그대로 보인다 (WD-1886)', async () => {
     const { source, queryClient } = renderRecheckFailure(1);
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 화재조사 보고서'));
     // 연결을 바꾸지 않고 다시 읽기만 실패하게 한다 — PUT 으로 일으키면 새 연결을 이미 알아 이 상황이 아니다 (WD-1892)
     source.respond = loadFailure;
     await act(() => queryClient.invalidateQueries({ queryKey: ['datasets', DATASET_ID, 'ontology-binding'] }));
 
     await waitBindingError(queryClient);
-    expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서');
+    expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 화재조사 보고서');
     expect(screen.queryByTestId('ontology-binding-error')).not.toBeInTheDocument();
   });
 });
@@ -1081,15 +1081,15 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     const { user } = renderTab([], { permissions: ['dataset:read', 'dataset:write'] });
     const button = await screen.findByRole('button', { name: '변경' });
     expect(screen.getByTestId('ontology-bound-status')).toContainElement(button);
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서변경'));
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 화재조사 보고서변경'));
     await user.click(button);
-    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    const dialog = await screen.findByRole('dialog', { name: '지식 모델 변경' });
     expect(dialog).toHaveTextContent('현재: 화재조사 보고서');
   });
 
   it('조회 전용이면 「변경」이 보이지 않는다', async () => {
     renderTab([], { permissions: ['dataset:read'] });
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 화재조사 보고서'));
     expect(screen.queryByRole('button', { name: '변경' })).not.toBeInTheDocument();
   });
 
@@ -1104,8 +1104,8 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     });
     const { user } = renderTab([mapping], { permissions: ['dataset:read', 'dataset:write'] });
     await user.click(await screen.findByRole('button', { name: '변경' }));
-    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), '건축물 대장 (v3)');
+    const dialog = await screen.findByRole('dialog', { name: '지식 모델 변경' });
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), '건축물 대장 (v3)');
     expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
     expect(within(dialog).getByTestId('ontology-change-checking')).toHaveTextContent('기존 매핑을 확인하는 중입니다…');
     release();
@@ -1117,7 +1117,7 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     const mapping = http.get(API + '/datasets/' + DATASET_ID + '/mapping', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }));
     const { user } = renderTab([mapping], { permissions: ['dataset:read', 'dataset:write'] });
     await user.click(await screen.findByRole('button', { name: '변경' }));
-    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    const dialog = await screen.findByRole('dialog', { name: '지식 모델 변경' });
     await within(dialog).findByText('기존 매핑을 확인하지 못했습니다. 매핑이 있으면 모두 삭제됩니다.');
     expect(within(dialog).getByText('기존 매핑 삭제')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeInTheDocument();
@@ -1129,11 +1129,11 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     const schema = http.get(API + '/ontology/2', () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 })));
     const { user } = renderTab([binding, schema], { permissions: ['dataset:read', 'dataset:write'] });
     const button = await screen.findByRole('button', { name: '변경' });
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 화재조사 보고서'));
     // 화면은 아무것도 다시 읽지 않은 채 서버의 연결만 바뀐다
     current = 2;
     await user.click(button);
-    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    const dialog = await screen.findByRole('dialog', { name: '지식 모델 변경' });
     await waitFor(() => expect(dialog).toHaveTextContent('현재: 건축물 대장'));
   });
 
@@ -1148,18 +1148,18 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     const schema = http.get(API + '/ontology/2', () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 })));
     const { user } = renderTab([put.handler, binding, schema], { permissions: ['dataset:read', 'dataset:write'] });
     await user.click(await screen.findByRole('button', { name: '변경' }));
-    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    const dialog = await screen.findByRole('dialog', { name: '지식 모델 변경' });
     const submit = within(dialog).getByRole('button', { name: '변경' });
     expect(submit).toBeDisabled();
-    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), '건축물 대장 (v3)');
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 지식 모델/ }), '건축물 대장 (v3)');
     await user.click(submit);
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
     // WD-1919: 창이 알린 연결(1)과 「매핑 없음」을 기준으로 보낸다
     expect(put.calls[0].body).toEqual({ ontologyId: 2, expectedOntologyId: 1, expectedMappingAbsent: true });
-    await findToast('온톨로지를 연결했습니다.');
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 건축물 대장'));
+    await findToast('지식 모델을 연결했습니다.');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '지식 모델 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 지식 모델: 건축물 대장'));
   });
 });
 

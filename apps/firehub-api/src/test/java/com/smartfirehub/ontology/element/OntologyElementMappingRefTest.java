@@ -1640,7 +1640,7 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("온톨로지에 없는 엔티티 타입: Sensor");
+        .hasMessage("지식 모델에 없는 엔티티 타입: Sensor");
     assertThat(boundOntology(ds)).isEqualTo(b);
     assertThat(storedRow(ds)).isNull();
   }

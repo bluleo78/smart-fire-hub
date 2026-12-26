@@ -93,7 +93,7 @@ const noChip = () => waitFor(() => expect(screen.queryByTestId('save-status-chip
 const noDialog = () => waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
 const noRetry = () => expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
 const chipIs = (state: string) => waitFor(() => expect(saveChip()).toHaveAttribute('data-state', state));
-const DROPPED = '보던 온톨로지가 바뀌어, 충돌한 변경은 저장하지 않았습니다.';
+const DROPPED = '보던 지식 모델이 바뀌어, 충돌한 변경은 저장하지 않았습니다.';
 const clickInDialog = async (user: User, name: string) =>
   user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name }));
 
@@ -115,8 +115,8 @@ function heldDomain() {
 
 /** 선택기로 온톨로지를 바꾼다 */
 async function switchTo(user: User, name: RegExp) {
-  await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), name);
-  await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent(name));
+  await chooseOption(user, screen.getByRole('combobox', { name: '지식 모델 선택' }), name);
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toHaveTextContent(name));
 }
 
 /** 선택기를 쓰지 못할 때(충돌 창이 열림)의 전환 — 목록에서 온톨로지 1 이 빠졌다 돌아오게 한다 */
@@ -132,7 +132,7 @@ async function openWithList(writes: Parameters<typeof openEntity>[1]) {
   const dropCurrent = async () => {
     await list(true);
     await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: '온톨로지 선택', hidden: true })).toHaveTextContent('건축물 대장'),
+      expect(screen.getByRole('combobox', { name: '지식 모델 선택', hidden: true })).toHaveTextContent('건축물 대장'),
     );
   };
   const comeBack = async () => {
@@ -391,7 +391,7 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(), { timeout: 3000 });
     expect(requests).toHaveLength(1);
     // 버린 충돌은 알리고, 바뀐 화면에 앞 온톨로지의 저장 실패 칩을 남기지 않는다.
-    expect(await screen.findByText('보던 온톨로지가 바뀌어, 충돌한 변경은 저장하지 않았습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('보던 지식 모델이 바뀌어, 충돌한 변경은 저장하지 않았습니다.')).toBeInTheDocument();
     expect(screen.queryByTestId('save-status-chip')).not.toBeInTheDocument();
   });
 
@@ -404,10 +404,10 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     const { user } = await openEntity(2, [patch]);
     await saveName(user, '복제타입-A2');
     await waitFor(() => expect(release).toBeDefined());
-    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), /건축물 대장/);
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent('건축물 대장'));
+    await chooseOption(user, screen.getByRole('combobox', { name: '지식 모델 선택' }), /건축물 대장/);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toHaveTextContent('건축물 대장'));
     release!();
-    expect(await screen.findByText('보던 온톨로지가 바뀌어, 충돌한 변경은 저장하지 않았습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('보던 지식 모델이 바뀌어, 충돌한 변경은 저장하지 않았습니다.')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
   });
@@ -991,8 +991,8 @@ describe('온톨로지 편집기 — 덮어쓰기 재전송 실패 처리(WD-172
     const domainPatch = http.patch('/api/v1/ontology/2', () => HttpResponse.json({ schemaVersion: 2 }));
     const { user } = await openEntity(2, [patch, domainPatch]);
     await handOffName(user, resent, '복제타입-A2');
-    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), /건축물 대장/);
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent('건축물 대장'));
+    await chooseOption(user, screen.getByRole('combobox', { name: '지식 모델 선택' }), /건축물 대장/);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toHaveTextContent('건축물 대장'));
     await waitFor(() => expect(screen.queryByTestId('save-status-chip')).not.toBeInTheDocument());
     await user.click(await screen.findByRole('button', { name: '수정 모드' }));
     await fill(user, await screen.findByLabelText('도메인'), '새 대장');
@@ -1194,8 +1194,8 @@ describe('온톨로지 편집기 — 덮어쓰기 재전송 실패 처리(WD-172
 
   it('다른 저장이 진행 중일 때 온톨로지를 바꿔도, 그 저장이 끝나면 넘긴 칸의 오류·「재시도」가 남지 않는다', async () => {
     const { user, releaseDomain } = await handOffWhileDomainPending();
-    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), /건축물 대장/);
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent('건축물 대장'));
+    await chooseOption(user, screen.getByRole('combobox', { name: '지식 모델 선택' }), /건축물 대장/);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '지식 모델 선택' })).toHaveTextContent('건축물 대장'));
     expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
     releaseDomain();
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
@@ -1785,7 +1785,7 @@ describe('온톨로지 편집기 — 요청 중 되돌리기(WD-1734)', () => {
 
 // WD-1734 — 온톨로지를 바꾸면 칩·「재시도」는 지금 보는 온톨로지의 것만 보인다
 describe('온톨로지 편집기 — 온톨로지 전환(WD-1734)', () => {
-  const MIXED = '보던 온톨로지가 바뀌어, 충돌한 변경 중 아직 보내지 않은 것은 저장하지 않았습니다.';
+  const MIXED = '보던 지식 모델이 바뀌어, 충돌한 변경 중 아직 보내지 않은 것은 저장하지 않았습니다.';
   const toB = (user: User) => switchTo(user, /건축물 대장/);
   const toA = (user: User) => switchTo(user, /화재조사 보고서/);
 

@@ -147,7 +147,7 @@ class OntologyControllerTest extends WebMvcSliceTestBase {
     mockMvc
         .perform(get("/api/v1/ontology/999").header("Authorization", "Bearer valid-token"))
         .andExpect(status().isNotFound())
-        .andExpect(jsonPath("$.message").value("존재하지 않는 온톨로지입니다: 999"));
+        .andExpect(jsonPath("$.message").value("존재하지 않는 지식 모델입니다: 999"));
   }
 
   @Test
@@ -158,7 +158,7 @@ class OntologyControllerTest extends WebMvcSliceTestBase {
     mockMvc
         .perform(get("/api/v1/ontology/999/graph").header("Authorization", "Bearer valid-token"))
         .andExpect(status().isNotFound())
-        .andExpect(jsonPath("$.message").value("존재하지 않는 온톨로지입니다: 999"));
+        .andExpect(jsonPath("$.message").value("존재하지 않는 지식 모델입니다: 999"));
   }
 
   @Test
@@ -170,7 +170,7 @@ class OntologyControllerTest extends WebMvcSliceTestBase {
         .perform(
             get("/api/v1/ontology/999/graph-access").header("Authorization", "Bearer valid-token"))
         .andExpect(status().isNotFound())
-        .andExpect(jsonPath("$.message").value("존재하지 않는 온톨로지입니다: 999"));
+        .andExpect(jsonPath("$.message").value("존재하지 않는 지식 모델입니다: 999"));
   }
 
   // 삭제된 온톨로지의 상태 전이 — lockAndFindStatus 가 던지는 예외가 404 로 번역된다.
@@ -186,7 +186,7 @@ class OntologyControllerTest extends WebMvcSliceTestBase {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"status\":\"archived\"}"))
         .andExpect(status().isNotFound())
-        .andExpect(jsonPath("$.message").value("존재하지 않는 온톨로지입니다: 999"));
+        .andExpect(jsonPath("$.message").value("존재하지 않는 지식 모델입니다: 999"));
   }
 
   // 생성 라우트 — ontology:write 권한 없으면 403(게이팅 검증).

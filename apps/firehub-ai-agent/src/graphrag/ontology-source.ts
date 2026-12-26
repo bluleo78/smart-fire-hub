@@ -189,8 +189,8 @@ export async function resolveDatasetOntology(
     // 문구는 검수 UI 토스트(사람)에도 그대로 보이므로 내부 도구 이름을 넣지 않는다 — 채팅 에이전트는 dataset-manager
     // 프롬프트의 연결 절차(graphrag_bind_ontology)를 따로 안다.
     throw new OntologyNotBoundError(
-      `${await describeDataset(apiClient, datasetId)}은(는) 온톨로지에 연결되어 있지 않습니다. `
-        + '데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.',
+      `${await describeDataset(apiClient, datasetId)}은(는) 지식 모델에 연결되어 있지 않습니다. `
+        + '데이터셋 상세 화면의 「지식 모델 연결」에서 먼저 지식 모델을 연결하세요.',
     );
   }
   return resolveOntologyById(apiClient, ontologyId);

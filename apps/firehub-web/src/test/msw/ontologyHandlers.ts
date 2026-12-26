@@ -106,7 +106,7 @@ export function ontologyHandlers(opts: OntologyHandlersOptions = {}): HttpHandle
       const id = Number(params.id);
       if (record) (record.schemaIds ??= []).push(id);
       const schema = schemas[id];
-      return schema ? HttpResponse.json(schema) : HttpResponse.json({ message: '온톨로지를 찾을 수 없습니다.' }, { status: 404 });
+      return schema ? HttpResponse.json(schema) : HttpResponse.json({ message: '지식 모델을 찾을 수 없습니다.' }, { status: 404 });
     }),
   ];
 }

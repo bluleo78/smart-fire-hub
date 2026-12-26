@@ -524,7 +524,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await page.getByRole('tab', { name: '그래프 탐색' }).click();
     await expectNodeCount(page, graph.nodes.length);
 
-    const selector = page.getByRole('combobox', { name: '온톨로지 선택' });
+    const selector = page.getByRole('combobox', { name: '지식 모델 선택' });
     // (예열) 온톨로지를 한 번 왕복해 id=2 그래프·스키마 쿼리 캐시를 미리 채운다 — 지금 activeTypes 가
     // 빈 Set(전체 표시)이라 #412 자동 동기화의 add 가 막혀 있는 틈에 캐시를 채워, 뒤의 본 왕복에서는
     // 스키마 로딩 공백(undefined → [])이 없어 숨긴 Equipment 가 다시 켜지지 않게 한다.
@@ -1710,7 +1710,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     // 그래프가 없으니 눌러도 효과가 없는 컨트롤(이름 검색·타입 묶기·타입 필터와 그 접기 토글)은 숨긴다(디자인 검토 M-2).
     await expectGraphControls(page, 0, { slotKept: true });
     // 온톨로지 선택기는 제한에서 벗어나는 유일한 출구라 남는다.
-    await expect(page.getByRole('combobox', { name: '온톨로지 선택' })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: '지식 모델 선택' })).toBeVisible();
     // 403 제한은 재시도하지 않는다(전역 retry:1 예외) — 첫 재시도 지연(1s)을 넘겨 기다린 뒤 요청이 1회인지 본다.
     await page.waitForTimeout(1500);
     expect(requestedPaths).toEqual(['/api/v1/ontology/1/graph']);
@@ -3479,10 +3479,10 @@ test.describe('새 온톨로지 대화상자 (WD-819)', () => {
     await mockApi(page, 'GET', '/api/v1/ontology/1', createOntologySchema());
   });
 
-  /** 지식 모델 탭에서 「새 온톨로지」 대화상자를 열고 도메인 칸과 대화상자를 돌려준다. */
+  /** 지식 모델 탭에서 「새 지식 모델」 대화상자를 열고 도메인 칸과 대화상자를 돌려준다. */
   async function openDialog(page: Page) {
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 온톨로지' }));
-    await page.getByRole('button', { name: '새 온톨로지' }).click();
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 지식 모델' }));
+    await page.getByRole('button', { name: '새 지식 모델' }).click();
     const dialog = page.getByTestId('ontology-create-dialog');
     return { dialog, input: dialog.locator('#ontology-domain') };
   }

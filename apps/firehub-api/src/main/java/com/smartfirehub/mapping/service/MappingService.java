@@ -92,7 +92,7 @@ public class MappingService {
     String ontologyStatus = ontologyRepository.findStatusById(ontologyId);
     if (!"active".equals(ontologyStatus)) {
       throw new IllegalStateException(
-          "연결된 온톨로지가 운영 중이 아니어서 매핑을 활성화할 수 없습니다. 현재 상태: " + ontologyStatus);
+          "연결된 지식 모델이 운영 중이 아니어서 매핑을 활성화할 수 없습니다. 현재 상태: " + ontologyStatus);
     }
 
     mappingRepository.updateStatus(datasetId, "active", userId);
@@ -181,7 +181,7 @@ public class MappingService {
     for (MappingSpec.EntityMapping em : entities) {
       OntologyResponse.EntityType et = typeByName.get(em.entityType());
       if (et == null) {
-        throw new IllegalArgumentException("온톨로지에 없는 엔티티 타입: " + em.entityType());
+        throw new IllegalArgumentException("지식 모델에 없는 엔티티 타입: " + em.entityType());
       }
       if (!seenEntityTypes.add(em.entityType())) {
         throw new IllegalArgumentException(
@@ -261,7 +261,7 @@ public class MappingService {
   private long boundOntologyId(long datasetId) {
     return bindingRepository
         .findOntologyIdByDataset(datasetId)
-        .orElseThrow(() -> new IllegalArgumentException("데이터셋이 온톨로지에 바인딩되지 않았습니다: " + datasetId));
+        .orElseThrow(() -> new IllegalArgumentException("데이터셋이 지식 모델에 바인딩되지 않았습니다: " + datasetId));
   }
 
   // 데이터셋 컬럼 타입 → 온톨로지 dataType(text|number|date) 축약.

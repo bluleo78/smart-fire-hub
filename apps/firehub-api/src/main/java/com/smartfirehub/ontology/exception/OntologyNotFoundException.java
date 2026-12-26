@@ -9,6 +9,6 @@ package com.smartfirehub.ontology.exception;
 public class OntologyNotFoundException extends IllegalArgumentException {
 
   public OntologyNotFoundException(long ontologyId) {
-    super("존재하지 않는 온톨로지입니다: " + ontologyId);
+    super("존재하지 않는 지식 모델입니다: " + ontologyId);
   }
 }

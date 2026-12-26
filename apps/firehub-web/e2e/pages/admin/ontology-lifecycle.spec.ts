@@ -34,9 +34,9 @@ test.describe('온톨로지 생명주기', () => {
     { tag: '@input' },
     async ({ authenticatedPage: page }) => {
       const capture = await mockApi(page, 'POST', '/api/v1/ontologies', 5, { status: 201, capture: true });
-      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 온톨로지' }));
+      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 지식 모델' }));
 
-      await page.getByRole('button', { name: '새 온톨로지' }).click();
+      await page.getByRole('button', { name: '새 지식 모델' }).click();
       const dialog = page.getByTestId('ontology-create-dialog');
       const input = dialog.locator('#ontology-domain');
       await expect(input).toHaveAttribute('maxlength', '100');
@@ -54,8 +54,8 @@ test.describe('온톨로지 생명주기', () => {
   test('빈 도메인 제출 시 오류가 알림되고 포커스가 도메인 칸으로 간다 (WD-818) @input', async ({
     authenticatedPage: page,
   }) => {
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 온톨로지' }));
-    await page.getByRole('button', { name: '새 온톨로지' }).click();
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 지식 모델' }));
+    await page.getByRole('button', { name: '새 지식 모델' }).click();
     const dialog = page.getByTestId('ontology-create-dialog');
     const input = dialog.locator('#ontology-domain');
     const createButton = dialog.getByRole('button', { name: '만들기' });
@@ -76,17 +76,17 @@ test.describe('온톨로지 생명주기', () => {
       page,
       'POST',
       '/api/v1/ontologies',
-      { message: '이미 같은 도메인의 온톨로지가 있습니다: 화재조사 보고서' },
+      { message: '이미 같은 도메인의 지식 모델이 있습니다: 화재조사 보고서' },
       { status: 409 },
     );
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 온톨로지' }));
-    await page.getByRole('button', { name: '새 온톨로지' }).click();
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 지식 모델' }));
+    await page.getByRole('button', { name: '새 지식 모델' }).click();
     const dialog = page.getByTestId('ontology-create-dialog');
     const input = dialog.locator('#ontology-domain');
     await input.fill('화재조사 보고서');
     await dialog.getByRole('button', { name: '만들기' }).click();
 
-    await expect(dialog.getByRole('alert')).toHaveText('이미 같은 도메인의 온톨로지가 있습니다: 화재조사 보고서');
+    await expect(dialog.getByRole('alert')).toHaveText('이미 같은 도메인의 지식 모델이 있습니다: 화재조사 보고서');
     await expect(input).toBeFocused();
   });
 
@@ -124,9 +124,9 @@ test.describe('온톨로지 생명주기', () => {
         },
       ]),
     );
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
-    await page.getByRole('option', { name: /온톨로지 관리/ }).click();
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
+    await page.getByRole('option', { name: /지식 모델 관리/ }).click();
 
     const dialog = page.getByTestId('ontology-manage-dialog');
     const longRow = dialog.getByRole('row', { name: new RegExp(longDomain.slice(0, 20)) });
@@ -151,11 +151,11 @@ test.describe('온톨로지 생명주기', () => {
   }) => {
     const deleteCapture = await mockApi(page, 'DELETE', '/api/v1/ontology/2', null, { status: 204, capture: true });
     const schemaCapture = await mockApi(page, 'GET', '/api/v1/ontology/2', createOntologySchema(), { capture: true });
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
-    const select = page.getByRole('combobox', { name: '온톨로지 선택' });
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
+    const select = page.getByRole('combobox', { name: '지식 모델 선택' });
     const selectedLabel = await select.innerText();
     await select.click();
-    await page.getByRole('option', { name: /온톨로지 관리/ }).click();
+    await page.getByRole('option', { name: /지식 모델 관리/ }).click();
 
     const manage = page.getByTestId('ontology-manage-dialog');
     await manage.getByRole('row', { name: /건축물 대장/ }).getByRole('button', { name: '삭제' }).click();
@@ -220,10 +220,10 @@ test.describe('온톨로지 생명주기', () => {
     ];
     await mockApi(page, 'GET', '/api/v1/ontologies', many);
     await page.setViewportSize({ width: 1000, height: 480 });
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
 
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
-    await page.getByRole('option', { name: /온톨로지 관리/ }).click();
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
+    await page.getByRole('option', { name: /지식 모델 관리/ }).click();
 
     const dialog = page.getByTestId('ontology-manage-dialog');
     await expect(dialog).toBeVisible();
@@ -243,7 +243,7 @@ test.describe('온톨로지 생명주기', () => {
     expect(scrollHeight).toBeGreaterThan(clientHeight);
 
     // 제목과 닫기 버튼은 스크롤과 무관하게 항상 뷰포트 안에 있어야 한다(헤더가 스크롤 컨테이너 밖).
-    await expect(page.getByRole('heading', { name: '온톨로지 관리' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '지식 모델 관리' })).toBeVisible();
     const closeButton = dialog.getByRole('button', { name: '닫기' });
     const closeBox = await closeButton.boundingBox();
     expect(closeBox).not.toBeNull();
@@ -262,9 +262,9 @@ test.describe('온톨로지 생명주기', () => {
     authenticatedPage: page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
-    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
-    await page.getByRole('option', { name: /온톨로지 관리/ }).click();
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
+    await page.getByRole('combobox', { name: '지식 모델 선택' }).click();
+    await page.getByRole('option', { name: /지식 모델 관리/ }).click();
 
     const dialog = page.getByTestId('ontology-manage-dialog');
     await expect(dialog).toBeVisible();
@@ -272,20 +272,20 @@ test.describe('온톨로지 생명주기', () => {
   });
 
   // WD-1652: 관리 창은 첫 탭 대상이 파괴 버튼 「은퇴」라, 기본 첫 포커스가 거기 놓였다.
-  // 키보드로 「온톨로지 관리…」 옵션을 Enter 로 고르면 같은 Enter 가 「은퇴」를 눌러 은퇴 확인 창이 열렸다.
+  // 키보드로 「지식 모델 관리…」 옵션을 Enter 로 고르면 같은 Enter 가 「은퇴」를 눌러 은퇴 확인 창이 열렸다.
   // 첫 초점을 대화상자 자체에 두고, 닫으면 열게 한 콤보박스(옵션은 목록과 함께 사라짐)로 돌아가는지 지킨다.
   test('관리 창을 키보드로 열어도 Enter 가 창 안 버튼을 누르지 않고 Esc 로 닫으면 콤보박스로 돌아간다 (WD-1652) @input', async ({
     authenticatedPage: page,
   }) => {
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
-    const combobox = page.getByRole('combobox', { name: '온톨로지 선택' });
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
+    const combobox = page.getByRole('combobox', { name: '지식 모델 선택' });
     await combobox.focus();
     await page.keyboard.press('Enter');
-    const option = page.getByRole('option', { name: /온톨로지 관리/ });
+    const option = page.getByRole('option', { name: /지식 모델 관리/ });
     await option.focus();
     await page.keyboard.press('Enter');
 
-    const dialog = page.getByRole('dialog', { name: '온톨로지 관리' });
+    const dialog = page.getByRole('dialog', { name: '지식 모델 관리' });
     await expect(dialog).toBeFocused();
     // 같은 Enter 가 첫 탭 대상 「은퇴」를 눌러 은퇴 확인 창(alertdialog)이 열리면 안 된다.
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
@@ -298,12 +298,12 @@ test.describe('온톨로지 생명주기', () => {
   test('관리 창에서 행을 눌러 고르면 닫히고 콤보박스로 돌아간다 (WD-1652) @input', async ({
     authenticatedPage: page,
   }) => {
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
-    const combobox = page.getByRole('combobox', { name: '온톨로지 선택' });
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
+    const combobox = page.getByRole('combobox', { name: '지식 모델 선택' });
     await combobox.click();
-    await page.getByRole('option', { name: /온톨로지 관리/ }).click();
+    await page.getByRole('option', { name: /지식 모델 관리/ }).click();
 
-    const dialog = page.getByRole('dialog', { name: '온톨로지 관리' });
+    const dialog = page.getByRole('dialog', { name: '지식 모델 관리' });
     await expect(dialog).toBeVisible();
     // 첫 행(도메인 셀)을 누르면 그 온톨로지가 선택되고 창이 닫힌다.
     await dialog.locator('td[title]').first().click();
@@ -315,15 +315,15 @@ test.describe('온톨로지 생명주기', () => {
   test('관리 창을 마우스로 열면 첫 초점이 대화상자이고, 다른 요소에 초점이 있었어도 닫기 X 로 닫으면 콤보박스로 돌아간다 (WD-1652) @input', async ({
     authenticatedPage: page,
   }) => {
-    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
-    // 이력에 남을 다른 컨트롤에 먼저 초점을 둔다(「새 온톨로지」 버튼 — 이 창을 연 것이 아니다).
-    await page.getByRole('button', { name: '새 온톨로지' }).focus();
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '지식 모델 선택' }));
+    // 이력에 남을 다른 컨트롤에 먼저 초점을 둔다(「새 지식 모델」 버튼 — 이 창을 연 것이 아니다).
+    await page.getByRole('button', { name: '새 지식 모델' }).focus();
 
-    const combobox = page.getByRole('combobox', { name: '온톨로지 선택' });
+    const combobox = page.getByRole('combobox', { name: '지식 모델 선택' });
     await combobox.click();
-    await page.getByRole('option', { name: /온톨로지 관리/ }).click();
+    await page.getByRole('option', { name: /지식 모델 관리/ }).click();
 
-    const dialog = page.getByRole('dialog', { name: '온톨로지 관리' });
+    const dialog = page.getByRole('dialog', { name: '지식 모델 관리' });
     await expect(dialog).toBeFocused();
     // 「닫기」 이름의 요소가 여럿일 수 있어 data-slot 으로 닫기 X 만 집는다.
     await dialog.locator('[data-slot=dialog-close]').click();
