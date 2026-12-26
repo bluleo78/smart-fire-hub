@@ -225,8 +225,10 @@ export default function UserListPage() {
                       역할 라벨은 공용 매핑(lib/membership-role)으로 admin 콘솔과 같은 용어 "소유자". */}
                   {/* WD-559·WD-634: 긴 값은 표 컨테이너 비례 상한(cqw)으로 말줄임 — 이유는 TruncatedText 설명. 소유자 배지는 줄지 않게 둔다 */}
                   <TableCell className="font-medium">
-                    {/* 상한은 이름+소유자 배지 묶음에 건다 — 배지가 붙어도 칸 몫을 넘지 않고, 이름(min-w-0)만 줄어든다 */}
-                    <span className="inline-flex max-w-[min(16rem,calc((100cqw_-_var(--k))_*_0.26))] items-center gap-2">
+                    {/* 상한은 이름+소유자 배지 묶음에 건다 — 배지가 붙어도 칸 몫을 넘지 않고, 이름(min-w-0)만 줄어든다.
+                        좁을수록 줄지 않는 배지가 상한을 차지해 휴대전화 폭에서는 이름 폭이 0 이 된다 — 표 폭 42rem 미만에서는 배지를
+                        아랫줄로 내린다(WD-2049). 42rem 은 배지 옆 이름이 약 5rem 이상 남는 폭이다 */}
+                    <span className="inline-flex max-w-[min(16rem,calc((100cqw_-_var(--k))_*_0.26))] items-center gap-x-2 gap-y-1 @max-2xl:flex-wrap">
                       <TruncatedLink to={`/admin/users/${u.id}`} state={listState} value={u.name} className="min-w-0" />
                       {u.membershipRole === 'OWNER' && <Badge variant="outline" className="shrink-0">{membershipRoleLabel('OWNER')}</Badge>}
                     </span>
