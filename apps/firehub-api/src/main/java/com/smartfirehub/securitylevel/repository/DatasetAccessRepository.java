@@ -56,6 +56,52 @@ public interface DatasetAccessRepository {
   /** 이름별 삭제 기록 전부(같은 이름이 여러 번 지워졌으면 여러 개). 기록이 없는 이름은 키가 없다. */
   Map<String, List<DeletedTable>> findDeletedTables(Collection<String> tableNames);
 
+  /**
+   * 스텝 실행이 다룬 데이터셋 하나의 기록. level 이 null 이면 그 등급이 뒤에 지워진 것이다. superseded 면 그 데이터셋이 뒤에 다시 채워지며 열람 범위가
+   * 넓어진 것이다({@link #supersedeStepDatasets}).
+   */
+  record StepDataset(long datasetId, String tableName, LevelPolicy level, boolean superseded) {}
+
+  /**
+   * {@link #recordStepDatasets} 가 없는 데이터셋을 만났을 때의 예외 문구. 스텝 오류로 저장돼 사용자에게 보이므로 내부 id 를 싣지 않는다(id 는
+   * 구현이 로그에만 남긴다).
+   */
+  String STEP_DATASET_MISSING_MESSAGE = "사용하는 데이터셋이 실행 중 삭제되었습니다. 다시 실행해 주세요.";
+
+  /**
+   * 스텝 실행이 다룬 데이터셋의 현재 이름·등급을 남긴다(WD-2065). 다시 부르면 그 id 의 행을 최신 값으로 바꾼다(다른 id 의 행은 그대로). 같은 id 가 여러
+   * 번 와도 한 행이고, 빈 입력은 아무것도 하지 않는다.
+   *
+   * <p>바깥 트랜잭션 없이 부른다(러너는 {@code @Transactional} 이 아니다) — 자기 트랜잭션이 바로 커밋돼야 스텝 본문이 실패하거나 프로세스가 죽어도
+   * 기록이 남는다.
+   *
+   * @throws IllegalStateException 없는(다른 테넌트 포함) 데이터셋이 섞인 경우 — 아무것도 남기거나 바꾸지 않는다. 일부만 남으면 옛 오류를 실제보다
+   *     넓게 보여 주게 된다
+   */
+  void recordStepDatasets(long stepExecutionId, Collection<Long> datasetIds);
+
+  /**
+   * 그 데이터셋의 스텝 실행 기록을 superseded 로 바꾼다(WD-2065). 러너 TEMP 는 id 를 유지한 채 시스템이 열람 범위를 넓히는데(다시 만들며 등급
+   * 낮춤, 허용 목록에 새 대상 추가), 옛 기록이 다룬 내용은 지금 내용이 아니므로 지금 등급만으로 판정하면 옛 오류가 새 사람에게 보인다. 넓히는 트랜잭션 안에서 부른다.
+   * 그 스텝 실행이 다시 기록하면({@link #recordStepDatasets}) 새 행이라 표시가 풀린다.
+   *
+   * @param exceptStepExecutionId 지금 그 TEMP 를 쓰고 있어 표시하지 않을 스텝 실행. 없으면 null
+   * @return 새로 표시한 행 수(이미 표시된 행은 세지 않는다)
+   */
+  int supersedeStepDatasets(long datasetId, Long exceptStepExecutionId);
+
+  /** 그 데이터셋의 스텝 실행 기록에 남은 등급 id(중복 없음). 등급이 뒤에 지워진 기록은 빠진다. */
+  Set<Long> findStepDatasetLevelIds(long datasetId);
+
+  /**
+   * 그 데이터셋의 스텝 실행 기록 중 등급이 fromLevelId 인 것을 toLevelId 로 바꾼다(WD-2065). 데이터셋이 사라진 뒤에는 기록 등급으로만 판정하므로,
+   * 뒤에 올린 등급을 남길 때 쓴다. 어느 쪽이 더 엄한지는 호출자가 판단한다.
+   */
+  void replaceStepDatasetLevel(long datasetId, long fromLevelId, long toLevelId);
+
+  /** 실행 하나의 기록 전부 — 키는 스텝 실행 id, 기록 없는 스텝 실행은 키가 없다. */
+  Map<Long, List<StepDataset>> findStepDatasets(long executionId);
+
   Map<Long, AccessFacts> findFactsByDatasetIds(Collection<Long> ids, Clearance c);
 
   /** SQL 경로용 — data 스키마 테이블 이름(소문자 폴딩 결과)으로 데이터셋을 찾는다. */

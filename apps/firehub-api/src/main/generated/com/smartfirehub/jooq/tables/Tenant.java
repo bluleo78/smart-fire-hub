@@ -52,6 +52,7 @@ import com.smartfirehub.jooq.tables.PipelineExecution.PipelineExecutionPath;
 import com.smartfirehub.jooq.tables.PipelineStep.PipelineStepPath;
 import com.smartfirehub.jooq.tables.PipelineStepDependency.PipelineStepDependencyPath;
 import com.smartfirehub.jooq.tables.PipelineStepExecution.PipelineStepExecutionPath;
+import com.smartfirehub.jooq.tables.PipelineStepExecutionDataset.PipelineStepExecutionDatasetPath;
 import com.smartfirehub.jooq.tables.PipelineStepInput.PipelineStepInputPath;
 import com.smartfirehub.jooq.tables.PipelineTrigger.PipelineTriggerPath;
 import com.smartfirehub.jooq.tables.ProactiveJob.ProactiveJobPath;
@@ -975,6 +976,19 @@ public class Tenant extends TableImpl<TenantRecord> {
             _ontology = new OntologyPath(this, null, Keys.ONTOLOGY__ONTOLOGY_TENANT_ID_FKEY.getInverseKey());
 
         return _ontology;
+    }
+
+    private transient PipelineStepExecutionDatasetPath _pipelineStepExecutionDataset;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.pipeline_step_execution_dataset</code> table
+     */
+    public PipelineStepExecutionDatasetPath pipelineStepExecutionDataset() {
+        if (_pipelineStepExecutionDataset == null)
+            _pipelineStepExecutionDataset = new PipelineStepExecutionDatasetPath(this, null, Keys.PIPELINE_STEP_EXECUTION_DATASET__PIPELINE_STEP_EXECUTION_DATASET_TENANT_ID_FKEY.getInverseKey());
+
+        return _pipelineStepExecutionDataset;
     }
 
     private transient ProactiveJobExecutionPath _proactiveJobExecution;

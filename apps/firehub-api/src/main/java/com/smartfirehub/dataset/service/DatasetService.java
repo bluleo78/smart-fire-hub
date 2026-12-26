@@ -994,8 +994,13 @@ public class DatasetService {
     }
     // WD-2043: 이 테이블을 읽던 파이프라인 SQL 을 뒤에도 등급으로 판정할 수 있게, 행을 지우기 전에 이름·등급을 남긴다. TEMP 는 러너의
     // 작업 테이블이라, DOCUMENT/FILE 은 SQL 로 읽는 테이블이 없어 남기지 않는다.
-    if (isTableBacked(dataset.storageType()) && !"TEMP".equals(dataset.originType())) {
-      datasetAccessRepository.recordDeletedTable(id);
+    if (isTableBacked(dataset.storageType())) {
+      if ("TEMP".equals(dataset.originType())) {
+        // WD-2065: 삭제 기록이 없는 대신, 실행 뒤에 올린 등급을 스텝 실행 기록에 남긴다 — 지운 뒤 옛 오류가 다시 보이지 않게.
+        datasetSecurityService.keepLevelInStepRecords(id);
+      } else {
+        datasetAccessRepository.recordDeletedTable(id);
+      }
     }
     // 방어(WD-583): 위 잠금으로 이미 직렬화되지만, 지운 행이 없으면 성공(204)·감사로 끝내지 않고 404 로 롤백한다.
     if (datasetRepository.deleteById(id) == 0) {

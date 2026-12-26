@@ -349,6 +349,7 @@ public abstract class SecurityLevelRepositoryContractTest extends TenantPairCont
     assertThat(inA(() -> repository().moveDatasets(l3, l4))).isEqualTo(2);
     // 삭제 기록이 없으면 옮길 것도 없다 — 문장이 두 구현에서 도는지만 본다(옮김 자체는 SecurityLevelServiceTest).
     assertThat(inA(() -> repository().moveDeletedTables(l3, l4))).isZero();
+    assertThat(inA(() -> repository().moveStepDatasets(l3, l4))).isZero();
     assertThat(inA(() -> repository().moveRoles(l3, l4))).isEqualTo(1);
     assertThat(inA(() -> repository().countDatasetsByLevel()))
         .isEqualTo(Map.of(def.id(), 1L, l4, 2L));

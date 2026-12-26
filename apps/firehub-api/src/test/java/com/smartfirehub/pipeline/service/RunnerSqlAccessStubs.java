@@ -23,5 +23,9 @@ final class RunnerSqlAccessStubs {
     lenient()
         .when(pipelineSecurityGate.checkStepSqlForRun(any(), any()))
         .thenReturn(new SqlAccessResult(true, null, null, null, Set.of(), Set.of(), true));
+    // 선언 입력 합치기는 SQL 판정 결과를 그대로 돌려준다 — 러너가 그 결과의 데이터셋 id 를 기록하므로(WD-2065) null 이면 역참조에서 끊긴다.
+    lenient()
+        .when(pipelineSecurityGate.mergeDeclaredInputs(any(), any(), any()))
+        .thenAnswer(inv -> inv.getArgument(1));
   }
 }

@@ -203,8 +203,8 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * 데이터셋 허용 목록에서 지정 사용자 항목의 id 를 찾는다. 삭제 테스트가 항목 id 를 알아야 하는데, 항목은 {@code fx.grantUser} 로 넣어
-   * id 를 돌려받지 못하므로 서비스의 {@code listGrants} 응답에서 사용자 항목을 골라 쓴다(없으면 실패).
+   * 데이터셋 허용 목록에서 지정 사용자 항목의 id 를 찾는다. 삭제 테스트가 항목 id 를 알아야 하는데, 항목은 {@code fx.grantUser} 로 넣어 id 를
+   * 돌려받지 못하므로 서비스의 {@code listGrants} 응답에서 사용자 항목을 골라 쓴다(없으면 실패).
    */
   private long grantIdOfUser(long ds, long userId) {
     return service.listGrants(ds).stream()
@@ -879,13 +879,13 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
     long out = dataset("기밀");
     fx.grantUser(out, a);
     var seed = Set.of(GrantSubject.user(b), GrantSubject.user(runAs));
-    inTenantFixture(() -> service.resetPipelineOutputAllowlist(out, seed, runAs));
+    inTenantFixture(() -> service.resetPipelineOutputAllowlist(out, seed, runAs, null));
     assertThat(subjects(out))
         .containsExactlyInAnyOrder(GrantSubject.user(b), GrantSubject.user(runAs));
     // a 제거 1 + b·runAs 추가 2.
     assertThat(auditCount(runAs, "DATASET_ACCESS_GRANT_REMOVE")).isEqualTo(1);
     assertThat(auditCount(runAs, "DATASET_ACCESS_GRANT_ADD")).isEqualTo(2);
-    inTenantFixture(() -> service.resetPipelineOutputAllowlist(out, seed, runAs));
+    inTenantFixture(() -> service.resetPipelineOutputAllowlist(out, seed, runAs, null));
     assertThat(auditCount(runAs, "DATASET_ACCESS_GRANT_REMOVE")).isEqualTo(1);
     assertThat(auditCount(runAs, "DATASET_ACCESS_GRANT_ADD")).isEqualTo(2);
   }

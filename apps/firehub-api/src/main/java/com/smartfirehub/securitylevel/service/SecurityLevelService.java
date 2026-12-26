@@ -234,10 +234,11 @@ public class SecurityLevelService {
       // 감사 메타에는 원문 사유(req.reason())를 남기므로 정리된 반환값은 쓰지 않는다.
       requireDowngradeReason(downward && inUse, req.reason(), "하향 이동에는 사유(10자 이상)가 필요합니다.");
       repository.moveDatasets(id, toId);
-      // 삭제된 데이터셋의 기록도 살아 있는 데이터셋과 같은 등급으로 따라간다(WD-2043). 사유 없이 내려가는 이동(쓰는 곳이 없어 사유를 묻지 않은 하향)이면
-      // 옮기지 않는다 — 기록의 등급이 비어 테넌트 관리자에게만 보인다(fail-closed).
+      // 삭제된 데이터셋의 기록(WD-2043)과 스텝 실행 데이터셋 기록(WD-2065)도 살아 있는 데이터셋과 같은 등급으로 따라간다.
+      // 사유 없이 내려가는 이동(쓰는 곳이 없어 사유를 묻지 않은 하향)이면 옮기지 않는다 — 기록의 등급이 비어 테넌트 관리자에게만 보인다(fail-closed).
       if (inUse || !downward) {
         repository.moveDeletedTables(id, toId);
+        repository.moveStepDatasets(id, toId);
       }
       repository.moveRoles(id, toId);
       executionRepository.moveLevel(id, toId);

@@ -23,6 +23,7 @@ import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.dataset.service.DatasetDeleteLock;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester;
 import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.support.FakeTransaction;
 import java.util.HashMap;
@@ -73,6 +74,9 @@ class TempDatasetServiceDeleteLocksOnceTest {
   // WD-1819: 삭제 본문이 AI 검수 대기 항목을 지운다 — 위와 같은 까닭으로 목이 필요하다.
   @Mock private com.smartfirehub.graphreview.repository.ReviewItemRepository reviewItemRepository;
 
+  // WD-2041: 삭제 본문이 그래프 정리를 맡기고 마지막에 남의 정리를 다시 잡는다 — 위와 같은 까닭으로 목이 필요하다.
+  @Mock private TableGraphSyncRequester tableGraphSync;
+
   /** 구조 잠금(WD-670) 호출 순서를 보려는 목 — 실제 잠금은 하지 않는다. */
   @Mock private DatasetDataWriteLock writeLock;
 
@@ -80,6 +84,10 @@ class TempDatasetServiceDeleteLocksOnceTest {
   @Mock private com.smartfirehub.vectorstore.DatasetVectorIndex datasetVectorIndex;
 
   @Mock private com.smartfirehub.vectorstore.ChunkVectorIndex chunkVectorIndex;
+
+  // WD-2065: 삭제 본문이 TEMP 의 지금 등급을 스텝 실행 기록에 남긴다 — 위와 같은 까닭으로 목이 필요하다.
+  @Mock
+  private com.smartfirehub.securitylevel.service.DatasetSecurityService datasetSecurityService;
 
   @InjectMocks private DatasetService datasetService;
 

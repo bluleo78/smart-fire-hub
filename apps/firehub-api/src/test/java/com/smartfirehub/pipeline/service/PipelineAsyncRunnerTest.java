@@ -62,6 +62,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -5460,5 +5461,238 @@ class PipelineAsyncRunnerTest {
       verify(tempDatasetService).rollbackRebuild(rebuild, userId);
       verify(tempDatasetService, never()).commitRebuild(any());
     }
+  }
+
+  // ── WD-2065: 사용자 데이터에 닿기 전에 스텝 실행이 다룬 데이터셋을 기록한다 ──────────────────────────────
+
+  private PipelineStepResponse recordedStep(
+      Long stepId, String type, String script, Long outputDatasetId, List<Long> inputDatasetIds) {
+    return new PipelineStepResponse(
+        stepId,
+        "rec-step",
+        null,
+        type,
+        script,
+        outputDatasetId,
+        null,
+        inputDatasetIds,
+        List.of(),
+        0,
+        "APPEND",
+        null,
+        null,
+        null,
+        null);
+  }
+
+  private void stubRecordedSqlAccess(Set<Long> reads, Set<Long> writes) {
+    lenient()
+        .when(pipelineSecurityGate.checkStepSqlForRun(any(), any()))
+        .thenReturn(new SqlAccessResult(true, null, null, null, reads, writes, true));
+  }
+
+  private void stubRecordedOutput(Long datasetId, String table) {
+    lenient().when(datasetRepository.findTableNameById(datasetId)).thenReturn(Optional.of(table));
+    lenient()
+        .when(columnRepository.findByDatasetId(datasetId))
+        .thenReturn(List.of(col("name", false)));
+  }
+
+  /** 출력 미지정 SELECT(TEMP 재사용) — probe 가 두 기록 사이에 놓이는 경로다. TEMP 를 보기 전에 실패하는 시험도 있어 lenient. */
+  private PipelineStepResponse recordedSelectStep() {
+    stubRecordedSqlAccess(Set.of(5L), Set.of());
+    stubRecordedOutput(50L, "rec_out");
+    lenient().when(tempDatasetService.findExistingTempDataset(700L)).thenReturn(Optional.of(50L));
+    return recordedStep(700L, "SQL", "SELECT name FROM data.\"source\"", null, List.of(7L));
+  }
+
+  private PipelineStepResponse recordedPythonStep(Long outputDatasetId) {
+    when(permissionChecker.hasPermission(1L, "pipeline:python_execute")).thenReturn(true);
+    if (outputDatasetId != null) {
+      stubRecordedOutput(outputDatasetId, "rec_py");
+    }
+    return recordedStep(701L, "PYTHON", "print('x')", outputDatasetId, List.of(7L));
+  }
+
+  private PipelineStepResponse recordedApiStep() {
+    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class))).thenReturn(minimalApiConfig());
+    stubReusedTempDataset(702L, 52L, "ptmp_rec_api");
+    lenient().when(columnRepository.findByDatasetId(52L)).thenReturn(List.of(col("name", false)));
+    return apiStepNoOutput(702L, "rec-step", "APPEND");
+  }
+
+  private PipelineStepResponse recordedAiStep() {
+    when(permissionChecker.hasPermission(1L, "pipeline:ai_execute")).thenReturn(true);
+    lenient()
+        .when(objectMapper.convertValue(any(), eq(AiClassifyConfig.class)))
+        .thenReturn(
+            new AiClassifyConfig(
+                "Classify into A or B",
+                List.of(new AiClassifyConfig.OutputColumn("label", "TEXT")),
+                List.of("text"),
+                null,
+                null));
+    lenient().when(tempDatasetService.findExistingTempDataset(703L)).thenReturn(Optional.of(53L));
+    lenient().when(datasetRepository.findTableNameById(53L)).thenReturn(Optional.of("ptmp_rec_ai"));
+    return aiStepNoOutput(703L, "rec-step", "APPEND");
+  }
+
+  private String runRecorded(PipelineStepResponse step, boolean executorEnabled) {
+    return runner.executeStep(800L, step, 70L, "TestPipeline", 1L, executorEnabled);
+  }
+
+  private void failRecording() {
+    doThrow(new IllegalStateException("x"))
+        .when(pipelineSecurityGate)
+        .recordStepDatasets(anyLong(), any());
+  }
+
+  @Test
+  void executeStep_sqlSelect_recordsBeforeProbeAndAgainBeforeExecution() {
+    PipelineStepResponse step = recordedSelectStep();
+    stubProbeColumns("name");
+    when(sqlExecutor.execute(anyList(), anyString(), any(), any())).thenReturn("ok");
+
+    assertThat(runRecorded(step, false)).isEqualTo("COMPLETED");
+
+    InOrder order = inOrder(pipelineSecurityGate, sqlColumnProbe, sqlExecutor);
+    order.verify(pipelineSecurityGate).recordStepDatasets(800L, Set.of(5L, 7L));
+    order.verify(sqlColumnProbe).columnsWithTypes(anyString());
+    order
+        .verify(pipelineSecurityGate)
+        .enforceOutputLevel(any(), eq(50L), eq(700L), anyBoolean(), anyBoolean(), any());
+    order.verify(pipelineSecurityGate).recordStepDatasets(800L, Set.of(5L, 7L, 50L));
+    order.verify(sqlExecutor).execute(anyList(), anyString(), any(), any());
+  }
+
+  @Test
+  void executeStep_sqlDml_recordsAgainAfterWriteTargetsArePropagated() {
+    stubRecordedSqlAccess(Set.of(), Set.of(9L));
+    PipelineStepResponse step =
+        recordedStep(700L, "SQL", "INSERT INTO data.\"t\" VALUES (1)", null, List.of());
+    when(sqlExecutor.execute(anyList(), anyString(), any(), any())).thenReturn("ok");
+
+    assertThat(runRecorded(step, false)).isEqualTo("COMPLETED");
+
+    InOrder order = inOrder(pipelineSecurityGate, sqlExecutor);
+    order.verify(pipelineSecurityGate).recordStepDatasets(800L, Set.of(9L));
+    order.verify(pipelineSecurityGate).propagateToWriteTargets(any(), any());
+    order.verify(pipelineSecurityGate).recordStepDatasets(800L, Set.of(9L));
+    order.verify(sqlExecutor).execute(anyList(), anyString(), any(), any());
+  }
+
+  @Test
+  void executeStep_python_recordsInputsAndOutputBeforeRun() {
+    PipelineStepResponse step = recordedPythonStep(51L);
+    when(executorClient.executePython(any(), anyInt()))
+        .thenReturn(new ExecutorClient.PythonExecuteResult(true, "ok", 0, null, 1L, 0));
+
+    assertThat(runRecorded(step, true)).isEqualTo("COMPLETED");
+
+    InOrder order = inOrder(pipelineSecurityGate, pythonReadGrantSync, executorClient);
+    order
+        .verify(pipelineSecurityGate)
+        .enforcePythonOutputLevel(eq(51L), eq(701L), anyBoolean(), any(), anyInt());
+    order.verify(pipelineSecurityGate).recordStepDatasets(800L, Set.of(7L, 51L));
+    order.verify(pythonReadGrantSync).prepareForRun(any(), anyInt());
+    order.verify(executorClient).executePython(any(), anyInt());
+  }
+
+  @Test
+  void python_withoutOutput_doesNotRecord() {
+    PipelineStepResponse step = recordedPythonStep(null);
+    when(executorClient.executePython(any(), anyInt()))
+        .thenReturn(new ExecutorClient.PythonExecuteResult(true, "ok", 0, null, 1L, 0));
+
+    assertThat(runRecorded(step, true)).isEqualTo("COMPLETED");
+
+    verify(pipelineSecurityGate, never()).recordStepDatasets(anyLong(), any());
+  }
+
+  @Test
+  void executeStep_apiCall_recordsOutputBeforeCall() {
+    PipelineStepResponse step = recordedApiStep();
+    when(apiCallExecutor.execute(any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(new ApiCallExecutor.ApiCallResult(1, "log"));
+
+    assertThat(runRecorded(step, false)).isEqualTo("COMPLETED");
+
+    InOrder order = inOrder(pipelineSecurityGate, apiCallExecutor);
+    order.verify(pipelineSecurityGate).recordStepDatasets(800L, Set.of(52L));
+    order.verify(apiCallExecutor).execute(any(), any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void executeStep_aiClassify_recordsInputsBeforeAiCheckAndOutputBeforeClassify() {
+    PipelineStepResponse step = recordedAiStep();
+    when(aiClassifyExecutor.execute(any(), eq(800L), eq(1L), any()))
+        .thenReturn(new AiClassifyExecutor.ExecutionResult(1L, "log"));
+
+    assertThat(runRecorded(step, false)).isEqualTo("COMPLETED");
+
+    InOrder order = inOrder(pipelineSecurityGate, datasetAccessGuard, aiClassifyExecutor);
+    order.verify(pipelineSecurityGate).recordStepDatasets(800L, Set.of(AI_INPUT_DATASET_ID));
+    order.verify(datasetAccessGuard).requireAiForDatasets(any(), any(), any());
+    order
+        .verify(pipelineSecurityGate)
+        .enforceOutputLevel(any(), eq(53L), eq(703L), anyBoolean(), anyBoolean(), any());
+    order.verify(pipelineSecurityGate).recordStepDatasets(800L, Set.of(AI_INPUT_DATASET_ID, 53L));
+    order.verify(aiClassifyExecutor).execute(any(), eq(800L), eq(1L), any());
+  }
+
+  @Test
+  void recordFails_sql_stepFailsAndExecutorNotCalled() {
+    PipelineStepResponse step = recordedSelectStep();
+    failRecording();
+
+    assertThat(runRecorded(step, false)).isEqualTo("FAILED");
+
+    verify(sqlColumnProbe, never()).columnsWithTypes(anyString());
+    verify(sqlExecutor, never()).execute(anyList(), anyString(), any(), any());
+  }
+
+  /** 두 번째(출력 포함) 기록만 실패해도 본문은 돌지 않는다. */
+  @Test
+  void recordFails_sqlSecondRecord_stepFailsAndExecutorNotCalled() {
+    PipelineStepResponse step = recordedSelectStep();
+    stubProbeColumns("name");
+    doNothing()
+        .doThrow(new IllegalStateException("x"))
+        .when(pipelineSecurityGate)
+        .recordStepDatasets(anyLong(), any());
+
+    assertThat(runRecorded(step, false)).isEqualTo("FAILED");
+
+    verify(sqlExecutor, never()).execute(anyList(), anyString(), any(), any());
+  }
+
+  @Test
+  void recordFails_python_stepFailsAndExecutorNotCalled() {
+    PipelineStepResponse step = recordedPythonStep(51L);
+    failRecording();
+
+    assertThat(runRecorded(step, true)).isEqualTo("FAILED");
+
+    verify(executorClient, never()).executePython(any(), anyInt());
+  }
+
+  @Test
+  void recordFails_apiCall_stepFailsAndExecutorNotCalled() {
+    PipelineStepResponse step = recordedApiStep();
+    failRecording();
+
+    assertThat(runRecorded(step, false)).isEqualTo("FAILED");
+
+    verify(apiCallExecutor, never()).execute(any(), any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void recordFails_aiClassify_stepFailsAndExecutorNotCalled() {
+    PipelineStepResponse step = recordedAiStep();
+    failRecording();
+
+    assertThat(runRecorded(step, false)).isEqualTo("FAILED");
+
+    verify(aiClassifyExecutor, never()).execute(any(), any(), any(), any());
   }
 }

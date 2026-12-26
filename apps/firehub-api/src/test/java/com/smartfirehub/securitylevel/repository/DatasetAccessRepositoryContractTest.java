@@ -2,6 +2,7 @@ package com.smartfirehub.securitylevel.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
@@ -10,6 +11,7 @@ import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.AccessF
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.ClearanceRoleRow;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.ClearanceRow;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.DeletedTable;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.StepDataset;
 import com.smartfirehub.user.repository.TenantPairContractBase;
 import java.util.ArrayList;
 import java.util.List;
@@ -303,6 +305,227 @@ public abstract class DatasetAccessRepositoryContractTest extends TenantPairCont
   @DisplayName("findDeletedTables — 빈 입력은 빈 결과")
   void findDeletedTables_empty_returnsEmpty() {
     assertThat(inA(() -> repository().findDeletedTables(List.of()))).isEmpty();
+  }
+
+  // ------------------------------------------------------------------ 스텝 실행이 다룬 데이터셋(WD-2065)
+
+  /** 스텝 실행 한 건의 (실행 id, 스텝 실행 id) — 기록은 스텝 실행에, 조회는 실행 단위로 한다. */
+  private record StepRun(long executionId, long stepExecutionId) {}
+
+  /** 테넌트 A 에 파이프라인·실행·스텝 실행 하나를 만든다. 파이프라인은 테넌트 정리 때 함께 지워진다. */
+  private StepRun stepRun(String suffix) {
+    long pipeline = fx.createPipeline(tenantA, prefix + "-p-" + suffix, true);
+    long execution = fx.createExecution(pipeline, creator, "COMPLETED", null, null);
+    return new StepRun(
+        execution, fx.createStepExecution(execution, null, "s", "COMPLETED", null, null));
+  }
+
+  private void record(StepRun run, List<Long> datasetIds) {
+    runA(() -> repository().recordStepDatasets(run.stepExecutionId(), datasetIds));
+  }
+
+  private Map<Long, List<StepDataset>> find(StepRun run) {
+    return inA(() -> repository().findStepDatasets(run.executionId()));
+  }
+
+  @Test
+  @DisplayName("recordStepDatasets — 테이블 이름과 지금 등급을 남기고 다른 테넌트에는 보이지 않는다")
+  void recordStepDatasets_thenFind_returnsNameAndLevel() {
+    long hi = level(tenantA, "hi", 5, true, true);
+    long a = dataset(tenantA, table("a"), hi);
+    long b = dataset(tenantA, table("b"), null);
+    StepRun run = stepRun("r");
+
+    record(run, List.of(a, b));
+
+    Map<Long, List<StepDataset>> found = find(run);
+    assertThat(found).containsOnlyKeys(run.stepExecutionId());
+    List<StepDataset> rows = found.get(run.stepExecutionId());
+    assertThat(rows)
+        .extracting(
+            StepDataset::datasetId,
+            StepDataset::tableName,
+            d -> d.level().rank(),
+            d -> d.level().allowlistRequired())
+        .containsExactlyInAnyOrder(tuple(a, table("a"), 5, true), tuple(b, table("b"), 2, false));
+    assertThat(inB(() -> repository().findStepDatasets(run.executionId()))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("recordStepDatasets — 같은 데이터셋이 두 번 들어와도(입력이자 출력) 한 행이다")
+  void recordStepDatasets_duplicateIds_oneRow() {
+    long a = dataset(tenantA, table("a"), null);
+    StepRun run = stepRun("r");
+
+    record(run, List.of(a, a));
+
+    assertThat(find(run).get(run.stepExecutionId())).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("recordStepDatasets — 다시 부르면 그 데이터셋의 행이 최신 등급으로 바뀐다(출력 등급 자동 상향)")
+  void recordStepDatasets_again_updatesLevel() {
+    long hi = level(tenantA, "hi", 5, false, false);
+    long a = dataset(tenantA, table("a"), null);
+    long b = dataset(tenantA, table("b"), null);
+    StepRun run = stepRun("r");
+    record(run, List.of(a, b));
+
+    fx.setDatasetField(a, "security_level_id", hi);
+    record(run, List.of(a));
+
+    // 다시 부르지 않은 b 의 행은 남는다.
+    assertThat(find(run).get(run.stepExecutionId()))
+        .extracting(StepDataset::datasetId, d -> d.level().rank())
+        .containsExactlyInAnyOrder(tuple(a, 5), tuple(b, 2));
+  }
+
+  @Test
+  @DisplayName("recordStepDatasets — 없는(다른 테넌트 포함) 데이터셋이 섞이면 예외이고 앞 기록은 그대로다")
+  void recordStepDatasets_missingDataset_throwsAndKeepsEarlier() {
+    long hi = level(tenantA, "hi", 5, false, false);
+    long a = dataset(tenantA, table("a"), null);
+    long others = dataset(tenantB, table("others"), null);
+    StepRun run = stepRun("r");
+    record(run, List.of(a));
+    // 실패한 호출이 일부만 반영됐다면 이 등급이 남는다.
+    fx.setDatasetField(a, "security_level_id", hi);
+
+    for (long missing : List.of(-1L, others)) {
+      // 스텝 오류로 사용자에게 보이는 문구라 내부 id 를 싣지 않는다.
+      assertThatThrownBy(() -> record(run, List.of(a, missing)))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("사용하는 데이터셋이 실행 중 삭제되었습니다. 다시 실행해 주세요.");
+    }
+
+    assertThat(find(run).get(run.stepExecutionId()))
+        .extracting(StepDataset::datasetId, d -> d.level().rank())
+        .containsExactly(tuple(a, 2));
+  }
+
+  @Test
+  @DisplayName("findStepDatasets — 데이터셋이 지워진 뒤에도 기록은 남는다")
+  void findStepDatasets_afterDatasetDeleted_keepsRow() {
+    long a = dataset(tenantA, table("a"), null);
+    StepRun run = stepRun("r");
+    record(run, List.of(a));
+
+    fx.deleteDataset(a);
+
+    assertThat(find(run).get(run.stepExecutionId()))
+        .extracting(StepDataset::datasetId, StepDataset::tableName, d -> d.level().rank())
+        .containsExactly(tuple(a, table("a"), 2));
+  }
+
+  @Test
+  @DisplayName("findStepDatasets — 기록한 등급이 뒤에 지워지면(삭제는 막히지 않는다) 등급이 null 이다")
+  void findStepDatasets_levelDeleted_levelIsNull() {
+    long hi = level(tenantA, "hi", 5, false, false);
+    long a = dataset(tenantA, table("a"), hi);
+    StepRun run = stepRun("r");
+    record(run, List.of(a));
+    fx.deleteDataset(a);
+
+    fx.deleteSecurityLevel(hi);
+
+    assertThat(find(run).get(run.stepExecutionId()))
+        .containsExactly(new StepDataset(a, table("a"), null, false));
+  }
+
+  @Test
+  @DisplayName("recordStepDatasets — 빈 입력은 아무것도 남기지 않고, 기록 없는 스텝 실행은 키가 없다")
+  void recordStepDatasets_empty_noop() {
+    StepRun run = stepRun("r");
+
+    record(run, List.of());
+
+    assertThat(find(run)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("supersedeStepDatasets — 그 데이터셋의 모든 스텝 실행 기록을 바꾸고 예외 실행·다른 데이터셋·다른 테넌트는 그대로다")
+  void supersedeStepDatasets_marksAllButExcept() {
+    long a = dataset(tenantA, table("a"), null);
+    long b = dataset(tenantA, table("b"), null);
+    StepRun first = stepRun("r1");
+    StepRun second = stepRun("r2");
+    StepRun current = stepRun("r3");
+    record(first, List.of(a, b));
+    record(second, List.of(a));
+    record(current, List.of(a));
+
+    // 다른 테넌트의 컨텍스트에서는 A 의 행에 닿지 않는다.
+    assertThat(inB(() -> repository().supersedeStepDatasets(a, null))).isZero();
+    assertThat(superseded(first)).containsExactlyInAnyOrder(tuple(a, false), tuple(b, false));
+
+    int changed = inA(() -> repository().supersedeStepDatasets(a, current.stepExecutionId()));
+
+    assertThat(changed).isEqualTo(2);
+    assertThat(superseded(first)).containsExactlyInAnyOrder(tuple(a, true), tuple(b, false));
+    assertThat(superseded(second)).containsExactly(tuple(a, true));
+    assertThat(superseded(current)).containsExactly(tuple(a, false));
+
+    // 예외가 없으면 남은 실행까지 바꾼다.
+    inA(() -> repository().supersedeStepDatasets(a, null));
+    assertThat(superseded(current)).containsExactly(tuple(a, true));
+  }
+
+  @Test
+  @DisplayName("supersedeStepDatasets — 다시 기록하면 표시가 풀린다")
+  void supersedeStepDatasets_recordAgain_clears() {
+    long a = dataset(tenantA, table("a"), null);
+    StepRun run = stepRun("r");
+    record(run, List.of(a));
+    inA(() -> repository().supersedeStepDatasets(a, null));
+
+    record(run, List.of(a));
+
+    assertThat(superseded(run)).containsExactly(tuple(a, false));
+  }
+
+  @Test
+  @DisplayName("replaceStepDatasetLevel — 그 데이터셋의 기록 중 지정한 등급만 바꾸고 다른 데이터셋·다른 테넌트는 그대로다")
+  void replaceStepDatasetLevel_changesOnlyMatching() {
+    long a = dataset(tenantA, table("a"), null);
+    long b = dataset(tenantA, table("b"), null);
+    StepRun run = stepRun("r");
+    record(run, List.of(a, b));
+    long from = levelOf(run, a);
+    long to = level(tenantA, "hi", 5, false, false);
+
+    assertThat(inB(() -> repository().findStepDatasetLevelIds(a))).isEmpty();
+    assertThat(inA(() -> repository().findStepDatasetLevelIds(a))).containsExactly(from);
+    replaceLevel(a, to, from);
+    assertThat(levelOf(run, a)).as("등급이 다른 기록은 그대로").isEqualTo(from);
+
+    replaceLevel(a, from, to);
+
+    assertThat(levelOf(run, a)).isEqualTo(to);
+    assertThat(levelOf(run, b)).isEqualTo(from);
+    assertThat(inA(() -> repository().findStepDatasetLevelIds(a))).containsExactly(to);
+  }
+
+  private void replaceLevel(long datasetId, long from, long to) {
+    inA(
+        () -> {
+          repository().replaceStepDatasetLevel(datasetId, from, to);
+          return null;
+        });
+  }
+
+  private long levelOf(StepRun run, long datasetId) {
+    return find(run).get(run.stepExecutionId()).stream()
+        .filter(d -> d.datasetId() == datasetId)
+        .findFirst()
+        .orElseThrow()
+        .level()
+        .id();
+  }
+
+  private List<org.assertj.core.groups.Tuple> superseded(StepRun run) {
+    return find(run).get(run.stepExecutionId()).stream()
+        .map(d -> tuple(d.datasetId(), d.superseded()))
+        .toList();
   }
 
   // ------------------------------------------------------------------ 역할 부여 범위

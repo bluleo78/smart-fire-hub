@@ -20,6 +20,59 @@ class DatasetAccessPolicyTest {
     return new LevelPolicy(100L + rank, "L" + rank, rank, false, allowlist, bypass, e, a, s, false);
   }
 
+  private static LevelPolicy open(int rank, AiPolicy a, SharePolicy s) {
+    return level(rank, false, false, ExportPolicy.ALLOW, a, s);
+  }
+
+  private static LevelPolicy listed(int rank, boolean bypass) {
+    return level(rank, true, bypass, ExportPolicy.ALLOW, AiPolicy.DENY, SharePolicy.DENY);
+  }
+
+  /** 순위가 올라도 새로 볼 수 있는 사람이나 AI 가 생기면 넓어진 것이다(WD-2065). */
+  @Test
+  void widens_looksAtEveryViewerDimension() {
+    LevelPolicy base = open(2, AiPolicy.SELF_HOSTED_ONLY, SharePolicy.DENY);
+    assertThat(DatasetAccessPolicy.widens(base, base)).isFalse();
+    assertThat(DatasetAccessPolicy.widens(base, open(3, AiPolicy.DENY, SharePolicy.DENY)))
+        .isFalse();
+    assertThat(
+            DatasetAccessPolicy.widens(base, open(1, AiPolicy.SELF_HOSTED_ONLY, SharePolicy.DENY)))
+        .as("순위 하향")
+        .isTrue();
+    assertThat(DatasetAccessPolicy.widens(base, open(3, AiPolicy.ALL, SharePolicy.DENY)))
+        .as("AI 정책 완화")
+        .isTrue();
+    assertThat(
+            DatasetAccessPolicy.widens(base, open(3, AiPolicy.SELF_HOSTED_ONLY, SharePolicy.ALLOW)))
+        .as("공유 정책 완화")
+        .isTrue();
+    assertThat(DatasetAccessPolicy.widens(listed(2, false), listed(3, true)))
+        .as("허용 목록 등급에서 관리자 우회가 켜짐")
+        .isTrue();
+    assertThat(DatasetAccessPolicy.widens(listed(2, true), listed(3, false))).isFalse();
+    assertThat(
+            DatasetAccessPolicy.widens(listed(2, false), open(3, AiPolicy.DENY, SharePolicy.DENY)))
+        .as("허용 목록이 필요 없어짐")
+        .isTrue();
+    // 허용 목록이 없던 등급은 관리자도 이미 볼 수 있었다 — 목록과 우회가 함께 켜져도 넓어지지 않는다.
+    assertThat(
+            DatasetAccessPolicy.widens(open(2, AiPolicy.DENY, SharePolicy.DENY), listed(3, true)))
+        .isFalse();
+  }
+
+  /** 지워진 기록은 허용 목록에 없는 것으로 판정하므로, 허용 목록 등급이 순위보다 먼저다(WD-2065). */
+  @Test
+  void stricterForDeleted_allowlistBeforeRank() {
+    LevelPolicy low = open(1, AiPolicy.ALL, SharePolicy.ALLOW);
+    LevelPolicy high = open(4, AiPolicy.ALL, SharePolicy.ALLOW);
+    assertThat(DatasetAccessPolicy.stricterForDeleted(high, low)).isTrue();
+    assertThat(DatasetAccessPolicy.stricterForDeleted(low, high)).isFalse();
+    assertThat(DatasetAccessPolicy.stricterForDeleted(low, low)).isFalse();
+    assertThat(DatasetAccessPolicy.stricterForDeleted(listed(2, true), high)).isTrue();
+    assertThat(DatasetAccessPolicy.stricterForDeleted(high, listed(2, true))).isFalse();
+    assertThat(DatasetAccessPolicy.stricterForDeleted(listed(2, false), listed(3, true))).isTrue();
+  }
+
   private static final LevelPolicy INTERNAL =
       level(2, false, false, ExportPolicy.ALLOW, AiPolicy.ALL, SharePolicy.ALLOW);
   private static final LevelPolicy SENSITIVE =

@@ -86,6 +86,9 @@ public interface SecurityLevelRepository {
    */
   int moveDeletedTables(long fromLevelId, long toLevelId);
 
+  /** 스텝 실행 데이터셋 기록(WD-2065)이 가리키는 등급을 옮긴다 — {@link #moveDeletedTables} 와 같은 이유다. */
+  int moveStepDatasets(long fromLevelId, long toLevelId);
+
   int moveRoles(long fromLevelId, long toLevelId);
 
   /** 판단 사항 13 — 시스템 ADMIN 을 현재 최상위로. 등급 추가·순서 변경·삭제 직후 매번 부른다. */
