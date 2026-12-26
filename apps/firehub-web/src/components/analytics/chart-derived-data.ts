@@ -815,3 +815,37 @@ export function sortRowsByDate(
     Object.fromEntries(order.flatMap((from, to) => (exactValues[from] ? [[to, exactValues[from]]] : [])));
   return { rows: order.map((from) => rows[from]), exactValues: movedExact };
 }
+
+/** 산점도의 점들 — x·y 가 모두 숫자로 읽히는 행만 점이 된다(표의 isScatterPoint 와 같은 규칙, WD-831). yKey 가 없으면 빈 배열 */
+export function scatterPoints(
+  data: Record<string, unknown>[],
+  rows: number[],
+  xs: (number | null)[],
+  yKey: string | undefined,
+): { x: number; y: number }[] {
+  if (yKey === undefined) return [];
+  const out: { x: number; y: number }[] = [];
+  for (const i of rows) {
+    const x = xs[i];
+    const y = toPlotNumber(data[i][yKey]);
+    if (x !== null && y !== null) out.push({ x, y });
+  }
+  return out;
+}
+
+/** groupBy 값별 점 묶음(처음 나온 순서) — 그림과 값 대체 표가 같은 그룹을 「기타」로 판정하게 한 곳에서 만든다(WD-2058) */
+export function groupScatterPoints(
+  data: Record<string, unknown>[],
+  groupBy: string,
+  xs: (number | null)[],
+  yKey: string | undefined,
+): { name: string; data: { x: number; y: number }[] }[] {
+  const groups = new Map<string, number[]>();
+  data.forEach((row, i) => {
+    const name = getScatterGroupLabel(row[groupBy]);
+    const rows = groups.get(name);
+    if (rows) rows.push(i);
+    else groups.set(name, [i]);
+  });
+  return Array.from(groups.entries()).map(([name, rows]) => ({ name, data: scatterPoints(data, rows, xs, yKey) }));
+}

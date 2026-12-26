@@ -11,8 +11,10 @@ import {
   getHistogramBinCount,
   getScatterGroupLabel,
   getScatterUsedY,
+  groupScatterPoints,
   isHeatmapMappingInvalid,
   isScatterPoint,
+  limitScatterGroups,
   losesDigitsInTable,
   readHistogramValues,
   splitPieData,
@@ -266,7 +268,7 @@ function buildDerivedTable(
       const headers = getChartUsedColumns('SCATTER', config).filter((h) => !blankY.includes(h));
       // 칸·행 판정은 그려지는 Y(drawnSet)와 뷰와 같은 isScatterPoint 로 — 표와 화면이 같은 점을 같은 행으로 여긴다(WD-831·WD-1518)
       const drawnSet = new Set(drawnY);
-      // 칸 하나 — 그려지는 Y 는 숫자일 때만 값(그리지 않은 값은 빈 칸), 그룹 칸은 범례와 같은 이름(값이 없으면 'unknown'), 그 밖은 그대로
+      // 칸 하나 — 그려지는 Y 는 숫자일 때만 값(그리지 않은 값은 빈 칸), 그룹 칸은 원래 그룹 이름(값이 없으면 'unknown' — 그림에서 「기타」로 묶인 그룹도 이름을 그대로 싣는다), 그 밖은 그대로
       const scatterCell = (row: Record<string, unknown>, h: string): string => {
         if (h !== xKey && drawnSet.has(h)) return toPlotNumber(row[h]) !== null ? cell(row[h]) : '';
         if (h !== xKey && h === config.groupBy) return getScatterGroupLabel(row[h]);
@@ -275,7 +277,20 @@ function buildDerivedTable(
       const drawn = data.filter((row) => [...drawnSet].some((y) => isScatterPoint(row[xKey], row[y])));
       const rows = drawn.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((row) => headers.map((h) => scatterCell(row, h)));
       // 뺀 Y 의 이유를 캡션 꼬리에 적는다 — 표를 읽는 사람도 화면 안내 줄과 같은 이유를 알게(WD-1518)
-      const captionTail = blankY.length > 0 ? `Y축 ${blankY.join(', ')} 표시 안 함 — 숫자 아님` : '';
+      // 그림에서 「기타」로 묶은 그룹 수도 밝힌다 — 표의 그룹 이름은 범례에 없을 수 있다(WD-2058)
+      const otherCount = config.groupBy
+        ? limitScatterGroups(
+            // 그림은 원문을 덮기 전 행으로 묶으므로 같은 행(rawData)으로 센다
+            groupScatterPoints(rawData, config.groupBy, rawData.map((row) => toPlotNumber(row[xKey])), config.yAxis[0]),
+          ).rest.length
+        : 0;
+      // blankY 는 groupBy 없을 때만, 묶음은 groupBy 있을 때만 생겨 두 문구는 겹치지 않는다
+      const captionTail =
+        blankY.length > 0
+          ? `Y축 ${blankY.join(', ')} 표시 안 함 — 숫자 아님`
+          : otherCount > 0
+            ? `그림에서는 ${otherCount.toLocaleString('ko-KR')}개 그룹을 「기타」로 묶음`
+            : '';
       return toLimitedTable(headers, drawn.length, rows, accessibleName, captionTail);
     }
     default:

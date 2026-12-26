@@ -671,3 +671,29 @@ describe('대체 표 — 파이 비율·산점도 거르기·숫자 셀 형식 (
     expect(formatChartCellValue('1,234')).toBe('1,234');
   });
 });
+
+describe('buildChartDataTable — 산점도 「기타」 그룹 표시 (WD-2058)', () => {
+  const config = { xAxis: 'x', yAxis: ['y'], groupBy: 'g' };
+  const table = (groups: number) =>
+    buildChartDataTable(
+      'SCATTER',
+      config,
+      ['x', 'y', 'g'],
+      Array.from({ length: groups }, (_, i) => ({ x: 1, y: 1, g: `g${i}` })),
+      'N',
+    );
+
+  it('그림에서 묶은 그룹 수를 캡션에 밝힌다', () => {
+    expect(table(60)?.caption).toContain('그림에서는 10개 그룹을 「기타」로 묶음');
+  });
+
+  it('원문(exactValues)이 달라도 그림이 한 그룹으로 읽으면 묶었다고 적지 않는다', () => {
+    const rows = Array.from({ length: 60 }, () => ({ x: 1, y: 1, g: 1 }));
+    const exact = Object.fromEntries(rows.map((_, i) => [String(i), { g: `9007199254740${1000 + i}` }]));
+    expect(buildChartDataTable('SCATTER', config, ['x', 'y', 'g'], rows, 'N', exact)?.caption).not.toContain('기타');
+  });
+
+  it('묶지 않았으면 적지 않는다', () => {
+    expect(table(50)?.caption).not.toContain('기타');
+  });
+});

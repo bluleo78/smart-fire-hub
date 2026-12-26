@@ -5,7 +5,7 @@
  * 그림 영역(ChartDrawingArea, aria-hidden) 바깥에 둬야 보조기술이 읽을 수 있다.
  * X 축 안내·Y 축 전체 안내·빈 데이터의 기존 동작은 바뀌지 않아야 한다(안내 줄과 겹치면 안 된다).
  */
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ScatterChartView } from './ScatterChartView';
@@ -247,7 +247,6 @@ describe('ScatterChartView — 묶음 안내와 범례 상한 (WD-2058)', () => 
   });
 
   it('그릴 점이 없는 그룹은 상한에 세지 않는다 — 빈 「기타」가 생기지 않는다', () => {
-    mockPlotSize();
     const drawable = groupRows(names(50).map((n) => [n, 1]));
     // Y 값이 없어 점이 안 찍히는 그룹 10개
     const empty = names(60)
@@ -287,6 +286,37 @@ describe('ScatterChartView — 범례 상한이 늘 걸린다 (WD-2058)', () => 
     const { rerender } = render(<ScatterChartView config={{ ...config, showLegend: false }} data={rows} height={400} />);
     rerender(<ScatterChartView config={{ ...config, showLegend: true }} data={rows} height={400} />);
     expect(screen.getByTestId('scatter-legend-scroll')).toHaveStyle({ maxHeight: '160px' });
+  });
+
+  it('범례를 끈 동안 바뀐 폭도 기록해, 켠 뒤 원래 폭으로 돌아오면 범례를 다시 잰다', () => {
+    mockPlotSize();
+    // 크기를 시험이 바꿀 수 있게 관찰 콜백을 모아 둔다 — mockPlotSize 의 대역은 관찰할 때 한 번만 알린다
+    const callbacks: ResizeObserverCallback[] = [];
+    const Base = globalThis.ResizeObserver;
+    Object.defineProperty(globalThis, 'ResizeObserver', {
+      configurable: true,
+      value: class extends Base {
+        constructor(callback: ResizeObserverCallback) {
+          super(callback);
+          callbacks.push(callback);
+        }
+      },
+    });
+    const resize = (width: number) =>
+      act(() => {
+        const entry = { contentRect: { width, height: 400 } } as unknown as ResizeObserverEntry;
+        callbacks.forEach((callback) => callback([entry], {} as ResizeObserver));
+      });
+    const view = (showLegend: boolean) => (
+      <ScatterChartView config={{ ...config, showLegend }} data={rows} height={400} />
+    );
+    const { rerender } = render(view(true));
+    rerender(view(false));
+    resize(500);
+    rerender(view(true));
+    const scroller = screen.getByTestId('scatter-legend-scroll');
+    resize(800);
+    expect(screen.getByTestId('scatter-legend-scroll')).not.toBe(scroller);
   });
 
   it('데이터가 갱신돼도 범례 스크롤 칸을 새로 만들지 않는다', () => {
