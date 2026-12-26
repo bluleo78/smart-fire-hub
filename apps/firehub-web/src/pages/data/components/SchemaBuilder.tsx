@@ -9,6 +9,7 @@ import { Checkbox } from '../../../components/ui/checkbox';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
 import { useDataStoreFeatures } from '../../../hooks/queries/useDataStoreCapabilities';
+import { ignoreEnterRepeat } from '../../../lib/ignoreEnterRepeat';
 import type { CreateDatasetFormData } from '../../../lib/validations/dataset';
 import { ColumnTypeSelect } from './ColumnTypeSelect';
 
@@ -56,6 +57,12 @@ export function SchemaBuilder() {
               onClick={() => {
                 // 지운 컬럼의 기억된 VARCHAR 길이도 함께 버린다 (WD-642)
                 stashedVarcharLengthRef.current.delete(field.id);
+                // 누른 버튼이 사라지면 초점이 body 로 떨어지므로, 지우기 전에 이웃 컬럼명 칸에 미리 둔다 (WD-2103).
+                // 남는 카드는 key=field.id 라 DOM 이 유지돼 초점도 남는다 — 뒤 컬럼이 있으면 그 컬럼(이 순번을 이어받는다), 마지막이면 앞 컬럼.
+                // 공용 useRemovedItemFocus 는 이웃 삭제 버튼으로 보내는데, 컬럼이 하나 남으면 그 버튼이 비활성이라 쓰지 않는다.
+                const neighbor = index + 1 < fields.length ? index + 1 : index - 1;
+                // react-hook-form 의 setFocus 는 setTimeout 으로 미뤄 그 사이 초점이 body 에 떨어진 채 키 입력이 들어오므로 DOM 에 바로 준다.
+                document.getElementById(`columns.${neighbor}.columnName`)?.focus();
                 remove(index);
               }}
               disabled={fields.length === 1}
@@ -76,6 +83,8 @@ export function SchemaBuilder() {
                   aria-required="true"
                   {...register(`columns.${index}.columnName`)}
                   placeholder="예: user_id"
+                  // 삭제 뒤 초점이 이 칸으로 오므로, 누르고 있는 Enter 의 자동 반복이 폼을 제출하지 않게 한다 (WD-2103)
+                  onKeyDown={ignoreEnterRepeat}
                   // 오류 문구를 입력과 연결해 스크린 리더가 어느 컬럼의 오류인지 읽게 한다(WD-515)
                   aria-invalid={!!errors.columns?.[index]?.columnName}
                   aria-describedby={errors.columns?.[index]?.columnName ? `columns.${index}.columnName-error` : undefined}

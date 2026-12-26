@@ -16,6 +16,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
  * src/pages/data/DatasetCreatePage.test.tsx(vitest)로 옮겼다. 여기에는 브라우저가 필요한 두 가지만 남긴다.
  *  - @wiring: 라우트 → 페이지 → API → 상세 이동의 대표 정상 흐름 (payload 도 함께 본다)
  *  - @input : 검증 실패 때 첫 오류 필드로 포커스가 옮겨 가는 것 (happy-dom 은 실제 포커스 이동을 믿고 보일 수 없다)
+ *             컬럼을 Enter 로 지운 뒤의 초점과, 누른 Enter 의 자동 반복이 폼을 제출하지 않는 것 (WD-2103 — 반복 키의 암묵 제출은 브라우저만 한다)
  */
 test.describe('데이터셋 생성 페이지', () => {
   test('폼 입력 후 정상 생성 시 상세 페이지로 이동한다', { tag: ['@wiring', '@smoke'] }, async ({ authenticatedPage: page }) => {
@@ -82,6 +83,31 @@ test.describe('데이터셋 생성 페이지', () => {
 
     // 첫 번째 에러 필드(name)에 자동 포커스가 이동하는지 검증 (오류 문구·토스트 부재는 vitest 가 본다)
     await expect(page.getByLabel('데이터셋 이름')).toBeFocused();
+  });
+
+  test('컬럼을 Enter 로 지우면 초점이 남은 컬럼명 칸으로 가고, 누르고 있어도 폼이 제출되지 않는다 (WD-2103)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDatasetMocks(page);
+    await page.goto('/data/datasets/new');
+    await page.getByRole('button', { name: '컬럼 추가' }).click();
+    // 생성 POST 는 비동기 검증 뒤에 나가 바로 세면 놓칠 수 있으므로, 키 입력과 함께 동기로 일어나는 submit 이벤트를 센다
+    await page.evaluate(() => {
+      document.addEventListener('submit', () => {
+        document.body.dataset.submits = String(Number(document.body.dataset.submits ?? 0) + 1);
+      }, true);
+    });
+
+    // Enter 를 누른 채로 둔다 — 두 번째 keydown 부터는 자동 반복(repeat)이고, 그때 초점은 이미 컬럼명 칸이다
+    await page.getByRole('button', { name: '컬럼 2 삭제' }).focus();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+
+    await expect(page.getByRole('heading', { name: /^컬럼 \d+$/ })).toHaveCount(1);
+    await expect(page.getByPlaceholder('예: user_id')).toBeFocused();
+    await expect(page.locator('body')).not.toHaveAttribute('data-submits');
   });
 
   test('좁은 화면에서 저장 방식·출처 분할 버튼이 한 줄로 화면 안에 들어온다 (WD-1580)', { tag: '@layout' }, async ({

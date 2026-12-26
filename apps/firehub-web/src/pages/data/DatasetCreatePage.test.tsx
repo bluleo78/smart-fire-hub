@@ -469,6 +469,30 @@ describe('데이터셋 만들기 — 화면 구성·검증·이동', () => {
     expect(screen.queryByRole('button', { name: '컬럼 2 삭제' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '컬럼 1 삭제' })).toBeDisabled();
   });
+
+  // WD-2103 — 누른 삭제 버튼이 사라져 초점이 body 로 떨어지면 키보드 사용자가 그 자리에서 이어 고칠 수 없다.
+  // 같은 순번을 이어받은 컬럼(마지막을 지웠으면 앞 컬럼)의 컬럼명 칸으로 가고, 지운 컬럼의 값이 섞이지 않는지 본다.
+  it.each([
+    { remove: 1, focused: 1, value: 'b_col' }, // 첫 컬럼 → 이어받은 컬럼
+    { remove: 2, focused: 2, value: 'c_col' }, // 가운데 → 이어받은 컬럼
+    { remove: 3, focused: 2, value: 'b_col' }, // 마지막 → 앞 컬럼
+  ])('컬럼 $remove 을 키보드로 지우면 초점이 남은 컬럼 $focused 의 컬럼명 칸으로 간다 (WD-2103)', async ({ remove, focused, value }) => {
+    const { user } = renderCreate();
+    const add = await screen.findByRole('button', { name: '컬럼 추가' });
+    await user.click(add);
+    await user.click(add);
+    for (const [index, column] of ['a_col', 'b_col', 'c_col'].entries()) {
+      await fill(user, screen.getAllByLabelText(/컬럼명/)[index], column);
+    }
+
+    screen.getByRole('button', { name: `컬럼 ${remove} 삭제` }).focus();
+    await user.keyboard('{Enter}');
+
+    const names = screen.getAllByLabelText(/컬럼명/);
+    expect(names).toHaveLength(2);
+    expect(names[focused - 1]).toHaveFocus();
+    expect(names[focused - 1]).toHaveValue(value);
+  });
 });
 
 /** WD-754 — 중복 검사는 임시(TEMP) 데이터셋과 겹치는 이름도 알려야 해서 includeTemp=true 로 조회한다. */
