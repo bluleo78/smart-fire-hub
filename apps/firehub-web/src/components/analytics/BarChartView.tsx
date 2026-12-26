@@ -19,7 +19,7 @@ import {
   BAR_CURSOR_STYLE,
   CHART_SERIES_COLORS,
   chartAnimationActive,
-  formatYAxisTick,
+  formatPreciseYAxisTick,
   TOOLTIP_CONTENT_STYLE,
   TOOLTIP_ITEM_STYLE,
 } from './chart-styles';
@@ -114,7 +114,7 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
                 tickLine={false}
                 axisLine={false}
                 width={yAxisWidth}
-                tickFormatter={formatYAxisTick}
+                tickFormatter={formatPreciseYAxisTick}
                 label={
                   config.yAxisLabel
                     ? { value: config.yAxisLabel, angle: -90, position: 'insideLeft', fontSize: 12 }
