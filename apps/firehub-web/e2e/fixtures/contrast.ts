@@ -9,11 +9,12 @@ import type { Page } from '@playwright/test';
 
 /**
  * selector 에 맞고 textContent 가 textPattern 에 맞는 요소마다 글자색 대비를 돌려준다.
- * @param textPattern 정규식 원문 — 직렬화를 위해 문자열로 받는다
  *
  * 글자색 알파와 요소부터 html 까지의 opacity 를 곱해 배경에 합성한 색으로 잰다 — 계산 색(color)만 보면
  * `opacity-70` 같은 흐림을 놓쳐 실제보다 높게 나온다(WD-2083). 나타나는 중(opacity 전환)인 글자는 전환이 끝난 뒤 잰다.
  * 흐려진 요소가 배경색도 함께 가진 경우(요소 자신이나 조상이 배경까지 흐릴 때)는 다루지 않는다.
+ *
+ * @param textPattern 정규식 원문 — 직렬화를 위해 문자열로 받는다
  */
 export async function measureTextContrast(page: Page, selector: string, textPattern: string): Promise<number[]> {
   return page.evaluate(

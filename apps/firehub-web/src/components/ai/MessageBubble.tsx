@@ -39,6 +39,20 @@ SyntaxHighlighter.registerLanguage('bash', bash);
 const codeStyle = oneDark as Record<string, React.CSSProperties>;
 
 /**
+ * 복사 버튼의 글자 — 복사 직후에는 초록 체크와 「복사됨」, 평소에는 「복사」 (코드·메시지 복사 공용)
+ * 12px 글자는 hover 배경 위에서도 4.5:1 이상이어야 하는데 text-success 는 다크에서 못 미쳐, 초록은 아이콘에만 쓴다(WD-2083).
+ */
+function CopyLabel({ copied }: { copied: boolean }) {
+  if (!copied) return <><Copy size={12} /><span>복사</span></>;
+  return (
+    <>
+      <Check size={12} className="text-success" />
+      <span className="text-foreground">복사됨</span>
+    </>
+  );
+}
+
+/**
  * 코드블록 래퍼 컴포넌트
  * - 언어 레이블과 복사 버튼을 오른쪽 상단에 항상 표시한다
  * - 복사 완료 시 2초간 체크 아이콘으로 전환하고 toast 피드백을 제공한다
@@ -66,11 +80,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
           className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5 rounded hover:bg-muted"
           aria-label="코드 복사"
         >
-          {copied ? (
-            <><Check size={12} className="text-green-500" /><span className="text-green-500">복사됨</span></>
-          ) : (
-            <><Copy size={12} /><span>복사</span></>
-          )}
+          <CopyLabel copied={copied} />
         </button>
       </div>
       <SyntaxHighlighter
@@ -221,7 +231,8 @@ function AttachmentPreview({ attachment }: { attachment: AIAttachment }) {
         <FileIcon className="h-4 w-4 shrink-0" />
       )}
       <div className="flex flex-col min-w-0">
-        <span className="truncate max-w-[150px] font-medium">{attachment.name}</span>
+        {/* 긴 이름은 말줄임되므로 title 로 전체 이름을 보여 준다(WD-2083) */}
+        <span className="truncate max-w-[150px] font-medium" title={attachment.name}>{attachment.name}</span>
         {/* 투명도를 두지 않는다 — 내 말풍선(bg-primary) 위 12px 글자가 흐리면 대비 4.5:1 에 못 미친다(WD-2083) */}
         <span>{formatFileSize(attachment.fileSize)}</span>
       </div>
@@ -476,11 +487,7 @@ function AssistantMessageActions({ content }: { content: string }) {
         className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted-foreground/10 hover:text-foreground"
         aria-label="메시지 복사"
       >
-        {copied ? (
-          <><Check size={12} className="text-green-500" /><span className="text-green-500">복사됨</span></>
-        ) : (
-          <><Copy size={12} /><span>복사</span></>
-        )}
+        <CopyLabel copied={copied} />
       </button>
     </div>
   );
