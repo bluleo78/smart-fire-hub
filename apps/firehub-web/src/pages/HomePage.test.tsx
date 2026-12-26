@@ -9,6 +9,7 @@
  *   ActivityFeedCard.test.tsx 로 갔다. 초점 이동·측정·오프라인 전환은 해당 E2E 에 남았다.
  * 기존 HomePage.*.test.tsx·ActivityFeedCard.test.tsx 는 건드리지 않는다. 시험 파일은 화면당 하나라 여기에 describe 로 더한다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -458,6 +459,8 @@ describe('홈 — 주의 필요·퀵 액션·최근 카드 (E2E home.spec 이전
   it('각 섹션마다 시멘틱 헤딩(h2/h3)이 존재한다 (이슈 #62)', async () => {
     renderHome();
     expect(await screen.findByRole('heading', { level: 1, name: '홈' })).toBeVisible();
+    // 아래 영역은 주의 항목 응답 뒤에 보인다(WD-2054) — 보인 뒤에 헤딩을 센다
+    await screen.findByRole('region', { name: '퀵 액션' });
     for (const name of ['시스템 건강 상태', '퀵 액션', '최근 사용', '활동 피드']) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument();
     }
@@ -1122,5 +1125,125 @@ describe('홈 — 「전체 보기」·「만들기」 링크 초점 링 (WD-158
     });
     const links = await screen.findAllByRole('link', { name: '만들기' });
     for (const l of links) expect(l).toHaveClass(...RING);
+  });
+});
+
+describe('홈 — 주의 항목을 기다리는 동안 (WD-2054)', () => {
+  // 시험이 중간에 실패해도 다음 시험이 온라인·실제 타이머에서 시작하게 되돌린다
+  afterEach(() => {
+    onlineManager.setOnline(true);
+    vi.useRealTimers();
+  });
+
+  /** 주의 항목 한 건 — 늦게 오면 아래 영역을 밀어내던 「주의 필요」 카드 */
+  const ATTENTION = [
+    { entityType: 'DATASET', entityId: 1, title: '갱신이 멈춘 데이터셋', description: '30일째 갱신 없음', severity: 'WARNING' },
+  ];
+  /** 주의 항목 응답을 released 가 풀릴 때까지 붙잡는 핸들러 */
+  const heldAttention = (released: Promise<unknown>) =>
+    http.get(API + '/dashboard/attention', async () => {
+      await released;
+      return HttpResponse.json(ATTENTION);
+    });
+  const lower = () => screen.getByTestId('home-lower');
+  const skeleton = () => screen.queryByTestId('home-lower-skeleton');
+
+  it('주의 항목 응답 전에는 아래 영역 대신 골격을 보이고, 그동안에도 활동 피드 조회는 나간다', async () => {
+    const gate = createGate();
+    const activity = captureRequests('get', '/dashboard/activity', () => ({ items: [], totalCount: 0, hasMore: false }));
+    renderHome({
+      handlers: [
+        heldAttention(gate.promise),
+        activity.handler,
+      ],
+    });
+    try {
+      expect(screen.getByTestId('home-lower-skeleton')).toHaveAttribute('aria-hidden', 'true');
+      expect(lower()).toHaveAttribute('hidden');
+      expect(screen.queryByRole('button', { name: '쿼리 목록' })).toBeNull();
+      // 감춘 동안에도 자식은 마운트돼 조회가 나란히 나간다
+      await waitFor(() => expect(activity.calls.length).toBeGreaterThanOrEqual(1));
+    } finally {
+      gate.release();
+    }
+    expect(await screen.findByRole('heading', { name: '주의 필요' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '쿼리 목록' })).toBeVisible();
+    expect(skeleton()).toBeNull();
+  });
+
+  it('주의 항목 응답이 3초를 넘기면 기다리지 않고 아래 영역을 보이고, 늦게 온 항목도 그린다', async () => {
+    const gate = createGate();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    renderHome({
+      handlers: [
+        heldAttention(gate.promise),
+      ],
+    });
+    try {
+      act(() => vi.advanceTimersByTime(2_999));
+      expect(lower()).toHaveAttribute('hidden');
+      act(() => vi.advanceTimersByTime(1));
+      expect(lower()).not.toHaveAttribute('hidden');
+      expect(skeleton()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      gate.release();
+    }
+    expect(await screen.findByRole('heading', { name: '주의 필요' })).toBeVisible();
+  });
+
+  it('주의 항목이 0건이면 카드 없이 아래 영역을 보인다', async () => {
+    const { queryClient } = renderHome();
+    await waitFor(() => expect(lower()).not.toHaveAttribute('hidden'));
+    await expectQueriesSettled(queryClient);
+    expect(skeleton()).toBeNull();
+    expect(screen.queryByRole('heading', { name: '주의 필요' })).toBeNull();
+  });
+
+  it('주의 항목 조회가 실패하면 아래 영역을 보이고, 다시 시도하는 동안에도 실패 카드와 아래 영역이 남는다', async () => {
+    const gate = createGate();
+    // 첫 요청은 바로 실패, 재조회(둘째)는 시험이 풀 때까지 붙잡은 뒤 성공
+    const attention = captureRequests('get', '/dashboard/attention', async () => {
+      if (attention.calls.length < 2) return errorResponse(500, '서버 오류');
+      await gate.promise;
+      return [];
+    });
+    const { user } = renderHome({ handlers: [attention.handler] });
+    const alert = (await screen.findByText('주의 필요 항목을 불러오지 못했습니다.')).closest('[role="alert"]') as HTMLElement;
+    expect(lower()).not.toHaveAttribute('hidden');
+    expect(skeleton()).toBeNull();
+
+    try {
+      await user.click(within(alert).getByRole('button', { name: '다시 시도' }));
+      expect(await within(alert).findByRole('button', { name: '다시 시도 중…' })).toBeVisible();
+      expect(lower()).not.toHaveAttribute('hidden');
+      expect(skeleton()).toBeNull();
+    } finally {
+      gate.release();
+    }
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+    expect(lower()).not.toHaveAttribute('hidden');
+  });
+
+  it('오프라인으로 조회가 멈추면 아래 영역을 보이고, 다시 연결돼 조회하는 동안 골격으로 돌아가지 않는다', async () => {
+    onlineManager.setOnline(false);
+    const gate = createGate();
+    const attention = captureRequests('get', '/dashboard/attention', async () => {
+      await gate.promise;
+      return ATTENTION;
+    });
+    renderHome({ handlers: [attention.handler] });
+    expect(lower()).not.toHaveAttribute('hidden');
+    expect(skeleton()).toBeNull();
+
+    try {
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(attention.calls.length).toBeGreaterThanOrEqual(1));
+      expect(lower()).not.toHaveAttribute('hidden');
+      expect(skeleton()).toBeNull();
+    } finally {
+      gate.release();
+    }
+    expect(await screen.findByRole('heading', { name: '주의 필요' })).toBeVisible();
   });
 });
