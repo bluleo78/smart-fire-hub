@@ -4,6 +4,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.Optional;
@@ -73,14 +74,22 @@ public class JwtTokenProvider {
    * 전면 실패했다(2026-09-16).
    */
   public String generateRefreshToken(Long userId, Long tenantId) {
-    Date now = new Date();
+    return generateRefreshToken(userId, tenantId, UUID.randomUUID().toString(), Instant.now());
+  }
+
+  /**
+   * jti 와 발급 시각을 정해서 만드는 리프레시 토큰(WD-2055). 같은 입력이면 같은 문자열이라(서명이 HMAC), 갱신 응답을 잃은 브라우저에게 원문을 저장하지
+   * 않고도 같은 후속 토큰을 다시 만들어 줄 수 있다.
+   */
+  public String generateRefreshToken(Long userId, Long tenantId, String jti, Instant issuedAt) {
+    Date issued = Date.from(issuedAt);
     var builder =
         Jwts.builder()
-            .id(UUID.randomUUID().toString())
+            .id(jti)
             .subject(userId.toString())
             .claim("type", "refresh")
-            .issuedAt(now)
-            .expiration(new Date(now.getTime() + refreshExpiration));
+            .issuedAt(issued)
+            .expiration(new Date(issued.getTime() + refreshExpiration));
     if (tenantId != null) {
       builder.claim("tenant", tenantId);
     }

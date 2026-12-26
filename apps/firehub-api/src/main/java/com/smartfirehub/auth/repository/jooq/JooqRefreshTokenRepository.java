@@ -75,6 +75,26 @@ public class JooqRefreshTokenRepository implements RefreshTokenRepository {
   }
 
   @Override
+  public void recordRotation(
+      String tokenHash, String replayKeyHash, LocalDateTime successorIssuedAt) {
+    dsl.update(REFRESH_TOKEN)
+        .set(REFRESH_TOKEN.REPLAY_KEY_HASH, replayKeyHash)
+        .set(REFRESH_TOKEN.SUCCESSOR_ISSUED_AT, successorIssuedAt)
+        .where(REFRESH_TOKEN.TOKEN_HASH.eq(tokenHash))
+        .execute();
+  }
+
+  @Override
+  public Optional<LocalDateTime> findSuccessorIssuedAt(String tokenHash, String replayKeyHash) {
+    return dsl.select(REFRESH_TOKEN.SUCCESSOR_ISSUED_AT)
+        .from(REFRESH_TOKEN)
+        .where(REFRESH_TOKEN.TOKEN_HASH.eq(tokenHash))
+        .and(REFRESH_TOKEN.REVOKED.eq(true))
+        .and(REFRESH_TOKEN.REPLAY_KEY_HASH.eq(replayKeyHash))
+        .fetchOptional(REFRESH_TOKEN.SUCCESSOR_ISSUED_AT);
+  }
+
+  @Override
   public Optional<UUID> findFamilyIdByTokenHash(String tokenHash) {
     return dsl.select(FAMILY_ID)
         .from(REFRESH_TOKEN)

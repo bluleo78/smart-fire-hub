@@ -109,6 +109,18 @@ public class RefreshToken extends TableImpl<RefreshTokenRecord> {
      */
     public final TableField<RefreshTokenRecord, LocalDateTime> REVOKED_AT = createField(DSL.name("revoked_at"), SQLDataType.LOCALDATETIME(6), this, "revoked=true 로 바뀐 시각. NULL 은 유예 판정을 하지 않는다(마이그레이션 이전 행).");
 
+    /**
+     * The column <code>public.refresh_token.replay_key_hash</code>. 회전 때 받은 재전송
+     * 키의 SHA-256 hex. NULL 은 재전송하지 않는다.
+     */
+    public final TableField<RefreshTokenRecord, String> REPLAY_KEY_HASH = createField(DSL.name("replay_key_hash"), SQLDataType.VARCHAR(64), this, "회전 때 받은 재전송 키의 SHA-256 hex. NULL 은 재전송하지 않는다.");
+
+    /**
+     * The column <code>public.refresh_token.successor_issued_at</code>. 회전으로 만든
+     * 후속 토큰의 발급 시각(UTC). 같은 후속 토큰을 다시 만드는 데 쓴다.
+     */
+    public final TableField<RefreshTokenRecord, LocalDateTime> SUCCESSOR_ISSUED_AT = createField(DSL.name("successor_issued_at"), SQLDataType.LOCALDATETIME(6), this, "회전으로 만든 후속 토큰의 발급 시각(UTC). 같은 후속 토큰을 다시 만드는 데 쓴다.");
+
     private RefreshToken(Name alias, Table<RefreshTokenRecord> aliased) {
         this(alias, aliased, (Field<?>[]) null, null);
     }

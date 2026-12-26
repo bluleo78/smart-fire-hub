@@ -106,3 +106,36 @@ test.describe('갱신 401 재확인 회복 (WD-1141)', { tag: '@platform' }, () 
     await expect(page.getByRole('cell', { name: '데이터셋 1', exact: true })).toBeVisible();
   });
 });
+
+test.describe('새로고침 중 새로고침 (WD-2055)', { tag: '@platform' }, () => {
+  test('갱신 응답 전에 다시 새로고침해도 같은 재전송 키를 보내 로그인을 유지한다', async ({ authenticatedPage: page }) => {
+    await setupDatasetMocks(page);
+    await page.goto('/data/datasets');
+    await expect(page.getByRole('heading', { name: '데이터셋 관리' })).toBeVisible();
+
+    // 첫 갱신은 응답하지 않고 붙잡는다(서버는 회전했는데 브라우저가 응답을 잃은 자리). 다음 갱신은 서버처럼
+    // **같은 키일 때만** 픽스처의 정상 응답을 주고, 키가 없거나 다르면 401 로 거절한다.
+    const keys: (string | undefined)[] = [];
+    await page.route(
+      (url) => url.pathname === REFRESH_PATH,
+      async (route) => {
+        const key = route.request().headers()['x-refresh-replay-key'];
+        keys.push(key);
+        if (keys.length === 1) return; // 문서를 떠나면 브라우저가 요청을 버린다
+        if (key && key === keys[0]) return route.fallback();
+        await route.fulfill({ status: 401, contentType: 'application/json', body: '{}' });
+      },
+    );
+
+    await page.reload();
+    // 고정 대기 대신 첫 갱신이 실제로 나간 것을 확인한 뒤 다시 새로고침한다
+    await expect.poll(() => keys.length).toBe(1);
+    await page.reload();
+
+    await expect.poll(() => keys.length).toBe(2);
+    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(keys[1]).toBe(keys[0]);
+    await expect(page.getByRole('cell', { name: '데이터셋 1', exact: true })).toBeVisible();
+    await expect(page).not.toHaveURL(/\/login/);
+  });
+});

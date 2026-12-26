@@ -79,11 +79,13 @@ public class AuthController {
   @AllowedForDeactivatedAccount // 계정 상태는 서비스가 직접 본다(WD-2000).
   public ResponseEntity<TokenResponse> refresh(
       @CookieValue(name = REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
+      // 갱신 응답을 잃은 같은 브라우저를 알아보는 키(WD-2055). 원문은 로그에 남기지 않는다.
+      @RequestHeader(name = "X-Refresh-Replay-Key", required = false) String replayKey,
       HttpServletResponse response) {
     if (refreshToken == null || refreshToken.isBlank()) {
       return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
     }
-    TokenResponse token = authService.refresh(refreshToken);
+    TokenResponse token = authService.refresh(refreshToken, replayKey);
     refreshTokenCookies.set(response, token.refreshToken());
     // 필드를 다시 조립하지 않는다 — 새 필드(mustChangePassword)가 조용히 빠지는 것을 막는다.
     TokenResponse body = token.withoutRefreshToken();

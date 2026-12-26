@@ -218,6 +218,36 @@ abstract class RefreshTokenRepositoryContractTest extends AuthRepositoryContract
         .isEmpty();
   }
 
+  /** WD-2055 — 회전 기록(재전송 키 해시·후속 토큰 발급 시각)은 폐기된 행에서만, 벽시계 그대로 읽힌다. */
+  @Test
+  void recordRotation_roundTrips_onlyWhenRevokedAndRecorded() {
+    repository().save(userId, prefix + "rot", future(), UUID.randomUUID());
+    LocalDateTime issuedAt = LocalDateTime.of(2026, 12, 26, 3, 39, 18);
+    String keyHash = "a".repeat(64);
+
+    repository().recordRotation(prefix + "rot", keyHash, issuedAt);
+    assertThat(repository().findSuccessorIssuedAt(prefix + "rot", keyHash))
+        .as("폐기 전에는 비어 있다")
+        .isEmpty();
+
+    repository().revokeByTokenHash(prefix + "rot");
+    assertThat(repository().findSuccessorIssuedAt(prefix + "rot", keyHash)).contains(issuedAt);
+    assertThat(repository().findSuccessorIssuedAt(prefix + "rot", "b".repeat(64)))
+        .as("다른 키면 비어 있다")
+        .isEmpty();
+  }
+
+  /** WD-2055 — 키 없이 회전했거나 없는 토큰은 재전송 근거가 없다. */
+  @Test
+  void findSuccessorIssuedAt_emptyWhenRevokedWithoutRecord() {
+    String keyHash = "a".repeat(64);
+    repository().save(userId, prefix + "norot", future(), UUID.randomUUID());
+    repository().revokeByTokenHash(prefix + "norot");
+
+    assertThat(repository().findSuccessorIssuedAt(prefix + "norot", keyHash)).isEmpty();
+    assertThat(repository().findSuccessorIssuedAt(prefix + "none", keyHash)).isEmpty();
+  }
+
   @Test
   void deleteExpiredTokens_removesExpired_andOldRevoked_keepsLiveAndRecentRevoked() {
     repository()

@@ -33,6 +33,22 @@
        AND revoked = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlTrue"/>
   </select>
 
+  <!-- 회전 기록(WD-2055) — 갱신 응답을 잃은 브라우저에게 같은 후속 토큰을 다시 줄 근거. -->
+  <update id="updateRotation">
+    UPDATE refresh_token
+       SET replay_key_hash = #{replayKeyHash},
+           successor_issued_at = #{successorIssuedAt}
+     WHERE token_hash = #{tokenHash}
+  </update>
+
+  <select id="selectSuccessorIssuedAt" resultType="java.time.LocalDateTime">
+    SELECT successor_issued_at
+      FROM refresh_token
+     WHERE token_hash = #{tokenHash}
+       AND revoked = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlTrue"/>
+       AND replay_key_hash = #{replayKeyHash}
+  </select>
+
   <select id="selectFamilyId" resultType="java.lang.String">
     SELECT CAST(family_id AS VARCHAR(36)) FROM refresh_token WHERE token_hash = #{tokenHash}
   </select>
