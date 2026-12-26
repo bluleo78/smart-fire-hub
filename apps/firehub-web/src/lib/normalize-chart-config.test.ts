@@ -45,6 +45,15 @@ describe('normalizeChartConfig', () => {
     expect(normalizeChartConfig({ xAxis: 'v', yAxis: [], bins: 12 })).toMatchObject({ bins: 12 });
   });
 
+  it('히트맵 겹친 값 계산은 다섯 값만 남기고 그 밖은 버려 합계로 그리게 한다 (WD-2022)', () => {
+    for (const valueAggregation of ['sum', 'avg', 'max', 'min', 'count']) {
+      expect(normalizeChartConfig({ xAxis: 'r', yAxis: [], valueAggregation })).toMatchObject({ valueAggregation });
+    }
+    for (const valueAggregation of ['median', 'SUM', 1, null]) {
+      expect(normalizeChartConfig({ xAxis: 'r', yAxis: [], valueAggregation })).toEqual({ xAxis: 'r', yAxis: [] });
+    }
+  });
+
   it('config 자체가 객체가 아니면(null·배열) 빈 축 설정을 돌려준다', () => {
     expect(normalizeChartConfig(null)).toEqual({ xAxis: '', yAxis: [] });
     expect(normalizeChartConfig([])).toEqual({ xAxis: '', yAxis: [] });

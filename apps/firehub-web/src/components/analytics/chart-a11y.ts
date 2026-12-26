@@ -1,14 +1,17 @@
 import type { AnalyticsQueryResult, ChartConfig, ChartType } from '../../types/analytics';
-import { CHART_TYPE_LABELS } from '../../types/analytics';
+import { CHART_TYPE_LABELS, HEATMAP_AGGREGATION_LABELS } from '../../types/analytics';
 import { findPresentBoxplotStats, findStatSourceKey, toBoxStats } from './boxplot-stats';
 import {
+  aggregateHeatmap,
   binHistogramValues,
   chartItemName,
   computeGaugeReading,
   formatChartCellValue,
+  getHeatmapAggregation,
   getHistogramBinCount,
   getScatterGroupLabel,
   getScatterUsedY,
+  isHeatmapMappingInvalid,
   isScatterPoint,
   losesDigitsInTable,
   readHistogramValues,
@@ -128,12 +131,15 @@ function overlayExactValues(
  * 원본 행이 아니라 변환한 값을 그리는 차트의 표 — 차트가 실제로 보여 주는 값을 전한다(WCAG 1.1.1 동등한 목적).
  * 변환은 뷰와 같은 함수(chart-derived-data·boxplot-stats)를 써서 표와 그림이 어긋나지 않게 한다.
  * 해당하지 않는 타입이면 null(원본 행 표를 쓴다).
+ * data 는 원문을 덮은 행, rawData 는 덮기 전 행(그림이 계산에 쓰는 값)이다.
  */
 function buildDerivedTable(
   chartType: ChartType,
   config: ChartConfig,
   data: Record<string, unknown>[],
+  rawData: Record<string, unknown>[],
   accessibleName: string,
+  exactValues?: AnalyticsQueryResult['exactValues'],
 ): ChartDataTable | null {
   const cell = formatChartCellValue;
   switch (chartType) {
@@ -169,6 +175,32 @@ function buildDerivedTable(
       const gaugeHeaders = [config.yAxis[0] ?? '값', '최솟값', '최댓값'];
       // 범위가 잘못되면(WD-848) 뷰는 게이지 대신 안내를 보이므로, 값 행은 그대로 두고 캡션 꼬리에 이유를 싣는다
       return toLimitedTable(gaugeHeaders, 1, gaugeRows, accessibleName, invalidRange ? GAUGE_INVALID_TAILS[invalidRange] : '');
+    }
+    case 'HEATMAP': {
+      // 히트맵은 행·열이 같은 데이터를 합친 칸을 그린다 — 칸 하나를 한 행으로 준다(WD-2022)
+      // 매핑이 틀리면 뷰가 안내만 내므로 변환하지 않는다
+      if (isHeatmapMappingInvalid(config)) return null;
+      const rowKey = config.xAxis;
+      const colKey = config.yAxis[0];
+      const valueKey = config.valueColumn as string;
+      const aggregation = getHeatmapAggregation(config);
+      // 계산은 그림과 같게 덮기 전 값으로 하고, 행·열은 그림과 같게 원문으로 가른다
+      const grid = aggregateHeatmap(rawData, config, exactValues);
+      const headers = [rowKey, colKey, aggregation === 'count' ? `${valueKey} (개수)` : valueKey];
+      if (grid.overflow) return toLimitedTable(headers, 0, [], accessibleName, '값 합계가 너무 큼');
+      const rows = grid.cells.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((c) => {
+        // 이름은 그림의 눈금과 같은 글자, 합치지 않은 값은 그 행의 원문(WD-1972), 합친 값·개수는 그림과 같은 계산값. 값이 모두 빈 칸은 빈 글자
+        // 합친 값은 이미 다듬은 값이라 다시 다듬지 않는다 — 큰 소수의 끝자리가 그림과 달라진다
+        let value = c.value === null ? '' : String(c.value);
+        if (aggregation !== 'count' && c.count === 1) value = cell(data[c.sourceIndex][valueKey]);
+        return [grid.names.get(c.rowId) ?? '', grid.names.get(c.colId) ?? '', value];
+      });
+      let captionTail = '';
+      if (aggregation === 'count') captionTail = '칸마다 데이터 개수';
+      else if (grid.overlapCount > 0) {
+        captionTail = `겹친 칸 ${grid.overlapCount.toLocaleString('ko-KR')}개는 ${HEATMAP_AGGREGATION_LABELS[aggregation]}`;
+      }
+      return toLimitedTable(headers, grid.cells.length, rows, accessibleName, captionTail);
     }
     case 'BOXPLOT': {
       // 박스 플롯은 X 카테고리별 통계(min·q1·median·q3·max)를 그린다 — 결과에 있는 통계 항목을 뷰가 읽는 값으로 준다
@@ -254,10 +286,10 @@ function buildDerivedTable(
 /**
  * 차트 값 대체 표 데이터를 만든다(WD-826).
  *
- * 히스토그램·폭포·게이지·박스 플롯·파이·산점도는 차트가 그리는 변환 값(구간 빈도·누적·값과 범위·통계)으로 표를 만든다.
+ * 히스토그램·폭포·게이지·박스 플롯·파이·산점도·히트맵은 차트가 그리는 변환 값(구간 빈도·누적·값과 범위·통계·겹친 칸 계산)으로 표를 만든다.
  * 그 외 타입의 열은 차트가 실제로 읽는 컬럼(getChartUsedColumns)이고, 설정이 비어 있으면(자동 추론 차트·TABLE) 결과 컬럼 전체를 쓴다.
  * 시리즈 4종(막대·꺾은선·영역·레이더)은 숫자가 아닌 Y 를 뷰와 같은 판정(splitSeriesY)으로 머리글에서 빼고 캡션에 이유를 적는다(WD-1531).
- * exactValues(WD-1972)가 있으면 브라우저 double 로 깎이는 칸을 서버 원문으로 싣는다 — 표만 바꾸고 그림의 값은 그대로다.
+ * exactValues(WD-1972)가 있으면 브라우저 double 로 깎이는 칸을 서버 원문으로 싣는다 — 그림의 값은 그대로이고, 히트맵만 표와 그림이 함께 원문으로 행·열 이름을 가른다(WD-2022).
  * 행은 CHART_SR_TABLE_ROW_LIMIT 까지만 싣고, 잘렸으면 캡션에 전체 행 수를 밝혀 정보가 빠졌음을 알린다.
  */
 export function buildChartDataTable(
@@ -269,7 +301,7 @@ export function buildChartDataTable(
   exactValues?: AnalyticsQueryResult['exactValues'],
 ): ChartDataTable {
   const tableData = overlayExactValues(data, exactValues);
-  const derived = buildDerivedTable(chartType, config, tableData, accessibleName);
+  const derived = buildDerivedTable(chartType, config, tableData, data, accessibleName, exactValues);
   if (derived) return derived;
   const used = getChartUsedColumns(chartType, config);
   let headers = used.length > 0 ? used : columns;
@@ -288,12 +320,11 @@ export function buildChartDataTable(
     }
   }
   // 그림이 빈 이름을 「(비어 있음)」 으로 보이므로 표의 이름 칸도 같은 글자로 싣는다(WD-1981). 값 칸은 그대로다 —
-  // X·Y 가 같은 컬럼이면 칸이 하나뿐이라 축 눈금과 같은 글자를 싣는다. 히트맵은 열(yAxis[0])도 이름이다.
-  const nameColumns = [config.xAxis, ...(chartType === 'HEATMAP' ? config.yAxis.slice(0, 1) : [])];
+  // X·Y 가 같은 컬럼이면 칸이 하나뿐이라 축 눈금과 같은 글자를 싣는다.
   // 원본 표는 실을 행만 문자열로 바꾼다(수천 행 결과에서 버릴 행까지 바꾸지 않게)
   const rows = tableData
     .slice(0, CHART_SR_TABLE_ROW_LIMIT)
-    .map((row) => headers.map((h) => (nameColumns.includes(h) ? chartItemName(row, h) : formatChartCellValue(row[h]))));
+    .map((row) => headers.map((h) => (h === config.xAxis ? chartItemName(row, h) : formatChartCellValue(row[h]))));
   return toLimitedTable(headers, tableData.length, rows, accessibleName, captionTail);
 }
 

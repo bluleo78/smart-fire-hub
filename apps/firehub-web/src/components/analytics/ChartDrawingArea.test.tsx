@@ -5,10 +5,11 @@
  * 숫자 아닌 값 안내)은 화면에 보이는 정보라 figure 안에서 스크린리더에 그대로 노출돼야 하고,
  * 숨긴 그림 안에는 Tab 으로 닿는 요소가 없어야 한다(WCAG 4.1.2, axe aria-hidden-focus).
  */
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import type { HeatmapAggregation } from '../../types/analytics';
 import { ChartAccessibleFigure } from './ChartAccessibleFigure';
 import { ChartDrawingArea } from './ChartDrawingArea';
 import { ChartRenderer } from './ChartRenderer';
@@ -26,6 +27,14 @@ function expectNoticeOnly(noticeText: string) {
   expect(figure).toHaveAttribute('role', 'presentation');
   expect(figure).toHaveTextContent(noticeText);
 }
+
+/** 히트맵(열 「월」)의 nivo 칸 — data-testid 는 cell.<행 키>.<열 키>, 키는 원본 값의 JSON 글자다 */
+const cellOf = (city: string) => screen.getByTestId(`cell.${JSON.stringify(city)}."월"`);
+const fillOf = (city: string) => cellOf(city).querySelector('rect')!.getAttribute('fill');
+const tooltipOf = (city: string) => {
+  fireEvent.mouseEnter(cellOf(city));
+  return screen.getByTestId('heatmap-tooltip').textContent;
+};
 
 beforeAll(() => {
   // recharts ResponsiveContainer·커스텀 뷰가 마운트되도록 빈 구현이 필요하다 — jsdom 에는 없어 대역을 두고, 이미 있는 환경(happy-dom 은 빈 구현을 갖는다)은 그대로 쓴다
@@ -334,13 +343,6 @@ describe('히트맵 — 빈 값은 0 이 아니라 빈 칸 (WD-2021)', () => {
         columns={['city', 'day', 'v']}
       />,
     );
-  /** nivo 칸 — data-testid 는 cell.<행 키>.<열 키>, 키는 원본 값의 JSON 글자다 */
-  const cellOf = (city: string) => screen.getByTestId(`cell.${JSON.stringify(city)}."월"`);
-  const fillOf = (city: string) => cellOf(city).querySelector('rect')!.getAttribute('fill');
-  const tooltipOf = (city: string) => {
-    fireEvent.mouseEnter(cellOf(city));
-    return screen.getByTestId('heatmap-tooltip').textContent;
-  };
   const expectNoNaN = () => expect(screen.getByTestId('chart-figure').innerHTML).not.toContain('NaN');
 
   it.each([
@@ -383,8 +385,8 @@ describe('히트맵 — 빈 값은 0 이 아니라 빈 칸 (WD-2021)', () => {
     { name: '뒤의 행이 NULL', values: [5, null], shown: '5' },
     { name: '앞의 행이 NULL', values: [null, 5], shown: '5' },
     { name: '실제 0 뒤의 행이 공백', values: [0, ' '], shown: '0' },
-    { name: '값끼리 겹치고 끝이 NULL', values: [5, 7, null], shown: '7' },
-  ])('같은 칸에 행이 여럿이면 빈 값은 앞의 값을 가리지 않고, 값은 마지막 행이 이긴다 — $name', ({ values, shown }) => {
+    { name: '값끼리 겹치고 끝이 NULL', values: [5, 7, null], shown: '12' },
+  ])('같은 칸에 행이 여럿이면 빈 값은 앞의 값을 가리지 않고, 값끼리는 합친다 — $name', ({ values, shown }) => {
     renderHeatmap(values.map((v) => ({ city: '서울', day: '월', v })));
     expect(cellOf('서울').textContent).toBe(shown);
     expect(fillOf('서울')).not.toBe('transparent');
@@ -400,6 +402,141 @@ describe('히트맵 — 빈 값은 0 이 아니라 빈 칸 (WD-2021)', () => {
     // 렌더러가 figure 없이 안내만 낸다
     expect(screen.queryByTestId('chart-figure')).toBeNull();
     expect(document.querySelector('svg')).toBeNull();
+  });
+});
+
+/**
+ * 행·열이 같은 데이터는 고른 계산으로 합쳐 보이고, 합쳤다는 것을 안내·툴팁으로 알린다 (WD-2022)
+ */
+describe('히트맵 — 겹친 칸 계산 (WD-2022)', () => {
+  let restoreSize: () => void;
+  beforeEach(() => {
+    restoreSize = mockElementSize(400, 300);
+  });
+  afterEach(() => {
+    restoreSize();
+  });
+
+  /** (서울,월) 두 건과 (부산,월) 한 건 — 부산 값을 바꾸면 계산에 따라 색 순서가 뒤집힌다 */
+  const rows = (busan = 5) => [
+    { city: '서울', day: '월', v: 7 },
+    { city: '서울', day: '월', v: 13 },
+    { city: '부산', day: '월', v: busan },
+  ];
+  const heatmap = (
+    data: Record<string, unknown>[],
+    valueAggregation?: HeatmapAggregation,
+    view: 'chart' | 'table' = 'chart',
+  ) => (
+    <ChartRenderer
+      view={view}
+      chartType="HEATMAP"
+      config={{ xAxis: 'city', yAxis: ['day'], valueColumn: 'v', valueAggregation }}
+      data={data}
+      columns={['city', 'day', 'v']}
+    />
+  );
+  const noticeText = () => screen.queryByTestId('heatmap-aggregation-notice')?.textContent ?? null;
+
+  it.each([
+    { agg: undefined, shown: '20', tip: '20 (2건 합계)', other: '5', name: '합계로' },
+    { agg: 'avg', shown: '10', tip: '10 (2건 평균)', other: '5', name: '평균으로' },
+    { agg: 'max', shown: '13', tip: '13 (2건 최댓값)', other: '5', name: '최댓값으로' },
+    { agg: 'min', shown: '7', tip: '7 (2건 최솟값)', other: '5', name: '최솟값으로' },
+  ] as const)('$name — 칸·툴팁·안내', ({ agg, shown, tip, other, name }) => {
+    render(heatmap(rows(), agg));
+    expect(cellOf('서울').textContent).toBe(shown);
+    expect(cellOf('부산').textContent).toBe(other);
+    expect(tooltipOf('서울')).toBe(`서울 - 월: ${tip}`);
+    // 겹치지 않은 칸의 툴팁은 지금과 같다
+    expect(tooltipOf('부산')).toBe('부산 - 월: 5');
+    expect(noticeText()).toBe(`행·열이 같은 데이터가 여러 건인 칸 1개는 ${name} 표시됩니다.`);
+    // 안내는 숨긴 그림 영역 밖이라 보조기술도 읽는다
+    const notice = screen.getByTestId('heatmap-aggregation-notice');
+    expect(screen.getByTestId('chart-figure')).toContainElement(notice);
+    expect(notice.closest('[aria-hidden="true"]')).toBeNull();
+  });
+
+  it('개수 — 칸·툴팁이 건수이고 안내는 겹친 칸이 없어도 있다', () => {
+    const { rerender } = render(heatmap(rows(), 'count'));
+    expect(cellOf('서울').textContent).toBe('2');
+    expect(cellOf('부산').textContent).toBe('1');
+    expect(tooltipOf('서울')).toBe('서울 - 월: 2건');
+    expect(tooltipOf('부산')).toBe('부산 - 월: 1건');
+    expect(noticeText()).toBe('칸마다 데이터 개수가 표시됩니다.');
+    rerender(heatmap([{ city: '서울', day: '월', v: 7 }], 'count'));
+    expect(noticeText()).toBe('칸마다 데이터 개수가 표시됩니다.');
+  });
+
+  it('개수에서도 값이 빈 칸은 (비어 있음)이다', () => {
+    render(heatmap([{ city: '서울', day: '월', v: 7 }, { city: '부산', day: '월', v: null }], 'count'));
+    expect(cellOf('부산').textContent).toBe('');
+    expect(tooltipOf('부산')).toBe('부산 - 월: (비어 있음)');
+  });
+
+  it('겹친 칸이 없으면 안내가 없다', () => {
+    render(heatmap([{ city: '서울', day: '월', v: 7 }]));
+    expect(cellOf('서울').textContent).toBe('7');
+    expect(noticeText()).toBeNull();
+  });
+
+  it('계산을 바꾸면 칸 글자·색·안내·툴팁이 함께 바뀐다', async () => {
+    const { rerender } = render(heatmap(rows(15), 'sum'));
+    const before = [fillOf('서울'), fillOf('부산')];
+    expect(cellOf('서울').textContent).toBe('20');
+    rerender(heatmap(rows(15), 'avg'));
+    expect(cellOf('서울').textContent).toBe('10');
+    // 색은 react-spring 이 다음 프레임에 반영한다(animate={false} 여도)
+    await waitFor(() => {
+      expect(fillOf('서울')).not.toBe(before[0]);
+      expect(fillOf('부산')).not.toBe(before[1]);
+    });
+    expect(noticeText()).toBe('행·열이 같은 데이터가 여러 건인 칸 1개는 평균으로 표시됩니다.');
+    expect(tooltipOf('서울')).toBe('서울 - 월: 10 (2건 평균)');
+  });
+
+  it('합이 무한대로 넘치면 그림·표 없이 안내만 보인다', () => {
+    render(heatmap([{ city: '서울', day: '월', v: 1e308 }, { city: '서울', day: '월', v: 1e308 }]));
+    expect(screen.getByTestId('heatmap-overflow-notice')).toHaveTextContent('값의 합계가 너무 커서 히트맵으로 그릴 수 없습니다.');
+    expectNoticeOnly('값의 합계가 너무 커서 히트맵으로 그릴 수 없습니다.');
+    expect(screen.getByTestId('chart-figure').querySelector('svg')).toBeNull();
+    expect(noticeText()).toBeNull();
+  });
+
+  it.each([
+    { view: 'chart' as const },
+    { view: 'table' as const },
+  ])('브라우저에서 같은 숫자가 된 다른 큰 정수 ID 는 따로 보인다 — $view', ({ view }) => {
+    const ids = ['9007199254740992', '9007199254740993'];
+    render(
+      <ChartRenderer
+        view={view}
+        chartType="HEATMAP"
+        config={{ xAxis: 'id', yAxis: ['day'], valueColumn: 'v' }}
+        data={ids.map((id, i) => ({ id: Number(id), day: '월', v: i + 1 }))}
+        columns={['id', 'day', 'v']}
+        exactValues={{ 0: { id: ids[0] }, 1: { id: ids[1] } }}
+      />,
+    );
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('row').slice(1).map((tr) => tr.textContent)).toEqual([
+      `${ids[0]}월1`,
+      `${ids[1]}월2`,
+    ]);
+    expect(table).not.toHaveAccessibleName(/겹친 칸/);
+    expect(noticeText()).toBeNull();
+    const figure = screen.getByTestId('chart-figure');
+    const labels = Array.from(figure.querySelectorAll('svg text'), (t) => t.textContent);
+    ids.forEach((id, i) => {
+      expect(labels).toContain(id);
+      expect(screen.getByTestId(`cell.${id}."월"`).textContent).toBe(String(i + 1));
+    });
+  });
+
+  it('표로 보기에서는 안내 대신 표 캡션이 알린다', () => {
+    render(heatmap(rows(), 'sum', 'table'));
+    expect(noticeText()).toBeNull();
+    expect(screen.getByRole('table')).toHaveAccessibleName(/겹친 칸 1개는 합계/);
   });
 });
 

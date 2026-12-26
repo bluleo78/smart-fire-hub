@@ -107,6 +107,31 @@ class ChartConfigValidationTest extends IntegrationTestBase {
     assertThat(create("HISTOGRAM", Map.of("xAxis", "v", "bins", 1000.0)).id()).isNotNull();
   }
 
+  /** 히트맵 겹친 값 계산은 정해진 다섯 값만 받는다 — 생성·수정 모두(WD-2022). */
+  @Test
+  void valueAggregation_onlyFiveValuesAccepted() {
+    String message = "차트 설정 valueAggregation 은(는) sum, avg, max, min, count 중 하나여야 합니다.";
+    for (Object bad : List.of("median", "SUM", 1)) {
+      assertThatThrownBy(() -> create("HEATMAP", Map.of("valueAggregation", bad)))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage(message);
+    }
+    for (String good : List.of("sum", "avg", "max", "min", "count")) {
+      assertThat(create("HEATMAP", Map.of("valueAggregation", good)).config())
+          .containsEntry("valueAggregation", good);
+    }
+    // 키가 없으면 화면이 합계로 그리므로 그대로 저장한다
+    Long id = create("HEATMAP", Map.of("xAxis", "r")).id();
+    assertThatThrownBy(
+            () ->
+                chartService.update(
+                    id,
+                    new UpdateChartRequest(
+                        null, null, null, Map.of("valueAggregation", "median"), null),
+                    ownerUserId))
+        .hasMessage(message);
+  }
+
   @Test
   void create_unknownChartType_rejectedWithAllowedList() {
     assertThatThrownBy(() -> create("FOO", Map.of()))

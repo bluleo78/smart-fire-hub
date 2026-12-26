@@ -229,6 +229,59 @@ describe('히트맵 행/열/값 매핑 — ChartBuilderPage (#664)', () => {
       config: { xAxis: 'day_of_week', yAxis: ['hour_slot'], valueColumn: 'traffic' },
     });
   });
+
+  // 월·09시 칸에 7과 13 두 건이 겹치는 결과 — 「겹친 값 계산」 선택 시험이 함께 쓴다(WD-2022)
+  const overlapResult = result(['day_of_week', 'hour_slot', 'traffic'], [
+    { day_of_week: '월', hour_slot: '09시', traffic: 7 },
+    { day_of_week: '월', hour_slot: '09시', traffic: 13 },
+    { day_of_week: '화', hour_slot: '12시', traffic: 5 },
+  ]);
+  const aggregationSelect = () => screen.getByRole('combobox', { name: '겹친 값 계산' });
+
+  it('겹친 값 계산은 합계가 기본이고, 평균을 고르면 안내와 저장 payload 가 바뀐다 (WD-2022)', async () => {
+    const created = createChart({ id: 102, name: '평균 히트맵', chartType: 'HEATMAP', config: { xAxis: 'day_of_week', yAxis: ['hour_slot'], valueColumn: 'traffic', valueAggregation: 'avg' } });
+    const create = captureRequests('POST', '/analytics/charts', () => created);
+    const { user } = renderBuilder('/analytics/charts/new', [create.handler, chartDetail(created)], { result: overlapResult });
+    await pickAndRun(user);
+    await user.click(typeButton('히트맵'));
+    // 겹친 결과는 표가 추천되므로 히트맵으로 바꾸면 표의 축이 남는다 — 열·값은 직접 고른다
+    await chooseOption(user, screen.getByRole('combobox', { name: '열 (카테고리)' }), 'hour_slot');
+    await chooseOption(user, screen.getByRole('combobox', { name: '값 (색상 기준)' }), 'traffic');
+
+    expect(aggregationSelect()).toHaveTextContent('합계');
+    await user.click(aggregationSelect());
+    const options = await screen.findAllByRole('option');
+    expect(options.map((o) => o.textContent)).toEqual(['합계', '평균', '최댓값', '최솟값', '개수']);
+    await user.click(screen.getByRole('option', { name: '평균' }));
+
+    expect(aggregationSelect()).toHaveTextContent('평균');
+    expect(await screen.findByTestId('heatmap-aggregation-notice')).toHaveTextContent(
+      '행·열이 같은 데이터가 여러 건인 칸 1개는 평균으로 표시됩니다.',
+    );
+
+    await saveNew(user, '평균 히트맵');
+    await waitFor(() => expect(create.calls).toHaveLength(1));
+    expect(create.calls[0].body).toMatchObject({ chartType: 'HEATMAP', config: { valueAggregation: 'avg' } });
+  });
+
+  it.each([
+    ['valueAggregation 이 avg', { valueAggregation: 'avg' }, '평균'],
+    ['키가 없음', {}, '합계'],
+    ['알 수 없는 median', { valueAggregation: 'median' }, '합계'],
+  ])('저장 차트를 열 때 %s — 겹친 값 계산 선택 (WD-2022)', async (_, extra, expected) => {
+    const { user } = renderBuilder('/analytics/charts/1', [], {
+      chart: createChart({
+        id: 1,
+        name: '저장 히트맵',
+        chartType: 'HEATMAP',
+        config: { xAxis: 'day_of_week', yAxis: ['hour_slot'], valueColumn: 'traffic', ...(extra as object) },
+      }),
+      result: overlapResult,
+    });
+    await user.click(await screen.findByRole('button', { name: '쿼리 실행' }));
+    await screen.findAllByText(/행 로드됨/);
+    expect(aggregationSelect()).toHaveTextContent(expected);
+  });
 });
 
 // ───────────────────────── 자동 추천 축 후보 (WD-1955) ─────────────────────────

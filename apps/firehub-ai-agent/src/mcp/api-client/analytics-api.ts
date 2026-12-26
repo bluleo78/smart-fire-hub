@@ -83,6 +83,9 @@ export type ChartType =
   | 'HISTOGRAM' | 'BOXPLOT' | 'HEATMAP' | 'TREEMAP' | 'FUNNEL'
   | 'RADAR' | 'WATERFALL' | 'GAUGE' | 'CANDLESTICK';
 
+// 히트맵 겹친 값 계산 방법(WD-2022) — API 서버 검사(ChartConfigValidator)·웹과 같은 다섯 값을 유지해야 한다. 도구 입력(analytics-tools)도 이것을 쓴다.
+export const HEATMAP_AGGREGATION_VALUES = ['sum', 'avg', 'max', 'min', 'count'] as const;
+
 export interface ChartConfig {
   xAxis: string;
   yAxis: string[];
@@ -92,6 +95,7 @@ export interface ChartConfig {
   // 신규 차트 타입용 선택 필드
   bins?: number;           // HISTOGRAM: 구간 수
   valueColumn?: string;    // HEATMAP: 셀 색상 기준 컬럼
+  valueAggregation?: (typeof HEATMAP_AGGREGATION_VALUES)[number]; // HEATMAP: 행·열이 겹친 값의 계산(생략 시 sum)
   min?: number;            // GAUGE: 최솟값
   max?: number;            // GAUGE: 최댓값
   target?: number;         // GAUGE: 목표값

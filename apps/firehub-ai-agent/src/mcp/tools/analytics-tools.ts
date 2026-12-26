@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { DEFAULT_DB_DIALECT, type DbDialect } from '../../agent/db-dialect.js';
 import { canvasSchema, descriptionParam, QUOTED_NUMBER_NOTE } from './shared-schemas.js';
 import type { FireHubApiClient } from '../api-client.js';
+import { type ChartConfig, HEATMAP_AGGREGATION_VALUES } from '../api-client/analytics-api.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
 
 // 17종 차트 타입 상수 — z.enum 세 곳에서 공유하여 중복 방지
@@ -10,6 +11,12 @@ const CHART_TYPE_VALUES = [
   'HISTOGRAM', 'BOXPLOT', 'HEATMAP', 'TREEMAP', 'FUNNEL', 'RADAR', 'WATERFALL', 'GAUGE', 'CANDLESTICK',
 ] as const;
 type ChartTypeValue = typeof CHART_TYPE_VALUES[number];
+
+// create_chart·show_chart 가 함께 쓰는 히트맵 겹친 값 계산 입력(WD-2022) — 채팅에 그린 차트와 저장한 차트의 계산이 같아야 한다.
+const valueAggregationParam = z
+  .enum(HEATMAP_AGGREGATION_VALUES)
+  .optional()
+  .describe('HEATMAP: 행·열이 같은 데이터가 여러 건일 때 계산 방법 (기본 sum. 온도·비율처럼 더하면 안 되는 값은 avg)');
 
 // execute_analytics_query 응답 크기 가드 (이슈 #251)
 // Claude Agent SDK는 single tool_result에 토큰 한도(약 25K tokens)가 있어 큰 결과는 자동 truncate.
@@ -280,6 +287,7 @@ export function registerAnalyticsTools(
           // 신규 차트 타입용 선택 필드
           bins: z.number().optional().describe('HISTOGRAM: 구간 수 (기본 20)'),
           valueColumn: z.string().optional().describe('HEATMAP: 셀 색상 기준 컬럼명'),
+          valueAggregation: valueAggregationParam,
           min: z.number().optional().describe('GAUGE: 최솟값'),
           max: z.number().optional().describe('GAUGE: 최댓값'),
           target: z.number().optional().describe('GAUGE: 목표값'),
@@ -296,7 +304,7 @@ export function registerAnalyticsTools(
         savedQueryId: number;
         chartType: ChartTypeValue;
         config: { xAxis: string; yAxis: string[]; groupBy?: string; stacked?: boolean; spatialColumn?: string;
-          bins?: number; valueColumn?: string; min?: number; max?: number; target?: number;
+          bins?: number; valueColumn?: string; valueAggregation?: ChartConfig['valueAggregation']; min?: number; max?: number; target?: number;
           open?: string; high?: string; low?: string; close?: string };
         description?: string;
         isShared?: boolean;
@@ -418,6 +426,7 @@ export function registerAnalyticsTools(
           // 신규 차트 타입용 선택 필드
           bins: z.number().optional().describe('HISTOGRAM: 구간 수 (기본 20)'),
           valueColumn: z.string().optional().describe('HEATMAP: 셀 색상 기준 컬럼명'),
+          valueAggregation: valueAggregationParam,
           min: z.number().optional().describe('GAUGE: 최솟값'),
           max: z.number().optional().describe('GAUGE: 최댓값'),
           target: z.number().optional().describe('GAUGE: 목표값'),
@@ -435,7 +444,7 @@ export function registerAnalyticsTools(
         title?: string;
         chartType: string;
         config: { xAxis: string; yAxis: string[]; groupBy?: string; stacked?: boolean; spatialColumn?: string;
-          bins?: number; valueColumn?: string; min?: number; max?: number; target?: number;
+          bins?: number; valueColumn?: string; valueAggregation?: ChartConfig['valueAggregation']; min?: number; max?: number; target?: number;
           open?: string; high?: string; low?: string; close?: string };
         columns: string[];
         rows: Record<string, unknown>[];

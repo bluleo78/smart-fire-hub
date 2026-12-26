@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
+import { HEATMAP_AGGREGATION_LABELS, HEATMAP_AGGREGATIONS, type HeatmapAggregation } from '../../types/analytics';
 import { toBoxStats } from './boxplot-stats';
 import {
+  aggregateHeatmap,
   axisNameFormatter,
   chartItemName,
   computeGaugeReading,
+  getHeatmapAggregation,
   getScatterUsedY,
   groupSmallPieSlices,
   hasNoValueToDraw,
@@ -674,5 +677,155 @@ describe('sortRowsByDate (WD-2032)', () => {
     const inOrder = [rows[1], rows[0]];
     expect(sortRowsByDate(inOrder, 'd', exact)).toEqual({ rows: inOrder, exactValues: exact });
     expect(sortRowsByDate(inOrder, 'd', exact).exactValues).toBe(exact);
+  });
+});
+
+// WD-2022: 행·열이 같은 데이터를 고른 계산으로 합친다 — 그림과 대체 표가 함께 쓰는 함수다.
+describe('aggregateHeatmap — 2^53 밖 큰 정수 이름 (WD-2022)', () => {
+  const config = { xAxis: 'r', yAxis: ['c'], valueColumn: 'v' };
+  // 서버에서 다른 두 ID 는 브라우저에 같은 숫자로 도착한다 — 원문만 서로 다르다
+  const data = [
+    { r: Number('9007199254740992'), c: '월', v: 1 },
+    { r: Number('9007199254740993'), c: '월', v: 2 },
+  ];
+
+  it('원문이 다르면 다른 행이고 이름은 원문이다', () => {
+    const g = aggregateHeatmap(data, config, { 0: { r: '9007199254740992' }, 1: { r: '9007199254740993' } });
+    expect(g.cells.map((c) => c.value)).toEqual([1, 2]);
+    expect(g.overlapCount).toBe(0);
+    expect(g.cells.map((c) => g.names.get(c.rowId))).toEqual(['9007199254740992', '9007199254740993']);
+  });
+
+  it('원문이 같으면 합친다(열도 같은 규칙)', () => {
+    const swapped = data.map(({ r, c, v }) => ({ r: c, c: r, v }));
+    const g = aggregateHeatmap(swapped, config, { 0: { c: '9007199254740993' }, 1: { c: '9007199254740993' } });
+    expect(g.cells.map((c) => c.value)).toEqual([3]);
+    expect(g.overlapCount).toBe(1);
+  });
+
+  it('배열 칸은 잘린 이름이 같아도 원문 전체로 나누고 이름은 지금처럼 자른다', () => {
+    const long = Array.from({ length: 40 }, () => 1);
+    const rows = [
+      { r: [...long, 2], c: '월', v: 1 },
+      { r: [...long, 2], c: '월', v: 2 },
+    ];
+    const g = aggregateHeatmap(rows, config, {
+      0: { r: JSON.stringify([...long, 2]) },
+      1: { r: JSON.stringify([...long, 3]) },
+    });
+    expect(g.cells).toHaveLength(2);
+    expect(g.names.get(g.cells[0].rowId)).toBe(chartItemName(rows[0], 'r'));
+  });
+});
+
+describe('aggregateHeatmap — 겹친 칸 계산 (WD-2022)', () => {
+  const config = (agg?: HeatmapAggregation) => ({ xAxis: 'r', yAxis: ['c'], valueColumn: 'v', valueAggregation: agg });
+  // 모든 값이 (서울, 월) 한 칸에 겹치는 데이터
+  const grid = (values: unknown[], agg?: HeatmapAggregation) =>
+    aggregateHeatmap(values.map((v) => ({ r: '서울', c: '월', v })), config(agg));
+  const value = (values: unknown[], agg?: HeatmapAggregation) => grid(values, agg).cells[0].value;
+
+  it('계산 종류와 이름, 설정이 없으면 합계', () => {
+    expect(HEATMAP_AGGREGATIONS.map((a) => HEATMAP_AGGREGATION_LABELS[a])).toEqual(['합계', '평균', '최댓값', '최솟값', '개수']);
+    expect(getHeatmapAggregation(config())).toBe('sum');
+    expect(getHeatmapAggregation(config('max'))).toBe('max');
+  });
+
+  it.each([
+    [undefined, 20],
+    ['sum', 20],
+    ['avg', 10],
+    ['max', 13],
+    ['min', 7],
+    ['count', 2],
+  ] as const)('7과 13 — %s → %s', (agg, expected) => {
+    const g = grid([7, 13], agg);
+    expect(g.cells).toEqual([{ rowId: '"서울"', colId: '"월"', value: expected, count: 2, sourceIndex: 0 }]);
+    expect(g.overlapCount).toBe(1);
+    expect(g.overflow).toBe(false);
+  });
+
+  it('빈 값은 계산·개수에 넣지 않는다', () => {
+    const values = [7, null, '', '  '];
+    expect(value(values, 'avg')).toBe(7);
+    expect(value(values, 'count')).toBe(1);
+    expect(value(values, 'sum')).toBe(7);
+    expect(grid(values).cells[0]).toMatchObject({ count: 1, sourceIndex: 0 });
+    expect(grid(values).overlapCount).toBe(0);
+  });
+
+  it('원문을 찾는 행은 빈 값이 아닌 첫 행이다', () => {
+    expect(grid([null, 7]).cells[0].sourceIndex).toBe(1);
+    expect(grid([null, 7, 8]).cells[0].sourceIndex).toBe(1);
+  });
+
+  it.each(HEATMAP_AGGREGATIONS)('값이 모두 빈 칸은 %s 에서도 빈 칸(null)', (agg) => {
+    const g = grid([null, ''], agg);
+    expect(g.cells[0]).toMatchObject({ value: null, count: 0, sourceIndex: 0 });
+    expect(g.overlapCount).toBe(0);
+    expect(g.overflow).toBe(false);
+  });
+
+  it('합이 0 이면 -0 이 아니라 0 이다', () => {
+    // 0.3 - 0.1 - 0.2 는 이진 오차로 아주 작은 음수가 되어 반올림하면 -0 이 된다
+    expect(Object.is(value([0.3, -0.1, -0.2], 'sum'), 0)).toBe(true);
+  });
+
+  it('0 은 값이다', () => {
+    expect(grid([0, 10], 'avg').cells[0]).toMatchObject({ value: 5, count: 2 });
+  });
+
+  it.each([
+    [[0.1, 0.2], 'sum', 0.3],
+    [['0.10', '0.2'], 'sum', 0.3],
+    [[1, 2, 2], 'avg', 1.67],
+    [[1e-7, 2e-7], 'sum', 3e-7],
+    [[0.25, -0.5], 'avg', -0.125],
+    [[1, 1, 1.01, 1.01], 'avg', 1.005],
+    [['10.500000', '10.000000', '10.000000'], 'avg', 10.167],
+    [[9007199254740991, 0], 'sum', 9007199254740991],
+    [[-1, 1], 'sum', 0],
+    // 정수부가 길어도 겹친 값에 있던 소수 자리는 남는다(유효숫자 15자리로 먼저 다듬으면 …4.6 이 된다)
+    [[12345678901234.56, 0.01], 'sum', 12345678901234.57],
+  ] as const)('소수 자리: %j %s → %s', (values, agg, expected) => {
+    expect(value([...values], agg)).toBe(expected);
+  });
+
+  it('반올림 경계는 0 에서 먼 쪽으로 반올림한다', () => {
+    // 199건 1 과 1건 2 → 1.005 → 정수라 소수 두 자리
+    const values = [...Array<number>(199).fill(1), 2];
+    expect(value(values, 'avg')).toBe(1.01);
+    expect(value(values.map((v) => -v), 'avg')).toBe(-1.01);
+  });
+
+  it('겹치지 않은 칸은 받은 값 그대로', () => {
+    expect(value([0.123456789], 'sum')).toBe(0.123456789);
+    expect(value([0.123456789], 'avg')).toBe(0.123456789);
+  });
+
+  it('합이 넘치면 overflow, 평균은 넘치지 않는다', () => {
+    expect(grid([1e308, 1e308], 'sum').overflow).toBe(true);
+    const avg = grid([1e308, 1e308], 'avg');
+    expect(avg.cells[0].value).toBe(1e308);
+    expect(avg.overflow).toBe(false);
+  });
+
+  it('행·열은 원본 값으로 묶는다 — null·빈 문자열·공백은 서로 다른 칸, 이름은 (비어 있음) (WD-1981)', () => {
+    const g = aggregateHeatmap(
+      [null, '', ' '].map((r) => ({ r, c: '월', v: 1 })),
+      config(),
+    );
+    expect(g.cells).toHaveLength(3);
+    expect(g.cells.map((c) => g.names.get(c.rowId))).toEqual(['(비어 있음)', '(비어 있음)', '(비어 있음)']);
+    expect(g.names.get(g.cells[0].colId)).toBe('월');
+  });
+
+  it('칸은 처음 나온 행 순서다', () => {
+    const g = aggregateHeatmap(
+      ['서울', '부산', '서울'].map((r) => ({ r, c: '월', v: 1 })),
+      config(),
+    );
+    expect(g.cells.map((c) => c.rowId)).toEqual(['"서울"', '"부산"']);
+    expect(g.cells.map((c) => c.value)).toEqual([2, 1]);
   });
 });

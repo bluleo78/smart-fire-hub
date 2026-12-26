@@ -66,6 +66,10 @@ final class ChartConfigValidator {
   /** 히스토그램 구간 수 상한 — 웹 정규화(MAX_HISTOGRAM_BINS)와 같은 값 */
   static final int MAX_BINS = 1000;
 
+  /** 히트맵 겹친 값 계산 — 웹 HEATMAP_AGGREGATIONS 와 같은 목록, 순서는 안내 문구에 그대로 쓴다(WD-2022). */
+  private static final List<String> VALUE_AGGREGATIONS =
+      List.of("sum", "avg", "max", "min", "count");
+
   private ChartConfigValidator() {}
 
   /** 차트 종류가 허용 목록에 있는지 본다 — 없으면 허용 목록과 함께 400. */
@@ -108,6 +112,11 @@ final class ChartConfigValidator {
     Object mapDisplayMode = config.get("mapDisplayMode");
     if (mapDisplayMode != null && !Set.of("points", "heatmap").contains(mapDisplayMode)) {
       throw invalid("mapDisplayMode", "points 또는 heatmap 이어야 합니다.");
+    }
+    // 화면이 계산할 수 있는 값만 저장한다 — 목록 밖 값은 고른 계산이 조용히 합계로 바뀐다(WD-2022)
+    Object valueAggregation = config.get("valueAggregation");
+    if (valueAggregation != null && !VALUE_AGGREGATIONS.contains(valueAggregation)) {
+      throw invalid("valueAggregation", String.join(", ", VALUE_AGGREGATIONS) + " 중 하나여야 합니다.");
     }
     // 히스토그램이 구간 배열을 bins 길이로 만든다 — 0·음수·소수·지나치게 큰 값은 화면을 깨뜨린다
     if (config.get("bins") instanceof Number bins) {

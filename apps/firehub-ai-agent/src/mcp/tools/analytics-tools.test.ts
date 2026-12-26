@@ -761,6 +761,49 @@ describe('Analytics MCP Tools', () => {
     expect(result.content[0].text).toContain('Dashboard not found');
   });
 
+  // --- 히트맵 겹친 값 계산 (WD-2022) ---
+  describe.each(['create_chart', 'show_chart'])('%s 의 config.valueAggregation (WD-2022)', (toolName) => {
+    // 도구 입력 스키마로 config 만 검증한다 — 핸들러 직접 호출은 스키마를 거치지 않는다.
+    const parseConfig = (extra: Record<string, unknown>) =>
+      server.instance._registeredTools[toolName].inputSchema.shape.config.safeParse({
+        xAxis: 'month',
+        yAxis: ['region'],
+        ...extra,
+      });
+
+    it.each(['sum', 'avg', 'max', 'min', 'count'])('%s 를 받아 그대로 남긴다', (value) => {
+      const result = parseConfig({ valueAggregation: value });
+      expect(result.success).toBe(true);
+      expect(result.data.valueAggregation).toBe(value);
+    });
+
+    it('생략할 수 있다', () => {
+      const result = parseConfig({});
+      expect(result.success).toBe(true);
+      expect(result.data).not.toHaveProperty('valueAggregation');
+    });
+
+    it('다섯 값 밖(median)은 거절한다', () => {
+      expect(parseConfig({ valueAggregation: 'median' }).success).toBe(false);
+    });
+  });
+
+  it('create_chart 는 valueAggregation 을 API 요청 config 에 그대로 싣는다 (WD-2022)', async () => {
+    // SDK 와 같이 입력 스키마를 거친 값을 핸들러에 넘긴다 — 스키마에 없는 키는 여기서 버려진다.
+    const args = server.instance._registeredTools['create_chart'].inputSchema.parse({
+      name: '지역·월 평균 기온',
+      savedQueryId: 5,
+      chartType: 'HEATMAP',
+      config: { xAxis: 'month', yAxis: ['region'], valueColumn: 'temp', valueAggregation: 'avg' },
+    });
+
+    await invokeTool(server, 'create_chart', args);
+
+    expect(client.createChart).toHaveBeenCalledWith(
+      expect.objectContaining({ config: expect.objectContaining({ valueAggregation: 'avg' }) }),
+    );
+  });
+
   // --- show_chart ---
   describe('show_chart', () => {
     it('should validate and return displayed result', async () => {

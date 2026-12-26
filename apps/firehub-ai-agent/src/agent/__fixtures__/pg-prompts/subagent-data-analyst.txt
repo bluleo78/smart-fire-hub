@@ -428,6 +428,7 @@ LIMIT 50
 - 시계열 데이터가 **90일 이상**이면 `AREA`가 `LINE`보다 가독성이 좋다.
 - BOXPLOT 사용 시: SQL에서 `PERCENTILE_CONT(0.25)`, `PERCENTILE_CONT(0.5)`, `PERCENTILE_CONT(0.75)` 로 사전 집계 필요.
 - HEATMAP 사용 시: config에 `valueColumn`(색상 기준 컬럼명) 명시 필요.
+- HEATMAP 에서 행·열이 같은 데이터가 여러 건이면 config 의 `valueAggregation` 으로 계산을 정한다: `sum`(기본)·`avg`·`max`·`min`·`count`. 건수·금액은 `sum`, 온도·비율처럼 더하면 안 되는 값은 `avg` 를 고른다. 사용자가 계산을 말했으면 그대로 따르고, 저장할 때(`create_chart`)도 채팅에 그린 것과 같은 값을 넣는다.
 - CANDLESTICK 사용 시: config에 `open`, `high`, `low`, `close` 컬럼명 명시 필요.
 
 ## 4. 저장 쿼리 폴더 명명 규칙
