@@ -230,6 +230,21 @@ describe('Trigger MCP Tools', () => {
       expect(result.isError).toBe(true);
     });
 
+    it.each(['\u200b', '\u3164', '  '])(
+      '기존 이름에 보이는 글자가 없으면(%j) 되돌려 보내지 않고 name 을 달라고 알린다 (WD-2072)',
+      async (name) => {
+        (client.getTrigger as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 10, name });
+        const result = await invokeTool(server, 'update_trigger', {
+          pipelineId: 3,
+          triggerId: 10,
+          isEnabled: false,
+        });
+        expect(client.updateTrigger).not.toHaveBeenCalled();
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result)).toContain('name 을 함께 지정해 주세요');
+      },
+    );
+
     it('기존 트리거 조회가 실패하면 isError 를 돌려준다', async () => {
       (client.getTrigger as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('404'));
       const result = await invokeTool(server, 'update_trigger', {

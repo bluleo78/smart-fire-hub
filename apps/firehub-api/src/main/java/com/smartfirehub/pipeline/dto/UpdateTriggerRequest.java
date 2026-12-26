@@ -1,6 +1,8 @@
 package com.smartfirehub.pipeline.dto;
 
+import com.smartfirehub.global.validation.TextRules;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import java.time.LocalDateTime;
 import java.util.Map;
 
@@ -12,7 +14,9 @@ import java.util.Map;
  *     다른 사람의 변경을 경고 없이 되돌리던 결함을 막는다. null 이면 비교하지 않는다(AI 도구 등 기존 호출부, "내 변경으로 덮어쓰기").
  */
 public record UpdateTriggerRequest(
-    @NotBlank String name,
+    // WD-2072: 만들기(CreateTriggerRequest)와 같은 판정·문구로 거절한다.
+    @NotBlank @Pattern(regexp = TextRules.HAS_TEXT, message = TextRules.REQUIRED_MESSAGE)
+        String name,
     Boolean isEnabled,
     String description,
     Map<String, Object> config,

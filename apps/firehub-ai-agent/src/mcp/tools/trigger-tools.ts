@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import type { FireHubApiClient } from '../api-client.js';
 import { isEditConflictError } from '../api-errors.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
+import { hasVisibleText } from '../../utils.js';
 
 /**
  * 트리거 config 의 유형별 키 안내 — create_trigger·update_trigger 설명이 함께 쓴다(WD-227).
@@ -111,7 +112,8 @@ export function registerTriggerTools(
             expectedUpdatedAt = existing.updatedAt;
           }
           if (resolvedName === undefined) {
-            if (typeof existing?.name !== 'string' || existing.name.trim() === '') {
+            // 보이는 글자가 없는 옛 이름을 되돌려 보내면 서버가 400 으로 거절한다 — 그 전에 새 이름을 달라고 알린다(WD-2072)
+            if (typeof existing?.name !== 'string' || !hasVisibleText(existing.name)) {
               throw new Error(
                 `트리거 ${triggerId}번의 기존 이름을 확인하지 못해 수정할 수 없습니다. name 을 함께 지정해 주세요.`,
               );

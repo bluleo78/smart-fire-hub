@@ -387,6 +387,17 @@ describe('편집기 — 머리글 제목 (WCAG 2.4.6·1.3.1)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: '월간 매출 ETL' })).toBeInTheDocument();
   });
 
+  it('이미 저장된 보이지 않는 이름은 제목·머리글·개요에 대체 이름으로 보인다 (WD-2072)', async () => {
+    renderEditor('/pipelines/1', [
+      http.get(`${API}/pipelines/1`, () => HttpResponse.json(createPipelineDetail({ id: 1, name: '\u200b' }))),
+      ...pipelineEditorReadHandlers(1),
+    ]);
+    expect(await screen.findByRole('heading', { level: 1, name: '파이프라인 편집' })).toBeInTheDocument();
+    // 조회 모드 머리글의 이름 자리
+    expect(await screen.findByText('파이프라인 이름')).toBeInTheDocument();
+    expect(screen.queryByText('\u200b')).toBeNull();
+  });
+
   it('트리거 탭의 헤딩이 h1 → h2 → h3 순서로 단계를 건너뛰지 않는다 (WD-1226)', async () => {
     // h1 은 편집기 페이지 소속이라 트리거 탭만 올려서는 잴 수 없다 — 편집기를 올려 탭을 연 뒤 문서 순서로 읽는다
     const { user } = renderEditor('/pipelines/1', pipelineEditorReadHandlers(1));

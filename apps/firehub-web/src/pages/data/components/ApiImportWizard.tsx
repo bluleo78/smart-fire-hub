@@ -728,6 +728,8 @@ export function ApiImportWizard({
                 id={`${baseId}-pipelineName`}
                 value={pipelineName}
                 onChange={(e) => setPipelineName(e.target.value)}
+                // 서버 상한(100자, WD-2072)과 같게 — 마지막 단계에서 완료를 누른 뒤에야 거절을 알지 않게
+                maxLength={100}
                 placeholder={defaultPipelineName}
               />
             </div>

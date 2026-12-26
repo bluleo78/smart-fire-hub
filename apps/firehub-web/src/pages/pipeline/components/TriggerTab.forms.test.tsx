@@ -363,6 +363,32 @@ describe('트리거 생성·편집 — 이름·cron 검증과 aria 연결 (pipel
     await expectNoRequest(create.calls);
   });
 
+  it.each([
+    ['폭 없는 문자', '\u200b'],
+    ['한글 채움 문자', '\u3164'],
+  ])('추가·편집 — %s만인 이름은 빈 이름처럼 막고 요청을 보내지 않는다 (WD-2072)', async (_label, invisible) => {
+    const create = captureRequests('post', '/pipelines/1/triggers');
+    const put = captureRequests('put', '/pipelines/1/triggers/5', () => noContent());
+    const { user } = renderTab({
+      triggers: [createTrigger({ id: 5, name: '기존 스케줄', triggerType: 'SCHEDULE', config: { cron: '0 9 * * *', timezone: 'Asia/Seoul', concurrencyPolicy: 'SKIP' } })],
+      handlers: [create.handler, put.handler],
+    });
+    const edit = await openEdit(user, '기존 스케줄');
+    await fill(user, edit.querySelector('#edit-trigger-name') as HTMLInputElement, invisible);
+    await user.click(within(edit).getByRole('button', { name: '저장' }));
+    expect(await within(edit).findByText('트리거 이름을 입력하세요')).toBeVisible();
+    await expectNoRequest(put.calls);
+    // 편집 창에는 취소 버튼이 없다 — Esc 로 닫고 추가 창을 연다
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(edit).not.toBeInTheDocument());
+
+    const add = await openAdd(user, /웹훅/);
+    await fill(user, add.querySelector('#trigger-name') as HTMLInputElement, invisible);
+    await user.click(within(add).getByRole('button', { name: '만들기' }));
+    expect(await within(add).findByText('트리거 이름을 입력하세요')).toBeVisible();
+    await expectNoRequest(create.calls);
+  });
+
   it('이름을 채우고 cron 만 틀리면 Cron 칸만 오류로 표시된다 (WD-1225)', async () => {
     const create = captureRequests('post', '/pipelines/1/triggers');
     const { user } = renderTab({ handlers: [create.handler] });

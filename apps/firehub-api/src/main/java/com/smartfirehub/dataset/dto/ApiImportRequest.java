@@ -11,7 +11,8 @@ import java.util.Map;
  * 설정({@link ScheduleConfig})의 설명은 이번 범위가 아니다.
  */
 public record ApiImportRequest(
-    String pipelineName,
+    // WD-2072: 파이프라인 만들기와 같은 상한·문구 — 없으면 DB 컬럼 길이 오류가 된다. 비어 있으면 기본 이름을 쓰므로 필수는 아니다.
+    @Size(max = 100, message = "파이프라인 이름은 100자 이내여야 합니다") String pipelineName,
     @Size(max = DescriptionLimits.MAX_LENGTH, message = DescriptionLimits.PIPELINE_TOO_LONG)
         String pipelineDescription,
     Map<String, Object> apiConfig,

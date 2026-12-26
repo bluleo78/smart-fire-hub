@@ -18,6 +18,7 @@ import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { handleApiError, isEditConflict, isNotFoundError } from '@/lib/api-error';
 import { cronInputError } from '@/lib/cron-frequency';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
+import { hasVisibleText } from '@/lib/text-rules';
 import { iGa } from '@/lib/utils';
 import type { TriggerResponse } from '@/types/pipeline';
 
@@ -142,7 +143,8 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
 
   const validate = (): boolean => {
     const errors: Record<string, string> = {};
-    if (!name.trim()) {
+    // 서버와 같은 「보이는 글자」 기준 — 폭 없는 문자·NBSP 만인 이름도 빈 이름으로 막는다(WD-2072)
+    if (!hasVisibleText(name)) {
       errors.name = '트리거 이름을 입력하세요';
     }
     if (trigger.triggerType === 'SCHEDULE') {

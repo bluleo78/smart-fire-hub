@@ -61,6 +61,7 @@ import { StaleExecutionBanner } from './components/StaleExecutionBanner';
 import StepConfigPanel from './components/StepConfigPanel';
 import TriggerTab from './components/TriggerTab';
 import { type EditorAction, usePipelineEditor } from './hooks/usePipelineEditor';
+import { isPipelineNameBlank } from './hooks/usePipelineValidation';
 import { usePipelineWithRunOutputs } from './hooks/usePipelineWithRunOutputs';
 import { getExecutionCancelState } from './utils/execution-cancel';
 
@@ -894,7 +895,9 @@ function PipelineEditorPageContent({
   // 페이지 식별을 위한 시멘틱 h1 — WCAG 2.4.6 (Headings and Labels) 준수.
   // EditorHeader 내부 파이프라인 이름은 input/span 으로만 렌더되어 heading 의미가 없으므로,
   // 신규 생성("새 파이프라인")과 편집(파이프라인 이름) 모두를 sr-only h1로 보강하여 스크린리더에 노출한다.
-  const headingText = pipelineId ? state.name || '파이프라인 편집' : '새 파이프라인';
+  // 보이는 글자가 없는 옛 이름은 읽을 것이 없으므로 이름이 없을 때와 같은 대체 이름을 쓴다(WD-2072).
+  const existingHeadingText = isPipelineNameBlank(state.name) ? '파이프라인 편집' : state.name;
+  const headingText = pipelineId ? existingHeadingText : '새 파이프라인';
 
   // 개요 패널 공용 클래스(WD-919) — 저장 후 <TabsContent> 와 저장 전 일반 <div> 가 같은 테두리·라운드·스크롤·반응형 배치를 쓴다.
   // rounded-md 는 <TabsContent> 기본 클래스(tabs.tsx)의 상단 6px 라운드다 — 저장 후엔 twMerge 가 기본값과 중복을 잡아
@@ -958,7 +961,8 @@ function PipelineEditorPageContent({
         {headingText}
       </h1>
       {/* 탭 제목에 서버에서 불러온 저장된 이름을 붙인다 (WD-534) */}
-      <DetailPageTitle name={pipelineData?.name} />
+      {/* 보이는 글자가 없는 옛 이름은 넘기지 않아 탭 제목이 빈 이름으로 시작하지 않게 한다(WD-2072) */}
+      <DetailPageTitle name={isPipelineNameBlank(pipelineData?.name ?? '') ? null : pipelineData?.name} />
 
       {/* 미저장 변경사항 이탈 가드 다이얼로그 (#550) — 사이드바 링크 클릭/뒤로가기/새로고침 가로채기 */}
       {unsavedChangesDialog}

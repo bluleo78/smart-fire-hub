@@ -69,6 +69,8 @@ describe('API 가져오기 마법사 — 기본 이름과 payload', () => {
     const nameInput = within(dialog).getByLabelText('파이프라인 이름');
     expect(nameInput).toHaveValue('API Import #1');
     expect(nameInput).toHaveAttribute('placeholder', 'API Import #1');
+    // 서버 상한과 같은 100자까지만 입력된다 (WD-2072)
+    expect(nameInput).toHaveAttribute('maxlength', '100');
 
     // 이름을 지워도 같은 기본값으로 보낸다
     await user.clear(nameInput);

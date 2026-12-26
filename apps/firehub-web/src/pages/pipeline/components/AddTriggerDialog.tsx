@@ -13,6 +13,7 @@ import { useCreateTrigger } from '@/hooks/queries/usePipelines';
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
 import { cronInputError } from '@/lib/cron-frequency';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
+import { hasVisibleText } from '@/lib/text-rules';
 import { iGa } from '@/lib/utils';
 import type { ErrorResponse } from '@/types/auth';
 import type { TriggerResponse,TriggerType } from '@/types/pipeline';
@@ -126,7 +127,8 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
 
   const validate = (): boolean => {
     const errors: Record<string, string> = {};
-    if (!name.trim()) {
+    // 서버와 같은 「보이는 글자」 기준 — 폭 없는 문자·NBSP 만인 이름도 빈 이름으로 막는다(WD-2072)
+    if (!hasVisibleText(name)) {
       errors.name = '트리거 이름을 입력하세요';
     }
     if (selectedType === 'SCHEDULE') {

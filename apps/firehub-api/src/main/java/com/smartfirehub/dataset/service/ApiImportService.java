@@ -4,6 +4,7 @@ import com.smartfirehub.dataset.dto.ApiImportRequest;
 import com.smartfirehub.dataset.dto.ApiImportResponse;
 import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.repository.DatasetRepository;
+import com.smartfirehub.global.platformdb.mybatis.TiberoTextLimits;
 import com.smartfirehub.global.security.PermissionChecker;
 import com.smartfirehub.global.security.PermissionInterceptor;
 import com.smartfirehub.global.validation.TextRules;
@@ -32,6 +33,12 @@ public class ApiImportService {
 
   /** 즉시 실행에 필요한 권한 — 직접 경로 POST /pipelines/{id}/execute(PipelineController)와 같다. */
   static final String PIPELINE_EXECUTE_PERMISSION = "pipeline:execute";
+
+  /** 트리거 이름 컬럼(pipeline_trigger.name) 길이. */
+  private static final int TRIGGER_NAME_MAX = 100;
+
+  /** 예약 이름을 주지 않았을 때 파이프라인 이름 뒤에 붙이는 말. */
+  private static final String DEFAULT_TRIGGER_SUFFIX = " Schedule";
 
   private final DatasetRepository datasetRepository;
   private final PipelineService pipelineService;
@@ -94,9 +101,9 @@ public class ApiImportService {
     Long triggerId = null;
     if (wantsSchedule) {
       String triggerName =
-          (request.schedule().name() != null && !request.schedule().name().isBlank())
+          TextRules.hasText(request.schedule().name())
               ? request.schedule().name()
-              : pipelineName + " Schedule";
+              : defaultTriggerName(pipelineName);
 
       CreateTriggerRequest triggerReq =
           new CreateTriggerRequest(
@@ -128,6 +135,16 @@ public class ApiImportService {
     return request.schedule() != null
         && request.schedule().cronExpression() != null
         && !request.schedule().cronExpression().isBlank();
+  }
+
+  /**
+   * 기본 트리거 이름 「파이프라인 이름 Schedule」(WD-2072). 파이프라인 이름이 상한(100자)에 가까우면 덧붙인 이름이 트리거 이름 컬럼(100자)을 넘어
+   * 가져오기 전체가 DB 오류로 실패하므로, 파이프라인 이름 쪽을 잘라 맞춘다. 이모지 같은 서로게이트 쌍은 반으로 자르지 않는다.
+   */
+  private static String defaultTriggerName(String pipelineName) {
+    return TiberoTextLimits.truncate(
+            pipelineName, TRIGGER_NAME_MAX - DEFAULT_TRIGGER_SUFFIX.length())
+        + DEFAULT_TRIGGER_SUFFIX;
   }
 
   /** 옵션을 요청했는데 권한이 없으면 인터셉터와 같은 형식의 403 을 던진다. */

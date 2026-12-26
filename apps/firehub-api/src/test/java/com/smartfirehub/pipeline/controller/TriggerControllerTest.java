@@ -1,6 +1,7 @@
 package com.smartfirehub.pipeline.controller;
 
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -22,6 +23,8 @@ import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -117,6 +120,41 @@ class TriggerControllerTest extends WebMvcSliceTestBase {
 
     // 경로의 pipelineId 가 서비스까지 전달돼야 소속 확인이 된다(WD-228).
     verify(triggerService).updateTrigger(eq(1L), eq(10L), any(UpdateTriggerRequest.class), eq(1L));
+  }
+
+  /** WD-2072: 만들기 — 보이는 글자가 없는 이름은 빈 이름과 같은 문구로 400, 서비스는 부르지 않는다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"\u200b", "\u00a0", "\u3164"})
+  void createTrigger_invisibleName_returns400(String name) throws Exception {
+    mockMvc
+        .perform(
+            post("/api/v1/pipelines/1/triggers")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new CreateTriggerRequest(
+                            name, TriggerType.SCHEDULE, null, Map.of("cron", "0 0 * * *")))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("필수 입력값입니다."));
+    verify(triggerService, never()).createTrigger(anyLong(), any(), anyLong());
+  }
+
+  /** WD-2072: 수정 — 만들기와 같은 판정·문구로 거절한다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"\u200b", "\u00a0", "\u3164"})
+  void updateTrigger_invisibleName_returns400(String name) throws Exception {
+    mockMvc
+        .perform(
+            put("/api/v1/pipelines/1/triggers/10")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new UpdateTriggerRequest(name, true, null, Map.of("cron", "0 1 * * *")))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("필수 입력값입니다."));
+    verify(triggerService, never()).updateTrigger(anyLong(), anyLong(), any(), anyLong());
   }
 
   @Test
