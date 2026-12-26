@@ -32,7 +32,7 @@ export interface ChartRendererProps {
   config: ChartConfig;
   data: Record<string, unknown>[];
   columns: string[];
-  /** 브라우저 double 로 깎이는 칸의 서버 원문(WD-1943·WD-1972) — 표 차트(TABLE)와 그림 차트의 값 표가 쓴다. 그림은 data 의 숫자를 그대로 쓴다. */
+  /** 브라우저 double 로 깎이는 칸의 서버 원문(WD-1943·WD-1972) — 표 차트(TABLE)와 그림 차트의 값 표가 쓴다. 그림의 값은 data 의 숫자를 그대로 쓰고, 히트맵만 행·열 이름을 원문으로 가른다(WD-2022). */
   exactValues?: AnalyticsQueryResult['exactValues'];
   width?: number;
   height?: number;
@@ -275,7 +275,7 @@ export function ChartRenderer({
       chart = <BoxPlotChartView data={data} config={config} height={fillParent ? undefined : height} />;
       break;
     case 'HEATMAP':
-      chart = <HeatmapChartView data={data} config={config} height={fillParent ? undefined : height} />;
+      chart = <HeatmapChartView data={data} config={config} exactValues={exactValues} height={fillParent ? undefined : height} />;
       break;
     case 'TREEMAP':
       chart = <TreemapChartView data={data} config={config} height={fillParent ? undefined : height} />;

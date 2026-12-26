@@ -16,7 +16,7 @@ import { ChartFigureContext } from './chart-figure-context';
  * 크기: 항상 부모를 채운다(h-full w-full). fillParent(높이 미지정)면 ResponsiveContainer 의 height="100%" 가
  * 이 div 를 기준으로 계산되므로 부모 높이를 그대로 넘겨야 하고, 고정 높이면 부모 높이가 auto 라 h-full 이 auto 로
  * 풀려 자식 높이를 따른다 — 예전 figure 안쪽 div(h-full w-full)와 같은 크기 규칙이라 화면 픽셀이 바뀌지 않는다.
- * 높이를 직접 정해야 하는 뷰(히트맵 등)는 style 로 넘긴다(인라인 높이가 h-full 보다 우선한다).
+ * 높이를 직접 정해야 하는 뷰(게이지)는 style 로 넘긴다(인라인 높이가 h-full 보다 우선한다).
  */
 export function ChartDrawingArea({
   style,

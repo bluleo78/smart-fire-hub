@@ -108,8 +108,8 @@ function isGeoJsonColumn(col: string, rows: Record<string, unknown>[]): boolean 
 }
 
 /**
- * 이름으로 쓰는 컬럼(들)의 값 조합이 몇 가지인가(WD-1955) — 파이는 행마다 조각을 하나씩 그리고 히트맵은 같은 칸을 마지막 값으로 덮으므로,
- * 행 수보다 적으면 데이터가 되풀이되거나 사라진다. 막대·선도 행마다 X 값을 하나씩 놓으므로 겹치면 같은 X 가 되풀이된다(WD-2023).
+ * 이름으로 쓰는 컬럼(들)의 값 조합이 몇 가지인가(WD-1955) — 파이는 행마다 조각을 하나씩 그리고 히트맵은 같은 칸의 값을 하나로 합치므로(WD-2022),
+ * 행 수보다 적으면 데이터가 되풀이되거나 합쳐진다. 막대·선도 행마다 X 값을 하나씩 놓으므로 겹치면 같은 X 가 되풀이된다(WD-2023).
  * 값은 차트가 읽는 방식(String, 빈 값은 '')대로 견준다.
  */
 function countDistinctKeys(cols: string[], rows: Record<string, unknown>[]): number {
@@ -163,7 +163,7 @@ function recommendChartType(
   if (findMissingBoxplotStats(numericCols).length === 0) return 'BOXPLOT';
 
   // HEATMAP: 카테고리 2개 + 수치 1개 정확히 일치. 실제로 그려질 행·열(기본 설정)의 같은 칸이 겹치면
-  // 앞 값이 안내 없이 사라지므로 표로 보여 준다(WD-1955)
+  // 어떤 계산이 맞는지 모르는 채 합계를 먼저 보이지 않도록 표로 보여 준다(WD-1955·WD-2022)
   if (categoryCols.length === 2 && numericCols.length === 1) {
     const { xAxis, yAxis } = buildDefaultConfig(columns, rows, 'HEATMAP');
     return countDistinctKeys([xAxis, ...yAxis], rows) === rows.length ? 'HEATMAP' : 'TABLE';

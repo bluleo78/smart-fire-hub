@@ -212,6 +212,81 @@ describe('buildChartDataTable (WD-826)', () => {
     expect(t.rows).toEqual([['(비어 있음)', '월', ''], ['09시', '(비어 있음)', '3']]);
   });
 
+  describe('히트맵 겹친 칸 계산 (WD-2022)', () => {
+    const heat = { xAxis: 'r', yAxis: ['c'], valueColumn: 'v' };
+    const data = [{ r: '서울', c: '월', v: 7 }, { r: '서울', c: '월', v: 13 }, { r: '부산', c: '월', v: 5 }];
+    const build = (
+      config: Parameters<typeof buildChartDataTable>[1],
+      rows: Record<string, unknown>[],
+      exactValues?: Record<string, Record<string, string>>,
+    ) => buildChartDataTable('HEATMAP', config, ['r', 'c', 'v'], rows, 'N', exactValues);
+
+    it('겹친 칸은 합쳐 한 행으로 싣고 캡션에 알린다', () => {
+      expect(build(heat, data)).toEqual({
+        caption: 'N 데이터 (겹친 칸 1개는 합계)',
+        headers: ['r', 'c', 'v'],
+        rows: [['서울', '월', '20'], ['부산', '월', '5']],
+      });
+      const avg = build({ ...heat, valueAggregation: 'avg' }, data);
+      expect(avg.rows[0]).toEqual(['서울', '월', '10']);
+      expect(avg.caption).toBe('N 데이터 (겹친 칸 1개는 평균)');
+    });
+
+    it('큰 소수의 합도 그림과 같은 값으로 싣는다', () => {
+      const t = build(heat, [{ r: '서울', c: '월', v: 12345678901234.56 }, { r: '서울', c: '월', v: 0.01 }]);
+      expect(t.rows).toEqual([['서울', '월', '12345678901234.57']]);
+    });
+
+    it('개수는 머리글·캡션에 밝힌다', () => {
+      expect(build({ ...heat, valueAggregation: 'count' }, data)).toEqual({
+        caption: 'N 데이터 (칸마다 데이터 개수)',
+        headers: ['r', 'c', 'v (개수)'],
+        rows: [['서울', '월', '2'], ['부산', '월', '1']],
+      });
+    });
+
+    it('겹친 칸이 없으면 꼬리가 없고 값은 원문 그대로다', () => {
+      const t = build(heat, [{ r: '서울', c: '월', v: 123456789012.12346 }], { '0': { v: '123456789012.123456' } });
+      expect(t.caption).toBe('N 데이터');
+      expect(t.rows).toEqual([['서울', '월', '123456789012.123456']]);
+    });
+
+    it('이름 칸의 원문도 보인다', () => {
+      const t = build(heat, [{ r: 9007199254740992, c: '월', v: 1 }], { '0': { r: '9007199254740993' } });
+      expect(t.rows).toEqual([['9007199254740993', '월', '1']]);
+    });
+
+    it('겹친 칸에 원문이 있어도 값은 그림과 같은 계산 값이다', () => {
+      const rows = [{ r: '서울', c: '월', v: 9007199254740992 }, { r: '서울', c: '월', v: 0 }];
+      const t = build(heat, rows, { '0': { v: '9007199254740993' } });
+      expect(t.rows).toEqual([['서울', '월', '9007199254740992']]);
+    });
+
+    it('빈 값은 빼고 계산하며 모두 비면 빈 칸이다', () => {
+      const t = build(heat, [
+        { r: '서울', c: '월', v: null },
+        { r: '서울', c: '월', v: 7 },
+        { r: '부산', c: '월', v: null },
+        { r: '부산', c: '월', v: '' },
+      ]);
+      expect(t.rows).toEqual([['서울', '월', '7'], ['부산', '월', '']]);
+      expect(t.caption).toBe('N 데이터');
+    });
+
+    it('칸이 100개를 넘으면 잘림과 겹친 칸을 쉼표로 잇는다', () => {
+      const many = Array.from({ length: 101 }, (_, i) => ({ r: `r${i}`, c: '월', v: 1 }));
+      const t = build(heat, [...many, many[0]]);
+      expect(t.rows).toHaveLength(100);
+      expect(t.caption).toBe('N 데이터 (전체 101행 중 처음 100행, 겹친 칸 1개는 합계)');
+    });
+
+    it('합이 넘치면 행 없이 이유를 적는다', () => {
+      const t = build(heat, [{ r: '서울', c: '월', v: 1e308 }, { r: '서울', c: '월', v: 1e308 }]);
+      expect(t.rows).toEqual([]);
+      expect(t.caption).toBe('N 데이터 (값 합계가 너무 큼)');
+    });
+  });
+
   it('캔들·폭포·박스 플롯의 빈 이름 칸도 (비어 있음) (WD-1981)', () => {
     const ohlc = buildChartDataTable(
       'CANDLESTICK',

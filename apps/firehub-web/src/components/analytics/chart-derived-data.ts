@@ -7,7 +7,7 @@
  * recharts 를 가져오지 않는 순수 함수만 둔다.
  */
 import { canonicalDecimal, PLAIN_DECIMAL_RE } from '../../lib/plain-decimal';
-import type { ChartConfig, ChartType } from '../../types/analytics';
+import type { AnalyticsQueryResult, ChartConfig, ChartType, HeatmapAggregation } from '../../types/analytics';
 import { BAR_CHART_MAX_BARS } from './chart-styles';
 import { isEmptyValue, isNonNumericValue, toPlotNumber } from './numeric-columns';
 
@@ -524,6 +524,139 @@ export function isHeatmapMappingInvalid(config: ChartConfig): boolean {
   const colKey = config.yAxis[0];
   const valueKey = config.valueColumn;
   return !rowKey || !colKey || !valueKey || rowKey === colKey || rowKey === valueKey || colKey === valueKey;
+}
+
+/** 히트맵 칸 하나 — 행·열이 같은 데이터를 합친 결과(WD-2022) */
+export interface HeatmapCell {
+  /** 행 원본 값의 키 — 서버 원문(exactValues)이 있으면 원문, 아니면 JSON 글자 */
+  rowId: string;
+  /** 열 원본 값의 키 */
+  colId: string;
+  /** 계산 값. 값이 모두 비면 null */
+  value: number | null;
+  /** 빈 값이 아닌 값의 수 */
+  count: number;
+  /** 표가 원문을 찾을 행 — 첫 번째 「빈 값이 아닌」 행, 모두 비면 그 칸의 첫 행 */
+  sourceIndex: number;
+}
+
+/** 히트맵 격자 — 그림(HeatmapChartView)과 값 대체 표(chart-a11y)가 함께 쓴다(WD-2022) */
+export interface HeatmapGrid {
+  /** 칸이 처음 나온 행 순서 */
+  cells: HeatmapCell[];
+  /** 키 → 보이는 이름(chartItemName, 원문이 있는 원시 값 칸은 원문) */
+  names: Map<string, string>;
+  /** 값이 2건 이상 겹친 칸 수 */
+  overlapCount: number;
+  /** 계산 값 중 유한하지 않은 것이 있다 — 그릴 수 없다 */
+  overflow: boolean;
+}
+
+/** 히트맵의 겹친 값 계산 — 설정이 없으면 합계(WD-2022) */
+export function getHeatmapAggregation(config: ChartConfig): HeatmapAggregation {
+  return config.valueAggregation ?? 'sum';
+}
+
+/** 숫자의 소수 자리 수 — 지수 표기(1e-7)까지 센다. 숫자로 바꾼 값에서 세므로 '10.500000' 의 끝자리 0 은 세지 않는다 */
+function countDecimals(n: number): number {
+  const [mantissa, exp = '0'] = String(n).split('e');
+  const fraction = mantissa.split('.')[1]?.length ?? 0;
+  return Math.max(0, fraction - Number(exp));
+}
+
+/**
+ * 소수 digits 자리로 반올림한다(0.5 는 0 에서 먼 쪽).
+ * 이진 소수 오차(1.005 → 1.00499…)를 먼저 다듬고 10진 자리를 옮겨 반올림한다. 옮긴 값이 2^53 을 넘으면 더 다듬을 자리가 없어 그대로 둔다
+ */
+function roundDecimals(n: number, digits: number): number {
+  // 정수부와 남길 소수를 합쳐 15자리를 넘으면 다듬기가 실제 자릿수까지 깎으므로(12345678901234.57 → …4.6) 받은 값을 그대로 쓴다
+  const integerDigits = String(Math.trunc(Math.abs(n))).length;
+  const clean = integerDigits + digits > 15 ? n : roundFloatNoise(n);
+  const [mantissa, exp = '0'] = String(Math.abs(clean)).split('e');
+  const shifted = Number(`${mantissa}e${Number(exp) + digits}`);
+  if (!Number.isFinite(shifted) || shifted > Number.MAX_SAFE_INTEGER) return clean;
+  const [m2, e2 = '0'] = String(Math.round(shifted)).split('e');
+  return Math.sign(clean) * Number(`${m2}e${Number(e2) - digits}`);
+}
+
+/** 한 칸에 모인 값을 계산한다 — values 는 하나 이상이다. 겹치지 않은 값(1건)은 반올림하지 않고 받은 그대로 둔다 */
+function aggregateValues(values: number[], aggregation: HeatmapAggregation): number {
+  if (aggregation === 'count') return values.length;
+  if (values.length === 1) return values[0];
+  // 펼침(Math.max(...values))은 값이 아주 많은 칸에서 호출 스택이 넘쳐 reduce 를 쓴다
+  if (aggregation === 'max') return values.reduce((a, b) => Math.max(a, b));
+  if (aggregation === 'min') return values.reduce((a, b) => Math.min(a, b));
+  const digits = values.reduce((longest, v) => Math.max(longest, countDecimals(v)), 0);
+  const sum = values.reduce((a, b) => a + b, 0);
+  if (aggregation === 'sum') return roundDecimals(sum, digits);
+  // 평균은 합이 넘쳐도 낼 수 있게 「값/건수」의 합으로 다시 구한다
+  const average = Number.isFinite(sum)
+    ? sum / values.length
+    : values.reduce((a, b) => a + b / values.length, 0);
+  return roundDecimals(average, digits + 2);
+}
+
+/**
+ * 히트맵의 행·열이 같은 데이터를 고른 계산으로 합친다(WD-2022).
+ * 행·열은 보이는 이름이 아니라 원본 값의 키로 묶는다(WD-1981) — NULL·''·공백이 모두 「(비어 있음)」으로 보여도 다른 칸이다.
+ * 빈 값(null·''·공백)은 어느 계산에도 넣지 않고 0 은 값이다. 값 컬럼의 문자는 뷰가 먼저 안내로 거르므로 여기서는 세지 않는다.
+ * 2^53 밖 정수처럼 서버에서는 다른데 브라우저에서 같은 숫자가 되는 값은 서버 원문(exactValues, 행 순번 → 컬럼 → 글자)으로
+ * 가른다 — 숫자로 묶으면 다른 데이터를 겹친 것으로 합친다(WD-2022). 값 계산은 받은 숫자로 한다.
+ * 매핑이 맞는 설정(isHeatmapMappingInvalid 가 거짓)으로만 부른다.
+ */
+export function aggregateHeatmap(
+  data: Record<string, unknown>[],
+  config: ChartConfig,
+  exactValues?: AnalyticsQueryResult['exactValues'],
+): HeatmapGrid {
+  const rowKey = config.xAxis;
+  const colKey = config.yAxis[0];
+  const valueKey = config.valueColumn as string;
+  const aggregation = getHeatmapAggregation(config);
+  const names = new Map<string, string>();
+  // 원본 값의 키 — 원문이 있으면 자르지 않은 원문 전체, 없으면 JSON 글자라 NULL(null)과 ''("")가 갈린다
+  const keyOf = (row: Record<string, unknown>, column: string, index: number) => {
+    const exact = exactValues?.[index]?.[column];
+    const key = exact ?? JSON.stringify(row[column] ?? null);
+    // 원시 값 칸의 이름은 원문 — 깎인 숫자를 보이면 다른 두 행이 같은 이름이 된다. 배열·객체 칸은 지금처럼 잘라 보인다
+    if (!names.has(key)) {
+      names.set(key, exact !== undefined && typeof row[column] !== 'object' ? exact : chartItemName(row, column));
+    }
+    return key;
+  };
+  // 칸 키 → 모은 값. Map 은 넣은 순서를 지키므로 칸이 처음 나온 순서가 남는다
+  const groups = new Map<string, { rowId: string; colId: string; values: number[]; sourceIndex: number }>();
+  data.forEach((row, index) => {
+    const rowId = keyOf(row, rowKey, index);
+    const colId = keyOf(row, colKey, index);
+    const cellKey = JSON.stringify([rowId, colId]);
+    let group = groups.get(cellKey);
+    if (!group) {
+      group = { rowId, colId, values: [], sourceIndex: index };
+      groups.set(cellKey, group);
+    }
+    const value = toPlotNumber(row[valueKey]);
+    if (value === null) return;
+    // 원문은 빈 값이 아닌 첫 행에서 찾는다
+    if (group.values.length === 0) group.sourceIndex = index;
+    group.values.push(value);
+  });
+
+  let overlapCount = 0;
+  let overflow = false;
+  const cells = Array.from(groups.values(), ({ rowId, colId, values, sourceIndex }): HeatmapCell => {
+    const count = values.length;
+    if (count >= 2) overlapCount++;
+    let value: number | null = null;
+    if (count > 0) {
+      const result = aggregateValues(values, aggregation);
+      if (!Number.isFinite(result)) overflow = true;
+      // -0 은 0 으로 둔다
+      value = result === 0 ? 0 : result;
+    }
+    return { rowId, colId, value, count, sourceIndex };
+  });
+  return { cells, names, overlapCount, overflow };
 }
 
 /** 캔들스틱 봉 하나의 값 */

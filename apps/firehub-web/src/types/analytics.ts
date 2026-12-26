@@ -146,6 +146,15 @@ export const CHART_TYPE_LABELS: Record<ChartType, string> = {
   WATERFALL: '폭포 차트', GAUGE: '게이지', CANDLESTICK: '캔들스틱',
 };
 
+/** 히트맵에서 행·열이 같은 데이터를 합치는 계산 — 설정·AI 도구·서버가 같은 다섯 값만 받는다(WD-2022) */
+export const HEATMAP_AGGREGATIONS = ['sum', 'avg', 'max', 'min', 'count'] as const;
+export type HeatmapAggregation = (typeof HEATMAP_AGGREGATIONS)[number];
+
+/** 계산 → 화면에 보이는 이름(WD-2022) */
+export const HEATMAP_AGGREGATION_LABELS: Record<HeatmapAggregation, string> = {
+  sum: '합계', avg: '평균', max: '최댓값', min: '최솟값', count: '개수',
+};
+
 export interface ChartConfig {
   xAxis: string;
   yAxis: string[];
@@ -167,6 +176,8 @@ export interface ChartConfig {
   bins?: number;
   // HEATMAP: 셀 색상 기준 컬럼 (xAxis=행, yAxis[0]=열)
   valueColumn?: string;
+  // HEATMAP: 행·열이 같은 데이터를 합치는 계산, 없으면 'sum' (WD-2022)
+  valueAggregation?: HeatmapAggregation;
   // GAUGE: 값 범위 및 목표
   min?: number;
   max?: number;

@@ -1,7 +1,13 @@
 import { useId } from 'react';
 
 import { useTabFocusGuard } from '../../hooks/useTabFocusGuard';
-import type { ChartConfig, ChartType } from '../../types/analytics';
+import {
+  type ChartConfig,
+  type ChartType,
+  HEATMAP_AGGREGATION_LABELS,
+  HEATMAP_AGGREGATIONS,
+  type HeatmapAggregation,
+} from '../../types/analytics';
 import { Checkbox } from '../ui/checkbox';
 import { Label } from '../ui/label';
 import {
@@ -14,6 +20,7 @@ import {
 import { Switch } from '../ui/switch';
 import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { BOXPLOT_REQUIRED_COLUMNS_LABEL } from './boxplot-stats';
+import { getHeatmapAggregation } from './chart-derived-data';
 import { toggleYAxisColumn } from './chart-missing-columns';
 
 interface AxisConfigPanelProps {
@@ -138,6 +145,31 @@ export function AxisConfigPanel({ chartType, columns, numericColumns, config, on
               {columns.map((col) => (
                 <SelectItem key={col} value={col}>
                   {col}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        {/* 겹친 값 계산 — 행·열이 같은 데이터가 여러 건일 때 칸의 값을 정한다. 값이 늘 하나 있어야 해 「선택 안 함」은 없다(WD-2022) */}
+        <div className="space-y-1.5">
+          <Label
+            htmlFor={`${baseId}-heatmap-aggregation`}
+            className="text-xs font-semibold text-muted-foreground uppercase tracking-wide"
+          >
+            겹친 값 계산
+          </Label>
+          <Select
+            value={getHeatmapAggregation(config)}
+            onValueChange={(v) => update({ valueAggregation: v as HeatmapAggregation })}
+          >
+            <SelectTrigger id={`${baseId}-heatmap-aggregation`} size="sm" className="text-sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {HEATMAP_AGGREGATIONS.map((aggregation) => (
+                <SelectItem key={aggregation} value={aggregation}>
+                  {HEATMAP_AGGREGATION_LABELS[aggregation]}
                 </SelectItem>
               ))}
             </SelectContent>

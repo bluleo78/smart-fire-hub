@@ -298,6 +298,17 @@
               "description": "HEATMAP: 셀 색상 기준 컬럼명",
               "type": "string"
             },
+            "valueAggregation": {
+              "description": "HEATMAP: 행·열이 같은 데이터가 여러 건일 때 계산 방법 (기본 sum. 온도·비율처럼 더하면 안 되는 값은 avg)",
+              "type": "string",
+              "enum": [
+                "sum",
+                "avg",
+                "max",
+                "min",
+                "count"
+              ]
+            },
             "min": {
               "description": "GAUGE: 최솟값",
               "type": "number"
@@ -3329,6 +3340,17 @@
             "valueColumn": {
               "description": "HEATMAP: 셀 색상 기준 컬럼명",
               "type": "string"
+            },
+            "valueAggregation": {
+              "description": "HEATMAP: 행·열이 같은 데이터가 여러 건일 때 계산 방법 (기본 sum. 온도·비율처럼 더하면 안 되는 값은 avg)",
+              "type": "string",
+              "enum": [
+                "sum",
+                "avg",
+                "max",
+                "min",
+                "count"
+              ]
             },
             "min": {
               "description": "GAUGE: 최솟값",
