@@ -1,5 +1,6 @@
 package com.smartfirehub.platform.dto;
 
+import com.smartfirehub.global.validation.TextRules;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -17,7 +18,13 @@ import jakarta.validation.constraints.Size;
  */
 public record CreateTenantRequest(
     @NotBlank @Size(max = 64) @Pattern(regexp = "^[a-z0-9][a-z0-9-]*$") String slug,
-    @NotBlank @Size(max = 255) String name,
+    // @NotBlank 는 폭 없는 공백·NBSP 만인 이름을 놓쳐, 보이는 글자가 있는지 따로 본다(WD-2074)
+    @NotBlank
+        @Pattern(
+            regexp = TextRules.HAS_TEXT,
+            message = "{jakarta.validation.constraints.NotBlank.message}")
+        @Size(max = 255)
+        String name,
     @NotNull Long ownerUserId,
     @Valid DataStoreSetupRequest dataStore,
     @Valid VectorStoreSetupRequest vectorStore) {
