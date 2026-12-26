@@ -47,7 +47,7 @@ import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@
 import { useStillHere } from '@/hooks/useStillHere';
 import { useTabFocusGuard } from '@/hooks/useTabFocusGuard';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { applyDuplicateNameError, applyFieldErrors, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isGoneError, isNotFoundError } from '@/lib/api-error';
+import { applyDuplicateNameError, applyFieldErrors, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isNotFoundError } from '@/lib/api-error';
 import { createWithUniqueCloneName } from '@/lib/clone-name';
 import { parseUtcDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
@@ -436,7 +436,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // - 페이지 내 명시적 "뒤로가기"/"취소" 버튼은 아래 handleBackClick/handleCancelEdit이 별도로 처리한다
   //   (leaveAction으로 back/cancel-edit을 구분해야 하므로 이 공용 훅으로 대체할 수 없음)
   // - 이슈 #58에서 커버하던 beforeunload도 이 훅이 함께 처리하므로 페이지 자체의 중복 리스너는 제거한다
-  const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(isDirty);
+  // 충돌 창에서 삭제를 알게 되면 그 창이 닫히며 확인 창이 열려, 확인 창이 기억한 버튼이 사라진다 — 「취소」 뒤 초점은 삭제 배너의 버튼에 둔다(WD-2063)
+  const goneBannerActionRef = useRef<HTMLButtonElement>(null);
+  const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(isDirty, { restoreFocusRef: goneBannerActionRef });
 
   // 편집 중 양식이 지워진 것을 알았는가(WD-1500) — 저장·재조회가 404 를 받은 뒤 「취소」로 편집기에 남은 상태다.
   // 이 동안 「저장」을 끄고 삭제 안내 배너를 보인다(눌러도 다시 404 라서). 재조회 404 는 아래 isRefetchGone 이 같은 상태를 만든다.
@@ -453,6 +455,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const isRefetchGone = isRefetchFailed && isNotFoundError(errorDirect);
   // 지워진 양식을 편집기에 붙들고 있는 상태 — 저장 404 와 재조회 404 를 한 안내로 묶는다
   const isGone = deletedWhileEditing || isRefetchGone;
+  // 지워진 양식은 덮어쓸 수도 다시 불러올 수도 없으니 충돌 창을 닫는다(WD-2063) — 저장·「다시 불러오기」·뒤에서 도는 재조회 중 무엇으로 알게 됐든 같다.
+  // 숨기지 않고 지워야 재조회가 다시 성공해도 옛 충돌 창이 저절로 뜨지 않는다.
+  if (editConflict && isGone) setEditConflict(false);
 
   /**
    * 지워졌거나 못 받는 양식에서 목록으로 나간다(WD-1500 리뷰 후속).
@@ -772,8 +777,14 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       setEditConflict(false);
     } catch (error) {
       handleApiError(error, '최신 내용을 불러오지 못했습니다.');
-      // 직접 조회는 상세 쿼리를 오류 상태로 만들지 않아 404/403 이면 상세를 다시 읽는다. 기다려서 충돌 창을 잠가 둬 덮어쓰기를 막는다(WD-1740)
-      if (isGoneError(error)) await refetchDirect();
+      // 지워진 양식(404)은 저장 404 와 똑같이 바로 알린다(WD-2063) — 상세를 다시 읽어 확인하면 재시도까지 2초 남짓 충돌 창이 남는다
+      if (isNotFoundError(error)) {
+        setDeletedWhileEditing(true);
+        notifyGoneWhileEditing();
+        return;
+      }
+      // 직접 조회는 상세 쿼리를 오류 상태로 만들지 않아 403 이면 상세를 다시 읽는다. 기다려서 충돌 창을 잠가 둬 덮어쓰기를 막는다(WD-1740)
+      if (isForbiddenError(error)) await refetchDirect();
     } finally {
       setIsReloading(false);
     }
@@ -1087,7 +1098,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                   다시 불러오기
                 </PendingButton>
               )}
-              <Button size="sm" variant="outline" onClick={leaveToList}>
+              <Button ref={goneBannerActionRef} size="sm" variant="outline" onClick={leaveToList}>
                 목록으로
               </Button>
             </>

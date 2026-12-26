@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import {
@@ -86,6 +86,8 @@ export function useUnsavedChangesGuard(
     interceptSamePathSearch?: boolean | ((url: URL) => boolean);
     // (WD-1942) 켜면 같은 경로로 가는 링크·프로그램 이동을 모두 이탈로 본다 — 다시 들어올 때마다 새 초안을 시작하는 화면용.
     interceptSamePath?: boolean;
+    // (WD-2063) 확인 창을 닫은 뒤 창을 연 요소가 사라졌을 때 초점을 둘 곳 — 다른 창과 자리를 바꾸며 열리는 화면용.
+    restoreFocusRef?: RefObject<HTMLElement | null>;
   },
 ) {
   const navigate = useNavigate();
@@ -449,6 +451,7 @@ export function useUnsavedChangesGuard(
   const dialog = (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogContent
+        restoreFocusRef={options?.restoreFocusRef}
         // 덮던 화면을 치운 「이탈」이면 살아남은 조상에 초점을 주지 않는다 — 새 화면 제목으로 옮길 수 있게(WD-1875)
         onCloseAutoFocus={(e) => {
           if (!skipFocusRestoreRef.current) return;

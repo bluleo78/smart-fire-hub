@@ -709,6 +709,8 @@ function PipelineEditorPageContent({
       clearIntegerDrafts();
     } catch (error) {
       handleApiError(error, '최신 내용을 불러오지 못했습니다.');
+      // 지워진 대상은 다시 불러올 것도 덮어쓸 것도 없으니 충돌 창을 닫는다(WD-2063) — 입력은 화면에 남는다
+      if (isNotFoundError(error)) dismissEditConflict();
     } finally {
       setIsReloading(false);
     }

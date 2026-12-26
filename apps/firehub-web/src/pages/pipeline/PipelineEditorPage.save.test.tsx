@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { datasetDetailKey } from '@/hooks/queries/useDatasets';
 import { holdNextGet, releaseAndProcess, releaseHeldReload, reloadThenDismiss } from '@/test/heldReload';
+import { server as mswServer } from '@/test/msw/server';
 import { expectNoToast, findToast } from '@/test/screenAssertions';
 import type { PipelineDetailResponse, PipelineStepResponse, UpdatePipelineRequest } from '@/types/pipeline';
 
@@ -719,6 +720,80 @@ describe('편집기 저장 — 동시 편집 충돌 (pipeline-editor-edit-confli
     expect(within(screen.getByRole('alertdialog')).getByRole('button', { name: '내 변경으로 덮어쓰기' })).toBeEnabled();
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '계속 편집' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  const GONE = '파이프라인을 찾을 수 없습니다.';
+  const gone = () => errorResponse(404, GONE);
+  const nameInput = () => screen.getByRole('textbox', { name: '파이프라인 이름' });
+
+  /** 토스트 밖(헤더 아래 저장 실패 안내)에 서버 사유가 남았는지 본다 */
+  const expectSaveFailureNotice = () =>
+    waitFor(() => {
+      const found = screen.getAllByText(GONE, { exact: false });
+      expect(found.some((el) => !el.closest('[data-sonner-toast]'))).toBe(true);
+    });
+
+  /** 이름을 바꿔 저장해 충돌 창까지 간다. 덮어쓰기(두 번째 PUT)는 gate 가 풀린 뒤 404 다 */
+  async function conflictThenGoneOnOverwrite(gate?: Promise<void>) {
+    let puts = 0;
+    const view = renderEditor([
+      http.put(`${API}/pipelines/1`, async () => {
+        puts += 1;
+        if (puts === 1) {
+          return HttpResponse.json({ status: 409, code: 'EDIT_CONFLICT', message: '다른 곳에서 변경되었습니다.' }, { status: 409 });
+        }
+        await gate;
+        return gone();
+      }),
+      ...pipelineEditorReadHandlers(1, { steps: [createStep({ id: 11, name: 'sql1', scriptType: 'SQL', scriptContent: 'SELECT 1' })] }),
+    ]);
+    await startEdit(view.user);
+    await fill(view.user, nameInput(), 'renamed');
+    await view.user.click(saveButton());
+    const dialog = await screen.findByRole('alertdialog');
+    return { ...view, dialog, puts: () => puts };
+  }
+
+  it('덮어쓰기가 404 면 충돌 창이 닫히고 편집 모드·입력과 저장 실패 안내가 남는다 (WD-2063)', async () => {
+    const { user, dialog } = await conflictThenGoneOnOverwrite();
+
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await expectSaveFailureNotice();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(nameInput()).toHaveValue('renamed');
+    expect(saveButton()).toBeInTheDocument();
+  });
+
+  it('「다시 불러오기」가 404 면 충돌 창이 닫히고 입력이 남는다 (WD-2063)', async () => {
+    const { user, dialog } = await conflictThenGoneOnOverwrite();
+
+    mswServer.use(http.get(`${API}/pipelines/1`, gone));
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+
+    await findToast(GONE);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(nameInput()).toHaveValue('renamed');
+    expect(saveButton()).toBeInTheDocument();
+  });
+
+  it('덮어쓰기 요청 중 Esc 로 닫은 뒤 404 가 와도 충돌 창이 다시 뜨지 않는다 (WD-2063)', async () => {
+    const gate = createGate();
+    try {
+      const { user, dialog, puts } = await conflictThenGoneOnOverwrite(gate.promise);
+
+      await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+      await waitFor(() => expect(puts()).toBe(2));
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await releaseAndProcess(gate.release, 'PUT', '/pipelines/1');
+
+      // 404 가 처리됐다는 증거(안내)를 먼저 보고 창이 없는지 본다
+      await expectSaveFailureNotice();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    } finally {
+      gate.release();
+    }
   });
 });
 

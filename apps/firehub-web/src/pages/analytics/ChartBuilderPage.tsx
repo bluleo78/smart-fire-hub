@@ -70,7 +70,7 @@ import { useIsOwner } from '../../hooks/useIsOwner';
 import { useRouteRemount } from '../../hooks/useRouteRemount';
 import { useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { extractApiError, handleApiError, isClientError, isDuplicateName, isEditConflict, isUserSwitchedError } from '../../lib/api-error';
+import { extractApiError, handleApiError, isClientError, isDuplicateName, isEditConflict, isNotFoundError, isUserSwitchedError } from '../../lib/api-error';
 import {
   exportChartAsPng,
   exportChartAsSvg,
@@ -1759,6 +1759,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
         saveDialogRef.current?.setNameError(extractApiError(error, '이미 있는 차트 이름입니다. 다른 이름을 입력하세요.'));
         return;
       }
+      // 대상이 지워졌으면(404) 덮어쓰기는 성공할 수 없으므로 충돌 창을 닫는다(WD-2063)
+      if (isMounted() && isNotFoundError(error)) setEditConflict(false);
       handleApiError(error, '차트 저장에 실패했습니다.');
     }
   };
@@ -1781,6 +1783,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
       setEditConflict(false);
       saveDialogRef.current?.close();
     } catch (error) {
+      // 대상이 지워졌으면(404) 충돌 창에 남을 선택지가 없으므로 닫는다(WD-2063). 떠난 뒤의 실패는 fetchLatest 가 삼킨다
+      if (isNotFoundError(error)) setEditConflict(false);
       handleApiError(error, '최신 내용을 불러오지 못했습니다.');
     } finally {
       setIsReloading(false);

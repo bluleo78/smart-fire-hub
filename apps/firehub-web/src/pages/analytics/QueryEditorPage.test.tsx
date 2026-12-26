@@ -23,10 +23,12 @@ import { describe, expect, it } from 'vitest';
 
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
 import { holdNextGet, releaseAndProcess, releaseHeldReload, reloadThenDismiss, reloadWithNewerFetch } from '@/test/heldReload';
+import { server as mswServer } from '@/test/msw/server';
 import { expectCappedAt, sleep } from '@/test/screenAssertions';
 import type { SavedQuery, UpdateSavedQueryRequest } from '@/types/analytics';
 
 import { createQueryResult, createSavedQuery, createSchemaInfo } from '../../../e2e/factories/analytics.factory';
+import { errorResponse } from '../commonTest.test-helpers';
 import {
   API,
   captureRequests,
@@ -67,6 +69,15 @@ async function findTitle(name = '테스트 쿼리') {
 
 /** 툴바 「저장」 버튼(정확히 같은 이름) */
 const toolbarSave = () => screen.getByRole('button', { name: '저장' });
+
+/** 편집하는 사이 지워진 쿼리(WD-2063) — 기준 버전을 실은 첫 저장은 충돌(409), 덮어쓰기(기준 버전 없음)와 다시 불러오기는 404 */
+const GONE = '쿼리를 찾을 수 없습니다.';
+const conflictThenGonePut = http.put(`${API}/analytics/queries/1`, async ({ request }) =>
+  'expectedUpdatedAt' in ((await request.json()) as object)
+    ? errorResponse(409, '충돌', 'EDIT_CONFLICT')
+    : errorResponse(404, GONE),
+);
+const goneGet = http.get(`${API}/analytics/queries/1`, () => errorResponse(404, GONE));
 
 describe('주소 sql 파라미터 (WD-1571)', () => {
   it('리터럴 % 가 든 sql 을 두 번 디코드하지 않고 편집기에 그대로 채운다', async () => {
@@ -628,6 +639,37 @@ describe('동시 편집 충돌 (WD-364)', () => {
     expect(puts[0]).toHaveProperty('expectedUpdatedAt');
     expect(puts[1]).not.toHaveProperty('expectedUpdatedAt');
     expect(puts[1]).toMatchObject({ description: '바뀐 설명' });
+  });
+
+  it('덮어쓰기가 404(이미 삭제됨)면 충돌 창이 닫히고 삭제 안내와 입력만 남는다 (WD-2063)', async () => {
+    const server = versionedQueryServer();
+    const { user } = await open({ ...server, handlers: [conflictThenGonePut, ...server.handlers] });
+    await openSaveAndEdit(user, 'mine');
+    await submit(user);
+    await user.click(within(await conflictDialog()).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(GONE));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    const dialog = screen.getByRole('dialog', { name: '쿼리 수정' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(GONE);
+    expect(within(dialog).getByLabelText('설명')).toHaveValue('mine');
+  });
+
+  it('「다시 불러오기」가 404 면 충돌 창이 닫히고 입력이 남는다 (WD-2063)', async () => {
+    const server = versionedQueryServer();
+    const { user } = await open(server);
+    await openSaveAndEdit(user, 'mine');
+    server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+    await submit(user);
+    const conflict = await conflictDialog();
+
+    mswServer.use(goneGet);
+    await user.click(within(conflict).getByRole('button', { name: '다시 불러오기' }));
+
+    await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(GONE));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    const dialog = screen.getByRole('dialog', { name: '쿼리 수정' });
+    expect(within(dialog).getByLabelText('설명')).toHaveValue('mine');
   });
 });
 
@@ -1436,6 +1478,24 @@ describe('저장하지 않은 편집 보호 (WD-1761)', () => {
       await clickInDialog(view.user, '저장');
       await waitFor(() => expect(server.puts).toHaveLength(2));
       expect(server.puts[1]).toMatchObject({ description: 'other-tab', expectedUpdatedAt: latest });
+    });
+
+    it.each(['내 변경으로 덮어쓰기', '다시 불러오기'])('저장 창을 닫은 채 「%s」가 404 면 창 입력을 버린다 (WD-2063)', async (action) => {
+      const server = versionedQueryServer();
+      const view = await saveThenClose(server, [conflictThenGonePut]);
+      // 건너뛴 새 값이 있어야 버린 결과가 화면에 드러난다
+      server.otherTabSaves('other-tab', 'SELECT 2 AS other_col');
+      await refetch(view, 'SELECT 2 AS other_col');
+      view.put.release();
+      const conflict = await conflictDialog();
+      mswServer.use(goneGet);
+      await view.user.click(within(conflict).getByRole('button', { name: action }));
+
+      await findToast(GONE);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 2 AS other_col'));
+      const dialog = await openSaveDialog(view.user);
+      expect(within(dialog).getByLabelText('설명')).toHaveValue('other-tab');
     });
 
     it('SQL 편집이 있으면 실패 뒤에도 고친 SQL 과 미저장 표시가 남는다', async () => {

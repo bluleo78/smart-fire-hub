@@ -1037,6 +1037,54 @@ describe('양식 편집 — 동시 편집 충돌(낙관적 잠금) (WD-364)', ()
     expect(await findToast('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
     // 편집 중이라 떠나기 확인 창을 거친다
     expect(await screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' })).toBeInTheDocument();
+    // 지워진 대상은 덮어쓸 수 없으니 충돌 창은 닫힌다(WD-2063) — 떠나기 창에 가린 창은 role 조회에 안 잡혀 제목 글자로 본다
+    await waitFor(() => expect(screen.queryByText('다른 곳에서 먼저 변경되었습니다')).toBeNull());
+  });
+
+  // 재조회 실패(500)를 한 번 알린 뒤에는 알림 effect 가 다음 실패를 건너뛴다 — 그 상태에서 삭제를 알게 되는 두 길 모두 충돌 창이 닫혀야 한다
+  it.each(['「다시 불러오기」', '뒤에서 돈 재조회'])('재조회 실패를 이미 알린 뒤 %s가 404 여도 충돌 창이 닫힌다 (WD-2063)', async (via) => {
+    const server = versionedServer();
+    const view = await openAndEdit(server, 'mine');
+    const failGet = (status: number) =>
+      mswServer.use(http.get(PROACTIVE + '/templates/210', () => HttpResponse.json({ status, message: 'fail' }, { status })));
+    const refetch = () => void view.queryClient.refetchQueries({ queryKey: ['proactive', 'templates', 210] });
+    failGet(500);
+    refetch();
+    const leave = await screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' }, { timeout: 10_000 });
+    await view.user.click(within(leave).getByRole('button', { name: '취소' }));
+    server.otherTabSaves('other-tab', 'other-style');
+    await view.user.click(save());
+    const dialog = await conflictDialog();
+
+    failGet(404);
+    if (via === '뒤에서 돈 재조회') refetch();
+    else await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(screen.queryByText('다른 곳에서 먼저 변경되었습니다')).toBeNull(), { timeout: 10_000 });
+    expect(await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/)).toBeInTheDocument();
+    expect(descInput()).toHaveValue('mine');
+  });
+
+  it('덮어쓰기가 404 면 충돌 창이 닫히고, 「취소」로 남으면 삭제 배너만 보인다 (WD-2063)', async () => {
+    const server = versionedServer();
+    const view = await openAndEdit(server, 'mine');
+    server.otherTabSaves('other-tab', 'other-style');
+    await view.user.click(save());
+    const dialog = await conflictDialog();
+
+    mswServer.use(
+      http.put(PROACTIVE + '/templates/210', () => HttpResponse.json({ status: 404, message: 'not found' }, { status: 404 })),
+    );
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+
+    expect(await findToast('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
+    const leaveDialog = await screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' });
+    await view.user.click(within(leaveDialog).getByRole('button', { name: '취소' }));
+
+    // 성공할 수 없는 「덮어쓰기」를 다시 권하지 않는다 — 남는 창이 없어야 한다
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/)).toBeInTheDocument();
+    expect(save()).toBeDisabled();
+    expect(descInput()).toHaveValue('mine');
   });
 
   it('캐시가 있는 채로 다시 들어온 상세(앱 안 이동)도 기준 버전과 섹션을 채워 보낸다', async () => {

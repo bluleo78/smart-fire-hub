@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 
 import { useCreatePipeline, useUpdatePipeline } from '@/hooks/queries/usePipelines';
 import { useIsMounted } from '@/hooks/useIsMounted';
-import { extractApiError, handleApiError, isEditConflict } from '@/lib/api-error';
+import { extractApiError, handleApiError, isEditConflict, isNotFoundError } from '@/lib/api-error';
 import type { PipelineStepRequest } from '@/types/pipeline';
 
 import { isConfigMasked } from '../utils/config-mask';
@@ -143,6 +143,8 @@ export function usePipelineSave({
         setEditConflict(true);
         return false;
       }
+      // 덮어쓰는 사이 지워졌으면 다시 덮어써도 성공할 수 없으니 충돌 창을 닫는다(WD-2063) — 아래 실패 안내는 그대로 남긴다
+      if (isNotFoundError(error) && isMounted()) setEditConflict(false);
       // 백엔드 검증 실패(SQL 가드, 중복 이름 등) 시 구체적 원인 메시지를 그대로 노출한다
       handleApiError(error, '파이프라인 저장에 실패했습니다.');
       // 토스트는 잠깐 뒤 사라지므로, 거절 사유를 화면에 남길 상태로도 함께 남긴다(WD-1503, WD-1491 선례).
