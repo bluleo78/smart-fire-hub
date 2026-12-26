@@ -39,7 +39,7 @@ export interface DatasetColumnResponse {
 
 /**
  * 백엔드 `DatasetReferencesResponse` 레코드의 TypeScript 미러.
- * 데이터셋을 참조하는 파이프라인/대시보드/스마트잡/DATASET_CHANGE 트리거 정보를 반환한다.
+ * 데이터셋을 참조하는 파이프라인/저장 쿼리/차트/대시보드/스마트잡/DATASET_CHANGE 트리거 정보를 반환한다.
  * 삭제 전 영향 범위 확인용.
  *
  * `triggers`(#600): pipeline_trigger 는 FK가 아니라 config JSONB의 datasetIds 배열로
@@ -49,6 +49,11 @@ export interface DatasetColumnResponse {
 export interface DatasetReferences {
   datasetId: number;
   pipelines: Array<{ id: number; name: string }>;
+  /** 데이터셋을 읽는 저장 쿼리와 차트(WD-2081) — 볼 수 없는 것은 개수만 오고 totalCount 에는 포함된다. */
+  savedQueries: Array<{ id: number; name: string }>;
+  hiddenSavedQueryCount: number;
+  charts: Array<{ id: number; name: string }>;
+  hiddenChartCount: number;
   dashboards: Array<{ id: number; name: string }>;
   /** 조회자가 볼 수 없는(남의 비공개) 대시보드 수 — 이름은 서버가 주지 않는다(WD-143). totalCount 에는 포함된다. */
   hiddenDashboardCount: number;
@@ -193,7 +198,7 @@ export function createDatasetApi(client: AxiosInstance) {
       return { success: true };
     },
     /**
-     * 데이터셋을 참조하는 파이프라인/대시보드/스마트잡 목록을 조회한다.
+     * 데이터셋을 참조하는 파이프라인/저장 쿼리/차트/대시보드/스마트잡 목록을 조회한다.
      * 데이터셋 삭제 전 영향 범위를 확인하는 용도로 사용한다.
      */
     async getDatasetReferences(id: number): Promise<DatasetReferences> {

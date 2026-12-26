@@ -212,10 +212,15 @@ describe('Dataset MCP Tools', () => {
         pipelines: [{ id: 1, name: 'daily_import' }],
         dashboards: [{ id: 2, name: 'ops_overview' }],
         proactiveJobs: [],
+        // WD-2081: 저장 쿼리·차트는 볼 수 있는 것만 이름, 나머지는 개수
+        savedQueries: [{ id: 5, name: '월별 화재 집계' }],
+        hiddenSavedQueryCount: 1,
+        charts: [{ id: 6, name: '화재 추이' }],
+        hiddenChartCount: 2,
         // #600: DATASET_CHANGE 트리거는 FK가 아니라 config.datasetIds 로만 연결되므로
         // pipelines 참조와 별개로 반드시 응답에 포함되어야 한다.
         triggers: [{ id: 3, name: 'watch_dataset_42', pipelineId: 1, pipelineName: 'daily_import' }],
-        totalCount: 3,
+        totalCount: 8,
         // WD-1819: 함께 지워질 AI 검수 대기 항목 수 — totalCount 에는 더하지 않는 별도 값
         pendingReviewItemCount: 4,
       };
@@ -229,7 +234,11 @@ describe('Dataset MCP Tools', () => {
 
       // 응답은 DatasetReferencesResponse 형태 그대로 반환되어야 한다
       const parsed = JSON.parse(result.content[0].text);
-      expect(parsed.totalCount).toBe(3);
+      expect(parsed.totalCount).toBe(8);
+      expect(parsed.savedQueries[0].name).toBe('월별 화재 집계');
+      expect(parsed.hiddenSavedQueryCount).toBe(1);
+      expect(parsed.charts[0].name).toBe('화재 추이');
+      expect(parsed.hiddenChartCount).toBe(2);
       expect(parsed.pendingReviewItemCount).toBe(4);
       expect(parsed.pipelines[0].name).toBe('daily_import');
       expect(parsed.dashboards[0].name).toBe('ops_overview');
@@ -242,6 +251,15 @@ describe('Dataset MCP Tools', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const entry = (server.instance as any)._registeredTools['get_dataset_references'];
       expect(entry.description).toContain('pendingReviewItemCount');
+    });
+
+    // WD-2081: 저장 쿼리·차트도 삭제 전 고지 대상임을 설명에서 알 수 있어야 한다
+    it('도구 설명이 저장 쿼리·차트와 볼 수 없는 항목 수 고지를 안내한다', () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const entry = (server.instance as any)._registeredTools['get_dataset_references'];
+      for (const word of ['저장 쿼리', '차트', 'hiddenSavedQueryCount', 'hiddenChartCount']) {
+        expect(entry.description).toContain(word);
+      }
     });
 
     it('returns isError on API failure', async () => {

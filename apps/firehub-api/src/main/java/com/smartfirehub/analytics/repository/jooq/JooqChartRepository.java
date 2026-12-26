@@ -83,8 +83,13 @@ public class JooqChartRepository implements ChartRepository {
   private static final Field<Long> DW_CHART_ID =
       field(name("dashboard_widget", "chart_id"), Long.class);
 
-  /** 조회자에게 보이는 차트 — 본인 소유이거나 공유된 것. 목록·단건·삭제 영향 범위(WD-86)가 같은 규칙을 쓰도록 한 곳에 둔다. */
-  private static Condition visibleTo(Long userId) {
+  /**
+   * 조회자에게 보이는 차트 — 본인 소유이거나 공유된 것. 목록·단건·삭제 영향 범위(WD-86)가 같은 규칙을 쓰도록 한 곳에 둔다.
+   *
+   * <p>공개인 이유(WD-2081): 데이터셋 참조 집계({@code DatasetService#getReferences})도 차트 이름을 이 규칙으로 가린다 — 규칙을
+   * 복사하면 한쪽만 바뀌는 순간 볼 수 없는 차트 이름이 새어 나간다. 조건은 unaliased {@code chart} 테이블을 가리킨다.
+   */
+  public static Condition visibleTo(Long userId) {
     return C_CREATED_BY.eq(userId).or(C_IS_SHARED.isTrue());
   }
 

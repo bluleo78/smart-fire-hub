@@ -123,6 +123,10 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
     assertThat(response.datasetId()).isEqualTo(targetDatasetId);
     assertThat(response.pipelines()).isEmpty();
     assertThat(response.mergeOutputPipelines()).isEmpty();
+    assertThat(response.savedQueries()).isEmpty();
+    assertThat(response.hiddenSavedQueryCount()).isZero();
+    assertThat(response.charts()).isEmpty();
+    assertThat(response.hiddenChartCount()).isZero();
     assertThat(response.dashboards()).isEmpty();
     assertThat(response.proactiveJobs()).isEmpty();
     assertThat(response.triggers()).isEmpty();
@@ -395,7 +399,8 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
         .containsExactly("Refs Dashboard");
     assertThat(response.pipelines()).isEmpty();
     assertThat(response.proactiveJobs()).isEmpty();
-    assertThat(response.totalCount()).isEqualTo(1);
+    // 저장 쿼리 1 + 차트 1 + 대시보드 1
+    assertThat(response.totalCount()).isEqualTo(3);
   }
 
   // ── WD-143: FK 없이 SQL 본문만으로 쓰는 곳 ──────────────────────────────────────────────
@@ -414,15 +419,12 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
         savedQueryRepository.insert(
             new CreateSavedQueryRequest(dashboardName + " Q", null, sql, datasetId, "test", false),
             ownerId);
-    var chart =
-        chartService.create(
-            new CreateChartRequest(dashboardName + " C", null, queryId, "BAR", Map.of(), false),
-            ownerId);
+    Long chartId = chartOf(ownerId, false, dashboardName + " C", queryId);
     DashboardResponse dashboard =
         dashboardService.create(
             new CreateDashboardRequest(dashboardName, "desc", shared, null), ownerId);
     dashboardService.addWidget(
-        dashboard.id(), new AddWidgetRequest(chart.id(), 0, 0, 6, 4), ownerId);
+        dashboard.id(), new AddWidgetRequest(chartId, 0, 0, 6, 4), ownerId);
     return dashboard;
   }
 
@@ -499,7 +501,8 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
             "Semicolon Dashboard",
             "Cte Shadow Dashboard");
     assertThat(response.hiddenDashboardCount()).isZero();
-    assertThat(response.totalCount()).isEqualTo(4);
+    // 저장 쿼리 4 + 차트 4 + 대시보드 4
+    assertThat(response.totalCount()).isEqualTo(12);
   }
 
   @Test
@@ -577,6 +580,10 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
 
     DatasetReferencesResponse response = datasetService.getReferences(targetDatasetId, testUserId);
 
+    assertThat(response.savedQueries()).isEmpty();
+    assertThat(response.hiddenSavedQueryCount()).isZero();
+    assertThat(response.charts()).isEmpty();
+    assertThat(response.hiddenChartCount()).isZero();
     assertThat(response.dashboards()).isEmpty();
     assertThat(response.pipelines()).isEmpty();
     assertThat(response.totalCount()).isZero();
@@ -603,8 +610,8 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
         .extracting(DatasetReferencesResponse.ReferenceItem::name)
         .doesNotContain("Other Private Fk", "Other Private Sql");
     assertThat(response.hiddenDashboardCount()).isEqualTo(2);
-    // 삭제 영향은 가시성과 무관하다 — 볼 수 없는 대시보드도 총계에 든다
-    assertThat(response.totalCount()).isEqualTo(4);
+    // 삭제 영향은 가시성과 무관하다 — 볼 수 없는 것도 총계에 든다(저장 쿼리 4 + 차트 4 + 대시보드 4)
+    assertThat(response.totalCount()).isEqualTo(12);
 
     // 소유자 본인에게는 자기 비공개 대시보드 이름이 보인다(가림이 조회자 기준인지)
     DatasetReferencesResponse asOwner = datasetService.getReferences(targetDatasetId, other);
@@ -634,7 +641,139 @@ class DatasetReferencesServiceTest extends IntegrationTestBase {
     assertThat(response.pipelines())
         .extracting(DatasetReferencesResponse.ReferenceItem::id)
         .containsExactly(pipeline.id());
+    assertThat(response.savedQueries()).hasSize(1);
+    assertThat(response.charts()).hasSize(1);
+    // 파이프라인 1 + 저장 쿼리 1 + 차트 1 + 대시보드 1
+    assertThat(response.totalCount()).isEqualTo(4);
+  }
+
+  // ── WD-2081: 대시보드 없이도 보이는 저장 쿼리·차트 ─────────────────────────────────────────
+
+  /** dataset_id 없이 SQL 본문으로만 target 을 읽는 저장 쿼리(편집기 저장 형태). */
+  private Long targetQuery(Long ownerId, boolean shared, String name) {
+    return savedQueryRepository.insert(
+        new CreateSavedQueryRequest(
+            name, null, "SELECT col1 FROM refs_target", null, "test", shared),
+        ownerId);
+  }
+
+  private Long chartOf(Long ownerId, boolean shared, String name, Long queryId) {
+    return chartService
+        .create(new CreateChartRequest(name, null, queryId, "BAR", Map.of(), shared), ownerId)
+        .id();
+  }
+
+  @Test
+  void getReferences_savedQueryAndChartWithoutDashboard_areFound() {
+    Long queryId = targetQuery(testUserId, false, "Lonely Query");
+
+    // 차트가 없는 쿼리만 있어도 참조다
+    DatasetReferencesResponse queryOnly = datasetService.getReferences(targetDatasetId, testUserId);
+    assertThat(queryOnly.totalCount()).isEqualTo(1);
+    assertThat(queryOnly.charts()).isEmpty();
+
+    Long chartId = chartOf(testUserId, false, "Lonely Chart", queryId);
+
+    DatasetReferencesResponse response = datasetService.getReferences(targetDatasetId, testUserId);
+
+    assertThat(response.savedQueries())
+        .containsExactly(new DatasetReferencesResponse.ReferenceItem(queryId, "Lonely Query"));
+    assertThat(response.charts())
+        .containsExactly(new DatasetReferencesResponse.ReferenceItem(chartId, "Lonely Chart"));
+    assertThat(response.dashboards()).isEmpty();
     assertThat(response.totalCount()).isEqualTo(2);
+  }
+
+  @Test
+  void getReferences_savedQueriesAndChartsTheViewerCannotSee_areCountedWithoutNames() {
+    Long other = createOtherMember("refs_other_user");
+    Long queryId = targetQuery(other, false, "Other Private Query");
+    Long chartId = chartOf(other, false, "Other Private Chart", queryId);
+
+    DatasetReferencesResponse response = datasetService.getReferences(targetDatasetId, testUserId);
+
+    assertThat(response.savedQueries()).isEmpty();
+    assertThat(response.hiddenSavedQueryCount()).isEqualTo(1);
+    assertThat(response.charts()).isEmpty();
+    assertThat(response.hiddenChartCount()).isEqualTo(1);
+    assertThat(response.totalCount()).isEqualTo(2);
+
+    // 소유자에게는 이름이 보인다
+    DatasetReferencesResponse asOwner = datasetService.getReferences(targetDatasetId, other);
+    assertThat(asOwner.savedQueries())
+        .containsExactly(
+            new DatasetReferencesResponse.ReferenceItem(queryId, "Other Private Query"));
+    assertThat(asOwner.charts())
+        .containsExactly(
+            new DatasetReferencesResponse.ReferenceItem(chartId, "Other Private Chart"));
+    assertThat(asOwner.hiddenSavedQueryCount()).isZero();
+    assertThat(asOwner.hiddenChartCount()).isZero();
+
+    // 공유였던 남의 쿼리로 내 차트를 만든 뒤 비공개로 되돌린 상태 — 차트는 이름, 쿼리는 개수만(가시성은 각자 판정)
+    dsl.execute("update saved_query set is_shared = true where id = ?", queryId);
+    Long myChartId = chartOf(testUserId, false, "My Chart", queryId);
+    dsl.execute("update saved_query set is_shared = false where id = ?", queryId);
+
+    DatasetReferencesResponse withMine = datasetService.getReferences(targetDatasetId, testUserId);
+
+    assertThat(withMine.savedQueries()).isEmpty();
+    assertThat(withMine.hiddenSavedQueryCount()).isEqualTo(1);
+    assertThat(withMine.charts())
+        .containsExactly(new DatasetReferencesResponse.ReferenceItem(myChartId, "My Chart"));
+    assertThat(withMine.hiddenChartCount()).isEqualTo(1);
+    assertThat(withMine.totalCount()).isEqualTo(3);
+  }
+
+  @Test
+  void getReferences_viewerWithoutAnalyticsRead_getsCountsOnly() {
+    // 분석 목록 API 는 analytics:read 가 없으면 403 이다 — 공유 자산의 이름이 이 응답으로 새면 안 된다.
+    Long viewer = createOtherMember("refs_no_analytics");
+    dsl.execute("delete from user_role where user_id = ?", viewer);
+    Long queryId = targetQuery(testUserId, true, "Shared Query");
+    chartOf(testUserId, true, "Shared Chart", queryId);
+    dashboardWithQueryBy(
+        testUserId, true, "Shared Dashboard", "SELECT col1 FROM refs_target", null);
+
+    DatasetReferencesResponse response = datasetService.getReferences(targetDatasetId, viewer);
+
+    assertThat(response.savedQueries()).isEmpty();
+    assertThat(response.charts()).isEmpty();
+    assertThat(response.dashboards()).isEmpty();
+    // 대시보드를 만들 때 생긴 쿼리·차트까지 저장 쿼리 2 + 차트 2 + 대시보드 1
+    assertThat(response.hiddenSavedQueryCount()).isEqualTo(2);
+    assertThat(response.hiddenChartCount()).isEqualTo(2);
+    assertThat(response.hiddenDashboardCount()).isEqualTo(1);
+    assertThat(response.totalCount()).isEqualTo(5);
+  }
+
+  @Test
+  void getReferences_savedQueriesFoundByFkAndSqlText_areMergedInIdOrderOnce() {
+    // SQL 본문으로만 찾히는 쿼리를 먼저 만든다 — FK 결과 뒤에 덧붙이기만 하면 id 순서가 깨진다.
+    Long sqlOnlyId = targetQuery(testUserId, false, "Sql Only Query");
+    Long fkOnlyId =
+        savedQueryRepository.insert(
+            new CreateSavedQueryRequest(
+                "Fk Only Query", null, "SELECT 1", targetDatasetId, "test", false),
+            testUserId);
+    // 두 경로에 모두 걸리는 쿼리 — 한 번만 나와야 한다
+    Long bothId =
+        savedQueryRepository.insert(
+            new CreateSavedQueryRequest(
+                "Both Query", null, "SELECT col1 FROM refs_target", targetDatasetId, "test", false),
+            testUserId);
+    Long sqlOnlyChartId = chartOf(testUserId, false, "Sql Only Chart", sqlOnlyId);
+    Long fkOnlyChartId = chartOf(testUserId, false, "Fk Only Chart", fkOnlyId);
+    Long bothChartId = chartOf(testUserId, false, "Both Chart", bothId);
+
+    DatasetReferencesResponse response = datasetService.getReferences(targetDatasetId, testUserId);
+
+    assertThat(response.savedQueries())
+        .extracting(DatasetReferencesResponse.ReferenceItem::id)
+        .containsExactly(sqlOnlyId, fkOnlyId, bothId);
+    assertThat(response.charts())
+        .extracting(DatasetReferencesResponse.ReferenceItem::id)
+        .containsExactly(sqlOnlyChartId, fkOnlyChartId, bothChartId);
+    assertThat(response.totalCount()).isEqualTo(6);
   }
 
   @Test

@@ -207,6 +207,9 @@ describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
           hiddenDashboardCount: 2,
           proactiveJobs: [{ id: 30, name: '아침 브리핑' }],
           triggers: [{ id: 40, name: '변경 감지', pipelineId: 10, pipelineName: '일일 적재' }],
+          savedQueries: [{ id: 50, name: '시설별 건수' }],
+          hiddenSavedQueryCount: 1,
+          charts: [{ id: 60, name: '시설 막대' }],
         }),
       ),
     );
@@ -216,14 +219,18 @@ describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
     expect(refCalls.calls[0].url.pathname).toBe('/api/v1/datasets/1/references');
 
     const box = await within(dialog).findByTestId('dataset-references');
-    expect(within(box).getByText('이 데이터셋을 쓰는 곳 9곳', { exact: true })).toBeInTheDocument();
+    expect(within(box).getByText('이 데이터셋을 쓰는 곳 12곳', { exact: true })).toBeInTheDocument();
     expect(box).toHaveTextContent('삭제하면 아래 항목이 동작하지 않거나 입력 연결이 빠질 수 있습니다.');
     const lines = within(box).getAllByRole('listitem');
-    expect(lines).toHaveLength(4);
+    expect(lines).toHaveLength(6);
     expect(lines[0]).toHaveTextContent('파이프라인 4개: 일일 적재, 주간 집계, 월간 보고 외 1개');
-    expect(lines[1]).toHaveTextContent('대시보드 3개: 영업 현황, 볼 수 없는 대시보드 2개');
-    expect(lines[2]).toHaveTextContent('스마트 작업 1개: 아침 브리핑');
-    expect(lines[3]).toHaveTextContent('트리거 1개: 변경 감지 (일일 적재)');
+    expect(lines[1]).toHaveTextContent('저장 쿼리 2개: 시설별 건수, 볼 수 없는 저장 쿼리 1개');
+    expect(lines[2]).toHaveTextContent('차트 1개: 시설 막대');
+    expect(lines[3]).toHaveTextContent('대시보드 3개: 영업 현황, 볼 수 없는 대시보드 2개');
+    expect(lines[4]).toHaveTextContent('스마트 작업 1개: 아침 브리핑');
+    expect(lines[5]).toHaveTextContent('트리거 1개: 변경 감지 (일일 적재)');
+    expect(within(box).getByRole('link', { name: '시설별 건수' })).toHaveAttribute('href', '/analytics/queries/50');
+    expect(within(box).getByRole('link', { name: '시설 막대' })).toHaveAttribute('href', '/analytics/charts/60');
 
     // 이름은 해당 화면 링크 — 4번째 파이프라인은 줄여서 링크가 없다
     expect(within(box).getByRole('link', { name: '주간 집계' })).toHaveAttribute('href', '/pipelines/11');
@@ -243,6 +250,20 @@ describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
     await waitFor(() => expect(del.calls).toHaveLength(1));
     expect(del.calls[0].url.pathname).toBe('/api/v1/datasets/1');
     expect(await screen.findByText('데이터셋 "데이터셋 1"이 삭제되었습니다.')).toBeInTheDocument();
+  });
+
+  it('볼 수 없는 저장 쿼리·차트만 있어도 쓰는 곳으로 알린다 (WD-2081)', async () => {
+    const { dialog } = await openDeleteDialog([
+      refs(createDatasetReferences({ hiddenSavedQueryCount: 1, hiddenChartCount: 1 })),
+    ]);
+    const box = await within(dialog).findByTestId('dataset-references');
+    expect(within(box).getByText('이 데이터셋을 쓰는 곳 2곳', { exact: true })).toBeInTheDocument();
+    const lines = within(box).getAllByRole('listitem');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toHaveTextContent('저장 쿼리 1개: 볼 수 없는 저장 쿼리 1개');
+    expect(lines[1]).toHaveTextContent('차트 1개: 볼 수 없는 차트 1개');
+    expect(within(box).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('dataset-references-none')).not.toBeInTheDocument();
   });
 
   it('참조를 불러오는 동안에는 삭제 버튼이 꺼져 있고, 응답이 오면 켜진다', async () => {
@@ -278,7 +299,9 @@ describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
     const { user, dialog } = await openDeleteDialog([del.handler, refs(createDatasetReferences(), 500)]);
     const box = await within(dialog).findByTestId('dataset-references');
     expect(within(box).getByText('참조 정보를 불러오지 못했습니다')).toBeInTheDocument();
-    expect(box).toHaveTextContent('삭제 후 동작하지 않거나 입력 연결이 빠질 수 있습니다.');
+    expect(box).toHaveTextContent(
+      '이 데이터셋을 쓰는 파이프라인·저장 쿼리·차트·대시보드가 있다면 삭제 후 동작하지 않거나 입력 연결이 빠질 수 있습니다.',
+    );
     expect(box).toHaveTextContent('AI 검수 대기 항목이 있으면 함께 삭제됩니다.');
 
     // 서버가 최종 판단한다 — 조회 장애가 삭제를 막지 않는다

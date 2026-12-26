@@ -310,7 +310,7 @@ export interface SearchIndexStatus {
 }
 
 
-/** 데이터셋을 쓰는 곳 한 건 — 파이프라인·대시보드·스마트 작업 공통(서버 DatasetReferencesResponse.ReferenceItem). */
+/** 데이터셋을 쓰는 곳 한 건 — 파이프라인·저장 쿼리·차트·대시보드·스마트 작업 공통(서버 DatasetReferencesResponse.ReferenceItem). */
 export interface DatasetReferenceItem {
   id: number;
   name: string;
@@ -327,14 +327,20 @@ export interface DatasetTriggerReferenceItem {
 /**
  * 데이터셋 참조 집계(GET /datasets/{id}/references, WD-143) — 삭제 확인 창이 "이 데이터셋을 쓰는 곳"을 보여 주는 데 쓴다.
  * pipelines 는 출력·입력(pipeline_step_input) 참조를 모두 포함한다(같은 파이프라인은 한 번).
- * dashboards 는 조회자가 볼 수 있는 것(본인 소유 또는 공유)만 이름이 오고, 볼 수 없는 것은 hiddenDashboardCount 로 개수만 온다.
- * totalCount 는 볼 수 없는 대시보드까지 센다.
+ * savedQueries·charts·dashboards 는 조회자가 볼 수 있는 것(본인 소유 또는 공유)만 이름이 오고, 볼 수 없는 것은 각 hidden…Count 로
+ * 개수만 온다(쿼리·차트는 따로 판정). totalCount 는 볼 수 없는 것까지 센다.
  */
 export interface DatasetReferencesResponse {
   datasetId: number;
   pipelines: DatasetReferenceItem[];
   /** 이 데이터셋을 병합(MERGE) 적재 출력으로 쓰는 파이프라인(WD-441) — pipelines 의 부분집합. 기본 키를 해제하면 매 실행 실패한다. */
   mergeOutputPipelines: DatasetReferenceItem[];
+  /** 이 데이터셋을 읽는 저장 쿼리(WD-2081) — 연결(dataset_id) 또는 SQL 본문. */
+  savedQueries: DatasetReferenceItem[];
+  hiddenSavedQueryCount: number;
+  /** 위 저장 쿼리를 쓰는 차트(WD-2081). */
+  charts: DatasetReferenceItem[];
+  hiddenChartCount: number;
   dashboards: DatasetReferenceItem[];
   hiddenDashboardCount: number;
   proactiveJobs: DatasetReferenceItem[];

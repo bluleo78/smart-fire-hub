@@ -62,6 +62,10 @@ test.describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
         hiddenDashboardCount: 2,
         proactiveJobs: [{ id: 30, name: '아침 브리핑' }],
         triggers: [{ id: 40, name: '변경 감지', pipelineId: 10, pipelineName: '일일 적재' }],
+        savedQueries: [{ id: 50, name: '시설별 건수' }],
+        hiddenSavedQueryCount: 1,
+        charts: [{ id: 60, name: '시설 막대' }],
+        hiddenChartCount: 1,
       }),
     );
     const deleteCapture = await mockApi(page, 'DELETE', '/api/v1/datasets/1', {}, { capture: true });

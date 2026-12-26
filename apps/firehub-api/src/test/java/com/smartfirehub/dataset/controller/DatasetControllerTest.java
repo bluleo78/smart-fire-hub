@@ -448,6 +448,10 @@ class DatasetControllerTest extends WebMvcSliceTestBase {
             1L,
             List.of(new DatasetReferencesResponse.ReferenceItem(10L, "Pipeline A")),
             List.of(new DatasetReferencesResponse.ReferenceItem(10L, "Pipeline A")),
+            List.of(new DatasetReferencesResponse.ReferenceItem(40L, "Query D")),
+            3,
+            List.of(new DatasetReferencesResponse.ReferenceItem(50L, "Chart E")),
+            5,
             List.of(new DatasetReferencesResponse.ReferenceItem(20L, "Dashboard B")),
             1,
             List.of(),
@@ -455,7 +459,7 @@ class DatasetControllerTest extends WebMvcSliceTestBase {
                 new DatasetReferencesResponse.TriggerReferenceItem(
                     30L, "Trigger C", 10L, "Pipeline A")),
             2,
-            4);
+            14);
 
     when(datasetService.getReferences(eq(1L), anyLong())).thenReturn(response);
 
@@ -466,6 +470,10 @@ class DatasetControllerTest extends WebMvcSliceTestBase {
         .andExpect(jsonPath("$.pipelines[0].id").value(10))
         .andExpect(jsonPath("$.pipelines[0].name").value("Pipeline A"))
         .andExpect(jsonPath("$.mergeOutputPipelines[0].name").value("Pipeline A"))
+        .andExpect(jsonPath("$.savedQueries[0].name").value("Query D"))
+        .andExpect(jsonPath("$.hiddenSavedQueryCount").value(3))
+        .andExpect(jsonPath("$.charts[0].name").value("Chart E"))
+        .andExpect(jsonPath("$.hiddenChartCount").value(5))
         .andExpect(jsonPath("$.dashboards[0].id").value(20))
         .andExpect(jsonPath("$.dashboards[0].name").value("Dashboard B"))
         .andExpect(jsonPath("$.hiddenDashboardCount").value(1))
@@ -475,7 +483,7 @@ class DatasetControllerTest extends WebMvcSliceTestBase {
         .andExpect(jsonPath("$.triggers[0].pipelineId").value(10))
         .andExpect(jsonPath("$.triggers[0].pipelineName").value("Pipeline A"))
         .andExpect(jsonPath("$.pendingReviewItemCount").value(2))
-        .andExpect(jsonPath("$.totalCount").value(4));
+        .andExpect(jsonPath("$.totalCount").value(14));
   }
 
   @Test

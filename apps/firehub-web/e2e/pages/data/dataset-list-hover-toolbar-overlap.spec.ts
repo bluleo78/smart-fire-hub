@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 
-import { createDataset } from '../../factories/dataset.factory';
+import { createDataset, createDatasetReferences } from '../../factories/dataset.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
@@ -28,9 +28,7 @@ test.describe('데이터셋 목록 — 호버 툴바와 삭제 버튼 겹침 (WD
     await mockApi(page, 'GET', '/api/v1/dataset-categories', []);
     await mockApi(page, 'GET', '/api/v1/datasets/tags', []);
     await mockApi(page, 'GET', '/api/v1/datasets', createPageResponse([createDataset({ id: 1, name: '고객 데이터셋' })]));
-    await mockApi(page, 'GET', '/api/v1/datasets/1/references', {
-      pipelines: [], dashboards: [], hiddenDashboardCount: 0, proactiveJobs: [], triggers: [],
-    });
+    await mockApi(page, 'GET', '/api/v1/datasets/1/references', createDatasetReferences());
     await mockApi(page, 'GET', '/api/v1/datasets/1/export/estimate', {
       rowCount: 1, async: false, hasGeometryColumn: false, columns: [],
     });

@@ -128,7 +128,9 @@ class DatasetServiceFileTest {
             org.mockito.Mockito.mock(com.smartfirehub.vectorstore.DatasetVectorIndex.class),
             org.mockito.Mockito.mock(com.smartfirehub.vectorstore.ChunkVectorIndex.class),
             org.mockito.Mockito.mock(
-                com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class));
+                com.smartfirehub.ontology.tablesync.service.TableGraphSyncRequester.class),
+            // 이 테스트는 참조 조회를 쓰지 않아 권한 확인(WD-2081)은 호출되지 않는다.
+            org.mockito.Mockito.mock(com.smartfirehub.global.security.PermissionChecker.class));
   }
 
   @Test

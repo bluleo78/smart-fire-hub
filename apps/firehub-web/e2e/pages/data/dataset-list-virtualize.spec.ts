@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 
-import { createDataset, createDatasets } from '../../factories/dataset.factory';
+import { createDataset, createDatasetReferences, createDatasets } from '../../factories/dataset.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
@@ -172,9 +172,7 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
   });
 
   test('스크롤로 불러온 행에서 삭제하면 그 데이터셋 DELETE 가 나가고 완료 안내가 뜬다', async ({ authenticatedPage: page }) => {
-    await mockApi(page, 'GET', '/api/v1/datasets/60/references', {
-      pipelines: [], dashboards: [], hiddenDashboardCount: 0, proactiveJobs: [], triggers: [],
-    });
+    await mockApi(page, 'GET', '/api/v1/datasets/60/references', createDatasetReferences());
     const { requests } = await mockApi(page, 'DELETE', '/api/v1/datasets/60', {}, { capture: true });
     await openList(page, 100, 100);
     const row = await scrollToRow(page, 60);
@@ -282,9 +280,7 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
     authenticatedPage: page,
   }) => {
     // 리뷰: 초점이 포털(대화상자)로 나가면 그 행이 범위에서 빠져 대화상자가 사라지던 문제
-    await mockApi(page, 'GET', '/api/v1/datasets/60/references', {
-      pipelines: [], dashboards: [], hiddenDashboardCount: 0, proactiveJobs: [], triggers: [],
-    });
+    await mockApi(page, 'GET', '/api/v1/datasets/60/references', createDatasetReferences());
     await openList(page, 100, 100);
     const row = await scrollToRow(page, 60);
     await row.getByRole('button', { name: '삭제' }).click();
@@ -304,9 +300,7 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
     authenticatedPage: page,
   }) => {
     // 리뷰 후속: Safari·macOS Firefox 는 클릭으로 초점을 주지 않아 focusin 으로는 행이 붙들리지 않는다 — 열린 대화상자 트리거(aria-expanded)로 지킨다
-    await mockApi(page, 'GET', '/api/v1/datasets/60/references', {
-      pipelines: [], dashboards: [], hiddenDashboardCount: 0, proactiveJobs: [], triggers: [],
-    });
+    await mockApi(page, 'GET', '/api/v1/datasets/60/references', createDatasetReferences());
     await openList(page, 100, 100);
     const row = await scrollToRow(page, 60);
     await row.getByRole('button', { name: '삭제' }).click();

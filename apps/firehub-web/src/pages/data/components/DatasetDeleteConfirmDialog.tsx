@@ -61,6 +61,16 @@ function toLines(data: DatasetReferencesResponse) {
       items: data.pipelines.map((p) => ({ key: `p${p.id}`, label: p.name, to: `/pipelines/${p.id}` })),
     },
     {
+      noun: '저장 쿼리',
+      items: data.savedQueries.map((q) => ({ key: `q${q.id}`, label: q.name, to: `/analytics/queries/${q.id}` })),
+      hiddenCount: data.hiddenSavedQueryCount,
+    },
+    {
+      noun: '차트',
+      items: data.charts.map((c) => ({ key: `c${c.id}`, label: c.name, to: `/analytics/charts/${c.id}` })),
+      hiddenCount: data.hiddenChartCount,
+    },
+    {
       noun: '대시보드',
       items: data.dashboards.map((d) => ({ key: `d${d.id}`, label: d.name, to: `/analytics/dashboards/${d.id}` })),
       hiddenCount: data.hiddenDashboardCount,
@@ -170,8 +180,8 @@ function ReferencesDetails({ datasetId, onStatus }: { datasetId: number; onStatu
     case 'error':
       return (
         <ReferencesBanner title="참조 정보를 불러오지 못했습니다">
-          이 데이터셋을 쓰는 파이프라인·대시보드가 있다면 삭제 후 동작하지 않거나 입력 연결이 빠질 수 있습니다. AI 검수 대기 항목이
-          있으면 함께 삭제됩니다.
+          이 데이터셋을 쓰는 파이프라인·저장 쿼리·차트·대시보드가 있다면 삭제 후 동작하지 않거나 입력 연결이 빠질 수 있습니다. AI
+          검수 대기 항목이 있으면 함께 삭제됩니다.
         </ReferencesBanner>
       );
     case 'ready':
@@ -194,8 +204,8 @@ interface DatasetDeleteConfirmDialogProps {
 }
 
 /**
- * 데이터셋 삭제 확인 창(WD-143). 데이터셋을 지우면 파이프라인 입력 연결(pipeline_step_input)이 CASCADE 로 빠지고, 이 데이터셋을 쓰는
- * 대시보드 위젯은 원본을 잃는다 — 그래서 창을 열 때 서버 참조 집계를 받아 쓰는 곳을 보여 주고 확인받는다(막지는 않는다: AI 챗
+ * 데이터셋 삭제 확인 창(WD-143). 데이터셋을 지우면 파이프라인 입력 연결(pipeline_step_input)이 CASCADE 로 빠지고, 이 데이터셋을 읽는
+ * 저장 쿼리·차트와 대시보드 위젯은 원본을 잃는다 — 그래서 창을 열 때 서버 참조 집계를 받아 쓰는 곳을 보여 주고 확인받는다(막지는 않는다: AI 챗
  * delete_dataset 규칙과 같은 정책). 공용 DeleteConfirmDialog 를 그대로 쓰고(제목·문구·destructive 확인 버튼 불변식 유지)
  * details 슬롯에 안내만 끼운다 — 분석 쿼리·차트의 AnalyticsDeleteConfirmDialog(WD-86)와 같은 구성.
  */
