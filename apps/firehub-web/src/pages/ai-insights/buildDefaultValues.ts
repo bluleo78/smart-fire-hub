@@ -2,6 +2,9 @@ import type { ChannelConfigValues, ProactiveJobFormValues } from '@/lib/validati
 
 import { resolveChannelList } from './default-channels';
 
+/** 폴링 주기를 정하지 않은 메트릭의 주기(초) — 서버 MetricPollerService 가 키 없음을 300초로 폴링하는 것과 같은 값이다. */
+export const DEFAULT_POLLING_INTERVAL_SECONDS = 300;
+
 /**
  * 상세 폼의 기본값을 만든다(새 작업이면 빈 값, 기존 작업이면 저장된 config 를 폼 모양으로 보정). 페이지 파일은 컴포넌트만 내보내야 해서
  * (react-refresh) 시험에서 직접 부를 수 있게 따로 둔다.
@@ -62,7 +65,12 @@ export function buildDefaultValues(job?: {
       ? {
           // enabled 키 없음은 서버가 트리거 유형(ANOMALY·BOTH)만으로 계속 폴링하므로 폼도 유형을 따라 채운다(false 로 저장되면 폴링이 꺼진다).
           enabled: (rawAnomaly?.enabled as boolean | undefined) ?? isAnomalyTrigger,
-          metrics: Array.isArray(rawAnomaly?.metrics) ? rawAnomaly.metrics : [],
+          // 폴링 주기가 없는 옛 메트릭은 서버 기본값으로 채운다 — 비워 두면 스키마가 저장을 막는데, 이상 탐지가 꺼져 있으면 칸이 없어
+          // 이유 없이 저장 버튼만 꺼져 보인다(WD-2097 리뷰 후속).
+          metrics: (Array.isArray(rawAnomaly?.metrics) ? rawAnomaly.metrics : []).map((metric) => ({
+            ...metric,
+            pollingInterval: metric?.pollingInterval ?? DEFAULT_POLLING_INTERVAL_SECONDS,
+          })),
           sensitivity: ((rawAnomaly?.sensitivity as string) ?? 'medium') as 'low' | 'medium' | 'high',
           cooldownMinutes: (rawAnomaly?.cooldownMinutes as number) ?? 30,
         }

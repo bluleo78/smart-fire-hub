@@ -38,7 +38,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { useAllDatasets } from '@/hooks/queries/useDatasets';
 import { useAnomalyEvents } from '@/hooks/queries/useProactiveMessages';
-import { useIntegerFieldsValidity } from '@/hooks/useIntegerFieldsValidity';
+import { useReportValidity } from '@/hooks/useReportValidity';
 import { parseUtcDate } from '@/lib/formatters';
 import {
   COOLDOWN_MIN_MESSAGE,
@@ -49,6 +49,7 @@ import {
 } from '@/lib/validations/proactive-job';
 
 import { isAnomalyTrigger } from '../anomaly-trigger';
+import { DEFAULT_POLLING_INTERVAL_SECONDS } from '../buildDefaultValues';
 
 const SENSITIVITY_OPTIONS: { value: Sensitivity; label: string; description: string }[] = [
   { value: 'low', label: '낮음', description: '큰 변동만 감지' },
@@ -176,7 +177,12 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
 
   // 숫자 칸(쿨다운·지표 행 폴링 주기) 유효성을 모아 하나라도 무효면 상위에 false 를 알려 저장을 막는다 (WD-906 후속).
   // 지표 행이 지워져 칸이 사라지면 칸이 스스로 유효로 되돌려 모음에서 빠진다.
-  const setFieldValid = useIntegerFieldsValidity(onIntegerValidityChange);
+  // 어느 칸이 틀렸는지도 화면이 쓴다: 표기가 틀린 동안 폼에는 마지막 숫자가 남아 있어, 그 값의 범위 문구까지 보이면 한 칸에
+  // 오류가 둘이 된다(WD-2097 리뷰 후속).
+  const [malformedFields, setMalformedFields] = useState<Record<string, boolean>>({});
+  const setFieldValid = (id: string, valid: boolean) =>
+    setMalformedFields((prev) => ({ ...prev, [id]: !valid }));
+  useReportValidity(!Object.values(malformedFields).some(Boolean), onIntegerValidityChange);
   // 커스텀 메트릭 모달의 폴링 주기 칸이 표기 오류인가 — 「추가」 버튼을 막는다
   const [customIntervalValid, setCustomIntervalValid] = useState(true);
 
@@ -216,7 +222,7 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
           name: systemMetric.label,
           source: 'system' as const,
           metricKey: systemMetric.key,
-          pollingInterval: 300,
+          pollingInterval: DEFAULT_POLLING_INTERVAL_SECONDS,
         },
       ],
     });
@@ -275,8 +281,8 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
   const anomalyIdle = anomalyOn && anomalyConfig.metrics.length === 0;
 
   // 하한보다 작은가 — 칸 아래 문구와 칸의 오류 표시(화면 낭독)가 같은 판정을 쓴다(WD-2097)
-  const cooldownTooShort = anomalyConfig.cooldownMinutes < MIN_COOLDOWN_MINUTES;
-  const customIntervalTooShort = customForm.customInterval < MIN_POLLING_INTERVAL_SECONDS;
+  const cooldownTooShort = !malformedFields.cooldown && anomalyConfig.cooldownMinutes < MIN_COOLDOWN_MINUTES;
+  const customIntervalTooShort = customIntervalValid && customForm.customInterval < MIN_POLLING_INTERVAL_SECONDS;
 
   // Read-only view
   if (!isEditing) {
@@ -486,7 +492,8 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                 <div className="space-y-2">
                   {anomalyConfig.metrics.map((metric) => {
                     // 저장돼 있던 값도 편집을 열면 바로 알리도록 값에서 계산한다(WD-2097)
-                    const tooShort = metric.pollingInterval < MIN_POLLING_INTERVAL_SECONDS;
+                    const fieldId = `metric-${metric.id}`;
+                    const tooShort = !malformedFields[fieldId] && metric.pollingInterval < MIN_POLLING_INTERVAL_SECONDS;
                     const intervalErrorId = `${baseId}-metric-${metric.id}-interval-error`;
                     return (
                       // 좁은 화면에서는 폴링 주기·삭제가 다음 줄로 내려가 이름이 눌리거나 카드 밖으로 나가지 않게 한다(WD-301)
@@ -497,43 +504,48 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                         <Badge variant="outline" className="shrink-0">
                           {metric.source === 'system' ? '시스템' : '데이터셋'}
                         </Badge>
-                        <span className="text-sm font-medium flex-1 min-w-0 break-words">{metric.name}</span>
-                        {/* items-start + 라벨·단위 h-8: 오류 문구가 칸 아래에 붙어도 "폴링 주기 [칸] 초" 는 칸 높이에 맞춰 한 줄로 읽힌다 */}
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-start gap-2">
-                            {/* 반복 렌더되는 메트릭 행이므로 안정 키(metric.id)를 id 에 끼워
-                                행 간 id 충돌을 막는다 (#432). metric.id 는 crypto.randomUUID() 라 안정적. */}
-                            <Label
-                              htmlFor={`${baseId}-metric-${metric.id}-interval`}
-                              className="inline-flex h-8 items-center text-xs text-muted-foreground shrink-0"
-                            >
-                              폴링 주기
-                            </Label>
-                            {/* WD-906: 덜 된 숫자를 300 으로 바꾸지 않는다 — 표기 오류는 칸이 보인다 */}
-                            <IntegerTextInput
-                              id={`${baseId}-metric-${metric.id}-interval`}
-                              className="w-20 h-8 text-xs"
-                              value={metric.pollingInterval}
-                              onValueChange={(n) => updateMetricInterval(metric.id, n)}
-                              onValidityChange={(v) => setFieldValid(`metric-${metric.id}`, v)}
-                              {...linkedAriaProps({ error: tooShort ? intervalErrorId : undefined })}
-                            />
-                            <span className="inline-flex h-8 items-center text-xs text-muted-foreground">초</span>
+                        {/* min-w-32 — 0 이면 줄이 바뀌기 전에 이름부터 한 글자 폭으로 눌린다(WD-2097 리뷰 후속) */}
+                        <span className="text-sm font-medium flex-1 min-w-32 break-words">{metric.name}</span>
+                        {/* 폴링 주기와 삭제는 한 묶음으로 줄바꿈한다 — 따로 두면 중간 폭에서 삭제 버튼만 다음 줄로 떨어진다(WD-2097 리뷰 후속) */}
+                        <div className="flex items-center gap-3">
+                          {/* items-start + 라벨·단위 h-8: 오류 문구가 칸 아래에 붙어도 "폴링 주기 [칸] 초" 는 칸 높이에 맞춰 한 줄로 읽힌다 */}
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-start gap-2">
+                              {/* 반복 렌더되는 메트릭 행이므로 안정 키(metric.id)를 id 에 끼워
+                                  행 간 id 충돌을 막는다 (#432). metric.id 는 crypto.randomUUID() 라 안정적. */}
+                              <Label
+                                htmlFor={`${baseId}-metric-${metric.id}-interval`}
+                                className="inline-flex h-8 items-center text-xs text-muted-foreground shrink-0"
+                              >
+                                폴링 주기
+                              </Label>
+                              {/* WD-906: 덜 된 숫자를 300 으로 바꾸지 않는다 — 표기 오류는 칸이 보인다 */}
+                              <IntegerTextInput
+                                id={`${baseId}-metric-${metric.id}-interval`}
+                                className="w-20 h-8 text-xs"
+                                value={metric.pollingInterval}
+                                onValueChange={(n) => updateMetricInterval(metric.id, n)}
+                                onValidityChange={(v) => setFieldValid(fieldId, v)}
+                                {...linkedAriaProps({ error: tooShort ? intervalErrorId : undefined })}
+                              />
+                              <span className="inline-flex h-8 items-center text-xs text-muted-foreground">초</span>
+                            </div>
+                            {/* 문구는 묶음 아래에 둔다 — 안에 두면 「초」가 칸에서 밀린다 */}
+                            {tooShort && (
+                              <p id={intervalErrorId} className="text-xs text-destructive">{POLLING_INTERVAL_MIN_MESSAGE}</p>
+                            )}
                           </div>
-                          {/* 문구는 묶음 아래에 둔다 — 안에 두면 「초」가 칸에서 밀린다 */}
-                          {tooShort && (
-                            <p id={intervalErrorId} className="text-xs text-destructive">{POLLING_INTERVAL_MIN_MESSAGE}</p>
-                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 shrink-0"
+                            aria-label={`${metric.name} 메트릭 삭제`}
+                            onClick={() => removeMetric(metric.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                          </Button>
                         </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8 shrink-0"
-                          onClick={() => removeMetric(metric.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                        </Button>
                       </div>
                     );
                   })}

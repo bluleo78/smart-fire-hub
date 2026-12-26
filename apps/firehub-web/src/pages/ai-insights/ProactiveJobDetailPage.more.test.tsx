@@ -1046,7 +1046,10 @@ describe('작업 상세 — 편집 모니터링 탭 메트릭', () => {
     await user.type(interval, '30');
     expect(interval).toHaveAttribute('aria-invalid', 'true');
     expect(interval).toHaveAccessibleDescription('최소 60초 이상이어야 합니다');
+    // 칸을 비우면 표기 오류만 남는다(WD-2097 리뷰 후속)
     await user.clear(interval);
+    expect(interval).toHaveAccessibleDescription('정수를 입력하세요');
+    expect(dialog.queryByText('최소 60초 이상이어야 합니다')).not.toBeInTheDocument();
     await user.type(interval, '90');
     expect(dialog.queryByText('정수를 입력하세요')).not.toBeInTheDocument();
     expect(interval).not.toHaveAttribute('aria-invalid', 'true');
@@ -1118,6 +1121,64 @@ describe('작업 상세 — 편집 모니터링 탭 메트릭', () => {
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
     expect(put.calls[0].body).toMatchObject({ config: { anomaly: { metrics: [{ id: 'm-1', pollingInterval: 60 }, { id: 'm-2', pollingInterval: 300 }] } } });
+  });
+
+  it('하한보다 작은 값을 넣고 칸을 비우면 표기 오류만 보이고 범위 문구는 감춘다 (WD-2097 리뷰 후속)', async () => {
+    const put = putOk();
+    const { user } = await openMonitoringEdit(rangeJob(), put);
+    const cooldown = document.getElementById('cooldown') as HTMLInputElement;
+
+    await user.clear(intervals()[0]);
+    await user.type(intervals()[0], '30');
+    await user.clear(intervals()[0]);
+    expect(screen.queryByText(RANGE_MESSAGE)).not.toBeInTheDocument();
+    expect(intervals()[0]).toHaveAccessibleDescription('정수를 입력하세요');
+
+    await user.clear(cooldown);
+    await user.type(cooldown, '0');
+    await user.clear(cooldown);
+    expect(screen.queryByText('최소 1분 이상이어야 합니다')).not.toBeInTheDocument();
+    expect(cooldown).toHaveAccessibleDescription('정수를 입력하세요');
+    expect(save()).toBeDisabled();
+
+    // 다시 하한보다 작은 숫자를 치면 범위 문구로 돌아온다
+    await user.type(intervals()[0], '30');
+    expect(intervals()[0]).toHaveAccessibleDescription(RANGE_MESSAGE);
+  });
+
+  it('메트릭 삭제 버튼은 어느 메트릭인지 이름으로 알리고 그 행만 지운다 (WD-2097 리뷰 후속)', async () => {
+    const put = putOk();
+    const { user } = await openMonitoringEdit(rangeJob(), put);
+
+    await user.click(screen.getByRole('button', { name: '활성 사용자 수 메트릭 삭제' }));
+    expect(screen.queryByRole('button', { name: '활성 사용자 수 메트릭 삭제' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '데이터셋 수 메트릭 삭제' })).toBeInTheDocument();
+  });
+
+  it('폴링 주기가 없는 메트릭이 저장돼 있고 이상 탐지가 꺼져 있어도 이름만 바꿔 저장된다 (WD-2097 리뷰 후속)', async () => {
+    const put = putOk();
+    const job = createJob({
+      id: 1,
+      config: {
+        channels: [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }],
+        anomaly: {
+          enabled: false,
+          metrics: [{ id: 'm-1', name: '활성 사용자 수', source: 'system', metricKey: 'active_user_count' }],
+          sensitivity: 'medium',
+          cooldownMinutes: 45,
+        },
+      },
+    });
+    const { user } = renderDetail({ job, handlers: [put.handler] });
+    const name = await enterEdit(user);
+    await user.clear(name);
+    await user.type(name, '새 이름');
+    await waitFor(() => expect(save()).toBeEnabled());
+    await user.click(save());
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    // 서버가 키 없음을 300초로 폴링하므로 같은 값으로 채워 보낸다
+    expect(put.calls[0].body).toMatchObject({ name: '새 이름', config: { anomaly: { enabled: false, metrics: [{ id: 'm-1', pollingInterval: 300 }] } } });
   });
 
   it('저장돼 있던 60초 미만 폴링 주기는 편집을 열면 바로 문구가 보인다 (WD-2097)', async () => {
