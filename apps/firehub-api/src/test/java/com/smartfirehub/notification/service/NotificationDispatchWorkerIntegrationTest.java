@@ -111,7 +111,10 @@ class NotificationDispatchWorkerIntegrationTest extends IntegrationTestBase {
     dispatcher.enqueue(chatRequest(userId, corr));
 
     long outboxId = repo.findByCorrelation(corr).get(0).id();
-    repo.markPermanentFailure(outboxId, "UNRECOVERABLE", "V105 회귀 가드");
+    // 방금 넣은 행이 DB 시계 차이로 아직 때가 안 됐을 수 있어 당긴 뒤 잡는다.
+    inTenantFixture(TenantContext.get(), () -> TenantRlsTestSupport.makeOutboxRowDue(dsl, corr));
+    assertThat(repo.claimDue(10_000, "test-claim", TenantContext.get())).isNotEmpty();
+    repo.markPermanentFailure(outboxId, "test-claim", "UNRECOVERABLE", "V105 회귀 가드");
 
     assertThat(repo.findByCorrelation(corr).get(0).status())
         .as("status 컬럼이 다시 좁아지면 markPermanentFailure 가 22001 로 죽어 outbox 가 영구 정지한다")

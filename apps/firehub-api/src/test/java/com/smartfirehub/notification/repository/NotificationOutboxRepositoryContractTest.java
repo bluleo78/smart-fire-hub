@@ -49,6 +49,9 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
 
   private long tenantId;
 
+  /** 시험에서 행을 잡을 때 쓰는 클레임 값. */
+  private static final String CLAIM = "test-claim";
+
   /** 재투입 시험에서 id → 상관 id (리포지토리에 id 조회가 없어 상관 id 로 다시 읽는다). */
   private final Map<Long, UUID> corrById = new HashMap<>();
 
@@ -303,7 +306,53 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
 
     int reclaimed = repository().reclaimZombies(Instant.now().plusSeconds(60)); // 강제 cutoff 미래
     assertThat(reclaimed).isGreaterThanOrEqualTo(1);
-    assertThat(repository().findByCorrelation(corr).get(0).status()).isEqualTo("PENDING");
+    var row = repository().findByCorrelation(corr).get(0);
+    assertThat(row.status()).isEqualTo("PENDING");
+    assertThat(row.attemptCount()).isEqualTo(1);
+  }
+
+  /** 회수된 뒤의 늦은 워커는 대기 중·다른 클레임이 보내는 중·이미 보낸 행의 상태를 바꾸지 못한다(WD-2030). */
+  @Test
+  void lateClaim_cannotChangeReclaimedRow() {
+    long id = insertRow("late");
+    claim(id);
+    repository().reclaimZombies(Instant.now().plusSeconds(60));
+    assertLateWritesIgnored(id, "PENDING");
+
+    repository().claimDue(10_000, "claim-b", tenantId);
+    assertLateWritesIgnored(id, "SENDING");
+
+    repository().markSent(id, "ext-b");
+    assertLateWritesIgnored(id, "SENT");
+  }
+
+  /** 옛 클레임({@link #CLAIM})의 재예약·최종 실패 기록이 0행이고 행이 그대로인지 확인한다. */
+  private void assertLateWritesIgnored(long id, String status) {
+    assertThat(repository().rescheduleTransient(id, CLAIM, 1, Instant.now(), "late")).isZero();
+    assertThat(repository().markPermanentFailure(id, CLAIM, "TEST", "late")).isZero();
+    assertThat(rowById(id).status()).isEqualTo(status);
+    assertThat(rowById(id).attemptCount()).isEqualTo(1); // 회수 한 번 — 늦은 기록은 더하지 않는다
+  }
+
+  /** 테넌트의 때가 된 행을 {@link #CLAIM} 으로 잡아 {@code id} 행을 보내는 중으로 만든다. */
+  private void claim(long id) {
+    claim(Map.of(id, corrById.get(id)));
+  }
+
+  /** {@link #claim(long)} 의 묶음 행 판. */
+  private void claim(NotificationOutboxRepository.NotificationOutboxRow... rows) {
+    Map<Long, UUID> targets = new HashMap<>();
+    for (var row : rows) {
+      targets.put(row.id(), row.correlationId());
+    }
+    claim(targets);
+  }
+
+  private void claim(Map<Long, UUID> targets) {
+    targets.values().forEach(this::makeRowDue);
+    assertThat(repository().claimDue(10_000, CLAIM, tenantId))
+        .extracting(NotificationOutboxRepository.NotificationOutboxRow::id)
+        .containsAll(targets.keySet());
   }
 
   /** 발송 오류는 외부 채널 응답·예외 문구라 길이를 통제할 수 없다 — Tibero 바이트 한도를 넘어도 백오프 기록은 남아야 한다(WD-728). */
@@ -313,7 +362,8 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
     long id = insertRow("long-error");
     String error = LongTextAssertions.overVarchar2Limit();
 
-    repository().rescheduleTransient(id, 1, Instant.now().plusSeconds(3600), error);
+    claim(id);
+    repository().rescheduleTransient(id, CLAIM, 1, Instant.now().plusSeconds(3600), error);
 
     assertThat(rowById(id).attemptCount()).isEqualTo(1);
     LongTextAssertions.assertStoredPrefix(lastErrorOf(corrById.get(id)), error);
@@ -326,7 +376,8 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
   @Test
   void requeueForRetry_onlyPermanentFailureOrPending() {
     long failedId = insertRow("failed");
-    repository().markPermanentFailure(failedId, "TEST", "boom");
+    claim(failedId);
+    repository().markPermanentFailure(failedId, CLAIM, "TEST", "boom");
 
     long sentId = insertRow("sent");
     repository().markSent(sentId, "ext-1");
@@ -349,7 +400,8 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
 
     // 백오프 중인 대기 행은 다음 시도만 당기고 시도 횟수는 그대로 — 되돌릴 때마다 최대 시도 제한이 풀리지 않게.
     long backoffId = insertRow("backoff");
-    repository().rescheduleTransient(backoffId, 3, Instant.now().plusSeconds(3600), "slow");
+    claim(backoffId);
+    repository().rescheduleTransient(backoffId, CLAIM, 3, Instant.now().plusSeconds(3600), "slow");
     assertThat(repository().requeueForRetry(backoffId)).isEqualTo(1);
     var backoff = rowById(backoffId);
     assertThat(backoff.attemptCount()).isEqualTo(3);
@@ -373,7 +425,8 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
   void requeueForRetry_cannotTouchOtherTenantRow() {
     assumeTrue(supportsRowLevelSecurity(), "RLS 정책 없는 DB — 다른 테넌트 행 격리는 시험 대상이 아니다");
     long id = insertRow("tenant");
-    repository().markPermanentFailure(id, "TEST", "boom");
+    claim(id);
+    repository().markPermanentFailure(id, CLAIM, "TEST", "boom");
 
     long otherTenant = createTenant("outbox-other");
     try {
@@ -412,7 +465,8 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
     // jsonb 는 DB 마다 문자열 표기가 달라 파싱해서 비교한다.
     assertThat(new ObjectMapper().readTree(head.payloadJson()).get("t").asText()).isEqualTo("x");
 
-    repository().markPermanentFailure(first.id(), "TEST_REASON", "boom");
+    claim(first);
+    repository().markPermanentFailure(first.id(), CLAIM, "TEST_REASON", "boom");
     var after = repository().findNotificationGroup(first).get(0);
     assertThat(after.status()).isEqualTo("PERMANENT_FAILURE");
     assertThat(after.permanentFailureReason()).isEqualTo("TEST_REASON");
@@ -481,6 +535,7 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
     var first = insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.EMAIL, UUID.randomUUID());
     var second = insertGroupRow("GROUP_EVENT", 10L, 100L, ChannelType.CHAT, UUID.randomUUID());
 
+    claim(first, second);
     var pool = Executors.newSingleThreadExecutor();
     var started = new CountDownLatch(1);
     var waiter = new AtomicReference<Future<List<NotificationOutboxRepository.GroupRow>>>();
@@ -513,14 +568,14 @@ public abstract class NotificationOutboxRepositoryContractTest extends Integrati
             assertThatThrownBy(() -> waiter.get().get(700, TimeUnit.MILLISECONDS))
                 .as("앞 트랜잭션이 잠근 동안 두 번째 잠금은 기다려야 한다")
                 .isInstanceOf(TimeoutException.class);
-            repository().markPermanentFailure(first.id(), "TEST_REASON", "boom");
+            repository().markPermanentFailure(first.id(), CLAIM, "TEST_REASON", "boom");
           });
 
       var seen = waiter.get().get(10, TimeUnit.SECONDS);
       assertThat(lockedByWaiter.get()).containsExactly(first.id(), second.id());
       assertThat(seen)
           .extracting(NotificationOutboxRepository.GroupRow::status)
-          .containsExactly("PERMANENT_FAILURE", "PENDING");
+          .containsExactly("PERMANENT_FAILURE", "SENDING");
     } finally {
       pool.shutdownNow();
     }

@@ -46,19 +46,21 @@ public class OutboxFailureService {
   /**
    * 행을 최종 실패로 표시하고 필요하면 대체 행을 쌓는다.
    *
+   * @param claimId 이 행을 잡은 배치의 클레임 값. 행이 회수됐거나 다른 배치가 다시 잡았으면 아무것도 바꾸지 않는다
    * @return 대체 행을 쌓았으면 true — 호출자는 커밋 뒤에 워커를 깨운다
    */
   @Transactional
-  public boolean recordPermanentFailure(NotificationOutboxRow row, String reason, String error) {
+  public boolean recordPermanentFailure(
+      NotificationOutboxRow row, String claimId, String reason, String error) {
     // 외부 주소 수신자는 앱 알림을 받을 수 없고, 앱 알림 자체의 실패는 대신 보낼 곳이 없다.
     if (row.recipientUserId() == null || row.channelType() == ChannelType.CHAT) {
-      outboxRepo.markPermanentFailure(row.id(), reason, error);
+      markFailed(row, claimId, reason, error);
       return false;
     }
     // 순서 고정: 잠금 → 표시 → 재조회. 표시를 먼저 하면 형제끼리 교착하고, 잠금 전에 읽으면 둘 다 "남은 채널 있음" 으로 본다.
     outboxRepo.lockNotificationGroup(row);
-    // 그사이 다른 워커가 이미 보낸 행이면 덮이지 않는다 — 대신 보낼 것도 없다.
-    if (outboxRepo.markPermanentFailure(row.id(), reason, error) == 0) {
+    // 그사이 회수된 행(대기 중이거나 다른 배치가 보내는 중·이미 보냄)이면 덮이지 않는다 — 대신 보낼지는 지금 주인이 정한다.
+    if (!markFailed(row, claimId, reason, error)) {
       return false;
     }
     // 잠금을 기다리는 사이에 앞 트랜잭션이 넣은 행은 잠금 결과에 없다 — 판정은 새로 읽은 목록으로 한다.
@@ -96,6 +98,16 @@ public class OutboxFailureService {
             reasons,
             objectMapper));
     return true;
+  }
+
+  /** 내 클레임이면 최종 실패로 표시한다. 아니면 늦은 결과를 버리고 흔적을 남긴다 — 같은 알림이 다시 발송된 까닭을 찾을 수 있게. */
+  private boolean markFailed(
+      NotificationOutboxRow row, String claimId, String reason, String error) {
+    if (outboxRepo.markPermanentFailure(row.id(), claimId, reason, error) > 0) {
+      return true;
+    }
+    log.warn("outbox {} 최종 실패 기록 생략 — 클레임이 회수됐다({})", row.id(), claimId);
+    return false;
   }
 
   /** 앱 알림이 이미 있거나(상태 무관), 성공했거나 아직 시도 중인 채널이 있으면 대신 보낼 필요가 없다. */

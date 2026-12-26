@@ -81,7 +81,7 @@ class JooqNotificationOutboxRepository implements NotificationOutboxRepository {
   }
 
   @Override
-  public List<NotificationOutboxRow> claimDue(int batchSize, String instanceId, long tenantId) {
+  public List<NotificationOutboxRow> claimDue(int batchSize, String claimId, long tenantId) {
     return dsl.transactionResult(
         cfg -> {
           DSLContext tx = cfg.dsl();
@@ -103,7 +103,7 @@ class JooqNotificationOutboxRepository implements NotificationOutboxRepository {
           tx.update(NOTIFICATION_OUTBOX)
               .set(NOTIFICATION_OUTBOX.STATUS, "SENDING")
               .set(NOTIFICATION_OUTBOX.CLAIMED_AT, OffsetDateTime.now())
-              .set(NOTIFICATION_OUTBOX.CLAIMED_BY, instanceId)
+              .set(NOTIFICATION_OUTBOX.CLAIMED_BY, claimId)
               .where(NOTIFICATION_OUTBOX.ID.in(ids))
               .execute();
 
@@ -124,9 +124,9 @@ class JooqNotificationOutboxRepository implements NotificationOutboxRepository {
   }
 
   @Override
-  public void rescheduleTransient(
-      long id, int newAttemptCount, Instant nextAttemptAt, String error) {
-    dsl.update(NOTIFICATION_OUTBOX)
+  public int rescheduleTransient(
+      long id, String claimId, int newAttemptCount, Instant nextAttemptAt, String error) {
+    return dsl.update(NOTIFICATION_OUTBOX)
         .set(NOTIFICATION_OUTBOX.STATUS, "PENDING")
         .set(NOTIFICATION_OUTBOX.ATTEMPT_COUNT, newAttemptCount)
         .set(NOTIFICATION_OUTBOX.NEXT_ATTEMPT_AT, nextAttemptAt.atOffset(ZoneOffset.UTC))
@@ -134,26 +134,35 @@ class JooqNotificationOutboxRepository implements NotificationOutboxRepository {
         .set(NOTIFICATION_OUTBOX.LAST_ERROR_AT, OffsetDateTime.now())
         .setNull(NOTIFICATION_OUTBOX.CLAIMED_AT)
         .setNull(NOTIFICATION_OUTBOX.CLAIMED_BY)
-        .where(NOTIFICATION_OUTBOX.ID.eq(id))
+        .where(claimedRow(id, claimId))
         .execute();
   }
 
   @Override
-  public int markPermanentFailure(long id, String reason, String error) {
+  public int markPermanentFailure(long id, String claimId, String reason, String error) {
     return dsl.update(NOTIFICATION_OUTBOX)
         .set(NOTIFICATION_OUTBOX.STATUS, "PERMANENT_FAILURE")
         .set(NOTIFICATION_OUTBOX.PERMANENT_FAILURE_REASON, reason)
         .set(NOTIFICATION_OUTBOX.LAST_ERROR, error)
         .set(NOTIFICATION_OUTBOX.LAST_ERROR_AT, OffsetDateTime.now())
-        .where(NOTIFICATION_OUTBOX.ID.eq(id))
-        .and(NOTIFICATION_OUTBOX.STATUS.ne("SENT"))
+        .where(claimedRow(id, claimId))
         .execute();
+  }
+
+  /** 내가 잡아 아직 보내는 중인 행 — 회수된 뒤의 늦은 기록이 남의 행을 바꾸지 못하게 한다(WD-2030). */
+  private static Condition claimedRow(long id, String claimId) {
+    return NOTIFICATION_OUTBOX
+        .ID
+        .eq(id)
+        .and(NOTIFICATION_OUTBOX.STATUS.eq("SENDING"))
+        .and(NOTIFICATION_OUTBOX.CLAIMED_BY.eq(claimId));
   }
 
   @Override
   public int reclaimZombies(Instant cutoff) {
     return dsl.update(NOTIFICATION_OUTBOX)
         .set(NOTIFICATION_OUTBOX.STATUS, "PENDING")
+        .set(NOTIFICATION_OUTBOX.ATTEMPT_COUNT, NOTIFICATION_OUTBOX.ATTEMPT_COUNT.plus(1))
         .setNull(NOTIFICATION_OUTBOX.CLAIMED_AT)
         .setNull(NOTIFICATION_OUTBOX.CLAIMED_BY)
         .where(NOTIFICATION_OUTBOX.STATUS.eq("SENDING"))

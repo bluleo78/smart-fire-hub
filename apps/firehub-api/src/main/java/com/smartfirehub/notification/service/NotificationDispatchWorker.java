@@ -3,6 +3,7 @@ package com.smartfirehub.notification.service;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.tenant.TenantScopedRunner;
 import com.smartfirehub.notification.Channel;
+import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.DeliveryContext;
 import com.smartfirehub.notification.DeliveryResult;
 import com.smartfirehub.notification.Payload;
@@ -137,24 +138,16 @@ public class NotificationDispatchWorker {
   }
 
   private void claimAndDeliver(long tenantId) {
-    var rows = outboxRepo.claimDue(batchSize, instanceId, tenantId);
+    // 클레임 값은 배치마다 새로 만든다 — 회수된 행을 같은 인스턴스의 다른 스레드(폴링·LISTEN)가 다시 잡아도 늦은 배치와 구별돼야 한다(WD-2030).
+    String claimId = instanceId + "/" + UUID.randomUUID().toString().substring(0, 8);
+    var rows = outboxRepo.claimDue(batchSize, claimId, tenantId);
     for (var row : rows) {
       try {
-        deliverOne(row);
+        deliverOne(row, claimId);
       } catch (Throwable t) {
         // deliver 내부에서 미처 catch되지 않은 예외 — transient로 처리 후 재시도 스케줄
-        int next = row.attemptCount() + 1;
         try {
-          if (backoff.exhausted(next)) {
-            failPermanently(
-                row, "UNRECOVERABLE", t.getClass().getSimpleName() + ": " + t.getMessage());
-          } else {
-            outboxRepo.rescheduleTransient(
-                row.id(),
-                next,
-                Instant.now().plus(backoff.delayFor(next)),
-                t.getClass().getSimpleName() + ": " + t.getMessage());
-          }
+          retryOrFail(row, claimId, t.getClass().getSimpleName() + ": " + t.getMessage());
         } catch (Throwable bookkeepingFailure) {
           // 한 행의 상태 기록 실패가 배치 전체를 멈추지 않게 한다.
           // 왜 필요한가: 여기서 예외가 새면 남은 행이 그대로 SENDING 에 갇힌 채 폴링마다 같은 지점에서
@@ -175,9 +168,25 @@ public class NotificationDispatchWorker {
    * 행을 최종 실패로 마감한다(WD-2030). 영구 실패는 모두 여기를 거쳐야 앱 알림 대체 판정이 빠지지 않는다. 대체 행이 생겼으면 서비스 트랜잭션이 커밋된 뒤에 워커를
    * 깨워 다음 폴링을 기다리지 않고 보낸다.
    */
-  private void failPermanently(NotificationOutboxRow row, String reason, String error) {
-    if (failureService.recordPermanentFailure(row, reason, error)) {
+  private void failPermanently(
+      NotificationOutboxRow row, String claimId, String reason, String error) {
+    if (failureService.recordPermanentFailure(row, claimId, reason, error)) {
       notifier.notifyOutboxNew();
+    }
+  }
+
+  /**
+   * 일시 실패 처리 — 시도가 남았으면 백오프를 걸어 대기로 되돌리고, 다 썼으면 마감한다. 그사이 클레임이 회수됐으면 바뀌지 않는다(반복 발송을 추적할 수 있게 남긴다).
+   */
+  private void retryOrFail(NotificationOutboxRow row, String claimId, String error) {
+    int next = row.attemptCount() + 1;
+    if (backoff.exhausted(next)) {
+      failPermanently(row, claimId, "UNRECOVERABLE", error);
+      return;
+    }
+    Instant nextAttemptAt = Instant.now().plus(backoff.delayFor(next));
+    if (outboxRepo.rescheduleTransient(row.id(), claimId, next, nextAttemptAt, error) == 0) {
+      log.warn("outbox {} 재시도 예약 생략 — 클레임이 회수됐다({})", row.id(), claimId);
     }
   }
 
@@ -186,13 +195,19 @@ public class NotificationDispatchWorker {
    * bindingRepo.findActive} 와 채널 구현체의 리포지토리 접근이 전부 그 스코프에 의존하므로, 이 메서드를 스코프 밖에서 부르는 호출자를 새로 만들지 말
    * 것.
    */
-  private void deliverOne(NotificationOutboxRow row) {
+  private void deliverOne(NotificationOutboxRow row, String claimId) {
+    // lease 를 넘겨 회수된 횟수도 시도로 센다. 늘 늦게 끝나는 발송은 결과를 기록할 수 없으므로, 다 쓴 행은 방금 잡은 지금 보내지 않고 마감한다(WD-2030).
+    // 앱 알림은 DB 쓰기뿐이라 lease 를 넘기지 않는다 — 앞 행이 오래 걸려 함께 회수됐을 뿐이니 보낸다(대신 보낼 곳도 없다).
+    if (row.channelType() != ChannelType.CHAT && backoff.exhausted(row.attemptCount())) {
+      failPermanently(row, claimId, "UNRECOVERABLE", "attempts exhausted by expired claims");
+      return;
+    }
     Channel ch;
     try {
       ch = channelRegistry.get(row.channelType());
     } catch (IllegalStateException e) {
       // 채널 구현체가 아직 등록되지 않음 — 영구 실패로 기록
-      failPermanently(row, "UNRECOVERABLE", "no channel: " + row.channelType());
+      failPermanently(row, claimId, "UNRECOVERABLE", "no channel: " + row.channelType());
       return;
     }
 
@@ -209,12 +224,15 @@ public class NotificationDispatchWorker {
               : objectMapper.readValue(row.payloadJson(), Payload.class);
     } catch (Exception e) {
       // 본문 문제는 받는 주소와 무관하다 — RECIPIENT_INVALID 로 남기면 사용자에게 "받는 주소 확인 필요" 로 보인다(WD-2030).
-      failPermanently(row, "UNRECOVERABLE", "payload parse: " + e.getMessage());
+      failPermanently(row, claimId, "UNRECOVERABLE", "payload parse: " + e.getMessage());
       return;
     }
     if (payload == null) {
       failPermanently(
-          row, "UNRECOVERABLE", "payload missing (ref-based payload not yet supported in Stage 1)");
+          row,
+          claimId,
+          "UNRECOVERABLE",
+          "payload missing (ref-based payload not yet supported in Stage 1)");
       return;
     }
 
@@ -239,17 +257,9 @@ public class NotificationDispatchWorker {
 
     switch (result) {
       case DeliveryResult.Sent sent -> outboxRepo.markSent(row.id(), sent.externalMessageId());
-      case DeliveryResult.TransientFailure tf -> {
-        int next = row.attemptCount() + 1;
-        if (backoff.exhausted(next)) {
-          failPermanently(row, "UNRECOVERABLE", tf.reason());
-        } else {
-          outboxRepo.rescheduleTransient(
-              row.id(), next, Instant.now().plus(backoff.delayFor(next)), tf.reason());
-        }
-      }
+      case DeliveryResult.TransientFailure tf -> retryOrFail(row, claimId, tf.reason());
       case DeliveryResult.PermanentFailure pf ->
-          failPermanently(row, pf.reason().name(), pf.details());
+          failPermanently(row, claimId, pf.reason().name(), pf.details());
     }
 
     if (log.isDebugEnabled()) {
