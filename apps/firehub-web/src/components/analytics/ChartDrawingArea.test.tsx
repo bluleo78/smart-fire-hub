@@ -654,3 +654,105 @@ describe('캔들스틱 — 값이 빠진 봉은 그리지 않는다 (WD-2021)', 
     expect(screen.queryByTestId('chart-empty-value')).toBeNull();
   });
 });
+
+/**
+ * 행·열이 많으면 축 이름과 칸 값이 겹쳐 검은 띠가 된다 — 이름·값을 솎고 그 사실을 안내한다. 칸은 잘라 내지 않는다 (WD-2057)
+ */
+describe('히트맵 — 행·열이 많으면 이름·값을 솎는다 (WD-2057)', () => {
+  let restoreSize: () => void;
+  beforeEach(() => {
+    restoreSize = mockElementSize(800, 400);
+  });
+  afterEach(() => {
+    restoreSize();
+  });
+
+  const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+  const grid = (rows: string[], cols: string[]) => rows.flatMap((r) => cols.map((c) => ({ r, c, v: 1 })));
+  const renderGrid = (data: Record<string, unknown>[], view: 'chart' | 'table' = 'chart') =>
+    render(
+      <ChartRenderer
+        view={view}
+        chartType="HEATMAP"
+        config={{ xAxis: 'r', yAxis: ['c'], valueColumn: 'v' }}
+        data={data}
+        columns={['r', 'c', 'v']}
+      />,
+    );
+  // 대체 값 표에도 같은 이름이 있으므로 그림(svg) 안만 본다
+  const svg = () => screen.getByTestId('chart-figure').querySelector('[data-chart-drawing] svg')!;
+  const cells = () => Array.from(svg().querySelectorAll('[data-testid^="cell."]'));
+  const cellTexts = () => cells().flatMap((c) => Array.from(c.querySelectorAll('text'), (t) => t.textContent));
+  /** 축 이름표 — 칸 밖의 text. 행 이름은 end, 열 이름은 middle 정렬이다 */
+  const axisLabels = (anchor: 'end' | 'middle') =>
+    Array.from(svg().querySelectorAll(`text[text-anchor="${anchor}"]`)).filter(
+      (t) => !t.closest('[data-testid^="cell."]'),
+    );
+  const axisTexts = (anchor: 'end' | 'middle') => axisLabels(anchor).map((t) => t.textContent);
+  const denseNotice = () => screen.queryByTestId('heatmap-dense-notice');
+
+  it('행이 330개면 행 이름을 솎고 값을 숨기며 칸은 모두 그린다', () => {
+    renderGrid(grid(names('d', 330), names('k', 3)));
+    expect(denseNotice()).toHaveTextContent('칸이 작아 이름 일부와 값을 숨겼습니다.');
+    expect(cells()).toHaveLength(990);
+    expect(cellTexts()).toEqual([]);
+    expect(axisTexts('end')).toContain('d0');
+    expect(axisTexts('end')).not.toContain('d1');
+  });
+
+  it('열이 330개면 열 이름만 솎고 행 이름은 모두 남는다', () => {
+    renderGrid(grid(names('k', 3), names('d', 330)));
+    expect(denseNotice()).toHaveTextContent('칸이 작아 이름 일부와 값을 숨겼습니다.');
+    expect(cells()).toHaveLength(990);
+    expect(cellTexts()).toEqual([]);
+    expect(axisTexts('end')).toEqual(expect.arrayContaining(['k0', 'k1', 'k2']));
+    expect(axisTexts('middle').length).toBeGreaterThan(1);
+    expect(axisTexts('middle').length).toBeLessThan(330);
+  });
+
+  it('값 폭은 빈 값을 빼고 가장 긴 값으로 잰다', () => {
+    // 칸 폭 660/60=11px — 「1」은 들어가고 빈 값은 재지 않으므로(「null」로 재면 넘친다) 값을 숨기지 않는다
+    const sparse = grid(['가'], names('k', 60)).map((row, i) => ({ ...row, v: i === 0 ? 1 : null }));
+    const { unmount } = renderGrid(sparse);
+    expect(denseNotice()).toHaveTextContent('칸이 작아 이름 일부를 숨겼습니다.');
+    expect(cellTexts()).toContain('1');
+    unmount();
+    // 칸 폭 660/20=33px — 긴 소수 하나가 칸을 넘으면 값을 모두 숨긴다
+    renderGrid(grid(['가'], names('k', 20)).map((row, i) => ({ ...row, v: i === 0 ? 12.345678 : 1 })));
+    expect(denseNotice()).toHaveTextContent('칸이 작아 값을 숨겼습니다.');
+    expect(cellTexts()).toEqual([]);
+  });
+
+  it('다 들어가는 격자는 안내 없이 이름과 값이 모두 보인다', () => {
+    renderGrid(grid(['서울', '부산'], ['월', '화']));
+    expect(denseNotice()).toBeNull();
+    expect(axisTexts('end')).toEqual(expect.arrayContaining(['서울', '부산']));
+    expect(axisTexts('middle')).toEqual(['월', '화']);
+    expect(cellTexts()).toEqual(['1', '1', '1', '1']);
+  });
+
+  it('행마다 다른 열만 있어도 nivo 의 열 순서대로 솎아 이름표 간격이 같다', () => {
+    const cols = Array.from({ length: 60 }, (_, i) => `k${String(i).padStart(2, '0')}`);
+    const even = cols.filter((_, i) => i % 2 === 0);
+    const odd = cols.filter((_, i) => i % 2 === 1);
+    renderGrid([...grid(['가'], even), ...grid(['나'], odd)]);
+    const labels = axisLabels('middle')
+      .map((t) => ({
+        name: t.textContent,
+        x: Number(/translate\(([-\d.]+)/.exec(t.parentElement!.getAttribute('transform')!)![1]),
+      }))
+      .sort((a, b) => a.x - b.x);
+    expect(labels.length).toBeGreaterThan(1);
+    expect(labels.length).toBeLessThan(60);
+    // 화면 자리 순서(짝수 먼저, 다음 홀수)에서 같은 간격으로 뽑힌 이름이어야 한다
+    const step = 60 / labels.length;
+    expect(labels.map((l) => l.name)).toEqual([...even, ...odd].filter((_, i) => i % step === 0));
+    const gaps = labels.slice(1).map((l, i) => l.x - labels[i].x);
+    gaps.forEach((gap) => expect(Math.abs(gap - gaps[0])).toBeLessThanOrEqual(1));
+  });
+
+  it('표로 보기에서는 안내가 숨긴 그림 영역 안에 있다', () => {
+    renderGrid(grid(names('d', 330), names('k', 3)), 'table');
+    expect(denseNotice()!.closest('[data-chart-drawing]')).toHaveClass('hidden');
+  });
+});
