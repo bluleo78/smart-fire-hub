@@ -86,6 +86,26 @@ class DatasetSecurityControllerTest extends IntegrationTestBase {
         .andExpect(status().isNoContent());
   }
 
+  /** WD-2062 — JSON 필드 expectedSecurityLevelId 가 바인딩되어 낡은 기준값이면 409 EDIT_CONFLICT. 필드 이름이 어긋나면 비교가 조용히 꺼진다. */
+  @Test
+  void classify_staleExpectedLevel_returns409EditConflict() throws Exception {
+    roleId =
+        fx.createRole(
+            "dsc_r_" + System.nanoTime(), fx.levelId("민감"), "dataset:read", "dataset:classify");
+    fx.assignRole(uid, roleId);
+    // 데이터셋의 지금 등급이 아닌 값을 기준으로 보낸다
+    String stale =
+        body().replaceFirst("\\{", "{\"expectedSecurityLevelId\":" + fx.levelId("기밀") + ",");
+    mockMvc
+        .perform(
+            put("/api/v1/datasets/" + ds + "/security-level")
+                .header("Authorization", token())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stale))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EDIT_CONFLICT"));
+  }
+
   /**
    * WD-1408 — 자격 충분한 마지막 허용 목록 항목(호출자 역할, 기밀) 삭제는 HTTP 409 와 {@code
    * ALLOWLIST_LAST_SUFFICIENT_ENTRY} 코드로 거부된다. 남는 항목(creator, 내부 자격)은 기밀 데이터셋 기준 자격 미달이다.

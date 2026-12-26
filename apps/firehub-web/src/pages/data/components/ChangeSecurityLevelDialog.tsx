@@ -20,7 +20,7 @@ import { RadioGroup, RadioGroupItem } from '../../../components/ui/radio-group';
 import { SecurityLevelBadge } from '../../../components/ui/SecurityLevelBadge';
 import { Textarea } from '../../../components/ui/textarea';
 import { useMyClearance, useSecurityLevels } from '../../../hooks/queries/useSecurityLevels';
-import { handleApiError } from '../../../lib/api-error';
+import { handleApiError, isEditConflict } from '../../../lib/api-error';
 import { MIN_DOWNGRADE_REASON } from '../../../lib/security-level';
 import type { MyClearance, SecurityLevel, SecurityLevelSummary } from '../../../types/security-level';
 
@@ -42,8 +42,7 @@ export function SecurityLevelControl({ datasetId, current }: { datasetId: number
       >
         <Pencil className="h-3.5 w-3.5" />
       </Button>
-      {/* 등급이 바뀌면 key 로 새로 마운트해 초기 선택을 현재 등급에 맞춘다 */}
-      <ChangeSecurityLevelDialog key={current.id} datasetId={datasetId} current={current} open={open} onOpenChange={setOpen} />
+      <ChangeSecurityLevelDialog datasetId={datasetId} current={current} open={open} onOpenChange={setOpen} />
     </>
   );
 }
@@ -51,7 +50,7 @@ export function SecurityLevelControl({ datasetId, current }: { datasetId: number
 /**
  * 데이터셋 등급 변경(목업 s2, dataset:classify). 본인 자격보다 높은 등급은 비활성, 하향은 사유 필수, 허용 목록 필요 등급으로 올리면
  * 서버가 필요할 때 본인을 허용 목록에 넣는다(판단 사항 11 — 안내 배너로 알린다).
- * 서버 거부(CLASSIFY_ABOVE_CLEARANCE·DOWNGRADE_REASON_REQUIRED)는 한국어 message 를 싣고 오므로 handleApiError 로 그대로 보여 준다.
+ * 서버 거부(CLASSIFY_ABOVE_CLEARANCE·DOWNGRADE_REASON_REQUIRED·EDIT_CONFLICT)는 한국어 message 를 싣고 오므로 handleApiError 로 그대로 보여 준다.
  */
 function ChangeSecurityLevelDialog({
   datasetId,
@@ -72,7 +71,10 @@ function ChangeSecurityLevelDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
+        {/* 창이 열린 채 현재 등급이 바뀌면 폼만 key 로 새로 마운트해 새 「(현재)」 선택·빈 사유로 시작한다. 창에 key 를 두면
+            창 전체가 다시 마운트돼 깜빡이고 초점을 잃는다 (WD-2062). 재조회가 실패하면 current 가 그대로라 입력도 남는다. */}
         <ChangeSecurityLevelForm
+          key={current.id}
           datasetId={datasetId}
           current={current}
           levels={levels}
@@ -117,6 +119,8 @@ function ChangeSecurityLevelForm({
       securityLevelsApi.changeDatasetLevel(datasetId, {
         securityLevelId: levelId,
         ...(downgrade ? { reason: reason.trim() } : {}),
+        // 편집 충돌 기준값 — 이 폼이 「(현재)」로 보여 주는 등급 (WD-2062)
+        expectedSecurityLevelId: current.id,
       }),
     onSuccess: () => {
       toast.success('보안 등급을 변경했습니다');
@@ -124,7 +128,12 @@ function ChangeSecurityLevelForm({
       void qc.invalidateQueries({ queryKey: ['datasets'] });
       onClose();
     },
-    onError: (e) => handleApiError(e, '보안 등급 변경에 실패했습니다.'),
+    onError: (e) => {
+      handleApiError(e, '보안 등급 변경에 실패했습니다.');
+      // 그사이 등급이 바뀌었으면 다시 읽어 지금 등급을 보여 주고 다시 고르게 한다. EditConflictDialog(덮어쓰기)는 쓰지 않는다 —
+      // 보지 못한 등급을 덮으면 모르는 채 하향(사유 없이)할 수 있어, 지금 등급을 확인한 뒤 새로 판단해야 한다 (WD-2062)
+      if (isEditConflict(e)) void qc.invalidateQueries({ queryKey: ['datasets'] });
+    },
   });
 
   return (

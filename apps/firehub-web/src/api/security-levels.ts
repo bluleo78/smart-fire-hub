@@ -27,7 +27,8 @@ export const securityLevelsApi = {
     client.post<ReorderPreview>('/security-levels/reorder/preview', { orderedIds }),
   reorder: (orderedIds: number[]) => client.put('/security-levels/reorder', { orderedIds }),
   allowlistImpact: (id: number) => client.get<AllowlistImpact>(`/security-levels/${id}/allowlist-impact`),
-  changeDatasetLevel: (datasetId: number, data: { securityLevelId: number; reason?: string }) =>
+  // expectedSecurityLevelId: 화면이 보여 주던 현재 등급 — 그사이 바뀌었으면 서버가 409 EDIT_CONFLICT 로 거부한다 (WD-2062)
+  changeDatasetLevel: (datasetId: number, data: { securityLevelId: number; reason?: string; expectedSecurityLevelId: number }) =>
     client.put(`/datasets/${datasetId}/security-level`, data),
   listGrants: (datasetId: number) => client.get<AccessGrant[]>(`/datasets/${datasetId}/access-grants`),
   grantCandidates: (datasetId: number) =>
