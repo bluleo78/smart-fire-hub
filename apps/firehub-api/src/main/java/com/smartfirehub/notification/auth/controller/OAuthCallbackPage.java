@@ -22,14 +22,14 @@ import org.springframework.web.util.HtmlUtils;
  * <p>콜백은 제공자(슬랙·카카오)가 팝업을 우리 주소로 되돌려 보낸 곳이라, JSON 이 아니라 사람이 읽을 페이지를 보여 주고 창을 닫아야 한다. 예전에는 동의를
  * 「취소」하면(code 없이 {@code error=access_denied}) 필수 파라미터 누락으로 500 JSON 원문이 팝업에 그대로 남았다.
  *
- * <p>결과는 {@code BroadcastChannel("firehub-oauth")} 로 원래 화면(OAuthConnectButton)에 알린다. 팝업은 opener 를
- * 끊고 열리므로({@code window.opener} 없음) postMessage 대신 같은 출처의 BroadcastChannel 을 쓴다 — 콜백 주소({@code
+ * <p>결과는 {@code BroadcastChannel("firehub-oauth")} 로 원래 화면(useOAuthConnect)에 알린다. 팝업은 opener 를 끊고
+ * 열리므로({@code window.opener} 없음) postMessage 대신 같은 출처의 BroadcastChannel 을 쓴다 — 콜백 주소({@code
  * /api/v1/oauth/...})는 웹과 같은 출처로 배포된다. 실어 보내는 값은 채널·결과 상수뿐이고, 제공자가 붙인 오류 문자열은 화면 문구에만 HTML 이스케이프해
  * 넣는다.
  */
 final class OAuthCallbackPage {
 
-  /** 원래 화면이 듣는 BroadcastChannel 이름 — 웹 OAuthConnectButton 의 OAUTH_RESULT_CHANNEL 과 같은 값. */
+  /** 원래 화면이 듣는 BroadcastChannel 이름 — 웹 useOAuthConnect 의 OAUTH_RESULT_CHANNEL 과 같은 값. */
   static final String BROADCAST_CHANNEL = "firehub-oauth";
 
   private static final Logger log = LoggerFactory.getLogger(OAuthCallbackPage.class);
@@ -46,7 +46,7 @@ final class OAuthCallbackPage {
   /**
    * state 를 확인한 뒤의 처리(자격 확인 → 토큰 교환·저장)를 실행하고 결과를 안내 페이지로 끝낸다(WD-2016).
    *
-   * <p>예외를 전역 처리기로 넘기면 팝업에 JSON 원문이 남고 원래 화면은 결과를 못 받아 60초를 기다린다. 그래서 여기서 HTML 로 바꾸고 failed 를 알린다.
+   * <p>예외를 전역 처리기로 넘기면 팝업에 JSON 원문이 남고 원래 화면은 결과를 못 받아 10분을 기다린다. 그래서 여기서 HTML 로 바꾸고 failed 를 알린다.
    * 문구는 상수뿐이다 — 제공자 오류 코드·예외 메시지·팀 ID 는 로그에만(또는 아예 안) 남긴다.
    *
    * <p><b>설치 거절 문구가 일반적이어야 하는 까닭 — 지우지 말 것.</b> "이미 다른 테넌트가 이 Slack 팀을 설치했다"고 알려 주면, 아무나 팀 ID 만 넣어
