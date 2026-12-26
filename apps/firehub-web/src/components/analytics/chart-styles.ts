@@ -1,10 +1,65 @@
-/** 큰 숫자를 축약 표기 (80000000 → 80M, 만단위 이하는 그대로) */
-export function formatYAxisTick(value: unknown): string {
+interface TickUnit {
+  size: number;
+  suffix: string;
+}
+
+/** 소수점 뒤 끝자리 0 만 지운다 — 정수부의 0(5000만)은 남긴다 */
+const trimZeros = (fixed: string) => (fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed);
+
+/** 값을 정한 단위로 나눠 단위와 함께 쓴다. 0 근처의 부동소수 오차(-1e-8)는 「-0」이 되므로 「0」으로 쓴다 */
+function formatInUnit(value: number, { size, suffix }: TickUnit, digits: number): string {
+  const text = trimZeros((value / size).toFixed(digits));
+  return text === '-0' ? '0' : `${text}${suffix}`;
+}
+
+/** 큰 숫자를 만·억으로 줄여 쓴다(1만 미만은 그대로) — digits 는 남길 최대 소수 자릿수 */
+function abbreviateTick(value: unknown, digits: number): string {
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
-  if (Math.abs(n) >= 100_000_000) return `${(n / 100_000_000).toFixed(1).replace(/\.0$/, '')}억`;
-  if (Math.abs(n) >= 10_000) return `${(n / 10_000).toFixed(1).replace(/\.0$/, '')}만`;
-  return String(n);
+  const unit = tickUnit(n);
+  return unit.size === 1 ? String(n) : formatInUnit(n, unit, digits);
+}
+
+/** 막대·선·영역 차트의 세로축 눈금 — 소수 1자리까지 */
+export const formatYAxisTick = (value: unknown): string => abbreviateTick(value, 1);
+
+/**
+ * 워터폴·산점도의 세로축 눈금 — 소수 2자리까지 (WD-2071)
+ *
+ * recharts 가 고르는 눈금은 2.25억·1.05만처럼 소수 2자리가 필요한 때가 많아, 1자리로 줄이면 눈금선의 실제 값과 다르게 읽힌다.
+ */
+export const formatPreciseYAxisTick = (value: unknown): string => abbreviateTick(value, 2);
+
+/** 눈금 값 하나가 속한 단위 — 1억 이상은 억, 1만 이상은 만, 그 밖은 1(단위 없음) */
+function tickUnit(value: number): TickUnit {
+  const abs = Math.abs(value);
+  if (abs >= 100_000_000) return { size: 100_000_000, suffix: '억' };
+  if (abs >= 10_000) return { size: 10_000, suffix: '만' };
+  return { size: 1, suffix: '' };
+}
+
+/**
+ * 고른 간격의 눈금 값들을 같은 순서의 글자로 바꾼다 (WD-2071)
+ *
+ * 캔들스틱처럼 축이 저가~고가의 좁은 범위면 formatYAxisTick 의 소수 1자리로는 이웃 눈금이 같은 글자가 된다.
+ * 그래서 눈금 간격에 맞춰, 반올림 오차가 간격의 1/10 을 넘지 않는 가장 적은 소수 자릿수를 쓴다.
+ * 1만 미만 값만 있으면 지금까지의 표기(소수 2자리)를 유지한다.
+ */
+export function formatRangeTicks(ticks: number[]): string[] {
+  const maxAbs = Math.max(...ticks.map(Math.abs));
+  if (maxAbs < 10_000) return ticks.map(t => t.toFixed(2));
+
+  const step = ticks[1] - ticks[0];
+  const digitsFor = (unit: number) => Math.max(0, Math.ceil(Math.log10((5 * unit) / step)));
+  // 소수가 4자리를 넘으면 줄임이 전체 숫자보다 읽기 어려우니 콤마 있는 전체 숫자로 쓴다
+  if (digitsFor(tickUnit(maxAbs).size) > 4) {
+    return ticks.map(t => t.toLocaleString('ko-KR', { maximumFractionDigits: 2 }));
+  }
+
+  return ticks.map(t => {
+    const unit = tickUnit(t);
+    return formatInUnit(t, unit, digitsFor(unit.size));
+  });
 }
 
 export const TOOLTIP_CONTENT_STYLE = {

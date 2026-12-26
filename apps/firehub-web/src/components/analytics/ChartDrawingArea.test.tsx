@@ -586,8 +586,9 @@ describe('캔들스틱 — 값이 빠진 봉은 그리지 않는다 (WD-2021)', 
     // 봉마다 위·아래 꼬리 둘 — 눈금선(y1 없음)은 세지 않는다
     expect(svg().querySelectorAll('line[y1]')).toHaveLength(4);
     expect(textsOf('middle')).toEqual(['1일', '2일', '3일']);
-    expect(textsOf('end')[0]).toBe('49000.00');
-    expect(textsOf('end')).not.toContain('0.00');
+    // 1만 이상의 눈금은 만·억으로 줄여 쓴다(WD-2071)
+    expect(textsOf('end')[0]).toBe('4.9만');
+    expect(textsOf('end')).not.toContain('0');
     expect(svg().outerHTML).not.toContain('NaN');
   });
 

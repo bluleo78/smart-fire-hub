@@ -44,3 +44,26 @@ export function mockElementSize(width: number, height: number): () => void {
     Object.defineProperty(globalThis, 'ResizeObserver', { value: original, configurable: true });
   };
 }
+
+/**
+ * recharts 가 눈금 글자 폭을 재는 화면 밖 span 만 작게 알린다 — mockElementSize 뒤에 부른다.
+ *
+ * recharts 는 이 폭으로 겹치는 눈금을 숨기는데, mockElementSize 는 그 span 도 차트 크기로 알려 눈금이 대부분 숨는다
+ * (세로축은 하나도 안 남을 수 있다). 같은 spy 를 덮으므로 mockElementSize 가 돌려준 함수로 함께 되돌린다.
+ */
+export function mockTickTextSize(): void {
+  const spy = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+  const chartSize = spy.getMockImplementation()!;
+  spy.mockImplementation(function (this: HTMLElement) {
+    if (this.id !== 'recharts_measurement_span') return chartSize.call(this);
+    return { width: 20, height: 14, top: 0, left: 0, right: 20, bottom: 14, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+  });
+}
+
+/** 그린 recharts 차트의 세로축 눈금 글자 (WD-2071) */
+export function yAxisTickTexts(container: HTMLElement): string[] {
+  return Array.from(
+    container.querySelectorAll('.recharts-yAxis-tick-labels .recharts-cartesian-axis-tick-value'),
+    (el) => el.textContent ?? '',
+  );
+}

@@ -11,6 +11,7 @@ import { axisNameFormatter, limitBarRows, transformWaterfallData, type Waterfall
 import { ChartFigureContext, HIDDEN_CHART_ROOT_PROPS } from '../chart-figure-context';
 import {
   chartAnimationActive,
+  formatPreciseYAxisTick,
   TOOLTIP_CONTENT_STYLE,
   TOOLTIP_ITEM_STYLE,
   WATERFALL_CHART_MAX_BARS,
@@ -87,7 +88,8 @@ export function WaterfallChartView({ data, config, height }: ChartViewProps) {
             <ComposedChart {...HIDDEN_CHART_ROOT_PROPS} data={rows} barCategoryGap="30%">
               <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
               <XAxis tickFormatter={formatName} tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
-              <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
+              {/* WD-2071: 큰 값은 전체 숫자로 쓰면 축 너비를 넘어 앞자리가 잘리므로 만·억으로 줄여 쓴다 */}
+              <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} tickFormatter={formatPreciseYAxisTick} />
               <ReferenceLine y={0} stroke="var(--border)" />
               <Tooltip
                 labelFormatter={formatName}

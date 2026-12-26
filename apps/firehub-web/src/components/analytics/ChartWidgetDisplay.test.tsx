@@ -21,6 +21,7 @@ import { __widgetRenderQueueTestApi } from '../../lib/widget-render-queue';
 import { DashboardWidgetCard } from './DashboardWidgetCard';
 import { PieChartView } from './PieChartView';
 import { TableView } from './TableView';
+import { mockTickTextSize } from './test-element-size';
 
 /** 차트 본체 svg(범례 아이콘 svg 와 구분) — e2e/fixtures/chart-selectors 와 같은 기준 */
 const CHART_SURFACE = '.recharts-wrapper > svg.recharts-surface';
@@ -319,19 +320,6 @@ const EMPTY_NAME_ROWS: Row[] = [
   { city: 0, delta: 15 },
   { city: false, delta: 10 },
 ];
-/**
- * recharts 는 눈금 글자 폭을 화면 밖 span 으로 재 겹치는 눈금을 숨긴다. mockChartSize 는 그 span 도 차트 크기(800px)로 알려
- * 눈금이 하나만 남으므로, 그 span 만 작게 알린다.
- * 되돌리기는 파일 공용 afterEach(restoreSize)가 같은 spy 를 풀면서 한다.
- */
-function mockTickTextSize() {
-  const spy = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
-  const chartSize = spy.getMockImplementation()!;
-  spy.mockImplementation(function (this: HTMLElement) {
-    if (this.id !== 'recharts_measurement_span') return chartSize.call(this);
-    return { width: 20, height: 14, top: 0, left: 0, right: 20, bottom: 14, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-  });
-}
 /** X축 눈금 글자 */
 const xTicks = () =>
   Array.from(document.querySelectorAll('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value')).map(
