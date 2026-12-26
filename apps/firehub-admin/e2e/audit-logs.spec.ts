@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { ALL_PLATFORM_PERMISSIONS, createAuditLog, createAuditPage } from './factories/platform.factory';
 import { mockApi, mockApiFailable, revisitWithStaleCache } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
+import { expectNoOverflow } from './fixtures/layout';
 
 const PATH = '/api/platform/audit-logs';
 
@@ -658,6 +659,67 @@ test.describe('플랫폼 감사 로그 (WD-4)', () => {
 
     const row = page.getByRole('table', { name: '플랫폼 감사 로그' }).getByRole('row').filter({ hasText: longTarget });
     await expectBadgeInsideScrollBox(page, row.getByText('성공'));
+  });
+
+  // WD-2089: 안쪽 div 의 anywhere 때문에 휴대폰 폭에서 행위자·대상 칸이 글자 하나 폭까지 눌려 여러 줄로 쪼개졌다.
+  test('좁은 화면(WD-2089): 행위자·대상이 글자 중간에서 쪼개지지 않고 표만 가로로 밀린다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    const longEmail = 'averyveryveryverylongactorname.with.no.spaces.at.all@some-very-long-domain-example.com';
+    await mockApi(page, 'GET', PATH, createAuditPage([
+      createAuditLog({ id: 827, actionType: 'LOGIN', username: 'workloop@example.com', resource: 'auth', resourceId: null, description: '로그인 성공', metadata: null }),
+      createAuditLog({
+        id: 828,
+        username: 'ops-long@example.com',
+        actionType: 'OWNER_TRANSFER',
+        resource: 'tenant',
+        resourceId: '1',
+        description: '운영자가 테넌트 소유자를 지정',
+        metadata: {
+          plane: 'platform',
+          tenantSlug: 'hanbit-fire-station',
+          tenantName: '한빛소방서 본부',
+          toUsername: 'new-owner-account@example.com',
+          fromUsernames: ['old-owner-one@example.com', 'old-owner-two@example.com'],
+        },
+      }),
+      createAuditLog({ id: 829, actionType: 'LOGIN', username: longEmail, resource: 'auth', resourceId: null, description: '로그인 성공', metadata: null }),
+    ]));
+    await page.goto('/audit-logs');
+
+    const table = page.getByRole('table', { name: '플랫폼 감사 로그' });
+    /** 행위자(1번)·대상(3번) 칸 안쪽 div 의 폭과 줄 수(높이 ÷ line-height)를 잰다. */
+    const measure = async (actor: string, column: 1 | 3) => {
+      const div = table.getByRole('row').filter({ hasText: actor }).getByRole('cell').nth(column).locator('div');
+      await expect(div).toBeVisible();
+      return div.evaluate(async (el) => {
+        await document.fonts.ready;
+        const { width, height } = el.getBoundingClientRect();
+        return { width, lines: Math.round(height / parseFloat(getComputedStyle(el).lineHeight)) };
+      });
+    };
+
+    expect((await measure('workloop@example.com', 1)).lines).toBe(1);
+    // 대상은 상한(320px)까지 넓어진 뒤에야 줄바꿈한다
+    const target = await measure('ops-long@example.com', 3);
+    expect(target.width).toBeGreaterThan(300);
+    expect(target.width).toBeLessThanOrEqual(320);
+    expect(target.lines).toBeLessThanOrEqual(5);
+    // 상한(240px)보다 긴 이메일은 칸을 더 넓히지 않고 안에서 줄바꿈한다
+    const long = await measure(longEmail, 1);
+    expect(long.width).toBeLessThanOrEqual(240);
+    expect(long.lines).toBeLessThanOrEqual(4);
+    // 표는 스크롤 상자 안에서만 넘치고 페이지는 넘치지 않는다
+    const wrap = await table.evaluate((el) => {
+      const box = el.parentElement as HTMLElement;
+      return { scrollWidth: box.scrollWidth, clientWidth: box.clientWidth };
+    });
+    expect(wrap.scrollWidth).toBeGreaterThan(wrap.clientWidth);
+    await expectNoOverflow(page.locator('html'));
+
+    // lg 바로 아래(1023px)까지 같은 배치다 — 경계를 더 좁은 쪽으로 옮기면 태블릿에서 다시 쪼개진다
+    await page.setViewportSize({ width: 1023, height: 800 });
+    expect((await measure('workloop@example.com', 1)).lines).toBe(1);
+    expect((await measure('ops-long@example.com', 3)).width).toBeGreaterThan(300);
   });
 });
 

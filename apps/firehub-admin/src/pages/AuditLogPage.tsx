@@ -351,14 +351,16 @@ export default function AuditLogPage() {
               data.content.map((log) => (
                 <TableRow key={log.id}>
                   <TableCell className="whitespace-nowrap tabular-nums">{formatDateTimeSecond(log.actionTime)}</TableCell>
-                  {/* 행위자 칸 — 공백 없는 긴 이메일이 열을 밀지 않도록 안쪽 div 로 폭을 묶고 어디서든 줄바꿈한다(WD-1158) */}
+                  {/* 행위자 칸 — 공백 없는 긴 이메일이 열을 밀지 않도록 안쪽 div 로 폭을 묶고 어디서든 줄바꿈한다(WD-1158).
+                      anywhere 는 칸의 최소 폭을 글자 하나로 만들어 좁은 화면에서 이 칸부터 눌리므로, lg 미만에서는 내용 폭(상한 안)을
+                      지키고 표를 가로로 밀게 한다. lg 이상은 결과 배지가 밀리지 않게 그대로 둔다(WD-2089) */}
                   <TableCell className="whitespace-normal">
-                    <div className="max-w-[240px] [overflow-wrap:anywhere]">{log.username}</div>
+                    <div className="max-w-[240px] [overflow-wrap:anywhere] max-lg:w-max">{log.username}</div>
                   </TableCell>
                   <TableCell>{ACTION_LABELS[log.actionType] ?? log.actionType}</TableCell>
-                  {/* 대상 칸 — 소유권 이전 행은 「옛 소유자들 → 새 소유자 · 테넌트」로 길어질 수 있다. 셀의 max-width 는 표 열 폭을 못 묶고 공백 없는 긴 이메일은 꺾이지 않으므로, 안쪽 div 로 폭을 묶고 anywhere 로 어디서든 줄바꿈해 결과 칸이 밀리지 않게 한다(WD-1158) */}
+                  {/* 대상 칸 — 소유권 이전 행은 「옛 소유자들 → 새 소유자 · 테넌트」로 길어질 수 있다. 셀의 max-width 는 표 열 폭을 못 묶고 공백 없는 긴 이메일은 꺾이지 않으므로, 안쪽 div 로 폭을 묶고 anywhere 로 어디서든 줄바꿈해 결과 칸이 밀리지 않게 한다(WD-1158). lg 미만의 내용 폭은 행위자 칸과 같다(WD-2089) */}
                   <TableCell className="whitespace-normal">
-                    <div className="max-w-[320px] [overflow-wrap:anywhere]">{targetOf(log)}</div>
+                    <div className="max-w-[320px] [overflow-wrap:anywhere] max-lg:w-max">{targetOf(log)}</div>
                   </TableCell>
                   {/* 설명 칸 — td 의 max-width 는 열 폭을 못 묶으므로 안쪽 div 에서 말줄임해 긴 설명이 열을 넓히지 않게 한다(WD-1158) */}
                   <TableCell>
