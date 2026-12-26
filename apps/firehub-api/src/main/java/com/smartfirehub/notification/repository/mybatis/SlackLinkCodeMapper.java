@@ -58,4 +58,6 @@ public interface SlackLinkCodeMapper {
       @Param("maxAttempts") int maxAttempts);
 
   int deleteCode(@Param("id") long id);
+
+  int deleteCodesByUser(@Param("userId") long userId);
 }

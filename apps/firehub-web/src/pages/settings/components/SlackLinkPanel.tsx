@@ -29,6 +29,8 @@ type Step = { name: 'id'; focus: boolean } | { name: 'code'; slackUserId: string
 interface SlackLinkPanelProps {
   workspaceId: number;
   link: SlackLinkState | null;
+  /** 워크스페이스 설치 문제가 남아 있는가 — 재연결로 풀리면 그 까닭의 오류 문구도 감춘다. */
+  workspaceUnavailable: boolean;
   /** 워크스페이스 설치 문제로 거절되면 true, 요청이 다시 성공하면 false — 카드가 관리자에게 「재연결」을 보일지 정한다. */
   onWorkspaceUnavailableChange: (unavailable: boolean) => void;
 }
@@ -37,7 +39,12 @@ interface SlackLinkPanelProps {
  * Slack 계정 연동 칸(WD-2017) — 회원 ID 입력 → 그 계정의 DM 으로 온 6자리 코드 입력의 두 단계.
  * ID 만 알면 남의 계정을 연결할 수 있던 것을 막으려고, 코드를 확인해야 연결된다.
  */
-export function SlackLinkPanel({ workspaceId, link, onWorkspaceUnavailableChange }: SlackLinkPanelProps) {
+export function SlackLinkPanel({
+  workspaceId,
+  link,
+  workspaceUnavailable,
+  onWorkspaceUnavailableChange,
+}: SlackLinkPanelProps) {
   const requestCode = useRequestSlackLinkCodeMutation();
   const confirmCode = useConfirmSlackLinkCodeMutation();
   const errorId = useId();
@@ -48,7 +55,9 @@ export function SlackLinkPanel({ workspaceId, link, onWorkspaceUnavailableChange
   // 본인 확인이 필요한 예전 연결은 적어 둔 ID 를 채워 둔다.
   const [idInput, setIdInput] = useState(link?.slackUserId ?? '');
   const [code, setCode] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ message: string; workspace: boolean } | null>(null);
+  // 워크스페이스 문제로 난 오류는 그 문제가 풀리면(관리자 재연결) 더는 맞지 않다. 적어 둔 ID·단계는 그대로 둔다.
+  const error = failure && (!failure.workspace || workspaceUnavailable) ? failure.message : null;
 
   // 서버에 보낸 코드가 있으면 코드 단계로 붙잡는다(새로고침). 붙잡아 두어야 5번 틀림·만료로 서버의 pendingCode 가
   // 사라진 뒤 설정을 다시 읽어도 코드 단계에 남아 「코드 다시 받기」를 쓸 수 있다. 사용자가 고른 단계는 덮지 않는다.
@@ -63,14 +72,15 @@ export function SlackLinkPanel({ workspaceId, link, onWorkspaceUnavailableChange
    * 누른 버튼은 요청 중 disabled 가 되어 초점을 잃기 때문이다. 워크스페이스 설치 문제면 카드에 알린다.
    */
   const fail = (e: unknown, fallback: string) => {
-    setError(extractApiError(e, fallback));
+    const workspace = isSlackWorkspaceUnavailable(e);
+    setFailure({ message: extractApiError(e, fallback), workspace });
     (codeRef.current ?? idRef.current)?.focus();
-    if (isSlackWorkspaceUnavailable(e)) onWorkspaceUnavailableChange(true);
+    if (workspace) onWorkspaceUnavailableChange(true);
   };
 
   /** 코드를 보내고 코드 단계로 간다. resend 는 코드 단계의 「코드 다시 받기」. */
   const sendCode = (slackUserId: string, resend: boolean) => {
-    setError(null);
+    setFailure(null);
     requestCode.mutate(
       { workspaceId, slackUserId },
       {
@@ -92,7 +102,7 @@ export function SlackLinkPanel({ workspaceId, link, onWorkspaceUnavailableChange
     event.preventDefault();
     const normalized = idInput.trim().toUpperCase();
     if (!SLACK_USER_ID_PATTERN.test(normalized)) {
-      setError('올바른 Slack 회원 ID 형식이 아닙니다. (예: U0123456789)');
+      setFailure({ message: '올바른 Slack 회원 ID 형식이 아닙니다. (예: U0123456789)', workspace: false });
       return;
     }
     sendCode(normalized, false);
@@ -101,7 +111,7 @@ export function SlackLinkPanel({ workspaceId, link, onWorkspaceUnavailableChange
   const handleCodeSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (current.name !== 'code' || code.length !== CODE_LENGTH || pending) return;
-    setError(null);
+    setFailure(null);
     confirmCode.mutate(
       { workspaceId, slackUserId: current.slackUserId, code },
       {
@@ -118,7 +128,7 @@ export function SlackLinkPanel({ workspaceId, link, onWorkspaceUnavailableChange
   const changeId = (slackUserId: string) => {
     setIdInput(slackUserId);
     setCode('');
-    setError(null);
+    setFailure(null);
     setStep({ name: 'id', focus: true });
   };
 
@@ -151,7 +161,7 @@ export function SlackLinkPanel({ workspaceId, link, onWorkspaceUnavailableChange
             value={idInput}
             onChange={(e) => {
               setIdInput(e.target.value);
-              setError(null);
+              setFailure(null);
             }}
             className="h-8 text-xs max-w-[180px]"
             readOnly={requestCode.isPending}
@@ -173,7 +183,7 @@ export function SlackLinkPanel({ workspaceId, link, onWorkspaceUnavailableChange
             onChange={(e) => {
               // 숫자만 남긴다 — 붙여넣은 「482 913」도 받는다. maxLength 는 공백 포함 길이로 잘라서 쓰지 않는다.
               setCode(e.target.value.replace(/\D/g, '').slice(0, CODE_LENGTH));
-              setError(null);
+              setFailure(null);
             }}
             className="h-8 text-xs max-w-[120px]"
             readOnly={pending}

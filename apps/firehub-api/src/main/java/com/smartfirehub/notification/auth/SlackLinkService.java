@@ -97,6 +97,9 @@ public class SlackLinkService {
   private static final Set<String> TOKEN_REVOKED_ERRORS =
       Set.of("token_revoked", "account_inactive", "invalid_auth", "token_expired", "not_authed");
 
+  /** 사용자가 해제할 수 있는 연결 상태 — 이미 해제됐거나 만료된 행은 건드리지 않는다. */
+  private static final Set<String> DISCONNECTABLE_STATUSES = Set.of("ACTIVE", "UNVERIFIED");
+
   private static final SecureRandom RNG = new SecureRandom();
 
   private final SlackApiClient slack;
@@ -224,6 +227,29 @@ public class SlackLinkService {
     }
   }
 
+  /**
+   * 이 사용자의 Slack 연결을 모두 해제한다. 본인 확인 전(UNVERIFIED) 연결도 해제하고, 보내 둔 확인 코드도 지워 해제한 뒤 옛 코드로 다시 연결되지 않게
+   * 한다. 해제할 것이 없으면 아무 일도 하지 않는다.
+   */
+  public void disconnect(long userId) {
+    transaction.executeWithoutResult(
+        status -> {
+          // 코드 → 잠금 → 연결 순서는 tryConfirm 과 같다 — 다르면 동시에 도는 확인과 서로 기다려 교착한다.
+          codeRepo.deleteByUser(userId);
+          locks.xactLock(userLockKey(userId));
+          // 끊긴 옛 워크스페이스의 ACTIVE 와 새 워크스페이스의 확인 전 연결이 함께 있을 수 있다.
+          bindingRepo.findByUser(userId).stream()
+              .filter(b -> b.channelType() == ChannelType.SLACK)
+              .filter(b -> DISCONNECTABLE_STATUSES.contains(b.status()))
+              .forEach(b -> bindingRepo.revoke(userId, ChannelType.SLACK, b.workspaceId()));
+        });
+  }
+
+  /** 한 사용자의 Slack 연결을 바꾸는 일(확인·해제)을 차례로 세우는 잠금 이름. */
+  private static String userLockKey(long userId) {
+    return "slack-link:" + userId;
+  }
+
   /** 확인 한 번(트랜잭션 안). 거절이면 그 예외를 돌려주고, 연결을 저장했으면 null. */
   private CodedApiException tryConfirm(
       long userId, long workspaceId, String memberId, String code) {
@@ -241,7 +267,7 @@ public class SlackLinkService {
           : SlackLinkErrors.codeUnusable();
     }
     // 같은 사용자가 서로 다른 워크스페이스로 동시에 연동하면 상대의 커밋 전 행을 못 봐 둘 다 ACTIVE 로 남는다 — 차례로 저장한다(WD-2035).
-    locks.xactLock("slack-link:" + userId);
+    locks.xactLock(userLockKey(userId));
     codeRepo.delete(pending.id());
     bindingRepo.revokeOthersByExternalId(workspaceId, memberId, userId);
     bindingRepo.upsert(

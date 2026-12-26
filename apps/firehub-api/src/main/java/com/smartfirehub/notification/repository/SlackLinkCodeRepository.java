@@ -41,4 +41,7 @@ public interface SlackLinkCodeRepository {
 
   /** 코드를 지운다 — 지웠으면 true(이미 없으면 false 라 한 번만 쓰인다). */
   boolean delete(long id);
+
+  /** 이 사용자의 코드를 워크스페이스와 상관없이 모두 지우고 지운 행 수를 돌려준다 — Slack 연결을 해제할 때 쓴다. */
+  int deleteByUser(long userId);
 }

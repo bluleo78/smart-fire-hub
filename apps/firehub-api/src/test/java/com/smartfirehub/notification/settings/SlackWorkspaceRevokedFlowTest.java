@@ -120,17 +120,6 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
     channelHttpClient = mock(ChannelHttpClient.class);
     slackChannel =
         new SlackChannel(channelHttpClient, renderer, bindingRepo, workspaceRepo, encryption);
-    settings =
-        new ChannelSettingsService(
-            bindingRepo,
-            preferenceRepo,
-            userRepository,
-            new ChannelRegistry(List.of(slackChannel)),
-            workspaceRepo,
-            linkCodeRepo,
-            auditLogService,
-            memberEligibility);
-    ReflectionTestUtils.setField(settings, "brandName", "Smart Fire Hub");
 
     slackApiClient = mock(SlackApiClient.class);
     ObjectNode response = JsonMapper.builderWithJackson2Defaults().build().createObjectNode();
@@ -142,6 +131,18 @@ class SlackWorkspaceRevokedFlowTest extends IntegrationTestBase {
     when(slackApiClient.chatPostMessage(anyString(), anyString(), any(), anyString(), any()))
         .thenReturn(response);
     linkService = newLinkService(bindingRepo);
+    settings =
+        new ChannelSettingsService(
+            bindingRepo,
+            preferenceRepo,
+            userRepository,
+            new ChannelRegistry(List.of(slackChannel)),
+            workspaceRepo,
+            linkCodeRepo,
+            auditLogService,
+            memberEligibility,
+            linkService);
+    ReflectionTestUtils.setField(settings, "brandName", "Smart Fire Hub");
 
     routingResolver = new RoutingResolver(preferenceRepo, bindingRepo, workspaceRepo);
     settings.disconnectBinding(userD, ChannelType.SLACK);

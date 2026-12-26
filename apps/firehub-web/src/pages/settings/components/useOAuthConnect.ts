@@ -30,8 +30,9 @@ interface OAuthResultMessage {
  * - 버튼은 연결되면 사라지므로, 기다림이 남도록 카드(ChannelCard)가 이 훅을 쥔다.
  *
  * @param setting 이 카드의 채널 설정 — 누른 때의 값이 완료 판정의 「앞」 상태가 된다
+ * @param onConnected 연동이 완료된 것을 확인했을 때(결과 알림·서버 확인 모두) 부른다
  */
-export function useOAuthConnect(setting: ChannelSetting) {
+export function useOAuthConnect(setting: ChannelSetting, onConnected?: () => void) {
   const { channel, oauthStartUrl } = setting;
   const queryClient = useQueryClient();
   const [isPending, setIsPending] = useState(false);
@@ -101,6 +102,7 @@ export function useOAuthConnect(setting: ChannelSetting) {
       if (finished) return;
       if (completed) {
         finish();
+        onConnected?.();
         toast.success(`${channel} 연동이 완료되었습니다.`);
         return;
       }
@@ -140,6 +142,7 @@ export function useOAuthConnect(setting: ChannelSetting) {
         finish();
         void refreshSettings();
         if (event.data.result === 'connected') {
+          onConnected?.();
           toast.success(`${channel} 연동이 완료되었습니다.`);
         } else if (event.data.result === 'cancelled') {
           toast.info(`${channel} 연동이 취소되었습니다.`);

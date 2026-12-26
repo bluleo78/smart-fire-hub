@@ -138,6 +138,11 @@ class JooqSlackLinkCodeRepository implements SlackLinkCodeRepository {
     return dsl.deleteFrom(SLACK_LINK_CODE).where(SLACK_LINK_CODE.ID.eq(id)).execute() > 0;
   }
 
+  @Override
+  public int deleteByUser(long userId) {
+    return dsl.deleteFrom(SLACK_LINK_CODE).where(SLACK_LINK_CODE.USER_ID.eq(userId)).execute();
+  }
+
   /** 쓸 수 있는 코드의 조건 — 만료 전이고 시도 횟수가 남았다. */
   private static Condition usable(long userId, long workspaceId, Instant now) {
     return SLACK_LINK_CODE

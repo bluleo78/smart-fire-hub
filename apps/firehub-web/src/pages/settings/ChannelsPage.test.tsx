@@ -94,6 +94,20 @@ function prefPatch(respond?: () => Promise<Response> | Response) {
   return captureRequests('patch', PREF_PATH, respond ?? (() => new Response(null, { status: 204 })));
 }
 
+/** 가짜 팝업 — 버튼이 보낸 주소·opener 를 확인할 수 있게 그대로 돌려준다 */
+function stubPopup() {
+  const popup = { closed: false, opener: {}, location: { href: '' }, close: vi.fn() };
+  vi.spyOn(window, 'open').mockImplementation(() => popup as unknown as Window);
+  return popup;
+}
+
+/** 콜백 페이지가 보내는 것과 같은 결과 알림을 보낸다(같은 출처의 다른 BroadcastChannel 인스턴스) */
+function broadcastResult(channel: string, result: string) {
+  const bc = new BroadcastChannel(RESULT_CHANNEL);
+  bc.postMessage({ channel, result });
+  bc.close();
+}
+
 describe('채널 설정 — 카드 렌더링', () => {
   it('페이지 진입 시 4개 채널 카드가 표시된다', async () => {
     await openChannels();
@@ -803,6 +817,8 @@ describe('채널 설정 — Slack 회원 ID 연동 (#234·WD-2017)', () => {
 
     expect(slack().getByText('Slack 회원 ID 연동')).toBeInTheDocument();
     expect(slack().getByText(ID_HELP)).toBeInTheDocument();
+    // 해제할 연결이 없다 — 본인 확인 전 연결(needsVerification)일 때만 보인다
+    expect(slack().queryByRole('button', { name: '연결 해제' })).toBeNull();
     expect(idInput()).toHaveAttribute('placeholder', 'U0123456789');
     expect(button('확인 코드 받기')).toBeDisabled();
     expect(slack().queryByRole('button', { name: '연동하기' })).toBeNull();
@@ -996,7 +1012,6 @@ describe('채널 설정 — Slack 회원 ID 연동 (#234·WD-2017)', () => {
     expect(link.calls[0].body).toEqual({ workspaceId: 1, slackUserId: 'W0ABCDEF12' });
   });
 
-  /** 오류 코드가 실린 409 — errorResponse 는 코드를 싣지 않는다 */
   /** 워크스페이스 설치가 고장 난 409 — 요청·확인 모두 이 코드로 거절된다 */
   const UNAVAILABLE_MESSAGE = 'Slack 워크스페이스 연결에 문제가 있습니다. 관리자에게 문의하세요.';
   const unavailable = () => errorResponse(409, UNAVAILABLE_MESSAGE, 'SLACK_WORKSPACE_UNAVAILABLE');
@@ -1019,6 +1034,101 @@ describe('채널 설정 — Slack 회원 ID 연동 (#234·WD-2017)', () => {
     await user.click(button('확인 코드 받기'));
     expect(await slack().findByText(CODE_HELP)).toBeInTheDocument();
     expect(slack().queryByRole('button', { name: '재연결' })).toBeNull();
+  });
+
+  it('관리자 — 재연결을 마치면 「재연결」과 옛 오류가 사라지고, 적어 둔 ID 는 남는다', async () => {
+    const popup = stubPopup();
+    const { user } = await openChannels({
+      settings: INSTALLED_NO_BINDING,
+      permissions: ADMIN,
+      handlers: [
+        http.post(`${API}${LINK}`, unavailable),
+        http.get(`${API}/oauth/slack/auth-url`, () => HttpResponse.json({ url: 'https://slack.com/oauth' })),
+      ],
+    });
+    const reconnect = async () => {
+      popup.location.href = '';
+      await user.click(button('재연결'));
+      await waitFor(() => expect(popup.location.href).toBe('https://slack.com/oauth'));
+    };
+
+    await fill(user, idInput(), 'U0ABCDEF12');
+    await user.click(button('확인 코드 받기'));
+    expect(await slack().findByRole('alert')).toHaveTextContent(UNAVAILABLE_MESSAGE);
+
+    // 취소했으면 문제가 그대로라 버튼·오류도 그대로다
+    await reconnect();
+    broadcastResult('SLACK', 'cancelled');
+    await findToast('SLACK 연동이 취소되었습니다.');
+    expect(button('재연결')).toBeInTheDocument();
+    expect(slack().getByRole('alert')).toBeInTheDocument();
+
+    await reconnect();
+    broadcastResult('SLACK', 'connected');
+    await findToast('SLACK 연동이 완료되었습니다.');
+    await waitFor(() => expect(slack().queryByRole('button', { name: '재연결' })).toBeNull());
+    expect(slack().queryByRole('alert')).toBeNull();
+    expect(idInput()).toHaveValue('U0ABCDEF12');
+  });
+
+  it('열어 둔 채 다른 워크스페이스로 바뀌면 옛 회원 ID·코드 단계·「재연결」을 버린다', async () => {
+    let settings = INSTALLED_NO_BINDING;
+    const link = linkOk();
+    const { user, queryClient } = await openChannels({
+      settings: () => settings,
+      permissions: ADMIN,
+      handlers: [link.handler, http.post(`${API}${CONFIRM}`, unavailable)],
+    });
+    await fill(user, idInput(), 'U0ABCDEF12');
+    await user.click(button('확인 코드 받기'));
+    await slack().findByText(CODE_HELP);
+    await fill(user, codeInput(), '482913');
+    await user.click(button('확인'));
+    expect(await slack().findByRole('button', { name: '재연결' })).toBeInTheDocument();
+
+    settings = withChannel('SLACK', {
+      ...INSTALLED_NO_BINDING.find((s) => s.channel === 'SLACK'),
+      workspaceId: 2,
+    });
+    await queryClient.invalidateQueries();
+
+    expect(await slack().findByLabelText('Slack 회원 ID')).toHaveValue('');
+    expect(slack().queryByLabelText('확인 코드')).toBeNull();
+    expect(slack().queryByRole('button', { name: '재연결' })).toBeNull();
+  });
+
+  it('본인 확인 전 — 「연결 해제」를 누르면 DELETE 요청 뒤 「본인 확인 필요」 안내와 코드 단계가 사라진다', async () => {
+    let settings = withChannel('SLACK', {
+      ...INSTALLED_NO_BINDING.find((s) => s.channel === 'SLACK'),
+      slackLink: {
+        needsVerification: true,
+        slackUserId: 'U0ABCDEF12',
+        pendingCode: { slackUserId: 'U0ABCDEF12', expiresAt: '2030-01-01T00:00:00Z' },
+      },
+    });
+    // 서버는 해제한 Slack 연결을 REVOKED 로 두어 needsReauth 로 돌려주고, 보내 둔 코드도 지운다
+    const del = captureRequests('delete', '/channels/settings/SLACK', () => {
+      settings = withChannel('SLACK', {
+        ...INSTALLED_NO_BINDING.find((s) => s.channel === 'SLACK'),
+        needsReauth: true,
+      });
+      return new Response(null, { status: 204 });
+    });
+    const { user } = await openChannels({ settings: () => settings, handlers: [del.handler] });
+
+    expect(codeInput()).toBeInTheDocument();
+    await user.click(button('연결 해제'));
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(dialog.getByText('본인 확인 전인 Slack 연결을 해제하시겠습니까?', { exact: false })).toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: '연결 해제' }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(await slack().findByText('Slack 회원 ID 연동')).toBeInTheDocument();
+    // 코드 단계에 머물지 않고 빈 회원 ID 칸으로 돌아간다
+    expect(slack().queryByLabelText('확인 코드')).toBeNull();
+    expect(idInput()).toHaveValue('');
+    expect(slack().queryByText('Slack 본인 확인 필요')).toBeNull();
+    expect(slack().queryByRole('button', { name: '연결 해제' })).toBeNull();
   });
 
   it('관리자 — 확인이 워크스페이스 문제로 거절돼도 「재연결」이 보인다', async () => {
@@ -1144,13 +1254,6 @@ describe('채널 설정 — OAuth 팝업 결과 안내 (WD-405·#665)', () => {
   ] satisfies ChannelSetting[];
   const CONNECTED = DISCONNECTED.map((s) => ({ ...s, connected: true, enabled: true }));
 
-  /** 가짜 팝업 — 버튼이 보낸 주소·opener 를 확인할 수 있게 그대로 돌려준다 */
-  function stubPopup() {
-    const popup = { closed: false, opener: {}, location: { href: '' }, close: vi.fn() };
-    vi.spyOn(window, 'open').mockImplementation(() => popup as unknown as Window);
-    return popup;
-  }
-
   /** 「연동하기」를 눌러 (가짜) 팝업이 열린 상태까지 만든다 */
   async function startConnect(settings: SettingsRead) {
     const popup = stubPopup();
@@ -1161,13 +1264,6 @@ describe('채널 설정 — OAuth 팝업 결과 안내 (WD-405·#665)', () => {
     await view.user.click(screen.getByRole('button', { name: '연동하기' }));
     await waitFor(() => expect(popup.location.href).toBe(KAKAO_AUTHORIZE));
     return { ...view, popup };
-  }
-
-  /** 콜백 페이지가 보내는 것과 같은 결과 알림을 보낸다(같은 출처의 다른 BroadcastChannel 인스턴스) */
-  function broadcastResult(channel: string, result: string) {
-    const bc = new BroadcastChannel(RESULT_CHANNEL);
-    bc.postMessage({ channel, result });
-    bc.close();
   }
 
   it('동의를 취소하면 「취소」 안내가 뜨고, 팝업은 opener 를 끊은 채 제공자 주소로 간다', async () => {

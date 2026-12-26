@@ -129,6 +129,21 @@ abstract class SlackLinkCodeRepositoryContractTest extends TenantPairContractBas
   }
 
   @Test
+  @DisplayName("deleteByUser 는 그 사용자의 모든 워크스페이스 코드만 지운다")
+  void deleteByUser_removesAllWorkspacesOfThatUserOnly() {
+    Instant expires = now().plus(Duration.ofMinutes(10));
+    saveInA(code(user, "U1", "hash-1", expires));
+    saveInA(new SlackLinkCode(null, user, otherWs, "U1", null, "hash-2", expires, 0));
+    saveInA(code(otherUser, "U9", "hash-9", expires));
+
+    assertThat(inB(() -> repository().deleteByUser(user))).isZero();
+    assertThat(inA(() -> repository().deleteByUser(user))).isEqualTo(2);
+
+    assertThat(usableInA(user)).isEmpty();
+    assertThat(usableInA(otherUser)).isPresent();
+  }
+
+  @Test
   @DisplayName("보낸 기록은 요청한 사람과 받는 Slack ID 로 따로 세고, since 이전은 빠지며 최신순이다")
   void recentSends_countByRequesterAndRecipientSeparately() {
     Instant base = now().minus(Duration.ofMinutes(30));

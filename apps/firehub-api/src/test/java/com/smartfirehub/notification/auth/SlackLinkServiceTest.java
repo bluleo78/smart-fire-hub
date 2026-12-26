@@ -23,6 +23,7 @@ import com.smartfirehub.notification.repository.SlackLinkCode;
 import com.smartfirehub.notification.repository.SlackLinkCodeRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository;
 import com.smartfirehub.notification.repository.SlackWorkspaceRepository.SlackWorkspace;
+import com.smartfirehub.notification.repository.UserChannelBinding;
 import com.smartfirehub.notification.repository.UserChannelBindingRepository;
 import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.repository.UserRepository;
@@ -380,5 +381,32 @@ class SlackLinkServiceTest {
     assertCoded(SLACK_ID, HttpStatus.SERVICE_UNAVAILABLE, "SLACK_LINK_SEND_FAILED");
     verify(slack, never())
         .chatPostMessage(anyString(), anyString(), anyString(), anyString(), any());
+  }
+
+  /** 옛 워크스페이스의 연결과 본인 확인 전 연결을 함께 해제한다. 순서는 코드 확인과 같아야 교착하지 않는다. */
+  @Test
+  void disconnect_dropsCodesThenRevokesActiveAndUnverified() {
+    when(bindingRepo.findByUser(7L))
+        .thenReturn(
+            List.of(
+                binding(ChannelType.SLACK, 42L, "UNVERIFIED"),
+                binding(ChannelType.SLACK, 43L, "ACTIVE"),
+                binding(ChannelType.SLACK, 44L, "REVOKED"),
+                binding(ChannelType.KAKAO, null, "ACTIVE")));
+
+    service.disconnect(7L);
+
+    InOrder order = inOrder(codeRepo, locks, bindingRepo);
+    order.verify(codeRepo).deleteByUser(7L);
+    order.verify(locks).xactLock("slack-link:7");
+    order.verify(bindingRepo).findByUser(7L);
+    order.verify(bindingRepo).revoke(7L, ChannelType.SLACK, 42L);
+    order.verify(bindingRepo).revoke(7L, ChannelType.SLACK, 43L);
+    order.verifyNoMoreInteractions();
+  }
+
+  private static UserChannelBinding binding(ChannelType type, Long workspaceId, String status) {
+    return new UserChannelBinding(
+        1L, 7L, type, workspaceId, SLACK_ID, null, null, null, null, status, null, null, null);
   }
 }
