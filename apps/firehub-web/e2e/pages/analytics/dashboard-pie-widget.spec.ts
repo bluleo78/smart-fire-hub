@@ -1,6 +1,9 @@
+import type { Locator, Page } from '@playwright/test';
+
 import { createChart, createDashboard, createQueryResult, createWidget } from '../../factories/analytics.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { expectWrapped } from '../../fixtures/long-name-layout';
 
 /**
  * 대시보드 파이/도넛 위젯 — 라벨·범례 겹침 회귀 테스트 (#642)
@@ -12,54 +15,56 @@ import { expect, test } from '../../fixtures/auth.fixture';
  */
 
 /** 카테고리 12개짜리 파이 차트 쿼리 결과 — 이슈 본문의 "월별 매출 비중" 재현 */
-const PIE_COLUMNS = ['month', 'amount'];
+const PIE_COLUMNS: [string, string] = ['month', 'amount'];
 const PIE_ROWS = Array.from({ length: 12 }, (_, i) => ({
   month: `2025-${String(i + 1).padStart(2, '0')}`,
   amount: (i + 1) * 100,
 }));
 
-async function setupPieDashboardMocks(page: import('@playwright/test').Page, widgetHeight: number) {
-  const widget = createWidget({
-    id: 1,
-    chartId: 1,
-    chartName: '월별 매출 비중(파이)',
-    chartType: 'PIE',
-    width: 6,
-    height: widgetHeight,
-  });
-  const dashboard = createDashboard({ id: 1, widgets: [widget] });
+/** 파이·도넛 위젯 하나를 담은 대시보드 목 — 첫 컬럼이 항목, 둘째 컬럼이 값이다. */
+async function mockPieDashboard(
+  page: Page,
+  {
+    name,
+    columns,
+    rows,
+    size,
+    chartType = 'PIE',
+  }: {
+    name: string;
+    columns: [string, string];
+    rows: Record<string, unknown>[];
+    size: { width: number; height: number };
+    chartType?: 'PIE' | 'DONUT';
+  },
+) {
+  const widget = createWidget({ id: 1, chartId: 1, chartName: name, chartType, ...size });
   const chart = createChart({
     id: 1,
-    name: '월별 매출 비중(파이)',
-    chartType: 'PIE',
-    config: { xAxis: 'month', yAxis: ['amount'], showLegend: true },
+    name,
+    chartType,
+    config: { xAxis: columns[0], yAxis: [columns[1]], showLegend: true },
   });
-
-  await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', dashboard);
+  await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', createDashboard({ id: 1, widgets: [widget] }));
   // 위젯 표시 데이터는 단건 `/charts/{id}/data`(실제 ChartDataResponse 형태)로 온다(#778)
   await mockApi(page, 'GET', '/api/v1/analytics/charts/1/data', {
     chart,
-    queryResult: createQueryResult({
-      columns: PIE_COLUMNS,
-      rows: PIE_ROWS,
-      totalRows: PIE_ROWS.length,
-    }),
+    queryResult: createQueryResult({ columns, rows, totalRows: rows.length }),
   });
   await mockApi(page, 'GET', '/api/v1/analytics/charts/1', chart);
-  await mockApi(page, 'GET', '/api/v1/analytics/charts', {
-    content: [],
-    page: 0,
-    size: 20,
-    totalElements: 0,
-    totalPages: 0,
-  });
+  await mockApi(page, 'GET', '/api/v1/analytics/charts', { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 });
 }
 
 test.describe('대시보드 파이 위젯 — 라벨/범례 겹침 (#642)', { tag: '@layout' }, () => {
   test('카테고리 12개 파이 차트가 기본 크기(4행)에서 슬라이스 라벨을 생략하고 범례와 겹치지 않는다', async ({
     authenticatedPage: page,
   }) => {
-    await setupPieDashboardMocks(page, 4);
+    await mockPieDashboard(page, {
+      name: '월별 매출 비중(파이)',
+      columns: PIE_COLUMNS,
+      rows: PIE_ROWS,
+      size: { width: 6, height: 4 },
+    });
 
     await page.goto('/analytics/dashboards/1');
     await expect(page.getByText('월별 매출 비중(파이)', { exact: true })).toBeVisible();
@@ -101,22 +106,9 @@ test.describe('대시보드 파이 위젯 — 라벨/범례 겹침 (#642)', { ta
  * 카테고리 1000개 파이 대시보드 목 설정 — WD-307 시험과 WD-852 툴팁 시험이 같은 데이터를 쓴다.
  * 만든 행을 돌려줘 시험이 기대값을 같은 데이터로 계산하게 한다.
  */
-async function setupManyPieDashboard(page: import('@playwright/test').Page) {
+async function setupManyPieDashboard(page: Page) {
   const rows = Array.from({ length: 1000 }, (_, i) => ({ label: `항목 ${i + 1}`, v: ((i + 1) * 7) % 13 + 1 }));
-  const widget = createWidget({ id: 1, chartId: 1, chartName: '많은 항목 파이', chartType: 'PIE', width: 6, height: 4 });
-  const chart = createChart({
-    id: 1,
-    name: '많은 항목 파이',
-    chartType: 'PIE',
-    config: { xAxis: 'label', yAxis: ['v'], showLegend: true },
-  });
-  await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', createDashboard({ id: 1, widgets: [widget] }));
-  await mockApi(page, 'GET', '/api/v1/analytics/charts/1/data', {
-    chart,
-    queryResult: createQueryResult({ columns: ['label', 'v'], rows, totalRows: rows.length }),
-  });
-  await mockApi(page, 'GET', '/api/v1/analytics/charts/1', chart);
-  await mockApi(page, 'GET', '/api/v1/analytics/charts', { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 });
+  await mockPieDashboard(page, { name: '많은 항목 파이', columns: ['label', 'v'], rows, size: { width: 6, height: 4 } });
   return rows;
 }
 
@@ -203,5 +195,137 @@ test.describe('대시보드 파이 위젯 — 카테고리 1000개 (WD-307)', ()
     await expect(tooltip.locator('.recharts-tooltip-item-value')).toHaveText(String(smallSum));
     // 툴팁의 기타 개수는 범례의 회색 기타 항목 개수와 같다.
     await expect(page.locator('.recharts-legend-wrapper li').filter({ hasText: otherName })).toHaveCount(1);
+  });
+});
+
+/** 음수·결측 행이 섞인 파이 대시보드 목 설정 — 제외 안내 두 줄이 함께 뜬다(WD-2042). */
+async function setupExcludedPieDashboard(
+  page: Page,
+  size: { width: number; height: number },
+  chartType: 'PIE' | 'DONUT' = 'PIE',
+) {
+  const rows = [
+    { cat: '가', v: -5 },
+    { cat: '가', v: 10 },
+    { cat: null, v: null },
+    { cat: '다', v: 0 },
+  ];
+  await mockPieDashboard(page, { name: '제외 안내 파이', columns: ['cat', 'v'], rows, size, chartType });
+}
+
+/** 스크롤 칸이 끝까지 내려갔는지(1px 오차 허용). */
+const isScrolledToEnd = (box: Locator) =>
+  box.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1);
+
+/**
+ * WD-2042: 좁은 위젯에서 안내 문구가 한 줄로 잘려(말줄임표도 없이) 뒷부분을 읽을 수 없었다.
+ * 줄바꿈·아이콘 위치·파이와의 겹침(기하)만 본다 — 안내 문구 자체는 vitest.
+ */
+test.describe('대시보드 파이 위젯 — 좁은 폭 안내 (WD-2042)', { tag: '@layout' }, () => {
+  test('좁은 위젯에서 제외 안내가 줄바꿈되어 끝까지 보이고 파이와 겹치지 않는다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 800, height: 700 });
+    await setupExcludedPieDashboard(page, { width: 6, height: 4 });
+    await page.goto('/analytics/dashboards/1');
+
+    const negative = page.getByTestId('pie-negative-notice');
+    const missing = page.getByTestId('pie-missing-notice');
+    for (const notice of [negative, missing]) {
+      await expect(notice).toBeVisible();
+      await expectWrapped(notice);
+      // 두 줄 이상 — 폭이 실제로 좁다는 전제이자, 잘리지 않고 감겼다는 결과
+      expect((await notice.boundingBox())!.height).toBeGreaterThan(24);
+    }
+
+    // 격자 배치가 움직이는 중에 재도 어긋나지 않게 서로 견줄 상자는 한 번에 잰다
+    const measure = () =>
+      page.getByTestId('chart-figure').evaluate((figure) => {
+        const box = (selector: string) => figure.querySelector(selector)!.getBoundingClientRect();
+        const paragraph = box('[data-testid="pie-negative-notice"]');
+        const icon = box('[data-testid="pie-negative-notice"] svg');
+        return {
+          // 감긴 줄의 경고 아이콘은 줄어들지 않고 첫 줄(16px) 안에 있다
+          iconKeepsSize: Math.abs(icon.width - 14) <= 1,
+          iconOnFirstLine: icon.top >= paragraph.top - 1 && icon.bottom <= paragraph.top + 16 + 1,
+          // 그림 영역은 안내 아래에서 시작한다
+          drawingBelowNotice: box('[data-chart-drawing]').top >= box('[data-testid="pie-missing-notice"]').bottom - 1,
+        };
+      });
+    await expect.poll(measure).toEqual({ iconKeepsSize: true, iconOnFirstLine: true, drawingBelowNotice: true });
+  });
+
+  test('좁은 위젯에서 안내가 감겨 그림이 낮아져도 도넛 고리가 남는다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 800, height: 700 });
+    await setupExcludedPieDashboard(page, { width: 6, height: 4 }, 'DONUT');
+    await page.goto('/analytics/dashboards/1');
+
+    await expect(page.getByTestId('pie-negative-notice')).toBeVisible();
+    // 바깥 반지름이 안쪽보다 작아지면 recharts 가 조각을 하나도 그리지 않는다
+    await expect(page.locator('[data-chart-drawing] path.recharts-sector').first()).toBeVisible();
+  });
+
+  test('가장 작은 위젯에서도 안내가 그림을 밀어내지 않고 칸 안에서 스크롤된다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupExcludedPieDashboard(page, { width: 2, height: 2 });
+    await page.goto('/analytics/dashboards/1');
+
+    const notices = page.getByTestId('pie-notices');
+    await expect(notices).toBeVisible();
+    // 격자 배치가 움직이는 중에 재지 않게 값이 맞을 때까지 다시 잰다 — 안내 칸은 차트의 절반 이하이면서 넘친다
+    const measure = () =>
+      notices.evaluate((el) => {
+        const root = el.parentElement!;
+        const drawing = root.querySelector('[data-chart-drawing]')!;
+        const rootHeight = root.getBoundingClientRect().height;
+        return {
+          noticeRatioOk: el.getBoundingClientRect().height <= rootHeight * 0.5 + 1,
+          drawingRatioOk: drawing.getBoundingClientRect().height >= rootHeight * 0.5 - 1,
+          overflows: el.scrollHeight > el.clientHeight,
+        };
+      });
+    await expect.poll(measure).toEqual({ noticeRatioOk: true, drawingRatioOk: true, overflows: true });
+
+    // 넘친 안내는 마우스 휠로 끝까지 읽을 수 있다
+    await notices.hover();
+    await page.mouse.wheel(0, 500);
+    await expect.poll(() => isScrolledToEnd(notices)).toBe(true);
+
+    // 키보드로도 읽는다 — 안내 칸이 초점을 받고 End 로 끝까지 내려간다(Safari 는 스크롤 칸에 자동 초점이 없다)
+    await notices.evaluate((el) => el.scrollTo(0, 0));
+    await notices.focus();
+    await expect(notices).toBeFocused();
+    await page.keyboard.press('End');
+    await expect.poll(() => isScrolledToEnd(notices)).toBe(true);
+  });
+
+  test('표로 보기에서도 값 표가 절반 가까이 남고 안내는 스크롤해 끝까지 읽는다', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupExcludedPieDashboard(page, { width: 2, height: 2 });
+    await page.goto('/analytics/dashboards/1');
+
+    const toggle = page.getByRole('button', { name: '표로 보기' });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+
+    const notices = page.getByTestId('pie-notices');
+    await expect(notices).toBeVisible();
+    // 안내가 감겨 길어도 값 표는 카드의 절반이 남고, 안내 스크롤 칸은 표 영역 위에서 끝난다(카드 밖·버튼과 겹치지 않는다)
+    const measure = () =>
+      page.getByTestId('chart-figure').evaluate((figure) => {
+        const region = figure.querySelector('[role="region"]')!.getBoundingClientRect();
+        // 안내를 감싼 스크롤 칸 = figure 의 첫 자식 래퍼
+        const wrapper = figure.firstElementChild!.getBoundingClientRect();
+        const figureHeight = figure.getBoundingClientRect().height;
+        return {
+          tableRatioOk: region.height >= figureHeight * 0.5 - 1,
+          noticeAboveTable: wrapper.bottom <= region.top + 1,
+        };
+      });
+    await expect.poll(measure).toEqual({ tableRatioOk: true, noticeAboveTable: true });
+
+    // 안내는 마우스 휠로 끝까지 읽을 수 있다 — 표 모드에서는 바깥 래퍼가 스크롤한다
+    await notices.hover();
+    await page.mouse.wheel(0, 500);
+    const wrapper = page.getByTestId('chart-figure').locator(':scope > div').first();
+    await expect.poll(() => isScrolledToEnd(wrapper)).toBe(true);
   });
 });

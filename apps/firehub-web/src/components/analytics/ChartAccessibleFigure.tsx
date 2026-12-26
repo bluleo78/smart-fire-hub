@@ -86,7 +86,9 @@ export function ChartAccessibleFigure({
     >
       {/* 레이아웃용 래퍼(fillParent 높이 전달) — 숨김은 뷰 안 ChartDrawingArea 가 그림에만 건다(WD-832, 표 모드에서도 안내문은 보인다) */}
       {/* 표 모드에서는 그림이 빠져 래퍼는 안내문 높이만 차지하도록 뷰 루트의 높이(100%·고정값)를 풀고 줄어들지 않게 한다 */}
-      <div className={cn(showTable ? 'shrink-0 [&>*]:!h-auto' : fill) || undefined}>
+      {/* fillParent 표 모드는 뷰 루트가 auto 높이라 뷰 안의 %상한(파이 안내 max-h-1/2)이 풀린다 — 래퍼를 카드의 절반으로 묶고 넘치면 */}
+      {/* 여기서 스크롤해, 안내가 감겨 길어도 값 표가 카드의 절반은 남게 한다(WD-2042) */}
+      <div className={cn(showTable ? 'shrink-0 [&>*]:!h-auto' : fill, flexFill && 'max-h-1/2 overflow-y-auto') || undefined}>
         <ChartFigureContext.Provider value={contextValue}>{children}</ChartFigureContext.Provider>
       </div>
       {/* 화면에는 보이지 않고 스크린리더만 읽는 값 대체 표 — 그림이 있을 때만(안내만 있으면 표도 없다) */}

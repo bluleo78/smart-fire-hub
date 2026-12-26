@@ -9,6 +9,7 @@ import {
   Tooltip,
 } from 'recharts';
 
+import { FOCUS_RING_INSET } from '../../lib/focus-ring';
 import type { ChartConfig, ChartType } from '../../types/analytics';
 import {
   chartItemName,
@@ -220,6 +221,9 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
       120,
     ),
   );
+  // 도넛 구멍은 고리가 남게 바깥 반지름을 따라 줄인다 — 60 으로 고정하면 안내가 감겨 그림이 낮아질 때 바깥이 더 작아져
+  // recharts 가 조각을 하나도 그리지 않는다(WD-2042).
+  const innerRadius = isDonut ? Math.min(60, outerRadius * 0.6) : 0;
 
   // WD-838: 그릴 행도 뺀 음수도 없이 숫자 아닌 값만 있으면 값 컬럼 전체가 문자다 — 컬럼을 다시 고르라고 안내한다.
   // 의도적으로 퍼널·게이지와 다르다: 파이는 섞인 숫자 아닌 행을 빼고 그리므로(WD-835) 컬럼 전체가 숫자 아닐 때만 컬럼 안내를 낸다.
@@ -232,21 +236,27 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
     <div className="flex w-full flex-col" style={{ height: height ?? '100%' }}>
       {notices.length > 0 && (
         // 안내 줄은 흐름 안 행(WD-832) — 줄 사이·그림 위 간격은 mb-2 로 두고, 그림 영역(flex-1)이 남은 높이를 차지한다.
-        // 한 줄씩 자르고 포인터를 통과시킨다 — 좁은 위젯에서 여러 줄로 감겨 파이를 덮거나 조각 툴팁을 막지 않게.
+        // 좁은 위젯에서는 줄바꿈해 끝까지 읽게 한다(WD-2042) — 흐름 안 행이라 감겨도 파이를 덮지 않는다.
+        // 작은 위젯에서 감긴 안내가 그림 높이를 0 으로 만들지 않게 차트의 절반을 상한으로 두고 넘치면 칸 안에서 스크롤한다(WD-2042).
+        // 휠·스크롤막대를 쓰려면 포인터를 받아야 해서 pointer-events-none 을 두지 않는다.
         // 계속 보이는 정적 안내라 role=alert 를 붙이지 않는다(ChartRenderer 의 컬럼 안내와 같은 판단).
-        <div className="pointer-events-none shrink-0 text-xs text-muted-foreground">
-          {notices.map(({ testId, warn, text }) =>
-            warn ? (
-              <p key={testId} className="mb-2 flex items-center gap-1 truncate" data-testid={testId}>
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
-                {text}
-              </p>
-            ) : (
-              <p key={testId} className="mb-2 truncate" data-testid={testId}>
-                {text}
-              </p>
-            ),
-          )}
+        // 키보드 접근: 스크롤 칸은 Safari 등에서 자동으로 초점을 받지 않아 tabIndex=0 으로 Tab 에 닿게 하고 role="group"+이름을 둔다
+        // (ChartAccessibleFigure 의 표 영역과 같은 관례). 표 모드에서는 이 칸이 초점을 받아 바깥 래퍼를 스크롤한다.
+        // 링을 안쪽(ring-inset)에 그려 표 모드 래퍼의 overflow 에 잘리지 않게 한다.
+        <div
+          tabIndex={0}
+          role="group"
+          aria-label="차트 안내"
+          className={`max-h-1/2 shrink-0 overflow-y-auto text-xs text-muted-foreground ${FOCUS_RING_INSET}`}
+          data-testid="pie-notices"
+        >
+          {notices.map(({ testId, warn, text }) => (
+            <p key={testId} className="mb-2 flex items-start gap-1" data-testid={testId}>
+              {/* mt-px — 감긴 문단에서도 아이콘(14px)을 첫 줄(16px) 가운데에 맞춘다 */}
+              {warn && <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />}
+              <span className="min-w-0 wrap-break-word">{text}</span>
+            </p>
+          ))}
         </div>
       )}
       {nothingToDraw ? (
@@ -283,7 +293,7 @@ export function PieChartView({ chartType, config, data, height }: PieChartViewPr
                     nameKey="sliceName"
                     cx="50%"
                     cy="50%"
-                    innerRadius={isDonut ? 60 : 0}
+                    innerRadius={innerRadius}
                     outerRadius={outerRadius}
                     // 조각 사이 여백은 (항목 수-1)×각도만큼 360° 에서 빠진다 — 항목이 많으면 합이 360° 를 넘어 조각이 음수 각도로 겹쳐
                     // 그려지므로 많은 항목에서는 여백을 없앤다(WD-307).
