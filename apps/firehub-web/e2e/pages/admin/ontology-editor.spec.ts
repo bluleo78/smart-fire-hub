@@ -280,6 +280,136 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await expect(submit).toBeFocused();
   });
 
+  // 폼은 지연 값으로 뒤따라 그려지므로, 연 뒤 초점이 버튼에 남지 않고 첫 칸으로 가야 한다(WD-2051).
+  test('수정 모드에서 키보드로 「타입 추가」를 누르면 초점이 「타입 이름」 칸으로 간다 (WD-2051)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await expect(page.getByLabel('타입 이름')).toBeFocused();
+  });
+
+  test('키보드로 「관계 추가」를 누르면 초점이 「주어 타입」으로 간다 (WD-2051)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '관계 추가' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('relation-inspector-create')).toBeVisible();
+    await expect(page.getByLabel('주어 타입')).toBeFocused();
+    // 초점만 옮긴다 — 콤보박스 목록이 저절로 열리면 안 된다.
+    await waitTwoFrames(page);
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+  });
+
+  // 이미 열린 폼은 다시 그려지지 않으므로, 재클릭도 초점 요청이 처리되는지 따로 고정한다(WD-2051).
+  test('열린 폼에서 「타입 추가」를 다시 눌러도 「타입 이름」으로 가고 입력값이 남는다 (WD-2051)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await page.getByLabel('타입 이름').fill('Sensor');
+    await page.getByRole('button', { name: '타입 추가' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByLabel('타입 이름')).toBeFocused();
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Sensor');
+  });
+
+  // 클릭과 초점 이동을 한 작업에서 해야 지연 렌더 전에 사용자가 옮긴 상황이 된다(WD-2051).
+  test('폼이 그려지기 전에 검색 칸으로 옮긴 초점은 빼앗지 않는다 (WD-2051)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.evaluate(() => {
+      const add = document.querySelector<HTMLElement>('button[aria-label="타입 추가"]')!;
+      add.focus();
+      add.click();
+      document.querySelector<HTMLElement>('input[aria-label="타입 검색"]')!.focus();
+    });
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    await waitTwoFrames(page);
+    await expect(page.getByLabel('타입 검색')).toBeFocused();
+  });
+
+  // 초점을 받지 않는 클릭(.click())이라 초점은 버튼에 남는다 — 요청한 폼이 아니면 편집 칸으로 옮기지 않아야 한다(WD-2051).
+  test('폼을 열자마자 다른 타입을 고르면 초점을 편집 칸으로 옮기지 않는다 (WD-2051)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.evaluate(() => {
+      const add = document.querySelector<HTMLElement>('button[aria-label="타입 추가"]')!;
+      add.focus();
+      add.click();
+      document.querySelector<HTMLElement>('[data-testid="outline-entity-2"]')!.click();
+    });
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Building');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    await waitTwoFrames(page);
+    await expect(page.getByRole('button', { name: '타입 추가' })).toBeFocused();
+  });
+
+  // Enter 를 누르고 있으면 자동 반복이 방금 초점을 받은 칸으로 들어가, 채워 둔 폼이 저절로 제출됐다(WD-2051).
+  test('채운 폼에서 「타입 추가」를 Enter 로 누르고 있어도 타입이 저절로 만들어지지 않는다 (WD-2051)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    let created = 0;
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && req.url().includes('/entity-types')) created += 1;
+    });
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    const nameInput = page.getByLabel('타입 이름');
+    await nameInput.fill('Sensor');
+    await page.getByRole('button', { name: '타입 추가' }).focus();
+    await page.keyboard.down('Enter');
+    await expect(nameInput).toBeFocused();
+    // 떼지 않고 다시 누르면 브라우저가 자동 반복(repeat)으로 보낸다.
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await waitTwoFrames(page);
+    expect(created).toBe(0);
+    await expect(nameInput).toHaveValue('Sensor');
+
+    // 떼었다가 새로 누른 Enter 는 그대로 제출된다.
+    await page.keyboard.press('Enter');
+    await expect.poll(() => created).toBe(1);
+  });
+
+  test('「관계 추가」를 Enter 로 누르고 있어도 「주어 타입」 목록이 저절로 열리지 않는다 (WD-2051)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '관계 추가' }).focus();
+    await page.keyboard.down('Enter');
+    const subject = page.getByLabel('주어 타입');
+    await expect(subject).toBeFocused();
+    const before = await subject.innerText();
+    await page.keyboard.down('Enter');
+    await waitTwoFrames(page);
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await waitTwoFrames(page);
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+    expect(await subject.innerText()).toBe(before);
+  });
+
   // WD-1384: 취소하면 폼이 사라지며 초점이 갈 곳 없이 body 로 떨어진다 — 폼을 연 트리거로 돌아가야 한다.
   test('수정 모드에서 새 타입 폼을 취소하면 초점이 「타입 추가」 버튼으로 돌아간다 (WD-1384)', { tag: '@input' }, async ({
     authenticatedPage: page,

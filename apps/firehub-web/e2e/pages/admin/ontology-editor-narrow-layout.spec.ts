@@ -56,6 +56,17 @@ async function canvasWidth(page: Page) {
     });
 }
 
+/** 1024px 창에서 수정 모드를 켜고 접힌 목록을 펼친다 — 「타입 추가」가 보이는 좁은 본문의 시작 상태(WD-2051). */
+async function openNarrowOutline(page: Page): Promise<void> {
+  await setupAdminAuth(page);
+  await setupOntologyMocks(page);
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '수정 모드' }));
+  await page.getByRole('button', { name: '수정 모드' }).click();
+  await page.getByRole('button', { name: '목록 펼치기' }).click();
+  await expect(page.getByTestId('model-outline')).toBeVisible();
+}
+
 test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag: '@layout' }, () => {
   test('1024px 창의 빈 초안에서 「첫 타입 만들기」가 생성 폼을 실제로 열고, 저장하면 올바른 요청이 나간다', async ({
     authenticatedPage: page,
@@ -240,6 +251,60 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
     await expect(page.getByTestId('entity-inspector-create')).toBeHidden();
     await expect(page.getByRole('button', { name: '목록 펼치기' })).toBeFocused();
   });
+
+  // 좁은 본문은 폼을 열며 목록이 접혀 누른 버튼이 숨는다 — 그래도 첫 칸으로 가야 한다(WD-2051).
+  test('1024px 창에서 「타입 추가」로 폼을 열면 초점이 「타입 이름」으로 간다 (WD-2051)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openNarrowOutline(page);
+
+    await page.getByRole('button', { name: '타입 추가' }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('model-outline')).toBeHidden();
+    await expect(page.getByLabel('타입 이름')).toBeFocused();
+  });
+
+  // Safari 는 마우스로 누른 버튼에 초점을 주지 않아 body 에서 시작한다 — 접힌 목록이 그 초점을 막대로 옮겨도 첫 칸으로 가야 한다(WD-2051).
+  test('1024px 창에서 초점 없이 「타입 추가」를 눌러도 초점이 「타입 이름」으로 간다 (WD-2051)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await openNarrowOutline(page);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      document.querySelector<HTMLElement>('button[aria-label="타입 추가"]')!.click();
+    });
+
+    await expect(page.getByTestId('model-outline')).toBeHidden();
+    await expect(page.getByLabel('타입 이름')).toBeFocused();
+  });
+
+  // 600px 는 캔버스 자리를 편집 패널이 대신 차지해(본문 640px 미만) 누른 버튼까지 숨고 초점이 body 로 떨어진다(WD-2051).
+  for (const width of [1024, 600]) {
+    test(`${width}px 창의 빈 초안에서 키보드로 「첫 타입 만들기」를 누르면 초점이 「타입 이름」으로 간다 (WD-2051)`, { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await setupAdminAuth(page);
+      await setupOntologyMocks(page);
+      await mockApi(page, 'GET', '/api/v1/ontologies', [createDraftOntologySummary()]);
+      await mockApi(
+        page,
+        'GET',
+        '/api/v1/ontology/3',
+        createOntologySchema({ domain: '소방시설 점검', entities: [], relations: [] }),
+      );
+      await mockApi(page, 'GET', '/api/v1/ontology/3/mapping-usage', createMappingUsage());
+      await page.setViewportSize({ width, height: 800 });
+      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '첫 타입 만들기' }));
+
+      await page.getByRole('button', { name: '첫 타입 만들기' }).focus();
+      await page.keyboard.press('Enter');
+
+      await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+      await expect(page.getByLabel('타입 이름')).toBeFocused();
+    });
+  }
 
   test('1440px 창(넓은 본문)에서는 지금처럼 목록·캔버스·편집 패널 3칸이 함께 보인다', async ({
     authenticatedPage: page,
