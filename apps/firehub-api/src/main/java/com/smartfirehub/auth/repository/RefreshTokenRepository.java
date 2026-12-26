@@ -64,6 +64,22 @@ public interface RefreshTokenRepository {
    */
   Optional<LocalDateTime> findRevokedAt(String tokenHash);
 
+  /**
+   * 회전 기록을 옛 토큰 행에 적는다 (WD-2055) — 갱신 응답을 잃은 브라우저에게 같은 후속 토큰을 다시 줄 근거다.
+   *
+   * @param tokenHash 회전으로 폐기하는 옛 토큰의 해시
+   * @param replayKeyHash 재전송 키의 해시(원문은 남기지 않는다)
+   * @param successorIssuedAt 후속 토큰 발급 시각(UTC 벽시계)
+   */
+  void recordRotation(String tokenHash, String replayKeyHash, LocalDateTime successorIssuedAt);
+
+  /**
+   * 폐기된 토큰을 같은 재전송 키로 회전했을 때의 후속 토큰 발급 시각(UTC 벽시계)을 돌려준다 (WD-2055).
+   *
+   * @return 폐기됐고 적힌 키 해시가 {@code replayKeyHash} 와 같은 행일 때만. 비어 있으면 재전송하지 않는다.
+   */
+  Optional<LocalDateTime> findSuccessorIssuedAt(String tokenHash, String replayKeyHash);
+
   Optional<UUID> findFamilyIdByTokenHash(String tokenHash);
 
   /**

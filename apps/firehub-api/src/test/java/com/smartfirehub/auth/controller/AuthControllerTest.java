@@ -2,6 +2,7 @@ package com.smartfirehub.auth.controller;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -227,7 +228,7 @@ class AuthControllerTest extends WebMvcSliceTestBase {
   void refresh_withCookie_returnsOk() throws Exception {
     TokenResponse tokenResponse = new TokenResponse("new-access", "new-refresh", "Bearer", 1800);
 
-    when(authService.refresh(eq("some-refresh-token"))).thenReturn(tokenResponse);
+    when(authService.refresh(eq("some-refresh-token"), isNull())).thenReturn(tokenResponse);
     when(jwtProperties.refreshExpiration()).thenReturn(604800000L);
 
     mockMvc
@@ -236,6 +237,25 @@ class AuthControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.accessToken").value("new-access"))
         .andExpect(header().exists("Set-Cookie"));
+  }
+
+  /** 재전송 키 헤더(WD-2055)는 가공 없이 서비스로 넘어간다. */
+  @Test
+  void refresh_withReplayKeyHeader_passesItToService() throws Exception {
+    String replayKey = "k".repeat(64);
+    when(authService.refresh("some-refresh-token", replayKey))
+        .thenReturn(new TokenResponse("new-access", "new-refresh", "Bearer", 1800));
+    when(jwtProperties.refreshExpiration()).thenReturn(604800000L);
+
+    mockMvc
+        .perform(
+            post("/api/v1/auth/refresh")
+                .header("X-Refresh-Replay-Key", replayKey)
+                .cookie(new Cookie("refreshToken", "some-refresh-token")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.accessToken").value("new-access"));
+
+    verify(authService).refresh("some-refresh-token", replayKey);
   }
 
   @Test

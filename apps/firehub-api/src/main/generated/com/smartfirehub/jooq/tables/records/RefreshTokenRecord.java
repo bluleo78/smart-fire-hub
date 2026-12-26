@@ -149,6 +149,38 @@ public class RefreshTokenRecord extends UpdatableRecordImpl<RefreshTokenRecord> 
         return (LocalDateTime) get(8);
     }
 
+    /**
+     * Setter for <code>public.refresh_token.replay_key_hash</code>. 회전 때 받은 재전송
+     * 키의 SHA-256 hex. NULL 은 재전송하지 않는다.
+     */
+    public void setReplayKeyHash(String value) {
+        set(9, value);
+    }
+
+    /**
+     * Getter for <code>public.refresh_token.replay_key_hash</code>. 회전 때 받은 재전송
+     * 키의 SHA-256 hex. NULL 은 재전송하지 않는다.
+     */
+    public String getReplayKeyHash() {
+        return (String) get(9);
+    }
+
+    /**
+     * Setter for <code>public.refresh_token.successor_issued_at</code>. 회전으로 만든
+     * 후속 토큰의 발급 시각(UTC). 같은 후속 토큰을 다시 만드는 데 쓴다.
+     */
+    public void setSuccessorIssuedAt(LocalDateTime value) {
+        set(10, value);
+    }
+
+    /**
+     * Getter for <code>public.refresh_token.successor_issued_at</code>. 회전으로 만든
+     * 후속 토큰의 발급 시각(UTC). 같은 후속 토큰을 다시 만드는 데 쓴다.
+     */
+    public LocalDateTime getSuccessorIssuedAt() {
+        return (LocalDateTime) get(10);
+    }
+
     // -------------------------------------------------------------------------
     // Primary key information
     // -------------------------------------------------------------------------
@@ -172,7 +204,7 @@ public class RefreshTokenRecord extends UpdatableRecordImpl<RefreshTokenRecord> 
     /**
      * Create a detached, initialised RefreshTokenRecord
      */
-    public RefreshTokenRecord(Long id, Long userId, String tokenHash, LocalDateTime expiresAt, Boolean revoked, LocalDateTime createdAt, UUID familyId, String plane, LocalDateTime revokedAt) {
+    public RefreshTokenRecord(Long id, Long userId, String tokenHash, LocalDateTime expiresAt, Boolean revoked, LocalDateTime createdAt, UUID familyId, String plane, LocalDateTime revokedAt, String replayKeyHash, LocalDateTime successorIssuedAt) {
         super(RefreshToken.REFRESH_TOKEN);
 
         setId(id);
@@ -184,6 +216,8 @@ public class RefreshTokenRecord extends UpdatableRecordImpl<RefreshTokenRecord> 
         setFamilyId(familyId);
         setPlane(plane);
         setRevokedAt(revokedAt);
+        setReplayKeyHash(replayKeyHash);
+        setSuccessorIssuedAt(successorIssuedAt);
         resetTouchedOnNotNull();
     }
 }

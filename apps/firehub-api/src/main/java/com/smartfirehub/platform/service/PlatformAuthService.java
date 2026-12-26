@@ -199,7 +199,7 @@ public class PlatformAuthService {
 
     // 회전·재사용 탐지는 두 평면이 공유하는 정책이다(RefreshTokenRotation 주석 참고).
     UUID familyId =
-        refreshTokenRotation.revokeAndGetFamily(RefreshTokenHasher.hash(rawRefreshToken));
+        refreshTokenRotation.rotate(RefreshTokenHasher.hash(rawRefreshToken), null).familyId();
 
     Long userId = jwtTokenProvider.getUserIdFromToken(rawRefreshToken);
     UserResponse user =

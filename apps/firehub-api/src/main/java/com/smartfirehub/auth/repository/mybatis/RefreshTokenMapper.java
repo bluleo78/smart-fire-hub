@@ -30,6 +30,16 @@ public interface RefreshTokenMapper {
    */
   LocalDateTime selectRevokedAt(@Param("tokenHash") String tokenHash);
 
+  /** 옛 토큰 행에 회전 기록을 적는다(WD-2055). */
+  int updateRotation(
+      @Param("tokenHash") String tokenHash,
+      @Param("replayKeyHash") String replayKeyHash,
+      @Param("successorIssuedAt") LocalDateTime successorIssuedAt);
+
+  /** 폐기됐고 재전송 키 해시가 같은 행의 후속 토큰 발급 시각(WD-2055). 없으면 null. */
+  LocalDateTime selectSuccessorIssuedAt(
+      @Param("tokenHash") String tokenHash, @Param("replayKeyHash") String replayKeyHash);
+
   /** family_id 를 36자 문자열로 읽는다(PG uuid·Tibero VARCHAR2(36) 공통). 없으면 null. */
   String selectFamilyId(@Param("tokenHash") String tokenHash);
 

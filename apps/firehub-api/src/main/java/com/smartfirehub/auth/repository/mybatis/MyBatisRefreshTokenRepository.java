@@ -54,6 +54,18 @@ public class MyBatisRefreshTokenRepository implements RefreshTokenRepository {
   }
 
   @Override
+  public void recordRotation(
+      String tokenHash, String replayKeyHash, LocalDateTime successorIssuedAt) {
+    mapper.updateRotation(EmptyKeys.key(tokenHash), replayKeyHash, successorIssuedAt);
+  }
+
+  @Override
+  public Optional<LocalDateTime> findSuccessorIssuedAt(String tokenHash, String replayKeyHash) {
+    return Optional.ofNullable(
+        mapper.selectSuccessorIssuedAt(EmptyKeys.key(tokenHash), replayKeyHash));
+  }
+
+  @Override
   public Optional<UUID> findFamilyIdByTokenHash(String tokenHash) {
     return Optional.ofNullable(mapper.selectFamilyId(EmptyKeys.key(tokenHash)))
         .map(UUID::fromString);

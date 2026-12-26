@@ -749,6 +749,26 @@ describe('resetClientStateForTest 뒤에 끝난 갱신 (WD-1431)', () => {
   });
 });
 
+describe('postRefresh 재전송 키 (WD-2055)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  // 응답을 잃은 갱신을 다음 문서가 다시 보낼 때 서버가 같은 탭으로 알아보려면, 갱신마다 같은 키가 실려야 한다
+  it('갱신 요청마다 같은 재전송 키를 헤더에 싣는다', async () => {
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ data: { accessToken: 'new' } });
+
+    await postRefresh();
+    await postRefresh();
+
+    const keys = post.mock.calls.map((call) => (call[2]?.headers as Record<string, string> | undefined)?.['X-Refresh-Replay-Key']);
+    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(keys[1]).toBe(keys[0]);
+  });
+});
+
 /** 본문 읽기(text)를 추적할 수 있는 지정 상태 응답 */
 function fakeResponse(status: number) {
   const text = vi.fn(async () => '{}');

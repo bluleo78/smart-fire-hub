@@ -5,6 +5,7 @@ import { clearLoginNotice, SESSION_EXPIRED_NOTICE, setLoginNotice } from '../lib
 import { hasActiveLeaveGuard } from '../lib/unsaved-changes-guard-registry';
 import type { TokenResponse } from '../types/auth';
 import { withCrossTabRefreshLock } from './refresh-lock';
+import { refreshReplayHeaders } from './refresh-replay-key';
 import { publishTenantSession } from './tenant-session';
 
 let accessToken: string | null = null;
@@ -625,6 +626,8 @@ const ROTATION_POLL_MS = 50;
 async function postRefreshOnce(generation: number): Promise<{ data: TokenResponse }> {
   const response = await axios.post<TokenResponse>('/api/v1/auth/refresh', null, {
     withCredentials: true,
+    // 응답 전에 새로고침해 새 쿠키를 잃어도, 다음 문서가 같은 키를 보내면 서버가 같은 후속 토큰을 다시 준다(WD-2055)
+    headers: refreshReplayHeaders(),
   });
   // 응답을 기다리는 사이 E2E 이어 쓰기가 앱을 다시 띄웠으면(세대가 바뀜) 표식을 쓰지 않는다 — 다시 띄우기가 저장소를 새 테스트의
   // 시작 값으로 갈아 끼운 뒤라, 앞 테스트의 갱신이 새 테스트 저장소에 회전 표식을 남기게 된다(WD-1431 리뷰 4). 운영은 세대가 늘 같다.

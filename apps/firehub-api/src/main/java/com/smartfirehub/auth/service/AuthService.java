@@ -204,9 +204,22 @@ public class AuthService {
     return tokenResponse;
   }
 
-  // 재사용 탐지가 쓴 패밀리 폐기는 401 과 함께 커밋돼야 한다(WD-268, RefreshTokenRotation 호출자 계약).
+  /** 재전송 키 없이 갱신한다 — {@link #refresh(String, String)} 와 같고, 같은 토큰의 재제시는 재전송되지 않는다. */
+  // 프록시를 거치지 않는 자기 호출로 위임하므로, 트랜잭션 속성을 여기에도 똑같이 단다.
   @Transactional(noRollbackFor = RefreshTokenReusedException.class)
   public TokenResponse refresh(String rawRefreshToken) {
+    return refresh(rawRefreshToken, null);
+  }
+
+  /**
+   * 리프레시 토큰을 회전해 새 토큰 쌍을 발급한다.
+   *
+   * @param replayKey 브라우저의 재전송 키(WD-2055, 없으면 null). 갱신 응답을 잃고 옛 토큰을 곧바로 다시 보낸 같은 브라우저에게 같은 후속 토큰을
+   *     돌려주는 데 쓴다
+   */
+  // 재사용 탐지가 쓴 패밀리 폐기는 401 과 함께 커밋돼야 한다(WD-268, RefreshTokenRotation 호출자 계약).
+  @Transactional(noRollbackFor = RefreshTokenReusedException.class)
+  public TokenResponse refresh(String rawRefreshToken, String replayKey) {
     if (!jwtTokenProvider.validateRefreshToken(rawRefreshToken)) {
       // 만료되었거나 유효하지 않은 리프레시 토큰 — 한국어 메시지 반환
       throw new InvalidTokenException("유효하지 않거나 만료된 토큰입니다.");
@@ -220,7 +233,8 @@ public class AuthService {
     }
 
     // 회전·재사용 탐지는 두 평면이 공유하는 정책이다(RefreshTokenRotation 주석 참고).
-    UUID familyId = refreshTokenRotation.revokeAndGetFamily(hashToken(rawRefreshToken));
+    RefreshTokenRotation.Rotation rotation =
+        refreshTokenRotation.rotate(hashToken(rawRefreshToken), replayKey);
 
     Long userId = jwtTokenProvider.getUserIdFromToken(rawRefreshToken);
     UserResponse user =
@@ -248,11 +262,21 @@ public class AuthService {
 
     // 갱신은 기존 패밀리를 이어간다(재사용 탐지가 패밀리 단위로 이루어지므로).
     // pwc 는 방금 읽은 DB 값 — 비밀번호를 바꾼 뒤 refresh 하면 표식이 꺼진 토큰이 나온다(WD-2).
-    return issueTokenPair(
+    String refreshToken =
+        jwtTokenProvider.generateRefreshToken(
+            user.id(), activeTenantId, rotation.successorJti(), rotation.successorIssuedAt());
+    if (rotation.replay()) {
+      // 재전송(WD-2055): 이미 저장된 후속 토큰을 다시 주는 것이라 새 행을 만들지 않는다 — 살아 있는 가지는 하나다.
+      refreshTokenRotation.requireLiveSuccessor(hashToken(refreshToken));
+    } else {
+      storeRefreshToken(user.id(), refreshToken, rotation.familyId());
+    }
+
+    return tokenResponse(
         user.id(),
         user.username(),
         activeTenantId,
-        familyId,
+        refreshToken,
         memberships,
         user.mustChangePassword(),
         // 세션 중 정지돼 강등된 경우에도 선택 화면이 사유를 보여줄 수 있게 함께 싣는다(WD-281).
@@ -410,9 +434,9 @@ public class AuthService {
   /**
    * 액세스/리프레시 토큰을 발급하고 리프레시 토큰을 저장한 뒤 응답을 만든다.
    *
-   * <p>login/refresh/selectTenant 는 tenantId 산출 방식, familyId 를 새로 시작할지 재사용할지, memberships 를 실제 목록으로
-   * 채울지 비워둘지만 다르고 그 이후 처리(토큰 발급·저장·응답 조립)는 동일하므로 이 부분만 공유한다. unavailableWorkspaces(WD-281)도
-   * memberships 와 같은 규칙으로 채우거나 비운다.
+   * <p>login/selectTenant/비밀번호 변경 뒤 세션은 tenantId 산출 방식, memberships 를 실제 목록으로 채울지 비워둘지만 다르고 그 이후
+   * 처리(토큰 발급·저장·응답 조립)는 동일하므로 이 부분만 공유한다. unavailableWorkspaces(WD-281)도 memberships 와 같은 규칙으로 채우거나
+   * 비운다. refresh 는 후속 토큰을 결정적으로 만들어야 해서(WD-2055) 응답 조립({@link #tokenResponse})만 같이 쓴다.
    */
   private TokenResponse issueTokenPair(
       Long userId,
@@ -422,12 +446,31 @@ public class AuthService {
       List<MembershipResponse> memberships,
       boolean mustChangePassword,
       List<UnavailableWorkspace> unavailableWorkspaces) {
-    String accessToken =
-        jwtTokenProvider.generateAccessToken(userId, username, tenantId, mustChangePassword);
     String refreshToken = jwtTokenProvider.generateRefreshToken(userId, tenantId);
 
     storeRefreshToken(userId, refreshToken, familyId);
 
+    return tokenResponse(
+        userId,
+        username,
+        tenantId,
+        refreshToken,
+        memberships,
+        mustChangePassword,
+        unavailableWorkspaces);
+  }
+
+  /** 액세스 토큰을 발급해 주어진 리프레시 토큰과 함께 응답을 만든다(저장은 호출자 몫). */
+  private TokenResponse tokenResponse(
+      Long userId,
+      String username,
+      Long tenantId,
+      String refreshToken,
+      List<MembershipResponse> memberships,
+      boolean mustChangePassword,
+      List<UnavailableWorkspace> unavailableWorkspaces) {
+    String accessToken =
+        jwtTokenProvider.generateAccessToken(userId, username, tenantId, mustChangePassword);
     return new TokenResponse(
         accessToken,
         refreshToken,
