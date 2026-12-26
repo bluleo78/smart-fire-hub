@@ -666,6 +666,18 @@ public class DatasetService {
 
   @Transactional(readOnly = true)
   public DatasetDetailResponse getDatasetById(Long id, Long currentUserId) {
+    // 수정 시각은 이름·설명보다 먼저 읽는다(WD-2109). 편집 화면·AI 도구가 이 값을 편집 기준(expectedUpdatedAt)으로 되돌려 보내는데,
+    // 나중에 읽으면 그 사이 남이 바꾼 새 시각이 옛 이름·설명에 붙어 충돌 확인을 통과하고 남의 변경을 되돌린다.
+    // 먼저 읽으면 겹쳤을 때 저장이 거절될 뿐 값은 잃지 않는다.
+    var updatedAt = datasetRepository.findUpdatedAtById(id).orElse(null);
+    // 수정한 사람도 이어서 읽는다 — 행 수를 센 뒤에 읽으면 그 사이 저장한 사람이 옛 수정 시각과 짝지어 보인다.
+    String updatedByUsername =
+        datasetRepository
+            .findUpdatedByById(id)
+            .flatMap(userRepository::findById)
+            .map(user -> user.name())
+            .orElse(null);
+
     DatasetResponse dataset =
         datasetRepository
             .findById(id, currentUserId)
@@ -685,15 +697,6 @@ public class DatasetService {
             .flatMap(userRepository::findById)
             .map(user -> user.name())
             .orElse("unknown");
-
-    var updatedAt = datasetRepository.findUpdatedAtById(id).orElse(null);
-
-    String updatedByUsername =
-        datasetRepository
-            .findUpdatedByById(id)
-            .flatMap(userRepository::findById)
-            .map(user -> user.name())
-            .orElse(null);
 
     List<DatasetDetailResponse.LinkedPipelineInfo> linkedPipelines =
         datasetReferenceRepository.findLinkedPipelines(id);
@@ -775,7 +778,8 @@ public class DatasetService {
    *
    * <p>편집 충돌 보호(WD-575): 요청에 편집 기준 버전({@code expectedUpdatedAt})이 있으면 행 잠금을 잡고 읽은 지금 수정 시각과 비교해 다르면
    * 409 EDIT_CONFLICT 로 거부한다. 예전에는 옛 화면에서 설명만 바꿔 저장해도 옛 이름이 다시 써져 다른 사용자의 이름 변경이 조용히 사라졌다. 기준이 없으면
-   * 예전처럼 비교 없이 저장한다(AI 도구 등 기존 호출부, 「내 변경으로 덮어쓰기」).
+   * 예전처럼 비교 없이 저장한다(세 칸을 모두 보내는 AI 도구 호출 등 기준을 보내지 않는 호출부, 「내 변경으로 덮어쓰기」). AI 도구도 일부 칸만 바꿀 때는 나머지
+   * 칸을 지금 값으로 채우며 읽은 기준을 보낸다(WD-2109).
    */
   @Transactional
   public void updateDataset(Long id, UpdateDatasetRequest request, Long userId) {

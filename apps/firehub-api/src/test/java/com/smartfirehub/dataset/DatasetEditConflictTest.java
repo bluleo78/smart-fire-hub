@@ -1,6 +1,8 @@
 package com.smartfirehub.dataset;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -148,7 +151,44 @@ class DatasetEditConflictTest extends IntegrationTestBase {
     assertThat(after.get("description").asText()).isEqualTo("처음 설명");
   }
 
-  /** 기준 버전 없이 보내면(AI 도구 등 기존 호출부, 「내 변경으로 덮어쓰기」) 예전처럼 비교하지 않고 저장된다. */
+  /**
+   * 상세를 읽는 도중 남이 이름을 바꾸면, 그 상세의 (옛 이름 + updatedAt)으로 저장해도 409 로 거부된다(WD-2109). 수정 시각을 이름보다 나중에 읽으면
+   * 옛 이름에 새 시각이 붙어 저장이 통과하고 남의 이름이 되돌려졌다.
+   */
+  @Test
+  void renameWhileReadingDetail_thenSaveFromThatDetail_rejected409() throws Exception {
+    String renamed = "wd2109 읽는 도중 바뀐 이름 " + System.nanoTime();
+    AtomicBoolean interleaved = new AtomicBoolean();
+    // 행 수를 세는 때는 이름·설명을 읽은 뒤다 — 그 순간에 남의 저장을 끼워 넣는다
+    doAnswer(
+            call -> {
+              if (interleaved.compareAndSet(false, true)) {
+                // 상세 조회의 트랜잭션과 섞이지 않게 다른 스레드에서 저장하고 커밋까지 기다린다
+                CompletableFuture.runAsync(
+                        () ->
+                            inTenantFixture(
+                                () ->
+                                    datasetService.updateDataset(
+                                        datasetId,
+                                        new UpdateDatasetRequest(renamed, "처음 설명", null),
+                                        editor)))
+                    .get(30, TimeUnit.SECONDS);
+              }
+              return call.callRealMethod();
+            })
+        .when(dataTableRowServiceSpy)
+        .countRows(anyString());
+
+    JsonNode opened = detail();
+    assertThat(interleaved).as("상세를 읽는 도중에 이름 변경이 끼어들었다").isTrue();
+    assertThat(opened.get("name").asText()).as("상세는 바뀌기 전 이름을 읽었다").isNotEqualTo(renamed);
+
+    MvcResult res = save(opened.get("name").asText(), "새 설명", opened.get("updatedAt").asText());
+    assertThat(res.getResponse().getStatus()).as(body(res)).isEqualTo(409);
+    assertThat(detail().get("name").asText()).as("남의 이름 변경이 남는다").isEqualTo(renamed);
+  }
+
+  /** 기준 버전 없이 보내면(세 칸을 모두 보내는 AI 도구 등, 「내 변경으로 덮어쓰기」) 예전처럼 비교하지 않고 저장된다. */
   @Test
   void saveWithoutVersion_skipsCheck_andOverwrites() throws Exception {
     JsonNode opened = detail();
