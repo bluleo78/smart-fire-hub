@@ -193,6 +193,20 @@ class ApiImportServiceTest extends IntegrationTestBase {
     assertThat(pipeline.name()).doesNotContain("API Import Dataset");
   }
 
+  /** WD-2072: 보이는 글자가 없는 파이프라인 이름은 이름을 주지 않은 것과 같이 기본 이름을 쓴다. */
+  @Test
+  void createApiImport_invisibleName_usesDefaultName() {
+    Map<String, Object> apiConfig = Map.of("url", "https://api.example.com/data", "method", "GET");
+    ApiImportRequest request =
+        new ApiImportRequest("\u200b", null, apiConfig, null, "APPEND", false, null);
+
+    ApiImportResponse response =
+        apiImportService.createApiImport(testDatasetId, request, testUserId);
+
+    PipelineDetailResponse pipeline = pipelineService.getPipelineById(response.pipelineId());
+    assertThat(pipeline.name()).isEqualTo("API Import #" + testDatasetId);
+  }
+
   /** 기본 트리거 이름에도 데이터셋 이름이 없다(WD-31④ — 파이프라인·트리거 목록에서 숨김 데이터셋 이름 노출). */
   @Test
   void createApiImport_withScheduleAndNoNames_triggerNameHasNoDatasetName() {

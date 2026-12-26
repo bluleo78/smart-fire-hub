@@ -25,6 +25,8 @@ import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -537,6 +539,57 @@ class PipelineControllerTest extends WebMvcSliceTestBase {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(ok)))
         .andExpect(status().isOk());
+  }
+
+  /** WD-2072: 만들기 — 보이는 글자가 없는 이름(폭 없는 문자·NBSP·한글 채움 문자)은 빈 이름과 같은 문구로 400, 서비스는 부르지 않는다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"\u200b", "\u200b\u200b", "\u00a0", "\u3164"})
+  void createPipeline_invisibleName_returns400(String name) throws Exception {
+    mockMvc
+        .perform(
+            post("/api/v1/pipelines")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new CreatePipelineRequest(name, "d", List.of()))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("필수 입력값입니다."));
+    verify(pipelineService, never()).createPipeline(any(), anyLong());
+  }
+
+  /** WD-2072: 수정 — 만들기와 같은 판정·문구로 거절한다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"\u200b", "\u200b\u200b", "\u00a0", "\u3164"})
+  void updatePipeline_invisibleName_returns400(String name) throws Exception {
+    mockMvc
+        .perform(
+            put("/api/v1/pipelines/1")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new UpdatePipelineRequest(name, "d", true, List.of()))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("필수 입력값입니다."));
+    verify(pipelineService, never()).updatePipeline(anyLong(), any(), anyLong());
+  }
+
+  /** WD-2072: 글자와 섞인 폭 없는 문자는 그대로 통과한다. */
+  @Test
+  void createPipeline_nameWithTextAndZeroWidth_created() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/v1/pipelines")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new CreatePipelineRequest("집계\u200b", "d", List.of()))))
+        .andExpect(status().isCreated());
+    // 검증만 하고 값은 바꾸지 않는다 — 서비스가 입력 그대로를 받는다
+    verify(pipelineService)
+        .createPipeline(argThat(r -> "집계\u200b".equals(r.name())), anyLong());
   }
 
   /** WD-520: 수정 — 2,001자는 400, 2,000자와 빈 설명(null)은 200. */

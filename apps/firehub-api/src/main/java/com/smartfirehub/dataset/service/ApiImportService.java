@@ -6,6 +6,7 @@ import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.global.security.PermissionChecker;
 import com.smartfirehub.global.security.PermissionInterceptor;
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.dto.CreateTriggerRequest;
 import com.smartfirehub.pipeline.dto.PipelineDetailResponse;
@@ -55,8 +56,9 @@ public class ApiImportService {
     // 2. 파이프라인 이름 — 기본값에 데이터셋 이름을 넣지 않는다(WD-31④): 파이프라인·트리거 목록은 데이터셋 등급 판정 대상이
     // 아니라서, 이름에 넣으면 그 데이터셋을 볼 수 없는 사용자에게 이름이 새어 나간다. 사용자가 입력한 이름은 그대로 쓴다.
     // 기본 트리거 이름(아래 5.)은 이 이름 + " Schedule" 이라 함께 데이터셋 이름이 빠진다.
+    // WD-2072: 보이는 글자가 없는 이름은 주지 않은 것으로 보고 기본 이름을 쓴다(파이프라인 이름 검증과 같은 규칙).
     String pipelineName =
-        (request.pipelineName() != null && !request.pipelineName().isBlank())
+        TextRules.hasText(request.pipelineName())
             ? request.pipelineName()
             : "API Import #" + datasetId;
 

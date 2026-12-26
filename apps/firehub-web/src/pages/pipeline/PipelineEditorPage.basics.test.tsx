@@ -500,6 +500,21 @@ describe('편집기 — 이름 안내·필수 표시 (WD-812·WD-1090)', () => {
     expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
   });
 
+  it('폭 없는 문자만 넣으면 공백만일 때처럼 안내가 보이고 저장이 꺼진다 (WD-2072)', async () => {
+    const { user, nameInput } = await openNew();
+    await fill(user, nameInput, '\u200b\u200b');
+    expect(screen.getByText(HINT)).toBeInTheDocument();
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('글자에 섞인 폭 없는 문자는 이름으로 받는다 (WD-2072)', async () => {
+    const { user, nameInput } = await openNew();
+    await fill(user, nameInput, '집계\u200b');
+    expect(screen.queryByText(HINT)).toBeNull();
+    expect(saveButton()).toBeEnabled();
+  });
+
   it('새 파이프라인: 이름 칸 옆 필수 표시(*)는 늘 보이고 칸은 aria-required 다', async () => {
     const { user, nameInput } = await openNew();
     const marker = screen.getByTestId('pipeline-name-required');

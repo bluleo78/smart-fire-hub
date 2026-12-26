@@ -26,3 +26,16 @@ describe('파이프라인 이름 길이 메시지 (WD-360)', () => {
     expect(create.error?.issues.map((i) => i.message)).toContain('파이프라인 이름은 100자 이하여야 합니다');
   });
 });
+
+/** 보이는 글자가 없는 이름은 서버가 거절하므로 네 스키마 모두 빈 이름과 같은 문구로 막는다 (WD-2072). */
+describe('보이는 글자가 없는 이름 (WD-2072)', () => {
+  const step = { name: 's', scriptType: 'SQL' as const, scriptContent: 'select 1', outputDatasetId: null };
+  const messages = (r: { error?: { issues: { message: string }[] } }) => r.error?.issues.map((i) => i.message);
+
+  it.each(['', '\u200b', '\u00a0'])('%j 는 파이프라인·스텝 이름으로 받지 않는다', (name) => {
+    for (const schema of [createPipelineSchema, editorPipelineSchema]) {
+      expect(messages(schema.safeParse({ name, steps: [step] }))).toEqual(['파이프라인 이름을 입력하세요']);
+      expect(messages(schema.safeParse({ name: 'p', steps: [{ ...step, name }] }))).toEqual(['스텝 이름을 입력하세요']);
+    }
+  });
+});
