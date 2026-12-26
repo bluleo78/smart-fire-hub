@@ -19,7 +19,7 @@ import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
 import { isNonNumericValue } from '../numeric-columns';
 import { NonNumericValueNotice } from '../recharts/NonNumericValueNotice';
-import { HEATMAP_NOTICE_HEIGHT, heatmapAxes, layoutHeatmapLabels } from './heatmap-labels';
+import { HEATMAP_NOTICE_HEIGHT, heatmapAxes, heatmapRowMargin, layoutHeatmapLabels, MIN_ROW_MARGIN } from './heatmap-labels';
 
 // 축 이름·칸 값의 글자 크기(px) — 테마와 폭 재기가 같은 값을 써야 솎는 계산이 그림과 맞는다(WD-2057)
 const TICK_FONT_SIZE = 10;
@@ -49,8 +49,12 @@ function useNivoTheme() {
   }), []);
 }
 
-// 히트맵 여백 — HeatMap margin 과 낮은 위젯 가드가 같은 값을 쓴다(WD-845)
-const MARGIN = { top: 40, right: 60, bottom: 40, left: 80 };
+// 히트맵 여백 — HeatMap margin 과 낮은 위젯 가드가 같은 값을 쓴다(WD-845). left 는 최소값이고 행 이름에 맞춰 넓어진다(WD-2057)
+const MARGIN = { top: 40, right: 60, bottom: 40, left: MIN_ROW_MARGIN };
+
+// 축 눈금 선의 길이와 눈금·이름 사이 간격
+const AXIS_TICK = { tickSize: 5, tickPadding: 5 };
+const AXIS_GAP = AXIS_TICK.tickSize + AXIS_TICK.tickPadding;
 
 // 겹친 값 안내의 「~로」 — 합계만 받침이 없어 「로」, 나머지는 받침 뒤라 「으로」(WD-2022)
 const AGGREGATION_PHRASES: Record<Exclude<HeatmapAggregation, 'count'>, string> = {
@@ -99,11 +103,11 @@ export function HeatmapChartView({
   const measureName = useMemo(() => createTextMeasurer(TICK_FONT_SIZE), []);
   const measureValue = useMemo(() => createTextMeasurer(VALUE_FONT_SIZE), []);
   const axes = useMemo(() => heatmapAxes(nivoData), [nivoData]);
-  // 칸이 아주 많을 수 있어 Math.max 펼치기(스택 초과) 대신 reduce 로 구한다
-  const widestColName = useMemo(
-    () => axes.colKeys.reduce((max, key) => Math.max(max, measureName(grid?.names.get(key) ?? '')), 0),
-    [axes, grid, measureName],
-  );
+  // 이름·칸이 아주 많을 수 있어 Math.max 펼치기(스택 초과) 대신 reduce 로 구한다
+  const { widestRowName, widestColName } = useMemo(() => {
+    const widest = (keys: string[]) => keys.reduce((max, key) => Math.max(max, measureName(grid?.names.get(key) ?? '')), 0);
+    return { widestRowName: widest(axes.rowKeys), widestColName: widest(axes.colKeys) };
+  }, [axes, grid, measureName]);
   const widestValue = useMemo(
     () =>
       nivoData.reduce(
@@ -159,10 +163,12 @@ export function HeatmapChartView({
 
   // 잰 크기에 맞춰 보일 이름·값을 정해 그린다 — 여백을 뺀 격자가 양수일 때만 부른다(0 이면 NaN, WD-2057)
   const renderGrid = (width: number, h: number) => {
+    const margin = { ...MARGIN, left: heatmapRowMargin(width, widestRowName, AXIS_GAP) };
     const layout = layoutHeatmapLabels({
       ...axes,
-      plotWidth: width - MARGIN.left - MARGIN.right,
-      plotHeight: h - MARGIN.top - MARGIN.bottom,
+      noticeWidth: width,
+      plotWidth: width - margin.left - margin.right,
+      plotHeight: h - margin.top - margin.bottom,
       widestColName,
       widestValue,
     });
@@ -185,16 +191,19 @@ export function HeatmapChartView({
           height={h - (layout.notice ? HEATMAP_NOTICE_HEIGHT : 0)}
           data={nivoData}
           theme={theme}
-          margin={MARGIN}
+          margin={margin}
           colors={{ type: 'sequential', scheme: 'blues' }}
           // nivo 의 빈 칸 기본색은 검정(#000000)이라 투명하게 둔다(WD-2021)
           emptyColor="transparent"
           axisTop={null}
-          // 겹치지 않을 만큼만 이름을 보이고, 긴 열 이름은 제 간격에 맞춰 줄인다. 칸은 모두 그린다(WD-2057)
-          axisLeft={{ tickSize: 5, tickPadding: 5, format: nameOf, tickValues: layout.rowTicks }}
+          // 겹치지 않을 만큼만 이름을 보이고, 긴 이름은 행은 왼쪽 여백, 열은 제 간격에 맞춰 줄인다. 칸은 모두 그린다(WD-2057)
+          axisLeft={{
+            ...AXIS_TICK,
+            format: (key) => ellipsize(nameOf(key), margin.left - AXIS_GAP, measureName),
+            tickValues: layout.rowTicks,
+          }}
           axisBottom={{
-            tickSize: 5,
-            tickPadding: 5,
+            ...AXIS_TICK,
             format: (key) => ellipsize(nameOf(key), layout.colNameMaxWidth, measureName),
             tickValues: layout.colTicks,
           }}

@@ -126,17 +126,22 @@ test.describe('히트맵 — 행·열이 많으면 이름·값을 솎는다 (WD-
     });
   }
 
-  test('좁은 위젯에서도 안내 문구가 잘리지 않는다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
-    // 폭 3칸 위젯의 차트는 AI 챗 패널의 차트(약 245px)와 비슷하게 좁다
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const body = await openDashboard(page, CASES[0].result, { width: 3, height: 4 });
-    const notice = body.getByTestId('heatmap-dense-notice');
-    await expect(notice).toHaveText('칸이 작아 이름 일부와 값을 숨겼습니다.');
-    await expect(async () => {
-      expect((await boxOf(notice)).width).toBeLessThan(300);
-      await expectWrapped(notice);
-    }).toPass();
-  });
+  // 폭 3칸 위젯의 차트는 AI 챗 패널의 차트(약 245px)와 비슷하게 좁고, 2칸(약 153px)은 그림이 그려지는 가장 좁은 폭에 가깝다
+  for (const { width, text, max } of [
+    { width: 3, text: '칸이 작아 이름 일부와 값을 숨겼습니다.', max: 300 },
+    { width: 2, text: '이름 일부·값 숨김', max: 200 },
+  ]) {
+    test(`폭 ${width}칸 위젯에서도 안내 문구가 잘리지 않는다`, { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const body = await openDashboard(page, CASES[0].result, { width, height: 4 });
+      const notice = body.getByTestId('heatmap-dense-notice');
+      await expect(notice).toHaveText(text);
+      await expect(async () => {
+        expect((await boxOf(notice)).width).toBeLessThan(max);
+        await expectWrapped(notice);
+      }).toPass();
+    });
+  }
 
   test('낮은 위젯에서는 안내를 빼고 그림을 살린다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     const body = await openDashboard(page, CASES[0].result, { width: 6, height: 2 });
@@ -185,5 +190,28 @@ test.describe('히트맵 — 행·열이 많으면 이름·값을 솎는다 (WD-
       // 나머지 짧은 이름은 줄지 않고 온전하다
       expect(rest.every((name) => cols.includes(name))).toBe(true);
     }).toPass();
+  });
+
+  test('긴 행 이름은 여백을 넓혀 다 보이고, 자리가 없으면 말줄임표로 줄어 그림 왼쪽 밖으로 나가지 않는다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    // 앞부분만 다른 이름(앞이 잘리면 똑같이 보인다)과 끝만 다른 이름(줄이면 똑같이 보인다)
+    const rows = ['서울특별시 강남구 역삼119안전센터', '부산광역시 강남구 역삼119안전센터', '2026-01-01 08:00', '2026-01-01 09:00'];
+    const result = resultOf(gridRows(rows, KINDS));
+    const expectInside = async (svg: Locator, expected: (string | RegExp)[]) => {
+      await expect(svg).toBeVisible();
+      await expect(async () => {
+        const names = (await axisLabels(svg, 'row')).map((l) => l.text);
+        expect(names).toHaveLength(expected.length);
+        expected.forEach((e, i) => (typeof e === 'string' ? expect(names[i]).toBe(e) : expect(names[i]).toMatch(e)));
+        const left = (await boxOf(svg)).x;
+        for (const name of names) expect((await boxOf(svg.getByText(name, { exact: true }))).x).toBeGreaterThanOrEqual(left - 0.5);
+      }).toPass();
+    };
+
+    const preview = await openBuilderWithPreview(page, result);
+    await expectInside(preview.locator('[data-chart-drawing] svg'), rows);
+
+    // 폭 3칸(약 246px) — 시각은 다 들어가고 긴 이름만 준다
+    const body = await openDashboard(page, result, { width: 3, height: 4 });
+    await expectInside(body.locator('[data-chart-drawing] svg'), [/^서울특별시.*…$/, /^부산광역시.*…$/, rows[2], rows[3]]);
   });
 });
