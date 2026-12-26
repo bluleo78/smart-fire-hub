@@ -6,6 +6,7 @@
  * 여기에는 브라우저가 필요한 것만 남는다:
  * - 진행 중 실행 상세에서 확인 후 취소 → cancel API → 「취소됨」으로 바뀌는 대표 흐름(@flow @smoke)
  * - 취소 버튼 칸의 실제 커서 모양(@layout — computed style)
+ * - 실행 상세 도식 「건너뜀」 배지의 글자 대비(@layout — computed style, WD-2053)
  * - 비활성 「취소 요청됨」·「취소 중…」 버튼을 실제 좌표로 왼쪽·가운데 클릭해도 행 이동·새 탭이 없다(@input — pointer-events 로 이벤트가
  *   아래 칸에 닿는 것은 happy-dom 이 재현하지 못한다)
  */
@@ -16,6 +17,7 @@ import type { ExecutionDetailResponse, PipelineExecutionResponse } from '../../.
 import { createExecution, createExecutionDetail, createStepExecution } from '../../factories/pipeline.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { measureTextContrast } from '../../fixtures/contrast';
 import { grantPipelinePermissions, setupPipelineEditorMocks } from '../../fixtures/pipeline.fixture';
 
 const PIPELINE_ID = 1;
@@ -174,6 +176,20 @@ test.describe('파이프라인 실행 취소 (WD-153)', () => {
     await expect(page.getByText('오류 상세')).toHaveCount(0);
     // 스텝 현황에 취소된 스텝 수가 보인다
     await expect(page.getByText('취소됨 1')).toBeVisible();
+  });
+
+  test('실행 상세 도식의 「건너뜀」 배지 글자 대비가 4.5:1 이상이다 (WD-2053)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupPipelineEditorMocks(page, PIPELINE_ID);
+    await mockDetail(page, cancelledDetail);
+
+    await page.goto(`/pipelines/${PIPELINE_ID}/executions/${EXEC_ID}`);
+    await expect(page.locator('.react-flow__node').getByText('건너뜀', { exact: true })).toBeVisible();
+    // 문제의 색은 라이트 전용이라 라이트로 그려졌는지 먼저 확인한다
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+
+    const ratios = await measureTextContrast(page, '.react-flow__node span', '^건너뜀$');
+    expect(ratios).toHaveLength(1);
+    expect(ratios[0]).toBeGreaterThanOrEqual(4.5);
   });
 
   test('실행 이력 목록: 비활성 「취소 요청됨」 칸만 화살표 커서이고, 활성 「실행 취소」 칸은 cursor-default 를 달지 않는다 (WD-1441)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
