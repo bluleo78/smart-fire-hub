@@ -55,6 +55,22 @@ async function openChatPanel(page: Page) {
   await page.getByPlaceholder('메시지를 입력하세요...').waitFor({ state: 'visible', timeout: 5000 });
 }
 
+/** html 의 테마 클래스를 바꾸고 색 전환이 끝나기를 기다린다 — MB-18·MB-19 공용 */
+async function applyTheme(page: Page, mode: string, color: string) {
+  await page.evaluate(
+    async ({ mode, color }) => {
+      // useThemeColor·next-themes 와 같은 클래스
+      const root = document.documentElement;
+      root.classList.remove('light', 'dark', 'theme-indigo', 'theme-ocean', 'theme-sunset');
+      root.classList.add(mode, `theme-${color}`);
+      // 전환 중에 재면 옛 값을 재므로 끝나는 애니메이션(색·투명도)이 모두 끝나기를 기다린다
+      const finite = document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+      await Promise.all(finite.map((a) => a.finished.catch(() => undefined)));
+    },
+    { mode, color },
+  );
+}
+
 /** 파일(report.csv)을 첨부해 메시지를 보내고 AI 답변까지 기다린다 — MB-01·MB-18 공용 */
 async function sendMessageWithAttachment(page: Page, sessionId: string) {
   await mockAiSessions(page, sessionId);
@@ -119,7 +135,10 @@ test.describe('MessageBubble — 사용자 메시지 attachments', () => {
     await sendMessageWithAttachment(page, 'mb-01-session');
 
     // 입력창의 대기 첨부가 아니라 보낸 말풍선 안에 파일명이 남는지 본다
-    await expect(page.locator('.bg-primary').getByText('report.csv')).toBeVisible();
+    const fileName = page.locator('.bg-primary').getByText('report.csv');
+    await expect(fileName).toBeVisible();
+    // 긴 이름은 말줄임되므로 마우스를 올려 전체 이름을 볼 수 있어야 한다(WD-2083)
+    await expect(fileName).toHaveAttribute('title', 'report.csv');
   });
 
   /**
@@ -138,20 +157,7 @@ test.describe('MessageBubble — 사용자 메시지 attachments', () => {
       const SIZE = '^[\\d.]+(B|KB|MB)$';
       for (const mode of ['light', 'dark']) {
         for (const color of ['indigo', 'ocean', 'sunset']) {
-          await page.evaluate(
-            async ({ mode, color }) => {
-              // useThemeColor·next-themes 와 같은 클래스
-              const root = document.documentElement;
-              root.classList.remove('light', 'dark', 'theme-indigo', 'theme-ocean', 'theme-sunset');
-              root.classList.add(mode, `theme-${color}`);
-              // 색 전환 중에 재면 옛 색을 재므로 끝나는 애니메이션이 모두 끝나기를 기다린다
-              const finite = document
-                .getAnimations()
-                .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
-              await Promise.all(finite.map((a) => a.finished.catch(() => undefined)));
-            },
-            { mode, color },
-          );
+          await applyTheme(page, mode, color);
           // 선택자에 아무것도 안 잡히면 빈 배열로 거짓 통과하므로 개수를 먼저 확인한다
           const time = await measureTextContrast(page, '.bg-primary p', TIME);
           expect(time).toHaveLength(1);
@@ -582,6 +588,58 @@ test.describe('MessageBubble — 코드블록 언어 레이블 및 복사 버튼
     const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
     expect(clipboardText).toBe(expectedCode);
   });
+
+  /**
+   * MB-19 (WD-2083): 복사 직후의 「복사됨」도 12px 글자라 4.5:1 이상이어야 한다.
+   * 누른 직후라 마우스가 올라가 있으므로 hover 배경까지 얹힌 실제 상태로 잰다.
+   */
+  test(
+    'MB-19 (WD-2083): 코드·메시지 복사 뒤 「복사됨」이 여섯 테마에서 배경 대비 4.5:1 이상이다',
+    { tag: '@layout' },
+    async ({ authenticatedPage: page }) => {
+      // html 의 테마 클래스와 시계를 바꾸므로 이어 쓰던 문서를 쓰지 않는다
+      markReusedPageDirty(page);
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await mockAiSessions(page, 'mb-19-session');
+      await page.route(
+        (url) => url.pathname === '/api/v1/ai/chat',
+        async (route) => {
+          if (route.request().method() !== 'POST') return route.fallback();
+          await route.fulfill({
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+            body: [
+              sseEvent({ type: 'init', sessionId: 'mb-19-session' }),
+              sseEvent({ type: 'text', content: '코드입니다:\n\n```python\nprint(1)\n```\n' }),
+              sseEvent({ type: 'done', inputTokens: 10 }),
+            ].join(''),
+          });
+        },
+      );
+      await openChatPanel(page);
+      const chatInput = page.getByPlaceholder('메시지를 입력하세요...');
+      await chatInput.fill('코드 보여줘');
+      await chatInput.press('Enter');
+      await expect(page.getByRole('button', { name: '메시지 복사' })).toBeAttached({ timeout: 10_000 });
+
+      // 「복사됨」은 2초 뒤 「복사」로 돌아간다 — 여섯 테마를 재는 동안 그대로 두려고 시계를 멈춘다
+      await page.clock.install();
+      await page.clock.pauseAt(Date.now() + 60_000);
+      for (const name of ['코드 복사', '메시지 복사']) {
+        const button = page.getByRole('button', { name });
+        await button.click();
+        await expect(button.getByText('복사됨')).toBeVisible();
+        for (const mode of ['light', 'dark']) {
+          for (const color of ['indigo', 'ocean', 'sunset']) {
+            await applyTheme(page, mode, color);
+            const copied = await measureTextContrast(page, `button[aria-label="${name}"] span`, '^복사됨$');
+            expect(copied).toHaveLength(1);
+            expect.soft(copied[0], `${color}-${mode} ${name}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    },
+  );
 
   /**
    * MB-13: SQL 코드블록 → 'sql' 언어 레이블이 표시된다
