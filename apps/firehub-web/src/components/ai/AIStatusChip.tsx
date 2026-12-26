@@ -13,6 +13,7 @@ import { ChunkLoadBoundary } from '../ChunkLoadBoundary';
 import { FloatingIcon, FullscreenIcon, NativeIcon,SideIcon } from './AIChipIcons';
 import { useAI } from './AIProvider';
 import { AIStatusChipDropdown } from './AIStatusChipDropdown';
+import { NOTIFICATION_PANEL_GAP, useNotificationPanelMaxHeight } from './notificationPanelHeight';
 
 // 벨을 눌러야 뜨는 패널이라 react-markdown·remark-gfm·ReportModal 을 첫 진입에서 빼려고 lazy 로 읽는다 (WD-1279)
 const loadNotificationPanel = () =>
@@ -40,6 +41,8 @@ function NotificationPanelLoading({
 }) {
   /** 자리 안 누름을 바깥 클릭과 가르는 루트(WD-1765) */
   const rootRef = useRef<HTMLDivElement>(null);
+  // 낮은 화면에서는 패널처럼 남는 높이까지만 차지한다 (WD-2107)
+  const maxHeight = useNotificationPanelMaxHeight(rootRef);
   // 그린 직후 누른 Esc 가 전체화면 Esc(useOverlayEscape)로 새지 않게 그리기 전에 붙인다 — 드롭다운과 같은 까닭(WD-257)
   useLayoutEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -70,7 +73,7 @@ function NotificationPanelLoading({
       role="status"
       // 패널(AINotificationPanel)과 같은 자리·크기의 틀 — 청크가 오면 그대로 패널로 바뀐다
       className="absolute w-80 max-w-[calc(100vw-1rem)] h-[480px] rounded-xl border border-primary/30 bg-popover shadow-2xl flex items-center justify-center text-sm text-muted-foreground"
-      style={{ top: '100%', right: '50%', transform: 'translateX(50%)', marginTop: 8 }}
+      style={{ top: '100%', right: '50%', transform: 'translateX(50%)', marginTop: NOTIFICATION_PANEL_GAP, maxHeight }}
     >
       알림을 불러오는 중…
     </div>
