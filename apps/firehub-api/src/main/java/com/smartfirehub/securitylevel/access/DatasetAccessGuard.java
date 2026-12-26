@@ -15,6 +15,7 @@ import com.smartfirehub.securitylevel.ai.PolicyBlockedException;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.AccessFacts;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.DeletedTable;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.StepDataset;
 import com.smartfirehub.securitylevel.service.SecurityAuditRecorder;
 import com.smartfirehub.securitylevel.service.SecurityAuditRecorder.AccessKind;
 import java.util.Collection;
@@ -28,6 +29,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -591,6 +593,64 @@ public class DatasetAccessGuard {
     return v.result();
   }
 
+  /** 스텝 실행이 다룬 데이터셋 기록(WD-2065) — 게이트가 생성자를 바꾸지 않고 저장소에 닿게 하는 위임. 의미는 저장소 메서드와 같다. */
+  public void recordStepDatasets(long stepExecutionId, Collection<Long> datasetIds) {
+    accessRepository.recordStepDatasets(stepExecutionId, datasetIds);
+  }
+
+  /** 실행 기록 조회 위임(WD-2065) — 실행당 한 번 부른다. 의미는 저장소 메서드와 같다(기록 없는 스텝 실행은 키가 없다). */
+  public Map<Long, List<StepDataset>> stepDatasets(long executionId) {
+    return accessRepository.findStepDatasets(executionId);
+  }
+
+  /**
+   * 스텝 실행 기록 가운데 조회자가 볼 수 없는 것(WD-2065). 옛 오류·로그는 그 실행이 다룬 데이터셋으로 판정한다. 사실과 삭제 기록은 전체를 한 번에 읽는다.
+   *
+   * <p>살아 있는 id 는 지금 등급·허용 목록의 VIEW 판정이다. 지워진 id 는(같은 이름이 다시 생겨도 id 가 다르면 지워진 것) 기록 등급과 같은 이름의 삭제
+   * 기록 등급을 전부 통과해야 보인다(가장 엄한 쪽). superseded 기록(다시 채워지며 열람 범위가 넓어진 TEMP)도 그때 내용이 없으므로 지워진 것으로 판정하되,
+   * id 가 살아 있으면 지금 판정도 함께 통과해야 한다 — 표시가 넓히는 쪽으로 작용하지 않게. 지운 데이터셋의 허용 목록은 남지 않으므로 허용 목록에 없는 것으로 보고,
+   * 등급이 뒤에 지워져 모르면 테넌트 관리자만 본다. 삭제 기록이 없으면(TEMP) 기록 등급만 본다.
+   *
+   * <p>AI 대행 요청({@code ai})이면 원문이 LLM 으로 가므로 AI(+SHARE) 허용도 요구한다. 지워졌거나 superseded 인 것은 그때 내용의 AI
+   * 노출 정책을 알 수 없어 언제나 숨긴다.
+   */
+  public Set<StepDataset> hiddenStepDatasets(
+      Clearance viewer, Collection<StepDataset> records, Optional<AiCall> ai) {
+    if (records.isEmpty()) {
+      return Set.of();
+    }
+    Set<Long> ids = new LinkedHashSet<>();
+    records.forEach(r -> ids.add(r.datasetId()));
+    Map<Long, AccessFacts> facts = accessRepository.findFactsByDatasetIds(ids, viewer);
+    Predicate<StepDataset> gone = r -> r.superseded() || !facts.containsKey(r.datasetId());
+    Set<String> goneNames = new LinkedHashSet<>();
+    records.stream().filter(gone).forEach(r -> goneNames.add(r.tableName()));
+    Map<String, List<DeletedTable>> deleted =
+        goneNames.isEmpty() ? Map.of() : accessRepository.findDeletedTables(goneNames);
+    Set<StepDataset> hidden = new LinkedHashSet<>();
+    for (StepDataset r : records) {
+      AccessFacts f = facts.get(r.datasetId());
+      boolean visible =
+          (f == null || decide(viewer, f, DatasetAction.VIEW, null).allowed())
+              && (!gone.test(r)
+                  || canViewDeletedLevel(viewer, r.level())
+                      && deleted.getOrDefault(r.tableName(), List.of()).stream()
+                          .allMatch(d -> canViewDeletedLevel(viewer, d.level())))
+              && (ai.isEmpty() || !gone.test(r) && judgeAiFacts(viewer, f, ai.get()) == null);
+      if (!visible) {
+        hidden.add(r);
+      }
+    }
+    return hidden;
+  }
+
+  /** 지워진 데이터셋에 남은 등급을 볼 수 있는가. 허용 목록은 남지 않으므로 없는 것으로 보고, 등급이 뒤에 지워져 모르면(null) 테넌트 관리자만이다. */
+  private static boolean canViewDeletedLevel(Clearance c, LevelPolicy level) {
+    return level == null
+        ? c.tenantAdmin()
+        : DatasetAccessPolicy.canView(c.rank(), false, c.tenantAdmin(), level);
+  }
+
   /**
    * 없는 테이블의 이름(과 그 이름이 든 SQL)을 이 자격에게 보여도 되는가(WD-2043). 지울 때 남긴 (이름, 당시 등급) 기록으로 판정한다. 기록이 없거나 등급이
    * 뒤에 지워져 모르면 관리자만이고, 같은 이름의 기록이 여럿이면 전부 통과해야 한다(가장 엄한 쪽). 지운 데이터셋의 허용 목록은 남지 않으므로 허용 목록에 없는 것으로
@@ -610,11 +670,7 @@ public class DatasetAccessGuard {
         return false;
       }
       for (DeletedTable record : records) {
-        boolean visible =
-            record.level() == null
-                ? c.tenantAdmin()
-                : DatasetAccessPolicy.canView(c.rank(), false, c.tenantAdmin(), record.level());
-        if (!visible) {
+        if (!canViewDeletedLevel(c, record.level())) {
           return false;
         }
       }

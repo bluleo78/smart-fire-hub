@@ -54,6 +54,7 @@ import com.smartfirehub.jooq.tables.PipelineExecution;
 import com.smartfirehub.jooq.tables.PipelineStep;
 import com.smartfirehub.jooq.tables.PipelineStepDependency;
 import com.smartfirehub.jooq.tables.PipelineStepExecution;
+import com.smartfirehub.jooq.tables.PipelineStepExecutionDataset;
 import com.smartfirehub.jooq.tables.PipelineStepInput;
 import com.smartfirehub.jooq.tables.PipelineTrigger;
 import com.smartfirehub.jooq.tables.PlatformUserRole;
@@ -231,6 +232,8 @@ public class Indexes {
     public static final Index IDX_SLACK_LINK_SEND_RECIPIENT = Internal.createIndex(DSL.name("idx_slack_link_send_recipient"), SlackLinkSend.SLACK_LINK_SEND, new OrderField[] { SlackLinkSend.SLACK_LINK_SEND.TENANT_ID, SlackLinkSend.SLACK_LINK_SEND.WORKSPACE_ID, SlackLinkSend.SLACK_LINK_SEND.EXTERNAL_USER_ID, SlackLinkSend.SLACK_LINK_SEND.SENT_AT }, false);
     public static final Index IDX_SLACK_LINK_SEND_REQUESTER = Internal.createIndex(DSL.name("idx_slack_link_send_requester"), SlackLinkSend.SLACK_LINK_SEND, new OrderField[] { SlackLinkSend.SLACK_LINK_SEND.TENANT_ID, SlackLinkSend.SLACK_LINK_SEND.USER_ID, SlackLinkSend.SLACK_LINK_SEND.SENT_AT }, false);
     public static final Index IDX_SLACK_LINK_SEND_SENT_AT = Internal.createIndex(DSL.name("idx_slack_link_send_sent_at"), SlackLinkSend.SLACK_LINK_SEND, new OrderField[] { SlackLinkSend.SLACK_LINK_SEND.TENANT_ID, SlackLinkSend.SLACK_LINK_SEND.SENT_AT }, false);
+    public static final Index IDX_STEP_EXEC_DATASET_DATASET = Internal.createIndex(DSL.name("idx_step_exec_dataset_dataset"), PipelineStepExecutionDataset.PIPELINE_STEP_EXECUTION_DATASET, new OrderField[] { PipelineStepExecutionDataset.PIPELINE_STEP_EXECUTION_DATASET.DATASET_ID }, false);
+    public static final Index IDX_STEP_EXEC_DATASET_LEVEL = Internal.createIndex(DSL.name("idx_step_exec_dataset_level"), PipelineStepExecutionDataset.PIPELINE_STEP_EXECUTION_DATASET, new OrderField[] { PipelineStepExecutionDataset.PIPELINE_STEP_EXECUTION_DATASET.SECURITY_LEVEL_ID }, false);
     public static final Index IDX_STEP_EXEC_EXECUTION = Internal.createIndex(DSL.name("idx_step_exec_execution"), PipelineStepExecution.PIPELINE_STEP_EXECUTION, new OrderField[] { PipelineStepExecution.PIPELINE_STEP_EXECUTION.EXECUTION_ID }, false);
     public static final Index IDX_TABLE_GRAPH_SYNC_DATASET = Internal.createIndex(DSL.name("idx_table_graph_sync_dataset"), TableGraphSync.TABLE_GRAPH_SYNC, new OrderField[] { TableGraphSync.TABLE_GRAPH_SYNC.DATASET_ID }, false);
     public static final Index IDX_TABLE_GRAPH_SYNC_PICK = Internal.createIndex(DSL.name("idx_table_graph_sync_pick"), TableGraphSync.TABLE_GRAPH_SYNC, new OrderField[] { TableGraphSync.TABLE_GRAPH_SYNC.TENANT_ID, TableGraphSync.TABLE_GRAPH_SYNC.STATUS, TableGraphSync.TABLE_GRAPH_SYNC.NEXT_ATTEMPT_AT }, false);

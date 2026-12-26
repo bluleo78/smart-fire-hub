@@ -14,6 +14,7 @@ import com.smartfirehub.dataset.dto.CreateDatasetRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.dto.PipelineStepRequest;
@@ -286,6 +287,68 @@ class AiClassifyInputAccessTest extends IntegrationTestBase {
     verify(aiClassifyExecutor, never()).execute(any(), any(), any(), any());
     // 판정이 TEMP 생성보다 먼저다 — 차단된 실행은 출력 TEMP 를 남기지 않는다.
     assertThat(tempLevel(p)).isNull();
+  }
+
+  /** WD-2065: 의존 스텝 출력을 입력으로 쓰면 러너가 그 TEMP 를 분류 스텝의 실행 기록에 남긴다(원본은 생산 스텝의 기록이다). */
+  @Test
+  void run_dependencyTempInput_recordsTemp() throws Exception {
+    long runner = userAt("민감");
+    Map<String, Object> aiConfig =
+        Map.of("prompt", "분류", "outputColumns", List.of(Map.of("name", "label", "type", "TEXT")));
+    long p =
+        pipelineService
+            .createPipeline(
+                new CreatePipelineRequest(
+                    "ACI " + m + " " + System.nanoTime(),
+                    "보안 등급 TC",
+                    List.of(
+                        new PipelineStepRequest(
+                            "s1",
+                            null,
+                            "SQL",
+                            "SELECT v FROM " + DataSchema.qualify(m + "_sec"),
+                            null,
+                            null,
+                            null,
+                            "REPLACE"),
+                        new PipelineStepRequest(
+                            "ai",
+                            null,
+                            "AI_CLASSIFY",
+                            null,
+                            null,
+                            null,
+                            List.of("s1"),
+                            "REPLACE",
+                            null,
+                            aiConfig,
+                            null,
+                            null))),
+                runner)
+            .id();
+    pipelines.add(p);
+
+    long exec = executionService.executePipeline(p, runner);
+    assertThat(waitForEnd(exec)).isEqualTo("COMPLETED");
+
+    Long temp =
+        inTenantFixture(
+            () ->
+                dsl.fetchOne(
+                        "SELECT d.id FROM dataset d JOIN pipeline_step s ON s.id ="
+                            + " d.source_pipeline_step_id WHERE s.pipeline_id = ? AND s.name = 's1'",
+                        p)
+                    .get(0, Long.class));
+    List<Long> recorded =
+        inTenantFixture(
+            () ->
+                dsl.fetch(
+                        "SELECT x.dataset_id FROM pipeline_step_execution_dataset x JOIN"
+                            + " pipeline_step_execution se ON se.id = x.step_execution_id"
+                            + " WHERE se.execution_id = ? AND se.step_name = 'ai'",
+                        exec)
+                    .getValues(0, Long.class));
+    assertThat(recorded).contains(temp).doesNotContain(secId);
   }
 
   private Long tempLevel(long pipelineId) {

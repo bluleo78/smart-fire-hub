@@ -14,9 +14,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 경로(JooqDatasetSearch·JooqDocumentChunk)뿐이고 그 경로는 Tibero 에서 꺼져 있다 — 스키마 조회는 {@link
  * DatasetVisibility} 값을 받는 {@code DatasetRepository.findSchemaMetas} 로 옮겼다.
  */
+@Slf4j
 @PlatformMyBatisRepository
 @Transactional(readOnly = true)
 public class MyBatisDatasetAccessRepository implements DatasetAccessRepository {
@@ -68,7 +71,53 @@ public class MyBatisDatasetAccessRepository implements DatasetAccessRepository {
     return out;
   }
 
-  /** 행의 등급 열을 LevelPolicy 로 묶는다(jOOQ toPolicy 와 같은 규칙). 등급이 뒤에 지워진 삭제 기록이면 null. */
+  // 쓰기라 클래스의 readOnly 를 덮는다. 지우고 다시 넣는 두 문장이 한 트랜잭션이어야 실패 때 앞 기록이 남는다.
+  @Override
+  @Transactional
+  public void recordStepDatasets(long stepExecutionId, Collection<Long> datasetIds) {
+    Set<Long> ids = new LinkedHashSet<>(datasetIds);
+    if (ids.isEmpty()) {
+      return;
+    }
+    mapper.deleteStepDatasets(stepExecutionId, InChunks.of(ids));
+    int inserted = mapper.insertStepDatasets(stepExecutionId, InChunks.of(ids));
+    if (inserted != ids.size()) {
+      log.warn(
+          "스텝 실행이 다룬 데이터셋을 모두 기록하지 못함: stepExecutionId={}, datasetIds={}", stepExecutionId, ids);
+      throw new IllegalStateException(STEP_DATASET_MISSING_MESSAGE);
+    }
+  }
+
+  @Override
+  @Transactional
+  public int supersedeStepDatasets(long datasetId, Long exceptStepExecutionId) {
+    return mapper.supersedeStepDatasets(datasetId, exceptStepExecutionId, true);
+  }
+
+  @Override
+  public Set<Long> findStepDatasetLevelIds(long datasetId) {
+    return new HashSet<>(mapper.selectStepDatasetLevelIds(datasetId));
+  }
+
+  @Override
+  @Transactional
+  public void replaceStepDatasetLevel(long datasetId, long fromLevelId, long toLevelId) {
+    mapper.replaceStepDatasetLevel(datasetId, fromLevelId, toLevelId);
+  }
+
+  @Override
+  public Map<Long, List<StepDataset>> findStepDatasets(long executionId) {
+    Map<Long, List<StepDataset>> out = new HashMap<>();
+    for (DatasetAccessRows.StepDatasetRow r : mapper.selectStepDatasets(executionId)) {
+      out.computeIfAbsent(r.stepExecutionId(), k -> new ArrayList<>())
+          .add(
+              new StepDataset(
+                  r.datasetId(), r.tableName(), toLevel(r), Boolean.TRUE.equals(r.superseded())));
+    }
+    return out;
+  }
+
+  /** 행의 등급 열을 LevelPolicy 로 묶는다(jOOQ toPolicy 와 같은 규칙). 등급이 뒤에 지워진 기록(삭제·스텝 실행)이면 null. */
   private static LevelPolicy toLevel(DatasetAccessRows.LevelColumns r) {
     if (r.levelId() == null) {
       return null;

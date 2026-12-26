@@ -61,10 +61,12 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
@@ -538,6 +540,23 @@ public class PipelineAsyncRunner {
   }
 
   /**
+   * 스텝 실행 기록(WD-2065)에 넘길 데이터셋 id 묶음 — 판정이 본 id ∪ 선언 입력 ∪ 출력. 중복은 한 번만 담고, 선언 입력 목록이나 출력 id 가
+   * null(선언 없음·출력 없음)이면 더하지 않는다. 목록 안의 null 원소는 여기서 거르지 않고 {@link
+   * PipelineSecurityGate#recordStepDatasets} 가 뺀다. 부를 때마다 새 집합을 만든다.
+   */
+  private static Set<Long> datasetIdsOf(
+      Collection<Long> accessed, List<Long> declaredInputs, Long outputDatasetId) {
+    Set<Long> ids = new LinkedHashSet<>(accessed);
+    if (declaredInputs != null) {
+      ids.addAll(declaredInputs);
+    }
+    if (outputDatasetId != null) {
+      ids.add(outputDatasetId);
+    }
+    return ids;
+  }
+
+  /**
    * 개별 파이프라인 스텝을 실행한다. 스크립트 타입(SQL/PYTHON/API_CALL/AI_CLASSIFY)에 따라 적절한 실행기를 호출하고 결과를 기록한다.
    *
    * @param stepExecId 스텝 실행 레코드 ID
@@ -767,6 +786,10 @@ public class PipelineAsyncRunner {
         dmlWriteTargets = sqlAccess.writeDatasetIds();
         SqlAccessResult access =
             pipelineSecurityGate.mergeDeclaredInputs(runAs, sqlAccess, step.inputDatasetIds());
+        // WD-2065: 사용자 SQL 이 데이터에 닿기(probe·TEMP 준비·실행) 전에 다룬 데이터셋을 남긴다 — 여기서 뒤 단계가 실패해도 그 오류는 이
+        // 기록으로 판정된다.
+        pipelineSecurityGate.recordStepDatasets(
+            stepExecId, datasetIdsOf(access.touchedDatasetIds(), step.inputDatasetIds(), null));
         // REPLACE 가 비울 출력을 사용자 SQL 이 스스로 읽거나 고치는가(WD-426, 판정 규칙은 OutputSelfReference) — 저장 검증의 2차
         // 방어다(저장 뒤 출력 변경·{{#N}} 이 같은 출력을 가리킴·레거시 행). TEMP 준비·probe 보다 먼저 한 번만 판정해, 거부된 스텝은
         // 아무것도 만들거나 지우지 않는다. 비울 출력은 명시 출력, 또는 소유 TEMP 로 가는 SELECT 면 아래 TEMP 준비가 재사용할 기존
@@ -949,6 +972,10 @@ public class PipelineAsyncRunner {
           // DML 쓰기 대상 자동 상향(스펙 §4.5) — 출력 지정이 없는 DML 도 대상이다. 가드는 PIPELINE_RUN 에서 쓰기 하향을 거부하지 않는다.
           pipelineSecurityGate.propagateToWriteTargets(access, runAs);
         }
+        // WD-2065: 출력(TEMP 포함)까지 정해지고 자동 상향이 끝났으므로 다시 기록한다 — 같은 id 는 상향 뒤 등급으로 바뀐다. 본문 실행보다 먼저다.
+        pipelineSecurityGate.recordStepDatasets(
+            stepExecId,
+            datasetIdsOf(access.touchedDatasetIds(), step.inputDatasetIds(), outputDatasetId));
 
         // Tibero 행 트리거 보장(사용자 DML·증분) — 보안 게이트·출력 등급 처리가 끝난 뒤라 거부된 SQL 은 DDL 을 만들지 않는다. PG 는 무동작.
         dialect.prepareSqlExecution(sql, isSelect, incrementalStep, outputTableName);
@@ -1107,6 +1134,10 @@ public class PipelineAsyncRunner {
         if (outputDatasetId != null) {
           pipelineSecurityGate.enforcePythonOutputLevel(
               outputDatasetId, step.id(), pyTempFresh, pyRunAs, pyReadRank);
+          // WD-2065: 스크립트 실행 전에 선언 입력과 출력을 상향 뒤 등급으로 남긴다. 출력 없는 스크립트는 무엇을 읽는지 선언만으로 알 수 없어 남기지
+          // 않는다(기록 없는 실행으로 판정).
+          pipelineSecurityGate.recordStepDatasets(
+              stepExecId, datasetIdsOf(List.of(), step.inputDatasetIds(), outputDatasetId));
         }
         // 등급별 읽기 슬롯(WD-29): 실행 직전 GRANT 를 계산값에 맞추고(JIT) 실행 주체 슬롯을 정한다. 실패하면 executor·자식 프로세스를 부르지
         // 않는다(fail-closed) — 테넌트 실행 롤로 대체하는 경로는 없다.
@@ -1366,6 +1397,10 @@ public class PipelineAsyncRunner {
           }
         }
 
+        // WD-2065: 외부 호출 전에 출력(TEMP 포함)을 남긴다 — 실행기 켠·끈 두 경로 모두 이 아래다.
+        pipelineSecurityGate.recordStepDatasets(
+            stepExecId, datasetIdsOf(List.of(), List.of(), outputDatasetId));
+
         if (executorEnabled) {
           // REPLACE 전략: API가 DDL 오케스트레이션 (executor는 INSERT만 수행)
           // PYTHON 블록과 같은 이유로 enum(strategy)이 아니라 원본 문자열을 본다 — 알 수 없는 값의
@@ -1487,6 +1522,9 @@ public class PipelineAsyncRunner {
         SqlAccessResult aiInputAccess =
             pipelineSecurityGate.checkStepInputsForRun(
                 aiRunAs, resolvedInputDatasetIds == null ? List.of() : resolvedInputDatasetIds);
+        // WD-2065: AI 판정이 거부하거나 뒤 단계가 실패해도 그 오류를 판정할 수 있게 해석된 입력을 먼저 남긴다.
+        pipelineSecurityGate.recordStepDatasets(
+            stepExecId, datasetIdsOf(List.of(), resolvedInputDatasetIds, null));
         // S3 §4.3: 실행 주체 기준 AI 판정(분류 호스팅) — 입력을 읽거나 TEMP 를 만들기 전. 이 러너는 별도 스레드라 요청 속성·AiCallContext
         // ThreadLocal 이 없다 — 그래서 문맥에 기대지 않고 AiCall 을 명시로 넘긴다(fail-open 방지).
         datasetAccessGuard.requireAiForDatasets(
@@ -1543,6 +1581,9 @@ public class PipelineAsyncRunner {
                   "REPLACE".equalsIgnoreCase(loadStrategy),
                   aiRunAs);
         }
+        // WD-2065: 분류 실행(입력 읽기·LLM 전송·출력 쓰기) 전에 입력과 출력을 상향 뒤 등급으로 다시 남긴다.
+        pipelineSecurityGate.recordStepDatasets(
+            stepExecId, datasetIdsOf(List.of(), resolvedInputDatasetIds, outputDatasetId));
 
         // AiClassifyExecutor에 전달할 스텝 래퍼: 해결된 outputDatasetId 및 inputDatasetIds 반영
         final Long resolvedOutputDatasetId = outputDatasetId;

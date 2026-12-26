@@ -7,6 +7,7 @@ import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.securitylevel.access.DatasetAccessPolicy;
 import com.smartfirehub.securitylevel.access.DatasetAction;
 import com.smartfirehub.securitylevel.access.LevelPolicy;
 import com.smartfirehub.securitylevel.dto.AccessGrantResponse;
@@ -97,7 +98,8 @@ public class DatasetSecurityService {
 
   /**
    * 러너가 이번 실행에서 새로 만든(빈) TEMP 출력의 등급을 입력 최대 등급으로 정확히 맞춘다(스펙 §4.5 — 기본 등급보다 낮아도). 상향이 아니므로 자동 상향 시각은
-   * 남기지 않고 등급 변경 감사만 남긴다. 빈 테이블이라 낮춰도 노출되는 데이터가 없다 — 재사용 TEMP 에는 호출하지 않는다(호출자 책임).
+   * 남기지 않고 등급 변경 감사만 남긴다. 빈 테이블이라 낮춰도 노출되는 데이터가 없다 — 재사용 TEMP 에는 호출하지 않는다(호출자 책임). 다시 만든 TEMP 는 같은
+   * id 라, 낮아지면 앞선 스텝 실행 기록이 superseded 가 된다({@link #setPipelineOutputLevel}).
    */
   @Transactional
   public void assignNewPipelineTempLevel(long datasetId, LevelPolicy level, long runAsUserId) {
@@ -187,6 +189,9 @@ public class DatasetSecurityService {
    * 파이프라인 출력 등급 변경 공통부 — 이전 등급을 읽고, 등급(자동 상향이면 상향 시각도)을 바꾸고, 감사를 남긴다. 허용 목록은 여기서 건드리지 않는다 — 게이트가
    * 좁히기({@link #narrowPipelineOutputAllowlist})·쓰기 후 확정({@link #resetPipelineOutputAllowlist})으로 따로
    * 처리한다(WD-30).
+   *
+   * <p>러너 TEMP 의 열람 범위가 넓어지면 앞선 스텝 실행 기록을 superseded 로 바꾼다(WD-2065) — 다시 채워진 TEMP 의 새 등급으로 옛 오류가
+   * 드러나지 않게. 지금 스텝 실행은 등급을 정한 뒤 다시 기록하므로 예외가 없다. 사용자가 지정한 출력에는 표시하지 않는다.
    */
   private void setPipelineOutputLevel(
       long datasetId,
@@ -196,6 +201,9 @@ public class DatasetSecurityService {
       String auditAction,
       String auditDescription) {
     Long fromId = levelRepository.findDatasetLevelId(datasetId);
+    if (widens(fromId, level)) {
+      supersedeTempRecords(datasetId, null);
+    }
     levelRepository.setPipelineOutputLevel(datasetId, level.id(), autoRaise);
     audit.record(
         runAsUserId,
@@ -211,6 +219,47 @@ public class DatasetSecurityService {
         autoRaise
             ? DatasetSecurityLevelChangedEvent.Cause.AUTO_RAISE
             : DatasetSecurityLevelChangedEvent.Cause.PIPELINE_TEMP_ASSIGN);
+  }
+
+  /**
+   * 등급을 바꾸면 새로 볼 수 있는 사람이나 AI 가 생기는가({@link DatasetAccessPolicy#widens}). 지금 등급을 모르면 넓어지는 것으로 본다.
+   */
+  private boolean widens(Long fromId, LevelPolicy to) {
+    LevelPolicy from = fromId == null ? null : levelRepository.findById(fromId).orElse(null);
+    return from == null || DatasetAccessPolicy.widens(from, to);
+  }
+
+  /**
+   * 러너 TEMP 면 앞선 스텝 실행 기록을 superseded 로 바꾼다(WD-2065). 그 뒤로는 기록 등급으로만 판정하므로, 등급을 바꾸기 전에 지금 등급부터 기록에
+   * 남긴다 — 실행 뒤에 올린 등급이 사라지지 않게.
+   */
+  private void supersedeTempRecords(long datasetId, Long exceptStepExecutionId) {
+    if (levelRepository.isTempDataset(datasetId)) {
+      keepLevelInStepRecords(datasetId);
+      accessRepository.supersedeStepDatasets(datasetId, exceptStepExecutionId);
+    }
+  }
+
+  /**
+   * 데이터셋의 지금 등급을 스텝 실행 기록에 남긴다(WD-2065) — 기록 등급이 더 엄하면 그대로 둔다. TEMP 는 삭제 기록이 없어 지운 뒤에는 기록 등급으로만
+   * 판정하므로, 지우는 트랜잭션 안에서 지우기 직전에도 부른다. 그대로 지우면 실행 뒤에 올린 등급이 사라져 옛 오류가 다시 보인다.
+   */
+  @Transactional
+  public void keepLevelInStepRecords(long datasetId) {
+    Long levelId = levelRepository.findDatasetLevelId(datasetId);
+    LevelPolicy level = levelId == null ? null : levelRepository.findById(levelId).orElse(null);
+    if (level == null) {
+      return;
+    }
+    for (Long recordedId : accessRepository.findStepDatasetLevelIds(datasetId)) {
+      if (recordedId.equals(levelId)) {
+        continue;
+      }
+      LevelPolicy recorded = levelRepository.findById(recordedId).orElse(null);
+      if (recorded != null && DatasetAccessPolicy.stricterForDeleted(level, recorded)) {
+        accessRepository.replaceStepDatasetLevel(datasetId, recordedId, levelId);
+      }
+    }
   }
 
   /**
@@ -240,6 +289,9 @@ public class DatasetSecurityService {
    * 출력 쓰기 <b>전</b> 허용 목록 좁히기(계획 결정 13): 기존 목록이 비었으면 시드, 아니면 기존 ∩ 시드 ∪ {실행 주체}. 출력 적재는 실행기 커넥션이라 이
    * 변경과 한 트랜잭션으로 묶을 수 없다 — 그래서 쓰기 전에는 새 열람자를 넣지 않는다(이전 실행 데이터가 남은 상태에서 넓히면 그 데이터가 새 사람에게 보인다). 실행
    * 주체는 이 스텝의 입력을 모두 볼 수 있음이 이미 판정됐으므로 언제나 넣는다(다음 스텝 {@code {{#N}}} 이 읽을 수 있고, 빈 목록 고아가 생기지 않게).
+   *
+   * <p>새 대상(실행 주체, 목록이 비었으면 시드 전체)이 들어올 수 있어 옛 기록 표시({@link #applyAllowlistDiff})가 여기서도 일어난다. 지금 스텝
+   * 실행은 이 좁히기 뒤에 다시 기록하므로 예외가 없다(WD-2065).
    */
   @Transactional
   public void narrowPipelineOutputAllowlist(
@@ -257,23 +309,27 @@ public class DatasetSecurityService {
       target.retainAll(seed);
     }
     target.add(GrantSubject.user(runAsUserId));
-    applyAllowlistDiff(datasetId, current, target, runAsUserId, "파이프라인 출력 허용 목록 좁히기(쓰기 전)");
+    applyAllowlistDiff(datasetId, current, target, runAsUserId, null, "파이프라인 출력 허용 목록 좁히기(쓰기 전)");
   }
 
   /**
    * 러너 소유 TEMP 쓰기 <b>성공 뒤</b> 허용 목록을 시드로 정확히 맞춘다(WD-30 — 매 실행 재계산, 넓힘 포함). <b>전제(호출자 책임)</b>: 출력이
    * 이번 실행으로 전부 교체됐어야 한다(새 TEMP·REPLACE·전체 재구축) — 그래야 넓혀도 이전 실행 행이 새 사람에게 보이지 않는다. APPEND/MERGE 로 이전
    * 행이 남는 출력에는 부르지 않는다(게이트가 계획을 만들지 않음, 리뷰 I1). 사용자 지정 출력에도 부르지 않는다(사용자가 관리하는 목록).
+   *
+   * <p>쓰기가 끝난 뒤라 지금 스텝 실행은 이미 기록했으므로, 옛 기록 표시({@link #applyAllowlistDiff})에서 stepExecutionId 를
+   * 뺀다(null 이면 빼지 않는다, WD-2065).
    */
   @Transactional
   public void resetPipelineOutputAllowlist(
-      long datasetId, Set<GrantSubject> seed, long runAsUserId) {
+      long datasetId, Set<GrantSubject> seed, long runAsUserId, Long stepExecutionId) {
     // 코드리뷰 CR1: 좁히기와 같은 행 잠금(호출자 게이트가 이미 잡았으면 같은 트랜잭션이라 재진입)
     lockDatasetRow(datasetId);
     Set<GrantSubject> target = new HashSet<>(seed);
     target.add(GrantSubject.user(runAsUserId));
+    Set<GrantSubject> current = currentSubjects(datasetId);
     applyAllowlistDiff(
-        datasetId, currentSubjects(datasetId), target, runAsUserId, "파이프라인 출력 허용 목록 재계산(쓰기 후)");
+        datasetId, current, target, runAsUserId, stepExecutionId, "파이프라인 출력 허용 목록 재계산(쓰기 후)");
   }
 
   /**
@@ -294,13 +350,22 @@ public class DatasetSecurityService {
   /**
    * 바뀐 항목만 반영·감사한다 — 같은 결과면 아무것도 하지 않아 실행마다 감사가 쌓이지 않는다. 추가 먼저, 삭제 나중(중간에 빈 목록이 되지 않게). 동시 실행이 먼저
    * 넣은 항목은 새로 넣지 않으므로 감사도 남기지 않는다.
+   *
+   * <p>러너 TEMP 의 목록에 없던 대상이 들어오면 앞선 스텝 실행 기록을 superseded 로 바꾼다(WD-2065) — 다시 채워진 TEMP 의 새 목록으로 옛
+   * 오류가 드러나지 않게. 사용자가 지정한 출력에는 표시하지 않는다.
+   *
+   * @param exceptStepExecutionId 이미 지금 내용으로 기록해 표시하지 않을 스텝 실행. 없으면 null
    */
   private void applyAllowlistDiff(
       long datasetId,
       Set<GrantSubject> current,
       Set<GrantSubject> target,
       long actor,
+      Long exceptStepExecutionId,
       String description) {
+    if (!current.containsAll(target)) {
+      supersedeTempRecords(datasetId, exceptStepExecutionId);
+    }
     for (GrantSubject s : target) {
       if (current.contains(s)) {
         continue;

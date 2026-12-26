@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -101,6 +102,21 @@ public class PipelineSecurityGate {
           runAs.userId(), SecurityAuditRecorder.AccessKind.PIPELINE, r.touchedDatasetIds());
     }
     return r;
+  }
+
+  /**
+   * 스텝 실행이 다룬 데이터셋을 남긴다(WD-2065) — 옛 실행의 오류·로그 공개를 그 실행이 실제로 다룬 데이터셋으로 판정하기 위한 기록이다. 러너가 사용자 데이터에
+   * 닿기(SQL·스크립트·외부 호출·분류) <b>전에</b> 부른다. 다시 부르면 같은 id 는 최신 이름·등급으로 바뀐다(출력 등급 상향 뒤 재기록).
+   *
+   * <p>실패는 삼키지 않는다 — 기록 없이 실행하면 그 실행의 오류가 실제로 다룬 것보다 넓게 보일 수 있어 스텝을 실패시킨다.
+   *
+   * @param datasetIds 다룬 데이터셋 id. null(출력 없음 등)은 거르고, 남는 것이 없으면 아무것도 하지 않는다
+   */
+  public void recordStepDatasets(long stepExecId, Collection<Long> datasetIds) {
+    List<Long> ids = datasetIds.stream().filter(Objects::nonNull).toList();
+    if (!ids.isEmpty()) {
+      guard.recordStepDatasets(stepExecId, ids);
+    }
   }
 
   /**
@@ -246,7 +262,7 @@ public class PipelineSecurityGate {
       return;
     }
     datasetSecurityService.resetPipelineOutputAllowlist(
-        plan.datasetId(), plan.seed(), plan.runAsUserId());
+        plan.datasetId(), plan.seed(), plan.runAsUserId(), stepExecId);
   }
 
   /**

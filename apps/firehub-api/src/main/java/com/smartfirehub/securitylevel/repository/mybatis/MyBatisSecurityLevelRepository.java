@@ -207,6 +207,11 @@ public class MyBatisSecurityLevelRepository implements SecurityLevelRepository {
   }
 
   @Override
+  public int moveStepDatasets(long fromLevelId, long toLevelId) {
+    return mapper.moveStepDatasets(fromLevelId, toLevelId);
+  }
+
+  @Override
   public int moveRoles(long fromLevelId, long toLevelId) {
     return mapper.moveRoles(fromLevelId, toLevelId);
   }

@@ -38,6 +38,7 @@ import com.smartfirehub.securitylevel.access.SqlAccessResult;
 import com.smartfirehub.securitylevel.ai.AiCall;
 import com.smartfirehub.securitylevel.ai.AiCallContext;
 import com.smartfirehub.securitylevel.ai.AiHostingResolver;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.StepDataset;
 import com.smartfirehub.user.repository.UserRepository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -53,6 +54,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -2826,12 +2828,18 @@ public class PipelineService {
    * 보여 주고 아니면 원문 전체를 고정 문구로 바꾼다. 저장 시점이 아니라 조회 시점에 가리는 이유: 저장본을 지우면 볼 자격이 있는 사용자(실행 주체 등)의 디버깅 정보까지
    * 사라진다.
    *
-   * <p>"조회 시점"의 판정은 실행 당시가 아니라 <b>현재</b> 스텝 정의를 본다. 그래서 SQL 을 고치면 옛 기록이 새 SQL 로 판정된다. 저장 문구에 삭제된
-   * 테이블 이름이 실린 경우(WD-2043, {@link DatasetAccessGuard#missingTablesMessage})는 그 이름을 {@link
-   * #canSeeStoredMissingTables} 로 따로 따져 SQL 수정과 무관하게 가린다. 그 밖의 원문(PG 오류 등)은 현재 정의 판정만 받는다.
+   * <p>"조회 시점"의 판정 대상은 지금 스텝 정의가 아니라 <b>그 실행이 다룬 데이터셋</b>이다(WD-2065) — 러너가 스텝 실행 전에 남긴 기록을 지금
+   * 등급(지워졌으면 기록 등급과 삭제 기록, {@link DatasetAccessGuard#hiddenStepDatasets})으로 판정한다. 그래서 스텝을 고치거나 지우거나
+   * 순서를 바꿔도 옛 기록의 공개 여부는 그대로다. 실행 주체라도 지금 못 보는 데이터셋이 있으면 가리고, AI 대행 요청은 전부 살아 있고 superseded 가 아니며
+   * AI(+SHARE) 허용이어야 한다.
    *
-   * <p>판정이 모호하면 가린다(과잉 은닉은 허용, 과소 은닉은 불허). 상세 화면은 실행 중 3초마다 폴링하므로, 가릴 원문이 하나도 없으면 판정 자체를 건너뛰고 스텝
-   * 판정은 요청당 스텝마다 한 번만 한다(메모).
+   * <p>기록이 없는 스텝 실행(기록 도입 전, SKIPPED, 출력 없는 PYTHON 등)은 현재 정의 판정({@link #canSeeRawStepText})에 「실행 뒤
+   * 파이프라인이 고쳐지지 않음」을 더한다 — 고쳐졌으면 현재 정의가 그때 정의라는 보장이 없어 실행 주체·테넌트 관리자만 본다(AI 대행 요청에는 그 예외도 없다). 지금
+   * 판정보다 넓게 보이는 경우는 없다. 저장 문구에 삭제된 테이블 이름이 실린 경우(WD-2043, {@link
+   * DatasetAccessGuard#missingTablesMessage})는 두 경우 모두 {@link #canSeeStoredMissingTables} 를 함께 따진다.
+   *
+   * <p>판정이 모호하면 가린다(과잉 은닉은 허용, 과소 은닉은 불허). 상세 화면은 실행 중 3초마다 폴링하므로, 가릴 원문이 하나도 없으면 판정 자체를 건너뛰고, 기록은
+   * 실행당 한 번에 읽으며, 현재 스텝 정의와 수정 시각은 기록 없는 스텝을 판정할 때만 읽는다.
    */
   private ExecutionDetailResponse withholdRawErrorsFromViewer(
       Long pipelineId, ExecutionDetailResponse execution) {
@@ -2842,36 +2850,33 @@ public class PipelineService {
       return execution;
     }
     Clearance viewer = clearanceResolver.current();
-    // 판정 근거가 없는 스텝의 원문은 실행 주체 본인과 테넌트 관리자(관리자 우회 개념 — DatasetAccessPolicy 와 같은 tenantAdmin)에게만 보인다.
-    Long runAsUserId = executionRepository.findExecutedById(execution.id()).orElse(null);
-    boolean undeterminedAllowed =
-        viewer.tenantAdmin() || (runAsUserId != null && runAsUserId == viewer.userId());
-    // 스텝 정의는 현재 상태로, step_order 순으로 읽는다 — {{#N}} 은 이 순서의 N 번째 스텝이다(러너 resolveStepReferences 와 같은
-    // 해석).
-    // 출력 id 는 러너 TEMP 폴백(coalesce)이 반영된 값이다. 이름 가시성 조건은 여기서 쓰지 않는다.
-    List<PipelineStepResponse> orderedSteps =
-        stepRepository.findByPipelineId(pipelineId, datasetAccessGuard.visibility(viewer));
-    Map<Long, PipelineStepResponse> stepsById = new HashMap<>();
-    for (PipelineStepResponse s : orderedSteps) {
-      stepsById.put(s.id(), s);
-    }
-    // stepId → 원문 공개 여부(요청당 한 번만 판정).
+    Optional<AiCall> ai = aiCallContext.current();
+    Map<Long, List<StepDataset>> records = datasetAccessGuard.stepDatasets(execution.id());
+    Set<StepDataset> hidden =
+        datasetAccessGuard.hiddenStepDatasets(
+            viewer, records.values().stream().flatMap(List::stream).toList(), ai);
+    CurrentDefinitionJudge current =
+        new CurrentDefinitionJudge(pipelineId, execution, viewer, ai.isPresent());
+    // 스텝 실행 id → 원문 공개 여부(요청당 한 번만 판정).
     Map<Long, Boolean> verdicts = new HashMap<>();
-    java.util.function.Function<Long, Boolean> canSee =
-        stepId ->
+    Predicate<StepExecutionResponse> canSee =
+        se ->
             verdicts.computeIfAbsent(
-                stepId,
-                id ->
-                    canSeeRawStepText(
-                        viewer, stepsById.get(id), orderedSteps, undeterminedAllowed));
+                se.id(),
+                id -> {
+                  List<StepDataset> used = records.get(id);
+                  return used == null
+                      ? current.canSee(se.stepId())
+                      : used.stream().noneMatch(hidden::contains);
+                });
 
     List<StepExecutionResponse> steps = new java.util.ArrayList<>();
     for (StepExecutionResponse se : execution.stepExecutions()) {
       boolean hasText = se.errorMessage() != null || se.log() != null;
-      // 현재 SQL 판정(canSee)에 더해, 저장된 원문에 실린 삭제 테이블 이름도 따진다(WD-2043) — SQL 을 고친 뒤에는 현재 정의가 그 이름을 모른다.
+      // 데이터셋 판정(canSee)에 더해, 저장된 원문에 실린 삭제 테이블 이름도 따진다(WD-2043).
       steps.add(
           hasText
-                  && !(canSee.apply(se.stepId())
+                  && !(canSee.test(se)
                       && canSeeStoredMissingTables(viewer, se.errorMessage())
                       && canSeeStoredMissingTables(viewer, se.log()))
               ? new StepExecutionResponse(
@@ -2887,15 +2892,19 @@ public class PipelineService {
                   se.errorMessage() != null)
               : se);
     }
-    // 실행 단위 오류(스텝 밖 최상위 예외)는 어느 스텝에서 왔는지 알 수 없으므로, 이 실행의 스텝과 현재 파이프라인 스텝 중 하나라도 조회자가 못 보면 가린다.
+    // 실행 단위 오류(스텝 밖 최상위 예외)는 어느 스텝에서 왔는지 알 수 없으므로, 이 실행의 스텝 중 하나라도 못 보면 가린다. 기록이 빠진 스텝 실행이 있거나 스텝
+    // 실행이 하나도 없으면 무엇을 다뤘는지 다 알 수 없어, 현재 파이프라인 스텝 전부도 통과해야 한다.
     String executionError = execution.errorMessage();
     boolean executionErrorMasked = false;
     if (executionError != null) {
-      boolean anyHidden =
-          execution.stepExecutions().stream().anyMatch(se -> !canSee.apply(se.stepId()))
-              || orderedSteps.stream().anyMatch(s -> !canSee.apply(s.id()))
-              || !canSeeStoredMissingTables(viewer, executionError);
-      if (anyHidden) {
+      boolean allRecorded =
+          !execution.stepExecutions().isEmpty()
+              && execution.stepExecutions().stream().allMatch(se -> records.containsKey(se.id()));
+      boolean visible =
+          execution.stepExecutions().stream().allMatch(canSee)
+              && (allRecorded || current.canSeeAll())
+              && canSeeStoredMissingTables(viewer, executionError);
+      if (!visible) {
         executionError = WITHHELD_EXECUTION_ERROR_MESSAGE;
         executionErrorMasked = true;
       }
@@ -2915,6 +2924,81 @@ public class PipelineService {
         // 취소 요청 정보는 원문 오류가 아니라 가리지 않는다(WD-153) — 가림 대상 조회자에게도 "누가 언제 취소했는지"는 보여야 한다.
         execution.cancelRequestedAt(),
         execution.cancelRequestedBy());
+  }
+
+  /**
+   * 기록 없는 스텝 실행의 현재 정의 판정(WD-2065) — 요청 하나 동안만 산다. 현재 스텝 정의·실행 주체·수정 시각은 처음 필요할 때 한 번만 읽는다(기록이 모두
+   * 있는 실행은 읽지 않는다).
+   */
+  private final class CurrentDefinitionJudge {
+    private final Long pipelineId;
+    private final ExecutionDetailResponse execution;
+    private final Clearance viewer;
+
+    /** 현재 스텝 정의(step_order 순) — 아직 읽지 않았으면 null. */
+    private List<PipelineStepResponse> orderedSteps;
+
+    private final Map<Long, PipelineStepResponse> stepsById = new HashMap<>();
+
+    /** 스텝 id → 판정. 스텝 실행별 판정과 {@link #canSeeAll} 이 같은 스텝의 SQL 을 두 번 풀지 않게 한다. */
+    private final Map<Long, Boolean> verdictsByStep = new HashMap<>();
+
+    /** AI 대행 요청인가 — 원문이 LLM 으로 가므로 {@link #exempt} 를 쓰지 않는다. */
+    private final boolean aiRequest;
+
+    /** 판정 근거가 없는 스텝·고쳐진 뒤의 원문을 볼 수 있는 조회자(AI 대행이 아닌 실행 주체 본인·테넌트 관리자)인가. */
+    private boolean exempt;
+
+    /** 실행이 만들어진 뒤로 파이프라인이 고쳐지지 않았는가. */
+    private boolean notEdited;
+
+    CurrentDefinitionJudge(
+        Long pipelineId, ExecutionDetailResponse execution, Clearance viewer, boolean aiRequest) {
+      this.pipelineId = pipelineId;
+      this.execution = execution;
+      this.viewer = viewer;
+      this.aiRequest = aiRequest;
+    }
+
+    /** 판정에 쓸 현재 정의·실행 주체·수정 시각을 한 번만 읽는다 — 기록이 모두 있는 실행은 조회 비용을 내지 않게 처음 필요할 때 부른다. */
+    private void load() {
+      if (orderedSteps != null) {
+        return;
+      }
+      // 관리자 우회 개념 — DatasetAccessPolicy 와 같은 tenantAdmin.
+      Long runAsUserId = executionRepository.findExecutedById(execution.id()).orElse(null);
+      exempt =
+          !aiRequest
+              && (viewer.tenantAdmin() || (runAsUserId != null && runAsUserId == viewer.userId()));
+      // 수정 시각을 모르면 고쳐진 것으로 본다(fail-closed). 실행 생성은 파이프라인 행을 잠그고 스텝을 읽으므로,
+      // 수정이 실행 생성보다 앞이면 실행이 읽은 정의가 지금 정의다.
+      LocalDateTime updatedAt = pipelineRepository.findUpdatedAtById(pipelineId).orElse(null);
+      notEdited = updatedAt != null && updatedAt.isBefore(execution.createdAt());
+      // 스텝 정의는 step_order 순으로 읽는다 — {{#N}} 은 이 순서의 N 번째 스텝이다(러너 resolveStepReferences 와 같은 해석).
+      // 출력 id 는 러너 TEMP 폴백(coalesce)이 반영된 값이다. 이름 가시성 조건은 여기서 쓰지 않는다.
+      orderedSteps =
+          stepRepository.findByPipelineId(pipelineId, datasetAccessGuard.visibility(viewer));
+      orderedSteps.forEach(s -> stepsById.put(s.id(), s));
+    }
+
+    /**
+     * 그 스텝의 원문을 현재 정의로 보여도 되는가. 고쳐졌으면 실행 주체·관리자만이고, AI 대행 요청은 원문이 LLM 으로 가므로 그 예외 없이 고쳐지지 않았어야 한다.
+     * 현재 정의에 없는 스텝(stepId null 포함)은 {@link #canSeeRawStepText} 의 근거 없는 스텝 규칙을 탄다.
+     */
+    boolean canSee(Long stepId) {
+      load();
+      return verdictsByStep.computeIfAbsent(
+          stepId,
+          id ->
+              (notEdited || exempt)
+                  && canSeeRawStepText(viewer, stepsById.get(id), orderedSteps, exempt));
+    }
+
+    /** 현재 파이프라인의 스텝 전부가 {@link #canSee} 를 통과하는가. */
+    boolean canSeeAll() {
+      load();
+      return orderedSteps.stream().allMatch(s -> canSee(s.id()));
+    }
   }
 
   /**

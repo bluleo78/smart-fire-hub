@@ -9,6 +9,7 @@ import com.smartfirehub.jooq.Keys;
 import com.smartfirehub.jooq.Public;
 import com.smartfirehub.jooq.tables.PipelineExecution.PipelineExecutionPath;
 import com.smartfirehub.jooq.tables.PipelineStep.PipelineStepPath;
+import com.smartfirehub.jooq.tables.PipelineStepExecutionDataset.PipelineStepExecutionDatasetPath;
 import com.smartfirehub.jooq.tables.Tenant.TenantPath;
 import com.smartfirehub.jooq.tables.records.PipelineStepExecutionRecord;
 
@@ -251,6 +252,19 @@ public class PipelineStepExecution extends TableImpl<PipelineStepExecutionRecord
             _pipelineStep = new PipelineStepPath(this, Keys.PIPELINE_STEP_EXECUTION__PIPELINE_STEP_EXECUTION_STEP_ID_FKEY, null);
 
         return _pipelineStep;
+    }
+
+    private transient PipelineStepExecutionDatasetPath _pipelineStepExecutionDataset;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.pipeline_step_execution_dataset</code> table
+     */
+    public PipelineStepExecutionDatasetPath pipelineStepExecutionDataset() {
+        if (_pipelineStepExecutionDataset == null)
+            _pipelineStepExecutionDataset = new PipelineStepExecutionDatasetPath(this, null, Keys.PIPELINE_STEP_EXECUTION_DATASET__STEP_EXEC_DATASET_STEP_EXECUTION_ID_FKEY.getInverseKey());
+
+        return _pipelineStepExecutionDataset;
     }
 
     @Override

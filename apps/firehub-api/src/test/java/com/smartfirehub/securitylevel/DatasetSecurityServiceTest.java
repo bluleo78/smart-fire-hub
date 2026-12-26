@@ -965,13 +965,13 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
     long out = dataset("기밀");
     fx.grantUser(out, a);
     var seed = Set.of(GrantSubject.user(b), GrantSubject.user(runAs));
-    inTenantFixture(() -> service.resetPipelineOutputAllowlist(out, seed, runAs));
+    inTenantFixture(() -> service.resetPipelineOutputAllowlist(out, seed, runAs, null));
     assertThat(subjects(out))
         .containsExactlyInAnyOrder(GrantSubject.user(b), GrantSubject.user(runAs));
     // a 제거 1 + b·runAs 추가 2.
     assertThat(auditCount(runAs, "DATASET_ACCESS_GRANT_REMOVE")).isEqualTo(1);
     assertThat(auditCount(runAs, "DATASET_ACCESS_GRANT_ADD")).isEqualTo(2);
-    inTenantFixture(() -> service.resetPipelineOutputAllowlist(out, seed, runAs));
+    inTenantFixture(() -> service.resetPipelineOutputAllowlist(out, seed, runAs, null));
     assertThat(auditCount(runAs, "DATASET_ACCESS_GRANT_REMOVE")).isEqualTo(1);
     assertThat(auditCount(runAs, "DATASET_ACCESS_GRANT_ADD")).isEqualTo(2);
   }

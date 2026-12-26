@@ -63,6 +63,7 @@ import com.smartfirehub.jooq.tables.PipelineExecution;
 import com.smartfirehub.jooq.tables.PipelineStep;
 import com.smartfirehub.jooq.tables.PipelineStepDependency;
 import com.smartfirehub.jooq.tables.PipelineStepExecution;
+import com.smartfirehub.jooq.tables.PipelineStepExecutionDataset;
 import com.smartfirehub.jooq.tables.PipelineStepInput;
 import com.smartfirehub.jooq.tables.PipelineTrigger;
 import com.smartfirehub.jooq.tables.PlatformRole;
@@ -478,6 +479,11 @@ public class Public extends SchemaImpl {
      * The table <code>public.pipeline_step_execution</code>.
      */
     public final PipelineStepExecution PIPELINE_STEP_EXECUTION = PipelineStepExecution.PIPELINE_STEP_EXECUTION;
+
+    /**
+     * The table <code>public.pipeline_step_execution_dataset</code>.
+     */
+    public final PipelineStepExecutionDataset PIPELINE_STEP_EXECUTION_DATASET = PipelineStepExecutionDataset.PIPELINE_STEP_EXECUTION_DATASET;
 
     /**
      * The table <code>public.pipeline_step_input</code>.
@@ -1173,6 +1179,7 @@ public class Public extends SchemaImpl {
             PipelineStep.PIPELINE_STEP,
             PipelineStepDependency.PIPELINE_STEP_DEPENDENCY,
             PipelineStepExecution.PIPELINE_STEP_EXECUTION,
+            PipelineStepExecutionDataset.PIPELINE_STEP_EXECUTION_DATASET,
             PipelineStepInput.PIPELINE_STEP_INPUT,
             PipelineTrigger.PIPELINE_TRIGGER,
             PlatformRole.PLATFORM_ROLE,

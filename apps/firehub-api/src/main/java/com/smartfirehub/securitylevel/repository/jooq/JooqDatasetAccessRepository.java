@@ -3,6 +3,8 @@ package com.smartfirehub.securitylevel.repository.jooq;
 import static com.smartfirehub.jooq.Tables.DATASET;
 import static com.smartfirehub.jooq.Tables.DATASET_ACCESS_GRANT;
 import static com.smartfirehub.jooq.Tables.DELETED_DATASET_TABLE;
+import static com.smartfirehub.jooq.Tables.PIPELINE_STEP_EXECUTION;
+import static com.smartfirehub.jooq.Tables.PIPELINE_STEP_EXECUTION_DATASET;
 import static com.smartfirehub.jooq.Tables.ROLE;
 import static com.smartfirehub.jooq.Tables.SECURITY_LEVEL;
 import static com.smartfirehub.jooq.Tables.USER;
@@ -12,6 +14,7 @@ import static org.jooq.impl.DSL.falseCondition;
 import static org.jooq.impl.DSL.field;
 import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.selectOne;
+import static org.jooq.impl.DSL.val;
 
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
 import com.smartfirehub.securitylevel.access.Clearance;
@@ -22,10 +25,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
@@ -36,6 +41,7 @@ import org.springframework.stereotype.Repository;
  *
  * <p>판정에 필요한 "사실"(데이터셋의 등급 정책 + 이 사용자가 허용 목록에 있는가)과 사용자 자격 원자료를 읽는다. 판정 자체는 하지 않는다.
  */
+@Slf4j
 @Repository
 @ConditionalOnPostgresPlatformDb
 @RequiredArgsConstructor
@@ -96,6 +102,99 @@ public class JooqDatasetAccessRepository implements DatasetAccessRepository {
                               ? null
                               : JooqSecurityLevelRepository.toPolicy(r.into(SECURITY_LEVEL))));
             });
+    return out;
+  }
+
+  // 쓰기라 클래스의 readOnly 를 덮는다. 지우고 다시 넣는 두 문장이 한 트랜잭션이어야 실패 때 앞 기록이 남는다.
+  @Override
+  @org.springframework.transaction.annotation.Transactional
+  public void recordStepDatasets(long stepExecutionId, Collection<Long> datasetIds) {
+    Set<Long> ids = new LinkedHashSet<>(datasetIds);
+    if (ids.isEmpty()) {
+      return;
+    }
+    var r = PIPELINE_STEP_EXECUTION_DATASET;
+    // UPSERT 문법이 PG·Tibero 에서 달라 DELETE + INSERT 로 쓴다.
+    dsl.deleteFrom(r)
+        .where(r.STEP_EXECUTION_ID.eq(stepExecutionId))
+        .and(r.DATASET_ID.in(ids))
+        .execute();
+    int inserted =
+        dsl.insertInto(r, r.STEP_EXECUTION_ID, r.DATASET_ID, r.TABLE_NAME, r.SECURITY_LEVEL_ID)
+            .select(
+                dsl.select(
+                        val(stepExecutionId),
+                        DATASET.ID,
+                        DATASET.TABLE_NAME,
+                        DATASET.SECURITY_LEVEL_ID)
+                    .from(DATASET)
+                    .where(DATASET.ID.in(ids)))
+            .execute();
+    if (inserted != ids.size()) {
+      log.warn(
+          "스텝 실행이 다룬 데이터셋을 모두 기록하지 못함: stepExecutionId={}, datasetIds={}", stepExecutionId, ids);
+      throw new IllegalStateException(STEP_DATASET_MISSING_MESSAGE);
+    }
+  }
+
+  @Override
+  @org.springframework.transaction.annotation.Transactional
+  public int supersedeStepDatasets(long datasetId, Long exceptStepExecutionId) {
+    var r = PIPELINE_STEP_EXECUTION_DATASET;
+    // 이미 표시된 행은 다시 쓰지 않는다 — 되풀이 실행으로 쌓인 옛 기록을 매번 갱신하지 않게.
+    Condition where = r.DATASET_ID.eq(datasetId).and(r.SUPERSEDED.isFalse());
+    if (exceptStepExecutionId != null) {
+      where = where.and(r.STEP_EXECUTION_ID.ne(exceptStepExecutionId));
+    }
+    return dsl.update(r).set(r.SUPERSEDED, true).where(where).execute();
+  }
+
+  @Override
+  public Set<Long> findStepDatasetLevelIds(long datasetId) {
+    var r = PIPELINE_STEP_EXECUTION_DATASET;
+    return dsl.selectDistinct(r.SECURITY_LEVEL_ID)
+        .from(r)
+        .where(r.DATASET_ID.eq(datasetId))
+        .and(r.SECURITY_LEVEL_ID.isNotNull())
+        .fetchSet(r.SECURITY_LEVEL_ID);
+  }
+
+  @Override
+  @org.springframework.transaction.annotation.Transactional
+  public void replaceStepDatasetLevel(long datasetId, long fromLevelId, long toLevelId) {
+    var r = PIPELINE_STEP_EXECUTION_DATASET;
+    dsl.update(r)
+        .set(r.SECURITY_LEVEL_ID, toLevelId)
+        .where(r.DATASET_ID.eq(datasetId))
+        .and(r.SECURITY_LEVEL_ID.eq(fromLevelId))
+        .execute();
+  }
+
+  @Override
+  public Map<Long, List<StepDataset>> findStepDatasets(long executionId) {
+    var r = PIPELINE_STEP_EXECUTION_DATASET;
+    // LEFT JOIN — 등급이 지워진(NULL) 기록이 빠지면 판정이 넓어진다.
+    Map<Long, List<StepDataset>> out = new HashMap<>();
+    dsl.select(r.STEP_EXECUTION_ID, r.DATASET_ID, r.TABLE_NAME, r.SUPERSEDED)
+        .select(SECURITY_LEVEL.fields())
+        .from(r)
+        .join(PIPELINE_STEP_EXECUTION)
+        .on(PIPELINE_STEP_EXECUTION.ID.eq(r.STEP_EXECUTION_ID))
+        .leftJoin(SECURITY_LEVEL)
+        .on(SECURITY_LEVEL.ID.eq(r.SECURITY_LEVEL_ID))
+        .where(PIPELINE_STEP_EXECUTION.EXECUTION_ID.eq(executionId))
+        .fetch()
+        .forEach(
+            row ->
+                out.computeIfAbsent(row.get(r.STEP_EXECUTION_ID), k -> new ArrayList<>())
+                    .add(
+                        new StepDataset(
+                            row.get(r.DATASET_ID),
+                            row.get(r.TABLE_NAME),
+                            row.get(SECURITY_LEVEL.ID) == null
+                                ? null
+                                : JooqSecurityLevelRepository.toPolicy(row.into(SECURITY_LEVEL)),
+                            row.get(r.SUPERSEDED))));
     return out;
   }
 

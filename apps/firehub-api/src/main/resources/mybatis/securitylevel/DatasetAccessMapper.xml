@@ -48,6 +48,26 @@
     </constructor>
   </resultMap>
 
+  <!-- 스텝 실행 데이터셋 기록 행(WD-2065) — 등급 열 매핑은 factRow 와 같다. -->
+  <resultMap id="stepDatasetRow" type="com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows$StepDatasetRow">
+    <constructor>
+      <arg column="step_execution_id" javaType="java.lang.Long"/>
+      <arg column="dataset_id" javaType="java.lang.Long"/>
+      <arg column="dataset_table_name" javaType="java.lang.String"/>
+      <arg column="level_id" javaType="java.lang.Long"/>
+      <arg column="level_name" javaType="java.lang.String"/>
+      <arg column="level_rank" javaType="java.lang.Integer"/>
+      <arg column="is_default" javaType="java.lang.Boolean"/>
+      <arg column="allowlist_required" javaType="java.lang.Boolean"/>
+      <arg column="admin_bypass" javaType="java.lang.Boolean"/>
+      <arg column="export_policy" javaType="com.smartfirehub.securitylevel.access.LevelPolicy$ExportPolicy"/>
+      <arg column="ai_policy" javaType="com.smartfirehub.securitylevel.access.LevelPolicy$AiPolicy"/>
+      <arg column="share_policy" javaType="com.smartfirehub.securitylevel.access.LevelPolicy$SharePolicy"/>
+      <arg column="audit_access" javaType="java.lang.Boolean"/>
+      <arg column="superseded" javaType="java.lang.Boolean"/>
+    </constructor>
+  </resultMap>
+
   <resultMap id="clearanceRoleRow" type="com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows$ClearanceRoleRow">
     <constructor>
       <arg column="user_id" javaType="java.lang.Long"/>
@@ -97,6 +117,48 @@
       FROM deleted_dataset_table x
       LEFT JOIN security_level sl ON sl.id = x.security_level_id
      WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="x.table_name"/></include>
+  </select>
+
+  <delete id="deleteStepDatasets">
+    DELETE FROM pipeline_step_execution_dataset
+     WHERE step_execution_id = #{stepExecutionId}
+       AND <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="dataset_id"/></include>
+  </delete>
+
+  <!-- 다룬 데이터셋의 지금 이름·등급을 복사한다. tenant_id 는 열 DEFAULT(테넌트 컨텍스트)가 채운다. -->
+  <insert id="insertStepDatasets">
+    INSERT INTO pipeline_step_execution_dataset (step_execution_id, dataset_id, table_name, security_level_id)
+    SELECT #{stepExecutionId}, d.id, d.table_name, d.security_level_id FROM dataset d
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="d.id"/></include>
+  </insert>
+
+  <!-- TEMP 가 넓어질 때 그 데이터셋의 앞선 기록에 표시한다(WD-2065). 이미 표시된 행은 다시 쓰지 않는다. -->
+  <update id="supersedeStepDatasets">
+    UPDATE pipeline_step_execution_dataset SET superseded = #{superseded,jdbcType=BOOLEAN}
+     WHERE dataset_id = #{datasetId} AND superseded &lt;&gt; #{superseded,jdbcType=BOOLEAN}
+    <if test="exceptStepExecutionId != null">AND step_execution_id &lt;&gt; #{exceptStepExecutionId}</if>
+  </update>
+
+  <select id="selectStepDatasetLevelIds" resultType="long">
+    SELECT DISTINCT security_level_id FROM pipeline_step_execution_dataset
+     WHERE dataset_id = #{datasetId} AND security_level_id IS NOT NULL
+  </select>
+
+  <!-- 뒤에 올린 등급을 옛 기록에 남긴다(WD-2065) — 데이터셋이 사라지면 기록 등급으로만 판정한다. -->
+  <update id="replaceStepDatasetLevel">
+    UPDATE pipeline_step_execution_dataset SET security_level_id = #{toLevelId}
+     WHERE dataset_id = #{datasetId} AND security_level_id = #{fromLevelId}
+  </update>
+
+  <!-- LEFT JOIN — 등급이 지워진(NULL) 기록이 빠지면 판정이 넓어진다. -->
+  <select id="selectStepDatasets" resultMap="stepDatasetRow">
+    SELECT x.step_execution_id, x.dataset_id, x.table_name AS dataset_table_name, x.superseded,
+           sl.id AS level_id, sl.name AS level_name, sl.rank AS level_rank, sl.is_default, sl.allowlist_required,
+           sl.admin_bypass, sl.export_policy, sl.ai_policy, sl.share_policy, sl.audit_access
+      FROM pipeline_step_execution_dataset x
+      JOIN pipeline_step_execution se ON se.id = x.step_execution_id
+      LEFT JOIN security_level sl ON sl.id = x.security_level_id
+     WHERE se.execution_id = #{executionId}
   </select>
 
   <select id="selectFactsByIds" resultMap="factRow">

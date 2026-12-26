@@ -584,6 +584,29 @@ class PipelineSqlAccessTest extends IntegrationTestBase {
     assertThat(levelEventsFor(lowOutId)).hasSize(1);
   }
 
+  /** WD-2065: 실행이 다룬 입력과 TEMP 출력이 상향 뒤 등급으로 실제 DB 에 남는다. */
+  @Test
+  void run_recordsTouchedDatasetsWithRaisedTempLevel() throws Exception {
+    long runner = userAt("민감");
+    long p = pipeline(runner, "SELECT v FROM " + qualified(secTable), null);
+    long execution = executionService.executePipeline(p, runner);
+    assertThat(waitForEnd(execution)).isEqualTo("COMPLETED");
+
+    var recorded =
+        inTenantFixture(
+            () ->
+                dsl.fetch(
+                        "SELECT d.dataset_id, d.security_level_id"
+                            + " FROM pipeline_step_execution_dataset d"
+                            + " JOIN pipeline_step_execution s ON s.id = d.step_execution_id"
+                            + " WHERE s.execution_id = ?",
+                        execution)
+                    .intoMap(r -> r.get(0, Long.class), r -> r.get(1, Long.class)));
+    assertThat(recorded)
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.of(tableId(secTable), fx.levelId("민감"), tempOf(p, "step"), fx.levelId("민감")));
+  }
+
   /**
    * SQL 스텝의 선언 입력(inputDatasetIds)도 전파 입력이다(스펙 §4.5 "∪ 선언 입력"). SQL 은 공개만 읽어도 선언 입력이 민감이면 TEMP 는
    * 민감.

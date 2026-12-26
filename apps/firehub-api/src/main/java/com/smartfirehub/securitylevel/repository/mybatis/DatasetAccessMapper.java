@@ -4,6 +4,7 @@ import com.smartfirehub.global.platformdb.mybatis.PlatformMapper;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.ClearanceRoleRow;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.DeletedTableRow;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.FactRow;
+import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.StepDatasetRow;
 import java.util.List;
 import org.apache.ibatis.annotations.Param;
 
@@ -22,6 +23,32 @@ public interface DatasetAccessMapper {
 
   /** 테이블 이름 조각의 삭제 기록(등급이 지워진 기록은 등급 열이 비어 있다). */
   List<DeletedTableRow> selectDeletedTables(@Param("chunks") List<List<String>> chunks);
+
+  /** 스텝 실행의 기록 중 id 조각에 든 데이터셋 행을 지운다(WD-2065 — 다시 넣기 전 단계). */
+  void deleteStepDatasets(
+      @Param("stepExecutionId") long stepExecutionId, @Param("chunks") List<List<Long>> chunks);
+
+  /** id 조각에 든 데이터셋의 현재 이름·등급을 스텝 실행 기록으로 복사한다. 넣은 행 수를 돌려준다(tenant_id 는 열 DEFAULT). */
+  int insertStepDatasets(
+      @Param("stepExecutionId") long stepExecutionId, @Param("chunks") List<List<Long>> chunks);
+
+  /** 데이터셋의 스텝 실행 기록을 superseded 로 바꾼다(지정 스텝 실행 제외, null 이면 전부). 바꾼 행 수를 돌려준다. */
+  int supersedeStepDatasets(
+      @Param("datasetId") long datasetId,
+      @Param("exceptStepExecutionId") Long exceptStepExecutionId,
+      @Param("superseded") boolean superseded);
+
+  /** 데이터셋의 스텝 실행 기록에 남은 등급 id(중복 없음, 등급이 지워진 기록 제외). */
+  List<Long> selectStepDatasetLevelIds(@Param("datasetId") long datasetId);
+
+  /** 데이터셋의 스텝 실행 기록 중 등급이 fromLevelId 인 것을 toLevelId 로 바꾼다. */
+  int replaceStepDatasetLevel(
+      @Param("datasetId") long datasetId,
+      @Param("fromLevelId") long fromLevelId,
+      @Param("toLevelId") long toLevelId);
+
+  /** 실행 하나의 스텝 실행 데이터셋 기록(등급이 지워진 기록은 등급 열이 비어 있다). */
+  List<StepDatasetRow> selectStepDatasets(@Param("executionId") long executionId);
 
   /** id 조각에 든 데이터셋의 판정 사실(userId·roleIds 로 허용 목록 여부를 함께 계산). */
   List<FactRow> selectFactsByIds(

@@ -202,6 +202,10 @@
     UPDATE deleted_dataset_table SET security_level_id = #{toLevelId} WHERE security_level_id = #{fromLevelId}
   </update>
 
+  <update id="moveStepDatasets">
+    UPDATE pipeline_step_execution_dataset SET security_level_id = #{toLevelId} WHERE security_level_id = #{fromLevelId}
+  </update>
+
   <update id="moveRoles">
     UPDATE role SET max_security_level_id = #{toLevelId} WHERE max_security_level_id = #{fromLevelId}
   </update>

@@ -4,6 +4,10 @@ import static com.smartfirehub.jooq.Tables.AUDIT_LOG;
 import static com.smartfirehub.jooq.Tables.DATASET;
 import static com.smartfirehub.jooq.Tables.DATASET_ACCESS_GRANT;
 import static com.smartfirehub.jooq.Tables.DELETED_DATASET_TABLE;
+import static com.smartfirehub.jooq.Tables.PIPELINE;
+import static com.smartfirehub.jooq.Tables.PIPELINE_EXECUTION;
+import static com.smartfirehub.jooq.Tables.PIPELINE_STEP_EXECUTION;
+import static com.smartfirehub.jooq.Tables.PIPELINE_STEP_EXECUTION_DATASET;
 import static com.smartfirehub.jooq.Tables.ROLE;
 import static com.smartfirehub.jooq.Tables.SECURITY_LEVEL;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -72,6 +76,11 @@ class SecurityLevelServiceTest extends IntegrationTestBase {
             inTenantFixture(
                 tenantId,
                 () -> dsl.deleteFrom(DATASET).where(DATASET.TENANT_ID.eq(tenantId)).execute()),
+        // 파이프라인(실행·스텝 실행·기록은 CASCADE)은 사용자를 참조하므로 사용자 정리보다 먼저 지운다.
+        () ->
+            inTenantFixture(
+                tenantId,
+                () -> dsl.deleteFrom(PIPELINE).where(PIPELINE.TENANT_ID.eq(tenantId)).execute()),
         () -> TestUsers.cleanup(dsl, fixtureTransactionTemplate, actor, tenantId),
         () ->
             TenantRlsTestSupport.deleteProvisionedTenantCascade(
@@ -367,6 +376,75 @@ class SecurityLevelServiceTest extends IntegrationTestBase {
         () ->
             service.delete(sensitive, new DeleteSecurityLevelRequest(levelId("내부"), null), actor));
     assertThat(deletedTableLevel("wd2043_down")).isNull();
+  }
+
+  /** WD-2065: 등급을 옮기며 지우면 스텝 실행이 다룬 데이터셋의 기록도 옮길 등급을 따라간다. */
+  @Test
+  void delete_movesStepDatasetRecords() {
+    insertDataset("민감");
+    long sensitive = levelId("민감");
+    long secret = levelId("기밀");
+    insertStepDatasetRecord(sensitive);
+    asTenant(() -> service.delete(sensitive, new DeleteSecurityLevelRequest(secret, null), actor));
+    assertThat(stepDatasetRecordLevel()).isEqualTo(secret);
+  }
+
+  /** WD-2065: 쓰는 곳이 없어 사유를 묻지 않은 하향 이동이면 기록을 낮은 등급으로 내리지 않고 비운다(관리자에게만 보임). */
+  @Test
+  void delete_unusedLevelDownward_doesNotLowerStepDatasetRecords() {
+    long sensitive = levelId("민감");
+    insertStepDatasetRecord(sensitive);
+    asTenant(
+        () ->
+            service.delete(sensitive, new DeleteSecurityLevelRequest(levelId("내부"), null), actor));
+    assertThat(stepDatasetRecordLevel()).isNull();
+  }
+
+  /** 파이프라인·실행·스텝 실행을 만들고 지워진 데이터셋(없는 id)의 기록 한 줄을 그 등급으로 남긴다. */
+  private void insertStepDatasetRecord(long levelId) {
+    inTenantFixture(
+        tenantId,
+        () -> {
+          long pipeline =
+              dsl.insertInto(PIPELINE)
+                  .set(PIPELINE.NAME, "wd2065-" + System.nanoTime())
+                  .set(PIPELINE.CREATED_BY, actor)
+                  .returning(PIPELINE.ID)
+                  .fetchSingle()
+                  .getId();
+          long execution =
+              dsl.insertInto(PIPELINE_EXECUTION)
+                  .set(PIPELINE_EXECUTION.PIPELINE_ID, pipeline)
+                  .set(PIPELINE_EXECUTION.EXECUTED_BY, actor)
+                  .set(PIPELINE_EXECUTION.STATUS, "COMPLETED")
+                  .returning(PIPELINE_EXECUTION.ID)
+                  .fetchSingle()
+                  .getId();
+          long stepExecution =
+              dsl.insertInto(PIPELINE_STEP_EXECUTION)
+                  .set(PIPELINE_STEP_EXECUTION.EXECUTION_ID, execution)
+                  .set(PIPELINE_STEP_EXECUTION.STEP_NAME, "s")
+                  .set(PIPELINE_STEP_EXECUTION.STATUS, "COMPLETED")
+                  .returning(PIPELINE_STEP_EXECUTION.ID)
+                  .fetchSingle()
+                  .getId();
+          dsl.insertInto(PIPELINE_STEP_EXECUTION_DATASET)
+              .set(PIPELINE_STEP_EXECUTION_DATASET.STEP_EXECUTION_ID, stepExecution)
+              .set(PIPELINE_STEP_EXECUTION_DATASET.DATASET_ID, -1L)
+              .set(PIPELINE_STEP_EXECUTION_DATASET.TABLE_NAME, "wd2065_gone")
+              .set(PIPELINE_STEP_EXECUTION_DATASET.SECURITY_LEVEL_ID, levelId)
+              .execute();
+          return null;
+        });
+  }
+
+  private Long stepDatasetRecordLevel() {
+    return inTenantFixture(
+        tenantId,
+        () ->
+            dsl.select(PIPELINE_STEP_EXECUTION_DATASET.SECURITY_LEVEL_ID)
+                .from(PIPELINE_STEP_EXECUTION_DATASET)
+                .fetchSingle(PIPELINE_STEP_EXECUTION_DATASET.SECURITY_LEVEL_ID));
   }
 
   private void insertDeletedTable(String tableName, long levelId) {

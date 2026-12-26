@@ -103,6 +103,35 @@ public final class DatasetAccessPolicy {
     };
   }
 
+  /**
+   * 등급을 from 에서 to 로 바꾸면 새로 볼 수 있는 사람이나 AI 가 생기는가(WD-2065). 순위가 올라도 허용 목록이 필요 없어지거나, 허용 목록 등급에서 관리자
+   * 우회가 켜지거나, AI·공유 정책이 느슨해지면 넓어진 것이다. 내보내기 정책은 열람 범위를 바꾸지 않아 보지 않는다.
+   */
+  public static boolean widens(LevelPolicy from, LevelPolicy to) {
+    return to.rank() < from.rank()
+        || allowlistTier(to) < allowlistTier(from)
+        // 정책 enum 은 느슨한 것부터 적혀 있다 — 순서가 앞이면 느슨해진 것이다.
+        || to.aiPolicy().compareTo(from.aiPolicy()) < 0
+        || to.sharePolicy().compareTo(from.sharePolicy()) < 0;
+  }
+
+  /**
+   * 내용이 지워진 데이터셋의 기록에 남길 등급으로 a 가 b 보다 엄한가(WD-2065). 지워진 기록은 허용 목록에 없는 것으로 판정하므로 허용 목록 등급은 아무도(우회가
+   * 켜져 있으면 관리자만) 못 본다 — 그래서 순위보다 이것을 먼저 비교한다. AI 는 지워진 기록의 원문을 언제나 받지 못하므로 AI·공유 정책은 보지 않는다.
+   */
+  public static boolean stricterForDeleted(LevelPolicy a, LevelPolicy b) {
+    int byAllowlist = Integer.compare(allowlistTier(a), allowlistTier(b));
+    return byAllowlist != 0 ? byAllowlist > 0 : a.rank() > b.rank();
+  }
+
+  /** 허용 목록에 없는 사람에게 얼마나 닫혀 있는가 — 0 순위만 본다, 1 관리자만, 2 아무도 못 본다. */
+  private static int allowlistTier(LevelPolicy level) {
+    if (!level.allowlistRequired()) {
+      return 0;
+    }
+    return level.adminBypass() ? 1 : 2;
+  }
+
   /** 등급 정책만으로 본 공유 허용(GraphRAG 적재·리포트 발송 판정의 등급 부분). */
   public static boolean shareAllowedForLevel(LevelPolicy level) {
     return level.sharePolicy() == LevelPolicy.SharePolicy.ALLOW;

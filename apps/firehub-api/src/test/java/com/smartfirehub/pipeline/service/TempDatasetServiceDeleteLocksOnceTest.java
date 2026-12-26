@@ -86,6 +86,10 @@ class TempDatasetServiceDeleteLocksOnceTest {
 
   @Mock private com.smartfirehub.vectorstore.ChunkVectorIndex chunkVectorIndex;
 
+  // WD-2065: 삭제 본문이 TEMP 의 지금 등급을 스텝 실행 기록에 남긴다 — 위와 같은 까닭으로 목이 필요하다.
+  @Mock
+  private com.smartfirehub.securitylevel.service.DatasetSecurityService datasetSecurityService;
+
   @InjectMocks private DatasetService datasetService;
 
   private TempDatasetService tempDatasetService;

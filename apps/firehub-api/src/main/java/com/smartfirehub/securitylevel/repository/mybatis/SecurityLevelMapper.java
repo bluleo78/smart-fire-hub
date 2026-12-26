@@ -90,6 +90,9 @@ public interface SecurityLevelMapper {
   /** 삭제된 데이터셋 기록의 등급을 일괄로 옮긴다(WD-2043). */
   int moveDeletedTables(@Param("fromLevelId") long fromLevelId, @Param("toLevelId") long toLevelId);
 
+  /** 스텝 실행 데이터셋 기록(WD-2065)의 등급을 일괄로 옮긴다. */
+  int moveStepDatasets(@Param("fromLevelId") long fromLevelId, @Param("toLevelId") long toLevelId);
+
   /** 역할 최대 등급을 일괄로 옮긴다. */
   int moveRoles(@Param("fromLevelId") long fromLevelId, @Param("toLevelId") long toLevelId);
 

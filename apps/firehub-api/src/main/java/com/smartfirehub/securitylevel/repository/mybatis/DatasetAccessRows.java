@@ -70,6 +70,24 @@ public final class DatasetAccessRows {
       Boolean auditAccess)
       implements LevelColumns {}
 
+  /** 스텝 실행이 다룬 데이터셋 기록 한 행(WD-2065) — 등급이 뒤에 지워졌으면 등급 열이 모두 null. */
+  public record StepDatasetRow(
+      Long stepExecutionId,
+      Long datasetId,
+      String tableName,
+      Long levelId,
+      String levelName,
+      Integer rank,
+      Boolean isDefault,
+      Boolean allowlistRequired,
+      Boolean adminBypass,
+      ExportPolicy exportPolicy,
+      AiPolicy aiPolicy,
+      SharePolicy sharePolicy,
+      Boolean auditAccess,
+      Boolean superseded)
+      implements LevelColumns {}
+
   /** 자격 계산 공통 조인 한 행 — (사용자, 역할, 역할 이름·시스템 여부, 역할 최대 등급 rank). */
   public record ClearanceRoleRow(
       Long userId, Long roleId, String roleName, Boolean isSystem, Integer rank) {}
