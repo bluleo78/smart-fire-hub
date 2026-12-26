@@ -40,6 +40,7 @@ export const securityLevelsApi = {
   getRoleClearance: (roleId: number) => client.get<RoleClearance>(`/roles/${roleId}/clearance`),
   previewRoleClearance: (roleId: number, securityLevelId: number) =>
     client.post<ClearancePreview>(`/roles/${roleId}/clearance/preview`, { securityLevelId }),
-  setRoleClearance: (roleId: number, securityLevelId: number) =>
-    client.put(`/roles/${roleId}/clearance`, { securityLevelId }),
+  // expectedSecurityLevelId: 등급을 고를 때 화면이 보이던 등급 — 그사이 바뀌었으면 서버가 409 EDIT_CONFLICT 로 거부한다 (WD-2111)
+  setRoleClearance: (roleId: number, data: { securityLevelId: number; expectedSecurityLevelId: number }) =>
+    client.put(`/roles/${roleId}/clearance`, data),
 };

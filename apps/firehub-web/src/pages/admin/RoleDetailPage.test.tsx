@@ -5,6 +5,7 @@
  * 화면(RoleDetailPage)을 renderScreen 으로 올려 MSW 위에서 시험한다. 앱 셸·권한 라우트 가드는 올리지 않는다(주소 → 화면 배선은 E2E @wiring 이 맡는다).
  * 브라우저가 필요한 것(편집 충돌 창의 포커스 유지, 오류 뒤 입력 칸 포커스 이동, 제목 글자 크기)은 E2E 에 @input·@layout 으로 남아 있다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +15,7 @@ import { server } from '@/test/msw/server';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createPermission, createPermissions } from '../../../e2e/factories/admin.factory';
+import { createLevels } from '../../../e2e/factories/security-level.factory';
 import { createGate, fill, permissionsHandler, sleep } from './adminShared.test-helpers';
 import {
   clearanceHandler,
@@ -93,7 +95,7 @@ describe('역할 상세 — 열람 등급 (화면 3)', () => {
     await waitFor(() => expect(card.getByRole('button', { name: '저장' })).toBeEnabled());
     await user.click(card.getByRole('button', { name: '저장' }));
 
-    await waitFor(() => expect(puts).toEqual([{ securityLevelId: 3 }]));
+    await waitFor(() => expect(puts).toEqual([{ securityLevelId: 3, expectedSecurityLevelId: 2 }]));
     await toast('열람 등급을 저장했습니다');
   });
 
@@ -130,7 +132,7 @@ describe('역할 상세 — 열람 등급 (화면 3)', () => {
 
     await toast('열람 등급을 저장했습니다');
     await sleep(100);
-    expect(puts).toEqual([{ securityLevelId: 1 }]);
+    expect(puts).toEqual([{ securityLevelId: 1, expectedSecurityLevelId: 3 }]);
   });
 
   it('선택을 바꾸면 새 선택의 미리보기가 올 때까지 저장이 막혀 이전 결과로 확인을 건너뛰지 않는다', async () => {
@@ -290,6 +292,293 @@ describe('역할 상세 — 열람 등급 (화면 3)', () => {
     expect(card.getByText('(최상위)')).toBeVisible();
     expect(card.getByText(/시스템 역할은 최상위 등급으로 고정됩니다\./)).toBeVisible();
     expect(card.queryAllByRole('radio')).toHaveLength(0);
+  });
+
+  /** WD-2111: 화면을 연 사이 다른 관리자가 바꾼 등급을 저장이 덮어쓰지 않는다. */
+  describe('그사이 바뀐 등급 (WD-2111)', () => {
+    const CONFLICT_MESSAGE = '그사이 이 역할의 열람 등급이 바뀌었습니다. 지금 등급을 확인한 뒤 다시 저장하세요.';
+
+    /**
+     * 열람 등급 상태를 가진 가짜 서버 — PUT 의 기준 등급이 지금 등급과 다르면 409, 같으면 저장한다.
+     * reloadFails·levelsReloadFails 를 켜면 409 뒤의 역할 등급·등급 목록 다시 읽기가 500 이고, roleGone 을 켜면 역할 등급 다시 읽기가 404 다.
+     */
+    function clearanceServer(
+      initialLevel: number,
+      opts: {
+        callerLost?: number;
+        reloadFails?: boolean;
+        levelsReloadFails?: boolean;
+        roleGone?: boolean;
+        /** 409 뒤의 역할 등급 다시 읽기를 붙잡아 둔다 — 읽는 사이 사용자가 하는 일을 시험한다. */
+        reloadGate?: Promise<void>;
+        /** 409 를 돌려줄 때 함께 일어나는 일(예: 연결 끊김) */
+        onConflict?: () => void;
+        /** 저장에 성공한 뒤의 역할 등급 다시 읽기가 500 */
+        readFailsAfterSave?: boolean;
+      } = {},
+    ) {
+      const state = { level: initialLevel, levels: createLevels(), conflicted: false, saved: false, reloads: 0 };
+      const puts: unknown[] = [];
+      const boom = () => HttpResponse.json(roleErrorBody(500, 'boom'), { status: 500 });
+      const handlers = [
+        http.get(`${API}/security-levels`, () =>
+          opts.levelsReloadFails && state.conflicted ? boom() : HttpResponse.json(state.levels),
+        ),
+        http.get(`${API}/roles/3/clearance`, async () => {
+          if (state.conflicted) {
+            state.reloads += 1;
+            await opts.reloadGate;
+          }
+          if (opts.readFailsAfterSave && state.saved) return boom();
+          if (opts.roleGone && state.conflicted) return HttpResponse.json(roleNotFoundBody, { status: 404 });
+          return opts.reloadFails && state.conflicted
+            ? boom()
+            : HttpResponse.json({ roleId: 3, securityLevelId: state.level, userCount: 2, fixed: false });
+        }),
+        previewHandler(3, () => ({
+          callerLostDatasetCount: opts.callerLost ?? 0,
+          topLevelRoleCountAfter: 1,
+          roleUserCount: 2,
+        })),
+        http.put(`${API}/roles/3/clearance`, async ({ request }) => {
+          const body = (await request.json()) as { securityLevelId: number; expectedSecurityLevelId: number };
+          puts.push(body);
+          if (body.expectedSecurityLevelId !== state.level) {
+            state.conflicted = true;
+            opts.onConflict?.();
+            return HttpResponse.json(roleErrorBody(409, CONFLICT_MESSAGE, { code: 'EDIT_CONFLICT' }), { status: 409 });
+          }
+          state.level = body.securityLevelId;
+          state.saved = true;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      ];
+      return { state, puts, handlers };
+    }
+
+    /** 화면을 열고 열람 등급 카드의 라디오·저장을 잡는다. */
+    async function openCard(clearance: ReturnType<typeof clearanceServer>) {
+      const view = renderRole({ handlers: clearance.handlers });
+      await ready();
+      const card = within(await screen.findByTestId('role-clearance-card'));
+      const radio = (name: RegExp) => card.getByRole('radio', { name });
+      const save = () => card.getByRole('button', { name: '저장' });
+      await card.findByRole('radio', { name: /내부/ });
+      /** 저장이 열릴 때까지(미리보기 도착) 기다렸다가 누른다. */
+      const clickSave = async () => {
+        await waitFor(() => expect(save()).toBeEnabled());
+        await view.user.click(save());
+      };
+      /** 같은 화면에서 등급이 다시 읽힌다(이름·권한 저장, 창 초점 복귀 등). */
+      const reload = () =>
+        act(async () => {
+          await view.queryClient.invalidateQueries({ queryKey: ['roles', 3, 'clearance'], exact: true });
+        });
+      return { ...view, card, radio, save, clickSave, reload };
+    }
+
+    it('화면을 연 사이 등급이 바뀌었으면 저장을 거부하고 지금 등급을 보여 준다', async () => {
+      const clearance = clearanceServer(2);
+      const { user, radio, save, clickSave } = await openCard(clearance);
+      clearance.state.level = 1; // 다른 관리자가 공개로 낮췄다
+
+      await user.click(radio(/민감/));
+      await clickSave();
+
+      expect(await toast(CONFLICT_MESSAGE)).toBeVisible();
+      expect(clearance.puts).toEqual([{ securityLevelId: 3, expectedSecurityLevelId: 2 }]);
+      await waitFor(() => expect(radio(/공개/)).toBeChecked());
+      expect(screen.queryByText('열람 등급을 저장했습니다')).toBeNull();
+      expect(save()).toBeDisabled();
+      expect(radio(/공개/)).toHaveFocus();
+
+      // 지금 등급을 확인하고 다시 고르면 새 기준으로 저장된다
+      await user.click(radio(/민감/));
+      await clickSave();
+      await toast('열람 등급을 저장했습니다');
+      expect(clearance.puts[1]).toEqual({ securityLevelId: 3, expectedSecurityLevelId: 1 });
+    });
+
+    it('같은 화면에서 등급이 다시 읽혀도 고를 때 본 등급을 기준으로 보낸다', async () => {
+      const clearance = clearanceServer(2);
+      const { user, radio, clickSave, reload } = await openCard(clearance);
+      await user.click(radio(/민감/));
+      clearance.state.level = 1;
+      await reload();
+
+      await clickSave();
+
+      expect(await toast(CONFLICT_MESSAGE)).toBeVisible();
+      expect(clearance.puts).toEqual([{ securityLevelId: 3, expectedSecurityLevelId: 2 }]);
+    });
+
+    it('고른 것을 되돌린 뒤 등급이 다시 읽히면 새 등급을 기준으로 삼는다', async () => {
+      const clearance = clearanceServer(2);
+      const { user, radio, clickSave, reload } = await openCard(clearance);
+      await user.click(radio(/민감/));
+      await user.click(radio(/내부/));
+      clearance.state.level = 1;
+      await reload();
+      await waitFor(() => expect(radio(/공개/)).toBeChecked());
+
+      await user.click(radio(/민감/));
+      await clickSave();
+
+      await toast('열람 등급을 저장했습니다');
+      expect(clearance.puts).toEqual([{ securityLevelId: 3, expectedSecurityLevelId: 1 }]);
+    });
+
+    it('409 뒤 다시 읽기가 실패하면 고른 등급을 그대로 둔다', async () => {
+      const clearance = clearanceServer(2, { reloadFails: true });
+      const { user, radio, clickSave } = await openCard(clearance);
+      clearance.state.level = 1;
+      await user.click(radio(/민감/));
+
+      await clickSave();
+      expect(await toast(CONFLICT_MESSAGE)).toBeVisible();
+      // 저장 처리(다시 읽기 포함)가 끝나 버튼 문구가 「저장」으로 돌아온 뒤에 본다
+      await clickSave();
+
+      await waitFor(() => expect(clearance.puts).toHaveLength(2));
+      expect(clearance.puts[1]).toEqual({ securityLevelId: 3, expectedSecurityLevelId: 2 });
+      expect(screen.getByTestId('role-clearance-card')).toBeVisible();
+      expect(radio(/민감/)).toBeChecked();
+    });
+
+    it('본인 하락 확인을 거친 저장도 충돌을 알린다', async () => {
+      const clearance = clearanceServer(3, { callerLost: 9 });
+      const { user, radio, clickSave } = await openCard(clearance);
+      clearance.state.level = 4;
+      await user.click(radio(/공개/));
+      await clickSave();
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '낮추기' }));
+
+      expect(await toast(CONFLICT_MESSAGE)).toBeVisible();
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await waitFor(() => expect(radio(/기밀/)).toBeChecked());
+      expect(clearance.puts).toEqual([{ securityLevelId: 1, expectedSecurityLevelId: 3 }]);
+      await waitFor(() => expect(radio(/기밀/)).toHaveFocus());
+    });
+
+    /** 다른 관리자가 새 등급(id 5)을 만들어 서버에 더한다. */
+    const addLevel = (clearance: ReturnType<typeof clearanceServer>) => {
+      clearance.state.levels = [...createLevels(), { ...createLevels()[3], id: 5, name: '극비', rank: 5 }];
+    };
+
+    it('지금 등급이 그사이 새로 만든 등급이면 등급 목록도 다시 읽어 선택해 보인다', async () => {
+      const clearance = clearanceServer(2);
+      const { user, radio, clickSave } = await openCard(clearance);
+      addLevel(clearance);
+      clearance.state.level = 5;
+      await user.click(radio(/민감/));
+
+      await clickSave();
+
+      expect(await toast(CONFLICT_MESSAGE)).toBeVisible();
+      await waitFor(() => expect(radio(/극비/)).toBeChecked());
+      expect(radio(/극비/)).toHaveFocus();
+    });
+
+    it('409 뒤 등급 목록만 다시 읽기에 실패해도 고른 등급을 그대로 둔다', async () => {
+      const clearance = clearanceServer(2, { levelsReloadFails: true });
+      const { user, radio, clickSave } = await openCard(clearance);
+      addLevel(clearance);
+      clearance.state.level = 5;
+      await user.click(radio(/민감/));
+
+      await clickSave();
+      expect(await toast(CONFLICT_MESSAGE)).toBeVisible();
+      await clickSave();
+
+      await waitFor(() => expect(clearance.puts).toHaveLength(2));
+      // 화면이 보인 적 없는 등급(5)이 아니라 처음 본 등급(2)을 계속 기준으로 보낸다
+      expect(clearance.puts[1]).toEqual({ securityLevelId: 3, expectedSecurityLevelId: 2 });
+      expect(radio(/민감/)).toBeChecked();
+    });
+
+    it('409 뒤 다시 읽기가 404(그새 삭제)면 안내 후 목록으로 돌아간다', async () => {
+      const clearance = clearanceServer(2, { roleGone: true });
+      const { user, location, radio, clickSave } = await openCard(clearance);
+      clearance.state.level = 1;
+      await user.click(radio(/민감/));
+
+      await clickSave();
+
+      await waitFor(() => expect(location()).toBe('/admin/roles'));
+      await leftDetail();
+      expect(await toast(ROLE_GONE_MESSAGE)).toBeVisible();
+    });
+
+    it('409 뒤 다시 읽는 사이 화면을 떠났으면 늦은 404 를 알리지 않는다', async () => {
+      const gate = createGate();
+      const clearance = clearanceServer(2, { roleGone: true, reloadGate: gate.promise });
+      const { user, location, radio, clickSave } = await openCard(clearance);
+      clearance.state.level = 1;
+      await user.click(radio(/민감/));
+      await clickSave();
+      await waitFor(() => expect(clearance.state.reloads).toBe(1));
+
+      await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+      await user.click(await screen.findByRole('button', { name: '이탈' }));
+      await leftDetail();
+      gate.release();
+      await sleep(100);
+
+      expect(screen.queryByText(ROLE_GONE_MESSAGE)).toBeNull();
+      expect(location()).toBe('/admin/roles');
+    });
+
+    it('409 뒤 다시 읽는 사이 새로 고른 등급은 지우지 않는다', async () => {
+      const gate = createGate();
+      const clearance = clearanceServer(2, { reloadGate: gate.promise });
+      const { user, card, radio, clickSave } = await openCard(clearance);
+      clearance.state.level = 1;
+      await user.click(radio(/민감/));
+      await clickSave();
+      await waitFor(() => expect(clearance.state.reloads).toBe(1));
+
+      await user.click(radio(/기밀/));
+      gate.release();
+      // 다시 읽기가 끝나 저장 중이 풀린 뒤에 본다
+      await waitFor(() => expect(card.getByRole('button', { name: '저장' })).toBeEnabled());
+
+      expect(radio(/기밀/)).toBeChecked();
+      await clickSave();
+      await waitFor(() => expect(clearance.puts).toHaveLength(2));
+      expect(clearance.puts[1]).toEqual({ securityLevelId: 4, expectedSecurityLevelId: 2 });
+    });
+
+    it('409 직후 연결이 끊기면 저장 중에 머물지 않고 고른 등급을 그대로 둔다', async () => {
+      const clearance = clearanceServer(2, { onConflict: () => onlineManager.setOnline(false) });
+      const { user, radio, save, clickSave } = await openCard(clearance);
+      try {
+        clearance.state.level = 1;
+        await user.click(radio(/민감/));
+        await clickSave();
+
+        expect(await toast(CONFLICT_MESSAGE)).toBeVisible();
+        await waitFor(() => expect(save()).toBeEnabled());
+        expect(radio(/민감/)).toBeChecked();
+      } finally {
+        act(() => onlineManager.setOnline(true));
+      }
+    });
+
+    it('저장 뒤 다시 읽기가 실패해도 다음 저장은 저장한 등급을 기준으로 보낸다', async () => {
+      const clearance = clearanceServer(2, { readFailsAfterSave: true });
+      const { user, radio, save, clickSave } = await openCard(clearance);
+      await user.click(radio(/민감/));
+      await clickSave();
+      await toast('열람 등급을 저장했습니다');
+      await waitFor(() => expect(save()).toBeDisabled());
+      expect(radio(/민감/)).toBeChecked();
+
+      await user.click(radio(/공개/));
+      await clickSave();
+
+      await waitFor(() => expect(clearance.puts).toHaveLength(2));
+      expect(clearance.puts[1]).toEqual({ securityLevelId: 1, expectedSecurityLevelId: 3 });
+    });
   });
 
   /** WD-118: 열람 등급만 골라 두고 저장하지 않은 채 나가려 하면 이탈 경고가 뜬다 — 카드가 자기 draft 를 따로 들고 있어 가드가 몰랐다. */

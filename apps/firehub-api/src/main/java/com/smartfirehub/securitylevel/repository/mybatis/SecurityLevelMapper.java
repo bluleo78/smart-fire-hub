@@ -105,6 +105,12 @@ public interface SecurityLevelMapper {
   /** 역할의 최대 열람 등급을 바꾼다. */
   int updateRoleMaxLevel(@Param("roleId") long roleId, @Param("levelId") long levelId);
 
+  /** 지금 등급이 expectedLevelId 일 때만 바꾼다(WD-2111). 바꾼 행 수를 돌려준다. */
+  int updateRoleMaxLevelIfCurrent(
+      @Param("roleId") long roleId,
+      @Param("expectedLevelId") long expectedLevelId,
+      @Param("levelId") long levelId);
+
   /** 가시성으로 볼 수 있는 데이터셋 수. */
   long countVisibleDatasets(@Param("vis") VisibilityParams vis);
 

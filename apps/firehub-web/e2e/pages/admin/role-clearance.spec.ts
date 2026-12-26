@@ -49,6 +49,7 @@ test.describe('역할 편집 — 데이터 열람 등급', () => {
       await card.getByRole('button', { name: '저장' }).click();
       expect((await put.waitForRequest()).payload).toEqual({
         securityLevelId: 3,
+        expectedSecurityLevelId: 2,
       });
     },
   );
@@ -80,7 +81,49 @@ test.describe('역할 편집 — 데이터 열람 등급', () => {
       await card.getByRole('button', { name: '저장' }).click();
       expect((await put.waitForRequest()).payload).toEqual({
         securityLevelId: 3,
+        expectedSecurityLevelId: 2,
       });
+    },
+  );
+
+  test(
+    '저장이 그사이 바뀐 등급과 충돌하면 초점이 지금 등급으로 옮겨진다(WD-2111)',
+    { tag: ['@input'] },
+    async ({ authenticatedPage: page }) => {
+      await setupClearanceMocks(page);
+      // 첫 조회는 내부(2), 저장을 거부당한 뒤의 조회는 다른 관리자가 낮춘 공개(1)
+      let securityLevelId = 2;
+      await page.route(
+        (url) => url.pathname === '/api/v1/roles/3/clearance',
+        (route) => {
+          if (route.request().method() === 'PUT') {
+            securityLevelId = 1;
+            return route.fulfill({
+              status: 409,
+              contentType: 'application/json',
+              body: JSON.stringify({ status: 409, code: 'EDIT_CONFLICT', message: '그사이 이 역할의 열람 등급이 바뀌었습니다.' }),
+            });
+          }
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ roleId: 3, securityLevelId, userCount: 14, fixed: false }),
+          });
+        },
+      );
+      await page.goto('/admin/roles/3');
+      const card = page.getByTestId('role-clearance-card');
+      await card.getByRole('radio', { name: /민감/ }).check();
+      const save = card.getByRole('button', { name: '저장' });
+      await expect(save).toBeEnabled();
+      await save.focus();
+      await page.keyboard.press('Enter');
+
+      // 「저장」이 꺼져도 초점이 body 로 떨어지지 않고 새로 선택된 라디오에 남는다
+      const open = card.getByRole('radio', { name: /공개/ });
+      await expect(open).toBeChecked();
+      await expect(open).toBeFocused();
+      await expect(save).toBeDisabled();
     },
   );
 });

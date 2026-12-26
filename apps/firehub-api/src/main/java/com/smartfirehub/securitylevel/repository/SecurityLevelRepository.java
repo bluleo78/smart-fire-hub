@@ -104,6 +104,14 @@ public interface SecurityLevelRepository {
   void updateRoleMaxLevel(long roleId, long levelId);
 
   /**
+   * 지금 등급이 expectedLevelId 일 때만 levelId 로 바꾼다(WD-2111). 비교와 저장이 한 문장이라, 동시에 들어온 두 저장 중 뒤의 것은 앞 커밋 뒤
+   * 조건을 다시 평가해 false 를 받는다.
+   *
+   * @return 바꿨으면 true, 등급이 그사이 바뀌었거나 이 테넌트에 없는 역할이면 false
+   */
+  boolean updateRoleMaxLevelIfCurrent(long roleId, long expectedLevelId, long levelId);
+
+  /**
    * 주어진 가시성으로 볼 수 있는 데이터셋 수. 가시성 술어는 데이터셋 테이블의 생성 컬럼(id·security_level_id)에 걸어 렌더한다 — 서비스가 생성 테이블을
    * 직접 참조하지 않도록 컬럼 선택은 이 메서드가 맡는다(WD-485). 임시(TEMP) 데이터셋은 세지 않는다(WD-1484) — 목록 숨김(WD-754)과 같은 기준.
    */

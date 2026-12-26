@@ -446,7 +446,7 @@ describe('역할 관리 — role:read', () => {
     expect(within(card).queryByText('열람 등급을 바꿀 수 없습니다', { exact: false })).toBeNull();
     await user.click(open);
     await user.click(await within(card).findByRole('button', { name: '저장' }));
-    await waitFor(() => expect(put.bodies).toEqual([{ securityLevelId: 1 }]));
+    await waitFor(() => expect(put.bodies).toEqual([{ securityLevelId: 1, expectedSecurityLevelId: 2 }]));
   });
 
   it('허용 목록 등 화면이 모르는 이유로 범위 밖이면 등급을 고르는 즉시 서버 사유가 보이고 저장할 수 없다(WD-444)', async () => {

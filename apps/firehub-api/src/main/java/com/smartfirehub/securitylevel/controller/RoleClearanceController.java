@@ -43,7 +43,8 @@ public class RoleClearanceController {
   @RequirePermission("role:write")
   public ResponseEntity<Void> set(
       @PathVariable Long id, @Valid @RequestBody RoleClearanceRequest req) {
-    service.set(id, req.securityLevelId(), clearanceResolver.current());
+    service.set(
+        id, req.securityLevelId(), req.expectedSecurityLevelId(), clearanceResolver.current());
     return ResponseEntity.noContent().build();
   }
 }

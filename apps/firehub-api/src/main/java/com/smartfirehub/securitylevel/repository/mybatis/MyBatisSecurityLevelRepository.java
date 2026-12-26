@@ -232,6 +232,11 @@ public class MyBatisSecurityLevelRepository implements SecurityLevelRepository {
     mapper.updateRoleMaxLevel(roleId, levelId);
   }
 
+  @Override
+  public boolean updateRoleMaxLevelIfCurrent(long roleId, long expectedLevelId, long levelId) {
+    return mapper.updateRoleMaxLevelIfCurrent(roleId, expectedLevelId, levelId) == 1;
+  }
+
   /** 가시성 술어는 공유 조각(DatasetVisibility.visible)으로 렌더한다 — jOOQ 렌더러와 같은 의미. */
   @Override
   public long countDatasets(DatasetVisibility v) {

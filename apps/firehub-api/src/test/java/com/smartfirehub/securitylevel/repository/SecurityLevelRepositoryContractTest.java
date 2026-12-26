@@ -402,6 +402,15 @@ public abstract class SecurityLevelRepositoryContractTest extends TenantPairCont
         });
     assertThat(inA(() -> repository().findRoleClearanceRow(rb)).orElseThrow().maxSecurityLevelId())
         .isEqualTo(def.id());
+
+    // 조건부 변경(WD-2111): 기준값이 다르거나 다른 테넌트면 false 이고 그대로, 맞으면 true 이고 바뀐다.
+    assertThat(inA(() -> repository().updateRoleMaxLevelIfCurrent(rb, l3, l3))).isFalse();
+    assertThat(inB(() -> repository().updateRoleMaxLevelIfCurrent(rb, def.id(), l3))).isFalse();
+    assertThat(inA(() -> repository().findRoleClearanceRow(rb)).orElseThrow().maxSecurityLevelId())
+        .isEqualTo(def.id());
+    assertThat(inA(() -> repository().updateRoleMaxLevelIfCurrent(rb, def.id(), l3))).isTrue();
+    assertThat(inA(() -> repository().findRoleClearanceRow(rb)).orElseThrow().maxSecurityLevelId())
+        .isEqualTo(l3);
   }
 
   @Test

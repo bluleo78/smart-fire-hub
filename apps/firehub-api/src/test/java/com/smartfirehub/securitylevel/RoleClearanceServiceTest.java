@@ -145,6 +145,82 @@ class RoleClearanceServiceTest extends SecurityLevelServiceTest {
                 .fetchSingle(ROLE.MAX_SECURITY_LEVEL_ID));
   }
 
+  /** WD-2111 — 기준값이 낡았으면 편집 충돌이고 아무것도 바뀌지 않는다. 고른 값이 이미 지금 값이어도 조용히 성공하지 않는다. */
+  @Test
+  void set_staleExpected_conflictsAndChangesNothing() {
+    assign(role("기밀"));
+    long r = role("공개");
+    for (String target : List.of("민감", "공개")) {
+      assertThatThrownBy(
+              () ->
+                  asTenant(() -> clearanceService.set(r, levelId(target), levelId("내부"), caller())))
+          .isInstanceOfSatisfying(
+              CodedApiException.class,
+              e -> {
+                assertThat(e.code()).isEqualTo("EDIT_CONFLICT");
+                assertThat(e.status().value()).isEqualTo(409);
+              });
+    }
+    assertThat(currentLevelOf(r)).isEqualTo(levelId("공개"));
+    assertThat(auditCount("ROLE_CLEARANCE_CHANGE")).isZero();
+  }
+
+  @Test
+  void set_matchingExpected_succeeds() {
+    assign(role("기밀"));
+    long r = role("내부");
+    asTenant(() -> clearanceService.set(r, levelId("민감"), levelId("내부"), caller()));
+    assertThat(currentLevelOf(r)).isEqualTo(levelId("민감"));
+    assertThat(auditCount("ROLE_CLEARANCE_CHANGE")).isEqualTo(1);
+  }
+
+  /** 기준값을 보내지 않는 호출부는 예전처럼 저장된다. */
+  @Test
+  void set_withoutExpected_keepsOldBehavior() {
+    assign(role("기밀"));
+    long r = role("내부");
+    asTenant(() -> clearanceService.set(r, levelId("민감"), null, caller()));
+    assertThat(currentLevelOf(r)).isEqualTo(levelId("민감"));
+  }
+
+  /** 같은 기준값의 동시 저장은 하나만 성공한다 — 뒤 저장은 앞 커밋을 기다렸다가 조건이 어긋나 충돌한다. */
+  @Test
+  void set_concurrentSameExpected_onlyOneWins() throws Exception {
+    assign(role("기밀"));
+    long r = role("내부");
+    Clearance c = caller();
+    long from = levelId("내부");
+    long low = levelId("공개");
+    long high = levelId("민감");
+
+    var out =
+        PausedTransactionRace.run(
+            fixtureTransactionTemplate,
+            tenantId,
+            () -> clearanceService.set(r, low, from, c),
+            () -> {
+              clearanceService.set(r, high, from, c);
+              return null;
+            });
+
+    assertThat(out.secondBlocked()).as("뒤 저장은 앞 커밋 전까지 역할 행에서 대기해야 한다").isTrue();
+    assertThat(out.secondError()).isInstanceOf(CodedApiException.class);
+    assertThat(((CodedApiException) out.secondError()).code()).isEqualTo("EDIT_CONFLICT");
+    assertThat(currentLevelOf(r)).isEqualTo(low);
+    assertThat(auditCount("ROLE_CLEARANCE_CHANGE")).isEqualTo(1);
+  }
+
+  /** 권한 거부가 충돌보다 먼저다 — 그사이 본인 등급보다 높아진 역할은 기준값이 낡았어도 CLEARANCE_ABOVE_OWN. */
+  @Test
+  void set_staleExpected_aboveOwnClearance_staysForbidden() {
+    long r = role("민감");
+    assertThatThrownBy(
+            () -> asTenant(() -> clearanceService.set(r, levelId("공개"), levelId("내부"), caller())))
+        .extracting(e -> ((CodedApiException) e).code())
+        .isEqualTo("CLEARANCE_ABOVE_OWN");
+    assertThat(currentLevelOf(r)).isEqualTo(levelId("민감"));
+  }
+
   /** CR7 — 현재 자격이 호출자보다 높은 역할은 낮추는 변경도 거부한다(역할은 그대로). */
   @Test
   void changingRoleWhoseCurrentClearanceIsAboveOwn_isForbidden() {
