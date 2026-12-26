@@ -4,7 +4,7 @@ import { useAuth } from '../hooks/useAuth';
 import { SelectTenantPage } from '../pages/SelectTenantPage';
 
 export function ProtectedRoute() {
-  const { isLoading, isAuthenticated, activeTenantId, mustChangePassword } = useAuth();
+  const { isLoading, isAuthenticated, activeTenantId, mustChangePassword, user } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -25,7 +25,9 @@ export function ProtectedRoute() {
   // 비밀번호 → 테넌트). 비밀번호 변경 API 는 인증만 요구하므로 테넌트 미선택 토큰으로도 된다.
   // 변경 전에는 AppLayout 이 부르는 API 가 전부 403 이므로 레이아웃을 그리기 전에 여기서 보낸다.
   if (mustChangePassword) {
-    return <Navigate to="/change-password" replace />;
+    // 열려던 주소를 함께 넘겨 변경 뒤 그리로 간다(WD-2094). 사용자 id 를 같이 싣는 이유: state 는 새로고침해도 남아,
+    // 그 사이 다른 사람의 세션으로 부팅되면 앞 사람이 열려던 화면이 열릴 수 있다(WD-276).
+    return <Navigate to="/change-password" state={{ from: location, userId: user?.id }} replace />;
   }
 
   // 세 번째 상태: 인증됐지만 테넌트 미선택. 여기서 막지 않으면 GUC 가 비어 있어 모든 API 가 403 이
