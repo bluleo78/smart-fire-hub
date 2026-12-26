@@ -6,7 +6,7 @@
  * 여기에는 브라우저가 필요한 것만 남는다:
  * - 진행 중 실행 상세에서 확인 후 취소 → cancel API → 「취소됨」으로 바뀌는 대표 흐름(@flow @smoke)
  * - 취소 버튼 칸의 실제 커서 모양(@layout — computed style)
- * - 실행 상세 도식 「건너뜀」 배지의 글자 대비(@layout — computed style, WD-2053)
+ * - 실행 상세 도식 「건너뜀」·「대기」 배지와 스텝 번호의 글자 대비(@layout — computed style, WD-2053)
  * - 비활성 「취소 요청됨」·「취소 중…」 버튼을 실제 좌표로 왼쪽·가운데 클릭해도 행 이동·새 탭이 없다(@input — pointer-events 로 이벤트가
  *   아래 칸에 닿는 것은 happy-dom 이 재현하지 못한다)
  */
@@ -190,6 +190,32 @@ test.describe('파이프라인 실행 취소 (WD-153)', () => {
     const ratios = await measureTextContrast(page, '.react-flow__node span', '^건너뜀$');
     expect(ratios).toHaveLength(1);
     expect(ratios[0]).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test('실행 상세 도식의 「대기」 배지와 스텝 번호 글자 대비가 4.5:1 이상이다 (WD-2053)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupPipelineEditorMocks(page, PIPELINE_ID);
+    await mockDetail(page, () => runningDetail());
+
+    await page.goto(`/pipelines/${PIPELINE_ID}/executions/${EXEC_ID}`);
+    await expect(page.locator('.react-flow__node').getByText('대기', { exact: true })).toBeVisible();
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+
+    const ratios = await measureTextContrast(page, '.react-flow__node span', '^대기$');
+    expect(ratios).toHaveLength(1);
+    expect(ratios[0]).toBeGreaterThanOrEqual(4.5);
+
+    const numbers = await measureTextContrast(page, '[data-testid="step-number-badge"]', '^#\\d+$');
+    expect(numbers).toHaveLength(2);
+    for (const ratio of numbers) expect(ratio).toBeGreaterThanOrEqual(4.5);
+    // measureTextContrast 는 opacity 를 계산하지 않는다 — 번호와 그 조상이 반투명이 아닌지 따로 확인한다
+    const opacities = await page.getByTestId('step-number-badge').evaluateAll((els) =>
+      els.map((el) => {
+        let value = 1;
+        for (let cur: Element | null = el; cur; cur = cur.parentElement) value *= Number(getComputedStyle(cur).opacity);
+        return value;
+      }),
+    );
+    expect(opacities).toEqual([1, 1]);
   });
 
   test('실행 이력 목록: 비활성 「취소 요청됨」 칸만 화살표 커서이고, 활성 「실행 취소」 칸은 cursor-default 를 달지 않는다 (WD-1441)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
