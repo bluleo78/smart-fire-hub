@@ -5,8 +5,8 @@
  * 그림 영역(ChartDrawingArea, aria-hidden) 바깥에 둬야 보조기술이 읽을 수 있다.
  * X 축 안내·Y 축 전체 안내·빈 데이터의 기존 동작은 바뀌지 않아야 한다(안내 줄과 겹치면 안 된다).
  */
-import { render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ScatterChartView } from './ScatterChartView';
 import { mockElementSize } from './test-element-size';
@@ -120,5 +120,160 @@ describe('ScatterChartView — Y축 숫자 아닌 컬럼 안내 (WD-1518)', () =
     );
     expect(screen.queryByTestId('scatter-blank-y-notice')).toBeNull();
     expect(screen.queryByText('month')).toBeNull();
+  });
+});
+
+/** 범례 항목 글자를 화면 순서대로 */
+const legendTexts = (root: HTMLElement) =>
+  Array.from(root.querySelectorAll('.recharts-legend-item-text'), (el) => el.textContent);
+
+/** 점의 채움색을 그린(DOM) 순서대로 */
+const symbolFills = (root: HTMLElement) =>
+  Array.from(root.querySelectorAll('.recharts-scatter-symbol path'), (el) => el.getAttribute('fill'));
+
+const OTHER_FILL = 'var(--muted-foreground)';
+
+/** 그룹 이름마다 점 count 개짜리 행 */
+const groupRows = (groups: [name: string, count: number][]) =>
+  groups.flatMap(([region, count], g) =>
+    Array.from({ length: count }, (_, i) => ({ sales: g, visits: i, region })),
+  );
+
+const names = (n: number) => Array.from({ length: n }, (_, i) => `g${String(i).padStart(2, '0')}`);
+
+/** 그림 크기 대역 — 범례 상자까지 800×400 으로 재면 recharts 가 플롯 높이를 0 으로 잡아 점이 안 그려지므로 범례만 0 으로 알린다 */
+const mockPlotSize = () => {
+  restoreSize = mockElementSize(800, 400);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const [width, height] = this.classList.contains('recharts-legend-wrapper') ? [0, 0] : [800, 400];
+    return { width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+  });
+};
+
+const renderGrouped = (rows: Record<string, unknown>[]) => {
+  mockPlotSize();
+  return render(
+    <ScatterChartView config={{ xAxis: 'sales', yAxis: ['visits'], groupBy: 'region' }} data={rows} height={400} />,
+  ).container;
+};
+
+describe('ScatterChartView — 그룹 상한과 「기타」 (WD-2058)', () => {
+  it('60개 그룹 → 범례 51개, 마지막이 기타이고 점은 하나도 빠지지 않으며 기타를 먼저 그린다', async () => {
+    // 뒤쪽 50개가 점 2개라 남고 앞 10개(점 1개)가 기타가 된다
+    const rows = groupRows(names(60).map((n, i) => [n, i < 10 ? 1 : 2]));
+    const root = renderGrouped(rows);
+    const texts = legendTexts(root);
+    expect(texts).toHaveLength(51);
+    expect(texts.slice(0, 50)).toEqual(names(60).slice(10));
+    expect(texts[50]).toBe('기타 (10개)');
+    // 점은 진입 애니메이션 뒤에 그려진다
+    await waitFor(() => expect(symbolFills(root)).toHaveLength(rows.length));
+    const fills = symbolFills(root);
+    expect(fills.slice(0, 10)).toEqual(Array(10).fill(OTHER_FILL));
+    expect(fills.slice(10)).not.toContain(OTHER_FILL);
+  });
+
+  it('실제 그룹 이름이 기타 라벨과 같아도 따로 남고, 묶음 계열만 맨 끝이다', () => {
+    const errors = vi.spyOn(console, 'error');
+    const all: [string, number][] = [['기타 (10개)', 3], ...names(59).map((n, i): [string, number] => [n, i < 49 ? 2 : 1])];
+    const root = renderGrouped(groupRows(all));
+    const texts = legendTexts(root);
+    expect(texts).toHaveLength(51);
+    expect(texts.filter((t) => t === '기타 (10개)')).toHaveLength(2);
+    const icons = Array.from(root.querySelectorAll('.recharts-legend-item path'), (el) => el.getAttribute('fill'));
+    expect(icons[50]).toBe(OTHER_FILL);
+    expect(icons.slice(0, 50)).not.toContain(OTHER_FILL);
+    expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
+    errors.mockRestore();
+  });
+
+  it.each([50, 51])('%i개 그룹은 묶지 않고 범례는 이름순 그대로다', async (n) => {
+    const root = renderGrouped(groupRows(names(n).reverse().map((name) => [name, 1])));
+    expect(legendTexts(root)).toEqual(names(n));
+    await waitFor(() => expect(symbolFills(root)).toHaveLength(n));
+  });
+
+  it('groupBy 가 없는 여러 Y 산점도는 묶지 않는다', () => {
+    const keys = names(60);
+    const row = Object.fromEntries([['sales', 1], ...keys.map((k) => [k, 1])]);
+    restoreSize = mockElementSize(800, 400);
+    const { container } = render(
+      <ScatterChartView config={{ xAxis: 'sales', yAxis: keys }} data={[row]} height={400} />,
+    );
+    expect(legendTexts(container)).toEqual(keys);
+  });
+});
+
+/** 60개 그룹일 때의 묶음 안내 문구 */
+const GROUP_NOTICE_60 = '그룹이 60개라 점이 많은 50개만 따로 표시하고 나머지 10개는 「기타」로 묶었습니다';
+
+describe('ScatterChartView — 묶음 안내와 범례 상한 (WD-2058)', () => {
+  it.each([true, false])('묶었으면 showLegend=%s 와 관계없이 그림 밖에 안내 줄을 보인다', (showLegend) => {
+    mockPlotSize();
+    render(
+      <ScatterChartView
+        config={{ xAxis: 'sales', yAxis: ['visits'], groupBy: 'region', showLegend }}
+        data={groupRows(names(60).map((n) => [n, 1]))}
+        height={400}
+      />,
+    );
+    const notice = screen.getByTestId('scatter-group-notice');
+    expect(notice).toHaveTextContent(GROUP_NOTICE_60);
+    expect(notice).toHaveAttribute('role', 'status');
+    // 좁은 위젯에서 잘려도 전체를 읽을 수 있게 title — 부모가 pointer-events-none 이라 되살려야 뜬다
+    expect(notice).toHaveAttribute('title', GROUP_NOTICE_60);
+    expect(notice).toHaveClass('pointer-events-auto');
+    expect(notice.closest('[aria-hidden="true"]')).toBeNull();
+  });
+
+  it('그릴 점이 없는 그룹은 상한에 세지 않는다 — 빈 「기타」가 생기지 않는다', () => {
+    mockPlotSize();
+    const drawable = groupRows(names(50).map((n) => [n, 1]));
+    // Y 값이 없어 점이 안 찍히는 그룹 10개
+    const empty = names(60)
+      .slice(50)
+      .map((region) => ({ sales: 1, visits: null, region }));
+    renderGrouped([...drawable, ...empty]);
+    expect(screen.queryByTestId('scatter-group-notice')).toBeNull();
+  });
+
+  it('묶지 않으면 안내 줄이 없다', () => {
+    renderGrouped(groupRows(names(50).map((n) => [n, 1])));
+    expect(screen.queryByTestId('scatter-group-notice')).toBeNull();
+  });
+
+  it('그려진 차트의 데이터가 상한을 넘게 갱신돼도 「기타」가 색 점보다 먼저 그려진다', async () => {
+    mockPlotSize();
+    const config = { xAxis: 'sales', yAxis: ['visits'], groupBy: 'region' };
+    const before = groupRows(names(50).map((n) => [n, 2]));
+    const { container, rerender } = render(<ScatterChartView config={config} data={before} height={400} />);
+    await waitFor(() => expect(symbolFills(container)).toHaveLength(before.length));
+
+    const after = groupRows(names(60).map((n, i) => [n, i < 50 ? 2 : 1]));
+    rerender(<ScatterChartView config={config} data={after} height={400} />);
+    await waitFor(() => {
+      expect(symbolFills(container)).toHaveLength(after.length);
+      expect(symbolFills(container).slice(0, 10)).toEqual(Array(10).fill(OTHER_FILL));
+    });
+  });
+});
+
+describe('ScatterChartView — 범례 상한이 늘 걸린다 (WD-2058)', () => {
+  const config = { xAxis: 'sales', yAxis: ['visits'], groupBy: 'region' };
+  const rows = groupRows(names(60).map((n) => [n, 1]));
+
+  it('범례를 끈 채 열었다가 켜도 높이 상한이 걸린다', () => {
+    mockPlotSize();
+    const { rerender } = render(<ScatterChartView config={{ ...config, showLegend: false }} data={rows} height={400} />);
+    rerender(<ScatterChartView config={{ ...config, showLegend: true }} data={rows} height={400} />);
+    expect(screen.getByTestId('scatter-legend-scroll')).toHaveStyle({ maxHeight: '160px' });
+  });
+
+  it('데이터가 갱신돼도 범례 스크롤 칸을 새로 만들지 않는다', () => {
+    mockPlotSize();
+    const { rerender } = render(<ScatterChartView config={config} data={rows} height={400} />);
+    const scroller = screen.getByTestId('scatter-legend-scroll');
+    rerender(<ScatterChartView config={config} data={[...rows]} height={400} />);
+    expect(screen.getByTestId('scatter-legend-scroll')).toBe(scroller);
   });
 });

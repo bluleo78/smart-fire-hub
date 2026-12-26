@@ -13,7 +13,11 @@ import {
   hasNoValueToDraw,
   isScatterPoint,
   limitBarRows,
+  limitScatterGroups,
+  otherLabel,
   readHistogramValues,
+  SCATTER_GROUP_LIMIT,
+  scatterGroupNotice,
   sortRowsByDate,
   splitPieData,
   splitScatterY,
@@ -827,5 +831,49 @@ describe('aggregateHeatmap — 겹친 칸 계산 (WD-2022)', () => {
     );
     expect(g.cells.map((c) => c.rowId)).toEqual(['"서울"', '"부산"']);
     expect(g.cells.map((c) => c.value)).toEqual([2, 1]);
+  });
+});
+
+describe('limitScatterGroups — 산점도 그룹 상한 (WD-2058)', () => {
+  /** 점 수만 다른 그룹 — 이름은 만든 순서 */
+  const make = (sizes: number[]) => sizes.map((n, i) => ({ name: `g${i}`, data: Array<number>(n).fill(0) }));
+
+  it('상한은 50 이고, 50개·51개(나머지가 하나뿐)는 묶지 않고 같은 배열을 돌려준다', () => {
+    expect(SCATTER_GROUP_LIMIT).toBe(50);
+    for (const n of [50, 51]) {
+      const groups = make(Array<number>(n).fill(1));
+      const { kept, rest } = limitScatterGroups(groups);
+      expect(kept).toBe(groups);
+      expect(rest).toEqual([]);
+    }
+  });
+
+  it('52개면 50개를 남기고 2개를 묶는다 — 점 수가 같으면 앞선 것이 남는다', () => {
+    const groups = make(Array<number>(52).fill(1));
+    const { kept, rest } = limitScatterGroups(groups);
+    expect(kept).toEqual(groups.slice(0, 50));
+    expect(rest).toEqual(groups.slice(50));
+  });
+
+  it('점 많은 그룹이 뒤에 있어도 남고, 남긴 것과 나머지는 원래 순서다 — 점 없는 그룹은 세지 않는다', () => {
+    const groups = make([0, 1, 5, 0, 1, 9, 2]);
+    const { kept, rest } = limitScatterGroups(groups, 3);
+    expect(kept.map((g) => g.name)).toEqual(['g2', 'g5', 'g6']);
+    expect(rest.map((g) => g.name)).toEqual(['g1', 'g4']);
+  });
+
+  it.each([3, 60])('점 없는 그룹은 그룹이 %i개여도 똑같이 뺀다', (n) => {
+    const groups = make([0, ...Array<number>(n).fill(1)]);
+    const { kept, rest } = limitScatterGroups(groups);
+    expect([...kept, ...rest]).toEqual(expect.arrayContaining(groups.slice(1)));
+    expect([...kept, ...rest]).toHaveLength(n);
+  });
+
+  it('기타 라벨과 안내 문구', () => {
+    expect(otherLabel(950)).toBe('기타 (950개)');
+    expect(otherLabel(1500)).toBe('기타 (1,500개)');
+    expect(scatterGroupNotice(1000, 50)).toBe(
+      '그룹이 1,000개라 점이 많은 50개만 따로 표시하고 나머지 950개는 「기타」로 묶었습니다',
+    );
   });
 });
