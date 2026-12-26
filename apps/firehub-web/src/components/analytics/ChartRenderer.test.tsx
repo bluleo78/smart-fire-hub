@@ -5,7 +5,7 @@
  * columns 가 비었거나(가림) 설정이 비어 자동 추론하는 경우에는 기존 동작을 유지해야 한다.
  */
 import { render, screen, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // 막대 차트는 recharts 대신 받은 축만 노출하는 스텁으로 대체 — "차트가 그려졌는가"만 본다
 // WD-821: 같은 props 로 다시 그리는지 세려고 스텁이 렌더될 때마다 센다
@@ -28,6 +28,25 @@ vi.mock('./BarChartView', async () => {
     },
   };
 });
+
+// 꺾은선·영역은 받은 data 를 기록하고 X 값 순서를 글자로 낸다(WD-2032 날짜순) — 막대 스텁처럼 빈 그림 영역을 둔다
+const plotted = vi.hoisted(() => ({ data: [] as Record<string, unknown>[][] }));
+const orderStub = vi.hoisted(() => async (testId: string) => {
+  const { ChartDrawingArea } = await vi.importActual<typeof import('./ChartDrawingArea')>('./ChartDrawingArea');
+  return ({ config, data }: { config: { xAxis: string }; data: Record<string, unknown>[] }) => {
+    plotted.data.push(data);
+    return (
+      <div data-testid={testId}>
+        {data.map((row) => String(row[config.xAxis])).join(',')}
+        <ChartDrawingArea>
+          <svg />
+        </ChartDrawingArea>
+      </div>
+    );
+  };
+});
+vi.mock('./LineChartView', async () => ({ LineChartView: await orderStub('line-chart') }));
+vi.mock('./AreaChartView', async () => ({ AreaChartView: await orderStub('area-chart') }));
 
 // 지도는 maplibre 대신 자리만 차지하는 스텁 — figure 로 감싸는지만 본다(WD-826)
 vi.mock('./MapChartView', () => ({
@@ -288,5 +307,98 @@ describe('ChartRenderer — 모르는 차트 타입 (WD-831)', () => {
   ])('%s 같은 안내가 먼저 나온다', (_label, cfgArg, rows) => {
     render(<ChartRenderer chartType={'NOPE' as ChartType} config={cfgArg} data={rows} columns={['a', 'b']} />);
     expect(screen.getByText('지원하지 않는 차트 타입입니다.')).toBeInTheDocument();
+  });
+});
+
+describe('ChartRenderer — 날짜순 (WD-2032)', () => {
+  // 쿼리가 날짜순이 아닌 순서로 준 결과
+  const DAY_ROWS = [
+    { day: '2026-01-03', v: 30 },
+    { day: '2026-01-05', v: 50 },
+    { day: '2026-01-01', v: 10 },
+    { day: '2026-01-02', v: 20 },
+  ];
+  const RECEIVED = ['2026-01-03', '2026-01-05', '2026-01-01', '2026-01-02'];
+  const SORTED = ['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-05'];
+  const COLS = ['day', 'v'];
+  const CONFIG: ChartConfig = { xAxis: 'day', yAxis: ['v'] };
+  // 받은 순서의 첫 행(01-03)의 원문
+  const EXACT = { '0': { v: '9007199254740993' } };
+
+  beforeEach(() => {
+    plotted.data = [];
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** 값 표 본문의 행별 칸 글자 */
+  const tableRows = () =>
+    within(screen.getByRole('table'))
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => within(row).getAllByRole('cell').map((cell) => cell.textContent));
+  const firstCells = () => tableRows().map((cells) => cells[0]);
+
+  it.each([
+    ['LINE', 'line-chart'],
+    ['AREA', 'area-chart'],
+  ] as const)('%s 는 그림·값 표·스크린 리더 표가 이른 날짜부터다', (type, testId) => {
+    const { rerender } = render(<ChartRenderer chartType={type} config={CONFIG} data={DAY_ROWS} columns={COLS} />);
+    expect(screen.getByTestId(testId).textContent).toBe(SORTED.join(','));
+    expect(firstCells()).toEqual(SORTED); // 스크린 리더 표
+
+    rerender(<ChartRenderer chartType={type} config={CONFIG} data={DAY_ROWS} columns={COLS} view="table" />);
+    expect(firstCells()).toEqual(SORTED);
+    // 받은 배열은 바꾸지 않는다
+    expect(DAY_ROWS.map((row) => row.day)).toEqual(RECEIVED);
+  });
+
+  it('큰 수 원문(exactValues)은 행을 따라 옮겨 간다', () => {
+    render(<ChartRenderer chartType="LINE" config={CONFIG} data={DAY_ROWS} columns={COLS} exactValues={EXACT} view="table" />);
+    expect(tableRows()).toEqual([
+      ['2026-01-01', '10'],
+      ['2026-01-02', '20'],
+      ['2026-01-03', '9007199254740993'],
+      ['2026-01-05', '50'],
+    ]);
+  });
+
+  it('축이 비어 추론한 경우에도 추론한 X축으로 정렬한다', () => {
+    render(<ChartRenderer chartType="LINE" config={{ xAxis: '', yAxis: [] }} data={DAY_ROWS} columns={COLS} />);
+    expect(screen.getByTestId('line-chart').textContent).toBe(SORTED.join(','));
+    expect(firstCells()).toEqual(SORTED);
+  });
+
+  it('BAR 는 받은 순서 그대로다', () => {
+    render(<ChartRenderer chartType="BAR" config={CONFIG} data={DAY_ROWS} columns={COLS} />);
+    expect(firstCells()).toEqual(RECEIVED);
+  });
+
+  it('TABLE 은 받은 순서와 원문 짝 그대로다', () => {
+    // happy-dom 은 크기가 0 이라 가상 표가 행을 그리지 않는다 — 스크롤 상자 크기를 준다
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(400);
+    render(<ChartRenderer chartType="TABLE" config={CONFIG} data={DAY_ROWS} columns={COLS} exactValues={EXACT} />);
+    const text = screen.getByRole('table').textContent ?? '';
+    expect(text).toContain('2026-01-0390071992547409932026-01-05502026-01-01102026-01-0220');
+  });
+
+  it('이미 날짜순이면 받은 배열을 그대로 뷰에 넘긴다', () => {
+    const ordered = [...DAY_ROWS].sort((a, b) => a.day.localeCompare(b.day));
+    const props = { chartType: 'LINE', config: CONFIG, data: ordered, columns: COLS } as const;
+    const { rerender } = render(<ChartRenderer {...props} />);
+    rerender(<ChartRenderer {...props} />);
+    expect(plotted.data.length).toBeGreaterThan(1);
+    for (const data of plotted.data) expect(data).toBe(ordered);
+  });
+
+  it('정렬한 data 도 같은 props 로 다시 그리면 같은 참조다(메모)', () => {
+    const props = { chartType: 'LINE', config: CONFIG, data: DAY_ROWS, columns: COLS } as const;
+    const { rerender } = render(<ChartRenderer {...props} />);
+    rerender(<ChartRenderer {...props} />);
+    expect(plotted.data.length).toBeGreaterThan(1);
+    expect(plotted.data[0]).not.toBe(DAY_ROWS);
+    for (const data of plotted.data) expect(data).toBe(plotted.data[0]);
   });
 });

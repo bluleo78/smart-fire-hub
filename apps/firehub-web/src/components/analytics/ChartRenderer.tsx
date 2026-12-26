@@ -6,7 +6,7 @@ import type { AnalyticsQueryResult, ChartConfig, ChartType } from '../../types/a
 import { AreaChartView } from './AreaChartView';
 import { BarChartView } from './BarChartView';
 import { buildChartAccessibleName, buildChartDataTable, chartSupportsValueTable } from './chart-a11y';
-import { hasNoValueToDraw } from './chart-derived-data';
+import { hasNoValueToDraw, sortRowsByDate } from './chart-derived-data';
 import { findMissingChartColumns, isKnownChartType, normalizeYAxis, resolveChartAxes } from './chart-missing-columns';
 import { findMissingChartAxesMessage } from './chart-required-axes';
 import { ChartAccessibleFigure } from './ChartAccessibleFigure';
@@ -168,6 +168,16 @@ export function ChartRenderer({
     [inferAxes, rawConfig, columns],
   );
 
+  // WD-2032: 선·영역은 X축이 날짜면 이른 날짜부터 그린다 — 그림·값 표·스크린 리더 표가 같은 순서를 쓰게 여기서 한 번 옮긴다.
+  // exactValues 는 행 순번이 키라 함께 옮긴다. 추론한 축(config.xAxis) 기준이며, 다른 타입은 받은 순서 그대로다.
+  const plotted = useMemo(
+    () =>
+      chartType === 'LINE' || chartType === 'AREA'
+        ? sortRowsByDate(data, config.xAxis, exactValues)
+        : { rows: data, exactValues },
+    [chartType, data, config.xAxis, exactValues],
+  );
+
   // WD-826: figure 의 접근 이름·값 대체 표. 대시보드·AI 챗은 memo 하지 않은 ChartRenderer 를 쓰므로 렌더마다
   // 다시 만들지 않게 메모한다 — 훅이라 조기 반환보다 앞에 둔다. figure 로 감싸지 않는 경우(TABLE·MAP·컬럼 누락·
   // 빈 데이터)에는 계산하지 않는다(null). 축 미설정 안내 등 그 밖의 조기 반환에서는 계산해도 쓰이지 않을 뿐이다.
@@ -180,8 +190,8 @@ export function ChartRenderer({
   const accessible = useMemo(() => {
     if (!needsFigure) return null;
     const name = buildChartAccessibleName(chartType, config, title);
-    return { name, table: buildChartDataTable(chartType, config, columns, data, name, exactValues) };
-  }, [needsFigure, chartType, config, columns, data, title, exactValues]);
+    return { name, table: buildChartDataTable(chartType, config, columns, plotted.rows, name, plotted.exactValues) };
+  }, [needsFigure, chartType, config, columns, plotted, title]);
 
   // 모르는 차트 타입은 축 안내·0행 안내보다 먼저 막는다 — 고칠 축이 없는 문제이므로(WD-831)
   if (!isKnownChartType(chartType)) {
@@ -250,10 +260,10 @@ export function ChartRenderer({
       chart = <BarChartView config={config} data={data} height={fillParent ? undefined : height} />;
       break;
     case 'LINE':
-      chart = <LineChartView config={config} data={data} height={fillParent ? undefined : height} />;
+      chart = <LineChartView config={config} data={plotted.rows} height={fillParent ? undefined : height} />;
       break;
     case 'AREA':
-      chart = <AreaChartView config={config} data={data} height={fillParent ? undefined : height} />;
+      chart = <AreaChartView config={config} data={plotted.rows} height={fillParent ? undefined : height} />;
       break;
     case 'PIE':
     case 'DONUT':

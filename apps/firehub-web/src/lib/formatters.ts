@@ -214,9 +214,10 @@ export function getRawCellValue(value: unknown): string {
  * `YYYY-MM-DD` 또는 `YYYY-MM-DD[T ]HH:mm[:ss[.fff]][Z|±HH[:mm]]` 만 허용한다.
  * 연도는 4자리(0001~9999)만 — 5자리 연도·부호 붙은 연도(`-0043-…`, `+292278994-…`)·`BC` 접미·
  * `infinity` 같은 값은 모양에서 걸러 원문을 그대로 보여준다.
+ * 차트의 날짜순 정렬(sortRowsByDate, WD-2032)도 같은 모양을 날짜로 본다 — 소수 초는 그 정렬이 쓰려고 캡처한다.
  */
-const CELL_DATETIME_SHAPE_RE =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
+export const CELL_DATETIME_SHAPE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
 
 /**
  * 셀 값 문자열이 "안전하게 날짜로 포맷해도 되는" 값인지 검사한다 (#770).
@@ -270,7 +271,7 @@ function parseCellDateLocal(str: string): Date | null {
   if (Number.isNaN(d.getTime())) return null;
   const m = CELL_DATETIME_SHAPE_RE.exec(str);
   if (!m) return null;
-  const [, y, mo, day, h, mi, sec, offset] = m;
+  const [, y, mo, day, h, mi, sec, , offset] = m;
   if (offset !== undefined) return d;
   // 원문 성분 vs 브라우저 로컬 해석 성분 — 시각이 없는 값은 날짜만, 초가 없는 값은 0초로 비교
   const expected = [Number(y), Number(mo), Number(day)];

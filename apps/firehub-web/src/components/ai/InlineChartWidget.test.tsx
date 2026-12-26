@@ -7,7 +7,7 @@
  * 무겁고 외부 의존성이 많은 ChartRenderer는 vi.mock으로 대체하여
  * 헤더 라벨 렌더링 로직만 격리 테스트한다.
  */
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { Route, Routes } from 'react-router-dom';
@@ -286,6 +286,25 @@ describe('InlineChartWidget 큰 수 원문 (WD-1972)', () => {
 
     expect(await screen.findByRole('cell', { name: '9007199254740993', hidden: true })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: '9007199254740995', hidden: true })).toBeInTheDocument();
+  });
+
+  it('LINE 위젯의 값 표는 글자로 온 결과도 이른 날짜부터다 (WD-2032)', async () => {
+    const dayRows = [
+      { day: '2026-01-03', v: '30' },
+      { day: '2026-01-05', v: '50' },
+      { day: '2026-01-01', v: '10' },
+      { day: '2026-01-02', v: '20' },
+    ];
+    renderScreen(
+      <InlineChartWidget {...baseProps} chartType="LINE" config={{ xAxis: 'day', yAxis: ['v'] }} columns={['day', 'v']} rows={dayRows} />,
+    );
+
+    const table = await screen.findByRole('table', { hidden: true });
+    const firstCells = within(table)
+      .getAllByRole('row', { hidden: true })
+      .slice(1)
+      .map((row) => within(row).getAllByRole('cell', { hidden: true })[0].textContent);
+    expect(firstCells).toEqual(['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-05']);
   });
 
   it('TABLE 은 글자를 그대로 보인다', async () => {
