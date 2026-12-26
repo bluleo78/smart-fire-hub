@@ -144,14 +144,21 @@ export function DatasetStatusControl({ dataset }: { dataset: DatasetDetailRespon
           상태 변경
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-72 space-y-3" onEscapeKeyDown={keepOpenOnImeEscape}>
-        <p className="text-sm font-medium">데이터셋 상태 변경</p>
+      {/* 창은 보이는 제목을, 선택 상자는 「상태」를 접근 가능한 이름으로 삼는다 — 이름이 없으면 화면 낭독기가 무슨 창·무슨 값인지 알 수 없다(WD-2112) */}
+      <PopoverContent
+        className="w-72 space-y-3"
+        aria-labelledby="dataset-status-title"
+        onEscapeKeyDown={keepOpenOnImeEscape}
+      >
+        <p id="dataset-status-title" className="text-sm font-medium">
+          데이터셋 상태 변경
+        </p>
         {/* 고른 때의 데이터셋 상태를 적어 둔다 — 바뀐 상태를 보고 고른 것은 되살릴 때 덮지 않는다(WD-1906). 서버에 보낼 base 는 그대로다 */}
         <Select
           value={status}
           onValueChange={(value) => setForm({ ...form, status: value, pickedOn: saved.status })}
         >
-          <SelectTrigger className="w-full">
+          <SelectTrigger className="w-full" aria-label="상태">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
