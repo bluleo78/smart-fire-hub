@@ -140,6 +140,33 @@ class AdhocResultSerializationTest extends IntegrationTestBase {
     assertThat(datasetValue(expr)).as("dataset %s", expr).isEqualTo(expected);
   }
 
+  /** 시간대 없는 timestamp 는 저장한 벽시계 시각 그대로 — 없는 +00:00 을 붙이지 않는다(WD-2040). */
+  @Test
+  void timestampWithoutTimeZone_hasNoOffset() throws Exception {
+    assertJsonOnBothPaths(
+        "'2026-12-26 09:00:00.123456'::timestamp", "\"2026-12-26T09:00:00.123456\"");
+    assertJsonOnBothPaths("'2026-12-26 00:00:00'::timestamp", "\"2026-12-26T00:00:00\"");
+    assertJsonOnBothPaths("NULL::timestamp", "null");
+    assertJsonOnBothPaths(
+        "ARRAY['2026-12-26 09:00'::timestamp, NULL]", "[\"2026-12-26T09:00:00\",null]");
+    assertJsonOnBothPaths("ARRAY[['2026-12-26 09:00'::timestamp]]", "[[\"2026-12-26T09:00:00\"]]");
+  }
+
+  /** 시간대 있는 timestamptz 는 시점이라 시간대 표시를 잃지 않는다 — 스칼라·배열 모두(WD-2040). */
+  @Test
+  void timestampWithTimeZone_keepsOffset() throws Exception {
+    String tstz = "'2026-12-26 09:00:00+00'::timestamptz";
+    for (JsonNode v :
+        java.util.List.of(
+            analyticsValue(tstz),
+            datasetValue(tstz),
+            analyticsValue("ARRAY[" + tstz + "]").get(0),
+            datasetValue("ARRAY[" + tstz + "]").get(0))) {
+      assertThat(java.time.OffsetDateTime.parse(v.asText()).toInstant())
+          .isEqualTo(java.time.Instant.parse("2026-12-26T09:00:00Z"));
+    }
+  }
+
   @Test
   void multiDimensionalArrays_areNestedListsNotNull() throws Exception {
     // 수정 전: int/numeric/bool 다차원은 null(조용한 손실), text 는 안쪽 배열이 PG 리터럴 문자열로 뭉개졌다
@@ -306,16 +333,17 @@ class AdhocResultSerializationTest extends IntegrationTestBase {
 
   @Test
   void normalTemporalValues_keepTheirPreviousShape() throws Exception {
-    // 회귀 가드 — 정상 범위 값은 예전과 바이트 단위로 같은 JSON(타임존 처리 포함)
+    // 회귀 가드 — 정상 범위 값은 예전과 바이트 단위로 같은 JSON(타임존 처리 포함).
+    // 시간대 없는 timestamp 만 WD-2040 에서 +00:00 없는 모양(LocalDateTime)으로 바뀌었다.
     java.util.Map<String, Class<?>> cases = new java.util.LinkedHashMap<>();
     cases.put("DATE '2024-02-29'", java.sql.Date.class);
     cases.put("DATE '0001-01-01'", java.sql.Date.class);
     cases.put("DATE '0500-01-01'", java.sql.Date.class);
     cases.put("DATE '9999-12-31'", java.sql.Date.class);
-    cases.put("'2024-01-02 03:04:05.123456'::timestamp", java.sql.Timestamp.class);
-    cases.put("'2024-01-02 03:04:05'::timestamp", java.sql.Timestamp.class);
-    cases.put("'0999-01-02 03:04:05'::timestamp", java.sql.Timestamp.class);
-    cases.put("'1900-01-01 10:00'::timestamp", java.sql.Timestamp.class);
+    cases.put("'2024-01-02 03:04:05.123456'::timestamp", java.time.LocalDateTime.class);
+    cases.put("'2024-01-02 03:04:05'::timestamp", java.time.LocalDateTime.class);
+    cases.put("'0999-01-02 03:04:05'::timestamp", java.time.LocalDateTime.class);
+    cases.put("'1900-01-01 10:00'::timestamp", java.time.LocalDateTime.class);
     cases.put("'2024-01-02 03:04:05.123456+09'::timestamptz", java.time.OffsetDateTime.class);
     cases.put("'1900-01-01 10:00'::timestamptz", java.time.OffsetDateTime.class);
     cases.put("'03:04:05.5'::time", java.sql.Time.class);

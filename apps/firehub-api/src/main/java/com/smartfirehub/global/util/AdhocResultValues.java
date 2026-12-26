@@ -29,11 +29,14 @@ import org.postgresql.util.PGobject;
  * <b>텍스트</b>로 주는 기존 관례와 같고, 데이터셋 SQL 탭 표({@code String(value)})·애드혹 분석 표 모두 문자열을 그대로 그린다 — 파싱된 객체를
  * 주면 SQL 탭이 {@code [object Object]} 로 그린다. 배열은 원소 단위로 바꾸므로 {@code jsonb[]} 는 JSON 텍스트 원소의 배열이 된다.
  * 단일 PGobject(range·inet·point 등)도 PG 텍스트로 바꾼다(#776, geometry/geography 제외). 그 밖의
- * 값(숫자·문자열·날짜·UUID·bytea 등)은 이미 직렬화되므로 손대지 않는다.
+ * 값(숫자·문자열·date·time·timestamptz·UUID·bytea 등)은 그대로 직렬화해도 되므로 손대지 않는다(시간대 없는 timestamp 는 아래 참고).
  *
  * <p><b>날짜·시각은 여기 오기 전에 걸러진다.</b> 범위 밖(10000년 이후·BC·infinity·24:00)이거나 Java 날짜 객체가 PG 값을 재현하지 못하는
  * date/timestamp/timestamptz/time/timetz 와 interval 은 {@link AdhocTemporalValues} 가 읽는 시점에 PG 텍스트
- * 원문으로 바꿔 둔다(#768). 여기 도달하는 날짜 객체는 정상 범위 값이라 Jackson 이 그대로 쓴다.
+ * 원문으로 바꿔 둔다(#768). 여기 도달하는 날짜 객체는 정상 범위 값이라 Jackson 이 그대로 쓴다. 예외는 시간대 없는 {@code timestamp}({@link
+ * java.sql.Timestamp}) 하나로, {@link java.time.LocalDateTime} 으로 바꾼다(WD-2040) — Jackson 이 Timestamp 를
+ * 시점으로 보아 {@code +00:00} 을 붙이고 마이크로초를 밀리초로 깎기 때문이다. {@code timestamptz} 는 {@link
+ * java.time.OffsetDateTime} 으로 와 해당하지 않으며, 바꾼 모양은 Tibero·MySQL 응답과 같다.
  */
 public final class AdhocResultValues {
 
@@ -68,6 +71,11 @@ public final class AdhocResultValues {
       // jOOQ 가 원소 타입을 몰라 pgjdbc 배열을 그대로 둔 경우(point[]·inet[] 등). toString() 은 PG 배열 리터럴
       // 텍스트({"(1,2)"})를 커넥션 없이 돌려준다 — 결과를 다 읽은 뒤라 getArray() 로 다시 파싱하지 않는다.
       return sqlArray.toString();
+    }
+    if (value instanceof java.sql.Timestamp timestamp) {
+      // 시간대 없는 timestamp 는 벽시계 시각 그대로 준다(WD-2040). Timestamp 를 그대로 두면 Jackson 이 시점으로 보고 없는
+      // +00:00 을 붙이고 마이크로초를 밀리초로 깎는다.
+      return timestamp.toLocalDateTime();
     }
     if (value instanceof Object[] array) {
       // 배열은 원소 단위로 바꾼다(jsonb[] → JSON 텍스트 배열). null 원소는 그대로 null.

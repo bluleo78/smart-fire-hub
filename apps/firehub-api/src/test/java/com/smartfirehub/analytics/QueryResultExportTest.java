@@ -252,6 +252,23 @@ class QueryResultExportTest extends IntegrationTestBase {
         .containsEntry("agg", "[1,2,3]");
   }
 
+  /** WD-2040 — 시간대 없는 timestamp 의 CSV 모양은 예전 그대로 `yyyy-MM-dd HH:mm:ss[.소수]` 이고 오프셋이 없다. */
+  @Test
+  void export_timestampColumn_keepsPlainDateTimeText() throws Exception {
+    long u = userAt("공개", "analytics:read", "data:export");
+    Map<?, ?> r =
+        execute(
+            u,
+            "SELECT '2026-12-26 09:00:00.123456'::timestamp AS ts,"
+                + " '2026-12-26 00:00:00'::timestamp AS midnight");
+    assertThat(r.get("error")).isNull();
+    String csv = exportCsv((String) r.get("runId"), u);
+    assertThat(csv)
+        .contains("2026-12-26 09:00:00.123456")
+        .contains("2026-12-26 00:00:00")
+        .doesNotContain("+00:00");
+  }
+
   /** Review Focus 3 — 남의 실행 기록 id 는 없는 id 와 같은 404. */
   @Test
   void othersRunId_isSameAsMissing() throws Exception {
