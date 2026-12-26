@@ -59,7 +59,7 @@ export const datasetsApi = {
   createDataset: (data: CreateDatasetRequest) => client.post<DatasetDetailResponse>('/datasets', data),
   updateDataset: (id: number, data: UpdateDatasetRequest) => client.put(`/datasets/${id}`, data),
   deleteDataset: (id: number) => client.delete(`/datasets/${id}`),
-  /** 이 데이터셋을 쓰는 파이프라인(입력·출력)·대시보드·스마트 작업·트리거(WD-143) — 삭제 확인 창이 열릴 때만 부른다. */
+  /** 이 데이터셋을 쓰는 파이프라인(입력·출력)·저장 쿼리·차트·대시보드·스마트 작업·트리거(WD-143·WD-2081) — 삭제 확인 창과 기본 키 해제 경고(WD-441)가 뜰 때만 부른다. */
   getReferences: (id: number, signal?: AbortSignal) =>
     client.get<DatasetReferencesResponse>(`/datasets/${id}/references`, {
       signal,
