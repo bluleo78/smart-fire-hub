@@ -330,8 +330,8 @@ export function losesDigitsInTable(text: string): boolean {
   return canonicalDecimal(text) !== canonicalDecimal(String(roundFloatNoise(Number(text))));
 }
 
-/** 「기타 (n개)」 라벨 — 기타 조각 행과 범례 항목이 같은 문구를 쓰도록 한 곳에서 만든다(WD-852) */
-function pieOtherLabel(count: number): string {
+/** 「기타 (n개)」 라벨 — 파이의 기타 조각·범례와 산점도의 기타 계열이 같은 문구를 쓰도록 한 곳에서 만든다(WD-852, WD-2058) */
+export function otherLabel(count: number): string {
   return `기타 (${count.toLocaleString('ko-KR')}개)`;
 }
 
@@ -378,7 +378,7 @@ export function groupSmallPieSlices(
 
   // 소수 값을 여러 개 더하면 붙는 부동소수 오차(12.600000000000001)를 툴팁에 보이지 않게 다듬는다
   const other: PieSlice = {
-    row: { [nameKey]: pieOtherLabel(smallCount), [valueKey]: roundFloatNoise(smallSum) },
+    row: { [nameKey]: otherLabel(smallCount), [valueKey]: roundFloatNoise(smallSum) },
     colorIndex: -1,
     isOther: true,
   };
@@ -423,7 +423,7 @@ function buildLegend(
     kind: 'slice',
   }));
   if (otherCount > 0) {
-    legend.push({ name: pieOtherLabel(otherCount), colorIndex: -1, kind: 'other' });
+    legend.push({ name: otherLabel(otherCount), colorIndex: -1, kind: 'other' });
   }
   const cut = sorted.length - shown.length;
   if (cut > 0) {
@@ -496,6 +496,34 @@ export function splitSeriesY(
 /** 산점도 그룹(계열) 이름 — 그룹 값이 없으면 'unknown' 계열로 묶는다(뷰 범례와 스크린리더 표가 같은 이름을 쓰게, WD-831) */
 export function getScatterGroupLabel(value: unknown): string {
   return String(value ?? 'unknown');
+}
+
+/** 산점도가 색으로 나눠 그리는 그룹 수 상한(WD-2058) — 그룹마다 계열·범례 항목이 생겨, 많으면 범례가 점을 밀어내고 화면이 멈춘다 */
+export const SCATTER_GROUP_LIMIT = 50;
+
+/**
+ * 산점도 그룹을 점 많은 limit 개(kept)와 나머지(rest, 「기타」로 묶을 것)로 가른다(WD-2058).
+ * 둘 다 원래 순서를 유지한다. 점 수가 같으면 먼저 나타난 그룹이 남는다.
+ * 나머지가 하나뿐이면 묶어도 계열 수가 같아 이름만 잃으므로 그대로 둔다(같은 배열 참조).
+ * 점 없는 그룹은 그룹 수와 상관없이 늘 뺀다 — 잃는 점은 없고, 빈 항목이 상한 자리를 차지하거나 「기타」가 비지 않는다.
+ */
+export function limitScatterGroups<T extends { data: readonly unknown[] }>(
+  groups: T[],
+  limit: number = SCATTER_GROUP_LIMIT,
+): { kept: T[]; rest: T[] } {
+  const withPoints = groups.filter((g) => g.data.length > 0);
+  // 빠진 것이 없으면 같은 배열 참조를 돌려준다
+  const drawable = withPoints.length === groups.length ? groups : withPoints;
+  if (drawable.length <= limit + 1) return { kept: drawable, rest: [] };
+  // sort 는 안정 정렬이라 점 수가 같은 그룹은 원래 순서대로 남는다
+  const top = new Set([...drawable].sort((a, b) => b.data.length - a.data.length).slice(0, limit));
+  return { kept: drawable.filter((g) => top.has(g)), rest: drawable.filter((g) => !top.has(g)) };
+}
+
+/** 그룹을 묶었을 때 그림 위에 보이는 안내 문구(WD-2058) */
+export function scatterGroupNotice(total: number, kept: number): string {
+  const n = (v: number) => v.toLocaleString('ko-KR');
+  return `그룹이 ${n(total)}개라 점이 많은 ${n(kept)}개만 따로 표시하고 나머지 ${n(total - kept)}개는 「기타」로 묶었습니다`;
 }
 
 /** 산점도의 한 점이 되는지 — x 와 y 가 모두 숫자로 읽힐 때만 그린다(뷰와 표 공용, WD-831) */
