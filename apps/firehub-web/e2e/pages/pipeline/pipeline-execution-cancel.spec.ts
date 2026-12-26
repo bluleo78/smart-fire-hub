@@ -207,15 +207,6 @@ test.describe('파이프라인 실행 취소 (WD-153)', () => {
     const numbers = await measureTextContrast(page, '[data-testid="step-number-badge"]', '^#\\d+$');
     expect(numbers).toHaveLength(2);
     for (const ratio of numbers) expect(ratio).toBeGreaterThanOrEqual(4.5);
-    // measureTextContrast 는 opacity 를 계산하지 않는다 — 번호와 그 조상이 반투명이 아닌지 따로 확인한다
-    const opacities = await page.getByTestId('step-number-badge').evaluateAll((els) =>
-      els.map((el) => {
-        let value = 1;
-        for (let cur: Element | null = el; cur; cur = cur.parentElement) value *= Number(getComputedStyle(cur).opacity);
-        return value;
-      }),
-    );
-    expect(opacities).toEqual([1, 1]);
   });
 
   test('실행 이력 목록: 비활성 「취소 요청됨」 칸만 화살표 커서이고, 활성 「실행 취소」 칸은 cursor-default 를 달지 않는다 (WD-1441)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {

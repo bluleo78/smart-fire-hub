@@ -10,6 +10,10 @@ import type { Page } from '@playwright/test';
 /**
  * selector 에 맞고 textContent 가 textPattern 에 맞는 요소마다 글자색 대비를 돌려준다.
  * @param textPattern 정규식 원문 — 직렬화를 위해 문자열로 받는다
+ *
+ * 글자색 알파와 요소부터 html 까지의 opacity 를 곱해 배경에 합성한 색으로 잰다 — 계산 색(color)만 보면
+ * `opacity-70` 같은 흐림을 놓쳐 실제보다 높게 나온다(WD-2083). 나타나는 중(opacity 전환)인 글자는 전환이 끝난 뒤 잰다.
+ * 흐려진 요소가 배경색도 함께 가진 경우(요소 자신이나 조상이 배경까지 흐릴 때)는 다루지 않는다.
  */
 export async function measureTextContrast(page: Page, selector: string, textPattern: string): Promise<number[]> {
   return page.evaluate(
@@ -38,6 +42,14 @@ export async function measureTextContrast(page: Page, selector: string, textPatt
         }
         return base;
       };
+      /** 요소 자신부터 html 까지의 opacity 곱 */
+      const effectiveOpacity = (el: Element): number => {
+        let opacity = 1;
+        for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+          opacity *= Number(getComputedStyle(cur).opacity);
+        }
+        return opacity;
+      };
       const lin = (v: number) => {
         const s = v / 255;
         return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
@@ -47,8 +59,12 @@ export async function measureTextContrast(page: Page, selector: string, textPatt
       return Array.from(document.querySelectorAll(selector))
         .filter((el) => re.test((el.textContent ?? '').trim()))
         .map((el) => {
-          const l1 = lum(toRgba(getComputedStyle(el).color));
-          const l2 = lum(effectiveBackground(el));
+          const color = toRgba(getComputedStyle(el).color);
+          const bg = effectiveBackground(el);
+          // 흐려진 글자는 배경이 비쳐 보이므로 실제 보이는 색으로 합성한다(불투명하면 글자색 그대로다)
+          const a = color[3] * effectiveOpacity(el);
+          const l1 = lum(bg.map((b, i) => color[i] * a + b * (1 - a)));
+          const l2 = lum(bg);
           return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
         });
     },

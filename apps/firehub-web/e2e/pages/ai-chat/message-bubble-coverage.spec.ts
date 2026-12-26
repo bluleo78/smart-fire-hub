@@ -13,6 +13,7 @@ import type { Page } from '@playwright/test';
 
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { measureTextContrast } from '../../fixtures/contrast';
 import { markReusedPageDirty } from '../../fixtures/reuse-app';
 
 /** SSE 이벤트 직렬화 */
@@ -54,6 +55,60 @@ async function openChatPanel(page: Page) {
   await page.getByPlaceholder('메시지를 입력하세요...').waitFor({ state: 'visible', timeout: 5000 });
 }
 
+/** 파일(report.csv)을 첨부해 메시지를 보내고 AI 답변까지 기다린다 — MB-01·MB-18 공용 */
+async function sendMessageWithAttachment(page: Page, sessionId: string) {
+  await mockAiSessions(page, sessionId);
+
+  // 파일 업로드 API 모킹 — uploadFiles 응답
+  await mockApi(page, 'POST', '/api/v1/files', [
+    {
+      id: 42,
+      originalName: 'report.csv',
+      mimeType: 'text/csv',
+      fileSize: 2048,
+      fileCategory: 'DATA',
+    },
+  ]);
+
+  // SSE chat 응답 모킹
+  await page.route(
+    (url) => url.pathname === '/api/v1/ai/chat',
+    async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+        body: [
+          sseEvent({ type: 'init', sessionId }),
+          sseEvent({ type: 'text', content: 'CSV 파일을 확인했습니다.' }),
+          sseEvent({ type: 'done', inputTokens: 50 }),
+        ].join(''),
+      });
+    },
+  );
+
+  await openChatPanel(page);
+
+  // 파일 첨부
+  const fileInput = page.locator('input[type="file"]');
+  await fileInput.setInputFiles({
+    name: 'report.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('col1,col2\n1,2\n3,4'),
+  });
+
+  // 파일 이름이 pending 상태로 표시된다
+  await expect(page.getByText('report.csv').first()).toBeVisible({ timeout: 5000 });
+
+  // 메시지 전송
+  const chatInput = page.getByPlaceholder('메시지를 입력하세요...');
+  await chatInput.fill('이 파일 분석해줘');
+  await chatInput.press('Enter');
+
+  // AI 응답이 오면 파일 업로드가 처리됨
+  await expect(page.getByText('CSV 파일을 확인했습니다.').first()).toBeVisible({ timeout: 15_000 });
+}
+
 test.describe('MessageBubble — 사용자 메시지 attachments', () => {
   /**
    * MB-01: 파일 첨부 후 전송 → user 메시지 버블에 첨부 파일 이름이 표시된다
@@ -61,57 +116,56 @@ test.describe('MessageBubble — 사용자 메시지 attachments', () => {
    * useAIChat.sendMessage: files 있을 때 uploadFiles 호출 경로
    */
   test('MB-01: 파일 첨부 전송 → 사용자 메시지에 파일명이 표시된다', async ({ authenticatedPage: page }) => {
-    await mockAiSessions(page, 'mb-01-session');
+    await sendMessageWithAttachment(page, 'mb-01-session');
 
-    // 파일 업로드 API 모킹 — uploadFiles 응답
-    await mockApi(page, 'POST', '/api/v1/files', [
-      {
-        id: 42,
-        originalName: 'report.csv',
-        mimeType: 'text/csv',
-        fileSize: 2048,
-        fileCategory: 'DATA',
-      },
-    ]);
-
-    // SSE chat 응답 모킹
-    await page.route(
-      (url) => url.pathname === '/api/v1/ai/chat',
-      async (route) => {
-        if (route.request().method() !== 'POST') return route.fallback();
-        await route.fulfill({
-          status: 200,
-          headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
-          body: [
-            sseEvent({ type: 'init', sessionId: 'mb-01-session' }),
-            sseEvent({ type: 'text', content: 'CSV 파일을 확인했습니다.' }),
-            sseEvent({ type: 'done', inputTokens: 50 }),
-          ].join(''),
-        });
-      },
-    );
-
-    await openChatPanel(page);
-
-    // 파일 첨부
-    const fileInput = page.locator('input[type="file"]');
-    await fileInput.setInputFiles({
-      name: 'report.csv',
-      mimeType: 'text/csv',
-      buffer: Buffer.from('col1,col2\n1,2\n3,4'),
-    });
-
-    // 파일 이름이 pending 상태로 표시된다
-    await expect(page.getByText('report.csv').first()).toBeVisible({ timeout: 5000 });
-
-    // 메시지 전송
-    const chatInput = page.getByPlaceholder('메시지를 입력하세요...');
-    await chatInput.fill('이 파일 분석해줘');
-    await chatInput.press('Enter');
-
-    // AI 응답이 오면 파일 업로드가 처리됨
-    await expect(page.getByText('CSV 파일을 확인했습니다.').first()).toBeVisible({ timeout: 15_000 });
+    // 입력창의 대기 첨부가 아니라 보낸 말풍선 안에 파일명이 남는지 본다
+    await expect(page.locator('.bg-primary').getByText('report.csv')).toBeVisible();
   });
+
+  /**
+   * MB-18 (WD-2083): 내 말풍선(bg-primary) 위의 12px 글자(시각·파일 크기)를 흐리게 두면 테마에 따라 4.5:1 에 못 미친다.
+   * AI 답변의 시각은 bg-muted 위라 지금의 옅은 모양을 유지해야 한다.
+   */
+  test(
+    'MB-18 (WD-2083): 내 말풍선의 시각·첨부 파일 크기가 여섯 테마에서 배경 대비 4.5:1 이상이다',
+    { tag: '@layout' },
+    async ({ authenticatedPage: page }) => {
+      // evaluate 로 html 의 테마 클래스를 바꾸므로 이어 쓰던 문서를 쓰지 않는다
+      markReusedPageDirty(page);
+      await sendMessageWithAttachment(page, 'mb-18-session');
+
+      const TIME = '^(오전|오후) \\d{1,2}:\\d{2}$';
+      const SIZE = '^[\\d.]+(B|KB|MB)$';
+      for (const mode of ['light', 'dark']) {
+        for (const color of ['indigo', 'ocean', 'sunset']) {
+          await page.evaluate(
+            async ({ mode, color }) => {
+              // useThemeColor·next-themes 와 같은 클래스
+              const root = document.documentElement;
+              root.classList.remove('light', 'dark', 'theme-indigo', 'theme-ocean', 'theme-sunset');
+              root.classList.add(mode, `theme-${color}`);
+              // 색 전환 중에 재면 옛 색을 재므로 끝나는 애니메이션이 모두 끝나기를 기다린다
+              const finite = document
+                .getAnimations()
+                .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+              await Promise.all(finite.map((a) => a.finished.catch(() => undefined)));
+            },
+            { mode, color },
+          );
+          // 선택자에 아무것도 안 잡히면 빈 배열로 거짓 통과하므로 개수를 먼저 확인한다
+          const time = await measureTextContrast(page, '.bg-primary p', TIME);
+          expect(time).toHaveLength(1);
+          expect.soft(time[0], `${color}-${mode} 시각`).toBeGreaterThanOrEqual(4.5);
+          const size = await measureTextContrast(page, '.bg-primary span', SIZE);
+          expect(size).toHaveLength(1);
+          expect.soft(size[0], `${color}-${mode} 파일 크기`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      // AI 답변의 시각은 그대로 옅다
+      const aiTime = page.locator('[data-ai-answer] p').filter({ hasText: new RegExp(TIME) });
+      await expect(aiTime).toHaveCSS('opacity', '0.7');
+    },
+  );
 });
 
 test.describe('MessageBubble — ToolCallDisplay 결과 포맷', () => {

@@ -222,7 +222,8 @@ function AttachmentPreview({ attachment }: { attachment: AIAttachment }) {
       )}
       <div className="flex flex-col min-w-0">
         <span className="truncate max-w-[150px] font-medium">{attachment.name}</span>
-        <span className="opacity-70">{formatFileSize(attachment.fileSize)}</span>
+        {/* 투명도를 두지 않는다 — 내 말풍선(bg-primary) 위 12px 글자가 흐리면 대비 4.5:1 에 못 미친다(WD-2083) */}
+        <span>{formatFileSize(attachment.fileSize)}</span>
       </div>
     </div>
   );
@@ -535,7 +536,8 @@ export function MessageBubble({ message, isStreaming, toolsRunning }: MessageBub
           <AssistantMessageActions content={message.content!} />
         )}
         {message.timestamp && (
-          <p className="mt-1 text-xs opacity-70">
+          // 내 말풍선의 시각은 흐리게 두지 않는다 — bg-primary 위에서 대비 4.5:1 에 못 미친다(WD-2083). AI 답변은 지금처럼 옅게 둔다.
+          <p className={cn('mt-1 text-xs', !isUser && 'opacity-70')}>
             {parseUtcDate(message.timestamp).toLocaleTimeString('ko-KR', {
               hour: '2-digit',
               minute: '2-digit',
