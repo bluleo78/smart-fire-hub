@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { useImeSafeEnter } from '@/hooks/useImeSafeEnter';
 import { isImeComposing } from '@/hooks/useOverlayEscape';
+import { hasVisibleText } from '@/lib/text-rules';
 
 /**
  * 캔버스 위 인라인 텍스트 입력 — 관계 드래그 연결(S3 Task 2)의 관계명 입력이 첫 소비자이지만,
@@ -73,7 +74,8 @@ export default function CanvasInlineInput({
     setValue(raw);
     const trimmed = raw.trim();
     // 빈 값 커밋은 취소로 간주한다(스펙 §상호작용) — 아무것도 남기지 않는다.
-    if (!trimmed) {
+    // 폭 없는 문자처럼 보이는 글자가 하나도 없는 값도 빈 값이다(WD-2069).
+    if (!hasVisibleText(trimmed)) {
       onCancel();
       return;
     }

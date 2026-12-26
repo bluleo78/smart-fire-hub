@@ -68,12 +68,17 @@ export type DatasetEvidence =
   | { datasetId: number; name: string; kind: 'table'; profiles: ColumnProfile[] }
   | { datasetId: number; name: string; kind: 'document'; chunks: string[] };
 
-// 값이 비어있지 않은 문자열인지. 앞뒤 공백을 잘라 반환한다 —
+// 보이는 글자가 하나라도 있는지(WD-2069) — api TextRules.NON_VISIBLE·웹 text-rules.ts hasVisibleText 와 같은 집합(수동 동기화).
+// api 는 폭 없는 문자·한글 채움 문자 등만인 이름을 빈 값으로 보아 제안 전체를 400 으로 거부하므로, 여기서도 빈 값으로 본다.
+const VISIBLE_TEXT =
+  /[^\s\u0085\p{Cf}\p{Cc}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u2800\p{Cs}\u2065\uFFF0-\uFFF8\u{E0000}-\u{E0FFF}]/u;
+
+// 보이는 글자가 있는 문자열인지. 앞뒤 공백을 잘라 반환한다 —
 // 자르지 않으면 "Building "과 "Building"이 서로 다른 타입/트리플로 취급되어
 // 아래 중복 판정(Set 기반)이 공백 차이만으로 무력화된다.
 function str(v: unknown): string | null {
   const t = typeof v === 'string' ? v.trim() : '';
-  return t !== '' ? t : null;
+  return VISIBLE_TEXT.test(t) ? t : null;
 }
 
 /**

@@ -191,6 +191,31 @@ describe('filterProposal', () => {
     expect(r.relations[0].object).toBe('Building');
   });
 
+  // WD-2069: api 가 보이지 않는 문자만인 이름을 400 으로 거절한다 — 하나 때문에 제안 전체를 잃지 않게 그 항목만 버린다.
+  it.each(['\u200B', '\u200B\u200B', '\u3164', '\u2800', '\u{E0001}', '\u0301'])(
+    '보이는 글자가 없는 이름 %j 은 그 항목만 드롭한다 (WD-2069)',
+    (blank) => {
+      const raw = validRaw();
+      raw.entities.push({ ...raw.entities[1], type: blank });
+      raw.entities[0].properties.push({ name: blank, description: '', dataType: 'text', unit: null });
+      raw.relations.push({ subject: 'Building', relation: blank, object: 'Inspection', description: '' });
+      const r = filterProposal(raw);
+      expect(r.entities.map((e) => e.type)).toEqual(['Inspection', 'Building']);
+      expect(r.entities[0].properties.map((p) => p.name)).toEqual(['inspectedAt']);
+      expect(r.relations.map((x) => x.relation)).toEqual(['TARGETS']);
+      // 앞 엔티티의 속성이 먼저, 뒤에 넣은 엔티티가 그다음에 버려진다.
+      expect(r.dropped.map((d) => d.kind)).toEqual(['property', 'entity', 'relation']);
+    },
+  );
+
+  it('글자에 폭 없는 문자가 섞인 이름은 그대로 통과한다 (WD-2069)', () => {
+    const raw = validRaw();
+    raw.entities[0].properties[0].name = '점검\u200B일';
+    const r = filterProposal(raw);
+    expect(r.entities[0].properties[0].name).toBe('점검\u200B일');
+    expect(r.dropped).toHaveLength(0);
+  });
+
   // 규칙 8: 엔티티 0개는 호출부가 저장하지 않도록 빈 결과로 표면화.
   it('형식이 깨진 입력은 빈 결과를 낸다', () => {
     expect(filterProposal(null).entities).toHaveLength(0);

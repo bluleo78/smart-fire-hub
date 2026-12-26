@@ -144,3 +144,25 @@ describe('이름 길이 상한 (WD-1187)', () => {
     expect(validateRelationName('r'.repeat(101), 'A', 'B')).toBe('관계 이름은 100자 이하여야 합니다.');
   });
 });
+
+// WD-2069: 보이지 않는 문자만인 이름은 빈 값이다 — 서버 TextRules.hasText 와 같은 기준.
+describe('보이는 글자가 없는 이름 (WD-2069)', () => {
+  it.each(['\u200B', '\u200B\u200B', '\u00A0', '\u3164'])('%j 는 네 검증 모두 빈 값이다 (WD-2069)', (name) => {
+    expect(validateDomain(name)).toBe('도메인명을 입력하세요.');
+    expect(validateEntityTypeName(name, [])).toBe('타입 이름을 입력하세요.');
+    expect(validatePropertyName(name, 'Sensor', [])).toBe('속성명을 입력하세요');
+    expect(validateRelationName(name, 'Incident', 'Building')).toBe('관계명을 입력하세요(Incident → Building)');
+  });
+
+  it('보이지 않는 이름끼리 겹쳐도 중복이 아니라 빈 값이다 (WD-2069)', () => {
+    expect(validatePropertyName('\u200B', 'Sensor', ['\u200B'])).toBe('속성명을 입력하세요');
+  });
+
+  it('글자에 폭 없는 문자가 섞인 이름은 통과한다 (WD-2069)', () => {
+    const name = '차트\u200B';
+    expect(validateDomain(name)).toBeNull();
+    expect(validateEntityTypeName(name, [])).toBeNull();
+    expect(validatePropertyName(name, 'Sensor', [])).toBeNull();
+    expect(validateRelationName(name, 'Incident', 'Building')).toBeNull();
+  });
+});

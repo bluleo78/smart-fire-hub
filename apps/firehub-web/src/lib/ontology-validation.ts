@@ -12,6 +12,7 @@
  * 사용자에게 노출되는 일은 없어야 하고, 서버 검증은 동시 편집 레이스(#301류)에 대한 최종 방어선일
  * 뿐이어야 한다.
  */
+import { hasVisibleText } from '@/lib/text-rules';
 import type { OntologySchema, OntologyStatus, Triple } from '@/types/ontology';
 
 // Neo4j 노드의 내부 필드와 겹치는
@@ -63,9 +64,10 @@ export function validatePropertyName(
 ): string | null {
   // blank 검사를 예약어/중복보다 먼저 둔다 — 순서를 지키지 않으면 이름이 빈 속성 2개가 ''끼리
   // 충돌해 "중복된 속성명"으로 오진단된다(#302, 실제 원인은 미입력).
-  // trim은 blank·길이 판정에만 쓴다(WD-1187) — 예약어/중복은 백엔드 OntologyRules.validatePropertyName과 동일하게
+  // 빈 값은 trim 이 아니라 「보이는 글자」로 본다 — 폭 없는 문자만인 이름도 미입력이다(서버 TextRules.hasText 와 짝, WD-2069).
+  // trim은 길이 판정에만 쓴다(WD-1187) — 예약어/중복은 백엔드 OntologyRules.validatePropertyName과 동일하게
   // raw 문자열로 비교하며, 호출부가 trim한 값을 넘길 책임을 진다.
-  if (!name.trim()) {
+  if (!hasVisibleText(name)) {
     return '속성명을 입력하세요';
   }
   const lengthError = nameLengthError(name, '속성');
@@ -90,7 +92,8 @@ export function validatePropertyName(
  */
 export function validateEntityTypeName(type: string, existing: string[], excludeName?: string): string | null {
   const name = type.trim();
-  if (!name) {
+  // 보이는 글자가 없으면 빈 이름(WD-2069)
+  if (!hasVisibleText(name)) {
     return '타입 이름을 입력하세요.';
   }
   const lengthError = nameLengthError(name, '타입');
@@ -115,7 +118,8 @@ export function validateEntityTypeName(type: string, existing: string[], exclude
  */
 export function validateDomain(domain: string): string | null {
   const trimmed = domain.trim();
-  if (!trimmed) {
+  // 보이는 글자가 없으면 빈 이름(WD-2069)
+  if (!hasVisibleText(trimmed)) {
     return '도메인명을 입력하세요.';
   }
   // 도메인명도 타입·속성·관계 이름과 같은 100자 상한(WD-1495) — 서버 OntologyRules.validateDomainLength 와 짝(trim 한 길이).
@@ -130,7 +134,8 @@ export function validateDomain(domain: string): string | null {
  * 문서 단위 불변식이라 별도 함수(validateTripleUniqueness)로 분리돼 있다.
  */
 export function validateRelationName(relation: string, subjectName: string, objectName: string): string | null {
-  if (!relation.trim()) {
+  // 보이는 글자가 없으면 빈 이름(WD-2069)
+  if (!hasVisibleText(relation)) {
     return `관계명을 입력하세요(${subjectName} → ${objectName})`;
   }
   const lengthError = nameLengthError(relation, '관계');
