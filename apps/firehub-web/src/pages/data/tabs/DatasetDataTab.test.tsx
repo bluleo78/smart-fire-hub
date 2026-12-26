@@ -603,10 +603,10 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
       ],
     });
     const rows = [
-      { _id: 101, id: 1, label: 'normal', ts: '2024-05-01T01:00:00.000+00:00', d: '2024-05-01' },
-      // 현재 API(#769 미수정) 응답 형태
-      { _id: 102, id: 2, label: 'cur-neg-inf', ts: '-292269054-12-02T23:00:00.000+00:00', d: '0000-01-01' },
-      { _id: 103, id: 3, label: 'cur-bc', ts: '-0043-03-15T01:00:00.000+00:00', d: '2024-02-30' },
+      { _id: 101, id: 1, label: 'normal', ts: '2024-05-01T01:00:00', d: '2024-05-01' },
+      // 날짜로 해석할 수 없는 모양(방어 확인용)
+      { _id: 102, id: 2, label: 'cur-neg-inf', ts: '-292269054-12-02T23:00:00', d: '0000-01-01' },
+      { _id: 103, id: 3, label: 'cur-bc', ts: '-0043-03-15T01:00:00', d: '2024-02-30' },
       // #769 이후 예상되는 PG 원문 형태
       { _id: 104, id: 4, label: 'pg-raw', ts: '0044-03-15 10:00:00 BC', d: 'infinity' },
     ];
@@ -619,9 +619,9 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     // 파싱 불가 값은 원문 그대로 표시
     const table = screen.getByRole('table');
     for (const raw of [
-      '-292269054-12-02T23:00:00.000+00:00',
+      '-292269054-12-02T23:00:00',
       '0000-01-01',
-      '-0043-03-15T01:00:00.000+00:00',
+      '-0043-03-15T01:00:00',
       '2024-02-30',
       '0044-03-15 10:00:00 BC',
       'infinity',
@@ -652,7 +652,7 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     renderDataTabScreen(dstDataset, [
       { id: 1, label: 'dst', ts: '1988-05-08 02:30:00' },
       { id: 2, label: 'std', ts: '1908-04-01 00:00:00' },
-      { id: 3, label: 'normal', ts: '2024-01-02T01:15:00.000+00:00' },
+      { id: 3, label: 'normal', ts: '2024-01-02T10:15:00' },
     ]);
     await screen.findByText('dst');
 
@@ -661,7 +661,7 @@ describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)
     expect(within(rowOf('dst')).getByRole('cell', { name: '1988-05-08 02:30:00' })).toBeInTheDocument();
     expect(within(rowOf('std')).getByRole('cell', { name: '1908-04-01 00:00:00' })).toBeInTheDocument();
     expect(screen.queryByRole('cell', { name: /오전 3:30/ })).not.toBeInTheDocument();
-    // 정상 값(UTC 01:15 = 서울 10:15)은 기존 포맷 그대로
+    // 정상 값(벽시계 10:15)은 기존 포맷 그대로
     expect(within(rowOf('normal')).getByRole('cell', { name: '2024. 1. 2. 오전 10:15' })).toBeInTheDocument();
   });
 

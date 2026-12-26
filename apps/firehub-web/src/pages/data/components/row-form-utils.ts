@@ -263,11 +263,10 @@ export interface TemporalFormValue {
  * (#772) 데이터 탭 API 가 준 DATE/TIMESTAMP 값을 편집 폼 입력값으로 바꾼다.
  *
  * - DATE: `YYYY-MM-DD` 이고 실재하는 날짜면 `type=date` 입력에 그대로 담는다.
- * - TIMESTAMP: API 는 정상 값을 UTC ISO(`2020-01-03T01:15:30.500+00:00`)로 주므로, 데이터 탭 셀
- *   (formatCellValue 의 `new Date(str)`)과 같은 브라우저 시간대 벽시계 시각
- *   `YYYY-MM-DDTHH:mm:ss[.SSS]` 로 바꿔 `type=datetime-local` 에 담는다. 이 형식은 서버
- *   `LocalDateTime.parse` 가 그대로 받는다. ※ 브라우저 시간대 = 서버 JVM 시간대 가정은 데이터 탭
- *   셀 표시·행 추가 경로와 같다.
+ * - TIMESTAMP: API 는 시간대 없는 컬럼 값을 저장한 벽시계 그대로 오프셋 없이
+ *   (`2020-01-03T10:15:30.5`, 소수 최대 6자리) 준다(WD-2056). 데이터 탭 셀(formatCellValue)과 같이
+ *   그 시각을 그대로 `YYYY-MM-DDTHH:mm:ss[.SSS]` 로 맞춰 `type=datetime-local` 에 담는다(입력란이
+ *   담는 밀리초까지). 이 형식은 서버 `LocalDateTime.parse` 가 그대로 받는다.
  * - 그 밖의 값(±infinity, BC, 5자리 연도 등 #769 이후 PG 원문으로 오는 값)은 입력란이 거부해
  *   빈칸이 되고, 빈칸이 저장 시 NULL 로 바뀌어 기존 값을 덮었다. 그래서 raw=true 로 표시해
  *   원문 텍스트 입력으로 보여 준다(손대지 않으면 전송하지 않아 그대로 보존된다).
@@ -286,6 +285,19 @@ export function toTemporalFormValue(value: string, dataType: 'DATE' | 'TIMESTAMP
 
 const LOCAL_DATETIME_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
 
+/** 로컬 날짜시각을 `분까지 · 초(생략 시 00) · 소수 초` 로 나눈다. 모양이 다르면 null. */
+function parseLocalDateTime(str: string): { minute: string; sec: string; frac: string } | null {
+  const m = LOCAL_DATETIME_RE.exec(str);
+  if (!m) return null;
+  const [, minute, sec = '00', frac = ''] = m;
+  return { minute, sec, frac };
+}
+
+/** 소수 초를 입력란이 담는 밀리초 3자리로 맞춘다. */
+function toMillisFrac(frac: string): string {
+  return frac.padEnd(3, '0').slice(0, 3);
+}
+
 /**
  * 비교용 정규화 — null/undefined 는 빈 문자열로 본다(텍스트 입력의 "값 없음"과 같은 상태).
  * TIMESTAMP 는 브라우저가 datetime-local 값을 자체 규칙으로 정규화한다(`10:15:30.500` → `10:15:30.5`,
@@ -296,10 +308,9 @@ function normalizeForCompare(v: unknown, dataType: string): string {
   if (v === null || v === undefined) return '';
   const str = String(v);
   if (dataType !== 'TIMESTAMP') return str;
-  const m = LOCAL_DATETIME_RE.exec(str);
-  if (!m) return str;
-  const [, minute, sec = '00', frac = ''] = m;
-  return `${minute}:${sec}.${frac.padEnd(3, '0').slice(0, 3)}`;
+  const parts = parseLocalDateTime(str);
+  if (!parts) return str;
+  return `${parts.minute}:${parts.sec}.${toMillisFrac(parts.frac)}`;
 }
 
 /**
@@ -336,4 +347,30 @@ export function pickChangedValues(
     if (changed.has(key)) picked[key] = val;
   }
   return picked;
+}
+
+/**
+ * (WD-2056) 입력란이 담지 못한 마이크로초를 저장 값에 되살린다.
+ * `datetime-local` 은 밀리초까지만 담아, `09:00:00.123456` 에서 분만 고쳐도 `.123` 이 전송된다.
+ * 입력값의 소수 초가 원본의 앞 3자리와 같으면(브라우저가 `.500` 을 `.5` 로 줄인 것도 같은 값) 소수 초는
+ * 손대지 않은 것으로 보고 원본 자리를 그대로 붙인다. 원문 텍스트로 고치는 값(raw)은 입력한 그대로 둔다.
+ */
+export function restoreSubMillis(
+  payload: Record<string, unknown>,
+  columns: DatasetColumnResponse[],
+  originals: Record<string, unknown>,
+): Record<string, unknown> {
+  const restored = { ...payload };
+  for (const { columnName, dataType } of columns) {
+    const value = payload[columnName];
+    const original = originals[columnName];
+    if (dataType !== 'TIMESTAMP' || typeof value !== 'string' || typeof original !== 'string') continue;
+    const originalFrac = parseLocalDateTime(original)?.frac ?? '';
+    if (originalFrac.length <= 3 || toTemporalFormValue(original, 'TIMESTAMP').raw) continue;
+    const parts = parseLocalDateTime(value);
+    // 입력란 값의 소수 초는 3자리를 넘지 않는다 — 넘으면 원문으로 직접 적은 값이라 그대로 둔다
+    if (!parts || parts.frac.length > 3 || toMillisFrac(parts.frac) !== toMillisFrac(originalFrac)) continue;
+    restored[columnName] = `${parts.minute}:${parts.sec}.${originalFrac}`;
+  }
+  return restored;
 }

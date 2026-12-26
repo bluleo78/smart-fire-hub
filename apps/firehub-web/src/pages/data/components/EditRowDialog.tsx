@@ -18,6 +18,7 @@ import {
   cleanFormValues,
   computeChangedFields,
   pickChangedValues,
+  restoreSubMillis,
   toTemporalFormValue,
 } from './row-form-utils';
 import { RowFormFields } from './RowFormFields';
@@ -109,7 +110,8 @@ export function EditRowDialog({ open, onOpenChange, datasetId, columns, rowId, i
     // (#772) 사용자가 실제로 바꾼 칸만 전송한다. 판정은 zod 변환 전 원시 폼 값으로 한다
     // (zod 결과는 숫자 coerce 등으로 모양이 달라 기본값과 비교할 수 없다).
     const changed = computeChangedFields(editableColumns, defaultValues, form.getValues());
-    const payload = pickChangedValues(cleanFormValues(data, columns), changed);
+    // (WD-2056) 바뀐 시각 칸의 마이크로초는 입력란이 담지 못하므로 원본에서 되살린다
+    const payload = restoreSubMillis(pickChangedValues(cleanFormValues(data, columns), changed), columns, initialData);
     try {
       await updateRow.mutateAsync({ rowId, data: payload });
       toast.success('행이 수정되었습니다.');

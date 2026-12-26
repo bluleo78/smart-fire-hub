@@ -12,6 +12,7 @@ import {
   geoJsonInputError,
   integerInputError,
   pickChangedValues,
+  restoreSubMillis,
   toTemporalFormValue,
 } from './row-form-utils';
 
@@ -19,13 +20,18 @@ const col = (columnName: string, dataType: string) =>
   ({ columnName, dataType, isNullable: true, isPrimaryKey: false }) as DatasetColumnResponse;
 
 describe('toTemporalFormValue', () => {
-  it('API 의 UTC ISO TIMESTAMP 를 브라우저 시간대 datetime-local 값으로 바꾼다', () => {
-    expect(toTemporalFormValue('2020-01-03T01:15:30.500+00:00', 'TIMESTAMP')).toEqual({
+  it('API 의 오프셋 없는 TIMESTAMP 는 벽시계 시각 그대로 datetime-local 값이 된다 (WD-2056)', () => {
+    expect(toTemporalFormValue('2020-01-03T10:15:30.5', 'TIMESTAMP')).toEqual({
       value: '2020-01-03T10:15:30.500',
       raw: false,
     });
-    expect(toTemporalFormValue('2020-02-02T00:00:00.000+00:00', 'TIMESTAMP')).toEqual({
+    expect(toTemporalFormValue('2020-02-02T09:00:00', 'TIMESTAMP')).toEqual({
       value: '2020-02-02T09:00:00',
+      raw: false,
+    });
+    // 마이크로초 6자리는 입력란이 담는 밀리초까지만 남긴다
+    expect(toTemporalFormValue('2026-12-26T09:00:00.123456', 'TIMESTAMP')).toEqual({
+      value: '2026-12-26T09:00:00.123',
       raw: false,
     });
   });
@@ -78,6 +84,32 @@ describe('computeChangedFields / pickChangedValues', () => {
 
 const INTEGER_PART_MSG = '정수부는 최대 12자리까지 입력할 수 있습니다.';
 const FRACTION_MSG = '소수점 아래는 최대 6자리까지 입력할 수 있습니다.';
+
+describe('restoreSubMillis (WD-2056)', () => {
+  const columns = [col('ts', 'TIMESTAMP'), col('memo', 'TEXT')];
+  const send = (value: unknown, original: unknown) =>
+    restoreSubMillis({ ts: value }, columns, { ts: original }).ts;
+
+  it('분·초만 고치면 원본의 마이크로초가 남는다', () => {
+    expect(send('2026-12-26T09:05:00.123', '2026-12-26T09:00:00.123456')).toBe('2026-12-26T09:05:00.123456');
+    expect(send('2026-12-26T09:05', '2026-12-26T09:00:00.000456')).toBe('2026-12-26T09:05:00.000456');
+  });
+
+  it('브라우저가 줄여 쓴 소수 초(.5)도 같은 값으로 본다', () => {
+    expect(send('2026-12-26T09:05:30.5', '2026-12-26T09:00:30.500456')).toBe('2026-12-26T09:05:30.500456');
+  });
+
+  it('소수 초를 직접 고치거나 지우면 입력한 값을 보낸다', () => {
+    expect(send('2026-12-26T09:00:00.124', '2026-12-26T09:00:00.123456')).toBe('2026-12-26T09:00:00.124');
+    expect(send('2026-12-26T09:00', '2026-12-26T09:00:00.123456')).toBe('2026-12-26T09:00');
+  });
+
+  it('NULL·다른 타입·밀리초 이하가 없는 원본은 건드리지 않는다', () => {
+    expect(send(null, '2026-12-26T09:00:00.123456')).toBeNull();
+    expect(send('2026-12-26T09:05:30.5', '2026-12-26T09:00:30.5')).toBe('2026-12-26T09:05:30.5');
+    expect(restoreSubMillis({ memo: 'a' }, columns, { memo: 'b' })).toEqual({ memo: 'a' });
+  });
+});
 
 describe('decimalInputError', () => {
   it('정수부 13자리 이상은 정수부 안내, 12자리는 통과', () => {

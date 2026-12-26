@@ -491,9 +491,9 @@ describe('날짜·시각 값 보존 (#772)', () => {
       createColumn({ id: 3, columnName: 'ts', displayName: 'ts', dataType: 'TIMESTAMP', isPrimaryKey: false, isNullable: true, columnOrder: 2 }),
     ],
   });
-  // 실제 데이터 탭 API 응답 모양 — 정상 TIMESTAMP 는 UTC ISO(오프셋 포함), 범위 밖 값은 PG 원문(#769)
+  // 실제 데이터 탭 API 응답 모양 — 정상 TIMESTAMP 는 오프셋 없는 벽시계(WD-2056), 범위 밖 값은 PG 원문(#769)
   const rows = [
-    { id: 1, label: 'n002', d: '2020-01-03', ts: '2020-01-03T01:15:30.500+00:00' },
+    { id: 1, label: 'n002', d: '2020-01-03', ts: '2020-01-03T10:15:30.5' },
     { id: 3, label: 'bc', d: '0044-03-15 BC', ts: '0044-03-15 10:00:00 BC' },
   ];
 
@@ -502,7 +502,7 @@ describe('날짜·시각 값 보존 (#772)', () => {
     const { user } = renderDataTabScreen(temporalDataset, rows, { handlers: [put.handler] });
     await openEditRow(user, 'n002');
 
-    // UTC 01:15:30.5 = 서울 10:15:30.5 — 데이터 탭 셀과 같은 벽시계 시각
+    // 저장한 벽시계 시각 그대로 — 데이터 탭 셀과 같다
     expect(field('edit-ts').value).toMatch(/^2020-01-03T10:15:30\.50*$/);
     expect(field('edit-d')).toHaveValue('2020-01-03');
 
@@ -526,6 +526,39 @@ describe('날짜·시각 값 보존 (#772)', () => {
     const data = (put.calls[0].body as { data: Record<string, unknown> }).data;
     expect(Object.keys(data)).toEqual(['ts']);
     expect(data.ts).toMatch(/^2021-06-01T09:30(:00(\.0+)?)?$/);
+  });
+
+  it('표·편집 창이 저장한 벽시계 시각을 그대로 보이고, 분만 고치면 초는 보존돼 전송된다 (WD-2056)', async () => {
+    const put = captureRequests('put', '/datasets/9/data/rows/1', () => HttpResponse.json({}));
+    const { user } = renderDataTabScreen(temporalDataset, [{ id: 1, label: 'wall', d: null, ts: '2026-12-26T09:00:30' }], {
+      handlers: [put.handler],
+    });
+    // 로컬 성분으로 만들어 ICU 의 「오전/AM」 차이와 무관하고, 시간대 밀림은 잡는다
+    const shown = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(2026, 11, 26, 9, 0));
+    expect(await screen.findByRole('cell', { name: shown })).toBeInTheDocument();
+    await openEditRow(user, 'wall');
+
+    expect(field('edit-ts')).toHaveValue('2026-12-26T09:00:30');
+    fill('edit-ts', '2026-12-26T09:05:30');
+    await user.click(submit('저장'));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect((put.calls[0].body as { data: unknown }).data).toEqual({ ts: '2026-12-26T09:05:30' });
+  });
+
+  it('마이크로초가 있는 시각에서 분만 고치면 마이크로초가 남아 전송된다 (WD-2056)', async () => {
+    const put = captureRequests('put', '/datasets/9/data/rows/1', () => HttpResponse.json({}));
+    const { user } = renderDataTabScreen(temporalDataset, [{ id: 1, label: 'micro', d: null, ts: '2026-12-26T09:00:30.123456' }], {
+      handlers: [put.handler],
+    });
+    await openEditRow(user, 'micro');
+
+    expect(field('edit-ts')).toHaveValue('2026-12-26T09:00:30.123');
+    fill('edit-ts', '2026-12-26T09:05:30.123');
+    await user.click(submit('저장'));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect((put.calls[0].body as { data: unknown }).data).toEqual({ ts: '2026-12-26T09:05:30.123456' });
   });
 
   it('BC 값 칸은 원문으로 보이고, 사용자가 명시적으로 지운 경우에만 null 로 전송된다', async () => {
