@@ -82,8 +82,13 @@ public class JooqSavedQueryRepository implements SavedQueryRepository {
   private static final Field<String> U_NAME_ALIAS =
       field(name("user", "name"), String.class).as("created_by_name");
 
-  /** 조회자에게 보이는 쿼리 — 본인 소유이거나 공유된 것. 차트·대시보드 저장소의 visibleTo 와 같은 규칙. */
-  private static Condition visibleTo(Long userId) {
+  /**
+   * 조회자에게 보이는 쿼리 — 본인 소유이거나 공유된 것. 차트·대시보드 저장소의 visibleTo 와 같은 규칙.
+   *
+   * <p>공개인 이유(WD-2081): 데이터셋 참조 집계({@code DatasetService#getReferences})도 저장 쿼리 이름을 이 규칙으로 가린다 —
+   * 규칙을 복사하면 한쪽만 바뀌는 순간 볼 수 없는 저장 쿼리 이름이 새어 나간다. 조건은 unaliased {@code saved_query} 테이블을 가리킨다.
+   */
+  public static Condition visibleTo(Long userId) {
     return SQ_CREATED_BY.eq(userId).or(SQ_IS_SHARED.isTrue());
   }
 

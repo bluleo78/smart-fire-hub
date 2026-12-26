@@ -3,13 +3,17 @@ package com.smartfirehub.dataset.repository.jooq;
 import static org.jooq.impl.DSL.*;
 
 import com.smartfirehub.analytics.repository.jooq.JooqAnalyticsDashboardRepository;
+import com.smartfirehub.analytics.repository.jooq.JooqChartRepository;
+import com.smartfirehub.analytics.repository.jooq.JooqSavedQueryRepository;
 import com.smartfirehub.dataset.dto.DatasetDetailResponse;
 import com.smartfirehub.dataset.dto.DatasetReferencesResponse;
 import com.smartfirehub.dataset.repository.DatasetReferenceRepository;
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
 import com.smartfirehub.global.util.LikePatternUtils;
+import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.springframework.stereotype.Repository;
@@ -17,7 +21,7 @@ import org.springframework.stereotype.Repository;
 /**
  * DatasetReferenceRepository 의 jOOQ(PostgreSQL) 구현 — WD-485.
  *
- * <p>데이터셋을 참조하는 파이프라인·대시보드·트리거 조회 모음(WD-484).
+ * <p>데이터셋을 참조하는 파이프라인·대시보드·트리거·저장 쿼리·차트 조회 모음(WD-484, WD-2081).
  *
  * <p>{@code DatasetService} 의 직접 jOOQ 쿼리를 그대로 옮긴 것이다. 클래스 단위 {@code @Transactional} 을 두지 않는다 — 호출하는
  * 서비스 메서드(getDatasetById·deleteDataset·getReferences)가 모두 이미 트랜잭션이라 기존 동작(호출자 트랜잭션 사용)이 그대로다. SQL
@@ -139,7 +143,7 @@ public class JooqDatasetReferenceRepository implements DatasetReferenceRepositor
    * 또는 공유)을 함께 읽어, 볼 수 없는 대시보드는 호출부가 이름 대신 개수만 싣게 한다(WD-143 — 삭제 확인 창에 남의 비공개 대시보드 이름이 보이지 않게).
    */
   @Override
-  public List<DashboardHit> findDashboardsByFk(Long datasetId, Long userId) {
+  public List<AnalyticsHit> findDashboardsByFk(Long datasetId, Long userId) {
     Field<Boolean> dashboardVisible = field(JooqAnalyticsDashboardRepository.visibleTo(userId));
     return dsl.selectDistinct(
             field(name("dashboard", "id"), Long.class),
@@ -161,7 +165,7 @@ public class JooqDatasetReferenceRepository implements DatasetReferenceRepositor
         .where(field(name("saved_query", "dataset_id"), Long.class).eq(datasetId))
         .fetch(
             r ->
-                new DashboardHit(
+                new AnalyticsHit(
                     r.get(field(name("dashboard", "id"), Long.class)),
                     r.get(field(name("dashboard", "name"), String.class)),
                     Boolean.TRUE.equals(r.get(dashboardVisible))));
@@ -195,11 +199,65 @@ public class JooqDatasetReferenceRepository implements DatasetReferenceRepositor
         .map(
             r ->
                 new DashboardSqlCandidate(
-                    new DashboardHit(
+                    new AnalyticsHit(
                         r.get(dashboardId),
                         r.get(dashboardName),
                         Boolean.TRUE.equals(r.get(visible))),
                     r.get(sqlText)));
+  }
+
+  /** {@code saved_query.dataset_id} 가 이 데이터셋인 저장 쿼리와 조회자 가시성(id 순). */
+  @Override
+  public List<AnalyticsHit> findSavedQueriesByFk(Long datasetId, Long userId) {
+    return fetchHits(
+        "saved_query",
+        field(name("saved_query", "dataset_id"), Long.class).eq(datasetId),
+        JooqSavedQueryRepository.visibleTo(userId));
+  }
+
+  /** SQL 본문이 테이블 이름을 대소문자 무시로 포함하는 저장 쿼리 후보(id 순) — 확정은 서비스 파서가 한다. */
+  @Override
+  public List<SavedQuerySqlCandidate> findSavedQuerySqlCandidates(String tableName, Long userId) {
+    Field<Long> id = field(name("saved_query", "id"), Long.class);
+    Field<String> queryName = field(name("saved_query", "name"), String.class);
+    Field<String> sqlText = field(name("saved_query", "sql_text"), String.class);
+    Field<Boolean> visible = field(JooqSavedQueryRepository.visibleTo(userId));
+    return dsl.select(id, queryName, visible, sqlText)
+        .from(table(name("saved_query")))
+        .where(sqlText.likeIgnoreCase(LikePatternUtils.containsPattern(tableName), '\\'))
+        .orderBy(id)
+        .fetch(
+            r ->
+                new SavedQuerySqlCandidate(
+                    new AnalyticsHit(
+                        r.get(id), r.get(queryName), Boolean.TRUE.equals(r.get(visible))),
+                    r.get(sqlText)));
+  }
+
+  /** 이 저장 쿼리들을 쓰는 차트와 조회자의 차트 가시성(id 순). */
+  @Override
+  public List<AnalyticsHit> findChartsBySavedQueryIds(Collection<Long> savedQueryIds, Long userId) {
+    if (savedQueryIds.isEmpty()) {
+      return List.of();
+    }
+    return fetchHits(
+        "chart",
+        field(name("chart", "saved_query_id"), Long.class).in(savedQueryIds),
+        JooqChartRepository.visibleTo(userId));
+  }
+
+  /** 한 표에서 조건에 맞는 분석 자산을 가시성과 함께 id 순으로 읽는다 — 저장 쿼리·차트 공통. */
+  private List<AnalyticsHit> fetchHits(String table, Condition where, Condition visibleTo) {
+    Field<Long> id = field(name(table, "id"), Long.class);
+    Field<String> assetName = field(name(table, "name"), String.class);
+    Field<Boolean> visible = field(visibleTo);
+    return dsl.select(id, assetName, visible)
+        .from(table(name(table)))
+        .where(where)
+        .orderBy(id)
+        .fetch(
+            r ->
+                new AnalyticsHit(r.get(id), r.get(assetName), Boolean.TRUE.equals(r.get(visible))));
   }
 
   /**

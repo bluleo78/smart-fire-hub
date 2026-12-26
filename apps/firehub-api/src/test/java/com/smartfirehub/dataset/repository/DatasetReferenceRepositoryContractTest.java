@@ -5,15 +5,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.smartfirehub.dataset.dto.DatasetDetailResponse.LinkedPipelineInfo;
 import com.smartfirehub.dataset.dto.DatasetReferencesResponse.ReferenceItem;
 import com.smartfirehub.dataset.dto.DatasetReferencesResponse.TriggerReferenceItem;
-import com.smartfirehub.dataset.repository.DatasetReferenceRepository.DashboardHit;
+import com.smartfirehub.dataset.repository.DatasetReferenceRepository.AnalyticsHit;
 import com.smartfirehub.dataset.repository.DatasetReferenceRepository.DashboardSqlCandidate;
 import com.smartfirehub.dataset.repository.DatasetReferenceRepository.PipelineSqlCandidate;
+import com.smartfirehub.dataset.repository.DatasetReferenceRepository.SavedQuerySqlCandidate;
 import com.smartfirehub.global.platformdb.mybatis.LongTextAssertions;
 import com.smartfirehub.user.repository.TenantPairContractBase;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.StringJoiner;
 import java.util.function.Supplier;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -219,15 +222,15 @@ public abstract class DatasetReferenceRepositoryContractTest extends TenantPairC
 
     assertThat(inA(() -> repository().findDashboardsByFk(ds, viewer)))
         .containsExactlyInAnyOrder(
-            new DashboardHit(mine, p(" mine"), true),
-            new DashboardHit(shared, p(" shared"), true),
-            new DashboardHit(hidden, p(" hidden"), false));
+            new AnalyticsHit(mine, p(" mine"), true),
+            new AnalyticsHit(shared, p(" shared"), true),
+            new AnalyticsHit(hidden, p(" hidden"), false));
     // 소유자 시점에서는 둘 다 본인 것이라 보이고, viewer 의 비공개 대시보드는 가려진다.
     assertThat(inA(() -> repository().findDashboardsByFk(ds, owner)))
         .containsExactlyInAnyOrder(
-            new DashboardHit(mine, p(" mine"), false),
-            new DashboardHit(shared, p(" shared"), true),
-            new DashboardHit(hidden, p(" hidden"), true));
+            new AnalyticsHit(mine, p(" mine"), false),
+            new AnalyticsHit(shared, p(" shared"), true),
+            new AnalyticsHit(hidden, p(" hidden"), true));
   }
 
   @Test
@@ -253,12 +256,12 @@ public abstract class DatasetReferenceRepositoryContractTest extends TenantPairC
 
     assertThat(inA(() -> repository().findDashboardSqlCandidates("sales_2024", viewer)))
         .containsExactlyInAnyOrder(
-            new DashboardSqlCandidate(new DashboardHit(mine, p(" mine"), true), mineSql),
-            new DashboardSqlCandidate(new DashboardHit(shared, p(" shared"), true), longSql),
-            new DashboardSqlCandidate(new DashboardHit(hidden, p(" hidden"), false), hiddenSql));
+            new DashboardSqlCandidate(new AnalyticsHit(mine, p(" mine"), true), mineSql),
+            new DashboardSqlCandidate(new AnalyticsHit(shared, p(" shared"), true), longSql),
+            new DashboardSqlCandidate(new AnalyticsHit(hidden, p(" hidden"), false), hiddenSql));
     assertThat(inA(() -> repository().findDashboardSqlCandidates("매출", viewer)))
         .containsExactly(
-            new DashboardSqlCandidate(new DashboardHit(hidden, p(" hidden"), false), hiddenSql));
+            new DashboardSqlCandidate(new AnalyticsHit(hidden, p(" hidden"), false), hiddenSql));
     assertThat(inA(() -> repository().findDashboardSqlCandidates("50%", viewer))).isEmpty();
   }
 
@@ -292,11 +295,11 @@ public abstract class DatasetReferenceRepositoryContractTest extends TenantPairC
 
     assertThat(inA(() -> repository().findDashboardSqlCandidates("wd740_tbl", viewer)))
         .containsExactlyInAnyOrder(
-            new DashboardSqlCandidate(new DashboardHit(mine, p(" mine"), true), longSql),
-            new DashboardSqlCandidate(new DashboardHit(shared, p(" shared"), true), longSql),
-            new DashboardSqlCandidate(new DashboardHit(shared, p(" shared"), true), longSql2),
-            new DashboardSqlCandidate(new DashboardHit(shared, p(" shared"), true), shortSql),
-            new DashboardSqlCandidate(new DashboardHit(hidden, p(" hidden"), false), shortSql));
+            new DashboardSqlCandidate(new AnalyticsHit(mine, p(" mine"), true), longSql),
+            new DashboardSqlCandidate(new AnalyticsHit(shared, p(" shared"), true), longSql),
+            new DashboardSqlCandidate(new AnalyticsHit(shared, p(" shared"), true), longSql2),
+            new DashboardSqlCandidate(new AnalyticsHit(shared, p(" shared"), true), shortSql),
+            new DashboardSqlCandidate(new AnalyticsHit(hidden, p(" hidden"), false), shortSql));
   }
 
   @Test
@@ -315,7 +318,7 @@ public abstract class DatasetReferenceRepositoryContractTest extends TenantPairC
     assertThat(inA(() -> repository().findPipelineSqlCandidates(" sales ")))
         .containsExactly(new PipelineSqlCandidate(p1, p(" p1"), script));
     assertThat(inA(() -> repository().findDashboardSqlCandidates(" sales ", viewer)))
-        .containsExactly(new DashboardSqlCandidate(new DashboardHit(mine, p(" mine"), true), sql));
+        .containsExactly(new DashboardSqlCandidate(new AnalyticsHit(mine, p(" mine"), true), sql));
   }
 
   @Test
@@ -394,7 +397,106 @@ public abstract class DatasetReferenceRepositoryContractTest extends TenantPairC
   }
 
   @Test
-  @DisplayName("다른 테넌트 차단 — B 컨텍스트에서는 A 의 파이프라인·대시보드·트리거 참조가 하나도 안 보인다")
+  @DisplayName(
+      "findSavedQueriesByFk — 본인 소유·공유는 visible, 남의 비공개는 visible=false, 차트가 없어도 나오고 id 순(WD-2081)")
+  void findSavedQueriesByFk_visibility() {
+    long viewer = fx.createUser(p("viewer"), null);
+    long owner = fx.createUser(p("owner"), null);
+    long ds = fx.createDataset(tenantA, p(" ds"));
+    long other = fx.createDataset(tenantA, p(" other"));
+    long mine = fx.createSavedQuery(tenantA, viewer, p(" mine"), false, ds);
+    long shared = fx.createSavedQuery(tenantA, owner, p(" shared"), true, ds);
+    long hidden = fx.createSavedQuery(tenantA, owner, p(" hidden"), false, ds);
+    fx.createSavedQuery(tenantA, viewer, p(" unrelated"), true, other);
+    // 차트가 여럿인 쿼리도 한 번만 나온다.
+    fx.createChart(mine);
+    fx.createChart(mine);
+
+    assertThat(inA(() -> repository().findSavedQueriesByFk(ds, viewer)))
+        .containsExactly(
+            new AnalyticsHit(mine, p(" mine"), true),
+            new AnalyticsHit(shared, p(" shared"), true),
+            new AnalyticsHit(hidden, p(" hidden"), false));
+    assertThat(inA(() -> repository().findSavedQueriesByFk(ds, owner)))
+        .containsExactly(
+            new AnalyticsHit(mine, p(" mine"), false),
+            new AnalyticsHit(shared, p(" shared"), true),
+            new AnalyticsHit(hidden, p(" hidden"), true));
+  }
+
+  @Test
+  @DisplayName(
+      "findSavedQuerySqlCandidates — 대소문자 무시·_ 이스케이프, 쿼리마다 한 행 id 순, 긴 본문은 잘리지 않고 온다(WD-2081)")
+  void findSavedQuerySqlCandidates() {
+    long viewer = fx.createUser(p("viewer"), null);
+    String upper = "SELECT * FROM SALES_2024";
+    String longSql = LongTextAssertions.koreanSql70Kb(" select * from sales_2024");
+    long first = fx.createSavedQuery(tenantA, null, upper);
+    // 같은 본문의 쿼리 둘은 두 행(id 가 다르다).
+    long second = fx.createSavedQuery(tenantA, null, upper);
+    long big = fx.createSavedQuery(tenantA, null, longSql);
+    // _ 가 와일드카드로 풀리면 걸린다 — 빠져야 한다.
+    fx.createSavedQuery(tenantA, null, "select * from salesX2024");
+
+    // 이 픽스처의 만든 이는 조회자가 아니고 비공유라 visible=false.
+    assertThat(inA(() -> repository().findSavedQuerySqlCandidates("sales_2024", viewer)))
+        .containsExactly(
+            new SavedQuerySqlCandidate(new AnalyticsHit(first, "fx-q", false), upper),
+            new SavedQuerySqlCandidate(new AnalyticsHit(second, "fx-q", false), upper),
+            new SavedQuerySqlCandidate(new AnalyticsHit(big, "fx-q", false), longSql));
+    // 테이블 이름 앞뒤 공백은 지우고 찾는다.
+    assertThat(inA(() -> repository().findSavedQuerySqlCandidates(" sales_2024 ", viewer)))
+        .hasSize(3);
+  }
+
+  @Test
+  @DisplayName("findSavedQuerySqlCandidates — 본인 소유·공유는 visible, 남의 비공개는 visible=false(WD-2081)")
+  void findSavedQuerySqlCandidates_visibility() {
+    long viewer = fx.createUser(p("viewer"), null);
+    long owner = fx.createUser(p("owner"), null);
+    // 이 픽스처의 본문은 항상 「SELECT 1」이다.
+    long mine = fx.createSavedQuery(tenantA, viewer, p(" mine"), false, null);
+    long shared = fx.createSavedQuery(tenantA, owner, p(" shared"), true, null);
+    long hidden = fx.createSavedQuery(tenantA, owner, p(" hidden"), false, null);
+
+    assertThat(inA(() -> repository().findSavedQuerySqlCandidates("select 1", viewer)))
+        .extracting(SavedQuerySqlCandidate::hit)
+        .containsExactly(
+            new AnalyticsHit(mine, p(" mine"), true),
+            new AnalyticsHit(shared, p(" shared"), true),
+            new AnalyticsHit(hidden, p(" hidden"), false));
+  }
+
+  @Test
+  @DisplayName(
+      "findChartsBySavedQueryIds — 차트마다 자기 가시성, 목록 밖 쿼리의 차트는 빠지고, 빈 목록·1500개 목록도 된다(WD-2081)")
+  void findChartsBySavedQueryIds() {
+    long viewer = fx.createUser(p("viewer"), null);
+    long owner = fx.createUser(p("owner"), null);
+    long q = fx.createSavedQuery(tenantA, owner, p(" q"), false, null);
+    long other = fx.createSavedQuery(tenantA, viewer, p(" other"), true, null);
+    long mine = fx.createChart(tenantA, viewer, q, false);
+    long shared = fx.createChart(tenantA, owner, q, true);
+    long hidden = fx.createChart(tenantA, owner, q, false);
+    fx.createChart(tenantA, viewer, other, true);
+    List<AnalyticsHit> expected =
+        List.of(
+            new AnalyticsHit(mine, "fx-c", true),
+            new AnalyticsHit(shared, "fx-c", true),
+            new AnalyticsHit(hidden, "fx-c", false));
+
+    assertThat(inA(() -> repository().findChartsBySavedQueryIds(List.of(q), viewer)))
+        .containsExactlyElementsOf(expected);
+    assertThat(inA(() -> repository().findChartsBySavedQueryIds(List.of(), viewer))).isEmpty();
+    // Tibero IN 목록 상한(1000)을 넘는 목록 — 실제 id 는 끝에 둔다.
+    List<Long> many = new ArrayList<>(LongStream.range(0, 1499).map(i -> -1 - i).boxed().toList());
+    many.add(q);
+    assertThat(inA(() -> repository().findChartsBySavedQueryIds(many, viewer)))
+        .containsExactlyElementsOf(expected);
+  }
+
+  @Test
+  @DisplayName("다른 테넌트 차단 — B 컨텍스트에서는 A 의 파이프라인·대시보드·트리거·저장 쿼리·차트 참조가 하나도 안 보인다")
   void otherTenantIsBlocked() {
     long viewer = fx.createUser(p("viewer"), null);
     long ds = fx.createDataset(tenantA, p(" ds"));
@@ -404,9 +506,16 @@ public abstract class DatasetReferenceRepositoryContractTest extends TenantPairC
     fx.createTrigger(pl, "t", "DATASET_CHANGE", "{\"datasetIds\":[" + ds + "]}");
     long dash = fx.createDashboard(tenantA, p(" d"), viewer, true);
     widget(dash, ds, "select * from blocked_tbl");
+    long query = fx.createSavedQuery(tenantA, ds, "select * from blocked_tbl");
+    fx.createChart(query);
     // A 에서는 다 보인다(시나리오가 실제로 행을 만든 것을 확인).
     assertThat(inA(() -> repository().countStepsByOutputDataset(ds))).isEqualTo(1);
     assertThat(inA(() -> repository().findDashboardsByFk(ds, viewer))).hasSize(1);
+    assertThat(inA(() -> repository().findSavedQueriesByFk(ds, viewer))).isNotEmpty();
+    assertThat(inA(() -> repository().findSavedQuerySqlCandidates("blocked_tbl", viewer)))
+        .isNotEmpty();
+    assertThat(inA(() -> repository().findChartsBySavedQueryIds(List.of(query), viewer)))
+        .hasSize(1);
 
     Supplier<List<?>> all =
         () ->
@@ -417,7 +526,10 @@ public abstract class DatasetReferenceRepositoryContractTest extends TenantPairC
                 repository().findPipelineSqlCandidates("blocked_tbl"),
                 repository().findDashboardsByFk(ds, viewer),
                 repository().findDashboardSqlCandidates("blocked_tbl", viewer),
-                repository().findDatasetChangeTriggers(ds));
+                repository().findDatasetChangeTriggers(ds),
+                repository().findSavedQueriesByFk(ds, viewer),
+                repository().findSavedQuerySqlCandidates("blocked_tbl", viewer),
+                repository().findChartsBySavedQueryIds(List.of(query), viewer));
     List<?> results = fx.inTenant(tenantB, all);
     for (Object r : results) {
       assertThat((List<?>) r).isEmpty();

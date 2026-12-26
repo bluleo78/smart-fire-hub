@@ -318,7 +318,7 @@ export function registerDatasetTools(
 
     safeTool(
       'get_dataset_references',
-      '데이터셋을 참조하는 파이프라인/대시보드/스마트잡/DATASET_CHANGE 트리거를 조회합니다. 삭제 전 영향 범위 확인 필수. triggers는 FK가 아니라 트리거 config의 datasetIds 배열로만 연결되므로 다른 참조가 없어도 존재할 수 있다 — totalCount=0이 아니면 반드시 고지할 것. pendingReviewItemCount(함께 지워지는 AI 검수 대기 항목 수, totalCount에 미포함)가 1 이상이면 totalCount=0이어도 삭제 확인 문구에 "AI 검수 대기 항목 {N}건도 함께 삭제됩니다(복구 불가)"를 넣을 것.',
+      '데이터셋을 참조하는 파이프라인/저장 쿼리/차트/대시보드/스마트잡/DATASET_CHANGE 트리거를 조회합니다. 삭제 전 영향 범위 확인 필수. hiddenSavedQueryCount·hiddenChartCount·hiddenDashboardCount는 사용자가 볼 수 없는 항목 수 — 이름 없이 개수만 고지할 것. triggers는 FK가 아니라 트리거 config의 datasetIds 배열로만 연결되므로 다른 참조가 없어도 존재할 수 있다 — totalCount=0이 아니면 반드시 고지할 것. pendingReviewItemCount(함께 지워지는 AI 검수 대기 항목 수, totalCount에 미포함)가 1 이상이면 totalCount=0이어도 삭제 확인 문구에 "AI 검수 대기 항목 {N}건도 함께 삭제됩니다(복구 불가)"를 넣을 것.',
       { id: z.number().describe('데이터셋 ID') },
       async (args: { id: number }) => {
         const result = await apiClient.getDatasetReferences(args.id);

@@ -434,7 +434,7 @@ export class FireHubApiClient {
   dropDatasetColumn(datasetId: number, columnId: number) {
     return this._datasets.dropDatasetColumn(datasetId, columnId);
   }
-  /** 데이터셋을 참조하는 파이프라인/대시보드/스마트잡을 조회. 삭제 전 영향 범위 확인용. */
+  /** 데이터셋을 참조하는 파이프라인/저장 쿼리/차트/대시보드/스마트잡을 조회. 삭제 전 영향 범위 확인용. */
   getDatasetReferences(id: number): Promise<DatasetReferences> {
     return this._datasets.getDatasetReferences(id);
   }

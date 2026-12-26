@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <!--
-  데이터셋 참조(파이프라인·대시보드·트리거) 문장(WD-707) — JooqDatasetReferenceRepository 와 같은 의미. 규칙은 MyBatisPlatformConfig javadoc.
+  데이터셋 참조(파이프라인·대시보드·트리거·저장 쿼리·차트) 문장(WD-707, WD-2081) — JooqDatasetReferenceRepository 와 같은 의미. 규칙은 MyBatisPlatformConfig javadoc.
   모든 테이블이 테넌트 정책(RLS) 대상이라 tenant_id 를 쓰지 않는다.
   - 본문 검색(script_content·sql_text)은 공용 조각 PlatformSql.likeIgnoreCase(PG ILIKE 대체 — 패턴은 리포지토리가 LikePatternUtils.containsPattern 로
     이스케이프). Tibero script_content 는 CLOB 이라 DISTINCT 를 걸지 않는다(jOOQ 판도 DISTINCT 없음). saved_query.sql_text 도 Tibero CLOB(WD-740)이라
     selectDashboardSqlCandidates 는 본문을 DISTINCT 밖에서 붙인다.
   - 대시보드 가시성은 공유 조각 analytics/DashboardVisibility.xml(파라미터 이름 userId) — SELECT 목록에는 CASE 로 감싸 불리언 리터럴로 낸다.
+  - 저장 쿼리·차트 가시성은 같은 파일의 DashboardVisibility.ownedOrShared(별칭은 표 이름). 저장 쿼리 후보는 쿼리마다 한 행이라 DISTINCT 가
+    필요 없고(sql_text 가 Tibero CLOB), 차트 조회의 저장 쿼리 id 목록은 InChunks + PlatformSql.inChunks 로 나눈다(Tibero IN 1000 개 상한).
   - 트리거 config 의 datasetIds 포함 판정만 벤더별 문장(databaseId)이다. 아래 selectDatasetChangeTriggers 주석 참조.
   정렬은 jOOQ 판 그대로(ORDER BY 가 없는 문장은 순서를 보장하지 않는다).
 -->
@@ -35,7 +37,16 @@
     </constructor>
   </resultMap>
 
-  <resultMap id="dashboardHit" type="com.smartfirehub.dataset.repository.DatasetReferenceRepository$DashboardHit">
+  <resultMap id="dashboardSqlRow" type="com.smartfirehub.dataset.repository.mybatis.DatasetReferenceMapper$DashboardSqlRow">
+    <constructor>
+      <arg column="id" javaType="java.lang.Long"/>
+      <arg column="name" javaType="java.lang.String"/>
+      <arg column="visible" javaType="_boolean"/>
+      <arg column="sql_text" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <resultMap id="analyticsHit" type="com.smartfirehub.dataset.repository.DatasetReferenceRepository$AnalyticsHit">
     <constructor>
       <arg column="id" javaType="java.lang.Long"/>
       <arg column="name" javaType="java.lang.String"/>
@@ -43,7 +54,7 @@
     </constructor>
   </resultMap>
 
-  <resultMap id="dashboardSqlRow" type="com.smartfirehub.dataset.repository.mybatis.DatasetReferenceMapper$DashboardSqlRow">
+  <resultMap id="savedQuerySqlRow" type="com.smartfirehub.dataset.repository.mybatis.DatasetReferenceMapper$SavedQuerySqlRow">
     <constructor>
       <arg column="id" javaType="java.lang.Long"/>
       <arg column="name" javaType="java.lang.String"/>
@@ -64,6 +75,13 @@
   <!-- 조회자 가시성을 SELECT 값으로(Tibero 에는 불리언 값 식이 없어 CASE 로 리터럴을 낸다). -->
   <sql id="visibleColumn">
     CASE WHEN <include refid="com.smartfirehub.analytics.repository.mybatis.DashboardVisibility.dashboardVisibleTo"/>
+      THEN <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlTrue"/>
+      ELSE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlFalse"/> END AS visible
+  </sql>
+
+  <!-- 저장 쿼리·차트의 조회자 가시성(속성 alias 는 표 이름) — visibleColumn 과 같은 CASE 방식. -->
+  <sql id="ownedOrSharedColumn">
+    CASE WHEN <include refid="com.smartfirehub.analytics.repository.mybatis.DashboardVisibility.ownedOrShared"><property name="alias" value="${alias}"/></include>
       THEN <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlTrue"/>
       ELSE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlFalse"/> END AS visible
   </sql>
@@ -116,7 +134,7 @@
        AND <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.likeIgnoreCase"><property name="col" value="pipeline_step.script_content"/></include>
   </select>
 
-  <select id="selectDashboardsByFk" resultMap="dashboardHit">
+  <select id="selectDashboardsByFk" resultMap="analyticsHit">
     SELECT DISTINCT dashboard.id, dashboard.name, <include refid="visibleColumn"/>
     <include refid="dashboardToSavedQuery"/>
      WHERE saved_query.dataset_id = #{datasetId}
@@ -134,6 +152,31 @@
             <include refid="dashboardToSavedQuery"/>
              WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.likeIgnoreCase"><property name="col" value="saved_query.sql_text"/></include>) pair
       JOIN saved_query ON saved_query.id = pair.saved_query_id
+  </select>
+
+  <select id="selectSavedQueriesByFk" resultMap="analyticsHit">
+    SELECT saved_query.id, saved_query.name,
+           <include refid="ownedOrSharedColumn"><property name="alias" value="saved_query"/></include>
+      FROM saved_query
+     WHERE saved_query.dataset_id = #{datasetId}
+     ORDER BY saved_query.id
+  </select>
+
+  <select id="selectSavedQuerySqlCandidates" resultMap="savedQuerySqlRow">
+    SELECT saved_query.id, saved_query.name,
+           <include refid="ownedOrSharedColumn"><property name="alias" value="saved_query"/></include>,
+           saved_query.sql_text
+      FROM saved_query
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.likeIgnoreCase"><property name="col" value="saved_query.sql_text"/></include>
+     ORDER BY saved_query.id
+  </select>
+
+  <select id="selectChartsBySavedQueryIds" resultMap="analyticsHit">
+    SELECT chart.id, chart.name,
+           <include refid="ownedOrSharedColumn"><property name="alias" value="chart"/></include>
+      FROM chart
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="chart.saved_query_id"/></include>
+     ORDER BY chart.id
   </select>
 
   <!-- DATASET_CHANGE 트리거 중 config.datasetIds 배열에 이 데이터셋 id 가 든 것(#600). 아래 datasetIdsContains 만 벤더별이다. -->

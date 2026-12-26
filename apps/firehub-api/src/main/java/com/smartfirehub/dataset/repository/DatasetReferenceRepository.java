@@ -2,10 +2,11 @@ package com.smartfirehub.dataset.repository;
 
 import com.smartfirehub.dataset.dto.DatasetDetailResponse;
 import com.smartfirehub.dataset.dto.DatasetReferencesResponse;
+import java.util.Collection;
 import java.util.List;
 
 /**
- * 데이터셋을 참조하는 파이프라인·대시보드·트리거 조회 모음(WD-484).
+ * 데이터셋을 참조하는 파이프라인·대시보드·트리거·저장 쿼리·차트 조회 모음(WD-484, WD-2081).
  *
  * <p>{@code DatasetService} 의 직접 jOOQ 쿼리를 그대로 옮긴 것이다. 클래스 단위 {@code @Transactional} 을 두지 않는다 — 호출하는
  * 서비스 메서드(getDatasetById·deleteDataset·getReferences)가 모두 이미 트랜잭션이라 기존 동작(호출자 트랜잭션 사용)이 그대로다. SQL
@@ -15,14 +16,20 @@ import java.util.List;
  */
 public interface DatasetReferenceRepository {
 
-  /** 참조 대시보드 한 건 — 조회자가 볼 수 있는지(본인 소유 또는 공유)를 함께 든다. 응답으로 직렬화하지 않는다(볼 수 없는 이름이 들어 있다). */
-  record DashboardHit(Long id, String name, boolean visible) {}
+  /**
+   * 참조 분석 자산(저장 쿼리·차트·대시보드) 한 건 — 조회자가 볼 수 있는지(본인 소유 또는 공유)를 함께 든다. 응답으로 직렬화하지 않는다(볼 수 없는 이름이
+   * 들어 있다).
+   */
+  record AnalyticsHit(Long id, String name, boolean visible) {}
+
+  /** SQL 본문 대조 후보 저장 쿼리 한 건 — SQL 본문을 함께 든다. */
+  record SavedQuerySqlCandidate(AnalyticsHit hit, String sqlText) {}
 
   /** SQL 본문 대조 후보 파이프라인 한 건 — 스텝 스크립트 본문을 함께 든다. */
   record PipelineSqlCandidate(Long id, String name, String script) {}
 
   /** SQL 본문 대조 후보 대시보드 한 건 — 저장 쿼리 SQL 본문을 함께 든다. */
-  record DashboardSqlCandidate(DashboardHit hit, String sqlText) {}
+  record DashboardSqlCandidate(AnalyticsHit hit, String sqlText) {}
 
   /** 이 데이터셋을 출력으로 쓰는 파이프라인(상세 화면의 연결 파이프라인). */
   List<DatasetDetailResponse.LinkedPipelineInfo> findLinkedPipelines(Long id);
@@ -46,7 +53,7 @@ public interface DatasetReferenceRepository {
    * Dashboards: dashboard → dashboard_widget → chart → saved_query.dataset_id 경로로 조회. 조회자 가시성(본인 소유
    * 또는 공유)을 함께 읽어, 볼 수 없는 대시보드는 호출부가 이름 대신 개수만 싣게 한다(WD-143 — 삭제 확인 창에 남의 비공개 대시보드 이름이 보이지 않게).
    */
-  List<DashboardHit> findDashboardsByFk(Long datasetId, Long userId);
+  List<AnalyticsHit> findDashboardsByFk(Long datasetId, Long userId);
 
   /**
    * 위젯 → 차트 → 저장 쿼리 SQL 본문이 이 테이블 이름을 포함하는 대시보드 후보(WD-143). 거르기 방식은 {@link
@@ -54,6 +61,24 @@ public interface DatasetReferenceRepository {
    * JooqAnalyticsDashboardRepository#visibleTo})으로 함께 읽는다.
    */
   List<DashboardSqlCandidate> findDashboardSqlCandidates(String tableName, Long userId);
+
+  /**
+   * {@code saved_query.dataset_id} 가 이 데이터셋인 저장 쿼리(id 순). 가시성은 {@code
+   * JooqSavedQueryRepository#visibleTo} 규칙.
+   */
+  List<AnalyticsHit> findSavedQueriesByFk(Long datasetId, Long userId);
+
+  /**
+   * SQL 본문이 이 테이블 이름을 포함하는 저장 쿼리 후보(쿼리마다 한 행, id 순). 거르기 방식은 {@link #findPipelineSqlCandidates} 와
+   * 같아 확정은 호출부가 파서로 한다.
+   */
+  List<SavedQuerySqlCandidate> findSavedQuerySqlCandidates(String tableName, Long userId);
+
+  /**
+   * 이 저장 쿼리들을 쓰는 차트(id 순). 가시성은 쿼리와 따로 차트의 것으로 판정한다({@code JooqChartRepository#visibleTo}). 목록이 비면
+   * 빈 결과.
+   */
+  List<AnalyticsHit> findChartsBySavedQueryIds(Collection<Long> savedQueryIds, Long userId);
 
   /**
    * Triggers (#600): pipeline_trigger 는 FK가 아니라 config JSONB의 datasetIds 배열로 데이터셋을 감시한다. {@code

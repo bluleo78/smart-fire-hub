@@ -22,7 +22,7 @@ import com.smartfirehub.dataset.exception.DuplicateDatasetNameException;
 import com.smartfirehub.dataset.repository.DatasetCategoryRepository;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.DatasetReferenceRepository;
-import com.smartfirehub.dataset.repository.DatasetReferenceRepository.DashboardHit;
+import com.smartfirehub.dataset.repository.DatasetReferenceRepository.AnalyticsHit;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.dataset.repository.DatasetSort;
 import com.smartfirehub.dataset.repository.DatasetTagRepository;
@@ -41,6 +41,7 @@ import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
+import com.smartfirehub.global.security.PermissionChecker;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.mapping.repository.MappingRepository;
@@ -65,6 +66,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -229,6 +231,9 @@ public class DatasetService {
 
   /** 필드 타입 변경·삭제 뒤 그래프 반영 등록(WD-1833). */
   private final TableGraphSyncRequester tableGraphSync;
+
+  /** 참조 응답에 분석 자산 이름을 실어도 되는 조회자인지 확인한다(WD-2081). */
+  private final PermissionChecker permissionChecker;
 
   /** 파이프라인 전용 출처 필드를 일반 생성 경로에서 보냈을 때의 오류 코드. */
   public static final String ORIGIN_RESERVED_CODE = "DATASET_ORIGIN_RESERVED";
@@ -1726,13 +1731,17 @@ public class DatasetService {
   // =========================================================================
 
   /**
-   * 주어진 데이터셋을 참조하는 자원(파이프라인/대시보드/Proactive Job)을 집계한다.
+   * 주어진 데이터셋을 참조하는 자원(파이프라인/저장 쿼리/차트/대시보드/Proactive Job/트리거)을 집계한다.
    *
    * <p>삭제 전 영향 범위 확인 용도로 사용된다. 각 카테고리별로 다음과 같이 참조를 판정한다.
    *
    * <ul>
    *   <li><b>Pipelines</b>: {@code pipeline_step.output_dataset_id} 또는 {@code
    *       pipeline_step_input.dataset_id} 가 주어진 datasetId 인 파이프라인. 동일 파이프라인이 양쪽에 등장해도 중복 제거된다.
+   *   <li><b>Saved Queries</b>: {@code saved_query.dataset_id} 가 주어진 datasetId 이거나 SQL 본문이 이 테이블을
+   *       읽는 저장 쿼리(WD-2081). 조회자가 볼 수 없는(남의 비공개) 것은 이름 없이 {@code hiddenSavedQueryCount} 로 개수만 싣는다.
+   *   <li><b>Charts</b>: 위 저장 쿼리(볼 수 없는 것 포함)를 쓰는 차트(WD-2081). 가시성은 쿼리와 따로 차트의 것으로 판정해 {@code
+   *       charts}·{@code hiddenChartCount} 로 나눈다.
    *   <li><b>Dashboards</b>: {@code dashboard_widget → chart → saved_query.dataset_id} 경로로 연결된
    *       대시보드. 현재 스키마상 dashboard/widget 자체에는 datasetId 가 없고, widget이 참조하는 chart의 saved_query를 통해
    *       간접적으로만 데이터셋과 연결된다. 저장 쿼리 SQL 본문이 이 테이블을 읽는 경우도 포함한다(WD-143). 조회자가 볼 수 없는(남의 비공개) 대시보드는 이름
@@ -1741,13 +1750,17 @@ public class DatasetService {
    *       저장). 따라서 이 메서드는 항상 빈 리스트를 반환한다. 추후 스키마가 datasetId 를 포함하게 되면 업데이트 필요.
    *   <li><b>Triggers</b>: {@code pipeline_trigger.trigger_type = 'DATASET_CHANGE'} 이고 {@code
    *       config} JSONB의 {@code datasetIds} 배열이 주어진 datasetId 를 포함하는 트리거. 이 참조는 FK가 아니라 JSONB 배열
-   *       소속이므로 위 3개 카테고리와 달리 DB 제약으로 보호되지 않는다 — 데이터셋을 삭제해도 트리거는 고아로 남아 존재하지 않는 데이터셋 ID를 계속 폴링하게
+   *       소속이므로 FK 참조와 달리 DB 제약으로 보호되지 않는다 — 데이터셋을 삭제해도 트리거는 고아로 남아 존재하지 않는 데이터셋 ID를 계속 폴링하게
    *       된다(#600).
    * </ul>
    *
+   * <p>조회자에게 {@code analytics:read} 가 없으면 저장 쿼리·차트·대시보드는 모두 볼 수 없는 것으로 센다(WD-2081).
+   *
+   * <p>{@code totalCount} 는 위 참조 전부의 합이며 볼 수 없는 저장 쿼리·차트·대시보드도 센다.
+   *
    * <p>참조와 별개로, 삭제와 함께 사라지는 AI 검수 대기 항목 수({@code pendingReviewItemCount}, WD-1819)도 싣는다.
    *
-   * @param userId 조회자 — 볼 수 없는 대시보드 이름을 가리는 데 쓴다
+   * @param userId 조회자 — 볼 수 없는 저장 쿼리·차트·대시보드 이름을 가리는 데 쓴다
    */
   @Transactional(readOnly = true)
   public DatasetReferencesResponse getReferences(Long datasetId, Long userId) {
@@ -1757,7 +1770,7 @@ public class DatasetService {
         datasetRepository
             .findTableNameById(datasetId)
             .orElseThrow(() -> new DatasetNotFoundException());
-    // WD-206: SQL 본문 대조는 테넌트 방언 기준 범위로 — 한 번 만들어 파이프라인·대시보드 양쪽에 쓴다.
+    // WD-206: SQL 본문 대조는 테넌트 방언 기준 범위로 — 한 번 만들어 파이프라인·저장 쿼리·대시보드에 함께 쓴다.
     DatasetSqlReferenceMatcher.Scope sqlScope =
         DatasetSqlReferenceMatcher.scope(pipelineDataSchema, tableName);
 
@@ -1772,26 +1785,43 @@ public class DatasetService {
 
     // 2-1. (WD-143) 선언 입력 없이 SQL 스텝 본문으로만 이 테이블을 읽는 파이프라인 — FK 결과와 id 로 합친다.
     List<DatasetReferencesResponse.ReferenceItem> pipelines =
-        mergeById(pipelinesByFk, findPipelinesBySqlText(sqlScope, tableName));
+        mergeById(
+            pipelinesByFk,
+            findPipelinesBySqlText(sqlScope, tableName),
+            DatasetReferencesResponse.ReferenceItem::id);
+
+    // 2-2. (WD-2081) 저장 쿼리: dataset_id 가 이 데이터셋이거나 SQL 본문이 이 테이블을 읽는 것 — id 로 합친다.
+    List<AnalyticsHit> queryHits =
+        mergeById(
+            datasetReferenceRepository.findSavedQueriesByFk(datasetId, userId),
+            findSavedQueriesBySqlText(sqlScope, tableName, userId),
+            AnalyticsHit::id);
+    // 분석 조회 권한이 없으면 목록 API 가 막는 이름이 여기로 새지 않게 저장 쿼리·차트·대시보드를 모두 개수로만 알린다.
+    boolean canReadAnalytics = permissionChecker.hasPermission(userId, "analytics:read");
+    VisibleSplit savedQueries = splitByVisibility(queryHits, canReadAnalytics);
+
+    // 2-3. (WD-2081) 그 쿼리를 쓰는 차트 — 볼 수 없는 쿼리의 차트도 삭제 영향을 받으므로 id 전부로 찾는다.
+    VisibleSplit charts =
+        splitByVisibility(
+            datasetReferenceRepository.findChartsBySavedQueryIds(
+                queryHits.stream().map(AnalyticsHit::id).toList(), userId),
+            canReadAnalytics);
 
     // 3. Dashboards: dashboard → dashboard_widget → chart → saved_query.dataset_id 경로로 조회. 조회자
     // 가시성(본인 소유 또는
     //    공유)을 함께 읽어, 볼 수 없는 대시보드는 이름 대신 개수만 싣는다(WD-143 — 삭제 확인 창에 남의 비공개 대시보드 이름이 보이지 않게).
-    List<DashboardHit> dashboardsByFk =
+    List<AnalyticsHit> dashboardsByFk =
         datasetReferenceRepository.findDashboardsByFk(datasetId, userId);
 
     // 3-1. (WD-143) 화면 쿼리 편집기로 저장한 쿼리는 dataset_id 가 비어 있다(편집기가 보내지 않는다) — 저장 쿼리 SQL 본문이 이 테이블을
     //      참조하는 위젯의 대시보드도 찾아 FK 결과와 id 로 합친다. 이게 없으면 "쿼리→차트→대시보드" 로 쓰는 데이터셋이 확인 창에 안 잡힌다.
-    java.util.Map<Long, DashboardHit> dashboardHits = new java.util.TreeMap<>();
-    dashboardsByFk.forEach(d -> dashboardHits.putIfAbsent(d.id(), d));
-    findDashboardsBySqlText(sqlScope, tableName, userId)
-        .forEach(d -> dashboardHits.putIfAbsent(d.id(), d));
-    List<DatasetReferencesResponse.ReferenceItem> dashboards =
-        dashboardHits.values().stream()
-            .filter(DashboardHit::visible)
-            .map(d -> new DatasetReferencesResponse.ReferenceItem(d.id(), d.name()))
-            .toList();
-    int hiddenDashboardCount = dashboardHits.size() - dashboards.size();
+    VisibleSplit dashboards =
+        splitByVisibility(
+            mergeById(
+                dashboardsByFk,
+                findDashboardsBySqlText(sqlScope, tableName, userId),
+                AnalyticsHit::id),
+            canReadAnalytics);
 
     // 4. Proactive Jobs: 현재 스키마상 datasetId 연결이 없음 → 빈 리스트. (Phase 5.10 설계 문서 참조)
     List<DatasetReferencesResponse.ReferenceItem> proactiveJobs = List.of();
@@ -1807,16 +1837,21 @@ public class DatasetService {
 
     int totalCount =
         pipelines.size()
-            + dashboards.size()
-            + hiddenDashboardCount
+            + savedQueries.total()
+            + charts.total()
+            + dashboards.total()
             + proactiveJobs.size()
             + triggers.size();
     return new DatasetReferencesResponse(
         datasetId,
         pipelines,
         mergeOutputPipelines,
-        dashboards,
-        hiddenDashboardCount,
+        savedQueries.items(),
+        savedQueries.hiddenCount(),
+        charts.items(),
+        charts.hiddenCount(),
+        dashboards.items(),
+        dashboards.hiddenCount(),
         proactiveJobs,
         triggers,
         pendingReviewItemCount,
@@ -1843,7 +1878,7 @@ public class DatasetService {
    * 위젯 → 차트 → 저장 쿼리 SQL 본문이 이 데이터셋 테이블을 참조하는 대시보드(WD-143). 거르기·확정 방식은 {@link
    * #findPipelinesBySqlText} 와 같다. 가시성은 FK 경로와 같은 조건으로 함께 읽어 호출부가 이름을 가린다.
    */
-  private List<DashboardHit> findDashboardsBySqlText(
+  private List<AnalyticsHit> findDashboardsBySqlText(
       DatasetSqlReferenceMatcher.Scope scope, String tableName, Long userId) {
     return datasetReferenceRepository.findDashboardSqlCandidates(tableName, userId).stream()
         .filter(c -> DatasetSqlReferenceMatcher.references(c.sqlText(), scope))
@@ -1851,13 +1886,38 @@ public class DatasetService {
         .toList();
   }
 
+  /** SQL 본문이 이 데이터셋 테이블을 참조하는 저장 쿼리(WD-2081). 거르기·확정 방식은 {@link #findPipelinesBySqlText} 와 같다. */
+  private List<AnalyticsHit> findSavedQueriesBySqlText(
+      DatasetSqlReferenceMatcher.Scope scope, String tableName, Long userId) {
+    return datasetReferenceRepository.findSavedQuerySqlCandidates(tableName, userId).stream()
+        .filter(c -> DatasetSqlReferenceMatcher.references(c.sqlText(), scope))
+        .map(DatasetReferenceRepository.SavedQuerySqlCandidate::hit)
+        .toList();
+  }
+
+  /** 참조 목록을 이름을 보일 것과 개수만 알릴 것으로 나눈 결과. */
+  private record VisibleSplit(
+      List<DatasetReferencesResponse.ReferenceItem> items, int hiddenCount) {
+    int total() {
+      return items.size() + hiddenCount;
+    }
+  }
+
+  /** 볼 수 있는 것만 이름을 싣고 나머지는 개수로 센다 — 분석 조회 권한이 없으면 모두 개수로만. */
+  private static VisibleSplit splitByVisibility(List<AnalyticsHit> hits, boolean canReadAnalytics) {
+    List<DatasetReferencesResponse.ReferenceItem> items =
+        hits.stream()
+            .filter(h -> canReadAnalytics && h.visible())
+            .map(h -> new DatasetReferencesResponse.ReferenceItem(h.id(), h.name()))
+            .toList();
+    return new VisibleSplit(items, hits.size() - items.size());
+  }
+
   /** FK 결과와 SQL 본문 결과를 id 로 중복 제거해 합친다 — 기존 응답처럼 id 오름차순. */
-  private static List<DatasetReferencesResponse.ReferenceItem> mergeById(
-      List<DatasetReferencesResponse.ReferenceItem> byFk,
-      List<DatasetReferencesResponse.ReferenceItem> bySql) {
-    java.util.Map<Long, DatasetReferencesResponse.ReferenceItem> merged = new java.util.TreeMap<>();
-    byFk.forEach(i -> merged.putIfAbsent(i.id(), i));
-    bySql.forEach(i -> merged.putIfAbsent(i.id(), i));
+  private static <T> List<T> mergeById(List<T> byFk, List<T> bySql, Function<T, Long> id) {
+    java.util.Map<Long, T> merged = new java.util.TreeMap<>();
+    byFk.forEach(i -> merged.putIfAbsent(id.apply(i), i));
+    bySql.forEach(i -> merged.putIfAbsent(id.apply(i), i));
     return new ArrayList<>(merged.values());
   }
 

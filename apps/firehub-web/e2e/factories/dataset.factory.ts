@@ -149,6 +149,10 @@ export function createDatasetReferences(overrides?: Partial<DatasetReferencesRes
     hiddenDashboardCount: 0,
     proactiveJobs: [],
     triggers: [],
+    savedQueries: [],
+    hiddenSavedQueryCount: 0,
+    charts: [],
+    hiddenChartCount: 0,
     totalCount: 0,
     // 대기 항목은 「쓰는 곳」이 아니라 아래 totalCount 합에 넣지 않는다(WD-1819)
     pendingReviewItemCount: 0,
@@ -162,7 +166,11 @@ export function createDatasetReferences(overrides?: Partial<DatasetReferencesRes
         base.dashboards.length +
         base.hiddenDashboardCount +
         base.proactiveJobs.length +
-        base.triggers.length,
+        base.triggers.length +
+        base.savedQueries.length +
+        base.hiddenSavedQueryCount +
+        base.charts.length +
+        base.hiddenChartCount,
   };
 }
 
