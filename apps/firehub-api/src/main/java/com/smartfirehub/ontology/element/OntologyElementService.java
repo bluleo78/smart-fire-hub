@@ -146,9 +146,8 @@ public class OntologyElementService {
   @Transactional
   public VersionOnly patchDomain(long ontologyId, PatchOntologyRequest req) {
     assertEditable(ontologyId);
-    if (req.domain() == null || req.domain().isBlank()) {
-      throw new IllegalArgumentException("domain은 비어 있을 수 없습니다.");
-    }
+    // 여기서는 옛 기준(null·공백)만 거른다 — 옛 도메인을 그대로 다시 보내는 저장은 막지 않는다(WD-2069).
+    OntologyRules.requireDomain(req.domain(), false);
     // OntologyService.createOntology와 동일한 사전 검사 — 없으면 V79 부분 유니크 인덱스 위반이
     // 영문 "Data integrity violation: duplicate entry" 409로 새어나간다(createOntology 주석 참조).
     // 자기 자신의 현재 도메인으로 재제출(no-op 변경)하는 경우는 예외로 둔다 — existsLiveDomain은
@@ -162,6 +161,8 @@ public class OntologyElementService {
     // 도메인 이름 바꾸기도 형제 이름과 같은 길이 상한(WD-1495) — 상한 전에 저장된 긴 도메인은 이름을 바꿀 때 줄이게 한다.
     // 현재 값 그대로의 재제출(no-op)은 길이·중복 검사를 모두 건너뛴다 — 건드리지 않은 긴 도메인이 자동 저장에서 오류가 되면 안 된다.
     if (!req.domain().equals(currentDomain)) {
+      // 새 도메인은 보이는 글자가 있어야 한다(WD-2069).
+      OntologyRules.requireDomain(req.domain(), true);
       OntologyRules.validateDomainLength(req.domain(), true);
       if (ontologyRepository.existsLiveDomain(req.domain())) {
         throw new IllegalStateException("이미 같은 도메인의 지식 모델이 있습니다: " + req.domain());

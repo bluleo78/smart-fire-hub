@@ -1,5 +1,6 @@
 package com.smartfirehub.ontology;
 
+import com.smartfirehub.global.validation.TextRules;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -77,12 +78,26 @@ public final class OntologyRules {
     return s.substring(0, s.offsetByCodePoints(0, NAME_HINT_LENGTH)) + "…";
   }
 
-  // 도메인명 길이 상한 차단(WD-1495) — 타입·속성·관계 이름과 같은 100자(NAME_MAX_LENGTH)를 쓴다. blank 검사는 호출부가 하고
-  // 여기는 길이만 본다. checkLength=false 는 저장된 도메인을 다시 검사하는 상태 변경용 — 상한 전에 저장된 긴 도메인이
+  // 도메인명 길이 상한 차단(WD-1495) — 타입·속성·관계 이름과 같은 100자(NAME_MAX_LENGTH)를 쓴다. 빈 값 검사(requireDomain)는
+  // 호출부가 먼저 하고 여기는 길이만 본다. checkLength=false 는 저장된 도메인을 다시 검사하는 상태 변경용 — 상한 전에 저장된 긴 도메인이
   // 보관 온톨로지 복귀를 막지 않게(WD-1187 과 같은 방식), 상한은 새로 들어오는 도메인(생성·이름 바꾸기)에만 둔다.
   public static void validateDomainLength(String domain, boolean checkLength) {
     if (checkLength) {
       requireNameLength(domain, "도메인", () -> "");
+    }
+  }
+
+  // 이름 빈 값 판정(WD-2069) — 새로 들어오는 이름은 보이는 글자가 하나도 없으면(폭 없는 문자·NBSP 등) 빈 값이다.
+  // checkNewName=false 는 저장된 옛 이름을 다시 보는 경로라 전처럼 isBlank() 로만 본다 — 규칙 전에 저장된 이름이 보관 복귀나
+  // 다른 칸 수정을 막지 않게. 이름 값은 바꾸지 않는다.
+  private static boolean isBlankName(String name, boolean checkNewName) {
+    return checkNewName ? !TextRules.hasText(name) : name == null || name.isBlank();
+  }
+
+  // 도메인명 빈 값 차단(WD-2069) — 만들기·복귀(OntologyService)와 도메인 이름 바꾸기(OntologyElementService)가 함께 쓴다.
+  public static void requireDomain(String domain, boolean checkNewName) {
+    if (isBlankName(domain, checkNewName)) {
+      throw new IllegalArgumentException("domain은 비어 있을 수 없습니다.");
     }
   }
 
@@ -98,13 +113,13 @@ public final class OntologyRules {
     validateEntityTypeName(type, true);
   }
 
-  // checkLength=false 는 저장된 이름을 다시 검사하는 상태 변경용(WD-1187 리뷰 후속) — 상한 전에 저장된 긴 이름이
-  // 보관 온톨로지 복귀를 막지 않게 길이 상한은 새로 들어오는 이름에만 둔다.
-  public static void validateEntityTypeName(String type, boolean checkLength) {
-    if (type == null || type.isBlank()) {
+  // checkNewName=false 는 저장된 이름을 다시 검사하는 상태 변경용(WD-1187 리뷰 후속) — 상한 전에 저장된 긴 이름이
+  // 보관 온톨로지 복귀를 막지 않게 길이 상한은 새로 들어오는 이름에만 둔다. 빈 값 판정도 false 면 옛 기준(isBlank)이다(WD-2069).
+  public static void validateEntityTypeName(String type, boolean checkNewName) {
+    if (isBlankName(type, checkNewName)) {
       throw new IllegalArgumentException("엔티티 타입명은 비어 있을 수 없습니다.");
     }
-    if (checkLength) {
+    if (checkNewName) {
       requireNameLength(type, "타입", () -> "");
     }
   }
@@ -125,10 +140,10 @@ public final class OntologyRules {
     validateEntityTypeCommon(type, description, naming, resolution, true);
   }
 
-  // checkLength 는 validateEntityTypeName(type, checkLength) 와 같다(WD-1187 리뷰 후속).
+  // checkNewName 은 validateEntityTypeName(type, checkNewName) 과 같다(WD-1187 리뷰 후속).
   public static void validateEntityTypeCommon(
-      String type, String description, String naming, String resolution, boolean checkLength) {
-    validateEntityTypeName(type, checkLength);
+      String type, String description, String naming, String resolution, boolean checkNewName) {
+    validateEntityTypeName(type, checkNewName);
     validateResolution(resolution, type);
     // description/naming 컬럼은 NOT NULL(기본값 없음)이라 null이 그대로 INSERT되면 제약 위반으로
     // 500이 새어나간다(#305). null만 막고 빈 문자열은 허용한다 — 컬럼 제약이 NOT NULL일 뿐이고
@@ -147,11 +162,12 @@ public final class OntologyRules {
   }
 
   // checkNewName=false 는 보관 온톨로지 복귀 전용 — 길이 상한(WD-1187)과 예약어(WD-1879)를 건너뛴다. 보관 중에는 편집이 막혀
-  // 저장된 속성명을 고칠 수 없으므로, 규칙이 생기기 전 이름이 복귀를 막으면 막다른 상태가 된다. blank 는 항상 본다.
+  // 저장된 속성명을 고칠 수 없으므로, 규칙이 생기기 전 이름이 복귀를 막으면 막다른 상태가 된다. 빈 값은 항상 보되 false 면 옛
+  // 기준(isBlank)으로 본다(WD-2069).
   public static void validatePropertyName(String name, String typeName, boolean checkNewName) {
     // blank 검사를 예약어/중복보다 먼저 둔다 — 이름이 빈 속성이 2개면 ''끼리 충돌해
     // "중복된 속성명"으로 오진단되고(실제 원인은 미입력), null이면 Set.of#contains가 NPE를 던져 500이 된다.
-    if (name == null || name.isBlank()) {
+    if (isBlankName(name, checkNewName)) {
       throw new IllegalArgumentException("속성명은 비어 있을 수 없습니다: " + typeName);
     }
     if (checkNewName) {
@@ -195,15 +211,16 @@ public final class OntologyRules {
     validateRelationName(relation, subjectName, objectName, true);
   }
 
-  // checkLength 는 validateEntityTypeName(type, checkLength) 와 같다(WD-1187 리뷰 후속).
+  // checkNewName=false 는 저장된 관계명을 다시 검사하는 상태 변경용 — 길이 상한(WD-1187 리뷰 후속)은 건너뛰고,
+  // 빈 값은 완화해 옛 기준(isBlank)으로만 본다(WD-2069).
   public static void validateRelationName(
-      String relation, String subjectName, String objectName, boolean checkLength) {
+      String relation, String subjectName, String objectName, boolean checkNewName) {
     // 관계명 blank도 중복(tripleKey) 검사보다 먼저 — 빈 관계명 2건은 tripleKey가 같아
     // "중복된 관계"로 오진단된다. 이름 없는 관계는 LLM 추출·표 투영이 참조할 수 없어 무의미하다.
-    if (relation == null || relation.isBlank()) {
+    if (isBlankName(relation, checkNewName)) {
       throw new IllegalArgumentException("관계명은 비어 있을 수 없습니다: " + subjectName + " → " + objectName);
     }
-    if (checkLength) {
+    if (checkNewName) {
       requireNameLength(
           relation, "관계", () -> hint(subjectName) + " → " + hint(objectName) + " 관계의 ");
     }

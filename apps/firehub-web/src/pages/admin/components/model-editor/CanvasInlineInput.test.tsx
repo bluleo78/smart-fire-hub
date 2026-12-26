@@ -150,3 +150,15 @@ describe('CanvasInlineInput — 한글 조합 중 Enter (WD-1755)', () => {
     expect(onCommit).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('CanvasInlineInput — 보이는 글자가 없는 값 (WD-2069)', () => {
+  it('보이지 않는 문자만 넣고 Enter 를 누르면 아무것도 만들지 않고 닫는다 (WD-2069)', () => {
+    const { input, onCommit, onCancel } = renderTyped();
+
+    fireEvent.change(input, { target: { value: '\u200B' } });
+    fireEvent.keyDown(input, PLAIN_ENTER);
+
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+});
