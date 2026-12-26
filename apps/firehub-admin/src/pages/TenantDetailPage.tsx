@@ -258,29 +258,37 @@ export default function TenantDetailPage() {
     <div className="space-y-6">
       {/* 탭 제목을 「테넌트 이름 · 테넌트 · 브랜드」로 (WD-1553) */}
       <DetailPageTitle name={tenant.name} />
-      <div className="flex items-center gap-4">
-        {/* WD-1204: 제목이 줄어들 때 뒤로가기·배지·버튼이 대신 찌그러지지 않게 shrink-0 로 고정한다. */}
-        <Button
-          variant="ghost"
-          size="icon"
-          className="shrink-0"
-          onClick={() => navigate('/tenants')}
-          aria-label="목록으로 돌아가기"
-          title="목록으로 돌아가기"
-        >
-          <ArrowLeft className="h-4 w-4" />
-        </Button>
-        {/* WD-1204: flex 자식은 min-width:auto 라 공백 없는 긴 이름이 페이지를 넓힌다 — min-w-0 + wrap-break-word 로 줄바꿈한다(자르지 않음). */}
-        <h1
-          ref={titleRef}
-          tabIndex={-1}
-          className={cn(
-            'min-w-0 text-[28px] leading-[36px] font-semibold tracking-tight wrap-break-word',
-            HEADING_FOCUS_RETURN_CLASS,
-          )}
-        >
-          {tenant.name}
-        </h1>
+      {/*
+        WD-2079: 휴대폰 폭에서는 한 줄에 다 넣으면 제목 칸이 좁아져 단어 중간에서 끊긴다. 줄바꿈을 허용해 배지·버튼이 먼저 내려가게 한다.
+        본문 폭이 가득 차는 lg 부터는 긴 이름이어도 지금처럼 제목이 줄어들고 버튼은 같은 줄에 남는다.
+      */}
+      <div className="flex flex-wrap items-center gap-4 lg:flex-nowrap">
+        {/* WD-2079: 뒤로가기와 제목은 한 묶음이라 떨어지지 않는다. grow 를 주지 않아 배지는 제목 바로 옆에 남는다. */}
+        <div className="flex min-w-0 items-center gap-4">
+          {/* WD-1204: 제목이 줄어들 때 뒤로가기·배지·버튼이 대신 찌그러지지 않게 shrink-0 로 고정한다. */}
+          <Button
+            variant="ghost"
+            size="icon"
+            className="shrink-0"
+            onClick={() => navigate('/tenants')}
+            aria-label="목록으로 돌아가기"
+            title="목록으로 돌아가기"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+          {/* WD-1204: flex 자식은 min-width:auto 라 공백 없는 긴 이름이 페이지를 넓힌다 — min-w-0 + wrap-break-word 로 줄바꿈한다(자르지 않음). */}
+          {/* WD-2079: break-keep 으로 한글 이름도 띄어쓰기에서만 꺾는다. 칸보다 긴 한 단어는 wrap-break-word 가 마저 나눈다. */}
+          <h1
+            ref={titleRef}
+            tabIndex={-1}
+            className={cn(
+              'min-w-0 text-[28px] leading-[36px] font-semibold tracking-tight break-keep wrap-break-word',
+              HEADING_FOCUS_RETURN_CLASS,
+            )}
+          >
+            {tenant.name}
+          </h1>
+        </div>
         <span className="shrink-0">
           <TenantStatusBadge status={tenant.status} />
         </span>
