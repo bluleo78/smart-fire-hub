@@ -6,9 +6,12 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.user.repository.TenantPairContractBase;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -227,5 +230,154 @@ abstract class GraphOntologySourceRepositoryContractTest extends TenantPairContr
 
     assertThat(inA(() -> repository().findDatasetsWithGraphHistory(tenantA, ids)))
         .containsExactly(600_000L, 600_700L, 601_200L);
+  }
+
+  // ---- WD-2041 그래프 정리 예정 ----
+
+  /** 마이크로초 아래 자릿수가 없는 고정 시각 — DB 반올림이 「정확히 n분 뒤」 경계를 흔들지 않게 한다. */
+  private static final Instant NOW = Instant.parse("2026-01-02T03:04:05Z");
+
+  private int requestCleanup(long datasetId, Instant dueAt) {
+    return inA(() -> repository().requestCleanup(datasetId, dueAt));
+  }
+
+  private Optional<GraphCleanupTarget> claim(Instant now) {
+    return inA(() -> repository().claimDueCleanup(now));
+  }
+
+  private boolean removeCleaned(long datasetId, long ontologyId) {
+    return inA(() -> repository().removeCleaned(datasetId, ontologyId));
+  }
+
+  @Test
+  @DisplayName("requestCleanup: 그 데이터셋의 출처 행 전부에 예정을 적고 개수를 돌려준다 — 다른 테넌트의 같은 번호는 그대로")
+  void requestCleanup_marksEverySourceOfDataset() {
+    runA(() -> repository().record(ontologyA, 7501L));
+    runA(() -> repository().record(ontologyA2, 7501L));
+    fx.insertGraphSource(tenantB, ontologyB, 7501L);
+
+    assertThat(requestCleanup(7501L, NOW)).isEqualTo(2);
+    assertThat(requestCleanup(999_999_999L, NOW)).isZero();
+    assertThat(inB(() -> repository().claimDueCleanup(NOW))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("claimDueCleanup: 때가 된 데이터셋을 온톨로지 전부(오름차순)와 함께 집는다 — 예정이 앞날이거나 없으면 없다")
+  void claimDueCleanup_returnsDueDatasetWithAllOntologies() {
+    runA(() -> repository().record(ontologyA2, 7601L));
+    runA(() -> repository().record(ontologyA, 7601L));
+    runA(() -> repository().record(ontologyA, 7602L)); // 예정 없음
+
+    assertThat(claim(NOW)).isEmpty();
+    requestCleanup(7601L, NOW.plusSeconds(10));
+    assertThat(claim(NOW)).isEmpty();
+
+    assertThat(claim(NOW.plusSeconds(10)))
+        .contains(new GraphCleanupTarget(7601L, List.of(ontologyA, ontologyA2), List.of()));
+  }
+
+  @Test
+  @DisplayName("claimDueCleanup: 같은 온톨로지에서 함께 정리를 기다리는 다른 데이터셋을 함께 준다 — 살아 있는 것·다른 온톨로지·다른 테넌트는 뺀다")
+  void claimDueCleanup_returnsOtherDeletedDatasets() {
+    runA(() -> repository().record(ontologyA, 7611L));
+    runA(() -> repository().record(ontologyA, 7613L));
+    runA(() -> repository().record(ontologyA, 7612L));
+    runA(() -> repository().record(ontologyA, 7614L)); // 예정 없음(살아 있음)
+    runA(() -> repository().record(ontologyA2, 7615L)); // 다른 온톨로지
+    fx.insertGraphSource(tenantB, ontologyB, 7616L);
+    requestCleanup(7611L, NOW);
+    for (long other : List.of(7612L, 7613L, 7615L)) {
+      requestCleanup(other, NOW.plusSeconds(60)); // 아직 때가 아니어도 지운 것이다
+    }
+    inB(() -> repository().requestCleanup(7616L, NOW));
+
+    assertThat(claim(NOW))
+        .contains(new GraphCleanupTarget(7611L, List.of(ontologyA), List.of(7612L, 7613L)));
+  }
+
+  @Test
+  @DisplayName("claimDueCleanup: 집으면 예정을 뒤로 미뤄 다시 집히지 않고, 물러남이 배로 는다")
+  void claimDueCleanup_pushesBackSoItIsNotClaimedAgain() {
+    runA(() -> repository().record(ontologyA, 7701L));
+    runA(() -> repository().record(ontologyA2, 7701L));
+    requestCleanup(7701L, NOW);
+
+    assertThat(claim(NOW)).isPresent();
+    assertThat(claim(NOW)).isEmpty();
+
+    Instant second = NOW.plus(Duration.ofMinutes(1));
+    assertThat(claim(second.minusSeconds(1))).isEmpty();
+    assertThat(claim(second)).isPresent();
+
+    Instant third = second.plus(Duration.ofMinutes(2));
+    assertThat(claim(third.minusSeconds(1))).isEmpty();
+    assertThat(claim(third))
+        .contains(new GraphCleanupTarget(7701L, List.of(ontologyA, ontologyA2), List.of()));
+  }
+
+  @Test
+  @DisplayName("requestCleanup: 집은 뒤 다시 적으면 시도 횟수가 0 으로 돌아가 다음 물러남이 1분이다")
+  void requestCleanup_resetsAttempts() {
+    runA(() -> repository().record(ontologyA, 7703L));
+    requestCleanup(7703L, NOW);
+    assertThat(claim(NOW)).isPresent();
+
+    Instant again = NOW.plusSeconds(10);
+    requestCleanup(7703L, again);
+    assertThat(claim(again)).isPresent();
+
+    // 횟수가 남아 있었다면 2분 뒤로 밀려 1분 뒤에는 집히지 않는다.
+    Instant next = again.plus(Duration.ofMinutes(1));
+    assertThat(claim(next.minusSeconds(1))).isEmpty();
+    assertThat(claim(next)).isPresent();
+  }
+
+  @Test
+  @DisplayName("claimDueCleanup: 예정 뒤에 늦게 끼어든(예정 없는) 작은 번호 행이 있어도 집힌다")
+  void claimDueCleanup_ignoresLateRowWithoutSchedule() {
+    runA(() -> repository().record(ontologyA2, 7702L));
+    requestCleanup(7702L, NOW);
+    runA(() -> repository().record(ontologyA, 7702L));
+
+    assertThat(claim(NOW)).contains(new GraphCleanupTarget(7702L, List.of(ontologyA2), List.of()));
+  }
+
+  @Test
+  @DisplayName("removeCleaned: 예정이 적힌 행만, 그 온톨로지의 것만 지운다")
+  void removeCleaned_deletesOnlyRequestedRows() {
+    runA(() -> repository().record(ontologyA, 7801L));
+    runA(() -> repository().record(ontologyA2, 7801L));
+
+    assertThat(removeCleaned(7801L, ontologyA)).isFalse();
+    assertThat(fx.countGraphSources(tenantA, ontologyA, 7801L)).isEqualTo(1);
+
+    requestCleanup(7801L, NOW);
+    assertThat(removeCleaned(7801L, ontologyA)).isTrue();
+    assertThat(fx.countGraphSources(tenantA, ontologyA, 7801L)).isZero();
+    assertThat(fx.countGraphSources(tenantA, ontologyA2, 7801L)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("removeCleaned: 삭제된 데이터셋의 출처를 지우면 열람이 다시 열린다")
+  void removeCleaned_opensGate() {
+    long gone = fx.createDataset(tenantA, prefix + "-cleaned");
+    runA(() -> repository().record(ontologyA, gone));
+    fx.deleteDataset(gone);
+    requestCleanup(gone, NOW);
+    assertThat(unreadable(ontologyA, rank(2), false)).isTrue();
+
+    removeCleaned(gone, ontologyA);
+
+    assertThat(unreadable(ontologyA, rank(2), false)).isFalse();
+  }
+
+  @Test
+  @DisplayName("cleanupBackoff: 1분부터 배로 늘다가 1시간에서 멈춘다")
+  void cleanupBackoff_doublesUpToOneHour() {
+    assertThat(GraphOntologySourceRepository.cleanupBackoff(1)).isEqualTo(Duration.ofMinutes(1));
+    assertThat(GraphOntologySourceRepository.cleanupBackoff(2)).isEqualTo(Duration.ofMinutes(2));
+    assertThat(GraphOntologySourceRepository.cleanupBackoff(6)).isEqualTo(Duration.ofMinutes(32));
+    assertThat(GraphOntologySourceRepository.cleanupBackoff(7)).isEqualTo(Duration.ofMinutes(60));
+    assertThat(GraphOntologySourceRepository.cleanupBackoff(100)).isEqualTo(Duration.ofMinutes(60));
   }
 }

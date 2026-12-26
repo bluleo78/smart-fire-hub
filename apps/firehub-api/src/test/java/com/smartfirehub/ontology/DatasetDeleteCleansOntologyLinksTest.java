@@ -7,13 +7,17 @@ import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.ontology.dto.OntologySummary;
+import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.ontology.service.OntologyService;
+import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
 import com.smartfirehub.pipeline.service.TempDatasetService;
 import com.smartfirehub.support.DatasetLinkTestSupport;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.OntologyTestSupport;
 import com.smartfirehub.support.TestUsers;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import org.jooq.DSLContext;
@@ -38,6 +42,9 @@ class DatasetDeleteCleansOntologyLinksTest extends IntegrationTestBase {
   @Autowired private OntologyRepository ontologyRepository;
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder encoder;
+
+  @Autowired private TableGraphSyncRepository syncRepository;
+  @Autowired private GraphOntologySourceRepository sourceRepository;
 
   private Long userId;
   private Long ontologyId;
@@ -68,6 +75,30 @@ class DatasetDeleteCleansOntologyLinksTest extends IntegrationTestBase {
             datasetService, "wd1329 " + suffix, "wd1329_" + suffix, userId);
     datasetIds.add(id);
     return id;
+  }
+
+  private long newTableDataset(String suffix) {
+    long id =
+        DatasetLinkTestSupport.createTableDataset(datasetService, "wd2041_" + suffix, userId);
+    datasetIds.add(id);
+    return id;
+  }
+
+  private void recordSource(long datasetId) {
+    inTenantFixture(() -> sourceRepository.record(ontologyId, datasetId));
+  }
+
+  /** 출처 행의 정리 예정 시각 — 행이 없으면 실패하고, 예정이 없으면 null. */
+  private Instant cleanupDueAt(long datasetId) {
+    return inTenantFixture(
+        () -> {
+          var record =
+              dsl.fetchSingle(
+                  "select cleanup_due_at from graph_ontology_source where dataset_id = ?",
+                  datasetId);
+          OffsetDateTime due = record.get(0, OffsetDateTime.class);
+          return due == null ? null : due.toInstant();
+        });
   }
 
   // 연결(dataset_ontology) 행을 직접 심는다 — FK 없는 표라 픽스처로 충분하다.
@@ -145,6 +176,54 @@ class DatasetDeleteCleansOntologyLinksTest extends IntegrationTestBase {
 
     assertThat(rows("dataset_ontology", id)).isZero();
     assertThat(rows("dataset_mapping", id)).isZero();
+  }
+
+  @Test
+  void 표_데이터셋을_지우면_출처에_정리_예정이_적힌다() {
+    long id = newTableDataset("e");
+    recordSource(id);
+
+    datasetService.deleteDataset(id);
+
+    assertThat(cleanupDueAt(id)).isBeforeOrEqualTo(Instant.now());
+  }
+
+  @Test
+  void 반영이_도는_중이면_예정이_임대_시간_뒤다() {
+    long id = newTableDataset("f");
+    recordSource(id);
+    inTenantFixture(
+        () -> syncRepository.claimDataset(id, Instant.now(), Instant.now().minusSeconds(180)));
+    Instant before = Instant.now();
+
+    datasetService.deleteDataset(id);
+
+    assertThat(cleanupDueAt(id)).isAfter(before.plusSeconds(170));
+  }
+
+  @Test
+  void 문서_데이터셋은_예정이_적히지_않는다() {
+    long id = newDataset("g");
+    recordSource(id);
+
+    datasetService.deleteDataset(id);
+
+    assertThat(cleanupDueAt(id)).isNull();
+  }
+
+  @Test
+  void 삭제가_롤백되면_예정도_없다() {
+    long id = newTableDataset("h");
+    recordSource(id);
+
+    fixtureTransactionTemplate.executeWithoutResult(
+        status -> {
+          datasetService.deleteDataset(id);
+          status.setRollbackOnly();
+        });
+
+    assertThat(cleanupDueAt(id)).isNull();
+    datasetService.deleteDataset(id);
   }
 
   @Test

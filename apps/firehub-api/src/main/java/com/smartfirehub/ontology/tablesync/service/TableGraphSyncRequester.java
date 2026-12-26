@@ -1,5 +1,6 @@
 package com.smartfirehub.ontology.tablesync.service;
 
+import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
 import java.time.Duration;
 import java.time.Instant;
@@ -9,6 +10,7 @@ import java.util.List;
 import java.util.Objects;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
@@ -29,23 +31,38 @@ public class TableGraphSyncRequester {
   private static final Duration RETRY_BUDGET = Duration.ofSeconds(5);
 
   private final TableGraphSyncRepository repository;
+  private final GraphOntologySourceRepository sourceRepository;
+  private final Duration lease;
   private final TransactionTemplate newTransaction;
   private final List<Duration> retryDelays;
   private final Duration retryBudget;
 
   @Autowired
   public TableGraphSyncRequester(
-      TableGraphSyncRepository repository, PlatformTransactionManager transactionManager) {
-    this(repository, transactionManager, RETRY_DELAYS, RETRY_BUDGET);
+      TableGraphSyncRepository repository,
+      GraphOntologySourceRepository sourceRepository,
+      PlatformTransactionManager transactionManager,
+      @Value("${firehub.table-graph-sync.lease-seconds:180}") long leaseSeconds) {
+    this(
+        repository,
+        sourceRepository,
+        transactionManager,
+        Duration.ofSeconds(leaseSeconds),
+        RETRY_DELAYS,
+        RETRY_BUDGET);
   }
 
   /** 시험이 간격과 상한을 바꿀 수 있게 따로 받는 생성자. */
   TableGraphSyncRequester(
       TableGraphSyncRepository repository,
+      GraphOntologySourceRepository sourceRepository,
       PlatformTransactionManager transactionManager,
+      Duration lease,
       List<Duration> retryDelays,
       Duration retryBudget) {
     this.repository = repository;
+    this.sourceRepository = sourceRepository;
+    this.lease = lease;
     this.newTransaction = new TransactionTemplate(transactionManager);
     this.newTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.retryDelays = retryDelays;
@@ -70,6 +87,17 @@ public class TableGraphSyncRequester {
   public void requestNow(Long datasetId, Long changedBy) {
     request(datasetId, changedBy);
     repository.retry(datasetId, Instant.now());
+  }
+
+  /**
+   * 삭제할 표 데이터셋의 그래프 정리를 맡긴다(WD-2041). 삭제 트랜잭션 안에서 데이터셋 행을 지우기 전에 부른다 — 작업 행이 아직 있어야 도는 중인지 알 수
+   * 있다(CASCADE 로 함께 사라진다). 반영이 도는 중이면 임대 시간 뒤로 잡는다: 그 실행이 삭제 뒤에도 잠시 그래프에 쓸 수 있어, 바로 지우면 늦게 쓴 것이
+   * 남는다. 출처 행이 없으면 아무것도 하지 않는다.
+   */
+  public void requestCleanupOnDelete(long datasetId) {
+    Instant now = Instant.now();
+    boolean running = repository.lockAndCheckRunning(datasetId);
+    sourceRepository.requestCleanup(datasetId, running ? now.plus(lease) : now);
   }
 
   /** 여러 데이터셋을 등록한다 — 서로 거꾸로 잠그지 않게 중복을 없애고 id 오름차순. */

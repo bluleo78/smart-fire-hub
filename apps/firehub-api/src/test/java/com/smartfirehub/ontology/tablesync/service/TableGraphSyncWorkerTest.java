@@ -969,6 +969,29 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
     assertThat(status(id)).isEqualTo("DONE");
   }
 
+  @Test
+  void 반영하는_동안_종료가_시작되면_SMALL_줄은_정리를_집지_않는다() {
+    TableGraphSyncProcessor stopping = Mockito.mock(TableGraphSyncProcessor.class);
+    // 테넌트에 들어설 때는 아니고, 반영을 마친 뒤에는 종료 중이다.
+    Mockito.when(stopping.isStopping()).thenReturn(false, true);
+    DeletedDatasetGraphCleaner cleaner = Mockito.mock(DeletedDatasetGraphCleaner.class);
+    TableGraphSyncWorker worker =
+        new TableGraphSyncWorker(
+            Mockito.mock(TableGraphSyncRepository.class),
+            stopping,
+            cleaner,
+            tenantRunner,
+            true,
+            50,
+            10_000,
+            180);
+
+    worker.runLaneOnce(Lane.SMALL);
+
+    Mockito.verify(stopping, Mockito.atLeast(2)).isStopping();
+    Mockito.verify(cleaner, Mockito.never()).cleanOne(Mockito.anyLong());
+  }
+
   // ---- 도우미 ----
 
   /** 처리기가 남긴 로그(문구와 예외 스택)를 모은다. */
@@ -1048,7 +1071,15 @@ class TableGraphSyncWorkerTest extends IntegrationTestBase {
 
   private TableGraphSyncWorker worker(long threshold, boolean enabled) {
     return new TableGraphSyncWorker(
-        repository, processor, tenantRunner, enabled, 50, threshold, 180);
+        repository,
+        processor,
+        // 정리는 DeletedDatasetGraphCleanerTest 가 본다 — 남은 정리 예정이 「처리한 것 없음」 단언을 흔들지 않게 가짜를 준다.
+        Mockito.mock(DeletedDatasetGraphCleaner.class),
+        tenantRunner,
+        enabled,
+        50,
+        threshold,
+        180);
   }
 
   /** 다른 시험이 남긴 작업이 있어도 이 시험의 것까지 돌도록 일감이 없을 때까지 돌린다. */

@@ -76,6 +76,34 @@ public class GraphOntologySourceRecord extends UpdatableRecordImpl<GraphOntology
         return (OffsetDateTime) get(3);
     }
 
+    /**
+     * Setter for <code>public.graph_ontology_source.cleanup_due_at</code>.
+     */
+    public void setCleanupDueAt(OffsetDateTime value) {
+        set(4, value);
+    }
+
+    /**
+     * Getter for <code>public.graph_ontology_source.cleanup_due_at</code>.
+     */
+    public OffsetDateTime getCleanupDueAt() {
+        return (OffsetDateTime) get(4);
+    }
+
+    /**
+     * Setter for <code>public.graph_ontology_source.cleanup_attempts</code>.
+     */
+    public void setCleanupAttempts(Integer value) {
+        set(5, value);
+    }
+
+    /**
+     * Getter for <code>public.graph_ontology_source.cleanup_attempts</code>.
+     */
+    public Integer getCleanupAttempts() {
+        return (Integer) get(5);
+    }
+
     // -------------------------------------------------------------------------
     // Primary key information
     // -------------------------------------------------------------------------
@@ -99,13 +127,15 @@ public class GraphOntologySourceRecord extends UpdatableRecordImpl<GraphOntology
     /**
      * Create a detached, initialised GraphOntologySourceRecord
      */
-    public GraphOntologySourceRecord(Long tenantId, Long ontologyId, Long datasetId, OffsetDateTime firstWrittenAt) {
+    public GraphOntologySourceRecord(Long tenantId, Long ontologyId, Long datasetId, OffsetDateTime firstWrittenAt, OffsetDateTime cleanupDueAt, Integer cleanupAttempts) {
         super(GraphOntologySource.GRAPH_ONTOLOGY_SOURCE);
 
         setTenantId(tenantId);
         setOntologyId(ontologyId);
         setDatasetId(datasetId);
         setFirstWrittenAt(firstWrittenAt);
+        setCleanupDueAt(cleanupDueAt);
+        setCleanupAttempts(cleanupAttempts);
         resetTouchedOnNotNull();
     }
 }

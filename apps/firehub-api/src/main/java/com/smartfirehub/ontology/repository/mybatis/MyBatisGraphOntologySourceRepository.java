@@ -3,10 +3,16 @@ package com.smartfirehub.ontology.repository.mybatis;
 import com.smartfirehub.global.platformdb.mybatis.InChunks;
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
 import com.smartfirehub.global.platformdb.mybatis.PlatformRetries;
+import com.smartfirehub.ontology.repository.GraphCleanupTarget;
 import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.repository.mybatis.MyBatisDatasetVisibility;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
+import org.apache.ibatis.session.RowBounds;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -67,5 +73,40 @@ public class MyBatisGraphOntologySourceRepository implements GraphOntologySource
       return List.of();
     }
     return mapper.selectDatasetsWithGraphHistory(tenantId, InChunks.of(datasetIds));
+  }
+
+  @Override
+  public int requestCleanup(long datasetId, Instant dueAt) {
+    return mapper.requestCleanup(datasetId, utc(dueAt));
+  }
+
+  /** 대표 행 하나를 잠근 뒤 같은 데이터셋의 예정 행을 함께 미룬다 — 후보를 고르는 까닭은 XML 주석 참조. */
+  @Override
+  public Optional<GraphCleanupTarget> claimDueCleanup(Instant now) {
+    // RowBounds 는 Tibero 판의 유일한 행 제한이다(XML 참조).
+    List<GraphOntologySourceMapper.DueCleanupRow> due =
+        mapper.selectDueCleanupForUpdate(utc(now), new RowBounds(0, 1));
+    if (due.isEmpty()) {
+      return Optional.empty();
+    }
+    long datasetId = due.get(0).datasetId();
+    int attempts = due.get(0).attempts() + 1;
+    mapper.rescheduleCleanup(
+        datasetId, attempts, utc(now.plus(GraphOntologySourceRepository.cleanupBackoff(attempts))));
+    return Optional.of(
+        new GraphCleanupTarget(
+            datasetId,
+            mapper.selectCleanupOntologyIds(datasetId),
+            mapper.selectOtherCleanupDatasetIds(datasetId)));
+  }
+
+  @Override
+  public boolean removeCleaned(long datasetId, long ontologyId) {
+    return mapper.deleteCleaned(datasetId, ontologyId) > 0;
+  }
+
+  /** DB 시각 열에 넘길 UTC 시각. */
+  private static OffsetDateTime utc(Instant instant) {
+    return instant.atOffset(ZoneOffset.UTC);
   }
 }

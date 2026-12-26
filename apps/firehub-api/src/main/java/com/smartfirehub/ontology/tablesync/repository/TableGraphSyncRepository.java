@@ -46,6 +46,14 @@ public interface TableGraphSyncRepository {
   boolean request(long datasetId, Long changedBy, Instant now);
 
   /**
+   * 작업 행을 FOR UPDATE 로 잠그고 반영이 도는 중(RUNNING)인지 본다(WD-2041). 데이터셋 삭제가 정리 예정 시각을 정할 때 쓴다 — 잠금이 커밋까지
+   * 남아, 그 사이에 새로 집히지 않는다.
+   *
+   * @return 행이 없으면 false
+   */
+  boolean lockAndCheckRunning(long datasetId);
+
+  /**
    * 때가 된 PENDING 한 건을 집는다(SKIP LOCKED). 배포 시드 행(반영한 적 없음·세대 1·오류 없음)은 맨 뒤다.
    *
    * @param maxRowCount null 이면 제한 없음, 아니면 row_count 가 null 이거나 이 값 이하인 것만

@@ -7,6 +7,7 @@ import com.smartfirehub.global.util.AppJsonWebClients;
 import com.smartfirehub.mapping.dto.MappingResponse;
 import com.smartfirehub.mapping.dto.MappingSpec;
 import com.smartfirehub.ontology.dto.OntologyResponse;
+import com.smartfirehub.ontology.repository.GraphCleanupTarget;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -17,7 +18,8 @@ import tools.jackson.databind.annotation.JsonSerialize;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * ai-agent 의 표 투영 실행 끝점(`/agent/graph/table-projections`) 클라이언트(WD-1833).
+ * ai-agent 의 표 투영 실행 끝점(`/agent/graph/table-projections`) 클라이언트(WD-1833). 삭제한 데이터셋의 그래프 정리
+ * 끝점(WD-2041)도 같은 인증으로 여기서 부른다.
  *
  * <p>사용자 없이 내부 토큰과 테넌트 헤더만으로 부른다. 2xx 가 아니거나 30초 안에 답이 없으면 예외다. 답을 보낸 뒤 응답을 잃어도 같은 답을 다시 보내지
  * 않는다(ai-agent 가 409 를 준다) — 재시도는 호출자가 작업 단위로 한다.
@@ -26,6 +28,8 @@ import tools.jackson.databind.node.ObjectNode;
 public class TableProjectionClient {
 
   private static final String BASE = "/agent/graph/table-projections";
+
+  private static final String CLEANUP = "/agent/graph/dataset-cleanups";
 
   /** 시작·답 호출의 시간 제한 — ai-agent 는 15초 안에 'working' 이라도 돌려준다. */
   private static final Duration TIMEOUT = Duration.ofSeconds(30);
@@ -133,6 +137,27 @@ public class TableProjectionClient {
         .toBodilessEntity()
         .timeout(CANCEL_TIMEOUT)
         .block();
+  }
+
+  /** 온톨로지 하나의 정리 결과 — {@code clean} 이면 그 데이터셋의 노드·관계가 남지 않았다. */
+  public record CleanupResult(long ontologyId, boolean clean) {}
+
+  private record CleanupRequest(
+      long datasetId, List<Long> ontologyIds, List<Long> deletedDatasetIds) {}
+
+  private record CleanupResponse(List<CleanupResult> results) {}
+
+  /** 집은 삭제 데이터셋이 그 온톨로지들의 그래프에 남긴 것을 지우게 한다(WD-2041). */
+  public List<CleanupResult> cleanupDataset(long tenantId, GraphCleanupTarget target) {
+    CleanupResponse response =
+        post(
+            tenantId,
+            CLEANUP,
+            new CleanupRequest(
+                target.datasetId(), target.ontologyIds(), target.otherDeletedDatasetIds()),
+            CleanupResponse.class);
+    // 본문이 없거나 결과가 빠지면 확인된 것이 없는 것으로 본다.
+    return response == null || response.results() == null ? List.of() : response.results();
   }
 
   private <T> T post(long tenantId, String uri, Object body, Class<T> type) {

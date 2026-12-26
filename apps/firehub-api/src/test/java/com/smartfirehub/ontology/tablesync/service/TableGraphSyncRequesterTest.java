@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
+import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.ontology.tablesync.repository.TableGraphSyncRepository;
 import java.time.Duration;
 import java.time.Instant;
@@ -33,7 +34,12 @@ class TableGraphSyncRequesterTest {
   // 다시 시도 간격은 시험에서 0 으로 줄인다.
   private final TableGraphSyncRequester requester =
       new TableGraphSyncRequester(
-          repository, transactions, List.of(Duration.ZERO, Duration.ZERO), Duration.ofSeconds(5));
+          repository,
+          mock(GraphOntologySourceRepository.class),
+          transactions,
+          Duration.ofSeconds(180),
+          List.of(Duration.ZERO, Duration.ZERO),
+          Duration.ofSeconds(5));
 
   @AfterEach
   void clearAuthentication() {
@@ -119,7 +125,12 @@ class TableGraphSyncRequesterTest {
   void requestAllSafely_는_상한을_넘기면_다음_바퀴를_시작하지_않는다() {
     var impatient =
         new TableGraphSyncRequester(
-            repository, transactions, List.of(Duration.ZERO, Duration.ZERO), Duration.ZERO);
+            repository,
+            mock(GraphOntologySourceRepository.class),
+            transactions,
+            Duration.ofSeconds(180),
+            List.of(Duration.ZERO, Duration.ZERO),
+            Duration.ZERO);
     doThrow(new IllegalStateException("x"))
         .when(repository)
         .request(eq(2L), eq(7L), any(Instant.class));
@@ -144,7 +155,12 @@ class TableGraphSyncRequesterTest {
   void requestAllSafely_는_쉬는_중_인터럽트되면_플래그를_되살리고_그만둔다() {
     TableGraphSyncRequester slow =
         new TableGraphSyncRequester(
-            repository, transactions, List.of(Duration.ofSeconds(30)), Duration.ofMinutes(5));
+            repository,
+            mock(GraphOntologySourceRepository.class),
+            transactions,
+            Duration.ofSeconds(180),
+            List.of(Duration.ofSeconds(30)),
+            Duration.ofMinutes(5));
     doAnswer(
             call -> {
               Thread.currentThread().interrupt();

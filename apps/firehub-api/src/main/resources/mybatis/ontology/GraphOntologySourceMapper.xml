@@ -61,4 +61,72 @@
      ORDER BY h.dataset_id
   </select>
 
+  <update id="requestCleanup">
+    UPDATE graph_ontology_source
+       SET cleanup_due_at = #{dueAt}, cleanup_attempts = 0
+     WHERE dataset_id = #{datasetId}
+  </update>
+
+  <!--
+    집을 후보는 데이터셋마다 "예정 있는 행 중 ontology_id 가 가장 작은 것" 하나다 — 한 데이터셋의 행들을 두 서버가 나눠 쥐고 서로의 행을
+    고치다 교착하지 않게. 예정 있는 행으로 좁혀 보는 이유: 늦게 끼어든 예정 없는 행이 그 데이터셋을 영영 가리지 않게.
+  -->
+  <sql id="dueCleanupCondition">
+     WHERE gos.cleanup_due_at &lt;= #{now}
+       AND NOT EXISTS (SELECT 1 FROM graph_ontology_source smaller
+                        WHERE smaller.dataset_id = gos.dataset_id
+                          AND smaller.ontology_id &lt; gos.ontology_id
+                          AND smaller.cleanup_due_at IS NOT NULL)
+     ORDER BY gos.cleanup_due_at, gos.dataset_id
+  </sql>
+
+  <resultMap id="dueCleanupRow" type="com.smartfirehub.ontology.repository.mybatis.GraphOntologySourceMapper$DueCleanupRow">
+    <constructor>
+      <arg column="dataset_id" javaType="_long"/>
+      <arg column="cleanup_attempts" javaType="_int"/>
+    </constructor>
+  </resultMap>
+
+  <select id="selectDueCleanupForUpdate" resultMap="dueCleanupRow" databaseId="postgresql" flushCache="true">
+    SELECT gos.dataset_id, gos.cleanup_attempts FROM graph_ontology_source gos
+    <include refid="dueCleanupCondition"/>
+     LIMIT 1
+     FOR UPDATE SKIP LOCKED
+  </select>
+
+  <!-- Tibero: 행 제한 없이 SKIP LOCKED 로 열고 RowBounds(1) 만큼만 읽는다(TableGraphSyncMapper 와 같은 방식). -->
+  <select id="selectDueCleanupForUpdate" resultMap="dueCleanupRow" databaseId="tibero" flushCache="true">
+    SELECT gos.dataset_id, gos.cleanup_attempts FROM graph_ontology_source gos
+    <include refid="dueCleanupCondition"/>
+     FOR UPDATE SKIP LOCKED
+  </select>
+
+  <update id="rescheduleCleanup">
+    UPDATE graph_ontology_source
+       SET cleanup_attempts = #{attempts}, cleanup_due_at = #{dueAt}
+     WHERE dataset_id = #{datasetId} AND cleanup_due_at IS NOT NULL
+  </update>
+
+  <select id="selectCleanupOntologyIds" resultType="java.lang.Long" flushCache="true">
+    SELECT gos.ontology_id FROM graph_ontology_source gos
+     WHERE gos.dataset_id = #{datasetId} AND gos.cleanup_due_at IS NOT NULL
+     ORDER BY gos.ontology_id
+  </select>
+
+  <!-- 정리 예정은 데이터셋을 지울 때만 적히므로, 예정 있는 다른 데이터셋은 모두 이미 지운 것이다. -->
+  <select id="selectOtherCleanupDatasetIds" resultType="java.lang.Long" flushCache="true">
+    SELECT DISTINCT gos.dataset_id FROM graph_ontology_source gos
+     WHERE gos.dataset_id &lt;&gt; #{datasetId} AND gos.cleanup_due_at IS NOT NULL
+       AND EXISTS (SELECT 1 FROM graph_ontology_source mine
+                    WHERE mine.ontology_id = gos.ontology_id
+                      AND mine.dataset_id = #{datasetId}
+                      AND mine.cleanup_due_at IS NOT NULL)
+     ORDER BY gos.dataset_id
+  </select>
+
+  <delete id="deleteCleaned">
+    DELETE FROM graph_ontology_source
+     WHERE dataset_id = #{datasetId} AND ontology_id = #{ontologyId} AND cleanup_due_at IS NOT NULL
+  </delete>
+
 </mapper>

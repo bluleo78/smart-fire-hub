@@ -12,6 +12,7 @@
 // api 워커가 테넌트 범위(RLS)에서 읽은 문서를 내부 토큰 끝점으로 받아 쓴다 — 경계는 api 쪽 읽기이고, 여기서는 문서 id 가
 // 매핑의 온톨로지와 같은지만 확인한다. 사용자 요청을 처리하는 경로에서는 부르지 않는다.
 // previousOntologyIds(WD-1880)도 같다 — 앞 온톨로지의 id 는 api 가 RLS 로 읽어 보낸 목록(graph_ontology_source)에서만 온다.
+// ontologyIdsFromSystem(WD-2041)도 같다 — 삭제한 표 데이터셋을 정리할 id 는 api 워커가 RLS 로 읽은 출처 목록에서만 온다.
 // 예외(escape hatch)는 두지 않았다 — 한때 "호출부인 api 가 이미 확인했다"며 GET /agent/graph 에
 // 하나 두려 했지만, 내부 토큰은 만능 자격증명이라 그 구멍이 곧 유일하게 중요한 구멍이었다.
 // 지금은 그 라우트도 requireDelegation + resolveReadableOntologyById 를 거친다.

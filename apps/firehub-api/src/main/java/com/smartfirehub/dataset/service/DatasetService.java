@@ -984,6 +984,12 @@ public class DatasetService {
     long tenantId = TenantContext.require();
     datasetVectorIndex.deleteAll(tenantId, List.of(id));
     chunkVectorIndex.deleteAllOfDatasets(tenantId, List.of(id));
+    // WD-2041: 표 데이터셋이 그래프에 만든 노드·관계를 지우도록 맡긴다 — 실제 정리는 커밋 뒤 워커가 한다(롤백되면 예정도 없다). 행 삭제 바로
+    // 앞인 까닭: 반영 작업 행(CASCADE 로 사라진다)이 아직 있어야 도는 중인지 알 수 있고, 그 행 잠금은 CASCADE 가 잡던 것과 같은 자리라 잠금
+    // 순서(데이터셋 행 → 작업 행)가 바뀌지 않는다. 문서·파일 데이터셋의 출처는 정리하지 않는다.
+    if (isTableBacked(dataset.storageType())) {
+      tableGraphSync.requestCleanupOnDelete(id);
+    }
     // 방어(WD-583): 위 잠금으로 이미 직렬화되지만, 지운 행이 없으면 성공(204)·감사로 끝내지 않고 404 로 롤백한다.
     if (datasetRepository.deleteById(id) == 0) {
       throw new DatasetNotFoundException();
