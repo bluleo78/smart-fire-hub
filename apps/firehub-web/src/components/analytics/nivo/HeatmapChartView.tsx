@@ -5,6 +5,7 @@ import { ResponsiveWrapper } from '@nivo/core';
 import { HeatMap } from '@nivo/heatmap';
 import { useContext, useMemo } from 'react';
 
+import { createTextMeasurer, ellipsize } from '../../../lib/text-fit';
 import { type AnalyticsQueryResult, HEATMAP_AGGREGATION_LABELS, type HeatmapAggregation } from '../../../types/analytics';
 import {
   aggregateHeatmap,
@@ -18,6 +19,11 @@ import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
 import { isNonNumericValue } from '../numeric-columns';
 import { NonNumericValueNotice } from '../recharts/NonNumericValueNotice';
+import { HEATMAP_NOTICE_HEIGHT, heatmapAxes, layoutHeatmapLabels } from './heatmap-labels';
+
+// 축 이름·칸 값의 글자 크기(px) — 테마와 폭 재기가 같은 값을 써야 솎는 계산이 그림과 맞는다(WD-2057)
+const TICK_FONT_SIZE = 10;
+const VALUE_FONT_SIZE = 11;
 
 /** CSS 변수를 읽어 Nivo theme 객체를 생성 */
 function useNivoTheme() {
@@ -26,9 +32,9 @@ function useNivoTheme() {
   const gridColor = 'var(--border)';
   const tooltipBg = 'var(--popover)';
   return useMemo(() => ({
-    text: { fontSize: 11, fill: textColor },
+    text: { fontSize: VALUE_FONT_SIZE, fill: textColor },
     axis: {
-      ticks: { text: { fill: textColor, fontSize: 10 } },
+      ticks: { text: { fill: textColor, fontSize: TICK_FONT_SIZE } },
       legend: { text: { fill: textColor } },
     },
     tooltip: {
@@ -89,6 +95,24 @@ export function HeatmapChartView({
   );
   const nivoData = useMemo(() => (grid ? toNivoSeries(grid.cells) : []), [grid]);
 
+  // 행·열이 많으면 이름·값을 솎기 위한 재료(WD-2057)
+  const measureName = useMemo(() => createTextMeasurer(TICK_FONT_SIZE), []);
+  const measureValue = useMemo(() => createTextMeasurer(VALUE_FONT_SIZE), []);
+  const axes = useMemo(() => heatmapAxes(nivoData), [nivoData]);
+  // 칸이 아주 많을 수 있어 Math.max 펼치기(스택 초과) 대신 reduce 로 구한다
+  const widestColName = useMemo(
+    () => axes.colKeys.reduce((max, key) => Math.max(max, measureName(grid?.names.get(key) ?? '')), 0),
+    [axes, grid, measureName],
+  );
+  const widestValue = useMemo(
+    () =>
+      nivoData.reduce(
+        (max, row) => row.data.reduce((m, { y }) => (y === null ? m : Math.max(m, measureValue(String(y)))), max),
+        0,
+      ),
+    [nivoData, measureValue],
+  );
+
   if (!grid) {
     return (
       <div className="flex items-center justify-center text-muted-foreground text-sm" style={{ height: height ?? '100%' }}>
@@ -133,6 +157,76 @@ export function HeatmapChartView({
     notice = `행·열이 같은 데이터가 여러 건인 칸 ${grid.overlapCount.toLocaleString('ko-KR')}개는 ${AGGREGATION_PHRASES[aggregation]} 표시됩니다.`;
   }
 
+  // 잰 크기에 맞춰 보일 이름·값을 정해 그린다 — 여백을 뺀 격자가 양수일 때만 부른다(0 이면 NaN, WD-2057)
+  const renderGrid = (width: number, h: number) => {
+    const layout = layoutHeatmapLabels({
+      ...axes,
+      plotWidth: width - MARGIN.left - MARGIN.right,
+      plotHeight: h - MARGIN.top - MARGIN.bottom,
+      widestColName,
+      widestValue,
+    });
+    return (
+      <>
+        {/* 솎았다는 안내(WD-2057) — aria-hidden 그림 영역 안에 둔다: 그림의 이름표 얘기일 뿐이고 보조기술에는 값 대체 표가
+            모두 전하며, 잰 크기로 정해지므로 밖에 두면 그림 높이가 바뀌어 다시 재며 깜빡인다 */}
+        {layout.notice && (
+          <p
+            data-testid="heatmap-dense-notice"
+            className="pointer-events-none truncate text-xs text-muted-foreground"
+            style={{ height: HEATMAP_NOTICE_HEIGHT }}
+          >
+            {layout.notice}
+          </p>
+        )}
+        <HeatMap
+          width={width}
+          // 안내 줄이 있으면 그 높이만큼 낮게 그린다(WD-2057)
+          height={h - (layout.notice ? HEATMAP_NOTICE_HEIGHT : 0)}
+          data={nivoData}
+          theme={theme}
+          margin={MARGIN}
+          colors={{ type: 'sequential', scheme: 'blues' }}
+          // nivo 의 빈 칸 기본색은 검정(#000000)이라 투명하게 둔다(WD-2021)
+          emptyColor="transparent"
+          axisTop={null}
+          // 겹치지 않을 만큼만 이름을 보이고, 긴 열 이름은 제 간격에 맞춰 줄인다. 칸은 모두 그린다(WD-2057)
+          axisLeft={{ tickSize: 5, tickPadding: 5, format: nameOf, tickValues: layout.rowTicks }}
+          axisBottom={{
+            tickSize: 5,
+            tickPadding: 5,
+            format: (key) => ellipsize(nameOf(key), layout.colNameMaxWidth, measureName),
+            tickValues: layout.colTicks,
+          }}
+          enableLabels={layout.showValues}
+          // 기본 툴팁은 키를 그대로 보이므로 같은 모양(색 · 행 - 열: 값)으로 이름을 보인다
+          tooltip={({ cell }) => {
+            const { x, count } = cell.data;
+            const empty = cell.formattedValue === null;
+            return (
+              <div
+                data-testid="heatmap-tooltip"
+                className="flex items-center whitespace-pre"
+                style={{ ...theme.tooltip.container, padding: '5px 9px' }}
+              >
+                {/* 빈 칸은 색이 없으므로 색 견본도 두지 않는다(WD-2021) */}
+                {!empty && <span className="mr-2 block size-3" style={{ background: cell.color }} />}
+                <span>
+                  {`${nameOf(cell.serieId)} - ${nameOf(x)}: `}
+                  <strong>{empty ? EMPTY_CHART_NAME : `${cell.formattedValue}${isCount ? '건' : ''}`}</strong>
+                  {/* 합친 칸만 몇 건을 어떤 계산으로 합쳤는지 덧붙인다(WD-2022) */}
+                  {!isCount && count >= 2 && ` (${count}건 ${HEATMAP_AGGREGATION_LABELS[aggregation]})`}
+                </span>
+              </div>
+            );
+          }}
+          labelTextColor={{ from: 'color', modifiers: [['darker', 2]] }}
+          animate={false}
+        />
+      </>
+    );
+  };
+
   // 그림 — 위 안내 줄 아래 남은 높이를 채운다
   const drawing = (
     // WD-826: 히트맵 그림만 보조기술에서 숨긴다 — 값은 figure 의 대체 표가 전달하고, 매핑·빈 데이터 안내는 위에서 따로 반환해 읽힌다.
@@ -144,44 +238,7 @@ export function HeatmapChartView({
         {({ width, height: h }) => (
           <div data-chart-measured={width > 0 ? 'true' : undefined} style={{ width, height: h }}>
             {/* WD-846: 폭도 같은 이유 — 좌우 여백 합 이하면 격자 폭이 0 이하라 그리지 않는다 */}
-            {h > MARGIN.top + MARGIN.bottom && width > MARGIN.left + MARGIN.right && (
-              <HeatMap
-                width={width}
-                height={h}
-                data={nivoData}
-                theme={theme}
-                margin={MARGIN}
-                colors={{ type: 'sequential', scheme: 'blues' }}
-                // nivo 의 빈 칸 기본색은 검정(#000000)이라 투명하게 둔다(WD-2021)
-                emptyColor="transparent"
-                axisTop={null}
-                axisLeft={{ tickSize: 5, tickPadding: 5, format: nameOf }}
-                axisBottom={{ tickSize: 5, tickPadding: 5, format: nameOf }}
-                // 기본 툴팁은 키를 그대로 보이므로 같은 모양(색 · 행 - 열: 값)으로 이름을 보인다
-                tooltip={({ cell }) => {
-                  const { x, count } = cell.data;
-                  const empty = cell.formattedValue === null;
-                  return (
-                    <div
-                      data-testid="heatmap-tooltip"
-                      className="flex items-center whitespace-pre"
-                      style={{ ...theme.tooltip.container, padding: '5px 9px' }}
-                    >
-                      {/* 빈 칸은 색이 없으므로 색 견본도 두지 않는다(WD-2021) */}
-                      {!empty && <span className="mr-2 block size-3" style={{ background: cell.color }} />}
-                      <span>
-                        {`${nameOf(cell.serieId)} - ${nameOf(x)}: `}
-                        <strong>{empty ? EMPTY_CHART_NAME : `${cell.formattedValue}${isCount ? '건' : ''}`}</strong>
-                        {/* 합친 칸만 몇 건을 어떤 계산으로 합쳤는지 덧붙인다(WD-2022) */}
-                        {!isCount && count >= 2 && ` (${count}건 ${HEATMAP_AGGREGATION_LABELS[aggregation]})`}
-                      </span>
-                    </div>
-                  );
-                }}
-                labelTextColor={{ from: 'color', modifiers: [['darker', 2]] }}
-                animate={false}
-              />
-            )}
+            {h > MARGIN.top + MARGIN.bottom && width > MARGIN.left + MARGIN.right && renderGrid(width, h)}
           </div>
         )}
       </ResponsiveWrapper>

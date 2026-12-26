@@ -8,6 +8,8 @@
  */
 import type cytoscape from 'cytoscape';
 
+import { ellipsize } from '@/lib/text-fit';
+
 import { type Box, isNameLayerZoom, LINE_HEIGHT, type NameNode, PADDING, placeNames } from './graph-name-layout';
 import { sheetCoveredHeight } from './graphViewport';
 import { SPOTLIGHT } from './instance-graph-stylesheet';
@@ -101,20 +103,6 @@ function labelText(ele: GraphElement): string {
   return String(ele.data('label') ?? '')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-/** maxWidth 를 넘으면 들어가는 만큼만 남기고 '…' 를 붙인다(이분 탐색) */
-function ellipsize(text: string, maxWidth: number, measure: (s: string) => number): string {
-  if (measure(text) <= maxWidth) return text;
-  const chars = Array.from(text);
-  let fits = 0;
-  let over = chars.length;
-  while (over - fits > 1) {
-    const mid = (fits + over) >> 1;
-    if (measure(chars.slice(0, mid).join('') + '…') <= maxWidth) fits = mid;
-    else over = mid;
-  }
-  return chars.slice(0, fits).join('').trimEnd() + '…';
 }
 
 /** 낱말 단위로 줄을 바꾸고, 한 줄보다 긴 낱말만 글자 단위로 나눈다 */
